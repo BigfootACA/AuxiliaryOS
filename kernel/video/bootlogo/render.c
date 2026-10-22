@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 /*
- * The boot logo's pixels. The build rasterises each shape of the logo SVG
- * into a coverage mask (utils/gen-bootlogo.c); here they are box-filtered down
- * to the size on screen once, then drawn turned, moved and faded with
- * bilinear sampling, all in fixed point.
+ * The boot logo's pixels. The build rasterises each shape of the logo and
+ * wordmark SVGs into a coverage mask (utils/gen-bootlogo.c); here they are
+ * box-filtered down to the size on screen once, then drawn turned, moved and
+ * faded with bilinear sampling, all in fixed point.
  */
 
 #include"bootlogo-private.h"
@@ -12,10 +12,7 @@
 #include<stdlib.h>
 #include<string.h>
 
-extern const uint8_t bootlogo_data[];
-extern const uint64_t bootlogo_data_len;
-
-#define BOOTLOGO_HEADER 16U
+#define BOOTLOGO_HEADER 20U
 
 typedef struct bootlogo_unpack{
 	const uint8_t*at;
@@ -24,6 +21,12 @@ typedef struct bootlogo_unpack{
 	uint32_t literal;
 	uint8_t value;
 }bootlogo_unpack;
+
+/* Per destination axis: which pixel each source pixel falls in, and how many fall in each. */
+typedef struct bootlogo_axis{
+	uint16_t*map;
+	uint16_t*counts;
+}bootlogo_axis;
 
 static uint32_t bootlogo_read32(const uint8_t*bytes){
 	return (uint32_t)bytes[0]|(uint32_t)bytes[1]<<8|(uint32_t)bytes[2]<<16|(uint32_t)bytes[3]<<24;
@@ -65,75 +68,94 @@ void bootlogo_masks_free(bootlogo_masks*masks){
 	memset(masks,0,sizeof(*masks));
 }
 
-/* Each source pixel adds to the destination pixel it falls in; the sums are then averaged. */
-static int bootlogo_mask_reduce(
-	bootlogo_unpack*unpack,uint32_t source,uint32_t size,uint8_t*row,uint32_t*sums,
-	const uint16_t*map,const uint16_t*counts,uint8_t*coverage
-){
-	int r;
-	memset(sums,0,(size_t)size*size*sizeof(*sums));
-	for(uint32_t y=0;y<source;y++){
-		uint32_t*line=sums+(size_t)map[y]*size;
-		if((r=bootlogo_unpack_row(unpack,row,source))!=0)return r;
-		for(uint32_t x=0;x<source;x++)line[map[x]]+=row[x];
+static void bootlogo_axis_free(bootlogo_axis*axis){
+	free(axis->map),free(axis->counts);
+	axis->map=NULL,axis->counts=NULL;
+}
+
+static int bootlogo_axis_make(bootlogo_axis*axis,uint32_t source,uint32_t size){
+	axis->map=malloc((size_t)source*sizeof(*axis->map));
+	axis->counts=calloc(size,sizeof(*axis->counts));
+	if(!axis->map||!axis->counts){
+		bootlogo_axis_free(axis);
+		return ENOMEM;
 	}
-	for(uint32_t y=0;y<size;y++)for(uint32_t x=0;x<size;x++){
-		uint32_t area=(uint32_t)counts[x]*counts[y];
-		coverage[(size_t)y*size+x]=(uint8_t)((sums[(size_t)y*size+x]+area/2)/area);
+	for(uint32_t i=0;i<source;i++){
+		axis->map[i]=(uint16_t)((uint64_t)i*size/source);
+		axis->counts[axis->map[i]]++;
 	}
 	return 0;
 }
 
-int bootlogo_masks_build(bootlogo_masks*masks,uint32_t size){
-	const uint8_t*data=bootlogo_data,*packed;
-	uint32_t source,count;
-	uint16_t*map=NULL,*counts=NULL;
+/* Each source pixel adds to the destination pixel it falls in; the sums are then averaged. */
+static int bootlogo_mask_reduce(
+	bootlogo_unpack*unpack,const bootlogo_masks*masks,uint32_t source_width,uint32_t source_height,
+	const bootlogo_axis*across,const bootlogo_axis*down,uint8_t*row,uint32_t*sums,uint8_t*coverage
+){
+	uint32_t width=masks->width,height=masks->height;
+	int r;
+	memset(sums,0,(size_t)width*height*sizeof(*sums));
+	for(uint32_t y=0;y<source_height;y++){
+		uint32_t*line=sums+(size_t)down->map[y]*width;
+		if((r=bootlogo_unpack_row(unpack,row,source_width))!=0)return r;
+		for(uint32_t x=0;x<source_width;x++)line[across->map[x]]+=row[x];
+	}
+	for(uint32_t y=0;y<height;y++)for(uint32_t x=0;x<width;x++){
+		uint32_t area=(uint32_t)across->counts[x]*down->counts[y];
+		coverage[(size_t)y*width+x]=(uint8_t)((sums[(size_t)y*width+x]+area/2)/area);
+	}
+	return 0;
+}
+
+int bootlogo_masks_build(bootlogo_masks*masks,const uint8_t*data,uint64_t length,uint32_t height){
+	uint32_t source_width,source_height,count,width;
+	bootlogo_axis across={0},down={0};
+	const uint8_t*packed;
 	uint32_t*sums=NULL;
 	uint8_t*row=NULL;
-	size_t offset;
+	uint64_t offset;
 	int r=0;
-	if(!masks||!size)return EINVAL;
+	if(!masks||!data||!height)return EINVAL;
 	memset(masks,0,sizeof(*masks));
-	if(bootlogo_data_len<BOOTLOGO_HEADER||memcmp(data,"AUXLOGO1",8))return EINVAL;
-	source=bootlogo_read32(data+8),count=bootlogo_read32(data+12);
-	if(source<16||source>4096||!count||count>BOOTLOGO_MAX_LAYERS)return EINVAL;
-	if(bootlogo_data_len<BOOTLOGO_HEADER+(uint64_t)count*8U)return EINVAL;
-	/* Never sampled up here: a larger logo scales the masks when it is drawn. */
-	if(size>source)size=source;
-	map=malloc((size_t)source*sizeof(*map));
-	counts=calloc(size,sizeof(*counts));
-	sums=malloc((size_t)size*size*sizeof(*sums));
-	row=malloc(source);
-	if(!map||!counts||!sums||!row){
+	if(length<BOOTLOGO_HEADER||memcmp(data,"AUXLOGO2",8))return EINVAL;
+	source_width=bootlogo_read32(data+8),source_height=bootlogo_read32(data+12),count=bootlogo_read32(data+16);
+	if(!source_width||source_width>16384||source_height<16||source_height>4096)return EINVAL;
+	if(!count||count>BOOTLOGO_MAX_LAYERS||length<BOOTLOGO_HEADER+(uint64_t)count*8U)return EINVAL;
+	/* Never sampled up here: a larger artwork scales the masks when it is drawn. */
+	if(height>source_height)height=source_height;
+	width=(uint32_t)(((uint64_t)source_width*height+source_height/2)/source_height);
+	if(!width)width=1;
+	if((r=bootlogo_axis_make(&across,source_width,width))!=0||(r=bootlogo_axis_make(&down,source_height,height))!=0)goto done;
+	sums=malloc((size_t)width*height*sizeof(*sums));
+	row=malloc(source_width);
+	if(!sums||!row){
 		r=ENOMEM;
 		goto done;
 	}
-	for(uint32_t i=0;i<source;i++){
-		map[i]=(uint16_t)((uint64_t)i*size/source);
-		counts[map[i]]++;
-	}
-	masks->size=size;
-	offset=BOOTLOGO_HEADER+(size_t)count*8U;
+	masks->width=width,masks->height=height;
+	offset=BOOTLOGO_HEADER+(uint64_t)count*8U;
 	packed=data+offset;
 	for(uint32_t i=0;i<count;i++){
-		uint32_t length=bootlogo_read32(data+BOOTLOGO_HEADER+i*8U+4U);
+		uint32_t layer=bootlogo_read32(data+BOOTLOGO_HEADER+i*8U+4U);
 		bootlogo_unpack unpack;
-		if(length>bootlogo_data_len-offset){
+		if(layer>length-offset){
 			r=EINVAL;
 			goto done;
 		}
-		unpack=(bootlogo_unpack){.at=packed,.end=packed+length};
+		unpack=(bootlogo_unpack){.at=packed,.end=packed+layer};
 		masks->colors[i]=bootlogo_read32(data+BOOTLOGO_HEADER+i*8U);
-		if(!(masks->coverage[i]=malloc((size_t)size*size))){
+		if(!(masks->coverage[i]=malloc((size_t)width*height))){
 			r=ENOMEM;
 			goto done;
 		}
 		masks->count=i+1U;
-		if((r=bootlogo_mask_reduce(&unpack,source,size,row,sums,map,counts,masks->coverage[i]))!=0)goto done;
-		packed+=length,offset+=length;
+		r=bootlogo_mask_reduce(&unpack,masks,source_width,source_height,&across,&down,row,sums,masks->coverage[i]);
+		if(r)goto done;
+		packed+=layer,offset+=layer;
 	}
 done:
-	free(map),free(counts),free(sums),free(row);
+	bootlogo_axis_free(&across),bootlogo_axis_free(&down);
+	free(sums),free(row);
 	if(r)bootlogo_masks_free(masks);
 	return r;
 }
@@ -154,20 +176,20 @@ int32_t bootlogo_sine(uint32_t angle){
 }
 
 /* Coverage at a point in mask pixels (16.16), sampled between the four nearest pixels. */
-static uint32_t bootlogo_sample(const uint8_t*mask,int64_t size,int64_t u,int64_t v){
+static uint32_t bootlogo_sample(const uint8_t*mask,int64_t width,int64_t height,int64_t u,int64_t v){
 	int64_t x,y;
 	uint32_t fx,fy,p00=0,p10=0,p01=0,p11=0,upper,lower;
 	u-=0x8000,v-=0x8000;
 	x=u>>16,y=v>>16;
-	if(x<-1||y<-1||x>=size||y>=size)return 0;
+	if(x<-1||y<-1||x>=width||y>=height)return 0;
 	fx=(uint32_t)(u>>8)&0xFFU,fy=(uint32_t)(v>>8)&0xFFU;
 	if(y>=0){
-		if(x>=0)p00=mask[y*size+x];
-		if(x+1<size)p10=mask[y*size+x+1];
+		if(x>=0)p00=mask[y*width+x];
+		if(x+1<width)p10=mask[y*width+x+1];
 	}
-	if(y+1<size){
-		if(x>=0)p01=mask[(y+1)*size+x];
-		if(x+1<size)p11=mask[(y+1)*size+x+1];
+	if(y+1<height){
+		if(x>=0)p01=mask[(y+1)*width+x];
+		if(x+1<width)p11=mask[(y+1)*width+x+1];
 	}
 	upper=p00*(256U-fx)+p10*fx;
 	lower=p01*(256U-fx)+p11*fx;
@@ -183,31 +205,64 @@ static uint32_t bootlogo_mix(uint32_t under,uint32_t over,uint32_t alpha){
 	return out;
 }
 
+/* Mask pixels per destination pixel, turned back by the angle (m = R(-a) d), and where a row starts. */
+typedef struct bootlogo_walk{
+	const bootlogo_art*art;
+	int64_t ux;
+	int64_t vx;
+	int64_t uy;
+	int64_t vy;
+	int64_t u;
+	int64_t v;
+	bool visible;
+}bootlogo_walk;
+
+static void bootlogo_walk_start(bootlogo_walk*walk,const bootlogo_art*art){
+	const bootlogo_masks*masks=art->masks;
+	const bootlogo_pose*pose=&art->pose;
+	int64_t height=masks?masks->height:0;
+	int32_t cosine,sine;
+	walk->art=art;
+	walk->visible=masks&&masks->count&&pose->alpha&&pose->side>=(4<<16);
+	if(!walk->visible)return;
+	cosine=bootlogo_sine(pose->angle+BOOTLOGO_TURN/4U),sine=bootlogo_sine(pose->angle);
+	walk->ux=((int64_t)cosine*height<<18)/pose->side,walk->vx=(-(int64_t)sine*height<<18)/pose->side;
+	walk->uy=((int64_t)sine*height<<18)/pose->side,walk->vy=((int64_t)cosine*height<<18)/pose->side;
+}
+
+static void bootlogo_walk_row(bootlogo_walk*walk,int64_t left,int64_t y){
+	const bootlogo_pose*pose=&walk->art->pose;
+	const bootlogo_masks*masks=walk->art->masks;
+	int64_t dy=(y<<16)+0x8000-pose->y,dx=(left<<16)+0x8000-pose->x;
+	walk->u=((int64_t)masks->width<<15)+((walk->ux*dx+walk->uy*dy)>>16);
+	walk->v=((int64_t)masks->height<<15)+((walk->vx*dx+walk->vy*dy)>>16);
+}
+
 void bootlogo_compose(
 	uint32_t*pixels,size_t stride,int64_t left,int64_t top,uint32_t width,uint32_t height,
-	const bootlogo_masks*masks,const bootlogo_pose*pose,uint32_t background
+	const bootlogo_art*arts,size_t count,uint32_t background
 ){
-	int64_t size,side,ux,vx,uy,vy;
-	int32_t cosine,sine;
-	if(!pixels||!masks||!pose)return;
-	size=masks->size,side=pose->side;
-	if(!masks->count||!pose->alpha||side<(4<<16)){
-		for(uint32_t y=0;y<height;y++)for(uint32_t x=0;x<width;x++)pixels[(size_t)y*stride+x]=background;
-		return;
-	}
-	cosine=bootlogo_sine(pose->angle+BOOTLOGO_TURN/4U),sine=bootlogo_sine(pose->angle);
-	/* Mask pixels per destination pixel, turned back by the angle: m = R(-a) d. */
-	ux=((int64_t)cosine*size<<18)/side,vx=(-(int64_t)sine*size<<18)/side;
-	uy=((int64_t)sine*size<<18)/side,vy=((int64_t)cosine*size<<18)/side;
+	bootlogo_walk walks[4];
+	if(!pixels||(count&&!arts))return;
+	if(count>4)count=4;
+	for(size_t i=0;i<count;i++)bootlogo_walk_start(&walks[i],&arts[i]);
 	for(uint32_t y=0;y<height;y++){
-		int64_t dy=((top+y)<<16)+0x8000-pose->y,dx=(left<<16)+0x8000-pose->x;
-		int64_t u=(size<<15)+((ux*dx+uy*dy)>>16),v=(size<<15)+((vx*dx+vy*dy)>>16);
 		uint32_t*line=pixels+(size_t)y*stride;
-		for(uint32_t x=0;x<width;x++,u+=ux,v+=vx){
+		for(size_t i=0;i<count;i++)if(walks[i].visible)bootlogo_walk_row(&walks[i],left,top+y);
+		for(uint32_t x=0;x<width;x++){
+			int64_t centre=((left+x)<<16)+0x8000;
 			uint32_t out=background;
-			for(size_t i=0;i<masks->count;i++){
-				uint32_t coverage=bootlogo_sample(masks->coverage[i],size,u,v);
-				if(coverage)out=bootlogo_mix(out,masks->colors[i],coverage*pose->alpha>>8);
+			for(size_t i=0;i<count;i++){
+				bootlogo_walk*walk=&walks[i];
+				const bootlogo_masks*masks=walk->art->masks;
+				if(!walk->visible)continue;
+				if(centre>=walk->art->pose.clip_left){
+					for(size_t layer=0;layer<masks->count;layer++){
+						uint32_t coverage=bootlogo_sample(masks->coverage[layer],masks->width,masks->height,walk->u,walk->v);
+						if(coverage)out=bootlogo_mix(out,masks->colors[layer],coverage*walk->art->pose.alpha>>8);
+					}
+				}
+				walk->u+=walk->ux,walk->v+=walk->vx;
 			}
 			line[x]=out;
 		}
@@ -216,15 +271,18 @@ void bootlogo_compose(
 
 int bootlogo_render(uint32_t*pixels,uint32_t side,size_t stride,uint32_t background){
 	bootlogo_masks masks;
-	bootlogo_pose pose;
+	bootlogo_art art;
 	int r;
 	if(!pixels||!side||stride<side)return EINVAL;
-	if((r=bootlogo_masks_build(&masks,side))!=0)return r;
-	pose=(bootlogo_pose){
-		.x=(int64_t)side<<15,.y=(int64_t)side<<15,
-		.side=(int64_t)side<<16,.angle=0,.alpha=256,
+	if((r=bootlogo_masks_build(&masks,bootlogo_data,bootlogo_data_len,side))!=0)return r;
+	art=(bootlogo_art){
+		.masks=&masks,
+		.pose={
+			.x=(int64_t)side<<15,.y=(int64_t)side<<15,
+			.side=(int64_t)side<<16,.angle=0,.alpha=256,.clip_left=BOOTLOGO_NO_CLIP,
+		},
 	};
-	bootlogo_compose(pixels,stride,0,0,side,side,&masks,&pose,background);
+	bootlogo_compose(pixels,stride,0,0,side,side,&art,1,background);
 	bootlogo_masks_free(&masks);
 	return 0;
 }

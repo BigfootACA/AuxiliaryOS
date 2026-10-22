@@ -630,12 +630,13 @@ int window_device_ioctl(
 		case WINDOW_IOC_BOOT_LOGO:{
 			struct window_ioctl_boot_logo request;
 			if((r=window_uapi_copy_from(mm,&request,value,sizeof(request)))!=0)break;
-			if(!window_uapi_version(request.version)||
-				(request.flags&~(WINDOW_BOOT_LOGO_EXIT|WINDOW_BOOT_LOGO_DONE))||request.reserved){
+			if(!window_uapi_version(request.version)||request.reserved||
+				(request.flags&~(WINDOW_BOOT_LOGO_EXIT|WINDOW_BOOT_LOGO_DONE|WINDOW_BOOT_LOGO_REVEAL))){
 				r=EINVAL;
 				break;
 			}
-			if(request.flags&WINDOW_BOOT_LOGO_EXIT)r=bootlogo_exit(request.x,request.y,request.size);
+			if(request.flags&WINDOW_BOOT_LOGO_REVEAL)r=bootlogo_reveal();
+			if(!r&&(request.flags&WINDOW_BOOT_LOGO_EXIT))r=bootlogo_exit(request.x,request.y,request.size);
 			if(!r&&(request.flags&WINDOW_BOOT_LOGO_DONE))bootlogo_done();
 			break;
 		}

@@ -647,12 +647,16 @@ struct window_event{
 
 /*
  * The kernel's boot logo, handed over by the first interface on screen.
- * EXIT moves it onto the size x size square at (x,y), resting upright where
- * the interface draws the same logo, or with size 0 shrinks it away; the call
- * returns once it has. DONE tells the kernel the interface now covers it.
+ * REVEAL, sent as the interface starts, stops the logo turning and shows the
+ * wordmark beside it; it returns at once. EXIT, once the interface is
+ * painted, fades the wordmark and moves the logo onto the size x size square
+ * at (x,y), where the interface draws the same logo, or with size 0 shrinks
+ * them away; it returns once done. DONE tells the kernel the interface now
+ * covers it.
  */
 #define WINDOW_BOOT_LOGO_EXIT 0x1U
 #define WINDOW_BOOT_LOGO_DONE 0x2U
+#define WINDOW_BOOT_LOGO_REVEAL 0x4U
 
 struct window_ioctl_boot_logo{
 	__u32 version;

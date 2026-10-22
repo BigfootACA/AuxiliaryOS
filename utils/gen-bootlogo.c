@@ -1,15 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 /*
- * gen-bootlogo SVG OUTPUT [SIZE]
+ * gen-bootlogo SVG OUTPUT [HEIGHT]
  *
- * Rasterises each shape of the logo SVG on its own into a SIZE x SIZE
- * coverage mask and writes them with their colours, so the kernel can
- * draw the SVG at any size and angle without a parser of its own.
+ * Rasterises each shape of an SVG on its own into a coverage mask HEIGHT
+ * pixels tall, as wide as the viewBox's proportions make it, and writes them
+ * with their colours, so the kernel can draw the SVG at any size and angle
+ * without a parser of its own.
  *
- * Layout, little endian: "AUXLOGO1", u32 size, u32 layer count, then per
- * layer u32 colour (0xAARRGGBB) and u32 packed length, then each layer's
- * PackBits data: a byte n < 128 copies the next n+1 bytes, a byte
+ * Layout, little endian: "AUXLOGO2", u32 width, u32 height, u32 layer count,
+ * then per layer u32 colour (0xAARRGGBB) and u32 packed length, then each
+ * layer's PackBits data: a byte n < 128 copies the next n+1 bytes, a byte
  * n >= 128 repeats the next byte n-126 times.
  */
 
@@ -85,29 +86,36 @@ int main(int argc,char**argv){
 	NSVGshape*shape;
 	packed layers[BOOTLOGO_MAX_LAYERS]={0};
 	uint32_t colors[BOOTLOGO_MAX_LAYERS];
-	uint32_t size=BOOTLOGO_DEFAULT_SIZE,count=0;
+	uint32_t width,height=BOOTLOGO_DEFAULT_SIZE,count=0;
 	uint8_t*pixels,*coverage;
+	size_t area;
 	FILE*file;
 	if(argc!=3&&argc!=4){
-		fprintf(stderr,"Usage: %s SVG OUTPUT [SIZE]\n",argv[0]);
+		fprintf(stderr,"Usage: %s SVG OUTPUT [HEIGHT]\n",argv[0]);
 		return 2;
 	}
-	if(argc==4)size=(uint32_t)strtoul(argv[3],NULL,10);
-	if(size<16||size>4096){
-		fprintf(stderr,"gen-bootlogo: bad size %u\n",size);
+	if(argc==4)height=(uint32_t)strtoul(argv[3],NULL,10);
+	if(height<16||height>4096){
+		fprintf(stderr,"gen-bootlogo: bad height %u\n",height);
 		return 2;
 	}
 	if(!(image=nsvgParseFromFile(argv[1],"px",96.0f))){
 		fprintf(stderr,"gen-bootlogo: cannot parse %s\n",argv[1]);
 		return 1;
 	}
-	if(image->width<=0||image->height<=0||image->width!=image->height){
-		fprintf(stderr,"gen-bootlogo: %s must have a square, non-empty viewBox\n",argv[1]);
+	if(image->width<=0||image->height<=0){
+		fprintf(stderr,"gen-bootlogo: %s has an empty viewBox\n",argv[1]);
 		return 1;
 	}
+	width=(uint32_t)((float)height*image->width/image->height+0.5f);
+	if(width<1||width>16384){
+		fprintf(stderr,"gen-bootlogo: %s is too wide for its height\n",argv[1]);
+		return 1;
+	}
+	area=(size_t)width*height;
 	rasterizer=nsvgCreateRasterizer();
-	pixels=malloc((size_t)size*size*4);
-	coverage=malloc((size_t)size*size);
+	pixels=malloc(area*4);
+	coverage=malloc(area);
 	if(!rasterizer||!pixels||!coverage){
 		fprintf(stderr,"gen-bootlogo: out of memory\n");
 		return 1;
@@ -122,12 +130,12 @@ int main(int argc,char**argv){
 		}
 		for(other=image->shapes;other;other=other->next)
 			if(other!=shape)other->flags&=(char)~NSVG_FLAGS_VISIBLE;
-		memset(pixels,0,(size_t)size*size*4);
-		nsvgRasterize(rasterizer,image,0,0,(float)size/image->width,pixels,(int)size,(int)size,(int)size*4);
+		memset(pixels,0,area*4);
+		nsvgRasterize(rasterizer,image,0,0,(float)height/image->height,pixels,(int)width,(int)height,(int)width*4);
 		for(other=image->shapes;other;other=other->next)other->flags|=NSVG_FLAGS_VISIBLE;
-		for(size_t i=0;i<(size_t)size*size;i++)coverage[i]=pixels[i*4+3];
+		for(size_t i=0;i<area;i++)coverage[i]=pixels[i*4+3];
 		colors[count]=shape_color(shape)|0xFF000000U;
-		if(pack(coverage,(size_t)size*size,&layers[count])){
+		if(pack(coverage,area,&layers[count])){
 			fprintf(stderr,"gen-bootlogo: out of memory\n");
 			return 1;
 		}
@@ -141,7 +149,7 @@ int main(int argc,char**argv){
 		fprintf(stderr,"gen-bootlogo: %s: %s\n",argv[2],strerror(errno));
 		return 1;
 	}
-	int bad=fwrite("AUXLOGO1",1,8,file)!=8||put32(file,size)||put32(file,count);
+	int bad=fwrite("AUXLOGO2",1,8,file)!=8||put32(file,width)||put32(file,height)||put32(file,count);
 	for(uint32_t i=0;i<count&&!bad;i++)bad=put32(file,colors[i])||put32(file,(uint32_t)layers[i].length);
 	for(uint32_t i=0;i<count&&!bad;i++)bad=fwrite(layers[i].data,1,layers[i].length,file)!=layers[i].length;
 	if(fclose(file)||bad){

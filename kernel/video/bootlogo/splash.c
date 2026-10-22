@@ -3,11 +3,15 @@
 /*
  * The boot logo on screen. It is drawn still on whatever display is up
  * before the first console, turns from a kernel thread once tasks run, and
- * follows a display that replaces the firmware's. The first interface asks
- * it to leave through the window device: it slows to rest upright where the
- * interface draws the same logo, or shrinks away, and the interface fades in
- * over it. While it is up the screen console shows only warnings and worse;
- * every message still reaches the log and the serial consoles.
+ * follows a display that replaces the firmware's.
+ *
+ * The first interface takes the screen over through the window device. As it
+ * starts, it asks for the reveal: the logo slows to rest upright, then moves
+ * left as the wordmark comes out from behind it. Once the interface is
+ * painted it asks the logo to leave: the wordmark fades while the logo flies
+ * to where the interface draws the same logo, or the whole lockup shrinks
+ * away. While the logo is up the screen console shows only warnings and
+ * worse; every message still reaches the log and the serial consoles.
  */
 
 #define TAG "bootlogo"
@@ -33,16 +37,34 @@
 
 #define BOOTLOGO_FRAME_MS 33U
 #define BOOTLOGO_TURN_MS 2400U
-#define BOOTLOGO_EXIT_MS 480U
+#define BOOTLOGO_SETTLE_MS 320U
+#define BOOTLOGO_REVEAL_MS 420U
+/* The lockup stays this long at least, so it is seen even when the interface is quick. */
+#define BOOTLOGO_HOLD_MS 320U
+#define BOOTLOGO_LEAVE_MS 520U
 /* Nothing took the screen over (a text-only boot, or the interface died): give it back to the console. */
 #define BOOTLOGO_TIMEOUT_MS 60000U
+/* The lockup's gap is 25.6 of the logo's 96 units, as data/icons draws them side by side. */
+#define BOOTLOGO_GAP_NUM 4
+#define BOOTLOGO_GAP_DEN 15
 
 typedef enum bootlogo_state{
 	BOOTLOGO_TURNING,
+	BOOTLOGO_SETTLING,
+	BOOTLOGO_REVEALING,
+	BOOTLOGO_SHOWN,
 	BOOTLOGO_LEAVING,
 	BOOTLOGO_LEFT,
 	BOOTLOGO_DONE,
 }bootlogo_state;
+
+enum{BOOTLOGO_ART_LOGO,BOOTLOGO_ART_WORDMARK,BOOTLOGO_ARTS};
+
+/* The lockup of logo and wordmark, centred on the screen: where each sits at rest. */
+typedef struct bootlogo_lockup{
+	bootlogo_pose logo;
+	bootlogo_pose wordmark;
+}bootlogo_lockup;
 
 typedef struct bootlogo_splash{
 	device*display;
@@ -51,17 +73,21 @@ typedef struct bootlogo_splash{
 	uint32_t width;
 	uint32_t height;
 	uint32_t rest_side;
-	bootlogo_masks masks;
-	bootlogo_pose pose;
+	bootlogo_masks logo;
+	bootlogo_masks wordmark;
+	bootlogo_art arts[BOOTLOGO_ARTS];
+	area box;
 	bool drawn;
 	uint32_t*frame;
 	size_t frame_capacity;
 	bootlogo_state state;
 	uint64_t start_ms;
-	uint64_t exit_ms;
+	uint64_t phase_ms;
 	uint64_t deadline_ms;
-	bootlogo_pose exit_from;
-	bootlogo_pose exit_to;
+	uint32_t settle_from;
+	bool exit_requested;
+	/* Where the logo comes to rest, side 0 to shrink the lockup away. */
+	bootlogo_pose target;
 }bootlogo_splash;
 
 static bootlogo_splash splash;
@@ -86,6 +112,10 @@ static void splash_lock_drop(void){
 	if(sched_is_enabled())mutex_unlock(&splash_lock);
 }
 
+static uint64_t splash_now(void){
+	return sched_is_enabled()?timer_read_milliseconds():0;
+}
+
 static color bootlogo_color(uint32_t argb){
 	return (color){.alpha=(uint8_t)(argb>>24),.red=(uint8_t)(argb>>16),.green=(uint8_t)(argb>>8),.blue=(uint8_t)argb};
 }
@@ -101,22 +131,145 @@ uint32_t bootlogo_geometry(uint32_t width,uint32_t height,uint32_t*x,uint32_t*y)
 	return side;
 }
 
+static bootlogo_pose splash_pose(int64_t x,int64_t y,int64_t side,uint32_t angle,uint32_t alpha){
+	return (bootlogo_pose){.x=x,.y=y,.side=side,.angle=angle,.alpha=alpha,.clip_left=BOOTLOGO_NO_CLIP};
+}
+
 static bootlogo_pose splash_rest_pose(uint32_t angle){
-	uint32_t x,y,side=bootlogo_geometry(splash.width,splash.height,&x,&y);
-	return (bootlogo_pose){
-		.x=((int64_t)x<<16)+((int64_t)side<<15),
-		.y=((int64_t)y<<16)+((int64_t)side<<15),
-		.side=(int64_t)side<<16,
-		.angle=angle,
-		.alpha=256,
+	return splash_pose(
+		(int64_t)splash.width<<15,(int64_t)splash.height<<15,(int64_t)splash.rest_side<<16,angle,256
+	);
+}
+
+/* The lockup no wider than nine tenths of the screen; without a wordmark, the logo alone at the centre. */
+static bootlogo_lockup splash_lockup(void){
+	int64_t side=(int64_t)splash.rest_side<<16,gap=0,text=0,total,limit,left;
+	if(splash.wordmark.count&&splash.wordmark.height){
+		text=side*splash.wordmark.width/splash.wordmark.height;
+		gap=side*BOOTLOGO_GAP_NUM/BOOTLOGO_GAP_DEN;
+	}
+	total=side+gap+text;
+	limit=((int64_t)splash.width<<16)*9/10;
+	if(total>limit){
+		side=side*limit/total,gap=gap*limit/total,text=text*limit/total;
+		total=limit;
+	}
+	left=(((int64_t)splash.width<<16)-total)/2;
+	return (bootlogo_lockup){
+		.logo=splash_pose(left+side/2,(int64_t)splash.height<<15,side,0,256),
+		.wordmark=splash_pose(left+side+gap+text/2,(int64_t)splash.height<<15,side,0,text?256:0),
 	};
 }
 
-/* What a pose can touch: the drawing stays within 0.4 of the side from its centre whatever the angle. */
-static void splash_pose_box(const bootlogo_pose*pose,area*box){
-	int64_t reach=pose->side*7/16+(2<<16);
-	int64_t left=(pose->x-reach)>>16,top=(pose->y-reach)>>16;
-	int64_t right=(pose->x+reach+0xFFFF)>>16,bottom=(pose->y+reach+0xFFFF)>>16;
+/* 16.16 progress through a phase of length duration. */
+static int64_t splash_progress(uint64_t elapsed,uint32_t duration){
+	return elapsed>=duration?65536:(int64_t)(elapsed*65536U/duration);
+}
+
+/* Ease in and out: 3p^2 - 2p^3. */
+static int64_t splash_ease_both(int64_t p){
+	return (p*p>>16)*(3*65536-2*p)>>16;
+}
+
+/* Ease out: 1 - (1 - p)^3. */
+static int64_t splash_ease_out(int64_t p){
+	int64_t rest=65536-p;
+	return 65536-(rest*rest>>16)*rest/65536;
+}
+
+static int64_t splash_between(int64_t from,int64_t to,int64_t eased){
+	return from+(to-from)*eased/65536;
+}
+
+static bootlogo_pose splash_pose_between(const bootlogo_pose*from,const bootlogo_pose*to,int64_t eased){
+	return splash_pose(
+		splash_between(from->x,to->x,eased),splash_between(from->y,to->y,eased),
+		splash_between(from->side,to->side,eased),to->angle,
+		(uint32_t)splash_between(from->alpha,to->alpha,eased)
+	);
+}
+
+/* The turn eased over each revolution. */
+static uint32_t splash_turn_angle(uint64_t elapsed){
+	return (uint32_t)splash_ease_both(splash_progress(elapsed%BOOTLOGO_TURN_MS,BOOTLOGO_TURN_MS))&(BOOTLOGO_TURN-1U);
+}
+
+/* The way out: the wordmark fades early while the logo flies, or the lockup shrinks away as one. */
+static void splash_leaving(int64_t p,bootlogo_pose*logo,bootlogo_pose*wordmark){
+	bootlogo_lockup lockup=splash_lockup();
+	int64_t eased=splash_ease_out(p);
+	if(splash.target.side){
+		int64_t fade=p*5/3>65536?65536:p*5/3;
+		*logo=splash_pose_between(&lockup.logo,&splash.target,eased);
+		*wordmark=lockup.wordmark;
+		wordmark->alpha=(uint32_t)(lockup.wordmark.alpha*(65536-fade)>>16);
+	}else{
+		int64_t centre=(int64_t)splash.width<<15,scale=65536-eased*2/5;
+		*logo=lockup.logo,*wordmark=lockup.wordmark;
+		logo->x=centre+(logo->x-centre)*scale/65536,logo->side=logo->side*scale/65536;
+		wordmark->x=centre+(wordmark->x-centre)*scale/65536,wordmark->side=wordmark->side*scale/65536;
+		logo->alpha=(uint32_t)(256*(65536-eased)>>16),wordmark->alpha=(uint32_t)(wordmark->alpha*(65536-eased)>>16);
+	}
+}
+
+/* Moves the state on with time and poses the artworks for now; false when nothing changed since the last frame. */
+static bool splash_advance_locked(uint64_t now){
+	bootlogo_pose*logo=&splash.arts[BOOTLOGO_ART_LOGO].pose,*wordmark=&splash.arts[BOOTLOGO_ART_WORDMARK].pose;
+	bootlogo_lockup lockup=splash_lockup();
+	uint64_t elapsed=now-splash.phase_ms;
+	int64_t p;
+	*wordmark=lockup.wordmark,wordmark->alpha=0;
+	switch(splash.state){
+		case BOOTLOGO_TURNING:
+			*logo=splash_rest_pose(splash_turn_angle(now-splash.start_ms));
+			return true;
+		case BOOTLOGO_SETTLING:
+			p=splash_ease_out(splash_progress(elapsed,BOOTLOGO_SETTLE_MS));
+			*logo=splash_rest_pose(
+				(uint32_t)(splash.settle_from+(int64_t)(BOOTLOGO_TURN-splash.settle_from)*p/65536)&(BOOTLOGO_TURN-1U)
+			);
+			if(elapsed>=BOOTLOGO_SETTLE_MS)splash.state=BOOTLOGO_REVEALING,splash.phase_ms=now;
+			return true;
+		case BOOTLOGO_REVEALING:{
+			bootlogo_pose rest=splash_rest_pose(0),start=lockup.wordmark;
+			p=splash_ease_both(splash_progress(elapsed,BOOTLOGO_REVEAL_MS));
+			*logo=splash_pose_between(&rest,&lockup.logo,p);
+			/* The wordmark comes out from behind the logo: nothing of it left of the logo's edge. */
+			if(lockup.wordmark.alpha){
+				start.x-=lockup.wordmark.side*splash.wordmark.width/splash.wordmark.height/5;
+				start.alpha=0;
+				*wordmark=splash_pose_between(&start,&lockup.wordmark,p);
+			}
+			wordmark->clip_left=logo->x+logo->side/2;
+			if(elapsed>=BOOTLOGO_REVEAL_MS)splash.state=BOOTLOGO_SHOWN,splash.phase_ms=now;
+			return true;
+		}
+		case BOOTLOGO_SHOWN:
+			*logo=lockup.logo,*wordmark=lockup.wordmark;
+			if(splash.exit_requested&&elapsed>=BOOTLOGO_HOLD_MS){
+				splash.state=BOOTLOGO_LEAVING,splash.phase_ms=now;
+				return true;
+			}
+			return !splash.drawn;
+		case BOOTLOGO_LEAVING:
+			splash_leaving(splash_progress(elapsed,BOOTLOGO_LEAVE_MS),logo,wordmark);
+			if(elapsed>=BOOTLOGO_LEAVE_MS)splash.state=BOOTLOGO_LEFT;
+			return true;
+		case BOOTLOGO_LEFT:
+			splash_leaving(65536,logo,wordmark);
+			return !splash.drawn;
+		default:return false;
+	}
+}
+
+/* What an artwork can touch: a turning logo stays within 0.4 of its side from the centre. */
+static void splash_art_box(const bootlogo_art*art,area*box){
+	const bootlogo_pose*pose=&art->pose;
+	int64_t across,down=pose->side/2+(2<<16);
+	if(art->masks==&splash.logo)across=down=pose->side*7/16+(2<<16);
+	else across=pose->side*art->masks->width/art->masks->height/2+(2<<16);
+	int64_t left=(pose->x-across)>>16,top=(pose->y-down)>>16;
+	int64_t right=(pose->x+across+0xFFFF)>>16,bottom=(pose->y+down+0xFFFF)>>16;
 	if(left<0)left=0;
 	if(top<0)top=0;
 	if(right>(int64_t)splash.width)right=splash.width;
@@ -124,6 +277,22 @@ static void splash_pose_box(const bootlogo_pose*pose,area*box){
 	if(right<left)right=left;
 	if(bottom<top)bottom=top;
 	*box=(area){{(uint64_t)left,(uint64_t)top},{(uint64_t)right,(uint64_t)bottom}};
+}
+
+/* Everything the artworks that show can touch. */
+static void splash_frame_box(area*box){
+	bool any=false;
+	*box=(area){{0,0},{0,0}};
+	for(size_t i=0;i<BOOTLOGO_ARTS;i++){
+		area part;
+		if(!splash.arts[i].pose.alpha||!splash.arts[i].masks->count)continue;
+		splash_art_box(&splash.arts[i],&part);
+		if(!any)*box=part,any=true;
+		else{
+			box->s.x=MIN(box->s.x,part.s.x),box->s.y=MIN(box->s.y,part.s.y);
+			box->d.x=MAX(box->d.x,part.d.x),box->d.y=MAX(box->d.y,part.d.y);
+		}
+	}
 }
 
 /* Clears what the last frame covered and this one does not. */
@@ -144,11 +313,11 @@ static int splash_clear_outside(screen*scr,const area*old,const area*now){
 }
 
 /*
- * One frame. The screen is taken for the frame only: a display going away
- * waits at most a frame, and a layer that becomes the output (the framebuffer
- * device's) is drawn afresh.
+ * One frame of the posed artworks. The screen is taken for the frame only: a
+ * display going away waits at most a frame, and a layer that becomes the
+ * output (the framebuffer device's) is drawn afresh.
  */
-static int splash_draw_locked(const bootlogo_pose*pose){
+static int splash_draw_locked(void){
 	screen*scr;
 	area box,old;
 	size_t pixels;
@@ -156,7 +325,7 @@ static int splash_draw_locked(const bootlogo_pose*pose){
 	if(!splash.display||!(scr=display_get_screen(splash.display)))return ENODEV;
 	/* A new screen is cleared around the logo, never under it: the loader may have drawn it already. */
 	if(scr!=splash.drawn_on)splash.drawn=false;
-	splash_pose_box(pose,&box);
+	splash_frame_box(&box);
 	pixels=(size_t)(box.d.x-box.s.x)*(box.d.y-box.s.y);
 	if(pixels>splash.frame_capacity){
 		uint32_t*frame=realloc(splash.frame,pixels*sizeof(*frame));
@@ -169,21 +338,20 @@ static int splash_draw_locked(const bootlogo_pose*pose){
 	if(pixels){
 		bootlogo_compose(
 			splash.frame,box.d.x-box.s.x,(int64_t)box.s.x,(int64_t)box.s.y,
-			(uint32_t)(box.d.x-box.s.x),(uint32_t)(box.d.y-box.s.y),&splash.masks,pose,BOOTLOGO_BACKGROUND
+			(uint32_t)(box.d.x-box.s.x),(uint32_t)(box.d.y-box.s.y),splash.arts,BOOTLOGO_ARTS,BOOTLOGO_BACKGROUND
 		);
 		if((r=screen_draw_image(scr,&box.s,FORMAT_BGRA8888,splash.frame,box.d.x-box.s.x,box.d.y-box.s.y,NULL))!=0)goto done;
 	}
-	if(splash.drawn)splash_pose_box(&splash.pose,&old);
-	else old=(area){{0,0},{splash.width,splash.height}};
+	old=splash.drawn?splash.box:(area){{0,0},{splash.width,splash.height}};
 	if((r=splash_clear_outside(scr,&old,&box))!=0)goto done;
 	if((r=screen_flush(scr))!=0)goto done;
-	splash.pose=*pose,splash.drawn=true,splash.drawn_on=scr;
+	splash.box=box,splash.drawn=true,splash.drawn_on=scr;
 done:
 	display_put_screen(scr);
 	return r;
 }
 
-/* Takes a display that has none: sizes the logo for it and draws it still. */
+/* Takes a display that has none: sizes the artworks for it and draws the moment it is at. */
 static int splash_attach_locked(device*dev){
 	screen*scr;
 	screen_info info;
@@ -198,19 +366,22 @@ static int splash_attach_locked(device*dev){
 	splash.width=(uint32_t)info.width,splash.height=(uint32_t)info.height;
 	side=bootlogo_geometry(splash.width,splash.height,NULL,NULL);
 	if(side!=splash.rest_side){
-		bootlogo_masks_free(&splash.masks);
-		if((r=bootlogo_masks_build(&splash.masks,side))!=0){
+		bootlogo_masks_free(&splash.logo);
+		bootlogo_masks_free(&splash.wordmark);
+		if((r=bootlogo_masks_build(&splash.logo,bootlogo_data,bootlogo_data_len,side))!=0){
 			log_warn("cannot build the logo: %s",strerror(r));
 			return r;
 		}
+		/* Without its wordmark the logo still shows, alone. */
+		if((r=bootlogo_masks_build(&splash.wordmark,bootlogo_wordmark_data,bootlogo_wordmark_data_len,side))!=0)
+			log_warn("cannot build the wordmark: %s",strerror(r));
 		splash.rest_side=side;
 	}
+	splash.arts[BOOTLOGO_ART_LOGO].masks=&splash.logo;
+	splash.arts[BOOTLOGO_ART_WORDMARK].masks=&splash.wordmark;
 	splash.display=dev,splash.drawn=false,splash.drawn_on=NULL;
-	if(splash.state==BOOTLOGO_TURNING){
-		bootlogo_pose pose=splash_rest_pose(splash.pose.angle);
-		return splash_draw_locked(&pose);
-	}
-	return 0;
+	(void)splash_advance_locked(splash_now());
+	return splash_draw_locked();
 }
 
 void bootlogo_show_early(void){
@@ -266,41 +437,22 @@ static void splash_finish_locked(bool console){
 		display_put_screen(scr);
 	}
 	splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false;
-	bootlogo_masks_free(&splash.masks);
+	bootlogo_masks_free(&splash.logo);
+	bootlogo_masks_free(&splash.wordmark);
 	free(splash.frame);
 	splash.frame=NULL,splash.frame_capacity=0;
 	if(console)splash_restore_consoles();
 }
 
-/* Ease in and out over each turn: 3p^2 - 2p^3, p and the result 16.16. */
-static uint32_t splash_ease_turn(uint64_t elapsed){
-	uint64_t p=(elapsed%BOOTLOGO_TURN_MS)*65536U/BOOTLOGO_TURN_MS;
-	uint64_t p2=p*p>>16;
-	return (uint32_t)(p2*(3U*65536U-2U*p)>>16)&(BOOTLOGO_TURN-1U);
-}
-
-/* Ease out: 1 - (1 - p)^3. */
-static int64_t splash_ease_exit(uint64_t elapsed){
-	int64_t rest=65536-(int64_t)(elapsed>=BOOTLOGO_EXIT_MS?65536U:elapsed*65536U/BOOTLOGO_EXIT_MS);
-	return 65536-(rest*rest>>16)*rest/65536;
-}
-
-static int64_t splash_between(int64_t from,int64_t to,int64_t eased){
-	return from+(to-from)*eased/65536;
-}
-
-static bootlogo_pose splash_exit_pose(uint64_t elapsed){
-	int64_t eased=splash_ease_exit(elapsed);
-	const bootlogo_pose*from=&splash.exit_from,*to=&splash.exit_to;
-	uint32_t angle=from->angle&(BOOTLOGO_TURN-1U);
-	/* Slows to rest upright: the remaining part of the turn, eased. */
-	return (bootlogo_pose){
-		.x=splash_between(from->x,to->x,eased),
-		.y=splash_between(from->y,to->y,eased),
-		.side=splash_between(from->side,to->side,eased),
-		.angle=(uint32_t)(angle+(int64_t)(BOOTLOGO_TURN-angle)*eased/65536)&(BOOTLOGO_TURN-1U),
-		.alpha=(uint32_t)splash_between(from->alpha,to->alpha,eased),
-	};
+/* From turning to the reveal: the logo first slows to rest upright. */
+static void splash_settle_locked(uint64_t now){
+	if(splash.state!=BOOTLOGO_TURNING)return;
+	if(!splash.display||!splash.drawn){
+		splash.state=BOOTLOGO_SHOWN,splash.phase_ms=now;
+		return;
+	}
+	splash.settle_from=splash.arts[BOOTLOGO_ART_LOGO].pose.angle&(BOOTLOGO_TURN-1U);
+	splash.state=BOOTLOGO_SETTLING,splash.phase_ms=now;
 }
 
 static int bootlogo_thread(void*unused){
@@ -323,59 +475,48 @@ static int bootlogo_thread(void*unused){
 			splash_lock_drop();
 			break;
 		}
-		if(splash.state==BOOTLOGO_TURNING&&splash.display){
-			bootlogo_pose pose=splash_rest_pose(splash_ease_turn(now-splash.start_ms));
-			(void)splash_draw_locked(&pose);
-		}else if(splash.state==BOOTLOGO_LEAVING){
-			uint64_t elapsed=now-splash.exit_ms;
-			bootlogo_pose pose=splash_exit_pose(elapsed);
-			if(splash.display)(void)splash_draw_locked(&pose);
-			if(elapsed>=BOOTLOGO_EXIT_MS)splash.state=BOOTLOGO_LEFT;
-		}
+		/* No screen to draw on: time still moves the logo along, so a caller waiting on it returns. */
+		if(splash_advance_locked(now)&&splash.display)(void)splash_draw_locked();
 		splash_lock_drop();
 		task_msleep(BOOTLOGO_FRAME_MS);
 	}
 	return 0;
 }
 
-int bootlogo_exit(int64_t x,int64_t y,uint32_t side){
-	uint64_t waited=0;
+int bootlogo_reveal(void){
 	splash_lock_take();
-	if(splash.state!=BOOTLOGO_TURNING){
+	if(splash.state==BOOTLOGO_TURNING)log_info("logo reveals its wordmark");
+	splash_settle_locked(splash_now());
+	splash_lock_drop();
+	return 0;
+}
+
+int bootlogo_exit(int64_t x,int64_t y,uint32_t side){
+	uint64_t waited=0,limit;
+	splash_lock_take();
+	if(splash.state>=BOOTLOGO_LEFT){
 		splash_lock_drop();
 		return 0;
 	}
-	if(!splash.display||!splash.drawn){
-		splash.state=BOOTLOGO_LEFT;
-		splash.deadline_ms=timer_read_milliseconds()+BOOTLOGO_TIMEOUT_MS;
-		splash_lock_drop();
-		return 0;
-	}
-	splash.exit_from=splash.pose;
 	if(side)log_info("logo comes to rest at %"FMT_64",%"FMT_64", %"FMT_U32" square",x,y,side);
 	else log_info("logo shrinks away");
-	if(side)splash.exit_to=(bootlogo_pose){
-		.x=(x<<16)+((int64_t)side<<15),.y=(y<<16)+((int64_t)side<<15),
-		.side=(int64_t)side<<16,.alpha=256,
-	};
-	else{
-		splash.exit_to=splash.pose;
-		splash.exit_to.side=splash.pose.side*3/5,splash.exit_to.alpha=0;
-	}
-	splash.exit_ms=timer_read_milliseconds();
-	splash.deadline_ms=splash.exit_ms+BOOTLOGO_TIMEOUT_MS;
-	splash.state=BOOTLOGO_LEAVING;
+	splash.target=side?splash_pose((x<<16)+((int64_t)side<<15),(y<<16)+((int64_t)side<<15),(int64_t)side<<16,0,256):
+		(bootlogo_pose){0};
+	splash.exit_requested=true;
+	splash_settle_locked(splash_now());
+	splash.deadline_ms=splash_now()+BOOTLOGO_TIMEOUT_MS;
 	splash_lock_drop();
 	/* The thread draws the way out; wait for it, but not past a few of its lengths. */
+	limit=(BOOTLOGO_SETTLE_MS+BOOTLOGO_REVEAL_MS+BOOTLOGO_HOLD_MS+BOOTLOGO_LEAVE_MS)*4U;
 	for(;;){
 		bootlogo_state state;
 		task_msleep(BOOTLOGO_FRAME_MS);
 		waited+=BOOTLOGO_FRAME_MS;
 		splash_lock_take();
 		state=splash.state;
-		if(state==BOOTLOGO_LEAVING&&waited>=BOOTLOGO_EXIT_MS*4U)splash.state=state=BOOTLOGO_LEFT;
+		if(state<BOOTLOGO_LEFT&&waited>=limit)splash.state=state=BOOTLOGO_LEFT;
 		splash_lock_drop();
-		if(state!=BOOTLOGO_LEAVING)break;
+		if(state>=BOOTLOGO_LEFT)break;
 	}
 	return 0;
 }
@@ -398,7 +539,7 @@ static int bootlogo_display_added(device*dev){
 	/* A native display replaces the firmware's framebuffer, even one that never retires it. */
 	if(splash.display&&splash.display!=dev&&splash_firmware_display(splash.display)&&!splash_firmware_display(dev))
 		splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false;
-	r=splash.state<BOOTLOGO_LEFT?splash_attach_locked(dev):EALREADY;
+	r=splash.state<BOOTLOGO_DONE?splash_attach_locked(dev):EALREADY;
 	splash_lock_drop();
 	return r==EALREADY||r==ENODEV?0:r;
 }

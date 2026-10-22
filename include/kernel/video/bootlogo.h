@@ -18,9 +18,15 @@ extern bool bootlogo_wanted(void);
 /* The lowest level the screen console prints while the logo is up. */
 extern log_level bootlogo_console_level(void);
 /*
- * Moves the logo onto the square side x side at (x,y) on the output, slowing
- * its turn to rest upright there, or with side 0 shrinks it away; returns once
- * it has. The interface then draws over it and calls bootlogo_done().
+ * Starts the reveal as the interface starts: the logo slows to rest upright,
+ * then moves aside for the wordmark. Returns at once.
+ */
+extern int bootlogo_reveal(void);
+/*
+ * Revealed first if it was not, the wordmark fades and the logo moves onto the
+ * square side x side at (x,y) on the output, or with side 0 the lockup shrinks
+ * away; returns once it has. The interface then draws over it and calls
+ * bootlogo_done().
  */
 extern int bootlogo_exit(int64_t x,int64_t y,uint32_t side);
 /* The interface covers the screen: stop drawing the logo and clear it away. */
