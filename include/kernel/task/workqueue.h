@@ -60,6 +60,15 @@ struct delayed_work{
 }while(0)
 #define INIT_DELAYED_WORK(_d,_fn) delayed_work_init((_d),(_fn))
 
+// the function a delayed work item's timer runs, for DECLARE_DELAYED_WORK
+extern void delayed_work_timer_fn(ktimer*timer);
+// a work item, or a delayed one, defined ready to queue
+#define DECLARE_WORK(_name,_fn) work_struct _name={.func=(_fn)}
+#define DECLARE_DELAYED_WORK(_name,_fn) delayed_work _name={\
+	.work={.func=(_fn)},\
+	.timer=ktimer_initiator(delayed_work_timer_fn),\
+}
+
 #define container_of_work(_w,_type,_member) container_of((_w),_type,_member)
 // the delayed_work a work function was given the work_struct of
 #define to_delayed_work(_w) container_of((_w),delayed_work,work)

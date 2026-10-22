@@ -64,8 +64,6 @@ ipv6_resolution*ipv6_resolutions;
 size_t ipv6_neighbor_count;
 size_t ipv6_resolution_count;
 size_t ipv6_pending_count;
-wait_queue ipv6_pending_wait=wait_queue_initiator("ndp-retry");
-task*ipv6_retry_task;
 
 spinlock ipv6_fragment_lock=spinlock_initiator;
 ipv6_fragment_queue*ipv6_fragments;

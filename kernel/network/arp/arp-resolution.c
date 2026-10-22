@@ -26,7 +26,7 @@
 #include<kernel/net/ipv4.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/task/task.h>
-#include<kernel/task/handoff.h>
+#include<kernel/task/workqueue.h>
 #include "arp.h"
 
 #define ARP_REQUEST_RETRIES 3U
@@ -71,8 +71,9 @@ static spinlock arp_pending_lock=spinlock_initiator;
 static arp_resolution*arp_resolutions;
 static size_t arp_resolution_count;
 static size_t arp_pending_count;
-static wait_queue arp_pending_wait=wait_queue_initiator("arp-retry");
-static task*arp_retry_task;
+static void arp_retry(work_struct*work);
+// runs every ARP_REQUEST_WAIT_MS while a resolution is pending, and not otherwise
+static DECLARE_DELAYED_WORK(arp_retry_work,arp_retry);
 
 static bool arp_protocol_address_valid(uint32_t address){
 	return address&&address!=htonl(INADDR_BROADCAST)&&
@@ -260,71 +261,79 @@ int ipv4_arp_queue_packet(net_device*dev,uint32_t source,uint32_t address,const 
 	spinlock_unlock(&arp_pending_lock);
 	arp_resolution_free(allocated);
 	if(arp_cache_lookup(dev,address,hardware,NULL)==0)arp_pending_flush(dev,address);
-	else if(first)(void)arp_send_request(dev,source,address);
+	else if(first){
+		(void)arp_send_request(dev,source,address);
+		// asked again, or given up on, from now on until it is answered
+		(void)schedule_delayed_work(&arp_retry_work,ARP_REQUEST_WAIT_MS);
+	}
 	return 0;
 }
 
-static int arp_retry_worker(void*arg){
-	struct arp_retry_request{
+/*
+ * Each pending resolution answered by now sends what waited for it, one
+ * asked often enough is given up on, and each other one is asked again;
+ * then the same once more in a while, while any is left.
+ */
+static void arp_retry(work_struct*work){
+	// a work item runs once at a time, so these need not be on the stack
+	static struct arp_retry_request{
 		net_device*dev;
 		uint32_t source;
 		uint32_t address;
 	}requests[ARP_RESOLUTION_MAX];
 	arp_resolution*resolution,*completed=NULL,*expired=NULL;
-	size_t count;
-	(void)arg;
-	for(;;){
-		(void)sched_handoff_wait(&arp_pending_wait,NULL,NULL,ARP_REQUEST_WAIT_MS);
-		count=0;
-		spinlock_lock(&arp_pending_lock);
-		for(arp_resolution**at=&arp_resolutions;*at;){
-			uint8_t hardware[ETH_ALEN];
-			resolution=*at;
-			if(arp_cache_lookup(resolution->dev,resolution->address,hardware,NULL)==0){
-				*at=resolution->next;
-				resolution->next=completed;
-				completed=resolution;
-				arp_resolution_count--;
-				arp_pending_count-=resolution->count;
-				continue;
-			}
-			if(resolution->retries>=ARP_REQUEST_RETRIES){
-				*at=resolution->next;
-				resolution->next=expired;
-				expired=resolution;
-				arp_resolution_count--;
-				arp_pending_count-=resolution->count;
-				continue;
-			}
-			resolution->retries++;
-			if(count<ARRAY_SIZE(requests)){
-				requests[count].dev=netdev_get(resolution->dev);
-				requests[count].source=resolution->source;
-				requests[count].address=resolution->address;
-				if(requests[count].dev)count++;
-			}
-			at=&resolution->next;
+	size_t count=0;
+	bool more;
+	(void)work;
+	spinlock_lock(&arp_pending_lock);
+	for(arp_resolution**at=&arp_resolutions;*at;){
+		uint8_t hardware[ETH_ALEN];
+		resolution=*at;
+		if(arp_cache_lookup(resolution->dev,resolution->address,hardware,NULL)==0){
+			*at=resolution->next;
+			resolution->next=completed;
+			completed=resolution;
+			arp_resolution_count--;
+			arp_pending_count-=resolution->count;
+			continue;
 		}
-		spinlock_unlock(&arp_pending_lock);
-		while(completed){
-			uint8_t hardware[ETH_ALEN];
-			resolution=completed;
-			completed=completed->next;
-			if(arp_cache_lookup(resolution->dev,resolution->address,hardware,NULL)==0)
-				arp_resolution_xmit(resolution,hardware);
-			arp_resolution_free(resolution);
+		if(resolution->retries>=ARP_REQUEST_RETRIES){
+			*at=resolution->next;
+			resolution->next=expired;
+			expired=resolution;
+			arp_resolution_count--;
+			arp_pending_count-=resolution->count;
+			continue;
 		}
-		while(expired){
-			resolution=expired;
-			expired=expired->next;
-			arp_resolution_free(resolution);
+		resolution->retries++;
+		if(count<ARRAY_SIZE(requests)){
+			requests[count].dev=netdev_get(resolution->dev);
+			requests[count].source=resolution->source;
+			requests[count].address=resolution->address;
+			if(requests[count].dev)count++;
 		}
-		for(size_t i=0;i<count;i++){
-			(void)arp_send_request(requests[i].dev,requests[i].source,requests[i].address);
-			netdev_put(requests[i].dev);
-		}
+		at=&resolution->next;
 	}
-	return 0;
+	more=arp_resolutions!=NULL;
+	spinlock_unlock(&arp_pending_lock);
+	while(completed){
+		uint8_t hardware[ETH_ALEN];
+		resolution=completed;
+		completed=completed->next;
+		if(arp_cache_lookup(resolution->dev,resolution->address,hardware,NULL)==0)
+			arp_resolution_xmit(resolution,hardware);
+		arp_resolution_free(resolution);
+	}
+	while(expired){
+		resolution=expired;
+		expired=expired->next;
+		arp_resolution_free(resolution);
+	}
+	for(size_t i=0;i<count;i++){
+		(void)arp_send_request(requests[i].dev,requests[i].source,requests[i].address);
+		netdev_put(requests[i].dev);
+	}
+	if(more)(void)schedule_delayed_work(&arp_retry_work,ARP_REQUEST_WAIT_MS);
 }
 
 int ipv4_arp_resolve(net_device*dev,uint32_t source,uint32_t address,uint8_t hardware[ETH_ALEN],bool nonblock){
@@ -406,15 +415,5 @@ static net_packet_handler arp_packet_handler={
 static void arp_packet_init(void){
 	int r=net_packet_handler_register(&arp_packet_handler);
 	if(r&&r!=EEXIST)log_warn("register ARP packet handler failed: %s",strerror(r));
-	arp_retry_task=task_create_kernel_ex("arp-retry",arp_retry_worker,NULL,TASK_PRIORITY_DEFAULT,false);
-	if(unlikely(!arp_retry_task)){
-		log_warn("create ARP retry worker failed: %s",strerror(errno?:ENOMEM));
-		return;
-	}
-	if((r=task_start(arp_retry_task))!=0){
-		log_warn("start ARP retry worker failed: %s",strerror(r));
-		task_free(arp_retry_task);
-		arp_retry_task=NULL;
-	}
 }
 KERNEL_CONSTRUCTOR(arp_packet_init);

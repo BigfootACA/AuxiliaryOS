@@ -236,8 +236,11 @@ extern ipv6_resolution*ipv6_resolutions;
 extern size_t ipv6_neighbor_count;
 extern size_t ipv6_resolution_count;
 extern size_t ipv6_pending_count;
-extern wait_queue ipv6_pending_wait;
-extern task*ipv6_retry_task;
+// ndp.c: configuration and neighbour discovery kept up, every IPV6_MAINTENANCE_MS
+struct work_struct;
+struct delayed_work;
+extern void ipv6_maintenance(struct work_struct*work);
+extern struct delayed_work ipv6_maintenance_work;
 
 extern spinlock ipv6_fragment_lock;
 extern ipv6_fragment_queue*ipv6_fragments;
@@ -330,7 +333,6 @@ extern bool ipv6_dad_mark_duplicate(net_device*dev,const struct in6_addr*address
 extern bool ipv6_address_tentative_on_device(net_device*dev,const struct in6_addr*address);
 extern void ipv6_fragment_expire(uint64_t now);
 extern void ipv6_config_maintenance(void);
-extern int ipv6_ndp_retry_worker(void*arg);
 extern int ipv6_ndp_input(
 	net_device*dev,const struct ipv6hdr*ip,const void*packet,size_t length,
 	const net_packet_info*packet_info

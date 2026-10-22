@@ -23,11 +23,15 @@
 #include<kernel/net/ipv6.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/task/sync.h>
-#include<kernel/task/handoff.h>
+#include<kernel/task/workqueue.h>
 #include "ipv6-private.h"
 
-int ipv6_ndp_retry_worker(void*arg){
-	struct ipv6_retry_request{
+DECLARE_DELAYED_WORK(ipv6_maintenance_work,ipv6_maintenance);
+
+// what is due of the configuration and of neighbour discovery, then again in IPV6_MAINTENANCE_MS
+void ipv6_maintenance(work_struct*work){
+	// a work item runs once at a time, so these need not be on the stack
+	static struct ipv6_retry_request{
 		net_device*dev;
 		struct in6_addr source;
 		struct in6_addr address;
@@ -35,9 +39,8 @@ int ipv6_ndp_retry_worker(void*arg){
 	ipv6_resolution*resolution,*completed=NULL,*expired=NULL;
 	uint64_t now;
 	size_t count;
-	(void)arg;
-	for(;;){
-		(void)sched_handoff_wait(&ipv6_pending_wait,NULL,NULL,IPV6_MAINTENANCE_MS);
+	(void)work;
+	{
 		ipv6_config_maintenance();
 		now=ipv6_now_ms();
 		count=0;
@@ -95,7 +98,7 @@ int ipv6_ndp_retry_worker(void*arg){
 			netdev_put(requests[i].dev);
 		}
 	}
-	return 0;
+	(void)schedule_delayed_work(&ipv6_maintenance_work,IPV6_MAINTENANCE_MS);
 }
 
 static int ipv6_ndp_option_hardware(const uint8_t*options,size_t length,uint8_t type,const uint8_t**hardware){

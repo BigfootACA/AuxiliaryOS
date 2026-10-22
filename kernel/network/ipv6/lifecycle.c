@@ -19,6 +19,7 @@
 #include<kernel/net/ipv6.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/task/task.h>
+#include<kernel/task/workqueue.h>
 #include "ipv6-private.h"
 
 void ipv6_device_cleanup(net_device*dev){
@@ -166,15 +167,6 @@ static void ipv6_init(void){
 		if(r&&r!=EEXIST)log_warn("configure IPv6 loopback failed: %s",strerror(r));
 		netdev_put(lo);
 	}
-	ipv6_retry_task=task_create_kernel_ex("ndp-retry",ipv6_ndp_retry_worker,NULL,TASK_PRIORITY_DEFAULT,false);
-	if(unlikely(!ipv6_retry_task)){
-		log_warn("create NDP retry worker failed: %s",strerror(errno?:ENOMEM));
-		return;
-	}
-	if((r=task_start(ipv6_retry_task))!=0){
-		log_warn("start NDP retry worker failed: %s",strerror(r));
-		task_free(ipv6_retry_task);
-		ipv6_retry_task=NULL;
-	}
+	(void)schedule_delayed_work(&ipv6_maintenance_work,IPV6_MAINTENANCE_MS);
 }
 KERNEL_CONSTRUCTOR(ipv6_init);

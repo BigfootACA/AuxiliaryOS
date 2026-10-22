@@ -176,7 +176,7 @@ bool cancel_work_sync(work_struct*work){
 
 /* ---------------------------------------------------------------- delayed */
 
-static void delayed_work_timer(ktimer*timer){
+void delayed_work_timer_fn(ktimer*timer){
 	delayed_work*dw=container_of(timer,delayed_work,timer);
 	uintn_t flags=spinlock_lock_irqsave(&work_lock);
 	// still waiting for its time: nobody cancelled or flushed it meanwhile
@@ -189,7 +189,7 @@ static void delayed_work_timer(ktimer*timer){
 void delayed_work_init(delayed_work*dw,work_func_t fn){
 	*dw=(delayed_work){
 		.work={.func=fn},
-		.timer=ktimer_initiator(delayed_work_timer),
+		.timer=ktimer_initiator(delayed_work_timer_fn),
 	};
 }
 
