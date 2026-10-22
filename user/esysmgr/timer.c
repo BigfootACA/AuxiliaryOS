@@ -540,6 +540,8 @@ static void timer_fire(mgr_timer*mt){
 			return;
 		}
 		if(!t->missed&&now<t->next*1000){
+			// followed as it drifts, as a clock slewed by NTP does, so only a jump counts as set
+			t->offset=offset;
 			arm_calendar(t);
 			return;
 		}
