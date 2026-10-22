@@ -857,10 +857,19 @@ static int dhcp_status_call(ipcbus_kcall*call,void*priv){
 static void dhcp_bus_init(void){
 	ipcbus_kmethod*m;
 	int r;
-	if((r=ipcbus_kmethod_create(DHCP_BUS_PATH,"DhcpStart",dhcp_start_call,NULL,&m))||
-		(r=ipcbus_kmethod_set_perm(m,0,0,0700,NULL,0)))log_error("register %s DhcpStart failed: %s",DHCP_BUS_PATH,strerror(r));
-	if((r=ipcbus_kmethod_create(DHCP_BUS_PATH,"DhcpStop",dhcp_stop_call,NULL,&m))||
-		(r=ipcbus_kmethod_set_perm(m,0,0,0700,NULL,0)))log_error("register %s DhcpStop failed: %s",DHCP_BUS_PATH,strerror(r));
+	// root's alone, or not there at all: left open to everyone, anyone could start and stop DHCP
+	if((r=ipcbus_kmethod_create(DHCP_BUS_PATH,"DhcpStart",dhcp_start_call,NULL,&m)))
+		log_error("register %s DhcpStart failed: %s",DHCP_BUS_PATH,strerror(r));
+	else if((r=ipcbus_kmethod_set_perm(m,0,0,0700,NULL,0))){
+		log_error("register %s DhcpStart failed: %s",DHCP_BUS_PATH,strerror(r));
+		ipcbus_kmethod_destroy(m);
+	}
+	if((r=ipcbus_kmethod_create(DHCP_BUS_PATH,"DhcpStop",dhcp_stop_call,NULL,&m)))
+		log_error("register %s DhcpStop failed: %s",DHCP_BUS_PATH,strerror(r));
+	else if((r=ipcbus_kmethod_set_perm(m,0,0,0700,NULL,0))){
+		log_error("register %s DhcpStop failed: %s",DHCP_BUS_PATH,strerror(r));
+		ipcbus_kmethod_destroy(m);
+	}
 	if((r=ipcbus_kmethod_create(DHCP_BUS_PATH,"DhcpStatus",dhcp_status_call,NULL,&m)))
 		log_error("register %s DhcpStatus failed: %s",DHCP_BUS_PATH,strerror(r));
 	if((r=ipcbus_kchannel_create(DHCP_BUS_PATH,"DhcpChanged",&dhcp_changes))){

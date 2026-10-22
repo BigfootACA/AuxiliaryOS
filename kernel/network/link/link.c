@@ -121,14 +121,23 @@ static int keep_locked(net_device*dev){
 	return 0;
 }
 
-// unregistered and let go of; the caller has taken it off links
-static void drop(net_device*dev){
+/*
+ * Unregistered and let go of, the caller having taken it off links: 0, or
+ * why it is registered still, kept whole and held for the caller to put
+ * back on links, so a later LinkDelete tries again rather than leave one
+ * registered that nothing made here knows of.
+ */
+static int drop(net_device*dev){
 	int r;
 	// a stop that fails leaves it registered, which is tried again
 	for(int tries=0;(r=netdev_unregister(dev))&&tries<8;tries++)task_yield();
-	if(r)log_warn("%s: cannot be taken apart: %s",dev->name,strerror(r));
+	if(r){
+		log_warn("%s: cannot be taken apart: %s",dev->name,strerror(r));
+		return r;
+	}
 	if(link_of(dev)->kind==LINK_BRIDGE)link_bridge_fini(dev);
 	netdev_put(dev);
+	return 0;
 }
 
 // a vlan made here on lower, its name in name; false when there is none
@@ -149,6 +158,7 @@ static int unlink_locked(const char*name){
 	made**at,*m;
 	net_device*peer,*back=NULL;
 	char upper[NETDEV_NAME_LEN];
+	int r;
 	for(at=&links;*at&&strcmp((*at)->dev->name,name);at=&(*at)->next);
 	if(!(m=*at))return ENOENT;
 	// the vlans on it go first, and the list with them
@@ -173,8 +183,12 @@ static int unlink_locked(const char*name){
 	if(link_of(m->dev)->kind==LINK_VLAN)link_vlan_detach(m->dev);
 	// nor from its ports, nor does it hold on to them
 	if(link_is_master(m->dev))link_ports_release(m->dev);
-	drop(m->dev);
-	free(m);
+	// still registered: on links again, cut off from all it was joined to, to be deleted again
+	if((r=drop(m->dev))){
+		m->next=links;
+		links=m;
+		nlinks++;
+	}else free(m);
 	// a veth's other end goes with it, and the reference each end held of the other
 	if(peer){
 		char other[NETDEV_NAME_LEN];
@@ -182,7 +196,7 @@ static int unlink_locked(const char*name){
 		netdev_put(peer);
 		(void)unlink_locked(other);
 	}
-	return 0;
+	return r;
 }
 
 // 0 for a name a new link may have, EINVAL for none a link could, EEXIST for one taken
@@ -416,9 +430,13 @@ static void link_bus_init(void){
 	for(size_t i=0;i<sizeof(methods)/sizeof(*methods);i++){
 		ipcbus_kmethod*m;
 		int r;
-		if((r=ipcbus_kmethod_create(LINK_BUS_PATH,methods[i].name,methods[i].fn,NULL,&m))||
-			(methods[i].root&&(r=ipcbus_kmethod_set_perm(m,0,0,0700,NULL,0))))
+		if((r=ipcbus_kmethod_create(LINK_BUS_PATH,methods[i].name,methods[i].fn,NULL,&m)))
 			log_error("register %s %s failed: %s",LINK_BUS_PATH,methods[i].name,strerror(r));
+		// root's alone, or not there at all, rather than open to everyone
+		else if(methods[i].root&&(r=ipcbus_kmethod_set_perm(m,0,0,0700,NULL,0))){
+			log_error("register %s %s failed: %s",LINK_BUS_PATH,methods[i].name,strerror(r));
+			ipcbus_kmethod_destroy(m);
+		}
 	}
 }
 REGISTER_TASK_INIT(link_bus_init);
