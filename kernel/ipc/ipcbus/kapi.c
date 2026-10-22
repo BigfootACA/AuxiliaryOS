@@ -62,8 +62,7 @@ static int kernel_describe(ipcbus_entry*e,ipcbus_pvalue**slot,const void*data,si
 	ipcbus_pvalue*value=NULL;
 	int r;
 	if(len&&(r=kernel_value(data,len,&value)))return r;
-	ipcbus_describe(e,slot,value);
-	return 0;
+	return ipcbus_describe(e,slot,value,NULL);
 }
 
 int ipcbus_kchannel_describe(ipcbus_kchannel*ch,const void*data,size_t len){

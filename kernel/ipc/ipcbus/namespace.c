@@ -90,6 +90,34 @@ void ipcbus_name_uncharge(ipcbus_charge*charge){
 	*charge=(ipcbus_charge){0};
 }
 
+int ipcbus_charge_grow(ipcbus_charge*charge,uint32_t weight){
+	typeof(makers[0])*slot;
+	int r=0;
+	if(!charge->uid||!weight)return 0;
+	spinlock_lock(&ipcbus_ns_lock);
+	// the name it holds keeps the user's slot
+	if(!(slot=maker_slot_locked(charge->uid,false))||slot->count+weight>IPCBUS_ENTRIES_UID_MAX||charge->weight+weight<weight)r=EDQUOT;
+	else{
+		slot->count+=weight;
+		charge->weight+=weight;
+	}
+	spinlock_unlock(&ipcbus_ns_lock);
+	return r;
+}
+
+void ipcbus_charge_shrink(ipcbus_charge*charge,uint32_t weight){
+	typeof(makers[0])*slot;
+	if(!charge->uid||!weight)return;
+	spinlock_lock(&ipcbus_ns_lock);
+	// one taken over uncounted, as a persistent property's value may be, gives back what there is
+	if(weight>charge->weight)weight=charge->weight;
+	if((slot=maker_slot_locked(charge->uid,false))&&!WARN_ON(slot->count<weight)){
+		slot->count-=weight;
+		charge->weight-=weight;
+	}
+	spinlock_unlock(&ipcbus_ns_lock);
+}
+
 static uint64_t sip_key[2];
 static bool sip_keyed,sip_strong;
 
@@ -521,13 +549,21 @@ size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t
 	return n;
 }
 
-void ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value){
+int ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value,ipcbus_charge*charge){
 	ipcbus_pvalue*old;
+	int r;
+	// counted before it is kept, the one it replaces given back after: never both on nobody
+	if(charge&&(r=ipcbus_charge_grow(charge,ipcbus_value_weight(value)))){
+		ipcbus_pvalue_put(value);
+		return r;
+	}
 	spinlock_lock(&e->lock);
 	old=*slot;
 	*slot=value;
 	spinlock_unlock(&e->lock);
+	if(charge)ipcbus_charge_shrink(charge,ipcbus_value_weight(old));
 	ipcbus_pvalue_put(old);
+	return 0;
 }
 
 int ipcbus_call_lookup(const char*path,const char*name,const perm_cred*cred,ipcbus_method**out){

@@ -18,6 +18,7 @@
 #include<time.h>
 #include<unistd.h>
 #include<sys/mman.h>
+#include<sys/resource.h>
 #include<sys/socket.h>
 #include<sys/epoll.h>
 #include<sys/wait.h>
@@ -1990,6 +1991,77 @@ static int as_pool_filler(void){
 	return r;
 }
 
+#define BYTES_PATH "/ktest/bytes"
+#define BYTES_VALUE 60000U
+
+#define BYTES_HELD 300U
+
+/*
+ * As one user, properties of a big value and a big description each, the
+ * name of each from first on: as many as there is room for, to_the_end,
+ * or else BYTES_HELD, held until told through hold when there is one. A
+ * process has too few descriptors for the user's whole room, so two share
+ * it.
+ */
+static int as_bytes_filler(unsigned first,bool to_the_end,int ready,int hold){
+	char name[16],c,*big=malloc(BYTES_VALUE+1);
+	ipcbus_value*v;
+	unsigned n=0;
+	int bus,prop,r=0;
+	if(!big)return 1;
+	memset(big,'x',BYTES_VALUE);
+	big[BYTES_VALUE]=0;
+	v=ipcbus_value_string(big);
+	free(big);
+	if(!v||setgroups(0,NULL)||setresgid(1008,1008,1008)||setresuid(1008,1008,1008))return 1;
+	if((bus=ipcbus_create())<0)return 2;
+	for(errno=0;n<(to_the_end?BYTES_HELD*2:BYTES_HELD);n++){
+		snprintf(name,sizeof(name),"b%u",first+n);
+		if((prop=ipcbus_create_property(bus,BYTES_PATH,name,0,v,NULL,NULL))<0||ipcbus_describe(prop,v)<0)break;
+	}
+	// 64 MiB in all, about five hundred properties, and then no more
+	if(to_the_end){
+		if(n==BYTES_HELD*2||errno!=EDQUOT||n+BYTES_HELD<500)r=5;
+	}else if(n<BYTES_HELD)r=3;
+	else if(hold>=0&&(write(ready,"",1)!=1||read(hold,&c,1)!=1))r=4;
+	if(r)fprintf(stderr,"  %u made, then: %s\n",n,strerror(errno));
+	ipcbus_destroy(bus);
+	ipcbus_value_free(v);
+	return r;
+}
+
+static void test_bytes_quota(int bus){
+	int64_t before=entries_now(bus);
+	int ready[2],hold[2],holder_status=0,status=-1;
+	pid_t holder,filler;
+	char c;
+	if(pipe(ready)||pipe(hold))return;
+	if(!(holder=fork())){
+		close(ready[0]);
+		close(hold[1]);
+		_exit(as_bytes_filler(0,false,ready[1],hold[0]));
+	}
+	close(ready[1]);
+	close(hold[0]);
+	if(holder>0&&read(ready[0],&c,1)==1){
+		if(!(filler=fork()))_exit(as_bytes_filler(BYTES_HELD,true,-1,-1));
+		if(filler<0||waitpid(filler,&status,0)!=filler||!WIFEXITED(status))status=-1;
+		else status=WEXITSTATUS(status);
+	}
+	if(write(hold[1],"",1)!=1&&holder>0)kill(holder,SIGKILL);
+	if(holder>0)waitpid(holder,&holder_status,0);
+	close(ready[0]);
+	close(hold[1]);
+	check(!status&&WIFEXITED(holder_status)&&!WEXITSTATUS(holder_status),"what a user's names keep in values and descriptions counts against it");
+	if(status||!WIFEXITED(holder_status)||WEXITSTATUS(holder_status))
+		printf("  bytes quota: filler %d, holder %d\n",status,WIFEXITED(holder_status)?WEXITSTATUS(holder_status):-1);
+	// all of it given back: as much as the holder had fits again
+	if(!(filler=fork()))_exit(as_bytes_filler(0,false,-1,-1));
+	status=-1;
+	if(filler>0&&waitpid(filler,&status,0)==filler&&WIFEXITED(status))status=WEXITSTATUS(status);
+	check(!status&&entries_now(bus)==before,"and comes back as they go");
+}
+
 static void test_pool_quota(void){
 	int status=0;
 	pid_t pid=fork();
@@ -2031,6 +2103,7 @@ void test_ipcbus(void){
 	test_fd_quota(bus);
 	test_name_quota(bus);
 	test_pool_quota();
+	test_bytes_quota(bus);
 	test_deep_description(bus);
 	test_name_tree(bus);
 	test_perm(bus);

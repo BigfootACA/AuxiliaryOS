@@ -111,9 +111,16 @@ static int store(ipcbus_property*prop,ipcbus_pvalue*value,bool tell_owner,uint64
 		ipcbus_pvalue_put(value);
 		return r;
 	}
+	// counted on its owner's user before it is kept, under wlock so writes count one after another
+	if((r=ipcbus_charge_grow(&prop->charged,ipcbus_value_weight(value)))){
+		mutex_unlock(&e->wlock);
+		ipcbus_pvalue_put(value);
+		return r;
+	}
 	spinlock_lock(&e->lock);
 	if(e->prop!=prop){
 		spinlock_unlock(&e->lock);
+		ipcbus_charge_shrink(&prop->charged,ipcbus_value_weight(value));
 		mutex_unlock(&e->wlock);
 		ipcbus_pvalue_put(value);
 		return ENOENT;
@@ -122,6 +129,7 @@ static int store(ipcbus_property*prop,ipcbus_pvalue*value,bool tell_owner,uint64
 	old=prop->value;
 	prop->value=value;
 	spinlock_unlock(&e->lock);
+	ipcbus_charge_shrink(&prop->charged,ipcbus_value_weight(old));
 	if(version)*version=value->version;
 	ipcbus_pvalue_msg(value,&msg);
 	(void)ipcbus_entry_send(e,&msg,IPCBUS_SEND_SUBS,tell_owner?prop->owner_sub:NULL);
@@ -149,6 +157,7 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	perm_cred cred;
 	ipcbus_entry*e;
 	ipcbus_msg msg;
+	uint32_t kept;
 	int r;
 	*out=NULL;
 	// a kernel owner reviews through its handler, and needs one to; it never goes away unasked
@@ -176,7 +185,8 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	ipcbus_perm_init(&prop->perm,conn?&prop->owner:NULL,mode);
 	perm_cred_current(&cred);
 	// given back when it goes, left behind or not, as ipcbus_property_put does
-	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&prop->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,true,&prop->entry))){
+	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&prop->charged))||(r=ipcbus_charge_grow(&prop->charged,ipcbus_value_weight(value)))||
+		(r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,true,&prop->entry))){
 		ipcbus_pvalue_put(value);
 		ipcbus_property_put(prop);
 		return r;
@@ -214,8 +224,17 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 		prop->perm=old->perm;
 		old->perm=unused;
 		e->prop=prop;
+		// weighed while nothing can write it over and free what is weighed
+		kept=ipcbus_value_weight(prop->value)+ipcbus_value_weight(prop->desc);
 		spinlock_unlock(&e->lock);
 		mutex_unlock(&e->wlock);
+		/*
+		 * What it keeps now is the old one's, counted on the new owner instead
+		 * of the value it came with; past its room it is kept all the same,
+		 * as taking a property over is not refused for it.
+		 */
+		ipcbus_charge_shrink(&prop->charged,ipcbus_value_weight(value));
+		(void)ipcbus_charge_grow(&prop->charged,kept);
 		ipcbus_pvalue_put(value);
 		ipcbus_property_put(old);
 		prop->bus=bus?file_ref(bus):NULL;

@@ -900,24 +900,27 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	return r?-r:(intn_t)count;
 }
 
-// the entry, description and permissions of the channel, method or property fo is
-static int object_of(file*fo,ipcbus_entry**e,ipcbus_pvalue***slot,ipcbus_perm**perm){
+// the entry, description, permissions and charge of the channel, method or property fo is
+static int object_of(file*fo,ipcbus_entry**e,ipcbus_pvalue***slot,ipcbus_perm**perm,ipcbus_charge**charge){
 	if(!fo->private)return EBADF;
 	if(fo->ops==&ipcbus_channel_ops){
 		ipcbus_channel*ch=fo->private;
 		*e=ch->entry;
 		*slot=&ch->desc;
 		*perm=&ch->perm;
+		*charge=&ch->charged;
 	}else if(fo->ops==&ipcbus_method_ops){
 		ipcbus_method*m=fo->private;
 		*e=m->entry;
 		*slot=&m->desc;
 		*perm=&m->perm;
+		*charge=&m->charged;
 	}else if(fo->ops==&ipcbus_property_ops){
 		ipcbus_property*prop=fo->private;
 		*e=prop->entry;
 		*slot=&prop->desc;
 		*perm=&prop->perm;
+		*charge=&prop->charged;
 	}else return EBADF;
 	return 0;
 }
@@ -928,6 +931,7 @@ static int describe(mm_struct*mm,int fd,uintn_t uarg){
 	ipcbus_pvalue*value=NULL,**slot=NULL;
 	ipcbus_entry*e=NULL;
 	ipcbus_perm*perm;
+	ipcbus_charge*charge;
 	ipcbus_sender who;
 	file*fo;
 	int r;
@@ -935,13 +939,13 @@ static int describe(mm_struct*mm,int fd,uintn_t uarg){
 	if(d.reserved)return EINVAL;
 	if(d.len&&!d.data)return EFAULT;
 	if(!(fo=fd_get(fd)))return EBADF;
-	r=object_of(fo,&e,&slot,&perm);
+	r=object_of(fo,&e,&slot,&perm,&charge);
 	if(!r&&d.len){
 		ipcbus_src src={.mm=mm,.uaddr=(uintn_t)d.data,.len=d.len};
 		ipcbus_sender_current(&who,NULL);
 		r=ipcbus_pvalue_new(&src,&who,&value);
 	}
-	if(!r)ipcbus_describe(e,slot,value);
+	if(!r)r=ipcbus_describe(e,slot,value,charge);
 	file_unref(fo);
 	return r;
 }
@@ -995,6 +999,7 @@ static int get_perm(mm_struct*mm,ipcbus_entry*e,ipcbus_perm*perm,struct ipcbus_p
 static int perm_ctl(mm_struct*mm,int fd,uintn_t op,uintn_t uarg){
 	struct ipcbus_perm_args a;
 	ipcbus_pvalue**slot;
+	ipcbus_charge*charge;
 	ipcbus_perm*perm;
 	ipcbus_entry*e;
 	file*fo;
@@ -1002,7 +1007,7 @@ static int perm_ctl(mm_struct*mm,int fd,uintn_t op,uintn_t uarg){
 	if((r=mm_copy_from_user(mm,&a,uarg,sizeof(a))))return r;
 	if(a.reserved)return EINVAL;
 	if(!(fo=fd_get(fd)))return EBADF;
-	if(!(r=object_of(fo,&e,&slot,&perm))){
+	if(!(r=object_of(fo,&e,&slot,&perm,&charge))){
 		if(op==IPCBUS_CTL_SET_PERM)r=set_perm(mm,e,perm,&a);
 		else{
 			r=get_perm(mm,e,perm,&a);

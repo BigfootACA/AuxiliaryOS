@@ -89,9 +89,13 @@
 /*
  * Of those, what one user other than root may hold, and how many such users
  * are counted. A name is counted for itself and for each node of its path,
- * which it keeps in the table for as long as it is held, shared or not.
+ * which it keeps in the table for as long as it is held, shared or not;
+ * and for each whole IPCBUS_CHARGE_BYTES of the value and description it
+ * keeps, up to 64 KiB each, so the kernel memory kept is counted too, what
+ * is smaller coming with the name.
  */
 #define IPCBUS_ENTRIES_UID_MAX 262144U
+#define IPCBUS_CHARGE_BYTES 256U
 #define IPCBUS_ENTRY_USERS 1024U
 // the components a path may have, so that one name never keeps more than so many nodes
 #define IPCBUS_PATH_DEPTH_MAX 32U
@@ -683,6 +687,18 @@ extern void ipcbus_entry_put(ipcbus_entry*e);
 extern int ipcbus_name_charge(bool user,const char*path,ipcbus_charge*charge);
 // given back, and *charge then nobody's, so giving it back twice does nothing
 extern void ipcbus_name_uncharge(ipcbus_charge*charge);
+/*
+ * A value or description of weight more kept by the holder of charge, on
+ * the same user: 0, or EDQUOT. Nobody's charge, root's or the kernel's,
+ * always has room.
+ */
+extern int ipcbus_charge_grow(ipcbus_charge*charge,uint32_t weight);
+// one of weight let go of; never more than the charge holds
+extern void ipcbus_charge_shrink(ipcbus_charge*charge,uint32_t weight);
+// what keeping v weighs, 0 for none
+static inline uint32_t ipcbus_value_weight(const ipcbus_pvalue*v){
+	return v?v->len/IPCBUS_CHARGE_BYTES:0;
+}
 // how many names exist, which the self test expects back at 0
 extern size_t ipcbus_entry_count(void);
 // whether a checked value is an error answer's, {"error": STRING, "message": STRING}
@@ -695,8 +711,11 @@ extern bool ipcbus_path_under(const ipcbus_entry*e,const char*prefix,size_t len)
  * are. Only what is under prefix is looked at, whatever else there is.
  */
 extern size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total);
-// a new description of an object of e, which takes value, NULL to take it away
-extern void ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value);
+/*
+ * A new description of an object of e, which takes value, NULL to take it
+ * away, counted on charge, NULL for the kernel's: 0, or EDQUOT.
+ */
+extern int ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value,ipcbus_charge*charge);
 // the current task, sending from bus, which may be NULL
 extern void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus);
 extern int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len);
