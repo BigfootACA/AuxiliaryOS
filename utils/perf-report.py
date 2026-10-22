@@ -23,8 +23,9 @@ def parse(path):
             if line.startswith('# '):
                 header = line[2:].strip()
             elif line.startswith('S '):
-                ip, pid, tid, mode, _ = line.split()[1:6]
-                samples.append((int(ip, 16), int(pid), mode))
+                fields = line.split()
+                caller = int(fields[6], 16) if len(fields) > 6 else 0
+                samples.append((int(fields[1], 16), int(fields[2]), fields[4], caller))
             elif line.startswith('M '):
                 current = int(line.split()[1])
                 maps[current] = []
@@ -91,28 +92,36 @@ def main():
     header, samples, maps = parse(args.data)
     if not samples:
         sys.exit('no samples in ' + args.data)
-    symbols, functions, files = {}, collections.Counter(), collections.Counter()
-    for ip, pid, mode in samples:
+    symbols, functions, files, syscalls = {}, collections.Counter(), collections.Counter(), collections.Counter()
+    callers = collections.defaultdict(collections.Counter)
+
+    def resolve(ip, pid):
+        """The file and function an address of pid lies in."""
+        area = next((a for a in maps.get(pid, []) if a[0] <= ip < a[1]), None)
+        if not area or not area[4]:
+            return '[unknown]', '[unknown]'
+        path = build_file(args.build, area[4])
+        if not path:
+            return area[4], '[no symbols]'
+        if path not in symbols:
+            symbols[path] = Symbols(path, args.cross)
+        table = symbols[path]
+        return area[4], table.name(table.address(ip - area[0] + area[3])) or hex(ip)
+
+    for ip, pid, mode, caller in samples:
         if mode == 'k':
             files['[kernel]'] += 1
             functions[('[kernel]', '[kernel]')] += 1
             continue
-        area = next((a for a in maps.get(pid, []) if a[0] <= ip < a[1]), None)
-        if not area or not area[4]:
-            files['[unknown]'] += 1
-            functions[('[unknown]', '[unknown]')] += 1
-            continue
-        target = area[4]
+        target, name = resolve(ip, pid)
         files[target] += 1
-        path = build_file(args.build, target)
-        if not path:
-            functions[(target, '[no symbols]')] += 1
-            continue
-        if path not in symbols:
-            symbols[path] = Symbols(path, args.cross)
-        table = symbols[path]
-        name = table.name(table.address(ip - area[0] + area[3]))
-        functions[(target, name or hex(ip))] += 1
+        functions[(target, name)] += 1
+        if caller:
+            # The link register names the caller only while the function is a leaf, as string routines are.
+            callers[(target, name)][resolve(caller, pid)[1]] += 1
+        # Time in the kernel is taken on the way back to the syscall stub, a leaf: its caller made the call.
+        if name == 'syscall' and caller:
+            syscalls[resolve(caller, pid)] += 1
     total = len(samples)
     print('# ' + header)
     print('# %d samples' % total)
@@ -122,6 +131,17 @@ def main():
     print('\n%8s  %-28s %s' % ('share', 'file', 'function'))
     for (target, name), count in functions.most_common(args.top):
         print('%7.2f%%  %-28s %s' % (100.0 * count / total, os.path.basename(target), name))
+    if syscalls:
+        print('\n%8s  %-28s %s' % ('share', 'file', 'calls into the kernel from'))
+        for (target, name), count in syscalls.most_common(args.top):
+            print('%7.2f%%  %-28s %s' % (100.0 * count / total, os.path.basename(target), name))
+    print('\nCallers of the hottest functions, by the link register (exact for leaves only):')
+    for (target, name), count in functions.most_common(8):
+        if name == 'syscall' or not callers[(target, name)]:
+            continue
+        print('  %s (%.2f%%)' % (name, 100.0 * count / total))
+        for caller, hits in callers[(target, name)].most_common(4):
+            print('  %7.2f%%  <- %s' % (100.0 * hits / total, caller))
 
 
 if __name__ == '__main__':

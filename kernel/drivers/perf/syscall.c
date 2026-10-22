@@ -92,6 +92,7 @@ static void perf_task_sample(perf_event*event,void*arg){
 		/* SPSR.M[3:0] is 0 for EL0t: anything else broke into the kernel. */
 		if(frame->arm64.spsr&0xfU)sample.flags|=PERF_SAMPLE_KERNEL;
 	}else if(t->user_frame)sample.ip=t->user_frame->arm64.elr;
+	if(t->user_frame)sample.caller=t->user_frame->arm64.lr;
 	#else
 	(void)frame;
 	#endif

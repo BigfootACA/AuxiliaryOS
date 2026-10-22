@@ -145,6 +145,8 @@ static_assert(sizeof(struct perf_event_attr)==PERF_ATTR_SIZE_VER8,"perf_event_at
 
 struct perf_sample{
 	__u64 ip;
+	/* the link register of the task's user frame: in a leaf such as a syscall stub, who called it */
+	__u64 caller;
 	/* nanoseconds of the monotonic clock */
 	__u64 time;
 	__u32 pid;

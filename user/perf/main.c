@@ -568,8 +568,9 @@ static int record_drain(int fd,FILE*out,uint64_t*samples,uint64_t*lost){
 				*lost+=sample->lost;
 			}
 			fprintf(
-				out,"S %llx %u %u %c %llu\n",(unsigned long long)sample->ip,sample->pid,sample->tid,
-				sample->flags&PERF_SAMPLE_KERNEL?'k':'u',(unsigned long long)sample->time
+				out,"S %llx %u %u %c %llu %llx\n",(unsigned long long)sample->ip,sample->pid,sample->tid,
+				sample->flags&PERF_SAMPLE_KERNEL?'k':'u',(unsigned long long)sample->time,
+				(unsigned long long)sample->caller
 			);
 		}
 		*samples+=count;
