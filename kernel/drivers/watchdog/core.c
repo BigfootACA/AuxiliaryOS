@@ -7,11 +7,18 @@
 #include<kernel/core/panic.h>
 #include<kernel/soc/watchdog.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/handoff.h>
 
 static spinlock watchdog_lock=spinlock_initiator;
 static watchdog_device*watchdogs;
+// a supervisor told to stop is woken here, rather than when its next ping is due
+static wait_queue watchdog_stop_wait=wait_queue_initiator("watchdog-stop");
 
 #define WATCHDOG_SUPERVISOR_INTERVAL_MS 1000U
+
+static bool supervisor_stopping(watchdog_device*wd){
+	return __atomic_load_n(&wd->supervisor_stop,__ATOMIC_ACQUIRE);
+}
 
 static int watchdog_supervisor(void*arg){
 	watchdog_device*wd=arg;
@@ -45,7 +52,15 @@ static int watchdog_supervisor(void*arg){
 				log_error("watchdog %s: supervisor ping failed: %s",wd->name?:"(unnamed)",strerror(r));
 			break;
 		}
-		task_msleep(WATCHDOG_SUPERVISOR_INTERVAL_MS);
+		/*
+		 * Frozen here for a handoff, as watchdog_handoff_stop expects, and woken at
+		 * once by a stop: supervisor_stop is set under this lock, so the
+		 * wake cannot come between the look and the wait.
+		 */
+		spinlock_lock(&watchdog_lock);
+		if(!supervisor_stopping(wd))
+			(void)sched_handoff_wait(&watchdog_stop_wait,&watchdog_lock,NULL,WATCHDOG_SUPERVISOR_INTERVAL_MS);
+		spinlock_unlock(&watchdog_lock);
 	}
 done:
 	__atomic_store_n(&wd->supervisor_exited,true,__ATOMIC_RELEASE);
@@ -154,34 +169,36 @@ int watchdog_unregister(watchdog_device*wd){
 	task*supervisor;
 	int r;
 	if(unlikely(!wd))RET(EINVAL);
+	// never registered, its mutex never made either
+	if(!__atomic_load_n(&wd->registered,__ATOMIC_ACQUIRE))RET(ENOENT);
 	/* The registry sleeps, so the participant goes before the spinlock is taken. */
 	if(wd->handoff_registered){
 		if((r=device_handoff_unregister(&wd->handoff))!=0)return r;
 		wd->handoff_registered=false;
 	}
+	// the mutex, which sleeps, before the spinlock, which must not be held across it
+	mutex_lock(&wd->lock);
 	spinlock_lock(&watchdog_lock);
 	for(at=&watchdogs;*at&&*at!=wd;at=&(*at)->next);
-	if(!*at){
+	if(!*at||wd->running){
+		bool found=*at!=NULL;
 		spinlock_unlock(&watchdog_lock);
-		RET(ENOENT);
-	}
-	mutex_lock(&wd->lock);
-	if(wd->running){
 		mutex_unlock(&wd->lock);
-		spinlock_unlock(&watchdog_lock);
-		if(!wd->handoff_registered&&!device_handoff_register(&wd->handoff))
+		// one still running stays a participant, as it was
+		if(found&&!wd->handoff_registered&&!device_handoff_register(&wd->handoff))
 			wd->handoff_registered=true;
-		RET(EBUSY);
+		RET(found?EBUSY:ENOENT);
 	}
 	__atomic_store_n(&wd->supervisor_stop,true,__ATOMIC_RELEASE);
 	__atomic_store_n(&wd->registered,false,__ATOMIC_RELEASE);
 	supervisor=wd->supervisor;
 	*at=wd->next,wd->next=NULL;
-	mutex_unlock(&wd->lock);
 	spinlock_unlock(&watchdog_lock);
+	mutex_unlock(&wd->lock);
 	if(supervisor){
 		if(sched_is_enabled()){
-			while(!__atomic_load_n(&wd->supervisor_exited,__ATOMIC_ACQUIRE))task_msleep(1);
+			// out of its wait between pings at once, and joined once it is out
+			(void)wait_queue_wake_all(&watchdog_stop_wait);
 			(void)task_join(supervisor,NULL);
 		}else{
 			(void)task_detach(supervisor);
