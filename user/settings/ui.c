@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"preferences.h"
+#include"ui.h"
 #include"menu.h"
 #include"live-information.h"
 #include"datetime.h"
@@ -11,7 +11,6 @@
 #include<gui/shell-prefs.h>
 #include<gui/wm-client.h>
 #include<errno.h>
-#include<getopt.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
 #include<stdint.h>
@@ -68,6 +67,9 @@ typedef struct settings_ctx{
 	settings_cutout_entry cutout;
 	/* Rows the live information pages describe themselves with. */
 	settings_menu menu;
+	const settings_preferences_ops*preferences;
+	void*preferences_opaque;
+	lv_timer_t*clock_timer;
 	uint32_t window_id;
 	unsigned output;
 	/* Density the output reports, 0 when unknown; shown and stepped from when dpi is automatic. */
@@ -78,10 +80,6 @@ typedef struct settings_ctx{
 }settings_ctx;
 
 static settings_ctx settings_main;
-
-/* Window size at SHELL_PREFS_DPI_DEFAULT. */
-#define SETTINGS_WINDOW_WIDTH 480U
-#define SETTINGS_WINDOW_HEIGHT 560U
 
 static int settings_save(void*opaque,const shell_prefs*prefs){
 	(void)opaque;
@@ -103,7 +101,7 @@ static const settings_preferences_ops settings_preferences={
 /* The page shows the change itself; only a save or reload that failed leaves a status. */
 static int settings_save_notify(const shell_prefs*previous){
 	int result=settings_preferences_commit(
-		&settings_main.prefs,previous,&settings_preferences,NULL,
+		&settings_main.prefs,previous,settings_main.preferences,settings_main.preferences_opaque,
 		settings_main.status,sizeof(settings_main.status)
 	);
 	if(result==0)settings_main.status[0]=0;
@@ -940,13 +938,12 @@ static void settings_render_async(void*unused){
 	settings_draw(settings_main.screen,scroll);
 }
 
-static void settings_build(lv_obj_t*screen,void*opaque){
-	static lv_timer_t*ticker;
+void settings_build(lv_obj_t*screen,void*opaque){
 	(void)opaque;
 	settings_main.screen=screen;
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	if(!ticker)ticker=lv_timer_create(settings_clock_update,1000,NULL);
+	if(!settings_main.clock_timer)settings_main.clock_timer=lv_timer_create(settings_clock_update,1000,NULL);
 	settings_draw(screen,0);
 }
 
@@ -990,7 +987,7 @@ static int settings_entry_key(uint16_t code,int32_t value){
 	return AUX_LV_APP_EVENT_NONE;
 }
 
-static int settings_event(const struct window_event*event,void*opaque){
+int settings_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	if(event->window_id!=WINDOW_UAPI_ID_AUTO)settings_main.window_id=event->window_id;
@@ -1040,86 +1037,49 @@ static int settings_event(const struct window_event*event,void*opaque){
 	return AUX_LV_APP_EVENT_NONE;
 }
 
-static void usage(const char*name){
-	printf(
-		"Usage: %s [--display INDEX] [--socket PATH] [--once] [--help]\n",
-		name
-	);
-}
-
-static int parse_u(const char*text,unsigned max,unsigned*out){
-	char*end;unsigned long v;
-	if(!text||!*text||*text=='-')return -1;
-	errno=0;v=strtoul(text,&end,10);
-	if(errno||end==text||*end||v>max)return -1;
-	*out=(unsigned)v;return 0;
-}
-
-int main(int argc,char**argv){
-	enum{OPT_ONCE=256};
-	static const struct option opts[]={
-		{"display",required_argument,NULL,'d'},
-		{"socket",required_argument,NULL,'s'},
-		{"once",no_argument,NULL,OPT_ONCE},
-		{"help",no_argument,NULL,'h'},
-		{NULL,0,NULL,0},
-	};
-	struct aux_lv_app_host host={
-		.width=SETTINGS_WINDOW_WIDTH,.height=SETTINGS_WINDOW_HEIGHT,.title="Settings",
-		.build=settings_build,
-		.event=settings_event,
-	};
-	const char*socket_override=NULL;
-	int opt,rc;
+int settings_ui_init(const settings_ui_config*config){
+	if(!config||!config->backend){errno=EINVAL;return -1;}
+	memset(&settings_main,0,sizeof(settings_main));
+	settings_main.preferences=config->preferences?config->preferences:&settings_preferences;
+	settings_main.preferences_opaque=config->preferences_opaque;
 	shell_prefs_init(&settings_main.prefs);
 	settings_row_menu_init(&settings_main.menu);
 	settings_main.window_id=WINDOW_UAPI_ID_AUTO;
 	settings_main.page=SETTINGS_VIEW_HOME;
+	if(settings_preferences_wm_socket(
+		config->output,config->socket_override,settings_main.socket_path,
+		sizeof(settings_main.socket_path)
+	)<0)return -1;
 	if(settings_live_information_init(
-		&settings_main.information,&settings_main.menu,&settings_posix_backend,
+		&settings_main.information,&settings_main.menu,config->backend,
 		settings_reset_rows,NULL,settings_back,NULL
-	)<0){
-		fprintf(stderr,"settings: information model: %s\n",strerror(errno));
-		return 1;
-	}
-	if(shell_prefs_load(&settings_main.prefs,NULL)<0)
+	)<0)return -1;
+	settings_main.information.model.backend_opaque=config->backend_opaque;
+	if(config->prefs)settings_main.prefs=*config->prefs;
+	else if(shell_prefs_load(&settings_main.prefs,NULL)<0)
 		settings_status_error("Load settings",errno);
 	gui_i18n_init_from_prefs(&settings_main.prefs);
-	host.dpi=settings_main.prefs.dpi;
-	while((opt=getopt_long(argc,argv,"d:s:h",opts,NULL))!=-1)switch(opt){
-	case 'd':if(parse_u(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){usage(argv[0]);return 2;}break;
-	case 's':if(!optarg[0]){usage(argv[0]);return 2;}socket_override=optarg;break;
-	case OPT_ONCE:host.once=true;break;
-	case 'h':usage(argv[0]);return 0;
-	default:usage(argv[0]);return 2;
-	}
-	if(optind!=argc){usage(argv[0]);return 2;}
-	if(settings_preferences_wm_socket(
-		host.output,socket_override,settings_main.socket_path,
-		sizeof(settings_main.socket_path)
-	)<0){fprintf(stderr,"settings: socket path: %s\n",strerror(errno));return 2;}
-	settings_main.output=host.output;
-	if(gui_window_output_dpi(host.output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
-	{
-		/* The base size grows with the density, within the output, and the window opens centred. */
-		gui_window_caps caps;
-		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
-		host.width=shell_prefs_scale(SETTINGS_WINDOW_WIDTH,dpi);
-		host.height=shell_prefs_scale(SETTINGS_WINDOW_HEIGHT,dpi);
-		if(caps.width&&host.width>caps.width)host.width=caps.width;
-		if(caps.height&&host.height>caps.height)host.height=caps.height;
-		host.x=caps.width?(int64_t)(caps.width-host.width)/2:0;
-		host.y=caps.height?(int64_t)(caps.height-host.height)/2:0;
-	}
-	rc=aux_lv_app_run(&host);
+	settings_main.output=config->output;
+	if(gui_window_output_dpi(config->output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
+	return 0;
+}
+
+void settings_ui_destroy(void){
 	if(settings_main.ime_visible){
 		(void)gui_wm_client_ime_hide(settings_main.socket_path);
 		settings_main.ime_visible=false;
 	}
+	if(settings_main.clock_timer)lv_timer_delete(settings_main.clock_timer);
+	settings_main.clock_timer=NULL;
+	if(settings_main.render_pending)(void)lv_async_call_cancel(settings_render_async,NULL);
+	settings_main.render_pending=false;
+	settings_main.screen=settings_main.content=settings_main.clock_label=NULL;
 	settings_pin_entry_cancel(&settings_main.pin);
 	settings_cutout_entry_cancel(&settings_main.cutout);
 	settings_row_menu_destroy(&settings_main.menu);
 	settings_live_information_destroy(&settings_main.information);
-	if(rc<0){fprintf(stderr,"settings: %s\n",strerror(errno));return 1;}
-	return rc;
+}
+
+const shell_prefs*settings_ui_prefs(void){
+	return &settings_main.prefs;
 }

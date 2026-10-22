@@ -3,9 +3,11 @@
 #ifndef AUXILIARYOS_USER_SETTINGS_MENU_H
 #define AUXILIARYOS_USER_SETTINGS_MENU_H
 
-#include"navigation.h"
 #include<stdbool.h>
 #include<stddef.h>
+#include<stdint.h>
+
+#define SETTINGS_MENU_NO_SELECTION ((size_t)-1)
 
 typedef void(*settings_menu_action)(void*user);
 typedef struct settings_menu_row settings_menu_row;

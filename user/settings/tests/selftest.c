@@ -2,11 +2,15 @@
 
 #include"../settings-private.h"
 #include"../preferences.h"
-#include"../navigation.h"
 #include"../menu.h"
 #include"../live-information.h"
 #include"../datetime.h"
+#include"../ui.h"
 #include"../../gui/tests/window-fake.h"
+#include<gui/lvgl-app-host.h>
+#include<gui/lvgl-fonts.h>
+#include<gui/lvgl-material.h>
+#include<gui/lvgl-window.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<linux/input-event-codes.h>
@@ -16,8 +20,11 @@
 #include<sys/un.h>
 #include<unistd.h>
 
-#define MOCK_WIDTH 800U
-#define MOCK_HEIGHT 600U
+/* Tall enough that every row of the home page is in view. */
+#define MOCK_WIDTH 480U
+#define MOCK_HEIGHT 1600U
+/* Long enough for a page rebuilt on a timer and its accessibility tree to come due. */
+#define MOCK_SETTLE_MS 300
 
 typedef struct settings_preferences_mock settings_preferences_mock;
 
@@ -84,33 +91,6 @@ static void test_preferences_wm_socket(void){
 	check(settings_preferences_wm_socket(
 		0,long_path,path,sizeof(path)
 	)<0&&errno==ENAMETOOLONG,"settings socket paths cannot exceed the UNIX ABI limit");
-}
-
-static void test_menu_navigation(void){
-	const bool selectable[]={false,true,false,true,true,false};
-	const bool unavailable[]={false,false,false};
-	check(settings_menu_edge(selectable,6,false)==1U&&
-		settings_menu_edge(selectable,6,true)==4U,
-		"settings menu edge navigation skips informational rows");
-	check(settings_menu_move(
-		selectable,6,SETTINGS_MENU_NO_SELECTION,true
-	)==1U&&settings_menu_move(
-		selectable,6,SETTINGS_MENU_NO_SELECTION,false
-	)==4U,"settings menu navigation enters at the nearest selectable edge");
-	check(settings_menu_move(selectable,6,1U,true)==3U&&
-		settings_menu_move(selectable,6,3U,false)==1U,
-		"settings menu navigation moves in both directions and skips gaps");
-	check(settings_menu_move(selectable,6,4U,true)==1U&&
-		settings_menu_move(selectable,6,1U,false)==4U,
-		"settings menu navigation wraps at both ends");
-	check(settings_menu_move(selectable,6,3U,true)==4U&&
-		settings_menu_move(selectable,6,3U,false)==1U,
-		"settings menu navigation leaves the current row before selecting another");
-	check(settings_menu_edge(unavailable,3,false)==SETTINGS_MENU_NO_SELECTION&&
-		settings_menu_move(unavailable,3,0U,true)==SETTINGS_MENU_NO_SELECTION&&
-		settings_menu_edge(NULL,3,false)==SETTINGS_MENU_NO_SELECTION&&
-		settings_menu_move(selectable,0,0U,true)==SETTINGS_MENU_NO_SELECTION,
-		"settings menu navigation reports menus without selectable rows");
 }
 
 static void menu_action(void*user){
@@ -486,15 +466,6 @@ static void test_live_information(void){
 		"published settings information releases model and menu storage");
 }
 
-static void mock_window_reset(void){
-	window_fake_fini(&window_mock);
-	window_fake_init(&window_mock,MOCK_WIDTH,MOCK_HEIGHT);
-	window_mock.caps.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
-		WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT|WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS;
-	window_mock.caps.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888);
-	window_mock.create_id=23;
-}
-
 static void test_model(void){
 	settings_model model;
 	struct window_event event={
@@ -548,135 +519,104 @@ static void test_model(void){
 		"settings model destruction releases dynamic source and network storage");
 }
 
-static void test_layout_and_events(void){
-	static settings_app app;
-	struct window_event event={
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_BUTTON,
-		.input={.input_code=BTN_LEFT,.input_value=1},
-	};
-	memset(&app,0,sizeof(app));
-	check(settings_model_init(
-		&app.model,&mock_backend,NULL,SETTINGS_THEME_DARK,GUI_THEME_DESKTOP
-	)==0&&settings_layout_compute(
-		&app.layout,800,600,&app.model.theme
-	)==0,"desktop settings layout computes");
-	app.hover_hit=SETTINGS_HIT_NONE,app.pressed_hit=SETTINGS_HIT_NONE;
-	app.model.page=SETTINGS_PAGE_DISPLAY,app.model.focused=true;
-	event.input.local_x=app.layout.page_buttons[2].x+2;
-	event.input.local_y=app.layout.page_buttons[2].y+2;
-	check(settings_layout_hit(
-		&app.layout,(gui_point){(int32_t)event.input.local_x,(int32_t)event.input.local_y}
-	)==SETTINGS_HIT_PAGE_BASE+2,"navigation hit testing selects network page");
-	check(settings_handle_event(&app,&event)==1&&app.pressed_hit==SETTINGS_HIT_PAGE_BASE+2,
-		"pointer press captures a settings action");
-	event.input.input_value=0;
-	check(settings_handle_event(&app,&event)==1&&app.model.page==SETTINGS_PAGE_NETWORK,
-		"pointer release activates the selected page");
-	check(settings_layout_compute(
-		&app.layout,360,640,&app.model.theme
-	)==0&&app.layout.narrow,"narrow layout switches navigation to a horizontal row");
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_KEYBOARD_KEY,
-		.input={.input_type=EV_KEY,.input_code=KEY_1,.input_value=1},
-	};
-	check(settings_handle_event(&app,&event)==1&&
-		app.model.page==SETTINGS_PAGE_DISPLAY,"keyboard page shortcut changes page");
-	settings_model_destroy(&app.model);
+/* Activates the button a screen reader knows by name, then lets the page it opens come up. */
+static bool press(aux_lv_window*window,const char*name){
+	const struct window_accessibility_node*node=window_fake_accessibility_find(
+		&window_mock,name,WINDOW_ACCESSIBILITY_ROLE_BUTTON
+	);
+	if(!node)return false;
+	window_fake_accessibility_action(&window_mock,node->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	return aux_lv_window_dispatch_input(window)==0&&aux_lv_window_poll(window,MOCK_SETTLE_MS)==0;
 }
 
-static void test_output_indices(void){
-	settings_config config={
-		.backend=&mock_backend,
-		.theme=SETTINGS_THEME_DARK,
-		.density=GUI_THEME_DESKTOP,
-		.output=WINDOW_OUTPUT_INDEX_MAX,
-	};
-	static settings_app app;
-
-	check(
-		settings_app_init(&app,&config)==0&&app.output==WINDOW_OUTPUT_INDEX_MAX,
-		"settings accepts the maximum usable output index"
-	);
-	check(settings_app_destroy(&app)==0,"unopen settings app destroys after output validation");
-	config.output=UINT32_MAX;
-	errno=0;
-	check(
-		settings_app_init(&app,&config)<0&&errno==EINVAL,
-		"settings rejects the reserved output index sentinel"
-	);
+/* True when a published label holds text. */
+static bool label_contains(const char*text){
+	size_t length=strlen(text);
+	for(size_t index=0;index<window_mock.accessibility_count;index++){
+		const struct window_accessibility_node*node=&window_mock.accessibility_nodes[index];
+		const char*name=window_mock.accessibility_text+node->name_offset;
+		if(node->role!=WINDOW_ACCESSIBILITY_ROLE_LABEL||node->name_length<length)continue;
+		for(size_t at=0;at+length<=node->name_length;at++)
+			if(!memcmp(name+at,text,length))return true;
+	}
+	return false;
 }
 
-static void test_window_lifecycle(void){
-	settings_config config={
-		.backend=&mock_backend,
-		.window_ops=&window_fake_ops,
-		.window_opaque=&window_mock,
-		.theme=SETTINGS_THEME_DARK,
-		.density=GUI_THEME_DESKTOP,
-	};
-	static settings_app app;
+static int window_event_type(uint32_t type,uint16_t code){
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_KEYBOARD_KEY,
-		.input={.input_type=EV_KEY,.input_code=KEY_2,.input_value=1},
+		.type=type,
+		.input={.input_type=EV_KEY,.input_code=code,.input_value=1},
 	};
-	mock_window_reset();
-	memset(&app,0,sizeof(app));
-	check(settings_app_init(&app,&config)==0&&settings_app_open(&app)==0,
-		"settings app opens, maps, collects data, and presents");
-	check(window_mock.opens==1&&window_mock.creates==1&&window_mock.maps==1&&
-		window_mock.damages==1&&window_mock.presents==1&&app.model.display_valid&&
-		app.model.network_valid&&app.model.system_valid,
-		"initial window and read-only information state are complete");
-	check(settings_accessibility_build(&app)==0&&
-		(gui_accessibility_find(&app.accessibility_tree,
-			SETTINGS_ACCESSIBILITY_PAGE_BASE+SETTINGS_PAGE_DISPLAY)->state&
-			GUI_ACCESSIBILITY_STATE_SELECTED)&&
-		(gui_accessibility_find(&app.accessibility_tree,
-			SETTINGS_ACCESSIBILITY_REFRESH_ID)->state&GUI_ACCESSIBILITY_STATE_HIDDEN),
-		"settings semantics expose the selected page and hide inactive controls");
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
-		.accessibility={
-			.node_id=SETTINGS_ACCESSIBILITY_PAGE_BASE+SETTINGS_PAGE_NETWORK,
-			.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
-		},
+	return settings_event(&event,NULL);
+}
+
+/* The LVGL window over a mock backend and preference store: pages, choices and going back. */
+static void test_window(void){
+	struct aux_lv_window_create options={
+		.width=MOCK_WIDTH,
+		.height=MOCK_HEIGHT,
+		.title="Settings",
+		.ops=&window_fake_ops,
+		.ops_opaque=&window_mock,
 	};
-	check(settings_handle_event(&app,&event)==1&&
-		app.accessibility_focused_hit==SETTINGS_HIT_PAGE_BASE+SETTINGS_PAGE_NETWORK,
-		"accessibility focus selects a settings navigation control");
-	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE;
-	check(settings_handle_event(&app,&event)==1&&app.model.page==SETTINGS_PAGE_NETWORK,
-		"accessibility activation changes the selected settings page");
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_KEYBOARD_KEY,
-		.input={.input_type=EV_KEY,.input_code=KEY_2,.input_value=1},
+	shell_prefs prefs;
+	settings_ui_config config={
+		.backend=&mock_backend,
+		.preferences=&mock_preferences_ops,
+		.preferences_opaque=&preferences_mock,
+		.prefs=&prefs,
 	};
-	check(settings_handle_event(&app,&event)==1&&settings_render(&app)==1&&
-		app.model.page==SETTINGS_PAGE_INPUT&&window_mock.presents==2,
-		"directed keyboard navigation redraws the selected page");
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_CONFIGURE,
-	};
-	check(settings_handle_event(&app,&event)==0&&window_mock.unmaps==0&&
-		window_mock.maps==1,"state-only configure preserves the settings canvas mapping");
-	window_fake_set_size(&window_mock,700,500);
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_CONFIGURE,
-		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
-	};
-	check(settings_handle_event(&app,&event)==1&&window_mock.unmaps==1&&
-		window_mock.maps==2&&app.canvas.width==700&&app.canvas.height==500&&
-		settings_render(&app)==1,"configure remaps and redraws the resized canvas");
-	check(settings_app_destroy(&app)==0&&window_mock.destroys==1&&
-		window_mock.unmaps==2&&window_mock.closes==1,
-		"settings window lifecycle releases every resource once");
+	aux_lv_window*window;
+	lv_obj_t*screen;
+	shell_prefs_init(&prefs);
+	prefs.theme=SHELL_PREFS_THEME_DARK;
+	memset(&preferences_mock,0,sizeof(preferences_mock));
+	window_fake_init(&window_mock,MOCK_WIDTH,MOCK_HEIGHT);
+	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	check(settings_ui_init(&config)==0,"the settings pages initialize over a mock backend");
+	check(aux_lv_init()==0,"LVGL initializes");
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"open a settings window");
+	if(!window){
+		settings_ui_destroy();
+		window_fake_fini(&window_mock);
+		return;
+	}
+	screen=aux_lv_window_screen(window);
+	(void)aux_m3_theme_init(lv_obj_get_display(screen),SHELL_PREFS_THEME_DARK);
+	aux_lv_fonts_apply(lv_obj_get_display(screen));
+	settings_build(screen,NULL);
+	aux_lv_tick(33);
+	aux_lv_timer_handler();
+	check(aux_lv_window_present(window)==0&&window_mock.accessibility_sets==1&&
+		window_fake_accessibility_find(&window_mock,"Theme Dark",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&window_mock,"Network",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&window_mock,"About",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"the home page publishes its rows, each named by its headline and value");
+	check(press(window,"Theme Dark")&&
+		window_fake_accessibility_find(&window_mock,"Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&window_mock,"Back",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"a row opens its page of choices");
+	check(press(window,"Light")&&settings_ui_prefs()->theme==SHELL_PREFS_THEME_LIGHT&&
+		preferences_mock.saves==1&&preferences_mock.notifications==1&&
+		preferences_mock.saved.theme==SHELL_PREFS_THEME_LIGHT,
+		"a choice is saved and announced");
+	(void)window_event_type(WINDOW_EVENT_KEYBOARD_FOCUS_IN,0);
+	check(window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)==AUX_LV_APP_EVENT_NONE&&
+		aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&
+		window_fake_accessibility_find(&window_mock,"Theme Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"escape goes back home, where the row shows the new choice");
+	check(press(window,"Network")&&label_contains("10.0.2.15")&&label_contains("eth0"),
+		"the network page shows what the backend reports");
+	check(window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)==AUX_LV_APP_EVENT_NONE&&
+		aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&
+		window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)==AUX_LV_APP_EVENT_QUIT,
+		"escape on the home page quits");
+	settings_ui_destroy();
+	aux_lv_window_destroy(window);
+	check(window_mock.closes==1,"the window closes once");
+	window_fake_fini(&window_mock);
 }
 
 static void test_datetime(void){
@@ -712,7 +652,6 @@ static void test_datetime(void){
 int main(void){
 	test_datetime();
 	test_preferences_wm_socket();
-	test_menu_navigation();
 	test_dynamic_menu();
 	test_dynamic_information_storage();
 	test_preferences_commit();
@@ -721,9 +660,7 @@ int main(void){
 	test_cutout_entry();
 	test_model();
 	test_live_information();
-	test_layout_and_events();
-	test_output_indices();
-	test_window_lifecycle();
+	test_window();
 	if(failures){
 		printf("settings selftest: %u failure(s)\n",failures);
 		return 1;

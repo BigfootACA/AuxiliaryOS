@@ -6,8 +6,6 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
-#include<gui/canvas.h>
-#include<gui/font.h>
 #include<gui/theme.h>
 #include<gui/window-client.h>
 #include<sys/window.h>
@@ -18,24 +16,6 @@
 #define SETTINGS_PAGE_COUNT 4U
 #define SETTINGS_THEME_COUNT 3U
 #define SETTINGS_DENSITY_COUNT 3U
-#define SETTINGS_HIT_NONE UINT32_MAX
-#define SETTINGS_HIT_PAGE_BASE 0U
-#define SETTINGS_HIT_THEME_BASE 16U
-#define SETTINGS_HIT_DENSITY_BASE 24U
-#define SETTINGS_HIT_REFRESH 32U
-#define SETTINGS_ACCESSIBILITY_ROOT_ID UINT64_C(1)
-#define SETTINGS_ACCESSIBILITY_WINDOW_ID UINT64_C(2)
-#define SETTINGS_ACCESSIBILITY_NAVIGATION_ID UINT64_C(3)
-#define SETTINGS_ACCESSIBILITY_CONTENT_ID UINT64_C(4)
-#define SETTINGS_ACCESSIBILITY_TITLE_ID UINT64_C(5)
-#define SETTINGS_ACCESSIBILITY_PAGE_BASE UINT64_C(100)
-#define SETTINGS_ACCESSIBILITY_THEME_BASE UINT64_C(200)
-#define SETTINGS_ACCESSIBILITY_DENSITY_BASE UINT64_C(300)
-#define SETTINGS_ACCESSIBILITY_REFRESH_ID UINT64_C(400)
-#define SETTINGS_ACCESSIBILITY_INPUT_BASE UINT64_C(0x10000)
-#define SETTINGS_ACCESSIBILITY_NETWORK_BASE UINT64_C(0x20000)
-#define SETTINGS_ACCESSIBILITY_SYSTEM_BASE UINT64_C(0x30000)
-#define SETTINGS_ACCESSIBILITY_INITIAL_CAPACITY 32U
 
 typedef enum settings_page settings_page;
 typedef enum settings_theme_mode settings_theme_mode;
@@ -45,9 +25,6 @@ typedef struct settings_system_info settings_system_info;
 typedef struct settings_input_source settings_input_source;
 typedef struct settings_backend_ops settings_backend_ops;
 typedef struct settings_model settings_model;
-typedef struct settings_layout settings_layout;
-typedef struct settings_config settings_config;
-typedef struct settings_app settings_app;
 
 enum settings_page{
 	SETTINGS_PAGE_DISPLAY,
@@ -131,47 +108,6 @@ struct settings_model{
 	bool dirty;
 };
 
-struct settings_layout{
-	gui_rect header;
-	gui_rect navigation;
-	gui_rect content;
-	gui_rect page_buttons[SETTINGS_PAGE_COUNT];
-	gui_rect theme_buttons[SETTINGS_THEME_COUNT];
-	gui_rect density_buttons[SETTINGS_DENSITY_COUNT];
-	gui_rect refresh_button;
-	bool narrow;
-};
-
-struct settings_config{
-	const settings_backend_ops*backend;
-	void*backend_opaque;
-	const gui_window_client_ops*window_ops;
-	void*window_opaque;
-	unsigned output;
-	settings_theme_mode theme;
-	gui_theme_density density;
-};
-
-struct settings_app{
-	settings_model model;
-	gui_window_client window;
-	gui_canvas canvas;
-	gui_accessibility_node*accessibility_nodes;
-	size_t accessibility_capacity;
-	gui_accessibility_tree accessibility_tree;
-	settings_layout layout;
-	uint64_t cookie;
-	uint32_t hover_hit;
-	uint32_t pressed_hit;
-	uint32_t accessibility_focused_hit;
-	uint32_t touch_slot;
-	unsigned output;
-	bool initialized;
-	bool running;
-	bool window_alive;
-	bool touch_pressed;
-};
-
 extern const settings_backend_ops settings_posix_backend;
 
 extern int settings_network_info_reserve(settings_network_info*info,size_t required);
@@ -196,31 +132,5 @@ extern int settings_model_observe_input(
 extern int settings_model_reserve_input(settings_model*model,size_t required);
 extern void settings_model_destroy(settings_model*model);
 extern const char*settings_input_kind_name(uint32_t kind);
-
-extern int settings_layout_compute(
-	settings_layout*layout,uint32_t width,uint32_t height,
-	const gui_theme*theme
-);
-extern uint32_t settings_layout_hit(
-	const settings_layout*layout,gui_point point
-);
-extern int settings_activate_hit(settings_app*app,uint32_t hit);
-extern int settings_accessibility_build(settings_app*app);
-extern int settings_accessibility_publish(settings_app*app);
-extern int settings_accessibility_handle_event(
-	settings_app*app,const struct window_event*event
-);
-extern int settings_render(
-	settings_app*app
-);
-extern int settings_handle_event(
-	settings_app*app,const struct window_event*event
-);
-
-extern int settings_app_init(settings_app*app,const settings_config*config);
-extern int settings_app_open(settings_app*app);
-extern int settings_app_reconfigure(settings_app*app);
-extern int settings_app_step(settings_app*app,int timeout_ms);
-extern int settings_app_destroy(settings_app*app);
 
 #endif
