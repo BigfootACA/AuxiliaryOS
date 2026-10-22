@@ -31,6 +31,10 @@ typedef struct prow{
 
 typedef struct pfile{
 	const char*name;
+	// the name as it is shown, with nothing in it a terminal would act on
+	char*shown;
+	// more than PAGER_INPUT_MAX came, and the rest was not read
+	bool cut;
 	// each line NUL ended in place of its newline
 	char*text;
 	size_t*line_at,*line_len;
@@ -116,19 +120,45 @@ static void on_fatal_signal(int sig){
 	_exit(128+sig);
 }
 
-// keys one at a time and no echo; ^C is a key here, which quits
-static int terminal_raw(pager*p){
-	struct termios raw;
-	if(tcgetattr(p->tty,&p->saved)<0)return -1;
-	raw=p->saved;
+// keys one at a time and no echo, from what the terminal was: ^C is a key here, which quits
+static struct termios raw_of(const struct termios*saved){
+	struct termios raw=*saved;
 	raw.c_lflag&=~(tcflag_t)(ICANON|ECHO|ISIG);
 	raw.c_cc[VMIN]=1;
 	raw.c_cc[VTIME]=0;
+	return raw;
+}
+
+/*
+ * Stopped from outside, as by kill -STOP's polite form: the terminal as it
+ * was for whoever has it meanwhile, and keys one at a time again once
+ * continued, the screen drawn again at the next key.
+ */
+static void on_stop_signal(int sig){
+	(void)sig;
+	if(active&&active->restore)(void)tcsetattr(active->tty,TCSAFLUSH,&active->saved);
+	signal(SIGTSTP,SIG_DFL);
+	raise(SIGTSTP);
+	signal(SIGTSTP,on_stop_signal);
+	if(active&&active->restore){
+		struct termios raw=raw_of(&active->saved);
+		(void)tcsetattr(active->tty,TCSAFLUSH,&raw);
+	}
+}
+
+static int terminal_raw(pager*p){
+	struct termios raw;
+	if(tcgetattr(p->tty,&p->saved)<0)return -1;
+	raw=raw_of(&p->saved);
 	if(tcsetattr(p->tty,TCSAFLUSH,&raw)<0)return -1;
 	p->restore=true;
 	active=p;
+	// whatever ends it from outside leaves the terminal as it found it
 	signal(SIGTERM,on_fatal_signal);
 	signal(SIGHUP,on_fatal_signal);
+	signal(SIGINT,on_fatal_signal);
+	signal(SIGQUIT,on_fatal_signal);
+	signal(SIGTSTP,on_stop_signal);
 	return 0;
 }
 
@@ -184,6 +214,7 @@ static int read_key(pager*p){
 /* ----------------------------------------------------------------- input */
 
 static void file_free(pfile*f){
+	free(f->shown);
 	free(f->text);
 	free(f->line_at);
 	free(f->line_len);
@@ -191,8 +222,8 @@ static void file_free(pfile*f){
 	memset(f,0,sizeof(*f));
 }
 
-// what fd has, at most PAGER_INPUT_MAX of it, NUL ended
-static char*read_input(int fd,size_t*size){
+// what fd has, at most PAGER_INPUT_MAX of it, NUL ended; *cut when there was more
+static char*read_input(int fd,size_t*size,bool*cut){
 	char*buf=NULL;
 	size_t used=0,cap=0;
 	for(;;){
@@ -213,11 +244,36 @@ static char*read_input(int fd,size_t*size){
 			free(buf);
 			return NULL;
 		}
-		if(!got||(used+=(size_t)got)>=PAGER_INPUT_MAX)break;
+		if(!got)break;
+		if((used+=(size_t)got)>=PAGER_INPUT_MAX){
+			*cut=true;
+			break;
+		}
 	}
 	buf[used]=0;
 	*size=used;
 	return buf;
+}
+
+/*
+ * name as it may be shown: a control character of either kind, which a
+ * terminal would act on, as a name made to clear the screen or move about
+ * on it would have it do, is shown as ?.
+ */
+static char*shown_name(const char*name){
+	size_t len=strlen(name);
+	char*out=malloc(len+1);
+	if(!out)return NULL;
+	for(size_t i=0;i<=len;i++){
+		unsigned char c=(unsigned char)name[i];
+		out[i]=c&&(c<0x20||c==0x7f)?'?':(char)c;
+		// C1 in UTF-8, C2 80 to C2 9F, CSI among them
+		if(c==0xc2&&i+1<len&&(unsigned char)name[i+1]>=0x80&&(unsigned char)name[i+1]<=0x9f){
+			out[i]='?';
+			out[++i]='?';
+		}
+	}
+	return out;
 }
 
 // a file's lines, or standard input's for "-"; 0 or an errno
@@ -227,13 +283,22 @@ static int file_load(pfile*f,const char*name){
 	size_t size=0,count=0;
 	f->name=name;
 	if(fd<0)return errno;
+	if(!(f->shown=shown_name(name))){
+		if(fd)close(fd);
+		return ENOMEM;
+	}
 	if(!fstat(fd,&st)&&S_ISDIR(st.st_mode)){
 		if(fd)close(fd);
+		file_free(f);
 		return EISDIR;
 	}
-	f->text=read_input(fd,&size);
+	f->text=read_input(fd,&size,&f->cut);
 	if(fd)close(fd);
-	if(!f->text)return errno;
+	if(!f->text){
+		int r=errno;
+		file_free(f);
+		return r;
+	}
 	for(size_t i=0;i<size;i++)if(f->text[i]=='\n')count++;
 	// a last line with no newline is a line too
 	if(size&&f->text[size-1]!='\n')count++;
@@ -299,9 +364,13 @@ static int glyph(const pager*p,const char*s,size_t len,size_t*at,int col,obuf*o)
 			return 1;
 		}
 		w=unicode_width(cp);
-		if(w<0)w=1;
-		if(o)out_add(o,s+*at,n);
 		*at+=n;
+		// one with no width to show, a C1 control among them, as CSI is: a terminal would act on it
+		if(w<0){
+			if(o)out_str(o,"?");
+			return 1;
+		}
+		if(o)out_add(o,s+*at-n,n);
 		return w;
 	}
 }
@@ -347,12 +416,12 @@ static bool rows_make(pager*p,pfile*f){
 			start=end;
 		}while(start<len);
 	}
-	// the top stays on the line it was on
+	// the top stays on the line it was on, and one at the end at the end it is now, however many rows that is
 	if(f->rows&&f->top<f->nrows){
 		size_t line=f->rows[f->top].line;
 		f->top=0;
 		while(f->top<n&&rows[f->top].line<line)f->top++;
-	}
+	}else if(f->top>n)f->top=n;
 	free(f->rows);
 	f->rows=rows;
 	f->nrows=n;
@@ -514,9 +583,11 @@ static void less_draw(pager*p){
 		out_str(&o,p->message);
 		p->message[0]=0;
 	}else if(f->top>=top_max(p,f)){
-		if(p->cur+1<p->nfiles)out_fmt(&o,"(END) - Next: %s",p->files[p->cur+1].name);
-		else out_str(&o,"(END)");
-	}else if(!f->top)out_str(&o,strcmp(f->name,"-")?f->name:":");
+		// the end of what was read, not of the input, when that was cut
+		const char*end=f->cut?"(END: only the first 64 MiB were read)":"(END)";
+		if(p->cur+1<p->nfiles)out_fmt(&o,"%s - Next: %s",end,p->files[p->cur+1].shown);
+		else out_str(&o,end);
+	}else if(!f->top)out_str(&o,strcmp(f->name,"-")?f->shown:":");
 	else out_str(&o,":");
 	out_str(&o,"\033[27m");
 	out_flush(&o);
@@ -585,7 +656,7 @@ static int less_run(pager*p){
 			case 'r':case 'R':case 12:break;
 			case '=':
 				snprintf(p->message,sizeof(p->message),"%s lines %zu-%zu/%zu",
-					strcmp(f->name,"-")?f->name:"standard input",
+					strcmp(f->name,"-")?f->shown:"standard input",
 					f->nrows?f->rows[f->top].line+1:0,
 					f->nrows?f->rows[MIN(f->top+page,f->nrows)-1].line+1:0,f->lines);
 				break;
@@ -659,7 +730,7 @@ static int more_run(pager*p){
 		if(f->top==0){
 			size_t header=0;
 			if(p->nfiles>1){
-				out_fmt(&o,"%s::::::::::::::\r\n%s\r\n::::::::::::::\r\n",first?"":"\r\033[K",f->name);
+				out_fmt(&o,"%s::::::::::::::\r\n%s\r\n::::::::::::::\r\n",first?"":"\r\033[K",f->shown);
 				header=3;
 			}
 			more_show(p,f,page>header?page-header:1,&o);
@@ -714,7 +785,7 @@ static int more_run(pager*p){
 					more_show(p,f,page,&o);
 					break;
 				case '=':
-					snprintf(p->message,sizeof(p->message),"%zu",f->top?f->rows[f->top-1].line+1:0);
+					snprintf(p->message,sizeof(p->message),"%zu",f->top&&f->top<=f->nrows?f->rows[f->top-1].line+1:0);
 					break;
 				case '/':case 'n':{
 					char text[256];
