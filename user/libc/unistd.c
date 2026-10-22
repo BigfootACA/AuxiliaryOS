@@ -86,6 +86,8 @@
 #define SYS_getsid    156
 #define SYS_setsid    157
 #define SYS_uname     160
+#define SYS_sethostname 161
+#define SYS_setdomainname 162
 #define SYS_getpid    172
 #define SYS_getppid   173
 #if WORD_SIZE==4
@@ -497,3 +499,40 @@ int pause(void){
 	return (int)sysret(syscall(SYS_sigsuspend,(uintn_t)&mask,8));
 }
 int uname(struct utsname*name){ return (int)sysret(syscall(SYS_uname,(uintn_t)name)); }
+
+// what uname says of it, cut to len with ENAMETOOLONG as glibc does
+static int uts_copy(const char*from,char*name,size_t len){
+	size_t n=strlen(from);
+	if(!name&&len){
+		errno=EFAULT;
+		return -1;
+	}
+	if(n>=len){
+		if(len){
+			memcpy(name,from,len-1);
+			name[len-1]=0;
+		}
+		errno=ENAMETOOLONG;
+		return -1;
+	}
+	memcpy(name,from,n+1);
+	return 0;
+}
+
+int gethostname(char*name,size_t len){
+	struct utsname uts;
+	return uname(&uts)?-1:uts_copy(uts.nodename,name,len);
+}
+
+int getdomainname(char*name,size_t len){
+	struct utsname uts;
+	return uname(&uts)?-1:uts_copy(uts.domainname,name,len);
+}
+
+int sethostname(const char*name,size_t len){
+	return (int)sysret(syscall(SYS_sethostname,(uintn_t)name,(uintn_t)len));
+}
+
+int setdomainname(const char*name,size_t len){
+	return (int)sysret(syscall(SYS_setdomainname,(uintn_t)name,(uintn_t)len));
+}

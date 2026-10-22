@@ -425,7 +425,11 @@ int main(int argc,char**argv){
 		return 125;
 	}
 	start_dhcp();
-	if(argc>1&&!strcmp(argv[1],"--test"))return run("/bin/ktest",test_argv);
+	if(argc>1&&!strcmp(argv[1],"--test")){
+		// some groups alone, when the kernel was told which
+		char*const only_argv[]={"/bin/ktest","--only",argc>2?argv[2]:NULL,NULL};
+		return run("/bin/ktest",argc>2&&argv[2]?only_argv:test_argv);
+	}
 	if(argc>1&&!strcmp(argv[1],"--fork-stress"))
 		return run("/bin/ktest",stress_argv);
 	if(argc>1&&!strcmp(argv[1],"--ipcbus-bench"))

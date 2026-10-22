@@ -20,6 +20,10 @@ static job jobs[SH_MAX_JOBS];
 static size_t job_count;
 static int next_job=1;
 
+size_t sh_job_count(void){
+	return job_count;
+}
+
 static int status_code(int status){
 	if(WIFEXITED(status))return WEXITSTATUS(status);
 	if(WIFSIGNALED(status))return 128+WTERMSIG(status);

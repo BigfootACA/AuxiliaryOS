@@ -26,13 +26,51 @@ typedef struct user_task_info{
 	int64_t pgid;
 	int64_t sid;
 	int32_t state;
-	int32_t reserved;
+	// USER_TASK_*
+	int32_t flags;
 	char name[32];
 }user_task_info;
+
+// a thread of the kernel's own, with no process of a user's around it
+#define USER_TASK_KERNEL 0x1
 
 static mm_struct*current_mm(void){
 	task*t=task_current();
 	return t?t->mm:NULL;
+}
+
+/*
+ * The host's name and its NIS domain, as uname tells them and root sets
+ * them with sethostname and setdomainname; "localhost" and "(none)" until
+ * then, as on Linux before anyone sets them.
+ */
+static spinlock uts_lock=spinlock_initiator;
+static char uts_hostname[65]="localhost";
+static char uts_domainname[65]="(none)";
+
+// name, len bytes at addr in the caller, NUL ended, for root to set to
+static intn_t set_uts_name(char*to,uintn_t addr,uintn_t len){
+	char name[sizeof(uts_hostname)];
+	task*t=task_current();
+	mm_struct*mm=current_mm();
+	if(!t||t->euid)return -EPERM;
+	if(len>=sizeof(name))return -EINVAL;
+	if(!mm||(len&&mm_copy_from_user(mm,name,addr,len)!=0))return -EFAULT;
+	name[len]=0;
+	spinlock_lock(&uts_lock);
+	memcpy(to,name,sizeof(name));
+	spinlock_unlock(&uts_lock);
+	return 0;
+}
+
+static intn_t sys_sethostname(uintn_t name,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	return set_uts_name(uts_hostname,name,len);
+}
+
+static intn_t sys_setdomainname(uintn_t name,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	return set_uts_name(uts_domainname,name,len);
 }
 
 static intn_t sys_kernel_ident(uintn_t buf,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
@@ -61,22 +99,37 @@ static intn_t sys_uname(uintn_t name,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	if(!mm||!name)return -EFAULT;
 	memzero(&info,sizeof(info));
 	strlcpy(info.sysname,"AuxiliaryOS",sizeof(info.sysname));
-	strlcpy(info.nodename,"kernel",sizeof(info.nodename));
 	strlcpy(info.release,CONFIG_VERSION,sizeof(info.release));
 	strlcpy(info.version,CONFIG_BUILD_DATE,sizeof(info.version));
 	strlcpy(info.machine,machine,sizeof(info.machine));
-	strlcpy(info.domainname,"localdomain",sizeof(info.domainname));
+	spinlock_lock(&uts_lock);
+	memcpy(info.nodename,uts_hostname,sizeof(info.nodename));
+	memcpy(info.domainname,uts_domainname,sizeof(info.domainname));
+	spinlock_unlock(&uts_lock);
 	return mm_copy_to_user(mm,name,&info,sizeof(info))==0?0:-EFAULT;
 }
 
 static intn_t sys_kernel_tasks(uintn_t buf,uintn_t count,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	list*item;
-	size_t used=0,capacity=MIN((size_t)count,(size_t)128);
+	size_t used=0,tasks=0,capacity;
 	user_task_info*info;
 	mm_struct*mm=current_mm();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
-	if(!buf||capacity==0)return 0;
+	if(!buf||!count)return 0;
+	/*
+	 * Room for as many as there are, however many the caller has room for:
+	 * no more is taken from the kernel than the tasks there are. One that
+	 * comes meanwhile may not fit, and a caller whose table came back full
+	 * asks again with a larger one.
+	 */
+	sched_lock_acquire();
+	if((item=list_first(sched_tasks)))do{
+		container_val(t,item,task,all);
+		if(!t->is_idle)tasks++;
+	}while((item=list_next(item)));
+	sched_lock_release();
+	if(!(capacity=MIN((size_t)count,tasks)))return 0;
 	if(unlikely(!(info=zalloc(capacity*sizeof(*info)))))return -ENOMEM;
 	sched_lock_acquire();
 	if((item=list_first(sched_tasks)))do{
@@ -87,6 +140,7 @@ static intn_t sys_kernel_tasks(uintn_t buf,uintn_t count,uintn_t a2,uintn_t a3,u
 		info[used].pgid=current->pgid;
 		info[used].sid=current->sid;
 		info[used].state=current->state;
+		info[used].flags=current->scope==TASK_KERN?USER_TASK_KERNEL:0;
 		strlcpy(info[used].name,current->name?:"?",sizeof(info[used].name));
 		used++;
 		if(used>=capacity)break;
@@ -103,3 +157,5 @@ static intn_t sys_kernel_tasks(uintn_t buf,uintn_t count,uintn_t a2,uintn_t a3,u
 REGISTER_SYSCALL(kernel_ident,SYS_kernel_ident,"kernel_ident",sys_kernel_ident);
 REGISTER_SYSCALL(kernel_tasks,SYS_kernel_tasks,"kernel_tasks",sys_kernel_tasks);
 REGISTER_SYSCALL(uname,SYS_uname,"uname",sys_uname);
+REGISTER_SYSCALL(sethostname,SYS_sethostname,"sethostname",sys_sethostname);
+REGISTER_SYSCALL(setdomainname,SYS_setdomainname,"setdomainname",sys_setdomainname);

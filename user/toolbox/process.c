@@ -318,9 +318,12 @@ int test_main(int argc,char**argv){
 
 struct task_info{
 	int64_t pid,ppid,pgid,sid;
-	int32_t state,reserved;
+	int32_t state,flags;
 	char name[32];
 };
+
+// a thread of the kernel's own, which ps shows in brackets as Linux's does
+#define TASK_INFO_KERNEL 0x1
 
 static char task_state(int state){
 	if(state==5)return 'T';
@@ -474,7 +477,8 @@ static int ps_print_field(const struct task_info*task,ps_field field,bool first)
 		case PS_PGID:return printf("%5lld",task->pgid)<0?-1:0;
 		case PS_SID:return printf("%5lld",task->sid)<0?-1:0;
 		case PS_STAT:return putchar(task_state(task->state))<0?-1:0;
-		case PS_COMM:return printf("%s",task->name)<0?-1:0;
+		case PS_COMM:
+			return printf((task->flags&TASK_INFO_KERNEL)?"[%s]":"%s",task->name)<0?-1:0;
 	}
 	return -1;
 }
@@ -494,7 +498,7 @@ int ps_main(int argc,char**argv){
 		{"sort",required_argument,NULL,4},
 		{NULL,0,NULL,0},
 	};
-	struct task_info*tasks;
+	struct task_info*tasks=NULL;
 	static ps_options options;
 	intn_t count;
 	int option;
@@ -548,8 +552,14 @@ int ps_main(int argc,char**argv){
 		options.fields[options.field_count++]=PS_STAT;
 		options.fields[options.field_count++]=PS_COMM;
 	}
-	if(!(tasks=malloc(128*sizeof(*tasks)))){perror_msg(NULL);return 1;}
-	count=syscall(65537,(uintn_t)tasks,128);
+	// as many as there are: a table filled to the last is read again twice as large
+	for(size_t capacity=128;;capacity*=2){
+		struct task_info*more=realloc(tasks,capacity*sizeof(*tasks));
+		if(!more){free(tasks);perror_msg(NULL);return 1;}
+		tasks=more;
+		count=syscall(65537,(uintn_t)tasks,capacity);
+		if(count<0||(size_t)count<capacity)break;
+	}
 	if(count<0){free(tasks);error_msg("cannot read process table");return 1;}
 	ps_sort_tasks(tasks,(size_t)count,&options);
 	if(options.headers)for(size_t field=0;field<options.field_count;field++){

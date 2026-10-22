@@ -66,6 +66,14 @@ const toolbox_help toolbox_help_e[]={
 		"hostid","","Print the numeric host identifier in hexadecimal.",NULL,
 		"The identifier is read from /etc/hostid when that four-byte file exists."
 	},{
+		"hostname","[OPTION]... [NAME]","Print or set the host's name.",
+		"  -d, --domain             print what follows the first dot\n"
+		"  -f, --fqdn, --long       print the whole name\n"
+		"  -s, --short              print what comes before the first dot\n"
+		"  -F, --file=FILE          set the name from the first line of FILE that\n"
+		"                           is neither blank nor a comment\n",
+		"With NAME or -F, set the name, which only root may do; otherwise print it."
+	},{
 		"id","[OPTION]... [USER]...","Print user and group information.",
 		"  -g, --group              print only the group ID\n"
 		"  -G, --groups             print all group IDs\n"

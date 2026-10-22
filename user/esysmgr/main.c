@@ -109,7 +109,29 @@ static void on_change(unit*u){
 	timer_arm_in(&end,0);
 }
 
-// what userspace expects: /run, and a umask
+/*
+ * The host's name from /etc/hostname, as systemd takes it: the first line
+ * that is neither blank nor a comment. Without one it stays the kernel's,
+ * localhost.
+ */
+static void set_hostname(void){
+	char*text=read_text("/etc/hostname",NULL),*line=text;
+	while(line&&*line){
+		char*end=strchrnul(line,'\n'),*next=*end?end+1:end;
+		*end=0;
+		while(*line==' '||*line=='\t')line++;
+		for(char*tail=line+strlen(line);tail>line&&(tail[-1]==' '||tail[-1]=='\t'||tail[-1]=='\r');)*--tail=0;
+		if(*line&&*line!='#'){
+			if(strlen(line)>64||sethostname(line,strlen(line))<0)
+				mgr_log(LOG_WARN,"cannot take %s from /etc/hostname for the host's name: %s",line,strlen(line)>64?"too long":strerror(errno));
+			break;
+		}
+		line=next;
+	}
+	free(text);
+}
+
+// what userspace expects: /run, a umask, and the host's name
 static void setup(void){
 	struct stat st;
 	umask(022);
@@ -123,6 +145,7 @@ static void setup(void){
 	(void)mkdir_p(ESYSMGR_CGROUP,0755);
 	// Ctrl-Alt-Del is a signal to us, not a reset
 	(void)reboot(RB_DISABLE_CAD);
+	set_hostname();
 }
 
 // nothing could be loaded: a shell on the console, so the system can be mended

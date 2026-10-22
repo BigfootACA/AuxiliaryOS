@@ -68,5 +68,7 @@ target-user-toolbox += $(O)/user/toolbox/uptime.c.o
 target-user-toolbox += $(O)/user/toolbox/getty.c.o
 target-user-toolbox += $(O)/user/toolbox/dd.c.o
 target-user-toolbox += $(O)/user/toolbox/fio.c.o
+target-user-toolbox += $(O)/user/toolbox/hostname.c.o
+target-user-toolbox += $(O)/user/toolbox/pager.c.o
 $(O)/user/toolbox.elf: $(target-user-toolbox)
 target-user += $(O)/user/toolbox.stripped.elf

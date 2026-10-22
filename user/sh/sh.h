@@ -150,6 +150,10 @@ node*sh_clone_node(const node*command);
 void sh_free_node(node*command);
 
 char*sh_expand_word(const char*raw);
+// the $ expansion at raw[*offset], allocated; *offset left on the last character it took
+char*sh_expand_parameter(const char*raw,size_t*offset);
+// the jobs the shell has, running or stopped
+size_t sh_job_count(void);
 char**sh_expand_argv(node*command,size_t*argc,size_t*assignments);
 void sh_free_argv(char**argv);
 void sh_apply_assignments(char**argv,size_t count,bool exported);

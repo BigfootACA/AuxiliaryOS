@@ -128,6 +128,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_getsid       156
 #define SYS_setsid       157
 #define SYS_uname        160
+#define SYS_sethostname  161
+#define SYS_setdomainname 162
 #define SYS_getrusage    165
 #define SYS_gettimeofday 169
 #define SYS_settimeofday 170

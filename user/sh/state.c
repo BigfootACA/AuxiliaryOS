@@ -186,7 +186,8 @@ void sh_init_vars(char*argv0){
 	sh_set_var("PATH","/bin:/sbin",true);
 	sh_set_var("HOME","/",true);
 	sh_set_var("TERM","linux",true);
-	sh_set_var("PS1","$ ",false);
+	// host: working directory #, which interactive.c expands
+	sh_set_var("PS1","\\h: \\w \\$ ",false);
 	if(getcwd(cwd,sizeof(cwd)))sh_set_var("PWD",cwd,true);
 	if(!environ)return;
 	for(i=0;environ[i];i++){

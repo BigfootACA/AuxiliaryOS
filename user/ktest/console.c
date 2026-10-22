@@ -1,0 +1,274 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * What someone at the console sees: the host's name, set and told,
+ * the shell's prompt as bash would write it, and more and less paging a
+ * file on a terminal, driven through a PTY as a person would.
+ */
+#include<errno.h>
+#include<fcntl.h>
+#include<poll.h>
+#include<pty.h>
+#include<stdbool.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<time.h>
+#include<unistd.h>
+#include<sys/ioctl.h>
+#include<sys/utsname.h>
+#include<sys/wait.h>
+#include<termios.h>
+
+extern void ktest_check(bool ok,const char*what);
+#define check ktest_check
+
+#define TERM_SEEN 16384
+
+// a program on a PTY: what it wrote, not yet looked for
+typedef struct term{
+	int master;
+	pid_t pid;
+	char seen[TERM_SEEN];
+	size_t len;
+}term;
+
+static term terminal;
+
+static uint64_t now_ms(void){
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
+}
+
+// argv on a new PTY of rows by cols that is its controlling terminal
+static bool term_start(term*t,char*const*argv,char*const*envp,int rows,int cols){
+	struct winsize ws={.ws_row=(unsigned short)rows,.ws_col=(unsigned short)cols};
+	int slave;
+	t->len=0;
+	if(openpty(&t->master,&slave,NULL,NULL,&ws))return false;
+	if(!(t->pid=fork())){
+		close(t->master);
+		setsid();
+		ioctl(slave,TIOCSCTTY,0);
+		dup2(slave,0);
+		dup2(slave,1);
+		dup2(slave,2);
+		if(slave>2)close(slave);
+		if(chdir("/")){}
+		execve(argv[0],argv,envp);
+		_exit(127);
+	}
+	close(slave);
+	return t->pid>0;
+}
+
+// whether text comes within ms; what came up to its end is taken, so the next looks after it
+static bool term_expect(term*t,const char*text,int ms){
+	uint64_t end=now_ms()+(uint64_t)ms;
+	size_t n=strlen(text);
+	for(;;){
+		char*at=memmem(t->seen,t->len,text,n);
+		struct pollfd p={.fd=t->master,.events=POLLIN};
+		uint64_t now;
+		ssize_t got;
+		if(at){
+			size_t used=(size_t)(at-t->seen)+n;
+			memmove(t->seen,t->seen+used,t->len-used);
+			t->len-=used;
+			return true;
+		}
+		if((now=now_ms())>=end||poll(&p,1,(int)(end-now))<=0)break;
+		// full: the older half goes
+		if(t->len==sizeof(t->seen)){
+			memmove(t->seen,t->seen+sizeof(t->seen)/2,sizeof(t->seen)/2);
+			t->len=sizeof(t->seen)/2;
+		}
+		if((got=read(t->master,t->seen+t->len,sizeof(t->seen)-t->len))<=0)break;
+		t->len+=(size_t)got;
+	}
+	printf("  waited for \"%s\" in vain; had %zu bytes:\n  ",text,t->len);
+	for(size_t i=0;i<t->len&&i<400;i++){
+		unsigned char c=(unsigned char)t->seen[i];
+		if(c>=32&&c<127)putchar(c);
+		else printf("\\x%02x",c);
+	}
+	putchar('\n');
+	return false;
+}
+
+static void term_send(term*t,const char*keys){
+	if(write(t->master,keys,strlen(keys))<0){}
+}
+
+// its exit status once it ends within ms, else killed and -1
+static int term_end(term*t,int ms){
+	uint64_t end=now_ms()+(uint64_t)ms;
+	int status=0;
+	pid_t got;
+	char drain[512];
+	bool hung_up=false;
+	while(!(got=waitpid(t->pid,&status,WNOHANG))&&now_ms()<end){
+		struct pollfd p={.fd=t->master,.events=POLLIN};
+		// it may wait to write what nobody reads; once the slave is closed, only for it to be reaped
+		if(hung_up)poll(NULL,0,20);
+		else if(poll(&p,1,20)>0&&read(t->master,drain,sizeof(drain))<=0)hung_up=true;
+	}
+	if(!got){
+		printf("  still running after %d ms\n",ms);
+		kill(t->pid,SIGKILL);
+		waitpid(t->pid,&status,0);
+		close(t->master);
+		return -1;
+	}
+	close(t->master);
+	if(got!=t->pid||!WIFEXITED(status)||WEXITSTATUS(status))printf("  ended with status %#x\n",status);
+	return got==t->pid&&WIFEXITED(status)?WEXITSTATUS(status):-1;
+}
+
+// /bin/sh -c script: its exit status
+static int sh_c(const char*script){
+	char*argv[]={"/bin/sh","-c",(char*)script,NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		execve(argv[0],argv,envp);
+		_exit(127);
+	}
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
+static int stranger_names_host(void){
+	char name[65];
+	if(setuid(1003))return 1;
+	if(sethostname("stolen",6)==0||errno!=EPERM)return 2;
+	if(gethostname(name,sizeof(name))||!strcmp(name,"stolen"))return 3;
+	return 0;
+}
+
+static void test_hostname(void){
+	static const char script[]=
+		"rm -rf /tmp/kh; mkdir -p /tmp/kh || exit 1; "
+		"hostname ktest-host.example.org || exit 2; "
+		"hostname > /tmp/kh/full; grep -x ktest-host.example.org /tmp/kh/full >/dev/null || exit 3; "
+		"hostname -s > /tmp/kh/short; grep -x ktest-host /tmp/kh/short >/dev/null || exit 4; "
+		"hostname -d > /tmp/kh/domain; grep -x example.org /tmp/kh/domain >/dev/null || exit 5; "
+		"uname -n > /tmp/kh/uname; grep -x ktest-host.example.org /tmp/kh/uname >/dev/null || exit 6; "
+		"printf '# a comment\\n\\n  from-file  \\n' > /tmp/kh/hostname; hostname -F /tmp/kh/hostname || exit 7; "
+		"hostname > /tmp/kh/file; grep -x from-file /tmp/kh/file >/dev/null || exit 8; "
+		"hostname 'bad name' 2>/dev/null && exit 9; :";
+	char name[65],small[4],long_name[70];
+	int status=0,r;
+	pid_t pid;
+	check(!gethostname(name,sizeof(name))&&name[0],"the host has a name");
+	r=sh_c(script);
+	if(r)printf("  hostname script exit %d\n",r);
+	check(!r,"hostname sets it, from a file too, and tells it whole, short and its domain, as uname does");
+	memset(long_name,'a',sizeof(long_name));
+	check(sethostname(long_name,65)<0&&errno==EINVAL,"a name longer than 64 is not taken");
+	check(gethostname(small,sizeof(small))<0&&errno==ENAMETOOLONG&&!strcmp(small,"fro"),
+		"a buffer too small for it gets what fits and ENAMETOOLONG");
+	pid=fork();
+	if(!pid)_exit(stranger_names_host());
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status),"nobody but root names the host");
+	check(!setdomainname("ktest.domain",12),"root sets the NIS domain");
+	{
+		struct utsname uts;
+		check(!uname(&uts)&&!strcmp(uts.domainname,"ktest.domain"),"and uname tells it");
+	}
+	(void)sethostname(name,strlen(name));
+}
+
+static void test_prompt(void){
+	char*argv[]={"/bin/sh",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/root","TERM=linux",NULL};
+	term*t=&terminal;
+	char saved[65];
+	bool ok;
+	(void)gethostname(saved,sizeof(saved));
+	(void)sethostname("ktest-host.example.org",22);
+	if(!term_start(t,argv,envp,24,80)){
+		check(false,"a shell on a PTY");
+		(void)sethostname(saved,strlen(saved));
+		return;
+	}
+	check(term_expect(t,"ktest-host: / # ",3000),"the prompt is the host's short name, the directory and #");
+	term_send(t,"cd /tmp\n");
+	check(term_expect(t,"ktest-host: /tmp # ",3000),"and follows the directory");
+	term_send(t,"PS1='\\u@\\H \\W \\$ '\n");
+	check(term_expect(t,"root@ktest-host.example.org tmp # ",3000),"\\u, \\H and \\W as bash has them");
+	term_send(t,"mkdir -p /root/a/b/c; cd /root/a/b/c; PROMPT_DIRTRIM=2; PS1='[\\w] $? ${HOME}> '\n");
+	check(term_expect(t,"[~/.../b/c] 0 /root> ",3000),"\\w with ~ for HOME, cut to PROMPT_DIRTRIM, and $ expanded");
+	term_send(t,"false; PS1='\\101\\[\\]\\x $? \\j \\s> '\n");
+	ok=term_expect(t,"A\\x 0 0 sh> ",3000);
+	check(ok,"octal, \\[ \\] taking nothing, an unknown escape as it is, \\j and \\s");
+	term_send(t,"false\n");
+	check(term_expect(t,"A\\x 1 0 sh> ",3000),"$? as it is after each command");
+	term_send(t,"exit 0\n");
+	check(term_end(t,3000)==0,"and the shell ends");
+	(void)sethostname(saved,strlen(saved));
+}
+
+static void test_pagers(void){
+	char*less[]={"/bin/less","/tmp/kpage/lines",NULL};
+	char*less_n[]={"/bin/less","-N","-S","/tmp/kpage/lines",NULL};
+	char*more[]={"/bin/more","/tmp/kpage/lines",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	term*t=&terminal;
+	int r;
+	r=sh_c("rm -rf /tmp/kpage; mkdir -p /tmp/kpage || exit 1; "
+		"seq -f 'line %g' 1 100 > /tmp/kpage/lines || exit 2; "
+		"more /tmp/kpage/lines | wc -l > /tmp/kpage/count || exit 3; grep -x 100 /tmp/kpage/count >/dev/null || exit 4; "
+		"less /tmp/kpage/lines /tmp/kpage/lines | wc -l > /tmp/kpage/count || exit 5; grep -x 200 /tmp/kpage/count >/dev/null || exit 6; "
+		"seq 3 | less | wc -l > /tmp/kpage/count || exit 7; grep -x 3 /tmp/kpage/count >/dev/null || exit 8; :");
+	if(r)printf("  pager script exit %d\n",r);
+	check(!r,"more and less copy through what is not a terminal, every file and a pipe");
+	if(!term_start(t,more,envp,10,80)){
+		check(false,"more on a PTY");
+		return;
+	}
+	check(term_expect(t,"line 9",3000)&&term_expect(t,"--More--(9%)",3000),"more shows a screen and how far through it is");
+	term_send(t," ");
+	check(term_expect(t,"line 18",3000)&&term_expect(t,"--More--",3000),"a space the next screen");
+	term_send(t,"\n");
+	check(term_expect(t,"line 19",3000),"Enter the next line");
+	term_send(t,"/line 7[0-9]\n");
+	check(term_expect(t,"...skipping",3000)&&term_expect(t,"line 70",3000),"a search skips on to what matches");
+	term_send(t,"q");
+	check(term_end(t,3000)==0,"q quits");
+	if(!term_start(t,less,envp,10,80)){
+		check(false,"less on a PTY");
+		return;
+	}
+	check(term_expect(t,"line 9",3000)&&term_expect(t,"/tmp/kpage/lines",3000),"less shows a screen and the file's name");
+	term_send(t,"G");
+	check(term_expect(t,"line 100",3000)&&term_expect(t,"(END)",3000),"G the end of it");
+	term_send(t,"g");
+	check(term_expect(t,"line 1\033",3000),"g the start again");
+	term_send(t,"/line 5[0-9]\n");
+	check(term_expect(t,"\033[7mline 50\033[27m",3000),"a search goes to the match and marks it");
+	term_send(t,"n");
+	check(term_expect(t,"\033[7mline 51\033[27m",3000),"n the next");
+	term_send(t,"?line 2[0-9]\n");
+	check(term_expect(t,"\033[7mline 29\033[27m",3000),"? searches back");
+	term_send(t,"\033[B");
+	check(term_expect(t,":",3000),"an arrow key moves it on");
+	term_send(t,"q");
+	check(term_end(t,3000)==0,"q quits");
+	if(!term_start(t,less_n,envp,10,80)){
+		check(false,"less -N on a PTY");
+		return;
+	}
+	check(term_expect(t,"      1 line 1",3000),"less -N numbers the lines");
+	term_send(t,"q");
+	check(term_end(t,3000)==0,"and quits");
+}
+
+void test_console(void){
+	printf("ktest: console\n");
+	test_hostname();
+	test_prompt();
+	test_pagers();
+}

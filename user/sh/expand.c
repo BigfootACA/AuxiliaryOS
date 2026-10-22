@@ -147,6 +147,12 @@ static void expand_dollar(output*out,const char*raw,size_t*offset){
 	}
 }
 
+char*sh_expand_parameter(const char*raw,size_t*offset){
+	output out={0};
+	expand_dollar(&out,raw,offset);
+	return out.text?out.text:strdup("");
+}
+
 char*sh_expand_word(const char*raw){
 	output out={0};
 	size_t i=0;

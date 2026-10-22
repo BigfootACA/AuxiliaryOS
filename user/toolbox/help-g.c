@@ -138,5 +138,28 @@ const toolbox_help toolbox_help_g[]={
 		"g[roup]:[GROUP]:PERMS, m[ask]::PERMS and o[ther]::PERMS entries, PERMS\n"
 		"being rwx letters or one octal digit; -x takes them without PERMS. The\n"
 		"mask becomes the union of the group class unless it is given."
+	},{
+		"more","[OPTION]... [FILE]...","Show text a screen at a time, going forward.",
+		"  -d, --silent             say which keys go on and which quit\n"
+		"  -n, --lines=NUMBER       lines a screen, fewer than the terminal has\n",
+		"Keys: space the next screen, Enter the next line, d half a screen, b the\n"
+		"screen before, /PATTERN a search, n the next match, = the line number,\n"
+		":n and :p the next and the file before, h help, q quit. With no FILE,\n"
+		"or when FILE is -, read standard input; keys come from the terminal.\n"
+		"To anything but a terminal the text is copied through."
+	},{
+		"less","[OPTION]... [FILE]...","Show text a screen at a time, either way.",
+		"  -F, --quit-if-one-screen write out what fits on one screen, and end\n"
+		"  -i, --ignore-case        search without case, unless the pattern has capitals\n"
+		"  -I, --IGNORE-CASE        search without case always\n"
+		"  -N, --LINE-NUMBERS       number the lines\n"
+		"  -R, --RAW-CONTROL-CHARS  show colours set by escape sequences\n"
+		"  -S, --chop-long-lines    cut long lines at the edge rather than wrap them\n"
+		"  -X, --no-init            accepted; the screen is never switched\n",
+		"Keys: space or f a screen on, b one back, Enter or j a line on, k one back,\n"
+		"d and u half a screen, g and G the first and the last line, /PATTERN and\n"
+		"?PATTERN searches forward and back, n and N the next and the one before,\n"
+		":n and :p other files, = where this is, h help, q quit. Arrows and the\n"
+		"page keys work as well. Patterns are extended regular expressions."
 	},{0},
 };

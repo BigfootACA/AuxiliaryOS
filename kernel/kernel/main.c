@@ -91,6 +91,7 @@ static int kernel_init_task(void*arg){
 	bool ipcbus_bench,ipcbus_stress,esysmgr_test;
 	const char*init_mode="";
 	char stress_seconds[16];
+	static char ktest_only[128];
 	char*init_argv[]={"/init",NULL,NULL,NULL};
 	char*init_envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	(void)arg;
@@ -159,6 +160,9 @@ static int kernel_init_task(void*arg){
 	}else if(poweroff){
 		init_argv[1]="--test";
 		init_mode=" --test";
+		// ktest_only=GROUP[,GROUP]...: those groups of ktest alone
+		if(cmdline_lookup("ktest_only")>=0)
+			init_argv[2]=(char*)cmdline_get_value(ktest_only,sizeof(ktest_only),"ktest_only");
 	}
 	init=user_task_create_init_args(
 		"init","/init",init_argv,init_envp

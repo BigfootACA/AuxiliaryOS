@@ -282,6 +282,7 @@ void ktest_check(bool ok,const char*what){
 }
 extern void test_ipcbus(void);
 extern void test_links(void);
+extern void test_console(void);
 extern void test_threads(void);
 extern void test_creds(void);
 extern void test_fsperm(void);
@@ -9584,7 +9585,13 @@ static void test_toolbox_ps_fields(void){
 		"pstree 1 --show-pids > /tmp/tbox-ps/pids || exit 19; "
 		"grep -F '(' /tmp/tbox-ps/pids >/dev/null || exit 20; "
 		"pstree --help > /tmp/tbox-ps/tree.help || exit 21; "
-		"grep -F -- '--unicode' /tmp/tbox-ps/tree.help >/dev/null || exit 22";
+		"grep -F -- '--unicode' /tmp/tbox-ps/tree.help >/dev/null || exit 22; "
+		// the kernel's own threads in brackets, and a process of a user's not
+		"ps -o comm --no-headers > /tmp/tbox-ps/all || exit 23; "
+		"grep -E '^\\[netdev-tx\\]$' /tmp/tbox-ps/all >/dev/null || exit 24; "
+		"grep -E '^netdev-tx$' /tmp/tbox-ps/all >/dev/null && exit 25; "
+		"ps -o comm --no-headers --pid=$$ > /tmp/tbox-ps/self || exit 26; "
+		"grep -E '^\\[' /tmp/tbox-ps/self >/dev/null && exit 27; :";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-ps",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -9611,8 +9618,8 @@ static void test_toolbox_help(void){
 	static const char script[]=
 		"applets1='arch base32 base64 basename bits cal cat chgrp chmod chown cksum clear colrm column "
 		"cmp comm cp crc32 cut date df dd dir dirname dmesg du echo env expand false "
-		"factor fio fold free getfacl getopt getty grep groups halt head hostid id join kill killall "
-		"ln login logname logger look ls lscpu mcookie mkdir mktemp mknod mount mountpoint mv namei'; "
+		"factor fio fold free getfacl getopt getty grep groups halt head hostid hostname id join kill killall "
+		"ln login logname logger less look ls lscpu mcookie mkdir mktemp mknod more mount mountpoint mv namei'; "
 		"applets2='nl nohup nologin nproc paste pathchk pgrep pidof pkill poweroff printf "
 		"printenv prtstat ps pstree pwd readlink realpath reboot rename rev rm rmdir seq "
 		"setfacl setsid shutdown sleep sort split stat strings sum sync tac tail tee test [ touch tr "
@@ -9628,8 +9635,8 @@ static void test_toolbox_help(void){
 		"cmp -s /tmp/toolbox-expected /tmp/toolbox-list || exit 117; "
 		"for app in arch base32 base64 basename bits cal cat chgrp chmod chown cksum clear cmp colrm "
 		"column comm cp crc32 cut date df dd dir dirname du echo env expand false "
-		"dmesg factor fio fold free getfacl getopt getty grep groups halt head hostid id join kill killall "
-		"ln login logname logger look ls lscpu mcookie mkdir mktemp mknod mount mountpoint mv namei "
+		"dmesg factor fio fold free getfacl getopt getty grep groups halt head hostid hostname id join kill killall "
+		"ln login logname logger less look ls lscpu mcookie mkdir mktemp mknod more mount mountpoint mv namei "
 		"nl nohup nologin nproc paste pathchk pgrep pidof pkill poweroff printf printenv "
 		"prtstat ps pstree pwd readlink realpath reboot rename rev rm rmdir seq setfacl setsid shutdown sleep "
 		"sort split stat strings sum sync tac tail tee test [ touch tr truncate timeout "
@@ -10439,6 +10446,30 @@ int main(int argc,char**argv){
 		printf("ktest external network: %d passed, %d failed\n",passed,failed);
 		return failed==0?0:1;
 	}
+	// --only GROUP[,GROUP]...: those groups alone, for a quicker look at one area
+	if(argc==3&&!strcmp(argv[1],"--only")){
+		static const struct{
+			const char*name;
+			void(*run)(void);
+		}groups[]={
+			{"procctl",test_procctl},{"console",test_console},{"links",test_links},
+			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
+			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
+			{"toolbox-help",test_toolbox_help},
+		};
+		char list[256],*save=NULL;
+		snprintf(list,sizeof(list),"%s",argv[2]);
+		for(char*name=strtok_r(list,",",&save);name;name=strtok_r(NULL,",",&save)){
+			bool known=false;
+			for(size_t i=0;i<sizeof(groups)/sizeof(*groups);i++)if(!strcmp(name,groups[i].name)){
+				groups[i].run();
+				known=true;
+			}
+			if(!known)check(false,"ktest --only names groups there are");
+		}
+		printf("ktest: %d passed, %d failed\n",passed,failed);
+		return failed==0?0:1;
+	}
 	printf("ktest: userspace is running\n");
 	test_basic();
 #if defined(__aarch64__)
@@ -10583,6 +10614,7 @@ int main(int argc,char**argv){
 	test_poll_signal_masks();
 	test_ipcbus();
 	test_links();
+	test_console();
 	test_mmap_file();
 	test_dynamic_link();
 	test_fork();
