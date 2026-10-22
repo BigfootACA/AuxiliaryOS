@@ -10,6 +10,7 @@
 #define TAG "ipcbus-test"
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/mm/shmem.h>
 #include<stdio.h>
 
 #define PATH "/kernel/test/ipcbus"
@@ -480,6 +481,63 @@ static void test_kwatch(void){
 		check(!s.gone,"nothing is told for a bus never watched");
 	}
 	ipcbus_kmethod_destroy(m);
+}
+
+/*
+ * What a kernel method finds of the descriptors a call carried: an FD's
+ * file, and an SHM value's memfd and range, through a window as well.
+ */
+static void test_kcall_files(void){
+	file*mem=NULL,*window=NULL,*files[4],*fo;
+	ipcbus_kshm shm;
+	ipcbus_kcall kc;
+	ipcbus_view root;
+	uint64_t inner=0;
+	const void*data;
+	size_t len;
+	if(!check(!shmem_file_create("ipcbus-test",3*PAGE_SIZE,FILE_READ|FILE_WRITE,&mem),"make a memfd to pass a kernel method"))return;
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_array_begin(&tw);
+	ipcbus_write_fd(&tw,10);
+	ipcbus_write_shm(&tw,11,0,100,true);
+	ipcbus_write_int(&tw,1);
+	ipcbus_write_array_end(&tw);
+	data=finish(&len);
+	files[0]=files[1]=mem;
+	kc=(ipcbus_kcall){.req=data,.req_len=len,.files=files,.nfiles=2};
+	root=ipcbus_kcall_request(&kc);
+	check(ipcbus_kcall_shm(&kc,ipcbus_view_at(root,1),&shm)==EPERM&&!shm.file,"a memfd that could shrink is not shared");
+	shmem_allow_sealing(mem);
+	if(!check(!shmem_add_seals(mem,SHMEM_SEAL_SHRINK),"seal the memfd against shrinking")){
+		file_unref(mem);
+		return;
+	}
+	check((fo=ipcbus_kcall_file(&kc,ipcbus_view_at(root,0)))==mem,"an FD value is its descriptor's file");
+	if(fo)file_unref(fo);
+	check(!ipcbus_kcall_file(&kc,ipcbus_view_at(root,1))&&!ipcbus_kcall_file(&kc,ipcbus_view_at(root,2)),
+		"anything else is not a descriptor");
+	check(!ipcbus_kcall_shm(&kc,ipcbus_view_at(root,1),&shm)&&shm.file==mem&&!shm.offset&&shm.size==100&&shm.writable,
+		"an SHM value is its memfd and range");
+	if(shm.file)file_unref(shm.file);
+	check(ipcbus_kcall_shm(&kc,ipcbus_view_at(root,0),&shm)==EINVAL,"an FD value is not shared memory");
+	if(check(!ipcbus_shm_window(mem,PAGE_SIZE+8,100,false,&window,&inner),"make a read only window")){
+		ipcbus_writer_reset(&tw);
+		ipcbus_write_array_begin(&tw);
+		ipcbus_write_shm(&tw,10,inner+4,50,false);
+		ipcbus_write_shm(&tw,11,inner,10,true);
+		ipcbus_write_array_end(&tw);
+		data=finish(&len);
+		files[0]=files[1]=window;
+		kc=(ipcbus_kcall){.req=data,.req_len=len,.files=files,.nfiles=2};
+		root=ipcbus_kcall_request(&kc);
+		check(!ipcbus_kcall_shm(&kc,ipcbus_view_at(root,0),&shm)&&shm.file==mem&&shm.offset==PAGE_SIZE+12&&
+			shm.size==50&&!shm.writable,"a window passed on is the memfd behind it");
+		if(shm.file)file_unref(shm.file);
+		check(ipcbus_kcall_shm(&kc,ipcbus_view_at(root,1),&shm)==EACCES&&!shm.file,
+			"a read only window is not shared writable");
+		file_unref(window);
+	}
+	file_unref(mem);
 }
 
 static unsigned reviews;
@@ -1071,6 +1129,7 @@ static int ipcbus_selftest(void){
 	test_pool();
 	test_kmethod();
 	test_kwatch();
+	test_kcall_files();
 	test_property();
 	test_orphans_many();
 	test_order();

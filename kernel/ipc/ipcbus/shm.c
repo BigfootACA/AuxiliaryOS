@@ -62,18 +62,18 @@ const file_operations ipcbus_shm_ops={
 };
 
 /*
- * A window on [offset, offset+size) of fo, a memfd or a window, with
- * *inner set to where that range starts in the new window.
+ * Where [offset, offset+size) of fo, a memfd or a window, lies in its
+ * memfd, *backing, which takes no reference, and from *start, with the
+ * rights asked for checked.
  */
-int ipcbus_shm_window(file*fo,uint64_t offset,uint64_t size,bool writable,file**out,uint64_t*inner){
-	shm_window*src=NULL,*w;
-	uint64_t limit,start,base,end;
-	file*backing,*wf;
+int ipcbus_shm_resolve(file*fo,uint64_t offset,uint64_t size,bool writable,file**backing,uint64_t*start){
+	shm_window*src=NULL;
+	uint64_t limit;
 	size_t object;
-	*out=NULL;
+	*backing=NULL;
 	if(fo->ops==&ipcbus_shm_ops){
 		src=fo->private;
-		backing=src->backing;
+		*backing=src->backing;
 		limit=src->size;
 	}else if(shmem_file_is(fo)){
 		unsigned seals;
@@ -84,13 +84,27 @@ int ipcbus_shm_window(file*fo,uint64_t offset,uint64_t size,bool writable,file**
 		 */
 		if(shmem_get_seals(fo,&seals)||!(seals&SHMEM_SEAL_SHRINK))return EPERM;
 		if(file_get_size(fo,&object))return EBADF;
-		backing=fo;
+		*backing=fo;
 		limit=object;
 	}else return EBADF;
 	if(!size||offset>limit||size>limit-offset)return EINVAL;
 	// no more rights than the sender's own handle has
 	if(writable&&!has_bit(fo->flags,FILE_WRITE))return EACCES;
-	start=(src?src->base:0)+offset;
+	*start=(src?src->base:0)+offset;
+	return 0;
+}
+
+/*
+ * A window on [offset, offset+size) of fo, a memfd or a window, with
+ * *inner set to where that range starts in the new window.
+ */
+int ipcbus_shm_window(file*fo,uint64_t offset,uint64_t size,bool writable,file**out,uint64_t*inner){
+	uint64_t start,base,end;
+	file*backing,*wf;
+	shm_window*w;
+	int r;
+	*out=NULL;
+	if((r=ipcbus_shm_resolve(fo,offset,size,writable,&backing,&start)))return r;
 	base=round_down(start,(uint64_t)PAGE_SIZE);
 	end=round_up(start+size,(uint64_t)PAGE_SIZE);
 	if(!(w=zalloc(sizeof(*w))))return ENOMEM;

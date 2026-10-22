@@ -12,7 +12,8 @@
  * Everything sent is a value (see <ipcbus-value.h>), built with an
  * ipcbus_writer over an 8 byte aligned buffer and passed as data and
  * length; what arrives is read in place through an ipcbus_view. Kernel
- * code passes no descriptors.
+ * code passes no descriptors, but a kernel method is handed those its
+ * caller passes, through ipcbus_kcall_file and ipcbus_kcall_shm.
  *
  * All of these sleep and must be called from a task, never from an
  * interrupt. Messages sent from here carry pid, tgid and sid 0.
@@ -101,6 +102,32 @@ extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);
 // an error answer, see IPCBUS_REPLY_ERROR; message may be NULL
 extern int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message);
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
+/*
+ * The descriptor an FD value of the request names, a reference of the
+ * handler's own to drop with file_unref, or NULL for any other value.
+ */
+extern struct file*ipcbus_kcall_file(ipcbus_kcall*call,ipcbus_view v);
+
+// what an SHM value of the request shares
+typedef struct ipcbus_kshm{
+	/*
+	 * The memfd itself, whatever window the caller passed, a reference of
+	 * the handler's own to drop with file_unref. Sealed against shrinking:
+	 * its pages stay as long as this reference does.
+	 */
+	struct file*file;
+	// where the part shared starts in file, not page aligned, and its length
+	uint64_t offset;
+	uint64_t size;
+	// whether the caller lets it be written, which only kernel code honours
+	bool writable;
+}ipcbus_kshm;
+
+/*
+ * 0 with *out; EINVAL for a value not SHM, EPERM for a memfd not sealed
+ * against shrinking, EACCES for a writable one the caller could only read.
+ */
+extern int ipcbus_kcall_shm(ipcbus_kcall*call,ipcbus_view v,ipcbus_kshm*out);
 // the caller's effective ids, 0 for the kernel
 extern void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid);
 /*

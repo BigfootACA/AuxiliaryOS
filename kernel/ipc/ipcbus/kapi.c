@@ -262,6 +262,38 @@ void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid)
 	if(sid)*sid=call->who.sid;
 }
 
+// which of the call's descriptors a value of that type names, or -1
+static int kcall_slot(const ipcbus_kcall*call,ipcbus_view v,ipcbus_type type){
+	uint32_t index;
+	if(!v.at||ipcbus_view_type(v)!=type)return -1;
+	memcpy(&index,v.at+4,sizeof(index));
+	return index<call->nfiles?(int)index:-1;
+}
+
+file*ipcbus_kcall_file(ipcbus_kcall*call,ipcbus_view v){
+	int slot=kcall_slot(call,v,IPCBUS_TYPE_FD);
+	return slot<0?NULL:file_ref(call->files[slot]);
+}
+
+int ipcbus_kcall_shm(ipcbus_kcall*call,ipcbus_view v,ipcbus_kshm*out){
+	int slot=kcall_slot(call,v,IPCBUS_TYPE_SHM);
+	uint64_t offset,size,start;
+	uint32_t tag;
+	file*backing;
+	bool writable;
+	int r;
+	if(!out)return EINVAL;
+	*out=(ipcbus_kshm){0};
+	if(slot<0)return EINVAL;
+	memcpy(&tag,v.at,sizeof(tag));
+	memcpy(&offset,v.at+8,sizeof(offset));
+	memcpy(&size,v.at+16,sizeof(size));
+	writable=(tag>>8)&IPCBUS_VALUE_WRITE;
+	if((r=ipcbus_shm_resolve(call->files[slot],offset,size,writable,&backing,&start)))return r;
+	*out=(ipcbus_kshm){.file=file_ref(backing),.offset=start,.size=size,.writable=writable};
+	return 0;
+}
+
 uint64_t ipcbus_kcall_bus(const ipcbus_kcall*call){
 	return call->who.bus;
 }

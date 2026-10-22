@@ -506,26 +506,29 @@ static int call_check(mm_struct*mm,const struct ipcbus_call_args*a,uint32_t flag
 
 /*
  * A kernel method reads its request from kernel memory, checked: a small
- * one copied to stack, given by the caller, a larger one to the heap. A
- * kernel method takes no descriptors.
+ * one copied to stack, given by the caller, a larger one to the heap. The
+ * descriptors it names land in kc->files, held until the handler returns.
  */
-static int kernel_request(mm_struct*mm,const struct ipcbus_call_args*a,uint64_t*stack,uint8_t**out){
+static int kernel_request(mm_struct*mm,const struct ipcbus_call_args*a,ipcbus_kcall*kc,file**files,uint64_t*stack){
+	ipcbus_value_check_info info={.nfds=a->nfds};
 	uint8_t*buf=(uint8_t*)stack;
 	int r;
-	*out=NULL;
-	if(a->nfds)return EINVAL;
 	if(a->len>KERNEL_REQUEST_STACK&&!(buf=malloc(a->len)))return ENOMEM;
 	// an empty request, a NULL value, has nothing to read
-	if((a->len&&(r=mm_copy_from_user(mm,buf,(uintn_t)a->data,a->len)))||(r=ipcbus_value_check(buf,a->len,NULL))){
+	if((a->len&&(r=mm_copy_from_user(mm,buf,(uintn_t)a->data,a->len)))||(r=ipcbus_value_check(buf,a->len,&info))||
+		(r=ipcbus_files_get(mm,(uintn_t)a->fds,a->nfds,files))){
 		if(buf!=(uint8_t*)stack)free(buf);
 		return r;
 	}
-	*out=buf;
+	kc->req=buf;
+	kc->files=files;
+	kc->nfiles=(uint16_t)a->nfds;
 	return 0;
 }
 
-static void kernel_request_done(uint64_t*stack,uint8_t*buf){
-	if(buf!=(uint8_t*)stack)free(buf);
+static void kernel_request_done(uint64_t*stack,ipcbus_kcall*kc){
+	if(kc->req!=(uint8_t*)stack)free((void*)kc->req);
+	ipcbus_files_put(kc->files,kc->nfiles);
 }
 
 // a kernel method answers right here, in the caller's context
@@ -539,14 +542,13 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		.caller=conn,
 		.cred=cred,
 	};
-	uint8_t*req;
+	file*files[IPCBUS_MAX_FDS];
 	int32_t status=0;
 	int r;
-	if((r=kernel_request(mm,a,stack,&req)))return r;
-	kc.req=req;
+	if((r=kernel_request(mm,a,&kc,files,stack)))return r;
 	ipcbus_sender_current(&kc.who,conn);
 	r=ipcbus_kmethod_invoke(m,&kc,&status);
-	kernel_request_done(stack,req);
+	kernel_request_done(stack,&kc);
 	a->reply_len=(uint32_t)kc.reply_len;
 	a->status=status;
 	a->reply_flags=kc.reply_flags;
@@ -574,18 +576,17 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 		.cookie=a->cookie,
 		.cred=cred,
 	};
+	file*files[IPCBUS_MAX_FDS];
 	ipcbus_pending*p;
 	int32_t status=0;
-	uint8_t*req;
 	int r;
-	if((r=kernel_request(mm,a,stack,&req))){
+	if((r=kernel_request(mm,a,&kc,files,stack))){
 		slot_drop(slot);
 		return -r;
 	}
-	kc.req=req;
 	ipcbus_sender_current(&kc.who,conn);
 	if(!(p=ipcbus_pending_new(conn,m,true))){
-		kernel_request_done(stack,req);
+		kernel_request_done(stack,&kc);
 		slot_drop(slot);
 		return -ENOMEM;
 	}
@@ -594,7 +595,7 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 	// nobody else can see it, so it is the handler's to answer
 	p->state=IPCBUS_PEND_CLAIMED;
 	r=ipcbus_kmethod_invoke(m,&kc,&status);
-	kernel_request_done(stack,req);
+	kernel_request_done(stack,&kc);
 	// a handler that gave no answer still answered with its status
 	if(!r&&!kc.spill)r=kc.reply_error?:kc.reply_len?EMSGSIZE:ipcbus_kcall_reply(&kc,NULL,0);
 	if(kc.spill){
@@ -615,14 +616,12 @@ static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 	int r;
 	if(m->fn){
 		uint64_t stack[KERNEL_REQUEST_STACK/8];
-		ipcbus_kcall kc={.req_len=a->len,.mm=mm,.noreply=true,.cred=cred};
+		ipcbus_kcall kc={.req_len=a->len,.mm=mm,.caller=conn,.noreply=true,.cred=cred};
 		int32_t status;
-		uint8_t*req;
-		if((r=kernel_request(mm,a,stack,&req)))return r;
-		kc.req=req;
+		if((r=kernel_request(mm,a,&kc,files,stack)))return r;
 		ipcbus_sender_current(&kc.who,conn);
 		r=ipcbus_kmethod_invoke(m,&kc,&status);
-		kernel_request_done(stack,req);
+		kernel_request_done(stack,&kc);
 		return r;
 	}
 	if((r=ipcbus_files_get(mm,(uintn_t)a->fds,a->nfds,files)))return r;

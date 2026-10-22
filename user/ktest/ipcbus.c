@@ -492,6 +492,44 @@ static void test_events(void){
 	ipcbus_destroy(bus2);
 }
 
+static int64_t files_in_flight(int bus){
+	ipcbus_result res={0};
+	int64_t files=-1;
+	if(!ipcbus_call_method(bus,"/kernel/ipcbus","Stats",NULL,&res))
+		ipcbus_view_int(ipcbus_view_get(res.value,"files"),&files);
+	ipcbus_result_release(bus,&res);
+	return files;
+}
+
+/*
+ * Descriptors reach a kernel method as they do one in another process, and
+ * are let go once it answers. Ping cannot answer with one, a kernel answer
+ * carrying none, which is how this sees it had it.
+ */
+static void kernel_method_fds(int bus){
+	ipcbus_result res={0};
+	ipcbus_value*v;
+	int64_t before;
+	int p[2];
+	if(pipe(p)){
+		check(false,"make a pipe for a kernel method");
+		return;
+	}
+	before=files_in_flight(bus);
+	v=ipcbus_value_fd(p[0]);
+	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&res.status==-EINVAL,
+		"a kernel method is passed a descriptor");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(v);
+	check(before>=0&&files_in_flight(bus)==before,"and lets it go once it answers");
+	v=ipcbus_value_fd(p[0]);
+	check(ipcbus_call_method_oneway(bus,"/kernel/ipcbus","Ping",v)==0&&files_in_flight(bus)==before,
+		"a one way call to a kernel method lets its descriptor go as well");
+	ipcbus_value_free(v);
+	close(p[0]);
+	close(p[1]);
+}
+
 static void test_kernel_method(int bus){
 	static uint8_t blob[1000];
 	ipcbus_result res={0};
@@ -527,6 +565,7 @@ static void test_kernel_method(int bus){
 		poll_until(bus,&done,1000)&&!last.error&&!strcmp(last_data,"async"),
 		"an asynchronous call to a kernel method is answered at once");
 	ipcbus_value_free(v);
+	kernel_method_fds(bus);
 }
 
 static void test_shm(int bus){

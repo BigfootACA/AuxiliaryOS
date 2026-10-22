@@ -627,6 +627,9 @@ struct ipcbus_kcall{
 	// the request, checked and in kernel memory
 	const uint8_t*req;
 	size_t req_len;
+	// the descriptors its FD and SHM values name, held until the handler returns
+	file*const*files;
+	uint16_t nfiles;
 	ipcbus_sender who;
 	// the caller's buffer: kernel memory, or a user address in mm
 	void*kreply;
@@ -929,6 +932,7 @@ extern int ipcbus_policy_write(ipcbus_writer*w);
 
 // shm.c
 extern const file_operations ipcbus_shm_ops;
+extern int ipcbus_shm_resolve(file*fo,uint64_t offset,uint64_t size,bool writable,file**backing,uint64_t*start);
 extern int ipcbus_shm_window(file*fo,uint64_t offset,uint64_t size,bool writable,file**out,uint64_t*inner);
 
 // fdpass.c
