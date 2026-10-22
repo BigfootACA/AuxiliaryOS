@@ -434,22 +434,30 @@ int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size
 		spinlock_unlock(&entries[i]->lock);
 	}
 	/*
-	 * Each new value counted on its owner's user before any goes in, as a
-	 * single write counts it: one past the room fails them all, those
-	 * counted given back.
+	 * Each new value counted on its owner's user before any goes in, by
+	 * what it adds to the one it replaces, which the wlocks held keep: one
+	 * past the room fails them all, what was counted given back. A batch
+	 * then fits where its writes one at a time would.
 	 */
-	for(size_t i=0;i<n&&!r;i++)if((r=ipcbus_charge_grow(&which[i]->charged,ipcbus_value_weight(along[i]))))
-		while(i--)ipcbus_charge_shrink(&which[i]->charged,ipcbus_value_weight(along[i]));
+	for(size_t i=0;i<n&&!r;i++){
+		uint32_t now=ipcbus_value_weight(which[i]->value),then=ipcbus_value_weight(along[i]);
+		if(then>now&&(r=ipcbus_charge_grow(&which[i]->charged,then-now)))while(i--){
+			now=ipcbus_value_weight(which[i]->value);
+			then=ipcbus_value_weight(along[i]);
+			if(then>now)ipcbus_charge_shrink(&which[i]->charged,then-now);
+		}
+	}
 	for(size_t i=0;i<n&&!r;i++){
 		ipcbus_entry*e=entries[i];
 		ipcbus_pvalue*value=along[i];
+		uint32_t then=ipcbus_value_weight(value),now;
 		spinlock_lock(&e->lock);
 		value->version=++e->seq;
 		// the old value goes back in its place, to be put
 		along[i]=e->prop->value;
 		e->prop->value=value;
 		spinlock_unlock(&e->lock);
-		ipcbus_charge_shrink(&which[i]->charged,ipcbus_value_weight(along[i]));
+		if((now=ipcbus_value_weight(along[i]))>then)ipcbus_charge_shrink(&which[i]->charged,now-then);
 	}
 	if(!r)ipcbus_entry_send_batch(entries,n,value_msg);
 	unlock_all(entries,locked);

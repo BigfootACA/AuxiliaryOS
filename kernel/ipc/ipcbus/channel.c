@@ -88,7 +88,7 @@ static void prefix_rehash_locked(prefix_index*idx){
 	}
 }
 
-// a key from the generator once it is ready, for good; no lock held, as reading it may wait
+// a key from the generator once it is ready, for good; read with no lock held, as the generator takes its own
 static void prefix_key_strengthen(void){
 	uint64_t k[2];
 	if(__atomic_load_n(&prefix_strong,__ATOMIC_ACQUIRE)||!hwrng_random_ready())return;
@@ -653,12 +653,41 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
  * the last it gets, whichever of them that is, is the one with no
  * IPCBUS_MSGF_MORE.
  */
+typedef struct batch_one{
+	send_target stack[SEND_STACK],*to;
+	ssize_t count;
+	ipcbus_msg msg;
+}batch_one;
+
+/*
+ * Each target of b's n messages, all of them together, marked as having
+ * more to follow while a later one comes to it too: the last of them each
+ * sub is sent found in one pass, by a table of subs, rather than every
+ * pair of targets looked at with all the entries' wlocks held. One by
+ * name gets one message and no more; with no memory for the table, none
+ * is marked, as when it was sent alone.
+ */
+static void mark_more(batch_one*b,size_t n,size_t all){
+	struct{ipcbus_sub*sub;size_t last;}*seen;
+	size_t cap=8;
+	while(cap<all*2)cap*=2;
+	if(!all||!(seen=zalloc(cap*sizeof(*seen))))return;
+	for(size_t pass=0;pass<2;pass++)for(size_t i=0;i<n;i++)for(ssize_t t=0;t<b[i].count;t++){
+		ipcbus_sub*sub=b[i].to[t].sub;
+		size_t h=((uintptr_t)sub>>4)*UINT64_C(0x9E3779B97F4A7C15)>>20;
+		if(sub->mode==IPCBUS_SUB_NAME)continue;
+		for(h&=cap-1;seen[h].sub&&seen[h].sub!=sub;h=(h+1)&(cap-1));
+		// first the last each comes in, then whether this is before it
+		if(!pass){
+			seen[h].sub=sub;
+			seen[h].last=i;
+		}else b[i].to[t].more=seen[h].last>i;
+	}
+	free(seen);
+}
+
 void ipcbus_entry_send_batch(ipcbus_entry*const*entries,size_t n,void(*msg_of)(ipcbus_entry*e,ipcbus_msg*msg)){
-	struct one{
-		send_target stack[SEND_STACK],*to;
-		ssize_t count;
-		ipcbus_msg msg;
-	}*b;
+	batch_one*b;
 	// with no memory to see who gets what, each goes alone, saying nothing of more
 	if(!(b=malloc(n*sizeof(*b)))){
 		for(size_t i=0;i<n;i++){
@@ -668,15 +697,13 @@ void ipcbus_entry_send_batch(ipcbus_entry*const*entries,size_t n,void(*msg_of)(i
 		}
 		return;
 	}
+	size_t all=0;
 	for(size_t i=0;i<n;i++){
 		msg_of(entries[i],&b[i].msg);
 		b[i].count=send_targets(entries[i],&b[i].msg,IPCBUS_SEND_SUBS,NULL,b[i].stack,&b[i].to);
+		if(b[i].count>0)all+=(size_t)b[i].count;
 	}
-	for(size_t i=0;i<n;i++)for(ssize_t t=0;t<b[i].count;t++)
-		for(size_t j=i+1;j<n&&!b[i].to[t].more;j++)for(ssize_t u=0;u<b[j].count;u++)if(b[j].to[u].sub==b[i].to[t].sub){
-			b[i].to[t].more=true;
-			break;
-		}
+	mark_more(b,n,all);
 	for(size_t i=0;i<n;i++)if(b[i].count>=0)(void)send_to_targets(entries[i],&b[i].msg,b[i].to,(size_t)b[i].count,b[i].stack);
 	free(b);
 }
