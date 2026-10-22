@@ -301,9 +301,12 @@ static int pvs_queuecommand(scsi_command*command){
 		if(transferred>command->data_len){
 			command->resid=command->data_len;
 			if(!r)r=EPROTO;
-		}else if(host_status==PVSCSI_HOST_UNDERRUN||host_status==PVSCSI_HOST_DATA_RUN)
-			command->resid=command->data_len-transferred;
-		else command->resid=command->data_len-transferred;
+		}else if(!transferred&&(host_status==PVSCSI_HOST_SUCCESS||
+			host_status==PVSCSI_HOST_LINKED||host_status==PVSCSI_HOST_LINKED_FLAG)){
+			/* As vmw_pvscsi notes, a successful command may report no
+			 * length though its data came (QEMU does): no residue then. */
+			command->resid=0;
+		}else command->resid=command->data_len-transferred;
 		command->sense_len=MIN((size_t)pvscsi_le32_to_cpu(p->result.sense_length),sizeof(command->sense));
 		if(command->sense_len)memcpy(command->sense,p->sense,command->sense_len);
 	}

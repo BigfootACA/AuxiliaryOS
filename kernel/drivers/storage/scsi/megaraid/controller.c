@@ -368,6 +368,12 @@ static int megaraid_queuecommand(scsi_command*command){
 		header->sge_count=1;
 		header->flags|=command->direction==SCSI_DATA_FROM_DEVICE?MEGARAID_FRAME_DIR_READ:MEGARAID_FRAME_DIR_WRITE;
 		megaraid_sge(h,sgl,data_dma,command->data_len);
+	}else{
+		/* QEMU's MegaRAID fails a frame without an SGE as a target failure,
+		 * even one that moves nothing, as a TEST UNIT READY.  Nothing moves
+		 * through it at a data length of zero, so the sense buffer stands in. */
+		header->sge_count=1;
+		megaraid_sge(h,sgl,h->sense_dma,MEGARAID_SENSE_SIZE);
 	}
 	memzero(h->sense,MEGARAID_SENSE_SIZE);
 	if(command->data_len)dma_sync_single_for_device(h->dma_dev,data_dma,command->data_len,direction);
