@@ -77,7 +77,7 @@ int ipcbus_name_charge(bool user,const char*path,ipcbus_charge*charge){
 	else if(slot->count+weight>IPCBUS_ENTRIES_UID_MAX)r=EDQUOT;
 	else slot->count+=weight;
 	spinlock_unlock(&ipcbus_ns_lock);
-	if(!r)*charge=(ipcbus_charge){uid,weight};
+	if(!r)*charge=(ipcbus_charge){uid,weight,0};
 	return r;
 }
 
@@ -100,6 +100,7 @@ int ipcbus_charge_grow(ipcbus_charge*charge,uint32_t weight){
 	else{
 		slot->count+=weight;
 		charge->weight+=weight;
+		charge->grown+=weight;
 	}
 	spinlock_unlock(&ipcbus_ns_lock);
 	return r;
@@ -109,11 +110,15 @@ void ipcbus_charge_shrink(ipcbus_charge*charge,uint32_t weight){
 	typeof(makers[0])*slot;
 	if(!charge->uid||!weight)return;
 	spinlock_lock(&ipcbus_ns_lock);
-	// one taken over uncounted, as a persistent property's value may be, gives back what there is
-	if(weight>charge->weight)weight=charge->weight;
+	/*
+	 * One taken over uncounted, as a persistent property's value may be,
+	 * gives back what was counted beyond the name, never the name's own.
+	 */
+	if(weight>charge->grown)weight=charge->grown;
 	if((slot=maker_slot_locked(charge->uid,false))&&!WARN_ON(slot->count<weight)){
 		slot->count-=weight;
 		charge->weight-=weight;
+		charge->grown-=weight;
 	}
 	spinlock_unlock(&ipcbus_ns_lock);
 }

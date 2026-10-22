@@ -181,8 +181,12 @@ static int list_names(ipcbus_kcall*call,void*priv){
 		if(at.at&&!(prefix=ipcbus_view_string(at,NULL)))return -EINVAL;
 	}
 	if(ipcbus_check_path(prefix))return -EINVAL;
-	// as many as there are, once there is room for them all, and no more than a list has
-	while((n=ipcbus_entry_collect(prefix,true,found,cap,&total)),total>cap){
+	/*
+	 * As many as there are, once there is room for them all, and no more
+	 * than a list has: more than that may come only on a later look, with
+	 * room enough, and is not a list cut short either.
+	 */
+	while((n=ipcbus_entry_collect(prefix,true,found,cap,&total)),total>cap||total>IPCBUS_LIST_MAX){
 		while(n)ipcbus_entry_put(found[--n]);
 		free(found);
 		if(total>IPCBUS_LIST_MAX)return -E2BIG;

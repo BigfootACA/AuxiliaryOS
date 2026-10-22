@@ -453,7 +453,8 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,ipcbus_writer
 	int r;
 	*count=0;
 	// only what is right at the path: its node holds it, nothing else is looked at
-	while((n=ipcbus_entry_collect(path,false,found,cap,&total)),total>cap){
+	// more than a list has, seen only on a later look with room enough, is too many all the same
+	while((n=ipcbus_entry_collect(path,false,found,cap,&total)),total>cap||total>IPCBUS_LIST_MAX){
 		while(n)ipcbus_entry_put(found[--n]);
 		free(found);
 		if(total>IPCBUS_LIST_MAX)return E2BIG;

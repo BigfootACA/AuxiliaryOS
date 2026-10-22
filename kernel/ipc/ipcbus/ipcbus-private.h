@@ -112,6 +112,8 @@
 typedef struct ipcbus_charge{
 	uint32_t uid;
 	uint32_t weight;
+	// of weight, what ipcbus_charge_grow added beyond the name, all a shrink may take
+	uint32_t grown;
 }ipcbus_charge;
 // descriptors in flight, across all buses, a bound on the memory they keep
 #define IPCBUS_FILES_INFLIGHT_MAX 65536U
