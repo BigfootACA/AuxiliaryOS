@@ -268,9 +268,27 @@ static void test_pagers(void){
 	check(term_end(t,3000)==0,"and quits");
 }
 
+/*
+ * /dev/tty for a user's session with no terminal: ENXIO, as on Linux, not
+ * the console, which it could set raw or read from.
+ */
+static void test_no_terminal(void){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		int fd;
+		if(setsid()<0||setuid(1003))_exit(2);
+		fd=open("/dev/tty",O_RDWR|O_CLOEXEC);
+		_exit(fd<0&&errno==ENXIO?0:3);
+	}
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"a user's session with no terminal is not given the console for /dev/tty");
+}
+
 void test_console(void){
 	printf("ktest: console\n");
 	test_hostname();
 	test_prompt();
 	test_pagers();
+	test_no_terminal();
 }

@@ -37,17 +37,21 @@
 #include<kernel/task/poll.h>
 #include"tty-private.h"
 
-// the serial port that is the controlling terminal of session sid, referenced; NULL for none
-static tty_port*controlling_port(pid_t sid){
+// the serial port that is the controlling terminal of session sid, referenced; NULL for none, *hung when it hung up
+static tty_port*controlling_port(pid_t sid,bool*hung){
 	tty_port*port=NULL;
+	*hung=false;
 	if(sid<=0)return NULL;
 	spinlock_lock(&tty_ports_lock);
 	for(list*entry=list_first(tty_ports);entry&&!port;entry=list_next(entry)){
 		tty_port*at=container_of(entry,tty_port,node);
 		spinlock_lock(&at->lock);
-		if(at->session==sid&&!at->disconnected&&!at->removing){
-			at->references++;
-			port=at;
+		if(at->session==sid&&!at->removing){
+			if(at->disconnected)*hung=true;
+			else{
+				at->references++;
+				port=at;
+			}
 		}
 		spinlock_unlock(&at->lock);
 	}
@@ -63,13 +67,19 @@ static int tty_open(file*fo,void*data){
 	if(unlikely(!fo||!port))RET(EINVAL);
 	/*
 	 * /dev/tty is the opener's controlling terminal, a serial port or a
-	 * PTY, as on Linux. One with none gets the console, as it always did
-	 * here, where Linux would refuse it with ENXIO.
+	 * PTY, as on Linux, and one that hung up is EIO, as there. Root with
+	 * none gets the console, as it always did here, which it may open
+	 * anyway; anyone else is refused with ENXIO, as by Linux, rather than
+	 * given a console it could set raw or read from.
 	 */
 	if(!strcmp(endpoint->name,"tty")){
 		task*cur=task_current();
 		pid_t sid=cur?cur->sid:0;
-		if(!(own=controlling_port(sid))&&(r=pty_open_controlling(fo,sid))!=ENXIO)return r;
+		bool hung;
+		own=controlling_port(sid,&hung);
+		if(hung)RET(EIO);
+		if(!own&&(r=pty_open_controlling(fo,sid))!=ENXIO)return r;
+		if(!own&&cur&&cur->mm&&cur->euid)RET(ENXIO);
 		if(own)port=own;
 	}
 	if(!own)tty_port_ref(port);
