@@ -37,6 +37,7 @@ static const proc_named_node pid_entries[]={
 	{"cgroup",PROC_PID_CGROUP},
 	{"cmdline",PROC_PID_CMDLINE},
 	{"comm",PROC_PID_COMM},
+	{"maps",PROC_PID_MAPS},
 	{"mem",PROC_PID_MEM},
 	{"mountinfo",PROC_PID_MOUNTINFO},
 	{"mounts",PROC_PID_MOUNTS},

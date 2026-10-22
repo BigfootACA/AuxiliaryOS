@@ -71,6 +71,68 @@ int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t
 	return done||!count?0:EIO;
 }
 
+typedef struct proc_map_area{
+	uintn_t start;
+	uintn_t end;
+	uint32_t prot;
+	uint32_t flags;
+	off_t offset;
+	file*backing;
+}proc_map_area;
+
+/*
+ * The task's regions as Linux lists them, so a profiler can tell which file
+ * a sampled address lies in. The regions are copied, holding their files,
+ * under the address space's lock; the paths are looked up after it.
+ */
+static int build_task_maps(text_buffer*b,pid_t pid){
+	proc_map_area*areas=NULL;
+	size_t count=0,capacity=0;
+	mm_struct*mm;
+	list*l;
+	int r=0;
+	if(!(mm=task_mm_get(pid)))RET(ESRCH);
+	for(;;){
+		size_t wanted=0;
+		spinlock_lock(&mm->lock);
+		if((l=list_first(mm->areas)))do wanted++;while((l=list_next(l)));
+		if(wanted<=capacity){
+			count=0;
+			if((l=list_first(mm->areas)))do{
+				container_val(area,l,vm_area,node);
+				areas[count++]=(proc_map_area){
+					area->start,area->end,area->prot,area->flags,area->offset,
+					area->backing?file_ref(area->backing):NULL,
+				};
+			}while((l=list_next(l)));
+			spinlock_unlock(&mm->lock);
+			break;
+		}
+		spinlock_unlock(&mm->lock);
+		free(areas);
+		capacity=wanted+8U;
+		if(!(areas=malloc(capacity*sizeof(*areas)))){
+			mm_unref(mm);
+			RET(ENOMEM);
+		}
+	}
+	mm_unref(mm);
+	for(size_t index=0;index<count;index++){
+		const proc_map_area*area=&areas[index];
+		char path[FILE_PATH_MAX]="";
+		if(area->backing&&!file_get_path(area->backing,path,sizeof(path)))path[0]=0;
+		if(!r)r=text_printf(
+			b,"%08llx-%08llx %c%c%c%c %08llx 00:00 0 %s\n",
+			(unsigned long long)area->start,(unsigned long long)area->end,
+			area->prot&VM_READ?'r':'-',area->prot&VM_WRITE?'w':'-',area->prot&VM_EXEC?'x':'-',
+			area->flags&VM_SHARED?'s':'p',(unsigned long long)area->offset,path
+		);
+		if(area->backing)file_unref(area->backing);
+	}
+	free(areas);
+	return r;
+}
+
 int build_task_text(text_buffer*b,const proc_node*n){
 	task_info_snapshot info;
 	const char*name;
@@ -121,6 +183,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			);
 			break;
 		case PROC_PID_REGS:r=build_task_registers(b,n->pid);break;
+		case PROC_PID_MAPS:r=build_task_maps(b,n->pid);break;
 		case PROC_PID_CGROUP:{
 			// cgroup2 alone, as hierarchy 0
 			char path[FILE_PATH_MAX];

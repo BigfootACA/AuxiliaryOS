@@ -85,6 +85,7 @@ typedef enum proc_kind{
 	PROC_PID_STAT,
 	PROC_PID_STATUS,
 	PROC_PID_REGS,
+	PROC_PID_MAPS,
 	PROC_PID_MEM,
 	PROC_PID_CGROUP,
 }proc_kind;

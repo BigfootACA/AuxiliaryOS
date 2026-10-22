@@ -82,10 +82,12 @@ static void usage(void){
 	puts("Usage: perf <command> [options]\n"
 	     "       perf help [command]\n"
 	     "       perf stat [options] -- command [args...]\n"
+	     "       perf record [options] (-p PID | -- command [args...])\n"
 	     "       perf list [hw|cache|raw]\n"
 	     "       perf bench [memcpy|syscall|malloc] [options]\n\n"
 	     "Commands:\n"
 	     "  stat       run a command and count hardware events\n"
+	     "  record     sample where a process runs, for utils/perf-report.py\n"
 	     "  list       list hardware and cache events\n"
 	     "  bench      run a repeatable userspace workload");
 }
@@ -104,6 +106,19 @@ static void stat_help(void){
 	     "  :u                            count user-mode execution only\n"
 	     "  :k                            count kernel-mode execution only\n"
 	     "  -h, --help                   display this help and exit");
+}
+
+static void record_help(void){
+	puts("Usage: perf record [options] -p PID\n"
+	     "       perf record [options] -- command [args...]\n\n"
+	     "Sample where a process runs, each time an event's period runs out, and\n"
+	     "write the samples and its memory map for utils/perf-report.py.\n\n"
+	     "  -e, --event EVENT       the event that paces the samples (default: cycles)\n"
+	     "  -c, --count PERIOD      one sample every PERIOD events (default: 1000000)\n"
+	     "  -p, --pid PID           sample a process that is running already\n"
+	     "  -d, --duration SECONDS  stop after SECONDS (default: when it ends, or on SIGINT)\n"
+	     "  -o, --output FILE       write the samples to FILE (default: perf.data.txt)\n"
+	     "  -h, --help              display this help and exit");
 }
 
 static void list_help(void){
@@ -523,6 +538,152 @@ static int bench_main(int argc,char**argv){
 	return 1;
 }
 
+#define RECORD_PERIOD_DEFAULT 1000000ULL
+#define RECORD_DRAIN_MS 20
+#define RECORD_MAPS_MS 1000
+
+static volatile sig_atomic_t record_stopping;
+
+static void record_signal(int signal_number){
+	(void)signal_number;
+	record_stopping=1;
+}
+
+static uint64_t record_now_ms(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (uint64_t)now.tv_sec*1000ULL+(uint64_t)now.tv_nsec/1000000ULL;
+}
+
+/* What the kernel gathered since the last drain: one S line a sample, an L line for those it dropped. */
+static int record_drain(int fd,FILE*out,uint64_t*samples,uint64_t*lost){
+	static struct perf_sample buffer[256];
+	ssize_t got;
+	while((got=read(fd,buffer,sizeof(buffer)))>0){
+		size_t count=(size_t)got/sizeof(*buffer);
+		for(size_t index=0;index<count;index++){
+			const struct perf_sample*sample=&buffer[index];
+			if(sample->lost){
+				fprintf(out,"L %u\n",sample->lost);
+				*lost+=sample->lost;
+			}
+			fprintf(
+				out,"S %llx %u %u %c %llu\n",(unsigned long long)sample->ip,sample->pid,sample->tid,
+				sample->flags&PERF_SAMPLE_KERNEL?'k':'u',(unsigned long long)sample->time
+			);
+		}
+		*samples+=count;
+		if(count<sizeof(buffer)/sizeof(*buffer))break;
+	}
+	return got<0?-1:0;
+}
+
+/* Which file each address of pid lies in, as it is now; the report takes the last one. */
+static void record_maps(FILE*out,pid_t pid){
+	char path[64],line[512];
+	FILE*maps;
+	snprintf(path,sizeof(path),"/proc/%d/maps",(int)pid);
+	if(!(maps=fopen(path,"r")))return;
+	fprintf(out,"M %d\n",(int)pid);
+	while(fgets(line,sizeof(line),maps))fprintf(out,"m %s",line);
+	fclose(maps);
+}
+
+static bool record_alive(pid_t pid,pid_t child){
+	int status;
+	if(child>0)return waitpid(child,&status,WNOHANG)==0;
+	return kill(pid,0)==0||errno==EPERM;
+}
+
+static int record_main(int argc,char**argv){
+	static const struct option options[]={
+		{"event",required_argument,NULL,'e'},
+		{"count",required_argument,NULL,'c'},
+		{"pid",required_argument,NULL,'p'},
+		{"duration",required_argument,NULL,'d'},
+		{"output",required_argument,NULL,'o'},
+		{"help",no_argument,NULL,'h'},
+		{NULL,0,NULL,0},
+	};
+	struct event_spec event={0};
+	size_t event_count=0;
+	const char*output="perf.data.txt";
+	uint64_t period=RECORD_PERIOD_DEFAULT,seconds=0,pid_value=0,samples=0,lost=0,deadline=0,maps_due=0;
+	pid_t pid=0,child=0;
+	FILE*out;
+	int option,status;
+	while((option=getopt_long(argc,argv,"+e:c:p:d:o:h",options,NULL))!=-1)switch(option){
+	case 'e':
+		if(event_count||append_event(&event,&event_count,optarg)<0){error_msg("one event paces the samples");return 1;}
+		break;
+	case 'c':
+		if(parse_u64(optarg,&period,0)<0||!period){error_msg("invalid period '%s'",optarg);return 1;}
+		break;
+	case 'p':
+		if(parse_u64(optarg,&pid_value,10)<0||!pid_value||pid_value>INT32_MAX){error_msg("invalid pid '%s'",optarg);return 1;}
+		pid=(pid_t)pid_value;
+		break;
+	case 'd':
+		if(parse_u64(optarg,&seconds,10)<0||!seconds){error_msg("invalid duration '%s'",optarg);return 1;}
+		break;
+	case 'o':output=optarg;break;
+	case 'h':record_help();return 0;
+	default:record_help();return 1;
+	}
+	if(!pid==(optind>=argc)){error_msg("record a pid or a command, one of them");record_help();return 1;}
+	if(!event_count&&append_event(&event,&event_count,"cycles")<0)return 1;
+	event.attr.sample_period=period;
+	event.attr.sample_type=PERF_SAMPLE_IP|PERF_SAMPLE_TID|PERF_SAMPLE_TIME;
+	if(!(out=fopen(output,"w"))){perror_msg(output);return 1;}
+	if(!pid){
+		if((child=fork())<0){perror_msg("fork");fclose(out);return 1;}
+		if(!child){
+			if(kill(getpid(),SIGSTOP)<0)exit(126);
+			execvp(argv[optind],argv+optind);
+			perror_msg(argv[optind]);
+			exit(errno==ENOENT?127:126);
+		}
+		if(waitpid(child,&status,WUNTRACED)!=child||!WIFSTOPPED(status)){perror_msg("wait for stopped child");goto fail;}
+		pid=child;
+	}
+	if((event.fd=perf_event_open(&event.attr,pid,-1,-1,0))<0){
+		error_msg("cannot sample %s of %d: %s",event.name,(int)pid,strerror(errno));
+		goto fail;
+	}
+	if(ioctl(event.fd,PERF_EVENT_IOC_ENABLE,0)<0){error_msg("cannot enable %s: %s",event.name,strerror(errno));goto fail;}
+	signal(SIGINT,record_signal);
+	signal(SIGTERM,record_signal);
+	fprintf(out,"# perf record: event %s period %llu pid %d\n",event.name,(unsigned long long)period,(int)pid);
+	if(child&&kill(child,SIGCONT)<0){perror_msg("resume child");goto fail;}
+	if(seconds)deadline=record_now_ms()+seconds*1000ULL;
+	/* The samples wait in the kernel; they are taken out often enough that its ring does not fill. */
+	while(!record_stopping&&record_alive(pid,child)&&(!deadline||record_now_ms()<deadline)){
+		struct timespec pause={0,RECORD_DRAIN_MS*1000000L};
+		if(record_drain(event.fd,out,&samples,&lost)<0){perror_msg("read samples");break;}
+		if(record_now_ms()>=maps_due){
+			record_maps(out,pid);
+			maps_due=record_now_ms()+RECORD_MAPS_MS;
+		}
+		nanosleep(&pause,NULL);
+	}
+	(void)record_drain(event.fd,out,&samples,&lost);
+	record_maps(out,pid);
+	close(event.fd);
+	if(child){
+		if(record_alive(pid,child))kill(child,SIGTERM);
+		(void)waitpid(child,&status,0);
+	}
+	fclose(out);
+	report_printf("perf record: %llu samples, %llu lost, written to %s\n",
+		(unsigned long long)samples,(unsigned long long)lost,output);
+	return 0;
+	fail:
+	if(event.fd>0)close(event.fd);
+	if(child>0){kill(child,SIGKILL);(void)waitpid(child,&status,0);}
+	fclose(out);
+	return 1;
+}
+
 int main(int argc,char**argv){
 	const char*command;
 	if(argc<2){usage();return 1;}
@@ -532,6 +693,7 @@ int main(int argc,char**argv){
 		if(argc==2){usage();return 0;}
 		if(argc>3){error_msg("help accepts at most one command");return 1;}
 		if(!strcmp(argv[2],"stat")){stat_help();return 0;}
+		if(!strcmp(argv[2],"record")){record_help();return 0;}
 		if(!strcmp(argv[2],"list")){list_help();return 0;}
 		if(!strcmp(argv[2],"bench")){bench_help();return 0;}
 		error_msg("unknown command '%s'",argv[2]);
@@ -544,6 +706,7 @@ int main(int argc,char**argv){
 		if(argc>2&&(!strcmp(argv[2],"--help")||!strcmp(argv[2],"-h"))){stat_help();return 0;}
 		return stat_main(argc-1,argv+1);
 	}
+	if(!strcmp(command,"record"))return record_main(argc-1,argv+1);
 	if(!strcmp(command,"bench")){
 		if(argc>2&&(!strcmp(argv[2],"--help")||!strcmp(argv[2],"-h"))){bench_help();return 0;}
 		return bench_main(argc-1,argv+1);

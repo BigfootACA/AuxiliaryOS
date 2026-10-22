@@ -95,7 +95,10 @@ static int perf_attr_validate(const struct perf_event_attr *attr){
 	size=attr->size?attr->size:sizeof(*attr);
 	if(unlikely(size<PERF_ATTR_SIZE_VER0||size>sizeof(*attr)))RET(EINVAL);
 	if(unlikely(attr->flags&~supported_flags))RET(EOPNOTSUPP);
-	if(unlikely(attr->sample_type||attr->read_format))RET(EOPNOTSUPP);
+	if(unlikely(attr->read_format))RET(EOPNOTSUPP);
+	if(unlikely(attr->sample_type&~(PERF_SAMPLE_IP|PERF_SAMPLE_TID|PERF_SAMPLE_TIME)))RET(EOPNOTSUPP);
+	/* A sample is taken when a period runs out; without one there is nothing to take. */
+	if(unlikely(attr->sample_type&&!attr->sample_period))RET(EINVAL);
 	if(unlikely(attr->type!=PERF_TYPE_HARDWARE&&attr->type!=PERF_TYPE_HW_CACHE&&attr->type!=PERF_TYPE_RAW))
 		RET(EOPNOTSUPP);
 	return 0;

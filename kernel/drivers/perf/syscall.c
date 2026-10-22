@@ -28,6 +28,14 @@
 #include<kernel/perf/perf.h>
 #include<kernel/task/syscall.h>
 #include<kernel/mm/vma.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/task/context.h>
+#include<kernel/time/timer.h>
+
+/* Samples an event keeps until they are read; past this, new ones are dropped and counted. */
+#define PERF_SAMPLE_CAPACITY 16384U
+/* Samples one read hands out at most, to keep interrupts off only briefly. */
+#define PERF_SAMPLE_READ_MAX 256U
 
 struct perf_task_event{
 	perf_event event;
@@ -39,6 +47,12 @@ struct perf_task_event{
 	bool enabled;
 	bool closed;
 	int error;
+	/* A sampling event's ring, filled from the PMU interrupt; NULL for a counting one. */
+	struct perf_sample*samples;
+	spinlock sample_lock;
+	size_t sample_first;
+	size_t sample_count;
+	uint32_t samples_lost;
 };
 
 static void perf_task_event_get(perf_task_event*pte){
@@ -53,7 +67,61 @@ static void perf_task_event_put(perf_task_event*pte){
 	pte->target=NULL;
 	spinlock_unlock(&pte->lock);
 	task_put(t);
+	free(pte->samples);
 	free(pte);
+}
+
+/*
+ * The PMU interrupt of a sampling event: where its task was when the period
+ * ran out. The interrupted frame says so exactly, kernel or user; without one
+ * the task's last entry from user space stands in for it.
+ */
+static void perf_task_sample(perf_event*event,void*arg){
+	perf_task_event*pte=arg;
+	task*t=task_current();
+	cpu*current=cpu_get_current();
+	cpu_context*frame=current?current->irq_frame:NULL;
+	struct perf_sample sample={0};
+	timespec now;
+	uintn_t flags;
+	(void)event;
+	if(!pte||!t||t!=__atomic_load_n(&pte->target,__ATOMIC_RELAXED))return;
+	#if defined(__aarch64__)
+	if(frame){
+		sample.ip=frame->arm64.elr;
+		/* SPSR.M[3:0] is 0 for EL0t: anything else broke into the kernel. */
+		if(frame->arm64.spsr&0xfU)sample.flags|=PERF_SAMPLE_KERNEL;
+	}else if(t->user_frame)sample.ip=t->user_frame->arm64.elr;
+	#else
+	(void)frame;
+	#endif
+	if(timer_read_timespec(&now))sample.time=(uint64_t)now.tv_sec*1000000000ULL+(uint64_t)now.tv_nsec;
+	sample.pid=(uint32_t)t->tgid;
+	sample.tid=(uint32_t)t->pid;
+	flags=spinlock_lock_irqsave(&pte->sample_lock);
+	if(pte->sample_count<PERF_SAMPLE_CAPACITY){
+		sample.lost=pte->samples_lost;
+		pte->samples_lost=0;
+		pte->samples[(pte->sample_first+pte->sample_count++)%PERF_SAMPLE_CAPACITY]=sample;
+	}else pte->samples_lost++;
+	spinlock_unlock_irqrestore(&pte->sample_lock,flags);
+}
+
+/* The samples gathered so far, oldest first, as many as fit. */
+static int perf_file_read_samples(perf_task_event*pte,void*buf,size_t len,size_t*done){
+	size_t want=len/sizeof(struct perf_sample),count;
+	uintn_t flags;
+	if(!want)RET(EINVAL);
+	if(want>PERF_SAMPLE_READ_MAX)want=PERF_SAMPLE_READ_MAX;
+	flags=spinlock_lock_irqsave(&pte->sample_lock);
+	for(count=0;count<want&&pte->sample_count;count++){
+		((struct perf_sample*)buf)[count]=pte->samples[pte->sample_first];
+		pte->sample_first=(pte->sample_first+1U)%PERF_SAMPLE_CAPACITY;
+		pte->sample_count--;
+	}
+	spinlock_unlock_irqrestore(&pte->sample_lock,flags);
+	if(done)*done=count*sizeof(struct perf_sample);
+	return 0;
 }
 
 static task*perf_task_target_get(perf_task_event*pte){
@@ -190,6 +258,7 @@ static int perf_file_read(file*fo,void*buf,size_t len,size_t*done){
 	int error;
 	if(done)*done=0;
 	if(!fo||!(pte=fo->private))RET(EBADF);
+	if(pte->samples)return perf_file_read_samples(pte,buf,len,done);
 	if(len<sizeof(count))RET(EINVAL);
 	if(!(t=perf_task_target_get(pte))){
 		count=pte->event.count;
@@ -308,6 +377,14 @@ static intn_t sys_perf_event_open(
 	pte->target=target;
 	pte->enabled=(attr.flags&PERF_ATTR_DISABLED)==0;
 	if((r=perf_event_init(&pte->event,&attr,NULL))!=0)goto fail;
+	if(attr.sample_type){
+		spinlock_init(&pte->sample_lock);
+		if(unlikely(!(pte->samples=malloc(PERF_SAMPLE_CAPACITY*sizeof(*pte->samples))))){
+			r=ENOMEM;
+			goto fail;
+		}
+		perf_event_set_overflow(&pte->event,perf_task_sample,pte);
+	}
 	/* Scheduling code controls activation, even when userspace omitted disabled. */
 	pte->event.attr.flags|=PERF_ATTR_DISABLED;
 	if(unlikely(!(fo=file_new()))){

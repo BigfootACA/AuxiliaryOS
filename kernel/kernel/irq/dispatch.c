@@ -18,6 +18,7 @@
 #include<kernel/task/context.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/soc/cpu.h>
 #include<platform.h>
 #include"irq-private.h"
 
@@ -255,7 +256,8 @@ bool irq_dispatch_domain(irq_domain*root,uint64_t hwirq,uint64_t token){
 
 void irq_handle(cpu_context*ctx){
 	uint64_t token,hwirq;
-	(void)ctx;
+	cpu*current;
+	cpu_context*outer;
 	if(unlikely(__atomic_load_n(&panic_stop,__ATOMIC_ACQUIRE)))cpu_freeze();
 	if(unlikely(!primary_chip||!primary_chip->ack)){
 		arm_disable_irq();
@@ -266,7 +268,12 @@ void irq_handle(cpu_context*ctx){
 		hwirq=primary_chip->irq_to_hwirq(primary_chip,token);
 	else hwirq=token;
 	if(unlikely(hwirq==UINT64_MAX))return;
+	/* What the handlers broke into, for one that samples it; an interrupt inside another puts it back. */
+	current=cpu_get_current();
+	outer=current?current->irq_frame:NULL;
+	if(current)current->irq_frame=ctx;
 	(void)irq_dispatch_domain(primary_domain,hwirq,token);
+	if(current)current->irq_frame=outer;
 }
 
 bool irq_stat_next(unsigned int *cursor, irq_stat *out)

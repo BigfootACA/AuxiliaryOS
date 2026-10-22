@@ -66,6 +66,8 @@ struct cpu{
 	char of[24];
 	#endif
 	char ops[40];
+	/* The frame an interrupt being handled here broke into, NULL outside one: where a profiler's sample was. */
+	struct cpu_context*irq_frame;
 };
 #define HAVE_cpu
 #endif

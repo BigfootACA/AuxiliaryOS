@@ -58,7 +58,7 @@ static int build_text(text_buffer*b,const proc_node*n){
 		case PROC_PID_CMDLINE:case PROC_PID_COMM:
 		case PROC_PID_MOUNTINFO:case PROC_PID_MOUNTS:
 		case PROC_PID_STAT:case PROC_PID_STATUS:case PROC_PID_REGS:
-		case PROC_PID_CGROUP:
+		case PROC_PID_CGROUP:case PROC_PID_MAPS:
 			return build_task_text(b,n);
 		default:RET(EISDIR);
 	}

@@ -131,6 +131,29 @@ static_assert(sizeof(struct perf_event_attr)==PERF_ATTR_SIZE_VER8,"perf_event_at
 #define PERF_ATTR_ENABLE_ON_EXEC (1ULL<<12)
 #define PERF_ATTR_TASK           (1ULL<<13)
 
+/*
+ * Sampling: an event opened with sample_type and a sample_period notes where
+ * its task was each time the period runs out. Its read() hands those out as
+ * struct perf_sample records, oldest first, rather than a count; there is no
+ * ring to map. lost counts the samples dropped while nobody read.
+ */
+#define PERF_SAMPLE_IP   (1ULL<<0)
+#define PERF_SAMPLE_TID  (1ULL<<1)
+#define PERF_SAMPLE_TIME (1ULL<<2)
+
+#define PERF_SAMPLE_KERNEL (1U<<0)
+
+struct perf_sample{
+	__u64 ip;
+	/* nanoseconds of the monotonic clock */
+	__u64 time;
+	__u32 pid;
+	__u32 tid;
+	/* PERF_SAMPLE_KERNEL: ip is in the kernel */
+	__u32 flags;
+	__u32 lost;
+};
+
 #define PERF_EVENT_IOC_ENABLE  _IO('$',0)
 #define PERF_EVENT_IOC_DISABLE _IO('$',1)
 #define PERF_EVENT_IOC_REFRESH _IO('$',2)
