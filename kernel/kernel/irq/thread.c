@@ -121,12 +121,24 @@ irq_thread*irq_request_threaded(
 	 * level interrupt still asserted would come straight back, its hard
 	 * handler masking nothing more. The last of those unmasks it, seeing
 	 * this action on the line now.
+	 *
+	 * Unlike the unmasking of a thread, the line may be live while this
+	 * looks, others on it coming in: one may mask it after the look and
+	 * before the enable, which would undo its mask. Looked at again under
+	 * the lock once enabled, a mask held then is put back, as the hard
+	 * handler masks, under the lock; one let go of meanwhile unmasks it
+	 * after.
 	 */
 	{
 		uintn_t flags=spinlock_lock_irqsave(&irq_thread_lock);
 		bool enable=!irqs[irq].thread_masks;
 		spinlock_unlock_irqrestore(&irq_thread_lock,flags);
-		if(enable)irq_enable(irq);
+		if(enable){
+			irq_enable(irq);
+			flags=spinlock_lock_irqsave(&irq_thread_lock);
+			if(irqs[irq].thread_masks)irq_disable(irq);
+			spinlock_unlock_irqrestore(&irq_thread_lock,flags);
+		}
 	}
 	return t;
 fail:
