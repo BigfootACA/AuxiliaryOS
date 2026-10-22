@@ -3,6 +3,7 @@
 #include"wm-private.h"
 #include<gui/activity.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/lvgl-material.h>
 #include<gui/style.h>
 #include<gui/theme.h>
 #include<errno.h>
@@ -18,7 +19,7 @@
 #include<unistd.h>
 
 #define WM_CHROME_BUTTON_WIDTH shell_prefs_px(28U)
-#define WM_CHROME_BUTTON_HEIGHT shell_prefs_px(26U)
+#define WM_CHROME_BUTTON_HEIGHT shell_prefs_px(28U)
 #define WM_CHROME_BUTTON_STEP ((int32_t)shell_prefs_px(30U))
 #define WM_CHROME_TITLE_RESERVE shell_prefs_px(104U)
 
@@ -26,22 +27,32 @@ static uint64_t wm_now_ms(void);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
 
 /*
- * Frame chrome has no wm_state at hand in every helper, so the active palette
- * is kept here and refreshed whenever the shell preferences are reloaded.
+ * Frame chrome has no wm_state at hand in every helper, so the Material
+ * scheme of the saved theme is kept here and refreshed whenever the shell
+ * preferences are reloaded.
  */
-static gui_theme wm_chrome_theme;
-static bool wm_chrome_theme_ready;
+static aux_m3_scheme wm_chrome_m3;
+static bool wm_chrome_m3_ready;
 
-static const gui_theme*wm_chrome_palette(void){
-	if(!wm_chrome_theme_ready){
-		gui_theme_load(&wm_chrome_theme);
-		wm_chrome_theme_ready=true;
+static const aux_m3_scheme*wm_chrome_scheme(void){
+	if(!wm_chrome_m3_ready){
+		shell_prefs prefs;
+		shell_prefs_init(&prefs);
+		(void)shell_prefs_load(&prefs,NULL);
+		aux_m3_scheme_for(&wm_chrome_m3,prefs.theme);
+		wm_chrome_m3_ready=true;
 	}
-	return &wm_chrome_theme;
+	return &wm_chrome_m3;
 }
 
-static lv_color_t wm_chrome_color(gui_color color){
-	return lv_color_make(color.red,color.green,color.blue);
+/* The frame wears one surface: the titlebar, and the client's border in the same colour. */
+static lv_color_t wm_chrome_surface(bool focused){
+	const aux_m3_scheme*scheme=wm_chrome_scheme();
+	return focused?scheme->surface_container_high:scheme->surface_container;
+}
+
+static uint32_t wm_border_argb(bool focused){
+	return UINT32_C(0xff000000)|(lv_color_to_u32(wm_chrome_surface(focused))&UINT32_C(0x00ffffff));
 }
 static int wm_present_frame_chrome(wm_frame*frame);
 
@@ -386,8 +397,8 @@ int wm_state_reload_prefs(wm_state*state){
 	if(shell_prefs_load(&state->prefs,NULL)<0&&errno!=ENOENT)return -1;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
-	gui_theme_select(&wm_chrome_theme,state->prefs.theme);
-	wm_chrome_theme_ready=true;
+	aux_m3_scheme_for(&wm_chrome_m3,state->prefs.theme);
+	wm_chrome_m3_ready=true;
 	wm_recompute_layout(state);
 	return 0;
 }
@@ -651,43 +662,73 @@ static void wm_style_glyph_boxes(lv_obj_t*button,lv_color_t color){
 	}
 }
 
+/*
+ * The window controls are Material icon buttons: a round layer of the glyph's
+ * colour shows under the pointer, and close fills with the error colour.
+ */
+static void wm_style_chrome_button(lv_obj_t*button,lv_color_t glyph,bool close_button){
+	const aux_m3_scheme*scheme=wm_chrome_scheme();
+	lv_color_t layer=close_button?scheme->error:glyph;
+	lv_color_t hovered_glyph=close_button?scheme->on_error:glyph;
+	if(!button)return;
+	lv_obj_set_style_radius(button,LV_RADIUS_CIRCLE,0);
+	lv_obj_set_style_bg_opa(button,LV_OPA_TRANSP,0);
+	lv_obj_set_style_text_color(button,glyph,0);
+	lv_obj_set_style_bg_color(button,layer,LV_STATE_HOVERED);
+	lv_obj_set_style_bg_opa(button,close_button?LV_OPA_COVER:LV_OPA_10,LV_STATE_HOVERED);
+	lv_obj_set_style_text_color(button,hovered_glyph,LV_STATE_HOVERED);
+	lv_obj_set_style_bg_color(button,layer,LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(button,close_button?LV_OPA_80:LV_OPA_20,LV_STATE_PRESSED);
+	lv_obj_set_style_text_color(button,hovered_glyph,LV_STATE_PRESSED);
+	lv_obj_set_style_outline_color(button,scheme->primary,LV_STATE_FOCUS_KEY);
+	wm_style_glyph_boxes(button,glyph);
+}
+
 static int wm_present_frame_chrome(wm_frame*frame){
+	const aux_m3_scheme*scheme=wm_chrome_scheme();
 	lv_obj_t*screen;
 	lv_display_t*display;
-	lv_color_t surface,border,text;
+	lv_color_t surface,text;
 	if(!frame||!frame->window){errno=EINVAL;return -1;}
 	screen=(lv_obj_t*)aux_lv_window_screen(frame->window);
 	display=screen?lv_obj_get_display(screen):NULL;
 	if(!screen||!display||!frame->title_bar||!frame->title_cap||
 		!frame->title_body){errno=EINVAL;return -1;}
-	{
-		const gui_theme*palette=wm_chrome_palette();
-		surface=wm_chrome_color(frame->focused?palette->surface_alt:
-			gui_theme_blend(palette->surface_alt,palette->background,168));
-		border=frame->focused?
-			lv_color_hex(WM_BORDER_FOCUSED_ARGB&UINT32_C(0x00ffffff)):
-			wm_chrome_color(palette->border);
-		text=wm_chrome_color(frame->focused?palette->foreground:palette->muted);
-	}
+	/* Focus shows as a raised surface and stronger text, not as a coloured outline. */
+	surface=wm_chrome_surface(frame->focused);
+	text=frame->focused?scheme->on_surface:scheme->on_surface_variant;
 	lv_obj_set_style_bg_color(frame->title_cap,surface,0);
 	lv_obj_set_style_bg_color(frame->title_body,surface,0);
-	lv_obj_set_style_border_color(frame->title_cap,border,0);
-	lv_obj_set_style_border_color(frame->title_body,border,0);
+	lv_obj_set_style_border_color(frame->title_cap,surface,0);
+	lv_obj_set_style_border_color(frame->title_body,surface,0);
 	lv_obj_set_style_text_color(frame->title_label,text,0);
-	wm_style_glyph_boxes(frame->minimize_btn,text);
-	wm_style_glyph_boxes(frame->maximize_btn,text);
+	/* The app icon is a white glyph; it takes the title's colour so a light theme still shows it. */
+	if(frame->app_icon){
+		lv_obj_set_style_image_recolor(frame->app_icon,text,0);
+		lv_obj_set_style_image_recolor_opa(frame->app_icon,LV_OPA_COVER,0);
+	}
+	wm_style_chrome_button(frame->minimize_btn,text,false);
+	wm_style_chrome_button(frame->maximize_btn,text,false);
+	wm_style_chrome_button(frame->close_btn,text,true);
 	lv_obj_invalidate(screen);
 	lv_refr_now(display);
 	return aux_lv_window_present(frame->window);
 }
 
-/* Repaint every frame after the shell palette changes. */
+static int wm_manager_set_border(
+	wm_state*state,uint32_t id,uint32_t width,uint32_t argb
+);
+
+/* Repaint every frame, and the border its client wears, after the shell palette changes. */
 static void wm_restyle_all_chrome(wm_state*state){
 	if(!state)return;
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
 		if(!frame||!frame->alive||!frame->title_cap||!frame->title_body)continue;
 		wm_style_chrome_surfaces(frame->title_cap,frame->title_body);
+		(void)wm_manager_set_border(
+			state,frame->client_id,frame->client_border_width,wm_border_argb(frame->focused)
+		);
 		(void)wm_present_frame_chrome(frame);
 	}
 }
@@ -695,8 +736,8 @@ static void wm_restyle_all_chrome(wm_state*state){
 void wm_style_chrome_surfaces(lv_obj_t*cap,lv_obj_t*body){
 	lv_color_t surface,border;
 	if(!cap||!body)return;
-	surface=wm_chrome_color(wm_chrome_palette()->surface_alt);
-	border=wm_chrome_color(wm_chrome_palette()->border);
+	surface=wm_chrome_surface(false);
+	border=surface;
 	lv_obj_set_style_bg_color(cap,surface,0);
 	lv_obj_set_style_bg_opa(cap,LV_OPA_COVER,0);
 	lv_obj_set_style_border_color(cap,border,0);
@@ -824,12 +865,7 @@ static lv_obj_t*wm_create_chrome_button(
 	lv_obj_t*bar,wm_frame*frame,const char*symbol,int32_t offset,
 	lv_event_cb_t clicked,bool close_button,lv_obj_t**label_result
 ){
-	const gui_theme*palette=wm_chrome_palette();
 	lv_obj_t*button,*label;
-	lv_color_t hovered=close_button?lv_color_hex(0xc84f5a):
-		wm_chrome_color(gui_theme_blend(palette->border,palette->surface_alt,128));
-	lv_color_t pressed=close_button?lv_color_hex(0xa63f49):
-		wm_chrome_color(gui_theme_blend(palette->border,palette->surface_alt,200));
 	if(!bar||!frame||!clicked)return NULL;
 	button=lv_button_create(bar);
 	if(!button)return NULL;
@@ -838,21 +874,10 @@ static lv_obj_t*wm_create_chrome_button(
 		(int32_t)WM_CHROME_BUTTON_HEIGHT
 	);
 	lv_obj_set_style_pad_all(button,0,0);
-	lv_obj_set_style_bg_opa(button,LV_OPA_TRANSP,0);
-	lv_obj_set_style_bg_color(button,hovered,LV_STATE_HOVERED);
-	lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_HOVERED);
-	lv_obj_set_style_bg_color(button,pressed,LV_STATE_PRESSED);
-	lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_PRESSED);
-	lv_obj_set_style_text_color(button,wm_chrome_color(palette->foreground),0);
-	lv_obj_set_style_text_color(
-		button,close_button?lv_color_white():wm_chrome_color(palette->foreground),
-		LV_STATE_HOVERED
-	);
 	lv_obj_set_style_border_width(button,0,0);
-	lv_obj_set_style_radius(button,WM_PX(5U),0);
 	lv_obj_set_style_shadow_width(button,0,0);
-	lv_obj_set_style_outline_color(button,lv_color_hex(0x69afe0),LV_STATE_FOCUS_KEY);
-	lv_obj_set_style_outline_width(button,1,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_width(button,WM_PX(2U),LV_STATE_FOCUS_KEY);
+	wm_style_chrome_button(button,wm_chrome_scheme()->on_surface,close_button);
 	lv_obj_remove_flag(button,LV_OBJ_FLAG_EVENT_BUBBLE);
 	lv_obj_align(button,LV_ALIGN_RIGHT_MID,offset,0);
 	lv_obj_add_event_cb(button,clicked,LV_EVENT_CLICKED,frame);
@@ -956,7 +981,7 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 		frame->app_icon?(int32_t)WM_ICON_DEFAULT_SIZE+6:0,0
 	);
 	lv_obj_set_style_text_color(
-		label,wm_chrome_color(wm_chrome_palette()->foreground),0
+		label,wm_chrome_scheme()->on_surface,0
 	);
 	aux_lv_label_setup_ttf(
 		label,aux_lv_font_normal(),(int32_t)title_w,
@@ -976,7 +1001,7 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	);
 	if(!minimize_btn||!maximize_btn||!close_btn){errno=ENOMEM;return -1;}
 	{
-		lv_color_t glyph=wm_chrome_color(wm_chrome_palette()->foreground);
+		lv_color_t glyph=wm_chrome_scheme()->on_surface;
 		/* Minimise is a bar, restore is a square behind a square. */
 		if(!wm_create_glyph_box(minimize_btn,WM_PX(10U),WM_PX(2U),0,WM_PX(4U),true,glyph)){
 			errno=ENOMEM;
@@ -1101,8 +1126,7 @@ static int wm_manager_set_border(
 }
 
 static uint32_t wm_frame_border_argb(const wm_frame*frame){
-	return frame&&frame->focused?
-		WM_BORDER_FOCUSED_ARGB:WM_BORDER_INACTIVE_ARGB;
+	return wm_border_argb(frame&&frame->focused);
 }
 
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id){
@@ -1343,8 +1367,7 @@ static int wm_create_frame(
 	if(client->border_width!=WM_BORDER_WIDTH)
 		return wm_manager_set_border(
 			state,client->id,WM_BORDER_WIDTH,
-			client->flags&WINDOW_STATE_FOCUSED?
-				WM_BORDER_FOCUSED_ARGB:WM_BORDER_INACTIVE_ARGB
+			wm_border_argb((client->flags&WINDOW_STATE_FOCUSED)!=0)
 		);
 	frame=calloc(1,sizeof(*frame));
 	if(!frame)return -1;
@@ -1457,8 +1480,7 @@ static int wm_update_frame(
 	if(client->border_width!=WM_BORDER_WIDTH)
 		return wm_manager_set_border(
 			state,client->id,WM_BORDER_WIDTH,
-			client->flags&WINDOW_STATE_FOCUSED?
-				WM_BORDER_FOCUSED_ARGB:WM_BORDER_INACTIVE_ARGB
+			wm_border_argb((client->flags&WINDOW_STATE_FOCUSED)!=0)
 		);
 	border_changed=frame->client_border_width!=client->border_width;
 	resized=frame->client_width!=client->width||
