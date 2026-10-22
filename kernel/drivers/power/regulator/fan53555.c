@@ -240,8 +240,13 @@ static int fan_probe(i2c_client*client,const i2c_device_id*id){
 	data->chip_id=value&0xf;
 	if((r=fan_read(data,FAN53555_ID2,&value))!=0)goto fail;
 	data->chip_rev=value&0xf;
+	// optional, VSEL0 when absent; a missing property is -FDT_ERR_NOTFOUND, not ENOENT
 	r=of_read_u32(&client->of_node,"fcs,suspend-voltage-selector",&sleep_vsel);
-	if(r&&r!=ENOENT)goto fail;
+	if(r==-FDT_ERR_NOTFOUND)sleep_vsel=0;
+	else if(r){
+		r=EINVAL;
+		goto fail;
+	}
 	if((r=fan_setup(data,sleep_vsel))!=0)goto fail;
 	data->desc.name="fan53555-reg";
 	data->desc.supply_name="vin";

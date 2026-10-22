@@ -115,8 +115,9 @@ static int tcpm_parse_config(tcpm_port*port,const of_node*node,bool defaults){
 		if(!r&&port->pd_supported&&port->port_type!=TYPEC_PORT_SRC)
 			r=tcpm_read_pdos(node,"sink-pdos",port->snk_pdo,&port->nr_snk_pdo);
 		if(!r&&port->pd_supported&&port->port_type!=TYPEC_PORT_SRC){
-			r=of_read_u32((of_node*)node,"op-sink-microwatt",&microwatts);
-			if(!r)port->operating_snk_mw=microwatts/1000U;
+			// required, as in Linux; the read fails with a negative FDT code, not an errno
+			if(of_read_u32((of_node*)node,"op-sink-microwatt",&microwatts))r=EINVAL;
+			else port->operating_snk_mw=microwatts/1000U;
 		}
 	}
 	free(power);
