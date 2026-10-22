@@ -63,6 +63,8 @@ extern void aux_lv_window_set_dpi(aux_lv_window*window,uint32_t dpi);
 extern void aux_lv_window_become_default(aux_lv_window*window);
 extern void aux_lv_window_set_refresh(aux_lv_window*window,bool enabled);
 extern void aux_lv_window_skip_flush_damage(aux_lv_window*window,bool skip);
+/* Resizes the window; LVGL draws into the buffer it gets in place of the old one, which goes. */
+extern int aux_lv_window_resize(aux_lv_window*window,uint32_t width,uint32_t height,uint64_t cookie);
 extern void aux_lv_window_inject_pointer(
 	aux_lv_window*window,int32_t x,int32_t y,bool pressed
 );

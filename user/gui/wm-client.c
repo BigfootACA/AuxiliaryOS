@@ -255,6 +255,20 @@ int gui_wm_client_set_workarea(
 	return wm_call(path,"SetWorkarea",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
+int gui_wm_client_workarea(const char*path,uint32_t*top,uint32_t*bottom){
+	ipcbus_result result={.timeout_ms=WM_CLIENT_TIMEOUT_MS};
+	int64_t value_top,value_bottom;
+	int bus,r=0;
+	if(!top||!bottom){errno=EINVAL;return -1;}
+	if((bus=gui_bus())<0)return -1;
+	if(ipcbus_read_property(bus,path?:WM_BUS_PATH,"Workarea",&result)<0)return -1;
+	if(!wm_number(result.value,"top",0,UINT32_MAX,&value_top)||
+		!wm_number(result.value,"bottom",0,UINT32_MAX,&value_bottom)){errno=EPROTO;r=-1;}
+	else *top=(uint32_t)value_top,*bottom=(uint32_t)value_bottom;
+	ipcbus_result_release(bus,&result);
+	return r;
+}
+
 /*
  * The pixels a snapshot or screenshot answered, mapped: their description
  * in *info, the mapping in *map of *map_size bytes. -1 and errno with

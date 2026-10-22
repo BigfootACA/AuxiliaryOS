@@ -129,9 +129,7 @@ void shell_ime_set_geometry(
 	(void)gui_window_client_move(
 		aux_lv_window_client(ime->window),0,(int64_t)y,10
 	);
-	(void)gui_window_client_resize(
-		aux_lv_window_client(ime->window),width,height,11
-	);
+	(void)aux_lv_window_resize(ime->window,width,height,11);
 }
 
 void shell_ime_show(shell_ime*ime,uint32_t target_window){

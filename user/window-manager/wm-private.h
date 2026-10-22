@@ -196,6 +196,10 @@ struct wm_state{
 	/* The manager's own bus, which serves its methods; -1 until open. */
 	int bus;
 	int changed_channel;
+	/* Where windows may go, as others read it: the Workarea property, and what it says. */
+	int workarea_property;
+	uint32_t workarea_shown_top;
+	uint32_t workarea_shown_bottom;
 	aux_lv_window*cursor_window;
 	uint32_t cursor_id;
 	int64_t cursor_x;
@@ -235,6 +239,8 @@ extern int wm_state_set_workarea(
 	wm_state*state,uint32_t top,uint32_t bottom
 );
 extern int wm_state_reset_workarea(wm_state*state);
+/* The insets windows keep clear of now: the shell's, or the defaults until it says. */
+extern void wm_state_workarea(const wm_state*state,uint32_t*top,uint32_t*bottom);
 extern int wm_frame_reserve(wm_state*state,size_t needed);
 extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);
 extern int wm_frame_compute_geometry(

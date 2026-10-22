@@ -2,7 +2,11 @@
 
 #include"notification-private.h"
 #include"../desktop-shell/icons.h"
+#include<gui/lvgl-fonts.h>
+#include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
+#include<gui/shell-prefs.h>
+#include<gui/wm-client.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
@@ -16,20 +20,32 @@ static size_t notification_output_items(const notification_daemon*daemon,unsigne
 	return count;
 }
 
+/* The bars the window manager keeps windows clear of; none without one. */
+static void notification_output_insets(const notification_output*output,uint32_t*top,uint32_t*bottom){
+	char path[GUI_WINDOW_PATH_MAX];
+	*top=*bottom=0;
+	if(gui_wm_client_path(output->index,path,sizeof(path))<0||
+		gui_wm_client_workarea(path,top,bottom)<0)*top=*bottom=0;
+}
+
 static void notification_output_geometry(
 	const notification_output*output,size_t item_count,
 	uint32_t*width,uint32_t*height,int64_t*x,int64_t*y,size_t*visible
 ){
-	uint32_t available_height,maximum_cards,desired_height;
+	uint32_t available_height,maximum_cards,desired_height,top,bottom,usable;
 	gui_window_caps caps;
 	aux_lv_window*lv=output->lv_window;
 	if(lv)caps=aux_lv_window_client(lv)->caps;
 	else caps=output->window.caps;
+	notification_output_insets(output,&top,&bottom);
+	/* Bars that leave no room are not kept clear of. */
+	if((uint64_t)top+bottom>=caps.height)top=bottom=0;
+	usable=caps.height-top-bottom;
 	*width=caps.width>NOTIFICATION_WINDOW_MARGIN*2?
 		caps.width-NOTIFICATION_WINDOW_MARGIN*2:caps.width;
 	if(*width>NOTIFICATION_WINDOW_WIDTH)*width=NOTIFICATION_WINDOW_WIDTH;
-	available_height=caps.height>NOTIFICATION_WINDOW_MARGIN*2?
-		caps.height-NOTIFICATION_WINDOW_MARGIN*2:caps.height;
+	available_height=usable>NOTIFICATION_WINDOW_MARGIN*2?
+		usable-NOTIFICATION_WINDOW_MARGIN*2:usable;
 	maximum_cards=(available_height+NOTIFICATION_WINDOW_GAP)/
 		(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP);
 	if(!maximum_cards)maximum_cards=1;
@@ -39,8 +55,8 @@ static void notification_output_geometry(
 	*height=desired_height<available_height?desired_height:available_height;
 	*x=caps.width>*width+NOTIFICATION_WINDOW_MARGIN?
 		caps.width-*width-NOTIFICATION_WINDOW_MARGIN:0;
-	*y=caps.height>*height+NOTIFICATION_WINDOW_MARGIN?
-		NOTIFICATION_WINDOW_MARGIN:0;
+	*y=usable>*height+NOTIFICATION_WINDOW_MARGIN?
+		top+NOTIFICATION_WINDOW_MARGIN:top;
 }
 
 static int notification_output_open(
@@ -76,6 +92,9 @@ static int notification_output_open(
 		.width=width,
 		.height=height,
 		.title="Notifications",
+		/* Cards float over the desktop: round corners show it, and typing stays where it was. */
+		.transparent=true,
+		.no_keyboard_focus=true,
 		.ops=daemon->window_ops,
 		.ops_opaque=daemon->window_opaque,
 	};
@@ -119,6 +138,25 @@ static void notification_action_clicked(lv_event_t*event){
 	(void)notification_daemon_activate(target->daemon,target->id,target->index);
 }
 
+/* The saved shell theme, as every other window follows it. */
+static void notification_apply_theme(lv_obj_t*screen){
+	lv_display_t*display=lv_obj_get_display(screen);
+	shell_prefs prefs;
+	shell_prefs_init(&prefs);
+	(void)shell_prefs_load(&prefs,NULL);
+	if(!display||!aux_m3_theme_init(display,prefs.theme))return;
+	aux_lv_fonts_apply(display);
+	lv_theme_apply(screen);
+	/* The theme paints screens a surface; behind these cards the desktop shows instead. */
+	lv_obj_set_style_bg_opa(lv_display_get_layer_bottom(display),LV_OPA_TRANSP,0);
+}
+
+/* Where a card's parts sit, from its top left corner. */
+#define NOTIFICATION_CARD_PAD 12
+#define NOTIFICATION_CLOSE_BUTTON 28
+#define NOTIFICATION_ACTION_Y 72
+#define NOTIFICATION_ACTION_HEIGHT 28
+
 int notification_output_render(notification_daemon*daemon,notification_output*output){
 	size_t total=notification_output_items(daemon,output->index),visible,start,matched=0,slot=0;
 	uint32_t width,height;
@@ -130,16 +168,17 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 	lv=output->lv_window;
 	notification_output_geometry(output,total,&width,&height,&x,&y,&visible);
 	(void)gui_window_client_move(aux_lv_window_client(lv),x,y,++output->cookie);
-	(void)gui_window_client_resize(aux_lv_window_client(lv),width,height,++output->cookie);
+	if(aux_lv_window_resize(lv,width,height,++output->cookie)<0)return -1;
 	screen=(lv_obj_t*)aux_lv_window_screen(lv);
 	if(!screen){errno=EINVAL;return -1;}
 	lv_obj_clean(screen);
-	lv_obj_set_style_bg_color(screen,lv_color_hex(0x000000),0);
+	notification_apply_theme(screen);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
+	/* A bare column exactly the window's size: the cards fill its width and nothing scrolls. */
 	list=lv_obj_create(screen);
+	lv_obj_remove_style_all(list);
 	lv_obj_set_size(list,(int32_t)width,(int32_t)height);
-	lv_obj_set_style_bg_opa(list,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_width(list,0,0);
+	lv_obj_remove_flag(list,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(list,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(list,(int32_t)NOTIFICATION_WINDOW_GAP,0);
 	output->lv_list=list;
@@ -154,17 +193,21 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 		output->default_actions[index]=NOTIFICATION_ACTION_NONE;
 	for(size_t index=0;index<daemon->model.count;index++){
 		const notification_item*item=&daemon->model.items[index];
-		lv_obj_t*card,*title,*body,*close_btn;
+		const aux_m3_scheme*scheme=aux_m3_scheme_current();
+		lv_obj_t*card,*app,*title,*body,*close_btn;
 		const lv_image_dsc_t*icon;
-		char heading[160];
-		int32_t heading_x=10;
+		int32_t text_x=NOTIFICATION_CARD_PAD,text_width;
 		uint32_t default_action,visible_actions;
 		if(item->message.output!=output->index)continue;
 		if(matched++<start)continue;
-		card=lv_obj_create(list);
+		card=aux_m3_card(list,AUX_M3_CARD_FILLED);
+		lv_obj_set_layout(card,LV_LAYOUT_NONE);
 		lv_obj_set_size(card,(int32_t)width,(int32_t)NOTIFICATION_CARD_HEIGHT);
-		lv_obj_set_style_bg_color(card,lv_color_hex(0x2b3340),0);
-		lv_obj_set_style_radius(card,6,0);
+		lv_obj_set_style_pad_all(card,0,0);
+		lv_obj_set_style_radius(card,aux_m3_dp(16),0);
+		lv_obj_set_style_bg_color(card,scheme->surface_container_high,0);
+		lv_obj_set_style_border_width(card,1,0);
+		lv_obj_set_style_border_color(card,scheme->outline_variant,0);
 		default_action=notification_default_action(
 			item->message.actions,item->message.action_count
 		);
@@ -184,39 +227,42 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 		icon=shell_icon_for_notification(
 			item->message.icon,item->message.app_icon,item->message.app
 		);
+		/* The app's icon and name head the card, its title and body below them. */
 		if(icon){
 			lv_obj_t*image=lv_image_create(card);
 			lv_image_set_src(image,icon);
-			lv_obj_align(image,LV_ALIGN_TOP_LEFT,10,8);
-			heading_x=42;
+			lv_obj_align(image,LV_ALIGN_TOP_LEFT,NOTIFICATION_CARD_PAD,NOTIFICATION_CARD_PAD);
+			text_x=NOTIFICATION_CARD_PAD+32;
 		}
-		snprintf(
-			heading,sizeof(heading),"%s - %s",
-			item->message.app[0]?item->message.app:"app",
-			item->message.title[0]?item->message.title:"Notification"
-		);
-		title=lv_label_create(card);
-		lv_label_set_text(title,heading);
+		text_width=(int32_t)width-text_x-NOTIFICATION_CLOSE_BUTTON-NOTIFICATION_CARD_PAD;
+		if(text_width<0)text_width=0;
+		app=aux_m3_text(card,AUX_M3_TEXT_LABEL,item->message.app[0]?item->message.app:"Notification");
+		aux_m3_text_set_variant(app);
+		lv_label_set_long_mode(app,LV_LABEL_LONG_DOT);
+		lv_obj_set_width(app,text_width);
+		lv_obj_align(app,LV_ALIGN_TOP_LEFT,text_x,NOTIFICATION_CARD_PAD);
+		title=aux_m3_text(card,AUX_M3_TEXT_TITLE_MEDIUM,item->message.title[0]?item->message.title:"Notification");
 		lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
-		lv_obj_set_width(title,width>(uint32_t)heading_x+42U?
-			(int32_t)width-heading_x-42:0);
-		lv_obj_align(title,LV_ALIGN_TOP_LEFT,heading_x,8);
-		body=lv_label_create(card);
-		lv_label_set_text(body,item->message.body[0]?item->message.body:"");
-		lv_obj_align(body,LV_ALIGN_TOP_LEFT,10,32);
-		close_btn=lv_button_create(card);
-		lv_obj_set_size(close_btn,22,20);
-		lv_obj_align(close_btn,LV_ALIGN_TOP_RIGHT,-8,8);
+		lv_obj_set_width(title,text_width);
+		lv_obj_align(title,LV_ALIGN_TOP_LEFT,text_x,NOTIFICATION_CARD_PAD+18);
+		body=aux_m3_text(card,AUX_M3_TEXT_BODY,item->message.body);
+		aux_m3_text_set_variant(body);
+		lv_label_set_long_mode(body,LV_LABEL_LONG_DOT);
+		/* One line above the actions; without them the body may take a second. */
+		lv_obj_set_size(
+			body,(int32_t)width-text_x-NOTIFICATION_CARD_PAD,
+			visible_actions?NOTIFICATION_ACTION_Y-NOTIFICATION_CARD_PAD-40:
+				(int32_t)NOTIFICATION_CARD_HEIGHT-NOTIFICATION_CARD_PAD*2-40
+		);
+		lv_obj_align(body,LV_ALIGN_TOP_LEFT,text_x,NOTIFICATION_CARD_PAD+40);
+		close_btn=aux_m3_button(card,AUX_M3_BUTTON_ICON,LV_SYMBOL_CLOSE,NULL);
+		lv_obj_set_size(close_btn,NOTIFICATION_CLOSE_BUTTON,NOTIFICATION_CLOSE_BUTTON);
+		lv_obj_align(close_btn,LV_ALIGN_TOP_RIGHT,-NOTIFICATION_CARD_PAD/2,NOTIFICATION_CARD_PAD/2);
 		lv_obj_set_user_data(close_btn,(void*)(uintptr_t)item->id);
 		lv_obj_add_event_cb(close_btn,notification_dismiss_clicked,LV_EVENT_CLICKED,daemon);
-		{
-			lv_obj_t*xlab=lv_label_create(close_btn);
-			lv_label_set_text(xlab,"X");
-			lv_obj_center(xlab);
-		}
 		if(visible_actions){
-			uint32_t gaps=(visible_actions-1U)*6U;
-			uint32_t available=width>20U?width-20U:0;
+			uint32_t gaps=(visible_actions-1U)*8U;
+			uint32_t available=width>(uint32_t)NOTIFICATION_CARD_PAD*2U?width-(uint32_t)NOTIFICATION_CARD_PAD*2U:0;
 			uint32_t button_width=available>gaps?
 				(available-gaps)/visible_actions:0;
 			uint32_t visible_index=0;
@@ -228,10 +274,18 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 				int32_t action_x;
 				if(action_index==default_action)continue;
 				target=&output->action_targets[slot][action_index];
-				button=lv_button_create(card);
-				action_x=10+(int32_t)(visible_index*(button_width+6U));
-				lv_obj_set_size(button,(int32_t)button_width,24);
-				lv_obj_align(button,LV_ALIGN_TOP_LEFT,action_x,76);
+				button=aux_m3_button(
+					card,visible_index?AUX_M3_BUTTON_TEXT:AUX_M3_BUTTON_TONAL,NULL,
+					item->message.actions[action_index].label
+				);
+				action_x=NOTIFICATION_CARD_PAD+(int32_t)(visible_index*(button_width+8U));
+				/* Compact buttons: the theme's touch height would run past the card. */
+				lv_obj_set_style_min_height(button,0,0);
+				lv_obj_set_style_pad_ver(button,0,0);
+				lv_obj_set_size(button,(int32_t)button_width,NOTIFICATION_ACTION_HEIGHT);
+				lv_obj_align(button,LV_ALIGN_TOP_LEFT,action_x,NOTIFICATION_ACTION_Y);
+				label=aux_m3_button_label(button);
+				if(label)lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
 				*target=(notification_action_target){
 					.daemon=daemon,
 					.id=item->id,
@@ -240,13 +294,10 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 				lv_obj_add_event_cb(
 					button,notification_action_clicked,LV_EVENT_CLICKED,target
 				);
-				label=lv_label_create(button);
-				lv_label_set_text(label,item->message.actions[action_index].label);
-				lv_obj_center(label);
 				output->action_rects[slot][action_index]=(gui_rect){
 					action_x,
-					(int32_t)(slot*(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP))+76,
-					button_width,24,
+					(int32_t)(slot*(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP))+NOTIFICATION_ACTION_Y,
+					button_width,NOTIFICATION_ACTION_HEIGHT,
 				};
 				visible_index++;
 			}
@@ -257,8 +308,9 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 			width,NOTIFICATION_CARD_HEIGHT,
 		};
 		output->close_rects[slot]=(gui_rect){
-			(int32_t)width-28,8+(int32_t)(slot*(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP)),
-			22,20
+			(int32_t)width-NOTIFICATION_CARD_PAD/2-NOTIFICATION_CLOSE_BUTTON,
+			NOTIFICATION_CARD_PAD/2+(int32_t)(slot*(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP)),
+			NOTIFICATION_CLOSE_BUTTON,NOTIFICATION_CLOSE_BUTTON
 		};
 		slot++;
 	}

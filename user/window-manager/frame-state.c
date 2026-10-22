@@ -14,6 +14,11 @@ static uint32_t wm_state_workarea_bottom(const wm_state*state){
 		state->workarea_bottom:WM_DEFAULT_WORKAREA_BOTTOM_INSET;
 }
 
+void wm_state_workarea(const wm_state*state,uint32_t*top,uint32_t*bottom){
+	*top=wm_state_workarea_top(state);
+	*bottom=wm_state_workarea_bottom(state);
+}
+
 static int wm_content_outer_width(
 	uint32_t width,uint32_t border_width,uint32_t*outer_width
 ){

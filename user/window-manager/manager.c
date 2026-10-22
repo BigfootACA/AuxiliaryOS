@@ -1721,6 +1721,15 @@ static void wm_bus_bool(ipcbus_writer*writer,const char*key,bool value){
 	ipcbus_write_bool(writer,value);
 }
 
+/* The Workarea property's value, into a writer the caller finishes with. */
+static void wm_bus_workarea(ipcbus_writer*writer,uint32_t top,uint32_t bottom){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	wm_bus_int(writer,"top",top);
+	wm_bus_int(writer,"bottom",bottom);
+	ipcbus_write_map_end(writer);
+}
+
 /* A request's field of 0 to maximum: -1 and EINVAL when it is missing or out of range. */
 static int wm_bus_number(const ipcbus_message*message,const char*key,uint32_t maximum,uint32_t*value){
 	int64_t number;
@@ -2048,6 +2057,16 @@ static int wm_bus_open(wm_state*state){
 	/* A bus of its own: the windows' waits serve the process's, and must not call the manager back. */
 	if((state->bus=ipcbus_create())<0)return -1;
 	if((state->changed_channel=ipcbus_create_channel(state->bus,state->bus_path,"Changed"))<0)return -1;
+	{
+		ipcbus_writer writer;
+		wm_state_workarea(state,&state->workarea_shown_top,&state->workarea_shown_bottom);
+		wm_bus_workarea(&writer,state->workarea_shown_top,state->workarea_shown_bottom);
+		state->workarea_property=ipcbus_create_property_writer(
+			state->bus,state->bus_path,"Workarea",0,&writer,NULL,NULL
+		);
+		ipcbus_writer_fini(&writer);
+		if(state->workarea_property<0)return -1;
+	}
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++)
 		if(ipcbus_create_method(state->bus,state->bus_path,methods[index].name,methods[index].callback,state)<0)
 			return -1;
@@ -2064,6 +2083,14 @@ static int wm_bus_open(wm_state*state){
  */
 static void wm_bus_notify(wm_state*state){
 	ipcbus_writer writer;
+	uint32_t top,bottom;
+	wm_state_workarea(state,&top,&bottom);
+	if(state->workarea_property>=0&&(top!=state->workarea_shown_top||bottom!=state->workarea_shown_bottom)){
+		wm_bus_workarea(&writer,top,bottom);
+		if(ipcbus_property_set_writer(state->workarea_property,&writer)==0)
+			state->workarea_shown_top=top,state->workarea_shown_bottom=bottom;
+		ipcbus_writer_fini(&writer);
+	}
 	if(!state->changes||state->changed_channel<0)return;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -2244,7 +2271,7 @@ int wm_state_open(
 	memset(state,0,sizeof(*state));
 	state->output=output;
 	state->once=once;
-	state->bus=state->changed_channel=-1;
+	state->bus=state->changed_channel=state->workarea_property=-1;
 	if(bus_path&&bus_path[0])length=snprintf(state->bus_path,sizeof(state->bus_path),"%s",bus_path);
 	else length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
 	if(length<0||(size_t)length>=sizeof(state->bus_path)){errno=ENAMETOOLONG;return -1;}
@@ -2289,7 +2316,7 @@ void wm_state_close(wm_state*state){
 	state->frame_capacity=0;
 	state->frame_count=0;
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
-	state->bus=state->changed_channel=-1;
+	state->bus=state->changed_channel=state->workarea_property=-1;
 	if(state->manager.manager_claimed)(void)gui_window_client_manager_release(&state->manager);
 	(void)gui_window_client_close(&state->manager);
 	state->running=false;

@@ -916,6 +916,14 @@ void aux_lv_window_skip_flush_damage(aux_lv_window*window,bool skip){
 	if(window)window->skip_flush_damage=skip;
 }
 
+int aux_lv_window_resize(aux_lv_window*window,uint32_t width,uint32_t height,uint64_t cookie){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(window->width==width&&window->height==height&&!window->client.mapping_stale)return 0;
+	if(gui_window_client_resize(&window->client,width,height,cookie)<0)return -1;
+	/* The window has a new buffer: what LVGL draws into follows it before anything draws. */
+	return aux_lv_reconfigure(window);
+}
+
 int aux_lv_window_dispatch(aux_lv_window*window){
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;

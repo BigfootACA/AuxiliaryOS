@@ -52,6 +52,8 @@ extern int gui_wm_client_icon(
 extern int gui_wm_client_set_workarea(
 	const char*path,uint32_t window_id,uint32_t top,uint32_t bottom
 );
+/* The insets the manager keeps windows clear of: the shell's bars, or its defaults. */
+extern int gui_wm_client_workarea(const char*path,uint32_t*top,uint32_t*bottom);
 extern int gui_wm_client_snapshot(
 	const char*path,uint32_t window_id,uint32_t width,uint32_t height,
 	void*pixels,size_t capacity,struct wm_snapshot_info*result
