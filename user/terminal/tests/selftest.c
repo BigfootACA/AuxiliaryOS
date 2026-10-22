@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"../terminal-private.h"
+#include"../ui.h"
 #include"../../gui/tests/window-fake.h"
 #include<gui/i18n.h>
 #include<errno.h>
@@ -15,8 +15,12 @@
 #define MOCK_CHILD 77
 #define MOCK_PIXEL_WIDTH 640U
 #define MOCK_PIXEL_HEIGHT 480U
-#define MOCK_EVENT_CAPACITY 32U
 #define MOCK_IO_CAPACITY 16384U
+/* The cell the model is given when no window measured a face for it. */
+#define TEST_CELL_WIDTH 8U
+#define TEST_CELL_HEIGHT 16U
+/* Enough steps for a configure to reach the grid through LVGL's layout. */
+#define TEST_SETTLE_STEPS 8U
 
 typedef struct terminal_mock terminal_mock;
 
@@ -53,12 +57,44 @@ struct terminal_mock{
 
 static terminal_mock mock;
 static terminal_app app;
+static terminal_ui ui;
 static unsigned failures;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
 	printf("FAIL: %s\n",message);
+}
+
+/* The model alone, its cells the size a window's face would have made them. */
+static int test_init(terminal_app*target,const terminal_config*config){
+	if(terminal_app_init_model(target,config)<0)return -1;
+	target->cell_width=TEST_CELL_WIDTH,target->cell_height=TEST_CELL_HEIGHT;
+	return 0;
+}
+
+/* The terminal in its LVGL window on the mock output, its command started. */
+static bool test_open(const terminal_config*config){
+	static const gui_window_caps output;
+	memset(&ui,0,sizeof(ui));
+	if(terminal_app_init_model(&ui.app,config)<0)return false;
+	if(terminal_ui_open(&ui,0,&output,SHELL_PREFS_THEME_DARK)==0&&terminal_ui_start(&ui)==0)return true;
+	(void)terminal_ui_close(&ui);
+	return false;
+}
+
+/* One step, then as much LVGL time as a press or a release needs to be read. */
+static int test_step(void){
+	int result=terminal_ui_step(&ui,0);
+	aux_lv_tick(50);
+	(void)aux_lv_timer_handler();
+	return result;
+}
+
+static void test_center(lv_obj_t*obj,int64_t*x,int64_t*y){
+	lv_area_t area;
+	lv_obj_get_coords(obj,&area);
+	*x=(area.x1+area.x2)/2,*y=(area.y1+area.y2)/2;
 }
 
 static bool terminal_test_tab_stop(const gui_terminal*terminal,size_t column){
@@ -346,14 +382,14 @@ static void test_output_indices(void){
 
 	config.output=WINDOW_OUTPUT_INDEX_MAX;
 	check(
-		terminal_app_init(&app,&config)==0&&app.output==WINDOW_OUTPUT_INDEX_MAX,
+		test_init(&app,&config)==0&&app.output==WINDOW_OUTPUT_INDEX_MAX,
 		"terminal accepts the maximum usable output index"
 	);
 	check(terminal_app_destroy(&app)==0,"unopen terminal destroys after output validation");
 	config.output=UINT32_MAX;
 	errno=0;
 	check(
-		terminal_app_init(&app,&config)<0&&errno==EINVAL,
+		test_init(&app,&config)<0&&errno==EINVAL,
 		"terminal rejects the reserved output index sentinel"
 	);
 }
@@ -364,7 +400,7 @@ static void test_scrollback_and_selection(void){
 	const char output[]="one\r\ntwo\r\nthree\r\nfour";
 	config.columns=8,config.rows=3,config.scrollback_rows=4;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,8,3)==0,
 		"terminal screen initializes independently of a real window");
 	app.terminal_frame=(gui_rect){0,0,48,27};
@@ -374,7 +410,7 @@ static void test_scrollback_and_selection(void){
 	check(terminal_app_scroll(&app,1)==0&&app.view_offset==1,
 		"scrollback view moves away from the live bottom");
 	check(terminal_app_selection_begin(&app,1,1,0,false)==0&&
-		terminal_app_selection_end(&app,2*app.font->advance+1,1,0,false)==0&&
+		terminal_app_selection_end(&app,2*app.cell_width+1,1,0,false)==0&&
 		app.clipboard_length==3&&!strcmp(app.clipboard,"one"),
 		"pointer selection extracts UTF-8 text from historical rows");
 	check(terminal_app_resize_screen(&app,5,2)==0&&app.history_count>=2,
@@ -390,7 +426,7 @@ static void test_scrollback_search(void){
 	uint64_t newest_match,oldest_match;
 	config.columns=8,config.rows=3,config.scrollback_rows=4;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,8,3)==0&&
 		terminal_app_feed_output(&app,output,sizeof(output)-1)==0,
 		"scrollback-search fixture retains repeated output");
@@ -426,18 +462,18 @@ static void test_wide_selection_and_resize(void){
 	terminal_config config=mock_config(arguments);
 	config.columns=6,config.rows=2,config.scrollback_rows=2;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,6,2)==0&&
+	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,6,2)==0&&
 		terminal_app_feed_output(&app,text,sizeof(text)-1)==0,
 		"wide-selection fixture stores mixed terminal output");
-	app.terminal_frame=(gui_rect){0,0,6*app.font->advance,18};
+	app.terminal_frame=(gui_rect){0,0,6*app.cell_width,18};
 	check(terminal_app_selection_begin(&app,1,1,0,false)==0&&
 		terminal_app_selection_end(&app,1,1,0,false)==0&&
 		app.clipboard_length==3&&!memcmp(app.clipboard,"A\xcc\x81",3),
 		"selecting a combined cell copies its complete UTF-8 sequence");
 	check(terminal_app_selection_begin(
-		&app,2*(int64_t)app.font->advance+1,1,0,false
+		&app,2*(int64_t)app.cell_width+1,1,0,false
 	)==0&&terminal_app_selection_end(
-		&app,2*(int64_t)app.font->advance+1,1,0,false
+		&app,2*(int64_t)app.cell_width+1,1,0,false
 	)==0&&app.clipboard_length==3&&!memcmp(app.clipboard,"\xe4\xb8\xad",3),
 		"selecting a wide continuation copies its UTF-8 glyph exactly once");
 	app.window_alive=true;
@@ -457,7 +493,7 @@ static void test_scroll_region_resize(void){
 	terminal_config config=mock_config(arguments);
 	config.columns=8,config.rows=5,config.scrollback_rows=4;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,8,5)==0&&
 		terminal_app_feed_output(
 			&app,"\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h",
@@ -470,7 +506,7 @@ static void test_scroll_region_resize(void){
 		"screen growth preserves independent primary and alternate scrolling regions");
 	check(terminal_app_destroy(&app)==0,"grown scroll-region fixture tears down cleanly");
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,8,5)==0&&
 		terminal_app_feed_output(
 			&app,"\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h",
@@ -490,7 +526,7 @@ static void test_index_scrollback(void){
 	const gui_terminal_cell*history;
 	config.columns=4,config.rows=3,config.scrollback_rows=4;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,4,3)==0&&
 		terminal_app_feed_output(
 			&app,"A\033[2;1HB\033[3;1HC\033D",
@@ -512,7 +548,7 @@ static void test_bulk_scrollback(void){
 	const gui_terminal_cell*first,*second;
 	config.columns=4,config.rows=3,config.scrollback_rows=8;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,4,3)==0&&
 		terminal_app_feed_output(
 			&app,"A\033[2;1HB\033[3;1HC\033[2S",
@@ -532,7 +568,7 @@ static void test_repeat_scrollback(void){
 	const gui_terminal_cell*first,*second;
 	config.columns=4,config.rows=2,config.scrollback_rows=8;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,4,2)==0&&terminal_app_feed_output(&app,"Z",1)==0&&
 		terminal_app_resize_screen(&app,6,2)==0&&
 		terminal_app_feed_output(&app,"\033[2b",sizeof("\033[2b")-1)==0&&
@@ -542,7 +578,7 @@ static void test_repeat_scrollback(void){
 		"screen resize preserves the preceding graphic used by REP");
 	check(terminal_app_destroy(&app)==0,"REP resize fixture tears down cleanly");
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,4,2)==0&&
 		terminal_app_feed_output(
 			&app,"TOP\033[2;1HX\033[8b",sizeof("TOP\033[2;1HX\033[8b")-1
@@ -562,7 +598,7 @@ static void test_delayed_wrap_scrollback(void){
 	const gui_terminal_cell*history;
 	config.columns=4,config.rows=2,config.scrollback_rows=4;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,4,2)==0&&
 		terminal_app_feed_output(
 			&app,"TOP\033[2;1HWXYZ",sizeof("TOP\033[2;1HWXYZ")-1
@@ -575,7 +611,7 @@ static void test_delayed_wrap_scrollback(void){
 	check(history&&history->code=='T',"delayed autowrap retains the displaced top row");
 	check(terminal_app_destroy(&app)==0,"delayed-wrap scrollback fixture tears down cleanly");
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,4,2)==0&&
 		terminal_app_feed_output(&app,"ABCD",4)==0&&app.screen.wrap_pending&&
 		terminal_app_resize_screen(&app,6,2)==0&&!app.screen.wrap_pending&&
@@ -590,7 +626,7 @@ static void test_tab_stop_resize(void){
 	terminal_config config=mock_config(arguments);
 	config.columns=12,config.rows=2,config.scrollback_rows=4;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,12,2)==0&&
 		terminal_app_feed_output(
 			&app,"\033[1;6H\033H\033[1;9H\033[g",
@@ -608,7 +644,7 @@ static void test_charset_resize(void){
 	terminal_config config=mock_config(arguments);
 	config.columns=4,config.rows=2,config.scrollback_rows=4;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&
+	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,4,2)==0&&
 		terminal_app_feed_output(
 			&app,"\033(0\0337\033(B",sizeof("\033(0\0337\033(B")-1
@@ -625,7 +661,7 @@ static void test_terminal_responses(void){
 	terminal_config config=mock_config(arguments);
 	config.columns=8,config.rows=6,config.scrollback_rows=4;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,8,6)==0,
+	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,8,6)==0,
 		"terminal response fixture initializes");
 	app.pty_fd=MOCK_PTY_FD;
 	check(terminal_app_feed_output(
@@ -655,7 +691,7 @@ static void test_csi_resize(void){
 	terminal_config config=mock_config(arguments);
 	config.columns=4,config.rows=2,config.scrollback_rows=4;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,4,2)==0&&
+	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,4,2)==0&&
 		terminal_app_feed_output(
 			&app,"Q\033[?1;5h\033[!",sizeof("Q\033[?1;5h\033[!")-1
 		)==0&&terminal_app_resize_screen(&app,6,2)==0&&app.screen.reverse_video&&
@@ -673,7 +709,7 @@ static void test_palette_resize(void){
 	const gui_terminal_cell*cell;
 	config.columns=4,config.rows=2,config.scrollback_rows=4;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,4,2)==0&&
+	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,4,2)==0&&
 		terminal_app_feed_output(
 			&app,"\033]4;1;rgb:12/34",sizeof("\033]4;1;rgb:12/34")-1
 		)==0&&terminal_app_resize_screen(&app,6,2)==0&&
@@ -695,29 +731,36 @@ static void test_runtime(void){
 	static const char output[]="hello\r\n\033[31mR\033[0m \xe2\x82\xac";
 	static const uint8_t expected_input[]={'A',3,0x1b,'[','A'};
 	terminal_config config=mock_config(arguments);
+	terminal_app*app=&ui.app;
 	const gui_accessibility_node*accessible_terminal;
 	const gui_terminal_cell*cell;
 	struct window_event event;
+	unsigned presents;
 	size_t page;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
-		"runtime opens, maps, renders, and spawns a shell on a PTY");
-	check(mock.window.creates==1&&mock.window.maps==1&&mock.window.presents==1&&mock.spawns==1&&
+	mock.window.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	check(test_open(&config),"runtime opens an LVGL window and spawns a shell on a PTY");
+	if(!ui.window)return;
+	check(mock.window.creates==1&&mock.window.maps>=1&&mock.window.presents>=1&&mock.spawns==1&&
 		mock.spawn_size.ws_col==20&&mock.spawn_size.ws_row==4&&!mock.titles,
-		"initial geometry is correct and an unsupported title call is not attempted");
+		"the window fits the requested grid and an unsupported title call is not attempted");
+	presents=mock.window.presents;
 	mock_queue_output(output,sizeof(output)-1);
-	check(terminal_app_step(&app,0)==1,
-		"poll loop drains PTY output and presents changed terminal cells");
-	cell=gui_terminal_cell_at(&app.screen,0,0);
-	check(cell&&cell->code=='h'&&gui_terminal_cell_at(&app.screen,0,1)->code=='R'&&
-		gui_terminal_cell_at(&app.screen,2,1)->code==0x20ac,
+	check(test_step()==1&&mock.window.presents>presents,
+		"the step drains PTY output and LVGL presents the changed cells");
+	cell=gui_terminal_cell_at(&app->screen,0,0);
+	check(cell&&cell->code=='h'&&gui_terminal_cell_at(&app->screen,0,1)->code=='R'&&
+		gui_terminal_cell_at(&app->screen,2,1)->code==0x20ac,
 		"ANSI and split-safe UTF-8 output reach the GUI terminal view");
-	check(gui_terminal_cell_at(&app.screen,0,1)->foreground.red>150,
+	check(gui_terminal_cell_at(&app->screen,0,1)->foreground.red>150,
 		"ANSI SGR color state is retained in rendered cells");
-	check(terminal_accessibility_build(&app)==0&&
-		app.accessibility_tree.count==3&&
-		strstr(app.accessibility_text,"hello")&&
-		(gui_accessibility_find(&app.accessibility_tree,
+	check(mock.window.accessibility_sets&&
+		window_fake_accessibility_find(&mock.window,"Terminal output",WINDOW_ACCESSIBILITY_ROLE_TERMINAL),
+		"the terminal publishes its own accessibility tree on the LVGL window");
+	check(terminal_accessibility_build(app)==0&&
+		app->accessibility_tree.count==3&&
+		strstr(app->accessibility_text,"hello")&&
+		(gui_accessibility_find(&app->accessibility_tree,
 			TERMINAL_ACCESSIBILITY_TERMINAL_ID)->state&GUI_ACCESSIBILITY_STATE_MULTILINE),
 		"terminal semantics expose bounded multiline output text");
 	event=(struct window_event){
@@ -728,38 +771,44 @@ static void test_runtime(void){
 			.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
 		},
 	};
-	app.focused=false;
-	check(terminal_app_handle_event(&app,&event)==1&&app.focused,
+	app->focused=false;
+	check(terminal_app_handle_event(app,&event)==1&&app->focused,
 		"accessibility focus restores terminal input focus");
 	check(terminal_app_feed_output(
-		&app,"\r\none\r\ntwo\r\nthree\r\nfour\r\nfive",
+		app,"\r\none\r\ntwo\r\nthree\r\nfour\r\nfive",
 		sizeof("\r\none\r\ntwo\r\nthree\r\nfour\r\nfive")-1
-	)==0&&app.history_count,"accessibility scroll fixture creates terminal history");
-	page=app.screen.rows>1?app.screen.rows-1:1;
-	check(terminal_accessibility_build(&app)==0&&
+	)==0&&app->history_count,"accessibility scroll fixture creates terminal history");
+	page=app->screen.rows>1?app->screen.rows-1:1;
+	check(terminal_accessibility_build(app)==0&&
 		(accessible_terminal=gui_accessibility_find(
-			&app.accessibility_tree,TERMINAL_ACCESSIBILITY_TERMINAL_ID
+			&app->accessibility_tree,TERMINAL_ACCESSIBILITY_TERMINAL_ID
 		))&&accessible_terminal->numeric&&accessible_terminal->value_now==0&&
-		accessible_terminal->value_maximum==(int64_t)app.history_count&&
+		accessible_terminal->value_maximum==(int64_t)app->history_count&&
 		accessible_terminal->value_step==(int64_t)page&&
 		(accessible_terminal->actions&
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_SET_VALUE)),
 		"terminal accessibility exposes its bounded scrollback viewport");
 	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_INCREMENT;
-	check(terminal_app_handle_event(&app,&event)==1&&
-		app.view_offset==(page<app.history_count?page:app.history_count),
+	check(terminal_app_handle_event(app,&event)==1&&
+		app->view_offset==(page<app->history_count?page:app->history_count),
 		"accessibility increment scrolls one terminal page into history");
 	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_DECREMENT;
-	check(terminal_app_handle_event(&app,&event)==1&&!app.view_offset,
+	check(terminal_app_handle_event(app,&event)==1&&!app->view_offset,
 		"accessibility decrement returns one terminal page toward live output");
 	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_SET_VALUE;
 	event.accessibility.value=INT64_MAX;
-	check(terminal_app_handle_event(&app,&event)==1&&
-		app.view_offset==app.history_count,
+	check(terminal_app_handle_event(app,&event)==1&&
+		app->view_offset==app->history_count,
 		"accessibility set-value clamps at the oldest retained terminal row");
 	event.accessibility.value=-1;
-	check(terminal_app_handle_event(&app,&event)==1&&!app.view_offset,
+	check(terminal_app_handle_event(app,&event)==1&&!app->view_offset,
 		"accessibility set-value clamps negative offsets at live output");
+	/* The same action arriving from the output takes the window's way to the model. */
+	window_fake_accessibility_action(
+		&mock.window,TERMINAL_ACCESSIBILITY_TERMINAL_ID,WINDOW_ACCESSIBILITY_ACTION_INCREMENT,0
+	);
+	check(test_step()==1&&app->view_offset,"an accessibility action on the window scrolls the terminal");
+	app->view_offset=0,app->dirty=true;
 	mock_queue_key(KEY_LEFTSHIFT,1);
 	mock_queue_key(KEY_A,1);
 	mock_queue_key(KEY_LEFTSHIFT,0);
@@ -767,97 +816,61 @@ static void test_runtime(void){
 	mock_queue_key(KEY_C,1);
 	mock_queue_key(KEY_LEFTCTRL,0);
 	mock_queue_key(KEY_UP,1);
-	check(terminal_app_step(&app,0)==1&&terminal_app_step(&app,0)==1&&
+	check(test_step()==1&&test_step()==1&&
 		mock.pty_input_length==sizeof(expected_input)&&
 		!memcmp(mock.pty_input,expected_input,sizeof(expected_input)),
 		"targeted window key events translate to printable, control, and ANSI input");
-	{
-		struct window_event state_event={
-			.version=WINDOW_ABI_VERSION,
-			.type=WINDOW_EVENT_CONFIGURE,
-			.window_id=42,
-		};
-		check(terminal_app_handle_event(&app,&state_event)==0&&mock.window.unmaps==0&&mock.window.maps==1,
-			"state-only configure preserves the terminal canvas mapping");
-	}
-	mock.window.info.width+=app.font->advance;
-	mock.window.info.height+=(uint32_t)app.font->glyph_height+app.font->line_gap;
-	mock.window.info.stride=(uint64_t)mock.window.info.width*4;
-	mock.window.info.buffer_size=(uint64_t)mock.window.info.width*mock.window.info.height*4;
-	mock.window.info.map_size=mock.window.info.buffer_size;
-	mock.window.info.generation++;
+	window_fake_set_size(&mock.window,mock.window.info.width+app->cell_width,mock.window.info.height+app->cell_height);
 	mock_queue_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_CONFIGURE,
 		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
 		.window_id=42,
+		.width=mock.window.info.width,
+		.height=mock.window.info.height,
 	});
-	check(terminal_app_step(&app,0)==1&&mock.window.unmaps==1&&mock.window.maps==2&&
-		app.screen.columns==21&&app.screen.rows==5&&mock.resizes==1&&
+	for(unsigned step=0;step<TEST_SETTLE_STEPS&&app->screen.rows!=5;step++)(void)test_step();
+	check(mock.window.unmaps==1&&app->screen.columns==21&&app->screen.rows==5&&mock.resizes==1&&
 		mock.resize_size.ws_col==21&&mock.resize_size.ws_row==5,
-		"configure remaps the staging buffer and propagates PTY size with SIGWINCH semantics");
+		"configure remaps the window and propagates the new grid to the PTY");
+	presents=mock.window.presents;
 	mock_queue_output("bye",3);
 	mock.pty_hup=true,mock.child_exited=true,mock.child_status=7<<8;
-	check(terminal_app_step(&app,0)==0&&!app.running&&
-		terminal_app_exit_status(&app)==7&&mock.window.presents>=3,
-		"PTY tail output is rendered before an exited shell closes the event loop");
-	check(terminal_app_destroy(&app)==0&&mock.pty_closes==1&&
+	check(test_step()==0&&!app->running&&terminal_app_exit_status(app)==7&&
+		mock.window.presents>presents,
+		"PTY tail output is drawn before an exited shell ends the loop");
+	check(terminal_ui_close(&ui)==0&&mock.pty_closes==1&&
 		mock.window.destroys==1&&mock.window.closes==1&&!mock.signal_count,
 		"normally reaped shell and window release every owned resource once");
-}
-
-static void test_render_resize_race(void){
-	static char*arguments[]={"/bin/sh",NULL};
-	terminal_config config=mock_config(arguments);
-	unsigned presents;
-	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
-		"resize-race fixture opens a terminal window");
-	presents=mock.window.presents;
-	mock.window.info.height-=(uint32_t)app.font->glyph_height+app.font->line_gap;
-	mock.window.info.buffer_size=(uint64_t)mock.window.info.stride*mock.window.info.height;
-	mock.window.info.map_size=mock.window.info.buffer_size;
-	mock.window.info.generation++;
-	mock.window.fail_method="Damage",mock.window.fail_errno=EINVAL;
-	app.dirty=true;
-	check(terminal_app_render(&app)==0&&app.running&&app.dirty&&
-		app.window.mapping_stale&&mock.window.presents==presents,
-		"a damage raced by an asynchronous resize stays pending instead of exiting");
-	check(terminal_app_step(&app,0)==1&&app.running&&!app.dirty&&
-		!app.window.mapping_stale&&mock.window.unmaps==1&&mock.window.maps==2&&
-		mock.window.presents==presents+1,
-		"the next step remaps and presents without waiting for a configure event");
-	check(terminal_app_destroy(&app)==0,
-		"resize-race fixture releases its terminal resources");
 }
 
 static void test_input_method_lifecycle(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
+	terminal_app*app=&ui.app;
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT,
 	};
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0&&
-		terminal_app_wants_ime(&app),
+	check(test_open(&config)&&terminal_app_wants_ime(app),
 		"a running focused terminal requests the input method");
-	check(terminal_app_handle_event(&app,&event)==0&&
-		!terminal_app_wants_ime(&app),
+	check(terminal_app_handle_event(app,&event)==0&&
+		!terminal_app_wants_ime(app),
 		"terminal focus loss suppresses the input method request");
 	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_IN;
-	check(terminal_app_handle_event(&app,&event)==0&&
-		terminal_app_wants_ime(&app),
+	check(terminal_app_handle_event(app,&event)==0&&
+		terminal_app_wants_ime(app),
 		"terminal focus gain restores the input method request");
-	terminal_app_request_stop(&app);
-	check(!terminal_app_wants_ime(&app),
+	terminal_app_request_stop(app);
+	check(!terminal_app_wants_ime(app),
 		"a stopped terminal suppresses the input method before teardown");
-	app.running=true;
+	app->running=true;
 	event.type=WINDOW_EVENT_DESTROYED;
-	check(terminal_app_handle_event(&app,&event)==0&&
-		!terminal_app_wants_ime(&app),
+	check(terminal_app_handle_event(app,&event)==0&&
+		!terminal_app_wants_ime(app),
 		"window destruction suppresses an outstanding terminal input request");
-	check(terminal_app_destroy(&app)==0,
+	check(terminal_ui_close(&ui)==0,
 		"input-method fixture closes its application lifecycle");
 }
 
@@ -865,60 +878,61 @@ static void test_search_interactions(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	static const char output[]="one\r\ntwo\r\none\r\nthree";
 	terminal_config config=mock_config(arguments);
-	terminal_search_layout layout;
+	terminal_app*app=&ui.app;
 	struct window_event event;
 	uint64_t match;
+	int64_t x=0,y=0;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0&&
-		terminal_app_feed_output(&app,output,sizeof(output)-1)==0,
+	check(test_open(&config)&&terminal_app_feed_output(app,output,sizeof(output)-1)==0,
 		"search interaction fixture opens with repeated output");
-	check(terminal_app_key(&app,KEY_LEFTCTRL,1)==0&&
-		terminal_app_key(&app,KEY_LEFTSHIFT,1)==0&&terminal_app_key(&app,KEY_F,1)==0&&
-		terminal_app_key(&app,KEY_LEFTCTRL,0)==0&&
-		terminal_app_key(&app,KEY_LEFTSHIFT,0)==0&&app.search_active,
+	if(!ui.window)return;
+	check(terminal_app_key(app,KEY_LEFTCTRL,1)==0&&
+		terminal_app_key(app,KEY_LEFTSHIFT,1)==0&&terminal_app_key(app,KEY_F,1)==0&&
+		terminal_app_key(app,KEY_LEFTCTRL,0)==0&&
+		terminal_app_key(app,KEY_LEFTSHIFT,0)==0&&app->search_active,
 		"Ctrl+Shift+F opens terminal search without reaching the PTY");
-	check(terminal_app_key(&app,KEY_O,1)==0&&terminal_app_key(&app,KEY_N,1)==0&&
-		terminal_app_key(&app,KEY_E,1)==0&&app.search_length==3&&
-		!memcmp(app.search_query,"one",3)&&!app.input_length&&
-		terminal_app_render(&app)>0,
-		"typing edits and renders the search query without sending shell input");
-	check(terminal_accessibility_build(&app)==0&&
-		app.accessibility_tree.count==TERMINAL_ACCESSIBILITY_NODE_COUNT&&
+	check(terminal_app_key(app,KEY_O,1)==0&&terminal_app_key(app,KEY_N,1)==0&&
+		terminal_app_key(app,KEY_E,1)==0&&app->search_length==3&&
+		!memcmp(app->search_query,"one",3)&&!app->input_length&&test_step()==1&&
+		!lv_obj_has_flag(ui.search,LV_OBJ_FLAG_HIDDEN)&&!strcmp(lv_label_get_text(ui.search_text),"one"),
+		"typing edits the search query in the search bar without sending shell input");
+	check(terminal_accessibility_build(app)==0&&
+		app->accessibility_tree.count==TERMINAL_ACCESSIBILITY_NODE_COUNT&&
 		gui_accessibility_find(
-			&app.accessibility_tree,TERMINAL_ACCESSIBILITY_SEARCH_FIELD_ID
+			&app->accessibility_tree,TERMINAL_ACCESSIBILITY_SEARCH_FIELD_ID
 		)->value_length==3&&gui_accessibility_find(
-			&app.accessibility_tree,TERMINAL_ACCESSIBILITY_SEARCH_NEXT_ID
+			&app->accessibility_tree,TERMINAL_ACCESSIBILITY_SEARCH_NEXT_ID
 		)->role==GUI_ACCESSIBILITY_ROLE_BUTTON,
 		"active search exposes its query and navigation as semantic controls");
-	terminal_search_layout_build(&app,&layout);
-	match=app.search_match_first.line;
-	event=mock_pointer_event(
-		WINDOW_EVENT_POINTER_BUTTON,
-		layout.next.x+(int64_t)layout.next.width/2,
-		layout.next.y+(int64_t)layout.next.height/2,BTN_LEFT,1
-	);
-	check(terminal_app_handle_event(&app,&event)==0&&app.search_pointer_down,
-		"pointer press is captured by the search navigation button");
+	match=app->search_match_first.line;
+	test_center(ui.search_buttons[1],&x,&y);
+	event=mock_pointer_event(WINDOW_EVENT_POINTER_MOTION,x,y,REL_X,0);
+	mock_queue_event(&event);
+	(void)test_step();
+	event=mock_pointer_event(WINDOW_EVENT_POINTER_BUTTON,x,y,BTN_LEFT,1);
+	mock_queue_event(&event);
+	(void)test_step();
+	check(!app->selecting&&!ui.pointer_captured,"a press on the search bar stays out of the grid");
 	event.input.input_value=0;
-	check(terminal_app_handle_event(&app,&event)==0&&!app.search_pointer_down&&
-		app.search_match_first.line!=match&&!app.input_length,
-		"pointer release advances search without emitting xterm mouse input");
-	match=app.search_match_first.line;
+	mock_queue_event(&event);
+	(void)test_step();
+	check(app->search_match_first.line!=match&&!app->input_length,
+		"a click on next advances search without emitting xterm mouse input");
+	match=app->search_match_first.line;
+	test_center(ui.search_buttons[0],&x,&y);
 	event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_TOUCH_DOWN,
-		.input={
-			.local_x=layout.previous.x+(int64_t)layout.previous.width/2,
-			.local_y=layout.previous.y+(int64_t)layout.previous.height/2,
-			.slot=9,
-		},
+		.window_id=42,
+		.input={.local_x=x,.local_y=y,.slot=9},
 	};
-	check(terminal_app_handle_event(&app,&event)==0&&app.search_pointer_down&&
-		app.search_pointer_touch,"touch press captures the previous-match button");
+	mock_queue_event(&event);
+	(void)test_step();
 	event.type=WINDOW_EVENT_TOUCH_UP;
-	check(terminal_app_handle_event(&app,&event)==0&&!app.search_pointer_down&&
-		app.search_match_first.line!=match,
-		"touch release navigates search and releases its contact");
+	mock_queue_event(&event);
+	(void)test_step();
+	check(app->search_match_first.line!=match&&!app->selecting,
+		"a tap on previous navigates search and releases its contact");
 	event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
@@ -927,67 +941,43 @@ static void test_search_interactions(void){
 			.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,
 		},
 	};
-	match=app.search_match_first.line;
-	check(terminal_app_handle_event(&app,&event)==1&&
-		app.search_match_first.line!=match,
+	match=app->search_match_first.line;
+	check(terminal_app_handle_event(app,&event)==1&&
+		app->search_match_first.line!=match,
 		"accessibility activation follows the same next-match path");
-	event.type=WINDOW_EVENT_TOUCH_DOWN;
-	event.input=(struct window_event_input){
-		.local_x=layout.close.x+(int64_t)layout.close.width/2,
-		.local_y=layout.close.y+(int64_t)layout.close.height/2,
-		.slot=10,
+	test_center(ui.search_buttons[2],&x,&y);
+	event=(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_TOUCH_DOWN,
+		.window_id=42,
+		.input={.local_x=x,.local_y=y,.slot=10},
 	};
-	check(terminal_app_handle_event(&app,&event)==0&&app.search_pointer_down,
-		"touch captures the close-search control");
+	mock_queue_event(&event);
+	(void)test_step();
 	event.type=WINDOW_EVENT_TOUCH_UP;
-	check(terminal_app_handle_event(&app,&event)==0&&!app.search_active&&
-		!app.search_pointer_down&&terminal_app_destroy(&app)==0,
-		"touch closes search and the terminal releases all search state");
+	mock_queue_event(&event);
+	(void)test_step();
+	(void)test_step();
+	check(!app->search_active&&lv_obj_has_flag(ui.search,LV_OBJ_FLAG_HIDDEN)&&terminal_ui_close(&ui)==0,
+		"a tap on close hides search and the terminal releases all search state");
 }
 
 static void test_title_protocol(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	const gui_font*locale_font;
-	size_t columns,rows;
-	uint32_t line_height;
 	(void)gui_i18n_set_locale("en");
 	mock_reset();
 	mock.window.caps.features|=WINDOW_FEATURE_TITLE;
-	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0&&
-		mock.titles==1&&!strcmp(mock.window.title,"Terminal")&&app.font==gui_font_builtin(),
-		"title-capable windows receive the initial title and locale font");
-	check(gui_i18n_set_locale("zh-CN"),"title fixture selects the Chinese locale");
-	locale_font=gui_font_i18n();
-	line_height=(uint32_t)locale_font->glyph_height+locale_font->line_gap;
-	columns=app.terminal_frame.width/locale_font->advance;
-	rows=app.terminal_frame.height/line_height;
-	if(!columns)columns=1;
-	if(!rows)rows=1;
-	check(locale_font!=app.font&&terminal_app_locale_changed(&app)==0&&
-		mock.titles==2&&!strcmp(mock.window.title,"命令行")&&app.font==locale_font&&
-		app.screen.columns==columns&&app.screen.rows==rows&&mock.resizes==1&&
-		mock.resize_size.ws_col==columns&&mock.resize_size.ws_row==rows,
-		"runtime locale changes update terminal titles, glyphs, and PTY geometry");
+	check(test_open(&config)&&mock.titles==1&&!strcmp(mock.window.title,"Terminal"),
+		"title-capable windows receive the initial title");
 	check(terminal_app_feed_output(
-		&app,"\033]2;Build shell\033\\",sizeof("\033]2;Build shell\033\\")-1
-	)==0&&mock.titles==3&&!strcmp(mock.window.title,"Build shell")&&
-		!strcmp(app.title,"Build shell"),"OSC titles propagate through the window title call");
-	app.dirty=false;
-	check(gui_i18n_set_locale("en"),"title fixture restores the English locale");
-	locale_font=gui_font_i18n();
-	line_height=(uint32_t)locale_font->glyph_height+locale_font->line_gap;
-	columns=app.terminal_frame.width/locale_font->advance;
-	rows=app.terminal_frame.height/line_height;
-	if(!columns)columns=1;
-	if(!rows)rows=1;
-	check(terminal_app_locale_changed(&app)==0&&mock.titles==3&&
-		!strcmp(mock.window.title,"Build shell")&&app.font==locale_font&&
-		app.screen.columns==columns&&app.screen.rows==rows&&mock.resizes==2&&app.dirty,
-		"runtime locale changes preserve OSC titles while restoring terminal metrics");
-	check(terminal_app_destroy(&app)==0,"title-capable terminal tears down cleanly");
+		&ui.app,"\033]2;Build shell\033\\",sizeof("\033]2;Build shell\033\\")-1
+	)==0&&mock.titles==2&&!strcmp(mock.window.title,"Build shell")&&
+		!strcmp(ui.app.title,"Build shell")&&!ui.app.title_is_default,
+		"OSC titles propagate through the window title call");
+	check(terminal_ui_close(&ui)==0,"title-capable terminal tears down cleanly");
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,8,3)==0&&
+	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,8,3)==0&&
 		terminal_app_feed_output(
 			&app,"\033]0;Retained\a",sizeof("\033]0;Retained\a")-1
 		)==0&&!strcmp(app.title,"Retained")&&!mock.titles,
@@ -1002,15 +992,15 @@ static void test_input_protocols(void){
 	struct window_event event;
 	uint32_t line_height;
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&terminal_app_resize_screen(&app,10,4)==0,
+	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,10,4)==0,
 		"terminal input-protocol fixture initializes");
 	app.pty_fd=MOCK_PTY_FD;
-	line_height=(uint32_t)app.font->glyph_height+app.font->line_gap;
-	app.terminal_frame=(gui_rect){0,0,(uint32_t)(10*app.font->advance),4*line_height};
+	line_height=app.cell_height;
+	app.terminal_frame=(gui_rect){0,0,(uint32_t)(10*app.cell_width),4*line_height};
 	check(terminal_app_feed_output(&app,"\033[?9h",sizeof("\033[?9h")-1)==0,
 		"X10 mouse tracking enables");
 	event=mock_pointer_event(
-		WINDOW_EVENT_POINTER_BUTTON,2*app.font->advance+1,line_height+1,BTN_LEFT,1
+		WINDOW_EVENT_POINTER_BUTTON,2*app.cell_width+1,line_height+1,BTN_LEFT,1
 	);
 	check(terminal_app_handle_event(&app,&event)==0&&
 		app.input_length==sizeof(x10_press)&&!memcmp(app.input_buffer,x10_press,sizeof(x10_press)),
@@ -1023,7 +1013,7 @@ static void test_input_protocols(void){
 		&app,"\033[?1000;1006h",sizeof("\033[?1000;1006h")-1
 	)==0,"normal SGR mouse tracking enables");
 	event=mock_pointer_event(
-		WINDOW_EVENT_POINTER_BUTTON,2*app.font->advance+1,line_height+1,BTN_RIGHT,1
+		WINDOW_EVENT_POINTER_BUTTON,2*app.cell_width+1,line_height+1,BTN_RIGHT,1
 	);
 	check(terminal_app_handle_event(&app,&event)==0&&
 		app.input_length==sizeof("\033[<2;3;2M")-1&&
@@ -1037,7 +1027,7 @@ static void test_input_protocols(void){
 		),"SGR mouse releases use the lower-case terminator");
 	terminal_test_clear_input(&app);
 	event=mock_pointer_event(
-		WINDOW_EVENT_POINTER_AXIS,2*app.font->advance+1,line_height+1,REL_WHEEL,1
+		WINDOW_EVENT_POINTER_AXIS,2*app.cell_width+1,line_height+1,REL_WHEEL,1
 	);
 	check(terminal_app_handle_event(&app,&event)==0&&
 		app.input_length==sizeof("\033[<64;3;2M")-1&&
@@ -1063,16 +1053,16 @@ static void test_input_protocols(void){
 	check(terminal_app_feed_output(&app,"\033[?1002h",sizeof("\033[?1002h")-1)==0,
 		"drag mouse tracking enables");
 	event=mock_pointer_event(
-		WINDOW_EVENT_POINTER_MOTION,3*app.font->advance+1,2*line_height+1,REL_X,1
+		WINDOW_EVENT_POINTER_MOTION,3*app.cell_width+1,2*line_height+1,REL_X,1
 	);
 	check(terminal_app_handle_event(&app,&event)==0&&!app.input_length,
 		"drag tracking filters motion while no button is pressed");
 	event=mock_pointer_event(
-		WINDOW_EVENT_POINTER_BUTTON,2*app.font->advance+1,line_height+1,BTN_LEFT,1
+		WINDOW_EVENT_POINTER_BUTTON,2*app.cell_width+1,line_height+1,BTN_LEFT,1
 	);
 	check(terminal_app_handle_event(&app,&event)==0,"drag fixture presses the primary button");
 	event=mock_pointer_event(
-		WINDOW_EVENT_POINTER_MOTION,3*app.font->advance+1,2*line_height+1,REL_X,1
+		WINDOW_EVENT_POINTER_MOTION,3*app.cell_width+1,2*line_height+1,REL_X,1
 	);
 	check(terminal_app_handle_event(&app,&event)==0&&
 		app.input_length>=sizeof("\033[<32;4;3M")-1&&
@@ -1157,48 +1147,49 @@ static void test_input_protocols(void){
 static void test_system_clipboard(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
+	terminal_app*app=&ui.app;
+	int64_t x,y;
 	mock_reset();
 	mock.window.caps.features|=WINDOW_FEATURE_CLIPBOARD;
-	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
-		"system clipboard fixture opens a clipboard-capable window");
-	check(terminal_app_feed_output(&app,"copy",4)==0&&
-		terminal_app_selection_begin(&app,1,1,0,false)==0&&
+	check(test_open(&config),"system clipboard fixture opens a clipboard-capable window");
+	x=app->terminal_frame.x,y=app->terminal_frame.y;
+	check(terminal_app_feed_output(app,"copy",4)==0&&
+		terminal_app_selection_begin(app,x+1,y+1,0,false)==0&&
 		terminal_app_selection_end(
-			&app,4*(int64_t)app.font->advance+1,1,0,false
+			app,x+3*(int64_t)app->cell_width+1,y+1,0,false
 		)==0&&mock.clipboard_sets==1&&mock.clipboard_length==4&&
-		!memcmp(mock.clipboard,"copy",4)&&app.clipboard_generation==2,
+		!memcmp(mock.clipboard,"copy",4)&&app->clipboard_generation==2,
 		"selection copy publishes UTF-8 text and records its generation");
 	memcpy(mock.clipboard,"remote",6);
 	mock.clipboard_length=6,mock.clipboard_owned=true,mock.clipboard_generation++;
-	terminal_test_clear_input(&app);
-	check(terminal_app_key(&app,KEY_LEFTCTRL,1)==0&&
-		terminal_app_key(&app,KEY_LEFTSHIFT,1)==0&&terminal_app_key(&app,KEY_V,1)==0&&
-		app.input_length==6&&!memcmp(app.input_buffer,"remote",6)&&
-		app.clipboard_generation==3,
+	terminal_test_clear_input(app);
+	check(terminal_app_key(app,KEY_LEFTCTRL,1)==0&&
+		terminal_app_key(app,KEY_LEFTSHIFT,1)==0&&terminal_app_key(app,KEY_V,1)==0&&
+		app->input_length==6&&!memcmp(app->input_buffer,"remote",6)&&
+		app->clipboard_generation==3,
 		"paste prefers the current system selection over the local snapshot");
-	terminal_app_keyboard_reset(&app),terminal_test_clear_input(&app);
+	terminal_app_keyboard_reset(app),terminal_test_clear_input(app);
 	mock.clipboard_stale_read=true;
-	check(terminal_app_paste(&app)==0&&app.input_length==6&&
+	check(terminal_app_paste(app)==0&&app->input_length==6&&
 		mock.clipboard_reads>=3,
 		"paste retries a stale generation before using the refreshed selection");
-	terminal_test_clear_input(&app),mock.clipboard_error=EIO;
+	terminal_test_clear_input(app),mock.clipboard_error=EIO;
 	errno=0;
-	check(terminal_app_paste(&app)==-1&&errno==EIO&&!app.input_length,
+	check(terminal_app_paste(app)==-1&&errno==EIO&&!app->input_length,
 		"paste reports hard clipboard failures instead of pasting a stale snapshot");
-	terminal_test_clear_input(&app),mock.clipboard_error=0;
+	terminal_test_clear_input(app),mock.clipboard_error=0;
 	mock.clipboard_owned=false,mock.clipboard_length=0,mock.clipboard_generation++;
-	check(terminal_app_paste(&app)==0&&!app.input_length&&!app.clipboard_length,
+	check(terminal_app_paste(app)==0&&!app->input_length&&!app->clipboard_length,
 		"an explicitly empty system selection clears the local fallback");
-	check(terminal_app_destroy(&app)==0,"system clipboard fixture releases its window");
+	check(terminal_ui_close(&ui)==0,"system clipboard fixture releases its window");
 }
 
 static void test_forced_teardown(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
 	mock_reset();
-	check(terminal_app_init(&app,&config)==0&&terminal_app_open(&app)==0,
-		"forced-teardown fixture starts a live shell");
-	check(terminal_app_destroy(&app)==0&&mock.signal_count==3&&
+	check(test_open(&config),"forced-teardown fixture starts a live shell");
+	check(terminal_ui_close(&ui)==0&&mock.signal_count==3&&
 		mock.signals[0]==SIGHUP&&mock.signals[1]==SIGTERM&&mock.signals[2]==SIGKILL&&
 		mock.child_reaped&&mock.pty_closes==1&&mock.window.destroys==1,
 		"teardown signals the PTY process group, escalates, reaps, and closes deterministically");
@@ -1220,7 +1211,6 @@ int main(void){
 	test_csi_resize();
 	test_palette_resize();
 	test_runtime();
-	test_render_resize_race();
 	test_input_method_lifecycle();
 	test_search_interactions();
 	test_title_protocol();

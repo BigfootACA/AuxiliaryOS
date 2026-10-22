@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"terminal-private.h"
-#include<gui/style.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<linux/input-event-codes.h>
 #include<signal.h>
 #include<stdlib.h>
 #include<string.h>
@@ -97,14 +97,56 @@ int terminal_app_init_model(terminal_app*app,const terminal_config*config){
 	strlcpy(app->title,gui_i18n_tr("Terminal"),sizeof(app->title));
 	app->title_is_default=true;
 	gui_theme_load(&app->theme);
-	app->theme=gui_style_current()->theme;
-	gui_window_client_init(&app->window);
-	app->client=&app->window;
-	if(config->window_ops&&gui_window_client_set_ops(
-		&app->window,config->window_ops,config->window_opaque
-	)<0)return -1;
+	app->window_ops=config->window_ops,app->window_opaque=config->window_opaque;
 	app->initialized=true;
 	return 0;
+}
+
+void terminal_app_input_lost(terminal_app*app){
+	terminal_app_keyboard_reset(app);
+	gui_scroll_axis_input_reset(&app->wheel_input);
+	terminal_app_selection_cancel(app);
+	app->pointer_buttons=0;
+}
+
+int terminal_app_handle_event(terminal_app*app,const struct window_event*event){
+	if(!app||!event){errno=EINVAL;return -1;}
+	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+	if(event->flags&WINDOW_EVENT_OVERFLOW)terminal_app_input_lost(app);
+	switch(event->type){
+	case WINDOW_EVENT_ACCESSIBILITY_ACTION:
+		return terminal_accessibility_handle_event(app,event);
+	case WINDOW_EVENT_DESTROYED:
+		app->window_alive=false,app->running=false;
+		terminal_app_keyboard_reset(app);
+		gui_scroll_axis_input_reset(&app->wheel_input);
+		return 0;
+	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
+		app->focused=true,app->dirty=true;
+		if(app->screen.focus_reporting)return terminal_app_queue_input(app,"\033[I",3);
+		return 0;
+	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
+		app->focused=false,app->dirty=true;
+		terminal_app_keyboard_reset(app);
+		gui_scroll_axis_input_reset(&app->wheel_input);
+		if(app->screen.focus_reporting)return terminal_app_queue_input(app,"\033[O",3);
+		return 0;
+	case WINDOW_EVENT_KEYBOARD_RESET:
+		terminal_app_keyboard_reset(app);
+		gui_scroll_axis_input_reset(&app->wheel_input);
+		return 0;
+	case WINDOW_EVENT_KEYBOARD_KEY:
+		if(!app->focused||event->input.input_type!=EV_KEY)return 0;
+		return terminal_app_key(app,event->input.input_code,event->input.input_value);
+	case WINDOW_EVENT_POINTER_LEAVE:case WINDOW_EVENT_POINTER_MOTION:
+	case WINDOW_EVENT_POINTER_BUTTON:case WINDOW_EVENT_POINTER_AXIS:
+	case WINDOW_EVENT_POINTER_CANCEL:
+		return terminal_app_pointer_event(app,event);
+	case WINDOW_EVENT_TOUCH_DOWN:case WINDOW_EVENT_TOUCH_MOTION:
+	case WINDOW_EVENT_TOUCH_UP:case WINDOW_EVENT_TOUCH_CANCEL:
+		return terminal_app_touch_event(app,event);
+	default:return 0;
+	}
 }
 
 /*
@@ -224,8 +266,6 @@ int terminal_app_destroy(terminal_app*app){
 		if(result==app->child)app->child_running=false,app->child_status_valid=true;
 		else if(result<0&&!saved)saved=errno;
 	}
-	if(app->window.created&&(gui_window_client_destroy(&app->window)<0&&!saved))saved=errno;
-	if(gui_window_client_close(&app->window)<0&&!saved)saved=errno;
 	free(app->screen_cells),free(app->alternate_cells),free(app->view_cells);
 	free(app->history_cells);
 	free(app->input_buffer),free(app->clipboard),free(app->search_query);
@@ -235,7 +275,7 @@ int terminal_app_destroy(terminal_app*app){
 	app->input_buffer=NULL,app->clipboard=NULL,app->search_query=NULL;
 	app->accessibility_text=NULL;
 	app->accessibility_text_capacity=0,app->accessibility_text_length=0;
-	app->initialized=false,app->running=false,app->window_alive=false;
+	app->initialized=false,app->running=false,app->window_alive=false,app->client=NULL;
 	if(saved){errno=saved;return -1;}
 	return 0;
 }

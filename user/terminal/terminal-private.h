@@ -6,7 +6,8 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
-#include<gui/canvas.h>
+#include<gui/accessibility.h>
+#include<gui/geometry.h>
 #include<gui/scroll.h>
 #include<gui/terminal.h>
 #include<gui/theme.h>
@@ -21,7 +22,6 @@
 #define TERMINAL_MAX_COLUMNS GUI_TERMINAL_MAX_COLUMNS
 #define TERMINAL_MAX_ROWS 4096U
 #define TERMINAL_MAX_SCROLLBACK 65536U
-#define TERMINAL_PADDING 8U
 #define TERMINAL_INPUT_LIMIT 65536U
 #define TERMINAL_SEARCH_LIMIT 4096U
 #define TERMINAL_ACCESSIBILITY_TEXT_MAX 65536U
@@ -40,15 +40,6 @@ typedef struct terminal_config terminal_config;
 typedef struct terminal_selection_point terminal_selection_point;
 typedef struct terminal_search_layout terminal_search_layout;
 typedef struct terminal_app terminal_app;
-
-typedef enum terminal_search_target{
-	TERMINAL_SEARCH_TARGET_NONE,
-	TERMINAL_SEARCH_TARGET_BAR,
-	TERMINAL_SEARCH_TARGET_FIELD,
-	TERMINAL_SEARCH_TARGET_PREVIOUS,
-	TERMINAL_SEARCH_TARGET_NEXT,
-	TERMINAL_SEARCH_TARGET_CLOSE,
-}terminal_search_target;
 
 struct terminal_backend_ops{
 	pid_t(*spawn)(
@@ -95,13 +86,10 @@ struct terminal_app{
 	void*backend_opaque;
 	const char*command;
 	char*const*arguments;
-	/*
-	 * The surface the terminal draws in. The canvas front end owns window and
-	 * paints canvas; an LVGL front end points client at its own window instead.
-	 */
-	gui_window_client window;
+	/* What the front end opens its window through, and the window once it is open. */
+	const gui_window_client_ops*window_ops;
+	void*window_opaque;
 	gui_window_client*client;
-	gui_canvas canvas;
 	gui_terminal screen;
 	gui_terminal_cell*screen_cells;
 	gui_terminal_cell*alternate_cells;
@@ -121,7 +109,6 @@ struct terminal_app{
 	/* The whole surface and the search bar in it, as the front end last laid them out. */
 	gui_rect surface;
 	terminal_search_layout search_layout;
-	const gui_font*font;
 	/* One cell of the grid in surface pixels; pointer hits and the geometry use these. */
 	uint32_t cell_width;
 	uint32_t cell_height;
@@ -147,9 +134,7 @@ struct terminal_app{
 	int child_status;
 	int pty_fd;
 	uint32_t selection_slot;
-	uint32_t search_pointer_slot;
 	uint8_t pointer_buttons;
-	terminal_search_target search_pointer_target;
 	unsigned output;
 	size_t requested_columns;
 	size_t requested_rows;
@@ -173,14 +158,19 @@ struct terminal_app{
 	bool search_active;
 	bool search_match_valid;
 	bool search_not_found;
-	bool search_pointer_down;
-	bool search_pointer_touch;
 };
 
 extern const terminal_backend_ops terminal_posix_backend;
 
 /* Everything but the drawing: the window, font and cell size are the front end's. */
 extern int terminal_app_init_model(terminal_app*app,const terminal_config*config);
+/*
+ * A window event the model answers: keys, focus, accessibility, and pointer
+ * input on the grid. 1 when an accessibility action was carried out.
+ */
+extern int terminal_app_handle_event(terminal_app*app,const struct window_event*event);
+/* Input state that cannot be trusted after events were lost. */
+extern void terminal_app_input_lost(terminal_app*app);
 /* Size the screen and start the command on a new pseudo-terminal. */
 extern int terminal_app_start(terminal_app*app,size_t columns,size_t rows);
 /* Read, write and reap for the pseudo-terminal after poll reported revents on it. */
@@ -188,17 +178,12 @@ extern int terminal_app_service_pty(terminal_app*app,short revents);
 extern int terminal_app_resize_pty(terminal_app*app);
 extern int terminal_app_build_view(terminal_app*app,gui_terminal*view);
 
-extern int terminal_app_init(terminal_app*app,const terminal_config*config);
-extern int terminal_app_open(terminal_app*app);
-extern int terminal_app_step(terminal_app*app,int timeout_ms);
 extern int terminal_app_destroy(terminal_app*app);
 extern void terminal_app_request_stop(terminal_app*app);
 extern bool terminal_app_wants_ime(const terminal_app*app);
 extern int terminal_app_exit_status(const terminal_app*app);
-extern int terminal_app_locale_changed(terminal_app*app);
 extern void terminal_app_apply_palette_to(gui_terminal*screen,const gui_theme*theme);
 extern void terminal_app_apply_palette(terminal_app*app);
-extern bool terminal_app_theme_changed(terminal_app*app);
 
 extern int terminal_app_resize_screen(
 	terminal_app*app,size_t columns,size_t rows
@@ -206,7 +191,6 @@ extern int terminal_app_resize_screen(
 extern int terminal_app_feed_output(
 	terminal_app*app,const void*data,size_t length
 );
-extern int terminal_app_render(terminal_app*app);
 extern int terminal_accessibility_build(terminal_app*app);
 extern int terminal_accessibility_publish(terminal_app*app);
 extern int terminal_accessibility_handle_event(
@@ -258,17 +242,5 @@ extern int terminal_app_search_backspace(terminal_app*app);
 extern int terminal_app_search_clear(terminal_app*app);
 extern int terminal_app_search_next(terminal_app*app,bool previous);
 extern int terminal_app_search_refresh(terminal_app*app);
-extern void terminal_search_layout_build(
-	const terminal_app*app,terminal_search_layout*layout
-);
-extern int terminal_app_search_input(
-	terminal_app*app,const struct window_event*event
-);
-extern int terminal_app_search_render(terminal_app*app);
-
-extern int terminal_app_handle_event(
-	terminal_app*app,const struct window_event*event
-);
-extern int terminal_app_configure_window(terminal_app*app,bool remap);
 
 #endif

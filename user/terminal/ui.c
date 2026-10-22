@@ -1,24 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"terminal-private.h"
+#include"ui.h"
 #include<gui/bus.h>
 #include<gui/i18n.h>
-#include<gui/lvgl-app-host.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
-#include<gui/lvgl-window.h>
 #include<gui/session.h>
-#include<gui/shell-prefs.h>
-#include<gui/style.h>
-#include<gui/wm-client.h>
 #include<errno.h>
-#include<getopt.h>
-#include<linux/input-event-codes.h>
-#include<lvgl.h>
 #include<poll.h>
-#include<signal.h>
-#include<stdio.h>
-#include<stdlib.h>
 #include<string.h>
 #include<time.h>
 
@@ -28,47 +17,13 @@
 #define TERMINAL_SEARCH_HEIGHT 52
 #define TERMINAL_SCROLLBAR_WIDTH 4
 #define TERMINAL_SCROLLBAR_MIN 24
-#define TERMINAL_RUN_BYTES 1024U
 /* The longest the loop sleeps with nothing to read; LVGL's next timer cuts it short. */
 #define TERMINAL_IDLE_WAIT_MS 500U
 /* How often the saved theme and language are looked at. */
 #define TERMINAL_PREFS_POLL_MS 1000U
 #define TERMINAL_ICON_SEARCH "\xEF\x80\x82"
 
-typedef struct terminal_ui terminal_ui;
-
-struct terminal_ui{
-	terminal_app app;
-	aux_lv_window*window;
-	lv_obj_t*screen;
-	lv_obj_t*view;
-	lv_obj_t*search;
-	lv_obj_t*search_field;
-	lv_obj_t*search_text;
-	lv_obj_t*search_caret;
-	lv_obj_t*search_status;
-	lv_obj_t*search_buttons[3];
-	const lv_font_t*font;
-	/* The grid as it is drawn, built once per change rather than once per stripe. */
-	gui_terminal view_cells;
-	bool view_valid;
-	int32_t pad;
-	char run[TERMINAL_RUN_BYTES];
-	char wm_socket[sizeof(WM_BUS_PREFIX)+16];
-	shell_prefs_theme theme;
-	int error;
-	bool started;
-	bool pointer_captured;
-	bool ime_visible;
-};
-
-static terminal_ui terminal_ui_main;
-static volatile int terminal_ui_stopping;
-
-static void terminal_ui_signal(int signal_number){
-	(void)signal_number;
-	terminal_ui_stopping=1;
-}
+volatile sig_atomic_t terminal_ui_stopping;
 
 static lv_color_t terminal_lv(gui_color color){
 	return lv_color_make(color.red,color.green,color.blue);
@@ -80,6 +35,12 @@ static gui_color terminal_gui(lv_color_t color){
 
 static void terminal_ui_fail(terminal_ui*ui){
 	if(!ui->error)ui->error=errno?:EIO;
+}
+
+static uint64_t terminal_now_ms(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
 }
 
 static size_t terminal_encode(uint32_t code,char text[5]){
@@ -525,51 +486,26 @@ static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 }
 
 /*
- * Keys reach the terminal untranslated, as the canvas front end took them;
- * LVGL has no keypad here. Pointer input is shared with the search bar.
+ * Keys reach the terminal untranslated; LVGL has no keypad here. Pointer
+ * input is shared with the search bar, and the rest is the model's.
  */
 static void terminal_ui_observe(void*opaque,aux_lv_window*window,const struct window_event*event){
 	terminal_ui*ui=opaque;
-	terminal_app*app=&ui->app;
 	int result=0;
 	(void)window;
 	if(!ui->started||ui->error)return;
-	if(event->flags&WINDOW_EVENT_OVERFLOW){
-		terminal_app_keyboard_reset(app);
-		gui_scroll_axis_input_reset(&app->wheel_input);
-		terminal_app_selection_cancel(app);
-		app->pointer_buttons=0;
-		ui->pointer_captured=false;
-	}
+	if(event->flags&WINDOW_EVENT_OVERFLOW)ui->pointer_captured=false;
 	switch(event->type){
-	case WINDOW_EVENT_ACCESSIBILITY_ACTION:
-		result=terminal_accessibility_handle_event(app,event);
-		break;
-	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:
-		app->focused=true,app->dirty=true;
-		if(app->screen.focus_reporting)result=terminal_app_queue_input(app,"\033[I",3);
-		break;
-	case WINDOW_EVENT_KEYBOARD_FOCUS_OUT:
-		app->focused=false,app->dirty=true;
-		terminal_app_keyboard_reset(app);
-		gui_scroll_axis_input_reset(&app->wheel_input);
-		if(app->screen.focus_reporting)result=terminal_app_queue_input(app,"\033[O",3);
-		break;
-	case WINDOW_EVENT_KEYBOARD_RESET:
-		terminal_app_keyboard_reset(app);
-		gui_scroll_axis_input_reset(&app->wheel_input);
-		break;
-	case WINDOW_EVENT_KEYBOARD_KEY:
-		if(app->focused&&event->input.input_type==EV_KEY)
-			result=terminal_app_key(app,event->input.input_code,event->input.input_value);
-		break;
 	case WINDOW_EVENT_POINTER_ENTER:case WINDOW_EVENT_POINTER_LEAVE:case WINDOW_EVENT_POINTER_MOTION:
 	case WINDOW_EVENT_POINTER_BUTTON:case WINDOW_EVENT_POINTER_AXIS:case WINDOW_EVENT_POINTER_CANCEL:
 	case WINDOW_EVENT_TOUCH_DOWN:case WINDOW_EVENT_TOUCH_MOTION:case WINDOW_EVENT_TOUCH_UP:
 	case WINDOW_EVENT_TOUCH_CANCEL:
+		if(event->flags&WINDOW_EVENT_OVERFLOW)terminal_app_input_lost(&ui->app);
 		terminal_ui_pointer(ui,event);
+		return;
+	default:
+		result=terminal_app_handle_event(&ui->app,event);
 		break;
-	default:break;
 	}
 	/* An action on a node that has gone is the reader's mistake, not the terminal's. */
 	if(result<0&&event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)terminal_ui_fail(ui);
@@ -616,7 +552,8 @@ static void terminal_ui_sync(terminal_ui*ui){
 
 static void terminal_ui_sync_ime(terminal_ui*ui){
 	bool requested=terminal_app_wants_ime(&ui->app);
-	if(requested==ui->ime_visible)return;
+	/* With no window manager named there is nobody to show it. */
+	if(requested==ui->ime_visible||!ui->wm_socket[0])return;
 	if(requested)(void)gui_wm_client_ime_show(ui->wm_socket,aux_lv_window_id(ui->window));
 	else (void)gui_wm_client_ime_hide(ui->wm_socket);
 	ui->ime_visible=requested;
@@ -658,98 +595,14 @@ static void terminal_prefs_tick(lv_timer_t*timer){
 	terminal_prefs_check(lv_timer_get_user_data(timer));
 }
 
-static void terminal_usage(const char*name){
-	printf(
-		"Usage: %s [OPTION]... [--] [COMMAND [ARG]...]\n"
-		"Run a command in a graphical pseudo-terminal window.\n\n"
-		"  -d, --display=INDEX       use output INDEX (default: 0)\n"
-		"  -g, --geometry=COLSxROWS initial terminal geometry (default: 100x32)\n"
-		"  -s, --scrollback=LINES   retained history rows (default: 1024)\n"
-		"  -h, --help               display this help and exit\n\n"
-		"With no COMMAND, run /bin/sh. Shift+PageUp and Shift+PageDown scroll;\n"
-		"Ctrl+Shift+C and Ctrl+Shift+V copy and paste the current selection;\n"
-		"Ctrl+Shift+F searches retained terminal output.\n",
-		name
-	);
-}
-
-static int terminal_parse_unsigned(
-	const char*text,unsigned long maximum,unsigned long*value
-){
-	char*end;
-	unsigned long parsed;
-	if(!text||!text[0]){errno=EINVAL;return -1;}
-	errno=0;
-	parsed=strtoul(text,&end,10);
-	if(errno||*end||parsed>maximum){errno=ERANGE;return -1;}
-	*value=parsed;
-	return 0;
-}
-
-static int terminal_parse_geometry(
-	const char*text,size_t*columns,size_t*rows
-){
-	char*end;
-	unsigned long width,height;
-	if(!text||!text[0]){errno=EINVAL;return -1;}
-	errno=0;
-	width=strtoul(text,&end,10);
-	if(errno||end==text||(*end!='x'&&*end!='X')||!end[1]){errno=EINVAL;return -1;}
-	text=end+1;
-	errno=0;
-	height=strtoul(text,&end,10);
-	if(errno||*end||!width||!height||width>TERMINAL_MAX_COLUMNS||height>TERMINAL_MAX_ROWS){
-		errno=ERANGE;
-		return -1;
-	}
-	*columns=(size_t)width,*rows=(size_t)height;
-	return 0;
-}
-
-static int terminal_parse_options(
-	int argc,char**argv,terminal_config*config
-){
-	static const struct option options[]={
-		{"display",required_argument,NULL,'d'},
-		{"geometry",required_argument,NULL,'g'},
-		{"scrollback",required_argument,NULL,'s'},
-		{"help",no_argument,NULL,'h'},
-		{NULL,0,NULL,0},
-	};
-	int option;
-	while((option=getopt_long(argc,argv,"d:g:s:h",options,NULL))!=-1){
-		unsigned long value;
-		switch(option){
-		case 'd':
-			if(terminal_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&value)<0)return -1;
-			config->output=(unsigned)value;
-			break;
-		case 'g':
-			if(terminal_parse_geometry(optarg,&config->columns,&config->rows)<0)return -1;
-			break;
-		case 's':
-			if(terminal_parse_unsigned(optarg,TERMINAL_MAX_SCROLLBACK,&value)<0)return -1;
-			config->scrollback_rows=(size_t)value;
-			break;
-		case 'h':terminal_usage(argv[0]);return 1;
-		default:return -1;
-		}
-	}
-	return 0;
-}
-
 /*
  * A window sized for the requested grid at the face's cell size, within the
  * output and centred on it.
  */
-static int terminal_ui_open(terminal_ui*ui,const shell_prefs*prefs){
-	gui_window_caps caps;
+int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shell_prefs_theme theme){
 	struct aux_lv_window_create create;
-	uint32_t dpi=aux_lv_app_output_dpi(ui->app.output,prefs->dpi,&caps),output_dpi=0;
 	uint64_t width,height;
-	if(gui_window_output_dpi(ui->app.output,&output_dpi)<0)output_dpi=0;
-	gui_style_set_output_dpi(output_dpi);
-	shell_prefs_set_ui_dpi(dpi);
+	if(!ui||!caps||!ui->app.initialized){errno=EINVAL;return -1;}
 	if(aux_lv_init()<0||aux_lv_fonts_init()<0)return -1;
 	ui->font=aux_lv_font_mono_px(TERMINAL_FONT_PX);
 	ui->app.cell_width=(uint32_t)lv_font_get_glyph_width(ui->font,'M',0)?:1U;
@@ -757,12 +610,12 @@ static int terminal_ui_open(terminal_ui*ui,const shell_prefs*prefs){
 	ui->pad=(int32_t)shell_prefs_px(TERMINAL_PAD);
 	width=ui->app.requested_columns*ui->app.cell_width+(uint64_t)ui->pad*2U;
 	height=ui->app.requested_rows*ui->app.cell_height+(uint64_t)ui->pad*2U;
-	if(caps.width&&width>caps.width)width=caps.width;
-	if(caps.height&&height>caps.height)height=caps.height;
+	if(caps->width&&width>caps->width)width=caps->width;
+	if(caps->height&&height>caps->height)height=caps->height;
 	create=(struct aux_lv_window_create){
 		.output=ui->app.output,
-		.x=caps.width?(int64_t)(caps.width-width)/2:0,
-		.y=caps.height?(int64_t)(caps.height-height)/2:0,
+		.x=caps->width?(int64_t)(caps->width-width)/2:0,
+		.y=caps->height?(int64_t)(caps->height-height)/2:0,
 		.width=(uint32_t)width,
 		.height=(uint32_t)height,
 		.dpi=dpi,
@@ -775,13 +628,15 @@ static int terminal_ui_open(terminal_ui*ui,const shell_prefs*prefs){
 		.own_accessibility=true,
 		.event_observer=terminal_ui_observe,
 		.event_opaque=ui,
+		.ops=ui->app.window_ops,
+		.ops_opaque=ui->app.window_opaque,
 	};
 	if(!(ui->window=aux_lv_window_create(&create)))return -1;
 	ui->app.client=aux_lv_window_client(ui->window);
 	ui->app.window_alive=true;
 	aux_lv_window_set_refresh(ui->window,false);
 	ui->screen=(lv_obj_t*)aux_lv_window_screen(ui->window);
-	terminal_ui_apply_theme(ui,prefs->theme);
+	terminal_ui_apply_theme(ui,theme);
 	lv_theme_apply(ui->screen);
 	terminal_build(ui);
 	lv_obj_update_layout(ui->screen);
@@ -790,7 +645,7 @@ static int terminal_ui_open(terminal_ui*ui,const shell_prefs*prefs){
 	return 0;
 }
 
-static int terminal_ui_start(terminal_ui*ui){
+int terminal_ui_start(terminal_ui*ui){
 	size_t columns=ui->app.terminal_frame.width/ui->app.cell_width;
 	size_t rows=ui->app.terminal_frame.height/ui->app.cell_height;
 	if(terminal_app_start(&ui->app,columns?:1U,rows?:1U)<0)return -1;
@@ -801,108 +656,73 @@ static int terminal_ui_start(terminal_ui*ui){
 	if(aux_lv_window_present_full(ui->window)<0)return -1;
 	if(gui_window_client_set_visible(ui->app.client,true,1)<0)return -1;
 	aux_lv_window_set_refresh(ui->window,true);
+	ui->ticked=terminal_now_ms();
 	return 0;
 }
 
 /*
- * One loop for both descriptors: the program's output and the window's events
+ * One wait for both descriptors: the program's output and the window's events
  * wake it, LVGL's next timer bounds the sleep, and the grid is brought up to
  * date before LVGL draws.
  */
-static uint64_t terminal_now_ms(void){
-	struct timespec now;
-	clock_gettime(CLOCK_MONOTONIC,&now);
-	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+int terminal_ui_step(terminal_ui*ui,int timeout_ms){
+	terminal_app*app=&ui->app;
+	struct pollfd fds[2];
+	short pty_events=POLLIN;
+	uint32_t next=lv_timer_get_time_until_next();
+	uint64_t now;
+	int ready;
+	if(ui->error){errno=ui->error;return -1;}
+	if(!app->running||!aux_lv_window_alive(ui->window))return 0;
+	if(app->input_offset<app->input_length)pty_events|=POLLOUT;
+	fds[0]=(struct pollfd){.fd=app->pty_fd,.events=pty_events};
+	/*
+	 * The bus brings the window's events with everything else, and what came
+	 * there is dispatched here: the window's poll below does not wait. Events
+	 * dispatched already wait in its queue, not on the bus.
+	 */
+	fds[1]=(struct pollfd){.fd=gui_bus_current(),.events=POLLIN};
+	if(gui_window_client_has_events(app->client))ui->again=true;
+	if(ui->again||(uint32_t)timeout_ms>next)timeout_ms=ui->again?0:(int)next;
+	ready=app->backend->poll(app->backend_opaque,fds,2,timeout_ms);
+	if(ready<0)return errno==EINTR?1:-1;
+	if(fds[1].fd>=0&&fds[1].revents)(void)gui_bus_dispatch();
+	if(ready>0&&terminal_app_service_pty(app,fds[0].revents)<0)return -1;
+	terminal_ui_sync(ui);
+	/* A poll without a timeout counts no time for LVGL; the wait above is the loop's to add. */
+	now=terminal_now_ms();
+	if(now>ui->ticked)
+		aux_lv_tick((uint32_t)(now-ui->ticked>TERMINAL_IDLE_WAIT_MS?TERMINAL_IDLE_WAIT_MS:now-ui->ticked));
+	ui->ticked=now;
+	if(aux_lv_window_poll(ui->window,0)<0){
+		/* Closing the window from its frame answers ENODEV until the destroyed event is read. */
+		if(errno==ENODEV)return 0;
+		return -1;
+	}
+	/* Input LVGL just delivered may have changed the grid; draw that before sleeping. */
+	ui->again=app->dirty;
+	terminal_ui_sync_ime(ui);
+	if(ui->error){errno=ui->error;return -1;}
+	return app->running&&aux_lv_window_alive(ui->window)?1:0;
 }
 
-static int terminal_ui_run(terminal_ui*ui){
+int terminal_ui_run(terminal_ui*ui){
 	int prefs_watch=gui_session_watch_prefs(terminal_prefs_saved,ui);
 	lv_timer_t*prefs_timer=prefs_watch<0?lv_timer_create(terminal_prefs_tick,TERMINAL_PREFS_POLL_MS,ui):NULL;
-	uint64_t ticked=terminal_now_ms();
-	bool again=false;
-	int saved=0;
-	while(!terminal_ui_stopping&&ui->app.running&&aux_lv_window_alive(ui->window)&&!ui->error){
-		struct pollfd fds[2];
-		short pty_events=POLLIN;
-		uint32_t next=lv_timer_get_time_until_next();
-		uint64_t now;
-		int ready;
-		if(ui->app.input_offset<ui->app.input_length)pty_events|=POLLOUT;
-		fds[0]=(struct pollfd){.fd=ui->app.pty_fd,.events=pty_events};
-		/*
-		 * The bus brings the window's events with everything else, and what
-		 * came there is dispatched here: the window's poll below does not
-		 * wait. Events dispatched already wait in its queue, not on the bus.
-		 */
-		fds[1]=(struct pollfd){.fd=gui_bus_current(),.events=POLLIN};
-		if(gui_window_client_has_events(aux_lv_window_client(ui->window)))again=true;
-		ready=poll(fds,2,again?0:(int)(next<TERMINAL_IDLE_WAIT_MS?next:TERMINAL_IDLE_WAIT_MS));
-		if(ready<0){
-			if(errno==EINTR)continue;
-			saved=errno;
-			break;
-		}
-		if(fds[1].fd>=0&&fds[1].revents)(void)gui_bus_dispatch();
-		if(ready>0&&terminal_app_service_pty(&ui->app,fds[0].revents)<0){saved=errno;break;}
-		terminal_ui_sync(ui);
-		/* A poll without a timeout counts no time for LVGL; the wait above is the loop's to add. */
-		now=terminal_now_ms();
-		if(now>ticked)aux_lv_tick((uint32_t)(now-ticked>TERMINAL_IDLE_WAIT_MS?TERMINAL_IDLE_WAIT_MS:now-ticked));
-		ticked=now;
-		if(aux_lv_window_poll(ui->window,0)<0){
-			/* Closing the window from its frame answers ENODEV until the destroyed event is read. */
-			saved=errno==ENODEV?0:errno;
-			break;
-		}
-		/* Input LVGL just delivered may have changed the grid; draw that before sleeping. */
-		again=ui->app.dirty;
-		terminal_ui_sync_ime(ui);
-	}
+	int result=1;
+	while(!terminal_ui_stopping&&result>0)result=terminal_ui_step(ui,(int)TERMINAL_IDLE_WAIT_MS);
 	if(prefs_timer)lv_timer_delete(prefs_timer);
 	if(prefs_watch>=0)(void)ipcbus_close(prefs_watch);
-	if(!saved&&ui->error)saved=ui->error;
-	if(saved){errno=saved;return -1;}
-	return 0;
+	return result<0?-1:0;
 }
 
-int main(int argc,char**argv){
-	static char*default_arguments[]={"/bin/sh",NULL};
-	terminal_config config={
-		.backend=&terminal_posix_backend,
-		.command="/bin/sh",
-		.arguments=default_arguments,
-		.columns=TERMINAL_DEFAULT_COLUMNS,
-		.rows=TERMINAL_DEFAULT_ROWS,
-		.scrollback_rows=TERMINAL_DEFAULT_SCROLLBACK,
-	};
-	terminal_ui*ui=&terminal_ui_main;
-	shell_prefs prefs;
-	int result,status=1,saved=0;
-	result=terminal_parse_options(argc,argv,&config);
-	if(result>0)return 0;
-	if(result<0){terminal_usage(argv[0]);return 2;}
-	if(optind<argc)config.command=argv[optind],config.arguments=argv+optind;
-	if(gui_wm_client_path(config.output,ui->wm_socket,sizeof(ui->wm_socket))<0){
-		fprintf(stderr,"terminal: %s\n",strerror(errno));
-		return 1;
-	}
-	if(signal(SIGINT,terminal_ui_signal)==SIG_ERR||signal(SIGTERM,terminal_ui_signal)==SIG_ERR){
-		fprintf(stderr,"terminal: signal: %s\n",strerror(errno));
-		return 1;
-	}
-	shell_prefs_init(&prefs);
-	(void)shell_prefs_load(&prefs,NULL);
-	gui_i18n_init_from_prefs(&prefs);
-	if(terminal_app_init_model(&ui->app,&config)<0){
-		fprintf(stderr,"terminal: %s\n",strerror(errno));
-		return 1;
-	}
-	if(terminal_ui_open(ui,&prefs)<0||terminal_ui_start(ui)<0)saved=errno?:EIO;
-	else if(terminal_ui_run(ui)<0)saved=errno;
-	status=saved?1:terminal_app_exit_status(&ui->app);
+int terminal_ui_close(terminal_ui*ui){
+	int saved=0;
 	if(ui->ime_visible)(void)gui_wm_client_ime_hide(ui->wm_socket);
-	if(terminal_app_destroy(&ui->app)<0&&!saved)saved=errno,status=1;
+	ui->ime_visible=false;
+	if(terminal_app_destroy(&ui->app)<0)saved=errno;
 	if(ui->window)aux_lv_window_destroy(ui->window);
-	if(saved)fprintf(stderr,"terminal: %s\n",strerror(saved));
-	return status;
+	ui->window=NULL,ui->view_valid=false,ui->started=false;
+	if(saved){errno=saved;return -1;}
+	return 0;
 }

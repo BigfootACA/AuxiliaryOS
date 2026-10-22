@@ -108,9 +108,7 @@ static int terminal_search_find(terminal_app*app,bool previous){
 
 int terminal_app_search_begin(terminal_app*app){
 	if(!app||!app->screen_cells){errno=EINVAL;return -1;}
-	app->search_active=true,app->search_pointer_down=false;
-	app->search_pointer_target=TERMINAL_SEARCH_TARGET_NONE;
-	app->dirty=true;
+	app->search_active=true,app->dirty=true;
 	if(app->search_length){
 		terminal_search_clear_match(app);
 		return terminal_search_find(app,true)<0?-1:0;
@@ -121,8 +119,6 @@ int terminal_app_search_begin(terminal_app*app){
 void terminal_app_search_close(terminal_app*app){
 	if(!app)return;
 	app->search_active=false,app->search_match_valid=false;
-	app->search_pointer_down=false,app->search_pointer_touch=false;
-	app->search_pointer_target=TERMINAL_SEARCH_TARGET_NONE;
 	app->dirty=true;
 }
 
