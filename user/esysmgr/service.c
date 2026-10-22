@@ -193,6 +193,10 @@ static int parse_action(unit*u,const cfg*c,svc_action**out,char*error,size_t len
 	for(size_t i=0;i<c->count;i++){
 		const char*key=c->keys[i];
 		v=c->items[i];
+		// each of these has two names, of which an action has one
+		if((!strcmp(key,"command")||!strcmp(key,"execute"))&&a->argv)FAIL("%s: an action has command or execute, not both",u->name);
+		if((!strcmp(key,"user")||!strcmp(key,"uid"))&&a->user)FAIL("%s: an action has user or uid, not both",u->name);
+		if((!strcmp(key,"group")||!strcmp(key,"gid"))&&a->group)FAIL("%s: an action has group or gid, not both",u->name);
 		if(!strcmp(key,"command")){
 			if(!cfg_str(v)||!(a->argv=split_command(cfg_str(v))))FAIL("%s: command is not a command line",u->name);
 		}else if(!strcmp(key,"execute")){
@@ -297,10 +301,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			if(v->kind!=CFG_MAP)FAIL("%s: environs is a map",u->name);
 			if(!(s->environ=calloc(1,sizeof(char*))))return ENOMEM;
 			for(size_t j=0;j<v->count;j++){
-				char entry[1024];
-				if(!cfg_str(v->items[j])||strchr(v->keys[j],'='))FAIL("%s: environ %s is not a value",u->name,v->keys[j]);
-				snprintf(entry,sizeof(entry),"%s=%s",v->keys[j],cfg_str(v->items[j]));
-				if(!(s->environ=strv_add(s->environ,entry)))return ENOMEM;
+				if(!cfg_str(v->items[j])||!*v->keys[j]||strchr(v->keys[j],'='))FAIL("%s: environ %s is not a value",u->name,v->keys[j]);
+				if(!(s->environ=strv_add_pair(s->environ,v->keys[j],cfg_str(v->items[j]))))return ENOMEM;
 			}
 		}else if(!strcmp(key,"working-directory")){
 			if(!cfg_str(v)||cfg_str(v)[0]!='/'||!(s->workdir=strdup(cfg_str(v))))FAIL("%s: working-directory is a path",u->name);
@@ -340,21 +342,15 @@ char**service_bus_prefixes(unit*u){
 
 // the environment a process of u starts with
 static char**environment(unit*u,service*s,const char*home,const char*user,int nfds,int startup_fd){
-	char entry[256];
+	char entry[64];
 	char**env=calloc(1,sizeof(char*));
 	for(size_t i=0;env&&base_environ&&base_environ[i];i++)
 		if(strncmp(base_environ[i],"HOME=",5)&&strncmp(base_environ[i],"USER=",5))env=strv_add(env,base_environ[i]);
 	for(size_t i=0;env&&s->environ&&s->environ[i];i++)env=strv_add(env,s->environ[i]);
-	snprintf(entry,sizeof(entry),"ESYSMGR_UNIT=%s",u->name);
-	if(env)env=strv_add(env,entry);
-	if(env&&home){
-		snprintf(entry,sizeof(entry),"HOME=%s",home);
-		env=strv_add(env,entry);
-	}
-	if(env&&user){
-		snprintf(entry,sizeof(entry),"USER=%s",user);
-		env=strv_add(env,entry);
-	}
+	// names and paths whole, however long; only the numbers below have a size known
+	if(env)env=strv_add_pair(env,"ESYSMGR_UNIT",u->name);
+	if(env&&home)env=strv_add_pair(env,"HOME",home);
+	if(env&&user)env=strv_add_pair(env,"USER",user);
 	if(env&&nfds){
 		snprintf(entry,sizeof(entry),"ESYSMGR_LISTEN_FDS=%d",nfds);
 		env=strv_add(env,entry);
@@ -970,7 +966,13 @@ static void main_exited(unit*u,int status,int exec_e){
 	service*s=SVC(u);
 	svc_action*a=s->actions[ST_START];
 	char how[160];
-	bool ok=exit_ok(a,status)||(s->stop_sent&&WIFSIGNALED(status)&&WTERMSIG(status)==a->stop_sig);
+	/*
+	 * Ended by what stopping it sends, its stop signal or the SIGTERM a
+	 * stop action such as pkill sends, while it was being stopped: it
+	 * ended as asked, not failed.
+	 */
+	bool ok=exit_ok(a,status)||((s->stop_sent||s->stopping)&&WIFSIGNALED(status)&&
+		(WTERMSIG(status)==a->stop_sig||WTERMSIG(status)==SIGTERM));
 	s->main_pid=0;
 	describe_end(how,sizeof(how),status,exec_e,a);
 	if(s->stopping){

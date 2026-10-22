@@ -66,6 +66,7 @@ extern char**cfg_strings(const cfg*c);
 extern void strv_free(char**v);
 extern size_t strv_len(char*const*v);
 extern char**strv_add(char**v,const char*s);
+extern char**strv_add_pair(char**v,const char*key,const char*value);
 extern bool strv_has(char*const*v,const char*s);
 // a command line split the way a shell would, quotes and backslashes and all
 extern char**split_command(const char*text);

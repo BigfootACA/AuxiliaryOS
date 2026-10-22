@@ -41,6 +41,18 @@ char**strv_add(char**v,const char*s){
 	return grown;
 }
 
+// v with key=value appended, however long; v is consumed, NULL when out of memory
+char**strv_add_pair(char**v,const char*key,const char*value){
+	char*entry;
+	if(asprintf(&entry,"%s=%s",key,value)<0){
+		strv_free(v);
+		return NULL;
+	}
+	v=strv_add(v,entry);
+	free(entry);
+	return v;
+}
+
 bool strv_has(char*const*v,const char*s){
 	for(size_t i=0;v&&v[i];i++)if(!strcmp(v[i],s))return true;
 	return false;
