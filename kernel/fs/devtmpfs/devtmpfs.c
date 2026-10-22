@@ -23,8 +23,13 @@
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/initdata.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/task/workqueue.h>
+
+#define DEVICES_BUS_PATH "/kernel/devices"
 
 typedef struct devfs_entry{
 	char name[FILE_NAME_MAX];
@@ -41,6 +46,57 @@ typedef struct devfs_entry{
 static list_ext*devices=NULL;
 static spinlock devices_lock=spinlock_initiator;
 static file*dev_root=NULL;
+
+/*
+ * Programs that follow devices coming and going, such as a boot manager
+ * looking for disks, watch the Generation property at /kernel/devices and
+ * look at /dev again whenever it moves. A work item sets it: a node may be
+ * registered where the bus cannot be waited on, and a burst of nodes moves
+ * it a few times rather than once for each.
+ */
+static uint64_t devices_generation;
+static ipcbus_kproperty*devices_property;
+static void devices_publish(work_struct*work);
+static DECLARE_WORK(devices_work,devices_publish);
+
+static void devices_publish(work_struct*work){
+	ipcbus_kproperty*property=__atomic_load_n(&devices_property,__ATOMIC_ACQUIRE);
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	(void)work;
+	if(!property)return;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_int(&w,(int64_t)__atomic_load_n(&devices_generation,__ATOMIC_ACQUIRE));
+	if(!ipcbus_writer_finish(&w,&data,&len))(void)ipcbus_kproperty_set(property,data,len);
+	ipcbus_writer_fini(&w);
+}
+
+static void devices_changed(void){
+	__atomic_add_fetch(&devices_generation,1,__ATOMIC_ACQ_REL);
+	if(__atomic_load_n(&devices_property,__ATOMIC_ACQUIRE))(void)queue_work(system_wq,&devices_work);
+}
+
+static void devices_bus_init(void){
+	ipcbus_kproperty*property;
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_int(&w,(int64_t)__atomic_load_n(&devices_generation,__ATOMIC_ACQUIRE));
+	if(!(r=ipcbus_writer_finish(&w,&data,&len)))
+		r=ipcbus_kproperty_create(DEVICES_BUS_PATH,"Generation",IPCBUS_PROP_READONLY,data,len,NULL,NULL,&property);
+	ipcbus_writer_fini(&w);
+	if(r){
+		log_error("register %s Generation failed: %s",DEVICES_BUS_PATH,strerror(r));
+		return;
+	}
+	__atomic_store_n(&devices_property,property,__ATOMIC_RELEASE);
+	// a node registered while the property was being made moved the count after it was read
+	(void)queue_work(system_wq,&devices_work);
+}
+REGISTER_TASK_INIT(devices_bus_init);
 
 static devfs_entry*lookup_rdev_locked(file_type type,dev_t rdev){
 	list_ext*l;
@@ -137,6 +193,7 @@ int devfs_register(
 		free(e);
 		RET(r);
 	}
+	devices_changed();
 	return 0;
 }
 
@@ -180,6 +237,7 @@ int devfs_unregister(const char*name,file_type type,dev_t rdev){
 	list_obj_del_data(&devices,e,NULL);
 	spinlock_unlock(&devices_lock);
 	free(e);
+	devices_changed();
 	return 0;
 fail:
 	spinlock_lock(&devices_lock);
