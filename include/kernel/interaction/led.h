@@ -12,6 +12,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 
 typedef struct device device;
 typedef struct led_device led_device;
@@ -63,7 +64,9 @@ struct led_device{
 	unsigned flash_timeout_max_us;
 	led_trigger trigger;
 	mutex lock;
-	task*worker;
+	// a timer or heartbeat trigger's blinking, and which step of it comes next
+	delayed_work blink;
+	unsigned blink_step;
 	led_device*next;
 	bool registered;
 	bool unregistering;

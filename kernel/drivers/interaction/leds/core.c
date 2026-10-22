@@ -51,58 +51,39 @@ static int led_worker_set(led_device*led,bool on){
 	return led_set_brightness(led,on?led->max_brightness:0);
 }
 
-static int led_trigger_worker(void*arg){
-	led_device*led=arg;
-	led_trigger trigger;
-	unsigned delay_on,delay_off;
-	if(unlikely(!led))return EINVAL;
-	while(!led_worker_should_stop(led)){
-		trigger=__atomic_load_n(&led->trigger,__ATOMIC_ACQUIRE);
-		delay_on=led->delay_on_ms?:LED_TIMER_DEFAULT_MS;
-		delay_off=led->delay_off_ms?:LED_TIMER_DEFAULT_MS;
-		if(trigger==LED_TRIGGER_TIMER){
-			if(led_worker_set(led,true))break;
-			task_msleep(delay_on);
-			if(led_worker_set(led,false))break;
-			task_msleep(delay_off);
-		}else if(trigger==LED_TRIGGER_HEARTBEAT){
-			if(led_worker_set(led,true))break;
-			task_msleep(LED_HEARTBEAT_PULSE_MS);
-			if(led_worker_set(led,false))break;
-			task_msleep(LED_HEARTBEAT_PULSE_MS);
-			if(led_worker_set(led,true))break;
-			task_msleep(LED_HEARTBEAT_PULSE_MS);
-			if(led_worker_set(led,false))break;
-			task_msleep(LED_HEARTBEAT_PAUSE_MS);
-		}else break;
-	}
-	return 0;
+/*
+ * One step of a blinking trigger: the LED set as the step says, and the
+ * next step queued for when this one is over. A timer trigger is on, off;
+ * a heartbeat is on, off, on, then off for longer.
+ */
+static void led_blink(work_struct*work){
+	led_device*led=container_of(to_delayed_work(work),led_device,blink);
+	led_trigger trigger=__atomic_load_n(&led->trigger,__ATOMIC_ACQUIRE);
+	unsigned step=led->blink_step,delay;
+	if(trigger==LED_TRIGGER_TIMER){
+		step%=2;
+		delay=step?(led->delay_off_ms?:LED_TIMER_DEFAULT_MS):(led->delay_on_ms?:LED_TIMER_DEFAULT_MS);
+	}else if(trigger==LED_TRIGGER_HEARTBEAT){
+		step%=4;
+		delay=step==3?LED_HEARTBEAT_PAUSE_MS:LED_HEARTBEAT_PULSE_MS;
+	}else return;
+	// on at the even steps
+	if(led_worker_set(led,!(step%2)))return;
+	led->blink_step=step+1;
+	(void)schedule_delayed_work(&led->blink,delay);
 }
 
 static void led_stop_worker(led_device*led){
-	task*worker;
 	if(!led)return;
 	__atomic_store_n(&led->worker_stop,true,__ATOMIC_RELEASE);
-	worker=led->worker;
-	if(!worker)return;
-	(void)task_wake(worker);
-	(void)task_join(worker,NULL);
-	led->worker=NULL;
+	(void)cancel_delayed_work_sync(&led->blink);
 }
 
 static int led_start_worker(led_device*led){
-	task*worker;
-	int r;
 	if(unlikely(!led))return EINVAL;
 	__atomic_store_n(&led->worker_stop,false,__ATOMIC_RELEASE);
-	worker=task_create_kernel_ex(led->name,led_trigger_worker,led,TASK_PRIORITY_DEFAULT,false);
-	if(!worker)return errno?:ENOMEM;
-	led->worker=worker;
-	if(unlikely((r=task_start(worker))!=0)){
-		led->worker=NULL;
-		task_free(worker);
-		return r;
-	}
+	led->blink_step=0;
+	(void)schedule_delayed_work(&led->blink,0);
 	return 0;
 }
 
@@ -118,7 +99,8 @@ int led_device_register(led_device*led){
 		if(unlikely(invalid))return EINVAL;
 	}
 	mutex_init(&led->lock,led->name);
-	led->worker=NULL,led->worker_stop=false,led->unregistering=false;
+	INIT_DELAYED_WORK(&led->blink,led_blink);
+	led->worker_stop=false,led->unregistering=false;
 	spinlock_lock(&led_devices_lock);
 	for(it=led_devices;it;it=it->next)
 		if(it==led||!strcmp(it->name,led->name))break;
@@ -195,20 +177,26 @@ int led_get_brightness(led_device*led,unsigned*brightness){
 	return r;
 }
 
+// one trigger change at a time, its blinking stopped before another starts
+static mutex led_trigger_lock=mutex_initiator("led-trigger");
+
 int led_set_trigger(led_device*led,led_trigger trigger){
 	led_trigger old;
 	int r=0;
 	if(unlikely(!led||!led_trigger_name(trigger)))return EINVAL;
 	if(!__atomic_load_n(&led->registered,__ATOMIC_ACQUIRE))return ENODEV;
+	if((r=mutex_lock(&led_trigger_lock)))return r;
 	old=__atomic_load_n(&led->trigger,__ATOMIC_ACQUIRE);
-	if(old==trigger)return 0;
-	led_stop_worker(led);
-	__atomic_store_n(&led->trigger,trigger,__ATOMIC_RELEASE);
-	if(trigger==LED_TRIGGER_DEFAULT_ON)
-		r=led_set_brightness(led,led->max_brightness);
-	else if(trigger==LED_TRIGGER_TIMER||trigger==LED_TRIGGER_HEARTBEAT)
-		r=led_start_worker(led);
-	if(r)__atomic_store_n(&led->trigger,LED_TRIGGER_NONE,__ATOMIC_RELEASE);
+	if(old!=trigger){
+		led_stop_worker(led);
+		__atomic_store_n(&led->trigger,trigger,__ATOMIC_RELEASE);
+		if(trigger==LED_TRIGGER_DEFAULT_ON)
+			r=led_set_brightness(led,led->max_brightness);
+		else if(trigger==LED_TRIGGER_TIMER||trigger==LED_TRIGGER_HEARTBEAT)
+			r=led_start_worker(led);
+		if(r)__atomic_store_n(&led->trigger,LED_TRIGGER_NONE,__ATOMIC_RELEASE);
+	}
+	mutex_unlock(&led_trigger_lock);
 	return r;
 }
 
