@@ -104,6 +104,11 @@ int ethernet_receive_info(
 	CHKRET(netdev_get_info(dev,&info));
 	if(unlikely(info.type!=ARPHRD_ETHER||info.addr_len!=ETH_ALEN))RET(EAFNOSUPPORT);
 	if(unlikely(!ethernet_address_valid(header->source)))RET(EPROTO);
+	// a port's every frame is its bridge's, which passes it on or takes it
+	{
+		int r;
+		if(ethernet_port_receive(dev,frame,length,metadata,&r))return r?SETERR(r):0;
+	}
 	/*
 	 * Tagged for a vlan made on this interface: that one's, untagged.
 	 * Tagged for none, it is this one's as it was, its tags passed over.

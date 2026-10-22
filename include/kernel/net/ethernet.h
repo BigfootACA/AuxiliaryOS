@@ -38,5 +38,13 @@ extern int ethernet_receive_info(
 );
 // network/link/vlan.c: the vlan made on lower for id vid, held, NULL for none
 extern struct net_device*ethernet_vlan_device(struct net_device*lower,uint16_t vid);
+/*
+ * network/link/port.c: a frame that came in on a port of a bridge, handed
+ * to it: true, *r its status; false when dev is no port
+ */
+extern bool ethernet_port_receive(
+	struct net_device*dev,const void*frame,size_t length,
+	const struct net_packet_info*info,int*r
+);
 
 #endif

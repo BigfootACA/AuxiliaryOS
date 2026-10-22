@@ -7,12 +7,19 @@
  *   LinkCreate {kind, name, ...}   dummy: nothing more; veth: peer, the
  *                                  other end's name; vlan: parent, the
  *                                  interface it is tagged on, and id,
- *                                  1-4094; a random MAC each but a vlan,
- *                                  which has its parent's; made down
+ *                                  1-4094; bridge: nothing more; a random
+ *                                  MAC each but a vlan, which has its
+ *                                  parent's; made down
  *   LinkDelete {name}              one made so, a veth's other end, and
- *                                  the vlans made on either
- *   LinkList                       [{name, kind, peer, parent, id}] each
- *                                  made so
+ *                                  the vlans made on either; a bridge's
+ *                                  ports are let go
+ *   LinkMaster {name, master}      any Ethernet interface made a port of
+ *                                  a bridge; without master, a port no
+ *                                  more
+ *   LinkList                       [{name, kind, peer, parent, id, ports}]
+ *                                  each made so
+ *   LinkFdb {name}                 [{address, port, age-ms}] a bridge has
+ *                                  heard
  *
  * There is no netlink: this is how they are made, and ioctls set them up
  * as any other interface once they are there.
@@ -23,6 +30,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
@@ -33,7 +41,7 @@
 #define LINKS_MAX 256
 
 static const char*const kind_names[LINK_KINDS]={
-	[LINK_DUMMY]="dummy",[LINK_VETH]="veth",[LINK_VLAN]="vlan",
+	[LINK_DUMMY]="dummy",[LINK_VETH]="veth",[LINK_VLAN]="vlan",[LINK_BRIDGE]="bridge",
 };
 
 spinlock link_peer_lock=spinlock_initiator;
@@ -59,14 +67,33 @@ void link_random_address(uint8_t address[ETH_ALEN]){
 	address[0]=(uint8_t)((address[0]&0xfe)|0x02);
 }
 
-net_device*link_alloc(link_kind kind,const char*name,const net_device_ops*ops){
+bool link_nest_enter(void){
+	task*t=task_current();
+	if(!t)return true;
+	if(t->net_nesting>=LINK_NEST_MAX)return false;
+	t->net_nesting++;
+	return true;
+}
+
+void link_nest_leave(void){
+	task*t=task_current();
+	if(t&&t->net_nesting)t->net_nesting--;
+}
+
+net_device*link_alloc(link_kind kind,const char*name,const net_device_ops*ops,size_t extra){
 	uint8_t address[ETH_ALEN];
-	net_device*dev=netdev_alloc(sizeof(link_priv),name,ops);
+	net_device*dev=netdev_alloc(sizeof(link_priv)+extra,name,ops);
 	if(!dev)return NULL;
 	link_of(dev)->kind=kind;
 	dev->type=ARPHRD_ETHER;
 	dev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
 	dev->mtu=ETH_DATA_LEN;
+	/*
+	 * No queue: what it is sent it hands on there and then, within the
+	 * sending, so a loop of links is a depth link_nest_enter() stops,
+	 * not a queue that refills itself for ever.
+	 */
+	dev->tx_queue_len=0;
 	link_random_address(address);
 	if(netdev_set_address(dev,address,sizeof(address))){
 		netdev_put(dev);
@@ -98,6 +125,7 @@ static void drop(net_device*dev){
 	// a stop that fails leaves it registered, which is tried again
 	for(int tries=0;(r=netdev_unregister(dev))&&tries<8;tries++)task_yield();
 	if(r)log_warn("%s: cannot be taken apart: %s",dev->name,strerror(r));
+	if(link_of(dev)->kind==LINK_BRIDGE)link_bridge_fini(dev);
 	netdev_put(dev);
 }
 
@@ -141,6 +169,8 @@ static int unlink_locked(const char*name){
 	if(back)netdev_put(back);
 	// nothing more comes in for it from below
 	if(link_of(m->dev)->kind==LINK_VLAN)link_vlan_detach(m->dev);
+	// nor from its ports, nor does it hold on to them
+	if(link_is_master(m->dev))link_ports_release(m->dev);
 	drop(m->dev);
 	free(m);
 	// a veth's other end goes with it, and the reference each end held of the other
@@ -172,8 +202,11 @@ static int create(ipcbus_view request){
 	if(!kind||!name)return EINVAL;
 	if(!name_ok(name))return EEXIST;
 	if(nlinks>=LINKS_MAX)return ENOSPC;
-	if(!strcmp(kind,kind_names[LINK_DUMMY])){
-		if(!(dev=link_alloc(LINK_DUMMY,name,&link_dummy_ops)))return errno?:ENOMEM;
+	if(!strcmp(kind,kind_names[LINK_DUMMY])||!strcmp(kind,kind_names[LINK_BRIDGE])){
+		bool bridge=!strcmp(kind,kind_names[LINK_BRIDGE]);
+		dev=bridge?link_alloc(LINK_BRIDGE,name,&link_bridge_ops,link_bridge_size):
+			link_alloc(LINK_DUMMY,name,&link_dummy_ops,0);
+		if(!dev)return errno?:ENOMEM;
 		if((r=keep_locked(dev)))netdev_put(dev);
 		return r;
 	}
@@ -183,7 +216,7 @@ static int create(ipcbus_view request){
 		int64_t id=0;
 		if(!parent||!ipcbus_view_int(ipcbus_view_get(request,"id"),&id)||id<1||id>4094)return EINVAL;
 		if(!(lower=netdev_get_by_name(parent)))return ENODEV;
-		if(!(dev=link_alloc(LINK_VLAN,name,&link_vlan_ops)))r=errno?:ENOMEM;
+		if(!(dev=link_alloc(LINK_VLAN,name,&link_vlan_ops,0)))r=errno?:ENOMEM;
 		else if(!(r=link_vlan_attach(dev,lower,(uint16_t)id))&&(r=keep_locked(dev)))link_vlan_detach(dev);
 		if(r&&dev)netdev_put(dev);
 		netdev_put(lower);
@@ -191,7 +224,7 @@ static int create(ipcbus_view request){
 	}
 	if(strcmp(kind,kind_names[LINK_VETH]))return EPROTONOSUPPORT;
 	if(!peer_name||!strcmp(peer_name,name)||!name_ok(peer_name))return EINVAL;
-	if(!(dev=link_alloc(LINK_VETH,name,&link_veth_ops))||!(peer=link_alloc(LINK_VETH,peer_name,&link_veth_ops))){
+	if(!(dev=link_alloc(LINK_VETH,name,&link_veth_ops,0))||!(peer=link_alloc(LINK_VETH,peer_name,&link_veth_ops,0))){
 		if(dev)netdev_put(dev);
 		return ENOMEM;
 	}
@@ -241,6 +274,57 @@ static int delete_call(ipcbus_kcall*call,void*priv){
 	return -r;
 }
 
+static made*find_locked(const char*name){
+	made*m=links;
+	while(m&&strcmp(m->dev->name,name))m=m->next;
+	return m;
+}
+
+// {name, master}: name made a port of master, a bridge made here; {name}: a port no more
+static int master_call(ipcbus_kcall*call,void*priv){
+	ipcbus_view request=request_map(call);
+	const char*name=ipcbus_view_string(ipcbus_view_get(request,"name"),NULL);
+	const char*master=ipcbus_view_string(ipcbus_view_get(request,"master"),NULL);
+	net_device*dev;
+	made*m;
+	int r;
+	(void)priv;
+	if(!name)return -EINVAL;
+	if(!(dev=netdev_get_by_name(name)))return -ENODEV;
+	if((r=mutex_lock(&links_lock))){
+		netdev_put(dev);
+		return -r;
+	}
+	if(!master||!*master)r=link_port_remove(dev);
+	else if(!(m=find_locked(master)))r=ENODEV;
+	else if(!link_is_master(m->dev))r=EINVAL;
+	else r=link_port_add(m->dev,dev);
+	mutex_unlock(&links_lock);
+	netdev_put(dev);
+	return -r;
+}
+
+// {name}: what a bridge has heard where
+static int fdb_call(ipcbus_kcall*call,void*priv){
+	const char*name=ipcbus_view_string(ipcbus_view_get(request_map(call),"name"),NULL);
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	made*m;
+	int r;
+	(void)priv;
+	if(!name)return -EINVAL;
+	if((r=mutex_lock(&links_lock)))return -r;
+	ipcbus_writer_init(&w,NULL,0);
+	if(!(m=find_locked(name)))r=ENODEV;
+	else if(link_of(m->dev)->kind!=LINK_BRIDGE)r=EINVAL;
+	else r=link_bridge_fdb(m->dev,&w);
+	mutex_unlock(&links_lock);
+	if(!r&&!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kcall_reply(call,data,len);
+	ipcbus_writer_fini(&w);
+	return -r;
+}
+
 static int list_call(ipcbus_kcall*call,void*priv){
 	ipcbus_writer w;
 	const void*data;
@@ -275,6 +359,17 @@ static int list_call(ipcbus_kcall*call,void*priv){
 			ipcbus_write_key(&w,"id");
 			ipcbus_write_int(&w,p->vid);
 		}
+		if(link_is_master(m->dev)){
+			net_device*ports[LINK_PORTS_MAX];
+			size_t nports=link_ports(m->dev,ports,LINK_PORTS_MAX);
+			ipcbus_write_key(&w,"ports");
+			ipcbus_write_array_begin(&w);
+			for(size_t i=0;i<nports;i++){
+				ipcbus_write_string(&w,ports[i]->name);
+				netdev_put(ports[i]);
+			}
+			ipcbus_write_array_end(&w);
+		}
 		ipcbus_write_map_end(&w);
 	}
 	mutex_unlock(&links_lock);
@@ -292,7 +387,9 @@ static void link_bus_init(void){
 	}methods[]={
 		{"LinkCreate",create_call,true},
 		{"LinkDelete",delete_call,true},
+		{"LinkMaster",master_call,true},
 		{"LinkList",list_call,false},
+		{"LinkFdb",fdb_call,false},
 	};
 	for(size_t i=0;i<sizeof(methods)/sizeof(*methods);i++){
 		ipcbus_kmethod*m;

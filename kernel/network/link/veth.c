@@ -20,12 +20,12 @@ static int dummy_xmit(net_device*dev,const void*frame,size_t length){
 	return 0;
 }
 
-static int link_set_mtu(net_device*dev,uint32_t mtu){
+int link_set_mtu(net_device*dev,uint32_t mtu){
 	(void)dev;
 	return mtu>=ETH_MIN_MTU&&mtu<=ETH_MAX_MTU?0:EINVAL;
 }
 
-static int link_set_address(net_device*dev,const void*address,size_t length){
+int link_set_address(net_device*dev,const void*address,size_t length){
 	(void)dev;
 	return length==ETH_ALEN&&ethernet_address_valid(address)?0:EINVAL;
 }
@@ -76,7 +76,13 @@ static int veth_stop(net_device*dev){
 static int veth_xmit(net_device*dev,const void*frame,size_t length){
 	net_device*peer=peer_of(dev);
 	// the other end down or gone: on the wire, and nobody there
-	if(peer&&up(peer))(void)ethernet_receive(peer,frame,length);
+	if(peer&&up(peer)){
+		// coming round again in a loop of links: dropped there
+		if(link_nest_enter()){
+			(void)ethernet_receive(peer,frame,length);
+			link_nest_leave();
+		}else netdev_account_rx_error(peer);
+	}
 	if(peer)netdev_put(peer);
 	return 0;
 }

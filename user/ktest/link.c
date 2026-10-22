@@ -2,7 +2,8 @@
 /*
  * Links made in software, on IPCBUS at /kernel/network: a dummy, a veth
  * pair that ARP crosses from one end to the other, vlans tagged on its ends,
- * taking them apart, and nobody but root making them.
+ * a bridge between two of them and one looped onto itself, taking them
+ * apart, and nobody but root making them.
  */
 #include<errno.h>
 #include<fcntl.h>
@@ -78,11 +79,25 @@ static bool listed(int bus,const char*name,const char*kind,const char*peer){
 	return found;
 }
 
+// the link up, as ip link set up does
+static bool link_up(const char*name){
+	struct ifreq flags;
+	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+	bool ok;
+	if(fd<0)return false;
+	memset(&flags,0,sizeof(flags));
+	snprintf(flags.ifr_name,sizeof(flags.ifr_name),"%s",name);
+	ok=!ioctl(fd,SIOCGIFFLAGS,&flags);
+	flags.ifr_flags|=IFF_UP;
+	ok=ok&&!ioctl(fd,SIOCSIFFLAGS,&flags);
+	close(fd);
+	return ok;
+}
+
 // an IPv4 address in a /24 and the link up, as ip addr add and ip link set up do
 static bool set_up(const char*name,const char*address){
 	struct aux_ifaddrreq req;
 	struct sockaddr_in in={.sin_family=AF_INET};
-	struct ifreq flags;
 	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
 	bool ok;
 	if(fd<0)return false;
@@ -94,13 +109,73 @@ static bool set_up(const char*name,const char*address){
 	memcpy(&req.ifar_broadaddr,&in,sizeof(in));
 	inet_pton(AF_INET,"255.255.255.0",&in.sin_addr);
 	memcpy(&req.ifar_netmask,&in,sizeof(in));
-	memset(&flags,0,sizeof(flags));
-	snprintf(flags.ifr_name,sizeof(flags.ifr_name),"%s",name);
-	ok=!ioctl(fd,AUX_SIOCAIFADDR,&req)&&!ioctl(fd,SIOCGIFFLAGS,&flags);
-	flags.ifr_flags|=IFF_UP;
-	ok=ok&&!ioctl(fd,SIOCSIFFLAGS,&flags);
+	ok=!ioctl(fd,AUX_SIOCAIFADDR,&req);
 	close(fd);
+	return ok&&link_up(name);
+}
+
+// its MAC as the kernel writes one, xx:xx:xx:xx:xx:xx
+static bool mac_of(const char*name,char out[18]){
+	struct ifreq req;
+	const uint8_t*a=(const uint8_t*)req.ifr_hwaddr.sa_data;
+	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+	bool ok;
+	if(fd<0)return false;
+	memset(&req,0,sizeof(req));
+	snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",name);
+	ok=!ioctl(fd,SIOCGIFHWADDR,&req);
+	close(fd);
+	if(ok)snprintf(out,18,"%02x:%02x:%02x:%02x:%02x:%02x",a[0],a[1],a[2],a[3],a[4],a[5]);
 	return ok;
+}
+
+// a port made of name, or, master NULL, one no more: 0 or -errno
+static int link_master(int bus,const char*name,const char*master){
+	return master?link_call(bus,"LinkMaster","name",name,"master",master,NULL):link_call(bus,"LinkMaster","name",name,NULL);
+}
+
+// whether bridge lists port among its ports
+static bool has_port(int bus,const char*bridge,const char*port){
+	ipcbus_result res={0};
+	bool found=false;
+	if(ipcbus_call_method(bus,NETWORK,"LinkList",NULL,&res)<0)return false;
+	for(size_t i=0,n=ipcbus_view_count(res.value);i<n;i++){
+		ipcbus_view l=ipcbus_view_at(res.value,i),ports;
+		const char*s=ipcbus_view_string(ipcbus_view_get(l,"name"),NULL);
+		if(!s||strcmp(s,bridge))continue;
+		ports=ipcbus_view_get(l,"ports");
+		for(size_t k=0,m=ipcbus_view_count(ports);k<m;k++){
+			const char*p=ipcbus_view_string(ipcbus_view_at(ports,k),NULL);
+			if(p&&!strcmp(p,port))found=true;
+		}
+	}
+	ipcbus_result_release(bus,&res);
+	return found;
+}
+
+// whether bridge has heard the address of station on port
+static bool heard(int bus,const char*bridge,const char*station,const char*port){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result res={0};
+	char mac[18];
+	bool found=false;
+	int r;
+	if(!mac_of(station,mac)){
+		ipcbus_value_free(args);
+		return false;
+	}
+	ipcbus_value_set(args,"name",ipcbus_value_string(bridge));
+	r=ipcbus_call_method(bus,NETWORK,"LinkFdb",args,&res);
+	ipcbus_value_free(args);
+	if(r<0)return false;
+	for(size_t i=0,n=ipcbus_view_count(res.value);i<n;i++){
+		ipcbus_view e=ipcbus_view_at(res.value,i);
+		const char*a=ipcbus_view_string(ipcbus_view_get(e,"address"),NULL);
+		const char*p=ipcbus_view_string(ipcbus_view_get(e,"port"),NULL);
+		if(a&&p&&!strcmp(a,mac)&&!strcmp(p,port))found=true;
+	}
+	ipcbus_result_release(bus,&res);
+	return found;
 }
 
 // a program run to its end: its exit status, -1 when it did not exit
@@ -126,6 +201,45 @@ static int as_stranger(void){
 	if(setuid(1003))return 1;
 	if((bus=ipcbus_create())<0)return 2;
 	return link_call(bus,"LinkCreate","kind","dummy","name","dummy9",NULL)==-EACCES?0:3;
+}
+
+static bool veth(int bus,const char*name,const char*peer){
+	return !link_call(bus,"LinkCreate","kind","veth","name",name,"peer",peer,NULL);
+}
+
+/*
+ * ktb0 and ktc0 each a station at the end of a veth whose other end is a
+ * port of ktbr0; and a loop, a veth with both ends ports of one bridge.
+ */
+static void test_bridge(int bus){
+	static char*arping[]={"/bin/arping","-c","2","-w","3","-I","ktb0","10.98.0.2",NULL};
+	static char*arping_once[]={"/bin/arping","-c","1","-w","1","-I","ktb0","10.98.0.2",NULL};
+	static char*arping_loop[]={"/bin/arping","-c","1","-w","1","-I","ktlbr0","10.97.0.9",NULL};
+	check(veth(bus,"ktb0","ktb1")&&veth(bus,"ktc0","ktc1")&&
+		!link_call(bus,"LinkCreate","kind","bridge","name","ktbr0",NULL),"a bridge is made");
+	check(!link_master(bus,"ktb1","ktbr0")&&!link_master(bus,"ktc1","ktbr0")&&
+		has_port(bus,"ktbr0","ktb1")&&has_port(bus,"ktbr0","ktc1"),"and given ports");
+	check(link_master(bus,"ktb1","ktbr0")==-EBUSY,"a port is one bridge's at a time");
+	check(link_master(bus,"ktbr0","ktbr0")==-ELOOP,"a bridge is no port");
+	check(link_master(bus,"ktb1","ktc0")==-EINVAL,"nor is a veth a master");
+	check(set_up("ktb0","10.98.0.1")&&set_up("ktc0","10.98.0.2")&&
+		link_up("ktb1")&&link_up("ktc1")&&link_up("ktbr0"),"all of them up");
+	check(!run(arping),"ARP crosses the bridge from one port to the other");
+	check(heard(bus,"ktbr0","ktb0","ktb1")&&heard(bus,"ktbr0","ktc0","ktc1"),"which heard each station where it is");
+	check(!link_master(bus,"ktc1",NULL)&&!has_port(bus,"ktbr0","ktc1")&&run(arping_once),
+		"a port taken off passes nothing on");
+	check(!heard(bus,"ktbr0","ktc0","ktc1"),"and what was heard there is forgotten");
+	check(!link_master(bus,"ktc1","ktbr0")&&!link_call(bus,"LinkDelete","name","ktc0",NULL)&&
+		!has_port(bus,"ktbr0","ktc1")&&has_port(bus,"ktbr0","ktb1"),"a port taken apart is off its bridge");
+	check(!link_call(bus,"LinkDelete","name","ktbr0",NULL)&&link_master(bus,"ktb1",NULL)==-ENOENT,
+		"taking the bridge apart lets its ports go");
+	check(!link_call(bus,"LinkDelete","name","ktb0",NULL),"and its stations go");
+	check(veth(bus,"ktl0","ktl1")&&!link_call(bus,"LinkCreate","kind","bridge","name","ktlbr0",NULL)&&
+		!link_master(bus,"ktl0","ktlbr0")&&!link_master(bus,"ktl1","ktlbr0")&&
+		link_up("ktl0")&&link_up("ktl1")&&set_up("ktlbr0","10.97.0.1"),"a bridge looped onto itself");
+	run(arping_loop);
+	check(!link_call(bus,"LinkDelete","name","ktlbr0",NULL)&&!link_call(bus,"LinkDelete","name","ktl0",NULL),
+		"floods round it and is still there to take apart");
 }
 
 void test_links(void){
@@ -159,6 +273,7 @@ void test_links(void){
 	check(!if_nametoindex("ktv1.10")&&!listed(bus,"ktv1.10","vlan",NULL),"and the vlans on them");
 	check(!link_call(bus,"LinkDelete","name","ktdummy0",NULL)&&!if_nametoindex("ktdummy0"),"and the dummy goes");
 	check(link_call(bus,"LinkDelete","name","lo",NULL)==-ENOENT,"what was not made so is not taken apart");
+	test_bridge(bus);
 	pid=fork();
 	if(!pid)_exit(as_stranger());
 	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status),"nobody but root makes links");
