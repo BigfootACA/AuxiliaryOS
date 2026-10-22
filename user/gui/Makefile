@@ -63,6 +63,7 @@ target-user-gui-lvgl += $(O)/user/gui/scroll-input.c.o
 target-user-gui-lvgl += $(O)/user/gui/scroll.c.o
 target-user-gui-lvgl += $(O)/user/gui/canvas.c.o
 target-user-gui-lvgl += $(O)/user/gui/text-edit.c.o
+target-user-gui-lvgl += $(O)/user/gui/fonts/liberation_mono_lat_ttf.c.o
 target-flags-user-gui-image.c.o += -I$(TOPDIR)/libs/nanosvg/src
 # stb_image is third-party code; its own style is not held to the project's warnings.
 # The GIF loader keeps its 32 KiB LZW table on the stack (thread default 256 KiB),
