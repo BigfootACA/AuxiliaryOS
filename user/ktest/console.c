@@ -206,6 +206,8 @@ static void test_prompt(void){
 	check(ok,"octal, \\[ \\] taking nothing, an unknown escape as it is, \\j and \\s");
 	term_send(t,"false\n");
 	check(term_expect(t,"A\\x 1 0 sh> ",3000),"$? as it is after each command");
+	term_send(t,"PS1='open ${ end> '\n");
+	check(term_expect(t,"open ${ end> ",3000),"a ${ never closed is shown as it is, nothing read past the end");
 	term_send(t,"exit 0\n");
 	check(term_end(t,3000)==0,"and the shell ends");
 	(void)sethostname(saved,strlen(saved));

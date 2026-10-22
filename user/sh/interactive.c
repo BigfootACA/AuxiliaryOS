@@ -253,8 +253,10 @@ static void user_name(uid_t uid,char*out,size_t size){
 	if(got<=0)return;
 	buf[got]=0;
 	for(char*line=buf;line&&*line;){
-		char*next=strchr(line,'\n'),*name_end=strchr(line,':'),*id;
+		char*next=strchr(line,'\n'),*name_end,*id;
 		if(next)*next++=0;
+		// in this line only, once it is cut: a line with none would find the next one's
+		name_end=strchr(line,':');
 		// name:password:uid:...
 		if(name_end&&(id=strchr(name_end+1,':'))&&strtoul(id+1,NULL,10)==uid&&id[1]>='0'&&id[1]<='9'){
 			*name_end=0;

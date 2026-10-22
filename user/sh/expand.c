@@ -126,7 +126,16 @@ static void expand_dollar(output*out,const char*raw,size_t*offset){
 		size_t start=++*offset;
 		size_t length;
 		while(raw[*offset]&&raw[*offset]!='}')(*offset)++;
-		if(raw[*offset]!='}')return;
+		if(raw[*offset]!='}'){
+			/*
+			 * Never closed: the rest as it is, "${" and all, and the offset
+			 * left on its last character, which the caller steps past, not
+			 * on the end it would step over and read on beyond.
+			 */
+			append(out,raw+start-2,*offset-(start-2));
+			(*offset)--;
+			return;
+		}
 		length=MIN(*offset-start,sizeof(expression)-1);
 		memcpy(expression,raw+start,length);
 		expression[length]=0;
