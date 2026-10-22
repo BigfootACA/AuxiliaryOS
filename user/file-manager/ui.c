@@ -5,10 +5,9 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
-#include<gui/shell-prefs.h>
+#include<gui/lvgl-window.h>
 #include<gui/wm-client.h>
 #include<errno.h>
-#include<getopt.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
 #include<stdio.h>
@@ -26,9 +25,6 @@
 #define FILES_ICON_TEXT "\xEF\x85\x9C"
 #define FILES_ICON_ARCHIVE "\xEF\x87\x86"
 
-/* Window size at SHELL_PREFS_DPI_DEFAULT. */
-#define FILES_WINDOW_WIDTH 960U
-#define FILES_WINDOW_HEIGHT 640U
 /* Below this width the bars keep their icons and drop the labels. */
 #define FILES_NARROW_DP 600
 /* How far the list scrolls before the path and sort strips fold away. */
@@ -79,9 +75,18 @@ typedef struct files_ctx{
 
 static files_ctx files_main;
 static lv_obj_t*files_rows[GUI_FILE_MANAGER_PAGE_CAPACITY];
+static lv_timer_t*files_reaper;
 
 static void files_sync(void*unused);
 static void files_set_collapsed(bool collapsed);
+
+gui_file_manager*files_model(void){
+	return files_main.manager;
+}
+
+file_manager_posix_context*files_posix_context(void){
+	return &files_main.backend;
+}
 
 /*
  * Every change goes through the model and is drawn on the next timer pass:
@@ -659,15 +664,16 @@ static void files_content_scrolled(lv_event_t*event){
 	}else if(files_main.strips_collapsed&&top<=0)files_set_collapsed(false);
 }
 
-static lv_obj_t*files_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t callback,void*user){
+/* The icons say nothing to a screen reader: each button is named for what it does. */
+static lv_obj_t*files_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t callback,void*user,const char*name){
 	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
 	lv_group_remove_obj(button);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
+	(void)aux_lv_set_accessible_name(button,gui_i18n_tr(name));
 	return button;
 }
 
-static void files_build(lv_obj_t*screen,void*opaque){
-	static lv_timer_t*reaper;
+void files_build(lv_obj_t*screen,void*opaque){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	lv_obj_t*bar;
 	(void)opaque;
@@ -676,7 +682,7 @@ static void files_build(lv_obj_t*screen,void*opaque){
 	/* A rebuild cleans the screen, but a dialog lives on the top layer. */
 	files_main.snackbar=NULL;
 	files_dialog_close();
-	if(!reaper)reaper=lv_timer_create(files_reap,1000,NULL);
+	if(!files_reaper)files_reaper=lv_timer_create(files_reap,1000,NULL);
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 
@@ -693,11 +699,19 @@ static void files_build(lv_obj_t*screen,void*opaque){
 	lv_obj_move_to_index(files_main.up,2);
 	lv_group_remove_obj(files_main.up);
 	lv_obj_add_event_cb(files_main.up,files_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_UP);
-	(void)files_bar_action(bar,LV_SYMBOL_PLUS,files_prompt_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY);
-	(void)files_bar_action(bar,LV_SYMBOL_EDIT,files_prompt_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION);
-	files_main.hidden=files_bar_action(bar,LV_SYMBOL_EYE_CLOSE,files_action_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_TOGGLE_HIDDEN);
-	files_main.view=files_bar_action(bar,FILES_ICON_GRID,files_view_clicked,NULL);
-	(void)files_bar_action(bar,LV_SYMBOL_REFRESH,files_action_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_REFRESH);
+	(void)files_bar_action(
+		bar,LV_SYMBOL_PLUS,files_prompt_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY,"New folder"
+	);
+	(void)files_bar_action(
+		bar,LV_SYMBOL_EDIT,files_prompt_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION,"Open location"
+	);
+	files_main.hidden=files_bar_action(
+		bar,LV_SYMBOL_EYE_CLOSE,files_action_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_TOGGLE_HIDDEN,"Hidden files"
+	);
+	files_main.view=files_bar_action(bar,FILES_ICON_GRID,files_view_clicked,NULL,"Grid or list");
+	(void)files_bar_action(
+		bar,LV_SYMBOL_REFRESH,files_action_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_REFRESH,"Refresh"
+	);
 
 	files_main.crumbs=files_strip(screen);
 	lv_obj_set_style_pad_hor(files_main.crumbs,aux_m3_dp(8),0);
@@ -788,7 +802,7 @@ static void files_key(uint16_t code){
 	}
 }
 
-static int files_event(const struct window_event*event,void*opaque){
+int files_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	if(event->window_id!=WINDOW_UAPI_ID_AUTO)files_main.window_id=event->window_id;
@@ -816,94 +830,40 @@ static int files_event(const struct window_event*event,void*opaque){
 	return AUX_LV_APP_EVENT_NONE;
 }
 
-static void files_usage(const char*name){
-	printf(
-		"Usage: %s [OPTION]... [DIRECTORY]\n"
-		"Open a graphical file manager window.\n\n"
-		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
-		"  -h, --help           display this help and exit\n",
-		name
-	);
-}
-
-static int files_parse_unsigned(const char*text,unsigned maximum,unsigned*result){
-	char*end;
-	unsigned long value;
-	if(!text||!text[0]||text[0]=='-')return -1;
-	errno=0;
-	value=strtoul(text,&end,10);
-	if(errno||end==text||*end||value>maximum)return -1;
-	*result=(unsigned)value;
-	return 0;
-}
-
-int main(int argc,char**argv){
-	static const struct option options[]={
-		{"display",required_argument,NULL,'d'},
-		{"help",no_argument,NULL,'h'},
-		{NULL,0,NULL,0},
-	};
-	struct aux_lv_app_host host={
-		.title="Files",
-		.build=files_build,
-		.event=files_event,
-	};
-	shell_prefs prefs;
-	char*cwd=NULL;
-	const char*path=NULL;
-	int option,rc=1;
-	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
-	case 'd':
-		if(files_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){files_usage(argv[0]);return 2;}
-		break;
-	case 'h':files_usage(argv[0]);return 0;
-	default:files_usage(argv[0]);return 2;
-	}
-	if(argc-optind>1){files_usage(argv[0]);return 2;}
-	path=optind<argc?argv[optind]:NULL;
-	if(gui_wm_client_path(host.output,files_main.socket_path,sizeof(files_main.socket_path))<0){
-		perror("file-manager: window-manager socket");
-		return 1;
-	}
-	if(!path){
-		if(!(cwd=malloc(GUI_FILE_MANAGER_PATH_MAX))){perror("file-manager");return 1;}
-		path=getcwd(cwd,GUI_FILE_MANAGER_PATH_MAX);
-		if(!path){perror("file-manager: getcwd");free(cwd);return 1;}
-	}
-	files_main.output=host.output;
+int files_ui_init(
+	const gui_file_manager_backend_ops*backend,void*opaque,unsigned output,const char*path
+){
+	memset(&files_main,0,sizeof(files_main));
+	if(gui_wm_client_path(output,files_main.socket_path,sizeof(files_main.socket_path))<0)return -1;
+	files_main.output=output;
 	files_main.window_id=WINDOW_UAPI_ID_AUTO;
 	files_main.last_click_index=SIZE_MAX;
-	file_manager_posix_context_init(&files_main.backend,host.output);
-	if(!(files_main.manager=calloc(1,sizeof(*files_main.manager)))||gui_file_manager_init(
-		files_main.manager,gui_file_manager_posix_backend(),&files_main.backend
-	)<0||gui_file_manager_open_directory(files_main.manager,path,true)<0){
-		perror("file-manager: open directory");
-		goto out;
+	file_manager_posix_context_init(&files_main.backend,output);
+	if(!(files_main.manager=calloc(1,sizeof(*files_main.manager))))return -1;
+	if(gui_file_manager_init(files_main.manager,backend,opaque?:&files_main.backend)<0){
+		free(files_main.manager);
+		files_main.manager=NULL;
+		return -1;
 	}
-	free(cwd),cwd=NULL;
-	shell_prefs_init(&prefs);
-	(void)shell_prefs_load(&prefs,NULL);
-	host.dpi=prefs.dpi;
-	{
-		/* The base size grows with the density, within the output, and the window opens centred. */
-		gui_window_caps caps;
-		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
-		host.width=shell_prefs_scale(FILES_WINDOW_WIDTH,dpi);
-		host.height=shell_prefs_scale(FILES_WINDOW_HEIGHT,dpi);
-		if(caps.width&&host.width>caps.width)host.width=caps.width;
-		if(caps.height&&host.height>caps.height)host.height=caps.height;
-		host.x=caps.width?(int64_t)(caps.width-host.width)/2:0;
-		host.y=caps.height?(int64_t)(caps.height-host.height)/2:0;
-	}
-	rc=aux_lv_app_run(&host);
-	if(rc<0)perror("file-manager");
-	rc=rc<0?1:rc;
-out:
+	return gui_file_manager_open_directory(files_main.manager,path,true);
+}
+
+void files_ui_destroy(void){
 	if(files_main.ime_visible)(void)gui_wm_client_ime_hide(files_main.socket_path);
+	files_main.ime_visible=false;
+	if(files_reaper)lv_timer_delete(files_reaper);
+	files_reaper=NULL;
+	if(files_main.sync_pending)(void)lv_async_call_cancel(files_sync,NULL);
+	files_main.sync_pending=false;
+	files_main.screen=files_main.dialog=files_main.dialog_input=files_main.snackbar=NULL;
 	if(files_main.manager){
 		(void)gui_file_manager_destroy(files_main.manager);
 		free(files_main.manager);
+		files_main.manager=NULL;
 	}
-	free(cwd);
-	return rc;
+}
+
+void files_sync_now(void){
+	if(files_main.sync_pending)(void)lv_async_call_cancel(files_sync,NULL);
+	files_sync(NULL);
 }

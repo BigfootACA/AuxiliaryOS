@@ -6,11 +6,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
-#include<gui/canvas.h>
-#include<gui/font.h>
-#include<gui/scroll.h>
 #include<gui/text-edit.h>
-#include<gui/theme.h>
 #include<sys/window.h>
 
 #ifdef __cplusplus
@@ -86,7 +82,6 @@ enum gui_file_manager_action{
 	GUI_FILE_MANAGER_ACTION_GRID_VIEW,
 	GUI_FILE_MANAGER_ACTION_SELECT,
 	GUI_FILE_MANAGER_ACTION_ACTIVATE,
-	GUI_FILE_MANAGER_ACTION_SCROLL,
 	GUI_FILE_MANAGER_ACTION_CREATE_DIRECTORY,
 	GUI_FILE_MANAGER_ACTION_RENAME,
 	GUI_FILE_MANAGER_ACTION_COPY,
@@ -159,7 +154,6 @@ struct gui_file_manager_model{
 	gui_file_manager_sort_field sort_field;
 	gui_file_manager_sort_direction sort_direction;
 	gui_file_manager_view_mode view_mode;
-	gui_scroll_view scroll;
 	bool show_hidden;
 	bool source_done;
 	uint64_t page_start;
@@ -192,8 +186,6 @@ struct gui_file_manager_event{
 	gui_file_manager_action action;
 	size_t index;
 	gui_file_manager_selection_mode selection_mode;
-	int64_t scroll_x;
-	int64_t scroll_y;
 	uint64_t token;
 	const char*text;
 };
@@ -210,27 +202,6 @@ struct gui_file_manager{
 	char current_path[GUI_FILE_MANAGER_PATH_MAX];
 	uint64_t next_confirmation_token;
 	uint64_t source_order;
-	bool pointer_down;
-	uint32_t pointer_target;
-	size_t pointer_control;
-	size_t pointer_index;
-	size_t last_click_index;
-	uint64_t last_click_time;
-	bool actions_menu_visible;
-	bool actions_menu_contextual;
-	int32_t actions_menu_x;
-	int32_t actions_menu_y;
-	size_t actions_menu_focus;
-	bool shift_pressed;
-	bool control_pressed;
-	bool alt_pressed;
-	bool caps_lock;
-	bool touch_active;
-	uint32_t touch_slot;
-	int64_t touch_start_y;
-	int64_t touch_last_y;
-	bool touch_scroll_candidate;
-	bool touch_scrolling;
 };
 
 extern int gui_file_manager_path_normalize(
@@ -274,9 +245,6 @@ extern int gui_file_manager_model_select(
 );
 extern int gui_file_manager_model_select_all(gui_file_manager_model*model);
 extern void gui_file_manager_model_clear_selection(gui_file_manager_model*model);
-extern int gui_file_manager_model_scroll(
-	gui_file_manager_model*model,int64_t x,int64_t y
-);
 
 extern int gui_file_manager_init(
 	gui_file_manager*manager,const gui_file_manager_backend_ops*backend,
@@ -292,10 +260,6 @@ extern int gui_file_manager_next_page(gui_file_manager*manager);
 extern int gui_file_manager_previous_page(gui_file_manager*manager);
 extern int gui_file_manager_dispatch(
 	gui_file_manager*manager,const gui_file_manager_event*event
-);
-extern int gui_file_manager_handle_window_event(
-	gui_file_manager*manager,const struct window_event*event,
-	uint32_t width,uint32_t height
 );
 extern void gui_file_manager_clear_error(gui_file_manager*manager);
 extern int gui_file_manager_begin_prompt(
@@ -322,10 +286,6 @@ extern int gui_file_manager_confirm_delete(
 );
 extern void gui_file_manager_cancel_confirmation(gui_file_manager*manager);
 
-extern int gui_file_manager_render(
-	gui_file_manager*manager,gui_canvas*canvas,const gui_rect*frame,
-	const gui_font*font,const gui_theme*theme
-);
 extern const gui_file_manager_backend_ops*gui_file_manager_posix_backend(void);
 
 #ifdef __cplusplus

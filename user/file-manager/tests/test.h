@@ -11,5 +11,6 @@ extern void file_manager_path_selftest(void);
 extern void file_manager_model_selftest(void);
 extern void file_manager_controller_selftest(void);
 extern void file_manager_posix_selftest(void);
+extern void file_manager_window_selftest(void);
 
 #endif

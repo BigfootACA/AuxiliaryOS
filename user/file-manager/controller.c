@@ -54,10 +54,6 @@ int gui_file_manager_init(
 	gui_file_manager_model_init(&manager->model);
 	gui_file_manager_history_init(&manager->history);
 	if(file_manager_prompt_init(manager)<0)return -1;
-	manager->pointer_index=SIZE_MAX;
-	manager->pointer_control=SIZE_MAX;
-	manager->last_click_index=SIZE_MAX;
-	manager->actions_menu_focus=SIZE_MAX;
 	return 0;
 }
 
@@ -112,11 +108,6 @@ static int file_manager_replace_directory(
 		return gui_file_manager_set_error(manager,"close directory",path,saved);
 	}
 	strcpy(manager->current_path,normalized);
-	manager->pointer_down=false,manager->pointer_target=FILE_MANAGER_POINTER_NONE;
-	manager->pointer_control=SIZE_MAX;
-	manager->pointer_index=SIZE_MAX;
-	file_manager_action_menu_close(manager);
-	manager->last_click_index=SIZE_MAX,manager->last_click_time=0;
 	free(normalized);
 	manager->model.page_start=0;
 	gui_file_manager_model_clear(&manager->model);
@@ -257,16 +248,6 @@ int gui_file_manager_reload_after_operation(gui_file_manager*manager){
 	}
 }
 
-/* Menu state lives with the model, so a front end without the canvas menu can clear it. */
-void file_manager_action_menu_close(gui_file_manager*manager){
-	if(!manager)return;
-	manager->actions_menu_visible=false;
-	manager->actions_menu_contextual=false;
-	manager->actions_menu_x=0;
-	manager->actions_menu_y=0;
-	manager->actions_menu_focus=SIZE_MAX;
-}
-
 int file_manager_sort_activate(
 	gui_file_manager*manager,gui_file_manager_sort_field field
 ){
@@ -380,10 +361,6 @@ int gui_file_manager_dispatch(
 			&manager->model,event->index,event->selection_mode
 		);
 	case GUI_FILE_MANAGER_ACTION_ACTIVATE:return file_manager_activate(manager,event->index);
-	case GUI_FILE_MANAGER_ACTION_SCROLL:
-		return gui_file_manager_model_scroll(
-			&manager->model,event->scroll_x,event->scroll_y
-		);
 	case GUI_FILE_MANAGER_ACTION_CREATE_DIRECTORY:
 		return gui_file_manager_create_directory(manager,event->text);
 	case GUI_FILE_MANAGER_ACTION_RENAME:

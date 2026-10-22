@@ -9,8 +9,6 @@
 
 static gui_file_manager_model model;
 static gui_file_manager_entry capacity_entries[GUI_FILE_MANAGER_PAGE_CAPACITY];
-static gui_file_manager manager;
-static uint8_t render_pixels[320*200*4];
 
 static gui_file_manager_entry make_entry(
 	const char*name,gui_file_manager_entry_type type,
@@ -93,7 +91,7 @@ static void test_hidden_and_capacity(void){
 		errno==ENAMETOOLONG,"model rejects unterminated backend names");
 }
 
-static void test_selection_and_scroll(void){
+static void test_selection(void){
 	gui_file_manager_entry entries[6];
 	gui_file_manager_model_init(&model);
 	for(size_t index=0;index<6;index++){
@@ -123,67 +121,14 @@ static void test_selection_and_scroll(void){
 		model.selected_count==model.count&&model.selection_anchor==2&&
 		model.selection_cursor==2&&gui_file_manager_model_select_all(&model)==0,
 		"select all preserves a valid cursor and is idempotent");
-	gui_scroll_set_extents(&model.scroll,100,1000,100,100);
-	file_manager_test_check(gui_file_manager_model_scroll(&model,0,240)==0&&
-		model.scroll.offset_y==240,"model uses the bounded 64-bit scroll helper");
 	gui_file_manager_model_clear_selection(&model);
 	file_manager_test_check(!model.selected_count&&
 		model.selection_anchor==SIZE_MAX&&model.selection_cursor==SIZE_MAX,
 		"clear selection resets the complete multi-selection set");
 }
 
-static void test_rendering(void){
-	gui_canvas canvas;
-	gui_theme theme;
-	gui_rect frame={0,0,320,200},damage;
-	gui_file_manager_entry entries[]={
-		make_entry("Documents",GUI_FILE_MANAGER_ENTRY_DIRECTORY,0,10,0),
-		make_entry("notes.txt",GUI_FILE_MANAGER_ENTRY_FILE,1234,20,1),
-	};
-	memset(&manager,0,sizeof(manager));
-	gui_file_manager_model_init(&manager.model);
-	strcpy(manager.current_path,"/home/root");
-	gui_file_manager_model_append(&manager.model,entries,2);
-	gui_file_manager_model_select(&manager.model,1,GUI_FILE_MANAGER_SELECT_REPLACE);
-	gui_theme_default(&theme);
-	file_manager_test_check(gui_canvas_init(
-		&canvas,render_pixels,sizeof(render_pixels),320,200,320*4,
-		GUI_PIXEL_ARGB8888
-	)==0&&gui_file_manager_render(
-		&manager,&canvas,&frame,gui_font_builtin(),&theme
-	)==0&&gui_canvas_take_damage(&canvas,&damage),
-		"list view renders entries and reports canvas damage");
-	manager.model.view_mode=GUI_FILE_MANAGER_VIEW_GRID;
-	manager.confirmation=(gui_file_manager_confirmation){
-		.visible=true,
-		.token=42,
-		.count=1,
-	};
-	file_manager_test_check(gui_file_manager_render(
-		&manager,&canvas,&frame,gui_font_builtin(),&theme
-	)==0,"grid view and confirmation state render successfully");
-	manager.confirmation.visible=false;
-	manager.error=(gui_file_manager_error){.visible=true,.code=EACCES};
-	strcpy(manager.error.operation,"copy");
-	strcpy(manager.error.path,"/protected");
-	file_manager_test_check(gui_file_manager_render(
-		&manager,&canvas,&frame,gui_font_builtin(),&theme
-	)==0,"backend error state renders as a bounded dialog");
-	manager.error.visible=false;
-	manager.prompt.visible=true;
-	manager.prompt.action=GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION;
-	strcpy(manager.prompt.text,"/home/root/Documents");
-	file_manager_test_check(gui_text_edit_init(
-		&manager.prompt.edit,manager.prompt.text,sizeof(manager.prompt.text),
-		strlen(manager.prompt.text)
-	)==0&&gui_file_manager_render(
-		&manager,&canvas,&frame,gui_font_builtin(),&theme
-	)==0,"location prompts render their editable path and cursor");
-}
-
 void file_manager_model_selftest(void){
 	test_sorting();
 	test_hidden_and_capacity();
-	test_selection_and_scroll();
-	test_rendering();
+	test_selection();
 }

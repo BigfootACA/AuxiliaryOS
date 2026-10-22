@@ -16,6 +16,7 @@ int main(void){
 	file_manager_model_selftest();
 	file_manager_controller_selftest();
 	file_manager_posix_selftest();
+	file_manager_window_selftest();
 	if(file_manager_test_failures){
 		printf("File manager selftest: %u failure(s)\n",
 			file_manager_test_failures);

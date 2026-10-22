@@ -531,7 +531,9 @@ int aux_lv_accessibility_perform(
 		if(lv_obj_has_class(object,&lv_checkbox_class)||lv_obj_has_class(object,&lv_switch_class)||
 			lv_obj_has_flag(object,LV_OBJ_FLAG_CHECKABLE))aux_lv_accessibility_toggle(object);
 		if(lv_obj_has_class(object,&lv_textarea_class)&&lv_obj_get_group(object))lv_group_focus_obj(object);
-		lv_obj_send_event(object,LV_EVENT_CLICKED,NULL);
+		/* A short tap: some listen for the short click, most for the click after it. */
+		lv_obj_send_event(object,LV_EVENT_SHORT_CLICKED,NULL);
+		if(lv_obj_is_valid(object))lv_obj_send_event(object,LV_EVENT_CLICKED,NULL);
 		break;
 	case WINDOW_ACCESSIBILITY_ACTION_INCREMENT:
 	case WINDOW_ACCESSIBILITY_ACTION_DECREMENT:

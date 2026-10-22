@@ -81,7 +81,6 @@ void gui_file_manager_model_init(gui_file_manager_model*model){
 		.sort_direction=GUI_FILE_MANAGER_SORT_ASCENDING,
 		.view_mode=GUI_FILE_MANAGER_VIEW_LIST,
 	};
-	gui_scroll_init(&model->scroll);
 }
 
 void gui_file_manager_model_clear(gui_file_manager_model*model){
@@ -104,7 +103,6 @@ void gui_file_manager_model_clear(gui_file_manager_model*model){
 		.page_start=page_start,
 		.generation=generation,
 	};
-	gui_scroll_init(&model->scroll);
 }
 
 int gui_file_manager_model_sort(
@@ -210,11 +208,4 @@ int gui_file_manager_model_select_all(gui_file_manager_model*model){
 	model->selection_anchor=model->selection_cursor;
 	model->generation++;
 	return 1;
-}
-
-int gui_file_manager_model_scroll(
-	gui_file_manager_model*model,int64_t x,int64_t y
-){
-	if(!model){errno=EINVAL;return -1;}
-	return gui_scroll_by(&model->scroll,x,y);
 }
