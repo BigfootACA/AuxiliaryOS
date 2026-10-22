@@ -694,6 +694,7 @@ static void editor_usage(const char*name){
 		"Usage: %s [OPTION]... [FILE]\n"
 		"Edit a text file in a window.\n\n"
 		"  -d, --display=INDEX  use /dev/windowINDEX (default: 0)\n"
+		"      --once           render once and exit\n"
 		"  -h, --help           display this help and exit\n",
 		name
 	);
@@ -718,8 +719,10 @@ static int editor_wm_socket(unsigned output,char*path,size_t length){
 }
 
 int main(int argc,char**argv){
+	enum{OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
+		{"once",no_argument,NULL,OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
@@ -735,6 +738,7 @@ int main(int argc,char**argv){
 	case 'd':
 		if(editor_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){editor_usage(argv[0]);return 2;}
 		break;
+	case OPT_ONCE:host.once=true;break;
 	case 'h':editor_usage(argv[0]);return 0;
 	default:editor_usage(argv[0]);return 2;
 	}
