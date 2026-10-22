@@ -21,6 +21,7 @@
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
+#include<kernel/video/bootlogo.h>
 #include<kernel/interaction/display/display.h>
 
 typedef struct efifb_device{
@@ -60,6 +61,8 @@ static int efifb_probe(device*dev){
 		&fb->display,dev,(void*)(uintptr_t)mem->base,required,
 		&fb->mode,1,0
 	));
+	/* The boot logo clears around itself; clearing first would blank the one the loader drew. */
+	if(bootlogo_wanted())RET(0);
 	RET(screen_clear(&fb->display.screen));
 }
 

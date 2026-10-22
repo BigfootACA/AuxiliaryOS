@@ -645,6 +645,24 @@ struct window_event{
 	};
 };
 
+/*
+ * The kernel's boot logo, handed over by the first interface on screen.
+ * EXIT moves it onto the size x size square at (x,y), resting upright where
+ * the interface draws the same logo, or with size 0 shrinks it away; the call
+ * returns once it has. DONE tells the kernel the interface now covers it.
+ */
+#define WINDOW_BOOT_LOGO_EXIT 0x1U
+#define WINDOW_BOOT_LOGO_DONE 0x2U
+
+struct window_ioctl_boot_logo{
+	__u32 version;
+	__u32 flags;
+	__aligned_s64 x;
+	__aligned_s64 y;
+	__u32 size;
+	__u32 reserved;
+};
+
 #define WINDOW_IOC_MAGIC 'W'
 
 #define WINDOW_IOC_GET_CAPS        _IOR(WINDOW_IOC_MAGIC,0x00,struct window_ioctl_caps)
@@ -684,5 +702,6 @@ struct window_event{
 #define WINDOW_IOC_ACCESSIBILITY_ACTION _IOW(WINDOW_IOC_MAGIC,0x46,struct window_ioctl_accessibility_action)
 #define WINDOW_IOC_BLIT2D_FILL          _IOW(WINDOW_IOC_MAGIC,0x50,struct window_ioctl_blit2d)
 #define WINDOW_IOC_BLIT2D_STATUS        _IOR(WINDOW_IOC_MAGIC,0x51,struct window_ioctl_blit2d_status)
+#define WINDOW_IOC_BOOT_LOGO            _IOW(WINDOW_IOC_MAGIC,0x60,struct window_ioctl_boot_logo)
 
 #endif

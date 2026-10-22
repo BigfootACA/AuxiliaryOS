@@ -20,6 +20,7 @@
 #include<kernel/mm/fault.h>
 #include<kernel/mm/vma.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/video/bootlogo.h>
 #include<kernel/video/color.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
@@ -624,6 +625,18 @@ int window_device_ioctl(
 			struct window_ioctl_blit2d_status status;
 			if((r=window_file_blit2d_status(opened,&status))==0&&
 				window_uapi_copy_to(mm,value,&status,sizeof(status))!=0)r=EFAULT;
+			break;
+		}
+		case WINDOW_IOC_BOOT_LOGO:{
+			struct window_ioctl_boot_logo request;
+			if((r=window_uapi_copy_from(mm,&request,value,sizeof(request)))!=0)break;
+			if(!window_uapi_version(request.version)||
+				(request.flags&~(WINDOW_BOOT_LOGO_EXIT|WINDOW_BOOT_LOGO_DONE))||request.reserved){
+				r=EINVAL;
+				break;
+			}
+			if(request.flags&WINDOW_BOOT_LOGO_EXIT)r=bootlogo_exit(request.x,request.y,request.size);
+			if(!r&&(request.flags&WINDOW_BOOT_LOGO_DONE))bootlogo_done();
 			break;
 		}
 		default:r=ENOTTY;break;

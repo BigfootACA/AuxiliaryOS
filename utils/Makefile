@@ -20,6 +20,14 @@ $(O)/utils/print-folder: $(TOPDIR)/utils/print-folder.c
 
 print-folder: $(O)/utils/print-folder
 
+$(O)/utils/gen-bootlogo: $(TOPDIR)/utils/gen-bootlogo.c
+	@mkdir -p $$(dirname $@)
+	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
+	@$(HOSTCC) -I$(TOPDIR)/libs/nanosvg/src -Wall -Wextra -Werror \
+		-Wno-unused-parameter -Wno-sign-compare -Wno-unused-but-set-variable $^ -lm -o $@
+
+gen-bootlogo: $(O)/utils/gen-bootlogo
+
 utils: dump-log gen-symtab print-folder
 include $(TOPDIR)/utils/efi-fixtures/Makefile
 include $(TOPDIR)/utils/libc-memory/Makefile

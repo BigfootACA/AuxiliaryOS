@@ -4,6 +4,7 @@
  */
 
 #include"display-core.h"
+#include<kernel/video/bootlogo.h>
 
 static int console_populate_one(device*pdev){
 	int r;
@@ -37,7 +38,8 @@ static int console_populate_one(device*pdev){
 	if(pdev->status==DEVICE_STARTED){
 		if(unlikely((r=driver_call_probe(ndev))!=0))
 			e_log_warn(r,"probe vconsole failed: %s",strerror(r));
-		if(drv->type==DRIVER_SERIAL)serial_logger_register(ndev,LOG_ALL);
+		/* Under the boot logo the screen keeps to warnings; every line still reaches the log. */
+		if(drv->type==DRIVER_SERIAL)serial_logger_register(ndev,bootlogo_console_level());
 	}
 	RET(0);
 }

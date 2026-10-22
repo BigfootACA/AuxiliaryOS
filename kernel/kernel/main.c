@@ -46,6 +46,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/video/bootlogo.h>
 #include<config.h>
 #include<platform.h>
 
@@ -215,6 +216,9 @@ void kernel_main(void){
 
 	// probe uefi runtime
 	efi_runtime_init();
+
+	// draw the logo on the firmware's display before any console writes over it
+	bootlogo_show_early();
 
 	// initialize early consoles
 	console_populate();
