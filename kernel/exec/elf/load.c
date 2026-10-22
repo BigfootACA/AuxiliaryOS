@@ -472,7 +472,7 @@ int elf_setup_stack_args(
 	}
 
 	/* argc + argv + NULL + envp + NULL + auxv pairs ending with AT_NULL */
-	aux_words=aux?16:2; /* up to 7 key/value pairs + AT_NULL = 16 words */
+	aux_words=aux?26:2; /* up to 12 key/value pairs + AT_NULL = 26 words */
 	words=1+(argc+1)+(envc+1)+aux_words;
 	if(unlikely(!(vec=zalloc(words*sizeof(*vec))))){
 		r=SETERR(ENOMEM);goto done;
@@ -490,6 +490,11 @@ int elf_setup_stack_args(
 			vec[o++]=AT_BASE;vec[o++]=aux->at_base;
 			vec[o++]=AT_ENTRY;vec[o++]=aux->at_entry;
 			vec[o++]=AT_EXECFN;vec[o++]=execfn_addr;
+			vec[o++]=AT_UID;vec[o++]=aux->uid;
+			vec[o++]=AT_EUID;vec[o++]=aux->euid;
+			vec[o++]=AT_GID;vec[o++]=aux->gid;
+			vec[o++]=AT_EGID;vec[o++]=aux->egid;
+			vec[o++]=AT_SECURE;vec[o++]=aux->secure;
 		}
 		vec[o++]=AT_NULL;vec[o++]=0;
 	}

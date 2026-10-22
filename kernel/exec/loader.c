@@ -135,11 +135,15 @@ void exec_image_discard(exec_image*image){
 	memset(image,0,sizeof(*image));
 }
 
+static void exec_image_set_ids(file*f,exec_image*image);
+
 int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image){
 	int r;
 	exec_loader*loader;
 	if(unlikely(!f||!request||!request->path||!image))RET(EINVAL);
 	memset(image,0,sizeof(*image));
+	// settled first: what the image is told of the ids it runs with, AT_SECURE among them, goes by them
+	exec_image_set_ids(f,image);
 	if(request->format){
 		loader=exec_loader_new(request->format);
 		if(loader){
@@ -202,7 +206,7 @@ int exec_image_prepare_request(const exec_request*request,exec_image*image){
 	task*current=task_current();
 	file*parent=request->path[0]!='/'&&current?current->cwd:NULL;
 	CHKRET(file_open(parent,&f,request->path,flags));
-	if(!(r=exec_image_prepare_file(f,request,image)))exec_image_set_ids(f,image);
+	r=exec_image_prepare_file(f,request,image);
 	file_unref(f);
 	if(r!=0)RET(r);
 	return 0;

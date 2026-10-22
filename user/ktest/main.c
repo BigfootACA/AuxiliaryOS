@@ -10374,9 +10374,26 @@ static void test_toolbox_system_control_tools(void){
 		"system control, logging, topology and terminal applets work");
 }
 
+/*
+ * AT_SECURE as the kernel put it after the environment, which environ
+ * still points into at the start: 0 or 1, 2 when there is none.
+ */
+static int secure_probe(void){
+	// the ELF auxiliary vector's AT_NULL and AT_SECURE
+	enum{aux_null=0,aux_secure=23};
+	extern char**environ;
+	char**e=environ;
+	const uintptr_t*aux;
+	if(!e)return 3;
+	while(*e)e++;
+	for(aux=(const uintptr_t*)(e+1);aux[0]!=aux_null;aux+=2)if(aux[0]==aux_secure)return aux[1]?1:0;
+	return 2;
+}
+
 int main(int argc,char**argv){
 	// which user it runs as, for a set-user-id copy of ktest
 	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
+	if(argc==2&&!strcmp(argv[1],"--secure-probe"))return secure_probe();
 	// 0 when root, given up before the exec, cannot be taken back from the saved id
 	if(argc==2&&!strcmp(argv[1],"--seteuid-probe"))return seteuid(0)?0:1;
 	if(argc==2&&!strcmp(argv[1],"--fork-large-mapping"))return ktest_fork_large_mapping();

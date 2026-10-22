@@ -29,6 +29,14 @@ typedef struct elf_aux_info{
 	uintn_t at_entry;
 	uintn_t at_base;
 	const char*execfn;
+	/*
+	 * The ids it runs with, as AT_UID, AT_EUID, AT_GID and AT_EGID tell
+	 * them, and AT_SECURE: whether it gained ids it was not run with, when
+	 * a dynamic linker must not take LD_PRELOAD and the like from whoever
+	 * ran it.
+	 */
+	uint32_t uid,euid,gid,egid;
+	bool secure;
 }elf_aux_info;
 
 /*

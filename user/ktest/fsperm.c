@@ -151,12 +151,14 @@ static int grouped(void){
 	return 0;
 }
 
-// what a set-user-id copy of ktest runs as: its owner, or the caller without the bit
+static const char*probe_mode="--euid-probe";
+
+// what a set-user-id copy of ktest runs as: its owner, or the caller without the bit; or as probe_mode says
 static int run_probe(void){
 	int status=0;
 	pid_t pid=fork();
 	if(!pid){
-		char*argv[]={DIR_ "/probe","--euid-probe",NULL},*envp[]={NULL};
+		char*argv[]={DIR_ "/probe",(char*)probe_mode,NULL},*envp[]={NULL};
 		execve(argv[0],argv,envp);
 		_exit(255);
 	}
@@ -349,6 +351,10 @@ void test_fsperm(void){
 	check(copy_file("/bin/ktest",DIR_ "/probe",0755)&&chown(DIR_ "/probe",OWNER,OWNER)==0,"a copy of ktest");
 	check(as(OTHER,OTHER,run_probe)==(OTHER&0xFF),"without the set-user-id bit it runs as its caller");
 	check(chmod(DIR_ "/probe",04755)==0&&as(OTHER,OTHER,run_probe)==(OWNER&0xFF),"with it, as its owner");
+	probe_mode="--secure-probe";
+	check(as(OTHER,OTHER,run_probe)==1,"told AT_SECURE, so a dynamic linker takes nothing from whoever ran it");
+	check(as(OWNER,OWNER,run_probe)==0,"and not when its owner runs it, gaining nothing");
+	probe_mode="--euid-probe";
 	check(chown(DIR_ "/probe",OTHER,(gid_t)-1)==0&&!(mode_of(DIR_ "/probe")&S_ISUID),"giving it away takes the bit away");
 	check(chown(DIR_ "/probe",OWNER,SHARED_GROUP)==0&&chmod(DIR_ "/probe",04775)==0,"a set-user-id program its group may write");
 	check_as(OTHER,writes_program,"written by one of the group, it runs as its owner no more");
