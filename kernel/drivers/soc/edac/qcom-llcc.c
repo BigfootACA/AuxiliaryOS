@@ -26,6 +26,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/kernel.h>
 #include<kernel/soc/qcom/llcc.h>
+#include<kernel/task/handoff.h>
 #include<platform.h>
 
 #define LLCC_EDAC_TRP_SYN_REGS             6U
@@ -313,10 +314,12 @@ static int llcc_edac_poll(void*arg){
 	qcom_llcc_edac*edac=arg;
 	uintn_t flags=spinlock_lock_irqsave(&edac->state_lock);
 	while(!edac->stopping){
-		int r=wait_queue_wait_guarded_irqsave_timeout(&edac->poll_wait,&edac->state_lock,&flags,LLCC_EDAC_POLL_MS);
+		// where a handoff can freeze it; its time up is the usual way out, not an error
+		int r=sched_handoff_wait(&edac->poll_wait,&edac->state_lock,&flags,LLCC_EDAC_POLL_MS);
 		if(edac->stopping)break;
 		spinlock_unlock_irqrestore(&edac->state_lock,flags);
-		if(r)task_msleep(LLCC_EDAC_POLL_MS);
+		// a wait that could not be had at all, as before the scheduler runs: not a spin
+		if(r&&r!=ETIMEDOUT&&r!=EINTR)task_msleep(LLCC_EDAC_POLL_MS);
 		(void)llcc_edac_check(edac);
 		flags=spinlock_lock_irqsave(&edac->state_lock);
 	}
