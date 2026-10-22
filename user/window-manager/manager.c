@@ -1262,6 +1262,10 @@ static wm_frame*wm_focus_successor(wm_state*state){
 				stale=true;
 				break;
 			}
+			/* Nothing behind a shown lock screen or boot menu may take the focus, or rise over it. */
+			if((window.flags&WINDOW_STATE_VISIBLE)&&(
+				!strcmp(window.title,"Lock Screen")||!strcmp(window.title,"Boot Menu")
+			))return NULL;
 			if(!(window.flags&WINDOW_STATE_VISIBLE)||window.desktop_id!=ids[active])continue;
 			frame=wm_find_client(state,window.id);
 			if(!frame||!frame->alive||!frame->visible||frame->minimized)continue;
