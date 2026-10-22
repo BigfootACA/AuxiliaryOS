@@ -192,7 +192,7 @@ int netdev_set_link_settings(
 
 int netdev_set_mtu(net_device*dev,uint32_t mtu){
 	uintn_t flags;
-	bool changed;
+	bool changed=false;
 	int r=0;
 	if(unlikely(!dev||mtu==0))RET(EINVAL);
 	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
@@ -211,6 +211,8 @@ int netdev_set_mtu(net_device*dev,uint32_t mtu){
 	out:
 	mutex_unlock(&dev->lifecycle_lock);
 	if(r)return SETERR(r);
+	// what is stacked on it follows, once nothing of dev's is held
+	if(changed)netdev_notify_changed(dev);
 	return 0;
 }
 
@@ -391,7 +393,7 @@ int netdev_set_address(net_device*dev,const void*address,size_t length){
 	int r=0;
 	bool registered;
 	bool blocked=false;
-	bool changed;
+	bool changed=false;
 	uintn_t dev_flags;
 	if(unlikely(!dev||(!address&&length)||length>NETDEV_ADDR_LEN))RET(EINVAL);
 	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
@@ -418,5 +420,6 @@ int netdev_set_address(net_device*dev,const void*address,size_t length){
 	out:
 	mutex_unlock(&dev->lifecycle_lock);
 	if(r)return SETERR(r);
+	if(registered&&changed)netdev_notify_changed(dev);
 	return 0;
 }

@@ -17,6 +17,8 @@ typedef struct vlan_entry{
 	net_device*dev;
 	net_device*lower;
 	uint16_t vid;
+	// the address below as last followed: the vlan's own still that one follows on, one set since is kept
+	uint8_t last_lower[ETH_ALEN];
 }vlan_entry;
 
 static spinlock vlan_lock=spinlock_initiator;
@@ -48,6 +50,7 @@ int link_vlan_attach(net_device*dev,net_device*lower,uint16_t vid){
 	e->dev=dev;
 	e->lower=netdev_get(lower);
 	e->vid=vid;
+	memcpy(e->last_lower,info.dev_addr,ETH_ALEN);
 	link_of(dev)->lower=e->lower;
 	link_of(dev)->vid=vid;
 	spinlock_lock(&vlan_lock);
@@ -124,7 +127,42 @@ static void lower_gone(net_device*lower){
 	}
 }
 
-static netdev_unregister_notifier vlan_notifier={.notify=lower_gone};
+#define VLAN_FOLLOW_MAX 16
+
+/*
+ * The interface below took another address or MTU. A vlan whose address
+ * was still the one below follows it, as the card below now takes only
+ * that, which it otherwise would no longer hear what is sent to it at;
+ * one given an address of its own keeps it. One whose MTU no longer fits
+ * below with the tag comes down to what does.
+ */
+static void lower_changed(net_device*lower){
+	struct{net_device*dev;uint8_t was[ETH_ALEN];bool follow;}them[VLAN_FOLLOW_MAX];
+	net_device_info below,info;
+	size_t n=0;
+	if(netdev_get_info(lower,&below)||below.addr_len!=ETH_ALEN)return;
+	spinlock_lock(&vlan_lock);
+	for(vlan_entry*e=vlans;e&&n<VLAN_FOLLOW_MAX;e=e->next){
+		if(e->lower!=lower||!(them[n].dev=netdev_get(e->dev)))continue;
+		memcpy(them[n].was,e->last_lower,ETH_ALEN);
+		memcpy(e->last_lower,below.dev_addr,ETH_ALEN);
+		n++;
+	}
+	spinlock_unlock(&vlan_lock);
+	for(size_t i=0;i<n;i++){
+		net_device*dev=them[i].dev;
+		if(!netdev_get_info(dev,&info)){
+			if(info.addr_len==ETH_ALEN&&!memcmp(info.dev_addr,them[i].was,ETH_ALEN)&&
+				memcmp(info.dev_addr,below.dev_addr,ETH_ALEN))
+				(void)netdev_set_address(dev,below.dev_addr,ETH_ALEN);
+			if(below.mtu>VLAN_HLEN&&info.mtu+VLAN_HLEN>below.mtu)
+				(void)netdev_set_mtu(dev,below.mtu-VLAN_HLEN);
+		}
+		netdev_put(dev);
+	}
+}
+
+static netdev_unregister_notifier vlan_notifier={.notify=lower_gone,.changed=lower_changed};
 
 static void vlan_notifier_init(void){
 	int r;

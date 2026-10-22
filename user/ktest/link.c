@@ -16,6 +16,7 @@
 #include<unistd.h>
 #include<arpa/inet.h>
 #include<net/if.h>
+#include<net/if_arp.h>
 #include<netinet/in.h>
 #include<sys/ioctl.h>
 #include<sys/socket.h>
@@ -156,6 +157,37 @@ static int set_qlen(const char*name,int length){
 	if(ioctl(fd,SIOCSIFTXQLEN,&req))r=errno;
 	close(fd);
 	return r;
+}
+
+// its MTU set unless 0, and its MAC unless NULL; false when either is refused
+static bool set_link(const char*name,int mtu,const uint8_t*mac){
+	struct ifreq req;
+	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+	bool ok=fd>=0;
+	memset(&req,0,sizeof(req));
+	snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",name);
+	if(ok&&mtu){
+		req.ifr_mtu=mtu;
+		ok=!ioctl(fd,SIOCSIFMTU,&req);
+	}
+	if(ok&&mac){
+		req.ifr_hwaddr.sa_family=ARPHRD_ETHER;
+		memcpy(req.ifr_hwaddr.sa_data,mac,6);
+		ok=!ioctl(fd,SIOCSIFHWADDR,&req);
+	}
+	if(fd>=0)close(fd);
+	return ok;
+}
+
+static int mtu_of(const char*name){
+	struct ifreq req;
+	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0),mtu=-1;
+	if(fd<0)return -1;
+	memset(&req,0,sizeof(req));
+	snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",name);
+	if(!ioctl(fd,SIOCGIFMTU,&req))mtu=req.ifr_mtu;
+	close(fd);
+	return mtu;
 }
 
 // its MAC as the kernel writes one, xx:xx:xx:xx:xx:xx
@@ -346,6 +378,14 @@ void test_links(void){
 	check(link_vlan(bus,"ktv0.11","ktv0",10)==-EEXIST,"one id is one vlan on an interface");
 	check(set_up("ktv0.10","10.99.10.1")&&set_up("ktv1.10","10.99.10.2"),"each given an address and up");
 	check(!run(arping_vlan),"ARP crosses tagged, and comes back untagged on the vlan");
+	{
+		char mac[18];
+		static const uint8_t moved[6]={0x02,0x00,0x00,0x00,0x55,0x01};
+		check(set_link("ktv1",0,moved)&&mac_of("ktv1.10",mac)&&!strcmp(mac,"02:00:00:00:55:01"),
+			"a vlan follows the address the interface below takes");
+		check(set_link("ktv1",1400,NULL)&&mtu_of("ktv1.10")==1396,"and comes down with its MTU, by the tag");
+		check(!run(arping_vlan),"and still answers across");
+	}
 	check(!link_call(bus,"LinkDelete","name","ktv0.10",NULL)&&!if_nametoindex("ktv0.10")&&if_nametoindex("ktv1.10"),
 		"a vlan goes on its own");
 	check(!link_call(bus,"LinkDelete","name","ktv0",NULL)&&!if_nametoindex("ktv0")&&!if_nametoindex("ktv1"),

@@ -120,7 +120,7 @@ net_device*netdev_alloc(
 	return dev;
 }
 
-static void netdev_run_unregister_notifiers(net_device*dev){
+static void netdev_run_notifiers(net_device*dev,bool changed){
 	netdev_unregister_notifier*snapshot[NETDEV_RX_HANDLERS_MAX],*notifier;
 	size_t i=0;
 	if(unlikely(!dev))return;
@@ -135,13 +135,18 @@ static void netdev_run_unregister_notifiers(net_device*dev){
 		}
 	spinlock_unlock(&netdev_lock);
 	for(size_t n=0;n<i;n++){
+		netdev_unregister_notify_fn fn;
 		notifier=snapshot[n];
-		if(notifier->notify)notifier->notify(dev);
+		if((fn=changed?notifier->changed:notifier->notify))fn(dev);
 		spinlock_lock(&netdev_lock);
 		WARN_ON(!notifier->active);
 		if(notifier->active)notifier->active--;
 		spinlock_unlock(&netdev_lock);
 	}
+}
+
+void netdev_notify_changed(net_device*dev){
+	netdev_run_notifiers(dev,true);
 }
 
 net_device*netdev_get(net_device*dev){
@@ -283,7 +288,7 @@ int netdev_unregister(net_device*dev){
 	dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	spinlock_unlock(&netdev_lock);
-	netdev_run_unregister_notifiers(dev);
+	netdev_run_notifiers(dev,false);
 	/* Dynamic receive-mode ownership ends with this device registration. */
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
 	dev->promiscuity=0;

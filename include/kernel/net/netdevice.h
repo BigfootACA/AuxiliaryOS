@@ -195,6 +195,8 @@ struct net_device{
 typedef void(*netdev_unregister_notify_fn)(net_device*dev);
 struct netdev_unregister_notifier{
 	netdev_unregister_notify_fn notify;
+	// optional: dev's address or MTU changed, called with no lock of dev's held
+	netdev_unregister_notify_fn changed;
 	netdev_unregister_notifier*next;
 	unsigned active;
 	bool registered;
@@ -261,6 +263,8 @@ extern int netdev_register(net_device*dev);
 /* A stop failure leaves the device registered, administratively down and
  * owned by the registry; callers must retry before releasing driver state. */
 extern int netdev_unregister(net_device*dev);
+// every notifier's changed told that dev's address or MTU changed; with no lock of dev's held
+extern void netdev_notify_changed(net_device*dev);
 extern int netdev_register_unregister_notifier(
 	netdev_unregister_notifier*notifier
 );
