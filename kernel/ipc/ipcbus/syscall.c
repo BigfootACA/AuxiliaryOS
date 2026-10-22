@@ -850,7 +850,7 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	mm_struct*mm=current_mm();
 	ipcbus_conn*conn;
 	size_t done=0,count=0,cap;
-	bool bad=false;
+	bool bad=false,fault=false;
 	file*bus;
 	int r,reply_r=0;
 	(void)a2;(void)a3;(void)a4;(void)a5;
@@ -883,13 +883,27 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	}
 	cap=MIN((size_t)a.ents_cap,(size_t)IPCBUS_RECV_BATCH);
 	/*
+	 * Where what is received goes, known writable before anything is taken
+	 * off the queue for it: a message taken, its descriptors installed and
+	 * a call marked read, then not told of, would be lost, its caller left
+	 * waiting. The handles still go back.
+	 */
+	if(cap&&!bad){
+		memzero(ents,cap*sizeof(ents[0]));
+		if(mm_copy_to_user(mm,(uintn_t)a.ents,ents,cap*sizeof(ents[0])))fault=true;
+	}
+	/*
 	 * The inline handles go back under the same lock the receive takes; one
 	 * of the others that could not means nothing is received.
 	 */
-	r=ipcbus_conn_recv(conn,a.release_inline,a.nrelease_inline,ents,bad?0:cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&count);
+	r=ipcbus_conn_recv(conn,a.release_inline,a.nrelease_inline,ents,bad||fault?0:cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&count);
 	if(reply_r){
 		file_unref(bus);
 		return -reply_r;
+	}
+	if(fault){
+		file_unref(bus);
+		return -EFAULT;
 	}
 	if(bad||!cap){
 		file_unref(bus);

@@ -208,6 +208,8 @@ typedef struct ipcbus_desc{
 	uint16_t nfiles;
 	// who files are charged to while they wait here
 	uint32_t files_uid;
+	// where its payload is from off, as filled: kept here, never read back from the pool
+	uint32_t payload_off;
 }ipcbus_desc;
 
 /*

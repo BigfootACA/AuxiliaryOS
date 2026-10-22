@@ -207,6 +207,7 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	hdr.status=msg->status;
 	hdr.fds_off=sizeof(hdr);
 	hdr.payload_off=(uint32_t)(sizeof(hdr)+fds_bytes+name_bytes);
+	d->payload_off=hdr.payload_off;
 	hdr.payload_len=(uint32_t)msg->data.len;
 	hdr.nfds=msg->nfiles;
 	hdr.handle=ipcbus_pool_handle(&conn->pool,d);
@@ -227,10 +228,13 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	return ipcbus_src_read(&msg->data,0,at+hdr.payload_off,msg->data.len);
 }
 
-// where a filled message's payload is, in the kernel's view of the pool
+/*
+ * Where a filled message's payload is, in the kernel's view of the pool:
+ * from what the kernel kept, not the header in the pool, which is the
+ * receiver's memory too, as nothing here trusts what is read back from it.
+ */
 uint8_t*ipcbus_conn_payload(ipcbus_conn*conn,ipcbus_desc*d){
-	uint8_t*at=conn->pool.base+d->off;
-	return at+((const struct ipcbus_msg_hdr*)at)->payload_off;
+	return conn->pool.base+d->off+d->payload_off;
 }
 
 /*
