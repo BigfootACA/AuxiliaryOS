@@ -10,6 +10,7 @@
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
+#include<math.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -44,6 +45,18 @@ typedef struct viewer_ctx{
 	size_t picture_index;
 	lv_point_t drag;
 	uint32_t last_click;
+	/* Fingers on the picture: their slots and places, and the spread, zoom and middle a pinch began at. */
+	struct{
+		uint32_t slot;
+		int64_t x;
+		int64_t y;
+		bool down;
+	}fingers[2];
+	float pinch_spread;
+	uint32_t pinch_zoom;
+	int64_t pinch_x;
+	int64_t pinch_y;
+	bool pinching;
 	char socket_path[UNIX_PATH_MAX];
 	uint32_t window_id;
 	bool ime_visible;
@@ -165,6 +178,11 @@ static void viewer_pointer(lv_event_t*event){
 	switch(lv_event_get_code(event)){
 	case LV_EVENT_PRESSED:viewer_main.drag=point;break;
 	case LV_EVENT_PRESSING:
+		/* Two fingers pinch, and their middle pans; the first one alone does not. */
+		if(viewer_main.pinching){
+			viewer_main.drag=point;
+			break;
+		}
 		viewer_model_size(&width,&height);
 		(void)gui_image_viewer_pan(
 			&viewer_main.viewer,point.x-viewer_main.drag.x,point.y-viewer_main.drag.y,width,height
@@ -179,8 +197,8 @@ static void viewer_pointer(lv_event_t*event){
 		}else viewer_main.last_click=lv_tick_get()?:1U;
 		break;
 	case LV_EVENT_GESTURE:
-		/* A swipe turns the page while the whole picture is in view. */
-		if(viewer_main.viewer.zoom_mode!=GUI_IMAGE_VIEWER_ZOOM_FIT)break;
+		/* A swipe turns the page while the whole picture is in view; a pinch does not. */
+		if(viewer_main.viewer.zoom_mode!=GUI_IMAGE_VIEWER_ZOOM_FIT||viewer_main.pinching)break;
 		if(lv_indev_get_gesture_dir(indev)==LV_DIR_LEFT)viewer_dispatch(GUI_IMAGE_VIEWER_ACTION_NEXT);
 		else if(lv_indev_get_gesture_dir(indev)==LV_DIR_RIGHT)viewer_dispatch(GUI_IMAGE_VIEWER_ACTION_PREVIOUS);
 		break;
@@ -410,6 +428,63 @@ void viewer_build(lv_obj_t*screen,void*opaque){
 	viewer_sync(NULL);
 }
 
+/* The tracked finger in slot, or a free place for it when it comes down; -1 for neither. */
+static int viewer_finger(uint32_t slot,bool down){
+	for(int index=0;index<2;index++)
+		if(viewer_main.fingers[index].down&&viewer_main.fingers[index].slot==slot)return index;
+	for(int index=0;down&&index<2;index++)if(!viewer_main.fingers[index].down){
+		viewer_main.fingers[index].slot=slot;
+		viewer_main.fingers[index].down=true;
+		return index;
+	}
+	return -1;
+}
+
+static float viewer_spread(void){
+	float dx=(float)(viewer_main.fingers[0].x-viewer_main.fingers[1].x);
+	float dy=(float)(viewer_main.fingers[0].y-viewer_main.fingers[1].y);
+	return sqrtf(dx*dx+dy*dy);
+}
+
+/* Two fingers zoom by how far apart they spread from where they began, and pan by where their middle goes. */
+static void viewer_touch(const struct window_event*event){
+	gui_image_viewer*viewer=&viewer_main.viewer;
+	uint32_t width,height,zoom;
+	int64_t x,y;
+	int finger;
+	if(event->type==WINDOW_EVENT_TOUCH_CANCEL||(event->flags&WINDOW_EVENT_OVERFLOW)){
+		memset(viewer_main.fingers,0,sizeof(viewer_main.fingers));
+		viewer_main.pinching=false;
+		return;
+	}
+	if((finger=viewer_finger(event->input.slot,event->type==WINDOW_EVENT_TOUCH_DOWN))<0)return;
+	if(event->type==WINDOW_EVENT_TOUCH_UP){
+		viewer_main.fingers[finger].down=false;
+		viewer_main.pinching=false;
+		return;
+	}
+	viewer_main.fingers[finger].x=event->input.local_x;
+	viewer_main.fingers[finger].y=event->input.local_y;
+	if(!viewer_main.fingers[0].down||!viewer_main.fingers[1].down||viewer->open_dialog)return;
+	x=(viewer_main.fingers[0].x+viewer_main.fingers[1].x)/2;
+	y=(viewer_main.fingers[0].y+viewer_main.fingers[1].y)/2;
+	viewer_model_size(&width,&height);
+	if(!viewer_main.pinching){
+		if((viewer_main.pinch_spread=viewer_spread())<1.0f)return;
+		viewer_main.pinch_zoom=image_viewer_effective_zoom(viewer,width,height);
+		viewer_main.pinch_x=x,viewer_main.pinch_y=y;
+		viewer_main.pinching=true;
+		return;
+	}
+	zoom=(uint32_t)((float)viewer_main.pinch_zoom*viewer_spread()/viewer_main.pinch_spread);
+	if(zoom<GUI_IMAGE_VIEWER_ZOOM_MIN)zoom=GUI_IMAGE_VIEWER_ZOOM_MIN;
+	if(zoom>GUI_IMAGE_VIEWER_ZOOM_MAX)zoom=GUI_IMAGE_VIEWER_ZOOM_MAX;
+	(void)gui_image_viewer_set_zoom(viewer,zoom,width,height);
+	(void)gui_image_viewer_pan(viewer,x-viewer_main.pinch_x,y-viewer_main.pinch_y,width,height);
+	viewer_main.pinch_x=x,viewer_main.pinch_y=y;
+	viewer_schedule();
+}
+
 int viewer_event(const struct window_event*event,void*opaque){
 	gui_image_viewer*viewer=&viewer_main.viewer;
 	uint32_t width,height;
@@ -428,6 +503,12 @@ int viewer_event(const struct window_event*event,void*opaque){
 		viewer_sync_ime();
 		break;
 	case WINDOW_EVENT_DESTROYED:return AUX_LV_APP_EVENT_QUIT;
+	case WINDOW_EVENT_TOUCH_DOWN:
+	case WINDOW_EVENT_TOUCH_MOTION:
+	case WINDOW_EVENT_TOUCH_UP:
+	case WINDOW_EVENT_TOUCH_CANCEL:
+		viewer_touch(event);
+		break;
 	case WINDOW_EVENT_POINTER_AXIS:
 		/* The wheel zooms; the picture does not scroll. */
 		if(viewer->open_dialog||(event->input.input_code!=REL_WHEEL&&event->input.input_code!=REL_WHEEL_HI_RES))break;

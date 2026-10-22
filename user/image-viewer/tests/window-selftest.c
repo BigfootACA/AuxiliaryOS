@@ -36,6 +36,15 @@ static int window_key(uint16_t code){
 	return viewer_event(&event,NULL);
 }
 
+static void window_touch(uint32_t type,uint32_t slot,int64_t x,int64_t y){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=type,
+		.input={.local_x=x,.local_y=y,.slot=slot},
+	};
+	(void)viewer_event(&event,NULL);
+}
+
 /* The LVGL window over two mock pictures: its named buttons, paging, zoom, and the open dialog. */
 void image_viewer_window_selftest(void){
 	static const char*const paths[]={"first.ppm","second.ppm"};
@@ -86,6 +95,16 @@ void image_viewer_window_selftest(void){
 		"the zoom button leaves fit for a custom zoom");
 	image_viewer_test_check(window_key(KEY_0)==AUX_LV_APP_EVENT_NONE&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_FIT,
 		"0 fits the picture again");
+	if(window_press(window,"Zoom in")){
+		uint32_t before=viewer->zoom_milli;
+		/* The tiny picture is already at the largest zoom: pinch it smaller. */
+		window_touch(WINDOW_EVENT_TOUCH_DOWN,0,200,200),window_touch(WINDOW_EVENT_TOUCH_DOWN,1,400,200);
+		window_touch(WINDOW_EVENT_TOUCH_MOTION,1,300,200);
+		image_viewer_test_check(viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_CUSTOM&&viewer->zoom_milli>before*3U/10U&&
+			viewer->zoom_milli<before*7U/10U,"two fingers pinched to half as far apart zoom out about half");
+		window_touch(WINDOW_EVENT_TOUCH_UP,1,300,200),window_touch(WINDOW_EVENT_TOUCH_UP,0,200,200);
+		(void)window_key(KEY_0);
+	}
 	image_viewer_test_check(window_press(window,"Open")&&viewer->open_dialog&&
 		window_fake_accessibility_find(&window_mock,"Cancel",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"the open button asks for a path");
