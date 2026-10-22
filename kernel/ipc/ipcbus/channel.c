@@ -277,10 +277,23 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 }
 
 int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind,const char*prefix,uint64_t cookie,ipcbus_sub**out){
+	ipcbus_charge charged;
 	ipcbus_sub*sub;
+	int r;
 	*out=NULL;
 	if(mode==IPCBUS_SUB_NAME)return EINVAL;
-	if(!(sub=ipcbus_sub_new(conn,NULL,cookie)))return ENOMEM;
+	// counted against its user as one name holds, and more, see IPCBUS_PREFIX_WEIGHT
+	if((r=ipcbus_name_charge(!conn->kernel,prefix,&charged)))return r;
+	if((r=ipcbus_charge_grow(&charged,IPCBUS_PREFIX_WEIGHT))){
+		ipcbus_name_uncharge(&charged);
+		return r;
+	}
+	if(!(sub=ipcbus_sub_new(conn,NULL,cookie))){
+		ipcbus_name_uncharge(&charged);
+		return ENOMEM;
+	}
+	// given back with it, as ipcbus_sub_destroy and ipcbus_sub_put do
+	sub->charged=charged;
 	if(!(sub->prefix=strdup(prefix))){
 		ipcbus_sub_put(sub);
 		return ENOMEM;

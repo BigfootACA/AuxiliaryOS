@@ -2062,6 +2062,58 @@ static void test_bytes_quota(int bus){
 	check(!status&&entries_now(bus)==before,"and comes back as they go");
 }
 
+#define PREFIX_HELD 300U
+
+/*
+ * As one user, subscriptions to prefixes: PREFIX_HELD of them, held until
+ * told through hold, or as many as there is room for, which is about five
+ * hundred in all, about as many as one process has descriptors for.
+ */
+static int as_prefix_filler(bool to_the_end,int ready,int hold){
+	char prefix[32],c;
+	unsigned n=0;
+	int bus,r=0;
+	if(setgroups(0,NULL)||setresgid(1009,1009,1009)||setresuid(1009,1009,1009))return 1;
+	if((bus=ipcbus_create())<0)return 2;
+	for(errno=0;n<PREFIX_HELD;n++){
+		snprintf(prefix,sizeof(prefix),"/ktest/prefix/%c%u",to_the_end?'b':'a',n);
+		if(ipcbus_subscribe_prefix(bus,prefix,on_nothing,NULL)<0)break;
+	}
+	if(to_the_end){
+		if(n==PREFIX_HELD||errno!=EDQUOT||n+PREFIX_HELD<400)r=3;
+	}else if(n<PREFIX_HELD)r=4;
+	else if(write(ready,"",1)!=1||read(hold,&c,1)!=1)r=5;
+	if(r)fprintf(stderr,"  %u subscribed, then: %s\n",n,strerror(errno));
+	ipcbus_destroy(bus);
+	return r;
+}
+
+static void test_prefix_quota(void){
+	int ready[2],hold[2],holder_status=0,status=-1;
+	pid_t holder,filler;
+	char c;
+	if(pipe(ready)||pipe(hold))return;
+	if(!(holder=fork())){
+		close(ready[0]);
+		close(hold[1]);
+		_exit(as_prefix_filler(false,ready[1],hold[0]));
+	}
+	close(ready[1]);
+	close(hold[0]);
+	if(holder>0&&read(ready[0],&c,1)==1){
+		if(!(filler=fork()))_exit(as_prefix_filler(true,-1,-1));
+		if(filler<0||waitpid(filler,&status,0)!=filler||!WIFEXITED(status))status=-1;
+		else status=WEXITSTATUS(status);
+	}
+	if(write(hold[1],"",1)!=1&&holder>0)kill(holder,SIGKILL);
+	if(holder>0)waitpid(holder,&holder_status,0);
+	close(ready[0]);
+	close(hold[1]);
+	check(!status&&WIFEXITED(holder_status)&&!WEXITSTATUS(holder_status),"a user subscribes to about five hundred prefixes at most");
+	if(status||!WIFEXITED(holder_status)||WEXITSTATUS(holder_status))
+		printf("  prefix quota: filler %d, holder %d\n",status,WIFEXITED(holder_status)?WEXITSTATUS(holder_status):-1);
+}
+
 static void test_pool_quota(void){
 	int status=0;
 	pid_t pid=fork();
@@ -2104,6 +2156,7 @@ void test_ipcbus(void){
 	test_name_quota(bus);
 	test_pool_quota();
 	test_bytes_quota(bus);
+	test_prefix_quota();
 	test_deep_description(bus);
 	test_name_tree(bus);
 	test_perm(bus);

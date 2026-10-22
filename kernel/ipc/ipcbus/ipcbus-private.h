@@ -96,6 +96,12 @@
  */
 #define IPCBUS_ENTRIES_UID_MAX 262144U
 #define IPCBUS_CHARGE_BYTES 256U
+/*
+ * A subscription to a prefix counts as a name at it and this much more:
+ * every send, write and monitored message looks at each one there is, so a
+ * user has about five hundred of them at most rather than a quarter million.
+ */
+#define IPCBUS_PREFIX_WEIGHT 512U
 #define IPCBUS_ENTRY_USERS 1024U
 // the components a path may have, so that one name never keeps more than so many nodes
 #define IPCBUS_PATH_DEPTH_MAX 32U
