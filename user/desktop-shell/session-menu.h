@@ -5,6 +5,7 @@
 
 #include<gui/accessibility.h>
 #include<gui/lvgl-window.h>
+#include<gui/shell-prefs.h>
 #include<lvgl.h>
 #include<stdbool.h>
 #include<stdint.h>
@@ -33,6 +34,8 @@ struct shell_session_menu{
 	lv_obj_t*panel;
 	lv_obj_t*title;
 	lv_obj_t*message;
+	/* The actions as round tiles; hidden while one waits for confirmation. */
+	lv_obj_t*options;
 	lv_obj_t*option_buttons[SHELL_SESSION_ACTION_COUNT-1];
 	lv_obj_t*confirm_button;
 	lv_obj_t*cancel_button;
@@ -45,6 +48,8 @@ struct shell_session_menu{
 	uint64_t accessibility_generation;
 	uint64_t cookie;
 	shell_session_action pending;
+	/* The saved theme the menu was last drawn in. */
+	shell_prefs_theme theme;
 	unsigned output;
 	uint32_t dpi;
 	bool active;
