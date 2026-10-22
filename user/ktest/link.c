@@ -2,8 +2,9 @@
 /*
  * Links made in software, on IPCBUS at /kernel/network: a dummy, a veth
  * pair that ARP crosses from one end to the other, vlans tagged on its ends,
- * a bridge between two of them and one looped onto itself, taking them
- * apart, and nobody but root making them.
+ * a bridge between two of them and one looped onto itself, a bond that
+ * fails over from one port to the next, taking them apart, and nobody but
+ * root making them.
  */
 #include<errno.h>
 #include<fcntl.h>
@@ -92,6 +93,36 @@ static bool link_up(const char*name){
 	ok=ok&&!ioctl(fd,SIOCSIFFLAGS,&flags);
 	close(fd);
 	return ok;
+}
+
+// the link down, as ip link set down does
+static bool link_down(const char*name){
+	struct ifreq flags;
+	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+	bool ok;
+	if(fd<0)return false;
+	memset(&flags,0,sizeof(flags));
+	snprintf(flags.ifr_name,sizeof(flags.ifr_name),"%s",name);
+	ok=!ioctl(fd,SIOCGIFFLAGS,&flags);
+	flags.ifr_flags&=~IFF_UP;
+	ok=ok&&!ioctl(fd,SIOCSIFFLAGS,&flags);
+	close(fd);
+	return ok;
+}
+
+// whether LinkList says value for key of name
+static bool link_says(int bus,const char*name,const char*key,const char*value){
+	ipcbus_result res={0};
+	bool found=false;
+	if(ipcbus_call_method(bus,NETWORK,"LinkList",NULL,&res)<0)return false;
+	for(size_t i=0,n=ipcbus_view_count(res.value);i<n;i++){
+		ipcbus_view l=ipcbus_view_at(res.value,i);
+		const char*s=ipcbus_view_string(ipcbus_view_get(l,"name"),NULL);
+		const char*v=ipcbus_view_string(ipcbus_view_get(l,key),NULL);
+		if(s&&!strcmp(s,name)&&v&&!strcmp(v,value))found=true;
+	}
+	ipcbus_result_release(bus,&res);
+	return found;
 }
 
 // an IPv4 address in a /24 and the link up, as ip addr add and ip link set up do
@@ -242,6 +273,37 @@ static void test_bridge(int bus){
 		"floods round it and is still there to take apart");
 }
 
+/*
+ * ktbond0 on ktd0 and kte0, veths whose other ends are ports of ktbr1, a
+ * bridge with an address to ask after; ktd0 goes down, and kte0 takes over.
+ */
+static void test_bond(int bus){
+	static char*arping[]={"/bin/arping","-c","2","-w","3","-I","ktbond0","10.96.0.2",NULL};
+	check(link_call(bus,"LinkCreate","kind","bond","name","ktbond9","mode","bogus",NULL)==-EINVAL,
+		"a bond of no mode there is is not made");
+	check(!link_call(bus,"LinkCreate","kind","bond","name","ktbond1","mode","round-robin",NULL)&&
+		link_says(bus,"ktbond1","mode","round-robin")&&!link_call(bus,"LinkDelete","name","ktbond1",NULL),
+		"a round-robin bond is made");
+	check(veth(bus,"ktd0","ktd1")&&veth(bus,"kte0","kte1")&&
+		!link_call(bus,"LinkCreate","kind","bond","name","ktbond0",NULL)&&
+		!link_call(bus,"LinkCreate","kind","bridge","name","ktbr1",NULL)&&
+		link_says(bus,"ktbond0","mode","active-backup"),"an active-backup bond is made, by default");
+	check(!link_master(bus,"ktd0","ktbond0")&&!link_master(bus,"kte0","ktbond0")&&
+		!link_master(bus,"ktd1","ktbr1")&&!link_master(bus,"kte1","ktbr1")&&
+		has_port(bus,"ktbond0","ktd0")&&has_port(bus,"ktbond0","kte0"),"and given ports");
+	check(link_master(bus,"ktbond0","ktbr1")==-ELOOP,"a bond is no port");
+	check(link_up("ktd0")&&link_up("ktd1")&&link_up("kte0")&&link_up("kte1")&&
+		set_up("ktbr1","10.96.0.2")&&set_up("ktbond0","10.96.0.1"),"all of them up");
+	check(!run(arping)&&link_says(bus,"ktbond0","active","ktd0"),"ARP goes out on the first port, and is answered");
+	check(link_down("ktd0")&&!run(arping)&&link_says(bus,"ktbond0","active","kte0"),
+		"that one down, the next takes over");
+	check(link_up("ktd0")&&link_says(bus,"ktbond0","active","kte0"),"and keeps it while it stays up");
+	check(!link_call(bus,"LinkDelete","name","ktbond0",NULL)&&link_master(bus,"ktd0",NULL)==-ENOENT&&
+		!link_call(bus,"LinkDelete","name","ktbr1",NULL)&&
+		!link_call(bus,"LinkDelete","name","ktd0",NULL)&&!link_call(bus,"LinkDelete","name","kte0",NULL),
+		"taken apart, its ports let go");
+}
+
 void test_links(void){
 	static char*arping[]={"/bin/arping","-c","2","-w","3","-I","ktv0","10.99.0.2",NULL};
 	static char*arping_vlan[]={"/bin/arping","-c","2","-w","3","-I","ktv0.10","10.99.10.2",NULL};
@@ -274,6 +336,7 @@ void test_links(void){
 	check(!link_call(bus,"LinkDelete","name","ktdummy0",NULL)&&!if_nametoindex("ktdummy0"),"and the dummy goes");
 	check(link_call(bus,"LinkDelete","name","lo",NULL)==-ENOENT,"what was not made so is not taken apart");
 	test_bridge(bus);
+	test_bond(bus);
 	pid=fork();
 	if(!pid)_exit(as_stranger());
 	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status),"nobody but root makes links");

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * Ports: an interface given to a master, a bridge, which takes every frame
- * that comes in on it and sends out on it. Any Ethernet interface can be
+ * Ports: an interface given to a master, a bridge or a bond, which takes
+ * every frame that comes in on it and sends out on it. Any Ethernet interface can be
  * one, made here or not, but not a master itself, and of one master at a
  * time. It is put in promiscuous mode while it is one, so that a card that
  * filters by address passes on what is for others.
@@ -20,7 +20,7 @@ static spinlock port_lock=spinlock_initiator;
 static link_port*ports;
 
 bool link_is_master(net_device*dev){
-	return dev->ops==&link_bridge_ops;
+	return dev->ops==&link_bridge_ops||dev->ops==&link_bond_ops;
 }
 
 net_device*link_port_master(net_device*dev){
@@ -37,7 +37,8 @@ bool ethernet_port_receive(
 ){
 	net_device*master;
 	if(!__atomic_load_n(&ports,__ATOMIC_RELAXED)||!(master=link_port_master(dev)))return false;
-	*r=link_bridge_receive(master,dev,frame,length,info);
+	*r=link_of(master)->kind==LINK_BOND?link_bond_receive(master,dev,frame,length,info):
+		link_bridge_receive(master,dev,frame,length,info);
 	netdev_put(master);
 	return true;
 }
@@ -65,10 +66,12 @@ int link_port_add(net_device*master,net_device*dev){
 	}
 	if(!r&&n>=LINK_PORTS_MAX)r=ENOSPC;
 	if(!r){
+		link_port**at=&ports;
 		p->dev=netdev_get(dev);
 		p->master=netdev_get(master);
-		p->next=ports;
-		__atomic_store_n(&ports,p,__ATOMIC_RELEASE);
+		// last, so each master's are in the order given, which a bond goes by
+		while(*at)at=&(*at)->next;
+		__atomic_store_n(at,p,__ATOMIC_RELEASE);
 	}
 	spinlock_unlock(&port_lock);
 	if(r){
@@ -87,7 +90,8 @@ static void ports_free(link_port*gone,bool rx){
 	link_port*p;
 	while((p=gone)){
 		gone=p->next;
-		link_bridge_port_gone(p->master,p->dev);
+		if(link_of(p->master)->kind==LINK_BOND)link_bond_port_gone(p->master,p->dev);
+		else link_bridge_port_gone(p->master,p->dev);
 		if(rx)(void)netdev_change_rx_mode(p->dev,NETDEV_F_PROMISC,-1);
 		netdev_put(p->dev);
 		netdev_put(p->master);

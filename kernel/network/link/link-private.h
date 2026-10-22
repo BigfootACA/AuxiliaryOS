@@ -24,8 +24,14 @@ typedef enum link_kind{
 	LINK_VETH,
 	LINK_VLAN,
 	LINK_BRIDGE,
+	LINK_BOND,
 	LINK_KINDS,
 }link_kind;
+
+typedef enum link_bond_mode{
+	LINK_BOND_ACTIVE_BACKUP,
+	LINK_BOND_ROUND_ROBIN,
+}link_bond_mode;
 
 // ports a master has at most
 #define LINK_PORTS_MAX 64
@@ -58,7 +64,7 @@ extern void link_random_address(uint8_t address[ETH_ALEN]);
 extern bool link_nest_enter(void);
 extern void link_nest_leave(void);
 
-extern const net_device_ops link_dummy_ops,link_veth_ops,link_vlan_ops,link_bridge_ops;
+extern const net_device_ops link_dummy_ops,link_veth_ops,link_vlan_ops,link_bridge_ops,link_bond_ops;
 // any MTU Ethernet has, any address of one station
 extern int link_set_mtu(net_device*dev,uint32_t mtu);
 extern int link_set_address(net_device*dev,const void*address,size_t length);
@@ -96,4 +102,20 @@ extern void link_bridge_port_gone(net_device*master,net_device*port);
 extern void link_bridge_fini(net_device*dev);
 // [{address, port, age-ms}] of what it has heard where
 extern int link_bridge_fdb(net_device*dev,ipcbus_writer*w);
+
+// bond.c: the bytes a bond keeps of its own
+extern const size_t link_bond_size;
+// active-backup, round-robin, or NULL for active-backup: 0, or EINVAL for none of them
+extern int link_bond_mode_parse(const char*name,link_bond_mode*mode);
+extern void link_bond_init(net_device*dev,link_bond_mode mode);
+extern const char*link_bond_mode_name(net_device*dev);
+// active-backup: the port it sends on, its name in name, NULL for none
+extern const char*link_bond_active(net_device*dev,char name[NETDEV_NAME_LEN]);
+// a frame that came in on port, the bond's to take or the backup's to drop: its status
+extern int link_bond_receive(
+	net_device*master,net_device*port,const void*frame,size_t length,
+	const net_packet_info*info
+);
+// port no port any more: another is chosen if it was the one
+extern void link_bond_port_gone(net_device*master,net_device*port);
 #endif

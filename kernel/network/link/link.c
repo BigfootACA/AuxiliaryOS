@@ -7,17 +7,18 @@
  *   LinkCreate {kind, name, ...}   dummy: nothing more; veth: peer, the
  *                                  other end's name; vlan: parent, the
  *                                  interface it is tagged on, and id,
- *                                  1-4094; bridge: nothing more; a random
- *                                  MAC each but a vlan, which has its
- *                                  parent's; made down
+ *                                  1-4094; bridge: nothing more; bond:
+ *                                  mode, active-backup, the default, or
+ *                                  round-robin; a random MAC each but a
+ *                                  vlan, which has its parent's; made down
  *   LinkDelete {name}              one made so, a veth's other end, and
- *                                  the vlans made on either; a bridge's
- *                                  ports are let go
+ *                                  the vlans made on either; a bridge's or
+ *                                  a bond's ports are let go
  *   LinkMaster {name, master}      any Ethernet interface made a port of
- *                                  a bridge; without master, a port no
- *                                  more
- *   LinkList                       [{name, kind, peer, parent, id, ports}]
- *                                  each made so
+ *                                  a bridge or a bond; without master, a
+ *                                  port no more
+ *   LinkList                       [{name, kind, peer, parent, id, ports,
+ *                                  mode, active}] each made so
  *   LinkFdb {name}                 [{address, port, age-ms}] a bridge has
  *                                  heard
  *
@@ -41,7 +42,7 @@
 #define LINKS_MAX 256
 
 static const char*const kind_names[LINK_KINDS]={
-	[LINK_DUMMY]="dummy",[LINK_VETH]="veth",[LINK_VLAN]="vlan",[LINK_BRIDGE]="bridge",
+	[LINK_DUMMY]="dummy",[LINK_VETH]="veth",[LINK_VLAN]="vlan",[LINK_BRIDGE]="bridge",[LINK_BOND]="bond",
 };
 
 spinlock link_peer_lock=spinlock_initiator;
@@ -210,6 +211,14 @@ static int create(ipcbus_view request){
 		if((r=keep_locked(dev)))netdev_put(dev);
 		return r;
 	}
+	if(!strcmp(kind,kind_names[LINK_BOND])){
+		link_bond_mode mode;
+		if(link_bond_mode_parse(ipcbus_view_string(ipcbus_view_get(request,"mode"),NULL),&mode))return EINVAL;
+		if(!(dev=link_alloc(LINK_BOND,name,&link_bond_ops,link_bond_size)))return errno?:ENOMEM;
+		link_bond_init(dev,mode);
+		if((r=keep_locked(dev)))netdev_put(dev);
+		return r;
+	}
 	if(!strcmp(kind,kind_names[LINK_VLAN])){
 		const char*parent=ipcbus_view_string(ipcbus_view_get(request,"parent"),NULL);
 		net_device*lower;
@@ -369,6 +378,15 @@ static int list_call(ipcbus_kcall*call,void*priv){
 				netdev_put(ports[i]);
 			}
 			ipcbus_write_array_end(&w);
+		}
+		if(p->kind==LINK_BOND){
+			char active[NETDEV_NAME_LEN];
+			ipcbus_write_key(&w,"mode");
+			ipcbus_write_string(&w,link_bond_mode_name(m->dev));
+			if(link_bond_active(m->dev,active)){
+				ipcbus_write_key(&w,"active");
+				ipcbus_write_string(&w,active);
+			}
 		}
 		ipcbus_write_map_end(&w);
 	}
