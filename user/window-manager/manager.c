@@ -304,6 +304,12 @@ static bool wm_is_frame_window(const wm_state*state,uint32_t id){
 	return false;
 }
 
+static bool wm_is_fullscreen(const wm_state*state,uint32_t id){
+	for(size_t index=0;index<state->fullscreen_count;index++)
+		if(state->fullscreen_ids[index]==id)return true;
+	return false;
+}
+
 static bool wm_is_shell_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
 	return !strcmp(window->title,"Desktop Shell")||
@@ -390,7 +396,7 @@ static bool wm_should_decorate(
 	gui_window_manager_window minimum;
 	if(!window||(window->flags&WINDOW_STATE_MANAGER))return false;
 	if(wm_is_frame_window(state,window->id))return false;
-	if(wm_is_shell_chrome(window))return false;
+	if(wm_is_shell_chrome(window)||wm_is_fullscreen(state,window->id))return false;
 	if(state->mobile_layout)return false;
 	if(!wm_frame_size_allows_decoration(window->width,window->height))return false;
 	minimum=*window;
@@ -409,7 +415,7 @@ static int wm_apply_mobile_inset(
 	uint32_t bottom,width,height,max_h;
 	int64_t x,y;
 	bool moved=false,resized=false;
-	if(!state->mobile_layout||!window||wm_is_shell_chrome(window))return 0;
+	if(!state->mobile_layout||!window||wm_is_shell_chrome(window)||wm_is_fullscreen(state,window->id))return 0;
 	if(window->flags&WINDOW_STATE_MANAGER)return 0;
 	bottom=state->nav_h+state->ime_h;
 	if(state->output_height<=state->status_h+bottom)return 0;
@@ -1600,6 +1606,13 @@ static int wm_sync_all(wm_state*state){
 				}
 			if(!client_present)wm_destroy_frame(state,frame);
 		}
+		for(size_t index=0;index<state->fullscreen_count;){
+			bool present=false;
+			for(uint32_t window_index=0;window_index<count&&!present;window_index++)
+				present=windows[window_index].id==state->fullscreen_ids[index];
+			if(present)index++;
+			else state->fullscreen_ids[index]=state->fullscreen_ids[--state->fullscreen_count];
+		}
 		if(wm_sync_global_chrome(state,windows,count)<0){
 			free(windows);
 			return -1;
@@ -1897,6 +1910,36 @@ static int32_t wm_on_show(int bus,ipcbus_call*call,const ipcbus_message*message,
 	return 0;
 }
 
+/*
+ * A tool that draws over the whole output, such as a touch or screen test,
+ * shows without a frame, at the output's origin and size, over the panels.
+ */
+static int32_t wm_on_show_fullscreen(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	gui_window_manager_window window;
+	uint32_t id;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
+	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
+		return wm_bus_error(call,errno);
+	if(wm_is_shell_chrome(&window)||(window.flags&WINDOW_STATE_MANAGER))return wm_bus_error(call,EPERM);
+	if(!wm_is_fullscreen(state,id)){
+		if(state->fullscreen_count>=WM_FULLSCREEN_MAX)return wm_bus_error(call,ENOSPC);
+		state->fullscreen_ids[state->fullscreen_count++]=id;
+	}
+	(void)wm_remove_client(state,id);
+	if((window.border_width&&wm_manager_set_border(state,id,0,0)<0)||
+		((window.width!=state->output_width||window.height!=state->output_height)&&
+			wm_manager_resize(state,id,state->output_width,state->output_height)<0)||
+		((window.x||window.y)&&wm_manager_move(state,id,0,0)<0)||
+		wm_manager_set_visible(state,id,true)<0||wm_manager_activate(state,id,true)<0)
+		return wm_bus_error(call,errno);
+	if(ipcbus_reply(call,0,NULL)<0)return -errno;
+	if(wm_manager_restack(state,id)==0)state->raised_focus_id=id;
+	(void)wm_restack_cursor(state);
+	return 0;
+}
+
 static int32_t wm_on_minimize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	(void)bus;
 	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_MINIMIZE);
@@ -2088,6 +2131,7 @@ static int wm_bus_open(wm_state*state){
 		{"Activate",wm_on_activate},
 		{"Close",wm_on_close},
 		{"Show",wm_on_show},
+		{"ShowFullscreen",wm_on_show_fullscreen},
 		{"Minimize",wm_on_minimize},
 		{"ToggleMaximize",wm_on_toggle_maximize},
 		{"SnapLeft",wm_on_snap_left},

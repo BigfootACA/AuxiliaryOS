@@ -30,6 +30,10 @@ static void aux_lv_app_signal(int signal_number){
 	aux_lv_app_stopping=1;
 }
 
+void aux_lv_app_request_quit(void){
+	aux_lv_app_stopping=1;
+}
+
 static void aux_lv_app_observe(
 	void*opaque,aux_lv_window*window,const struct window_event*event
 ){
@@ -50,21 +54,29 @@ static void aux_lv_app_observe(
 	else if(result==AUX_LV_APP_EVENT_QUIT)state->quit=true;
 }
 
-/* Back the app had no step for: on a phone the window goes to the background and stays in recents. */
-static void aux_lv_app_back(const struct aux_lv_app_host*host,aux_lv_window*window,const shell_prefs*prefs){
+/*
+ * Back the app had no step for: on a phone the window goes to the background
+ * and stays in recents. True when the app asked to quit instead.
+ */
+static bool aux_lv_app_back(const struct aux_lv_app_host*host,aux_lv_window*window,const shell_prefs*prefs){
 	const gui_window_caps*caps=&aux_lv_window_client(window)->caps;
 	char path[GUI_WINDOW_PATH_MAX];
-	if(host->back&&host->back(host->opaque))return;
-	if(!shell_prefs_mode_is_mobile(prefs->mode,caps->width,caps->height))return;
+	switch(host->back?host->back(host->opaque):AUX_LV_APP_BACK_UNHANDLED){
+	case AUX_LV_APP_BACK_HANDLED:return false;
+	case AUX_LV_APP_BACK_QUIT:return true;
+	default:break;
+	}
+	if(!shell_prefs_mode_is_mobile(prefs->mode,caps->width,caps->height))return false;
 	if(gui_wm_client_path(host->output,path,sizeof(path))==0)
 		(void)gui_wm_client_minimize(path,aux_lv_window_id(window));
+	return false;
 }
 
-/* The manager shows the window with its frame; without one, the window shows itself. */
+/* The manager shows the window with its frame, or over the whole output; without one, the window shows itself. */
 static void aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*window){
 	char path[GUI_WINDOW_PATH_MAX];
 	if(gui_wm_client_path(host->output,path,sizeof(path))==0&&
-		gui_wm_client_show(path,aux_lv_window_id(window))==0)return;
+		(host->fullscreen?gui_wm_client_show_fullscreen:gui_wm_client_show)(path,aux_lv_window_id(window))==0)return;
 	(void)gui_window_client_set_visible(aux_lv_window_client(window),true,1);
 }
 
@@ -177,7 +189,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.height=host->height,
 		.dpi=dpi,
 		.title=gui_i18n_tr(host->title),
-		.decorated=true,
+		.decorated=!host->fullscreen,
+		.fullscreen=host->fullscreen,
 		.disable_cursor=true,
 		.partial_flush=true,
 		.start_hidden=true,
@@ -232,7 +245,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(observer.quit){result=0;break;}
 			if(observer.back){
 				observer.back=false;
-				aux_lv_app_back(host,window,&prefs);
+				if(aux_lv_app_back(host,window,&prefs)){result=0;break;}
 			}
 			if(observer.redraw){
 				observer.redraw=false;

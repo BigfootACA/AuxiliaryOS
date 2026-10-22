@@ -17,8 +17,16 @@ typedef void(*aux_lv_app_build_fn)(lv_obj_t*screen,void*opaque);
 typedef int(*aux_lv_app_event_fn)(const struct window_event*event,void*opaque);
 /* Called before a rebuild when the saved shell theme changed. */
 typedef void(*aux_lv_app_theme_fn)(shell_prefs_theme kind,void*opaque);
-/* Back pressed: true when the app went back a step itself, as from a subpage to its parent. */
-typedef bool(*aux_lv_app_back_fn)(void*opaque);
+/* What Back did in the app. */
+enum aux_lv_app_back_result{
+	/* Nothing here to go back from: a phone sends the window to the background. */
+	AUX_LV_APP_BACK_UNHANDLED,
+	/* The app went back a step itself, as from a subpage to its parent. */
+	AUX_LV_APP_BACK_HANDLED,
+	/* The app is done, as a full-screen tool is when left. */
+	AUX_LV_APP_BACK_QUIT,
+};
+typedef enum aux_lv_app_back_result(*aux_lv_app_back_fn)(void*opaque);
 
 enum aux_lv_app_event_result{
 	AUX_LV_APP_EVENT_NONE,
@@ -36,6 +44,8 @@ struct aux_lv_app_host{
 	int64_t y;
 	const char*title;
 	bool once;
+	/* The whole output with no frame, as a test pattern takes it; width and height give its size. */
+	bool fullscreen;
 	/* Makes the widgets on screen; LVGL draws them and runs their input and timers. */
 	aux_lv_app_build_fn build;
 	aux_lv_app_event_fn event;
@@ -49,6 +59,8 @@ struct aux_lv_app_host{
 };
 
 extern int aux_lv_app_run(const struct aux_lv_app_host*host);
+/* Ends aux_lv_app_run once the event at hand is done, as a Close button in the app does. */
+extern void aux_lv_app_request_quit(void);
 /*
  * The density an app on output draws at, the configured one or else what the
  * output reports; caps receives the output's size, zeroed when it cannot be read.

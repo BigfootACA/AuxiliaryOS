@@ -39,6 +39,7 @@ enum wm_frame_request{
 /* How close to the bottom edge counts as asking for the launcher. */
 #define WM_BOTTOM_EDGE_REVEAL 2
 #define WM_DESKTOP_LIST_MAX 16U
+#define WM_FULLSCREEN_MAX 8U
 #define WM_ICON_POOL_ENTRIES 24U
 #define WM_ICON_DEFAULT_SIZE shell_prefs_px(16U)
 #define WM_ICON_MAX_SIZE 128U
@@ -193,6 +194,9 @@ struct wm_state{
 	wm_frame**frames;
 	size_t frame_count;
 	size_t frame_capacity;
+	/* Clients that asked for the whole output: no frame, no inset, over the chrome. */
+	uint32_t fullscreen_ids[WM_FULLSCREEN_MAX];
+	size_t fullscreen_count;
 	/* The manager's own bus, which serves its methods; -1 until open. */
 	int bus;
 	int changed_channel;

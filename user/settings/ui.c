@@ -1037,11 +1037,11 @@ int settings_event(const struct window_event*event,void*opaque){
 	return AUX_LV_APP_EVENT_NONE;
 }
 
-bool settings_back_step(void*opaque){
+enum aux_lv_app_back_result settings_back_step(void*opaque){
 	(void)opaque;
-	if(settings_main.page==SETTINGS_VIEW_HOME)return false;
+	if(settings_main.page==SETTINGS_VIEW_HOME)return AUX_LV_APP_BACK_UNHANDLED;
 	settings_go_back();
-	return true;
+	return AUX_LV_APP_BACK_HANDLED;
 }
 
 int settings_ui_init(const settings_ui_config*config){

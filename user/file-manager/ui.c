@@ -802,15 +802,15 @@ static void files_key(uint16_t code){
 	}
 }
 
-bool files_back_step(void*opaque){
+enum aux_lv_app_back_result files_back_step(void*opaque){
 	(void)opaque;
 	if(files_main.dialog){
 		files_dialog_cancel(NULL);
-		return true;
+		return AUX_LV_APP_BACK_HANDLED;
 	}
-	if(!files_main.manager||!files_main.manager->history.current)return false;
+	if(!files_main.manager||!files_main.manager->history.current)return AUX_LV_APP_BACK_UNHANDLED;
 	files_dispatch(GUI_FILE_MANAGER_ACTION_BACK,0,GUI_FILE_MANAGER_SELECT_REPLACE);
-	return true;
+	return AUX_LV_APP_BACK_HANDLED;
 }
 
 int files_event(const struct window_event*event,void*opaque){
