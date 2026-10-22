@@ -262,6 +262,57 @@ void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid)
 	if(sid)*sid=call->who.sid;
 }
 
+uint64_t ipcbus_kcall_bus(const ipcbus_kcall*call){
+	return call->who.bus;
+}
+
+int ipcbus_kcall_watch_bus(ipcbus_kcall*call,void(*gone)(uint64_t bus,void*priv),void*priv,ipcbus_kwatch**out){
+	ipcbus_conn*conn;
+	ipcbus_kwatch*w;
+	if(!out)return EINVAL;
+	*out=NULL;
+	if(!call||!gone||!(conn=call->caller))return EINVAL;
+	if(!(w=malloc(sizeof(*w))))return ENOMEM;
+	// one for whoever made it, one for the list
+	*w=(ipcbus_kwatch){
+		.refs=2,
+		.conn=ipcbus_conn_get(conn),
+		.gone=gone,
+		.priv=priv,
+		.idle=wait_queue_initiator("ipcbus-kwatch"),
+	};
+	spinlock_lock(&conn->lock);
+	if(conn->closed){
+		spinlock_unlock(&conn->lock);
+		ipcbus_conn_put(conn);
+		free(w);
+		return ECONNRESET;
+	}
+	list_queue_push(&conn->watches,&w->node);
+	w->listed=true;
+	spinlock_unlock(&conn->lock);
+	*out=w;
+	return 0;
+}
+
+void ipcbus_kwatch_cancel(ipcbus_kwatch*w){
+	ipcbus_conn*conn;
+	bool listed;
+	if(!w)return;
+	conn=w->conn;
+	spinlock_lock(&conn->lock);
+	w->cancelled=true;
+	if((listed=w->listed)){
+		list_queue_remove(&conn->watches,&w->node);
+		w->listed=false;
+	}
+	while(w->running&&w->running!=task_current())
+		(void)wait_queue_wait_guarded_uninterruptible(&w->idle,&conn->lock);
+	spinlock_unlock(&conn->lock);
+	if(listed)ipcbus_kwatch_put(w);
+	ipcbus_kwatch_put(w);
+}
+
 int ipcbus_kconn_create(size_t pool_size,ipcbus_kconn**out){
 	int r=0;
 	if(!out||pool_size>IPCBUS_POOL_MAX)return EINVAL;
@@ -349,6 +400,9 @@ int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const vo
 			.req_len=len,
 			.kreply=reply,
 			.cap=cap,
+			// its answer stays in reply, but the method may watch the bus
+			.caller=conn,
+			.who={.bus=conn?conn->id:0},
 		};
 		int32_t result=0;
 		r=ipcbus_kmethod_invoke(m,&kc,&result);

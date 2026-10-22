@@ -263,6 +263,28 @@ struct ipcbus_conn{
 	hashmap calls;
 	uint64_t next_call;
 	unsigned ncalls;
+	// kernel code told when it closes, ipcbus_kwatch, under lock
+	list_queue watches;
+};
+
+/*
+ * Kernel code waiting for a bus to close, as a compositor holding what a
+ * client made: on the bus's list until it closes or is cancelled. Held by
+ * whoever made it and, while on the list or being fired, by the list.
+ */
+struct ipcbus_kwatch{
+	list node;
+	unsigned refs;
+	ipcbus_conn*conn;
+	void(*gone)(uint64_t bus,void*priv);
+	void*priv;
+	// the rest under conn->lock: on conn's list still
+	bool listed;
+	// gone is not to begin any more
+	bool cancelled;
+	// whoever is in gone now, which cancel waits out on idle
+	task*running;
+	wait_queue idle;
 };
 
 // as the system call interface numbers them
@@ -661,6 +683,7 @@ extern uint32_t ipcbus_msg_size(size_t len,uint16_t nfiles,size_t namelen);
 // conn.c
 extern ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error);
 extern ipcbus_conn*ipcbus_conn_get(ipcbus_conn*conn);
+extern void ipcbus_kwatch_put(ipcbus_kwatch*w);
 extern void ipcbus_conn_put(ipcbus_conn*conn);
 extern void ipcbus_conn_shutdown(ipcbus_conn*conn);
 extern ipcbus_conn*ipcbus_conn_from_file(file*fo);

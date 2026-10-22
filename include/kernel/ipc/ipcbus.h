@@ -31,6 +31,7 @@ typedef struct ipcbus_conn ipcbus_kconn;
 typedef struct ipcbus_sub ipcbus_ksub;
 typedef struct ipcbus_kcall ipcbus_kcall;
 typedef struct ipcbus_property ipcbus_kproperty;
+typedef struct ipcbus_kwatch ipcbus_kwatch;
 
 /*
  * A kernel method's handler. Its return value is the status the caller
@@ -102,6 +103,25 @@ extern int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
 // the caller's effective ids, 0 for the kernel
 extern void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid);
+/*
+ * The caller's bus, as ipcbus_kchannel_send_to takes it and its messages
+ * carry: 0 for kernel code calling with no ipcbus_kconn.
+ */
+extern uint64_t ipcbus_kcall_bus(const ipcbus_kcall*call);
+/*
+ * gone(bus, priv) once the caller's bus closes, as its process ends or it
+ * lets the bus go: called at most once, from where the bus closes, with no
+ * IPCBUS lock held, so it may take its own locks and free what the caller
+ * had made. 0 with *out, to cancel; ECONNRESET for a bus closed already,
+ * EINVAL for kernel code calling with no ipcbus_kconn, which has no bus.
+ */
+extern int ipcbus_kcall_watch_bus(ipcbus_kcall*call,void(*gone)(uint64_t bus,void*priv),void*priv,ipcbus_kwatch**out);
+/*
+ * Not to be told any more, and the watch freed: once this returns gone is
+ * not running and does not begin, so what priv points at may go. From
+ * within gone itself it does not wait. NULL does nothing.
+ */
+extern void ipcbus_kwatch_cancel(ipcbus_kwatch*w);
 
 // a receive queue and pool for kernel code; pool_size as for ipcbus_create
 extern int ipcbus_kconn_create(size_t pool_size,ipcbus_kconn**out);

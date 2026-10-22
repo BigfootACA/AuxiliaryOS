@@ -78,6 +78,7 @@ ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	conn->lock=(spinlock)spinlock_initiator;
 	conn->rq=wait_queue_initiator("ipcbus-recv");
 	conn->queue=list_queue_initiator;
+	conn->watches=list_queue_initiator;
 	conn->refs=1;
 	conn->id=__atomic_add_fetch(&last_id,1,__ATOMIC_RELAXED);
 	conn->kernel=kernel;
@@ -327,8 +328,34 @@ uint32_t ipcbus_conn_give(ipcbus_conn*conn,ipcbus_desc*d){
 	return handle;
 }
 
+void ipcbus_kwatch_put(ipcbus_kwatch*w){
+	if(!w||__atomic_sub_fetch(&w->refs,1,__ATOMIC_ACQ_REL))return;
+	ipcbus_conn_put(w->conn);
+	free(w);
+}
+
+// each watch told once, with no lock held, unless cancelled before it begins
+static void fire_watches(ipcbus_conn*conn,list_queue*watches){
+	list*l;
+	while((l=list_queue_pop(watches))){
+		ipcbus_kwatch*w=container_of(l,ipcbus_kwatch,node);
+		bool fire;
+		spinlock_lock(&conn->lock);
+		if((fire=!w->cancelled))w->running=task_current();
+		spinlock_unlock(&conn->lock);
+		if(fire){
+			w->gone(conn->id,w->priv);
+			spinlock_lock(&conn->lock);
+			w->running=NULL;
+			wait_queue_wake_all(&w->idle);
+			spinlock_unlock(&conn->lock);
+		}
+		ipcbus_kwatch_put(w);
+	}
+}
+
 void ipcbus_conn_shutdown(ipcbus_conn*conn){
-	list_queue trash=list_queue_initiator,calls=list_queue_initiator;
+	list_queue trash=list_queue_initiator,calls=list_queue_initiator,watches;
 	list*l;
 	spinlock_lock(&conn->lock);
 	if(conn->closed){
@@ -336,6 +363,11 @@ void ipcbus_conn_shutdown(ipcbus_conn*conn){
 		return;
 	}
 	conn->closed=true;
+	// the list's reference goes with each watch to fire_watches
+	watches=conn->watches;
+	conn->watches=list_queue_initiator;
+	for(l=watches.head;l;l=list_next(l))
+		container_of(l,ipcbus_kwatch,node)->listed=false;
 	while((l=conn->queue.head)){
 		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
 		if(q->kind==IPCBUS_Q_DESC)ipcbus_conn_discard_locked(conn,container_of(q,ipcbus_desc,q),&trash);
@@ -359,6 +391,7 @@ void ipcbus_conn_shutdown(ipcbus_conn*conn){
 	ipcbus_conn_flush(conn,&trash);
 	while((l=list_queue_pop(&calls)))
 		ipcbus_pending_fail(container_of(l,ipcbus_pending,snode),ECONNRESET);
+	fire_watches(conn,&watches);
 }
 
 static void emit(struct ipcbus_recv_ent*ent,uint32_t type,uint64_t cookie,int64_t arg){

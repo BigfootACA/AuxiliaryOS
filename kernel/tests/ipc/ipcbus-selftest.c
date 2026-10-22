@@ -411,6 +411,77 @@ static void test_kmethod(void){
 	check(ipcbus_error_check(data,len)==EINVAL,"an error answer has to be shaped as one");
 }
 
+struct kwatch_state{
+	ipcbus_kwatch*w;
+	uint64_t seen_bus,gone_bus;
+	unsigned gone;
+	int watch_r;
+	// gone cancels its own watch, as a compositor freeing it there would
+	bool self_cancel;
+};
+
+static void watch_gone(uint64_t bus,void*priv){
+	struct kwatch_state*s=priv;
+	s->gone++;
+	s->gone_bus=bus;
+	if(s->self_cancel){
+		ipcbus_kwatch_cancel(s->w);
+		s->w=NULL;
+	}
+}
+
+// watches the caller's bus, as a method handing out what a client owns would
+static int watch_caller(ipcbus_kcall*call,void*priv){
+	struct kwatch_state*s=priv;
+	s->seen_bus=ipcbus_kcall_bus(call);
+	s->watch_r=ipcbus_kcall_watch_bus(call,watch_gone,s,&s->w);
+	return s->watch_r;
+}
+
+static void test_kwatch(void){
+	static struct kwatch_state s;
+	ipcbus_kmethod*m=NULL;
+	ipcbus_kconn*c=NULL;
+	uint64_t id;
+	size_t reply_len=0;
+	int status=0;
+	if(!check(!ipcbus_kmethod_create(PATH,"Watch",watch_caller,&s,&m),"create a method that watches its caller"))return;
+	s=(struct kwatch_state){0};
+	check(!ipcbus_kconn_call(NULL,PATH,"Watch",NULL,0,NULL,0,&reply_len,&status,0)&&status==EINVAL&&!s.w&&!s.seen_bus,
+		"kernel code calling with no bus has none to watch");
+	if(check(!ipcbus_kconn_create(0,&c),"create a connection to be watched")){
+		id=c->id;
+		check(!ipcbus_kconn_call(c,PATH,"Watch",NULL,0,NULL,0,&reply_len,&status,0)&&!status&&s.w&&s.seen_bus==id,
+			"a method learns its caller's bus and watches it");
+		ipcbus_kconn_destroy(c);
+		check(s.gone==1&&s.gone_bus==id,"the watch is told once its bus closes");
+		ipcbus_kwatch_cancel(s.w);
+		check(s.gone==1,"cancelling a watch already told tells it nothing more");
+	}
+	s=(struct kwatch_state){0};
+	if(check(!ipcbus_kconn_create(0,&c),"create a connection to cancel a watch on")){
+		check(!ipcbus_kconn_call(c,PATH,"Watch",NULL,0,NULL,0,&reply_len,&status,0)&&!status&&s.w,"watch a second bus");
+		ipcbus_kwatch_cancel(s.w);
+		ipcbus_kconn_destroy(c);
+		check(!s.gone,"a cancelled watch is not told");
+	}
+	s=(struct kwatch_state){.self_cancel=true};
+	if(check(!ipcbus_kconn_create(0,&c),"create a connection whose watch cancels itself")){
+		check(!ipcbus_kconn_call(c,PATH,"Watch",NULL,0,NULL,0,&reply_len,&status,0)&&!status&&s.w,"watch a third bus");
+		ipcbus_kconn_destroy(c);
+		check(s.gone==1&&!s.w,"a watch may cancel itself while it is told");
+	}
+	s=(struct kwatch_state){0};
+	if(check(!ipcbus_kconn_create(0,&c),"create a connection to close before it is watched")){
+		ipcbus_conn_shutdown(c);
+		check(!ipcbus_kconn_call(c,PATH,"Watch",NULL,0,NULL,0,&reply_len,&status,0)&&status==ECONNRESET&&!s.w,
+			"a bus closed already cannot be watched");
+		ipcbus_kconn_destroy(c);
+		check(!s.gone,"nothing is told for a bus never watched");
+	}
+	ipcbus_kmethod_destroy(m);
+}
+
 static unsigned reviews;
 
 // takes even integers as they are, refuses odd ones, and writes 100 for a negative one
@@ -999,6 +1070,7 @@ static int ipcbus_selftest(void){
 	test_overflow();
 	test_pool();
 	test_kmethod();
+	test_kwatch();
 	test_property();
 	test_orphans_many();
 	test_order();
