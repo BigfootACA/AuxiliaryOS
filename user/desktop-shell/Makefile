@@ -37,7 +37,7 @@ target-user-desktop-shell += $(O)/user/desktop-shell/lock.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/session-menu.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/ime-host.c.o
 target-user-desktop-shell += $(O)/user/notification/protocol.c.o
-target-user-desktop-shell += $(O)/user/notification/transport.c.o
+target-user-desktop-shell += $(O)/user/notification/client.c.o
 target-user-desktop-shell += $(O)/user/libgui.so
 target-user-desktop-shell += $(O)/user/liblvgl.so
 

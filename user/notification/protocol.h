@@ -3,21 +3,33 @@
 #ifndef AUXILIARYOS_USER_NOTIFICATION_PROTOCOL_H
 #define AUXILIARYOS_USER_NOTIFICATION_PROTOCOL_H
 
+/*
+ * The notification service, on IPCBUS at NOTIFICATION_BUS_PATH
+ *
+ *   Submit {title, body, app, icon, appIcon, category, hint, urgency,
+ *          timeout, transient, replaceId, output, wait,
+ *          actions: [{name, label}, ...]}
+ *                              {id}; with wait the caller hears Closed
+ *   List {output}              [{id, created, title, body, app, icon,
+ *                              appIcon, urgency, output, actions}, ...],
+ *                              newest first, transient ones left out
+ *   Dismiss {output, id}       closes one shown on output
+ *   Activate {output, id, action}
+ *                              picks one of its actions, which closes it
+ *   Changed                    a channel: {} whenever what List says changes
+ *   Closed                     a channel, to the submitter that waits only:
+ *                              {id, reason: "closed" or "action", action}
+ *
+ * Every answer's status is 0 or a negative errno. Leaving out output means
+ * the service's own display; leaving out anything else, its default.
+ */
+
+#include<ipcbus.h>
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
 
-#define NOTIFICATION_PROTOCOL_MAGIC UINT32_C(0x4e544659)
-#define NOTIFICATION_PROTOCOL_VERSION 3U
-#define NOTIFICATION_PROTOCOL_SUBMIT 1U
-#define NOTIFICATION_PROTOCOL_REPLY 2U
-#define NOTIFICATION_PROTOCOL_LIST 3U
-#define NOTIFICATION_PROTOCOL_DISMISS 4U
-#define NOTIFICATION_PROTOCOL_SNAPSHOT 5U
-#define NOTIFICATION_PROTOCOL_CLOSE 6U
-#define NOTIFICATION_PROTOCOL_ACTIVATE 7U
-
-#define NOTIFICATION_SOCKET_DEFAULT "/tmp/notificationd.sock"
+#define NOTIFICATION_BUS_PATH "/desktop/notifications"
 #define NOTIFICATION_TITLE_MAX 128U
 #define NOTIFICATION_BODY_MAX 512U
 #define NOTIFICATION_APP_MAX 64U
@@ -43,12 +55,7 @@ typedef enum notification_urgency notification_urgency;
 typedef enum notification_close_reason notification_close_reason;
 typedef struct notification_action notification_action;
 typedef struct notification_message notification_message;
-typedef struct notification_wire_action notification_wire_action;
-typedef struct notification_wire_header notification_wire_header;
-typedef struct notification_wire_reply notification_wire_reply;
-typedef struct notification_wire_close notification_wire_close;
 typedef struct notification_summary notification_summary;
-typedef struct notification_wire_snapshot_header notification_wire_snapshot_header;
 
 enum notification_urgency{
 	NOTIFICATION_URGENCY_LOW,
@@ -83,54 +90,6 @@ struct notification_message{
 	notification_action actions[NOTIFICATION_ACTION_MAX];
 };
 
-struct notification_wire_action{
-	uint16_t name_length;
-	uint16_t label_length;
-};
-
-struct notification_wire_header{
-	uint32_t magic;
-	uint16_t version;
-	uint16_t type;
-	uint32_t size;
-	uint32_t flags;
-	uint32_t urgency;
-	int32_t timeout_ms;
-	uint32_t output;
-	uint32_t replace_id;
-	uint16_t title_length;
-	uint16_t body_length;
-	uint16_t app_length;
-	uint16_t icon_length;
-	uint16_t app_icon_length;
-	uint16_t category_length;
-	uint16_t hint_length;
-	uint16_t action_count;
-	uint32_t action_length;
-	uint32_t reserved[3];
-};
-
-struct notification_wire_reply{
-	uint32_t magic;
-	uint16_t version;
-	uint16_t type;
-	uint32_t size;
-	int32_t status;
-	uint32_t id;
-	uint32_t reserved[3];
-};
-
-struct notification_wire_close{
-	uint32_t magic;
-	uint16_t version;
-	uint16_t type;
-	uint32_t size;
-	uint32_t id;
-	uint32_t reason;
-	uint32_t action_index;
-	uint32_t reserved[2];
-};
-
 struct notification_summary{
 	uint64_t created_ms;
 	uint32_t id;
@@ -144,89 +103,54 @@ struct notification_summary{
 	char icon[NOTIFICATION_ICON_MAX+1];
 	char app_icon[NOTIFICATION_ICON_MAX+1];
 	notification_action actions[NOTIFICATION_ACTION_MAX];
-	uint8_t reserved[7];
 };
-
-struct notification_wire_snapshot_header{
-	uint32_t magic;
-	uint16_t version;
-	uint16_t type;
-	uint32_t size;
-	uint32_t output;
-	uint32_t count;
-	uint32_t reserved[3];
-};
-
-#define NOTIFICATION_FRAME_MAX \
-	(sizeof(notification_wire_header)+NOTIFICATION_TITLE_MAX+NOTIFICATION_BODY_MAX+\
-	 NOTIFICATION_APP_MAX+NOTIFICATION_ICON_MAX*2U+NOTIFICATION_CATEGORY_MAX+NOTIFICATION_HINT_MAX+\
-	 NOTIFICATION_ACTION_MAX*(sizeof(notification_wire_action)+\
-	 NOTIFICATION_ACTION_NAME_MAX+NOTIFICATION_ACTION_LABEL_MAX))
-#define NOTIFICATION_RESPONSE_MAX \
-	(sizeof(notification_wire_snapshot_header)+NOTIFICATION_SNAPSHOT_MAX*sizeof(notification_summary))
-
-_Static_assert(sizeof(notification_wire_header)==64,"notification header ABI size mismatch");
-_Static_assert(sizeof(notification_wire_reply)==32,"notification reply ABI size mismatch");
-_Static_assert(sizeof(notification_wire_close)==32,"notification close ABI size mismatch");
-_Static_assert(sizeof(notification_summary)==1328,"notification summary ABI size mismatch");
-_Static_assert(sizeof(notification_wire_snapshot_header)==32,"notification snapshot header ABI size mismatch");
 
 extern void notification_message_init(notification_message*message);
 extern int notification_message_validate(const notification_message*message);
 extern uint32_t notification_default_action(
 	const notification_action*actions,uint32_t count
 );
-extern int notification_protocol_frame_length(
-	const void*frame,size_t available,size_t*length
+
+/* What Submit takes and List answers, as values: a writer's error is sticky, a read is 0 or -1 and errno. */
+extern void notification_message_write(ipcbus_writer*writer,const notification_message*message);
+extern int notification_message_read(ipcbus_view value,notification_message*message);
+extern void notification_summary_write(ipcbus_writer*writer,const notification_summary*summary);
+extern int notification_summary_read(ipcbus_view value,notification_summary*summary);
+/* The output a request names, NOTIFICATION_OUTPUT_DEFAULT when it names none: -1 and errno for a bad one. */
+extern int notification_output_read(ipcbus_view request,uint32_t*output);
+
+/*
+ * The service's methods, called on bus at path (NOTIFICATION_BUS_PATH but
+ * for tests): 0, else -1 and errno, ENOENT when nobody serves them.
+ */
+extern int notification_client_submit(
+	int bus,const char*path,const notification_message*message,uint32_t*id
 );
-extern int notification_protocol_encode(
-	const notification_message*message,void*frame,size_t capacity,size_t*length
-);
-extern int notification_protocol_decode(
-	const void*frame,size_t length,notification_message*message
-);
-extern int notification_protocol_request_encode(
-	uint16_t type,uint32_t output,uint32_t id,notification_wire_header*request
-);
-extern int notification_protocol_request_decode(
-	const void*frame,size_t length,uint16_t*type,uint32_t*output,
+/*
+ * Submits, then waits until the notification closes: action_index is the
+ * action picked, NOTIFICATION_ACTION_NONE for one closed otherwise. EPIPE
+ * when the service goes away first.
+ */
+extern int notification_client_submit_wait(
+	int bus,const char*path,const notification_message*message,
 	uint32_t*id,uint32_t*action_index
 );
-extern int notification_protocol_activate_encode(
-	uint32_t output,uint32_t id,uint32_t action_index,
-	notification_wire_header*request
-);
-extern int notification_protocol_snapshot_encode(
-	uint32_t output,const notification_summary*items,size_t count,
-	void*frame,size_t capacity,size_t*length
-);
-extern int notification_protocol_snapshot_decode(
-	const void*frame,size_t length,uint32_t*output,
-	notification_summary*items,size_t capacity,size_t*count
-);
-extern int notification_protocol_reply_encode(
-	int status,uint32_t id,notification_wire_reply*reply
-);
-extern int notification_protocol_reply_decode(
-	const notification_wire_reply*reply,int*status,uint32_t*id
-);
-extern int notification_protocol_close_encode(
-	uint32_t id,notification_close_reason reason,uint32_t action_index,
-	notification_wire_close*event
-);
-extern int notification_protocol_close_decode(
-	const notification_wire_close*event,uint32_t*id,
-	notification_close_reason*reason,uint32_t*action_index
-);
 extern int notification_client_list(
-	const char*path,uint32_t output,notification_summary*items,
+	int bus,const char*path,uint32_t output,notification_summary*items,
 	size_t capacity,size_t*count
 );
 extern int notification_client_dismiss(
-	const char*path,uint32_t output,uint32_t id
+	int bus,const char*path,uint32_t output,uint32_t id
 );
 extern int notification_client_activate(
-	const char*path,uint32_t output,uint32_t id,uint32_t action_index
+	int bus,const char*path,uint32_t output,uint32_t id,uint32_t action_index
+);
+/*
+ * Hears Changed, and the service coming and going, which changes the list
+ * as much: the subscription's handle, or -1 and errno.
+ */
+extern int notification_client_watch(
+	int bus,const char*path,ipcbus_event_cb callback,void*userdata
 );
 
 #endif

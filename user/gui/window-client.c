@@ -58,27 +58,28 @@ static uint64_t gui_window_now_ms(void){
 
 /*
  * Waits for the window, serving the process's bus meanwhile: what arrives on
- * it is dispatched, and its calls that run out of time fail, then the wait
- * goes on for whatever time is left.
+ * it is dispatched, and its calls that run out of time fail. A callback that
+ * ran ends the wait with nothing from the window, so the caller's loop draws
+ * what it changed; otherwise the wait goes on for whatever time is left.
  */
 static int gui_window_system_wait(void*opaque,int fd,int timeout_ms){
 	uint64_t deadline=timeout_ms>0?gui_window_now_ms()+(uint64_t)timeout_ms:0;
 	(void)opaque;
 	for(;;){
 		struct pollfd ready[2]={{.fd=fd,.events=POLLIN},{.fd=gui_bus_current(),.events=POLLIN}};
-		int left=timeout_ms,result;
+		int left=timeout_ms,result,served=0;
 		if(timeout_ms>0){
 			uint64_t now=gui_window_now_ms();
 			left=now>=deadline?0:(int)(deadline-now);
 		}
 		result=poll(ready,2,gui_bus_wait_limit(left));
 		if(result<0)return result;
-		if(ready[1].fd>=0)(void)gui_bus_dispatch();
+		if(ready[1].fd>=0)served=gui_bus_dispatch();
 		if(ready[0].revents&POLLNVAL){errno=EBADF;return -1;}
 		if(ready[0].revents&POLLIN)return 1;
 		if(ready[0].revents&POLLHUP){errno=EPIPE;return -1;}
 		if(ready[0].revents&POLLERR){errno=EIO;return -1;}
-		if(!left)return 0;
+		if(!left||served>0)return 0;
 	}
 }
 

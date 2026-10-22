@@ -20,11 +20,11 @@ static void notification_main_signal(int signal_number){
 static void notification_daemon_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
-		"Display notifications submitted through a local UNIX socket.\n\n"
+		"Display notifications submitted over the IPC bus.\n\n"
 		"  -d, --display=INDEX  default /dev/windowINDEX (default: 0)\n"
-		"  -s, --socket=PATH    listen on PATH (default: %s)\n"
+		"  -p, --path=PATH      serve at PATH on the bus (default: %s)\n"
 		"      --help           display this help and exit\n",
-		name,NOTIFICATION_SOCKET_DEFAULT
+		name,NOTIFICATION_BUS_PATH
 	);
 }
 
@@ -45,14 +45,14 @@ static int notification_daemon_options(
 	enum{NOTIFICATION_OPT_HELP=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
-		{"socket",required_argument,NULL,'s'},
+		{"path",required_argument,NULL,'p'},
 		{"help",no_argument,NULL,NOTIFICATION_OPT_HELP},
 		{NULL,0,NULL,0},
 	};
 	int option;
-	while((option=getopt_long(argc,argv,"d:s:",options,NULL))!=-1)switch(option){
+	while((option=getopt_long(argc,argv,"d:p:",options,NULL))!=-1)switch(option){
 	case 'd':if(notification_parse_output(optarg,&config->default_output)<0)return -1;break;
-	case 's':if(!optarg[0])return -1;config->socket_path=optarg;break;
+	case 'p':if(optarg[0]!='/')return -1;config->path=optarg;break;
 	case NOTIFICATION_OPT_HELP:notification_daemon_usage(argv[0]);return 1;
 	default:return -1;
 	}

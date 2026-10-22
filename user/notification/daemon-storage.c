@@ -6,38 +6,39 @@
 #include<stdlib.h>
 #include<string.h>
 
-static int notification_client_reserve(notification_daemon*daemon,size_t required){
-	notification_connection*clients;
-	size_t capacity=daemon->client_capacity?:NOTIFICATION_CLIENT_INITIAL_CAPACITY;
-	if(required<=daemon->client_capacity)return 0;
-	while(capacity<required){
-		if(capacity>SIZE_MAX/2U){errno=EOVERFLOW;return -1;}
-		capacity*=2U;
+notification_waiter*notification_waiter_add(notification_daemon*daemon){
+	notification_waiter*waiters,*waiter;
+	size_t capacity=daemon->waiter_capacity?:NOTIFICATION_WAITER_INITIAL_CAPACITY;
+	if(daemon->waiter_count==daemon->waiter_capacity){
+		if(daemon->waiter_capacity){
+			if(capacity>SIZE_MAX/2U){errno=EOVERFLOW;return NULL;}
+			capacity*=2U;
+		}
+		if(capacity>SIZE_MAX/sizeof(*waiters)){errno=EOVERFLOW;return NULL;}
+		waiters=realloc(daemon->waiters,capacity*sizeof(*waiters));
+		if(!waiters)return NULL;
+		daemon->waiters=waiters,daemon->waiter_capacity=capacity;
 	}
-	if(capacity>SIZE_MAX/sizeof(*clients)){errno=EOVERFLOW;return -1;}
-	clients=realloc(daemon->clients,capacity*sizeof(*clients));
-	if(!clients)return -1;
-	for(size_t index=daemon->client_capacity;index<capacity;index++){
-		memset(&clients[index],0,sizeof(clients[index]));
-		clients[index].fd=-1;
-	}
-	daemon->clients=clients,daemon->client_capacity=capacity;
-	return 0;
+	waiter=&daemon->waiters[daemon->waiter_count++];
+	memset(waiter,0,sizeof(*waiter));
+	waiter->close_reason=NOTIFICATION_CLOSE_CLOSED;
+	waiter->action_index=NOTIFICATION_ACTION_NONE;
+	return waiter;
 }
 
-notification_connection*notification_connection_acquire(notification_daemon*daemon){
-	size_t index;
-	for(index=0;index<daemon->client_capacity;index++)
-		if(daemon->clients[index].fd<0)return &daemon->clients[index];
-	if(index==SIZE_MAX){errno=EOVERFLOW;return NULL;}
-	if(notification_client_reserve(daemon,index+1U)<0)return NULL;
-	return &daemon->clients[index];
+void notification_waiter_remove(notification_daemon*daemon,size_t index){
+	if(index>=daemon->waiter_count)return;
+	if(index+1U<daemon->waiter_count)memmove(
+		&daemon->waiters[index],&daemon->waiters[index+1U],
+		(daemon->waiter_count-index-1U)*sizeof(daemon->waiters[0])
+	);
+	daemon->waiter_count--;
 }
 
 static int notification_poll_reserve(notification_daemon*daemon,size_t required){
 	struct pollfd*fds;
 	notification_poll_map*map;
-	size_t capacity=daemon->poll_capacity?:NOTIFICATION_CLIENT_INITIAL_CAPACITY;
+	size_t capacity=daemon->poll_capacity?:NOTIFICATION_POLL_INITIAL_CAPACITY;
 	if(required<=daemon->poll_capacity)return 0;
 	while(capacity<required){
 		if(capacity>SIZE_MAX/2U){errno=EOVERFLOW;return -1;}
@@ -63,11 +64,6 @@ int notification_poll_build(notification_daemon*daemon,size_t*result){
 	size_t required=1,count=0;
 	struct pollfd*fds;
 	notification_poll_map*map;
-	for(size_t index=0;index<daemon->client_capacity;index++)
-		if(daemon->clients[index].fd>=0){
-			if(required==SIZE_MAX){errno=EOVERFLOW;return -1;}
-			required++;
-		}
 	for(size_t index=0;index<daemon->output_count;index++)
 		if(daemon->outputs[index]->active){
 			if(required==SIZE_MAX){errno=EOVERFLOW;return -1;}
@@ -75,17 +71,8 @@ int notification_poll_build(notification_daemon*daemon,size_t*result){
 		}
 	if(notification_poll_reserve(daemon,required)<0)return -1;
 	fds=daemon->poll_fds,map=daemon->poll_map;
-	fds[count]=(struct pollfd){.fd=daemon->listen_fd,.events=POLLIN};
-	map[count++]=(notification_poll_map){.kind=NOTIFICATION_POLL_LISTENER};
-	for(size_t index=0;index<daemon->client_capacity;index++){
-		notification_connection*connection=&daemon->clients[index];
-		if(connection->fd<0)continue;
-		fds[count]=(struct pollfd){
-			.fd=connection->fd,
-			.events=(short)(connection->replying?POLLOUT:POLLIN),
-		};
-		map[count++]=(notification_poll_map){.kind=NOTIFICATION_POLL_CLIENT,.index=index};
-	}
+	fds[count]=(struct pollfd){.fd=daemon->bus,.events=POLLIN};
+	map[count++]=(notification_poll_map){.kind=NOTIFICATION_POLL_BUS};
 	for(size_t index=0;index<daemon->output_count;index++){
 		notification_output*output=daemon->outputs[index];
 		if(!output->active)continue;

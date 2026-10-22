@@ -16,8 +16,9 @@
 #include<sys/window.h>
 
 #define NOTIFICATION_QUEUE_MAX NOTIFICATION_SNAPSHOT_MAX
-#define NOTIFICATION_CLIENT_INITIAL_CAPACITY 16U
-#define NOTIFICATION_LISTEN_BACKLOG 16U
+#define NOTIFICATION_POLL_INITIAL_CAPACITY 8U
+#define NOTIFICATION_WAITER_INITIAL_CAPACITY 4U
+#define NOTIFICATION_ERROR "org.auxiliaryos.notifications.Error."
 #define NOTIFICATION_CARD_HEIGHT 108U
 #define NOTIFICATION_WINDOW_WIDTH 360U
 #define NOTIFICATION_WINDOW_MARGIN 12U
@@ -35,34 +36,23 @@
 typedef struct notification_item notification_item;
 typedef struct notification_model notification_model;
 typedef struct notification_clock_ops notification_clock_ops;
-typedef struct notification_transport_ops notification_transport_ops;
-typedef struct notification_connection notification_connection;
+typedef struct notification_waiter notification_waiter;
 typedef struct notification_output notification_output;
 typedef struct notification_daemon_config notification_daemon_config;
 typedef struct notification_daemon notification_daemon;
 typedef struct notification_accessibility notification_accessibility;
 typedef struct notification_action_target notification_action_target;
-typedef union notification_wire_response notification_wire_response;
 typedef enum notification_poll_kind notification_poll_kind;
 typedef struct notification_poll_map notification_poll_map;
 
 enum notification_poll_kind{
-	NOTIFICATION_POLL_LISTENER,
-	NOTIFICATION_POLL_CLIENT,
+	NOTIFICATION_POLL_BUS,
 	NOTIFICATION_POLL_OUTPUT,
 };
 
 struct notification_poll_map{
 	notification_poll_kind kind;
 	size_t index;
-};
-
-union notification_wire_response{
-	notification_wire_reply reply;
-	notification_wire_close close;
-	notification_wire_snapshot_header snapshot;
-	uint64_t alignment;
-	uint8_t bytes[NOTIFICATION_RESPONSE_MAX];
 };
 
 struct notification_item{
@@ -85,30 +75,12 @@ struct notification_clock_ops{
 	int(*now_ms)(void*opaque,uint64_t*milliseconds);
 };
 
-struct notification_transport_ops{
-	int(*open_server)(void*opaque,const char*path);
-	int(*open_client)(void*opaque,const char*path);
-	int(*accept)(void*opaque,int fd);
-	ssize_t(*read)(void*opaque,int fd,void*buffer,size_t length);
-	ssize_t(*write)(void*opaque,int fd,const void*buffer,size_t length);
-	int(*close)(void*opaque,int fd);
-	int(*wait)(void*opaque,struct pollfd*fds,nfds_t count,int timeout_ms);
-	int(*remove)(void*opaque,const char*path);
-};
-
-struct notification_connection{
-	uint8_t receive[NOTIFICATION_FRAME_MAX];
-	notification_wire_response response;
-	size_t received;
-	size_t expected;
-	size_t sent;
-	size_t response_size;
-	int fd;
-	uint32_t watch_id;
+/* A submitter waiting for its notification to close, told on Closed. */
+struct notification_waiter{
+	uint64_t bus;
+	uint32_t id;
 	notification_close_reason close_reason;
 	uint32_t action_index;
-	bool replying;
-	bool waiting;
 };
 
 struct notification_accessibility{
@@ -149,40 +121,40 @@ struct notification_output{
 struct notification_daemon_config{
 	const notification_clock_ops*clock;
 	void*clock_opaque;
-	const notification_transport_ops*transport;
-	void*transport_opaque;
 	const gui_window_client_ops*window_ops;
 	void*window_opaque;
-	const char*socket_path;
+	/* where on the bus to serve, NOTIFICATION_BUS_PATH unless set */
+	const char*path;
 	unsigned default_output;
 };
 
 struct notification_daemon{
 	notification_model model;
-	notification_connection*clients;
+	notification_summary snapshot[NOTIFICATION_SNAPSHOT_MAX];
+	notification_waiter*waiters;
 	struct pollfd*poll_fds;
 	notification_poll_map*poll_map;
 	notification_output**outputs;
-	size_t client_capacity;
+	size_t waiter_count;
+	size_t waiter_capacity;
 	size_t poll_capacity;
 	size_t output_count;
 	size_t output_capacity;
 	const notification_clock_ops*clock;
 	void*clock_opaque;
-	const notification_transport_ops*transport;
-	void*transport_opaque;
 	const gui_window_client_ops*window_ops;
 	void*window_opaque;
-	const char*socket_path;
-	int listen_fd;
+	const char*path;
+	/* the daemon's own bus, apart from the one its windows' waits serve */
+	int bus;
+	int changed;
+	int closed;
 	bool initialized;
 	bool running;
 	bool dirty;
-	bool socket_owned;
 };
 
 extern const notification_clock_ops notification_posix_clock;
-extern const notification_transport_ops notification_posix_transport;
 
 extern int notification_model_init(notification_model*model,uint32_t default_output);
 extern size_t notification_model_expire(notification_model*model,uint64_t now_ms);
@@ -203,35 +175,6 @@ extern int notification_model_timeout(
 );
 extern bool notification_model_contains(
 	const notification_model*model,uint32_t id
-);
-
-extern int notification_stream_write_all(
-	const notification_transport_ops*ops,void*opaque,int fd,
-	const void*buffer,size_t length
-);
-extern int notification_stream_read_all(
-	const notification_transport_ops*ops,void*opaque,int fd,
-	void*buffer,size_t length
-);
-extern int notification_client_submit(
-	const notification_transport_ops*ops,void*opaque,const char*path,
-	const notification_message*message,uint32_t*id
-);
-extern int notification_client_submit_wait(
-	const notification_transport_ops*ops,void*opaque,const char*path,
-	const notification_message*message,uint32_t*id,uint32_t*action_index
-);
-extern int notification_client_list_with_ops(
-	const notification_transport_ops*ops,void*opaque,const char*path,
-	uint32_t output,notification_summary*items,size_t capacity,size_t*count
-);
-extern int notification_client_dismiss_with_ops(
-	const notification_transport_ops*ops,void*opaque,const char*path,
-	uint32_t output,uint32_t id
-);
-extern int notification_client_activate_with_ops(
-	const notification_transport_ops*ops,void*opaque,const char*path,
-	uint32_t output,uint32_t id,uint32_t action_index
 );
 
 extern notification_output*notification_output_find(
@@ -279,7 +222,8 @@ extern int notification_daemon_step(notification_daemon*daemon,int timeout_ms);
 extern int notification_daemon_activate(
 	notification_daemon*daemon,uint32_t id,uint32_t action_index
 );
-extern notification_connection*notification_connection_acquire(notification_daemon*daemon);
+extern notification_waiter*notification_waiter_add(notification_daemon*daemon);
+extern void notification_waiter_remove(notification_daemon*daemon,size_t index);
 extern int notification_poll_build(notification_daemon*daemon,size_t*result);
 extern int notification_daemon_destroy(notification_daemon*daemon);
 

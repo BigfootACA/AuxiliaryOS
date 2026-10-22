@@ -4,33 +4,22 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<linux/input-event-codes.h>
+#include<signal.h>
 #include<stdio.h>
 #include<string.h>
+#include<unistd.h>
 #include<sys/mman.h>
+#include<sys/wait.h>
 
 #define TEST_WINDOW_FD 70
 #define TEST_WINDOW_WIDTH 480U
 #define TEST_WINDOW_HEIGHT 320U
-#define TEST_DAEMON_LISTEN_FD 56
-#define TEST_DAEMON_CLIENT_FD 57
-#define TEST_DAEMON_MANY_CLIENTS 80U
+#define TEST_BUS_PATH "/test/notifications"
+#define TEST_BUS_ROUNDS 200U
 
-typedef struct notification_test_stream notification_test_stream;
 typedef struct notification_test_window notification_test_window;
-typedef struct notification_test_daemon_transport notification_test_daemon_transport;
-
-struct notification_test_stream{
-	uint8_t input[NOTIFICATION_RESPONSE_MAX];
-	uint8_t output[NOTIFICATION_RESPONSE_MAX];
-	size_t input_size;
-	size_t input_offset;
-	size_t output_size;
-	size_t chunk;
-	unsigned opens;
-	unsigned closes;
-	short wait_revents;
-	bool read_again;
-};
+typedef struct notification_test_reply notification_test_reply;
+typedef struct notification_test_events notification_test_events;
 
 struct notification_test_window{
 	struct window_ioctl_caps caps;
@@ -48,24 +37,27 @@ struct notification_test_window{
 	unsigned moves;
 };
 
-struct notification_test_daemon_transport{
-	uint8_t input[NOTIFICATION_FRAME_MAX];
-	uint8_t output[sizeof(notification_wire_reply)*2];
-	size_t input_size;
-	size_t input_offset;
-	size_t output_size;
-	unsigned client_closes;
-	unsigned server_closes;
-	unsigned removes;
-	size_t accepted;
-	size_t accept_limit;
+/* What an asynchronous call to the daemon answered. */
+struct notification_test_reply{
+	notification_summary items[2];
+	size_t count;
+	int32_t status;
+	uint32_t id;
+	bool done;
+};
+
+/* What a client bus heard on the daemon's channels. */
+struct notification_test_events{
+	unsigned changed;
+	unsigned closed;
+	uint32_t closed_id;
+	int64_t closed_action;
+	char closed_reason[16];
 };
 
 static unsigned failures;
 static notification_model test_model;
-static notification_test_stream test_stream;
 static notification_test_window test_window;
-static notification_test_daemon_transport test_daemon_transport;
 static notification_daemon test_daemon;
 static uint64_t test_daemon_now;
 
@@ -86,45 +78,34 @@ static notification_message test_message(const char*title){
 	return message;
 }
 
+/* Writes what fill writes, then reads it back as one message would arrive. */
+static ipcbus_view test_value(ipcbus_writer*writer,const void**data,size_t*length){
+	if(writer->error||ipcbus_writer_finish(writer,data,length)<0)return (ipcbus_view){0};
+	return ipcbus_view_root(*data,*length,NULL);
+}
+
 static void test_protocol(void){
-	static uint8_t frame[NOTIFICATION_FRAME_MAX];
-	static uint8_t unaligned[NOTIFICATION_FRAME_MAX+1];
-	static uint8_t snapshot_frame[NOTIFICATION_RESPONSE_MAX+1];
-	notification_message source=test_message("Protocol title"),decoded;
-	notification_wire_header*header=(notification_wire_header*)frame;
-	notification_wire_header request;
-	notification_wire_reply reply;
-	notification_wire_close close;
-	static notification_summary summaries[2]={
-		{
-			.created_ms=100,
-			.id=41,
-			.urgency=NOTIFICATION_URGENCY_NORMAL,
-			.output=49,
-			.title="Older",
-			.body="First body",
-			.app="selftest",
-			.icon="terminal",
-			.app_icon="utilities-terminal",
-		},
-		{
-			.created_ms=200,
-			.id=42,
-			.urgency=NOTIFICATION_URGENCY_CRITICAL,
-			.output=49,
-			.title="Newer",
-			.body="Second body",
-			.app="selftest",
-			.icon="settings",
-		},
+	static notification_message source,decoded;
+	static notification_summary decoded_summary;
+	static const notification_summary summary={
+		.created_ms=200,
+		.id=42,
+		.urgency=NOTIFICATION_URGENCY_CRITICAL,
+		.output=49,
+		.action_count=1,
+		.title="Newer",
+		.body="Second body",
+		.app="selftest",
+		.icon="settings",
+		.app_icon="utilities-terminal",
+		.actions={{.name="open",.label="Open"}},
 	};
-	static notification_summary corrupt_summary;
-	static notification_summary decoded_summaries[2];
-	size_t length,expected,count;
-	int status;
-	uint32_t id,output,action_index;
-	notification_close_reason close_reason;
-	uint16_t type;
+	static ipcbus_writer writer;
+	ipcbus_view value;
+	const void*data;
+	size_t length;
+	uint32_t output;
+	source=test_message("Protocol title");
 	source.flags=NOTIFICATION_FLAG_TRANSIENT|NOTIFICATION_FLAG_WAIT;
 	source.urgency=NOTIFICATION_URGENCY_CRITICAL;
 	source.timeout_ms=1234,source.output=49,source.replace_id=9;
@@ -135,125 +116,100 @@ static void test_protocol(void){
 	strlcpy(source.actions[0].label,"Open",sizeof(source.actions[0].label));
 	strlcpy(source.actions[1].name,"later",sizeof(source.actions[1].name));
 	strlcpy(source.actions[1].label,"Later",sizeof(source.actions[1].label));
-	check(notification_protocol_encode(&source,frame,sizeof(frame),&length)==0&&
-		notification_protocol_frame_length(frame,sizeof(*header),&expected)==0&&expected==length&&
-		notification_protocol_decode(frame,length,&decoded)==0&&
+	ipcbus_writer_init(&writer,NULL,0);
+	notification_message_write(&writer,&source);
+	value=test_value(&writer,&data,&length);
+	check(value.at&&notification_message_read(value,&decoded)==0&&
 		!strcmp(decoded.title,source.title)&&!strcmp(decoded.body,source.body)&&
 		!strcmp(decoded.icon,"terminal")&&!strcmp(decoded.app_icon,"utilities-terminal")&&
-		decoded.flags==source.flags&&decoded.output==49&&decoded.replace_id==9&&
+		!strcmp(decoded.category,source.category)&&!strcmp(decoded.hint,source.hint)&&
+		decoded.flags==source.flags&&decoded.urgency==NOTIFICATION_URGENCY_CRITICAL&&
+		decoded.timeout_ms==1234&&decoded.output==49&&decoded.replace_id==9&&
 		decoded.action_count==2&&!strcmp(decoded.actions[0].name,NOTIFICATION_ACTION_DEFAULT)&&
 		!strcmp(decoded.actions[1].label,"Later"),
-		"versioned notification frame round-trips all metadata");
+		"a submitted notification round-trips every field as a bus value");
+	check(notification_output_read(value,&output)==0&&output==49,
+		"the output a request names is read from it");
+	ipcbus_writer_fini(&writer);
 	check(notification_default_action(decoded.actions,decoded.action_count)==0&&
 		notification_default_action(decoded.actions+1,1)==NOTIFICATION_ACTION_NONE,
-		"default notification action is found without changing its protocol index");
-	header->reserved[2]=1;
+		"default notification action is found without changing its index");
+	source=test_message("Defaults");
+	ipcbus_writer_init(&writer,NULL,0);
+	notification_message_write(&writer,&source);
+	value=test_value(&writer,&data,&length);
+	check(value.at&&notification_message_read(value,&decoded)==0&&
+		decoded.output==NOTIFICATION_OUTPUT_DEFAULT&&decoded.timeout_ms==NOTIFICATION_TIMEOUT_DEFAULT&&
+		decoded.urgency==NOTIFICATION_URGENCY_NORMAL&&!decoded.flags&&!decoded.action_count&&
+		notification_output_read(value,&output)==0&&output==NOTIFICATION_OUTPUT_DEFAULT,
+		"what a request leaves out takes its default");
+	ipcbus_writer_fini(&writer);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"title");
+	ipcbus_write_string(&writer,"Loud");
+	ipcbus_write_key(&writer,"urgency");
+	ipcbus_write_string(&writer,"loud");
+	ipcbus_write_map_end(&writer);
+	value=test_value(&writer,&data,&length);
 	errno=0;
-	check(notification_protocol_decode(frame,length,&decoded)<0&&errno==EPROTO,
-		"nonzero reserved header fields are rejected");
-	check(notification_protocol_encode(&source,frame,sizeof(frame),&length)==0,
-		"protocol frame is rebuilt after corruption");
-	header->icon_length=NOTIFICATION_ICON_MAX+1U;
+	check(value.at&&notification_message_read(value,&decoded)<0&&errno==EINVAL,
+		"an urgency that is not low, normal or critical is refused");
+	ipcbus_writer_fini(&writer);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"body");
+	ipcbus_write_string(&writer,"No title");
+	ipcbus_write_map_end(&writer);
+	value=test_value(&writer,&data,&length);
 	errno=0;
-	check(notification_protocol_decode(frame,length,&decoded)<0&&errno==EPROTO,
-		"oversized icon metadata is rejected");
-	check(notification_protocol_encode(&source,frame,sizeof(frame),&length)==0,
-		"protocol frame is rebuilt after icon length corruption");
-	header->version++;
-	check(notification_protocol_decode(frame,length,&decoded)<0&&errno==EPROTO,
-		"foreign protocol versions are rejected");
-	check(notification_protocol_encode(&source,frame,sizeof(frame),&length)==0,
-		"protocol frame is rebuilt after version corruption");
-	memcpy(unaligned+1,frame,length);
-	check(notification_protocol_frame_length(unaligned+1,length,&expected)==0&&
-		expected==length&&notification_protocol_decode(unaligned+1,length,&decoded)==0&&
-		!strcmp(decoded.title,source.title),"unaligned protocol frames decode without typed accesses");
-	frame[sizeof(*header)]=0;
+	check(value.at&&notification_message_read(value,&decoded)<0&&errno==EINVAL,
+		"a notification without a title is refused");
+	ipcbus_writer_fini(&writer);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"title");
+	ipcbus_write_int(&writer,7);
+	ipcbus_write_map_end(&writer);
+	value=test_value(&writer,&data,&length);
 	errno=0;
-	check(notification_protocol_decode(frame,length,&decoded)<0&&errno==EPROTO,
-		"embedded NUL payload bytes are rejected");
+	check(value.at&&notification_message_read(value,&decoded)<0&&errno==EINVAL,
+		"a field of the wrong type is refused");
+	ipcbus_writer_fini(&writer);
+	source=test_message("Same action twice");
+	source.action_count=2;
+	strlcpy(source.actions[0].name,"open",sizeof(source.actions[0].name));
+	strlcpy(source.actions[0].label,"Open",sizeof(source.actions[0].label));
+	source.actions[1]=source.actions[0];
+	ipcbus_writer_init(&writer,NULL,0);
+	notification_message_write(&writer,&source);
+	value=test_value(&writer,&data,&length);
 	errno=0;
-	check(notification_protocol_frame_length(frame,sizeof(*header)-1,&expected)<0&&errno==EAGAIN,
-		"partial headers remain incomplete instead of being accepted");
-	check(notification_protocol_reply_encode(0,42,&reply)==0&&
-		notification_protocol_reply_decode(&reply,&status,&id)==0&&status==0&&id==42,
-		"reply frame carries a validated assigned ID");
-	reply.reserved[0]=1;
-	check(notification_protocol_reply_decode(&reply,&status,&id)<0&&errno==EPROTO,
-		"reply reserved fields are validated");
-	check(notification_protocol_close_encode(
-		42,NOTIFICATION_CLOSE_ACTION,1,&close
-	)==0&&notification_protocol_close_decode(
-		&close,&id,&close_reason,&action_index
-	)==0&&id==42&&close_reason==NOTIFICATION_CLOSE_ACTION&&action_index==1,
-		"close event carries a selected action index");
-	close.action_index=NOTIFICATION_ACTION_NONE;
-	check(notification_protocol_close_decode(
-		&close,&id,&close_reason,&action_index
-	)<0&&errno==EPROTO,"action close event requires a bounded action index");
-	check(notification_protocol_request_encode(
-		NOTIFICATION_PROTOCOL_LIST,49,0,&request
-	)==0&&notification_protocol_frame_length(
-		&request,sizeof(request),&expected
-	)==0&&expected==sizeof(request)&&notification_protocol_request_decode(
-		&request,sizeof(request),&type,&output,&id,&action_index
-	)==0&&type==NOTIFICATION_PROTOCOL_LIST&&output==49&&!id&&
-		action_index==NOTIFICATION_ACTION_NONE,
-		"list request carries only its selected output");
-	check(notification_protocol_request_encode(
-		NOTIFICATION_PROTOCOL_DISMISS,49,42,&request
-	)==0&&notification_protocol_request_decode(
-		&request,sizeof(request),&type,&output,&id,&action_index
-	)==0&&type==NOTIFICATION_PROTOCOL_DISMISS&&output==49&&id==42&&
-		action_index==NOTIFICATION_ACTION_NONE,
-		"dismiss request carries its selected output and notification ID");
-	check(notification_protocol_activate_encode(
-		49,42,1,&request
-	)==0&&notification_protocol_request_decode(
-		&request,sizeof(request),&type,&output,&id,&action_index
-	)==0&&type==NOTIFICATION_PROTOCOL_ACTIVATE&&output==49&&id==42&&
-		action_index==1,
-		"activate request carries its selected output, ID, and action index");
+	check(value.at&&notification_message_read(value,&decoded)<0&&errno==EINVAL,
+		"two actions of one name are refused");
+	ipcbus_writer_fini(&writer);
+	ipcbus_writer_init(&writer,NULL,0);
+	notification_summary_write(&writer,&summary);
+	value=test_value(&writer,&data,&length);
+	check(value.at&&notification_summary_read(value,&decoded_summary)==0&&
+		decoded_summary.id==42&&decoded_summary.created_ms==200&&decoded_summary.output==49&&
+		decoded_summary.urgency==NOTIFICATION_URGENCY_CRITICAL&&!strcmp(decoded_summary.title,"Newer")&&
+		!strcmp(decoded_summary.icon,"settings")&&!strcmp(decoded_summary.app_icon,"utilities-terminal")&&
+		decoded_summary.action_count==1&&!strcmp(decoded_summary.actions[0].label,"Open"),
+		"a listed notification round-trips its summary");
+	ipcbus_writer_fini(&writer);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"title");
+	ipcbus_write_string(&writer,"No id");
+	ipcbus_write_key(&writer,"output");
+	ipcbus_write_int(&writer,49);
+	ipcbus_write_map_end(&writer);
+	value=test_value(&writer,&data,&length);
 	errno=0;
-	check(notification_protocol_request_encode(
-		NOTIFICATION_PROTOCOL_DISMISS,49,0,&request
-	)<0&&errno==EINVAL,"dismiss request rejects the reserved zero ID");
-	check(notification_protocol_snapshot_encode(
-		49,summaries,2,snapshot_frame,sizeof(snapshot_frame),&length
-	)==0&&notification_protocol_snapshot_decode(
-		snapshot_frame,length,&output,decoded_summaries,1,&count
-	)==0&&output==49&&count==2&&decoded_summaries[0].id==41,
-		"snapshot reports its full count while copying only caller capacity");
-	check(!strcmp(decoded_summaries[0].icon,"terminal")&&
-		!strcmp(decoded_summaries[0].app_icon,"utilities-terminal"),
-		"snapshot preserves icon and application-icon metadata");
-	memmove(snapshot_frame+1,snapshot_frame,length);
-	check(notification_protocol_snapshot_decode(
-		snapshot_frame+1,length,&output,decoded_summaries,2,&count
-	)==0&&count==2&&decoded_summaries[1].id==42,
-		"unaligned notification snapshots decode without typed accesses");
-	memcpy(
-		&corrupt_summary,snapshot_frame+1+sizeof(notification_wire_snapshot_header)+
-			sizeof(notification_summary),sizeof(corrupt_summary)
-	);
-	corrupt_summary.output=50;
-	memcpy(
-		snapshot_frame+1+sizeof(notification_wire_snapshot_header)+
-			sizeof(notification_summary),&corrupt_summary,sizeof(corrupt_summary)
-	);
-	errno=0;
-	check(notification_protocol_snapshot_decode(
-		snapshot_frame+1,length,&output,decoded_summaries,2,&count
-	)<0&&errno==EPROTO,"snapshot rejects items from a different output");
-	corrupt_summary.output=49,corrupt_summary.flags=NOTIFICATION_FLAG_WAIT;
-	memcpy(
-		snapshot_frame+1+sizeof(notification_wire_snapshot_header)+
-			sizeof(notification_summary),&corrupt_summary,sizeof(corrupt_summary)
-	);
-	errno=0;
-	check(notification_protocol_snapshot_decode(
-		snapshot_frame+1,length,&output,decoded_summaries,2,&count
-	)<0&&errno==EPROTO,"snapshot rejects the client wait transport flag");
+	check(value.at&&notification_summary_read(value,&decoded_summary)<0&&errno==EPROTO,
+		"a listed notification without an id is refused");
+	ipcbus_writer_fini(&writer);
 }
 
 static bool test_model_has(uint32_t id){
@@ -343,297 +299,13 @@ static void test_snapshot(void){
 		"output-scoped dismissal cannot remove another output's notification");
 }
 
-static int test_stream_open_client(void*opaque,const char*path){
-	notification_test_stream*stream=opaque;
-	if(strcmp(path,"/tmp/test-notification.sock")){errno=EINVAL;return -1;}
-	stream->opens++;
-	return 55;
-}
-
-static int test_stream_open_server(void*opaque,const char*path){
-	(void)opaque,(void)path;
-	errno=ENOTSUP;
-	return -1;
-}
-
-static int test_stream_accept(void*opaque,int fd){
-	(void)opaque,(void)fd;
-	errno=EAGAIN;
-	return -1;
-}
-
-static ssize_t test_stream_read(void*opaque,int fd,void*buffer,size_t length){
-	notification_test_stream*stream=opaque;
-	size_t available,amount;
-	if(fd!=55){errno=EBADF;return -1;}
-	if(stream->read_again){stream->read_again=false;errno=EAGAIN;return -1;}
-	if(stream->input_offset>=stream->input_size)return 0;
-	available=stream->input_size-stream->input_offset;
-	amount=length<available?length:available;
-	if(amount>stream->chunk)amount=stream->chunk;
-	memcpy(buffer,stream->input+stream->input_offset,amount);
-	stream->input_offset+=amount;
-	return (ssize_t)amount;
-}
-
-static ssize_t test_stream_write(void*opaque,int fd,const void*buffer,size_t length){
-	notification_test_stream*stream=opaque;
-	size_t amount=length;
-	if(fd!=55){errno=EBADF;return -1;}
-	if(amount>stream->chunk)amount=stream->chunk;
-	if(amount>sizeof(stream->output)-stream->output_size){errno=ENOSPC;return -1;}
-	memcpy(stream->output+stream->output_size,buffer,amount),stream->output_size+=amount;
-	return (ssize_t)amount;
-}
-
-static int test_stream_close(void*opaque,int fd){
-	notification_test_stream*stream=opaque;
-	if(fd!=55){errno=EBADF;return -1;}
-	stream->closes++;
-	return 0;
-}
-
-static int test_stream_wait(void*opaque,struct pollfd*fds,nfds_t count,int timeout_ms){
-	notification_test_stream*stream=opaque;
-	(void)timeout_ms;
-	for(nfds_t index=0;index<count;index++)
-		fds[index].revents=stream->wait_revents?:fds[index].events;
-	return count?1:0;
-}
-
-static int test_stream_remove(void*opaque,const char*path){
-	(void)opaque,(void)path;
-	return 0;
-}
-
-static const notification_transport_ops test_transport={
-	.open_server=test_stream_open_server,
-	.open_client=test_stream_open_client,
-	.accept=test_stream_accept,
-	.read=test_stream_read,
-	.write=test_stream_write,
-	.close=test_stream_close,
-	.wait=test_stream_wait,
-	.remove=test_stream_remove,
-};
-
-static int test_daemon_open_server(void*opaque,const char*path){
-	(void)opaque;
-	if(strcmp(path,"/tmp/test-daemon.sock")){errno=EINVAL;return -1;}
-	return TEST_DAEMON_LISTEN_FD;
-}
-
-static int test_daemon_open_client(void*opaque,const char*path){
-	(void)opaque,(void)path;
-	errno=ENOTSUP;
-	return -1;
-}
-
-static int test_daemon_accept(void*opaque,int fd){
-	notification_test_daemon_transport*transport=opaque;
-	if(fd!=TEST_DAEMON_LISTEN_FD){errno=EBADF;return -1;}
-	if(transport->accepted>=transport->accept_limit){errno=EAGAIN;return -1;}
-	return TEST_DAEMON_CLIENT_FD+(int)transport->accepted++;
-}
-
-static ssize_t test_daemon_read(void*opaque,int fd,void*buffer,size_t length){
-	notification_test_daemon_transport*transport=opaque;
-	size_t available,amount;
-	if(fd<TEST_DAEMON_CLIENT_FD||(size_t)(fd-TEST_DAEMON_CLIENT_FD)>=transport->accepted){errno=EBADF;return -1;}
-	if(fd!=TEST_DAEMON_CLIENT_FD){errno=EAGAIN;return -1;}
-	if(transport->input_offset>=transport->input_size){errno=EAGAIN;return -1;}
-	available=transport->input_size-transport->input_offset;
-	amount=length<available?length:available;
-	memcpy(buffer,transport->input+transport->input_offset,amount);
-	transport->input_offset+=amount;
-	return (ssize_t)amount;
-}
-
-static ssize_t test_daemon_write(void*opaque,int fd,const void*buffer,size_t length){
-	notification_test_daemon_transport*transport=opaque;
-	if(fd!=TEST_DAEMON_CLIENT_FD){errno=EBADF;return -1;}
-	if(length>sizeof(transport->output)-transport->output_size){errno=ENOSPC;return -1;}
-	memcpy(transport->output+transport->output_size,buffer,length);
-	transport->output_size+=length;
-	return (ssize_t)length;
-}
-
-static int test_daemon_close(void*opaque,int fd){
-	notification_test_daemon_transport*transport=opaque;
-	if(fd>=TEST_DAEMON_CLIENT_FD&&(size_t)(fd-TEST_DAEMON_CLIENT_FD)<transport->accepted)
-		transport->client_closes++;
-	else if(fd==TEST_DAEMON_LISTEN_FD)transport->server_closes++;
-	else{errno=EBADF;return -1;}
-	return 0;
-}
-
-static int test_daemon_wait(void*opaque,struct pollfd*fds,nfds_t count,int timeout_ms){
-	notification_test_daemon_transport*transport=opaque;
-	int ready=0;
-	(void)timeout_ms;
-	for(nfds_t index=0;index<count;index++){
-		fds[index].revents=0;
-		if(fds[index].fd==TEST_DAEMON_LISTEN_FD&&transport->accepted<transport->accept_limit)
-			fds[index].revents=POLLIN;
-		else if(fds[index].fd==TEST_DAEMON_CLIENT_FD){
-			if((fds[index].events&POLLIN)&&transport->input_offset<transport->input_size)
-				fds[index].revents|=POLLIN;
-			if(fds[index].events&POLLOUT)fds[index].revents|=POLLOUT;
-		}
-		if(fds[index].revents)ready++;
-	}
-	return ready;
-}
-
-static int test_daemon_remove(void*opaque,const char*path){
-	notification_test_daemon_transport*transport=opaque;
-	if(strcmp(path,"/tmp/test-daemon.sock")){errno=EINVAL;return -1;}
-	transport->removes++;
-	return 0;
-}
-
 static int test_daemon_clock(void*opaque,uint64_t*milliseconds){
 	(void)opaque;
 	*milliseconds=test_daemon_now;
 	return 0;
 }
 
-static const notification_transport_ops test_daemon_transport_ops={
-	.open_server=test_daemon_open_server,
-	.open_client=test_daemon_open_client,
-	.accept=test_daemon_accept,
-	.read=test_daemon_read,
-	.write=test_daemon_write,
-	.close=test_daemon_close,
-	.wait=test_daemon_wait,
-	.remove=test_daemon_remove,
-};
-
 static const notification_clock_ops test_daemon_clock_ops={.now_ms=test_daemon_clock};
-
-static void test_partial_transport(void){
-	notification_message message=test_message("Transport");
-	notification_wire_reply reply;
-	notification_wire_close closed;
-	static notification_summary source={
-		.created_ms=500,
-		.id=93,
-		.urgency=NOTIFICATION_URGENCY_NORMAL,
-		.output=49,
-		.title="Listed",
-		.body="Listed body",
-		.app="selftest",
-	};
-	static notification_summary listed[2];
-	static notification_message decoded;
-	size_t frame_length,count;
-	uint32_t id=0,output,request_id,selected_action;
-	uint16_t type;
-	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=3;
-	check(notification_protocol_reply_encode(0,77,&reply)==0,"mock reply encodes");
-	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
-	check(notification_client_submit(
-		&test_transport,&test_stream,"/tmp/test-notification.sock",&message,&id
-	)==0&&id==77&&test_stream.opens==1&&test_stream.closes==1&&
-		notification_protocol_frame_length(
-			test_stream.output,test_stream.output_size,&frame_length
-		)==0&&frame_length==test_stream.output_size&&
-		notification_protocol_decode(test_stream.output,frame_length,&decoded)==0&&
-		!strcmp(decoded.title,"Transport"),
-		"client transport handles repeated short reads and writes");
-	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=3;
-	message.action_count=1;
-	strlcpy(message.actions[0].name,"open",sizeof(message.actions[0].name));
-	strlcpy(message.actions[0].label,"Open",sizeof(message.actions[0].label));
-	check(notification_protocol_reply_encode(0,78,&reply)==0&&
-		notification_protocol_close_encode(
-			78,NOTIFICATION_CLOSE_ACTION,0,&closed
-		)==0,
-		"watched submit replies encode");
-	memcpy(test_stream.input,&reply,sizeof(reply));
-	memcpy(test_stream.input+sizeof(reply),&closed,sizeof(closed));
-	test_stream.input_size=sizeof(reply)+sizeof(closed);
-	check(notification_client_submit_wait(
-		&test_transport,&test_stream,"/tmp/test-notification.sock",&message,&id,
-		&selected_action
-	)==0&&id==78&&selected_action==0&&test_stream.opens==1&&test_stream.closes==1&&
-		notification_protocol_decode(
-			test_stream.output,test_stream.output_size,&decoded
-	)==0&&(decoded.flags&NOTIFICATION_FLAG_WAIT),
-		"watched submit waits for the matching close reply");
-	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=2,test_stream.input_size=4;
-	errno=0;
-	check(notification_stream_read_all(
-		&test_transport,&test_stream,55,&reply,sizeof(reply)
-	)<0&&errno==EPIPE,"peer disconnect during a partial reply is reported");
-	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=sizeof(test_stream.input);
-	check(notification_protocol_reply_encode(0,91,&reply)==0,"readable-hangup reply encodes");
-	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
-	test_stream.read_again=true,test_stream.wait_revents=POLLIN|POLLHUP;
-	check(notification_stream_read_all(
-		&test_transport,&test_stream,55,&reply,sizeof(reply)
-	)==0,"readable data is consumed before a simultaneous stream hangup");
-	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=5,test_stream.read_again=true;
-	check(notification_protocol_snapshot_encode(
-		49,&source,1,test_stream.input,sizeof(test_stream.input),&test_stream.input_size
-	)==0&&notification_client_list_with_ops(
-		&test_transport,&test_stream,"/tmp/test-notification.sock",49,
-		listed,2,&count
-	)==0&&count==1&&listed[0].id==93&&notification_protocol_request_decode(
-		test_stream.output,test_stream.output_size,&type,&output,&request_id,
-		&selected_action
-	)==0&&type==NOTIFICATION_PROTOCOL_LIST&&output==49&&!request_id,
-		"list transport handles readiness waits and a variable-length snapshot");
-	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=4;
-	check(notification_protocol_reply_encode(0,93,&reply)==0,
-		"dismiss reply encodes its removed ID");
-	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
-	check(notification_client_dismiss_with_ops(
-		&test_transport,&test_stream,"/tmp/test-notification.sock",49,93
-	)==0&&notification_protocol_request_decode(
-		test_stream.output,test_stream.output_size,&type,&output,&request_id,
-		&selected_action
-	)==0&&type==NOTIFICATION_PROTOCOL_DISMISS&&output==49&&request_id==93,
-		"dismiss transport sends its output-scoped request through short writes");
-	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=4;
-	check(notification_protocol_reply_encode(0,93,&reply)==0,
-		"activate reply encodes its notification ID");
-	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
-	check(notification_client_activate_with_ops(
-		&test_transport,&test_stream,"/tmp/test-notification.sock",49,93,1
-	)==0&&notification_protocol_request_decode(
-		test_stream.output,test_stream.output_size,&type,&output,&request_id,
-		&selected_action
-	)==0&&type==NOTIFICATION_PROTOCOL_ACTIVATE&&output==49&&request_id==93&&
-		selected_action==1,
-		"activate transport sends the output-scoped action request");
-	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=sizeof(test_stream.input);
-	check(notification_protocol_reply_encode(ENOENT,0,&reply)==0,
-		"dismiss error reply encodes without an assigned ID");
-	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
-	errno=0;
-	check(notification_client_dismiss_with_ops(
-		&test_transport,&test_stream,"/tmp/test-notification.sock",49,93
-	)<0&&errno==ENOENT,"dismiss transport propagates the daemon's status");
-	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=sizeof(test_stream.input);
-	source.output=50;
-	check(notification_protocol_snapshot_encode(
-		50,&source,1,test_stream.input,sizeof(test_stream.input),&test_stream.input_size
-	)==0,"mismatched-output snapshot encodes for client validation");
-	errno=0;
-	check(notification_client_list_with_ops(
-		&test_transport,&test_stream,"/tmp/test-notification.sock",49,
-		listed,2,&count
-	)<0&&errno==EPROTO,"list transport rejects a snapshot for another output");
-	memset(&test_stream,0,sizeof(test_stream)),test_stream.chunk=sizeof(test_stream.input);
-	check(notification_protocol_reply_encode(0,94,&reply)==0,
-		"mismatched dismiss reply encodes for client validation");
-	memcpy(test_stream.input,&reply,sizeof(reply)),test_stream.input_size=sizeof(reply);
-	errno=0;
-	check(notification_client_dismiss_with_ops(
-		&test_transport,&test_stream,"/tmp/test-notification.sock",49,93
-	)<0&&errno==EPROTO,"dismiss transport rejects a reply for another ID");
-}
 
 static void test_window_reset(void){
 	memset(&test_window,0,sizeof(test_window));
@@ -756,100 +428,207 @@ static const gui_window_client_ops test_window_ops={
 	.wait=test_window_wait,
 };
 
-static void test_daemon_wait_lifecycle(void){
-	notification_daemon_config config={
-		.clock=&test_daemon_clock_ops,
-		.transport=&test_daemon_transport_ops,
-		.transport_opaque=&test_daemon_transport,
-		.window_ops=&test_window_ops,
-		.window_opaque=&test_window,
-		.socket_path="/tmp/test-daemon.sock",
-		.default_output=49,
-	};
-	notification_message message=test_message("Wait lifecycle");
-	notification_wire_reply submitted;
-	notification_wire_close closed;
-	size_t frame_length;
-	int submitted_status;
-	uint32_t submitted_id,closed_id,action_index;
-	notification_close_reason close_reason;
-	memset(&test_daemon,0,sizeof(test_daemon));
-	memset(&test_daemon_transport,0,sizeof(test_daemon_transport));
-	test_daemon_transport.accept_limit=1;
-	test_window_reset(),test_daemon_now=100;
-	message.timeout_ms=10,message.flags|=NOTIFICATION_FLAG_WAIT;
-	message.action_count=1;
-	strlcpy(message.actions[0].name,"open",sizeof(message.actions[0].name));
-	strlcpy(message.actions[0].label,"Open",sizeof(message.actions[0].label));
-	check(notification_protocol_encode(
-		&message,test_daemon_transport.input,sizeof(test_daemon_transport.input),&frame_length
-	)==0,"wait lifecycle request encodes");
-	test_daemon_transport.input_size=frame_length;
-	check(notification_daemon_init(&test_daemon,&config)==0&&
-		notification_daemon_open(&test_daemon)==0,
-		"wait lifecycle daemon opens its in-memory listener");
-	check(notification_daemon_step(&test_daemon,0)==1&&test_daemon_transport.accepted==1,
-		"wait lifecycle daemon accepts the submitting client");
-	check(notification_daemon_step(&test_daemon,0)==1&&test_daemon.model.count==1&&
-		test_daemon.clients[0].watch_id==test_daemon.model.items[0].id&&
-		!(test_daemon.model.items[0].message.flags&NOTIFICATION_FLAG_WAIT),
-		"wait lifecycle stores the notification without its transport flag");
-	check(notification_daemon_step(&test_daemon,0)==1&&test_daemon.clients[0].waiting&&
-		test_daemon_transport.output_size==sizeof(notification_wire_reply),
-		"wait lifecycle sends the assigned ID and retains the connection");
-	check(notification_daemon_activate(
-		&test_daemon,test_daemon.model.items[0].id,0
-	)==1&&!test_daemon.model.count,"wait lifecycle selects a notification action");
-	check(notification_daemon_step(&test_daemon,0)==1&&
-		test_daemon.clients[0].replying,
-		"wait lifecycle action queues a close reply");
-	check(notification_daemon_step(&test_daemon,0)==1&&test_daemon.clients[0].fd<0&&
-		test_daemon_transport.output_size==sizeof(notification_wire_reply)*2&&
-		test_daemon_transport.client_closes==1,
-		"wait lifecycle sends close confirmation and releases the client");
-	memcpy(&submitted,test_daemon_transport.output,sizeof(submitted));
-	memcpy(&closed,test_daemon_transport.output+sizeof(submitted),sizeof(closed));
-	check(notification_protocol_reply_decode(
-		&submitted,&submitted_status,&submitted_id
-	)==0&&!submitted_status&&notification_protocol_close_decode(
-		&closed,&closed_id,&close_reason,&action_index
-	)==0&&submitted_id==closed_id&&close_reason==NOTIFICATION_CLOSE_ACTION&&
-		action_index==0,
-		"wait lifecycle returns the matching selected action");
-	check(notification_daemon_destroy(&test_daemon)==0&&
-		test_daemon_transport.server_closes==1&&test_daemon_transport.removes==1,
-		"wait lifecycle daemon releases its listener and socket path");
+static const notification_daemon_config test_daemon_config={
+	.clock=&test_daemon_clock_ops,
+	.window_ops=&test_window_ops,
+	.window_opaque=&test_window,
+	.path=TEST_BUS_PATH,
+	.default_output=49,
+};
+
+static void test_done(int bus,int async,const ipcbus_message*message,void*userdata){
+	notification_test_reply*reply=userdata;
+	int64_t id;
+	(void)bus,(void)async;
+	reply->done=true;
+	reply->status=message->error?-message->error:message->status;
+	if(ipcbus_view_int(ipcbus_view_get(message->value,"id"),&id))reply->id=(uint32_t)id;
+	if(ipcbus_view_type(message->value)!=IPCBUS_TYPE_ARRAY)return;
+	reply->count=ipcbus_view_count(message->value);
+	for(size_t index=0;index<reply->count&&index<2;index++)
+		if(notification_summary_read(ipcbus_view_at(message->value,index),&reply->items[index])<0)
+			reply->status=-EPROTO;
 }
 
-static void test_daemon_client_growth(void){
-	notification_daemon_config config={
-		.clock=&test_daemon_clock_ops,
-		.transport=&test_daemon_transport_ops,
-		.transport_opaque=&test_daemon_transport,
-		.socket_path="/tmp/test-daemon.sock",
-		.default_output=49,
-	};
+/* Calls the daemon from client and runs both until it answers; the writer is finished with. */
+static bool test_call(int client,const char*name,ipcbus_writer*writer,notification_test_reply*reply){
+	int call;
+	memset(reply,0,sizeof(*reply));
+	call=writer->error?-1:ipcbus_call_method_async_writer(client,TEST_BUS_PATH,name,writer,test_done,reply);
+	ipcbus_writer_fini(writer);
+	for(unsigned round=0;call>=0&&round<TEST_BUS_ROUNDS&&!reply->done;round++){
+		(void)notification_daemon_step(&test_daemon,5);
+		(void)ipcbus_poll(client,5);
+	}
+	return reply->done;
+}
+
+/* Runs both a few times, for what the daemon sends of its own. */
+static void test_pump(int client){
+	for(unsigned round=0;round<4;round++){
+		(void)notification_daemon_step(&test_daemon,5);
+		(void)ipcbus_poll(client,5);
+	}
+}
+
+static void test_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	notification_test_events*events=userdata;
+	const char*reason;
+	int64_t id;
+	(void)bus,(void)subscription;
+	if(message->type!=IPCBUS_MSG_EVENT)return;
+	/* Changed carries nothing, Closed the id it is about. */
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"id"),&id)){events->changed++;return;}
+	events->closed++,events->closed_id=(uint32_t)id,events->closed_action=-2;
+	(void)ipcbus_view_int(ipcbus_view_get(message->value,"action"),&events->closed_action);
+	reason=ipcbus_view_string(ipcbus_view_get(message->value,"reason"),NULL);
+	strlcpy(events->closed_reason,reason?reason:"",sizeof(events->closed_reason));
+}
+
+static void test_write_target(ipcbus_writer*writer,uint32_t output,uint32_t id,int64_t action){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"output");
+	ipcbus_write_int(writer,output);
+	if(id){
+		ipcbus_write_key(writer,"id");
+		ipcbus_write_int(writer,id);
+	}
+	if(action>=0){
+		ipcbus_write_key(writer,"action");
+		ipcbus_write_int(writer,action);
+	}
+	ipcbus_write_map_end(writer);
+}
+
+static void test_daemon_bus(void){
+	static notification_test_events events;
+	static notification_message message;
+	static notification_test_reply reply;
+	static ipcbus_writer writer;
+	uint32_t id;
+	int client;
+	message=test_message("Bus wait");
+	memset(&test_daemon,0,sizeof(test_daemon)),memset(&events,0,sizeof(events));
+	test_window_reset(),test_daemon_now=100;
+	check(notification_daemon_init(&test_daemon,&test_daemon_config)==0&&
+		notification_daemon_open(&test_daemon)==0&&test_daemon.bus>=0,
+		"the daemon serves its methods and channels on the bus");
+	client=ipcbus_create();
+	check(client>=0&&ipcbus_subscribe(client,TEST_BUS_PATH,"Changed",test_event,&events)>=0&&
+		ipcbus_subscribe(client,TEST_BUS_PATH,"Closed",test_event,&events)>=0,
+		"a client subscribes to the daemon's channels");
+	message.flags|=NOTIFICATION_FLAG_WAIT,message.timeout_ms=0,message.action_count=1;
+	strlcpy(message.actions[0].name,"open",sizeof(message.actions[0].name));
+	strlcpy(message.actions[0].label,"Open",sizeof(message.actions[0].label));
+	ipcbus_writer_init(&writer,NULL,0);
+	notification_message_write(&writer,&message);
+	check(test_call(client,"Submit",&writer,&reply)&&!reply.status&&reply.id&&
+		test_daemon.model.count==1&&!(test_daemon.model.items[0].message.flags&NOTIFICATION_FLAG_WAIT)&&
+		test_daemon.waiter_count==1&&test_daemon.waiters[0].bus==ipcbus_bus_id(client)&&
+		test_daemon.waiters[0].id==reply.id,
+		"Submit answers the id and keeps who waits for it, without storing the wait");
+	id=reply.id;
+	test_pump(client);
+	check(events.changed>=1&&test_window.presents>=1,
+		"a submitted notification is shown and announced on Changed");
+	test_write_target(&writer,49,0,-1);
+	check(test_call(client,"List",&writer,&reply)&&!reply.status&&reply.count==1&&
+		reply.items[0].id==id&&!strcmp(reply.items[0].title,"Bus wait")&&reply.items[0].output==49&&
+		reply.items[0].action_count==1&&!strcmp(reply.items[0].actions[0].name,"open"),
+		"List answers what the output shows");
+	test_write_target(&writer,50,0,-1);
+	check(test_call(client,"List",&writer,&reply)&&!reply.status&&!reply.count,
+		"List of another output is empty");
+	test_write_target(&writer,49,id+100U,-1);
+	check(test_call(client,"Dismiss",&writer,&reply)&&reply.status==-ENOENT,
+		"Dismiss of an id nobody shows fails with ENOENT");
+	test_write_target(&writer,50,id,0);
+	check(test_call(client,"Activate",&writer,&reply)&&reply.status==-ENOENT&&test_daemon.model.count==1,
+		"Activate of a notification shown on another output fails with ENOENT");
+	test_write_target(&writer,49,id,0);
+	check(test_call(client,"Activate",&writer,&reply)&&!reply.status&&reply.id==id&&!test_daemon.model.count,
+		"Activate picks the action and closes the notification");
+	test_pump(client);
+	check(events.closed==1&&events.closed_id==id&&!strcmp(events.closed_reason,"action")&&
+		events.closed_action==0&&!test_daemon.waiter_count,
+		"the submitter hears its notification closed by the action it picked");
+	message=test_message("Bus expiry"),message.flags=NOTIFICATION_FLAG_WAIT,message.timeout_ms=10;
+	ipcbus_writer_init(&writer,NULL,0);
+	notification_message_write(&writer,&message);
+	check(test_call(client,"Submit",&writer,&reply)&&!reply.status&&reply.id,
+		"a notification that runs out is submitted");
+	id=reply.id,test_daemon_now+=10;
+	test_pump(client);
+	check(events.closed==2&&events.closed_id==id&&!strcmp(events.closed_reason,"closed")&&
+		events.closed_action==-1&&!test_daemon.model.count&&!test_daemon.waiter_count,
+		"a notification that ran out closes for its submitter with no action");
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"body");
+	ipcbus_write_string(&writer,"No title");
+	ipcbus_write_map_end(&writer);
+	check(test_call(client,"Submit",&writer,&reply)&&reply.status==-EINVAL&&!test_daemon.model.count,
+		"Submit refuses a notification without a title");
+	check(ipcbus_destroy(client)==0,"the client bus closes");
+	check(notification_daemon_destroy(&test_daemon)==0&&test_daemon.bus<0&&!test_daemon.waiters&&
+		!test_daemon.poll_fds&&!test_daemon.poll_map&&!test_daemon.poll_capacity,
+		"the daemon releases its bus and storage");
 	memset(&test_daemon,0,sizeof(test_daemon));
-	memset(&test_daemon_transport,0,sizeof(test_daemon_transport));
-	test_daemon_transport.accept_limit=TEST_DAEMON_MANY_CLIENTS;
-	check(notification_daemon_init(&test_daemon,&config)==0&&
-		notification_daemon_open(&test_daemon)==0,
-		"client-growth daemon opens its in-memory listener");
-	check(notification_daemon_step(&test_daemon,0)==1&&
-		test_daemon_transport.accepted==TEST_DAEMON_MANY_CLIENTS&&
-		test_daemon.client_capacity>=TEST_DAEMON_MANY_CLIENTS&&
-		test_daemon.clients[0].fd==TEST_DAEMON_CLIENT_FD&&
-		test_daemon.clients[TEST_DAEMON_MANY_CLIENTS-1U].fd==
-			TEST_DAEMON_CLIENT_FD+(int)TEST_DAEMON_MANY_CLIENTS-1,
-		"daemon grows beyond the former sixteen-client limit without dropping connections");
-	check(notification_daemon_step(&test_daemon,0)==1&&
-		test_daemon.poll_capacity>=TEST_DAEMON_MANY_CLIENTS+1U,
-		"poll storage grows to cover every retained client");
-	check(notification_daemon_destroy(&test_daemon)==0&&
-		test_daemon_transport.client_closes==TEST_DAEMON_MANY_CLIENTS&&
-		!test_daemon.clients&&!test_daemon.poll_fds&&!test_daemon.poll_map&&
-		!test_daemon.client_capacity&&!test_daemon.poll_capacity,
-		"client-growth teardown closes every connection and releases dynamic storage");
+	check(notification_daemon_init(&test_daemon,&test_daemon_config)==0&&
+		notification_daemon_open(&test_daemon)==0&&notification_daemon_destroy(&test_daemon)==0,
+		"a daemon closed leaves its path free for the next");
+}
+
+/* The client calls, from a process of their own: they wait for answers the daemon here gives. */
+static int test_client_child(void){
+	static notification_summary items[4];
+	static notification_message message;
+	uint32_t id=0,second=0,action=NOTIFICATION_ACTION_NONE;
+	size_t count=0;
+	int bus=ipcbus_create(),failed=0;
+	if(bus<0)return 64;
+	message=test_message("Child submit");
+	if(notification_client_submit(bus,TEST_BUS_PATH,&message,&id)<0||!id)failed|=1;
+	if(notification_client_list(bus,TEST_BUS_PATH,49,items,4,&count)<0||count!=1||items[0].id!=id)failed|=2;
+	if(notification_client_dismiss(bus,TEST_BUS_PATH,49,id)<0)failed|=4;
+	errno=0;
+	if(notification_client_dismiss(bus,TEST_BUS_PATH,49,id)==0||errno!=ENOENT)failed|=8;
+	message=test_message("Child wait"),message.action_count=1;
+	strlcpy(message.actions[0].name,"open",sizeof(message.actions[0].name));
+	strlcpy(message.actions[0].label,"Open",sizeof(message.actions[0].label));
+	if(notification_client_submit_wait(bus,TEST_BUS_PATH,&message,&second,&action)<0||
+		!second||second==id||action!=0)failed|=16;
+	if(failed)printf("notification client child: failed checks %#x (%s)\n",failed,strerror(errno));
+	return failed;
+}
+
+static void test_client_process(void){
+	bool finished=false;
+	int status=0;
+	pid_t child;
+	memset(&test_daemon,0,sizeof(test_daemon));
+	test_window_reset(),test_daemon_now=100;
+	check(notification_daemon_init(&test_daemon,&test_daemon_config)==0&&
+		notification_daemon_open(&test_daemon)==0,"the daemon for the client calls opens");
+	fflush(stdout);
+	if((child=fork())==0)_exit(test_client_child());
+	check(child>0,"the client process starts");
+	for(unsigned round=0;child>0&&round<TEST_BUS_ROUNDS*10U&&!finished;round++){
+		(void)notification_daemon_step(&test_daemon,5);
+		/* Whoever looks at the notification it waits on picks its action. */
+		for(size_t index=0;index<test_daemon.model.count;index++)
+			if(!strcmp(test_daemon.model.items[index].message.title,"Child wait"))
+				(void)notification_daemon_activate(&test_daemon,test_daemon.model.items[index].id,0);
+		finished=waitpid(child,&status,WNOHANG)==child;
+	}
+	if(child>0&&!finished){
+		(void)kill(child,SIGKILL);
+		(void)waitpid(child,&status,0);
+	}
+	check(finished&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"submit, list, dismiss and a submit that waits for its action work against a running daemon");
+	check(notification_daemon_destroy(&test_daemon)==0,"the daemon for the client calls closes");
 }
 
 static struct window_event test_close_event(notification_output*output,uint32_t type,uint32_t slot,int value){
@@ -1121,12 +900,20 @@ static void test_window_default_action(void){
 
 int main(void){
 	static notification_daemon empty;
+	int quiet[2];
+	/*
+	 * The daemon waits on its windows' descriptors as well as its bus: the
+	 * mock window's is the read end of a pipe nothing is written to.
+	 */
+	if(pipe(quiet)<0||dup2(quiet[0],TEST_WINDOW_FD)<0){
+		printf("notification selftest: pipe: %s\n",strerror(errno));
+		return 1;
+	}
 	test_protocol();
 	test_queue();
 	test_snapshot();
-	test_partial_transport();
-	test_daemon_wait_lifecycle();
-	test_daemon_client_growth();
+	test_daemon_bus();
+	test_client_process();
 	test_output_registry();
 	test_window_stack();
 	test_window_actions();

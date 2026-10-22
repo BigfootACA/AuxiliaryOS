@@ -13,7 +13,7 @@ typedef struct notify_send_options notify_send_options;
 
 struct notify_send_options{
 	notification_message message;
-	const char*socket_path;
+	const char*path;
 	int id_fd;
 	int selected_action_fd;
 	bool print_id;
@@ -41,10 +41,10 @@ static void notify_send_usage(const char*name){
 		"      --selected-action-fd=FD\n"
 		"                             write the selected action name to FD\n"
 		"  -d, --display=INDEX       select /dev/windowINDEX\n"
-		"  -s, --socket=PATH         connect to PATH (default: %s)\n"
+		"      --path=PATH           call the service at PATH on the bus (default: %s)\n"
 		"      --help                display this help and exit\n"
 		"  -v, --version             display version information and exit\n",
-		name,NOTIFICATION_SOCKET_DEFAULT
+		name,NOTIFICATION_BUS_PATH
 	);
 }
 
@@ -192,7 +192,7 @@ static int notify_send_write_action(int fd,const char*name){
 static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 	enum{
 		NOTIFY_OPT_HELP=256,NOTIFY_OPT_ID_FD,NOTIFY_OPT_SELECTED_ACTION_FD,
-		NOTIFY_OPT_ACTIVATION_TOKEN_FD,
+		NOTIFY_OPT_ACTIVATION_TOKEN_FD,NOTIFY_OPT_PATH,
 	};
 	static const struct option long_options[]={
 		{"urgency",required_argument,NULL,'u'},
@@ -211,14 +211,14 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 		{"selected-action-fd",required_argument,NULL,NOTIFY_OPT_SELECTED_ACTION_FD},
 		{"activation-token-fd",required_argument,NULL,NOTIFY_OPT_ACTIVATION_TOKEN_FD},
 		{"display",required_argument,NULL,'d'},
-		{"socket",required_argument,NULL,'s'},
+		{"path",required_argument,NULL,NOTIFY_OPT_PATH},
 		{"help",no_argument,NULL,NOTIFY_OPT_HELP},
 		{"version",no_argument,NULL,'v'},
 		{NULL,0,NULL,0},
 	};
 	int option;
 	opterr=0;
-	while((option=getopt_long(argc,argv,"u:t:a:i:n:c:eh:pr:wA:d:s:v",long_options,NULL))!=-1)switch(option){
+	while((option=getopt_long(argc,argv,"u:t:a:i:n:c:eh:pr:wA:d:v",long_options,NULL))!=-1)switch(option){
 	case 'u':if(notify_send_urgency(optarg,&options->message.urgency)<0)return -1;break;
 	case 't':if(notify_send_timeout(optarg,&options->message.timeout_ms)<0)return -1;break;
 	case 'a':if(notify_send_copy(options->message.app,sizeof(options->message.app),optarg)<0)return -1;break;
@@ -231,7 +231,7 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 			!options->message.replace_id)return -1;
 		break;
 	case 'd':if(notify_send_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&options->message.output)<0)return -1;break;
-	case 's':if(!optarg[0])return -1;options->socket_path=optarg;break;
+	case NOTIFY_OPT_PATH:if(optarg[0]!='/'){errno=EINVAL;return -1;}options->path=optarg;break;
 	case 'i':if(notify_send_copy(options->message.icon,sizeof(options->message.icon),optarg)<0)return -1;break;
 	case 'n':if(notify_send_copy(options->message.app_icon,sizeof(options->message.app_icon),optarg)<0)return -1;break;
 	case 'w':options->wait=true;break;
@@ -242,7 +242,7 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 		break;
 	case NOTIFY_OPT_ACTIVATION_TOKEN_FD:return notify_send_unsupported("--activation-token-fd");
 	case NOTIFY_OPT_HELP:notify_send_usage(argv[0]);return 1;
-	case 'v':printf("notify-send (AuxiliaryOS notification protocol %u)\n",NOTIFICATION_PROTOCOL_VERSION);return 1;
+	case 'v':printf("notify-send (AuxiliaryOS notifications at %s)\n",NOTIFICATION_BUS_PATH);return 1;
 	default:errno=EINVAL;return -1;
 	}
 	if(optind>=argc||argc-optind>2){errno=EINVAL;return -1;}
@@ -255,12 +255,12 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 
 int main(int argc,char**argv){
 	notify_send_options options={
-		.socket_path=NOTIFICATION_SOCKET_DEFAULT,
+		.path=NOTIFICATION_BUS_PATH,
 		.id_fd=-1,
 		.selected_action_fd=-1,
 	};
 	uint32_t id,selected_action=NOTIFICATION_ACTION_NONE;
-	int parsed;
+	int parsed,bus;
 	notification_message_init(&options.message);
 	(void)notify_send_copy(options.message.app,sizeof(options.message.app),"notify-send");
 	parsed=notify_send_parse(argc,argv,&options);
@@ -269,13 +269,14 @@ int main(int argc,char**argv){
 		if(errno!=ENOTSUP)notify_send_usage(argv[0]);
 		return 2;
 	}
+	if((bus=ipcbus_create())<0){
+		fprintf(stderr,"notify-send: bus: %s\n",strerror(errno));
+		return 1;
+	}
 	if(options.wait)parsed=notification_client_submit_wait(
-		&notification_posix_transport,NULL,options.socket_path,&options.message,
-		&id,&selected_action
+		bus,options.path,&options.message,&id,&selected_action
 	);
-	else parsed=notification_client_submit(
-		&notification_posix_transport,NULL,options.socket_path,&options.message,&id
-	);
+	else parsed=notification_client_submit(bus,options.path,&options.message,&id);
 	if(parsed<0){
 		fprintf(stderr,"notify-send: %s\n",strerror(errno));
 		return 1;

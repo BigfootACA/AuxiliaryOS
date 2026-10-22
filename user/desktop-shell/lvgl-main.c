@@ -20,6 +20,7 @@
 #include"task-preview.h"
 #include"battery.h"
 #include<gui/activity.h>
+#include<gui/bus.h>
 #include<gui/font.h>
 #include<gui/style.h>
 #include<gui/lvgl-window.h>
@@ -196,7 +197,9 @@ typedef struct shell_icon_slot{
 typedef struct shell_state{
 	unsigned output;
 	const char*socket_path;
-	const char*notification_socket_path;
+	const char*notification_path;
+	/* Changed on the notification service, or the service coming or going: List again. */
+	bool notifications_due;
 	aux_lv_window*window;
 	aux_lv_window*launcher_window;
 	shell_prefs prefs;
@@ -1900,13 +1903,30 @@ static size_t shell_launcher_selected_app(const shell_state*state){
 	return state->apps.filtered[state->launcher_selection];
 }
 
+static void shell_notifications_changed(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	shell_state*state=userdata;
+	(void)bus,(void)subscription,(void)message;
+	state->notifications_due=true;
+}
+
+static int shell_watch_notifications(shell_state*state){
+	int bus=gui_bus();
+	state->notifications_due=true;
+	if(bus<0)return -1;
+	return notification_client_watch(bus,state->notification_path,shell_notifications_changed,state)<0?-1:0;
+}
+
 static bool shell_poll_notifications(shell_state*state){
-	size_t count;
+	size_t count=0;
 	bool changed;
-	if(notification_client_list(
-		state->notification_socket_path,state->output,state->notification_scratch,
+	int bus;
+	if(!state->notifications_due)return false;
+	state->notifications_due=false;
+	/* A service not there lists nothing, which is what it shows. */
+	if((bus=gui_bus())<0||notification_client_list(
+		bus,state->notification_path,state->output,state->notification_scratch,
 		DESKTOP_SHELL_NOTIFICATION_CAPACITY,&count
-	)<0)return false;
+	)<0)count=0;
 	if(count>DESKTOP_SHELL_NOTIFICATION_CAPACITY)
 		count=DESKTOP_SHELL_NOTIFICATION_CAPACITY;
 	if(desktop_shell_notification_store_merge(
@@ -3230,7 +3250,7 @@ static void shell_dismiss_notif(lv_event_t*event){
 	if(index>=shell_main.notifications.count)return;
 	id=shell_main.notifications.items[index].id;
 	if(notification_client_dismiss(
-		shell_main.notification_socket_path,shell_main.output,id
+		gui_bus(),shell_main.notification_path,shell_main.output,id
 	)<0&&errno!=ENOENT){
 		fprintf(stderr,"desktop-shell: dismiss notification: %s\n",strerror(errno));
 		return;
@@ -3246,7 +3266,7 @@ static int shell_activate_notification_action(
 ){
 	if(!state||!id||action_index>=NOTIFICATION_ACTION_MAX){errno=EINVAL;return -1;}
 	if(notification_client_activate(
-		state->notification_socket_path,state->output,id,action_index
+		gui_bus(),state->notification_path,state->output,id,action_index
 	)<0)return -1;
 	if(desktop_shell_notification_store_dismiss(
 		&state->notifications,id
@@ -3326,7 +3346,7 @@ static void shell_clear_notifs(lv_event_t*event){
 	while(index<shell_main.notifications.count){
 		uint32_t id=shell_main.notifications.items[index].id;
 		if(notification_client_dismiss(
-			shell_main.notification_socket_path,shell_main.output,id
+			gui_bus(),shell_main.notification_path,shell_main.output,id
 		)<0&&errno!=ENOENT){
 			fprintf(stderr,"desktop-shell: dismiss notification: %s\n",strerror(errno));
 			index++;
@@ -5819,7 +5839,7 @@ static int shell_execute_accessibility_command(
 		{
 			uint32_t id=state->notifications.items[index].id;
 			if(notification_client_dismiss(
-				state->notification_socket_path,state->output,id
+				gui_bus(),state->notification_path,state->output,id
 			)<0&&errno!=ENOENT)return -1;
 			if(desktop_shell_notification_store_dismiss(
 				&state->notifications,id
@@ -6135,7 +6155,7 @@ int main(int argc,char**argv){
 	desktop_shell_task_preview_cache_init(&shell_main.task_previews);
 	setvbuf(stderr,NULL,_IONBF,0);
 	desktop_shell_notification_store_init(&shell_main.notifications);
-	shell_main.notification_socket_path=NOTIFICATION_SOCKET_DEFAULT;
+	shell_main.notification_path=NOTIFICATION_BUS_PATH;
 	shell_main.qs_wifi=true;
 	shell_prefs_init(&shell_main.prefs);
 	(void)shell_prefs_load(&shell_main.prefs,NULL);
@@ -6256,6 +6276,8 @@ int main(int argc,char**argv){
 	 * Open them on first show instead.
 	 */
 	aux_lv_window_become_default(shell_main.window);
+	if(shell_watch_notifications(&shell_main)<0)
+		fprintf(stderr,"desktop-shell: notifications: %s\n",strerror(errno));
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&shell_poll_notifications(&shell_main)){
 		shell_refresh_status_bar(&shell_main);
 		if(shell_main.shade_open)shell_refresh_shade(&shell_main);
@@ -6330,8 +6352,13 @@ int main(int argc,char**argv){
 			result=0;
 			continue;
 		}
+		/* The service says when its list changes; the wait above heard it. */
+		if(shell_poll_notifications(&shell_main)&&shell_main.ui_mode==SHELL_MODE_MOBILE){
+			shell_refresh_status_bar(&shell_main);
+			if(shell_main.shade_open)shell_refresh_shade(&shell_main);
+			(void)shell_present_blit(shell_main.window);
+		}
 		if(ms&&ms-last_refresh>=500){
-			bool notifications_changed=shell_poll_notifications(&shell_main);
 			bool battery_changed=shell_poll_battery(&shell_main,ms);
 			if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 				bool changed=shell_update_clock(&shell_main);
@@ -6339,12 +6366,10 @@ int main(int argc,char**argv){
 					!shell_main.shade_open&&shell_refresh_tasks(&shell_main)){
 					shell_refresh_mobile_workspace(&shell_main);
 					changed=true;
-				}else if(notifications_changed||battery_changed){
+				}else if(battery_changed){
 					shell_refresh_status_bar(&shell_main);
 					changed=true;
 				}
-				if(notifications_changed&&shell_main.shade_open)
-					shell_refresh_shade(&shell_main);
 				if(changed)(void)shell_present_blit(shell_main.window);
 			}else{
 				if(shell_wm_due(&shell_main,SHELL_WM_WATCH_TASKS,ms,&shell_main.tasks_poll_after_ms,0))

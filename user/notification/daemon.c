@@ -5,12 +5,22 @@
 #include<limits.h>
 #include<stdlib.h>
 #include<string.h>
+#include<time.h>
 
 #define NOTIFICATION_OUTPUT_INITIAL_CAPACITY 4U
-static bool notification_transport_valid(const notification_transport_ops*ops){
-	return ops&&ops->open_server&&ops->open_client&&ops->accept&&ops->read&&
-		ops->write&&ops->close&&ops->wait&&ops->remove;
+
+static int notification_clock_now(void*opaque,uint64_t*milliseconds){
+	struct timespec time;
+	(void)opaque;
+	if(!milliseconds){errno=EINVAL;return -1;}
+	if(clock_gettime(CLOCK_MONOTONIC,&time)<0)return -1;
+	if(time.tv_sec<0||time.tv_nsec<0||time.tv_nsec>=1000000000){errno=EIO;return -1;}
+	if((uint64_t)time.tv_sec>UINT64_MAX/1000){errno=EOVERFLOW;return -1;}
+	*milliseconds=(uint64_t)time.tv_sec*1000+(uint64_t)time.tv_nsec/1000000;
+	return 0;
 }
+
+const notification_clock_ops notification_posix_clock={.now_ms=notification_clock_now};
 
 notification_output*notification_output_find(
 	notification_daemon*daemon,unsigned index
@@ -73,283 +83,212 @@ int notification_daemon_init(
 	notification_daemon*daemon,const notification_daemon_config*config
 ){
 	const notification_clock_ops*clock;
-	const notification_transport_ops*transport;
 	if(!daemon||!config||config->default_output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	clock=config->clock?:&notification_posix_clock;
-	transport=config->transport?:&notification_posix_transport;
-	if(!clock->now_ms||!notification_transport_valid(transport)){errno=EINVAL;return -1;}
+	if(!clock->now_ms){errno=EINVAL;return -1;}
 	memset(daemon,0,sizeof(*daemon));
 	if(notification_model_init(&daemon->model,config->default_output)<0)return -1;
 	daemon->clock=clock,daemon->clock_opaque=config->clock_opaque;
-	daemon->transport=transport,daemon->transport_opaque=config->transport_opaque;
 	daemon->window_ops=config->window_ops,daemon->window_opaque=config->window_opaque;
-	daemon->socket_path=config->socket_path?:NOTIFICATION_SOCKET_DEFAULT;
-	daemon->listen_fd=-1;
+	daemon->path=config->path?:NOTIFICATION_BUS_PATH;
+	daemon->bus=daemon->changed=daemon->closed=-1;
 	daemon->initialized=true;
 	return 0;
 }
 
-int notification_daemon_open(notification_daemon*daemon){
-	if(!daemon||!daemon->initialized){errno=EINVAL;return -1;}
-	if(daemon->listen_fd>=0){errno=EBUSY;return -1;}
-	daemon->listen_fd=daemon->transport->open_server(daemon->transport_opaque,daemon->socket_path);
-	if(daemon->listen_fd<0)return -1;
-	daemon->running=true,daemon->socket_owned=true;
-	return 0;
-}
+/* ---------------------------------------------------------------- answers */
 
-static void notification_connection_close(
-	notification_daemon*daemon,notification_connection*connection
-){
-	if(connection->fd>=0)
-		(void)daemon->transport->close(daemon->transport_opaque,connection->fd);
-	memset(connection,0,sizeof(*connection));
-	connection->fd=-1;
-}
-
-static int notification_daemon_accept(notification_daemon*daemon){
-	for(;;){
-		notification_connection*connection;
-		int fd=daemon->transport->accept(daemon->transport_opaque,daemon->listen_fd);
-		if(fd<0){
-			if(errno==EINTR)continue;
-			if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
-			return -1;
-		}
-		connection=notification_connection_acquire(daemon);
-		if(!connection){
-			int saved=errno;
-			(void)daemon->transport->close(daemon->transport_opaque,fd);
-			errno=saved;
-			return -1;
-		}
-		memset(connection,0,sizeof(*connection));
-		connection->fd=fd;
+static int32_t notification_reply_error(ipcbus_call*call,int error){
+	const char*name;
+	if(error<=0)error=EPROTO;
+	switch(error){
+		case ENOENT:name=NOTIFICATION_ERROR "NotFound";break;
+		case EINVAL:name=NOTIFICATION_ERROR "InvalidArguments";break;
+		case ENOMEM:name=NOTIFICATION_ERROR "NoMemory";break;
+		default:name=NOTIFICATION_ERROR "Failed";break;
 	}
+	(void)ipcbus_reply_error(call,-error,name,strerror(error));
+	return -error;
 }
 
-static int notification_connection_reply(notification_connection*connection,int status,uint32_t id){
-	if(status<=0)status=EPROTO;
-	if(notification_protocol_reply_encode(status,id,&connection->response.reply)<0)return -1;
-	connection->watch_id=0,connection->waiting=false;
-	connection->close_reason=NOTIFICATION_CLOSE_CLOSED;
-	connection->action_index=NOTIFICATION_ACTION_NONE;
-	connection->replying=true,connection->sent=0;
-	connection->response_size=sizeof(connection->response.reply);
-	return 0;
+static int32_t notification_reply_writer(ipcbus_call*call,ipcbus_writer*writer){
+	int32_t result;
+	if(writer->error)result=notification_reply_error(call,writer->error);
+	else if(ipcbus_reply_writer(call,0,writer)<0)result=-errno;
+	else result=0;
+	ipcbus_writer_fini(writer);
+	return result;
 }
 
-static int notification_connection_success(notification_connection*connection,uint32_t id){
-	if(notification_protocol_reply_encode(0,id,&connection->response.reply)<0)return -1;
-	connection->replying=true,connection->sent=0;
-	connection->response_size=sizeof(connection->response.reply);
-	return 0;
+static int32_t notification_reply_id(ipcbus_call*call,uint32_t id){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");
+	ipcbus_write_int(&writer,id);
+	ipcbus_write_map_end(&writer);
+	return notification_reply_writer(call,&writer);
 }
 
+/* The output a request names, the daemon's own for none. */
 static int notification_request_output(
-	const notification_daemon*daemon,uint32_t requested,uint32_t*output
+	const notification_daemon*daemon,ipcbus_view request,uint32_t*output
 ){
-	if(requested==NOTIFICATION_OUTPUT_DEFAULT)requested=daemon->model.default_output;
-	if(requested>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
-	*output=requested;
+	if(notification_output_read(request,output)<0)return -1;
+	if(*output==NOTIFICATION_OUTPUT_DEFAULT)*output=daemon->model.default_output;
+	if(*output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	return 0;
 }
 
-static int notification_connection_submit(
-	notification_daemon*daemon,notification_connection*connection
-){
+static int notification_request_id(ipcbus_view request,const char*key,uint32_t maximum,uint32_t*value){
+	int64_t number;
+	if(!ipcbus_view_int(ipcbus_view_get(request,key),&number)||number<0||number>maximum){
+		errno=EINVAL;
+		return -1;
+	}
+	*value=(uint32_t)number;
+	return 0;
+}
+
+/* ---------------------------------------------------------------- methods */
+
+static int32_t notification_on_submit(int bus,ipcbus_call*call,const ipcbus_message*request,void*userdata){
+	notification_daemon*daemon=userdata;
 	notification_message message;
-	uint64_t now_ms;
-	uint32_t output;
-	uint32_t id;
 	notification_output*output_state;
+	notification_waiter*waiter=NULL;
+	uint64_t now_ms;
+	uint32_t output,id;
 	bool prepared,wait;
-	if(notification_protocol_decode(connection->receive,connection->expected,&message)<0)
-		return notification_connection_reply(connection,errno,0);
+	(void)bus;
+	if(notification_message_read(request->value,&message)<0)return notification_reply_error(call,errno);
 	wait=message.flags&NOTIFICATION_FLAG_WAIT;
 	message.flags&=~NOTIFICATION_FLAG_WAIT;
-	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0)
-		return notification_connection_reply(connection,errno,0);
+	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0)return notification_reply_error(call,errno);
 	output=message.output==NOTIFICATION_OUTPUT_DEFAULT?daemon->model.default_output:message.output;
+	if(output>WINDOW_OUTPUT_INDEX_MAX)return notification_reply_error(call,EINVAL);
+	/* Room to wait is made first, so a notification shown is always one its submitter hears closing. */
+	if(wait&&!(waiter=notification_waiter_add(daemon)))return notification_reply_error(call,errno);
 	output_state=notification_output_find(daemon,output);
 	prepared=!output_state||!output_state->active;
-	if(notification_output_prepare(daemon,output)<0)
-		return notification_connection_reply(connection,errno,0);
-	if(!(output_state=notification_output_find(daemon,output)))
-		return notification_connection_reply(connection,EIO,0);
-	if(notification_model_submit(&daemon->model,&message,now_ms,&id)<0){
-		int saved=errno;
-		if(prepared)(void)notification_output_disconnect(daemon,output_state);
-		errno=saved;
-		return notification_connection_reply(connection,errno,0);
+	if(notification_output_prepare(daemon,output)<0||!(output_state=notification_output_find(daemon,output))||
+		notification_model_submit(&daemon->model,&message,now_ms,&id)<0){
+		int saved=errno?:EIO;
+		if(output_state&&prepared)(void)notification_output_disconnect(daemon,output_state);
+		if(waiter)notification_waiter_remove(daemon,daemon->waiter_count-1U);
+		return notification_reply_error(call,saved);
 	}
 	daemon->dirty=true;
-	if(wait){
-		connection->watch_id=id;
-		connection->close_reason=NOTIFICATION_CLOSE_CLOSED;
-		connection->action_index=NOTIFICATION_ACTION_NONE;
-	}
-	return notification_connection_success(connection,id);
+	if(waiter)waiter->bus=request->bus,waiter->id=id;
+	return notification_reply_id(call,id);
 }
 
-static int notification_connection_list(
-	notification_daemon*daemon,notification_connection*connection,
-	uint32_t requested_output
-){
-	notification_summary*items=(notification_summary*)(connection->response.bytes+
-		sizeof(notification_wire_snapshot_header));
+static int32_t notification_on_list(int bus,ipcbus_call*call,const ipcbus_message*request,void*userdata){
+	notification_daemon*daemon=userdata;
+	ipcbus_writer writer;
 	uint32_t output;
 	size_t count;
-	if(notification_request_output(daemon,requested_output,&output)<0)
-		return notification_connection_reply(connection,errno,0);
-	count=notification_model_snapshot(
-		&daemon->model,output,items,NOTIFICATION_SNAPSHOT_MAX
-	);
-	if(notification_protocol_snapshot_encode(
-		output,items,count,connection->response.bytes,
-		sizeof(connection->response),&connection->response_size
-	)<0)return notification_connection_reply(connection,errno,0);
-	connection->replying=true,connection->sent=0;
-	return 0;
+	(void)bus;
+	if(notification_request_output(daemon,request->value,&output)<0)return notification_reply_error(call,errno);
+	count=notification_model_snapshot(&daemon->model,output,daemon->snapshot,NOTIFICATION_SNAPSHOT_MAX);
+	if(count>NOTIFICATION_SNAPSHOT_MAX)count=NOTIFICATION_SNAPSHOT_MAX;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	for(size_t index=0;index<count;index++)notification_summary_write(&writer,&daemon->snapshot[index]);
+	ipcbus_write_array_end(&writer);
+	return notification_reply_writer(call,&writer);
 }
 
-static int notification_connection_dismiss(
-	notification_daemon*daemon,notification_connection*connection,
-	uint32_t requested_output,uint32_t id
-){
-	uint32_t output;
-	if(notification_request_output(daemon,requested_output,&output)<0)
-		return notification_connection_reply(connection,errno,0);
-	if(notification_model_dismiss_output(&daemon->model,output,id)<0)
-		return notification_connection_reply(connection,errno,0);
+static int32_t notification_on_dismiss(int bus,ipcbus_call*call,const ipcbus_message*request,void*userdata){
+	notification_daemon*daemon=userdata;
+	uint32_t output,id;
+	(void)bus;
+	if(notification_request_output(daemon,request->value,&output)<0||
+		notification_request_id(request->value,"id",UINT32_MAX,&id)<0||
+		notification_model_dismiss_output(&daemon->model,output,id)<0)
+		return notification_reply_error(call,errno);
 	daemon->dirty=true;
-	return notification_connection_success(connection,id);
+	return notification_reply_id(call,id);
 }
 
-static int notification_connection_activate(
-	notification_daemon*daemon,notification_connection*connection,
-	uint32_t requested_output,uint32_t id,uint32_t action_index
-){
-	uint32_t output;
-	if(notification_request_output(daemon,requested_output,&output)<0)
-		return notification_connection_reply(connection,errno,0);
-	for(size_t index=0;index<daemon->model.count;index++)
-		if(daemon->model.items[index].id==id&&
-			daemon->model.items[index].message.output!=output)
-			return notification_connection_reply(connection,ENOENT,0);
-	if(notification_daemon_activate(daemon,id,action_index)<0)
-		return notification_connection_reply(connection,errno,0);
-	return notification_connection_success(connection,id);
-}
-
-static int notification_connection_dispatch(
-	notification_daemon*daemon,notification_connection*connection
-){
-	notification_wire_header header;
-	uint16_t type;
+static int32_t notification_on_activate(int bus,ipcbus_call*call,const ipcbus_message*request,void*userdata){
+	notification_daemon*daemon=userdata;
 	uint32_t output,id,action_index;
-	memcpy(&header,connection->receive,sizeof(header));
-	if(header.type==NOTIFICATION_PROTOCOL_SUBMIT)
-		return notification_connection_submit(daemon,connection);
-	if(notification_protocol_request_decode(
-		connection->receive,connection->expected,&type,&output,&id,&action_index
-	)<0)return notification_connection_reply(connection,errno,0);
-	if(type==NOTIFICATION_PROTOCOL_LIST)
-		return notification_connection_list(daemon,connection,output);
-	if(type==NOTIFICATION_PROTOCOL_ACTIVATE)
-		return notification_connection_activate(
-			daemon,connection,output,id,action_index
-		);
-	return notification_connection_dismiss(daemon,connection,output,id);
+	(void)bus;
+	if(notification_request_output(daemon,request->value,&output)<0||
+		notification_request_id(request->value,"id",UINT32_MAX,&id)<0||
+		notification_request_id(request->value,"action",NOTIFICATION_ACTION_MAX-1U,&action_index)<0)
+		return notification_reply_error(call,errno);
+	for(size_t index=0;index<daemon->model.count;index++)
+		if(daemon->model.items[index].id==id&&daemon->model.items[index].message.output!=output)
+			return notification_reply_error(call,ENOENT);
+	if(notification_daemon_activate(daemon,id,action_index)<0)return notification_reply_error(call,errno);
+	return notification_reply_id(call,id);
 }
 
-static int notification_connection_read(
-	notification_daemon*daemon,notification_connection*connection
-){
-	while(!connection->replying){
-		size_t capacity=(connection->expected?:sizeof(connection->receive))-connection->received;
-		ssize_t result;
-		if(!capacity)return notification_connection_reply(connection,EMSGSIZE,0);
-		result=daemon->transport->read(
-			daemon->transport_opaque,connection->fd,
-			connection->receive+connection->received,capacity
-		);
-		if(result>0){
-			connection->received+=(size_t)result;
-			if(!connection->expected&&connection->received>=sizeof(notification_wire_header)){
-				if(notification_protocol_frame_length(
-					connection->receive,connection->received,&connection->expected
-				)<0)return notification_connection_reply(connection,errno,0);
-				if(connection->received>connection->expected)
-					return notification_connection_reply(connection,EPROTO,0);
-			}
-			if(connection->expected&&connection->received==connection->expected)
-				return notification_connection_dispatch(daemon,connection);
-			continue;
-		}
-		if(result==0){notification_connection_close(daemon,connection);return 0;}
-		if(errno==EINTR)continue;
-		if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
-		return -1;
+int notification_daemon_open(notification_daemon*daemon){
+	static const struct{
+		const char*name;
+		ipcbus_method_cb callback;
+	}methods[]={
+		{"Submit",notification_on_submit},
+		{"List",notification_on_list},
+		{"Dismiss",notification_on_dismiss},
+		{"Activate",notification_on_activate},
+	};
+	int saved;
+	if(!daemon||!daemon->initialized){errno=EINVAL;return -1;}
+	if(daemon->bus>=0){errno=EBUSY;return -1;}
+	if((daemon->bus=ipcbus_create())<0)return -1;
+	/* The channels first: a method there tells callers the service is up. */
+	if((daemon->changed=ipcbus_create_channel(daemon->bus,daemon->path,"Changed"))<0||
+		(daemon->closed=ipcbus_create_channel(daemon->bus,daemon->path,"Closed"))<0)goto fail;
+	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++)
+		if(ipcbus_create_method(daemon->bus,daemon->path,methods[index].name,methods[index].callback,daemon)<0)
+			goto fail;
+	daemon->running=true;
+	return 0;
+fail:
+	saved=errno;
+	(void)ipcbus_destroy(daemon->bus);
+	daemon->bus=daemon->changed=daemon->closed=-1;
+	errno=saved;
+	return -1;
+}
+
+/* ----------------------------------------------------------------- events */
+
+static void notification_closed_send(notification_daemon*daemon,const notification_waiter*waiter){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");
+	ipcbus_write_int(&writer,waiter->id);
+	ipcbus_write_key(&writer,"reason");
+	ipcbus_write_string(&writer,waiter->close_reason==NOTIFICATION_CLOSE_ACTION?"action":"closed");
+	ipcbus_write_key(&writer,"action");
+	ipcbus_write_int(&writer,waiter->action_index==NOTIFICATION_ACTION_NONE?-1:(int64_t)waiter->action_index);
+	ipcbus_write_map_end(&writer);
+	/* A submitter gone meanwhile has nobody left to tell. */
+	if(!writer.error)(void)ipcbus_send_channel_to_writer(daemon->closed,waiter->bus,&writer);
+	ipcbus_writer_fini(&writer);
+}
+
+static void notification_waiters_refresh(notification_daemon*daemon){
+	for(size_t index=0;index<daemon->waiter_count;){
+		if(notification_model_contains(&daemon->model,daemon->waiters[index].id)){index++;continue;}
+		notification_closed_send(daemon,&daemon->waiters[index]);
+		notification_waiter_remove(daemon,index);
 	}
-	return 0;
 }
 
-static int notification_connection_write(
-	notification_daemon*daemon,notification_connection*connection
-){
-	const uint8_t*response=connection->response.bytes;
-	while(connection->sent<connection->response_size){
-		ssize_t result=daemon->transport->write(
-			daemon->transport_opaque,connection->fd,response+connection->sent,
-			connection->response_size-connection->sent
-		);
-		if(result>0){connection->sent+=(size_t)result;continue;}
-		if(result==0){notification_connection_close(daemon,connection);return 0;}
-		if(errno==EINTR)continue;
-		if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
-		return -1;
-	}
-	if(connection->watch_id&&!connection->waiting){
-		connection->received=0,connection->expected=0,connection->sent=0;
-		connection->response_size=0,connection->replying=false,connection->waiting=true;
-		return 0;
-	}
-	notification_connection_close(daemon,connection);
-	return 0;
-}
-
-static int notification_connection_wait_read(
-	notification_daemon*daemon,notification_connection*connection
-){
-	uint8_t byte;
-	ssize_t result;
-	do result=daemon->transport->read(
-		daemon->transport_opaque,connection->fd,&byte,sizeof(byte)
-	);while(result<0&&errno==EINTR);
-	if(result<0&&(errno==EAGAIN||errno==EWOULDBLOCK))return 0;
-	notification_connection_close(daemon,connection);
-	return 0;
-}
-
-static int notification_connection_close_event(notification_connection*connection){
-	if(notification_protocol_close_encode(
-		connection->watch_id,connection->close_reason,
-		connection->action_index,&connection->response.close
-	)<0)return -1;
-	connection->replying=true,connection->sent=0;
-	connection->response_size=sizeof(connection->response.close);
-	return 0;
-}
-
-static int notification_waiters_refresh(notification_daemon*daemon){
-	for(size_t index=0;index<daemon->client_capacity;index++){
-		notification_connection*connection=&daemon->clients[index];
-		if(connection->fd<0||!connection->waiting||connection->replying||
-			notification_model_contains(&daemon->model,connection->watch_id))continue;
-		if(notification_connection_close_event(connection)<0)return -1;
-	}
-	return 0;
+static void notification_changed_send(notification_daemon*daemon){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_map_end(&writer);
+	if(!writer.error)(void)ipcbus_send_channel_writer(daemon->changed,&writer);
+	ipcbus_writer_fini(&writer);
 }
 
 int notification_daemon_activate(
@@ -361,21 +300,15 @@ int notification_daemon_activate(
 		if(daemon->model.items[index].id==id){item=&daemon->model.items[index];break;}
 	if(!item){errno=ENOENT;return -1;}
 	if(action_index>=item->message.action_count){errno=EINVAL;return -1;}
-	for(size_t index=0;index<daemon->client_capacity;index++){
-		notification_connection*connection=&daemon->clients[index];
-		if(connection->fd<0||connection->watch_id!=id)continue;
-		connection->close_reason=NOTIFICATION_CLOSE_ACTION;
-		connection->action_index=action_index;
+	for(size_t index=0;index<daemon->waiter_count;index++){
+		notification_waiter*waiter=&daemon->waiters[index];
+		if(waiter->id!=id)continue;
+		waiter->close_reason=NOTIFICATION_CLOSE_ACTION;
+		waiter->action_index=action_index;
 	}
 	if(notification_model_dismiss(&daemon->model,id)<0)return -1;
 	daemon->dirty=true;
 	return 1;
-}
-
-static int notification_output_drain(
-	notification_daemon*daemon,notification_output*output
-){
-	return notification_output_poll(daemon,output);
 }
 
 static int notification_poll_dispatch(
@@ -385,30 +318,14 @@ static int notification_poll_dispatch(
 	for(size_t index=0;index<count;index++){
 		short events=fds[index].revents;
 		if(!events)continue;
-		if(map[index].kind==NOTIFICATION_POLL_LISTENER){
-			if(events&POLLIN&&notification_daemon_accept(daemon)<0)return -1;
+		if(map[index].kind==NOTIFICATION_POLL_BUS){
+			if(events&POLLIN&&ipcbus_poll(daemon->bus,0)<0&&errno!=EINTR)return -1;
 			if(events&(POLLERR|POLLHUP|POLLNVAL)){errno=EIO;return -1;}
-			continue;
-		}
-		if(map[index].kind==NOTIFICATION_POLL_CLIENT){
-			notification_connection*connection=&daemon->clients[map[index].index];
-			if(events&POLLIN){
-				int read_result=connection->waiting&&!connection->replying?
-					notification_connection_wait_read(daemon,connection):
-					notification_connection_read(daemon,connection);
-				if(read_result<0)notification_connection_close(daemon,connection);
-			}
-			if(connection->fd>=0&&events&POLLOUT&&notification_connection_write(daemon,connection)<0)
-				notification_connection_close(daemon,connection);
-			if(connection->fd>=0&&events&(POLLERR|POLLNVAL))
-				notification_connection_close(daemon,connection);
-			else if(connection->fd>=0&&events&(POLLHUP|POLLRDHUP)&&!connection->replying)
-				notification_connection_close(daemon,connection);
 			continue;
 		}
 		if(map[index].kind==NOTIFICATION_POLL_OUTPUT){
 			notification_output*output=daemon->outputs[map[index].index];
-			if(events&POLLIN&&notification_output_drain(daemon,output)<0)return -1;
+			if(events&POLLIN&&notification_output_poll(daemon,output)<0)return -1;
 			if(events&(POLLERR|POLLHUP|POLLNVAL)){
 				if(notification_output_disconnect(daemon,output)<0)return -1;
 			}
@@ -421,14 +338,12 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 	uint64_t now_ms;
 	int expiry_timeout,result;
 	size_t count;
-	if(!daemon||!daemon->running||daemon->listen_fd<0){errno=EINVAL;return -1;}
+	if(!daemon||!daemon->running||daemon->bus<0){errno=EINVAL;return -1;}
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0||
 		notification_model_timeout(&daemon->model,now_ms,&expiry_timeout)<0)return -1;
 	if(expiry_timeout>=0&&(timeout_ms<0||expiry_timeout<timeout_ms))timeout_ms=expiry_timeout;
 	if(notification_poll_build(daemon,&count)<0)return -1;
-	do result=daemon->transport->wait(
-		daemon->transport_opaque,daemon->poll_fds,count,timeout_ms
-	);
+	do result=poll(daemon->poll_fds,count,timeout_ms);
 	while(result<0&&errno==EINTR&&daemon->running);
 	if(result<0&&errno==EINTR&&!daemon->running)return 0;
 	if(result<0)return -1;
@@ -437,8 +352,11 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 	)<0)return -1;
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0)return -1;
 	if(notification_model_expire(&daemon->model,now_ms))daemon->dirty=true;
-	if(notification_waiters_refresh(daemon)<0)return -1;
-	if(daemon->dirty&&notification_outputs_refresh(daemon)<0)return -1;
+	notification_waiters_refresh(daemon);
+	if(daemon->dirty){
+		notification_changed_send(daemon);
+		if(notification_outputs_refresh(daemon)<0)return -1;
+	}
 	return daemon->running?1:0;
 }
 
@@ -446,20 +364,13 @@ int notification_daemon_destroy(notification_daemon*daemon){
 	int saved=0;
 	if(!daemon||!daemon->initialized)return 0;
 	daemon->running=false;
-	for(size_t index=0;index<daemon->client_capacity;index++)
-		if(daemon->clients[index].fd>=0)notification_connection_close(daemon,&daemon->clients[index]);
-	free(daemon->clients),free(daemon->poll_fds),free(daemon->poll_map);
-	daemon->clients=NULL,daemon->poll_fds=NULL,daemon->poll_map=NULL;
-	daemon->client_capacity=daemon->poll_capacity=0;
 	notification_outputs_destroy(daemon);
-	if(daemon->listen_fd>=0&&daemon->transport->close(
-		daemon->transport_opaque,daemon->listen_fd
-	)<0)saved=errno;
-	daemon->listen_fd=-1;
-	if(daemon->socket_owned&&daemon->socket_path&&daemon->transport->remove(
-		daemon->transport_opaque,daemon->socket_path
-	)<0&&errno!=ENOENT&&!saved)saved=errno;
-	daemon->initialized=false,daemon->socket_owned=false;
+	free(daemon->waiters),free(daemon->poll_fds),free(daemon->poll_map);
+	daemon->waiters=NULL,daemon->poll_fds=NULL,daemon->poll_map=NULL;
+	daemon->waiter_count=daemon->waiter_capacity=daemon->poll_capacity=0;
+	if(daemon->bus>=0&&ipcbus_destroy(daemon->bus)<0)saved=errno;
+	daemon->bus=daemon->changed=daemon->closed=-1;
+	daemon->initialized=false;
 	if(saved){errno=saved;return -1;}
 	return 0;
 }
