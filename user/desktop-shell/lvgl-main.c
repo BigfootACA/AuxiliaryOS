@@ -972,9 +972,6 @@ static lv_obj_t*shell_create_desktop_top_button(
 				(int32_t)SHELL_TASK_ICON_SIZE
 			);
 			lv_obj_align(image,LV_ALIGN_LEFT_MID,SHELL_PX(8U),0);
-			/* The icons are white glyphs; on a chip they take its text colour, light or dark. */
-			lv_obj_set_style_image_recolor(image,lv_obj_get_style_text_color(button,LV_PART_MAIN),0);
-			lv_obj_set_style_image_recolor_opa(image,LV_OPA_COVER,0);
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
 			lv_obj_add_flag(image,LV_OBJ_FLAG_EVENT_BUBBLE);
 		}else inset=0;
@@ -1630,16 +1627,6 @@ static const lv_image_dsc_t*shell_pool_icon(
 	};
 	slot->valid=true;
 	return &slot->descriptor;
-}
-
-/* The pool first, the built-in bitmaps only if the manager cannot answer. */
-static const lv_image_dsc_t*shell_program_icon(
-	shell_state*state,const char*program,uint32_t size
-){
-	const lv_image_dsc_t*icon=shell_pool_icon(
-		state,gui_icon_name_for_program(program),size
-	);
-	return icon?:shell_icon_for_program(program);
 }
 
 /*
@@ -3769,23 +3756,29 @@ static void shell_gesture_event(lv_event_t*event){
 }
 
 /*
- * A coloured rounded tile behind the glyph. The desktop shortcuts and the
- * mobile home screen share it so one application looks the same in both.
+ * An application's icon at the tile's size. The theme's icons are pictures
+ * of their own and stand bare; only the built-in glyph that stands in when
+ * the theme cannot be read sits on a coloured rounded tile. The desktop
+ * shortcuts and the mobile home screen share it so one application looks
+ * the same in both.
  */
 static lv_obj_t*shell_create_icon_tile(
 	shell_state*state,lv_obj_t*parent,const char*program,
 	uint32_t size,uint32_t image_size
 ){
-	const lv_image_dsc_t*icon;
+	const lv_image_dsc_t*icon=NULL;
+	const lv_image_dsc_t*artwork;
 	lv_obj_t*tile;
 	if(!state||!parent)return NULL;
-	icon=shell_program_icon(state,program,image_size);
+	if((artwork=shell_pool_icon(state,gui_icon_name_for_program(program),size)))
+		icon=artwork,image_size=size;
+	else icon=shell_icon_for_program(program);
 	if(!(tile=lv_obj_create(parent)))return NULL;
 	lv_obj_set_size(tile,(int32_t)size,(int32_t)size);
 	lv_obj_set_style_bg_color(
 		tile,shell_app_color(program,state->theme.accent),0
 	);
-	lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);
+	lv_obj_set_style_bg_opa(tile,artwork?LV_OPA_TRANSP:LV_OPA_COVER,0);
 	/* A rounded square of the app's own colour, as in the Apps drawer; no outline. */
 	lv_obj_set_style_border_width(tile,0,0);
 	lv_obj_set_style_radius(tile,SHELL_PX(12U),0);
@@ -4154,7 +4147,11 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 		const desktop_shell_launcher_app*app=&state->apps.items[app_index];
 		/* An icon over its name, as an app drawer lays them out. */
 		int32_t icon_size=(int32_t)shell_prefs_scale(SHELL_DESKTOP_LAUNCHER_ICON,state->prefs.dpi);
-		const lv_image_dsc_t*icon=shell_program_icon(state,app->program,(uint32_t)icon_size*7U/12U);
+		/* The theme's icon fills its place; the built-in glyph sits smaller on the app's colour. */
+		const lv_image_dsc_t*artwork=shell_pool_icon(
+			state,gui_icon_name_for_program(app->program),(uint32_t)icon_size
+		);
+		const lv_image_dsc_t*icon=artwork?:shell_icon_for_program(app->program);
 		lv_obj_t*button,*image=NULL,*label;
 		uint32_t col=(uint32_t)(slot%columns);
 		uint32_t row=(uint32_t)(slot/columns);
@@ -4185,9 +4182,11 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 			lv_obj_set_size(image,icon_size,icon_size);
 			lv_obj_align(image,LV_ALIGN_TOP_MID,0,top);
 			lv_image_set_inner_align(image,LV_IMAGE_ALIGN_CENTER);
-			lv_obj_set_style_bg_color(image,shell_app_color(app->program,scheme.primary),0);
-			lv_obj_set_style_bg_opa(image,LV_OPA_COVER,0);
-			lv_obj_set_style_radius(image,icon_size*7/24,0);
+			if(!artwork){
+				lv_obj_set_style_bg_color(image,shell_app_color(app->program,scheme.primary),0);
+				lv_obj_set_style_bg_opa(image,LV_OPA_COVER,0);
+				lv_obj_set_style_radius(image,icon_size*7/24,0);
+			}
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
 			shell_harden_chrome(image);
 		}else{

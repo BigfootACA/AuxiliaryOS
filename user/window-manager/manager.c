@@ -687,11 +687,6 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	lv_obj_set_style_border_color(frame->title_cap,surface,0);
 	lv_obj_set_style_border_color(frame->title_body,surface,0);
 	lv_obj_set_style_text_color(frame->title_label,text,0);
-	/* The app icon is a white glyph; it takes the title's colour so a light theme still shows it. */
-	if(frame->app_icon){
-		lv_obj_set_style_image_recolor(frame->app_icon,text,0);
-		lv_obj_set_style_image_recolor_opa(frame->app_icon,LV_OPA_COVER,0);
-	}
 	wm_style_chrome_button(frame->minimize_btn,text,false);
 	wm_style_chrome_button(frame->maximize_btn,text,false);
 	wm_style_chrome_button(frame->close_btn,text,true);

@@ -204,6 +204,36 @@ static int bootmenu_bls_initrd_argument(bootmenu_entry*entry,const char*path){
 	return bootmenu_entry_add_argument(entry,argument);
 }
 
+/*
+ * The distribution's logo, known by its os-release ID or else a word of its
+ * title; Tux for any other Linux.
+ */
+static const char*bootmenu_bls_icon(const char*id,const char*title){
+	static const struct{
+		const char*word;
+		const char*icon;
+	}logos[]={
+		{"arch","distributor-logo-archlinux"},
+		{"ubuntu","distributor-logo-ubuntu"},
+		{"debian","distributor-logo-debian"},
+		{"fedora","distributor-logo-fedora"},
+		{"opensuse","distributor-logo-opensuse"},
+		{"alpine","distributor-logo-alpine"},
+		{"manjaro","distributor-logo-manjaro"},
+		{"linuxmint","distributor-logo-linux-mint"},
+		{"mint","distributor-logo-linux-mint"},
+		{"nixos","distributor-logo-nixos"},
+		{"void","distributor-logo-void"},
+		{"android","distributor-logo-android"},
+	};
+	for(size_t index=0;index<sizeof(logos)/sizeof(*logos);index++){
+		size_t length=strlen(logos[index].word);
+		if((id&&!strncasecmp(id,logos[index].word,length))||(title&&strcasestr(title,logos[index].word)))
+			return logos[index].icon;
+	}
+	return "linux";
+}
+
 static void bootmenu_bls_detail(bootmenu_entry*entry,const bootmenu_volume*volume,const char*file){
 	if(entry->version[0])snprintf(
 		entry->detail,sizeof(entry->detail),"%s · %s %s",entry->version,volume->device,file
@@ -229,6 +259,7 @@ static int bootmenu_bls_type1_entry(
 	strlcpy(entry->version,conf->version,sizeof(entry->version));
 	strlcpy(entry->machine_id,conf->machine_id,sizeof(entry->machine_id));
 	strlcpy(entry->sort_key,conf->sort_key,sizeof(entry->sort_key));
+	entry->icon=bootmenu_bls_icon(conf->sort_key,entry->title);
 	bootmenu_bls_detail(entry,scan->volume,name);
 	if(bootmenu_volume_path(scan->volume,image,entry->path,sizeof(entry->path))<0)goto drop;
 	if(!conf->efi_path[0])
@@ -297,6 +328,7 @@ static int bootmenu_bls_type2(const char*name,void*opaque){
 		sizeof(entry->version)
 	);
 	strlcpy(entry->sort_key,release.image_id[0]?release.image_id:release.id,sizeof(entry->sort_key));
+	entry->icon=bootmenu_bls_icon(release.id,entry->title);
 	bootmenu_bls_detail(entry,scan->volume,name);
 	if(snprintf(entry->path,sizeof(entry->path),"%s",path)>=(int)sizeof(entry->path))
 		scan->list->count--;

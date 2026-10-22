@@ -12,19 +12,21 @@ static const struct{
 	const char*id;
 	const char*title;
 	const char*badge;
+	const char*icon;
 	const char*path;
 }bootmenu_uefi_loaders[]={
-	{"windows","Windows Boot Manager","WIN","/EFI/Microsoft/Boot/bootmgfw.efi"},
+	{"windows","Windows Boot Manager","WIN","distributor-logo-windows","/EFI/Microsoft/Boot/bootmgfw.efi"},
 };
 
 static int bootmenu_uefi_add(
 	bootmenu_list*list,const bootmenu_volume*volume,
-	const char*id,const char*title,const char*badge,const char*path
+	const char*id,const char*title,const char*badge,const char*icon,const char*path
 ){
 	bootmenu_entry*entry;
 	if(!(entry=bootmenu_list_add(list)))return -1;
 	entry->backend=bootmenu_backend_uefi.name;
 	entry->badge=badge;
+	entry->icon=icon;
 	entry->action=BOOTMENU_ACTION_EFI;
 	snprintf(entry->id,sizeof(entry->id),"%s:%s",id,volume->device);
 	snprintf(entry->title,sizeof(entry->title),"%s",title);
@@ -52,13 +54,13 @@ static int bootmenu_uefi_scan(const bootmenu_volume*volumes,size_t count,bootmen
 			if(!bootmenu_volume_has_file(volume,path))continue;
 			if(bootmenu_uefi_add(
 				list,volume,bootmenu_uefi_loaders[loader].id,bootmenu_uefi_loaders[loader].title,
-				bootmenu_uefi_loaders[loader].badge,path
+				bootmenu_uefi_loaders[loader].badge,bootmenu_uefi_loaders[loader].icon,path
 			)<0)return -1;
 			if(fallback&&bootmenu_volume_same_file(volume,BOOTMENU_EFI_DEFAULT,path))fallback=false;
 		}
 		if(!fallback)continue;
 		snprintf(title,sizeof(title),"UEFI OS (%s)",volume->label[0]?volume->label:volume->device);
-		if(bootmenu_uefi_add(list,volume,"uefi",title,NULL,BOOTMENU_EFI_DEFAULT)<0)return -1;
+		if(bootmenu_uefi_add(list,volume,"uefi",title,NULL,"uefi",BOOTMENU_EFI_DEFAULT)<0)return -1;
 	}
 	return 0;
 }

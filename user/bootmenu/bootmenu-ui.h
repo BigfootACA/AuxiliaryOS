@@ -10,6 +10,15 @@
 #include<lvgl.h>
 #include<sys/types.h>
 
+#define BOOTMENU_UI_ICONS 16U
+
+/* An icon the cards share, rasterized once at the cards' size. */
+typedef struct bootmenu_ui_icon{
+	const char*name;
+	gui_image*image;
+	lv_image_dsc_t source;
+}bootmenu_ui_icon;
+
 typedef struct bootmenu_ui{
 	unsigned output;
 	int64_t x;
@@ -37,6 +46,8 @@ typedef struct bootmenu_ui{
 	lv_obj_t*logo;
 	gui_image*logo_image;
 	lv_image_dsc_t logo_source;
+	bootmenu_ui_icon icons[BOOTMENU_UI_ICONS];
+	size_t icon_count;
 	lv_timer_t*countdown;
 	bootmenu_list list;
 	size_t selected;

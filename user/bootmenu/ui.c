@@ -18,6 +18,8 @@
 #define BOOTMENU_ENTRY_MIN_DP 360
 #define BOOTMENU_ENTRY_COLUMNS_MAX 3
 #define BOOTMENU_ENTRY_GAP_DP 12
+/* What an entry starts, pictured at the head of its card. */
+#define BOOTMENU_ENTRY_ICON_DP 40
 #define BOOTMENU_LOGO_DP 64
 /* The menu fading in around the kernel's logo: this many steps, this far apart. */
 #define BOOTMENU_FADE_STEPS 5U
@@ -95,14 +97,50 @@ static void bootmenu_ui_entries_resized(lv_event_t*event){
 	if(ui)bootmenu_ui_layout_entries(ui);
 }
 
-/* AuxiliaryOS itself leads with a home; a disk entry names where it came from at the end. */
+/* The theme's icon for an entry, shared by the cards that show it; NULL when it cannot be read. */
+static const lv_image_dsc_t*bootmenu_ui_icon_source(bootmenu_ui*ui,const char*name){
+	bootmenu_ui_icon*icon;
+	gui_image*image;
+	for(size_t index=0;index<ui->icon_count;index++)
+		if(!strcmp(ui->icons[index].name,name))
+			return ui->icons[index].image?&ui->icons[index].source:NULL;
+	if(ui->icon_count>=BOOTMENU_UI_ICONS)return NULL;
+	icon=&ui->icons[ui->icon_count++];
+	*icon=(bootmenu_ui_icon){.name=name};
+	if(!(image=gui_icon_get(name,(uint32_t)aux_m3_dp(BOOTMENU_ENTRY_ICON_DP))))return NULL;
+	icon->image=image;
+	icon->source=(lv_image_dsc_t){
+		.header={
+			.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_ARGB8888,
+			.w=image->width,.h=image->height,.stride=(uint32_t)image->stride,
+		},
+		.data_size=(uint32_t)image->size,
+		.data=(const uint8_t*)image->pixels,
+	};
+	return &icon->source;
+}
+
+/*
+ * An entry leads with the icon of what it starts, AuxiliaryOS with its own
+ * logo; the glyphs stand in when the theme cannot be read. A disk entry
+ * names where it came from at the end.
+ */
 static lv_obj_t*bootmenu_ui_add_card(bootmenu_ui*ui,const bootmenu_entry*entry){
 	bool builtin=entry->action==BOOTMENU_ACTION_CONTINUE;
 	const char*detail=builtin?gui_i18n_tr(entry->detail):entry->detail;
+	const lv_image_dsc_t*icon=bootmenu_ui_icon_source(
+		ui,builtin?"auxiliaryos-logo":entry->icon?entry->icon:"uefi"
+	);
 	lv_obj_t*card=aux_m3_list_item(
-		ui->entries,builtin?LV_SYMBOL_HOME:LV_SYMBOL_DRIVE,
+		ui->entries,icon?NULL:builtin?LV_SYMBOL_HOME:LV_SYMBOL_DRIVE,
 		builtin?gui_i18n_tr(entry->title):entry->title,detail[0]?detail:NULL
 	);
+	if(icon){
+		lv_obj_t*image=lv_image_create(card);
+		lv_image_set_src(image,icon);
+		lv_obj_remove_flag(image,LV_OBJ_FLAG_CLICKABLE);
+		lv_obj_move_to_index(image,0);
+	}
 	/* A card of its own: the selected one still takes the theme's selected colour. */
 	lv_obj_set_style_bg_color(card,aux_m3_scheme_current()->surface_container,0);
 	lv_obj_set_style_bg_opa(card,LV_OPA_COVER,0);
@@ -477,6 +515,8 @@ void bootmenu_ui_destroy(bootmenu_ui*ui){
 	}
 	free(ui->cards);
 	if(ui->logo_image)gui_image_put(ui->logo_image);
+	for(size_t index=0;index<ui->icon_count;index++)
+		if(ui->icons[index].image)gui_image_put(ui->icons[index].image);
 	bootmenu_list_clear(&ui->list);
 	memset(ui,0,sizeof(*ui));
 }

@@ -55,6 +55,8 @@ typedef struct bootmenu_entry{
 	const char*backend;
 	/* A short mark for the entry's icon; the backend name when unset. */
 	const char*badge;
+	/* The icon theme's name for what the entry starts; a generic disk when unset. */
+	const char*icon;
 	bootmenu_action action;
 	/* Boot Loader Specification ordering. */
 	char sort_key[64];
