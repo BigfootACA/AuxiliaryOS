@@ -26,6 +26,8 @@ extern const lv_font_t*aux_lv_font_normal(void);
 extern const lv_font_t*aux_lv_font_large(void);
 /* The UI face at base_px, a size at SHELL_PREFS_DPI_DEFAULT; made on first use. */
 extern const lv_font_t*aux_lv_font_px(uint32_t base_px);
+/* The monospaced face at base_px, likewise; the UI face where it cannot be made. */
+extern const lv_font_t*aux_lv_font_mono_px(uint32_t base_px);
 
 /* CLIP + width + text on the stock face. Visible glyphs are CPU-blitted Liberation. */
 extern void aux_lv_label_setup_ttf(

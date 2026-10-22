@@ -31,9 +31,16 @@ typedef struct aux_lv_font_sized{
 	aux_lv_font_faces faces;
 }aux_lv_font_sized;
 
+/* The monospaced face, for text whose columns line up. */
+#define AUX_LV_FONT_MONO_MAX 4U
+
+extern const uint8_t aux_gui_font_liberation_mono_ttf[];
+extern const size_t aux_gui_font_liberation_mono_ttf_size;
+
 static aux_lv_font_faces aux_lv_faces[AUX_LV_FONT_FACE_COUNT];
 static const uint32_t aux_lv_font_sizes[AUX_LV_FONT_FACE_COUNT]={14,16,20};
 static aux_lv_font_sized aux_lv_sized[AUX_LV_FONT_SIZED_MAX];
+static aux_lv_font_sized aux_lv_mono[AUX_LV_FONT_MONO_MAX];
 static bool aux_lv_fonts_ready;
 
 static lv_font_t*aux_lv_font_create(
@@ -64,17 +71,20 @@ static void aux_lv_fonts_clear(void){
 		aux_lv_font_faces_delete(&aux_lv_sized[index].faces);
 		aux_lv_sized[index].base=0;
 	}
+	for(unsigned index=0;index<AUX_LV_FONT_MONO_MAX;index++){
+		aux_lv_font_faces_delete(&aux_lv_mono[index].faces);
+		aux_lv_mono[index].base=0;
+	}
 }
 
-/* One size of the UI face, falling back to the CJK face and then the icons. */
-static int aux_lv_font_faces_create(aux_lv_font_faces*faces,uint32_t base){
+/* One size of a face, falling back to the CJK face and then the icons. */
+static int aux_lv_font_faces_create_from(
+	aux_lv_font_faces*faces,const uint8_t*data,size_t length,uint32_t base
+){
 	/* The faces are vector outlines: size them for the process ui dpi. */
 	uint32_t size=shell_prefs_px(base);
 	lv_fs_path_ex_t path;
-	lv_fs_make_path_from_buffer(
-		&path,LV_FS_MEMFS_LETTER,aux_lv_font_liberation_sans_ttf,
-		(uint32_t)aux_lv_font_liberation_sans_ttf_size
-	);
+	lv_fs_make_path_from_buffer(&path,LV_FS_MEMFS_LETTER,data,(uint32_t)length);
 	faces->primary=lv_freetype_font_create(
 		(const char*)&path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
 		size,LV_FREETYPE_FONT_STYLE_NORMAL
@@ -89,6 +99,12 @@ static int aux_lv_font_faces_create(aux_lv_font_faces*faces,uint32_t base){
 	faces->primary->fallback=faces->cjk;
 	faces->cjk->fallback=faces->icons;
 	return 0;
+}
+
+static int aux_lv_font_faces_create(aux_lv_font_faces*faces,uint32_t base){
+	return aux_lv_font_faces_create_from(
+		faces,aux_lv_font_liberation_sans_ttf,aux_lv_font_liberation_sans_ttf_size,base
+	);
 }
 
 int aux_lv_fonts_init(void){
@@ -119,6 +135,21 @@ const lv_font_t*aux_lv_font_px(uint32_t base_px){
 		return sized->faces.primary;
 	}
 	return aux_lv_font_normal();
+}
+
+const lv_font_t*aux_lv_font_mono_px(uint32_t base_px){
+	if(!base_px||aux_lv_fonts_init()<0)return LV_FONT_DEFAULT;
+	for(unsigned index=0;index<AUX_LV_FONT_MONO_MAX;index++){
+		aux_lv_font_sized*sized=&aux_lv_mono[index];
+		if(sized->base==base_px)return sized->faces.primary;
+		if(sized->base)continue;
+		if(aux_lv_font_faces_create_from(
+			&sized->faces,aux_gui_font_liberation_mono_ttf,aux_gui_font_liberation_mono_ttf_size,base_px
+		)<0)break;
+		sized->base=base_px;
+		return sized->faces.primary;
+	}
+	return aux_lv_font_px(base_px);
 }
 
 static bool aux_lv_font_is_stock(const lv_font_t*font){
@@ -188,6 +219,11 @@ void aux_lv_fonts_apply(lv_display_t*display){
 }
 
 const lv_font_t*aux_lv_font_px(uint32_t base_px){
+	(void)base_px;
+	return LV_FONT_DEFAULT;
+}
+
+const lv_font_t*aux_lv_font_mono_px(uint32_t base_px){
 	(void)base_px;
 	return LV_FONT_DEFAULT;
 }
