@@ -51,6 +51,8 @@ target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o
 target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
 target-user-gui-lvgl += $(O)/user/gui/i18n-catalog.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-fonts.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-material.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-material-widgets.c.o
 target-user-gui-lvgl += $(O)/user/gui/utf8.c.o
 target-user-gui-lvgl += $(O)/user/gui/accessibility.c.o
 target-user-gui-lvgl += $(O)/user/gui/window-client.c.o
@@ -69,6 +71,16 @@ target-flags-user-gui-lvgl-window.c.o += \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
 target-flags-user-gui-lvgl-fonts.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-lvgl-material.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-lvgl-material-widgets.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \

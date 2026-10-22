@@ -36,6 +36,11 @@ struct aux_lv_app_host{
 	int64_t y;
 	const char*title;
 	bool once;
+	/*
+	 * LVGL draws the widgets build made and runs their input and timers;
+	 * otherwise blit paints the window and LVGL only lays out the labels.
+	 */
+	bool live;
 	aux_lv_app_build_fn build;
 	aux_lv_app_blit_fn blit;
 	aux_lv_app_click_fn click;

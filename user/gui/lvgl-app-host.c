@@ -3,9 +3,9 @@
 #include<gui/lvgl-app-host.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/lvgl-material.h>
 #include<gui/shell-prefs.h>
 #include<gui/style.h>
-#include<gui/theme.h>
 #include<errno.h>
 #include<signal.h>
 #include<stdio.h>
@@ -72,6 +72,13 @@ static int aux_lv_app_present_now(
 		return -1;
 	}
 	display=lv_obj_get_display(screen);
+	if(host->live){
+		if(display){
+			lv_obj_invalidate(screen);
+			lv_refr_now(display);
+		}
+		return aux_lv_window_present_full(window);
+	}
 	lv_anim_delete_all();
 	aux_lv_app_quiet_textareas(screen);
 	aux_lv_tick(16);
@@ -94,32 +101,24 @@ static int aux_lv_app_present_now(
 	return aux_lv_window_present_full(window);
 }
 
-static lv_color_t aux_lv_app_color(gui_color color){
-	return lv_color_make(color.red,color.green,color.blue);
-}
-
 /*
  * Follow the saved shell theme so a light or high-contrast desktop does not
  * leave every LVGL application painted dark.
  */
 static void aux_lv_app_apply_theme(lv_obj_t*screen,shell_prefs_theme kind){
 	lv_display_t*display=screen?lv_obj_get_display(screen):NULL;
-	gui_theme palette;
-	lv_theme_t*theme;
-	if(!screen)return;
-	gui_theme_select(&palette,kind);
-	if(display){
-		theme=lv_theme_default_init(
-			display,aux_lv_app_color(palette.accent),
-			aux_lv_app_color(palette.focus),
-			kind!=SHELL_PREFS_THEME_LIGHT,aux_lv_font_normal()
-		);
-		if(theme)lv_display_set_theme(display,theme);
-		aux_lv_fonts_apply(display);
-	}
-	lv_obj_set_style_bg_color(screen,aux_lv_app_color(palette.background),0);
-	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
-	lv_obj_set_style_text_color(screen,aux_lv_app_color(palette.foreground),0);
+	if(!display)return;
+	if(!aux_m3_theme_init(display,kind))return;
+	aux_lv_fonts_apply(display);
+	/* The screen took its styles when it was made; give it the new theme's. */
+	lv_theme_apply(screen);
+}
+
+static void aux_lv_app_build(const struct aux_lv_app_host*host,lv_obj_t*screen){
+	lv_display_t*display=lv_obj_get_display(screen);
+	if(display)lv_display_enable_invalidation(display,false);
+	host->build(screen,host->opaque);
+	if(display)lv_display_enable_invalidation(display,host->live);
 }
 
 /* True when the saved theme differs from the one this run last applied. */
@@ -141,12 +140,7 @@ static void aux_lv_app_rebuild(
 	(void)aux_lv_fonts_init();
 	lv_obj_clean(screen);
 	aux_lv_app_apply_theme(screen,prefs.theme);
-	{
-		lv_display_t*display=lv_obj_get_display(screen);
-		if(display)lv_display_enable_invalidation(display,false);
-		host->build(screen,host->opaque);
-		if(display)lv_display_enable_invalidation(display,false);
-	}
+	aux_lv_app_build(host,screen);
 	(void)aux_lv_app_present_now(host,window,screen);
 }
 
@@ -211,12 +205,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	aux_lv_window_set_refresh(window,false);
 	(void)aux_lv_fonts_init();
 	aux_lv_app_apply_theme(screen,prefs.theme);
-	{
-		lv_display_t*display=lv_obj_get_display(screen);
-		if(display)lv_display_enable_invalidation(display,false);
-		host->build(screen,host->opaque);
-		if(display)lv_display_enable_invalidation(display,false);
-	}
+	aux_lv_app_build(host,screen);
 	fprintf(stderr,"lvgl-app: built %s\n",host->title);
 	if(aux_lv_app_present_now(host,window,screen)<0){
 		int saved=errno;
@@ -228,12 +217,17 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	rendered_generation=client->mapped_info.generation;
 	(void)gui_window_client_set_visible(aux_lv_window_client(window),true,1);
 	fprintf(stderr,"lvgl-app: first present %s\n",host->title);
+	if(host->live)aux_lv_window_set_refresh(window,true);
 	if(host->once){
 		result=0;
 	}else{
 		int32_t click_x=0,click_y=0;
 		while(!aux_lv_app_stopping){
-			if(aux_lv_window_idle(window,50)<0){result=-1;break;}
+			/* A live window also renders and runs its timers while it waits. */
+			if((host->live?aux_lv_window_poll(window,50):aux_lv_window_idle(window,50))<0){
+				result=-1;
+				break;
+			}
 			/* Closing the window from its frame ends the app as quitting does. */
 			if(!aux_lv_window_alive(window)){result=0;break;}
 			client=aux_lv_window_client(window);

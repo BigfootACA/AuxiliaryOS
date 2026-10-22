@@ -1,0 +1,177 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * A Material 3 look for LVGL applications. The colour roles come from tonal
+ * palettes grown out of the shell accent for the saved light, dark or high
+ * contrast preference, and the theme styles every stock widget with them.
+ * Plain containers stay invisible, so a layout box never looks like a card;
+ * the helpers below build the components that Material names, on top of the
+ * stock widgets, so an application describes what a control is and the theme
+ * decides how it looks.
+ */
+
+#ifndef AUXILIARYOS_GUI_LVGL_MATERIAL_H
+#define AUXILIARYOS_GUI_LVGL_MATERIAL_H
+
+#include<gui/shell-prefs.h>
+#include<lvgl.h>
+#include<stdbool.h>
+#include<stdint.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+typedef struct aux_m3_scheme aux_m3_scheme;
+
+struct aux_m3_scheme{
+	lv_color_t primary;
+	lv_color_t on_primary;
+	lv_color_t primary_container;
+	lv_color_t on_primary_container;
+	lv_color_t secondary;
+	lv_color_t secondary_container;
+	lv_color_t on_secondary_container;
+	lv_color_t tertiary_container;
+	lv_color_t on_tertiary_container;
+	lv_color_t error;
+	lv_color_t on_error;
+	lv_color_t error_container;
+	lv_color_t on_error_container;
+	lv_color_t surface;
+	lv_color_t on_surface;
+	lv_color_t on_surface_variant;
+	lv_color_t surface_container_lowest;
+	lv_color_t surface_container_low;
+	lv_color_t surface_container;
+	lv_color_t surface_container_high;
+	lv_color_t surface_container_highest;
+	lv_color_t inverse_surface;
+	lv_color_t inverse_on_surface;
+	lv_color_t outline;
+	lv_color_t outline_variant;
+	lv_color_t scrim;
+	bool dark;
+};
+
+/* The scheme for a saved preference, grown from that palette's accent. */
+extern void aux_m3_scheme_for(aux_m3_scheme*scheme,shell_prefs_theme kind);
+/* One tone (0 black .. 100 white) of the hue and chroma of a seed colour. */
+extern lv_color_t aux_m3_tone(lv_color_t seed,uint8_t tone,uint8_t chroma_percent);
+
+/* Builds and applies the theme to a display; the scheme stays current for the helpers. */
+extern lv_theme_t*aux_m3_theme_init(lv_display_t*display,shell_prefs_theme kind);
+extern const aux_m3_scheme*aux_m3_scheme_current(void);
+/* A length given at SHELL_PREFS_DPI_DEFAULT, as the theme scales it. */
+extern int32_t aux_m3_dp(int32_t dp);
+
+typedef enum aux_m3_button_kind{
+	AUX_M3_BUTTON_FILLED,
+	AUX_M3_BUTTON_TONAL,
+	AUX_M3_BUTTON_OUTLINED,
+	AUX_M3_BUTTON_TEXT,
+	AUX_M3_BUTTON_ELEVATED,
+	/* A round icon-only button, as on an app bar. */
+	AUX_M3_BUTTON_ICON,
+	AUX_M3_BUTTON_ERROR,
+}aux_m3_button_kind;
+
+typedef enum aux_m3_text_role{
+	AUX_M3_TEXT_HEADLINE,
+	AUX_M3_TEXT_TITLE,
+	AUX_M3_TEXT_TITLE_MEDIUM,
+	AUX_M3_TEXT_BODY,
+	AUX_M3_TEXT_BODY_SMALL,
+	AUX_M3_TEXT_LABEL,
+}aux_m3_text_role;
+
+typedef enum aux_m3_card_kind{
+	AUX_M3_CARD_FILLED,
+	AUX_M3_CARD_OUTLINED,
+	AUX_M3_CARD_ELEVATED,
+}aux_m3_card_kind;
+
+/* Text in one typographic role, coloured for the surface it sits on. */
+extern lv_obj_t*aux_m3_text(lv_obj_t*parent,aux_m3_text_role role,const char*text);
+extern void aux_m3_text_set_role(lv_obj_t*label,aux_m3_text_role role);
+/* Muted text, for supporting lines and captions. */
+extern void aux_m3_text_set_variant(lv_obj_t*label);
+
+/* A button of one kind; icon is an LV_SYMBOL_* string or NULL, label may be NULL. */
+extern lv_obj_t*aux_m3_button(
+	lv_obj_t*parent,aux_m3_button_kind kind,const char*icon,const char*label
+);
+extern void aux_m3_button_set_kind(lv_obj_t*button,aux_m3_button_kind kind);
+/* The label of a button aux_m3_button made, to change its text. */
+extern lv_obj_t*aux_m3_button_label(lv_obj_t*button);
+
+extern lv_obj_t*aux_m3_card(lv_obj_t*parent,aux_m3_card_kind kind);
+
+/*
+ * A top app bar: an optional navigation icon, the title, and a row on the
+ * right that aux_m3_app_bar_action fills. The bar is a flex row child of the
+ * parent, which should be a flex column.
+ */
+extern lv_obj_t*aux_m3_app_bar(lv_obj_t*parent,const char*navigation_icon,const char*title);
+extern lv_obj_t*aux_m3_app_bar_navigation(lv_obj_t*bar);
+extern lv_obj_t*aux_m3_app_bar_title(lv_obj_t*bar);
+extern lv_obj_t*aux_m3_app_bar_action(lv_obj_t*bar,const char*icon,const char*label);
+
+/* A scrolling column that fills the rest of a flex column parent. */
+extern lv_obj_t*aux_m3_page(lv_obj_t*parent);
+
+/*
+ * A list item: leading icon (or NULL), headline, supporting text (or NULL),
+ * and a trailing slot aux_m3_list_item_trailing returns for a switch, value
+ * or chevron. The item is clickable; one-line and two-line heights follow
+ * Material. A list is any flex column; aux_m3_list gives one on a surface.
+ */
+extern lv_obj_t*aux_m3_list(lv_obj_t*parent);
+extern lv_obj_t*aux_m3_list_item(
+	lv_obj_t*parent,const char*icon,const char*headline,const char*supporting
+);
+extern lv_obj_t*aux_m3_list_item_trailing(lv_obj_t*item);
+extern void aux_m3_list_item_set_supporting(lv_obj_t*item,const char*supporting);
+extern void aux_m3_list_item_set_headline(lv_obj_t*item,const char*headline);
+/* Trailing text, such as the current value of a setting. */
+extern lv_obj_t*aux_m3_list_item_value(lv_obj_t*item,const char*value);
+/* A trailing switch that the whole item toggles. */
+extern lv_obj_t*aux_m3_list_item_switch(lv_obj_t*item,bool checked);
+/* A chevron, for an item that opens another page. */
+extern lv_obj_t*aux_m3_list_item_chevron(lv_obj_t*item);
+/* Marks the item as the chosen one of a group, as a selected radio row is. */
+extern void aux_m3_list_item_set_selected(lv_obj_t*item,bool selected);
+
+/* A section heading above a group of items. */
+extern lv_obj_t*aux_m3_section(lv_obj_t*parent,const char*title);
+extern lv_obj_t*aux_m3_divider(lv_obj_t*parent);
+
+/* A filter or assist chip; checkable when it filters. */
+extern lv_obj_t*aux_m3_chip(lv_obj_t*parent,const char*icon,const char*label,bool checkable);
+
+/* An outlined single-line text field with a floating label above it. */
+extern lv_obj_t*aux_m3_text_field(lv_obj_t*parent,const char*label,const char*placeholder);
+extern lv_obj_t*aux_m3_text_field_input(lv_obj_t*field);
+
+/*
+ * A standard navigation drawer for wide windows: a column of destinations,
+ * each an icon beside a label, with the active one on a pill. The drawer sits
+ * as a row child next to the content.
+ */
+extern lv_obj_t*aux_m3_nav_drawer(lv_obj_t*parent);
+extern lv_obj_t*aux_m3_nav_drawer_item(lv_obj_t*drawer,const char*icon,const char*label);
+extern void aux_m3_nav_drawer_select(lv_obj_t*drawer,lv_obj_t*item);
+
+/* A tab row of the primary kind; returns the tab view. */
+extern lv_obj_t*aux_m3_tabs(lv_obj_t*parent);
+
+/* A dialog; parent NULL makes it modal over a scrim on the active screen. */
+extern lv_obj_t*aux_m3_dialog(lv_obj_t*parent,const char*title,const char*text);
+/* A text button at the end of the dialog's action row. */
+extern lv_obj_t*aux_m3_dialog_action(lv_obj_t*dialog,const char*label);
+extern void aux_m3_dialog_close(lv_obj_t*dialog);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
