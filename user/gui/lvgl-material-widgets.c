@@ -82,8 +82,12 @@ void aux_m3_button_set_kind(lv_obj_t*button,aux_m3_button_kind kind){
 		if((layer=aux_m3_kind_layer(s,(aux_m3_button_kind)other)))
 			lv_obj_remove_style(button,layer,LV_PART_ANY|LV_STATE_ANY);
 	}
+	lv_obj_remove_style(button,&s->button_disabled_clear,LV_PART_ANY|LV_STATE_ANY);
 	if((style=aux_m3_kind_style(s,kind)))lv_obj_add_style(button,style,0);
-	if((layer=aux_m3_kind_layer(s,kind)))lv_obj_add_style(button,layer,LV_STATE_PRESSED);
+	if((layer=aux_m3_kind_layer(s,kind))){
+		lv_obj_add_style(button,layer,LV_STATE_PRESSED);
+		lv_obj_add_style(button,&s->button_disabled_clear,LV_STATE_DISABLED);
+	}
 }
 
 lv_obj_t*aux_m3_button(
@@ -284,6 +288,34 @@ void aux_m3_list_item_set_selected(lv_obj_t*item,bool selected){
 	if(!item)return;
 	if(selected)lv_obj_add_state(item,LV_STATE_CHECKED);
 	else lv_obj_remove_state(item,LV_STATE_CHECKED);
+}
+
+lv_obj_t*aux_m3_tile(lv_obj_t*parent,const char*icon,const char*label){
+	const aux_m3_styles*s=aux_m3_styles_get();
+	const lv_font_t*font=aux_m3_role_font(AUX_M3_TEXT_BODY_SMALL);
+	lv_obj_t*tile=lv_obj_create(parent);
+	lv_obj_t*text;
+	lv_obj_add_style(tile,&s->item,0);
+	lv_obj_add_style(tile,&s->state_layer,LV_STATE_PRESSED);
+	lv_obj_add_style(tile,&s->item_selected,LV_STATE_CHECKED);
+	lv_obj_add_style(tile,&s->focus_ring,LV_STATE_FOCUS_KEY);
+	lv_obj_set_size(tile,aux_m3_dp(112),aux_m3_dp(112));
+	lv_obj_set_style_pad_all(tile,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_row(tile,aux_m3_dp(6),0);
+	lv_obj_set_flex_flow(tile,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(tile,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_remove_flag(tile,LV_OBJ_FLAG_SCROLLABLE);
+	aux_m3_focusable(tile);
+	text=lv_label_create(tile);
+	lv_label_set_text(text,icon?icon:"");
+	lv_obj_set_style_text_font(text,aux_lv_font_px(36),0);
+	text=aux_m3_text(tile,AUX_M3_TEXT_BODY_SMALL,label);
+	lv_obj_set_width(text,LV_PCT(100));
+	/* Two lines at most; a longer name ends in an ellipsis. */
+	lv_obj_set_height(text,2*lv_font_get_line_height(font));
+	lv_obj_set_style_text_align(text,LV_TEXT_ALIGN_CENTER,0);
+	lv_label_set_long_mode(text,LV_LABEL_LONG_DOT);
+	return tile;
 }
 
 lv_obj_t*aux_m3_section(lv_obj_t*parent,const char*title){

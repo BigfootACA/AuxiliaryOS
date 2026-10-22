@@ -141,6 +141,12 @@ extern lv_obj_t*aux_m3_list_item_chevron(lv_obj_t*item);
 /* Marks the item as the chosen one of a group, as a selected radio row is. */
 extern void aux_m3_list_item_set_selected(lv_obj_t*item,bool selected);
 
+/*
+ * A square tile for a grid of items: a large icon (child 0) over a two-line
+ * label (child 1). It is clickable, and aux_m3_list_item_set_selected marks it.
+ */
+extern lv_obj_t*aux_m3_tile(lv_obj_t*parent,const char*icon,const char*label);
+
 /* A section heading above a group of items. */
 extern lv_obj_t*aux_m3_section(lv_obj_t*parent,const char*title);
 extern lv_obj_t*aux_m3_divider(lv_obj_t*parent);

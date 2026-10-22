@@ -22,6 +22,7 @@ typedef struct aux_m3_styles{
 	lv_style_t button;
 	lv_style_t button_checked;
 	lv_style_t button_disabled;
+	lv_style_t button_disabled_clear;
 	lv_style_t button_tonal;
 	lv_style_t button_outlined;
 	lv_style_t button_text;

@@ -268,6 +268,8 @@ static void aux_m3_styles_buttons(aux_m3_styles*s,const aux_m3_scheme*c){
 	lv_style_set_border_opa(&s->button_disabled,AUX_M3_STATE_OPA);
 	lv_style_set_shadow_width(&s->button_disabled,0);
 	lv_style_set_color_filter_opa(&s->button_disabled,LV_OPA_TRANSP);
+	/* Kinds with no fill keep none when disabled; only the content dims. */
+	lv_style_set_bg_opa(&s->button_disabled_clear,LV_OPA_TRANSP);
 
 	lv_style_set_bg_color(&s->button_tonal,c->secondary_container);
 	lv_style_set_text_color(&s->button_tonal,c->on_secondary_container);
