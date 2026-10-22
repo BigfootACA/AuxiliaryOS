@@ -644,9 +644,9 @@ bool bus_dhcp_bound(const char*interface){
 		ipcbus_view c=ipcbus_view_at(res.value,i);
 		const char*name=ipcbus_view_string(ipcbus_view_get(c,"interface"),NULL);
 		const char*state=ipcbus_view_string(ipcbus_view_get(c,"state"),NULL);
-		// renewing and rebinding still hold the lease
+		// renewing and rebinding still hold the lease, and reconfiguring has one acknowledged to put in place
 		bound=name&&state&&!strcmp(name,interface)&&
-			(!strcmp(state,"bound")||!strcmp(state,"renewing")||!strcmp(state,"rebinding"));
+			(!strcmp(state,"bound")||!strcmp(state,"renewing")||!strcmp(state,"rebinding")||!strcmp(state,"reconfiguring"));
 	}
 	ipcbus_result_release(bus,&res);
 	return bound;

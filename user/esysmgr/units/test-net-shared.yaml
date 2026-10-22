@@ -1,0 +1,6 @@
+name: test-net-shared
+type: network
+description: The address test-net adds, which it finds there already and so leaves to it
+network:
+  interface: eth0
+  addresses: ["192.0.2.2/24"]

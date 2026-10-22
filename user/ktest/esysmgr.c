@@ -581,6 +581,9 @@ static void test_networks(void){
 	resolv=read_file("/etc/resolv.conf");
 	check(resolv&&strstr(resolv,"nameserver 192.0.2.53")&&strstr(resolv,"search example.test"),"and its name server is in resolv.conf");
 	free(resolv);
+	check(!call("Start","test-net-shared")&&reaches("test-net-shared","running",2000)&&
+		!call("Stop","test-net-shared")&&reaches("test-net-shared","stopped",2000)&&has_address("eth0","192.0.2.2"),
+		"another network that found the address there already leaves it when it stops");
 	check(!call("Stop","test-net")&&reaches("test-net","stopped",2000),"stopped");
 	check(!has_address("eth0","192.0.2.2")&&!has_route("006433c6"),"it takes its address and route away");
 	resolv=read_file("/etc/resolv.conf");

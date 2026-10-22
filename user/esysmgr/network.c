@@ -80,8 +80,17 @@ typedef struct net{
 
 	// the interfaces it set up when it started, what it undoes on each
 	char**applied;
+	// of those, the addresses and routes it added itself: one there already is another's, left alone
+	struct added*added;
+	size_t nadded,added_cap;
 	bool waiting;
 }net;
+
+typedef struct added{
+	char interface[IFNAMSIZ];
+	bool route;
+	size_t index;
+}added;
 
 #define NET(u) ((net*)(u)->data)
 
@@ -94,6 +103,7 @@ static void net_free(unit*u){
 	strv_free(n->dns);
 	strv_free(n->search);
 	strv_free(n->applied);
+	free(n->added);
 	free(n);
 	u->data=NULL;
 }
@@ -231,6 +241,9 @@ static int net_parse(unit*u,const cfg*c,char*error,size_t len){
 	}
 	if(!n->interface)FAIL("%s: a network needs an interface",u->name);
 	if(n->dhcp_wait&&!n->dhcp)FAIL("%s: dhcp-wait needs dhcp",u->name);
+	// the kernel's client leaves an interface with an IPv4 address alone, as having one already
+	if(n->dhcp)for(size_t i=0;i<n->naddresses;i++)if(n->addresses[i].family==AF_INET)
+		FAIL("%s: an IPv4 address of its own does not go with dhcp, which would then never start",u->name);
 	return 0;
 }
 
@@ -310,8 +323,8 @@ static int address_set(const char*name,const prefix*p,bool add){
 		else if(ioctl(fd,add?SIOCSIFADDR:SIOCDIFADDR,&req)<0)r=errno;
 	}
 	close(fd);
-	// one there already is as good as one added
-	return add&&r==EEXIST?0:r;
+	// EEXIST: one there already, as good as one added, but not this one's to take away
+	return r;
 }
 
 static void route_addr(struct sockaddr*sa,const uint8_t*addr){
@@ -349,7 +362,7 @@ static int route_set(const char*name,const route*rt,bool add){
 		else if(ioctl(fd,add?SIOCADDRT:SIOCDELRT,&m)<0)r=errno;
 	}
 	close(fd);
-	return add&&r==EEXIST?0:r;
+	return r;
 }
 
 /* --------------------------------------------------------------------- dns */
@@ -446,12 +459,31 @@ static bool dhcp_shared(unit*u,const char*name){
 	return false;
 }
 
-// what it set up on name taken away, as far as it can be
+// one it added on name, kept to take away again; false when out of memory
+static bool note_added(net*n,const char*name,bool route,size_t index){
+	if(n->nadded==n->added_cap){
+		size_t cap=n->added_cap?n->added_cap*2:8;
+		added*more=realloc(n->added,cap*sizeof(*more));
+		if(!more)return false;
+		n->added=more;
+		n->added_cap=cap;
+	}
+	n->added[n->nadded]=(added){.route=route,.index=index};
+	snprintf(n->added[n->nadded].interface,IFNAMSIZ,"%s",name);
+	n->nadded++;
+	return true;
+}
+
+// what it set up on name taken away, as far as it can be: what it added itself, last first
 static void undo(unit*u,const char*name){
 	net*n=NET(u);
 	int r;
-	for(size_t i=n->nroutes;i--;)(void)route_set(name,&n->routes[i],false);
-	for(size_t i=n->naddresses;i--;)(void)address_set(name,&n->addresses[i],false);
+	for(size_t i=n->nadded;i--;){
+		added*a=&n->added[i];
+		if(strcmp(a->interface,name))continue;
+		if(a->route)(void)route_set(name,&n->routes[a->index],false);
+		else (void)address_set(name,&n->addresses[a->index],false);
+	}
 	if(n->dhcp&&!dhcp_shared(u,name)&&(r=bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name)))
 		mgr_log(LOG_WARN,"%s: %s: cannot stop DHCP: %s",u->name,name,strerror(r));
 }
@@ -463,15 +495,30 @@ static int apply(unit*u,const char*name){
 		unit_set_reason(u,"%s: cannot set up the link: %s",name,strerror(r));
 		return r;
 	}
-	for(size_t i=0;i<n->naddresses;i++)if((r=address_set(name,&n->addresses[i],true))){
-		char text[INET6_ADDRSTRLEN];
-		inet_ntop(n->addresses[i].family,n->addresses[i].addr,text,sizeof(text));
-		unit_set_reason(u,"%s: cannot add %s/%u: %s",name,text,n->addresses[i].len,strerror(r));
-		return r;
+	for(size_t i=0;i<n->naddresses;i++){
+		// one there already is as good as one added, but stays its owner's
+		if((r=address_set(name,&n->addresses[i],true))==EEXIST)continue;
+		if(r||!note_added(n,name,false,i)){
+			char text[INET6_ADDRSTRLEN];
+			if(!r){
+				(void)address_set(name,&n->addresses[i],false);
+				r=ENOMEM;
+			}
+			inet_ntop(n->addresses[i].family,n->addresses[i].addr,text,sizeof(text));
+			unit_set_reason(u,"%s: cannot add %s/%u: %s",name,text,n->addresses[i].len,strerror(r));
+			return r;
+		}
 	}
-	for(size_t i=0;i<n->nroutes;i++)if((r=route_set(name,&n->routes[i],true))){
-		unit_set_reason(u,"%s: cannot add route %zu: %s",name,i+1,strerror(r));
-		return r;
+	for(size_t i=0;i<n->nroutes;i++){
+		if((r=route_set(name,&n->routes[i],true))==EEXIST)continue;
+		if(r||!note_added(n,name,true,i)){
+			if(!r){
+				(void)route_set(name,&n->routes[i],false);
+				r=ENOMEM;
+			}
+			unit_set_reason(u,"%s: cannot add route %zu: %s",name,i+1,strerror(r));
+			return r;
+		}
 	}
 	if(n->dhcp&&(r=bus_kernel_call(KERNEL_NETWORK,"DhcpStart","interface",name))){
 		unit_set_reason(u,"%s: cannot start DHCP: %s",name,strerror(r));
@@ -485,12 +532,14 @@ static void undo_all(unit*u){
 	for(size_t i=0;n->applied&&n->applied[i];i++)undo(u,n->applied[i]);
 	strv_free(n->applied);
 	n->applied=NULL;
+	n->nadded=0;
 }
 
 // a lease came for a network that waits for one
 static void on_dhcp(const char*interface,const char*state){
 	bool again=true;
-	if(strcmp(state,"bound"))return;
+	// a lease renewed is one held, as one that was reconfiguring when it started hears of it last
+	if(strcmp(state,"bound")&&strcmp(state,"renewed"))return;
 	// each that waits on it; the list may change with the dispatch that follows each, so looked at again
 	while(again){
 		again=false;
