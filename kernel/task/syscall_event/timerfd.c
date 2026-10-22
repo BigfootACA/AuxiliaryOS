@@ -197,9 +197,14 @@ static intn_t sys_timerfd_settime(uintn_t fd,uintn_t flags,uintn_t new_value,uin
 		int64_t left=value-clock_ns(tf->clock);
 		tf->next=now+(left>0?left:0);
 	}else tf->next=now+value;
+	/*
+	 * Disarmed under the lock, without waiting for a fire already running,
+	 * which finds nothing due: taken off after unlocking, as tf->next read
+	 * then may be another thread's, it would take off a timer just armed.
+	 */
 	if(tf->next)arm_locked(tf);
+	else (void)ktimer_disarm(&tf->timer);
 	spinlock_unlock(&tf->lock);
-	if(!tf->next)ktimer_cancel(&tf->timer);
 	file_unref(fo);
 	if(old_value&&mm_copy_to_user(mm,old_value,&out,sizeof(out)))return -EFAULT;
 	return 0;
