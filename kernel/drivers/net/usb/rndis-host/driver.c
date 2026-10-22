@@ -293,7 +293,8 @@ static int rndis_stop_rx_worker(rndis_host*host){
 	if(!host)return EINVAL;
 	__atomic_store_n(&host->stopping,true,__ATOMIC_RELEASE);
 	if(!host->rx_worker)return 0;
-	(void)usb_cancel_urb(&host->rx_urb);
+	// a cancel would miss a transfer the worker submits right after it, which never ends
+	usb_poison_urb(&host->rx_urb);
 	do{
 		r=task_join(host->rx_worker,NULL);
 	}while(r==EINTR);
@@ -304,7 +305,7 @@ static int rndis_stop_rx_worker(rndis_host*host){
 static int rndis_stop_status_worker(rndis_host*host){
 	int r=0;
 	if(!host||!host->status_worker)return 0;
-	(void)usb_cancel_urb(&host->status_urb);
+	usb_poison_urb(&host->status_urb);
 	do{
 		r=task_join(host->status_worker,NULL);
 	}while(r==EINTR);

@@ -17,6 +17,12 @@ struct usb_iso_packet_descriptor{
 };
 
 struct usb_urb{
+	/*
+	 * Refused when submitted, and cancelled if it is, until unpoisoned.
+	 * First, as a fill clears everything after it: a worker filling the
+	 * URB again cannot undo a poison done meanwhile.
+	 */
+	bool poisoned;
 	usb_device*dev;
 	usb_endpoint*endpoint;
 	usb_transfer_type type;
@@ -116,6 +122,15 @@ extern int usb_fill_iso_urb(
 );
 extern int usb_submit_urb(usb_urb*urb);
 extern int usb_cancel_urb(usb_urb*urb);
+/*
+ * As Linux's usb_poison_urb: the URB cancelled if it is submitted, and
+ * every submission of it refused with ECANCELED from now on, until
+ * usb_unpoison_urb. Unlike a cancel, it cannot miss a URB its worker is
+ * just about to submit: a stop that poisons the URB and joins the worker
+ * cannot be left waiting on a transfer submitted after it.
+ */
+extern void usb_poison_urb(usb_urb*urb);
+extern void usb_unpoison_urb(usb_urb*urb);
 extern bool usb_urb_cancelled(const usb_urb*urb);
 extern void usb_hcd_notify_event(usb_hcd*hcd,bool port_change);
 extern int usb_control_msg(usb_device*udev,uint8_t request_type,uint8_t request,uint16_t value,uint16_t index,void*data,size_t len,size_t*actual);

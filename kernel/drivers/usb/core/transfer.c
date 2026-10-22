@@ -71,7 +71,8 @@ static void reset_filled_urb(usb_urb*urb){
 	bool allocated=urb->allocated;
 	usb_iso_packet_descriptor*storage=urb->iso_storage;
 	unsigned capacity=urb->iso_capacity;
-	memzero(urb,sizeof(*urb));
+	// all but poisoned, the first: a stop that poisoned it is not undone by a fill
+	memzero(&urb->dev,sizeof(*urb)-offsetof(usb_urb,dev));
 	spinlock_init(&urb->state_lock);
 	urb->allocated=allocated,urb->iso_storage=storage,urb->iso_capacity=capacity;
 	urb->timeout_ms=USB_DEFAULT_TIMEOUT_MS;
@@ -268,6 +269,11 @@ int usb_submit_urb(usb_urb*urb){
 		r=EBUSY;
 		goto release;
 	}
+	if(unlikely(urb->poisoned)){
+		spinlock_unlock(&urb->state_lock);
+		urb->status=r=ECANCELED;
+		goto release;
+	}
 	urb->submitted=true,urb->hcd=hcd;
 	__atomic_store_n(&urb->cancel_requested,false,__ATOMIC_RELEASE);
 	spinlock_unlock(&urb->state_lock);
@@ -333,6 +339,26 @@ int usb_cancel_urb(usb_urb*urb){
 	spinlock_unlock(&urb->state_lock);
 	if(hcd)usb_hcd_notify_event(hcd,false);
 	return 0;
+}
+
+void usb_poison_urb(usb_urb*urb){
+	usb_hcd*hcd=NULL;
+	if(unlikely(!urb))return;
+	spinlock_lock(&urb->state_lock);
+	__atomic_store_n(&urb->poisoned,true,__ATOMIC_RELEASE);
+	if(urb->submitted){
+		__atomic_store_n(&urb->cancel_requested,true,__ATOMIC_RELEASE);
+		hcd=urb->hcd;
+	}
+	spinlock_unlock(&urb->state_lock);
+	if(hcd)usb_hcd_notify_event(hcd,false);
+}
+
+void usb_unpoison_urb(usb_urb*urb){
+	if(unlikely(!urb))return;
+	spinlock_lock(&urb->state_lock);
+	__atomic_store_n(&urb->poisoned,false,__ATOMIC_RELEASE);
+	spinlock_unlock(&urb->state_lock);
 }
 
 void usb_cancel_device_urbs(usb_device*udev){

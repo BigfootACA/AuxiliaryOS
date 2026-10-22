@@ -269,7 +269,8 @@ static int ftdi_serial_remove(device*dev){
 	if(unlikely(!dev||!(port=dev->data)))return EINVAL;
 	__atomic_store_n(&port->stopping,true,__ATOMIC_RELEASE);
 	ftdi_rx_failed(port);
-	(void)usb_cancel_urb(&port->rx_urb);
+	// a cancel would miss a transfer the worker submits right after it, which never ends
+	usb_poison_urb(&port->rx_urb);
 	if(port->rx_worker)do{
 		r=task_join(port->rx_worker,NULL);
 	}while(r==EINTR);

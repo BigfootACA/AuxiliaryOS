@@ -297,7 +297,8 @@ static int cdc_stop_rx_worker(cdc_ether*ether){
 	if(!ether)return EINVAL;
 	__atomic_store_n(&ether->stopping,true,__ATOMIC_RELEASE);
 	if(!ether->rx_worker)return 0;
-	(void)usb_cancel_urb(&ether->rx_urb);
+	// a cancel would miss a transfer the worker submits right after it, which never ends
+	usb_poison_urb(&ether->rx_urb);
 	do{
 		r=task_join(ether->rx_worker,NULL);
 	}while(r==EINTR);
