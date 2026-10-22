@@ -125,6 +125,8 @@ extern int gui_window_client_set_opacity(
 extern int gui_window_client_boot_logo(
 	gui_window_client*client,uint32_t flags,int64_t x,int64_t y,uint32_t size
 );
+/* The same through a client of its own, for an interface with no window yet. */
+extern int gui_window_output_boot_logo(unsigned output,uint32_t flags,int64_t x,int64_t y,uint32_t size);
 extern int gui_window_client_restack(
 	gui_window_client*client,uint32_t operation,uint64_t cookie
 );

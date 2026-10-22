@@ -156,6 +156,18 @@ int gui_window_output_caps(unsigned output,struct window_ioctl_caps*caps){
 	return r;
 }
 
+int gui_window_output_boot_logo(unsigned output,uint32_t flags,int64_t x,int64_t y,uint32_t size){
+	gui_window_client client;
+	int r,saved;
+	gui_window_client_init(&client);
+	if(gui_window_client_open(&client,output,false)<0)return -1;
+	r=gui_window_client_boot_logo(&client,flags,x,y,size);
+	saved=errno;
+	(void)gui_window_client_close(&client);
+	errno=saved;
+	return r;
+}
+
 int gui_window_output_dpi(unsigned output,uint32_t*dpi){
 	struct window_ioctl_caps caps;
 	if(!dpi){errno=EINVAL;return -1;}

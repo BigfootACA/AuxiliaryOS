@@ -351,6 +351,8 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 	struct aux_lv_window_create options;
 	size_t first;
 	if(!ui){errno=EINVAL;return -1;}
+	/* The kernel shows the wordmark while the menu gets ready. */
+	if(!ui->app)(void)gui_window_output_boot_logo(ui->output,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
 	/*
 	 * The manager keeps the boot-time menu above everything by its title, so
 	 * the app's window goes by another name and is framed like any app.

@@ -5924,6 +5924,8 @@ static int shell_open(shell_state*state){
 		(void)gui_window_client_close(&probe);
 		goto fail_saved;
 	}
+	/* The kernel shows the wordmark while the desktop gets ready; nothing once the boot menu took it. */
+	(void)gui_window_client_boot_logo(&probe,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
 	(void)gui_window_client_close(&probe);
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
 	gui_style_set_output_dpi(state->output_dpi);
