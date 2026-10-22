@@ -624,7 +624,11 @@ static void close_ready(service*s){
 	s->ready_fd=-1;
 }
 
+static void drain_log(unit*u,unsigned reads);
+
 static void close_log(unit*u,service*s){
+	// what is in the pipe still, read before it goes: more than a pipe holds, so all of it
+	if(s->log_read>=0)drain_log(u,256);
 	// what it wrote last, without its newline
 	if(s->log_len)log_service_line(u->name,s->main_pid,s->log_buf,s->log_len);
 	s->log_len=0;
@@ -679,13 +683,10 @@ static void on_ready(void*ctx,uint32_t ev){
 	fail_start(u);
 }
 
-static void on_log(void*ctx,uint32_t ev){
-	unit*u=ctx;
+// what the service wrote, a line at a time to the log, reads times at most
+static void drain_log(unit*u,unsigned reads){
 	service*s=SVC(u);
 	ssize_t n;
-	// so much at a time: one writing faster than this reads would else keep the loop here for good
-	unsigned reads=16;
-	(void)ev;
 	while(reads--&&(n=read(s->log_read,s->log_buf+s->log_len,sizeof(s->log_buf)-s->log_len))>0){
 		size_t start=0;
 		s->log_len+=(size_t)n;
@@ -701,6 +702,12 @@ static void on_log(void*ctx,uint32_t ev){
 		memmove(s->log_buf,s->log_buf+start,s->log_len-start);
 		s->log_len-=start;
 	}
+}
+
+static void on_log(void*ctx,uint32_t ev){
+	(void)ev;
+	// so much at a time: one writing faster than this reads would else keep the loop here for good
+	drain_log(ctx,16);
 }
 
 static void start_main(unit*u){

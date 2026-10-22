@@ -591,10 +591,25 @@ static int apply(unit*u,const char*name){
 			unit_set_reason(u,"%s: cannot start DHCP: %s",name,strerror(r));
 			return r;
 		}
-		if(!on&&!(n->dhcp_started=strv_add(n->dhcp_started,name))){
-			(void)bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name);
-			unit_set_reason(u,"%s: out of memory",name);
-			return ENOMEM;
+		if(!on){
+			/*
+			 * Grown in place, not by strv_add, which frees what it was given
+			 * when it fails: those started before stay known, to be stopped.
+			 */
+			size_t k=strv_len(n->dhcp_started);
+			char**more=realloc(n->dhcp_started,(k+2)*sizeof(*more)),*copy=more?strdup(name):NULL;
+			if(more){
+				// still ended where it was until the new one is there
+				if(!n->dhcp_started)more[0]=NULL;
+				n->dhcp_started=more;
+			}
+			if(!copy){
+				(void)bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name);
+				unit_set_reason(u,"%s: out of memory",name);
+				return ENOMEM;
+			}
+			more[k]=copy;
+			more[k+1]=NULL;
 		}
 	}
 	return 0;

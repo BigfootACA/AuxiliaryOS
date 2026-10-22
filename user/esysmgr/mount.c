@@ -263,19 +263,36 @@ static int run_helper(unit*u,bool unmounting,bool detach){
 	return 0;
 }
 
+static void stop_timer_arm(unit*u);
+
 // the stop took too long: whatever is stuck is left, and what is mounted detached
 static void stop_fire(mgr_timer*t){
 	unit*u=t->ctx;
 	mnt*m=MNT(u);
 	int r;
-	if(!m->helper||m->detaching)return;
+	if(!m->helper)return;
+	/*
+	 * The detach hangs too, as a path on a server gone may: down, failed,
+	 * with what may still be mounted its own, taken up again if it starts.
+	 */
+	if(m->detaching){
+		mgr_log(LOG_WARN,"%s: detaching %s did not end either, giving up on it",u->name,m->target);
+		(void)kill(m->helper,SIGKILL);
+		m->helper=0;
+		m->left=true;
+		unit_set_stopped(u,RES_FAILED,"its unmount and its detach did not end");
+		return;
+	}
 	mgr_log(LOG_WARN,"%s: %s did not let go of %s in time, detaching it",u->name,m->unmounting?"unmounting":"mounting",m->target);
 	(void)kill(m->helper,SIGKILL);
 	m->stop_due=false;
 	if((r=run_helper(u,true,true))){
 		m->helper=0;
 		unit_set_stopped(u,RES_FAILED,"its unmount did not end, and could not be detached");
+		return;
 	}
+	// the detach has as long as the unmount had
+	stop_timer_arm(u);
 }
 
 static void stop_timer_arm(unit*u){
