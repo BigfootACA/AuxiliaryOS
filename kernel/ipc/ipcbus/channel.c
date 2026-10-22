@@ -25,10 +25,19 @@ unsigned ipcbus_alive_subs;
 /*
  * Subscriptions to prefixes, under ipcbus_prefix_lock, which comes after
  * entry->lock: apart by what they are for, so a send looks only at those
- * that get what is sent, however many watch names or activate.
+ * that get what is sent, however many watch names or activate. In each,
+ * by a hash of the prefix: what a name is under is found by looking up
+ * each prefix of its path, as many as it has components, not by looking
+ * at every subscription there is, as every send, write and call does.
  */
+#define PREFIX_BUCKETS 256U
+
+typedef struct prefix_index{
+	list_queue buckets[PREFIX_BUCKETS];
+}prefix_index;
+
 static spinlock ipcbus_prefix_lock=spinlock_initiator;
-static list_queue prefix_sending=list_queue_initiator,prefix_naming=list_queue_initiator,prefix_activating=list_queue_initiator;
+static prefix_index prefix_sending,prefix_naming,prefix_activating;
 // how many of them get what is sent, how many monitor, how many watch names, how many activate
 static unsigned prefix_senders,prefix_monitors,prefix_names,prefix_activators;
 
@@ -44,9 +53,51 @@ static unsigned*prefix_count(uint8_t mode){
 	return mode==IPCBUS_SUB_NAMES?&prefix_names:mode==IPCBUS_SUB_ACTIVATOR?&prefix_activators:&prefix_senders;
 }
 
-// and the list it is on: monitors are on the one of those that get what is sent
-static list_queue*prefix_list(uint8_t mode){
+// and the index it is in: monitors are in the one of those that get what is sent
+static prefix_index*prefix_list(uint8_t mode){
 	return mode==IPCBUS_SUB_NAMES?&prefix_naming:mode==IPCBUS_SUB_ACTIVATOR?&prefix_activating:&prefix_sending;
+}
+
+// the bucket of a prefix of len bytes
+static list_queue*prefix_bucket(prefix_index*idx,const char*prefix,size_t len){
+	uint32_t h=2166136261U;
+	for(size_t i=0;i<len;i++)h=(h^(uint8_t)prefix[i])*16777619U;
+	return &idx->buckets[h&(PREFIX_BUCKETS-1)];
+}
+
+/*
+ * A walk of the subscriptions in an index that e is at or under: "/",
+ * then the path to each of its components in turn, its own path last,
+ * each looked up in its bucket.
+ */
+typedef struct prefix_walk{
+	prefix_index*idx;
+	const ipcbus_entry*e;
+	// e's path's length, and the length of the prefix looked at now, 0 before the first
+	size_t plen,len;
+	list*at;
+}prefix_walk;
+
+static prefix_walk prefix_walk_of(prefix_index*idx,const ipcbus_entry*e){
+	return (prefix_walk){.idx=idx,.e=e,.plen=(size_t)(e->name-e->key)-1};
+}
+
+// the next subscription of the walk, NULL at its end; ipcbus_prefix_lock held
+static ipcbus_sub*prefix_next(prefix_walk*w){
+	for(;;){
+		while(w->at){
+			ipcbus_sub*sub=container_of(w->at,ipcbus_sub,pnode);
+			w->at=list_next(w->at);
+			if(sub->prefix_len==w->len&&!memcmp(sub->prefix,w->e->key,w->len))return sub;
+		}
+		if(!w->len)w->len=1;
+		else if(w->len<w->plen){
+			size_t next=w->len+1;
+			while(next<w->plen&&w->e->key[next]!='/')next++;
+			w->len=next;
+		}else return NULL;
+		w->at=prefix_bucket(w->idx,w->e->key,w->len)->head;
+	}
 }
 
 ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub){
@@ -143,13 +194,12 @@ static bool name_notice_locked(ipcbus_sub*sub,ipcbus_entry*e,uint16_t type){
 }
 
 void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up){
+	ipcbus_sub*sub;
 	ipcbus_entry_report_locked(e,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
 	if(!__atomic_load_n(&prefix_names,__ATOMIC_RELAXED))return;
 	spinlock_lock(&ipcbus_prefix_lock);
-	for(list*l=prefix_naming.head;l;l=list_next(l)){
-		ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
-		if(under(sub,e))name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
-	}
+	for(prefix_walk w=prefix_walk_of(&prefix_naming,e);(sub=prefix_next(&w));)
+		name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
 	spinlock_unlock(&ipcbus_prefix_lock);
 }
 
@@ -303,8 +353,8 @@ int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind
 	sub->mode=mode;
 	sub->kind=kind;
 	spinlock_lock(&ipcbus_prefix_lock);
-	// a prefix has one activator
-	if(mode==IPCBUS_SUB_ACTIVATOR)for(list*l=prefix_activating.head;l;l=list_next(l)){
+	// a prefix has one activator, in the bucket this one goes in
+	if(mode==IPCBUS_SUB_ACTIVATOR)for(list*l=prefix_bucket(&prefix_activating,prefix,sub->prefix_len)->head;l;l=list_next(l)){
 		ipcbus_sub*at=container_of(l,ipcbus_sub,pnode);
 		if(!strcmp(at->prefix,prefix)){
 			spinlock_unlock(&ipcbus_prefix_lock);
@@ -312,7 +362,7 @@ int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind
 			return EEXIST;
 		}
 	}
-	list_queue_push(prefix_list(mode),&sub->pnode);
+	list_queue_push(prefix_bucket(prefix_list(mode),prefix,sub->prefix_len),&sub->pnode);
 	sub->plinked=true;
 	(*prefix_count(mode))++;
 	if(mode==IPCBUS_SUB_MONITOR)prefix_monitors++;
@@ -339,7 +389,7 @@ void ipcbus_sub_destroy(ipcbus_sub*sub){
 	}else{
 		spinlock_lock(&ipcbus_prefix_lock);
 		if(sub->plinked){
-			list_queue_remove(prefix_list(sub->mode),&sub->pnode);
+			list_queue_remove(prefix_bucket(prefix_list(sub->mode),sub->prefix,sub->prefix_len),&sub->pnode);
 			sub->plinked=false;
 			(*prefix_count(sub->mode))--;
 			if(sub->mode==IPCBUS_SUB_MONITOR)prefix_monitors--;
@@ -422,11 +472,9 @@ static void lose_all(ipcbus_entry*e,const ipcbus_msg*msg,uint32_t how,ipcbus_sub
 		if((!msg->to||sub->conn->id==msg->to)&&ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ))lose_one_locked(sub);
 	}
 	if(prefixes){
+		ipcbus_sub*sub;
 		spinlock_lock(&ipcbus_prefix_lock);
-		for(list*l=prefix_sending.head;l;l=list_next(l)){
-			ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
-			if(sends_to(sub,e,perm,msg))lose_one_locked(sub);
-		}
+		for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));)if(sends_to(sub,e,perm,msg))lose_one_locked(sub);
 		spinlock_unlock(&ipcbus_prefix_lock);
 	}
 	if(extra)lose_one_locked(extra);
@@ -449,8 +497,11 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 	for(;;){
 		size_t want;
 		spinlock_lock(&e->lock);
-		if(prefixes)spinlock_lock(&ipcbus_prefix_lock);
-		want=((how&IPCBUS_SEND_SUBS)?e->subs.count:0)+(extra?1:0)+(prefixes?prefix_sending.count:0);
+		want=((how&IPCBUS_SEND_SUBS)?e->subs.count:0)+(extra?1:0);
+		if(prefixes){
+			spinlock_lock(&ipcbus_prefix_lock);
+			for(prefix_walk w=prefix_walk_of(&prefix_sending,e);prefix_next(&w);)want++;
+		}
 		if(want<=cap)break;
 		cap=want;
 		if(prefixes)spinlock_unlock(&ipcbus_prefix_lock);
@@ -471,10 +522,9 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 			to[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
 	}
 	if(prefixes){
-		for(list*l=prefix_sending.head;l;l=list_next(l)){
-			ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
+		ipcbus_sub*sub;
+		for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));)
 			if(sends_to(sub,e,perm,&msg))to[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
-		}
 		spinlock_unlock(&ipcbus_prefix_lock);
 	}
 	if(extra)to[n++]=(send_target){.sub=ipcbus_sub_get(extra)};
@@ -546,12 +596,10 @@ int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg){
  * started, nor failed, by the one it was taken from.
  */
 static ipcbus_sub*activator_of_locked(const ipcbus_entry*e){
-	ipcbus_sub*best=NULL;
-	for(list*l=prefix_activating.head;l;l=list_next(l)){
-		ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
-		if(!under(sub,e)||(best&&sub->prefix_len<=best->prefix_len))continue;
+	ipcbus_sub*best=NULL,*sub;
+	// shortest prefix first, each one at most: the last one let in is the longest
+	for(prefix_walk w=prefix_walk_of(&prefix_activating,e);(sub=prefix_next(&w));)
 		if(ipcbus_policy_may_see(e,&sub->cred))best=sub;
-	}
 	return best;
 }
 
@@ -688,21 +736,21 @@ int ipcbus_activation_failed(ipcbus_sub*sub,const char*path,const char*name,int 
 }
 
 void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload){
-	ipcbus_sub*stack[SEND_STACK],**mon=stack;
+	ipcbus_sub*stack[SEND_STACK],**mon=stack,*sub;
 	size_t n=0,cap=SEND_STACK;
 	if(!__atomic_load_n(&prefix_monitors,__ATOMIC_RELAXED))return;
 	for(;;){
+		size_t want=0;
 		spinlock_lock(&ipcbus_prefix_lock);
-		if(prefix_sending.count<=cap)break;
-		cap=prefix_sending.count;
+		for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));)if(sub->mode==IPCBUS_SUB_MONITOR)want++;
+		if(want<=cap)break;
+		cap=want;
 		spinlock_unlock(&ipcbus_prefix_lock);
 		if(mon!=stack)free(mon);
 		if(!(mon=zalloc(sizeof(*mon)*cap)))return;
 	}
-	for(list*l=prefix_sending.head;l;l=list_next(l)){
-		ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
-		if(sub->mode==IPCBUS_SUB_MONITOR&&under(sub,e)&&ipcbus_policy_may_see(e,&sub->cred))mon[n++]=ipcbus_sub_get(sub);
-	}
+	for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));)
+		if(sub->mode==IPCBUS_SUB_MONITOR&&ipcbus_policy_may_see(e,&sub->cred))mon[n++]=ipcbus_sub_get(sub);
 	spinlock_unlock(&ipcbus_prefix_lock);
 	for(size_t i=0;i<n;i++){
 		ipcbus_sub*sub=mon[i];
