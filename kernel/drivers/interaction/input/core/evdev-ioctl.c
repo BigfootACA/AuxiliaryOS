@@ -31,10 +31,20 @@ static int evdev_copy_from_user(struct mm_struct*mm,void*data,uint64_t address,s
 	return 0;
 }
 
+/*
+ * Zeros copied out as any answer is, a chunk at a time: mm_zero_user is
+ * the kernel's own, and writes where the caller may not, a read-only
+ * mapping among them.
+ */
 static int evdev_zero_user(struct mm_struct*mm,uint64_t address,size_t length){
+	static const uint8_t zeros[256];
 	if(!length)return 0;
-	if(!mm||!address||address>UINTN_MAX||length-1U>UINTN_MAX-(uintn_t)address||
-		mm_zero_user(mm,(uintn_t)address,length)!=0)return EFAULT;
+	if(!mm||!address||address>UINTN_MAX||length-1U>UINTN_MAX-(uintn_t)address)return EFAULT;
+	for(size_t done=0;done<length;){
+		size_t chunk=MIN(length-done,sizeof(zeros));
+		if(mm_copy_to_user(mm,(uintn_t)address+done,zeros,chunk)!=0)return EFAULT;
+		done+=chunk;
+	}
 	return 0;
 }
 

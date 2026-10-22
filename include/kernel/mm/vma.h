@@ -198,10 +198,14 @@ extern int mm_populate_page(mm_struct*mm,vm_area*area,uintn_t addr);
  * kernel/mm/vma.c: copy bytes into a user region, allocating pages as it
  * goes. The ELF loader uses this to place segment contents before the
  * process runs, when there is no fault handler context to rely on.
+ *
+ * It is the kernel's own, and writes whatever the region's protection:
+ * read-only and executable ones too. Never for an address a caller gave,
+ * which mm_copy_to_user is for.
  */
 extern int mm_write_user(mm_struct*mm,uintn_t addr,const void*src,size_t len);
 
-// kernel/mm/vma.c: zero a user range, allocating pages as it goes
+// kernel/mm/vma.c: zero a user range, allocating pages as it goes; the kernel's own, as mm_write_user
 extern int mm_zero_user(mm_struct*mm,uintn_t addr,size_t len);
 
 /*
