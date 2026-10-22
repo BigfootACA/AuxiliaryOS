@@ -23,6 +23,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/handoff.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/interaction/input/input.h>
 #include"stream/input-stream-private.h"
 
@@ -30,8 +31,8 @@ static input_dev*input_devices;
 static input_handler*input_handlers;
 static unsigned input_handler_count;
 static spinlock input_lock=spinlock_initiator;
-static wait_queue input_repeat_wait=wait_queue_initiator("input-repeat");
-static task*input_repeat_task;
+static void input_repeat(work_struct*work);
+static DECLARE_DELAYED_WORK(input_repeat_work,input_repeat);
 
 #define INPUT_HANDLER_MAX 64U
 
@@ -83,10 +84,9 @@ static void input_repeat_cancel_locked(input_dev*dev){
 	dev->repeat_generation++;
 }
 
+// a key pressed or let go: what is due now is looked at again, at once
 static void input_repeat_notify(void){
-	uintn_t flags=spinlock_lock_irqsave(&input_lock);
-	spinlock_unlock_irqrestore(&input_lock,flags);
-	(void)wait_queue_wake(&input_repeat_wait);
+	(void)mod_delayed_work(system_wq,&input_repeat_work,0);
 }
 
 static bool input_repeat_event_locked(
@@ -155,11 +155,12 @@ static bool input_repeat_current(input_dev*dev,unsigned key,uint64_t generation)
 	return current;
 }
 
-static int input_repeat_worker(void*arg){
-	(void)arg;
+// each repeat that is due sent, then again when the next one is
+static void input_repeat(work_struct*work){
+	(void)work;
 	for(;;){
 		input_dev*dev;
-		uint64_t now,next_deadline,generation,delay;
+		uint64_t now,next_deadline,generation;
 		uintn_t flags;
 		unsigned key;
 		flags=spinlock_lock_irqsave(&input_lock);
@@ -173,33 +174,13 @@ static int input_repeat_worker(void*arg){
 			input_device_put(dev);
 			continue;
 		}
-		if(next_deadline==UINT64_MAX)
-			(void)sched_handoff_wait(&input_repeat_wait,&input_lock,&flags,0);
-		else{
-			delay=next_deadline>now?next_deadline-now:1;
-			(void)sched_handoff_wait(&input_repeat_wait,&input_lock,&flags,delay);
-		}
+		// none held: a key pressed brings it back
+		if(next_deadline!=UINT64_MAX)
+			(void)schedule_delayed_work(&input_repeat_work,next_deadline>now?next_deadline-now:1);
 		spinlock_unlock_irqrestore(&input_lock,flags);
-	}
-	return 0;
-}
-
-static void input_repeat_init(void){
-	int r;
-	input_repeat_task=task_create_kernel_ex(
-		"input-repeat",input_repeat_worker,NULL,TASK_PRIORITY_DEFAULT,false
-	);
-	if(unlikely(!input_repeat_task)){
-		log_warn("create input repeat worker failed: %s",strerror(errno?:ENOMEM));
 		return;
 	}
-	if((r=task_start(input_repeat_task))!=0){
-		log_warn("start input repeat worker failed: %s",strerror(r));
-		task_free(input_repeat_task);
-		input_repeat_task=NULL;
-	}
 }
-KERNEL_CONSTRUCTOR(input_repeat_init);
 
 static input_dev*input_device_next_locked(input_dev*dev){
 	input_dev*next=dev?dev->next:input_devices;
