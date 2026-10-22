@@ -1,14 +1,19 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"session.h"
+#include<gui/session.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<ipcbus.h>
+#include<poll.h>
 #include<signal.h>
 #include<stdio.h>
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
 #include<sys/wait.h>
+
+#define DESKTOP_SESSION_ERROR "org.auxiliaryos.session.Error."
 
 static volatile sig_atomic_t desktop_session_received_signal;
 
@@ -94,6 +99,53 @@ static int desktop_session_posix_sleep(void*opaque,unsigned milliseconds){
 	return 0;
 }
 
+/* Logout ends the session as SIGTERM does; only its own user, or root, may ask. */
+static int32_t desktop_session_on_logout(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)userdata;
+	if(message->uid&&message->uid!=geteuid()){
+		(void)ipcbus_reply_error(call,-EACCES,DESKTOP_SESSION_ERROR "AccessDenied",strerror(EACCES));
+		return -EACCES;
+	}
+	desktop_session_received_signal=SIGTERM;
+	return 0;
+}
+
+/*
+ * The session on the bus: Logout, and PrefsSaved for programs to say the
+ * preferences changed, taken as written. -1 and errno without it, which
+ * leaves the session running as before.
+ */
+static int desktop_session_bus_open(void){
+	ipcbus_value*initial;
+	int bus,saved;
+	if((bus=ipcbus_create())<0)return -1;
+	if(!(initial=ipcbus_value_int(0))){
+		saved=errno;
+		(void)ipcbus_destroy(bus);
+		errno=saved;
+		return -1;
+	}
+	if(ipcbus_create_method(bus,GUI_SESSION_PATH,"Logout",desktop_session_on_logout,NULL)<0||
+		ipcbus_create_property(bus,GUI_SESSION_PATH,"PrefsSaved",0,initial,NULL,NULL)<0){
+		saved=errno;
+		ipcbus_value_free(initial);
+		(void)ipcbus_destroy(bus);
+		errno=saved;
+		return -1;
+	}
+	ipcbus_value_free(initial);
+	return bus;
+}
+
+/* Until the next supervision step, answering the bus meanwhile. */
+static int desktop_session_wait(int bus,unsigned milliseconds){
+	struct pollfd ready={.fd=bus,.events=POLLIN};
+	if(bus<0)return desktop_session_posix_sleep(NULL,milliseconds);
+	if(poll(&ready,1,(int)milliseconds)<0)return errno==EINTR?0:-1;
+	if(ready.revents&POLLIN&&ipcbus_poll(bus,0)<0&&errno!=EINTR)return -1;
+	return 0;
+}
+
 static const desktop_session_process_ops desktop_session_posix_process={
 	.spawn=desktop_session_posix_spawn,
 	.wait=desktop_session_posix_wait,
@@ -108,7 +160,7 @@ static const desktop_session_clock_ops desktop_session_posix_clock={
 int main(int argc,char**argv){
 	static desktop_session_options options;
 	static desktop_session session;
-	int parsed,result;
+	int parsed,result,bus;
 	desktop_session_options_init(&options);
 	parsed=desktop_session_options_parse(argc,argv,&options);
 	if(parsed>0){
@@ -135,6 +187,9 @@ int main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
+	/* Before the programs start, so they find the session there. */
+	if((bus=desktop_session_bus_open())<0)
+		fprintf(stderr,"desktop-session: bus: %s\n",strerror(errno));
 	if(desktop_session_init(
 		&session,&options,&desktop_session_posix_process,
 		&desktop_session_posix_clock,NULL
@@ -162,15 +217,14 @@ int main(int argc,char**argv){
 			break;
 		}
 		if(session.stopping)break;
-		if(desktop_session_running(&session)&&desktop_session_posix_sleep(
-			NULL,DESKTOP_SESSION_POLL_MS
-		)<0){
-			fprintf(stderr,"desktop-session: sleep: %s\n",strerror(errno));
+		if(desktop_session_running(&session)&&desktop_session_wait(bus,DESKTOP_SESSION_POLL_MS)<0){
+			fprintf(stderr,"desktop-session: wait: %s\n",strerror(errno));
 			desktop_session_request_stop(&session,SIGTERM);
 			break;
 		}
 	}
 	result=desktop_session_shutdown(&session);
+	if(bus>=0)(void)ipcbus_destroy(bus);
 	desktop_session_destroy(&session);
 	desktop_session_options_destroy(&options);
 	return result<0?1:result;

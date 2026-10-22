@@ -7,6 +7,7 @@
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
+#include<gui/session.h>
 #include<gui/shell-prefs.h>
 #include<gui/wm-client.h>
 #include<errno.h>
@@ -87,8 +88,10 @@ static int settings_save(void*opaque,const shell_prefs*prefs){
 	return shell_prefs_save(prefs,NULL);
 }
 
+/* The session tells every program, the manager too; without one, the manager is asked itself. */
 static int settings_notify(void*opaque){
 	(void)opaque;
+	if(gui_session_prefs_saved()==0)return 0;
 	return gui_wm_client_reload_prefs(settings_main.socket_path);
 }
 

@@ -22,6 +22,7 @@
 #include<gui/activity.h>
 #include<gui/bus.h>
 #include<gui/font.h>
+#include<gui/session.h>
 #include<gui/style.h>
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-evdev.h>
@@ -1837,11 +1838,12 @@ static int shell_handle_session_action(void*opaque,shell_session_action action){
 		shell_start_app("/bin/bootmenu");
 		return 0;
 	case SHELL_SESSION_ACTION_LOGOUT:
+		/* Only a shell a session started has one to end. */
 		if(state->supervisor_pid<=0||state->supervisor_pid==getpid()){
 			errno=ENOTSUP;
 			return -1;
 		}
-		return kill(state->supervisor_pid,SIGTERM);
+		return gui_session_logout();
 	case SHELL_SESSION_ACTION_RESTART:
 		sync();
 		return reboot(RB_AUTOBOOT);
@@ -3308,7 +3310,10 @@ static void shell_resolve_dpi(shell_state*state){
 static int shell_save_prefs(const shell_state*state){
 	shell_prefs stored=state->prefs;
 	if(state->dpi_auto)stored.dpi=SHELL_PREFS_DPI_AUTO;
-	return shell_prefs_save(&stored,NULL);
+	if(shell_prefs_save(&stored,NULL)<0)return -1;
+	/* The session tells every program, the manager too; without one, the manager is asked itself. */
+	if(gui_session_prefs_saved()<0)(void)gui_wm_client_reload_prefs(state->wm_path);
+	return 0;
 }
 
 static void shell_cycle_theme(lv_event_t*event){
@@ -3320,7 +3325,6 @@ static void shell_cycle_theme(lv_event_t*event){
 	else shell_main.prefs.theme=SHELL_PREFS_THEME_LIGHT;
 	shell_sync_from_prefs(&shell_main);
 	(void)shell_save_prefs(&shell_main);
-	(void)gui_wm_client_reload_prefs(shell_main.wm_path);
 	view=shell_main.mobile_view;
 	depth=shell_main.mobile_history.count;
 	shell_apply_theme(&shell_main);
@@ -6061,7 +6065,6 @@ static void shell_check_prefs_reload(shell_state*state){
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	shell_sync_from_prefs(state);
 	(void)gui_i18n_set_locale(state->prefs.language);
-	(void)gui_wm_client_reload_prefs(state->wm_path);
 	if(state->window)aux_lv_window_set_dpi(state->window,state->prefs.dpi);
 	if(shell_build_ui(state)<0){
 		state->mobile_view=view;

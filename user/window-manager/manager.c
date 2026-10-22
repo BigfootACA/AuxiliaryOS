@@ -4,6 +4,7 @@
 #include<gui/activity.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
+#include<gui/session.h>
 #include<gui/style.h>
 #include<gui/theme.h>
 #include<errno.h>
@@ -2008,6 +2009,16 @@ static int32_t wm_on_icon(int bus,ipcbus_call*call,const ipcbus_message*message,
 	return wm_bus_reply_pixels(call,fd,info.width,info.height,info.stride,0);
 }
 
+/* Whoever saves the preferences moves PrefsSaved on; the manager reads them again and restyles. */
+static void wm_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	(void)bus,(void)watch;
+	if(message->type!=IPCBUS_MSG_CHANGED||wm_state_reload_prefs(state)<0)return;
+	state->changes|=WM_CHANGE_PREFS;
+	wm_restyle_all_chrome(state);
+	(void)wm_sync_all(state);
+}
+
 static int wm_bus_open(wm_state*state){
 	static const struct{
 		const char*name;
@@ -2039,6 +2050,9 @@ static int wm_bus_open(wm_state*state){
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++)
 		if(ipcbus_create_method(state->bus,state->bus_path,methods[index].name,methods[index].callback,state)<0)
 			return -1;
+	/* Outside a session nobody moves it, and ReloadPrefs still asks. */
+	if(ipcbus_watch_property(state->bus,GUI_SESSION_PATH,"PrefsSaved",wm_prefs_saved,state)<0)
+		fprintf(stderr,"window-manager: watch prefs: %s\n",strerror(errno));
 	return 0;
 }
 

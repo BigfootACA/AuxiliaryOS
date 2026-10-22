@@ -4,6 +4,7 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
+#include<gui/session.h>
 #include<gui/shell-prefs.h>
 #include<gui/style.h>
 #include<errno.h>
@@ -121,6 +122,13 @@ static void aux_lv_app_build(const struct aux_lv_app_host*host,lv_obj_t*screen){
 	if(display)lv_display_enable_invalidation(display,host->live);
 }
 
+/* The session says the preferences were saved: the loop looks at them next. */
+static void aux_lv_app_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
+	bool*due=userdata;
+	(void)bus,(void)watch;
+	if(message->type==IPCBUS_MSG_CHANGED)*due=true;
+}
+
 /* True when the saved theme differs from the one this run last applied. */
 static bool aux_lv_app_theme_changed(shell_prefs*prefs){
 	shell_prefs current;
@@ -222,6 +230,9 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		result=0;
 	}else{
 		int32_t click_x=0,click_y=0;
+		/* Outside a session nobody says so, and the file is looked at every turn instead. */
+		bool prefs_due=false;
+		int prefs_watch=gui_session_watch_prefs(aux_lv_app_prefs_saved,&prefs_due);
 		while(!aux_lv_app_stopping){
 			/* A live window also renders and runs its timers while it waits. */
 			if((host->live?aux_lv_window_poll(window,50):aux_lv_window_idle(window,50))<0){
@@ -246,17 +257,21 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				if(host->click(click_x,click_y,host->opaque))
 					(void)aux_lv_app_present_now(host,window,screen);
 			}
-			if(gui_i18n_sync_prefs(NULL)){
-				if(gui_window_client_set_title(
-					aux_lv_window_client(window),gui_i18n_tr(host->title)
-				)<0)break;
-				aux_lv_app_rebuild(host,window,screen);
-			}else if(aux_lv_app_theme_changed(&prefs)){
-				if(host->theme_changed)host->theme_changed(prefs.theme,host->opaque);
-				aux_lv_app_rebuild(host,window,screen);
+			if(prefs_watch<0||prefs_due){
+				prefs_due=false;
+				if(gui_i18n_sync_prefs(NULL)){
+					if(gui_window_client_set_title(
+						aux_lv_window_client(window),gui_i18n_tr(host->title)
+					)<0)break;
+					aux_lv_app_rebuild(host,window,screen);
+				}else if(aux_lv_app_theme_changed(&prefs)){
+					if(host->theme_changed)host->theme_changed(prefs.theme,host->opaque);
+					aux_lv_app_rebuild(host,window,screen);
+				}
 			}
 			result=0;
 		}
+		if(prefs_watch>=0)(void)ipcbus_close(prefs_watch);
 	}
 	{
 		int saved=errno;
