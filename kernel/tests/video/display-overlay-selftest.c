@@ -99,13 +99,14 @@ static int display_overlay_selftest(void){
 	uint8_t red[4],green[4],blue[4],yellow[4];
 	int r;
 	display_overlay_test_failures=0;
-	r=color_gen_pixel(FORMAT_RGBA8888,color_red,red);
-	if(!r)r=color_gen_pixel(FORMAT_RGBA8888,color_green,green);
-	if(!r)r=color_gen_pixel(FORMAT_RGBA8888,color_blue,blue);
+	/* Overlays blend by their alpha: color_red and its kind have none, and would vanish. */
+	r=color_gen_pixel(FORMAT_RGBA8888,color_gen_argb(255,255,0,0),red);
+	if(!r)r=color_gen_pixel(FORMAT_RGBA8888,color_gen_argb(255,0,255,0),green);
+	if(!r)r=color_gen_pixel(FORMAT_RGBA8888,color_gen_argb(255,0,0,255),blue);
 	if(!r)r=color_gen_pixel(FORMAT_RGBA8888,color_gen_argb(255,255,255,0),yellow);
-	if(!r)r=display_overlay_test_fill(base_buffer,4,color_red);
-	if(!r)r=display_overlay_test_fill(lower_buffer,2,color_green);
-	if(!r)r=display_overlay_test_fill(upper_buffer,2,color_blue);
+	if(!r)r=display_overlay_test_fill(base_buffer,4,color_gen_argb(255,255,0,0));
+	if(!r)r=display_overlay_test_fill(lower_buffer,2,color_gen_argb(255,0,255,0));
+	if(!r)r=display_overlay_test_fill(upper_buffer,2,color_gen_argb(255,0,0,255));
 	if(r)return r;
 	memzero(output,sizeof(output));
 	r=display_device_init(&state.display,&dev,output,sizeof(output),&state.mode,1,0);

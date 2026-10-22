@@ -118,14 +118,15 @@ static int window_desktop_present_selftest(void){
 		"desktop reactivation restores its pixels immediately"
 	);
 	if(!r)r=window_set_desktop(first,second_desktop);
+	/* An empty desktop scans out opaque black; color_black carries no alpha. */
 	window_desktop_present_check(
-		!r&&state.flushes==5&&window_desktop_present_pixel(output,color_black),
+		!r&&state.flushes==5&&window_desktop_present_pixel(output,color_gen_argb(0xFF,0x00,0x00,0x00)),
 		"moving the final active window away clears the desktop immediately"
 	);
 	if(!r)r=screen_fill_screen(&state.display.screen,color_red);
 	if(!r)r=window_set_desktop(first,second_desktop);
 	window_desktop_present_check(
-		!r&&state.flushes==6&&window_desktop_present_pixel(output,color_black),
+		!r&&state.flushes==6&&window_desktop_present_pixel(output,color_gen_argb(0xFF,0x00,0x00,0x00)),
 		"repeated desktop assignment retries pending presentation damage"
 	);
 	if(second)(void)window_destroy(second);
