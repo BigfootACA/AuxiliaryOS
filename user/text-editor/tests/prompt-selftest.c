@@ -2,22 +2,15 @@
 
 #include"test.h"
 #include"../text-editor-private.h"
-#include<linux/input-event-codes.h>
 #include<stdlib.h>
 #include<string.h>
 
 static text_editor_test_backend prompt_backend;
 static gui_text_editor prompt_editor;
 
-static int prompt_key(uint16_t code,int32_t value){
-	return text_editor_handle_key(
-		&prompt_editor,code,value,640,400,gui_font_builtin()
-	);
-}
-
 void text_editor_prompt_selftest(void){
 	char*clipboard,*storage;
-	size_t start,end,column,capacity;
+	size_t capacity;
 	int initialized;
 	text_editor_test_backend_reset(&prompt_backend);
 	initialized=gui_text_editor_init(
@@ -36,19 +29,16 @@ void text_editor_prompt_selftest(void){
 	)>0&&prompt_editor.mode==GUI_TEXT_EDITOR_MODE_FIND,
 		"open the dynamic find prompt"
 	);
-	prompt_key(KEY_LEFTCTRL,1);
-	text_editor_test_check(prompt_key(KEY_V,1)>0&&prompt_editor.prompt.length==5000U&&
+	text_editor_test_check(text_editor_prompt_insert(&prompt_editor,clipboard,5000U)>0&&
+		prompt_editor.prompt.length==5000U&&
 		prompt_editor.prompt.capacity>GUI_TEXT_EDITOR_PATH_MAX&&
 		!memcmp(prompt_editor.prompt.text,clipboard,5000U),
-		"grow prompt storage through the production paste path"
+		"grow prompt storage for a long insertion"
 	);
-	prompt_key(KEY_LEFTCTRL,0);
-	text_editor_prompt_view(&prompt_editor,20U,&start,&end,&column);
-	text_editor_test_check(start==4981U&&end==5000U&&column==19U,
-		"bound long-prompt rendering work to the visible cursor suffix");
 	storage=prompt_editor.prompt.text,capacity=prompt_editor.prompt.capacity;
-	text_editor_test_check(prompt_key(KEY_BACKSPACE,1)>0&&prompt_editor.prompt.length==4999U,
-		"edit a dynamically grown prompt");
+	text_editor_test_check(text_editor_prompt_set(&prompt_editor,clipboard,4999U)>=0&&
+		prompt_editor.prompt.length==4999U&&prompt_editor.prompt.text==storage,
+		"replace a dynamically grown prompt in place");
 	text_editor_test_check(gui_text_editor_dispatch(
 		&prompt_editor,GUI_TEXT_EDITOR_ACTION_CANCEL,NULL
 	)>0&&gui_text_editor_dispatch(

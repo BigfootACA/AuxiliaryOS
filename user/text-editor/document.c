@@ -20,7 +20,6 @@ static void text_editor_document_reset_state(gui_text_editor*editor){
 	editor->revision=editor->saved_revision=0;
 	editor->next_revision=1;
 	editor->preferred_column_valid=false;
-	gui_scroll_init(&editor->scroll);
 	text_editor_refresh_metrics(editor);
 }
 

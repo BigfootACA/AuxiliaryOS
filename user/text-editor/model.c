@@ -45,21 +45,31 @@ static size_t text_editor_character_width(uint32_t code,size_t column){
 	return 1;
 }
 
-void text_editor_refresh_metrics(gui_text_editor*editor){
-	size_t offset=0,column=0,maximum=0,lines=1;
-	while(offset<editor->document.length){
-		size_t used;
-		uint32_t code;
-		if(gui_utf8_decode(
-			editor->document.text+offset,editor->document.length-offset,&used,&code
-		)<0)break;
-		offset+=used;
-		if(code=='\n'){
-			if(column>maximum)maximum=column;
-			column=0,lines++;
-		}else column+=text_editor_character_width(code,column);
+/*
+ * The columns of the line from *position to its end, where *position is left:
+ * tabs to their stops, a column for each code point. The text is valid UTF-8,
+ * so code points are counted by their lead bytes instead of decoded: every edit
+ * measures its whole line, and a line can be megabytes long.
+ */
+static size_t text_editor_line_columns(const char*text,size_t length,size_t*position){
+	size_t at=*position,column=0;
+	for(;at<length&&text[at]!='\n';at++){
+		unsigned char byte=(unsigned char)text[at];
+		if(byte=='\t')column+=TEXT_EDITOR_TAB_COLUMNS-column%TEXT_EDITOR_TAB_COLUMNS;
+		else if((byte&0xc0U)!=0x80U)column++;
 	}
-	if(column>maximum)maximum=column;
+	*position=at;
+	return column;
+}
+
+void text_editor_refresh_metrics(gui_text_editor*editor){
+	size_t position=0,maximum=0,lines=1;
+	for(;;){
+		size_t column=text_editor_line_columns(editor->document.text,editor->document.length,&position);
+		if(column>maximum)maximum=column;
+		if(position>=editor->document.length)break;
+		position++,lines++;
+	}
 	editor->line_count=lines;
 	editor->max_columns=maximum?:1;
 	text_editor_invalidate_line_cache(editor);
@@ -68,22 +78,15 @@ void text_editor_refresh_metrics(gui_text_editor*editor){
 static void text_editor_update_line_width(
 	gui_text_editor*editor,size_t start,size_t affected_end
 ){
-	size_t position=start,column=0;
-	while(position&&editor->document.text[position-1]!='\n')position--;
-	while(position<editor->document.length){
-		size_t used;
-		uint32_t code;
-		if(gui_utf8_decode(
-			editor->document.text+position,editor->document.length-position,&used,&code
-		)<0)break;
-		position+=used;
-		if(code=='\n'){
-			if(column>editor->max_columns)editor->max_columns=column;
-			column=0;
-			if(position>affected_end)return;
-		}else column+=text_editor_character_width(code,column);
+	const char*text=editor->document.text;
+	size_t position=start;
+	while(position&&text[position-1]!='\n')position--;
+	for(;;){
+		size_t column=text_editor_line_columns(text,editor->document.length,&position);
+		if(column>editor->max_columns)editor->max_columns=column;
+		if(position>=editor->document.length)return;
+		if(++position>affected_end)return;
 	}
-	if(column>editor->max_columns)editor->max_columns=column;
 }
 
 static int text_editor_reserve(gui_text_editor*editor,size_t length){
@@ -243,10 +246,7 @@ int gui_text_editor_init(
 	editor->line_count=1,editor->max_columns=1;
 	editor->next_revision=1;
 	editor->mode=GUI_TEXT_EDITOR_MODE_EDIT;
-	editor->pointer_action=(gui_text_editor_action)-1;
-	editor->context_menu_focus=SIZE_MAX;
 	editor->focused=true;
-	gui_scroll_init(&editor->scroll);
 	text_editor_invalidate_line_cache(editor);
 	text_editor_set_status(editor,"New document",0);
 	return 0;
@@ -454,12 +454,4 @@ int gui_text_editor_move_vertical(
 		&editor->document,extend?editor->document.anchor:offset,offset
 	)<0)return -1;
 	return old!=offset;
-}
-
-int gui_text_editor_scroll(gui_text_editor*editor,int64_t x,int64_t y){
-	uint64_t old_x,old_y;
-	if(!editor){errno=EINVAL;return -1;}
-	old_x=editor->scroll.offset_x,old_y=editor->scroll.offset_y;
-	if(gui_scroll_by(&editor->scroll,x,y)<0)return -1;
-	return old_x!=editor->scroll.offset_x||old_y!=editor->scroll.offset_y;
 }

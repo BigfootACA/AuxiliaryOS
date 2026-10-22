@@ -6,11 +6,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
-#include<gui/canvas.h>
-#include<gui/font.h>
-#include<gui/scroll.h>
 #include<gui/text-edit.h>
-#include<gui/theme.h>
 #include<sys/window.h>
 
 #ifdef __cplusplus
@@ -109,8 +105,6 @@ struct gui_text_editor{
 	gui_text_edit document;
 	gui_text_edit prompt;
 	gui_text_editor_history history;
-	gui_scroll_view scroll;
-	gui_scroll_axis_input wheel_input;
 	char*clipboard;
 	size_t clipboard_length;
 	size_t clipboard_capacity;
@@ -128,37 +122,16 @@ struct gui_text_editor{
 	size_t preferred_column;
 	size_t cached_line;
 	size_t cached_offset;
-	size_t context_menu_focus;
 	uint64_t revision;
 	uint64_t saved_revision;
 	uint64_t next_revision;
 	int status_code;
 	gui_text_editor_mode mode;
 	gui_text_editor_pending pending;
-	gui_text_editor_action pointer_action;
-	uint32_t touch_slot;
-	uint32_t pointer_target;
-	int32_t context_menu_x;
-	int32_t context_menu_y;
-	int64_t touch_start_x;
-	int64_t touch_start_y;
-	int64_t touch_last_x;
-	int64_t touch_last_y;
 	bool preferred_column_valid;
 	bool resume_pending_after_save;
 	bool quit_requested;
 	bool focused;
-	bool shift_pressed;
-	bool control_pressed;
-	bool alt_pressed;
-	bool caps_lock;
-	bool pointer_down;
-	bool pointer_toolbar;
-	bool pointer_selecting;
-	bool touch_active;
-	bool touch_scroll_candidate;
-	bool touch_scrolling;
-	bool context_menu_visible;
 };
 
 extern int gui_text_editor_init(
@@ -206,17 +179,8 @@ extern int gui_text_editor_replace_all(
 	gui_text_editor*editor,const char*query,size_t query_length,
 	const char*replacement,size_t replacement_length,size_t*count
 );
-extern int gui_text_editor_scroll(gui_text_editor*editor,int64_t x,int64_t y);
 extern int gui_text_editor_dispatch(
 	gui_text_editor*editor,gui_text_editor_action action,const char*text
-);
-extern int gui_text_editor_handle_window_event(
-	gui_text_editor*editor,const struct window_event*event,
-	uint32_t width,uint32_t height,const gui_font*font
-);
-extern int gui_text_editor_render(
-	gui_text_editor*editor,gui_canvas*canvas,const gui_rect*frame,
-	const gui_font*font,const gui_theme*theme
 );
 extern const gui_text_editor_backend_ops*gui_text_editor_posix_backend(void);
 

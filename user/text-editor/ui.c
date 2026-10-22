@@ -5,11 +5,9 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
-#include<gui/shell-prefs.h>
-#include<gui/font.h>
+#include<gui/lvgl-window.h>
 #include<gui/wm-client.h>
 #include<errno.h>
-#include<getopt.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
 #include<misc/lv_area_private.h>
@@ -23,9 +21,6 @@
 #define EDITOR_ICON_REDO "\xEF\x80\x9E"
 #define EDITOR_ICON_SEARCH "\xEF\x80\x82"
 
-/* Window size at SHELL_PREFS_DPI_DEFAULT. */
-#define EDITOR_WINDOW_WIDTH 960U
-#define EDITOR_WINDOW_HEIGHT 640U
 #define EDITOR_FONT_PX 16U
 /* The longest piece of a line drawn at once, past the right edge it is cut. */
 #define EDITOR_LINE_BYTES 4096U
@@ -63,6 +58,10 @@ typedef struct editor_ctx{
 static editor_ctx editor_main;
 
 static void editor_sync(void*unused);
+
+gui_text_editor*editor_model(void){
+	return &editor_main.editor;
+}
 
 /* Changes are drawn on the next timer pass, outside the event that made them. */
 static void editor_schedule(bool reveal){
@@ -403,22 +402,22 @@ static void editor_dialog_input(void){
 }
 
 static void editor_dialog_clicked(lv_event_t*event){
-	text_editor_pointer_target target=(text_editor_pointer_target)(uintptr_t)lv_event_get_user_data(event);
-	if(target!=TEXT_EDITOR_POINTER_DIALOG_CANCEL)editor_dialog_input();
-	(void)text_editor_activate_control(&editor_main.editor,target);
+	text_editor_dialog_control control=(text_editor_dialog_control)(uintptr_t)lv_event_get_user_data(event);
+	if(control!=TEXT_EDITOR_DIALOG_CANCEL)editor_dialog_input();
+	(void)text_editor_activate_control(&editor_main.editor,control);
 	editor_schedule(true);
 }
 
 static void editor_dialog_ready(lv_event_t*event){
 	(void)event;
 	editor_dialog_input();
-	(void)text_editor_activate_control(&editor_main.editor,TEXT_EDITOR_POINTER_DIALOG_PRIMARY);
+	(void)text_editor_activate_control(&editor_main.editor,TEXT_EDITOR_DIALOG_PRIMARY);
 	editor_schedule(true);
 }
 
-static lv_obj_t*editor_dialog_action(const char*label,text_editor_pointer_target target){
+static lv_obj_t*editor_dialog_action(const char*label,text_editor_dialog_control control){
 	lv_obj_t*button=aux_m3_dialog_action(editor_main.dialog,gui_i18n_tr(label));
-	lv_obj_add_event_cb(button,editor_dialog_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)target);
+	lv_obj_add_event_cb(button,editor_dialog_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)control);
 	return button;
 }
 
@@ -455,10 +454,10 @@ static void editor_draw_dialog(void){
 		lv_obj_add_event_cb(editor_main.dialog_input,editor_dialog_ready,LV_EVENT_READY,NULL);
 		lv_group_focus_obj(editor_main.dialog_input);
 	}
-	(void)editor_dialog_action("Cancel",TEXT_EDITOR_POINTER_DIALOG_CANCEL);
+	(void)editor_dialog_action("Cancel",TEXT_EDITOR_DIALOG_CANCEL);
 	secondary=text_editor_dialog_secondary_label(editor->mode);
-	if(secondary[0])(void)editor_dialog_action(secondary,TEXT_EDITOR_POINTER_DIALOG_SECONDARY);
-	(void)editor_dialog_action(text_editor_dialog_primary_label(editor->mode),TEXT_EDITOR_POINTER_DIALOG_PRIMARY);
+	if(secondary[0])(void)editor_dialog_action(secondary,TEXT_EDITOR_DIALOG_SECONDARY);
+	(void)editor_dialog_action(text_editor_dialog_primary_label(editor->mode),TEXT_EDITOR_DIALOG_PRIMARY);
 }
 
 static void editor_sync_ime(void){
@@ -522,14 +521,16 @@ static void editor_scrolled(lv_event_t*event){
 	lv_obj_invalidate(editor_main.document);
 }
 
-static lv_obj_t*editor_bar_action(lv_obj_t*bar,const char*icon,gui_text_editor_action action){
+/* The icons say nothing to a screen reader: each button is named for what it does. */
+static lv_obj_t*editor_bar_action(lv_obj_t*bar,const char*icon,gui_text_editor_action action,const char*name){
 	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
 	lv_group_remove_obj(button);
 	lv_obj_add_event_cb(button,editor_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)action);
+	(void)aux_lv_set_accessible_name(button,gui_i18n_tr(name));
 	return button;
 }
 
-static void editor_build(lv_obj_t*screen,void*opaque){
+void editor_build(lv_obj_t*screen,void*opaque){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	lv_obj_t*bar,*status;
 	(void)opaque;
@@ -548,14 +549,14 @@ static void editor_build(lv_obj_t*screen,void*opaque){
 
 	bar=aux_m3_app_bar(screen,NULL,"");
 	editor_main.title=aux_m3_app_bar_title(bar);
-	(void)editor_bar_action(bar,LV_SYMBOL_FILE,GUI_TEXT_EDITOR_ACTION_NEW);
-	(void)editor_bar_action(bar,LV_SYMBOL_DIRECTORY,GUI_TEXT_EDITOR_ACTION_OPEN);
-	(void)editor_bar_action(bar,LV_SYMBOL_SAVE,GUI_TEXT_EDITOR_ACTION_SAVE);
-	(void)editor_bar_action(bar,LV_SYMBOL_EDIT,GUI_TEXT_EDITOR_ACTION_SAVE_AS);
-	editor_main.undo=editor_bar_action(bar,EDITOR_ICON_UNDO,GUI_TEXT_EDITOR_ACTION_UNDO);
-	editor_main.redo=editor_bar_action(bar,EDITOR_ICON_REDO,GUI_TEXT_EDITOR_ACTION_REDO);
-	(void)editor_bar_action(bar,EDITOR_ICON_SEARCH,GUI_TEXT_EDITOR_ACTION_FIND);
-	(void)editor_bar_action(bar,LV_SYMBOL_SHUFFLE,GUI_TEXT_EDITOR_ACTION_REPLACE);
+	(void)editor_bar_action(bar,LV_SYMBOL_FILE,GUI_TEXT_EDITOR_ACTION_NEW,"New");
+	(void)editor_bar_action(bar,LV_SYMBOL_DIRECTORY,GUI_TEXT_EDITOR_ACTION_OPEN,"Open");
+	(void)editor_bar_action(bar,LV_SYMBOL_SAVE,GUI_TEXT_EDITOR_ACTION_SAVE,"Save");
+	(void)editor_bar_action(bar,LV_SYMBOL_EDIT,GUI_TEXT_EDITOR_ACTION_SAVE_AS,"Save As");
+	editor_main.undo=editor_bar_action(bar,EDITOR_ICON_UNDO,GUI_TEXT_EDITOR_ACTION_UNDO,"Undo");
+	editor_main.redo=editor_bar_action(bar,EDITOR_ICON_REDO,GUI_TEXT_EDITOR_ACTION_REDO,"Redo");
+	(void)editor_bar_action(bar,EDITOR_ICON_SEARCH,GUI_TEXT_EDITOR_ACTION_FIND,"Find");
+	(void)editor_bar_action(bar,LV_SYMBOL_SHUFFLE,GUI_TEXT_EDITOR_ACTION_REPLACE,"Replace");
 
 	editor_main.document=lv_obj_create(screen);
 	lv_obj_set_width(editor_main.document,LV_PCT(100));
@@ -571,6 +572,7 @@ static void editor_build(lv_obj_t*screen,void*opaque){
 	lv_obj_add_event_cb(editor_main.document,editor_pointer,LV_EVENT_ALL,NULL);
 	lv_obj_add_event_cb(editor_main.document,editor_key,LV_EVENT_KEY,NULL);
 	lv_group_add_obj(lv_group_get_default(),editor_main.document);
+	(void)aux_lv_set_accessible_name(editor_main.document,gui_i18n_tr("Document"));
 	editor_main.extent=lv_obj_create(editor_main.document);
 	lv_obj_remove_flag(editor_main.extent,LV_OBJ_FLAG_CLICKABLE);
 
@@ -615,7 +617,7 @@ static void editor_window_key(uint16_t code){
 	gui_text_editor*editor=&editor_main.editor;
 	if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT){
 		if(code==KEY_ESC){
-			(void)text_editor_activate_control(editor,TEXT_EDITOR_POINTER_DIALOG_CANCEL);
+			(void)text_editor_activate_control(editor,TEXT_EDITOR_DIALOG_CANCEL);
 			editor_schedule(false);
 		}
 		return;
@@ -649,7 +651,7 @@ static void editor_window_key(uint16_t code){
 	}
 }
 
-static int editor_event(const struct window_event*event,void*opaque){
+int editor_event(const struct window_event*event,void*opaque){
 	gui_text_editor*editor=&editor_main.editor;
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
@@ -678,7 +680,7 @@ static int editor_event(const struct window_event*event,void*opaque){
 	return editor->quit_requested?AUX_LV_APP_EVENT_QUIT:AUX_LV_APP_EVENT_NONE;
 }
 
-static int editor_open_initial(const char*path){
+int editor_open_initial(const char*path){
 	gui_text_editor*editor=&editor_main.editor;
 	if(!path)return 0;
 	if(gui_text_editor_open_document(editor,path)>=0)return 0;
@@ -689,80 +691,23 @@ static int editor_open_initial(const char*path){
 	return 0;
 }
 
-static void editor_usage(const char*name){
-	printf(
-		"Usage: %s [OPTION]... [FILE]\n"
-		"Edit a text file in a window.\n\n"
-		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
-		"      --once           render once and exit\n"
-		"  -h, --help           display this help and exit\n",
-		name
-	);
-}
-
-static int editor_parse_unsigned(const char*text,unsigned maximum,unsigned*result){
-	char*end;
-	unsigned long value;
-	if(!text||!text[0]||text[0]=='-')return -1;
-	errno=0;
-	value=strtoul(text,&end,10);
-	if(errno||end==text||*end||value>maximum)return -1;
-	*result=(unsigned)value;
-	return 0;
-}
-
-int main(int argc,char**argv){
-	enum{OPT_ONCE=256};
-	static const struct option options[]={
-		{"display",required_argument,NULL,'d'},
-		{"once",no_argument,NULL,OPT_ONCE},
-		{"help",no_argument,NULL,'h'},
-		{NULL,0,NULL,0},
-	};
-	struct aux_lv_app_host host={
-		.title="Text Editor",
-		.build=editor_build,
-		.event=editor_event,
-	};
-	shell_prefs prefs;
-	int option,rc;
-	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
-	case 'd':
-		if(editor_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){editor_usage(argv[0]);return 2;}
-		break;
-	case OPT_ONCE:host.once=true;break;
-	case 'h':editor_usage(argv[0]);return 0;
-	default:editor_usage(argv[0]);return 2;
-	}
-	if(argc-optind>1){editor_usage(argv[0]);return 2;}
-	if(gui_wm_client_path(host.output,editor_main.socket_path,sizeof(editor_main.socket_path))<0){
-		perror("text-editor: window-manager socket");
-		return 1;
-	}
+int editor_ui_init(const gui_text_editor_backend_ops*backend,void*opaque,unsigned output){
+	memset(&editor_main,0,sizeof(editor_main));
+	if(gui_wm_client_path(output,editor_main.socket_path,sizeof(editor_main.socket_path))<0)return -1;
 	editor_main.window_id=WINDOW_UAPI_ID_AUTO;
-	if(gui_text_editor_init(&editor_main.editor,gui_text_editor_posix_backend(),NULL)<0){
-		perror("text-editor");
-		return 1;
-	}
-	if(editor_open_initial(optind<argc?argv[optind]:NULL)<0)
-		text_editor_set_status(&editor_main.editor,"Open failed",errno);
-	shell_prefs_init(&prefs);
-	(void)shell_prefs_load(&prefs,NULL);
-	host.dpi=prefs.dpi;
-	{
-		/* The base size grows with the density, within the output, and the window opens centred. */
-		gui_window_caps caps;
-		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
-		host.width=shell_prefs_scale(EDITOR_WINDOW_WIDTH,dpi);
-		host.height=shell_prefs_scale(EDITOR_WINDOW_HEIGHT,dpi);
-		if(caps.width&&host.width>caps.width)host.width=caps.width;
-		if(caps.height&&host.height>caps.height)host.height=caps.height;
-		host.x=caps.width?(int64_t)(caps.width-host.width)/2:0;
-		host.y=caps.height?(int64_t)(caps.height-host.height)/2:0;
-	}
-	rc=aux_lv_app_run(&host);
-	if(rc<0)perror("text-editor");
+	return gui_text_editor_init(&editor_main.editor,backend,opaque);
+}
+
+void editor_ui_destroy(void){
 	if(editor_main.ime_visible)(void)gui_wm_client_ime_hide(editor_main.socket_path);
+	editor_main.ime_visible=false;
+	if(editor_main.sync_pending)(void)lv_async_call_cancel(editor_sync,NULL);
+	editor_main.sync_pending=false;
+	editor_main.screen=editor_main.dialog=editor_main.dialog_input=NULL;
 	(void)gui_text_editor_destroy(&editor_main.editor);
-	return rc<0?1:rc;
+}
+
+void editor_sync_now(void){
+	if(editor_main.sync_pending)(void)lv_async_call_cancel(editor_sync,NULL);
+	editor_sync(NULL);
 }

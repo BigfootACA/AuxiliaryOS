@@ -67,39 +67,3 @@ int text_editor_prompt_insert(gui_text_editor*editor,const char*text,size_t leng
 	free(copy);
 	return result;
 }
-
-static size_t text_editor_prompt_previous(const char*text,size_t offset){
-	if(!offset)return 0;
-	offset--;
-	while(offset&&((unsigned char)text[offset]&0xc0U)==0x80U)offset--;
-	return offset;
-}
-
-static size_t text_editor_prompt_next(const char*text,size_t length,size_t offset){
-	size_t used;
-	uint32_t code;
-	if(offset>=length)return length;
-	if(gui_utf8_decode(text+offset,length-offset,&used,&code)<0)return offset+1U;
-	return offset+used;
-}
-
-void text_editor_prompt_view(
-	const gui_text_editor*editor,size_t columns,
-	size_t*start,size_t*end,size_t*cursor_column
-){
-	size_t first,last,column=0,shown=0;
-	if(!columns)columns=1;
-	first=editor->prompt.cursor;
-	while(first&&column+1U<columns){
-		first=text_editor_prompt_previous(editor->prompt.text,first);
-		column++;
-	}
-	last=first;
-	while(last<editor->prompt.length&&shown<columns){
-		last=text_editor_prompt_next(editor->prompt.text,editor->prompt.length,last);
-		shown++;
-	}
-	if(start)*start=first;
-	if(end)*end=last;
-	if(cursor_column)*cursor_column=column;
-}
