@@ -274,8 +274,9 @@ struct ipcbus_entry{
 	int activate_error;
 	// counts failures, so a caller knows one came while it waited
 	uint32_t activate_gen;
-	// which activators there were when the one asked was, under lock
+	// which activators there were when the one asked was, and that one's serial, under lock
 	uint32_t asked_activators;
+	uint64_t asked_serial;
 	wait_queue appear;
 	list_queue subs;
 	// a channel's last event, a property's last version
@@ -345,6 +346,8 @@ enum ipcbus_sub_mode{
 
 struct ipcbus_sub{
 	unsigned refs;
+	// never reused while the system runs, as its address may be
+	uint64_t serial;
 	// a subscription to one name: its entry, else NULL
 	ipcbus_entry*entry;
 	ipcbus_conn*conn;

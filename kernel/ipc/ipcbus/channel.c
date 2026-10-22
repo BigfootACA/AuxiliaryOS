@@ -204,9 +204,11 @@ void ipcbus_channel_destroy(ipcbus_channel*ch){
 
 ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 	ipcbus_sub*sub;
+	static uint64_t last_serial;
 	if(!(sub=zalloc(sizeof(*sub))))return NULL;
 	__atomic_add_fetch(&ipcbus_alive_subs,1,__ATOMIC_RELAXED);
 	sub->refs=1;
+	sub->serial=__atomic_add_fetch(&last_serial,1,__ATOMIC_RELAXED);
 	sub->entry=e?ipcbus_entry_ref(e):NULL;
 	sub->conn=ipcbus_conn_get(conn);
 	sub->cookie=cookie;
@@ -550,9 +552,19 @@ static int ask_activator_locked(ipcbus_entry*e){
 	int r;
 	spinlock_lock(&ipcbus_prefix_lock);
 	if(!(best=activator_of_locked(e)))r=ENOENT;
-	else r=name_notice_locked(best,e,IPCBUS_MSG_ACTIVATE)?0:EAGAIN;
+	else if(!(r=name_notice_locked(best,e,IPCBUS_MSG_ACTIVATE)?0:EAGAIN))e->asked_serial=best->serial;
 	spinlock_unlock(&ipcbus_prefix_lock);
 	return r;
+}
+
+// whether the activator over e is still the one asked, e->lock held
+static bool asked_still_activator_locked(ipcbus_entry*e){
+	ipcbus_sub*best;
+	bool same;
+	spinlock_lock(&ipcbus_prefix_lock);
+	same=(best=activator_of_locked(e))&&best->serial==e->asked_serial;
+	spinlock_unlock(&ipcbus_prefix_lock);
+	return same;
 }
 
 int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method**out){
@@ -586,8 +598,19 @@ int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method
 			r=ETIMEDOUT;
 			break;
 		}
-		// asked of an activator that went, or not of the one there is now: asked again
-		if(e->activating&&e->asked_activators!=__atomic_load_n(&activators_gen,__ATOMIC_ACQUIRE))e->activating=false;
+		/*
+		 * Asked of an activator that went, or not of the one there is now:
+		 * asked again. Activators coming and going anywhere else, which is
+		 * all the count says, leave the one asked to answer as asked, rather
+		 * than ask it again and again, a start more each time.
+		 */
+		if(e->activating){
+			uint32_t gen=__atomic_load_n(&activators_gen,__ATOMIC_ACQUIRE);
+			if(e->asked_activators!=gen){
+				if(asked_still_activator_locked(e))e->asked_activators=gen;
+				else e->activating=false;
+			}
+		}
 		/*
 		 * One request for all the callers waiting for one method. With no
 		 * activator over it to begin with, it fails at once; with the one
