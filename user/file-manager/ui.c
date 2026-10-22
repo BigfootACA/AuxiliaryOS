@@ -802,6 +802,17 @@ static void files_key(uint16_t code){
 	}
 }
 
+bool files_back_step(void*opaque){
+	(void)opaque;
+	if(files_main.dialog){
+		files_dialog_cancel(NULL);
+		return true;
+	}
+	if(!files_main.manager||!files_main.manager->history.current)return false;
+	files_dispatch(GUI_FILE_MANAGER_ACTION_BACK,0,GUI_FILE_MANAGER_SELECT_REPLACE);
+	return true;
+}
+
 int files_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}

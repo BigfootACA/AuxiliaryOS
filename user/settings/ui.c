@@ -1037,6 +1037,13 @@ int settings_event(const struct window_event*event,void*opaque){
 	return AUX_LV_APP_EVENT_NONE;
 }
 
+bool settings_back_step(void*opaque){
+	(void)opaque;
+	if(settings_main.page==SETTINGS_VIEW_HOME)return false;
+	settings_go_back();
+	return true;
+}
+
 int settings_ui_init(const settings_ui_config*config){
 	if(!config||!config->backend){errno=EINVAL;return -1;}
 	memset(&settings_main,0,sizeof(settings_main));

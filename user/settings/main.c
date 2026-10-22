@@ -41,6 +41,7 @@ int main(int argc,char**argv){
 		.width=SETTINGS_WINDOW_WIDTH,.height=SETTINGS_WINDOW_HEIGHT,.title="Settings",
 		.build=settings_build,
 		.event=settings_event,
+		.back=settings_back_step,
 	};
 	settings_ui_config config={.backend=&settings_posix_backend};
 	int opt,rc;

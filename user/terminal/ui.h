@@ -40,6 +40,8 @@ struct terminal_ui{
 	bool pointer_captured;
 	bool ime_visible;
 	bool again;
+	/* The shell lays windows out as a phone's: Back sends this one to the background. */
+	bool phone;
 };
 
 /* Set from a signal handler to end terminal_ui_run. */

@@ -44,6 +44,7 @@ int main(int argc,char**argv){
 		.title="Files",
 		.build=files_build,
 		.event=files_event,
+		.back=files_back_step,
 	};
 	shell_prefs prefs;
 	char*cwd=NULL;

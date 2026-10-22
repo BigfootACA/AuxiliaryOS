@@ -7,6 +7,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/session.h>
 #include<errno.h>
+#include<linux/input-event-codes.h>
 #include<poll.h>
 #include<string.h>
 #include<time.h>
@@ -485,6 +486,14 @@ static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 	if(result<0)terminal_ui_fail(ui);
 }
 
+static void terminal_ui_back(terminal_ui*ui){
+	if(ui->app.search_active){
+		terminal_app_search_close(&ui->app);
+		return;
+	}
+	if(ui->phone&&ui->wm_socket[0])(void)gui_wm_client_minimize(ui->wm_socket,aux_lv_window_id(ui->window));
+}
+
 /*
  * Keys reach the terminal untranslated; LVGL has no keypad here. Pointer
  * input is shared with the search bar, and the rest is the model's.
@@ -503,6 +512,14 @@ static void terminal_ui_observe(void*opaque,aux_lv_window*window,const struct wi
 		if(event->flags&WINDOW_EVENT_OVERFLOW)terminal_app_input_lost(&ui->app);
 		terminal_ui_pointer(ui,event);
 		return;
+	case WINDOW_EVENT_KEYBOARD_KEY:
+		/* A phone's Back closes Find, or else sends the terminal to the background. */
+		if(event->input.input_type==EV_KEY&&event->input.input_code==KEY_BACK){
+			if(event->input.input_value==1)terminal_ui_back(ui);
+			return;
+		}
+		result=terminal_app_handle_event(&ui->app,event);
+		break;
 	default:
 		result=terminal_app_handle_event(&ui->app,event);
 		break;

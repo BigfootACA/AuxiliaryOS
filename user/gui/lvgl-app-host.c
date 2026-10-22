@@ -6,7 +6,9 @@
 #include<gui/lvgl-material.h>
 #include<gui/session.h>
 #include<gui/shell-prefs.h>
+#include<gui/wm-client.h>
 #include<errno.h>
+#include<linux/input-event-codes.h>
 #include<signal.h>
 #include<stdio.h>
 #include<string.h>
@@ -20,6 +22,7 @@ struct aux_lv_app_observer_state{
 	int error;
 	bool redraw;
 	bool quit;
+	bool back;
 };
 
 static void aux_lv_app_signal(int signal_number){
@@ -33,12 +36,28 @@ static void aux_lv_app_observe(
 	aux_lv_app_observer_state*state=opaque;
 	int result;
 	(void)window;
-	if(!state||!state->host||!state->host->event||state->error||state->quit)
+	if(!state||!state->host||state->error||state->quit)return;
+	/* Back is the host's to answer, after the input that came with it. */
+	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
+		event->input.input_code==KEY_BACK){
+		if(event->input.input_value==1)state->back=true;
 		return;
+	}
+	if(!state->host->event)return;
 	result=state->host->event(event,state->host->opaque);
 	if(result<0)state->error=errno?:EIO;
 	else if(result==AUX_LV_APP_EVENT_REDRAW)state->redraw=true;
 	else if(result==AUX_LV_APP_EVENT_QUIT)state->quit=true;
+}
+
+/* Back the app had no step for: on a phone the window goes to the background and stays in recents. */
+static void aux_lv_app_back(const struct aux_lv_app_host*host,aux_lv_window*window,const shell_prefs*prefs){
+	const gui_window_caps*caps=&aux_lv_window_client(window)->caps;
+	char path[GUI_WINDOW_PATH_MAX];
+	if(host->back&&host->back(host->opaque))return;
+	if(!shell_prefs_mode_is_mobile(prefs->mode,caps->width,caps->height))return;
+	if(gui_wm_client_path(host->output,path,sizeof(path))==0)
+		(void)gui_wm_client_minimize(path,aux_lv_window_id(window));
 }
 
 static int aux_lv_app_present_now(aux_lv_window*window,lv_obj_t*screen){
@@ -203,6 +222,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				observer.redraw=true;
 			if(observer.error){errno=observer.error;result=-1;break;}
 			if(observer.quit){result=0;break;}
+			if(observer.back){
+				observer.back=false;
+				aux_lv_app_back(host,window,&prefs);
+			}
 			if(observer.redraw){
 				observer.redraw=false;
 				/* The window may go before its destroyed event is read. */

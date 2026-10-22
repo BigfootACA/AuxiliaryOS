@@ -44,6 +44,8 @@ extern void files_ui_destroy(void);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
 extern void files_build(lv_obj_t*screen,void*opaque);
 extern int files_event(const struct window_event*event,void*opaque);
+/* An aux_lv_app_back_fn: a dialog closes, or the folder before this one opens. */
+extern bool files_back_step(void*opaque);
 /* Draws what the model holds now, rather than once LVGL runs its timers. */
 extern void files_sync_now(void);
 

@@ -200,6 +200,20 @@ int gui_wm_client_inject_key(const char*path,uint32_t keycode,bool pressed){
 	return wm_call(path,"InjectKey",&writer,NULL,WM_CLIENT_TIMEOUT_MS);
 }
 
+int gui_wm_client_send_key(const char*path,uint32_t window_id,uint32_t keycode,bool pressed){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");
+	ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"code");
+	ipcbus_write_int(&writer,keycode);
+	ipcbus_write_key(&writer,"pressed");
+	ipcbus_write_bool(&writer,pressed);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"SendKey",&writer,NULL,WM_CLIENT_TIMEOUT_MS);
+}
+
 int gui_wm_client_ime_status(const char*path,uint32_t*window_id,bool*visible){
 	ipcbus_result result={0};
 	int64_t id;

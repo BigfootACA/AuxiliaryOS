@@ -123,7 +123,12 @@ int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
 		errno=EINVAL;
 		return -1;
 	}
-	if(!(frame=wm_find_frame(state,id))){errno=ENOENT;return -1;}
+	if(!(frame=wm_find_frame(state,id))){
+		/* A phone's windows have no frame: one minimized only stops showing until it is activated. */
+		if(type==WM_FRAME_REQUEST_MINIMIZE&&state->mobile_layout)return wm_manager_set_visible(state,id,false);
+		errno=ENOENT;
+		return -1;
+	}
 	if(type==WM_FRAME_REQUEST_MINIMIZE)return wm_frame_minimize(state,frame);
 	if(type==WM_FRAME_REQUEST_TOGGLE_MAXIMIZE)return wm_frame_toggle_maximize(state,frame);
 	if(type==WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE)
@@ -394,6 +399,10 @@ static bool wm_should_decorate(
 	return wm_frame_decoration_fits(state,&minimum);
 }
 
+static int wm_manager_set_border(
+	wm_state*state,uint32_t id,uint32_t width,uint32_t argb
+);
+
 static int wm_apply_mobile_inset(
 	wm_state*state,const gui_window_manager_window*window
 ){
@@ -422,6 +431,8 @@ static int wm_apply_mobile_inset(
 	resized=window->width!=width||window->height!=height;
 	x=(int64_t)((state->output_width-width)/2U);
 	y=(int64_t)state->status_h;
+	/* Edge to edge has no border: a desktop one would hang past the screen's sides. */
+	if(window->border_width&&wm_manager_set_border(state,window->id,0,0)<0)return -1;
 	if(resized){
 		if(gui_window_client_manager_resize(
 			&state->manager,window->id,width,height,++state->cookie
@@ -688,10 +699,6 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	lv_refr_now(display);
 	return aux_lv_window_present(frame->window);
 }
-
-static int wm_manager_set_border(
-	wm_state*state,uint32_t id,uint32_t width,uint32_t argb
-);
 
 /* Repaint every frame, and the border its client wears, after the shell palette changes. */
 static void wm_restyle_all_chrome(wm_state*state){
@@ -1971,6 +1978,22 @@ static int32_t wm_on_inject_key(int bus,ipcbus_call*call,const ipcbus_message*me
 	return wm_inject_key(userdata,code,pressed)<0?wm_bus_error(call,errno):0;
 }
 
+static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	uint32_t id,code;
+	bool pressed;
+	(void)bus;
+	if(wm_bus_number(message,"id",UINT32_MAX,&id)<0||
+		wm_bus_number(message,"code",UINT16_MAX,&code)<0)return wm_bus_error(call,errno);
+	if(!id)return wm_bus_error(call,EINVAL);
+	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"pressed"),&pressed))return wm_bus_error(call,EINVAL);
+	/* The seat hands an injected key to the keyboard focus, so the window takes it first. */
+	if((pressed&&gui_window_client_manager_activate(&state->manager,id,false,++state->cookie)<0)||
+		gui_window_client_manager_inject_key(&state->manager,id,code,pressed,++state->cookie)<0)
+		return wm_bus_error(call,errno);
+	return 0;
+}
+
 static int32_t wm_on_activity(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	ipcbus_writer writer;
@@ -2058,6 +2081,7 @@ static int wm_bus_open(wm_state*state){
 		{"ImeHide",wm_on_ime_hide},
 		{"ImeStatus",wm_on_ime_status},
 		{"InjectKey",wm_on_inject_key},
+		{"SendKey",wm_on_send_key},
 		{"Activity",wm_on_activity},
 		{"Snapshot",wm_on_snapshot},
 		{"Screenshot",wm_on_screenshot},

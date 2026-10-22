@@ -282,6 +282,8 @@ typedef struct shell_state{
 	int64_t horizontal_axis_remainder;
 	size_t active_task;
 	uint32_t active_window_id;
+	/* The application last started on a phone, until its window is known. */
+	pid_t launch_pid;
 	char active_title[64];
 	uint64_t task_signature;
 	bool task_signature_valid;
@@ -1992,6 +1994,29 @@ static void shell_go_home(shell_state*state){
 	(void)shell_present_blit(state->window);
 }
 
+/*
+ * Whether the application in front has left it: gone to the background or
+ * quit. One just started is known once its process shows a window; until
+ * then nothing has left.
+ */
+static bool shell_mobile_app_gone(shell_state*state){
+	struct wm_window_info*windows=NULL;
+	size_t count=0;
+	bool shown=false;
+	if(shell_list_windows(state->wm_path,&windows,&count)<0)return false;
+	for(size_t index=0;index<count;index++){
+		const struct wm_window_info*window=&windows[index];
+		if(shell_is_shell_surface(window->title)||!(window->flags&WINDOW_STATE_VISIBLE))continue;
+		if(!state->active_window_id&&state->launch_pid>0&&window->owner_pid==state->launch_pid){
+			state->active_window_id=window->id;
+			state->launch_pid=0;
+		}
+		if(window->id==state->active_window_id)shown=true;
+	}
+	free(windows);
+	return state->active_window_id&&!shown;
+}
+
 static int shell_go_app(shell_state*state,uint32_t window_id,const char*title){
 	if(shell_push_view(state,SHELL_MOBILE_APP)<0)return -1;
 	state->active_window_id=window_id;
@@ -2031,6 +2056,9 @@ static void shell_start_app(const char*program){
 	}
 	fprintf(stderr,"desktop-shell: launch %s pid %d\n",program,(int)child);
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
+		/* The search that found it is done with the keyboard; an app that types asks again. */
+		(void)gui_wm_client_ime_hide(shell_main.wm_path);
+		shell_main.launch_pid=child;
 		for(size_t index=0;index<shell_main.apps.count;index++)
 			if(!strcmp(shell_main.apps.items[index].program,program)){
 				if(shell_go_app(&shell_main,0,shell_main.apps.items[index].name)<0)
@@ -2595,6 +2623,19 @@ static void shell_nav_back(lv_event_t*event){
 		shell_set_shade_open(&shell_main,false);
 		(void)shell_present_blit(shell_main.window);
 		return;
+	}
+	/*
+	 * Back is the application's first, as on Android: it goes back a step
+	 * inside itself, or goes to the background, and the shell follows it home.
+	 */
+	if(shell_main.mobile_view==SHELL_MOBILE_APP){
+		if(!shell_main.active_window_id)(void)shell_mobile_app_gone(&shell_main);
+		if(shell_main.active_window_id&&gui_wm_client_send_key(
+			shell_main.wm_path,shell_main.active_window_id,KEY_BACK,true
+		)==0){
+			(void)gui_wm_client_send_key(shell_main.wm_path,shell_main.active_window_id,KEY_BACK,false);
+			return;
+		}
 	}
 	{
 		uint32_t view;
@@ -4233,7 +4274,8 @@ static void shell_build_mobile_tasks(shell_state*state){
 	uint32_t preview_full_h=workspace_h*11U/20U?:1U;
 	uint32_t preview_max_w=state->width*4U/5U?:1U;
 	int32_t card_pad=(int32_t)shell_prefs_scale(12,dpi);
-	int32_t text_h=(int32_t)shell_prefs_scale(44,dpi);
+	int32_t text_h=(int32_t)shell_prefs_scale(32,dpi);
+	int32_t edge=(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE*2U,dpi),first_w=0,last_w=0;
 	state->mobile_app_grid=NULL;
 	state->mobile_app_previous=NULL;
 	state->mobile_app_page=NULL;
@@ -4261,11 +4303,13 @@ static void shell_build_mobile_tasks(shell_state*state){
 	lv_obj_set_size(grid,LV_PCT(100),LV_PCT(100));
 	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(grid,0,0);
-	lv_obj_set_style_pad_all(grid,(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE*2U,dpi),0);
+	lv_obj_set_style_pad_all(grid,edge,0);
 	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(grid,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(grid,(int32_t)shell_prefs_scale(24,dpi),0);
 	lv_obj_set_scroll_dir(grid,LV_DIR_HOR);
+	/* A swipe comes to rest with a card in the middle, as the first and last one start. */
+	lv_obj_set_scroll_snap_x(grid,LV_SCROLL_SNAP_CENTER);
 	lv_obj_set_scrollbar_mode(grid,LV_SCROLLBAR_MODE_OFF);
 	state->mobile_task_grid=grid;
 	state->active_task=SIZE_MAX;
@@ -4282,11 +4326,11 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_t*close=lv_button_create(task_row);
 		lv_obj_t*preview_box=lv_obj_create(card);
 		lv_obj_t*title=lv_label_create(card);
-		lv_obj_t*subtitle=lv_label_create(card);
-		char size_text[32];
 		(void)desktop_shell_task_preview_size(
 			source_w,source_h,preview_max_w,preview_full_h,&preview_w,&preview_h
 		);
+		last_w=(int32_t)preview_w+card_pad*2;
+		if(!index)first_w=last_w;
 		preview=desktop_shell_task_preview_cache_get(
 			&state->task_previews,&windows[index],preview_w,preview_h,
 			shell_fetch_task_preview,state
@@ -4332,15 +4376,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_set_width(title,LV_PCT(100));
 		lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
 		lv_obj_set_style_text_font(title,aux_lv_font_normal(),0);
-		lv_obj_set_style_text_font(subtitle,aux_lv_font_small(),0);
-		lv_obj_align(title,LV_ALIGN_BOTTOM_LEFT,0,-(int32_t)shell_prefs_scale(18,dpi));
-		snprintf(
-			size_text,sizeof(size_text),"%ux%u",
-			(unsigned)windows[index].width,(unsigned)windows[index].height
-		);
-		lv_label_set_text(subtitle,size_text);
-		lv_obj_set_style_text_color(subtitle,state->theme.muted,0);
-		lv_obj_align(subtitle,LV_ALIGN_BOTTOM_LEFT,0,0);
+		lv_obj_align(title,LV_ALIGN_BOTTOM_LEFT,0,0);
 		lv_obj_add_event_cb(
 			card,shell_activate_task,LV_EVENT_CLICKED,
 			(void*)(uintptr_t)windows[index].id
@@ -4382,6 +4418,15 @@ static void shell_build_mobile_tasks(shell_state*state){
 		);
 		state->active_title[sizeof(state->active_title)-1]=0;
 		state->active_window_id=active->id;
+	}
+	if(count){
+		int32_t width=lv_obj_get_content_width(state->mobile_workspace);
+		lv_obj_set_style_pad_left(grid,first_w<width-edge*2?(width-first_w)/2:edge,0);
+		lv_obj_set_style_pad_right(grid,last_w<width-edge*2?(width-last_w)/2:edge,0);
+		lv_obj_update_layout(grid);
+		/* Recents open on the application that was in front. */
+		if(state->active_task<count)
+			lv_obj_scroll_to_view(lv_obj_get_child(grid,(int32_t)state->active_task),LV_ANIM_OFF);
 	}
 	if(!count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
@@ -6359,7 +6404,12 @@ int main(int argc,char**argv){
 			bool battery_changed=shell_poll_battery(&shell_main,ms);
 			if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 				bool changed=shell_update_clock(&shell_main);
-				if(shell_main.mobile_view==SHELL_MOBILE_TASKS&&
+				/* An application that went to the background or quit leaves home showing. */
+				if(shell_main.mobile_view==SHELL_MOBILE_APP&&!shell_main.shade_open&&
+					shell_mobile_app_gone(&shell_main)){
+					shell_go_home(&shell_main);
+					changed=false;
+				}else if(shell_main.mobile_view==SHELL_MOBILE_TASKS&&
 					!shell_main.shade_open&&shell_refresh_tasks(&shell_main)){
 					shell_refresh_mobile_workspace(&shell_main);
 					changed=true;

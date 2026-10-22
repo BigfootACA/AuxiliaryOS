@@ -31,5 +31,7 @@ extern const shell_prefs*settings_ui_prefs(void);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
 extern void settings_build(lv_obj_t*screen,void*opaque);
 extern int settings_event(const struct window_event*event,void*opaque);
+/* An aux_lv_app_back_fn: a page goes back to the one it was opened from. */
+extern bool settings_back_step(void*opaque);
 
 #endif
