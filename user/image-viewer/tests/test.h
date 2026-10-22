@@ -25,8 +25,6 @@ extern void image_viewer_test_check(bool condition,const char*message);
 extern bool image_viewer_test_color(gui_color color,uint8_t red,uint8_t green,uint8_t blue,uint8_t alpha);
 extern void image_viewer_decoder_selftest(void);
 extern void image_viewer_model_selftest(void);
-extern void image_viewer_input_selftest(void);
-extern void image_viewer_render_selftest(void);
-extern void image_viewer_accessibility_selftest(void);
+extern void image_viewer_window_selftest(void);
 
 #endif

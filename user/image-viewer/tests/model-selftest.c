@@ -124,32 +124,22 @@ static void test_file_model(void){
 static void test_geometry_and_actions(void){
 	gui_image_viewer*viewer=&model_viewer;
 	image_viewer_geometry geometry;
-	image_viewer_layout layout;
 	image_viewer_test_check(gui_image_viewer_init(viewer,NULL,NULL)==0&&
 		gui_image_viewer_image_allocate(
 			&viewer->image,400,200,GUI_IMAGE_VIEWER_FORMAT_PPM
 		)==0,"geometry fixture allocates a bounded image");
-	/*
-	 * The fit is checked as a property rather than a pixel count, so the
-	 * chrome is free to change height with the display density.
-	 */
-	image_viewer_test_check(image_viewer_layout_compute(&layout,640,400)==0&&
-		image_viewer_geometry_compute(
-			viewer,layout.content.width,layout.content.height,&geometry
-		)==0&&geometry.source_width==400&&geometry.source_height==200&&
-		geometry.width<=layout.content.width&&
-		geometry.height<=layout.content.height&&
-		geometry.width==(uint64_t)400*geometry.zoom_milli/1000U&&
-		geometry.height==(uint64_t)200*geometry.zoom_milli/1000U&&
-		(geometry.width==layout.content.width||
-		geometry.height==layout.content.height),
-		"fit geometry preserves aspect ratio inside the content viewport");
+	/* A 400x200 picture fits a 640x400 area by its width, at 160%. */
+	image_viewer_test_check(image_viewer_geometry_compute(viewer,640,400,&geometry)==0&&
+		geometry.source_width==400&&geometry.source_height==200&&
+		geometry.zoom_milli==1600&&geometry.width==640&&geometry.height==320&&
+		geometry.x==0&&geometry.y==40,
+		"fit geometry preserves aspect ratio and centres inside the picture area");
 	image_viewer_test_check(gui_image_viewer_dispatch(
 		viewer,GUI_IMAGE_VIEWER_ACTION_ROTATE_CLOCKWISE,640,400
 	)>0&&viewer->rotation==90&&image_viewer_geometry_compute(
-		viewer,layout.content.width,layout.content.height,&geometry
+		viewer,640,400,&geometry
 	)==0&&geometry.source_width==200&&geometry.source_height==400&&
-		geometry.height<=layout.content.height,"rotation swaps effective source dimensions and refits");
+		geometry.height==400&&geometry.width==200,"rotation swaps effective source dimensions and refits");
 	image_viewer_test_check(gui_image_viewer_dispatch(
 		viewer,GUI_IMAGE_VIEWER_ACTION_ACTUAL,640,400
 	)>0&&viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_ACTUAL&&viewer->zoom_milli==1000,

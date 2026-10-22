@@ -20,9 +20,7 @@ bool image_viewer_test_color(
 int main(void){
 	image_viewer_decoder_selftest();
 	image_viewer_model_selftest();
-	image_viewer_input_selftest();
-	image_viewer_render_selftest();
-	image_viewer_accessibility_selftest();
+	image_viewer_window_selftest();
 	if(image_viewer_test_failures){
 		fprintf(stderr,"Image viewer selftest: %u failure(s)\n",image_viewer_test_failures);
 		return 1;

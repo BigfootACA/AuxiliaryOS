@@ -5,10 +5,9 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
-#include<gui/shell-prefs.h>
+#include<gui/lvgl-window.h>
 #include<gui/wm-client.h>
 #include<errno.h>
-#include<getopt.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
 #include<stdio.h>
@@ -22,10 +21,8 @@
 #define VIEWER_ICON_ZOOM_OUT "\xEF\x80\x90"
 #define VIEWER_ICON_FIT "\xEF\x81\xA5"
 #define VIEWER_ICON_ACTUAL "\xEF\x81\xA6"
-
-/* Window size at SHELL_PREFS_DPI_DEFAULT. */
-#define VIEWER_WINDOW_WIDTH 960U
-#define VIEWER_WINDOW_HEIGHT 640U
+/* How far an arrow key pans, at SHELL_PREFS_DPI_DEFAULT. */
+#define VIEWER_PAN_STEP 48
 
 typedef struct viewer_ctx{
 	gui_image_viewer viewer;
@@ -57,22 +54,22 @@ static viewer_ctx viewer_main;
 
 static void viewer_sync(void*unused);
 
+gui_image_viewer*viewer_model(void){
+	return &viewer_main.viewer;
+}
+
 static void viewer_schedule(void){
 	if(viewer_main.sync_pending)return;
 	viewer_main.sync_pending=true;
 	lv_async_call(viewer_sync,NULL);
 }
 
-/*
- * The model sizes its view from the whole window of the canvas viewer, less
- * that viewer's chrome; give it a window whose view is this content area.
- */
+/* The picture's area, which every size the model takes is. */
 static void viewer_model_size(uint32_t*width,uint32_t*height){
 	int32_t content_width=viewer_main.content?lv_obj_get_width(viewer_main.content):0;
 	int32_t content_height=viewer_main.content?lv_obj_get_height(viewer_main.content):0;
-	*width=content_width>(int32_t)IMAGE_VIEWER_MIN_WIDTH?(uint32_t)content_width:IMAGE_VIEWER_MIN_WIDTH;
-	*height=(content_height>(int32_t)IMAGE_VIEWER_MIN_CONTENT?(uint32_t)content_height:IMAGE_VIEWER_MIN_CONTENT)+
-		IMAGE_VIEWER_CHROME_HEIGHT;
+	*width=content_width>0?(uint32_t)content_width:1U;
+	*height=content_height>0?(uint32_t)content_height:1U;
 }
 
 static void viewer_dispatch(gui_image_viewer_action action){
@@ -305,17 +302,20 @@ static void viewer_sync(void*unused){
 	viewer_sync_ime();
 }
 
-static lv_obj_t*viewer_button(lv_obj_t*parent,const char*icon,lv_event_cb_t callback,void*user){
+/* The icons say nothing to a screen reader: each button is named for what it does. */
+static lv_obj_t*viewer_button(lv_obj_t*parent,const char*icon,lv_event_cb_t callback,void*user,const char*name){
 	lv_obj_t*button=aux_m3_button(parent,AUX_M3_BUTTON_ICON,icon,NULL);
 	lv_group_remove_obj(button);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
+	(void)aux_lv_set_accessible_name(button,gui_i18n_tr(name));
 	return button;
 }
 
-static lv_obj_t*viewer_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t callback,void*user){
+static lv_obj_t*viewer_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t callback,void*user,const char*name){
 	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
 	lv_group_remove_obj(button);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
+	(void)aux_lv_set_accessible_name(button,gui_i18n_tr(name));
 	return button;
 }
 
@@ -341,7 +341,7 @@ static void viewer_build_empty(void){
 	lv_obj_add_event_cb(button,viewer_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_OPEN);
 }
 
-static void viewer_build(lv_obj_t*screen,void*opaque){
+void viewer_build(lv_obj_t*screen,void*opaque){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	lv_obj_t*bar,*bottom,*spacer;
 	(void)opaque;
@@ -355,9 +355,11 @@ static void viewer_build(lv_obj_t*screen,void*opaque){
 
 	bar=aux_m3_app_bar(screen,NULL,"");
 	viewer_main.title=aux_m3_app_bar_title(bar);
-	(void)viewer_bar_action(bar,LV_SYMBOL_DIRECTORY,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_OPEN);
-	(void)viewer_bar_action(bar,VIEWER_ICON_ROTATE,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ROTATE_CLOCKWISE);
-	viewer_main.fit=viewer_bar_action(bar,VIEWER_ICON_ACTUAL,viewer_fit_clicked,NULL);
+	(void)viewer_bar_action(bar,LV_SYMBOL_DIRECTORY,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_OPEN,"Open");
+	(void)viewer_bar_action(
+		bar,VIEWER_ICON_ROTATE,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ROTATE_CLOCKWISE,"Rotate"
+	);
+	viewer_main.fit=viewer_bar_action(bar,VIEWER_ICON_ACTUAL,viewer_fit_clicked,NULL,"Fit or actual size");
 
 	viewer_main.content=lv_obj_create(screen);
 	lv_obj_set_width(viewer_main.content,LV_PCT(100));
@@ -385,13 +387,21 @@ static void viewer_build(lv_obj_t*screen,void*opaque){
 	viewer_main.info=aux_m3_text(bottom,AUX_M3_TEXT_BODY_SMALL,"");
 	lv_label_set_long_mode(viewer_main.info,LV_LABEL_LONG_DOT);
 	lv_obj_set_flex_grow(viewer_main.info,1);
-	viewer_main.previous=viewer_button(bottom,LV_SYMBOL_LEFT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_PREVIOUS);
-	(void)viewer_button(bottom,VIEWER_ICON_ZOOM_OUT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT);
+	viewer_main.previous=viewer_button(
+		bottom,LV_SYMBOL_LEFT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_PREVIOUS,"Previous image"
+	);
+	(void)viewer_button(
+		bottom,VIEWER_ICON_ZOOM_OUT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT,"Zoom out"
+	);
 	viewer_main.zoom=aux_m3_text(bottom,AUX_M3_TEXT_LABEL,"");
 	lv_obj_set_style_min_width(viewer_main.zoom,aux_m3_dp(56),0);
 	lv_obj_set_style_text_align(viewer_main.zoom,LV_TEXT_ALIGN_CENTER,0);
-	(void)viewer_button(bottom,VIEWER_ICON_ZOOM_IN,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_IN);
-	viewer_main.next=viewer_button(bottom,LV_SYMBOL_RIGHT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_NEXT);
+	(void)viewer_button(
+		bottom,VIEWER_ICON_ZOOM_IN,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_IN,"Zoom in"
+	);
+	viewer_main.next=viewer_button(
+		bottom,LV_SYMBOL_RIGHT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_NEXT,"Next image"
+	);
 	/* The controls sit centred under the picture, the details on the left. */
 	spacer=lv_obj_create(bottom);
 	lv_obj_set_flex_grow(spacer,1);
@@ -400,7 +410,7 @@ static void viewer_build(lv_obj_t*screen,void*opaque){
 	viewer_sync(NULL);
 }
 
-static int viewer_event(const struct window_event*event,void*opaque){
+int viewer_event(const struct window_event*event,void*opaque){
 	gui_image_viewer*viewer=&viewer_main.viewer;
 	uint32_t width,height;
 	(void)opaque;
@@ -433,7 +443,7 @@ static int viewer_event(const struct window_event*event,void*opaque){
 			break;
 		}
 		viewer_model_size(&width,&height);
-		(void)image_viewer_handle_key(viewer,&event->input,width,height);
+		(void)image_viewer_handle_key(viewer,&event->input,width,height,aux_m3_dp(VIEWER_PAN_STEP));
 		viewer_schedule();
 		break;
 	default:break;
@@ -441,107 +451,26 @@ static int viewer_event(const struct window_event*event,void*opaque){
 	return viewer->quit_requested?AUX_LV_APP_EVENT_QUIT:AUX_LV_APP_EVENT_NONE;
 }
 
-static void viewer_usage(const char*name){
-	printf(
-		"Usage: %s [OPTION]... [FILE]...\n"
-		"Open BMP, PNG, JPEG, and Netpbm PBM/PGM/PPM images in a graphical viewer.\n\n"
-		"  -d, --display=INDEX       use output INDEX (default: 0)\n"
-		"  -f, --fit                 fit images to the window (default)\n"
-		"  -1, --actual-size         show one image pixel per display pixel\n"
-		"  -z, --zoom=PERCENT        set initial zoom from 1 to 3200 percent\n"
-		"  -r, --rotate=DEGREES      rotate initially by 0, 90, 180, or 270\n"
-		"  -h, --help                display this help and exit\n\n"
-		"Keys: Left/Right previous or next, +/- zoom, 0 fit, 1 actual size,\n"
-		"      R rotate, Ctrl+O open, Ctrl+arrows pan, Home/End first or last, Q quit.\n",
-		name
-	);
-}
-
-static int viewer_parse_unsigned(const char*text,unsigned maximum,unsigned*value){
-	char*end;
-	unsigned long parsed;
-	if(!text||!text[0]||text[0]=='-'){errno=EINVAL;return -1;}
-	errno=0;
-	parsed=strtoul(text,&end,10);
-	if(errno||end==text||*end||parsed>maximum){errno=EINVAL;return -1;}
-	*value=(unsigned)parsed;
-	return 0;
-}
-
-int main(int argc,char**argv){
-	static const struct option options[]={
-		{"display",required_argument,NULL,'d'},
-		{"fit",no_argument,NULL,'f'},
-		{"actual-size",no_argument,NULL,'1'},
-		{"zoom",required_argument,NULL,'z'},
-		{"rotate",required_argument,NULL,'r'},
-		{"help",no_argument,NULL,'h'},
-		{NULL,0,NULL,0},
-	};
-	struct aux_lv_app_host host={
-		.title="Image Viewer",
-		.build=viewer_build,
-		.event=viewer_event,
-	};
-	gui_image_viewer*viewer=&viewer_main.viewer;
-	gui_image_viewer_zoom_mode zoom_mode=GUI_IMAGE_VIEWER_ZOOM_FIT;
-	unsigned value,zoom_milli=1000U,rotation=0;
-	size_t file_count;
-	shell_prefs prefs;
-	int option,rc;
-	while((option=getopt_long(argc,argv,"d:f1z:r:h",options,NULL))!=-1)switch(option){
-	case 'd':
-		if(viewer_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){viewer_usage(argv[0]);return 2;}
-		break;
-	case 'f':zoom_mode=GUI_IMAGE_VIEWER_ZOOM_FIT;break;
-	case '1':zoom_mode=GUI_IMAGE_VIEWER_ZOOM_ACTUAL;break;
-	case 'z':
-		if(viewer_parse_unsigned(optarg,3200,&value)<0||!value){viewer_usage(argv[0]);return 2;}
-		zoom_mode=GUI_IMAGE_VIEWER_ZOOM_CUSTOM;
-		zoom_milli=value*10U;
-		break;
-	case 'r':
-		if(viewer_parse_unsigned(optarg,270,&value)<0||value%90U){viewer_usage(argv[0]);return 2;}
-		rotation=value;
-		break;
-	case 'h':viewer_usage(argv[0]);return 0;
-	default:viewer_usage(argv[0]);return 2;
-	}
-	if(gui_wm_client_path(host.output,viewer_main.socket_path,sizeof(viewer_main.socket_path))<0){
-		perror("image-viewer: window-manager socket");
-		return 1;
-	}
+int viewer_ui_init(const gui_image_viewer_backend_ops*backend,void*opaque,unsigned output){
+	memset(&viewer_main,0,sizeof(viewer_main));
+	if(gui_wm_client_path(output,viewer_main.socket_path,sizeof(viewer_main.socket_path))<0)return -1;
 	viewer_main.window_id=WINDOW_UAPI_ID_AUTO;
-	if(gui_image_viewer_init(viewer,gui_image_viewer_posix_backend(),NULL)<0){
-		perror("image-viewer");
-		return 1;
-	}
-	file_count=(size_t)(argc-optind);
-	if(gui_image_viewer_set_files(viewer,(const char*const*)(argv+optind),file_count,0)<0){
-		perror("image-viewer: files");
-		(void)gui_image_viewer_destroy(viewer);
-		return 1;
-	}
-	viewer->zoom_mode=zoom_mode,viewer->zoom_milli=zoom_milli,viewer->rotation=rotation;
-	if(file_count)(void)gui_image_viewer_load_current(viewer);
-	shell_prefs_init(&prefs);
-	(void)shell_prefs_load(&prefs,NULL);
-	host.dpi=prefs.dpi;
-	{
-		/* The base size grows with the density, within the output, and the window opens centred. */
-		gui_window_caps caps;
-		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
-		host.width=shell_prefs_scale(VIEWER_WINDOW_WIDTH,dpi);
-		host.height=shell_prefs_scale(VIEWER_WINDOW_HEIGHT,dpi);
-		if(caps.width&&host.width>caps.width)host.width=caps.width;
-		if(caps.height&&host.height>caps.height)host.height=caps.height;
-		host.x=caps.width?(int64_t)(caps.width-host.width)/2:0;
-		host.y=caps.height?(int64_t)(caps.height-host.height)/2:0;
-	}
-	rc=aux_lv_app_run(&host);
-	if(rc<0)perror("image-viewer");
+	return gui_image_viewer_init(&viewer_main.viewer,backend,opaque);
+}
+
+void viewer_ui_destroy(void){
 	if(viewer_main.ime_visible)(void)gui_wm_client_ime_hide(viewer_main.socket_path);
+	viewer_main.ime_visible=false;
+	if(viewer_main.sync_pending)(void)lv_async_call_cancel(viewer_sync,NULL);
+	viewer_main.sync_pending=false;
+	viewer_main.screen=viewer_main.dialog=viewer_main.dialog_input=NULL;
+	if(viewer_main.picture_data)lv_image_cache_drop(&viewer_main.picture);
 	free(viewer_main.picture_data);
-	(void)gui_image_viewer_destroy(viewer);
-	return rc<0?1:rc;
+	viewer_main.picture_data=NULL;
+	(void)gui_image_viewer_destroy(&viewer_main.viewer);
+}
+
+void viewer_sync_now(void){
+	if(viewer_main.sync_pending)(void)lv_async_call_cancel(viewer_sync,NULL);
+	viewer_sync(NULL);
 }

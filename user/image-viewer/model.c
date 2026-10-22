@@ -44,7 +44,6 @@ int gui_image_viewer_init(
 	viewer->backend=backend,viewer->backend_opaque=backend_opaque;
 	viewer->zoom_mode=GUI_IMAGE_VIEWER_ZOOM_FIT;
 	viewer->zoom_milli=1000;
-	viewer->pointer_action=(gui_image_viewer_action)-1;
 	viewer->focused=true;
 	if(gui_text_edit_init(
 		&viewer->prompt,viewer->prompt_buffer,sizeof(viewer->prompt_buffer),0
@@ -179,7 +178,6 @@ int image_viewer_submit_open(gui_image_viewer*viewer){
 	result=gui_image_viewer_open_path(viewer,viewer->prompt.text);
 	if(result<0)return -1;
 	viewer->open_dialog=false;
-	viewer->pointer_target=IMAGE_VIEWER_POINTER_NONE;
 	return result;
 }
 
@@ -275,23 +273,6 @@ int image_viewer_geometry_compute(
 	return 0;
 }
 
-/*
- * The chrome's heights come from the style alone, so the model can size its
- * view without laying out the toolbar's labelled buttons.
- */
-int image_viewer_content_size(
-	uint32_t width,uint32_t height,uint32_t*content_width,uint32_t*content_height
-){
-	if(!content_width||!content_height||width<IMAGE_VIEWER_MIN_WIDTH||
-		height<IMAGE_VIEWER_CHROME_HEIGHT+IMAGE_VIEWER_MIN_CONTENT){
-		errno=EINVAL;
-		return -1;
-	}
-	*content_width=width;
-	*content_height=height-IMAGE_VIEWER_CHROME_HEIGHT;
-	return 0;
-}
-
 static int64_t image_viewer_add_saturated(int64_t value,int64_t delta){
 	if(delta>0&&value>INT64_MAX-delta)return INT64_MAX;
 	if(delta<0&&value<INT64_MIN-delta)return INT64_MIN;
@@ -302,13 +283,12 @@ int gui_image_viewer_pan(
 	gui_image_viewer*viewer,int64_t x,int64_t y,
 	uint32_t width,uint32_t height
 ){
-	uint32_t content_width,content_height;
 	int64_t old_x,old_y;
-	if(!viewer||image_viewer_content_size(width,height,&content_width,&content_height)<0)return -1;
+	if(!viewer||!width||!height){errno=EINVAL;return -1;}
 	old_x=viewer->pan_x,old_y=viewer->pan_y;
 	viewer->pan_x=image_viewer_add_saturated(viewer->pan_x,x);
 	viewer->pan_y=image_viewer_add_saturated(viewer->pan_y,y);
-	if(image_viewer_clamp_pan(viewer,content_width,content_height)<0)return -1;
+	if(image_viewer_clamp_pan(viewer,width,height)<0)return -1;
 	return old_x!=viewer->pan_x||old_y!=viewer->pan_y;
 }
 
@@ -316,16 +296,15 @@ int gui_image_viewer_set_zoom(
 	gui_image_viewer*viewer,uint32_t zoom_milli,
 	uint32_t width,uint32_t height
 ){
-	uint32_t content_width,content_height;
 	bool changed;
 	int clamped;
-	if(!viewer||image_viewer_content_size(width,height,&content_width,&content_height)<0)return -1;
+	if(!viewer||!width||!height){errno=EINVAL;return -1;}
 	if(zoom_milli<GUI_IMAGE_VIEWER_ZOOM_MIN)zoom_milli=GUI_IMAGE_VIEWER_ZOOM_MIN;
 	if(zoom_milli>GUI_IMAGE_VIEWER_ZOOM_MAX)zoom_milli=GUI_IMAGE_VIEWER_ZOOM_MAX;
 	changed=viewer->zoom_mode!=GUI_IMAGE_VIEWER_ZOOM_CUSTOM||viewer->zoom_milli!=zoom_milli;
 	viewer->zoom_mode=GUI_IMAGE_VIEWER_ZOOM_CUSTOM;
 	viewer->zoom_milli=zoom_milli;
-	clamped=image_viewer_clamp_pan(viewer,content_width,content_height);
+	clamped=image_viewer_clamp_pan(viewer,width,height);
 	if(clamped<0)return -1;
 	return changed||clamped;
 }
@@ -333,9 +312,9 @@ int gui_image_viewer_set_zoom(
 static int image_viewer_zoom_step(
 	gui_image_viewer*viewer,bool increase,uint32_t width,uint32_t height
 ){
-	uint32_t current,next,content_width,content_height;
-	if(image_viewer_content_size(width,height,&content_width,&content_height)<0)return -1;
-	current=image_viewer_effective_zoom(viewer,content_width,content_height);
+	uint32_t current,next;
+	if(!width||!height){errno=EINVAL;return -1;}
+	current=image_viewer_effective_zoom(viewer,width,height);
 	if(increase){
 		next=current>=GUI_IMAGE_VIEWER_ZOOM_MAX?GUI_IMAGE_VIEWER_ZOOM_MAX:
 			(uint32_t)(((uint64_t)current*5U+3U)/4U);
@@ -384,7 +363,6 @@ int gui_image_viewer_dispatch(
 	gui_image_viewer*viewer,gui_image_viewer_action action,
 	uint32_t width,uint32_t height
 ){
-	uint32_t content_width,content_height;
 	size_t target;
 	if(!viewer||action>GUI_IMAGE_VIEWER_ACTION_CANCEL){errno=EINVAL;return -1;}
 	switch(action){
@@ -410,9 +388,8 @@ int gui_image_viewer_dispatch(
 		return 1;
 	case GUI_IMAGE_VIEWER_ACTION_ROTATE_CLOCKWISE:
 		viewer->rotation=(viewer->rotation+90U)%360U;
-		if(image_viewer_content_size(width,height,&content_width,&content_height)<0)return -1;
 		if(viewer->zoom_mode==GUI_IMAGE_VIEWER_ZOOM_FIT)viewer->pan_x=viewer->pan_y=0;
-		else if(image_viewer_clamp_pan(viewer,content_width,content_height)<0)return -1;
+		else if(image_viewer_clamp_pan(viewer,width,height)<0)return -1;
 		return 1;
 	case GUI_IMAGE_VIEWER_ACTION_FIRST:
 		if(!viewer->path_count)return 0;
@@ -428,15 +405,10 @@ int gui_image_viewer_dispatch(
 			&viewer->prompt,viewer->path,strlen(viewer->path)
 		)<0)return -1;
 		viewer->open_dialog=true;
-		viewer->pointer_down=false,viewer->pointer_toolbar=false;
-		viewer->pointer_panning=false;
-		viewer->pointer_action=(gui_image_viewer_action)-1;
-		viewer->pointer_target=IMAGE_VIEWER_POINTER_NONE;
 		return 1;
 	case GUI_IMAGE_VIEWER_ACTION_CANCEL:
 		if(!viewer->open_dialog)return 0;
 		viewer->open_dialog=false;
-		viewer->pointer_down=false,viewer->pointer_target=IMAGE_VIEWER_POINTER_NONE;
 		return 1;
 	}
 	errno=EINVAL;

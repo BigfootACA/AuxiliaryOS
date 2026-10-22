@@ -6,11 +6,8 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
-#include<gui/canvas.h>
-#include<gui/font.h>
-#include<gui/scroll.h>
+#include<gui/color.h>
 #include<gui/text-edit.h>
-#include<gui/theme.h>
 #include<sys/window.h>
 
 #ifdef __cplusplus
@@ -89,42 +86,14 @@ struct gui_image_viewer{
 	uint32_t rotation;
 	int64_t pan_x;
 	int64_t pan_y;
-	int64_t drag_x;
-	int64_t drag_y;
-	int64_t pointer_start_x;
-	int64_t pointer_start_y;
-	int64_t last_tap_x;
-	int64_t last_tap_y;
-	int64_t touch_start_x;
-	int64_t touch_start_y;
-	int64_t touch_secondary_x;
-	int64_t touch_secondary_y;
-	gui_scroll_axis_input wheel_input;
 	int status_code;
 	gui_image_viewer_zoom_mode zoom_mode;
-	gui_image_viewer_action pointer_action;
-	uint32_t touch_slot;
-	uint32_t touch_secondary_slot;
-	uint32_t touch_pinch_distance;
-	uint32_t touch_pinch_zoom_milli;
-	uint32_t pointer_target;
-	uint64_t last_tap_time;
 	bool quit_requested;
 	bool focused;
 	bool control_pressed;
 	bool shift_pressed;
 	bool alt_pressed;
-	bool caps_lock;
 	bool open_dialog;
-	bool pointer_down;
-	bool pointer_toolbar;
-	bool pointer_panning;
-	bool touch_active;
-	bool touch_secondary_active;
-	bool touch_pinching;
-	bool touch_multitouch;
-	bool touch_swipe_candidate;
-	bool last_tap_touch;
 };
 
 extern int gui_image_viewer_image_allocate(
@@ -159,14 +128,6 @@ extern int gui_image_viewer_pan(
 extern int gui_image_viewer_set_zoom(
 	gui_image_viewer*viewer,uint32_t zoom_milli,
 	uint32_t width,uint32_t height
-);
-extern int gui_image_viewer_handle_window_event(
-	gui_image_viewer*viewer,const struct window_event*event,
-	uint32_t width,uint32_t height
-);
-extern int gui_image_viewer_render(
-	gui_image_viewer*viewer,gui_canvas*canvas,const gui_rect*frame,
-	const gui_font*font,const gui_theme*theme
 );
 extern const gui_image_viewer_backend_ops*gui_image_viewer_posix_backend(void);
 
