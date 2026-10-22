@@ -61,6 +61,8 @@ typedef struct activation{
 	char*name;
 	// the unit started again for it, having ended well without serving it
 	unsigned again;
+	// its unit went down meanwhile: settled from the loop, see activations_settle_soon
+	bool settle_due;
 }activation;
 
 // how many times a unit that ended well without serving what it was started for is started again for it
@@ -342,6 +344,49 @@ static void activations_settle(unit*u){
 	free(name);
 }
 
+/*
+ * Settled from the top of the loop, never from inside the change that
+ * tells of it: a unit just stopped is told of before unit_set_stopped has
+ * put a reload's new form in place, and starting it there would start the
+ * old one, its new form then freed under the running service.
+ */
+static void settle_fire(mgr_timer*t);
+static mgr_timer settle_timer={.fn=settle_fire};
+
+static void settle_fire(mgr_timer*t){
+	(void)t;
+	for(;;){
+		activation*due=NULL;
+		char*name;
+		unit*u;
+		for(list*l=activations.head;l&&!due;l=list_next(l))
+			if(container_of(l,activation,node)->settle_due)due=container_of(l,activation,node);
+		if(!due)return;
+		// kept apart: settling frees them, and may change the list, looked at afresh after
+		name=strdup(due->unit);
+		for(list*l=activations.head;l;l=list_next(l)){
+			activation*a=container_of(l,activation,node);
+			if(!strcmp(a->unit,due->unit)&&a!=due)a->settle_due=false;
+		}
+		due->settle_due=false;
+		if(!name)continue;
+		// gone since, its callers fail; still down and not on its way back, settled; else they wait on
+		if(!(u=unit_find(name)))activations_fail(name,ECONNREFUSED);
+		else if(u->status==STAT_STOPPED&&!u->restarting&&!u->restart_after_stop)activations_settle(u);
+		free(name);
+	}
+}
+
+static void activations_settle_soon(unit*u){
+	bool any=false;
+	for(list*l=activations.head;l;l=list_next(l)){
+		activation*a=container_of(l,activation,node);
+		if(strcmp(a->unit,u->name))continue;
+		a->settle_due=any=true;
+	}
+	if(any&&!settle_timer.armed)timer_arm_in(&settle_timer,0);
+}
+
 // the method came: whoever waited for it has it
 static void on_served(int b,int watch,const ipcbus_message*msg,void*ud){
 	(void)b;(void)ud;
@@ -531,7 +576,7 @@ void bus_unit_changed(unit*u){
 	 * for while it stopped, or by its restart policy, its callers wait.
 	 */
 	else if(u->status==STAT_STOPPED&&!u->restarting&&!u->restart_after_stop)
-		activations_settle(u);
+		activations_settle_soon(u);
 }
 
 /* -------------------------------------------------------------------- bus */
