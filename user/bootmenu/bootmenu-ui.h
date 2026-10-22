@@ -31,6 +31,8 @@ typedef struct bootmenu_ui{
 	lv_obj_t*status;
 	lv_obj_t*boot_button;
 	lv_obj_t**cards;
+	/* Cards built so far; a scan adds entries before their cards. */
+	size_t card_count;
 	/* The boot-time menu's logo, where the kernel's comes to rest. */
 	lv_obj_t*logo;
 	gui_image*logo_image;

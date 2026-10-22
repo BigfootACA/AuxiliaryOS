@@ -13,8 +13,10 @@
 #include<unistd.h>
 #include<sys/wait.h>
 
-/* The column the boot-time menu keeps to on a wide screen. */
-#define BOOTMENU_COLUMN_MAX 720
+/* Entries are cards side by side, as many as fit at this width, up to this many. */
+#define BOOTMENU_ENTRY_MIN_DP 360
+#define BOOTMENU_ENTRY_COLUMNS_MAX 3
+#define BOOTMENU_ENTRY_GAP_DP 12
 #define BOOTMENU_LOGO_DP 64
 /* The menu fading in around the kernel's logo: this many steps, this far apart. */
 #define BOOTMENU_FADE_STEPS 5U
@@ -73,6 +75,25 @@ static const char*bootmenu_ui_badge(const bootmenu_entry*entry){
 	return entry->backend?entry->backend:"EFI";
 }
 
+/* The cards the same width, as many to a row as the width holds. */
+static void bootmenu_ui_layout_entries(bootmenu_ui*ui){
+	int32_t gap=aux_m3_dp(BOOTMENU_ENTRY_GAP_DP),width,columns,card;
+	if(!ui->entries||!ui->cards)return;
+	width=lv_obj_get_content_width(ui->entries);
+	if(width<=0)return;
+	columns=(width+gap)/(aux_m3_dp(BOOTMENU_ENTRY_MIN_DP)+gap);
+	if(columns<1)columns=1;
+	if(columns>BOOTMENU_ENTRY_COLUMNS_MAX)columns=BOOTMENU_ENTRY_COLUMNS_MAX;
+	card=(width-gap*(columns-1))/columns;
+	for(size_t index=0;index<ui->card_count;index++)
+		if(lv_obj_get_width(ui->cards[index])!=card)lv_obj_set_width(ui->cards[index],card);
+}
+
+static void bootmenu_ui_entries_resized(lv_event_t*event){
+	bootmenu_ui*ui=lv_event_get_user_data(event);
+	if(ui)bootmenu_ui_layout_entries(ui);
+}
+
 /* AuxiliaryOS itself leads with a home; a disk entry names where it came from at the end. */
 static lv_obj_t*bootmenu_ui_add_card(bootmenu_ui*ui,const bootmenu_entry*entry){
 	bool builtin=entry->action==BOOTMENU_ACTION_CONTINUE;
@@ -81,6 +102,10 @@ static lv_obj_t*bootmenu_ui_add_card(bootmenu_ui*ui,const bootmenu_entry*entry){
 		ui->entries,builtin?LV_SYMBOL_HOME:LV_SYMBOL_DRIVE,
 		builtin?gui_i18n_tr(entry->title):entry->title,detail[0]?detail:NULL
 	);
+	/* A card of its own: the selected one still takes the theme's selected colour. */
+	lv_obj_set_style_bg_color(card,aux_m3_scheme_current()->surface_container,0);
+	lv_obj_set_style_bg_opa(card,LV_OPA_COVER,0);
+	lv_obj_set_style_radius(card,aux_m3_dp(16),0);
 	if(!builtin)(void)aux_m3_list_item_value(card,bootmenu_ui_badge(entry));
 	lv_obj_add_flag(card,LV_OBJ_FLAG_SCROLL_ON_FOCUS);
 	lv_obj_add_event_cb(card,bootmenu_ui_card_clicked,LV_EVENT_CLICKED,ui);
@@ -96,9 +121,13 @@ static int bootmenu_ui_add_cards(bootmenu_ui*ui,size_t first){
 	if(!cards)return -1;
 	ui->cards=cards;
 	if(ui->group)lv_group_remove_obj(ui->boot_button);
-	for(size_t index=first;index<ui->list.count;index++)
+	for(size_t index=first;index<ui->list.count;index++){
 		ui->cards[index]=bootmenu_ui_add_card(ui,&ui->list.entries[index]);
+		ui->card_count=index+1U;
+	}
 	if(ui->group)lv_group_add_obj(ui->group,ui->boot_button);
+	lv_obj_update_layout(ui->screen);
+	bootmenu_ui_layout_entries(ui);
 	return 0;
 }
 
@@ -185,12 +214,13 @@ static lv_obj_t*bootmenu_ui_column(lv_obj_t*parent){
 }
 
 /*
- * At boot the menu is the whole screen: a headline over a centred column. As
- * an app it is a window with an app bar. Both end in the status line and the
- * button that boots the selected entry.
+ * At boot the menu is the whole screen: a headline over the entries, laid out
+ * across its width. As an app it is a window with an app bar. Both end in the
+ * status line and the button that boots the selected entry.
  */
 static void bootmenu_ui_build(bootmenu_ui*ui){
 	lv_obj_t*screen=ui->screen,*column,*footer,*text;
+	int32_t edge;
 	lv_display_t*display=lv_obj_get_display(screen);
 	if(display&&aux_m3_theme_init(display,ui->theme))aux_lv_fonts_apply(display);
 	/* The screen took its styles when it was made; give it the theme's. */
@@ -205,9 +235,10 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 	}else{
 		column=bootmenu_ui_column(screen);
 		lv_obj_set_size(column,LV_PCT(100),LV_PCT(100));
-		lv_obj_set_style_max_width(column,aux_m3_dp(BOOTMENU_COLUMN_MAX),0);
-		lv_obj_center(column);
-		lv_obj_set_style_pad_hor(column,aux_m3_dp(24),0);
+		/* The whole width, with a margin that grows with the screen. */
+		edge=(int32_t)ui->width/20;
+		if(edge<aux_m3_dp(24))edge=aux_m3_dp(24);
+		lv_obj_set_style_pad_hor(column,edge,0);
 		lv_obj_set_style_pad_top(column,aux_m3_dp(48),0);
 		lv_obj_set_style_pad_row(column,aux_m3_dp(8),0);
 		lv_obj_remove_flag(column,LV_OBJ_FLAG_CLICKABLE);
@@ -221,7 +252,14 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 	ui->page=aux_m3_page(column);
 	if(!ui->app)lv_obj_set_style_pad_hor(ui->page,0,0);
 	lv_obj_add_event_cb(ui->page,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
-	ui->entries=aux_m3_list(ui->page);
+	ui->entries=lv_obj_create(ui->page);
+	lv_obj_set_size(ui->entries,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(ui->entries,LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_style_pad_all(ui->entries,0,0);
+	lv_obj_set_style_pad_gap(ui->entries,aux_m3_dp(BOOTMENU_ENTRY_GAP_DP),0);
+	lv_obj_remove_flag(ui->entries,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(ui->entries,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_add_event_cb(ui->entries,bootmenu_ui_entries_resized,LV_EVENT_SIZE_CHANGED,ui);
 
 	footer=bootmenu_ui_column(column);
 	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
