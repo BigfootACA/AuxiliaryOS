@@ -1209,12 +1209,59 @@ int wm_restack_frame(wm_state*state,wm_frame*frame){
 	return r;
 }
 
+/*
+ * The kernel drops keyboard focus when the focused window is hidden, closed or
+ * left on another desktop, and picks no successor. Hand it to the topmost
+ * window on the active desktop, as closing a menu or a window should. The
+ * window that lost focus usually changes again right after, so the list is
+ * walked afresh whenever its generation moves underneath.
+ */
+static wm_frame*wm_focus_successor(wm_state*state){
+	struct window_ioctl_manager status;
+	struct window_ioctl_window window;
+	uint32_t ids[WM_DESKTOP_LIST_MAX];
+	unsigned count=0,active=0;
+	if(wm_desktop_list(state,ids,WM_DESKTOP_LIST_MAX,&count,&active)<0||!count)return NULL;
+	for(unsigned tries=0;tries<8U;tries++){
+		wm_frame*best=NULL;
+		int32_t best_z=0;
+		bool stale=false;
+		if(gui_window_client_manager_status(&state->manager,&status)<0)return NULL;
+		for(uint32_t index=0;index<status.window_count;index++){
+			wm_frame*frame;
+			if(gui_window_client_manager_window(
+				&state->manager,0,index,0,status.generation,&window
+			)<0){
+				if(errno!=EAGAIN)continue;
+				stale=true;
+				break;
+			}
+			if(!(window.flags&WINDOW_STATE_VISIBLE)||window.desktop_id!=ids[active])continue;
+			frame=wm_find_client(state,window.id);
+			if(!frame||!frame->alive||!frame->visible||frame->minimized)continue;
+			if(!best||window.z>best_z)best=frame,best_z=window.z;
+		}
+		if(!stale)return best;
+	}
+	return NULL;
+}
+
 static void wm_raise_if_focus_changed(wm_state*state){
 	struct window_ioctl_manager status;
 	wm_frame*focused=NULL;
 	uint32_t focus_id=0;
 	bool transferred=false;
 	if(!state||gui_window_client_manager_status(&state->manager,&status)<0)return;
+	if(
+		(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)&&
+		state->raised_focus_id&&!state->locked
+	){
+		focused=wm_focus_successor(state);
+		state->raised_focus_id=0;
+		if(focused&&wm_manager_activate(state,focused->client_id,false)==0)
+			status.focused_id=focused->client_id;
+		focused=NULL;
+	}
 	if(status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO){
 		focused=wm_find_frame(state,status.focused_id);
 		focus_id=focused?focused->client_id:status.focused_id;
