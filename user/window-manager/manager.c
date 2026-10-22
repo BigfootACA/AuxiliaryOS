@@ -250,6 +250,7 @@ void wm_note_bottom_edge(wm_state*state,int64_t global_y){
 		const wm_frame*frame=state->frames[index];
 		if(!frame||!frame->alive||!frame->visible||!frame->maximized)continue;
 		state->launcher_requests++;
+		state->changes|=WM_CHANGE_LAUNCHER;
 		return;
 	}
 }
@@ -283,11 +284,12 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 		return wm_cycle_desktop(state,code==KEY_RIGHT);
 	/*
 	 * The launcher belongs to the shell, which only sees keys while it holds
-	 * focus. Count the request here instead; the shell reads the count from
-	 * the activity status it already polls.
+	 * focus. Count the request here instead and tell the subscribers; the
+	 * shell reads the count from the activity status.
 	 */
 	if(code==KEY_MENU||(code==KEY_SPACE&&state->meta_pressed)){
 		state->launcher_requests++;
+		state->changes|=WM_CHANGE_LAUNCHER;
 		return 0;
 	}
 	if(!(event->flags&WINDOW_EVENT_HAS_TARGET))return 0;
@@ -1262,6 +1264,11 @@ static void wm_raise_if_focus_changed(wm_state*state){
 			status.focused_id=focused->client_id;
 		focused=NULL;
 	}
+	/* A taskbar marks the focused window, so a new focus is a change to the list. */
+	if(status.focused_id!=state->reported_focus_id){
+		state->reported_focus_id=status.focused_id;
+		state->changes|=WM_CHANGE_WINDOWS;
+	}
 	if(status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO){
 		focused=wm_find_frame(state,status.focused_id);
 		focus_id=focused?focused->client_id:status.focused_id;
@@ -1922,8 +1929,16 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 		reply.type=WM_MSG_REPLY_END;
 		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
+	if(request.type==WM_MSG_SUBSCRIBE){
+		client->subscriber=true;
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
+		reply.type=WM_MSG_REPLY_END;
+		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
+	}
 	if(request.type==WM_MSG_RELOAD_PREFS){
 		if(wm_state_reload_prefs(state)<0)return wm_ipc_send_err(client->fd,errno);
+		state->changes|=WM_CHANGE_PREFS;
 		/*
 		 * Answer before repainting: restyling every frame takes longer than
 		 * the caller's reply timeout once a few windows are open.
@@ -1952,6 +1967,7 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 	if(request.type==WM_MSG_IME_SHOW){
 		state->ime_visible=true;
 		state->ime_target=request.window_id;
+		state->changes|=WM_CHANGE_IME;
 		wm_recompute_layout(state);
 		if(state->mobile_layout)(void)wm_sync_all(state);
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
@@ -1962,6 +1978,7 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 	if(request.type==WM_MSG_IME_HIDE){
 		state->ime_visible=false;
 		state->ime_target=0;
+		state->changes|=WM_CHANGE_IME;
 		wm_recompute_layout(state);
 		if(state->mobile_layout)(void)wm_sync_all(state);
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
@@ -2075,6 +2092,33 @@ static void wm_ipc_drop(wm_state*state,size_t index){
 	(void)close(state->ipc_clients[index].fd);
 	state->ipc_clients[index]=state->ipc_clients[state->ipc_count-1];
 	state->ipc_count--;
+}
+
+/*
+ * Tell every subscriber what changed this step. A notice never blocks the
+ * manager: one a full socket refuses waits in pending_changes for the next
+ * step, merged with whatever changes by then.
+ */
+static void wm_ipc_notify(wm_state*state){
+	uint32_t changes=state->changes;
+	state->changes=0;
+	for(size_t index=0;index<state->ipc_count;){
+		struct wm_ipc_client*client=&state->ipc_clients[index];
+		struct wm_request notice;
+		ssize_t sent;
+		if(!client->subscriber){index++;continue;}
+		client->pending_changes|=changes;
+		if(!client->pending_changes){index++;continue;}
+		notice=(struct wm_request){.type=WM_MSG_NOTIFY,.window_id=client->pending_changes};
+		do sent=send(client->fd,&notice,sizeof(notice),MSG_DONTWAIT|MSG_NOSIGNAL);
+		while(sent<0&&errno==EINTR);
+		if(sent==(ssize_t)sizeof(notice)){
+			client->pending_changes=0;
+			index++;
+		}else if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK))index++;
+		/* A notice cut short or a socket gone leaves nothing to resume. */
+		else wm_ipc_drop(state,index);
+	}
 }
 
 /*
@@ -2411,6 +2455,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		}
 	}
 	if(result<0&&errno!=EAGAIN)return -1;
+	if(manager_events)state->changes|=WM_CHANGE_WINDOWS;
 	if(manager_events==1){
 		if(wm_handle_manager_event(state,&manager_event)<0&&errno!=EAGAIN)return -1;
 	}else if(manager_events>1){
@@ -2438,6 +2483,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		if(frame->input_ready)(void)aux_lv_window_dispatch_input(frame->window);
 		if(frame->chrome_pending)(void)wm_flush_frame_chrome(frame);
 	}
+	wm_ipc_notify(state);
 	if(timeout_ms!=0){
 		uint64_t elapsed=wm_now_ms()-started;
 		if(elapsed<8U)wm_sleep_ms((int)(8U-elapsed));

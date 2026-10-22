@@ -587,3 +587,49 @@ fail:
 	errno=saved;
 	return -1;
 }
+
+int gui_wm_client_subscribe(const char*socket_path){
+	struct wm_request request={.type=WM_MSG_SUBSCRIBE},reply;
+	int fd,saved;
+	if((fd=wm_connect(socket_path?socket_path:WM_SOCKET_DEFAULT))<0)return -1;
+	if(wm_write_all(fd,&request,sizeof(request))<0)goto fail;
+	if(wm_read_all(fd,&reply,sizeof(reply))<0)goto fail;
+	if(reply.type==WM_MSG_REPLY_ERR){
+		errno=reply.window_id?(int)reply.window_id:EIO;
+		goto fail;
+	}
+	if(reply.type!=WM_MSG_REPLY_OK){errno=EPROTO;goto fail;}
+	if(wm_read_all(fd,&reply,sizeof(reply))<0)goto fail;
+	if(reply.type!=WM_MSG_REPLY_END){errno=EPROTO;goto fail;}
+	return fd;
+fail:
+	saved=errno;
+	(void)close(fd);
+	errno=saved;
+	return -1;
+}
+
+int gui_wm_client_read_changes(int fd,uint32_t*changes){
+	struct wm_request notices[8];
+	if(fd<0||!changes){errno=EINVAL;return -1;}
+	for(;;){
+		ssize_t got=read(fd,notices,sizeof(notices));
+		size_t whole;
+		if(got<0){
+			if(errno==EINTR)continue;
+			if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
+			return -1;
+		}
+		if(!got){errno=EPIPE;return -1;}
+		whole=(size_t)got/sizeof(notices[0]);
+		/* The manager writes whole notices; finish one cut by the read. */
+		if((size_t)got%sizeof(notices[0])&&wm_read_all(
+			fd,(unsigned char*)notices+got,sizeof(notices[0])-(size_t)got%sizeof(notices[0])
+		)<0)return -1;
+		if((size_t)got%sizeof(notices[0]))whole++;
+		for(size_t index=0;index<whole;index++){
+			if(notices[index].type!=WM_MSG_NOTIFY){errno=EPROTO;return -1;}
+			*changes|=notices[index].window_id;
+		}
+	}
+}

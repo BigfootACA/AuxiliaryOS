@@ -127,7 +127,10 @@ struct wm_ipc_client{
 	int fd;
 	struct wm_request request;
 	size_t received;
+	/* WM_CHANGE_* bits a subscriber has yet to be told, kept while its socket is full. */
+	uint32_t pending_changes;
 	bool poll_ready;
+	bool subscriber;
 };
 
 struct wm_snapshot{
@@ -200,6 +203,10 @@ struct wm_state{
 	bool launcher_restack_pending;
 	uint64_t cursor_restack_ms;
 	uint32_t raised_focus_id;
+	/* WM_CHANGE_* bits seen this step, sent to every subscriber when it ends. */
+	uint32_t changes;
+	/* The kernel focus subscribers were last told about. */
+	uint32_t reported_focus_id;
 	/* Modifier state of the global key stream, for window shortcuts. */
 	bool alt_pressed;
 	bool meta_pressed;

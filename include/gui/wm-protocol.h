@@ -45,6 +45,21 @@
 #define WM_MSG_ICON            21U
 /* The whole output as shown, at its own size: a wm_snapshot_info with window_id 0, then the pixels. */
 #define WM_MSG_SCREENSHOT      22U
+/*
+ * Keep the connection open after the reply: the manager then writes a
+ * WM_MSG_NOTIFY whenever something a shell would otherwise poll for changes,
+ * with the WM_CHANGE_* bits in window_id. Several changes may share one.
+ */
+#define WM_MSG_SUBSCRIBE       23U
+#define WM_MSG_NOTIFY          24U
+
+/* The window list: a window came, went, moved, was retitled or took the focus. */
+#define WM_CHANGE_WINDOWS  UINT32_C(0x00000001)
+/* The launcher shortcut was seen; WM_MSG_ACTIVITY_STATUS has the new count. */
+#define WM_CHANGE_LAUNCHER UINT32_C(0x00000002)
+#define WM_CHANGE_IME      UINT32_C(0x00000004)
+/* Someone asked for the saved preferences to be read again. */
+#define WM_CHANGE_PREFS    UINT32_C(0x00000008)
 
 #define WM_ACTIVITY_VERSION 2U
 #define WM_SNAPSHOT_VERSION 1U

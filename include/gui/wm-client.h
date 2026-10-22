@@ -58,6 +58,17 @@ extern int gui_wm_client_snapshot(
 extern int gui_wm_client_screenshot(
 	const char*socket_path,void**pixels,struct wm_snapshot_info*result
 );
+/*
+ * Open a connection the manager reports changes on (WM_MSG_SUBSCRIBE). The
+ * descriptor is non-blocking; poll it for input and close it when done.
+ */
+extern int gui_wm_client_subscribe(const char*socket_path);
+/*
+ * Read the notifications waiting on a subscription and add their WM_CHANGE_*
+ * bits to *changes. Fails with EPIPE once the manager has gone; the caller
+ * closes the descriptor and subscribes again.
+ */
+extern int gui_wm_client_read_changes(int fd,uint32_t*changes);
 
 #ifdef __cplusplus
 }
