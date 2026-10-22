@@ -1879,6 +1879,29 @@ static int32_t wm_frame_call(ipcbus_call*call,const ipcbus_message*message,wm_st
 	return wm_bus_reply(call,&writer);
 }
 
+/*
+ * A new window asks to be shown rather than showing itself: its frame is
+ * made first if the manager has not seen the window yet, and the two then
+ * show together instead of the client showing alone until the manager hears.
+ */
+static int32_t wm_on_show(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	wm_frame*frame;
+	uint32_t id;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
+	if(!(frame=wm_find_frame(state,id))&&wm_sync_all(state)<0&&errno!=EAGAIN)return wm_bus_error(call,errno);
+	if((frame=wm_find_frame(state,id))){
+		/* Raise the pair first, so the window appears over the others rather than rising after it shows. */
+		(void)wm_restack_frame(state,frame);
+		if(wm_frame_set_visible(state,frame,true)<0)return wm_bus_error(call,errno);
+	}else if(wm_manager_set_visible(state,id,true)<0)return wm_bus_error(call,errno);
+	/* A new window takes the focus, which the kernel gives only a visible one. */
+	if(wm_manager_activate(state,id,true)<0)return wm_bus_error(call,errno);
+	if(frame&&wm_restack_frame(state,frame)==0)state->raised_focus_id=frame->client_id;
+	return 0;
+}
+
 static int32_t wm_on_minimize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	(void)bus;
 	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_MINIMIZE);
@@ -2069,6 +2092,7 @@ static int wm_bus_open(wm_state*state){
 		{"List",wm_on_list},
 		{"Activate",wm_on_activate},
 		{"Close",wm_on_close},
+		{"Show",wm_on_show},
 		{"Minimize",wm_on_minimize},
 		{"ToggleMaximize",wm_on_toggle_maximize},
 		{"SnapLeft",wm_on_snap_left},

@@ -139,6 +139,10 @@ int gui_wm_client_close(const char*path,uint32_t window_id){
 	return wm_call_window(path,"Close",window_id,NULL);
 }
 
+int gui_wm_client_show(const char*path,uint32_t window_id){
+	return wm_call_window(path,"Show",window_id,NULL);
+}
+
 int gui_wm_client_minimize(const char*path,uint32_t window_id){
 	return wm_call_window(path,"Minimize",window_id,NULL);
 }

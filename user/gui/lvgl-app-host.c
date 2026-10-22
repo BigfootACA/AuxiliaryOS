@@ -60,6 +60,14 @@ static void aux_lv_app_back(const struct aux_lv_app_host*host,aux_lv_window*wind
 		(void)gui_wm_client_minimize(path,aux_lv_window_id(window));
 }
 
+/* The manager shows the window with its frame; without one, the window shows itself. */
+static void aux_lv_app_show(const struct aux_lv_app_host*host,aux_lv_window*window){
+	char path[GUI_WINDOW_PATH_MAX];
+	if(gui_wm_client_path(host->output,path,sizeof(path))==0&&
+		gui_wm_client_show(path,aux_lv_window_id(window))==0)return;
+	(void)gui_window_client_set_visible(aux_lv_window_client(window),true,1);
+}
+
 static int aux_lv_app_present_now(aux_lv_window*window,lv_obj_t*screen){
 	gui_window_client*client;
 	lv_display_t*display;
@@ -199,7 +207,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}
 	client=aux_lv_window_client(window);
 	rendered_generation=client->mapped_info.generation;
-	(void)gui_window_client_set_visible(aux_lv_window_client(window),true,1);
+	aux_lv_app_show(host,window);
 	fprintf(stderr,"lvgl-app: first present %s\n",host->title);
 	aux_lv_window_set_refresh(window,true);
 	if(host->once){

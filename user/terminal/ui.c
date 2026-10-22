@@ -671,7 +671,9 @@ int terminal_ui_start(terminal_ui*ui){
 	lv_obj_invalidate(ui->screen);
 	lv_refr_now(lv_obj_get_display(ui->screen));
 	if(aux_lv_window_present_full(ui->window)<0)return -1;
-	if(gui_window_client_set_visible(ui->app.client,true,1)<0)return -1;
+	/* The manager shows the window with its frame; without one, it shows itself. */
+	if((!ui->wm_socket[0]||gui_wm_client_show(ui->wm_socket,aux_lv_window_id(ui->window))<0)&&
+		gui_window_client_set_visible(ui->app.client,true,1)<0)return -1;
 	aux_lv_window_set_refresh(ui->window,true);
 	ui->ticked=terminal_now_ms();
 	return 0;

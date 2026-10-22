@@ -5,6 +5,7 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/window-client.h>
+#include<gui/wm-client.h>
 #include<errno.h>
 #include<signal.h>
 #include<stdio.h>
@@ -361,6 +362,14 @@ static void bootmenu_ui_reveal(bootmenu_ui*ui,lv_obj_t*column,lv_color_t surface
  * the menu fades in around it. The window stays opaque: fading the window
  * itself makes the compositor blend the whole screen for every step.
  */
+/* The app, painted, is shown by the manager with its frame; without one it shows itself. */
+static void bootmenu_ui_show_app(bootmenu_ui*ui){
+	char path[GUI_WINDOW_PATH_MAX];
+	if(gui_wm_client_path(ui->output,path,sizeof(path))==0&&
+		gui_wm_client_show(path,aux_lv_window_id(ui->window))==0)return;
+	(void)gui_window_client_set_visible(aux_lv_window_client(ui->window),true,1);
+}
+
 static void bootmenu_ui_take_screen(bootmenu_ui*ui){
 	gui_window_client*client=aux_lv_window_client(ui->window);
 	lv_obj_t*column=ui->logo?lv_obj_get_parent(ui->logo):NULL;
@@ -405,8 +414,8 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 		.title=ui->app?gui_i18n_tr("Boot Manager"):"Boot Menu",
 		.decorated=ui->app,
 		.disable_cursor=ui->app,
-		/* At boot the window shows itself, faded in once painted. */
-		.start_hidden=!ui->app,
+		/* At boot the window shows itself, faded in once painted; the app is shown with its frame. */
+		.start_hidden=true,
 		.partial_flush=true,
 	};
 	if(!(ui->window=aux_lv_window_create(&options)))return -1;
@@ -423,6 +432,7 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 	/* Show the menu before the disks are read; the scan can take a moment. */
 	if(aux_lv_window_poll(ui->window,0)<0)goto fail;
 	if(!ui->app)bootmenu_ui_take_screen(ui);
+	else bootmenu_ui_show_app(ui);
 	first=ui->list.count;
 	if(bootmenu_scan(&ui->list)<0)
 		fprintf(stderr,"bootmenu: scan: %s\n",strerror(errno));
