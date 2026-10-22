@@ -1,15 +1,3 @@
-# Legacy toolkit objects remain for offline selftests only.
-target-user-desktop-shell-core += $(O)/user/desktop-shell/model.c.o
-target-user-desktop-shell-core += $(O)/user/desktop-shell/search-query.c.o
-target-user-desktop-shell-core += $(O)/user/desktop-shell/axis-navigation.c.o
-target-user-desktop-shell-core += $(O)/user/desktop-shell/layout.c.o
-target-user-desktop-shell-core += $(O)/user/desktop-shell/render.c.o
-target-user-desktop-shell-core += $(O)/user/desktop-shell/input.c.o
-target-user-desktop-shell-core += $(O)/user/desktop-shell/accessibility.c.o
-target-user-desktop-shell-core += $(O)/user/desktop-shell/desktop-list.c.o
-target-user-desktop-shell-core += $(O)/user/desktop-shell/system.c.o
-target-user-desktop-shell-core += $(O)/user/desktop-shell/launcher-page.c.o
-
 target-flags-user-desktop-shell += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
@@ -74,35 +62,23 @@ target-flags-user-desktop-shell-ime-host.c.o += \
 $(O)/user/desktop-shell.elf: $(target-user-desktop-shell)
 target-user += $(O)/user/desktop-shell.stripped.elf
 
+# The shell's own window is LVGL's; this tests the layout and registry modules it draws from.
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/tests/selftest.c.o
+target-user-desktop-shell-selftest += $(O)/user/desktop-shell/axis-navigation.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/input-options.c.o
+target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-list.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-tabs.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/desktop-shortcuts.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/keyboard-grid.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-apps.c.o
-target-user-desktop-shell-selftest += $(target-user-desktop-shell-core)
-target-user-desktop-shell-selftest += $(O)/user/gui/builtin.a
+target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-page.c.o
+target-user-desktop-shell-selftest += $(O)/user/libgui.so
+target-user-desktop-shell-selftest += $(O)/user/liblvgl.so
 
 $(O)/user/desktop-shell-selftest.elf: $(target-user-desktop-shell-selftest)
 
 desktop-shell-selftest: $(O)/user/desktop-shell-selftest.elf
 .PHONY: desktop-shell-selftest
-
-target-user-desktop-shell-accessibility-selftest += \
-	$(O)/user/desktop-shell/tests/accessibility-selftest.c.o
-target-user-desktop-shell-accessibility-selftest += \
-	$(target-user-desktop-shell-core)
-# input.c translates keys through the grid, so the core needs it to link.
-target-user-desktop-shell-accessibility-selftest += \
-	$(O)/user/desktop-shell/keyboard-grid.c.o
-target-user-desktop-shell-accessibility-selftest += $(O)/user/gui/builtin.a
-
-$(O)/user/desktop-shell-accessibility-selftest.elf: \
-	$(target-user-desktop-shell-accessibility-selftest)
-
-desktop-shell-accessibility-selftest: \
-	$(O)/user/desktop-shell-accessibility-selftest.elf
-.PHONY: desktop-shell-accessibility-selftest
 
 target-user-desktop-shell-production-accessibility-selftest += \
 	$(O)/user/desktop-shell/tests/production-accessibility-selftest.c.o
@@ -183,26 +159,3 @@ $(O)/user/desktop-shell-task-preview-selftest.elf: \
 desktop-shell-task-preview-selftest: \
 	$(O)/user/desktop-shell-task-preview-selftest.elf
 .PHONY: desktop-shell-task-preview-selftest
-
-target-user-desktop-shell-generic += $(O)/user/desktop-shell/main.c.o
-target-user-desktop-shell-generic += $(O)/user/desktop-shell/input-options.c.o
-target-user-desktop-shell-generic += $(O)/user/desktop-shell/output-list.c.o
-target-user-desktop-shell-generic += $(target-user-desktop-shell-core)
-target-user-desktop-shell-generic += $(O)/user/gui/builtin.a
-
-$(O)/user/desktop-shell-generic.elf: $(target-user-desktop-shell-generic)
-
-desktop-shell-generic: $(O)/user/desktop-shell-generic.elf
-.PHONY: desktop-shell-generic
-
-target-user-desktop-shell-output-list-selftest += \
-	$(O)/user/desktop-shell/tests/output-list-selftest.c.o
-target-user-desktop-shell-output-list-selftest += \
-	$(O)/user/desktop-shell/output-list.c.o
-
-$(O)/user/desktop-shell-output-list-selftest.elf: \
-	$(target-user-desktop-shell-output-list-selftest)
-
-desktop-shell-output-list-selftest: \
-	$(O)/user/desktop-shell-output-list-selftest.elf
-.PHONY: desktop-shell-output-list-selftest
