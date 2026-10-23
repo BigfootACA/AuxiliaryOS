@@ -66,6 +66,13 @@ static bool pinctrl_controller_for(pinctrl_state*state,const void*fdt,int group)
 	return false;
 }
 
+/* PMIC pins sit behind SPMI, which _INI cannot reach; firmware has set them up. */
+static bool pinctrl_on_mmio(const void*fdt,int group){
+	for(int node=acpi_dt_parent(fdt,group);node>=0;node=acpi_dt_parent(fdt,node))
+		if(fdt_getprop(fdt,node,"gpio-controller",NULL))return acpi_dt_is_mmio(fdt,node);
+	return true;
+}
+
 static bool pinctrl_mux(const pinctrl_state*state,const char*function,uint32_t pin,uint32_t*mux){
 	for(size_t i=0;i<state->table->count;i++){
 		const acpi_pin_function*entry=state->table->functions+i;
@@ -99,6 +106,7 @@ static void pinctrl_read_group(pinctrl_state*state,const void*fdt,int device,int
 	function=fdt_getprop(fdt,group,"function",&length);
 	count=fdt_stringlist_count(fdt,group,"pins");
 	if(!function||count<=0)return;
+	if(!pinctrl_on_mmio(fdt,group))return;
 	if(!pinctrl_controller_for(state,fdt,group)){
 		acpi_dt_warn("%s uses a pin controller this build has no selectors for",fdt_get_name(fdt,device,NULL));
 		return;

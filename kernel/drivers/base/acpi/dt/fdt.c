@@ -187,6 +187,12 @@ int acpi_dt_get_reg(const void*fdt,int node,size_t index,uint64_t*base,uint64_t*
 	return 0;
 }
 
+/* SPMI, I2C and message-voted providers have a reg without a size, or none; neither is a register window. */
+bool acpi_dt_is_mmio(const void*fdt,int node){
+	int parent=acpi_dt_parent(fdt,node);
+	return parent>=0&&fdt_size_cells(fdt,parent)>0&&fdt_getprop(fdt,node,"reg",NULL);
+}
+
 int acpi_dt_get_reg_by_name(const void*fdt,int node,const char*name,uint64_t*base,uint64_t*size){
 	int length,offset=0;
 	size_t index=0;

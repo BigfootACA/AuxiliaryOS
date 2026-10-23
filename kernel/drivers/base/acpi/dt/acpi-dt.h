@@ -51,6 +51,7 @@ extern void acpi_dt_index_release(void);
 extern uint64_t acpi_dt_read_cells(const uint32_t*cells,int count);
 extern int acpi_dt_get_reg(const void*fdt,int node,size_t index,uint64_t*base,uint64_t*size);
 extern int acpi_dt_get_reg_by_name(const void*fdt,int node,const char*name,uint64_t*base,uint64_t*size);
+extern bool acpi_dt_is_mmio(const void*fdt,int node);
 extern int acpi_dt_get_interrupt(const void*fdt,int node,size_t index,uint32_t*gsi,uint32_t*flags);
 extern int acpi_dt_resolve_interrupt(const void*fdt,int controller,const uint32_t*cells,int count,uint32_t*gsi,uint32_t*flags);
 extern size_t acpi_dt_interrupt_count(const void*fdt,int node);

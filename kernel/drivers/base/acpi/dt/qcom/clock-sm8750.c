@@ -36,6 +36,7 @@
 #define GCC_QUPV3_WRAP2_S2_CLK 113
 #define GCC_QUPV3_WRAP2_S3_CLK 115
 #define GCC_QUPV3_WRAP2_S5_CLK 119
+#define GCC_QUPV3_WRAP2_S6_CLK 121
 #define GCC_QUPV3_WRAP2_S7_CLK 123
 #define GCC_QUPV3_WRAP_1_M_AHB_CLK 125
 #define GCC_QUPV3_WRAP_1_S_AHB_CLK 126
@@ -80,6 +81,7 @@ static const acpi_clock_branch gcc_sm8750_branches[]={
 	{GCC_QUPV3_WRAP2_S2_CLK,0x52010,1U<<6},
 	{GCC_QUPV3_WRAP2_S3_CLK,0x52010,1U<<7},
 	{GCC_QUPV3_WRAP2_S5_CLK,0x52010,1U<<9},
+	{GCC_QUPV3_WRAP2_S6_CLK,0x52010,1U<<10},
 	{GCC_QUPV3_WRAP2_S7_CLK,0x52010,1U<<17},
 	{GCC_QUPV3_WRAP_1_M_AHB_CLK,0x52008,1U<<20},
 	{GCC_QUPV3_WRAP_1_S_AHB_CLK,0x52008,1U<<21},
@@ -150,6 +152,13 @@ static const acpi_clock_branch videocc_sm8750_branches[]={
 	{VIDEO_CC_MVS0C_SHIFT_CLK,0x80dc,1U<<0},
 };
 
+/* GPU clock controller: the HLOS vote that keeps the GPU SMMU clocked. */
+#define GPU_CC_HLOS1_VOTE_GPU_SMMU_CLK 17
+
+static const acpi_clock_branch gpucc_sm8750_branches[]={
+	{GPU_CC_HLOS1_VOTE_GPU_SMMU_CLK,0x7000,1U<<0},
+};
+
 static const acpi_clock_controller gcc_sm8750={
 	.compatible="qcom,sm8750-gcc",
 	.branches=gcc_sm8750_branches,
@@ -168,10 +177,17 @@ static const acpi_clock_controller videocc_sm8750={
 	.count=ARRAY_SIZE(videocc_sm8750_branches),
 };
 
+static const acpi_clock_controller gpucc_sm8750={
+	.compatible="qcom,sm8750-gpucc",
+	.branches=gpucc_sm8750_branches,
+	.count=ARRAY_SIZE(gpucc_sm8750_branches),
+};
+
 const acpi_clock_controller*const acpi_clock_controllers[]={
 	&gcc_sm8750,
 	&dispcc_sm8750,
 	&videocc_sm8750,
+	&gpucc_sm8750,
 };
 
 const size_t acpi_clock_controller_count=ARRAY_SIZE(acpi_clock_controllers);

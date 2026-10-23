@@ -6,7 +6,7 @@
 #include<stdlib.h>
 
 #define CLOCK_MAX_BRANCHES 64
-#define CLOCK_MAX_CONTROLLERS 4
+#define CLOCK_MAX_CONTROLLERS 8
 #define CLOCK_NAME_LENGTH 5
 
 typedef struct clock_controller{
@@ -73,6 +73,7 @@ static void clock_record(clock_state*state,acpi_dt_context*context,int device,in
 	const acpi_clock_branch*branch;
 	int controller=clock_controller_for(state,context,controller_node);
 	if(controller<0){
+		if(!acpi_dt_is_mmio(context->fdt,controller_node))return;
 		acpi_dt_warn(
 			"%s wants a clock from %s, whose register map this build has not got",
 			fdt_get_name(context->fdt,device,NULL),fdt_get_name(context->fdt,controller_node,NULL)
