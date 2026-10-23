@@ -85,7 +85,7 @@ qemu_test_register_guest "$LOGDIR/guest.pid" "$LOGDIR/guest.qmp"
 pause_arguments=()
 if [ "$DEBUG_VM" = 1 ];then pause_arguments=(-S);fi
 "$QEMU" "${machine[@]}" -dtb "$LOGDIR/outer.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \
-	-append 'loglevel=6 poweroff_after_test' -serial "file:$LOGDIR/serial.log" -pidfile "$LOGDIR/guest.pid" \
+	-append 'loglevel=6 rdinit=/init poweroff_after_test' -serial "file:$LOGDIR/serial.log" -pidfile "$LOGDIR/guest.pid" \
 	-qmp "unix:$LOGDIR/guest.qmp,server=on,wait=off" -gdb "unix:$LOGDIR/guest.gdb,server=on,wait=off" \
 	"${pause_arguments[@]}" >"$LOGDIR/qemu.log" 2>&1 &
 child=$!

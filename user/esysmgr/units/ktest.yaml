@@ -1,0 +1,7 @@
+# A test boot: the kernel asked for a test (poweroff_after_test, network_test,
+# desktop_smoke_test, ...), and esysmgr starts this group in place of default,
+# so nothing of the usual system, logins or the desktop, runs beside it.
+name: ktest
+type: group
+description: The test a test boot runs
+requires: [base]

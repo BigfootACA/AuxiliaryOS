@@ -18,8 +18,9 @@
 #   memtest=<size>  the memtester patterns over real buddy and vmalloc memory
 #   fork_stress_test bounded fork/COW/scheduler pressure in userspace
 #
-# The PID 2 kernel_main task starts userspace /init as PID 1. Test boots ask
-# init to launch /bin/ktest, which covers syscalls, memory mappings and fork.
+# The PID 2 kernel_main task starts /usr/bin/esysmgr as PID 1. Test boots have
+# it start the ktest group, whose ktest-run unit runs the test asked for; a
+# plain test boot runs /usr/bin/ktest, which covers syscalls, memory mappings and fork.
 #
 # Usage: utils/run-tests.sh [-q] [-k] [-j JOBS]
 #   -q  quiet, only the summary
@@ -345,14 +346,14 @@ fi
 
 # Apps are dynamically linked; the interpreter itself must stay static.
 TESTS=$((TESTS+1))
-if ! aarch64-linux-gnu-readelf -l "$BUILD_DIR/user/kinit.elf" 2>/dev/null|grep -q INTERP;then
-	echo "FAIL: kinit.elf is missing PT_INTERP (expected /lib/ld.so)"
+if ! aarch64-linux-gnu-readelf -l "$BUILD_DIR/user/esysmgr.elf" 2>/dev/null|grep -q INTERP;then
+	echo "FAIL: esysmgr.elf is missing PT_INTERP (expected /lib/ld.so)"
 	FAILURES=$((FAILURES+1))
 elif aarch64-linux-gnu-readelf -l "$BUILD_DIR/user/ldso.elf" 2>/dev/null|grep -q INTERP;then
 	echo "FAIL: ldso.elf must not request an interpreter"
 	FAILURES=$((FAILURES+1))
 else
-	say "  ok   kinit.elf is dynamically linked; ld.so is static"
+	say "  ok   esysmgr.elf is dynamically linked; ld.so is static"
 fi
 
 # ---------------------------------------------------------------- boots

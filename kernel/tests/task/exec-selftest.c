@@ -119,14 +119,14 @@ static void lifecycle_tests(void){
 static void elf_tests(void){
 	file*f=NULL;
 	exec_image image={0};
-	char*argv[]={"/init","--test",NULL};
+	char*argv[]={"/usr/bin/esysmgr","--test",NULL};
 	char*envp[]={"PATH=/bin","EFI_EXEC_REGRESSION=1",NULL};
 	int r;
 	check(exec_image_prepare("/missing-exec-image",argv,envp,&image)==ENOENT,"preserve missing executable errors");
 	check(!image.mm,"a failed prepare returns no address space");
 	check(exec_image_prepare("/",argv,envp,&image)==ENOEXEC,"reject directory execution before probing");
 	for(unsigned iteration=0;iteration<3;iteration++){
-		r=exec_image_prepare("/init",argv,envp,&image);
+		r=exec_image_prepare("/usr/bin/esysmgr",argv,envp,&image);
 		check(r==0,"prepare the native init image through format dispatch");
 		if(r)break;
 		check(image.mm&&image.type==EXEC_LINUX_EXEC,"select ELF and create its address space");
@@ -141,7 +141,7 @@ static void elf_tests(void){
 		exec_image_discard(&image);
 		check(!image.mm&&!image.entry,"release and reset a prepared image");
 	}
-	if(file_open(NULL,&f,"/init",FILE_ROX)==0){
+	if(file_open(NULL,&f,"/usr/bin/esysmgr",FILE_ROX)==0){
 		int refs=f->refcnt;
 		exec_loader*loader=exec_loader_new_file(f);
 		check(loader&&f->refcnt==refs+1,"a probed loader keeps the executable open");

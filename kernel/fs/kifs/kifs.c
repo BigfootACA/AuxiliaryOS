@@ -35,8 +35,18 @@
 #include<kernel/fs/filesystem.h>
 
 // objects embedded by kernel/fs/kifs/builtin.S
-extern const char fs_kifs_object_init_data[];
-extern const uint64_t fs_kifs_object_init_len;
+extern const char fs_kifs_object_esysmgr_data[];
+extern const uint64_t fs_kifs_object_esysmgr_len;
+extern const char fs_kifs_object_libyaml_data[];
+extern const uint64_t fs_kifs_object_libyaml_len;
+extern const char fs_kifs_object_libcjson_data[];
+extern const uint64_t fs_kifs_object_libcjson_len;
+extern const char fs_kifs_object_unit_getty_data[];
+extern const uint64_t fs_kifs_object_unit_getty_len;
+extern const char fs_kifs_object_unit_ktest_data[];
+extern const uint64_t fs_kifs_object_unit_ktest_len;
+extern const char fs_kifs_object_unit_ktest_run_data[];
+extern const uint64_t fs_kifs_object_unit_ktest_run_len;
 extern const char fs_kifs_object_ktest_data[];
 extern const uint64_t fs_kifs_object_ktest_len;
 extern const char fs_kifs_object_ktools_data[];
@@ -65,9 +75,11 @@ struct kifs_node{
 #define KIFS_EXEC_MODE (S_IRUSR|S_IXUSR|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH)
 #define KIFS_FILE_MODE (S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH)
 #define KIFS_TOOL(_name) \
-	{"/bin/"_name,FILE_NORMAL,fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE}
+	{"/usr/bin/"_name,FILE_NORMAL,fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE}
 #define KIFS_KTOOL(_name) \
-	{"/bin/"_name,FILE_SYMLINK,kifs_ktool_target,&kifs_ktool_target_len,0777}
+	{"/usr/bin/"_name,FILE_SYMLINK,kifs_ktool_target,&kifs_ktool_target_len,0777}
+#define KIFS_LINK(_path,_target) \
+	{_path,FILE_SYMLINK,_target,&_target##_len,0777}
 
 static const char kifs_passwd[]="root::0:0:root:/:/bin/sh\n";
 static const uint64_t kifs_passwd_len=sizeof(kifs_passwd)-1;
@@ -75,15 +87,31 @@ static const char kifs_issue[]="\\s \\r (\\n)\n\n";
 static const uint64_t kifs_issue_len=sizeof(kifs_issue)-1;
 static const char kifs_ktool_target[]="ktools";
 static const uint64_t kifs_ktool_target_len=sizeof(kifs_ktool_target)-1;
+static const char kifs_toolbox[]="toolbox";
+static const uint64_t kifs_toolbox_len=sizeof(kifs_toolbox)-1;
+// every program is in /usr/bin and every library in /usr/lib; the old places lead there
+static const char kifs_usr_bin[]="usr/bin";
+static const uint64_t kifs_usr_bin_len=sizeof(kifs_usr_bin)-1;
+static const char kifs_usr_lib[]="usr/lib";
+static const uint64_t kifs_usr_lib_len=sizeof(kifs_usr_lib)-1;
+static const char kifs_bin[]="bin";
+static const uint64_t kifs_bin_len=sizeof(kifs_bin)-1;
 
 static const kifs_node kifs_nodes[]={
 	{"/",            FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
-	{"/bin",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	KIFS_LINK("/bin",kifs_usr_bin),
+	KIFS_LINK("/sbin",kifs_usr_bin),
+	KIFS_LINK("/lib",kifs_usr_lib),
+	{"/usr",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/usr/bin",     FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	KIFS_LINK("/usr/sbin",kifs_bin),
+	{"/usr/lib",     FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	/* Static mount points needed before a writable initramfs is available. */
 	{"/proc",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/sys",          FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
-	{"/bin/ktest",   FILE_NORMAL, fs_kifs_object_ktest_data,&fs_kifs_object_ktest_len,KIFS_EXEC_MODE},
-	{"/bin/ktools",  FILE_NORMAL, fs_kifs_object_ktools_data,&fs_kifs_object_ktools_len,KIFS_EXEC_MODE},
+	{"/usr/bin/esysmgr",FILE_NORMAL,fs_kifs_object_esysmgr_data,&fs_kifs_object_esysmgr_len,KIFS_EXEC_MODE},
+	{"/usr/bin/ktest",FILE_NORMAL,fs_kifs_object_ktest_data,&fs_kifs_object_ktest_len,KIFS_EXEC_MODE},
+	{"/usr/bin/ktools",FILE_NORMAL,fs_kifs_object_ktools_data,&fs_kifs_object_ktools_len,KIFS_EXEC_MODE},
 	KIFS_KTOOL("eeprog"),
 	KIFS_KTOOL("flash_erase"),
 	KIFS_KTOOL("flash_eraseall"),
@@ -114,8 +142,9 @@ static const kifs_node kifs_nodes[]={
 	KIFS_KTOOL("usb-devices"),
 	KIFS_KTOOL("usbhid-dump"),
 	KIFS_KTOOL("usbreset"),
-	{"/bin/sh",      FILE_NORMAL, fs_kifs_object_sh_data,   &fs_kifs_object_sh_len,   KIFS_EXEC_MODE},
-	{"/bin/toolbox", FILE_NORMAL, fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE},
+	{"/usr/bin/sh",  FILE_NORMAL, fs_kifs_object_sh_data,   &fs_kifs_object_sh_len,   KIFS_EXEC_MODE},
+	{"/usr/bin/toolbox",FILE_NORMAL,fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE},
+	KIFS_LINK("/usr/bin/getty",kifs_toolbox),
 	KIFS_TOOL("arch"),
 	KIFS_TOOL("base64"),
 	KIFS_TOOL("basename"),
@@ -179,12 +208,16 @@ static const kifs_node kifs_nodes[]={
 	{"/etc",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/etc/issue",   FILE_NORMAL, kifs_issue,               &kifs_issue_len,           KIFS_FILE_MODE},
 	{"/etc/passwd",  FILE_NORMAL, kifs_passwd,              &kifs_passwd_len,          KIFS_FILE_MODE},
-	{"/init",        FILE_NORMAL, fs_kifs_object_init_data, &fs_kifs_object_init_len,  KIFS_EXEC_MODE},
-	{"/lib",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
-	{"/lib/ld.so",   FILE_NORMAL, fs_kifs_object_ldso_data, &fs_kifs_object_ldso_len,  KIFS_EXEC_MODE},
-	{"/lib/libc.so", FILE_NORMAL, fs_kifs_object_libc_data, &fs_kifs_object_libc_len,  KIFS_EXEC_MODE},
-	{"/sbin",        FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
-	{"/sbin/getty",  FILE_NORMAL, fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE},
+	{"/usr/lib/ld.so",FILE_NORMAL,fs_kifs_object_ldso_data, &fs_kifs_object_ldso_len,  KIFS_EXEC_MODE},
+	{"/usr/lib/libc.so",FILE_NORMAL,fs_kifs_object_libc_data,&fs_kifs_object_libc_len, KIFS_EXEC_MODE},
+	{"/usr/lib/libyaml.so",FILE_NORMAL,fs_kifs_object_libyaml_data,&fs_kifs_object_libyaml_len,KIFS_EXEC_MODE},
+	{"/usr/lib/libcjson.so",FILE_NORMAL,fs_kifs_object_libcjson_data,&fs_kifs_object_libcjson_len,KIFS_EXEC_MODE},
+	{"/usr/lib/esysmgr",FILE_FOLDER,NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/usr/lib/esysmgr/units",FILE_FOLDER,NULL,               NULL,                      KIFS_DIR_MODE },
+	{"/usr/lib/esysmgr/units/getty.yaml",FILE_NORMAL,fs_kifs_object_unit_getty_data,&fs_kifs_object_unit_getty_len,KIFS_FILE_MODE},
+	{"/usr/lib/esysmgr/units/ktest.yaml",FILE_NORMAL,fs_kifs_object_unit_ktest_data,&fs_kifs_object_unit_ktest_len,KIFS_FILE_MODE},
+	{"/usr/lib/esysmgr/units/ktest-run.yaml",FILE_NORMAL,
+		fs_kifs_object_unit_ktest_run_data,&fs_kifs_object_unit_ktest_run_len,KIFS_FILE_MODE},
 };
 
 static size_t node_size(const kifs_node*n){
@@ -377,8 +410,8 @@ int kifs_init(void){
 	root->mode=node->mode;
 	root->ino=(uint64_t)(node-kifs_nodes)+1;
 	log_info(
-		"kifs: /init %"FMT_U64", /bin/ktest %"FMT_U64" bytes",
-		fs_kifs_object_init_len,fs_kifs_object_ktest_len
+		"kifs: /usr/bin/esysmgr %"FMT_U64", /usr/bin/ktest %"FMT_U64" bytes",
+		fs_kifs_object_esysmgr_len,fs_kifs_object_ktest_len
 	);
 	return 0;
 }

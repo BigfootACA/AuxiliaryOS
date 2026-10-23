@@ -1,0 +1,18 @@
+# The test itself, which KTEST_MODE and KTEST_ARG name: when it ends, the
+# system ends, esysmgr exiting with its status for the kernel to report.
+name: ktest-run
+type: service
+description: The test the kernel asked for
+wanted-by:
+  - ktest
+after:
+  - base
+# a run of every test, or a network stress, takes minutes; the harness keeps the time
+timeout:
+  starting: infinity
+service:
+  mode: once
+  console: path
+  actions:
+    start:
+      command: /usr/bin/ktest --boot

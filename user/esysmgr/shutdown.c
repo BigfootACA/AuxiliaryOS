@@ -25,12 +25,14 @@
 static shutdown_kind pending;
 static bool finishing;
 static mgr_timer deadline;
+static int exit_code;
 
 const char*shutdown_kind_name(shutdown_kind kind){
 	switch(kind){
 		case SHUTDOWN_POWEROFF:return "poweroff";
 		case SHUTDOWN_REBOOT:return "reboot";
 		case SHUTDOWN_HALT:return "halt";
+		case SHUTDOWN_EXIT:return "exit";
 		default:return "none";
 	}
 }
@@ -94,6 +96,8 @@ static void finish(void){
 	sync();
 	unmount_all();
 	sync();
+	// process 1 ending ends a test boot: the kernel says how, and powers off
+	if(pending==SHUTDOWN_EXIT)exit(exit_code);
 	switch(pending){
 		case SHUTDOWN_REBOOT:cmd=RB_AUTOBOOT;break;
 		case SHUTDOWN_HALT:cmd=RB_HALT_SYSTEM;break;
@@ -120,6 +124,12 @@ void shutdown_begin(shutdown_kind kind){
 	timer_arm_in(&deadline,SHUTDOWN_TIMEOUT);
 	// the action that asked for it is what stays
 	unit_stop_all();
+}
+
+void shutdown_exit(int code){
+	if(pending!=SHUTDOWN_NONE)return;
+	exit_code=code;
+	shutdown_begin(SHUTDOWN_EXIT);
 }
 
 static void finish_fire(mgr_timer*t){

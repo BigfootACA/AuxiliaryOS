@@ -7,9 +7,11 @@
  * Ctrl-Alt-Del, SIGPWR a power failure, SIGUSR2 powers off, SIGHUP reloads
  * the units and SIGUSR1 logs what each is doing.
  *
- * The kernel's test modes are kinit's, which it runs in its place, but
- * for --esysmgr-test: the system boots as it would, the esysmgr-test unit
- * runs, and the system powers off once it is done.
+ * A test mode the kernel passes starts the ktest group in place of
+ * default, and esysmgr exits with the status of its ktest-run unit, which
+ * the kernel reports before it powers off; --esysmgr-test instead boots
+ * the system as it would, runs the esysmgr-test unit, and powers off once
+ * it is done.
  */
 #include<errno.h>
 #include<fcntl.h>
@@ -33,11 +35,17 @@ char**base_environ;
 
 static void(*bus_hook)(unit*u);
 
-static const char*const kinit_modes[]={
+/*
+ * The tests a kernel command line asks for: such a boot starts the ktest
+ * group in place of default, its ktest-run unit told which test through
+ * KTEST_MODE and KTEST_ARG, and esysmgr exits with that test's status.
+ */
+static const char*const ktest_modes[]={
 	"--test","--fork-stress","--ipcbus-bench","--ipcbus-stress","--network-test",
 	"--network-stress-test","--network-peer-server","--network-peer-client",
 	"--desktop-smoke","--desktop-pressure",
 };
+static bool ktest_boot;
 
 // what a group that ends the system ends it as, when there is no such group to start
 static shutdown_kind ending_of(const char*name){
@@ -103,6 +111,14 @@ static void on_change(unit*u){
 	static mgr_timer end={.fn=test_done};
 	static bool ended;
 	if(bus_hook)bus_hook(u);
+	// a test boot ends with its test, and esysmgr with the test's status
+	if(ktest_boot&&!ended&&!strcmp(u->name,"ktest-run")&&(u->status==STAT_STARTED||u->status==STAT_STOPPED)){
+		int code=service_exit_code(u);
+		ended=true;
+		printf("esysmgr: the test ended with %d\n",code);
+		shutdown_exit(code<0?1:code);
+		return;
+	}
 	if(!test_mode||ended||strcmp(u->name,"esysmgr-test"))return;
 	if(u->status!=STAT_STARTED&&u->status!=STAT_STOPPED)return;
 	ended=true;
@@ -228,7 +244,8 @@ static noreturn void last_resort(void){
 }
 
 int main(int argc,char**argv){
-	static char*env[]={"PATH=/bin:/sbin:/usr/bin:/usr/sbin","HOME=/","TERM=linux",NULL};
+	// with room for what a test boot tells its test
+	static char*env[]={"PATH=/bin:/sbin:/usr/bin:/usr/sbin","HOME=/","TERM=linux",NULL,NULL,NULL};
 	char error[256];
 	int r;
 	if(getpid()!=1){
@@ -236,10 +253,12 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	if(argc>1){
-		for(size_t i=0;i<sizeof(kinit_modes)/sizeof(*kinit_modes);i++)if(!strcmp(argv[1],kinit_modes[i])){
-			execv("/sbin/kinit",argv);
-			fprintf(stderr,"esysmgr: cannot run kinit for %s: %s\n",argv[1],strerror(errno));
-			last_resort();
+		static char mode_env[64],arg_env[160];
+		for(size_t i=0;i<sizeof(ktest_modes)/sizeof(*ktest_modes)&&!ktest_boot;i++)if(!strcmp(argv[1],ktest_modes[i])){
+			ktest_boot=true;
+			snprintf(mode_env,sizeof(mode_env),"KTEST_MODE=%s",argv[1]);
+			snprintf(arg_env,sizeof(arg_env),"KTEST_ARG=%s",argc>2&&argv[2]?argv[2]:"");
+			env[3]=mode_env,env[4]=arg_env;
 		}
 		test_mode=!strcmp(argv[1],"--esysmgr-test");
 	}
@@ -258,7 +277,14 @@ int main(int argc,char**argv){
 	if(load_units(error,sizeof(error),true)){
 		mgr_log(LOG_ERR,"cannot load units: %s",error);
 		if(test_mode)test_failed("no units");
+		else if(ktest_boot)shutdown_exit(1);
 		else emergency();
+	}else if(ktest_boot){
+		mgr_log(LOG_NOTICE,"started, %zu units, for the test %s",units.count,argv[1]);
+		if(!unit_find("ktest-run")){
+			printf("esysmgr: no ktest-run unit to run %s\n",argv[1]);
+			shutdown_exit(1);
+		}else start_group("ktest");
 	}else{
 		bus_sync_activators();
 		mgr_log(LOG_NOTICE,"started, %zu units",units.count);

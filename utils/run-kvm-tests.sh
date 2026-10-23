@@ -45,7 +45,7 @@ run_case(){
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"
 	qemu_test_register_guest "$pidfile" "$qmp"
 	"$QEMU" "${machine[@]}" -dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \
-		-append 'loglevel=6 poweroff_after_test' -serial "file:$log" -pidfile "$pidfile" \
+		-append 'loglevel=6 rdinit=/init poweroff_after_test' -serial "file:$log" -pidfile "$pidfile" \
 		-qmp "unix:$qmp,server=on,wait=off" -gdb "unix:$debugger,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
 	local child=$! deadline=$((SECONDS+60))
 	qemu_test_register_child "$child"

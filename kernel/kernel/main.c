@@ -50,6 +50,20 @@
 #include<kernel/video/bootlogo.h>
 #include<config.h>
 #include<platform.h>
+#include"test.h"
+
+/*
+ * The first userspace program, process 1: the service manager, unless
+ * rdinit= names another, as Linux takes it from an initramfs. init= is left
+ * alone: Android's bootloader passes init=/init for its own userspace.
+ */
+static char kernel_init_path[256]="/usr/bin/esysmgr";
+REGISTER_CMDLINE(rdinit){
+	.key="rdinit=",
+	.type=cmd_cb_str,
+	.target.ptr=kernel_init_path,
+	.val_len=sizeof(kernel_init_path),
+};
 
 volatile int kernel_running=false;
 
@@ -86,14 +100,10 @@ static void list_root(void){
 static int kernel_init_task(void*arg){
 	int r,code=0;
 	task*init;
-	bool poweroff,fork_stress,network_test,network_stress_test;
-	bool network_peer_server,network_peer_client,desktop_smoke,desktop_pressure;
-	bool ipcbus_bench,ipcbus_stress,esysmgr_test;
-	const char*init_mode="";
-	char stress_seconds[16];
-	static char ktest_only[128];
-	char*init_argv[]={"/init",NULL,NULL,NULL};
-	char*init_envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	bool poweroff;
+	const char*init_mode;
+	char*init_argv[]={kernel_init_path,NULL,NULL,NULL};
+	char*init_envp[]={"PATH=/usr/bin","HOME=/","TERM=linux",NULL};
 	(void)arg;
 	log_verb("kernel init task running");
 	initdata_run_task_init();
@@ -101,75 +111,14 @@ static int kernel_init_task(void*arg){
 	list_root();
 	sched_dump();
 	irq_dump();
-	/* Focused kernel-only runs must not spend a minute in userspace ktest. */
-	if(cmdline_lookup("kernel_only_test")>=0){
-		log_info("kernel-only tests finished, powering off");
-		kern_reboot(REBOOT_POWER_OFF);
-		return 0;
-	}
-	/*
-	 * For automated runs the machine shuts itself down once init is done,
-	 * so a test harness does not have to guess how long a boot takes.
-	 */
-	fork_stress=cmdline_lookup("fork_stress_test")>=0;
-	network_stress_test=cmdline_lookup("network_stress_test")>=0;
-	network_test=cmdline_lookup("network_test")>=0;
-	network_peer_server=cmdline_lookup("network_peer_server")>=0;
-	network_peer_client=cmdline_lookup("network_peer_client")>=0;
-	desktop_smoke=cmdline_lookup("desktop_smoke_test")>=0;
-	desktop_pressure=cmdline_lookup("desktop_pressure_test")>=0;
-	ipcbus_bench=cmdline_lookup("ipcbus_bench_test")>=0;
-	ipcbus_stress=cmdline_lookup("ipcbus_stress_test")>=0;
-	// the service manager booting as it would, then testing itself and powering off
-	esysmgr_test=cmdline_lookup("esysmgr_test")>=0;
-	poweroff=fork_stress||network_test||network_stress_test||
-		network_peer_client||desktop_smoke||desktop_pressure||ipcbus_bench||
-		ipcbus_stress||esysmgr_test||cmdline_lookup("poweroff_after_test")>=0;
-	if(esysmgr_test){
-		init_argv[1]="--esysmgr-test";
-		init_mode=" --esysmgr-test";
-	}else if(fork_stress){
-		init_argv[1]="--fork-stress";
-		init_mode=" --fork-stress";
-	}else if(ipcbus_bench){
-		init_argv[1]="--ipcbus-bench";
-		init_mode=" --ipcbus-bench";
-	}else if(ipcbus_stress){
-		// ipcbus_stress_test=SECONDS[,SCALE] instead of the default length and size
-		init_argv[1]="--ipcbus-stress";
-		init_argv[2]=(char*)cmdline_get_value(stress_seconds,sizeof(stress_seconds),"ipcbus_stress_test");
-		init_mode=" --ipcbus-stress";
-	}else if(network_stress_test){
-		init_argv[1]="--network-stress-test";
-		init_mode=" --network-stress-test";
-	}else if(network_test){
-		init_argv[1]="--network-test";
-		init_mode=" --network-test";
-	}else if(network_peer_server){
-		init_argv[1]="--network-peer-server";
-		init_mode=" --network-peer-server";
-	}else if(network_peer_client){
-		init_argv[1]="--network-peer-client";
-		init_mode=" --network-peer-client";
-	}else if(desktop_smoke){
-		init_argv[1]="--desktop-smoke";
-		init_mode=" --desktop-smoke";
-	}else if(desktop_pressure){
-		init_argv[1]="--desktop-pressure";
-		init_mode=" --desktop-pressure";
-	}else if(poweroff){
-		init_argv[1]="--test";
-		init_mode=" --test";
-		// ktest_only=GROUP[,GROUP]...: those groups of ktest alone
-		if(cmdline_lookup("ktest_only")>=0)
-			init_argv[2]=(char*)cmdline_get_value(ktest_only,sizeof(ktest_only),"ktest_only");
-	}
+	if(kernel_test_kernel_only())return 0;
+	poweroff=kernel_test_init_args(init_argv,ARRAY_SIZE(init_argv),&init_mode);
 	init=user_task_create_init_args(
-		"init","/init",init_argv,init_envp
+		"init",kernel_init_path,init_argv,init_envp
 	);
 	if(unlikely(!init))
 		panic("no userspace init could be created: %s",strerr);
-	log_info("init: starting /init%s",init_mode);
+	log_info("init: starting %s%s%s",kernel_init_path,init_mode[0]?" ":"",init_mode);
 	if(unlikely((r=task_start(init))!=0))
 		panic("start the userspace init failed: %s",strerror(r));
 	/* Keep the task object until the system-wide userspace init exits. */
@@ -178,14 +127,7 @@ static int kernel_init_task(void*arg){
 	log_info("userspace init exited with %d",code);
 	if(!poweroff)
 		panic("Attempted to kill init! exitcode=0x%08x",code);
-	if(poweroff){
-		size_t i;
-		// let anything init forked drain before pulling the power
-		for(i=0;i<100&&sched_runnable_count()>0;i++)task_msleep(10);
-		task_msleep(50);
-		log_info("tests finished, powering off");
-		kern_reboot(REBOOT_POWER_OFF);
-	}
+	kernel_test_power_off();
 	return 0;
 }
 

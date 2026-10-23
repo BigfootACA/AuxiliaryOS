@@ -112,6 +112,8 @@ typedef struct service{
 	int stage;
 	pid_t stage_pid;
 	pid_t main_pid;
+	// how the main process last ended, as waitpid tells it; -1 before it has
+	int main_status;
 	/*
 	 * The read ends of the pipes each tells why it could not exec, read once
 	 * it has ended, never waited on: a child stopped before exec, by a user
@@ -276,6 +278,7 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 	s->stage=ST_NONE;
 	s->ready_fd=s->log_read=s->log_write=-1;
 	s->stage_exec_fd=s->main_exec_fd=-1;
+	s->main_status=-1;
 	s->kill_timer.ctx=u;
 	if(!(mode=cfg_str(cfg_get(c,"mode"))))FAIL("%s: a service needs a mode",u->name);
 	if(!strcmp(mode,"once"))s->mode=MODE_ONCE;
@@ -336,6 +339,14 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 
 char**service_bus_prefixes(unit*u){
 	return u->type==UNIT_SERVICE&&SVC(u)?SVC(u)->bus_activate:NULL;
+}
+
+int service_exit_code(unit*u){
+	int status;
+	if(u->type!=UNIT_SERVICE||!SVC(u)||(status=SVC(u)->main_status)<0)return -1;
+	if(WIFEXITED(status))return WEXITSTATUS(status);
+	if(WIFSIGNALED(status))return 128+WTERMSIG(status);
+	return -1;
 }
 
 /* -------------------------------------------------------------- processes */
@@ -983,6 +994,7 @@ static void main_exited(unit*u,int status,int exec_e){
 	bool ok=exit_ok(a,status)||((s->stop_sent||s->stopping)&&WIFSIGNALED(status)&&
 		(WTERMSIG(status)==a->stop_sig||WTERMSIG(status)==SIGTERM));
 	s->main_pid=0;
+	s->main_status=status;
 	describe_end(how,sizeof(how),status,exec_e,a);
 	if(s->stopping){
 		if(!ok&&!s->outcome)s->outcome=RES_FAILED;

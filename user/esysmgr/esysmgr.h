@@ -369,6 +369,8 @@ extern size_t socket_fds(unit*socket,int*out,size_t cap);
 extern int socket_take_connection(unit*socket);
 // service.c: the prefixes a service is started for when an IPCBUS method under one is called
 extern char**service_bus_prefixes(unit*u);
+// service.c: how its main process last ended, 128+N for signal N; -1 before it has
+extern int service_exit_code(unit*u);
 // timer.c and socket.c: what they start
 extern const char*timer_target(unit*u);
 extern const char*socket_target(unit*u);
@@ -382,10 +384,14 @@ typedef enum shutdown_kind{
 	SHUTDOWN_POWEROFF,
 	SHUTDOWN_REBOOT,
 	SHUTDOWN_HALT,
+	// a test boot's end: everything stopped, esysmgr exits and the kernel reports how
+	SHUTDOWN_EXIT,
 }shutdown_kind;
 
 // shutdown.c: stop everything and end the system; true once it began
 extern void shutdown_begin(shutdown_kind kind);
+// SHUTDOWN_EXIT ending in exit(code)
+extern void shutdown_exit(int code);
 extern bool shutting_down(void);
 extern void shutdown_dispatch(void);
 extern const char*shutdown_kind_name(shutdown_kind kind);

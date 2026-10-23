@@ -6,6 +6,7 @@ target-kernel-kernel += $(target-kernel-kernel-log)
 include $(TOPDIR)/kernel/kernel/irq/Makefile
 target-kernel-kernel += $(target-kernel-kernel-irq)
 target-kernel-kernel += $(O)/kernel/kernel/main.c.o
+target-kernel-kernel += $(O)/kernel/kernel/test.c.o
 target-kernel-kernel += $(O)/kernel/kernel/mmio.c.o
 target-kernel-kernel += $(O)/kernel/kernel/panic.c.o
 target-kernel-kernel += $(O)/kernel/kernel/reboot.c.o

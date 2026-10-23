@@ -39,58 +39,58 @@ void test_path(void){
 	// the root is the one file whose path is just the separator
 	check(file_get_path(filesystem_get_root(),buff,sizeof(buff))!=NULL,"path of root");
 	check(strcmp(buff,"/")==0,"root path is /");
-	if(file_open(NULL,&fo,"/lib/libc.so",FILE_READ)==0){
+	if(file_open(NULL,&fo,"/usr/lib/libc.so",FILE_READ)==0){
 		/*
-		 * This used to come out as ///lib/libc.so: a separator was
+		 * This used to come out as ///usr/lib/libc.so: a separator was
 		 * appended for every level including the unnamed root.
 		 */
 		file_get_path(fo,buff,sizeof(buff));
-		check(strcmp(buff,"/lib/libc.so")==0,"nested path has no repeated separators");
+		check(strcmp(buff,"/usr/lib/libc.so")==0,"nested path has no repeated separators");
 		file_unref(fo);
-	}else check(false,"open /lib/libc.so for the path test");
+	}else check(false,"open /usr/lib/libc.so for the path test");
 }
 
 void test_resolve(void){
-	check_open("/init",0,"open /init");
-	check_open("init",0,"open a relative path against the root");
-	check_open("//init",0,"collapse repeated separators");
-	check_open("/./init",0,"resolve .");
-	check_open("/lib/../init",0,"resolve ..");
-	check_open("/../init",0,".. at the root stays at the root");
-	check_open("/lib/./../lib/libc.so",0,"resolve a mixed path");
+	check_open("/usr/bin/esysmgr",0,"open init");
+	check_open("usr/bin/esysmgr",0,"open a relative path against the root");
+	check_open("//usr//bin/esysmgr",0,"collapse repeated separators");
+	check_open("/./usr/./bin/esysmgr",0,"resolve .");
+	check_open("/usr/lib/../bin/esysmgr",0,"resolve ..");
+	check_open("/../usr/bin/esysmgr",0,".. at the root stays at the root");
+	check_open("/usr/lib/./../lib/libc.so",0,"resolve a mixed path");
 	check_open("/",0,"open the root itself");
-	check_open("/lib",0,"open a folder");
+	check_open("/usr/lib",0,"open a folder");
 	check_open("/nope",ENOENT,"missing entry gives ENOENT");
-	check_open("/lib/nope",ENOENT,"missing entry in a folder gives ENOENT");
+	check_open("/usr/lib/nope",ENOENT,"missing entry in a folder gives ENOENT");
 	// an empty path must not silently resolve to the base directory
 	check_open("",ENOENT,"the empty path gives ENOENT");
 	// a normal file is not a folder, so nothing resolves below it
-	check_open("/init/nope",ENOTDIR,"descending into a file gives ENOTDIR");
+	check_open("/usr/bin/esysmgr/nope",ENOTDIR,"descending into a file gives ENOTDIR");
 }
 
 void test_flags(void){
 	file*fo=NULL;
 	mode_t mode=0;
 	/*
-	 * Whether /init is writable depends on which root is mounted: kifs
+	 * Whether init is writable depends on which root is mounted: kifs
 	 * exposes it read only, the unpacked initramfs stores it 0755. Ask the
 	 * mode rather than assuming, and assert the behaviour that follows
 	 * from it either way.
 	 */
-	if(file_open(NULL,&fo,"/init",FILE_READ)!=0){
-		check(false,"open /init to read its mode");
+	if(file_open(NULL,&fo,"/usr/bin/esysmgr",FILE_READ)!=0){
+		check(false,"open init to read its mode");
 		return;
 	}
 	mode=fo->mode;
 	file_unref(fo),fo=NULL;
 	if(mode&(S_IWUSR|S_IWGRP|S_IWOTH)){
-		check(file_open(NULL,&fo,"/init",FILE_WRITE)==0,"a writable mode allows opening for write");
+		check(file_open(NULL,&fo,"/usr/bin/esysmgr",FILE_WRITE)==0,"a writable mode allows opening for write");
 		if(fo)file_unref(fo),fo=NULL;
 	}else{
-		check(file_open(NULL,&fo,"/init",FILE_WRITE)!=0,"a read only mode refuses opening for write");
+		check(file_open(NULL,&fo,"/usr/bin/esysmgr",FILE_WRITE)!=0,"a read only mode refuses opening for write");
 		if(fo)file_unref(fo),fo=NULL;
 	}
-	check(file_open(NULL,&fo,"/init",FILE_ROX)==0,"open /init read and execute");
+	check(file_open(NULL,&fo,"/usr/bin/esysmgr",FILE_ROX)==0,"open init read and execute");
 	if(fo){
 		check(file_has_flag(fo,FILE_READ),"handle carries FILE_READ");
 		check(!file_has_flag(fo,FILE_WRITE),"handle does not carry FILE_WRITE");
@@ -143,15 +143,15 @@ void test_read(void){
 	file*fo=NULL;
 	size_t size=0,reads=0;
 	unsigned char head[16],again[16];
-	if((r=file_open(NULL,&fo,"/init",FILE_READ))!=0){
-		check(false,"open /init for reading");
+	if((r=file_open(NULL,&fo,"/usr/bin/esysmgr",FILE_READ))!=0){
+		check(false,"open init for reading");
 		return;
 	}
 	check(file_get_size(fo,&size)==0&&size>0,"file has a size");
 	check(file_get_pos(fo,&pos)==0&&pos==0,"a fresh handle starts at zero");
 	check(file_read(fo,head,sizeof(head),&reads)==0&&reads==sizeof(head),"read the first bytes");
 	// every ELF starts with this, so the bytes really came from the object
-	check(memcmp(head,"\177ELF",4)==0,"/init looks like an ELF image");
+	check(memcmp(head,"\177ELF",4)==0,"init looks like an ELF image");
 	check(file_get_pos(fo,&pos)==0&&(size_t)pos==sizeof(head),"reading advances the position");
 	check(file_set_pos(fo,0)==0,"seek back to the start");
 	check(file_pread(fo,0,again,sizeof(again))==0,"pread the same bytes");
@@ -180,7 +180,7 @@ void test_read_all(void){
 	void*data=NULL;
 	size_t len=0,size=0;
 	file*fo=NULL;
-	if(file_open(NULL,&fo,"/lib/libc.so",FILE_READ)!=0){
+	if(file_open(NULL,&fo,"/usr/lib/libc.so",FILE_READ)!=0){
 		check(false,"open /lib/libc.so");
 		return;
 	}
@@ -201,7 +201,7 @@ void test_readdir(void){
 	file*fo=NULL;
 	size_t i,found=0;
 	char name[FILE_NAME_MAX];
-	bool has_init=false,has_lib=false;
+	bool has_usr=false,has_lib=false;
 	if(file_open(NULL,&fo,"/",FILE_READ)!=0){
 		check(false,"open the root for reading");
 		return;
@@ -210,22 +210,22 @@ void test_readdir(void){
 		if((r=file_readdir(fo,i,name,sizeof(name)))!=0)break;
 		found++;
 		log_debug("readdir / [%"FMT_S"] = %s",i,name);
-		if(strcmp(name,"init")==0)has_init=true;
+		if(strcmp(name,"usr")==0)has_usr=true;
 		if(strcmp(name,"lib")==0)has_lib=true;
 	}
 	/*
 	 * The root is kifs when the kernel booted bare and the unpacked
 	 * initramfs when it did not, so the entry count varies. Both always
-	 * carry init and lib.
+	 * carry usr, and lib leading into it.
 	 */
 	check(found>=2,"the root has entries");
-	check(has_init,"readdir lists init");
+	check(has_usr,"readdir lists usr");
 	check(has_lib,"readdir lists lib");
 	// a folder never lists entries of its subfolders
 	check(r==ENOENT,"readdir past the end gives ENOENT");
 	file_unref(fo);
 	// reading a folder as a file has to be refused
-	if(file_open(NULL,&fo,"/lib",FILE_READ)==0){
+	if(file_open(NULL,&fo,"/usr/lib",FILE_READ)==0){
 		bool has_libc=false,has_ldso=false;
 		check(file_read(fo,name,sizeof(name),NULL)!=0,"reading a folder fails");
 		for(i=0;i<16;i++){
@@ -243,8 +243,8 @@ void test_map(void){
 	uintptr_t addr=0;
 	size_t size=0;
 	file*fo=NULL;
-	if(file_open(NULL,&fo,"/init",FILE_ROX)!=0){
-		check(false,"open /init for mapping");
+	if(file_open(NULL,&fo,"/usr/bin/esysmgr",FILE_ROX)!=0){
+		check(false,"open init for mapping");
 		return;
 	}
 	file_get_size(fo,&size);
@@ -266,13 +266,13 @@ void test_shared_folder(void){
 	 * exists rather than to a new handle, so opening them must not reset
 	 * the state every other holder is looking at.
 	 */
-	if(file_open(NULL,&a,"/",FILE_READ)!=0||file_open(NULL,&b,"/lib/..",FILE_READ)!=0){
+	if(file_open(NULL,&a,"/",FILE_READ)!=0||file_open(NULL,&b,"/usr/..",FILE_READ)!=0){
 		check(false,"open the root two ways");
 		if(a)file_unref(a);
 		if(b)file_unref(b);
 		return;
 	}
-	check(a==b,"/ and /lib/.. give the same folder");
+	check(a==b,"/ and /usr/.. give the same folder");
 	check(a==root,"and that folder is the root itself");
 	check(file_get_pos(a,&pos)==0&&pos==0,"opening a shared folder leaves it untouched");
 	file_unref(a);
@@ -288,8 +288,8 @@ void test_refcount(void){
 	 * Two opens of the same path give two independent handles, and both
 	 * keep the root alive because every file references its parent.
 	 */
-	if(file_open(NULL,&a,"/init",FILE_READ)!=0||file_open(NULL,&b,"/init",FILE_READ)!=0){
-		check(false,"open /init twice");
+	if(file_open(NULL,&a,"/usr/bin/esysmgr",FILE_READ)!=0||file_open(NULL,&b,"/usr/bin/esysmgr",FILE_READ)!=0){
+		check(false,"open init twice");
 		if(a)file_unref(a);
 		if(b)file_unref(b);
 		return;
@@ -317,7 +317,7 @@ void test_mount(void){
 	 * is now visible to path resolution. This used to be refused because
 	 * a mount recorded on one file object could never be seen again.
 	 */
-	if(file_open(NULL,&d,"/lib",FILE_READ)!=0){
+	if(file_open(NULL,&d,"/usr/lib",FILE_READ)!=0){
 		check(false,"open /lib for the mount test");
 		return;
 	}
@@ -327,7 +327,7 @@ void test_mount(void){
 		file_statfs(d,&st)==0&&st.f_type==0x01021994&&st.f_bsize==PAGE_SIZE,
 		"statfs reports the mounted tmpfs"
 	);
-	if(file_open(NULL,&f,"/lib",FILE_PATH)==0&&file_open(NULL,&again,"/lib",FILE_PATH)==0){
+	if(file_open(NULL,&f,"/usr/lib",FILE_PATH)==0&&file_open(NULL,&again,"/usr/lib",FILE_PATH)==0){
 		mounted_dev=f->fs->dev;
 		check(mounted_dev!=old_dev,"a mount gets a distinct st_dev identity");
 		check(f->ino!=0&&f->ino==again->ino,"the mounted root inode is stable");
@@ -341,7 +341,7 @@ void test_mount(void){
 	if(total&&total<=SIZE_MAX/sizeof(*mounts))
 		mounts=zalloc(total*sizeof(*mounts));
 	if(mounts&&filesystem_mount_snapshot(mounts,total,&written,&total)==0){
-		for(i=0;i<written;i++)if(!strcmp(mounts[i].target,"/lib")){
+		for(i=0;i<written;i++)if(!strcmp(mounts[i].target,"/usr/lib")){
 			found=mounts[i].mount_id>(UL(1)<<31)&&
 				mounts[i].dev==mounted_dev&&
 				!strcmp(mounts[i].source,"scratch")&&
@@ -377,18 +377,18 @@ void test_mount(void){
 	}else check(false,"create a file for the busy unmount test");
 	// and the mount must be visible to a completely fresh resolution
 	check(
-		file_open(NULL,&f,"/lib/libc.so",FILE_READ)!=0,
+		file_open(NULL,&f,"/usr/lib/libc.so",FILE_READ)!=0,
 		"the mount hides what was underneath"
 	);
 	if(f)file_unref(f),f=NULL;
 	check(filesystem_umount(d)==0,"unmount it again");
 	check(
-		file_open(NULL,&f,"/lib/libc.so",FILE_READ)==0,
+		file_open(NULL,&f,"/usr/lib/libc.so",FILE_READ)==0,
 		"the original filesystem is back"
 	);
 	if(f)file_unref(f);
 	f=NULL;
-	if(file_open(NULL,&f,"/lib",FILE_PATH)==0){
+	if(file_open(NULL,&f,"/usr/lib",FILE_PATH)==0){
 		check(
 			f->fs->dev==old_dev&&f->ino==old_ino,
 			"unmount restores the underlying stable file identity"

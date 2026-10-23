@@ -14,4 +14,4 @@ service:
   console: null
   actions:
     start:
-      command: /sbin/getty 115200 console linux
+      command: /usr/bin/getty 115200 console linux

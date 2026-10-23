@@ -204,7 +204,7 @@ void test_file_reclaim(void){
 	uintn_t base=0x3a000000;
 	unsigned char before[32],after[32];
 	if(
-		file_open(NULL,&fo,"/init",FILE_READ)!=0||!(mm=mm_new())||mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_PRIVATE,fo,0)!=0||
+		file_open(NULL,&fo,"/usr/bin/esysmgr",FILE_READ)!=0||!(mm=mm_new())||mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_PRIVATE,fo,0)!=0||
 		mm_copy_from_user(mm,before,base,sizeof(before))!=0){
 		check(false,"create a read-only file mapping for reclaim");
 		goto out;

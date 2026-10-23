@@ -297,6 +297,8 @@ extern int esysmgr_echo(void);
 extern int esysmgr_whoami(void);
 extern int esysmgr_listeners(void);
 extern int esysmgr_serve(void);
+// boot.c: the test a test boot asked for
+extern int ktest_boot(void);
 
 static bool test_monotonic_milliseconds(uint64_t*milliseconds){
 	struct{int64_t sec,nsec;}now;
@@ -3398,7 +3400,7 @@ static void test_sysv_shm(void){
 		check(shmdt(a)<0&&errno==EINVAL,"shmdt rejects an address that is no longer attached");
 	}
 	if(b!=(void*)-1)check(shmdt(b)==0,"shmdt detaches a read-only attachment");
-	key=ftok("/init",'K');
+	key=ftok("/usr/bin/esysmgr",'K');
 	check(key!=-1,"ftok derives a key from a path");
 	keyed=shmget(key,PAGE,IPC_CREAT|IPC_EXCL|0600);
 	check(keyed>=0,"shmget creates a keyed segment");
@@ -3657,17 +3659,16 @@ static void test_write(void){
 }
 
 static void test_ident(void){
-	static const char*const expected_env[]={
-		"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL
-	};
 	char buff[64];
-	bool env_ok=environ!=NULL;
+	bool env_ok=environ!=NULL&&environ[0]!=NULL,has_path=false;
 	size_t i;
 	intn_t r;
-	for(i=0;env_ok&&expected_env[i];i++)
-		env_ok=environ[i]&&!strcmp(environ[i],expected_env[i]);
-	env_ok=env_ok&&environ[i]==NULL;
-	check(env_ok,"the identity probe preserves the initial environment");
+	/* Whoever started ktest, init or a unit, its environment came through exec whole. */
+	for(i=0;env_ok&&environ[i];i++){
+		env_ok=strchr(environ[i],'=')!=NULL&&environ[i][0]!='=';
+		if(!strncmp(environ[i],"PATH=",5))has_path=true;
+	}
+	check(env_ok&&has_path,"the identity probe preserves the initial environment");
 	memset(buff,0,sizeof(buff));
 	r=syscall(SYS_KERNEL_IDENT,(uintn_t)buff,sizeof(buff));
 	check(r>0,"the kernel answers the identify call");
@@ -9645,8 +9646,7 @@ static void test_toolbox_help(void){
 		"sort split stat strings sum sync tac tail tee test [ touch tr truncate timeout "
 		"tsort true tty umount uname unexpand uniq unlink uptime usleep uuidgen uuidparse vdir "
 		"waitpid wc whereis which whoami yes; do "
-		"if [ \"$app\" = getty ]; then cmd=/sbin/getty; expected=../bin/toolbox; "
-		"else cmd=/bin/$app; expected=toolbox; fi; "
+		"cmd=/usr/bin/$app; expected=toolbox; "
 		"[ -L \"$cmd\" ] || { echo \"missing link: $app\" >&2; exit 118; }; "
 		"readlink \"$cmd\" > /tmp/toolbox-link || exit 119; "
 		"printf '%s\\n' \"$expected\" > /tmp/toolbox-link-expected; "
@@ -10365,10 +10365,11 @@ static void test_toolbox_system_control_tools(void){
 		"for cmd in dmesg logger lscpu mcookie tsort tty; do "
 		"$cmd --version | grep -F 'AuxiliaryOS toolbox' >/dev/null || exit 23; done; "
 		"for cmd in halt poweroff reboot shutdown; do "
-		"[ -L /sbin/$cmd ] || exit 21; "
-		"readlink /sbin/$cmd > /tmp/system-link || exit 22; "
-		"printf '../bin/toolbox\n' > /tmp/system-link.want; "
-		"cmp -s /tmp/system-link /tmp/system-link.want || exit 22; done";
+		"[ -L /usr/bin/$cmd ] || exit 21; "
+		"readlink /usr/bin/$cmd > /tmp/system-link || exit 22; "
+		"printf 'toolbox\n' > /tmp/system-link.want; "
+		"cmp -s /tmp/system-link /tmp/system-link.want || exit 22; "
+		"[ -x /sbin/$cmd ] || exit 24; done";
 	run_toolbox_regression(script,"ktest-system-control",
 		"fork starts the system-control toolbox regression child",
 		"system control, logging, topology and terminal applets work");
@@ -10404,6 +10405,7 @@ int main(int argc,char**argv){
 		printf("ktest esysmgr: %d passed, %d failed\n",passed,failed);
 		return failed==0?0:1;
 	}
+	if(argc==2&&!strcmp(argv[1],"--boot"))return ktest_boot();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-ready"))return esysmgr_ready();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-echo"))return esysmgr_echo();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-whoami"))return esysmgr_whoami();

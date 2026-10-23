@@ -16,7 +16,7 @@ void test_tmpfs(void){
 	 * to mount on. Mount the tmpfs over the existing /lib instead, which
 	 * also proves that crossing into a mount hides what is underneath.
 	 */
-	if(file_open(NULL,&dir,"/lib",FILE_READ)!=0){
+	if(file_open(NULL,&dir,"/usr/lib",FILE_READ)!=0){
 		check(false,"open /lib as a mount point");
 		file_unref(root);
 		return;
@@ -29,7 +29,7 @@ void test_tmpfs(void){
 		return;
 	}
 	// create a file through a fresh path resolution
-	r=file_open(NULL,&fo,"/lib/hello.txt",FILE_RW|FILE_CREATE);
+	r=file_open(NULL,&fo,"/usr/lib/hello.txt",FILE_RW|FILE_CREATE);
 	check(r==0,"create a file inside the mounted filesystem");
 	if(r!=0)goto done;
 	check(file_write(fo,text,sizeof(text),&n)==0&&n==sizeof(text),"write to it");
@@ -58,20 +58,20 @@ void test_tmpfs(void){
 	check(n==16,"a hole reads as zeroes");
 	file_unref(fo),fo=NULL;
 	// directories
-	r=file_open(NULL,&sub,"/lib/sub",FILE_READ|FILE_CREATE|FILE_DIR);
+	r=file_open(NULL,&sub,"/usr/lib/sub",FILE_READ|FILE_CREATE|FILE_DIR);
 	check(r==0,"create a directory");
 	if(r==0){
 		check(sub->type==FILE_FOLDER,"it really is a directory");
 		file_unref(sub),sub=NULL;
 	}
-	r=file_open(NULL,&fo,"/lib/sub/nested.txt",FILE_RW|FILE_CREATE);
+	r=file_open(NULL,&fo,"/usr/lib/sub/nested.txt",FILE_RW|FILE_CREATE);
 	check(r==0,"create a file inside it");
 	if(r==0){
 		check(file_write(fo,"n",1,&n)==0&&n==1,"write to the nested file");
 		file_unref(fo),fo=NULL;
 	}
 	// readdir has to list what we made
-	if(file_open(NULL,&sub,"/lib",FILE_READ)==0){
+	if(file_open(NULL,&sub,"/usr/lib",FILE_READ)==0){
 		bool has_file=false,has_dir=false;
 		for(n=0;n<16;n++){
 			if(file_readdir(sub,n,name,sizeof(name))!=0)break;
@@ -83,19 +83,19 @@ void test_tmpfs(void){
 		file_unref(sub),sub=NULL;
 	}else check(false,"reopen the mount point");
 	// a non empty directory must not be removable
-	if(file_open(NULL,&sub,"/lib/sub",FILE_RW)==0){
+	if(file_open(NULL,&sub,"/usr/lib/sub",FILE_RW)==0){
 		check(file_remove(sub)!=0,"a non empty directory is not removed");
 		file_unref(sub),sub=NULL;
 	}
-	if(file_open(NULL,&fo,"/lib/sub/nested.txt",FILE_RW)==0){
+	if(file_open(NULL,&fo,"/usr/lib/sub/nested.txt",FILE_RW)==0){
 		check(file_remove(fo)==0,"remove the nested file");
 		file_unref(fo),fo=NULL;
 	}
-	if(file_open(NULL,&sub,"/lib/sub",FILE_RW)==0){
+	if(file_open(NULL,&sub,"/usr/lib/sub",FILE_RW)==0){
 		check(file_remove(sub)==0,"the now empty directory is removed");
 		file_unref(sub),sub=NULL;
 	}
-	check(file_open(NULL,&sub,"/lib/sub",FILE_READ)!=0,"the removed directory is gone");
+	check(file_open(NULL,&sub,"/usr/lib/sub",FILE_READ)!=0,"the removed directory is gone");
 	if(sub)file_unref(sub),sub=NULL;
 	done:
 	if(fo)file_unref(fo);
@@ -103,12 +103,12 @@ void test_tmpfs(void){
 	check(filesystem_umount(dir)==0,"unmount the tmpfs");
 	file_unref(dir);
 	check(
-		file_open(NULL,&fo,"/lib/libc.so",FILE_READ)==0,
+		file_open(NULL,&fo,"/usr/lib/libc.so",FILE_READ)==0,
 		"the underlying filesystem reappears after unmount"
 	);
 	if(fo)file_unref(fo);
 	check(
-		file_open(NULL,&fo,"/lib/hello.txt",FILE_READ)!=0,
+		file_open(NULL,&fo,"/usr/lib/hello.txt",FILE_READ)!=0,
 		"the tmpfs contents are gone after unmount"
 	);
 	if(fo)file_unref(fo);
@@ -173,7 +173,7 @@ void test_initramfs(void){
 		}
 	}else check(false,"create a file in the unpacked root");
 	// the binaries came across intact
-	if(file_open(NULL,&fo,"/init",FILE_ROX)==0){
+	if(file_open(NULL,&fo,"/usr/bin/esysmgr",FILE_ROX)==0){
 		memzero(buff,sizeof(buff));
 		check(file_read(fo,buff,4,&n)==0&&n==4,"read the unpacked init");
 		check(memcmp(buff,"\177ELF",4)==0,"the unpacked init is still an ELF");

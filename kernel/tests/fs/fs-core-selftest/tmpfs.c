@@ -11,7 +11,7 @@ void test_tmpfs_large(void){
 	size_t i,n=0,size=0,len=9*PAGE_SIZE+123;
 	unsigned char*buff;
 	bool ok=true;
-	if(file_open(NULL,&dir,"/lib",FILE_READ)!=0){
+	if(file_open(NULL,&dir,"/usr/lib",FILE_READ)!=0){
 		check(false,"large: open a mount point");
 		return;
 	}
@@ -24,7 +24,7 @@ void test_tmpfs_large(void){
 		check(false,"large: allocate a transfer buffer");
 		goto done;
 	}
-	if(file_open(NULL,&fo,"/lib/big.bin",FILE_RW|FILE_CREATE)!=0){
+	if(file_open(NULL,&fo,"/usr/lib/big.bin",FILE_RW|FILE_CREATE)!=0){
 		check(false,"large: create the file");
 		free(buff);
 		goto done;
@@ -89,7 +89,7 @@ void test_tmpfs_many(void){
 	char name[FILE_NAME_MAX],path[256];
 	size_t i,n=0,found=0;
 	bool ok=true;
-	if(file_open(NULL,&dir,"/lib",FILE_READ)!=0){
+	if(file_open(NULL,&dir,"/usr/lib",FILE_READ)!=0){
 		check(false,"many: open a mount point");
 		return;
 	}
@@ -100,7 +100,7 @@ void test_tmpfs_many(void){
 	}
 	// a directory with more entries than a single readdir batch
 	for(i=0;i<32;i++){
-		snprintf(path,sizeof(path),"/lib/f%"FMT_S,i);
+		snprintf(path,sizeof(path),"/usr/lib/f%"FMT_S,i);
 		if(file_open(NULL,&fo,path,FILE_RW|FILE_CREATE)!=0){
 			ok=false;
 			break;
@@ -109,7 +109,7 @@ void test_tmpfs_many(void){
 		file_unref(fo),fo=NULL;
 	}
 	check(ok,"create many files in one directory");
-	if(file_open(NULL,&cur,"/lib",FILE_READ)==0){
+	if(file_open(NULL,&cur,"/usr/lib",FILE_READ)==0){
 		for(i=0;i<64;i++){
 			if(file_readdir(cur,i,name,sizeof(name))!=0)break;
 			found++;
@@ -121,7 +121,7 @@ void test_tmpfs_many(void){
 	ok=true;
 	for(i=0;i<32;i++){
 		size_t v=~(size_t)0;
-		snprintf(path,sizeof(path),"/lib/f%"FMT_S,i);
+		snprintf(path,sizeof(path),"/usr/lib/f%"FMT_S,i);
 		if(file_open(NULL,&fo,path,FILE_READ)!=0){
 			ok=false;
 			break;
@@ -135,7 +135,7 @@ void test_tmpfs_many(void){
 	for(i=1;i<=4;i++){
 		size_t j;
 		path[0]=0;
-		strncat(path,"/lib",sizeof(path)-1);
+		strncat(path,"/usr/lib",sizeof(path)-1);
 		for(j=0;j<i;j++)strncat(path,"/d",sizeof(path)-strlen(path)-1);
 		if(file_open(NULL,&cur,path,FILE_READ|FILE_CREATE|FILE_DIR)!=0){
 			ok=false;
@@ -145,7 +145,7 @@ void test_tmpfs_many(void){
 	}
 	check(ok,"create a deeply nested path one level at a time");
 	check(
-		file_open(NULL,&fo,"/lib/d/d/d/d/leaf",FILE_RW|FILE_CREATE)==0,
+		file_open(NULL,&fo,"/usr/lib/d/d/d/d/leaf",FILE_RW|FILE_CREATE)==0,
 		"create a file at the bottom of it"
 	);
 	if(fo){
@@ -153,9 +153,9 @@ void test_tmpfs_many(void){
 		file_unref(fo),fo=NULL;
 	}
 	// and resolving the same path again has to find it
-	check(file_open(NULL,&fo,"/lib/d/d/d/d/leaf",FILE_READ)==0,"resolve the deep path again");
+	check(file_open(NULL,&fo,"/usr/lib/d/d/d/d/leaf",FILE_READ)==0,"resolve the deep path again");
 	if(fo)file_unref(fo),fo=NULL;
-	check(file_open(NULL,&fo,"/lib/d/d/d/nosuch/leaf",FILE_READ)!=0,"a wrong deep path is not found");
+	check(file_open(NULL,&fo,"/usr/lib/d/d/d/nosuch/leaf",FILE_READ)!=0,"a wrong deep path is not found");
 	if(fo)file_unref(fo),fo=NULL;
 	check(filesystem_umount(dir)==0,"many: unmount");
 	file_unref(dir);
@@ -177,7 +177,7 @@ void test_tmpfs_large_dir(void){
 	bool ok=true,dup=false;
 	// one bit per entry, to catch a listing that repeats or skips one
 	uint64_t seen=0;
-	if(file_open(NULL,&dir,"/lib",FILE_READ)!=0){
+	if(file_open(NULL,&dir,"/usr/lib",FILE_READ)!=0){
 		check(false,"large dir: open a mount point");
 		return;
 	}
@@ -188,7 +188,7 @@ void test_tmpfs_large_dir(void){
 	}
 	// past the point where the driver builds a hash, and past one growth
 	for(i=0;i<64;i++){
-		snprintf(path,sizeof(path),"/lib/e%02"FMT_S,i);
+		snprintf(path,sizeof(path),"/usr/lib/e%02"FMT_S,i);
 		if(file_open(NULL,&fo,path,FILE_RW|FILE_CREATE)!=0){
 			ok=false;
 			break;
@@ -199,7 +199,7 @@ void test_tmpfs_large_dir(void){
 	// every one of them still resolves by name
 	ok=true;
 	for(i=0;i<64;i++){
-		snprintf(path,sizeof(path),"/lib/e%02"FMT_S,i);
+		snprintf(path,sizeof(path),"/usr/lib/e%02"FMT_S,i);
 		if(file_open(NULL,&fo,path,FILE_READ)!=0){
 			ok=false;
 			break;
@@ -207,10 +207,10 @@ void test_tmpfs_large_dir(void){
 		file_unref(fo),fo=NULL;
 	}
 	check(ok,"every name resolves through the hash");
-	check(file_open(NULL,&fo,"/lib/e99",FILE_READ)!=0,"a name that is not there is not found");
+	check(file_open(NULL,&fo,"/usr/lib/e99",FILE_READ)!=0,"a name that is not there is not found");
 	if(fo)file_unref(fo),fo=NULL;
 	// the listing has to be complete and free of repeats
-	if(file_open(NULL,&cur,"/lib",FILE_READ)==0){
+	if(file_open(NULL,&cur,"/usr/lib",FILE_READ)==0){
 		for(i=0;i<256;i++){
 			unsigned idx;
 			if(file_readdir(cur,i,name,sizeof(name))!=0)break;
@@ -232,14 +232,14 @@ void test_tmpfs_large_dir(void){
 	 * has gone.
 	 */
 	for(i=0;i<32;i++){
-		snprintf(path,sizeof(path),"/lib/e%02"FMT_S,i);
+		snprintf(path,sizeof(path),"/usr/lib/e%02"FMT_S,i);
 		if(file_open(NULL,&fo,path,FILE_RW)!=0)continue;
 		file_remove(fo);
 		file_unref(fo),fo=NULL;
 	}
 	ok=true;
 	for(i=0;i<32;i++){
-		snprintf(path,sizeof(path),"/lib/e%02"FMT_S,i);
+		snprintf(path,sizeof(path),"/usr/lib/e%02"FMT_S,i);
 		if(file_open(NULL,&fo,path,FILE_READ)==0){
 			ok=false;
 			file_unref(fo),fo=NULL;
@@ -248,7 +248,7 @@ void test_tmpfs_large_dir(void){
 	check(ok,"a removed entry stops being found");
 	ok=true;
 	for(i=32;i<64;i++){
-		snprintf(path,sizeof(path),"/lib/e%02"FMT_S,i);
+		snprintf(path,sizeof(path),"/usr/lib/e%02"FMT_S,i);
 		if(file_open(NULL,&fo,path,FILE_READ)!=0){
 			ok=false;
 			break;
@@ -258,7 +258,7 @@ void test_tmpfs_large_dir(void){
 	check(ok,"the survivors are all still there");
 	// and the listing agrees
 	found=0;
-	if(file_open(NULL,&cur,"/lib",FILE_READ)==0){
+	if(file_open(NULL,&cur,"/usr/lib",FILE_READ)==0){
 		for(i=0;i<256;i++){
 			if(file_readdir(cur,i,name,sizeof(name))!=0)break;
 			found++;

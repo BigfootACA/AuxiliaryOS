@@ -81,7 +81,9 @@ void test_cgroup(void){
 	pid_t child,stray;
 	char c;
 	printf("ktest: cgroup\n");
-	check(read_file("/proc/self/cgroup",buf,sizeof(buf))>0&&!strcmp(buf,"0::/\n"),"a process starts in the root group");
+	// the root group under a bare init, its unit's group under esysmgr
+	check(read_file("/proc/self/cgroup",buf,sizeof(buf))>4&&!strncmp(buf,"0::/",4)&&buf[strlen(buf)-1]=='\n',
+		"a process starts in one cgroup2 group");
 	check(read_file(CG "/cgroup.controllers",buf,sizeof(buf))==0&&read_file(CG "/cgroup.type",buf,sizeof(buf))>0,"cgroup2 is mounted");
 	rmdir(GROUP);
 	check(mkdir(GROUP,0755)==0&&read_file(GROUP "/cgroup.procs",buf,sizeof(buf))==0,"a new group is empty");

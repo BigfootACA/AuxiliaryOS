@@ -13,7 +13,7 @@
 
 /*
  * Ask the service manager to end the system, which stops every service
- * first: false when there is no manager to ask, as under kinit.
+ * first: false when there is no manager to ask.
  */
 static bool ask_manager(int command){
 	const char*action=command==RB_HALT_SYSTEM?"halt":command==RB_POWER_OFF?"poweroff":"reboot";
