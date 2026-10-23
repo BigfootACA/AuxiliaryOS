@@ -166,8 +166,9 @@ void cpus_init_secondary(cpu*cpu){
 	/* Do this before any helper asks which CPU is executing. */
 	arm_write_tpidr_kernel((uintn_t)cpu);
 	#if defined(__aarch64__)
-	/* Cache maintenance strides by the smallest line any CPU has. */
+	/* Cache maintenance strides by the smallest line any CPU has, programs get what every CPU has. */
 	arm_cache_type_note();
+	arm_hwcap_note();
 	#endif
 	log_printf(LOG_INFO,"Booting secondary CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",cpu_num,cpu_id);
 	__atomic_store_n(&cpu->status,CPU_RUNNING,__ATOMIC_RELEASE);

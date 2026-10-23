@@ -1,5 +1,9 @@
 #include<stddef.h>
+#include<errno.h>
 #include<pthread.h>
+#include<sys/auxv.h>
+#include<stdbool.h>
+#include<crc.h>
 #include"libc.h"
 #if defined(__aarch64__)
 #include<implement.h>
@@ -7,6 +11,33 @@
 #endif
 
 char**environ=NULL;
+
+/* The auxiliary vector past the initial environment, which setenv may move away from. */
+static uintn_t*libc_auxv;
+
+unsigned long getauxval(unsigned long type){
+	if(libc_auxv)for(uintn_t*entry=libc_auxv;entry[0]!=AT_NULL;entry+=2)
+		if(entry[0]==type)return entry[1];
+	errno=ENOENT;
+	return 0;
+}
+
+#if defined(__aarch64__)
+bool __libc_cpu_has_crc32(void){
+	static int has=-1;
+	if(has<0)has=(getauxval(AT_HWCAP)&HWCAP_CRC32)!=0;
+	return has;
+}
+#endif
+
+static void libc_find_auxv(uintn_t*stack){
+	uintn_t argc,*entry;
+	if(!stack)return;
+	argc=stack[0];
+	// argc, argv and its NULL, then envp up to its NULL
+	for(entry=stack+1+argc+1;*entry;entry++);
+	libc_auxv=entry+1;
+}
 
 #if defined(__aarch64__)
 /*
@@ -35,7 +66,7 @@ static void user_libc_implement_init(void){
 #endif
 
 int user_libc_start_initialize(void*arg){
-	(void)arg;
+	libc_find_auxv(arg);
 	#if defined(__aarch64__)
 	user_libc_implement_init();
 	#endif

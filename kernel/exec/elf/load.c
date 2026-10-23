@@ -25,6 +25,7 @@
 #include<string.h>
 #include<list.h>
 #include<elf.h>
+#include<platform.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<kernel/mm/memory.h>
@@ -472,7 +473,7 @@ int elf_setup_stack_args(
 	}
 
 	/* argc + argv + NULL + envp + NULL + auxv pairs ending with AT_NULL */
-	aux_words=aux?26:2; /* up to 12 key/value pairs + AT_NULL = 26 words */
+	aux_words=aux?30:2; /* up to 14 key/value pairs + AT_NULL = 30 words */
 	words=1+(argc+1)+(envc+1)+aux_words;
 	if(unlikely(!(vec=zalloc(words*sizeof(*vec))))){
 		r=SETERR(ENOMEM);goto done;
@@ -495,6 +496,10 @@ int elf_setup_stack_args(
 			vec[o++]=AT_GID;vec[o++]=aux->gid;
 			vec[o++]=AT_EGID;vec[o++]=aux->egid;
 			vec[o++]=AT_SECURE;vec[o++]=aux->secure;
+			#if defined(__aarch64__)
+			vec[o++]=AT_HWCAP;vec[o++]=arm_hwcap();
+			vec[o++]=AT_HWCAP2;vec[o++]=arm_hwcap2();
+			#endif
 		}
 		vec[o++]=AT_NULL;vec[o++]=0;
 	}
