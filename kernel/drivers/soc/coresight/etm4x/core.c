@@ -351,7 +351,7 @@ int etm4_run_on_cpu(coresight_etm4*etm,bool enable){
 	mem_barrier();
 	target->todo=etm4_cpu_work;
 	spinlock_unlock(&etm4_work_lock);
-	cpu_send();
+	sched_kick_cpu(target->index);
 	start=timer_read_milliseconds();
 	while(!request->done){
 		if(timer_read_milliseconds()-start>=ETM4_WORK_TIMEOUT_MS){

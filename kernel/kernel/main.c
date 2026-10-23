@@ -97,6 +97,56 @@ static void list_root(void){
 	file_unref(root);
 }
 
+/*
+ * Devices, filesystems and the root. They run here, in a task, with the
+ * scheduler and every cpu already up, so a probe that waits only waits
+ * itself, and the boot logo turns meanwhile.
+ */
+static void kernel_init_devices(void){
+	int r;
+
+	// probe all devices
+	device_probe_all();
+	/* A chip pointer alone is not proof that a hardware INTC was enumerated. */
+	PANIC_IF(!irq_is_ready(),"no interrupt controller was enumerated before userspace");
+
+	// initialize consoles
+	console_populate();
+
+	// initialize filesystem
+	filesystem_init();
+
+	// and the console pseudo filesystem, which backs descriptors 0, 1 and 2
+	console_file_init();
+
+	// and the pipe one, which nothing mounts and only pipe2 can reach
+	pipe_init();
+
+	// mount the in kernel filesystem as the root
+	if(unlikely((r=kifs_init())!=0))
+		log_error("mount the kernel root filesystem failed: %s",strerror(r));
+
+	/*
+	 * If the bootloader gave us an initrd, it replaces the read only kifs
+	 * root with a writable tmpfs holding the unpacked archive.
+	 */
+	initramfs_load();
+	if(unlikely((r=procfs_init())!=0))
+		log_warn("initialize procfs failed: %s",strerror(r));
+	if(unlikely((r=sysfs_init())!=0))
+		log_warn("initialize sysfs failed: %s",strerror(r));
+	else if(unlikely((r=cgroup_init())!=0))
+		log_warn("mount cgroup2 failed: %s",strerror(r));
+
+	/* Register Linux-compatible devices, then materialize them under /dev. */
+	PANIC_IF(memdev_init()!=0,"initialize memory devices failed: %s",strerr);
+	PANIC_IF(tty_init()!=0,"initialize tty devices failed: %s",strerr);
+	PANIC_IF(devtmpfs_init()!=0,"mount devtmpfs failed: %s",strerr);
+
+	// retry devices that deferred on firmware only the initramfs provides
+	device_probe_all();
+}
+
 static int kernel_init_task(void*arg){
 	int r,code=0;
 	task*init;
@@ -106,6 +156,7 @@ static int kernel_init_task(void*arg){
 	char*init_envp[]={"PATH=/usr/bin","HOME=/","TERM=linux",NULL};
 	(void)arg;
 	log_verb("kernel init task running");
+	kernel_init_devices();
 	initdata_run_task_init();
 	log_verb("root filesystem contents:");
 	list_root();
@@ -220,8 +271,7 @@ void kernel_main(void){
 	/*
 	 * Create the first kernel task before any constructor or device probe can
 	 * create a worker. PID 1 remains reserved for userspace init, so this task
-	 * receives PID 2. It stays queued until sched_start(), after all boot-time
-	 * services it consumes are initialized.
+	 * receives PID 2. It brings the devices and the root up once scheduled.
 	 */
 	runner=task_create_kernel("kernel_main",kernel_init_task,NULL);
 	PANIC_IF(!runner,"create kernel_main task failed: %s",strerr);
@@ -234,51 +284,14 @@ void kernel_main(void){
 		"start kernel_main task failed: %s",strerror(r)
 	);
 
-	// call all kernel constructor
+	// call all kernel constructor, which queue their own tasks such as the boot logo's
 	initdata_run_constructor();
 
-	// probe all devices
-	device_probe_all();
-	/* A chip pointer alone is not proof that a hardware INTC was enumerated. */
-	PANIC_IF(!irq_is_ready(),"no interrupt controller was enumerated before userspace");
-
-	// initialize consoles
-	console_populate();
-
-	// initialize filesystem
-	filesystem_init();
-
-	// and the console pseudo filesystem, which backs descriptors 0, 1 and 2
-	console_file_init();
-
-	// and the pipe one, which nothing mounts and only pipe2 can reach
-	pipe_init();
-
-	// mount the in kernel filesystem as the root
-	if(unlikely((r=kifs_init())!=0))
-		log_error("mount the kernel root filesystem failed: %s",strerror(r));
-
 	/*
-	 * If the bootloader gave us an initrd, it replaces the read only kifs
-	 * root with a writable tmpfs holding the unpacked archive.
+	 * Everything the scheduler needs is up: memory, the interrupt controller
+	 * and the timer arch_cpu_setup() probed, and the secondary cpus. Create
+	 * the idle task of this cpu and allow task switching.
 	 */
-	initramfs_load();
-	if(unlikely((r=procfs_init())!=0))
-		log_warn("initialize procfs failed: %s",strerror(r));
-	if(unlikely((r=sysfs_init())!=0))
-		log_warn("initialize sysfs failed: %s",strerror(r));
-	else if(unlikely((r=cgroup_init())!=0))
-		log_warn("mount cgroup2 failed: %s",strerror(r));
-
-	/* Register Linux-compatible devices, then materialize them under /dev. */
-	PANIC_IF(memdev_init()!=0,"initialize memory devices failed: %s",strerr);
-	PANIC_IF(tty_init()!=0,"initialize tty devices failed: %s",strerr);
-	PANIC_IF(devtmpfs_init()!=0,"mount devtmpfs failed: %s",strerr);
-
-	// retry devices that deferred on firmware only the initramfs provides
-	device_probe_all();
-
-	// create the idle task of this cpu and allow task switching
 	PANIC_IF(sched_init_cpu()!=0,"Initialize scheduler failed: %s",strerr);
 	sched_start();
 

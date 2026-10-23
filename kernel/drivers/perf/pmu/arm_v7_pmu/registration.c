@@ -56,9 +56,9 @@ static int armv7_init_all_cpus(void){
 		c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING||c==current)continue;
 		c->todo=armv7_init_cpu_work;
+		sched_kick_cpu(c->index);
 	}
 	armv7_init_cpu_work(current);
-	cpu_send();
 	deadline=timer_read_milliseconds()+1000;
 	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
 		c=cpus_virt_map[i];

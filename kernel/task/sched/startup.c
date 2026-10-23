@@ -91,6 +91,17 @@ void sched_start(void){
 	log_verb("scheduler enabled");
 }
 
+/*
+ * Make one cpu look at its cross-cpu work. Before the scheduler an idle cpu
+ * waits for an event; in the scheduler's idle loop it waits for an interrupt
+ * once wakeup IPIs exist, which an event does not end.
+ */
+void sched_kick_cpu(unsigned int index){
+	if(index<64&&__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE)&&
+		irq_send_ipi(SCHED_WAKE_SGI,ULL(1)<<index)==0)return;
+	cpu_send();
+}
+
 noreturn void sched_idle_loop(void){
 	cpu*c=cpu_get_current();
 	uint64_t idle_bit;

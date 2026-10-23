@@ -79,6 +79,7 @@ extern void schedule(void);
 extern void sched_tick(void);
 extern int sched_init_cpu(void);
 extern void sched_start(void);
+extern void sched_kick_cpu(unsigned int index);
 extern bool sched_is_enabled(void);
 extern void sched_lock_acquire(void);
 extern void sched_lock_release(void);
