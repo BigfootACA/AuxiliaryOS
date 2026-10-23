@@ -573,21 +573,39 @@ static int record_drain(int fd,FILE*out,uint64_t*samples,uint64_t*lost){
 				(unsigned long long)sample->caller
 			);
 		}
+		/* A read hands out as many whole samples as its chunk holds, not all there are: read until none are left. */
 		*samples+=count;
-		if(count<sizeof(buffer)/sizeof(*buffer))break;
 	}
 	return got<0?-1:0;
 }
 
-/* Which file each address of pid lies in, as it is now; the report takes the last one. */
+#define RECORD_MAPS_MAX (64U*1024U)
+
+/*
+ * Which file each address of pid lies in, written whenever it changed; the
+ * report takes the last one. A command is looked at every drain: it maps its
+ * libraries after exec, and its map is gone once it has exited.
+ */
 static void record_maps(FILE*out,pid_t pid){
-	char path[64],line[512];
+	static char last[RECORD_MAPS_MAX],now[RECORD_MAPS_MAX];
+	static size_t last_length;
+	char path[64];
+	size_t length;
 	FILE*maps;
 	snprintf(path,sizeof(path),"/proc/%d/maps",(int)pid);
 	if(!(maps=fopen(path,"r")))return;
-	fprintf(out,"M %d\n",(int)pid);
-	while(fgets(line,sizeof(line),maps))fprintf(out,"m %s",line);
+	length=fread(now,1,sizeof(now)-1U,maps);
 	fclose(maps);
+	if(!length||(length==last_length&&!memcmp(now,last,length)))return;
+	memcpy(last,now,length);
+	last_length=length;
+	now[length]=0;
+	fprintf(out,"M %d\n",(int)pid);
+	for(char*line=now,*end;*line;line=end){
+		end=strchrnul(line,'\n');
+		fprintf(out,"m %.*s\n",(int)(end-line),line);
+		if(*end)end++;
+	}
 }
 
 static bool record_alive(pid_t pid,pid_t child){
@@ -661,7 +679,7 @@ static int record_main(int argc,char**argv){
 	while(!record_stopping&&record_alive(pid,child)&&(!deadline||record_now_ms()<deadline)){
 		struct timespec pause={0,RECORD_DRAIN_MS*1000000L};
 		if(record_drain(event.fd,out,&samples,&lost)<0){perror_msg("read samples");break;}
-		if(record_now_ms()>=maps_due){
+		if(child||record_now_ms()>=maps_due){
 			record_maps(out,pid);
 			maps_due=record_now_ms()+RECORD_MAPS_MS;
 		}
