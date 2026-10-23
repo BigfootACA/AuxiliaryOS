@@ -35,4 +35,9 @@ target-flags-libs-freetype2 += \
 
 target-flags-libs-freetype2-src-smooth-smooth.c.o += -fno-lto -Werror=stack-usage=32768
 
+ifeq ($(ARCH),arm64)
+# Only liblvgl.so links FreeType: user code on normal memory, as for LVGL.
+target-flags-libs-freetype2 += -mno-strict-align
+endif
+
 $(O)/libs/freetype2/builtin.a: $(target-libs-freetype2)

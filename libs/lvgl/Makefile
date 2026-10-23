@@ -49,6 +49,12 @@ target-flags-libs-lvgl += \
 
 target-flags-libs-lvgl-src-libs-tjpgd-tjpgd.c.o += -DLV_USE_TJPGD=1
 
+ifeq ($(ARCH),arm64)
+# LVGL is user code on normal memory, where unaligned loads are fine; the
+# kernel's -mstrict-align turned its pixel and glyph code into byte accesses.
+target-flags-libs-lvgl += -mno-strict-align
+endif
+
 $(O)/libs/lvgl/builtin.a: $(target-libs-lvgl)
 
 target-flags-user-liblvgl.so += \

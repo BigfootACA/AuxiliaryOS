@@ -37,6 +37,11 @@ target-flags-user-gui-image.c.o += -I$(TOPDIR)/libs/nanosvg/src
 target-flags-user-gui-image-raster.c.o += -I$(TOPDIR)/libs/stb -Wno-unused-function -Wno-cast-qual -Wno-sign-compare
 target-flags-user-gui-image-raster.c.o += -fno-lto -Werror=stack-usage=40960
 target-flags-user-gui += -fPIC
+ifeq ($(ARCH),arm64)
+# libgui is user code on normal memory, as for LVGL.
+target-flags-user-gui += -mno-strict-align
+target-flags-libs-nanosvg += -mno-strict-align
+endif
 target-flags-user-gui-lvgl-window.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
