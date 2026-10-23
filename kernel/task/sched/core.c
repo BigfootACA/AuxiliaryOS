@@ -177,6 +177,7 @@ void sched_timed_publish_locked(void){
 	}
 	__atomic_store_n(&sched_timed_count,sched_timed.count,__ATOMIC_RELEASE);
 	__atomic_store_n(&sched_next_wake,next,__ATOMIC_RELEASE);
+	clockevent_set_deadline(next);
 }
 
 void sched_timed_remove_locked(task*t){

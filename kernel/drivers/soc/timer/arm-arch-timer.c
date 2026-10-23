@@ -136,6 +136,7 @@ static int arm_timer_probe(device*dev){
 		.max_delta=UINT32_MAX,
 		.set_next_event=arm_timer_set_next_event,
 		.shutdown=arm_timer_shutdown,
+		.per_cpu=true,
 	};
 	return clockevent_register(&data->event);
 }

@@ -22,6 +22,7 @@
 #include<kernel/time/clockevent.h>
 #include<kernel/task/task.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/soc/cpu.h>
 
 extern void sched_wake_expired(void);
 
@@ -128,14 +129,72 @@ bool timer_is_initialized(void){
 	return clocksource_is_initialized();
 }
 
+/*
+ * A per-CPU clockevent ticks periodically, and fires early for a sleeper's
+ * deadline when that comes first, so sleeps are not rounded up to a tick.
+ * Times are clocksource cycles; zero means this CPU's timer is not running.
+ */
+typedef struct clockevent_cpu{
+	uint64_t tick_at;
+	uint64_t armed_at;
+}clockevent_cpu;
+
+#define CLOCKEVENT_MAX_CPUS 512U
+static clockevent_cpu clockevent_cpus[CLOCKEVENT_MAX_CPUS];
+
+static clockevent_cpu*clockevent_cpu_get(clockevent_device*event){
+	cpu*c;
+	if(!event->per_cpu||!clocksource_is_initialized())return NULL;
+	if(unlikely(!(c=cpu_get_current())||c->index>=CLOCKEVENT_MAX_CPUS))return NULL;
+	return &clockevent_cpus[c->index];
+}
+
+static int clockevent_arm(clockevent_device*event,clockevent_cpu*state,uint64_t now,uint64_t at){
+	uint64_t cycles=at>now?at-now:0;
+	state->armed_at=at;
+	return event->set_next_event(MIN(MAX(cycles,event->min_delta),event->max_delta),event);
+}
+
 static bool clockevent_irq(unsigned irq,void*arg){
 	clockevent_device*event=(clockevent_device*)arg;
+	clockevent_cpu*state;
+	uint64_t now;
 	(void)irq;
 	if(unlikely(!event||!event->started||!event->set_next_event))return false;
 	/* Rearm before invoking the handler, as the timer PPI is level-triggered. */
-	if(unlikely(event->set_next_event(event->tick_cycles,event)!=0))return false;
+	if(!(state=clockevent_cpu_get(event))||!state->tick_at){
+		if(unlikely(event->set_next_event(event->tick_cycles,event)!=0))return false;
+	}else if((now=clocksource_elapsed())<state->tick_at){
+		/* Early for a deadline: the tick stays where it was. */
+		if(unlikely(clockevent_arm(event,state,now,state->tick_at)!=0))return false;
+		sched_wake_expired();
+		return true;
+	}else{
+		state->tick_at=now+event->tick_cycles;
+		if(unlikely(clockevent_arm(event,state,now,state->tick_at)!=0))return false;
+	}
 	if(event->event_handler)event->event_handler(event);
 	return true;
+}
+
+/*
+ * Fire this CPU's clockevent by the time timer_read_milliseconds() reaches
+ * ms, if that is before what it is armed for. Any CPU's interrupt wakes every
+ * expired sleeper, so the CPU publishing a deadline arms its own timer.
+ */
+void clockevent_set_deadline(uint64_t ms){
+	clockevent_device*event=clockevent_get_current();
+	clockevent_cpu*state;
+	uint64_t frequency=clocksource_frequency(),at,now;
+	uintn_t flags;
+	if(!ms||!event||!event->started||!frequency)return;
+	at=(ms/1000)*frequency+((ms%1000)*frequency+999)/1000;
+	flags=irq_save();
+	now=clocksource_elapsed();
+	/* An armed time already behind means the timer is stopped: leave it so. */
+	if((state=clockevent_cpu_get(event))&&state->tick_at&&at<state->armed_at&&now<state->armed_at)
+		clockevent_arm(event,state,now,at);
+	irq_restore(flags);
 }
 
 static void clockevent_tick(clockevent_device*event){
@@ -185,9 +244,19 @@ int clockevent_start(clockevent_device*event){
 
 int clockevent_start_current_cpu(void){
 	clockevent_device*event=clockevent_get_current();
+	clockevent_cpu*state;
+	uintn_t flags;
+	int r;
 	if(unlikely(!event||!event->registered||!event->started))RET(ENODEV);
 	if(event->shutdown)event->shutdown(event);
-	if(event->set_next_event(event->tick_cycles,event)!=0)RET(EIO);
+	flags=irq_save();
+	if((state=clockevent_cpu_get(event))){
+		uint64_t now=clocksource_elapsed();
+		state->tick_at=now+event->tick_cycles;
+		r=clockevent_arm(event,state,now,state->tick_at);
+	}else r=event->set_next_event(event->tick_cycles,event);
+	irq_restore(flags);
+	if(r!=0)RET(EIO);
 	irq_enable(event->irq);
 	return 0;
 }

@@ -24,6 +24,8 @@ struct clockevent_device{
 	int(*set_next_event)(uint64_t cycles,clockevent_device*event);
 	void(*shutdown)(clockevent_device*event);
 	clockevent_handler event_handler;
+	/* Each CPU has its own timer, counting the clocksource's cycles. */
+	bool per_cpu;
 	bool registered;
 	bool started;
 };
@@ -31,6 +33,7 @@ struct clockevent_device{
 extern int clockevent_register(clockevent_device*event);
 extern int clockevent_start(clockevent_device*event);
 extern int clockevent_start_current_cpu(void);
+extern void clockevent_set_deadline(uint64_t ms);
 extern clockevent_device*clockevent_get_current(void);
 extern bool clockevent_is_initialized(void);
 
