@@ -224,6 +224,8 @@ static int qsee_log_probe(device*dev){
 	QSEE_LOG_DIAG_FEATURE_ID,&version))!=0)return r;
 	log->size=qsee_log_uses_v2(version)?QSEE_LOG_V2_SIZE:
 		QSEE_LOG_LEGACY_SIZE;
+	/* QSEE takes a 32-bit buffer address. */
+	if((r=dma_set_coherent_mask(dev,UINT32_MAX))!=0)return r;
 	if(unlikely(!(log->buffer=dma_alloc_coherent(dev,log->size,&log->dma))))
 		return errno?:ENOMEM;
 	if(log->dma>UINT32_MAX||log->size-1U>UINT32_MAX-log->dma){
