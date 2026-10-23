@@ -28,6 +28,10 @@ extern void arm64_cache_wb_inv_range(uintn_t first,uintn_t end,uintn_t line);
  * writes, so it is read once per CPU and folded in here: the smallest line
  * sizes, and IDC/DIC only where every CPU reports them. Bit 31 is RES1, so a
  * folded value is never zero.
+ *
+ * Folding takes an exclusive access, which memory with the MMU off does not
+ * support, so a CPU notes itself only once its MMU is on. Until the boot CPU
+ * has, every call reads the register.
  */
 static uintn_t cache_type;
 
@@ -45,11 +49,7 @@ void arm_cache_type_note(void){
 
 static uintn_t cache_type_get(void){
 	uintn_t type=__atomic_load_n(&cache_type,__ATOMIC_RELAXED);
-	if(unlikely(!type)){
-		arm_cache_type_note();
-		type=__atomic_load_n(&cache_type,__ATOMIC_RELAXED);
-	}
-	return type;
+	return likely(type)?type:arm_read_cache_info();
 }
 
 static uintn_t data_line(void){return 4<<((cache_type_get()&CTR_DMINLINE)>>16);}
