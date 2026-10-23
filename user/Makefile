@@ -54,9 +54,12 @@ user-dyn-ldflags := \
 	-Wl,--hash-style=sysv \
 	$(user-exec-ldflags)
 
+# Nothing interposes a library's own symbols, so -Bsymbolic binds them at link
+# time and leaves ld.so only the references that cross into another library.
 user-so-ldflags := \
 	-shared \
 	-Wl,--hash-style=sysv \
+	-Wl,-Bsymbolic \
 	-Wl,--no-undefined
 
 ifeq ($(ARCH),arm)

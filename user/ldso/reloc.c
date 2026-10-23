@@ -71,6 +71,7 @@ static uint32_t elf_hash(const char*name){
 }
 
 Elf_Addr ldso_find_sym(const char*name,ldso_module**owner){
+	uint32_t hash=elf_hash(name);
 	size_t mi;
 	if(owner)*owner=NULL;
 	for(mi=0;mi<ldso_mod_count;mi++){
@@ -82,7 +83,7 @@ Elf_Addr ldso_find_sym(const char*name,ldso_module**owner){
 		buckets=mod->hashtab+2;
 		chains=buckets+nbucket;
 		if(!nbucket)continue;
-		idx=buckets[elf_hash(name)%nbucket];
+		idx=buckets[hash%nbucket];
 		while(idx!=0&&idx<nchain){
 			Elf_Sym*sym=&mod->symtab[idx];
 			const char*sname=mod->strtab+sym->st_name;
@@ -106,6 +107,27 @@ Elf_Addr ldso_find_sym(const char*name,ldso_module**owner){
 	return 0;
 }
 
+/*
+ * A module's relocations name the same symbols over and over, memcpy and
+ * malloc among them: what a symbol index resolved to is kept, by index, for
+ * the rest of the module's pass. Index 0 is never looked up, so it marks a
+ * free slot.
+ */
+#define LDSO_SYM_CACHE 1024U
+
+static uint32_t ldso_sym_cache_index[LDSO_SYM_CACHE];
+static Elf_Addr ldso_sym_cache_value[LDSO_SYM_CACHE];
+
+static Elf_Addr ldso_find_module_sym(ldso_module*mod,uint32_t sym){
+	uint32_t slot=sym%LDSO_SYM_CACHE;
+	Elf_Addr value;
+	if(ldso_sym_cache_index[slot]==sym)return ldso_sym_cache_value[slot];
+	value=ldso_find_sym(mod->strtab+mod->symtab[sym].st_name,NULL);
+	ldso_sym_cache_index[slot]=sym;
+	ldso_sym_cache_value[slot]=value;
+	return value;
+}
+
 static int apply_rela(ldso_module*mod,Elf_Rela*rela,size_t count){
 	size_t i;
 	for(i=0;i<count;i++){
@@ -119,11 +141,10 @@ static int apply_rela(ldso_module*mod,Elf_Rela*rela,size_t count){
 		Elf_Addr addend=0;
 #endif
 		if(sym){
-			const char*name=mod->strtab+mod->symtab[sym].st_name;
-			value=ldso_find_sym(name,NULL);
+			value=ldso_find_module_sym(mod,sym);
 			if(!value&&ELF_ST_BIND(mod->symtab[sym].st_info)!=STB_WEAK){
 				ldso_write_err("ld.so: undefined symbol: ");
-				ldso_write_err(name);
+				ldso_write_err(mod->strtab+mod->symtab[sym].st_name);
 				ldso_write_err("\n");
 				return -1;
 			}
@@ -153,6 +174,8 @@ static int apply_rela(ldso_module*mod,Elf_Rela*rela,size_t count){
 
 int ldso_relocate(ldso_module*mod){
 	if(!mod||mod->relocated)return 0;
+	/* Indices are the module's own: what another module's pass kept means nothing here. */
+	ldso_memset(ldso_sym_cache_index,0,sizeof(ldso_sym_cache_index));
 	if(mod->rela&&apply_rela(mod,mod->rela,mod->rela_count)!=0)return -1;
 	if(mod->jmprel&&apply_rela(mod,mod->jmprel,mod->jmprel_count)!=0)return -1;
 	mod->relocated=true;
