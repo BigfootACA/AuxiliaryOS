@@ -332,7 +332,8 @@ static int ns16550_probe(device*dev){
 	))RET(EINVAL);
 	of_read_u32(&dev->of,"reg-offset",&port->offset);
 	of_read_u32(&dev->of,"reg-shift",&port->shift);
-	if(of_read_u32(&dev->of,"reg-io-width",&port->width)<0)port->width=4;
+	/* The binding's default: byte registers, as a plain 16550 with no reg-io-width has. */
+	if(of_read_u32(&dev->of,"reg-io-width",&port->width)<0)port->width=1;
 	switch(port->width){
 		case sizeof(uint8_t):case sizeof(uint32_t):break;
 		default:e_dev_warn(EINVAL,dev,"unsupported reg-io-width %d",port->width);
