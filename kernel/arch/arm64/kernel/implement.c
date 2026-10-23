@@ -15,7 +15,10 @@ static bool check_ext(const char*id,const char*name){
 }
 
 void libc_implement_init_aarch64(void){
-	if(impl_memcpy)return;
+	static bool done;
+	/* impl_memcpy starts out at the fallback, so it cannot say whether this ran. */
+	if(done)return;
+	done=true;
 	bool sve=check_ext("sve","ARM SVE (Scalable Vector Extension)");
 	bool unaligned=check_ext("unaligned","Unaligned memory access");
 	bool advsimd=check_ext("advsimd","ARM NEON Advance SIMD (Advance Single Instruction Multiple Data)");
