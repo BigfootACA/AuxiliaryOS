@@ -359,7 +359,7 @@ void dsi_reprogram_controller(qcom_dsi*d){
 }
 
 static int dsi_prepare_phy(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode,
-			   enum qcom_dsi_phy_usecase usecase)
+			   enum qcom_dsi_phy_usecase usecase, bool adopt)
 {
 	qcom_dsi_phy_config config;
 	int r;
@@ -373,7 +373,7 @@ static int dsi_prepare_phy(qcom_dsi *d, qcom_dsi *peer, const display_timing *mo
 	r = dsi_enable_panel_supplies(d);
 	if (r)
 		return r;
-	if (d->downstream) {
+	if (d->downstream && !adopt) {
 		r = dsi_downstream_panel_quiesce(d);
 		if (r)
 			return r;
@@ -392,7 +392,7 @@ static int dsi_prepare_phy(qcom_dsi *d, qcom_dsi *peer, const display_timing *mo
 		.lanes = d->lanes, .cphy = d->cphy,
 		.continuous_clock = !(d->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS),
 		.timing = &d->phy_timing, .usecase = usecase,
-		.pll_peer = peer ? peer->dsi_phy : NULL,
+		.pll_peer = peer ? peer->dsi_phy : NULL, .adopt = adopt,
 	};
 	return phy_configure(d->dsi_phy, &config);
 }
@@ -426,20 +426,36 @@ static int dsi_enable_phy(qcom_dsi *d)
 	return r;
 }
 
-static int dsi_enable_controller(qcom_dsi *d, const display_timing *mode)
+static int dsi_enable_controller(qcom_dsi *d, const display_timing *mode, bool adopt)
 {
+	uint32_t control;
 	int r = dsi_set_link_parents(d);
 
 	if (r)
 		return r;
-	r = dsi_set_clock_rates(d);
-	if (r)
-		return r;
+	/* A streaming link's clocks already run at these rates, still owned by the boot framebuffer. */
+	if (!adopt) {
+		r = dsi_set_clock_rates(d);
+		if (r)
+			return r;
+	}
 	r = dsi_enable_clocks(d);
 	if (r)
 		return r;
 	d->timing = *mode;
-	dsi_reprogram_controller(d);
+	if (adopt) {
+		control = dsi_read(d, DSI_CTRL);
+		if ((control & (DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE)) != (DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE)) {
+			dev_warn(d->dev, "firmware link is not streaming video (control %#x)", control);
+			dsi_disable_clocks(d);
+			return ENXIO;
+		}
+		dev_info(d->dev, "firmware link: compression %#x active %#x/%#x total %#x video %#x",
+			 dsi_read(d, DSI_VIDEO_COMPRESSION_CTRL), dsi_read(d, DSI_ACTIVE_H), dsi_read(d, DSI_ACTIVE_V),
+			 dsi_read(d, DSI_TOTAL), dsi_read(d, DSI_VID_CFG0));
+		d->adopted = d->streaming = true;
+	} else
+		dsi_reprogram_controller(d);
 	d->powered = true;
 	return 0;
 }
@@ -455,7 +471,7 @@ static int dsi_stop_controller(qcom_dsi *d)
 		if (r)
 			return r;
 		dsi_write(d, DSI_CLK_CTRL, 0);
-		d->powered = d->streaming = false;
+		d->powered = d->streaming = d->adopted = false;
 	}
 	dsi_disable_clocks(d);
 	return dsi_restore_link_parents(d);
@@ -503,8 +519,16 @@ static int dsi_power_off_locked(qcom_dsi *d)
 	return r ? r : dsi_release_power(d);
 }
 
+/* The firmware's video stream this host should take over rather than restart. */
+bool dsi_firmware_streaming(const qcom_dsi *d)
+{
+	return d && d->mdss && !d->downstream && (d->mode_flags & MIPI_DSI_MODE_VIDEO) &&
+	       qcom_mdss_firmware_scanout(d->mdss);
+}
+
 static int dsi_power_on_locked(qcom_dsi *d, const display_timing *mode)
 {
+	bool adopt = dsi_firmware_streaming(d);
 	int r, cleanup;
 
 	if (!d || !mode)
@@ -514,13 +538,13 @@ static int dsi_power_on_locked(qcom_dsi *d, const display_timing *mode)
 	r = dsi_power_off_locked(d);
 	if (r)
 		return r;
-	r = dsi_prepare_phy(d, NULL, mode, QCOM_DSI_PHY_STANDALONE);
-	if (!r)
+	r = dsi_prepare_phy(d, NULL, mode, QCOM_DSI_PHY_STANDALONE, adopt);
+	if (!r && !adopt)
 		r = dsi_reset_phy(d);
 	if (!r)
 		r = dsi_enable_phy(d);
 	if (!r)
-		r = dsi_enable_controller(d, mode);
+		r = dsi_enable_controller(d, mode, adopt);
 	if (!r)
 		return 0;
 	cleanup = dsi_power_off_locked(d);
@@ -553,6 +577,7 @@ int dsi_power_off_pair_locked(qcom_dsi *d, qcom_dsi *peer)
 static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode)
 {
 	qcom_dsi *source, *sink;
+	bool adopt = dsi_firmware_streaming(d);
 	int r, cleanup;
 
 	if (!d || !peer || !mode || !d->dev || !peer->dev ||
@@ -565,22 +590,22 @@ static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_t
 	r = dsi_power_off_pair_locked(d, peer);
 	if (r)
 		return r;
-	r = dsi_prepare_phy(source, sink, mode, QCOM_DSI_PHY_MASTER);
+	r = dsi_prepare_phy(source, sink, mode, QCOM_DSI_PHY_MASTER, adopt);
 	if (!r)
-		r = dsi_prepare_phy(sink, source, mode, QCOM_DSI_PHY_SLAVE);
+		r = dsi_prepare_phy(sink, source, mode, QCOM_DSI_PHY_SLAVE, adopt);
 	/* Linux resets both PHYs before either is enabled or its PLL is touched. */
-	if (!r)
+	if (!r && !adopt)
 		r = dsi_reset_phy(source);
-	if (!r)
+	if (!r && !adopt)
 		r = dsi_reset_phy(sink);
 	if (!r)
 		r = dsi_enable_phy(sink);
 	if (!r)
 		r = dsi_enable_phy(source);
 	if (!r)
-		r = dsi_enable_controller(source, mode);
+		r = dsi_enable_controller(source, mode, adopt);
 	if (!r)
-		r = dsi_enable_controller(sink, mode);
+		r = dsi_enable_controller(sink, mode, adopt);
 	if (!r)
 		return 0;
 	cleanup = dsi_power_off_pair_locked(d, peer);

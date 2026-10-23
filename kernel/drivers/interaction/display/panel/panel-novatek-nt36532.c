@@ -188,6 +188,8 @@ static int nt36532_init_sequence(nt36532*ctx){
 
 static int nt36532_reset(nt36532*ctx){
 	int r;
+	/* Logical high asserts the active-low reset line. */
+	if((r=gpiod_direction_output(ctx->reset_gpio,true))!=0)return r;
 	msleep(10);
 	if((r=gpiod_set_value(ctx->reset_gpio,false))!=0)return r;
 	usleep(3000);
@@ -239,6 +241,25 @@ static int nt36532_prepare(display_panel *panel)
 	return cleanup ? cleanup : r;
 }
 
+/* The firmware left the panel out of sleep and displaying: hold its supply and keep it out of reset. */
+static int nt36532_adopt(display_panel *panel)
+{
+	nt36532 *ctx = panel ? panel->private : NULL;
+	int r;
+
+	if (unlikely(!ctx))
+		return EINVAL;
+	if (ctx->vddi_enabled)
+		return EBUSY;
+	r = gpiod_direction_output(ctx->reset_gpio, false);
+	if (r)
+		return r;
+	r = regulator_enable(ctx->vddi);
+	if (!r)
+		ctx->vddi_enabled = true;
+	return r;
+}
+
 static int nt36532_enable(display_panel*panel){
 	nt36532*ctx=panel?panel->private:NULL;
 	int r;
@@ -287,6 +308,7 @@ const display_panel_ops nt36532_panel_ops = {
 	.disable=nt36532_disable,
 	.unprepare=nt36532_unprepare,
 	.get_modes=nt36532_get_modes,
+	.adopt = nt36532_adopt,
 };
 
 const nt36532_desc nt36532_boe_desc = {
@@ -432,8 +454,10 @@ static int nt36532_probe(device*dev){
 	}
 	if((r=gpiod_request(ctx->reset_gpio,"nt36532-reset"))!=0)goto fail;
 	ctx->reset_requested=true;
-	/* Logical high asserts the active-low reset line. */
-	if((r=gpiod_direction_output(ctx->reset_gpio,true))!=0)goto fail;
+	/*
+	 * The line stays as the firmware left it: a panel it left displaying
+	 * keeps doing so until a prepare resets it or an output takes it over.
+	 */
 	for(unsigned i=0;i<ARRAY_SIZE(ctx->dsi);i++){
 		r=display_mipi_dsi_device_init(
 			&ctx->dsi[i],dev,hosts[i],0,4,MIPI_DSI_FMT_RGB101010,

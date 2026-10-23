@@ -156,6 +156,42 @@ static int perf_clock(qcom_dpu *dpu, uint64_t rate)
 	return 0;
 }
 
+/*
+ * The firmware's scanout runs on the core clock at its rate: keep both,
+ * holding the clock and the level its rate needs, until the native output
+ * asks for its own.
+ */
+static int perf_adopt(qcom_dpu *dpu)
+{
+	struct qcom_dpu_perf *perf = dpu->perf;
+	uint64_t rate;
+	int r = device_opp_adopt(perf->opp, &rate);
+
+	if (r)
+		return r;
+	r = clk_prepare_enable(perf->core);
+	if (r)
+		return r;
+	perf->core_on = true;
+	if (perf->lut) {
+		r = clk_prepare_enable(perf->lut);
+		if (r)
+			return r;
+		perf->lut_on = true;
+	}
+	dev_info(dpu->dev, "keeping the firmware's core clock at %llu Hz", (unsigned long long)rate);
+	return 0;
+}
+
+/* Once the native output holds the firmware's scanout, the boot framebuffer goes. */
+int dpu_perf_retire_firmware(qcom_dpu *dpu)
+{
+	struct qcom_dpu_perf *perf = dpu->perf;
+	clk *owned[2] = { perf ? perf->core : NULL, perf ? perf->lut : NULL };
+
+	return qcom_mdss_retire_firmware(dpu->mdss, owned, ARRAY_SIZE(owned));
+}
+
 int dpu_perf_prepare(qcom_dpu_pipe *pipe, const display_timing *mode,
 		     const display_layer_view *layer)
 {
@@ -339,7 +375,11 @@ int dpu_perf_init(qcom_dpu *dpu, struct qcom_mdss_bus *bus)
 	r = device_opp_get_max_rate(perf->opp, &perf->maximum_rate);
 	if (r)
 		goto fail;
-	if (dpu->mdss) {
+	if (dpu->mdss && qcom_mdss_firmware_scanout(dpu->mdss)) {
+		r = perf_adopt(dpu);
+		if (r)
+			goto fail;
+	} else if (dpu->mdss) {
 		perf->handoff_pending = BIT(0) | (perf->lut ? BIT(1) : 0);
 		r = perf_handoff(dpu);
 		if (r)

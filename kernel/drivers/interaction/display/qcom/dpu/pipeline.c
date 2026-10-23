@@ -752,8 +752,13 @@ static int dpu_bind_pingpong(qcom_dpu_pipe *pipe, bool enable)
 	return 0;
 }
 
+/*
+ * With adopt, the firmware's interface timing and compression keep running
+ * untouched: the panel decodes the stream with the parameters the firmware
+ * set it up with, and only the pixels' source changes.
+ */
 static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
-			   bool master, bool program_interface)
+			   bool master, bool program_interface, bool adopt)
 {
 	qcom_dpu *dpu = pipe->dpu;
 	const qcom_dpu_variant *variant = dpu->variant;
@@ -767,7 +772,8 @@ static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
 		if (r)
 			return r;
 		if (pipe->video_mode) {
-			dpu_program_timing(pipe, mode);
+			if (!adopt)
+				dpu_program_timing(pipe, mode);
 		} else {
 			r = dpu_te_configure(pipe, mode);
 			if (r) {
@@ -810,14 +816,16 @@ static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
 					dpu_ctl_top_config(pipe->intf_id, pipe->video_mode));
 		}
 	}
-	if (pipe->dsc_configured)
+	if (pipe->dsc_configured && adopt)
+		pipe->dsc_hw_on = true;
+	else if (pipe->dsc_configured)
 		dpu_dsc_enable(pipe);
 	/*
 	 * As Linux dpu_encoder_phys_vid_handle_post_kickoff(): video timing
 	 * starts only after the first CTL flush, so the bridge and panel enable
 	 * commands reach the panel before the interface streams pixels.
 	 */
-	if (program_interface && pipe->video_mode)
+	if (program_interface && pipe->video_mode && !adopt)
 		pipe->timing_engine_pending = true;
 	pipe->timing = *mode;
 	pipe->mode_on = true;
@@ -854,6 +862,7 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
 	qcom_dpu *dpu = pipe ? pipe->dpu : NULL;
 	uint32_t masks[DPU_IRQ_BANK_COUNT] = { 0 };
+	bool adopt;
 	uintn_t flags;
 	int r;
 
@@ -865,6 +874,30 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 	r = dpu_irq_collect(pipe, false, masks);
 	if (r)
 		return r;
+	/*
+	 * As qcdxkm's displaySeamlessModeSet(): the link and panel below were
+	 * taken over streaming, and the interfaces, their timing and the
+	 * compression keep running as the firmware set them up; the first
+	 * frame only moves the source from the boot framebuffer to this
+	 * pipeline's. The boot framebuffer's hold on the clocks goes first,
+	 * before they change rate.
+	 */
+	adopt = qcom_mdss_firmware_scanout(dpu->mdss) != 0;
+	if (adopt) {
+		r = dpu_perf_retire_firmware(dpu);
+		if (r)
+			return r;
+		/*
+		 * The firmware may have flagged a mixer as the right half of a
+		 * source split, placing its layers in whole-screen coordinates;
+		 * this pipeline's mixers each place theirs in their own tile, as
+		 * after a reset.
+		 */
+		dpu_block_write(dpu, dpu->variant->lm[pipe - dpu->pipes], LM_OP_MODE, 0);
+		if (pipe->split_peer)
+			dpu_block_write(dpu, dpu->variant->lm[pipe->split_peer - dpu->pipes], LM_OP_MODE, 0);
+		dev_info(dpu->dev, "took over INTF_%u from the firmware", pipe->intf_id);
+	}
 	r = dpu_perf_prepare(pipe, mode, NULL);
 	if (r)
 		return r;
@@ -873,15 +906,15 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 		r = dpu_fetch_prepare(pipe->split_peer);
 	if (r)
 		goto fail_perf;
-	if (pipe->split_peer && !pipe->single_intf_split)
+	if (pipe->split_peer && !pipe->single_intf_split && !adopt)
 		dpu_setup_split(pipe, true);
-	if (pipe->split_peer && pipe->single_intf_split)
+	if (pipe->split_peer && pipe->single_intf_split && !adopt)
 		dpu_setup_pingpong_split(pipe, true);
-	r = dpu_enable_pipe(pipe, mode, true, true);
+	r = dpu_enable_pipe(pipe, mode, true, true, adopt);
 	if (r)
 		goto fail_split;
 	if (pipe->split_peer) {
-		r = dpu_enable_pipe(pipe->split_peer, mode, false, !pipe->single_intf_split);
+		r = dpu_enable_pipe(pipe->split_peer, mode, false, !pipe->single_intf_split, adopt);
 		if (r)
 			goto fail_primary;
 	}

@@ -300,6 +300,55 @@ out:
 	return r;
 }
 
+/*
+ * Take over a clock the firmware left running: vote the levels its current
+ * rate needs, and keep the rate, so a later device_opp_set_rate() changes it
+ * from there as from one this table set.
+ */
+int device_opp_adopt(device_opp *opp, uint64_t *rate)
+{
+	struct device_opp_entry *entry;
+	uint64_t running;
+	int r = 0;
+
+	if (!opp || !rate)
+		return EINVAL;
+	(void)mutex_lock_uninterruptible(&opp_lock);
+	if (opp->recovering || opp->closing || opp->active) {
+		r = EBUSY;
+		goto out;
+	}
+	errno = 0;
+	running = clk_get_rate(opp->clock);
+	if (!running) {
+		r = errno ? errno : ENODEV;
+		goto out;
+	}
+	entry = find_ceil(opp, running);
+	if (!entry) {
+		r = ERANGE;
+		goto out;
+	}
+	for (unsigned int i = 0; i < opp->domains; i++) {
+		opp->restore_level[i] = opp->domain[i]->performance_state;
+		if (entry->level[i] <= opp->domain[i]->performance_state)
+			continue;
+		r = set_level(opp, i, entry->level[i]);
+		if (r) {
+			opp->recovering = true;
+			(void)restore(opp);
+			goto out;
+		}
+	}
+	opp->current_rate = running;
+	opp->active = true;
+	opp->dirty_domains = 0;
+	*rate = running;
+out:
+	mutex_unlock(&opp_lock);
+	return r;
+}
+
 int device_opp_put(device_opp **owner)
 {
 	struct device_opp *opp, **at;

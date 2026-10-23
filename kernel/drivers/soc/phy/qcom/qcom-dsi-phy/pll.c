@@ -589,6 +589,42 @@ static int dsi_phy_program_pll_28nm_8960(qcom_dsi_phy*d){
 	return 0;
 }
 
+/*
+ * Take over a PLL the firmware left locked: only when the bit divider and
+ * the integer multiplier it runs with are the ones this configuration would
+ * program. The pixel clock keeps the firmware's divider, recorded from the
+ * hardware, so the clock tree's rates describe what runs.
+ */
+int dsi_phy_adopt_pll(qcom_dsi_phy *d)
+{
+	qcom_dsi_phy *peer = d->config.usecase == QCOM_DSI_PHY_MASTER ? dsi_phy_pll_peer(d) : NULL;
+	bool v7 = d->variant->generation == QCOM_DSI_PHY_7NM;
+	unsigned int bit_div, pixel_div, pixel_mux, running_pixel_div, running_mux;
+	uint32_t dec, running_dec, running_dividers, lock;
+	uint64_t input;
+
+	if (d->variant->generation != QCOM_DSI_PHY_7NM && d->variant->generation != QCOM_DSI_PHY_10NM)
+		return ENOTSUP;
+	CHKRET(dsi_phy_select_dividers(d, &bit_div, &pixel_div, &pixel_mux));
+	dec = (uint32_t)((d->vco_rate * BIT(18) / (DSI_PHY_REF_RATE * 2U)) >> 18);
+	running_dec = pll_read(d, v7 ? 0xe0 : 0xcc);
+	running_dividers = phy_read(d, 0x10);
+	running_pixel_div = (running_dividers >> 4) & 0xfU;
+	running_mux = phy_read(d, 0x14) & 3U;
+	lock = pll_read(d, v7 ? 0x1b0 : 0x1a0);
+	dev_info(d->dev, "firmware PLL: lock %#x multiplier %#x dividers %#x mux %u, wanted %#x bit divider %u at %llu Hz",
+		 lock, running_dec, running_dividers, running_mux, dec, bit_div, (unsigned long long)d->vco_rate);
+	if (!(lock & BIT(0)) || running_dec != dec || (running_dividers & 0xfU) != bit_div || !running_pixel_div ||
+	    running_mux != (d->cphy ? 3U : running_mux & 1U))
+		return ENXIO;
+	input = d->cphy ? d->vco_rate * 2 / 7 : d->bit_rate;
+	d->pixel_rate = input / (running_pixel_div * (running_mux == 1 ? 2U : 1U));
+	if (peer)
+		peer->pixel_rate = d->pixel_rate;
+	d->pll_on = true;
+	return 0;
+}
+
 int dsi_phy_program_pll(qcom_dsi_phy*d){
 	switch(d->variant->generation){
 	case QCOM_DSI_PHY_7NM:

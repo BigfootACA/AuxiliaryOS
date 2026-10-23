@@ -149,6 +149,8 @@ struct display_panel_ops{
 	int(*disable)(display_panel*panel);
 	int(*unprepare)(display_panel*panel);
 	int(*get_modes)(display_panel*panel,display_timing*timings,size_t capacity);
+	/* Take over a panel the firmware left on and streaming: hold what enable would, send nothing. */
+	int(*adopt)(display_panel*panel);
 };
 
 struct display_panel_follower_ops{
@@ -228,6 +230,7 @@ extern int display_panel_unregister(display_panel*panel);
 extern display_panel*display_panel_find(of_node*node);
 extern int display_panel_prepare(display_panel*panel);
 extern int display_panel_enable(display_panel*panel);
+extern int display_panel_adopt(display_panel *panel);
 extern int display_panel_disable(display_panel*panel);
 extern int display_panel_unprepare(display_panel*panel);
 extern int display_panel_get_modes(

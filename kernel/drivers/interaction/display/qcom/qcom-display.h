@@ -49,6 +49,8 @@ typedef struct qcom_dsi_phy_config{
 	qcom_dsi_phy_timing*timing;
 	enum qcom_dsi_phy_usecase usecase;
 	struct phy *pll_peer;
+	/* Power on by taking over the lanes and PLL the firmware left running. */
+	bool adopt;
 }qcom_dsi_phy_config;
 
 typedef enum qcom_dpu_intf_type{
@@ -64,10 +66,13 @@ extern int qcom_mdss_set_bus_vote(qcom_mdss*mdss,bool active);
 extern struct qcom_mdss_bus *qcom_mdss_get_bus(qcom_mdss *mdss);
 extern bool qcom_mdss_uses_dynamic_perf(qcom_mdss *mdss);
 extern int qcom_mdss_handoff_core_clock(qcom_mdss *mdss, struct clk *claim, bool *attempted);
+extern uint32_t qcom_mdss_firmware_scanout(qcom_mdss *mdss);
+extern int qcom_mdss_retire_firmware(qcom_mdss *mdss, struct clk *const *owned, unsigned int count);
 extern int qcom_mdss_register_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 extern void qcom_mdss_unregister_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 
 extern qcom_dpu*qcom_dpu_from_mdss(qcom_mdss*mdss);
+extern uint32_t qcom_dpu_firmware_scanout(device *mdss_dev);
 extern int qcom_dpu_create_sdm845_embedded(
 	qcom_mdss*mdss,device*dev,uintptr_t base,size_t length,unsigned irq,qcom_dpu**result
 );

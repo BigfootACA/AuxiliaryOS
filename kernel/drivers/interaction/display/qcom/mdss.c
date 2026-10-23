@@ -93,6 +93,8 @@ struct qcom_mdss{
 	unsigned int irq_trace_count;
 	bool clocks_on;
 	bool firmware_quiesced;
+	/* Interfaces the firmware left scanning out, until the native output takes them over. */
+	uint32_t firmware_scanout;
 	bool bus_voted;
 	bool parent_registered;
 	bool embedded_dpu;
@@ -210,6 +212,38 @@ int qcom_mdss_handoff_core_clock(qcom_mdss *mdss, clk *claim, bool *attempted)
 		 __atomic_load_n(&claim->hw->boot_handoff_count, __ATOMIC_ACQUIRE),
 		 clk_is_enabled(claim), idle);
 	return r;
+}
+
+uint32_t qcom_mdss_firmware_scanout(qcom_mdss *mdss)
+{
+	return mdss ? __atomic_load_n(&mdss->firmware_scanout, __ATOMIC_ACQUIRE) : 0;
+}
+
+/*
+ * The native output now holds the firmware's scanout: drop the boot
+ * framebuffer, and the MDSS's own hold on the clocks the performance code
+ * took over, as the quiesced handoff does for a cold start.
+ */
+int qcom_mdss_retire_firmware(qcom_mdss *mdss, clk *const *owned, unsigned int count)
+{
+	int r;
+
+	if (!mdss)
+		return EINVAL;
+	if (!qcom_mdss_firmware_scanout(mdss))
+		return 0;
+	r = display_remove_firmware_framebuffers(mdss->dev);
+	if (r)
+		return r;
+	for (unsigned int i = 0; i < mdss->clock_count; i++)
+		for (unsigned int j = 0; j < count; j++)
+			if (owned[j] && mdss->clock_enabled[i] && mdss->clocks[i]->hw == owned[j]->hw) {
+				clk_disable_unprepare(mdss->clocks[i]);
+				mdss->clock_enabled[i] = false;
+			}
+	__atomic_store_n(&mdss->firmware_scanout, 0, __ATOMIC_RELEASE);
+	dev_info(mdss->dev, "took over the firmware's scanout");
+	return 0;
 }
 
 static void mdss_irq_enable(irq_data*data){
@@ -381,7 +415,7 @@ static int qcom_mdss_probe(device*dev){
 	if(unlikely(!mdss->variant||!dev->res||dev->res->length<MDSS_UBWC_PREDICTION+sizeof(uint32_t)))return ENODEV;
 	mdss->dev=dev,mdss->base=(uint8_t*)(uintptr_t)dev->res->base;
 	mdss->firmware_quiesced = false;
-	if((r=mdss_quiesce_firmware_panel(mdss))!=0)return r;
+	mdss->firmware_scanout = 0;
 	if((r=display_pipeline_init(&mdss->pipeline,dev,"qcom-mdss"))!=0)return r;
 	if((r=mdss_get_clocks(mdss))!=0)goto fail;
 	if((r=mdss_get_paths(mdss))!=0)goto fail;
@@ -399,7 +433,20 @@ static int qcom_mdss_probe(device*dev){
 		r=errno;
 		goto fail;
 	}
-	if(mdss->reset){
+	if(!mdss->variant->embedded_dpu){
+		/* The DPU registers answer only with the MDSS clocks on. */
+		if((r=qcom_mdss_set_bus_vote(mdss,true))!=0)goto fail;
+		if((r=mdss_enable_clocks(mdss))!=0)goto fail;
+		mdss->firmware_scanout=qcom_dpu_firmware_scanout(dev);
+	}
+	/*
+	 * As qcdxkm keeps the display UEFI left running: no panel reset and no
+	 * MDSS reset, the native output takes over the scanout as it is.
+	 */
+	if(mdss->firmware_scanout)
+		dev_info(dev,"keeping the firmware's scanout on interfaces %#x",mdss->firmware_scanout);
+	else if((r=mdss_quiesce_firmware_panel(mdss))!=0)goto fail;
+	if(mdss->reset&&!mdss->firmware_scanout){
 		/* The reset stops any firmware scanout; drop the boot framebuffer that relies on it. */
 		if((r=display_remove_firmware_framebuffers(dev))!=0)goto fail;
 		if((r=reset_control_assert(mdss->reset))!=0)goto fail;

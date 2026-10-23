@@ -81,9 +81,10 @@ static int dsi_bridge_pre_enable(display_bridge*bridge,const display_timing*mode
 	if(d->panel&&(r=display_panel_set_timing(d->panel,mode))!=0){
 		goto fail_power;
 	}
-	if(d->panel&&(r=display_panel_prepare(d->panel))!=0){
-		goto fail_power;
-	}
+	/* A link taken over from the firmware already carries a panel that is on. */
+	if(d->panel&&d->adopted)r=display_panel_adopt(d->panel);
+	else if(d->panel)r=display_panel_prepare(d->panel);
+	if(d->panel&&r)goto fail_power;
 	if(!d->panel&&d->downstream&&(r=dsi_downstream_panel_prepare(d))!=0){
 		goto fail_power;
 	}

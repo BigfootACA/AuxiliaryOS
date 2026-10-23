@@ -311,6 +311,8 @@ typedef struct qcom_dsi{
 	bool transfer_active;
 	bool powered;
 	bool streaming;
+	/* The link was taken over from the firmware still streaming, not powered up here. */
+	bool adopted;
 	bool phy_initialized;
 	bool phy_powered;
 	bool irq_registered;
@@ -392,6 +394,7 @@ extern int dsi_set_link_parents(qcom_dsi *d);
 extern int dsi_restore_link_parents(qcom_dsi *d);
 extern int dsi_set_clock_rates(qcom_dsi *d);
 extern bool dsi_panel_owns_link(const qcom_dsi *d);
+extern bool dsi_firmware_streaming(const qcom_dsi *d);
 extern int dsi_bridge_stop(qcom_dsi *d);
 extern int dsi_bridge_cleanup(qcom_dsi *d);
 extern void dsi_soft_reset(qcom_dsi*d);

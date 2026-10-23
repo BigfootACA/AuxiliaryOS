@@ -176,6 +176,40 @@ int display_panel_prepare(display_panel *panel)
 	return r;
 }
 
+/*
+ * A panel the firmware left on and streaming becomes prepared and enabled
+ * without a reset or a command: its driver only takes the supplies it would
+ * hold, and its followers start as after a prepare. The stream keeps the
+ * format the firmware set the panel up for.
+ */
+int display_panel_adopt(display_panel *panel)
+{
+	int r = 0;
+
+	if (unlikely(!panel))
+		return EINVAL;
+	CHKRET(mutex_lock(&panel->lock));
+	if (!panel->registered)
+		r = ENODEV;
+	else if (panel->cleanup_pending || panel->prepared || panel->enabled)
+		r = EBUSY;
+	else if (!panel->ops->adopt)
+		r = ENOTSUP;
+	else
+		r = panel->ops->adopt(panel);
+	/* The backlight keeps the brightness it read back from the firmware's setting. */
+	if (!r && panel->backlight)
+		r = backlight_enable(panel->backlight);
+	if (!r) {
+		panel->prepared = true;
+		for (display_panel_follower *f = panel->followers; f; f = f->next)
+			display_panel_follower_prepare(f);
+		panel->enabled = true;
+	}
+	mutex_unlock(&panel->lock);
+	return r;
+}
+
 static int display_panel_disable_locked(display_panel *panel)
 {
 	int r;

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #define VBIF_MEMTYPE0 0x160U
+#define VBIF_OUT_AXI_ASHARED 0x170U
 #define SSPP_DANGER_LUT 0x60U
 #define SSPP_SAFE_LUT 0x64U
 #define SSPP_CREQ_LUT 0x68U
@@ -95,6 +96,16 @@ int dpu_fetch_bind(qcom_dpu *dpu, regmap *vbif)
 			free(fetch);
 			return r;
 		}
+	}
+	/*
+	 * Fetches stay shareable, as after a reset, so the scanout reads what
+	 * the CPU wrote through its caches; firmware scanning out of uncached
+	 * memory may have cleared this.
+	 */
+	r = update_checked(vbif, VBIF_OUT_AXI_ASHARED, BITMASK(cfg->xin_count), BITMASK(cfg->xin_count));
+	if (r) {
+		free(fetch);
+		return r;
 	}
 	dpu->fetch = fetch;
 	dpu->fetch_required = true;

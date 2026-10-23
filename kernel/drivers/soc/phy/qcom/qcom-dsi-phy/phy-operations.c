@@ -214,6 +214,18 @@ static int qcom_dsi_phy_power_on(phy *lane)
 	r = dsi_phy_enable_supplies(d);
 	if (r)
 		goto fail;
+	if (d->config.adopt) {
+		/* The lanes keep streaming; a slave runs from its master's PLL. */
+		if (d->config.usecase != QCOM_DSI_PHY_SLAVE) {
+			r = dsi_phy_adopt_pll(d);
+			if (r)
+				goto fail;
+		}
+		d->hardware_on = true;
+		d->powered = true;
+		dsi_phy_change_end(d, peer);
+		return 0;
+	}
 	d->hardware_on = true;
 	r = dsi_phy_program_hardware(d);
 	if (r)

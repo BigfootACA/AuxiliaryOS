@@ -26,6 +26,7 @@ extern int device_opp_get_max_rate(device_opp *opp, uint64_t *rate);
  * proves the clock is gated or safely parked without live references.
  */
 extern int device_opp_set_rate(device_opp *opp, uint64_t rate);
+extern int device_opp_adopt(device_opp *opp, uint64_t *rate);
 extern bool device_opp_needs_retry(device_opp *opp);
 extern int device_opp_retry(device_opp *opp);
 /* Failed teardown retains *opp. Successful teardown clears it. */

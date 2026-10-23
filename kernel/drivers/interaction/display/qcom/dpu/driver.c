@@ -692,6 +692,47 @@ int qcom_dpu_destroy_embedded(qcom_dpu*dpu){
 	return 0;
 }
 
+static driver qcom_dpu_driver;
+
+/*
+ * As qcdxkm's dsMain_DetectActiveHW(): the interfaces whose timing engine the
+ * firmware left running in a DPU below this MDSS, read before the MDSS
+ * decides on its reset. The caller holds the MDSS clocks.
+ */
+uint32_t qcom_dpu_firmware_scanout(device *mdss_dev)
+{
+	const qcom_dpu_variant *variant;
+	const driver *drv;
+	of_match *match;
+	device_mem *mdp;
+	device *dev;
+	uint8_t *base;
+	uint32_t running = 0;
+	fdt tree;
+	int node;
+
+	if (!mdss_dev || !(tree = of_node_get_fdt(&mdss_dev->of)))
+		return 0;
+	fdt_for_each_subnode(node, tree, mdss_dev->of.node) {
+		match = NULL;
+		drv = driver_find_by_node(tree, node, &match);
+		if (drv != &qcom_dpu_driver || !match || !(variant = match->data))
+			continue;
+		if (!(dev = device_find_by_node(tree, node)))
+			continue;
+		mdp = dpu_named_resource(dev, "mdp", 0);
+		if (!mdp || mdp->length < variant->maximum_offset)
+			continue;
+		/* Only the interfaces: the CTL blocks do not answer this early. */
+		base = (uint8_t *)(uintptr_t)mdp->base;
+		for (unsigned int i = 0; i < variant->intf_count; i++)
+			if (variant->intf[i] && (mmio_read32(base + variant->intf[i] + INTF_TIMING_ENGINE_EN) & 1U))
+				running |= BIT(i);
+		break;
+	}
+	return running;
+}
+
 static int qcom_dpu_probe(device*dev){
 	qcom_dpu*dpu;
 	device_mem*mdp;

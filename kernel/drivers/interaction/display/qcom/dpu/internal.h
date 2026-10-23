@@ -351,6 +351,7 @@ extern int dpu_output_bus_configure(qcom_dpu_pipe *pipe, unsigned int pixels_per
 extern int dpu_te_configure(qcom_dpu_pipe *pipe, const display_timing *mode);
 extern void dpu_te_disable(qcom_dpu_pipe *pipe);
 extern int dpu_perf_init(qcom_dpu *dpu, struct qcom_mdss_bus *bus);
+extern int dpu_perf_retire_firmware(qcom_dpu *dpu);
 extern int dpu_perf_release(qcom_dpu *dpu);
 extern bool dpu_perf_manages_clock(qcom_dpu *dpu, clk *clock);
 extern bool dpu_perf_busy(qcom_dpu_pipe *pipe);
