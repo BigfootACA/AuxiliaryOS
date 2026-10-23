@@ -46,6 +46,7 @@ struct fbdev{
 
 extern const file_operations fbdev_fops;
 extern int fbdev_lock(file*fo,fbdev**result);
+extern int fbdev_refresh(fbdev*fb);
 extern int fbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result);
 extern void fbdev_storage_changed(display_layer*layer,const void*owner);
 

@@ -16,7 +16,11 @@
 #include<kernel/mm/fault.h>
 #include<kernel/video/area.h>
 #include<kernel/video/screen.h>
+#include<kernel/task/task.h>
 #include "fbdev.h"
+
+/* How long a read or write waits for a composition or mode change to let the buffer go. */
+#define FBDEV_SETTLE_MS 1000U
 
 static int fbdev_open(file*fo,void*data){
 	fbdev*fb=data;
@@ -38,7 +42,7 @@ static int fbdev_close(file*fo){
 	if(fb){
 		(void)mutex_lock_uninterruptible(&fb->lock);
 		if(fb->registered&&!fb->unregistering&&fb->layer&&fb->screen)
-			r=display_layer_refresh_owned(fb->layer,fb);
+			r=fbdev_refresh(fb);
 		WARN_ON(!fb->open_count);
 		if(fb->open_count)fb->open_count--;
 		release=fb->teardown_complete&&!fb->open_count;
@@ -46,6 +50,31 @@ static int fbdev_close(file*fo){
 	}
 	fo->private=NULL;
 	if(release)free(fb);
+	return r;
+}
+
+/*
+ * The screen's lock, once its buffer can be used: a mode change replacing
+ * the buffer, or for a writer a composition reading it, lasts moments, which
+ * a read or write waits out rather than failing. A composition only reads
+ * the buffer, so a reader need not wait for one; a writer must, as the
+ * composition ending clears the dirty area the write marked.
+ */
+static int fbdev_screen_lock(fbdev*fb,bool writing,uintn_t*flags){
+	for(unsigned tries=0;;tries++){
+		*flags=spinlock_lock_irqsave(&fb->screen->lock);
+		if(!fb->screen->changing&&(!writing||!fb->screen->flushing))return 0;
+		spinlock_unlock_irqrestore(&fb->screen->lock,*flags);
+		if(tries>=FBDEV_SETTLE_MS)RET(EBUSY);
+		task_msleep(1);
+	}
+}
+
+/* The layer recomposed: another composition under way says EBUSY, and is waited out as the window code does. */
+int fbdev_refresh(fbdev*fb){
+	int r;
+	for(unsigned tries=0;(r=display_layer_refresh_owned(fb->layer,fb))==EBUSY&&tries<FBDEV_SETTLE_MS;tries++)
+		task_msleep(1);
 	return r;
 }
 
@@ -80,14 +109,10 @@ static int fbdev_read(file*fo,void*buffer,size_t length,size_t*done){
 		goto out;
 	}
 	copy=MIN(length,fb->size-(size_t)fo->pos);
-	flags=spinlock_lock_irqsave(&fb->screen->lock);
-	if(unlikely(fb->screen->changing||fb->screen->flushing))r=EBUSY;
-	else{
-		memcpy(buffer,(const uint8_t*)fb->screen->buffer+(size_t)fo->pos,copy);
-		fo->pos+=(off_t)copy;
-		*done=copy;
-		r=0;
-	}
+	if((r=fbdev_screen_lock(fb,false,&flags)))goto out;
+	memcpy(buffer,(const uint8_t*)fb->screen->buffer+(size_t)fo->pos,copy);
+	fo->pos+=(off_t)copy;
+	*done=copy;
 	spinlock_unlock_irqrestore(&fb->screen->lock,flags);
 out:
 	mutex_unlock(&fb->lock);
@@ -117,18 +142,19 @@ static int fbdev_write(file*fo,const void*buffer,size_t length,size_t*done){
 	copy=MIN(length,fb->size-start);
 	end=start+copy;
 	dirty=(area){{0,start/fb->stride},{fb->width,MIN(fb->height,(end+fb->stride-1)/fb->stride)}};
-	flags=spinlock_lock_irqsave(&fb->screen->lock);
-	if(unlikely(fb->screen->changing||fb->screen->flushing))r=EBUSY;
-	else{
-		memcpy((uint8_t*)fb->screen->buffer+start,buffer,copy);
-		r=screen_mark_dirty_locked(fb->screen,&dirty);
-	}
+	if((r=fbdev_screen_lock(fb,true,&flags)))goto out;
+	memcpy((uint8_t*)fb->screen->buffer+start,buffer,copy);
+	r=screen_mark_dirty_locked(fb->screen,&dirty);
 	spinlock_unlock_irqrestore(&fb->screen->lock,flags);
 	if(r)goto out;
 	fo->pos+=(off_t)copy;
 	*done=copy;
 out:
-	if(!r&&*done)r=screen_flush(fb->screen);
+	// what was written is in; a composition under way is waited out, not reported as failure
+	for(unsigned tries=0;!r&&*done&&(r=screen_flush(fb->screen))==EBUSY&&tries<FBDEV_SETTLE_MS;tries++){
+		r=0;
+		task_msleep(1);
+	}
 	mutex_unlock(&fb->lock);
 	return r;
 }
@@ -172,10 +198,8 @@ static int fbdev_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_f
 	CHKRET(fbdev_lock(fo,&fb));
 	if(unlikely(offset<0||(size_t)offset>fb->map_size||length>fb->map_size-(size_t)offset))r=EINVAL;
 	else if(unlikely(flag!=FILE_READ&&flag!=FILE_WRITE))r=EINVAL;
-	if(r)goto out;
-	flags=spinlock_lock_irqsave(&fb->screen->lock);
-	if(unlikely(fb->screen->changing||fb->screen->flushing))r=EBUSY;
-	else *address=(uintptr_t)fb->screen->buffer+(size_t)offset;
+	if(r||(r=fbdev_screen_lock(fb,false,&flags)))goto out;
+	*address=(uintptr_t)fb->screen->buffer+(size_t)offset;
 	spinlock_unlock_irqrestore(&fb->screen->lock,flags);
 out:
 	mutex_unlock(&fb->lock);
@@ -189,7 +213,7 @@ static int fbdev_sync(file*fo){
 	CHKRET(fbdev_lock(fo,&fb));
 	full=(area){{0,0},{fb->width,fb->height}};
 	r=screen_mark_dirty(fb->screen,&full);
-	if(!r)r=display_layer_refresh_owned(fb->layer,fb);
+	if(!r)r=fbdev_refresh(fb);
 	mutex_unlock(&fb->lock);
 	return r;
 }

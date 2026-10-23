@@ -240,7 +240,7 @@ int fbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*resul
 				break;
 			}
 			r=fbdev_copy_to_user(mm,value,&current,sizeof(current));
-			if(!r&&(var.activate&FB_ACTIVATE_MASK)!=FB_ACTIVATE_TEST)r=display_layer_refresh_owned(fb->layer,fb);
+			if(!r&&(var.activate&FB_ACTIVATE_MASK)!=FB_ACTIVATE_TEST)r=fbdev_refresh(fb);
 			break;
 		case FBIOPAN_DISPLAY:
 			if((r=fbdev_copy_from_user(mm,&var,value,sizeof(var)))!=0)break;
@@ -251,7 +251,7 @@ int fbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*resul
 				break;
 			}
 			r=fbdev_copy_to_user(mm,value,&current,sizeof(current));
-			if(!r)r=display_layer_refresh_owned(fb->layer,fb);
+			if(!r)r=fbdev_refresh(fb);
 			break;
 		case FBIOBLANK:
 			if(unlikely(value>FB_BLANK_POWERDOWN)){
@@ -263,12 +263,12 @@ int fbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*resul
 			state=info.state;
 			state.visible=value==FB_BLANK_UNBLANK;
 			r=display_layer_set_owned_state(fb->layer,&state,fb);
-			if(!r)r=display_layer_refresh_owned(fb->layer,fb);
+			if(!r)r=fbdev_refresh(fb);
 			break;
 		case FBIO_WAITFORVSYNC:
 			if((r=fbdev_copy_from_user(mm,&crtc,value,sizeof(crtc)))!=0)break;
 			(void)crtc;
-			r=display_layer_refresh_owned(fb->layer,fb);
+			r=fbdev_refresh(fb);
 			break;
 		case FBIOGET_VBLANK:
 			r=display_layer_get_info(fb->layer,&info);
