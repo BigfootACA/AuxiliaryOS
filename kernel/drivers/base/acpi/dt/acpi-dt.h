@@ -252,6 +252,8 @@ typedef struct acpi_dt_services{
 	/* Up to @capacity root bridges the PCIe firmware brought up. Fails only
 	 * when there is no PCIe firmware; a bridge it cannot read ends the list. */
 	int(*pcie_bridges)(void*context,acpi_dt_pcie_root*bridges,size_t capacity,size_t*count);
+	/* The system level cache all clusters share. */
+	int(*system_cache)(void*context,uint64_t*bytes,unsigned*ways);
 	void*context;
 }acpi_dt_services;
 

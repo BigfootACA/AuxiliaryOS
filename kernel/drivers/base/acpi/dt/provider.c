@@ -14,6 +14,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
 #include<kernel/pci/pci.h>
+#include<kernel/soc/qcom/llcc.h>
 #include<kernel/soc/qcom/smem.h>
 #include<kernel/soc/qcom/spmi-pmic-arb.h>
 #include<kernel/task/sync.h>
@@ -106,6 +107,11 @@ static void pcie_window(const pci_root_description*root,uint32_t flags,uint64_t*
  * Root bridges as the PCIe controller drivers configured them, in tree
  * order: what the firmware PCIe protocol answers on a UEFI boot.
  */
+static int system_cache(void*context,uint64_t*bytes,unsigned*ways){
+	(void)context;
+	return qcom_llcc_system_cache(bytes,ways);
+}
+
 static int pcie_bridges(void*context,acpi_dt_pcie_root*bridges,size_t capacity,size_t*count){
 	pci_root_description roots[ACPI_PCIE_MAX];
 	size_t total;
@@ -272,6 +278,7 @@ static int collect(const acpi_description_context*description,acpi_description_b
 		.spmi_arbiter=spmi_arbiter,
 		.reserve_page=reserve_page,
 		.pcie_bridges=pcie_bridges,
+		.system_cache=system_cache,
 	};
 	acpi_dt_context context;
 	if(description->view!=ACPI_RESOURCE_VIEW_PHYSICAL||!fdt_virt_address)return 0;
