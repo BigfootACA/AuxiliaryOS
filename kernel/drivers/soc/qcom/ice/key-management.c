@@ -161,10 +161,7 @@ qcom_ice*qcom_ice_get(device*consumer){
 	}
 	r=of_parse_phandle_with_fixed_args(&consumer->of,"qcom,ice",0,0,&args);
 	if(r==ENOENT)r=of_parse_phandle_with_fixed_args(&consumer->of,"ufs-qcom-crypto",0,0,&args);
-	if(r){
-		if(r==ENOENT)r=ENOTSUP;
-		EPRET(r);
-	}
+	if(r)EPRET(r);
 	provider=device_find_by_node(of_node_get_fdt(&args.node),args.node.node);
 	if(!provider||provider->status!=DEVICE_STARTED)EPRET(EPROBE_DEFER);
 	if(!provider->driver||strcmp(provider->driver->id,"qcom-ice")!=0)EPRET(EPROBE_DEFER);

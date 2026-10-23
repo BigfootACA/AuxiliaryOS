@@ -84,7 +84,9 @@ int qcom_ufs_crypto_init(qcom_ufs*q){
 	errno=0,q->ice=qcom_ice_get(q->dev);
 	if(!q->ice){
 		r=errno?:ENOTSUP;
-		if(r==ENOTSUP||r==ENODEV||r==ENOENT){
+		/* The tree asks for no inline encryption. */
+		if(r==ENOENT)return 0;
+		if(r==ENOTSUP||r==ENODEV){
 			dev_warn(q->dev,"inline encryption is unavailable");
 			return 0;
 		}

@@ -14,6 +14,7 @@ typedef struct qcom_ice qcom_ice;
 #define QCOM_ICE_MAX_WRAPPED_KEY_SIZE 128U
 #define QCOM_ICE_SW_SECRET_SIZE        32U
 
+/* NULL with errno ENOENT when the consumer describes no ICE at all. */
 extern qcom_ice*qcom_ice_get(device*consumer);
 extern void qcom_ice_put(qcom_ice*ice);
 
