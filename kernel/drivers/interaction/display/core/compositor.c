@@ -179,6 +179,54 @@ static int compositor_alpha_byte(color_format format){
 	return alpha;
 }
 
+/* Pixels blended at a time, read from the scanout and written back in one go each. */
+#define COMPOSITOR_BLEND_CHUNK 64U
+
+/*
+ * source over dest at alpha, all four bytes of a pixel at once, two to a
+ * lane pair: x/255 rounded is (x+128+((x+128)>>8))>>8, as in
+ * compositor_blend_channel(). The alpha byte comes out opaque.
+ */
+static uint32_t compositor_blend_pixel(uint32_t source,uint32_t dest,uint32_t alpha,uint32_t alpha_mask){
+	uint32_t rest=255U-alpha;
+	uint32_t low=(source&0x00FF00FFU)*alpha+(dest&0x00FF00FFU)*rest+0x00800080U;
+	uint32_t high=((source>>8)&0x00FF00FFU)*alpha+((dest>>8)&0x00FF00FFU)*rest+0x00800080U;
+	low=((low+((low>>8)&0x00FF00FFU))>>8)&0x00FF00FFU;
+	high=((high+((high>>8)&0x00FF00FFU))>>8)&0x00FF00FFU;
+	return low|(high<<8)|alpha_mask;
+}
+
+/*
+ * Blend translucent pixels of one row. The scanout is uncached, so it is read
+ * and written in chunks rather than a byte at a time; the blending itself
+ * runs on the copy in the cache.
+ */
+static size_t compositor_blend_run(
+	uint8_t*dest,const uint8_t*source,size_t count,
+	unsigned alpha_byte,bool has_alpha,uint8_t opacity
+){
+	uint32_t pixels[COMPOSITOR_BLEND_CHUNK],alpha_mask=0xFFU<<(alpha_byte*8U);
+	size_t run=0;
+	while(run<count&&run<COMPOSITOR_BLEND_CHUNK){
+		uint16_t alpha=has_alpha?source[run*4U+alpha_byte]:255U;
+		if(opacity!=255U)alpha=(uint16_t)((alpha*opacity+127U)/255U);
+		if(alpha==255U)break;
+		run++;
+	}
+	if(!run)return 0;
+	memcpy(pixels,dest,run*4U);
+	for(size_t index=0;index<run;index++){
+		uint32_t from;
+		uint16_t alpha;
+		memcpy(&from,source+index*4U,4U);
+		alpha=has_alpha?source[index*4U+alpha_byte]:255U;
+		if(opacity!=255U)alpha=(uint16_t)((alpha*opacity+127U)/255U);
+		if(alpha)pixels[index]=compositor_blend_pixel(from,pixels[index],alpha,alpha_mask);
+	}
+	memcpy(dest,pixels,run*4U);
+	return run;
+}
+
 /*
  * Blend one row of a layer that already shares the scanout format. Fully
  * opaque runs, which is nearly every pixel of a window that only rounds its
@@ -213,14 +261,7 @@ static void compositor_blend_row_direct(
 			index+=run;
 			continue;
 		}
-		if(alpha){
-			for(unsigned byte=0;byte<4U;byte++){
-				if(byte==alpha_byte)continue;
-				to[byte]=compositor_blend_channel(from[byte],to[byte],alpha);
-			}
-			to[alpha_byte]=255U;
-		}
-		index++;
+		index+=compositor_blend_run(to,from,count-index,alpha_byte,has_alpha,opacity);
 	}
 }
 
