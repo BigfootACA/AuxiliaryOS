@@ -28,6 +28,7 @@
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/driver.h>
+#include<kernel/mm/page.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
@@ -352,6 +353,19 @@ done:
 }
 
 /* Takes a display that has none: sizes the artworks for it and draws the moment it is at. */
+/*
+ * The wordmark at the logo's size, when it is not there yet: a display that
+ * comes up with the boot serial is drawn on before the kernel heap holds
+ * more than the logo, so its wordmark is built once memory is up.
+ */
+static void splash_build_wordmark_locked(void){
+	int r;
+	if(splash.wordmark.count||!splash.rest_side)return;
+	if((r=bootlogo_masks_build(
+		&splash.wordmark,bootlogo_wordmark_data,bootlogo_wordmark_data_len,splash.rest_side
+	))!=0)log_warn("cannot build the wordmark: %s",strerror(r));
+}
+
 static int splash_attach_locked(device*dev){
 	screen*scr;
 	screen_info info;
@@ -372,11 +386,10 @@ static int splash_attach_locked(device*dev){
 			log_warn("cannot build the logo: %s",strerror(r));
 			return r;
 		}
-		/* Without its wordmark the logo still shows, alone. */
-		if((r=bootlogo_masks_build(&splash.wordmark,bootlogo_wordmark_data,bootlogo_wordmark_data_len,side))!=0)
-			log_warn("cannot build the wordmark: %s",strerror(r));
 		splash.rest_side=side;
 	}
+	/* Without its wordmark the logo still shows, alone, until there is memory for one. */
+	if(mm_slab_is_ready())splash_build_wordmark_locked();
 	splash.arts[BOOTLOGO_ART_LOGO].masks=&splash.logo;
 	splash.arts[BOOTLOGO_ART_WORDMARK].masks=&splash.wordmark;
 	splash.display=dev,splash.drawn=false,splash.drawn_on=NULL;
@@ -466,6 +479,8 @@ static int bootlogo_thread(void*unused){
 		}
 		now=timer_read_milliseconds();
 		if(!splash.start_ms){
+			// the first turn of the logo, with all of memory up
+			splash_build_wordmark_locked();
 			splash.start_ms=now;
 			splash.deadline_ms=now+BOOTLOGO_TIMEOUT_MS;
 		}

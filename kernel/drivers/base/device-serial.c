@@ -224,6 +224,28 @@ static bool do_scan_serial_earlycon(list_ext**lst,int root){
 	return true;
 }
 
+/*
+ * The framebuffers firmware left lit, which the device tree lists under
+ * /chosen: each comes up with the boot serial, before any provider it names
+ * exists, keeping the firmware's display state until those do, so the boot
+ * logo is on screen from the start rather than once the display's clocks
+ * and power domains have probed.
+ */
+static bool do_scan_firmware_displays(list_ext**lst){
+	const driver*drv;
+	of_match*of=NULL;
+	bool found=false;
+	int chosen,off;
+	if((chosen=fdt_path_offset(fdt_address,"/chosen"))<0)return false;
+	fdt_for_each_subnode(off,fdt_address,chosen){
+		struct serial_match match={.node.off=off};
+		if(!fdt_is_enabled(fdt_address,off))continue;
+		if(!(drv=driver_find_by_node(fdt_address,off,&of))||drv->type!=DRIVER_DISPLAY||!drv->features.early)continue;
+		if(scan_serial_driver(lst,&fdt_address,chosen,-1,&match))found=true;
+	}
+	return found;
+}
+
 static bool do_scan_serial(list_ext**lst){
 	int root;
 	if(unlikely((root=fdt_path_offset(fdt_address,"/"))<0))return false;
@@ -236,8 +258,9 @@ static bool do_scan_serial(list_ext**lst){
 void boot_serial_init(void){
 	int r;
 	list_ext*lst=NULL,*l,*n;
-	bool success=false;
-	if(!do_scan_serial(&lst))goto done;
+	bool success=false,serial;
+	serial=do_scan_serial(&lst);
+	if(!do_scan_firmware_displays(&lst)&&!serial)goto done;
 	if(likely((l=list_first_ext(lst))))do{
 		n=list_next_ext(l);
 		LIST_DATA_DECLARE(d,l,device*);
@@ -249,10 +272,11 @@ void boot_serial_init(void){
 			log_warn("register device %s failed: %s",d->id,strerror(r));
 			continue;
 		}
-		if(unlikely((r=driver_call_probe(d))!=0))EDONE(log_warn(
-			"probe of %s (%s) failed: %s",
-			d->id,d->driver->id,strerror(r)
-		));
+		// one that fails, a serial port or a firmware display, leaves the others to come up
+		if(unlikely((r=driver_call_probe(d))!=0)){
+			log_warn("probe of %s (%s) failed: %s",d->id,d->driver->id,strerror(r));
+			continue;
+		}
 		if(d->driver->type==DRIVER_SERIAL){
 			if(!d->driver->features.early)continue;
 			if(!d->driver->features.logger)continue;
