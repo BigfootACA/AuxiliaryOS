@@ -37,9 +37,12 @@ typedef struct rpmhpd_provider_data{
 	power_domain_provider provider;
 	power_domain*domains[RPMHPD_MAX_DOMAINS];
 	const struct rpmhpd_desc*desc;
+	struct rpmhpd_provider_data*next;
 }rpmhpd_provider_data;
 
 static spinlock rpmhpd_lock=spinlock_initiator;
+static rpmhpd_provider_data*rpmhpd_providers;
+static bool rpmhpd_boot_synced;
 
 static unsigned rpmhpd_max(unsigned first,unsigned second){
 	return first>second?first:second;
@@ -195,6 +198,14 @@ static int rpmhpd_release(rpmhpd_provider_data*data){
 	int r;
 	if(unlikely(!data))return EINVAL;
 	if(data->provider.registered&&(r=power_domain_provider_unregister(&data->provider))!=0)return r;
+	spinlock_lock(&rpmhpd_lock);
+	for(rpmhpd_provider_data**at=&rpmhpd_providers;*at;at=&(*at)->next)
+		if(*at==data){
+			*at=data->next;
+			break;
+		}
+	spinlock_unlock(&rpmhpd_lock);
+	data->next=NULL;
 	rpmhpd_reset_domains(data);
 	memzero(&data->provider,sizeof(data->provider));
 	data->desc=NULL;
@@ -224,7 +235,12 @@ static int rpmhpd_probe(device*dev){
 		pd->corner=0;
 		pd->active_corner=0;
 		pd->enabled=false;
-		pd->state_synced=true;
+		/*
+		 * As Linux until sync_state: a rail holds its highest level until boot
+		 * probing settles, as the first vote replaces the bootloader's and the
+		 * firmware's display and clocks still run at its rates.
+		 */
+		pd->state_synced=rpmhpd_boot_synced;
 		pd->pd.id=id;
 		pd->pd.ops=&rpmhpd_ops;
 		pd->pd.private=pd;
@@ -253,12 +269,39 @@ static int rpmhpd_probe(device*dev){
 		.xlate=power_domain_simple_xlate,
 	};
 	if((r=power_domain_provider_register(&data->provider))!=0)goto fail;
+	spinlock_lock(&rpmhpd_lock);
+	data->next=rpmhpd_providers;
+	rpmhpd_providers=data;
+	spinlock_unlock(&rpmhpd_lock);
 	dev_info(dev,"registered %zu Qualcomm RPMh power domains",desc->num_pds);
 	return 0;
 fail:
 	rpmhpd_reset_domains(data);
 	return r;
 }
+
+/*
+ * As Linux rpmhpd_sync_state(), once boot probing has settled: every rail
+ * drops from its highest level to what its consumers asked for, and one only
+ * this kernel voted for and nobody holds now is released.
+ */
+static void rpmhpd_sync_state(void){
+	spinlock_lock(&rpmhpd_lock);
+	rpmhpd_boot_synced=true;
+	for(rpmhpd_provider_data*data=rpmhpd_providers;data;data=data->next)
+		for(unsigned id=0;id<data->desc->num_pds;id++){
+			struct rpmhpd*pd=data->desc->rpmhpds[id];
+			int r;
+			if(!pd||pd->state_synced)continue;
+			pd->state_synced=true;
+			if(pd->enabled)r=rpmhpd_aggregate_corner(pd,rpmhpd_max(pd->corner,pd->enable_corner));
+			else if(pd->active_corner)r=rpmhpd_aggregate_corner(pd,0);
+			else continue;
+			if(r)log_warn("%s: sync to corner %u failed: %s",pd->res_name,pd->corner,strerror(r));
+		}
+	spinlock_unlock(&rpmhpd_lock);
+}
+REGISTER_TASK_INIT(rpmhpd_sync_state);
 
 static int rpmhpd_remove(device*dev){
 	rpmhpd_provider_data*data=dev?dev->data:NULL;
