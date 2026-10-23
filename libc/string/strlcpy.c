@@ -5,7 +5,12 @@
 
 size_t __strlcpy_fallback(char*d,const char*s,size_t n){
 	if(unlikely(!d||!s))return 0;
-	char*d0=d;
-	if(n--)strncpy(d,s,n);
-	return d-d0+strlen(s);
+	size_t len=strlen(s);
+	if(n){
+		// whatever fits, and always the terminator
+		size_t copy=len<n?len:n-1;
+		memcpy(d,s,copy);
+		d[copy]=0;
+	}
+	return len;
 }
