@@ -40,7 +40,8 @@ target-user-libc-so += $(O)/user/libc/main.c.o
 target-user-libc-so += $(O)/libc/builtin.a
 target-user-libc-so += $(O)/libs/stb/builtin.a
 ifeq ($(ARCH),arm64)
-# The string routines start.c picks over the portable fallbacks.
+# The string routines start.c picks over the portable fallbacks, and the names bound to them.
+target-user-libc-so += $(O)/user/libc/string-aarch64.S.o
 target-user-libc-so += $(O)/libs/optimized-routines/builtin.a
 endif
 
@@ -64,3 +65,10 @@ $(O)/user/libc-tz-selftest.elf: $(target-user-libc-tz-selftest)
 
 libc-tz-selftest: $(O)/user/libc-tz-selftest.elf
 .PHONY: libc-tz-selftest
+
+target-user-libc-string-selftest += $(O)/user/libc/tests/string-selftest.c.o
+
+$(O)/user/libc-string-selftest.elf: $(target-user-libc-string-selftest)
+
+libc-string-selftest: $(O)/user/libc-string-selftest.elf
+.PHONY: libc-string-selftest
