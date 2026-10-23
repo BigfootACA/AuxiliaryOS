@@ -26,6 +26,17 @@ void*__memcpy_fallback(void*dest,const void*src,size_t n){
 	if(unlikely(!dest||!src))return NULL;
 	while(n>0){
 		#if defined(HAVE_uint128_t)
+		if((d.n%p128)==0&&(s.n%p128)==0&&n>=4*p128){
+			// a long aligned run: test the alignment once, not per element
+			do{
+				d.uint128[0]=s.uint128[0];
+				d.uint128[1]=s.uint128[1];
+				d.uint128[2]=s.uint128[2];
+				d.uint128[3]=s.uint128[3];
+				n-=4*p128,d.n+=4*p128,s.n+=4*p128;
+			}while(n>=4*p128);
+			continue;
+		}
 		if((d.n%p128)==0&&(s.n%p128)==0&&n>=p128){
 			*d.uint128=*s.uint128,n-=p128,d.n+=p128,s.n+=p128;
 			continue;
