@@ -171,11 +171,11 @@ static noreturn void task_exit_common(int code,int sig){
 		deaths_due=n==ARRAY_SIZE(deaths);
 	}
 	if(tell_heir&&(parent=task_find_get(tell_heir))){
-		signal_send(parent,SIGCHLD,SI_USER,0);
+		task_child_changed(parent);
 		task_put(parent);
 	}
 	if(t->pid==t->tgid&&(parent=task_find_get(t->ppid))){
-		signal_send(parent,SIGCHLD,SI_USER,0);
+		task_child_changed(parent);
 		task_put(parent);
 	}else if(t->pid!=t->tgid){
 		/*
@@ -193,7 +193,7 @@ static noreturn void task_exit_common(int code,int sig){
 		}while((l=list_next(l)));
 		sched_lock_release();
 		if(notify&&(parent=task_find_get(notify))){
-			signal_send(parent,SIGCHLD,SI_USER,0);
+			task_child_changed(parent);
 			task_put(parent);
 		}
 	}
@@ -277,15 +277,34 @@ static bool task_group_alive_locked(task*leader){
 	return false;
 }
 
+wait_queue task_child_wait=wait_queue_initiator("child-wait");
+
+/*
+ * A child of parent ended or stopped: SIGCHLD for a handler, and a wake for
+ * a parent blocked in wait4. Every waiting parent shares the one queue and
+ * looks again for its own children.
+ */
+void task_child_changed(task*parent){
+	signal_send(parent,SIGCHLD,SI_USER,0);
+	wait_queue_wake_all(&task_child_wait);
+}
+
 intn_t task_wait4(pid_t pid,int*status,int options){
-	bool child,switching;
+	bool child,switching,prepared;
 	list*l;
 	task*cur=task_current(),*dead;
+	wait_queue_entry entry;
+	wait_queue*queue=&task_child_wait;
 	pid_t out;
 	int st;
 	if(unlikely(!cur))return -ECHILD;
 	for(;;){
 		child=switching=false,dead=NULL,out=0,st=0;
+		/*
+		 * On the queue before looking, so a child that changes while the
+		 * list is read still wakes this. The deadline only backs that up.
+		 */
+		prepared=!(options&1)&&wait_queue_prepare_many(&entry,&queue,1,10,true)==0;
 		sched_lock_acquire();
 		if((l=list_first(sched_tasks)))do{
 			container_val(t,l,task,all);
@@ -333,6 +352,7 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			break;
 		}while((l=list_next(l)));
 		sched_lock_release();
+		if(prepared&&(out||!child||switching))wait_queue_cancel_prepared();
 		if(out){
 			if(status)*status=st;
 			if(dead)task_free(dead);
@@ -344,6 +364,11 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			continue;
 		}
 		if(options&1)return 0;
+		if(prepared){
+			// it answers a handoff freeze itself
+			if(wait_queue_sleep_prepared()!=0)return -EINTR;
+			continue;
+		}
 		sched_handoff_checkpoint();
 		if(task_msleep_interruptible(10)!=0)return -EINTR;
 	}

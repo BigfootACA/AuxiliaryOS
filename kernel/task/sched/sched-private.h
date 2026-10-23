@@ -46,6 +46,7 @@ extern bool sched_enabled;
 extern sched_cpu sched_cpus[SCHED_MAX_CPUS];
 
 extern sched_cpu*sched_cpu_get(cpu*c);
+extern void task_child_changed(task*parent);
 extern void sched_check_context(const task*t);
 extern void sched_check_stack(task*t);
 extern void sched_timed_publish_locked(void);
