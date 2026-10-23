@@ -37,6 +37,9 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/cpu.h>
 #include<platform.h>
+#if defined(__aarch64__)
+#include<cpu-identity.h>
+#endif
 
 cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
 cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
@@ -169,6 +172,7 @@ void cpus_init_secondary(cpu*cpu){
 	/* Cache maintenance strides by the smallest line any CPU has, programs get what every CPU has. */
 	arm_cache_type_note();
 	arm_hwcap_note();
+	arm_cpu_identity_note();
 	#endif
 	log_printf(LOG_INFO,"Booting secondary CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",cpu_num,cpu_id);
 	__atomic_store_n(&cpu->status,CPU_RUNNING,__ATOMIC_RELEASE);

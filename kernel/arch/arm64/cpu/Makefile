@@ -25,5 +25,6 @@ target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/mm.c.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/secondary.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/features.c.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hwcap.c.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/identity.c.o
 $(O)/kernel/arch/arm64/cpu/builtin.a: $(target-kernel-arch-arm64-cpu)
 target-kernel-arch-arm64 += $(O)/kernel/arch/arm64/cpu/builtin.a
