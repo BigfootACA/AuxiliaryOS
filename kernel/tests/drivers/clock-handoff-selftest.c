@@ -133,6 +133,7 @@ static int clock_handoff_selftest(void)
 	check(test->handle);
 	check(clk_boot_handoff_complete(&test->consumer) == EBUSY);
 	check(clk_set_rate(test->handle, 12000000) == EBUSY);
+	check(!clk_set_rate(test->handle, 6000000));
 	check(!clk_prepare_enable(test->handle));
 	check(!clk_boot_handoff_complete(&test->consumer));
 	check(!clk_set_rate(test->handle, 12000000));
