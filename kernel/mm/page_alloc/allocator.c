@@ -123,6 +123,8 @@ static page*alloc_pages_locked(
 	unsigned order,enum mm_watermark_level level,uint32_t flags,uintn_t max_pfn
 ){
 	unsigned cur,pass,passes=has_bit(flags,MM_ALLOC_MOVABLE)?2U:1U;
+	/* The hotplug pass walks every free block to find none when there is no hotplug memory. */
+	unsigned first=passes==2U&&!mm_page_hotplug_registered()?1U:0U;
 	page*p,*half;
 	list*l;
 	struct page_fault_report report={0};
@@ -138,7 +140,7 @@ static page*alloc_pages_locked(
 		if(free_pages_count<need||free_pages_count-need<mark)return NULL;
 	}else if(free_pages_count<need)return NULL;
 	/* Movable users prefer hotplug memory. Kernel allocations never use it. */
-	for(pass=0;pass<passes;pass++)for(cur=order;cur<MAX_ORDER;cur++)
+	for(pass=first;pass<passes;pass++)for(cur=order;cur<MAX_ORDER;cur++)
 		for(l=free_area[cur].head;l;l=list_next(l)){
 			bool hotplug;
 			p=container_of(l,page,node);

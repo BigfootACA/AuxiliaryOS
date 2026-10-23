@@ -39,6 +39,7 @@ extern struct mm_page_watermarks page_watermarks;
 extern void update_watermarks_locked(void);
 extern page*mm_pfn_to_page_any(uintn_t pfn);
 struct mm_page_hotplug;
+extern bool mm_page_hotplug_registered(void);
 /* Metadata stays allocated after unregister. Geometry alone does not grant
  * visibility or make an offline physical range usable by the allocator. */
 extern size_t mm_page_hotplug_metadata_span(const struct mm_page_hotplug*range,size_t index,size_t limit,page**first);

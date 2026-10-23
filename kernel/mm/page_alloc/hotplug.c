@@ -54,6 +54,11 @@ static uint32_t hotplug_next_section_id;
 static size_t hotplug_metadata_bytes;
 static spinlock hotplug_lock=spinlock_initiator;
 
+/* Sections are never taken back out of the table, so none ever registered means no hotplug page exists. */
+bool mm_page_hotplug_registered(void){
+	return __atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE)!=0;
+}
+
 static page*hotplug_page(const mm_page_hotplug*range,size_t index){
 	return range->chunks[index/MM_HOTPLUG_CHUNK_PAGES]+index%MM_HOTPLUG_CHUNK_PAGES;
 }
