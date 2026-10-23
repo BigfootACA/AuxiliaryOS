@@ -307,7 +307,7 @@ static lv_freetype_outline_t outline_create(
      * Disable AUTOHINT(https://freetype.org/autohinting/hinter.html) to avoid display clipping
      * caused by inconsistent glyph measurement and outline.
      */
-    error = FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP | FT_LOAD_NO_AUTOHINT);
+    error = FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP | FT_LOAD_NO_AUTOHINT | FT_LOAD_NO_HINTING);
     if(error) {
         FT_ERROR_MSG("FT_Load_Glyph", error);
         return NULL;
