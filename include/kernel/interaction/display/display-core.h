@@ -188,6 +188,8 @@ struct display_device{
 	bool layers_managed;
 	bool composing;
 	bool overlay_refreshing;
+	/* Overlays such as the cursor stay off: the primary screen's owner draws the whole picture for now. */
+	bool overlays_held;
 };
 #define HAVE_display_device
 
@@ -220,6 +222,8 @@ extern int display_mode_current(device*dev,size_t*index,display_mode*mode);
 extern int display_mode_set(device*dev,size_t index);
 extern int display_refresh(device*dev);
 extern int display_refresh_area(device*dev,const area*dirty);
+/* Keep overlays such as the cursor off the screen while a boot splash draws it, then show them from the next present. */
+extern int display_hold_overlays(device *dev, bool held);
 /* Compose every visible layer, overlays included, into a buffer of the output's current size; ESTALE if it changed. */
 extern int display_capture(
 	device*dev,void*buffer,size_t buffer_size,

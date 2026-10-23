@@ -69,6 +69,8 @@ typedef struct bootlogo_lockup{
 
 typedef struct bootlogo_splash{
 	device*display;
+	/* The display whose cursor waits until the logo has come to rest. */
+	device*held;
 	/* The screen the last frame went to; another one is drawn afresh. */
 	screen*drawn_on;
 	uint32_t width;
@@ -115,6 +117,21 @@ static void splash_lock_drop(void){
 
 static uint64_t splash_now(void){
 	return sched_is_enabled()?timer_read_milliseconds():0;
+}
+
+/* Windows stay hidden until an interface takes over; the cursor has to be kept off the logo too. */
+static void splash_hold_overlays_locked(device*dev){
+	if(splash.held==dev)return;
+	if(splash.held)(void)display_hold_overlays(splash.held,false);
+	splash.held=display_hold_overlays(dev,true)==0?dev:NULL;
+}
+
+/* The logo is at rest or gone: the next present shows the cursor again. */
+static void splash_release_overlays_locked(void){
+	device*dev=splash.held;
+	if(!dev)return;
+	splash.held=NULL;
+	(void)display_hold_overlays(dev,false);
 }
 
 static color bootlogo_color(uint32_t argb){
@@ -393,6 +410,7 @@ static int splash_attach_locked(device*dev){
 	splash.arts[BOOTLOGO_ART_LOGO].masks=&splash.logo;
 	splash.arts[BOOTLOGO_ART_WORDMARK].masks=&splash.wordmark;
 	splash.display=dev,splash.drawn=false,splash.drawn_on=NULL;
+	if(splash.state<BOOTLOGO_LEFT)splash_hold_overlays_locked(dev);
 	(void)splash_advance_locked(splash_now());
 	return splash_draw_locked();
 }
@@ -444,9 +462,10 @@ static void splash_finish_locked(bool console){
 	screen*scr;
 	if(splash.state==BOOTLOGO_DONE)return;
 	splash.state=BOOTLOGO_DONE;
-	if(splash.display&&(scr=display_get_screen(splash.display))){
-		color fill=console?bootlogo_color(0xFF000000U):bootlogo_color(BOOTLOGO_BACKGROUND);
-		if(screen_fill_screen(scr,fill)==0)(void)screen_flush(scr);
+	splash_release_overlays_locked();
+	/* An interface that took over has drawn its own screen already; the console gets a black one. */
+	if(console&&splash.display&&(scr=display_get_screen(splash.display))){
+		if(screen_fill_screen(scr,bootlogo_color(0xFF000000U))==0)(void)screen_flush(scr);
 		display_put_screen(scr);
 	}
 	splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false;
@@ -492,6 +511,7 @@ static int bootlogo_thread(void*unused){
 		}
 		/* No screen to draw on: time still moves the logo along, so a caller waiting on it returns. */
 		if(splash_advance_locked(now)&&splash.display)(void)splash_draw_locked();
+		if(splash.state>=BOOTLOGO_LEFT)splash_release_overlays_locked();
 		splash_lock_drop();
 		task_msleep(BOOTLOGO_FRAME_MS);
 	}
@@ -530,6 +550,8 @@ int bootlogo_exit(int64_t x,int64_t y,uint32_t side){
 		splash_lock_take();
 		state=splash.state;
 		if(state<BOOTLOGO_LEFT&&waited>=limit)splash.state=state=BOOTLOGO_LEFT;
+		/* The caller shows its window next, with the cursor over it. */
+		if(state>=BOOTLOGO_LEFT)splash_release_overlays_locked();
 		splash_lock_drop();
 		if(state>=BOOTLOGO_LEFT)break;
 	}
@@ -562,6 +584,7 @@ static int bootlogo_display_added(device*dev){
 static int bootlogo_display_removed(device*dev){
 	splash_lock_take();
 	if(splash.display==dev)splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false;
+	if(splash.held==dev)splash.held=NULL;
 	splash_lock_drop();
 	return 0;
 }

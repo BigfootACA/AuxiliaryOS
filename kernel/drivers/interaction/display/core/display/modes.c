@@ -140,6 +140,24 @@ int display_refresh(device*dev){
 	return screen_flush(&display->screen);
 }
 
+/*
+ * While held, composition takes no overlay: a cursor shown before the
+ * splash is done stays off its picture. Released, the overlays come back
+ * with the next present.
+ */
+int display_hold_overlays(device *dev, bool held)
+{
+	display_device *display = display_from_device(dev);
+	uintn_t flags;
+
+	if (unlikely(!display))
+		RET(ENODEV);
+	flags = spinlock_lock_irqsave(&display->layer_lock);
+	display->overlays_held = held;
+	spinlock_unlock_irqrestore(&display->layer_lock, flags);
+	return 0;
+}
+
 int display_refresh_area(device*dev,const area*dirty){
 	screen*scr=display_get_screen(dev);
 	int r;

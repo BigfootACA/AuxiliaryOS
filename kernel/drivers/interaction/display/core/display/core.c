@@ -405,6 +405,7 @@ static int display_snapshot_prepare(
 				r=EFAULT;
 				break;
 			}
+			if(display->overlays_held&&layer->state.overlay)continue;
 			if(!include_all&&!display_layer_intersects_dirty(display,layer,dirty))continue;
 			snapshots[current++].layer=layer;
 		}
