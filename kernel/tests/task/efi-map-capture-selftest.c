@@ -27,7 +27,6 @@ typedef struct capture_fixture{
 	efi_domain*domain;
 	efi_memory_descriptor*map;
 	uintn_t target;
-	uint64_t after_mutation;
 	unsigned attempts;
 	efi_status mutation_status;
 	int ram_status;
@@ -56,7 +55,6 @@ static int mutate_while_emitting(const efi_memory_descriptor*descriptor,size_t i
 		fixture->mutation_status=efi_domain_allocate_pages(fixture->domain,allocate_address,efi_rs_data,1,&address);
 		if(fixture->mutation_status!=EFI_SUCCESS)return EIO;
 		fixture->allocated=true;
-		fixture->after_mutation=mm_inventory_version();
 		memory_map ram={.base=fixture->target,.size=PAGE_SIZE,.type=MEM_HEAP,.flags={.num=MEM_FLAG_RW}};
 		strlcpy(ram.name,"efi-map-capture-emit",sizeof(ram.name));
 		fixture->ram_status=mm_add_phy_mem(&ram);
@@ -212,7 +210,7 @@ static int efi_map_capture_selftest(void){
 	efi_status status=efi_domain_walk_memory_map(fixture.domain,mutate_while_emitting,&fixture,&count,&key);
 	check(status==EFI_SUCCESS,"emitting after capture may allocate memory without invalidating the captured map");
 	check(fixture.attempts==1&&fixture.mutation_status==EFI_SUCCESS,"the emit callback executes once and performs a real typed EFI allocation");
-	check(key<fixture.after_mutation&&!mm_inventory_snapshot_valid(key),"return the validated capture's MapKey rather than a key from after output mutation");
+	check(!efi_domain_map_key_current(fixture.domain,key),"return the validated capture's MapKey rather than a key from after output mutation");
 	check(fixture.ram_status==EBUSY,"RAM preflight refuses an in-use capture buffer without recursive mutex waiting");
 	if(status==EFI_SUCCESS&&count<=CAPTURE_MAP_CAPACITY){
 		const efi_memory_descriptor*entry=covering(fixture.map,count,fixture.target);
@@ -224,7 +222,7 @@ static int efi_map_capture_selftest(void){
 	if(status==EFI_SUCCESS&&count<=CAPTURE_MAP_CAPACITY){
 		const efi_memory_descriptor*entry=covering(fixture.map,count,fixture.target);
 		check(entry&&entry->type==efi_rs_data&&(entry->attribute&EFI_MEMORY_RUNTIME),"the next capture includes the real Runtime Services allocation");
-		check(key>=fixture.after_mutation,"a later successful capture cannot return the earlier pre-mutation key");
+		check(efi_domain_map_key_current(fixture.domain,key),"a later successful capture cannot return the earlier pre-mutation key");
 	}
 	memory_map existing={0};
 	bool found=mm_get_phy_map_item(&existing,MEM_HEAP,0);

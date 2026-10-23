@@ -17,7 +17,7 @@
 #include"../../uefi/domain/physical-map-private.h"
 
 #define MAP_CAPACITY 4096U
-#define EFI_ARENA_TEST_PAGES 512U
+#define EFI_MAP_TEST_BLOCK (UINT64_C(2)*0x100000)
 
 static unsigned passed,failed;
 
@@ -90,40 +90,42 @@ static void check_image(const efi_memory_descriptor*map,size_t count){
 	}
 }
 
-/* A reserved map must not depend on what the host does with its own pages:
+/* Free host RAM is offered a whole aligned block at a time. */
+static bool host_blocks(const efi_memory_descriptor*map,size_t count,const efi_domain_info*info){
+	bool offered=false;
+	for(size_t i=0;i<count;i++){
+		uintn_t start=map[i].physical_start.uintn,end=start+map[i].pages*PAGE_SIZE;
+		if(map[i].type!=efi_conventional_memory||(start<info->physical_start+info->pages*PAGE_SIZE&&info->physical_start<end))continue;
+		if(start%EFI_MAP_TEST_BLOCK||end%EFI_MAP_TEST_BLOCK)return false;
+		offered=true;
+	}
+	return offered;
+}
+
+/* The map must not depend on what the host does with its own pages:
  * loaders retry ExitBootServices only a few times. */
-static void reserved_map(efi_memory_descriptor*map){
-	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
+static void host_activity(efi_domain*domain,efi_memory_descriptor*map){
 	size_t count=0;
 	uintn_t key=0,address=0;
-	check(domain&&!efi_domain_reserve(domain,EFI_ARENA_TEST_PAGES),"create a Runtime with reserved RAM");
-	if(!domain)return;
 	page*host=alloc_page();
 	check(host!=NULL,"allocate a host page");
 	if(host&&read_map(domain,map,&count,&key)){
 		const efi_memory_descriptor*entry=covering(map,count,page_to_phys(host));
-		check(entry&&entry->type==efi_bs_data,"a reserved map reports a used host page as BootServicesData");
-		uintn_t physical=page_to_phys(host);
+		check(entry&&entry->type==efi_bs_data,"a used host page is BootServicesData");
 		free_page(host);
 		host=NULL;
-		check(efi_domain_map_key_current(domain,key),"freeing a host page keeps a reserved MapKey");
+		check(efi_domain_map_key_current(domain,key),"freeing a host page keeps the MapKey");
 		page*other=alloc_page();
-		check(efi_domain_map_key_current(domain,key),"allocating a host page keeps a reserved MapKey");
+		check(efi_domain_map_key_current(domain,key),"allocating a host page keeps the MapKey");
 		uintn_t previous=key;
-		if(read_map(domain,map,&count,&key)){
-			entry=covering(map,count,physical);
-			check(entry&&entry->type==efi_bs_data,"a reserved map reports a free host page as BootServicesData");
-			check(key==previous,"host activity leaves the reserved map and its MapKey unchanged");
-		}
+		if(read_map(domain,map,&count,&key))check(key==previous,"host activity leaves the map and its MapKey unchanged");
 		if(other)free_page(other);
 		check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_loader_data,1,&address)==EFI_SUCCESS,
-			"allocate from the reserved RAM");
-		check(!efi_domain_map_key_current(domain,key),"a Runtime allocation invalidates a reserved MapKey");
+			"allocate from free host RAM");
+		check(!efi_domain_map_key_current(domain,key),"a Runtime allocation invalidates the MapKey");
 		if(address)(void)efi_domain_free_pages(domain,address,1);
 	}
 	if(host)free_page(host);
-	(void)efi_domain_destroy(domain);
-	efi_domain_unref(domain);
 }
 
 static int efi_memory_map_selftest(void){
@@ -155,6 +157,7 @@ static int efi_memory_map_selftest(void){
 	uint64_t conventional=0;
 	for(size_t i=0;i<count;i++)if(map[i].type==efi_conventional_memory)conventional+=map[i].pages;
 	check(conventional>info.pages,"genuine free managed host RAM is available beyond the Runtime's initial pool");
+	check(host_blocks(map,count,&info),"free host RAM is offered as whole aligned blocks");
 	entry=covering(map,count,other.physical_start);
 	check(entry&&entry->type==efi_reserved_memory_type,"another Runtime's free physical pool cannot be allocated by this Runtime");
 	entry=covering(map,count,page_to_phys(kernel));
@@ -178,7 +181,7 @@ static int efi_memory_map_selftest(void){
 	if(read_map(domain,map,&count,&key)){
 		entry=covering(map,count,physical);
 		check(entry&&entry->type==efi_bs_data,"a non-executable host user page is BootServicesData");
-		check(key!=previous,"host mapping permission changes invalidate EFI MapKey");
+		check(key==previous,"host mapping permission changes keep the MapKey");
 	}
 	check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_bs_code,1,&address)==EFI_SUCCESS,"allocate explicitly typed boot-service code");
 	previous=key;
@@ -197,17 +200,12 @@ static int efi_memory_map_selftest(void){
 	previous=key;
 	check(efi_domain_free_pages(domain,address,1)==EFI_SUCCESS,"release the explicitly allocated page");
 	if(read_map(domain,map,&count,&key))check(key!=previous,"page release invalidates the prior MapKey");
-	bool stable_query=false;
-	for(unsigned attempt=0;attempt<8&&!stable_query;attempt++){
-		uint64_t before=mm_inventory_version();
-		if(!read_map(domain,map,&count,&key))break;
-		uint64_t after=mm_inventory_version();
-		if(before==after&&key==before)stable_query=true;
-	}
-	check(stable_query,"an unchanged whole-machine query preserves its exact MapKey without allocating scratch");
+	previous=key;
+	if(read_map(domain,map,&count,&key))
+		check(key==previous&&efi_domain_map_key_current(domain,key),"an unchanged whole-machine query preserves its exact MapKey");
 	check(efi_domain_get_memory_map(domain,map,NULL,&key)==EFI_INVALID_PARAMETER,"reject a missing map size output");
 	check(efi_domain_get_memory_map(NULL,map,&count,&key)==EFI_INVALID_PARAMETER,"reject a missing EFI Runtime");
-	reserved_map(map);
+	host_activity(domain,map);
 done:
 	free_page(kernel);
 	mm_unref(user);

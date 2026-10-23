@@ -8,7 +8,6 @@
 
 #define EFI_ARENA_RECORDS_PER_CHUNK (PAGE_SIZE/sizeof(efi_page_record))
 #define EFI_ARENA_GROWTH_PAGES 256U
-#define EFI_ARENA_RESERVE_PAGES 16384U
 
 typedef struct efi_memory_arena{
 	list node;

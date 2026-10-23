@@ -8,20 +8,31 @@
 #include<kernel/core/kexec.h>
 #include<kernel/firmware/efi-rt.h>
 
+/* Host RAM the host is not using, kept as a run of its own until it is cut into blocks. */
+#define EFI_MAP_HOST_FREE efi_max_memory_type
+/*
+ * Free host RAM is offered a whole aligned block at a time; what is left of a
+ * free run goes as BootServicesData with the host pages around it. The host's
+ * pages are scattered through RAM: page by page the map runs to thousands of
+ * descriptors, where a boot library keeps room for a few hundred.
+ */
+#define EFI_MAP_HOST_BLOCK (UINT64_C(2)*0x100000)
+
 typedef struct map_builder{
 	efi_memory_map_emit emit;
 	void*data;
+	/* The run being collected, and the descriptor output grows. */
 	efi_memory_descriptor pending;
+	efi_memory_descriptor merged;
 	size_t count;
 	int error;
-	bool reserved;
-	/* A reserved map is kept for later calls; NULL once that fails. */
+	/* The map is kept for later calls under its key; NULL once that fails. */
 	efi_memory_descriptor*kept;
 	size_t kept_capacity;
 }map_builder;
 
 static void keep(map_builder*builder,const efi_memory_descriptor*descriptor){
-	if(!builder->reserved||!builder->kept)return;
+	if(!builder->kept)return;
 	if(builder->count==builder->kept_capacity){
 		size_t capacity=builder->kept_capacity*2;
 		efi_memory_descriptor*grown=realloc(builder->kept,capacity*sizeof(*grown));
@@ -36,22 +47,58 @@ static void keep(map_builder*builder,const efi_memory_descriptor*descriptor){
 	builder->kept[builder->count]=*descriptor;
 }
 
-static void flush_pending(map_builder*builder){
-	if(builder->emit)builder->error=builder->emit(&builder->pending,builder->count,builder->data);
-	keep(builder,&builder->pending);
+static bool extends(const efi_memory_descriptor*run,const efi_memory_descriptor*descriptor){
+	return run->pages&&run->type==descriptor->type&&run->attribute==descriptor->attribute&&
+		run->physical_start.uintn+run->pages*PAGE_SIZE==descriptor->physical_start.uintn;
+}
+
+static void flush_merged(map_builder*builder){
+	if(builder->emit)builder->error=builder->emit(&builder->merged,builder->count,builder->data);
+	keep(builder,&builder->merged);
 	builder->count++;
+}
+
+static void merge(map_builder*builder,const efi_memory_descriptor*descriptor){
+	if(builder->error)return;
+	if(extends(&builder->merged,descriptor)){
+		builder->merged.pages+=descriptor->pages;
+		return;
+	}
+	if(builder->merged.pages)flush_merged(builder);
+	builder->merged=*descriptor;
+}
+
+static void flush_pending(map_builder*builder){
+	const efi_memory_descriptor*run=&builder->pending;
+	if(run->type!=EFI_MAP_HOST_FREE){
+		merge(builder,run);
+		return;
+	}
+	uint64_t start=run->physical_start.uintn,end=start+run->pages*PAGE_SIZE;
+	uint64_t first=round_up(start,EFI_MAP_HOST_BLOCK),last=end&~(EFI_MAP_HOST_BLOCK-1);
+	if(first>=last)first=last=end;
+	const efi_memory_descriptor parts[]={
+		{.type=efi_bs_data,.physical_start.uintn=start,.pages=(first-start)/PAGE_SIZE,.attribute=run->attribute},
+		{.type=efi_conventional_memory,.physical_start.uintn=first,.pages=(last-first)/PAGE_SIZE,.attribute=run->attribute},
+		{.type=efi_bs_data,.physical_start.uintn=last,.pages=(end-last)/PAGE_SIZE,.attribute=run->attribute},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(parts);i++)if(parts[i].pages)merge(builder,&parts[i]);
 }
 
 static void append(map_builder*builder,const efi_memory_descriptor*descriptor){
 	efi_memory_descriptor*pending=&builder->pending;
 	if(builder->error)return;
-	if(pending->pages&&pending->type==descriptor->type&&pending->attribute==descriptor->attribute&&
-		pending->physical_start.uintn+pending->pages*PAGE_SIZE==descriptor->physical_start.uintn){
+	if(extends(pending,descriptor)){
 		pending->pages+=descriptor->pages;
 		return;
 	}
 	if(pending->pages)flush_pending(builder);
 	*pending=*descriptor;
+}
+
+static void finish(map_builder*builder){
+	if(!builder->error&&builder->pending.pages)flush_pending(builder);
+	if(!builder->error&&builder->merged.pages)flush_merged(builder);
 }
 
 static efi_status replay(efi_domain*domain,efi_memory_map_emit emit,void*data,size_t*count){
@@ -97,9 +144,9 @@ static void owned_page(efi_memory_descriptor*descriptor,efi_memory_type type,uin
 	if(type==efi_rs_code||type==efi_rs_data)descriptor->attribute|=EFI_MEMORY_RUNTIME;
 }
 
-static efi_memory_type host_page(const map_builder*builder,const memory_map*range,mm_physical_use use,bool reserved){
+static efi_memory_type host_page(const memory_map*range,mm_physical_use use,bool reserved){
 	if(reserved)return efi_reserved_memory_type;
-	if(range->type==MEM_HEAP&&use==MM_PHYSICAL_FREE)return builder->reserved?efi_bs_data:efi_conventional_memory;
+	if(range->type==MEM_HEAP&&use==MM_PHYSICAL_FREE)return EFI_MAP_HOST_FREE;
 	if(range->type==MEM_HEAP&&use==MM_PHYSICAL_UNMANAGED)return efi_reserved_memory_type;
 	/* Host pages are all reclaimed at ExitBootServices. One type keeps the
 	 * map short: a boot library may hold only a few hundred descriptors. */
@@ -145,21 +192,21 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 			descriptor.attribute=EFI_MEMORY_WB;
 			if(!image_range&&range->type==MEM_HEAP&&page->use==MM_PHYSICAL_FREE&&!page->overlaid){
 				while(i+run<count&&pages[i+run].use==MM_PHYSICAL_FREE&&!pages[i+run].overlaid)run++;
-				descriptor.type=builder->reserved?efi_bs_data:efi_conventional_memory;
+				descriptor.type=EFI_MAP_HOST_FREE;
 			}else if(image_range){
 				uint32_t prot=page->prot;
 				efi_memory_type type=page->type;
 				if(efi_kernel_image_page(physical,&type,&prot)||page->overlaid)owned_page(&descriptor,type,prot);
-				else descriptor.type=host_page(builder,range,page->use,kexec_physical_reserved(physical));
+				else descriptor.type=host_page(range,page->use,kexec_physical_reserved(physical));
 			}else if(page->overlaid){
 				while(i+run<count&&pages[i+run].overlaid&&pages[i+run].type==page->type&&pages[i+run].prot==page->prot)run++;
 				owned_page(&descriptor,page->type,page->prot);
 			}else{
 				bool reserved=false;
 				size_t span=kexec_physical_reserved_extent(physical,(uint64_t)(count-i)*PAGE_SIZE,&reserved)/PAGE_SIZE;
-				descriptor.type=host_page(builder,range,page->use,reserved);
+				descriptor.type=host_page(range,page->use,reserved);
 				while(run<span&&!pages[i+run].overlaid&&!(range->type==MEM_HEAP&&pages[i+run].use==MM_PHYSICAL_FREE)&&
-					host_page(builder,range,pages[i+run].use,reserved)==descriptor.type)run++;
+					host_page(range,pages[i+run].use,reserved)==descriptor.type)run++;
 			}
 			descriptor.pages=run;
 			append(builder,&descriptor);
@@ -170,18 +217,18 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 	}
 }
 
-/* A reserved map reports host pages as one type whatever the host does with
- * them, so only Runtime page ownership and new handoff reservations change
- * it. Host allocations between GetMemoryMap and ExitBootServices keep its key. */
-static uint64_t reserved_key(efi_domain*domain){
-	(void)domain;
+/*
+ * The key follows the Runtimes' page ownership and new handoff reservations
+ * only. What the host does with its own pages leaves it alone: they all go to
+ * the OS at ExitBootServices, and a page offered as free that the host takes
+ * in between is moved out of the way when a loader asks for it by address.
+ */
+static uint64_t map_key(void){
 	return efi_inventory_generation()^(kexec_reserved_generation()<<48);
 }
 
 bool efi_domain_map_key_current(efi_domain*domain,uintn_t key){
-	if(!domain)return false;
-	if(domain->reserved_map)return key==reserved_key(domain);
-	return mm_inventory_snapshot_valid(key);
+	return domain&&key==map_key();
 }
 
 efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit,void*data,size_t*count,uintn_t*key){
@@ -198,8 +245,8 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			status=EFI_ABORTED;
 			break;
 		}
-		uint64_t stable=domain->reserved_map?reserved_key(domain):0;
-		if(domain->reserved_map&&domain->map_cache&&domain->map_cache_key==stable){
+		uint64_t stable=map_key();
+		if(domain->map_cache&&domain->map_cache_key==stable){
 			/* Scanning every RAM page takes a loader's GetMemoryMap ~100ms. */
 			status=replay(domain,emit,data,count);
 			if(status==EFI_SUCCESS)*key=stable;
@@ -210,26 +257,22 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			continue;
 		}
 		int captured=efi_map_capture(domain,&ranges);
-		uint64_t version=guard.version;
 		mm_inventory_capture_end(&guard);
-		if(domain->reserved_map){
-			/* The key must name exactly the Runtime state this capture saw. */
-			if(!captured&&reserved_key(domain)!=stable){
-				task_yield();
-				continue;
-			}
-			version=stable;
+		/* The key must name exactly the Runtime state this capture saw. */
+		if(!captured&&map_key()!=stable){
+			task_yield();
+			continue;
 		}
 		if(captured){
 			status=captured==EINVAL?EFI_INVALID_PARAMETER:EFI_OUT_OF_RESOURCES;
 			break;
 		}
 		/* Formatting and output may change memory. This map and key describe the locked capture. */
-		map_builder builder={.emit=emit,.data=data,.reserved=domain->reserved_map};
-		if(builder.reserved&&(builder.kept=malloc(64*sizeof(*builder.kept))))builder.kept_capacity=64;
+		map_builder builder={.emit=emit,.data=data};
+		if((builder.kept=malloc(64*sizeof(*builder.kept))))builder.kept_capacity=64;
 		efi_map_capture_cursor cursor={.chunk=efi_map_snapshot_chunks};
 		for(size_t i=0;i<ranges&&!builder.error;i++)scan_range(&builder,&efi_map_snapshot_ranges[i],&cursor);
-		if(!builder.error&&builder.pending.pages)flush_pending(&builder);
+		finish(&builder);
 		if(builder.error){
 			free(builder.kept);
 			status=EFI_INVALID_PARAMETER;
@@ -239,10 +282,10 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			free(domain->map_cache);
 			domain->map_cache=builder.kept;
 			domain->map_cache_count=builder.count;
-			domain->map_cache_key=version;
+			domain->map_cache_key=stable;
 		}
 		*count=builder.count;
-		*key=version;
+		*key=stable;
 		status=EFI_SUCCESS;
 		break;
 	}

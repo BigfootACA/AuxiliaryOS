@@ -173,10 +173,8 @@ struct efi_domain{
 	size_t active;
 	bool registered;
 	bool inventoried;
-	/* Host free RAM is not offered: it can vanish before AllocateAddress. */
-	bool reserved_map;
-	/* The last reserved map under efi_map_snapshot_lock, valid while its
-	 * key is current: host activity never changes a reserved map. */
+	/* The last map under efi_map_snapshot_lock, valid while its key is
+	 * current: what the host does with its own pages never changes it. */
 	efi_memory_descriptor*map_cache;
 	size_t map_cache_count;
 	uint64_t map_cache_key;

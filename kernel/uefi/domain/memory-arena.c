@@ -61,13 +61,11 @@ static void destroy_arena(efi_memory_arena*arena){
 	mm_slab_free(arena);
 }
 
-static efi_status grow_locked(
-	efi_domain*domain,efi_allocate_type allocation,size_t pages,uintn_t address,uintn_t minimum,efi_arena_view*view
-){
+efi_status efi_arena_grow_locked(efi_domain*domain,efi_allocate_type allocation,size_t pages,uintn_t address,efi_arena_view*view){
 	if(!pages||pages>SIZE_MAX/PAGE_SIZE)return EFI_OUT_OF_RESOURCES;
 	mm_page_range_request request={
 		.pages=pages,
-		.minimum=MAX((uintn_t)VIRT_USER_START,minimum),
+		.minimum=VIRT_USER_START,
 		.maximum=VIRT_USER_END-1,
 		.alignment_pages=1,
 		.policy=MM_PAGE_RANGE_FIRST,
@@ -128,49 +126,6 @@ static efi_status grow_locked(
 fail:
 	destroy_arena(arena);
 	return EFI_OUT_OF_RESOURCES;
-}
-
-efi_status efi_arena_grow_locked(efi_domain*domain,efi_allocate_type allocation,size_t pages,uintn_t address,efi_arena_view*view){
-	return grow_locked(domain,allocation,pages,address,0,view);
-}
-
-/* RAM below 4 GiB stays with the host: 32-bit scanout buffers and low
- * configuration tables are allocated from it on demand. */
-#define EFI_RESERVE_ALL_MINIMUM UINT64_C(0x100000000)
-
-int efi_domain_reserve(efi_domain*domain,size_t pages){
-	size_t chunk=EFI_ARENA_RESERVE_PAGES;
-	int r=0;
-	if(!domain||!pages)return EINVAL;
-	bool all=pages==EFI_DOMAIN_RESERVE_ALL;
-	mutex_lock_uninterruptible(&domain->lock);
-	if(domain->state!=EFI_DOMAIN_LIVE)r=ECANCELED;
-	while(!r&&pages){
-		efi_arena_view view;
-		if(all){
-			/* Arena records come from host RAM too: recount every round. */
-			size_t free=mm_page_free_count();
-			if(free<=EFI_DOMAIN_HOST_MARGIN_PAGES+EFI_ARENA_GROWTH_PAGES)break;
-			pages=free-EFI_DOMAIN_HOST_MARGIN_PAGES;
-		}
-		size_t want=MIN(chunk,pages);
-		uintn_t minimum=all?(uintn_t)EFI_RESERVE_ALL_MINIMUM:0;
-		if(grow_locked(domain,allocate_any_pages,want,0,minimum,&view)!=EFI_SUCCESS){
-			/* Fall back to smaller runs on fragmented memory. */
-			if(want>EFI_ARENA_GROWTH_PAGES)chunk=want/2;
-			else if(all)break;
-			else r=ENOMEM;
-			continue;
-		}
-		view.extra->retained=true;
-		pages-=MIN(pages,view.pages);
-	}
-	if(!r){
-		domain->reserved_map=true;
-		domain->memory_generation++;
-	}
-	mutex_unlock(&domain->lock);
-	return r;
 }
 
 void efi_arenas_discard_empty_locked(efi_domain*domain){
