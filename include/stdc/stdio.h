@@ -65,6 +65,8 @@ extern int fgetc(FILE*stream);
 extern int getc(FILE*stream);
 extern int getchar(void);
 extern int fputs(const char*restrict text,FILE*restrict stream);
+extern int fputc(int character,FILE*stream);
+extern int putc(int character,FILE*stream);
 extern int ungetc(int character,FILE*stream);
 extern ssize_t getdelim(
 	char**restrict buffer,size_t*restrict size,int delimiter,FILE*restrict stream

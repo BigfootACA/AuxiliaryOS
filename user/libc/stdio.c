@@ -207,6 +207,13 @@ int ungetc(int character,FILE*stream){
 	return result;
 }
 
+int fputc(int character,FILE*stream){
+	unsigned char value=(unsigned char)character;
+	return fwrite(&value,1,1,stream)==1?(int)value:EOF;
+}
+
+int putc(int character,FILE*stream){ return fputc(character,stream); }
+
 int fputs(const char*restrict text,FILE*restrict stream){
 	size_t length;
 	if(!text){errno=EINVAL;return EOF;}

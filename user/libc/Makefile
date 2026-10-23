@@ -36,6 +36,7 @@ target-user-libc-so += $(O)/user/libc/system.c.o
 target-user-libc-so += $(O)/user/libc/kexec.c.o
 target-user-libc-so += $(O)/user/libc/convert.c.o
 target-user-libc-so += $(O)/user/libc/getopt.c.o
+target-user-libc-so += $(O)/user/libc/intl.c.o
 target-user-libc-so += $(O)/user/libc/main.c.o
 target-user-libc-so += $(O)/libc/builtin.a
 target-user-libc-so += $(O)/libs/stb/builtin.a
