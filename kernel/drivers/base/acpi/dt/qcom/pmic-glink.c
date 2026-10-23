@@ -229,7 +229,7 @@ static void ucsi_add(aml_bytes*scope,acpi_dt_context*context){
 	aml_gen_current_resources(&device,&resources);
 	aml_bytes_free(&resources);
 	aml_gen_operation_region(&device,UCSI_MAILBOX_REGION,0,mailbox,UCSI_MAILBOX_SIZE);
-	aml_gen_field_units(&device,UCSI_MAILBOX_REGION,AML_FIELD_ACCESS_BYTE|AML_FIELD_LOCK,ucsi_mailbox,ARRAY_SIZE(ucsi_mailbox));
+	aml_gen_field_units(&device,UCSI_MAILBOX_REGION,AML_FIELD_ACCESS_BYTE,ucsi_mailbox,ARRAY_SIZE(ucsi_mailbox));
 	ucsi_add_transfer_buffer(&device,UCSI_DEVICE_BUFFER);
 	ucsi_add_transfer_method(&device,UCSI_WRITE_METHOD,true);
 	ucsi_add_transfer_method(&device,UCSI_READ_METHOD,false);
