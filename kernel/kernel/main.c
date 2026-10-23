@@ -31,6 +31,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/firmware/efi-rt.h>
+#include<kernel/firmware/firmware.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
@@ -142,6 +143,7 @@ static void kernel_init_devices(void){
 	PANIC_IF(memdev_init()!=0,"initialize memory devices failed: %s",strerr);
 	PANIC_IF(tty_init()!=0,"initialize tty devices failed: %s",strerr);
 	PANIC_IF(devtmpfs_init()!=0,"mount devtmpfs failed: %s",strerr);
+	firmware_root_ready();
 
 	// retry devices that deferred on firmware only the initramfs provides
 	device_probe_all();

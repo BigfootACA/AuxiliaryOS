@@ -25,8 +25,18 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/firmware/firmware.h>
 #include<kernel/mm/memory.h>
+#include<kernel/task/sync.h>
 
 static char firmware_custom_path[FILE_PATH_MAX];
+static completion firmware_root=completion_initiator("firmware-root");
+
+void firmware_root_ready(void){
+	complete_all(&firmware_root);
+}
+
+int firmware_root_wait(void){
+	return wait_for_completion(&firmware_root);
+}
 
 REGISTER_CMDLINE(firmware_class_path){
 	.key="firmware_class.path=",

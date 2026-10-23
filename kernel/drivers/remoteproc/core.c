@@ -273,7 +273,8 @@ static int remoteproc_handoff_online(device_handoff_offline*hook){
 
 static int remoteproc_autoboot(void*argument){
 	remoteproc*rproc=argument;
-	int r=remoteproc_boot(rproc);
+	int r=firmware_root_wait();
+	if(!r)r=remoteproc_boot(rproc);
 	if(!r){
 		dev_info(rproc->dev,"remote processor %s is running",rproc->name);
 		return 0;

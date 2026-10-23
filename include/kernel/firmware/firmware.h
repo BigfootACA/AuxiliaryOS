@@ -51,4 +51,8 @@ extern int request_firmware_into_buf_relative(
 );
 extern void release_firmware(const firmware*fw);
 
+/* Probes run before the root filesystem exists; tasks started from them wait for it here. */
+extern void firmware_root_ready(void);
+extern int firmware_root_wait(void);
+
 #endif
