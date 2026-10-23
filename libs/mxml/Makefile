@@ -1,0 +1,22 @@
+# Mini-XML 3.3 as simple-init carries it, unmodified but for config.h and
+# construct.h, as a shared library for userspace.
+
+target-libs-mxml := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/libs/mxml/mxml-*.c)))
+
+target-flags-libs-mxml += \
+	-fPIC \
+	-DUSER \
+	-I$(TOPDIR)/libs/mxml \
+	-Wno-unused-parameter \
+	-Wno-sign-compare \
+	-Wno-implicit-fallthrough
+# Reading a file keeps a 4 KiB buffer on the stack (thread default 256 KiB),
+# so like stb's GIF loader it is built outside LTO with a matching stack bound.
+target-flags-libs-mxml += -fno-lto -Werror=stack-usage=16384
+
+target-flags-user-libmxml.so += \
+	-Wl,-soname,libmxml.so \
+	-Wl,--hash-style=sysv
+
+$(O)/user/libmxml.so: $(target-libs-mxml) $(O)/user/libc.so
+target-user += $(O)/user/libmxml.stripped.so
