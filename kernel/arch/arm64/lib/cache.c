@@ -17,6 +17,45 @@
 
 extern void arm64_cache_wb_inv_range(uintn_t first,uintn_t end,uintn_t line);
 
+#define CTR_IMINLINE 0xfUL
+#define CTR_DMINLINE (0xfUL<<16)
+#define CTR_IDC      (1UL<<28)
+#define CTR_DIC      (1UL<<29)
+
+/*
+ * CTR_EL0 as the whole system sees it. A hypervisor may trap every read of
+ * the register, and the page table code maintains a line per descriptor it
+ * writes, so it is read once per CPU and folded in here: the smallest line
+ * sizes, and IDC/DIC only where every CPU reports them. Bit 31 is RES1, so a
+ * folded value is never zero.
+ */
+static uintn_t cache_type;
+
+static uintn_t cache_type_fold(uintn_t sys,uintn_t own){
+	if(!sys)return own;
+	if((own&CTR_IMINLINE)<(sys&CTR_IMINLINE))sys=(sys&~CTR_IMINLINE)|(own&CTR_IMINLINE);
+	if((own&CTR_DMINLINE)<(sys&CTR_DMINLINE))sys=(sys&~CTR_DMINLINE)|(own&CTR_DMINLINE);
+	return sys&(own|~(CTR_IDC|CTR_DIC));
+}
+
+void arm_cache_type_note(void){
+	uintn_t own=arm_read_cache_info(),old=__atomic_load_n(&cache_type,__ATOMIC_RELAXED);
+	while(!__atomic_compare_exchange_n(&cache_type,&old,cache_type_fold(old,own),true,__ATOMIC_RELAXED,__ATOMIC_RELAXED));
+}
+
+static uintn_t cache_type_get(void){
+	uintn_t type=__atomic_load_n(&cache_type,__ATOMIC_RELAXED);
+	if(unlikely(!type)){
+		arm_cache_type_note();
+		type=__atomic_load_n(&cache_type,__ATOMIC_RELAXED);
+	}
+	return type;
+}
+
+static uintn_t data_line(void){return 4<<((cache_type_get()&CTR_DMINLINE)>>16);}
+
+static uintn_t ins_line(void){return 4<<(cache_type_get()&CTR_IMINLINE);}
+
 typedef void(*line_op)(uintn_t);
 static void do_cache(void*start,uintn_t len,line_op op,uintn_t line){
 	uintn_t align=line-1,aligned,end=(uintn_t)start+len;
@@ -29,25 +68,29 @@ static void do_cache(void*start,uintn_t len,line_op op,uintn_t line){
 }
 
 void cache_inv_ins(void*addr,size_t len){
+	uintn_t type=cache_type_get();
 	mem_barrier();
-	do_cache(addr,len,arm_clean_data_cache_to_pou_by_mva,arm_data_cache_line_length());
-	do_cache(addr,len,arm_inv_ins_cache_to_pou_by_mva,arm_ins_cache_line_length());
+	/* IDC: data writes are already visible to instruction fetch at the PoU. */
+	if(type&CTR_IDC)arm_data_sync_barrier();
+	else do_cache(addr,len,arm_clean_data_cache_to_pou_by_mva,data_line());
+	/* DIC: instruction fetch is coherent, there is no stale line to drop. */
+	if(!(type&CTR_DIC))do_cache(addr,len,arm_inv_ins_cache_to_pou_by_mva,ins_line());
 	arm_ins_sync_barrier();
 }
 
 void cache_inv_data(void*addr,size_t len){
 	mem_barrier();
-	do_cache(addr,len,arm_inv_data_cache_by_mva,arm_data_cache_line_length());
+	do_cache(addr,len,arm_inv_data_cache_by_mva,data_line());
 }
 
 void cache_wb_inv_data(void*addr,size_t len){
 	mem_barrier();
-	uintn_t line=arm_data_cache_line_length();
+	uintn_t line=data_line();
 	uintn_t first=(uintn_t)addr&~(line-1),end=(uintn_t)addr+len;
 	arm64_cache_wb_inv_range(first,end,line);
 }
 
 void cache_wb_data(void*addr,size_t len){
 	mem_barrier();
-	do_cache(addr,len,arm_clean_data_cache_by_mva,arm_data_cache_line_length());
+	do_cache(addr,len,arm_clean_data_cache_by_mva,data_line());
 }

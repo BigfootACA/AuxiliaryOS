@@ -30,6 +30,7 @@ extern void arm_inv_tlb_local_el1(void);
 extern uintn_t arm_read_actlr(void);
 extern uintn_t arm_read_daif(void);
 extern uintn_t arm_read_cache_info(void);
+extern void arm_cache_type_note(void);
 extern uintn_t arm_read_cnt_hctl(void);
 extern uintn_t arm_read_cpacr(void);
 extern uintn_t arm_read_hcr(void);
