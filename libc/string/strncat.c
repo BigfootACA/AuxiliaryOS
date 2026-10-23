@@ -6,9 +6,9 @@
 
 char*__strncat_fallback(char*d,const char*s,size_t n){
 	if(unlikely(!d||!s))return NULL;
-	char*a=d;
-	d+=strlen(d);
-	while(n&&*s)n--,*d++=*s++;
-	*d++=0;
-	return a;
+	char*end=d+strlen(d);
+	size_t len=strnlen(s,n);
+	memcpy(end,s,len);
+	end[len]=0;
+	return d;
 }

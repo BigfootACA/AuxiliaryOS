@@ -25,6 +25,17 @@ void*__memset_fallback(void*dest,int c,size_t n){
 	v.uint64=BITFILL64((uint64_t)c);
 	while(n>0){
 		#if defined(HAVE_uint64_t)
+		if((d.n%p64)==0&&n>=4*p64){
+			// a long aligned run: test the alignment once, not per element
+			do{
+				d.uint64[0]=v.uint64;
+				d.uint64[1]=v.uint64;
+				d.uint64[2]=v.uint64;
+				d.uint64[3]=v.uint64;
+				n-=4*p64,d.n+=4*p64;
+			}while(n>=4*p64);
+			continue;
+		}
 		if((d.n%p64)==0&&n>=p64){
 			*d.uint64=v.uint64,n-=p64,d.n+=p64;
 			continue;

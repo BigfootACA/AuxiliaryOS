@@ -5,12 +5,14 @@
 #include<string.h>
 
 void*__memmem_fallback(const void*h,size_t hl,const void*n,size_t nl){
-	char*s=(void*)h,*p=(void*)n;
+	const char*s=h,*p=n,*last;
 	if(unlikely(!h||!n))return NULL;
-	if(unlikely(nl==0))return s;
+	if(unlikely(nl==0))return (void*)s;
 	if(unlikely(hl<nl))return NULL;
-	for(;s<=(char*)h+hl-nl;s++)
-		if(*s==*p&&memcmp(s+1,p+1,nl-1)==0)
-			return s;
+	// memchr finds each place the needle could start; only those are compared
+	for(last=s+hl-nl;s<=last;s++){
+		if(!(s=memchr(s,*p,(size_t)(last-s)+1)))return NULL;
+		if(memcmp(s+1,p+1,nl-1)==0)return (void*)s;
+	}
 	return NULL;
 }

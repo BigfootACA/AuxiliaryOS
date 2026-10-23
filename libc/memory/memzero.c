@@ -26,6 +26,17 @@ void*__memzero_fallback(void*dest,size_t n){
 	d.ptr=dest;
 	while(n>0){
 		#if defined(HAVE_uint128_t)
+		if((d.n%p128)==0&&n>=4*p128){
+			// a long aligned run: test the alignment once, not per element
+			do{
+				d.uint128[0]=0;
+				d.uint128[1]=0;
+				d.uint128[2]=0;
+				d.uint128[3]=0;
+				n-=4*p128,d.n+=4*p128;
+			}while(n>=4*p128);
+			continue;
+		}
 		if((d.n%p128)==0&&n>=p128){
 			*d.uint128=0,n-=p128,d.n+=p128;
 			continue;
