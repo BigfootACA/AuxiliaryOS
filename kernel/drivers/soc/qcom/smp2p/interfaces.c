@@ -336,6 +336,62 @@ static int smp2p_parse_binding(qcom_smp2p*smp2p){
 	return 0;
 }
 
+static int smp2p_handoff_prepare(device_handoff_participant*participant,void**prepared){
+	qcom_smp2p*smp2p=participant->context;
+	uint8_t*in=smp2p->in,*out=smp2p->out;
+	*prepared=smp2p;
+	if(out)dev_info(
+		smp2p->dev,"handoff: outbound v%u features %#x flags %#x, inbound v%u features %#x flags %#x",
+		mmio_read8(out+SMP2P_VERSION_OFFSET),smp2p_read_le24(out+SMP2P_FEATURES_OFFSET),
+		smp2p_read_le32(out+SMP2P_FLAGS_OFFSET),in?mmio_read8(in+SMP2P_VERSION_OFFSET):0U,
+		in?smp2p_read_le24(in+SMP2P_FEATURES_OFFSET):0U,in?smp2p_read_le32(in+SMP2P_FLAGS_OFFSET):0U
+	);
+	return 0;
+}
+
+static int smp2p_handoff_drain(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+	return 0;
+}
+
+static void smp2p_handoff_rollback(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+static void smp2p_handoff_release(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+/*
+ * A header both sides once negotiated makes the next OS resume the edge and
+ * wait for a restart handshake that a freshly booted remote never answers.
+ * The outbound item is left unwritten, as a cold boot leaves it, so the
+ * next OS negotiates anew.
+ */
+static int smp2p_handoff_stop(device_handoff_participant*participant,void*prepared){
+	qcom_smp2p*smp2p=prepared;
+	(void)participant;
+	if(!smp2p||!smp2p->out)return 0;
+	mmio_write8(smp2p->out+SMP2P_VERSION_OFFSET,0);
+	mem_barrier();
+	smp2p_write_le24(smp2p->out+SMP2P_FEATURES_OFFSET,0);
+	smp2p_write_le16(smp2p->out+SMP2P_VALID_ENTRIES_OFFSET,0);
+	smp2p_write_le32(smp2p->out+SMP2P_FLAGS_OFFSET,0);
+	mem_barrier();
+	return 0;
+}
+
+static const device_handoff_ops smp2p_handoff_ops={
+	.prepare=smp2p_handoff_prepare,
+	.drain=smp2p_handoff_drain,
+	.rollback=smp2p_handoff_rollback,
+	.release=smp2p_handoff_release,
+	.stop=smp2p_handoff_stop,
+};
+
 static int qcom_smp2p_probe(device*dev){
 	qcom_smp2p*smp2p;
 	int r;
@@ -360,6 +416,14 @@ static int qcom_smp2p_probe(device*dev){
 	if((r=smp2p_register_parent(smp2p))!=0)goto fail;
 	__atomic_store_n(&smp2p->removing,false,__ATOMIC_RELEASE);
 	if((r=smp2p_kick(smp2p))!=0)goto fail;
+	smp2p->handoff=(device_handoff_participant){
+		.name=dev->id,
+		.ops=&smp2p_handoff_ops,
+		.context=smp2p,
+		.phase=DEVICE_HANDOFF_PRODUCER,
+	};
+	if((r=device_handoff_register(&smp2p->handoff))!=0)goto fail;
+	smp2p->handoff_registered=true;
 	dev_info(
 		dev,"Qualcomm SMP2P %u -> %u, %u inbound, %u outbound",
 		smp2p->local_pid,smp2p->remote_pid,smp2p->inbound_count,smp2p->outbound_count
@@ -376,7 +440,11 @@ static int qcom_smp2p_remove(device*dev){
 	if(unlikely(!smp2p))return EINVAL;
 	if(__atomic_exchange_n(&smp2p->removing,true,__ATOMIC_ACQ_REL))
 		return EBUSY;
-	if((r=smp2p_unregister_parent(smp2p))!=0)goto restore;
+	if(smp2p->handoff_registered){
+		if((r=device_handoff_unregister(&smp2p->handoff))!=0)goto restore;
+		smp2p->handoff_registered=false;
+	}
+	if((r=smp2p_unregister_parent(smp2p))!=0)goto restore_handoff;
 	for(smp2p_entry*entry=smp2p->entries;entry;entry=entry->next)
 		if(entry->gpio.registered&&(r=gpiochip_remove(&entry->gpio))!=0)
 			goto restore_interfaces;
@@ -408,6 +476,8 @@ static int qcom_smp2p_remove(device*dev){
 	return 0;
 restore_interfaces:
 	smp2p_restore_interfaces(smp2p);
+restore_handoff:
+	if(!smp2p->handoff_registered&&device_handoff_register(&smp2p->handoff)==0)smp2p->handoff_registered=true;
 restore:
 	__atomic_store_n(&smp2p->removing,false,__ATOMIC_RELEASE);
 	return r;

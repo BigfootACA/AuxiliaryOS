@@ -10,7 +10,7 @@ uint16_t smp2p_read_le16(const void*pointer){
 		((uint16_t)mmio_read8((void*)(p+1))<<8);
 }
 
-static uint32_t smp2p_read_le24(const void*pointer){
+uint32_t smp2p_read_le24(const void*pointer){
 	const uint8_t*p=pointer;
 	return (uint32_t)mmio_read8((void*)(p+0))|
 		((uint32_t)mmio_read8((void*)(p+1))<<8)|
@@ -31,7 +31,7 @@ void smp2p_write_le16(void*pointer,uint16_t value){
 	mmio_write8(p+1,(uint8_t)(value>>8));
 }
 
-static void smp2p_write_le24(void*pointer,uint32_t value){
+void smp2p_write_le24(void*pointer,uint32_t value){
 	uint8_t*p=pointer;
 	mmio_write8(p+0,(uint8_t)value);
 	mmio_write8(p+1,(uint8_t)(value>>8));

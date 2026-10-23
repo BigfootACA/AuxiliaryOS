@@ -27,6 +27,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/device-handoff.h>
 #include<kernel/core/regmap.h>
 #include<kernel/soc/qcom/smem.h>
 #include<kernel/soc/qcom/smem-state.h>
@@ -115,12 +116,16 @@ struct qcom_smp2p{
 	irq_type parent_type;
 	bool parent_registered;
 	bool legacy_binding;
+	bool handoff_registered;
+	device_handoff_participant handoff;
 	smp2p_entry*entries;
 };
 
 extern uint16_t smp2p_read_le16(const void*pointer);
+extern uint32_t smp2p_read_le24(const void*pointer);
 extern uint32_t smp2p_read_le32(const void*pointer);
 extern void smp2p_write_le16(void*pointer,uint16_t value);
+extern void smp2p_write_le24(void*pointer,uint32_t value);
 extern void smp2p_write_le32(void*pointer,uint32_t value);
 extern int smp2p_kick(qcom_smp2p*smp2p);
 extern int smp2p_acquire_in(qcom_smp2p*smp2p);
