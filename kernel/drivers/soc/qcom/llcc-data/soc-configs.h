@@ -257,6 +257,7 @@ static const struct qcom_llcc_config sm8750_cfg[] = {
 	{
 		.sct_data=sm8750_data,
 		.size=ARRAY_SIZE(sm8750_data),
+		.cache_kb=8192,
 		.skip_llcc_cfg=false,
 		.reg_offset=llcc_v6_reg_offset,
 		.edac_reg_offset = &llcc_v6_edac_reg_offset,

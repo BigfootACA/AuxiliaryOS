@@ -131,6 +131,8 @@ extern int llcc_slice_activate(llcc_slice_desc*desc);
 extern int llcc_slice_deactivate(llcc_slice_desc*desc);
 extern int llcc_get_slice_id(const llcc_slice_desc*desc);
 extern size_t llcc_get_slice_size(const llcc_slice_desc*desc);
+/* The system cache's size and the ways the CPUs may use. */
+extern int qcom_llcc_system_cache(uint64_t*bytes,unsigned*ways);
 
 extern int qcom_llcc_edac_register(
 	device*dev,const llcc_mmio_region*banks,size_t num_banks,

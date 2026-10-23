@@ -2,6 +2,7 @@
 /* Qualcomm Last Level Cache Controller, adapted from Linux llcc-qcom.c. */
 
 #include"llcc-internal.h"
+#include<kernel/firmware/smbios-platform.h>
 
 #define LLCC_ACTIVATE                   BIT(0)
 #define LLCC_DEACTIVATE                 BIT(1)
@@ -154,6 +155,33 @@ llcc_slice_desc*llcc_slice_getd(uint32_t usecase_id){
 void llcc_slice_putd(llcc_slice_desc*desc){
 	(void)desc;
 }
+
+int qcom_llcc_system_cache(uint64_t*bytes,unsigned*ways){
+	qcom_llcc*llcc;
+	int r=ENODEV;
+	spinlock_lock(&llcc_registry_lock);
+	llcc=llcc_active;
+	if(llcc&&llcc->registered&&!llcc->removing&&llcc->config->cache_kb){
+		*bytes=(uint64_t)llcc->config->cache_kb*1024U;
+		*ways=0;
+		for(size_t i=0;i<llcc->num_slices;i++)if(llcc->slices[i].usecase_id==LLCC_CPUSS)
+			*ways=(unsigned)__builtin_popcount(llcc->slices[i].bonus_ways|llcc->slices[i].res_ways);
+		r=0;
+	}
+	spinlock_unlock(&llcc_registry_lock);
+	return r;
+}
+
+static void llcc_smbios(smbios_platform_info*info){
+	uint64_t bytes;
+	unsigned ways;
+	if(qcom_llcc_system_cache(&bytes,&ways))return;
+	info->system_cache_kb=(uint32_t)(bytes/1024U);
+	info->system_cache_ways=ways;
+}
+
+static const smbios_platform_source llcc_smbios_source={.describe=llcc_smbios};
+REGISTER_SMBIOS_PLATFORM_SOURCE(llcc_smbios_source);
 
 int llcc_slice_activate(llcc_slice_desc*desc){
 	qcom_llcc*llcc;

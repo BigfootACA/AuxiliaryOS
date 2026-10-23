@@ -64,6 +64,8 @@ typedef struct qcom_llcc_config{
 	const llcc_edac_reg_offset*edac_reg_offset;
 	u32 max_cap_shift;
 	u32 num_banks;
+	/* Total system cache in KiB, zero when unknown. */
+	u32 cache_kb;
 	int size;
 	bool skip_llcc_cfg;
 	bool no_edac;
