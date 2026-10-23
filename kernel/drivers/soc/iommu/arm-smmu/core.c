@@ -151,7 +151,7 @@ int smmu_qcom_configure_bypass(arm_smmu_hw *hw)
 		   SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
 	hw->context_owned[hw->bypass_context_bank] = true;
 	smmu_write_default_s2cr(hw, index, false);
-	dev_warn(hw->dev,"firmware S2CR bypass quirk enabled on context bank %u",hw->bypass_context_bank);
+	dev_info(hw->dev,"firmware S2CR bypass quirk enabled on context bank %u",hw->bypass_context_bank);
 	return 0;
 
 restore:
