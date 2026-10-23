@@ -297,7 +297,9 @@ static int simplefb_probe(device*dev){
 	/* A boot console runs on the firmware's display state until providers exist. */
 	if((r=simplefb_enable_clocks(dev,fb))!=0){
 		if(!dev->features.early)return r;
-		dev_warn(dev,"clocks unavailable, keeping firmware state: %s",strerror(r));
+		/* The boot clock handoff protects them from the moment their providers register. */
+		if(r==EPROBE_DEFER)dev_info(dev,"clocks not registered yet, the boot clock handoff holds them");
+		else dev_warn(dev,"clocks unavailable, keeping firmware state: %s",strerror(r));
 	}
 	if((r=simplefb_enable_regulators(dev,fb))!=0){
 		if(!dev->features.early)goto fail_clocks;

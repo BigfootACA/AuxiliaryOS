@@ -180,6 +180,8 @@ struct device{
 	bool remove_detach_only;
 	bool remove_running;
 	bool dma_stopped;
+	/* An early device started before its power-domain providers existed. */
+	bool domains_deferred;
 };
 #define HAVE_device
 #endif

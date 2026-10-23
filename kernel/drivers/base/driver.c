@@ -240,7 +240,10 @@ static int driver_call_probe_unlocked(device*dev){
 	dev_verbose(dev,"probe resources translated");
 	if((r=power_domain_attach_all(dev))!=0){
 		/* Boot consoles run before domain providers exist; firmware keeps them on. */
-		if (dev->features.early && !dev->remove_pending) {
+		if (dev->features.early && !dev->remove_pending && r == EPROBE_DEFER) {
+			dev->domains_deferred = true;
+			dev_info(dev, "power domains not registered yet, firmware keeps them on until they are");
+		} else if (dev->features.early && !dev->remove_pending) {
 			dev_warn(dev, "power domains unavailable, keeping firmware state: %s", strerror(r));
 		} else {
 			if (dev->remove_pending)

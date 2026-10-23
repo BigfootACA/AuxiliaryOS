@@ -29,6 +29,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/device-handoff.h>
+#include<kernel/power/power_domain.h>
 #include<kernel/tty/serial.h>
 #include"observation-private.h"
 
@@ -495,10 +496,35 @@ static void device_report_not_started(void){
 	for(size_t i=0;i<total;i++){
 		device*dev=devices[i];
 		/* A deferred device is still waiting for a supplier, not a fault worth a line. */
+		if(dev&&dev->status==DEVICE_STARTED&&dev->domains_deferred)
+			dev_warn(dev,"power domains never registered, firmware state was kept");
 		if(!dev||!dev->driver||dev->status==DEVICE_STARTED||dev->status==DEVICE_DEFERRED)continue;
 		log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev->status));
 	}
 	free(devices);
+}
+
+/*
+ * An early device took the firmware's state before its domain providers
+ * existed; attach it once a pass has brought them. A removal racing with
+ * this has already detached, so a device no longer started gives the
+ * attachment back.
+ */
+static void attach_deferred_domains(device**devices,size_t total){
+	for(size_t i=0;i<total;i++){
+		device*dev=devices[i];
+		bool started;
+		int r;
+		if(!dev||!dev->domains_deferred||dev->status!=DEVICE_STARTED)continue;
+		if((r=power_domain_attach_all(dev))==EPROBE_DEFER)continue;
+		spinlock_lock(&dev->lock);
+		started=dev->status==DEVICE_STARTED;
+		dev->domains_deferred=false;
+		spinlock_unlock(&dev->lock);
+		if(r)dev_warn(dev,"attach power domains failed: %s",strerror(r));
+		else if(!started)(void)power_domain_detach_all(dev);
+		else dev_info(dev,"power domains attached");
+	}
 }
 
 static size_t retry_deferred_buses(void){
@@ -527,6 +553,7 @@ size_t device_probe_all_locked(void){
 			if(dev->status!=DEVICE_STOPPED&&dev->status!=DEVICE_DEFERRED)continue;
 			if(probe_one(dev))cont=true,cnt++;
 		}
+		attach_deferred_domains(devices,total);
 		/* Bus clients deferred on what this pass brought up (storage, suppliers). */
 		if((bound=retry_deferred_buses()))cont=true,cnt+=bound;
 	}while(cont);
