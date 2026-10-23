@@ -1,7 +1,10 @@
 /* Basic math without an external libm dependency. */
 #include<math.h>
+#include<limits.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<stdlib.h>
+#include<string.h>
 
 long double floorl(long double value){
 	long long integer;
@@ -12,8 +15,31 @@ long double floorl(long double value){
 	return (long double)integer;
 }
 
+#if defined(__aarch64__)
+/*
+ * Rounding to an integral value and the square root are single instructions,
+ * exact in every precision; long double on aarch64 is quad precision done in
+ * software, so going through it was the slowest way to round a float.
+ */
+#define MATH_INSN(_name,_type,_insn,_reg)\
+	_type _name(_type value){\
+		_type result;\
+		__asm__(_insn" %"_reg"0,%"_reg"1":"=w"(result):"w"(value));\
+		return result;\
+	}
+MATH_INSN(floor,double,"frintm","d")
+MATH_INSN(floorf,float,"frintm","s")
+MATH_INSN(ceil,double,"frintp","d")
+MATH_INSN(ceilf,float,"frintp","s")
+MATH_INSN(round,double,"frinta","d")
+MATH_INSN(roundf,float,"frinta","s")
+MATH_INSN(sqrt,double,"fsqrt","d")
+MATH_INSN(sqrtf,float,"fsqrt","s")
+#undef MATH_INSN
+#else
 double floor(double value){ return (double)floorl((long double)value); }
 float floorf(float value){ return (float)floorl((long double)value); }
+#endif
 
 long double roundl(long double value){
 	long long integer;
@@ -27,6 +53,7 @@ long double roundl(long double value){
 	return (long double)integer;
 }
 
+#if !defined(__aarch64__)
 double round(double value){ return (double)roundl((long double)value); }
 float roundf(float value){ return (float)roundl((long double)value); }
 
@@ -39,21 +66,16 @@ float ceilf(float x){
 double ceil(double x){ return (double)ceilf((float)x); }
 
 float sqrtf(float x){
-#if defined(__aarch64__)
-	float result;
-	__asm__("fsqrt %s0,%s1":"=w"(result):"w"(x));
-	return result;
-#else
 	if(!(x>0.0f))return x==0.0f?0.0f:0.0f;
 	{
 		float guess=x;
 		for(int i=0;i<6;i++)guess=0.5f*(guess+x/guess);
 		return guess;
 	}
-#endif
 }
 
 double sqrt(double x){ return (double)sqrtf((float)x); }
+#endif
 
 float fmodf(float x,float y){
 	int32_t q;
@@ -262,10 +284,45 @@ static void qsort_swap(unsigned char*first,unsigned char*second,size_t size){
  * A stable insertion sort that swaps neighbours, so elements of any size
  * sort; one larger than a fixed scratch buffer used to be left unsorted.
  */
-void qsort(void*base,size_t nmemb,size_t size,int(*compar)(const void*,const void*)){
-	unsigned char*bytes=(unsigned char*)base;
-	if(!base||!compar||size==0)return;
+static void qsort_insertion(unsigned char*bytes,size_t nmemb,size_t size,int(*compar)(const void*,const void*)){
 	for(size_t i=1;i<nmemb;i++)
 		for(size_t j=i;j>0&&compar(bytes+(j-1)*size,bytes+j*size)>0;j--)
 			qsort_swap(bytes+(j-1)*size,bytes+j*size,size);
+}
+
+#define QSORT_RUN 16U
+
+/*
+ * Runs of QSORT_RUN are insertion sorted, then merged bottom up through a
+ * scratch copy: O(n log n) and still stable, which a directory listing of a
+ * few thousand entries needs. Without the scratch memory it falls back to the
+ * insertion sort alone.
+ */
+void qsort(void*base,size_t nmemb,size_t size,int(*compar)(const void*,const void*)){
+	unsigned char*bytes=(unsigned char*)base,*scratch,*from,*to,*swap;
+	if(!base||!compar||size==0||nmemb<2)return;
+	if(nmemb<=QSORT_RUN||nmemb>SIZE_MAX/size||!(scratch=malloc(nmemb*size))){
+		qsort_insertion(bytes,nmemb,size,compar);
+		return;
+	}
+	for(size_t i=0;i<nmemb;i+=QSORT_RUN)
+		qsort_insertion(bytes+i*size,nmemb-i<QSORT_RUN?nmemb-i:QSORT_RUN,size,compar);
+	from=bytes,to=scratch;
+	for(size_t width=QSORT_RUN;width<nmemb;width*=2){
+		for(size_t low=0;low<nmemb;low+=2*width){
+			size_t mid=nmemb-low<width?nmemb:low+width;
+			size_t high=nmemb-low<2*width?nmemb:low+2*width;
+			size_t i=low,j=mid,k=low;
+			// the left run wins a tie, which keeps equal elements in order
+			while(i<mid&&j<high){
+				if(compar(from+j*size,from+i*size)<0)memcpy(to+k++*size,from+j++*size,size);
+				else memcpy(to+k++*size,from+i++*size,size);
+			}
+			memcpy(to+k*size,from+i*size,(mid-i)*size),k+=mid-i;
+			memcpy(to+k*size,from+j*size,(high-j)*size);
+		}
+		swap=from,from=to,to=swap;
+	}
+	if(from!=bytes)memcpy(bytes,from,nmemb*size);
+	free(scratch);
 }
