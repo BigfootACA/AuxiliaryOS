@@ -126,6 +126,8 @@ struct desktop_session{
 	bool stopping;
 	bool started;
 	bool finished;
+	/* The boot menu chose the desktop: shells start under it, which goes once one shows. */
+	bool menu_continued;
 };
 
 extern void desktop_session_options_init(desktop_session_options*options);
@@ -153,6 +155,7 @@ extern int desktop_session_start(desktop_session*session);
 extern int desktop_session_reap(desktop_session*session);
 extern int desktop_session_step(desktop_session*session);
 extern void desktop_session_request_stop(desktop_session*session,int signal_number);
+extern void desktop_session_continue_menu(desktop_session *session);
 extern int desktop_session_shutdown(desktop_session*session);
 extern bool desktop_session_running(const desktop_session*session);
 

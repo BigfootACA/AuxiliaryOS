@@ -111,10 +111,32 @@ static int32_t desktop_session_on_logout(int bus,ipcbus_call*call,const ipcbus_m
 	return 0;
 }
 
+static volatile sig_atomic_t desktop_session_menu_continued;
+static int desktop_session_shown_property=-1;
+
+/* The boot menu chose the desktop and stays up until a shell shows, so the screen never goes empty. */
+static int32_t desktop_session_on_continue(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)call,(void)message,(void)userdata;
+	desktop_session_menu_continued=1;
+	return 0;
+}
+
+/* A shell is on the screen: DesktopShown tells whatever waits for it, such as that boot menu. */
+static int32_t desktop_session_on_shown(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	ipcbus_value*shown;
+	int r;
+	(void)bus,(void)call,(void)message,(void)userdata;
+	if(!(shown=ipcbus_value_int(1)))return -errno;
+	r=ipcbus_property_set(desktop_session_shown_property,shown);
+	ipcbus_value_free(shown);
+	return r<0?-errno:0;
+}
+
 /*
- * The session on the bus: Logout, and PrefsSaved for programs to say the
- * preferences changed, taken as written. -1 and errno without it, which
- * leaves the session running as before.
+ * The session on the bus: Logout, PrefsSaved for programs to say the
+ * preferences changed, taken as written, and Continue, Shown and
+ * DesktopShown between the boot menu and the shells. -1 and errno without
+ * it, which leaves the session running as before.
  */
 static int desktop_session_bus_open(void){
 	ipcbus_value*initial;
@@ -127,6 +149,11 @@ static int desktop_session_bus_open(void){
 		return -1;
 	}
 	if(ipcbus_create_method(bus,GUI_SESSION_PATH,"Logout",desktop_session_on_logout,NULL)<0||
+		ipcbus_create_method(bus,GUI_SESSION_PATH,"Continue",desktop_session_on_continue,NULL)<0||
+		ipcbus_create_method(bus,GUI_SESSION_PATH,"Shown",desktop_session_on_shown,NULL)<0||
+		(desktop_session_shown_property=ipcbus_create_property(
+			bus,GUI_SESSION_PATH,"DesktopShown",0,initial,NULL,NULL
+		))<0||
 		ipcbus_create_property(bus,GUI_SESSION_PATH,"PrefsSaved",0,initial,NULL,NULL)<0){
 		saved=errno;
 		ipcbus_value_free(initial);
@@ -238,6 +265,10 @@ int main(int argc,char**argv){
 		if(desktop_session_received_signal){
 			desktop_session_request_stop(&session,desktop_session_received_signal);
 			desktop_session_received_signal=0;
+		}
+		if(desktop_session_menu_continued){
+			desktop_session_continue_menu(&session);
+			desktop_session_menu_continued=0;
 		}
 		if(desktop_session_step(&session)<0){
 			fprintf(stderr,"desktop-session: supervise: %s\n",strerror(errno));

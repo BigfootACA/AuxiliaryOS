@@ -49,6 +49,8 @@ typedef struct bootmenu_ui{
 	uint64_t generation;
 	/* The boot-time menu's logo, where the kernel's comes to rest. */
 	lv_obj_t*logo;
+	/* The theme's surface the boot-time menu fades in to, from black. */
+	lv_color_t surface;
 	gui_image*logo_image;
 	lv_image_dsc_t logo_source;
 	bootmenu_ui_icon icons[BOOTMENU_UI_ICONS];
@@ -64,6 +66,11 @@ typedef struct bootmenu_ui{
 	bool boot_requested;
 	/* Someone picked an entry: new entries keep it selected rather than the default. */
 	bool chosen;
+	/* The desktop was chosen: the menu stays up until the session says a shell shows. */
+	bool continuing;
+	bool desktop_shown;
+	unsigned continue_polls;
+	int shown_watch;
 }bootmenu_ui;
 
 extern int bootmenu_ui_run(bootmenu_ui*ui);

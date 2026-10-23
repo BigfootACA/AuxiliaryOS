@@ -6074,6 +6074,9 @@ static void shell_take_screen(shell_state*state){
 	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_EXIT,0,0,0);
 	(void)gui_window_client_set_visible(client,true,1);
 	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_DONE,0,0,0);
+	/* A boot menu that chose the desktop stays up until now; it may go. */
+	(void)aux_lv_window_poll(state->window,0);
+	(void)gui_session_shown();
 }
 
 static int shell_open(shell_state*state){

@@ -5,6 +5,7 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
+#include<gui/session.h>
 #include<gui/window-client.h>
 #include<gui/wm-client.h>
 #include<errno.h>
@@ -23,6 +24,8 @@
 /* The menu fading in around the kernel's logo: this many steps, this far apart. */
 #define BOOTMENU_FADE_STEPS 5U
 #define BOOTMENU_FADE_STEP_MS 30
+/* Polls of 50 ms the chosen desktop has to show in before the menu goes anyway. */
+#define BOOTMENU_CONTINUE_POLLS 200U
 
 static void bootmenu_ui_set_status(bootmenu_ui*ui,const char*text){
 	if(!ui->status)return;
@@ -425,6 +428,28 @@ static void bootmenu_ui_start_efi(bootmenu_ui*ui,const bootmenu_entry*entry){
 	lv_obj_add_state(ui->boot_button,LV_STATE_DISABLED);
 }
 
+static void bootmenu_ui_on_shown(int bus,int sub,const ipcbus_message*message,void*userdata){
+	bootmenu_ui*ui=userdata;
+	int64_t shown=0;
+	(void)bus,(void)sub;
+	if(message->type==IPCBUS_MSG_CHANGED&&ipcbus_view_int(message->value,&shown)&&shown)ui->desktop_shown=true;
+}
+
+/*
+ * The boot-time menu stays on the screen while the desktop gets ready
+ * under it, and goes once the session says a shell shows: the screen goes
+ * from one to the other without an empty frame. Without a session to ask,
+ * it goes at once, as the desktop then starts only after it.
+ */
+static void bootmenu_ui_continue(bootmenu_ui*ui){
+	ui->booting=true;
+	if(!ui->app&&(ui->shown_watch=gui_session_watch_shown(bootmenu_ui_on_shown,ui))>=0&&gui_session_continue()==0){
+		ui->continuing=true;
+		return;
+	}
+	ui->running=false;
+}
+
 static void bootmenu_ui_boot(bootmenu_ui*ui){
 	const bootmenu_entry*entry;
 	ui->boot_requested=false;
@@ -432,7 +457,7 @@ static void bootmenu_ui_boot(bootmenu_ui*ui){
 	bootmenu_ui_cancel_countdown(ui);
 	entry=&ui->list.entries[ui->selected];
 	if(entry->action==BOOTMENU_ACTION_CONTINUE){
-		ui->running=false;
+		bootmenu_ui_continue(ui);
 		return;
 	}
 	bootmenu_ui_start_efi(ui,entry);
@@ -462,15 +487,21 @@ static void bootmenu_ui_show_app(bootmenu_ui*ui){
 	(void)gui_window_client_set_visible(aux_lv_window_client(ui->window),true,1);
 }
 
+/* Before the window's first frame: everything but the logo hidden, so that frame is the kernel's picture. */
+static void bootmenu_ui_hide_for_reveal(bootmenu_ui*ui){
+	lv_obj_t*column=ui->logo?lv_obj_get_parent(ui->logo):NULL;
+	ui->surface=lv_obj_get_style_bg_color(ui->screen,0);
+	if(column)bootmenu_ui_reveal(ui,column,ui->surface,LV_OPA_TRANSP);
+}
+
 static void bootmenu_ui_take_screen(bootmenu_ui*ui){
 	gui_window_client*client=aux_lv_window_client(ui->window);
 	lv_obj_t*column=ui->logo?lv_obj_get_parent(ui->logo):NULL;
-	lv_color_t surface=lv_obj_get_style_bg_color(ui->screen,0);
+	lv_color_t surface=ui->surface;
 	int64_t x=0,y=0;
 	uint32_t size=0;
 	if(column){
 		lv_area_t at;
-		bootmenu_ui_reveal(ui,column,surface,LV_OPA_TRANSP);
 		lv_obj_update_layout(ui->screen);
 		lv_obj_get_coords(ui->logo,&at);
 		x=at.x1,y=at.y1,size=(uint32_t)lv_area_get_width(&at);
@@ -521,6 +552,7 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 	if(bootmenu_ui_add_cards(ui,0)<0)goto fail;
 	bootmenu_ui_mark(ui,0);
 	if(ui->group&&ui->list.count)lv_group_focus_obj(ui->cards[0]);
+	if(!ui->app)bootmenu_ui_hide_for_reveal(ui);
 	if(aux_lv_window_poll(ui->window,0)<0)goto fail;
 	if(!ui->app)bootmenu_ui_take_screen(ui);
 	else bootmenu_ui_show_app(ui);
@@ -539,6 +571,8 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 		}
 		if(!aux_lv_window_alive(ui->window))break;
 		if(ui->boot_requested)bootmenu_ui_boot(ui);
+		/* A shell that never shows still gets the screen, after a few seconds. */
+		if(ui->continuing&&(ui->desktop_shown||++ui->continue_polls>=BOOTMENU_CONTINUE_POLLS))break;
 	}
 	aux_lv_window_destroy(ui->window);
 	ui->window=NULL;
@@ -556,6 +590,7 @@ fail:
 void bootmenu_ui_destroy(bootmenu_ui*ui){
 	if(!ui)return;
 	if(ui->entries_watch>=0)(void)ipcbus_close(ui->entries_watch);
+	if(ui->shown_watch>=0)(void)ipcbus_close(ui->shown_watch);
 	free(ui->cards);
 	if(ui->logo_image)gui_image_put(ui->logo_image);
 	for(size_t index=0;index<ui->icon_count;index++)

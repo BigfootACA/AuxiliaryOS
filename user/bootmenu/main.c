@@ -110,6 +110,7 @@ int main(int argc,char**argv){
 		.timeout=BOOTMENU_DEFAULT_TIMEOUT,
 		.default_id=BOOTMENU_ID_AUXILIARYOS,
 		.entries_watch=-1,
+		.shown_watch=-1,
 	};
 	gui_window_caps caps;
 	shell_prefs prefs;

@@ -248,14 +248,17 @@ static bool session_images_pending(desktop_session*session,uint64_t now){
 	return false;
 }
 
-/* A shell drawn over the boot menu would hide it; shells wait until it is gone. */
+/*
+ * A shell drawn over the boot menu would hide it; shells wait until it is
+ * gone, or until it chose the desktop and stays up while one gets ready.
+ */
 static bool session_service_held(
 	desktop_session*session,const desktop_session_service*service,uint64_t now
 ){
 	if(service->id!=DESKTOP_SESSION_SERVICE_IMAGES&&
 		service->id!=DESKTOP_SESSION_SERVICE_ASSISTIVE&&
 		session_images_pending(session,now))return true;
-	if(service->id!=DESKTOP_SESSION_SERVICE_SHELL)return false;
+	if(service->id!=DESKTOP_SESSION_SERVICE_SHELL||session->menu_continued)return false;
 	for(size_t index=0;index<session->service_count;index++)
 		if(session->services[index].id==DESKTOP_SESSION_SERVICE_BOOTMENU&&
 			session->services[index].enabled)return true;
@@ -475,6 +478,13 @@ int desktop_session_step(desktop_session*session){
 	if(!session->stopping&&session_start_due(session,now)<0)return -1;
 	if(session->stopping&&!session_has_children(session))session->finished=true;
 	return 0;
+}
+
+/* The boot menu chose the desktop: its shells start now, under the menu still shown. */
+void desktop_session_continue_menu(desktop_session *session)
+{
+	if (session)
+		session->menu_continued = true;
 }
 
 void desktop_session_request_stop(desktop_session*session,int signal_number){
