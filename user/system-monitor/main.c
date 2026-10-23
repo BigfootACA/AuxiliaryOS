@@ -47,7 +47,8 @@ int main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	struct aux_lv_app_host host={
-		.title="System Monitor",
+		.domain="system-monitor",
+		.title=N_("System Monitor"),
 		.build=sysmon_build,
 		.event=sysmon_event,
 	};

@@ -257,7 +257,7 @@ static int notification_card(
 	lv_obj_align(close_button,LV_ALIGN_TOP_RIGHT,-NOTIFICATION_CARD_PAD/2,NOTIFICATION_CARD_PAD/2);
 	lv_obj_set_user_data(close_button,(void*)(uintptr_t)item->id);
 	lv_obj_add_event_cb(close_button,notification_dismiss_clicked,LV_EVENT_CLICKED,daemon);
-	(void)aux_lv_set_accessible_name(close_button,gui_i18n_tr("Dismiss"));
+	(void)aux_lv_set_accessible_name(close_button,_("Dismiss"));
 	if(visible_actions&&notification_card_actions(
 		daemon,output,item,card,slot,width,default_action,visible_actions
 	)<0)return -1;

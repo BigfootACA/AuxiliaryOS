@@ -77,7 +77,7 @@ static void shell_lock_try_unlock(shell_lock*lock){
 	}else{
 		lock->pin_buf[0]=0;
 		shell_lock_refresh_pin(lock);
-		shell_lock_set_hint(lock,gui_i18n_tr("Wrong PIN"),true);
+		shell_lock_set_hint(lock,_("Wrong PIN"),true);
 	}
 }
 
@@ -91,7 +91,7 @@ static void shell_lock_pin_digit(lv_event_t*event){
 	lock->pin_buf[length]=(char)('0'+(int)digit);
 	lock->pin_buf[length+1]=0;
 	/* A new attempt takes the refusal away. */
-	shell_lock_set_hint(lock,gui_i18n_tr("Enter PIN"),false);
+	shell_lock_set_hint(lock,_("Enter PIN"),false);
 	shell_lock_refresh_pin(lock);
 }
 
@@ -128,7 +128,7 @@ static void shell_lock_gesture(lv_event_t*event){
 		if(lock->drag_start_y-point.y>shell_lock_px(lock,SHELL_LOCK_SWIPE_DISTANCE)){
 			if(lock->prefs&&lock->prefs->lock_pin_hash[0]){
 				lock->pin_mode=true;
-				shell_lock_set_hint(lock,gui_i18n_tr("Enter PIN"),false);
+				shell_lock_set_hint(lock,_("Enter PIN"),false);
 				shell_lock_update_mode(lock);
 			}else{
 				lock->unlocked_pending=true;
@@ -210,7 +210,7 @@ static void shell_lock_build(shell_lock*lock){
 
 	lock->keypad=shell_lock_box(lock->root,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(lock->keypad,shell_lock_px(lock,12),0);
-	lock->hint=shell_lock_label(lock->keypad,gui_i18n_tr("Enter PIN"),18,scheme.on_surface);
+	lock->hint=shell_lock_label(lock->keypad,_("Enter PIN"),18,scheme.on_surface);
 	lock->pin_label=shell_lock_label(lock->keypad,"",28,scheme.primary);
 	lv_obj_set_style_min_height(lock->pin_label,lv_font_get_line_height(aux_lv_font_px(28)),0);
 	{
@@ -240,7 +240,7 @@ static void shell_lock_build(shell_lock*lock){
 	lock->swipe=shell_lock_box(lock->root,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(lock->swipe,shell_lock_px(lock,4),0);
 	(void)shell_lock_label(lock->swipe,LV_SYMBOL_UP,20,scheme.on_surface_variant);
-	(void)shell_lock_label(lock->swipe,gui_i18n_tr("Swipe up to unlock"),16,scheme.on_surface_variant);
+	(void)shell_lock_label(lock->swipe,_("Swipe up to unlock"),16,scheme.on_surface_variant);
 
 	shell_lock_refresh_pin(lock);
 	shell_lock_update_mode(lock);
@@ -290,7 +290,7 @@ void shell_lock_show(shell_lock*lock){
 	lock->active=true;
 	lock->pin_mode=false;
 	lock->pin_buf[0]=0;
-	shell_lock_set_hint(lock,gui_i18n_tr("Enter PIN"),false);
+	shell_lock_set_hint(lock,_("Enter PIN"),false);
 	shell_lock_refresh_pin(lock);
 	shell_lock_update_mode(lock);
 	shell_lock_tick(lock->ticker);
@@ -332,6 +332,6 @@ bool shell_lock_consume_unlock(shell_lock*lock){
 void shell_lock_refresh_i18n(shell_lock*lock){
 	if(!lock||!lock->window||!lock->active)return;
 	shell_lock_refresh_pin(lock);
-	shell_lock_set_hint(lock,gui_i18n_tr("Enter PIN"),false);
+	shell_lock_set_hint(lock,_("Enter PIN"),false);
 	(void)aux_lv_window_present(lock->window);
 }

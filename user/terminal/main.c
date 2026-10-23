@@ -123,6 +123,7 @@ int main(int argc,char**argv){
 		fprintf(stderr,"terminal: signal: %s\n",strerror(errno));
 		return 1;
 	}
+	(void)textdomain("terminal");
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
 	gui_i18n_init_from_prefs(&prefs);

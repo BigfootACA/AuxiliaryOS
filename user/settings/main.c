@@ -38,7 +38,7 @@ int main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	struct aux_lv_app_host host={
-		.width=SETTINGS_WINDOW_WIDTH,.height=SETTINGS_WINDOW_HEIGHT,.title="Settings",
+		.width=SETTINGS_WINDOW_WIDTH,.height=SETTINGS_WINDOW_HEIGHT,.domain="settings",.title=N_("Settings"),
 		.build=settings_build,
 		.event=settings_event,
 		.back=settings_back_step,

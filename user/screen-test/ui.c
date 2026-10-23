@@ -104,7 +104,7 @@ void screen_test_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_size(ui->area,LV_PCT(100),LV_PCT(100));
 	lv_obj_remove_flag(ui->area,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(ui->area,screen_test_draw,LV_EVENT_DRAW_MAIN,ui);
-	ui->hint=aux_m3_text(screen,AUX_M3_TEXT_BODY,gui_i18n_tr("Tap or press a key for the next pattern; Esc leaves"));
+	ui->hint=aux_m3_text(screen,AUX_M3_TEXT_BODY,_("Tap or press a key for the next pattern; Esc leaves"));
 	lv_obj_set_style_bg_color(ui->hint,scheme->inverse_surface,0);
 	lv_obj_set_style_text_color(ui->hint,scheme->inverse_on_surface,0);
 	lv_obj_set_style_bg_opa(ui->hint,LV_OPA_COVER,0);

@@ -247,32 +247,32 @@ static uint32_t settings_effective_dpi(void){
 
 static const char*settings_mode_label(shell_prefs_mode mode){
 	switch(mode){
-	case SHELL_PREFS_MODE_DESKTOP:return gui_i18n_tr("Mode: Desktop");
-	case SHELL_PREFS_MODE_MOBILE:return gui_i18n_tr("Mode: Mobile");
-	default:return gui_i18n_tr("Mode: Auto");
+	case SHELL_PREFS_MODE_DESKTOP:return _("Mode: Desktop");
+	case SHELL_PREFS_MODE_MOBILE:return _("Mode: Mobile");
+	default:return _("Mode: Auto");
 	}
 }
 
 static const char*settings_theme_label(shell_prefs_theme theme){
 	switch(theme){
-	case SHELL_PREFS_THEME_LIGHT:return gui_i18n_tr("Light");
-	case SHELL_PREFS_THEME_HIGH_CONTRAST:return gui_i18n_tr("High contrast");
-	default:return gui_i18n_tr("Dark");
+	case SHELL_PREFS_THEME_LIGHT:return _("Light");
+	case SHELL_PREFS_THEME_HIGH_CONTRAST:return _("High contrast");
+	default:return _("Dark");
 	}
 }
 
 static const char*settings_wallpaper_label(shell_prefs_wallpaper wallpaper){
 	switch(wallpaper){
-	case SHELL_PREFS_WALLPAPER_AURORA:return gui_i18n_tr("Aurora");
-	case SHELL_PREFS_WALLPAPER_DUSK:return gui_i18n_tr("Dusk");
-	case SHELL_PREFS_WALLPAPER_MIST:return gui_i18n_tr("Mist");
-	case SHELL_PREFS_WALLPAPER_SOLID:return gui_i18n_tr("Solid");
-	default:return gui_i18n_tr("Auto");
+	case SHELL_PREFS_WALLPAPER_AURORA:return _("Aurora");
+	case SHELL_PREFS_WALLPAPER_DUSK:return _("Dusk");
+	case SHELL_PREFS_WALLPAPER_MIST:return _("Mist");
+	case SHELL_PREFS_WALLPAPER_SOLID:return _("Solid");
+	default:return _("Auto");
 	}
 }
 
 static const char*settings_nav_label(shell_prefs_nav nav){
-	return gui_i18n_tr(nav==SHELL_PREFS_NAV_GESTURES?"Fullscreen gestures":"Bottom buttons");
+	return nav==SHELL_PREFS_NAV_GESTURES?_("Fullscreen gestures"):_("Bottom buttons");
 }
 
 static void settings_commit(const shell_prefs*previous){
@@ -522,7 +522,7 @@ static void settings_entry_actions(lv_obj_t*parent,const char*submit){
 	lv_obj_set_flex_align(row,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(row,aux_m3_dp(8),0);
 	lv_obj_set_style_pad_top(row,aux_m3_dp(8),0);
-	button=aux_m3_button(row,AUX_M3_BUTTON_TEXT,NULL,gui_i18n_tr("Cancel"));
+	button=aux_m3_button(row,AUX_M3_BUTTON_TEXT,NULL,_("Cancel"));
 	lv_obj_add_event_cb(button,settings_back_clicked,LV_EVENT_CLICKED,NULL);
 	button=aux_m3_button(row,AUX_M3_BUTTON_FILLED,NULL,submit);
 	lv_obj_add_event_cb(button,settings_key_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)SETTINGS_KEY_SUBMIT);
@@ -551,54 +551,54 @@ static void settings_page_home(lv_obj_t*root){
 	time_t now=time(NULL);
 	struct tm local;
 	int32_t minutes;
-	lv_obj_t*page=settings_page_begin(root,gui_i18n_tr("Settings"),SETTINGS_VIEW_HOME);
+	lv_obj_t*page=settings_page_begin(root,_("Settings"),SETTINGS_VIEW_HOME);
 	lv_obj_t*list;
-	(void)aux_m3_section(page,gui_i18n_tr("Display"));
+	(void)aux_m3_section(page,_("Display"));
 	list=aux_m3_list(page);
 	(void)settings_link(
-		list,LV_SYMBOL_TINT,gui_i18n_tr("Theme"),
+		list,LV_SYMBOL_TINT,_("Theme"),
 		settings_theme_label(settings_main.prefs.theme),SETTINGS_VIEW_THEME
 	);
 	(void)settings_link(
-		list,LV_SYMBOL_IMAGE,gui_i18n_tr("Wallpaper"),
+		list,LV_SYMBOL_IMAGE,_("Wallpaper"),
 		settings_wallpaper_label(settings_main.prefs.wallpaper),SETTINGS_VIEW_WALLPAPER
 	);
 	snprintf(
 		line,sizeof(line),"%s, %u dpi",settings_mode_label(settings_main.prefs.mode),
 		(unsigned)settings_effective_dpi()
 	);
-	(void)settings_link(list,SETTINGS_ICON_DESKTOP,gui_i18n_tr("Display"),line,SETTINGS_VIEW_DISPLAY);
+	(void)settings_link(list,SETTINGS_ICON_DESKTOP,_("Display"),line,SETTINGS_VIEW_DISPLAY);
 	(void)settings_link(
-		list,LV_SYMBOL_HOME,gui_i18n_tr("Navigation"),
+		list,LV_SYMBOL_HOME,_("Navigation"),
 		settings_nav_label(settings_main.prefs.nav),SETTINGS_VIEW_NAV
 	);
-	(void)aux_m3_section(page,gui_i18n_tr("System"));
+	(void)aux_m3_section(page,_("System"));
 	list=aux_m3_list(page);
 	(void)settings_link(
-		list,SETTINGS_ICON_GLOBE,gui_i18n_tr("Language"),
+		list,SETTINGS_ICON_GLOBE,_("Language"),
 		gui_i18n_locale_label(settings_main.prefs.language),SETTINGS_VIEW_LANGUAGE
 	);
 	if(localtime_r(&now,&local))(void)strftime(clock,sizeof(clock),"%H:%M",&local);
 	if(settings_datetime_current_zone(&minutes)==0)settings_datetime_zone_label(minutes,zone,sizeof(zone));
 	snprintf(line,sizeof(line),"%s, %s",clock,zone);
-	(void)settings_link(list,SETTINGS_ICON_CLOCK,gui_i18n_tr("Date & time"),line,SETTINGS_VIEW_DATETIME);
+	(void)settings_link(list,SETTINGS_ICON_CLOCK,_("Date & time"),line,SETTINGS_VIEW_DATETIME);
 	(void)settings_link(
-		list,SETTINGS_ICON_LOCK,gui_i18n_tr("Lock"),
-		gui_i18n_tr(settings_main.prefs.lock_enabled?"Lock enabled":"Lock disabled"),SETTINGS_VIEW_LOCK
+		list,SETTINGS_ICON_LOCK,_("Lock"),
+		settings_main.prefs.lock_enabled?_("Lock enabled"):_("Lock disabled"),SETTINGS_VIEW_LOCK
 	);
-	(void)aux_m3_section(page,gui_i18n_tr("Device"));
+	(void)aux_m3_section(page,_("Device"));
 	list=aux_m3_list(page);
-	(void)settings_link(list,LV_SYMBOL_KEYBOARD,gui_i18n_tr("Input devices"),NULL,SETTINGS_VIEW_INPUT);
-	(void)settings_link(list,LV_SYMBOL_WIFI,gui_i18n_tr("Network"),NULL,SETTINGS_VIEW_NETWORK);
-	(void)settings_link(list,LV_SYMBOL_SETTINGS,gui_i18n_tr("System"),NULL,SETTINGS_VIEW_SYSTEM);
-	(void)settings_link(list,SETTINGS_ICON_INFO,gui_i18n_tr("About"),NULL,SETTINGS_VIEW_ABOUT);
+	(void)settings_link(list,LV_SYMBOL_KEYBOARD,_("Input devices"),NULL,SETTINGS_VIEW_INPUT);
+	(void)settings_link(list,LV_SYMBOL_WIFI,_("Network"),NULL,SETTINGS_VIEW_NETWORK);
+	(void)settings_link(list,LV_SYMBOL_SETTINGS,_("System"),NULL,SETTINGS_VIEW_SYSTEM);
+	(void)settings_link(list,SETTINGS_ICON_INFO,_("About"),NULL,SETTINGS_VIEW_ABOUT);
 }
 
 static void settings_page_theme(lv_obj_t*root){
 	static const shell_prefs_theme themes[]={
 		SHELL_PREFS_THEME_DARK,SHELL_PREFS_THEME_LIGHT,SHELL_PREFS_THEME_HIGH_CONTRAST,
 	};
-	lv_obj_t*list=aux_m3_list(settings_page_begin(root,gui_i18n_tr("Theme"),SETTINGS_VIEW_HOME));
+	lv_obj_t*list=aux_m3_list(settings_page_begin(root,_("Theme"),SETTINGS_VIEW_HOME));
 	settings_main.choose=settings_choose_theme;
 	for(size_t index=0;index<sizeof(themes)/sizeof(themes[0]);index++)(void)settings_choice(
 		list,settings_theme_label(themes[index]),themes[index],settings_main.prefs.theme==themes[index]
@@ -610,7 +610,7 @@ static void settings_page_wallpaper(lv_obj_t*root){
 		SHELL_PREFS_WALLPAPER_AUTO,SHELL_PREFS_WALLPAPER_AURORA,SHELL_PREFS_WALLPAPER_DUSK,
 		SHELL_PREFS_WALLPAPER_MIST,SHELL_PREFS_WALLPAPER_SOLID,
 	};
-	lv_obj_t*list=aux_m3_list(settings_page_begin(root,gui_i18n_tr("Wallpaper"),SETTINGS_VIEW_HOME));
+	lv_obj_t*list=aux_m3_list(settings_page_begin(root,_("Wallpaper"),SETTINGS_VIEW_HOME));
 	settings_main.choose=settings_choose_wallpaper;
 	for(size_t index=0;index<sizeof(wallpapers)/sizeof(wallpapers[0]);index++)(void)settings_choice(
 		list,settings_wallpaper_label(wallpapers[index]),wallpapers[index],
@@ -623,7 +623,7 @@ static void settings_page_display(lv_obj_t*root){
 		SHELL_PREFS_MODE_AUTO,SHELL_PREFS_MODE_DESKTOP,SHELL_PREFS_MODE_MOBILE,
 	};
 	char line[96];
-	lv_obj_t*page=settings_page_begin(root,gui_i18n_tr("Display"),SETTINGS_VIEW_HOME);
+	lv_obj_t*page=settings_page_begin(root,_("Display"),SETTINGS_VIEW_HOME);
 	lv_obj_t*list=aux_m3_list(page);
 	lv_obj_t*item;
 	settings_main.choose=settings_choose_mode;
@@ -639,7 +639,7 @@ static void settings_page_display(lv_obj_t*root){
 	item=settings_static_item(list,NULL,line,NULL);
 	(void)settings_step_button(item,LV_SYMBOL_MINUS,settings_dpi_step,NULL);
 	(void)settings_step_button(item,LV_SYMBOL_PLUS,settings_dpi_step,(void*)1);
-	(void)aux_m3_section(page,gui_i18n_tr("Configure cutout"));
+	(void)aux_m3_section(page,_("Configure cutout"));
 	list=aux_m3_list(page);
 	if(settings_main.prefs.cutout_w&&settings_main.prefs.cutout_h)snprintf(
 		line,sizeof(line),"%d, %d  %ux%u",(int)settings_main.prefs.cutout_x,
@@ -647,18 +647,18 @@ static void settings_page_display(lv_obj_t*root){
 		(unsigned)settings_main.prefs.cutout_h
 	);
 	else line[0]=0;
-	item=aux_m3_list_item(list,NULL,gui_i18n_tr("Configure cutout"),line[0]?line:NULL);
+	item=aux_m3_list_item(list,NULL,_("Configure cutout"),line[0]?line:NULL);
 	(void)aux_m3_list_item_chevron(item);
 	lv_obj_add_event_cb(item,settings_edit_cutout,LV_EVENT_CLICKED,NULL);
 	if(line[0]){
-		item=aux_m3_list_item(list,NULL,gui_i18n_tr("Clear cutout"),NULL);
+		item=aux_m3_list_item(list,NULL,_("Clear cutout"),NULL);
 		lv_obj_add_event_cb(item,settings_clear_cutout,LV_EVENT_CLICKED,NULL);
 	}
 }
 
 static void settings_page_nav(lv_obj_t*root){
 	static const shell_prefs_nav navs[]={SHELL_PREFS_NAV_BUTTONS,SHELL_PREFS_NAV_GESTURES};
-	lv_obj_t*list=aux_m3_list(settings_page_begin(root,gui_i18n_tr("Navigation"),SETTINGS_VIEW_HOME));
+	lv_obj_t*list=aux_m3_list(settings_page_begin(root,_("Navigation"),SETTINGS_VIEW_HOME));
 	settings_main.choose=settings_choose_nav;
 	for(size_t index=0;index<sizeof(navs)/sizeof(navs[0]);index++)(void)settings_choice(
 		list,settings_nav_label(navs[index]),navs[index],settings_main.prefs.nav==navs[index]
@@ -666,7 +666,7 @@ static void settings_page_nav(lv_obj_t*root){
 }
 
 static void settings_page_language(lv_obj_t*root){
-	lv_obj_t*list=aux_m3_list(settings_page_begin(root,gui_i18n_tr("Language"),SETTINGS_VIEW_HOME));
+	lv_obj_t*list=aux_m3_list(settings_page_begin(root,_("Language"),SETTINGS_VIEW_HOME));
 	settings_main.choose=settings_choose_language;
 	for(size_t index=0;index<gui_i18n_locale_count();index++){
 		const gui_i18n_locale_info*locale=gui_i18n_locale_at(index);
@@ -690,13 +690,13 @@ static void settings_clock_update(lv_timer_t*timer){
 
 static void settings_page_datetime(lv_obj_t*root){
 	static const struct{const char*label;int64_t seconds;}steps[]={
-		{"Day",86400},{"Hour",3600},{"Minute",60},
+		{N_("Day"),86400},{N_("Hour"),3600},{N_("Minute"),60},
 	};
 	char label[SETTINGS_DATETIME_ZONE_TEXT_MAX],text[64];
 	time_t now=time(NULL);
 	struct tm local;
 	int32_t zone=0;
-	lv_obj_t*page=settings_page_begin(root,gui_i18n_tr("Date & time"),SETTINGS_VIEW_HOME);
+	lv_obj_t*page=settings_page_begin(root,_("Date & time"),SETTINGS_VIEW_HOME);
 	lv_obj_t*card=aux_m3_card(page,AUX_M3_CARD_FILLED);
 	lv_obj_t*list,*item;
 	bool known=settings_datetime_current_zone(&zone)==0;
@@ -707,11 +707,11 @@ static void settings_page_datetime(lv_obj_t*root){
 	if(localtime_r(&now,&local)&&strftime(text,sizeof(text),"%Y-%m-%d",&local))
 		aux_m3_text_set_variant(aux_m3_text(card,AUX_M3_TEXT_BODY,text));
 	list=aux_m3_list(page);
-	if(known)(void)settings_link(list,SETTINGS_ICON_GLOBE,gui_i18n_tr("Time zone"),label,SETTINGS_VIEW_TIMEZONE);
-	(void)aux_m3_section(page,gui_i18n_tr("Set time"));
+	if(known)(void)settings_link(list,SETTINGS_ICON_GLOBE,_("Time zone"),label,SETTINGS_VIEW_TIMEZONE);
+	(void)aux_m3_section(page,_("Set time"));
 	list=aux_m3_list(page);
 	for(size_t index=0;index<sizeof(steps)/sizeof(steps[0]);index++){
-		item=settings_static_item(list,NULL,gui_i18n_tr(steps[index].label),NULL);
+		item=settings_static_item(list,NULL,_(steps[index].label),NULL);
 		(void)settings_step_button(item,LV_SYMBOL_MINUS,settings_shift_time,(void*)(intptr_t)-steps[index].seconds);
 		(void)settings_step_button(item,LV_SYMBOL_PLUS,settings_shift_time,(void*)(intptr_t)steps[index].seconds);
 	}
@@ -721,7 +721,7 @@ static void settings_page_timezone(lv_obj_t*root){
 	char label[SETTINGS_DATETIME_ZONE_TEXT_MAX];
 	int32_t current=0;
 	bool known=settings_datetime_current_zone(&current)==0;
-	lv_obj_t*list=aux_m3_list(settings_page_begin(root,gui_i18n_tr("Time zone"),SETTINGS_VIEW_DATETIME));
+	lv_obj_t*list=aux_m3_list(settings_page_begin(root,_("Time zone"),SETTINGS_VIEW_DATETIME));
 	lv_obj_t*selected=NULL,*item;
 	settings_main.choose=settings_choose_zone;
 	for(size_t index=0;index<settings_datetime_zone_count();index++){
@@ -740,43 +740,43 @@ static void settings_page_timezone(lv_obj_t*root){
 static void settings_page_lock(lv_obj_t*root){
 	const settings_idle_lock_option*current,*option;
 	bool has_pin=settings_main.prefs.lock_pin_hash[0]!=0;
-	lv_obj_t*page=settings_page_begin(root,gui_i18n_tr("Lock"),SETTINGS_VIEW_HOME);
+	lv_obj_t*page=settings_page_begin(root,_("Lock"),SETTINGS_VIEW_HOME);
 	lv_obj_t*list=aux_m3_list(page);
-	lv_obj_t*item=aux_m3_list_item(list,SETTINGS_ICON_LOCK,gui_i18n_tr("Lock"),NULL);
+	lv_obj_t*item=aux_m3_list_item(list,SETTINGS_ICON_LOCK,_("Lock"),NULL);
 	lv_obj_t*control=aux_m3_list_item_switch(item,settings_main.prefs.lock_enabled);
 	char text[64];
 	lv_obj_add_event_cb(control,settings_lock_toggled,LV_EVENT_VALUE_CHANGED,NULL);
-	(void)aux_m3_section(page,gui_i18n_tr("Lock timeout"));
+	(void)aux_m3_section(page,_("Lock timeout"));
 	list=aux_m3_list(page);
 	settings_main.choose=settings_choose_idle_lock;
 	current=settings_preferences_idle_lock_option_for_seconds(settings_main.prefs.idle_lock_sec);
 	if(!current){
 		snprintf(
 			text,sizeof(text),"%u %s",(unsigned)settings_main.prefs.idle_lock_sec,
-			gui_i18n_tr(settings_main.prefs.idle_lock_sec==1U?"second":"seconds")
+			settings_main.prefs.idle_lock_sec==1U?_("second"):_("seconds")
 		);
 		item=settings_choice(list,text,settings_main.prefs.idle_lock_sec,true);
 		lv_obj_remove_flag(item,LV_OBJ_FLAG_CLICKABLE);
 	}
 	for(size_t index=0;index<settings_preferences_idle_lock_option_count();index++){
 		option=settings_preferences_idle_lock_option_at(index);
-		if(option)(void)settings_choice(list,gui_i18n_tr(option->label),option->seconds,option==current);
+		if(option)(void)settings_choice(list,_(option->label),option->seconds,option==current);
 	}
 	(void)aux_m3_section(page,"PIN");
 	list=aux_m3_list(page);
-	item=aux_m3_list_item(list,NULL,gui_i18n_tr("Set PIN"),NULL);
+	item=aux_m3_list_item(list,NULL,_("Set PIN"),NULL);
 	(void)aux_m3_list_item_chevron(item);
 	lv_obj_add_event_cb(item,settings_set_pin,LV_EVENT_CLICKED,NULL);
 	if(has_pin){
-		item=aux_m3_list_item(list,NULL,gui_i18n_tr("Clear PIN"),NULL);
+		item=aux_m3_list_item(list,NULL,_("Clear PIN"),NULL);
 		lv_obj_add_event_cb(item,settings_clear_pin,LV_EVENT_CLICKED,NULL);
 	}
 }
 
 static const char*settings_pin_feedback_text(settings_pin_feedback feedback){
 	switch(feedback){
-	case SETTINGS_PIN_FEEDBACK_TOO_SHORT:return gui_i18n_tr("PIN must contain at least 4 digits");
-	case SETTINGS_PIN_FEEDBACK_MISMATCH:return gui_i18n_tr("PINs do not match");
+	case SETTINGS_PIN_FEEDBACK_TOO_SHORT:return _("PIN must contain at least 4 digits");
+	case SETTINGS_PIN_FEEDBACK_MISMATCH:return _("PINs do not match");
 	default:return NULL;
 	}
 }
@@ -787,7 +787,7 @@ static void settings_page_pin(lv_obj_t*root){
 	bool confirm=settings_main.pin.stage==SETTINGS_PIN_STAGE_CONFIRM;
 	size_t length=strlen(settings_main.pin.input),used=0;
 	lv_obj_t*page=settings_page_begin(
-		root,gui_i18n_tr(confirm?"Confirm PIN":"Enter new PIN"),SETTINGS_VIEW_LOCK
+		root,confirm?_("Confirm PIN"):_("Enter new PIN"),SETTINGS_VIEW_LOCK
 	);
 	lv_obj_set_flex_align(page,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	for(size_t index=0;index<length&&used+4U<sizeof(masked);index++){
@@ -798,23 +798,23 @@ static void settings_page_pin(lv_obj_t*root){
 	masked[used]=0;
 	settings_entry_display(page,masked,settings_pin_feedback_text(settings_main.pin.feedback));
 	settings_keypad(page,false);
-	settings_entry_actions(page,gui_i18n_tr(confirm?"Save PIN":"Continue"));
+	settings_entry_actions(page,confirm?_("Save PIN"):_("Continue"));
 }
 
 static const char*settings_cutout_stage_text(settings_cutout_stage stage){
 	switch(stage){
-	case SETTINGS_CUTOUT_STAGE_X:return gui_i18n_tr("Cutout X position");
-	case SETTINGS_CUTOUT_STAGE_Y:return gui_i18n_tr("Cutout Y position");
-	case SETTINGS_CUTOUT_STAGE_WIDTH:return gui_i18n_tr("Cutout width");
-	case SETTINGS_CUTOUT_STAGE_HEIGHT:return gui_i18n_tr("Cutout height");
-	default:return gui_i18n_tr("Configure cutout");
+	case SETTINGS_CUTOUT_STAGE_X:return _("Cutout X position");
+	case SETTINGS_CUTOUT_STAGE_Y:return _("Cutout Y position");
+	case SETTINGS_CUTOUT_STAGE_WIDTH:return _("Cutout width");
+	case SETTINGS_CUTOUT_STAGE_HEIGHT:return _("Cutout height");
+	default:return _("Configure cutout");
 	}
 }
 
 static const char*settings_cutout_feedback_text(settings_cutout_feedback feedback){
 	switch(feedback){
-	case SETTINGS_CUTOUT_FEEDBACK_REQUIRED:return gui_i18n_tr("A number is required");
-	case SETTINGS_CUTOUT_FEEDBACK_RANGE:return gui_i18n_tr("Value is out of range");
+	case SETTINGS_CUTOUT_FEEDBACK_REQUIRED:return _("A number is required");
+	case SETTINGS_CUTOUT_FEEDBACK_RANGE:return _("Value is out of range");
 	default:return NULL;
 	}
 }
@@ -829,7 +829,7 @@ static void settings_page_cutout(lv_obj_t*root){
 	);
 	settings_keypad(page,settings_cutout_entry_signed(&settings_main.cutout));
 	settings_entry_actions(
-		page,gui_i18n_tr(settings_main.cutout.stage==SETTINGS_CUTOUT_STAGE_HEIGHT?"Apply":"Continue")
+		page,settings_main.cutout.stage==SETTINGS_CUTOUT_STAGE_HEIGHT?_("Apply"):_("Continue")
 	);
 }
 
@@ -875,23 +875,23 @@ static void settings_page_information(lv_obj_t*root,const char*title,settings_me
 }
 
 static void settings_page_input(lv_obj_t*root){
-	settings_page_information(root,gui_i18n_tr("Input devices"),settings_live_information_show_input);
+	settings_page_information(root,_("Input devices"),settings_live_information_show_input);
 }
 
 static void settings_page_network(lv_obj_t*root){
-	settings_page_information(root,gui_i18n_tr("Network"),settings_live_information_show_network);
+	settings_page_information(root,_("Network"),settings_live_information_show_network);
 }
 
 static void settings_page_system(lv_obj_t*root){
-	settings_page_information(root,gui_i18n_tr("System"),settings_live_information_show_system);
+	settings_page_information(root,_("System"),settings_live_information_show_system);
 }
 
 static void settings_page_about(lv_obj_t*root){
-	lv_obj_t*page=settings_page_begin(root,gui_i18n_tr("About"),SETTINGS_VIEW_HOME);
+	lv_obj_t*page=settings_page_begin(root,_("About"),SETTINGS_VIEW_HOME);
 	lv_obj_t*card=aux_m3_card(page,AUX_M3_CARD_FILLED);
 	lv_obj_t*text;
-	(void)aux_m3_text(card,AUX_M3_TEXT_TITLE,gui_i18n_tr("AuxiliaryOS Settings"));
-	text=aux_m3_text(card,AUX_M3_TEXT_BODY_SMALL,gui_i18n_tr("Mobile + desktop shell prefs"));
+	(void)aux_m3_text(card,AUX_M3_TEXT_TITLE,_("AuxiliaryOS Settings"));
+	text=aux_m3_text(card,AUX_M3_TEXT_BODY_SMALL,_("Mobile + desktop shell prefs"));
 	aux_m3_text_set_variant(text);
 }
 

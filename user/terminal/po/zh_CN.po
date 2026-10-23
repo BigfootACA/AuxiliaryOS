@@ -1,0 +1,47 @@
+# Simplified Chinese messages for terminal.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: terminal\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:35+0800\n"
+"PO-Revision-Date: 2026-10-23 10:35+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/terminal/accessibility.c
+msgid "Terminal output"
+msgstr "终端输出"
+
+#: user/terminal/accessibility.c
+msgid "Find"
+msgstr "查找"
+
+#: user/terminal/accessibility.c
+msgid "Previous match"
+msgstr "上一个匹配"
+
+#: user/terminal/accessibility.c
+msgid "Next match"
+msgstr "下一个匹配"
+
+#: user/terminal/accessibility.c
+msgid "Close search"
+msgstr "关闭搜索"
+
+#: user/terminal/application.c user/terminal/ui.c
+msgid "Terminal"
+msgstr "命令行"
+
+#: user/terminal/ui.c
+msgid "Search scrollback"
+msgstr "搜索历史输出"
+
+#: user/terminal/ui.c
+msgid "No matches"
+msgstr "无匹配"

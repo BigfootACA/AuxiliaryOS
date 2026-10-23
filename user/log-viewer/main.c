@@ -42,7 +42,8 @@ int main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	struct aux_lv_app_host host={
-		.title="Log Viewer",
+		.domain="log-viewer",
+		.title=N_("Log Viewer"),
 		.build=log_viewer_ui_build,
 		.event=log_viewer_ui_event,
 		.opaque=&log_viewer_main,

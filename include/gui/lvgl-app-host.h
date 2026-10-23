@@ -6,6 +6,7 @@
 #ifndef AUXILIARYOS_GUI_LVGL_APP_HOST_H
 #define AUXILIARYOS_GUI_LVGL_APP_HOST_H
 
+#include<gui/i18n.h>
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
 #include<lvgl.h>
@@ -42,6 +43,8 @@ struct aux_lv_app_host{
 	uint32_t dpi;
 	int64_t x;
 	int64_t y;
+	/* The program's gettext domain, and its title as written in its catalog. */
+	const char*domain;
 	const char*title;
 	bool once;
 	/* The whole output with no frame, as a test pattern takes it; width and height give its size. */

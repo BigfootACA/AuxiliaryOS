@@ -54,15 +54,15 @@ void settings_live_information_show_input(void*opaque){
 	settings_live_information_reset(information);
 	information->page=SETTINGS_LIVE_INFORMATION_INPUT;
 	settings_live_information_add(
-		information,gui_i18n_tr("Back"),information->back,information->back_user
+		information,_("Back"),information->back,information->back_user
 	);
 	settings_live_information_add(
-		information,gui_i18n_tr("Refresh"),settings_live_information_show_input,information
+		information,_("Refresh"),settings_live_information_show_input,information
 	);
-	settings_live_information_add(information,gui_i18n_tr("Input devices"),NULL,NULL);
+	settings_live_information_add(information,_("Input devices"),NULL,NULL);
 	if(!information->model.input_source_count){
 		settings_live_information_add(
-			information,gui_i18n_tr("No input source observed"),NULL,NULL
+			information,_("No input source observed"),NULL,NULL
 		);
 		return;
 	}
@@ -92,10 +92,10 @@ void settings_live_information_show_network(void*opaque){
 	settings_live_information_reset(information);
 	information->page=SETTINGS_LIVE_INFORMATION_NETWORK;
 	settings_live_information_add(
-		information,gui_i18n_tr("Back"),information->back,information->back_user
+		information,_("Back"),information->back,information->back_user
 	);
 	settings_live_information_add(
-		information,gui_i18n_tr("Refresh"),settings_live_information_show_network,information
+		information,_("Refresh"),settings_live_information_show_network,information
 	);
 	if(saved){
 		snprintf(line,sizeof(line),"Network refresh failed: %s",strerror(saved));
@@ -103,7 +103,7 @@ void settings_live_information_show_network(void*opaque){
 	}
 	if(!information->model.network.count){
 		settings_live_information_add(
-			information,gui_i18n_tr("No network interfaces"),NULL,NULL
+			information,_("No network interfaces"),NULL,NULL
 		);
 		return;
 	}
@@ -138,10 +138,10 @@ void settings_live_information_show_system(void*opaque){
 	settings_live_information_reset(information);
 	information->page=SETTINGS_LIVE_INFORMATION_SYSTEM;
 	settings_live_information_add(
-		information,gui_i18n_tr("Back"),information->back,information->back_user
+		information,_("Back"),information->back,information->back_user
 	);
 	settings_live_information_add(
-		information,gui_i18n_tr("Refresh"),settings_live_information_show_system,information
+		information,_("Refresh"),settings_live_information_show_system,information
 	);
 	if(saved){
 		snprintf(line,sizeof(line),"System refresh failed: %s",strerror(saved));

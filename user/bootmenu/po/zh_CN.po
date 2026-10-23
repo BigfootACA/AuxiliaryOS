@@ -1,0 +1,68 @@
+# Simplified Chinese messages for bootmenu.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: bootmenu\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:36+0800\n"
+"PO-Revision-Date: 2026-10-23 10:36+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/bootmenu/ui.c
+msgid "No boot entries found"
+msgstr "未找到启动项"
+
+#: user/bootmenu/ui.c
+#, c-format
+msgid "Auto boot in %d seconds: %s"
+msgstr "%d 秒后自动启动：%s"
+
+#: user/bootmenu/ui.c
+msgid "Enter AuxiliaryOS"
+msgstr "进入 AuxiliaryOS"
+
+#: user/bootmenu/ui.c
+msgid "Continue to the desktop"
+msgstr "继续进入桌面"
+
+#: user/bootmenu/ui.c
+msgid "Boot Manager"
+msgstr "启动管理器"
+
+#: user/bootmenu/ui.c
+msgid "Boot Menu"
+msgstr "启动菜单"
+
+#: user/bootmenu/ui.c
+msgid "Choose what to start"
+msgstr "选择要启动的系统"
+
+#: user/bootmenu/ui.c
+msgid "Boot"
+msgstr "启动"
+
+#: user/bootmenu/ui.c
+#, c-format
+msgid "Cannot start %s: %s"
+msgstr "无法启动 %s：%s"
+
+#: user/bootmenu/ui.c
+#, c-format
+msgid "%s returned an error"
+msgstr "%s 返回错误"
+
+#: user/bootmenu/ui.c
+#, c-format
+msgid "%s returned"
+msgstr "%s 已返回"
+
+#: user/bootmenu/ui.c
+#, c-format
+msgid "Starting %s..."
+msgstr "正在启动 %s..."

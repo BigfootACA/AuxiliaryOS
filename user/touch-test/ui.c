@@ -50,13 +50,13 @@ static void touch_test_add(touch_test_ui*ui,size_t contact,int32_t x,int32_t y,b
 static void touch_test_status(touch_test_ui*ui){
 	const touch_test_contact*last=&ui->contacts[ui->last_contact];
 	if(!ui->status)return;
-	if(!last->events)snprintf(ui->text,sizeof(ui->text),"%s",gui_i18n_tr("Touch the screen anywhere"));
+	if(!last->events)snprintf(ui->text,sizeof(ui->text),"%s",_("Touch the screen anywhere"));
 	else if(ui->last_contact==TOUCH_TEST_MOUSE)snprintf(
-		ui->text,sizeof(ui->text),gui_i18n_tr("%zu down · mouse at %d, %d"),touch_test_ui_down(ui),
+		ui->text,sizeof(ui->text),_("%zu down · mouse at %d, %d"),touch_test_ui_down(ui),
 		(int)last->x,(int)last->y
 	);
 	else snprintf(
-		ui->text,sizeof(ui->text),gui_i18n_tr("%zu down · contact %zu at %d, %d"),touch_test_ui_down(ui),
+		ui->text,sizeof(ui->text),_("%zu down · contact %zu at %d, %d"),touch_test_ui_down(ui),
 		ui->last_contact,(int)last->x,(int)last->y
 	);
 	lv_label_set_text(ui->status,ui->text);
@@ -126,7 +126,7 @@ void touch_test_ui_destroy(touch_test_ui*ui){
 
 static lv_obj_t*touch_test_button(touch_test_ui*ui,lv_obj_t*parent,const char*icon,const char*name,lv_event_cb_t action){
 	lv_obj_t*button=aux_m3_button(parent,AUX_M3_BUTTON_TONAL,icon,NULL);
-	(void)aux_lv_set_accessible_name(button,gui_i18n_tr(name));
+	(void)aux_lv_set_accessible_name(button,_(name));
 	lv_obj_add_event_cb(button,action,LV_EVENT_CLICKED,ui);
 	return button;
 }
@@ -159,8 +159,8 @@ void touch_test_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_style_radius(ui->status,LV_RADIUS_CIRCLE,0);
 	lv_obj_set_style_pad_hor(ui->status,aux_m3_dp(16),0);
 	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(10),0);
-	(void)touch_test_button(ui,bar,LV_SYMBOL_TRASH,"Clear",touch_test_clear_clicked);
-	(void)touch_test_button(ui,bar,LV_SYMBOL_CLOSE,"Close",touch_test_close_clicked);
+	(void)touch_test_button(ui,bar,LV_SYMBOL_TRASH,N_("Clear"),touch_test_clear_clicked);
+	(void)touch_test_button(ui,bar,LV_SYMBOL_CLOSE,N_("Close"),touch_test_close_clicked);
 	touch_test_status(ui);
 }
 

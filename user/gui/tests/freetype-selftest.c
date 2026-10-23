@@ -2,6 +2,11 @@
 
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-window.h>
+#include<gui/utf8.h>
+#include<fcntl.h>
+#include<stdlib.h>
+#include<unistd.h>
+#include<sys/stat.h>
 #include<stdio.h>
 #include<string.h>
 #include<lvgl.h>
@@ -53,6 +58,85 @@ static void test_fallback_glyphs(void){
 		lv_font_glyph_release_draw_data(&glyph);
 		lv_draw_buf_destroy(draw_buf);
 	}
+}
+
+#define CATALOG_DIR "/usr/share/locale/zh_CN/LC_MESSAGES"
+
+struct catalog_dirent64{
+	uint64_t inode;
+	int64_t offset;
+	uint16_t record_length;
+	uint8_t type;
+	char name[];
+};
+
+static uint32_t catalog_word(const uint8_t*data,size_t at){
+	uint32_t value;
+	memcpy(&value,data+at,4);
+	return value;
+}
+
+/* Each character a translation in one .mo file holds that the normal face cannot draw. */
+static void catalog_glyphs(const uint8_t*data,size_t size,const char*name,unsigned*checked,unsigned*missing){
+	uint32_t count,table;
+	if(size<28||catalog_word(data,0)!=0x950412deU){
+		check(false,"installed catalogs are little-endian .mo files");
+		return;
+	}
+	count=catalog_word(data,8),table=catalog_word(data,16);
+	for(uint32_t entry=0;entry<count&&(size_t)table+entry*8+8<=size;entry++){
+		uint32_t length=catalog_word(data,table+entry*8),offset=catalog_word(data,table+entry*8+4);
+		const char*text=(const char*)data+offset;
+		size_t used;
+		uint32_t code;
+		if(offset>=size||length>=size-offset)break;
+		for(size_t at=0;at<length;at+=used){
+			lv_font_glyph_dsc_t glyph={0};
+			if(gui_utf8_decode(text+at,length-at,&used,&code)<0){
+				used=1;
+				continue;
+			}
+			if(code<0x80)continue;
+			(*checked)++;
+			if(lv_font_get_glyph_dsc(aux_lv_font_normal(),&glyph,code,0)&&!glyph.is_placeholder)continue;
+			if((*missing)++<8)printf("FAIL: U+%04X in %s has no glyph\n",(unsigned)code,name);
+		}
+	}
+}
+
+/* Every character of every installed Chinese translation is in the embedded CJK subset, so none draws as a box. */
+static void test_catalog_glyphs(void){
+	static uint8_t buffer[4096];
+	unsigned missing=0,checked=0,catalogs=0;
+	ssize_t length;
+	int dir=open(CATALOG_DIR,O_RDONLY|O_DIRECTORY);
+	check(dir>=0,"the Chinese catalogs are installed");
+	if(dir<0)return;
+	while((length=getdents64(dir,buffer,sizeof(buffer)))>0)
+		for(size_t offset=0;offset<(size_t)length;){
+			struct catalog_dirent64*entry=(struct catalog_dirent64*)(buffer+offset);
+			char path[256];
+			struct stat st;
+			uint8_t*data;
+			int fd;
+			if(!entry->record_length)break;
+			offset+=entry->record_length;
+			if(!strstr(entry->name,".mo"))continue;
+			snprintf(path,sizeof(path),"%s/%s",CATALOG_DIR,entry->name);
+			if((fd=open(path,O_RDONLY))<0||fstat(fd,&st)<0||!(data=malloc((size_t)st.st_size))){
+				if(fd>=0)close(fd);
+				check(false,"an installed catalog can be read");
+				continue;
+			}
+			if(read(fd,data,(size_t)st.st_size)==(ssize_t)st.st_size){
+				catalog_glyphs(data,(size_t)st.st_size,entry->name,&checked,&missing);
+				catalogs++;
+			}
+			free(data);
+			close(fd);
+		}
+	close(dir);
+	check(catalogs>0&&checked>0&&!missing,"the CJK font covers every installed Chinese translation");
 }
 
 /* A label of Latin and CJK text draws ink for each part: the CJK glyph comes through the fallback face. */
@@ -141,6 +225,7 @@ int main(void){
 			rendered++;
 		}
 	check(rendered==282,"FreeType 2 survives glyph cache eviction across three sizes");
+	test_catalog_glyphs();
 	test_widget_rendering();
 	if(failures){
 		printf("%u FreeType selftest failure(s)\n",failures);

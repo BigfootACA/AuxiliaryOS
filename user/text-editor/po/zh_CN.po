@@ -1,0 +1,103 @@
+# Simplified Chinese messages for text-editor.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: text-editor\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:37+0800\n"
+"PO-Revision-Date: 2026-10-23 10:37+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/text-editor/labels.c
+msgid "Open file"
+msgstr "打开文件"
+
+#: user/text-editor/labels.c
+msgid "Save file as"
+msgstr "另存为"
+
+#: user/text-editor/labels.c
+msgid "Find text"
+msgstr "查找文本"
+
+#: user/text-editor/labels.c
+msgid "Replace with"
+msgstr "替换为"
+
+#: user/text-editor/labels.c user/text-editor/ui.c
+msgid "Open"
+msgstr "打开"
+
+#: user/text-editor/labels.c user/text-editor/ui.c
+msgid "Save"
+msgstr "保存"
+
+#: user/text-editor/labels.c user/text-editor/ui.c
+msgid "Find"
+msgstr "查找"
+
+#: user/text-editor/labels.c
+msgid "Next"
+msgstr "下一个"
+
+#: user/text-editor/labels.c user/text-editor/ui.c
+msgid "Replace"
+msgstr "替换"
+
+#: user/text-editor/labels.c
+msgid "Replace all"
+msgstr "全部替换"
+
+#: user/text-editor/labels.c
+msgid "Discard"
+msgstr "放弃"
+
+#: user/text-editor/main.c
+msgid "Text Editor"
+msgstr "文本修改"
+
+#: user/text-editor/ui.c
+msgid "Untitled"
+msgstr "未命名"
+
+#: user/text-editor/ui.c
+msgid "Save changes?"
+msgstr "保存更改？"
+
+#: user/text-editor/ui.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/text-editor/ui.c
+msgid "Col"
+msgstr "列"
+
+#: user/text-editor/ui.c
+msgid "Ln"
+msgstr "行"
+
+#: user/text-editor/ui.c
+msgid "New"
+msgstr "新建"
+
+#: user/text-editor/ui.c
+msgid "Save As"
+msgstr "另存为"
+
+#: user/text-editor/ui.c
+msgid "Undo"
+msgstr "撤销"
+
+#: user/text-editor/ui.c
+msgid "Redo"
+msgstr "重做"
+
+#: user/text-editor/ui.c
+msgid "Document"
+msgstr "文档"

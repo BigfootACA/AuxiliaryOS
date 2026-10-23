@@ -416,7 +416,7 @@ static void editor_dialog_ready(lv_event_t*event){
 }
 
 static lv_obj_t*editor_dialog_action(const char*label,text_editor_dialog_control control){
-	lv_obj_t*button=aux_m3_dialog_action(editor_main.dialog,gui_i18n_tr(label));
+	lv_obj_t*button=aux_m3_dialog_action(editor_main.dialog,_(label));
 	lv_obj_add_event_cb(button,editor_dialog_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)control);
 	return button;
 }
@@ -424,7 +424,7 @@ static lv_obj_t*editor_dialog_action(const char*label,text_editor_dialog_control
 static const char*editor_name(void){
 	const char*path=editor_main.editor.path;
 	const char*name=strrchr(path,'/');
-	if(!path[0])return gui_i18n_tr("Untitled");
+	if(!path[0])return _("Untitled");
 	return name&&name[1]?name+1:path;
 }
 
@@ -444,9 +444,9 @@ static void editor_draw_dialog(void){
 		return;
 	}
 	if(editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD)
-		editor_main.dialog=aux_m3_dialog(NULL,gui_i18n_tr("Save changes?"),editor_name());
+		editor_main.dialog=aux_m3_dialog(NULL,_("Save changes?"),editor_name());
 	else{
-		editor_main.dialog=aux_m3_dialog(NULL,gui_i18n_tr(text_editor_prompt_label(editor->mode)),NULL);
+		editor_main.dialog=aux_m3_dialog(NULL,_(text_editor_prompt_label(editor->mode)),NULL);
 		editor_main.dialog_input=lv_textarea_create(lv_msgbox_get_content(editor_main.dialog));
 		lv_textarea_set_one_line(editor_main.dialog_input,true);
 		lv_obj_set_width(editor_main.dialog_input,LV_PCT(100));
@@ -454,7 +454,7 @@ static void editor_draw_dialog(void){
 		lv_obj_add_event_cb(editor_main.dialog_input,editor_dialog_ready,LV_EVENT_READY,NULL);
 		lv_group_focus_obj(editor_main.dialog_input);
 	}
-	(void)editor_dialog_action("Cancel",TEXT_EDITOR_DIALOG_CANCEL);
+	(void)editor_dialog_action(N_("Cancel"),TEXT_EDITOR_DIALOG_CANCEL);
 	secondary=text_editor_dialog_secondary_label(editor->mode);
 	if(secondary[0])(void)editor_dialog_action(secondary,TEXT_EDITOR_DIALOG_SECONDARY);
 	(void)editor_dialog_action(text_editor_dialog_primary_label(editor->mode),TEXT_EDITOR_DIALOG_PRIMARY);
@@ -506,7 +506,7 @@ static void editor_sync(void*unused){
 		lv_obj_set_style_text_color(editor_main.status,scheme->on_surface_variant,0);
 	}
 	if(gui_text_editor_cursor_position(editor,&line,&column)==0){
-		snprintf(text,sizeof(text),"%s %zu, %s %zu",gui_i18n_tr("Ln"),line+1U,gui_i18n_tr("Col"),column+1U);
+		snprintf(text,sizeof(text),"%s %zu, %s %zu",_("Ln"),line+1U,_("Col"),column+1U);
 		lv_label_set_text(editor_main.position,text);
 	}
 	if(editor_main.reveal)editor_reveal();
@@ -526,7 +526,7 @@ static lv_obj_t*editor_bar_action(lv_obj_t*bar,const char*icon,gui_text_editor_a
 	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
 	lv_group_remove_obj(button);
 	lv_obj_add_event_cb(button,editor_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)action);
-	(void)aux_lv_set_accessible_name(button,gui_i18n_tr(name));
+	(void)aux_lv_set_accessible_name(button,_(name));
 	return button;
 }
 
@@ -549,14 +549,14 @@ void editor_build(lv_obj_t*screen,void*opaque){
 
 	bar=aux_m3_app_bar(screen,NULL,"");
 	editor_main.title=aux_m3_app_bar_title(bar);
-	(void)editor_bar_action(bar,LV_SYMBOL_FILE,GUI_TEXT_EDITOR_ACTION_NEW,"New");
-	(void)editor_bar_action(bar,LV_SYMBOL_DIRECTORY,GUI_TEXT_EDITOR_ACTION_OPEN,"Open");
-	(void)editor_bar_action(bar,LV_SYMBOL_SAVE,GUI_TEXT_EDITOR_ACTION_SAVE,"Save");
-	(void)editor_bar_action(bar,LV_SYMBOL_EDIT,GUI_TEXT_EDITOR_ACTION_SAVE_AS,"Save As");
-	editor_main.undo=editor_bar_action(bar,EDITOR_ICON_UNDO,GUI_TEXT_EDITOR_ACTION_UNDO,"Undo");
-	editor_main.redo=editor_bar_action(bar,EDITOR_ICON_REDO,GUI_TEXT_EDITOR_ACTION_REDO,"Redo");
-	(void)editor_bar_action(bar,EDITOR_ICON_SEARCH,GUI_TEXT_EDITOR_ACTION_FIND,"Find");
-	(void)editor_bar_action(bar,LV_SYMBOL_SHUFFLE,GUI_TEXT_EDITOR_ACTION_REPLACE,"Replace");
+	(void)editor_bar_action(bar,LV_SYMBOL_FILE,GUI_TEXT_EDITOR_ACTION_NEW,N_("New"));
+	(void)editor_bar_action(bar,LV_SYMBOL_DIRECTORY,GUI_TEXT_EDITOR_ACTION_OPEN,N_("Open"));
+	(void)editor_bar_action(bar,LV_SYMBOL_SAVE,GUI_TEXT_EDITOR_ACTION_SAVE,N_("Save"));
+	(void)editor_bar_action(bar,LV_SYMBOL_EDIT,GUI_TEXT_EDITOR_ACTION_SAVE_AS,N_("Save As"));
+	editor_main.undo=editor_bar_action(bar,EDITOR_ICON_UNDO,GUI_TEXT_EDITOR_ACTION_UNDO,N_("Undo"));
+	editor_main.redo=editor_bar_action(bar,EDITOR_ICON_REDO,GUI_TEXT_EDITOR_ACTION_REDO,N_("Redo"));
+	(void)editor_bar_action(bar,EDITOR_ICON_SEARCH,GUI_TEXT_EDITOR_ACTION_FIND,N_("Find"));
+	(void)editor_bar_action(bar,LV_SYMBOL_SHUFFLE,GUI_TEXT_EDITOR_ACTION_REPLACE,N_("Replace"));
 
 	editor_main.document=lv_obj_create(screen);
 	lv_obj_set_width(editor_main.document,LV_PCT(100));
@@ -572,7 +572,7 @@ void editor_build(lv_obj_t*screen,void*opaque){
 	lv_obj_add_event_cb(editor_main.document,editor_pointer,LV_EVENT_ALL,NULL);
 	lv_obj_add_event_cb(editor_main.document,editor_key,LV_EVENT_KEY,NULL);
 	lv_group_add_obj(lv_group_get_default(),editor_main.document);
-	(void)aux_lv_set_accessible_name(editor_main.document,gui_i18n_tr("Document"));
+	(void)aux_lv_set_accessible_name(editor_main.document,_("Document"));
 	editor_main.extent=lv_obj_create(editor_main.document);
 	lv_obj_remove_flag(editor_main.extent,LV_OBJ_FLAG_CLICKABLE);
 

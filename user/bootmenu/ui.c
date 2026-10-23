@@ -129,13 +129,13 @@ static const lv_image_dsc_t*bootmenu_ui_icon_source(bootmenu_ui*ui,const char*na
  */
 static lv_obj_t*bootmenu_ui_add_card(bootmenu_ui*ui,const bootmenu_entry*entry){
 	bool builtin=entry->action==BOOTMENU_ACTION_CONTINUE;
-	const char*detail=builtin?gui_i18n_tr(entry->detail):entry->detail;
+	const char*detail=builtin?_(entry->detail):entry->detail;
 	const lv_image_dsc_t*icon=bootmenu_ui_icon_source(
 		ui,builtin?"auxiliaryos-logo":entry->icon[0]?entry->icon:"uefi"
 	);
 	lv_obj_t*card=aux_m3_list_item(
 		ui->entries,icon?NULL:builtin?LV_SYMBOL_HOME:LV_SYMBOL_DRIVE,
-		builtin?gui_i18n_tr(entry->title):entry->title,detail[0]?detail:NULL
+		builtin?_(entry->title):entry->title,detail[0]?detail:NULL
 	);
 	if(icon){
 		lv_obj_t*image=lv_image_create(card);
@@ -180,7 +180,7 @@ static void bootmenu_ui_clear_cards(bootmenu_ui*ui){
 /* A window with nothing on the disks says so, and has nothing to boot, until a disk comes. */
 static void bootmenu_ui_set_empty(bootmenu_ui*ui,bool empty){
 	if(empty&&!ui->empty){
-		ui->empty=aux_m3_text(ui->page,AUX_M3_TEXT_BODY,gui_i18n_tr("No boot entries found"));
+		ui->empty=aux_m3_text(ui->page,AUX_M3_TEXT_BODY,_("No boot entries found"));
 		aux_m3_text_set_variant(ui->empty);
 		lv_obj_set_width(ui->empty,LV_PCT(100));
 		lv_obj_set_style_text_align(ui->empty,LV_TEXT_ALIGN_CENTER,0);
@@ -201,8 +201,8 @@ static void bootmenu_ui_update_countdown(bootmenu_ui*ui){
 	const bootmenu_entry*entry=ui->selected<ui->list.count?&ui->list.entries[ui->selected]:NULL;
 	if(!entry)return;
 	snprintf(
-		text,sizeof(text),gui_i18n_tr("Auto boot in %d seconds: %s"),ui->remaining,
-		entry->action==BOOTMENU_ACTION_CONTINUE?gui_i18n_tr(entry->title):entry->title
+		text,sizeof(text),_("Auto boot in %d seconds: %s"),ui->remaining,
+		entry->action==BOOTMENU_ACTION_CONTINUE?_(entry->title):entry->title
 	);
 	bootmenu_ui_set_status(ui,text);
 }
@@ -232,8 +232,8 @@ static void bootmenu_ui_add_builtin(bootmenu_list*list){
 	bootmenu_entry*entry=bootmenu_list_add(list);
 	if(!entry)return;
 	strlcpy(entry->id,BOOTMENU_ID_AUXILIARYOS,sizeof(entry->id));
-	strlcpy(entry->title,"Enter AuxiliaryOS",sizeof(entry->title));
-	strlcpy(entry->detail,"Continue to the desktop",sizeof(entry->detail));
+	strlcpy(entry->title,N_("Enter AuxiliaryOS"),sizeof(entry->title));
+	strlcpy(entry->detail,N_("Continue to the desktop"),sizeof(entry->detail));
 	strlcpy(entry->backend,"AuxiliaryOS",sizeof(entry->backend));
 	entry->action=BOOTMENU_ACTION_CONTINUE;
 }
@@ -283,7 +283,7 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 
 	if(ui->app){
 		lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-		(void)aux_m3_app_bar(screen,NULL,gui_i18n_tr("Boot Manager"));
+		(void)aux_m3_app_bar(screen,NULL,_("Boot Manager"));
 		column=screen;
 	}else{
 		column=bootmenu_ui_column(screen);
@@ -296,8 +296,8 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 		lv_obj_set_style_pad_row(column,aux_m3_dp(8),0);
 		lv_obj_remove_flag(column,LV_OBJ_FLAG_CLICKABLE);
 		bootmenu_ui_add_logo(ui,column);
-		(void)aux_m3_text(column,AUX_M3_TEXT_HEADLINE,gui_i18n_tr("Boot Menu"));
-		text=aux_m3_text(column,AUX_M3_TEXT_BODY,gui_i18n_tr("Choose what to start"));
+		(void)aux_m3_text(column,AUX_M3_TEXT_HEADLINE,_("Boot Menu"));
+		text=aux_m3_text(column,AUX_M3_TEXT_BODY,_("Choose what to start"));
 		aux_m3_text_set_variant(text);
 		lv_obj_set_style_pad_bottom(text,aux_m3_dp(8),0);
 	}
@@ -329,7 +329,7 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 	lv_label_set_long_mode(ui->status,LV_LABEL_LONG_DOT);
 	lv_obj_add_flag(ui->status,LV_OBJ_FLAG_HIDDEN);
 
-	ui->boot_button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,LV_SYMBOL_POWER,gui_i18n_tr("Boot"));
+	ui->boot_button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,LV_SYMBOL_POWER,_("Boot"));
 	lv_obj_add_event_cb(ui->boot_button,bootmenu_ui_boot_clicked,LV_EVENT_CLICKED,ui);
 	lv_obj_add_event_cb(ui->boot_button,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
 }
@@ -387,10 +387,10 @@ static void bootmenu_ui_booted(int bus,int async,const ipcbus_message*message,vo
 	(void)bus,(void)async;
 	ui->booting=false;
 	if(ui->boot_button)bootmenu_ui_set_empty(ui,!ui->list.count);
-	if(error)snprintf(text,sizeof(text),gui_i18n_tr("Cannot start %s: %s"),ui->booting_title,strerror(error));
+	if(error)snprintf(text,sizeof(text),_("Cannot start %s: %s"),ui->booting_title,strerror(error));
 	else if(ipcbus_view_int(ipcbus_view_get(message->value,"status"),&status)&&status)
-		snprintf(text,sizeof(text),gui_i18n_tr("%s returned an error"),ui->booting_title);
-	else snprintf(text,sizeof(text),gui_i18n_tr("%s returned"),ui->booting_title);
+		snprintf(text,sizeof(text),_("%s returned an error"),ui->booting_title);
+	else snprintf(text,sizeof(text),_("%s returned"),ui->booting_title);
 	bootmenu_ui_set_status(ui,text);
 }
 
@@ -399,7 +399,7 @@ static void bootmenu_ui_start_efi(bootmenu_ui*ui,const bootmenu_entry*entry){
 	char text[BOOTMENU_TEXT_MAX+128U];
 	ipcbus_writer writer;
 	int bus=gui_bus(),r=-1,saved=errno;
-	snprintf(text,sizeof(text),gui_i18n_tr("Starting %s..."),entry->title);
+	snprintf(text,sizeof(text),_("Starting %s..."),entry->title);
 	bootmenu_ui_set_status(ui,text);
 	strlcpy(ui->booting_title,entry->title,sizeof(ui->booting_title));
 	fprintf(stderr,"bootmenu: boot %s\n",entry->id);
@@ -417,7 +417,7 @@ static void bootmenu_ui_start_efi(bootmenu_ui*ui,const bootmenu_entry*entry){
 		ipcbus_writer_fini(&writer);
 	}else saved=errno;
 	if(r<0){
-		snprintf(text,sizeof(text),gui_i18n_tr("Cannot start %s: %s"),entry->title,strerror(saved));
+		snprintf(text,sizeof(text),_("Cannot start %s: %s"),entry->title,strerror(saved));
 		bootmenu_ui_set_status(ui,text);
 		return;
 	}
@@ -503,7 +503,7 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 		.width=ui->width,
 		.height=ui->height,
 		.dpi=ui->dpi,
-		.title=ui->app?gui_i18n_tr("Boot Manager"):"Boot Menu",
+		.title=ui->app?_("Boot Manager"):"Boot Menu",
 		.decorated=ui->app,
 		.disable_cursor=ui->app,
 		/* At boot the window shows itself, faded in once painted; the app is shown with its frame. */

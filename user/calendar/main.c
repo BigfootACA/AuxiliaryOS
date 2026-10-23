@@ -42,7 +42,8 @@ int main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	struct aux_lv_app_host host={
-		.title="Calendar",
+		.domain="calendar",
+		.title=N_("Calendar"),
 		.build=calendar_ui_build,
 		.event=calendar_ui_event,
 		.opaque=&calendar_main,

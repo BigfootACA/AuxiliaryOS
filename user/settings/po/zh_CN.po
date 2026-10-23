@@ -1,0 +1,279 @@
+# Simplified Chinese messages for settings.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: settings\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:37+0800\n"
+"PO-Revision-Date: 2026-10-23 10:37+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/settings/live-information.c
+msgid "Back"
+msgstr "返回"
+
+#: user/settings/live-information.c
+msgid "Refresh"
+msgstr "刷新"
+
+#: user/settings/live-information.c user/settings/ui.c
+msgid "Input devices"
+msgstr "输入设备"
+
+#: user/settings/live-information.c
+msgid "No input source observed"
+msgstr "未检测到输入源"
+
+#: user/settings/live-information.c
+msgid "No network interfaces"
+msgstr "没有网络接口"
+
+#: user/settings/main.c user/settings/ui.c
+msgid "Settings"
+msgstr "配置"
+
+#: user/settings/preferences.c
+msgid "Never"
+msgstr "永不"
+
+#: user/settings/preferences.c
+msgid "15 seconds"
+msgstr "15 秒"
+
+#: user/settings/preferences.c
+msgid "30 seconds"
+msgstr "30 秒"
+
+#: user/settings/preferences.c
+msgid "1 minute"
+msgstr "1 分钟"
+
+#: user/settings/preferences.c
+msgid "5 minutes"
+msgstr "5 分钟"
+
+#: user/settings/preferences.c
+msgid "15 minutes"
+msgstr "15 分钟"
+
+#: user/settings/ui.c
+msgid "Mode: Desktop"
+msgstr "模式：桌面"
+
+#: user/settings/ui.c
+msgid "Mode: Mobile"
+msgstr "模式：移动"
+
+#: user/settings/ui.c
+msgid "Mode: Auto"
+msgstr "模式：自动"
+
+#: user/settings/ui.c
+msgid "Light"
+msgstr "浅色"
+
+#: user/settings/ui.c
+msgid "High contrast"
+msgstr "高对比度"
+
+#: user/settings/ui.c
+msgid "Dark"
+msgstr "深色"
+
+#: user/settings/ui.c
+msgid "Aurora"
+msgstr "极光"
+
+#: user/settings/ui.c
+msgid "Dusk"
+msgstr "暮色"
+
+#: user/settings/ui.c
+msgid "Mist"
+msgstr "薄雾"
+
+#: user/settings/ui.c
+msgid "Solid"
+msgstr "纯色"
+
+#: user/settings/ui.c
+msgid "Auto"
+msgstr "自动"
+
+#: user/settings/ui.c
+msgid "Bottom buttons"
+msgstr "底部按钮"
+
+#: user/settings/ui.c
+msgid "Fullscreen gestures"
+msgstr "全屏手势"
+
+#: user/settings/ui.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/settings/ui.c
+msgid "Display"
+msgstr "显示"
+
+#: user/settings/ui.c
+msgid "Theme"
+msgstr "主题"
+
+#: user/settings/ui.c
+msgid "Wallpaper"
+msgstr "壁纸"
+
+#: user/settings/ui.c
+msgid "Navigation"
+msgstr "导航"
+
+#: user/settings/ui.c
+msgid "System"
+msgstr "系统"
+
+#: user/settings/ui.c
+msgid "Language"
+msgstr "语言"
+
+#: user/settings/ui.c
+msgid "Date & time"
+msgstr "日期和时间"
+
+#: user/settings/ui.c
+msgid "Lock"
+msgstr "锁屏"
+
+#: user/settings/ui.c
+msgid "Lock disabled"
+msgstr "锁屏已禁用"
+
+#: user/settings/ui.c
+msgid "Lock enabled"
+msgstr "锁屏已启用"
+
+#: user/settings/ui.c
+msgid "Device"
+msgstr "设备"
+
+#: user/settings/ui.c
+msgid "Network"
+msgstr "网络"
+
+#: user/settings/ui.c
+msgid "About"
+msgstr "关于"
+
+#: user/settings/ui.c
+msgid "Configure cutout"
+msgstr "配置挖孔"
+
+#: user/settings/ui.c
+msgid "Clear cutout"
+msgstr "清除挖孔"
+
+#: user/settings/ui.c
+msgid "Day"
+msgstr "日"
+
+#: user/settings/ui.c
+msgid "Hour"
+msgstr "时"
+
+#: user/settings/ui.c
+msgid "Minute"
+msgstr "分"
+
+#: user/settings/ui.c
+msgid "Time zone"
+msgstr "时区"
+
+#: user/settings/ui.c
+msgid "Set time"
+msgstr "设置时间"
+
+#: user/settings/ui.c
+msgid "Lock timeout"
+msgstr "自动锁屏等待时间"
+
+#: user/settings/ui.c
+msgid "second"
+msgstr "秒"
+
+#: user/settings/ui.c
+msgid "seconds"
+msgstr "秒"
+
+#: user/settings/ui.c
+msgid "Set PIN"
+msgstr "设置 PIN"
+
+#: user/settings/ui.c
+msgid "Clear PIN"
+msgstr "清除 PIN"
+
+#: user/settings/ui.c
+msgid "PIN must contain at least 4 digits"
+msgstr "PIN 至少需要 4 位数字"
+
+#: user/settings/ui.c
+msgid "PINs do not match"
+msgstr "两次输入的 PIN 不一致"
+
+#: user/settings/ui.c
+msgid "Confirm PIN"
+msgstr "确认 PIN"
+
+#: user/settings/ui.c
+msgid "Enter new PIN"
+msgstr "输入新 PIN"
+
+#: user/settings/ui.c
+msgid "Continue"
+msgstr "继续"
+
+#: user/settings/ui.c
+msgid "Save PIN"
+msgstr "保存 PIN"
+
+#: user/settings/ui.c
+msgid "Cutout X position"
+msgstr "挖孔 X 坐标"
+
+#: user/settings/ui.c
+msgid "Cutout Y position"
+msgstr "挖孔 Y 坐标"
+
+#: user/settings/ui.c
+msgid "Cutout width"
+msgstr "挖孔宽度"
+
+#: user/settings/ui.c
+msgid "Cutout height"
+msgstr "挖孔高度"
+
+#: user/settings/ui.c
+msgid "A number is required"
+msgstr "需要输入数值"
+
+#: user/settings/ui.c
+msgid "Value is out of range"
+msgstr "数值超出范围"
+
+#: user/settings/ui.c
+msgid "Apply"
+msgstr "应用"
+
+#: user/settings/ui.c
+msgid "AuxiliaryOS Settings"
+msgstr "AuxiliaryOS 设置"
+
+#: user/settings/ui.c
+msgid "Mobile + desktop shell prefs"
+msgstr "移动与桌面外壳偏好"

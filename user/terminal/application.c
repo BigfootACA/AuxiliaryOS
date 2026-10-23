@@ -94,7 +94,7 @@ int terminal_app_init_model(terminal_app*app,const terminal_config*config){
 	app->history_capacity=config->scrollback_rows;
 	app->pty_fd=-1,app->child=-1;
 	app->cell_width=1,app->cell_height=1;
-	strlcpy(app->title,gui_i18n_tr("Terminal"),sizeof(app->title));
+	strlcpy(app->title,_("Terminal"),sizeof(app->title));
 	app->title_is_default=true;
 	gui_theme_load(&app->theme);
 	app->window_ops=config->window_ops,app->window_opaque=config->window_opaque;

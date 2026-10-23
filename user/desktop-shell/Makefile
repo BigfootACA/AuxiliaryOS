@@ -2,7 +2,8 @@ target-flags-user-desktop-shell += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \
-	-I$(TOPDIR)/libs/lvgl/src
+	-I$(TOPDIR)/libs/lvgl/src \
+	-I$(TOPDIR)/libs/mxml
 
 target-user-desktop-shell += $(O)/user/desktop-shell/lvgl-main.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/search-query.c.o
@@ -28,6 +29,7 @@ target-user-desktop-shell += $(O)/user/notification/protocol.c.o
 target-user-desktop-shell += $(O)/user/notification/client.c.o
 target-user-desktop-shell += $(O)/user/libgui.so
 target-user-desktop-shell += $(O)/user/liblvgl.so
+target-user-desktop-shell += $(O)/user/libmxml.so
 
 target-flags-user-desktop-shell-icons.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
@@ -74,6 +76,7 @@ target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-apps.c.o
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/launcher-page.c.o
 target-user-desktop-shell-selftest += $(O)/user/libgui.so
 target-user-desktop-shell-selftest += $(O)/user/liblvgl.so
+target-user-desktop-shell-selftest += $(O)/user/libmxml.so
 
 $(O)/user/desktop-shell-selftest.elf: $(target-user-desktop-shell-selftest)
 

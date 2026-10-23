@@ -173,6 +173,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	aux_lv_app_stopping=0;
 	if(signal(SIGINT,aux_lv_app_signal)==SIG_ERR||
 		signal(SIGTERM,aux_lv_app_signal)==SIG_ERR)return -1;
+	if(host->domain)(void)textdomain(host->domain);
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
 	gui_i18n_init_from_prefs(&prefs);
@@ -188,7 +189,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.width=host->width,
 		.height=host->height,
 		.dpi=dpi,
-		.title=gui_i18n_tr(host->title),
+		.title=_(host->title),
 		.decorated=!host->fullscreen,
 		.fullscreen=host->fullscreen,
 		.disable_cursor=true,
@@ -257,7 +258,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				prefs_due=false;
 				if(gui_i18n_sync_prefs(NULL)){
 					if(gui_window_client_set_title(
-						aux_lv_window_client(window),gui_i18n_tr(host->title)
+						aux_lv_window_client(window),_(host->title)
 					)<0)break;
 					aux_lv_app_rebuild(host,window,screen);
 				}else if(aux_lv_app_theme_changed(&prefs)){

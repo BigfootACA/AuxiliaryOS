@@ -40,6 +40,32 @@ include $(TOPDIR)/user/ipcbus-stress/Makefile
 include $(TOPDIR)/user/toolbox/Makefile
 include $(TOPDIR)/user/sh/Makefile
 target-user += $(O)/user/start.c.o
+
+# Each program translates its text in its own gettext domain, named after its
+# directory: user/DOMAIN/po/LANG.po becomes $(O)/locale/LANG/LC_MESSAGES/DOMAIN.mo.
+user-po-files := $(sort $(wildcard $(TOPDIR)/user/*/po/*.po))
+user-po-domain = $(notdir $(patsubst %/po/,%,$(dir $(1))))
+user-mo-files := $(foreach po,$(user-po-files),$(O)/locale/$(basename $(notdir $(po)))/LC_MESSAGES/$(call user-po-domain,$(po)).mo)
+define user-po-rule
+$(O)/locale/$(2)/LC_MESSAGES/$(1).mo: $(TOPDIR)/user/$(1)/po/$(2).po
+	@mkdir -p $$(dir $$@)
+	@echo "  MSGFMT  $$(realpath --relative-to=$(O) $$@)"
+	@msgfmt --check -o $$@ $$<
+endef
+$(foreach po,$(user-po-files),$(eval $(call user-po-rule,$(call user-po-domain,$(po)),$(basename $(notdir $(po))))))
+target-user += $(user-mo-files)
+
+# Takes every marked string from a domain's sources into its po files, keeping their translations.
+po-update:
+	@for po in $(user-po-files);do \
+		dir=$$(dirname $$(dirname $$po));domain=$$(basename $$dir); \
+		(cd $(TOPDIR) && xgettext --language=C --from-code=UTF-8 --keyword=_ --keyword=N_ \
+			--add-comments=TRANSLATORS: --add-location=file --sort-by-file --no-wrap \
+			--package-name=$$domain -o $(O)/$$domain.pot $$(ls user/$$domain/*.c)) && \
+		msgmerge --quiet --update --backup=none --no-wrap --no-fuzzy-matching $$po $(O)/$$domain.pot && \
+		echo "  MSGMERGE $$(realpath --relative-to=$(TOPDIR) $$po)"; \
+	done
+.PHONY: po-update
 target-flags-user += -DUSER -fPIC
 user: $(target-user)
 .PHONY: user

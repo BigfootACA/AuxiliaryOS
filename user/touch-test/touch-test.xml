@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<application id="touch-test" domain="touch-test">
+	<name>Touch Test</name>
+	<exec>/bin/touch-test</exec>
+	<icon>touch-test</icon>
+</application>

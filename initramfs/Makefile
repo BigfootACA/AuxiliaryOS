@@ -54,8 +54,11 @@ initramfs-deps := \
 	$(O)/user/libc.stripped.so \
 	$(O)/user/liblvgl.stripped.so \
 	$(O)/user/libgui.stripped.so \
+	$(O)/user/libmxml.stripped.so \
 	$(TOPDIR)/libs/mbedtls/cacert.pem \
-	$(wildcard $(TOPDIR)/data/icons/*.svg)
+	$(wildcard $(TOPDIR)/data/icons/*.svg) \
+	$(wildcard $(TOPDIR)/user/*/*.xml) \
+	$(user-mo-files)
 
 $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $$(dirname $@)
@@ -113,6 +116,10 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(TOPDIR)/libs/mbedtls/cacert.pem \
 		$(INITRAMFS_DIR)/etc/ssl/certs/ca-certificates.crt
 	@cp $(TOPDIR)/data/icons/*.svg $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos/
+	@mkdir -p $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps
+	@cp $(TOPDIR)/user/*/*.xml $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
+	@mkdir -p $(INITRAMFS_DIR)/usr/share/locale
+	@cp -r $(O)/locale/. $(INITRAMFS_DIR)/usr/share/locale/
 	@for app in arp arping ftpget ftpput ifconfig ip nc netcat netstat nslookup ntpd ping pscan route telnet telnetd tftp wget whois;do \
 		ln -s nettools $(INITRAMFS_DIR)/bin/$$app; \
 	done
@@ -134,6 +141,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/libc.stripped.so $(INITRAMFS_DIR)/lib/libc.so
 	@cp $(O)/user/liblvgl.stripped.so $(INITRAMFS_DIR)/lib/liblvgl.so
 	@cp $(O)/user/libgui.stripped.so $(INITRAMFS_DIR)/lib/libgui.so
+	@cp $(O)/user/libmxml.stripped.so $(INITRAMFS_DIR)/lib/libmxml.so
 	@cp $(O)/user/libyaml.stripped.so $(INITRAMFS_DIR)/lib/libyaml.so
 	@cp $(O)/user/libcjson.stripped.so $(INITRAMFS_DIR)/lib/libcjson.so
 	@printf 'Welcome to AuxiliaryOS\n' > $(INITRAMFS_DIR)/etc/motd

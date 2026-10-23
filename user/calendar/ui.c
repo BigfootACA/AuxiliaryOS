@@ -58,16 +58,16 @@ void calendar_ui_init(calendar_ui*ui,calendar_date today){
 
 /* The month in a card, the chosen day written out under it. */
 void calendar_ui_build(lv_obj_t*screen,void*opaque){
-	static const char*const names[7]={"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
+	static const char*const names[7]={N_("Sun"),N_("Mon"),N_("Tue"),N_("Wed"),N_("Thu"),N_("Fri"),N_("Sat")};
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	calendar_ui*ui=opaque;
 	lv_obj_t*bar,*today,*page,*card,*header,*matrix;
 	ui->screen=screen;
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	bar=aux_m3_app_bar(screen,NULL,gui_i18n_tr("Calendar"));
+	bar=aux_m3_app_bar(screen,NULL,_("Calendar"));
 	today=aux_m3_app_bar_action(bar,LV_SYMBOL_HOME,NULL);
-	(void)aux_lv_set_accessible_name(today,gui_i18n_tr("Today"));
+	(void)aux_lv_set_accessible_name(today,_("Today"));
 	lv_obj_add_event_cb(today,calendar_today_clicked,LV_EVENT_CLICKED,ui);
 	page=aux_m3_page(screen);
 	lv_obj_set_flex_align(page,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
@@ -75,7 +75,7 @@ void calendar_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_width(card,LV_PCT(100));
 	lv_obj_set_style_max_width(card,aux_m3_dp(CALENDAR_GRID_MAX_DP),0);
 	lv_obj_set_style_pad_all(card,aux_m3_dp(8),0);
-	for(unsigned index=0;index<7U;index++)calendar_day_names[index]=gui_i18n_tr(names[index]);
+	for(unsigned index=0;index<7U;index++)calendar_day_names[index]=_(names[index]);
 	ui->calendar=lv_calendar_create(card);
 	lv_obj_set_width(ui->calendar,LV_PCT(100));
 	lv_obj_set_height(ui->calendar,LV_SIZE_CONTENT);

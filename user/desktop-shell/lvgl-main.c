@@ -429,47 +429,51 @@ static void shell_stock_refresh(aux_lv_window*window);
 static uint64_t shell_now_ms(void);
 static void shell_publish_workarea(shell_state*state,bool force);
 
-static const struct{
-	const char*name;
-	const char*program;
-}shell_default_apps[]={
-	{"Terminal","/bin/terminal"},
-	{"Files","/bin/file-manager"},
-	{"Settings","/bin/settings"},
-	{"System Monitor","/bin/system-monitor"},
-	{"Text Editor","/bin/text-editor"},
-	{"Calculator","/bin/calculator"},
-	{"Image Viewer","/bin/image-viewer"},
-	{"Boot Manager","/bin/bootmenu"},
+/* The applications pinned to the desktop's dock, in its order; the rest are found in Apps. */
+static const char*const shell_dock_programs[]={
+	"/bin/terminal",
+	"/bin/file-manager",
+	"/bin/settings",
+	"/bin/system-monitor",
+	"/bin/text-editor",
+	"/bin/calculator",
+	"/bin/image-viewer",
+	"/bin/bootmenu",
 };
 
-/* Tools found in Apps and on a phone's home screen, kept out of the desktop's dock. */
-static const struct{
-	const char*name;
-	const char*program;
-}shell_utility_apps[]={
-	{"Calendar","/bin/calendar"},
-	{"Log Viewer","/bin/log-viewer"},
-	{"Touch Test","/bin/touch-test"},
-	{"Screen Test","/bin/screen-test"},
-};
+/* Every application's entry, read once; the dock's are taken first and the rest after the command line's. */
+static desktop_shell_launcher_apps shell_entries;
 
 static int shell_seed_apps(shell_state*state){
-	for(size_t index=0;index<ARRAY_SIZE(shell_default_apps);index++)
-		if(desktop_shell_launcher_apps_add(
-			&state->apps,shell_default_apps[index].name,shell_default_apps[index].program
-		)<0)return -1;
+	if(desktop_shell_launcher_apps_load_dir(&shell_entries,DESKTOP_SHELL_APPLICATIONS_DIR)<0)
+		fprintf(stderr,"desktop-shell: %s: %s\n",DESKTOP_SHELL_APPLICATIONS_DIR,strerror(errno));
+	for(size_t pin=0;pin<ARRAY_SIZE(shell_dock_programs);pin++)
+		for(size_t index=0;index<shell_entries.count;index++)
+			if(!strcmp(shell_entries.items[index].program,shell_dock_programs[pin])&&
+				desktop_shell_launcher_apps_add_entry(&state->apps,&shell_entries.items[index])<0)return -1;
 	return 0;
 }
 
 /* After the applications the command line added, so the dock's stay first. */
 static int shell_seed_utilities(shell_state*state){
+	int result=0;
 	state->dock_count=state->apps.count;
-	for(size_t index=0;index<ARRAY_SIZE(shell_utility_apps);index++)
-		if(desktop_shell_launcher_apps_add(
-			&state->apps,shell_utility_apps[index].name,shell_utility_apps[index].program
-		)<0)return -1;
-	return 0;
+	for(size_t index=0;index<shell_entries.count&&!result;index++){
+		bool present=false;
+		for(size_t app=0;app<state->apps.count&&!present;app++)
+			present=!strcmp(state->apps.items[app].program,shell_entries.items[index].program);
+		if(!present&&desktop_shell_launcher_apps_add_entry(&state->apps,&shell_entries.items[index])<0)result=-1;
+	}
+	desktop_shell_launcher_apps_clear(&shell_entries);
+	return result;
+}
+
+/* The icon theme's name for program: what its entry says, or the program's own name. */
+static const char*shell_app_icon_name(const shell_state*state,const char*program){
+	for(size_t index=0;state&&program&&index<state->apps.count;index++)
+		if(state->apps.items[index].icon&&!strcmp(state->apps.items[index].program,program))
+			return state->apps.items[index].icon;
+	return gui_icon_name_for_program(program);
 }
 
 static int shell_launcher_tiles_reserve(size_t required){
@@ -2054,16 +2058,16 @@ static int shell_activate_task_id(uint32_t id,const char*title);
 /* An open window of program's application, found by the title it opens with; 0 for none. */
 static uint32_t shell_open_app_window(const char*program,char*title,size_t size){
 	struct wm_window_info*windows=NULL;
-	const char*name=NULL;
+	const desktop_shell_launcher_app*app=NULL;
 	uint32_t found=0;
 	size_t count=0;
-	for(size_t index=0;index<shell_main.apps.count&&!name;index++)
-		if(!strcmp(shell_main.apps.items[index].program,program))name=shell_main.apps.items[index].name;
-	if(!name||shell_list_windows(shell_main.wm_path,&windows,&count)<0)return 0;
+	for(size_t index=0;index<shell_main.apps.count&&!app;index++)
+		if(!strcmp(shell_main.apps.items[index].program,program))app=&shell_main.apps.items[index];
+	if(!app||shell_list_windows(shell_main.wm_path,&windows,&count)<0)return 0;
 	for(size_t index=0;index<count&&!found;index++){
 		const char*window_title=windows[index].title;
 		if(shell_is_shell_surface(window_title))continue;
-		if(strcmp(window_title,name)&&strcmp(window_title,gui_i18n_tr(name)))continue;
+		if(strcmp(window_title,app->name)&&strcmp(window_title,desktop_shell_launcher_app_title(app)))continue;
 		found=windows[index].id;
 		snprintf(title,size,"%s",window_title);
 	}
@@ -2108,7 +2112,7 @@ static void shell_start_app(const char*program){
 		shell_main.launch_pid=child;
 		for(size_t index=0;index<shell_main.apps.count;index++)
 			if(!strcmp(shell_main.apps.items[index].program,program)){
-				if(shell_go_app(&shell_main,0,shell_main.apps.items[index].name)<0)
+				if(shell_go_app(&shell_main,0,desktop_shell_launcher_app_title(&shell_main.apps.items[index]))<0)
 					fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
 				break;
 			}
@@ -3523,7 +3527,7 @@ static void shell_refresh_shade(shell_state*state){
 	lv_obj_set_style_pad_column(row,(int32_t)shell_prefs_scale(10U,dpi),0);
 	{
 		/* Quick settings tiles: a glyph over its name, lit in the accent while on. */
-		static const char*labels[]={"WiFi","Bluetooth","Mute","Theme"};
+		static const char*labels[]={N_("WiFi"),N_("Bluetooth"),N_("Mute"),N_("Theme")};
 		static const char*symbols[]={LV_SYMBOL_WIFI,LV_SYMBOL_BLUETOOTH,LV_SYMBOL_MUTE,LV_SYMBOL_IMAGE};
 		static const uintptr_t ids[]={0,1,2,3};
 		bool on[]={state->qs_wifi,state->qs_bt,state->qs_mute,state->prefs.theme==SHELL_PREFS_THEME_LIGHT};
@@ -3549,7 +3553,7 @@ static void shell_refresh_shade(shell_state*state){
 			aux_lv_label_setup_ttf(glyph,aux_lv_font_large(),0,symbols[index]);
 			lv_obj_set_style_text_color(glyph,ink,0);
 			label=lv_label_create(btn);
-			aux_lv_label_setup_ttf(label,aux_lv_font_small(),0,gui_i18n_tr(name));
+			aux_lv_label_setup_ttf(label,aux_lv_font_small(),0,_(name));
 			lv_obj_set_style_text_color(label,ink,0);
 			if(index==3)lv_obj_add_event_cb(btn,shell_cycle_theme,LV_EVENT_CLICKED,NULL);
 			else lv_obj_add_event_cb(btn,shell_toggle_qs,LV_EVENT_CLICKED,(void*)ids[index]);
@@ -3573,7 +3577,7 @@ static void shell_refresh_shade(shell_state*state){
 		state->shade_session=btn;
 		pills[1]=btn=lv_button_create(actions);
 		label=lv_label_create(btn);
-		lv_label_set_text(label,gui_i18n_tr("Clear notifications"));
+		lv_label_set_text(label,_("Clear notifications"));
 		lv_obj_set_flex_grow(btn,1);
 		lv_obj_add_event_cb(btn,shell_clear_notifs,LV_EVENT_CLICKED,NULL);
 		if(!state->notifications.count)lv_obj_add_state(btn,LV_STATE_DISABLED);
@@ -3719,7 +3723,7 @@ static void shell_refresh_shade(shell_state*state){
 	}
 	if(!state->notifications.count){
 		lv_obj_t*empty=lv_label_create(list);
-		lv_label_set_text(empty,gui_i18n_tr("No notifications"));
+		lv_label_set_text(empty,_("No notifications"));
 		lv_obj_set_style_text_color(empty,state->theme.muted,0);
 	}
 	/* Its height follows the content; the slide in and out goes by what it is now. */
@@ -3864,7 +3868,7 @@ static lv_obj_t*shell_create_icon_tile(
 	const lv_image_dsc_t*artwork;
 	lv_obj_t*tile;
 	if(!state||!parent)return NULL;
-	if((artwork=shell_pool_icon(state,gui_icon_name_for_program(program),size)))
+	if((artwork=shell_pool_icon(state,shell_app_icon_name(state,program),size)))
 		icon=artwork,image_size=size;
 	else icon=shell_icon_for_program(program);
 	if(!(tile=lv_obj_create(parent)))return NULL;
@@ -3951,7 +3955,7 @@ static lv_obj_t*shell_create_mobile_app(
 	}
 	if(caption){
 		lv_obj_t*label=lv_label_create(button);
-		aux_lv_label_setup_ttf(label,aux_lv_font_small(),(int32_t)width-inset*2,gui_i18n_tr(app->name));
+		aux_lv_label_setup_ttf(label,aux_lv_font_small(),(int32_t)width-inset*2,desktop_shell_launcher_app_title(app));
 		/* One line ending in an ellipsis, as phones caption icons; a wrapped name would lift its icon. */
 		lv_obj_set_height(label,lv_font_get_line_height(aux_lv_font_small()));
 		lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
@@ -4056,7 +4060,7 @@ static void shell_build_mobile_home(shell_state*state){
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),0);
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),LV_PART_TEXTAREA_PLACEHOLDER);
 	lv_obj_set_scrollbar_mode(search,LV_SCROLLBAR_MODE_OFF);
-	lv_textarea_set_placeholder_text(search,gui_i18n_tr("Search applications"));
+	lv_textarea_set_placeholder_text(search,_("Search applications"));
 	if(state->search_query_length)lv_textarea_set_text(
 		search,desktop_shell_search_query_text(state->search_query)
 	);
@@ -4104,7 +4108,7 @@ static void shell_build_mobile_home(shell_state*state){
 	);
 	if(!state->apps.filtered_count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
-		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),0,gui_i18n_tr("No applications"));
+		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),0,_("No applications"));
 		lv_obj_set_style_text_color(empty,ink,0);
 		lv_obj_align(empty,LV_ALIGN_CENTER,0,0);
 	}
@@ -4210,7 +4214,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	lv_obj_set_pos(search,layout.query.x,layout.query.y);
 	lv_obj_set_size(search,(int32_t)layout.query.width,(int32_t)layout.query.height);
 	lv_textarea_set_one_line(search,true);
-	snprintf(placeholder,sizeof(placeholder),"\xEF\x80\x82   %s",gui_i18n_tr("Search applications"));
+	snprintf(placeholder,sizeof(placeholder),"\xEF\x80\x82   %s",_("Search applications"));
 	lv_textarea_set_placeholder_text(search,placeholder);
 	if(state->search_query_length)
 		lv_textarea_set_text(search,desktop_shell_search_query_text(state->search_query));
@@ -4243,7 +4247,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 		int32_t icon_size=(int32_t)shell_prefs_scale(SHELL_DESKTOP_LAUNCHER_ICON,state->prefs.dpi);
 		/* The theme's icon fills its place; the built-in glyph sits smaller on the app's colour. */
 		const lv_image_dsc_t*artwork=shell_pool_icon(
-			state,gui_icon_name_for_program(app->program),(uint32_t)icon_size
+			state,app->icon?:gui_icon_name_for_program(app->program),(uint32_t)icon_size
 		);
 		const lv_image_dsc_t*icon=artwork?:shell_icon_for_program(app->program);
 		lv_obj_t*button,*image=NULL,*label;
@@ -4294,7 +4298,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 		label=lv_label_create(button);
 		aux_lv_label_setup_ttf(
 			label,aux_lv_font_small(),(int32_t)cell-(int32_t)shell_prefs_scale(8U,state->prefs.dpi),
-			gui_i18n_tr(app->name)
+			desktop_shell_launcher_app_title(app)
 		);
 		lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
 		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
@@ -4345,7 +4349,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	if(!state->apps.filtered_count){
 		lv_obj_t*empty=lv_label_create(state->launcher);
 		lv_obj_set_pos(empty,(int32_t)pad,(int32_t)(content_y+gap*2U));
-		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),(int32_t)avail,gui_i18n_tr("No applications"));
+		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),(int32_t)avail,_("No applications"));
 		lv_obj_set_style_text_align(empty,LV_TEXT_ALIGN_CENTER,0);
 		lv_obj_set_style_text_color(empty,scheme.on_surface_variant,0);
 	}
@@ -4464,7 +4468,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_remove_flag(preview_box,LV_OBJ_FLAG_CLICKABLE);
 		if(preview)shell_create_task_preview_image(preview_box,preview,preview_w,preview_h);
 		lv_label_set_text(
-			title,windows[index].title[0]?windows[index].title:gui_i18n_tr("App")
+			title,windows[index].title[0]?windows[index].title:_("App")
 		);
 		lv_obj_set_width(title,LV_PCT(100));
 		lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
@@ -4525,7 +4529,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 	}
 	if(!count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
-		lv_label_set_text(empty,gui_i18n_tr("No open applications"));
+		lv_label_set_text(empty,_("No open applications"));
 		lv_obj_center(empty);
 	}
 	free(windows);
@@ -4841,7 +4845,7 @@ static lv_obj_t*shell_create_desktop_shortcut_widget(
 	}
 	label=lv_label_create(button);
 	aux_lv_label_setup_ttf(
-		label,aux_lv_font_small(),(int32_t)width>SHELL_PX(4U)?(int32_t)width-SHELL_PX(4U):1,app->name
+		label,aux_lv_font_small(),(int32_t)width>SHELL_PX(4U)?(int32_t)width-SHELL_PX(4U):1,desktop_shell_launcher_app_title(app)
 	);
 	lv_label_set_long_mode(label,LV_LABEL_LONG_WRAP);
 	lv_obj_set_height(label,compact?SHELL_PX(30U):SHELL_PX(34U));
@@ -5044,7 +5048,7 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 		lv_obj_t*apps_icon=lv_label_create(apps_btn);
 		lv_obj_t*apps_label=lv_label_create(apps_btn);
 		aux_lv_label_setup_ttf(apps_icon,aux_lv_font_small(),SHELL_PX(16U),LV_SYMBOL_LIST);
-		aux_lv_label_setup_ttf(apps_label,aux_lv_font_normal(),SHELL_PX(48U),gui_i18n_tr("Apps"));
+		aux_lv_label_setup_ttf(apps_label,aux_lv_font_normal(),SHELL_PX(48U),_("Apps"));
 		/* Sized to their text, so the button's centring places the pair rather than two left-aligned boxes. */
 		lv_obj_set_width(apps_icon,LV_SIZE_CONTENT);
 		lv_obj_set_width(apps_label,LV_SIZE_CONTENT);
@@ -5442,7 +5446,7 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 				GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
 				shell_accessibility_shortcut_rect(
 					desktop_shell_shortcut_layout_rect(layout,index)
-				),state->apps.items[index].name,NULL,state->apps.items[index].program,
+				),desktop_shell_launcher_app_title(&state->apps.items[index]),NULL,state->apps.items[index].program,
 				index==state->desktop_shortcut_selection?
 					GUI_ACCESSIBILITY_STATE_SELECTED:0,
 				focus_activate,GUI_ACCESSIBILITY_ACTION_ACTIVATE,
@@ -5532,7 +5536,7 @@ static int shell_publish_launcher_accessibility(shell_state*state){
 				.x=tile->x,.y=tile->y,
 				.width=tile->w>0?(uint32_t)tile->w:0,
 				.height=tile->h>0?(uint32_t)tile->h:0,
-			},state->apps.items[tile->app_index].name,NULL,
+			},desktop_shell_launcher_app_title(&state->apps.items[tile->app_index]),NULL,
 			state->apps.items[tile->app_index].program,
 			tile->app_index==shell_launcher_selected_app(state)?
 				GUI_ACCESSIBILITY_STATE_SELECTED:0,focus_activate,
@@ -5730,7 +5734,7 @@ static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 				state,surface,desktop_shell_production_accessibility_app_id(index),
 				DESKTOP_SHELL_PRODUCTION_MAIN_LAUNCHER_ID,
 				GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
-				shell_accessibility_object_rect(button),state->apps.items[index].name,
+				shell_accessibility_object_rect(button),desktop_shell_launcher_app_title(&state->apps.items[index]),
 				NULL,state->apps.items[index].program,0,focus_activate,
 				GUI_ACCESSIBILITY_ACTION_ACTIVATE,
 				DESKTOP_SHELL_PRODUCTION_COMMAND_LAUNCH_APP,index
@@ -6386,6 +6390,7 @@ int main(int argc,char**argv){
 		shell_main.prefs.cutout_h=cutout_prefs.cutout_h;
 	}
 	shell_sync_from_prefs(&shell_main);
+	(void)textdomain("desktop-shell");
 	gui_i18n_init_from_prefs(&shell_main.prefs);
 	shell_main.output=output;
 	/* Without --wm, the manager of the shell's own display. */

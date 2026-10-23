@@ -13,7 +13,6 @@ target-user-gui-lvgl += $(O)/user/gui/image-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-app-host.c.o
 target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o
 target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
-target-user-gui-lvgl += $(O)/user/gui/i18n-catalog.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-fonts.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-material.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-material-widgets.c.o

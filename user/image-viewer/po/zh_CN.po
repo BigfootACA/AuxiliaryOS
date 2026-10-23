@@ -1,0 +1,59 @@
+# Simplified Chinese messages for image-viewer.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: image-viewer\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:37+0800\n"
+"PO-Revision-Date: 2026-10-23 10:37+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/image-viewer/main.c user/image-viewer/ui.c
+msgid "Image Viewer"
+msgstr "影像查看"
+
+#: user/image-viewer/ui.c
+msgid "Open"
+msgstr "打开"
+
+#: user/image-viewer/ui.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/image-viewer/ui.c
+msgid "No image"
+msgstr "没有图像"
+
+#: user/image-viewer/ui.c
+msgid "Open an image from the file manager."
+msgstr "从文件管理器打开图像。"
+
+#: user/image-viewer/ui.c
+msgid "Rotate"
+msgstr "旋转"
+
+#: user/image-viewer/ui.c
+msgid "Fit or actual size"
+msgstr "适应窗口或实际大小"
+
+#: user/image-viewer/ui.c
+msgid "Previous image"
+msgstr "上一张"
+
+#: user/image-viewer/ui.c
+msgid "Zoom out"
+msgstr "缩小"
+
+#: user/image-viewer/ui.c
+msgid "Zoom in"
+msgstr "放大"
+
+#: user/image-viewer/ui.c
+msgid "Next image"
+msgstr "下一张"

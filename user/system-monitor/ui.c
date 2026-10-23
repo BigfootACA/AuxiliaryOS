@@ -332,7 +332,7 @@ static void sysmon_draw_summary(void){
 	sysmon_set_text(sysmon_main.memory_value,text);
 	sysmon_size_text(snapshot->memory_total_kib,total,sizeof(total));
 	snprintf(
-		text,sizeof(text),"%s %s, %u%%",gui_i18n_tr("of"),total,
+		text,sizeof(text),"%s %s, %u%%",_("of"),total,
 		snapshot->memory_total_kib?(unsigned)(used*100U/snapshot->memory_total_kib):0U
 	);
 	sysmon_set_text(sysmon_main.memory_detail,text);
@@ -349,7 +349,7 @@ static void sysmon_draw_summary(void){
 	else snprintf(text,sizeof(text),"--");
 	sysmon_set_text(sysmon_main.load_value,text);
 	snprintf(
-		text,sizeof(text),"%s %llud %02llu:%02llu:%02llu",gui_i18n_tr("Up"),
+		text,sizeof(text),"%s %llud %02llu:%02llu:%02llu",_("Up"),
 		(unsigned long long)(seconds/86400U),(unsigned long long)(seconds/3600U%24U),
 		(unsigned long long)(seconds/60U%60U),(unsigned long long)(seconds%60U)
 	);
@@ -357,7 +357,7 @@ static void sysmon_draw_summary(void){
 	snprintf(text,sizeof(text),"%zu",snapshot->process_count);
 	sysmon_set_text(sysmon_main.process_value,text);
 	snprintf(
-		text,sizeof(text),"%u %s, %u CPU",snapshot->runnable,gui_i18n_tr("runnable"),snapshot->cpu_count
+		text,sizeof(text),"%u %s, %u CPU",snapshot->runnable,_("runnable"),snapshot->cpu_count
 	);
 	sysmon_set_text(sysmon_main.process_detail,text);
 }
@@ -391,7 +391,7 @@ static void sysmon_invalidate_cells(uint32_t row,uint32_t first,uint32_t last){
 }
 
 static void sysmon_draw_header(void){
-	static const char*const labels[SYSMON_COLUMN_COUNT]={"Name","PID","CPU","Memory","State"};
+	static const char*const labels[SYSMON_COLUMN_COUNT]={N_("Name"),N_("PID"),N_("CPU"),N_("Memory"),N_("State")};
 	static const sysmon_column active[]={
 		[SYSTEM_MONITOR_SORT_CPU]=SYSMON_COLUMN_CPU,
 		[SYSTEM_MONITOR_SORT_MEMORY]=SYSMON_COLUMN_MEMORY,
@@ -402,10 +402,10 @@ static void sysmon_draw_header(void){
 	char text[48];
 	for(uint32_t column=0;column<SYSMON_COLUMN_COUNT;column++){
 		if(column==active[model->sort])snprintf(
-			text,sizeof(text),"%s %s",gui_i18n_tr(labels[column]),
+			text,sizeof(text),"%s %s",_(labels[column]),
 			model->ascending?LV_SYMBOL_UP:LV_SYMBOL_DOWN
 		);
-		else snprintf(text,sizeof(text),"%s",gui_i18n_tr(labels[column]));
+		else snprintf(text,sizeof(text),"%s",_(labels[column]));
 		if(strcmp(lv_table_get_cell_value(sysmon_main.header,0,column),text)){
 			lv_table_set_cell_value(sysmon_main.header,0,column,text);
 			lv_table_add_cell_ctrl(sysmon_main.header,0,column,LV_TABLE_CELL_CTRL_TEXT_CROP);
@@ -427,7 +427,7 @@ static void sysmon_draw_rows(void){
 	char text[48];
 	if(!partial)lv_table_set_row_count(sysmon_main.table,rows);
 	if(!model->view_count){
-		sysmon_cell(0,SYSMON_COLUMN_NAME,gui_i18n_tr(model->valid?"No processes":"..."));
+		sysmon_cell(0,SYSMON_COLUMN_NAME,model->valid?_("No processes"):"...");
 		for(uint32_t column=1;column<SYSMON_COLUMN_COUNT;column++)sysmon_cell(0,column,"");
 		return;
 	}
@@ -525,12 +525,12 @@ static void sysmon_draw_dialog(void){
 	if(model->confirmation==SYSTEM_MONITOR_CONFIRM_NONE)return;
 	snprintf(text,sizeof(text),"%s (%d)",identity->name,(int)identity->pid);
 	sysmon_main.dialog=aux_m3_dialog(
-		NULL,gui_i18n_tr(model->confirmation==SYSTEM_MONITOR_CONFIRM_KILL?"Kill":"Terminate"),text
+		NULL,model->confirmation==SYSTEM_MONITOR_CONFIRM_KILL?_("Kill"):_("Terminate"),text
 	);
-	button=aux_m3_dialog_action(sysmon_main.dialog,gui_i18n_tr("Cancel"));
+	button=aux_m3_dialog_action(sysmon_main.dialog,_("Cancel"));
 	lv_obj_add_event_cb(button,sysmon_dialog_cancel,LV_EVENT_CLICKED,NULL);
 	button=aux_m3_dialog_action(
-		sysmon_main.dialog,gui_i18n_tr(model->confirmation==SYSTEM_MONITOR_CONFIRM_KILL?"Kill":"Terminate")
+		sysmon_main.dialog,model->confirmation==SYSTEM_MONITOR_CONFIRM_KILL?_("Kill"):_("Terminate")
 	);
 	lv_obj_set_style_text_color(button,aux_m3_scheme_current()->error,0);
 	lv_obj_add_event_cb(button,sysmon_dialog_confirm,LV_EVENT_CLICKED,NULL);
@@ -620,18 +620,18 @@ static void sysmon_build_cards(lv_obj_t*parent){
 	lv_obj_remove_flag(sysmon_main.cpu_chart,LV_OBJ_FLAG_CLICKABLE);
 	sysmon_main.cpu_series=lv_chart_add_series(sysmon_main.cpu_chart,scheme->primary,LV_CHART_AXIS_PRIMARY_Y);
 
-	extra=sysmon_card(row,gui_i18n_tr("Memory"),&sysmon_main.memory_value);
+	extra=sysmon_card(row,_("Memory"),&sysmon_main.memory_value);
 	sysmon_main.memory_bar=lv_bar_create(extra);
 	lv_obj_set_size(sysmon_main.memory_bar,LV_PCT(100),aux_m3_dp(8));
 	lv_bar_set_range(sysmon_main.memory_bar,0,100);
 	sysmon_main.memory_detail=sysmon_detail(extra);
 
-	extra=sysmon_card(row,gui_i18n_tr("Load"),&sysmon_main.load_value);
+	extra=sysmon_card(row,_("Load"),&sysmon_main.load_value);
 	/* Three averages take a smaller face; the line keeps the headline's height. */
 	aux_m3_text_set_role(sysmon_main.load_value,AUX_M3_TEXT_TITLE);
 	sysmon_main.uptime=sysmon_detail(extra);
 
-	extra=sysmon_card(row,gui_i18n_tr("Processes"),&sysmon_main.process_value);
+	extra=sysmon_card(row,_("Processes"),&sysmon_main.process_value);
 	sysmon_main.process_detail=sysmon_detail(extra);
 }
 
@@ -668,7 +668,7 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(screen,aux_m3_dp(8),0);
 
-	bar=aux_m3_app_bar(screen,NULL,gui_i18n_tr("System Monitor"));
+	bar=aux_m3_app_bar(screen,NULL,_("System Monitor"));
 	sysmon_main.pause=sysmon_bar_action(bar,LV_SYMBOL_PAUSE,sysmon_pause_clicked);
 	(void)sysmon_bar_action(bar,LV_SYMBOL_REFRESH,sysmon_refresh_clicked);
 	sysmon_build_cards(screen);
@@ -680,7 +680,7 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	lv_obj_remove_flag(strip,LV_OBJ_FLAG_CLICKABLE);
 	sysmon_main.filter=lv_textarea_create(strip);
 	lv_textarea_set_one_line(sysmon_main.filter,true);
-	snprintf(placeholder,sizeof(placeholder),SYSMON_ICON_SEARCH "  %s",gui_i18n_tr("Process filter"));
+	snprintf(placeholder,sizeof(placeholder),SYSMON_ICON_SEARCH "  %s",_("Process filter"));
 	lv_textarea_set_placeholder_text(sysmon_main.filter,placeholder);
 	lv_textarea_set_text(sysmon_main.filter,system_monitor_model_filter_text(&sysmon_main.model));
 	lv_obj_set_width(sysmon_main.filter,LV_PCT(100));
@@ -725,10 +725,10 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	sysmon_main.details_text=aux_m3_text(sysmon_main.details,AUX_M3_TEXT_BODY_SMALL,"");
 	lv_label_set_long_mode(sysmon_main.details_text,LV_LABEL_LONG_DOT);
 	lv_obj_set_flex_grow(sysmon_main.details_text,1);
-	button=aux_m3_button(sysmon_main.details,AUX_M3_BUTTON_TONAL,NULL,gui_i18n_tr("Terminate"));
+	button=aux_m3_button(sysmon_main.details,AUX_M3_BUTTON_TONAL,NULL,_("Terminate"));
 	lv_group_remove_obj(button);
 	lv_obj_add_event_cb(button,sysmon_signal_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)SYSTEM_MONITOR_CONFIRM_TERM);
-	button=aux_m3_button(sysmon_main.details,AUX_M3_BUTTON_ERROR,NULL,gui_i18n_tr("Kill"));
+	button=aux_m3_button(sysmon_main.details,AUX_M3_BUTTON_ERROR,NULL,_("Kill"));
 	lv_group_remove_obj(button);
 	lv_obj_add_event_cb(button,sysmon_signal_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)SYSTEM_MONITOR_CONFIRM_KILL);
 

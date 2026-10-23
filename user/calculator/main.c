@@ -69,7 +69,7 @@ int main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	struct aux_lv_app_host host={
-		.width=360,.height=480,.title="Calculator",
+		.width=360,.height=480,.domain="calculator",.title=N_("Calculator"),
 		.build=calculator_ui_build,
 		.event=calculator_ui_event,
 		.opaque=&calculator_main,

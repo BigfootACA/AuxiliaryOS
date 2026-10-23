@@ -30,25 +30,25 @@ unsigned calendar_weekday(calendar_date date){
 
 size_t calendar_format(calendar_date date,char*buffer,size_t size){
 	static const char*const weekdays[7]={
-		"Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday",
+		N_("Sunday"),N_("Monday"),N_("Tuesday"),N_("Wednesday"),N_("Thursday"),N_("Friday"),N_("Saturday"),
 	};
 	static const char*const months[12]={
-		"January","February","March","April","May","June",
-		"July","August","September","October","November","December",
+		N_("January"),N_("February"),N_("March"),N_("April"),N_("May"),N_("June"),
+		N_("July"),N_("August"),N_("September"),N_("October"),N_("November"),N_("December"),
 	};
 	const char*weekday;
 	int length;
 	if(!buffer||!size)return 0;
 	buffer[0]=0;
 	if(!calendar_date_valid(date))return 0;
-	weekday=gui_i18n_tr(weekdays[calendar_weekday(date)]);
+	weekday=_(weekdays[calendar_weekday(date)]);
 	/* Chinese writes year, month and day, then the weekday. */
 	if(!strncmp(gui_i18n_get_locale(),"zh",2))length=snprintf(
 		buffer,size,"%u年%u月%u日 %s",(unsigned)date.year,(unsigned)date.month,(unsigned)date.day,weekday
 	);
 	else length=snprintf(
 		buffer,size,"%s, %u %s %u",weekday,(unsigned)date.day,
-		gui_i18n_tr(months[date.month-1U]),(unsigned)date.year
+		_(months[date.month-1U]),(unsigned)date.year
 	);
 	if(length<0||(size_t)length>=size){buffer[0]=0;return 0;}
 	return (size_t)length;

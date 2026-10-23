@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"preferences.h"
+#include<gui/i18n.h>
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<limits.h>
@@ -9,12 +10,12 @@
 #include<string.h>
 
 static const settings_idle_lock_option settings_idle_lock_options[]={
-	{0U,"Never"},
-	{15U,"15 seconds"},
-	{30U,"30 seconds"},
-	{60U,"1 minute"},
-	{300U,"5 minutes"},
-	{900U,"15 minutes"},
+	{0U,N_("Never")},
+	{15U,N_("15 seconds")},
+	{30U,N_("30 seconds")},
+	{60U,N_("1 minute")},
+	{300U,N_("5 minutes")},
+	{900U,N_("15 minutes")},
 };
 
 static void settings_pin_clear(void*memory,size_t length){

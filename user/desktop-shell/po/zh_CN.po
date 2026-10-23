@@ -1,0 +1,123 @@
+# Simplified Chinese messages for desktop-shell.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: desktop-shell\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:40+0800\n"
+"PO-Revision-Date: 2026-10-23 10:40+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/desktop-shell/lock.c
+msgid "Wrong PIN"
+msgstr "PIN 错误"
+
+#: user/desktop-shell/lock.c
+msgid "Enter PIN"
+msgstr "输入 PIN"
+
+#: user/desktop-shell/lock.c
+msgid "Swipe up to unlock"
+msgstr "上滑解锁"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Bluetooth"
+msgstr "蓝牙"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Mute"
+msgstr "静音"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Theme"
+msgstr "主题"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "WiFi"
+msgstr "Wi‑Fi"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Clear notifications"
+msgstr "清除通知"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "No notifications"
+msgstr "没有通知"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Search applications"
+msgstr "搜索应用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "No applications"
+msgstr "没有应用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "App"
+msgstr "应用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "No open applications"
+msgstr "没有打开的应用"
+
+#: user/desktop-shell/lvgl-main.c
+msgid "Apps"
+msgstr "应用"
+
+#: user/desktop-shell/session-menu.c
+msgid "Lock"
+msgstr "锁屏"
+
+#: user/desktop-shell/session-menu.c
+msgid "Boot Menu"
+msgstr "启动菜单"
+
+#: user/desktop-shell/session-menu.c
+msgid "Log Out"
+msgstr "注销"
+
+#: user/desktop-shell/session-menu.c
+msgid "Restart"
+msgstr "重新启动"
+
+#: user/desktop-shell/session-menu.c
+msgid "Power Off"
+msgstr "关机"
+
+#: user/desktop-shell/session-menu.c
+msgid "End this desktop session?"
+msgstr "结束此桌面会话？"
+
+#: user/desktop-shell/session-menu.c
+msgid "Restart the system?"
+msgstr "重新启动系统？"
+
+#: user/desktop-shell/session-menu.c
+msgid "Power off the system?"
+msgstr "关闭系统？"
+
+#: user/desktop-shell/session-menu.c
+msgid "Choose an action"
+msgstr "选择操作"
+
+#: user/desktop-shell/session-menu.c
+msgid "Confirm"
+msgstr "确认"
+
+#: user/desktop-shell/session-menu.c
+msgid "Back"
+msgstr "返回"
+
+#: user/desktop-shell/session-menu.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/desktop-shell/session-menu.c
+msgid "Session"
+msgstr "会话"

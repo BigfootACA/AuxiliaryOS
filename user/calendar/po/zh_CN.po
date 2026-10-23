@@ -1,0 +1,127 @@
+# Simplified Chinese messages for calendar.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: calendar\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:35+0800\n"
+"PO-Revision-Date: 2026-10-23 10:35+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/calendar/main.c user/calendar/ui.c
+msgid "Calendar"
+msgstr "日历"
+
+#: user/calendar/model.c
+msgid "Friday"
+msgstr "星期五"
+
+#: user/calendar/model.c
+msgid "Monday"
+msgstr "星期一"
+
+#: user/calendar/model.c
+msgid "Saturday"
+msgstr "星期六"
+
+#: user/calendar/model.c
+msgid "Sunday"
+msgstr "星期日"
+
+#: user/calendar/model.c
+msgid "Thursday"
+msgstr "星期四"
+
+#: user/calendar/model.c
+msgid "Tuesday"
+msgstr "星期二"
+
+#: user/calendar/model.c
+msgid "Wednesday"
+msgstr "星期三"
+
+#: user/calendar/model.c
+msgid "April"
+msgstr "四月"
+
+#: user/calendar/model.c
+msgid "February"
+msgstr "二月"
+
+#: user/calendar/model.c
+msgid "January"
+msgstr "一月"
+
+#: user/calendar/model.c
+msgid "June"
+msgstr "六月"
+
+#: user/calendar/model.c
+msgid "March"
+msgstr "三月"
+
+#: user/calendar/model.c
+msgid "May"
+msgstr "五月"
+
+#: user/calendar/model.c
+msgid "August"
+msgstr "八月"
+
+#: user/calendar/model.c
+msgid "December"
+msgstr "十二月"
+
+#: user/calendar/model.c
+msgid "July"
+msgstr "七月"
+
+#: user/calendar/model.c
+msgid "November"
+msgstr "十一月"
+
+#: user/calendar/model.c
+msgid "October"
+msgstr "十月"
+
+#: user/calendar/model.c
+msgid "September"
+msgstr "九月"
+
+#: user/calendar/ui.c
+msgid "Fri"
+msgstr "五"
+
+#: user/calendar/ui.c
+msgid "Mon"
+msgstr "一"
+
+#: user/calendar/ui.c
+msgid "Sat"
+msgstr "六"
+
+#: user/calendar/ui.c
+msgid "Sun"
+msgstr "日"
+
+#: user/calendar/ui.c
+msgid "Thu"
+msgstr "四"
+
+#: user/calendar/ui.c
+msgid "Tue"
+msgstr "二"
+
+#: user/calendar/ui.c
+msgid "Wed"
+msgstr "三"
+
+#: user/calendar/ui.c
+msgid "Today"
+msgstr "今天"

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"notification-private.h"
+#include<gui/i18n.h>
 #include<errno.h>
 #include<getopt.h>
 #include<signal.h>
@@ -65,6 +66,7 @@ int main(int argc,char**argv){
 	parsed=notification_daemon_options(argc,argv,&config);
 	if(parsed>0)return 0;
 	if(parsed<0){notification_daemon_usage(argv[0]);return 2;}
+	gui_i18n_init("notification");
 	if(signal(SIGINT,notification_main_signal)==SIG_ERR||
 		signal(SIGTERM,notification_main_signal)==SIG_ERR||signal(SIGPIPE,SIG_IGN)==SIG_ERR){
 		fprintf(stderr,"notificationd: signal: %s\n",strerror(errno));

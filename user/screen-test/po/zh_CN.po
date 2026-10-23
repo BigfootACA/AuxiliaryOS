@@ -1,0 +1,23 @@
+# Simplified Chinese messages for screen-test.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: screen-test\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:35+0800\n"
+"PO-Revision-Date: 2026-10-23 10:35+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/screen-test/main.c
+msgid "Screen Test"
+msgstr "屏幕测试"
+
+#: user/screen-test/ui.c
+msgid "Tap or press a key for the next pattern; Esc leaves"
+msgstr "轻触或按键切换下一个图案；按 Esc 退出"

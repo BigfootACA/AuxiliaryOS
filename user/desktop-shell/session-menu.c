@@ -18,21 +18,21 @@
 
 static const char*shell_session_action_name(shell_session_action action){
 	switch(action){
-	case SHELL_SESSION_ACTION_LOCK:return gui_i18n_tr("Lock");
-	case SHELL_SESSION_ACTION_BOOT_MENU:return gui_i18n_tr("Boot Menu");
-	case SHELL_SESSION_ACTION_LOGOUT:return gui_i18n_tr("Log Out");
-	case SHELL_SESSION_ACTION_RESTART:return gui_i18n_tr("Restart");
-	case SHELL_SESSION_ACTION_POWER_OFF:return gui_i18n_tr("Power Off");
+	case SHELL_SESSION_ACTION_LOCK:return _("Lock");
+	case SHELL_SESSION_ACTION_BOOT_MENU:return _("Boot Menu");
+	case SHELL_SESSION_ACTION_LOGOUT:return _("Log Out");
+	case SHELL_SESSION_ACTION_RESTART:return _("Restart");
+	case SHELL_SESSION_ACTION_POWER_OFF:return _("Power Off");
 	default:return "";
 	}
 }
 
 static const char*shell_session_action_prompt(shell_session_action action){
 	switch(action){
-	case SHELL_SESSION_ACTION_LOGOUT:return gui_i18n_tr("End this desktop session?");
-	case SHELL_SESSION_ACTION_RESTART:return gui_i18n_tr("Restart the system?");
-	case SHELL_SESSION_ACTION_POWER_OFF:return gui_i18n_tr("Power off the system?");
-	default:return gui_i18n_tr("Choose an action");
+	case SHELL_SESSION_ACTION_LOGOUT:return _("End this desktop session?");
+	case SHELL_SESSION_ACTION_RESTART:return _("Restart the system?");
+	case SHELL_SESSION_ACTION_POWER_OFF:return _("Power off the system?");
+	default:return _("Choose an action");
 	}
 }
 
@@ -105,12 +105,12 @@ static int shell_session_accessibility_publish(shell_session_menu*menu){
 	}else if(shell_session_accessibility_add(
 		menu,SHELL_SESSION_ACCESSIBILITY_CONFIRM_ID,SHELL_SESSION_ACCESSIBILITY_DIALOG_ID,
 		GUI_ACCESSIBILITY_ROLE_BUTTON,shell_session_object_rect(menu->confirm_button),
-		gui_i18n_tr("Confirm"),activate
+		_("Confirm"),activate
 	)<0)return -1;
 	if(shell_session_accessibility_add(
 		menu,SHELL_SESSION_ACCESSIBILITY_CANCEL_ID,SHELL_SESSION_ACCESSIBILITY_DIALOG_ID,
 		GUI_ACCESSIBILITY_ROLE_BUTTON,shell_session_object_rect(menu->cancel_button),
-		menu->pending==SHELL_SESSION_ACTION_NONE?gui_i18n_tr("Cancel"):gui_i18n_tr("Back"),activate
+		menu->pending==SHELL_SESSION_ACTION_NONE?_("Cancel"):_("Back"),activate
 	)<0)return -1;
 	menu->accessibility.focused_id=menu->focused_id;
 	return gui_window_client_accessibility_set(
@@ -131,7 +131,7 @@ static void shell_session_menu_update(shell_session_menu*menu){
 	if(!menu||!menu->root)return;
 	confirming=menu->pending!=SHELL_SESSION_ACTION_NONE;
 	lv_label_set_text(
-		menu->title,confirming?shell_session_action_name(menu->pending):gui_i18n_tr("Session")
+		menu->title,confirming?shell_session_action_name(menu->pending):_("Session")
 	);
 	lv_label_set_text(menu->message,shell_session_action_prompt(menu->pending));
 	if(confirming)lv_obj_add_flag(menu->options,LV_OBJ_FLAG_HIDDEN);
@@ -148,7 +148,7 @@ static void shell_session_menu_update(shell_session_menu*menu){
 	}else lv_obj_add_flag(menu->confirm_button,LV_OBJ_FLAG_HIDDEN);
 	{
 		lv_obj_t*label=lv_obj_get_child(menu->cancel_button,0);
-		if(label)lv_label_set_text(label,confirming?gui_i18n_tr("Back"):gui_i18n_tr("Cancel"));
+		if(label)lv_label_set_text(label,confirming?_("Back"):_("Cancel"));
 	}
 }
 
@@ -334,11 +334,11 @@ static void shell_session_menu_build(shell_session_menu*menu){
 	lv_obj_set_flex_flow(menu->panel,LV_FLEX_FLOW_COLUMN);
 	lv_obj_center(menu->panel);
 	menu->title=lv_label_create(menu->panel);
-	lv_label_set_text(menu->title,gui_i18n_tr("Session"));
+	lv_label_set_text(menu->title,_("Session"));
 	lv_obj_set_style_text_font(menu->title,aux_lv_font_px(24),0);
 	lv_obj_set_style_text_color(menu->title,scheme.on_surface,0);
 	menu->message=lv_label_create(menu->panel);
-	lv_label_set_text(menu->message,gui_i18n_tr("Choose an action"));
+	lv_label_set_text(menu->message,_("Choose an action"));
 	lv_label_set_long_mode(menu->message,LV_LABEL_LONG_WRAP);
 	lv_obj_set_width(menu->message,LV_PCT(100));
 	lv_obj_set_style_text_font(menu->message,aux_lv_font_px(14),0);
@@ -359,10 +359,10 @@ static void shell_session_menu_build(shell_session_menu*menu){
 	lv_obj_set_flex_align(actions,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	lv_obj_set_style_pad_column(actions,shell_session_px(menu,8),0);
 	menu->cancel_button=shell_session_button(
-		menu,actions,&scheme,gui_i18n_tr("Cancel"),shell_session_cancel_clicked
+		menu,actions,&scheme,_("Cancel"),shell_session_cancel_clicked
 	);
 	menu->confirm_button=shell_session_button(
-		menu,actions,&scheme,gui_i18n_tr("Confirm"),shell_session_confirm_clicked
+		menu,actions,&scheme,_("Confirm"),shell_session_confirm_clicked
 	);
 	lv_obj_set_style_bg_opa(menu->confirm_button,LV_OPA_COVER,0);
 	shell_session_menu_update(menu);
@@ -507,7 +507,7 @@ void shell_session_menu_refresh_i18n(shell_session_menu*menu){
 	}
 	{
 		lv_obj_t*label=lv_obj_get_child(menu->confirm_button,0);
-		if(label)lv_label_set_text(label,gui_i18n_tr("Confirm"));
+		if(label)lv_label_set_text(label,_("Confirm"));
 	}
 	shell_session_menu_update(menu);
 	if(menu->active)(void)shell_session_menu_present(menu);

@@ -235,16 +235,16 @@ static void viewer_draw_dialog(void){
 		viewer_main.dialog_input=NULL;
 		return;
 	}
-	viewer_main.dialog=aux_m3_dialog(NULL,gui_i18n_tr("Open"),NULL);
+	viewer_main.dialog=aux_m3_dialog(NULL,_("Open"),NULL);
 	viewer_main.dialog_input=lv_textarea_create(lv_msgbox_get_content(viewer_main.dialog));
 	lv_textarea_set_one_line(viewer_main.dialog_input,true);
 	lv_obj_set_width(viewer_main.dialog_input,LV_PCT(100));
 	if(viewer->prompt.text)lv_textarea_set_text(viewer_main.dialog_input,viewer->prompt.text);
 	lv_obj_add_event_cb(viewer_main.dialog_input,viewer_dialog_open,LV_EVENT_READY,NULL);
 	lv_group_focus_obj(viewer_main.dialog_input);
-	button=aux_m3_dialog_action(viewer_main.dialog,gui_i18n_tr("Cancel"));
+	button=aux_m3_dialog_action(viewer_main.dialog,_("Cancel"));
 	lv_obj_add_event_cb(button,viewer_dialog_cancel,LV_EVENT_CLICKED,NULL);
-	button=aux_m3_dialog_action(viewer_main.dialog,gui_i18n_tr("Open"));
+	button=aux_m3_dialog_action(viewer_main.dialog,_("Open"));
 	lv_obj_add_event_cb(button,viewer_dialog_open,LV_EVENT_CLICKED,NULL);
 }
 
@@ -268,7 +268,7 @@ static const char*viewer_name(void){
 	const char*path,*slash;
 	if(viewer->path[0])path=viewer->path;
 	else if(viewer->path_count)path=viewer->paths[viewer->current];
-	else return gui_i18n_tr("Image Viewer");
+	else return _("Image Viewer");
 	slash=strrchr(path,'/');
 	return slash&&slash[1]?slash+1:path;
 }
@@ -325,7 +325,7 @@ static lv_obj_t*viewer_button(lv_obj_t*parent,const char*icon,lv_event_cb_t call
 	lv_obj_t*button=aux_m3_button(parent,AUX_M3_BUTTON_ICON,icon,NULL);
 	lv_group_remove_obj(button);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
-	(void)aux_lv_set_accessible_name(button,gui_i18n_tr(name));
+	(void)aux_lv_set_accessible_name(button,_(name));
 	return button;
 }
 
@@ -333,7 +333,7 @@ static lv_obj_t*viewer_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t cal
 	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
 	lv_group_remove_obj(button);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
-	(void)aux_lv_set_accessible_name(button,gui_i18n_tr(name));
+	(void)aux_lv_set_accessible_name(button,_(name));
 	return button;
 }
 
@@ -351,10 +351,10 @@ static void viewer_build_empty(void){
 	lv_label_set_text(icon,LV_SYMBOL_IMAGE);
 	lv_obj_set_style_text_font(icon,aux_lv_font_px(56),0);
 	lv_obj_set_style_text_color(icon,scheme->outline,0);
-	(void)aux_m3_text(viewer_main.empty,AUX_M3_TEXT_TITLE,gui_i18n_tr("No image"));
-	text=aux_m3_text(viewer_main.empty,AUX_M3_TEXT_BODY_SMALL,gui_i18n_tr("Open an image from the file manager."));
+	(void)aux_m3_text(viewer_main.empty,AUX_M3_TEXT_TITLE,_("No image"));
+	text=aux_m3_text(viewer_main.empty,AUX_M3_TEXT_BODY_SMALL,_("Open an image from the file manager."));
 	aux_m3_text_set_variant(text);
-	button=aux_m3_button(viewer_main.empty,AUX_M3_BUTTON_TONAL,LV_SYMBOL_DIRECTORY,gui_i18n_tr("Open"));
+	button=aux_m3_button(viewer_main.empty,AUX_M3_BUTTON_TONAL,LV_SYMBOL_DIRECTORY,_("Open"));
 	lv_group_remove_obj(button);
 	lv_obj_add_event_cb(button,viewer_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_OPEN);
 }
@@ -373,11 +373,11 @@ void viewer_build(lv_obj_t*screen,void*opaque){
 
 	bar=aux_m3_app_bar(screen,NULL,"");
 	viewer_main.title=aux_m3_app_bar_title(bar);
-	(void)viewer_bar_action(bar,LV_SYMBOL_DIRECTORY,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_OPEN,"Open");
+	(void)viewer_bar_action(bar,LV_SYMBOL_DIRECTORY,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_OPEN,N_("Open"));
 	(void)viewer_bar_action(
-		bar,VIEWER_ICON_ROTATE,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ROTATE_CLOCKWISE,"Rotate"
+		bar,VIEWER_ICON_ROTATE,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ROTATE_CLOCKWISE,N_("Rotate")
 	);
-	viewer_main.fit=viewer_bar_action(bar,VIEWER_ICON_ACTUAL,viewer_fit_clicked,NULL,"Fit or actual size");
+	viewer_main.fit=viewer_bar_action(bar,VIEWER_ICON_ACTUAL,viewer_fit_clicked,NULL,N_("Fit or actual size"));
 
 	viewer_main.content=lv_obj_create(screen);
 	lv_obj_set_width(viewer_main.content,LV_PCT(100));
@@ -406,19 +406,19 @@ void viewer_build(lv_obj_t*screen,void*opaque){
 	lv_label_set_long_mode(viewer_main.info,LV_LABEL_LONG_DOT);
 	lv_obj_set_flex_grow(viewer_main.info,1);
 	viewer_main.previous=viewer_button(
-		bottom,LV_SYMBOL_LEFT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_PREVIOUS,"Previous image"
+		bottom,LV_SYMBOL_LEFT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_PREVIOUS,N_("Previous image")
 	);
 	(void)viewer_button(
-		bottom,VIEWER_ICON_ZOOM_OUT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT,"Zoom out"
+		bottom,VIEWER_ICON_ZOOM_OUT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_OUT,N_("Zoom out")
 	);
 	viewer_main.zoom=aux_m3_text(bottom,AUX_M3_TEXT_LABEL,"");
 	lv_obj_set_style_min_width(viewer_main.zoom,aux_m3_dp(56),0);
 	lv_obj_set_style_text_align(viewer_main.zoom,LV_TEXT_ALIGN_CENTER,0);
 	(void)viewer_button(
-		bottom,VIEWER_ICON_ZOOM_IN,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_IN,"Zoom in"
+		bottom,VIEWER_ICON_ZOOM_IN,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_ZOOM_IN,N_("Zoom in")
 	);
 	viewer_main.next=viewer_button(
-		bottom,LV_SYMBOL_RIGHT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_NEXT,"Next image"
+		bottom,LV_SYMBOL_RIGHT,viewer_action_clicked,(void*)(uintptr_t)GUI_IMAGE_VIEWER_ACTION_NEXT,N_("Next image")
 	);
 	/* The controls sit centred under the picture, the details on the left. */
 	spacer=lv_obj_create(bottom);

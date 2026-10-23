@@ -74,8 +74,8 @@ static int terminal_accessibility_add_button(
 		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
 		.frame=*frame,
-		.name=gui_i18n_tr(label),
-		.name_length=strlen(gui_i18n_tr(label)),
+		.name=_(label),
+		.name_length=strlen(_(label)),
 	};
 	return gui_accessibility_upsert(&app->accessibility_tree,&node);
 }
@@ -125,8 +125,8 @@ int terminal_accessibility_build(terminal_app*app){
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_DECREMENT)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_SET_VALUE),
 		.frame=app->terminal_frame,
-		.name=gui_i18n_tr("Terminal output"),
-		.name_length=strlen(gui_i18n_tr("Terminal output")),
+		.name=_("Terminal output"),
+		.name_length=strlen(_("Terminal output")),
 		.value=app->accessibility_text,
 		.value_length=app->accessibility_text_length,
 		.value_now=(int64_t)app->view_offset,
@@ -144,8 +144,8 @@ int terminal_accessibility_build(terminal_app*app){
 		.parent_id=TERMINAL_ACCESSIBILITY_WINDOW_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_GROUP,
 		.frame=layout.bar,
-		.name=gui_i18n_tr("Find"),
-		.name_length=strlen(gui_i18n_tr("Find")),
+		.name=_("Find"),
+		.name_length=strlen(_("Find")),
 	};
 	if(gui_accessibility_upsert(&app->accessibility_tree,&node)<0)return -1;
 	node=(gui_accessibility_node){
@@ -155,18 +155,18 @@ int terminal_accessibility_build(terminal_app*app){
 		.state=app->focused?GUI_ACCESSIBILITY_STATE_FOCUSED:0,
 		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS),
 		.frame=layout.field,
-		.name=gui_i18n_tr("Find"),
-		.name_length=strlen(gui_i18n_tr("Find")),
+		.name=_("Find"),
+		.name_length=strlen(_("Find")),
 		.value=app->search_query?:"",
 		.value_length=app->search_length,
 	};
 	if(gui_accessibility_upsert(&app->accessibility_tree,&node)<0||
 		terminal_accessibility_add_button(
-			app,TERMINAL_ACCESSIBILITY_SEARCH_PREVIOUS_ID,&layout.previous,"Previous match"
+			app,TERMINAL_ACCESSIBILITY_SEARCH_PREVIOUS_ID,&layout.previous,N_("Previous match")
 		)<0||terminal_accessibility_add_button(
-			app,TERMINAL_ACCESSIBILITY_SEARCH_NEXT_ID,&layout.next,"Next match"
+			app,TERMINAL_ACCESSIBILITY_SEARCH_NEXT_ID,&layout.next,N_("Next match")
 		)<0||terminal_accessibility_add_button(
-			app,TERMINAL_ACCESSIBILITY_SEARCH_CLOSE_ID,&layout.close,"Close search"
+			app,TERMINAL_ACCESSIBILITY_SEARCH_CLOSE_ID,&layout.close,N_("Close search")
 		)<0)return -1;
 	return 0;
 }

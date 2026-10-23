@@ -315,7 +315,7 @@ static void files_draw_rows(void){
 		lv_label_set_text(icon,LV_SYMBOL_DIRECTORY);
 		lv_obj_set_style_text_font(icon,aux_lv_font_px(48),0);
 		lv_obj_set_style_text_color(icon,scheme->outline,0);
-		aux_m3_text_set_variant(aux_m3_text(empty,AUX_M3_TEXT_BODY,gui_i18n_tr("Directory contents")));
+		aux_m3_text_set_variant(aux_m3_text(empty,AUX_M3_TEXT_BODY,_("Directory contents")));
 		return;
 	}
 	if(model->view_mode==GUI_FILE_MANAGER_VIEW_GRID){
@@ -373,14 +373,14 @@ static void files_draw_sorts(void){
 		GUI_FILE_MANAGER_SORT_NAME,GUI_FILE_MANAGER_SORT_SIZE,
 		GUI_FILE_MANAGER_SORT_TYPE,GUI_FILE_MANAGER_SORT_MODIFIED,
 	};
-	static const char*const labels[]={"Name","Size","Type","Modified"};
+	static const char*const labels[]={N_("Name"),N_("Size"),N_("Type"),N_("Modified")};
 	const gui_file_manager_model*model=&files_main.manager->model;
 	lv_obj_clean(files_main.sorts);
 	for(size_t index=0;index<sizeof(fields)/sizeof(fields[0]);index++){
 		bool active=model->sort_field==fields[index];
 		const char*arrow=model->sort_direction==GUI_FILE_MANAGER_SORT_ASCENDING?LV_SYMBOL_UP:LV_SYMBOL_DOWN;
 		lv_obj_t*chip=aux_m3_chip(
-			files_main.sorts,active?arrow:NULL,gui_i18n_tr(labels[index]),false
+			files_main.sorts,active?arrow:NULL,_(labels[index]),false
 		);
 		if(active)lv_obj_add_state(chip,LV_STATE_CHECKED);
 		lv_group_remove_obj(chip);
@@ -415,12 +415,12 @@ static void files_draw_bar(void){
 		if(!earlier)lv_obj_add_state(button,LV_STATE_DISABLED);
 	}
 	if(model->selected_count)
-		snprintf(status,sizeof(status),"%zu %s",model->selected_count,gui_i18n_tr("selected"));
+		snprintf(status,sizeof(status),"%zu %s",model->selected_count,_("selected"));
 	else if(earlier||more)snprintf(
-		status,sizeof(status),"%s %llu-%llu",gui_i18n_tr("items"),
+		status,sizeof(status),"%s %llu-%llu",_("items"),
 		(unsigned long long)model->page_start+1U,(unsigned long long)(model->page_start+model->count)
 	);
-	else snprintf(status,sizeof(status),"%zu %s",model->count,gui_i18n_tr("items"));
+	else snprintf(status,sizeof(status),"%zu %s",model->count,_("items"));
 	text=aux_m3_text(files_main.bar,AUX_M3_TEXT_BODY_SMALL,status);
 	aux_m3_text_set_variant(text);
 	if(earlier||more){
@@ -433,21 +433,21 @@ static void files_draw_bar(void){
 	lv_obj_set_flex_grow(lv_obj_create(files_main.bar),1);
 	if(!model->selected_count)return;
 	if(model->selected_count==1U){
-		(void)files_bar_button(LV_SYMBOL_RIGHT,gui_i18n_tr("Open"),files_open_clicked,NULL,narrow);
+		(void)files_bar_button(LV_SYMBOL_RIGHT,_("Open"),files_open_clicked,NULL,narrow);
 		(void)files_bar_button(
-			LV_SYMBOL_EDIT,gui_i18n_tr("Rename"),files_prompt_clicked,
+			LV_SYMBOL_EDIT,_("Rename"),files_prompt_clicked,
 			(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_RENAME,narrow
 		);
 	}
 	(void)files_bar_button(
-		LV_SYMBOL_COPY,gui_i18n_tr("Copy"),files_prompt_clicked,
+		LV_SYMBOL_COPY,_("Copy"),files_prompt_clicked,
 		(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_COPY,narrow
 	);
 	(void)files_bar_button(
-		LV_SYMBOL_CUT,gui_i18n_tr("Move"),files_prompt_clicked,
+		LV_SYMBOL_CUT,_("Move"),files_prompt_clicked,
 		(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_MOVE,narrow
 	);
-	button=files_bar_button(LV_SYMBOL_TRASH,gui_i18n_tr("Delete"),files_delete_clicked,NULL,narrow);
+	button=files_bar_button(LV_SYMBOL_TRASH,_("Delete"),files_delete_clicked,NULL,narrow);
 	lv_obj_set_style_text_color(button,aux_m3_scheme_current()->error,0);
 }
 
@@ -509,11 +509,11 @@ static void files_dialog_accept(lv_event_t*event){
 
 static const char*files_prompt_title(gui_file_manager_prompt_action action){
 	switch(action){
-	case GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY:return gui_i18n_tr("New folder");
-	case GUI_FILE_MANAGER_PROMPT_RENAME:return gui_i18n_tr("Rename");
-	case GUI_FILE_MANAGER_PROMPT_COPY:return gui_i18n_tr("Copy");
-	case GUI_FILE_MANAGER_PROMPT_MOVE:return gui_i18n_tr("Move");
-	default:return gui_i18n_tr("Open location");
+	case GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY:return _("New folder");
+	case GUI_FILE_MANAGER_PROMPT_RENAME:return _("Rename");
+	case GUI_FILE_MANAGER_PROMPT_COPY:return _("Copy");
+	case GUI_FILE_MANAGER_PROMPT_MOVE:return _("Move");
+	default:return _("Open location");
 	}
 }
 
@@ -549,14 +549,14 @@ static void files_draw_dialog(void){
 		for(size_t index=0;index<manager->model.count&&manager->confirmation.count==1U;index++)
 			if(gui_file_manager_confirmation_contains(&manager->confirmation,index))
 				name=manager->model.entries[index].name;
-		if(!name)snprintf(text,sizeof(text),"%zu %s",manager->confirmation.count,gui_i18n_tr("items"));
-		files_main.dialog=aux_m3_dialog(NULL,gui_i18n_tr("Delete"),name?name:text);
+		if(!name)snprintf(text,sizeof(text),"%zu %s",manager->confirmation.count,_("items"));
+		files_main.dialog=aux_m3_dialog(NULL,_("Delete"),name?name:text);
 	}
 	files_main.dialog_kind=wanted;
-	button=aux_m3_dialog_action(files_main.dialog,gui_i18n_tr("Cancel"));
+	button=aux_m3_dialog_action(files_main.dialog,_("Cancel"));
 	lv_obj_add_event_cb(button,files_dialog_cancel,LV_EVENT_CLICKED,NULL);
 	button=aux_m3_dialog_action(
-		files_main.dialog,gui_i18n_tr(wanted==FILES_DIALOG_DELETE?"Delete":"Confirm")
+		files_main.dialog,wanted==FILES_DIALOG_DELETE?_("Delete"):_("Confirm")
 	);
 	if(wanted==FILES_DIALOG_DELETE)lv_obj_set_style_text_color(button,aux_m3_scheme_current()->error,0);
 	lv_obj_add_event_cb(button,files_dialog_accept,LV_EVENT_CLICKED,NULL);
@@ -669,7 +669,7 @@ static lv_obj_t*files_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t call
 	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
 	lv_group_remove_obj(button);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
-	(void)aux_lv_set_accessible_name(button,gui_i18n_tr(name));
+	(void)aux_lv_set_accessible_name(button,_(name));
 	return button;
 }
 
@@ -700,17 +700,17 @@ void files_build(lv_obj_t*screen,void*opaque){
 	lv_group_remove_obj(files_main.up);
 	lv_obj_add_event_cb(files_main.up,files_action_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_UP);
 	(void)files_bar_action(
-		bar,LV_SYMBOL_PLUS,files_prompt_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY,"New folder"
+		bar,LV_SYMBOL_PLUS,files_prompt_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_CREATE_DIRECTORY,N_("New folder")
 	);
 	(void)files_bar_action(
-		bar,LV_SYMBOL_EDIT,files_prompt_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION,"Open location"
+		bar,LV_SYMBOL_EDIT,files_prompt_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_OPEN_LOCATION,N_("Open location")
 	);
 	files_main.hidden=files_bar_action(
-		bar,LV_SYMBOL_EYE_CLOSE,files_action_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_TOGGLE_HIDDEN,"Hidden files"
+		bar,LV_SYMBOL_EYE_CLOSE,files_action_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_TOGGLE_HIDDEN,N_("Hidden files")
 	);
-	files_main.view=files_bar_action(bar,FILES_ICON_GRID,files_view_clicked,NULL,"Grid or list");
+	files_main.view=files_bar_action(bar,FILES_ICON_GRID,files_view_clicked,NULL,N_("Grid or list"));
 	(void)files_bar_action(
-		bar,LV_SYMBOL_REFRESH,files_action_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_REFRESH,"Refresh"
+		bar,LV_SYMBOL_REFRESH,files_action_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_REFRESH,N_("Refresh")
 	);
 
 	files_main.crumbs=files_strip(screen);

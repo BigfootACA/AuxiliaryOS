@@ -98,6 +98,7 @@ static void test_window(void){
 }
 
 int main(void){
+	(void)textdomain("calendar");
 	test_dates();
 	test_window();
 	if(failures){

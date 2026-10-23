@@ -553,10 +553,10 @@ static void terminal_ui_sync(terminal_ui*ui){
 	if(app->search_active){
 		bool empty=!app->search_length;
 		lv_obj_remove_flag(ui->search,LV_OBJ_FLAG_HIDDEN);
-		lv_label_set_text(ui->search_text,empty?gui_i18n_tr("Search scrollback"):app->search_query);
+		lv_label_set_text(ui->search_text,empty?_("Search scrollback"):app->search_query);
 		lv_obj_set_style_text_color(ui->search_text,empty?scheme->on_surface_variant:scheme->on_surface,0);
 		lv_obj_move_to_index(ui->search_caret,empty?0:-1);
-		lv_label_set_text(ui->search_status,app->search_not_found?gui_i18n_tr("No matches"):"");
+		lv_label_set_text(ui->search_status,app->search_not_found?_("No matches"):"");
 		lv_obj_update_layout(ui->screen);
 		lv_obj_scroll_to_x(ui->search_field,LV_COORD_MAX,LV_ANIM_OFF);
 		terminal_ui_search_layout(ui);
@@ -595,7 +595,7 @@ static void terminal_prefs_check(terminal_ui*ui){
 		terminal_ui_apply_theme(ui,prefs.theme);
 	if(gui_i18n_sync_prefs(NULL)){
 		if(ui->app.title_is_default){
-			strlcpy(ui->app.title,gui_i18n_tr("Terminal"),sizeof(ui->app.title));
+			strlcpy(ui->app.title,_("Terminal"),sizeof(ui->app.title));
 			(void)gui_window_client_set_title(ui->app.client,ui->app.title);
 		}
 		ui->app.dirty=true;

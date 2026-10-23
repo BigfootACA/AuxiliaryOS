@@ -48,7 +48,8 @@ int main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	struct aux_lv_app_host host={
-		.title="Screen Test",
+		.domain="screen-test",
+		.title=N_("Screen Test"),
 		.fullscreen=true,
 		.build=screen_test_ui_build,
 		.event=screen_test_ui_event,

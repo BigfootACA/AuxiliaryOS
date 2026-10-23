@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<application id="terminal" domain="terminal">
+	<name>Terminal</name>
+	<exec>/bin/terminal</exec>
+	<icon>terminal</icon>
+</application>

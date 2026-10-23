@@ -1,0 +1,41 @@
+# Simplified Chinese messages for touch-test.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: touch-test\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:35+0800\n"
+"PO-Revision-Date: 2026-10-23 10:35+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/touch-test/main.c
+msgid "Touch Test"
+msgstr "触摸测试"
+
+#: user/touch-test/ui.c
+msgid "Touch the screen anywhere"
+msgstr "触摸屏幕任意位置"
+
+#: user/touch-test/ui.c
+#, c-format
+msgid "%zu down · mouse at %d, %d"
+msgstr "按下 %zu 个 · 鼠标位于 %d, %d"
+
+#: user/touch-test/ui.c
+#, c-format
+msgid "%zu down · contact %zu at %d, %d"
+msgstr "按下 %zu 个 · 触点 %zu 位于 %d, %d"
+
+#: user/touch-test/ui.c
+msgid "Clear"
+msgstr "清除"
+
+#: user/touch-test/ui.c
+msgid "Close"
+msgstr "关闭"

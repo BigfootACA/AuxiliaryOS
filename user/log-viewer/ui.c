@@ -15,7 +15,7 @@
 #define LOG_VIEWER_TIME_WIDTH_DP 112
 #define LOG_VIEWER_FONT_PX 13U
 
-static const char*const log_viewer_filter_names[LOG_VIEWER_FILTER_COUNT]={"All","Warnings","Errors"};
+static const char*const log_viewer_filter_names[LOG_VIEWER_FILTER_COUNT]={N_("All"),N_("Warnings"),N_("Errors")};
 
 /* A line takes its level's colour: errors the error colour, warnings amber, chatter muted. */
 static lv_color_t log_viewer_level_color(log_viewer_level level){
@@ -68,7 +68,7 @@ static int log_viewer_show(log_viewer_ui*ui){
 		lv_table_set_cell_value(ui->table,(uint32_t)row,0,line->time);
 		lv_table_set_cell_value(ui->table,(uint32_t)row,1,line->message);
 	}
-	snprintf(ui->summary,sizeof(ui->summary),gui_i18n_tr("%zu of %zu lines"),shown,model->count);
+	snprintf(ui->summary,sizeof(ui->summary),_("%zu of %zu lines"),shown,model->count);
 	if(ui->status)lv_label_set_text(ui->status,ui->summary);
 	lv_obj_update_layout(ui->table);
 	lv_obj_scroll_to_y(ui->table,LV_COORD_MAX,LV_ANIM_OFF);
@@ -131,12 +131,12 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	ui->screen=screen;
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	bar=aux_m3_app_bar(screen,NULL,gui_i18n_tr("Log Viewer"));
+	bar=aux_m3_app_bar(screen,NULL,_("Log Viewer"));
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_DOWN,NULL);
-	(void)aux_lv_set_accessible_name(button,gui_i18n_tr("Newest"));
+	(void)aux_lv_set_accessible_name(button,_("Newest"));
 	lv_obj_add_event_cb(button,log_viewer_end_clicked,LV_EVENT_CLICKED,ui);
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
-	(void)aux_lv_set_accessible_name(button,gui_i18n_tr("Refresh"));
+	(void)aux_lv_set_accessible_name(button,_("Refresh"));
 	lv_obj_add_event_cb(button,log_viewer_reload_clicked,LV_EVENT_CLICKED,ui);
 	row=lv_obj_create(screen);
 	lv_obj_remove_style_all(row);
@@ -147,7 +147,7 @@ void log_viewer_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(row,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	for(unsigned index=0;index<LOG_VIEWER_FILTER_COUNT;index++){
-		ui->chips[index]=aux_m3_chip(row,NULL,gui_i18n_tr(log_viewer_filter_names[index]),true);
+		ui->chips[index]=aux_m3_chip(row,NULL,_(log_viewer_filter_names[index]),true);
 		lv_obj_add_event_cb(ui->chips[index],log_viewer_chip_clicked,LV_EVENT_CLICKED,ui);
 	}
 	ui->status=aux_m3_text(row,AUX_M3_TEXT_LABEL,"");

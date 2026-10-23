@@ -1,0 +1,79 @@
+# Simplified Chinese messages for system-monitor.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: system-monitor\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-23 10:36+0800\n"
+"PO-Revision-Date: 2026-10-23 10:36+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/system-monitor/main.c user/system-monitor/ui.c
+msgid "System Monitor"
+msgstr "系统查看"
+
+#: user/system-monitor/ui.c
+msgid "of"
+msgstr "共"
+
+#: user/system-monitor/ui.c
+msgid "Up"
+msgstr "上级"
+
+#: user/system-monitor/ui.c
+msgid "runnable"
+msgstr "可运行"
+
+#: user/system-monitor/ui.c
+msgid "CPU"
+msgstr "CPU"
+
+#: user/system-monitor/ui.c
+msgid "Memory"
+msgstr "内存"
+
+#: user/system-monitor/ui.c
+msgid "Name"
+msgstr "名称"
+
+#: user/system-monitor/ui.c
+msgid "PID"
+msgstr "PID"
+
+#: user/system-monitor/ui.c
+msgid "State"
+msgstr "状态"
+
+#: user/system-monitor/ui.c
+msgid "No processes"
+msgstr "没有进程"
+
+#: user/system-monitor/ui.c
+msgid "Kill"
+msgstr "强制终止"
+
+#: user/system-monitor/ui.c
+msgid "Terminate"
+msgstr "终止"
+
+#: user/system-monitor/ui.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/system-monitor/ui.c
+msgid "Load"
+msgstr "负载"
+
+#: user/system-monitor/ui.c
+msgid "Processes"
+msgstr "进程"
+
+#: user/system-monitor/ui.c
+msgid "Process filter"
+msgstr "进程筛选"

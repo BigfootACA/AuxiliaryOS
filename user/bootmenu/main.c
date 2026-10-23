@@ -138,6 +138,7 @@ int main(int argc,char**argv){
 	if(startup&&bootmenu_already_shown())return 0;
 	if(!startup)ui.timeout=-1;
 	setvbuf(stderr,NULL,_IONBF,0);
+	(void)textdomain("bootmenu");
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
 	gui_i18n_init_from_prefs(&prefs);

@@ -9,9 +9,10 @@
 
 #define DESKTOP_SHELL_SEARCH_QUERY_INITIAL_CAPACITY 32U
 
+/* Printable ASCII, or a byte of a UTF-8 sequence: a translated name is searched in its own script. */
 static bool desktop_shell_search_query_character(char value){
 	unsigned char character=(unsigned char)value;
-	return character>=0x20&&character<=0x7e;
+	return (character>=0x20&&character<=0x7e)||character>=0x80;
 }
 
 static void desktop_shell_search_query_capacity(size_t current,size_t required,size_t*result){
@@ -87,6 +88,8 @@ int desktop_shell_search_query_append(
 bool desktop_shell_search_query_truncate(char*storage,size_t*length){
 	if(!length||!*length)return false;
 	if(!storage){errno=EINVAL;return false;}
+	/* A whole character goes: its continuation bytes, then the byte that starts it. */
+	while(*length>1&&((unsigned char)storage[*length-1]&0xc0)==0x80)(*length)--;
 	storage[--*length]=0;
 	return true;
 }

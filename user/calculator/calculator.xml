@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<application id="calculator" domain="calculator">
+	<name>Calculator</name>
+	<exec>/bin/calculator</exec>
+	<icon>calculator</icon>
+</application>

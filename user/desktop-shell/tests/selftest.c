@@ -10,9 +10,11 @@
 #include"../launcher-page.h"
 #include<errno.h>
 #include<limits.h>
+#include<locale.h>
 #include<linux/input-event-codes.h>
 #include<stdio.h>
 #include<string.h>
+#include<unistd.h>
 
 static unsigned failures;
 
@@ -131,6 +133,35 @@ static void test_launcher_apps(void){
 	desktop_shell_launcher_apps_clear(&apps);
 	check(!apps.items&&!apps.filtered&&!apps.count&&!apps.capacity,
 		"launcher registry cleanup releases all owned application state");
+}
+
+/* An application's XML entry names it, and its own catalog translates the name. */
+static void test_launcher_entries(void){
+	static const char entry[]=
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		"<application id=\"file-manager\" domain=\"file-manager\">\n"
+		"\t<name>Files</name>\n\t<exec>/bin/file-manager</exec>\n\t<icon>folder</icon>\n"
+		"</application>\n";
+	desktop_shell_launcher_apps apps={0};
+	FILE*file=fopen("/tmp/shell-entry.xml","w");
+	check(file&&fputs(entry,file)>=0&&fclose(file)==0,"write an application entry");
+	check(desktop_shell_launcher_apps_load(&apps,"/tmp/shell-entry.xml")==0&&apps.count==1&&
+		!strcmp(apps.items[0].name,"Files")&&!strcmp(apps.items[0].program,"/bin/file-manager")&&
+		!strcmp(apps.items[0].domain,"file-manager")&&!strcmp(apps.items[0].icon,"folder"),
+		"an XML entry gives the name, program, domain and icon");
+	(void)setlocale(LC_MESSAGES,"zh_CN");
+	check(!strcmp(desktop_shell_launcher_app_title(&apps.items[0]),"文件"),
+		"the name shown is the application's own translation");
+	desktop_shell_launcher_apps_filter(&apps,"文件");
+	check(apps.filtered_count==1,"search finds an application by its translated name");
+	desktop_shell_launcher_apps_filter(&apps,"files");
+	check(apps.filtered_count==1,"search still finds it by the entry's name");
+	(void)setlocale(LC_MESSAGES,"C");
+	check(!strcmp(desktop_shell_launcher_app_title(&apps.items[0]),"Files"),"without a translation the entry's name shows");
+	check(desktop_shell_launcher_apps_load(&apps,"/no-such-entry.xml")<0&&apps.count==1,
+		"a missing entry adds nothing");
+	unlink("/tmp/shell-entry.xml");
+	desktop_shell_launcher_apps_clear(&apps);
 }
 
 static void test_launcher_pages(void){
@@ -298,6 +329,7 @@ int main(void){
 	test_desktop_list();
 	test_desktop_tabs();
 	test_launcher_apps();
+	test_launcher_entries();
 	test_launcher_pages();
 	test_desktop_shortcuts();
 	test_keyboard_grid();

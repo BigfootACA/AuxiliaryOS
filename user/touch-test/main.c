@@ -48,7 +48,8 @@ int main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	struct aux_lv_app_host host={
-		.title="Touch Test",
+		.domain="touch-test",
+		.title=N_("Touch Test"),
 		.fullscreen=true,
 		.build=touch_test_ui_build,
 		.event=touch_test_ui_event,
