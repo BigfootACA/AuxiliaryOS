@@ -35,6 +35,7 @@
 #include<kernel/task/signal.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
 #include<kernel/tty/tty.h>
 #include<kernel/mm/vma.h>
 #include "pty-private.h"
@@ -289,7 +290,7 @@ int pty_master_read(file*fo,void*buffer,size_t length,size_t*reads){
 			spinlock_unlock(&p->lock);
 			RET(EAGAIN);
 		}
-		if((r=wait_queue_wait_guarded(&p->output_wait,&p->lock))!=0){
+		if((r=sched_handoff_wait(&p->output_wait,&p->lock,NULL,0))!=0){
 			spinlock_unlock(&p->lock);
 			return r;
 		}
@@ -334,8 +335,8 @@ int pty_master_write(
 				if(count)goto done;
 				RET(EAGAIN);
 			}
-			if((r=wait_queue_wait_guarded(
-				&p->input_space_wait,&p->lock
+			if((r=sched_handoff_wait(
+				&p->input_space_wait,&p->lock,NULL,0
 			))!=0){
 				spinlock_unlock(&p->lock);
 				if(count)goto done;
@@ -386,7 +387,7 @@ int pty_slave_read(file*fo,void*buffer,size_t length,size_t*reads){
 			spinlock_unlock(&p->lock);
 			RET(EAGAIN);
 		}
-		if((r=wait_queue_wait_guarded(&p->input_wait,&p->lock))!=0){
+		if((r=sched_handoff_wait(&p->input_wait,&p->lock,NULL,0))!=0){
 			spinlock_unlock(&p->lock);
 			return r;
 		}
@@ -441,8 +442,8 @@ int pty_slave_write(
 				if(count)goto done;
 				RET(EAGAIN);
 			}
-			if((r=wait_queue_wait_guarded(
-				&p->output_space_wait,&p->lock
+			if((r=sched_handoff_wait(
+				&p->output_space_wait,&p->lock,NULL,0
 			))!=0){
 				spinlock_unlock(&p->lock);
 				if(count)goto done;
