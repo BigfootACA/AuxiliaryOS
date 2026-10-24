@@ -415,4 +415,27 @@ const struct msm_pinctrl_soc_data qcom_sm8750_pinctrl = {
 	.egpio_func = 11,
 };
 
+static const struct msm_function_alias sm8750_downstream_aliases[] = {
+	{ "atest_char_start", "atest_char" },
+	{ "cam_asc_mclk2", "cam_aon_mclk2" },
+	{ "cam_asc_mclk4", "cam_aon_mclk4" },
+};
+
+/* The downstream binding maps the whole TLMM block, its pins 1 MiB in. */
+const struct msm_pinctrl_soc_data qcom_sm8750_downstream_pinctrl = {
+	.pins = sm8750_pins,
+	.npins = ARRAY_SIZE(sm8750_pins),
+	.functions = sm8750_functions,
+	.nfunctions = ARRAY_SIZE(sm8750_functions),
+	.groups = sm8750_groups,
+	.ngroups = ARRAY_SIZE(sm8750_groups),
+	.ngpios = 216,
+	.wakeirq_map = sm8750_pdc_map,
+	.nwakeirq_map = ARRAY_SIZE(sm8750_pdc_map),
+	.egpio_func = 11,
+	.reg_base = 0x100000,
+	.function_aliases = sm8750_downstream_aliases,
+	.nfunction_aliases = ARRAY_SIZE(sm8750_downstream_aliases),
+};
+
 #endif

@@ -66,15 +66,45 @@ int msm_group_by_pin(msm_pinctrl*p,unsigned pin,unsigned*out){
 	return ENOENT;
 }
 
-int msm_function_by_name(msm_pinctrl*p,const char*name,unsigned*out){
-	if(unlikely(!p||!name||!out))return EINVAL;
+static int msm_function_by_prefix(msm_pinctrl*p,const char*name,size_t length,unsigned*out){
 	for(unsigned i=0;i<p->soc->nfunctions;i++){
 		const char*function=p->soc->functions[i].name;
-		if(function&&strcmp(function,name)==0){
+		if(function&&strlen(function)==length&&strncmp(function,name,length)==0){
 			*out=i;
 			return 0;
 		}
 	}
+	return ENOENT;
+}
+
+static bool msm_all_digits(const char*text){
+	if(!*text)return false;
+	while(*text>='0'&&*text<='9')text++;
+	return !*text;
+}
+
+/*
+ * Downstream trees name each lane, mirror and instance of a function on its
+ * own (qup1_se7_l2, sdc4_clk_mira, cci_timer3), where the TLMM table has one
+ * function at the same mux position. The mux is still checked against the
+ * group the state names.
+ */
+int msm_function_by_name(msm_pinctrl*p,const char*name,unsigned*out){
+	const char*suffix;
+	size_t length;
+	if(unlikely(!p||!name||!out))return EINVAL;
+	length=strlen(name);
+	if(!msm_function_by_prefix(p,name,length,out))return 0;
+	for(unsigned i=0;i<p->soc->nfunction_aliases;i++)
+		if(strcmp(p->soc->function_aliases[i].alias,name)==0)
+			return msm_function_by_prefix(p,p->soc->function_aliases[i].function,strlen(p->soc->function_aliases[i].function),out);
+	if((suffix=strrchr(name,'_'))){
+		bool lane=suffix[1]=='l'&&msm_all_digits(suffix+2);
+		bool mirror=strncmp(suffix+1,"mir",3)==0&&suffix[4]&&!suffix[5];
+		if((lane||mirror)&&!msm_function_by_prefix(p,name,(size_t)(suffix-name),out))return 0;
+	}
+	while(length&&name[length-1]>='0'&&name[length-1]<='9')length--;
+	if(length&&length<strlen(name))return msm_function_by_prefix(p,name,length,out);
 	return ENOENT;
 }
 

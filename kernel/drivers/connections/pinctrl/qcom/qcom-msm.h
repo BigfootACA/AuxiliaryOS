@@ -91,6 +91,11 @@ struct msm_gpio_wakeirq_map{
 	unsigned wakeirq;
 };
 
+struct msm_function_alias{
+	const char*alias;
+	const char*function;
+};
+
 struct msm_pinctrl_soc_data{
 	const pinctrl_pin_desc*pins;
 	unsigned npins;
@@ -108,6 +113,11 @@ struct msm_pinctrl_soc_data{
 	bool wakeirq_dual_edge_errata;
 	unsigned gpio_func;
 	unsigned egpio_func;
+	/* Where the register map starts in a single-tile reg window. */
+	uint32_t reg_base;
+	/* Names another binding gives a function, beyond its lane and instance suffixes. */
+	const struct msm_function_alias*function_aliases;
+	unsigned nfunction_aliases;
 };
 
 extern const struct msm_pinctrl_soc_data qcom_sdm845_pinctrl;
@@ -116,5 +126,6 @@ extern const struct msm_pinctrl_soc_data qcom_sc7280_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sc8280xp_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sm8250_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sm8750_pinctrl;
+extern const struct msm_pinctrl_soc_data qcom_sm8750_downstream_pinctrl;
 
 #endif

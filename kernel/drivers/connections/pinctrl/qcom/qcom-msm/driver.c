@@ -150,6 +150,9 @@ static int msm_configure_resources(msm_pinctrl*p){
 	if(!count)return ENODEV;
 	if(!soc->ntiles){
 		if((r=msm_set_resource(p,0,p->dev->res))!=0)return r;
+		if(p->sizes[0]<=soc->reg_base)return ERANGE;
+		p->bases[0]+=soc->reg_base;
+		p->sizes[0]-=soc->reg_base;
 		p->nbases=1;
 		return 0;
 	}
@@ -230,6 +233,16 @@ static int msm_parse_reserved(msm_pinctrl*p){
 		if((r=of_read_u32_index(&p->dev->of,"gpio-reserved-ranges",i+1,&length)))return EINVAL;
 		if(first>=p->soc->ngpios||!length||length>p->soc->ngpios-first)return ERANGE;
 		for(unsigned pin=first;pin<first+length;pin++)p->reserved[pin]=true;
+	}
+	/* The downstream binding lists reserved pins one by one. */
+	count=of_count_u32(&p->dev->of,"qcom,gpios-reserved");
+	if(count==-FDT_ERR_NOTFOUND)count=0;
+	else if(count<0)return EINVAL;
+	for(int i=0;i<count;i++){
+		uint32_t pin;
+		if((r=of_read_u32_index(&p->dev->of,"qcom,gpios-reserved",i,&pin)))return EINVAL;
+		if(pin>=p->soc->ngpios)return ERANGE;
+		p->reserved[pin]=true;
 	}
 	if(p->soc->reserved_gpios)for(unsigned i=0;p->soc->reserved_gpios[i]>=0;i++){
 		unsigned pin=(unsigned)p->soc->reserved_gpios[i];
@@ -390,6 +403,7 @@ static const of_match msm_pinctrl_of_match[]={
 	{"qcom,sc8280xp-tlmm",&qcom_sc8280xp_pinctrl},
 	{"qcom,sm8250-pinctrl",&qcom_sm8250_pinctrl},
 	{"qcom,sm8750-tlmm",&qcom_sm8750_pinctrl},
+	{"qcom,sun-tlmm",&qcom_sm8750_downstream_pinctrl},
 	{NULL,NULL},
 };
 
