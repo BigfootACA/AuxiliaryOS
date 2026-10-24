@@ -28,6 +28,7 @@ static const of_match llcc_matches[]={
 	{"qcom,sm8550-llcc",&sm8550_cfgs},
 	{"qcom,sm8650-llcc",&sm8650_cfgs},
 	{"qcom,sm8750-llcc",&sm8750_cfgs},
+	{"qcom,sun-llcc",&sm8750_cfgs},
 	{"qcom,x1e80100-llcc",&x1e80100_cfgs},
 	{NULL,NULL},
 };

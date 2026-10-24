@@ -3,6 +3,7 @@
 
 #define TAG "qcom-aoss-qmp"
 #include"qcom-aoss-soc.h"
+#include<kernel/soc/qcom/smem.h>
 
 static uint32_t qmp_read(qmp*handle,unsigned offset){
 	return mmio_read32(handle->msgram+handle->desc_offset+offset);
@@ -263,8 +264,9 @@ int qmp_clock_register(qmp*handle){
 	uint32_t cells;
 	int n,r;
 	if(handle->direct_kick)return 0;
-	if(of_read_u32(&handle->dev->of,"#clock-cells",&cells)!=0||cells!=0)
-		return EINVAL;
+	/* Only the AOSS edge provides the QDSS clock; other QMP edges are plain mailboxes. */
+	if(of_read_u32(&handle->dev->of,"#clock-cells",&cells)!=0)return 0;
+	if(cells!=0)return EINVAL;
 	n=snprintf(handle->clock_name,sizeof(handle->clock_name),"%s::qdss",handle->dev->id);
 	if(n<0||(size_t)n>=sizeof(handle->clock_name))return EOVERFLOW;
 	handle->qdss_hw=(clk_hw){
@@ -368,6 +370,23 @@ static int qmp_init_legacy(qmp*handle){
 	return 0;
 }
 
+static int qmp_init_smem(qmp*handle){
+	uint32_t pid,offset=0;
+	size_t size=0;
+	void*ram;
+	if(of_read_u32(&handle->dev->of,"qcom,remote-pid",&pid))return EINVAL;
+	if(!qcom_smem_is_available())return EPROBE_DEFER;
+	errno=0;
+	/* The remote allocates the item while it boots, long before this processor. */
+	if(!(ram=qcom_smem_get(pid,QMP_SMEM_ITEM,&size)))return errno==ENOENT?ENODEV:errno?:EPROBE_DEFER;
+	if(of_read_u32(&handle->dev->of,"mbox-desc-offset",&offset))offset=0;
+	if(size>SIZE_MAX||offset>size||QMP_DESC_SIZE>size-offset)return ERANGE;
+	handle->msgram=ram;
+	handle->msgram_size=size;
+	handle->desc_offset=offset;
+	return 0;
+}
+
 void qmp_probe_cleanup(qmp*handle){
 	uintn_t flags;
 	if(!handle)return;
@@ -397,12 +416,16 @@ int qmp_probe(device*dev){
 	uintn_t flags;
 	bool legacy;
 	int r;
-	if(unlikely(!dev||!(handle=dev->data)||!dev->res))return EINVAL;
+	if(unlikely(!dev||!(handle=dev->data)))return EINVAL;
 	handle->dev=dev;
 	tree=of_node_get_fdt(&dev->of);
 	if(unlikely(!tree))return ENODEV;
 	legacy=fdt_node_check_compatible(tree,dev->of.node,"qcom,qmp-mbox")==0;
-	if(legacy){
+	if(!dev->res){
+		/* As downstream msm_qmp: the remote's SMEM item is the message RAM, kicked through the mailbox. */
+		if((r=qmp_init_smem(handle))!=0)return r;
+		legacy=false;
+	}else if(legacy){
 		if((r=qmp_init_legacy(handle))!=0)return r;
 	}else{
 		if(dev->res->length>SIZE_MAX||dev->res->length<QMP_DESC_SIZE)return ERANGE;

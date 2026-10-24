@@ -37,6 +37,8 @@ static const arm_smmu_profile profile_qsmmuv500 = {
 	.mmu500 = true,
 	.qsmmuv500 = true,
 	.s2cr_shcfg = true,
+	/* Downstream lists the same firmware streams as qcom,handoff-smrs. */
+	.preserve_boot_streams = true,
 };
 
 static bool smmu_consumer_handoff_bypass(device*consumer){

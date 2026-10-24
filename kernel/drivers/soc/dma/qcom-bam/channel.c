@@ -90,6 +90,7 @@ int bam_alloc_chan(dma_chan*chan){
 	bam_device*bam;
 	if(!channel||(bam=channel->bam)==NULL)return EINVAL;
 	if(channel->fifo)return 0;
+	if(!bam_register_valid(bam,channel->id,BAM_P_EVNT_DEST_ADDR))return ERANGE;
 	channel->fifo=dma_alloc_coherent(bam->dev,BAM_DESC_FIFO_BYTES,&channel->fifo_dma);
 	if(!channel->fifo)return ENOMEM;
 	if(channel->fifo_dma>UINT32_MAX){

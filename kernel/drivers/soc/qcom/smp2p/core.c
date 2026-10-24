@@ -304,7 +304,8 @@ static int smp2p_irq_translate(
 	if(unlikely(!spec||!hwirq||!type||spec->param_count!=2||spec->param[0]>=32U))return EINVAL;
 	*hwirq=spec->param[0];
 	*type=(irq_type)(spec->param[1]&0xfU);
-	return *type==IRQ_TYPE_EDGE_RISING||*type==IRQ_TYPE_EDGE_FALLING||
+	/* NONE leaves the edge to the consumer, as downstream bindings write it. */
+	return *type==IRQ_TYPE_NONE||*type==IRQ_TYPE_EDGE_RISING||*type==IRQ_TYPE_EDGE_FALLING||
 		*type==IRQ_TYPE_EDGE_BOTH?0:EINVAL;
 }
 

@@ -77,7 +77,7 @@ bool bam_irq(unsigned irq,void*arg){
 	(void)irq;
 	if(!bam)return false;
 	sources=bam_read(bam,0,BAM_IRQ_SRCS_EE);
-	for(unsigned i=0;i<bam->channel_count;i++)if(sources&BIT(i)){
+	for(unsigned i=0;i<bam->channel_count;i++)if((sources&BIT(i))&&bam_register_valid(bam,i,BAM_P_EVNT_DEST_ADDR)){
 		uint32_t status=bam_read(bam,i,BAM_P_IRQ_STTS);
 		bam_desc*done;
 		bam_write(bam,i,BAM_P_IRQ_CLR,status);

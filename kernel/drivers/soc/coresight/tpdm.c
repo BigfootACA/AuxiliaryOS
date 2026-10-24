@@ -393,7 +393,8 @@ static int tpdm_probe(device*dev){
 		if(of_count_u32(&dev->of,"qcom,cmb-element-bits")>0)
 			tpdm->datasets|=TPDM_DATASET_CMB;
 	}
-	if(!tpdm->datasets){
+	/* A static TPDM is programmed by its subsystem and may name no dataset: it is only a trace source. */
+	if(!tpdm->datasets&&tpdm->dynamic){
 		r=ENODEV;
 		goto fail;
 	}

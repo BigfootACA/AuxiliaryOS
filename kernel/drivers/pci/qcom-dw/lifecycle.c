@@ -190,7 +190,7 @@ static int qcom_dw_pcie_probe(device*dev){
 	spinlock_init(&pcie->msi_lock);
 	if((r=qcom_pcie_parse_host(pcie,tree,dev->of.node))!=0)return r;
 	if(pcie->cfg->downstream_binding&&(pcie->boot_option&QCOM_PCIE_NO_PROBE_ENUMERATION)){
-		dev_info(dev,"Qualcomm downstream PCIe enumeration disabled by boot option 0x%x",pcie->boot_option);
+		dev_info(dev,"Qualcomm downstream PCIe enumeration left to the endpoint driver (boot option 0x%x)",pcie->boot_option);
 		return 0;
 	}
 	pcie->host.dev=dev;

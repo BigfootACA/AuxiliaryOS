@@ -334,6 +334,9 @@ static int gpi_read_topology(gpi_device*gpi,const gpi_variant*variant){
 	if((r=gpi_read_u32_property(&gpi->dev->of,mask_name,&gpi->instance_mask))!=0)return r;
 	if(!gpi->instance_mask||(gpi->instance_mask&~((uint32_t)BIT(gpi->max_instances)-1U)))return EINVAL;
 	if(variant->downstream){
+		/* The downstream binding names the per-SoC EE offset the compatible implies upstream. */
+		if((r=gpi_read_u32_property(&gpi->dev->of,"qcom,gpi-ee-offset",&value))==0)gpi->ee_offset=value;
+		else if(r!=ENOENT)return r;
 		if((r=gpi_read_u32_property(&gpi->dev->of,"qcom,ev-factor",&value))!=0)return r;
 		if(value>=32U||GPI_TRANSFER_ELEMENTS>(GPI_EVENT_ELEMENTS>>value))return E2BIG;
 		gpi->event_factor=value;

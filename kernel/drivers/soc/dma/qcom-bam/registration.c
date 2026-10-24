@@ -64,9 +64,9 @@ static int bam_read_configuration(bam_device*bam){
 		bam->channel_count=value&0xffU;
 	}
 	if(!bam->channel_count||bam->channel_count>BAM_MAX_CHANNELS)return E2BIG;
-	missing_channel_register=!bam_register_valid(bam,bam->channel_count-1U,BAM_P_FIFO_SIZES)||
-		!bam_register_valid(bam,bam->channel_count-1U,BAM_P_EVNT_REG);
-	if(missing_channel_register)return ERANGE;
+	/* A remotely controlled BAM may map only the pipes this EE uses; those are checked on allocation. */
+	missing_channel_register=!bam_register_valid(bam,bam->channel_count-1U,BAM_P_EVNT_DEST_ADDR);
+	if(missing_channel_register&&!bam->controlled_remotely)return ERANGE;
 	if(!bam->controlled_remotely&&!bam->powered_remotely)bam_reset(bam);
 	return 0;
 }

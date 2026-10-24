@@ -102,8 +102,7 @@ int smmu_qcom_configure_bypass(arm_smmu_hw *hw)
 	bool extended;
 	int r = 0;
 
-	if (!hw->profile->qcom || hw->profile->qsmmuv500 ||
-	    !hw->stream_match || smmu_is_adreno(hw))
+	if (!hw->profile->qcom || !hw->stream_match || smmu_is_adreno(hw))
 		return 0;
 	groups = MIN(hw->num_mapping_groups, 128U);
 	extended = hw->extended_ids &&

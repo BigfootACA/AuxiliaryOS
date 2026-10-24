@@ -87,7 +87,8 @@ static int pmic_load_revision(qcom_spmi_pmic_dev*pmic){
 	qcom_spmi_pmic*revision=&pmic->revision;
 	fdt tree=of_node_get_fdt(&pmic->dev->of);
 	int r;
-	if((r=pmic_read_byte(pmic,PMIC_TYPE,&revision->type))!=0)return r;
+	/* No slave answering the first read at this SID: a PMIC the shared DT lists but this board does not fit. */
+	if((r=pmic_read_byte(pmic,PMIC_TYPE,&revision->type))!=0)return r==EIO?ENODEV:r;
 	if(revision->type!=PMIC_TYPE_VALUE)return 0;
 	if((r=pmic_read_byte(pmic,PMIC_SUBTYPE,&revision->subtype))!=0)return r;
 	if((r=pmic_read_byte(pmic,PMIC_REV2,&revision->rev2))!=0)return r;
@@ -112,6 +113,8 @@ static int pmic_copy_base_revision(qcom_spmi_pmic_dev*pmic){
 		qcom_spmi_pmic_dev*base_pmic;
 		if(fdt_getprop_u32(tree,child,"reg",0,&sid)<0||sid!=base_sid)continue;
 		base=device_find_by_node(tree,child);
+		/* The base SID of a PMIC that is not fitted takes its other SIDs with it. */
+		if(base&&base->absent)return ENODEV;
 		if(!base||base->status!=DEVICE_STARTED||!base->driver||strcmp(base->driver->id,"qcom-spmi-pmic")||!base->data)return EPROBE_DEFER;
 		base_pmic=base->data;
 		pmic->revision=base_pmic->revision;

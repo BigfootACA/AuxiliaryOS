@@ -34,6 +34,8 @@
 #include<kernel/sensors/thermal.h>
 #include<platform.h>
 
+/* The SMEM item downstream msm_qmp finds a remote's message RAM in. */
+#define QMP_SMEM_ITEM                     629U
 #define QMP_DESC_MAGIC                    0x00U
 #define QMP_DESC_VERSION                  0x04U
 #define QMP_DESC_UCORE_LINK_STATE         0x0cU
