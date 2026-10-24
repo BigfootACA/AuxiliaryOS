@@ -196,6 +196,16 @@ int gui_wm_client_ime_hide(const char*path){
 	return wm_call(path,"ImeHide",NULL,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
+int gui_wm_client_ime_request(const char*path,bool shown){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"shown");
+	ipcbus_write_bool(&writer,shown);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"ImeRequest",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
 int gui_wm_client_inject_key(const char*path,uint32_t keycode,bool pressed){
 	ipcbus_writer writer;
 	ipcbus_writer_init(&writer,NULL,0);
@@ -222,24 +232,23 @@ int gui_wm_client_send_key(const char*path,uint32_t window_id,uint32_t keycode,b
 	return wm_call(path,"SendKey",&writer,NULL,WM_CLIENT_TIMEOUT_MS);
 }
 
-int gui_wm_client_ime_status(const char*path,uint32_t*window_id,bool*visible,bool*touch){
+int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){
 	ipcbus_result result={0};
 	int64_t id;
-	bool shown,touched=false;
-	if(window_id)*window_id=0;
-	if(visible)*visible=false;
-	if(touch)*touch=false;
+	if(!status){errno=EINVAL;return -1;}
+	*status=(gui_wm_ime_status){0};
 	if(wm_call(path,"ImeStatus",NULL,&result,WM_CLIENT_TIMEOUT_MS)<0)return -1;
-	if(!wm_number(result.value,"id",0,UINT32_MAX,&id)||!wm_flag(result.value,"visible",&shown)){
+	if(!wm_number(result.value,"id",0,UINT32_MAX,&id)||!wm_flag(result.value,"visible",&status->visible)){
 		wm_release(&result);
+		*status=(gui_wm_ime_status){0};
 		errno=EPROTO;
 		return -1;
 	}
-	(void)wm_flag(result.value,"touch",&touched);
+	(void)wm_flag(result.value,"touch",&status->touch);
+	if(!wm_flag(result.value,"field",&status->field))status->field=status->visible;
+	(void)wm_flag(result.value,"keyboard",&status->keyboard);
 	wm_release(&result);
-	if(window_id)*window_id=(uint32_t)id;
-	if(visible)*visible=shown;
-	if(touch)*touch=touched;
+	status->window_id=(uint32_t)id;
 	return 0;
 }
 

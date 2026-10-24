@@ -236,6 +236,8 @@ typedef struct shell_state{
 	lv_obj_t*desktop_workspace;
 	lv_obj_t*desktop_dock;
 	lv_obj_t*task_bar;
+	/* Calls the on-screen keyboard up while a plugged-in keyboard keeps it down. */
+	lv_obj_t*ime_button;
 	lv_obj_t*desktop_session;
 	lv_obj_t*clock_label;
 	lv_obj_t*desktop_clock_box;
@@ -1079,6 +1081,8 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 	}
 	if(state->desktop_session)
 		shell_style_desktop_top_button(state->desktop_session,SHELL_TOP_ICON,false);
+	if(state->ime_button&&state->desktop_top)
+		shell_style_desktop_top_button(state->ime_button,SHELL_TOP_ICON,false);
 	shell_clear_children(state->task_bar);
 	tabs=shell_desktop_tabs_layout(state->width);
 	for(size_t slot=0;slot<tabs.shown;slot++){
@@ -1968,6 +1972,7 @@ static void shell_set_shade_open(shell_state*state,bool open);
 static void shell_refresh_shade(shell_state*state);
 static void shell_refresh_status_bar(shell_state*state);
 static void shell_build_mobile_nav_buttons(shell_state*state);
+static lv_obj_t*shell_create_ime_button(lv_obj_t*parent,int32_t extent);
 static int shell_build_ui(shell_state*state);
 
 static int shell_show_session_menu(shell_state*state){
@@ -4763,6 +4768,11 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 		lv_obj_clear_flag(indicator,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_center(indicator);
 	}else shell_build_mobile_nav_buttons(state);
+	/* Off the bar's row, at its right end as Android places its keyboard switch. */
+	if((state->ime_button=shell_create_ime_button(state->mobile_nav,(int32_t)state->nav_h))){
+		lv_obj_add_flag(state->ime_button,LV_OBJ_FLAG_IGNORE_LAYOUT);
+		lv_obj_align(state->ime_button,LV_ALIGN_RIGHT_MID,0,0);
+	}
 	state->mobile_workspace=lv_obj_create(screen);
 	lv_obj_set_size(state->mobile_workspace,(int32_t)state->width,(int32_t)workspace_h);
 	lv_obj_align(state->mobile_workspace,LV_ALIGN_TOP_LEFT,0,(int32_t)workspace_y);
@@ -5069,6 +5079,8 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_set_style_pad_left(state->task_bar,SHELL_PX(6U),0);
 	lv_obj_set_style_pad_column(state->task_bar,SHELL_PX(4U),0);
 	shell_harden_chrome(state->task_bar);
+	if((state->ime_button=shell_create_ime_button(top,SHELL_PX(32U))))
+		shell_style_desktop_top_button(state->ime_button,SHELL_TOP_ICON,false);
 	session=lv_button_create(top);
 	if(session){
 		lv_obj_set_size(session,(int32_t)SHELL_PANEL_SESSION_WIDTH,SHELL_PX(32U));
@@ -5144,6 +5156,7 @@ static int shell_build_ui(shell_state*state){
 	state->clock_label=NULL;
 	state->search_field=NULL;
 	state->task_bar=NULL;
+	state->ime_button=NULL;
 	shell_destroy_desktop_launcher(state);
 	state->desktop_top=NULL;
 	state->desktop_apps=NULL;
@@ -6174,17 +6187,56 @@ static int shell_wait(shell_state*state,int timeout_ms){
 	return result;
 }
 
-/* A phone always types on the screen; a desktop does while the touchscreen is what was used last. */
+/*
+ * A phone always types on the screen; a desktop does while the touchscreen is
+ * what was used last. Neither does with a keyboard plugged in, unless called up.
+ */
 static void shell_update_ime(shell_state*state,uint64_t now){
-	uint32_t target=0;
-	bool visible=false,touch=false;
+	gui_wm_ime_status status;
 	if(!shell_wm_due(state,SHELL_WM_WATCH_IME,now,&state->ime_poll_after_ms,SHELL_IME_POLL_MS))return;
-	if(gui_wm_client_ime_status(state->wm_path,&target,&visible,&touch)<0)return;
-	if(state->ui_mode!=SHELL_MODE_MOBILE&&!touch)visible=false;
-	if(visible){
+	if(gui_wm_client_ime_status(state->wm_path,&status)<0)return;
+	if(state->ui_mode!=SHELL_MODE_MOBILE&&!status.touch)status.visible=false;
+	if(state->ime_button){
+		bool offered=status.field&&status.keyboard;
+		/* Pressing it takes the field's focus first; stay up for the click. */
+		if(!offered&&lv_obj_has_state(state->ime_button,LV_STATE_PRESSED))offered=true;
+		if(offered!=!lv_obj_has_flag(state->ime_button,LV_OBJ_FLAG_HIDDEN)){
+			if(offered)lv_obj_remove_flag(state->ime_button,LV_OBJ_FLAG_HIDDEN);
+			else lv_obj_add_flag(state->ime_button,LV_OBJ_FLAG_HIDDEN);
+			shell_chrome_dirty=true;
+		}
+	}
+	if(status.visible){
 		if(shell_ensure_ime(state)<0)return;
-		shell_ime_show(&state->ime,target);
+		shell_ime_show(&state->ime,status.window_id);
 	}else if(state->ime.window)shell_ime_hide(&state->ime);
+}
+
+static void shell_ime_button_event(lv_event_t*event){
+	(void)event;
+	(void)gui_wm_client_ime_request(shell_main.wm_path,!shell_main.ime.visible);
+}
+
+static lv_obj_t*shell_create_ime_button(lv_obj_t*parent,int32_t extent){
+	lv_obj_t*button=lv_button_create(parent);
+	lv_obj_t*mark;
+	if(!button)return NULL;
+	lv_obj_set_size(button,extent,extent);
+	lv_obj_set_style_radius(button,LV_RADIUS_CIRCLE,0);
+	lv_obj_set_style_border_width(button,0,0);
+	lv_obj_set_style_shadow_width(button,0,0);
+	lv_obj_set_style_pad_all(button,0,0);
+	lv_obj_set_style_bg_opa(button,LV_OPA_TRANSP,0);
+	lv_obj_set_style_bg_color(button,lv_color_white(),LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(button,LV_OPA_20,LV_STATE_PRESSED);
+	shell_harden_chrome(button);
+	lv_obj_remove_flag(button,LV_OBJ_FLAG_CLICK_FOCUSABLE);
+	lv_obj_add_flag(button,LV_OBJ_FLAG_HIDDEN);
+	mark=lv_label_create(button);
+	aux_lv_label_setup_ttf(mark,aux_lv_font_normal(),0,LV_SYMBOL_KEYBOARD);
+	lv_obj_center(mark);
+	lv_obj_add_event_cb(button,shell_ime_button_event,LV_EVENT_CLICKED,NULL);
+	return button;
 }
 
 static void shell_check_prefs_reload(shell_state*state){

@@ -195,6 +195,12 @@ struct wm_state{
 	uint32_t ime_target;
 	/* The touchscreen was last used, not a keyboard or a mouse: text fields want the on-screen keyboard. */
 	bool touch_typing;
+	/* Plugged-in typing keyboards: while there is one a text field does not bring up the on-screen keyboard. */
+	uint32_t keyboards;
+	/* The user called the on-screen keyboard up, so it shows even with a keyboard plugged in. */
+	bool ime_requested;
+	/* The window whose field asked for the keyboard last, kept once the field lets go. */
+	uint32_t ime_last_target;
 	/* The on-screen keyboard's window, kept over the applications while it shows. */
 	uint32_t ime_window_id;
 	bool ime_window_shown;

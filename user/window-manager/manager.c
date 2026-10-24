@@ -371,6 +371,10 @@ static int wm_select_shell_window(wm_state*state,uint32_t window_id){
 	return 0;
 }
 
+static bool wm_ime_wanted(const wm_state*state){
+	return state->ime_visible&&(state->ime_requested||!state->keyboards);
+}
+
 static void wm_recompute_layout(wm_state*state){
 	if(!state)return;
 	state->mobile_layout=shell_prefs_mode_is_mobile(
@@ -381,7 +385,7 @@ static void wm_recompute_layout(wm_state*state){
 			&state->prefs,state->output_width,state->output_height,
 			&state->status_h,&state->nav_h
 		);
-		if(state->ime_visible)
+		if(wm_ime_wanted(state))
 			state->ime_h=shell_prefs_scale(220,state->prefs.dpi);
 		else state->ime_h=0;
 	}else{
@@ -1704,6 +1708,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 			state->launcher_restack_pending=false;
 		}
 		if(event->window_id==state->ime_window_id)state->ime_window_id=0,state->ime_window_shown=false;
+		if(event->window_id==state->ime_last_target)state->ime_last_target=0;
 		state->manager_generation=event->manager.generation;
 		if(event->window_id==state->shell_window_id){
 			if(wm_select_shell_window(state,0)<0)return -1;
@@ -2033,6 +2038,9 @@ static int32_t wm_on_set_workarea(int bus,ipcbus_call*call,const ipcbus_message*
 static void wm_set_ime(wm_state*state,bool visible,uint32_t target){
 	state->ime_visible=visible;
 	state->ime_target=target;
+	/* Called up for one window's field, the keyboard is not for the next window's. */
+	if(target&&target!=state->ime_last_target)state->ime_requested=false;
+	if(target)state->ime_last_target=target;
 	state->changes|=WM_CHANGE_IME;
 	wm_recompute_layout(state);
 	if(state->mobile_layout)(void)wm_sync_all(state);
@@ -2046,10 +2054,42 @@ static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*mess
 	return 0;
 }
 
+/* A field let go; the user's call for the keyboard stands, for when that window's field comes back. */
 static int32_t wm_on_ime_hide(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	(void)bus,(void)call,(void)message;
 	wm_set_ime(userdata,false,0);
 	return 0;
+}
+
+/*
+ * The user called the on-screen keyboard up, or put it back down without
+ * leaving the field. Pressing the shell's button takes the focus, and the field
+ * with it, before the click lands: the keyboard goes to the window that asked last.
+ */
+static int32_t wm_on_ime_request(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	uint32_t target=state->ime_target?:state->ime_last_target;
+	bool requested;
+	(void)bus;
+	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"shown"),&requested))return wm_bus_error(call,EINVAL);
+	if(!requested){
+		state->ime_requested=false;
+		wm_set_ime(state,state->ime_visible,state->ime_target);
+		return 0;
+	}
+	if(!target)return wm_bus_error(call,ENOENT);
+	wm_set_ime(state,true,target);
+	state->ime_requested=true;
+	return 0;
+}
+
+static void wm_set_keyboards(wm_state*state,uint32_t keyboards){
+	if(state->keyboards==keyboards)return;
+	state->keyboards=keyboards;
+	if(!state->ime_visible)return;
+	state->changes|=WM_CHANGE_IME;
+	wm_recompute_layout(state);
+	if(state->mobile_layout)(void)wm_sync_all(state);
 }
 
 static int32_t wm_on_ime_status(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
@@ -2059,8 +2099,10 @@ static int32_t wm_on_ime_status(int bus,ipcbus_call*call,const ipcbus_message*me
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	wm_bus_int(&writer,"id",state->ime_target);
-	wm_bus_bool(&writer,"visible",state->ime_visible);
-	wm_bus_bool(&writer,"touch",state->touch_typing);
+	wm_bus_bool(&writer,"visible",wm_ime_wanted(state));
+	wm_bus_bool(&writer,"touch",state->touch_typing||state->ime_requested);
+	wm_bus_bool(&writer,"field",state->ime_visible);
+	wm_bus_bool(&writer,"keyboard",state->keyboards!=0);
 	ipcbus_write_map_end(&writer);
 	return wm_bus_reply(call,&writer);
 }
@@ -2186,6 +2228,7 @@ static int wm_bus_open(wm_state*state){
 		{"SetWorkarea",wm_on_set_workarea},
 		{"ImeShow",wm_on_ime_show},
 		{"ImeHide",wm_on_ime_hide},
+		{"ImeRequest",wm_on_ime_request},
 		{"ImeStatus",wm_on_ime_status},
 		{"InjectKey",wm_on_inject_key},
 		{"SendKey",wm_on_send_key},
@@ -2431,6 +2474,7 @@ int wm_state_open(
 	wm_recompute_layout(state);
 	if(gui_window_client_manager_claim(&state->manager,&manager)<0)goto fail;
 	state->manager_generation=manager.generation;
+	state->keyboards=manager.keyboards;
 	if(wm_bus_open(state)<0)goto fail;
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)goto fail;
 	if(wm_resize_preview_open(state)<0)goto fail;
@@ -2513,6 +2557,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		while((result=gui_window_client_next_event(&state->manager,&event))>0){
 			wm_state_note_activity(state,&event);
 			if(wm_handle_global_input(state,&event)<0)return -1;
+			if(event.type==WINDOW_EVENT_KEYBOARDS_CHANGED)wm_set_keyboards(state,event.keyboards.count);
 			if(event.type==WINDOW_EVENT_MANAGER_ADDED||
 				event.type==WINDOW_EVENT_MANAGER_REMOVED||
 				event.type==WINDOW_EVENT_MANAGER_CHANGED){

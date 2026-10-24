@@ -40,11 +40,24 @@ extern int gui_wm_client_show_desktop(const char*path);
 extern int gui_wm_client_reload_prefs(const char*path);
 extern int gui_wm_client_ime_show(const char*path,uint32_t window_id);
 extern int gui_wm_client_ime_hide(const char*path);
+/* The user calls the on-screen keyboard up, which shows it even with a keyboard plugged in, or puts it down. */
+extern int gui_wm_client_ime_request(const char*path,bool shown);
 extern int gui_wm_client_inject_key(const char*path,uint32_t keycode,bool pressed);
 /* A key for one window, whatever has the focus: the shell's Back for the app in front. */
 extern int gui_wm_client_send_key(const char*path,uint32_t window_id,uint32_t keycode,bool pressed);
-/* touch: the touchscreen was used last, so a desktop shows the keyboard too. */
-extern int gui_wm_client_ime_status(const char*path,uint32_t*window_id,bool*visible,bool*touch);
+typedef struct gui_wm_ime_status{
+	uint32_t window_id;
+	/* The on-screen keyboard should show. */
+	bool visible;
+	/* The touchscreen was used last, so a desktop shows the keyboard too. */
+	bool touch;
+	/* A text field wants input, whether the on-screen keyboard shows for it or not. */
+	bool field;
+	/* A typing keyboard is plugged in. */
+	bool keyboard;
+}gui_wm_ime_status;
+
+extern int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status);
 extern int gui_wm_client_activity_status(
 	const char*path,uint64_t*timestamp_ms,uint32_t*launcher_requests
 );

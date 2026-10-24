@@ -51,8 +51,10 @@ static void shell_ime_control_event(lv_event_t*event){
 	if(lv_event_get_code(event)==LV_EVENT_READY){
 		shell_ime_send(ime,KEY_ENTER,false);
 		if(ime->textarea)lv_textarea_set_text(ime->textarea,"");
-	}else if(lv_event_get_code(event)==LV_EVENT_CANCEL)
+	}else if(lv_event_get_code(event)==LV_EVENT_CANCEL){
+		(void)gui_wm_client_ime_request(ime->wm_path,false);
 		(void)gui_wm_client_ime_hide(ime->wm_path);
+	}
 }
 
 int shell_ime_open(

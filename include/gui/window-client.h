@@ -158,6 +158,8 @@ struct gui_window_manager_status{
 	uint32_t focused_id;
 	int64_t pointer_x;
 	int64_t pointer_y;
+	/* Plugged-in typing keyboards. */
+	uint32_t keyboards;
 };
 
 struct gui_window_manager_window{

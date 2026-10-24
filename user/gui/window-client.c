@@ -1370,6 +1370,7 @@ static bool gui_window_parse_manager(ipcbus_view value,void*result){
 		!gui_window_get_int(value,"pointerY",&status->pointer_y)||
 		!gui_window_get_bool(value,"pointerPlaced",&placed)||
 		!gui_window_get_bool(value,"pointerVisible",&visible))return false;
+	if(!gui_window_get_u32(value,"keyboards",&status->keyboards))status->keyboards=0;
 	status->flags=(claimed?WINDOW_MANAGER_CLAIMED:0)|(placed?WINDOW_MANAGER_POINTER:0)|
 		(visible?WINDOW_MANAGER_POINTER_VISIBLE:0);
 	return true;
