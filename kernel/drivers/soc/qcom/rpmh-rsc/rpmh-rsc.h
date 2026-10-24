@@ -86,6 +86,7 @@ typedef struct rpmh_cache_entry{
 
 typedef struct rpmh_rsc{
 	device*dev;
+	unsigned timeouts;
 	of_node drv;
 	of_node channel;
 	uint8_t*base;

@@ -242,6 +242,7 @@ static int rpmh_wait_for_tcs(rpmh_rsc*rsc,unsigned tcs,size_t count){
 		if(timed&&timer_read_milliseconds()-started>=10U)break;
 		cpu_relax();
 	}
+	if(__atomic_fetch_add(&rsc->timeouts,1,__ATOMIC_RELAXED)<8U)log_warn("TCS %u: no completion for %zu commands",tcs,count);
 	return ETIMEDOUT;
 }
 
