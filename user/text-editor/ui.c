@@ -48,6 +48,8 @@ typedef struct editor_ctx{
 	bool ime_visible;
 	bool touch_input;
 	bool dragging;
+	uint32_t tap_time;
+	lv_point_t tap_point;
 	bool reveal;
 	bool sync_pending;
 	bool shift;
@@ -289,9 +291,37 @@ static void editor_set_cursor_at(bool extend){
 	editor_schedule(false);
 }
 
+/* The word under the finger, which then drags out the selection as a mouse does. */
+static void editor_select_word_at(void){
+	lv_point_t point;
+	lv_indev_t*indev=lv_indev_active();
+	if(!indev)return;
+	lv_indev_get_point(indev,&point);
+	(void)gui_text_edit_select_word(&editor_main.editor.document,editor_offset_at_point(&point));
+	editor_main.editor.preferred_column_valid=false;
+	editor_schedule(false);
+}
+
+/* A second tap soon after and close to the first one. */
+static bool editor_double_tap(void){
+	lv_point_t point;
+	lv_indev_t*indev=lv_indev_active();
+	uint32_t now=lv_tick_get(),last=editor_main.tap_time;
+	bool twice;
+	if(!indev)return false;
+	lv_indev_get_point(indev,&point);
+	twice=last&&now-last<=300U&&
+		LV_ABS(point.x-editor_main.tap_point.x)<=editor_main.line_height&&
+		LV_ABS(point.y-editor_main.tap_point.y)<=editor_main.line_height;
+	editor_main.tap_time=twice?0:now,editor_main.tap_point=point;
+	return twice;
+}
+
 /*
  * A mouse drag selects, so the document stops scrolling under it while a
- * button is down; a finger drag scrolls and a tap places the cursor.
+ * button is down. As on Android, a finger drag scrolls and a tap places the
+ * cursor; a long press or a double tap selects a word, and a long press
+ * then drags the selection out.
  */
 static void editor_pointer(lv_event_t*event){
 	lv_event_code_t code=lv_event_get_code(event);
@@ -306,11 +336,19 @@ static void editor_pointer(lv_event_t*event){
 		editor_main.dragging=true;
 		editor_set_cursor_at(editor_main.shift);
 		break;
+	case LV_EVENT_LONG_PRESSED:
+		if(!editor_main.touch_input||editor_main.dragging)break;
+		lv_obj_remove_flag(editor_main.document,LV_OBJ_FLAG_SCROLLABLE);
+		editor_main.dragging=true;
+		editor_select_word_at();
+		break;
 	case LV_EVENT_PRESSING:
 		if(editor_main.dragging)editor_set_cursor_at(true);
 		break;
 	case LV_EVENT_SHORT_CLICKED:
-		if(editor_main.touch_input)editor_set_cursor_at(false);
+		if(!editor_main.touch_input)break;
+		if(editor_double_tap())editor_select_word_at();
+		else editor_set_cursor_at(false);
 		break;
 	case LV_EVENT_RELEASED:
 	case LV_EVENT_PRESS_LOST:

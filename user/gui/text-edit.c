@@ -142,6 +142,20 @@ static size_t gui_text_line_start(const gui_text_edit*edit,size_t offset){
 	return offset;
 }
 
+/* The word under offset, as a long press or a double tap selects it; off a word, nothing. */
+int gui_text_edit_select_word(gui_text_edit*edit,size_t offset){
+	size_t start=offset,end=offset,previous;
+	if(!edit||!gui_text_boundary(edit,offset)){errno=EINVAL;return -1;}
+	while(start){
+		previous=gui_text_previous(edit,start);
+		if(!gui_text_word(gui_text_code_at(edit,previous)))break;
+		start=previous;
+	}
+	while(end<edit->length&&gui_text_word(gui_text_code_at(edit,end)))end=gui_text_next(edit,end);
+	edit->anchor=start,edit->cursor=end;
+	return start!=end;
+}
+
 static size_t gui_text_line_end(const gui_text_edit*edit,size_t offset){
 	while(offset<edit->length&&gui_text_code_at(edit,offset)!='\n')
 		offset=gui_text_next(edit,offset);

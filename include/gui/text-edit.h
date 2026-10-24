@@ -46,6 +46,7 @@ extern bool gui_text_edit_has_selection(const gui_text_edit*edit);
 extern int gui_text_edit_selection(const gui_text_edit*edit,size_t*start,size_t*end);
 extern int gui_text_edit_set_selection(gui_text_edit*edit,size_t anchor,size_t cursor);
 extern int gui_text_edit_move_cursor(gui_text_edit*edit,gui_text_edit_move move,bool extend);
+extern int gui_text_edit_select_word(gui_text_edit*edit,size_t offset);
 extern int gui_text_edit_insert(gui_text_edit*edit,const char*text,size_t length);
 extern int gui_text_edit_apply_command(gui_text_edit*edit,gui_text_edit_command command);
 extern int gui_text_edit_copy_selection(
