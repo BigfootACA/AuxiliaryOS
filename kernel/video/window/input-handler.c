@@ -585,6 +585,7 @@ static int window_input_connect(input_dev*device,void*data){
 		window_device_release_output(target);
 		if(r)goto fail;
 	}
+	if(device->kind==INPUT_DEVICE_KEYBOARD)window_device_manager_keyboards_changed();
 	return 0;
 	fail:
 	window_input_remove_source_from_outputs(device);
@@ -632,6 +633,12 @@ static void window_input_disconnect(input_dev*device,void*data){
 	(void)data;
 	window_input_remove_source_from_outputs(device);
 	window_input_remove_source(device);
+	if(device->kind==INPUT_DEVICE_KEYBOARD)window_device_manager_keyboards_changed();
+}
+
+static void window_input_attach(input_dev*device,void*data){
+	(void)data;
+	if(device->kind==INPUT_DEVICE_KEYBOARD)window_device_manager_keyboards_changed();
 }
 
 void window_input_remove_output(window_device*windowdev){
@@ -778,6 +785,7 @@ static input_handler window_input_handler={
 	.match=window_input_match,
 	.connect=window_input_connect,
 	.disconnect=window_input_disconnect,
+	.attach=window_input_attach,
 	.event=window_input_event,
 };
 

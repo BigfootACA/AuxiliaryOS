@@ -88,6 +88,8 @@ enum window_pixel_format{
 #define WINDOW_EVENT_CLIPBOARD_CHANGED   0x43U
 #define WINDOW_EVENT_ACCESSIBILITY_CHANGED 0x44U
 #define WINDOW_EVENT_ACCESSIBILITY_ACTION  0x45U
+/* The number of plugged-in typing keyboards changed (window_event_keyboards). */
+#define WINDOW_EVENT_KEYBOARDS_CHANGED     0x46U
 
 /* Keyboard lock state the seat keeps for all windows (window_event_input.locks). */
 #define WINDOW_LOCK_CAPS   UINT32_C(0x00000001)
@@ -273,6 +275,13 @@ struct window_event_accessibility{
 	__aligned_u64 reserved[5];
 };
 
+struct window_event_keyboards{
+	__aligned_u64 generation;
+	__u32 count;
+	__u32 reserved0;
+	__aligned_u64 reserved[6];
+};
+
 struct window_event{
 	__u32 version;
 	__u32 type;
@@ -293,6 +302,7 @@ struct window_event{
 		struct window_event_manager manager;
 		struct window_event_clipboard clipboard;
 		struct window_event_accessibility accessibility;
+		struct window_event_keyboards keyboards;
 		__aligned_u64 payload[12];
 	};
 };

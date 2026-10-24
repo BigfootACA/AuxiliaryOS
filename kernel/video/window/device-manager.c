@@ -39,6 +39,7 @@
 #include<string.h>
 #include<sys/window.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/input/input.h>
 #include<kernel/video/color.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
@@ -86,6 +87,7 @@ static void window_manager_reply_status(window_request*request){
 	window_reply_int(request,"pointerY",seat.pointer_y);
 	window_reply_bool(request,"pointerPlaced",seat.pointer_placed);
 	window_reply_bool(request,"pointerVisible",seat.pointer_visible);
+	window_reply_uint(request,"keyboards",input_count_typing_keyboards());
 }
 
 int window_device_manager_snapshot_event(
@@ -150,6 +152,23 @@ void window_device_manager_scene_changed(window_device*windowdev){
 		.window_id=WINDOW_UAPI_ID_AUTO,
 	};
 	window_device_manager_emit(windowdev,&event);
+}
+
+void window_device_manager_keyboards_changed(void){
+	unsigned count=input_count_typing_keyboards();
+	window_device*windowdev;
+	size_t cursor=0;
+	while((windowdev=window_device_acquire_next_output(&cursor))){
+		struct window_event event={
+			.version=WINDOW_ABI_VERSION,
+			.type=WINDOW_EVENT_KEYBOARDS_CHANGED,
+			.flags=WINDOW_EVENT_GLOBAL,
+			.window_id=WINDOW_UAPI_ID_AUTO,
+			.keyboards={.count=count},
+		};
+		window_device_manager_emit(windowdev,&event);
+		window_device_release_output(windowdev);
+	}
 }
 
 int window_method_manager_claim(window_request*request){

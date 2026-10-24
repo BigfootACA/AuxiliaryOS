@@ -568,11 +568,14 @@ struct input_dev{
 	uint64_t dropped_events;
 	input_dev*next;
 	bool registered;
+	/* The hardware is unplugged while its driver stays bound, like a detached keyboard cover. */
+	bool detached;
 };
 
 typedef bool(*input_match_fn)(input_dev*dev,void*data);
 typedef int(*input_connect_fn)(input_dev*dev,void*data);
 typedef void(*input_disconnect_fn)(input_dev*dev,void*data);
+typedef void(*input_attach_fn)(input_dev*dev,void*data);
 typedef void(*input_event_fn)(
 	input_dev*dev,unsigned type,unsigned code,
 	int value,void*data
@@ -582,6 +585,8 @@ struct input_handler{
 	input_match_fn match;
 	input_connect_fn connect;
 	input_disconnect_fn disconnect;
+	/* Optional: a registered device was attached or detached, see input_set_attached(). */
+	input_attach_fn attach;
 	input_event_fn event;
 	void*data;
 	input_handler*next;
@@ -596,6 +601,9 @@ extern int input_unregister_device(input_dev*dev);
 extern int input_device_get(input_dev*dev);
 extern void input_device_put(input_dev*dev);
 extern input_dev*input_find_device(const char*name);
+extern void input_set_attached(input_dev*dev,bool attached);
+extern bool input_is_typing_keyboard(input_dev*dev);
+extern unsigned input_count_typing_keyboards(void);
 extern int input_register_handler(input_handler*handler);
 extern int input_unregister_handler(input_handler*handler);
 extern int input_grab_device(input_dev*dev,input_handler*handler);

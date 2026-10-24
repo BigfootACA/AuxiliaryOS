@@ -405,6 +405,40 @@ input_dev*input_find_device(const char*name){
 	return dev;
 }
 
+void input_set_attached(input_dev*dev,bool attached){
+	input_handler*handlers[INPUT_HANDLER_MAX];
+	size_t handler_count=0;
+	uintn_t flags;
+	if(unlikely(!dev))return;
+	flags=spinlock_lock_irqsave(&input_lock);
+	if(dev->detached!=!attached){
+		dev->detached=!attached;
+		if(dev->registered)handler_count=input_handler_snapshot_locked(handlers);
+	}
+	spinlock_unlock_irqrestore(&input_lock,flags);
+	for(size_t i=0;i<handler_count;i++){
+		input_handler*handler=handlers[i];
+		if(handler_matches(handler,dev)&&handler->attach)handler->attach(dev,handler->data);
+		input_handler_put(handler);
+	}
+}
+
+/* A keyboard someone types text on, as opposed to buttons or a keypad, and plugged in. */
+bool input_is_typing_keyboard(input_dev*dev){
+	return dev&&dev->kind==INPUT_DEVICE_KEYBOARD&&!dev->detached&&
+		input_test_capability(dev,EV_KEY,KEY_A)&&input_test_capability(dev,EV_KEY,KEY_SPACE)&&
+		input_test_capability(dev,EV_KEY,KEY_ENTER);
+}
+
+unsigned input_count_typing_keyboards(void){
+	unsigned count=0;
+	uintn_t flags=spinlock_lock_irqsave(&input_lock);
+	for(input_dev*dev=input_devices;dev;dev=dev->next)
+		if(input_is_typing_keyboard(dev))count++;
+	spinlock_unlock_irqrestore(&input_lock,flags);
+	return count;
+}
+
 int input_register_handler(input_handler*handler){
 	input_dev*dev;
 	uintn_t flags;
