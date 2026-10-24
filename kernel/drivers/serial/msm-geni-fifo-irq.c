@@ -290,7 +290,7 @@ int msm_geni_uart_rx_event_wait(device*dev,bool nonblock){
 	r=msm_geni_uart_prepare_runtime(dev,port);
 	if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED)return ENODEV;
 	if(r!=0&&!port->early_configured)return r;
-	if((r==0||port->early_configured)&&msm_geni_uart_irq_start(port)&&irq_enabled())
+	if((r==0||port->early_configured)&&msm_geni_uart_irq_start(port)&&sched_can_block())
 		return msm_geni_uart_irq_wait(dev,port,nonblock);
 	for(;;){
 		if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED)return ENODEV;
@@ -301,7 +301,7 @@ int msm_geni_uart_rx_event_wait(device*dev,bool nonblock){
 		if(nonblock)return EAGAIN;
 		r=msm_geni_uart_prepare_runtime(dev,port);
 		if(__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE)!=DEVICE_STARTED)return ENODEV;
-		if((r==0||port->early_configured)&&msm_geni_uart_irq_start(port)&&irq_enabled())return msm_geni_uart_irq_wait(dev,port,false);
+		if((r==0||port->early_configured)&&msm_geni_uart_irq_start(port)&&sched_can_block())return msm_geni_uart_irq_wait(dev,port,false);
 		task_msleep(1);
 	}
 }

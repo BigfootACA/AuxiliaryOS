@@ -255,6 +255,8 @@ struct task{
 	bool need_resched;
 	// idle tasks never enter the run queue
 	bool is_idle;
+	// the CPU's lock/irq_save depth while this task is switched out, its switch included
+	unsigned atomic_depth;
 	// selected by an OOM event; prevents duplicate concurrent selection
 	bool oom_victim;
 	// exit detached mm but has not finished returning its pages yet

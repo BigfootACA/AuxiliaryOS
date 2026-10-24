@@ -89,7 +89,7 @@ int vgpu_command(
 	if(unlikely(!gpu||!gpu->vdev||!gpu->controlq||!command||
 	command_size<sizeof(virtio_gpu_ctrl_hdr)||!response||
 	response_size<sizeof(virtio_gpu_ctrl_hdr)))RET(EINVAL);
-	sleepable=sched_is_enabled()&&irq_enabled()&&
+	sleepable=sched_can_block()&&
 		!__atomic_load_n(&gpu->vdev->removing,__ATOMIC_ACQUIRE);
 	r=sleepable?mutex_lock(&gpu->command_lock):mutex_trylock(&gpu->command_lock);
 	if(unlikely(r!=0))return r;

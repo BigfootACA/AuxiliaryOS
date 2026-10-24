@@ -128,6 +128,15 @@ bool sched_is_enabled(void){
 	return __atomic_load_n(&sched_enabled,__ATOMIC_ACQUIRE);
 }
 
+/* System calls run with CPU interrupts masked and may still block; an open spinlock or irq_save() section may not. */
+bool sched_can_block(void){
+	task*t;
+	cpu*c;
+	if(!sched_is_enabled()||!timer_is_initialized())return false;
+	if(!(t=task_current())||t->is_idle)return false;
+	return (c=cpu_get_current())!=NULL&&!c->irq_frame&&!c->atomic_depth;
+}
+
 size_t sched_runnable_count(void){
 	return __atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE);
 }

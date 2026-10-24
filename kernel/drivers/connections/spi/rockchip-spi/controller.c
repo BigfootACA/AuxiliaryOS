@@ -127,10 +127,7 @@ bool rk_spi_irq_handler(unsigned irq,void*arg){
 
 static bool rk_spi_can_irq(rk_spi*d){
 	int r;
-	if(
-		!d->irq_claimed||!irq_is_ready()||!irq_enabled()||
-		!sched_is_enabled()||!timer_is_initialized()
-	)return false;
+	if(!d->irq_claimed||!irq_is_ready()||!sched_can_block())return false;
 	if(!d->irq_armed){
 		if((r=irq_set_type(d->irq,d->irq_type))!=0)return false;
 		irq_enable(d->irq);

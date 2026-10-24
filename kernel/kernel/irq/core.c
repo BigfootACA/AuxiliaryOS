@@ -20,6 +20,7 @@
 #include<kernel/task/context.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/soc/cpu.h>
 #include<platform.h>
 #include"irq-private.h"
 
@@ -45,10 +46,12 @@ bool spurious_reported;
 uintn_t irq_save(void){
 	uintn_t flags=arm_read_daif();
 	arm_disable_irq();
+	cpu_atomic_enter();
 	return flags;
 }
 
 void irq_restore(uintn_t flags){
+	cpu_atomic_exit();
 	arm_write_daif(flags);
 }
 

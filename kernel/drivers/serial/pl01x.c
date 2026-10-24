@@ -92,7 +92,7 @@ static bool pl01x_irq_start(struct pl01x_port*port){
 }
 
 static bool pl01x_irq_can_run(struct pl01x_port*port){
-	return pl01x_irq_start(port)&&irq_enabled();
+	return pl01x_irq_start(port)&&sched_can_block();
 }
 
 static uint16_t pl01x_read_char(struct pl01x_port*port){

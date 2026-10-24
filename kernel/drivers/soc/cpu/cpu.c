@@ -75,6 +75,17 @@ cpu*cpu_get_current(void){
 	return cpu_get_by_id(cpu_get_number(),cpus_virt_map);
 }
 
+/* Each section opens and closes on one CPU, even across a switch, so the count stays per CPU. */
+void cpu_atomic_enter(void){
+	cpu*c=cpu_get_current();
+	if(likely(c))c->atomic_depth++;
+}
+
+void cpu_atomic_exit(void){
+	cpu*c=cpu_get_current();
+	if(likely(c)&&c->atomic_depth)c->atomic_depth--;
+}
+
 static bool check_primary_cpu(){
 	cpu*c;
 	return !(c=cpu_get_current())||c->index==0;

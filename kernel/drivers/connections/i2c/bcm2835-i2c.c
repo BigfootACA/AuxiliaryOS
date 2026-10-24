@@ -316,7 +316,7 @@ static int bcm2835_i2c_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 	int r;
 	if(!adapter||!(d=adapter->algo_data)||!msgs||num<=0||!done)return EINVAL;
 	if((r=bcm2835_i2c_validate(msgs,num))!=0)return r;
-	if(!sched_is_enabled()||!timer_is_initialized()||!irq_enabled()||!bcm2835_i2c_irq_start(d))
+	if(!sched_can_block()||!bcm2835_i2c_irq_start(d))
 		return bcm2835_i2c_xfer_poll(d,msgs,num,done);
 	*done=0;
 	completion_reinit(&d->complete);

@@ -11,6 +11,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/irq.h>
+#include<kernel/soc/cpu.h>
 #include<platform.h>
 
 static spinlock*locked=NULL;
@@ -43,6 +44,7 @@ int spinlock_trylock(spinlock*s){
 	mem_barrier();
 	int r=arch_spin_trylock(s);
 	mem_barrier();
+	if(!r)cpu_atomic_enter();
 	return r;
 }
 
@@ -58,6 +60,7 @@ int spinlock_trylock(spinlock*s){
  */
 void spinlock_unlock(spinlock*s){
 	if(!lock_enabled)return;
+	cpu_atomic_exit();
 #if defined(__aarch64__)
 	arch_spin_unlock(s);
 	asm volatile("dmb osh":::"memory");
@@ -78,6 +81,7 @@ void spinlock_lock(spinlock*s){
 	arch_spin_lock(s);
 	mem_barrier();
 #endif
+	cpu_atomic_enter();
 }
 
 /*

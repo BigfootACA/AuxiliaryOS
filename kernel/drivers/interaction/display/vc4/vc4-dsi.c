@@ -175,7 +175,7 @@ static int vc4_dsi_transfer(display_mipi_dsi_host *host, uint8_t channel, uint8_
 		  (d->mode_flags & MIPI_DSI_MODE_LPM ? DSI_CMD_LP : 0) | (rx_len ? DSI_CMD_RX : 0);
 	dsi_write(d, DSI_TXPKT1C, control);
 	spinlock_unlock_irqrestore(&d->lock, flags);
-	if (sched_is_enabled() && timer_is_initialized() && irq_enabled())
+	if (sched_can_block())
 		r = wait_for_completion_timeout(&d->complete, 100);
 	else {
 		done = d->port ? DSI1_DONE : DSI0_DONE;

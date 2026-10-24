@@ -74,13 +74,13 @@ bool sun6i_spi_irq_handler(unsigned irq,void*arg){
 
 static bool sun6i_irq_can_run(struct sun6i_spi_data*d){
 	int r;
-	if(unlikely(!d->irq_claimed||!irq_is_ready()||!sched_is_enabled()||!timer_is_initialized()||!irq_enabled()))return false;
+	if(unlikely(!d->irq_claimed||!irq_is_ready()||!sched_can_block()))return false;
 	if(!d->irq_armed){
 		if((r=irq_set_type(d->irq,d->irq_type))!=0)return false;
 		irq_enable(d->irq);
 		d->irq_armed=true;
 	}
-	return irq_enabled();
+	return true;
 }
 
 static void sun6i_set_cs(spi_device*spi,bool active){

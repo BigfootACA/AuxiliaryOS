@@ -234,10 +234,7 @@ bool geni_spi_irq_handler(unsigned irq,void*arg){
 
 bool geni_spi_can_irq(geni_spi*d){
 	int r;
-	if(
-		!d->irq_claimed||!irq_is_ready()||!irq_enabled()||
-		!sched_is_enabled()||!timer_is_initialized()
-	)return false;
+	if(!d->irq_claimed||!irq_is_ready()||!sched_can_block())return false;
 	if(!d->irq_armed){
 		if(d->irq_type!=IRQ_TYPE_NONE&&(r=irq_set_type(d->irq,d->irq_type))!=0)return false;
 		irq_enable(d->irq),d->irq_armed=true;

@@ -137,6 +137,8 @@ void schedule(void){
 		else mm_deactivate();
 	}
 	sched_check_context(next);
+	/* Locks and irq_save sections belong to a task, not to the CPU it leaves. */
+	prev->atomic_depth=c->atomic_depth;
 	arch_task_switch(&prev->ctx,&next->ctx,switch_irq_flags,sc);
 }
 

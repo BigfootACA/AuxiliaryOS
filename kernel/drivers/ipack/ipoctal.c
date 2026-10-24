@@ -134,7 +134,7 @@ static bool ipoctal_irq_dispatch(void*arg){
 }
 
 static bool ipoctal_irq_can_run(ipoctal_channel*channel){
-	return channel&&channel->active&&channel->owner->irq_registered&&irq_enabled();
+	return channel&&channel->active&&channel->owner->irq_registered&&sched_can_block();
 }
 
 static int ipoctal_tx_wait(device*dev,bool nonblock){

@@ -31,6 +31,8 @@ extern cpu_ops*cpu_ops_lookup(const char*name);
 extern cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)];
 extern cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)];
 extern cpu*cpu_get_current(void);
+extern void cpu_atomic_enter(void);
+extern void cpu_atomic_exit(void);
 #if defined(HAVE_uintn_t)
 extern cpu*cpu_get_by_id(uintn_t cpu_id,cpu**map);
 extern cpu*cpus_alloc_cpu(uintn_t cpu_id);
@@ -68,6 +70,8 @@ struct cpu{
 	char ops[40];
 	/* The frame an interrupt being handled here broke into, NULL outside one: where a profiler's sample was. */
 	struct cpu_context*irq_frame;
+	/* Spinlocks and irq_save() sections open on this CPU: nonzero means the code here must not block. */
+	unsigned atomic_depth;
 };
 #define HAVE_cpu
 #endif

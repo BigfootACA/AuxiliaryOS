@@ -203,8 +203,7 @@ int pl330_alloc_chan(dma_chan*chan){
 
 void pl330_synchronize_callbacks(pl330_channel*state){
 	pl330*d=state->controller;
-	bool may_sleep=task_current()!=NULL&&task_current()!=d->worker&&
-		sched_is_enabled()&&irq_enabled();
+	bool may_sleep=task_current()!=d->worker&&sched_can_block();
 	uintn_t flags;
 	if(task_current()==d->worker)return;
 	flags=spinlock_lock_irqsave(&d->lock);

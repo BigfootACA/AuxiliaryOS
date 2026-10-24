@@ -43,5 +43,6 @@ void sched_post_switch(void*cookie){
 	sc->switching=false;
 	sched_lock_release();
 	if(__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)>0)sched_notify();
+	c->atomic_depth=next->atomic_depth;
 	irq_restore(incoming_irq_flags);
 }

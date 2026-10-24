@@ -79,6 +79,8 @@ static task*task_alloc(void){
 	if(unlikely(!(t=zalloc(sizeof(task)))))EPRET(ENOMEM);
 	t->state=TASK_NEW;
 	t->refs=1;
+	// its first switch in drops the irq_save that switch was taken under
+	t->atomic_depth=1;
 	t->priority=TASK_PRIORITY_DEFAULT;
 	t->slice=TASK_SLICE_DEFAULT;
 	t->umask=TASK_UMASK_DEFAULT;

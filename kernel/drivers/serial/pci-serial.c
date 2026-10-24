@@ -188,7 +188,7 @@ static bool pci_serial_interrupts_active(pci_serial_port*port){
 }
 
 static bool pci_serial_irq_can_run(pci_serial_port*port){
-	return pci_serial_interrupts_active(port)&&irq_enabled();
+	return pci_serial_interrupts_active(port)&&sched_can_block();
 }
 
 static int pci_serial_tx_wait(device*dev,bool nonblock){

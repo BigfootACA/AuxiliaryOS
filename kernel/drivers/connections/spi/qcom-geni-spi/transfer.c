@@ -117,7 +117,7 @@ static int geni_spi_transfer_gpi(
 	unsigned index,divider;
 	void*dummy=NULL;
 	int r;
-	if(!sched_is_enabled()||!timer_is_initialized()||!irq_enabled())return EAGAIN;
+	if(!sched_can_block())return EAGAIN;
 	if(!words||words>GENI_SPI_LENGTH_MASK)return ERANGE;
 	if((r=geni_spi_clock_config(d,speed,&index,&divider))!=0)return r;
 	peripheral.set_config=true;

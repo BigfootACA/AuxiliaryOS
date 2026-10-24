@@ -172,10 +172,7 @@ bool qspi_irq_handler(unsigned irq,void*arg){
 
 static bool qspi_can_irq(qcom_qspi*qspi){
 	int r;
-	if(
-		!qspi->irq_claimed||!irq_is_ready()||!irq_enabled()||
-		!sched_is_enabled()||!timer_is_initialized()
-	)return false;
+	if(!qspi->irq_claimed||!irq_is_ready()||!sched_can_block())return false;
 	if(!qspi->irq_armed){
 		if((r=irq_set_type(qspi->irq,qspi->irq_type))!=0)return false;
 		irq_enable(qspi->irq),qspi->irq_armed=true;

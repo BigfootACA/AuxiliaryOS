@@ -151,7 +151,7 @@ static int sun6i_dsi_transfer(display_mipi_dsi_host *host, uint8_t channel, uint
 	dsi_write(d, DSI_CMD_CTL, (uint32_t)(tx_len + 3));
 	dsi_write(d, DSI_BASIC_CTL0, dsi_read(d, DSI_BASIC_CTL0) | DSI_INST_START);
 	spinlock_unlock_irqrestore(&d->lock, flags);
-	if (sched_is_enabled() && timer_is_initialized() && irq_enabled()) {
+	if (sched_can_block()) {
 		r = wait_for_completion_timeout(&d->complete, 100);
 	} else {
 		unsigned int timeout = 1000000;

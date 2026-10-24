@@ -172,7 +172,7 @@ static bool aux_use_irq(
 	struct bcm2835aux_spi_data*d,size_t len,uint32_t speed
 ){
 	size_t limit;
-	if(unlikely(!sched_is_enabled()||!timer_is_initialized()||!irq_enabled()))return false;
+	if(unlikely(!sched_can_block()))return false;
 	if(!aux_irq_start(d))return false;
 	limit=speed/(AUX_CLOCKS_PER_BYTE*1000000U/AUX_POLLING_LIMIT_US);
 	limit=MAX(limit,(size_t)AUX_IRQ_MIN_LEN);

@@ -405,7 +405,7 @@ static int mv64xxx_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 	if(!adapter||!(d=adapter->algo_data)||!done)return EINVAL;
 	if((r=mv64xxx_validate(msgs,count))!=0)return r;
 	offload=mv64xxx_i2c_can_offload(d,msgs,count);
-	if(!sched_is_enabled()||!timer_is_initialized()||!irq_enabled()||!mv64xxx_irq_start(d))return mv64xxx_xfer_poll(adapter,msgs,count,done);
+	if(!sched_can_block()||!mv64xxx_irq_start(d))return mv64xxx_xfer_poll(adapter,msgs,count,done);
 	*done=0;
 	completion_reinit(&d->complete);
 	flags=spinlock_lock_irqsave(&d->state_lock);

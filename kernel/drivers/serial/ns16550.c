@@ -85,7 +85,7 @@ static bool ns16550_irq_start(struct ns16550_port*port){
 }
 
 static bool ns16550_irq_can_run(struct ns16550_port*port){
-	return ns16550_irq_start(port)&&irq_enabled();
+	return ns16550_irq_start(port)&&sched_can_block();
 }
 
 static uint16_t ns16550_read_char(struct ns16550_port*port,uint32_t lsr){
