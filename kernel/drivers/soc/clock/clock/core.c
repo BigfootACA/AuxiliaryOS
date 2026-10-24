@@ -132,6 +132,12 @@ clk_hw*clk_provider_simple_xlate(clk_provider*provider,const uint32_t*args,unsig
 	return id<provider->num_clocks?provider->clocks[id]:NULL;
 }
 
+static unsigned provider_generation;
+
+unsigned clk_provider_generation(void){
+	return __atomic_load_n(&provider_generation,__ATOMIC_ACQUIRE);
+}
+
 int clk_provider_register(clk_provider*provider){
 	clk_provider*it;
 	clk_provider**at;
@@ -185,6 +191,7 @@ int clk_provider_register(clk_provider*provider){
 	if(likely(r==0)){
 		provider->configuring=false;
 		provider->registered=true;
+		__atomic_add_fetch(&provider_generation,1,__ATOMIC_RELEASE);
 		spinlock_unlock(&clock_lock);
 		return 0;
 	}

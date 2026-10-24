@@ -172,7 +172,7 @@ static int qcom_parent_lookup(qcom_gcc_data *data,
 	return *handle ? 0 : (errno ? errno : ENODEV);
 }
 
-int qcom_parent_get(qcom_gcc_clock *clock, unsigned int index, clk_hw **result)
+static int qcom_parent_find(qcom_gcc_clock *clock, unsigned int index, clk_hw **result)
 {
 	const qcom_gcc_parent_desc *parent;
 	qcom_gcc_parent_desc named;
@@ -235,6 +235,35 @@ int qcom_parent_get(qcom_gcc_clock *clock, unsigned int index, clk_hw **result)
 	clock->parent_handles[index] = handle;
 	*result = hw;
 	return 0;
+}
+
+/*
+ * Every rate query walks up to the PLLs, and a parent whose provider has not
+ * registered yet costs a devicetree walk each time; try it again only once
+ * another provider has registered.
+ */
+int qcom_parent_get(qcom_gcc_clock *clock, unsigned int index, clk_hw **result)
+{
+	unsigned int generation = clk_provider_generation();
+	int r;
+
+	if (clock && index < 32 && (clock->parent_missed & BIT(index)) &&
+	    clock->parent_missed_generation == generation) {
+		if (result)
+			*result = NULL;
+		return clock->parent_missed_error;
+	}
+	r = qcom_parent_find(clock, index, result);
+	if (clock && index < 32) {
+		if (clock->parent_missed_generation != generation)
+			clock->parent_missed = 0;
+		clock->parent_missed_generation = generation;
+		if (r && r != EINVAL && r != ERANGE) {
+			clock->parent_missed |= BIT(index);
+			clock->parent_missed_error = r;
+		}
+	}
+	return r;
 }
 
 clk_hw *qcom_parent_resolve(qcom_gcc_clock *clock, unsigned int index)
@@ -443,6 +472,7 @@ int qcom_rcg_wait_update(qcom_gcc_clock*clock){
 		if(!(command&QCOM_RCG_CMD_UPDATE))return 0;
 		usleep(1);
 	}
+	log_warn("%s: configuration update timed out",desc->name);
 	return ETIMEDOUT;
 }
 
@@ -459,6 +489,7 @@ int qcom_rcg_force_enable(qcom_gcc_clock*clock){
 		if(enabled)return 0;
 		usleep(1);
 	}
+	log_warn("%s: root stayed off when forced on",clock->desc->name);
 	r=ETIMEDOUT;
 fail:
 	(void)qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,QCOM_RCG_CMD_ROOT_EN,0);

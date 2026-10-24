@@ -67,7 +67,7 @@ static int qcom_rcg_rate_from_cfg(qcom_gcc_clock*clock,uint64_t parent_rate,uint
 	return 0;
 }
 
-static int qcom_rcg_dfs_rate(qcom_gcc_clock*clock,unsigned level,uint64_t*result){
+static int qcom_rcg_dfs_read(qcom_gcc_clock*clock,unsigned level,uint64_t*result){
 	const qcom_gcc_clock_desc*desc;
 	const qcom_gcc_parent_desc*parent;
 	clk_hw*parent_hw=NULL;
@@ -96,6 +96,17 @@ static int qcom_rcg_dfs_rate(qcom_gcc_clock*clock,unsigned level,uint64_t*result
 		n=(~n&mask)+m;
 	}
 	return qcom_rcg_rate_from_cfg(clock,parent_rate,cfg,m,n,result);
+}
+
+static int qcom_rcg_dfs_rate(qcom_gcc_clock*clock,unsigned level,uint64_t*result){
+	int r;
+	if(unlikely(!clock||!result||level>=QCOM_RCG_DFS_LEVELS))return EINVAL;
+	if(clock->dfs_rates[level]){
+		*result=clock->dfs_rates[level];
+		return 0;
+	}
+	if(!(r=qcom_rcg_dfs_read(clock,level,result)))clock->dfs_rates[level]=*result;
+	return r;
 }
 
 uint64_t qcom_rcg_recalc_rate(clk_hw*hw,uint64_t parent_rate){

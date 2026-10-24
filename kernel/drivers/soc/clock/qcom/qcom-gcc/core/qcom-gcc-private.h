@@ -43,6 +43,12 @@ typedef struct qcom_gcc_clock {
 	clk_hw **parent_hws;
 	uint32_t cached_rate;
 	uint32_t parked_cfg;
+	/* The boot firmware's DFS table, read once as Linux does; zero is not read yet. */
+	uint64_t dfs_rates[QCOM_RCG_DFS_LEVELS];
+	/* Parents that failed to resolve, and the provider generation they failed at. */
+	uint32_t parent_missed;
+	unsigned int parent_missed_generation;
+	int parent_missed_error;
 	bool parked_valid;
 	bool parked;
 	bool dfs_enabled;

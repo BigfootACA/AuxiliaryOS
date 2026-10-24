@@ -141,6 +141,8 @@ extern int clk_hw_unregister(clk_hw*hw);
 extern int clk_hw_bulk_unregister(clk_hw*const*hws,size_t count);
 extern clk_hw*clk_hw_get_by_name(const char*name);
 extern int clk_provider_register(clk_provider*provider);
+// counts providers that finished registering, for a lookup that failed to know when retrying can help
+extern unsigned clk_provider_generation(void);
 extern int clk_provider_unregister(clk_provider*provider);
 extern clk_hw*clk_provider_simple_xlate(clk_provider*provider,const uint32_t*args,unsigned count);
 extern clk*clk_get(device*consumer,const char*id);
