@@ -4,6 +4,8 @@
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<stdio.h>
+#include<stdlib.h>
+#include<time.h>
 
 #define TERMINAL_WHEEL_REPORT_LIMIT 512U
 
@@ -126,28 +128,141 @@ static int terminal_pointer_local_selection(
 	}
 }
 
-int terminal_app_touch_event(
-	terminal_app*app,const struct window_event*event
-){
-	const struct window_event_input*input;
-	if(!app||!event){errno=EINVAL;return -1;}
-	input=&event->input;
-	switch(event->type){
-	case WINDOW_EVENT_TOUCH_DOWN:return terminal_app_selection_begin(
-		app,input->local_x,input->local_y,input->slot,true
-	);
-	case WINDOW_EVENT_TOUCH_MOTION:return terminal_app_selection_update(
-		app,input->local_x,input->local_y,input->slot,true
-	);
-	case WINDOW_EVENT_TOUCH_UP:return terminal_app_selection_end(
-		app,input->local_x,input->local_y,input->slot,true
-	);
-	case WINDOW_EVENT_TOUCH_CANCEL:
-		if(!app->selecting||!app->touch_selecting||app->selection_slot!=input->slot)return 0;
-		terminal_app_selection_cancel(app);
-		return 0;
-	default:return 0;
+uint64_t terminal_now_ms(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+}
+
+static bool terminal_word(uint32_t code){
+	return code>127||(code>='a'&&code<='z')||(code>='A'&&code<='Z')||
+		(code>='0'&&code<='9')||code=='_';
+}
+
+static int terminal_touch_select(terminal_app*app,unsigned index){
+	if(terminal_app_selection_begin(app,app->touch[index].x,app->touch[index].y,
+		app->touch[index].slot,true)<0)return -1;
+	const gui_terminal_cell*line=terminal_line_at(app,app->selection_anchor.line);
+	if(line&&terminal_word(line[app->selection_anchor.column].code)){
+		while(app->selection_anchor.column&&terminal_word(line[app->selection_anchor.column-1].code))
+			app->selection_anchor.column--;
+		while(app->selection_focus.column+1<app->screen.columns&&
+			terminal_word(line[app->selection_focus.column+1].code))app->selection_focus.column++;
 	}
+	terminal_app_selection_apply(app);
+	app->touch_time=0,app->tap_time=0,app->velocity=0;
+	return 0;
+}
+
+static bool terminal_touch_handle(terminal_app*app,int64_t x,int64_t y){
+	if(!app->selection_handles||!terminal_selection_available(app))return false;
+	terminal_selection_point points[2]={app->selection_anchor,app->selection_focus};
+	uint64_t top=app->history_sequence-app->view_offset;
+	for(unsigned i=0;i<2;i++){
+		if(points[i].line<top||points[i].line>=top+app->screen.rows)continue;
+		int64_t hx=app->terminal_frame.x+(int64_t)(points[i].column+(i?1:0))*app->cell_width;
+		int64_t hy=app->terminal_frame.y+(int64_t)(points[i].line-top+1)*app->cell_height;
+		if(llabs(x-hx)<=app->cell_height&&llabs(y-hy)<=app->cell_height){
+			app->handle_anchor=!i;
+			return true;
+		}
+	}
+	return false;
+}
+
+static int terminal_touch_scroll(terminal_app*app,int64_t pixels){
+	app->scroll_pixels+=pixels;
+	int64_t rows=app->scroll_pixels/(int64_t)app->cell_height;
+	app->scroll_pixels-=rows*app->cell_height;
+	if(!rows)return 0;
+	size_t before=app->view_offset;
+	int r=terminal_app_scroll(app,rows);
+	if(before==app->view_offset)app->velocity=0,app->scroll_pixels=0;
+	return r;
+}
+
+int terminal_app_touch_tick(terminal_app*app,uint64_t now){
+	if(app->touch_time&&!app->touch_moved&&!app->touch_multi&&now-app->touch_time>=500){
+		for(unsigned i=0;i<2;i++)if(app->touch[i].down)return terminal_touch_select(app,i);
+	}
+	if(!app->velocity||app->touch[0].down||app->touch[1].down)return 0;
+	uint64_t elapsed=now-app->touch_tick;
+	if(elapsed<16)return 0;
+	if(elapsed>50)elapsed=50;
+	app->touch_tick=now;
+	int r=terminal_touch_scroll(app,app->velocity*(int64_t)elapsed/1000);
+	app->velocity=app->velocity*(int64_t)(1000-elapsed*5)/1000;
+	if(llabs(app->velocity)<40)app->velocity=0;
+	return r;
+}
+
+int terminal_app_touch_event(terminal_app*app,const struct window_event*event){
+	if(!app||!event){errno=EINVAL;return -1;}
+	const struct window_event_input*input=&event->input;
+	uint64_t now=terminal_now_ms();
+	unsigned index=2,count=0;
+	for(unsigned i=0;i<2;i++)if(app->touch[i].down){
+		count++;
+		if(app->touch[i].slot==input->slot)index=i;
+	}
+	if(event->type==WINDOW_EVENT_TOUCH_DOWN){
+		if(index<2||count==2)return 0;
+		index=app->touch[0].down?1:0;
+		app->touch[index].down=true,app->touch[index].slot=input->slot;
+		app->touch[index].x=app->touch[index].start_x=input->local_x;
+		app->touch[index].y=app->touch[index].start_y=input->local_y;
+		app->velocity=0,app->touch_tick=now;
+		if(count){
+			app->touch_multi=true,app->touch_moved=true,app->tap_time=0;
+			terminal_app_selection_cancel(app);
+			return 0;
+		}
+		app->touch_multi=false,app->touch_moved=false,app->scroll_pixels=0;
+		app->touch_time=now;
+		if(terminal_touch_handle(app,input->local_x,input->local_y)){
+			app->selecting=app->touch_selecting=true,app->selection_slot=input->slot;
+			app->touch_time=0,app->tap_time=0;
+			return 0;
+		}
+		terminal_app_selection_cancel(app);
+		if(app->tap_time&&now-app->tap_time<=350&&
+			llabs(input->local_x-app->tap_x)<=app->cell_height&&
+			llabs(input->local_y-app->tap_y)<=app->cell_height)
+			return terminal_touch_select(app,index);
+		return 0;
+	}
+	if(index==2)return 0;
+	if(event->type==WINDOW_EVENT_TOUCH_MOTION){
+		int64_t delta=input->local_y-app->touch[index].y;
+		app->touch[index].x=input->local_x,app->touch[index].y=input->local_y;
+		if(app->selecting)return terminal_app_selection_update(
+			app,input->local_x,input->local_y,input->slot,true
+		);
+		if(!app->touch_moved&&
+			llabs(input->local_x-app->touch[index].start_x)<8&&
+			llabs(input->local_y-app->touch[index].start_y)<8)return 0;
+		app->touch_moved=true,app->tap_time=0;
+		if(count==2)delta/=2;
+		uint64_t elapsed=now-app->touch_tick;
+		if(elapsed<16)elapsed=16;
+		app->velocity=delta*1000/(int64_t)elapsed,app->touch_tick=now;
+		return terminal_touch_scroll(app,delta);
+	}
+	if(event->type==WINDOW_EVENT_TOUCH_UP||event->type==WINDOW_EVENT_TOUCH_CANCEL){
+		app->touch[index].down=false,app->touch_time=0;
+		if(event->type==WINDOW_EVENT_TOUCH_CANCEL){
+			app->velocity=0,app->tap_time=0;
+			terminal_app_selection_cancel(app);
+		}else if(app->selecting){
+			app->selecting=false,app->touch_selecting=false,app->handle_anchor=false;
+			return terminal_app_copy_selection(app);
+		}else if(!app->touch_moved&&!app->touch_multi){
+			app->tap_time=now,app->tap_x=input->local_x,app->tap_y=input->local_y;
+		}
+		if(now-app->touch_tick>100)app->velocity=0;
+		app->touch_tick=now;
+	}
+	return 0;
 }
 
 int terminal_app_pointer_event(

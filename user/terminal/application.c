@@ -107,6 +107,8 @@ void terminal_app_input_lost(terminal_app*app){
 	gui_scroll_axis_input_reset(&app->wheel_input);
 	terminal_app_selection_cancel(app);
 	app->pointer_buttons=0;
+	memset(app->touch,0,sizeof(app->touch));
+	app->velocity=0,app->tap_time=0;
 }
 
 int terminal_app_handle_event(terminal_app*app,const struct window_event*event){
@@ -147,61 +149,6 @@ int terminal_app_handle_event(terminal_app*app,const struct window_event*event){
 		return terminal_app_touch_event(app,event);
 	default:return 0;
 	}
-}
-
-/*
- * The screen follows the palette instead of a hard-coded black, so the light
- * theme gets a light terminal and every application shares one background.
- */
-static bool terminal_color_equal(gui_color first,gui_color second){
-	return first.red==second.red&&first.green==second.green&&
-		first.blue==second.blue&&first.alpha==second.alpha;
-}
-
-static void terminal_recolor_cells(
-	gui_terminal_cell*cells,size_t count,gui_color old_foreground,
-	gui_color old_background,gui_color foreground,gui_color background
-){
-	if(!cells)return;
-	for(size_t index=0;index<count;index++){
-		if(!cells[index].foreground_indexed&&terminal_color_equal(
-			cells[index].foreground,old_foreground
-		))cells[index].foreground=foreground;
-		if(!cells[index].background_indexed&&terminal_color_equal(
-			cells[index].background,old_background
-		))cells[index].background=background;
-	}
-}
-
-void terminal_app_apply_palette_to(gui_terminal*screen,const gui_theme*theme){
-	if(!screen||!theme)return;
-	screen->default_foreground=theme->foreground;
-	screen->default_background=theme->background;
-	if(!screen->foreground_indexed)screen->foreground=theme->foreground;
-	if(!screen->background_indexed)screen->background=theme->background;
-}
-
-void terminal_app_apply_palette(terminal_app*app){
-	gui_color foreground,background;
-	if(!app)return;
-	foreground=app->screen.default_foreground;
-	background=app->screen.default_background;
-	terminal_app_apply_palette_to(&app->screen,&app->theme);
-	if(terminal_color_equal(foreground,app->theme.foreground)&&
-		terminal_color_equal(background,app->theme.background))return;
-	/* Cells left in the old default colours follow the new palette. */
-	terminal_recolor_cells(
-		app->screen_cells,app->screen.cell_count,foreground,background,
-		app->theme.foreground,app->theme.background
-	);
-	terminal_recolor_cells(
-		app->alternate_cells,app->screen.cell_count,foreground,background,
-		app->theme.foreground,app->theme.background
-	);
-	terminal_recolor_cells(
-		app->history_cells,app->history_capacity*app->screen.columns,
-		foreground,background,app->theme.foreground,app->theme.background
-	);
 }
 
 int terminal_app_start(terminal_app*app,size_t columns,size_t rows){
@@ -266,12 +213,12 @@ int terminal_app_destroy(terminal_app*app){
 		if(result==app->child)app->child_running=false,app->child_status_valid=true;
 		else if(result<0&&!saved)saved=errno;
 	}
-	free(app->screen_cells),free(app->alternate_cells),free(app->view_cells);
-	free(app->history_cells);
+	free(app->view_cells),free(app->line_cells),free(app->damage);
+	tsm_vte_unref(app->vte),tsm_screen_unref(app->tsm);
 	free(app->input_buffer),free(app->clipboard),free(app->search_query);
 	free(app->accessibility_text);
-	app->screen_cells=NULL,app->alternate_cells=NULL,app->view_cells=NULL;
-	app->history_cells=NULL;
+	app->view_cells=NULL,app->line_cells=NULL,app->damage=NULL;
+	app->vte=NULL,app->tsm=NULL;
 	app->input_buffer=NULL,app->clipboard=NULL,app->search_query=NULL;
 	app->accessibility_text=NULL;
 	app->accessibility_text_capacity=0,app->accessibility_text_length=0;

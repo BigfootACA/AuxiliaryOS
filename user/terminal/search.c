@@ -55,19 +55,20 @@ static void terminal_search_reveal(terminal_app*app,uint64_t line){
 		offset=(size_t)(app->history_sequence-desired_top);
 	}
 	if(offset>app->history_count)offset=app->history_count;
-	app->view_offset=offset;
+	(void)terminal_app_scroll(app,(int64_t)offset-(int64_t)app->view_offset);
 }
 
 static void terminal_search_select(
 	terminal_app*app,uint64_t line,size_t first,size_t last
 ){
+	terminal_search_reveal(app,line);
 	app->search_match_first=(terminal_selection_point){line,first};
 	app->search_match_last=(terminal_selection_point){line,last};
 	app->selection_anchor=app->search_match_first;
 	app->selection_focus=app->search_match_last;
 	app->search_match_valid=true,app->search_not_found=false;
 	app->selection_valid=true,app->selecting=false,app->touch_selecting=false;
-	terminal_search_reveal(app,line);
+	terminal_app_selection_apply(app);
 	app->dirty=true;
 }
 
@@ -107,7 +108,7 @@ static int terminal_search_find(terminal_app*app,bool previous){
 }
 
 int terminal_app_search_begin(terminal_app*app){
-	if(!app||!app->screen_cells){errno=EINVAL;return -1;}
+	if(!app||!app->tsm){errno=EINVAL;return -1;}
 	app->search_active=true,app->dirty=true;
 	if(app->search_length){
 		terminal_search_clear_match(app);
@@ -180,7 +181,7 @@ int terminal_app_search_refresh(terminal_app*app){
 	const gui_terminal_cell*line;
 	size_t last;
 	uint64_t oldest,newest;
-	if(!app||!app->screen_cells){errno=EINVAL;return -1;}
+	if(!app||!app->tsm){errno=EINVAL;return -1;}
 	if(!app->search_active||!app->search_length)return 0;
 	oldest=app->history_sequence-app->history_count;
 	newest=app->history_sequence+app->screen.rows-1U;

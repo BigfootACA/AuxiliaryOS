@@ -45,7 +45,8 @@ static void terminal_accessibility_append_text(
 	for(size_t row=0;row<app->screen.rows&&!*truncated;row++){
 		const gui_terminal_cell*line=terminal_line_at(app,top+row);
 		size_t last=0;
-		if(!line)continue;
+		if(!line)return;
+		if(row)terminal_accessibility_append_codepoint(app,'\n',length,truncated);
 		for(size_t column=0;column<app->screen.columns;column++)
 			if(!line[column].continuation&&line[column].code&&
 				(line[column].code!=' '||line[column].combining_count))last=column+1;
@@ -59,8 +60,6 @@ static void terminal_accessibility_append_text(
 						app,line[column].combining[index],length,truncated
 					);
 			}
-		if(row+1<app->screen.rows&&!*truncated)
-			terminal_accessibility_append_codepoint(app,'\n',length,truncated);
 	}
 }
 
@@ -85,7 +84,7 @@ int terminal_accessibility_build(terminal_app*app){
 	terminal_search_layout layout;
 	size_t length=0;
 	bool truncated=false;
-	if(!app||!app->window_alive||!app->screen_cells){errno=EINVAL;return -1;}
+	if(!app||!app->window_alive||!app->tsm){errno=EINVAL;return -1;}
 	if(!app->accessibility_text){
 		app->accessibility_text=malloc(TERMINAL_ACCESSIBILITY_TEXT_MAX);
 		if(!app->accessibility_text)return -1;

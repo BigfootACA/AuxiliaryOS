@@ -54,6 +54,7 @@ initramfs-deps := \
 	$(O)/user/liblvgl.stripped.so \
 	$(O)/user/libgui.stripped.so \
 	$(O)/user/libmxml.stripped.so \
+	$(O)/user/libtsm.stripped.so \
 	$(TOPDIR)/libs/mbedtls/cacert.pem \
 	$(wildcard $(TOPDIR)/data/icons/*.svg) \
 	$(wildcard $(TOPDIR)/user/*/*.xml) \
@@ -139,6 +140,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/liblvgl.stripped.so $(INITRAMFS_DIR)/usr/lib/liblvgl.so
 	@cp $(O)/user/libgui.stripped.so $(INITRAMFS_DIR)/usr/lib/libgui.so
 	@cp $(O)/user/libmxml.stripped.so $(INITRAMFS_DIR)/usr/lib/libmxml.so
+	@cp $(O)/user/libtsm.stripped.so $(INITRAMFS_DIR)/usr/lib/libtsm.so
 	@cp $(O)/user/libyaml.stripped.so $(INITRAMFS_DIR)/usr/lib/libyaml.so
 	@cp $(O)/user/libcjson.stripped.so $(INITRAMFS_DIR)/usr/lib/libcjson.so
 	@printf 'Welcome to AuxiliaryOS\n' > $(INITRAMFS_DIR)/etc/motd

@@ -30,6 +30,8 @@ struct terminal_ui{
 	/* The grid as it is drawn, built once per change rather than once per stripe. */
 	gui_terminal view_cells;
 	bool view_valid;
+	lv_area_t handles[2];
+	unsigned handle_count;
 	int32_t pad;
 	char run[TERMINAL_RUN_BYTES];
 	char wm_socket[sizeof(WM_BUS_PREFIX)+16];

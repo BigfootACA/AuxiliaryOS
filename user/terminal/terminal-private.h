@@ -15,6 +15,7 @@
 #include<poll.h>
 #include<sys/types.h>
 #include<termios.h>
+#include<libtsm.h>
 
 #define TERMINAL_DEFAULT_COLUMNS 100U
 #define TERMINAL_DEFAULT_ROWS 32U
@@ -90,18 +91,24 @@ struct terminal_app{
 	const gui_window_client_ops*window_ops;
 	void*window_opaque;
 	gui_window_client*client;
+	/* Rendering cache; libtsm owns the live cells and history. */
 	gui_terminal screen;
-	gui_terminal_cell*screen_cells;
-	gui_terminal_cell*alternate_cells;
+	struct tsm_screen*tsm;
+	struct tsm_vte*vte;
+	tsm_age_t age;
+	bool*damage;
+	int write_error;
 	gui_terminal_cell*view_cells;
-	gui_terminal_cell*history_cells;
+	gui_terminal_cell*line_cells;
+	struct line*line_cache;
+	uint64_t line_sequence;
+	bool line_valid;
 	gui_accessibility_node accessibility_nodes[TERMINAL_ACCESSIBILITY_NODE_COUNT];
 	gui_accessibility_tree accessibility_tree;
 	char*accessibility_text;
 	size_t accessibility_text_capacity;
 	size_t accessibility_text_length;
 	size_t history_capacity;
-	size_t history_start;
 	size_t history_count;
 	size_t view_offset;
 	uint64_t history_sequence;
@@ -135,6 +142,15 @@ struct terminal_app{
 	int pty_fd;
 	uint32_t selection_slot;
 	uint8_t pointer_buttons;
+	struct{
+		uint32_t slot;
+		int64_t x,y,start_x,start_y;
+		bool down;
+	}touch[2];
+	uint64_t touch_time,touch_tick,tap_time;
+	int64_t tap_x,tap_y,scroll_pixels;
+	int64_t velocity;
+	bool touch_moved,touch_multi,handle_anchor,selection_handles;
 	unsigned output;
 	size_t requested_columns;
 	size_t requested_rows;
@@ -182,8 +198,11 @@ extern int terminal_app_destroy(terminal_app*app);
 extern void terminal_app_request_stop(terminal_app*app);
 extern bool terminal_app_wants_ime(const terminal_app*app);
 extern int terminal_app_exit_status(const terminal_app*app);
-extern void terminal_app_apply_palette_to(gui_terminal*screen,const gui_theme*theme);
 extern void terminal_app_apply_palette(terminal_app*app);
+extern void terminal_app_sync_screen(terminal_app*app);
+extern void terminal_app_selection_apply(terminal_app*app);
+extern int terminal_app_touch_tick(terminal_app*app,uint64_t now);
+extern uint64_t terminal_now_ms(void);
 
 extern int terminal_app_resize_screen(
 	terminal_app*app,size_t columns,size_t rows
@@ -214,7 +233,7 @@ extern void terminal_selection_bounds(
 	terminal_selection_point*last
 );
 extern const gui_terminal_cell*terminal_line_at(
-	const terminal_app*app,uint64_t sequence
+	terminal_app*app,uint64_t sequence
 );
 
 extern int terminal_input_reserve(terminal_app*app,size_t length);

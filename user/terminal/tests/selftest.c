@@ -10,6 +10,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/wait.h>
+#include<libtsm-int.h>
 
 #define MOCK_PTY_FD 200
 #define MOCK_CHILD 77
@@ -60,6 +61,24 @@ static terminal_app app;
 static terminal_ui ui;
 static unsigned failures;
 
+static int test_feed(terminal_app*target,const void*data,size_t length){
+	gui_terminal view=target->screen;
+	int r=terminal_app_feed_output(target,data,length);
+	if(r<0)return r;
+	return terminal_app_build_view(target,&view);
+}
+
+#define terminal_app_feed_output test_feed
+
+static int test_resize(terminal_app*target,size_t columns,size_t rows){
+	int r=terminal_app_resize_screen(target,columns,rows);
+	if(r<0)return r;
+	gui_terminal view={0};
+	return terminal_app_build_view(target,&view);
+}
+
+#define terminal_app_resize_screen test_resize
+
 static void check(bool condition,const char*message){
 	if(condition)return;
 	failures++;
@@ -98,7 +117,8 @@ static void test_center(lv_obj_t*obj,int64_t*x,int64_t*y){
 }
 
 static bool terminal_test_tab_stop(const gui_terminal*terminal,size_t column){
-	return (terminal->tab_stops[column/64]&(UINT64_C(1)<<(column%64)))!=0;
+	terminal_app*target=terminal==&app.screen?&app:&ui.app;
+	return column<terminal->columns&&target->tsm->tab_ruler[column];
 }
 
 static int mock_window_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer);
@@ -518,11 +538,9 @@ static void test_scroll_region_resize(void){
 			&app,"\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h",
 			sizeof("\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h")-1
 		)==0&&terminal_app_resize_screen(&app,8,7)==0&&
-		app.screen.origin_mode&&app.screen.insert_mode&&app.screen.cursor_row==1&&
-		app.screen.scroll_top==1&&app.screen.scroll_bottom==4&&
-		app.screen.alternate_state.scroll_top==0&&
-		app.screen.alternate_state.scroll_bottom==3,
-		"screen growth preserves independent primary and alternate scrolling regions");
+		(app.tsm->flags&TSM_SCREEN_REL_ORIGIN)&&(app.tsm->flags&TSM_SCREEN_INSERT_MODE)&&
+		app.tsm->margin_top==0&&app.tsm->margin_bottom==6,
+		"tsm growth resets margins and retains origin and insert modes");
 	check(terminal_app_destroy(&app)==0,"grown scroll-region fixture tears down cleanly");
 	mock_reset();
 	check(test_init(&app,&config)==0&&
@@ -531,15 +549,12 @@ static void test_scroll_region_resize(void){
 			&app,"\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h",
 			sizeof("\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h")-1
 		)==0&&terminal_app_resize_screen(&app,8,4)==0&&
-		app.screen.origin_mode&&app.screen.insert_mode&&app.screen.cursor_row==1&&
-		app.screen.scroll_top==1&&app.screen.scroll_bottom==4&&
-		app.screen.alternate_state.scroll_top==0&&
-		app.screen.alternate_state.scroll_bottom==3,
-		"a shrink that drops only the row below the cursor keeps both buffers' scrolling regions");
-	check(terminal_app_resize_screen(&app,8,2)==0&&app.screen.cursor_row==1&&
-		app.screen.scroll_top==0&&app.screen.scroll_bottom==2&&
-		app.screen.alternate_state.scroll_top==0&&app.screen.alternate_state.scroll_bottom==2,
-		"a shrink below a region's height resets both buffers' scrolling regions to the screen");
+		(app.tsm->flags&TSM_SCREEN_REL_ORIGIN)&&(app.tsm->flags&TSM_SCREEN_INSERT_MODE)&&
+		app.tsm->margin_top==0&&app.tsm->margin_bottom==3,
+		"tsm shrink resets margins to the new viewport");
+	check(terminal_app_resize_screen(&app,8,2)==0&&app.screen.cursor_row<2&&
+		app.tsm->margin_top==0&&app.tsm->margin_bottom==1,
+		"a shrink below a region's height keeps the cursor and margins in bounds");
 	check(terminal_app_destroy(&app)==0,"shrunk scroll-region fixture tears down cleanly");
 }
 
@@ -554,13 +569,13 @@ static void test_index_scrollback(void){
 		terminal_app_feed_output(
 			&app,"A\033[2;1HB\033[3;1HC\033D",
 			sizeof("A\033[2;1HB\033[3;1HC\033D")-1
-		)==0&&app.history_count==1&&app.screen.scroll_sequence==1,
+		)==0&&app.history_count==1&&app.history_sequence==1,
 		"full-screen IND contributes exactly one row to scrollback");
 	history=terminal_line_at(&app,0);
 	check(history&&history->code=='A',"IND scrollback retains the displaced top row");
 	check(terminal_app_feed_output(
 		&app,"\033[2;3r\033[3;1H\033D",sizeof("\033[2;3r\033[3;1H\033D")-1
-	)==0&&app.history_count==1&&app.screen.scroll_sequence==1,
+	)==0&&app.history_count==1&&app.history_sequence==1,
 		"partial-region IND does not add internal rows to scrollback");
 	check(terminal_app_destroy(&app)==0,"IND scrollback fixture tears down cleanly");
 }
@@ -568,7 +583,7 @@ static void test_index_scrollback(void){
 static void test_bulk_scrollback(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	const gui_terminal_cell*first,*second;
+	uint32_t first,second;
 	config.columns=4,config.rows=3,config.scrollback_rows=8;
 	mock_reset();
 	check(test_init(&app,&config)==0&&
@@ -576,19 +591,19 @@ static void test_bulk_scrollback(void){
 		terminal_app_feed_output(
 			&app,"A\033[2;1HB\033[3;1HC\033[2S",
 			sizeof("A\033[2;1HB\033[3;1HC\033[2S")-1
-		)==0&&app.history_count==2&&app.screen.scroll_sequence==2,
+		)==0&&app.history_count==2&&app.history_sequence==2,
 		"a multi-row terminal operation contributes every displaced row to scrollback");
-	first=terminal_line_at(&app,0),second=terminal_line_at(&app,1);
-	check(first&&second&&first->code=='A'&&second->code=='B'&&
+	first=terminal_line_at(&app,0)->code,second=terminal_line_at(&app,1)->code;
+	check(first=='A'&&second=='B'&&
 		gui_terminal_cell_at(&app.screen,0,0)->code=='C',
-		"scrollback callbacks retain displaced rows in logical order");
+		"tsm retains displaced rows in logical order");
 	check(terminal_app_destroy(&app)==0,"bulk scrollback fixture tears down cleanly");
 }
 
 static void test_repeat_scrollback(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
-	const gui_terminal_cell*first,*second;
+	uint32_t first,second;
 	config.columns=4,config.rows=2,config.scrollback_rows=8;
 	mock_reset();
 	check(test_init(&app,&config)==0&&
@@ -605,10 +620,10 @@ static void test_repeat_scrollback(void){
 		terminal_app_resize_screen(&app,4,2)==0&&
 		terminal_app_feed_output(
 			&app,"TOP\033[2;1HX\033[8b",sizeof("TOP\033[2;1HX\033[8b")-1
-		)==0&&app.history_count==2&&app.screen.scroll_sequence==2,
+		)==0&&app.history_count==2&&app.history_sequence==2,
 		"one REP operation records each automatic-wrap scroll");
-	first=terminal_line_at(&app,0),second=terminal_line_at(&app,1);
-	check(first&&second&&first->code=='T'&&second->code=='X'&&
+	first=terminal_line_at(&app,0)->code,second=terminal_line_at(&app,1)->code;
+	check(first=='T'&&second=='X'&&
 		gui_terminal_cell_at(&app.screen,0,0)->code=='X'&&
 		gui_terminal_cell_at(&app.screen,0,1)->code=='X',
 		"REP scrollback retains the original and repeated displaced rows");
@@ -625,10 +640,10 @@ static void test_delayed_wrap_scrollback(void){
 		terminal_app_resize_screen(&app,4,2)==0&&
 		terminal_app_feed_output(
 			&app,"TOP\033[2;1HWXYZ",sizeof("TOP\033[2;1HWXYZ")-1
-		)==0&&!app.history_count&&!app.screen.scroll_sequence&&app.screen.wrap_pending,
+		)==0&&!app.history_count&&!app.history_sequence&&app.tsm->cursor_x==4,
 		"a full bottom row remains visible without premature scrollback");
 	check(terminal_app_feed_output(&app,"Q",1)==0&&app.history_count==1&&
-		app.screen.scroll_sequence==1&&gui_terminal_cell_at(&app.screen,0,0)->code=='W',
+		app.history_sequence==1&&gui_terminal_cell_at(&app.screen,0,0)->code=='W',
 		"the following printable character performs one scrollback-producing wrap");
 	history=terminal_line_at(&app,0);
 	check(history&&history->code=='T',"delayed autowrap retains the displaced top row");
@@ -636,8 +651,8 @@ static void test_delayed_wrap_scrollback(void){
 	mock_reset();
 	check(test_init(&app,&config)==0&&
 		terminal_app_resize_screen(&app,4,2)==0&&
-		terminal_app_feed_output(&app,"ABCD",4)==0&&app.screen.wrap_pending&&
-		terminal_app_resize_screen(&app,6,2)==0&&!app.screen.wrap_pending&&
+		terminal_app_feed_output(&app,"ABCD",4)==0&&app.tsm->cursor_x==4&&
+		terminal_app_resize_screen(&app,6,2)==0&&app.tsm->cursor_x==4&&
 		app.screen.cursor_column==4&&terminal_app_feed_output(&app,"E",1)==0&&
 		gui_terminal_cell_at(&app.screen,4,0)->code=='E'&&!app.history_count,
 		"screen growth clears pending wrap when the cursor is no longer at the final column");
@@ -680,7 +695,7 @@ static void test_charset_resize(void){
 
 static void test_terminal_responses(void){
 	static char*arguments[]={"/bin/sh",NULL};
-	static const char initial[]="\033[?1;2c\033[0n\033[1;1R\033[?3;4R";
+	static const char initial[]="\033[?60;1;6;9;15c\033[0n\033[1;1R\033[?3;4R";
 	terminal_config config=mock_config(arguments);
 	config.columns=8,config.rows=6,config.scrollback_rows=4;
 	mock_reset();
@@ -717,11 +732,11 @@ static void test_csi_resize(void){
 	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,4,2)==0&&
 		terminal_app_feed_output(
 			&app,"Q\033[?1;5h\033[!",sizeof("Q\033[?1;5h\033[!")-1
-		)==0&&terminal_app_resize_screen(&app,6,2)==0&&app.screen.reverse_video&&
+		)==0&&terminal_app_resize_screen(&app,6,2)==0&&(app.tsm->flags&TSM_SCREEN_INVERSE)&&
 		terminal_app_feed_output(&app,"pX",2)==0&&
-		gui_terminal_cell_at(&app.screen,0,0)->code=='X'&&
-		gui_terminal_cell_at(&app.screen,1,0)->code==' '&&!app.screen.application_cursor_keys&&
-		!app.screen.reverse_video,
+		gui_terminal_cell_at(&app.screen,0,0)->code=='Q'&&
+		gui_terminal_cell_at(&app.screen,1,0)->code=='X'&&!app.screen.application_cursor_keys&&
+		!(app.tsm->flags&TSM_SCREEN_INVERSE),
 		"resize preserves a streamed CSI intermediate until DECSTR consumes its final byte");
 	check(terminal_app_destroy(&app)==0,"CSI resize fixture tears down cleanly");
 }
@@ -734,18 +749,19 @@ static void test_palette_resize(void){
 	mock_reset();
 	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,4,2)==0&&
 		terminal_app_feed_output(
-			&app,"\033]4;1;rgb:12/34",sizeof("\033]4;1;rgb:12/34")-1
+			&app,"\033[38;2;18;52",sizeof("\033[38;2;18;52")-1
 		)==0&&terminal_app_resize_screen(&app,6,2)==0&&
 		terminal_app_feed_output(
-			&app,"/56\a\033[31mA",sizeof("/56\a\033[31mA")-1
-		)==0,"resize preserves a streamed OSC palette command");
+			&app,";86mA",sizeof(";86mA")-1
+		)==0,"resize preserves a streamed true-colour SGR command");
 	cell=gui_terminal_cell_at(&app.screen,0,0);
-	check(cell&&cell->foreground_indexed&&cell->foreground_index==1&&
+	check(cell&&!cell->foreground_indexed&&
 		cell->foreground.red==0x12&&cell->foreground.green==0x34&&cell->foreground.blue==0x56,
-		"resize preserves programmed palette state for subsequent indexed cells");
-	check(terminal_app_feed_output(&app,"\033]104;1\a",sizeof("\033]104;1\a")-1)==0&&
-		cell->foreground.red==205&&cell->foreground.green==49&&cell->foreground.blue==49,
-		"palette reset refreshes indexed cells after resize");
+		"resize preserves RGB colour components");
+	check(terminal_app_feed_output(&app,"\033[38;5;196mB",sizeof("\033[38;5;196mB")-1)==0&&
+		gui_terminal_cell_at(&app.screen,1,0)->foreground.red==255&&
+		gui_terminal_cell_at(&app.screen,1,0)->foreground.green==0,
+		"256-colour SGR reaches the rendered cell after resize");
 	check(terminal_app_destroy(&app)==0,"palette resize fixture tears down cleanly");
 }
 
@@ -782,10 +798,11 @@ static void test_runtime(void){
 		"the terminal publishes its own accessibility tree on the LVGL window");
 	check(terminal_accessibility_build(app)==0&&
 		app->accessibility_tree.count==3&&
-		strstr(app->accessibility_text,"hello")&&
+		strstr(app->accessibility_text,"hello")&&strstr(app->accessibility_text,"R")&&
+		app->accessibility_text_length<TERMINAL_ACCESSIBILITY_TEXT_MAX&&
 		(gui_accessibility_find(&app->accessibility_tree,
 			TERMINAL_ACCESSIBILITY_TERMINAL_ID)->state&GUI_ACCESSIBILITY_STATE_MULTILINE),
-		"terminal semantics expose bounded multiline output text");
+		"terminal semantics expose the visible screen");
 	event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
@@ -831,7 +848,7 @@ static void test_runtime(void){
 		&mock.window,TERMINAL_ACCESSIBILITY_TERMINAL_ID,WINDOW_ACCESSIBILITY_ACTION_INCREMENT,0
 	);
 	check(test_step()==1&&app->view_offset,"an accessibility action on the window scrolls the terminal");
-	app->view_offset=0,app->dirty=true;
+	(void)terminal_app_scroll(app,-(int64_t)app->view_offset);
 	mock_queue_key(KEY_LEFTSHIFT,1);
 	mock_queue_key(KEY_A,1);
 	mock_queue_key(KEY_LEFTSHIFT,0);
@@ -1073,6 +1090,19 @@ static void test_input_protocols(void){
 			sizeof("\033[<64;3;2M\033[<64;3;2M")-1),
 		"multi-detent high-resolution input emits one xterm report per detent");
 	terminal_test_clear_input(&app);
+	event.input.source_kind=WINDOW_INPUT_SOURCE_TOUCHPAD;
+	event.input.input_value=GUI_SCROLL_WHEEL_HI_RES_UNITS;
+	check(terminal_app_handle_event(&app,&event)==0&&
+		app.input_length==sizeof("\033[<64;3;2M")-1&&
+		!memcmp(app.input_buffer,"\033[<64;3;2M",sizeof("\033[<64;3;2M")-1),
+		"touchpad fingers moving down report scroll up without another inversion");
+	terminal_test_clear_input(&app);
+	event.input.input_value=-GUI_SCROLL_WHEEL_HI_RES_UNITS;
+	check(terminal_app_handle_event(&app,&event)==0&&
+		app.input_length==sizeof("\033[<65;3;2M")-1&&
+		!memcmp(app.input_buffer,"\033[<65;3;2M",sizeof("\033[<65;3;2M")-1),
+		"touchpad fingers moving up report scroll down without another inversion");
+	terminal_test_clear_input(&app);
 	check(terminal_app_feed_output(&app,"\033[?1002h",sizeof("\033[?1002h")-1)==0,
 		"drag mouse tracking enables");
 	event=mock_pointer_event(
@@ -1140,15 +1170,14 @@ static void test_input_protocols(void){
 		.type=WINDOW_EVENT_TOUCH_DOWN,
 		.input={.local_x=1,.local_y=1,.slot=7},
 	};
-	check(terminal_app_handle_event(&app,&event)==0&&app.selecting&&
-		app.touch_selecting&&app.selection_slot==7,
-		"touch selection captures its initiating contact");
+	check(terminal_app_handle_event(&app,&event)==0&&!app.selecting&&app.touch[0].slot==7,
+		"touch down captures a contact without starting selection");
 	event.input.slot=8;
-	check(terminal_app_handle_event(&app,&event)==0&&app.selection_slot==7,
-		"another touch contact cannot replace an active selection");
+	check(terminal_app_handle_event(&app,&event)==0&&app.touch_multi&&!app.selection_valid,
+		"a second contact enters scrolling without selection");
 	event.type=WINDOW_EVENT_TOUCH_CANCEL;
-	check(terminal_app_handle_event(&app,&event)==0&&app.selecting,
-		"touch cancellation from another slot is ignored");
+	check(terminal_app_handle_event(&app,&event)==0&&app.touch[0].down&&!app.touch[1].down,
+		"touch cancellation releases only its own contact");
 	event.input.slot=7;
 	check(terminal_app_handle_event(&app,&event)==0&&!app.selecting&&!app.selection_valid,
 		"touch cancellation releases the matching selection contact");
@@ -1218,6 +1247,151 @@ static void test_forced_teardown(void){
 		"teardown signals the PTY process group, escalates, reaps, and closes deterministically");
 }
 
+static int test_touch(uint32_t type,uint32_t slot,int64_t x,int64_t y){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,.type=type,
+		.input={.slot=slot,.local_x=x,.local_y=y},
+	};
+	return terminal_app_handle_event(&app,&event);
+}
+
+static void test_touch_scrollback(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	config.scrollback_rows=64;
+	mock_reset();
+	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,16,6)==0,
+		"touch fixture initializes");
+	for(unsigned i=0;i<40;i++)check(terminal_app_feed_output(&app,"alpha beta\r\n",12)==0,
+		"touch fixture retains scrollback");
+	check(test_touch(WINDOW_EVENT_TOUCH_DOWN,1,9,9)==0&&!app.selection_valid&&
+		test_touch(WINDOW_EVENT_TOUCH_MOTION,1,9,57)==0&&app.view_offset==3&&!app.selecting&&
+		!app.selection_valid,"one finger drags content down into scrollback without selecting");
+	size_t offset=app.view_offset;
+	check(test_touch(WINDOW_EVENT_TOUCH_UP,1,9,57)==0&&app.velocity>0&&
+		terminal_app_touch_tick(&app,app.touch_tick+32)==0&&app.view_offset>offset,
+		"a released drag continues scrolling with inertia");
+	terminal_app_input_lost(&app);
+	offset=app.view_offset;
+	check(test_touch(WINDOW_EVENT_TOUCH_DOWN,1,9,9)==0&&
+		test_touch(WINDOW_EVENT_TOUCH_DOWN,2,50,9)==0&&
+		test_touch(WINDOW_EVENT_TOUCH_MOTION,1,9,41)==0&&
+		test_touch(WINDOW_EVENT_TOUCH_MOTION,2,50,41)==0&&app.view_offset==offset+2&&
+		!app.selection_valid,"two fingers moving down reveal older content in the same direction");
+	check(test_touch(WINDOW_EVENT_TOUCH_MOTION,1,9,9)==0&&
+		test_touch(WINDOW_EVENT_TOUCH_MOTION,2,50,9)==0&&app.view_offset==offset,
+		"two fingers moving up return toward live output");
+	terminal_app_input_lost(&app);
+	struct window_event wheel=mock_pointer_event(WINDOW_EVENT_POINTER_AXIS,9,9,REL_WHEEL_HI_RES,60);
+	wheel.input.source_kind=WINDOW_INPUT_SOURCE_TOUCHPAD;
+	check(terminal_app_handle_event(&app,&wheel)==0&&app.view_offset==offset&&
+		terminal_app_handle_event(&app,&wheel)==0&&app.view_offset==offset+3&&!app.selection_valid,
+		"touchpad downward half-detents accumulate to move content down without selecting");
+	wheel.input.input_value=-120;
+	check(terminal_app_handle_event(&app,&wheel)==0&&app.view_offset==offset,
+		"touchpad upward scroll returns toward live output");
+	wheel.input.source_kind=WINDOW_INPUT_SOURCE_MOUSE;
+	check(terminal_app_handle_event(&app,&wheel)==0&&app.view_offset==offset-3,
+		"a physical mouse wheel scrolls down toward live output");
+	wheel.input.input_code=REL_WHEEL,wheel.input.input_value=1;
+	check(terminal_app_handle_event(&app,&wheel)==0&&app.view_offset==offset,
+		"a physical mouse wheel scrolls up into history");
+	check(test_touch(WINDOW_EVENT_TOUCH_DOWN,3,9,17)==0&&
+		terminal_app_touch_tick(&app,app.touch_time+500)==0&&app.selection_valid&&
+		app.selection_anchor.column==0&&app.selection_focus.column==4,
+		"a stationary long press selects a word");
+	check(test_touch(WINDOW_EVENT_TOUCH_UP,3,9,17)==0&&app.clipboard_length==5&&
+		!memcmp(app.clipboard,"alpha",5),"long-press selection copies through the existing clipboard");
+	check(test_touch(WINDOW_EVENT_TOUCH_DOWN,3,40,32)==0&&app.selecting&&
+		test_touch(WINDOW_EVENT_TOUCH_MOTION,3,73,17)==0&&
+		test_touch(WINDOW_EVENT_TOUCH_UP,3,73,17)==0&&app.clipboard_length==10&&
+		!memcmp(app.clipboard,"alpha beta",10),"dragging the end handle extends the selected range");
+	terminal_app_input_lost(&app);
+	check(test_touch(WINDOW_EVENT_TOUCH_DOWN,4,9,17)==0&&test_touch(WINDOW_EVENT_TOUCH_UP,4,9,17)==0&&
+		test_touch(WINDOW_EVENT_TOUCH_DOWN,4,9,17)==0&&app.selection_valid&&
+		test_touch(WINDOW_EVENT_TOUCH_UP,4,9,17)==0&&app.clipboard_length==5,
+		"double tap selects the entire word");
+	terminal_app_input_lost(&app);
+	check(test_touch(WINDOW_EVENT_TOUCH_DOWN,5,9,17)==0&&
+		test_touch(WINDOW_EVENT_TOUCH_MOTION,5,9,50)==0&&
+		terminal_app_touch_tick(&app,app.touch_time+1000)==0&&!app.selection_valid,
+		"holding after a drag never changes scrolling into selection");
+	check(test_touch(WINDOW_EVENT_TOUCH_CANCEL,5,9,50)==0&&!app.velocity&&!app.touch[0].down,
+		"touch cancellation stops the gesture and inertia");
+	check(terminal_app_destroy(&app)==0,"touch fixture releases its tsm screen");
+}
+
+static void test_vt_damage(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	const char output[]="\033[3;2H\033[1;4;38;5;196;48;2;10;20;30mX";
+	gui_terminal view={0};
+	mock_reset();
+	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,16,6)==0&&
+		terminal_app_feed_output(&app,output,sizeof(output)-1)==0,
+		"tsm accepts cursor movement and indexed and true-colour SGR");
+	const gui_terminal_cell*cell=gui_terminal_cell_at(&app.screen,1,2);
+	check(cell->code=='X'&&cell->foreground.red==255&&cell->foreground.green==0&&
+		cell->background.red==10&&cell->background.green==20&&cell->background.blue==30&&
+		(cell->attributes&GUI_TERMINAL_BOLD)&&(cell->attributes&GUI_TERMINAL_UNDERLINE),
+		"tsm attributes reach the rendered cell without colour quantization");
+	check(terminal_app_build_view(&app,&view)==0,"damage fixture draws its initial frame");
+	memset(app.damage,0,app.screen.rows*sizeof(*app.damage));
+	check(terminal_app_feed_output(&app,"Y",1)==0&&app.damage[2]&&!app.damage[0]&&!app.damage[1]&&
+		!app.damage[3]&&!app.damage[4]&&!app.damage[5],"one changed row leaves other rows undamaged");
+	check(terminal_app_feed_output(&app,"\033[?25l",6)==0&&!app.screen.cursor_visible&&
+		terminal_app_feed_output(&app,"\033[2J\033[H",7)==0&&
+		gui_terminal_cell_at(&app.screen,1,2)->code==' '&&app.screen.cursor_column==0&&
+		app.screen.cursor_row==0,"erase and hidden cursor state come from tsm");
+	check(terminal_app_feed_output(&app,"\033[0mMAIN\033[?1049hALT\033[?1049l",
+		sizeof("\033[0mMAIN\033[?1049hALT\033[?1049l")-1)==0&&
+		gui_terminal_cell_at(&app.screen,0,0)->code=='M'&&!app.screen.alternate_active,
+		"alternate screen output preserves the primary buffer");
+	check(terminal_app_feed_output(&app,"\033[4;1H\xf0\x9f",8)==0&&
+		terminal_app_feed_output(&app,"\x98\x80",2)==0&&
+		gui_terminal_cell_at(&app.screen,0,3)->code==0x1f600&&
+		gui_terminal_cell_at(&app.screen,1,3)->continuation,
+		"split UTF-8 above the BMP retains a wide glyph");
+	app.window_alive=true;
+	check(terminal_accessibility_build(&app)==0&&strstr(app.accessibility_text,"MAIN")&&
+		app.accessibility_text_length<TERMINAL_ACCESSIBILITY_TEXT_MAX,
+		"accessibility includes other visible rows");
+	char long_line[600];
+	memset(long_line,'x',sizeof(long_line));
+	check(terminal_app_resize_screen(&app,1024,2)==0&&
+		terminal_app_feed_output(&app,"\033[H",3)==0&&
+		terminal_app_feed_output(&app,long_line,sizeof(long_line))==0&&
+		terminal_accessibility_build(&app)==0&&app.accessibility_text_length>sizeof(long_line),
+		"assistive clients receive long lines without the old 511 byte truncation");
+	app.window_alive=false;
+	check(terminal_app_destroy(&app)==0,"VT damage fixture releases its resources");
+}
+
+static void test_cursor_scrollback(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	gui_terminal view={0};
+	mock_reset();
+	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,8,3)==0&&
+		terminal_app_feed_output(&app,"a\r\nb\r\nc\r\nd\r\ne\r\nf",16)==0,
+		"cursor fixture creates live rows and history");
+	check(terminal_app_scroll(&app,1)==0&&terminal_app_build_view(&app,&view)==0,
+		"cursor fixture draws shallow scrollback");
+	for(size_t y=0;y<view.rows;y++)
+		check(!(gui_terminal_cell_at(&view,app.screen.cursor_column,y)->attributes&GUI_TERMINAL_INVERSE),
+			"scrollback cells do not retain the live cursor inversion");
+	check(terminal_app_scroll(&app,100)==0&&terminal_app_build_view(&app,&view)==0,
+		"cursor fixture draws deep scrollback");
+	for(size_t y=0;y<view.rows;y++)
+		check(!(gui_terminal_cell_at(&view,app.screen.cursor_column,y)->attributes&GUI_TERMINAL_INVERSE),
+			"history rows never receive a cursor overlay");
+	app.window_alive=true;
+	check(terminal_accessibility_build(&app)==0&&app.accessibility_text[0]=='a',
+		"accessibility follows the displayed scrollback viewport");
+	app.window_alive=false;
+	check(terminal_app_destroy(&app)==0,"cursor fixture releases its resources");
+}
+
 int main(void){
 	test_output_indices();
 	test_scrollback_and_selection();
@@ -1241,6 +1415,9 @@ int main(void){
 	test_input_protocols();
 	test_system_clipboard();
 	test_forced_teardown();
+	test_touch_scrollback();
+	test_vt_damage();
+	test_cursor_scrollback();
 	if(failures){
 		printf("Terminal selftest: %u failure(s)\n",failures);
 		return 1;

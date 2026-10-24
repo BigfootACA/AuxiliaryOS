@@ -10,6 +10,9 @@ target-user-terminal-core += $(O)/user/terminal/accessibility.c.o
 target-user-terminal-core += $(O)/user/terminal/ui.c.o
 
 target-flags-user-terminal += \
+	-I$(TOPDIR)/libs/libtsm/src/tsm \
+	-isystem$(TOPDIR)/libs/libtsm/src/shared \
+	-I$(TOPDIR)/libs/libtsm/external \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \
@@ -21,6 +24,7 @@ target-user-terminal += $(O)/user/terminal/main.c.o
 target-user-terminal += $(target-user-terminal-core)
 
 $(O)/user/terminal.elf: \
+	$(O)/user/libtsm.so \
 	$(target-user-terminal) \
 	$(O)/user/libgui.so \
 	$(O)/user/liblvgl.so
@@ -32,6 +36,7 @@ target-user-terminal-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-terminal-selftest += $(target-user-terminal-core)
 
 $(O)/user/terminal-selftest.elf: \
+	$(O)/user/libtsm.so \
 	$(target-user-terminal-selftest) \
 	$(O)/user/libgui.so \
 	$(O)/user/liblvgl.so

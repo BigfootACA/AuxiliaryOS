@@ -38,12 +38,6 @@ static void terminal_ui_fail(terminal_ui*ui){
 	if(!ui->error)ui->error=errno?:EIO;
 }
 
-static uint64_t terminal_now_ms(void){
-	struct timespec now;
-	clock_gettime(CLOCK_MONOTONIC,&now);
-	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
-}
-
 static size_t terminal_encode(uint32_t code,char text[5]){
 	size_t length;
 	if(code<0x80)text[0]=(char)code,length=1;
@@ -310,6 +304,18 @@ static void terminal_view_draw(lv_event_t*event){
 	}
 	terminal_draw_cursor(ui,layer,view,x0,y0);
 	terminal_draw_scrollbar(ui,layer,&area);
+	if(ui->app.selection_handles&&terminal_selection_available(&ui->app)){
+		terminal_selection_point points[2]={ui->app.selection_anchor,ui->app.selection_focus};
+		uint64_t top=ui->app.history_sequence-ui->app.view_offset;
+		int32_t radius=(int32_t)ui->app.cell_height/3;
+		for(unsigned i=0;i<2;i++){
+			if(points[i].line<top||points[i].line>=top+view->rows)continue;
+			int32_t x=x0+(int32_t)(points[i].column+(i?1:0))*ui->app.cell_width;
+			int32_t y=y0+(int32_t)(points[i].line-top+1)*height;
+			terminal_fill(layer,x-radius,y-radius,x+radius,y+radius,
+				aux_m3_scheme_current()->primary,LV_OPA_COVER,LV_RADIUS_CIRCLE);
+		}
+	}
 }
 
 /* The grid takes whatever the view leaves inside its padding. */
@@ -469,7 +475,7 @@ static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 			ui->pointer_captured=true;
 		}else{
 			if(!ui->pointer_captured)return;
-			ui->pointer_captured=false;
+			if(!touch)ui->pointer_captured=false;
 		}
 		break;
 	case WINDOW_EVENT_POINTER_MOTION:case WINDOW_EVENT_TOUCH_MOTION:
@@ -483,6 +489,7 @@ static void terminal_ui_pointer(terminal_ui*ui,const struct window_event*event){
 		break;
 	}
 	result=touch?terminal_app_touch_event(&ui->app,event):terminal_app_pointer_event(&ui->app,event);
+	if(touch)ui->pointer_captured=ui->app.touch[0].down||ui->app.touch[1].down;
 	if(result<0)terminal_ui_fail(ui);
 }
 
@@ -548,8 +555,32 @@ static void terminal_ui_sync(terminal_ui*ui){
 	if(!app->dirty)return;
 	app->dirty=false;
 	ui->view_valid=terminal_app_build_view(app,&ui->view_cells)==0;
-	(void)gui_terminal_take_damage(&app->screen,NULL,NULL);
-	lv_obj_invalidate(ui->view);
+	lv_area_t area;
+	lv_obj_get_coords(ui->view,&area);
+	for(size_t row=0;row<app->screen.rows;row++)if(app->damage[row]){
+		lv_area_t damage=area;
+		damage.y1=area.y1+ui->pad+(int32_t)(row*app->cell_height);
+		damage.y2=damage.y1+(int32_t)app->cell_height-1;
+		lv_obj_invalidate_area(ui->view,&damage);
+		app->damage[row]=false;
+	}
+	lv_area_t scrollbar=area;
+	scrollbar.x1=area.x2-ui->pad+1;
+	lv_obj_invalidate_area(ui->view,&scrollbar);
+	for(unsigned i=0;i<ui->handle_count;i++)lv_obj_invalidate_area(ui->view,&ui->handles[i]);
+	ui->handle_count=0;
+	if(app->selection_handles&&terminal_selection_available(app)){
+		terminal_selection_point points[2]={app->selection_anchor,app->selection_focus};
+		uint64_t top=app->history_sequence-app->view_offset;
+		int32_t radius=(int32_t)app->cell_height/3;
+		for(unsigned i=0;i<2;i++){
+			if(points[i].line<top||points[i].line>=top+app->screen.rows)continue;
+			int32_t x=area.x1+ui->pad+(int32_t)(points[i].column+(i?1:0))*app->cell_width;
+			int32_t y=area.y1+ui->pad+(int32_t)(points[i].line-top+1)*app->cell_height;
+			ui->handles[ui->handle_count]=(lv_area_t){x-radius,y-radius,x+radius,y+radius};
+			lv_obj_invalidate_area(ui->view,&ui->handles[ui->handle_count++]);
+		}
+	}
 	if(app->search_active){
 		bool empty=!app->search_length;
 		lv_obj_remove_flag(ui->search,LV_OBJ_FLAG_HIDDEN);
@@ -703,10 +734,12 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 	fds[1]=(struct pollfd){.fd=gui_bus_current(),.events=POLLIN};
 	if(gui_window_client_has_events(app->client))ui->again=true;
 	if(ui->again||(uint32_t)timeout_ms>next)timeout_ms=ui->again?0:(int)next;
+	if((app->touch[0].down||app->touch[1].down||app->velocity)&&timeout_ms>16)timeout_ms=16;
 	ready=app->backend->poll(app->backend_opaque,fds,2,timeout_ms);
 	if(ready<0)return errno==EINTR?1:-1;
 	if(fds[1].fd>=0&&fds[1].revents)(void)gui_bus_dispatch();
 	if(ready>0&&terminal_app_service_pty(app,fds[0].revents)<0)return -1;
+	if(terminal_app_touch_tick(app,terminal_now_ms())<0)return -1;
 	terminal_ui_sync(ui);
 	/* A poll without a timeout counts no time for LVGL; the wait above is the loop's to add. */
 	now=terminal_now_ms();
