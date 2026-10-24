@@ -284,6 +284,7 @@ static int cooling_set(thermal_cooling_device*c,unsigned state){
 	cpufreq_cooling*f=c->private;
 	cpufreq_domain*d=f->domain;
 	unsigned old=f->state;
+	size_t requested=d->requested_opp;
 	int r;
 	mutex_lock_uninterruptible(&d->lock);
 	if(!d->policy_live){mutex_unlock(&d->lock);return ENODEV;}
@@ -291,6 +292,7 @@ static int cooling_set(thermal_cooling_device*c,unsigned state){
 	r=cpufreq_policy_recompute(d);
 	if(!r)r=d->policy.governor->limits(&d->policy);
 	if(r){f->state=old;(void)cpufreq_policy_recompute(d);}
+	d->requested_opp=requested;
 	cpufreq_policy_publish(d);
 	mutex_unlock(&d->lock);
 	return r;

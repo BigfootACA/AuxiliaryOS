@@ -47,6 +47,8 @@ struct cpufreq_domain{
 	uint32_t*current_peak;
 	size_t icc_count;
 	size_t current_opp;
+	size_t requested_opp;
+	size_t hw_limit;
 	unsigned current_driver_index;
 	const cpufreq_domain_ops*ops;
 	void*driver_data;
@@ -79,5 +81,6 @@ extern void cpufreq_policy_publish(cpufreq_domain*domain);
 extern int cpufreq_set_opp_locked(cpufreq_domain*domain,size_t target);
 extern unsigned sugov_update_single(sugov_cpu*sample,uint64_t now,uint64_t busy);
 extern int sugov_update_shared(cpufreq_policy*policy,uint64_t now);
+extern int cpufreq_apply_limits_locked(cpufreq_domain*domain);
 
 #endif

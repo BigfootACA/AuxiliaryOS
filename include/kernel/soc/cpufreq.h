@@ -106,6 +106,8 @@ extern int cpufreq_set_governor(cpufreq_domain*domain,const char*name);
 extern int cpufreq_set_limits(cpufreq_domain*domain,uint64_t min,uint64_t max);
 extern const char*cpufreq_policy_path(cpufreq_domain*domain);
 extern thermal_cooling_device*cpufreq_cooling_device(cpufreq_domain*domain,size_t cpu_index);
+extern int cpufreq_domain_set_hw_limit(cpufreq_domain*domain,uint64_t max_hz);
+extern int cpufreq_domain_get_requested_rate(cpufreq_domain*domain,uint64_t*rate_hz);
 
 extern cpufreq_domain*cpufreq_cpu_get_domain(cpu*processor);
 extern int cpufreq_cpu_get_rate(cpu*processor,uint64_t*rate_hz);

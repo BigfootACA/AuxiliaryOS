@@ -167,6 +167,7 @@ static int thermal_zone_parse(fdt tree,fdt*holder,int node,thermal_zone**out){
 	zone->sensor_has_channel=sensor.args_count==1;
 	if(zone->sensor_has_channel)zone->sensor_channel=sensor.args[0];
 	zone->name=fdt_get_name(tree,node,&len);
+	zone->tracks_low=of_read_bool(&zone_node,"tracks-low");
 	if(!zone->name||len<=0)zone->name="unnamed";
 	if(of_read_u32(&zone_node,"polling-delay",&value)==0)
 		zone->polling_delay_ms=value;
@@ -310,8 +311,8 @@ void thermal_rebind_locked(void){
 				if(!cooling->registered||cooling->unregistering||!thermal_same_provider(cooling->dev,zone->tree,map->cooling_node))continue;
 				if(thermal_cooling_get_max_state(cooling,&maximum)!=0)
 					break;
-				lower=map->lower==THERMAL_NO_LIMIT?0U:map->lower;
-				upper=map->upper==THERMAL_NO_LIMIT?maximum:map->upper;
+				lower=map->lower==THERMAL_NO_LIMIT?0U:(map->lower==THERMAL_MAX_LIMIT?maximum:map->lower);
+				upper=map->upper>=THERMAL_MAX_LIMIT?maximum:map->upper;
 				if(lower>maximum||upper>maximum||lower>upper){
 					if(!map->limits_warned){
 						log_warn(
@@ -336,8 +337,13 @@ void thermal_rebind_locked(void){
 	}
 }
 
-static bool thermal_update_trip(thermal_trip*trip,int temperature){
+static bool thermal_update_trip(thermal_trip*trip,int temperature,bool low){
 	int64_t clear;
+	if(low){
+		if(temperature<=trip->temperature)trip->tripped=true;
+		else if((int64_t)temperature>(int64_t)trip->temperature+trip->hysteresis)trip->tripped=false;
+		return trip->tripped;
+	}
 	if(temperature>=trip->temperature)trip->tripped=true;
 	else{
 		clear=(int64_t)trip->temperature-trip->hysteresis;
@@ -359,8 +365,22 @@ unsigned thermal_update_zone(thermal_zone*zone){
 			zone->maps[i].cooling->governor_failed=true;
 		return (unsigned)(zone->retry_at-now);
 	}
+	if(zone->sensor->ops->set_trips&&zone->trip_count){
+		int low=INT_MIN,high=INT_MAX;
+		for(unsigned i=0;i<zone->trip_count;i++){
+			if(zone->tracks_low)low=MAX(low,zone->trips[i].temperature);
+			else high=MIN(high,zone->trips[i].temperature);
+		}
+		r=thermal_lock(&zone->sensor->lock);
+		if(!r){
+			r=zone->sensor->ops->set_trips(zone->sensor,zone->sensor_channel,low,high);
+			mutex_unlock(&zone->sensor->lock);
+		}
+		if(r)goto failed;
+	}
 	r=thermal_device_get_temp_locked(zone->sensor,zone->sensor_channel,&temperature);
 	if(r){
+failed:
 		for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)
 			zone->maps[i].cooling->governor_failed=true;
 		if(!zone->read_error_reported){
@@ -376,7 +396,7 @@ unsigned thermal_update_zone(thermal_zone*zone){
 	zone->retry_delay_ms=0;
 	for(unsigned i=0;i<zone->trip_count;i++){
 		thermal_trip*trip=&zone->trips[i];
-		bool active=thermal_update_trip(trip,temperature);
+		bool active=thermal_update_trip(trip,temperature,zone->tracks_low);
 		if(active&&trip->type==THERMAL_TRIP_PASSIVE)passive=true;
 		if(active&&trip->type==THERMAL_TRIP_CRITICAL){
 			if(!trip->critical_reported){

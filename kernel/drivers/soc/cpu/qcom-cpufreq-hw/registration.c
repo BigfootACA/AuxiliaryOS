@@ -37,7 +37,19 @@ static int qcom_cpufreq_probe(device*dev){
 		goto fail;
 	}
 	owner->domain_count=resource_count;
-	if(of_read_u32(&dev->of,"#freq-domain-cells",&cells)!=0||cells!=1U){
+	if(owner->soc->downstream){
+		static const char*const names[]={"osm_l3_base","osm_pwrcl_base","osm_perfcl_base"};
+		if(resource_count!=ARRAY_SIZE(names)){r=EINVAL;goto fail;}
+		for(unsigned i=0;i<ARRAY_SIZE(names);i++){
+			int index=fdt_stringlist_search(device_get_fdt(dev),dev->of.node,"reg-names",names[i]);
+			if(index<0||(size_t)index>=resource_count){r=EINVAL;goto fail;}
+			resource=dev->res;
+			while(index--)resource=resource->next;
+			owner->domains[i].base=(uint8_t*)(uintptr_t)resource->base;
+			owner->domains[i].length=resource->length;
+		}
+	}
+	if(!owner->soc->downstream&&(of_read_u32(&dev->of,"#freq-domain-cells",&cells)!=0||cells!=1U)){
 		r=EINVAL;
 		goto fail;
 	}
@@ -46,9 +58,12 @@ static int qcom_cpufreq_probe(device*dev){
 		goto fail;
 	}
 	if((r=qcom_cpufreq_collect_cpus(owner))!=0)goto fail;
-	if((r=qcom_cpufreq_read_clock(dev,"xo",&owner->xo_rate))!=0)goto fail;
-	if((r=qcom_cpufreq_read_clock(dev,"alternate",&owner->alternate_rate))!=0)goto fail;
-	owner->alternate_rate/=QCOM_CPUFREQ_CLK_HW_DIV;
+	if((r=qcom_cpufreq_read_clock(dev,owner->soc->downstream?"xo_ao":"xo",&owner->xo_rate))!=0)goto fail;
+	if(owner->soc->downstream)owner->alternate_rate=300000000U;
+	else{
+		if((r=qcom_cpufreq_read_clock(dev,"alternate",&owner->alternate_rate))!=0)goto fail;
+		owner->alternate_rate/=QCOM_CPUFREQ_CLK_HW_DIV;
+	}
 	if(!owner->alternate_rate){
 		r=EINVAL;
 		goto fail;
@@ -56,11 +71,13 @@ static int qcom_cpufreq_probe(device*dev){
 	for(size_t i=0;i<owner->domain_count;i++){
 		qcom_cpufreq_domain*domain=&owner->domains[i];
 
+		if(owner->soc->downstream&&!domain->cpu_count)continue;
 		if((r=qcom_cpufreq_resource_required(domain))!=0)goto fail;
 		domain->enabled=!!(mmio_read32(domain->base+owner->soc->reg_enable)&BIT(0));
 		domain->per_core_dcvs=domain->enabled&&!!(mmio_read32(domain->base+owner->soc->reg_dcvs_ctrl)&BIT(0));
 		if(domain->enabled&&(r=qcom_cpufreq_read_lut(domain))!=0)goto fail;
 		snprintf(domain->clock_name,sizeof(domain->clock_name),"qcom_cpufreq%zu",i);
+		if(owner->soc->downstream)continue;
 		domain->clock_hw=(clk_hw){
 			.name=domain->clock_name,
 			.ops=&qcom_cpufreq_clock_ops,
@@ -80,8 +97,10 @@ static int qcom_cpufreq_probe(device*dev){
 		.xlate=clk_provider_simple_xlate,
 		.of_node_valid=true,
 	};
-	if((r=clk_provider_register(&owner->clock_provider))!=0)goto fail;
-	owner->provider_registered=true;
+	if(!owner->soc->downstream){
+		if((r=clk_provider_register(&owner->clock_provider))!=0)goto fail;
+		owner->provider_registered=true;
+	}
 	for(size_t i=0;i<owner->domain_count;i++){
 		qcom_cpufreq_domain*domain=&owner->domains[i];
 		cpufreq_domain_config config;
@@ -113,7 +132,7 @@ static int qcom_cpufreq_probe(device*dev){
 		cpufreq_opp_table_free(opps,opp_count);
 		if(r)goto fail;
 	}
-	for(size_t i=0;i<owner->domain_count;i++){
+	for(size_t i=0;!owner->soc->downstream&&i<owner->domain_count;i++){
 		r=qcom_cpufreq_register_irq(&owner->domains[i],(unsigned)i);
 		if(r)goto fail;
 	}
@@ -143,6 +162,7 @@ static int qcom_cpufreq_remove(device*dev){
 }
 
 static const of_match qcom_cpufreq_matches[]={
+	{.compatible="qcom,clk-cpu-osm-v2",.data=&qcom_cpufreq_osm_v2},
 	{.compatible="qcom,qcm2290-cpufreq-hw",.data=&qcom_cpufreq_v1},
 	{.compatible="qcom,qcs615-cpufreq-hw",.data=&qcom_cpufreq_v1},
 	{.compatible="qcom,sc7180-cpufreq-hw",.data=&qcom_cpufreq_v1},

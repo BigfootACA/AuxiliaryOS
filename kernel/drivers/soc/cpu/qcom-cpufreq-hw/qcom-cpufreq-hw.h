@@ -21,6 +21,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/irq.h>
 #include<kernel/task/task.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
@@ -52,6 +53,8 @@ typedef struct qcom_cpufreq_soc_data{
 	uint32_t reg_current_vote;
 	uint32_t reg_perf_state;
 	uint8_t lut_row_size;
+	bool downstream;
+	uint64_t lmh_clear_phys[2];
 }qcom_cpufreq_soc_data;
 
 typedef struct qcom_cpufreq_lut_entry{
@@ -87,6 +90,10 @@ typedef struct qcom_cpufreq_domain{
 	bool per_core_dcvs;
 	bool clock_registered;
 	bool irq_registered;
+	bool stopping;
+	delayed_work throttle;
+	void*clear_mapping;
+	uint8_t*clear_reg;
 }qcom_cpufreq_domain;
 
 struct qcom_cpufreq_hw{
@@ -102,6 +109,7 @@ struct qcom_cpufreq_hw{
 };
 
 extern const qcom_cpufreq_soc_data qcom_cpufreq_v1;
+extern const qcom_cpufreq_soc_data qcom_cpufreq_osm_v2;
 extern const qcom_cpufreq_soc_data qcom_cpufreq_epss;
 extern const cpufreq_domain_ops qcom_cpufreq_domain_ops;
 extern const clk_ops qcom_cpufreq_clock_ops;
@@ -111,6 +119,7 @@ extern int qcom_cpufreq_build_opps(qcom_cpufreq_domain*domain,cpufreq_opp**out,s
 extern int qcom_cpufreq_collect_cpus(qcom_cpufreq_hw*owner);
 extern int qcom_cpufreq_validate_shared_opps(qcom_cpufreq_domain*domain);
 extern int qcom_cpufreq_register_irq(qcom_cpufreq_domain*domain,unsigned index);
+extern int qcom_cpufreq_lmh_poll_once(qcom_cpufreq_domain*domain,bool*recovered);
 extern int qcom_cpufreq_read_clock(device*dev,const char*name,uint64_t*rate);
 extern void qcom_cpufreq_cleanup(qcom_cpufreq_hw*owner);
 

@@ -24,6 +24,8 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/soc/qcom/scm.h>
+#include<kernel/sensors/thermal.h>
+#include<kernel/power/regulator.h>
 
 #define LMH_NODE_DCVS                    0x44435653U
 #define LMH_CLUSTER0_NODE_ID             0x6370302dU
@@ -50,6 +52,10 @@ typedef struct qcom_lmh_match_data{
 
 typedef struct qcom_lmh{
 	device*dev;
+	thermal_device thermal;
+	uint32_t arm_threshold;
+	regulator*sense;
+	bool sense_enabled;
 	uint8_t*base;
 	irq_chip chip;
 	irq_domain*domain;
@@ -308,3 +314,94 @@ static driver qcom_lmh_driver={
 };
 
 REGISTER_DRIVER(qcom_lmh_driver);
+
+static int qcom_lmh_virtual_temp(thermal_device*thermal,unsigned channel,int*value){
+	(void)thermal;
+	if(channel||!value)return EINVAL;
+	/* Downstream LMH is a virtual trip controller without a temperature ADC. */
+	*value=75000;
+	return 0;
+}
+
+static int qcom_lmh_high_trip(thermal_device*thermal,unsigned channel,int value){
+	qcom_lmh*lmh=thermal->private;
+	if(channel||value>=120000||value<=500||value<=(int)lmh->arm_threshold)return EINVAL;
+	return qcom_lmh_program_thresholds(lmh,lmh->arm_threshold,value,value-500);
+}
+
+static const thermal_ops qcom_lmh_thermal_ops={
+	.get_temp=qcom_lmh_virtual_temp,.set_high_trip=qcom_lmh_high_trip,
+};
+
+static int qcom_lmh_downstream_remove(device*dev){
+	qcom_lmh*lmh=dev->data;
+	int r;
+	if(lmh->thermal.registered&&(r=thermal_device_unregister(&lmh->thermal))!=0)return r;
+	for(unsigned i=ARRAY_SIZE(qcom_lmh_algorithms);i--;)
+		if((lmh->enabled_algorithms&BIT(i))&&(r=qcom_lmh_set_algorithm(lmh,i,false))!=0)return r;
+	if(lmh->sense_enabled){
+		if((r=regulator_disable(lmh->sense))!=0)return r;
+		lmh->sense_enabled=false;
+	}
+	if(lmh->sense){regulator_put(lmh->sense);lmh->sense=NULL;}
+	return 0;
+}
+
+static int qcom_lmh_downstream_probe(device*dev){
+	qcom_lmh*lmh=dev->data;
+	fdt tree=device_get_fdt(dev);
+	uint32_t affinity,high=0,arm=0;
+	int depth=0,r;
+	lmh->dev=dev;
+	if(of_read_u32(&dev->of,"qcom,affinity",&affinity)||affinity>1)return EINVAL;
+	lmh->node_id=affinity?LMH_CLUSTER1_NODE_ID:LMH_CLUSTER0_NODE_ID;
+	if(!qcom_scm_is_available())return EPROBE_DEFER;
+	if(!qcom_scm_lmh_dcvsh_available())return ENOTSUP;
+	for(int at=fdt_next_node(tree,-1,&depth);at>=0;at=fdt_next_node(tree,at,&depth)){
+		of_node zone={.fdt=dev->of.fdt,.node=at};
+		of_phandle_args sensor;
+		if(!of_is_enabled(&zone)||of_parse_phandle_with_fixed_args(&zone,"thermal-sensors",0,0,&sensor))continue;
+		if(sensor.node.node!=dev->of.node)continue;
+		int trips=fdt_subnode_offset(tree,at,"trips"),trip;
+		if(trips<0)continue;
+		fdt_for_each_subnode(trip,tree,trips){
+			uint32_t temperature,hysteresis;
+			if(fdt_getprop_u32(tree,trip,"temperature",0,&temperature)||
+				fdt_getprop_u32(tree,trip,"hysteresis",0,&hysteresis)||hysteresis>=temperature)continue;
+			if(!high||temperature<high){high=temperature;arm=temperature-hysteresis;}
+		}
+	}
+	if(!high||high>=120000||high<=500)return EINVAL;
+	lmh->arm_threshold=arm;
+	if(fdt_getprop(tree,dev->of.node,"isens_vref-supply",NULL)){
+		uint32_t min,max,load;
+		if(of_read_u32_index(&dev->of,"isens-vref-settings",0,&min)||
+			of_read_u32_index(&dev->of,"isens-vref-settings",1,&max)||
+			of_read_u32_index(&dev->of,"isens-vref-settings",2,&load)||max>INT_MAX||load>INT_MAX||min>max)return EINVAL;
+		if(!(lmh->sense=regulator_get(dev,"isens_vref")))return errno?:EPROBE_DEFER;
+		if((r=regulator_set_voltage(lmh->sense,min,max))!=0)goto fail;
+		if((r=regulator_set_load(lmh->sense,load))!=0)goto fail;
+		if((r=regulator_enable(lmh->sense))!=0)goto fail;
+		lmh->sense_enabled=true;
+	}
+	if((r=qcom_lmh_enable_algorithms(lmh))!=0)goto fail;
+	if((r=qcom_lmh_program_thresholds(lmh,arm,high,high-500))!=0)goto fail;
+	lmh->thermal=(thermal_device){
+		.name=dev->id,.dev=dev,.ops=&qcom_lmh_thermal_ops,.private=lmh,.channels=1,
+	};
+	if((r=thermal_device_register(&lmh->thermal))==0)return 0;
+fail:
+	{
+		int cleanup=qcom_lmh_downstream_remove(dev);
+		if(cleanup)dev->remove_pending=true;
+		return cleanup?:r;
+	}
+}
+
+static of_match qcom_lmh_downstream_matches[]={{"qcom,msm-hw-limits",NULL},{NULL,NULL}};
+static driver qcom_lmh_downstream_driver={
+	.id="qcom-lmh-downstream",.name="Qualcomm LMH trip controller",.type=DRIVER_GENERIC,
+	.data_size=sizeof(qcom_lmh),.probe=qcom_lmh_downstream_probe,.remove=qcom_lmh_downstream_remove,
+	.of=qcom_lmh_downstream_matches,
+};
+REGISTER_DRIVER(qcom_lmh_downstream_driver);

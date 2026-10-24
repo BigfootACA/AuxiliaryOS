@@ -3,6 +3,8 @@
 
 #define TAG "qcom-cpufreq-hw"
 #include "qcom-cpufreq-hw.h"
+#include<kernel/mm/memory.h>
+#include<kernel/mm/fault.h>
 
 const qcom_cpufreq_soc_data qcom_cpufreq_v1={
 	.reg_enable=0x000U,
@@ -12,6 +14,14 @@ const qcom_cpufreq_soc_data qcom_cpufreq_v1={
 	.reg_current_vote=0x704U,
 	.reg_perf_state=0x920U,
 	.lut_row_size=32U,
+};
+
+const qcom_cpufreq_soc_data qcom_cpufreq_osm_v2={
+	.reg_enable=0x000U,.reg_dcvs_ctrl=0x0bcU,
+	.reg_freq_lut=0x110U,.reg_volt_lut=0x114U,
+	.reg_current_vote=0x704U,.reg_perf_state=0x920U,
+	.lut_row_size=32U,.downstream=true,
+	.lmh_clear_phys={0x17d78808,0x17d70808},
 };
 
 const qcom_cpufreq_soc_data qcom_cpufreq_epss={
@@ -60,7 +70,7 @@ static uint64_t qcom_cpufreq_throttled_rate(qcom_cpufreq_domain*domain){
 static int qcom_cpufreq_read_rate(cpufreq_domain*frequency,uint64_t*rate_hz){
 	qcom_cpufreq_domain*domain=cpufreq_domain_driver_data(frequency);
 	if(unlikely(!domain||!rate_hz))return EINVAL;
-	if(!domain->irq_registered)return ENOTSUP;
+	if(!domain->irq_registered&&!domain->owner->soc->downstream)return ENOTSUP;
 	*rate_hz=qcom_cpufreq_throttled_rate(domain);
 	return *rate_hz?0:EIO;
 }
@@ -242,6 +252,20 @@ fail:
 	return r;
 }
 
+static int qcom_cpufreq_cpu_domain(qcom_cpufreq_hw*owner,cpu*processor,of_phandle_args*args){
+	int r;
+	if(!owner->soc->downstream)
+		return of_parse_phandle_with_args(&processor->of,"qcom,freq-domain","#freq-domain-cells",0,args);
+	if((r=of_parse_phandle_with_fixed_args(&processor->of,"qcom,lmh-dcvs",0,0,args))!=0)return r;
+	fdt tree=of_node_get_fdt(&args->node);
+	uint32_t affinity;
+	if(of_read_u32(&args->node,"qcom,affinity",&affinity)||affinity>1)return EINVAL;
+	args->node.node=fdt_parent_offset(tree,args->node.node);
+	args->args_count=1;
+	args->args[0]=affinity+1U;
+	return 0;
+}
+
 int qcom_cpufreq_collect_cpus(qcom_cpufreq_hw*owner){
 	size_t counts[QCOM_CPUFREQ_MAX_DOMAINS]={0};
 	size_t used[QCOM_CPUFREQ_MAX_DOMAINS]={0};
@@ -251,7 +275,7 @@ int qcom_cpufreq_collect_cpus(qcom_cpufreq_hw*owner){
 	for(size_t i=0;i<ARRAY_SIZE(cpus_virt_map);i++){
 		cpu*processor=cpus_virt_map[i];
 		if(!processor||!of_node_get_fdt(&processor->of))continue;
-		r=of_parse_phandle_with_args(&processor->of,"qcom,freq-domain","#freq-domain-cells",0,&args);
+		r=qcom_cpufreq_cpu_domain(owner,processor,&args);
 		if(r==ENOENT||r==ENODEV)continue;
 		if(r)return r;
 		if(of_node_get_fdt(&args.node)!=tree||args.node.node!=owner->dev->of.node)
@@ -268,7 +292,7 @@ int qcom_cpufreq_collect_cpus(qcom_cpufreq_hw*owner){
 		cpu*processor=cpus_virt_map[i];
 		unsigned index;
 		if(!processor||!of_node_get_fdt(&processor->of))continue;
-		r=of_parse_phandle_with_args(&processor->of,"qcom,freq-domain","#freq-domain-cells",0,&args);
+		r=qcom_cpufreq_cpu_domain(owner,processor,&args);
 		if(r)continue;
 		if(
 			of_node_get_fdt(&args.node)!=tree||args.node.node!=owner->dev->of.node||
@@ -296,13 +320,37 @@ int qcom_cpufreq_validate_shared_opps(qcom_cpufreq_domain*domain){
 	return 0;
 }
 
+int qcom_cpufreq_lmh_poll_once(qcom_cpufreq_domain*domain,bool*recovered){
+	uint64_t requested,rate=qcom_cpufreq_throttled_rate(domain);
+	int r;
+	*recovered=false;
+	if((r=cpufreq_domain_get_requested_rate(domain->frequency_domain,&requested))!=0)return r;
+	domain->last_throttled_rate=rate;
+	*recovered=rate>=requested;
+	return cpufreq_domain_set_hw_limit(domain->frequency_domain,*recovered?0:MAX(rate,1ULL));
+}
+
+static void qcom_cpufreq_lmh_poll(work_struct*work){
+	qcom_cpufreq_domain*domain=container_of(to_delayed_work(work),qcom_cpufreq_domain,throttle);
+	bool recovered;
+	if(__atomic_load_n(&domain->stopping,__ATOMIC_ACQUIRE))return;
+	int r=qcom_cpufreq_lmh_poll_once(domain,&recovered);
+	if(!r&&recovered){
+		if(domain->clear_reg)mmio_write32(domain->clear_reg,0xff);
+		else if(domain->owner->soc->reg_intr_clr)
+			mmio_write32(domain->base+domain->owner->soc->reg_intr_clr,QCOM_CPUFREQ_GT_IRQ_STATUS);
+		mem_barrier();
+		if(!__atomic_load_n(&domain->stopping,__ATOMIC_ACQUIRE))irq_enable(domain->irq);
+	}else if(!__atomic_load_n(&domain->stopping,__ATOMIC_ACQUIRE))
+		mod_delayed_work(system_highpri_wq,&domain->throttle,10);
+}
+
 static bool qcom_cpufreq_lmh_irq(unsigned irq,void*arg){
 	qcom_cpufreq_domain*domain=arg;
-	(void)irq;
 	if(!domain||!domain->enabled)return false;
-	domain->last_throttled_rate=qcom_cpufreq_throttled_rate(domain);
-	if(domain->owner->soc->reg_intr_clr)
-		mmio_write32(domain->base+domain->owner->soc->reg_intr_clr,QCOM_CPUFREQ_GT_IRQ_STATUS);
+	irq_disable(irq);
+	if(!__atomic_load_n(&domain->stopping,__ATOMIC_ACQUIRE))
+		mod_delayed_work(system_highpri_wq,&domain->throttle,0);
 	return true;
 }
 
@@ -312,10 +360,26 @@ static bool qcom_cpufreq_has_irqs(qcom_cpufreq_hw*owner){
 }
 
 int qcom_cpufreq_register_irq(qcom_cpufreq_domain*domain,unsigned index){
+	of_node node=domain->owner->dev->of;
 	irq_type type;
 	int r;
-	if(!domain->frequency_domain||!qcom_cpufreq_has_irqs(domain->owner))return 0;
-	r=of_irq_get(&domain->owner->dev->of,(int)index,&domain->irq,&type);
+	if(!domain->frequency_domain)return 0;
+	INIT_DELAYED_WORK(&domain->throttle,qcom_cpufreq_lmh_poll);
+	if(domain->owner->soc->downstream){
+		of_phandle_args args;
+		uint32_t affinity;
+		if((r=of_parse_phandle_with_fixed_args(&domain->cpus[0]->of,"qcom,lmh-dcvs",0,0,&args))!=0)return r;
+		node=args.node;
+		if(of_read_u32(&node,"qcom,affinity",&affinity)||affinity>=2)return EINVAL;
+		uint64_t physical=domain->owner->soc->lmh_clear_phys[affinity];
+		if(!physical)return ENOTSUP;
+		memory_map_flags flags={.num=MEM_FLAG_RW};
+		domain->clear_mapping=vmap_phys(physical&~(PAGE_SIZE-1ULL),PAGE_SIZE,MEM_MMIO,flags);
+		if(!domain->clear_mapping)return errno?:ENOMEM;
+		domain->clear_reg=(uint8_t*)domain->clear_mapping+(physical&(PAGE_SIZE-1U));
+		index=0;
+	}else if(!qcom_cpufreq_has_irqs(domain->owner))return 0;
+	r=of_irq_get(&node,(int)index,&domain->irq,&type);
 	if(r==ENOENT)return 0;
 	if(r)return r;
 	snprintf(domain->irq_name,sizeof(domain->irq_name),"dcvsh-irq-%u",index);
@@ -346,11 +410,14 @@ void qcom_cpufreq_cleanup(qcom_cpufreq_hw*owner){
 	}
 	for(size_t i=owner->domain_count;i--;){
 		qcom_cpufreq_domain*domain=&owner->domains[i];
+		__atomic_store_n(&domain->stopping,true,__ATOMIC_RELEASE);
 		if(domain->irq_registered){
 			irq_disable(domain->irq);
 			(void)irq_unregister_handler(domain->irq,qcom_cpufreq_lmh_irq,domain);
 		}
 		domain->irq_registered=false;
+		if(domain->throttle.work.func)cancel_delayed_work_sync(&domain->throttle);
+		if(domain->clear_mapping){vfree(domain->clear_mapping);domain->clear_mapping=NULL;domain->clear_reg=NULL;}
 		if(domain->frequency_domain)
 			(void)cpufreq_domain_unregister(domain->frequency_domain);
 		domain->frequency_domain=NULL;

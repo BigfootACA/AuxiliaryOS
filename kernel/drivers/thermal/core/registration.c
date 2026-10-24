@@ -8,6 +8,10 @@ static mutex thermal_governor_lock=mutex_initiator("thermal-governor");
 static completion thermal_changed=completion_initiator("thermal-changed");
 static bool thermal_bindings_dirty;
 
+void thermal_device_update(thermal_device*thermal){
+	if(thermal&&__atomic_load_n(&thermal->registered,__ATOMIC_ACQUIRE))complete(&thermal_changed);
+}
+
 static void thermal_governor_poll(void){
 	thermal_cooling_device*cooling;
 	thermal_cooling_device*devices;

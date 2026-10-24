@@ -14,6 +14,7 @@
 #include<kernel/task/sync.h>
 
 #define THERMAL_NO_LIMIT UINT32_MAX
+#define THERMAL_MAX_LIMIT (UINT32_MAX-1U)
 
 typedef struct device device;
 typedef struct thermal_device thermal_device;
@@ -25,6 +26,7 @@ typedef struct thermal_cooling_device_ops thermal_cooling_device_ops;
 struct thermal_ops{
 	int(*get_temp)(thermal_device*thermal,unsigned channel,int*millidegrees);
 	int(*set_high_trip)(thermal_device*thermal,unsigned channel,int millidegrees);
+	int(*set_trips)(thermal_device*thermal,unsigned channel,int low,int high);
 };
 
 struct thermal_device{
@@ -72,6 +74,7 @@ struct thermal_cooling_device{
 
 extern int thermal_device_register(thermal_device*thermal);
 extern int thermal_device_unregister(thermal_device*thermal);
+extern void thermal_device_update(thermal_device*thermal);
 extern thermal_sensor*thermal_sensor_get(device*consumer,const char*name);
 extern thermal_sensor*thermal_sensor_get_index(device*consumer,unsigned index);
 extern void thermal_sensor_put(thermal_sensor*sensor);
