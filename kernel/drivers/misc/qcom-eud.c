@@ -26,6 +26,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/handoff.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
@@ -97,8 +98,8 @@ static int qcom_eud_worker(void*arg){
 		bool attached;
 		int r;
 		while(!eud->event_pending&&!eud->worker_stopping){
-			r=wait_queue_wait_guarded_irqsave(
-				&eud->event_wait,&eud->event_lock,&flags);
+			/* Idle here is where an OS handoff freezes it. */
+			r=sched_handoff_wait(&eud->event_wait,&eud->event_lock,&flags,0);
 			if(r&&r!=EINTR){
 				spinlock_unlock_irqrestore(&eud->event_lock,flags);
 				return r;
