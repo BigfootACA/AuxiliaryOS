@@ -126,6 +126,20 @@ static int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint
 	case QCOM_ADC_SCALE_SMB_TEMP:
 		*value=419400-qcom_adc_scale_code(adc,channel,(uint16_t)(code*100U),356);
 		return 0;
+	case QCOM_ADC_SCALE_CHG_TEMP_PM7:{
+		/* T(C) = Vadc/0.0033 - 277.12, as downstream qcom_vadc_scale_hw_pm7_chg_temp(). */
+		int64_t temperature=((int64_t)30303*qcom_adc_scale_code(adc,channel,code,1)-(int64_t)27712*1000000)/100000;
+		*value=temperature>0?(int)temperature:0;
+		return 0;
+	}
+	case QCOM_ADC_SCALE_CURRENT:{
+		/* Current codes are signed, as downstream qcom_vadc_scale_hw_calib_current(). */
+		const qcom_adc_prescale*prescale=&qcom_adc_prescales[channel->prescale];
+		int64_t current=(int64_t)(int16_t)code*1875000/adc->variant->full_scale;
+		current=current*prescale->denominator/prescale->numerator;
+		*value=current>INT_MAX?INT_MAX:current<INT_MIN?INT_MIN:(int)current;
+		return 0;
+	}
 	default:return EINVAL;
 	}
 }

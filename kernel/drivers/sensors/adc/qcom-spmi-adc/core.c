@@ -6,6 +6,8 @@
 
 const qcom_adc_prescale qcom_adc_prescales[QCOM_ADC_PRESCALE_COUNT]={
 	{1,1},{1,3},{1,4},{1,6},{1,20},{1,8},{10,81},{1,10},{1,16},
+	{40,41},{32,100},{16,100},{1280,4100},{640,4100},
+	{1000,305185},{1000,610370},{1000,366220},{1000,732440},{1000,1220740},
 };
 
 const qcom_adc_variant adc5_variant={
@@ -134,9 +136,25 @@ static int qcom_adc_downstream_calibration(fdt tree,int node,uint8_t*calibration
 	return 0;
 }
 
-static int qcom_adc_channel_defaults(const qcom_adc_variant*variant,uint8_t channel,uint8_t*prescale,qcom_adc_scale*scale){
+static int qcom_adc_channel_defaults(const qcom_adc_variant*variant,uint8_t channel,bool gen4,uint8_t*prescale,qcom_adc_scale*scale){
 	*prescale=0;
 	*scale=QCOM_ADC_SCALE_VOLTAGE;
+	/* Channels marked qcom,adc5-gen4 sit on a gen4 PMIC behind the gen3 arbiter (downstream gen4 table). */
+	if(variant->generation==QCOM_ADC5_GEN3&&gen4){
+		switch(channel){
+		case 0x00:case 0x01:return 0;
+		case 0x03:case 0x18:*scale=QCOM_ADC_SCALE_DIE_TEMP_ADC7;return 0;
+		case 0x10:*scale=QCOM_ADC_SCALE_CHG_TEMP_PM7;return 0;
+		case 0x11:case 0x12:*prescale=4;return 0;
+		case 0x17:*prescale=10;*scale=QCOM_ADC_SCALE_CURRENT;return 0;
+		case 0x44:case 0x45:case 0x46:case 0x47:case 0x48:case 0x49:
+		case 0x4a:case 0x4b:case 0x4c:case 0x4d:
+			*scale=QCOM_ADC_SCALE_THERM_100K_ADC7;return 0;
+		case 0x8e:case 0x8f:*prescale=1;return 0;
+		case 0xa1:*prescale=15;*scale=QCOM_ADC_SCALE_CURRENT;return 0;
+		default:return EINVAL;
+		}
+	}
 	if(variant->generation==QCOM_ADC5_GEN3){
 		switch(channel){
 		case 0x00:case 0x01:return 0;
@@ -208,7 +226,10 @@ static int qcom_adc_parse_channel(qcom_spmi_adc*adc,fdt tree,int node,qcom_adc_c
 		channel->channel=(uint8_t)virtual_channel;
 	}
 	channel->virtual_channel=virtual_channel;
-	if(qcom_adc_channel_defaults(adc->variant,channel->channel,&channel->prescale,&channel->scale)!=0)return EINVAL;
+	if(qcom_adc_channel_defaults(
+		adc->variant,channel->channel,qcom_adc_property_present(tree,node,"qcom,adc5-gen4"),
+		&channel->prescale,&channel->scale
+	)!=0)return EINVAL;
 	channel->decimation=2;
 	channel->average=0;
 	channel->settle=0;

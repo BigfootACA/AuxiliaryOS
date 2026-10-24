@@ -93,7 +93,7 @@
 #define ADC5_GEN3_HS_RETRIES            150U
 #define ADC5_GEN3_HS_DELAY_US           100U
 #define ADC5_GEN3_CONV_TIMEOUT_MS       501U
-#define QCOM_ADC_PRESCALE_COUNT         9U
+#define QCOM_ADC_PRESCALE_COUNT         19U
 
 typedef struct qcom_adc_map_point{
 	int32_t x;
@@ -101,8 +101,8 @@ typedef struct qcom_adc_map_point{
 }qcom_adc_map_point;
 
 typedef struct qcom_adc_prescale{
-	uint16_t numerator;
-	uint16_t denominator;
+	uint32_t numerator;
+	uint32_t denominator;
 }qcom_adc_prescale;
 
 typedef enum qcom_adc_generation{
@@ -120,6 +120,8 @@ typedef enum qcom_adc_scale{
 	QCOM_ADC_SCALE_DIE_TEMP_ADC7,
 	QCOM_ADC_SCALE_CHG_TEMP,
 	QCOM_ADC_SCALE_SMB_TEMP,
+	QCOM_ADC_SCALE_CHG_TEMP_PM7,
+	QCOM_ADC_SCALE_CURRENT,
 }qcom_adc_scale;
 
 typedef struct qcom_adc_variant{
