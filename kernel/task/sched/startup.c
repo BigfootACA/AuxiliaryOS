@@ -32,6 +32,43 @@ bool sched_cpu_ticks(size_t index, uint64_t *ticks)
 	return true;
 }
 
+void sched_account_busy(sched_cpu*sc,uint64_t now,bool busy){
+	uint64_t at,total;
+	__atomic_add_fetch(&sc->busy_seq,1,__ATOMIC_ACQ_REL);
+	at=__atomic_load_n(&sc->busy_at,__ATOMIC_RELAXED);
+	total=__atomic_load_n(&sc->busy_ms,__ATOMIC_RELAXED);
+	if(at&&now>=at&&__atomic_load_n(&sc->busy,__ATOMIC_RELAXED))
+		total+=now-at;
+	__atomic_store_n(&sc->busy_ms,total,__ATOMIC_RELAXED);
+	__atomic_store_n(&sc->busy_at,now,__ATOMIC_RELAXED);
+	__atomic_store_n(&sc->busy,busy,__ATOMIC_RELAXED);
+	__atomic_add_fetch(&sc->busy_seq,1,__ATOMIC_RELEASE);
+}
+
+bool sched_cpu_busy_time(size_t index,uint64_t*now,uint64_t*busy){
+	sched_cpu*sc;
+	uint64_t at,total,time;
+	unsigned seq;
+	bool running;
+	if(!now||!busy||index>=SCHED_MAX_CPUS)return false;
+	sc=&sched_cpus[index];
+	if(!__atomic_load_n(&sc->owner,__ATOMIC_ACQUIRE))return false;
+	for(unsigned retry=0;retry<16;retry++){
+		seq=__atomic_load_n(&sc->busy_seq,__ATOMIC_ACQUIRE);
+		if(seq&1)continue;
+		at=__atomic_load_n(&sc->busy_at,__ATOMIC_RELAXED);
+		total=__atomic_load_n(&sc->busy_ms,__ATOMIC_RELAXED);
+		running=__atomic_load_n(&sc->busy,__ATOMIC_RELAXED);
+		time=timer_read_milliseconds();
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+		if(seq!=__atomic_load_n(&sc->busy_seq,__ATOMIC_RELAXED))continue;
+		*now=time;
+		*busy=total+(running&&at&&time>=at?time-at:0);
+		return true;
+	}
+	return false;
+}
+
 int sched_init_cpu(void){
 	char name[32];
 	cpu*c;

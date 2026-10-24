@@ -152,6 +152,7 @@ void sched_tick(void){
 	if(unlikely(!(sc=sched_cpu_get(cpu_get_current()))))return;
 	sc->ticks++;
 	if(unlikely(!(t=task_current())))return;
+	sched_account_busy(sc,timer_read_milliseconds(),!t->is_idle);
 	if(t->slice>0)t->slice--;
 	if(t->slice==0)t->need_resched=true;
 }
