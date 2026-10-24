@@ -135,6 +135,8 @@ grep -aq 'desktop smoke calculator once passed' "$LOG"||
 	fail "calculator --once did not pass"
 grep -aq 'desktop smoke assistive once passed' "$LOG"||
 	fail "assistive --once did not pass"
+grep -aq 'desktop smoke log-viewer once passed' "$LOG"||
+	fail "log-viewer --once did not pass"
 grep -aq 'Powering off\|tests finished, powering off' "$LOG"||
 	fail "guest did not power off cleanly"
 

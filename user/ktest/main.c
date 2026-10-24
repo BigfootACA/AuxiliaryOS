@@ -10347,7 +10347,7 @@ static void test_toolbox_system_control_tools(void){
 		"shutdown --show >/dev/null 2>&1; [ $? -eq 1 ] || exit 5; "
 		"logger -p info -t ktest-tools toolbox-system-marker || exit 6; "
 		"logger --no-act --priority=local0.debug priority-parse || exit 7; "
-		"dmesg | grep -F toolbox-system-marker >/dev/null || exit 8; "
+		"sleep 0.1; logctl -t ktest-tools | grep -F toolbox-system-marker >/dev/null || exit 8; "
 		"mcookie > /tmp/mcookie || exit 9; "
 		"grep -E '^[0-9a-f]{32}$' /tmp/mcookie >/dev/null || exit 10; "
 		"lscpu > /tmp/lscpu || exit 11; "

@@ -1,0 +1,11 @@
+name: esysmgr-test
+type: service
+after: [default]
+timeout:
+  starting: 120
+service:
+  mode: once
+  console: path
+  actions:
+    start:
+      command: /bin/logd-selftest

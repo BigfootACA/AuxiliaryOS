@@ -301,6 +301,10 @@ static char*const desktop_smoke_argv[]={
 	"echo 'desktop smoke calculator once passed'; "
 	"/bin/assistive --display 0 --once || exit 73; "
 	"echo 'desktop smoke assistive once passed'; "
+	"logger -t desktop-smoke 'system log viewer test' || exit 79; "
+	"sleep 0.1; logctl -t desktop-smoke | grep -F 'system log viewer test' >/dev/null || exit 79; "
+	"log-viewer --once || exit 79; "
+	"echo 'desktop smoke log-viewer once passed'; "
 	"echo DESKTOP_SMOKE_OK",
 	"desktop-smoke",NULL,
 };

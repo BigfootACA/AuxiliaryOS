@@ -1,0 +1,9 @@
+name: test-log-output
+type: service
+service:
+  mode: once
+  console: log
+  actions:
+    start:
+      command: /bin/logd-selftest --output
+      user: 1000

@@ -6,7 +6,7 @@ test-locales := $(filter-out $(initramfs-locales),$(user-mo-files))
 initramfs-deps := $(wildcard $(TOPDIR)/data/icons/*.svg) \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/%,$(wildcard $(TOPDIR)/user/*/*.xml)) \
 	$(initramfs-locales)
-test-programs := confd-selftest ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test
+test-programs := confd-selftest logd-selftest ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test
 ifeq ($(ARCH),arm64)
 test-programs += kexec-test kvm-test kvm-linux-test
 endif

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Boot product userspace with and without a resource archive."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -74,6 +75,21 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             receive(b'EARLY_SHELL_OK')
             send('busctl get /kernel/boot State')
             receive(b'"completed"')
+            units = {}
+            for unit_name in (() if degraded else ('core', 'kernel-boot', 'base', 'default')):
+                start = len(data)
+                request = json.dumps({'name': unit_name})
+                send(f"busctl --json call /system/esysmgr Get '{request}'; "
+                     f"printf 'EARLY_%s_DONE\\n' {unit_name}")
+                receive(f'EARLY_{unit_name}_DONE'.encode())
+                reply = re.sub(rb'\[[ \t]*[0-9]+\.[0-9]+\][ \t]+[A-Z]+:[^\r\n]*\r?\n',
+                               b'', data[start:])
+                replies = re.findall(rb'(?m)^\{"status":0,"value":.*', reply)
+                if not replies:
+                    raise RuntimeError(f'{unit_name}: missing manager reply')
+                units[unit_name] = json.loads(replies[-1])['value']
+                if units[unit_name]['status'] != 'started':
+                    raise RuntimeError(f'{unit_name}: unit has not started')
             send('poweroff')
             receive(b'Powering off')
             guest.wait(timeout=10)
@@ -98,22 +114,21 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             raise RuntimeError(f'{name}: degraded boot did not bypass the missing handshake')
         print(f'PASS {name}: missing CoreReady still reaches device probe completion and shell', flush=True)
         return
-    markers = ['init: starting', 'esysmgr: core: started', 'init core ready',
-               'kernel boot completed', 'esysmgr: base: started', 'esysmgr: default: started']
+    markers = ['init: starting', 'init core ready', 'kernel boot completed']
     positions = [text.index(marker) for marker in markers]
-    if positions[:3] != sorted(positions[:3]) or positions[4] >= positions[5]:
+    if positions != sorted(positions):
         raise RuntimeError(f'{name}: boot handshake order is wrong')
-    completed = int(re.search(r'kernel boot completed at ([0-9]+) ms', text)[1])
-    base = float(re.search(r'\[\s*([0-9.]+)\].*esysmgr: base: started', text)[1]) * 1000
-    if base < completed:
-        raise RuntimeError(f'{name}: base started before boot completion')
+    if ('core' not in units['kernel-boot']['deps']['requires'] or
+            'kernel-boot' not in units['base']['deps']['requires'] or
+            'base' not in units['default']['deps']['requires']):
+        raise RuntimeError(f'{name}: boot dependency chain is missing')
     if archive:
-        if not positions[2] < text.index('initrd at') < positions[3]:
+        if not positions[1] < text.index('initrd at') < positions[2]:
             raise RuntimeError(f'{name}: archive was unpacked outside the handshake')
     elif 'initrd at' in text:
         raise RuntimeError(f'{name}: unexpected archive')
     times = {}
-    for marker in ('init: starting', 'NOTICE: esysmgr: started', 'esysmgr: default: started'):
+    for marker in markers:
         match = re.search(r'\[\s*([0-9.]+)\].*' + re.escape(marker), text)
         if not match:
             raise RuntimeError(f'{name}: missing timestamp for {marker}')

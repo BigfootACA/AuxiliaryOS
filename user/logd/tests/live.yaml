@@ -1,0 +1,9 @@
+name: test-log-live
+type: service
+service:
+  mode: foreground
+  console: log
+  actions:
+    start:
+      command: /bin/logd-selftest --live
+      user: 1000
