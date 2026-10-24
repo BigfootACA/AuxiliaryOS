@@ -1,0 +1,596 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "dvfs-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdio.h>
+#include<libfdt.h>
+#include<kernel/core/log.h>
+#include<kernel/core/irq.h>
+#include<kernel/soc/devfreq.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
+#include<kernel/tests/selftest.h>
+#include"../../drivers/soc/cpu/cpufreq/cpufreq-domain.h"
+#include"../../drivers/thermal/core/thermal-core.h"
+
+#define LOW 100000000ULL
+#define MID 200000000ULL
+#define HIGH 400000000ULL
+
+static struct fixture{
+	uint64_t storage[2048];
+	fdt tree;
+	device dev,sensor_dev;
+	cpu cpus[2];
+	cpu*members[2];
+	cpufreq_domain*domain;
+	devfreq*df;
+	thermal_device sensor;
+	unsigned index,sets,df_sets,fail_next,gets,fail_get;
+	uint64_t df_rate,load;
+	int temp[2];
+	bool bad_context,fail_restart;
+}test;
+static unsigned passed,failed;
+static uint64_t compat_storage[2048];
+static fdt trees[2];
+static const char*zones_path;
+
+static bool check(bool good,const char*message){
+	if(good)passed++;
+	else{failed++;log_error("FAIL: %s",message);}
+	return good;
+}
+
+static void callback_context(void){
+	cpu*c=cpu_get_current();
+	if(!c||c->irq_frame||c->atomic_depth)test.bad_context=true;
+	else task_msleep(1);
+}
+
+static int cpu_get(cpufreq_domain*d,unsigned*index){
+	(void)d;
+	test.gets++;
+	if(test.fail_get&&!--test.fail_get)return EIO;
+	if(test.fail_restart&&!test.fail_next){test.fail_restart=false;return EIO;}
+	*index=test.index;
+	return 0;
+}
+
+static int cpu_set(cpufreq_domain*d,unsigned index){
+	(void)d;
+	callback_context();
+	if(test.fail_next){test.fail_next--;return EIO;}
+	test.index=index;test.sets++;
+	return 0;
+}
+
+static int device_target(devfreq*df,uint64_t freq){
+	(void)df;
+	callback_context();
+	if(test.fail_next){test.fail_next--;return EIO;}
+	test.df_rate=freq;test.df_sets++;
+	return 0;
+}
+
+static int device_rate(devfreq*df,uint64_t*freq){
+	(void)df;
+	*freq=test.df_rate;
+	return 0;
+}
+
+static int mock_status(devfreq*df,devfreq_dev_status*s){
+	(void)df;
+	*s=(devfreq_dev_status){__atomic_load_n(&test.load,__ATOMIC_RELAXED),100,test.df_rate};
+	return 0;
+}
+
+static int temperature(thermal_device*t,unsigned channel,int*temp){
+	(void)t;
+	*temp=__atomic_load_n(&test.temp[channel],__ATOMIC_RELAXED);
+	return 0;
+}
+
+static const cpufreq_domain_ops mock_cpu_ops={.get_driver_index=cpu_get,.set_driver_index=cpu_set};
+static const thermal_ops sensor_ops={.get_temp=temperature};
+static const cpufreq_opp opps[]={
+	{.frequency_hz=LOW,.driver_index=0},
+	{.frequency_hz=MID,.driver_index=1},
+	{.frequency_hz=HIGH,.driver_index=2},
+};
+static const uint64_t freqs[]={LOW,MID,HIGH};
+static const devfreq_dev_profile profile={
+	.freq_table=freqs,.max_state=ARRAY_SIZE(freqs),.polling_ms=10,
+	.target=device_target,.get_cur_freq=device_rate,.get_dev_status=mock_status,
+};
+
+static int node(const char*name,unsigned phandle){
+	int n=fdt_add_subnode(test.tree,0,name);
+	if(n<0||fdt_setprop_u32(test.tree,n,"phandle",phandle)||
+		fdt_setprop_u32(test.tree,n,"#cooling-cells",2))return -1;
+	return n;
+}
+
+static int zone(const char*name,unsigned sensor,unsigned cooling,unsigned trip){
+	int zones=fdt_path_offset(test.tree,zones_path);
+	int z=fdt_add_subnode(test.tree,zones,name),n,t,m;
+	fdt32_t sensors[]={cpu_to_fdt32(4),cpu_to_fdt32(sensor)};
+	fdt32_t map[]={cpu_to_fdt32(cooling),cpu_to_fdt32(THERMAL_NO_LIMIT),cpu_to_fdt32(THERMAL_NO_LIMIT)};
+	if(z<0||fdt_setprop(test.tree,z,"thermal-sensors",sensors,sizeof(sensors))||
+		fdt_setprop_u32(test.tree,z,"polling-delay",10)||
+		fdt_setprop_u32(test.tree,z,"polling-delay-passive",10))return EINVAL;
+	n=fdt_add_subnode(test.tree,z,"trips");
+	t=fdt_add_subnode(test.tree,n,"hot");
+	if(t<0||fdt_setprop_u32(test.tree,t,"phandle",trip)||
+		fdt_setprop_u32(test.tree,t,"temperature",80000)||
+		fdt_setprop_u32(test.tree,t,"hysteresis",5000)||
+		fdt_setprop_string(test.tree,t,"type","passive"))return EINVAL;
+	m=fdt_add_subnode(test.tree,z,"cooling-maps");
+	n=fdt_add_subnode(test.tree,m,"map");
+	if(n<0||fdt_setprop_u32(test.tree,n,"trip",trip)||
+		fdt_setprop(test.tree,n,"cooling-device",map,sizeof(map)))return EINVAL;
+	return 0;
+}
+
+static int setup(bool downstream){
+	int n,parent=0;
+	test.tree=downstream?compat_storage:test.storage;
+	trees[downstream]=test.tree;
+	zones_path=downstream?"/soc/thermal-zones":"/thermal-zones";
+	if(fdt_create_empty_tree(test.tree,sizeof(test.storage)))return EINVAL;
+	if(node("cpu0",1)<0||node("cpu1",2)<0||node("device",3)<0)return EINVAL;
+	n=fdt_add_subnode(test.tree,0,"sensor");
+	if(n<0||fdt_setprop_u32(test.tree,n,"phandle",4)||
+		fdt_setprop_u32(test.tree,n,"#thermal-sensor-cells",1))return EINVAL;
+	if(downstream&&(parent=fdt_add_subnode(test.tree,0,"soc"))<0)return EINVAL;
+	if(fdt_add_subnode(test.tree,parent,"thermal-zones")<0||
+		zone("cpu",0,2,5)||zone("device",1,3,6))return EINVAL;
+	for(unsigned i=0;i<2;i++){
+		test.cpus[i].of=(of_node){.fdt=&trees[downstream],.node=fdt_node_offset_by_phandle(test.tree,i+1)};
+		test.cpus[i].index=ARRAY_SIZE(cpus_virt_map)-1-i;
+		test.members[i]=&test.cpus[i];
+	}
+	test.dev.of=(of_node){.fdt=&trees[downstream],.node=fdt_node_offset_by_phandle(test.tree,3)};
+	strlcpy(test.dev.id,"dvfs-test",sizeof(test.dev.id));
+	test.sensor_dev.of=(of_node){.fdt=&trees[downstream],.node=fdt_node_offset_by_phandle(test.tree,4)};
+	test.temp[0]=test.temp[1]=20000;
+	test.sensor=(thermal_device){.name="dvfs-test-sensor",.dev=&test.sensor_dev,
+		.ops=&sensor_ops,.channels=2};
+	cpufreq_domain_config config={.name="dvfs-test",.dev=&test.dev,.cpus=test.members,
+		.cpu_count=2,.opps=opps,.opp_count=ARRAY_SIZE(opps),.ops=&mock_cpu_ops};
+	test.domain=cpufreq_domain_register(&config);
+	if(!test.domain)return errno?:EIO;
+	test.df_rate=LOW;
+	test.df=devfreq_add_device(&test.dev,&profile,"performance",&test);
+	return test.df?0:(errno?:EIO);
+}
+
+static uint64_t cpu_rate(void){
+	uint64_t freq=0;
+	(void)cpufreq_domain_get_rate(test.domain,&freq);
+	return freq;
+}
+
+static int write_property(const char*path,const char*name,const char*str,int64_t value){
+	ipcbus_writer w;
+	uint64_t buf[16];
+	const void*data;
+	size_t len;
+	int32_t status;
+	int r;
+	ipcbus_writer_init(&w,buf,sizeof(buf));
+	if(str)ipcbus_write_string(&w,str);
+	else ipcbus_write_int(&w,value);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kproperty_write(path,name,data,len,0,&status);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static bool property_is(const char*path,const char*name,const char*str,int64_t value){
+	uint64_t buf[32];
+	size_t len;
+	int64_t read;
+	const char*s;
+	if(ipcbus_kproperty_get(path,name,buf,sizeof(buf),&len,NULL))return false;
+	ipcbus_view v=ipcbus_view_root(buf,len,NULL);
+	if(str)return (s=ipcbus_view_string(v,NULL))&&!strcmp(s,str);
+	return ipcbus_view_int(v,&read)&&read==value;
+}
+
+static void cpu_tests(void){
+	cpufreq_domain*d=test.domain;
+	cpufreq_policy p;
+	thermal_cooling_device*c0=cpufreq_cooling_device(d,0),*c1=cpufreq_cooling_device(d,1);
+	check(!cpufreq_policy_get(d,&p)&&!strcmp(p.governor->name,"schedutil"),
+		"CPU defaults to the schedutil governor");
+	check(!cpufreq_set_governor(d,"performance")&&cpu_rate()==HIGH,"CPU performance selects maximum");
+	check(!cpufreq_set_governor(d,"powersave")&&cpu_rate()==LOW,"CPU powersave selects minimum");
+	check(cpufreq_set_governor(d,"invalid")==EINVAL,"CPU rejects unknown governor");
+	check(!cpufreq_set_limits(d,LOW+1,HIGH-1)&&cpu_rate()==MID,"CPU resolves bounds inward to OPPs");
+	check(cpufreq_set_limits(d,MID+1,HIGH-1)==ERANGE,"CPU rejects an empty OPP interval");
+	check(!cpufreq_set_limits(d,LOW,HIGH)&&!cpufreq_set_governor(d,"performance"),"CPU restores full range");
+	check(!thermal_cooling_set_cur_state(c0,1)&&cpu_rate()==MID,"CPU thermal state caps maximum");
+	check(!cpufreq_set_limits(d,HIGH,HIGH)&&cpu_rate()==MID,"CPU cooling overrides user minimum");
+	check(!thermal_cooling_set_cur_state(c1,2)&&cpu_rate()==LOW,"shared CPU domain uses strongest cooling request");
+	check(!thermal_cooling_set_cur_state(c0,0)&&cpu_rate()==LOW,"releasing one CPU map preserves another cap");
+	check(cpufreq_domain_set_opp(d,2)==ERANGE&&!cpufreq_domain_set_rate(d,HIGH)&&cpu_rate()==LOW,
+		"direct CPU requests cannot bypass cooling");
+	check(!thermal_cooling_set_cur_state(c1,0)&&cpu_rate()==HIGH,"CPU cooling release restores requested limits");
+	check(thermal_cooling_set_cur_state(c0,3)==ERANGE,"CPU rejects invalid cooling state");
+	check(!cpufreq_set_limits(d,LOW,HIGH)&&!cpufreq_set_governor(d,"powersave"),"CPU prepares transition failure");
+	test.fail_next=1;
+	check(cpufreq_set_governor(d,"performance")==EIO&&cpu_rate()==LOW,"CPU transition failure rolls back governor and rate");
+	cpufreq_policy_get(d,&p);
+	check(!strcmp(p.governor->name,"powersave"),"failed CPU switch preserves governor");
+	test.fail_next=2;test.fail_restart=true;
+	check(cpufreq_set_governor(d,"performance")==EIO&&
+		!cpufreq_policy_get(d,&p)&&!strcmp(p.governor->name,"powersave")&&cpu_rate()==LOW,
+		"failed governor rollback leaves the policy in powersave");
+	check(!cpufreq_set_governor(d,"schedutil"),"CPU starts schedutil worker");
+	unsigned gets=test.gets;
+	task_msleep(100);
+	log_info("schedutil idle: %u firmware reads in 100 ms",test.gets-gets);
+	check(!delayed_work_pending(&d->policy_work)&&test.gets==gets,
+		"idle CPU domain has no periodically armed governor work");
+	uint64_t queued=d->policy_queued;
+	cpufreq_sched_update(test.members[0]);
+	flush_delayed_work(&d->policy_work);
+	check(d->policy_queued>queued&&!delayed_work_pending(&d->policy_work),
+		"a busy scheduler update restarts one rate-limited governor job");
+	cancel_delayed_work_sync(&d->policy_work);
+	mutex_lock_uninterruptible(&d->lock);
+	d->samples[0]=(sugov_cpu){0};d->samples[1]=(sugov_cpu){.util=512};
+	d->policy.last_update=100;
+	check(!sugov_update_shared(&d->policy,120)&&d->policy.cur==LOW,
+		"half-busy CPU at low OPP scales from current frequency");
+	check(!d->policy.governor->limits(&d->policy)&&d->policy.cur==LOW,
+		"schedutil limits use current frequency for half-busy load");
+	d->samples[1].util=1024;
+	check(!sugov_update_shared(&d->policy,139)&&d->policy.cur==LOW,
+		"schedutil rate limit holds the low OPP");
+	check(!sugov_update_shared(&d->policy,140)&&d->policy.cur==MID,
+		"schedutil headroom raises a fully busy low OPP by one step");
+	check(!sugov_update_shared(&d->policy,160)&&d->policy.cur==HIGH,
+		"schedutil ramps again from the new current OPP");
+	check(!cpufreq_set_opp_locked(d,0),"reset low OPP for synthetic shared load");
+	d->samples[0]=(sugov_cpu){0};d->samples[1]=(sugov_cpu){0};
+	d->policy.last_update=100;
+	sugov_update_single(&d->samples[0],100,0);
+	sugov_update_single(&d->samples[1],100,0);
+	for(unsigned i=1;i<=8;i++){
+		sugov_update_single(&d->samples[0],100+i*20,0);
+		sugov_update_single(&d->samples[1],100+i*20,i*20);
+		(void)sugov_update_shared(&d->policy,100+i*20);
+	}
+	check(d->policy.cur==HIGH,"schedutil follows busy load on a shared CPU member");
+	for(unsigned i=1;i<=8;i++)sugov_update_single(&d->samples[1],260+i*20,160);
+	unsigned sets=test.sets;
+	(void)sugov_update_shared(&d->policy,261);
+	check(test.sets==sets&&d->policy.cur==HIGH,"schedutil suppresses changes inside rate limit");
+	(void)sugov_update_shared(&d->policy,420);
+	check(d->policy.cur==LOW,"schedutil decays to minimum on idle load");
+	mutex_unlock(&d->lock);
+	check(!cpufreq_set_limits(d,MID,HIGH)&&cpu_rate()==MID,
+		"schedutil limits clamp idle load to the new minimum");
+	mutex_lock_uninterruptible(&d->lock);
+	d->samples[1].util=1024;
+	mutex_unlock(&d->lock);
+	check(!cpufreq_set_limits(d,LOW,LOW)&&cpu_rate()==LOW,
+		"schedutil limits clamp busy headroom to the new maximum");
+	check(!cpufreq_set_limits(d,LOW,HIGH)&&cpu_rate()==MID,
+		"schedutil limits ramp from current OPP when the cap is released");
+	check(!cpufreq_set_governor(d,"performance"),"CPU stops schedutil cleanly");
+	uint64_t now,busy,later,used;
+	cpu*c=cpu_get_current();
+	check(sched_cpu_busy_time(c->index,&now,&busy),"scheduler provides a busy-time snapshot");
+	task_msleep(30);
+	check(sched_cpu_busy_time(c->index,&later,&used)&&later>=now&&used>=busy&&used-busy<=later-now,
+		"scheduler busy accounting is monotonic and bounded by elapsed time");
+}
+
+static void bus_tests(void){
+	const char*paths[]={cpufreq_policy_path(test.domain),devfreq_path(test.df)};
+	for(unsigned i=0;i<2;i++){
+		const char*p=paths[i];
+		check(!write_property(p,"Governor","powersave",0)&&property_is(p,"Governor","powersave",0),"IPCBUS governor write round trip");
+		check(property_is(p,"CurFreq",NULL,LOW),"IPCBUS publishes current rate");
+		check(!write_property(p,"MinFreq",NULL,MID)&&property_is(p,"MinFreq",NULL,MID)&&property_is(p,"CurFreq",NULL,MID),"IPCBUS minimum write updates policy and frequency");
+		check(!write_property(p,"MaxFreq",NULL,MID)&&property_is(p,"MaxFreq",NULL,MID),"IPCBUS maximum write round trip");
+		check(write_property(p,"MaxFreq",NULL,LOW)==ERANGE&&property_is(p,"MaxFreq",NULL,MID),"IPCBUS rejects inconsistent limits without changing value");
+		check(write_property(p,"CurFreq",NULL,HIGH)==EACCES,"IPCBUS current rate is read only");
+		check(write_property(p,"Governor","unknown",0)==EINVAL&&property_is(p,"Governor","powersave",0),"IPCBUS rejects unknown governor");
+		check(write_property(p,"MinFreq","bad",0)==EINVAL,"IPCBUS rejects wrong property type");
+		check(property_is(p,"AvailableGovernors",i?"performance powersave simple_ondemand":"performance powersave schedutil",0),"IPCBUS lists available governors");
+		check(!write_property(p,"MinFreq",NULL,LOW)&&!write_property(p,"MaxFreq",NULL,HIGH)&&
+			!write_property(p,"Governor","performance",0),"IPCBUS restores policy");
+	}
+}
+
+static bool wait_device(uint64_t rate){
+	for(unsigned i=0;i<100;i++){
+		dvfs_status s;
+		devfreq_get_status(test.df,&s);
+		if(s.cur==rate)return true;
+		task_msleep(10);
+	}
+	return false;
+}
+
+static void device_tests(void){
+	devfreq*df=test.df;
+	thermal_cooling_device*c=devfreq_cooling_device(df);
+	check(devfreq_get_drvdata(df)==&test,"devfreq retains driver data");
+	check(!devfreq_set_governor(df,"powersave")&&wait_device(LOW),"devfreq powersave selects minimum");
+	check(!devfreq_set_governor(df,"performance")&&wait_device(HIGH),"devfreq performance selects maximum");
+	check(!thermal_cooling_set_cur_state(c,1)&&wait_device(MID),"devfreq cooling caps maximum");
+	check(!devfreq_set_limits(df,HIGH,HIGH)&&wait_device(MID),"devfreq cooling overrides user minimum");
+	check(!thermal_cooling_set_cur_state(c,0)&&wait_device(HIGH),"devfreq cooling release restores limits");
+	check(!devfreq_set_limits(df,LOW,HIGH)&&!devfreq_set_governor(df,"powersave"),"devfreq restores full range");
+	test.fail_next=1;
+	check(devfreq_set_governor(df,"performance")==EIO&&wait_device(LOW),"devfreq failed target preserves frequency");
+	__atomic_store_n(&test.load,100,__ATOMIC_RELAXED);
+	check(!devfreq_set_governor(df,"simple_ondemand")&&wait_device(HIGH),"devfreq ondemand raises rate for busy load");
+	__atomic_store_n(&test.load,0,__ATOMIC_RELAXED);
+	check(wait_device(LOW),"devfreq delayed polling lowers rate for idle load");
+	__atomic_store_n(&test.load,100,__ATOMIC_RELAXED);
+	check(wait_device(HIGH),"devfreq delayed polling raises rate again");
+	check(!thermal_cooling_set_cur_state(c,2)&&wait_device(LOW),"ondemand respects thermal ceiling");
+	check(!thermal_cooling_set_cur_state(c,0)&&wait_device(HIGH),"ondemand recovers after cooling release");
+	check(!devfreq_set_governor(df,"performance"),"devfreq stops polling on governor switch");
+}
+
+static bool wait_cooling(uint64_t cpu_freq,uint64_t device_freq){
+	for(unsigned i=0;i<100;i++){
+		dvfs_status s;
+		devfreq_get_status(test.df,&s);
+		if(cpu_rate()==cpu_freq&&s.cur==device_freq)return true;
+		task_msleep(10);
+	}
+	return false;
+}
+
+static void thermal_tests(void){
+	if(!check(!thermal_device_register(&test.sensor),"thermal registers sensor and binds DT maps"))return;
+	__atomic_store_n(&test.temp[0],90000,__ATOMIC_RELAXED);
+	__atomic_store_n(&test.temp[1],90000,__ATOMIC_RELAXED);
+	check(wait_cooling(LOW,LOW),"DT cooling maps throttle CPU and devfreq through thermal polling");
+	__atomic_store_n(&test.temp[0],78000,__ATOMIC_RELAXED);
+	__atomic_store_n(&test.temp[1],78000,__ATOMIC_RELAXED);
+	task_msleep(50);
+	check(cpu_rate()==LOW&&wait_device(LOW),"thermal hysteresis retains cooling below trip temperature");
+	__atomic_store_n(&test.temp[0],20000,__ATOMIC_RELAXED);
+	__atomic_store_n(&test.temp[1],20000,__ATOMIC_RELAXED);
+	check(wait_cooling(HIGH,HIGH),"DT cooling maps release both frequency ceilings");
+	check(!thermal_device_unregister(&test.sensor),"thermal sensor removal stops and unbinds polling");
+}
+
+#define SLOW_ZONES 8U
+static struct{
+	uint64_t storage[2][2048];
+	fdt tree,trees[2];
+	device dev[SLOW_ZONES];
+	thermal_device sensor[SLOW_ZONES];
+	thermal_cooling_device cooling[SLOW_ZONES];
+	char names[SLOW_ZONES][32],cooling_names[SLOW_ZONES][32];
+	unsigned reads[SLOW_ZONES],done,state[SLOW_ZONES];
+	bool fail;
+}slow;
+
+static int slow_temperature(thermal_device*t,unsigned channel,int*temp){
+	(void)t;
+	__atomic_add_fetch(&slow.reads[channel],1U,__ATOMIC_RELEASE);
+	if(!channel&&__atomic_load_n(&slow.fail,__ATOMIC_ACQUIRE)){
+		task_msleep(500);
+		__atomic_add_fetch(&slow.done,1U,__ATOMIC_RELEASE);
+		return ETIMEDOUT;
+	}
+	*temp=20000;
+	return 0;
+}
+
+static int slow_max(thermal_cooling_device*c,unsigned*state){
+	(void)c;
+	*state=3;
+	return 0;
+}
+
+static int slow_current(thermal_cooling_device*c,unsigned*state){
+	*state=*(unsigned*)c->private;
+	return 0;
+}
+
+static int slow_set(thermal_cooling_device*c,unsigned state){
+	*(unsigned*)c->private=state;
+	return 0;
+}
+
+static const thermal_ops slow_sensor_ops={.get_temp=slow_temperature};
+static const thermal_cooling_device_ops slow_cooling_ops={
+	.get_max_state=slow_max,.get_cur_state=slow_current,.set_cur_state=slow_set,
+};
+
+static int slow_setup(bool downstream){
+	int parent=0,zones,n,z,trips,trip;
+	char name[32];
+	slow.tree=slow.storage[downstream];
+	slow.trees[downstream]=slow.tree;
+	memset(slow.reads,0,sizeof(slow.reads));
+	slow.done=0;
+	if(fdt_create_empty_tree(slow.tree,sizeof(slow.storage[0])))return EINVAL;
+	for(unsigned i=0;i<SLOW_ZONES;i++){
+		snprintf(slow.names[i],sizeof(slow.names[i]),"thermal-slow-%u",i);
+		snprintf(slow.cooling_names[i],sizeof(slow.cooling_names[i]),"thermal-slow-cooling-%u",i);
+		n=fdt_add_subnode(slow.tree,0,slow.names[i]);
+		if(n<0||fdt_setprop_u32(slow.tree,n,"phandle",i+1)||
+			fdt_setprop_u32(slow.tree,n,"#thermal-sensor-cells",1)||
+			fdt_setprop_u32(slow.tree,n,"#cooling-cells",2))return EINVAL;
+	}
+	if(downstream&&(parent=fdt_add_subnode(slow.tree,0,"soc"))<0)return EINVAL;
+	zones=fdt_add_subnode(slow.tree,parent,"thermal-zones");
+	if(zones<0)return EINVAL;
+	for(unsigned i=0;i<SLOW_ZONES;i++){
+		fdt32_t sensor[]={cpu_to_fdt32(i+1),cpu_to_fdt32(i)};
+		snprintf(name,sizeof(name),"zone-%u",i);
+		z=fdt_add_subnode(slow.tree,zones,name);
+		if(z<0||fdt_setprop(slow.tree,z,"thermal-sensors",sensor,sizeof(sensor))||
+			fdt_setprop_u32(slow.tree,z,"polling-delay",10))return EINVAL;
+		trips=fdt_add_subnode(slow.tree,z,"trips");
+		trip=fdt_add_subnode(slow.tree,trips,"hot");
+		if(trip<0||fdt_setprop_u32(slow.tree,trip,"temperature",80000)||
+			fdt_setprop_string(slow.tree,trip,"type","passive"))return EINVAL;
+	}
+	for(unsigned i=0;i<SLOW_ZONES;i++){
+		slow.dev[i].of=(of_node){.fdt=&slow.trees[downstream],.node=fdt_node_offset_by_phandle(slow.tree,i+1)};
+		slow.sensor[i]=(thermal_device){.name=slow.names[i],.dev=&slow.dev[i],
+			.ops=&slow_sensor_ops,.channel_base=i,.channels=1};
+		slow.cooling[i]=(thermal_cooling_device){.name=slow.cooling_names[i],.dev=&slow.dev[i],
+			.ops=&slow_cooling_ops,.private=&slow.state[i]};
+	}
+	return 0;
+}
+
+static bool wait_count(unsigned*value,unsigned count,unsigned timeout){
+	uint64_t until=timer_read_milliseconds()+timeout;
+	do{
+		if(__atomic_load_n(value,__ATOMIC_ACQUIRE)>=count)return true;
+		task_msleep(1);
+	}while(timer_read_milliseconds()<until);
+	return false;
+}
+
+static void thermal_slow_tests(bool downstream){
+	uint64_t start,elapsed,maximum=0;
+	unsigned healthy,reads;
+	if(!check(!slow_setup(downstream),"build slow sensor thermal zones"))return;
+	__atomic_store_n(&slow.fail,true,__ATOMIC_RELEASE);
+	if(!check(!thermal_device_register(&slow.sensor[0]),"register blocking thermal sensor"))return;
+	if(!check(wait_count(&slow.reads[0],1,2000),"fake sensor starts a 500 ms read"))goto out;
+	start=timer_read_milliseconds();
+	for(unsigned i=1;i<SLOW_ZONES;i++){
+		uint64_t at=timer_read_milliseconds();
+		check(!thermal_device_register(&slow.sensor[i]),"register another zone during a blocked read");
+		maximum=MAX(maximum,timer_read_milliseconds()-at);
+	}
+	for(unsigned i=0;i<SLOW_ZONES;i++){
+		uint64_t at=timer_read_milliseconds();
+		check(!thermal_cooling_device_register(&slow.cooling[i]),"register cooling during a blocked read");
+		maximum=MAX(maximum,timer_read_milliseconds()-at);
+	}
+	elapsed=timer_read_milliseconds()-start;
+	log_info("thermal registration: %u zones, total %llu ms, max %llu ms (%s)",
+		SLOW_ZONES,(unsigned long long)elapsed,(unsigned long long)maximum,downstream?"downstream":"mainline");
+	check(elapsed<250&&maximum<250&&!__atomic_load_n(&slow.done,__ATOMIC_ACQUIRE),
+		"zone and cooling registration never wait for an active sensor read");
+	if(!check(wait_count(&slow.done,2,5000),"failing sensor retries after its initial backoff"))goto out;
+	healthy=__atomic_load_n(&slow.reads[1],__ATOMIC_ACQUIRE);
+	reads=__atomic_load_n(&slow.reads[0],__ATOMIC_ACQUIRE);
+	task_msleep(300);
+	check(__atomic_load_n(&slow.reads[0],__ATOMIC_ACQUIRE)==reads&&
+		__atomic_load_n(&slow.reads[1],__ATOMIC_ACQUIRE)>healthy,
+		"failed zone backs off while healthy zones continue polling");
+	__atomic_store_n(&slow.fail,false,__ATOMIC_RELEASE);
+	check(wait_count(&slow.reads[0],reads+2,4000),"recovered sensor clears backoff and resumes normal polling");
+out:
+	__atomic_store_n(&slow.fail,false,__ATOMIC_RELEASE);
+	for(unsigned i=0;i<SLOW_ZONES;i++){
+		if(slow.cooling[i].registered)check(!thermal_cooling_device_unregister(&slow.cooling[i]),"remove slow-test cooling");
+		if(slow.sensor[i].registered)check(!thermal_device_unregister(&slow.sensor[i]),"remove slow-test sensor");
+	}
+}
+
+static void atomic_tests(void){
+	uintn_t flags=irq_save();
+	int a=cpufreq_set_governor(test.domain,"powersave");
+	int b=cpufreq_domain_set_rate(test.domain,LOW);
+	int c=devfreq_set_governor(test.df,"powersave");
+	int d=devfreq_update(test.df);
+	irq_restore(flags);
+	check(a==EWOULDBLOCK&&b==EWOULDBLOCK&&c==EWOULDBLOCK&&d==EWOULDBLOCK,
+		"atomic callers cannot issue sleeping frequency transitions");
+}
+
+static void init_failure_tests(unsigned id){
+	cpufreq_domain_config config={.name="dvfs-fail-test",.dev=&test.dev,.cpus=test.members,
+		.cpu_count=2,.opps=opps,.opp_count=ARRAY_SIZE(opps),.ops=&mock_cpu_ops};
+	char path[64];
+	uint64_t buf[16];
+	size_t len;
+	unsigned count=0;
+	test.fail_get=2;
+	test.domain=cpufreq_domain_register(&config);
+	check(!test.domain&&errno==EIO,"late governor start failure aborts policy registration");
+	if(test.domain){(void)cpufreq_domain_unregister(test.domain);test.domain=NULL;return;}
+	cpufreq_domain*d=cpufreq_domain_acquire_cpu(test.members[0]);
+	check(!d,"failed policy leaves no CPU domain reference");
+	cpufreq_domain_release_cpu(d);
+	snprintf(path,sizeof(path),"/kernel/cpufreq/policy%u",id);
+	check(ipcbus_kproperty_get(path,"Governor",buf,sizeof(buf),&len,NULL)==ENOENT,
+		"failed policy removes its published properties");
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	for(thermal_cooling_device*c=thermal_cooling_devices;c;c=c->next)
+		for(unsigned i=0;i<2;i++)
+			if(thermal_same_provider(c->dev,test.tree,test.cpus[i].of.node))count++;
+	mutex_unlock(&thermal_registry_lock);
+	check(!count,"failed policy unregisters every cooling device");
+}
+
+static void boost_tests(void){
+	cpufreq_opp table[]={
+		{.frequency_hz=LOW,.driver_index=0},
+		{.frequency_hz=MID,.driver_index=1},
+		{.frequency_hz=HIGH,.driver_index=2},
+		{.frequency_hz=600000000,.driver_index=3,.boost=true},
+	};
+	cpufreq_domain_config config={.name="dvfs-boost-test",.dev=&test.dev,.cpus=test.members,
+		.cpu_count=2,.opps=table,.opp_count=ARRAY_SIZE(table),.ops=&mock_cpu_ops};
+	test.domain=cpufreq_domain_register(&config);
+	if(!check(test.domain!=NULL,"CPU domain can register again after removal"))return;
+	cpufreq_domain*d=test.domain;
+	thermal_cooling_device*c=cpufreq_cooling_device(d,0);
+	check(!cpufreq_set_governor(d,"performance")&&cpu_rate()==HIGH,"disabled boost is excluded from policy maximum");
+	check(!cpufreq_domain_enable_boost(d,true)&&cpu_rate()==600000000,"enabling boost updates policy limits");
+	check(!thermal_cooling_set_cur_state(c,2)&&cpu_rate()==MID,"cooling limits boost-enabled domain");
+	check(!cpufreq_domain_enable_boost(d,false)&&cpu_rate()==MID,"disabling boost preserves thermal ceiling");
+	check(!thermal_cooling_set_cur_state(c,0)&&cpu_rate()==HIGH,"cooling release excludes disabled boost");
+	check(!cpufreq_domain_unregister(d),"remove boost test domain");
+	test.domain=NULL;
+}
+
+static int dvfs_selftest(void){
+	char cpu_path[64],df_path[64];
+	unsigned id=0;
+	uint64_t buf[16];
+	size_t len;
+	passed=failed=0;
+	if(!check(!setup(false),"register fake CPU domain and devfreq device"))goto out;
+	cpu_tests();bus_tests();device_tests();thermal_tests();atomic_tests();
+	check(!test.bad_context,"sleeping driver callbacks always run in task context");
+	strlcpy(cpu_path,cpufreq_policy_path(test.domain),sizeof(cpu_path));
+	id=(unsigned)strtoul(cpu_path+strlen("/kernel/cpufreq/policy"),NULL,10);
+	strlcpy(df_path,devfreq_path(test.df),sizeof(df_path));
+	check(!cpufreq_set_governor(test.domain,"schedutil")&&!devfreq_set_governor(test.df,"simple_ondemand"),"arm both workers before unregister");
+	check(!devfreq_remove_device(test.df),"remove devfreq with pending polling");test.df=NULL;
+	check(!cpufreq_domain_unregister(test.domain),"remove CPU domain with pending schedutil work");test.domain=NULL;
+	check(ipcbus_kproperty_get(cpu_path,"Governor",buf,sizeof(buf),&len,NULL)==ENOENT&&
+		ipcbus_kproperty_get(df_path,"Governor",buf,sizeof(buf),&len,NULL)==ENOENT,"unregister removes IPCBUS properties");
+	task_msleep(40);
+	init_failure_tests(id+1);
+	boost_tests();
+	if(check(!setup(true),"register providers for downstream thermal-zone placement")){
+		check(!cpufreq_set_governor(test.domain,"performance"),"prepare downstream CPU policy");
+		thermal_tests();
+	}
+out:
+	if(test.sensor.registered)(void)thermal_device_unregister(&test.sensor);
+	if(test.df)(void)devfreq_remove_device(test.df);
+	if(test.domain)(void)cpufreq_domain_unregister(test.domain);
+	thermal_slow_tests(false);
+	thermal_slow_tests(true);
+	log_info("DVFS self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(dvfs,"dvfs","DVFS self test",dvfs_selftest,SELFTEST_DEFAULT);

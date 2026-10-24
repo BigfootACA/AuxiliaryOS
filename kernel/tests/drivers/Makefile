@@ -109,3 +109,5 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-command-selfte
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/device-opp-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-perf-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/clock-idle-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dvfs-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scmi-cpufreq-selftest.c.o

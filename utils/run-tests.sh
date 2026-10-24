@@ -371,6 +371,16 @@ FULL="mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_
 # several emulated CPUs. It also fails before the multi-minute userspace boot.
 run_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
 
+for cpus in 1 4;do
+	run_case "dvfs-smp$cpus" "$cpus" yes "loglevel=6 driver_selftest=dvfs,scmi-cpufreq kernel_only_test"
+	expect_in "dvfs-smp$cpus" "$LOGDIR/dvfs-smp$cpus.log" \
+		'DVFS self test done: [1-9][0-9]* passed, 0 failed' \
+		"DVFS governors, cooling maps and IPCBUS properties pass"
+	expect_in "dvfs-smp$cpus" "$LOGDIR/dvfs-smp$cpus.log" \
+		'SCMI cpufreq self test done: [1-9][0-9]* passed, 0 failed' \
+		"SCMI CPU domains support both DT bindings and firmware level formats"
+done
+
 # Exercise the 2D virtio-gpu control queue, resource backing, scanout and
 # initial damage upload without requiring a host windowing backend.
 run_case "virtio-gpu" 1 yes "loglevel=6 kernel_only_test" gpu
