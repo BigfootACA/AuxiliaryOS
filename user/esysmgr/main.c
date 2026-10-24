@@ -106,11 +106,29 @@ static void test_failed(const char*why){
 	shutdown_begin(SHUTDOWN_POWEROFF);
 }
 
+static void boot_completed(mgr_timer*t){
+	(void)t;
+	reload();
+	if(ktest_boot)start_group("ktest");
+	else{
+		bus_sync_activators();
+		start_group("default");
+		if(test_mode&&!unit_find("esysmgr-test"))test_failed("no esysmgr-test");
+		else if(test_mode)start_group("esysmgr-test");
+	}
+}
+
 // in a test, the end of esysmgr-test is the end of the system
 static void on_change(unit*u){
 	static mgr_timer end={.fn=test_done};
+	static mgr_timer boot={.fn=boot_completed};
 	static bool ended;
+	static bool booted;
 	if(bus_hook)bus_hook(u);
+	if(!booted&&!strcmp(u->name,"kernel-boot")&&u->status==STAT_STARTED){
+		booted=true;
+		timer_arm_in(&boot,0);
+	}
 	// a test boot ends with its test, and esysmgr with the test's status
 	if(ktest_boot&&!ended&&!strcmp(u->name,"ktest-run")&&(u->status==STAT_STARTED||u->status==STAT_STOPPED)){
 		int code=service_exit_code(u);
@@ -154,7 +172,6 @@ static void setup(void){
 	struct stat st;
 	umask(022);
 	(void)mkdir("/run",0755);
-	if(mount("tmpfs","/run","tmpfs",MS_NOSUID|MS_NODEV,NULL)<0)mgr_log(LOG_WARN,"cannot mount /run: %s",strerror(errno));
 	(void)mkdir("/run/esysmgr",0755);
 	(void)mkdir_p("/var/lib/esysmgr",0755);
 	// everyone's and sticky, however it was made: the umask would take those bits from a new one
@@ -284,14 +301,10 @@ int main(int argc,char**argv){
 		if(!unit_find("ktest-run")){
 			printf("esysmgr: no ktest-run unit to run %s\n",argv[1]);
 			shutdown_exit(1);
-		}else start_group("ktest");
+		}else start_group("kernel-boot");
 	}else{
-		bus_sync_activators();
 		mgr_log(LOG_NOTICE,"started, %zu units",units.count);
-		start_group("default");
-		// a test that did not load fails now, rather than when whoever waits for it gives up
-		if(test_mode&&!unit_find("esysmgr-test"))test_failed("no esysmgr-test");
-		else if(test_mode)start_group("esysmgr-test");
+		start_group("kernel-boot");
 	}
 	for(;;)loop_run_once(-1);
 }

@@ -6,7 +6,7 @@ cd "$TOPDIR"
 BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
 KERNEL_IMAGE="${KERNEL_IMAGE:-$BUILD_DIR/kernel.kern}"
-BASE_INITRAMFS="${BASE_INITRAMFS:-$BUILD_DIR/initramfs.cpio}"
+BASE_INITRAMFS="${BASE_INITRAMFS:-$BUILD_DIR/test-initramfs.cpio}"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-map-bench.XXXXXX")"
 source utils/qemu-test-cleanup.sh
 printf 'EFI map benchmark logs: %s\n' "$LOGDIR"

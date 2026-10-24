@@ -20,7 +20,7 @@ if [ "${PREBUILT:-0}" != 1 ];then
 	build_cpu_set="$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:8])))')"
 	taskset -c "$build_cpu_set" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j8 \
-		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" \
+		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" \
 		"$BUILD_DIR/utils/kvm-abi-linux" "$BUILD_DIR/utils/kvm-abi-repo" >"$LOGDIR/build.log" 2>&1 || {
 		tail -n 45 "$LOGDIR/build.log"
 		exit 1
@@ -31,7 +31,7 @@ fi
 diff -u "$LOGDIR/linux-abi.txt" "$LOGDIR/repo-abi.txt"
 printf '%s\n' 'PASS: installed Linux and repository KVM ABI layouts/numbers agree'
 mkdir -p "$LOGDIR/initramfs"
-(cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
+(cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 cp "$BUILD_DIR/user/kvm-test.stripped.elf" "$LOGDIR/initramfs/init"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
 

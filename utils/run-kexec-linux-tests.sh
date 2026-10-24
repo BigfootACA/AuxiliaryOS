@@ -26,9 +26,9 @@ case "$BUILD_JOBS" in [1-8]);; *)echo 'BUILD_JOBS must be between 1 and 8' >&2;e
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	O="$BUILD_DIR" BUILD_JOBS="$BUILD_JOBS" bash utils/build-linux-efi.sh
 	TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
-		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j"$BUILD_JOBS" kernel.kern initramfs.cpio
+		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j"$BUILD_JOBS" kernel.kern test-initramfs.cpio
 fi
-for artifact in kernel.kern kernel.elf initramfs.cpio linux-efi-build/arch/arm64/boot/Image linux-efi-initramfs.cpio;do
+for artifact in kernel.kern kernel.elf test-initramfs.cpio linux-efi-build/arch/arm64/boot/Image linux-efi-initramfs.cpio;do
 	test -s "$BUILD_DIR/$artifact"
 done
 LOGDIR="$(mktemp -d "$BUILD_DIR/kexec-linux.XXXXXX")"
@@ -48,7 +48,7 @@ run_case(){
 	local api="$1" cpus="$2" topology="$3"
 	local directory="$LOGDIR/$api-smp$cpus-$topology"
 	mkdir -p "$directory/initramfs/kexec"
-	(cd "$directory/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
+	(cd "$directory/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 	cp "$BUILD_DIR/linux-efi-build/arch/arm64/boot/Image" "$directory/initramfs/kexec/Image"
 	cp "$BUILD_DIR/linux-efi-initramfs.cpio" "$directory/initramfs/kexec/initramfs.cpio"
 	printf '%s\n' 'not-a-Linux-Image' >"$directory/initramfs/kexec/bad-image"

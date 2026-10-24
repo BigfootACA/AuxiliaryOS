@@ -22,7 +22,7 @@ printf 'Scheduler handoff logs: %s\n' "$LOGDIR"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	if ! TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
-		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" >"$LOGDIR/build.log" 2>&1;then
+		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" >"$LOGDIR/build.log" 2>&1;then
 		tail -n 40 "$LOGDIR/build.log"
 		exit 1
 	fi
@@ -38,7 +38,7 @@ for cpus in 1 4;do
 	if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then debugger+=(-S);fi
 	result=0
 	timeout 90 "$QEMU" "${machine[@]}" "${debugger[@]}" -dtb "$case_dir/dtb.dtb" \
-		-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/initramfs.cpio" \
+		-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append 'loglevel=6 driver_selftest=sched-handoff handoff_scheduler_test kernel_only_test' \
 		-serial "file:$case_dir/serial.log" >"$case_dir/qemu.log" 2>&1 || result=$?
 	if [ "$result" != 0 ]||grep -aEq 'PANIC|FAIL:|Unexpected kernel behavior|Alloc mmu table failed' "$case_dir/serial.log";then

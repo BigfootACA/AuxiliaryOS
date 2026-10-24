@@ -42,7 +42,7 @@ usage(){
 	cat <<EOF
 Usage: $0 [OPTION]...
 
-  --no-build       reuse existing kernel.kern / initramfs.cpio
+  --no-build       reuse existing kernel.kern / test-initramfs.cpio
   --aux-aux-only   only AuxiliaryOS <-> AuxiliaryOS
   --linux-aux-only only Linux VM <-> AuxiliaryOS
   -h, --help       show this help
@@ -79,10 +79,10 @@ if [ "$SKIP_BUILD" = 0 ];then
 	[ "$BUILD_JOBS" -ge 1 ]||BUILD_JOBS=1
 	[ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
 	make -C "$TOPDIR" O="$BUILD_DIR" ARCH=arm64 LTO=0 -j"$BUILD_JOBS" \
-		kernel.kern initramfs.cpio||fail "build failed"
+		kernel.kern test-initramfs.cpio||fail "build failed"
 fi
 [ -s "$BUILD_DIR/kernel.kern" ]||fail "missing $BUILD_DIR/kernel.kern"
-[ -s "$BUILD_DIR/initramfs.cpio" ]||fail "missing $BUILD_DIR/initramfs.cpio"
+[ -s "$BUILD_DIR/test-initramfs.cpio" ]||fail "missing $BUILD_DIR/test-initramfs.cpio"
 
 mkdir -p "$PEER_DIR"||fail "cannot create $PEER_DIR"
 
@@ -202,7 +202,7 @@ run_aux_aux(){
 	timeout 420s "$QEMU" "${AUX_COMMON[@]}" \
 		-dtb "$dtb" \
 		-kernel "$BUILD_DIR/kernel.kern" \
-		-initrd "$BUILD_DIR/initramfs.cpio" \
+		-initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "loglevel=6 network_peer_server" \
 		-netdev "socket,id=peer,listen=127.0.0.1:$port" \
 		-device virtio-net-pci,netdev=peer,mac=52:54:00:99:00:01 \
@@ -215,7 +215,7 @@ run_aux_aux(){
 	timeout 420s "$QEMU" "${AUX_COMMON[@]}" \
 		-dtb "$dtb" \
 		-kernel "$BUILD_DIR/kernel.kern" \
-		-initrd "$BUILD_DIR/initramfs.cpio" \
+		-initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "loglevel=6 network_peer_client" \
 		-netdev "socket,id=peer,connect=127.0.0.1:$port" \
 		-device virtio-net-pci,netdev=peer,mac=52:54:00:99:00:02 \
@@ -413,7 +413,7 @@ run_linux_aux(){
 	timeout 420s "$QEMU" "${AUX_COMMON[@]}" \
 		-dtb "$dtb" \
 		-kernel "$BUILD_DIR/kernel.kern" \
-		-initrd "$BUILD_DIR/initramfs.cpio" \
+		-initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "loglevel=6 network_peer_client" \
 		-netdev "socket,id=peer,connect=127.0.0.1:$port" \
 		-device virtio-net-pci,netdev=peer,mac=52:54:00:99:01:02 \

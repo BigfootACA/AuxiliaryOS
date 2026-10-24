@@ -9,6 +9,7 @@ target-user-esysmgr += $(O)/user/esysmgr/cgroup.c.o
 target-user-esysmgr += $(O)/user/esysmgr/unit.c.o
 target-user-esysmgr += $(O)/user/esysmgr/load.c.o
 target-user-esysmgr += $(O)/user/esysmgr/simple.c.o
+target-user-esysmgr += $(O)/user/esysmgr/gate.c.o
 target-user-esysmgr += $(O)/user/esysmgr/service.c.o
 target-user-esysmgr += $(O)/user/esysmgr/timer.c.o
 target-user-esysmgr += $(O)/user/esysmgr/socket.c.o

@@ -12,7 +12,7 @@ esac
 QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
 KERNEL_IMAGE="${KERNEL_IMAGE:-$BUILD_DIR/kernel.kern}"
 KERNEL_ELF="${KERNEL_ELF:-$BUILD_DIR/kernel.elf}"
-BASE_INITRAMFS="${BASE_INITRAMFS:-$BUILD_DIR/initramfs.cpio}"
+BASE_INITRAMFS="${BASE_INITRAMFS:-$BUILD_DIR/test-initramfs.cpio}"
 EFI_EL1_SUITE="${EFI_EL1_SUITE:-core}"
 case "$EFI_EL1_SUITE" in
 	core)selector=efi-el1,efi-identity,efi-translation-lease;summary='EFI EL1 self test done:';memory=256M;default_timeout=180;;
@@ -33,7 +33,7 @@ if [ "$EFI_EL1_SUITE" = nv ];then fixtures+=(nv-fault nv-spin nv-readonly nv-vec
 if [ "${PREBUILT:-0}" != 1 ];then
 	mkdir -p "$BUILD_DIR/compiler-tmp"
 	build_cpu_set="$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:8])))')"
-	targets=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio")
+	targets=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio")
 	for fixture in "${fixtures[@]}";do targets+=("$BUILD_DIR/utils/efi-fixtures/$fixture.efi");done
 	taskset -c "$build_cpu_set" env TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j8 "${targets[@]}" >"$LOGDIR/build.log" 2>&1

@@ -191,7 +191,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/watchdog-probe.efi" "$BUILD_DIR/utils/efi-fixtures/watchdog-cancel.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/watchdog-bad-data.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
-	build_targets+=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio")
+	build_targets+=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio")
 fi
 if [ "${PREBUILT:-0}" != 1 ]&&! flock "$BUILD_DIR/.agent-build.lock" make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
 	"${build_targets[@]}" >"$LOGDIR/build.log" 2>&1;then
@@ -205,7 +205,7 @@ if [ "${PREBUILT:-0}" != 1 ]&&[ "${SKIP_HELLO_BUILD:-0}" != 1 ];then
 	fi
 fi
 mkdir -p "$LOGDIR/initramfs"
-(cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
+(cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 mkdir -p "$LOGDIR/initramfs/efi"
 cp "$BUILD_DIR/utils/efi-fixtures/"{dxe-probe,dxe-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{dxe-probe,dxe-fault}.efi

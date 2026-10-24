@@ -30,6 +30,8 @@ typedef struct tty_class{
 }tty_class;
 
 static bool initialized;
+static tty_class classes[16];
+static size_t class_count;
 
 bool tty_is_initialized(void){
 	return __atomic_load_n(&initialized,__ATOMIC_ACQUIRE);
@@ -66,6 +68,14 @@ static int tty_register_backend(
 	tty_class*class;
 	const serial_tty*meta;
 	serial_driver*driver=(serial_driver*)backend->driver;
+	bool known=false;
+	spinlock_lock(&tty_ports_lock);
+	for(list*l=list_first(tty_ports);l;l=list_next(l)){
+		tty_port*port=container_of(l,tty_port,node);
+		if(port->backend==backend){known=true;break;}
+	}
+	spinlock_unlock(&tty_ports_lock);
+	if(known)return 0;
 	meta=&driver->tty;
 	if(!meta->name_prefix||!meta->name_prefix[0]||meta->count==0)return 0;
 	class=tty_find_class(classes,*class_count,meta);
@@ -90,18 +100,14 @@ static int tty_register_backend(
 	return 0;
 }
 
-int tty_init(void){
+int tty_populate(void){
 	int r;
 	unsigned registered=0;
 	list_ext*l;
-	tty_class classes[16];
-	size_t class_count=0;
 	device*first=NULL;
 	device*physical=NULL;
 	device*boot=NULL;
 	device*console;
-	if(tty_is_initialized())return 0;
-	memzero(classes,sizeof(classes));
 	if((l=list_first_ext(drv_devices)))do{
 		LIST_DATA_DECLARE(dev,l,device*);
 		if(!serial_output(dev))continue;
@@ -112,6 +118,10 @@ int tty_init(void){
 			dev,classes,&class_count,ARRAYLEN(classes),&registered
 		))!=0))RET(r);
 	}while((l=list_next_ext(l)));
+	if(tty_is_initialized()){
+		if(registered)log_info("registered %u additional tty devices",registered);
+		return 0;
+	}
 	console=boot?:physical?:first;
 	if(unlikely(!console))RET(ENODEV);
 	if(unlikely((r=tty_register_port("console",5,1,console))!=0))RET(r);
@@ -123,4 +133,8 @@ int tty_init(void){
 		registered,console->id
 	);
 	return 0;
+}
+
+int tty_init(void){
+	return tty_is_initialized()?0:tty_populate();
 }

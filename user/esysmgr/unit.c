@@ -39,6 +39,7 @@ void(*unit_on_change)(unit*u);
 #define RESTART_DELAY_MIN 100
 
 static const char*const type_names[UNIT_TYPES]={
+	[UNIT_GATE]="gate",
 	[UNIT_GROUP]="group",[UNIT_ACTION]="action",[UNIT_SERVICE]="service",
 	[UNIT_MOUNT]="mount",[UNIT_TIMER]="timer",[UNIT_SOCKET]="socket",[UNIT_NETWORK]="network",[UNIT_NETDEV]="netdev",
 };
@@ -820,6 +821,10 @@ static void restart_fire(mgr_timer*t){
 static void timeout_fire(mgr_timer*t){
 	unit*u=t->ctx;
 	if(u->status==STAT_STARTING){
+		if(u->ops->timeout){
+			u->ops->timeout(u);
+			return;
+		}
 		unit_set_reason(u,"it did not start within %llu ms",(unsigned long long)u->timeout_start);
 		u->failing=true;
 		set_status(u,STAT_STOPPING);

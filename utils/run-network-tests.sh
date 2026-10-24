@@ -278,7 +278,7 @@ if [ "$SKIP_BUILD" = 0 ];then
 	make -C "$TOPDIR" O="$BUILD_DIR" ARCH=arm64 -j"$BUILD_JOBS" all||
 		fail "ARM64 build failed"
 else
-	for artifact in kernel.kern initramfs.cpio;do
+	for artifact in kernel.kern test-initramfs.cpio;do
 		[ -s "$BUILD_DIR/$artifact" ]||
 			fail "missing existing build artifact: $BUILD_DIR/$artifact"
 	done
@@ -490,7 +490,7 @@ for device in "${RUN_DEVICES[@]}";do
 	: >"$QEMU_LOG"
 		timeout "$QEMU_TIMEOUT" "$QEMU" "${MACHINE[@]}" "${NETWORK[@]}" \
 		-dtb "$DEVICE_DTB" -kernel "$BUILD_DIR/kernel.kern" \
-		-initrd "$BUILD_DIR/initramfs.cpio" \
+		-initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "loglevel=6 $GUEST_TEST" -serial "file:$LOG" \
 		>"$QEMU_LOG" 2>&1
 	qemu_status=$?

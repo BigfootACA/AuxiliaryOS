@@ -4,7 +4,7 @@
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * initramfs: the root filesystem the bootloader handed us
+ * initramfs: optional files added to the running system's root
  *
  * The device tree names the initrd through linux,initrd-start and
  * linux,initrd-end under /chosen, exactly as Linux expects. The region is
@@ -69,19 +69,7 @@ bool initramfs_load(void){
 		log_error("no filesystem root to mount on");
 		return false;
 	}
-	/*
-	 * Replace whatever is mounted at the root with a writable tmpfs. The
-	 * archive is unpacked into that, so the root behaves like a real
-	 * filesystem rather than the read only kifs image.
-	 */
-	if(root->fs&&unlikely((r=filesystem_replace_root(root))!=0)){
-		log_error("cannot replace the kernel root: %s",strerror(r));
-		return false;
-	}
-	if(unlikely((r=filesystem_mount(root,"tmpfs","rootfs",NULL,NULL))!=0)){
-		log_error("cannot mount the root tmpfs: %s",strerror(r));
-		return false;
-	}
+	/* Core services already use this root and its mounts. */
 	if(unlikely((r=cpio_extract(root,(void*)virt,size,&count))!=0)){
 		log_error("cannot unpack the initrd: %s",strerror(r));
 		return false;

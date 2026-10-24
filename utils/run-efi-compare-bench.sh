@@ -16,7 +16,7 @@ LOGDIR="$(mktemp -d "$BUILD_DIR/efi-compare-bench.XXXXXX")"
 source utils/qemu-test-cleanup.sh
 printf 'EFI comparison benchmark logs: %s\n' "$LOGDIR"
 mkdir -p "$LOGDIR/root/efi"
-(cd "$LOGDIR/root" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
+(cd "$LOGDIR/root" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 cp "$BUILD_DIR/utils/efi-fixtures/compare-bench.efi" "$LOGDIR/root/efi/"
 chmod 755 "$LOGDIR/root/efi/compare-bench.efi"
 (cd "$LOGDIR/root" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")

@@ -45,7 +45,7 @@ void test_path(void){
 		 * appended for every level including the unnamed root.
 		 */
 		file_get_path(fo,buff,sizeof(buff));
-		check(strcmp(buff,"/usr/lib/libc.so")==0,"nested path has no repeated separators");
+		check(strcmp(buff,"/kifs/lib/libc.so")==0,"nested path follows the kifs alias without repeated separators");
 		file_unref(fo);
 	}else check(false,"open /usr/lib/libc.so for the path test");
 }

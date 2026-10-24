@@ -31,10 +31,10 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 	)"
 	taskset -c "$build_cpus" env TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j"$BUILD_JOBS" \
-		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/$fixture_name.efi"
+		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/$fixture_name.efi"
 fi
 kernel="${BENCH_KERNEL:-$BUILD_DIR/kernel.kern}"
-archive="${BENCH_INITRAMFS:-$BUILD_DIR/initramfs.cpio}"
+archive="${BENCH_INITRAMFS:-$BUILD_DIR/test-initramfs.cpio}"
 fixture="$BUILD_DIR/utils/efi-fixtures/$fixture_name.efi"
 test -s "$kernel"
 test -s "$archive"

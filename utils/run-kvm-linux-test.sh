@@ -43,7 +43,7 @@ if [ "${PREBUILT:-0}" != 1 ];then
 	build_cpu_set="$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:8])))')"
 	taskset -c "$build_cpu_set" env TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j8 \
-		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" "$BUILD_DIR/user/kvm-linux-test.stripped.elf" \
+		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" "$BUILD_DIR/user/kvm-linux-test.stripped.elf" \
 		"$BUILD_DIR/utils/kvm-linux/smp-workload.elf" >"$LOGDIR/build.log" 2>&1
 fi
 mkdir -p "$LOGDIR/linux/bin" "$LOGDIR/linux/dev" "$LOGDIR/linux/proc" "$LOGDIR/linux/sys"
@@ -71,7 +71,7 @@ if [ "$GIC_VERSION" = 3 ];then
 		0 8000000 0 10000 0 80a0000 0 "$(printf '%x' "$((CPUS*0x20000))")"
 fi
 mkdir -p "$LOGDIR/outer/guest"
-(cd "$LOGDIR/outer" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
+(cd "$LOGDIR/outer" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 cp "$BUILD_DIR/user/kvm-linux-test.stripped.elf" "$LOGDIR/outer/init"
 cp "$BUILD_DIR/linux-efi-build/arch/arm64/boot/Image" "$LOGDIR/outer/guest/Image"
 cp "$LOGDIR/linux-initramfs.cpio" "$LOGDIR/outer/guest/initramfs.cpio"

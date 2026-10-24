@@ -29,9 +29,8 @@ extern bool cpio_is_valid(const void*image,size_t size);
 
 #if defined(HAVE_bool)
 /*
- * kernel/fs/cpio/initramfs.c: mount a tmpfs as the root and unpack the
- * initrd the bootloader passed in the device tree into it. Returns false
- * when there is no usable initrd, leaving the existing root in place.
+ * kernel/fs/cpio/initramfs.c: unpack the initrd into the existing root.
+ * Returns false when there is no usable initrd, leaving the root in place.
  */
 extern bool initramfs_load(void);
 #endif

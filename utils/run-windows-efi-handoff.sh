@@ -38,9 +38,10 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 	build_cpu_set="$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:int(os.environ.get("BUILD_JOBS", "8"))])))')"
 	taskset -c "$build_cpu_set" env TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j"$BUILD_JOBS" \
-		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" >"$LOGDIR/build.log" 2>&1
+		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" >"$LOGDIR/build.log" 2>&1
 fi
-cp "$BUILD_DIR/kernel.kern" "$BUILD_DIR/kernel.elf" "$BUILD_DIR/initramfs.cpio" "$LOGDIR/"
+cp "$BUILD_DIR/kernel.kern" "$BUILD_DIR/kernel.elf" "$LOGDIR/"
+cp "$BUILD_DIR/test-initramfs.cpio" "$LOGDIR/initramfs.cpio"
 case_id="EFI-TEST-CASE-$(git rev-parse --short HEAD)-$(basename "$LOGDIR")"
 printf '%s\n' "$case_id" >"$LOGDIR/EFITEST.ID"
 python3 utils/efi-windows/result_disk.py "$LOGDIR/result.img" \

@@ -52,6 +52,7 @@ static void unmount_all(void){
 		if(!*(target=mount_field(&line)))continue;
 		// what the kernel itself keeps up stays
 		if(!strcmp(target,"/")||!strcmp(target,"/proc")||!strcmp(target,"/sys")||!strcmp(target,"/dev"))continue;
+		if(!strcmp(target,"/kifs"))continue;
 		points=strv_add(points,target);
 	}
 	free(text);

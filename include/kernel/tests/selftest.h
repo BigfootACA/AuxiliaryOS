@@ -8,6 +8,7 @@
 #include<assert.h>
 #include<limits.h>
 #include<stdint.h>
+#include<stdbool.h>
 #include<stddef.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
@@ -30,6 +31,7 @@ typedef struct selftest_entry{
 }selftest_entry;
 
 extern const char*selftest_get_argument(const char*command);
+extern bool selftest_requested(void);
 
 #if defined(INITDATA)&&defined(HAVE_initdata_type)
 #define REGISTER_SELFTEST(_id,_selector,_command,_description,_run,_flags) \

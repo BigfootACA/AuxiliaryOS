@@ -68,7 +68,7 @@ export ARCH
 export TOPDIR
 export O
 
-all: kernel.kern.gz kernel.kern initramfs.cpio compile_commands.json
+all: $(O)/kernel.kern.gz kernel.kern initramfs.cpio test-initramfs.cpio compile_commands.json
 
 include $(TOPDIR)/libc/Makefile
 include $(TOPDIR)/libs/Makefile

@@ -145,6 +145,7 @@ typedef enum unit_type{
 	UNIT_SOCKET,
 	UNIT_NETWORK,
 	UNIT_NETDEV,
+	UNIT_GATE,
 	UNIT_TYPES,
 }unit_type;
 
@@ -195,6 +196,7 @@ typedef struct unit_ops{
 	// begin starting, and stopping: the unit calls unit_active or unit_stopped when done
 	int(*start)(unit*u);
 	void(*stop)(unit*u);
+	void(*timeout)(unit*u);
 	// reload in place, ENOTSUP when it cannot
 	int(*reload)(unit*u);
 	// restart in place, ENOTSUP when it has no way to, which is then a stop and a start
@@ -338,6 +340,7 @@ extern int unit_enable(const char*name,bool enable,char*error,size_t len);
 
 // the types
 extern const unit_ops group_ops,action_ops,service_ops,mount_ops,timer_ops,socket_ops,network_ops,netdev_ops;
+extern const unit_ops gate_ops;
 
 // network.c: shared with netdev.c
 // pattern with * for any characters, matched against all of name

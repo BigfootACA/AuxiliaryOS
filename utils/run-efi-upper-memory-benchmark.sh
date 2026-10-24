@@ -29,10 +29,10 @@ printf 'EFI %s benchmark logs: %s\n' "$benchmark_kind" "$LOGDIR"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
-		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/$fixture_source.efi" >"$LOGDIR/build.log" 2>&1
+		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/$fixture_source.efi" >"$LOGDIR/build.log" 2>&1
 fi
 mkdir -p "$LOGDIR/initramfs/efi"
-(cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
+(cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 cp "$FIXTURE_IMAGE" "$LOGDIR/initramfs/efi/$fixture_name.efi"
 chmod 755 "$LOGDIR/initramfs/efi/$fixture_name.efi"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o -H newc --quiet >"$LOGDIR/initramfs.cpio")

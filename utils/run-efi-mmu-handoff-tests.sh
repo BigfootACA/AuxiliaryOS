@@ -66,7 +66,7 @@ printf 'EFI MMU handoff logs: %s\n' "$LOGDIR"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
-		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/mmu-handoff.efi" \
+		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/mmu-handoff.efi" \
 		"$BUILD_DIR/utils/efi-fixtures/mmu-handoff-off.efi" "$BUILD_DIR/utils/efi-fixtures/el2-context.efi" \
 		"$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff-off.efi" >"$LOGDIR/build.log" 2>&1
 fi
@@ -76,7 +76,7 @@ if [ "$EFI_HANDOFF_TRACE" = 1 ];then
 	boot_commandline+=' efi_trace'
 fi
 mkdir -p "$LOGDIR/initramfs/efi"
-(cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
+(cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 cp "$BUILD_DIR/utils/efi-fixtures/mmu-handoff.efi" "$LOGDIR/initramfs/efi/MmuHandoff.efi"
 cp "$BUILD_DIR/utils/efi-fixtures/mmu-handoff-off.efi" "$LOGDIR/initramfs/efi/MmuHandoffOff.efi"
 chmod 755 "$LOGDIR/initramfs/efi/MmuHandoff.efi"

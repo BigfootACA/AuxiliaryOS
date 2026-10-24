@@ -1,17 +1,16 @@
+kifs-programs := esysmgr esysctl busctl efi ktools perf nettools iperf3 open \
+	calculator calendar log-viewer file-manager text-editor image-viewer \
+	desktop-shell window-manager screenshot desktop-session notificationd \
+	notify-send imaged assistive terminal settings bootmenu bootmgrd \
+	system-monitor sh toolbox ldso
+kifs-libraries := libc liblvgl libgui libmxml libtsm libyaml libcjson
+kifs-units := getty bootmgrd desktop-session network-dhcp
 $(O)/kernel/fs/kifs/builtin.S.o: \
-	$(O)/user/esysmgr.stripped.elf \
-	$(O)/user/ktest.stripped.elf \
-	$(O)/user/ktools.stripped.elf \
-	$(O)/user/sh.stripped.elf \
-	$(O)/user/toolbox.stripped.elf \
-	$(O)/user/ldso.stripped.elf \
-	$(O)/user/libc.stripped.so \
-	$(O)/user/libyaml.stripped.so \
-	$(O)/user/libcjson.stripped.so \
-	$(TOPDIR)/user/esysmgr/units/getty.yaml \
-	$(TOPDIR)/user/esysmgr/units/ktest.yaml \
-	$(TOPDIR)/user/esysmgr/units/ktest-run.yaml
-target-flags-kernel-fs-kifs += -DOUTDIR=$(O) -DUNITDIR=$(TOPDIR)/user/esysmgr/units
+	$(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-programs))) \
+	$(addprefix $(O)/user/,$(addsuffix .stripped.so,$(kifs-libraries))) \
+	$(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))) \
+	$(TOPDIR)/libs/mbedtls/cacert.pem
+target-flags-kernel-fs-kifs += -DOUTDIR=$(O) -DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs.c.o
 $(O)/kernel/fs/kifs/builtin.a: $(target-kernel-fs-kifs)

@@ -23,6 +23,7 @@
 
 static bool constructor_run=false;
 static bool task_init_run=false;
+static bool probe_init_run=false;
 static bool initcall_debug;
 
 REGISTER_CMDLINE(initcall_debug) {
@@ -54,6 +55,13 @@ void initdata_run_task_init(void){
 		if (initcall_debug)
 			log_info("initcall task end index=%zu fn=%p", l.i, l.data->value);
 	}
+}
+
+void initdata_run_probe_init(void){
+	if(unlikely(probe_init_run))return;
+	probe_init_run=true;
+	FOREACH_INITDATA(INITDATA_PROBE_INIT,l)
+		((constructor)l.data->value)();
 }
 
 size_t initdata_get_count(void){

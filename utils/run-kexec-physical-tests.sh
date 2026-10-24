@@ -41,7 +41,7 @@ printf 'Physical kexec logs: %s\n' "$LOGDIR"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	if ! TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
-		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" >"$LOGDIR/build.log" 2>&1;then
+		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" >"$LOGDIR/build.log" 2>&1;then
 		tail -n 40 "$LOGDIR/build.log"
 		exit 1
 	fi
@@ -72,7 +72,7 @@ for attributes in original normalized;do
 	qemu_test_register_guest "$case_dir/qemu.pid" "$case_dir/qmp.sock"
 	"$QEMU" "${machine[@]}" "${debugger[@]}" -daemonize -pidfile "$case_dir/qemu.pid" \
 		-qmp "unix:$case_dir/qmp.sock,server=on,wait=off" \
-		-dtb "$case_dir/dtb.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/initramfs.cpio" \
+		-dtb "$case_dir/dtb.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "$commandline" -serial "file:$case_dir/serial.log" >"$case_dir/qemu.log" 2>&1
 	vm_pid="$(<"$case_dir/qemu.pid")"
 	deadline=$((SECONDS+90))

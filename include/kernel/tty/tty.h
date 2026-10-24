@@ -13,6 +13,7 @@
 #include<stdbool.h>
 #include<kernel/core/driver.h>
 extern int tty_init(void);
+extern int tty_populate(void);
 extern bool tty_is_initialized(void);
 extern int tty_register_port(const char*name,unsigned major_no,unsigned minor_no,device*backend);
 extern int pty_init(void);

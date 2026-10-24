@@ -301,7 +301,7 @@ static void rpmhpd_sync_state(void){
 		}
 	spinlock_unlock(&rpmhpd_lock);
 }
-REGISTER_TASK_INIT(rpmhpd_sync_state);
+REGISTER_PROBE_INIT(rpmhpd_sync_state);
 
 static int rpmhpd_remove(device*dev){
 	rpmhpd_provider_data*data=dev?dev->data:NULL;

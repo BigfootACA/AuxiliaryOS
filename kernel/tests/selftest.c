@@ -27,6 +27,11 @@ static bool fs_selftest_requested;
 static bool sched_selftest_requested;
 static bool memtest_requested;
 
+bool selftest_requested(void){
+	return driver_selftest_requested||mm_selftest_requested||fs_selftest_requested||
+		sched_selftest_requested||memtest_requested;
+}
+
 static void driver_selftest_cmdline(cmdline_argument*argument){
 	(void)argument;
 	driver_selftest_requested=true;
@@ -171,4 +176,4 @@ static void selftest_run_requested(void){
 	}
 }
 
-REGISTER_TASK_INIT(selftest_run_requested);
+REGISTER_PROBE_INIT(selftest_run_requested);

@@ -43,8 +43,11 @@
 #include<kernel/core/reboot.h>
 #include<kernel/core/feature.h>
 #include<kernel/task/task.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/core/irq.h>
 #include<kernel/time/timer.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/tests/selftest.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/interaction/display/display.h>
@@ -59,6 +62,21 @@
  * alone: Android's bootloader passes init=/init for its own userspace.
  */
 static char kernel_init_path[256]="/usr/bin/esysmgr";
+static bool kernel_core_wait=true;
+static unsigned kernel_core_timeout=30000;
+REGISTER_CMDLINE(core_wait){
+	.key="init.core_wait=",
+	.type=cmd_cb_bool,
+	.target.boolean=&kernel_core_wait,
+	.val_len=sizeof(kernel_core_wait),
+};
+REGISTER_CMDLINE(core_timeout){
+	.key="init.core_timeout_ms=",
+	.type=cmd_cb_unsigned,
+	.target.uint32=&kernel_core_timeout,
+	.val_len=sizeof(kernel_core_timeout),
+	.min.uint32=1,.max.uint32=30000,
+};
 REGISTER_CMDLINE(rdinit){
 	.key="rdinit=",
 	.type=cmd_cb_str,
@@ -98,21 +116,8 @@ static void list_root(void){
 	file_unref(root);
 }
 
-/*
- * Devices, filesystems and the root. They run here, in a task, with the
- * scheduler and every cpu already up, so a probe that waits only waits
- * itself, and the boot logo turns meanwhile.
- */
-static void kernel_init_devices(void){
+static void kernel_init_root(void){
 	int r;
-
-	// probe all devices
-	device_probe_all();
-	/* A chip pointer alone is not proof that a hardware INTC was enumerated. */
-	PANIC_IF(!irq_is_ready(),"no interrupt controller was enumerated before userspace");
-
-	// initialize consoles
-	console_populate();
 
 	// initialize filesystem
 	filesystem_init();
@@ -123,15 +128,7 @@ static void kernel_init_devices(void){
 	// and the pipe one, which nothing mounts and only pipe2 can reach
 	pipe_init();
 
-	// mount the in kernel filesystem as the root
-	if(unlikely((r=kifs_init())!=0))
-		log_error("mount the kernel root filesystem failed: %s",strerror(r));
-
-	/*
-	 * If the bootloader gave us an initrd, it replaces the read only kifs
-	 * root with a writable tmpfs holding the unpacked archive.
-	 */
-	initramfs_load();
+	PANIC_IF((r=kifs_init()),"initialize kernel root failed: %s",strerror(r));
 	if(unlikely((r=procfs_init())!=0))
 		log_warn("initialize procfs failed: %s",strerror(r));
 	if(unlikely((r=sysfs_init())!=0))
@@ -143,37 +140,100 @@ static void kernel_init_devices(void){
 	PANIC_IF(memdev_init()!=0,"initialize memory devices failed: %s",strerr);
 	PANIC_IF(tty_init()!=0,"initialize tty devices failed: %s",strerr);
 	PANIC_IF(devtmpfs_init()!=0,"mount devtmpfs failed: %s",strerr);
-	firmware_root_ready();
+}
 
-	// retry devices that deferred on firmware only the initramfs provides
-	device_probe_all();
+static bool core_ready;
+static wait_queue core_wait=wait_queue_initiator("core-ready");
+
+static int kernel_core_ready(ipcbus_kcall*call,void*priv){
+	pid_t pid=0;
+	(void)priv;
+	ipcbus_kcall_sender(call,&pid,NULL,NULL);
+	if(pid!=1)return -EPERM;
+	__atomic_store_n(&core_ready,true,__ATOMIC_RELEASE);
+	wait_queue_wake_all(&core_wait);
+	return 0;
+}
+
+static void kernel_boot_state(const char*state){
+	static ipcbus_kproperty*props[2];
+	static const char*const names[]={"State","Timestamp"};
+	uint64_t buf[2][16];
+	ipcbus_writer w;
+	const void*data[2];
+	size_t len[2];
+	uint64_t now=timer_read_milliseconds();
+	int r;
+	for(size_t i=0;i<ARRAY_SIZE(props);i++){
+		ipcbus_writer_init(&w,buf[i],sizeof(buf[i]));
+		if(i)ipcbus_write_int(&w,(int64_t)now);
+		else ipcbus_write_string(&w,state);
+		PANIC_IF((r=ipcbus_writer_finish(&w,&data[i],&len[i])),"encode boot state: %s",strerror(r));
+	}
+	if(!props[0]){
+		for(size_t i=0;i<ARRAY_SIZE(props);i++){
+			r=ipcbus_kproperty_create("/kernel/boot",names[i],IPCBUS_PROP_READONLY,data[i],len[i],NULL,NULL,&props[i]);
+			PANIC_IF(r,"publish boot state: %s",strerror(r));
+		}
+	}else{
+		r=ipcbus_kproperty_set_many(props,data,len,ARRAY_SIZE(props));
+		PANIC_IF(r,"update boot state: %s",strerror(r));
+	}
+	if(!strcmp(state,"completed"))log_info("kernel boot completed at %llu ms",(unsigned long long)now);
+}
+
+static task*kernel_start_init(char**argv,char**envp,const char*mode){
+	int r;
+	task*init=user_task_create_init_args("init",kernel_init_path,argv,envp);
+	PANIC_IF(!init,"no userspace init could be created: %s",strerr);
+	log_info("init: starting %s%s%s",kernel_init_path,mode[0]?" ":"",mode);
+	PANIC_IF((r=task_start(init)),"start the userspace init failed: %s",strerror(r));
+	return init;
 }
 
 static int kernel_init_task(void*arg){
 	int r,code=0;
-	task*init;
-	bool poweroff;
+	task*init=NULL;
+	bool poweroff,late;
+	ipcbus_kmethod*ready;
 	const char*init_mode;
 	char*init_argv[]={kernel_init_path,NULL,NULL,NULL};
 	char*init_envp[]={"PATH=/usr/bin","HOME=/","TERM=linux",NULL};
 	(void)arg;
 	log_verb("kernel init task running");
-	kernel_init_devices();
+	kernel_init_root();
+	kernel_boot_state("starting");
+	PANIC_IF((r=ipcbus_kmethod_create("/kernel/boot","CoreReady",kernel_core_ready,NULL,&ready)),
+		"publish core handshake: %s",strerror(r));
 	initdata_run_task_init();
+	poweroff=kernel_test_init_args(init_argv,ARRAY_SIZE(init_argv),&init_mode);
+	late=init_mode[0]||selftest_requested()||cmdline_lookup("kernel_only_test")>=0||
+		!kernel_core_wait||(cmdline_lookup("rdinit")>=0&&cmdline_lookup("init.core_wait")<0);
+	/* Test userspace still follows all device-dependent kernel self tests. */
+	if(!late){
+		init=kernel_start_init(init_argv,init_envp,init_mode);
+		r=wait_event_timeout(&core_wait,__atomic_load_n(&core_ready,__ATOMIC_ACQUIRE),kernel_core_timeout);
+		if(r==ETIMEDOUT)log_warn("PID 1 core-ready timed out; continuing device probing");
+		else{
+			PANIC_IF(r,"wait for core-ready: %s",strerror(r));
+			log_info("init core ready at %llu ms",(unsigned long long)timer_read_milliseconds());
+		}
+	}
+	initramfs_load();
+	firmware_root_ready();
+	kernel_boot_state("probing");
+	device_probe_all();
+	PANIC_IF(!irq_is_ready(),"no interrupt controller was enumerated after probing");
+	console_populate();
+	PANIC_IF(tty_populate()!=0,"populate tty devices failed: %s",strerr);
+	initdata_run_probe_init();
+	kernel_boot_state("completed");
 	log_verb("root filesystem contents:");
 	list_root();
 	sched_dump();
 	irq_dump();
 	if(kernel_test_kernel_only())return 0;
-	poweroff=kernel_test_init_args(init_argv,ARRAY_SIZE(init_argv),&init_mode);
-	init=user_task_create_init_args(
-		"init",kernel_init_path,init_argv,init_envp
-	);
-	if(unlikely(!init))
-		panic("no userspace init could be created: %s",strerr);
-	log_info("init: starting %s%s%s",kernel_init_path,init_mode[0]?" ":"",init_mode);
-	if(unlikely((r=task_start(init))!=0))
-		panic("start the userspace init failed: %s",strerror(r));
+	if(late)init=kernel_start_init(init_argv,init_envp,init_mode);
 	/* Keep the task object until the system-wide userspace init exits. */
 	if(unlikely((r=task_join_handoff(init,&code))!=0))
 		panic("wait for userspace init failed: %s",strerror(r));

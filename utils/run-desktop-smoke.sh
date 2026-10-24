@@ -73,11 +73,11 @@ say(){ echo "$@"; }
 if [ "$NO_BUILD" != 1 ];then
 	say "building kernel and initramfs in $BUILD_DIR"
 	make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"${JOBS:-8}" \
-		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" ||
+		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" ||
 		fail "build failed"
 fi
 [ -f "$BUILD_DIR/kernel.kern" ]||fail "missing $BUILD_DIR/kernel.kern"
-[ -f "$BUILD_DIR/initramfs.cpio" ]||fail "missing $BUILD_DIR/initramfs.cpio"
+[ -f "$BUILD_DIR/test-initramfs.cpio" ]||fail "missing $BUILD_DIR/test-initramfs.cpio"
 
 "$QEMU" "${MACHINE[@]}" -smp "$SMP" -machine dumpdtb="$DTB" >/dev/null 2>&1||
 	fail "cannot dump device tree"
@@ -95,7 +95,7 @@ else
 fi
 timeout 180 "$QEMU" "${MACHINE[@]}" -smp "$SMP" \
 	-dtb "$DTB" -kernel "$BUILD_DIR/kernel.kern" \
-	-initrd "$BUILD_DIR/initramfs.cpio" \
+	-initrd "$BUILD_DIR/test-initramfs.cpio" \
 	-device virtio-gpu-pci,xres=1024,yres=768 \
 	-append "$CMDLINE" \
 	-serial "file:$LOG" >"$QEMU_LOG" 2>&1

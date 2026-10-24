@@ -371,4 +371,4 @@ static void composite_register(void){
 	if(r&&r!=EEXIST)log_error("register composite gadget failed: %s",strerror(r));
 }
 
-REGISTER_TASK_INIT(composite_register);
+REGISTER_PROBE_INIT(composite_register);

@@ -26,6 +26,7 @@
 #include"esysmgr.h"
 
 static const char*const unit_dirs[]={
+	"/kifs/etc/esysmgr",
 	"/run/esysmgr",
 	"/usr/lib/esysmgr",
 	"/usr/local/lib/esysmgr",
@@ -42,9 +43,18 @@ static const char builtin_units[]=
 	"    description: The system as it boots\n"
 	"    requires: [base, system]\n"
 	"    wants: [daemon, network, user]\n"
+	"  - name: core\n"
+	"    type: group\n"
+	"    description: Services available during device probing\n"
+	"  - name: kernel-boot\n"
+	"    type: gate\n"
+	"    requires: [core]\n"
+	"    timeout: 30\n"
+	"    gate: {path: /kernel/boot, property: State, value: completed}\n"
 	"  - name: base\n"
 	"    type: group\n"
 	"    description: What everything else needs\n"
+	"    requires: [kernel-boot]\n"
 	"  - name: system\n"
 	"    type: group\n"
 	"    description: System services\n"
@@ -53,6 +63,7 @@ static const char builtin_units[]=
 	"  - name: network\n"
 	"    type: group\n"
 	"    description: Networking\n"
+	"    requires: [base]\n"
 	"    after: [base]\n"
 	"  - name: daemon\n"
 	"    type: group\n"
@@ -62,6 +73,7 @@ static const char builtin_units[]=
 	"  - name: user\n"
 	"    type: group\n"
 	"    description: Logins and sessions\n"
+	"    requires: [base]\n"
 	"    after: [system, daemon]\n"
 	"  - name: action-poweroff\n"
 	"    type: action\n"
@@ -116,6 +128,7 @@ static const unit_ops*ops_of(unit_type type){
 		case UNIT_MOUNT:return &mount_ops;
 		case UNIT_NETWORK:return &network_ops;
 		case UNIT_NETDEV:return &netdev_ops;
+		case UNIT_GATE:return &gate_ops;
 		case UNIT_TIMER:return &timer_ops;
 		case UNIT_SOCKET:return &socket_ops;
 		default:return NULL;
@@ -635,6 +648,17 @@ static int networks_after_netdevs(loading*ld){
 	return 0;
 }
 
+static int core_order(loading*ld){
+	for(list*l=ld->deps.head;l;l=list_next(l)){
+		dep*d=container_of(l,dep,node);
+		int r;
+		if(strcmp(d->from,"core")||(d->kind!=DEP_WANTS&&d->kind!=DEP_REQUIRES))continue;
+		if((r=add_dep(&ld->deps,"core",d->to,DEP_AFTER,false,"core")))return r;
+		if(d->kind==DEP_WANTS&&(r=add_dep(&ld->deps,"core",d->to,DEP_REQUIRES,false,"core")))return r;
+	}
+	return 0;
+}
+
 int load_units(char*error,size_t len,bool keep_going){
 	loading ld={.units=list_queue_initiator,.deps=list_queue_initiator,.error=error,.len=len,.keep_going=keep_going};
 	char builtin_error[128];
@@ -649,6 +673,7 @@ int load_units(char*error,size_t len,bool keep_going){
 	cfg_free(doc);
 	for(size_t i=0;!r&&i<sizeof(unit_dirs)/sizeof(*unit_dirs);i++)r=load_dir(&ld,unit_dirs[i]);
 	if(!r)r=networks_after_netdevs(&ld);
+	if(!r)r=core_order(&ld);
 	if(r){
 		discard(&ld);
 		return r;

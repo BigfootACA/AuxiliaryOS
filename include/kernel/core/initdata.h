@@ -47,6 +47,7 @@ enum initdata_type{
 	INITDATA_FIRMWARE_DISPLAY   = 0x1000001E,
 	INITDATA_I2C_DRIVER         = 0x1000001F,
 	INITDATA_SPI_DRIVER         = 0x10000020,
+	INITDATA_PROBE_INIT         = 0x10000021,
 	INITDATA_TYPE_MAX          = UINTN_MAX,
 };
 #define HAVE_initdata_type
@@ -73,6 +74,7 @@ extern initdata_item*initdata_get_item(size_t index);
 	initdata_item _initdata_##_name={.type=_type,.value=(void*)(_value)}
 #define KERNEL_CONSTRUCTOR(_func) INITDATA(_func,INITDATA_FUNC_CONSTRUCTOR,_func)
 #define REGISTER_TASK_INIT(_func) INITDATA(_func,INITDATA_TASK_INIT,_func)
+#define REGISTER_PROBE_INIT(_func) INITDATA(_func,INITDATA_PROBE_INIT,_func)
 #endif
 #endif
 #ifdef __cplusplus
