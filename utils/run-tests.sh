@@ -126,7 +126,7 @@ run_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
-	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/initramfs.cpio"
+	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
 	if [ "$storage" = ext ];then
 		extra="$extra -drive if=none,file=$EXT_DISK,format=raw,id=extdisk"
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
@@ -269,7 +269,7 @@ run_uefi_case(){
 	fi
 	mkdir -p "$esp/EFI/BOOT"
 	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
-	cp "$BUILD_DIR/initramfs.cpio" "$esp/initramfs.cpio"
+	cp "$BUILD_DIR/test-initramfs.cpio" "$esp/initramfs.cpio"
 	echo "$args" > "$esp/cmdline.txt"
 	cp "$UEFI_VARS" "$LOGDIR/vars-$name.fd"
 	# The firmware boots without a device tree, so ship the machine's own.
@@ -337,7 +337,7 @@ fi
 
 # the archive has to be a real newc cpio, not just something we produced
 TESTS=$((TESTS+1))
-if cpio -itv <"$BUILD_DIR/initramfs.cpio" >"$LOGDIR/cpio.list" 2>/dev/null;then
+if cpio -itv <"$BUILD_DIR/test-initramfs.cpio" >"$LOGDIR/cpio.list" 2>/dev/null;then
 	say "  ok   initramfs is a readable cpio archive"
 else
 	echo "FAIL: initramfs is not a readable cpio archive"
@@ -395,6 +395,31 @@ expect_in "ramfb" "$LOGDIR/ramfb.log" \
 # release them on four CPUs together, and require every descendant to be reaped.
 run_case "fork-stress" 4 yes "loglevel=6 fork_stress_test"
 
+run_case "product-programs" 1 yes "loglevel=6 poweroff_after_test ktest_only=ktools,toolbox-copy,toolbox-help,toolbox-system"
+expect_in "product-programs" "$LOGDIR/product-programs.log" \
+	'ktest: [0-9]+ passed, 0 failed' \
+	"product command links, copying and multicall dispatch work through kifs"
+
+run_case "kconf" 1 yes "loglevel=6 driver_selftest=kconf kernel_only_test"
+expect_in "kconf" "$LOGDIR/kconf.log" \
+	'kconf self test done: [0-9]+ passed, 0 failed' \
+	"configuration calls and watches handle service lifetime and bounded waits"
+
+run_case "esysmgr" 1 yes "loglevel=6 esysmgr_test"
+expect_in "esysmgr" "$LOGDIR/esysmgr.log" \
+	'ktest esysmgr: [0-9]+ passed, 0 failed' \
+	"service manager and boot gate regressions pass"
+
+TESTS=$((TESTS+1))
+if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+	python3 "$TOPDIR/utils/test-early-userspace.py" >"$LOGDIR/early-userspace.log" 2>&1;then
+	say "  ok   bare and resource boots reach core and a working shell"
+else
+	echo "FAIL early-userspace"
+	cat "$LOGDIR/early-userspace.log"
+	FAILURES=$((FAILURES+1))
+fi
+
 # One complete kernel + userspace regression. Keep it at debug level: verbose
 # syscall tracing emits well over one hundred thousand serial lines and can
 # dominate the test runtime on a busy host. The short SMP kernel-only run
@@ -443,14 +468,14 @@ expect_in "initrd" "$LOGDIR/all-smp1.log" \
 	'initrd at 0x[0-9a-f]+ size' \
 	"the initrd is found through the device tree"
 expect_in "initrd" "$LOGDIR/verbose.log" \
-	'cpio: extracted [0-9]+ entries' \
+	'initramfs: unpacked [1-9][0-9]* entries into the root filesystem' \
 	"the cpio archive is unpacked"
 expect_in "initrd" "$LOGDIR/all-smp1.log" \
 	'mounted rootfs \(tmpfs\) on /' \
 	"the unpacked archive becomes the root filesystem"
 expect_in "bare" "$LOGDIR/bare-smp1.log" \
-	'mounted kifs \(kifs\) on /' \
-	"the built in root is mounted instead"
+	'mounted kifs \(kifs\) on /kifs' \
+	"the built in programs are mounted without an archive"
 expect_in "user" "$LOGDIR/plain.log" \
 	'ktest: userspace is running' \
 	"the userspace test program reaches EL0"

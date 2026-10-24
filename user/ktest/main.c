@@ -7936,7 +7936,7 @@ static void test_toolbox_copy_safety(void){
 		"printf '../missing-dir/\\n' > /tmp/tbox-copy-safe/trailing-target.expected; "
 		"cmp -s /tmp/tbox-copy-safe/trailing-target /tmp/tbox-copy-safe/trailing-target.expected || exit 31; "
 		"cp /bin/toolbox /tmp/tbox-copy-safe/toolbox-copy || exit 32; "
-		"stat -c %a /bin/toolbox > /tmp/tbox-copy-safe/source-mode; "
+		"stat -Lc %a /bin/toolbox > /tmp/tbox-copy-safe/source-mode; "
 		"stat -c %a /tmp/tbox-copy-safe/toolbox-copy > /tmp/tbox-copy-safe/copy-mode; "
 		"cmp -s /tmp/tbox-copy-safe/source-mode /tmp/tbox-copy-safe/copy-mode || exit 33";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-copy-safe",NULL};
@@ -10480,6 +10480,8 @@ int main(int argc,char**argv){
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
 			{"toolbox-help",test_toolbox_help},
+			{"ktools",test_ktools},{"toolbox-copy",test_toolbox_copy_safety},
+			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
 		};
 		char list[256],*save=NULL;
 		snprintf(list,sizeof(list),"%s",argv[2]);

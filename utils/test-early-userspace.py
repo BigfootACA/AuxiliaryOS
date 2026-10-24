@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Boot product userspace with and without a resource archive."""
+
+import os
+from pathlib import Path
+import re
+import select
+import subprocess
+import tempfile
+import time
+
+TOPDIR = Path(__file__).resolve().parent.parent
+OUTPUT = Path(os.environ.get('O', TOPDIR)).resolve()
+QEMU = os.environ.get('QEMU', 'qemu-system-aarch64')
+ACCEL = os.environ.get('QEMU_ACCEL') or subprocess.check_output(
+    [str(TOPDIR / 'utils/qemu-accel.sh'), QEMU], text=True).strip()
+CPU = os.environ.get('QEMU_CPU', 'host' if ACCEL == 'kvm' else 'cortex-a710')
+
+
+def boot(directory, cpus, archive, degraded=False):
+    name = 'core-timeout' if degraded else f'{"resources" if archive else "bare"}-smp{cpus}'
+    dtb = directory / f'{name}.dtb'
+    machine = [QEMU, '-machine', os.environ.get('QEMU_MACHINE', 'virt,virtualization=off'),
+               '-accel', ACCEL, '-cpu', CPU, '-smp', str(cpus), '-m', '512M',
+               '-display', 'none', '-monitor', 'none', '-no-reboot', '-device', 'virtio-rng-pci']
+    subprocess.run(machine + ['-machine', f'dumpdtb={dtb}'], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(['dtc', '-I', 'dtb', '-O', 'dtb', '-o', str(dtb), str(dtb)],
+                   check=True, stderr=subprocess.DEVNULL)
+    args = 'loglevel=6'
+    if degraded:
+        args += ' rdinit=/bin/sh init.core_wait=1 init.core_timeout_ms=100'
+    command = machine + ['-dtb', str(dtb), '-kernel', str(OUTPUT / 'kernel.kern'),
+                         '-append', args, '-serial', 'stdio']
+    if archive:
+        command += ['-initrd', str(OUTPUT / 'initramfs.cpio')]
+    data = bytearray()
+    with (directory / f'{name}.log').open('wb') as log, (directory / f'{name}.qemu.log').open('wb') as error:
+        guest = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=error)
+
+        def receive(marker, timeout=60):
+            end = time.monotonic() + timeout
+            while marker not in data:
+                if time.monotonic() >= end or guest.poll() is not None:
+                    raise RuntimeError(f'{name}: did not reach {marker!r}; see {log.name}')
+                if select.select([guest.stdout], [], [], .2)[0]:
+                    chunk = os.read(guest.stdout.fileno(), 65536)
+                    data.extend(chunk)
+                    log.write(chunk)
+                    log.flush()
+                    if b'PANIC' in data or b'Unhandled CPU Exception' in data:
+                        raise RuntimeError(f'{name}: kernel failure; see {log.name}')
+
+        def send(command):
+            guest.stdin.write(command.encode() + b'\n')
+            guest.stdin.flush()
+
+        try:
+            if not degraded:
+                receive(b'login: ')
+                send('root')
+            receive(b'# ')
+            if degraded:
+                receive(b'kernel boot completed')
+            send("test -x /kifs/bin/sh && test -x /usr/bin/busctl && "
+                 "test ! -e /kifs/bin/ktest && test ! -e /usr/bin/ktest && "
+                 "mkdir -p /lib/firmware && printf firmware > /lib/firmware/early-test && "
+                 "printf 'EARLY_%s_OK\\n' SHELL")
+            receive(b'EARLY_SHELL_OK')
+            send('busctl get /kernel/boot State')
+            receive(b'"completed"')
+            send('poweroff')
+            receive(b'Powering off')
+            guest.wait(timeout=10)
+            if guest.returncode:
+                raise RuntimeError(f'{name}: QEMU exited with {guest.returncode}')
+        finally:
+            if guest.poll() is None:
+                guest.terminate()
+                try:
+                    guest.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    guest.kill()
+                    guest.wait()
+            guest.stdin.close()
+            guest.stdout.close()
+    text = data.decode(errors='replace')
+    if degraded:
+        markers = ['init: starting /bin/sh', 'core-ready timed out; continuing device probing',
+                   'kernel boot completed']
+        positions = [text.index(marker) for marker in markers]
+        if positions != sorted(positions) or 'init core ready' in text:
+            raise RuntimeError(f'{name}: degraded boot did not bypass the missing handshake')
+        print(f'PASS {name}: missing CoreReady still reaches device probe completion and shell', flush=True)
+        return
+    markers = ['init: starting', 'esysmgr: core: started', 'init core ready',
+               'kernel boot completed', 'esysmgr: base: started', 'esysmgr: default: started']
+    positions = [text.index(marker) for marker in markers]
+    if positions[:3] != sorted(positions[:3]) or positions[4] >= positions[5]:
+        raise RuntimeError(f'{name}: boot handshake order is wrong')
+    completed = int(re.search(r'kernel boot completed at ([0-9]+) ms', text)[1])
+    base = float(re.search(r'\[\s*([0-9.]+)\].*esysmgr: base: started', text)[1]) * 1000
+    if base < completed:
+        raise RuntimeError(f'{name}: base started before boot completion')
+    if archive:
+        if not positions[2] < text.index('initrd at') < positions[3]:
+            raise RuntimeError(f'{name}: archive was unpacked outside the handshake')
+    elif 'initrd at' in text:
+        raise RuntimeError(f'{name}: unexpected archive')
+    times = {}
+    for marker in ('init: starting', 'NOTICE: esysmgr: started', 'esysmgr: default: started'):
+        match = re.search(r'\[\s*([0-9.]+)\].*' + re.escape(marker), text)
+        if not match:
+            raise RuntimeError(f'{name}: missing timestamp for {marker}')
+        times[marker] = round(float(match[1]) * 1000, 3)
+    print(f'PASS {name}: shell, kifs aliases, no test programs, handshake; ms={times}', flush=True)
+
+
+def main():
+    directory = Path(tempfile.mkdtemp(prefix='early-userspace-', dir=OUTPUT))
+    print(f'Early userspace logs: {directory}', flush=True)
+    for cpus, archive in ((1, False), (4, False), (1, True)):
+        boot(directory, cpus, archive)
+    boot(directory, 1, False, degraded=True)
+
+
+if __name__ == '__main__':
+    main()

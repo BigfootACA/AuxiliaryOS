@@ -776,10 +776,63 @@ static void test_esysctl(void){
 	check(esysctl(0,"status","no-such-unit")==1,"and fails for a unit there is not");
 }
 
+static void test_gate(void){
+	ipcbus_value*value=ipcbus_value_string("probing");
+	ipcbus_result res={0};
+	int prop=-1;
+	int64_t stamp;
+	check(reaches("core","started",1000)&&reaches("kernel-boot","started",1000),"core and kernel boot gate precede default");
+	check(!ipcbus_read_property(bus,"/kernel/boot","State",&res)&&
+		ipcbus_view_string(res.value,NULL)&&!strcmp(ipcbus_view_string(res.value,NULL),"completed"),
+		"kernel boot completion is readable by late subscribers");
+	ipcbus_result_release(bus,&res);
+	check(!ipcbus_read_property(bus,"/kernel/boot","Timestamp",&res)&&
+		ipcbus_view_int(res.value,&stamp)&&stamp>0,"boot completion has a monotonic timestamp");
+	ipcbus_result_release(bus,&res);
+	check(!ipcbus_call_method(bus,"/kernel/boot","CoreReady",NULL,&res)&&res.status==-EPERM,
+		"only PID 1 may report core-ready");
+	ipcbus_result_release(bus,&res);
+	mkdir("/run/esysmgr",0755);
+	mkdir("/run/esysmgr/units",0755);
+	write_file("/run/esysmgr/units/test-gate.yaml",
+		"name: test-gate\ntype: gate\ntimeout: 1\n"
+		"gate: {path: /test/boot, property: State, value: completed}\n");
+	write_file("/run/esysmgr/units/test-gated.yaml",
+		"name: test-gated\ntype: group\nrequires: [test-gate]\n");
+	check(!call("DaemonReload",NULL)&&!call("Start","test-gated")&&
+		reaches("test-gate","starting",100)&&field_is("test-gated","status","start-waiting"),
+		"a missing boot property holds dependent units");
+	prop=ipcbus_create_property(bus,"/test/boot","State",IPCBUS_PROP_READONLY,value,NULL,NULL);
+	check(prop>=0&&field_is("test-gate","status","starting"),"a probing state keeps the gate closed");
+	ipcbus_value_free(value);
+	value=ipcbus_value_string("completed");
+	check(prop>=0&&!ipcbus_property_set(prop,value)&&reaches("test-gated","started",500),
+		"property completion wakes the gate and its dependent");
+	check(!call("Stop","test-gate")&&reaches("test-gate","stopped",500)&&
+		!call("Start","test-gated")&&reaches("test-gated","started",500),"a completed property satisfies a new watch");
+	call("Stop","test-gate");
+	reaches("test-gate","stopped",500);
+	if(prop>=0)ipcbus_close(prop);
+	check(!call("Start","test-gated"),"restart a gate whose publisher disappeared");
+	sleep_ms(1200);
+	check(field_is("test-gate","status","starting")&&field_is("test-gated","status","start-waiting"),
+		"the warning deadline never releases dependent units");
+	prop=ipcbus_create_property(bus,"/test/boot","State",IPCBUS_PROP_READONLY,value,NULL,NULL);
+	check(prop>=0&&reaches("test-gated","started",500),"a publisher returning after the warning releases the gate");
+	call("Stop","test-gate");
+	reaches("test-gate","stopped",500);
+	if(prop>=0)ipcbus_close(prop);
+	unlink("/run/esysmgr/units/test-gate.yaml");
+	unlink("/run/esysmgr/units/test-gated.yaml");
+	check(!call("DaemonReload",NULL),"temporary gates are released on reload");
+	ipcbus_value_free(value);
+}
+
 void test_esysmgr(void){
 	printf("ktest: esysmgr\n");
 	check((bus=ipcbus_create())>=0,"a bus to talk to the manager");
 	check(reaches("default","started",10000),"the system has started");
+	test_gate();
 	test_foreground();
 	test_restart_limit();
 	test_once();
