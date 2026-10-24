@@ -3,6 +3,7 @@
 
 #include"../acpi-dt.h"
 #include"pinctrl.h"
+#include<stdio.h>
 #include<stdlib.h>
 
 #define PINCTRL_MAX_PINS 64
@@ -189,8 +190,12 @@ static void pinctrl_read_group(pinctrl_state*state,const void*fdt,int device,int
 
 static void pinctrl_read_device(pinctrl_state*state,const void*fdt,int node){
 	const uint32_t*states;
+	char name[16];
 	int length,pin_state,group;
-	states=fdt_getprop(fdt,node,"pinctrl-0",&length);
+	// a vendor tree's default leaves the pins as GPIOs until the port is opened
+	int active=fdt_stringlist_search(fdt,node,"pinctrl-names","active");
+	snprintf(name,sizeof(name),"pinctrl-%d",active>0?active:0);
+	states=fdt_getprop(fdt,node,name,&length);
 	if(!states||length<=0)return;
 	for(int index=0;index<length/(int)sizeof(uint32_t);index++){
 		pin_state=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(states[index]));
