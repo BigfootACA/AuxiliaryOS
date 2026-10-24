@@ -42,6 +42,7 @@
 
 cpu_context last_crash;
 bool panic_happen=false;
+static uintn_t panic_cpu=UINTN_MAX;
 volatile bool panic_stop=false;
 char panic_reason[PAGE_SIZE]={0};
 static int panic_reboot=PANIC_REBOOT_DEFAULT;
@@ -189,13 +190,15 @@ static noreturn void panic_internal(int skip,bool stack,const char*fmt,va_list v
 }
 
 noreturn void vpanic(int skip,bool stack,const char*fmt,va_list va){
+	uintn_t self=cpu_get_number();
 	/* The first CPU prints diagnostics; recursive entries stop immediately. */
-	if(likely(!panic_happen)){
-		panic_happen=true;
-		mem_barrier();
+	if(likely(!__atomic_exchange_n(&panic_happen,true,__ATOMIC_ACQ_REL))){
+		__atomic_store_n(&panic_cpu,self,__ATOMIC_RELEASE);
 		kern_panic_notify_all(KERN_PANIC_EVENT_PANICKED);
 		panic_internal(skip+1,stack,fmt,va);
 	}
+	/* Other CPUs run on through the reboot delay and fault once the kernel stops; panic_stop would freeze that reboot. */
+	if(__atomic_load_n(&panic_cpu,__ATOMIC_ACQUIRE)!=self)cpu_freeze();
 	arch_set_boot_status(BOOT_STATUS_REC_PANIC);
 	panic_freeze_all();
 }
