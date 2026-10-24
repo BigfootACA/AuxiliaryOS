@@ -52,7 +52,8 @@ static int dsi_downstream_command_blob(qcom_dsi*d,const char*property,const uint
 		if((size_t)property_length-offset<DSI_DOWNSTREAM_COMMAND_HEADER_SIZE)return EPROTO;
 		header=&data[offset];
 		payload_length=((size_t)header[5]<<8)|header[6];
-		if(header[1]>1U||header[2]>3U||header[3]>1U)return EPROTO;
+		/* Byte 3 holds message flags; later downstream batches commands with it, which sending one by one honours. */
+		if(header[1]>1U||header[2]>3U)return EPROTO;
 		offset+=DSI_DOWNSTREAM_COMMAND_HEADER_SIZE;
 		if(payload_length>(size_t)property_length-offset)return EPROTO;
 		offset+=payload_length;
@@ -201,6 +202,16 @@ fail:
 	if(d->panel_reset_gpio)(void)gpiod_direction_output(d->panel_reset_gpio,false);
 	(void)pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_suspend");
 	return r;
+}
+
+/* The firmware left the panel on and streaming: take it as it is. */
+int dsi_downstream_panel_adopt(qcom_dsi*d){
+	int r;
+	if(unlikely(!d||!d->downstream||!d->downstream_active))return EINVAL;
+	r=pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_active");
+	if(r&&r!=ENOENT)return r;
+	d->downstream_panel_prepared=d->downstream_panel_enabled=true;
+	return 0;
 }
 
 int dsi_downstream_panel_enable(qcom_dsi*d){

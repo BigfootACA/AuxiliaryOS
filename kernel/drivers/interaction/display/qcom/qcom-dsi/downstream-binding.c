@@ -21,16 +21,39 @@ REGISTER_CMDLINE(msm_drm_dsi_display0){
 	.val_len=sizeof(dsi_display_selection),
 };
 
+static size_t dsi_downstream_selection_length(void){
+	const char*separator=strchr(dsi_display_selection,':');
+	return separator?(size_t)(separator-dsi_display_selection):strlen(dsi_display_selection);
+}
+
+/* Later downstream names the boot panel by its node below qcom,mdp, for the "primary" display. */
+static int dsi_downstream_boot_panel(fdt tree,int display){
+	const fdt32_t*mdp;
+	const char*label,*name;
+	size_t length=dsi_downstream_selection_length();
+	int property_length,parent,node;
+	if(!dsi_display_selection[0])return -FDT_ERR_NOTFOUND;
+	label=fdt_getprop(tree,display,"label",&property_length);
+	if(label&&(property_length<=0||label[property_length-1]||strcmp(label,"primary")))return -FDT_ERR_NOTFOUND;
+	if(!(mdp=fdt_getprop(tree,display,"qcom,mdp",&property_length))||property_length<(int)sizeof(*mdp))return -FDT_ERR_NOTFOUND;
+	if((parent=fdt_node_offset_by_phandle(tree,fdt32_to_cpu(*mdp)))<0)return parent;
+	fdt_for_each_subnode(node,tree,parent){
+		name=fdt_get_name(tree,node,&property_length);
+		if(name&&(size_t)property_length==length&&!memcmp(name,dsi_display_selection,length))return node;
+	}
+	return -FDT_ERR_NOTFOUND;
+}
+
 static bool dsi_downstream_display_selected(fdt tree,int node){
 	const char*label;
-	const char*separator;
 	size_t length;
 	int property_length;
 	if(!dsi_display_selection[0])return false;
-	separator=strchr(dsi_display_selection,':');
-	length=separator?(size_t)(separator-dsi_display_selection):strlen(dsi_display_selection);
+	length=dsi_downstream_selection_length();
 	label=fdt_getprop(tree,node,"label",&property_length);
-	return label&&property_length>0&&!label[property_length-1]&&strlen(label)==length&&!memcmp(label,dsi_display_selection,length);
+	if(label&&property_length>0&&!label[property_length-1]&&strlen(label)==length&&!memcmp(label,dsi_display_selection,length))
+		return true;
+	return dsi_downstream_boot_panel(tree,node)>=0;
 }
 
 static int dsi_downstream_selected_topology(unsigned*index){
@@ -38,13 +61,13 @@ static int dsi_downstream_selected_topology(unsigned*index){
 	char*end;
 	unsigned long value;
 	if(unlikely(!index))return EINVAL;
-	if(!(config=strchr(dsi_display_selection,':')))return ENOENT;
-	if(strncmp(++config,"config",6))return EINVAL;
-	config+=6;
+	/* As downstream, a selection without a config field keeps the panel's default topology. */
+	if(!(config=strchr(dsi_display_selection,':'))||!(config=strstr(config,":config")))return ENOENT;
+	config+=7;
 	if(!*config)return EINVAL;
 	errno=0;
 	value=strtoul(config,&end,10);
-	if(errno||*end||value>UINT_MAX)return ERANGE;
+	if(errno||(*end&&*end!=':')||value>UINT_MAX)return ERANGE;
 	*index=(unsigned)value;
 	return 0;
 }
@@ -78,8 +101,13 @@ static int dsi_downstream_find_panel(qcom_dsi *d)
 	of_node *display = &d->downstream_display;
 	fdt tree = of_node_get_fdt(display);
 	const char *property = "qcom,dsi-panel";
-	int length;
+	int length, node;
 
+	if ((node = dsi_downstream_boot_panel(tree, display->node)) >= 0) {
+		d->downstream_panel = *display;
+		d->downstream_panel.node = node;
+		return 0;
+	}
 	if (!fdt_get_property(tree, display->node, property, &length)) {
 		if (length != -FDT_ERR_NOTFOUND)
 			return EINVAL;
@@ -246,25 +274,24 @@ static int dsi_downstream_read_timing(qcom_dsi*d,int*timing_node){
 }
 
 static int dsi_downstream_parse_phy_timing(qcom_dsi*d){
-	uint32_t values[3];
+	const uint8_t*bytes;
 	uint32_t value;
-	int count;
+	fdt tree;
+	int length;
 	int r;
-	if(unlikely(!d||!d->downstream_timing.fdt))return EINVAL;
-	count=of_count_u32(&d->downstream_timing,"qcom,mdss-dsi-panel-phy-timings");
-	if(count==-FDT_ERR_NOTFOUND||count==ENOENT)count=0;
-	if(count&&count!=3)return EINVAL;
-	if(count){
-		for(unsigned i=0;i<ARRAY_SIZE(values);i++)if(of_read_u32_index(
-			&d->downstream_timing,"qcom,mdss-dsi-panel-phy-timings",(int)i,&values[i]
-		)!=0)return EINVAL;
-		for(unsigned i=0;i<ARRAY_SIZE(values);i++){
-			d->phy_timing.dphy_timing[i*4U]=(uint8_t)(values[i]>>24);
-			d->phy_timing.dphy_timing[i*4U+1U]=(uint8_t)(values[i]>>16);
-			d->phy_timing.dphy_timing[i*4U+2U]=(uint8_t)(values[i]>>8);
-			d->phy_timing.dphy_timing[i*4U+3U]=(uint8_t)values[i];
-		}
+	if(unlikely(!d||!d->downstream_timing.fdt||!(tree=of_node_get_fdt(&d->downstream_timing))))return EINVAL;
+	/* Twelve timing bytes; PHY v4 and later append CLK_PRE and CLK_POST. */
+	bytes=fdt_getprop(tree,d->downstream_timing.node,"qcom,mdss-dsi-panel-phy-timings",&length);
+	if(!bytes&&length!=-FDT_ERR_NOTFOUND)return EINVAL;
+	if(bytes){
+		if(length!=(int)QCOM_DSI_DPHY_TIMING_COUNT&&length!=(int)QCOM_DSI_DPHY_TIMING_COUNT+2)return EINVAL;
+		memcpy(d->phy_timing.dphy_timing,bytes,QCOM_DSI_DPHY_TIMING_COUNT);
 		d->phy_timing.dphy_timing_valid=true;
+		if(length>(int)QCOM_DSI_DPHY_TIMING_COUNT){
+			d->phy_timing.clk_pre=bytes[QCOM_DSI_DPHY_TIMING_COUNT];
+			d->phy_timing.clk_post=bytes[QCOM_DSI_DPHY_TIMING_COUNT+1];
+			d->phy_timing.clk_pre_valid=d->phy_timing.clk_post_valid=true;
+		}
 	}
 	r=of_read_u32(&d->downstream_panel,"qcom,mdss-dsi-t-clk-pre",&value);
 	if(!r){
@@ -298,42 +325,70 @@ static int dsi_downstream_parse_trigger(qcom_dsi*d){
 	return r;
 }
 
-static void dsi_downstream_fill_rc_tables(display_dsc_config*c){
-	static const uint16_t thresholds[]={896,1792,2688,3584,4480,5376,6272,6720,7168,7616,7744,7872,8000,8064};
-	static const int8_t ranges[][3]={
-		{0,4,2},{0,4,0},{1,5,0},{1,6,-2},{3,7,-4},
-		{3,7,-6},{3,7,-8},{3,8,-8},{3,9,-8},{3,10,-10},
-		{5,11,-10},{5,12,-12},{5,13,-12},{7,13,-12},{13,15,-12},
+/* Downstream SDE's RGB 4:4:4 rate control, indexed as its sde_dsc_ratio_type. */
+typedef struct dsi_downstream_rc{
+	uint8_t bpc,bpp;
+	uint8_t min_qp[15],max_qp[15];
+	int8_t bpg[15];
+	uint8_t incr_limit,flatness_min,flatness_max;
+	uint16_t initial_offset,initial_xmit_delay;
+}dsi_downstream_rc;
+
+#define DSI_RC_BPG_A {2,0,0,-2,-4,-6,-8,-8,-8,-10,-10,-12,-12,-12,-12}
+#define DSI_RC_BPG_B {2,0,0,-2,-4,-6,-8,-8,-8,-10,-10,-10,-12,-12,-12}
+
+static const dsi_downstream_rc dsi_downstream_rc_v11[]={
+	{8,8,{0,0,1,1,3,3,3,3,3,3,5,5,5,7,13},{4,4,5,6,7,7,7,8,9,10,11,12,13,13,15},DSI_RC_BPG_A,11,3,12,6144,512},
+	{10,8,{0,4,5,5,7,7,7,7,7,7,9,9,9,11,17},{4,8,9,10,11,11,11,12,13,14,15,16,17,17,19},DSI_RC_BPG_A,15,7,16,6144,512},
+	{10,10,{0,4,5,6,7,7,7,7,7,7,9,9,9,11,15},{7,8,9,10,11,11,11,12,13,13,14,14,15,15,16},DSI_RC_BPG_B,15,7,16,5632,410},
+};
+
+/* DSC 1.1 with SCR 1, which downstream also uses for DSC 1.2 RGB. */
+static const dsi_downstream_rc dsi_downstream_rc_scr1[]={
+	{8,8,{0,0,1,1,3,3,3,3,3,3,5,5,5,9,12},{4,4,5,6,7,7,7,8,9,10,10,11,11,12,13},DSI_RC_BPG_A,11,3,12,6144,512},
+	{10,8,{0,4,5,5,7,7,7,7,7,7,9,9,9,13,16},{8,8,9,10,11,11,11,12,13,14,14,15,15,16,17},DSI_RC_BPG_A,15,7,16,6144,512},
+	{10,10,{0,4,5,6,7,7,7,7,7,7,9,9,9,11,15},{7,8,9,10,11,11,11,12,13,13,14,14,15,15,16},DSI_RC_BPG_B,15,7,16,5632,410},
+};
+
+static int dsi_downstream_fill_rc(display_dsc_config*c,uint32_t scr){
+	static const uint8_t thresholds[]={0x0e,0x1c,0x2a,0x38,0x46,0x54,0x62,0x69,0x70,0x77,0x79,0x7b,0x7d,0x7e};
+	const dsi_downstream_rc*table=scr?dsi_downstream_rc_scr1:dsi_downstream_rc_v11,*rc=NULL;
+	for(unsigned i=0;i<ARRAY_SIZE(dsi_downstream_rc_v11);i++)
+		if(table[i].bpc==c->bits_per_component&&table[i].bpp==c->bits_per_pixel>>4)rc=&table[i];
+	if(!rc)return ENOTSUP;
+	for(unsigned i=0;i<ARRAY_SIZE(thresholds);i++)c->rc_buf_thresh[i]=thresholds[i];
+	for(unsigned i=0;i<ARRAY_SIZE(rc->bpg);i++)c->rc_range_params[i]=(display_dsc_rc_range){
+		.range_min_qp=rc->min_qp[i],
+		.range_max_qp=rc->max_qp[i],
+		.range_bpg_offset=(uint8_t)rc->bpg[i]&0x3fU,
 	};
-	for(unsigned i=0;i<ARRAY_SIZE(thresholds);i++)c->rc_buf_thresh[i]=thresholds[i]>>6;
-	for(unsigned i=0;i<ARRAY_SIZE(ranges);i++)c->rc_range_params[i]=(display_dsc_rc_range){
-		.range_min_qp=(uint8_t)ranges[i][0],
-		.range_max_qp=(uint8_t)ranges[i][1],
-		.range_bpg_offset=(uint8_t)ranges[i][2]&0x3fU,
-	};
+	c->rc_quant_incr_limit0=c->rc_quant_incr_limit1=rc->incr_limit;
+	c->flatness_min_qp=rc->flatness_min;
+	c->flatness_max_qp=rc->flatness_max;
+	c->initial_offset=rc->initial_offset;
+	c->initial_xmit_delay=rc->initial_xmit_delay;
+	c->first_line_bpg_offset=scr?15U:12U;
+	c->line_buf_depth=c->bits_per_component+1U;
+	return 0;
 }
 
 static int dsi_downstream_parse_dsc(qcom_dsi*d,int timing_node){
 	of_node timing=d->downstream_panel;
 	display_dsc_config*c=&d->downstream_dsc;
-	uint32_t value;
+	uint32_t value,version=0x11,scr=0;
+	int r;
 	timing.node=timing_node;
 	if(!dsi_property_present(&timing,"qcom,compression-mode"))return 0;
+	(void)of_read_u32(&timing,"qcom,mdss-dsc-version",&version);
+	(void)of_read_u32(&timing,"qcom,mdss-dsc-scr-version",&scr);
+	if(version!=0x11||scr>1U)return ENOTSUP;
 	*c=(display_dsc_config){
 		.dsc_version_major=1,
 		.dsc_version_minor=1,
-		.line_buf_depth=9,
 		.convert_rgb=true,
 		.rc_tgt_offset_high=3,
 		.rc_tgt_offset_low=3,
 		.rc_edge_factor=6,
-		.rc_quant_incr_limit0=11,
-		.rc_quant_incr_limit1=11,
-		.initial_xmit_delay=512,
-		.first_line_bpg_offset=12,
-		.flatness_min_qp=3,
-		.flatness_max_qp=12,
-		.initial_offset=6144,
 		.rc_model_size=8192,
 		.initial_scale_value=32,
 		.mux_word_size=48,
@@ -355,7 +410,7 @@ static int dsi_downstream_parse_dsc(qcom_dsi*d,int timing_node){
 	if(!value||value>UINT8_MAX||d->downstream_slices_per_packet>value||value%d->downstream_slices_per_packet)return EINVAL;
 	c->slice_count=(uint8_t)value;
 	c->block_pred_enable=dsi_property_present(&timing,"qcom,mdss-dsc-block-prediction-enable");
-	dsi_downstream_fill_rc_tables(c);
+	if((r=dsi_downstream_fill_rc(c,scr))!=0)return r;
 	if(display_dsc_compute_rc_parameters(c))return EINVAL;
 	d->downstream_dsc_valid=true;
 	d->dsc=c;
@@ -403,6 +458,31 @@ static int dsi_downstream_parse_topology(qcom_dsi*d){
 	return 0;
 }
 
+/*
+ * Downstream gives each controller's half of a dual-DSI panel; the bonded
+ * output, as Linux describes it, is the whole panel.
+ */
+static int dsi_downstream_join_halves(qcom_dsi*d){
+	display_timing*m=&d->downstream_mode;
+	uint32_t front=m->hsync_start-m->hdisplay,sync=m->hsync_end-m->hsync_start,back=m->htotal-m->hsync_end;
+	if(m->hdisplay>UINT16_MAX/2U||m->clock_khz>UINT32_MAX/2U)return ERANGE;
+	m->hdisplay*=2U;
+	m->hsync_start=m->hdisplay+front*2U;
+	m->hsync_end=m->hsync_start+sync*2U;
+	m->htotal=m->hsync_end+back*2U;
+	m->clock_khz*=2U;
+	d->bonded=true;
+	d->bond_master=d->downstream_controller_index==0;
+	d->sync_dual=dsi_property_present(&d->downstream_panel,"qcom,mdss-dsi-panel-broadcast-mode");
+	/* No panel device attaches to a downstream host; both halves carry the panel's link format. */
+	d->attached=true;
+	if(d->downstream_dsc_valid){
+		d->downstream_dsc.pic_width=(uint16_t)m->hdisplay;
+		if(display_dsc_compute_rc_parameters(&d->downstream_dsc))return EINVAL;
+	}
+	return 0;
+}
+
 static int dsi_downstream_parse_command_config(qcom_dsi*d){
 	uint32_t value;
 	d->downstream_wr_mem_start=0x2cU;
@@ -439,20 +519,51 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	(void)of_read_u32(&d->downstream_panel,"qcom,mdss-dsi-virtual-channel-id",&channel);
 	d->channel=channel&3U;
 	if(of_read_u32(&d->downstream_panel,"qcom,mdss-dsi-bpp",&bpp))bpp=24;
-	if(bpp!=24U)return ENOTSUP;
-	d->format=MIPI_DSI_FMT_RGB888;
+	if(bpp==24U)d->format=MIPI_DSI_FMT_RGB888;
+	else if(bpp==30U)d->format=MIPI_DSI_FMT_RGB101010;
+	else return ENOTSUP;
 	panel_type=of_read_string(&d->downstream_panel,"qcom,mdss-dsi-panel-type",NULL);
 	if(panel_type&&!strcmp(panel_type,"dsi_cmd_mode"))d->mode_flags=0;
 	else d->mode_flags=MIPI_DSI_MODE_VIDEO;
-	if((r=dsi_downstream_read_timing(d,&timing_node))!=0)return r;
+	free(panel_type);
+#define DSI_DOWNSTREAM_STEP(_call,_what) do{ \
+	if((r=(_call))!=0){ \
+		dev_err(d->dev,"downstream panel %s: %s",_what,strerror(r)); \
+		return r; \
+	} \
+}while(0)
+	DSI_DOWNSTREAM_STEP(dsi_downstream_read_timing(d,&timing_node),"timing");
 	d->downstream_timing=d->downstream_panel;
 	d->downstream_timing.node=timing_node;
-	if((r=dsi_downstream_parse_phy_timing(d))!=0)return r;
-	if((r=dsi_downstream_parse_trigger(d))!=0)return r;
-	if((r=dsi_downstream_parse_dsc(d,timing_node))!=0)return r;
-	if((r=dsi_downstream_parse_topology(d))!=0)return r;
-	if((r=dsi_downstream_parse_command_config(d))!=0)return r;
-	return dsi_downstream_parse_commands(d);
+	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_phy_timing(d),"PHY timing");
+	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_trigger(d),"trigger");
+	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_dsc(d,timing_node),"DSC");
+	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_topology(d),"topology");
+	if(d->downstream_interfaces==2U)DSI_DOWNSTREAM_STEP(dsi_downstream_join_halves(d),"dual-DSI mode");
+	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_command_config(d),"command config");
+	DSI_DOWNSTREAM_STEP(dsi_downstream_parse_commands(d),"commands");
+#undef DSI_DOWNSTREAM_STEP
+	return 0;
+}
+
+/*
+ * Downstream states the panel's size in millimetres, yet some vendors write
+ * tenths: no DSI panel has pixels half a millimetre wide (under 50 dpi), so
+ * a size above half the pixel count is read as tenths.
+ */
+void dsi_downstream_physical_size(qcom_dsi*d,uint32_t*width_mm,uint32_t*height_mm){
+	uint32_t width,height;
+	if(!d||!d->downstream_panel_valid||!width_mm||!height_mm)return;
+	if(of_read_u32(&d->downstream_panel,"qcom,mdss-pan-physical-width-dimension",&width)||
+	   of_read_u32(&d->downstream_panel,"qcom,mdss-pan-physical-height-dimension",&height)||!width||!height)return;
+	if(width*2U>d->downstream_mode.hdisplay||height*2U>d->downstream_mode.vdisplay)width=(width+5U)/10U,height=(height+5U)/10U;
+	*width_mm=width,*height_mm=height;
+}
+
+/* The other controller its display lists for a dual-DSI panel. */
+int dsi_downstream_peer_node(qcom_dsi*d,of_node*out){
+	if(unlikely(!d||!out||!d->downstream_active||d->downstream_controller_index>1U))return EINVAL;
+	return dsi_downstream_phandle_node(&d->downstream_display,"qcom,dsi-ctrl",1U-d->downstream_controller_index,out);
 }
 
 phy*dsi_downstream_get_phy(qcom_dsi*d){

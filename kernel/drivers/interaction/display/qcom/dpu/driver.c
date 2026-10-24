@@ -130,7 +130,7 @@ int qcom_dpu_bind_output_topology(
 	return 0;
 }
 
-static int qcom_dpu_bind_bonded_output(
+int qcom_dpu_bind_bonded_output(
 	qcom_dpu*dpu,device*dev,qcom_dpu_intf_type type,unsigned primary_intf,unsigned secondary_intf,display_encoder*encoder,
 	display_plane**plane,display_crtc**crtc
 ){
@@ -667,15 +667,37 @@ fail:
 	return r;
 }
 
-int qcom_dpu_create_sdm845_embedded(
-	qcom_mdss*mdss,device*dev,uintptr_t base,size_t length,unsigned irq,qcom_dpu**result
+/* As downstream SDE, the hardware version alone picks the catalog. */
+static const qcom_dpu_variant *dpu_variant_by_version(uint32_t hw_version)
+{
+	const qcom_dpu_variant *found = NULL, *variant;
+	unsigned int major = hw_version >> 28, minor = (hw_version >> 16) & 0xfffU;
+
+	for (const of_match *match = qcom_dpu_of_match; match->compatible; match++) {
+		variant = match->data;
+		if (variant->core_major != major || variant->core_minor != minor || variant == found)
+			continue;
+		if (found)
+			return NULL;
+		found = variant;
+	}
+	return found;
+}
+
+int qcom_dpu_create_embedded(
+	qcom_mdss*mdss,device*dev,uintptr_t base,size_t length,unsigned irq,uint32_t hw_version,qcom_dpu**result
 ){
+	const qcom_dpu_variant *variant;
 	qcom_dpu*dpu;
 	int r;
 	if(result)*result=NULL;
 	if(unlikely(!mdss||!dev||!base||!result))return EINVAL;
+	if (!(variant = dpu_variant_by_version(hw_version))) {
+		dev_err(dev, "no DPU catalog for hardware version %#x", hw_version);
+		return ENOTSUP;
+	}
 	if(unlikely(!(dpu=zalloc(sizeof(*dpu)))))return ENOMEM;
-	r=dpu_start(dpu,dev,mdss,&dpu_v4_0_sdm845,base,length,irq,IRQ_TYPE_LEVEL_HIGH,false);
+	r=dpu_start(dpu,dev,mdss,variant,base,length,irq,IRQ_TYPE_LEVEL_HIGH,false);
 	if(r){
 		free(dpu);
 		return r;
@@ -729,6 +751,24 @@ uint32_t qcom_dpu_firmware_scanout(device *mdss_dev)
 			if (variant->intf[i] && (mmio_read32(base + variant->intf[i] + INTF_TIMING_ENGINE_EN) & 1U))
 				running |= BIT(i);
 		break;
+	}
+	return running;
+}
+
+/* The same for a DPU described by its MDSS node, as downstream SDE does. */
+uint32_t qcom_dpu_embedded_firmware_scanout(device *dev, uintptr_t base, size_t length, uint32_t hw_version)
+{
+	const qcom_dpu_variant *variant = dpu_variant_by_version(hw_version);
+	uint32_t running = 0, frames;
+
+	if (!variant || !base || length < variant->maximum_offset)
+		return 0;
+	for (unsigned int i = 0; i < variant->intf_count; i++) {
+		if (!variant->intf[i] || !(mmio_read32((uint8_t *)base + variant->intf[i] + INTF_TIMING_ENGINE_EN) & 1U))
+			continue;
+		running |= BIT(i);
+		frames = mmio_read32((uint8_t *)base + variant->intf[i] + INTF_FRAME_COUNT);
+		dev_info(dev, "firmware left INTF_%u running, frame %u", i, frames);
 	}
 	return running;
 }

@@ -966,7 +966,11 @@ int display_device_init(
 	width_mm=display->width_mm,height_mm=display->height_mm;
 	memzero(display,sizeof(*display));
 	display->width_mm=width_mm,display->height_mm=height_mm;
-	if(width_mm)dev_info(dev,"physical size %"FMT_U32"x%"FMT_U32" mm",width_mm,height_mm);
+	if(width_mm)dev_info(
+		dev,"physical size %"FMT_U32"x%"FMT_U32" mm, %"FMT_U32"x%"FMT_U32" dpi",width_mm,height_mm,
+		(uint32_t)(((uint64_t)modes[current_mode].width*254U+width_mm*5U)/(width_mm*10U)),
+		(uint32_t)(((uint64_t)modes[current_mode].height*254U+height_mm*5U)/(height_mm*10U))
+	);
 	r=screen_init(
 		&display->screen,buffer,buffer_length,
 		modes[current_mode].width,modes[current_mode].height,
@@ -1100,7 +1104,7 @@ int display_remove_firmware_framebuffers(device*native){
 	 */
 	__atomic_store_n(&firmware_framebuffers_retired,true,__ATOMIC_RELEASE);
 	while((dev=device_find_by_driver_id("simplefb"))&&dev->status==DEVICE_STARTED){
-		dev_info(native,"removing firmware framebuffer %s",dev->id);
+		dev_info(native,"removing firmware display %s",dev->id);
 		/* Like Linux aperture removal unbinding fbcon, the console on top goes first. */
 		for(;;){
 			list_ext*first;
@@ -1109,7 +1113,7 @@ int display_remove_firmware_framebuffers(device*native){
 			if((first=list_first_ext(dev->children)))child=LIST_DATA(first,device*);
 			spinlock_unlock(&dev->lock);
 			if(!child)break;
-			dev_info(native,"removing %s on firmware framebuffer %s",child->id,dev->id);
+			dev_info(native,"removing %s on firmware display %s",child->id,dev->id);
 			if((r=device_unregister(child))!=0){
 				dev_warn(native,"%s removal failed: %s",child->id,strerror(r));
 				return r;

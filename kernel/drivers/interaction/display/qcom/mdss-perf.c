@@ -25,6 +25,7 @@ struct qcom_mdss_bus {
 	mutex lock;
 	struct icc_path *paths[MDSS_PERF_PATHS];
 	bool memory[MDSS_PERF_PATHS];
+	bool ebi[MDSS_PERF_PATHS];
 	unsigned int count;
 	unsigned int memory_count;
 	uint32_t register_peak;
@@ -123,7 +124,9 @@ static int bus_apply(struct qcom_mdss_bus *bus)
 		return 0;
 	bus->applied = false;
 	for (unsigned int i = 0; i < bus->count; i++) {
-		r = icc_set_bw(bus->paths[i], bus->memory[i] ? (uint32_t)average : 0,
+		uint64_t share = bus->ebi[i] ? MIN(average * bus->memory_count, (uint64_t)UINT32_MAX) : average;
+
+		r = icc_set_bw(bus->paths[i], bus->memory[i] ? (uint32_t)share : 0,
 			       bus->memory[i] ? peak : (bus->register_on ? bus->register_peak : 0));
 		if (r)
 			return r;
@@ -168,8 +171,12 @@ int qcom_mdss_bus_create(device *dev, uint32_t register_peak,
 		const char *name = fdt_stringlist_get(tree, dev->of.node,
 						    "interconnect-names", i, NULL);
 
+		bool reg_path;
+
 		if (!name || (strcmp(name, "mdp0-mem") && strcmp(name, "mdp1-mem") &&
-			      strcmp(name, "cpu-cfg"))) {
+			      strcmp(name, "cpu-cfg") && strcmp(name, "qcom,sde-data-bus0") &&
+			      strcmp(name, "qcom,sde-data-bus1") && strcmp(name, "qcom,sde-ebi-bus") &&
+			      strcmp(name, "qcom,sde-reg-bus"))) {
 			r = ENOTSUP;
 			goto fail;
 		}
@@ -177,8 +184,11 @@ int qcom_mdss_bus_create(device *dev, uint32_t register_peak,
 			r = EEXIST;
 			goto fail;
 		}
-		bus->memory[i] = strcmp(name, "cpu-cfg") != 0;
-		bus->memory_count += bus->memory[i];
+		/* Downstream splits the memory path at the LLCC; the EBI half carries the sum of the data buses. */
+		reg_path = !strcmp(name, "cpu-cfg") || !strcmp(name, "qcom,sde-reg-bus");
+		bus->ebi[i] = !strcmp(name, "qcom,sde-ebi-bus");
+		bus->memory[i] = !reg_path;
+		bus->memory_count += bus->memory[i] && !bus->ebi[i];
 		bus->paths[i] = icc_get_index(dev, (unsigned int)i);
 		if (!bus->paths[i]) {
 			r = errno ? errno : EPROBE_DEFER;

@@ -370,6 +370,29 @@ static int ktz_parse_follower(ktz8866_data*ktz){
 	return 0;
 }
 
+/*
+ * The downstream binding numbers the chips instead of linking them: chip 0
+ * owns HWEN and the backlight, the enabled chip numbered 1 follows it.
+ */
+static int ktz_parse_downstream(ktz8866_data*ktz){
+	of_node*self=&ktz->client->of_node;
+	fdt tree=of_node_get_fdt(self);
+	uint32_t id=0;
+	int node;
+	if(!tree)return ENODEV;
+	(void)of_read_u32(self,"ktz8866,id",&id);
+	ktz->follower_mode=id!=0;
+	if(ktz->follower_mode)return 0;
+	for(node=fdt_node_offset_by_compatible(tree,-1,"ktz,ktz8866");node>=0;node=fdt_node_offset_by_compatible(tree,node,"ktz,ktz8866")){
+		of_node other={.fdt=self->fdt,.node=node};
+		if(node==self->node||!fdt_is_enabled(tree,node)||of_read_u32(&other,"ktz8866,id",&id)||id!=1U)continue;
+		ktz->follower_node=other;
+		ktz->has_follower=true;
+		break;
+	}
+	return 0;
+}
+
 /* Defer before touching the chip: a failed probe drops HWEN and blanks a live boot display. */
 static int ktz_follower_ready(ktz8866_data*ktz){
 	ktz8866_data*follower;
@@ -384,6 +407,7 @@ static int ktz_follower_ready(ktz8866_data*ktz){
 
 static int ktz_probe(i2c_client*client,const i2c_device_id*id){
 	ktz8866_data*ktz;
+	bool downstream;
 	int r;
 	(void)id;
 	if(unlikely(!client||client->data||!client->adapter||!client->adapter->dev))return EINVAL;
@@ -398,36 +422,44 @@ static int ktz_probe(i2c_client*client,const i2c_device_id*id){
 		ktz->dev.id,sizeof(ktz->dev.id),"ktz8866-%d-%02x",
 		client->adapter->nr,client->addr
 	);
-	ktz->follower_mode=ktz_property_present(
-		&client->of_node,"kinetic,follower-mode"
-	);
-	if(ktz->follower_mode&&ktz_property_present(
-		&client->of_node,"kinetic,follower"
-	)){
-		r=EINVAL;
-		goto fail;
+	downstream=of_is_compatible(&client->of_node,"ktz,ktz8866");
+	if(downstream)r=ktz_parse_downstream(ktz);
+	else{
+		ktz->follower_mode=ktz_property_present(
+			&client->of_node,"kinetic,follower-mode"
+		);
+		if(ktz->follower_mode&&ktz_property_present(
+			&client->of_node,"kinetic,follower"
+		)){
+			r=EINVAL;
+			goto fail;
+		}
+		r=ktz_parse_follower(ktz);
 	}
-	if((r=ktz_parse_follower(ktz))!=0)goto fail;
+	if(r)goto fail;
 	if((r=ktz_follower_ready(ktz))!=0)goto fail;
 	if((r=pinctrl_apply_default(&ktz->dev))!=0&&r!=ENOENT)goto fail;
-	errno=0;
-	ktz->vddpos=regulator_get(&ktz->dev,"vddpos");
-	if(!ktz->vddpos){
-		r=errno?:EPROBE_DEFER;
-		goto fail;
+	/* Downstream describes no bias supplies: the panel's own rails feed the chip. */
+	if(!downstream){
+		errno=0;
+		ktz->vddpos=regulator_get(&ktz->dev,"vddpos");
+		if(!ktz->vddpos){
+			r=errno?:EPROBE_DEFER;
+			goto fail;
+		}
+		errno=0;
+		ktz->vddneg=regulator_get(&ktz->dev,"vddneg");
+		if(!ktz->vddneg){
+			r=errno?:EPROBE_DEFER;
+			goto fail;
+		}
+		if((r=regulator_enable(ktz->vddpos))!=0)goto fail;
+		ktz->vddpos_enabled=true;
+		if((r=regulator_enable(ktz->vddneg))!=0)goto fail;
+		ktz->vddneg_enabled=true;
 	}
 	errno=0;
-	ktz->vddneg=regulator_get(&ktz->dev,"vddneg");
-	if(!ktz->vddneg){
-		r=errno?:EPROBE_DEFER;
-		goto fail;
-	}
-	if((r=regulator_enable(ktz->vddpos))!=0)goto fail;
-	ktz->vddpos_enabled=true;
-	if((r=regulator_enable(ktz->vddneg))!=0)goto fail;
-	ktz->vddneg_enabled=true;
-	errno=0;
-	ktz->enable_gpio=gpiod_get_optional(&ktz->dev,"enable",0);
+	ktz->enable_gpio=gpiod_get_optional(&ktz->dev,downstream?"ktz8866,hwen":"enable",0);
 	if(!ktz->enable_gpio&&errno&&errno!=ENODEV&&errno!=ENOENT){
 		r=errno;
 		goto fail;
@@ -498,7 +530,7 @@ static int ktz_remove(i2c_client *client)
 }
 
 static const of_match ktz_matches[]={
-	{"kinetic,ktz8866",NULL},{NULL,NULL},
+	{"kinetic,ktz8866",NULL},{"ktz,ktz8866",NULL},{NULL,NULL},
 };
 
 static const i2c_device_id ktz_ids[]={

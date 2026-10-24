@@ -612,7 +612,7 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 	running_pixel_div = (running_dividers >> 4) & 0xfU;
 	running_mux = phy_read(d, 0x14) & 3U;
 	lock = pll_read(d, v7 ? 0x1b0 : 0x1a0);
-	dev_info(d->dev, "firmware PLL: lock %#x multiplier %#x dividers %#x mux %u, wanted %#x bit divider %u at %llu Hz",
+	dev_dbg(d->dev, "firmware PLL: lock %#x multiplier %#x dividers %#x mux %u, wanted %#x bit divider %u at %llu Hz",
 		 lock, running_dec, running_dividers, running_mux, dec, bit_div, (unsigned long long)d->vco_rate);
 	if (!(lock & BIT(0)) || running_dec != dec || (running_dividers & 0xfU) != bit_div || !running_pixel_div ||
 	    running_mux != (d->cphy ? 3U : running_mux & 1U))

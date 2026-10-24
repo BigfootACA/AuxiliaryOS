@@ -401,6 +401,17 @@ static int mdss_release_resources(qcom_mdss*mdss){
 	return 0;
 }
 
+/* Downstream SDE names its core supply in the first platform supply entry. */
+static const char*mdss_downstream_supply_name(device*dev){
+	fdt tree=of_node_get_fdt(&dev->of);
+	const char*name;
+	int entries,node,length;
+	if(!tree||(entries=fdt_subnode_offset(tree,dev->of.node,"qcom,platform-supply-entries"))<0)return "sde-vdd";
+	fdt_for_each_subnode(node,tree,entries)
+		if((name=fdt_getprop(tree,node,"qcom,supply-name",&length))&&length>1&&!name[length-1])return name;
+	return "sde-vdd";
+}
+
 static int qcom_mdss_probe(device*dev){
 	qcom_mdss*mdss;
 	device_mem*mdp;
@@ -420,7 +431,7 @@ static int qcom_mdss_probe(device*dev){
 	if((r=mdss_get_clocks(mdss))!=0)goto fail;
 	if((r=mdss_get_paths(mdss))!=0)goto fail;
 	if(mdss->variant->embedded_dpu){
-		mdss->core_supply=regulator_get(dev,"sde-vdd");
+		mdss->core_supply=regulator_get(dev,mdss_downstream_supply_name(dev));
 		if(!mdss->core_supply){
 			r=errno?:EPROBE_DEFER;
 			goto fail;
@@ -433,12 +444,23 @@ static int qcom_mdss_probe(device*dev){
 		r=errno;
 		goto fail;
 	}
-	if(!mdss->variant->embedded_dpu){
-		/* The DPU registers answer only with the MDSS clocks on. */
-		if((r=qcom_mdss_set_bus_vote(mdss,true))!=0)goto fail;
-		if((r=mdss_enable_clocks(mdss))!=0)goto fail;
-		mdss->firmware_scanout=qcom_dpu_firmware_scanout(dev);
+	mdp=dev->res;
+	if(mdss->variant->embedded_dpu){
+		if(of_read_u32(&dev->of,"qcom,sde-off",&dpu_offset))dpu_offset=0x1000U;
+		if(mdp->length>SIZE_MAX||dpu_offset>=mdp->length){
+			r=ERANGE;
+			goto fail;
+		}
 	}
+	/* The DPU registers answer only with the MDSS clocks on. */
+	if((r=qcom_mdss_set_bus_vote(mdss,true))!=0)goto fail;
+	if((r=mdss_enable_clocks(mdss))!=0)goto fail;
+	if(!mdss->variant->embedded_dpu)
+		mdss->firmware_scanout=qcom_dpu_firmware_scanout(dev);
+	else
+		mdss->firmware_scanout=qcom_dpu_embedded_firmware_scanout(
+			dev,(uintptr_t)mdp->base+dpu_offset,(size_t)mdp->length-dpu_offset,mdss_read(mdss,MDSS_HW_VERSION)
+		);
 	/*
 	 * As qcdxkm keeps the display UEFI left running: no panel reset and no
 	 * MDSS reset, the native output takes over the scanout as it is.
@@ -483,27 +505,14 @@ static int qcom_mdss_probe(device*dev){
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
 	irq_enable(irq);
 	if(mdss->variant->embedded_dpu){
-		mdp=dev->res;
-		if(!mdp){
-			r=ENODEV;
-			goto fail;
-		}
-		if(of_read_u32(&dev->of,"qcom,sde-off",&dpu_offset))dpu_offset=0x1000U;
-		else if(dpu_offset>mdp->length){
-			r=ERANGE;
-			goto fail;
-		}
-		if(unlikely(!mdp||mdp->length>SIZE_MAX||dpu_offset>=mdp->length)){
-			r=ERANGE;
-			goto fail;
-		}
 		irq=irq_find_mapping(mdss->domain,0);
 		if(!irq){
 			r=ENOENT;
 			goto fail;
 		}
-		r=qcom_dpu_create_sdm845_embedded(
-			mdss,dev,(uintptr_t)mdp->base+dpu_offset,(size_t)mdp->length-dpu_offset,irq,&mdss->dpu
+		r=qcom_dpu_create_embedded(
+			mdss,dev,(uintptr_t)mdp->base+dpu_offset,(size_t)mdp->length-dpu_offset,irq,mdss_read(mdss,MDSS_HW_VERSION),
+			&mdss->dpu
 		);
 		if(r)goto fail;
 		mdss->embedded_dpu=true;
@@ -539,11 +548,11 @@ static const qcom_mdss_variant mdss_sm8750 = {
 static const qcom_mdss_variant mdss_74k={.reg_bus_bw=74000,.name="74k"};
 static const qcom_mdss_variant mdss_76k8={.reg_bus_bw=76800,.name="76.8k"};
 static const qcom_mdss_variant mdss_153k6={.reg_bus_bw=153600,.name="153.6k"};
-static const qcom_mdss_variant mdss_sdm845_downstream={.reg_bus_bw=76800,.name="SDM845 downstream",.embedded_dpu=true};
+static const qcom_mdss_variant mdss_downstream={.reg_bus_bw=76800,.name="Downstream SDE",.embedded_dpu=true};
 
 /* Keep this table in lock-step with Linux drivers/gpu/drm/msm/msm_mdss.c. */
 static const of_match qcom_mdss_of_match[]={
-	{"qcom,sde-kms",&mdss_sdm845_downstream},
+	{"qcom,sde-kms",&mdss_downstream},
 	{"qcom,mdss",&mdss_153k6},
 	{"qcom,eliza-mdss",&mdss_57k},
 	{"qcom,glymur-mdss",&mdss_57k},

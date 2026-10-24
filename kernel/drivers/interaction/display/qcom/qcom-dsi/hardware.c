@@ -450,7 +450,7 @@ static int dsi_enable_controller(qcom_dsi *d, const display_timing *mode, bool a
 			dsi_disable_clocks(d);
 			return ENXIO;
 		}
-		dev_info(d->dev, "firmware link: compression %#x active %#x/%#x total %#x video %#x",
+		dev_dbg(d->dev, "firmware link: compression %#x active %#x/%#x total %#x video %#x",
 			 dsi_read(d, DSI_VIDEO_COMPRESSION_CTRL), dsi_read(d, DSI_ACTIVE_H), dsi_read(d, DSI_ACTIVE_V),
 			 dsi_read(d, DSI_TOTAL), dsi_read(d, DSI_VID_CFG0));
 		d->adopted = d->streaming = true;
@@ -522,7 +522,7 @@ static int dsi_power_off_locked(qcom_dsi *d)
 /* The firmware's video stream this host should take over rather than restart. */
 bool dsi_firmware_streaming(const qcom_dsi *d)
 {
-	return d && d->mdss && !d->downstream && (d->mode_flags & MIPI_DSI_MODE_VIDEO) &&
+	return d && d->mdss && (d->mode_flags & MIPI_DSI_MODE_VIDEO) &&
 	       qcom_mdss_firmware_scanout(d->mdss);
 }
 
@@ -578,6 +578,7 @@ static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_t
 {
 	qcom_dsi *source, *sink;
 	bool adopt = dsi_firmware_streaming(d);
+	const char *step;
 	int r, cleanup;
 
 	if (!d || !peer || !mode || !d->dev || !peer->dev ||
@@ -590,6 +591,7 @@ static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_t
 	r = dsi_power_off_pair_locked(d, peer);
 	if (r)
 		return r;
+	step = "PHY setup";
 	r = dsi_prepare_phy(source, sink, mode, QCOM_DSI_PHY_MASTER, adopt);
 	if (!r)
 		r = dsi_prepare_phy(sink, source, mode, QCOM_DSI_PHY_SLAVE, adopt);
@@ -598,16 +600,21 @@ static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_t
 		r = dsi_reset_phy(source);
 	if (!r && !adopt)
 		r = dsi_reset_phy(sink);
-	if (!r)
+	if (!r) {
+		step = "PHY power";
 		r = dsi_enable_phy(sink);
+	}
 	if (!r)
 		r = dsi_enable_phy(source);
-	if (!r)
+	if (!r) {
+		step = "controller";
 		r = dsi_enable_controller(source, mode, adopt);
+	}
 	if (!r)
 		r = dsi_enable_controller(sink, mode, adopt);
 	if (!r)
 		return 0;
+	dev_err(d->dev, "%s the dual link failed at %s: %s", adopt ? "taking over" : "starting", step, strerror(r));
 	cleanup = dsi_power_off_pair_locked(d, peer);
 	return cleanup ? cleanup : r;
 }

@@ -276,8 +276,24 @@ static const qcom_dsi_phy_variant phy_3nm_v72={
 	.supports_cphy=true,
 };
 
+/* Downstream maps the lanes inside "dsi_phy" and names the PLL window "pll_base". */
+static const qcom_dsi_phy_variant phy_3nm_v72_downstream={
+	.name="3nm-v7.2 downstream",
+	.generation=QCOM_DSI_PHY_7NM,
+	.min_pll_rate=600000000ULL,
+	.max_pll_rate=5000000000ULL,
+	.supplies={"vdda-0p9"},
+	.supply_loads={98000},
+	.supply_count=1,
+	.lane_offset=0x200,
+	.quirks=DSI_PHY_QUIRK_V7_2,
+	.supports_cphy=true,
+	.iface_clk_optional=true,
+};
+
 /* Keep this table in lock-step with Linux msm/dsi/phy/dsi_phy.c. */
 const of_match qcom_dsi_phy_of_match[]={
+	{"qcom,dsi-phy-v7.2",&phy_3nm_v72_downstream},
 	{"qcom,dsi-phy-v3.0",&phy_10nm_downstream},
 	{"qcom,dsi-phy-28nm-hpm",&phy_28nm_hpm},
 	{"qcom,dsi-phy-28nm-hpm-fam-b",&phy_28nm_hpm},

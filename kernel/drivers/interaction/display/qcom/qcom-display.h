@@ -73,9 +73,10 @@ extern void qcom_mdss_unregister_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 
 extern qcom_dpu*qcom_dpu_from_mdss(qcom_mdss*mdss);
 extern uint32_t qcom_dpu_firmware_scanout(device *mdss_dev);
-extern int qcom_dpu_create_sdm845_embedded(
-	qcom_mdss*mdss,device*dev,uintptr_t base,size_t length,unsigned irq,qcom_dpu**result
+extern int qcom_dpu_create_embedded(
+	qcom_mdss*mdss,device*dev,uintptr_t base,size_t length,unsigned irq,uint32_t hw_version,qcom_dpu**result
 );
+extern uint32_t qcom_dpu_embedded_firmware_scanout(device *dev, uintptr_t base, size_t length, uint32_t hw_version);
 extern int qcom_dpu_destroy_embedded(qcom_dpu*dpu);
 extern int qcom_dpu_bind_output(
 	qcom_dpu*dpu,device*dev,qcom_dpu_intf_type type,unsigned intf_id,display_encoder*encoder,display_plane**plane,display_crtc**crtc
@@ -91,6 +92,10 @@ extern int qcom_dpu_bind_output_graph_stream(qcom_dpu *dpu, device *dev, of_node
 					     unsigned int input_port, qcom_dpu_intf_type type,
 					     unsigned int stream, display_encoder *encoder,
 					     display_plane **plane, display_crtc **crtc);
+extern int qcom_dpu_bind_bonded_output(
+	qcom_dpu*dpu,device*dev,qcom_dpu_intf_type type,unsigned primary_intf,unsigned secondary_intf,display_encoder*encoder,
+	display_plane**plane,display_crtc**crtc
+);
 extern int qcom_dpu_bind_bonded_output_graph(
 	qcom_dpu*dpu,device*dev,of_node*secondary,unsigned input_port,qcom_dpu_intf_type type,display_encoder*encoder,display_plane**plane,display_crtc**crtc
 );

@@ -15,6 +15,7 @@
 #include<kernel/soc/iommu.h>
 
 #define DSI_PANEL_WAIT_MS 5000U
+#define DSI_FLUSH_WAIT_MS 1000U
 
 static int dsi_unregister_locked(qcom_dsi *d)
 {
@@ -136,6 +137,8 @@ static int qcom_dsi_probe(device *dev)
 	qcom_dsi *d;
 	device_mem *resource;
 	of_node peer_node;
+	qcom_dsi *peer;
+	const char *stage = "resources";
 	irq_type type;
 	unsigned irq;
 	int cleanup;
@@ -171,7 +174,10 @@ static int qcom_dsi_probe(device *dev)
 	d->sync_dual = dsi_property_present(&dev->of, "qcom,sync-dual-dsi");
 	if ((d->bond_master || d->sync_dual) && !d->bonded)
 		return EINVAL;
-	if(d->variant->downstream&&(r=dsi_downstream_resolve(d))!=0)return r;
+	if(d->variant->downstream&&(r=dsi_downstream_resolve(d))!=0){
+		dev_err(dev,"cannot resolve the downstream display: %s",strerror(r));
+		return r;
+	}
 	spinlock_init(&d->irq_lock);
 	completion_init(&d->transfer_done,"qcom-dsi-command");
 	if(!d->bonded||d->bond_master){
@@ -220,6 +226,8 @@ static int qcom_dsi_probe(device *dev)
 	}
 	if(d->bonded&&!d->bond_master){
 		dev_info(dev,"%s bonded DSI slave host, version 0x%08x, IRQ %u",d->variant->name,d->hw_version,irq);
+		/* No panel attaches downstream: this host showing up is what the master waits for. */
+		if(d->downstream&&!dsi_resolve_bond(d,&peer))dsi_output_kick(peer);
 		return 0;
 	}
 	d->encoder=(display_encoder){
@@ -231,7 +239,16 @@ static int qcom_dsi_probe(device *dev)
 	};
 	if((r=display_encoder_register(d->pipeline,&d->encoder))!=0)goto fail_components;
 	d->encoder_registered=true;
-	if(d->bonded){
+	stage="DPU binding";
+	if(d->bonded&&d->downstream){
+		uint32_t peer_cell=0;
+		if((r=dsi_bond_peer_node(d,&peer_node))!=0)goto fail_components;
+		(void)of_read_u32(&peer_node,"cell-index",&peer_cell);
+		r=qcom_dpu_bind_bonded_output(
+			d->dpu,dev,QCOM_DPU_INTF_DSI,d->downstream_intf_id,peer_cell+1U,&d->encoder,&d->plane,&d->crtc
+		);
+		if(r)goto fail_components;
+	}else if(d->bonded){
 		if((r=dsi_bond_peer_node(d,&peer_node))!=0)goto fail_components;
 		r=qcom_dpu_bind_bonded_output_graph(
 			d->dpu,
@@ -254,12 +271,15 @@ static int qcom_dsi_probe(device *dev)
 		if(r)goto fail_components;
 	}
 	d->dpu_bound=true;
+	stage="DPU output mode";
 	r=qcom_dpu_configure_output_mode(d->dpu,dev,&d->encoder,!!(d->mode_flags&MIPI_DSI_MODE_VIDEO));
 	if(r)goto fail_components;
 	if(d->downstream_dsc_valid){
+		stage="DPU DSC";
 		r=qcom_dpu_configure_output_dsc(d->dpu,dev,&d->encoder,&d->downstream_dsc,!!(d->mode_flags&MIPI_DSI_MODE_VIDEO));
 		if(r)goto fail_components;
 	}
+	stage="output";
 	d->bridge=(display_bridge){
 		.dev=dev,
 		.name="qcom-dsi",
@@ -284,7 +304,7 @@ static int qcom_dsi_probe(device *dev)
 	 * once this host is started. As Linux binds the DSI component when the
 	 * panel attaches, the output then starts from dsi_output_kick().
 	 */
-	if(d->bonded&&!dsi_find_panel(d)){
+	if(d->bonded&&!d->downstream&&!dsi_find_panel(d)){
 		d->output_pending=true;
 		dev_info(
 			dev,"%s DSI%u bonded master host, version 0x%08x, IRQ %u, waiting for the panel",
@@ -292,15 +312,31 @@ static int qcom_dsi_probe(device *dev)
 		);
 		return 0;
 	}
+	/* Pending first, so a slave host registering meanwhile still finds something to kick. */
+	if(d->bonded&&d->downstream){
+		d->output_pending=true;
+		if(!dsi_resolve_bond(d,&peer))dsi_output_kick(d);
+		else dev_info(
+			dev,"%s DSI%u bonded master host, version 0x%08x, IRQ %u, waiting for its slave",
+			d->variant->name,(unsigned)((resource->base>>13)&1U),d->hw_version,irq
+		);
+		return 0;
+	}
 	if((r=dsi_output_start(d))!=0)goto fail_components;
 	return 0;
 fail_components:
+	if(r!=EPROBE_DEFER)dev_err(dev,"%s failed: %s",stage,strerror(r));
 	cleanup=dsi_unregister_components(d);
 	if(cleanup){
 		dev->remove_pending=true;
 		return cleanup;
 	}
+	cleanup = dsi_release_resources(d);
+	if (cleanup)
+		dev->remove_pending = true;
+	return cleanup ? cleanup : r;
 fail_resources:
+	if(r!=EPROBE_DEFER)dev_err(dev,"%s failed: %s",stage,strerror(r));
 	cleanup = dsi_release_resources(d);
 	if (cleanup)
 		dev->remove_pending = true;
@@ -316,7 +352,7 @@ static int dsi_output_start(qcom_dsi*d){
 	if((panel=dsi_find_panel(d))!=NULL){
 		d->connector.width_mm=panel->width_mm;
 		d->connector.height_mm=panel->height_mm;
-	}
+	}else dsi_downstream_physical_size(d,&d->connector.width_mm,&d->connector.height_mm);
 	r=display_output_init(
 		&d->output,
 		dev,
@@ -332,7 +368,12 @@ static int dsi_output_start(qcom_dsi*d){
 	d->output_initialized=true;
 	if(!(output=display_get_screen(dev)))r=ENODEV;
 	else{
-		r=screen_flush(output);
+		/* The boot logo may be flushing this screen already, which takes up to a frame. */
+		for(unsigned waited=0;;waited++){
+			r=screen_flush(output);
+			if(r!=EBUSY||!sched_is_enabled()||waited>=DSI_FLUSH_WAIT_MS)break;
+			msleep(1);
+		}
 		display_put_screen(output);
 	}
 	if(r!=0){
@@ -362,7 +403,7 @@ static int dsi_output_worker(void*arg){
 			r=ENODEV;
 			break;
 		}
-		if(dsi_find_panel(d)&&!dsi_resolve_bond(d,&peer)&&peer->attached){
+		if((d->downstream||dsi_find_panel(d))&&!dsi_resolve_bond(d,&peer)&&peer->attached){
 			r=0;
 			break;
 		}
@@ -405,6 +446,7 @@ static const qcom_dsi_variant dsi_downstream={.name="Qualcomm downstream MDSS",.
 /* Linux matches the generic fallbacks; aliases keep standalone DT matching. */
 static const of_match qcom_dsi_of_match[]={
 	{"qcom,dsi-ctrl-hw-v2.2",&dsi_downstream},
+	{"qcom,dsi-ctrl-hw-v2.9",&dsi_downstream},
 	{"qcom,mdss-dsi-ctrl",&dsi_generic},
 	{"qcom,dsi-ctrl-6g-qcm2290",&dsi_6g},
 	{"qcom,apq8064-dsi-ctrl",&dsi_generic},

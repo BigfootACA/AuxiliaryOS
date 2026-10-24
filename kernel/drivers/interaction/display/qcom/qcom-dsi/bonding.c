@@ -46,6 +46,8 @@ int dsi_bond_peer_node(qcom_dsi *d, of_node *controller)
 	unsigned port;
 	if (unlikely(!d || !controller || !d->bonded))
 		return EINVAL;
+	if (d->downstream)
+		return dsi_downstream_peer_node(d, controller);
 	if (dsi_remote_panel_node(d, &panel))
 		return EPROBE_DEFER;
 	port = d->bond_master ? 1U : 0U;

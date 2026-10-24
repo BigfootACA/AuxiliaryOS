@@ -69,10 +69,16 @@ static int dsi_bridge_pre_enable(display_bridge*bridge,const display_timing*mode
 	}
 	if(d->bonded){
 		if(!d->bond_master)return EINVAL;
-		if((r=dsi_resolve_bond(d,&peer))!=0)return r;
+		if((r=dsi_resolve_bond(d,&peer))!=0){
+			dev_err(d->dev,"no bonded peer host: %s",strerror(r));
+			return r;
+		}
 		mismatch=!peer->attached||peer->lanes!=d->lanes||peer->format!=d->format||peer->mode_flags!=d->mode_flags||!!peer->dsc!=!!d->dsc;
 		if(!mismatch&&d->dsc)mismatch=memcmp(peer->dsc,d->dsc,sizeof(*d->dsc))!=0;
-		if(mismatch)return EPROBE_DEFER;
+		if(mismatch){
+			dev_err(d->dev,"bonded peer host has another link format");
+			return EPROBE_DEFER;
+		}
 	}
 	r = peer ? dsi_power_on_pair(d, peer, mode) : dsi_power_on(d, mode);
 	if (r)
@@ -85,8 +91,12 @@ static int dsi_bridge_pre_enable(display_bridge*bridge,const display_timing*mode
 	if(d->panel&&d->adopted)r=display_panel_adopt(d->panel);
 	else if(d->panel)r=display_panel_prepare(d->panel);
 	if(d->panel&&r)goto fail_power;
-	if(!d->panel&&d->downstream&&(r=dsi_downstream_panel_prepare(d))!=0){
-		goto fail_power;
+	if(!d->panel&&d->downstream){
+		r=d->adopted?dsi_downstream_panel_adopt(d):dsi_downstream_panel_prepare(d);
+		if(r){
+			dev_err(d->dev,"downstream panel %s failed: %s",d->adopted?"takeover":"power-up",strerror(r));
+			goto fail_power;
+		}
 	}
 	return 0;
 fail_power:

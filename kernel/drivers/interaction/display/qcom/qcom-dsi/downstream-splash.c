@@ -1,0 +1,134 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* The framebuffer a downstream bootloader leaves lit, described for the boot console. */
+
+#define TAG "dsi-splash"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/log.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+
+#define SPLASH_LABEL "cont_splash_region"
+#define SPLASH_SELECTION "msm_drm.dsi_display0="
+#define SPLASH_TREE_SIZE 1024U
+#define SPLASH_BYTES_PER_PIXEL 4U
+
+static uint8_t splash_tree[SPLASH_TREE_SIZE] __attribute__((aligned(8)));
+static fdt splash_fdt;
+
+static uint64_t splash_cells(const fdt32_t*cells,int count){
+	uint64_t value=0;
+	while(count--)value=(value<<32)|fdt32_to_cpu(*cells++);
+	return value;
+}
+
+static bool splash_region(fdt tree,uint64_t*base,uint64_t*size){
+	int parent=fdt_path_offset(tree,"/reserved-memory"),node,address_cells,size_cells,length;
+	const char*label;
+	const fdt32_t*reg;
+	if(parent<0)return false;
+	address_cells=fdt_address_cells(tree,parent);
+	size_cells=fdt_size_cells(tree,parent);
+	if(address_cells<1||address_cells>2||size_cells<1||size_cells>2)return false;
+	fdt_for_each_subnode(node,tree,parent){
+		label=fdt_getprop(tree,node,"label",&length);
+		if(!label||length!=sizeof(SPLASH_LABEL)||memcmp(label,SPLASH_LABEL,sizeof(SPLASH_LABEL)))continue;
+		reg=fdt_getprop(tree,node,"reg",&length);
+		if(!reg||length<(address_cells+size_cells)*(int)sizeof(*reg))return false;
+		*base=splash_cells(reg,address_cells);
+		*size=splash_cells(reg+address_cells,size_cells);
+		return *size>0;
+	}
+	return false;
+}
+
+/* The bootloader names the panel it lit by node name, as downstream Linux looks it up. */
+static int splash_selected_panel(fdt tree){
+	const char*cmdline=cmdline_get(),*name,*end;
+	int node;
+	if(!cmdline||!(name=strstr(cmdline,SPLASH_SELECTION)))return -FDT_ERR_NOTFOUND;
+	name+=strlen(SPLASH_SELECTION);
+	for(end=name;*end&&*end!=':'&&*end!=' ';end++);
+	if(end==name)return -FDT_ERR_NOTFOUND;
+	for(node=fdt_next_node(tree,-1,NULL);node>=0;node=fdt_next_node(tree,node,NULL)){
+		const char*node_name=fdt_get_name(tree,node,NULL);
+		if(node_name&&strlen(node_name)==(size_t)(end-name)&&!memcmp(node_name,name,(size_t)(end-name)))return node;
+	}
+	return -FDT_ERR_NOTFOUND;
+}
+
+static int splash_default_panel(fdt tree){
+	static const char*const properties[]={"qcom,dsi-panel","qcom,dsi-default-panel"};
+	int display=fdt_node_offset_by_compatible(tree,-1,"qcom,dsi-display");
+	const fdt32_t*phandle;
+	int length;
+	for(;display>=0;display=fdt_node_offset_by_compatible(tree,display,"qcom,dsi-display")){
+		if(!fdt_is_enabled(tree,display))continue;
+		for(unsigned i=0;i<ARRAY_SIZE(properties);i++)
+			if((phandle=fdt_getprop(tree,display,properties[i],&length))&&length>=(int)sizeof(*phandle))
+				return fdt_node_offset_by_phandle(tree,fdt32_to_cpu(*phandle));
+	}
+	return -FDT_ERR_NOTFOUND;
+}
+
+static bool splash_u32(fdt tree,int node,const char*name,uint32_t*value){
+	const fdt32_t*cell;
+	int length;
+	if(!(cell=fdt_getprop(tree,node,name,&length))||length!=(int)sizeof(*cell))return false;
+	*value=fdt32_to_cpu(*cell);
+	return true;
+}
+
+/* Every timing of a panel shares its active area; one controller drives each slice of it. */
+static bool splash_panel_size(fdt tree,int panel,uint32_t*width,uint32_t*height){
+	int timings=fdt_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings"),timing,length;
+	uint32_t controllers=1;
+	if(timings<0)return false;
+	fdt_for_each_subnode(timing,tree,timings)
+		if(splash_u32(tree,timing,"qcom,mdss-dsi-panel-width",width)&&splash_u32(tree,timing,"qcom,mdss-dsi-panel-height",height))break;
+	if(timing<0||!*width||!*height)return false;
+	if(fdt_getprop(tree,panel,"qcom,dsi-ctrl-num",&length)&&length>=(int)sizeof(fdt32_t))
+		controllers=(uint32_t)length/sizeof(fdt32_t);
+	if(*width>UINT32_MAX/controllers/SPLASH_BYTES_PER_PIXEL)return false;
+	*width*=controllers;
+	return true;
+}
+
+static fdt*splash_source(void){
+	fdt tree=fdt_address;
+	uint64_t base,size;
+	uint32_t width=0,height=0,stride;
+	fdt64_t reg[2];
+	int panel,node;
+	if(!tree||!splash_region(tree,&base,&size))return NULL;
+	if((panel=splash_selected_panel(tree))<0&&(panel=splash_default_panel(tree))<0)return NULL;
+	if(!splash_panel_size(tree,panel,&width,&height))return NULL;
+	stride=width*SPLASH_BYTES_PER_PIXEL;
+	if((uint64_t)stride*height>size){
+		log_warn("splash %ux%u does not fit its %#"FMT_H64" byte region",width,height,size);
+		return NULL;
+	}
+	reg[0]=cpu_to_fdt64(base),reg[1]=cpu_to_fdt64(size);
+	if(fdt_create_empty_tree(splash_tree,sizeof(splash_tree))||
+	   fdt_setprop_u32(splash_tree,0,"#address-cells",2)||fdt_setprop_u32(splash_tree,0,"#size-cells",2)||
+	   (node=fdt_add_subnode(splash_tree,0,"framebuffer"))<0||
+	   fdt_setprop_string(splash_tree,node,"compatible","simple-framebuffer")||
+	   fdt_setprop(splash_tree,node,"reg",reg,sizeof(reg))||
+	   fdt_setprop_u32(splash_tree,node,"width",width)||fdt_setprop_u32(splash_tree,node,"height",height)||
+	   fdt_setprop_u32(splash_tree,node,"stride",stride)||fdt_setprop_string(splash_tree,node,"format","a8r8g8b8"))
+		return NULL;
+	log_info(
+		"splash %ux%u at %#"FMT_H64" from %s",width,height,base,fdt_get_name(tree,panel,NULL)?:"?"
+	);
+	splash_fdt=splash_tree;
+	return &splash_fdt;
+}
+
+REGISTER_FIRMWARE_DISPLAY_SOURCE(qcom_dsi_splash,splash_source);

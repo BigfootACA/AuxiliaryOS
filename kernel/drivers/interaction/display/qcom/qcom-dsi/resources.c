@@ -162,31 +162,44 @@ static int dsi_get_supplies(qcom_dsi*d){
 	return 0;
 }
 
-static int dsi_get_panel_supplies(qcom_dsi*d){
+static int dsi_get_panel_supply(qcom_dsi*d,const char*name){
+	qcom_dsi_supply_config*config;
 	char property[32];
-	int r;
-	if(!d->downstream||!d->downstream_active)return 0;
-	for(unsigned i=0;i<ARRAY_SIZE(dsi_panel_supply_candidates);i++){
-		const char*name=dsi_panel_supply_candidates[i];
-		qcom_dsi_supply_config*config=&d->panel_supply_configs[d->panel_supply_count];
-		int voltage;
-		snprintf(property,sizeof(property),"%s-supply",name);
-		if(!dsi_property_present(&d->downstream_display,property))continue;
-		if((r=dsi_downstream_panel_supply_config(d,name,config))!=0)return r;
-		d->panel_supplies[d->panel_supply_count]=regulator_get_from_node(d->dev,&d->downstream_display,name);
-		if(!d->panel_supplies[d->panel_supply_count])return errno?:EPROBE_DEFER;
-		d->panel_supply_names[d->panel_supply_count]=name;
-		d->panel_supply_count++;
-		if(!config->have_voltage)continue;
-		voltage=regulator_get_voltage(d->panel_supplies[d->panel_supply_count-1U]);
-		if(voltage>=0&&voltage>=(int)config->min_uv&&voltage<=(int)config->max_uv)continue;
-		r=regulator_set_voltage(
-			d->panel_supplies[d->panel_supply_count-1U],
-			(int)config->min_uv,
-			(int)config->max_uv
-		);
-		if(r)return r;
+	int voltage,r;
+	snprintf(property,sizeof(property),"%s-supply",name);
+	if(!dsi_property_present(&d->downstream_display,property))return 0;
+	if(d->panel_supply_count>=ARRAY_SIZE(d->panel_supplies))return E2BIG;
+	config=&d->panel_supply_configs[d->panel_supply_count];
+	if((r=dsi_downstream_panel_supply_config(d,name,config))!=0)return r;
+	d->panel_supplies[d->panel_supply_count]=regulator_get_from_node(d->dev,&d->downstream_display,name);
+	if(!d->panel_supplies[d->panel_supply_count])return errno?:EPROBE_DEFER;
+	d->panel_supply_names[d->panel_supply_count]=name;
+	d->panel_supply_count++;
+	if(!config->have_voltage)return 0;
+	voltage=regulator_get_voltage(d->panel_supplies[d->panel_supply_count-1U]);
+	if(voltage>=0&&voltage>=(int)config->min_uv&&voltage<=(int)config->max_uv)return 0;
+	return regulator_set_voltage(d->panel_supplies[d->panel_supply_count-1U],(int)config->min_uv,(int)config->max_uv);
+}
+
+static int dsi_get_panel_supplies(qcom_dsi*d){
+	of_phandle_args args;
+	const char*name;
+	fdt tree;
+	int node,length,r;
+	/* The bonded master drives the panel for both links. */
+	if(!d->downstream||!d->downstream_active||(d->bonded&&!d->bond_master))return 0;
+	/* The panel's supply entries name every rail it needs. */
+	if(!of_parse_phandle_with_fixed_args(&d->downstream_panel,"qcom,panel-supply-entries",0,0,&args)&&
+	   (tree=of_node_get_fdt(&args.node))){
+		fdt_for_each_subnode(node,tree,args.node.node){
+			name=fdt_getprop(tree,node,"qcom,supply-name",&length);
+			if(!name||length<=1||name[length-1])return EINVAL;
+			if((r=dsi_get_panel_supply(d,name))!=0)return r;
+		}
+		return 0;
 	}
+	for(unsigned i=0;i<ARRAY_SIZE(dsi_panel_supply_candidates);i++)
+		if((r=dsi_get_panel_supply(d,dsi_panel_supply_candidates[i]))!=0)return r;
 	return 0;
 }
 
@@ -195,6 +208,9 @@ static int dsi_get_panel_gpio(qcom_dsi*d,const char*id,const char*label,gpio_des
 	int r;
 	*result=NULL;
 	desc=gpiod_get_optional_from_node(d->dev,&d->downstream_display,id,GPIO_ACTIVE_HIGH);
+	/* Later downstream moved the panel's own lines into its panel node. */
+	if(!desc&&(errno==ENODEV||errno==ENOENT))
+		desc=gpiod_get_optional_from_node(d->dev,&d->downstream_panel,id,GPIO_ACTIVE_HIGH);
 	if(!desc)return errno==ENODEV||errno==ENOENT?0:errno?:EPROBE_DEFER;
 	if((r=gpiod_request(desc,label))!=0){
 		gpiod_put(desc);
@@ -206,7 +222,7 @@ static int dsi_get_panel_gpio(qcom_dsi*d,const char*id,const char*label,gpio_des
 
 static int dsi_get_panel_gpios(qcom_dsi*d){
 	int r;
-	if(!d->downstream||!d->downstream_active)return 0;
+	if(!d->downstream||!d->downstream_active||(d->bonded&&!d->bond_master))return 0;
 	if((r=dsi_get_panel_gpio(d,"qcom,platform-reset","qcom-dsi-panel-reset",&d->panel_reset_gpio))!=0)return r;
 	return dsi_get_panel_gpio(d,"qcom,panel-mode","qcom-dsi-panel-mode",&d->panel_mode_gpio);
 }
