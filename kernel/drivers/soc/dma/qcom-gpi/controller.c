@@ -59,7 +59,7 @@ static void gpi_complete_event(gpi_channel*channel,unsigned new_read,uint32_t tr
 	(void)transferred;
 	if(!channel->failed)gpi_issue_locked(channel);
 	spinlock_unlock_irqrestore(&channel->lock,flags);
-	gpi_desc_free_list(done,true);
+	gpi_desc_retire(channel,done);
 }
 
 static void gpi_process_events(gpi_instance*instance){
@@ -392,6 +392,7 @@ static int gpi_probe(device*dev){
 			channel->chan=core;
 			channel->chid=chid;
 			spinlock_init(&channel->lock);
+			INIT_WORK(&channel->retire_work,gpi_retire_work);
 			core->dev=dev;
 			core->name=chid?"gpi-rx":"gpi-tx";
 			core->private=channel;

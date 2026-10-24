@@ -121,6 +121,34 @@ void gpi_desc_free_list(gpi_desc*head,bool callbacks){
 	}
 }
 
+/* As Linux's vchan: an interrupt only queues finished descriptors, a worker calls back and frees them. */
+void gpi_desc_retire(gpi_channel*channel,gpi_desc*head){
+	gpi_desc*tail;
+	uintn_t flags;
+	if(!head)return;
+	for(tail=head;tail->next;tail=tail->next);
+	flags=spinlock_lock_irqsave(&channel->lock);
+	if(channel->retired_tail)channel->retired_tail->next=head;
+	else channel->retired_head=head;
+	channel->retired_tail=tail;
+	spinlock_unlock_irqrestore(&channel->lock,flags);
+	(void)queue_work(system_highpri_wq,&channel->retire_work);
+}
+
+static gpi_desc*gpi_retired_take(gpi_channel*channel){
+	gpi_desc*head;
+	uintn_t flags=spinlock_lock_irqsave(&channel->lock);
+	head=channel->retired_head;
+	channel->retired_head=channel->retired_tail=NULL;
+	spinlock_unlock_irqrestore(&channel->lock,flags);
+	return head;
+}
+
+void gpi_retire_work(work_struct*work){
+	gpi_channel*channel=container_of_work(work,gpi_channel,retire_work);
+	gpi_desc_free_list(gpi_retired_take(channel),true);
+}
+
 uint8_t gpi_channel_hw_state(gpi_instance*instance,unsigned chid){
 	uint32_t value=gpi_read(instance->gpi,GPI_CH_CONTEXT(instance->id,chid)+GPI_CONTEXT_CONFIG);
 	return (uint8_t)((value&GPI_CH_STATE_MASK)>>20);
@@ -398,7 +426,15 @@ void gpi_purge_channel(gpi_channel*channel,bool error){
 		while(tail->next)tail=tail->next;
 		tail->next=pending;
 	}else active=pending;
-	gpi_desc_free_list(active,error);
+	/* A failure is found in the interrupt: its callbacks go to the worker too. */
+	if(error){
+		gpi_desc_retire(channel,active);
+		return;
+	}
+	/* As a Linux terminate, finished descriptors not yet called back are dropped with the rest. */
+	(void)cancel_work_sync(&channel->retire_work);
+	gpi_desc_free_list(gpi_retired_take(channel),false);
+	gpi_desc_free_list(active,false);
 }
 
 int gpi_alloc_chan(dma_chan*chan){

@@ -27,6 +27,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
@@ -203,6 +204,10 @@ struct gpi_channel{
 	gpi_desc*pending_tail;
 	gpi_desc*active_head;
 	gpi_desc*active_tail;
+	/* Finished in the interrupt; their callbacks run and they are freed from retire_work. */
+	gpi_desc*retired_head;
+	gpi_desc*retired_tail;
+	work_struct retire_work;
 	dma_cookie_t completed_cookie;
 	dma_cookie_t error_first;
 	dma_cookie_t error_last;
@@ -269,6 +274,8 @@ extern void gpi_ring_free(gpi_device*gpi,gpi_ring*ring);
 extern void gpi_desc_append(gpi_desc**head,gpi_desc**tail,gpi_desc*desc);
 extern gpi_desc*gpi_desc_pop(gpi_desc**head,gpi_desc**tail);
 extern void gpi_desc_free_list(gpi_desc*head,bool callbacks);
+extern void gpi_desc_retire(gpi_channel*channel,gpi_desc*head);
+extern void gpi_retire_work(work_struct*work);
 extern uint8_t gpi_channel_hw_state(gpi_instance*instance,unsigned chid);
 extern uint8_t gpi_event_hw_state(gpi_instance*instance);
 extern int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode,uint8_t expected,bool ignore_state);
