@@ -25,6 +25,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/dma.h>
 #include<kernel/soc/dma-handoff.h>
@@ -153,6 +154,10 @@ struct bam_channel{
 	bam_desc*pending_tail;
 	bam_desc*active_head;
 	bam_desc*active_tail;
+	/* Finished in the interrupt; their callbacks run and they are freed from retire_work. */
+	bam_desc*retired_head;
+	bam_desc*retired_tail;
+	work_struct retire_work;
 	dma_cookie_t completed_cookie;
 	dma_cookie_t error_first;
 	dma_cookie_t error_last;
@@ -200,6 +205,8 @@ extern void bam_reset_channel(bam_channel*channel);
 extern void bam_init_channel(bam_channel*channel,dma_transfer_direction direction);
 
 extern void bam_free_list(bam_desc*head,bool callbacks);
+extern void bam_retire(bam_channel*channel,bam_desc*head);
+extern void bam_retire_work(work_struct*work);
 extern void bam_start_locked(bam_channel*channel);
 extern int bam_alloc_chan(dma_chan*chan);
 extern void bam_free_chan(dma_chan*chan);

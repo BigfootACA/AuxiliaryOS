@@ -32,6 +32,35 @@ void bam_free_list(bam_desc*head,bool callbacks){
 	}
 }
 
+/* As Linux's vchan: an interrupt only queues finished descriptors, a worker calls back and frees them. */
+void bam_retire(bam_channel*channel,bam_desc*head){
+	bam_desc*tail;
+	uintn_t flags;
+	if(!head)return;
+	for(tail=head;tail->next;tail=tail->next);
+	flags=spinlock_lock_irqsave(&channel->lock);
+	if(channel->retired_tail)channel->retired_tail->next=head;
+	else channel->retired_head=head;
+	channel->retired_tail=tail;
+	spinlock_unlock_irqrestore(&channel->lock,flags);
+	(void)queue_work(system_highpri_wq,&channel->retire_work);
+}
+
+static bam_desc*bam_retired_take_locked(bam_channel*channel){
+	bam_desc*head=channel->retired_head;
+	channel->retired_head=channel->retired_tail=NULL;
+	return head;
+}
+
+void bam_retire_work(work_struct*work){
+	bam_channel*channel=container_of_work(work,bam_channel,retire_work);
+	bam_desc*head;
+	uintn_t flags=spinlock_lock_irqsave(&channel->lock);
+	head=bam_retired_take_locked(channel);
+	spinlock_unlock_irqrestore(&channel->lock,flags);
+	bam_free_list(head,true);
+}
+
 static void bam_apply_config(bam_channel*channel,dma_transfer_direction direction){
 	unsigned threshold;
 	if(channel->configured&&!channel->bam->controlled_remotely){
@@ -108,9 +137,13 @@ int bam_terminate(dma_chan*chan){
 	bam_channel*channel=chan?chan->private:NULL;
 	bam_desc*pending;
 	bam_desc*active;
+	bam_desc*retired;
 	uintn_t flags;
 	if(!channel)return EINVAL;
+	/* As a Linux terminate, finished descriptors not yet called back are dropped with the rest. */
+	(void)cancel_work(&channel->retire_work);
 	flags=spinlock_lock_irqsave(&channel->lock);
+	retired=bam_retired_take_locked(channel);
 	pending=channel->pending_head;
 	active=channel->active_head;
 	channel->pending_head=NULL;
@@ -120,6 +153,7 @@ int bam_terminate(dma_chan*chan){
 	if(channel->initialized)bam_reset_channel(channel);
 	channel->paused=false;
 	spinlock_unlock_irqrestore(&channel->lock,flags);
+	bam_free_list(retired,false);
 	bam_free_list(active,false);
 	bam_free_list(pending,false);
 	return 0;
@@ -131,6 +165,7 @@ void bam_free_chan(dma_chan*chan){
 	uint32_t value;
 	if(!channel||(bam=channel->bam)==NULL)return;
 	(void)bam_terminate(chan);
+	(void)cancel_work_sync(&channel->retire_work);
 	spinlock_lock(&bam->hw_lock);
 	value=bam_read(bam,0,BAM_IRQ_SRCS_MSK_EE)&~BIT(chan->id);
 	bam_write(bam,0,BAM_IRQ_SRCS_MSK_EE,value);

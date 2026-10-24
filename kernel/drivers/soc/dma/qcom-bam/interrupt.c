@@ -82,7 +82,7 @@ bool bam_irq(unsigned irq,void*arg){
 		bam_desc*done;
 		bam_write(bam,i,BAM_P_IRQ_CLR,status);
 		done=bam_process_channel(&bam->channels[i],status);
-		bam_free_list(done,true);
+		bam_retire(&bam->channels[i],done);
 		handled=true;
 	}
 	if(sources&BAM_IRQ_BIT){

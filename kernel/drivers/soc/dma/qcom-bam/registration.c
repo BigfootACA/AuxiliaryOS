@@ -129,6 +129,7 @@ static int bam_probe(device*dev){
 		channel->id=i;
 		channel->fifo_dma=UINT64_MAX;
 		spinlock_init(&channel->lock);
+		INIT_WORK(&channel->retire_work,bam_retire_work);
 	}
 	bam->engine.channels=zalloc((size_t)bam->channel_count*sizeof(*bam->engine.channels));
 	if(unlikely(!bam->engine.channels)){
