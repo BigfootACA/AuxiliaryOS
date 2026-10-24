@@ -9,6 +9,7 @@
 #include<limits.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/of.h>
+#include<kernel/core/panic.h>
 #include<smccc.h>
 
 #define QCOM_SCM_DLOAD_MASK 0x30U
@@ -137,8 +138,10 @@ int qcom_scm_deassert_ps_hold(void){
 	return qcom_scm_power_call(QCOM_SCM_PWR_DEASSERT_PS_HOLD);
 }
 
+/* Only an orderly shutdown or reboot clears download mode; a panic or any other reset lands in the dump. */
 void qcom_scm_reboot(kern_reboot_notify_data*data){
 	(void)data;
+	if(kern_panic_in_progress())return;
 	(void)qcom_scm_set_download_mode(false);
 }
 

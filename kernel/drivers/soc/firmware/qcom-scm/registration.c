@@ -180,10 +180,11 @@ static int qcom_scm_probe(device*dev){
 	scm->dload_service_available=qcom_scm_is_call_available_state(scm,QCOM_SCM_SVC_BOOT,QCOM_SCM_BOOT_SET_DLOAD_MODE);
 	if((r=kern_reboot_notify_register(REBOOT_PRIO_PRE,qcom_scm_reboot,scm))==0)scm->reboot_registered=true;
 	else dev_warning(dev,"failed to register reboot notifier: %s",strerror(r));
-	/* Match Linux's clean-boot policy: disable download mode and SDI. */
-	if((r=qcom_scm_set_download_mode(false))!=0&&r!=ENOTSUP)dev_warning(dev,"failed to disable download mode: %s",strerror(r));
-	if((!tree||!fdt_getprop(tree,dev->of.node,"qcom,sdi-enabled",NULL))&&!qcom_scm_is_call_available(QCOM_SCM_SVC_BOOT,QCOM_SCM_BOOT_SDI_CONFIG))r=0;
-	else if((r=qcom_scm_disable_sdi())!=0&&r!=ENOTSUP)dev_warning(dev,"failed to disable SDI: %s",strerror(r));
+	/* An abnormal reset from here on enters the full memory dump; the reboot notifier clears it on an orderly one. */
+	if((r=qcom_scm_set_download_mode(true))!=0)dev_warning(dev,"failed to enable download mode: %s",strerror(r));
+	/* As Linux: only a tree saying the boot loader left SDI on has it turned off; SDI takes a warm reset into the dump. */
+	if(tree&&fdt_getprop(tree,dev->of.node,"qcom,sdi-enabled",NULL)&&(r=qcom_scm_disable_sdi())!=0&&r!=ENOTSUP)
+		dev_warning(dev,"failed to disable SDI: %s",strerror(r));
 	dev_info(
 		dev,
 		"Qualcomm SCM%s using %s convention%s",
