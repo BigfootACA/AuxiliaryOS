@@ -285,6 +285,78 @@ bool mca_setup(qcom_pmic_glink_mca*mca){
 	return true;
 }
 
+static int mca_hboost_enable(qcom_pmic_glink_mca*mca,bool enable){
+	return mca_write_u32(
+		mca,MCA_PROP_BUCK_BOOST_ENABLE,
+		MCA_REVERSE_BOOST_REQUEST|(MCA_REVERSE_BOOST_SRC_HBOOST<<8)|(enable?1U:0U)
+	);
+}
+
+static int mca_hboost_voltage(qcom_pmic_glink_mca*mca,uint32_t millivolt){
+	return mca_write_u32(mca,MCA_PROP_BUCK_BOOST_VOLTAGE,(MCA_REVERSE_BOOST_SRC_HBOOST<<16)|millivolt);
+}
+
+/* Anything unreadable counts as a source: VBUS must never be driven against one. */
+static bool mca_source_attached(qcom_pmic_glink_mca*mca){
+	uint32_t mode,online;
+	if(mca_read_u32(mca,MCA_PROP_USB_ONLINE,&online)||online)return true;
+	if(mca_read_u32(mca,MCA_PROP_TYPEC_MODE,&mode))return true;
+	return mode>=MCA_TYPEC_MODE_SOURCE_FIRST&&mode<=MCA_TYPEC_MODE_SOURCE_LAST;
+}
+
+void mca_reverse_off(qcom_pmic_glink_mca*mca){
+	int r;
+	if(mca->reverse_boost)(void)mca_hboost_enable(mca,false);
+	if((r=sc8541_set_reverse_gate(false))!=0)dev_warn(mca->dev,"reverse supply gate stayed open: %s",strerror(r));
+	mca->reverse_boost=false;
+	mca->reverse_on=false;
+	dev_info(mca->dev,"reverse supply off");
+}
+
+/*
+ * Open the charge pump's OVP gate, then ramp the PMIC boost onto VBUS.
+ * Nothing happens while the charger link is down, as only the charger
+ * firmware can tell that no source is attached.
+ */
+void mca_apply_reverse(qcom_pmic_glink_mca*mca,bool online){
+	uint32_t millivolt;
+	uintn_t flags;
+	bool wanted,source;
+	int r;
+	flags=spinlock_lock_irqsave(&mca->state_lock);
+	wanted=mca->reverse_wanted;
+	spinlock_unlock_irqrestore(&mca->state_lock,flags);
+	if(!wanted&&!mca->reverse_on)return;
+	source=!online||mca_source_attached(mca);
+	if(mca->reverse_on&&(!wanted||source))mca_reverse_off(mca);
+	if(!wanted||mca->reverse_on||source)return;
+	if((r=sc8541_set_reverse_gate(true))!=0){
+		if(r!=mca->reverse_error)dev_warn(mca->dev,"reverse supply needs the charge pump gate: %s",strerror(r));
+		mca->reverse_error=r;
+		return;
+	}
+	mca->reverse_error=0;
+	mca->reverse_on=true;
+	msleep(MCA_REVERSE_SETTLE_MS);
+	millivolt=MCA_REVERSE_BOOST_START_MV;
+	if((r=mca_hboost_voltage(mca,millivolt))==0)r=mca_hboost_enable(mca,true);
+	while(!r&&millivolt<MCA_REVERSE_BOOST_MV){
+		millivolt=MIN(millivolt+MCA_REVERSE_BOOST_STEP_MV,MCA_REVERSE_BOOST_MV);
+		msleep(MCA_REVERSE_BOOST_STEP_MS);
+		r=mca_hboost_voltage(mca,millivolt);
+	}
+	mca->reverse_boost=true;
+	if(r){
+		dev_warn(mca->dev,"reverse boost failed: %s",strerror(r));
+		mca_reverse_off(mca);
+		flags=spinlock_lock_irqsave(&mca->state_lock);
+		mca->reverse_wanted=false;
+		spinlock_unlock_irqrestore(&mca->state_lock,flags);
+		return;
+	}
+	dev_info(mca->dev,"reverse supply on at %u mV",millivolt);
+}
+
 int mca_get_property(power_supply*psy,enum power_supply_property property,union power_supply_propval*value){
 	qcom_pmic_glink_mca*mca=power_supply_get_drvdata(psy);
 	uint32_t data;

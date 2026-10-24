@@ -60,6 +60,8 @@ extern int qcom_pmic_glink_ucsi_unregister(qcom_pmic_glink_ucsi*ucsi);
 
 extern qcom_pmic_glink_mca*qcom_pmic_glink_mca_register(qcom_pmic_glink*glink,device*dev);
 extern int qcom_pmic_glink_mca_unregister(qcom_pmic_glink_mca*mca);
+/* Ask the MCA charger to power VBUS for an accessory; ENODEV without one. */
+extern int qcom_pmic_glink_mca_set_reverse_supply(bool enable);
 
 extern qcom_pmic_glink_battmgr*qcom_pmic_glink_battmgr_register(qcom_pmic_glink*glink,device*dev);
 extern int qcom_pmic_glink_battmgr_unregister(qcom_pmic_glink_battmgr*battmgr);

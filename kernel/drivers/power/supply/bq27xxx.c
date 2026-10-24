@@ -446,6 +446,8 @@ static const of_match bq_matches[]={
 	BQ_OF("ti,bq27441",bq27421),
 	BQ_OF("ti,bq27621",bq27421),
 	BQ_OF("ti,bq27z561",bq27z561),
+	BQ_OF("ti,bq27z561_master",bq27z561),
+	BQ_OF("ti,bq27z561_slave",bq27z561),
 	BQ_OF("ti,bq28z610",bq27z561),
 	BQ_OF("ti,bq34z100",bq34z100),
 	BQ_OF("ti,bq78z100",bq78z100),

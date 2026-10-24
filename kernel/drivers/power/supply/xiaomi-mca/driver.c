@@ -22,10 +22,29 @@ static int mca_property_is_writeable(power_supply*psy,enum power_supply_property
 	return property==POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT;
 }
 
+static mutex mca_instance_lock=mutex_initiator("xiaomi-mca-instance");
+static qcom_pmic_glink_mca*mca_instance;
+
+int qcom_pmic_glink_mca_set_reverse_supply(bool enable){
+	qcom_pmic_glink_mca*mca;
+	uintn_t flags;
+	int r;
+	if((r=mutex_lock(&mca_instance_lock))!=0)return r;
+	if((mca=mca_instance)){
+		flags=spinlock_lock_irqsave(&mca->state_lock);
+		mca->reverse_wanted=enable;
+		mca->reverse_pending=true;
+		spinlock_unlock_irqrestore(&mca->state_lock,flags);
+		complete(&mca->event);
+	}else r=ENODEV;
+	mutex_unlock(&mca_instance_lock);
+	return r;
+}
+
 static int mca_worker(void*argument){
 	qcom_pmic_glink_mca*mca=argument;
 	for(;;){
-		bool online,setup,monitoring;
+		bool online,setup,monitoring,reverse;
 		uintn_t flags;
 		int r;
 		flags=spinlock_lock_irqsave(&mca->state_lock);
@@ -47,17 +66,22 @@ static int mca_worker(void*argument){
 		}
 		online=mca->online;
 		setup=mca->setup_pending;
+		reverse=mca->reverse_pending;
 		mca->setup_pending=false;
+		mca->reverse_pending=false;
 		spinlock_unlock_irqrestore(&mca->state_lock,flags);
 		if(!online){
 			mca->monitoring=false;
 			mca->charging=false;
 			if(mca->psy)power_supply_changed(mca->psy);
+			mca_apply_reverse(mca,false);
 			continue;
 		}
-		if(setup||r!=ETIMEDOUT)(void)mca_setup(mca);
-		else mca_monitor(mca);
+		if(setup||(r!=ETIMEDOUT&&!reverse))(void)mca_setup(mca);
+		else if(r==ETIMEDOUT)mca_monitor(mca);
+		mca_apply_reverse(mca,true);
 	}
+	if(mca->reverse_on)mca_reverse_off(mca);
 	return 0;
 }
 
@@ -176,6 +200,10 @@ qcom_pmic_glink_mca*qcom_pmic_glink_mca_register(qcom_pmic_glink*glink,device*de
 	}
 	if((r=task_start(mca->worker))!=0)goto fail_client;
 	mca->worker_started=true;
+	if(mutex_lock(&mca_instance_lock)==0){
+		if(!mca_instance)mca_instance=mca;
+		mutex_unlock(&mca_instance_lock);
+	}
 	dev_info(dev,"Xiaomi MCA charger client registered");
 	return mca;
 fail_client:
@@ -194,6 +222,9 @@ int qcom_pmic_glink_mca_unregister(qcom_pmic_glink_mca*mca){
 	uintn_t flags;
 	int r=0;
 	if(unlikely(!mca))return EINVAL;
+	if((r=mutex_lock(&mca_instance_lock))!=0)return r;
+	if(mca_instance==mca)mca_instance=NULL;
+	mutex_unlock(&mca_instance_lock);
 	flags=spinlock_lock_irqsave(&mca->state_lock);
 	mca->stopping=true;
 	mca->online=false;

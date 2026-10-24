@@ -20,7 +20,9 @@
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/kernel.h>
 #include<kernel/power/power_supply.h>
+#include<kernel/power/sc8541.h>
 #include<kernel/soc/qcom/pmic-glink.h>
 
 #define MCA_OPCODE_READ  1U
@@ -29,6 +31,8 @@
 #define MCA_PROP_BUCK_ENABLE_CHARGING   8195U
 #define MCA_PROP_BUCK_CHARGE_CURR       8197U
 #define MCA_PROP_BUCK_INPUT_CURR_LIMIT  8200U
+#define MCA_PROP_BUCK_BOOST_ENABLE      8207U
+#define MCA_PROP_BUCK_BOOST_VOLTAGE     8208U
 #define MCA_PROP_BUCK_ENABLE_AICL       8210U
 #define MCA_PROP_BUCK_RERUN_AICL        8211U
 #define MCA_PROP_BUCK_INPUT_SUSPEND     8217U
@@ -39,6 +43,7 @@
 #define MCA_PROP_USB_REAL_TYPE          131084U
 #define MCA_PROP_TYPEC_VERIFY_PROCESS   135170U
 #define MCA_PROP_TYPEC_PDO              135185U
+#define MCA_PROP_TYPEC_MODE             135189U
 #define MCA_PROP_TYPEC_FIXED_VOL_REQ    135192U
 #define MCA_PROP_TYPEC_MAX_VOLT_SUPPORT 135197U
 #define MCA_PDO_COUNT                7U
@@ -53,6 +58,15 @@
 #define MCA_NOTIF_TYPEC_CHANGE        5U
 #define MCA_CHGR_STATUS_DISABLED      7U
 #define MCA_PROPERTY_COUNT            4U
+#define MCA_TYPEC_MODE_SOURCE_FIRST   1U
+#define MCA_TYPEC_MODE_SOURCE_LAST    4U
+#define MCA_REVERSE_BOOST_REQUEST     0x20000U
+#define MCA_REVERSE_BOOST_SRC_HBOOST  1U
+#define MCA_REVERSE_BOOST_MV          6500U
+#define MCA_REVERSE_BOOST_START_MV    5000U
+#define MCA_REVERSE_BOOST_STEP_MV     500U
+#define MCA_REVERSE_BOOST_STEP_MS     20U
+#define MCA_REVERSE_SETTLE_MS         100U
 
 typedef struct mca_pdo{
 	uint32_t min_volt;
@@ -124,6 +138,11 @@ struct qcom_pmic_glink_mca{
 	bool charging;
 	bool worker_started;
 	bool stopping;
+	bool reverse_wanted;
+	bool reverse_pending;
+	bool reverse_on;
+	bool reverse_boost;
+	int reverse_error;
 };
 
 extern const enum power_supply_property mca_properties[MCA_PROPERTY_COUNT];
@@ -132,5 +151,7 @@ extern int mca_write_u32(qcom_pmic_glink_mca*mca,uint32_t property,uint32_t valu
 extern void mca_monitor(qcom_pmic_glink_mca*mca);
 extern bool mca_setup(qcom_pmic_glink_mca*mca);
 extern int mca_get_property(power_supply*psy,enum power_supply_property property,union power_supply_propval*value);
+extern void mca_reverse_off(qcom_pmic_glink_mca*mca);
+extern void mca_apply_reverse(qcom_pmic_glink_mca*mca,bool online);
 
 #endif

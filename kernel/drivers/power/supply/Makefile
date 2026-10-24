@@ -3,6 +3,8 @@ target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/supply-sy
 target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/bq27xxx.c.o
 target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/qcom-coincell-power.c.o
 target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/qcom-pmi8998-charger.c.o
+target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/sc8541.c.o
+target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/sc96231.c.o
 include $(TOPDIR)/kernel/drivers/power/supply/qcom-battmgr/Makefile
 target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/qcom-battmgr/builtin.a
 include $(TOPDIR)/kernel/drivers/power/supply/rk8xx-charger/Makefile
