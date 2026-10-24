@@ -43,6 +43,41 @@ static int read(void*context,uint64_t offset,void*buffer,size_t length,size_t*do
 	return 0;
 }
 
+static char stored[16];
+static size_t stored_length;
+
+static int store(void*context,const void*buffer,size_t length){
+	(void)context;
+	if(length>sizeof(stored))return EINVAL;
+	memcpy(stored,buffer,length);
+	stored_length=length;
+	return 0;
+}
+
+static void writable_checks(void){
+	attribute_context context={0};
+	sysfs_attribute attribute={
+		.path="/kernel/selftest_store",.mode=0644,.context=&context,
+		.read=read,.get_size=size,.write=store,
+	};
+	file*opened=NULL;
+	size_t written=0;
+	context.attribute=&attribute;
+	stored_length=0;
+	if(!check(!sysfs_register_attribute(&attribute),"an attribute with a store callback may advertise write permission"))return;
+	if(check(!file_open(NULL,&opened,"/sys/kernel/selftest_store",FILE_READ|FILE_WRITE),"a writable attribute opens for writing")){
+		check(!file_truncate(opened,0),"truncation of a writable attribute is accepted and ignored");
+		check(
+			!file_write(opened,"42\n",3,&written)&&written==3&&stored_length==3&&!memcmp(stored,"42\n",3),
+			"a write reaches the store callback whole"
+		);
+		file_unref(opened);
+		opened=NULL;
+	}
+	check(sysfs_register_attribute(&attribute)==EEXIST,"a writable attribute is still published once");
+	(void)sysfs_unregister_attribute(&attribute);
+}
+
 static size_t count_entry(const char *path, const char *wanted)
 {
 	file *directory = NULL;
@@ -126,6 +161,7 @@ static int selftest(void){
 	invalid.path="/kernel/invalid-mode";
 	invalid.mode=0644;
 	check(sysfs_register_attribute(&invalid)==EINVAL,"a read-only attribute cannot advertise write permission");
+	check(file_open(NULL,&opened,"/sys/kernel/selftest_attr",FILE_READ|FILE_WRITE)==EACCES&&!opened,"a read-only attribute refuses to open for writing");
 	if(!check(!file_open(NULL,&opened,"/sys/kernel/selftest_attr",FILE_READ),"open the attribute through the mounted sysfs filesystem"))goto done;
 	size_t length=0;
 	check(!file_get_size(opened,&length)&&length==sizeof(contents)-1,"owner metadata supplies the binary file length");
@@ -162,6 +198,7 @@ static int selftest(void){
 	registered=false;
 	check(file_open(NULL,&opened,"/sys/kernel/selftest_attr",FILE_READ)==ENOENT&&!opened,"unregistration removes future lookup visibility");
 	nested_checks();
+	writable_checks();
 done:
 	if(directory)file_unref(directory);
 	if(alias)file_unref(alias);
@@ -171,4 +208,4 @@ done:
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(sysfs_attributes,"sysfs-attributes","Read-only sysfs owner references, callbacks and bounds",selftest,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(sysfs_attributes,"sysfs-attributes","sysfs owner references, callbacks, stores and bounds",selftest,SELFTEST_DEFAULT);

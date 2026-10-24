@@ -12,9 +12,11 @@ typedef struct sysfs_attribute{
 	void*context;
 	int(*read)(void*context,uint64_t offset,void*buffer,size_t size,size_t*done);
 	int(*get_size)(void*context,size_t*size);
+	/* Optional: takes one whole write, as Linux store callbacks do; required for 0200. */
+	int(*write)(void*context,const void*buffer,size_t size);
 }sysfs_attribute;
 
-/* Read-only attributes beneath existing sysfs directories. Descriptor/path
+/* Attributes beneath existing sysfs directories. Descriptor/path
  * stay immutable and context stays alive until unregister succeeds. Open files
  * pin the owner; unregister returns EBUSY while any remain. Callbacks run outside
  * registry locks and synchronize their own state. */

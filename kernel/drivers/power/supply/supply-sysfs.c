@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * /sys/class/power_supply/<name>/ as Linux lays it out: one read-only file per
- * property, plus type and uevent. Values are read from the driver on access.
+ * /sys/class/power_supply/<name>/ as Linux lays it out: one file per property,
+ * writable where the driver allows it, plus type and uevent. Values are read
+ * from the driver on access.
  */
 
 #define TAG "power-supply"
 #include<defines.h>
 #include<errno.h>
+#include<limits.h>
 #include<stdlib.h>
 #include<stdio.h>
 #include<string.h>
@@ -292,21 +294,42 @@ static int power_supply_sysfs_read(void*context,uint64_t offset,void*out,size_t 
 	return 0;
 }
 
+/* A decimal value, as Linux takes for the numeric properties; one trailing newline is allowed. */
+static int power_supply_sysfs_write(void*context,const void*buffer,size_t size){
+	const struct power_supply_sysfs_file*file=context;
+	union power_supply_propval value={0};
+	char text[POWER_SUPPLY_SYSFS_VALUE_MAX],*end;
+	long number;
+	if(!file||file->property<0)return EACCES;
+	if(!size||size>=sizeof(text))return EINVAL;
+	memcpy(text,buffer,size);
+	text[size]=0;
+	if(text[size-1U]=='\n')text[size-1U]=0;
+	errno=0;
+	number=strtol(text,&end,10);
+	if(errno||end==text||*end||number<INT_MIN||number>INT_MAX)return EINVAL;
+	value.intval=(int)number;
+	return power_supply_set_property(file->psy,(enum power_supply_property)file->property,&value);
+}
+
 static struct power_supply_sysfs_file*power_supply_sysfs_file_create(
 	power_supply*psy,int property,const char*name
 ){
 	size_t length=sizeof(POWER_SUPPLY_SYSFS_ROOT)+strlen(psy->desc->name)+1U+strlen(name);
 	struct power_supply_sysfs_file*file=zalloc(sizeof(*file)+length);
+	bool writeable;
 	if(!file)return NULL;
 	snprintf(file->path,length,POWER_SUPPLY_SYSFS_ROOT"%s/%s",psy->desc->name,name);
 	file->psy=psy;
 	file->property=property;
+	writeable=property>=0&&power_supply_property_is_writeable(psy,(enum power_supply_property)property)==1;
 	file->attribute=(sysfs_attribute){
 		.path=file->path,
-		.mode=0444,
+		.mode=writeable?0644:0444,
 		.context=file,
 		.read=power_supply_sysfs_read,
 		.get_size=power_supply_sysfs_size,
+		.write=writeable?power_supply_sysfs_write:NULL,
 	};
 	return file;
 }

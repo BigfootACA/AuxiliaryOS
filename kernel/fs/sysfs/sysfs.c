@@ -58,7 +58,7 @@ int sysfs_register_attribute(const sysfs_attribute*attribute){
 	const char*slash=strrchr(path,'/');
 	if(!strcmp(slash+1,".")||!strcmp(slash+1,".."))return EINVAL;
 	if(strlen(slash+1)>=FILE_NAME_MAX)return ENAMETOOLONG;
-	if(attribute->mode&~0444U)return EINVAL;
+	if(attribute->mode&~(attribute->write?0644U:0444U))return EINVAL;
 	if(sysfs_node_by_path(path))return EEXIST;
 	char*parent=strdup(path);
 	if(!parent)return ENOMEM;
@@ -170,7 +170,7 @@ static int sysfs_open(file*parent,file**out,const char*name,file_flag flag){
 	char path[FILE_PATH_MAX];
 	file*fo;
 	if(unlikely(!parent||!out||!name))RET(EINVAL);
-	if(unlikely(flag&(FILE_WRITE|FILE_CREATE)))RET(EROFS);
+	if(unlikely(flag&FILE_CREATE))RET(EROFS);
 	if(unlikely(!(parent_node=parent->userdata)))RET(EBADF);
 	if(unlikely(parent_node->type!=FILE_FOLDER))RET(ENOTDIR);
 	CHKRET(sysfs_build_path(parent_node,name,path,sizeof(path)));
@@ -182,6 +182,10 @@ static int sysfs_open(file*parent,file**out,const char*name,file_flag flag){
 			return sysfs_open_dynamic(parent, out, name, path);
 		if (error)
 			return error;
+	}
+	if ((flag & FILE_WRITE) && (!attribute || !sysfs_attribute_value(attribute)->write)) {
+		sysfs_attribute_release(attribute);
+		return EACCES;
 	}
 	fo=file_new_child(parent,name,node?node->type:FILE_NORMAL);
 	if(!fo){
@@ -259,6 +263,28 @@ static int sysfs_read(file*fo,void*buffer,size_t length,size_t*done){
 	return error;
 }
 
+static int sysfs_write(file*fo,const void*buffer,size_t length,size_t*done){
+	const sysfs_attribute*attribute;
+	int error;
+	if(!fo||(!buffer&&length)||!done)return EINVAL;
+	*done=0;
+	if(fo->type==FILE_FOLDER)return EISDIR;
+	if(!fo->private)return EBADF;
+	attribute=sysfs_attribute_value(fo->private);
+	if(!attribute->write)return EACCES;
+	if((error=attribute->write(attribute->context,buffer,length))==0)*done=length;
+	return error;
+}
+
+/* Shell redirection opens with O_TRUNC; as on Linux, an attribute has no length to cut. */
+static int sysfs_truncate(file*fo,size_t size){
+	(void)size;
+	if(!fo)return EINVAL;
+	if(fo->type==FILE_FOLDER)return EISDIR;
+	if(!fo->private||!sysfs_attribute_value(fo->private)->write)return EACCES;
+	return 0;
+}
+
 static int sysfs_statfs(filesystem*fs,struct statfs*st){
 	(void)fs;
 	if(unlikely(!st))RET(EINVAL);
@@ -267,7 +293,6 @@ static int sysfs_statfs(filesystem*fs,struct statfs*st){
 	st->f_frsize=PAGE_SIZE;
 	st->f_files=ARRAYLEN(sysfs_nodes)+sysfs_attribute_count();
 	st->f_namelen=FILE_NAME_MAX-1;
-	st->f_flags=ST_RDONLY;
 	return 0;
 }
 
@@ -279,6 +304,8 @@ static fs_driver sysfs_driver={
 	.fs_open=sysfs_open,
 	.fs_close=sysfs_close,
 	.fs_read=sysfs_read,
+	.fs_write=sysfs_write,
+	.fs_truncate=sysfs_truncate,
 	.fs_readdir=sysfs_readdir,
 	.fs_get_size=sysfs_get_size,
 };
@@ -301,7 +328,7 @@ int sysfs_init(void){
 	}
 	r=filesystem_mount_ex(
 		at,"sysfs","sysfs",NULL,
-		MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL,NULL
+		MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL,NULL
 	);
 	file_unref(at);
 	if(unlikely(r!=0))return r;
