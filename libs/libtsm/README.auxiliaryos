@@ -1,0 +1,13 @@
+Imported from simple-init at 3d66a6e78d519dd050fbebde4db6c5ac933f9aa4, using
+its terminal and termview as integration references. COPYING, LICENSE_htable
+and external/wcwidth/LICENSE.txt
+retain the original licences. The PTY helpers are omitted: Terminal owns its PTY.
+
+Local changes keep the original source style:
+- Build as a userspace library and use a private, 32-bit Unicode width helper.
+- Bound scrolling scratch arrays, preserve tabs and pending wrap on resize,
+  discard blank rows below the cursor first and exclude partial-region history.
+- Attach combining marks, correct symbol-table IDs and preserve saved charsets.
+- Retain REP, private cursor reports, xterm modified keys, mouse/focus modes and
+  bracketed paste; expose the latter modes through tsm_vte_get_mode().
+- Check extended-colour parameter bounds.
