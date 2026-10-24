@@ -220,7 +220,7 @@ static int dw_panel_node(dw_mipi_dsi*dsi,of_node*panel){
 			fdt_subnode_offset(tree,child,"display-timings")>=0
 		){
 			*panel=(of_node){
-				.fdt=tree,
+				.fdt=dsi->dev->of.fdt,
 				.node=child,
 			};
 			return 0;

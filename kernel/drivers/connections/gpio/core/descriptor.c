@@ -144,7 +144,7 @@ static int apply_hog(gpio_chip*chip,fdt tree,int node){
 	gpios=fdt_getprop(tree,node,"gpios",&len);
 	if(!gpios||len<(int)sizeof(*gpios))return EINVAL;
 	if(chip->ops->of_xlate){
-		cells=of_count_u32(&(of_node){.fdt=tree,.node=node},"gpios");
+		cells=len%(int)sizeof(*gpios)?-1:len/(int)sizeof(*gpios);
 		if(cells<=0||cells>OF_MAX_PHANDLE_ARGS)return EINVAL;
 		for(int i=0;i<cells;i++)args[i]=fdt32_to_cpu(gpios[i]);
 		r=chip->ops->of_xlate(chip,args,(unsigned)cells,&offset,&flags);

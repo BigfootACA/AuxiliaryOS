@@ -169,7 +169,7 @@ static of_node*pca954x_channel_node(pca954x_data*data,unsigned channel,of_node*o
 	for(child=fdt_first_subnode(tree,data->client->of_node.node);child>=0;
 		child=fdt_next_subnode(tree,child)){
 		if(fdt_getprop_u32(tree,child,"reg",0,&value)<0||value!=channel)continue;
-		*out=(of_node){.fdt=tree,.node=child};
+		*out=(of_node){.fdt=data->client->of_node.fdt,.node=child};
 		return out;
 	}
 	return NULL;

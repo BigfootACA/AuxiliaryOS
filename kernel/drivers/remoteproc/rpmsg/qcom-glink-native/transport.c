@@ -358,7 +358,7 @@ static void glink_match_channel_node(glink_channel*channel){
 		if(!name||length<=0||!memchr(name,0,(size_t)length))continue;
 		if(strcmp(name,channel->name)!=0)continue;
 		channel->channel_node=(of_node){
-			.fdt=tree,
+			.fdt=glink->node->fdt,
 			.node=child,
 		};
 		channel->channel_node_valid=true;
