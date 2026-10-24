@@ -59,6 +59,12 @@ static int describe_v2(device*dev,const acpi_description_context*context,acpi_de
 	return describe_gic(dev,builder,ACPI_GIC_V2);
 }
 
+/* The SoC's MBI where a vendor tree leaves it out, its kernel using the ITS instead. */
+static const struct{const char*soc;uint64_t alias;uint16_t first,count;}soc_mbi[]={
+	{"qcom,sm8750",0x16010000,832,128},
+	{"qcom,sun",0x16010000,832,128},
+};
+
 /*
  * MBI turns SPI writes to a GICD alias into MSIs; an MSI frame with SPI
  * override describes exactly that, so an OS without MBI support can use it.
@@ -68,12 +74,22 @@ static int describe_mbi(device*dev,acpi_description_builder*builder){
 	fdt tree=of_node_get_fdt(&dev->of);
 	const fdt32_t*ranges=tree?fdt_getprop(tree,dev->of.node,"mbi-ranges",&length):NULL;
 	const fdt32_t*alias=tree?fdt_getprop(tree,dev->of.node,"mbi-alias",&alias_length):NULL;
-	if(!ranges||length<(int)(2*sizeof(*ranges))||!alias)return 0;
 	acpi_object_description object={.kind=ACPI_OBJECT_GIC_MSI,.uid=0};
+	object.gic_msi.size=0x1000;
+	if(!ranges&&!alias&&tree){
+		for(unsigned i=0;i<ARRAY_SIZE(soc_mbi);i++){
+			if(fdt_node_check_compatible(tree,0,soc_mbi[i].soc))continue;
+			object.gic_msi.base=soc_mbi[i].alias;
+			object.gic_msi.first=soc_mbi[i].first;
+			object.gic_msi.count=soc_mbi[i].count;
+			acpi_object_token token;
+			return acpi_description_add(builder,&object,&token);
+		}
+	}
+	if(!ranges||length<(int)(2*sizeof(*ranges))||!alias)return 0;
 	if(alias_length==sizeof(fdt64_t))object.gic_msi.base=fdt64_to_cpu(*(const fdt64_t*)alias);
 	else if(alias_length==sizeof(fdt32_t))object.gic_msi.base=fdt32_to_cpu(*alias);
 	else return ENOTSUP;
-	object.gic_msi.size=0x1000;
 	object.gic_msi.first=(uint16_t)fdt32_to_cpu(ranges[0]);
 	object.gic_msi.count=(uint16_t)fdt32_to_cpu(ranges[1]);
 	acpi_object_token token;
