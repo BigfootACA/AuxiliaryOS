@@ -56,6 +56,11 @@ int ipcbus_pool_init(ipcbus_pool*pool,uint32_t size){
 }
 
 void ipcbus_pool_fini(ipcbus_pool*pool){
+	for(unsigned i=0;i<IPCBUS_POOL_SHARES;i++){
+		ipcbus_share*s,*next;
+		for(s=pool->shares[i];s;s=next){next=s->next;free(s);}
+		for(s=pool->processes[i];s;s=next){next=s->next;free(s);}
+	}
 	if(pool->desc){
 		for(uint32_t i=0;i<pool->ndesc;i++)free(pool->desc[i].files);
 		free(pool->desc);
@@ -142,34 +147,53 @@ ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
 	d->method=NULL;
 	d->nfiles=0;
 	d->share_uid=0;
+	d->share_pid=0;
 	d->q=(ipcbus_qnode){.kind=IPCBUS_Q_DESC};
 	return d;
 }
 
-int ipcbus_pool_share_locked(ipcbus_pool*pool,ipcbus_desc*d,uint32_t uid){
-	typeof(pool->shares[0])*slot=NULL,*empty=NULL;
-	for(uint32_t i=0;i<IPCBUS_POOL_SHARES;i++){
-		if(pool->shares[i].descs&&pool->shares[i].uid==uid)slot=&pool->shares[i];
-		else if(!pool->shares[i].descs&&!empty)empty=&pool->shares[i];
+static int share_locked(ipcbus_pool*pool,ipcbus_desc*d,ipcbus_share**table,uint32_t id,unsigned divisor){
+	ipcbus_share**head=&table[id%IPCBUS_POOL_SHARES],*slot=*head;
+	while(slot&&slot->id!=id)slot=slot->next;
+	if(d->size>pool->size/divisor)return ENOBUFS;
+	if(slot&&(slot->bytes+d->size>pool->size/divisor||slot->descs+1>pool->ndesc/divisor))return ENOBUFS;
+	if(!slot){
+		if(!(slot=mm_slab_alloc_flags(sizeof(*slot),0)))return ENOMEM;
+		memzero(slot,sizeof(*slot));
+		slot->id=id,slot->next=*head,*head=slot;
 	}
-	// as many users as there are slots holding space at once: one more waits as for space
-	if(!slot&&!(slot=empty))return ENOBUFS;
-	if(slot->bytes+d->size>pool->size/2||slot->descs+1>pool->ndesc/2)return ENOBUFS;
-	slot->uid=uid;
 	slot->bytes+=d->size;
 	slot->descs++;
+	return 0;
+}
+
+int ipcbus_pool_share_locked(ipcbus_pool*pool,ipcbus_desc*d,uint32_t uid){
+	int r=share_locked(pool,d,pool->shares,uid,2);
+	if(r)return r;
 	d->share_uid=uid;
 	return 0;
 }
 
+int ipcbus_pool_process_locked(ipcbus_pool*pool,ipcbus_desc*d,uint32_t pid){
+	int r=share_locked(pool,d,pool->processes,pid,4);
+	if(r)return r;
+	d->share_pid=pid;
+	return 0;
+}
+
+static void unshare(ipcbus_share**table,uint32_t id,uint32_t size){
+	ipcbus_share**at=&table[id%IPCBUS_POOL_SHARES],*s;
+	if(!id)return;
+	while((s=*at)&&s->id!=id)at=&s->next;
+	if(!s)return;
+	s->bytes-=size;
+	if(!--s->descs){*at=s->next;free(s);}
+}
+
 static void unshare_locked(ipcbus_pool*pool,ipcbus_desc*d){
-	if(!d->share_uid)return;
-	for(uint32_t i=0;i<IPCBUS_POOL_SHARES;i++)if(pool->shares[i].descs&&pool->shares[i].uid==d->share_uid){
-		pool->shares[i].bytes-=d->size;
-		pool->shares[i].descs--;
-		break;
-	}
-	d->share_uid=0;
+	unshare(pool->processes,d->share_pid,d->size);
+	unshare(pool->shares,d->share_uid,d->size);
+	d->share_pid=d->share_uid=0;
 }
 
 void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d){

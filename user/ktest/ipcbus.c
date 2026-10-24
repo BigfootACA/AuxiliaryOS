@@ -762,9 +762,12 @@ static void test_calls(int bus){
 	ipcbus_value_free(v);
 	close(ep);
 	if(!socketpair(AF_UNIX,SOCK_STREAM,0,sp)){
+		(void)!write(sp[1],"q",1);
 		v=map_of("pipe",ipcbus_value_fd(sp[0]));
-		errno=0;
-		check(ipcbus_call_method(bus,PATH,"Fd",v,NULL)<0&&errno==EBADF,"a unix socket cannot be passed");
+		res=(ipcbus_result){0};
+		check(!ipcbus_call_method(bus,PATH,"Fd",v,&res)&&res.status==0&&
+			ipcbus_view_int(ipcbus_view_get(res.value,"byte"),&i)&&i=='q',"a unix socket can be passed with queued data");
+		ipcbus_result_release(bus,&res);
 		ipcbus_value_free(v);
 		close(sp[0]);
 		close(sp[1]);

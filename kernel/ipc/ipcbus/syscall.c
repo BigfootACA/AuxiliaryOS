@@ -151,9 +151,10 @@ static intn_t sys_ipcbus_create(uintn_t flags,uintn_t pool_size,uintn_t a2,uintn
 	ipcbus_conn*conn;
 	int r=0;
 	(void)a2;(void)a3;(void)a4;(void)a5;
-	if(flags&~(uintn_t)IPCBUS_CLOEXEC)return -EINVAL;
+	if(flags&~(uintn_t)(IPCBUS_CLOEXEC|IPCBUS_FAIR_CALLS))return -EINVAL;
 	if(pool_size>IPCBUS_POOL_MAX)return -EINVAL;
 	if(!(conn=ipcbus_conn_new((uint32_t)pool_size,false,&r)))return -r;
+	conn->fair_calls=has_bit(flags,IPCBUS_FAIR_CALLS);
 	return publish(&ipcbus_bus_ops,conn,"anon_inode:[ipcbus]",(uint32_t)flags);
 }
 

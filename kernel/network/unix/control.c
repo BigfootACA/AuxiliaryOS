@@ -1,4 +1,5 @@
 #include "unix-private.h"
+#include<kernel/ipc/ipcbus.h>
 
 void unix_file_array_free(file**files,size_t count){
 	if(!files)return;
@@ -61,6 +62,13 @@ int unix_control_import(const socket_message*message,file***files_out,size_t*cou
 					fo=fd_get_inflight(fd);
 					if(unlikely(!fo)){
 						r=errno?:EBADF;
+						goto fail;
+					}
+					/* Epoll pins sockets outside the SCM_RIGHTS collector's graph. */
+					if(ipcbus_file_is_bus(fo)||file_is_epoll(fo)){
+						file_fd_unref(fo);
+						file_unref(fo);
+						r=EBADF;
 						goto fail;
 					}
 					if(unlikely((r=unix_rights_account(fo))!=0)){
@@ -140,12 +148,11 @@ int unix_control_emit(unix_endpoint*receiver,socket_message*message,const unix_p
 	int fd,r;
 	if(unlikely(!receiver||!message||!packet))RET(EINVAL);
 	message->control_length=0;
-	if(packet->control_consumed)return 0;
 	if(__atomic_load_n(&receiver->passcred,__ATOMIC_ACQUIRE)){
 		if(CMSG_SPACE(sizeof(packet->credentials))>message->control.length-used)message->result_flags|=MSG_CTRUNC;
 		else if((r=unix_control_write(message,&used,SCM_CREDENTIALS,&packet->credentials,sizeof(packet->credentials)))!=0)return r;
 	}
-	if(!packet->file_count){
+	if(packet->control_consumed||!packet->file_count){
 		message->control_length=used;
 		return 0;
 	}

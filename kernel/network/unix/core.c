@@ -127,7 +127,7 @@ wait_queue unix_rights_gc_wait=
 struct ucred unix_current_credentials(void){
 	task*t=task_current();
 	// the effective ids, which SO_PEERCRED reports on Linux too
-	return (struct ucred){.pid=t?(int32_t)task_get_pid(t):0,.uid=t?t->euid:0,.gid=t?t->egid:0};
+	return (struct ucred){.pid=t?(int32_t)t->tgid:0,.uid=t?t->euid:0,.gid=t?t->egid:0};
 }
 
 bool unix_credentials_claimable(const struct ucred*c){

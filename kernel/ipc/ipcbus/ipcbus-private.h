@@ -212,6 +212,7 @@ typedef struct ipcbus_desc{
 	uint32_t payload_off;
 	// the user whose share of the pool it counts against, 0 for none
 	uint32_t share_uid;
+	uint32_t share_pid;
 }ipcbus_desc;
 
 /*
@@ -220,7 +221,12 @@ typedef struct ipcbus_desc{
  * largest message there is: one caller sending more than its server reads
  * leaves room for everyone else. Users so counted at once, in one pool.
  */
-#define IPCBUS_POOL_SHARES 16U
+#define IPCBUS_POOL_SHARES 64U
+
+typedef struct ipcbus_share{
+	struct ipcbus_share*next;
+	uint32_t id,bytes,descs;
+}ipcbus_share;
 
 /*
  * Message space, one bit per 64 byte unit, taken first fit: the search
@@ -243,7 +249,8 @@ typedef struct ipcbus_pool{
 	// descriptors not in use, as a stack
 	uint32_t*free_desc;
 	// what other users' calls hold of it, see ipcbus_pool_share_locked
-	struct{uint32_t uid,bytes,descs;}shares[IPCBUS_POOL_SHARES];
+	ipcbus_share*shares[IPCBUS_POOL_SHARES];
+	ipcbus_share*processes[IPCBUS_POOL_SHARES];
 }ipcbus_pool;
 
 struct ipcbus_conn{
@@ -253,6 +260,7 @@ struct ipcbus_conn{
 	uint64_t id;
 	bool closed;
 	bool kernel;
+	bool fair_calls;
 	wait_queue rq;
 	list_queue queue;
 	ipcbus_pool pool;
@@ -681,6 +689,7 @@ extern ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size);
 extern void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d);
 // d counted in uid's share of pool until it is freed: 0, or ENOBUFS past half of its bytes or descriptors
 extern int ipcbus_pool_share_locked(ipcbus_pool*pool,ipcbus_desc*d,uint32_t uid);
+extern int ipcbus_pool_process_locked(ipcbus_pool*pool,ipcbus_desc*d,uint32_t pid);
 extern ipcbus_desc*ipcbus_pool_find_locked(ipcbus_pool*pool,uint32_t handle);
 extern uint32_t ipcbus_pool_handle(const ipcbus_pool*pool,const ipcbus_desc*d);
 // the pool space a message takes: header, descriptors, the name it is about, payload
@@ -940,7 +949,6 @@ extern int ipcbus_shm_window(file*fo,uint64_t offset,uint64_t size,bool writable
 
 // fdpass.c
 extern int ipcbus_prepare(uint8_t*data,size_t len,file*const*files,uint16_t nfiles,file**out);
-extern bool ipcbus_file_is_bus(file*fo);
 extern int ipcbus_files_get(mm_struct*mm,uintn_t ufds,uint32_t nfds,file**files);
 extern void ipcbus_files_put(file*const*files,size_t n);
 extern int ipcbus_files_dup(file*const*files,size_t n,file***out);

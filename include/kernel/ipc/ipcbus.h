@@ -28,6 +28,7 @@
 #include<ipcbus-value.h>
 
 struct file;
+extern bool ipcbus_file_is_bus(struct file*fo);
 typedef struct ipcbus_channel ipcbus_kchannel;
 typedef struct ipcbus_method ipcbus_kmethod;
 typedef struct ipcbus_conn ipcbus_kconn;

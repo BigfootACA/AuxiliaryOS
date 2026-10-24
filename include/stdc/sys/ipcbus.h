@@ -75,6 +75,8 @@
 
 // descriptor flags for every call that returns one, and for passed fds
 #define IPCBUS_CLOEXEC O_CLOEXEC
+/* create: each caller process may hold at most a quarter of the receive pool. */
+#define IPCBUS_FAIR_CALLS 0x0001U
 
 enum ipcbus_msg_type{
 	// a channel event, in the pool

@@ -322,6 +322,7 @@ static int unix_recv_stream(
 	int r=0;
 	bool peek=has_bit(message->flags,MSG_PEEK);
 	bool waitall=has_bit(message->flags,MSG_WAITALL);
+	struct ucred credentials={0};
 	if(received)*received=0;
 	if(!message->length)return 0;
 	if(unlikely((r=mutex_lock_handoff(&endpoint->receive_lock))!=0))return r;
@@ -340,9 +341,12 @@ static int unix_recv_stream(
 		}
 		container_val(found,l,unix_packet,node);
 		packet=found;
-		/* Leave a later ancillary record for the next recvmsg call. */
+		/* One recvmsg reports one sender and one set of passed files. */
 		bool passcred=__atomic_load_n(&endpoint->passcred,__ATOMIC_ACQUIRE);
-		if(done&&!packet->control_consumed&&(packet->file_count||passcred))goto eof;
+		if(done&&((passcred&&(credentials.pid!=packet->credentials.pid||
+			credentials.uid!=packet->credentials.uid||credentials.gid!=packet->credentials.gid))||
+			(!packet->control_consumed&&packet->file_count)))goto eof;
+		if(!done)credentials=packet->credentials;
 		take=MIN(message->length-done,packet->length-packet->offset);
 		if(done==0&&message->has_name)message->name=packet->source;
 		spinlock_unlock(&endpoint->lock);

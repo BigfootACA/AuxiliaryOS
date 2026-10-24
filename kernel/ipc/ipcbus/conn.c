@@ -179,6 +179,7 @@ void ipcbus_conn_flush(ipcbus_conn*conn,list_queue*trash){
 int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc**out){
 	uint32_t size=ipcbus_msg_size(msg->data.len,msg->nfiles,msg->about?msg->about->keylen:0);
 	ipcbus_desc*d;
+	int r;
 	*out=NULL;
 	if(conn->closed)return EPIPE;
 	if(!size||size>conn->pool.size/2)return EMSGSIZE;
@@ -189,9 +190,14 @@ int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc
 	 * would else leave every other caller ENOBUFS.
 	 */
 	if((msg->type==IPCBUS_MSG_CALL||msg->type==IPCBUS_MSG_SET)&&!conn->kernel&&msg->who.uid&&msg->who.uid!=conn->pool_uid&&
-		ipcbus_pool_share_locked(&conn->pool,d,msg->who.uid)){
+		(r=ipcbus_pool_share_locked(&conn->pool,d,msg->who.uid))){
 		ipcbus_pool_free_locked(&conn->pool,d);
-		return ENOBUFS;
+		return r;
+	}
+	if(conn->fair_calls&&msg->who.tgid>0&&(msg->type==IPCBUS_MSG_CALL||msg->type==IPCBUS_MSG_SET)&&
+		(r=ipcbus_pool_process_locked(&conn->pool,d,msg->who.tgid))){
+		ipcbus_pool_free_locked(&conn->pool,d);
+		return r;
 	}
 	d->type=(uint8_t)msg->type;
 	d->cookie=msg->cookie;

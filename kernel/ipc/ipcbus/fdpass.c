@@ -4,15 +4,12 @@
  *
  * A passed descriptor travels as an in-flight reference, as SCM_RIGHTS
  * does, and is installed in the receiver when ipcbus_recv hands the
- * message over. Nothing that can itself hold descriptors in flight may be
- * passed, so no queue can end up keeping itself alive: no bus handle, no
- * epoll instance and no unix socket, which the unix collector would not
- * see once it sits in a bus queue.
+ * message over. Bus and epoll handles cannot be passed. Unix sockets may
+ * travel here because SCM_RIGHTS rejects bus and epoll handles, preventing
+ * cycles through queues outside the Unix socket collector.
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
-#include<sys/socket.h>
-#include<kernel/net/socket.h>
 
 static spinlock inflight_lock=spinlock_initiator;
 static size_t inflight;
@@ -34,10 +31,7 @@ bool ipcbus_file_is_bus(file*fo){
 }
 
 static bool passable(file*fo){
-	socket*sock;
-	if(ipcbus_file_is_bus(fo)||file_is_epoll(fo))return false;
-	if((sock=socket_from_file(fo))&&sock->domain==AF_UNIX)return false;
-	return true;
+	return !ipcbus_file_is_bus(fo)&&!file_is_epoll(fo);
 }
 
 static int account(size_t n){
