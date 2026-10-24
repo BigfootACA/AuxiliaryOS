@@ -1,5 +1,7 @@
 user-exec-deps := $(O)/user/libc.so $(O)/user/start.c.o
 include $(TOPDIR)/user/libc/Makefile
+include $(TOPDIR)/user/libconf/Makefile
+include $(TOPDIR)/user/confd/Makefile
 include $(TOPDIR)/user/ldso/Makefile
 include $(TOPDIR)/user/gui/Makefile
 include $(TOPDIR)/user/app-launcher/Makefile
@@ -74,6 +76,7 @@ user-dynamic-deps := $(O)/user/start.c.o $(O)/user/libc.so
 
 user-dyn-ldflags := \
 	-Wl,--no-undefined \
+	-Wl,-rpath-link,$(O)/user \
 	-pie \
 	-Wl,-dynamic-linker,/lib/ld.so \
 	-Wl,--hash-style=sysv \

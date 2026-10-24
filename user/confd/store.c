@@ -1,0 +1,409 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"confd.h"
+#include<stdlib.h>
+#include<string.h>
+
+bool confd_contains(const char*prefix,const char*path){
+	size_t n=strlen(prefix);
+	return !strcmp(prefix,"/")||(!strncmp(prefix,path,n)&&(!path[n]||path[n]=='/'));
+}
+
+bool confd_path_valid(const char*path){
+	const char*part;
+	unsigned depth=1;
+	if(!path||path[0]!='/'||strlen(path)>=CONF_PATH_MAX)return false;
+	if(!path[1])return true;
+	part=path+1;
+	for(const char*p=part;;p++){
+		if(*p=='/'||!*p){
+			size_t n=p-part;
+			if(!n||(n==1&&part[0]=='.')||(n==2&&!memcmp(part,"..",2)))return false;
+			if(!*p)return true;
+			if(++depth>CONFD_MAX_DEPTH)return false;
+			part=p+1;
+		}else if(!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||
+			(*p>='0'&&*p<='9')||*p=='_'||*p=='-'||*p=='.'))return false;
+	}
+}
+
+static ipcbus_value*copy_value(const ipcbus_value*value){
+	ipcbus_writer w;
+	ipcbus_value*copy=NULL;
+	ipcbus_writer_init(&w,NULL,0);
+	if(confd_result(ipcbus_value_write(value,&w))==0)
+		copy=ipcbus_value_from_view(ipcbus_view_root(w.buf,w.len,NULL));
+	ipcbus_writer_fini(&w);
+	return copy;
+}
+
+confd_node*confd_node_new(const char*name,bool directory){
+	confd_node*n=calloc(1,sizeof(*n));
+	if(!n)return NULL;
+	if(!(n->name=strdup(name))){free(n);return NULL;}
+	n->directory=directory;n->save=true;n->mode=directory?0700:0600;
+	return n;
+}
+
+void confd_node_free(confd_node*n){
+	if(!n)return;
+	for(size_t i=0;i<n->count;i++)confd_node_free(n->children[i]);
+	free(n->children);free(n->name);ipcbus_value_free(n->value);free(n);
+}
+
+void confd_clear(confd_store*store){
+	confd_node_free(store->root);store->root=NULL;
+}
+
+static size_t child_index(confd_node*n,const char*name){
+	size_t lo=0,hi=n->count;
+	while(lo<hi){
+		size_t mid=lo+(hi-lo)/2;
+		if(strcmp(n->children[mid]->name,name)<0)lo=mid+1;else hi=mid;
+	}
+	return lo;
+}
+
+confd_node*confd_child(confd_node*n,const char*name){
+	size_t i;
+	if(!n||!n->directory)return NULL;
+	i=child_index(n,name);
+	return i<n->count&&!strcmp(n->children[i]->name,name)?n->children[i]:NULL;
+}
+
+int confd_insert(confd_node*parent,confd_node*n){
+	size_t i=child_index(parent,n->name);
+	confd_node**children;
+	if(i<parent->count&&!strcmp(parent->children[i]->name,n->name)){
+		confd_node_free(parent->children[i]);parent->children[i]=n;
+	}else{
+		if(!(children=realloc(parent->children,(parent->count+1)*sizeof(*children))))return -1;
+		parent->children=children;
+		memmove(children+i+1,children+i,(parent->count-i)*sizeof(*children));
+		children[i]=n;parent->count++;
+	}
+	n->parent=parent;
+	return 0;
+}
+
+bool confd_access(const confd_store*s,const confd_node*n,int access){
+	unsigned shift=s->uid==n->uid?6:s->gid==n->gid?3:0;
+	return !s->uid||(((n->mode>>shift)&access)==(unsigned)access);
+}
+
+static confd_node*lookup(confd_store*s,const char*path,int access,bool create){
+	char key[CONF_PATH_MAX];
+	confd_node*n=s->root;
+	if(!confd_path_valid(path)){errno=EINVAL;return NULL;}
+	if(!n){
+		if(!create){errno=ENOENT;return NULL;}
+		if(!(s->root=n=confd_node_new("",true)))return NULL;
+		n->mode=0755;
+	}
+	for(const char*p=path+1;*p;){
+		const char*end=strchr(p,'/');
+		size_t len=end?(size_t)(end-p):strlen(p);
+		confd_node*child;
+		if(!n->directory){errno=ENOTDIR;return NULL;}
+		if(n->deleted&&!create){errno=ENOENT;return NULL;}
+		if(!confd_access(s,n,1)){errno=EACCES;return NULL;}
+		memcpy(key,p,len);key[len]=0;
+		child=confd_child(n,key);
+		if(child&&child->deleted&&create&&!confd_access(s,n,3)){errno=EACCES;return NULL;}
+		if(!child){
+			if(!create){errno=ENOENT;return NULL;}
+			if(!confd_access(s,n,3)){errno=EACCES;return NULL;}
+			if(!(child=confd_node_new(key,true)))return NULL;
+			child->uid=s->uid;child->gid=s->gid;
+			if(confd_insert(n,child)<0){confd_node_free(child);return NULL;}
+		}
+		if(create)n->deleted=false;
+		n=child;p+=len+!!end;
+	}
+	if(!create&&n->deleted){errno=ENOENT;return NULL;}
+	if(!confd_access(s,n,access)){errno=EACCES;return NULL;}
+	return n;
+}
+
+confd_node*confd_lookup(confd_store*s,const char*path,int access){
+	return lookup(s,path,access,false);
+}
+
+static confd_node*clone_node(const confd_node*old){
+	confd_node*n=confd_node_new(old->name,old->directory);
+	if(!n)return NULL;
+	n->uid=old->uid;n->gid=old->gid;n->mode=old->mode;n->schema=old->schema;
+	n->save=old->save;n->include=old->include;n->deleted=old->deleted;n->runtime=old->runtime;
+	n->attributes=old->attributes;
+	if(old->value&&!(n->value=copy_value(old->value)))goto fail;
+	for(size_t i=0;i<old->count;i++){
+		confd_node*c=clone_node(old->children[i]);
+		if(!c)goto fail;
+		if(confd_insert(n,c)<0){confd_node_free(c);goto fail;}
+	}
+	return n;
+fail:
+	confd_node_free(n);return NULL;
+}
+
+int confd_clone(const confd_store*s,confd_store*next){
+	*next=(confd_store){.uid=s->uid,.gid=s->gid};
+	if(s->root)return (next->root=clone_node(s->root))?0:-1;
+	if(!(next->root=confd_node_new("",true)))return -1;
+	next->root->mode=0755;
+	return 0;
+}
+
+static int check_value(ipcbus_view v,unsigned depth){
+	ipcbus_type type=ipcbus_view_type(v);
+	if(type==IPCBUS_TYPE_INVALID){errno=EINVAL;return -1;}
+	if(type==IPCBUS_TYPE_FD||type==IPCBUS_TYPE_SHM){errno=EOPNOTSUPP;return -1;}
+	if(depth>CONFD_MAX_DEPTH){errno=E2BIG;return -1;}
+	for(size_t i=0;i<ipcbus_view_count(v);i++)
+		if(check_value(ipcbus_view_at(v,i),depth+1)<0)return -1;
+	return 0;
+}
+
+static int check_node(confd_node*n,size_t*bytes,unsigned depth,size_t pathlen){
+	ipcbus_writer w;
+	int r=0;
+	*bytes+=sizeof(*n)+strlen(n->name)+1+n->count*sizeof(*n->children);
+	pathlen+=strlen(n->name)+!!n->parent;
+	if(depth>CONFD_MAX_DEPTH||pathlen>=CONF_PATH_MAX){errno=E2BIG;return -1;}
+	if(!n->directory&&!n->deleted){
+		ipcbus_writer_init(&w,NULL,0);
+		if(confd_result(ipcbus_value_write(n->value,&w))<0)r=-1;
+		else if(w.len>CONFD_MAX_VALUE){errno=E2BIG;r=-1;}
+		else if(ipcbus_value_check(w.buf,w.len,NULL)){errno=EINVAL;r=-1;}
+		else r=check_value(ipcbus_view_root(w.buf,w.len,NULL),0);
+		*bytes+=w.len;ipcbus_writer_fini(&w);
+		if(r<0)return -1;
+	}
+	if(*bytes>CONFD_MAX_STORE){errno=E2BIG;return -1;}
+	for(size_t i=0;i<n->count;i++)if(check_node(n->children[i],bytes,depth+1,pathlen)<0)return -1;
+	return 0;
+}
+
+int confd_commit(confd_store*s,confd_store*next){
+	size_t bytes=0;
+	if(check_node(next->root,&bytes,0,0)<0)return -1;
+	confd_clear(s);s->root=next->root;next->root=NULL;
+	return 0;
+}
+
+static int writable(confd_store*s,confd_node*n){
+	if(!confd_access(s,n,n->directory?3:2)){errno=EACCES;return -1;}
+	for(size_t i=0;i<n->count;i++)if(writable(s,n->children[i])<0)return -1;
+	return 0;
+}
+
+static void mark_deleted(confd_node*n){
+	n->deleted=true;
+	ipcbus_value_free(n->value);n->value=NULL;
+	for(size_t i=0;i<n->count;i++)mark_deleted(n->children[i]);
+}
+
+static bool declared(confd_node*n){
+	if(n->schema)return true;
+	for(size_t i=0;i<n->count;i++)if(declared(n->children[i]))return true;
+	return false;
+}
+
+static int assign(confd_store*s,confd_node*n,ipcbus_view value,bool tree){
+	bool dir=tree&&ipcbus_view_type(value)==IPCBUS_TYPE_MAP;
+	int type=dir?-1:(int)ipcbus_view_type(value);
+	if(!type||(n->schema&&n->schema!=type)){errno=EINVAL;return -1;}
+	if(!dir&&n->directory&&n->count){
+		for(size_t i=0;i<n->count;i++)if(declared(n->children[i])){errno=EINVAL;return -1;}
+		for(size_t i=0;i<n->count;i++)confd_node_free(n->children[i]);
+		free(n->children);n->children=NULL;n->count=0;
+	}
+	n->directory=dir;n->deleted=false;n->include=false;
+	ipcbus_value_free(n->value);n->value=NULL;
+	if(!dir)return (n->value=ipcbus_value_from_view(value))?0:-1;
+	for(size_t i=0;i<n->count;i++)
+		if(!ipcbus_view_get(value,n->children[i]->name).at)mark_deleted(n->children[i]);
+	for(size_t i=0;i<ipcbus_view_count(value);i++){
+		const char*key=ipcbus_view_key_at(value,i,NULL);
+		char path[CONF_PATH_MAX];
+		confd_node*c=confd_child(n,key);
+		if(strlen(key)+2>sizeof(path)){errno=EINVAL;return -1;}
+		path[0]='/';strcpy(path+1,key);
+		if(!confd_path_valid(path)||strchr(key,'/')){errno=EINVAL;return -1;}
+		if(!c){
+			if(!(c=confd_node_new(key,true)))return -1;
+			c->uid=s->uid;c->gid=s->gid;
+			if(confd_insert(n,c)<0){confd_node_free(c);return -1;}
+		}
+		if(assign(s,c,ipcbus_view_at(value,i),true)<0)return -1;
+	}
+	return 0;
+}
+
+static void declare(confd_node*n){
+	n->schema=n->directory?-1:(int)ipcbus_value_type(n->value);
+	for(size_t i=0;i<n->count;i++)declare(n->children[i]);
+}
+
+static int update(confd_store*s,const char*path,ipcbus_view value,bool tree,bool def){
+	confd_store next;
+	confd_node*n;
+	int r=-1,saved;
+	if(check_value(value,0)<0||confd_clone(s,&next)<0)return -1;
+	if(!(n=lookup(&next,path,2,true))||writable(&next,n)<0)goto done;
+	if(!n->parent&&(!tree||ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)){errno=EINVAL;goto done;}
+	if(assign(&next,n,value,tree)<0)goto done;
+	n->runtime=!def;
+	if(def)declare(n);
+	r=confd_commit(s,&next);
+done:
+	saved=errno;confd_clear(&next);errno=saved;return r;
+}
+
+int confd_set(confd_store*s,const char*path,ipcbus_view value,bool tree){
+	return update(s,path,value,tree,false);
+}
+
+int confd_default(confd_store*s,const char*path,ipcbus_view value,bool tree){
+	confd_node*n=confd_lookup(s,path,2);
+	if(n)return 0;
+	if(errno!=ENOENT)return -1;
+	return update(s,path,value,tree,true);
+}
+
+int confd_delete(confd_store*s,const char*path){
+	confd_store next;
+	confd_node*n;
+	int r=-1,saved;
+	if(confd_clone(s,&next)<0)return -1;
+	if(!(n=confd_lookup(&next,path,2))||writable(&next,n)<0)goto done;
+	if(!n->parent){errno=EBUSY;goto done;}
+	if(!confd_access(s,n->parent,3)){errno=EACCES;goto done;}
+	mark_deleted(n);n->runtime=true;n->include=false;
+	r=confd_commit(s,&next);
+done:
+	saved=errno;confd_clear(&next);errno=saved;return r;
+}
+
+static ipcbus_value*read_node(confd_store*s,confd_node*n,bool list){
+	ipcbus_value*v;
+	if(!n->directory){
+		if(list){errno=ENOTDIR;return NULL;}
+		return copy_value(n->value);
+	}
+	if(!(v=ipcbus_value_map()))return NULL;
+	for(size_t i=0;i<n->count;i++){
+		confd_node*c=n->children[i];
+		ipcbus_value*child;
+		if(c->deleted||!confd_access(s,c,c->directory?5:4))continue;
+		child=list?ipcbus_value_bool(c->directory):read_node(s,c,false);
+		if(!child||confd_result(ipcbus_value_set(v,c->name,child))<0){ipcbus_value_free(v);return NULL;}
+	}
+	return v;
+}
+
+ipcbus_value*confd_get(confd_store*s,const char*path,bool list){
+	confd_node*n=confd_lookup(s,path,4);
+	if(!n)return NULL;
+	if(n->directory&&!confd_access(s,n,1)){errno=EACCES;return NULL;}
+	return read_node(s,n,list);
+}
+
+int confd_meta(confd_store*s,const char*path,const char*field,ipcbus_view value){
+	confd_node*n=confd_lookup(s,path,0);
+	int64_t v;
+	bool save;
+	if(!n)return -1;
+	if(s->uid&&s->uid!=n->uid){errno=EACCES;return -1;}
+	if(!strcmp(field,"save")){
+		if(!ipcbus_view_bool(value,&save)){errno=EINVAL;return -1;}
+		n->save=save;
+	}else{
+		if(!ipcbus_view_int(value,&v)||v<0||v>UINT32_MAX){errno=EINVAL;return -1;}
+		if(!strcmp(field,"mode")){
+			if(v>0777){errno=EINVAL;return -1;}
+			n->mode=v;
+		}else if(!strcmp(field,"owner")){
+			if(s->uid){errno=EACCES;return -1;}
+			n->uid=v;
+		}else if(!strcmp(field,"group")){
+			if(s->uid&&(gid_t)v!=s->gid){errno=EACCES;return -1;}
+			n->gid=v;
+		}else{errno=EINVAL;return -1;}
+	}
+	n->attributes=true;n->include=false;
+	return 0;
+}
+
+int confd_rename(confd_store*s,const char*path,const char*to){
+	confd_store next;
+	confd_node*old,*dest,*copy=NULL;
+	int r=-1,saved;
+	if(!confd_path_valid(path)||!confd_path_valid(to)){errno=EINVAL;return -1;}
+	if(confd_contains(path,to)||confd_contains(to,path)){errno=EINVAL;return -1;}
+	if(confd_clone(s,&next)<0)return -1;
+	if(!(old=confd_lookup(&next,path,2))||writable(&next,old)<0)goto done;
+	if(!old->parent||!confd_access(s,old->parent,3)){errno=EACCES;goto done;}
+	dest=confd_lookup(&next,to,0);
+	if(dest){errno=EEXIST;goto done;}
+	if(errno!=ENOENT||!(dest=lookup(&next,to,2,true)))goto done;
+	if(dest->schema){errno=EINVAL;goto done;}
+	if(!(copy=clone_node(old)))goto done;
+	free(copy->name);copy->name=strdup(dest->name);
+	if(!copy->name)goto done;
+	copy->runtime=true;copy->include=false;
+	if(confd_insert(dest->parent,copy)<0)goto done;
+	copy=NULL;mark_deleted(old);old->runtime=true;old->include=false;
+	r=confd_commit(s,&next);
+done:
+	saved=errno;confd_node_free(copy);confd_clear(&next);errno=saved;return r;
+}
+
+static bool runtime(confd_node*n){
+	if(n->runtime)return true;
+	for(size_t i=0;i<n->count;i++)if(runtime(n->children[i]))return true;
+	return false;
+}
+
+static int merge_node(confd_node*old,confd_node*in,bool defaults){
+	int type=in->directory?-1:(int)ipcbus_value_type(in->value);
+	if(old->runtime)return 0;
+	if((!in->directory||in->deleted)&&runtime(old))return 0;
+	if(!in->deleted&&old->schema&&old->schema!=type){errno=EINVAL;return -1;}
+	if(in->schema&&old->schema&&in->schema!=old->schema){errno=EINVAL;return -1;}
+	if(!in->directory&&!old->schema)
+		for(size_t i=0;i<old->count;i++)if(declared(old->children[i])){errno=EINVAL;return -1;}
+	if(!old->attributes){
+		old->uid=in->uid;old->gid=in->gid;old->mode=in->mode;
+		old->save=in->save;old->include=in->include;
+	}
+	old->deleted=in->deleted;
+	if(defaults&&!in->deleted)old->schema=type;
+	else if(in->schema)old->schema=in->schema;
+	ipcbus_value_free(old->value);old->value=NULL;
+	old->directory=in->directory;
+	if(!in->directory){
+		for(size_t i=0;i<old->count;i++)confd_node_free(old->children[i]);
+		free(old->children);old->children=NULL;old->count=0;
+		return in->deleted?0:(old->value=copy_value(in->value))?0:-1;
+	}
+	for(size_t i=0;i<in->count;i++){
+		confd_node*c=in->children[i],*dest=confd_child(old,c->name);
+		if(!dest){
+			if(!(dest=confd_node_new(c->name,c->directory)))return -1;
+			if(confd_insert(old,dest)<0){confd_node_free(dest);return -1;}
+		}
+		if(merge_node(dest,c,defaults)<0)return -1;
+	}
+	if(in->deleted)mark_deleted(old);
+	return 0;
+}
+
+int confd_merge(confd_store*s,confd_node*root,bool defaults){
+	confd_store next;
+	int r,saved;
+	if(confd_clone(s,&next)<0)return -1;
+	r=merge_node(next.root,root,defaults);
+	if(!r)r=confd_commit(s,&next);
+	saved=errno;confd_clear(&next);errno=saved;return r;
+}
