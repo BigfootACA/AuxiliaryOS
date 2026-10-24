@@ -261,7 +261,7 @@ int task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
 	return 0;
 }
 
-task*task_create_kernel_ex(
+task*task_create_ex(
 	const char*name,
 	runnable_t*entry,
 	void*arg,
@@ -280,6 +280,22 @@ task*task_create_kernel_ex(
 		task_free(t);
 		EPRET(r);
 	}
+	return t;
+}
+
+/* As Linux's kthreadd: kernel_main, PID 2, is the parent of every other kernel thread. */
+#define KERNEL_MAIN_PID 2
+
+task*task_create_kernel_ex(
+	const char*name,
+	runnable_t*entry,
+	void*arg,
+	int priority,
+	bool detached
+){
+	task*t=task_create_ex(name,entry,arg,priority,detached);
+	if(t&&t->pid!=KERNEL_MAIN_PID)
+		t->ppid=KERNEL_MAIN_PID,t->pgid=t->pid,t->sid=t->pid;
 	return t;
 }
 

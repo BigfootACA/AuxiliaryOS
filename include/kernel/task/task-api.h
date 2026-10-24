@@ -22,7 +22,12 @@ extern const char*task_state_to_str(task_state st,const char*def);
 #if defined(HAVE_runnable_t)
 extern int task_init_kernel(task*task,char*name,runnable_t*entry,void*arg);
 extern task*task_create_kernel(const char*name,runnable_t*entry,void*arg);
+/* A kernel thread, a child of kernel_main in a session of its own. */
 extern task*task_create_kernel_ex(
+	const char*name,runnable_t*entry,void*arg,int priority,bool detached
+);
+/* A task that becomes a user process: the caller stays its parent. */
+extern task*task_create_ex(
 	const char*name,runnable_t*entry,void*arg,int priority,bool detached
 );
 extern int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg);

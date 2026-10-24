@@ -42,7 +42,7 @@ task*user_task_create_image(const char*name,exec_image*image){
 	user_start_info*info=zalloc(sizeof(*info));
 	if(!info)return NULL;
 	strlcpy(info->path,name?:"user-image",sizeof(info->path));
-	task*t=task_create_kernel_ex(name?:"user-image",user_task_entry,info,TASK_PRIORITY_DEFAULT,false);
+	task*t=task_create_ex(name?:"user-image",user_task_entry,info,TASK_PRIORITY_DEFAULT,false);
 	if(!t){
 		user_start_info_free(info);
 		return NULL;
@@ -85,7 +85,7 @@ static task*user_task_create_args_common(
 	 * Created joinable, so a caller that wants to wait for the process can.
 	 * user_task_run() detaches it for the fire and forget case.
 	 */
-	t=task_create_kernel_ex(name?:"user",user_task_entry,info,TASK_PRIORITY_DEFAULT,false);
+	t=task_create_ex(name?:"user",user_task_entry,info,TASK_PRIORITY_DEFAULT,false);
 	if(unlikely(!t)){
 		user_start_info_free(info);
 		return NULL;

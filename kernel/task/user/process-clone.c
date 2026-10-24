@@ -89,7 +89,7 @@ intn_t task_clone(
 		free(cmdline);
 		return -ENOMEM;
 	}
-	child=task_create_kernel_ex(parent->name?:"forked",fork_child_entry,NULL,parent->priority,false);
+	child=task_create_ex(parent->name?:"forked",fork_child_entry,NULL,parent->priority,false);
 	if(unlikely(!child)){
 		free(cmdline);
 		mm_unref(mm);
