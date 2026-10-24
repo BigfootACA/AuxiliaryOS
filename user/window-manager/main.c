@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"wm-private.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<getopt.h>
 #include<signal.h>
@@ -121,11 +122,11 @@ int main(int argc,char**argv){
 	}
 	if(optind!=argc){wm_usage(argv[0]);return 2;}
 	if(signal(SIGINT,wm_signal)==SIG_ERR||signal(SIGTERM,wm_signal)==SIG_ERR){
-		fprintf(stderr,"window-manager: signal: %s\n",strerror(errno));
+		aux_log(AUX_LOG_ERR,"window-manager","signal: %s",strerror(errno));
 		return 1;
 	}
 	if(wm_state_open(&wm_main_state,output,bus_path,once)<0){
-		fprintf(stderr,"window-manager: %s\n",strerror(errno));
+		aux_log(AUX_LOG_ERR,"window-manager","%s",strerror(errno));
 		return 1;
 	}
 	if(have_mode)wm_main_state.prefs.mode=mode;
@@ -146,7 +147,7 @@ int main(int argc,char**argv){
 	 * otherwise silent, which leaves nothing to correlate against when a
 	 * desktop problem has to be diagnosed from the serial log.
 	 */
-	fprintf(stderr,"window-manager: ready on output %u\n",output);
+	aux_log(AUX_LOG_INFO,"window-manager","ready on output %u",output);
 	if(once)result=0;
 	else while(wm_main_state.running&&!wm_stopping){
 		if(wm_state_step(&wm_main_state,-1)<0){
@@ -155,7 +156,7 @@ int main(int argc,char**argv){
 				break;
 			}
 			if(errno==EAGAIN)continue;
-			fprintf(stderr,"window-manager: %s\n",strerror(errno));
+			aux_log(AUX_LOG_ERR,"window-manager","%s",strerror(errno));
 			break;
 		}
 		result=0;

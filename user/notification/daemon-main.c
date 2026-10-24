@@ -2,6 +2,7 @@
 
 #include"notification-private.h"
 #include<gui/i18n.h>
+#include<aux-log.h>
 #include<errno.h>
 #include<getopt.h>
 #include<signal.h>
@@ -69,12 +70,12 @@ int main(int argc,char**argv){
 	gui_i18n_init("notification");
 	if(signal(SIGINT,notification_main_signal)==SIG_ERR||
 		signal(SIGTERM,notification_main_signal)==SIG_ERR||signal(SIGPIPE,SIG_IGN)==SIG_ERR){
-		fprintf(stderr,"notificationd: signal: %s\n",strerror(errno));
+		aux_log(AUX_LOG_ERR,"notificationd","signal: %s",strerror(errno));
 		return 1;
 	}
 	if(notification_daemon_init(&notification_main_daemon,&config)<0||
 		notification_daemon_open(&notification_main_daemon)<0){
-		fprintf(stderr,"notificationd: %s\n",strerror(errno));
+		aux_log(AUX_LOG_ERR,"notificationd","%s",strerror(errno));
 		return 1;
 	}
 	while(notification_main_daemon.running&&!notification_main_stopping){
@@ -85,6 +86,6 @@ int main(int argc,char**argv){
 	if(!saved)result=0;
 	if(notification_daemon_destroy(&notification_main_daemon)<0&&!saved)
 		saved=errno,result=1;
-	if(saved)fprintf(stderr,"notificationd: %s\n",strerror(saved));
+	if(saved)aux_log(AUX_LOG_ERR,"notificationd","%s",strerror(saved));
 	return result;
 }

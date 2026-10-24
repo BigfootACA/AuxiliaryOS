@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"wm-private.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
@@ -211,7 +212,7 @@ static void wm_edge_back_track(wm_state*state,const struct window_event*event){
 	}
 	state->edge_back.active=false;
 	if(gui_window_client_manager_cancel_touches(&state->manager,id,++state->cookie)<0||wm_tap_key(state,id,KEY_BACK)<0)
-		fprintf(stderr,"window-manager: back to window %u: %s\n",id,strerror(errno));
+		aux_log(AUX_LOG_WARN,"window-manager","back to window %u: %s",id,strerror(errno));
 }
 
 int wm_handle_global_input(wm_state*state,const struct window_event*event){

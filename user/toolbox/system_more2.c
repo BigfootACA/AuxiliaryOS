@@ -4,6 +4,7 @@
  */
 
 #include"toolbox.h"
+#include<aux-log.h>
 #include<getopt.h>
 #include<limits.h>
 #include<sys/klog.h>
@@ -142,7 +143,7 @@ static int logger_priority(const char*text){
 	return facility<0||level<0?-1:facility*8+level;
 }
 
-static int logger_emit(int fd,int priority,const char*tag,const char*id,
+static int logger_emit(int priority,const char*tag,const char*id,
 	const char*message,bool stderr_copy,bool no_act,size_t maximum){
 	char*line;
 	int length=id?asprintf(&line,"<%d>%s[%s]: %s\n",priority,tag,id,message):
@@ -150,7 +151,7 @@ static int logger_emit(int fd,int priority,const char*tag,const char*id,
 	if(length<0)return -1;
 	if((size_t)length>maximum)length=(int)maximum;
 	if(stderr_copy&&full_write(STDERR_FILENO,line,(size_t)length)<0){free(line);return -1;}
-	if(!no_act&&full_write(fd,line,(size_t)length)<0){free(line);return -1;}
+	if(!no_act&&aux_log(priority&7,tag,"%.*s",(int)maximum,message)<0){free(line);return -1;}
 	free(line);return 0;
 }
 
@@ -170,7 +171,7 @@ int logger_main(int argc,char**argv){
 	};
 	const char*file=NULL,*tag=applet_name,*id=NULL;
 	bool skip_empty=false,stderr_copy=false,no_act=false;
-	int priority=13,option,fd=-1,status=0;
+	int priority=13,option,status=0;
 	size_t maximum=1024;
 	char id_buffer[32];
 	optind=0;
@@ -184,14 +185,13 @@ int logger_main(int argc,char**argv){
 		case 'V':return toolbox_print_version("logger")<0?1:0;
 		case 't':tag=optarg;break;case 1:no_act=true;break;default:return 1;
 	}
-	if(!no_act&&(fd=open("/dev/kmsg",O_WRONLY))<0){perror_msg("/dev/kmsg");return 1;}
 	if(file||optind==argc){
 		char*data=read_all(file?:"-",NULL),*line,*next;
 		if(!data){perror_msg(file);status=1;goto out;}
 		for(line=data;line;line=next){
 			next=strchr(line,'\n');if(next)*next++=0;
 			if(skip_empty&&!*line)continue;
-			if(logger_emit(fd,priority,tag,id,line,stderr_copy,no_act,maximum)<0){perror_msg(NULL);status=1;break;}
+			if(logger_emit(priority,tag,id,line,stderr_copy,no_act,maximum)<0){perror_msg(NULL);status=1;break;}
 		}
 		free(data);
 	}else{
@@ -201,10 +201,10 @@ int logger_main(int argc,char**argv){
 		if(!message){perror_msg(NULL);status=1;goto out;}
 		for(int i=optind;i<argc;i++){if(i>optind)*at++=' ';memcpy(at,argv[i],strlen(argv[i]));at+=strlen(argv[i]);}
 		*at=0;
-		if(logger_emit(fd,priority,tag,id,message,stderr_copy,no_act,maximum)<0){perror_msg(NULL);status=1;}
+		if(logger_emit(priority,tag,id,message,stderr_copy,no_act,maximum)<0){perror_msg(NULL);status=1;}
 		free(message);
 	}
-	out:if(fd>=0&&close(fd)<0)status=1;return status;
+	out:return status;
 }
 
 static uint64_t cookie_mix(uint64_t state,const unsigned char*data,size_t length){

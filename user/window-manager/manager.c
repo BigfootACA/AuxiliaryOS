@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"wm-private.h"
+#include<aux-log.h>
 #include<gui/activity.h>
 #include<gui/bus.h>
 #include<gui/lvgl-fonts.h>
@@ -2237,7 +2238,7 @@ static int wm_bus_open(wm_state*state){
 		if(ipcbus_create_method(state->bus,state->bus_path,methods[index].name,methods[index].callback,state)<0)
 			return -1;
 	if(shell_prefs_watch(state->bus,wm_prefs_saved,state)<0)
-		fprintf(stderr,"window-manager: watch prefs: %s\n",strerror(errno));
+		aux_log(AUX_LOG_WARN,"window-manager","watch prefs: %s",strerror(errno));
 	return 0;
 }
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"session.h"
+#include<aux-log.h>
 #include<gui/image-protocol.h>
 #include<gui/session.h>
 #include<errno.h>
@@ -22,19 +23,6 @@ static void desktop_session_signal_handler(int signal_number){
 	desktop_session_received_signal=signal_number;
 }
 
-/*
- * Not every device has a console anyone can read, but every one has a kernel
- * log: what the session's programs, and everything they start, print goes
- * there, one record per write.
- */
-static void desktop_session_log_to_kernel(void){
-	int fd=open("/dev/kmsg",O_WRONLY|O_CLOEXEC);
-	if(fd<0)return;
-	(void)dup2(fd,STDOUT_FILENO);
-	(void)dup2(fd,STDERR_FILENO);
-	(void)close(fd);
-}
-
 static pid_t desktop_session_posix_spawn(
 	void*opaque,const char*path,char*const argv[]
 ){
@@ -45,7 +33,6 @@ static pid_t desktop_session_posix_spawn(
 	if(child<0)return -1;
 	if(!child){
 		if(setpgid(0,0)<0)_exit(127);
-		desktop_session_log_to_kernel();
 		execv(path,argv);
 		_exit(127);
 	}
@@ -219,13 +206,13 @@ int main(int argc,char**argv){
 		return 0;
 	}
 	if(parsed<0){
-		fprintf(stderr,"desktop-session: invalid options\n");
+		aux_log(AUX_LOG_ERR,"desktop-session","invalid options");
 		desktop_session_options_usage(argv[0]);
 		desktop_session_options_destroy(&options);
 		return 2;
 	}
 	if(desktop_session_discover_displays(&options,NULL,NULL)<0){
-		fprintf(stderr,"desktop-session: discover displays: %s\n",strerror(errno));
+		aux_log(AUX_LOG_ERR,"desktop-session","discover displays: %s",strerror(errno));
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
@@ -233,27 +220,27 @@ int main(int argc,char**argv){
 	if(signal(SIGTERM,desktop_session_signal_handler)==SIG_ERR||
 		signal(SIGINT,desktop_session_signal_handler)==SIG_ERR||
 		signal(SIGHUP,desktop_session_signal_handler)==SIG_ERR){
-		fprintf(stderr,"desktop-session: signal: %s\n",strerror(errno));
+		aux_log(AUX_LOG_ERR,"desktop-session","signal: %s",strerror(errno));
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
 	/* Before the programs start, so they find the session there. */
 	if((bus=desktop_session_bus_open())<0)
-		fprintf(stderr,"desktop-session: bus: %s\n",strerror(errno));
+		aux_log(AUX_LOG_WARN,"desktop-session","bus: %s",strerror(errno));
 	else if(ipcbus_watch_method(bus,IMAGED_BUS_PATH,"Icon",desktop_session_images_watch,NULL)<0)
-		fprintf(stderr,"desktop-session: watch imaged: %s\n",strerror(errno));
+		aux_log(AUX_LOG_WARN,"desktop-session","watch imaged: %s",strerror(errno));
 	desktop_session_main_bus=bus;
 	if(desktop_session_init(
 		&session,&options,&desktop_session_posix_process,
 		&desktop_session_posix_clock,NULL
 	)<0){
-		fprintf(stderr,"desktop-session: start: %s\n",strerror(errno));
+		aux_log(AUX_LOG_ERR,"desktop-session","start: %s",strerror(errno));
 		desktop_session_destroy(&session);
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
 	if(desktop_session_start(&session)<0){
-		fprintf(stderr,"desktop-session: start: %s\n",strerror(errno));
+		aux_log(AUX_LOG_ERR,"desktop-session","start: %s",strerror(errno));
 		(void)desktop_session_shutdown(&session);
 		desktop_session_destroy(&session);
 		desktop_session_options_destroy(&options);
@@ -269,13 +256,13 @@ int main(int argc,char**argv){
 			desktop_session_menu_continued=0;
 		}
 		if(desktop_session_step(&session)<0){
-			fprintf(stderr,"desktop-session: supervise: %s\n",strerror(errno));
+			aux_log(AUX_LOG_ERR,"desktop-session","supervise: %s",strerror(errno));
 			desktop_session_request_stop(&session,SIGTERM);
 			break;
 		}
 		if(session.stopping)break;
 		if(desktop_session_running(&session)&&desktop_session_wait(bus,DESKTOP_SESSION_POLL_MS)<0){
-			fprintf(stderr,"desktop-session: wait: %s\n",strerror(errno));
+			aux_log(AUX_LOG_ERR,"desktop-session","wait: %s",strerror(errno));
 			desktop_session_request_stop(&session,SIGTERM);
 			break;
 		}

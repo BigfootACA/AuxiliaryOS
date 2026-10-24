@@ -9,7 +9,7 @@
 #include<lvgl.h>
 #include<sys/window.h>
 
-#define LOG_VIEWER_DEFAULT_PATH "/dev/kmsg"
+#define LOG_VIEWER_DEFAULT_PATH "/system/log"
 /* The newest lines kept; older ones are dropped as a log grows past it. */
 #define LOG_VIEWER_LINES_MAX 4000U
 

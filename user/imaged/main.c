@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"imaged.h"
+#include<aux-log.h>
 #include<gui/image-client.h>
 #include<errno.h>
 #include<getopt.h>
@@ -98,15 +99,15 @@ int main(int argc,char**argv){
 	if(stats)return imaged_print_stats(path);
 	if(signal(SIGINT,imaged_signal)==SIG_ERR||signal(SIGTERM,imaged_signal)==SIG_ERR||
 		signal(SIGPIPE,SIG_IGN)==SIG_ERR){
-		fprintf(stderr,"imaged: signal: %s\n",strerror(errno));
+		aux_log(AUX_LOG_ERR,"imaged","signal: %s",strerror(errno));
 		return 1;
 	}
 	if(imaged_cache_init(&cache,entries,(uint64_t)budget*1024U*1024U,&imaged_default_source)<0){
-		fprintf(stderr,"imaged: cache: %s\n",strerror(errno));
+		aux_log(AUX_LOG_ERR,"imaged","cache: %s",strerror(errno));
 		return 1;
 	}
 	result=imaged_serve(path,&cache,&imaged_stopping);
-	if(result<0)fprintf(stderr,"imaged: %s: %s\n",path,strerror(errno));
+	if(result<0)aux_log(AUX_LOG_ERR,"imaged","%s: %s",path,strerror(errno));
 	/* Every image the cache holds is closed; clients that mapped one keep it. */
 	imaged_cache_destroy(&cache);
 	return result<0?1:0;

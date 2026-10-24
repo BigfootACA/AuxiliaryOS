@@ -27,10 +27,10 @@ const toolbox_help toolbox_help_g[]={
 		"      --reboot             reboot the machine\n"
 		"      --no-wall            suppress wall messages\n",NULL
 	},{
-		"logger","[OPTION]... [MESSAGE]...","Enter messages into the kernel log.",
+		"logger","[OPTION]... [MESSAGE]...","Enter messages into the system log.",
 		"  -e, --skip-empty         ignore empty input lines\n"
 		"  -f, --file=FILE          log each line from FILE\n"
-		"  -i, --id[=ID]            include a process identifier\n"
+		"  -i, --id[=ID]            include an identifier in the stderr copy\n"
 		"      --no-act             process input without writing the log\n"
 		"  -p, --priority=PRIO      use facility.level priority\n"
 		"  -s, --stderr             also write messages to standard error\n"

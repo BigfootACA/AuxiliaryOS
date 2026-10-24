@@ -8,6 +8,7 @@
  */
 
 #include"bootmgrd.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<poll.h>
@@ -92,7 +93,7 @@ int bootmgrd_scan(bootmgrd*state){
 	bootmenu_list_clear(&state->list);
 	state->list=list;
 	state->generation++;
-	fprintf(stderr,"bootmgrd: %zu entries, generation %llu\n",state->list.count,(unsigned long long)state->generation);
+	aux_log(AUX_LOG_INFO,"bootmgrd","%zu entries, generation %llu",state->list.count,(unsigned long long)state->generation);
 	return bootmgrd_publish(state);
 }
 
@@ -136,7 +137,7 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 	if(!(entry=bootmgrd_find(state,id)))return bootmgrd_reply_error(call,ENOENT);
 	if(entry->action!=BOOTMENU_ACTION_EFI)return bootmgrd_reply_error(call,EINVAL);
 	if(pipe2(fds,O_CLOEXEC)<0)return bootmgrd_reply_error(call,errno);
-	fprintf(stderr,"bootmgrd: boot %s: %s\n",entry->id,entry->path);
+	aux_log(AUX_LOG_NOTICE,"bootmgrd","boot %s: %s",entry->id,entry->path);
 	if((pid=fork())<0){
 		saved=errno;
 		close(fds[0]),close(fds[1]);
@@ -167,8 +168,8 @@ static void bootmgrd_boot_done(bootmgrd*state){
 	state->child_pipe=-1;
 	while(waitpid(state->child,NULL,0)<0&&errno==EINTR);
 	state->child=0;
-	if(result.error)fprintf(stderr,"bootmgrd: boot failed: %s\n",strerror(result.error));
-	else fprintf(stderr,"bootmgrd: image returned EFI_STATUS 0x%016llx\n",(unsigned long long)result.status);
+	if(result.error)aux_log(AUX_LOG_ERR,"bootmgrd","boot failed: %s",strerror(result.error));
+	else aux_log(AUX_LOG_NOTICE,"bootmgrd","image returned EFI_STATUS 0x%016llx",(unsigned long long)result.status);
 	if(state->boot_call){
 		if(result.error)(void)bootmgrd_reply_error(state->boot_call,result.error);
 		else{
@@ -202,13 +203,13 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 		ipcbus_chmod(method,0700)<0||
 		ipcbus_create_method(state->bus,state->path,"Rescan",bootmgrd_on_rescan,state)<0)goto fail;
 	if(bootmgrd_scan(state)<0){
-		fprintf(stderr,"bootmgrd: scan: %s\n",strerror(errno));
+		aux_log(AUX_LOG_WARN,"bootmgrd","scan: %s",strerror(errno));
 		if(state->entries<0&&bootmgrd_publish(state)<0)goto fail;
 	}
 	/* Without the kernel's count there is no hotplug, only Rescan. */
 	if((state->devices_watch=ipcbus_watch_property(
 		state->bus,state->ops->devices,BOOTMGRD_DEVICES_NAME,bootmgrd_on_devices,state
-	))<0)fprintf(stderr,"bootmgrd: watch %s: %s\n",state->ops->devices,strerror(errno));
+	))<0)aux_log(AUX_LOG_WARN,"bootmgrd","watch %s: %s",state->ops->devices,strerror(errno));
 	return 0;
 fail:
 	{
@@ -244,7 +245,7 @@ int bootmgrd_step(bootmgrd*state,int timeout_ms){
 	if(ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	if(count>1&&ready[1].revents)bootmgrd_boot_done(state);
 	if(state->rescan&&state->child<=0&&bootmgrd_scan(state)<0)
-		fprintf(stderr,"bootmgrd: scan: %s\n",strerror(errno));
+		aux_log(AUX_LOG_WARN,"bootmgrd","scan: %s",strerror(errno));
 	return 0;
 }
 

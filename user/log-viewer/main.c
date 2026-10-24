@@ -14,7 +14,7 @@ static log_viewer_ui log_viewer_main;
 static void log_viewer_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]... [FILE]\n"
-		"Show the kernel's log, or FILE.\n\n"
+		"Show the system log, or FILE.\n\n"
 		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
 		"      --once           render once and exit\n"
 		"  -h, --help           display this help and exit\n",

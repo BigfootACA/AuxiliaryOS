@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"bootmgrd.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<getopt.h>
 #include<stdio.h>
@@ -53,7 +54,7 @@ static void bootmgrd_ready(void){
 	errno=0;
 	fd=strtol(text,&end,10);
 	if(errno||*end||fd<0||fd>INT32_MAX)return;
-	if(write((int)fd,"OK\n",3)!=3)fprintf(stderr,"bootmgrd: tell esysmgr: %s\n",strerror(errno));
+	if(write((int)fd,"OK\n",3)!=3)aux_log(AUX_LOG_WARN,"bootmgrd","tell esysmgr: %s",strerror(errno));
 	close((int)fd);
 }
 
@@ -85,16 +86,16 @@ int main(int argc,char**argv){
 	if(optind!=argc){bootmgrd_usage(argv[0]);return 2;}
 	if(signal(SIGINT,bootmgrd_signal)==SIG_ERR||signal(SIGTERM,bootmgrd_signal)==SIG_ERR||
 		signal(SIGPIPE,SIG_IGN)==SIG_ERR){
-		fprintf(stderr,"bootmgrd: signal: %s\n",strerror(errno));
+		aux_log(AUX_LOG_ERR,"bootmgrd","signal: %s",strerror(errno));
 		return 1;
 	}
 	if(bootmgrd_open(&state,path,NULL)<0){
-		fprintf(stderr,"bootmgrd: %s: %s\n",path,strerror(errno));
+		aux_log(AUX_LOG_ERR,"bootmgrd","%s: %s",path,strerror(errno));
 		return 1;
 	}
 	bootmgrd_ready();
 	result=bootmgrd_run(&state,&bootmgrd_stopping);
-	if(result<0)fprintf(stderr,"bootmgrd: %s\n",strerror(errno));
+	if(result<0)aux_log(AUX_LOG_ERR,"bootmgrd","%s",strerror(errno));
 	bootmgrd_close(&state);
 	return result<0?1:0;
 }

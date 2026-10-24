@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"log-viewer-private.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<stdlib.h>
@@ -81,11 +82,37 @@ int log_viewer_model_set(log_viewer_model*model,char*text,size_t length){
 	return 0;
 }
 
+static void append_record(const aux_log_record*r,void*opaque){
+	log_viewer_model*model=opaque;
+	int n=aux_log_format(r,model->text+model->length,model->capacity-model->length);
+	if(n>0&&(size_t)n<model->capacity-model->length)model->length+=(size_t)n;
+}
+
+static int load_bus(log_viewer_model*model){
+	aux_log_query q={.level=AUX_LOG_VERBOSE,.pid=-1};
+	log_viewer_model buffer={.capacity=1024U*768U};
+	int bus=ipcbus_create(),r=0,saved;
+	if(bus<0)return -1;
+	if(!(buffer.text=malloc(buffer.capacity))){ipcbus_destroy(bus);return -1;}
+	buffer.text[0]=0;
+	for(unsigned i=0;i<64;i++){
+		r=aux_log_read(bus,&q,append_record,&buffer,NULL);
+		if(r<16)break;
+	}
+	saved=errno;
+	ipcbus_destroy(bus);
+	if(r<0){free(buffer.text);errno=saved;return -1;}
+	r=log_viewer_model_set(model,buffer.text,buffer.length);
+	if(r<0)free(buffer.text);
+	return r;
+}
+
 int log_viewer_model_load(log_viewer_model*model,const char*path){
 	size_t length=0,capacity=0;
 	char*text=NULL,*grown;
 	int fd,saved;
 	if(!model||!path){errno=EINVAL;return -1;}
+	if(!strcmp(path,AUX_LOG_PATH))return load_bus(model);
 	/* The kernel's log answers EAGAIN when it has nothing more; a file ends. */
 	if((fd=open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC))<0)return -1;
 	for(;;){
