@@ -163,6 +163,7 @@ const driver*driver_find_by_node(fdt fdt,int off,of_match**match){
 	int i,r,cnt;
 	const char*comp;
 	const driver*driver;
+	of_match*found;
 	if(!fdt_is_enabled(fdt,off))return NULL;
 	r=fdt_stringlist_count(fdt,off,"compatible");
 	if(unlikely(r<=0))return NULL;
@@ -170,8 +171,12 @@ const driver*driver_find_by_node(fdt fdt,int off,of_match**match){
 		if(!(comp=fdt_stringlist_get(
 			fdt,off,"compatible",i,&r
 		))||r<=0)continue;
-		driver=driver_find_by_compatible(comp,r,match);
-		if(driver)return driver;
+		found=NULL;
+		driver=driver_find_by_compatible(comp,r,&found);
+		if(driver&&(!driver->of_check||driver->of_check(fdt,off,found))){
+			if(match)*match=found;
+			return driver;
+		}
 	}
 	return NULL;
 }

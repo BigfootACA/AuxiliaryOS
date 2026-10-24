@@ -153,6 +153,7 @@ enum power_supply_property{
 	POWER_SUPPLY_PROP_MANUFACTURE_YEAR,
 	POWER_SUPPLY_PROP_MANUFACTURE_MONTH,
 	POWER_SUPPLY_PROP_MANUFACTURE_DAY,
+	POWER_SUPPLY_PROP_INPUT_SUSPEND,
 };
 
 union power_supply_propval{
@@ -176,6 +177,8 @@ struct power_supply_desc{
 	uint32_t usb_types;
 	power_supply_get_fn get_property;
 	power_supply_set_fn set_property;
+	int(*set_charge_current)(power_supply*psy,unsigned microamp);
+	int(*set_charge_voltage)(power_supply*psy,unsigned microvolt);
 	int(*property_is_writeable)(
 		power_supply*psy,enum power_supply_property property
 	);
@@ -197,6 +200,8 @@ struct power_supply{
 	struct power_supply_sysfs_file**sysfs_files;
 	size_t sysfs_count;
 	uint64_t change_generation;
+	unsigned users;
+	bool removing;
 	bool registered;
 };
 
@@ -217,6 +222,12 @@ extern power_supply*power_supply_register(
 );
 extern int power_supply_unregister(power_supply*psy);
 extern power_supply*power_supply_find_by_name(const char*name);
+extern power_supply*power_supply_get_by_node(const of_node*node);
+extern void power_supply_put(power_supply*psy);
+extern int power_supply_set_current_split(
+	power_supply*main,power_supply*parallel,int total_ua,int parallel_ua
+);
+extern int power_supply_set_charge_voltage(power_supply*psy,unsigned microvolt);
 extern int power_supply_get_property(
 	power_supply*psy,enum power_supply_property property,union power_supply_propval*value
 );

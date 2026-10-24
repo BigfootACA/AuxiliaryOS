@@ -25,6 +25,7 @@ typedef enum driver_type driver_type;
 typedef enum device_status device_status;
 typedef int(*driver_probe)(device*dev);
 typedef int(*driver_remove)(device*dev);
+typedef bool(*driver_of_check)(fdt fdt,int node,const of_match*match);
 #define HAVE_driver_probe
 #define HAVE_driver_remove
 
@@ -139,6 +140,8 @@ struct driver{
 	const struct driver_acpi_ops*acpi;
 	/* Optional state check before clock, power-domain and IOMMU preparation. */
 	driver_probe probe_check;
+	/* Optional parent-bus validation after an OF compatible matched. */
+	driver_of_check of_check;
 };
 #define HAVE_driver
 #endif

@@ -76,8 +76,20 @@ int power_supply_unregister(power_supply*psy){
 	uintn_t flags;
 	int r;
 	if(unlikely(!psy))return EINVAL;
+	flags=spinlock_lock_irqsave(&power_supply_lock);
+	if(psy->users){
+		spinlock_unlock_irqrestore(&power_supply_lock,flags);
+		return EBUSY;
+	}
+	psy->removing=true;
+	spinlock_unlock_irqrestore(&power_supply_lock,flags);
 	/* An open file still reads through the supply, which therefore stays. */
-	if((r=power_supply_sysfs_remove(psy))!=0)return r;
+	if((r=power_supply_sysfs_remove(psy))!=0){
+		flags=spinlock_lock_irqsave(&power_supply_lock);
+		psy->removing=false;
+		spinlock_unlock_irqrestore(&power_supply_lock,flags);
+		return r;
+	}
 	flags=spinlock_lock_irqsave(&power_supply_lock);
 	for(link=&power_supplies;*link&&*link!=psy;link=&(*link)->next);
 	if(!*link||!psy->registered){
@@ -103,6 +115,58 @@ power_supply*power_supply_find_by_name(const char*name){
 	return psy;
 }
 
+power_supply*power_supply_get_by_node(const of_node*node){
+	power_supply*psy;
+	uintn_t flags;
+	if(!node)return NULL;
+	flags=spinlock_lock_irqsave(&power_supply_lock);
+	for(psy=power_supplies;psy;psy=psy->next){
+		if(!psy->registered||psy->removing||!psy->of_node)continue;
+		if(psy->of_node->fdt&&node->fdt&&*psy->of_node->fdt==*node->fdt&&psy->of_node->node==node->node){
+			psy->users++;
+			break;
+		}
+	}
+	spinlock_unlock_irqrestore(&power_supply_lock,flags);
+	return psy;
+}
+
+void power_supply_put(power_supply*psy){
+	uintn_t flags;
+	if(!psy)return;
+	flags=spinlock_lock_irqsave(&power_supply_lock);
+	assert(psy->users);
+	psy->users--;
+	spinlock_unlock_irqrestore(&power_supply_lock,flags);
+}
+
+int power_supply_set_current_split(power_supply*main,power_supply*parallel,int total_ua,int parallel_ua){
+	union power_supply_propval value={.intval=1};
+	int r;
+	if(!main||!parallel||!main->registered||!parallel->registered||main==parallel||
+		total_ua<0||parallel_ua<0||parallel_ua>total_ua)return EINVAL;
+	/* Stop the secondary before increasing either branch's allocation. */
+	if((r=power_supply_set_property(parallel,POWER_SUPPLY_PROP_INPUT_SUSPEND,&value))!=0)return r;
+	value.intval=total_ua-parallel_ua;
+	r=main->desc->set_charge_current?main->desc->set_charge_current(main,value.intval):
+		power_supply_set_property(main,POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,&value);
+	if(r)return r;
+	value.intval=parallel_ua;
+	if((r=power_supply_set_property(parallel,POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,&value))!=0)return r;
+	if(parallel_ua){
+		value.intval=0;
+		if((r=power_supply_set_property(parallel,POWER_SUPPLY_PROP_INPUT_SUSPEND,&value))!=0)return r;
+	}
+	return 0;
+}
+
+int power_supply_set_charge_voltage(power_supply*psy,unsigned microvolt){
+	union power_supply_propval value={.intval=(int)microvolt};
+	if(!psy||!psy->registered)return EINVAL;
+	if(psy->desc->set_charge_voltage)return psy->desc->set_charge_voltage(psy,microvolt);
+	return power_supply_set_property(psy,POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,&value);
+}
+
 int power_supply_get_property(power_supply*psy,enum power_supply_property property,union power_supply_propval*value){
 	if(unlikely(!psy||!psy->registered||!value))return EINVAL;
 	if(!power_supply_has_property(psy->desc,property))return ENOTSUP;
@@ -120,7 +184,7 @@ int power_supply_property_is_writeable(power_supply*psy,enum power_supply_proper
 
 int power_supply_set_property(power_supply*psy,enum power_supply_property property,const union power_supply_propval*value){
 	int writable;
-	if(unlikely(!value))return EINVAL;
+	if(unlikely(!psy||!psy->registered||!value))return EINVAL;
 	writable=power_supply_property_is_writeable(psy,property);
 	if(writable<0)return writable;
 	if(!writable)return EPERM;

@@ -135,6 +135,7 @@ static int qcom_refgen_remove(device*dev){
 #define REFGEN_SM8250 ((const void*)(uintptr_t)QCOM_REFGEN_SM8250)
 
 static of_match qcom_refgen_matches[]={
+	{"qcom,refgen-regulator",REFGEN_SDM845},
 	{"qcom,sc7180-refgen-regulator",REFGEN_SDM845},
 	{"qcom,sc8180x-refgen-regulator",REFGEN_SDM845},
 	{"qcom,sdm670-refgen-regulator",REFGEN_SDM845},

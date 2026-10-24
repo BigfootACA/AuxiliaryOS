@@ -35,6 +35,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-keys-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/watchdog-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-device-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pmic-i2c-bus-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-rrs-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-link-selftest.c.o

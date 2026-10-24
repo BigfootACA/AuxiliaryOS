@@ -36,6 +36,7 @@ struct power_supply_sysfs_file{
 
 static const char*const power_supply_property_names[]={
 	[POWER_SUPPLY_PROP_STATUS]="status",
+	[POWER_SUPPLY_PROP_INPUT_SUSPEND]="input_suspend",
 	[POWER_SUPPLY_PROP_CHARGE_TYPE]="charge_type",
 	[POWER_SUPPLY_PROP_HEALTH]="health",
 	[POWER_SUPPLY_PROP_PRESENT]="present",
