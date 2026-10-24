@@ -4,7 +4,6 @@ target-user-gui-lvgl += $(O)/user/gui/lvgl-accessibility.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-evdev.c.o
 target-user-gui-lvgl += $(O)/user/gui/activity.c.o
 target-user-gui-lvgl += $(O)/user/gui/theme.c.o
-target-user-gui-lvgl += $(O)/user/gui/style.c.o
 target-user-gui-lvgl += $(O)/user/gui/image.c.o
 target-user-gui-lvgl += $(O)/user/gui/image-raster.c.o
 target-user-gui-lvgl += $(target-libs-nanosvg)
