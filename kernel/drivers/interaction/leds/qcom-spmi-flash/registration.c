@@ -90,7 +90,7 @@ static int qcom_flash_probe(device*dev){
 		return r?:ERANGE;
 	flash->base=(uint16_t)base;
 	if((r=qcom_flash_detect(flash))!=0)return r;
-	downstream=of_is_compatible(&dev->of,"qcom,qti-pm8350c-flash-led");
+	downstream=of_is_compatible(&dev->of,"qcom,qti-pm8350c-flash-led")||of_is_compatible(&dev->of,"qcom,qpnp-flash-led-v2");
 	fdt_for_each_subnode(child,tree,dev->of.node){
 		of_node node={
 			.fdt=dev->of.fdt,
@@ -142,6 +142,7 @@ static int qcom_flash_remove(device*dev){
 }
 
 static of_match qcom_flash_matches[]={
+	{"qcom,qpnp-flash-led-v2",NULL},
 	{"qcom,pm6150l-flash-led",NULL},
 	{"qcom,pm660l-flash-led",NULL},
 	{"qcom,pm7550-flash-led",NULL},

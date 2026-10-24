@@ -100,6 +100,8 @@ typedef struct lpg_channel{
 	uint64_t period_ns;
 	bool enabled;
 	bool in_use;
+	unsigned lut_lo,lut_count;
+	struct lpg_channel*lut_next;
 }lpg_channel;
 
 typedef struct lpg_led{
@@ -114,6 +116,8 @@ struct qcom_lpg{
 	device*dev;
 	spmi_device spmi;
 	const lpg_desc*desc;
+	lpg_desc single_desc;
+	lpg_channel_data single_channel;
 	mutex lock;
 	pwm_chip chip;
 	pwm_device pwms[LPG_MAX_CHANNELS];
@@ -123,6 +127,7 @@ struct qcom_lpg{
 	unsigned num_leds;
 	uint8_t triled_enabled;
 	bool chip_registered;
+	unsigned lut_first,ramp_index;
 };
 
 extern int lpg_read(qcom_lpg*lpg,uint16_t address,void*data,size_t length);
@@ -131,5 +136,8 @@ extern int lpg_calculate_period(lpg_channel*channel,uint64_t requested);
 extern void lpg_calculate_duty(lpg_channel*channel,uint64_t duty_ns);
 extern int lpg_apply_channel(lpg_channel*channel);
 extern const pwm_ops lpg_pwm_ops;
+extern int lpg_pattern_clear(lpg_channel*channel);
+extern int lpg_pwm_pattern(pwm_chip*chip,pwm_device*pwm,const pwm_state*state,
+	const pwm_pattern_entry*pattern,unsigned count,int repeat);
 
 #endif

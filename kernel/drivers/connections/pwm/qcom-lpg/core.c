@@ -83,6 +83,7 @@ int lpg_calculate_period(lpg_channel*channel,uint64_t requested){
 		(1ULL<<LPG_MAX_M)/1024ULL;
 	if(requested>maximum_period)requested=maximum_period;
 	for(unsigned resolution_index=0;resolution_index<num_resolutions;resolution_index++){
+		if(!resolution_index&&(channel->subtype==LPG_SUBTYPE_LPG||channel->subtype==LPG_SUBTYPE_LPG_LITE))continue;
 		uint64_t resolution=(1ULL<<resolutions[resolution_index])-1ULL;
 		for(unsigned clock_index=1;clock_index<num_clocks;clock_index++){
 			for(unsigned prediv_index=0;prediv_index<ARRAY_SIZE(lpg_predivs);prediv_index++){
@@ -199,6 +200,7 @@ static int lpg_pwm_apply(pwm_chip*chip,pwm_device*pwm,const pwm_state*state){
 		r=mutex_lock(&lpg->lock);
 	}while(r==EINTR);
 	if(r)return r;
+	if((r=lpg_pattern_clear(channel))!=0)goto out;
 	if(state->enabled){
 		r=lpg_calculate_period(channel,state->period_ns);
 		if(!r)lpg_calculate_duty(channel,state->duty_cycle_ns);
@@ -273,4 +275,5 @@ const pwm_ops lpg_pwm_ops={
 	.request=lpg_pwm_request,
 	.apply=lpg_pwm_apply,
 	.get_state=lpg_pwm_get_state,
+	.apply_pattern=lpg_pwm_pattern,
 };

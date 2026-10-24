@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"qcom-lpg.h"
+#include<stdlib.h>
 
 static int lpg_led_set(led_device*led,unsigned brightness){
 	lpg_led*lled=led?led->private:NULL;
@@ -12,6 +13,7 @@ static int lpg_led_set(led_device*led,unsigned brightness){
 		r=mutex_lock(&lpg->lock);
 	}while(r==EINTR);
 	if(r)return r;
+	if((r=lpg_pattern_clear(channel))!=0)goto out;
 	if(brightness){
 		r=lpg_calculate_period(channel,LPG_LED_PERIOD_NS);
 		if(r)goto out;
@@ -39,9 +41,42 @@ static int lpg_led_get(led_device*led,unsigned*brightness){
 	return 0;
 }
 
+static int lpg_led_pattern(led_device*led,const led_pattern*pattern,unsigned count,int repeat){
+	lpg_led*lled=led->private;
+	lpg_channel*channel=lled->channel;
+	qcom_lpg*lpg=channel->lpg;
+	pwm_device pwm={.hwpwm=(unsigned)(channel-lpg->channels)};
+	pwm_state state={.period_ns=LPG_LED_PERIOD_NS,.enabled=true};
+	pwm_pattern_entry*steps;
+	int r=EINVAL;
+	if(count<4||(count&1)||count>128)return EINVAL;
+	if(!(steps=zalloc(count/2*sizeof(*steps))))return ENOMEM;
+	for(unsigned i=0;i<count;i+=2){
+		if(pattern[i].brightness!=pattern[i+1].brightness||pattern[i+1].delta_t)goto out;
+		steps[i/2]=(pwm_pattern_entry){.duty_cycle_ns=state.period_ns*pattern[i].brightness/led->max_brightness,
+			.duration_ms=pattern[i].delta_t};
+	}
+	r=lpg_pwm_pattern(&lpg->chip,&pwm,&state,steps,count/2,repeat);
+	if(!r&&lpg->desc->triled_base){
+		mutex_lock_uninterruptible(&lpg->lock);
+		r=lpg_write_byte(lpg,lpg->desc->triled_base+TRILED_ENABLE_CTL,lpg->triled_enabled|channel->triled_mask);
+		if(!r)lpg->triled_enabled|=channel->triled_mask;
+		else (void)lpg_pattern_clear(channel);
+		mutex_unlock(&lpg->lock);
+	}
+out:
+	free(steps);
+	return r;
+}
+
+static int lpg_led_pattern_clear(led_device*led){
+	return lpg_led_set(led,0);
+}
+
 static const led_ops lpg_led_ops={
 	.set_brightness=lpg_led_set,
 	.get_brightness=lpg_led_get,
+	.pattern_set=lpg_led_pattern,.pattern_clear=lpg_led_pattern_clear,
 };
 
 static size_t lpg_append_uint(char*out,size_t length,size_t at,unsigned value){
@@ -133,13 +168,16 @@ static int lpg_register_leds(qcom_lpg*lpg){
 	return 0;
 }
 
-static void lpg_unregister_leds(qcom_lpg*lpg){
+static int lpg_unregister_leds(qcom_lpg*lpg){
+	int r;
 	while(lpg->num_leds){
-		lpg_led*lled=&lpg->leds[--lpg->num_leds];
-		if(lled->registered)(void)led_device_unregister(&lled->led);
+		lpg_led*lled=&lpg->leds[lpg->num_leds-1];
+		if(lled->registered&&(r=led_device_unregister(&lled->led))!=0)return r;
 		if(lled->channel)lled->channel->in_use=false;
 		lled->registered=false;
+		lpg->num_leds--;
 	}
+	return 0;
 }
 
 static int lpg_parse_dtest(qcom_lpg*lpg){
@@ -214,6 +252,7 @@ static int lpg_disable_outputs(qcom_lpg*lpg){
 	if(r)return r;
 	for(unsigned i=0;i<lpg->desc->num_channels;i++){
 		if(!lpg->channels[i].base)continue;
+		if((r=lpg_pattern_clear(&lpg->channels[i]))!=0){if(!first)first=r;continue;}
 		lpg->channels[i].enabled=false;
 		r=lpg_apply_channel(&lpg->channels[i]);
 		if(r&&!first)first=r;
@@ -227,6 +266,14 @@ static int lpg_disable_outputs(qcom_lpg*lpg){
 	return first;
 }
 
+static pwm_device*lpg_qpnp_xlate(pwm_chip*chip,const uint32_t*args,unsigned count){
+	if(count!=2||args[0]){errno=EINVAL;return NULL;}
+	pwm_device*pwm=&chip->pwms[0];
+	pwm->args=(pwm_state){.period_ns=args[1]};
+	pwm->args_valid=args[1]!=0;
+	return pwm;
+}
+
 static int lpg_probe(device*dev){
 	qcom_lpg*lpg;
 	int r;
@@ -237,9 +284,27 @@ static int lpg_probe(device*dev){
 		return EINVAL;
 	memzero(lpg,sizeof(*lpg));
 	lpg->dev=dev,lpg->desc=dev->of.match->data;
+	if(!lpg->desc->channels){
+		uint32_t base;
+		if(of_read_u32_index(&dev->of,"reg",0,&base)||base>0xff00)return EINVAL;
+		lpg->single_channel.base=base;
+		lpg->single_desc=(lpg_desc){.num_channels=1,.channels=&lpg->single_channel};
+		uint32_t lut,size;
+		int index=fdt_stringlist_search(device_get_fdt(dev),dev->of.node,"reg-names","qpnp-lpg-lut-base");
+		if(index>=0){
+			if(of_read_u32_index(&dev->of,"reg",index*2,&lut)||
+				of_read_u32(&dev->of,"qcom,lpg-lut-size",&size)||
+				of_read_u32(&dev->of,"qcom,ramp-index",&lpg->ramp_index)||
+				(lut&255)!=0x42||lut>0xff00||size<4||size>126||(size&1)||lpg->ramp_index>=8)return EINVAL;
+			lpg->single_desc.lut_base=lut-0x42;
+			lpg->single_desc.lut_size=size/2;
+			lpg->lut_first=1;
+		}
+		lpg->desc=&lpg->single_desc;
+	}
 	mutex_init(&lpg->lock,"qcom-lpg");
 	if((r=spmi_device_init(dev,&lpg->spmi))!=0)return r;
-	lpg_make_name(lpg,lpg->chip_name,sizeof(lpg->chip_name),0);
+	lpg_make_name(lpg,lpg->chip_name,sizeof(lpg->chip_name),lpg->single_channel.base);
 	if(
 		(r=lpg_init_channels(lpg))!=0||(r=lpg_parse_dtest(lpg))!=0||
 		(r=lpg_init_triled(lpg))!=0||(r=lpg_apply_dtest(lpg))!=0||
@@ -252,15 +317,19 @@ static int lpg_probe(device*dev){
 		.pwms=lpg->pwms,
 		.ops=&lpg_pwm_ops,
 		.of_cells=2,
+		.of_xlate=lpg->single_channel.base?lpg_qpnp_xlate:NULL,
 	};
 	if((r=pwmchip_add(&lpg->chip))!=0)goto fail;
 	lpg->chip_registered=true;
 	dev_info(dev,"Qualcomm LPG/PWM SID %u with %u channel(s)",lpg->spmi.sid,lpg->desc->num_channels);
 	return 0;
 fail:
-	lpg_unregister_leds(lpg);
-	(void)lpg_disable_outputs(lpg);
-	return r;
+	{
+		int cleanup=lpg_unregister_leds(lpg);
+		if(!cleanup)cleanup=lpg_disable_outputs(lpg);
+		if(cleanup)dev->remove_pending=true;
+		return cleanup?:r;
+	}
 }
 
 static int lpg_remove(device*dev){
@@ -271,10 +340,8 @@ static int lpg_remove(device*dev){
 		if((r=pwmchip_remove(&lpg->chip))!=0)return r;
 		lpg->chip_registered=false;
 	}
-	lpg_unregister_leds(lpg);
-	if((r=lpg_disable_outputs(lpg))!=0)
-		dev_warn(dev,"failed to disable one or more LPG outputs: %d",r);
-	return 0;
+	if((r=lpg_unregister_leds(lpg))!=0)return r;
+	return lpg_disable_outputs(lpg);
 }
 
 static const lpg_channel_data pm660l_channels[]={
@@ -328,8 +395,10 @@ static const lpg_desc pm8150b_desc={0xb000,24,0xd000,false,false,ARRAY_SIZE(pm81
 static const lpg_desc pm8150l_desc={0xb000,48,0xd000,false,false,ARRAY_SIZE(pm8150l_channels),pm8150l_channels};
 static const lpg_desc pm8350c_desc={0,122,0xef00,false,false,ARRAY_SIZE(pm8350c_channels),pm8350c_channels};
 static const lpg_desc pmk8550_desc={0,0,0,false,false,ARRAY_SIZE(pmk8550_channels),pmk8550_channels};
+static const lpg_desc qpnp_pwm_desc={.num_channels=1};
 
 static const of_match lpg_matches[]={
+	{"qcom,qpnp-pwm",&qpnp_pwm_desc},
 	{"qcom,pm660l-lpg",&pm660l_desc},
 	{"qcom,pm8150b-lpg",&pm8150b_desc},
 	{"qcom,pm8150l-lpg",&pm8150l_desc},

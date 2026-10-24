@@ -19,17 +19,24 @@ typedef struct led_device led_device;
 typedef struct led_ops led_ops;
 typedef struct led_flash_ops led_flash_ops;
 typedef enum led_trigger led_trigger;
+typedef struct led_pattern{
+	unsigned brightness;
+	unsigned delta_t;
+}led_pattern;
 
 enum led_trigger{
 	LED_TRIGGER_NONE,
 	LED_TRIGGER_DEFAULT_ON,
 	LED_TRIGGER_TIMER,
 	LED_TRIGGER_HEARTBEAT,
+	LED_TRIGGER_PATTERN,
 };
 
 struct led_ops{
 	int(*set_brightness)(led_device*led,unsigned brightness);
 	int(*get_brightness)(led_device*led,unsigned*brightness);
+	int(*pattern_set)(led_device*led,const led_pattern*pattern,unsigned count,int repeat);
+	int(*pattern_clear)(led_device*led);
 };
 
 enum led_flash_fault{
@@ -72,6 +79,9 @@ struct led_device{
 	bool unregistering;
 	bool worker_stop;
 	bool flash_strobing;
+	const led_pattern*default_pattern;
+	unsigned default_pattern_length;
+	int default_pattern_repeat;
 };
 
 extern int led_device_register(led_device*led);
@@ -80,6 +90,7 @@ extern led_device*led_find_device(const char*name);
 extern int led_set_brightness(led_device*led,unsigned brightness);
 extern int led_get_brightness(led_device*led,unsigned*brightness);
 extern int led_set_trigger(led_device*led,led_trigger trigger);
+extern int led_set_pattern(led_device*led,const led_pattern*pattern,unsigned count,int repeat);
 extern led_trigger led_get_trigger(led_device*led);
 extern int led_flash_set_brightness(led_device*led,unsigned microamp);
 extern int led_flash_set_timeout(led_device*led,unsigned microseconds);

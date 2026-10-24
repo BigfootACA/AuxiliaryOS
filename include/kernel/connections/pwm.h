@@ -9,10 +9,15 @@
 #include<kernel/core/spinlock.h>
 
 typedef struct device device;
+typedef union of_node of_node;
 typedef struct pwm_chip pwm_chip;
 typedef struct pwm_device pwm_device;
 typedef struct pwm_state pwm_state;
 typedef struct pwm_ops pwm_ops;
+typedef struct pwm_pattern_entry{
+	uint64_t duty_cycle_ns;
+	unsigned duration_ms;
+}pwm_pattern_entry;
 typedef pwm_device*(*pwm_of_xlate_fn)(
 	pwm_chip*chip,const uint32_t*args,unsigned count
 );
@@ -30,6 +35,8 @@ struct pwm_ops{
 	void(*free)(pwm_chip*chip,pwm_device*pwm);
 	int(*apply)(pwm_chip*chip,pwm_device*pwm,const pwm_state*state);
 	int(*get_state)(pwm_chip*chip,pwm_device*pwm,pwm_state*state);
+	int(*apply_pattern)(pwm_chip*chip,pwm_device*pwm,const pwm_state*state,
+		const pwm_pattern_entry*pattern,unsigned count,int repeat);
 };
 struct pwm_device{
 	pwm_chip*chip;
@@ -57,10 +64,13 @@ struct pwm_chip{
 extern int pwmchip_add(pwm_chip*chip);
 extern int pwmchip_remove(pwm_chip*chip);
 extern pwm_device*pwm_get(device*consumer,const char*con_id);
+extern pwm_device*pwm_get_from_node(device*consumer,of_node*node,const char*con_id);
 extern void pwm_put(pwm_device*pwm);
 extern int pwm_request(pwm_device*pwm,const char*label);
 extern void pwm_free(pwm_device*pwm);
 extern int pwm_apply_state(pwm_device*pwm,const pwm_state*state);
+extern int pwm_apply_pattern(pwm_device*pwm,const pwm_state*state,
+	const pwm_pattern_entry*pattern,unsigned count,int repeat);
 extern int pwm_get_state(pwm_device*pwm,pwm_state*state);
 extern int pwm_init_state(pwm_device*pwm,pwm_state*state);
 extern int pwm_enable(pwm_device*pwm);

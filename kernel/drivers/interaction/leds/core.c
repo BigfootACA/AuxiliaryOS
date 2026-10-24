@@ -20,6 +20,7 @@
 
 static spinlock led_devices_lock=spinlock_initiator;
 static led_device*led_devices;
+static mutex led_trigger_lock=mutex_initiator("led-trigger");
 
 const char*led_trigger_name(led_trigger trigger){
 	switch(trigger){
@@ -27,6 +28,7 @@ const char*led_trigger_name(led_trigger trigger){
 		case LED_TRIGGER_DEFAULT_ON:return "default-on";
 		case LED_TRIGGER_TIMER:return "timer";
 		case LED_TRIGGER_HEARTBEAT:return "heartbeat";
+		case LED_TRIGGER_PATTERN:return "pattern";
 		default:return NULL;
 	}
 }
@@ -37,6 +39,7 @@ int led_trigger_from_name(const char*name,led_trigger*trigger){
 	else if(!strcmp(name,"default-on"))*trigger=LED_TRIGGER_DEFAULT_ON;
 	else if(!strcmp(name,"timer"))*trigger=LED_TRIGGER_TIMER;
 	else if(!strcmp(name,"heartbeat"))*trigger=LED_TRIGGER_HEARTBEAT;
+	else if(!strcmp(name,"pattern"))*trigger=LED_TRIGGER_PATTERN;
 	else return ENOTSUP;
 	return 0;
 }
@@ -116,16 +119,31 @@ int led_device_register(led_device*led){
 
 int led_device_unregister(led_device*led){
 	led_device**at;
+	int r=0;
 	if(unlikely(!led))return EINVAL;
-	spinlock_lock(&led_devices_lock);
-	for(at=&led_devices;*at&&*at!=led;at=&(*at)->next);
-	if(!*at||!led->registered){
-		spinlock_unlock(&led_devices_lock);
+	mutex_lock_uninterruptible(&led_trigger_lock);
+	mutex_lock_uninterruptible(&led->lock);
+	if(!led->registered){
+		mutex_unlock(&led->lock);
+		mutex_unlock(&led_trigger_lock);
 		return ENOENT;
 	}
 	led->unregistering=true;
-	spinlock_unlock(&led_devices_lock);
+	mutex_unlock(&led->lock);
 	led_stop_worker(led);
+	mutex_lock_uninterruptible(&led->lock);
+	if(led->trigger==LED_TRIGGER_PATTERN&&led->ops->pattern_clear)r=led->ops->pattern_clear(led);
+	if(!r&&led->flash_ops)r=led->flash_ops->set_strobe(led,false);
+	if(!r)r=led->ops->set_brightness(led,0);
+	if(r){
+		led->unregistering=false;
+		mutex_unlock(&led->lock);
+		mutex_unlock(&led_trigger_lock);
+		return r;
+	}
+	led->trigger=LED_TRIGGER_NONE;
+	led->brightness=0;
+	led->flash_strobing=false;
 	spinlock_lock(&led_devices_lock);
 	for(at=&led_devices;*at&&*at!=led;at=&(*at)->next);
 	if(*at)*at=led->next;
@@ -133,6 +151,8 @@ int led_device_unregister(led_device*led){
 	__atomic_store_n(&led->registered,false,__ATOMIC_RELEASE);
 	led->unregistering=false;
 	spinlock_unlock(&led_devices_lock);
+	mutex_unlock(&led->lock);
+	mutex_unlock(&led_trigger_lock);
 	return 0;
 }
 
@@ -154,7 +174,10 @@ int led_set_brightness(led_device*led,unsigned brightness){
 	else if(led->flash_strobing)r=EBUSY;
 	else{
 		r=led->ops->set_brightness(led,brightness);
-		if(!r)led->brightness=brightness;
+		if(!r){
+			led->brightness=brightness;
+			if(led->trigger==LED_TRIGGER_PATTERN)led->trigger=LED_TRIGGER_NONE;
+		}
 	}
 	mutex_unlock(&led->lock);
 	return r;
@@ -177,18 +200,45 @@ int led_get_brightness(led_device*led,unsigned*brightness){
 	return r;
 }
 
-// one trigger change at a time, its blinking stopped before another starts
-static mutex led_trigger_lock=mutex_initiator("led-trigger");
+int led_set_pattern(led_device*led,const led_pattern*pattern,unsigned count,int repeat){
+	int r;
+	led_trigger old;
+	if(!led||!pattern||!count||!led->ops->pattern_set||!led->ops->pattern_clear)return ENOTSUP;
+	if(repeat!=1&&repeat!=-1)return EINVAL;
+	for(unsigned i=0;i<count;i++)if(pattern[i].brightness>led->max_brightness)return ERANGE;
+	if((r=mutex_lock(&led_trigger_lock))!=0)return r;
+	old=led->trigger;
+	led_stop_worker(led);
+	mutex_lock_uninterruptible(&led->lock);
+	if(!led->registered||led->unregistering)r=ENODEV;
+	else if(led->flash_strobing)r=EBUSY;
+	else{
+		r=led->ops->pattern_set(led,pattern,count,repeat);
+		if(!r)led->trigger=LED_TRIGGER_PATTERN;
+	}
+	mutex_unlock(&led->lock);
+	if(r&&(old==LED_TRIGGER_TIMER||old==LED_TRIGGER_HEARTBEAT))led_start_worker(led);
+	mutex_unlock(&led_trigger_lock);
+	return r;
+}
 
 int led_set_trigger(led_device*led,led_trigger trigger){
 	led_trigger old;
 	int r=0;
 	if(unlikely(!led||!led_trigger_name(trigger)))return EINVAL;
+	if(trigger==LED_TRIGGER_PATTERN)
+		return led_set_pattern(led,led->default_pattern,led->default_pattern_length,led->default_pattern_repeat);
 	if(!__atomic_load_n(&led->registered,__ATOMIC_ACQUIRE))return ENODEV;
 	if((r=mutex_lock(&led_trigger_lock)))return r;
 	old=__atomic_load_n(&led->trigger,__ATOMIC_ACQUIRE);
 	if(old!=trigger){
 		led_stop_worker(led);
+		if(old==LED_TRIGGER_PATTERN&&led->ops->pattern_clear){
+			mutex_lock_uninterruptible(&led->lock);
+			r=led->ops->pattern_clear(led);
+			mutex_unlock(&led->lock);
+			if(r){mutex_unlock(&led_trigger_lock);return r;}
+		}
 		__atomic_store_n(&led->trigger,trigger,__ATOMIC_RELEASE);
 		if(trigger==LED_TRIGGER_DEFAULT_ON)
 			r=led_set_brightness(led,led->max_brightness);

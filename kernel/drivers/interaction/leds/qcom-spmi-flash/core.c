@@ -319,7 +319,7 @@ static int qcom_flash_downstream_torch(qcom_flash_controller*flash,uint32_t id,u
 		uint32_t value;
 		if(!name||strncmp(name,"qcom,torch_",11)||!of_is_enabled(&node))continue;
 		if(of_read_u32(&node,"qcom,id",&value)||value!=id)continue;
-		return of_read_u32(&node,"qcom,max-current-ma",milliamp);
+		return of_read_u32(&node,of_is_compatible(&flash->dev->of,"qcom,qpnp-flash-led-v2")?"qcom,max-current":"qcom,max-current-ma",milliamp);
 	}
 	return ENOENT;
 }
@@ -331,7 +331,7 @@ static int qcom_flash_downstream_params(qcom_flash_led*led){
 	if((r=of_read_u32(&led->node,"qcom,id",&id))!=0)return r;
 	if(id>=flash->registers.channels)return ERANGE;
 	if(flash->used_channels&BIT(id))return EEXIST;
-	if((r=of_read_u32(&led->node,"qcom,max-current-ma",&flash_ma))!=0||!flash_ma)return r?:EINVAL;
+	if((r=of_read_u32(&led->node,of_is_compatible(&flash->dev->of,"qcom,qpnp-flash-led-v2")?"qcom,max-current":"qcom,max-current-ma",&flash_ma))!=0||!flash_ma)return r?:EINVAL;
 	if(of_read_u32(&led->node,"qcom,duration-ms",&duration)||!duration)return EINVAL;
 	if(qcom_flash_downstream_torch(flash,id,&torch_ma)||!torch_ma)torch_ma=MIN(flash_ma,QCOM_FLASH_MAX_TORCH_UA/1000U);
 	led->sources[0]=(uint8_t)id,led->source_count=1;

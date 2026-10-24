@@ -100,7 +100,7 @@ static pwm_device*pwm_of_xlate_standard(
 	return pwm;
 }
 
-pwm_device*pwm_get(device*consumer,const char*con_id){
+pwm_device*pwm_get_from_node(device*consumer,of_node*node,const char*con_id){
 	pwm_chip*chip;
 	pwm_device*pwm;
 	of_phandle_args args;
@@ -109,12 +109,13 @@ pwm_device*pwm_get(device*consumer,const char*con_id){
 	int r;
 	unsigned i;
 	if(consumer){
+		if(!node)return PSETERR(EINVAL);
 		if(con_id&&*con_id){
 			r=of_parse_phandle_with_args_by_name(
-				&consumer->of,"pwms","#pwm-cells","pwm-names",con_id,&args
+				node,"pwms","#pwm-cells","pwm-names",con_id,&args
 			);
 		}else r=of_parse_phandle_with_args(
-			&consumer->of,"pwms","#pwm-cells",0,&args
+			node,"pwms","#pwm-cells",0,&args
 		);
 		if(r)return PSETERR(r);
 		provider=device_find_by_node(of_node_get_fdt(&args.node),args.node.node);
@@ -150,6 +151,10 @@ pwm_device*pwm_get(device*consumer,const char*con_id){
 	return PSETERR(have_chip?EBUSY:ENODEV);
 }
 
+pwm_device*pwm_get(device*consumer,const char*con_id){
+	return pwm_get_from_node(consumer,consumer?&consumer->of:NULL,con_id);
+}
+
 void pwm_put(pwm_device*pwm){
 	pwm_free(pwm);
 }
@@ -176,6 +181,19 @@ int pwm_apply_state(pwm_device*pwm,const pwm_state*state){
 	if(unlikely(!pwm||!state||!pwm->chip||!pwm->requested))RET(EINVAL);
 	if(unlikely(!state->period_ns||state->duty_cycle_ns>state->period_ns))RET(EINVAL);
 	r=pwm->chip->ops->apply(pwm->chip,pwm,state);
+	if(!r)pwm->state=*state;
+	return r;
+}
+
+int pwm_apply_pattern(pwm_device*pwm,const pwm_state*state,const pwm_pattern_entry*pattern,unsigned count,int repeat){
+	int r;
+	if(!pwm||!pwm->chip||!pwm->requested||!state||!pattern||count<2)return EINVAL;
+	if(!state->period_ns||!state->enabled||state->polarity_inversed)return EINVAL;
+	if(repeat!=1&&repeat!=-1)return EINVAL;
+	for(unsigned i=0;i<count;i++)
+		if(pattern[i].duty_cycle_ns>state->period_ns||!pattern[i].duration_ms)return ERANGE;
+	if(!pwm->chip->ops->apply_pattern)return ENOTSUP;
+	r=pwm->chip->ops->apply_pattern(pwm->chip,pwm,state,pattern,count,repeat);
 	if(!r)pwm->state=*state;
 	return r;
 }
