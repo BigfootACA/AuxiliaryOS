@@ -264,8 +264,8 @@ static size_t pmic_glink_find_gauges(acpi_dt_context*context,int*gauges,int*pump
 	*pump=acpi_dt_find_compatible(context->fdt,MCA_PUMP_COMPATIBLE);
 	if(*pump>=0&&!acpi_dt_is_enabled(context->fdt,*pump))*pump=-1;
 	for(
-		int node=fdt_node_offset_by_compatible(context->fdt,-1,MCA_GAUGE_COMPATIBLE);node>=0&&gauge_count<MCA_MAX_GAUGES;
-		node=fdt_node_offset_by_compatible(context->fdt,node,MCA_GAUGE_COMPATIBLE)
+		int node=acpi_dt_next_compatible(context->fdt,-1,MCA_GAUGE_COMPATIBLE);node>=0&&gauge_count<MCA_MAX_GAUGES;
+		node=acpi_dt_next_compatible(context->fdt,node,MCA_GAUGE_COMPATIBLE)
 	)if(acpi_dt_is_enabled(context->fdt,node))gauges[gauge_count++]=node;
 	if(gauge_count>1&&*pump>=0&&acpi_dt_parent(context->fdt,gauges[1])==acpi_dt_parent(context->fdt,*pump)){
 		int swap=gauges[0];
@@ -347,12 +347,24 @@ static void pmic_glink_add_link_state(aml_bytes*device,const char*waiter){
 	aml_bytes_free(&body);
 }
 
+static int pmic_glink_node;
+
+static void pmic_glink_begin(aml_bytes*scope,acpi_dt_context*context){
+	pmic_glink_node=-1;
+}
+
+/* Published once the walk is done: its chargers and gauges sit on I2C buses a vendor tree may list later. */
 static void pmic_glink_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
+	if(!index)pmic_glink_node=node;
+}
+
+static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes device,resources;
 	const char*dependencies[PMGK_MAX_DEPS];
 	size_t count;
 	bool gauges=false;
-	if(index)return;
+	int node=pmic_glink_node;
+	if(node<0)return;
 	for(count=0;count<ARRAY_SIZE(pmgk_dependencies);count++)dependencies[count]=pmgk_dependencies[count];
 	aml_bytes_init(&resources);
 	if(acpi_dt_is_compatible(context->fdt,node,MCA_COMPATIBLE)){
@@ -401,5 +413,7 @@ static const char*const pmic_glink_compatible[]={"qcom,pmic-glink",NULL};
 const acpi_dt_driver acpi_dt_driver_pmic_glink={
 	.name="PMIC glink",
 	.compatible=pmic_glink_compatible,
+	.begin=pmic_glink_begin,
 	.add=pmic_glink_add,
+	.end=pmic_glink_end,
 };

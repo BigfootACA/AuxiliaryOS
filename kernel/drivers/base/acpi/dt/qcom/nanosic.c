@@ -27,6 +27,8 @@
 static const char*const nanosic_compatible[]={"nanosic,803",NULL};
 static const char*const nanosic_supplies[]={"dvdd-supply","vdd-supply"};
 static const char*const nanosic_gpios[]={"reset-gpios","sleep-gpios","wakeup-gpios"};
+/* The vendor binding's names for the same lines. */
+static const char*const nanosic_vendor_gpios[]={"reset_pin","sleep_pin","status_pin"};
 
 static const char*nanosic_gpio_controller(acpi_dt_context*context,const uint32_t*cells,uint32_t*pin,uint32_t*flags){
 	int controller=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(cells[0]));
@@ -37,11 +39,12 @@ static const char*nanosic_gpio_controller(acpi_dt_context*context,const uint32_t
 	return acpi_namespace_lookup(&context->namespace,controller);
 }
 
-static bool nanosic_add_gpio(aml_bytes*resources,acpi_dt_context*context,int node,const char*property,const char**controller_path){
+static bool nanosic_add_gpio(
+	aml_bytes*resources,acpi_dt_context*context,int node,const char*property,const char*vendor,const char**controller_path
+){
 	uint32_t pin,flags;
-	int length;
-	const uint32_t*cells=fdt_getprop(context->fdt,node,property,&length);
-	if(!cells||length!=(int)(3*sizeof(uint32_t)))return false;
+	const uint32_t*cells=acpi_dt_gpio_cells(context->fdt,node,property,vendor);
+	if(!cells)return false;
 	*controller_path=nanosic_gpio_controller(context,cells,&pin,&flags);
 	if(!*controller_path)return false;
 	aml_gen_rd_gpio_io(resources,(uint16_t)pin,(flags&1)!=0,*controller_path);
@@ -53,8 +56,13 @@ static bool nanosic_add_interrupt(aml_bytes*resources,acpi_dt_context*context,in
 	uint16_t flags;
 	int length;
 	const uint32_t*cells=fdt_getprop(context->fdt,node,"interrupts-extended",&length);
-	if(!cells||length!=(int)(3*sizeof(uint32_t)))return false;
-	const char*controller_path=nanosic_gpio_controller(context,cells,&pin,&type);
+	const char*controller_path;
+	if(cells&&length==(int)(3*sizeof(uint32_t)))controller_path=nanosic_gpio_controller(context,cells,&pin,&type);
+	/* The vendor binding names the data line as a GPIO, rising as its driver requests it. */
+	else if((cells=acpi_dt_gpio_cells(context->fdt,node,"irq-gpios","irq_pin"))){
+		controller_path=nanosic_gpio_controller(context,cells,&pin,&type);
+		type=NANOSIC_DT_IRQ_RISING;
+	}else return false;
 	if(!controller_path||strcmp(controller_path,gpio_path))return false;
 	switch(type){
 		case NANOSIC_DT_IRQ_RISING:flags=AML_RD_GPIO_INT_EDGE;break;
@@ -71,25 +79,19 @@ static bool nanosic_add_interrupt(aml_bytes*resources,acpi_dt_context*context,in
 static bool nanosic_add_supply_check(aml_bytes*body,const void*fdt,int node,const char*property){
 	aml_bytes call,masked,mask,predicate,value,statement,target;
 	const uint32_t*phandle;
-	const char*pmic,*name;
+	dsdt_rpmh_rail_id rail;
 	uint64_t mode;
-	uint32_t index=0,expect;
+	uint32_t expect;
 	int length;
-	phandle=fdt_getprop(fdt,node,property,&length);
+	phandle=acpi_dt_getprop(fdt,node,property,&length);
 	if(!phandle||length!=(int)sizeof(uint32_t))return false;
 	int regulator=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(phandle[0]));
-	int parent=regulator>=0?acpi_dt_parent(fdt,regulator):-1;
-	if(parent<0||!acpi_dt_compatible_contains(fdt,parent,NANOSIC_REGULATORS))return false;
-	pmic=fdt_getprop(fdt,parent,"qcom,pmic-id",&length);
-	if(!pmic||length!=2||pmic[0]<'a'||pmic[0]>'n')return false;
-	name=fdt_get_name(fdt,regulator,NULL);
-	if(!name||strncmp(name,NANOSIC_LDO_PREFIX,strlen(NANOSIC_LDO_PREFIX)))return false;
-	for(name+=strlen(NANOSIC_LDO_PREFIX);*name>='0'&&*name<='9';name++)index=index*10+(uint32_t)(*name-'0');
-	if(*name||!index||index>0x3f)return false;
+	if(regulator<0||!dsdt_rpmh_rail(fdt,regulator,&rail)||strcmp(rail.kind,NANOSIC_LDO_PREFIX))return false;
+	if(rail.pmic<'a'||rail.pmic>'n'||rail.index>0x3f)return false;
 	expect=NANOSIC_VREG_READY;
-	if(!acpi_dt_get_integer(fdt,regulator,"regulator-initial-mode",&mode)&&mode==NANOSIC_DT_MODE_HPM)
+	if(dsdt_rpmh_initial_mode(fdt,regulator,&mode)&&mode==NANOSIC_DT_MODE_HPM)
 		expect|=NANOSIC_VREG_MODE_HPM;
-	uint32_t sid=(uint32_t)(pmic[0]-'a'),address=NANOSIC_LDO_BASE+index*NANOSIC_PERIPH_STRIDE+NANOSIC_VREG_STATUS1;
+	uint32_t sid=(uint32_t)(rail.pmic-'a'),address=NANOSIC_LDO_BASE+rail.index*NANOSIC_PERIPH_STRIDE+NANOSIC_VREG_STATUS1;
 	aml_bytes_init(&call);
 	aml_gen_name_ref(&call,SPMI_REGISTER_READ_PATH);
 	aml_gen_integer(&call,sid);
@@ -123,7 +125,10 @@ bool dsdt_add_supply_ready(aml_bytes*device,const void*fdt,int node,const char*c
 	aml_bytes body,value;
 	aml_bytes_init(&body);
 	for(size_t supply=0;supply<count;supply++)if(!nanosic_add_supply_check(&body,fdt,node,supplies[supply])){
-		acpi_dt_warn("%s is not a PMIC LDO; %s not published",supplies[supply],NANOSIC_READY_METHOD);
+		/* A vendor binding may leave a rail to another device, a TDDI's to its panel. */
+		if(!acpi_dt_getprop(fdt,node,supplies[supply],NULL))
+			acpi_dt_info("%s names no %s; %s not published",fdt_get_name(fdt,node,NULL),supplies[supply],NANOSIC_READY_METHOD);
+		else acpi_dt_warn("%s is not a PMIC LDO; %s not published",supplies[supply],NANOSIC_READY_METHOD);
 		aml_bytes_free(&body);
 		return false;
 	}
@@ -154,7 +159,7 @@ static void nanosic_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes_init(&resources);
 	aml_gen_rd_i2c(&resources,(uint16_t)address,(uint32_t)speed,bus_path);
 	for(size_t gpio=0;gpio<ARRAY_SIZE(nanosic_gpios);gpio++)
-		if(!nanosic_add_gpio(&resources,context,node,nanosic_gpios[gpio],&gpio_path)){
+		if(!nanosic_add_gpio(&resources,context,node,nanosic_gpios[gpio],nanosic_vendor_gpios[gpio],&gpio_path)){
 			acpi_dt_warn("%s lacks %s",fdt_get_name(fdt,node,NULL),nanosic_gpios[gpio]);
 			aml_bytes_free(&resources);
 			return;

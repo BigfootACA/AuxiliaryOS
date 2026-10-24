@@ -76,8 +76,8 @@ static void fastrpc_add_nspm(aml_bytes*scope,acpi_dt_context*context){
 	aml_bytes device;
 	int node,smmu;
 	for(
-		node=fdt_node_offset_by_compatible(context->fdt,-1,FASTRPC_COMPATIBLE);node>=0;
-		node=fdt_node_offset_by_compatible(context->fdt,node,FASTRPC_COMPATIBLE)
+		node=acpi_dt_next_compatible(context->fdt,-1,FASTRPC_COMPATIBLE);node>=0;
+		node=acpi_dt_next_compatible(context->fdt,node,FASTRPC_COMPATIBLE)
 	){
 		if(!acpi_dt_is_enabled(context->fdt,node))continue;
 		label=fdt_getprop(context->fdt,node,"label",NULL);
@@ -110,8 +110,8 @@ static void fastrpc_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	if(!count)return;
 	dependencies[0]=NULL;
 	for(
-		node=fdt_node_offset_by_compatible(context->fdt,-1,FASTRPC_COMPATIBLE);node>=0;
-		node=fdt_node_offset_by_compatible(context->fdt,node,FASTRPC_COMPATIBLE)
+		node=acpi_dt_next_compatible(context->fdt,-1,FASTRPC_COMPATIBLE);node>=0;
+		node=acpi_dt_next_compatible(context->fdt,node,FASTRPC_COMPATIBLE)
 	){
 		if(!acpi_dt_is_enabled(context->fdt,node))continue;
 		smmu=fastrpc_smmu(context->fdt,node);

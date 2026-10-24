@@ -55,18 +55,14 @@ static bool qup_uart_engine(const void*fdt,int node,size_t*block,size_t*engine){
 	int parent=acpi_dt_parent(fdt,node);
 	if(parent<0)return false;
 	fdt_for_each_subnode(sibling,fdt,parent){
-		uint64_t sibling_base,cells;
+		uint64_t sibling_base;
+		uint32_t sibling_engine;
 		int length;
 		const uint32_t*dmas=fdt_getprop(fdt,sibling,"dmas",&length);
-		if(!dmas||length<(int)(4*sizeof(uint32_t)))continue;
-		int provider=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(dmas[0]));
-		if(
-			provider<0||acpi_dt_get_integer(fdt,provider,"#dma-cells",&cells)||cells!=3||
-			!gpi_block_number(fdt,provider,block)||!*block||acpi_dt_get_reg(fdt,sibling,0,&sibling_base,NULL)
-		)continue;
+		if(!gpi_dma_engine(fdt,dmas,length,block,&sibling_engine)||acpi_dt_get_reg(fdt,sibling,0,&sibling_base,NULL))continue;
 		int64_t offset=(int64_t)base-(int64_t)sibling_base;
 		if(offset%QUP_UART_SE_STRIDE)continue;
-		offset=(int64_t)fdt32_to_cpu(dmas[2])+offset/QUP_UART_SE_STRIDE;
+		offset=(int64_t)sibling_engine+offset/QUP_UART_SE_STRIDE;
 		if(offset<0||offset>=QUP_UART_SE_PER_QUP)continue;
 		*engine=(size_t)offset;
 		return true;

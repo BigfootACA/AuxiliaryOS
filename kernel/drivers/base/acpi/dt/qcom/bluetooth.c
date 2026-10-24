@@ -28,15 +28,30 @@ static int bluetooth_power_sequencer(const void*fdt,int node){
 	return acpi_dt_parent(fdt,regulators);
 }
 
-static bool bluetooth_add_enable(aml_bytes*resources,acpi_dt_context*context,int pmu,const char**controller_path){
+/* Upstream gives the enable line to the WCN power sequencer; the vendor binding to the Bluetooth node as its reset. */
+static const uint32_t*bluetooth_enable_cells(const void*fdt,int node){
+	int pmu=bluetooth_power_sequencer(fdt,node);
+	const uint32_t*cells=pmu>=0?acpi_dt_gpio_cells(fdt,pmu,BLUETOOTH_ENABLE_GPIO,NULL):NULL;
+	return cells?cells:acpi_dt_gpio_cells(fdt,node,"qcom,bt-reset-gpio",NULL);
+}
+
+/* The port Bluetooth sits on: its parent upstream, the hsuart0 alias in a vendor tree. */
+static const char*bluetooth_uart(acpi_dt_context*context,int node){
+	const char*path=acpi_namespace_lookup(&context->namespace,acpi_dt_parent(context->fdt,node));
+	int alias;
+	if(path)return path;
+	alias=acpi_dt_node_by_alias(context->fdt,"hsuart0");
+	return alias>=0?acpi_namespace_lookup(&context->namespace,alias):NULL;
+}
+
+static bool bluetooth_add_enable(aml_bytes*resources,acpi_dt_context*context,const uint32_t*cells,const char**controller_path){
 	const void*fdt=context->fdt;
-	const uint32_t*cells,*sid;
+	const uint32_t*sid;
 	uint64_t base;
 	uint32_t pin,flags;
 	uint16_t line;
 	int length,controller,pmic;
-	cells=fdt_getprop(fdt,pmu,BLUETOOTH_ENABLE_GPIO,&length);
-	if(!cells||length<(int)(3*sizeof(uint32_t)))return false;
+	if(!cells)return false;
 	controller=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(cells[0]));
 	if(controller<0)return false;
 	pin=fdt32_to_cpu(cells[1]);
@@ -70,12 +85,11 @@ static void bluetooth_add(aml_bytes*scope,acpi_dt_context*context,int node,size_
 	const char*uart_path,*gpio_path;
 	const void*fdt=context->fdt;
 	size_t count=0;
-	int pmu;
 	if(index){
 		acpi_dt_warn("%s is a second Bluetooth controller; not published",fdt_get_name(fdt,node,NULL));
 		return;
 	}
-	uart_path=acpi_namespace_lookup(&context->namespace,acpi_dt_parent(fdt,node));
+	uart_path=bluetooth_uart(context,node);
 	if(!uart_path){
 		acpi_dt_warn("the port under %s is not published; %s not published",fdt_get_name(fdt,node,NULL),BLUETOOTH_DEVICE_NAME);
 		return;
@@ -87,8 +101,7 @@ static void bluetooth_add(aml_bytes*scope,acpi_dt_context*context,int node,size_
 	);
 	dependencies[count++]=uart_path;
 	dependencies[count++]=BLUETOOTH_FIRMWARE_DEP;
-	pmu=bluetooth_power_sequencer(fdt,node);
-	if(pmu>=0&&bluetooth_add_enable(&resources,context,pmu,&gpio_path))dependencies[count++]=gpio_path;
+	if(bluetooth_add_enable(&resources,context,bluetooth_enable_cells(fdt,node),&gpio_path))dependencies[count++]=gpio_path;
 	else acpi_dt_warn("%s has no usable enable line",fdt_get_name(fdt,node,NULL));
 	aml_bytes_init(&device);
 	aml_gen_name_string8(&device,"_HID",BLUETOOTH_HID);

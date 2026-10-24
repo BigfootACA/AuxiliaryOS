@@ -106,6 +106,8 @@ static void clock_read_device(clock_state*state,acpi_dt_context*context,int node
 	const uint32_t*clocks;
 	int length,cursor,controller;
 	uint64_t cells;
+	/* The GPU's clocks belong to its GMU, where the upstream tree lists them; GPU0 leaves them to the graphics driver. */
+	if(acpi_dt_is_compatible(context->fdt,node,"qcom,adreno"))return;
 	clocks=fdt_getprop(context->fdt,node,"clocks",&length);
 	if(!clocks||length<=0)return;
 	length/=(int)sizeof(uint32_t);

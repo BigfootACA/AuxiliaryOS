@@ -119,29 +119,40 @@ static bool lid_add_switch(aml_bytes*scope,acpi_dt_context*context,int node){
 	return true;
 }
 
+static bool lid_published;
+
+static void lid_begin(aml_bytes*scope,acpi_dt_context*context){
+	lid_published=false;
+}
+
+/* The first lid switch found, whichever key or hall node carries it. */
 static void lid_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	const void*fdt=context->fdt;
 	uint64_t type,code;
 	int child;
-	if(index)return;
+	if(lid_published)return;
 	fdt_for_each_subnode(child,fdt,node){
 		if(
 			!acpi_dt_is_enabled(fdt,child)||
 			acpi_dt_get_integer(fdt,child,"linux,input-type",&type)||type!=LID_INPUT_TYPE_SW||
 			acpi_dt_get_integer(fdt,child,"linux,code",&code)||code!=LID_CODE_SW_LID
 		)continue;
-		if(lid_add_switch(scope,context,child))acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,LID_DEVICE_NAME);
-		else acpi_dt_warn(
+		if(lid_add_switch(scope,context,child)){
+			acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,LID_DEVICE_NAME);
+			lid_published=true;
+		}else acpi_dt_warn(
 			"%s is not on a published TLMM pin; %s not published",fdt_get_name(fdt,child,NULL),LID_DEVICE_NAME
 		);
 		return;
 	}
 }
 
-static const char*const lid_compatible[]={"gpio-keys",NULL};
+/* A vendor hall node describes its switches as gpio-keys children do. */
+static const char*const lid_compatible[]={"gpio-keys","xiaomi-hall",NULL};
 
 const acpi_dt_driver acpi_dt_driver_lid={
 	.name="lid",
 	.compatible=lid_compatible,
+	.begin=lid_begin,
 	.add=lid_add,
 };

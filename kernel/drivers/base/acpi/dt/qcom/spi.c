@@ -17,15 +17,10 @@ static const dsdt_serial_bus_part spi_parts[]={
 /* The _UID is the serial engine's position across the QUP blocks. */
 static bool spi_engine_index(const void*fdt,int node,size_t*index){
 	int length;
-	uint64_t cells;
 	size_t block;
+	uint32_t engine;
 	const uint32_t*dmas=fdt_getprop(fdt,node,"dmas",&length);
-	if(!dmas||length<(int)(4*sizeof(uint32_t)))return false;
-	int provider=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(dmas[0]));
-	if(provider<0||acpi_dt_get_integer(fdt,provider,"#dma-cells",&cells)||cells!=3)return false;
-	if(!gpi_block_number(fdt,provider,&block)||!block)return false;
-	uint32_t engine=fdt32_to_cpu(dmas[2]);
-	if(engine>=SPI_SE_PER_QUP)return false;
+	if(!gpi_dma_engine(fdt,dmas,length,&block,&engine)||engine>=SPI_SE_PER_QUP)return false;
 	*index=(block-1)*SPI_SE_PER_QUP+engine+1;
 	return true;
 }

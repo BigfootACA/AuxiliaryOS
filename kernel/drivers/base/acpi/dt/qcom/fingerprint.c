@@ -3,6 +3,7 @@
 
 #include"../acpi-dt.h"
 #include<stdio.h>
+#include<stdlib.h>
 
 #define FINGERPRINT_HID "CLFN0004"
 #define FINGERPRINT_VENDOR "XMFP"
@@ -24,33 +25,64 @@ static uint8_t fingerprint_state_pull(const void*fdt,int state){
 	return 0;
 }
 
-/* The pull the default pinctrl state sets on the pin, by its "gpioN" name. */
+/*
+ * The pull the first pinctrl state naming the pin sets on it, by its "gpioN"
+ * name; a vendor binding gives the interrupt line a state of its own.
+ */
 static uint8_t fingerprint_pin_pull(const void*fdt,int node,uint32_t pin){
-	char pin_name[16];
+	char pin_name[16],property[24];
 	int length,group;
-	const uint32_t*states=fdt_getprop(fdt,node,"pinctrl-0",&length);
-	if(!states||length<=0)return 0;
+	const uint32_t*states;
 	snprintf(pin_name,sizeof(pin_name),"gpio%u",(unsigned)pin);
-	for(size_t index=0;index<(size_t)length/sizeof(uint32_t);index++){
-		int state=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(states[index]));
-		if(state<0)continue;
-		if(fingerprint_state_has_pin(fdt,state,pin_name))return fingerprint_state_pull(fdt,state);
-		fdt_for_each_subnode(group,fdt,state)
-			if(fingerprint_state_has_pin(fdt,group,pin_name))return fingerprint_state_pull(fdt,group);
-	}
+	for(int slot=0;snprintf(property,sizeof(property),"pinctrl-%d",slot),(states=fdt_getprop(fdt,node,property,&length));slot++)
+		for(size_t index=0;index<(size_t)length/sizeof(uint32_t);index++){
+			int state=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(states[index]));
+			bool named=false;
+			uint8_t pull;
+			if(state<0)continue;
+			if(fingerprint_state_has_pin(fdt,state,pin_name))return fingerprint_state_pull(fdt,state);
+			/* The mux and the config of one state are separate groups naming the same pin. */
+			fdt_for_each_subnode(group,fdt,state){
+				if(!fingerprint_state_has_pin(fdt,group,pin_name))continue;
+				if((pull=fingerprint_state_pull(fdt,group)))return pull;
+				named=true;
+			}
+			if(named)return 0;
+		}
 	return 0;
+}
+
+/* The pin a named pinctrl state drives, by its "gpioN" name, with the TLMM it sits in. */
+static bool fingerprint_state_pin(const void*fdt,int node,const char*state_name,int*controller,uint32_t*pin){
+	char property[24];
+	int index=fdt_stringlist_search(fdt,node,"pinctrl-names",state_name),length,state,group;
+	const uint32_t*states;
+	const char*pins;
+	if(index<0)return false;
+	snprintf(property,sizeof(property),"pinctrl-%d",index);
+	states=fdt_getprop(fdt,node,property,&length);
+	if(!states||length!=(int)sizeof(uint32_t)||(state=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(states[0])))<0)return false;
+	pins=fdt_getprop(fdt,state,"pins",&length);
+	fdt_for_each_subnode(group,fdt,state)if(!pins)pins=fdt_getprop(fdt,group,"pins",&length);
+	if(!pins||strncmp(pins,"gpio",4))return false;
+	*pin=(uint32_t)strtoul(pins+4,NULL,10);
+	for(*controller=acpi_dt_parent(fdt,state);*controller>=0;*controller=acpi_dt_parent(fdt,*controller))
+		if(fdt_getprop(fdt,*controller,"gpio-controller",NULL))return true;
+	return false;
 }
 
 static bool fingerprint_add_gpio(
 	aml_bytes*resources,acpi_dt_context*context,int node,const char*property,bool interrupt,const char**controller_path
 ){
-	int length;
-	const uint32_t*cells=fdt_getprop(context->fdt,node,property,&length);
-	if(!cells||length!=(int)(3*sizeof(uint32_t)))return false;
-	int controller=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(cells[0]));
-	if(controller<0)return false;
-	uint32_t pin=fdt32_to_cpu(cells[1]),flags=fdt32_to_cpu(cells[2]);
-	if(pin>UINT16_MAX)return false;
+	int length,controller;
+	uint32_t pin,flags=0;
+	const uint32_t*cells=acpi_dt_getprop(context->fdt,node,property,&length);
+	if(cells&&length==(int)(3*sizeof(uint32_t))){
+		controller=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(cells[0]));
+		pin=fdt32_to_cpu(cells[1]),flags=fdt32_to_cpu(cells[2]);
+	/* The vendor binding drives reset through two pinctrl states instead of a GPIO. */
+	}else if(interrupt||!fingerprint_state_pin(context->fdt,node,"reset_low",&controller,&pin))return false;
+	if(controller<0||pin>UINT16_MAX)return false;
 	*controller_path=acpi_namespace_lookup(&context->namespace,controller);
 	if(!*controller_path)return false;
 	/* The sensor raises the line and the secure world clears it over a bus
@@ -71,8 +103,8 @@ static void fingerprint_end(aml_bytes*scope,acpi_dt_context*context,size_t claim
 	const void*fdt=context->fdt;
 	if(!claimed)return;
 	for(size_t index=0;fingerprint_compatible[index]&&!count;index++)for(
-		int node=fdt_node_offset_by_compatible(fdt,-1,fingerprint_compatible[index]);node>=0;
-		node=fdt_node_offset_by_compatible(fdt,node,fingerprint_compatible[index])
+		int node=acpi_dt_next_compatible(fdt,-1,fingerprint_compatible[index]);node>=0;
+		node=acpi_dt_next_compatible(fdt,node,fingerprint_compatible[index])
 	){
 		if(!acpi_dt_is_enabled(fdt,node))continue;
 		aml_bytes_init(&resources);
@@ -94,7 +126,7 @@ static void fingerprint_end(aml_bytes*scope,acpi_dt_context*context,size_t claim
 		dsdt_add_dependencies(&device,dependencies,ARRAY_SIZE(dependencies));
 		aml_gen_current_resources(&device,&resources);
 		dsdt_add_supply_ready(&device,fdt,node,fingerprint_supplies,ARRAY_SIZE(fingerprint_supplies));
-		vendor=fdt_getprop(fdt,node,"xiaomi,vendor-name",&length);
+		vendor=acpi_dt_getprop(fdt,node,"xiaomi,vendor-name",&length);
 		if(vendor&&length>1&&!vendor[length-1])aml_gen_name_string8(&device,FINGERPRINT_VENDOR,vendor);
 		aml_gen_device(scope,DSDT_FINGERPRINT_DEVICE,&device);
 		acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,DSDT_FINGERPRINT_DEVICE);

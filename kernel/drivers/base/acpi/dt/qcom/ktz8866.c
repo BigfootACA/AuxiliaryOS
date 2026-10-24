@@ -19,23 +19,41 @@ static const char*ktz8866_add_bus(aml_bytes*resources,acpi_dt_context*context,in
 	return bus_path;
 }
 
+/* Upstream marks a follower; the vendor binding numbers the chips, 0 owning the backlight. */
+static bool ktz8866_is_follower(const void*fdt,int node){
+	uint64_t id;
+	if(fdt_getprop(fdt,node,"kinetic,follower-mode",NULL))return true;
+	return !acpi_dt_get_integer(fdt,node,"ktz8866,id",&id)&&id;
+}
+
+/* Upstream links the follower; the vendor binding leaves the other enabled chip to follow. */
+static int ktz8866_follower(const void*fdt,int node){
+	int length,follower;
+	const uint32_t*cells=fdt_getprop(fdt,node,"kinetic,follower",&length);
+	if(cells&&length==(int)sizeof(uint32_t)){
+		follower=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(cells[0]));
+		return follower>=0&&acpi_dt_is_enabled(fdt,follower)?follower:-1;
+	}
+	if(!fdt_getprop(fdt,node,"ktz8866,id",NULL))return -1;
+	for(follower=acpi_dt_next_compatible(fdt,-1,ktz8866_compatible[0]);follower>=0;
+		follower=acpi_dt_next_compatible(fdt,follower,ktz8866_compatible[0]))
+		if(follower!=node&&acpi_dt_is_enabled(fdt,follower)&&ktz8866_is_follower(fdt,follower))return follower;
+	return -1;
+}
+
 static void ktz8866_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes device,resources;
 	const char*primary_bus,*follower_bus=NULL,*gpio_path=NULL,*dependencies[4];
 	const uint32_t*cells;
-	int follower=-1,length;
+	int follower;
 	size_t count;
 	const void*fdt=context->fdt;
 	if(!claimed)return;
-	int node=fdt_node_offset_by_compatible(fdt,-1,ktz8866_compatible[0]);
-	while(node>=0&&(!acpi_dt_is_enabled(fdt,node)||fdt_getprop(fdt,node,"kinetic,follower-mode",NULL)))
-		node=fdt_node_offset_by_compatible(fdt,node,ktz8866_compatible[0]);
+	int node=acpi_dt_next_compatible(fdt,-1,ktz8866_compatible[0]);
+	while(node>=0&&(!acpi_dt_is_enabled(fdt,node)||ktz8866_is_follower(fdt,node)))
+		node=acpi_dt_next_compatible(fdt,node,ktz8866_compatible[0]);
 	if(node<0)return;
-	cells=fdt_getprop(fdt,node,"kinetic,follower",&length);
-	if(cells&&length==(int)sizeof(uint32_t)){
-		follower=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(cells[0]));
-		if(follower>=0&&!acpi_dt_is_enabled(fdt,follower))follower=-1;
-	}
+	follower=ktz8866_follower(fdt,node);
 	aml_bytes_init(&resources);
 	primary_bus=ktz8866_add_bus(&resources,context,node);
 	if(!primary_bus){
@@ -44,8 +62,8 @@ static void ktz8866_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		return;
 	}
 	if(follower>=0)follower_bus=ktz8866_add_bus(&resources,context,follower);
-	cells=fdt_getprop(fdt,node,"enable-gpios",&length);
-	if(cells&&length==(int)(3*sizeof(uint32_t))){
+	cells=acpi_dt_gpio_cells(fdt,node,"enable-gpios","ktz8866,hwen-gpio");
+	if(cells){
 		int controller=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(cells[0]));
 		uint32_t pin=fdt32_to_cpu(cells[1]);
 		gpio_path=controller>=0?acpi_namespace_lookup(&context->namespace,controller):NULL;

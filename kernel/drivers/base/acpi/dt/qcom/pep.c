@@ -110,6 +110,7 @@ static const char*const pep_wcn_supplies[]={
 	"vddrfa1p8-supply",
 };
 
+#define PEP_OCP_NOTIFIER "qcom,regulator-ocp-notifier"
 #define PEP_PCIE_METHOD "QPMX"
 #define PEP_PCIE_STND "XMPQ"
 #define PEP_PCIE_WLAN_ENABLE "wlan-enable-gpios"
@@ -171,14 +172,22 @@ static char pep_upper(char pmic){
  * votes through. An rpmh-rsc node has one interrupt per DRV, so qcom,drv-id
  * is the index.
  */
+/* The RSC's own DRV; downstream gives it to a drv@N child instead. */
+static int pep_rsc_drv(const void*fdt,int node,uint64_t*drv){
+	int child;
+	if(!acpi_dt_get_integer(fdt,node,"qcom,drv-id",drv))return 0;
+	fdt_for_each_subnode(child,fdt,node)if(!acpi_dt_get_integer(fdt,child,"qcom,drv-id",drv))return 0;
+	return ENOENT;
+}
+
 static void pep_add_rsc_interrupt(aml_bytes*resources,const void*fdt){
 	uint64_t drv;
 	uint32_t gsi;
-	for(int node=fdt_node_offset_by_compatible(fdt,-1,PEP_RSC_COMPATIBLE);node>=0;
-		node=fdt_node_offset_by_compatible(fdt,node,PEP_RSC_COMPATIBLE)){
+	for(int node=acpi_dt_next_compatible(fdt,-1,PEP_RSC_COMPATIBLE);node>=0;
+		node=acpi_dt_next_compatible(fdt,node,PEP_RSC_COMPATIBLE)){
 		const char*label=fdt_getprop(fdt,node,"label",NULL);
 		if(!label||strcmp(label,PEP_RSC_LABEL))continue;
-		if(acpi_dt_get_integer(fdt,node,"qcom,drv-id",&drv)||acpi_dt_get_interrupt(fdt,node,(size_t)drv,&gsi,NULL)){
+		if(pep_rsc_drv(fdt,node,&drv)||acpi_dt_get_interrupt(fdt,node,(size_t)drv,&gsi,NULL)){
 			acpi_dt_error("%s has no interrupt for its DRV",PEP_RSC_LABEL);
 			return;
 		}
@@ -201,14 +210,14 @@ static void pep_add_named_interrupt(aml_bytes*resources,const void*fdt,int node,
 }
 
 static void pep_add_tsens_interrupts(aml_bytes*resources,const void*fdt){
-	for(int node=fdt_node_offset_by_compatible(fdt,-1,PEP_TSENS_COMPATIBLE);node>=0;
-		node=fdt_node_offset_by_compatible(fdt,node,PEP_TSENS_COMPATIBLE))
+	for(int node=acpi_dt_next_compatible(fdt,-1,PEP_TSENS_COMPATIBLE);node>=0;
+		node=acpi_dt_next_compatible(fdt,node,PEP_TSENS_COMPATIBLE))
 		for(size_t i=0;i<ARRAY_SIZE(pep_tsens_interrupts);i++)pep_add_named_interrupt(resources,fdt,node,pep_tsens_interrupts[i]);
 }
 
 static void pep_add_bwmon_interrupt(aml_bytes*resources,const void*fdt){
 	uint32_t gsi;
-	int node=fdt_node_offset_by_compatible(fdt,-1,PEP_BWMON_COMPATIBLE);
+	int node=acpi_dt_next_compatible(fdt,-1,PEP_BWMON_COMPATIBLE);
 	if(node<0)return;
 	if(acpi_dt_get_interrupt(fdt,node,0,&gsi,NULL)){
 		acpi_dt_error("%s has no interrupt",fdt_get_name(fdt,node,NULL));
@@ -216,14 +225,6 @@ static void pep_add_bwmon_interrupt(aml_bytes*resources,const void*fdt){
 	}
 	aml_gen_rd_interrupt(resources,AML_RD_INT_CONSUMER,&gsi,1);
 	acpi_dt_info("%s is GSIV %u",fdt_get_name(fdt,node,NULL),gsi);
-}
-
-static uint32_t pep_ppp_index(const char*name,const char*prefix){
-	uint32_t value=0;
-	size_t length=strlen(prefix);
-	if(!name||strncmp(name,prefix,length))return 0;
-	for(name+=length;*name>='0'&&*name<='9';name++)value=value*10+(uint32_t)(*name-'0');
-	return *name?0:value;
 }
 
 /* One string, or a package holding only it when @wrap. */
@@ -259,7 +260,7 @@ static void pep_add_method_package(aml_bytes*device,const char*method,size_t cou
 
 static uint32_t pep_rf_clock(const void*fdt,int node){
 	int length;
-	const uint32_t*clocks=fdt_getprop(fdt,node,"clocks",&length);
+	const uint32_t*clocks=acpi_dt_getprop(fdt,node,"clocks",&length);
 	if(!clocks||length<(int)(2*sizeof(uint32_t)))return 0;
 	int controller=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(clocks[0]));
 	if(controller<0||!acpi_dt_compatible_contains(fdt,controller,PEP_RPMH_CLOCKS))return 0;
@@ -278,23 +279,21 @@ static uint32_t pep_rf_clock(const void*fdt,int node){
 static void pep_add_ppp(aml_bytes*device,const void*fdt){
 	aml_bytes resources,ranges;
 	uint32_t highest[ARRAY_SIZE(pep_ppp_banks)]={0};
+	uint64_t listed[ARRAY_SIZE(pep_ppp_banks)]={0};
 	size_t resource_count=0,range_count=0;
-	int length,child;
 	aml_bytes_init(&resources);
 	for(int node=fdt_next_node(fdt,-1,NULL);node>=0;node=fdt_next_node(fdt,node,NULL)){
-		if(!acpi_dt_compatible_contains(fdt,node,PEP_PPP_REGULATORS)||!acpi_dt_is_enabled(fdt,node))continue;
-		const char*pmic=fdt_getprop(fdt,node,"qcom,pmic-id",&length);
-		if(!pmic||length!=2)continue;
-		fdt_for_each_subnode(child,fdt,node){
-			for(size_t bank=0;bank<ARRAY_SIZE(pep_ppp_banks);bank++){
-				const pep_ppp_bank*entry=&pep_ppp_banks[bank];
-				if(entry->pmic!=pmic[0])continue;
-				uint32_t index=pep_ppp_index(fdt_get_name(fdt,child,NULL),entry->node);
-				if(!index||index>entry->count)continue;
-				pep_add_string(&resources,true,"PPP_RESOURCE_ID_%s%u_%c",entry->kind,index,pep_upper(pmic[0]));
-				if(index>highest[bank])highest[bank]=index;
-				resource_count++;
-			}
+		dsdt_rpmh_rail_id rail;
+		if(!dsdt_rpmh_rail(fdt,node,&rail))continue;
+		for(size_t bank=0;bank<ARRAY_SIZE(pep_ppp_banks);bank++){
+			const pep_ppp_bank*entry=&pep_ppp_banks[bank];
+			if(entry->pmic!=rail.pmic||strcmp(entry->node,rail.kind)||rail.index>entry->count||rail.index>=64)continue;
+			/* Downstream may hang several regulator nodes off one rail. */
+			if(listed[bank]&(UINT64_C(1)<<rail.index))continue;
+			listed[bank]|=UINT64_C(1)<<rail.index;
+			pep_add_string(&resources,true,"PPP_RESOURCE_ID_%s%u_%c",entry->kind,rail.index,pep_upper(rail.pmic));
+			if(rail.index>highest[bank])highest[bank]=rail.index;
+			resource_count++;
 		}
 	}
 	aml_bytes_init(&ranges);
@@ -385,7 +384,7 @@ static void pep_add_frequency_caps(aml_bytes*device,const void*fdt,const acpi_dt
 
 static uint32_t pep_vreg_mode(const void*fdt,int regulator){
 	uint64_t mode;
-	if(acpi_dt_get_integer(fdt,regulator,"regulator-initial-mode",&mode))return PEP_VREG_MODE_HPM;
+	if(!dsdt_rpmh_initial_mode(fdt,regulator,&mode))return PEP_VREG_MODE_HPM;
 	switch(mode){
 		case PEP_DT_VREG_MODE_RET:return PEP_VREG_MODE_RET;
 		case PEP_DT_VREG_MODE_LPM:return PEP_VREG_MODE_LPM;
@@ -406,36 +405,56 @@ static void pep_add_resource(aml_bytes*elements,const char*keyword,size_t count,
 	aml_bytes_free(&pair);
 }
 
-static bool pep_add_vreg_vote(aml_bytes*elements,const void*fdt,int regulator,bool enable){
+static bool pep_add_rail_vote(aml_bytes*elements,const void*fdt,int regulator,bool enable,uint64_t floor,bool full_power){
 	aml_bytes fields;
 	char name[PEP_NAME_MAX];
 	uint64_t microvolt;
-	int length;
-	int parent=acpi_dt_parent(fdt,regulator);
-	if(parent<0||!acpi_dt_compatible_contains(fdt,parent,PEP_PPP_REGULATORS))return false;
-	const char*pmic=fdt_getprop(fdt,parent,"qcom,pmic-id",&length);
-	if(!pmic||length!=2)return false;
+	dsdt_rpmh_rail_id rail;
+	if(!dsdt_rpmh_rail(fdt,regulator,&rail))return false;
 	if(acpi_dt_get_integer(fdt,regulator,"regulator-min-microvolt",&microvolt))return false;
+	if(microvolt<floor)microvolt=floor;
 	for(size_t bank=0;bank<ARRAY_SIZE(pep_ppp_banks);bank++){
 		const pep_ppp_bank*entry=&pep_ppp_banks[bank];
-		if(entry->pmic!=pmic[0])continue;
+		if(entry->pmic!=rail.pmic||strcmp(entry->node,rail.kind))continue;
 		bool smps=!strcmp(entry->node,"smps");
 		if(!smps&&strcmp(entry->node,"ldo"))continue;
-		uint32_t index=pep_ppp_index(fdt_get_name(fdt,regulator,NULL),entry->node);
-		if(!index||index>entry->count)continue;
-		snprintf(name,sizeof(name),"PPP_RESOURCE_ID_%s%u_%c",entry->kind,index,pep_upper(pmic[0]));
+		if(rail.index>entry->count)continue;
+		snprintf(name,sizeof(name),"PPP_RESOURCE_ID_%s%u_%c",entry->kind,rail.index,pep_upper(rail.pmic));
 		aml_bytes_init(&fields);
 		aml_gen_string(&fields,name);
 		aml_gen_integer(&fields,smps?PEP_VREG_TYPE_SMPS:PEP_VREG_TYPE_LDO);
 		aml_gen_integer(&fields,microvolt);
 		aml_gen_integer(&fields,enable?1:0);
-		aml_gen_integer(&fields,pep_vreg_mode(fdt,regulator));
+		aml_gen_integer(&fields,full_power?PEP_VREG_MODE_HPM:pep_vreg_mode(fdt,regulator));
 		aml_gen_integer(&fields,0);
 		pep_add_resource(elements,"PMICVREGVOTE",6,&fields);
 		aml_bytes_free(&fields);
 		return true;
 	}
 	return false;
+}
+
+static bool pep_add_vreg_vote(aml_bytes*elements,const void*fdt,int regulator,bool enable){
+	return pep_add_rail_vote(elements,fdt,regulator,enable,0,false);
+}
+
+/*
+ * A vendor consumer states what it needs of a rail in qcom,<supply>-config
+ * (minimum and maximum microvolts, load); the rail's own node only bounds
+ * it. Its idle mode is raised by the WLAN PDC, which nothing programs
+ * after handoff, so a powered device holds the rail at full power.
+ */
+static bool pep_add_supply_vote(aml_bytes*elements,const void*fdt,int consumer,const char*supply,int regulator,bool enable){
+	char config[64];
+	const char*name=acpi_dt_property_name(fdt,consumer,supply);
+	size_t length=name?strlen(name):0;
+	const uint32_t*cells;
+	if(length>7&&length-7+14<sizeof(config)){
+		snprintf(config,sizeof(config),"qcom,%.*s-config",(int)(length-7),name);
+		if((cells=fdt_getprop(fdt,consumer,config,NULL)))
+			return pep_add_rail_vote(elements,fdt,regulator,enable,fdt32_to_cpu(cells[0]),true);
+	}
+	return pep_add_vreg_vote(elements,fdt,regulator,enable);
 }
 
 static void pep_add_clock_vote(aml_bytes*elements,uint32_t clock,bool enable){
@@ -462,6 +481,8 @@ static bool pep_supply_shared(const void*fdt,int supply,int consumer){
 	if(!phandle)return false;
 	for(int node=fdt_next_node(fdt,-1,NULL);node>=0;node=fdt_next_node(fdt,node,NULL)){
 		if(node==consumer||!acpi_dt_is_enabled(fdt,node))continue;
+		/* The over-current notifier names every rail to watch it, and draws from none. */
+		if(!fdt_node_check_compatible(fdt,node,PEP_OCP_NOTIFIER))continue;
 		fdt_for_each_property_offset(property,fdt,node){
 			const uint32_t*value=fdt_getprop_by_offset(fdt,property,&name,&length);
 			if(!value||!name||length!=(int)sizeof(uint32_t)||!pep_is_supply(name))continue;
@@ -512,8 +533,13 @@ static bool pep_add_board_device(aml_bytes*device,const void*fdt,const pep_board
 	int node=acpi_dt_find_compatible(fdt,board->compatible);
 	if(node<0||!acpi_dt_is_enabled(fdt,node)||board->supply_count>PEP_BOARD_MAX_SUPPLIES)return false;
 	for(size_t i=0;i<board->supply_count;i++){
-		const uint32_t*phandle=fdt_getprop(fdt,node,board->supplies[i],NULL);
+		const uint32_t*phandle=acpi_dt_getprop(fdt,node,board->supplies[i],NULL);
 		supplies[i]=phandle?acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(phandle[0])):-1;
+		/* A vendor binding may leave a rail to another device, a TDDI's to its panel. */
+		if(!phandle){
+			acpi_dt_info("%s names no %s; its power is not managed here",board->compatible,board->supplies[i]);
+			return false;
+		}
 		if(supplies[i]<0){
 			acpi_dt_warn("%s has no %s",board->compatible,board->supplies[i]);
 			return false;
@@ -522,7 +548,7 @@ static bool pep_add_board_device(aml_bytes*device,const void*fdt,const pep_board
 	pep_dstate(&on,0);
 	pep_dstate(&off,3);
 	for(size_t i=0;i<board->supply_count;i++){
-		if(!pep_add_vreg_vote(&on,fdt,supplies[i],true)){
+		if(!pep_add_supply_vote(&on,fdt,node,board->supplies[i],supplies[i],true)){
 			acpi_dt_warn("%s supply %s is not a PEP-nameable LDO",board->compatible,board->supplies[i]);
 			aml_bytes_free(&on);
 			aml_bytes_free(&off);
@@ -547,7 +573,7 @@ static bool pep_add_board_device(aml_bytes*device,const void*fdt,const pep_board
 			);
 			continue;
 		}
-		if(pep_add_vreg_vote(&off,fdt,supplies[i-1],false))off_count++;
+		if(pep_add_supply_vote(&off,fdt,node,board->supplies[i-1],supplies[i-1],false))off_count++;
 	}
 	pep_add_device_entry(device,board->method,board->path,&on,on_count,&off,off_count);
 	aml_bytes_free(&on);
@@ -588,7 +614,7 @@ static void pep_add_bus_vote(aml_bytes*elements,const char*master,const char*sla
 static bool pep_add_tlmm_output(aml_bytes*elements,const void*fdt,int node,const char*property){
 	aml_bytes fields;
 	int length;
-	const uint32_t*cells=fdt_getprop(fdt,node,property,&length);
+	const uint32_t*cells=acpi_dt_getprop(fdt,node,property,&length);
 	if(!cells||length<(int)(3*sizeof(uint32_t)))return false;
 	int controller=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(cells[0]));
 	if(controller<0||!acpi_dt_compatible_contains(fdt,controller,"-tlmm"))return false;
@@ -618,6 +644,17 @@ static size_t pep_add_node_supplies(aml_bytes*elements,const void*fdt,int node){
 	return count;
 }
 
+static size_t pep_add_listed_supplies(aml_bytes*elements,const void*fdt,int node,const char*const*names,size_t count){
+	size_t added=0;
+	for(size_t i=0;i<count;i++){
+		const uint32_t*phandle=acpi_dt_getprop(fdt,node,names[i],NULL);
+		int regulator=phandle?acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(phandle[0])):-1;
+		if(regulator>=0&&pep_add_supply_vote(elements,fdt,node,names[i],regulator,true))added++;
+		else acpi_dt_warn("%s %s is not a PEP-nameable regulator",fdt_get_name(fdt,node,NULL),names[i]);
+	}
+	return added;
+}
+
 static bool pep_add_pcie_device(aml_bytes*device,const void*fdt){
 	aml_bytes on,off,fields;
 	size_t on_count=0;
@@ -630,7 +667,7 @@ static bool pep_add_pcie_device(aml_bytes*device,const void*fdt){
 	pep_dstate(&on,0);
 	if(phy>=0)on_count+=pep_add_node_supplies(&on,fdt,phy);
 	if(pmu>=0){
-		on_count+=pep_add_node_supplies(&on,fdt,pmu);
+		on_count+=pep_add_listed_supplies(&on,fdt,pmu,pep_wcn_supplies,ARRAY_SIZE(pep_wcn_supplies));
 		uint32_t clock=pep_rf_clock(fdt,pmu);
 		if(clock){
 			pep_add_clock_vote(&on,clock,true);
@@ -787,7 +824,7 @@ static void pep_begin(aml_bytes*scope,acpi_dt_context*context){
 static void pep_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes body;
 	if(!context->topology.core_count)return;
-	int node=fdt_node_offset_by_compatible(context->fdt,-1,PEP_IPCC_COMPATIBLE);
+	int node=acpi_dt_next_compatible(context->fdt,-1,PEP_IPCC_COMPATIBLE);
 	if(node<0)return;
 	const char*path=acpi_namespace_lookup(&context->namespace,node);
 	if(!path)return;

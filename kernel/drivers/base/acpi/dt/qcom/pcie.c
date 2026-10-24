@@ -29,6 +29,7 @@
 #define PCIE_QPPX_HID "QCOMF117"
 #define PCIE_QPPX_ENDPOINT "pci17cb,"
 #define PCIE_QPPX_PERST "reset-gpios"
+#define PCIE_QPPX_VENDOR_PERST "perst-gpio"
 #define PCIE_QPPX_STA_PRESENT 0x0f
 #define PCIE_QPPX_POWER_NAME "P0RR"
 #define PCIE_QPPX_POWER_PATH "\\_SB.P0RR"
@@ -42,6 +43,24 @@ static const char*const pcie_wcn_compatibles[]={
 	"qcom,wcn7860-pmu",
 	"qcom,wcn7850-pmu",
 };
+
+/* The vendor binding's names for the windows and legacy interrupts. */
+static const struct{
+	const char*name;
+	const char*vendor;
+}pcie_reg_names[]={
+	{"dbi","dm_core"},
+	{"config","conf"},
+};
+
+static const char*const pcie_vendor_intx[]={"int_a","int_b","int_c","int_d"};
+
+static int pcie_reg(const void*fdt,int node,const char*name,uint64_t*base,uint64_t*size){
+	if(!acpi_dt_get_reg_by_name(fdt,node,name,base,size))return 0;
+	for(size_t i=0;i<ARRAY_SIZE(pcie_reg_names);i++)
+		if(!strcmp(pcie_reg_names[i].name,name))return acpi_dt_get_reg_by_name(fdt,node,pcie_reg_names[i].vendor,base,size);
+	return ENOENT;
+}
 
 static uint32_t pcie_eisa_id(const char*id){
 	uint32_t vendor=0,product=0;
@@ -125,11 +144,26 @@ static void pcie_routing_table(aml_bytes*device,const acpi_dt_context*context,in
 	size_t count=0;
 	int length,step=0;
 	const uint32_t*map=fdt_getprop(fdt,node,"interrupt-map",&length);
-	if(!map)return;
+	aml_bytes_init(&entries);
+	if(!map){
+		/* The vendor binding names INTA..INTD among the bridge's own interrupts, the same for every device. */
+		for(size_t pin=0;pin<ARRAY_SIZE(pcie_vendor_intx);pin++){
+			int index=fdt_stringlist_search(fdt,node,"interrupt-names",pcie_vendor_intx[pin]);
+			if(index<0||acpi_dt_get_interrupt(fdt,node,(size_t)index,&gsi,NULL))continue;
+			aml_bytes_init(&entry);
+			aml_gen_integer(&entry,PCIE_PRT_ALL_FUNCTIONS);
+			aml_gen_integer(&entry,pin);
+			aml_gen_integer(&entry,0);
+			aml_gen_integer(&entry,gsi);
+			aml_gen_package(&entries,4,&entry);
+			aml_bytes_free(&entry);
+			count++;
+		}
+		length=0;
+	}
 	length/=(int)sizeof(uint32_t);
 	const uint32_t*mask=fdt_getprop(fdt,node,"interrupt-map-mask",NULL);
 	if(mask)device_mask=fdt32_to_cpu(mask[0]);
-	aml_bytes_init(&entries);
 	for(int cursor=0;cursor<length;cursor+=step){
 		if(cursor+PCIE_RANGE_CHILD_CELLS+1+1>length)break;
 		int controller=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(map[cursor+PCIE_RANGE_CHILD_CELLS+1]));
@@ -180,21 +214,33 @@ static size_t pcie_firmware_bridges(const acpi_dt_context*context,acpi_dt_pcie_r
 
 static bool pcie_qcppx_layout(const void*fdt,int node,uint64_t*dbi){
 	uint64_t config,config_size,base,size;
-	if(acpi_dt_get_reg_by_name(fdt,node,"config",&config,&config_size))return false;
-	if(acpi_dt_get_reg_by_name(fdt,node,"dbi",&base,&size))return false;
+	if(pcie_reg(fdt,node,"config",&config,&config_size))return false;
+	if(pcie_reg(fdt,node,"dbi",&base,&size))return false;
 	if(config_size!=PCIE_BYTES_PER_BUS||config!=base+PCIE_BYTES_PER_BUS)return false;
 	*dbi=base;
 	return true;
 }
 
+/* The vendor binding leaves the endpoint bare and names the bridge from the WLAN node, by its cell-index. */
+static bool pcie_vendor_wlan(const void*fdt,int bridge){
+	uint64_t index,root;
+	if(acpi_dt_get_integer(fdt,bridge,"cell-index",&index))return false;
+	for(int node=fdt_next_node(fdt,-1,NULL);node>=0;node=fdt_next_node(fdt,node,NULL))
+		if(fdt_getprop(fdt,node,"qcom,wlan",NULL)&&acpi_dt_is_enabled(fdt,node)&&
+			!acpi_dt_get_integer(fdt,node,"qcom,wlan-rc-num",&root)&&root==index)return true;
+	return false;
+}
+
 int pcie_qcppx_root_port(const void*fdt,int bridge){
 	int port,endpoint;
+	bool vendor=pcie_vendor_wlan(fdt,bridge);
 	fdt_for_each_subnode(port,fdt,bridge){
 		if(!acpi_dt_is_enabled(fdt,port))continue;
 		fdt_for_each_subnode(endpoint,fdt,port){
 			if(!acpi_dt_is_enabled(fdt,endpoint))continue;
 			const char*compatible=fdt_getprop(fdt,endpoint,"compatible",NULL);
 			if(compatible&&!strncmp(compatible,PCIE_QPPX_ENDPOINT,strlen(PCIE_QPPX_ENDPOINT)))return port;
+			if(vendor&&!compatible)return port;
 		}
 	}
 	return -1;
@@ -230,7 +276,7 @@ static void pcie_bridge_from_tree(const void*fdt,size_t ordinal,acpi_dt_pcie_bri
 		bridge->first_bus=fdt32_to_cpu(bus_range[0]);
 		bridge->last_bus=fdt32_to_cpu(bus_range[1]);
 	}
-	if(acpi_dt_get_reg_by_name(fdt,node,"config",&base,&size))return;
+	if(pcie_reg(fdt,node,"config",&base,&size))return;
 	if(pcie_qcppx_bridge(fdt)==node&&pcie_qcppx_layout(fdt,node,&base)){
 		bridge->ecam=base;
 		bridge->last_bus=bridge->first_bus+1;
@@ -255,8 +301,9 @@ static void pcie_bridge_from_tree(const void*fdt,size_t ordinal,acpi_dt_pcie_bri
 static void pcie_resolve(const acpi_dt_context*context,acpi_dt_pcie*pcie){
 	const void*fdt=context->fdt;
 	acpi_dt_pcie_root roots[ACPI_PCIE_MAX];
-	size_t count=pcie_firmware_bridges(context,roots);
 	int qcppx=pcie_qcppx_bridge(fdt);
+	/* A bridge QPPX owns is described from the tree; firmware is asked only about the others. */
+	size_t count=pcie->count==1&&pcie->entries[0].node==qcppx?0:pcie_firmware_bridges(context,roots);
 	for(size_t i=0;i<pcie->count;i++){
 		acpi_dt_pcie_bridge*bridge=&pcie->entries[i];
 		/* The next OS's QPPX owns this bridge whoever trained its link, as
@@ -429,10 +476,11 @@ static void pcie_write_qcppx(aml_bytes*scope,const acpi_dt_context*context,const
 	aml_bytes device,resources,element,valid;
 	const uint32_t*cells=NULL;
 	const char*controller=NULL;
-	int length=0;
 	int port=pcie_qcppx_root_port(fdt,bridge->node);
-	if(port>=0)cells=fdt_getprop(fdt,port,PCIE_QPPX_PERST,&length);
-	if(cells&&length>=(int)(3*sizeof(uint32_t))){
+	if(port>=0)cells=acpi_dt_gpio_cells(fdt,port,PCIE_QPPX_PERST,NULL);
+	/* The vendor binding keeps PERST on the bridge. */
+	if(!cells)cells=acpi_dt_gpio_cells(fdt,bridge->node,PCIE_QPPX_PERST,PCIE_QPPX_VENDOR_PERST);
+	if(cells){
 		int gpio=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(cells[0]));
 		if(gpio>=0)controller=acpi_namespace_lookup(&context->namespace,gpio);
 	}

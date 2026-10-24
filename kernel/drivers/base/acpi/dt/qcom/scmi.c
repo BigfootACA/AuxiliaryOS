@@ -32,9 +32,26 @@ static void scmi_add_plain(aml_bytes*scope,acpi_dt_context*context,int node,cons
 	aml_bytes_free(&resources);
 }
 
+static bool scmi_mailbox_published;
+
+static void scmi_mailbox_begin(aml_bytes*scope,acpi_dt_context*context){
+	scmi_mailbox_published=false;
+}
+
+/* The mailbox the SCMI channel names; a vendor tree lists other CPUCP mailboxes beside it. */
+static bool scmi_names_mailbox(const void*fdt,int node){
+	int length,scmi=acpi_dt_find_compatible(fdt,"arm,scmi");
+	const uint32_t*mboxes=scmi>=0?fdt_getprop(fdt,scmi,"mboxes",&length):NULL;
+	uint32_t phandle=fdt_get_phandle(fdt,node);
+	if(!mboxes)return true;
+	for(int i=0;i<length/(int)sizeof(uint32_t);i++)if(fdt32_to_cpu(mboxes[i])==phandle)return true;
+	return false;
+}
+
 static void scmi_mailbox_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
-	if(index)return;
+	if(scmi_mailbox_published||!scmi_names_mailbox(context->fdt,node))return;
 	scmi_add_plain(scope,context,node,SCMI_MAILBOX_NAME);
+	scmi_mailbox_published=true;
 }
 
 static void scmi_shmem_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
@@ -79,6 +96,7 @@ static const char*const scmi_shmem_compatible[]={SCMI_SHMEM_COMPATIBLE,NULL};
 const acpi_dt_driver acpi_dt_driver_scmi_mailbox={
 	.name="SCMI mailbox",
 	.compatible=scmi_mailbox_compatible,
+	.begin=scmi_mailbox_begin,
 	.add=scmi_mailbox_add,
 };
 

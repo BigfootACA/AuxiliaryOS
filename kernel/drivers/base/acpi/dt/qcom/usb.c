@@ -2,6 +2,7 @@
 /* DWC3 USB controllers: role-switch (URSn) or host-only xHCI (XHCn). */
 
 #include"../acpi-dt.h"
+#include<stdio.h>
 
 #define USB_ROLE_SWITCH_HID "QCOM0D8B"
 #define USB_ROLE_SWITCH_CID "PNP0CA1"
@@ -9,6 +10,9 @@
 #define USB_XHCI_HID "PNP0D10"
 #define USB_HOST_NAME "USB0"
 #define USB_FUNCTION_NAME "UFN0"
+#define USB_CORE_INTERRUPT "dwc_usb3"
+#define USB_VENDOR_GLUE "qcom,dwc-usb3-msm"
+#define USB_VENDOR_GLUE_WINDOW "core_base"
 #define USB_HUB_NAME "RHUB"
 #define USB_PORT_NAME "PRT1"
 #define USB_S0_WAKE_D3HOT 3
@@ -324,19 +328,77 @@ static void usb_add_role_methods(aml_bytes*device,bool function_role){
 	aml_bytes_free(&body);
 }
 
-/* All but the first are wake sources; host interrupts from the fourth on are edge. */
+/* The vendor glue around the controller, which holds the wrapper's registers and its PHY interrupts. */
+static int usb_glue(const void*fdt,int node){
+	int parent=acpi_dt_parent(fdt,node);
+	return parent>=0&&!fdt_node_check_compatible(fdt,parent,USB_VENDOR_GLUE)?parent:-1;
+}
+
+/* An interrupt by name on the controller, else on its glue, where the vendor binding suffixes it _irq. */
+static bool usb_named_interrupt(const void*fdt,int node,int glue,const char*name,uint32_t*gsi){
+	char vendor[32];
+	int index=fdt_stringlist_search(fdt,node,"interrupt-names",name);
+	if(index>=0)return !acpi_dt_get_interrupt(fdt,node,(size_t)index,gsi,NULL);
+	/* The vendor controller names none of its own; its one interrupt is the core's. */
+	if(!strcmp(name,USB_CORE_INTERRUPT)&&!fdt_getprop(fdt,node,"interrupt-names",NULL))return !acpi_dt_get_interrupt(fdt,node,0,gsi,NULL);
+	if(glue<0)return false;
+	snprintf(vendor,sizeof(vendor),"%s_irq",name);
+	if((index=fdt_stringlist_search(fdt,glue,"interrupt-names",name))<0)index=fdt_stringlist_search(fdt,glue,"interrupt-names",vendor);
+	return index>=0&&!acpi_dt_get_interrupt(fdt,glue,(size_t)index,gsi,NULL);
+}
+
+/*
+ * The core, the power event, then the PHY wake lines; all but the core are
+ * wake sources and the DP, DM and SS PHY lines are edge. The function role
+ * takes the first two.
+ */
 static int usb_add_role_interrupts(aml_bytes*resources,const void*fdt,int node,bool function_role){
+	static const struct{
+		const char*name;
+		bool edge;
+	}named[]={
+		{USB_CORE_INTERRUPT,false},
+		{"pwr_event",false},
+		{"hs_phy_irq",false},
+		{"dp_hs_phy_irq",true},
+		{"dm_hs_phy_irq",true},
+		{"ss_phy_irq",true},
+	};
 	size_t count=0,limit=function_role?2:16;
-	for(size_t i=0;i<limit;i++){
-		uint32_t gsi;
-		if(acpi_dt_get_interrupt(fdt,node,i,&gsi,NULL))break;
+	int glue=usb_glue(fdt,node);
+	uint32_t gsi;
+	if(!fdt_getprop(fdt,node,"interrupt-names",NULL)&&glue<0){
+		for(size_t i=0;i<limit;i++){
+			if(acpi_dt_get_interrupt(fdt,node,i,&gsi,NULL))break;
+			uint8_t flags=AML_RD_INT_CONSUMER|AML_RD_INT_SHARED;
+			if(i)flags|=AML_RD_INT_WAKE_CAPABLE;
+			if(!function_role&&i>=3)flags|=AML_RD_INT_EDGE;
+			aml_gen_rd_interrupt(resources,flags,&gsi,1);
+			count++;
+		}
+		return count?0:ENOENT;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(named)&&i<limit;i++){
 		uint8_t flags=AML_RD_INT_CONSUMER|AML_RD_INT_SHARED;
+		if(!usb_named_interrupt(fdt,node,glue,named[i].name,&gsi))continue;
 		if(i)flags|=AML_RD_INT_WAKE_CAPABLE;
-		if(!function_role&&i>=3)flags|=AML_RD_INT_EDGE;
+		if(!function_role&&named[i].edge)flags|=AML_RD_INT_EDGE;
 		aml_gen_rd_interrupt(resources,flags,&gsi,1);
 		count++;
 	}
 	return count?0:ENOENT;
+}
+
+/* Behind a vendor glue the controller's own window stops short of the wrapper registers the glue maps. */
+static int usb_add_registers(aml_bytes*resources,const void*fdt,int node){
+	uint64_t base,size,core;
+	int glue=usb_glue(fdt,node);
+	if(glue>=0&&!acpi_dt_get_reg_by_name(fdt,glue,USB_VENDOR_GLUE_WINDOW,&base,&size)&&!acpi_dt_get_reg(fdt,node,0,&core,NULL)&&
+		core>=base&&base+size<=UINT32_MAX){
+		aml_gen_rd_memory32_fixed(resources,true,(uint32_t)base,(uint32_t)size);
+		return 0;
+	}
+	return dsdt_add_registers(resources,fdt,node);
 }
 
 static void usb_add_role(aml_bytes*device,const char*name,uint64_t address,bool function_role,const aml_bytes*interrupts){
@@ -355,7 +417,7 @@ static void usb_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	aml_bytes device,registers,host_interrupts,function_interrupts;
 	char name[5];
 	aml_bytes_init(&registers);
-	if(dsdt_add_registers(&registers,context->fdt,node)){
+	if(usb_add_registers(&registers,context->fdt,node)){
 		acpi_dt_error("%s has no register window; not published",fdt_get_name(context->fdt,node,NULL));
 		aml_bytes_free(&registers);
 		return;

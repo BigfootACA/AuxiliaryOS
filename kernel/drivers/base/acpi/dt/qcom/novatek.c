@@ -15,9 +15,8 @@ static const char*const novatek_compatible[]={"novatek,nt36532",NULL};
 static const char*const novatek_supplies[]={"vddio-supply"};
 
 static bool novatek_add_strap(aml_bytes*resources,acpi_dt_context*context,int node,const char**gpio_path){
-	int length;
-	const uint32_t*cells=fdt_getprop(context->fdt,node,"lcd-id-gpios",&length);
-	if(!cells||length!=(int)(3*sizeof(uint32_t)))return false;
+	const uint32_t*cells=acpi_dt_gpio_cells(context->fdt,node,"lcd-id-gpios","novatek,lcd_id-gpio");
+	if(!cells)return false;
 	int controller=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(cells[0]));
 	*gpio_path=controller>=0?acpi_namespace_lookup(&context->namespace,controller):NULL;
 	uint32_t pin=fdt32_to_cpu(cells[1]);
@@ -31,12 +30,19 @@ static bool novatek_add_interrupt(aml_bytes*resources,acpi_dt_context*context,in
 	int length;
 	const uint32_t*parent=fdt_getprop(context->fdt,node,"interrupt-parent",&length);
 	const uint32_t*cells=fdt_getprop(context->fdt,node,"interrupts",&length);
-	if(!parent||!cells||length!=(int)(2*sizeof(uint32_t)))return false;
+	const uint32_t*line=acpi_dt_gpio_cells(context->fdt,node,"irq-gpios","novatek,irq-gpio");
+	uint32_t type;
+	if(parent&&cells&&length==(int)(2*sizeof(uint32_t)))type=fdt32_to_cpu(cells[1]);
+	else if(line){
+		/* The vendor binding names the line as a GPIO; its driver takes the rising edge. */
+		parent=line,cells=line+1;
+		type=NOVATEK_DT_IRQ_RISING;
+	}else return false;
 	int controller=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(parent[0]));
 	const char*controller_path=controller>=0?acpi_namespace_lookup(&context->namespace,controller):NULL;
 	uint32_t pin=fdt32_to_cpu(cells[0]);
 	if(!controller_path||strcmp(controller_path,gpio_path)||pin>UINT16_MAX)return false;
-	switch(fdt32_to_cpu(cells[1])){
+	switch(type){
 		case NOVATEK_DT_IRQ_RISING:flags=AML_RD_GPIO_INT_EDGE;break;
 		case NOVATEK_DT_IRQ_FALLING:flags=AML_RD_GPIO_INT_EDGE|AML_RD_GPIO_INT_ACTIVE_LOW;break;
 		case NOVATEK_DT_IRQ_BOTH:flags=AML_RD_GPIO_INT_EDGE|AML_RD_GPIO_INT_ACTIVE_BOTH;break;

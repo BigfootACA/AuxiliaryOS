@@ -26,6 +26,7 @@
 #define ADCM_DEVICE_NAME "ADCM"
 #define ADCM_ADDRESS 1
 #define ADCM_APM_COMPATIBLE "qcom,q6apm-dais"
+#define ADCM_ION_COMPATIBLE "qcom,msm-audio-ion"
 #define ADSP_CHILD_METHOD "CHLD"
 
 #define AUCD_DEVICE_NAME "AUCD"
@@ -204,7 +205,7 @@ static bool aucd_wcd_resources(aml_bytes*resources,acpi_dt_context*context,int c
 static int aucd_dmic_macro(const void*fdt){
 	int macro=acpi_dt_find_compatible(fdt,AUCD_DMIC_COMPATIBLE);
 	if(macro<0||!acpi_dt_is_enabled(fdt,macro))return -1;
-	if(!fdt_getprop(fdt,macro,AUCD_DMIC_RATE_NAME,NULL))return -1;
+	if(!acpi_dt_getprop(fdt,macro,AUCD_DMIC_RATE_NAME,NULL))return -1;
 	return macro;
 }
 
@@ -252,6 +253,8 @@ static void adsp_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	size_t count;
 	if(!claimed)return;
 	node=acpi_dt_find_compatible(context->fdt,ADCM_APM_COMPATIBLE);
+	/* The vendor audio stack gives the same stream context banks to its ION heap. */
+	if(node<0||!acpi_dt_is_enabled(context->fdt,node))node=acpi_dt_find_compatible(context->fdt,ADCM_ION_COMPATIBLE);
 	if(node<0||!acpi_dt_is_enabled(context->fdt,node)){
 		acpi_dt_warn("no %s; %s not published",ADCM_APM_COMPATIBLE,ADCM_DEVICE_NAME);
 		return;

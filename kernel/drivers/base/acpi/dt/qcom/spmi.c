@@ -221,17 +221,27 @@ static int spmi_add_conf(aml_bytes*device,acpi_dt_context*context,int node,uint6
 	return 0;
 }
 
+static acpi_dt_services spmi_services;
+
+/* A vendor tree shared across boards lists PMICs this one does not fit. */
+static bool spmi_pmic_fitted(const void*fdt,int pmic){
+	if(!acpi_dt_is_enabled(fdt,pmic))return false;
+	return !spmi_services.absent||!spmi_services.absent(spmi_services.context,pmic);
+}
+
+/* Each slave id once: a vendor tree may list several PMIC variants at one. */
 static size_t spmi_collect_slave_ids(const void*fdt,int node,uint32_t*slave_ids,size_t capacity){
-	size_t count=0;
+	size_t count=0,i;
 	int child;
 	fdt_for_each_subnode(child,fdt,node){
 		const uint32_t*cell;
 		int length;
 		if(count>=capacity)break;
-		if(!acpi_dt_is_enabled(fdt,child))continue;
+		if(!spmi_pmic_fitted(fdt,child))continue;
 		cell=fdt_getprop(fdt,child,"reg",&length);
 		if(!cell||length<(int)sizeof(uint32_t))continue;
-		slave_ids[count++]=fdt32_to_cpu(*cell);
+		for(i=0;i<count&&slave_ids[i]!=fdt32_to_cpu(*cell);i++);
+		if(i==count)slave_ids[count++]=fdt32_to_cpu(*cell);
 	}
 	return count;
 }
@@ -481,6 +491,29 @@ static pm01_periph*pm01_periph_for(
 	return &periphs[(*count)++];
 }
 
+/* Pins of the PMIC GPIO blocks a vendor tree lists without gpio-ranges. */
+static const struct{
+	const char*compatible;
+	uint32_t pins;
+}pm01_gpio_pins[]={
+	{"qcom,pm8550-gpio",12},
+	{"qcom,pm8550ve-gpio",8},
+	{"qcom,pm8550vs-gpio",6},
+	{"qcom,pmd802x-gpio",4},
+	{"qcom,pmih010x-gpio",18},
+	{"qcom,pmk8550-gpio",6},
+	{"qcom,pmr735d-gpio",2},
+};
+
+static uint32_t pm01_gpio_count(const void*fdt,int node){
+	int length;
+	const uint32_t*cells=fdt_getprop(fdt,node,"gpio-ranges",&length);
+	if(cells&&length>=(int)(4*sizeof(uint32_t)))return fdt32_to_cpu(cells[3]);
+	for(size_t i=0;i<ARRAY_SIZE(pm01_gpio_pins);i++)
+		if(acpi_dt_is_compatible(fdt,node,pm01_gpio_pins[i].compatible))return pm01_gpio_pins[i].pins;
+	return 0;
+}
+
 static void pm01_collect_node(
 	const void*fdt,int node,uint32_t sid,pm01_periph*periphs,size_t*count,const uint32_t*slave_ids,size_t slave_count
 ){
@@ -489,9 +522,9 @@ static void pm01_collect_node(
 	uint64_t base;
 	int length;
 	if(acpi_dt_is_compatible(fdt,node,PM01_GPIO_COMPATIBLE)&&!acpi_dt_get_integer(fdt,node,"reg",&base)){
-		cells=fdt_getprop(fdt,node,"gpio-ranges",&length);
-		if(cells&&length>=(int)(4*sizeof(uint32_t))){
-			for(uint32_t i=0;i<fdt32_to_cpu(cells[3]);i++){
+		uint32_t pins=pm01_gpio_count(fdt,node);
+		if(pins){
+			for(uint32_t i=0;i<pins;i++){
 				entry=pm01_periph_for(periphs,count,slave_ids,slave_count,sid,(uint32_t)(base>>8)+i);
 				if(!entry)break;
 				entry->gpio=i;
@@ -522,7 +555,7 @@ static size_t pm01_collect(const void*fdt,int node,const uint32_t*slave_ids,size
 	int pmic,child,depth,length;
 	const uint32_t*reg;
 	fdt_for_each_subnode(pmic,fdt,node){
-		if(!acpi_dt_is_enabled(fdt,pmic))continue;
+		if(!spmi_pmic_fitted(fdt,pmic))continue;
 		reg=fdt_getprop(fdt,pmic,"reg",&length);
 		if(!reg||length<(int)sizeof(uint32_t))continue;
 		depth=0;
@@ -539,7 +572,7 @@ int spmi_pmic_interrupt_pin(const void*fdt,uint32_t sid,uint32_t periph,uint32_t
 	static pm01_periph periphs[PM01_MAX_PERIPHS];
 	uint32_t slave_ids[PMIC_SLOT_COUNT];
 	size_t slave_count,count;
-	int node=fdt_node_offset_by_compatible(fdt,-1,SPMI_ARBITER_COMPATIBLE);
+	int node=acpi_dt_next_compatible(fdt,-1,SPMI_ARBITER_COMPATIBLE);
 	if(node<0||irq>=PM01_PINS_PER_PERIPH)return ENOENT;
 	slave_count=spmi_collect_slave_ids(fdt,node,slave_ids,ARRAY_SIZE(slave_ids));
 	count=pm01_collect(fdt,node,slave_ids,slave_count,periphs);
@@ -815,11 +848,17 @@ static void spmi_add_pmic(aml_bytes*scope,acpi_dt_context*context,int node,const
 	aml_bytes_free(&package);
 }
 
+static void spmi_begin(aml_bytes*scope,acpi_dt_context*context){
+	spmi_services=context->services;
+}
+
 static void spmi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	aml_bytes device,resources;
 	char path[DSDT_MAX_TREE_PATH];
 	uint64_t base,size;
 	const void*fdt=context->fdt;
+	/* The debug arbiter reaches the same PMICs over another path; it is no controller of its own. */
+	if(acpi_dt_compatible_contains(fdt,node,"-debug"))return;
 	if(index){
 		acpi_dt_warn("%s is a second controller; only the first is published",fdt_get_name(fdt,node,NULL));
 		return;
@@ -860,5 +899,6 @@ static const char*const spmi_compatible[]={SPMI_ARBITER_COMPATIBLE,NULL};
 const acpi_dt_driver acpi_dt_driver_spmi={
 	.name="SPMI",
 	.compatible=spmi_compatible,
+	.begin=spmi_begin,
 	.add=spmi_add,
 };

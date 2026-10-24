@@ -14,9 +14,8 @@
 static const char*const fs19xx_compatible[]={"foursemi,fs19xx",NULL};
 
 static bool fs19xx_add_reset(aml_bytes*resources,acpi_dt_context*context,int node,const char**controller_path){
-	int length;
-	const uint32_t*cells=fdt_getprop(context->fdt,node,"reset-gpios",&length);
-	if(!cells||length!=(int)(3*sizeof(uint32_t)))return false;
+	const uint32_t*cells=acpi_dt_gpio_cells(context->fdt,node,"reset-gpios",NULL);
+	if(!cells)return false;
 	int controller=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(cells[0]));
 	if(controller<0)return false;
 	uint32_t pin=fdt32_to_cpu(cells[1]),flags=fdt32_to_cpu(cells[2]);
@@ -38,8 +37,8 @@ static void fs19xx_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes_init(&resources);
 	aml_bytes_init(&gpios);
 	for(
-		int node=fdt_node_offset_by_compatible(fdt,-1,fs19xx_compatible[0]);node>=0;
-		node=fdt_node_offset_by_compatible(fdt,node,fs19xx_compatible[0])
+		int node=acpi_dt_next_compatible(fdt,-1,fs19xx_compatible[0]);node>=0;
+		node=acpi_dt_next_compatible(fdt,node,fs19xx_compatible[0])
 	){
 		if(!acpi_dt_is_enabled(fdt,node))continue;
 		if(count>=FS19XX_MAX_AMPS)break;
