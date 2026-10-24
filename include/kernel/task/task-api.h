@@ -89,6 +89,7 @@ extern bool sched_is_enabled(void);
 extern bool sched_can_block(void);
 extern void sched_lock_acquire(void);
 extern void sched_lock_release(void);
+extern bool sched_lock_held(void);
 extern size_t sched_runnable_count(void);
 extern void sched_dump(void);
 extern bool sched_cpu_ticks(size_t index, uint64_t *ticks);
@@ -126,6 +127,8 @@ extern int wait_queue_wait_timeout(wait_queue*wq,uint64_t ms);
 extern int wait_queue_wake_one(wait_queue*wq);
 extern int wait_queue_wake(wait_queue*wq);
 extern int wait_queue_wake_all(wait_queue*wq);
+/* Also usable by diagnostics emitted while this CPU owns sched_lock. */
+extern int wait_queue_wake_all_context(wait_queue*wq);
 #endif
 
 #if defined(HAVE_cpu_context)

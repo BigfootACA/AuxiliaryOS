@@ -282,13 +282,13 @@ int main(int argc,char**argv){
 	}
 	base_environ=env;
 	started_ms=now_ms();
-	log_init();
 	setup();
 	if((r=loop_init())){
 		mgr_log(LOG_ERR,"no event loop: %s",strerror(r));
 		last_resort();
 	}
 	loop_on_signal(on_signal);
+	log_init();
 	if((r=bus_init()))mgr_log(LOG_WARN,"no IPCBUS interface: %s",strerror(r));
 	bus_hook=unit_on_change;
 	unit_on_change=on_change;

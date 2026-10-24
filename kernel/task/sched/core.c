@@ -110,11 +110,18 @@ void sched_lock_acquire(void){
 	if(sc)sc->lock_irq_flags=flags;
 	else sched_boot_irq_flags=flags;
 	spinlock_lock(&sched_lock);
+	if(sc)sc->lock_held=true;
+}
+
+bool sched_lock_held(void){
+	sched_cpu*sc=sched_cpu_get(cpu_get_current());
+	return sc&&sc->lock_held;
 }
 
 void sched_lock_release(void){
 	sched_cpu*sc=sched_cpu_get(cpu_get_current());
 	uintn_t flags=sc?sc->lock_irq_flags:sched_boot_irq_flags;
+	if(sc)sc->lock_held=false;
 	spinlock_unlock(&sched_lock);
 	irq_restore(flags);
 }

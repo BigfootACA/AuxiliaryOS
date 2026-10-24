@@ -22,6 +22,7 @@ typedef struct sched_cpu{
 	bool switching;
 	uint64_t ticks;
 	uintn_t lock_irq_flags;
+	bool lock_held;
 	bool handoff_parked;
 	size_t bound_ready;
 	/* Runs only tasks bound to it. */

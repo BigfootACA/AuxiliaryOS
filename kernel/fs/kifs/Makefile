@@ -1,10 +1,10 @@
-kifs-programs := esysmgr esysctl busctl confd efi ktools perf nettools iperf3 open \
+kifs-programs := esysmgr esysctl busctl confd logd logctl logcat efi ktools perf nettools iperf3 open \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	desktop-shell window-manager screenshot desktop-session notificationd \
 	notify-send imaged assistive terminal settings bootmenu bootmgrd \
 	system-monitor sh toolbox ldso
 kifs-libraries := libc libconf liblvgl libgui libmxml libtsm libyaml libcjson
-kifs-units := confd getty bootmgrd desktop-session network-dhcp
+kifs-units := confd logd syslog getty bootmgrd desktop-session network-dhcp
 $(O)/kernel/fs/kifs/builtin.S.o: \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-programs))) \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.so,$(kifs-libraries))) \

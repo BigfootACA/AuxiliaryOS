@@ -31,6 +31,7 @@
 #include<kernel/core/debugging.h>
 #include<kernel/time/timer.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/task/poll.h>
 #include<platform.h>
 #include "log-private.h"
 
@@ -77,6 +78,7 @@ typedef struct log_backend{
 }log_backend;
 
 static char log_ring[LOG_MAX_USAGE] cdecl_attr(aligned(LOG_REC_ALIGN));
+static wait_queue log_wait=wait_queue_initiator("kernel-log");
 /*
  * Byte offsets into an imaginary infinite log. tail is the oldest record
  * still held, head is where the next one goes, and everything below flushed
@@ -503,6 +505,15 @@ int log_read_record(uint64_t*cursor,char*buff,size_t len,size_t*reads){
 	return log_read_at(cursor,buff,len,reads,true);
 }
 
+uint32_t log_poll(struct file*fo,uint64_t cursor,poll_table*table){
+	uint32_t ready;
+	poll_wait(fo,&log_wait,table);
+	spinlock_lock(&log_lock);
+	ready=cursor<log_head?POLLIN:0;
+	spinlock_unlock(&log_lock);
+	return ready;
+}
+
 void log_feature_enable(uint64_t feature){
 	features|=feature;
 }
@@ -566,6 +577,7 @@ bool log_buffer_write(log_level level,const char*str,size_t len){
 	memcpy(r->string,str,len);
 	r->string[len]=0;
 	spinlock_unlock(&log_lock);
+	if(sched_is_enabled())wait_queue_wake_all_context(&log_wait);
 	return true;
 }
 

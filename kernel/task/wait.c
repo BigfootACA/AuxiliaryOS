@@ -155,6 +155,14 @@ int wait_queue_wake_all(wait_queue*wq){
 	return woken;
 }
 
+int wait_queue_wake_all_context(wait_queue*wq){
+	int woken;
+	if(!sched_lock_held())return wait_queue_wake_all(wq);
+	woken=wait_queue_wake_all_locked(wq);
+	wait_queue_wake_notify(woken);
+	return woken;
+}
+
 int wait_queue_prepare_many_exclusive(
 	wait_queue_entry*entries,wait_queue*const*queues,
 	const bool*exclusive,size_t count,uint64_t timeout_ms,bool timed

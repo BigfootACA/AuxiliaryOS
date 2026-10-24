@@ -89,7 +89,7 @@ extern int user_groups(const char*user,gid_t primary,gid_t*groups,size_t cap,siz
 extern int signal_number(const char*name);
 extern const char*signal_name(int sig);
 
-// log.c: to the kernel log, and the console while it is early
+// log.c: bounded logging over IPCBUS
 #define LOG_ERR    3
 #define LOG_WARN   4
 #define LOG_NOTICE 5
@@ -97,8 +97,7 @@ extern const char*signal_name(int sig);
 #define LOG_DEBUG  7
 extern void mgr_log(int level,const char*fmt,...) __attribute__((format(printf,2,3)));
 extern void log_init(void);
-// a line a service wrote, as its own record in the kernel log
-extern void log_service_line(const char*unit,pid_t pid,const char*line,size_t len);
+extern int log_service_streams(const char*unit,int*fds);
 
 /* --------------------------------------------------------------- the loop */
 

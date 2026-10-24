@@ -1,0 +1,9 @@
+name: syslog
+type: socket
+description: Legacy syslog datagrams
+wanted-by: [base]
+before: [logd]
+socket:
+  service: logd
+  listen: unix-dgram:///dev/log
+  mode: "0666"

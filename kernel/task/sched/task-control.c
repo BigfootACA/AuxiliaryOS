@@ -82,6 +82,7 @@ void schedule(void){
 	/* Keep this CPU identity stable until arch_task_switch changes stacks. */
 	sc->lock_irq_flags=switch_irq_flags;
 	spinlock_lock(&sched_lock);
+	sc->lock_held=true;
 	next=sched_pick_locked();
 	if(!next){
 		// nothing else wants the cpu
@@ -121,6 +122,7 @@ void schedule(void){
 	sc->next=next;
 	sc->switching=true;
 	/* IRQs stay masked until arch_task_switch saves prev's real state. */
+	sc->lock_held=false;
 	spinlock_unlock(&sched_lock);
 	if(idle_dispatch)__atomic_store_n(
 		&sched_idle_dispatching,false,__ATOMIC_RELEASE

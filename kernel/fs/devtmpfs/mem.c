@@ -28,6 +28,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/crypt/hwrng.h>
+#include<kernel/task/poll.h>
 #include<platform.h>
 
 typedef enum memdev_kind{
@@ -174,7 +175,12 @@ static const file_operations simple_ops={
 	.get_pos=simple_get_pos,
 };
 
+static uint32_t kmsg_poll(file*fo,poll_table*table){
+	return log_poll(fo,(uint64_t)fo->pos,table);
+}
+
 static const file_operations kmsg_ops={
+	.poll=kmsg_poll,
 	.read=simple_read,
 	.read_user=kmsg_read_user,
 	.write=simple_write,

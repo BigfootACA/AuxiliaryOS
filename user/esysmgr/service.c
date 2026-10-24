@@ -7,7 +7,7 @@
  *     startup-pipe: bool                    ready once it writes "OK\n" to
  *                                           the descriptor ESYSMGR_STARTUP_FD
  *     console: null | log | path | /a/path  where its output goes; log is
- *                                           the kernel log, path the console
+ *                                           logd, path the console
  *     environs: {NAME: value}
  *     working-directory: /path              its user's home otherwise
  *     umask: 022
@@ -132,10 +132,7 @@ typedef struct service{
 	watch*ready_w;
 	char ready_buf[8];
 	size_t ready_len;
-	int log_read,log_write;
-	watch*log_w;
-	char log_buf[512];
-	size_t log_len;
+	int log_write[2];
 	mgr_timer kill_timer;
 	// while what is left is told to go, telling what forked as it was, once each
 	mgr_timer term_timer;
@@ -276,7 +273,7 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 	if(!(s=calloc(1,sizeof(*s))))return ENOMEM;
 	u->data=s;
 	s->stage=ST_NONE;
-	s->ready_fd=s->log_read=s->log_write=-1;
+	s->ready_fd=s->log_write[0]=s->log_write[1]=-1;
 	s->stage_exec_fd=s->main_exec_fd=-1;
 	s->main_status=-1;
 	s->kill_timer.ctx=u;
@@ -429,7 +426,8 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 			e=errno;
 			goto fail;
 		}
-		if(s->console==CON_LOG&&s->log_write>=0&&(s->log_write=fcntl(s->log_write,F_DUPFD_CLOEXEC,base))<0){
+		for(unsigned i=0;i<2;i++)if(s->console==CON_LOG&&s->log_write[i]>=0&&
+			(s->log_write[i]=fcntl(s->log_write[i],F_DUPFD_CLOEXEC,base))<0){
 			e=errno;
 			goto fail;
 		}
@@ -451,9 +449,9 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 		goto fail;
 	}
 	dup2(fd,0);
-	if(s->console==CON_LOG&&s->log_write>=0){
-		dup2(s->log_write,1);
-		dup2(s->log_write,2);
+	if(s->console==CON_LOG&&s->log_write[0]>=0&&s->log_write[1]>=0){
+		dup2(s->log_write[0],1);
+		dup2(s->log_write[1],2);
 	}else{
 		dup2(fd,1);
 		dup2(fd,2);
@@ -546,6 +544,7 @@ static int spawn(unit*u,int stage,bool main){
 	service*s=SVC(u);
 	svc_action*a=s->actions[stage];
 	int err[2],ready[2]={-1,-1},*fds=NULL,nfds=0,conn=-1,e=0;
+	int output[2]={-1,-1};
 	pid_t pid=-1;
 	if(main&&(e=socket_handover(u,&fds,&nfds,&conn))){
 		unit_set_reason(u,"cannot gather its sockets: %s",strerror(e));
@@ -563,6 +562,10 @@ static int spawn(unit*u,int stage,bool main){
 	}
 	// read until there is no more, by init, which never waits on it; the service's end blocks as it should
 	if(ready[0]>=0)(void)fcntl(ready[0],F_SETFL,O_NONBLOCK);
+	if(s->console==CON_LOG){
+		if(log_service_streams(u->name,output)==0)
+			s->log_write[0]=output[0],s->log_write[1]=output[1];
+	}
 	if((pid=fork())<0){
 		e=errno;
 	}else if(!pid){
@@ -570,6 +573,8 @@ static int spawn(unit*u,int stage,bool main){
 		if(ready[0]>=0)close(ready[0]);
 		child_run(u,s,a,err[1],fds,nfds,ready[1]);
 	}
+	for(unsigned i=0;i<2;i++)if(output[i]>=0)close(output[i]);
+	s->log_write[0]=s->log_write[1]=-1;
 	close(err[1]);
 	if(conn>=0)close(conn);
 	conn=-1;
@@ -635,21 +640,6 @@ static void close_ready(service*s){
 	s->ready_fd=-1;
 }
 
-static void drain_log(unit*u,unsigned reads);
-
-static void close_log(unit*u,service*s){
-	// what is in the pipe still, read before it goes: more than a pipe holds, so all of it
-	if(s->log_read>=0)drain_log(u,256);
-	// what it wrote last, without its newline
-	if(s->log_len)log_service_line(u->name,s->main_pid,s->log_buf,s->log_len);
-	s->log_len=0;
-	unwatch(s->log_w);
-	s->log_w=NULL;
-	if(s->log_read>=0)close(s->log_read);
-	if(s->log_write>=0)close(s->log_write);
-	s->log_read=s->log_write=-1;
-}
-
 static void fail_start(unit*u){
 	service*s=SVC(u);
 	s->outcome=RES_FAILED;
@@ -692,33 +682,6 @@ static void on_ready(void*ctx,uint32_t ev){
 	unit_set_reason(u,s->ready_len?"it said it was ready with something else than OK":
 		"it closed its startup pipe without saying it was ready");
 	fail_start(u);
-}
-
-// what the service wrote, a line at a time to the log, reads times at most
-static void drain_log(unit*u,unsigned reads){
-	service*s=SVC(u);
-	ssize_t n;
-	while(reads--&&(n=read(s->log_read,s->log_buf+s->log_len,sizeof(s->log_buf)-s->log_len))>0){
-		size_t start=0;
-		s->log_len+=(size_t)n;
-		for(size_t i=0;i<s->log_len;i++)if(s->log_buf[i]=='\n'){
-			log_service_line(u->name,s->main_pid,s->log_buf+start,i-start);
-			start=i+1;
-		}
-		// a line too long for the buffer goes as it is
-		if(!start&&s->log_len==sizeof(s->log_buf)){
-			log_service_line(u->name,s->main_pid,s->log_buf,s->log_len);
-			start=s->log_len;
-		}
-		memmove(s->log_buf,s->log_buf+start,s->log_len-start);
-		s->log_len-=start;
-	}
-}
-
-static void on_log(void*ctx,uint32_t ev){
-	(void)ev;
-	// so much at a time: one writing faster than this reads would else keep the loop here for good
-	drain_log(ctx,16);
 }
 
 static void start_main(unit*u){
@@ -932,7 +895,6 @@ static void stop_finish(unit*u){
 	timer_cancel(&s->kill_timer);
 	timer_cancel(&s->term_timer);
 	close_ready(s);
-	close_log(u,s);
 	cgroup_close(s->cg);
 	s->cg=NULL;
 	s->stage=ST_NONE;
@@ -1087,7 +1049,6 @@ static void on_child(void*ctx,pid_t pid,int status){
 
 static int service_start(unit*u){
 	service*s=SVC(u);
-	int fds[2];
 	s->outcome=RES_NONE;
 	s->stopping=false;
 	s->stop_sent=false;
@@ -1101,14 +1062,6 @@ static int service_start(unit*u){
 	if(!(s->cg=cgroup_open(u->name,on_empty,u)))mgr_log(LOG_WARN,"%s: runs without a control group",u->name);
 	// what an earlier run left behind does not belong to this one
 	else if(cgroup_populated(s->cg))(void)cgroup_kill_all(s->cg);
-	if(s->console==CON_LOG&&pipe2(fds,O_CLOEXEC|O_NONBLOCK)==0){
-		s->log_read=fds[0];
-		s->log_write=fds[1];
-		// the write end blocks, as a pipe to a slow reader should
-		fcntl(s->log_write,F_SETFL,0);
-		s->log_len=0;
-		s->log_w=watch_fd(s->log_read,EPOLLIN,on_log,u);
-	}
 	if(s->actions[ST_START_PRE]){
 		if(!run_stage(u,ST_START_PRE)){
 			fail_start(u);

@@ -7,6 +7,7 @@
  *     listen: endpoint | [endpoint, ...]    (required) any of
  *         unix:///a/path                    a path in the file system
  *         unix://@name                      an abstract name
+ *         unix-dgram:///a/path              Unix datagrams with credentials
  *         tcp://1.2.3.4:80                  IPv4
  *         tcp://[::1]:80                    IPv6, and an address of * is
  *                                           every one, IPv4 and IPv6
@@ -69,6 +70,7 @@
 
 typedef enum listen_type{
 	LISTEN_UNIX,
+	LISTEN_UNIX_DGRAM,
 	LISTEN_TCP,
 	LISTEN_UDP,
 }listen_type;
@@ -192,9 +194,10 @@ static bool parse_network(const char*text,endpoint*e){
 
 static bool parse_endpoint(const char*text,endpoint*e){
 	struct sockaddr_un sa;
-	if(!strncmp(text,"unix://",7)){
-		const char*path=text+7;
-		e->type=LISTEN_UNIX;
+	if(!strncmp(text,"unix://",7)||!strncmp(text,"unix-dgram://",13)){
+		bool dgram=!strncmp(text,"unix-dgram://",13);
+		const char*path=text+(dgram?13:7);
+		e->type=dgram?LISTEN_UNIX_DGRAM:LISTEN_UNIX;
 		e->family=AF_UNIX;
 		if(path[0]!='/'&&!(path[0]=='@'&&path[1]))return false;
 		if(strlen(path)>=sizeof(sa.sun_path))return false;
@@ -267,11 +270,12 @@ static int sock_parse(unit*u,const cfg*c,char*error,size_t len){
 	if(!s->nlisten)FAIL("%s: a socket needs somewhere to listen",u->name);
 	if(s->user||s->group||s->mode!=0666){
 		bool path=false;
-		for(size_t i=0;i<s->nlisten;i++)path=path||(s->listen[i].type==LISTEN_UNIX&&s->listen[i].address[0]=='/');
+		for(size_t i=0;i<s->nlisten;i++)path=path||(s->listen[i].family==AF_UNIX&&s->listen[i].address[0]=='/');
 		if(!path)FAIL("%s: mode, user and group are for a socket in the file system",u->name);
 	}
 	for(size_t i=0;i<s->nlisten&&s->accept;i++)
-		if(s->listen[i].type==LISTEN_UDP)FAIL("%s: accept needs every endpoint to be a stream",u->name);
+		if(s->listen[i].type==LISTEN_UDP||s->listen[i].type==LISTEN_UNIX_DGRAM)
+			FAIL("%s: accept needs every endpoint to be a stream",u->name);
 	return 0;
 }
 
@@ -339,7 +343,8 @@ static int bind_unix(const sock*s,open_fd*f,const endpoint*e){
 		 * them it would leave them listening for nobody.
 		 */
 		if(lstat(e->address,&st)==0&&S_ISSOCK(st.st_mode)){
-			int probe=socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0),r=0;
+			int type=e->type==LISTEN_UNIX_DGRAM?SOCK_DGRAM:SOCK_STREAM;
+			int probe=socket(AF_UNIX,type|SOCK_NONBLOCK|SOCK_CLOEXEC,0),r=0;
 			if(probe>=0&&connect(probe,(struct sockaddr*)&sa,salen)<0)r=errno;
 			if(probe>=0)close(probe);
 			if(probe>=0&&r!=ECONNREFUSED)return EADDRINUSE;
@@ -403,13 +408,21 @@ static int bind_network(open_fd*f,const endpoint*e){
 static int open_endpoint(sock*s,unit*u,size_t i,int family){
 	const endpoint*e=&s->listen[i];
 	open_fd*f=&s->fds[s->nfds];
-	int type=e->type==LISTEN_UDP?SOCK_DGRAM:SOCK_STREAM,r;
+	int type=e->type==LISTEN_UDP||e->type==LISTEN_UNIX_DGRAM?SOCK_DGRAM:SOCK_STREAM,r;
 	if(s->nfds>=FDS_MAX)return ENOSPC;
 	memset(f,0,sizeof(*f));
 	f->u=u;
 	f->family=family;
 	f->endpoint=i;
 	if((f->fd=socket(family,type|SOCK_NONBLOCK|SOCK_CLOEXEC,0))<0)return errno;
+	if(e->type==LISTEN_UNIX_DGRAM){
+		int one=1;
+		if(setsockopt(f->fd,SOL_SOCKET,SO_PASSCRED,&one,sizeof(one))<0){
+			r=errno;
+			close(f->fd);
+			return r;
+		}
+	}
 	r=family==AF_UNIX?bind_unix(s,f,e):bind_network(f,e);
 	if(!r&&type==SOCK_STREAM&&listen(f->fd,s->backlog)<0)r=errno;
 	if(r){
