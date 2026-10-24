@@ -4,6 +4,7 @@
 #include"table-private.h"
 #include<kernel/firmware/acpi-boot.h>
 #include<kernel/firmware/acpi-generate.h>
+#include<kernel/firmware/smbios-dt.h>
 #include<libfdt.h>
 #include<efi/efi_spec.h>
 #include<kernel/core/kernel.h>
@@ -141,10 +142,11 @@ int firmware_tables_init(void){
 			r=errno?:ENOMEM;
 			goto done;
 		}
-		publish_release(generated);
 		log_info("generated baseline SMBIOS3 source");
+		publish_release(generated);
 	}
 	firmware_table_unref(existing),firmware_table_unref(legacy);
+	if((r=smbios_description_start()))goto done;
 	r=acpi_generate_boot_source();
 	if(r==EBUSY||r==EAGAIN)goto done;
 	if(r){

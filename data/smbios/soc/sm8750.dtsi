@@ -1,0 +1,23 @@
+#include <dt-bindings/firmware/smbios.h>
+
+
+/ {
+	smbios {
+		cpu: table@40 {
+			type = <SMBIOS_TYPE_PROCESSOR_INFORMATION>;
+			processor-type = <SMBIOS_PROCESSOR_TYPE_CENTRAL>;
+			processor-family = <SMBIOS_PROCESSOR_FAMILY_USE_FAMILY_2>;
+			processor-family-2 = <SMBIOS_PROCESSOR_FAMILY_ARMV8>;
+			processor-manufacturer = "Qualcomm";
+			processor-version = "Snapdragon 8 Elite";
+			socket-designation = "SoC";
+			status = <0x41>;
+			processor-upgrade = <SMBIOS_PROCESSOR_UPGRADE_NONE>;
+			processor-characteristics = <0x002c>;
+			part-number = "SM8750";
+			fill-from-system = "processor-id", "max-speed", "current-speed",
+				"core-count", "core-enabled", "thread-count", "core-count-2",
+				"core-enabled-2", "thread-count-2", "thread-enabled";
+		};
+	};
+};

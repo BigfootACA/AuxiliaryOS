@@ -1,0 +1,6 @@
+#include "sm8750.dtsi"
+
+&cpu {
+	processor-version = "Snapdragon 8 Elite";
+	part-number = "SM8750P";
+};

@@ -1,0 +1,10 @@
+/dts-v1/;
+#include <dt-bindings/firmware/smbios.h>
+#include "soc/sm8750.dtsi"
+
+/ {
+	compatible = "auxiliaryos,smbios-machine";
+	fallback;
+	match-soc { compatible = "qcom,sm8750"; };
+	smbios { version = <3 8 0>; };
+};

@@ -1,0 +1,6 @@
+#include "sm8750.dtsi"
+
+&cpu {
+	processor-version = "Dragonwing QCS8750";
+	part-number = "QCS8750";
+};
