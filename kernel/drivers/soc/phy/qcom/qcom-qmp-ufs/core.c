@@ -300,15 +300,27 @@ int qmp_ufs_parse_resources(qcom_qmp_ufs*qmp){
 	return 0;
 }
 
+/* Downstream also lists the symbol muxes the host drives; the PHY itself runs only its reference clocks. */
+static const char*const qmp_ufs_downstream_clocks[]={"ref_clk_src","ref_aux_clk","qref_clk"};
+
 int qmp_ufs_get_resources(qcom_qmp_ufs*qmp){
 	const struct qmp_phy_cfg*cfg=qmp->cfg;
+	fdt tree=of_node_get_fdt(&qmp->dev->of);
 	int r,count=of_count_string(&qmp->dev->of,"clock-names");
-	if(count<0)return EINVAL;
-	if((unsigned)count>QMP_UFS_MAX_CLOCKS)return E2BIG;
-	for(int i=0;i<count;i++){
-		qmp->clks[i]=clk_get_index(qmp->dev,(unsigned)i);
-		if(!qmp->clks[i])return errno?:EPROBE_DEFER;
-		qmp->num_clks++;
+	if(count<0||!tree)return EINVAL;
+	if(fdt_stringlist_search(tree,qmp->dev->of.node,"clock-names",qmp_ufs_downstream_clocks[0])>=0){
+		for(unsigned i=0;i<ARRAY_SIZE(qmp_ufs_downstream_clocks);i++){
+			qmp->clks[i]=clk_get(qmp->dev,qmp_ufs_downstream_clocks[i]);
+			if(!qmp->clks[i])return errno?:EPROBE_DEFER;
+			qmp->num_clks++;
+		}
+	}else{
+		if((unsigned)count>QMP_UFS_MAX_CLOCKS)return E2BIG;
+		for(int i=0;i<count;i++){
+			qmp->clks[i]=clk_get_index(qmp->dev,(unsigned)i);
+			if(!qmp->clks[i])return errno?:EPROBE_DEFER;
+			qmp->num_clks++;
+		}
 	}
 	if(cfg->num_vregs<0||(unsigned)cfg->num_vregs>QMP_UFS_MAX_VREGS)
 		return E2BIG;

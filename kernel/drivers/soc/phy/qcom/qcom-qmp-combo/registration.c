@@ -56,22 +56,28 @@ static int qmp_combo_region_at(
 
 static int qmp_combo_parse_modern(struct qmp_combo*qmp){
 	const struct qmp_combo_offsets*o=qmp->cfg->offsets;
+	bool dp;
 	int r;
 	if(unlikely(!o))return EINVAL;
+	/* A downstream node maps only the USB half; its DP PHY belongs to a separate node. */
+	dp=!qmp->downstream||o->dp_dp_phy<qmp->dev->res->length;
 #define REGION(_field,_offset) do{ \
 	if((r=qmp_combo_region_at(qmp,o->_offset,&qmp->_field))!=0)return r; \
 }while(0)
 	REGION(com,com);REGION(serdes,usb3_serdes);
 	REGION(tx,txa);REGION(rx,rxa);REGION(tx2,txb);REGION(rx2,rxb);
 	REGION(pcs,usb3_pcs);REGION(pcs_misc,usb3_pcs_misc);
-	REGION(pcs_usb,usb3_pcs_usb);REGION(dp_serdes,dp_serdes);
-	REGION(dp_phy,dp_dp_phy);
+	REGION(pcs_usb,usb3_pcs_usb);
 	if(o->usb3_pcs_aon)REGION(pcs_aon,usb3_pcs_aon);
-	if(o->dp_txa){
-		REGION(dp_tx,dp_txa);
-		REGION(dp_tx2,dp_txb);
+	if(dp){
+		REGION(dp_serdes,dp_serdes);
+		REGION(dp_phy,dp_dp_phy);
+		if(o->dp_txa){
+			REGION(dp_tx,dp_txa);
+			REGION(dp_tx2,dp_txb);
+		}
+		else qmp->dp_tx=qmp->tx,qmp->dp_tx2=qmp->tx2;
 	}
-	else qmp->dp_tx=qmp->tx,qmp->dp_tx2=qmp->tx2;
 #undef REGION
 	qmp->usb_node=qmp->dp_node=qmp->dev->of;
 	return 0;
@@ -403,8 +409,10 @@ int qmp_combo_probe(device*dev){
 	bool dynamic;
 	int r;
 	if(unlikely(!dev||!(qmp=dev->data)||!dev->of.match||!(cfg=dev->of.match->data)||!dev->res))return EINVAL;
-	memzero(qmp,sizeof(*qmp)),qmp->dev=dev,qmp->cfg=cfg;
+	memzero(qmp,sizeof(*qmp)),qmp->dev=dev;
 	qmp->downstream=of_is_compatible(&dev->of,"qcom,usb-ssphy-qmp-dp-combo");
+	if(qmp->downstream)cfg=qmp_combo_downstream_cfg(dev,cfg);
+	qmp->cfg=cfg;
 	mutex_init(&qmp->lock,"qmp-combo");
 	if(qmp_combo_find_named_child(qmp,"usb3-phy",&qmp->usb_node)==0)
 		r=qmp_combo_parse_legacy(qmp);

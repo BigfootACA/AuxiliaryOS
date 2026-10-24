@@ -107,7 +107,7 @@ static int qcom_eud_worker(void*arg){
 		if(eud->worker_stopping)break;
 		attached=eud->usb_attached,eud->event_pending=false;
 		spinlock_unlock_irqrestore(&eud->event_lock,flags);
-		r=usb_role_switch_set_role(eud->role_switch,attached?USB_ROLE_DEVICE:USB_ROLE_HOST);
+		r=eud->role_switch?usb_role_switch_set_role(eud->role_switch,attached?USB_ROLE_DEVICE:USB_ROLE_HOST):0;
 		if(r)dev_err(eud->dev,"failed to select %s role: %s",attached?"device":"host",strerror(r));
 		flags=spinlock_lock_irqsave(&eud->event_lock);
 	}
@@ -151,7 +151,7 @@ static int qcom_eud_enable_locked(qcom_eud*eud){
 		return r;
 	mmio_write32(eud->base+EUD_REG_CSR_EUD_EN,EUD_ENABLE);
 	mmio_write32(eud->base+EUD_REG_INT1_EN_MASK,EUD_INT_VBUS|EUD_INT_SAFE_MODE);
-	if((r=usb_role_switch_set_role(eud->role_switch,USB_ROLE_DEVICE))!=0){
+	if(eud->role_switch&&(r=usb_role_switch_set_role(eud->role_switch,USB_ROLE_DEVICE))!=0){
 		mmio_write32(eud->base+EUD_REG_INT1_EN_MASK,0);
 		mmio_write32(eud->base+EUD_REG_CSR_EUD_EN,0);
 		(void)qcom_scm_io_writel(eud->mode_manager+EUD_REG_EUD_EN2,0);
@@ -227,10 +227,16 @@ static int qcom_eud_probe(device*dev){
 	mutex_init(&eud->operation_lock,"qcom-eud-operation");
 	spinlock_init(&eud->event_lock);
 	eud->event_wait=(wait_queue)wait_queue_initiator("qcom-eud-event");
+	/* The downstream binding has the USB controller follow EUD through extcon, without a role switch. */
+	errno=0;
 	eud->role_switch=usb_role_switch_get(dev);
-	if(!eud->role_switch){
+	if(!eud->role_switch&&!of_is_compatible(&dev->of,"qcom,msm-eud")){
 		if(errno)return errno;
 		return EPROBE_DEFER;
+	}
+	{
+		uint32_t enabled=0;
+		if(!qcom_scm_io_readl(eud->mode_manager+EUD_REG_EUD_EN2,&enabled))eud->enabled=enabled&1U;
 	}
 	eud->worker=task_create_kernel_ex("qcom-eud",qcom_eud_worker,eud,TASK_PRIORITY_DEFAULT,false);
 	if(!eud->worker){
@@ -246,7 +252,7 @@ static int qcom_eud_probe(device*dev){
 	eud->irq_registered=true;
 	if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(eud->irq,type))!=0)goto fail;
 	irq_enable(eud->irq);
-	dev_info(dev,"Qualcomm Embedded USB Debugger registered");
+	dev_info(dev,"Qualcomm Embedded USB Debugger registered, %s",eud->enabled?"enabled":"disabled");
 	return 0;
 fail:
 	if(eud->irq_registered){
@@ -281,6 +287,7 @@ static int qcom_eud_remove(device*dev){
 static of_match qcom_eud_matches[]={
 	{"qcom,sc7280-eud",NULL},
 	{"qcom,eud",NULL},
+	{"qcom,msm-eud",NULL},
 	{NULL,NULL},
 };
 

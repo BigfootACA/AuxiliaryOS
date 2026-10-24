@@ -157,6 +157,7 @@ static const of_match qmp_ufs_of_match[]={
 	{"qcom,sm8550-qmp-ufs-phy",&sm8550_ufsphy_cfg},
 	{"qcom,sm8650-qmp-ufs-phy",&sm8650_ufsphy_cfg},
 	{"qcom,sm8750-qmp-ufs-phy",&sm8750_ufsphy_cfg},
+	{"qcom,ufs-phy-qmp-v4-sun",&sm8750_ufsphy_cfg},
 	{NULL,NULL},
 };
 

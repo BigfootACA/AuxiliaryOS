@@ -98,6 +98,7 @@ int qcom_dwc3_interconnect_prepare(device*dev,qcom_dwc3_interconnect*interconnec
 	interconnect->ddr=icc_get(dev,"usb-ddr");
 	if(!interconnect->ddr)return errno?:ENODEV;
 	interconnect->apps=icc_get(dev,"apps-usb");
+	if(!interconnect->apps&&errno==ENOENT)interconnect->apps=icc_get(dev,"ddr-usb");
 	if(!interconnect->apps){
 		r=errno?:ENODEV;
 		goto fail;
@@ -272,6 +273,10 @@ static int qcom_dwc3_probe(device*dev){
 		device_mode=false;
 	}
 	dev_verbose(dev,"DWC3 mode: %s",device_mode?"device":"host");
+	/* Paths may defer; take them before powering the controller so a retry does not cycle its GDSC. */
+	dev_verbose(dev,"DWC3 wrapper interconnect setup begin");
+	if((r=qcom_dwc3_interconnect_prepare(dev,&wrapper->interconnect))!=0)goto fail;
+	dev_verbose(dev,"DWC3 wrapper interconnect setup complete");
 	errno=0;
 	wrapper->gdsc=regulator_get_optional(dev,"USB3_GDSC");
 	if(!wrapper->gdsc&&errno!=ENODEV){
@@ -295,9 +300,6 @@ static int qcom_dwc3_probe(device*dev){
 		if((r=qcom_dwc3_select_utmi_clk(wrapper->qscratch))!=0)goto fail;
 		dev_verbose(dev,"DWC3 wrapper UTMI pipe clock selection complete");
 	}
-	dev_verbose(dev,"DWC3 wrapper interconnect setup begin");
-	if((r=qcom_dwc3_interconnect_prepare(dev,&wrapper->interconnect))!=0)goto fail;
-	dev_verbose(dev,"DWC3 wrapper interconnect setup complete");
 	if(device_mode){
 		dev_verbose(dev,"DWC3 wrapper VBUS override setup begin");
 		if((r=qcom_dwc3_set_vbus_override(wrapper,true))!=0)goto fail;

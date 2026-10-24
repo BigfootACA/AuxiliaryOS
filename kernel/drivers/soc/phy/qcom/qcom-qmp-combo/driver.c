@@ -24,6 +24,22 @@ static const of_match qmp_combo_of_match_table[]={
 	{NULL,NULL},
 };
 
+/* The downstream compatible does not name the SoC; the root node does. */
+static const struct{
+	const char*soc;
+	const struct qmp_phy_cfg*cfg;
+}qmp_combo_downstream_socs[]={
+	{"qcom,sun",&sm8750_usb3dpphy_cfg},
+};
+
+const struct qmp_phy_cfg*qmp_combo_downstream_cfg(device*dev,const struct qmp_phy_cfg*fallback){
+	fdt tree=of_node_get_fdt(&dev->of);
+	if(!tree)return fallback;
+	for(unsigned i=0;i<ARRAY_SIZE(qmp_combo_downstream_socs);i++)
+		if(fdt_node_check_compatible(tree,0,qmp_combo_downstream_socs[i].soc)==0)return qmp_combo_downstream_socs[i].cfg;
+	return fallback;
+}
+
 static driver qmp_combo_driver={
 	.id="qcom-qmp-combo-phy",
 	.name="Qualcomm QMP USB3/DP combo PHY",

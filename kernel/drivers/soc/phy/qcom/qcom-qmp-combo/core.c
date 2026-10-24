@@ -96,9 +96,11 @@ int qmp_combo_validate(struct qmp_combo*qmp){
 	VALIDATE(pcs,pcs_tbl,pcs_tbl_num);
 	VALIDATE(pcs_usb,pcs_usb_tbl,pcs_usb_tbl_num);
 	VALIDATE(pcs_misc,pcs_misc_tbl,pcs_misc_tbl_num);
-	VALIDATE(dp_serdes,dp_serdes_tbl,dp_serdes_tbl_num);
-	VALIDATE(dp_tx,dp_tx_tbl,dp_tx_tbl_num);
-	VALIDATE(dp_tx2,dp_tx_tbl,dp_tx_tbl_num);
+	if(qmp->dp_serdes.base){
+		VALIDATE(dp_serdes,dp_serdes_tbl,dp_serdes_tbl_num);
+		VALIDATE(dp_tx,dp_tx_tbl,dp_tx_tbl_num);
+		VALIDATE(dp_tx2,dp_tx_tbl,dp_tx_tbl_num);
+	}
 #undef VALIDATE
 	if(
 		!qmp_region_valid(&qmp->com,QPHY_V3_DP_COM_RESET_OVRD_CTRL)||!qmp_region_valid(&qmp->com,QPHY_V3_DP_COM_TYPEC_CTRL)||

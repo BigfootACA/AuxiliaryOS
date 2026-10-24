@@ -100,6 +100,11 @@ static const qcom_eusb2_cfg pmiv0104_cfg={
 	.supply_count=ARRAY_SIZE(qcom_eusb2_supplies),
 };
 
+static const qcom_eusb2_cfg pmic_override_cfg={
+	.supplies=qcom_eusb2_supplies,
+	.supply_count=ARRAY_SIZE(qcom_eusb2_supplies),
+};
+
 static const qcom_eusb2_cfg smb2360_cfg={
 	.init=smb2360_init,
 	.init_count=ARRAY_SIZE(smb2360_init),
@@ -168,6 +173,25 @@ static int qcom_eusb2_read_tuning(qcom_eusb2_repeater*rptr){
 	return 0;
 }
 
+/* Downstream bindings carry per-mode tuning as <value register> pairs. */
+static int qcom_eusb2_write_override(qcom_eusb2_repeater*rptr,bool host){
+	const char*name=host?"qcom,host-param-override-seq":"qcom,param-override-seq";
+	uint32_t value,reg;
+	int count=of_count_u32(&rptr->dev->of,name),r;
+	if(count==-FDT_ERR_NOTFOUND)return 0;
+	if(count<0||count%2)return EINVAL;
+	for(int i=0;i<count;i+=2){
+		if(of_read_u32_index(&rptr->dev->of,name,i,&value)||of_read_u32_index(&rptr->dev->of,name,i+1,&reg))return EINVAL;
+		if(value>UINT8_MAX)return EINVAL;
+		if((r=qcom_eusb2_write(rptr,reg,(uint8_t)value))!=0)return r;
+	}
+	return 0;
+}
+
+static bool qcom_eusb2_host_mode(phy_mode mode){
+	return mode>=PHY_MODE_USB_HOST&&mode<=PHY_MODE_USB_HOST_SS;
+}
+
 static int qcom_eusb2_wait_ready(qcom_eusb2_repeater*rptr){
 	uint32_t value;
 	int r;
@@ -181,8 +205,9 @@ static int qcom_eusb2_wait_ready(qcom_eusb2_repeater*rptr){
 }
 
 static int qcom_eusb2_apply_mode(qcom_eusb2_repeater*rptr,phy_mode mode){
-	bool host=mode>=PHY_MODE_USB_HOST&&mode<=PHY_MODE_USB_HOST_SS;
+	bool host=qcom_eusb2_host_mode(mode);
 	int r;
+	if((r=qcom_eusb2_write_override(rptr,host))!=0)return r;
 	if(host){
 		if((r=qcom_eusb2_write(rptr,EUSB2_FORCE_EN_5,EUSB2_CLK_19P2M_EN))!=0)return r;
 		return qcom_eusb2_write(rptr,EUSB2_FORCE_VAL_5,EUSB2_CLK_19P2M_EN);
@@ -201,6 +226,7 @@ static int qcom_eusb2_init_phy(phy*lane){
 	for(unsigned i=0;i<rptr->cfg->init_count;i++)
 		if((r=qcom_eusb2_write(rptr,rptr->cfg->init[i].reg,rptr->cfg->init[i].value))!=0)goto fail;
 	if((r=qcom_eusb2_read_tuning(rptr))!=0)goto fail;
+	if(rptr->mode==PHY_MODE_INVALID&&(r=qcom_eusb2_write_override(rptr,false))!=0)goto fail;
 	if((r=qcom_eusb2_wait_ready(rptr))!=0)goto fail;
 	if(rptr->mode!=PHY_MODE_INVALID&&(r=qcom_eusb2_apply_mode(rptr,rptr->mode))!=0)goto fail;
 	rptr->initialized=true;
@@ -224,7 +250,7 @@ static int qcom_eusb2_set_mode(phy*lane,phy_mode mode,unsigned submode){
 	bool host,device_mode;
 	(void)submode;
 	if(unlikely(!rptr))return EINVAL;
-	host=mode>=PHY_MODE_USB_HOST&&mode<=PHY_MODE_USB_HOST_SS;
+	host=qcom_eusb2_host_mode(mode);
 	device_mode=mode>=PHY_MODE_USB_DEVICE&&mode<=PHY_MODE_USB_DEVICE_SS;
 	if(!host&&!device_mode&&mode!=PHY_MODE_USB_OTG)return ENOTSUP;
 	rptr->mode=mode;
@@ -293,6 +319,7 @@ static const of_match qcom_eusb2_of_match[]={
 	{"qcom,pmiv0104-eusb2-repeater",&pmiv0104_cfg},
 	{"qcom,smb2360-eusb2-repeater",&smb2360_cfg},
 	{"qcom,smb2370-eusb2-repeater",&smb2370_cfg},
+	{"qcom,pmic-eusb2-repeater",&pmic_override_cfg},
 	{NULL,NULL},
 };
 
