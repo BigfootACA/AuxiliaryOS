@@ -266,9 +266,9 @@ static int window_touchpad_scroll_selftest(void){
 	if(!r)r=window_touchpad_scroll_contact(source,1,11,240,280);
 	suppress=window_seat_touchpad_frame(source,1001,1001,&motion);
 	window_touchpad_scroll_check(
-		r==0&&suppress&&motion.vertical.type==EV_REL&&motion.vertical.code==REL_WHEEL_HI_RES&&motion.vertical.value==-480&&
-		motion.horizontal.type==EV_REL&&motion.horizontal.code==REL_HWHEEL_HI_RES&&motion.horizontal.value==240,
-		"two-contact centroid motion produces vertical and horizontal high-resolution scrolling"
+		r==0&&suppress&&motion.vertical.type==EV_REL&&motion.vertical.code==REL_WHEEL_HI_RES&&motion.vertical.value==480&&
+		motion.horizontal.type==EV_REL&&motion.horizontal.code==REL_HWHEEL_HI_RES&&motion.horizontal.value==-240,
+		"two-contact centroid motion scrolls the content along with the fingers"
 	);
 	r=window_touchpad_scroll_contact(source,1,-1,0,0);
 	suppress=window_seat_touchpad_frame(source,1001,1001,&motion);

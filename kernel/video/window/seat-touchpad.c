@@ -250,16 +250,17 @@ bool window_seat_touchpad_frame(
 	motion->vertical=source->touchpad_change;
 	motion->vertical.type=EV_REL;
 	motion->vertical.code=REL_WHEEL_HI_RES;
+	/* Content follows the fingers, as on a touchscreen: fingers moving down scroll up. */
 	motion->vertical.value=window_seat_touchpad_axis_value(
 		&source->device->absinfo[ABS_MT_POSITION_Y],
-		sum_y-source->touchpad_sum_y,&source->touchpad_remainder_y,true
+		sum_y-source->touchpad_sum_y,&source->touchpad_remainder_y,false
 	);
 	motion->horizontal=source->touchpad_change;
 	motion->horizontal.type=EV_REL;
 	motion->horizontal.code=REL_HWHEEL_HI_RES;
 	motion->horizontal.value=window_seat_touchpad_axis_value(
 		&source->device->absinfo[ABS_MT_POSITION_X],
-		sum_x-source->touchpad_sum_x,&source->touchpad_remainder_x,false
+		sum_x-source->touchpad_sum_x,&source->touchpad_remainder_x,true
 	);
 	source->touchpad_sum_x=sum_x;
 	source->touchpad_sum_y=sum_y;
