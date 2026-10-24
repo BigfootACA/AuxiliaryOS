@@ -7,6 +7,7 @@
 #else
 #include"qcom-spmi-adc.h"
 #include"qcom-spmi-adc-data.h"
+#include<kernel/time/timer.h>
 
 static int qcom_adc_configure(qcom_spmi_adc*adc,qcom_adc_channel*channel){
 	uint8_t buffer[6],request=ADC5_CONV_REQ;
@@ -47,13 +48,39 @@ static int qcom_adc_poll(qcom_spmi_adc*adc){
 	return ETIMEDOUT;
 }
 
+static void qcom_adc_gen3_timeout(qcom_spmi_adc*adc,qcom_adc_channel*channel,const char*phase,unsigned irqs,unsigned eocs){
+	uint64_t now=timer_read_milliseconds();
+	uint8_t hs=0,request=0,status=0,eoc=0;
+	int h,r,s,e;
+	if(now<adc->timeout_warn_at)return;
+	adc->timeout_warn_at=now+10000U;
+	h=qcom_adc_read(adc,ADC5_GEN3_HS,&hs,1);
+	r=qcom_adc_read(adc,ADC5_GEN3_CONV_REQ,&request,1);
+	s=qcom_adc_read(adc,ADC5_GEN3_STATUS1,&status,1);
+	e=qcom_adc_read(adc,ADC5_GEN3_EOC_STS,&eoc,1);
+	log_warn("%s channel %#x %s timeout: HS=%#x(%d) REQ=%#x(%d) STATUS=%#x(%d) EOC=%#x(%d) IRQ=%u(+%u) EOC-IRQ=%u(+%u)",
+		adc->dev->id,channel->virtual_channel,phase,hs,h,request,r,status,s,eoc,e,
+		__atomic_load_n(&adc->irq_count,__ATOMIC_RELAXED),
+		__atomic_load_n(&adc->irq_count,__ATOMIC_RELAXED)-irqs,
+		__atomic_load_n(&adc->eoc_count,__ATOMIC_RELAXED),
+		__atomic_load_n(&adc->eoc_count,__ATOMIC_RELAXED)-eocs);
+}
+
 static int qcom_adc_gen3_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result){
 	uint8_t data[2];
+	unsigned irqs=__atomic_load_n(&adc->irq_count,__ATOMIC_RELAXED);
+	unsigned eocs=__atomic_load_n(&adc->eoc_count,__ATOMIC_RELAXED);
 	int r;
 	if(!adc->irq_registered)return ENOTSUP;
-	if((r=qcom_adc_gen3_wait_handshake(adc))!=0)return r;
+	if((r=qcom_adc_gen3_wait_handshake(adc))!=0){
+		if(r==ETIMEDOUT)qcom_adc_gen3_timeout(adc,channel,"handshake",irqs,eocs);
+		return r;
+	}
 	if((r=qcom_adc_configure(adc,channel))!=0)return r;
-	if((r=wait_for_completion_timeout(&adc->complete,ADC5_GEN3_CONV_TIMEOUT_MS))!=0)return r;
+	if((r=wait_for_completion_timeout(&adc->complete,ADC5_GEN3_CONV_TIMEOUT_MS))!=0){
+		if(r==ETIMEDOUT)qcom_adc_gen3_timeout(adc,channel,"EOC",irqs,eocs);
+		return r;
+	}
 	if((r=qcom_adc_read(adc,ADC5_GEN3_CH_DATA0,data,sizeof(data)))!=0)
 		return r;
 	*result=(uint16_t)(data[0]|((uint16_t)data[1]<<8));
@@ -207,12 +234,16 @@ static bool qcom_adc_irq(unsigned irq,void*arg){
 	(void)irq;
 	if(!adc)return false;
 	if(adc->variant->generation==QCOM_ADC5_GEN3){
+		__atomic_add_fetch(&adc->irq_count,1U,__ATOMIC_RELAXED);
 		if(qcom_adc_read(adc,ADC5_GEN3_STATUS1,&status,1)!=0||qcom_adc_read(adc,ADC5_GEN3_EOC_STS,&eoc,1)!=0)return true;
 		if(status&ADC5_GEN3_STATUS1_CONV_FAULT){
 			(void)qcom_adc_gen3_status_clear(adc,ADC5_GEN3_CONV_ERR_CLR,ADC5_GEN3_CONV_ERR_CLR_REQ);
 			return true;
 		}
-		if(eoc&ADC5_GEN3_EOC_CHAN_0)complete(&adc->complete);
+		if(eoc&ADC5_GEN3_EOC_CHAN_0){
+			__atomic_add_fetch(&adc->eoc_count,1U,__ATOMIC_RELAXED);
+			complete(&adc->complete);
+		}
 		return true;
 	}
 	complete(&adc->complete);

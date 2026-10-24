@@ -13,6 +13,27 @@ typedef struct cpufreq_domain_ops cpufreq_domain_ops;
 typedef struct cpufreq_domain_config cpufreq_domain_config;
 typedef struct cpufreq_opp cpufreq_opp;
 typedef struct cpufreq_opp_parse_config cpufreq_opp_parse_config;
+typedef struct cpufreq_policy cpufreq_policy;
+typedef struct cpufreq_governor cpufreq_governor;
+typedef struct thermal_cooling_device thermal_cooling_device;
+extern void cpufreq_sched_update(cpu*processor);
+
+struct cpufreq_governor{
+	const char*name;
+	int(*start)(cpufreq_policy*policy);
+	void(*stop)(cpufreq_policy*policy);
+	int(*limits)(cpufreq_policy*policy);
+	int(*update)(cpufreq_policy*policy,uint64_t now);
+};
+
+struct cpufreq_policy{
+	cpufreq_domain*domain;
+	const cpufreq_governor*governor;
+	uint64_t min,max,cur;
+	uint64_t user_min,user_max;
+	uint64_t last_update;
+	unsigned rate_limit_ms;
+};
 
 struct cpufreq_opp{
 	uint64_t frequency_hz;
@@ -79,6 +100,12 @@ extern int64_t cpufreq_domain_round_rate(
 extern int cpufreq_domain_set_rate(cpufreq_domain*domain,uint64_t rate_hz);
 extern int cpufreq_domain_set_opp(cpufreq_domain*domain,size_t index);
 extern int cpufreq_domain_enable_boost(cpufreq_domain*domain,bool enable);
+/* Task-context APIs; frequencies are Hz, get returns a policy snapshot. */
+extern int cpufreq_policy_get(cpufreq_domain*domain,cpufreq_policy*policy);
+extern int cpufreq_set_governor(cpufreq_domain*domain,const char*name);
+extern int cpufreq_set_limits(cpufreq_domain*domain,uint64_t min,uint64_t max);
+extern const char*cpufreq_policy_path(cpufreq_domain*domain);
+extern thermal_cooling_device*cpufreq_cooling_device(cpufreq_domain*domain,size_t cpu_index);
 
 extern cpufreq_domain*cpufreq_cpu_get_domain(cpu*processor);
 extern int cpufreq_cpu_get_rate(cpu*processor,uint64_t*rate_hz);

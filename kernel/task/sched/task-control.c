@@ -1,4 +1,5 @@
 #include"sched-private.h"
+#include<kernel/soc/cpufreq.h>
 #include"handoff-private.h"
 
 void schedule(void){
@@ -153,6 +154,7 @@ void sched_tick(void){
 	sc->ticks++;
 	if(unlikely(!(t=task_current())))return;
 	sched_account_busy(sc,timer_read_milliseconds(),!t->is_idle);
+	if(!t->is_idle)cpufreq_sched_update(sc->owner);
 	if(t->slice>0)t->slice--;
 	if(t->slice==0)t->need_resched=true;
 }

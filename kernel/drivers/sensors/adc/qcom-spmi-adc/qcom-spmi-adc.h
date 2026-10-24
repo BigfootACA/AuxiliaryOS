@@ -157,6 +157,8 @@ typedef struct qcom_spmi_adc{
 	mutex lock;
 	completion complete;
 	unsigned irq;
+	unsigned irq_count,eoc_count;
+	uint64_t timeout_warn_at;
 	bool irq_registered;
 	adc_device adc;
 }qcom_spmi_adc;

@@ -4,11 +4,28 @@
 #define TAG "thermal"
 #include "thermal-core.h"
 
+static mutex thermal_governor_lock=mutex_initiator("thermal-governor");
+static completion thermal_changed=completion_initiator("thermal-changed");
+static bool thermal_bindings_dirty;
+
 static void thermal_governor_poll(void){
 	thermal_cooling_device*cooling;
+	thermal_cooling_device*devices;
+	thermal_zone*zones;
 	unsigned delay=UINT_MAX,zone_delay,target;
 	int r;
-	for(cooling=thermal_cooling_devices;cooling;cooling=cooling->next){
+	mutex_lock_uninterruptible(&thermal_governor_lock);
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	completion_reinit(&thermal_changed);
+	if(thermal_bindings_dirty){
+		thermal_rebind_locked();
+		thermal_bindings_dirty=false;
+	}
+	devices=thermal_cooling_devices;
+	zones=thermal_zones;
+	/* Registration only prepends; removal also takes the governor lock. */
+	mutex_unlock(&thermal_registry_lock);
+	for(cooling=devices;cooling;cooling=cooling->next){
 		cooling->governor_mapped=false;
 		cooling->governor_valid=false;
 		cooling->governor_failed=false;
@@ -16,11 +33,11 @@ static void thermal_governor_poll(void){
 		r=thermal_cooling_get_cur_state(cooling,&cooling->governor_current);
 		if(r)cooling->governor_failed=true;
 	}
-	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next){
+	for(thermal_zone*zone=zones;zone;zone=zone->next){
 		zone_delay=thermal_update_zone(zone);
 		if(zone_delay)delay=MIN(delay,zone_delay);
 	}
-	for(cooling=thermal_cooling_devices;cooling;cooling=cooling->next){
+	for(cooling=devices;cooling;cooling=cooling->next){
 		if(!cooling->governor_mapped||!cooling->governor_valid||cooling->governor_failed)continue;
 		target=cooling->governor_target;
 		if(target<cooling->governor_current)target=MAX(target,cooling->governor_current-1U);
@@ -28,35 +45,21 @@ static void thermal_governor_poll(void){
 		r=thermal_cooling_set_cur_state(cooling,target);
 		if(r)log_warn("failed to set cooling device %s to state %u: %s",cooling->name,target,strerror(r));
 	}
-	if(delay==UINT_MAX)delay=THERMAL_POLL_DEFAULT_MS;
-	task_msleep(delay);
+	mutex_unlock(&thermal_governor_lock);
+	if(delay==UINT_MAX)(void)wait_for_completion(&thermal_changed);
+	else (void)wait_for_completion_timeout(&thermal_changed,delay);
 }
 
 static int thermal_governor_worker(void*arg){
 	(void)arg;
-	while(!__atomic_load_n(&thermal_worker_stop,__ATOMIC_ACQUIRE))thermal_governor_poll();
-	return 0;
-}
-
-static int thermal_worker_stop_locked(void){
-	task*worker;
-	int r;
-	if(!(worker=thermal_worker)||!sched_is_enabled())return 0;
-	__atomic_store_n(&thermal_worker_stop,true,__ATOMIC_RELEASE);
-	(void)task_wake(worker);
-	do{
-		r=task_join(worker,NULL);
-	}while(r==EINTR);
-	if(r)return r;
-	thermal_worker=NULL;
+	while(true)thermal_governor_poll();
 	return 0;
 }
 
 static int thermal_worker_start_locked(void){
 	task*worker;
 	int r;
-	if(thermal_worker||!thermal_any_runnable_zone())return 0;
-	__atomic_store_n(&thermal_worker_stop,false,__ATOMIC_RELEASE);
+	if(thermal_worker||!thermal_zones)return 0;
 	worker=task_create_kernel_ex("thermal-governor",thermal_governor_worker,NULL,TASK_PRIORITY_DEFAULT,false);
 	if(!worker)return errno?:ENOMEM;
 	thermal_worker=worker;
@@ -70,7 +73,8 @@ static int thermal_worker_start_locked(void){
 
 static void thermal_registry_changed_locked(void){
 	int r;
-	thermal_rebind_locked();
+	thermal_bindings_dirty=true;
+	complete(&thermal_changed);
 	if((r=thermal_worker_start_locked())!=0)log_warn("failed to start governor: %s",strerror(r));
 }
 
@@ -90,12 +94,7 @@ int thermal_device_register(thermal_device*thermal){
 		mutex_unlock(&thermal_registry_lock);
 		RET(EEXIST);
 	}
-	if((r=thermal_worker_stop_locked())!=0){
-		mutex_unlock(&thermal_registry_lock);
-		return SETERR(r);
-	}
 	if((r=thermal_parse_tree_locked(thermal->dev))!=0){
-		(void)thermal_worker_start_locked();
 		mutex_unlock(&thermal_registry_lock);
 		return SETERR(r);
 	}
@@ -112,34 +111,26 @@ int thermal_device_register(thermal_device*thermal){
 
 int thermal_device_unregister(thermal_device*thermal){
 	thermal_device**at;
-	int r;
 	if(unlikely(!thermal))RET(EINVAL);
-	if((r=thermal_lock(&thermal_registry_lock))!=0)return SETERR(r);
+	mutex_lock_uninterruptible(&thermal_governor_lock);
+	mutex_lock_uninterruptible(&thermal_registry_lock);
 	for(at=&thermal_devices;*at&&*at!=thermal;at=&(*at)->next);
 	if(!*at){
 		mutex_unlock(&thermal_registry_lock);
+		mutex_unlock(&thermal_governor_lock);
 		RET(ENOENT);
 	}
-	if((r=thermal_lock(&thermal->lock))!=0){
-		mutex_unlock(&thermal_registry_lock);
-		return SETERR(r);
-	}
+	mutex_lock_uninterruptible(&thermal->lock);
 	thermal->unregistering=true;
 	mutex_unlock(&thermal->lock);
-	if((r=thermal_worker_stop_locked())!=0){
-		mutex_lock_uninterruptible(&thermal->lock);
-		thermal->unregistering=false;
-		mutex_unlock(&thermal->lock);
-		mutex_unlock(&thermal_registry_lock);
-		return SETERR(r);
-	}
 	thermal_rebind_locked();
 	if(__atomic_load_n(&thermal->users,__ATOMIC_ACQUIRE)){
 		mutex_lock_uninterruptible(&thermal->lock);
 		thermal->unregistering=false;
 		mutex_unlock(&thermal->lock);
-		thermal_registry_changed_locked();
+		thermal_rebind_locked();
 		mutex_unlock(&thermal_registry_lock);
+		mutex_unlock(&thermal_governor_lock);
 		return SETERR(EBUSY);
 	}
 	*at=thermal->next;
@@ -148,9 +139,8 @@ int thermal_device_unregister(thermal_device*thermal){
 	thermal->registered=false;
 	thermal->unregistering=false;
 	mutex_unlock(&thermal->lock);
-	if((r=thermal_worker_start_locked())!=0)
-		log_warn("failed to restart governor after provider removal: %s",strerror(r));
 	mutex_unlock(&thermal_registry_lock);
+	mutex_unlock(&thermal_governor_lock);
 	return 0;
 }
 
@@ -171,12 +161,7 @@ int thermal_cooling_device_register(thermal_cooling_device*cooling){
 		mutex_unlock(&thermal_registry_lock);
 		RET(EEXIST);
 	}
-	if((r=thermal_worker_stop_locked())!=0){
-		mutex_unlock(&thermal_registry_lock);
-		return SETERR(r);
-	}
 	if((r=thermal_parse_tree_locked(cooling->dev))!=0){
-		(void)thermal_worker_start_locked();
 		mutex_unlock(&thermal_registry_lock);
 		return SETERR(r);
 	}
@@ -189,7 +174,6 @@ int thermal_cooling_device_register(thermal_cooling_device*cooling){
 		(r=thermal_cooling_get_cur_state(cooling,&current))!=0||current>maximum
 	){
 		cooling->registered=false;
-		(void)thermal_worker_start_locked();
 		mutex_unlock(&thermal_registry_lock);
 		return SETERR(r?:ERANGE);
 	}
@@ -202,34 +186,26 @@ int thermal_cooling_device_register(thermal_cooling_device*cooling){
 
 int thermal_cooling_device_unregister(thermal_cooling_device*cooling){
 	thermal_cooling_device**at;
-	int r;
 	if(unlikely(!cooling))RET(EINVAL);
-	if((r=thermal_lock(&thermal_registry_lock))!=0)return SETERR(r);
+	mutex_lock_uninterruptible(&thermal_governor_lock);
+	mutex_lock_uninterruptible(&thermal_registry_lock);
 	for(at=&thermal_cooling_devices;*at&&*at!=cooling;at=&(*at)->next);
 	if(!*at){
 		mutex_unlock(&thermal_registry_lock);
+		mutex_unlock(&thermal_governor_lock);
 		RET(ENOENT);
 	}
-	if((r=thermal_lock(&cooling->lock))!=0){
-		mutex_unlock(&thermal_registry_lock);
-		return SETERR(r);
-	}
+	mutex_lock_uninterruptible(&cooling->lock);
 	cooling->unregistering=true;
 	mutex_unlock(&cooling->lock);
-	if((r=thermal_worker_stop_locked())!=0){
-		mutex_lock_uninterruptible(&cooling->lock);
-		cooling->unregistering=false;
-		mutex_unlock(&cooling->lock);
-		mutex_unlock(&thermal_registry_lock);
-		return SETERR(r);
-	}
 	thermal_rebind_locked();
 	if(__atomic_load_n(&cooling->users,__ATOMIC_ACQUIRE)){
 		mutex_lock_uninterruptible(&cooling->lock);
 		cooling->unregistering=false;
 		mutex_unlock(&cooling->lock);
-		thermal_registry_changed_locked();
+		thermal_rebind_locked();
 		mutex_unlock(&thermal_registry_lock);
+		mutex_unlock(&thermal_governor_lock);
 		return SETERR(EBUSY);
 	}
 	*at=cooling->next;
@@ -238,9 +214,8 @@ int thermal_cooling_device_unregister(thermal_cooling_device*cooling){
 	cooling->registered=false;
 	cooling->unregistering=false;
 	mutex_unlock(&cooling->lock);
-	if((r=thermal_worker_start_locked())!=0)
-		log_warn("failed to restart governor after cooling removal: %s",strerror(r));
 	mutex_unlock(&thermal_registry_lock);
+	mutex_unlock(&thermal_governor_lock);
 	return 0;
 }
 

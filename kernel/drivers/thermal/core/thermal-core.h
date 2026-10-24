@@ -17,8 +17,10 @@
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
 #include<kernel/sensors/thermal.h>
+#include<kernel/time/timer.h>
 
 #define THERMAL_POLL_DEFAULT_MS 1000U
+#define THERMAL_RETRY_MAX_MS 60000U
 
 typedef enum thermal_trip_type{
 	THERMAL_TRIP_ACTIVE,
@@ -57,6 +59,8 @@ typedef struct thermal_zone{
 	uint32_t sensor_channel;
 	unsigned polling_delay_ms;
 	unsigned passive_delay_ms;
+	unsigned retry_delay_ms;
+	uint64_t retry_at;
 	thermal_device*sensor;
 	thermal_trip*trips;
 	thermal_map*maps;
@@ -79,7 +83,6 @@ extern thermal_cooling_device*thermal_cooling_devices;
 extern thermal_zone*thermal_zones;
 extern thermal_tree*thermal_trees;
 extern task*thermal_worker;
-extern bool thermal_worker_stop;
 
 extern int thermal_lock(mutex*lock);
 extern void thermal_ref_get(unsigned*users);
@@ -89,7 +92,6 @@ extern int thermal_parse_tree_locked(device*dev);
 extern int thermal_device_get_temp_locked(thermal_device*thermal,unsigned channel,int*millidegrees);
 extern int thermal_device_set_trip_locked(thermal_device*thermal,unsigned channel,int millidegrees);
 extern void thermal_rebind_locked(void);
-extern bool thermal_any_runnable_zone(void);
 extern unsigned thermal_update_zone(thermal_zone*zone);
 
 #endif

@@ -15,6 +15,7 @@ include $(TOPDIR)/kernel/drivers/soc/phy/Makefile
 include $(TOPDIR)/kernel/drivers/soc/spmi/Makefile
 include $(TOPDIR)/kernel/drivers/soc/qcom/Makefile
 target-kernel-drivers-soc += $(target-kernel-drivers-soc-qcom)
+target-kernel-drivers-soc += $(O)/kernel/drivers/soc/dvfs.c.o
 target-kernel-drivers-soc += $(O)/kernel/drivers/soc/rockchip-io-domain.c.o
 target-kernel-drivers-soc += $(O)/kernel/drivers/soc/sunxi-sram.c.o
 $(O)/kernel/drivers/soc/builtin.a: $(target-kernel-drivers-soc)

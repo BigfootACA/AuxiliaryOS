@@ -1,0 +1,364 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "cpufreq"
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdio.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/log.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
+#include"cpufreq-domain.h"
+
+static char default_governor[24]="schedutil";
+static unsigned next_id;
+
+REGISTER_EARLY_CMDLINE(cpufreq_governor){
+	.key="cpufreq.default_governor=",
+	.type=cmd_cb_str,
+	.target.ptr=default_governor,
+	.val_len=sizeof(default_governor),
+};
+
+static dvfs_status status(cpufreq_domain*d){
+	cpufreq_policy*p=&d->policy;
+	return (dvfs_status){p->governor->name,"performance powersave schedutil",p->min,p->max,p->cur};
+}
+
+void cpufreq_policy_publish(cpufreq_domain*d){
+	uint64_t actual;
+	if(!d->policy_live)return;
+	if(d->ops->read_rate&&!d->ops->read_rate(d,&actual)&&actual&&actual<=INT64_MAX)
+		d->policy.cur=actual;
+	dvfs_status s=status(d);
+	(void)dvfs_interface_update(&d->bus,&s);
+}
+
+static int target(cpufreq_policy*p,uint64_t freq){
+	cpufreq_domain*d=p->domain;
+	size_t best=SIZE_MAX;
+	freq=MAX(p->min,MIN(freq,p->max));
+	for(size_t i=0;i<d->opp_count;i++){
+		uint64_t hz=d->opps[i].frequency_hz;
+		if(d->opps[i].boost&&!d->boost_enabled)continue;
+		if(hz<p->min||hz>p->max)continue;
+		best=i;
+		if(hz>=freq)break;
+	}
+	return best==SIZE_MAX?ERANGE:cpufreq_set_opp_locked(d,best);
+}
+
+int cpufreq_policy_recompute(cpufreq_domain*d){
+	cpufreq_policy*p=&d->policy;
+	uint64_t lo=0,hi=0,cap=UINT64_MAX;
+	for(size_t i=0;i<d->cpu_count&&d->cooling;i++){
+		unsigned state=d->cooling[i].state;
+		cap=MIN(cap,d->opps[d->opp_count-1-state].frequency_hz);
+	}
+	for(size_t i=0;i<d->opp_count;i++){
+		uint64_t hz=d->opps[i].frequency_hz;
+		if(d->opps[i].boost&&!d->boost_enabled)continue;
+		if(hz>p->user_max||hz>cap)continue;
+		hi=hz;
+		if(!lo&&hz>=p->user_min)lo=hz;
+	}
+	if(!hi)return ERANGE;
+	p->max=hi;
+	p->min=lo?:hi;
+	return 0;
+}
+
+static int performance(cpufreq_policy*p){return target(p,p->max);}
+static int powersave(cpufreq_policy*p){return target(p,p->min);}
+static void stop(cpufreq_policy*p){
+	__atomic_store_n(&p->domain->policy_schedutil,false,__ATOMIC_RELEASE);
+	if(cancel_delayed_work(&p->domain->policy_work))
+		__atomic_store_n(&p->domain->policy_pending,false,__ATOMIC_RELEASE);
+}
+
+unsigned sugov_update_single(sugov_cpu*s,uint64_t now,uint64_t busy){
+	if(s->valid&&now>s->time&&busy>=s->busy){
+		uint64_t elapsed=now-s->time;
+		uint64_t used=MIN(busy-s->busy,elapsed);
+		while(elapsed>UINT32_MAX){elapsed>>=1;used>>=1;}
+		s->util=(s->util+(unsigned)(used*1024/elapsed))/2;
+	}
+	s->time=now;
+	s->busy=busy;
+	s->valid=true;
+	return s->util;
+}
+
+static int sugov_limits(cpufreq_policy*p){
+	unsigned util=0;
+	for(size_t i=0;i<p->domain->cpu_count;i++)
+		util=MAX(util,p->domain->samples[i].util);
+	/* Busy-time utilisation needs current frequency plus headroom to ramp. */
+	return target(p,dvfs_scale(p->cur+p->cur/4,util,1024));
+}
+
+int sugov_update_shared(cpufreq_policy*p,uint64_t now){
+	int r;
+	if(now<p->last_update||now-p->last_update<p->rate_limit_ms)return 0;
+	r=sugov_limits(p);
+	if(!r)p->last_update=now;
+	return r;
+}
+
+static int sugov_start(cpufreq_policy*p){
+	cpufreq_domain*d=p->domain;
+	for(size_t i=0;i<d->cpu_count;i++){
+		uint64_t now,busy;
+		d->samples[i]=(sugov_cpu){0};
+		if(sched_cpu_busy_time(d->cpus[i]->index,&now,&busy))
+			sugov_update_single(&d->samples[i],now,busy);
+	}
+	p->last_update=timer_read_milliseconds();
+	__atomic_store_n(&d->policy_queued,p->last_update,__ATOMIC_RELAXED);
+	__atomic_store_n(&d->policy_schedutil,true,__ATOMIC_RELEASE);
+	return target(p,p->cur);
+}
+
+static const cpufreq_governor governors[]={
+	{.name="performance",.start=performance,.stop=stop,.limits=performance},
+	{.name="powersave",.start=powersave,.stop=stop,.limits=powersave},
+	{.name="schedutil",.start=sugov_start,.stop=stop,.limits=sugov_limits,.update=sugov_update_shared},
+};
+
+static const cpufreq_governor*find_governor(const char*name){
+	if(name)for(size_t i=0;i<ARRAY_SIZE(governors);i++)
+		if(!strcmp(name,governors[i].name))return &governors[i];
+	return NULL;
+}
+
+static void policy_work(work_struct*w){
+	cpufreq_domain*d=container_of(to_delayed_work(w),cpufreq_domain,policy_work);
+	cpufreq_policy*p=&d->policy;
+	__atomic_store_n(&d->policy_task,task_current(),__ATOMIC_RELEASE);
+	mutex_lock_uninterruptible(&d->lock);
+	if(d->policy_live&&p->governor->update){
+		for(size_t i=0;i<d->cpu_count;i++){
+			uint64_t now,busy;
+			if(sched_cpu_busy_time(d->cpus[i]->index,&now,&busy))
+				sugov_update_single(&d->samples[i],now,busy);
+			else d->samples[i]=(sugov_cpu){0};
+		}
+		(void)p->governor->update(p,timer_read_milliseconds());
+		cpufreq_policy_publish(d);
+	}
+	mutex_unlock(&d->lock);
+	__atomic_store_n(&d->policy_task,NULL,__ATOMIC_RELEASE);
+	__atomic_store_n(&d->policy_pending,false,__ATOMIC_RELEASE);
+}
+
+void cpufreq_sched_update(cpu*processor){
+	cpufreq_domain*d=cpufreq_domain_acquire_cpu(processor);
+	uint64_t now=timer_read_milliseconds(),last;
+	bool expected=false;
+	if(!d)return;
+	last=__atomic_load_n(&d->policy_queued,__ATOMIC_RELAXED);
+	if(__atomic_load_n(&d->policy_schedutil,__ATOMIC_ACQUIRE)&&
+		task_current()!=__atomic_load_n(&d->policy_task,__ATOMIC_ACQUIRE)&&
+		now>=last&&now-last>=d->policy.rate_limit_ms&&
+		__atomic_compare_exchange_n(&d->policy_pending,&expected,true,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED)){
+		__atomic_store_n(&d->policy_queued,now,__ATOMIC_RELAXED);
+		if(!schedule_delayed_work(&d->policy_work,0))
+			__atomic_store_n(&d->policy_pending,false,__ATOMIC_RELEASE);
+	}
+	cpufreq_domain_release_cpu(d);
+}
+
+static int set_governor(cpufreq_domain*d,const char*name){
+	const cpufreq_governor*g=find_governor(name),*old=d->policy.governor;
+	int r;
+	if(!g)return EINVAL;
+	old->stop(&d->policy);
+	d->policy.governor=g;
+	if((r=g->start(&d->policy))!=0){
+		g->stop(&d->policy);
+		d->policy.governor=old;
+		int rollback=old->start(&d->policy);
+		if(rollback){
+			old->stop(&d->policy);
+			d->policy.governor=&governors[1];
+			int fallback=powersave(&d->policy);
+			log_error("%s: governor rollback failed: %s; powersave: %s",
+				d->name,strerror(rollback),strerror(fallback));
+			r=rollback;
+		}
+	}
+	return r;
+}
+
+static int set_limits(cpufreq_domain*d,uint64_t min,uint64_t max){
+	cpufreq_policy*p=&d->policy;
+	uint64_t old_min=p->user_min,old_max=p->user_max;
+	bool found=false;
+	int r;
+	if(!min||min>max||max>d->opps[d->opp_count-1].frequency_hz||
+		min<d->opps[0].frequency_hz)return ERANGE;
+	for(size_t i=0;i<d->opp_count;i++)if(
+		(!d->opps[i].boost||d->boost_enabled)&&
+		d->opps[i].frequency_hz>=min&&d->opps[i].frequency_hz<=max
+	)found=true;
+	if(!found)return ERANGE;
+	p->user_min=min;p->user_max=max;
+	r=cpufreq_policy_recompute(d);
+	if(!r)r=p->governor->limits(p);
+	if(r){
+		p->user_min=old_min;p->user_max=old_max;
+		(void)cpufreq_policy_recompute(d);
+	}
+	return r;
+}
+
+static int bus_write(void*data,unsigned property,ipcbus_view value){
+	cpufreq_domain*d=data;
+	int64_t freq;
+	int r;
+	const char*name;
+	size_t len;
+	mutex_lock_uninterruptible(&d->lock);
+	if(!d->policy_live)r=ENODEV;
+	else if(property==DVFS_GOVERNOR){
+		name=ipcbus_view_string(value,&len);
+		r=name&&strlen(name)==len?set_governor(d,name):EINVAL;
+	}else if(!ipcbus_view_int(value,&freq)||freq<=0)r=EINVAL;
+	else if(property==DVFS_MIN)r=set_limits(d,freq,d->policy.user_max);
+	else if(property==DVFS_MAX)r=set_limits(d,d->policy.user_min,freq);
+	else r=EINVAL;
+	cpufreq_policy_publish(d);
+	mutex_unlock(&d->lock);
+	return r;
+}
+
+int cpufreq_set_governor(cpufreq_domain*d,const char*name){
+	int r;
+	if(!d)return EINVAL;
+	if(dvfs_in_atomic())return EWOULDBLOCK;
+	mutex_lock_uninterruptible(&d->lock);
+	r=d->policy_live?set_governor(d,name):ENODEV;
+	cpufreq_policy_publish(d);
+	mutex_unlock(&d->lock);
+	return r;
+}
+
+int cpufreq_set_limits(cpufreq_domain*d,uint64_t min,uint64_t max){
+	int r;
+	if(!d)return EINVAL;
+	if(dvfs_in_atomic())return EWOULDBLOCK;
+	mutex_lock_uninterruptible(&d->lock);
+	r=d->policy_live?set_limits(d,min,max):ENODEV;
+	cpufreq_policy_publish(d);
+	mutex_unlock(&d->lock);
+	return r;
+}
+
+int cpufreq_policy_get(cpufreq_domain*d,cpufreq_policy*p){
+	if(!d||!p)return EINVAL;
+	mutex_lock_uninterruptible(&d->lock);
+	*p=d->policy;
+	mutex_unlock(&d->lock);
+	return 0;
+}
+
+const char*cpufreq_policy_path(cpufreq_domain*d){return d?d->bus.path:NULL;}
+
+thermal_cooling_device*cpufreq_cooling_device(cpufreq_domain*d,size_t i){
+	return d&&d->cooling&&i<d->cpu_count?&d->cooling[i].cooling:NULL;
+}
+
+static int cooling_max(thermal_cooling_device*c,unsigned*state){
+	cpufreq_cooling*f=c->private;
+	*state=(unsigned)f->domain->opp_count-1;
+	return 0;
+}
+
+static int cooling_get(thermal_cooling_device*c,unsigned*state){
+	cpufreq_cooling*f=c->private;
+	*state=f->state;
+	return 0;
+}
+
+static int cooling_set(thermal_cooling_device*c,unsigned state){
+	cpufreq_cooling*f=c->private;
+	cpufreq_domain*d=f->domain;
+	unsigned old=f->state;
+	int r;
+	mutex_lock_uninterruptible(&d->lock);
+	if(!d->policy_live){mutex_unlock(&d->lock);return ENODEV;}
+	f->state=state;
+	r=cpufreq_policy_recompute(d);
+	if(!r)r=d->policy.governor->limits(&d->policy);
+	if(r){f->state=old;(void)cpufreq_policy_recompute(d);}
+	cpufreq_policy_publish(d);
+	mutex_unlock(&d->lock);
+	return r;
+}
+
+static const thermal_cooling_device_ops cooling_ops={
+	.get_max_state=cooling_max,.get_cur_state=cooling_get,.set_cur_state=cooling_set,
+};
+
+int cpufreq_policy_init(cpufreq_domain*d){
+	cpufreq_policy*p=&d->policy;
+	unsigned id=__atomic_fetch_add(&next_id,1,__ATOMIC_RELAXED);
+	dvfs_status s;
+	int r,cleanup;
+	INIT_DELAYED_WORK(&d->policy_work,policy_work);
+	*p=(cpufreq_policy){.domain=d,.rate_limit_ms=20,
+		.user_min=d->opps[0].frequency_hz,
+		.user_max=d->opps[d->opp_count-1].frequency_hz,
+		.cur=d->opps[d->current_opp].frequency_hz,
+		.governor=find_governor(default_governor)?:&governors[2]};
+	if(d->opp_count>UINT_MAX||d->cpu_count>SIZE_MAX/sizeof(*d->cooling))return EOVERFLOW;
+	d->samples=zalloc(d->cpu_count*sizeof(*d->samples));
+	d->cooling=zalloc(d->cpu_count*sizeof(*d->cooling));
+	if(!d->samples||!d->cooling){r=ENOMEM;goto fail;}
+	if((r=cpufreq_policy_recompute(d))!=0)goto fail;
+	snprintf(d->bus.path,sizeof(d->bus.path),"/kernel/cpufreq/policy%u",id);
+	d->bus.write=bus_write;d->bus.data=d;
+	s=status(d);
+	if((r=dvfs_interface_register(&d->bus,&s))!=0)goto fail;
+	for(size_t i=0;i<d->cpu_count;i++){
+		cpufreq_cooling*f=&d->cooling[i];
+		uint32_t cells;
+		f->domain=d;
+		f->dev.of=d->cpus[i]->of;
+		snprintf(f->dev.id,sizeof(f->dev.id),"cpufreq-%u-cpu%zu",id,i);
+		f->cooling=(thermal_cooling_device){.name=f->dev.id,.dev=&f->dev,.ops=&cooling_ops,.private=f};
+		if(of_read_u32(&f->dev.of,"#cooling-cells",&cells)!=0||cells!=2)continue;
+		if((r=thermal_cooling_device_register(&f->cooling))!=0)goto fail;
+	}
+	mutex_lock_uninterruptible(&d->lock);
+	__atomic_store_n(&d->policy_live,true,__ATOMIC_RELEASE);
+	r=p->governor->start(p);
+	cpufreq_policy_publish(d);
+	mutex_unlock(&d->lock);
+	if(!r)return 0;
+	fail:
+	cleanup=cpufreq_policy_exit(d);
+	if(cleanup)log_error("%s: policy cleanup failed: %s",d->name,strerror(cleanup));
+	return cleanup?:r;
+}
+
+int cpufreq_policy_exit(cpufreq_domain*d){
+	int r,error=0;
+	mutex_lock_uninterruptible(&d->lock);
+	__atomic_store_n(&d->policy_live,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&d->policy_schedutil,false,__ATOMIC_RELEASE);
+	mutex_unlock(&d->lock);
+	cpufreq_domain_sync_cpu(d);
+	cancel_delayed_work_sync(&d->policy_work);
+	__atomic_store_n(&d->policy_pending,false,__ATOMIC_RELEASE);
+	for(size_t i=d->cpu_count;d->cooling&&i>0;i--)
+		if(d->cooling[i-1].cooling.registered&&
+			(r=thermal_cooling_device_unregister(&d->cooling[i-1].cooling))!=0&&!error)error=r;
+	dvfs_interface_unregister(&d->bus);
+	if(error)return error;
+	mutex_lock_uninterruptible(&d->lock);
+	free(d->cooling);d->cooling=NULL;
+	free(d->samples);d->samples=NULL;
+	mutex_unlock(&d->lock);
+	return 0;
+}

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"sched-private.h"
+#include<kernel/soc/cpufreq.h>
 
 void sched_post_switch(void*cookie){
 	cpu*c;
@@ -45,5 +46,6 @@ void sched_post_switch(void*cookie){
 	sched_lock_release();
 	if(__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)>0)sched_notify();
 	c->atomic_depth=next->atomic_depth;
+	if(!next->is_idle)cpufreq_sched_update(c);
 	irq_restore(incoming_irq_flags);
 }

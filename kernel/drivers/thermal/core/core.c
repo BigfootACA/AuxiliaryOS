@@ -10,7 +10,6 @@ thermal_cooling_device*thermal_cooling_devices;
 thermal_zone*thermal_zones;
 thermal_tree*thermal_trees;
 task*thermal_worker;
-bool thermal_worker_stop;
 
 int thermal_lock(mutex*lock){
 	int r=mutex_lock(lock);
@@ -195,6 +194,7 @@ int thermal_parse_tree_locked(device*dev){
 	parsed->tree=tree;
 	parsed->holder=holder;
 	zones_node=fdt_path_offset(tree,"/thermal-zones");
+	if(zones_node<0)zones_node=fdt_path_offset(tree,"/soc/thermal-zones");
 	if(zones_node>=0)fdt_for_each_subnode(node,tree,zones_node){
 		if(!fdt_is_enabled(tree,node))continue;
 		r=thermal_zone_parse(tree,holder,node,&zone);
@@ -336,13 +336,6 @@ void thermal_rebind_locked(void){
 	}
 }
 
-bool thermal_any_runnable_zone(void){
-	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next){
-		if(zone->sensor&&zone->trip_count)return true;
-	}
-	return false;
-}
-
 static bool thermal_update_trip(thermal_trip*trip,int temperature){
 	int64_t clear;
 	if(temperature>=trip->temperature)trip->tripped=true;
@@ -357,9 +350,15 @@ unsigned thermal_update_zone(thermal_zone*zone){
 	bool passive=false;
 	int temperature,r;
 	unsigned delay;
+	uint64_t now=timer_read_milliseconds();
 	if(!zone->sensor)return 0;
 	for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)
 		zone->maps[i].cooling->governor_mapped=true;
+	if(zone->read_error_reported&&now<zone->retry_at){
+		for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)
+			zone->maps[i].cooling->governor_failed=true;
+		return (unsigned)(zone->retry_at-now);
+	}
 	r=thermal_device_get_temp_locked(zone->sensor,zone->sensor_channel,&temperature);
 	if(r){
 		for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)
@@ -368,10 +367,13 @@ unsigned thermal_update_zone(thermal_zone*zone){
 			log_warn("failed to read zone %s: %s",zone->name,strerror(r));
 			zone->read_error_reported=true;
 		}
-		if(zone->polling_delay_ms)return zone->polling_delay_ms;
-		return THERMAL_POLL_DEFAULT_MS;
+		delay=MAX(zone->polling_delay_ms,THERMAL_POLL_DEFAULT_MS);
+		zone->retry_delay_ms=MIN(MAX(delay,zone->retry_delay_ms*2U),THERMAL_RETRY_MAX_MS);
+		zone->retry_at=timer_read_milliseconds()+zone->retry_delay_ms;
+		return zone->retry_delay_ms;
 	}
 	zone->read_error_reported=false;
+	zone->retry_delay_ms=0;
 	for(unsigned i=0;i<zone->trip_count;i++){
 		thermal_trip*trip=&zone->trips[i];
 		bool active=thermal_update_trip(trip,temperature);
