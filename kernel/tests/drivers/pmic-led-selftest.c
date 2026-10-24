@@ -1,0 +1,179 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include"../../drivers/connections/pwm/qcom-lpg/qcom-lpg.h"
+#include"../../drivers/interaction/leds/lm3644.h"
+#include<kernel/tests/selftest.h>
+#include<stdlib.h>
+
+typedef struct led_fixture{
+	fdt tree;
+	uint64_t dt[1024];
+	device bus,pwmdev,rgbdev,flashdev;
+	spmi_controller spmi;
+	qcom_lpg lpg;
+	uint8_t regs[0xe000],flash_regs[16];
+	i2c_adapter adapter;
+	i2c_client client;
+	lm3644 flash;
+	unsigned fault;
+}led_fixture;
+
+static int led_spmi_read(spmi_controller*c,uint8_t op,uint8_t sid,uint16_t addr,uint8_t*buf,size_t len){
+	led_fixture*f=c->private;
+	(void)op;(void)sid;
+	if(addr+len>sizeof(f->regs))return ERANGE;
+	memcpy(buf,f->regs+addr,len);
+	return 0;
+}
+
+static int led_spmi_write(spmi_controller*c,uint8_t op,uint8_t sid,uint16_t addr,const uint8_t*buf,size_t len){
+	led_fixture*f=c->private;
+	(void)op;(void)sid;
+	if(addr==f->fault)return EIO;
+	if(addr+len>sizeof(f->regs))return ERANGE;
+	memcpy(f->regs+addr,buf,len);
+	return 0;
+}
+
+static int led_i2c_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
+	led_fixture*f=adapter->algo_data;
+	*done=0;
+	if(!msgs[0].len||msgs[0].buf[0]>=sizeof(f->flash_regs))return EINVAL;
+	unsigned reg=msgs[0].buf[0];
+	if(reg==f->fault)return EIO;
+	if(count==1&&msgs[0].len==2)f->flash_regs[reg]=msgs[0].buf[1];
+	else if(count==2&&msgs[1].len==1)msgs[1].buf[0]=f->flash_regs[reg];
+	else return EINVAL;
+	*done=count;
+	return 0;
+}
+
+static uint32_t led_i2c_functions(i2c_adapter*adapter){
+	(void)adapter;
+	return I2C_FUNC_I2C|I2C_FUNC_SMBUS_BYTE_DATA;
+}
+
+static int led_fixture_dt(led_fixture*f){
+	int node;
+	f->tree=f->dt;
+	if(fdt_create_empty_tree(f->tree,sizeof(f->dt))||fdt_add_subnode(f->tree,0,"pmic")<0)return EINVAL;
+	node=fdt_path_offset(f->tree,"/pmic");
+	if(fdt_setprop_u32(f->tree,node,"reg",2)||fdt_add_subnode(f->tree,node,"pwm")<0||
+		fdt_add_subnode(f->tree,node,"rgb")<0)return EINVAL;
+	node=fdt_path_offset(f->tree,"/pmic/pwm");
+	if(fdt_setprop_u32(f->tree,node,"phandle",1)||fdt_setprop_u32(f->tree,node,"#pwm-cells",2))return EINVAL;
+	node=fdt_path_offset(f->tree,"/pmic/rgb");
+	if(fdt_setprop_u32(f->tree,node,"reg",0xd000)||fdt_setprop_string(f->tree,node,"label","rgb"))return EINVAL;
+	for(unsigned i=0;i<2;i++){
+		node=fdt_path_offset(f->tree,"/pmic/rgb");
+		node=fdt_add_subnode(f->tree,node,i?"led1":"led0");
+		if(node<0)return EINVAL;
+		fdt32_t pwm[]={cpu_to_fdt32(1),cpu_to_fdt32(i),cpu_to_fdt32(1000000)};
+		const uint8_t duty[]={0,100,0};
+		if(fdt_setprop(f->tree,node,"pwms",pwm,sizeof(pwm))||
+			fdt_setprop_u32(f->tree,node,"qcom,id",3+i)||
+			fdt_setprop_u32(f->tree,node,"qcom,pwm-us",1000)||
+			fdt_setprop_u32(f->tree,node,"qcom,ramp-step-ms",10)||
+			fdt_setprop(f->tree,node,"qcom,duty-pcts",duty,sizeof(duty))||
+			fdt_setprop_string(f->tree,node,"linux,name",i?"pattern-test1":"pattern-test0"))return EINVAL;
+	}
+	f->pwmdev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pmic/pwm")};
+	f->rgbdev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pmic/rgb")};
+	return 0;
+}
+
+static int pmic_led_test(void){
+	static const spmi_controller_ops spmi_ops={.read=led_spmi_read,.write=led_spmi_write};
+	static const i2c_algorithm i2c_ops={.master_xfer=led_i2c_xfer,.functionality=led_i2c_functions};
+	static const lpg_desc desc={.lut_base=0xb000,.lut_size=6,.num_channels=2};
+	static const driver provider_driver={.id="led-test-pwm",.name="LED test PWM",.type=DRIVER_GENERIC};
+	const driver*drv=driver_find_by_id("qcom-qpnp-rgb");
+	led_fixture*f=zalloc(sizeof(*f));
+	unsigned passed=0,failed=0,fault;
+	int r=ENOMEM;
+	bool probed=false,provider=false,active;
+	if(!f)return r;
+	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
+	if(!drv||(r=led_fixture_dt(f))!=0)goto out;
+	f->spmi=(spmi_controller){.dev=&f->bus,.node={.fdt=&f->tree,.node=0},.ops=&spmi_ops,.private=f};
+	strcpy(f->spmi.name,"led-pattern-test");
+	if((r=spmi_controller_register(&f->spmi))!=0)goto out;
+	f->pwmdev.data=&f->lpg;
+	f->pwmdev.driver=&provider_driver;
+	f->pwmdev.status=DEVICE_STARTED;
+	strcpy(f->pwmdev.id,"led-test-pwm");
+	if((r=device_register(drv_system,&f->pwmdev))!=0)goto out;
+	provider=true;
+	f->lpg.dev=&f->pwmdev;f->lpg.desc=&desc;
+	mutex_init(&f->lpg.lock,"led-test");
+	if((r=spmi_device_init(&f->pwmdev,&f->lpg.spmi))!=0)goto out;
+	for(unsigned i=0;i<2;i++)f->lpg.channels[i]=(lpg_channel){.lpg=&f->lpg,.base=0xb300+i*0x100,.subtype=LPG_SUBTYPE_LPG_LITE};
+	f->lpg.chip=(pwm_chip){.name="led-test",.dev=&f->pwmdev,.npwm=2,.pwms=f->lpg.pwms,.ops=&lpg_pwm_ops,.of_cells=2};
+	if((r=pwmchip_add(&f->lpg.chip))!=0)goto out;
+	f->rgbdev.data=zalloc(drv->data_size);
+	if(!f->rgbdev.data){r=ENOMEM;goto out;}
+	r=drv->probe(&f->rgbdev);
+	check(!r);
+	if(r)goto out;
+	probed=true;
+	led_device*led=led_find_device("pattern-test0"),*other=led_find_device("pattern-test1");
+	check(led&&other);
+	if(!led||!other)goto out;
+	check(!led_set_trigger(led,LED_TRIGGER_PATTERN)&&led_get_trigger(led)==LED_TRIGGER_PATTERN);
+	check(f->regs[0xb340]==0x1b&&f->regs[0xb350]==10&&f->regs[0xb346]==0xa2);
+	check(f->regs[0xb042]==255&&f->regs[0xb043]==1&&(f->regs[0xd046]&128));
+	check(!led_set_trigger(other,LED_TRIGGER_PATTERN)&&f->lpg.channels[0].lut_lo!=f->lpg.channels[1].lut_lo);
+	const led_pattern large[]={{0,10},{0,0},{64,10},{64,0},{128,10},{128,0},{255,10},{255,0}};
+	check(led_set_pattern(led,large,ARRAY_SIZE(large),-1)==ENOSPC);
+	check(f->lpg.channels[1].lut_count==3&&f->regs[0xb446]==0xa2);
+	check(!led_set_trigger(other,LED_TRIGGER_NONE)&&!f->lpg.channels[1].lut_count);
+	check(!led_set_pattern(led,large,ARRAY_SIZE(large),1)&&!(f->regs[0xb340]&8));
+	check(!led_set_brightness(led,128)&&!f->lpg.channels[0].lut_count&&led_get_trigger(led)==LED_TRIGGER_NONE);
+	f->fault=0xb040;
+	check(led_set_pattern(led,large,ARRAY_SIZE(large),1)==EIO&&!(f->regs[0xb346]&128));
+	f->fault=0;
+	f->adapter=(i2c_adapter){.nr=-1,.algo=&i2c_ops,.algo_data=f};
+	strcpy(f->adapter.name,"flash-test");
+	if((r=i2c_add_adapter(&f->adapter))!=0)goto out;
+	f->client=(i2c_client){.adapter=&f->adapter,.addr=0x63};
+	strcpy(f->client.name,"flash-test");
+	if((r=i2c_register_client(&f->client))!=0)goto out;
+	f->flash.bus.client=&f->client;
+	f->flash.led=(led_device){.name="flash-test",.dev=&f->flashdev,.private=&f->flash,.ops=&lm3644_ops,
+		.flash_ops=&lm3644_flash_ops,.max_brightness=128,.flash_brightness_ua=100000,
+		.flash_brightness_max_ua=1000000,.flash_timeout_us=10000,.flash_timeout_max_us=1600000};
+	INIT_DELAYED_WORK(&f->flash.timeout,lm3644_timeout);
+	if((r=led_device_register(&f->flash.led))!=0)goto out;
+	led=&f->flash.led;
+	check(!led_flash_set_brightness(led,1000000)&&f->flash_regs[3]==(0x80|41));
+	check(led_flash_set_brightness(led,1000001)==EINVAL);
+	check(!led_flash_set_timeout(led,199999)&&(f->flash_regs[8]&15)==10&&f->flash.timeout_us==150000);
+	check(led_flash_set_timeout(led,9999)==ERANGE);
+	check(!led_flash_strobe_set(led,true)&&f->flash_regs[1]==15&&delayed_work_pending(&f->flash.timeout));
+	check(led_set_brightness(led,1)==EBUSY);
+	flush_delayed_work(&f->flash.timeout);
+	check(!led_flash_strobe_get(led,&active)&&!active&&f->flash_regs[1]==0&&!led->flash_strobing);
+	f->flash.tt=true;
+	check(!led_flash_set_timeout(led,1600000)&&(f->flash_regs[8]&15)==15);
+	f->fault=8;
+	check(led_flash_strobe_set(led,true)==EIO&&f->flash_regs[1]==0);
+	f->fault=0;f->flash_regs[10]=0x15;
+	check(!led_flash_fault_get(led,&fault)&&fault==(LED_FLASH_FAULT_TIMEOUT|LED_FLASH_FAULT_OVER_TEMPERATURE|LED_FLASH_FAULT_SHORT_CIRCUIT));
+	r=0;
+out:
+	if(f->flash.led.registered){
+		f->flash.stopping=true;
+		cancel_delayed_work_sync(&f->flash.timeout);
+		check(!led_device_unregister(&f->flash.led));
+	}
+	if(f->client.registered)check(!i2c_unregister_client(&f->client));
+	if(f->adapter.registered)check(!i2c_del_adapter(&f->adapter));
+	if(probed)check(!drv->remove(&f->rgbdev));
+	if(f->lpg.chip.registered)check(!pwmchip_remove(&f->lpg.chip));
+	if(provider)check(!device_unregister(&f->pwmdev));
+	if(f->spmi.registered)check(!spmi_controller_unregister(&f->spmi));
+	free(f->rgbdev.data);free(f);
+	log_info("PMIC LED self test done: %u passed, %u failed",passed,failed);
+	return r?:failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(pmic_led,"pmic-led","LED LUT patterns and flash timer",pmic_led_test,SELFTEST_DEFAULT);

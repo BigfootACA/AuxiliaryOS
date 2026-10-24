@@ -1,0 +1,162 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#define TAG "bcl-lmh-test"
+#include"../../drivers/thermal/core/thermal-core.h"
+#include"../../drivers/soc/cpu/cpufreq/cpufreq-domain.h"
+#include"../../drivers/soc/cpu/qcom-cpufreq-hw/qcom-cpufreq-hw.h"
+#include<kernel/soc/spmi.h>
+#include<kernel/tests/selftest.h>
+
+typedef struct limits_fixture{
+	fdt tree;
+	uint64_t dt[512];
+	device bus,dev,consumer,freqdev;
+	spmi_controller spmi;
+	uint8_t regs[0x4400];
+	uint32_t mmio[0x1000/4];
+	cpu processor;
+	qcom_cpufreq_hw owner;
+	qcom_cpufreq_domain hw;
+	unsigned index,fault;
+}limits_fixture;
+
+static limits_fixture limits;
+
+static int limits_read(spmi_controller*c,uint8_t op,uint8_t sid,uint16_t addr,uint8_t*buf,size_t len){
+	limits_fixture*f=c->private;
+	(void)op;(void)sid;
+	if(addr==f->fault)return EIO;
+	if(addr+len>sizeof(f->regs))return ERANGE;
+	memcpy(buf,f->regs+addr,len);
+	return 0;
+}
+
+static int limits_write(spmi_controller*c,uint8_t op,uint8_t sid,uint16_t addr,const uint8_t*buf,size_t len){
+	limits_fixture*f=c->private;
+	(void)op;(void)sid;
+	if(addr==f->fault)return EIO;
+	if(addr+len>sizeof(f->regs))return ERANGE;
+	memcpy(f->regs+addr,buf,len);
+	return 0;
+}
+
+static int limits_index_get(cpufreq_domain*domain,unsigned*index){
+	limits_fixture*f=cpufreq_domain_driver_data(domain);
+	*index=f->index;
+	return 0;
+}
+
+static int limits_index_set(cpufreq_domain*domain,unsigned index){
+	limits_fixture*f=cpufreq_domain_driver_data(domain);
+	f->index=index;
+	return 0;
+}
+
+static int limits_test(void){
+	static const spmi_controller_ops spmi_ops={.read=limits_read,.write=limits_write};
+	static const cpufreq_domain_ops freq_ops={.get_driver_index=limits_index_get,.set_driver_index=limits_index_set};
+	static const cpufreq_opp opps[]={
+		{.frequency_hz=300000000,.driver_index=0},
+		{.frequency_hz=600000000,.driver_index=1},
+		{.frequency_hz=1200000000,.driver_index=2},
+	};
+	limits_fixture*f=&limits;
+	const driver*drv=driver_find_by_id("qcom-spmi-bcl");
+	cpufreq_domain*domain=NULL;
+	thermal_sensor*sensor=NULL;
+	unsigned passed=0,failed=0;
+	int r=EINVAL,value,node;
+	bool probed=false,recovered=false;
+	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
+	memzero(f,sizeof(*f));
+	f->tree=f->dt;
+	if(!drv||fdt_create_empty_tree(f->tree,sizeof(f->dt)))goto out;
+	if(fdt_add_subnode(f->tree,0,"cpu")<0||fdt_add_subnode(f->tree,0,"consumer")<0||
+		fdt_add_subnode(f->tree,0,"spmi")<0)goto out;
+	node=fdt_path_offset(f->tree,"/spmi");
+	if(fdt_add_subnode(f->tree,node,"pmic")<0)goto out;
+	node=fdt_path_offset(f->tree,"/spmi/pmic");
+	if(fdt_setprop_u32(f->tree,node,"reg",2)||fdt_add_subnode(f->tree,node,"bcl")<0)goto out;
+	node=fdt_path_offset(f->tree,"/spmi/pmic/bcl");
+	fdt32_t reg[]={cpu_to_fdt32(0x4200),cpu_to_fdt32(255),cpu_to_fdt32(0x4300),cpu_to_fdt32(255)};
+	if(fdt_setprop(f->tree,node,"reg",reg,sizeof(reg))||fdt_setprop_u32(f->tree,node,"phandle",1)||
+		fdt_setprop_u32(f->tree,node,"#thermal-sensor-cells",1)||
+		fdt_setprop_string(f->tree,node,"compatible","qcom,msm-bcl-lmh"))goto out;
+	node=fdt_path_offset(f->tree,"/consumer");
+	fdt32_t sensors[]={cpu_to_fdt32(1),cpu_to_fdt32(2)};
+	if(fdt_setprop(f->tree,node,"thermal-sensors",sensors,sizeof(sensors)))goto out;
+	node=fdt_path_offset(f->tree,"/cpu");
+	if(fdt_setprop_u32(f->tree,node,"#cooling-cells",2))goto out;
+	f->processor.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/cpu")};
+	f->processor.index=63;
+	f->consumer.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/consumer")};
+	f->dev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/spmi/pmic/bcl")};
+	(void)driver_find_by_node(f->tree,f->dev.of.node,&f->dev.of.match);
+	strcpy(f->dev.id,"bcl-test");
+	f->dev.data=zalloc(drv->data_size);
+	if(!f->dev.data){r=ENOMEM;goto out;}
+	f->spmi=(spmi_controller){.dev=&f->bus,.node={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/spmi")},.ops=&spmi_ops,.private=f};
+	strcpy(f->spmi.name,"limits-test");
+	if((r=spmi_controller_register(&f->spmi))!=0)goto out;
+	f->regs[0x425c]=f->regs[0x425e]=90;
+	f->regs[0x425d]=f->regs[0x425f]=20;
+	r=drv->probe(&f->dev);
+	check(!r);
+	if(r)goto out;
+	probed=true;
+	check(f->regs[0x4246]==128&&f->regs[0x4315]==7);
+	sensor=thermal_sensor_get_index(&f->consumer,0);
+	check(sensor!=NULL);
+	if(!sensor)goto out;
+	check(!thermal_sensor_get_temp(sensor,&value)&&value==3510&&f->regs[0x4248]==4);
+	check(!sensor->thermal->ops->set_trips(sensor->thermal,0,INT_MIN,4000)&&f->regs[0x4278]==50);
+	check(!sensor->thermal->ops->set_trips(sensor->thermal,2,3200,INT_MAX)&&f->regs[0x4272]==82);
+	check(!sensor->thermal->ops->set_trips(sensor->thermal,3,2800,INT_MAX)&&f->regs[0x4275]==3);
+	check(sensor->thermal->ops->set_trips(sensor->thermal,0,INT_MIN,20000)==ERANGE);
+	f->fault=0x4279;
+	check(sensor->thermal->ops->set_trips(sensor->thermal,1,INT_MIN,4800)==EIO);
+	f->fault=0;
+	cpu*processors[]={&f->processor};
+	cpufreq_domain_config config={.name="limits-test",.dev=&f->freqdev,.cpus=processors,.cpu_count=1,
+		.opps=opps,.opp_count=ARRAY_SIZE(opps),.ops=&freq_ops,.driver_data=f};
+	domain=cpufreq_domain_register(&config);
+	check(domain&&domain->cooling[0].cooling.registered);
+	if(!domain)goto out;
+	check(!cpufreq_set_governor(domain,"performance"));
+	check(!cpufreq_domain_set_rate(domain,1200000000)&&f->index==2);
+	thermal_cooling_device*cooling=&domain->cooling[0].cooling;
+	thermal_trip trip={.temperature=3200,.hysteresis=100,.type=THERMAL_TRIP_PASSIVE};
+	thermal_map map={.cooling=cooling,.resolved_upper=2,.resolved_lower=2};
+	thermal_zone zone={.sensor=sensor->thermal,.sensor_channel=2,.tracks_low=true,
+		.trips=&trip,.trip_count=1,.maps=&map,.map_count=1};
+	f->regs[0x425c]=f->regs[0x425e]=80;
+	check(thermal_update_zone(&zone)>0&&trip.tripped&&cooling->governor_target==2);
+	check(!thermal_cooling_set_cur_state(cooling,cooling->governor_target)&&f->index==0);
+	f->regs[0x425c]=f->regs[0x425e]=84;
+	check(thermal_update_zone(&zone)>0&&trip.tripped);
+	f->regs[0x425c]=f->regs[0x425e]=86;
+	check(thermal_update_zone(&zone)>0&&!trip.tripped);
+	f->owner.soc=&qcom_cpufreq_v1;
+	f->owner.xo_rate=19200000;
+	f->hw=(qcom_cpufreq_domain){.owner=&f->owner,.base=(uint8_t*)f->mmio,.frequency_domain=domain};
+	f->mmio[0x704/4]=32;
+	check(!qcom_cpufreq_lmh_poll_once(&f->hw,&recovered)&&!recovered&&f->index==0);
+	check(!thermal_cooling_set_cur_state(cooling,0)&&f->index==1);
+	check(!cpufreq_domain_set_rate(domain,1200000000)&&f->index==1);
+	f->mmio[0x704/4]=0;
+	check(!qcom_cpufreq_lmh_poll_once(&f->hw,&recovered)&&!recovered&&f->index==0);
+	f->mmio[0x704/4]=63;
+	check(!qcom_cpufreq_lmh_poll_once(&f->hw,&recovered)&&recovered&&f->index==2);
+	check(!thermal_cooling_set_cur_state(cooling,1)&&f->index==1);
+	check(!qcom_cpufreq_lmh_poll_once(&f->hw,&recovered)&&recovered&&f->index==1);
+	r=0;
+out:
+	if(domain)check(!cpufreq_domain_unregister(domain));
+	if(sensor)thermal_sensor_put(sensor);
+	if(probed)check(!drv->remove(&f->dev));
+	if(f->spmi.registered)check(!spmi_controller_unregister(&f->spmi));
+	free(f->dev.data);f->dev.data=NULL;
+	log_info("BCL/LMH self test done: %u passed, %u failed",passed,failed);
+	return r?:failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(bcl_lmh,"bcl-lmh","Battery limits and CPU cooling",limits_test,SELFTEST_DEFAULT);

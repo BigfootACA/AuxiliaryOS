@@ -6,12 +6,13 @@
 
 typedef struct qcom_dsi_test_transfer{
 	unsigned count;
-	uint8_t channel[5];
-	uint8_t type[5];
-	size_t length[5];
-	uint32_t flags[5];
-	uint8_t first[5];
-	uint8_t second[5];
+	uint8_t channel[16];
+	uint8_t type[16];
+	size_t length[16];
+	uint32_t flags[16];
+	uint8_t first[16];
+	uint8_t second[16];
+	uint8_t third[16];
 }qcom_dsi_test_transfer;
 
 static int qcom_dsi_capture_transfer(
@@ -32,6 +33,7 @@ static int qcom_dsi_capture_transfer(
 	state->flags[index]=flags;
 	state->first[index]=tx_len?payload[0]:0;
 	state->second[index]=tx_len>1U?payload[1]:0;
+	state->third[index]=tx_len>2U?payload[2]:0;
 	return (int)tx_len;
 }
 
@@ -203,6 +205,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 	check(d->downstream&&d->downstream_active,"select active downstream display wrapper");
 	check(d->downstream_controller_index==0&&d->downstream_intf_id==2,"map DSI1 to DPU interface 2");
 	check(d->downstream_panel_valid&&d->mode_flags==0&&d->format==MIPI_DSI_FMT_RGB888,"parse command-mode RGB888 panel");
+	check(d->downstream_te_external,"parse the default external TE pin selection");
 	check(
 		d->downstream_mode.hdisplay==1440&&d->downstream_mode.vdisplay==2560&&d->downstream_mode.htotal==1588&&
 		d->downstream_mode.vtotal==2580&&d->downstream_mode.clock_khz==245822,
@@ -279,6 +282,48 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		transfer.first[4]==0x10&&transfer.second[3]==0&&transfer.second[4]==0&&!transfer.flags[3]&&!transfer.flags[4],
 		"send NT35597 display-off and sleep-in commands in HS mode"
 	);
+	{
+		const uint8_t post[]={0x15,1,0,0,0,0,2,0x53,0x20};
+		int panel=d->downstream_panel.node;
+		check(fdt_setprop_string(tree,panel,"qcom,mdss-dsi-bl-pmic-control-type","bl_ctrl_dcs")==0&&
+			fdt_setprop(tree,panel,"qcom,mdss-dsi-bl-dcs-type-ss",NULL,0)==0&&
+			fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-bl-max-level",2047)==0&&
+			fdt_setprop_u32(tree,panel,"qcom,mdss-brightness-max-level",2047)==0,
+			"describe downstream DCS backlight");
+		d->downstream_timing.node=fdt_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
+		d->downstream_timing.node=fdt_first_subnode(tree,d->downstream_timing.node);
+		check(fdt_setprop(tree,d->downstream_timing.node,"qcom,mdss-dsi-post-panel-on-command",post,sizeof(post))==0&&
+			dsi_downstream_parse_commands(d)==0,"validate post-on command blob");
+		strcpy(dev.id,"dsi-backlight-test");
+		check(dsi_downstream_backlight_init(d)==0&&d->backlight.registered,"register downstream DCS backlight");
+		check(backlight_set_brightness(&d->backlight,2047)==0,"cache brightness while panel is off");
+		d->downstream_dsc_valid=false;
+		transfer.count=0;
+		r=dsi_downstream_panel_enable(d);
+		check(!r&&transfer.count==4&&transfer.first[2]==0x53&&transfer.first[3]==0x51&&
+			transfer.second[3]==7&&transfer.third[3]==255,"send post-on then big-endian DCS brightness");
+		check(backlight_set_brightness(&d->backlight,2048)==EINVAL,"reject out-of-range brightness");
+		transfer.count=0;
+		r=dsi_downstream_panel_disable(d);
+		check(!r&&transfer.count==4&&transfer.first[0]==0x53&&transfer.first[1]==0x51&&
+			!transfer.second[1]&&!transfer.third[1]&&transfer.first[2]==0x28,
+			"blank backlight before display-off and sleep-in");
+		check(dsi_downstream_backlight_release(d)==0,"release DCS backlight");
+		check(fdt_setprop_string(tree,panel,"qcom,bl-update-flag","delay_until_first_frame")==0,
+			"describe first-frame backlight delay");
+		d->downstream_timing.node=fdt_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
+		d->downstream_timing.node=fdt_first_subnode(tree,d->downstream_timing.node);
+		check(dsi_downstream_backlight_init(d)==0,"register delayed backlight");
+		transfer.count=0;
+		check(dsi_downstream_panel_enable(d)==0&&d->bl_pending&&transfer.count==3,
+			"defer brightness until a completed scanout flush");
+		d->bridge.private=d;
+		check(qcom_dsi_bridge_ops.atomic_post_flush(&d->bridge)==0&&!d->bl_pending&&transfer.count==4,
+			"enable brightness after first scanout flush");
+		check(qcom_dsi_bridge_ops.atomic_post_flush(&d->bridge)==0&&transfer.count==4,
+			"subsequent flushes preserve brightness");
+		check(dsi_downstream_panel_disable(d)==0&&dsi_downstream_backlight_release(d)==0,"release delayed backlight");
+	}
 	log_info("=== Qualcomm DSI self test: %d passed, %d failed ===",passed,failed);
 	r=failed?EIO:0;
 out:
