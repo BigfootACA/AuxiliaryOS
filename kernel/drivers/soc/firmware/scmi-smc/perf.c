@@ -3,17 +3,20 @@
 
 #define TAG "scmi-perf"
 #include "scmi-smc.h"
+#include <kernel/soc/cpu.h>
 
 struct scmi_perf_level {
 	uint32_t value;
 	uint32_t index;
 	uint64_t frequency;
+	uint32_t latency_ns;
 };
 
 struct scmi_perf {
 	scmi_smc_data *transport;
 	power_domain domain;
 	clk_hw clock;
+	cpufreq_domain *cpufreq;
 	mutex lock;
 	struct scmi_perf_level *levels;
 	unsigned int num_levels;
@@ -21,6 +24,8 @@ struct scmi_perf {
 	uint32_t rate_limit_us;
 	uint32_t power_vote;
 	uint32_t clock_vote;
+	uint32_t cpu_vote;
+	bool cpu_vote_valid;
 	uint32_t observed_level;
 	bool observed_valid;
 	bool indexed;
@@ -68,8 +73,8 @@ static int scmi_perf_validate(power_domain *domain, uint32_t state)
 	return perf->flags & BIT(30) ? 0 : EACCES;
 }
 
-/* Both frontends enter here before acquiring the transport lock. */
-static int scmi_perf_vote(struct scmi_perf *perf, uint32_t vote, bool clock)
+/* Frontends enter here before acquiring the transport lock. */
+static int scmi_perf_vote(struct scmi_perf *perf, uint32_t vote, uint32_t *saved)
 {
 	struct scmi_perf_level *level;
 	uint32_t target;
@@ -79,17 +84,24 @@ static int scmi_perf_vote(struct scmi_perf *perf, uint32_t vote, bool clock)
 	r = scmi_perf_validate(&perf->domain, vote);
 	if (r)
 		return r;
+	if (saved == &perf->cpu_vote &&
+	    (!perf->ready || !(perf->flags & BIT(30)) ||
+	     !scmi_perf_find(perf, vote)))
+		return !perf->ready ? EBUSY : !(perf->flags & BIT(30)) ? EACCES : ERANGE;
 	vote = scmi_perf_normalize(perf, vote);
 	(void)mutex_lock_uninterruptible(&perf->lock);
-	target = MAX(vote, clock ? perf->power_vote : perf->clock_vote);
-	if (!target)
+	target = MAX(vote, saved == &perf->power_vote ? 0 : perf->power_vote);
+	target = MAX(target, saved == &perf->clock_vote ? 0 : perf->clock_vote);
+	target = MAX(target, saved == &perf->cpu_vote ? 0 : perf->cpu_vote);
+	if (!target && saved != &perf->cpu_vote && !perf->cpu_vote_valid)
 		goto accept;
 	level = scmi_perf_find(perf, target);
 	if (!level) {
 		r = ERANGE;
 		goto out;
 	}
-	if (target == MAX(perf->power_vote, perf->clock_vote))
+	if ((perf->cpu_vote_valid || perf->power_vote || perf->clock_vote) &&
+	    target == MAX(perf->cpu_vote, MAX(perf->power_vote, perf->clock_vote)))
 		goto accept;
 	scmi_put_le32(request, perf->domain.id);
 	scmi_put_le32(request + 4, perf->indexed ? level->index : level->value);
@@ -100,10 +112,9 @@ static int scmi_perf_vote(struct scmi_perf *perf, uint32_t vote, bool clock)
 	/* An accepted request can precede completion of the transition. */
 	perf->observed_valid = false;
 accept:
-	if (clock)
-		perf->clock_vote = vote;
-	else
-		perf->power_vote = vote;
+	*saved = vote;
+	if (saved == &perf->cpu_vote)
+		perf->cpu_vote_valid = true;
 out:
 	mutex_unlock(&perf->lock);
 	return r;
@@ -113,7 +124,7 @@ static int scmi_perf_set_state(power_domain *domain, uint32_t state)
 {
 	struct scmi_perf *perf = domain ? domain->private : NULL;
 
-	return perf ? scmi_perf_vote(perf, state, false) : EINVAL;
+	return perf ? scmi_perf_vote(perf, state, &perf->power_vote) : EINVAL;
 }
 
 static const power_domain_ops scmi_perf_power_ops = {
@@ -149,24 +160,32 @@ static int scmi_perf_read_level(struct scmi_perf *perf)
 	return EPROTO;
 }
 
-static uint64_t scmi_perf_clock_rate(clk_hw *hw, uint64_t parent_rate)
+static int scmi_perf_rate(struct scmi_perf *perf, uint64_t *rate)
 {
-	struct scmi_perf *perf = hw->private;
 	struct scmi_perf_level *level;
-	uint64_t rate = 0;
 	int r;
 
-	(void)parent_rate;
+	*rate = 0;
 	(void)mutex_lock_uninterruptible(&perf->lock);
 	r = scmi_perf_read_level(perf);
 	if (!r) {
 		level = scmi_perf_find(perf, perf->observed_level);
 		if (level)
-			rate = level->frequency;
+			*rate = level->frequency;
 		else
 			r = EPROTO;
 	}
 	mutex_unlock(&perf->lock);
+	return r;
+}
+
+static uint64_t scmi_perf_clock_rate(clk_hw *hw, uint64_t parent_rate)
+{
+	uint64_t rate;
+	int r;
+
+	(void)parent_rate;
+	r = scmi_perf_rate(hw->private, &rate);
 	SETERR(r);
 	return rate;
 }
@@ -200,10 +219,10 @@ static int scmi_perf_clock_set(clk_hw *hw, uint64_t rate, uint64_t parent_rate)
 
 	(void)parent_rate;
 	if (!rate)
-		return scmi_perf_vote(perf, 0, true);
+		return scmi_perf_vote(perf, 0, &perf->clock_vote);
 	for (i = 0; i < perf->num_levels; i++)
 		if (perf->levels[i].frequency == rate)
-			return scmi_perf_vote(perf, perf->levels[i].value, true);
+			return scmi_perf_vote(perf, perf->levels[i].value, &perf->clock_vote);
 	return ERANGE;
 }
 
@@ -320,6 +339,7 @@ static int scmi_perf_levels(struct scmi_perf *perf, uint64_t factor)
 				break;
 			}
 			level->frequency = (uint64_t)freq * factor;
+			level->latency_ns = (scmi_get_le32(entry + 8) & 0xffffU) * 1000U;
 			for (j = 0; j < index + i; j++) {
 				struct scmi_perf_level *previous = &perf->levels[j];
 
@@ -341,6 +361,147 @@ static int scmi_perf_levels(struct scmi_perf *perf, uint64_t factor)
 	if (!r)
 		perf->num_levels = total;
 	free(response);
+	return r;
+}
+
+static int scmi_cpufreq_get(cpufreq_domain *domain, unsigned int *index)
+{
+	struct scmi_perf *perf = cpufreq_domain_driver_data(domain);
+	int r = 0;
+
+	(void)mutex_lock_uninterruptible(&perf->lock);
+	/* Keep the requested CPU level separate from firmware throttle readback. */
+	if (!perf->cpu_vote_valid) {
+		r = scmi_perf_read_level(perf);
+		if (!r) {
+			perf->cpu_vote = perf->observed_level;
+			perf->cpu_vote_valid = true;
+		}
+	}
+	if (!r)
+		*index = perf->cpu_vote;
+	mutex_unlock(&perf->lock);
+	return r;
+}
+
+static int scmi_cpufreq_target(cpufreq_domain *domain, unsigned int index)
+{
+	struct scmi_perf *perf = cpufreq_domain_driver_data(domain);
+
+	return scmi_perf_vote(perf, index, &perf->cpu_vote);
+}
+
+static int scmi_cpufreq_rate(cpufreq_domain *domain, uint64_t *rate)
+{
+	return scmi_perf_rate(cpufreq_domain_driver_data(domain), rate);
+}
+
+static const cpufreq_domain_ops scmi_cpufreq_ops = {
+	.get_driver_index = scmi_cpufreq_get,
+	.set_driver_index = scmi_cpufreq_target,
+	.read_rate = scmi_cpufreq_rate,
+};
+
+static int scmi_cpu_domain_id(scmi_smc_data *data, cpu *processor, uint32_t *id)
+{
+	of_phandle_args args;
+	int r;
+
+	if (!processor || !of_is_enabled(&processor->of) ||
+	    of_node_get_fdt(&processor->of) != of_node_get_fdt(&data->perf_node))
+		return ENODEV;
+	r = of_parse_phandle_with_args_by_name(&processor->of, "power-domains",
+			"#power-domain-cells", "power-domain-names", "perf", &args);
+	if (r == ENOENT)
+		r = of_parse_phandle_with_args(&processor->of, "clocks",
+					      "#clock-cells", 0, &args);
+	if (r)
+		return r == ENOENT ? ENODEV : r;
+	if (of_node_get_fdt(&args.node) != of_node_get_fdt(&data->perf_node) ||
+	    args.node.node != data->perf_node.node)
+		return ENODEV;
+	if (args.args_count != 1)
+		return EINVAL;
+	if (args.args[0] >= data->num_perf_domains)
+		return ERANGE;
+	*id = args.args[0];
+	return 0;
+}
+
+int scmi_cpufreq_register(scmi_smc_data *data, cpu **cpus, size_t count)
+{
+	cpu **members;
+	uint32_t *ids;
+	unsigned int i, j;
+	size_t c, used;
+	int r = 0;
+
+	if (!count || !of_node_get_fdt(&data->perf_node))
+		return 0;
+	if (!cpus || count > SIZE_MAX / sizeof(*members) ||
+	    count > SIZE_MAX / sizeof(*ids))
+		return EINVAL;
+	members = zalloc(count * sizeof(*members));
+	ids = zalloc(count * sizeof(*ids));
+	if (!members || !ids) {
+		r = ENOMEM;
+		goto out;
+	}
+	for (c = 0; c < count; c++) {
+		ids[c] = UINT32_MAX;
+		r = scmi_cpu_domain_id(data, cpus[c], &ids[c]);
+		if (r == ENODEV)
+			r = 0;
+		if (r)
+			goto out;
+	}
+	for (i = 0; i < data->num_perf_domains; i++) {
+		struct scmi_perf *perf = &data->perf_domains[i];
+		cpufreq_domain_config config;
+		cpufreq_opp *opps;
+
+		if (perf->cpufreq || !(perf->flags & BIT(30)))
+			continue;
+		used = 0;
+		for (c = 0; c < count; c++)
+			if (ids[c] == i)
+				members[used++] = cpus[c];
+		if (!used)
+			continue;
+		opps = zalloc(perf->num_levels * sizeof(*opps));
+		if (!opps) {
+			r = ENOMEM;
+			goto out;
+		}
+		for (j = 0; j < perf->num_levels; j++) {
+			opps[j] = (cpufreq_opp) {
+				.frequency_hz = perf->levels[j].frequency,
+				.driver_index = perf->levels[j].value,
+				.clock_latency_ns = perf->levels[j].latency_ns,
+			};
+		}
+		config = (cpufreq_domain_config) {
+			.name = perf->name,
+			.dev = data->dev,
+			.cpus = members,
+			.cpu_count = used,
+			.opps = opps,
+			.opp_count = perf->num_levels,
+			.ops = &scmi_cpufreq_ops,
+			.driver_data = perf,
+		};
+		if (!r) {
+			perf->cpufreq = cpufreq_domain_register(&config);
+			if (!perf->cpufreq)
+				r = errno ? errno : EIO;
+		}
+		free(opps);
+		if (r)
+			goto out;
+	}
+out:
+	free(ids);
+	free(members);
 	return r;
 }
 
@@ -447,6 +608,16 @@ int scmi_unregister_performance_domains(scmi_smc_data *data)
 	for (i = 0; i < data->num_perf_domains; i++)
 		if (data->perf_domains[i].domain.parents_held)
 			return EBUSY;
+	for (i = 0; i < data->num_perf_domains; i++) {
+		struct scmi_perf *perf = &data->perf_domains[i];
+
+		if (!perf->cpufreq)
+			continue;
+		r = cpufreq_domain_unregister(perf->cpufreq);
+		if (r)
+			return r;
+		perf->cpufreq = NULL;
+	}
 	for (i = 0; i < data->num_perf_domains; i++)
 		free(data->perf_domains[i].levels);
 	free(data->perf_domains);
@@ -581,6 +752,9 @@ int scmi_register_performance_domains(scmi_smc_data *data)
 	}
 	for (i = 0; i < count; i++)
 		data->perf_domains[i].ready = true;
+	r = scmi_cpufreq_register(data, cpus_virt_map, ARRAY_SIZE(cpus_virt_map));
+	if (r)
+		goto fail;
 	dev_info(data->dev, "SCMI performance protocol %u.%u: %u domains",
 		 data->perf_protocol_version >> 16, data->perf_protocol_version & 0xffff, count);
 	return 0;

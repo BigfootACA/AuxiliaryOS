@@ -25,6 +25,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/task/sync.h>
 #include<kernel/soc/clock.h>
+#include<kernel/soc/cpufreq.h>
 #include<kernel/soc/mailbox.h>
 #include<kernel/power/power_domain.h>
 #include<kernel/soc/reset.h>
@@ -182,6 +183,7 @@ extern int scmi_register_power_domains(scmi_smc_data*data);
 extern int scmi_unregister_power_domains(scmi_smc_data*data);
 extern int scmi_register_performance_domains(scmi_smc_data *data);
 extern int scmi_unregister_performance_domains(scmi_smc_data *data);
+extern int scmi_cpufreq_register(scmi_smc_data *data, cpu **cpus, size_t count);
 extern int scmi_unpublish_perf_clocks(scmi_smc_data *data);
 extern int scmi_publish_perf_clocks(scmi_smc_data *data);
 extern int scmi_suspend_protocols(scmi_smc_data *data);
