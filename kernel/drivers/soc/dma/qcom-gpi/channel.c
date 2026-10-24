@@ -176,6 +176,8 @@ int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode
 	r=instance->irq_line_enabled?
 		wait_for_completion_timeout(&instance->command_completion,250U):ENOTSUP;
 	if(!r)goto completed;
+	if(r==ETIMEDOUT)dev_warn(gpi->dev,"GPI%u channel %u command %#x: no completion interrupt in 250 ms",
+		instance->id,channel->chid,opcode);
 	for(unsigned timeout=0;timeout<GPI_COMMAND_SPINS;timeout++){
 		uint32_t source=gpi_read(gpi,GPI_CH_IRQ_SOURCE(instance->id));
 		uint8_t state=gpi_channel_hw_state(instance,channel->chid);
@@ -231,6 +233,7 @@ int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected){
 	r=instance->irq_line_enabled?
 		wait_for_completion_timeout(&instance->command_completion,250U):ENOTSUP;
 	if(!r)goto completed;
+	if(r==ETIMEDOUT)dev_warn(gpi->dev,"GPI%u event command %#x: no completion interrupt in 250 ms",instance->id,opcode);
 	for(unsigned timeout=0;timeout<GPI_COMMAND_SPINS;timeout++){
 		uint32_t source=gpi_read(gpi,GPI_EV_IRQ_SOURCE(instance->id));
 		uint8_t state=gpi_event_hw_state(instance);

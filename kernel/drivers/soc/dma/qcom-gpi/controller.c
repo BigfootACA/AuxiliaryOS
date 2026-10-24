@@ -209,16 +209,14 @@ static dma_chan*gpi_xlate(dma_device*engine,const uint32_t*args,unsigned count){
 	gpi_device*gpi=container_of(engine,gpi_device,engine);
 	uint32_t chid,seid,protocol;
 	int found;
+	/*
+	 * Downstream adds a ring size and an event priority. The rings here have
+	 * a fixed size, as in Linux, and the priority only chose whether events
+	 * complete in the interrupt; here they always complete outside it.
+	 */
 	if(gpi->downstream){
-		uint32_t requested;
-		uint32_t priority;
-		if(count!=5U)return NULL;
-		requested=args[3];
-		priority=args[4];
-		if(
-			!requested||requested>GPI_TRANSFER_ELEMENTS||gpi->event_factor>=32U||
-			requested>(GPI_EVENT_ELEMENTS>>gpi->event_factor)||priority
-		)return NULL;
+		if(count!=5U||!args[3]||gpi->event_factor>=32U||GPI_TRANSFER_ELEMENTS>(GPI_EVENT_ELEMENTS>>gpi->event_factor))
+			return NULL;
 	}else if(count!=3U)return NULL;
 	chid=args[0];
 	seid=args[1];
