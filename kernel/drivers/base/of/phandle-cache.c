@@ -3,7 +3,8 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/spinlock.h>
 
-#define OF_PHANDLE_CACHE_SIZE 2048U
+/* Vendor trees carry over 2000 phandles; a miss scans the whole tree. */
+#define OF_PHANDLE_CACHE_SIZE 8192U
 #define OF_PHANDLE_CACHE_MASK (OF_PHANDLE_CACHE_SIZE-1U)
 
 typedef struct of_phandle_cache_entry{
