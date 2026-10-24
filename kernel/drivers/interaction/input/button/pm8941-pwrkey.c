@@ -24,6 +24,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/reboot.h>
+#include<kernel/core/panic.h>
 #include<kernel/soc/spmi.h>
 #include<kernel/core/irq.h>
 #include<kernel/task/sync.h>
@@ -60,12 +61,23 @@
 #define PON_DEFAULT_DEBOUNCE_US           15625U
 #define PON_MAX_DEBOUNCE_US               2000000U
 
+/* KPDPWR_N stage 2 reset in the PON PBS block, as the boot loader's PMIC library programs it. */
+#define PON_PBS_KPDPWR_S1_TIMER          0x40U
+#define PON_PBS_KPDPWR_S2_TIMER          0x41U
+#define PON_PBS_KPDPWR_S2_TYPE           0x42U
+#define PON_PBS_KPDPWR_S2_CTL2           0x43U
+#define PON_S2_RESET_ENABLE              BIT(7)
+#define PON_S2_TYPE_WARM_RESET           0x01U
+/* Eight sleep-clock cycles at 32768 Hz between disabling and changing a reset. */
+#define PON_S2_SETTLE_US                 250U
+
 typedef struct pm8941_pwrkey_variant{
 	uint8_t pull_up_bit;
 	uint8_t status_bit;
 	bool supports_ps_hold;
 	bool supports_debounce;
 	bool has_pon_pbs;
+	bool warm_s2;
 	bool wakeup_default;
 	const char*name;
 	const char*phys;
@@ -93,6 +105,8 @@ typedef struct pm8941_pwrkey{
 	bool irq_registered;
 	bool input_registered;
 	bool notifier_registered;
+	bool s2_changed;
+	uint8_t s2_type;
 	input_dev input;
 }pm8941_pwrkey;
 
@@ -271,11 +285,62 @@ static int pm8941_load_sw_debounce(pm8941_pwrkey*pwrkey){
 	return 0;
 }
 
+static int pm8941_pbs_update(pm8941_pwrkey*pwrkey,uint16_t offset,uint8_t mask,uint8_t value){
+	return spmi_update_bits(&pwrkey->spmi,(uint16_t)(pwrkey->pon_pbs_base+offset),mask,value);
+}
+
+/* The type is changed with the reset disabled, and the reset given back as it was. */
+static int pm8941_set_s2_type(pm8941_pwrkey*pwrkey,uint8_t type){
+	uint8_t control;
+	int r;
+	if((r=spmi_read(&pwrkey->spmi,(uint16_t)(pwrkey->pon_pbs_base+PON_PBS_KPDPWR_S2_CTL2),&control,1))!=0)return r;
+	if(control&PON_S2_RESET_ENABLE){
+		if((r=pm8941_pbs_update(pwrkey,PON_PBS_KPDPWR_S2_CTL2,PON_S2_RESET_ENABLE,0))!=0)return r;
+		usleep(PON_S2_SETTLE_US);
+	}
+	r=pm8941_pbs_update(pwrkey,PON_PBS_KPDPWR_S2_TYPE,0xffU,type);
+	usleep(PON_S2_SETTLE_US);
+	if(control&PON_S2_RESET_ENABLE){
+		int enable=pm8941_pbs_update(pwrkey,PON_PBS_KPDPWR_S2_CTL2,PON_S2_RESET_ENABLE,PON_S2_RESET_ENABLE);
+		if(!r)r=enable;
+	}
+	return r;
+}
+
+/*
+ * A long press that resets the SoC warm keeps the download mode cookie, so a
+ * hang held down on the power key lands in the memory dump.
+ */
+static void pm8941_warm_s2(pm8941_pwrkey*pwrkey){
+	uint8_t timers[4];
+	int r;
+	if(!pwrkey->variant->warm_s2||!pwrkey->pon_pbs_base)return;
+	if((r=spmi_read(&pwrkey->spmi,(uint16_t)(pwrkey->pon_pbs_base+PON_PBS_KPDPWR_S1_TIMER),timers,sizeof(timers)))!=0){
+		dev_warn(pwrkey->dev,"cannot read the KPDPWR stage 2 reset: %s",strerror(r));
+		return;
+	}
+	dev_info(
+		pwrkey->dev,"KPDPWR stage 2 reset %s, timers %#x/%#x, type %#x",
+		timers[3]&PON_S2_RESET_ENABLE?"enabled":"disabled",timers[0],timers[1],timers[2]
+	);
+	if(timers[2]==PON_S2_TYPE_WARM_RESET)return;
+	if((r=pm8941_set_s2_type(pwrkey,PON_S2_TYPE_WARM_RESET))!=0){
+		dev_warn(pwrkey->dev,"cannot make the KPDPWR stage 2 reset warm: %s",strerror(r));
+		return;
+	}
+	pwrkey->s2_type=timers[2];
+	pwrkey->s2_changed=true;
+}
+
 static void pm8941_reboot(kern_reboot_notify_data*data){
 	pm8941_pwrkey*pwrkey=data?data->data:NULL;
 	uint8_t enable_register,reset_type;
 	int r;
-	if(unlikely(!pwrkey||!pwrkey->variant->supports_ps_hold))return;
+	if(unlikely(!pwrkey))return;
+	/* An orderly shutdown gives the long press its own reset back; a panic keeps it warm. */
+	if(pwrkey->s2_changed&&!kern_panic_in_progress()&&(r=pm8941_set_s2_type(pwrkey,pwrkey->s2_type))!=0)
+		dev_err(pwrkey->dev,"failed to restore the KPDPWR stage 2 reset: %s",strerror(r));
+	if(!pwrkey->variant->supports_ps_hold)return;
 	enable_register=pwrkey->revision?PON_PS_HOLD_RST_CTL2:
 		PON_PS_HOLD_RST_CTL;
 	if((r=pm8941_update(pwrkey,enable_register,PON_PS_HOLD_ENABLE,0))!=0)
@@ -415,7 +480,8 @@ static int pm8941_pwrkey_probe(device*dev){
 	pwrkey->input_registered=true;
 	r=input_power_policy_init();
 	if(r&&r!=EEXIST)goto fail;
-	if(pwrkey->variant->supports_ps_hold){
+	pm8941_warm_s2(pwrkey);
+	if(pwrkey->variant->supports_ps_hold||pwrkey->s2_changed){
 		r=kern_reboot_notify_register(
 			REBOOT_PRIO_PRE,
 			pm8941_reboot,
@@ -474,6 +540,7 @@ static const pm8941_pwrkey_variant gen3_pwrkey_variant={
 	.supports_ps_hold=false,
 	.supports_debounce=false,
 	.has_pon_pbs=true,
+	.warm_s2=true,
 	.wakeup_default=true,
 	.name="pmic_pwrkey",
 	.phys="pmic_pwrkey/input0",
