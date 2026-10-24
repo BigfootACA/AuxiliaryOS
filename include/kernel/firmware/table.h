@@ -29,6 +29,8 @@ extern firmware_table*firmware_table_capture_smbios(const void*entry,size_t entr
 extern firmware_table*firmware_table_generate_smbios(void);
 /* The same baseline SMBIOS described from fdt, which may be NULL, instead of the boot device tree. */
 extern firmware_table*firmware_table_generate_smbios_fdt(const void*fdt);
+extern int firmware_table_replace(firmware_table*table);
+extern int firmware_table_remove(firmware_table_format format);
 extern int firmware_tables_init(void);
 /* Called before boot-services RAM is handed to the page allocator. */
 extern void firmware_tables_preserve_boot(void);

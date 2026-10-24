@@ -39,6 +39,7 @@
 *.xz
 *.lz4
 *.bin
+!/kernel/tests/task/smbios-baseline.bin
 *.dtb
 *.itb
 *.kern

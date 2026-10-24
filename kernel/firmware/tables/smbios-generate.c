@@ -1,19 +1,40 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#ifdef SMBIOS_HOST
+#include<errno.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#ifndef MIN
+#define MIN(a,b) ((a)<(b)?(a):(b))
+#endif
+#ifndef MAX
+#define MAX(a,b) ((a)>(b)?(a):(b))
+#endif
+#ifndef ARRAY_SIZE
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof(*(a)))
+#endif
+#define zalloc(n) calloc(1,n)
+#else
 #include"table-private.h"
+#endif
 #include<stdio.h>
 #include<ctype.h>
 #include<libfdt.h>
+#include<kernel/firmware/smbios-dt.h>
+#include<kernel/firmware/smbios-platform.h>
+#ifndef SMBIOS_HOST
 #include<kernel/core/fdt.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
-#include<kernel/firmware/smbios-platform.h>
 #include<kernel/task/task.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/soc/cpufreq.h>
 #include<kernel/mm/memory.h>
 #if defined(__aarch64__)
 #include<cpu-identity.h>
+#endif
 #endif
 
 #define SMBIOS_STRINGS_MAX 8U
@@ -134,14 +155,32 @@ static bool has_pci(const void*tree){
 	return false;
 }
 
-static void platform(smbios_platform_info*info){
+static void platform(const void*tree,smbios_platform_info*info){
+	#ifdef SMBIOS_HOST
+	const char*serial=root_string(tree,"serial-number");
+	if(serial)snprintf(info->serial,sizeof(info->serial),"%s",serial);
+	#else
+	(void)tree;
 	FOREACH_INITDATA(INITDATA_SMBIOS_SOURCE,item){
 		const smbios_platform_source*source=item.data->value;
 		if(source&&source->describe)source->describe(info);
 	}
+	#endif
 }
 
-static void processors(smbios_machine*machine){
+static void processors(const void*tree,smbios_machine*machine){
+	#ifdef SMBIOS_HOST
+	int parent=tree?fdt_path_offset(tree,"/cpus"):-1,node;
+	if(parent>=0)fdt_for_each_subnode(node,tree,parent){
+		int len;
+		const char*type=fdt_getprop(tree,node,"device_type",&len);
+		if(!type||len!=4||memcmp(type,"cpu",4))continue;
+		machine->cpus++,machine->enabled++;
+		const fdt32_t*hz=fdt_getprop(tree,node,"clock-frequency",&len);
+		if(hz&&len==4)machine->max_mhz=MAX(machine->max_mhz,fdt32_to_cpu(*hz)/1000000U);
+	}
+	#else
+	(void)tree;
 	for(size_t i=0;i<ARRAY_SIZE(cpus_virt_map);i++){
 		cpu*c=cpus_virt_map[i];
 		cpufreq_domain*domain;
@@ -161,6 +200,7 @@ static void processors(smbios_machine*machine){
 		machine->midr=cpu_identity.midr;
 		break;
 	}
+	#endif
 	#endif
 }
 
@@ -225,7 +265,7 @@ static int enclosure(smbios_builder*builder,const smbios_machine*machine){
 	return append(builder,record,3,sizeof(record),3,&strings);
 }
 
-#if defined(__aarch64__)
+#if defined(__aarch64__)&&!defined(SMBIOS_HOST)
 static uint8_t associativity(uint32_t ways){
 	switch(ways){
 		case 1:return 0x03;
@@ -401,11 +441,33 @@ typedef struct smbios_range{
 	uint64_t end;
 }smbios_range;
 
+#ifdef SMBIOS_HOST
+static bool fdt_get_memory(void*tree,int index,uint64_t*base,uint64_t*size){
+	int node,ac=fdt_address_cells(tree,0),sc=fdt_size_cells(tree,0);
+	if(ac<1||ac>2||sc<1||sc>2)return false;
+	fdt_for_each_subnode(node,tree,0){
+		int len;
+		const char*type=fdt_getprop(tree,node,"device_type",&len);
+		if(!type||len!=7||memcmp(type,"memory",7))continue;
+		const fdt32_t*reg=fdt_getprop(tree,node,"reg",&len);
+		if(!reg||len%(4*(ac+sc)))continue;
+		for(int at=0;at<len/4;at+=ac+sc){
+			if(index--)continue;
+			*base=*size=0;
+			for(int i=0;i<ac;i++)*base=(*base<<32)|fdt32_to_cpu(reg[at+i]);
+			for(int i=0;i<sc;i++)*size=(*size<<32)|fdt32_to_cpu(reg[at+ac+i]);
+			return true;
+		}
+	}
+	return false;
+}
+#endif
+
 /* /memory ranges widened to whole GiB, sorted and merged. */
 static size_t mapped_ranges(const void*tree,smbios_range*ranges,size_t capacity){
 	uint64_t base,size;
 	size_t count=0;
-	for(int i=0;tree&&i<256&&fdt_get_memory((fdt)tree,i,&base,&size);i++){
+	for(int i=0;tree&&i<256&&fdt_get_memory((void*)tree,i,&base,&size);i++){
 		/* Bootloaders leave empty ranges in /memory; they describe nothing. */
 		if(!size||base>UINT64_MAX-size||base+size>UINT64_MAX-SMBIOS_GIB)continue;
 		smbios_range range={base&~(SMBIOS_GIB-1),(base+size+SMBIOS_GIB-1)&~(SMBIOS_GIB-1)};
@@ -441,39 +503,54 @@ static int mapped_addresses(smbios_builder*builder,const void*tree){
 	return 0;
 }
 
-firmware_table*firmware_table_generate_smbios(void){
-	return firmware_table_generate_smbios_fdt(fdt_address);
-}
-
-firmware_table*firmware_table_generate_smbios_fdt(const void*tree){
+int smbios_generate_records(const void*tree,uint8_t**output,size_t*size){
 	uint8_t record[16]={0},*data=zalloc(16384);
 	uint16_t cache_handles[3]={0xFFFF,0xFFFF,0xFFFF};
-	firmware_table*table=NULL;
-	smbios3_entry entry={0};
 	smbios_builder builder={.data=data,.capacity=16384};
 	smbios_machine*machine=zalloc(sizeof(*machine));
 	smbios_range ranges[32];
-	size_t used,count;
+	int error=ENOMEM;
 	if(!data||!machine)goto done;
 	identity(tree,machine);
 	machine->chassis=chassis_type(tree);
 	machine->pci=has_pci(tree);
-	platform(&machine->platform);
-	processors(machine);
+	platform(tree,&machine->platform);
+	processors(tree,machine);
 	for(size_t i=0,ranges_count=mapped_ranges(tree,ranges,ARRAY_SIZE(ranges));i<ranges_count;i++)
 		machine->memory+=ranges[i].end-ranges[i].base;
+	#ifndef SMBIOS_HOST
 	if(!machine->memory)
 		machine->memory=mm_get_phy_type_size(MEM_AVAILABLE)+mm_get_phy_type_size(MEM_HEAP)+mm_get_phy_type_size(MEM_KERNEL);
+	#endif
+	error=ENOSPC;
 	if(bios(&builder,machine))goto done;
 	if(system_information(&builder,machine)||baseboard(&builder,machine)||enclosure(&builder,machine))goto done;
-	#if defined(__aarch64__)
+	#if defined(__aarch64__)&&!defined(SMBIOS_HOST)
 	if(caches(&builder,tree,machine,cache_handles))goto done;
 	#endif
 	if(processor(&builder,machine,cache_handles))goto done;
 	if(memory_array(&builder,machine)||memory_device(&builder,machine)||mapped_addresses(&builder,tree))goto done;
 	if(append(&builder,record,32,11,32,NULL))goto done;
 	if(append(&builder,record,127,4,127,NULL))goto done;
-	if(smbios_validate_records(data,builder.size,&used,&count))goto done;
+	*output=data,*size=builder.size,data=NULL,error=0;
+done:
+	free(machine);
+	free(data);
+	return error;
+}
+
+#ifndef SMBIOS_HOST
+firmware_table*firmware_table_generate_smbios(void){
+	return firmware_table_generate_smbios_fdt(fdt_address);
+}
+
+firmware_table*firmware_table_generate_smbios_fdt(const void*tree){
+	uint8_t*data=NULL;
+	size_t size,used,count;
+	firmware_table*table=NULL;
+	smbios3_entry entry={0};
+	if(smbios_generate_records(tree,&data,&size))goto done;
+	if(smbios_validate_records(data,size,&used,&count))goto done;
 	memcpy(entry.anchor,"_SM3_",5);
 	entry.length=sizeof(entry);
 	entry.major=3,entry.minor=6,entry.revision=1;
@@ -481,8 +558,8 @@ firmware_table*firmware_table_generate_smbios_fdt(const void*tree){
 	entry.checksum=0-firmware_checksum(&entry,sizeof(entry));
 	table=firmware_table_capture_smbios(&entry,sizeof(entry),data,used);
 done:
-	free(machine);
 	free(data);
 	if(!table)errno=EINVAL;
 	return table;
 }
+#endif

@@ -46,6 +46,27 @@ int firmware_table_publish(firmware_table*table){
 	return 0;
 }
 
+int firmware_table_replace(firmware_table*table){
+	firmware_table*old;
+	if(!table||(unsigned)table->format>=ARRAY_SIZE(sources))return EINVAL;
+	spinlock_lock(&table_lock);
+	old=sources[table->format];
+	sources[table->format]=firmware_table_ref(table);
+	spinlock_unlock(&table_lock);
+	firmware_table_unref(old);
+	return 0;
+}
+
+int firmware_table_remove(firmware_table_format format){
+	firmware_table*old;
+	if((unsigned)format>=ARRAY_SIZE(sources))return EINVAL;
+	spinlock_lock(&table_lock);
+	old=sources[format],sources[format]=NULL;
+	spinlock_unlock(&table_lock);
+	firmware_table_unref(old);
+	return 0;
+}
+
 firmware_table_format firmware_table_kind(const firmware_table*table){
 	return table?table->format:(firmware_table_format)-1;
 }
