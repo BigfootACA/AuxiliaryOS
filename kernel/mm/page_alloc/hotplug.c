@@ -304,6 +304,7 @@ static void hotplug_remove_free_blocks_locked(mm_page_hotplug*range){
 
 int mm_page_hotplug_offline(mm_page_hotplug*range){
 	mm_page_section*section;
+	uintn_t flags;
 	int r;
 	spinlock_lock(&hotplug_lock);
 	if(unlikely(!(section=hotplug_section_locked(range)))){
@@ -318,17 +319,17 @@ int mm_page_hotplug_offline(mm_page_hotplug*range){
 		spinlock_unlock(&hotplug_lock);
 		RET(ENODEV);
 	}
-	spinlock_lock(&page_lock);
+	flags=spinlock_lock_irqsave(&page_lock);
 	spinlock_lock(&refcount_lock);
 	if(unlikely(compact_active||(r=hotplug_validate_free_blocks_locked(range))!=0)){
 		spinlock_unlock(&refcount_lock);
-		spinlock_unlock(&page_lock);
+		spinlock_unlock_irqrestore(&page_lock,flags);
 		spinlock_unlock(&hotplug_lock);
 		RET(r==EUCLEAN?EBUSY:r);
 	}
 	if(unlikely(free_pages_count<range->page_count||total_pages_count<range->page_count)){
 		spinlock_unlock(&refcount_lock);
-		spinlock_unlock(&page_lock);
+		spinlock_unlock_irqrestore(&page_lock,flags);
 		spinlock_unlock(&hotplug_lock);
 		RET(EUCLEAN);
 	}
@@ -340,7 +341,7 @@ int mm_page_hotplug_offline(mm_page_hotplug*range){
 	update_watermarks_locked();
 	__atomic_store_n(&section->state,MM_PAGE_SECTION_REGISTERED,__ATOMIC_RELEASE);
 	mm_inventory_write_end();
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
 	spinlock_unlock(&hotplug_lock);
 	return 0;
 }

@@ -99,74 +99,80 @@ spinlock refcount_lock=spinlock_initiator;
 
 int page_ref_inc(page*p){
 	int r;
+	uintn_t flags;
 	if(unlikely(!p))return 0;
-	spinlock_lock(&refcount_lock);
+	flags=spinlock_lock_irqsave(&refcount_lock);
 	/* A zero count belongs to the allocator and must not be resurrected. */
 	if(unlikely(p->refcount<=0))r=0;
 	else r=++p->refcount;
-	spinlock_unlock(&refcount_lock);
+	spinlock_unlock_irqrestore(&refcount_lock,flags);
 	return r;
 }
 
 int page_ref_dec(page*p){
 	int r;
+	uintn_t flags;
 	if(unlikely(!p))return -1;
-	spinlock_lock(&refcount_lock);
+	flags=spinlock_lock_irqsave(&refcount_lock);
 	if(unlikely(p->refcount<=0))r=-1;
 	else r=--p->refcount;
-	spinlock_unlock(&refcount_lock);
+	spinlock_unlock_irqrestore(&refcount_lock,flags);
 	return r;
 }
 
 int page_ref_read(page*p){
 	int r;
+	uintn_t flags;
 	if(unlikely(!p))return 0;
-	spinlock_lock(&refcount_lock);
+	flags=spinlock_lock_irqsave(&refcount_lock);
 	r=p->refcount;
-	spinlock_unlock(&refcount_lock);
+	spinlock_unlock_irqrestore(&refcount_lock,flags);
 	return r;
 }
 
 void page_owner_set(page*p,struct mm_struct*mm,uintn_t va){
+	uintn_t flags;
 	if(unlikely(!p))return;
-	spinlock_lock(&refcount_lock);
+	flags=spinlock_lock_irqsave(&refcount_lock);
 	p->owner_mm=mm;
 	p->owner_va=mm?va:0;
-	spinlock_unlock(&refcount_lock);
+	spinlock_unlock_irqrestore(&refcount_lock,flags);
 }
 
 void page_owner_clear(page*p,struct mm_struct*mm,uintn_t va){
+	uintn_t flags;
 	if(unlikely(!p))return;
-	spinlock_lock(&refcount_lock);
+	flags=spinlock_lock_irqsave(&refcount_lock);
 	if(p->owner_mm==mm&&p->owner_va==va)
 		p->owner_mm=NULL,p->owner_va=0;
-	spinlock_unlock(&refcount_lock);
+	spinlock_unlock_irqrestore(&refcount_lock,flags);
 }
 
 bool page_owner_read(page*p,struct mm_struct**mm,uintn_t*va){
 	bool owned;
+	uintn_t flags;
 	if(unlikely(!p))return false;
-	spinlock_lock(&refcount_lock);
+	flags=spinlock_lock_irqsave(&refcount_lock);
 	owned=p->refcount==1&&p->owner_mm!=NULL;
 	if(mm)*mm=owned?p->owner_mm:NULL;
 	if(va)*va=owned?p->owner_va:0;
-	spinlock_unlock(&refcount_lock);
+	spinlock_unlock_irqrestore(&refcount_lock,flags);
 	return owned;
 }
 
 size_t mm_page_free_count(void){
 	size_t n;
-	spinlock_lock(&page_lock);
+	uintn_t flags=spinlock_lock_irqsave(&page_lock);
 	n=free_pages_count;
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
 	return n;
 }
 
 size_t mm_page_total_count(void){
 	size_t n;
-	spinlock_lock(&page_lock);
+	uintn_t flags=spinlock_lock_irqsave(&page_lock);
 	n=total_pages_count;
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
 	return n;
 }
 
@@ -186,10 +192,11 @@ void update_watermarks_locked(void){
 }
 
 void mm_page_watermarks_get(struct mm_page_watermarks*out){
+	uintn_t flags;
 	if(unlikely(!out))return;
-	spinlock_lock(&page_lock);
+	flags=spinlock_lock_irqsave(&page_lock);
 	*out=page_watermarks;
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
 }
 
 bool mm_page_watermark_ok(

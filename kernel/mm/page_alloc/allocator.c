@@ -28,10 +28,10 @@
 #include<kernel/mm/inventory.h>
 
 void mm_page_compact_abort(void){
-	spinlock_lock(&page_lock);
+	uintn_t flags=spinlock_lock_irqsave(&page_lock);
 	compact_active=false;
 	compact_start_pfn=compact_end_pfn=0;
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
 }
 
 // Stamp every page in a free block so compaction can classify tails in O(1).
@@ -82,11 +82,12 @@ void mm_page_add_range(uintn_t phys,size_t len){
 	unsigned order;
 	size_t added=0;
 	page*p;
+	uintn_t flags;
 	base=round_up(phys,PAGE_SIZE);
 	end=round_down(phys+len,PAGE_SIZE);
 	if(unlikely(base>=end))return;
 	if(unlikely(!mem_map))return;
-	spinlock_lock(&page_lock);
+	flags=spinlock_lock_irqsave(&page_lock);
 	for(pfn=base>>PAGE_SIZE_BITS;pfn<(end>>PAGE_SIZE_BITS);){
 		if(unlikely(!(p=mm_pfn_to_page_any(pfn)))){
 			pfn++;
@@ -112,7 +113,7 @@ void mm_page_add_range(uintn_t phys,size_t len){
 		pfn+=UL(1)<<order;
 	}
 	update_watermarks_locked();
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
 	log_verbose(
 		"added %"FMT_S" pages at 0x%"FMT_HN" - 0x%"FMT_HN,
 		added,base,end
@@ -206,8 +207,9 @@ page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
 	list*l;
 	struct page_fault_report report={0};
 	bool bad=false;
+	uintn_t flags;
 	if(unlikely(order==0||order>=MAX_ORDER))return NULL;
-	spinlock_lock(&page_lock);
+	flags=spinlock_lock_irqsave(&page_lock);
 	if(!compact_active||compact_start_pfn!=start_pfn||compact_end_pfn!=start_pfn+(UL(1)<<order))goto fail;
 	for(cur=order;cur<MAX_ORDER;cur++)
 		for(l=free_area[cur].head;l;l=list_next(l)){
@@ -264,12 +266,12 @@ page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
 	compact_active=false;
 	compact_start_pfn=compact_end_pfn=0;
 	mm_inventory_write_end();
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
 	return p;
 	fail:
 	compact_active=false;
 	compact_start_pfn=compact_end_pfn=0;
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
 	return NULL;
 }
 
@@ -277,12 +279,13 @@ static page*alloc_pages_limit_flags(unsigned order,uint32_t flags,uintn_t max_pf
 	page*p;
 	size_t free,target,need;
 	struct mm_page_watermarks wm;
+	uintn_t irq_flags;
 	if(unlikely(order>=MAX_ORDER||max_pfn<UL(1)<<order))EPRET(EINVAL);
 	need=UL(1)<<order;
 	/* Above low, allocation is the one-lock fast path. */
-	spinlock_lock(&page_lock);
+	irq_flags=spinlock_lock_irqsave(&page_lock);
 	p=alloc_pages_locked(order,MM_WMARK_LOW,flags,max_pfn);
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,irq_flags);
 	if(likely(p))return p;
 	if(MM_ALLOC_RECLAIM_RETRIES&&has_bit(flags,MM_ALLOC_RECLAIM)){
 		mm_page_watermarks_get(&wm);
@@ -291,9 +294,9 @@ static page*alloc_pages_limit_flags(unsigned order,uint32_t flags,uintn_t max_pf
 		mm_direct_reclaim(target,flags);
 	}
 	/* Reclaim was attempted once; preserve only the hard minimum now. */
-	spinlock_lock(&page_lock);
+	irq_flags=spinlock_lock_irqsave(&page_lock);
 	p=alloc_pages_locked(order,MM_WMARK_MIN,flags,max_pfn);
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,irq_flags);
 	if(likely(p))return p;
 	if(order>0&&max_pfn==UINTN_MAX&&has_bit(flags,MM_ALLOC_RECLAIM)){
 		p=mm_compact_alloc(order,flags);
@@ -302,9 +305,9 @@ static page*alloc_pages_limit_flags(unsigned order,uint32_t flags,uintn_t max_pf
 	/* One OOM victim, one bounded release wait, and one final retry. */
 	if(MM_ALLOC_OOM_RETRIES&&has_bit(flags,MM_ALLOC_OOM)){
 		if(!oom_handle_allocation(order,flags))goto no_oom_retry;
-		spinlock_lock(&page_lock);
+		irq_flags=spinlock_lock_irqsave(&page_lock);
 		p=alloc_pages_locked(order,MM_WMARK_MIN,flags,max_pfn);
-		spinlock_unlock(&page_lock);
+		spinlock_unlock_irqrestore(&page_lock,irq_flags);
 		if(likely(p))return p;
 	}
 	no_oom_retry:
@@ -331,6 +334,7 @@ page*alloc_pages(unsigned order){
 
 void free_pages(page*p,unsigned order){
 	bool bad=false;
+	uintn_t flags;
 	if(unlikely(!p))return;
 	if(WARN_ON(order>=MAX_ORDER))return;
 	if(unlikely(!mem_map))return;
@@ -338,7 +342,7 @@ void free_pages(page*p,unsigned order){
 		WARN_ON(true);
 		return;
 	}
-	spinlock_lock(&page_lock);
+	flags=spinlock_lock_irqsave(&page_lock);
 	if((p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
 	else{
 		mm_inventory_write_begin();
@@ -347,7 +351,7 @@ void free_pages(page*p,unsigned order){
 		free_pages_count+=UL(1)<<order;
 		mm_inventory_write_end();
 	}
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
 	if(bad)WARN_ON(true);
 }
 
@@ -356,15 +360,16 @@ void mm_page_dump(void){
 	unsigned order;
 	size_t total=0,n;
 	int cnt[MAX_ORDER];
+	uintn_t flags;
 	/*
 	 * Snapshot under the lock and log afterwards. Logging allocates, and
 	 * an allocation takes page_lock, so logging while holding it
 	 * deadlocks the cpu against itself.
 	 */
-	spinlock_lock(&page_lock);
+	flags=spinlock_lock_irqsave(&page_lock);
 	for(order=0;order<MAX_ORDER;order++)
 		cnt[order]=(int)free_area[order].count;
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
 	for(order=0;order<MAX_ORDER;order++){
 		if(cnt[order]<=0)continue;
 		n=(size_t)cnt[order]*(UL(1)<<order);

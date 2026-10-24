@@ -118,6 +118,7 @@ static page*slab_grow(kmem_cache*c,uint32_t alloc_flags){
 	unsigned i;
 	void*base,*obj;
 	page*p;
+	uintn_t flags;
 	if(unlikely(!(p=alloc_pages_flags(0,alloc_flags))))return NULL;
 	base=page_to_virt(p);
 	p->flags|=PAGE_FLAG_SLAB;
@@ -132,11 +133,11 @@ static page*slab_grow(kmem_cache*c,uint32_t alloc_flags){
 		*(void**)obj=base+(size_t)(i+1)*c->size;
 	}
 	*(void**)(base+(size_t)(c->objects-1)*c->size)=NULL;
-	spinlock_lock(&c->lock);
+	flags=spinlock_lock_irqsave(&c->lock);
 	list_queue_push(&c->partial,&p->node);
 	c->nr_slabs++;
 	slab_bytes+=PAGE_SIZE;
-	spinlock_unlock(&c->lock);
+	spinlock_unlock_irqrestore(&c->lock,flags);
 	return p;
 }
 
@@ -146,11 +147,12 @@ void*kmem_cache_alloc_flags(kmem_cache*c,uint32_t alloc_flags){
 	void*obj;
 	size_t index;
 	uint64_t bit;
+	uintn_t flags;
 	if(unlikely(!c))EPRET(EINVAL);
 	retry:
-	spinlock_lock(&c->lock);
+	flags=spinlock_lock_irqsave(&c->lock);
 	if(!(l=c->partial.head)){
-		spinlock_unlock(&c->lock);
+		spinlock_unlock_irqrestore(&c->lock,flags);
 		if(unlikely(!slab_grow(c,alloc_flags))){
 			errno=ENOMEM;
 			return NULL;
@@ -160,16 +162,16 @@ void*kmem_cache_alloc_flags(kmem_cache*c,uint32_t alloc_flags){
 	obj=p->freelist;
 	if(unlikely(!obj)){
 		// a slab on the partial list with no free object is a bug
-		spinlock_unlock(&c->lock);
+		spinlock_unlock_irqrestore(&c->lock,flags);
 		EPRET(EFAULT);
 	}
 	if(unlikely(!slab_object_index(c,p,obj,&index))){
-		spinlock_unlock(&c->lock);
+		spinlock_unlock_irqrestore(&c->lock,flags);
 		EPRET(EFAULT);
 	}
 	bit=ULL(1)<<(index%64);
 	if(unlikely(p->slab_bitmap[index/64]&bit)){
-		spinlock_unlock(&c->lock);
+		spinlock_unlock_irqrestore(&c->lock,flags);
 		EPRET(EFAULT);
 	}
 	p->freelist=*(void**)obj;
@@ -181,7 +183,7 @@ void*kmem_cache_alloc_flags(kmem_cache*c,uint32_t alloc_flags){
 		list_queue_remove(&c->partial,&p->node);
 		list_queue_push(&c->full,&p->node);
 	}
-	spinlock_unlock(&c->lock);
+	spinlock_unlock_irqrestore(&c->lock,flags);
 	return obj;
 }
 
@@ -194,17 +196,18 @@ void kmem_cache_free(kmem_cache*c,void*obj){
 	bool was_full;
 	size_t index;
 	uint64_t bit;
+	uintn_t flags;
 	if(unlikely(!c||!obj))return;
 	if(WARN_ON(!(p=virt_to_page(obj))))return;
-	spinlock_lock(&c->lock);
+	flags=spinlock_lock_irqsave(&c->lock);
 	if(unlikely(p->cache!=c||!has_bit(p->flags,PAGE_FLAG_SLAB)||!slab_object_index(c,p,obj,&index))){
-		spinlock_unlock(&c->lock);
+		spinlock_unlock_irqrestore(&c->lock,flags);
 		WARN_ON(true);
 		return;
 	}
 	bit=ULL(1)<<(index%64);
 	if(unlikely(!(p->slab_bitmap[index/64]&bit)||p->inuse==0||c->nr_active==0)){
-		spinlock_unlock(&c->lock);
+		spinlock_unlock_irqrestore(&c->lock,flags);
 		WARN_ON(true);
 		return;
 	}
@@ -230,11 +233,11 @@ void kmem_cache_free(kmem_cache*c,void*obj){
 		p->flags&=~PAGE_FLAG_SLAB;
 		if(c->nr_slabs>0)c->nr_slabs--;
 		if(slab_bytes>=PAGE_SIZE)slab_bytes-=PAGE_SIZE;
-		spinlock_unlock(&c->lock);
+		spinlock_unlock_irqrestore(&c->lock,flags);
 		free_page(p);
 		return;
 	}
-	spinlock_unlock(&c->lock);
+	spinlock_unlock_irqrestore(&c->lock,flags);
 }
 
 kmem_cache*kmem_cache_create(const char*name,size_t size,size_t align){
