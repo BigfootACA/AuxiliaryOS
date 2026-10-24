@@ -91,6 +91,61 @@ static int nanosic_touch_find_slot(nanosic*nano,uint8_t id){
 	return free_slot;
 }
 
+static bool nanosic_in_band(uint32_t value,const uint32_t band[2]){
+	return value>=band[0]&&value<=band[1];
+}
+
+static bool nanosic_on_edge(const nanosic_touch_edges*edges,int x,int y){
+	return edges->valid&&(
+		nanosic_in_band((uint32_t)x,edges->left)||nanosic_in_band((uint32_t)x,edges->right)||
+		nanosic_in_band((uint32_t)y,edges->top)||nanosic_in_band((uint32_t)y,edges->bottom)
+	);
+}
+
+/*
+ * A contact landing on an edge band is held back. It is let through once it
+ * leaves the band within the shield frame count, as a deliberate swipe in;
+ * one resting there longer is a palm and stays held for its whole life.
+ */
+static bool nanosic_edge_held(nanosic*nano,nanosic_touch_slot*slot,int x,int y){
+	if(!slot->held)return false;
+	if(!nanosic_on_edge(&nano->edges,x,y)&&slot->edge_frames<nano->edges.shield_frames){
+		slot->held=false;
+		return false;
+	}
+	if(slot->edge_frames<UINT16_MAX)slot->edge_frames++;
+	return true;
+}
+
+void nanosic_load_touchpad_edges(nanosic*nano){
+	fdt tree=of_node_get_fdt(&nano->dev.of);
+	char compatible[32];
+	int configs,child;
+	nano->edges.valid=false;
+	if(!tree||(configs=fdt_subnode_offset(tree,nano->dev.of.node,"touchpad-configs"))<0)return;
+	snprintf(compatible,sizeof(compatible),"nanosic-pid-%04x",nano->product_id);
+	fdt_for_each_subnode(child,tree,configs){
+		of_node node={.fdt=nano->dev.of.fdt,.node=child};
+		nanosic_touch_edges edges={0};
+		if(!of_is_compatible(&node,compatible))continue;
+		if(
+			of_read_u32(&node,"touchpad,edge-area-left-min",&edges.left[0])||
+			of_read_u32(&node,"touchpad,edge-area-left-max",&edges.left[1])||
+			of_read_u32(&node,"touchpad,edge-area-right-min",&edges.right[0])||
+			of_read_u32(&node,"touchpad,edge-area-right-max",&edges.right[1])||
+			of_read_u32(&node,"touchpad,edge-area-top-min",&edges.top[0])||
+			of_read_u32(&node,"touchpad,edge-area-top-max",&edges.top[1])||
+			of_read_u32(&node,"touchpad,edge-area-bottom-min",&edges.bottom[0])||
+			of_read_u32(&node,"touchpad,edge-area-bottom-max",&edges.bottom[1])
+		)continue;
+		if(of_read_u32(&node,"touchpad,shield-frame-count-limit",&edges.shield_frames))edges.shield_frames=0;
+		edges.valid=true;
+		nano->edges=edges;
+		dev_info(&nano->dev,"touchpad edge rejection for product %04x",nano->product_id);
+		return;
+	}
+}
+
 static void nanosic_report_touchpad(nanosic*nano,const uint8_t*report,unsigned length){
 	bool seen[NANOSIC_TOUCH_SLOTS]={0};
 	unsigned reported=0,active=0;
@@ -100,16 +155,25 @@ static void nanosic_report_touchpad(nanosic*nano,const uint8_t*report,unsigned l
 		unsigned off=NANOSIC_TOUCH_FINGER_OFF+finger*NANOSIC_TOUCH_FINGER_LEN;
 		bool touching=!!(report[off]&BIT(0));
 		uint8_t id=report[off+1];
+		nanosic_touch_slot*state;
 		int slot,x,y;
 		if(!touching)continue;
 		x=nanosic_get_le16(report+off+4);
 		y=nanosic_get_le16(report+off+6);
 		if((slot=nanosic_touch_find_slot(nano,id))<0)continue;
-		seen[slot]=true,reported++;
+		state=&nano->slots[slot];
+		seen[slot]=true;
+		if(!state->active){
+			state->active=true,state->reported=false;
+			state->tracking_id=id;
+			state->held=nanosic_on_edge(&nano->edges,x,y);
+			state->edge_frames=0;
+		}
+		if(nanosic_edge_held(nano,state,x,y))continue;
+		reported++;
 		input_report_abs(&nano->touchpad,ABS_MT_SLOT,slot);
-		if(!nano->slots[slot].active){
-			nano->slots[slot].active=true;
-			nano->slots[slot].tracking_id=id;
+		if(!state->reported){
+			state->reported=true;
 			input_report_abs(&nano->touchpad,ABS_MT_TRACKING_ID,id);
 		}
 		input_report_abs(&nano->touchpad,ABS_MT_POSITION_X,x);
@@ -122,12 +186,15 @@ static void nanosic_report_touchpad(nanosic*nano,const uint8_t*report,unsigned l
 	if(report[NANOSIC_TOUCH_COUNT_OFF]<=NANOSIC_TOUCH_COLLECTIONS)
 		for(unsigned i=0;i<NANOSIC_TOUCH_SLOTS;i++)
 			if(nano->slots[i].active&&!seen[i]){
-				input_report_abs(&nano->touchpad,ABS_MT_SLOT,(int)i);
-				input_report_abs(&nano->touchpad,ABS_MT_TRACKING_ID,-1);
-				nano->slots[i].active=false,nano->slots[i].tracking_id=-1;
+				if(nano->slots[i].reported){
+					input_report_abs(&nano->touchpad,ABS_MT_SLOT,(int)i);
+					input_report_abs(&nano->touchpad,ABS_MT_TRACKING_ID,-1);
+				}
+				nano->slots[i].active=nano->slots[i].reported=nano->slots[i].held=false;
+				nano->slots[i].tracking_id=-1;
 			}
 	for(unsigned i=0;i<NANOSIC_TOUCH_SLOTS;i++)
-		if(nano->slots[i].active)active++;
+		if(nano->slots[i].active&&nano->slots[i].reported)active++;
 	if(reported){
 		input_report_abs(&nano->touchpad,ABS_X,primary_x);
 		input_report_abs(&nano->touchpad,ABS_Y,primary_y);
@@ -156,9 +223,12 @@ static void nanosic_release_inputs(nanosic*nano){
 		nano->consumer_usage=0,input_sync(&nano->consumer);
 	}
 	for(unsigned i=0;i<NANOSIC_TOUCH_SLOTS;i++)if(nano->slots[i].active){
-		input_report_abs(&nano->touchpad,ABS_MT_SLOT,(int)i);
-		input_report_abs(&nano->touchpad,ABS_MT_TRACKING_ID,-1);
-		nano->slots[i].active=false,nano->slots[i].tracking_id=-1;
+		if(nano->slots[i].reported){
+			input_report_abs(&nano->touchpad,ABS_MT_SLOT,(int)i);
+			input_report_abs(&nano->touchpad,ABS_MT_TRACKING_ID,-1);
+		}
+		nano->slots[i].active=nano->slots[i].reported=nano->slots[i].held=false;
+		nano->slots[i].tracking_id=-1;
 	}
 	input_report_key(&nano->touchpad,BTN_LEFT,false);
 	input_report_key(&nano->touchpad,BTN_TOUCH,false);
@@ -186,6 +256,7 @@ static void nanosic_vendor_report(nanosic*nano,const uint8_t*report,unsigned len
 		case NANOSIC_CMD_VERSION:
 			if(length<11)return;
 			nano->product_id=nanosic_get_le16(d+9);
+			nanosic_load_touchpad_edges(nano);
 			dev_info(
 				&nano->dev,
 				"keyboard %04x touchpad %04x, product %04x",
@@ -199,6 +270,8 @@ static void nanosic_vendor_report(nanosic*nano,const uint8_t*report,unsigned len
 			attach=d[7]&NANOSIC_ATTACH_REPORTED;
 			if(attach==nano->attach_state)break;
 			nano->attach_state=attach;
+			input_set_attached(&nano->keyboard,!!(attach&NANOSIC_ATTACH_CONNECTED));
+			input_set_attached(&nano->touchpad,!!(attach&NANOSIC_ATTACH_CONNECTED));
 			input_report_switch(&nano->status,SW_DOCK,!!(attach&NANOSIC_ATTACH_CONNECTED));
 			input_sync(&nano->status);
 			dev_info(
@@ -319,7 +392,10 @@ int nanosic_start_data_irq(nanosic*nano){
 	irq_type type;
 	uintn_t flags;
 	int cleanup,r;
-	if((r=of_irq_get(&nano->client->of_node,0,&nano->irq,&type))!=0)return r;
+	if(nano->irq_gpio){
+		if((r=gpiod_to_irq(nano->irq_gpio,&nano->irq))!=0)return r;
+		type=IRQ_TYPE_EDGE_RISING;
+	}else if((r=of_irq_get(&nano->client->of_node,0,&nano->irq,&type))!=0)return r;
 	if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(nano->irq,type))!=0&&r!=ENOTSUP)
 		return r;
 	nano->irq_worker=task_create_kernel_ex("nanosic-irq",nanosic_irq_thread,nano,TASK_PRIORITY_DEFAULT,false);

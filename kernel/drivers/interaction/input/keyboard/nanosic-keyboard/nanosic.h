@@ -108,7 +108,18 @@ typedef struct nanosic nanosic;
 typedef struct nanosic_touch_slot{
 	int tracking_id;
 	bool active;
+	/* Reported to the input layer; a contact held back at the edge is active but not reported. */
+	bool reported;
+	bool held;
+	uint16_t edge_frames;
 }nanosic_touch_slot;
+
+/* Edge bands of one keyboard model's touchpad, from its touchpad-configs entry. */
+typedef struct nanosic_touch_edges{
+	uint32_t left[2],right[2],top[2],bottom[2];
+	uint32_t shield_frames;
+	bool valid;
+}nanosic_touch_edges;
 
 typedef struct nanosic_consumer_map{
 	uint16_t usage;
@@ -123,6 +134,9 @@ struct nanosic{
 	gpio_desc*reset_gpio;
 	gpio_desc*sleep_gpio;
 	gpio_desc*wake_gpio;
+	/* The downstream binding names its data interrupt as a GPIO. */
+	gpio_desc*irq_gpio;
+	bool downstream;
 	regulator*vdd;
 	regulator*dvdd;
 	bool vdd_enabled;
@@ -161,6 +175,7 @@ struct nanosic{
 	uint8_t mouse_buttons;
 	uint16_t consumer_usage;
 	nanosic_touch_slot slots[NANOSIC_TOUCH_SLOTS];
+	nanosic_touch_edges edges;
 	uint8_t attach_state;
 	uint16_t product_id;
 	uint8_t leds;
@@ -183,6 +198,7 @@ extern int nanosic_send_cmd(nanosic*nano,uint8_t device_id,uint8_t command,const
 extern int nanosic_request_firmware(nanosic*nano,const firmware**fw);
 extern int nanosic_boot_firmware(nanosic*nano,const firmware*fw);
 extern int nanosic_start_data_irq(nanosic*nano);
+extern void nanosic_load_touchpad_edges(nanosic*nano);
 extern int nanosic_start_wake_irq(nanosic*nano);
 extern int nanosic_stop_irqs(nanosic*nano);
 extern int nanosic_leds_send_locked(nanosic*nano);

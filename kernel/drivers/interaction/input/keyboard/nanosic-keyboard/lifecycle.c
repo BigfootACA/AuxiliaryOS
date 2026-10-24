@@ -191,6 +191,9 @@ static int nanosic_configure_inputs(nanosic*nano){
 static int nanosic_register_inputs(nanosic*nano){
 	int r;
 	if((r=nanosic_configure_inputs(nano))!=0)return r;
+	/* Until the cover reports itself attached. */
+	nano->keyboard.detached=true;
+	nano->touchpad.detached=true;
 	if((r=input_register_device(&nano->keyboard))!=0)return r;
 	nano->keyboard_registered=true;
 	if((r=input_register_device(&nano->mouse))!=0)return r;
@@ -229,17 +232,27 @@ static int nanosic_get_resources(nanosic*nano){
 		r=errno?:EPROBE_DEFER;
 		goto fail;
 	}
-	if(!(nano->reset_gpio=gpiod_get(&nano->dev,"reset",0))){
+	/* Downstream names its lines *_pin and drives reset by level, low holding the MCU in reset. */
+	nano->downstream=of_read_bool(&nano->dev.of,"reset_pin");
+	if(!(nano->reset_gpio=gpiod_get(&nano->dev,nano->downstream?"reset_pin":"reset",nano->downstream?GPIO_ACTIVE_LOW:0))){
 		r=errno?:EINVAL;
 		goto fail;
 	}
 	if((r=gpiod_request(nano->reset_gpio,"nanosic-reset"))!=0)goto fail;
-	if(!(nano->sleep_gpio=gpiod_get(&nano->dev,"sleep",0))){
+	if(!(nano->sleep_gpio=gpiod_get(&nano->dev,nano->downstream?"sleep_pin":"sleep",0))){
 		r=errno?:EINVAL;
 		goto fail;
 	}
 	if((r=gpiod_request(nano->sleep_gpio,"nanosic-sleep"))!=0)goto fail;
-	nano->wake_gpio=gpiod_get_optional(&nano->dev,"wakeup",0);
+	if(nano->downstream){
+		if(!(nano->irq_gpio=gpiod_get(&nano->dev,"irq_pin",0))){
+			r=errno?:EINVAL;
+			goto fail;
+		}
+		if((r=gpiod_request(nano->irq_gpio,"nanosic-irq"))!=0)goto fail;
+		if((r=gpiod_direction_input(nano->irq_gpio))!=0)goto fail;
+	}
+	nano->wake_gpio=gpiod_get_optional(&nano->dev,nano->downstream?"status_pin":"wakeup",0);
 	if(!nano->wake_gpio&&errno!=ENODEV){
 		r=errno?:EINVAL;
 		goto fail;
@@ -252,6 +265,8 @@ static int nanosic_get_resources(nanosic*nano){
 fail:
 	if(nano->wake_gpio)gpiod_put(nano->wake_gpio);
 	nano->wake_gpio=NULL;
+	if(nano->irq_gpio)gpiod_put(nano->irq_gpio);
+	nano->irq_gpio=NULL;
 	if(nano->sleep_gpio)gpiod_put(nano->sleep_gpio);
 	nano->sleep_gpio=NULL;
 	if(nano->reset_gpio)gpiod_put(nano->reset_gpio);
@@ -305,6 +320,8 @@ static int nanosic_power_off(nanosic*nano){
 static void nanosic_put_resources(nanosic*nano){
 	gpiod_put(nano->wake_gpio);
 	nano->wake_gpio=NULL;
+	gpiod_put(nano->irq_gpio);
+	nano->irq_gpio=NULL;
 	gpiod_put(nano->sleep_gpio);
 	nano->sleep_gpio=NULL;
 	gpiod_put(nano->reset_gpio);
