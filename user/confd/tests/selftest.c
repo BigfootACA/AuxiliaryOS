@@ -1,0 +1,308 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../confd.h"
+#include<gui/shell-prefs.h>
+#include<fcntl.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<sys/wait.h>
+#include<unistd.h>
+
+#define TEST_STORE "/tmp/confd-selftest.json"
+#define TEST_ROOT "/apps/1001"
+
+static unsigned passed,failed,events;
+static bool up;
+extern void confd_test_values(int bus,void(*check)(bool,const char*));
+
+static void check(bool ok,const char*name){
+	printf("confd selftest: %s: %s\n",ok?"ok":"FAIL",name);
+	if(ok)passed++;else failed++;
+}
+
+static void on_up(int bus,int sub,const ipcbus_message*m,void*userdata){
+	(void)bus,(void)sub,(void)userdata;
+	if(m->type==IPCBUS_MSG_UP)up=true;
+}
+
+static void on_changed(int bus,int sub,const ipcbus_message*m,void*userdata){
+	(void)bus,(void)sub,(void)userdata;
+	if(m->type==IPCBUS_MSG_EVENT&&conf_changed(m,TEST_ROOT))events++;
+}
+
+static pid_t start_server(int bus){
+	pid_t child;
+	int watch;
+	up=false;watch=ipcbus_watch_method(bus,CONF_BUS_PATH,"Get",on_up,NULL);
+	fflush(stdout);child=fork();
+	if(!child){
+		char*const argv[]={"/bin/confd",NULL};
+		unsetenv("ESYSMGR_STARTUP_FD");execv(argv[0],argv);_exit(127);
+	}
+	for(unsigned i=0;watch>=0&&child>0&&!up&&i<50;i++)ipcbus_poll(bus,100);
+	if(watch>=0)ipcbus_close(watch);
+	check(child>0&&up,"daemon publishes methods with no filesystem startup options");
+	return child;
+}
+
+static void stop_server(pid_t child){
+	int status=0;
+	if(child<=0)return;
+	kill(child,SIGTERM);
+	check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),"memory-only daemon stops cleanly");
+}
+
+static bool get_int(int bus,const char*path,int64_t wanted){
+	ipcbus_value*v=NULL;
+	int64_t number;
+	bool ok=conf_get(bus,path,&v)==0&&ipcbus_value_as_int(v,&number)&&number==wanted;
+	ipcbus_value_free(v);return ok;
+}
+
+static bool get_string(int bus,const char*path,const char*wanted){
+	ipcbus_value*v=NULL;
+	const char*text;
+	bool ok=conf_get(bus,path,&v)==0&&(text=ipcbus_value_as_string(v,NULL))&&!strcmp(text,wanted);
+	ipcbus_value_free(v);return ok;
+}
+
+static int set_value(int bus,const char*path,ipcbus_value*v){
+	int r=conf_set(bus,path,v),saved=errno;
+	ipcbus_value_free(v);errno=saved;return r;
+}
+
+static int request(int bus,const char*method,const char*path,ipcbus_value*v,const char*to,ipcbus_value**out){
+	ipcbus_value*args=ipcbus_value_map();
+	int r,saved;
+	if(!args){ipcbus_value_free(v);return -1;}
+	r=ipcbus_value_set(args,"path",ipcbus_value_string(path));
+	if(!r&&v)r=ipcbus_value_set(args,"value",v);else ipcbus_value_free(v);
+	if(!r&&to)r=ipcbus_value_set(args,"to",ipcbus_value_string(to));
+	if(!r)r=conf_request(bus,method,args,out);else errno=r,r=-1;
+	saved=errno;ipcbus_value_free(args);errno=saved;return r;
+}
+
+static bool write_file(const char*path,const char*text){
+	FILE*f=fopen(path,"w");
+	if(!f)return false;
+	bool ok=fputs(text,f)>=0;
+	return fclose(f)==0&&ok;
+}
+
+static void permissions(int bus){
+	ipcbus_value*v=ipcbus_value_map();
+	int status=0;
+	pid_t child;
+	check(conf_set_tree(bus,"/apps",v)==0&&
+		request(bus,"SetMode","/apps",ipcbus_value_int(0755),NULL,NULL)==0&&
+		conf_set_tree(bus,TEST_ROOT,v)==0&&
+		request(bus,"SetOwner",TEST_ROOT,ipcbus_value_int(1001),NULL,NULL)==0&&
+		request(bus,"SetGroup",TEST_ROOT,ipcbus_value_int(1001),NULL,NULL)==0,
+		"root provisions an app directory with per-node ownership");
+	ipcbus_value_free(v);
+	check(set_value(bus,"/shared/key",ipcbus_value_int(3))==0&&
+		request(bus,"SetGroup","/shared",ipcbus_value_int(1001),NULL,NULL)==0&&
+		request(bus,"SetMode","/shared",ipcbus_value_int(0770),NULL,NULL)==0&&
+		request(bus,"SetGroup","/shared/key",ipcbus_value_int(1001),NULL,NULL)==0&&
+		request(bus,"SetMode","/shared/key",ipcbus_value_int(0660),NULL,NULL)==0,
+		"group access is independent of app path prefixes");
+	fflush(stdout);child=fork();
+	if(!child){
+		int b;
+		ipcbus_value*out=NULL;
+		if(setgid(1001)<0||setuid(1001)<0||(b=ipcbus_create())<0)_exit(1);
+		if(set_value(b,TEST_ROOT "/owned",ipcbus_value_int(7))<0||!get_int(b,TEST_ROOT "/owned",7))_exit(2);
+		if(set_value(b,"/apps/1002/key",ipcbus_value_int(1))>=0||errno!=EACCES)_exit(3);
+		if(set_value(b,"/shared/key",ipcbus_value_int(8))<0||!get_int(b,"/shared/key",8))_exit(4);
+		if(conf_delete(b,"/desktop")>=0||errno!=EACCES)_exit(5);
+		if(conf_get(b,"/desktop/shell/lock_pin_hash",&out)>=0||errno!=EACCES)_exit(6);
+		if(conf_save(b,TEST_STORE,NULL)>=0||errno!=EACCES)_exit(7);
+		if(conf_load(b,TEST_STORE,NULL,false)>=0||errno!=EACCES)_exit(8);
+		if(request(b,"SetOwner",TEST_ROOT,ipcbus_value_int(1002),NULL,NULL)>=0||errno!=EACCES)_exit(9);
+		if(request(b,"SetGroup",TEST_ROOT,ipcbus_value_int(1002),NULL,NULL)>=0||errno!=EACCES)_exit(10);
+		if(request(b,"SetMode",TEST_ROOT,ipcbus_value_int(0750),NULL,NULL)<0)_exit(11);
+		if(conf_export(b,"/","json",&out)<0)_exit(12);
+		if(strstr(ipcbus_value_as_string(out,NULL),"desktop"))_exit(13);
+		ipcbus_value_free(out);
+		if(ipcbus_create_channel(b,CONF_BUS_PATH "/spoof","Changed")>=0)_exit(14);
+		ipcbus_destroy(b);_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"actual peer uid/gid enforce traversal, group writes, ownership and privileged I/O");
+	if(status)printf("confd selftest: permission child status %d\n",status);
+	check(request(bus,"SetMode","/shared",ipcbus_value_int(0700),NULL,NULL)==0,"remove group traversal");
+	child=fork();
+	if(!child){
+		int b;
+		ipcbus_value*out=NULL;
+		if(setgid(1001)<0||setuid(1001)<0||(b=ipcbus_create())<0)_exit(1);
+		if(conf_get(b,"/shared/key",&out)>=0||errno!=EACCES)_exit(2);
+		ipcbus_destroy(b);_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"readable leaf cannot bypass a non-searchable parent");
+}
+
+static void api(int bus){
+	ipcbus_value*v=NULL,*map;
+	int64_t count=0;
+	int sub=conf_watch(bus,on_changed,NULL);
+	check(sub>=0,"subscribe before writes");
+	check(set_value(bus,TEST_ROOT "/integer",ipcbus_value_int(INT64_MAX))==0&&
+		get_int(bus,TEST_ROOT "/integer",INT64_MAX),"int64 round trip");
+	map=ipcbus_value_map();ipcbus_value_set(map,"leaf",ipcbus_value_int(1));
+	check(conf_set(bus,TEST_ROOT "/map",map)==0&&
+		conf_get(bus,TEST_ROOT "/map/leaf",&v)<0&&errno==ENOTDIR,
+		"a map leaf is distinct from a directory");
+	check(conf_set_tree(bus,TEST_ROOT "/directory",map)==0&&get_int(bus,TEST_ROOT "/directory/leaf",1),
+		"explicit tree updates create directories");
+	ipcbus_value_free(map);
+	for(unsigned i=0;i<20&&events<3;i++)ipcbus_poll(bus,50);
+	check(events==3,"successful updates emit matching Changed events");
+	check(request(bus,"Count",TEST_ROOT,NULL,NULL,&v)==0&&ipcbus_value_as_int(v,&count)&&count==4,
+		"Count returns visible immediate children");
+	ipcbus_value_free(v);v=NULL;
+	check(conf_list(bus,TEST_ROOT,&v)==0&&ipcbus_value_count(v)==4,"List returns immediate children");
+	bool dir=false;
+	check(ipcbus_value_as_bool(ipcbus_value_get(v,"map"),&dir)&&!dir&&
+		ipcbus_value_as_bool(ipcbus_value_get(v,"directory"),&dir)&&dir,"List reports actual node kinds");
+	ipcbus_value_free(v);v=NULL;
+	check(request(bus,"Rename",TEST_ROOT "/directory",NULL,TEST_ROOT "/renamed",NULL)==0&&
+		get_int(bus,TEST_ROOT "/renamed/leaf",1)&&conf_get(bus,TEST_ROOT "/directory",&v)<0&&errno==ENOENT,
+		"Rename moves descendants and removes the old name atomically");
+	check(request(bus,"Rename",TEST_ROOT "/renamed",NULL,TEST_ROOT "/renamed/loop",NULL)<0&&errno==EINVAL,
+		"Rename rejects cycles");
+	check(request(bus,"Rename",TEST_ROOT "/renamed",NULL,TEST_ROOT "/integer",NULL)<0&&errno==EEXIST,
+		"Rename refuses an existing destination");
+	check(request(bus,"SetDefault",TEST_ROOT "/integer",ipcbus_value_int(4),NULL,NULL)==0&&
+		get_int(bus,TEST_ROOT "/integer",INT64_MAX),"SetDefault keeps an existing value");
+	check(request(bus,"SetDefault",TEST_ROOT "/default",ipcbus_value_bool(true),NULL,NULL)==0&&
+		set_value(bus,TEST_ROOT "/default",ipcbus_value_int(1))<0&&errno==EINVAL,
+		"SetDefault declares the type of a new value");
+	check(request(bus,"SetDefault","/schema/deep/key",ipcbus_value_int(1),NULL,NULL)==0&&
+		set_value(bus,"/schema",ipcbus_value_bool(false))<0&&errno==EINVAL,
+		"ancestor replacement cannot discard a deeper schema");
+	check(conf_delete(bus,"/schema")==0,"delete a directory with declared descendants");
+	check(request(bus,"GetGroup",TEST_ROOT,NULL,NULL,&v)==0&&ipcbus_value_as_int(v,&count)&&count==1001,
+		"GetGroup reads node metadata");
+	ipcbus_value_free(v);v=NULL;
+	check(request(bus,"GetMode",TEST_ROOT,NULL,NULL,&v)==0&&ipcbus_value_as_int(v,&count)&&count==0750,
+		"GetMode reads node metadata");
+	ipcbus_value_free(v);v=NULL;
+	bool save=false;
+	check(request(bus,"GetSave",TEST_ROOT,NULL,NULL,&v)==0&&ipcbus_value_as_bool(v,&save)&&save,
+		"GetSave reads the persistence flag");
+	ipcbus_value_free(v);v=NULL;
+	check(conf_delete(bus,TEST_ROOT "/renamed")==0&&conf_get(bus,TEST_ROOT "/renamed/leaf",&v)<0&&errno==ENOENT,
+		"Delete removes a directory and descendants");
+	check(set_value(bus,"/apps//bad",ipcbus_value_int(1))<0&&errno==EINVAL,"noncanonical paths fail");
+	map=ipcbus_value_map();ipcbus_value_set(map,"bad",ipcbus_value_fd(0));
+	check(conf_set_tree(bus,TEST_ROOT,map)<0&&errno==EOPNOTSUPP&&get_int(bus,TEST_ROOT "/integer",INT64_MAX),
+		"unsupported batch is rejected without changing the tree");
+	ipcbus_value_free(map);
+	if(sub>=0)ipcbus_close(sub);
+}
+
+static void files(int bus){
+	ipcbus_value*v=NULL;
+	check(write_file("/tmp/confd-first.conf","merge {\n value = 1\n untouched = 2\n removed = true\n}\n")&&
+		conf_load(bus,"/tmp/confd-first.conf",NULL,true)==0,"simple-init dotted keys and blocks load defaults");
+	check(write_file("/tmp/confd-late.yaml","merge:\n  value: 9\n  untouched: 8\n  removed: false\n  new: 10\n")&&
+		set_value(bus,"/merge/value",ipcbus_value_int(3))==0&&conf_delete(bus,"/merge/removed")==0&&
+		conf_load(bus,"/tmp/confd-late.yaml",NULL,false)==0&&get_int(bus,"/merge/value",3)&&
+		get_int(bus,"/merge/untouched",8)&&get_int(bus,"/merge/new",10)&&
+		conf_get(bus,"/merge/removed",&v)<0&&errno==ENOENT,
+		"late storage load preserves runtime values and deletions while overriding earlier loads");
+	check(write_file("/tmp/confd-second.json","{\"merge\":{\"untouched\":11}}")&&
+		conf_load(bus,"/tmp/confd-second.json",NULL,false)==0&&get_int(bus,"/merge/untouched",11),
+		"later files override earlier file values");
+	check(write_file("/tmp/confd-second.json","{\"merge\":{\"untouched\":\"bad\"}}")&&
+		conf_load(bus,"/tmp/confd-second.json",NULL,false)<0&&errno==EINVAL&&get_int(bus,"/merge/untouched",11),
+		"a conflicting load rolls back the complete transaction");
+	check(write_file("/tmp/confd-inc.conf","included.value = 0x20\n")&&
+		write_file("/tmp/confd-parent.conf","!include confd-inc.conf\nparent = 'ok\\ntext'\n")&&
+		conf_load(bus,"/tmp/confd-parent.conf",NULL,false)==0&&get_int(bus,"/included/value",32)&&
+		get_string(bus,"/parent","ok\ntext"),
+		"relative includes load simple-init integer and string syntax");
+	check(write_file("/tmp/confd-cycle.conf","!include confd-cycle.conf\n")&&
+		conf_load(bus,"/tmp/confd-cycle.conf",NULL,false)<0&&errno==ELOOP,"include cycles are bounded and rejected");
+	check(request(bus,"Include","/tmp/confd-inc.conf",NULL,NULL,NULL)==0,
+		"Include is an explicit privileged file operation");
+	check(conf_save(bus,NULL,NULL)<0&&errno==EINVAL,"Save requires an explicit path");
+	check(set_value(bus,"/transient/key",ipcbus_value_int(22))==0&&
+		request(bus,"SetSave","/transient",ipcbus_value_bool(false),NULL,NULL)==0&&
+		conf_save(bus,TEST_STORE,NULL)==0,"explicit Save selects a text path and omits unsaved subtrees");
+	confd_store disk={0};
+	check(confd_load(&disk,TEST_STORE,NULL,false,false)==0&&
+		!(v=confd_get(&disk,"/transient/key",false))&&errno==ENOENT,"save flag applies to descendants");
+	ipcbus_value_free(v);v=NULL;
+	check(!(v=confd_get(&disk,"/included/value",false))&&errno==ENOENT,"unchanged include leaves are not flattened into the saved file");
+	ipcbus_value_free(v);confd_clear(&disk);
+	check(mkdir("/tmp/confd-no-rename.json",0700)==0&&conf_save(bus,"/tmp/confd-no-rename.json",NULL)<0&&
+		get_int(bus,"/merge/value",3),"failed atomic rename preserves live values");
+	rmdir("/tmp/confd-no-rename.json");
+	const char*paths[]={"first.conf","late.yaml","second.json","inc.conf","parent.conf","cycle.conf"};
+	for(size_t i=0;i<sizeof(paths)/sizeof(*paths);i++){
+		char path[128];snprintf(path,sizeof(path),"/tmp/confd-%s",paths[i]);unlink(path);
+	}
+}
+
+static void large_tree(void){
+	confd_store s={0},disk={0};
+	ipcbus_value*map=ipcbus_value_map(),*v=NULL;
+	ipcbus_writer w;
+	bool ok=map!=NULL;
+	for(unsigned i=0;ok&&i<1100;i++){
+		char name[24];snprintf(name,sizeof(name),"key%04u",i);
+		ok=ipcbus_value_set(map,name,ipcbus_value_int(i))==0;
+	}
+	ipcbus_writer_init(&w,NULL,0);
+	ok=ok&&!ipcbus_value_write(map,&w)&&confd_set(&s,"/many",ipcbus_view_root(w.buf,w.len,NULL),true)==0;
+	if(ok)v=confd_get(&s,"/many",true);
+	check(ok&&ipcbus_value_count(v)==1100,"tree supports more than 1024 nodes within its byte budget");
+	ipcbus_value_free(v);
+	check(ok&&confd_save(&s,"/tmp/confd-many.yaml",NULL)==0&&
+		confd_load(&disk,"/tmp/confd-many.yaml",NULL,false,false)==0&&
+		confd_lookup(&disk,"/many/key1099",4)!=NULL,"large tree persists with sorted child lookup");
+	ipcbus_writer_fini(&w);ipcbus_value_free(map);confd_clear(&s);confd_clear(&disk);unlink("/tmp/confd-many.yaml");
+}
+
+int main(void){
+	ipcbus_value*v=NULL;
+	shell_prefs prefs;
+	pid_t child;
+	int bus=ipcbus_create();
+	check(bus>=0,"create client bus");
+	if(bus<0)return 1;
+	unlink(TEST_STORE);child=start_server(bus);
+	if(!up)goto done;
+	check(conf_get(bus,"/desktop/shell/theme",&v)<0&&errno==ENOENT,"daemon starts empty and loads nothing by itself");
+	check(conf_load(bus,CONFD_DEFAULTS,NULL,true)==0&&get_string(bus,"/desktop/shell/theme","dark"),
+		"explicit core Load reads shipped defaults");
+	check(shell_prefs_load(&prefs,NULL)==0&&prefs.theme==SHELL_PREFS_THEME_DARK,"GUI reads default directory");
+	prefs.theme=SHELL_PREFS_THEME_LIGHT;
+	check(shell_prefs_save(&prefs,NULL)==0&&get_string(bus,"/desktop/shell/theme","light")&&
+		access(TEST_STORE,F_OK)<0,"GUI updates memory before storage exists");
+	permissions(bus);api(bus);confd_test_values(bus,check);files(bus);large_tree();
+	check(conf_save(bus,TEST_STORE,NULL)==0,"flush explicit persistent store");
+	stop_server(child);child=start_server(bus);
+	check(conf_get(bus,TEST_ROOT "/integer",&v)<0&&errno==ENOENT,"daemon restart remains empty until Load");
+	check(conf_load(bus,CONFD_DEFAULTS,NULL,true)==0&&conf_load(bus,TEST_STORE,NULL,false)==0&&
+		get_string(bus,"/desktop/shell/theme","light")&&get_int(bus,TEST_ROOT "/integer",INT64_MAX),
+		"explicit reload restores text store over defaults after restart");
+	check(set_value(bus,"/schema/deep/key",ipcbus_value_bool(false))<0&&errno==EINVAL,
+		"deleted descendants retain type declarations through persistence");
+	check(request(bus,"GetOwner",TEST_ROOT,NULL,NULL,&v)==0,"GetOwner is available after reload");
+	int64_t owner=0;
+	check(ipcbus_value_as_int(v,&owner)&&owner==1001,"node ownership survives save and load");
+	ipcbus_value_free(v);v=NULL;
+	check(write_file(TEST_STORE,"broken")&&conf_load(bus,TEST_STORE,NULL,false)<0&&
+		get_string(bus,"/desktop/shell/theme","light"),"corrupt file fails atomically without destroying live data");
+	check(request(bus,"Flush",TEST_STORE,NULL,NULL,NULL)==0,"Flush aliases explicit Save");
+done:
+	stop_server(child);ipcbus_destroy(bus);unlink(TEST_STORE);
+	printf("confd selftest: %u passed, %u failed\n",passed,failed);
+	return failed?1:0;
+}

@@ -18,8 +18,8 @@ ACCEL = os.environ.get('QEMU_ACCEL') or subprocess.check_output(
 CPU = os.environ.get('QEMU_CPU', 'host' if ACCEL == 'kvm' else 'cortex-a710')
 
 
-def boot(directory, cpus, archive, degraded=False):
-    name = 'core-timeout' if degraded else f'{"resources" if archive else "bare"}-smp{cpus}'
+def boot(directory, cpus, archive, degraded=False, real_config=False):
+    name = 'core-timeout' if degraded else 'kconf-real' if real_config else f'{"resources" if archive else "bare"}-smp{cpus}'
     dtb = directory / f'{name}.dtb'
     machine = [QEMU, '-machine', os.environ.get('QEMU_MACHINE', 'virt,virtualization=off'),
                '-accel', ACCEL, '-cpu', CPU, '-smp', str(cpus), '-m', '512M',
@@ -31,6 +31,8 @@ def boot(directory, cpus, archive, degraded=False):
     args = 'loglevel=6'
     if degraded:
         args += ' rdinit=/bin/sh init.core_wait=1 init.core_timeout_ms=100'
+    if real_config:
+        args += ' kconf_real_test'
     command = machine + ['-dtb', str(dtb), '-kernel', str(OUTPUT / 'kernel.kern'),
                          '-append', args, '-serial', 'stdio']
     if archive:
@@ -61,6 +63,8 @@ def boot(directory, cpus, archive, degraded=False):
                 receive(b'login: ')
                 send('root')
             receive(b'# ')
+            if real_config:
+                receive(b'kconf real self test done: 3 passed, 0 failed')
             if degraded:
                 receive(b'kernel boot completed')
             send("test -x /kifs/bin/sh && test -x /usr/bin/busctl && "
@@ -123,6 +127,7 @@ def main():
     for cpus, archive in ((1, False), (4, False), (1, True)):
         boot(directory, cpus, archive)
     boot(directory, 1, False, degraded=True)
+    boot(directory, 1, False, real_config=True)
 
 
 if __name__ == '__main__':

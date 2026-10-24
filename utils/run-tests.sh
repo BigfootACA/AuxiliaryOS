@@ -420,6 +420,11 @@ else
 	FAILURES=$((FAILURES+1))
 fi
 
+run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
+expect_in "confd" "$LOGDIR/confd.log" \
+	'confd selftest: [0-9]+ passed, 0 failed' \
+	'configuration types, permissions, watches and recovery pass'
+
 # One complete kernel + userspace regression. Keep it at debug level: verbose
 # syscall tracing emits well over one hundred thousand serial lines and can
 # dominate the test runtime on a busy host. The short SMP kernel-only run

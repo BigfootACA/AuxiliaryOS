@@ -348,6 +348,10 @@ int ktest_boot(void){
 	}
 	start_dhcp();
 	if(!strcmp(mode,"--test")){
+		if(arg&&!strcmp(arg,"confd")){
+			char*const confd_argv[]={"/bin/confd-selftest",NULL};
+			return run(confd_argv[0],confd_argv);
+		}
 		// some groups alone, when the kernel was told which
 		char*const test_argv[]={"/bin/ktest",arg?"--only":NULL,(char*)arg,NULL};
 		return run("/bin/ktest",test_argv);

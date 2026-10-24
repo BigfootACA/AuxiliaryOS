@@ -1,2 +1,3 @@
 target-kernel-tests-ipc += $(O)/kernel/tests/ipc/ipcbus-selftest.c.o
 target-kernel-tests-ipc += $(O)/kernel/tests/ipc/kconf-selftest.c.o
+target-kernel-tests-ipc += $(O)/kernel/tests/ipc/kconf-real-selftest.c.o
