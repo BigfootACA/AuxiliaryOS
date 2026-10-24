@@ -23,6 +23,7 @@ static void assistive_usage(const char*name){
 		"Claim the window accessibility owner role and announce semantic trees.\n\n"
 		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
 		"      --once           dump once and exit\n"
+		"      --print          print announcements to standard output\n"
 		"  -h, --help           display this help and exit\n",
 		name
 	);
@@ -41,12 +42,13 @@ static int assistive_parse_unsigned(const char*text,unsigned maximum,unsigned*re
 }
 
 static int assistive_parse_options(
-	int argc,char**argv,unsigned*output,bool*once
+	int argc,char**argv,unsigned*output,bool*once,bool*print
 ){
-	enum{ASSISTIVE_OPT_ONCE=256};
+	enum{ASSISTIVE_OPT_ONCE=256,ASSISTIVE_OPT_PRINT};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
 		{"once",no_argument,NULL,ASSISTIVE_OPT_ONCE},
+		{"print",no_argument,NULL,ASSISTIVE_OPT_PRINT},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
@@ -54,23 +56,31 @@ static int assistive_parse_options(
 
 	*output=0;
 	*once=false;
+	*print=false;
 	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
 	case 'd':
 		if(assistive_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,output)<0)return -1;
 		break;
 	case ASSISTIVE_OPT_ONCE:*once=true;break;
+	case ASSISTIVE_OPT_PRINT:*print=true;break;
 	case 'h':assistive_usage(argv[0]);return 1;
 	default:return -1;
 	}
 	return optind==argc?0:-1;
 }
 
+/* Until a speech or braille output takes them, the service keeps its announcements to itself. */
+static void assistive_announce_quiet(void*opaque,const char*line){
+	(void)opaque;
+	(void)line;
+}
+
 int main(int argc,char**argv){
 	unsigned output=0;
-	bool once=false;
+	bool once=false,print=false;
 	int parsed,result=1;
 
-	parsed=assistive_parse_options(argc,argv,&output,&once);
+	parsed=assistive_parse_options(argc,argv,&output,&once,&print);
 	if(parsed>0)return 0;
 	if(parsed<0){assistive_usage(argv[0]);return 2;}
 	if(signal(SIGINT,assistive_signal)==SIG_ERR||
@@ -79,6 +89,7 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	assistive_consumer_init(&assistive_main);
+	if(!once&&!print)assistive_consumer_set_announce(&assistive_main,assistive_announce_quiet,NULL);
 	if(assistive_consumer_open(&assistive_main,output)<0||
 		assistive_consumer_claim(&assistive_main)<0||
 		assistive_consumer_dump(&assistive_main)<0){
