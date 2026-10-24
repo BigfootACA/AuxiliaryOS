@@ -37,7 +37,6 @@ extern int gui_wm_client_restore_or_minimize(
 	const char*path,uint32_t window_id,bool*minimized
 );
 extern int gui_wm_client_show_desktop(const char*path);
-extern int gui_wm_client_reload_prefs(const char*path);
 extern int gui_wm_client_ime_show(const char*path,uint32_t window_id);
 extern int gui_wm_client_ime_hide(const char*path);
 /* The user calls the on-screen keyboard up, which shows it even with a keyboard plugged in, or puts it down. */

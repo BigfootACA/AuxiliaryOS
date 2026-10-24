@@ -125,6 +125,7 @@ static void on_change(unit*u){
 	static bool ended;
 	static bool booted;
 	if(bus_hook)bus_hook(u);
+	config_unit_changed(u);
 	if(!booted&&!strcmp(u->name,"kernel-boot")&&u->status==STAT_STARTED){
 		booted=true;
 		timer_arm_in(&boot,0);

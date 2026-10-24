@@ -329,6 +329,8 @@ typedef struct shell_state{
 	uint64_t launcher_poll_after_ms;
 	uint64_t tasks_poll_after_ms;
 	uint64_t prefs_poll_after_ms;
+	int prefs_watch;
+	bool prefs_due;
 	uint64_t ime_poll_after_ms;
 	uint32_t launcher_requests_seen;
 	bool launcher_requests_valid;
@@ -1546,6 +1548,12 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 	if(changes&WM_CHANGE_LAUNCHER)state->wm_watch_pending|=SHELL_WM_WATCH_LAUNCHER;
 	if(changes&WM_CHANGE_PREFS)state->wm_watch_pending|=SHELL_WM_WATCH_PREFS;
 	if(changes&WM_CHANGE_IME)state->wm_watch_pending|=SHELL_WM_WATCH_IME;
+}
+
+static void shell_prefs_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	shell_state*state=userdata;
+	(void)bus,(void)subscription;
+	if(shell_prefs_changed(message))state->prefs_due=true;
 }
 
 /*
@@ -3442,8 +3450,6 @@ static int shell_save_prefs(const shell_state*state){
 	shell_prefs stored=state->prefs;
 	if(state->dpi_auto)stored.dpi=SHELL_PREFS_DPI_AUTO;
 	if(shell_prefs_save(&stored,NULL)<0)return -1;
-	/* The session tells every program, the manager too; without one, the manager is asked itself. */
-	if(gui_session_prefs_saved()<0)(void)gui_wm_client_reload_prefs(state->wm_path);
 	return 0;
 }
 
@@ -6507,6 +6513,8 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	shell_main.last_input_ms=shell_now_ms();
+	shell_main.prefs_watch=shell_prefs_watch(gui_bus(),shell_prefs_event,&shell_main);
+	shell_main.prefs_due=true;
 	if(once){
 		shell_finish_ttf_apply(&shell_main);
 		result=0;
@@ -6550,9 +6558,11 @@ int main(int argc,char**argv){
 		}
 		shell_apply_pending_launcher(&shell_main);
 		shell_update_ime(&shell_main,ms);
-		/* Whoever saves the preferences asks the manager to reload them, which reaches here as a notice. */
-		if(shell_wm_due(&shell_main,SHELL_WM_WATCH_PREFS,ms,&shell_main.prefs_poll_after_ms,0))
+		if(shell_main.prefs_due||shell_main.prefs_watch<0||
+			shell_wm_due(&shell_main,SHELL_WM_WATCH_PREFS,ms,&shell_main.prefs_poll_after_ms,0)){
+			shell_main.prefs_due=false;
 			shell_check_prefs_reload(&shell_main);
+		}
 		shell_finish_ttf_apply(&shell_main);
 		shell_check_idle_lock(&shell_main,ms);
 		if(shell_main.locked){
@@ -6598,6 +6608,7 @@ int main(int argc,char**argv){
 	}
 	shell_close_inputs(&shell_main);
 	if(shell_main.wm_watching)(void)ipcbus_close(shell_main.wm_watch);
+	if(shell_main.prefs_watch>=0)(void)ipcbus_close(shell_main.prefs_watch);
 	shell_ime_close(&shell_main.ime);
 	shell_lock_close(&shell_main.lock);
 	shell_session_menu_close(&shell_main.session_menu);

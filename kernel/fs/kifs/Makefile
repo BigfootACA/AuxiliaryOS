@@ -1,15 +1,16 @@
-kifs-programs := esysmgr esysctl busctl efi ktools perf nettools iperf3 open \
+kifs-programs := esysmgr esysctl busctl confd efi ktools perf nettools iperf3 open \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	desktop-shell window-manager screenshot desktop-session notificationd \
 	notify-send imaged assistive terminal settings bootmenu bootmgrd \
 	system-monitor sh toolbox ldso
-kifs-libraries := libc liblvgl libgui libmxml libtsm libyaml libcjson
-kifs-units := getty bootmgrd desktop-session network-dhcp
+kifs-libraries := libc libconf liblvgl libgui libmxml libtsm libyaml libcjson
+kifs-units := confd getty bootmgrd desktop-session network-dhcp
 $(O)/kernel/fs/kifs/builtin.S.o: \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-programs))) \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.so,$(kifs-libraries))) \
 	$(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))) \
-	$(TOPDIR)/libs/mbedtls/cacert.pem
+	$(TOPDIR)/libs/mbedtls/cacert.pem \
+	$(TOPDIR)/user/confd/defaults/desktop.conf
 target-flags-kernel-fs-kifs += -DOUTDIR=$(O) -DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs.c.o

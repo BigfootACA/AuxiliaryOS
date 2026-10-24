@@ -184,10 +184,6 @@ int gui_wm_client_show_desktop(const char*path){
 	return wm_call(path,"ShowDesktop",NULL,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
-int gui_wm_client_reload_prefs(const char*path){
-	return wm_call(path,"ReloadPrefs",NULL,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
-}
-
 int gui_wm_client_ime_show(const char*path,uint32_t window_id){
 	return wm_call_window(path,"ImeShow",window_id,NULL);
 }

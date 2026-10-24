@@ -14,7 +14,7 @@
  *                              height, frame, title}, ...]
  *   Activate, Close, Minimize, ToggleMaximize, SnapLeft, SnapRight {id}
  *   RestoreOrMinimize {id}     {minimized}
- *   ShowDesktop, ReloadPrefs, ImeHide
+ *   ShowDesktop, ImeHide
  *   ImeShow {id}
  *   ImeStatus                  {id, visible}
  *   InjectKey {code, pressed}

@@ -322,7 +322,7 @@ int settings_preferences_commit(
 	char*status,size_t status_size
 ){
 	int saved;
-	if(!current||!previous||!ops||!ops->save||!ops->notify||
+	if(!current||!previous||!ops||!ops->save||
 		!status||!status_size){errno=EINVAL;return -1;}
 	if(ops->save(opaque,current)<0){
 		saved=errno?:EIO;
@@ -331,7 +331,7 @@ int settings_preferences_commit(
 		errno=saved;
 		return -1;
 	}
-	if(ops->notify(opaque)<0){
+	if(ops->notify&&ops->notify(opaque)<0){
 		saved=errno?:EIO;
 		snprintf(
 			status,status_size,"Saved; desktop reload failed: %s",

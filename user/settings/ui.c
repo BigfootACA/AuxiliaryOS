@@ -86,16 +86,8 @@ static int settings_save(void*opaque,const shell_prefs*prefs){
 	return shell_prefs_save(prefs,NULL);
 }
 
-/* The session tells every program, the manager too; without one, the manager is asked itself. */
-static int settings_notify(void*opaque){
-	(void)opaque;
-	if(gui_session_prefs_saved()==0)return 0;
-	return gui_wm_client_reload_prefs(settings_main.socket_path);
-}
-
 static const settings_preferences_ops settings_preferences={
 	.save=settings_save,
-	.notify=settings_notify,
 };
 
 /* The page shows the change itself; only a save or reload that failed leaves a status. */

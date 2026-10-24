@@ -6,8 +6,10 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<ipcbus.h>
 
 #define SHELL_PREFS_PATH_DEFAULT "/etc/auxiliaryos-shell.prefs"
+#define SHELL_PREFS_CONFIG_PATH "/desktop/shell"
 #define SHELL_PREFS_FORMAT_VERSION 1U
 #define SHELL_PREFS_PATH_MAX 4096U
 #define SHELL_PREFS_DPI_DEFAULT 130U
@@ -60,8 +62,11 @@ typedef struct shell_prefs{
 }shell_prefs;
 
 extern void shell_prefs_init(shell_prefs*prefs);
+/* NULL/empty path uses confd; explicit paths use the legacy file format. */
 extern int shell_prefs_load(shell_prefs*prefs,const char*path);
 extern int shell_prefs_save(const shell_prefs*prefs,const char*path);
+extern int shell_prefs_watch(int bus,ipcbus_event_cb callback,void*userdata);
+extern bool shell_prefs_changed(const ipcbus_message*message);
 extern uint32_t shell_prefs_scale(uint32_t base_px,uint32_t dpi);
 /* The configured dpi, else the output's reported density clamped to the allowed range, else the default. */
 extern uint32_t shell_prefs_resolve_dpi(uint32_t configured,uint32_t detected);

@@ -3,6 +3,7 @@
 #include<gui/shell-prefs.h>
 #include<gui/wm-protocol.h>
 #include<gui/i18n.h>
+#include<conf.h>
 #include<crc.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -285,6 +286,44 @@ static int shell_prefs_set_kv(
 	return 0;
 }
 
+static int shell_prefs_load_config(shell_prefs*prefs){
+	ipcbus_value*value=NULL;
+	shell_prefs parsed;
+	unsigned seen=0;
+	int bus,r=-1,saved;
+	if((bus=ipcbus_create())<0)return -1;
+	if(conf_get(bus,SHELL_PREFS_CONFIG_PATH,&value)<0){
+		if(errno==ENOENT){shell_prefs_init(prefs);r=0;}
+		goto done;
+	}
+	if(ipcbus_value_type(value)!=IPCBUS_TYPE_MAP){errno=EINVAL;goto done;}
+	shell_prefs_init(&parsed);
+	for(size_t i=0;i<ipcbus_value_count(value);i++){
+		const char*key=ipcbus_value_key_at(value,i),*text;
+		ipcbus_value*field=ipcbus_value_get(value,key);
+		char number[32];
+		size_t n;
+		int64_t integer;
+		bool boolean;
+		text=ipcbus_value_as_string(field,&n);
+		if(text){
+			if(memchr(text,0,n)){errno=EINVAL;goto done;}
+		}else if(ipcbus_value_as_int(field,&integer)){
+			snprintf(number,sizeof(number),"%lld",(long long)integer);text=number;
+		}else if(ipcbus_value_as_bool(field,&boolean))text=boolean?"true":"false";
+		else{errno=EINVAL;goto done;}
+		if(shell_prefs_set_kv(&parsed,key,text,&seen)<0)goto done;
+	}
+	*prefs=parsed;
+	r=0;
+done:
+	saved=errno;
+	ipcbus_value_free(value);
+	ipcbus_destroy(bus);
+	if(r<0)errno=saved;
+	return r;
+}
+
 int shell_prefs_load(shell_prefs*prefs,const char*path){
 	FILE*file;
 	shell_prefs parsed;
@@ -292,6 +331,7 @@ int shell_prefs_load(shell_prefs*prefs,const char*path){
 	unsigned seen=0;
 	const char*source=path&&path[0]?path:SHELL_PREFS_PATH_DEFAULT;
 	if(!prefs){errno=EINVAL;return -1;}
+	if(!path||!path[0])return shell_prefs_load_config(prefs);
 	if(!source[0]){errno=EINVAL;return -1;}
 	shell_prefs_init(&parsed);
 	file=fopen(source,"r");
@@ -354,6 +394,45 @@ static int shell_prefs_validate(const shell_prefs*prefs){
 	return 0;
 }
 
+static int shell_prefs_save_config(const shell_prefs*prefs){
+	ipcbus_value*value;
+	int bus,r=-1,saved;
+	if(shell_prefs_validate(prefs)<0)return -1;
+	if(!(value=ipcbus_value_map()))return -1;
+	if(ipcbus_value_set(value,"mode",ipcbus_value_string(shell_prefs_mode_name(prefs->mode)))<0||
+		ipcbus_value_set(value,"theme",ipcbus_value_string(shell_prefs_theme_name(prefs->theme)))<0||
+		ipcbus_value_set(value,"nav",ipcbus_value_string(shell_prefs_nav_name(prefs->nav)))<0||
+		ipcbus_value_set(value,"wallpaper",ipcbus_value_string(shell_prefs_wallpaper_name(prefs->wallpaper)))<0||
+		ipcbus_value_set(value,"dpi",ipcbus_value_int(prefs->dpi))<0||
+		ipcbus_value_set(value,"cutout_x",ipcbus_value_int(prefs->cutout_x))<0||
+		ipcbus_value_set(value,"cutout_y",ipcbus_value_int(prefs->cutout_y))<0||
+		ipcbus_value_set(value,"cutout_w",ipcbus_value_int(prefs->cutout_w))<0||
+		ipcbus_value_set(value,"cutout_h",ipcbus_value_int(prefs->cutout_h))<0||
+		ipcbus_value_set(value,"lock_enabled",ipcbus_value_bool(prefs->lock_enabled))<0||
+		ipcbus_value_set(value,"lock_pin_hash",ipcbus_value_string(prefs->lock_pin_hash))<0||
+		ipcbus_value_set(value,"idle_lock_sec",ipcbus_value_int(prefs->idle_lock_sec))<0||
+		ipcbus_value_set(value,"language",ipcbus_value_string(prefs->language[0]?prefs->language:GUI_I18N_DEFAULT_LOCALE))<0)
+		goto done;
+	if((bus=ipcbus_create())<0)goto done;
+	r=conf_set_tree(bus,SHELL_PREFS_CONFIG_PATH,value);
+	saved=errno;
+	ipcbus_destroy(bus);
+	errno=saved;
+done:
+	saved=errno;
+	ipcbus_value_free(value);
+	if(r<0)errno=saved;
+	return r;
+}
+
+int shell_prefs_watch(int bus,ipcbus_event_cb callback,void*userdata){
+	return conf_watch(bus,callback,userdata);
+}
+
+bool shell_prefs_changed(const ipcbus_message*message){
+	return conf_changed(message,SHELL_PREFS_CONFIG_PATH);
+}
+
 int shell_prefs_save(const shell_prefs*prefs,const char*path){
 	FILE*file;
 	char*temporary;
@@ -362,6 +441,7 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 	int fd,saved;
 	ssize_t written;
 	if(!prefs){errno=EINVAL;return -1;}
+	if(!path||!path[0])return shell_prefs_save_config(prefs);
 	if(!destination[0]||shell_prefs_validate(prefs)<0)return -1;
 	destination_length=strlen(destination);
 	if(destination_length>SHELL_PREFS_PATH_MAX-sizeof(".tmp.XXXXXX")){

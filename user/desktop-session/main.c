@@ -133,8 +133,7 @@ static int32_t desktop_session_on_shown(int bus,ipcbus_call*call,const ipcbus_me
 }
 
 /*
- * The session on the bus: Logout, PrefsSaved for programs to say the
- * preferences changed, taken as written, and Continue, Shown and
+ * The session on the bus: Logout, Continue, Shown and
  * DesktopShown between the boot menu and the shells. -1 and errno without
  * it, which leaves the session running as before.
  */
@@ -153,8 +152,7 @@ static int desktop_session_bus_open(void){
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Shown",desktop_session_on_shown,NULL)<0||
 		(desktop_session_shown_property=ipcbus_create_property(
 			bus,GUI_SESSION_PATH,"DesktopShown",0,initial,NULL,NULL
-		))<0||
-		ipcbus_create_property(bus,GUI_SESSION_PATH,"PrefsSaved",0,initial,NULL,NULL)<0){
+		))<0){
 		saved=errno;
 		ipcbus_value_free(initial);
 		(void)ipcbus_destroy(bus);

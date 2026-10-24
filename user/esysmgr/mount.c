@@ -401,6 +401,11 @@ static int mount_start(unit*u){
 static void mount_stop(unit*u){
 	mnt*m=MNT(u);
 	int r;
+	if(config_hold_mount(m->target)&&!m->helper){
+		m->left=true;
+		unit_set_stopped(u,RES_SUCCESS,NULL);
+		return;
+	}
 	// however it goes, it goes within timeout_stop
 	stop_timer_arm(u);
 	if(m->helper){

@@ -2009,21 +2009,6 @@ static int32_t wm_on_show_desktop(int bus,ipcbus_call*call,const ipcbus_message*
 	return wm_show_desktop(userdata)<0?wm_bus_error(call,errno):0;
 }
 
-static int32_t wm_on_reload_prefs(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
-	wm_state*state=userdata;
-	(void)bus,(void)message;
-	if(wm_state_reload_prefs(state)<0)return wm_bus_error(call,errno);
-	state->changes|=WM_CHANGE_PREFS;
-	/*
-	 * Answer before repainting: restyling every frame takes longer than
-	 * the caller's reply timeout once a few windows are open.
-	 */
-	if(ipcbus_reply(call,0,NULL)<0)return -errno;
-	wm_restyle_all_chrome(state);
-	(void)wm_sync_all(state);
-	return 0;
-}
-
 static int32_t wm_on_set_workarea(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	uint32_t id,top,bottom;
@@ -2198,11 +2183,10 @@ static int32_t wm_on_icon(int bus,ipcbus_call*call,const ipcbus_message*message,
 	return wm_bus_reply_pixels(call,fd,info.width,info.height,info.stride,0);
 }
 
-/* Whoever saves the preferences moves PrefsSaved on; the manager reads them again and restyles. */
 static void wm_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
 	(void)bus,(void)watch;
-	if(message->type!=IPCBUS_MSG_CHANGED||wm_state_reload_prefs(state)<0)return;
+	if(!shell_prefs_changed(message)||wm_state_reload_prefs(state)<0)return;
 	state->changes|=WM_CHANGE_PREFS;
 	wm_restyle_all_chrome(state);
 	(void)wm_sync_all(state);
@@ -2224,7 +2208,6 @@ static int wm_bus_open(wm_state*state){
 		{"SnapRight",wm_on_snap_right},
 		{"RestoreOrMinimize",wm_on_restore_or_minimize},
 		{"ShowDesktop",wm_on_show_desktop},
-		{"ReloadPrefs",wm_on_reload_prefs},
 		{"SetWorkarea",wm_on_set_workarea},
 		{"ImeShow",wm_on_ime_show},
 		{"ImeHide",wm_on_ime_hide},
@@ -2253,8 +2236,7 @@ static int wm_bus_open(wm_state*state){
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++)
 		if(ipcbus_create_method(state->bus,state->bus_path,methods[index].name,methods[index].callback,state)<0)
 			return -1;
-	/* Outside a session nobody moves it, and ReloadPrefs still asks. */
-	if(ipcbus_watch_property(state->bus,GUI_SESSION_PATH,"PrefsSaved",wm_prefs_saved,state)<0)
+	if(shell_prefs_watch(state->bus,wm_prefs_saved,state)<0)
 		fprintf(stderr,"window-manager: watch prefs: %s\n",strerror(errno));
 	return 0;
 }

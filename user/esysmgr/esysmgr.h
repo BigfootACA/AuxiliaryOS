@@ -432,6 +432,9 @@ extern size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap);
 extern int cgroup_kill_all(cgroup_watch*cg);
 
 // main.c
+extern void config_unit_changed(unit*u);
+extern void config_flush(void);
+extern bool config_hold_mount(const char*path);
 extern bool test_mode;
 // when esysmgr started, in monotonic milliseconds
 extern uint64_t started_ms;

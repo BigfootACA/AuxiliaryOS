@@ -635,10 +635,10 @@ static void terminal_prefs_check(terminal_ui*ui){
 
 static void terminal_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
 	(void)bus,(void)watch;
-	if(message->type==IPCBUS_MSG_CHANGED)terminal_prefs_check(userdata);
+	if(shell_prefs_changed(message))terminal_prefs_check(userdata);
 }
 
-/* Outside a session nobody says so, and the file is looked at now and then instead. */
+/* Retry reads while the subscription is unavailable. */
 static void terminal_prefs_tick(lv_timer_t*timer){
 	terminal_prefs_check(lv_timer_get_user_data(timer));
 }
@@ -759,7 +759,7 @@ int terminal_ui_step(terminal_ui*ui,int timeout_ms){
 }
 
 int terminal_ui_run(terminal_ui*ui){
-	int prefs_watch=gui_session_watch_prefs(terminal_prefs_saved,ui);
+	int prefs_watch=shell_prefs_watch(gui_bus(),terminal_prefs_saved,ui);
 	lv_timer_t*prefs_timer=prefs_watch<0?lv_timer_create(terminal_prefs_tick,TERMINAL_PREFS_POLL_MS,ui):NULL;
 	int result=1;
 	while(!terminal_ui_stopping&&result>0)result=terminal_ui_step(ui,(int)TERMINAL_IDLE_WAIT_MS);

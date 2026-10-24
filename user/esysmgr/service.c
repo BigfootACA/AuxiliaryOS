@@ -1121,6 +1121,7 @@ static int service_start(unit*u){
 }
 
 static void service_stop(unit*u){
+	if(!strcmp(u->name,"confd"))config_flush();
 	SVC(u)->stopping=true;
 	stop_continue(u);
 }

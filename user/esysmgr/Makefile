@@ -18,6 +18,7 @@ target-user-esysmgr += $(O)/user/esysmgr/network.c.o
 target-user-esysmgr += $(O)/user/esysmgr/netdev.c.o
 target-user-esysmgr += $(O)/user/esysmgr/shutdown.c.o
 target-user-esysmgr += $(O)/user/esysmgr/bus.c.o
+target-user-esysmgr += $(O)/user/esysmgr/config.c.o
 target-user-esysmgr += $(O)/user/libyaml.so
 target-user-esysmgr += $(O)/user/libcjson.so
 

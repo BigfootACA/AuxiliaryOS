@@ -77,7 +77,7 @@ target-flags-user-libgui.so += \
 	-Wl,-soname,libgui.so \
 	-Wl,--hash-style=sysv
 
-$(O)/user/libgui.so: $(target-user-gui-lvgl) $(O)/user/liblvgl.so $(O)/user/libc.so
+$(O)/user/libgui.so: $(target-user-gui-lvgl) $(O)/user/liblvgl.so $(O)/user/libconf.so $(O)/user/libc.so
 target-user += $(O)/user/libgui.stripped.so
 
 target-user-gui-lvgl-selftest += $(O)/user/gui/tests/lvgl-selftest.c.o
@@ -112,6 +112,7 @@ gui-freetype-selftest: $(O)/user/gui-freetype-selftest.elf
 target-user-gui-shell-prefs-selftest += \
 	$(O)/user/gui/tests/shell-prefs-selftest.c.o
 target-user-gui-shell-prefs-selftest += $(O)/user/gui/shell-prefs.c.o
+target-user-gui-shell-prefs-selftest += $(O)/user/libconf.so
 $(O)/user/gui-shell-prefs-selftest.elf: $(target-user-gui-shell-prefs-selftest)
 
 gui-shell-prefs-selftest: $(O)/user/gui-shell-prefs-selftest.elf

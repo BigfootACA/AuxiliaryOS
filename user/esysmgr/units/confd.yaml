@@ -1,0 +1,20 @@
+name: confd
+type: service
+description: Typed configuration on the system bus
+require-by:
+  - core
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/config
+  actions:
+    start:
+      command: /bin/confd
+    start-post:
+      execute: [/bin/busctl, call, /system/config, Load, '{"path":"/kifs/etc/confd","defaults":true}']

@@ -6,6 +6,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/session.h>
 #include<gui/shell-prefs.h>
+#include<gui/bus.h>
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
@@ -119,11 +120,11 @@ static void aux_lv_app_build(const struct aux_lv_app_host*host,lv_obj_t*screen){
 	if(display)lv_display_enable_invalidation(display,true);
 }
 
-/* The session says the preferences were saved: the loop looks at them next. */
+/* Reload outside the callback, after the current frame. */
 static void aux_lv_app_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
 	bool*due=userdata;
 	(void)bus,(void)watch;
-	if(message->type==IPCBUS_MSG_CHANGED)*due=true;
+	if(shell_prefs_changed(message))*due=true;
 }
 
 /* True when the saved theme differs from the one this run last applied. */
@@ -229,7 +230,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}else{
 		/* Outside a session nobody says so, and the file is looked at every turn instead. */
 		bool prefs_due=false;
-		int prefs_watch=gui_session_watch_prefs(aux_lv_app_prefs_saved,&prefs_due);
+		int prefs_watch=shell_prefs_watch(gui_bus(),aux_lv_app_prefs_saved,&prefs_due);
 		while(!aux_lv_app_stopping){
 			/* The window renders and runs its timers while it waits. */
 			if(aux_lv_window_poll(window,50)<0){
