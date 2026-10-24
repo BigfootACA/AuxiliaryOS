@@ -97,7 +97,9 @@ int wled_sync(qcom_wled*wled){
 	int r;
 	if(wled->version<5){
 		mask=(uint8_t)(BIT(wled->max_string_count)-1U);
+		if(wled->config.sync_write_delay)usleep(wled->config.sync_write_delay);
 		if((r=wled_update(wled,wled->sink_base,WLED3_SINK_SYNC,mask,0))!=0)return r;
+		if(wled->config.sync_write_delay)usleep(wled->config.sync_write_delay);
 		return wled_update(wled,wled->sink_base,WLED3_SINK_SYNC,mask,mask);
 	}
 	if((r=wled_update(wled,wled->sink_base,WLED5_MOD_SYNC,WLED5_SYNC_MASK,0))!=0)return r;

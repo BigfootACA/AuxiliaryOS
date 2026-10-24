@@ -7,6 +7,9 @@
 #include<errno.h>
 #include<limits.h>
 #include<stddef.h>
+#include<libfdt.h>
+#include<stdlib.h>
+#include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/of.h>
 
@@ -71,6 +74,19 @@ static int wled_parse_strings(qcom_wled*wled){
 	bool used[WLED_MAX_STRINGS]={false};
 	uint32_t value;
 	int count;
+	if(of_is_compatible(&wled->dev->of,"qcom,qpnp-wled")){
+		const uint8_t*strings=fdt_getprop(device_get_fdt(wled->dev),wled->dev->of.node,"qcom,led-strings-list",&count);
+		if(!strings)return count==-FDT_ERR_NOTFOUND?0:EINVAL;
+		if(count<1||count>(int)wled->max_string_count)return EINVAL;
+		for(int i=0;i<count;i++){
+			value=strings[i];
+			if(value>=wled->max_string_count||used[value])return EINVAL;
+			used[value]=true;
+			wled->config.enabled_strings[i]=value;
+		}
+		wled->config.num_strings=count;
+		return 0;
+	}
 	if(wled_property_present(wled,"qcom,enabled-strings")){
 		count=of_count_u32(&wled->dev->of,"qcom,enabled-strings");
 		if(count<1||count>(int)wled->max_string_count)return EINVAL;
@@ -91,12 +107,47 @@ static int wled_parse_strings(qcom_wled*wled){
 	return 0;
 }
 
+static int wled_parse_downstream(qcom_wled*wled){
+	wled_config*c=&wled->config;
+	of_node*node=&wled->dev->of;
+	char*mode=of_read_string(node,"qcom,dim-mode",NULL);
+	c->downstream=true;
+	c->dim_mode=1;
+	if(mode){
+		if(!strcmp(mode,"analog"))c->dim_mode=0;
+		else if(!strcmp(mode,"hybrid"))c->dim_mode=2;
+		else if(strcmp(mode,"digital")){
+			free(mode);
+			return EINVAL;
+		}
+		free(mode);
+	}
+	c->mod_freq=9600;
+	c->hybrid_threshold=625;
+	c->sync_delay=400;
+	c->sync_write_delay=1000;
+	struct{const char*name;uint32_t*value;}props[]={
+		{"qcom,mod-freq-khz",&c->mod_freq},{"qcom,hyb-thres",&c->hybrid_threshold},
+		{"qcom,sync-dly-us",&c->sync_delay},{"qcom,cons-sync-write-delay-us",&c->sync_write_delay},
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(props);i++){
+		uint32_t value;
+		int r=of_read_u32(node,props[i].name,&value);
+		if(r&&r!=-FDT_ERR_NOTFOUND)return EINVAL;
+		if(!r)*props[i].value=value;
+	}
+	if(c->mod_freq!=1200&&c->mod_freq!=2400&&c->mod_freq!=9600&&c->mod_freq!=19200)return EINVAL;
+	if(c->hybrid_threshold<78||c->hybrid_threshold>10000||c->sync_delay>1400||c->sync_delay%200||c->sync_write_delay>10000)return ERANGE;
+	return 0;
+}
+
 int wled_parse_config(qcom_wled*wled){
 	const wled_values*boost;
 	const wled_values*ovp;
 	const wled_values*current;
 	uint32_t ctrl;
 	uint32_t sink;
+	bool downstream=of_is_compatible(&wled->dev->of,"qcom,qpnp-wled");
 	int r;
 	if(of_read_u32_index(&wled->dev->of,"reg",0,&ctrl)!=0||ctrl>UINT16_MAX)return EINVAL;
 	wled->ctrl_base=(uint16_t)ctrl;
@@ -117,7 +168,7 @@ int wled_parse_config(qcom_wled*wled){
 			current=&values_wled3_current;
 			break;
 		case 4:
-			if(of_read_u32_index(&wled->dev->of,"reg",1,&sink)!=0||sink>UINT16_MAX)return EINVAL;
+			if(of_read_u32_index(&wled->dev->of,"reg",downstream?2:1,&sink)!=0||sink>UINT16_MAX)return EINVAL;
 			wled->config=(wled_config){
 				.boost_i_limit=4,
 				.ovp=1,
@@ -152,19 +203,20 @@ int wled_parse_config(qcom_wled*wled){
 			break;
 		default:return EINVAL;
 	}
-	if((r=wled_option(wled,"qcom,current-boost-limit",&wled->config.boost_i_limit,boost))!=0)return r;
-	if((r=wled_option(wled,wled->version==3?"qcom,current-limit":"qcom,current-limit-microamp",&wled->config.string_i_limit,current))!=0)return r;
-	if((r=wled_option(wled,wled->version==3?"qcom,ovp":"qcom,ovp-millivolt",&wled->config.ovp,ovp))!=0)return r;
-	if((r=wled_option(wled,"qcom,switching-freq",&wled->config.switch_freq,&values_switch))!=0)return r;
+	if((r=wled_option(wled,downstream?"qcom,ilim-ma":"qcom,current-boost-limit",&wled->config.boost_i_limit,boost))!=0)return r;
+	if((r=wled_option(wled,downstream?"qcom,fs-curr-ua":(wled->version==3?"qcom,current-limit":"qcom,current-limit-microamp"),&wled->config.string_i_limit,current))!=0)return r;
+	if((r=wled_option(wled,downstream?"qcom,ovp-mv":(wled->version==3?"qcom,ovp":"qcom,ovp-millivolt"),&wled->config.ovp,ovp))!=0)return r;
+	if((r=wled_option(wled,downstream?"qcom,switch-freq-khz":"qcom,switching-freq",&wled->config.switch_freq,&values_switch))!=0)return r;
 	if(wled->version==5){
 		if((r=wled_option(wled,"qcom,modulator-sel",&wled->config.mod_sel,&values_modulator))!=0)return r;
 		if((r=wled_option(wled,"qcom,cabc-sel",&wled->config.cabc_sel,&values_cabc))!=0)return r;
 	}
 	wled->config.cs_out_en=wled_property_present(wled,"qcom,cs-out");
 	wled->config.ext_gen=wled_property_present(wled,"qcom,ext-gen");
-	wled->config.cabc=wled_property_present(wled,"qcom,cabc");
+	wled->config.cabc=wled_property_present(wled,downstream?"qcom,en-cabc":"qcom,cabc");
 	wled->config.external_pfet=wled_property_present(wled,"qcom,external-pfet");
 	wled->config.auto_detection_enabled=wled_property_present(wled,"qcom,auto-string-detection");
+	if(downstream&&(r=wled_parse_downstream(wled))!=0)return r;
 	return wled_parse_strings(wled);
 }
 
@@ -207,8 +259,27 @@ static int wled4_setup(qcom_wled*wled){
 	}
 	if((r=wled_update(wled,wled->sink_base,WLED4_SINK_CURRENT,WLED4_SINK_CURRENT_MASK,0))!=0)return r;
 	if((r=wled_update(wled,wled->ctrl_base,WLED_CTRL_MODULE_ENABLE,WLED_MODULE_ENABLE,0))!=0)return r;
+	if(wled->config.downstream){
+		wled_config*c=&wled->config;
+		uint8_t freq=c->mod_freq==1200?3:c->mod_freq==2400?2:c->mod_freq==9600?1:0;
+		uint8_t mode=c->dim_mode==2?WLED4_DIM_HYB:c->dim_mode==1?WLED4_DIM_DIG:0;
+		if((r=wled_write(wled,wled->sink_base,WLED4_SINK_MOD,
+			(freq<<WLED4_MOD_FREQ_SHIFT)|(freq<<WLED4_ACC_CLK_FREQ_SHIFT)|mode))!=0)return r;
+		if(c->dim_mode==2){
+			uint8_t threshold=31U-__builtin_clz(c->hybrid_threshold/WLED4_HYB_THRES_MIN);
+			if((r=wled_update(wled,wled->sink_base,WLED4_SINK_HYB_THRES,WLED4_HYB_THRES_MASK,threshold))!=0)return r;
+		}
+		if((r=wled_write(wled,wled->sink_base,WLED4_CTRL_SEC_ACCESS,WLED4_SEC_UNLOCK))!=0)return r;
+		if((r=wled_write(wled,wled->sink_base,WLED4_SINK_TEST5,
+			c->dim_mode==1?WLED4_SINK_TEST5_DIG:WLED4_SINK_TEST5_HYB))!=0)return r;
+	}
 	for(unsigned i=0;i<wled->config.num_strings;i++){
 		unsigned string=wled->config.enabled_strings[i];
+		if(wled->config.downstream){
+			r=wled_update(wled,wled->sink_base,WLED4_STRING_SYNC_DLY(string),
+				WLED4_SYNC_DLY_MASK,wled->config.sync_delay/WLED4_SYNC_DLY_STEP_US);
+			if(r)return r;
+		}
 		r=wled_update(wled,wled->sink_base,WLED4_STRING_MOD_ENABLE(string),WLED4_STRING_MOD_MASK,WLED4_STRING_MOD_MASK);
 		if(r)return r;
 		r=wled_update(wled,wled->sink_base,WLED4_STRING_FULL_SCALE(string),WLED4_STRING_FULL_SCALE_MASK,(uint8_t)wled->config.string_i_limit);

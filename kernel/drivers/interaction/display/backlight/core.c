@@ -90,18 +90,12 @@ backlight_device*backlight_find_by_node(const of_node*node){
 	return iter;
 }
 
-backlight_device*backlight_get_by_phandle(device*consumer,const char*property){
-	of_phandle_args args;
+backlight_device*backlight_get_by_node(const of_node*node){
 	backlight_device*backlight=NULL;
-	int r;
-	if(unlikely(!consumer||!property||!*property))EPRET(EINVAL);
-	r=of_parse_phandle_with_fixed_args(
-		&consumer->of,property,0,0,&args
-	);
-	if(r)EPRET(r);
+	if(unlikely(!node))EPRET(EINVAL);
 	spinlock_lock(&backlight_devices_lock);
 	for(backlight=backlight_devices;backlight;backlight=backlight->next)
-		if(backlight->registered&&!backlight->unregistering&&backlight->dev&&backlight_node_equal(&backlight->dev->of,&args.node))break;
+		if(backlight->registered&&!backlight->unregistering&&backlight->dev&&backlight_node_equal(&backlight->dev->of,node))break;
 	if(backlight){
 		if(backlight->users==UINT_MAX){
 			spinlock_unlock(&backlight_devices_lock);
@@ -113,6 +107,15 @@ backlight_device*backlight_get_by_phandle(device*consumer,const char*property){
 	if(!backlight)EPRET(EPROBE_DEFER);
 	errno=0;
 	return backlight;
+}
+
+backlight_device*backlight_get_by_phandle(device*consumer,const char*property){
+	of_phandle_args args;
+	int r;
+	if(unlikely(!consumer||!property||!*property))EPRET(EINVAL);
+	r=of_parse_phandle_with_fixed_args(&consumer->of,property,0,0,&args);
+	if(r)EPRET(r);
+	return backlight_get_by_node(&args.node);
 }
 
 int backlight_put(backlight_device*backlight){

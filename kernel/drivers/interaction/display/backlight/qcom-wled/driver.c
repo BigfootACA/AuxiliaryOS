@@ -13,6 +13,7 @@
 #include<kernel/core/of.h>
 #include<kernel/core/sections.h>
 #include<kernel/time/timer.h>
+#include<kernel/soc/qcom/pmic.h>
 
 static bool wled_short_irq(unsigned irq,void*arg){
 	qcom_wled*wled=arg;
@@ -61,7 +62,11 @@ static bool wled_ovp_irq(unsigned irq,void*arg){
 	return true;
 }
 
-static int wled_register_irq(qcom_wled*wled,const char*name,irq_handler handler,unsigned*irq,bool*registered){
+static void wled_short_thread(unsigned irq,void*arg){(void)wled_short_irq(irq,arg);}
+static void wled_ovp_thread(unsigned irq,void*arg){(void)wled_ovp_irq(irq,arg);}
+
+static int wled_register_irq(qcom_wled*wled,const char*name,irq_thread_fn handler,
+	unsigned*irq,bool*registered,irq_thread**thread){
 	fdt tree=device_get_fdt(wled->dev);
 	irq_type type;
 	int index;
@@ -70,11 +75,13 @@ static int wled_register_irq(qcom_wled*wled,const char*name,irq_handler handler,
 	index=fdt_stringlist_search(tree,wled->dev->of.node,"interrupt-names",name);
 	if(index<0)return 0;
 	if((r=of_irq_get(&wled->dev->of,index,irq,&type))!=0)return r;
-	if((r=irq_register(*irq,handler,wled,name))!=0)return r;
+	*thread=irq_request_threaded(*irq,NULL,handler,wled,name,TASK_PRIORITY_DEFAULT);
+	if(!*thread)return errno?:ENOMEM;
 	*registered=true;
 	if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(*irq,type))!=0){
-		int cleanup=irq_unregister_handler(*irq,handler,wled);
-		if(!cleanup||cleanup==ENOENT)*registered=false;
+		irq_free_threaded(*thread);
+		*thread=NULL;
+		*registered=false;
 		return r;
 	}
 	irq_disable(*irq);
@@ -91,14 +98,14 @@ static int wled_cleanup(qcom_wled*wled){
 	wled->module_enabled=false;
 	if(wled->ovp_irq_registered){
 		irq_disable(wled->ovp_irq);
-		if((r=irq_unregister_handler(wled->ovp_irq,wled_ovp_irq,wled))!=0&&r!=ENOENT)
-			return r;
+		irq_free_threaded(wled->ovp_thread);
+		wled->ovp_thread=NULL;
 		wled->ovp_irq_registered=false;
 	}
 	if(wled->short_irq_registered){
 		irq_disable(wled->short_irq);
-		if((r=irq_unregister_handler(wled->short_irq,wled_short_irq,wled))!=0&&r!=ENOENT)
-			return r;
+		irq_free_threaded(wled->short_thread);
+		wled->short_thread=NULL;
 		wled->short_irq_registered=false;
 	}
 	free(wled->name);
@@ -110,14 +117,22 @@ static int wled_probe(device*dev){
 	qcom_wled*wled;
 	uint32_t value;
 	bool ovp;
+	bool downstream;
 	int r;
 	if(unlikely(!dev||!(wled=dev->data)||!dev->of.match||!dev->of.match->data))return EINVAL;
 	wled->dev=dev;
 	wled->version=*(const unsigned*)dev->of.match->data;
+	downstream=of_is_compatible(&dev->of,"qcom,qpnp-wled");
 	mutex_init(&wled->lock,"qcom-wled");
 	if((r=spmi_device_init(dev,&wled->spmi))!=0)return r;
+	if(downstream){
+		const qcom_spmi_pmic*pmic=qcom_pmic_get(dev);
+		if(!pmic)return errno?:EPROBE_DEFER;
+		if(pmic->subtype!=PMI8998_SUBTYPE)return ENODEV;
+	}
 	if((r=wled_parse_config(wled))!=0)return r;
 	wled->name=of_read_string(&dev->of,"label",NULL);
+	if(!wled->name&&downstream)wled->name=of_read_string(&dev->of,"linux,name",NULL);
 	if(!wled->name)wled->name=of_get_name(&dev->of,NULL);
 	if(!wled->name)return ENOMEM;
 	wled->max_brightness=WLED3_BRIGHTNESS_MAX;
@@ -142,10 +157,12 @@ static int wled_probe(device*dev){
 	if((r=wled_setup(wled))!=0)goto fail;
 	if(wled->version>=4){
 		if((r=wled_update(wled,wled->ctrl_base,WLED4_CTRL_SHORT_PROTECT,WLED4_SHORT_ENABLE,WLED4_SHORT_ENABLE))!=0)goto fail;
-		r=wled_register_irq(wled,"short",wled_short_irq,&wled->short_irq,&wled->short_irq_registered);
+		r=wled_register_irq(wled,downstream?"sc-irq":"short",wled_short_thread,
+			&wled->short_irq,&wled->short_irq_registered,&wled->short_thread);
 		if(r)goto fail;
 	}
-	r=wled_register_irq(wled,"ovp",wled_ovp_irq,&wled->ovp_irq,&wled->ovp_irq_registered);
+	r=wled_register_irq(wled,downstream?"ovp-irq":"ovp",wled_ovp_thread,
+		&wled->ovp_irq,&wled->ovp_irq_registered,&wled->ovp_thread);
 	if(r)goto fail;
 	if(wled->config.auto_detection_enabled&&(r=wled_fault_status(wled,&ovp))!=0)goto fail;
 	if(wled->config.auto_detection_enabled&&ovp&&(r=mutex_lock(&wled->lock))==0){
@@ -200,6 +217,7 @@ static const unsigned wled4_version=4;
 static const unsigned wled5_version=5;
 
 static of_match wled_matches[]={
+	{"qcom,qpnp-wled",&wled4_version},
 	{"qcom,pm8941-wled",&wled3_version},
 	{"qcom,pmi8950-wled",&wled4_version},
 	{"qcom,pmi8994-wled",&wled4_version},

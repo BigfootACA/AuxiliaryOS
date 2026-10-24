@@ -782,6 +782,13 @@ static int display_pipeline_flush(device*dev,const area*dirty){
 	if(output->crtc->ops&&output->crtc->ops->atomic_flush)
 		r=output->crtc->ops->atomic_flush(output->crtc);
 	else r=0;
+	if(!r){
+		display_bridge*bridge=output->connector->bridge;
+		size_t count;
+		r=display_bridge_chain_count(bridge,&count);
+		for(size_t i=0;!r&&i<count;i++,bridge=bridge->next)
+			if(bridge->ops&&bridge->ops->atomic_post_flush)r=bridge->ops->atomic_post_flush(bridge);
+	}
 out:
 	mutex_unlock(&output->commit_lock);
 	return r;

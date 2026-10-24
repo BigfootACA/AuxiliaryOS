@@ -68,9 +68,11 @@ static int dsi_downstream_command_blob(qcom_dsi*d,const char*property,const uint
 int dsi_downstream_parse_commands(qcom_dsi*d){
 	const uint8_t*blob;
 	size_t length;
+	unsigned count;
 	int r;
 	if(unlikely(!d||!d->downstream_panel_valid))return EINVAL;
 	if((r=dsi_downstream_command_blob(d,"qcom,mdss-dsi-on-command",&blob,&length,&d->downstream_on_command_count))!=0)return r;
+	if((r=dsi_downstream_command_blob(d,"qcom,mdss-dsi-post-panel-on-command",&blob,&length,&count))!=0)return r;
 	return dsi_downstream_command_blob(d,"qcom,mdss-dsi-off-command",&blob,&length,&d->downstream_off_command_count);
 }
 
@@ -191,6 +193,7 @@ int dsi_downstream_panel_prepare(qcom_dsi*d){
 	int r;
 	if(unlikely(!d||!d->downstream||!d->downstream_active))return EINVAL;
 	if(d->downstream_panel_prepared)return 0;
+	if((r=dsi_downstream_backlight_init(d))!=0)return r;
 	r=pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_active");
 	if(r&&r!=ENOENT)return r;
 	if((r=dsi_downstream_reset(d))!=0)goto fail;
@@ -208,10 +211,11 @@ fail:
 int dsi_downstream_panel_adopt(qcom_dsi*d){
 	int r;
 	if(unlikely(!d||!d->downstream||!d->downstream_active))return EINVAL;
+	if((r=dsi_downstream_backlight_init(d))!=0)return r;
 	r=pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_active");
 	if(r&&r!=ENOENT)return r;
 	d->downstream_panel_prepared=d->downstream_panel_enabled=true;
-	return 0;
+	return dsi_downstream_backlight_enable(d);
 }
 
 int dsi_downstream_panel_enable(qcom_dsi*d){
@@ -221,13 +225,17 @@ int dsi_downstream_panel_enable(qcom_dsi*d){
 	if((r=dsi_downstream_send_commands(d,"qcom,mdss-dsi-on-command","qcom,mdss-dsi-on-command-state"))!=0)return r;
 	if((r=dsi_downstream_send_pps(d))!=0)return r;
 	d->downstream_panel_enabled=true;
-	return 0;
+	if((r=dsi_downstream_send_commands(d,"qcom,mdss-dsi-post-panel-on-command","qcom,mdss-dsi-post-on-command-state"))!=0)return r;
+	return dsi_downstream_backlight_enable(d);
 }
 
 int dsi_downstream_panel_disable(qcom_dsi*d){
 	int r;
 	if(unlikely(!d))return EINVAL;
 	if(!d->downstream_panel_enabled)return 0;
+	d->bl_pending=false;
+	if(d->bl_work_initialized)cancel_work_sync(&d->bl_work);
+	if(d->backlight.registered&&(r=backlight_disable(&d->backlight))!=0)return r;
 	r=dsi_downstream_send_commands(d,"qcom,mdss-dsi-off-command","qcom,mdss-dsi-off-command-state");
 	if(!r)d->downstream_panel_enabled=false;
 	return r;

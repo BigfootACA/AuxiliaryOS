@@ -39,6 +39,7 @@ struct backlight_device{
 extern int backlight_device_register(backlight_device*backlight);
 extern int backlight_device_unregister(backlight_device*backlight);
 extern backlight_device*backlight_find_by_node(const of_node*node);
+extern backlight_device*backlight_get_by_node(const of_node*node);
 extern backlight_device*backlight_get_by_phandle(
 	device*consumer,const char*property
 );

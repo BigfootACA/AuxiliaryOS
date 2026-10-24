@@ -14,6 +14,13 @@
 
 static char dsi_display_selection[160];
 
+int dsi_read_optional_u32(of_node*node,const char*name,uint32_t*value){
+	uint32_t parsed;
+	int r=of_read_u32(node,name,&parsed);
+	if(!r)*value=parsed;
+	return r==-FDT_ERR_NOTFOUND?0:(r?EINVAL:0);
+}
+
 REGISTER_CMDLINE(msm_drm_dsi_display0){
 	.key="msm_drm.dsi_display0=",
 	.type=cmd_cb_str,
@@ -310,8 +317,13 @@ static int dsi_downstream_parse_phy_timing(qcom_dsi*d){
 
 static int dsi_downstream_parse_trigger(qcom_dsi*d){
 	char*trigger;
+	uint32_t te=1;
 	int r=0;
 	if(unlikely(!d))return EINVAL;
+	if((r=dsi_read_optional_u32(&d->downstream_panel,"qcom,mdss-dsi-te-pin-select",&te))!=0)return r;
+	if(te>1U)return EINVAL;
+	d->downstream_te_external=te!=0;
+	r=0;
 	d->dma_trigger=DSI_TRIG_DMA_SW;
 	trigger=of_read_string(&d->downstream_panel,"qcom,mdss-dsi-dma-trigger",NULL);
 	if(!trigger)return 0;
@@ -379,8 +391,8 @@ static int dsi_downstream_parse_dsc(qcom_dsi*d,int timing_node){
 	int r;
 	timing.node=timing_node;
 	if(!dsi_property_present(&timing,"qcom,compression-mode"))return 0;
-	(void)of_read_u32(&timing,"qcom,mdss-dsc-version",&version);
-	(void)of_read_u32(&timing,"qcom,mdss-dsc-scr-version",&scr);
+	if((r=dsi_read_optional_u32(&timing,"qcom,mdss-dsc-version",&version))!=0)return r;
+	if((r=dsi_read_optional_u32(&timing,"qcom,mdss-dsc-scr-version",&scr))!=0)return r;
 	if(version!=0x11||scr>1U)return ENOTSUP;
 	*c=(display_dsc_config){
 		.dsc_version_major=1,
@@ -510,6 +522,7 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	if(unlikely(!d||!d->dev))return EINVAL;
 	if((r=dsi_downstream_find_display(d))!=0)return r;
 	d->downstream=true;
+	if(!d->downstream_active)return 0;
 	r = dsi_downstream_find_panel(d);
 	if (r)
 		return r;

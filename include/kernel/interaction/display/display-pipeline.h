@@ -140,6 +140,7 @@ struct display_bridge_ops{
 		display_bridge*bridge,const display_timing*timing
 	);
 	int(*atomic_enable)(display_bridge*bridge,const display_timing*timing);
+	int(*atomic_post_flush)(display_bridge*bridge);
 	void(*atomic_disable)(display_bridge*bridge);
 	void(*atomic_post_disable)(display_bridge*bridge);
 };

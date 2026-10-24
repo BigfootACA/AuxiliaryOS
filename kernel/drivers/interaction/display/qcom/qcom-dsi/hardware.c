@@ -323,7 +323,8 @@ static void dsi_program_controller(qcom_dsi*d,const display_timing*m){
 	value|=DSI_CMD_DMA_FROM_FRAMEBUFFER|DSI_CMD_DMA_LOW_POWER;
 	dsi_write(d,DSI_CMD_DMA_CTRL,value);
 	dsi_write(d,DSI_DMA_FIFO_CTRL,DSI_DMA_FIFO_READ_WATERMARK_15_16);
-	value=DSI_TRIG_TE|(d->dma_trigger&7U)|(DSI_TRIG_MDP_NONE<<4)|(d->channel<<8);
+	value=(d->dma_trigger&7U)|(DSI_TRIG_MDP_NONE<<4)|(d->channel<<8);
+	if(!d->downstream||d->downstream_te_external)value|=DSI_TRIG_TE;
 	if(!d->downstream&&d->is_6g&&d->hw_version>=DSI_6G_VERSION_1_2)value|=DSI_TRIG_BLOCK_DMA_IN_FRAME;
 	/* From controller 2.9 the vendor SM8750 driver sets bit 13 here instead of bit 12. */
 	if(d->hw_version>=0x20090000U)value=(value&~BIT(12))|BIT(13);

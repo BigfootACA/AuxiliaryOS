@@ -108,6 +108,9 @@ static int dsi_unregister_components(qcom_dsi *d)
 			return r;
 	}
 	/* Output deinit may invoke panel transfers and must precede this lock. */
+	r = dsi_downstream_backlight_release(d);
+	if (r)
+		return r;
 	r = dsi_link_lock();
 	if (r)
 		return r;
@@ -180,6 +183,7 @@ static int qcom_dsi_probe(device *dev)
 	}
 	spinlock_init(&d->irq_lock);
 	completion_init(&d->transfer_done,"qcom-dsi-command");
+	if(d->downstream&&!d->downstream_active)return 0;
 	if(!d->bonded||d->bond_master){
 		d->mdss=qcom_mdss_from_child(dev);
 		if(!d->mdss)return EPROBE_DEFER;
@@ -220,10 +224,6 @@ static int qcom_dsi_probe(device *dev)
 	};
 	if((r=display_mipi_dsi_host_register(&d->host))!=0)goto fail_components;
 	d->host_registered=true;
-	if(d->downstream&&!d->downstream_active){
-		dev_info(dev,"%s inactive downstream DSI host, version 0x%08x, IRQ %u",d->variant->name,d->hw_version,irq);
-		return 0;
-	}
 	if(d->bonded&&!d->bond_master){
 		dev_info(dev,"%s bonded DSI slave host, version 0x%08x, IRQ %u",d->variant->name,d->hw_version,irq);
 		/* No panel attaches downstream: this host showing up is what the master waits for. */

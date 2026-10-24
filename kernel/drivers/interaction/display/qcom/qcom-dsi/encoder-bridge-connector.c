@@ -246,6 +246,7 @@ static void dsi_bridge_post_disable(display_bridge *bridge)
 }
 
 const display_bridge_ops qcom_dsi_bridge_ops={
+	.atomic_post_flush=dsi_downstream_backlight_flush,
 	.mode_valid=dsi_bridge_valid,
 	.atomic_pre_enable=dsi_bridge_pre_enable,
 	.atomic_enable=dsi_bridge_enable,

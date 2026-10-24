@@ -17,11 +17,13 @@
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/clock.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/backlight.h>
 #include<kernel/soc/dma.h>
 #include<kernel/soc/dma-handoff.h>
 #include<kernel/soc/phy.h>
@@ -235,6 +237,17 @@ typedef struct qcom_dsi{
 	display_connector connector;
 	display_mipi_dsi_host host;
 	display_panel*panel;
+	backlight_device backlight;
+	backlight_device*wled;
+	uint32_t bl_min;
+	uint32_t bl_max;
+	bool bl_dcs;
+	bool bl_big_endian;
+	bool bl_wait_frame;
+	bool bl_pending;
+	uint32_t bl_delay_ms;
+	work_struct bl_work;
+	bool bl_work_initialized;
 	struct qcom_dsi*bond_peer;
 	phy*dsi_phy;
 	clk*clocks[QCOM_DISPLAY_MAX_CLOCKS];
@@ -335,6 +348,7 @@ typedef struct qcom_dsi{
 	bool downstream_dsc_valid;
 	bool downstream_topology_selected;
 	bool downstream_insert_dcs_command;
+	bool downstream_te_external;
 	bool downstream_panel_prepared;
 	bool downstream_panel_enabled;
 	bool transfer_poll_reported;
@@ -346,6 +360,11 @@ extern const display_mipi_dsi_host_ops qcom_dsi_host_ops;
 extern const display_encoder_ops qcom_dsi_encoder_ops;
 extern const display_bridge_ops qcom_dsi_bridge_ops;
 extern const display_connector_ops qcom_dsi_connector_ops;
+extern int dsi_downstream_backlight_init(qcom_dsi*d);
+extern int dsi_downstream_backlight_release(qcom_dsi*d);
+extern int dsi_downstream_backlight_enable(qcom_dsi*d);
+extern int dsi_downstream_backlight_flush(display_bridge*bridge);
+extern int dsi_read_optional_u32(of_node*node,const char*name,uint32_t*value);
 
 extern int dsi_supply_load(qcom_dsi*d,const char*name);
 extern uint32_t dsi_raw_read(qcom_dsi*d,unsigned reg);

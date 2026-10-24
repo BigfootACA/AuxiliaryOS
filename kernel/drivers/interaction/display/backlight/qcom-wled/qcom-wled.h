@@ -10,6 +10,7 @@
 #include<stdbool.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/irq-thread.h>
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/sections.h>
@@ -70,6 +71,22 @@
 #define WLED4_SINK_CURRENT                       0x46U
 #define WLED4_SINK_CURRENT_MASK                  0xf0U
 #define WLED4_SINK_CURRENT_SHIFT                 4U
+/* QPNP_WLED_* fields from downstream leds-qpnp-wled.c. */
+#define WLED4_SINK_MOD                            0x4aU
+#define WLED4_MOD_FREQ_SHIFT                      6U
+#define WLED4_ACC_CLK_FREQ_SHIFT                  3U
+#define WLED4_DIM_HYB                             BIT(2)
+#define WLED4_DIM_DIG                             BIT(0)
+#define WLED4_SINK_HYB_THRES                      0x4bU
+#define WLED4_HYB_THRES_MASK                      0x07U
+#define WLED4_HYB_THRES_MIN                       78U
+#define WLED4_SINK_TEST5                          0xe6U
+/* QPNP_WLED_SINK_TEST5_DIG/HYB, downstream TEST5 configuration. */
+#define WLED4_SINK_TEST5_DIG                      0x1eU
+#define WLED4_SINK_TEST5_HYB                      0x14U
+#define WLED4_STRING_SYNC_DLY(n)                 (0x51U+(n)*0x10U)
+#define WLED4_SYNC_DLY_MASK                       0x07U
+#define WLED4_SYNC_DLY_STEP_US                    200U
 #define WLED4_STRING_MOD_ENABLE(n)               (0x50U+(n)*0x10U)
 #define WLED4_STRING_MOD_MASK                    BIT(7)
 #define WLED4_STRING_FULL_SCALE(n)               (0x52U+(n)*0x10U)
@@ -112,6 +129,12 @@ typedef struct wled_config{
 	uint32_t enabled_strings[WLED_MAX_STRINGS];
 	uint32_t mod_sel;
 	uint32_t cabc_sel;
+	uint32_t sync_delay;
+	uint32_t sync_write_delay;
+	uint32_t mod_freq;
+	uint32_t hybrid_threshold;
+	uint8_t dim_mode;
+	bool downstream;
 	bool cs_out_en;
 	bool ext_gen;
 	bool cabc;
@@ -140,6 +163,8 @@ typedef struct qcom_wled{
 	uint64_t ovp_window_ms;
 	bool short_irq_registered;
 	bool ovp_irq_registered;
+	irq_thread*short_thread;
+	irq_thread*ovp_thread;
 	bool module_enabled;
 	bool disabled_by_short;
 	bool cabc_disabled;
