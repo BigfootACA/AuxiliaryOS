@@ -16,5 +16,6 @@ target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-i
 target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-button)
 target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-remote-control)
 target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-virtio-input)
+target-kernel-drivers-interaction-input += $(O)/kernel/drivers/interaction/input/qcom-spmi-haptics.c.o
 $(O)/kernel/drivers/interaction/input/builtin.a: $(target-kernel-drivers-interaction-input)
 target-kernel-drivers-interaction += $(O)/kernel/drivers/interaction/input/builtin.a
