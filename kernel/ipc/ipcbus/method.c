@@ -20,6 +20,7 @@
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/task/handoff.h>
 
 static uint64_t call_hash(uint64_t id){
 	return hash_bytes(&id,sizeof(id));
@@ -523,13 +524,17 @@ int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms){
 				call_leave(p,true);
 				return r;
 			}
+			/* A caller waiting for an answer, such as one to Boot, must not hold up an OS handoff. */
 			if(timeout_ms>0){
 				if((now=timer_read_milliseconds())>=deadline){
 					r=ETIMEDOUT;
 					continue;
 				}
-				w=wait_queue_wait_guarded_timeout(&p->wq,&p->lock,deadline-now);
-			}else w=wait_queue_wait_guarded(&p->wq,&p->lock);
+				w=sched_handoff_wait(&p->wq,&p->lock,NULL,deadline-now);
+				if(w==ENOTSUP)w=wait_queue_wait_guarded_timeout(&p->wq,&p->lock,deadline-now);
+				if(w==ETIMEDOUT)w=0;
+			}else if((w=sched_handoff_wait(&p->wq,&p->lock,NULL,0))==ENOTSUP)
+				w=wait_queue_wait_guarded(&p->wq,&p->lock);
 			if(w==EINTR)r=EINTR;
 			continue;
 		}
