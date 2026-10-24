@@ -84,6 +84,8 @@ int msm_geni_uart_prepare_resources(geni_port*port){
 	port->se.wrapper=wrapper;
 	if(!port->pinctrl_ready){
 		if((r=pinctrl_apply_default(port->se.dev))!=0)goto fail;
+		// a vendor tree's default leaves the pins as GPIOs until the port is opened
+		if((r=pinctrl_select_state(port->se.dev,"active"))!=0&&r!=ENOENT)goto fail;
 		port->pinctrl_ready=true;
 	}
 	if(!__atomic_load_n(&port->resources_on,__ATOMIC_ACQUIRE)&&(r=geni_enable_resources(port))!=0)goto fail;
