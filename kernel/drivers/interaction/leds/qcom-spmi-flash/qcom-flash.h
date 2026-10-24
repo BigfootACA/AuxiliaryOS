@@ -101,5 +101,7 @@ extern int qcom_flash_read(qcom_flash_controller*flash,uint16_t offset,uint8_t*v
 extern int qcom_flash_write(qcom_flash_controller*flash,uint16_t offset,uint8_t value);
 extern int qcom_flash_commit_channels(qcom_flash_controller*flash);
 extern int qcom_flash_add_led(qcom_flash_controller*flash,int child);
+/* Downstream describes each channel as a flash node plus torch and switch nodes; the flash node is the LED. */
+extern bool qcom_flash_downstream_led(const qcom_flash_controller*flash,int child);
 
 #endif

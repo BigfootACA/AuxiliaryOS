@@ -78,6 +78,7 @@ static int qcom_flash_probe(device*dev){
 	fdt tree;
 	uint32_t base;
 	unsigned available=0;
+	bool downstream;
 	int child,r;
 	if(unlikely(!dev||!(flash=dev->data)))return EINVAL;
 	tree=of_node_get_fdt(&dev->of);
@@ -89,11 +90,13 @@ static int qcom_flash_probe(device*dev){
 		return r?:ERANGE;
 	flash->base=(uint16_t)base;
 	if((r=qcom_flash_detect(flash))!=0)return r;
+	downstream=of_is_compatible(&dev->of,"qcom,qti-pm8350c-flash-led");
 	fdt_for_each_subnode(child,tree,dev->of.node){
 		of_node node={
 			.fdt=dev->of.fdt,
 			.node=child,
 		};
+		if(downstream&&!qcom_flash_downstream_led(flash,child))continue;
 		if(of_is_enabled(&node))available++;
 	}
 	if(!available||available>flash->registers.channels||available>ARRAY_SIZE(flash->leds))return EINVAL;
@@ -102,6 +105,7 @@ static int qcom_flash_probe(device*dev){
 			.fdt=dev->of.fdt,
 			.node=child,
 		};
+		if(downstream&&!qcom_flash_downstream_led(flash,child))continue;
 		if(!of_is_enabled(&node))continue;
 		if((r=qcom_flash_add_led(flash,child))!=0)goto fail;
 		flash->count++;
@@ -147,6 +151,7 @@ static of_match qcom_flash_matches[]={
 	{"qcom,pm8550-flash-led",NULL},
 	{"qcom,pmh0101-flash-led",NULL},
 	{"qcom,pmi8998-flash-led",NULL},
+	{"qcom,qti-pm8350c-flash-led",NULL},
 	{"qcom,spmi-flash-led",NULL},
 	{NULL,NULL},
 };

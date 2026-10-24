@@ -264,6 +264,7 @@ extern "C"{
 #define SW_LID    0x00
 #define SW_TABLET_MODE 0x01
 #define SW_DOCK   0x05
+#define SW_FRONT_PROXIMITY 0x0b
 #define SW_MACHINE_COVER 0x10
 #define SW_MAX    0x11
 

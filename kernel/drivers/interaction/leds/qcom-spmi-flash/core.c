@@ -304,16 +304,50 @@ static int qcom_flash_parse_initial(qcom_flash_led*led){
 	return 0;
 }
 
-int qcom_flash_add_led(qcom_flash_controller*flash,int child){
-	qcom_flash_led*led=&flash->leds[flash->count];
-	uint32_t value,clamp;
+bool qcom_flash_downstream_led(const qcom_flash_controller*flash,int child){
+	const char*name=fdt_get_name(of_node_get_fdt(&flash->dev->of),child,NULL);
+	return name&&!strncmp(name,"qcom,flash_",11);
+}
+
+/* The torch node of the same channel carries the steady current of a downstream LED. */
+static int qcom_flash_downstream_torch(qcom_flash_controller*flash,uint32_t id,uint32_t*milliamp){
+	fdt tree=of_node_get_fdt(&flash->dev->of);
+	int child;
+	fdt_for_each_subnode(child,tree,flash->dev->of.node){
+		of_node node={.fdt=flash->dev->of.fdt,.node=child};
+		const char*name=fdt_get_name(tree,child,NULL);
+		uint32_t value;
+		if(!name||strncmp(name,"qcom,torch_",11)||!of_is_enabled(&node))continue;
+		if(of_read_u32(&node,"qcom,id",&value)||value!=id)continue;
+		return of_read_u32(&node,"qcom,max-current-ma",milliamp);
+	}
+	return ENOENT;
+}
+
+static int qcom_flash_downstream_params(qcom_flash_led*led){
+	qcom_flash_controller*flash=led->controller;
+	uint32_t id,flash_ma,torch_ma,duration;
+	int r;
+	if((r=of_read_u32(&led->node,"qcom,id",&id))!=0)return r;
+	if(id>=flash->registers.channels)return ERANGE;
+	if(flash->used_channels&BIT(id))return EEXIST;
+	if((r=of_read_u32(&led->node,"qcom,max-current-ma",&flash_ma))!=0||!flash_ma)return r?:EINVAL;
+	if(of_read_u32(&led->node,"qcom,duration-ms",&duration)||!duration)return EINVAL;
+	if(qcom_flash_downstream_torch(flash,id,&torch_ma)||!torch_ma)torch_ma=MIN(flash_ma,QCOM_FLASH_MAX_TORCH_UA/1000U);
+	led->sources[0]=(uint8_t)id,led->source_count=1;
+	flash->used_channels|=BIT(id);
+	led->torch_max_ua=MIN(torch_ma*1000U/QCOM_FLASH_TORCH_STEP_UA*QCOM_FLASH_TORCH_STEP_UA,QCOM_FLASH_MAX_TORCH_UA);
+	led->flash_max_ua=MIN(flash_ma*1000U/QCOM_FLASH_FLASH_STEP_UA*QCOM_FLASH_FLASH_STEP_UA,QCOM_FLASH_MAX_FLASH_UA);
+	led->flash_timeout_us=MIN(duration*1000U/QCOM_FLASH_TIMEOUT_STEP_US*QCOM_FLASH_TIMEOUT_STEP_US,QCOM_FLASH_TIMEOUT_MAX_US);
+	if(!led->torch_max_ua||!led->flash_max_ua||!led->flash_timeout_us)return EINVAL;
+	led->name=of_read_string(&led->node,"qcom,led-name",NULL);
+	return 0;
+}
+
+static int qcom_flash_parse_params(qcom_flash_led*led){
+	qcom_flash_controller*flash=led->controller;
+	uint32_t value;
 	int count,r;
-	memzero(led,sizeof(*led));
-	led->controller=flash;
-	led->node=(of_node){
-		.fdt=flash->dev->of.fdt,
-		.node=child,
-	};
 	count=of_count_u32(&led->node,"led-sources");
 	if(count<1||count>(int)QCOM_FLASH_MAX_SOURCES||count>(int)flash->registers.channels)return EINVAL;
 	led->source_count=(uint8_t)count;
@@ -339,10 +373,25 @@ int qcom_flash_add_led(qcom_flash_controller*flash,int child){
 		led->flash_timeout_us=MIN(value,QCOM_FLASH_TIMEOUT_MAX_US);
 		if(led->flash_timeout_us%QCOM_FLASH_TIMEOUT_STEP_US)return EINVAL;
 	}
+	return 0;
+}
+
+int qcom_flash_add_led(qcom_flash_controller*flash,int child){
+	qcom_flash_led*led=&flash->leds[flash->count];
+	uint32_t clamp;
+	int r;
+	memzero(led,sizeof(*led));
+	led->controller=flash;
+	led->node=(of_node){
+		.fdt=flash->dev->of.fdt,
+		.node=child,
+	};
+	r=qcom_flash_downstream_led(flash,child)?qcom_flash_downstream_params(led):qcom_flash_parse_params(led);
+	if(r)return r;
 	clamp=led->torch_max_ua/led->source_count/QCOM_FLASH_TORCH_STEP_UA;
 	if(clamp)clamp--;
 	flash->torch_clamp=(uint8_t)MAX(flash->torch_clamp,MIN(clamp,0x7fU));
-	if((r=qcom_flash_make_name(led))!=0)return r;
+	if(!led->name&&(r=qcom_flash_make_name(led))!=0)return r;
 	led->led=(led_device){
 		.name=led->name,
 		.dev=flash->dev,
