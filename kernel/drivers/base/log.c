@@ -12,6 +12,7 @@
 #include<defines.h>
 #include<limits.h>
 #include<stddef.h>
+#include<stdbool.h>
 #include<stdarg.h>
 #include<stdlib.h>
 #include<stdint.h>
@@ -26,7 +27,7 @@ void dev_print(const device*dev,log_level level,const char*str){
 
 void dev_vprintf(const device*dev,log_level level,const char*fmt,va_list va){
 	char*buffer=NULL;
-	if(unlikely(!dev||!fmt))return;
+	if(unlikely(!dev||!fmt)||!log_level_enabled(level))return;
 	vasprintf(&buffer,fmt,va);
 	if(unlikely(!buffer))return;
 	dev_print(dev,level,buffer);

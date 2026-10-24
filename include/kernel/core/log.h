@@ -56,6 +56,10 @@ extern uint64_t log_stored_bytes(void);
 // copy the next formatted record at cursor, advancing it on success
 extern int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads);
 #endif
+#if defined(HAVE_log_level)&&defined(HAVE_bool)
+// whether a record at level is kept, to skip formatting one that is not
+extern bool log_level_enabled(log_level level);
+#endif
 #if defined(HAVE_log_level)
 extern void log_print(log_level level,const char*str);
 #define r_log_print(r,level,str) do{\
