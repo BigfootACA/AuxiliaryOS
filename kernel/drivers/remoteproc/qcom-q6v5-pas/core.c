@@ -173,62 +173,69 @@ int qcom_pas_get_clocks(qcom_pas*pas){
 	return 0;
 }
 
+/* Proxy rails named by list, each with an optional <uV uA> vote under the property format. */
+static int qcom_pas_get_proxy_regulators(qcom_pas*pas,const char*list,const char*vote_format){
+	int count=of_count_string(&pas->dev->of,list),r;
+	if(count==-FDT_ERR_NOTFOUND)return 0;
+	if(count<0)return EINVAL;
+	if((unsigned)count>QCOM_PAS_MAX_PROXY_REGULATORS)return E2BIG;
+	for(int index=0;index<count;index++){
+		char property[96];
+		char*name=of_read_string_index(&pas->dev->of,list,index,NULL);
+		regulator*reg;
+		uint32_t voltage,load;
+		int values,written;
+		if(!name)return errno?:EINVAL;
+		errno=0,reg=regulator_get_optional(pas->dev,name);
+		if(!reg){
+			r=errno;
+			if(r==ENODEV)dev_warn(pas->dev,"proxy supply %s has no regulator",name);
+			free(name);
+			if(r==ENODEV)continue;
+			return r?:EPROBE_DEFER;
+		}
+		written=snprintf(property,sizeof(property),vote_format,name);
+		free(name);
+		if(unlikely(written<0||(size_t)written>=sizeof(property))){
+			regulator_put(reg);
+			return ENAMETOOLONG;
+		}
+		values=of_count_u32(&pas->dev->of,property);
+		if(values>=0&&values!=2){
+			regulator_put(reg);
+			return EINVAL;
+		}
+		if(values<0&&values!=-FDT_ERR_NOTFOUND){
+			regulator_put(reg);
+			return EINVAL;
+		}
+		pas->proxy_regulators[pas->proxy_regulator_count]=reg;
+		if(values==2){
+			if(of_read_u32_index(&pas->dev->of,property,0,&voltage)!=0||of_read_u32_index(&pas->dev->of,property,1,&load)!=0){
+				regulator_put(reg);
+				pas->proxy_regulators[pas->proxy_regulator_count]=NULL;
+				return EINVAL;
+			}
+			pas->proxy_regulator_voltages[pas->proxy_regulator_count]=voltage;
+			pas->proxy_regulator_loads[pas->proxy_regulator_count]=load;
+		}
+		pas->proxy_regulator_count++;
+	}
+	return 0;
+}
+
 int qcom_pas_get_regulators(qcom_pas*pas){
 	const char*cx_name=pas->legacy_binding?"vdd_cx":"cx";
 	const char*px_name=pas->legacy_binding?"vdd_mx":"px";
 	int r;
 	if(pas->legacy_binding){
 		fdt tree=of_node_get_fdt(&pas->dev->of);
-		int count;
 		if(!pas->desc->auto_boot)return 0;
-		count=of_count_string(&pas->dev->of,"qcom,proxy-reg-names");
-		if(count==-FDT_ERR_NOTFOUND)return 0;
-		if(count<0)return EINVAL;
-		if((unsigned)count>QCOM_PAS_MAX_PROXY_REGULATORS)return E2BIG;
 		pas->keep_proxy_regulators_on=tree&&fdt_getprop(tree,pas->dev->of.node,"qcom,keep-proxy-regs-on",NULL);
-		for(int index=0;index<count;index++){
-			char property[96];
-			char*name=of_read_string_index(&pas->dev->of,"qcom,proxy-reg-names",index,NULL);
-			regulator*reg;
-			uint32_t voltage,load;
-			int values,written;
-			if(!name)return errno?:EINVAL;
-			errno=0,reg=regulator_get_optional(pas->dev,name);
-			if(!reg){
-				r=errno;
-				free(name);
-				if(r==ENODEV)continue;
-				return r?:EPROBE_DEFER;
-			}
-			written=snprintf(property,sizeof(property),"qcom,%s-uV-uA",name);
-			free(name);
-			if(unlikely(written<0||(size_t)written>=sizeof(property))){
-				regulator_put(reg);
-				return ENAMETOOLONG;
-			}
-			values=of_count_u32(&pas->dev->of,property);
-			if(values>=0&&values!=2){
-				regulator_put(reg);
-				return EINVAL;
-			}
-			if(values<0&&values!=-FDT_ERR_NOTFOUND){
-				regulator_put(reg);
-				return EINVAL;
-			}
-			pas->proxy_regulators[pas->proxy_regulator_count]=reg;
-			if(values==2){
-				if(of_read_u32_index(&pas->dev->of,property,0,&voltage)!=0||of_read_u32_index(&pas->dev->of,property,1,&load)!=0){
-					regulator_put(reg);
-					pas->proxy_regulators[pas->proxy_regulator_count]=NULL;
-					return EINVAL;
-				}
-				pas->proxy_regulator_voltages[pas->proxy_regulator_count]=voltage;
-				pas->proxy_regulator_loads[pas->proxy_regulator_count]=load;
-			}
-			pas->proxy_regulator_count++;
-		}
-		return 0;
+		return qcom_pas_get_proxy_regulators(pas,"qcom,proxy-reg-names","qcom,%s-uV-uA");
 	}
+	/* Downstream votes its rails as supplies named in reg-names instead of power domains. */
+	if(pas->supply_binding)return qcom_pas_get_proxy_regulators(pas,"reg-names","%s-uV-uA");
 	errno=0,pas->cx=regulator_get_optional(pas->dev,cx_name);
 	if(!pas->cx&&(r=errno)!=0&&r!=ENODEV)return r;
 	if(pas->cx&&(r=regulator_set_load(pas->cx,100000))!=0&&r!=ENOTSUP)return r;
@@ -240,7 +247,7 @@ int qcom_pas_get_regulators(qcom_pas*pas){
 int qcom_pas_get_power_domains(qcom_pas*pas){
 	const char*const*names=pas->desc->proxy_pd_names;
 	int r;
-	if(!names)return 0;
+	if(!names||pas->supply_binding)return 0;
 	for(unsigned index=0;names[index];index++){
 		if(unlikely(index>=QCOM_PAS_MAX_PROXY_PDS))return E2BIG;
 		errno=0,pas->proxy_pds[index]=power_domain_get(pas->dev,names[index]);
@@ -340,8 +347,11 @@ static int qcom_pas_enable_resources(qcom_pas*pas){
 	if(pas->aggre2&&(r=clk_prepare_enable(pas->aggre2))!=0)goto disable_xo;
 	if(pas->cx&&(r=regulator_enable(pas->cx))!=0)goto disable_aggre2;
 	if(pas->px&&(r=regulator_enable(pas->px))!=0)goto disable_cx;
+	if(pas->supply_binding&&(r=qcom_pas_enable_legacy_resources(pas))!=0)goto disable_px;
 	pas->resources_on=true;
 	return 0;
+disable_px:
+	if(pas->px)(void)regulator_disable(pas->px);
 disable_cx:
 	if(pas->cx)(void)regulator_disable(pas->cx);
 disable_aggre2:
@@ -363,6 +373,7 @@ static void qcom_pas_disable_resources_mode(qcom_pas*pas,bool handover){
 		return;
 	}
 	if(!pas->resources_on)return;
+	if(pas->supply_binding)qcom_pas_disable_legacy_resources(pas,handover);
 	if(pas->px)(void)regulator_disable(pas->px);
 	if(pas->cx)(void)regulator_disable(pas->cx);
 	if(pas->aggre2)clk_disable_unprepare(pas->aggre2);

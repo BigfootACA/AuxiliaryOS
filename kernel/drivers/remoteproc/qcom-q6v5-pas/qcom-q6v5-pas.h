@@ -122,6 +122,7 @@ typedef struct qcom_pas{
 	bool q6_initialized;
 	bool rproc_registered;
 	bool legacy_binding;
+	bool supply_binding;
 	bool keep_proxy_regulators_on;
 	bool boot_lock_held;
 }qcom_pas;

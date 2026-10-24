@@ -46,6 +46,7 @@ extern const qcom_pas_data sc7280_wpss_resource;
 extern const qcom_pas_data sm8650_cdsp_resource;
 extern const qcom_pas_data sm8650_mpss_resource;
 extern const qcom_pas_data sm8750_mpss_resource;
+extern const qcom_pas_data sun_mpss_resource;
 extern const qcom_pas_data kaanapali_soccp_resource;
 extern const qcom_pas_data downstream_pil_tz_resource;
 

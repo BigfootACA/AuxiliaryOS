@@ -178,6 +178,8 @@ static int q6v5_get_irq(qcom_q6v5*q6,unsigned index){
 	position=fdt_stringlist_search(tree,q6->dev->of.node,"interrupt-names",q6v5_irq_names[index]);
 	if(position<0)return ENOENT;
 	if((r=of_irq_get(&q6->dev->of,position,&q6->irq[index],&type))!=0)return r;
+	/* Like Linux's IRQF_TRIGGER_RISING request when the binding leaves the trigger open. */
+	if(type==IRQ_TYPE_NONE)type=IRQ_TYPE_EDGE_RISING;
 	if((r=irq_set_type(q6->irq[index],type))!=0)return r;
 	if((r=irq_register(q6->irq[index],q6v5_irq,q6,q6v5_irq_names[index]))!=0)
 		return r;
@@ -255,12 +257,16 @@ int qcom_q6v5_init(qcom_q6v5*q6,device*dev,remoteproc*rproc,unsigned crash_reaso
 	if(!fdt_getprop(tree,dev->of.node,"interrupt-names",NULL)){
 		if((r=q6v5_init_legacy_irqs(q6))!=0)goto fail;
 	}else for(unsigned index=0;index<ARRAY_SIZE(q6->irq);index++)
-		if((r=q6v5_get_irq(q6,index))!=0)goto fail;
+		if((r=q6v5_get_irq(q6,index))!=0){
+			if(r!=EPROBE_DEFER)dev_err(dev,"Q6 interrupt %s: %s",q6v5_irq_names[index],strerror(r));
+			goto fail;
+		}
 	if(q6->irq_registered[Q6V5_IRQ_HANDOVER])irq_disable(q6->irq[Q6V5_IRQ_HANDOVER]);
 	if(!q6->legacy_gpio){
 		errno=0,q6->stop_state=qcom_smem_state_get(dev,"stop",&q6->stop_bit);
 		if(!q6->stop_state){
 			r=errno?:EPROBE_DEFER;
+			if(r!=EPROBE_DEFER)dev_err(dev,"Q6 stop state: %s",strerror(r));
 			goto fail;
 		}
 	}
@@ -268,10 +274,16 @@ int qcom_q6v5_init(qcom_q6v5*q6,device*dev,remoteproc*rproc,unsigned crash_reaso
 	if(!q6->qmp_handle){
 		r=errno;
 		if(r==ENOENT||r==ENODEV)r=0;
-		else if(r)goto fail;
+		else if(r){
+			if(r!=EPROBE_DEFER)dev_err(dev,"Q6 AOSS QMP: %s",strerror(r));
+			goto fail;
+		}
 	}
 	errno=0,q6->path=icc_get_optional(dev,NULL);
-	if(!q6->path&&(r=errno)!=0)goto fail;
+	if(!q6->path&&(r=errno)!=0){
+		if(r!=EPROBE_DEFER)dev_err(dev,"Q6 interconnect: %s",strerror(r));
+		goto fail;
+	}
 	return 0;
 fail:
 	qcom_q6v5_deinit(q6);

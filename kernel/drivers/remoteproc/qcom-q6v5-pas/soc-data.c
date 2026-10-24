@@ -511,6 +511,24 @@ const qcom_pas_data sm8750_mpss_resource={
 	.region_assign_count=2,
 	.region_assign_vmid=QCOM_SCM_VMID_MSS_MSA,
 };
+/* The downstream binding lists a CMA region before the DSM partitions. */
+const qcom_pas_data sun_mpss_resource={
+	.crash_reason_smem=421,
+	.firmware_name="modem.mdt",
+	.dtb_firmware_name="modem_dtb.mdt",
+	.pas_id=4,
+	.dtb_pas_id=0x26,
+	.minidump_id=3,
+	.decrypt_shutdown=true,
+	.load_state="modem",
+	.ssr_name="mpss",
+	.sysmon_name="modem",
+	.ssctl_id=0x12,
+	.smem_host_id=1,
+	.region_assign_idx=3,
+	.region_assign_count=2,
+	.region_assign_vmid=QCOM_SCM_VMID_MSS_MSA,
+};
 const qcom_pas_data kaanapali_soccp_resource={
 	.crash_reason_smem=656,
 	.firmware_name="soccp.mbn",

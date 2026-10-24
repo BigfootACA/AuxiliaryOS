@@ -157,6 +157,7 @@ static int qcom_pas_probe(device*dev){
 	qcom_pas*pas=dev?dev->data:NULL;
 	const qcom_pas_data*match_desc=dev&&dev->of.match?dev->of.match->data:NULL;
 	const qcom_pas_data*desc;
+	const char*step="binding";
 	bool use_shm_bridge=false;
 	int cleanup,r;
 	if(unlikely(!dev||!pas||!match_desc))return EINVAL;
@@ -165,6 +166,10 @@ static int qcom_pas_probe(device*dev){
 	pas->dev=dev,pas->desc=match_desc;
 	if(match_desc==&downstream_pil_tz_resource){
 		if((r=qcom_pas_legacy_desc(pas))!=0)goto fail;
+	}else{
+		fdt tree=of_node_get_fdt(&dev->of);
+		pas->supply_binding=tree&&!fdt_getprop(tree,dev->of.node,"power-domains",NULL)&&
+			fdt_getprop(tree,dev->of.node,"cx-supply",NULL);
 	}
 	desc=pas->desc;
 	pas->firmware_override=qcom_pas_firmware_name(dev,pas->legacy_binding?"qcom,firmware-name":"firmware-name",0);
@@ -177,10 +182,15 @@ static int qcom_pas_probe(device*dev){
 		pas->dtb_firmware_override=qcom_pas_firmware_name(dev,"firmware-name",1);
 		pas->dtb_firmware_name=pas->dtb_firmware_override?:desc->dtb_firmware_name;
 	}
+	step="memory regions";
 	if((r=qcom_pas_init_memory(pas))!=0)goto fail;
+	step="clocks";
 	if((r=qcom_pas_get_clocks(pas))!=0)goto fail;
+	step="regulators";
 	if((r=qcom_pas_get_regulators(pas))!=0)goto fail;
+	step="power domains";
 	if((r=qcom_pas_get_power_domains(pas))!=0)goto fail;
+	step="PAS context";
 	r=qcom_scm_pas_context_init(&pas->pas_context,dev,desc->pas_id,pas->mem_phys,pas->mem_size);
 	if(r)goto fail;
 	pas->pas_context.use_shm_bridge=use_shm_bridge;
@@ -189,18 +199,22 @@ static int qcom_pas_probe(device*dev){
 		if(r)goto fail;
 		pas->dtb_context.use_shm_bridge=use_shm_bridge;
 	}
+	step="remoteproc";
 	r=remoteproc_init(&pas->rproc,dev,desc->sysmon_name?:dev->id,&qcom_pas_ops,pas->firmware_name,pas,desc->auto_boot);
 	if(r)goto fail;
 	pas->rproc.firmware_fallback=QCOM_FIRMWARE_PARTITION_DIR;
 	pas->rproc.firmware_fallback_name=desc->firmware_name;
+	step="glink edge";
 	if((r=qcom_glink_remoteproc_init(
 		&pas->rproc,&pas->glink,desc->ssr_name
 	))!=0)goto fail;
 	if(!desc->no_q6v5){
+		step="Q6 interrupts and states";
 		r=qcom_q6v5_init(&pas->q6v5,dev,&pas->rproc,desc->crash_reason_smem,desc->load_state,qcom_pas_handover);
 		if(r)goto fail;
 		pas->q6_initialized=true;
 	}
+	step="registration";
 	if((r=remoteproc_register(&pas->rproc))!=0)goto fail;
 	pas->rproc_registered=true;
 	dev_info(
@@ -213,6 +227,7 @@ static int qcom_pas_probe(device*dev){
 	);
 	return 0;
 fail:
+	if(r!=EPROBE_DEFER)dev_err(dev,"%s setup failed: %s",step,strerror(r));
 	if(pas->rproc_registered){
 		cleanup=remoteproc_unregister(&pas->rproc);
 		if(cleanup)return cleanup;
