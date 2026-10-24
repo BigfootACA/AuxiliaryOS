@@ -559,6 +559,14 @@ static int smmu_handoff_stop(device *dev)
 					 strerror(error));
 		}
 	}
+	/* A boot stream no driver claimed, such as a scanout, may still master. */
+	for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
+		int error = smmu_firmware_stream(hw, index, false);
+
+		if (error)
+			dev_warn(hw->dev, "stream %#x keeps a plain bypass: %s",
+				 hw->streams[index].id, strerror(error));
+	}
 	(void)smmu_global_flush(hw);
 	if (hw->handoff_streams || hw->handoff_unmapped)
 		dev_info(hw->dev, "handoff: %u streams in bypass contexts, %u coherent, %u unmapped",
