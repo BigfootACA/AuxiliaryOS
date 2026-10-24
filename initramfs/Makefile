@@ -14,6 +14,7 @@ endif
 test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))),\
 	$(wildcard $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json))
 test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-programs))) \
+	$(O)/kernel/tests/task/smbios-external.dtb \
 	$(test-units) $(test-locales) $(wildcard $(TOPDIR)/user/touch-test/*.xml $(TOPDIR)/user/screen-test/*.xml)
 
 $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
@@ -33,6 +34,7 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@rm -rf $(TEST_INITRAMFS_DIR)
 	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/bin $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units
 	@cp -r $(INITRAMFS_DIR)/. $(TEST_INITRAMFS_DIR)/
+	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(test-units) $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units/
 	@cp $(filter %.xml,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/usr/share/auxiliaryos/apps/

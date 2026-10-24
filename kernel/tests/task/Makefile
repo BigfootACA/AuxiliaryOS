@@ -30,6 +30,11 @@ endif
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-cache-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-provider-abi-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/firmware-tables-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/smbios-dt-selftest.c.o
+
+$(O)/kernel/tests/task/smbios-external.dtb: kernel/tests/task/smbios-external.dts
+	@mkdir -p $(@D)
+	@dtc -Wno-unit_address_vs_reg -I dts -O dtb -o $@ $<
 target-kernel-tests-task += $(O)/kernel/tests/task/acpi-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/acpi-arm-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-configuration-selftest.c.o

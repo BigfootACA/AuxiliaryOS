@@ -28,7 +28,35 @@ $(O)/utils/gen-bootlogo: $(TOPDIR)/utils/gen-bootlogo.c
 
 gen-bootlogo: $(O)/utils/gen-bootlogo
 
-utils: dump-log gen-symtab print-folder
+$(O)/utils/smbios-from-dt: $(TOPDIR)/utils/smbios-from-dt.c \
+	$(TOPDIR)/kernel/firmware/tables/smbios-dt.c \
+	$(TOPDIR)/kernel/firmware/tables/smbios-generate.c \
+	$(TOPDIR)/kernel/firmware/tables/smbios-schema.h
+	@mkdir -p $$(dirname $@)
+	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
+	@$(HOSTCC) -DSMBIOS_HOST -idirafter $(TOPDIR)/include \
+		-idirafter $(TOPDIR)/libs/libfdt -Wall -Wextra -Werror $(filter %.c,$^) -lfdt -o $@
+
+smbios-from-dt: $(O)/utils/smbios-from-dt
+
+$(O)/utils/smbios-dt-selftest: $(TOPDIR)/kernel/tests/task/smbios-dt-selftest.c \
+	$(TOPDIR)/kernel/firmware/tables/smbios-dt.c $(TOPDIR)/kernel/firmware/tables/smbios-schema.h \
+	$(TOPDIR)/kernel/firmware/tables/smbios-generate.c
+	@mkdir -p $(@D)
+	@$(HOSTCC) -DSMBIOS_HOST -idirafter $(TOPDIR)/include -Wall -Wextra -Werror $(filter %.c,$^) -lfdt -o $@
+
+smbios-dt-selftest: $(O)/utils/smbios-dt-selftest $(O)/kernel/tests/task/smbios-baseline-root.dtb
+	@$< $(O)/kernel/tests/task/smbios-baseline-root.dtb $(TOPDIR)/kernel/tests/task/smbios-baseline.bin
+
+EDK2_INCLUDE ?= /mnt/edk2/MdePkg/Include
+$(O)/utils/smbios-edk2-check: $(TOPDIR)/utils/smbios-edk2-check.c
+	@mkdir -p $(@D)
+	@$(HOSTCC) -I$(EDK2_INCLUDE) -Wall -Wextra -Werror $< -o $@
+
+smbios-edk2-check: $(O)/utils/smbios-edk2-check
+	@$<
+
+utils: dump-log gen-symtab print-folder smbios-from-dt
 include $(TOPDIR)/utils/efi-fixtures/Makefile
 include $(TOPDIR)/utils/libc-memory/Makefile
 include $(TOPDIR)/utils/efi-profile/Makefile

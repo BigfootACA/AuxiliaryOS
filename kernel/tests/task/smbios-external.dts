@@ -1,0 +1,14 @@
+/dts-v1/;
+
+/ {
+	compatible = "auxiliaryos,smbios-machine";
+	smbios {
+		version = <3 8 0>;
+		table@1 {
+			type = <1>;
+			manufacturer = "AuxiliaryOS test";
+			product-name = "External SMBIOS fixture";
+			wake-up-type = <2>;
+		};
+	};
+};
