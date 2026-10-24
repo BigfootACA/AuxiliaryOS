@@ -118,7 +118,7 @@ int nvt_check_chip_id(nvt_ts*ts){
 		if(!memcmp(id+3U,expected,sizeof(expected)))return 0;
 		msleep(10);
 	}
-	dev_err(&ts->dev,"SPI device is not an NT36532");
+	dev_err(&ts->dev,"SPI device is not an NT36532 (ID %02x %02x %02x)",id[3],id[4],id[5]);
 	return ENODEV;
 }
 

@@ -14,6 +14,7 @@
 #include<kernel/core/of.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/connections/pinctrl.h>
 #include "novatek-nt36532.h"
 
 static int nvt_start(nvt_ts*ts){
@@ -167,7 +168,7 @@ static void nvt_free_buffers(nvt_ts*ts){
 
 static int nvt_get_firmware_names(nvt_ts*ts){
 	int count=of_count_string(&ts->spi->of_node,"firmware-name");
-	if(count==-FDT_ERR_NOTFOUND)return 0;
+	if(count==-FDT_ERR_NOTFOUND)return ts->downstream?nvt_fw_downstream_names(ts):0;
 	if(count<0)return EINVAL;
 	if(count>2)return E2BIG;
 	for(int i=0;i<count;i++){
@@ -182,6 +183,8 @@ static int nvt_get_firmware_names(nvt_ts*ts){
 static int nvt_enable_supplies(nvt_ts*ts){
 	static const char*const names[]={"vdd","vddio"};
 	int r;
+	/* The vendor binding leaves the TDDI's rails to the panel. */
+	if(ts->downstream)return 0;
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
 		errno=0;
 		ts->supplies[i]=regulator_get(&ts->dev,names[i]);
@@ -220,6 +223,10 @@ static int nvt_cleanup(nvt_ts*ts){
 		regulator_put(ts->supplies[i]);
 		ts->supplies[i]=NULL;
 	}
+	if(ts->irq_gpio){
+		gpiod_put(ts->irq_gpio);
+		ts->irq_gpio=NULL;
+	}
 	release_firmware(ts->fw);
 	ts->fw=NULL;
 	ts->fw_name=NULL;
@@ -230,6 +237,38 @@ static int nvt_cleanup(nvt_ts*ts){
 	ts->fw_count=0;
 	nvt_free_buffers(ts);
 	return 0;
+}
+
+/* The vendor binding gives no size: the touch area is that of the first panel it lies on. */
+static int nvt_downstream_properties(nvt_ts*ts){
+	of_phandle_args panel;
+	uint32_t width=0,height=0,controllers=1;
+	fdt tree;
+	int timings,node,length,r;
+	if((r=of_parse_phandle_with_fixed_args(&ts->dev.of,"panel",0,0,&panel))!=0)return r;
+	if(!(tree=of_node_get_fdt(&panel.node)))return ENODEV;
+	if((timings=fdt_subnode_offset(tree,panel.node.node,"qcom,mdss-dsi-display-timings"))<0)return ENOENT;
+	fdt_for_each_subnode(node,tree,timings){
+		of_node timing={.fdt=panel.node.fdt,.node=node};
+		if(!of_read_u32(&timing,"qcom,mdss-dsi-panel-width",&width)&&!of_read_u32(&timing,"qcom,mdss-dsi-panel-height",&height))break;
+	}
+	if(!width||!height||width>INT_MAX/4U||height>INT_MAX)return ENOENT;
+	/* Each DSI controller drives one slice of a split panel. */
+	if(fdt_getprop(tree,panel.node.node,"qcom,dsi-ctrl-num",&length)&&length>=(int)sizeof(fdt32_t)&&length<=4*(int)sizeof(fdt32_t))
+		controllers=(uint32_t)length/sizeof(fdt32_t);
+	/*
+	 * The vendor's host processing takes the sensor grid in the panel's portrait
+	 * frame; scanned out landscape, its rows count up from the bottom edge.
+	 */
+	ts->prop=(touchscreen_properties){.max_x=width*controllers-1U,.max_y=height-1U,.invert_y=true};
+	if(of_count_u8(&ts->dev.of,"touchscreen-inverted-x")>=0||of_count_u8(&ts->dev.of,"touchscreen-inverted-y")>=0||
+	   of_count_u8(&ts->dev.of,"touchscreen-swapped-x-y")>=0){
+		ts->prop.invert_x=of_count_u8(&ts->dev.of,"touchscreen-inverted-x")>=0;
+		ts->prop.invert_y=of_count_u8(&ts->dev.of,"touchscreen-inverted-y")>=0;
+		ts->prop.swap_x_y=of_count_u8(&ts->dev.of,"touchscreen-swapped-x-y")>=0;
+	}
+	if((r=input_set_abs_params(&ts->input,ABS_MT_POSITION_X,0,(int)ts->prop.max_x,0,0,0))!=0)return r;
+	return input_set_abs_params(&ts->input,ABS_MT_POSITION_Y,0,(int)ts->prop.max_y,0,0,0);
 }
 
 static int nvt_probe(spi_device*spi,const spi_device_id*id){
@@ -251,8 +290,11 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 		.of=spi->of_node,
 		.status=DEVICE_STARTED,
 	};
+	ts->downstream=of_is_compatible(&spi->of_node,"novatek,NVT-ts-spi");
 	mutex_init(&ts->lock,"nt36532-touchscreen");
 	completion_init(&ts->irq_event,"nt36532-irq");
+	/* The vendor binding muxes the chip select with the touch node, not the SPI controller. */
+	if(ts->downstream&&(r=pinctrl_select_state(&ts->dev,"pmx_ts_active"))!=0&&r!=ENOENT)goto fail;
 	if((r=nvt_alloc_buffers(ts))!=0)goto fail;
 	if((r=nvt_get_firmware_names(ts))!=0)goto fail;
 	if((r=nvt_fw_request(ts))!=0)goto fail;
@@ -265,12 +307,27 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 		.kind=INPUT_DEVICE_TOUCHSCREEN,
 	};
 	if((r=input_set_abs_params(&ts->input,ABS_MT_PRESSURE,0,NVT_PRESSURE_MAX,0,0,0))!=0)goto fail;
-	if((r=touchscreen_parse_properties(&ts->input,true,&ts->prop))!=0)goto fail;
+	r=ts->downstream?nvt_downstream_properties(ts):touchscreen_parse_properties(&ts->input,true,&ts->prop);
+	if(r)goto fail;
 	if((r=input_set_abs_params(&ts->input,ABS_MT_TOUCH_MAJOR,0,(int)MAX(ts->prop.max_x,ts->prop.max_y),0,0,0))!=0)goto fail;
 	if((r=input_mt_init_slots(&ts->input,NVT_MAX_FINGERS,INPUT_MT_DIRECT|INPUT_MT_DROP_UNUSED))!=0)goto fail;
 	if((r=input_register_device(&ts->input))!=0)goto fail;
 	ts->input_registered=true;
-	if((r=of_irq_get(&spi->of_node,0,&ts->irq,&type))!=0)goto fail;
+	if(ts->downstream){
+		/* The vendor binding names the interrupt line as a GPIO, rising like Linux requests it. */
+		errno=0;
+		if(!(ts->irq_gpio=gpiod_get(&ts->dev,"novatek,irq",0))){
+			r=errno?:EPROBE_DEFER;
+			goto fail;
+		}
+		if((r=gpiod_request(ts->irq_gpio,"nt36532-irq"))!=0){
+			gpiod_put(ts->irq_gpio);
+			ts->irq_gpio=NULL;
+			goto fail;
+		}
+		if((r=gpiod_direction_input(ts->irq_gpio))!=0||(r=gpiod_to_irq(ts->irq_gpio,&ts->irq))!=0)goto fail;
+		type=IRQ_TYPE_EDGE_RISING;
+	}else if((r=of_irq_get(&spi->of_node,0,&ts->irq,&type))!=0)goto fail;
 	if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(ts->irq,type))!=0&&r!=ENOTSUP)goto fail;
 	ts->irq_worker=task_create_kernel_ex("nt36532-irq",nvt_irq_worker,ts,TASK_PRIORITY_DEFAULT,false);
 	if(!ts->irq_worker){
@@ -281,7 +338,8 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	ts->irq_registered=true;
 	irq_disable(ts->irq);
 	spi->data=ts;
-	r=of_parse_phandle_with_fixed_args(&ts->dev.of,"panel",0,0,&panel);
+	/* Its panels are downstream display nodes, never followed: the firmware left the one in use on. */
+	r=ts->downstream?ENOENT:of_parse_phandle_with_fixed_args(&ts->dev.of,"panel",0,0,&panel);
 	if(!r){
 		ts->follower=(display_panel_follower){
 			.dev=&ts->dev,
@@ -326,7 +384,8 @@ static int nvt_remove(spi_device*spi){
 }
 
 static const spi_device_id nvt_ids[]={{.name="nt36532"},{}};
-static const of_match nvt_matches[]={{.compatible="novatek,nt36532"},{}};
+/* The vendor compatible names any Novatek TDDI; the chip ID check rejects other parts on start. */
+static const of_match nvt_matches[]={{.compatible="novatek,nt36532"},{.compatible="novatek,NVT-ts-spi"},{}};
 
 static spi_driver nvt_driver={
 	.name="novatek-nt36532",

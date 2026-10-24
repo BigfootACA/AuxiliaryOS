@@ -6,6 +6,7 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<kernel/connections/gpio.h>
 #include<kernel/connections/spi.h>
 #include<kernel/core/driver.h>
 #include<kernel/firmware/firmware.h>
@@ -90,6 +91,9 @@ typedef struct nvt_ts{
 	bool baseline_valid;
 	bool input_registered;
 	bool follower_registered;
+	/* Bound through the vendor's novatek,NVT-ts-spi node. */
+	bool downstream;
+	gpio_desc*irq_gpio;
 	mutex lock;
 	uint8_t*tx_buf;
 	uint8_t*rx_buf;
@@ -127,6 +131,7 @@ extern int nvt_detect_cascade(nvt_ts*ts);
 extern int nvt_check_chip_id(nvt_ts*ts);
 extern int nvt_get_fw_info(nvt_ts*ts);
 extern int nvt_read_raw_frame(nvt_ts*ts,size_t count);
+extern int nvt_fw_downstream_names(nvt_ts*ts);
 extern int nvt_fw_request(nvt_ts*ts);
 extern int nvt_fw_load(nvt_ts*ts);
 extern int nvt_process_frame(nvt_ts*ts);

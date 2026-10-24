@@ -257,7 +257,7 @@ static int nvt_fw_strap_index(nvt_ts*ts,unsigned*index){
 	int value;
 	if(unlikely(!index))return EINVAL;
 	errno=0;
-	strap=gpiod_get(&ts->dev,"lcd-id",0);
+	strap=gpiod_get(&ts->dev,ts->downstream?"novatek,lcd_id":"lcd-id",0);
 	if(!strap)return errno?:EPROBE_DEFER;
 	if((r=gpiod_direction_input(strap))==0){
 		value=gpiod_get_value(strap);
@@ -292,6 +292,40 @@ static void nvt_fw_android_name(const char*name,char*out,size_t capacity){
 	if(written<0||(size_t)written>=capacity)strlcpy(out,base,capacity);
 }
 
+/*
+ * The vendor binding names no image: as Novatek's Android driver, take the
+ * odm partition's novatek_nt36532_*_fw_<panel>.bin, the LCD strap reading 0
+ * for the CSOT panel and 1 for BOE.
+ */
+int nvt_fw_downstream_names(nvt_ts*ts){
+	static const char*const panels[]={"_fw_csot.bin","_fw_boe.bin"};
+	static const char prefix[]="novatek_nt36532_";
+	char name[FILE_NAME_MAX];
+	file*folder=NULL;
+	size_t length;
+	int r;
+	r=file_open(NULL,&folder,NVT_FW_PARTITION_DIR,FILE_READ);
+	if(firmware_missing(r))return EPROBE_DEFER;
+	if(r)return r;
+	for(size_t index=0;!(r=file_readdir(folder,index,name,sizeof(name)));index++){
+		length=strlen(name);
+		if(strncmp(name,prefix,sizeof(prefix)-1U))continue;
+		for(unsigned i=0;i<ARRAY_SIZE(panels);i++){
+			size_t suffix=strlen(panels[i]);
+			if(length<sizeof(prefix)-1U+suffix||strcmp(name+length-suffix,panels[i])||ts->fw_names[i])continue;
+			if(!(ts->fw_names[i]=strdup(name))){
+				file_unref(folder);
+				return ENOMEM;
+			}
+		}
+	}
+	file_unref(folder);
+	if(r!=ENOENT)return r;
+	if(!ts->fw_names[0]&&!ts->fw_names[1])return EPROBE_DEFER;
+	ts->fw_count=ARRAY_SIZE(panels);
+	return 0;
+}
+
 /* A missing image defers the probe: the partition holding it may not be scanned yet. */
 int nvt_fw_request(nvt_ts*ts){
 	char android[FILE_NAME_MAX];
@@ -303,6 +337,10 @@ int nvt_fw_request(nvt_ts*ts){
 	else{
 		if((r=nvt_fw_strap_index(ts,&index))!=0)return r;
 		name=ts->fw_names[index];
+		if(!name){
+			dev_err(&ts->dev,"no firmware image for LCD strap %u",index);
+			return ENOENT;
+		}
 	}
 	r=request_firmware(&ts->fw,name,&ts->dev);
 	if(firmware_missing(r)){
