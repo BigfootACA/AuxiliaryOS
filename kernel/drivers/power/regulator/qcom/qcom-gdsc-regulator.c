@@ -29,7 +29,7 @@
 #define GDSC_HW_CONTROL           BIT(1)
 #define GDSC_SW_OVERRIDE          BIT(2)
 #define GDSC_SW_COLLAPSE          BIT(0)
-#define GDSC_DEFAULT_TIMEOUT_US   100U
+#define GDSC_DEFAULT_TIMEOUT_US   1500U
 
 typedef struct qcom_gdsc_regulator{
 	device*dev;
@@ -160,7 +160,7 @@ static int qcom_gdsc_probe(device*dev){
 	if(!of_read_u32(&dev->of,"qcom,en-rest-wait-val",&value))gdsc->en_rest_wait=(uint8_t)(value&0xfU);
 	if(!of_read_u32(&dev->of,"qcom,en-few-wait-val",&value))gdsc->en_few_wait=(uint8_t)(value&0xfU);
 	if(!of_read_u32(&dev->of,"qcom,clk-dis-wait-val",&value))gdsc->clk_dis_wait=(uint8_t)(value&0xfU);
-	gdsc->poll_cfg=of_count_u8(&dev->of,"qcom,poll-cfg-gdscr")>=0;
+	gdsc->poll_cfg=of_count_u8(&dev->of,"qcom,poll-cfg-gdscr")>=0||of_count_u8(&dev->of,"qcom,support-cfg-gdscr")>=0;
 	gdsc->no_status_disable=of_count_u8(&dev->of,"qcom,no-status-check-on-disable")>=0;
 	gdsc->support_hw_trigger=of_count_u8(&dev->of,"qcom,support-hw-trigger")>=0;
 	gdsc->desc=(regulator_desc){.name="qcom-gdsc",.ops=&qcom_gdsc_ops};

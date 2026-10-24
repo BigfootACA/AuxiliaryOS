@@ -46,12 +46,21 @@ int rpmh_downstream_update(rpmh_downstream_rail*rail,bool wait){
 	rpmh_downstream_data*data;
 	uint32_t active[RPMH_DOWNSTREAM_REG_COUNT],sleep[RPMH_DOWNSTREAM_REG_COUNT];
 	uint32_t active_valid,sleep_valid;
-	int r;
+	bool sleep_differs;
+	int r=0;
 	if(unlikely(!rail||!(data=rail->data)))return EINVAL;
 	mutex_lock(&data->lock);
 	rpmh_downstream_aggregate(data,RPMH_DOWNSTREAM_SET_SLEEP,sleep,&sleep_valid);
 	rpmh_downstream_aggregate(data,RPMH_DOWNSTREAM_SET_ACTIVE,active,&active_valid);
-	r=rpmh_downstream_send(data,QCOM_RPMH_SLEEP_STATE,sleep,sleep_valid,false);
+	/* As downstream Linux: a sleep set equal to the active set needs no sleep/wake TCS slots. */
+	sleep_differs=data->sleep_request_sent;
+	for(unsigned reg=0;!sleep_differs&&reg<RPMH_DOWNSTREAM_REG_COUNT;reg++)
+		if((sleep_valid&BIT(reg))&&sleep[reg]!=active[reg])sleep_differs=true;
+	if(sleep_differs){
+		r=rpmh_downstream_send(data,QCOM_RPMH_SLEEP_STATE,sleep,sleep_valid,false);
+		if(!r)r=rpmh_downstream_send(data,QCOM_RPMH_WAKE_ONLY_STATE,active,active_valid,false);
+		if(!r)data->sleep_request_sent=true;
+	}
 	if(!r)r=rpmh_downstream_send(data,QCOM_RPMH_ACTIVE_ONLY_STATE,active,active_valid,wait);
 	mutex_unlock(&data->lock);
 	return r;
@@ -94,21 +103,23 @@ static int rpmh_downstream_set_selector(regulator_dev*rdev,unsigned selector){
 static int rpmh_downstream_set_enabled(regulator_dev*rdev,bool enabled){
 	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
 	uint32_t previous_request,previous_valid;
+	unsigned reg;
 	bool previous;
 	int r;
 	if(unlikely(!rail||!rail->data))return EINVAL;
 	if(rail->data->type==RPMH_DOWNSTREAM_ARC&&rail->data->levels[0]!=1U)return enabled?0:ENOTSUP;
 	previous=rail->enabled;
-	previous_request=rail->request[1];
+	reg=RPMH_DOWNSTREAM_ENABLE_REG(rail->data->type);
+	previous_request=rail->request[reg];
 	previous_valid=rail->valid;
 	rail->enabled=enabled;
 	if(rail->data->type!=RPMH_DOWNSTREAM_ARC){
-		rail->request[1]=enabled?1U:0U;
-		rail->valid|=BIT(1);
+		rail->request[reg]=enabled?1U:0U;
+		rail->valid|=BIT(reg);
 	}
 	if((r=rpmh_downstream_update(rail,enabled))!=0){
 		rail->enabled=previous;
-		rail->request[1]=previous_request;
+		rail->request[reg]=previous_request;
 		rail->valid=previous_valid;
 	}
 	return r;

@@ -14,7 +14,11 @@ typedef enum rpmh_downstream_type{
 	RPMH_DOWNSTREAM_VRM=1,
 	RPMH_DOWNSTREAM_ARC,
 	RPMH_DOWNSTREAM_XOB,
+	/* A PBS sequence trigger: an enable vote only, in the first register. */
+	RPMH_DOWNSTREAM_PBS,
 }rpmh_downstream_type;
+
+#define RPMH_DOWNSTREAM_ENABLE_REG(type) ((type)==RPMH_DOWNSTREAM_PBS?0U:1U)
 
 typedef struct rpmh_downstream_mode{
 	uint32_t generic;
@@ -54,6 +58,7 @@ typedef struct rpmh_downstream_data{
 	unsigned mode_count;
 	unsigned level_count;
 	bool always_wait_for_ack;
+	bool sleep_request_sent;
 }rpmh_downstream_data;
 
 extern const regulator_ops rpmh_downstream_vrm_ops;

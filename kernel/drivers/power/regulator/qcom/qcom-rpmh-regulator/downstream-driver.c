@@ -112,7 +112,10 @@ static int rpmh_downstream_init_defaults(rpmh_downstream_rail*rail){
 	uint32_t value;
 	if(!of_read_u32(&rail->node,"qcom,init-enable",&value)){
 		rail->enabled=!!value;
-		if(data->type!=RPMH_DOWNSTREAM_ARC)rail->request[1]=!!value,rail->valid|=BIT(1);
+		if(data->type!=RPMH_DOWNSTREAM_ARC){
+			unsigned reg=RPMH_DOWNSTREAM_ENABLE_REG(data->type);
+			rail->request[reg]=!!value,rail->valid|=BIT(reg);
+		}
 	}
 	if(data->type==RPMH_DOWNSTREAM_VRM&&!of_read_u32(&rail->node,"qcom,init-voltage",&value)){
 		if(value>RPMH_DOWNSTREAM_MAX_UV)return EINVAL;
@@ -206,11 +209,12 @@ static int rpmh_downstream_probe(device*dev){
 	data->dev=dev;
 	data->type=(rpmh_downstream_type)(uintptr_t)dev->of.match->data;
 	if(!(data->resource_name=of_read_string(&dev->of,"qcom,resource-name",NULL)))return EINVAL;
+	/* A shared DT lists rails of PMICs this board does not fit: ENODEV, the command DB holds only fitted ones. */
 	if((r=qcom_cmd_db_read_addr(data->resource_name,&data->address))!=0)goto fail;
 	if(data->type!=RPMH_DOWNSTREAM_XOB){
 		if((r=qcom_cmd_db_read_slave_id(data->resource_name,&hw_type))!=0)goto fail;
 		if(
-			(data->type==RPMH_DOWNSTREAM_VRM&&hw_type!=QCOM_CMD_DB_HW_VRM)||
+			((data->type==RPMH_DOWNSTREAM_VRM||data->type==RPMH_DOWNSTREAM_PBS)&&hw_type!=QCOM_CMD_DB_HW_VRM)||
 			(data->type==RPMH_DOWNSTREAM_ARC&&hw_type!=QCOM_CMD_DB_HW_ARC)
 		){
 			r=EINVAL;
@@ -262,6 +266,7 @@ static const of_match rpmh_downstream_matches[]={
 	{"qcom,rpmh-vrm-regulator",(void*)(uintptr_t)RPMH_DOWNSTREAM_VRM},
 	{"qcom,rpmh-arc-regulator",(void*)(uintptr_t)RPMH_DOWNSTREAM_ARC},
 	{"qcom,rpmh-xob-regulator",(void*)(uintptr_t)RPMH_DOWNSTREAM_XOB},
+	{"qcom,rpmh-pbs-regulator",(void*)(uintptr_t)RPMH_DOWNSTREAM_PBS},
 	{NULL,NULL},
 };
 
