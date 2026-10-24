@@ -89,7 +89,11 @@ extern bool of_get_ranges(of_node*node,int index,uint64_t*base,uint64_t*target,u
 extern int of_address_to_resource(
 	of_node*node,int index,uint64_t*base,uint64_t*size
 );
+/* Translate an address on node's parent bus through every ancestor ranges map. */
+extern int of_translate_address(of_node*node,uint64_t*address);
 #endif
+/* Whether a property is present, as Linux of_property_read_bool(); its value is not looked at. */
+extern bool of_read_bool(of_node*node,const char*name);
 extern bool of_is_enabled(of_node*node);
 extern bool of_is_compatible(of_node*node,const char*compatible);
 extern bool of_is_child_enabled(of_node*node,const char*child);

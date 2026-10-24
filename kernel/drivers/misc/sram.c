@@ -387,6 +387,44 @@ static void sram_release_resources(sram_device*sram){
 	memzero(sram,sizeof(*sram));
 }
 
+/* Whether every enabled child lies inside [physical, physical+size). */
+static bool sram_holds_children(device*dev,uint64_t physical,uint64_t size){
+	fdt tree=of_node_get_fdt(&dev->of);
+	of_node child={.fdt=dev->of.fdt};
+	uint64_t base,length;
+	int node;
+	fdt_for_each_subnode(node,tree,dev->of.node){
+		child.node=node;
+		if(!of_is_enabled(&child))continue;
+		if(of_address_to_resource(&child,0,&base,&length)!=0||base<physical||base-physical>size||length>size-(base-physical))
+			return false;
+	}
+	return true;
+}
+
+/*
+ * Some vendor DTs write an SRAM's reg in its own #address-cells and
+ * #size-cells instead of its parent's. When the region read the standard
+ * way cannot hold the partitions but the one read in the node's own cells
+ * holds them all, that is the region meant.
+ */
+static void sram_own_cells_region(device*dev,uint64_t*physical,uint64_t*size){
+	fdt tree=of_node_get_fdt(&dev->of);
+	const fdt32_t*reg;
+	uint64_t base=0,length=0;
+	int ac,sc,len;
+	if(sram_holds_children(dev,*physical,*size))return;
+	ac=fdt_address_cells(tree,dev->of.node);
+	sc=fdt_size_cells(tree,dev->of.node);
+	reg=fdt_getprop(tree,dev->of.node,"reg",&len);
+	if(!reg||ac<1||ac>2||sc<1||sc>2||len!=(ac+sc)*(int)sizeof(*reg))return;
+	for(int i=0;i<ac;i++)base=(base<<32)|fdt32_to_cpu(reg[i]);
+	for(int i=0;i<sc;i++)length=(length<<32)|fdt32_to_cpu(reg[ac+i]);
+	if(!length||of_translate_address(&dev->of,&base)!=0||!sram_holds_children(dev,base,length))return;
+	dev_info(dev,"reg is written in the node's own cells: %#"FMT_H64" size %#"FMT_H64,base,length);
+	*physical=base,*size=length;
+}
+
 static int sram_probe(device*dev){
 	sram_device*sram;
 	const sram_config*config;
@@ -401,6 +439,7 @@ static int sram_probe(device*dev){
 	config=dev->of.match?(const sram_config*)dev->of.match->data:NULL;
 	sram->config=config;
 	if((r=of_address_to_resource(&dev->of,0,&physical,&size))!=0)return r;
+	sram_own_cells_region(dev,&physical,&size);
 	if(!size||size>SIZE_MAX||physical>UINTN_MAX||size-1U>UINTN_MAX-physical)return ERANGE;
 	sram->physical=physical,sram->size=(size_t)size;
 	errno=0,sram->clock=clk_get_optional(dev,NULL);
@@ -431,7 +470,10 @@ static int sram_probe(device*dev){
 	if((r=sram_create_partitions(sram))!=0)goto fail;
 	if(config&&config->init&&(r=config->init(sram))!=0)goto fail;
 	if((r=sram_publish(sram))!=0)goto fail;
-	dev_info(dev,"SRAM 0x%"FMT_H64"-0x%"FMT_H64": %zu bytes available",physical,physical+size-1U,sram->pool?gen_pool_size(sram->pool):0);
+	dev_info(
+		dev,"SRAM 0x%"FMT_H64"-0x%"FMT_H64": %zu partitions, %zu bytes left to allocate",
+		physical,physical+size-1U,sram->partition_count,sram->pool?gen_pool_size(sram->pool):0
+	);
 	return 0;
 	fail:
 	(void)sram_unpublish(sram,false);

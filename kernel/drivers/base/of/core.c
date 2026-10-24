@@ -200,30 +200,43 @@ static int of_translate_bus_address(fdt tree,int bus,uint64_t*address){
 	return index?ENOENT:EINVAL;
 }
 
+int of_translate_address(of_node*node,uint64_t*address){
+	fdt tree;
+	int bus,parent,r;
+	unsigned depth;
+	if(unlikely(!node||!address||(tree=of_node_get_fdt(node))==NULL))return EINVAL;
+	bus=fdt_parent_offset(tree,node->node);
+	for(depth=0;bus>=0&&depth<64U;depth++){
+		parent=fdt_parent_offset(tree,bus);
+		if(parent<0)break;
+		if((r=of_translate_bus_address(tree,bus,address))!=0)return r;
+		if(parent==bus)return ELOOP;
+		bus=parent;
+	}
+	if(bus>=0&&depth==64U)return ELOOP;
+	return 0;
+}
+
 int of_address_to_resource(
 	of_node*node,int index,uint64_t*base,uint64_t*size
 ){
 	fdt tree;
 	uint64_t address=0,length=0;
-	int bus,parent,r;
-	unsigned depth;
+	int r;
 	if(base)*base=0;
 	if(size)*size=0;
 	if(unlikely(!node||index<0||(tree=of_node_get_fdt(node))==NULL))
 		return EINVAL;
 	if(!fdt_get_reg(tree,node->node,index,&address,&length))return ENOENT;
-	bus=fdt_parent_offset(tree,node->node);
-	for(depth=0;bus>=0&&depth<64U;depth++){
-		parent=fdt_parent_offset(tree,bus);
-		if(parent<0)break;
-		if((r=of_translate_bus_address(tree,bus,&address))!=0)return r;
-		if(parent==bus)return ELOOP;
-		bus=parent;
-	}
-	if(bus>=0&&depth==64U)return ELOOP;
+	if((r=of_translate_address(node,&address))!=0)return r;
 	if(base)*base=address;
 	if(size)*size=length;
 	return 0;
+}
+
+bool of_read_bool(of_node*node,const char*name){
+	if(unlikely(!of_node_get_fdt(node)||!name))return false;
+	return fdt_getprop(of_node_get_fdt(node),node->node,name,NULL)!=NULL;
 }
 
 bool of_is_enabled(of_node*node){

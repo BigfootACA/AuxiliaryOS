@@ -32,9 +32,12 @@ struct simple_bus_range_entry{
 };
 
 static int simple_bus_translate(device*dev,uint64_t input,uint64_t*output){
+	int length;
 	if(unlikely(!dev||!dev->driver||!output))RET(EINVAL);
 	list_ext**entries=(list_ext**)&dev->data,*l;
 	*output=input;
+	/* An empty ranges property maps the whole child space onto the parent's. */
+	if(fdt_getprop(of_node_get_fdt(&dev->of),dev->of.node,"ranges",&length)&&!length)RET(0);
 	if((l=list_first_ext(*entries)))do{
 		LIST_DATA_DECLARE(ent,l,struct simple_bus_range_entry*);
 		if(unlikely(!ent))continue;
@@ -55,8 +58,12 @@ static int simple_bus_probe(device*dev){
 		&dev->of,i,&ent.base,
 		&ent.target,&ent.length
 	);i++){
-		if(ent.base==ent.target)continue;
 		if(unlikely(ent.length<=0))continue;
+		/* An identity window maps nothing, but a nested bus's addresses still pass through it. */
+		if(ent.base==ent.target){
+			if(unlikely(list_obj_add_new_dup(entries,&ent,sizeof(ent))!=0))EXRET(ENOMEM);
+			continue;
+		}
 		dev_dbg(dev,"add translate entry %d: ",i);
 		dev_dbg(
 			dev,"    from 0x%08"FMT_H64" - 0x%08"FMT_H64"",
@@ -80,6 +87,8 @@ static int simple_bus_probe(device*dev){
 
 static of_match simple_bus_of_match[]={
 	{"simple-bus",NULL},
+	/* Downstream IMEM: its children's addresses go through its ranges. */
+	{"qcom,msm-imem",NULL},
 	{NULL,NULL},
 };
 
