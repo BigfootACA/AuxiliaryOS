@@ -23,14 +23,17 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/qcom/rpmh.h>
+#include<kernel/soc/clock.h>
 #include<platform.h>
 
-#define RPMH_TCS_TYPE_COUNT       4U
+#define RPMH_TCS_TYPE_COUNT       5U
 #define RPMH_SLEEP_TCS            0U
 #define RPMH_WAKE_TCS             1U
 #define RPMH_ACTIVE_TCS           2U
 #define RPMH_CONTROL_TCS          3U
+#define RPMH_FAST_PATH_TCS        4U
 #define RPMH_MAX_TCS              32U
+#define RPMH_MAX_CLOCKS           2U
 #define RPMH_MAX_TCS_PER_TYPE     3U
 #define RPMH_MAX_COMMANDS         16U
 #define RPMH_MAX_STATIC_SLOTS     (RPMH_MAX_TCS_PER_TYPE*RPMH_MAX_COMMANDS)
@@ -83,6 +86,8 @@ typedef struct rpmh_cache_entry{
 
 typedef struct rpmh_rsc{
 	device*dev;
+	of_node drv;
+	of_node channel;
 	uint8_t*base;
 	uint8_t*tcs_base;
 	size_t size;
@@ -91,6 +96,8 @@ typedef struct rpmh_rsc{
 	uint8_t major;
 	uint8_t minor;
 	uint8_t total_tcs;
+	// TCS spacing: the layout's, or qcom,tcs-distance
+	uint16_t tcs_stride;
 	const rpmh_register_layout*registers;
 	rpmh_tcs_group groups[RPMH_TCS_TYPE_COUNT];
 	rpmh_cache_entry cache[RPMH_CACHE_ENTRIES];
@@ -98,6 +105,11 @@ typedef struct rpmh_rsc{
 	unsigned active_users;
 	spinlock lock;
 	struct rpmh_rsc*next;
+	// the further DRVs of the same RSC, allocated by its first one
+	struct rpmh_rsc*sibling;
+	// the interface clocks of a display or camera RSC, held by its first DRV
+	clk*clocks[RPMH_MAX_CLOCKS];
+	unsigned clock_count;
 	bool registered;
 }rpmh_rsc;
 

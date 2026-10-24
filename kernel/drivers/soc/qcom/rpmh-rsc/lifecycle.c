@@ -4,18 +4,39 @@
 #define TAG "qcom-rpmh-rsc"
 #include"rpmh-rsc.h"
 
-static int rpmh_rsc_probe(device*dev){
-	rpmh_rsc*rsc;
+/*
+ * Downstream bindings put the DRV parameters in a drv@N child and the TCS
+ * layout in its channel@0; an RSC may have several. after is the drv@N
+ * found last, -1 to start; ENOENT when there is no further one.
+ */
+static int rpmh_rsc_find_drv(rpmh_rsc*rsc,int after){
+	fdt tree=of_node_get_fdt(&rsc->dev->of);
+	int drv,channel;
+	rsc->drv=rsc->channel=rsc->dev->of;
+	if(!tree)return EINVAL;
+	if(fdt_getprop(tree,rsc->dev->of.node,"qcom,drv-id",NULL))return after<0?0:ENOENT;
+	fdt_for_each_subnode(drv,tree,rsc->dev->of.node){
+		if(drv<=after||!fdt_getprop(tree,drv,"qcom,drv-id",NULL))continue;
+		if((channel=fdt_subnode_offset(tree,drv,"channel@0"))<0)return EINVAL;
+		rsc->drv=(of_node){.fdt=rsc->dev->of.fdt,.node=drv};
+		rsc->channel=(of_node){.fdt=rsc->dev->of.fdt,.node=channel};
+		return 0;
+	}
+	return after<0?EINVAL:ENOENT;
+}
+
+static int rpmh_rsc_init_drv(rpmh_rsc*rsc){
+	device*dev=rsc->dev;
 	device_mem*resource,*tcs_resource;
-	uint32_t value,id,tcs_offset;
+	uint32_t value,id,tcs_offset,distance=0;
 	char resource_name[16];
 	bool legacy;
 	int r;
-	if(unlikely(!dev||(rsc=dev->data)==NULL))RET(EINVAL);
-	*rsc=(rpmh_rsc){.dev=dev};
-	if(of_read_u32(&dev->of,"qcom,drv-id",&value)!=0||value>5U)
+	if(of_read_u32(&rsc->drv,"qcom,drv-id",&value)!=0||value>5U)
 		RET(EINVAL);
 	rsc->driver_id=(uint8_t)value;
+	/* Display and camera RSCs pack their TCSes tighter, as downstream reads from qcom,tcs-distance. */
+	if(!of_read_u32(&rsc->drv,"qcom,tcs-distance",&distance)&&(!distance||distance>UINT16_MAX||distance&3U))RET(EINVAL);
 	legacy=of_is_compatible(&dev->of,"qcom,tcs-drv");
 	if(legacy){
 		resource=dev->res;
@@ -24,8 +45,11 @@ static int rpmh_rsc_probe(device*dev){
 		rsc->tcs_size=tcs_resource->length;
 	}else{
 		snprintf(resource_name,sizeof(resource_name),"drv-%u",value);
-		if(!(resource=rpmh_resource_by_name(dev,resource_name)))RET(ENODEV);
-		if(of_read_u32(&dev->of,"qcom,tcs-offset",&tcs_offset)!=0)RET(EINVAL);
+		if(!(resource=rpmh_resource_by_name(dev,resource_name))){
+			dev_err(dev,"no %s register resource",resource_name);
+			RET(ENODEV);
+		}
+		if(of_read_u32(&rsc->drv,"qcom,tcs-offset",&tcs_offset)!=0)RET(EINVAL);
 		if(tcs_offset>=resource->length)RET(ERANGE);
 		rsc->tcs_base=(uint8_t*)(uintptr_t)(resource->base+tcs_offset);
 		rsc->tcs_size=resource->length-tcs_offset;
@@ -37,8 +61,12 @@ static int rpmh_rsc_probe(device*dev){
 	rsc->major=(id>>16)&0xffU;
 	rsc->minor=(id>>8)&0xffU;
 	rsc->registers=rsc->major>=3?&rpmh_layout_v3:&rpmh_layout_v2;
+	rsc->tcs_stride=distance?(uint16_t)distance:rsc->registers->tcs_stride;
 	spinlock_init(&rsc->lock);
-	if((r=rpmh_parse_tcs_config(rsc))!=0)return r;
+	if((r=rpmh_parse_tcs_config(rsc))!=0){
+		dev_err(dev,"invalid TCS configuration for drv %u: %s",rsc->driver_id,strerror(r));
+		return r;
+	}
 	/* Completion is polled, so keep hardware IRQ delivery masked. Status and
 	* command completion bits remain observable without a CPU interrupt. */
 	if((r=rpmh_tcs_checked_write(rsc,rsc->registers->irq_enable,0))!=0)return r;
@@ -47,11 +75,91 @@ static int rpmh_rsc_probe(device*dev){
 	return 0;
 }
 
+static int rpmh_rsc_release_siblings(rpmh_rsc*rsc){
+	int r;
+	while(rsc->sibling){
+		rpmh_rsc*sibling=rsc->sibling;
+		if(sibling->registered&&(r=rpmh_unregister_controller(sibling))!=0)return r;
+		rsc->sibling=sibling->sibling;
+		free(sibling);
+	}
+	return 0;
+}
+
+static void rpmh_rsc_release_clocks(rpmh_rsc*rsc){
+	while(rsc->clock_count){
+		clk*clock=rsc->clocks[--rsc->clock_count];
+		clk_disable_unprepare(clock);
+		clk_put(clock);
+	}
+}
+
+/* A display or camera RSC sits behind its clock controller's AHB clock: on before any register is read. */
+static int rpmh_rsc_enable_clocks(rpmh_rsc*rsc){
+	int count=of_count_phandle_with_args(&rsc->dev->of,"clocks","#clock-cells"),r;
+	if(count<=0)return 0;
+	if((unsigned)count>RPMH_MAX_CLOCKS)return E2BIG;
+	for(unsigned i=0;i<(unsigned)count;i++){
+		clk*clock=clk_get_index(rsc->dev,i);
+		if(!clock){
+			r=errno?:EPROBE_DEFER;
+			goto fail;
+		}
+		if((r=clk_prepare_enable(clock))!=0){
+			clk_put(clock);
+			goto fail;
+		}
+		rsc->clocks[rsc->clock_count++]=clock;
+	}
+	return 0;
+fail:
+	rpmh_rsc_release_clocks(rsc);
+	return r;
+}
+
+static int rpmh_rsc_probe(device*dev){
+	rpmh_rsc*rsc,*last;
+	int r,cleanup;
+	if(unlikely(!dev||(rsc=dev->data)==NULL))RET(EINVAL);
+	*rsc=(rpmh_rsc){.dev=dev};
+	if((r=rpmh_rsc_find_drv(rsc,-1))!=0)RET(r);
+	if((r=rpmh_rsc_enable_clocks(rsc))!=0){
+		if(r!=EPROBE_DEFER)dev_err(dev,"interface clock: %s",strerror(r));
+		return r;
+	}
+	if((r=rpmh_rsc_init_drv(rsc))!=0){
+		rpmh_rsc_release_clocks(rsc);
+		return r;
+	}
+	/* Every further drv@N is a controller of its own for the clients below it. */
+	for(last=rsc;;last=last->sibling){
+		rpmh_rsc*next=zalloc(sizeof(*next));
+		if(!next){
+			r=ENOMEM;
+			break;
+		}
+		next->dev=dev;
+		if((r=rpmh_rsc_find_drv(next,last->drv.node))!=0||(r=rpmh_rsc_init_drv(next))!=0){
+			free(next);
+			break;
+		}
+		last->sibling=next;
+	}
+	if(r==ENOENT)return 0;
+	if((cleanup=rpmh_rsc_release_siblings(rsc))!=0)return cleanup;
+	if((cleanup=rpmh_unregister_controller(rsc))!=0)return cleanup;
+	rpmh_rsc_release_clocks(rsc);
+	return r;
+}
+
 static int rpmh_rsc_remove(device*dev){
 	rpmh_rsc*rsc=dev?dev->data:NULL;
-	if(rsc)
-		return rpmh_unregister_controller(rsc);
-	return EINVAL;
+	int r;
+	if(!rsc)return EINVAL;
+	if((r=rpmh_rsc_release_siblings(rsc))!=0)return r;
+	if((r=rpmh_unregister_controller(rsc))!=0)return r;
+	rpmh_rsc_release_clocks(rsc);
+	return 0;
 }
 
 static const of_match rpmh_rsc_of_match[]={

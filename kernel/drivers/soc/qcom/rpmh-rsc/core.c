@@ -51,7 +51,7 @@ uint32_t rpmh_read(rpmh_rsc*rsc,size_t offset){
 }
 
 static size_t rpmh_tcs_reg_offset(rpmh_rsc*rsc,unsigned tcs,unsigned reg){
-	return rsc->registers->tcs_stride*tcs+reg;
+	return rsc->tcs_stride*tcs+reg;
 }
 
 static size_t rpmh_tcs_cmd_offset(
@@ -97,16 +97,32 @@ device_mem*rpmh_resource_by_name(device*dev,const char*name){
 	return resource;
 }
 
+static bool rpmh_node_within(of_node*node,of_node*ancestor){
+	fdt tree=of_node_get_fdt(node);
+	int offset;
+	if(!tree||tree!=of_node_get_fdt(ancestor))return false;
+	for(offset=node->node;offset>=0;offset=fdt_parent_offset(tree,offset))
+		if(offset==ancestor->node)return true;
+	return false;
+}
+
 static rpmh_rsc*rpmh_get_for_client(device*client){
 	of_phandle_args mailbox;
 	rpmh_rsc*rsc;
 	device*ancestor;
 	spinlock_lock(&rpmh_registry_lock);
 	for(ancestor=client;ancestor;ancestor=ancestor->parent){
-		for(rsc=rpmh_controllers;rsc;rsc=rsc->next)
-			if(rsc->registered&&rsc->dev==ancestor){
-				rsc->active_users++;
-				goto found;
+		rpmh_rsc*first=NULL;
+		for(rsc=rpmh_controllers;rsc;rsc=rsc->next){
+			if(!rsc->registered||rsc->dev!=ancestor)continue;
+			/* An RSC with several DRVs serves each client through the drv@N it sits in. */
+			if(rpmh_node_within(&client->of,&rsc->drv))break;
+			if(!first)first=rsc;
+		}
+		if(!rsc)rsc=first;
+		if(rsc){
+			rsc->active_users++;
+			goto found;
 		}
 	}
 	spinlock_unlock(&rpmh_registry_lock);
@@ -139,7 +155,7 @@ int rpmh_register_controller(rpmh_rsc*rsc){
 	if(unlikely(!rsc||!rsc->dev))return EINVAL;
 	spinlock_lock(&rpmh_registry_lock);
 	for(it=rpmh_controllers;it;it=it->next)
-		if(it==rsc||it->dev==rsc->dev)break;
+		if(it==rsc||(it->dev==rsc->dev&&it->driver_id==rsc->driver_id))break;
 	if(it){
 		spinlock_unlock(&rpmh_registry_lock);
 		return EEXIST;
@@ -388,7 +404,7 @@ int rpmh_parse_tcs_config(rpmh_rsc*rsc){
 	}config[RPMH_TCS_TYPE_COUNT];
 	uint32_t hardware,max_tcs,ncpt;
 	unsigned next=0;
-	int r;
+	int types,r;
 	if(unlikely(!rsc||!rsc->dev||!rsc->base||!rsc->tcs_base))return EINVAL;
 	if(rsc->tcs_size<sizeof(uint32_t))return ERANGE;
 	if(rsc->registers->parent_child_config>rsc->size||sizeof(hardware)>rsc->size-rsc->registers->parent_child_config)return ERANGE;
@@ -398,14 +414,17 @@ int rpmh_parse_tcs_config(rpmh_rsc*rsc){
 	ncpt=(hardware>>RPMH_DRV_NCPT_SHIFT)&RPMH_DRV_NCPT_MASK;
 	if(!max_tcs||max_tcs>RPMH_MAX_TCS||!ncpt||ncpt>RPMH_MAX_COMMANDS)
 		return ERANGE;
-	if(of_count_u32(&rsc->dev->of,"qcom,tcs-config")!=(int)(RPMH_TCS_TYPE_COUNT*2U))return EINVAL;
-	for(unsigned i=0;i<RPMH_TCS_TYPE_COUNT;i++){
-		r=of_read_u32_index(&rsc->dev->of,"qcom,tcs-config",i*2,&config[i].type);
+	/* Downstream adds a fast-path TCS type; its slots are reserved but never used here. */
+	types=of_count_u32(&rsc->channel,"qcom,tcs-config");
+	if(types!=(int)(RPMH_FAST_PATH_TCS*2U)&&types!=(int)(RPMH_TCS_TYPE_COUNT*2U))return EINVAL;
+	types/=2;
+	for(unsigned i=0;i<(unsigned)types;i++){
+		r=of_read_u32_index(&rsc->channel,"qcom,tcs-config",i*2,&config[i].type);
 		if(r)return EINVAL;
-		r=of_read_u32_index(&rsc->dev->of,"qcom,tcs-config",i*2+1,&config[i].count);
+		r=of_read_u32_index(&rsc->channel,"qcom,tcs-config",i*2+1,&config[i].count);
 		if(r||config[i].type>=RPMH_TCS_TYPE_COUNT||config[i].count>RPMH_MAX_TCS_PER_TYPE)return EINVAL;
 	}
-	for(unsigned i=0;i<RPMH_TCS_TYPE_COUNT;i++){
+	for(unsigned i=0;i<(unsigned)types;i++){
 		rpmh_tcs_group*group=&rsc->groups[config[i].type];
 		if(group->commands_per_tcs)return EEXIST;
 		group->type=(uint8_t)config[i].type;
