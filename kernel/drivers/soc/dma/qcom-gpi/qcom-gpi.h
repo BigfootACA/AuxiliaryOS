@@ -49,6 +49,8 @@
 #define GPI_TRE_IMMEDIATE_DMA     0x11U
 #define GPI_TRE_GO                0x20U
 #define GPI_TRE_CONFIG0           0x22U
+#define GPI_TRE_LOCK              0x30U
+#define GPI_TRE_UNLOCK            0x31U
 #define GPI_TRE_CHAIN             BIT(0)
 #define GPI_TRE_IEOB              BIT(8)
 #define GPI_TRE_IEOT              BIT(9)

@@ -97,12 +97,15 @@ typedef struct geni_i2c{
 	bool core_clock_on;
 	bool irq_claimed;
 	bool irq_armed;
+	bool poll_warned;
 	bool gpi_mode;
+	bool shared;
 }geni_i2c;
 
 extern const geni_i2c_desc geni_i2c_standard;
 extern const geni_i2c_desc geni_i2c_downstream;
 extern const geni_i2c_desc geni_i2c_master_hub;
+extern const geni_i2c_desc geni_i2c_downstream_hub;
 extern uint32_t geni_i2c_read(geni_i2c*d,unsigned reg);
 extern bool geni_i2c_has_property(geni_i2c*d,const char*name);
 extern int geni_i2c_alias_id(of_node*node);

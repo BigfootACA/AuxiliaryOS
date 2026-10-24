@@ -54,6 +54,9 @@ typedef struct gpi_i2c_config{
 	uint32_t rx_len;
 	i2c_op op;
 	bool multi_msg;
+	/* Bracket a transfer on an engine another execution environment drives too. */
+	bool lock_bus;
+	bool unlock_bus;
 }gpi_i2c_config;
 
 #ifdef __cplusplus

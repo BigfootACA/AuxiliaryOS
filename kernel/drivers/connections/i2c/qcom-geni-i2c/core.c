@@ -27,6 +27,12 @@ const geni_i2c_desc geni_i2c_master_hub={
 	.no_internal_dma=true,
 	.fallback_tx_depth=16U,
 };
+const geni_i2c_desc geni_i2c_downstream_hub={
+	.default_bus_hz=400000U,
+	.master_hub=true,
+	.no_internal_dma=true,
+	.fallback_tx_depth=16U,
+};
 
 uint32_t geni_i2c_read(geni_i2c*d,unsigned reg){
 	return mmio_read32(d->se.base+reg);
@@ -229,12 +235,13 @@ void geni_i2c_disarm_irq(geni_i2c*d){
 
 static bool geni_i2c_can_irq(geni_i2c*d){
 	int r;
-	if(
-		!d->irq_claimed||!irq_is_ready()||!irq_enabled()||
-		!sched_is_enabled()||!timer_is_initialized()
-	)return false;
+	if(!d->irq_claimed||!irq_is_ready()||!sched_can_block())return false;
 	if(!d->irq_armed){
-		if(d->irq_type!=IRQ_TYPE_NONE&&(r=irq_set_type(d->irq,d->irq_type))!=0)return false;
+		if(d->irq_type!=IRQ_TYPE_NONE&&(r=irq_set_type(d->irq,d->irq_type))!=0){
+			if(!d->poll_warned)dev_warn(d->dev,"set IRQ %u type %u failed: %s, polling",d->irq,(unsigned)d->irq_type,strerror(r));
+			d->poll_warned=true;
+			return false;
+		}
 		irq_enable(d->irq),d->irq_armed=true;
 	}
 	return true;

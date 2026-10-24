@@ -22,7 +22,7 @@ static int geni_i2c_wait_gpi(geni_i2c*d,dma_cookie_t cookie){
 	return 0;
 }
 
-static int geni_i2c_gpi_one(geni_i2c*d,i2c_msg*msg,bool last){
+static int geni_i2c_gpi_one(geni_i2c*d,i2c_msg*msg,bool first,bool last){
 	dma_slave_config config={0};
 	gpi_i2c_config peripheral={0};
 	dma_async_tx_descriptor*tx=NULL,*rx=NULL;
@@ -65,6 +65,8 @@ static int geni_i2c_gpi_one(geni_i2c*d,i2c_msg*msg,bool last){
 		}
 		peripheral.set_config=true,peripheral.op=I2C_WRITE;
 		peripheral.multi_msg=true;
+		peripheral.lock_bus=d->shared&&first;
+		peripheral.unlock_bus=d->shared&&last;
 		config.direction=DMA_MEM_TO_DEV;
 		if((r=dmaengine_slave_config(d->tx_channel,&config))!=0)goto out;
 		tx_sg=(dma_sg){.addr=0,.len=msg->len};
@@ -76,6 +78,8 @@ static int geni_i2c_gpi_one(geni_i2c*d,i2c_msg*msg,bool last){
 		rx->callback=geni_i2c_gpi_callback,rx->callback_param=d;
 	}else{
 		peripheral.op=I2C_WRITE,peripheral.multi_msg=false;
+		peripheral.lock_bus=d->shared&&first;
+		peripheral.unlock_bus=d->shared&&last;
 		config.direction=DMA_MEM_TO_DEV;
 		if((r=dmaengine_slave_config(d->tx_channel,&config))!=0)goto out;
 		tx_sg=(dma_sg){.addr=mapped,.len=msg->len};
@@ -121,10 +125,10 @@ out:
 
 static int geni_i2c_gpi_xfer(geni_i2c*d,i2c_msg*msgs,int count,int*done){
 	int r;
-	if(!sched_is_enabled()||!timer_is_initialized()||!irq_enabled())
+	if(!sched_can_block())
 		return EAGAIN;
 	for(int i=0;i<count;i++){
-		if((r=geni_i2c_gpi_one(d,&msgs[i],i+1==count))!=0)return r;
+		if((r=geni_i2c_gpi_one(d,&msgs[i],i==0,i+1==count))!=0)return r;
 		*done=i+1;
 	}
 	return 0;
@@ -147,8 +151,8 @@ static int geni_i2c_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 	if(!adapter||!(d=adapter->algo_data)||!done)return EINVAL;
 	*done=0;
 	if((r=geni_i2c_validate(msgs,count))!=0)return r;
-	geni_i2c_program_timing(d);
 	if(d->gpi_mode)return geni_i2c_gpi_xfer(d,msgs,count,done);
+	geni_i2c_program_timing(d);
 	return geni_i2c_fifo_xfer(d,msgs,count,done);
 }
 
@@ -225,9 +229,13 @@ static int geni_i2c_probe(device*dev){
 		.dev=dev,
 		.base=(uint8_t*)(uintptr_t)dev->res->base,
 	};
+	/* Downstream marks the I2C hub with a property instead of a compatible. */
+	if(d->desc==&geni_i2c_downstream&&geni_i2c_has_property(d,"qcom,i2c-hub"))d->desc=&geni_i2c_downstream_hub;
 	if((r=geni_se_resources_get(&d->se))!=0)return r;
 	if(d->desc->master_hub){
-		if(!(d->core_clock=clk_get(dev,"core"))){
+		d->core_clock=clk_get(dev,"core");
+		if(!d->core_clock&&d->desc==&geni_i2c_downstream_hub)d->core_clock=clk_get(dev,"core-clk");
+		if(!d->core_clock){
 			r=errno?:EPROBE_DEFER;
 			goto fail;
 		}
@@ -237,7 +245,12 @@ static int geni_i2c_probe(device*dev){
 	if((r=geni_se_resources_on(&d->se))!=0)goto fail;
 	d->resources_on=true;
 	if((r=geni_i2c_select_timing(d))!=0)goto fail;
-	geni_i2c_program_timing(d);
+	/*
+	 * Another execution environment drives this engine too; only GSI can
+	 * take its lock, and the timing then travels in each config element.
+	 */
+	d->shared=geni_i2c_has_property(d,"qcom,shared");
+	if(!d->shared)geni_i2c_program_timing(d);
 	proto=geni_se_read_proto(&d->se);
 	if(proto==GENI_SE_INVALID_PROTO){
 		/* Boot firmware left this engine empty; load the I2C image as Linux does. */
@@ -261,7 +274,11 @@ static int geni_i2c_probe(device*dev){
 	d->irq=irq,d->irq_type=type,d->irq_claimed=true;
 	force_gpi=geni_i2c_has_property(d,"qcom,enable-gsi-dma");
 	fifo_disabled=!!(geni_i2c_read(d,GENI_IF_DISABLE_RO)&FIFO_IF_DISABLE);
-	if((force_gpi||fifo_disabled)&&!d->desc->no_internal_dma){
+	if(d->shared&&d->desc->no_internal_dma){
+		r=ENOTSUP;
+		goto fail;
+	}
+	if((force_gpi||fifo_disabled||d->shared)&&!d->desc->no_internal_dma){
 		if((r=geni_i2c_setup_gpi(d))!=0)goto fail;
 	}else{
 		tx_depth=geni_se_get_tx_fifo_depth(&d->se);
@@ -286,8 +303,9 @@ static int geni_i2c_probe(device*dev){
 	d->adapter.retries=3,d->adapter.timeout_ms=GENI_I2C_TIMEOUT_MS;
 	if((r=i2c_add_adapter(&d->adapter))!=0)goto fail;
 	dev_info(
-		dev,"GENI I2C at 0x%"FMT_H64" (%u Hz, %s mode)",
-		dev->res->real,d->timing->bus_hz,d->gpi_mode?"GPI DMA":"FIFO/SE DMA"
+		dev,"GENI I2C i2c-%d at 0x%"FMT_H64" (%u Hz, %s mode%s)",
+		d->adapter.nr,dev->res->real,d->timing->bus_hz,d->gpi_mode?"GPI DMA":"FIFO/SE DMA",
+		d->shared?", shared":""
 	);
 	return 0;
 fail:

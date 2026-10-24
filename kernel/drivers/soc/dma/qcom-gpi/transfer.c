@@ -115,6 +115,10 @@ static unsigned gpi_build_spi(
 static unsigned gpi_build_i2c(gpi_channel*channel,gpi_desc*desc,const dma_sg*sg,unsigned sg_count,unsigned flags){
 	const gpi_i2c_config*i2c=channel->peripheral_config;
 	unsigned at=0;
+	if(i2c->lock_bus){
+		gpi_tre*tre=&desc->tres[at++];
+		tre->word[3]=gpi_le32(GPI_TRE_TYPE(GPI_TRE_LOCK)|GPI_TRE_CHAIN);
+	}
 	if(i2c->set_config){
 		gpi_tre*tre=&desc->tres[at++];
 		tre->word[0]=gpi_le32(
@@ -138,8 +142,16 @@ static unsigned gpi_build_i2c(gpi_channel*channel,gpi_desc*desc,const dma_sg*sg,
 		tre->word[2]=gpi_le32(i2c->rx_len&0xffffffU);
 		tre->word[3]=gpi_le32(GPI_TRE_TYPE(GPI_TRE_GO)|(i2c->multi_msg?GPI_TRE_LINK:GPI_TRE_CHAIN));
 	}
-	if(i2c->op==I2C_READ||!i2c->multi_msg)
+	if(i2c->op==I2C_READ||!i2c->multi_msg){
 		at=gpi_build_dma_tres(desc,at,sg,sg_count,true,flags);
+		if(i2c->unlock_bus&&at)
+			desc->tres[at-1U].word[3]=gpi_le32(gpi_le32(desc->tres[at-1U].word[3])|GPI_TRE_CHAIN);
+	}
+	/* The release completes the descriptor, after the data it follows. */
+	if(i2c->unlock_bus){
+		gpi_tre*tre=&desc->tres[at++];
+		tre->word[3]=gpi_le32(GPI_TRE_TYPE(GPI_TRE_UNLOCK)|GPI_TRE_IEOB);
+	}
 	return at;
 }
 
@@ -165,7 +177,8 @@ dma_async_tx_descriptor*gpi_prep_slave_sg(
 	}else if(channel->protocol==QCOM_GPI_I2C){
 		const gpi_i2c_config*i2c=channel->peripheral_config;
 		if(!i2c||channel->peripheral_size<sizeof(*i2c))return NULL;
-		prefix=(unsigned)!!i2c->set_config+(i2c->op==I2C_WRITE);
+		if((i2c->lock_bus||i2c->unlock_bus)&&direction!=DMA_MEM_TO_DEV)return NULL;
+		prefix=(unsigned)!!i2c->set_config+(i2c->op==I2C_WRITE)+!!i2c->lock_bus+!!i2c->unlock_bus;
 		if(i2c->op==I2C_WRITE&&i2c->multi_msg)data_tres=0;
 	}else if(channel->protocol!=QCOM_GPI_UART)return NULL;
 	maximum=prefix+data_tres;
