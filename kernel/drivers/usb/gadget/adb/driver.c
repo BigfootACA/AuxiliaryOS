@@ -14,6 +14,7 @@
 #include <kernel/mm/memory.h>
 #include <kernel/usb/usb-composite.h>
 #include <kernel/time/timer.h>
+#include <kernel/task/handoff.h>
 #include "adb.h"
 
 static uint32_t adb_checksum(const void *payload, size_t length)
@@ -124,8 +125,8 @@ int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 
 		if (!waited)
 			waited = timer_read_milliseconds();
-		r = wait_queue_wait_guarded_irqsave(&state->changed,
-						    &state->tx_lock, &flags);
+		r = sched_handoff_wait(&state->changed, &state->tx_lock,
+				       &flags, 0);
 		if (r) {
 			spinlock_unlock_irqrestore(&state->tx_lock, flags);
 			return r;

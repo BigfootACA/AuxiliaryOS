@@ -5,6 +5,7 @@
 #include <string.h>
 #include <kernel/core/log.h>
 #include <kernel/time/timer.h>
+#include <kernel/task/handoff.h>
 #include "adb.h"
 
 static adb_session *adb_find_session(adb_state *state, uint32_t local,
@@ -50,8 +51,8 @@ static int adb_session_wait(adb_session *s, uintn_t *flags)
 
 	if (s->stopped || !state->configured || state->transport_error)
 		return ESHUTDOWN;
-	return wait_queue_wait_guarded_irqsave(&state->changed, &state->tx_lock,
-					       flags);
+	/* A session waiting on the host must not hold up an OS handoff. */
+	return sched_handoff_wait(&state->changed, &state->tx_lock, flags, 0);
 }
 
 int adb_stream_read(adb_session *s, void *data, size_t capacity, size_t *used,
