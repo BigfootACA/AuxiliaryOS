@@ -35,6 +35,26 @@ static int qcom_initial_commit(qcom_icc_provider*qp){
 	return r;
 }
 
+/* A one-cell downstream provider names nodes by their binding-wide number; ENOENT marks one not modelled here. */
+static int qcom_icc_xlate(icc_provider*provider,const uint32_t*args,unsigned count,icc_endpoint*endpoint){
+	qcom_icc_provider*qp=provider?provider->data:NULL;
+	const qcom_icc_desc*desc=qp?qp->desc:NULL;
+	size_t low=0,high;
+	uint32_t node;
+	if(!desc||!desc->downstream_ids||provider->cells!=1||count!=1||!args)
+		return icc_provider_onecell_xlate(provider,args,count,endpoint);
+	high=desc->num_downstream_ids;
+	while(low<high){
+		size_t middle=low+(high-low)/2;
+		if(desc->downstream_ids[middle].id<args[0])low=middle+1;
+		else high=middle;
+	}
+	if(low>=desc->num_downstream_ids||desc->downstream_ids[low].id!=args[0])return ENOENT;
+	node=desc->downstream_ids[low].node;
+	if(node>=desc->num_nodes||!desc->nodes[node])return ENOENT;
+	return icc_provider_onecell_xlate(provider,&node,1,endpoint);
+}
+
 int qcom_icc_rpmh_probe(device*dev){
 	qcom_icc_provider*qp;
 	const qcom_icc_desc*desc;
@@ -54,7 +74,7 @@ int qcom_icc_rpmh_probe(device*dev){
 	if((r=qcom_qos_configure(qp))!=0)goto fail_voter;
 	qp->provider=(icc_provider){
 		.dev=dev,
-		.xlate=icc_provider_onecell_xlate,
+		.xlate=qcom_icc_xlate,
 		.set=qcom_provider_set,
 		.nodes=(void**)desc->nodes,
 		.num_nodes=desc->num_nodes,

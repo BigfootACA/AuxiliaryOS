@@ -17,7 +17,9 @@ static struct qcom_icc_node * const aggre2_noc_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_aggre2_noc = {
-	.nodes = aggre2_noc_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =aggre2_noc_nodes,
 	.num_nodes = ARRAY_SIZE(aggre2_noc_nodes),
 	.bcms = aggre2_noc_bcms,
 	.num_bcms = ARRAY_SIZE(aggre2_noc_bcms),
@@ -39,7 +41,9 @@ static struct qcom_icc_node * const clk_virt_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_clk_virt = {
-	.nodes = clk_virt_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =clk_virt_nodes,
 	.num_nodes = ARRAY_SIZE(clk_virt_nodes),
 	.bcms = clk_virt_bcms,
 	.num_bcms = ARRAY_SIZE(clk_virt_bcms),
@@ -88,7 +92,9 @@ static struct qcom_icc_node * const config_noc_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_config_noc = {
-	.nodes = config_noc_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =config_noc_nodes,
 	.num_nodes = ARRAY_SIZE(config_noc_nodes),
 	.bcms = config_noc_bcms,
 	.num_bcms = ARRAY_SIZE(config_noc_bcms),
@@ -117,7 +123,9 @@ static struct qcom_icc_node * const cnoc_main_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_cnoc_main = {
-	.nodes = cnoc_main_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =cnoc_main_nodes,
 	.num_nodes = ARRAY_SIZE(cnoc_main_nodes),
 	.bcms = cnoc_main_bcms,
 	.num_bcms = ARRAY_SIZE(cnoc_main_bcms),
@@ -150,7 +158,9 @@ static struct qcom_icc_node * const gem_noc_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_gem_noc = {
-	.nodes = gem_noc_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =gem_noc_nodes,
 	.num_nodes = ARRAY_SIZE(gem_noc_nodes),
 	.bcms = gem_noc_bcms,
 	.num_bcms = ARRAY_SIZE(gem_noc_bcms),
@@ -162,7 +172,9 @@ static struct qcom_icc_node * const lpass_ag_noc_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_lpass_ag_noc = {
-	.nodes = lpass_ag_noc_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =lpass_ag_noc_nodes,
 	.num_nodes = ARRAY_SIZE(lpass_ag_noc_nodes),
 };
 
@@ -176,7 +188,9 @@ static struct qcom_icc_node * const lpass_lpiaon_noc_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_lpass_lpiaon_noc = {
-	.nodes = lpass_lpiaon_noc_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =lpass_lpiaon_noc_nodes,
 	.num_nodes = ARRAY_SIZE(lpass_lpiaon_noc_nodes),
 	.bcms = lpass_lpiaon_noc_bcms,
 	.num_bcms = ARRAY_SIZE(lpass_lpiaon_noc_bcms),
@@ -188,7 +202,9 @@ static struct qcom_icc_node * const lpass_lpicx_noc_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_lpass_lpicx_noc = {
-	.nodes = lpass_lpicx_noc_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =lpass_lpicx_noc_nodes,
 	.num_nodes = ARRAY_SIZE(lpass_lpicx_noc_nodes),
 };
 
@@ -203,7 +219,9 @@ static struct qcom_icc_node * const mc_virt_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_mc_virt = {
-	.nodes = mc_virt_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =mc_virt_nodes,
 	.num_nodes = ARRAY_SIZE(mc_virt_nodes),
 	.bcms = mc_virt_bcms,
 	.num_bcms = ARRAY_SIZE(mc_virt_bcms),
@@ -232,7 +250,9 @@ static struct qcom_icc_node * const mmss_noc_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_mmss_noc = {
-	.nodes = mmss_noc_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =mmss_noc_nodes,
 	.num_nodes = ARRAY_SIZE(mmss_noc_nodes),
 	.bcms = mmss_noc_bcms,
 	.num_bcms = ARRAY_SIZE(mmss_noc_bcms),
@@ -248,7 +268,9 @@ static struct qcom_icc_node * const nsp_noc_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_nsp_noc = {
-	.nodes = nsp_noc_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =nsp_noc_nodes,
 	.num_nodes = ARRAY_SIZE(nsp_noc_nodes),
 	.bcms = nsp_noc_bcms,
 	.num_bcms = ARRAY_SIZE(nsp_noc_bcms),
@@ -266,7 +288,9 @@ static struct qcom_icc_node * const pcie_anoc_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_pcie_anoc = {
-	.nodes = pcie_anoc_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =pcie_anoc_nodes,
 	.num_nodes = ARRAY_SIZE(pcie_anoc_nodes),
 	.bcms = pcie_anoc_bcms,
 	.num_bcms = ARRAY_SIZE(pcie_anoc_bcms),
@@ -285,7 +309,9 @@ static struct qcom_icc_node * const system_noc_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_system_noc = {
-	.nodes = system_noc_nodes,
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
+	.nodes =system_noc_nodes,
 	.num_nodes = ARRAY_SIZE(system_noc_nodes),
 	.bcms = system_noc_bcms,
 	.num_bcms = ARRAY_SIZE(system_noc_bcms),
@@ -306,6 +332,20 @@ static of_match qnoc_of_match[] = {
 	{"qcom,sm8750-nsp-noc",&sm8750_nsp_noc},
 	{"qcom,sm8750-pcie-anoc",&sm8750_pcie_anoc},
 	{"qcom,sm8750-system-noc",&sm8750_system_noc},
+	{"qcom,sun-aggre1_noc",&sm8750_aggre1_noc},
+	{"qcom,sun-aggre2_noc",&sm8750_aggre2_noc},
+	{"qcom,sun-clk_virt",&sm8750_clk_virt},
+	{"qcom,sun-cnoc_cfg",&sm8750_config_noc},
+	{"qcom,sun-cnoc_main",&sm8750_cnoc_main},
+	{"qcom,sun-gem_noc",&sm8750_gem_noc},
+	{"qcom,sun-lpass_ag_noc",&sm8750_lpass_ag_noc},
+	{"qcom,sun-lpass_lpiaon_noc",&sm8750_lpass_lpiaon_noc},
+	{"qcom,sun-lpass_lpicx_noc",&sm8750_lpass_lpicx_noc},
+	{"qcom,sun-mc_virt",&sm8750_mc_virt},
+	{"qcom,sun-mmss_noc",&sm8750_mmss_noc},
+	{"qcom,sun-nsp_noc",&sm8750_nsp_noc},
+	{"qcom,sun-pcie_anoc",&sm8750_pcie_anoc},
+	{"qcom,sun-system_noc",&sm8750_system_noc},
 	{}
 };
 

@@ -2,6 +2,7 @@
 #define KERNEL_DRIVERS_SOC_INTERCONNECT_QCOM_SM8750_DATA_BCM_AND_AGGRE1_DATA_H
 
 #include "topology-and-ingress-nodes.h"
+#include "downstream-ids.h"
 
 static struct qcom_icc_node qhs_tlmm = {
 	.name = "qhs_tlmm",
@@ -426,6 +427,8 @@ static struct qcom_icc_node * const aggre1_noc_nodes[] = {
 };
 
 static const struct qcom_icc_desc sm8750_aggre1_noc = {
+	.downstream_ids = sm8750_downstream_ids,
+	.num_downstream_ids = ARRAY_SIZE(sm8750_downstream_ids),
 	.nodes = aggre1_noc_nodes,
 	.num_nodes = ARRAY_SIZE(aggre1_noc_nodes),
 };

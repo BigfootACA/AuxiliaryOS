@@ -99,7 +99,15 @@ struct qcom_icc_bcm{
 	qcom_icc_node*nodes[];
 };
 
+typedef struct qcom_icc_id_map{
+	uint16_t id;
+	uint16_t node;
+}qcom_icc_id_map;
+
 typedef struct qcom_icc_desc{
+	/* Downstream one-cell node numbers, sorted, for providers bound that way. */
+	const qcom_icc_id_map*downstream_ids;
+	size_t num_downstream_ids;
 	const regmap_config*config;
 	qcom_icc_node*const*nodes;
 	size_t num_nodes;

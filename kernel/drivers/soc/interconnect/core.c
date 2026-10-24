@@ -29,6 +29,8 @@ struct icc_path{
 	uint32_t peak;
 	mutex lock;
 	bool active;
+	/* An endpoint whose provider no driver binds: no vote is ever made. */
+	bool unmanaged;
 };
 
 static spinlock icc_lock=spinlock_initiator;
@@ -142,6 +144,12 @@ static int icc_resolve_endpoint(const of_phandle_args*args,icc_endpoint*endpoint
 	return r;
 }
 
+/* An enabled provider node no driver matches will never register, so waiting for it is waiting forever. */
+static bool icc_provider_unbound(const of_phandle_args*args){
+	fdt tree=of_node_get_fdt((of_node*)&args->node);
+	return tree&&fdt_is_enabled(tree,args->node.node)&&!driver_find_by_node(tree,args->node.node,NULL);
+}
+
 static icc_path*icc_get_internal(device*consumer,const char*name,unsigned requested_index,bool optional){
 	of_phandle_args source;
 	of_phandle_args destination;
@@ -180,11 +188,23 @@ static icc_path*icc_get_internal(device*consumer,const char*name,unsigned reques
 	if(unlikely(!(path=zalloc(sizeof(*path)))))EPRET(ENOMEM);
 	path->consumer=consumer;
 	mutex_init(&path->lock,"icc-path");
-	if((r=icc_resolve_endpoint(&source,&path->source))!=0)goto fail;
-	if((r=icc_resolve_endpoint(&destination,&path->destination))!=0)goto fail;
-	path->active=true;
-	return path;
-	fail:
+	r=icc_resolve_endpoint(&source,&path->source);
+	if(!r)r=icc_resolve_endpoint(&destination,&path->destination);
+	if(!r){
+		path->active=true;
+		return path;
+	}
+	if((r==EPROBE_DEFER&&(icc_provider_unbound(&source)||icc_provider_unbound(&destination)))||r==ENOENT){
+		dev_warn(
+			consumer,"interconnect path %d %s, bandwidth stays as firmware set it",
+			index,r==ENOENT?"names a node its provider does not model":"has no provider driver"
+		);
+		icc_put_provider(path->source.provider);
+		path->source.provider=NULL;
+		path->unmanaged=true;
+		path->active=true;
+		return path;
+	}
 	icc_put_provider(path->source.provider);
 	free(path);
 	EPRET(r);
@@ -205,6 +225,11 @@ icc_path*icc_get_optional(device*consumer,const char*name){
 int icc_set_bw(icc_path*path,uint32_t average,uint32_t peak){
 	icc_provider*provider;
 	int r;
+	if(path&&path->active&&path->unmanaged){
+		path->average=average;
+		path->peak=peak;
+		return 0;
+	}
 	if(unlikely(!path||!path->active||!path->source.provider||!path->destination.provider))RET(EINVAL);
 	if((r=mutex_lock(&path->lock))!=0)return r;
 	provider=path->source.provider;
