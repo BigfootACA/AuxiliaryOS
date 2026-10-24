@@ -22,6 +22,27 @@ bool gpi_block_number(const void*fdt,int node,size_t*block){
 	}
 }
 
+/*
+ * The QUP block and serial engine a dmas entry names. Upstream specifiers
+ * hold channel, engine and protocol; downstream appends a TRE count and
+ * flags, the engine still second.
+ */
+bool gpi_dma_engine(const void*fdt,const uint32_t*dmas,int length,size_t*block,uint32_t*engine){
+	uint64_t cells;
+	int provider;
+	if(!dmas||length<(int)(4*sizeof(uint32_t)))return false;
+	provider=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(dmas[0]));
+	if(provider<0||acpi_dt_get_integer(fdt,provider,"#dma-cells",&cells)||cells<3||length<(int)((cells+1)*sizeof(uint32_t)))return false;
+	if(!gpi_block_number(fdt,provider,block)||!*block)return false;
+	*engine=fdt32_to_cpu(dmas[2]);
+	return true;
+}
+
+/* Upstream names, else the downstream binding's. */
+static int gpi_get_integer(const void*fdt,int node,const char*name,const char*downstream,uint64_t*value){
+	return acpi_dt_get_integer(fdt,node,name,value)&&acpi_dt_get_integer(fdt,node,downstream,value)?ENOENT:0;
+}
+
 static void gpi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	aml_bytes device,resources;
 	uint64_t base,size,channels,mask;
@@ -30,7 +51,8 @@ static void gpi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	const void*fdt=context->fdt;
 	if(!gpi_block_number(fdt,node,&block)||acpi_dt_get_reg(fdt,node,0,&base,&size))return;
 	if(
-		acpi_dt_get_integer(fdt,node,"dma-channels",&channels)||acpi_dt_get_integer(fdt,node,"dma-channel-mask",&mask)||
+		gpi_get_integer(fdt,node,"dma-channels","qcom,max-num-gpii",&channels)||
+		gpi_get_integer(fdt,node,"dma-channel-mask","qcom,gpii-mask",&mask)||
 		!channels||channels>GPI_MAX_INTERFACES||!mask||mask>=(1ULL<<channels)||
 		acpi_dt_interrupt_count(fdt,node)!=channels||size<GPI_GSI_OFFSET+GPI_GSI_SIZE
 	){

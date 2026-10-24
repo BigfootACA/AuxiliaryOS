@@ -64,10 +64,18 @@ static uint64_t level_id(uint64_t parameter){
 	return parameter&LPI_PSCI_EXTENDED_FORMAT?0:parameter&LPI_PSCI_POWER_LEVEL_MASK;
 }
 
-static bool deepest_parameter(const void*fdt,int domain,uint64_t*parameter){
+/* A domain's idle states; a vendor tree gives a core's own as the CPU node's cpu-idle-states instead. */
+static const uint32_t*domain_states(const void*fdt,int domain,int cpu,int*length){
+	const uint32_t*states;
+	if(domain<0)return NULL;
+	states=fdt_getprop(fdt,domain,"domain-idle-states",length);
+	if(!states&&cpu>=0&&domain==power_domain(fdt,cpu,"psci"))states=fdt_getprop(fdt,cpu,"cpu-idle-states",length);
+	return states;
+}
+
+static bool deepest_parameter(const void*fdt,int domain,int cpu,uint64_t*parameter){
 	int length;
-	if(domain<0)return false;
-	const uint32_t*states=fdt_getprop(fdt,domain,"domain-idle-states",&length);
+	const uint32_t*states=domain_states(fdt,domain,cpu,&length);
 	if(!states)return false;
 	length/=(int)sizeof(uint32_t);
 	if(length>LPI_MAX_STATES)length=LPI_MAX_STATES;
@@ -78,7 +86,7 @@ static bool deepest_parameter(const void*fdt,int domain,uint64_t*parameter){
 	return false;
 }
 
-static bool add_object(aml_bytes*body,acpi_dt_context*context,int domain,int child,uint32_t level,const char*lpr){
+static bool add_object(aml_bytes*body,acpi_dt_context*context,int cpu,int domain,int child,uint32_t level,const char*lpr){
 	aml_bytes list,object;
 	uint64_t parameter,child_parameter=0;
 	int length;
@@ -86,12 +94,11 @@ static bool add_object(aml_bytes*body,acpi_dt_context*context,int domain,int chi
 	bool processor=level==DSDT_LPI_LEVEL_PROCESSOR;
 	char name[LPI_NAME_MAX];
 	const void*fdt=context->fdt;
-	if(domain<0)return false;
-	const uint32_t*states=fdt_getprop(fdt,domain,"domain-idle-states",&length);
+	const uint32_t*states=domain_states(fdt,domain,cpu,&length);
 	if(!states)return false;
 	length/=(int)sizeof(uint32_t);
 	if(length>LPI_MAX_STATES)length=LPI_MAX_STATES;
-	if(!processor&&!deepest_parameter(fdt,child,&child_parameter)){
+	if(!processor&&!deepest_parameter(fdt,child,cpu,&child_parameter)){
 		acpi_dt_warn("%s has no child state to extend; no _LPI",fdt_get_name(fdt,domain,NULL));
 		return false;
 	}
@@ -134,7 +141,7 @@ static bool add_object(aml_bytes*body,acpi_dt_context*context,int domain,int chi
 		aml_bytes_free(&list);
 		return false;
 	}
-	if(processor||!deepest_parameter(fdt,domain,&parameter))parameter=0;
+	if(processor||!deepest_parameter(fdt,domain,cpu,&parameter))parameter=0;
 	aml_bytes_init(&object);
 	aml_gen_integer(&object,LPI_REVISION);
 	aml_gen_integer(&object,level_id(parameter));
@@ -151,7 +158,7 @@ static bool add_object(aml_bytes*body,acpi_dt_context*context,int domain,int chi
 bool dsdt_add_processor_lpi(aml_bytes*body,acpi_dt_context*context,int cpu,size_t cluster,size_t seat){
 	char lpr[LPI_NAME_MAX];
 	snprintf(lpr,sizeof(lpr),"KryoCluster%uCore%u",(unsigned)cluster,(unsigned)seat);
-	return add_object(body,context,power_domain(context->fdt,cpu,"psci"),-FDT_ERR_NOTFOUND,DSDT_LPI_LEVEL_PROCESSOR,lpr);
+	return add_object(body,context,cpu,power_domain(context->fdt,cpu,"psci"),-FDT_ERR_NOTFOUND,DSDT_LPI_LEVEL_PROCESSOR,lpr);
 }
 
 bool dsdt_add_container_lpi(aml_bytes*body,acpi_dt_context*context,int cpu,uint32_t level,size_t cluster){
@@ -163,5 +170,5 @@ bool dsdt_add_container_lpi(aml_bytes*body,acpi_dt_context*context,int cpu,uint3
 	}
 	if(level==DSDT_LPI_LEVEL_SYSTEM)snprintf(lpr,sizeof(lpr),"platform");
 	else snprintf(lpr,sizeof(lpr),"L3Cluster%u",(unsigned)cluster);
-	return add_object(body,context,domain,child,level,lpr);
+	return add_object(body,context,cpu,domain,child,level,lpr);
 }

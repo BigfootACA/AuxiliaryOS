@@ -9,6 +9,7 @@
 #define TAG "acpi-dt"
 #include"acpi-dt.h"
 #include"../description-private.h"
+#include<kernel/core/driver.h>
 #include<kernel/core/kexec.h>
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
@@ -112,6 +113,13 @@ static int system_cache(void*context,uint64_t*bytes,unsigned*ways){
 	return qcom_llcc_system_cache(bytes,ways);
 }
 
+/* The driver bound to the node found nothing there; see driver_call_probe(). */
+static bool node_absent(void*context,int node){
+	device*dev=device_find_by_node(fdt_virt_address,node);
+	(void)context;
+	return dev&&dev->absent;
+}
+
 static int pcie_bridges(void*context,acpi_dt_pcie_root*bridges,size_t capacity,size_t*count){
 	pci_root_description roots[ACPI_PCIE_MAX];
 	size_t total;
@@ -175,7 +183,7 @@ static uint32_t timer_flags(uint32_t flags){
 /* A wake-up timer for CPUs whose own timer stops in deep idle. */
 static int describe_timer_blocks(const void*fdt,acpi_description_builder*builder){
 	uint32_t index=0;
-	for(int node=acpi_dt_find_compatible(fdt,"arm,armv7-timer-mem");node>=0;node=fdt_node_offset_by_compatible(fdt,node,"arm,armv7-timer-mem")){
+	for(int node=acpi_dt_find_compatible(fdt,"arm,armv7-timer-mem");node>=0;node=acpi_dt_next_compatible(fdt,node,"arm,armv7-timer-mem")){
 		acpi_object_description object={.kind=ACPI_OBJECT_TIMER_BLOCK,.uid=index};
 		int frame;
 		if(!acpi_dt_is_enabled(fdt,node)||acpi_dt_get_reg(fdt,node,0,&object.timer_block.control,NULL))continue;
@@ -279,6 +287,7 @@ static int collect(const acpi_description_context*description,acpi_description_b
 		.reserve_page=reserve_page,
 		.pcie_bridges=pcie_bridges,
 		.system_cache=system_cache,
+		.absent=node_absent,
 	};
 	acpi_dt_context context;
 	if(description->view!=ACPI_RESOURCE_VIEW_PHYSICAL||!fdt_virt_address)return 0;

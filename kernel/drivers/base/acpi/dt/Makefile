@@ -1,6 +1,7 @@
 # Driver callbacks share one signature; most use only part of it.
 target-flags-kernel-drivers-base-acpi-dt += -Wno-unused-parameter
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/fdt.c.o
+target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/downstream.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/namespace.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/topology.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/dispatch.c.o

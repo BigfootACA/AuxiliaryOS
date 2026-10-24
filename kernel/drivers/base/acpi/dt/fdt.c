@@ -29,14 +29,41 @@ static struct{
 	int*parent;
 	const char**compatible;
 	int*compatible_length;
+	/* Lists extended with the upstream compatibles a vendor tree implies, freed with the index. */
+	char**extended;
 }index_cache;
 
+#define DT_INDEX_MAX_ALIASES 4
+
 void acpi_dt_index_release(void){
+	if(index_cache.extended)for(size_t slot=0;slot<index_cache.count;slot++)free(index_cache.extended[slot]);
 	free(index_cache.node);
 	free(index_cache.parent);
 	free(index_cache.compatible);
 	free(index_cache.compatible_length);
+	free(index_cache.extended);
 	memset(&index_cache,0,sizeof(index_cache));
+}
+
+/* The node's own list followed by the upstream compatibles it stands for. */
+static void index_extend(const void*fdt,int node,size_t slot){
+	const char*upstream[DT_INDEX_MAX_ALIASES];
+	const char*list=index_cache.compatible[slot];
+	int length=index_cache.compatible_length[slot];
+	size_t count=acpi_dt_downstream_aliases(fdt,node,list,length,upstream,ARRAY_SIZE(upstream)),size=(size_t)length;
+	char*extended;
+	if(!count)return;
+	for(size_t i=0;i<count;i++)size+=strlen(upstream[i])+1;
+	if(!(extended=malloc(size)))return;
+	memcpy(extended,list,(size_t)length);
+	size=(size_t)length;
+	for(size_t i=0;i<count;i++){
+		memcpy(extended+size,upstream[i],strlen(upstream[i])+1);
+		size+=strlen(upstream[i])+1;
+	}
+	index_cache.extended[slot]=extended;
+	index_cache.compatible[slot]=extended;
+	index_cache.compatible_length[slot]=(int)size;
 }
 
 int acpi_dt_index_build(const void*fdt){
@@ -49,7 +76,8 @@ int acpi_dt_index_build(const void*fdt){
 	index_cache.parent=calloc(nodes?nodes:1,sizeof(int));
 	index_cache.compatible=calloc(nodes?nodes:1,sizeof(char*));
 	index_cache.compatible_length=calloc(nodes?nodes:1,sizeof(int));
-	if(!index_cache.node||!index_cache.parent||!index_cache.compatible||!index_cache.compatible_length){
+	index_cache.extended=calloc(nodes?nodes:1,sizeof(char*));
+	if(!index_cache.node||!index_cache.parent||!index_cache.compatible||!index_cache.compatible_length||!index_cache.extended){
 		acpi_dt_index_release();
 		return ENOMEM;
 	}
@@ -70,6 +98,7 @@ int acpi_dt_index_build(const void*fdt){
 		index_cache.parent[slot]=depth>0?ancestors[depth-1]:-1;
 		index_cache.compatible[slot]=list;
 		index_cache.compatible_length[slot]=length;
+		if(list)index_extend(fdt,node,slot);
 	}
 	index_cache.fdt=fdt;
 	return 0;
@@ -131,6 +160,36 @@ int acpi_dt_find_compatible(const void*fdt,const char*compatible){
 	return fdt_node_offset_by_compatible(fdt,-1,compatible);
 }
 
+/*
+ * One <phandle pin flags> GPIO by its upstream name, then as Linux's gpiod
+ * lookup also takes it (name-gpio for name-gpios), then by a vendor
+ * binding's name for the same line; NULL when none holds exactly one.
+ */
+const uint32_t*acpi_dt_gpio_cells(const void*fdt,int node,const char*name,const char*vendor){
+	char singular[64];
+	size_t length=strlen(name);
+	const char*names[3]={name,NULL,vendor};
+	int size;
+	if(length>5&&length<sizeof(singular)&&!strcmp(name+length-5,"gpios")){
+		memcpy(singular,name,length-1);
+		singular[length-1]=0;
+		names[1]=singular;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(names);i++){
+		const uint32_t*cells=names[i]?fdt_getprop(fdt,node,names[i],&size):NULL;
+		if(cells&&size==(int)(3*sizeof(uint32_t)))return cells;
+	}
+	return NULL;
+}
+
+/* The next node after @after (-1 to start) compatible with @compatible, upstream compatibles lent included. */
+int acpi_dt_next_compatible(const void*fdt,int after,const char*compatible){
+	if(index_cache.fdt!=fdt)return fdt_node_offset_by_compatible(fdt,after,compatible);
+	for(int node=fdt_next_node(fdt,after,NULL);node>=0;node=fdt_next_node(fdt,node,NULL))
+		if(acpi_dt_is_compatible(fdt,node,compatible))return node;
+	return -FDT_ERR_NOTFOUND;
+}
+
 bool acpi_dt_compatible_contains(const void*fdt,int node,const char*fragment){
 	int length;
 	const char*list=acpi_dt_compatible(fdt,node,&length);
@@ -184,6 +243,7 @@ int acpi_dt_get_reg(const void*fdt,int node,size_t index,uint64_t*base,uint64_t*
 	*base=acpi_dt_read_cells(reg+offset,address_cells);
 	if(size)*size=size_cells>0?acpi_dt_read_cells(reg+offset+address_cells,size_cells):0;
 	for(int bus=parent;bus>0;bus=acpi_dt_parent(fdt,bus))if(!translate_across(fdt,bus,base))break;
+	acpi_dt_downstream_reg(fdt,node,index,base,size);
 	return 0;
 }
 
@@ -330,7 +390,7 @@ bool acpi_dt_is_enabled(const void*fdt,int node){
 
 int acpi_dt_get_integer(const void*fdt,int node,const char*name,uint64_t*value){
 	int length;
-	const uint32_t*property=fdt_getprop(fdt,node,name,&length);
+	const uint32_t*property=acpi_dt_getprop(fdt,node,name,&length);
 	if(!property)return ENOENT;
 	if(length==sizeof(uint32_t))*value=fdt32_to_cpu(*property);
 	else if(length==sizeof(uint64_t))*value=acpi_dt_read_cells(property,2);

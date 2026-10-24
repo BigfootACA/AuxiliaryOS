@@ -15,6 +15,7 @@
 #define IORT_SMMU_INTERRUPT_EDGE 1
 #define IORT_MAX_NAMED 64
 #define IORT_MAX_MASK_EXPANSION 64
+#define IORT_MAX_SOURCES 8
 #define IORT_DEFAULT_ADDRESS_BITS 48
 #define IORT_IOMMU_MAP_CELLS 4
 #define IORT_HEADER 36U
@@ -89,8 +90,8 @@ typedef struct __attribute__((packed)) iort_smmu{
 }iort_smmu;
 
 typedef struct iort_named{
-	int node;
-	int extra;
+	int sources[IORT_MAX_SOURCES];
+	size_t source_count;
 	const char*path;
 	uint32_t mappings;
 	uint32_t mapping_offset;
@@ -152,33 +153,33 @@ static uint32_t align4(uint32_t value){
 
 static void find_named_components(iort_layout*layout,const acpi_namespace*namespace){
 	for(size_t i=0;i<namespace->count&&layout->named_count<IORT_MAX_NAMED;i++){
-		int node=namespace->entries[i].node,cursor=0,smmu;
+		int node=namespace->entries[i].node,sources[IORT_MAX_SOURCES];
 		const char*path=namespace->entries[i].path;
 		uint32_t stream,mask,count=0;
-		if(!fdt_getprop(layout->fdt,node,"iommus",NULL)||acpi_dt_compatible_contains(layout->fdt,node,"gpi-dma"))continue;
-		while(next_iommu(layout,node,&cursor,&smmu,&stream,&mask))count+=mappings_for_mask(mask);
+		size_t source_count,other;
+		iort_named*named=NULL;
+		if(acpi_dt_compatible_contains(layout->fdt,node,"gpi-dma"))continue;
+		source_count=acpi_dt_iommu_sources(layout->fdt,node,sources,IORT_MAX_SOURCES);
+		for(size_t source=0;source<source_count;source++){
+			int cursor=0,smmu;
+			while(next_iommu(layout,sources[source],&cursor,&smmu,&stream,&mask))count+=mappings_for_mask(mask);
+		}
 		if(!count)continue;
 		/* A second tree node published under the same name joins the first. */
-		size_t other;
-		iort_named*named=NULL;
 		for(other=0;other<layout->named_count;other++){
 			named=layout->named+other;
-			if(named->node>=0&&named->extra<0&&!strcmp(named->path,path))break;
+			if(named->source_count&&!strcmp(named->path,path))break;
 		}
-		if(other<layout->named_count){
-			named->extra=node;
-			named->mappings+=count;
-			named->length=named->mapping_offset+named->mappings*(uint32_t)sizeof(iort_mapping);
-			continue;
+		if(other==layout->named_count){
+			named=layout->named+layout->named_count++;
+			memset(named,0,sizeof(*named));
+			named->path=path;
+			named->coherent=acpi_dt_is_coherent(layout->fdt,node);
+			named->mapping_offset=align4((uint32_t)(sizeof(iort_named_component)+strlen(path)+1));
 		}
-		named=layout->named+layout->named_count++;
-		memset(named,0,sizeof(*named));
-		named->node=node;
-		named->extra=-1;
-		named->path=path;
-		named->coherent=acpi_dt_is_coherent(layout->fdt,node);
-		named->mappings=count;
-		named->mapping_offset=align4((uint32_t)(sizeof(iort_named_component)+strlen(path)+1));
+		for(size_t source=0;source<source_count&&named->source_count<IORT_MAX_SOURCES;source++)
+			named->sources[named->source_count++]=sources[source];
+		named->mappings+=count;
 		named->length=named->mapping_offset+named->mappings*(uint32_t)sizeof(iort_mapping);
 	}
 	for(size_t i=0;i<layout->smmus->unmapped_count&&i<ACPI_SMMU_UNMAPPED_MAX&&layout->named_count<IORT_MAX_NAMED;i++){
@@ -186,8 +187,6 @@ static void find_named_components(iort_layout*layout,const acpi_namespace*namesp
 		if(!path)continue;
 		iort_named*named=layout->named+layout->named_count++;
 		memset(named,0,sizeof(*named));
-		named->node=-1;
-		named->extra=-1;
 		named->path=path;
 		named->mapping_offset=align4((uint32_t)(sizeof(iort_named_component)+strlen(path)+1));
 		named->length=named->mapping_offset;
@@ -246,7 +245,7 @@ static void write_named(const iort_layout*layout,const iort_named*named,uint8_t*
 	iort_named_component*out=(iort_named_component*)node;
 	iort_mapping*mapping=(iort_mapping*)(node+named->mapping_offset);
 	uint32_t stream,mask,written=0;
-	int cursor=0,smmu,source=named->node;
+	int cursor,smmu;
 	out->node.type=IORT_NODE_NAMED_COMPONENT;
 	out->node.length=(uint16_t)named->length;
 	out->node.mappings=named->mappings;
@@ -255,17 +254,10 @@ static void write_named(const iort_layout*layout,const iort_named*named,uint8_t*
 	out->memory.flags=IORT_MEMORY_FLAG_CCA;
 	out->address_bits=IORT_DEFAULT_ADDRESS_BITS;
 	memcpy(out+1,named->path,strlen(named->path)+1);
-	for(;;){
-		if(!next_iommu(layout,source,&cursor,&smmu,&stream,&mask)){
-			if(source==named->extra||named->extra<0)break;
-			source=named->extra;
-			cursor=0;
-			continue;
-		}
-		if(written>=named->mappings)break;
-		/* Without a single mapping the OS finds no parent for the device. */
-		written+=add_stream(mapping+written,written,stream,mask,layout->smmu_offset[smmu],IORT_ID_SINGLE_MAPPING);
-	}
+	for(size_t source=0;source<named->source_count;source++)
+		for(cursor=0;written<named->mappings&&next_iommu(layout,named->sources[source],&cursor,&smmu,&stream,&mask);)
+			/* Without a single mapping the OS finds no parent for the device. */
+			written+=add_stream(mapping+written,written,stream,mask,layout->smmu_offset[smmu],IORT_ID_SINGLE_MAPPING);
 }
 
 static void write_root_complex(const iort_layout*layout,const acpi_dt_pcie_bridge*bridge,uint32_t length,uint32_t count,uint8_t*node){

@@ -64,6 +64,13 @@ extern bool acpi_dt_is_coherent(const void*fdt,int node);
 extern bool acpi_dt_is_compatible(const void*fdt,int node,const char*compatible);
 extern const char*acpi_dt_compatible(const void*fdt,int node,int*length);
 extern int acpi_dt_find_compatible(const void*fdt,const char*compatible);
+extern int acpi_dt_next_compatible(const void*fdt,int after,const char*compatible);
+extern const uint32_t*acpi_dt_gpio_cells(const void*fdt,int node,const char*name,const char*vendor);
+extern const void*acpi_dt_getprop(const void*fdt,int node,const char*name,int*length);
+extern size_t acpi_dt_downstream_aliases(const void*fdt,int node,const char*list,int length,const char**upstream,size_t max);
+extern size_t acpi_dt_iommu_sources(const void*fdt,int node,int*sources,size_t max);
+extern const char*acpi_dt_property_name(const void*fdt,int node,const char*name);
+extern void acpi_dt_downstream_reg(const void*fdt,int node,size_t index,uint64_t*base,uint64_t*size);
 extern int acpi_dt_get_integer(const void*fdt,int node,const char*name,uint64_t*value);
 extern int acpi_dt_node_by_alias(const void*fdt,const char*alias);
 extern int acpi_dt_stdout_node(const void*fdt,const char**options);
@@ -255,6 +262,8 @@ typedef struct acpi_dt_services{
 	int(*pcie_bridges)(void*context,acpi_dt_pcie_root*bridges,size_t capacity,size_t*count);
 	/* The system level cache all clusters share. */
 	int(*system_cache)(void*context,uint64_t*bytes,unsigned*ways);
+	/* Whether the running system found a node's hardware not fitted, as a shared vendor tree lists such. */
+	bool(*absent)(void*context,int node);
 	void*context;
 }acpi_dt_services;
 
@@ -319,7 +328,18 @@ extern bool dsdt_add_processor_lpi(aml_bytes*body,acpi_dt_context*context,int cp
 extern bool dsdt_add_container_lpi(aml_bytes*body,acpi_dt_context*context,int cpu,uint32_t level,size_t cluster);
 extern void dsdt_add_tree_path(aml_bytes*device,const void*fdt,int node);
 extern bool dsdt_add_supply_ready(aml_bytes*device,const void*fdt,int node,const char*const*supplies,size_t count);
+
+/* An RPMh rail a regulator node votes on: its PMIC's letter, kind (smps, ldo, bob) and number. */
+typedef struct dsdt_rpmh_rail_id{
+	char pmic;
+	const char*kind;
+	uint32_t index;
+}dsdt_rpmh_rail_id;
+
+extern bool dsdt_rpmh_rail(const void*fdt,int regulator,dsdt_rpmh_rail_id*rail);
+extern bool dsdt_rpmh_initial_mode(const void*fdt,int regulator,uint64_t*mode);
 extern bool gpi_block_number(const void*fdt,int node,size_t*block);
+extern bool gpi_dma_engine(const void*fdt,const uint32_t*dmas,int length,size_t*block,uint32_t*engine);
 extern void dsdt_add_coherency(aml_bytes*device,const void*fdt,int node);
 extern void dsdt_add_dependency(aml_bytes*device,const char*path);
 extern void dsdt_add_dependencies(aml_bytes*device,const char*const*paths,size_t count);
