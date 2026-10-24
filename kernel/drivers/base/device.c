@@ -28,6 +28,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/time/timer.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/device-handoff.h>
 #include<kernel/power/power_domain.h>
@@ -467,7 +468,66 @@ spinlock_lock_func(
 	(fdt,node),&devs_lock,fdt&&node>=0,PSETERR(EINVAL)
 )
 
+static bool probe_with_parents(device*dev);
+
+static void probe_suppliers(device*dev,unsigned depth);
+
+/* A provider may register what it provides through a child device of its own without a node, as PSCI does its domains. */
+static void probe_provider_children(device*provider,unsigned depth){
+	device*pending[8];
+	size_t count=0;
+	spinlock_lock(&provider->lock);
+	for(list_ext*entry=list_first_ext(provider->children);entry&&count<ARRAY_SIZE(pending);entry=list_next_ext(entry)){
+		device*child=entry->data;
+		if(child&&child->driver&&!child->of.fdt&&(child->status==DEVICE_STOPPED||child->status==DEVICE_DEFERRED))
+			pending[count++]=child;
+	}
+	spinlock_unlock(&provider->lock);
+	for(size_t i=0;i<count;i++){
+		probe_suppliers(pending[i],depth+1);
+		(void)probe_with_parents(pending[i]);
+	}
+}
+
+static void probe_supplier_list(device*dev,unsigned depth,const char*list,const char*cells_name,bool clocks_only){
+	const fdt32_t*cells;
+	fdt tree;
+	int length;
+	if(!(tree=of_node_get_fdt(&dev->of))||!(cells=fdt_getprop(tree,dev->of.node,list,&length)))return;
+	for(int index=0;index<length/(int)sizeof(*cells);){
+		const fdt32_t*count;
+		device*provider;
+		int node;
+		if(of_find_node_offset_by_phandle(tree,fdt32_to_cpu(cells[index]),&node))return;
+		count=fdt_getprop(tree,node,cells_name,NULL);
+		index+=1+(count?(int)fdt32_to_cpu(*count):0);
+		/* A provider sub-node, such as one PSCI domain, belongs to its parent's device. */
+		provider=device_find_by_node(tree,node);
+		for(int up=0;!provider&&!clocks_only&&up<3&&(node=fdt_parent_offset(tree,node))>=0;up++)
+			provider=device_find_by_node(tree,node);
+		if(!provider||provider==dev||!provider->driver)continue;
+		if(clocks_only&&provider->driver->type!=DRIVER_CLOCK)continue;
+		if(provider->status==DEVICE_STARTED&&!clocks_only)probe_provider_children(provider,depth);
+		if(provider->status!=DEVICE_STOPPED&&provider->status!=DEVICE_DEFERRED)continue;
+		probe_suppliers(provider,depth+1);
+		(void)probe_with_parents(provider);
+	}
+}
+
+/*
+ * Bring up the clock controllers and power domain providers a device uses
+ * before it, as Linux's device links order suppliers. Otherwise a consumer
+ * early in the tree probes against a clock tree whose root is not there yet
+ * and defers. Other clock providers, such as PHYs, keep the tree order.
+ */
+static void probe_suppliers(device*dev,unsigned depth){
+	if(depth>4)return;
+	probe_supplier_list(dev,depth,"clocks","#clock-cells",true);
+	probe_supplier_list(dev,depth,"power-domains","#power-domain-cells",false);
+}
+
 static bool probe_one(device*dev){
+	uint64_t start;
 	int r;
 	switch(dev->status){
 		case DEVICE_STOPPED:
@@ -475,8 +535,13 @@ static bool probe_one(device*dev){
 		default:return false;
 	}
 	log_verbose("probe attempt %s (%s)",dev->id,dev->driver->id);
+	probe_suppliers(dev,0);
+	start=timer_is_initialized()?timer_read_milliseconds():0;
+	r=driver_call_probe(dev);
+	if(start&&timer_read_milliseconds()-start>=100U)
+		log_info("probe of %s (%s) took %llu ms",dev->id,dev->driver->id,(unsigned long long)(timer_read_milliseconds()-start));
 	/* driver_call_probe() has said why it failed. */
-	if((r=driver_call_probe(dev))!=0){
+	if(r!=0){
 		if(r==EPROBE_DEFER)
 			log_verbose("probe deferred %s (%s): %s",dev->id,dev->driver->id,strerror(r));
 		return false;
