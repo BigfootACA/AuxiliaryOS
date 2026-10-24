@@ -182,6 +182,8 @@ struct device{
 	bool dma_stopped;
 	/* An early device started before its power-domain providers existed. */
 	bool domains_deferred;
+	/* Its driver found the hardware not fitted (probe returned ENODEV). */
+	bool absent;
 };
 #define HAVE_device
 #endif
@@ -408,6 +410,14 @@ extern void dev_printf(const device*dev,log_level level,const char*fmt,...) cdec
 }while(0)
 #endif
 #endif
+
+/*
+ * A tree whose root's children describe a framebuffer firmware left lit but
+ * the device tree does not list under /chosen, as a bootloader binding of its
+ * own can; NULL when there is none. Called before memory management is up.
+ */
+typedef fdt*(*firmware_display_source)(void);
+
 #if defined(INITDATA)&&defined(HAVE_initdata_type)
 #define REGISTER_DRIVER(_driver) INITDATA(driver_##_driver,INITDATA_DRIVER,&_driver)
 
@@ -420,6 +430,7 @@ extern void dev_printf(const device*dev,log_level level,const char*fmt,...) cdec
  */
 typedef size_t(*device_deferred_retry)(void);
 #define REGISTER_DEFERRED_RETRY(_name,_callback) INITDATA(deferred_retry_##_name,INITDATA_DEFERRED_RETRY,_callback)
+#define REGISTER_FIRMWARE_DISPLAY_SOURCE(_name,_callback) INITDATA(firmware_display_##_name,INITDATA_FIRMWARE_DISPLAY,_callback)
 #endif
 #ifdef __cplusplus
 }

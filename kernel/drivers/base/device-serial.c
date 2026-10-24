@@ -236,12 +236,22 @@ static bool do_scan_firmware_displays(list_ext**lst){
 	of_match*of=NULL;
 	bool found=false;
 	int chosen,off;
-	if((chosen=fdt_path_offset(fdt_address,"/chosen"))<0)return false;
-	fdt_for_each_subnode(off,fdt_address,chosen){
+	if((chosen=fdt_path_offset(fdt_address,"/chosen"))>=0)fdt_for_each_subnode(off,fdt_address,chosen){
 		struct serial_match match={.node.off=off};
 		if(!fdt_is_enabled(fdt_address,off))continue;
 		if(!(drv=driver_find_by_node(fdt_address,off,&of))||drv->type!=DRIVER_DISPLAY||!drv->features.early)continue;
 		if(scan_serial_driver(lst,&fdt_address,chosen,-1,&match))found=true;
+	}
+	if(found)return true;
+	FOREACH_INITDATA(INITDATA_FIRMWARE_DISPLAY,item){
+		firmware_display_source source=(firmware_display_source)item.data->value;
+		fdt*tree=source?source():NULL;
+		if(!tree)continue;
+		fdt_for_each_subnode(off,*tree,0){
+			struct serial_match match={.node.off=off};
+			if(!(drv=driver_find_by_node(*tree,off,&of))||drv->type!=DRIVER_DISPLAY||!drv->features.early)continue;
+			if(scan_serial_driver(lst,tree,0,-1,&match))found=true;
+		}
 	}
 	return found;
 }

@@ -22,6 +22,7 @@
 #include<stdio.h>
 #include<list.h>
 #include<hashmap.h>
+#include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
@@ -46,6 +47,18 @@ static bool device_parent_name(device*parent,device*dev,char*name,size_t length)
 	if(written>0&&(size_t)written<length)return true;
 	prefix=length-DEVICE_ID_HASH_WIDTH-2U;
 	written=snprintf(name,length,"%.*s@%016"FMT_H64,(int)prefix,dev->id,hash_string(parent->id));
+	return written>0&&(size_t)written<length;
+}
+
+/* Siblings below one device can share a name in different subnodes: their node paths still differ. */
+static bool device_path_name(device*dev,char*name,size_t length){
+	char path[256];
+	fdt tree=of_node_get_fdt(&dev->of);
+	size_t prefix;
+	int written;
+	if(unlikely(!tree||length<=DEVICE_ID_HASH_WIDTH+2U||fdt_get_path(tree,dev->of.node,path,sizeof(path))!=0))return false;
+	prefix=length-DEVICE_ID_HASH_WIDTH-2U;
+	written=snprintf(name,length,"%.*s@%016"FMT_H64,(int)prefix,dev->id,hash_string(path));
 	return written>0&&(size_t)written<length;
 }
 
@@ -221,7 +234,8 @@ static int device_register_impl(device*parent,device*dev){
 	if(unlikely(!parent&&dev!=drv_system))RET(EINVAL);
 	spinlock_lock(&dev->lock);
 	if(unlikely(device_find_by_id_locked(dev->id))){
-		if(!device_parent_name(parent,dev,name,sizeof(name))||device_find_by_id_locked(name))DONE(EEXIST);
+		if((!device_parent_name(parent,dev,name,sizeof(name))||device_find_by_id_locked(name))&&
+		   (!device_path_name(dev,name,sizeof(name))||device_find_by_id_locked(name)))DONE(EEXIST);
 		strlcpy(dev->id,name,sizeof(dev->id));
 	}
 	if(list_obj_add_new(&drv_devices,dev)!=0)goto done;
@@ -461,11 +475,10 @@ static bool probe_one(device*dev){
 		default:return false;
 	}
 	log_verbose("probe attempt %s (%s)",dev->id,dev->driver->id);
+	/* driver_call_probe() has said why it failed. */
 	if((r=driver_call_probe(dev))!=0){
 		if(r==EPROBE_DEFER)
 			log_verbose("probe deferred %s (%s): %s",dev->id,dev->driver->id,strerror(r));
-		else
-			log_warn("probe failed %s (%s): %s",dev->id,dev->driver->id,strerror(r));
 		return false;
 	}
 	log_verbose("probe complete %s (%s)",dev->id,dev->driver->id);
@@ -489,6 +502,11 @@ static const char*device_status_name(device_status status){
 	}
 }
 
+static bool device_absent_below(device*dev){
+	for(;dev;dev=dev->parent)if(dev->absent)return true;
+	return false;
+}
+
 static void device_report_not_started(void){
 	device**devices;
 	size_t total;
@@ -499,6 +517,8 @@ static void device_report_not_started(void){
 		if(dev&&dev->status==DEVICE_STARTED&&dev->domains_deferred)
 			dev_warn(dev,"power domains never registered, firmware state was kept");
 		if(!dev||!dev->driver||dev->status==DEVICE_STARTED||dev->status==DEVICE_DEFERRED)continue;
+		/* Hardware not fitted, and what hangs below it, was said when its probe found that. */
+		if(device_absent_below(dev))continue;
 		log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev->status));
 	}
 	free(devices);

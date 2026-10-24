@@ -310,7 +310,10 @@ static int driver_call_probe_unlocked(device*dev){
 			goto done;
 		}
 		dev->status=DEVICE_FAILED;
-		dev_warn(
+		/* As Linux, ENODEV is a driver's verdict that the hardware is not fitted, not a failure. */
+		dev->absent=r==ENODEV;
+		if(dev->absent)dev_dbg(dev,"%s is not present",dev->id);
+		else dev_warn(
 			dev,"probe of %s (%s) failed: %s",
 			dev->id,dev->driver->id,strerror(r)
 		);
