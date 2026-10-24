@@ -275,11 +275,10 @@ static int remoteproc_autoboot(void*argument){
 	remoteproc*rproc=argument;
 	int r=firmware_root_wait();
 	if(!r)r=remoteproc_boot(rproc);
-	if(!r){
-		dev_info(rproc->dev,"remote processor %s is running",rproc->name);
-		return 0;
-	}
-	dev_error(rproc->dev,"failed to boot remote processor %s: %s",rproc->name,strerror(r));
+	if(!r)dev_info(rproc->dev,"remote processor %s is running",rproc->name);
+	else dev_error(rproc->dev,"failed to boot remote processor %s: %s",rproc->name,strerror(r));
+	/* The last use of rproc: unregister may release it once this is complete. */
+	complete_all(&rproc->autoboot_done);
 	return r;
 }
 
@@ -296,16 +295,20 @@ int remoteproc_register(remoteproc*rproc){
 	if((r=device_handoff_offline_register(&rproc->handoff))!=0)return r;
 	rproc->registered=true,rproc->removing=false;
 	if(!rproc->auto_boot)return 0;
-	worker=task_create_kernel_ex(rproc->name,remoteproc_autoboot,rproc,TASK_PRIORITY_DEFAULT,false);
+	completion_init(&rproc->autoboot_done,"remoteproc-autoboot");
+	/* Detached, so a finished boot leaves no zombie behind. */
+	worker=task_create_kernel_ex(rproc->name,remoteproc_autoboot,rproc,TASK_PRIORITY_DEFAULT,true);
 	if(unlikely(!worker)){
 		r=errno?:ENOMEM;
 		goto fail;
 	}
-	rproc->worker=worker;
-	if((r=task_start(worker))!=0)goto fail;
+	rproc->autoboot_pending=true;
+	if((r=task_start(worker))!=0){
+		rproc->autoboot_pending=false;
+		goto fail;
+	}
 	return 0;
 fail:
-	if(worker&&worker==rproc->worker)rproc->worker=NULL;
 	if(worker)task_free(worker);
 	rproc->registered=false;
 	(void)device_handoff_offline_unregister(&rproc->handoff);
@@ -313,15 +316,14 @@ fail:
 }
 
 int remoteproc_unregister(remoteproc*rproc){
-	task*worker;
-	int code=0,r=0,join_result;
+	int r=0,join_result;
 	if(unlikely(!rproc))return EINVAL;
 	if(!rproc->registered)return ENOENT;
 	rproc->removing=true,rproc->registered=false;
-	worker=rproc->worker,rproc->worker=NULL;
-	if(worker){
+	if(rproc->autoboot_pending){
+		rproc->autoboot_pending=false;
 		do{
-			join_result=task_join(worker,&code);
+			join_result=wait_for_completion(&rproc->autoboot_done);
 		}while(join_result==EINTR);
 		if(join_result)r=join_result;
 	}

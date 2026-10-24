@@ -73,7 +73,9 @@ struct remoteproc{
 	void*private;
 	mutex operation_lock;
 	spinlock state_lock;
-	task*worker;
+	/* The automatic boot runs in a detached task; unregister waits for this. */
+	completion autoboot_done;
+	bool autoboot_pending;
 	remoteproc_state state;
 	remoteproc_crash_type last_crash;
 	unsigned crash_count;
