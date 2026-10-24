@@ -256,6 +256,19 @@ typedef struct qcom_gcc_profile{
 	unsigned num_banks;
 }qcom_gcc_profile;
 
+/*
+ * Another binding of a profile's hardware: the clock-names entry for each
+ * input position, and the reset each of its own reset numbers means.
+ */
+typedef struct qcom_gcc_binding{
+	const char*compatible;
+	const qcom_gcc_profile*profile;
+	const char*const*input_names;
+	unsigned num_input_names;
+	const uint16_t*reset_ids;
+	unsigned num_reset_ids;
+}qcom_gcc_binding;
+
 #define QCOM_GDSC_OBSERVE_MAX_REGS 8U
 
 struct qcom_gcc_observe_reg {
@@ -277,6 +290,8 @@ typedef struct qcom_gcc_profile_group{
 	unsigned count;
 	const struct qcom_gcc_gdsc_observation *observations;
 	unsigned int num_observations;
+	const qcom_gcc_binding*bindings;
+	unsigned num_bindings;
 }qcom_gcc_profile_group;
 
 extern const qcom_gcc_profile_group qcom_gcc_sdm670_profiles;

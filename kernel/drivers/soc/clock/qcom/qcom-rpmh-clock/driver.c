@@ -7,6 +7,14 @@ static uint32_t rpmh_aux_le32(const uint8_t*value){
 		((uint32_t)value[2]<<16)|((uint32_t)value[3]<<24);
 }
 
+static clk_hw*rpmh_clock_binding_xlate(clk_provider*provider,const uint32_t*args,unsigned count){
+	rpmh_clock_data*data=provider?provider->dev->data:NULL;
+	uint32_t id;
+	if(!data||!data->binding||count!=1||args[0]>=data->binding->count)return NULL;
+	id=data->binding->ids[args[0]];
+	return clk_provider_simple_xlate(provider,&id,1);
+}
+
 static int rpmh_clock_probe(device*dev){
 	rpmh_clock_data*data;
 	const rpmh_clock_profile*profile;
@@ -18,6 +26,8 @@ static int rpmh_clock_probe(device*dev){
 	if(unlikely(!profile))RET(EINVAL);
 	memset(data,0,sizeof(*data));
 	data->dev=dev;
+	for(unsigned i=0;i<rpmh_clock_binding_count;i++)
+		if(strcmp(rpmh_clock_bindings[i].compatible,dev->of.match->compatible)==0)data->binding=&rpmh_clock_bindings[i];
 	spinlock_init(&data->lock);
 	errno=0;
 	data->parent=clk_get_optional(dev,"xo");
@@ -76,7 +86,7 @@ static int rpmh_clock_probe(device*dev){
 		.clocks=data->hws,
 		.num_clocks=RPMH_CLOCK_COUNT,
 		.clock_cells=1,
-		.xlate=clk_provider_simple_xlate,
+		.xlate=data->binding?rpmh_clock_binding_xlate:clk_provider_simple_xlate,
 	};
 	if((r=clk_provider_register(&data->provider))!=0)goto fail;
 	dev_info(dev,"Qualcomm RPMh clock provider registered");

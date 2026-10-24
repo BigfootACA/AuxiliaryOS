@@ -137,10 +137,19 @@ const qcom_gcc_parent_desc*qcom_parent_desc(qcom_gcc_clock*clock,unsigned index)
 static int qcom_parent_lookup(qcom_gcc_data *data,
 			      const qcom_gcc_parent_desc *parent, clk **handle)
 {
+	const qcom_gcc_binding *binding = data->binding;
+	qcom_gcc_parent_desc named;
 	of_phandle_args args;
 	fdt tree;
 	int node, r;
 
+	if (binding && parent->input >= 0 && (unsigned int)parent->input < binding->num_input_names &&
+	    binding->input_names[parent->input]) {
+		named = *parent;
+		named.name = binding->input_names[parent->input];
+		named.input = -1;
+		parent = &named;
+	}
 	if (parent->input >= 0)
 		r = of_parse_phandle_with_args(&data->dev->of, "clocks",
 					       "#clock-cells", parent->input, &args);
@@ -166,6 +175,7 @@ static int qcom_parent_lookup(qcom_gcc_data *data,
 int qcom_parent_get(qcom_gcc_clock *clock, unsigned int index, clk_hw **result)
 {
 	const qcom_gcc_parent_desc *parent;
+	qcom_gcc_parent_desc named;
 	qcom_gcc_data *data;
 	clk *handle = NULL;
 	clk_hw *hw = NULL;
@@ -186,6 +196,14 @@ int qcom_parent_get(qcom_gcc_clock *clock, unsigned int index, clk_hw **result)
 	parent = qcom_parent_desc(clock, index);
 	if (!parent)
 		return EINVAL;
+	if (parent->internal < 0 && parent->input >= 0 && data->binding &&
+	    (unsigned int)parent->input < data->binding->num_input_names &&
+	    data->binding->input_names[parent->input]) {
+		named = *parent;
+		named.name = data->binding->input_names[parent->input];
+		named.input = -1;
+		parent = &named;
+	}
 	if (parent->internal >= 0) {
 		if ((unsigned int)parent->internal >= data->profile->num_clocks)
 			return ERANGE;

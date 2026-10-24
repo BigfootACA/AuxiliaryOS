@@ -60,6 +60,7 @@ struct qcom_gcc_data {
 	device *dev;
 	const qcom_gcc_profile *profile;
 	const qcom_gcc_profile_group *match_data;
+	const qcom_gcc_binding *binding;
 	qcom_gcc_bank *banks;
 	unsigned num_banks;
 	spinlock lock;

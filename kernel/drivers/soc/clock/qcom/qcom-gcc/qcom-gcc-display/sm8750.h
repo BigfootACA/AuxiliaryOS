@@ -300,6 +300,9 @@ static const qcom_gcc_clock_desc sm8750_disp_clocks[90]={
 	[73]={"disp_cc_mdss_pclk1_clk_src",QCOM_CLK_RCG2_PIXEL,QCOM_CLK_RATE_PARENT,0U,0x8120U,0x0U,0x0U,0x0U,0x0U,8U,5U,0U,0U,0U,0U,0U,34U,1U,138U,5U},
 	[74]={"disp_cc_mdss_pclk2_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0x800cU,0x1U,0x800cU,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,143U,1U},
 	[75]={"disp_cc_mdss_pclk2_clk_src",QCOM_CLK_RCG2_PIXEL,QCOM_CLK_RATE_PARENT,0U,0x8138U,0x0U,0x0U,0x0U,0x0U,8U,5U,0U,0U,0U,0U,0U,35U,1U,144U,5U},
+	/* Linux only switches these on at probe; downstream display RSC nodes name them, and they stay on. */
+	[76]={"disp_cc_mdss_rscc_ahb_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT | QCOM_CLK_NO_DISABLE,0U,0xc00cU,0x1U,0xc00cU,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,12U,1U},
+	[77]={"disp_cc_mdss_rscc_vsync_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT | QCOM_CLK_NO_DISABLE,0U,0xc008U,0x1U,0xc008U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,150U,1U},
 	[78]={"disp_cc_mdss_vsync1_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0xa024U,0x1U,0xa024U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,149U,1U},
 	[79]={"disp_cc_mdss_vsync_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0x8030U,0x1U,0x8030U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,150U,1U},
 	[80]={"disp_cc_mdss_vsync_clk_src",QCOM_CLK_RCG2,QCOM_CLK_RATE_PARENT,0U,0x8168U,0x0U,0x0U,0x0U,0x0U,0U,5U,0U,0U,0U,0U,0U,36U,1U,151U,1U},
@@ -329,5 +332,20 @@ static const uint16_t sm8750_disp_gdsc_resets[]={
 static const qcom_gcc_profile sm8750_disp_profile={"qcom,sm8750-dispcc",sm8750_disp_clocks,90U,sm8750_disp_parents,160U,sm8750_disp_rates,
 	ARRAY_SIZE(sm8750_disp_rates),sm8750_disp_dividers,ARRAY_SIZE(sm8750_disp_dividers),sm8750_disp_resets,3U,sm8750_disp_gdscs,2U,
 	sm8750_disp_gdsc_cxcs,0U,sm8750_disp_gdsc_resets,0U,sm8750_disp_pll_configs,3U,sm8750_disp_inits,5U,1U};
+
+/* The downstream binding keeps the clock numbers; the DSI PHYs publish their PLL outputs by name. */
+static const char*const sm8750_disp_downstream_inputs[]={
+	"bi_tcxo","bi_tcxo_ao","iface","sleep_clk",
+	"dsi0_phy_pll_out_byteclk","dsi0_phy_pll_out_dsiclk","dsi1_phy_pll_out_byteclk","dsi1_phy_pll_out_dsiclk",
+};
+
+static const qcom_gcc_binding sm8750_disp_bindings[]={
+	{
+		.compatible="qcom,sun-dispcc",
+		.profile=&sm8750_disp_profile,
+		.input_names=sm8750_disp_downstream_inputs,
+		.num_input_names=ARRAY_SIZE(sm8750_disp_downstream_inputs),
+	},
+};
 
 #endif

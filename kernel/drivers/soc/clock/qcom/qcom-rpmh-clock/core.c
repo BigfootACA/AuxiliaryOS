@@ -421,6 +421,22 @@ const of_match rpmh_clock_of_match[]={
 	{"qcom,sm8550-rpmh-clk",&desc_sm8550},
 	{"qcom,sm8650-rpmh-clk",&desc_sm8650},
 	{"qcom,sm8750-rpmh-clk",&desc_sm8750},
+	{"qcom,sun-rpmh-clk",&desc_sm8750},
 	{"qcom,x1e80100-rpmh-clk",&desc_x1e80100},
 	{NULL,NULL},
 };
+
+/*
+ * Downstream trees append CXO_PAD, the same xo.lvl vote at the same divider
+ * as CXO, then LN_BB_CLK4, which this SoC's cmd-db does not carry.
+ */
+static const uint8_t downstream_ids[]={
+	0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,
+	RPMH_CXO_CLK,RPMH_CXO_CLK_A,UINT8_MAX,UINT8_MAX,
+};
+
+const rpmh_clock_binding rpmh_clock_bindings[]={
+	{"qcom,sun-rpmh-clk",downstream_ids,ARRAY_SIZE(downstream_ids)},
+};
+
+const unsigned rpmh_clock_binding_count=ARRAY_SIZE(rpmh_clock_bindings);

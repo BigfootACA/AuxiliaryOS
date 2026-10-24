@@ -124,7 +124,8 @@ static int qcom_tcsr_probe(device*dev){
 		.max_register=TCSR_LAST_REG,
 		.fast_io=true,
 	};
-	clk*parent;
+	clk*parent=NULL;
+	clk_hw*parent_hw;
 	int r;
 	if(
 		unlikely(
@@ -144,10 +145,16 @@ static int qcom_tcsr_probe(device*dev){
 		int error=errno;
 		return error?error:ENOMEM;
 	}
-	if(!(parent=clk_get_index(dev,0))){
+	/* The downstream binding names no input; its driver takes the XO by name. */
+	if(!fdt_getprop(of_node_get_fdt(&dev->of),dev->of.node,"clocks",NULL)){
+		if(!(parent_hw=clk_hw_get_by_name("bi_tcxo"))){
+			r=EPROBE_DEFER;
+			goto fail_map;
+		}
+	}else if(!(parent=clk_get_index(dev,0))){
 		r=errno?:EPROBE_DEFER;
 		goto fail_map;
-	}
+	}else parent_hw=parent->hw;
 	for(unsigned i=0;i<TCSR_CLOCKS;i++){
 		qcom_tcsr_clock*clock=&tcsr->clocks[i];
 		clock->owner=tcsr;
@@ -158,7 +165,7 @@ static int qcom_tcsr_probe(device*dev){
 			.private=clock,
 		};
 		if(i!=TCSR_PCIE0){
-			clock->hw.parent_storage=parent->hw;
+			clock->hw.parent_storage=parent_hw;
 			clock->hw.parents=&clock->hw.parent_storage;
 			clock->hw.num_parents=1;
 		}
@@ -166,7 +173,7 @@ static int qcom_tcsr_probe(device*dev){
 		if((r=clk_hw_register(&clock->hw))!=0)goto fail_clocks;
 		tcsr->registered_clocks++;
 	}
-	clk_put(parent);
+	if(parent)clk_put(parent);
 	parent=NULL;
 	tcsr->provider=(clk_provider){
 		.dev=dev,
@@ -200,6 +207,7 @@ static int qcom_tcsr_remove(device*dev){
 
 static of_match qcom_tcsr_matches[]={
 	{"qcom,sm8750-tcsr",NULL},
+	{"qcom,sun-tcsrcc",NULL},
 	{NULL,NULL},
 };
 

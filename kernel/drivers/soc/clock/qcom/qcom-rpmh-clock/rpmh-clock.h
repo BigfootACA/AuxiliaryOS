@@ -71,8 +71,16 @@ typedef struct rpmh_clock{
 	char name[32];
 }rpmh_clock;
 
+/* Another binding's numbering: the clock each of its numbers means, or UINT8_MAX for none. */
+typedef struct rpmh_clock_binding{
+	const char*compatible;
+	const uint8_t*ids;
+	unsigned count;
+}rpmh_clock_binding;
+
 struct rpmh_clock_data{
 	device*dev;
+	const rpmh_clock_binding*binding;
 	clk*parent;
 	clk_hw*parent_hw;
 	clk_fixed_rate fixed_parent;
@@ -88,5 +96,7 @@ extern bool rpmh_clock_is_always_on(unsigned id);
 extern const clk_ops rpmh_clock_ops;
 extern const clk_ops rpmh_bcm_ops;
 extern const of_match rpmh_clock_of_match[];
+extern const rpmh_clock_binding rpmh_clock_bindings[];
+extern const unsigned rpmh_clock_binding_count;
 
 #endif

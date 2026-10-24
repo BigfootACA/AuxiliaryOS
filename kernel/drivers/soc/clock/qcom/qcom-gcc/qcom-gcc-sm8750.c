@@ -32,4 +32,6 @@ const qcom_gcc_profile_group qcom_gcc_sm8750_profiles={
 	.count=ARRAY_SIZE(profiles),
 	.observations = gdsc_observations,
 	.num_observations = ARRAY_SIZE(gdsc_observations),
+	.bindings = sm8750_bindings,
+	.num_bindings = ARRAY_SIZE(sm8750_bindings),
 };

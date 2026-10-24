@@ -53,6 +53,10 @@ static const qcom_gcc_clock_desc sm8750_cam_clocks[122]={
 	[48]={"cam_cc_csiphy3_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0x10080U,0x1U,0x10080U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,113U,1U},
 	[49]={"cam_cc_csiphy4_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0x100a0U,0x1U,0x100a0U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,114U,1U},
 	[50]={"cam_cc_csiphy5_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0x100c0U,0x1U,0x100c0U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,115U,1U},
+	/* Linux keeps these critical branches on from probe; downstream nodes name them, and they stay on. */
+	[51]={"cam_cc_drv_ahb_clk",QCOM_CLK_BRANCH,QCOM_CLK_NO_DISABLE,0U,0x113c4U,0x1U,0x113c4U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,0U,0U},
+	[52]={"cam_cc_drv_xo_clk",QCOM_CLK_BRANCH,QCOM_CLK_NO_DISABLE,0U,0x113c0U,0x1U,0x113c0U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,0U,0U},
+	[54]={"cam_cc_gdsc_clk",QCOM_CLK_BRANCH,QCOM_CLK_NO_DISABLE,0U,0x1137cU,0x1U,0x1137cU,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,0U,0U},
 	[53]={"cam_cc_fast_ahb_clk_src",QCOM_CLK_RCG2,QCOM_CLK_RATE_PARENT | QCOM_CLK_RCG_SHARED,0U,0x100dcU,0x0U,0x0U,0x0U,0x0U,0U,5U,0U,0U,0U,0U,0U,24U,3U,116U,6U},
 	[55]={"cam_cc_icp_0_ahb_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0x11264U,0x1U,0x11264U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,122U,1U},
 	[56]={"cam_cc_icp_0_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0x1122cU,0x1U,0x1122cU,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,123U,1U},
@@ -103,6 +107,7 @@ static const qcom_gcc_clock_desc sm8750_cam_clocks[122]={
 	[100]={"cam_cc_qdss_debug_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0x11344U,0x1U,0x11344U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,194U,1U},
 	[101]={"cam_cc_qdss_debug_clk_src",QCOM_CLK_RCG2,QCOM_CLK_RATE_PARENT|QCOM_CLK_RCG_SHARED,0U,0x1132cU,0x0U,0x0U,0x0U,0x0U,0U,5U,0U,0U,0U,0U,0U,56U,4U,195U,6U},
 	[102]={"cam_cc_qdss_debug_xo_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0x11348U,0x1U,0x11348U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,201U,1U},
+	[103]={"cam_cc_sleep_clk",QCOM_CLK_BRANCH,QCOM_CLK_NO_DISABLE,0U,0x11398U,0x1U,0x11398U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,0U,0U},
 	[104]={"cam_cc_sleep_clk_src",QCOM_CLK_RCG2,QCOM_CLK_RATE_PARENT | QCOM_CLK_RCG_SHARED,0U,0x11380U,0x0U,0x0U,0x0U,0x0U,0U,5U,0U,0U,0U,0U,0U,60U,1U,202U,1U},
 	[105]={"cam_cc_slow_ahb_clk_src",QCOM_CLK_RCG2,QCOM_CLK_RATE_PARENT | QCOM_CLK_RCG_SHARED,0U,0x10100U,0x0U,0x0U,0x0U,0x0U,0U,5U,0U,0U,0U,0U,0U,61U,2U,203U,6U},
 	[106]={"cam_cc_tfe_0_bayer_clk",QCOM_CLK_BRANCH,QCOM_CLK_RATE_PARENT,0U,0x11044U,0x1U,0x11044U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,209U,1U},
@@ -149,6 +154,18 @@ static const uint16_t sm8750_cam_gdsc_resets[]={
 static const qcom_gcc_profile sm8750_cam_profile={"qcom,sm8750-camcc",sm8750_cam_clocks,122U,sm8750_cam_parents,228U,sm8750_cam_rates,
 	ARRAY_SIZE(sm8750_cam_rates),sm8750_cam_dividers,ARRAY_SIZE(sm8750_cam_dividers),sm8750_cam_resets,8U,sm8750_cam_gdscs,6U,
 	sm8750_cam_gdsc_cxcs,0U,sm8750_cam_gdsc_resets,0U,sm8750_cam_pll_configs,7U,sm8750_cam_inits,4U,1U};
+
+/* The downstream binding keeps the clock and reset numbers and only orders its inputs differently. */
+static const char*const sm8750_cam_downstream_inputs[]={"iface","bi_tcxo","bi_tcxo_ao","sleep_clk"};
+
+static const qcom_gcc_binding sm8750_cam_bindings[]={
+	{
+		.compatible="qcom,sun-camcc",
+		.profile=&sm8750_cam_profile,
+		.input_names=sm8750_cam_downstream_inputs,
+		.num_input_names=ARRAY_SIZE(sm8750_cam_downstream_inputs),
+	},
+};
 
 static const qcom_gcc_rate sm8750_cambistmclk_rates[]={
 	{12000000U,3U,19U,1U,8U},

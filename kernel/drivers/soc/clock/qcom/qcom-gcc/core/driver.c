@@ -9,9 +9,11 @@ static int qcom_gcc_probe(device*dev){
 	bool provider_registered=false,reset_registered=false;
 	int r;
 	if(unlikely(!dev||(data=dev->data)==NULL||!dev->of.match||(group=dev->of.match->data)==NULL||!dev->res))RET(EINVAL);
-	profile=qcom_gcc_find_compatible_profile(group,dev->of.match->compatible);
-	if(unlikely(!profile))RET(ENODEV);
 	memset(data,0,sizeof(*data));
+	for(unsigned i=0;i<group->num_bindings;i++)
+		if(strcmp(group->bindings[i].compatible,dev->of.match->compatible)==0)data->binding=&group->bindings[i];
+	profile=data->binding?data->binding->profile:qcom_gcc_find_compatible_profile(group,dev->of.match->compatible);
+	if(unlikely(!profile))RET(ENODEV);
 	data->dev=dev;
 	data->profile=profile;
 	data->match_data = group;
@@ -107,7 +109,10 @@ static int qcom_gcc_probe(device*dev){
 		provider_registered=true;
 	}
 	if(profile->num_resets){
-		data->reset=(reset_controller){.dev=dev,.ops=&qcom_reset_ops,.count=profile->num_resets,.private=data};
+		data->reset=(reset_controller){
+			.dev=dev,.ops=&qcom_reset_ops,.private=data,
+			.count=data->binding&&data->binding->reset_ids?data->binding->num_reset_ids:profile->num_resets,
+		};
 		if((r=reset_controller_register(&data->reset))!=0)goto fail;
 		reset_registered=true;
 	}
@@ -201,16 +206,20 @@ static const of_match qcom_gcc_of_match[]={
 	{"qcom,gcc-sc8280xp",&qcom_gcc_sc8280xp_profiles},
 	{"qcom,gcc-sm8250",&qcom_gcc_sm8250_profiles},
 	{"qcom,sm8750-gcc",&qcom_gcc_sm8750_profiles},
+	{"qcom,sun-gcc",&qcom_gcc_sm8750_profiles},
 	{"qcom,sc8180x-dispcc",&qcom_gcc_display_profiles},
 	{"qcom,sm8150-dispcc",&qcom_gcc_display_profiles},
 	{"qcom,sm8250-dispcc",&qcom_gcc_display_profiles},
 	{"qcom,sm8350-dispcc",&qcom_gcc_display_profiles},
 	{"qcom,sm8750-dispcc",&qcom_gcc_display_profiles},
+	{"qcom,sun-dispcc",&qcom_gcc_display_profiles},
 	{"qcom,sdm845-gpucc",&qcom_gcc_sdm845_profiles},
 	{"qcom,sdm845-videocc",&qcom_gcc_sdm845_profiles},
 	{"qcom,sdm845-camcc",&qcom_gcc_sdm845_profiles},
 	{"qcom,sm8250-camcc",&qcom_gcc_sdm845_profiles},
 	{"qcom,sm8750-camcc",&qcom_gcc_sdm845_profiles},
+	{"qcom,sun-camcc",&qcom_gcc_sdm845_profiles},
+	{"qcom,sun-gpucc",&qcom_gcc_sdm845_profiles},
 	{"qcom,sm8750-cambistmclkcc",&qcom_gcc_sdm845_profiles},
 	{"qcom,sdm845-dispcc",&qcom_gcc_sdm845_profiles},
 	{"qcom,dispcc-sdm845",&qcom_gcc_sdm845_profiles},

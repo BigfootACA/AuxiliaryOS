@@ -12,6 +12,7 @@ static const qcom_gcc_profile*const profiles[]={
 	&sm8250_cam_profile,
 	&sm8750_cam_profile,
 	&sm8750_cambistmclk_profile,
+	&sun_gpu_profile,
 	&sdm845_disp_profile,
 	&sdm845_lpass_profile,
 };
@@ -19,4 +20,6 @@ static const qcom_gcc_profile*const profiles[]={
 const qcom_gcc_profile_group qcom_gcc_sdm845_profiles={
 	.profiles=profiles,
 	.count=ARRAY_SIZE(profiles),
+	.bindings=sm8750_cam_bindings,
+	.num_bindings=ARRAY_SIZE(sm8750_cam_bindings),
 };

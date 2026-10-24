@@ -19,12 +19,19 @@ static int qcom_reset_set(reset_controller*controller,uint32_t id,bool asserted)
 	return r;
 }
 
+/* A consumer's reset number, in the binding the profile was matched by. */
+static uint32_t qcom_reset_id(reset_controller*controller,uint32_t id){
+	qcom_gcc_data*data=controller?controller->private:NULL;
+	if(!data||!data->binding||!data->binding->reset_ids)return id;
+	return id<data->binding->num_reset_ids?data->binding->reset_ids[id]:UINT32_MAX;
+}
+
 static int qcom_reset_assert(reset_controller*controller,uint32_t id){
-	return qcom_reset_set(controller,id,true);
+	return qcom_reset_set(controller,qcom_reset_id(controller,id),true);
 }
 
 static int qcom_reset_deassert(reset_controller*controller,uint32_t id){
-	return qcom_reset_set(controller,id,false);
+	return qcom_reset_set(controller,qcom_reset_id(controller,id),false);
 }
 
 static int qcom_reset_status(reset_controller*controller,uint32_t id){
@@ -32,7 +39,7 @@ static int qcom_reset_status(reset_controller*controller,uint32_t id){
 	const qcom_gcc_reset_desc*desc;
 	uint32_t mask,value;
 	int r;
-	if((r=qcom_reset_valid(data,id,&desc))!=0)return r;
+	if((r=qcom_reset_valid(data,qcom_reset_id(controller,id),&desc))!=0)return r;
 	mask=desc->bitmask?:BIT(desc->bit);
 	if((r=qcom_gcc_read(data,desc->bank,desc->reg,&value))!=0)return r;
 	return !!(value&mask);

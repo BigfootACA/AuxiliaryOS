@@ -14,4 +14,6 @@ static const qcom_gcc_profile*const profiles[]={
 const qcom_gcc_profile_group qcom_gcc_display_profiles={
 	.profiles=profiles,
 	.count=ARRAY_SIZE(profiles),
+	.bindings=sm8750_disp_bindings,
+	.num_bindings=ARRAY_SIZE(sm8750_disp_bindings),
 };
