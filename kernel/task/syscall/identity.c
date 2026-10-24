@@ -7,6 +7,8 @@
 #include"../task.h"
 #include<platform.h>
 #include<config.h>
+#include<string.h>
+#include<libfdt.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
@@ -63,6 +65,23 @@ static intn_t set_uts_name(char*to,uintn_t addr,uintn_t len){
 	spinlock_unlock(&uts_lock);
 	return 0;
 }
+
+/* The default host name is the board's first compatible, "vendor,board" as "vendor-board". */
+static void uts_hostname_from_fdt(void){
+	char name[sizeof(uts_hostname)]={0};
+	const char*compatible;
+	int root,length;
+	if(!fdt_virt_address||(root=fdt_path_offset(fdt_virt_address,"/"))<0)return;
+	compatible=fdt_stringlist_get(fdt_virt_address,root,"compatible",0,&length);
+	if(!compatible||length<=0)return;
+	strlcpy(name,compatible,sizeof(name));
+	for(char*c=name;*c;c++)if(*c==',')*c='-';
+	spinlock_lock(&uts_lock);
+	memcpy(uts_hostname,name,sizeof(uts_hostname));
+	spinlock_unlock(&uts_lock);
+}
+
+REGISTER_TASK_INIT(uts_hostname_from_fdt);
 
 static intn_t sys_sethostname(uintn_t name,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	(void)a2;(void)a3;(void)a4;(void)a5;
