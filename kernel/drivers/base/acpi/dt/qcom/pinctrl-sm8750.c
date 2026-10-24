@@ -33,6 +33,8 @@ static const acpi_pin_function tlmm_sm8750_functions[]={
 	{76,77,"i2chub0_se6",1},
 	{80,81,"i2chub0_se9",1},
 	{82,83,"i2chub0_se7",1},
+	{86,87,"mdp_vsync",1},
+	{97,98,"mdp_vsync",1},
 	{121,121,"i2s1_sck",1},
 	{122,122,"i2s1_data0",1},
 	{123,123,"i2s1_ws",1},

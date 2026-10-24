@@ -15,5 +15,6 @@ typedef struct acpi_panel_config{
 
 extern const acpi_panel_config acpi_panels[];
 extern const size_t acpi_panel_count;
+extern char*acpi_panel_xml(const void*fdt,size_t*length);
 
 #endif

@@ -200,9 +200,18 @@ static void graphics_add_rom_method(aml_bytes*device,const void*config,size_t co
 	aml_bytes_free(&arg);
 }
 
-static void graphics_add_panel_rom(aml_bytes*device,const acpi_panel_config*panel){
-	acpi_dt_info("%s",panel->compatible);
-	graphics_add_rom_method(device,panel->config,panel->length,"_ROM",GRAPHICS_ROM_NAME);
+/* The panel the bootloader lit, described from its node, else a stored configuration for a compatible panel. */
+static void graphics_add_panel_rom(aml_bytes*device,const void*fdt,int mdss){
+	const acpi_panel_config*panel;
+	size_t length;
+	char*xml=acpi_panel_xml(fdt,&length);
+	if(xml){
+		graphics_add_rom_method(device,xml,length,"_ROM",GRAPHICS_ROM_NAME);
+		free(xml);
+	}else if((panel=graphics_find_panel(fdt,mdss))){
+		acpi_dt_info("%s",panel->compatible);
+		graphics_add_rom_method(device,panel->config,panel->length,"_ROM",GRAPHICS_ROM_NAME);
+	}
 }
 
 static int graphics_find_dp(const void*fdt,int mdss){
@@ -301,7 +310,6 @@ static void graphics_add_dp_config(aml_bytes*device,const void*fdt,int mdss){
 
 static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	graphics_resource entries[GRAPHICS_MAX_RESOURCES];
-	const acpi_panel_config*panel;
 	const char*dependencies[GRAPHICS_DEPENDENCY_MAX];
 	size_t dependency_count,count=0;
 	aml_bytes device,resources;
@@ -353,7 +361,7 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 	aml_gen_current_resources(&device,&resources);
 	graphics_add_resi(&device,entries,count);
 	graphics_add_child_devices(&device);
-	if((panel=graphics_find_panel(fdt,mdss)))graphics_add_panel_rom(&device,panel);
+	graphics_add_panel_rom(&device,fdt,mdss);
 	graphics_add_dp_config(&device,fdt,mdss);
 	dsdt_add_tree_compatible_id(&device);
 	dsdt_add_device_properties(&device,fdt,mdss);

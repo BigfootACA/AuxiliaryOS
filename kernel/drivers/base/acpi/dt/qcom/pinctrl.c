@@ -73,14 +73,60 @@ static bool pinctrl_on_mmio(const void*fdt,int group){
 	return true;
 }
 
-static bool pinctrl_mux(const pinctrl_state*state,const char*function,uint32_t pin,uint32_t*mux){
-	for(size_t i=0;i<state->table->count;i++){
-		const acpi_pin_function*entry=state->table->functions+i;
-		if(pin<entry->first||pin>entry->last||strcmp(entry->function,function))continue;
+static bool pinctrl_mux_named(const acpi_pin_controller*table,const char*function,size_t length,uint32_t pin,uint32_t*mux){
+	for(size_t i=0;i<table->count;i++){
+		const acpi_pin_function*entry=table->functions+i;
+		if(pin<entry->first||pin>entry->last||strlen(entry->function)!=length||strncmp(entry->function,function,length))continue;
 		*mux=entry->mux;
 		return true;
 	}
 	return false;
+}
+
+static bool pinctrl_all_digits(const char*text){
+	if(!*text)return false;
+	while(*text>='0'&&*text<='9')text++;
+	return !*text;
+}
+
+/*
+ * Downstream trees name each lane, mirror and instance of a function on its
+ * own (qup1_se6_l1, sdc4_clk_mira, cci_timer3) where the table has one
+ * function at the same mux position; the pin still has to carry it.
+ */
+static bool pinctrl_mux(const acpi_pin_controller*table,const char*function,uint32_t pin,uint32_t*mux){
+	size_t length=strlen(function);
+	const char*suffix;
+	if(pinctrl_mux_named(table,function,length,pin,mux))return true;
+	if((suffix=strrchr(function,'_'))){
+		bool lane=suffix[1]=='l'&&pinctrl_all_digits(suffix+2);
+		bool mirror=!strncmp(suffix+1,"mir",3)&&suffix[4]&&!suffix[5];
+		if((lane||mirror)&&pinctrl_mux_named(table,function,(size_t)(suffix-function),pin,mux))return true;
+	}
+	while(length&&function[length-1]>='0'&&function[length-1]<='9')length--;
+	return length&&length<strlen(function)&&pinctrl_mux_named(table,function,length,pin,mux);
+}
+
+/* The mux value that selects @function on @pin of the pin controller at @controller. */
+bool acpi_pin_function_mux(const void*fdt,int controller,const char*function,uint32_t pin,uint32_t*mux){
+	for(size_t i=0;i<acpi_pin_controller_count;i++)
+		if(acpi_dt_is_compatible(fdt,controller,acpi_pin_controllers[i]->compatible))
+			return pinctrl_mux(acpi_pin_controllers[i],function,pin,mux);
+	return false;
+}
+
+/* How many pins the controller at @controller has: its table's plain GPIO function spans them all. */
+uint32_t acpi_pin_count(const void*fdt,int controller){
+	uint32_t pins=0;
+	for(size_t i=0;i<acpi_pin_controller_count;i++){
+		const acpi_pin_controller*table=acpi_pin_controllers[i];
+		if(!acpi_dt_is_compatible(fdt,controller,table->compatible))continue;
+		for(size_t entry=0;entry<table->count;entry++)
+			if(!strcmp(table->functions[entry].function,PINCTRL_GPIO_PREFIX)&&table->functions[entry].last+1U>pins)
+				pins=table->functions[entry].last+1U;
+		break;
+	}
+	return pins;
 }
 
 static void pinctrl_record(pinctrl_state*state,const void*fdt,int device,uint32_t pin,uint32_t mask,uint32_t value){
@@ -133,7 +179,7 @@ static void pinctrl_read_group(pinctrl_state*state,const void*fdt,int device,int
 		number=0;
 		for(const char*digit=pin+strlen(PINCTRL_GPIO_PREFIX);*digit>='0'&&*digit<='9';digit++)
 			number=number*10+(uint32_t)(*digit-'0');
-		if(!pinctrl_mux(state,function,number,&mux)){
+		if(!pinctrl_mux(state->table,function,number,&mux)){
 			acpi_dt_warn("%s wants %s on %s, which this table does not map",fdt_get_name(fdt,device,NULL),function,pin);
 			continue;
 		}

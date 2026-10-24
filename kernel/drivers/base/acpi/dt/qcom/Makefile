@@ -22,6 +22,7 @@ target-kernel-drivers-base-acpi-dt-qcom += $(O)/kernel/drivers/base/acpi/dt/qcom
 target-kernel-drivers-base-acpi-dt-qcom += $(O)/kernel/drivers/base/acpi/dt/qcom/nanosic.c.o
 target-kernel-drivers-base-acpi-dt-qcom += $(O)/kernel/drivers/base/acpi/dt/qcom/novatek.c.o
 target-kernel-drivers-base-acpi-dt-qcom += $(O)/kernel/drivers/base/acpi/dt/qcom/panels.c.o
+target-kernel-drivers-base-acpi-dt-qcom += $(O)/kernel/drivers/base/acpi/dt/qcom/panel-xml.c.o
 target-kernel-drivers-base-acpi-dt-qcom += $(O)/kernel/drivers/base/acpi/dt/qcom/pcie.c.o
 target-kernel-drivers-base-acpi-dt-qcom += $(O)/kernel/drivers/base/acpi/dt/qcom/pep.c.o
 target-kernel-drivers-base-acpi-dt-qcom += $(O)/kernel/drivers/base/acpi/dt/qcom/pinctrl.c.o
