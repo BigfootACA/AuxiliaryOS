@@ -312,9 +312,26 @@ static rpmsg_driver pmic_glink_rpmsg_driver={
 	.callback=pmic_glink_rpmsg_callback,
 };
 
+static bool pmic_glink_has_child(device*dev,const char*compatible){
+	fdt tree=of_node_get_fdt(&dev->of);
+	int child;
+	if(!tree)return false;
+	fdt_for_each_subnode(child,tree,dev->of.node)
+		if(fdt_is_enabled(tree,child)&&!fdt_node_check_compatible(tree,child,compatible))return true;
+	return false;
+}
+
+/* Downstream names the MCA charger protocol by an enabled child instead of a compatible. */
+static bool pmic_glink_uses_mca(device*dev){
+	return of_is_compatible(&dev->of,"xiaomi,mca-pmic-glink")||pmic_glink_has_child(dev,"mca,adsp_glink");
+}
+
 static int pmic_glink_probe(device*dev){
 	qcom_pmic_glink*glink;
-	int r;
+	fdt tree;
+	const char*channel;
+	bool downstream;
+	int r,length;
 	if(unlikely(!dev||!(glink=dev->data)))return EINVAL;
 	memzero(glink,sizeof(*glink));
 	glink->dev=dev;
@@ -324,20 +341,29 @@ static int pmic_glink_probe(device*dev){
 		of_is_compatible(&dev->of,"qcom,glymur-pmic-glink")||
 		of_is_compatible(&dev->of,"qcom,kaanapali-pmic-glink")?
 		PMIC_GLINK_SOCCP_CHANNEL:PMIC_GLINK_ADSP_CHANNEL;
-	glink->altmode=qcom_pmic_glink_altmode_register(glink,dev);
-	if(!glink->altmode)return errno?:EIO;
-	glink->ucsi=qcom_pmic_glink_ucsi_register(glink,dev);
-	if(!glink->ucsi){
-		r=errno?:EIO;
-		goto fail_altmode;
+	tree=of_node_get_fdt(&dev->of);
+	channel=tree?fdt_getprop(tree,dev->of.node,"qcom,pmic-glink-channel",&length):NULL;
+	if(channel&&length>1&&memchr(channel,0,(size_t)length))glink->channel_name=channel;
+	/* Downstream lists its clients as children; its log channel carries none of these. */
+	downstream=of_is_compatible(&dev->of,"qcom,qti-pmic-glink");
+	if(!downstream||pmic_glink_has_child(dev,"qcom,altmode-glink")){
+		glink->altmode=qcom_pmic_glink_altmode_register(glink,dev);
+		if(!glink->altmode)return errno?:EIO;
 	}
-	if(of_is_compatible(&dev->of,"xiaomi,mca-pmic-glink")){
+	if(!downstream||pmic_glink_has_child(dev,"qcom,ucsi-glink")){
+		glink->ucsi=qcom_pmic_glink_ucsi_register(glink,dev);
+		if(!glink->ucsi){
+			r=errno?:EIO;
+			goto fail_altmode;
+		}
+	}
+	if(pmic_glink_uses_mca(dev)){
 		glink->mca=qcom_pmic_glink_mca_register(glink,dev);
 		if(!glink->mca){
 			r=errno?:EIO;
 			goto fail_ucsi;
 		}
-	}else{
+	}else if(!downstream||pmic_glink_has_child(dev,"qcom,battery-charger")){
 		glink->battmgr=qcom_pmic_glink_battmgr_register(glink,dev);
 		if(!glink->battmgr){
 			r=errno?:EIO;
@@ -363,10 +389,10 @@ fail_mca:
 		glink->mca=NULL;
 	}
 fail_ucsi:
-	(void)qcom_pmic_glink_ucsi_unregister(glink->ucsi);
+	if(glink->ucsi)(void)qcom_pmic_glink_ucsi_unregister(glink->ucsi);
 	glink->ucsi=NULL;
 fail_altmode:
-	(void)qcom_pmic_glink_altmode_unregister(glink->altmode);
+	if(glink->altmode)(void)qcom_pmic_glink_altmode_unregister(glink->altmode);
 	glink->altmode=NULL;
 	return r;
 }
@@ -439,6 +465,7 @@ static const of_match pmic_glink_matches[]={
 	{"qcom,sm8750-pmic-glink",NULL},
 	{"qcom,x1e80100-pmic-glink",NULL},
 	{"qcom,pmic-glink",NULL},
+	{"qcom,qti-pmic-glink",NULL},
 	{"xiaomi,mca-pmic-glink",NULL},
 	{NULL,NULL},
 };
