@@ -168,7 +168,9 @@ static bool log_record_size_valid(uint64_t pos,const log_rec*record){
  * which meant the logger called the slab allocator once per line on top of
  * everything else it was already doing.
  */
-static size_t log_gen_string(log_rec*item,char*buff,size_t len){
+static size_t log_gen_string(log_rec*item,char*buff,size_t len,bool*whole){
+	size_t size;
+	if(whole)*whole=false;
 	if(unlikely(!buff||len<2))return 0;
 	buff[0]=0;
 	if(unlikely(!log_check_item(item)))return 0;
@@ -182,7 +184,11 @@ static size_t log_gen_string(log_rec*item,char*buff,size_t len){
 	);
 	strlcat(buff,item->string,len-1);
 	strlcat(buff,"\r\n",len-1);
-	return strnlen(buff,len);
+	size=strnlen(buff,len);
+	if(size>=2&&buff[size-2]=='\r'&&buff[size-1]=='\n'){
+		if(whole)*whole=true;
+	}else if(size>=2)buff[size-2]='\r',buff[size-1]='\n';
+	return size;
 }
 
 static bool log_flush_cb_name_cmp(list*l,void*d){
@@ -205,7 +211,7 @@ static void log_emit(log_rec*item,log_backend*only){
 	if(unlikely(!log_check_item(item)))return;
 	irq_flags=spinlock_lock_irqsave(&emit_lock);
 	__atomic_store_n(&emit_owner,cpu_get_number(),__ATOMIC_RELEASE);
-	if(unlikely(!(len=log_gen_string(item,line,sizeof(line))))){
+	if(unlikely(!(len=log_gen_string(item,line,sizeof(line),NULL)))){
 		__atomic_store_n(&emit_owner,UINTN_MAX,__ATOMIC_RELEASE);
 		spinlock_unlock_irqrestore(&emit_lock,irq_flags);
 		return;
@@ -452,11 +458,12 @@ uint64_t log_stored_bytes(void){
 	return log_head;
 }
 
-int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads){
+static int log_read_at(uint64_t*cursor,char*buff,size_t len,size_t*reads,bool record){
 	log_rec*r;
 	size_t got;
 	uint32_t size;
 	uint64_t pos;
+	bool whole;
 	if(unlikely(!cursor||!buff||len==0||!reads))RET(EINVAL);
  *reads=0;
 	spinlock_lock(&log_lock);
@@ -472,7 +479,12 @@ int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads){
 		pos+=size;
 		// padding only carries the distance to the start of the ring
 		if(r->magic!=LOG_ITEM_MAGIC)continue;
-		got=log_gen_string(r,buff,len);
+		got=log_gen_string(r,buff,len,&whole);
+		if(record&&!whole){
+			*cursor=pos-size;
+			spinlock_unlock(&log_lock);
+			RET(EINVAL);
+		}
 	 *cursor=pos;
 	 *reads=got;
 		spinlock_unlock(&log_lock);
@@ -481,6 +493,14 @@ int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads){
  *cursor=pos;
 	spinlock_unlock(&log_lock);
 	RET(EAGAIN);
+}
+
+int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads){
+	return log_read_at(cursor,buff,len,reads,false);
+}
+
+int log_read_record(uint64_t*cursor,char*buff,size_t len,size_t*reads){
+	return log_read_at(cursor,buff,len,reads,true);
 }
 
 void log_feature_enable(uint64_t feature){

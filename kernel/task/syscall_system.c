@@ -100,8 +100,10 @@ static int syslog_copy(uint64_t*cursor,uintn_t destination,size_t length){
 	if(!mm||(!destination&&length))return -EFAULT;
 	if(unlikely(!(line=malloc(LOG_LINE_MAX))))return -ENOMEM;
 	while(total<length){
-		r=log_read(cursor,line,MIN((size_t)LOG_LINE_MAX,length-total),&got);
-		if(r==EAGAIN)break;
+		r=log_read_record(cursor,line,MIN((size_t)LOG_LINE_MAX,length-total),&got);
+		if(r==EAGAIN||(r==EINVAL&&total))break;
+		/* only a record longer than the whole buffer is handed over cut */
+		if(r==EINVAL)r=log_read(cursor,line,MIN((size_t)LOG_LINE_MAX,length-total),&got);
 		if(r!=0){result=total?(int)total:-r;goto out;}
 		if(got&&mm_copy_to_user(mm,destination+total,line,got)!=0){
 			result=total?(int)total:-EFAULT;

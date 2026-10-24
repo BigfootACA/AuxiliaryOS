@@ -21,6 +21,7 @@
 #include<sys/stat.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/vma.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/task/context.h>
@@ -67,6 +68,27 @@ static int simple_read(file*fo,void*buff,size_t len,size_t*reads){
 	memzero(buff,len);
 	*reads=len;
 	return 0;
+}
+
+/* One whole record per read, as Linux: a buffer too small for it is EINVAL, never a cut line. */
+static int kmsg_read_user(file*fo,struct mm_struct*mm,uintn_t buff,size_t len,size_t*reads){
+	size_t size=MIN(len,(size_t)LOG_LINE_MAX),got=0;
+	char*line;
+	int r;
+	if(unlikely(!reads))RET(EINVAL);
+	*reads=0;
+	if(unlikely(!(line=malloc(size))))RET(ENOMEM);
+	for(;;){
+		uint64_t cursor=(uint64_t)fo->pos;
+		r=log_read_record(&cursor,line,size,&got);
+		fo->pos=(off_t)cursor;
+		if(r!=EAGAIN||has_bit(fo->flags,FILE_NONBLOCK)||!sched_is_enabled())break;
+		if(unlikely((r=task_msleep_interruptible(10))!=0))break;
+	}
+	if(!r&&got&&mm_copy_to_user(mm,buff,line,got)!=0)r=EFAULT;
+	if(!r)*reads=got;
+	free(line);
+	return r;
 }
 
 static int simple_write(file*fo,const void*buff,size_t len,size_t*writes){
@@ -152,6 +174,14 @@ static const file_operations simple_ops={
 	.get_pos=simple_get_pos,
 };
 
+static const file_operations kmsg_ops={
+	.read=simple_read,
+	.read_user=kmsg_read_user,
+	.write=simple_write,
+	.set_pos=simple_set_pos,
+	.get_pos=simple_get_pos,
+};
+
 static const file_operations mem_ops={
 	.read=mem_read,
 	.write=mem_write,
@@ -168,6 +198,6 @@ int memdev_init(void){
 	if(unlikely((r=devfs_register("full",FILE_CHAR,makedev(1,7),rw,&simple_ops,&kind_full))!=0))RET(r);
 	if(unlikely((r=devfs_register("random",FILE_CHAR,makedev(1,8),rw,&simple_ops,&kind_random))!=0))RET(r);
 	if(unlikely((r=devfs_register("urandom",FILE_CHAR,makedev(1,9),rw,&simple_ops,&kind_random))!=0))RET(r);
-	if(unlikely((r=devfs_register("kmsg",FILE_CHAR,makedev(1,11),rootrw,&simple_ops,&kind_kmsg))!=0))RET(r);
+	if(unlikely((r=devfs_register("kmsg",FILE_CHAR,makedev(1,11),rootrw,&kmsg_ops,&kind_kmsg))!=0))RET(r);
 	return 0;
 }

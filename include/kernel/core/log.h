@@ -53,8 +53,10 @@ extern void log_clear(void);
 extern uint64_t log_dropped_count(void);
 // kernel/kernel/log.c: total bytes ever written to the ring
 extern uint64_t log_stored_bytes(void);
-// copy the next formatted record at cursor, advancing it on success
+// copy the next formatted record at cursor, advancing it on success; a long one is cut, still ending its line
 extern int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads);
+// as log_read, but EINVAL with the cursor kept when the whole record does not fit, as Linux /dev/kmsg
+extern int log_read_record(uint64_t*cursor,char*buff,size_t len,size_t*reads);
 #endif
 #if defined(HAVE_log_level)&&defined(HAVE_bool)
 // whether a record at level is kept, to skip formatting one that is not
