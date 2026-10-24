@@ -25,6 +25,11 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/panic.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/handoff.h>
 #include<kernel/time/timer.h>
 #include<kernel/tty/serial.h>
 #include<platform.h>
@@ -158,3 +163,56 @@ int kern_reboot_notify_unregister(uint64_t priority,kern_reboot_notify func,void
 	spinlock_unlock(&reboot_lock);
 	RET(ret);
 }
+
+static unsigned reboot_timeout;
+static char reboot_timeout_reason[CMDLINE_VALUE_MAX];
+static spinlock reboot_timeout_lock=spinlock_initiator;
+static wait_queue reboot_timeout_wait=wait_queue_initiator("reboot-timeout");
+
+static int reboot_timeout_worker(void*data){
+	uint64_t now,deadline=(uint64_t)reboot_timeout*1000U;
+	size_t length=strnlen(reboot_timeout_reason,sizeof(reboot_timeout_reason));
+	uintn_t flags;
+	(void)data;
+	flags=spinlock_lock_irqsave(&reboot_timeout_lock);
+	while((now=timer_read_milliseconds())<deadline)
+		(void)sched_handoff_wait(&reboot_timeout_wait,&reboot_timeout_lock,&flags,deadline-now);
+	spinlock_unlock_irqrestore(&reboot_timeout_lock,flags);
+	log_notice("reboot: %u seconds since boot elapsed",reboot_timeout);
+	if(length)(void)kern_reboot_with(REBOOT_REBOOT_WARM,reboot_timeout_reason,length);
+	else (void)kern_reboot(REBOOT_REBOOT_WARM);
+	return 0;
+}
+
+static void reboot_timeout_start(void){
+	task*worker;
+	int r;
+	if(!reboot_timeout)return;
+	worker=task_create_kernel_ex("reboot-timeout",reboot_timeout_worker,NULL,TASK_PRIORITY_DEFAULT,false);
+	if(unlikely(!worker)){
+		log_err("reboot: cannot create timeout task: %s",strerror(errno?:ENOMEM));
+		return;
+	}
+	if((r=task_start(worker))!=0){
+		task_free(worker);
+		log_err("reboot: cannot start timeout task: %s",strerror(r));
+		return;
+	}
+	log_info("reboot: rebooting %u seconds after boot",reboot_timeout);
+}
+
+REGISTER_TASK_INIT(reboot_timeout_start);
+REGISTER_EARLY_CMDLINE(reboot_timeout){
+	.key="reboot_timeout=",
+	.type=cmd_cb_unsigned,
+	.target.ptr=&reboot_timeout,
+	.val_len=sizeof(reboot_timeout),
+	.min.uint32=0,
+	.max.uint32=UINT32_MAX/1000U,
+};
+REGISTER_EARLY_CMDLINE(reboot_timeout_reason){
+	.key="reboot_timeout_reason=",
+	.type=cmd_cb_str,
+	.target.ptr=reboot_timeout_reason,
+	.val_len=sizeof(reboot_timeout_reason),
+};

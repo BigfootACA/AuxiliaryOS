@@ -34,6 +34,31 @@ typedef struct nvmem_reboot_mode_entry{
 	uint32_t magic;
 }nvmem_reboot_mode_entry;
 
+/* Bindings whose modes are fixed by the driver instead of mode-* properties. */
+typedef struct nvmem_reboot_binding{
+	const char*cell;
+	const nvmem_reboot_mode_entry*modes;
+	unsigned count;
+}nvmem_reboot_binding;
+
+/* Restart reasons of downstream Linux qcom-reboot-reason.c. */
+static const nvmem_reboot_mode_entry qcom_reboot_reason_modes[]={
+	{"recovery",0x01},
+	{"bootloader",0x02},
+	{"rtc",0x03},
+	{"dm-verity device corrupted",0x04},
+	{"dm-verity enforcing",0x05},
+	{"keys clear",0x06},
+	{"panic",0x21},
+	{"normal",0x20},
+};
+
+static const nvmem_reboot_binding qcom_reboot_reason_binding={
+	.cell="restart_reason",
+	.modes=qcom_reboot_reason_modes,
+	.count=ARRAY_SIZE(qcom_reboot_reason_modes),
+};
+
 typedef struct nvmem_reboot_mode{
 	device*dev;
 	nvmem_cell*cell;
@@ -143,11 +168,13 @@ static void nvmem_reboot_release(nvmem_reboot_mode*reboot){
 }
 
 static int nvmem_reboot_probe(device*dev){
+	const nvmem_reboot_binding*binding;
 	nvmem_reboot_mode*reboot;
 	int r;
 	if(unlikely(!dev||!(reboot=dev->data)))return EINVAL;
 	reboot->dev=dev;
-	if(!(reboot->cell=nvmem_cell_get(dev,"reboot-mode")))
+	binding=dev->of.match?dev->of.match->data:NULL;
+	if(!(reboot->cell=nvmem_cell_get(dev,binding?binding->cell:"reboot-mode")))
 		return errno?:EPROBE_DEFER;
 	reboot->cell_size=nvmem_cell_size(reboot->cell);
 	if(!reboot->cell_size||reboot->cell_size>sizeof(uint32_t)){
@@ -155,7 +182,14 @@ static int nvmem_reboot_probe(device*dev){
 		dev_err(dev,"reboot-mode cell must be 1 to 4 bytes");
 		goto fail;
 	}
-	if((r=nvmem_reboot_load_modes(reboot))!=0)goto fail;
+	if(binding){
+		if(!(reboot->modes=malloc(binding->count*sizeof(*reboot->modes)))){
+			r=ENOMEM;
+			goto fail;
+		}
+		memcpy(reboot->modes,binding->modes,binding->count*sizeof(*reboot->modes));
+		reboot->mode_count=binding->count;
+	}else if((r=nvmem_reboot_load_modes(reboot))!=0)goto fail;
 	if((r=kern_reboot_notify_register(REBOOT_PRIO_EARLY,nvmem_reboot_notify,reboot))!=0)goto fail;
 	reboot->notifier_registered=true;
 	dev_info(dev,"NVMEM reboot mode (%u mode%s, %u-byte cell)",reboot->mode_count,reboot->mode_count==1?"":"s",(unsigned)reboot->cell_size);
@@ -180,6 +214,7 @@ static int nvmem_reboot_remove(device*dev){
 
 static const of_match nvmem_reboot_matches[]={
 	{"nvmem-reboot-mode",NULL},
+	{"qcom,reboot-reason",&qcom_reboot_reason_binding},
 	{NULL,NULL},
 };
 

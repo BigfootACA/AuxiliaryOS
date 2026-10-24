@@ -155,8 +155,8 @@ static noreturn void panic_do_reboot(void){
 		log_flush_all();
 		panic_delay((unsigned)panic_reboot);
 	}
-	if(length)(void)kern_reboot_with(REBOOT_REBOOT_COLD,panic_reboot_reason,length);
-	else (void)kern_reboot(REBOOT_REBOOT_COLD);
+	if(length)(void)kern_reboot_with(REBOOT_REBOOT_WARM,panic_reboot_reason,length);
+	else (void)kern_reboot(REBOOT_REBOOT_WARM);
 	/* kern_reboot_with() freezes when no notifier resets; reaching here means it refused. */
 	log_emerg("panic reboot failed, freeze cpu...");
 	panic_freeze_all();

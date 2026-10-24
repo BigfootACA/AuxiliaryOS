@@ -110,7 +110,7 @@ int proc_sysrq_trigger(char key){
 			panic("sysrq triggered crash");
 		case 'b':
 			log_emerg("sysrq: resetting");
-			return kern_reboot(REBOOT_REBOOT_COLD);
+			return kern_reboot(REBOOT_REBOOT_WARM);
 		default:
 			log_info("sysrq: ignoring key '%c'",key);
 			return 0;

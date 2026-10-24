@@ -18,31 +18,41 @@ static spinlock input_power_lock=spinlock_initiator;
 static wait_queue input_power_wait=wait_queue_initiator("input-power");
 static mutex input_power_init_lock=mutex_initiator("input-power-init");
 static task*input_power_task;
-static bool input_power_pending;
+static bool input_power_held;
+static uint64_t input_power_generation;
+
+#define INPUT_POWER_HOLD_MS 3000U
 
 static int input_power_worker(void*data){
+	uint64_t generation;
 	uintn_t flags;
+	bool fire;
+	int r;
 	(void)data;
 	for(;;){
 		flags=spinlock_lock_irqsave(&input_power_lock);
-		while(!input_power_pending)
+		while(!input_power_held)
 			(void)sched_handoff_wait(&input_power_wait,&input_power_lock,&flags,0);
-		input_power_pending=false;
+		generation=input_power_generation;
+		r=0;
+		while(input_power_held&&generation==input_power_generation&&r!=ETIMEDOUT)
+			r=sched_handoff_wait(&input_power_wait,&input_power_lock,&flags,INPUT_POWER_HOLD_MS);
+		fire=r==ETIMEDOUT&&input_power_held&&generation==input_power_generation;
 		spinlock_unlock_irqrestore(&input_power_lock,flags);
-		(void)kern_reboot(REBOOT_POWER_OFF);
+		if(fire)(void)kern_reboot(REBOOT_POWER_OFF);
 	}
 	return 0;
 }
 
 static void input_power_event(input_dev*dev,unsigned type,unsigned code,int value,void*data){
-	bool wake=false;
 	uintn_t flags;
 	(void)dev,(void)data;
-	if(type!=EV_KEY||code!=KEY_POWER||value!=1)return;
+	if(type!=EV_KEY||code!=KEY_POWER||(value!=0&&value!=1))return;
 	flags=spinlock_lock_irqsave(&input_power_lock);
-	if(!input_power_pending)input_power_pending=true,wake=true;
+	input_power_held=value==1;
+	input_power_generation++;
 	spinlock_unlock_irqrestore(&input_power_lock,flags);
-	if(wake)(void)wait_queue_wake(&input_power_wait);
+	(void)wait_queue_wake(&input_power_wait);
 }
 
 static bool input_power_match(input_dev*dev,void*data){

@@ -11,6 +11,11 @@ uint64_t psci_func_call(psci_ctx*psci,uint64_t id,uint64_t a0,uint64_t a1,uint64
 	return res.a0;
 }
 
+/* PSCI status codes are 32-bit; firmware may leave the upper half of x0 clear. */
+static psci_ret psci_status_call(psci_ctx*psci,uint64_t id,uint64_t a0,uint64_t a1,uint64_t a2){
+	return (psci_ret)(int32_t)psci_func_call(psci,id,a0,a1,a2);
+}
+
 uint32_t psci_get_version(psci_ctx*psci){
 	if(unlikely(!psci||!psci->version))return 0;
 	uint32_t ver=psci->real_version;
@@ -25,7 +30,7 @@ psci_ret psci_set_osi_mode(psci_ctx*psci,bool enable){
 	if(unlikely(psci->real_version<PSCI_VERSION(1,0)))
 		return psci_ret_not_supported;
 	uint64_t mode=enable?PSCI_1_0_SUSPEND_MODE_OSI:PSCI_1_0_SUSPEND_MODE_PC;
-	psci_ret r=psci_func_call(psci,PSCI_1_0_FN_SET_SUSPEND_MODE,mode,0,0);
+	psci_ret r=psci_status_call(psci,PSCI_1_0_FN_SET_SUSPEND_MODE,mode,0,0);
 	if(unlikely(r!=psci_ret_success))dev_err(
 		psci->dev,"failed to set %s mode: %s",
 		enable?"OSI":"PC",psci_ret_to_string(r,"unknown")
@@ -40,7 +45,7 @@ psci_ret psci_cpu_suspend(psci_ctx*psci,uint32_t state,void*entry){
 	uint32_t tgt=psci->real_version>=PSCI_VERSION(0,2)?
 		PSCI_FN_NATIVE(0_2,CPU_SUSPEND):psci->func_ids.cpu_suspend;
 	if(unlikely(tgt==0))return psci_ret_not_supported;
-	return psci_func_call(psci,tgt,state,(uint64_t)(uintptr_t)entry,0);
+	return psci_status_call(psci,tgt,state,(uint64_t)(uintptr_t)entry,0);
 }
 
 psci_ret psci_cpu_off(psci_ctx*psci,uint32_t state){
@@ -49,7 +54,7 @@ psci_ret psci_cpu_off(psci_ctx*psci,uint32_t state){
 	uint32_t tgt=psci->real_version>=PSCI_VERSION(0,2)?
 		PSCI_0_2_FN_CPU_OFF:psci->func_ids.cpu_off;
 	if(unlikely(tgt==0))return psci_ret_not_supported;
-	return psci_func_call(psci,tgt,state,0,0);
+	return psci_status_call(psci,tgt,state,0,0);
 }
 
 psci_ret psci_cpu_on(psci_ctx*psci,uint64_t cpu,void*entry){
@@ -58,7 +63,7 @@ psci_ret psci_cpu_on(psci_ctx*psci,uint64_t cpu,void*entry){
 	uint32_t tgt=psci->real_version>=PSCI_VERSION(0,2)?
 		PSCI_FN_NATIVE(0_2,CPU_ON):psci->func_ids.cpu_on;
 	if(unlikely(tgt==0))return psci_ret_not_supported;
-	return psci_func_call(psci,tgt,cpu,(uint64_t)(uintptr_t)entry,0);
+	return psci_status_call(psci,tgt,cpu,(uint64_t)(uintptr_t)entry,0);
 }
 
 psci_ret psci_migrate(psci_ctx*psci,uint32_t cpu){
@@ -67,7 +72,7 @@ psci_ret psci_migrate(psci_ctx*psci,uint32_t cpu){
 	uint32_t tgt=psci->real_version>=PSCI_VERSION(0,2)?
 		PSCI_FN_NATIVE(0_2,MIGRATE):psci->func_ids.migrate;
 	if(unlikely(tgt==0))return psci_ret_not_supported;
-	return psci_func_call(psci,tgt,cpu,0,0);
+	return psci_status_call(psci,tgt,cpu,0,0);
 }
 
 uint32_t psci_affinity_info(psci_ctx*psci,uint64_t target,uint32_t low_level){
@@ -101,7 +106,7 @@ psci_ret psci_sys_warm_reset(psci_ctx*psci){
 	if(unlikely(!psci))return psci_ret_invalid_params;
 	if(psci->real_version<PSCI_VERSION(1,1))goto fallback;
 	if(!psci->feat_sys_reset2)goto fallback;
-	ret=psci_func_call(psci,PSCI_FN_NATIVE(1_1,SYSTEM_RESET2),0,0,0);
+	ret=psci_status_call(psci,PSCI_FN_NATIVE(1_1,SYSTEM_RESET2),0,0,0);
 	if(ret!=psci_ret_not_supported)return ret;
 	fallback:return psci_sys_cold_reset(psci);
 }
@@ -120,7 +125,7 @@ int psci_sys_suspend(psci_ctx*psci,void*entry,uintn_t context){
 	if(!psci->feat_sys_suspend)return psci_ret_not_supported;
 	if(unlikely(psci->real_version<PSCI_VERSION(1,0)))
 		return psci_ret_not_supported;
-	return psci_func_call(
+	return psci_status_call(
 		psci,PSCI_FN_NATIVE(1_0,SYSTEM_SUSPEND),
 		(uintn_t)entry,context,0
 	);
@@ -130,5 +135,5 @@ psci_ret psci_features(psci_ctx*psci,uint32_t func_id){
 	if(unlikely(!psci))return psci_ret_invalid_params;
 	if(unlikely(psci->real_version<PSCI_VERSION(1,0)))
 		return psci_ret_not_supported;
-	return psci_func_call(psci,PSCI_1_0_FN_PSCI_FEATURES,func_id,0,0);
+	return psci_status_call(psci,PSCI_1_0_FN_PSCI_FEATURES,func_id,0,0);
 }

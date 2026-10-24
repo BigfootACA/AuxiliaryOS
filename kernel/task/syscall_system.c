@@ -75,7 +75,7 @@ static intn_t sys_reboot(
 	switch((uint32_t)command){
 		case LINUX_REBOOT_CMD_CAD_ON:ctrl_alt_del_reboots=true;return 0;
 		case LINUX_REBOOT_CMD_CAD_OFF:ctrl_alt_del_reboots=false;return 0;
-		case LINUX_REBOOT_CMD_RESTART:r=kern_reboot(REBOOT_REBOOT_COLD);break;
+		case LINUX_REBOOT_CMD_RESTART:r=kern_reboot(REBOOT_REBOOT_WARM);break;
 		case LINUX_REBOOT_CMD_HALT:r=kern_reboot(REBOOT_HALT);break;
 		case LINUX_REBOOT_CMD_POWER_OFF:r=kern_reboot(REBOOT_POWER_OFF);break;
 		case RB_KEXEC:r=kexec_linux_execute();break;
@@ -84,7 +84,7 @@ static intn_t sys_reboot(
 			r=mm_copy_str_from_user(mm,restart,argument,sizeof(restart));
 			if(r!=0)return -r;
 			r=kern_reboot_with(
-				REBOOT_REBOOT_COLD,restart,strlen(restart)+1
+				REBOOT_REBOOT_WARM,restart,strlen(restart)+1
 			);
 			break;
 		default:return -EINVAL;

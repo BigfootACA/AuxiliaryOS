@@ -18,6 +18,11 @@ static void psci_reboot(kern_reboot_notify_data*d){
 	if(!method||!type)return;
 	dev_debug(ctx->dev,"send psci %s request...",type);
 	psci_ret ret=method(ctx);
+	if(ret!=psci_ret_success&&method==psci_sys_warm_reset){
+		dev_warn(ctx->dev,"psci warm reboot failed: %s (%d), trying cold reboot",psci_ret_to_string(ret,"unknown"),(int)ret);
+		method=psci_sys_cold_reset,type="cold reboot";
+		ret=method(ctx);
+	}
 	if(ret!=psci_ret_success)dev_warn(
 		ctx->dev,"psci %s failed: %s",
 		type,psci_ret_to_string(ret,"unknown")

@@ -26,6 +26,8 @@ int adb_shell_service(adb_session *s)
 {
 	char *command = strchr(s->destination, ':');
 	char *argv[] = { "/bin/sh", "-c", NULL, NULL };
+	const char *path = "/bin/sh";
+	bool reboot = false;
 	char *envp[] = { "PATH=/bin:/sbin:/usr/bin:/usr/sbin", "HOME=/",
 			 "TERM=xterm", NULL };
 	file *input = NULL, *output = NULL, *error = NULL;
@@ -66,11 +68,19 @@ int adb_shell_service(adb_session *s)
 		}
 	} else if (!strncmp(s->destination, "exec:", 5)) {
 		pty = false;
+	} else if (!strncmp(s->destination, "reboot:", 7)) {
+		/* The target goes to reboot(8) as one argument, never through a shell. */
+		pty = false;
+		reboot = true;
+		path = "/usr/bin/reboot";
 	} else {
 		return ENOTSUP;
 	}
 	command++;
-	if (*command)
+	if (reboot) {
+		argv[0] = "reboot";
+		argv[1] = *command ? command : NULL;
+	} else if (*command)
 		argv[2] = command;
 	else
 		argv[1] = NULL;
@@ -105,7 +115,7 @@ int adb_shell_service(adb_session *s)
 			child_err = file_ref(child_out);
 		}
 	}
-	child = user_task_create_args("adb-shell", "/bin/sh", argv, envp);
+	child = user_task_create_args("adb-shell", path, argv, envp);
 	if (!child) {
 		r = errno ?: ENOMEM;
 		goto done;
