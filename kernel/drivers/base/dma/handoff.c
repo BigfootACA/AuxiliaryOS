@@ -3,6 +3,8 @@
 #define TAG "dma-handoff"
 #include<errno.h>
 #include<string.h>
+#include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/soc/dma.h>
@@ -41,6 +43,7 @@ static void dma_handoff_release(device_handoff_participant *participant, void *p
 static int dma_handoff_stop(device_handoff_participant *participant, void *prepared)
 {
 	device_dma_handoff *handoff = prepared;
+	fdt tree;
 	int error;
 
 	(void)participant;
@@ -55,6 +58,14 @@ static int dma_handoff_stop(device_handoff_participant *participant, void *prepa
 	error = dma_shutdown_unmap(handoff->dev);
 	if (error || !iommu_device_is_attached(handoff->dev))
 		return error;
+	/*
+	 * A DMA engine's next driver hands it ring and buffer addresses through
+	 * its own IOMMU setup, as when the boot firmware never used it: the
+	 * IOMMU's stop returns its streams unmapped.
+	 */
+	tree = of_node_get_fdt(&handoff->dev->of);
+	if (tree && fdt_getprop(tree, handoff->dev->of.node, "#dma-cells", NULL))
+		return 0;
 	/*
 	 * The next owner programs this device with physical addresses: give its
 	 * streams the untranslated context a booted OS inherits rather than keep
