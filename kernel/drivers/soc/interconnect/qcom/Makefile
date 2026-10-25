@@ -5,6 +5,7 @@ target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconn
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sc7280.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sc8280xp.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sm8250.c.o
+target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sm8550.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sm8750.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/kaanapali.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/qcom-sm8650.c.o
