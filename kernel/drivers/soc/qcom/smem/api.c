@@ -2,6 +2,9 @@
 /* Qualcomm SMEM allocation, query, and driver lifecycle. */
 
 #define TAG "qcom-smem"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"qcom-smem.h"
 #include<stdio.h>
 #define SMEM_LEGACY_HWLOCK_ID 3U
@@ -482,11 +485,18 @@ static int qcom_smem_remove(device*dev){
 	return 0;
 }
 
+#endif
 static const of_match qcom_smem_matches[]={
 	{"qcom,smem",NULL},{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_smem_acpi,qcom_smem_matches,false);
+#else
+extern const struct driver_acpi_ops qcom_smem_acpi;
+
 static driver qcom_smem_driver={
+	.acpi=&qcom_smem_acpi,
 	.id="qcom-smem",
 	.name="Qualcomm Shared Memory Manager",
 	.type=DRIVER_GENERIC,
@@ -501,3 +511,4 @@ static driver qcom_smem_driver={
 };
 
 REGISTER_DRIVER(qcom_smem_driver);
+#endif

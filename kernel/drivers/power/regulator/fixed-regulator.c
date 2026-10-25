@@ -5,6 +5,9 @@
  * Fixed voltage regulator provider
  */
 
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<assert.h>
 #include<defines.h>
 #include<errno.h>
@@ -247,14 +250,21 @@ static const fixed_regulator_type fixed_gpio=FIXED_REGULATOR_GPIO;
 static const fixed_regulator_type fixed_clock=FIXED_REGULATOR_CLOCK;
 static const fixed_regulator_type fixed_domain=FIXED_REGULATOR_DOMAIN;
 
+#endif
 static of_match fixed_regulator_of_match[]={
-	{"regulator-fixed",&fixed_gpio},
-	{"regulator-fixed-clock",&fixed_clock},
-	{"regulator-fixed-domain",&fixed_domain},
+	OF_MATCH("regulator-fixed",&fixed_gpio),
+	OF_MATCH("regulator-fixed-clock",&fixed_clock),
+	OF_MATCH("regulator-fixed-domain",&fixed_domain),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(fixed_regulator_acpi,fixed_regulator_of_match,false);
+#else
+extern const struct driver_acpi_ops fixed_regulator_acpi;
+
 static driver fixed_regulator_driver={
+	.acpi=&fixed_regulator_acpi,
 	.id="regulator-fixed",
 	.name="Fixed Voltage Regulator",
 	.type=DRIVER_REG,
@@ -265,3 +275,4 @@ static driver fixed_regulator_driver={
 };
 
 REGISTER_DRIVER(fixed_regulator_driver);
+#endif

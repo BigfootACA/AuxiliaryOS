@@ -8,17 +8,13 @@
 #define DRIVER(name,phase) extern const acpi_dt_driver acpi_dt_driver_##name;
 #endif
 #define DRIVERS(X) \
-	X(pep,PEP) X(scm,SCM) X(timer,TIMER) X(psci,PSCI) X(smmu,SMMU) \
-	X(gpio,GPIO) X(regulator,REGULATOR) X(pcie,PCIE) X(ufs,UFS) \
-	X(spmi,SPMI) X(adc,ADC) X(fan,FAN) X(tsens,TSENS) X(sdhc,SDHC) \
-	X(usb,USB) X(uart,UART) X(bluetooth,BLUETOOTH) X(lid,LID) \
-	X(adsp,ADSP) X(cdsp,CDSP) X(ipcc,IPCC) X(mproc,MPROC) \
-	X(fastrpc,FASTRPC) X(llcc,LLCC) X(rng,RNG) X(bam,BAM) X(gpi,GPI) \
-	X(qce,QCE) X(i2c,I2C) X(spi,SPI) X(nanosic,NANOSIC) X(novatek,NOVATEK) \
-	X(fs19xx,FS19XX) X(fingerprint,FINGERPRINT) X(sc96231,SC96231) \
-	X(ktz8866,KTZ8866) X(pmic_glink,PMIC_GLINK) X(mdss,MDSS) X(gpu,GPU) \
-	X(scmi_mailbox,SCMI_MAILBOX) X(scmi_shmem,SCMI_SHMEM) \
-	X(clock,CLOCK) X(pinctrl,PINCTRL)
+	X(pcie,PCIE) X(ufs,UFS) X(adc,ADC) X(fan,FAN) X(tsens,TSENS) \
+	X(sdhc,SDHC) X(usb,USB) X(uart,UART) X(bluetooth,BLUETOOTH) \
+	X(adsp,ADSP) X(cdsp,CDSP) X(fastrpc,FASTRPC) X(rng,RNG) \
+	X(bam,BAM) X(gpi,GPI) X(qce,QCE) X(i2c,I2C) X(spi,SPI) \
+	X(nanosic,NANOSIC) X(novatek,NOVATEK) X(fs19xx,FS19XX) \
+	X(fingerprint,FINGERPRINT) X(sc96231,SC96231) X(ktz8866,KTZ8866) X(lid,LID) \
+	X(mdss,MDSS) X(gpu,GPU)
 DRIVERS(DRIVER)
 #define ENTRY(name,phase) &acpi_dt_driver_##name,
 #define PHASE(name,phase) ACPI_DT_##phase,

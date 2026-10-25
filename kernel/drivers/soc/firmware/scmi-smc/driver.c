@@ -4,6 +4,9 @@
  */
 
 #define TAG "scmi-smc"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"scmi-smc.h"
 #include<kernel/core/log.h>
 
@@ -244,6 +247,7 @@ static int scmi_smc_remove(device *dev)
 	return 0;
 }
 
+#endif
 static of_match scmi_smc_matches[]={
 	{"arm,scmi",NULL},
 	{"arm,scmi-smc",NULL},
@@ -252,7 +256,13 @@ static of_match scmi_smc_matches[]={
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(scmi_acpi,scmi_smc_matches,false);
+#else
+extern const struct driver_acpi_ops scmi_acpi;
+
 static driver scmi_smc_driver={
+	.acpi=&scmi_acpi,
 	.id="scmi",
 	.name="ARM SCMI SMC/mailbox transport",
 	.type=DRIVER_GENERIC,
@@ -263,3 +273,4 @@ static driver scmi_smc_driver={
 };
 
 REGISTER_DRIVER(scmi_smc_driver);
+#endif

@@ -345,7 +345,10 @@ static const of_match rpmhpd_of_match[]={
 	{NULL,NULL},
 };
 
+extern const struct driver_acpi_ops qcom_rpmhpd_acpi;
+
 static driver rpmhpd_driver={
+	.acpi=&qcom_rpmhpd_acpi,
 	.id="qcom-rpmhpd",
 	.name="Qualcomm RPMh power domains",
 	.type=DRIVER_GENERIC,

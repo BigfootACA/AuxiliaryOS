@@ -2,6 +2,9 @@
 /* Qualcomm PMIC GLINK transport core, adapted from Linux pmic_glink.c. */
 
 #define TAG "qcom-pmic-glink"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -450,6 +453,7 @@ static int pmic_glink_remove(device*dev){
 	return 0;
 }
 
+#endif
 static const of_match pmic_glink_matches[]={
 	{"qcom,glymur-pmic-glink",NULL},
 	{"qcom,kaanapali-pmic-glink",NULL},
@@ -470,7 +474,13 @@ static const of_match pmic_glink_matches[]={
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_pmic_glink_acpi,pmic_glink_matches,false);
+#else
+extern const struct driver_acpi_ops qcom_pmic_glink_acpi;
+
 static driver pmic_glink_driver={
+	.acpi=&qcom_pmic_glink_acpi,
 	.id="qcom-pmic-glink",
 	.name="Qualcomm PMIC GLINK",
 	.type=DRIVER_GENERIC,
@@ -482,3 +492,4 @@ static driver pmic_glink_driver={
 
 REGISTER_DRIVER(pmic_glink_driver);
 REGISTER_RPMSG_DRIVER(pmic_glink_rpmsg_driver);
+#endif

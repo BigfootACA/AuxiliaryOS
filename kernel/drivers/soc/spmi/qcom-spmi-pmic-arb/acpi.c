@@ -1,8 +1,20 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* SPMI arbiter (SPMI), its PMICs (PMIC, ABD, PMAP, PRTC), PMIC interrupts (PM01) and buttons (BTNS). */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
 #include<stdio.h>
+#ifndef ACPI_DT_HOST
+#include<kernel/soc/qcom/spmi-pmic-arb.h>
+
+static int spmi_arbiter(void*context,uint64_t core,uint32_t*version,uint32_t*features){
+	(void)context;
+	return qcom_spmi_pmic_arb_identity(core,version,features);
+}
+
+static void spmi_services_init(acpi_dt_services*services){
+	services->spmi_arbiter=spmi_arbiter;
+}
+#endif
 
 #define SPMI_DEVICE_NAME "SPMI"
 #define SPMI_HID "QCOMF101"
@@ -894,11 +906,12 @@ static void spmi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	aml_bytes_free(&resources);
 }
 
-static const char*const spmi_compatible[]={SPMI_ARBITER_COMPATIBLE,NULL};
 
-const acpi_dt_driver acpi_dt_driver_spmi={
-	.name="SPMI",
-	.compatible=spmi_compatible,
-	.begin=spmi_begin,
-	.add=spmi_add,
+const driver_acpi_ops qcom_spmi_acpi={
+	.dt_order=ACPI_DT_SPMI,
+	#ifndef ACPI_DT_HOST
+	.dt_services=spmi_services_init,
+	#endif
+	.dt_begin=spmi_begin,
+	.dt_describe=spmi_add,
 };

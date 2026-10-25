@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Always-on GPIO fixed regulators, raised from \_SB._INI. */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 #define DT_GPIO_ACTIVE_LOW (1U<<0)
 #define REGULATOR_MAX 16
@@ -190,12 +190,10 @@ static void regulator_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed
 	acpi_dt_info("%u of %u fixed regulators raised in \\_SB._INI",(unsigned)done,(unsigned)claimed);
 }
 
-static const char*const regulator_compatible[]={"regulator-fixed",NULL};
 
-const acpi_dt_driver acpi_dt_driver_regulator={
-	.name="regulators",
-	.compatible=regulator_compatible,
-	.begin=regulator_begin,
-	.add=regulator_add,
-	.end=regulator_end,
+const driver_acpi_ops fixed_regulator_acpi={
+	.dt_order=ACPI_DT_REGULATOR,
+	.dt_begin=regulator_begin,
+	.dt_describe=regulator_add,
+	.dt_end=regulator_end,
 };

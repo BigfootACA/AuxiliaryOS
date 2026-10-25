@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Inter-processor communication controller (IPCC). */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 #define IPCC_DEVICE_NAME "IPCC"
 #define IPCC_HID "QCOMF103"
@@ -28,10 +28,8 @@ static void ipcc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	aml_bytes_free(&resources);
 }
 
-static const char*const ipcc_compatible[]={"qcom,ipcc",NULL};
 
-const acpi_dt_driver acpi_dt_driver_ipcc={
-	.name="IPCC",
-	.compatible=ipcc_compatible,
-	.add=ipcc_add,
+const driver_acpi_ops qcom_ipcc_acpi={
+	.dt_order=ACPI_DT_IPCC,
+	.dt_describe=ipcc_add,
 };

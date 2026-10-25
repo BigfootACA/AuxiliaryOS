@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* ARM SMMUv1/v2 (MMUn), recorded for IORT and published in the DSDT. */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
+#include<kernel/firmware/acpi-csrt.h>
+
+extern const csrt_platform acpi_csrt_sm8750;
 
 #define SMMU_DEVICE_PREFIX "MMU"
 #define SMMU_DEVICE_SHORT "MM"
@@ -26,6 +29,7 @@ static const struct{
 };
 
 static void smmu_begin(aml_bytes*scope,acpi_dt_context*context){
+	if(acpi_dt_is_compatible(context->fdt,0,acpi_csrt_sm8750.soc))context->csrt=&acpi_csrt_sm8750;
 	context->smmus.count=0;
 	context->smmus.published=0;
 }
@@ -108,12 +112,10 @@ static void smmu_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	}
 }
 
-static const char*const smmu_compatible[]={"arm,mmu-500","arm,mmu-401","arm,mmu-400","arm,smmu-v2","arm,smmu-v1",NULL};
 
-const acpi_dt_driver acpi_dt_driver_smmu={
-	.name="SMMU",
-	.compatible=smmu_compatible,
-	.begin=smmu_begin,
-	.add=smmu_add,
-	.end=smmu_end,
+const driver_acpi_ops arm_smmu_acpi={
+	.dt_order=ACPI_DT_SMMU,
+	.dt_begin=smmu_begin,
+	.dt_describe=smmu_add,
+	.dt_end=smmu_end,
 };

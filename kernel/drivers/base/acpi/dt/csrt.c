@@ -1,13 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"csrt.h"
+#include<kernel/firmware/acpi-csrt.h>
 #include<stdlib.h>
 
 #define CSRT_WDOG_GROUP_REVISION 0
 #define CSRT_SOCD_GROUP_REVISION 1
 #define CSRT_HEADER 36U
-
-static const csrt_platform*const platforms[]={&acpi_csrt_sm8750};
 
 /* Every writer runs twice: without a table to measure, then to fill it. */
 static size_t put(uint8_t*table,size_t offset,const void*data,size_t size){
@@ -18,11 +16,6 @@ static size_t put(uint8_t*table,size_t offset,const void*data,size_t size){
 static size_t put_buffer(uint8_t*table,size_t offset,const socd_buffer*buffer){
 	if(table&&buffer->size)table[offset]=buffer->first;
 	return offset+buffer->size;
-}
-
-static const csrt_platform*find_platform(const void*fdt){
-	for(size_t i=0;i<ARRAY_SIZE(platforms);i++)if(acpi_dt_is_compatible(fdt,0,platforms[i]->soc))return platforms[i];
-	return NULL;
 }
 
 static const acpi_dt_smmu*find_smmu(const acpi_dt_context*context,const socd_smmu*smmu){
@@ -226,7 +219,7 @@ static size_t build(const acpi_dt_context*context,const csrt_platform*platform,u
 }
 
 int acpi_dt_build_csrt(acpi_dt_context*context,acpi_dt_table*table){
-	const csrt_platform*platform=find_platform(context->fdt);
+	const csrt_platform*platform=context->csrt;
 	if(!platform)return ENODEV;
 	size_t length=build(context,platform,NULL);
 	uint8_t*bytes=calloc(1,length);

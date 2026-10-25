@@ -9,6 +9,9 @@
  */
 
 #define TAG "arch_timer"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -162,13 +165,20 @@ static int arm_timer_probe(device*dev){
 
 static const char*arm_timer_desc="ARM Generic Timer";
 
+#endif
 static of_match arm_arch_timer_of_match[]={
-	{"arm,armv8-timer",&arm_timer_desc},
-	{"arm,armv7-timer",&arm_timer_desc},
+	OF_MATCH("arm,armv8-timer",&arm_timer_desc),
+	OF_MATCH("arm,armv7-timer",&arm_timer_desc),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(arm_timer_acpi,arm_arch_timer_of_match,false);
+#else
+extern const struct driver_acpi_ops arm_timer_acpi;
+
 static driver arm_arch_timer_driver={
+	.acpi=&arm_timer_acpi,
 	.id="arm-arch-timer",
 	.name="ARM Architected Generic Timer",
 	.type=DRIVER_TIMER,
@@ -190,3 +200,4 @@ void arch_timer_irq_init(void){
 	}
 	clockevent_start_current_cpu();
 }
+#endif

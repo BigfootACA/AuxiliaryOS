@@ -1,3 +1,6 @@
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"psci-firmware.h"
 
 static void psci_reboot(kern_reboot_notify_data*d){
@@ -83,16 +86,23 @@ static int psci_probe(device*dev){
 	RET(0);
 }
 
+#endif
 static of_match psci_of_match[]={
-	{"arm,psci",&psci_0_1},
-	{"arm,psci-0.1",&psci_0_1},
-	{"arm,psci-0.2",&psci_0_2},
-	{"arm,psci-1.0",&psci_1_0},
-	{"arm,psci-1.1",&psci_1_0},
+	OF_MATCH("arm,psci",&psci_0_1),
+	OF_MATCH("arm,psci-0.1",&psci_0_1),
+	OF_MATCH("arm,psci-0.2",&psci_0_2),
+	OF_MATCH("arm,psci-1.0",&psci_1_0),
+	OF_MATCH("arm,psci-1.1",&psci_1_0),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(psci_acpi,psci_of_match,false);
+#else
+extern const struct driver_acpi_ops psci_acpi;
+
 static struct driver psci={
+	.acpi      = &psci_acpi,
 	.id        = "arm-psci",
 	.name      = "ARM Power State Coordination Interface (PSCI)",
 	.type      = DRIVER_GENERIC,
@@ -102,3 +112,4 @@ static struct driver psci={
 };
 
 REGISTER_DRIVER(psci);
+#endif

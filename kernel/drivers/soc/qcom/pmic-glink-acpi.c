@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* PMIC glink (PMGK), battery manager (PMBM), and charger-managed fuel gauges with UCSI. */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
 #include<stdio.h>
 
 #define PMGK_DEVICE_NAME "PMGK"
@@ -408,12 +408,10 @@ static void pmic_glink_end(aml_bytes*scope,acpi_dt_context*context,size_t claime
 	);
 }
 
-static const char*const pmic_glink_compatible[]={"qcom,pmic-glink",NULL};
 
-const acpi_dt_driver acpi_dt_driver_pmic_glink={
-	.name="PMIC glink",
-	.compatible=pmic_glink_compatible,
-	.begin=pmic_glink_begin,
-	.add=pmic_glink_add,
-	.end=pmic_glink_end,
+const driver_acpi_ops qcom_pmic_glink_acpi={
+	.dt_order=ACPI_DT_PMIC_GLINK,
+	.dt_begin=pmic_glink_begin,
+	.dt_describe=pmic_glink_add,
+	.dt_end=pmic_glink_end,
 };

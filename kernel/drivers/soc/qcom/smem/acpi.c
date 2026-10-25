@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Inter-processor communication stack (RPEN, GLNK, IPC0, PDSR, TFTP, SSDD, QDIG), anchored on SMEM. */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 #define MPROC_STA_PRESENT 0x0f
 #define MPROC_GLNK 1
@@ -54,10 +54,17 @@ static void mproc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t in
 	);
 }
 
-static const char*const mproc_compatible[]={"qcom,smem",NULL};
 
-const acpi_dt_driver acpi_dt_driver_mproc={
-	.name="MPROC",
-	.compatible=mproc_compatible,
-	.add=mproc_add,
+extern void qcom_acpi_globals(aml_bytes*scope,acpi_dt_context*context);
+#ifndef ACPI_DT_HOST
+extern void qcom_smem_acpi_services(acpi_dt_services*services);
+#endif
+
+const driver_acpi_ops qcom_smem_acpi={
+	.dt_order=ACPI_DT_MPROC,
+	#ifndef ACPI_DT_HOST
+	.dt_services=qcom_smem_acpi_services,
+	#endif
+	.dt_prepare=qcom_acpi_globals,
+	.dt_describe=mproc_add,
 };

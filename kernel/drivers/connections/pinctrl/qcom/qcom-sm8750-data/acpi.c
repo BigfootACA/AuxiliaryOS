@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* SM8750 TLMM function selectors the published devices ask for. */
 
-#include"../acpi-dt.h"
-#include"pinctrl.h"
+#include<kernel/firmware/acpi-dt.h>
+#include"../qcom-msm/acpi.h"
 
 static const acpi_pin_function tlmm_sm8750_functions[]={
 	{0,3,"qup2_se0",1},

@@ -149,7 +149,10 @@ static of_match arm_arch_timer_of_match[]={
 	{NULL,NULL},
 };
 
+extern const struct driver_acpi_ops arm_timer_acpi;
+
 static driver arm_arch_timer_driver={
+	.acpi=&arm_timer_acpi,
 	.id="arm-arch-timer",
 	.name="ARM Architected Generic Timer",
 	.type=DRIVER_TIMER,

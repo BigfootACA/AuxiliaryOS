@@ -246,7 +246,10 @@ static const of_match qcom_gcc_of_match[]={
 	{NULL,NULL},
 };
 
+extern const struct driver_acpi_ops qcom_gcc_acpi;
+
 static driver qcom_gcc_driver={
+	.acpi=&qcom_gcc_acpi,
 	.id="qcom-gcc",
 	.name="Qualcomm Global Clock Controller",
 	.type=DRIVER_CLOCK,

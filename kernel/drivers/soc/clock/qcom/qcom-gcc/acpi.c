@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Ungate the clock branches published devices name, from \_SB._INI. */
 
-#include"../acpi-dt.h"
-#include"clock.h"
+#include<kernel/firmware/acpi-dt.h>
+#include"acpi.h"
 #include<stdlib.h>
 
 #define CLOCK_MAX_BRANCHES 64
@@ -172,7 +172,8 @@ static void clock_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	free(state);
 }
 
-const acpi_dt_driver acpi_dt_driver_clock={
-	.name="clocks",
-	.end=clock_end,
+const driver_acpi_ops qcom_gcc_acpi={
+	.dt_order=ACPI_DT_CLOCK,
+	.dt_end=clock_end,
 };
+ACPI_DRIVER_HOST(qcom_gcc_acpi,NULL,false);

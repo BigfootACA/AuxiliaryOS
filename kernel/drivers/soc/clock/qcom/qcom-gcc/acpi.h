@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Clock branches \_SB._INI ungates, per controller. */
 
-#ifndef KERNEL_DRIVERS_BASE_ACPI_DT_QCOM_CLOCK_H
-#define KERNEL_DRIVERS_BASE_ACPI_DT_QCOM_CLOCK_H
+#ifndef QCOM_GCC_ACPI_H
+#define QCOM_GCC_ACPI_H
 
 #include<stdint.h>
 #include<stddef.h>

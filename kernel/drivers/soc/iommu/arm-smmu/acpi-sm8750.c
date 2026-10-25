@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* SM8750 SOC description for the CSRT. */
 
-#include"csrt.h"
+#include<kernel/firmware/acpi-csrt.h>
 
 #define SID(Base, Count, Flags, Vm, Type, Cb) \
 	{ Base, Count, Flags, SOCD_VM_##Vm, SOCD_SID_##Type, Cb }

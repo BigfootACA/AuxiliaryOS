@@ -1,7 +1,19 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Last-level cache controller (LLC0). */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
+#ifndef ACPI_DT_HOST
+#include<kernel/soc/qcom/llcc.h>
+
+static int system_cache(void*context,uint64_t*bytes,unsigned*ways){
+	(void)context;
+	return qcom_llcc_system_cache(bytes,ways);
+}
+
+static void llcc_services(acpi_dt_services*services){
+	services->system_cache=system_cache;
+}
+#endif
 
 #define LLCC_DEVICE_NAME "LLC0"
 #define LLCC_HID "QCOMF11B"
@@ -9,6 +21,7 @@
 
 static void llcc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	aml_bytes device,resources;
+	if(!acpi_dt_is_compatible(context->fdt,node,"qcom,sm8750-llcc"))return;
 	if(index)return;
 	aml_bytes_init(&resources);
 	if(dsdt_add_dt_resources(&resources,context->fdt,node)){
@@ -32,10 +45,11 @@ static void llcc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	aml_bytes_free(&resources);
 }
 
-static const char*const llcc_compatible[]={"qcom,sm8750-llcc",NULL};
 
-const acpi_dt_driver acpi_dt_driver_llcc={
-	.name="LLCC",
-	.compatible=llcc_compatible,
-	.add=llcc_add,
+const driver_acpi_ops qcom_llcc_acpi={
+	.dt_order=ACPI_DT_LLCC,
+	#ifndef ACPI_DT_HOST
+	.dt_services=llcc_services,
+	#endif
+	.dt_describe=llcc_add,
 };

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* TLMM pin controller (GIO0). */
 
-#include"../acpi-dt.h"
-#include"pinctrl.h"
+#include<kernel/firmware/acpi-dt.h>
+#include"acpi.h"
 
 #define GPIO_DEVICE_NAME "GIO0"
 /*
@@ -99,6 +99,7 @@ static void gpio_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	size_t properties=0;
 	uint32_t pins;
 	int error;
+	if(!acpi_dt_compatible_contains(fdt,node,"tlmm"))return;
 	if(index)return;
 	pins=gpio_count_pins(fdt,node);
 	aml_bytes_init(&resources);
@@ -134,10 +135,11 @@ static void gpio_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	aml_bytes_free(&resources);
 }
 
-static const char*const gpio_compatible[]={"tlmm",NULL};
 
-const acpi_dt_driver acpi_dt_driver_gpio={
-	.name="GPIO",
-	.compatible=gpio_compatible,
-	.add=gpio_add,
+extern const driver_acpi_ops qcom_pinctrl_acpi;
+
+const driver_acpi_ops qcom_gpio_acpi={
+	.dt_order=ACPI_DT_GPIO,
+	.dt_describe=gpio_add,
+	.dt_next=&qcom_pinctrl_acpi,
 };

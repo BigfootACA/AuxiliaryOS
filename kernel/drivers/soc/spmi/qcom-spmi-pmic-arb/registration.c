@@ -2,6 +2,9 @@
 /* Qualcomm SPMI PMIC arbiter resource and driver registration. */
 
 #define TAG "qcom-spmi-arb"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include "qcom-spmi-pmic-arb.h"
 #include<kernel/soc/qcom/spmi-pmic-arb.h>
 
@@ -271,6 +274,7 @@ static int pmic_arb_remove(device*dev){
 	return 0;
 }
 
+#endif
 static const of_match pmic_arb_of_match[]={
 	{"qcom,spmi-pmic-arb",NULL},
 	{"qcom,x1e80100-spmi-pmic-arb",NULL},
@@ -278,7 +282,13 @@ static const of_match pmic_arb_of_match[]={
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_spmi_acpi,pmic_arb_of_match,false);
+#else
+extern const struct driver_acpi_ops qcom_spmi_acpi;
+
 static driver pmic_arb_driver={
+	.acpi=&qcom_spmi_acpi,
 	.id="qcom-spmi-pmic-arb",
 	.name="Qualcomm SPMI PMIC arbiter",
 	.type=DRIVER_INTC,
@@ -294,3 +304,4 @@ static driver pmic_arb_driver={
 };
 
 REGISTER_DRIVER(pmic_arb_driver);
+#endif

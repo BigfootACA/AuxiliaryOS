@@ -1,11 +1,32 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"acpi-dt.h"
+
+bool dsdt_add_resource_device(aml_bytes*scope,acpi_dt_context*context,int node,const char*name){
+	aml_bytes device,resources;
+	aml_bytes_init(&resources);
+	if(dsdt_add_dt_resources(&resources,context->fdt,node)){
+		acpi_dt_error("%s cannot be described; not published",fdt_get_name(context->fdt,node,NULL));
+		aml_bytes_free(&resources);
+		return false;
+	}
+	aml_bytes_init(&device);
+	dsdt_add_tree_hardware_id(&device,context);
+	dsdt_add_coherency(&device,context->fdt,node);
+	dsdt_add_tree_only_status(&device);
+	aml_gen_current_resources(&device,&resources);
+	dsdt_add_device_properties(&device,context->fdt,node);
+	dsdt_add_tree_path(&device,context->fdt,node);
+	aml_gen_device(scope,name,&device);
+	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,name);
+	acpi_dt_info("%s is %s",name,fdt_get_name(context->fdt,node,NULL));
+	aml_bytes_free(&device);
+	aml_bytes_free(&resources);
+	return true;
+}
 #include<stdio.h>
 #include<stdlib.h>
 
-#define DSDT_UNSET_32 0xffffffffULL
-#define DSDT_UNSET_64 0x0000000fffffffffULL
 #define DSDT_DSD_UUID "daffd814-6eba-4d8c-8a91-bc9bbf4aa301"
 #define DSDT_HIERARCHY_UUID "dbb8e3e6-5886-4ba6-8795-1319f52a966b"
 #define DSDT_CHILD_PREFIX "CHD"
@@ -16,122 +37,12 @@
 #define DSDT_TREE_STA_ABSENT 0x00
 #define DSDT_SERIAL_BUS_STA_PRESENT 0x0f
 
-static uint64_t socinfo_address(acpi_dt_context*context,uint64_t unset){
-	uint64_t address;
-	if(!context->services.socinfo||context->services.socinfo(context->services.context,&address))return unset;
-	return address;
-}
-
-static uint64_t chip_version(acpi_dt_context*context,uint64_t unset){
-	uint32_t version;
-	if(!context->services.chip_version||context->services.chip_version(context->services.context,&version))return unset;
-	return version;
-}
-
-static uint64_t chip_version_major(acpi_dt_context*context,uint64_t unset){
-	uint64_t version=chip_version(context,DSDT_UNSET_32);
-	return version==DSDT_UNSET_32?unset:(version>>16)&0xffff;
-}
-
-static uint64_t chip_version_minor(acpi_dt_context*context,uint64_t unset){
-	uint64_t version=chip_version(context,DSDT_UNSET_32);
-	return version==DSDT_UNSET_32?unset:version&0xffff;
-}
-
-static uint64_t chip_family(acpi_dt_context*context,uint64_t unset){
-	uint32_t family;
-	if(!context->services.chip_family||context->services.chip_family(context->services.context,&family))return unset;
-	return family;
-}
-
-#define FLASH_NOR 1
-#define FLASH_SPI 6
-#define FLASH_UFS 8
-#define FLASH_QSPI_UFS 27
-#define FLASH_QSPI_NVME 28
-#define STOR_NVME 0
-#define STOR_UFS 1
-#define STOR_NORUFS 3
-
-static const struct{
-	uint32_t flash;
-	uint64_t storage;
-}boot_storage[]={
-	{FLASH_QSPI_UFS,STOR_NORUFS},
-	{FLASH_SPI,STOR_NVME},
-	{FLASH_NOR,STOR_NVME},
-	{FLASH_QSPI_NVME,STOR_NVME},
-	{FLASH_UFS,STOR_UFS},
-};
-
-static uint64_t boot_device(acpi_dt_context*context,uint64_t unset){
-	uint32_t flash;
-	if(!context->services.boot_device||context->services.boot_device(context->services.context,&flash))return unset;
-	for(size_t i=0;i<ARRAY_SIZE(boot_storage);i++)if(boot_storage[i].flash==flash)return boot_storage[i].storage;
-	acpi_dt_warn("boot device %u not recognised; STOR left unset",flash);
-	return unset;
-}
-
-/*
- * Platform globals the Windows Qualcomm drivers read by name. SOSI must stay
- * QWord-encoded: the chip info library scans the DSDT for it.
- */
-static const struct{
-	const char*name;
-	uint64_t value;
-	uint64_t(*resolve)(acpi_dt_context*context,uint64_t unset);
-}globals[]={
-	{"SOID",DSDT_UNSET_32,NULL},
-	{"STOR",0xabcabcabULL,boot_device},
-	{"SIDV",DSDT_UNSET_32,chip_version},
-	{"SVMJ",0xffffULL,chip_version_major},
-	{"SVMI",0xffffULL,chip_version_minor},
-	{"SDFE",0xffffULL,chip_family},
-	{"SIDM",DSDT_UNSET_64,NULL},
-	{"SUFS",DSDT_UNSET_32,NULL},
-	{"PUS3",DSDT_UNSET_32,NULL},
-	{"SUS3",DSDT_UNSET_32,NULL},
-	{"SIDT",DSDT_UNSET_32,NULL},
-	{"SOSN",0xaaaaaaaabbbbbbbbULL,NULL},
-	{"PLST",DSDT_UNSET_32,NULL},
-	{"EMUL",DSDT_UNSET_32,NULL},
-	{"SJTG",DSDT_UNSET_32,NULL},
-	{"RMTB",0xaaaaaaaaULL,NULL},
-	{"RMTX",0xbbbbbbbbULL,NULL},
-	{"RFMB",0xccccccccULL,NULL},
-	{"RFMS",0xddddddddULL,NULL},
-	{"RFAB",0xeeeeeeeeULL,NULL},
-	{"RFAS",0x77777777ULL,NULL},
-	{"TCMA",0xdeadbeefULL,NULL},
-	{"TCML",0xbeefdeadULL,NULL},
-	{"SOSI",0xdeadbeefffffffffULL,socinfo_address},
-	{"DPP0",0,NULL},
-	{"CCST",0,NULL},
-	{"HSFL",0,NULL},
-	{"QUFN",0,NULL},
-	{"PEPI",0,NULL},
-};
-
-static const struct{
-	const char*name;
-	const char*value;
-}global_strings[]={
-	{"PSUB","QCOM0000"},
-	{"SIDS","000000000000000"},
-	{"SFES","000000000000000"},
-};
-
 #define SYSTEM_OSC_UUID "0811b06e-4a27-44f9-8d60-3cbbc22e7b48"
 #define SYSTEM_OSC_REVISION 1
 #define SYSTEM_OSC_DWORD_CONTROL 1
 #define SYSTEM_OSC_PCLPI (1U<<7)
 
 void acpi_dt_common_begin(aml_bytes*scope,acpi_dt_context*context){
-	for(size_t i=0;i<ARRAY_SIZE(global_strings);i++)aml_gen_name_string8(scope,global_strings[i].name,global_strings[i].value);
-	for(size_t i=0;i<ARRAY_SIZE(globals);i++){
-		if(globals[i].resolve)aml_gen_name_qword(scope,globals[i].name,globals[i].resolve(context,globals[i].value));
-		else aml_gen_name_integer(scope,globals[i].name,globals[i].value);
-	}
 	/* Grant platform-coordinated LPI, which the processor containers use. */
 	aml_gen_osc(scope,SYSTEM_OSC_UUID,SYSTEM_OSC_REVISION,SYSTEM_OSC_DWORD_CONTROL,SYSTEM_OSC_PCLPI);
 }
@@ -515,17 +426,25 @@ static void dma_dependencies(aml_bytes*device,acpi_dt_context*context,int node){
 }
 
 static void serial_bus_string(aml_bytes*device,const void*fdt,int node){
+	const driver_acpi_ops**ops;
+	size_t count;
+	bool named=false;
 	int length;
 	const uint32_t*dmas=fdt_getprop(fdt,node,"dmas",&length);
 	size_t block;
 	uint32_t engine;
-	if(gpi_dma_engine(fdt,dmas,length,&block,&engine)){
+	if(!acpi_dt_collect_ops(&ops,&count)){
+		for(size_t i=0;i<count&&!named;i++)
+			if(ops[i]->dt_bus_name)named=ops[i]->dt_bus_name(device,fdt,node);
+		free(ops);
+	}
+	if(!named&&gpi_dma_engine(fdt,dmas,length,&block,&engine)){
 		char text[24];
 		snprintf(text,sizeof(text),"QUP_%u_SE_%u",(unsigned)block,engine);
 		aml_gen_name_unicode(device,"_STR",text);
 		return;
 	}
-	dsdt_add_tree_path(device,fdt,node);
+	if(!named)dsdt_add_tree_path(device,fdt,node);
 }
 
 bool dsdt_add_serial_bus_controller(
@@ -569,62 +488,4 @@ void dsdt_report_serial_bus(const char*prefix,size_t found,size_t published){
 		return;
 	}
 	acpi_dt_warn("%zu of %zu %s controllers not published; this part has no known _HID",found-published,found,prefix);
-}
-
-/* A rail number after a prefix, 0 when the name holds anything else. */
-static uint32_t rpmh_rail_number(const char*name){
-	uint32_t value=0;
-	if(!*name)return 0;
-	for(;*name>='0'&&*name<='9';name++)value=value*10+(uint32_t)(*name-'0');
-	return *name?0:value;
-}
-
-static const struct{
-	const char*resource;
-	const char*kind;
-}rpmh_rail_kinds[]={
-	{"smp","smps"},
-	{"ldo","ldo"},
-	{"bob","bob"},
-};
-
-/*
- * Upstream names a rail by its node (ldo11) below a regulators node that
- * carries qcom,pmic-id. Downstream puts the consumer's regulator node below
- * one holding qcom,resource-name, the cmd-db name: ldob11, smpb2, bobb1.
- */
-bool dsdt_rpmh_rail(const void*fdt,int regulator,dsdt_rpmh_rail_id*rail){
-	int parent=acpi_dt_parent(fdt,regulator),length;
-	const char*name;
-	if(parent<0||!acpi_dt_is_enabled(fdt,parent))return false;
-	if(acpi_dt_compatible_contains(fdt,parent,"-rpmh-regulators")){
-		const char*pmic=fdt_getprop(fdt,parent,"qcom,pmic-id",&length);
-		if(!pmic||length!=2||!(name=fdt_get_name(fdt,regulator,NULL)))return false;
-		for(size_t i=0;i<ARRAY_SIZE(rpmh_rail_kinds);i++){
-			size_t prefix=strlen(rpmh_rail_kinds[i].kind);
-			if(strncmp(name,rpmh_rail_kinds[i].kind,prefix)||!(rail->index=rpmh_rail_number(name+prefix)))continue;
-			rail->pmic=pmic[0];
-			rail->kind=rpmh_rail_kinds[i].kind;
-			return true;
-		}
-		return false;
-	}
-	if(!(name=fdt_getprop(fdt,parent,"qcom,resource-name",&length))||length<6||name[length-1])return false;
-	for(size_t i=0;i<ARRAY_SIZE(rpmh_rail_kinds);i++){
-		size_t prefix=strlen(rpmh_rail_kinds[i].resource);
-		if(strncmp(name,rpmh_rail_kinds[i].resource,prefix)||name[prefix]<'a'||name[prefix]>'z')continue;
-		if(!(rail->index=rpmh_rail_number(name+prefix+1)))return false;
-		rail->pmic=name[prefix];
-		rail->kind=rpmh_rail_kinds[i].kind;
-		return true;
-	}
-	return false;
-}
-
-/* The initial mode in upstream RPMh numbering; downstream counts one higher, from a pass-through mode. */
-bool dsdt_rpmh_initial_mode(const void*fdt,int regulator,uint64_t*mode){
-	if(!acpi_dt_get_integer(fdt,regulator,"regulator-initial-mode",mode))return true;
-	if(acpi_dt_get_integer(fdt,regulator,"qcom,init-mode",mode)||!*mode)return false;
-	(*mode)--;
-	return true;
 }

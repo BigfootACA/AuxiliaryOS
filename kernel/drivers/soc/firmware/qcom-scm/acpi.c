@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Secure channel manager (SCM0) and the TrustZone-backed service devices. */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 #define SCM_DEVICE_NAME "SCM0"
 #define SCM_HID "QCOMF105"
@@ -76,10 +76,8 @@ static void scm_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	scm_add_soc_service(scope);
 }
 
-static const char*const scm_compatible[]={"qcom,scm",NULL};
 
-const acpi_dt_driver acpi_dt_driver_scm={
-	.name="SCM",
-	.compatible=scm_compatible,
-	.add=scm_add,
+const driver_acpi_ops qcom_scm_acpi={
+	.dt_order=ACPI_DT_SCM,
+	.dt_describe=scm_add,
 };

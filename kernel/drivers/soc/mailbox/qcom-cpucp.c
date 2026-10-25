@@ -2,6 +2,9 @@
 /* Qualcomm APSS CPUCP mailbox, adapted from Linux mainline. */
 
 #define TAG "qcom-cpucp-mbox"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -186,13 +189,20 @@ static int qcom_cpucp_remove(device*dev){
 	return 0;
 }
 
+#endif
 static of_match qcom_cpucp_matches[]={
 	{"qcom,sm8750-cpucp-mbox",NULL},
 	{"qcom,x1e80100-cpucp-mbox",NULL},
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_cpucp_acpi,qcom_cpucp_matches,false);
+#else
+extern const struct driver_acpi_ops qcom_cpucp_acpi;
+
 static driver qcom_cpucp_driver={
+	.acpi=&qcom_cpucp_acpi,
 	.id="qcom-cpucp-mbox",
 	.name="Qualcomm APSS CPUCP Mailbox",
 	.type=DRIVER_GENERIC,
@@ -208,3 +218,4 @@ static driver qcom_cpucp_driver={
 };
 
 REGISTER_DRIVER(qcom_cpucp_driver);
+#endif

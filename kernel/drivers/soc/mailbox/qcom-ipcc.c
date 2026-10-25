@@ -2,6 +2,9 @@
 /* Qualcomm Inter-Processor Communication Controller. */
 
 #define TAG "qcom-ipcc"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -302,6 +305,7 @@ static int qcom_ipcc_remove(device*dev){
 	return 0;
 }
 
+#endif
 static of_match qcom_ipcc_matches[]={
 	{"qcom,eliza-ipcc",NULL},{"qcom,glymur-ipcc",NULL},
 	{"qcom,kaanapali-ipcc",NULL},{"qcom,milos-ipcc",NULL},
@@ -317,7 +321,13 @@ static of_match qcom_ipcc_matches[]={
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_ipcc_acpi,qcom_ipcc_matches,false);
+#else
+extern const struct driver_acpi_ops qcom_ipcc_acpi;
+
 static driver qcom_ipcc_driver={
+	.acpi=&qcom_ipcc_acpi,
 	.id="qcom-ipcc",
 	.name="Qualcomm IPCC",
 	.type=DRIVER_INTC,
@@ -333,3 +343,4 @@ static driver qcom_ipcc_driver={
 };
 
 REGISTER_DRIVER(qcom_ipcc_driver);
+#endif

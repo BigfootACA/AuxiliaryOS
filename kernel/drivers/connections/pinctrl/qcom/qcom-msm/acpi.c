@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Switch the pins published serial engines use to their functions, from \_SB._INI. */
 
-#include"../acpi-dt.h"
-#include"pinctrl.h"
+#include<kernel/firmware/acpi-dt.h>
+#include"acpi.h"
 #include<stdio.h>
 #include<stdlib.h>
 
@@ -190,7 +190,7 @@ static void pinctrl_read_group(pinctrl_state*state,const void*fdt,int device,int
 
 static void pinctrl_read_device(pinctrl_state*state,const void*fdt,int node){
 	const uint32_t*states;
-	char name[16];
+	char name[32];
 	int length,pin_state,group;
 	// a vendor tree's default leaves the pins as GPIOs until the port is opened
 	int active=fdt_stringlist_search(fdt,node,"pinctrl-names","active");
@@ -270,7 +270,7 @@ static void pinctrl_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	free(state);
 }
 
-const acpi_dt_driver acpi_dt_driver_pinctrl={
-	.name="pinctrl",
-	.end=pinctrl_end,
+const driver_acpi_ops qcom_pinctrl_acpi={
+	.dt_order=ACPI_DT_PINCTRL,
+	.dt_end=pinctrl_end,
 };

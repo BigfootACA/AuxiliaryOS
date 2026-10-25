@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Platform extension plug-in (PEP0) and the processor aggregator (AGR0). */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
 #include<stdarg.h>
 #include<stdio.h>
 
@@ -835,8 +835,9 @@ static void pep_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	acpi_dt_info("%s depends on %s",PEP_DEVICE_NAME,path);
 }
 
-const acpi_dt_driver acpi_dt_driver_pep={
-	.name="PEP",
-	.begin=pep_begin,
-	.end=pep_end,
+const driver_acpi_ops qcom_rpmhpd_acpi={
+	.dt_order=ACPI_DT_PEP,
+	.dt_begin=pep_begin,
+	.dt_end=pep_end,
 };
+ACPI_DRIVER_HOST(qcom_rpmhpd_acpi,NULL,false);

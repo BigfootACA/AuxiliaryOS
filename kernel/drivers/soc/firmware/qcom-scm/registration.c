@@ -4,6 +4,9 @@
  */
 
 #define TAG "qcom-scm"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<limits.h>
@@ -225,6 +228,7 @@ static int qcom_scm_remove(device*dev){
 	return r;
 }
 
+#endif
 static of_match qcom_scm_matches[]={
 	{"qcom,scm-apq8064",NULL},
 	{"qcom,scm-apq8084",NULL},
@@ -288,7 +292,13 @@ static of_match qcom_scm_matches[]={
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_scm_acpi,qcom_scm_matches,false);
+#else
+extern const struct driver_acpi_ops qcom_scm_acpi;
+
 static driver qcom_scm_driver={
+	.acpi=&qcom_scm_acpi,
 	.id="qcom-scm",
 	.name="Qualcomm Secure Channel Manager",
 	.type=DRIVER_GENERIC,
@@ -343,3 +353,4 @@ static void qcom_scm_fallback_init(void){
 }
 
 KERNEL_CONSTRUCTOR(qcom_scm_fallback_init);
+#endif

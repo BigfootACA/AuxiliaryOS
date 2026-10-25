@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"msm-pinctrl-private.h"
 
 static int msm_apply_dt_tree(msm_pinctrl*p,of_node*node){
@@ -396,18 +399,25 @@ fail:
 	return r;
 }
 
+#endif
 static const of_match msm_pinctrl_of_match[]={
-	{"qcom,sdm845-pinctrl",&qcom_sdm845_pinctrl},
-	{"qcom,sdm845-pinctrl-v2",&qcom_sdm845_v2_pinctrl},
-	{"qcom,sc7280-pinctrl",&qcom_sc7280_pinctrl},
-	{"qcom,sc8280xp-tlmm",&qcom_sc8280xp_pinctrl},
-	{"qcom,sm8250-pinctrl",&qcom_sm8250_pinctrl},
-	{"qcom,sm8750-tlmm",&qcom_sm8750_pinctrl},
-	{"qcom,sun-tlmm",&qcom_sm8750_downstream_pinctrl},
+	OF_MATCH("qcom,sdm845-pinctrl",&qcom_sdm845_pinctrl),
+	OF_MATCH("qcom,sdm845-pinctrl-v2",&qcom_sdm845_v2_pinctrl),
+	OF_MATCH("qcom,sc7280-pinctrl",&qcom_sc7280_pinctrl),
+	OF_MATCH("qcom,sc8280xp-tlmm",&qcom_sc8280xp_pinctrl),
+	OF_MATCH("qcom,sm8250-pinctrl",&qcom_sm8250_pinctrl),
+	OF_MATCH("qcom,sm8750-tlmm",&qcom_sm8750_pinctrl),
+	OF_MATCH("qcom,sun-tlmm",&qcom_sm8750_downstream_pinctrl),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_gpio_acpi,msm_pinctrl_of_match,false);
+#else
+extern const struct driver_acpi_ops qcom_gpio_acpi;
+
 static driver msm_pinctrl_driver={
+	.acpi=&qcom_gpio_acpi,
 	.id="qcom-msm-pinctrl",
 	.name="Qualcomm MSM TLMM pinctrl/GPIO",
 	.type=DRIVER_PINCTRL,
@@ -422,3 +432,4 @@ static driver msm_pinctrl_driver={
 };
 
 REGISTER_DRIVER(msm_pinctrl_driver);
+#endif

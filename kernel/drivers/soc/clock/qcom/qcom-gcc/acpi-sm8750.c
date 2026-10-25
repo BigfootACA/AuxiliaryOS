@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* SM8750 clock branches the published devices ask for. */
 
-#include"../acpi-dt.h"
-#include"clock.h"
+#include<kernel/firmware/acpi-dt.h>
+#include"acpi.h"
 
 /*
  * Global clock controller. The index is the binding's (qcom,sm8750-gcc.h);

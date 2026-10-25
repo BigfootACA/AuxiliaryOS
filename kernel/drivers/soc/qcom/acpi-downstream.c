@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Upstream compatibles a vendor kernel's device tree implies. */
 
-#include"acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 /*
  * A vendor tree describes the same hardware under compatibles of its own
