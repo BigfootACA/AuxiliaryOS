@@ -1,0 +1,68 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include"ieee80211_i.h"
+
+static int ieee80211_del_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,bool pairwise){
+	struct ieee80211_local*l=p->priv;
+	if(index>=6||(pairwise&&index))return EINVAL;
+	struct ieee80211_key*key=&l->keys[pairwise?0:index+1];
+	if(!key->valid)return ENOENT;
+	int r=key->offloaded?l->ops->set_key(&l->hw,DISABLE_KEY,&l->vif,&key->conf):0;
+	if(!r){
+		crypto_memzero(key,sizeof(*key));
+		if(pairwise&&d->privacy)d->authorized=false;
+		cfg80211_update_state(d);
+	}
+	return r;
+}
+
+void ieee80211_clear_keys(struct ieee80211_local*l){
+	for(unsigned i=0;i<7;i++)if(l->keys[i].valid){
+		if(l->keys[i].offloaded)l->ops->set_key(&l->hw,DISABLE_KEY,&l->vif,&l->keys[i].conf);
+		crypto_memzero(&l->keys[i],sizeof(l->keys[i]));
+	}
+}
+
+static int ieee80211_add_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,bool pairwise,struct key_params*params){
+	struct ieee80211_local*l=p->priv;
+	(void)d;
+	bool management=params->cipher==WLAN_CIPHER_SUITE_AES_CMAC;
+	if(index>=6||(pairwise&&index)||(management?(pairwise||index<4):(index>=4||params->cipher!=WLAN_CIPHER_SUITE_CCMP))||
+		params->key_len!=16||(params->seq_len&&params->seq_len!=6))return EOPNOTSUPP;
+	struct ieee80211_key*old=&l->keys[pairwise?0:index+1];
+	/* Reinstalling the same key must not reset packet numbers. */
+	if(old->valid&&!memcmp(old->conf.key,params->key,16))return 0;
+	struct ieee80211_key key={.valid=true,.conf={
+		.cipher=params->cipher,.keyidx=index,.keylen=16,.pairwise=pairwise,
+	}};
+	memcpy(key.conf.key,params->key,16);
+	for(size_t i=0;i<params->seq_len;i++){
+		key.rx_pn|=(uint64_t)params->seq[i]<<(8*i);
+		key.conf.rx_pn[i]=params->seq[i];
+	}
+	int r=l->hw.tx_encap_offload&&l->ops->set_key?
+		l->ops->set_key(&l->hw,SET_KEY,&l->vif,&key.conf):EOPNOTSUPP;
+	key.offloaded=!r;
+	if(r==EOPNOTSUPP&&!l->hw.tx_encap_offload)r=0;
+	if(!r){crypto_memzero(old,sizeof(*old));*old=key;}
+	crypto_memzero(&key,sizeof(key));
+	return r;
+}
+
+static int ieee80211_set_station(struct wiphy*p,struct wireless_dev*d,bool authorized){
+	struct ieee80211_local*l=p->priv;
+	if(authorized&&d->privacy&&!l->keys[0].valid)return ENOKEY;
+	if(authorized&&d->mfp&&!l->keys[5].valid&&!l->keys[6].valid)return ENOKEY;
+	return 0;
+}
+
+static int ieee80211_control_port_tx(struct wiphy*p,struct wireless_dev*d,const uint8_t*data,size_t len){
+	(void)d;
+	return ieee80211_tx_ethernet(p->priv,data,len,true);
+}
+
+const struct cfg80211_ops mac80211_config_ops={
+	.scan=ieee80211_scan,.abort_scan=ieee80211_abort_scan,
+	.auth=ieee80211_mgd_auth,.assoc=ieee80211_mgd_assoc,.disconnect=ieee80211_mgd_deauth,
+	.add_key=ieee80211_add_key,.del_key=ieee80211_del_key,.set_station=ieee80211_set_station,
+	.control_port_tx=ieee80211_control_port_tx,
+};

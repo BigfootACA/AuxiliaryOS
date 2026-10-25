@@ -16,6 +16,8 @@ include $(TOPDIR)/kernel/network/unix/Makefile
 include $(TOPDIR)/kernel/network/vsock/Makefile
 include $(TOPDIR)/kernel/network/can/Makefile
 include $(TOPDIR)/kernel/network/alg/Makefile
+include $(TOPDIR)/kernel/network/wireless/Makefile
+include $(TOPDIR)/kernel/network/mac80211/Makefile
 include $(TOPDIR)/kernel/network/switchdev/Makefile
 $(O)/kernel/network/builtin.a: $(target-kernel-network)
 target-kernel += $(O)/kernel/network/builtin.a

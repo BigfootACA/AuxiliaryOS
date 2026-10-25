@@ -1,0 +1,5 @@
+Linux 7.3, commit 2b03881f374e95d7e868c24bfc9dbba90608da4c
+Reference: net/wireless/{core,scan,mlme,sme,reg}.c and include/net/cfg80211.h.
+Native STA subset using AuxiliaryOS netdev, task locks and IPCBUS.
+One station per radio; no AP, mesh, P2P, MLO or netlink front end.
+Drivers supply immutable channel restrictions; country changes are not supported.

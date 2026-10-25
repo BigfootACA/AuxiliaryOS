@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include<kernel/time/timer.h>
+#include"ieee80211_i.h"
+
+static int ieee80211_probe(struct ieee80211_local*l){
+	static const uint8_t broadcast[]={255,255,255,255,255,255};
+	static const uint8_t rates[]={1,8,0x82,0x84,0x8b,0x96,12,24,48,108};
+	struct cfg80211_scan_request*req=&l->hw.wiphy->scan_req;
+	struct sk_buff*skb=ieee80211_mgmt_frame(l,IEEE80211_STYPE_PROBE_REQ,broadcast,broadcast,2+req->ssid_len+sizeof(rates));
+	if(!skb)return ENOMEM;
+	uint8_t*body=skb->data+24;
+	body[0]=0;
+	body[1]=req->ssid_len;
+	memcpy(body+2,req->ssid,req->ssid_len);
+	memcpy(body+2+req->ssid_len,rates,sizeof(rates));
+	return l->ops->tx(&l->hw,&l->vif,skb);
+}
+
+int ieee80211_scan(struct wiphy*p,struct cfg80211_scan_request*req){
+	struct ieee80211_local*l=p->priv;
+	if(!l->started)return ENETDOWN;
+	l->scan_channel=0;
+	l->scan_due=0;
+	l->scan_cookie=req->cookie;
+	mod_delayed_work(l->workqueue,&l->scan_work,0);
+	return 0;
+}
+
+void ieee80211_abort_scan(struct wiphy*p){
+	struct ieee80211_local*l=p->priv;
+	cancel_delayed_work(&l->scan_work);
+	if(p->scanning)cfg80211_scan_done(p,l->scan_cookie,true);
+}
+
+void ieee80211_scan_work(work_struct*work){
+	struct ieee80211_local*l=container_of(to_delayed_work(work),struct ieee80211_local,scan_work);
+	struct wiphy*p=l->hw.wiphy;
+	uint64_t now=timer_read_milliseconds();
+	bool aborted=false;
+	mutex_lock_uninterruptible(&p->lock);
+	if(!p->scanning||p->closing||!l->started)goto out;
+	if(now<l->scan_due){
+		mod_delayed_work(l->workqueue,&l->scan_work,l->scan_due-now);
+		goto out;
+	}
+	if(l->scan_channel==p->scan_req.n_channels)goto done;
+	if(ieee80211_config_channel(l,p->scan_req.freqs[l->scan_channel++])){aborted=true;goto done;}
+	if(p->scan_req.active&&ieee80211_probe(l)){aborted=true;goto done;}
+	unsigned dwell=p->scan_req.active?30:120;
+	l->scan_due=now+dwell;
+	mod_delayed_work(l->workqueue,&l->scan_work,dwell);
+	goto out;
+done:
+	cfg80211_scan_done(p,l->scan_cookie,aborted);
+out:
+	mutex_unlock(&p->lock);
+}

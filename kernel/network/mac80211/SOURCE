@@ -1,0 +1,7 @@
+Linux 7.3, commit 2b03881f374e95d7e868c24bfc9dbba90608da4c
+Reference: net/mac80211/{main,iface,cfg,scan,mlme,rx,tx,key,wpa}.c,
+include/net/mac80211.h and include/linux/ieee80211.h.
+Native single-STA subset: legacy management, software scanning and 802.3/802.11
+conversion. An ordered task queue serializes RX and timers under the wiphy lock.
+No aggregation, QoS TX, rate control or roaming yet. Unsupported features fail.
+Software CCMP uses the generic AES-CCM provider and preserves PN on key reinstall.

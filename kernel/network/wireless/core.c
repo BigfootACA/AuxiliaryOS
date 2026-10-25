@@ -1,0 +1,110 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include<kernel/net/ethernet.h>
+#include"core.h"
+#include<stdio.h>
+
+static mutex cfg80211_mutex=mutex_initiator("cfg80211-registry");
+static struct wiphy*wiphys;
+static unsigned next_index;
+static ipcbus_kmethod*phys;
+static ipcbus_kchannel*phy_events;
+static uint64_t phy_sequence;
+
+static void cfg80211_phy_event(struct wiphy*p,const char*type){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"type");ipcbus_write_string(&w,type);
+	ipcbus_write_key(&w,"sequence");ipcbus_write_int(&w,++phy_sequence);
+	ipcbus_write_key(&w,"phy");ipcbus_write_string(&w,p->name);
+	ipcbus_write_key(&w,"interface");ipcbus_write_string(&w,p->wdev->netdev->name);
+	ipcbus_write_map_end(&w);
+	if(!ipcbus_writer_finish(&w,&data,&len))ipcbus_kchannel_send(phy_events,data,len);
+	ipcbus_writer_fini(&w);
+}
+
+static int cfg80211_phys(ipcbus_kcall*call,void*priv){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	(void)priv;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_array_begin(&w);
+	mutex_lock_uninterruptible(&cfg80211_mutex);
+	for(struct wiphy*p=wiphys;p;p=p->next)ipcbus_write_string(&w,p->name);
+	mutex_unlock(&cfg80211_mutex);
+	ipcbus_write_array_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kcall_reply(call,data,len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+struct wiphy*wiphy_new(const struct cfg80211_ops*ops,size_t priv_size){
+	struct wiphy*p;
+	if(!ops||priv_size>SIZE_MAX-sizeof(*p))return NULL;
+	if(!(p=zalloc(sizeof(*p)+priv_size)))return NULL;
+	mutex_init(&p->lock,"wiphy");
+	p->ops=ops;
+	p->auth_types=1;
+	p->priv=p+1;
+	return p;
+}
+
+int wiphy_register(struct wiphy*p){
+	int r;
+	if(!p||!p->wdev||!p->wdev->netdev||!p->channels||!p->n_channels||
+		p->n_channels>CFG80211_MAX_CHANNELS||p->n_ciphers>4||
+		!ethernet_address_valid(p->perm_addr))return EINVAL;
+	for(size_t i=0;i<p->n_channels;i++){
+		if(!p->channels[i].center_freq)return EINVAL;
+		for(size_t j=0;j<i;j++)
+			if(p->channels[i].center_freq==p->channels[j].center_freq)return EINVAL;
+	}
+	mutex_lock_uninterruptible(&cfg80211_mutex);
+	if(p->registered){r=EALREADY;goto out;}
+	if(!phys&&(r=ipcbus_kmethod_create("/kernel/wireless","Phys",cfg80211_phys,NULL,&phys)))goto out;
+	if(!phy_events&&(r=ipcbus_kchannel_create("/kernel/wireless","Events",&phy_events)))goto out;
+	if(next_index==UINT32_MAX){r=ENOSPC;goto out;}
+	p->index=next_index++;
+	snprintf(p->name,sizeof(p->name),"phy%u",p->index);
+	p->wdev->wiphy=p;
+	p->closing=false;
+	if((r=cfg80211_bus_register(p)))goto out;
+	p->registered=true;
+	p->next=wiphys;
+	wiphys=p;
+	cfg80211_phy_event(p,"NewWiphy");
+out:
+	mutex_unlock(&cfg80211_mutex);
+	return r;
+}
+
+void wiphy_unregister(struct wiphy*p){
+	struct wiphy**at;
+	if(!p)return;
+	mutex_lock_uninterruptible(&cfg80211_mutex);
+	mutex_lock_uninterruptible(&p->lock);
+	bool registered=p->registered;
+	p->closing=true;
+	p->registered=false;
+	for(at=&wiphys;*at&&*at!=p;at=&(*at)->next);
+	if(*at)*at=p->next;
+	mutex_unlock(&p->lock);
+	if(registered)cfg80211_phy_event(p,"DelWiphy");
+	mutex_unlock(&cfg80211_mutex);
+	cfg80211_bus_unregister(p);
+}
+
+void wiphy_free(struct wiphy*p){
+	if(p&&!p->registered)free(p);
+}
+
+const struct ieee80211_channel*ieee80211_get_channel(struct wiphy*p,uint32_t freq){
+	for(size_t i=0;i<p->n_channels;i++)
+		if(p->channels[i].center_freq==freq)return &p->channels[i];
+	return NULL;
+}
