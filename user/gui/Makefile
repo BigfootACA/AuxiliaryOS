@@ -104,6 +104,31 @@ $(O)/user/gui-lvgl-selftest.elf: $(target-user-gui-lvgl-selftest)
 gui-lvgl-selftest: $(O)/user/gui-lvgl-selftest.elf
 .PHONY: gui-lvgl-selftest
 
+target-flags-user-gui-tests-gfx2d-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+$(O)/user/gui-gfx2d-selftest.elf: $(O)/user/gui/tests/gfx2d-selftest.c.o \
+	$(O)/user/gui/tests/window-fake.c.o \
+	$(O)/user/libgui.so $(O)/user/liblvgl.so
+gui-gfx2d-selftest: $(O)/user/gui-gfx2d-selftest.elf
+.PHONY: gui-gfx2d-selftest
+
+target-flags-user-gui-tests-simd-reference.c.o += $(target-flags-libs-lvgl) -fno-tree-vectorize
+target-flags-user-gui-tests-simd-selftest.c.o += $(target-flags-libs-lvgl)
+$(O)/user/gui-simd-selftest.elf: $(O)/user/gui/tests/simd-selftest.c.o \
+	$(O)/user/gui/tests/simd-reference.c.o $(O)/user/libgui.so $(O)/user/liblvgl.so
+target-user += $(O)/user/gui-simd-selftest.stripped.elf
+gui-simd-selftest: $(O)/user/gui-simd-selftest.elf
+.PHONY: gui-simd-selftest
+target-flags-user-gui-tests-gfx2d-bench.c.o += $(target-flags-libs-lvgl)
+$(O)/user/gui-gfx2d-bench.elf: $(O)/user/gui/tests/gfx2d-bench.c.o \
+	$(O)/user/libgui.so $(O)/user/liblvgl.so
+target-user += $(O)/user/gui-gfx2d-bench.stripped.elf
+gui-gfx2d-bench: $(O)/user/gui-gfx2d-bench.elf
+.PHONY: gui-gfx2d-bench
+
 target-user-gui-freetype-selftest += $(O)/user/gui/tests/freetype-selftest.c.o
 target-user-gui-freetype-selftest += $(O)/user/libgui.so
 target-user-gui-freetype-selftest += $(O)/user/liblvgl.so
