@@ -243,6 +243,30 @@ bool qcom_cmd_db_match_resource_addr(uint32_t first,uint32_t second){
 		((first>>4)&0xffffU)==((second>>4)&0xffffU);
 }
 
+/* Test-only state ownership; production probes must not call these. */
+const void*qcom_cmd_db_test_snapshot(size_t*size){
+	const void*database;
+	spinlock_lock(&cmd_db_lock);
+	database=command_db;
+	if(size)*size=command_db_size;
+	spinlock_unlock(&cmd_db_lock);
+	return database;
+}
+
+bool qcom_cmd_db_test_restore(
+	const void*owned,const void*database,size_t size
+){
+	bool restored=false;
+	spinlock_lock(&cmd_db_lock);
+	if(owned&&command_db==owned){
+		command_db=database;
+		command_db_size=size;
+		restored=true;
+	}
+	spinlock_unlock(&cmd_db_lock);
+	return restored;
+}
+
 static int cmd_db_probe(device*dev){
 	const cmd_db_header*header;
 	void*mapping=NULL;
