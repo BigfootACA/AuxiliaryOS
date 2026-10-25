@@ -54,6 +54,11 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     log.flush()
                     if b'PANIC' in data or b'Unhandled CPU Exception' in data:
                         raise RuntimeError(f'{name}: kernel failure; see {log.name}')
+                    output = re.sub(
+                        rb'\[[ \t]*[0-9]+\.[0-9]+\][ \t]+[A-Z]+:[^\r\n]*\r?\n',
+                        b'', data)
+                    if marker in output:
+                        return
 
         def send(command):
             guest.stdin.write(command.encode() + b'\n')
