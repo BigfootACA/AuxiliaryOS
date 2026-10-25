@@ -242,6 +242,7 @@ static int qcom_probe(device *dev)
 	if((r=irq_register(sdhci->hc_irq,qcom_sdhci_hc_irq,sdhci,"sdhci-msm")))goto fail;
 	sdhci->hc_irq_registered=true;
 	if(hc_type!=IRQ_TYPE_NONE&&(r=irq_set_type(sdhci->hc_irq,hc_type)))goto fail;
+	if((r=qcom_sdhci_init_work(sdhci)))goto fail;
 	if((r=mmc_add_host(&sdhci->host)))goto fail;
 	irq_enable(sdhci->pwr_irq);
 	irq_enable(sdhci->hc_irq);

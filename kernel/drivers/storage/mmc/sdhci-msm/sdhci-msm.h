@@ -21,6 +21,7 @@
 #include <kernel/core/log.h>
 #include <kernel/core/kernel.h>
 #include <kernel/task/task.h>
+#include <kernel/task/workqueue.h>
 #include <kernel/time/timer.h>
 #include <kernel/core/sections.h>
 #include <kernel/core/initdata.h>
@@ -214,6 +215,9 @@ struct qcom_sdhci{
 	dma_addr_t adma_dma;
 	dma_addr_t data_dma;
 	mmc_request *request;
+	workqueue *request_wq;
+	work_struct prepare_work;
+	work_struct complete_work;
 	size_t data_length;
 	size_t pio_position;
 	uint64_t current_clock;
@@ -236,6 +240,9 @@ struct qcom_sdhci{
 	bool adma64;
 	bool using_dma;
 	bool mapped;
+	bool preparing;
+	bool finishing;
+	bool reset_pending;
 	bool writing;
 	bool sdio_irq_enabled;
 	bool powered;
@@ -316,6 +323,7 @@ extern int qcom_sdhci_card_busy(mmc_host *host);
 extern int qcom_sdhci_enable_sdio_irq(mmc_host *host,bool enable);
 extern bool qcom_sdhci_hc_irq(unsigned irq,void *arg);
 extern int qcom_sdhci_request(mmc_host *host,mmc_request *request);
+extern int qcom_sdhci_init_work(qcom_sdhci *sdhci);
 extern int qcom_sdhci_setup_adma(qcom_sdhci *sdhci);
 extern const mmc_host_ops qcom_sdhci_mmc_ops;
 

@@ -168,6 +168,10 @@ void qcom_sdhci_release(qcom_sdhci *sdhci)
 		(void)irq_unregister_handler(sdhci->pwr_irq,qcom_sdhci_pwr_irq,sdhci);
 		sdhci->pwr_irq_registered=false;
 	}
+	if(sdhci->request_wq){
+		destroy_workqueue(sdhci->request_wq);
+		sdhci->request_wq=NULL;
+	}
 	if(sdhci->mapped)
 		dma_unmap_single(sdhci->dev,sdhci->data_dma,sdhci->data_length,sdhci->writing?DMA_TO_DEVICE:DMA_FROM_DEVICE);
 	if(sdhci->adma)
