@@ -72,10 +72,10 @@ static void shell_lock_try_unlock(shell_lock*lock){
 	if(!lock->prefs->lock_pin_hash[0]||
 		shell_prefs_pin_matches(lock->prefs,lock->pin_buf)){
 		lock->unlocked_pending=true;
-		lock->pin_buf[0]=0;
+		explicit_bzero(lock->pin_buf,sizeof(lock->pin_buf));
 		shell_lock_refresh_pin(lock);
 	}else{
-		lock->pin_buf[0]=0;
+		explicit_bzero(lock->pin_buf,sizeof(lock->pin_buf));
 		shell_lock_refresh_pin(lock);
 		shell_lock_set_hint(lock,_("Wrong PIN"),true);
 	}

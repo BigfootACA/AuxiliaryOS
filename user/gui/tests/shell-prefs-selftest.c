@@ -55,7 +55,7 @@ static void test_defaults_and_round_trip(const char*path){
 	first.cutout_x=-4,first.cutout_y=8,first.cutout_w=80,first.cutout_h=32;
 	first.lock_enabled=true,first.idle_lock_sec=120;
 	strcpy(first.language,"en-US");
-	strcpy(first.lock_pin_hash,"0123abcd");
+	strcpy(first.lock_pin_hash,"stored");
 	check(shell_prefs_save(&first,path)==0,"preferences save succeeds");
 	shell_prefs_init(&second);
 	check(shell_prefs_load(&second,path)==0&&

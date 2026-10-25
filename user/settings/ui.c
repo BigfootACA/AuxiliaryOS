@@ -373,6 +373,7 @@ static void settings_set_pin(lv_event_t*event){
 static void settings_clear_pin(lv_event_t*event){
 	shell_prefs previous=settings_main.prefs;
 	(void)event;
+	if(shell_prefs_remove_pin()<0){settings_status_error("Clear PIN",errno);return;}
 	settings_main.prefs.lock_pin_hash[0]=0;
 	settings_commit(&previous);
 }

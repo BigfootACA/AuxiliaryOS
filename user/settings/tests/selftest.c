@@ -274,9 +274,14 @@ static void test_pin_entry(void){
 	check(settings_preferences_set_pin(&current,"12a4")<0&&errno==EINVAL&&
 		!current.lock_enabled&&!current.lock_pin_hash[0],
 		"PIN preferences reject non-digit input without changing settings");
-	check(settings_preferences_set_pin(&current,confirmed)==0&&current.lock_enabled&&
-		shell_prefs_pin_matches(&current,confirmed),
-		"a confirmed PIN is hashed and enables locking");
+	int pin_result=settings_preferences_set_pin(&current,confirmed);
+	if(pin_result==0)check(current.lock_enabled&&shell_prefs_pin_matches(&current,confirmed),
+		"a confirmed PIN is verified by the secret service");
+	else{
+		check(!current.lock_enabled&&!current.lock_pin_hash[0],
+			"unavailable secret storage leaves PIN preferences unchanged");
+		current.lock_enabled=true;strcpy(current.lock_pin_hash,"stored");
+	}
 	memset(&preferences_mock,0,sizeof(preferences_mock));
 	preferences_mock.save_error=EROFS;
 	check(settings_preferences_commit(

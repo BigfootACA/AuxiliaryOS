@@ -80,7 +80,7 @@ int settings_preferences_set_pin(shell_prefs*prefs,const char*pin){
 		errno=EINVAL;
 		return -1;
 	}
-	if(shell_prefs_hash_pin(pin,hash,sizeof(hash))<0)return -1;
+	if(shell_prefs_store_pin(pin,hash,sizeof(hash))<0)return -1;
 	memcpy(prefs->lock_pin_hash,hash,strlen(hash)+1U);
 	prefs->lock_enabled=true;
 	settings_pin_clear(hash,sizeof(hash));

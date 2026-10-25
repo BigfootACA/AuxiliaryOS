@@ -85,7 +85,8 @@ extern void shell_prefs_safe_area(
 	const shell_prefs*prefs,uint32_t width,uint32_t height,
 	uint32_t*status_h,uint32_t*nav_h
 );
-extern int shell_prefs_hash_pin(const char*pin,char*out,size_t out_size);
+extern int shell_prefs_store_pin(const char*pin,char*out,size_t out_size);
+extern int shell_prefs_remove_pin(void);
 extern bool shell_prefs_pin_matches(const shell_prefs*prefs,const char*pin);
 extern const char*shell_prefs_mode_name(shell_prefs_mode mode);
 extern const char*shell_prefs_theme_name(shell_prefs_theme theme);

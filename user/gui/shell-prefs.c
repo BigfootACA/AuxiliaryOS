@@ -4,7 +4,6 @@
 #include<gui/wm-protocol.h>
 #include<gui/i18n.h>
 #include<conf.h>
-#include<crc.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<limits.h>
@@ -172,22 +171,33 @@ int shell_prefs_parse_wallpaper(const char*text,shell_prefs_wallpaper*wallpaper)
 	return 0;
 }
 
-int shell_prefs_hash_pin(const char*pin,char*out,size_t out_size){
-	uint32_t hash;
-	int written;
-	if(!pin||!out||out_size<9){errno=EINVAL;return -1;}
-	hash=crc32(pin,strlen(pin));
-	written=snprintf(out,out_size,"%08x",(unsigned)hash);
-	if(written<0||(size_t)written>=out_size){errno=ENOSPC;return -1;}
-	return 0;
+int shell_prefs_store_pin(const char*pin,char*out,size_t out_size){
+	int bus,r,saved;
+	if(!pin||!out||out_size<7){errno=EINVAL;return -1;}
+	if((bus=ipcbus_create())<0)return -1;
+	r=conf_secret_set(bus,"/desktop/lock-pin",CONF_SECRET_PASSWORD,pin,strlen(pin));
+	saved=errno;ipcbus_destroy(bus);errno=saved;
+	if(!r)strcpy(out,"stored");
+	return r;
 }
 
 bool shell_prefs_pin_matches(const shell_prefs*prefs,const char*pin){
-	char hash[SHELL_PREFS_PIN_HASH_MAX];
+	int bus;
+	bool match=false;
 	if(!prefs||!prefs->lock_pin_hash[0])return true;
 	if(!pin)return false;
-	if(shell_prefs_hash_pin(pin,hash,sizeof(hash))<0)return false;
-	return !strcmp(prefs->lock_pin_hash,hash);
+	if((bus=ipcbus_create())<0)return false;
+	(void)conf_secret_verify(bus,"/desktop/lock-pin",pin,&match);
+	ipcbus_destroy(bus);return match;
+}
+
+int shell_prefs_remove_pin(void){
+	int bus=ipcbus_create(),r,saved;
+	if(bus<0)return -1;
+	r=conf_secret_delete(bus,"/desktop/lock-pin");saved=errno;
+	ipcbus_destroy(bus);
+	if(r<0&&saved==ENOENT)return 0;
+	errno=saved;return r;
 }
 
 static int shell_prefs_parse_unsigned(
@@ -314,6 +324,9 @@ static int shell_prefs_load_config(shell_prefs*prefs){
 		else{errno=EINVAL;goto done;}
 		if(shell_prefs_set_kv(&parsed,key,text,&seen)<0)goto done;
 	}
+	bool pending=false;
+	if(conf_secret_migration_pending(bus,&pending)<0)goto done;
+	if(pending){parsed.lock_enabled=true;strcpy(parsed.lock_pin_hash,"stored");}
 	*prefs=parsed;
 	r=0;
 done:
@@ -347,7 +360,7 @@ int shell_prefs_load(shell_prefs*prefs,const char*path){
 		if(!strchr(line,'\n')&&!feof(file)){
 			(void)fclose(file);
 			errno=EOVERFLOW;
-			return -1;
+			goto fail;
 		}
 		newline=strchr(line,'\n');
 		if(newline)*newline=0;
@@ -358,7 +371,7 @@ int shell_prefs_load(shell_prefs*prefs,const char*path){
 		if(!eq||eq==line){
 			(void)fclose(file);
 			errno=EINVAL;
-			return -1;
+			goto fail;
 		}
 		*eq=0;
 		value=eq+1;
@@ -366,18 +379,31 @@ int shell_prefs_load(shell_prefs*prefs,const char*path){
 			int saved=errno;
 			(void)fclose(file);
 			errno=saved;
-			return -1;
+			goto fail;
 		}
 	}
 	if(ferror(file)){
 		int saved=errno?errno:EIO;
 		(void)fclose(file);
 		errno=saved;
-		return -1;
+		goto fail;
 	}
-	if(fclose(file)<0)return -1;
+	if(fclose(file)<0)goto fail;
+	if(parsed.lock_pin_hash[0]&&strcmp(parsed.lock_pin_hash,"stored")){
+		int bus=ipcbus_create(),r,saved;
+		if(bus<0)goto fail;
+		r=conf_secret_import_pin(bus,parsed.lock_pin_hash);saved=errno;
+		ipcbus_destroy(bus);
+		if(r<0){errno=saved;goto fail;}
+		explicit_bzero(parsed.lock_pin_hash,sizeof(parsed.lock_pin_hash));
+		strcpy(parsed.lock_pin_hash,"stored");
+		if(shell_prefs_save(&parsed,source)<0)goto fail;
+	}
 	*prefs=parsed;
+	explicit_bzero(line,sizeof(line));
 	return 0;
+fail:
+	explicit_bzero(&parsed,sizeof(parsed));explicit_bzero(line,sizeof(line));return -1;
 }
 
 static int shell_prefs_validate(const shell_prefs*prefs){
@@ -391,6 +417,7 @@ static int shell_prefs_validate(const shell_prefs*prefs){
 		errno=EINVAL;
 		return -1;
 	}
+	if(prefs->lock_pin_hash[0]&&strcmp(prefs->lock_pin_hash,"stored")){errno=EINVAL;return -1;}
 	return 0;
 }
 
