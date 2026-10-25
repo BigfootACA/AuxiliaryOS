@@ -329,6 +329,7 @@ static const of_match qcom_dw_pcie_of_match[]={
 	OF_MATCH("qcom,pcie-sm8450-pcie0",&qcom_cfg_1_9_0),
 	OF_MATCH("qcom,pcie-sm8450-pcie1",&qcom_cfg_1_9_0),
 	OF_MATCH("qcom,pcie-sm8550",&qcom_cfg_1_9_0),
+	OF_MATCH("qcom,pcie-sm8650",&qcom_cfg_1_9_0),
 	OF_MATCH("qcom,pcie-sm8750",&qcom_cfg_1_9_0_ecam),
 	OF_MATCH("qcom,pcie-x1e80100",&qcom_cfg_1_21_0),
 	{NULL,NULL},
