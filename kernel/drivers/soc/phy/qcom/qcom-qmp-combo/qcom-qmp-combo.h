@@ -193,6 +193,11 @@ struct qmp_phy_cfg{
 	bool invert_cc_polarity;
 };
 
+typedef struct qmp_combo_match{
+	const struct qmp_phy_cfg*cfg;
+	bool downstream;
+}qmp_combo_match;
+
 typedef struct qmp_region{
 	uint8_t*base;
 	size_t length;
@@ -295,5 +300,6 @@ extern const phy_ops qmp_combo_usb_phy_ops;
 extern const phy_ops qmp_combo_dp_phy_ops;
 extern int qmp_combo_probe(device*dev);
 extern int qmp_combo_remove(device*dev);
+extern int qmp_combo_select_match(device*dev,struct qmp_combo*qmp);
 
 #endif

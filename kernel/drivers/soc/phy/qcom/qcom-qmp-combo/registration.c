@@ -405,14 +405,11 @@ static int qmp_combo_register_typec(struct qmp_combo*qmp){
 
 int qmp_combo_probe(device*dev){
 	struct qmp_combo*qmp;
-	const struct qmp_phy_cfg*cfg;
 	bool dynamic;
 	int r;
-	if(unlikely(!dev||!(qmp=dev->data)||!dev->of.match||!(cfg=dev->of.match->data)||!dev->res))return EINVAL;
+	if(unlikely(!dev||!(qmp=dev->data)||!dev->res))return EINVAL;
 	memzero(qmp,sizeof(*qmp)),qmp->dev=dev;
-	qmp->downstream=of_is_compatible(&dev->of,"qcom,usb-ssphy-qmp-dp-combo");
-	if(qmp->downstream)cfg=qmp_combo_downstream_cfg(dev,cfg);
-	qmp->cfg=cfg;
+	if((r=qmp_combo_select_match(dev,qmp))!=0)return r;
 	mutex_init(&qmp->lock,"qmp-combo");
 	if(qmp_combo_find_named_child(qmp,"usb3-phy",&qmp->usb_node)==0)
 		r=qmp_combo_parse_legacy(qmp);

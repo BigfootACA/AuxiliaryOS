@@ -3,24 +3,27 @@
 #include"qcom-qmp-combo.h"
 #include"hardware-data.h"
 
+#define QMP_COMBO_MATCH(_cfg,_downstream) \
+	&(const qmp_combo_match){.cfg=_cfg,.downstream=_downstream}
+
 static const of_match qmp_combo_of_match_table[]={
-	{"qcom,glymur-qmp-usb3-dp-phy",&glymur_usb3dpphy_cfg},
-	{"qcom,sar2130p-qmp-usb3-dp-phy",&sar2130p_usb3dpphy_cfg},
-	{"qcom,sc7180-qmp-usb3-dp-phy",&sc7180_usb3dpphy_cfg},
-	{"qcom,sc7280-qmp-usb3-dp-phy",&sm8250_usb3dpphy_cfg},
-	{"qcom,sc8180x-qmp-usb3-dp-phy",&sc8180x_usb3dpphy_cfg},
-	{"qcom,sc8280xp-qmp-usb43dp-phy",&sc8280xp_usb43dpphy_cfg},
-	{"qcom,sdm845-qmp-usb3-dp-phy",&sdm845_usb3dpphy_cfg},
-	{"qcom,usb-ssphy-qmp-dp-combo",&sdm845_usb3dpphy_cfg},
-	{"qcom,sm6350-qmp-usb3-dp-phy",&sm6350_usb3dpphy_cfg},
-	{"qcom,sm8150-qmp-usb3-dp-phy",&sc8180x_usb3dpphy_cfg},
-	{"qcom,sm8250-qmp-usb3-dp-phy",&sm8250_usb3dpphy_cfg},
-	{"qcom,sm8350-qmp-usb3-dp-phy",&sm8350_usb3dpphy_cfg},
-	{"qcom,sm8450-qmp-usb3-dp-phy",&sm8350_usb3dpphy_cfg},
-	{"qcom,sm8550-qmp-usb3-dp-phy",&sm8550_usb3dpphy_cfg},
-	{"qcom,sm8650-qmp-usb3-dp-phy",&sm8650_usb3dpphy_cfg},
-	{"qcom,sm8750-qmp-usb3-dp-phy",&sm8750_usb3dpphy_cfg},
-	{"qcom,x1e80100-qmp-usb3-dp-phy",&x1e80100_usb3dpphy_cfg},
+	{"qcom,glymur-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&glymur_usb3dpphy_cfg,false)},
+	{"qcom,sar2130p-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sar2130p_usb3dpphy_cfg,false)},
+	{"qcom,sc7180-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sc7180_usb3dpphy_cfg,false)},
+	{"qcom,sc7280-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8250_usb3dpphy_cfg,false)},
+	{"qcom,sc8180x-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sc8180x_usb3dpphy_cfg,false)},
+	{"qcom,sc8280xp-qmp-usb43dp-phy",QMP_COMBO_MATCH(&sc8280xp_usb43dpphy_cfg,false)},
+	{"qcom,sdm845-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sdm845_usb3dpphy_cfg,false)},
+	{"qcom,usb-ssphy-qmp-dp-combo",QMP_COMBO_MATCH(&sdm845_usb3dpphy_cfg,true)},
+	{"qcom,sm6350-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm6350_usb3dpphy_cfg,false)},
+	{"qcom,sm8150-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sc8180x_usb3dpphy_cfg,false)},
+	{"qcom,sm8250-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8250_usb3dpphy_cfg,false)},
+	{"qcom,sm8350-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8350_usb3dpphy_cfg,false)},
+	{"qcom,sm8450-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8350_usb3dpphy_cfg,false)},
+	{"qcom,sm8550-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8550_usb3dpphy_cfg,false)},
+	{"qcom,sm8650-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8650_usb3dpphy_cfg,false)},
+	{"qcom,sm8750-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8750_usb3dpphy_cfg,false)},
+	{"qcom,x1e80100-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&x1e80100_usb3dpphy_cfg,false)},
 	{NULL,NULL},
 };
 
@@ -38,6 +41,15 @@ const struct qmp_phy_cfg*qmp_combo_downstream_cfg(device*dev,const struct qmp_ph
 	for(unsigned i=0;i<ARRAY_SIZE(qmp_combo_downstream_socs);i++)
 		if(fdt_node_check_compatible(tree,0,qmp_combo_downstream_socs[i].soc)==0)return qmp_combo_downstream_socs[i].cfg;
 	return fallback;
+}
+
+int qmp_combo_select_match(device*dev,struct qmp_combo*qmp){
+	const qmp_combo_match*match;
+	if(unlikely(!dev||!qmp||!dev->of.match||!(match=dev->of.match->data)||!match->cfg))return EINVAL;
+	qmp->cfg=match->cfg;
+	qmp->downstream=match->downstream;
+	if(qmp->downstream)qmp->cfg=qmp_combo_downstream_cfg(dev,qmp->cfg);
+	return 0;
 }
 
 static driver qmp_combo_driver={
