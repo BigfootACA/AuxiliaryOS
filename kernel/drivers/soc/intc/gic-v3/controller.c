@@ -1,6 +1,8 @@
 #define TAG "gic-v3"
 #include"gic-v3-internal.h"
 #include<kernel/core/kexec.h>
+#include<kernel/mm/cache.h>
+#include<kernel/mm/fault.h>
 
 static uint64_t gicv3_read_iar(void){
 	uint64_t value;
@@ -397,45 +399,109 @@ int gic_v3_lpi_set_enabled(gic_v3*gic,uint32_t intid,bool enabled){
 	value=gic->lpi_props[offset];
 	if(enabled)value|=GIC_LPI_ENABLED;else value&=~GIC_LPI_ENABLED;
 	gic->lpi_props[offset]=value;
-	dma_sync_single_for_device(gic->dev,gic->lpi_props_dma+offset,1,DMA_TO_DEVICE);
+	if(gic->lpi_props_external)cache_wb_data(gic->lpi_props+offset,1);
+	else dma_sync_single_for_device(gic->dev,gic->lpi_props_dma+offset,1,DMA_TO_DEVICE);
 	spinlock_unlock_irqrestore(&gic->lpi_lock,flags);
 	return 0;
 }
 
+static bool gic_lpi_reserved(uint64_t base,size_t size){
+	memory_map map;
+	uint64_t cursor=base,end;
+	if(!size||base>UINT64_MAX-size)return false;
+	end=base+size;
+	for(size_t i=0;mm_get_phy_map_item(&map,MEM_UNKNOWN,i);i++){
+		if(map.base>cursor)return false;
+		if(cursor-map.base>=map.size)continue;
+		if(map.type!=MEM_FIRMWARE&&map.type!=MEM_RESERVED)return false;
+		if(map.size-(cursor-map.base)>=end-cursor)return true;
+		cursor=map.base+map.size;
+	}
+	return false;
+}
+
 int gic_v3_lpi_prepare(gic_v3*gic){
 	size_t prop_size,pend_size,count=ARRAYLEN(cpus_virt_map);
+	void*rdist;
+	uint64_t property=0;
+	int r=ENOMEM;
 	if(unlikely(!gic||!gic->lpis))return ENOTSUP;
 	if(gic->lpi_ready)return 0;
 	prop_size=round_up(BIT(gic->lpi_id_bits),GIC_LPI_TABLE_ALIGN);
 	pend_size=round_up(BIT(gic->lpi_id_bits)/8,GIC_LPI_TABLE_ALIGN);
 	gic->lpi_pending=zalloc(count*sizeof(*gic->lpi_pending));
 	gic->lpi_pending_dma=zalloc(count*sizeof(*gic->lpi_pending_dma));
-	if(!gic->lpi_pending||!gic->lpi_pending_dma)goto nomem;
+	gic->lpi_pending_external=zalloc(count*sizeof(*gic->lpi_pending_external));
+	if(!gic->lpi_pending||!gic->lpi_pending_dma||!gic->lpi_pending_external)goto fail;
 	/* Both redistributor tables require a 64 KiB aligned physical base. */
-	gic->lpi_props=mm_mem_alloc_align(GIC_LPI_TABLE_ALIGN,prop_size);
-	if(!gic->lpi_props)goto nomem;
-	gic->lpi_props_dma=mm_virt_to_phys((uintn_t)gic->lpi_props);
-	if(gic->lpi_props_dma==UINTN_MAX)goto nomem;
+	rdist=gic_v3_current_rdist(gic,NULL);
+	/* Some redistributors keep EnableLPIs set; reuse only reserved tables. */
+	if(rdist&&(mmio_read32((uint8_t*)rdist+GICR_CTLR)&GICR_CTLR_ENABLE_LPIS)){
+		unsigned bits;
+		property=mmio_read64((uint8_t*)rdist+GICR_PROPBASER);
+		bits=(property&0x1fU)+1;
+		uint64_t address=property&UINT64_C(0x000ffffffffff000);
+		if(bits>=gic->lpi_id_bits&&bits<=16&&gic_lpi_reserved(address,prop_size)){
+			gic->lpi_props=vmap_phys(address,prop_size,MEM_KERNEL,(memory_map_flags){.num=MEM_FLAG_RW});
+			if(!gic->lpi_props)goto fail;
+			gic->lpi_props_dma=address;
+			gic->lpi_props_external=true;
+		}
+	}
+	if(!gic->lpi_props){
+		gic->lpi_props=mm_mem_alloc_align(GIC_LPI_TABLE_ALIGN,prop_size);
+		if(!gic->lpi_props)goto fail;
+		gic->lpi_props_dma=mm_virt_to_phys((uintn_t)gic->lpi_props);
+		if(gic->lpi_props_dma==UINTN_MAX)goto fail;
+	}
 	memset(gic->lpi_props,GIC_PRIORITY|GIC_LPI_GROUP1,prop_size);
-	dma_sync_single_for_device(gic->dev,gic->lpi_props_dma,prop_size,DMA_TO_DEVICE);
+	if(gic->lpi_props_external)cache_wb_data(gic->lpi_props,prop_size);
+	else dma_sync_single_for_device(gic->dev,gic->lpi_props_dma,prop_size,DMA_TO_DEVICE);
 	for(unsigned i=0;i<count;i++)if(cpus_virt_map[i]){
+		rdist=gic_v3_rdist_for_cpu(gic,i,NULL);
+		if(gic->lpi_props_external&&rdist&&(mmio_read32((uint8_t*)rdist+GICR_CTLR)&GICR_CTLR_ENABLE_LPIS)){
+			uint64_t current=mmio_read64((uint8_t*)rdist+GICR_PROPBASER);
+			uint64_t pending=mmio_read64((uint8_t*)rdist+GICR_PENDBASER)&UINT64_C(0x000fffffffff0000);
+			if((current&UINT64_C(0x000ffffffffff01f))!=(property&UINT64_C(0x000ffffffffff01f))||!gic_lpi_reserved(pending,pend_size)){
+				r=EINVAL;
+				goto fail;
+			}
+			gic->lpi_pending[i]=vmap_phys(pending,pend_size,MEM_KERNEL,(memory_map_flags){.num=MEM_FLAG_RW});
+			if(!gic->lpi_pending[i])goto fail;
+			gic->lpi_pending_dma[i]=pending;
+			gic->lpi_pending_external[i]=true;
+			if((r=kexec_reserve_physical(pending,pend_size))!=0)goto fail;
+			continue;
+		}
 		gic->lpi_pending[i]=mm_mem_alloc_align(GIC_LPI_TABLE_ALIGN,pend_size);
-		if(!gic->lpi_pending[i])goto nomem;
+		if(!gic->lpi_pending[i])goto fail;
 		gic->lpi_pending_dma[i]=mm_virt_to_phys((uintn_t)gic->lpi_pending[i]);
-		if(gic->lpi_pending_dma[i]==UINTN_MAX)goto nomem;
+		if(gic->lpi_pending_dma[i]==UINTN_MAX)goto fail;
 		memzero(gic->lpi_pending[i],pend_size);
 		dma_sync_single_for_device(gic->dev,gic->lpi_pending_dma[i],pend_size,DMA_TO_DEVICE);
+	}
+	if(gic->lpi_props_external){
+		if((r=kexec_reserve_physical(gic->lpi_props_dma,prop_size))!=0)goto fail;
+		dev_info(gic->dev,"using reserved LPI tables from firmware");
 	}
 	gic->lpi_ready=true;
 	return gic_v3_lpi_init_cpu(gic);
 
-nomem:
+fail:
 	if(gic->lpi_pending)for(unsigned i=0;i<count;i++)
-		if(gic->lpi_pending[i])dma_free_coherent(gic->dev,pend_size,gic->lpi_pending[i],gic->lpi_pending_dma[i]);
-	if(gic->lpi_props)dma_free_coherent(gic->dev,prop_size,gic->lpi_props,gic->lpi_props_dma);
+		if(gic->lpi_pending[i]){
+			if(gic->lpi_pending_external[i])vfree(gic->lpi_pending[i]);
+			else dma_free_coherent(gic->dev,pend_size,gic->lpi_pending[i],gic->lpi_pending_dma[i]);
+		}
+	if(gic->lpi_props){
+		if(gic->lpi_props_external)vfree(gic->lpi_props);
+		else dma_free_coherent(gic->dev,prop_size,gic->lpi_props,gic->lpi_props_dma);
+	}
+	free(gic->lpi_pending_external),gic->lpi_pending_external=NULL;
 	free(gic->lpi_pending_dma),free(gic->lpi_pending);
 	gic->lpi_pending_dma=NULL,gic->lpi_pending=NULL,gic->lpi_props=NULL;
-	return ENOMEM;
+	gic->lpi_props_external=false;
+	return r?:ENOMEM;
 }
 
 unsigned gic_v3_eppi_count(gic_v3*gic){

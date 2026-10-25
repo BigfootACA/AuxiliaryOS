@@ -88,9 +88,11 @@ struct gic_v3{
 	unsigned lpi_id_bits;
 	bool lpis;
 	bool lpi_ready;
+	bool lpi_props_external;
 	uint8_t*lpi_props;
 	dma_addr_t lpi_props_dma;
 	void**lpi_pending;
+	bool*lpi_pending_external;
 	dma_addr_t*lpi_pending_dma;
 	spinlock lpi_lock;
 	irq_chip chip;

@@ -24,6 +24,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/time/timer.h>
 #include<reference/current_el.h>
+#include"../../../drivers/soc/intc/gic-v3.h"
 
 cpu_architecture cpu_arch=ARCH_ARM64;
 extern void libc_implement_init_aarch64(void);
@@ -41,6 +42,7 @@ void arch_early_setup(void){
 	PANIC_IF(cel!=CURR_EL1,"Impossible run without EL1");
 	libc_implement_init_aarch64();
 	arm_timer_init();
+	gic_v3_preserve_boot_tables();
 }
 
 void arch_cpu_setup(void){

@@ -10,6 +10,7 @@
 typedef struct gic_v3 gic_v3;
 typedef struct device device;
 
+extern void gic_v3_preserve_boot_tables(void);
 extern int gic_v3_lpi_prepare(gic_v3*gic);
 extern int gic_v3_lpi_set_enabled(gic_v3*gic,uint32_t intid,bool enabled);
 extern int gic_v3_collection_target(
