@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "spmi-arb-test"
+#include"../../drivers/soc/spmi/qcom-spmi-pmic-arb/qcom-spmi-pmic-arb.h"
+#include<kernel/tests/selftest.h>
+
+typedef struct arb_fixture{
+	device dev;
+	pmic_arb arb;
+	pmic_arb_bus bus;
+	uint32_t core[0x3000/4];
+	uint32_t cnfg[0x800/4];
+	uint32_t apid_map[8];
+	uint32_t apid_owner[8];
+	uint32_t rd[0x300/4];
+	uint32_t wr[0x20000/4];
+	irq_domain domain;
+	irq_data data;
+}arb_fixture;
+
+static arb_fixture fixture;
+
+static size_t arb_map_offset(enum pmic_arb_revision revision,uint16_t apid){
+	if(revision==PMIC_ARB_V5)return 0x900U+4U*apid;
+	if(revision==PMIC_ARB_V7)return 0x2000U+4U*apid;
+	return 4U*apid;
+}
+
+static size_t arb_write_offset(enum pmic_arb_revision revision,uint16_t apid){
+	if(revision==PMIC_ARB_V5)return 0x10000U*apid;
+	if(revision==PMIC_ARB_V7)return 0x1000U*apid;
+	return 0x200U*apid;
+}
+
+static size_t arb_read_offset(enum pmic_arb_revision revision,uint16_t apid){
+	if(revision==PMIC_ARB_V5)return 0x80U*apid;
+	if(revision==PMIC_ARB_V7)return 0x20U*apid;
+	return 0x20U*apid;
+}
+
+static size_t arb_enable_offset(enum pmic_arb_revision revision,uint16_t apid){
+	if(revision==PMIC_ARB_V5)return 0x100U+0x10000U*apid;
+	if(revision==PMIC_ARB_V7)return 0x100U+0x1000U*apid;
+	return 0x100U+0x200U*apid;
+}
+
+static bool arb_all_bytes(const void*buffer,size_t length,uint8_t value){
+	const uint8_t*bytes=buffer;
+	for(size_t i=0;i<length;i++)if(bytes[i]!=value)return false;
+	return true;
+}
+
+static int arb_fixture_init(enum pmic_arb_revision revision){
+	arb_fixture*f=&fixture;
+	uint32_t irq_owner=revision==PMIC_ARB_V8?PMIC_ARB_IRQ_OWNER_V8:PMIC_ARB_IRQ_OWNER_V5;
+	memzero(f,sizeof(*f));
+	snprintf(f->dev.id,sizeof(f->dev.id),"spmi-arb-test");
+	f->arb=(pmic_arb){
+		.dev=&f->dev,
+		.core=(uint8_t*)f->core,
+		.core_size=sizeof(f->core),
+		.rd_base=(uint8_t*)f->rd,
+		.rd_size=sizeof(f->rd),
+		.wr_base=(uint8_t*)f->wr,
+		.wr_size=sizeof(f->wr),
+		.apid_map=(uint8_t*)f->apid_map,
+		.apid_map_size=sizeof(f->apid_map),
+		.revision=revision,
+		.channel=0,
+		.ee=0,
+		.max_periphs=revision==PMIC_ARB_V5?PMIC_ARB_MAX_PERIPHS_V5:
+			(revision==PMIC_ARB_V7?PMIC_ARB_MAX_PERIPHS_V7:PMIC_ARB_MAX_PERIPHS_V8),
+	};
+	f->bus=(pmic_arb_bus){
+		.arb=&f->arb,
+		.intr=(uint8_t*)f->cnfg,
+		.cnfg=(uint8_t*)f->cnfg,
+		.intr_size=sizeof(f->cnfg),
+		.cnfg_size=sizeof(f->cnfg),
+		.apid_owner=(uint8_t*)f->apid_owner,
+		.apid_owner_size=sizeof(f->apid_owner),
+		.base_apid=0,
+		.apid_count=4,
+	};
+	spinlock_init(&f->bus.hw_lock);
+	f->bus.controller.private=&f->bus;
+	f->domain.host_data=&f->bus;
+	f->core[PMIC_ARB_FEATURES/4]=4;
+	for(uint16_t apid=0;apid<2;apid++){
+		uint16_t ppid=apid;
+		uint8_t*map=(uint8_t*)(revision==PMIC_ARB_V8?f->apid_map:f->core);
+		uint16_t shift=revision==PMIC_ARB_V8?0:8;
+		arb_write(map,arb_map_offset(revision,apid),(uint32_t)ppid<<shift|irq_owner);
+		if(revision==PMIC_ARB_V8)
+			arb_write((uint8_t*)f->apid_owner,4U*apid,apid);
+		else if(revision==PMIC_ARB_V7)
+			arb_write((uint8_t*)f->cnfg,4U*apid,apid);
+		else arb_write((uint8_t*)f->cnfg,0x700U+4U*apid,apid);
+	}
+	return pmic_arb_init_mapping(&f->bus);
+}
+
+static int arb_ownership_test(void){
+	static const enum pmic_arb_revision revisions[]={PMIC_ARB_V5,PMIC_ARB_V7,PMIC_ARB_V8};
+	unsigned int passed=0,failed=0;
+	int r;
+	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
+	for(unsigned i=0;i<ARRAY_SIZE(revisions);i++){
+		enum pmic_arb_revision revision=revisions[i];
+		arb_fixture*f=&fixture;
+		size_t write_owned,write_denied,read_denied,enable;
+		uint8_t value=0x3c,read=0;
+		if((r=arb_fixture_init(revision))!=0){
+			log_error("revision v%u fixture: %s",(unsigned)revision,strerror(r));
+			failed++;
+			continue;
+		}
+		write_owned=arb_write_offset(revision,0);
+		write_denied=arb_write_offset(revision,1);
+		read_denied=arb_read_offset(revision,1);
+		enable=arb_enable_offset(revision,1);
+		check(f->bus.apids[0].write_ee==0&&f->bus.apids[1].write_ee==1);
+		check(f->bus.apids[0].irq_ee==0&&f->bus.apids[1].irq_ee==1);
+
+		memset(f->wr,0x5a,sizeof(f->wr));
+		check(pmic_arb_controller_write(
+			&f->bus.controller,SPMI_CMD_EXT_WRITEL,0,0x101,&value,1
+		)==EPERM);
+		check(f->bus.apids[1].warned);
+		check(arb_all_bytes(f->wr,sizeof(f->wr),0x5a));
+
+		memset(f->wr,0x5a,sizeof(f->wr));
+		f->data=(irq_data){
+			.chip_data=&f->bus,
+			.hwirq=(1U<<16)|1U,
+		};
+		check(pmic_arb_domain_ops.map(&f->domain,&f->data)==EPERM);
+		pmic_arb_irq_enable(&f->data);
+		check(pmic_arb_irq_set_type(&f->data,IRQ_TYPE_EDGE_RISING)==EPERM);
+		pmic_arb_irq_eoi(&f->data,0);
+		pmic_arb_irq_disable(&f->data);
+		check(arb_all_bytes(f->wr,sizeof(f->wr),0x5a));
+		check(*(uint32_t*)((uint8_t*)f->wr+enable+PMIC_ARB_CMD)==0x5a5a5a5aU);
+
+		memset(f->rd,0x5a,sizeof(f->rd));
+		*(uint32_t*)((uint8_t*)f->rd+read_denied+PMIC_ARB_STATUS)=PMIC_ARB_STATUS_DONE;
+		*(uint32_t*)((uint8_t*)f->rd+read_denied+PMIC_ARB_RDATA0)=0xa5;
+		check(pmic_arb_controller_read(
+			&f->bus.controller,SPMI_CMD_EXT_READL,0,0x101,&read,1
+		)==0);
+		check(read==0xa5);
+		check(*(uint32_t*)((uint8_t*)f->rd+read_denied+PMIC_ARB_CMD)!=0);
+		check(arb_all_bytes(f->wr,sizeof(f->wr),0x5a));
+
+		memset(f->wr,0x5a,sizeof(f->wr));
+		*(uint32_t*)((uint8_t*)f->wr+write_owned+PMIC_ARB_STATUS)=PMIC_ARB_STATUS_DONE;
+		check(pmic_arb_controller_write(
+			&f->bus.controller,SPMI_CMD_EXT_WRITEL,0,5,&value,1
+		)==0);
+		check(*(uint32_t*)((uint8_t*)f->wr+write_owned+PMIC_ARB_WDATA0)==value);
+		check(arb_read((uint8_t*)f->wr,write_owned+PMIC_ARB_CMD)!=0);
+		check(*(uint32_t*)((uint8_t*)f->wr+write_denied+PMIC_ARB_CMD)==0x5a5a5a5aU);
+		free(f->bus.ppid_to_apid);
+		free(f->bus.apids);
+	}
+#undef check
+	log_info("SPMI arbiter ownership: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(
+	spmi_arb_ownership,"spmi-arb-ownership",
+	"SPMI APID ownership and channel isolation",
+	arb_ownership_test,SELFTEST_DEFAULT
+);

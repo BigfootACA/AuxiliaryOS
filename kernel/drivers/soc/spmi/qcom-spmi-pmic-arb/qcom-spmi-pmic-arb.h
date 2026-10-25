@@ -103,6 +103,7 @@ struct pmic_arb_apid{
 	uint8_t write_ee;
 	uint8_t irq_ee;
 	bool valid;
+	bool warned;
 };
 
 struct pmic_arb_bus{
@@ -161,6 +162,8 @@ static inline void arb_write(uint8_t*base,size_t offset,uint32_t value){
 }
 
 extern int pmic_arb_ppid_to_apid(pmic_arb_bus*bus,uint16_t ppid,uint16_t*out);
+extern int pmic_arb_check_write(pmic_arb_bus*bus,uint16_t apid,uint8_t sid,uint16_t address);
+extern int pmic_arb_check_irq(pmic_arb_bus*bus,uint16_t apid,uint8_t sid,uint16_t address);
 extern int pmic_arb_init_mapping(pmic_arb_bus*bus);
 extern int pmic_arb_controller_read(spmi_controller*controller,uint8_t opcode,uint8_t sid,uint16_t address,uint8_t*buffer,size_t length);
 extern int pmic_arb_controller_write(spmi_controller*controller,uint8_t opcode,uint8_t sid,uint16_t address,const uint8_t*buffer,size_t length);

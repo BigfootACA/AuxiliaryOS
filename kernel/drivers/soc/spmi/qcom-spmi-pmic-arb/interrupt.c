@@ -96,6 +96,7 @@ void pmic_arb_irq_enable(irq_data*data){
 	sid=pmic_arb_hwirq_sid(data->hwirq);
 	per=pmic_arb_hwirq_per(data->hwirq);
 	irq=pmic_arb_hwirq_irq(data->hwirq);
+	if(pmic_arb_check_irq(bus,apid,sid,((uint16_t)per<<8)|QPNPINT_EN_SET)!=0)return;
 	arb_write(pmic_arb_acc_enable_addr(bus,apid),0,PMIC_ARB_ACC_ENABLE);
 	if(pmic_arb_periph_read(bus,sid,((uint16_t)per<<8)|QPNPINT_EN_SET,&enabled,1)!=0)return;
 	if(!(enabled&BIT(irq))){
@@ -107,30 +108,46 @@ void pmic_arb_irq_enable(irq_data*data){
 
 void pmic_arb_irq_disable(irq_data*data){
 	pmic_arb_bus*bus=data?data->chip_data:NULL;
+	uint16_t apid;
+	uint8_t sid,per;
 	uint8_t value;
 	if(unlikely(!bus))return;
+	apid=pmic_arb_hwirq_apid(data->hwirq);
+	sid=pmic_arb_hwirq_sid(data->hwirq);
+	per=pmic_arb_hwirq_per(data->hwirq);
+	if(pmic_arb_check_irq(bus,apid,sid,((uint16_t)per<<8)|QPNPINT_EN_CLR)!=0)return;
 	value=BIT(pmic_arb_hwirq_irq(data->hwirq));
-	(void)pmic_arb_periph_write(bus,pmic_arb_hwirq_sid(data->hwirq),((uint16_t)pmic_arb_hwirq_per(data->hwirq)<<8)|QPNPINT_EN_CLR,&value,1);
+	(void)pmic_arb_periph_write(bus,sid,((uint16_t)per<<8)|QPNPINT_EN_CLR,&value,1);
 }
 
 void pmic_arb_irq_eoi(irq_data*data,uint64_t token){
 	pmic_arb_bus*bus=data?data->chip_data:NULL;
 	uint16_t apid;
+	uint8_t sid,per;
 	uint8_t value;
 	(void)token;
 	if(unlikely(!bus))return;
 	apid=pmic_arb_hwirq_apid(data->hwirq);
+	sid=pmic_arb_hwirq_sid(data->hwirq);
+	per=pmic_arb_hwirq_per(data->hwirq);
+	if(pmic_arb_check_irq(bus,apid,sid,((uint16_t)per<<8)|QPNPINT_LATCHED_CLR)!=0)return;
 	value=BIT(pmic_arb_hwirq_irq(data->hwirq));
 	arb_write(pmic_arb_irq_clear_addr(bus,apid),0,value);
-	(void)pmic_arb_periph_write(bus,pmic_arb_hwirq_sid(data->hwirq),((uint16_t)pmic_arb_hwirq_per(data->hwirq)<<8)|QPNPINT_LATCHED_CLR,&value,1);
+	(void)pmic_arb_periph_write(bus,sid,((uint16_t)per<<8)|QPNPINT_LATCHED_CLR,&value,1);
 }
 
 int pmic_arb_irq_set_type(irq_data*data,irq_type type){
 	pmic_arb_bus*bus=data?data->chip_data:NULL;
+	uint16_t apid;
 	uint8_t bit;
+	uint8_t sid,per;
 	uint8_t values[3]={0};
 	uint8_t masks[3];
 	if(unlikely(!bus))return EINVAL;
+	apid=pmic_arb_hwirq_apid(data->hwirq);
+	sid=pmic_arb_hwirq_sid(data->hwirq);
+	per=pmic_arb_hwirq_per(data->hwirq);
+	if(pmic_arb_check_irq(bus,apid,sid,((uint16_t)per<<8)|QPNPINT_SET_TYPE)!=0)return EPERM;
 	bit=BIT(pmic_arb_hwirq_irq(data->hwirq));
 	masks[0]=bit;
 	masks[1]=bit;
@@ -159,8 +176,8 @@ int pmic_arb_irq_set_type(irq_data*data,irq_type type){
 	}
 	return pmic_arb_controller_masked_write(
 		&bus->controller,
-		pmic_arb_hwirq_sid(data->hwirq),
-		((uint16_t)pmic_arb_hwirq_per(data->hwirq)<<8)|QPNPINT_SET_TYPE,
+		sid,
+		((uint16_t)per<<8)|QPNPINT_SET_TYPE,
 		values,
 		masks,
 		sizeof(values)
@@ -194,12 +211,12 @@ static int pmic_arb_domain_map(irq_domain*domain,irq_data*data){
 	uint8_t value;
 	int r;
 	if(unlikely(!bus||!data||(apid=pmic_arb_hwirq_apid(data->hwirq))>=bus->arb->max_periphs||!bus->apids[apid].valid))return ERANGE;
-	if(bus->apids[apid].irq_ee!=bus->arb->ee)return EPERM;
-	data->chip=&bus->chip;
-	data->chip_data=bus;
 	sid=pmic_arb_hwirq_sid(data->hwirq);
 	per=pmic_arb_hwirq_per(data->hwirq);
 	irq=pmic_arb_hwirq_irq(data->hwirq);
+	if((r=pmic_arb_check_irq(bus,apid,sid,((uint16_t)per<<8)|QPNPINT_EN_CLR))!=0)return r;
+	data->chip=&bus->chip;
+	data->chip_data=bus;
 	value=BIT(irq);
 	if((r=pmic_arb_periph_write(bus,sid,((uint16_t)per<<8)|QPNPINT_EN_CLR,&value,1))!=0)return r;
 	if((r=pmic_arb_periph_write(bus,sid,((uint16_t)per<<8)|QPNPINT_LATCHED_CLR,&value,1))!=0)return r;

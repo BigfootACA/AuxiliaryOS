@@ -133,6 +133,33 @@ int pmic_arb_ppid_to_apid(pmic_arb_bus*bus,uint16_t ppid,uint16_t*out){
 	return 0;
 }
 
+static int pmic_arb_refuse(
+	pmic_arb_bus*bus,uint16_t apid,uint8_t sid,uint16_t address,uint8_t owner
+){
+	if(!__atomic_exchange_n(&bus->apids[apid].warned,true,__ATOMIC_RELAXED))
+		dev_warn(
+			bus->arb->dev,"SPMI access refused: SID %u address %#x owned by EE %u",
+			sid,address,owner
+		);
+	return EPERM;
+}
+
+int pmic_arb_check_write(pmic_arb_bus*bus,uint16_t apid,uint8_t sid,uint16_t address){
+	pmic_arb*arb;
+	if(unlikely(!bus||!(arb=bus->arb)||!bus->apids||
+		apid>=arb->max_periphs||!bus->apids[apid].valid))return ERANGE;
+	if(bus->apids[apid].write_ee==arb->ee)return 0;
+	return pmic_arb_refuse(bus,apid,sid,address,bus->apids[apid].write_ee);
+}
+
+int pmic_arb_check_irq(pmic_arb_bus*bus,uint16_t apid,uint8_t sid,uint16_t address){
+	pmic_arb*arb;
+	if(unlikely(!bus||!(arb=bus->arb)||!bus->apids||
+		apid>=arb->max_periphs||!bus->apids[apid].valid))return ERANGE;
+	if(bus->apids[apid].irq_ee==arb->ee)return 0;
+	return pmic_arb_refuse(bus,apid,sid,address,bus->apids[apid].irq_ee);
+}
+
 static int pmic_arb_channel_offset(pmic_arb_bus*bus,uint8_t sid,uint16_t address,enum pmic_arb_channel channel,size_t*result){
 	pmic_arb*arb;
 	uint16_t ppid=(uint16_t)(((uint16_t)sid<<8)|(address>>8)),apid;
@@ -143,16 +170,19 @@ static int pmic_arb_channel_offset(pmic_arb_bus*bus,uint8_t sid,uint16_t address
 		return 0;
 	}
 	if((r=pmic_arb_ppid_to_apid(bus,ppid,&apid))!=0)return r;
+	if(unlikely(apid>=arb->max_periphs||!bus->apids[apid].valid))return ERANGE;
 	switch(arb->revision){
 		case PMIC_ARB_V2:
 		case PMIC_ARB_V3:
+			if(channel==PMIC_ARB_CHANNEL_RW&&
+				(r=pmic_arb_check_write(bus,apid,sid,address))!=0)return r;
 			*result=0x1000U*arb->ee+0x8000U*apid;
 			break;
 		case PMIC_ARB_V5:
 			if(channel==PMIC_ARB_CHANNEL_OBSERVER)
 				*result=0x10000U*arb->ee+0x80U*apid;
 			else{
-				if(bus->apids[apid].write_ee!=arb->ee)return EPERM;
+				if((r=pmic_arb_check_write(bus,apid,sid,address))!=0)return r;
 				*result=0x10000U*apid;
 			}
 			break;
@@ -160,7 +190,7 @@ static int pmic_arb_channel_offset(pmic_arb_bus*bus,uint8_t sid,uint16_t address
 			if(channel==PMIC_ARB_CHANNEL_OBSERVER)
 				*result=0x8000U*arb->ee+0x20U*apid;
 			else{
-				if(bus->apids[apid].write_ee!=arb->ee)return EPERM;
+				if((r=pmic_arb_check_write(bus,apid,sid,address))!=0)return r;
 				*result=0x1000U*apid;
 			}
 			break;
@@ -168,7 +198,7 @@ static int pmic_arb_channel_offset(pmic_arb_bus*bus,uint8_t sid,uint16_t address
 			if(channel==PMIC_ARB_CHANNEL_OBSERVER)
 				*result=0x40000U*arb->ee+0x20U*apid;
 			else{
-				if(bus->apids[apid].write_ee!=arb->ee)return EPERM;
+				if((r=pmic_arb_check_write(bus,apid,sid,address))!=0)return r;
 				*result=0x200U*apid;
 			}
 			break;
