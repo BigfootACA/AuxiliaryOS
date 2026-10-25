@@ -1,0 +1,300 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"video-selftest-private.h"
+#include<kernel/interaction/display/gfx2d.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/wait-event.h>
+#include<stdlib.h>
+
+typedef struct gfx2d_test_engine{
+	completion entered,release;
+	unsigned calls,maps,unmaps;
+	bool gate;
+	int error;
+}gfx2d_test_engine;
+
+static int gfx2d_test_exec(gfx2d_engine*e,const gfx2d_op*op,void*src,void*dst){
+	gfx2d_test_engine*t=e->private_data;
+	if(dst!=op->dst->cpu||(op->src&&src!=op->src->cpu))return EFAULT;
+	__atomic_add_fetch(&t->calls,1U,__ATOMIC_RELAXED);
+	if(__atomic_exchange_n(&t->gate,false,__ATOMIC_ACQ_REL)){
+		complete(&t->entered);
+		(void)wait_for_completion(&t->release);
+	}
+	task_msleep(2);
+	return t->error?:gfx2d_cpu_exec(op);
+}
+
+static int gfx2d_test_map(gfx2d_engine*e,gfx_bo*bo,bool write,void**mapping){
+	gfx2d_test_engine*t=e->private_data;
+	(void)write;
+	__atomic_add_fetch(&t->maps,1U,__ATOMIC_RELAXED);
+	*mapping=bo->cpu;
+	return 0;
+}
+
+static void gfx2d_test_unmap(gfx2d_engine*e,gfx_bo*bo,bool write,void*mapping){
+	gfx2d_test_engine*t=e->private_data;
+	(void)bo,(void)write,(void)mapping;
+	__atomic_add_fetch(&t->unmaps,1U,__ATOMIC_RELAXED);
+}
+
+static const gfx2d_ops gfx2d_test_ops={
+	.exec=gfx2d_test_exec,.map=gfx2d_test_map,.unmap=gfx2d_test_unmap,
+};
+
+static size_t gfx2d_test_workers(void){
+	pid_t pids[128];
+	size_t n,total,count=0;
+	if(task_pid_snapshot(pids,ARRAY_SIZE(pids),&n,&total)||n!=total)return SIZE_MAX;
+	for(size_t i=0;i<n;i++){
+		task_info_snapshot info;
+		if(!task_info_get(pids[i],&info)&&!strcmp(info.name,"kworker/gfx2d:0"))count++;
+	}
+	return count;
+}
+
+static uint32_t gfx2d_checksum(const void*data,size_t size){
+	const uint8_t*p=data;
+	uint32_t sum=2166136261U;
+	for(size_t i=0;i<size;i++)sum=(sum^p[i])*16777619U;
+	return sum;
+}
+
+static void gfx2d_reference(const struct gfx2d_cmd*c,const uint8_t*src,uint8_t*dst){
+	for(unsigned y=0;y<c->to.h;y++)for(unsigned x=0;x<c->to.w;x++){
+		uint8_t*d=dst+(y+c->to.y)*40+(x+c->to.x)*4;
+		unsigned sx=x,sy=y;
+		if(c->op==GFX2D_FILL){
+			d[0]=c->argb>>24,d[1]=c->argb>>16,d[2]=c->argb>>8,d[3]=c->argb;
+			continue;
+		}
+		if(c->op==GFX2D_SCALE){
+			if(c->flags&GFX2D_BILINEAR){
+				uint64_t fx=c->to.w>1?((uint64_t)x*(c->from.w-1)*65536)/(c->to.w-1):0;
+				uint64_t fy=c->to.h>1?((uint64_t)y*(c->from.h-1)*65536)/(c->to.h-1):0;
+				uint64_t weights[4]={
+					(65536-fx%65536)*(65536-fy%65536),
+					(fx%65536)*(65536-fy%65536),
+					(65536-fx%65536)*(fy%65536),(fx%65536)*(fy%65536),
+				};
+				for(unsigned ch=0;ch<4;ch++){
+					uint64_t sum=1ULL<<31;
+					for(unsigned i=0;i<4;i++){
+						unsigned px=MIN(fx/65536+(i%2),c->from.w-1)+c->from.x;
+						unsigned py=MIN(fy/65536+(i/2),c->from.h-1)+c->from.y;
+						sum+=src[py*40+px*4+ch]*weights[i];
+					}
+					d[ch]=sum>>32;
+				}
+				continue;
+			}
+			sx=x*c->from.w/c->to.w,sy=y*c->from.h/c->to.h;
+		}
+		if(c->op==GFX2D_ROTATE){
+			unsigned tx=c->flags&GFX2D_FLIP_H?c->to.w-1-x:x;
+			unsigned ty=c->flags&GFX2D_FLIP_V?c->to.h-1-y:y;
+			if(c->rotation==90)sx=ty,sy=c->from.h-1-tx;
+			else if(c->rotation==180)sx=c->from.w-1-tx,sy=c->from.h-1-ty;
+			else if(c->rotation==270)sx=c->from.w-1-ty,sy=tx;
+			else sx=tx,sy=ty;
+		}
+		const uint8_t*s=src+(c->from.y+sy)*40+(c->from.x+sx)*4;
+		if(c->op==GFX2D_BLEND){
+			unsigned a=(s[0]*c->alpha+127)/255;
+			unsigned den=a*255+d[0]*(255-a);
+			for(unsigned i=1;i<4;i++)
+				d[i]=den?(s[i]*a*255+d[i]*d[0]*(255-a)+den/2)/den:0;
+			d[0]=(den+127)/255;
+		}else memcpy(d,s,4);
+	}
+}
+
+static void gfx2d_test_pixels(gfx2d_queue*q,gfx_bo*src,gfx_bo*dst){
+	uint8_t expected[320];
+	gfx2d_op ops[8];
+	uint64_t seq=0;
+	memset(dst->cpu,0xa5,dst->size);
+	memset(expected,0xa5,sizeof(expected));
+	ops[0]=(gfx2d_op){.dst=dst,.cmd={.op=GFX2D_FILL,.to={1,1,6,6},.argb=0x713975b1}};
+	ops[1]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={2,1,4,3},.to={3,2,4,3}}};
+	ops[2]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_BLEND,.from={0,0,5,3},.to={1,1,5,3},.alpha=139}};
+	ops[3]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_SCALE,.from={1,2,5,3},.to={0,5,8,2}}};
+	ops[4]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_SCALE,.from={2,1,3,2},.to={2,0,5,3},.flags=GFX2D_BILINEAR}};
+	ops[5]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_BLEND,.from={1,1,2,2},.to={0,0,2,2},.alpha=0}};
+	ops[6]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_BLEND,.from={1,1,2,2},.to={5,5,2,2},.alpha=255}};
+	ops[7]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_SCALE,.from={0,0,1,1},.to={7,0,1,8},.flags=GFX2D_BILINEAR}};
+	for(size_t i=0;i<ARRAY_SIZE(ops);i++)gfx2d_reference(&ops[i].cmd,src->cpu,expected);
+	check(!gfx2d_submit(q,ops,ARRAY_SIZE(ops),NULL,0,&seq)&&!gfx2d_wait(q,seq,2000)&&
+		gfx2d_checksum(dst->cpu,dst->size)==gfx2d_checksum(expected,sizeof(expected))&&
+		!memcmp(dst->cpu,expected,sizeof(expected)),"gfx2d ordered fill/copy/blend/scale matches reference and padding");
+	for(unsigned angle=0;angle<360;angle+=90)for(unsigned flip=0;flip<4;flip++){
+		gfx2d_op op={.src=src,.dst=dst,.cmd={.op=GFX2D_ROTATE,.from={1,1,3,2},
+			.to={2,2,angle%180?2:3,angle%180?3:2},.rotation=angle,.flags=flip*2}};
+		gfx2d_reference(&op.cmd,src->cpu,expected);
+		check(!gfx2d_submit(q,&op,1,NULL,0,&seq)&&!gfx2d_wait(q,seq,2000)&&
+			!memcmp(dst->cpu,expected,sizeof(expected)),"gfx2d clockwise rotation and destination flips match reference");
+	}
+}
+
+static void gfx2d_test_convert(gfx2d_queue*q,gfx_bo*src){
+	gfx_bo*rgb=NULL,*argb=NULL;
+	uint8_t expected[96];
+	uint64_t seq;
+	int r=gfx_bo_create(8,6,16,FORMAT_RGB565,&rgb);
+	if(!r)r=gfx_bo_create(8,6,32,FORMAT_ARGB8888,&argb);
+	check(!r,"gfx2d allocates conversion buffers");
+	if(r)goto out;
+	for(unsigned y=0;y<6;y++)for(unsigned x=0;x<8;x++){
+		uint8_t*s=(uint8_t*)src->cpu+y*40+x*4;
+		unsigned value=((s[1]*31+127)/255)|(((s[2]*63+127)/255)<<5)|(((s[3]*31+127)/255)<<11);
+		expected[y*16+x*2]=value,expected[y*16+x*2+1]=value>>8;
+	}
+	gfx2d_op ops[2]={
+		{.src=src,.dst=rgb,.cmd={.op=GFX2D_CONVERT,.from={0,0,8,6},.to={0,0,8,6}}},
+		{.src=rgb,.dst=argb,.cmd={.op=GFX2D_CONVERT,.from={0,0,8,6},.to={0,0,8,6}}},
+	};
+	r=gfx2d_submit(q,ops,2,NULL,0,&seq);
+	if(!r)r=gfx2d_wait(q,seq,2000);
+	check(!r&&!memcmp(rgb->cpu,expected,sizeof(expected)),"gfx2d converts ARGB8888 to RGB565 exactly");
+	bool same=!r;
+	for(unsigned i=0;i<48;i++){
+		unsigned value=expected[i*2]|(expected[i*2+1]<<8);
+		uint8_t*p=(uint8_t*)argb->cpu+i*4;
+		same&=p[0]==255&&p[1]==((value&31)*255+15)/31&&
+			p[2]==(((value>>5)&63)*255+31)/63&&p[3]==((value>>11)*255+15)/31;
+	}
+	check(same,"gfx2d RGB565 conversion restores opaque alpha and rounded channels");
+out:
+	gfx_bo_put(rgb);
+	gfx_bo_put(argb);
+}
+
+static void gfx2d_test_validation(gfx2d_queue*q,gfx_bo*src,gfx_bo*dst){
+	gfx2d_op ops[2]={
+		{.dst=dst,.cmd={.op=GFX2D_FILL,.to={0,0,8,8},.argb=0xffffffff}},
+		{.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,8,6},.to={0,0,8,6}}},
+	};
+	uint64_t seq=123;
+	uint32_t sum=gfx2d_checksum(dst->cpu,dst->size);
+	ops[1].cmd.to.x=UINT32_MAX;
+	check(gfx2d_submit(q,ops,2,NULL,0,&seq)==EINVAL&&seq==123&&
+		sum==gfx2d_checksum(dst->cpu,dst->size),"gfx2d rejects the whole invalid list before execution");
+	ops[1].cmd.to.x=0,ops[1].cmd.from.w=0;
+	check(gfx2d_validate(&ops[1])==EINVAL,"gfx2d rejects zero source extent");
+	ops[1].cmd.from.w=8,ops[1].cmd.op=GFX2D_OP_COUNT;
+	check(gfx2d_validate(&ops[1])==EINVAL,"gfx2d rejects unknown opcodes");
+	ops[1].cmd.op=GFX2D_ROTATE,ops[1].cmd.rotation=45;
+	check(gfx2d_validate(&ops[1])==EINVAL,"gfx2d rejects unsupported rotations");
+	ops[1].cmd.op=GFX2D_BLEND,ops[1].cmd.alpha=256;
+	check(gfx2d_validate(&ops[1])==EINVAL,"gfx2d rejects invalid global alpha");
+	ops[0].cmd.flags=GFX2D_BILINEAR;
+	check(gfx2d_validate(&ops[0])==EINVAL,"gfx2d rejects flags on the wrong opcode");
+	ops[0].cmd.flags=0;
+	check(gfx2d_submit(q,ops,1,q,UINT64_MAX,&seq)==EINVAL&&gfx2d_wait(q,UINT64_MAX,0)==EINVAL,
+		"gfx2d rejects future acquire and wait points");
+	check(gfx2d_submit(q,ops,0,NULL,0,&seq)==EINVAL&&
+		gfx2d_submit(q,ops,GFX2D_MAX_OPS+1,NULL,0,&seq)==EINVAL,"gfx2d bounds command lists");
+	gfx_bo*bad=NULL;
+	check(gfx_bo_create(UINT32_MAX,2,0,FORMAT_ARGB8888,&bad)!=0&&
+		gfx_bo_create(2,UINT32_MAX,8,FORMAT_ARGB8888,&bad)!=0&&
+		gfx_bo_create(2,2,7,FORMAT_ARGB8888,&bad)!=0&&
+		gfx_bo_create(2,2,0,FORMAT_NONE,&bad)!=0,"gfx2d rejects invalid BO size, stride and format");
+}
+
+static void gfx2d_test_import(gfx2d_queue*q,gfx_bo*src){
+	ipcbus_kshm shm={.file=src->memfd,.offset=40,.size=src->size-40,.writable=false};
+	gfx_bo*bo=NULL,*alias=NULL;
+	uint64_t seq;
+	int r=gfx_bo_import(&shm,8,5,40,src->format,&bo);
+	check(!r&&bo->npages&&bo->pages[0]==src->pages[0]&&
+		!memcmp(bo->cpu,(uint8_t*)src->cpu+40,200),"gfx2d imports unaligned shm offsets and shares pinned pages");
+	if(r)return;
+	gfx2d_op op={.dst=bo,.cmd={.op=GFX2D_FILL,.to={0,0,1,1}}};
+	check(gfx2d_submit(q,&op,1,NULL,0,&seq)==EACCES,"gfx2d cannot write a readonly import");
+	shm.writable=true;
+	r=gfx_bo_import(&shm,8,5,40,src->format,&alias);
+	if(!r){
+		uint8_t before[240];
+		memcpy(before,src->cpu,src->size);
+		op=(gfx2d_op){.src=src,.dst=alias,.cmd={.op=GFX2D_COPY,.from={0,0,8,4},.to={0,0,8,4}}};
+		r=gfx2d_submit(q,&op,1,NULL,0,&seq);
+		if(!r)r=gfx2d_wait(q,seq,2000);
+		bool same=!r;
+		for(unsigned y=0;y<4;y++)same&=!memcmp((uint8_t*)alias->cpu+y*40,before+y*40,32);
+		check(same,"gfx2d snapshots overlapping imports before copying");
+	}else check(false,"gfx2d creates a writable alias");
+	gfx_bo_put(alias);
+	gfx_bo_put(bo);
+	shm.size=1;
+	check(gfx_bo_import(&shm,8,5,40,src->format,&bo)==EINVAL,"gfx2d rejects a short shm window");
+}
+
+static void gfx2d_test_timeline(gfx2d_test_engine*t,gfx_bo*src,gfx_bo*dst){
+	gfx2d_queue*a=gfx2d_queue_create(),*b=gfx2d_queue_create();
+	gfx2d_op fill={.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,8,6},.argb=0xff13579b}};
+	gfx2d_op copy={.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,8,6},.to={0,0,8,6}}};
+	uint64_t first=0,second=0,last=0;
+	if(!a||!b){check(false,"gfx2d creates independent queues");goto out;}
+	completion_reinit(&t->entered),completion_reinit(&t->release);
+	__atomic_store_n(&t->gate,true,__ATOMIC_RELEASE);
+	int r=gfx2d_submit(a,&fill,1,NULL,0,&first);
+	if(!r)r=wait_for_completion_timeout(&t->entered,2000);
+	if(!r)r=gfx2d_submit(b,&copy,1,a,first,&second);
+	fill.cmd.argb=0xff2468ac;
+	if(!r)r=gfx2d_submit(a,&fill,1,b,second,&last);
+	check(!r&&first==1&&second==1&&last==2&&
+		gfx2d_wait(a,first,0)==ETIMEDOUT&&gfx2d_wait(b,second,1)==ETIMEDOUT,
+		"gfx2d asynchronous submit and cross-queue waits do not signal early");
+	complete_all(&t->release);
+	check(!r&&!gfx2d_wait(a,last,2000)&&!gfx2d_wait(b,second,0)&&
+		((uint8_t*)dst->cpu)[1]==0x13&&((uint8_t*)src->cpu)[1]==0x24,
+		"gfx2d preserves A1 to B1 to A2 ordering and copies submitted commands");
+	/* A dependent submission retains its BOs and its acquire queue. */
+	gfx2d_queue_destroy(a),a=NULL;
+	check(!gfx2d_wait(b,second,0),"gfx2d completed points survive acquire queue destruction");
+	t->error=EIO;
+	r=gfx2d_submit(b,&copy,1,NULL,0,&last);
+	check(!r&&gfx2d_wait(b,last,2000)==EIO&&gfx2d_wait(b,second,0)==0&&
+		gfx2d_submit(b,&copy,1,NULL,0,&first)==EIO,"gfx2d signals execution errors without changing earlier results");
+	t->error=0;
+out:
+	gfx2d_queue_destroy(a);
+	gfx2d_queue_destroy(b);
+}
+
+void test_gfx2d(void){
+	gfx_bo*src=NULL,*dst=NULL;
+	gfx2d_queue*q=NULL;
+	gfx2d_test_engine state={0};
+	gfx2d_engine engine={.name="async-cpu",.ops=&gfx2d_test_ops,.caps=GFX2D_CAP_ALL,
+		.formats=GFX2D_FORMATS,.private_data=&state};
+	size_t workers=gfx2d_test_workers();
+	int r=gfx_bo_create(8,6,40,FORMAT_ARGB8888,&src);
+	if(!r)r=gfx_bo_create(8,8,40,FORMAT_ARGB8888,&dst);
+	if(!r&&!(q=gfx2d_queue_create()))r=ENOMEM;
+	check(!r,"gfx2d creates BOs and a queue");
+	if(r)goto out;
+	bool lazy=workers!=SIZE_MAX&&gfx2d_test_workers()==workers;
+	for(unsigned i=0;i<src->size;i++)((uint8_t*)src->cpu)[i]=(i*73+19)%256;
+	gfx2d_test_validation(q,src,dst);
+	lazy&=gfx2d_test_workers()==workers;
+	gfx2d_test_pixels(q,src,dst);
+	check(lazy&&gfx2d_test_workers()==workers+1,"gfx2d creates one worker only after its first valid submit");
+	gfx2d_test_convert(q,src);
+	gfx2d_test_import(q,src);
+	completion_init(&state.entered,"gfx2d-entered");
+	completion_init(&state.release,"gfx2d-release");
+	r=gfx2d_engine_register(&engine);
+	check(!r,"gfx2d registers the async-CPU test engine");
+	if(!r){
+		gfx2d_test_pixels(q,src,dst);
+		gfx2d_test_convert(q,src);
+		gfx2d_test_timeline(&state,src,dst);
+		gfx2d_engine_unregister(&engine);
+		check(state.calls>=24&&state.maps==state.unmaps,"gfx2d balances per-engine maps across delayed execution and errors");
+	}
+out:
+	gfx2d_queue_destroy(q);
+	gfx_bo_put(src);
+	gfx_bo_put(dst);
+}

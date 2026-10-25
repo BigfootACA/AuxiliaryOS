@@ -286,6 +286,7 @@ static int allocation_test(struct scanout_fixture *fixture)
 				.state = { .visible = true, .opaque = true, .opacity = 255 } },
 		};
 	pipe->split_peer = &dpu->pipes[1];
+	layers[1].info.state.opacity = 128;
 	r = dpu_planes_check(pipe, &large, layers, 2, &plan, false);
 	check(!r && plan.size == 54681600 && plan.count == 4 &&
 		      plan.size > dma_max_coherent_size(&fixture->dev) && !pipe->source_mask,

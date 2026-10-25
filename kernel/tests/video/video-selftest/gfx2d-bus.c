@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"video-selftest-private.h"
+#include"../../../video/window/device-private.h"
+#include<kernel/interaction/display/gfx2d.h>
+#include<stdlib.h>
+
+typedef struct gfx2d_bus_test{
+	window_device dev;
+	ipcbus_kconn*conn;
+	ipcbus_writer writer;
+	uint8_t reply[1024] __attribute__((aligned(8)));
+	size_t length;
+	uint32_t client;
+}gfx2d_bus_test;
+
+static void gfx2d_bus_int(gfx2d_bus_test*t,const char*key,int64_t value){
+	ipcbus_write_key(&t->writer,key);
+	ipcbus_write_int(&t->writer,value);
+}
+
+static void gfx2d_bus_begin(gfx2d_bus_test*t){
+	ipcbus_writer_init(&t->writer,NULL,0);
+	ipcbus_write_map_begin(&t->writer);
+	if(t->client)gfx2d_bus_int(t,"client",t->client);
+}
+
+static int gfx2d_bus_call(gfx2d_bus_test*t,const char*method,file*memfd){
+	const void*data;
+	size_t length;
+	int status=0,r;
+	ipcbus_write_map_end(&t->writer);
+	r=ipcbus_writer_finish(&t->writer,&data,&length);
+	if(!r)r=ipcbus_kconn_call_files(t->conn,t->dev.path,method,data,length,
+		memfd?&memfd:NULL,memfd?1:0,t->reply,sizeof(t->reply),&t->length,&status,2000);
+	ipcbus_writer_fini(&t->writer);
+	return r?:-status;
+}
+
+static uint64_t gfx2d_bus_number(gfx2d_bus_test*t,const char*key){
+	int64_t value=0;
+	(void)ipcbus_view_int(ipcbus_view_get(ipcbus_view_root(t->reply,t->length,NULL),key),&value);
+	return (uint64_t)value;
+}
+
+static void gfx2d_bus_layout(gfx2d_bus_test*t){
+	gfx2d_bus_begin(t);
+	gfx2d_bus_int(t,"width",4);
+	gfx2d_bus_int(t,"height",4);
+	gfx2d_bus_int(t,"stride",16);
+	gfx2d_bus_int(t,"format",FORMAT_ARGB8888);
+}
+
+void test_gfx2d_bus(void){
+	gfx2d_bus_test*t=zalloc(sizeof(*t));
+	ipcbus_kconn*other=NULL;
+	gfx_bo*bo=NULL;
+	uint32_t id=0;
+	uint64_t seq=0;
+	bool registered=false;
+	int r;
+	if(!t){check(false,"gfx2d allocates bus test state");return;}
+	mutex_init(&t->dev.lock,"gfx2d-bus-test");
+	spinlock_init(&t->dev.clients_lock);
+	window_device_clipboard_init(&t->dev);
+	strlcpy(t->dev.path,"/kernel/window/gfx2d-test",sizeof(t->dev.path));
+	t->dev.registered=true;
+	r=window_bus_register(&t->dev);
+	if(!r)registered=true;
+	if(!r)r=ipcbus_kconn_create(0,&t->conn);
+	if(!r)r=ipcbus_kconn_create(0,&other);
+	if(!r)r=gfx_bo_create(4,4,16,FORMAT_ARGB8888,&bo);
+	check(!r,"gfx2d publishes window bus methods and creates two bus owners");
+	if(r)goto out;
+	gfx2d_bus_begin(t);
+	r=gfx2d_bus_call(t,"Open",NULL);
+	t->client=gfx2d_bus_number(t,"client");
+	check(!r&&t->client,"gfx2d uses an open window client without creating a surface");
+	if(r||!t->client)goto out;
+	r=ipcbus_kproperty_get(t->dev.path,"Engines",t->reply,sizeof(t->reply),&t->length,NULL);
+	check(!r&&ipcbus_view_count(ipcbus_view_root(t->reply,t->length,NULL))>=3,
+		"gfx2d Engines property includes the adapted backends and CPU");
+	gfx2d_bus_layout(t);
+	r=gfx2d_bus_call(t,"BoCreate",NULL);
+	id=gfx2d_bus_number(t,"bo");
+	check(!r&&id,"gfx2d BoCreate returns a client-owned buffer handle");
+	if(r||!id)goto out;
+	gfx2d_bus_begin(t);
+	gfx2d_bus_int(t,"bo",id);
+	check(!gfx2d_bus_call(t,"BoRelease",NULL),"gfx2d BoRelease drops a created buffer");
+	gfx2d_bus_layout(t);
+	ipcbus_write_key(&t->writer,"shm");
+	ipcbus_write_shm(&t->writer,0,0,64,true);
+	r=gfx2d_bus_call(t,"BoImport",bo->memfd);
+	id=gfx2d_bus_number(t,"bo");
+	check(!r&&id,"gfx2d BoImport receives a sealed memfd through IPCBUS");
+	if(r||!id)goto out;
+	ipcbus_kconn*owner=t->conn;
+	t->conn=other;
+	gfx2d_bus_begin(t);
+	gfx2d_bus_int(t,"bo",id);
+	check(gfx2d_bus_call(t,"BoRelease",NULL)==ENOENT,"gfx2d rejects handles used from another bus");
+	t->conn=owner;
+	struct gfx2d_cmd cmd={.op=GFX2D_FILL,.dst=id,.to={0,0,4,4},.argb=0xff123456};
+	gfx2d_bus_begin(t);
+	ipcbus_write_key(&t->writer,"ops");
+	ipcbus_write_blob(&t->writer,&cmd,sizeof(cmd)-1);
+	check(gfx2d_bus_call(t,"Submit",NULL)==EINVAL,"gfx2d IPC rejects truncated command records");
+	gfx2d_bus_begin(t);
+	ipcbus_write_key(&t->writer,"ops");
+	ipcbus_write_blob(&t->writer,&cmd,sizeof(cmd));
+	r=gfx2d_bus_call(t,"Submit",NULL);
+	seq=gfx2d_bus_number(t,"seq");
+	check(!r&&seq==1,"gfx2d Submit returns the first release sequence");
+	if(r)goto out;
+	gfx2d_bus_begin(t);
+	gfx2d_bus_int(t,"bo",id);
+	check(!gfx2d_bus_call(t,"BoRelease",NULL),"gfx2d releases a handle while its submission retains the BO");
+	gfx2d_bus_begin(t);
+	gfx2d_bus_int(t,"seq",seq);
+	gfx2d_bus_int(t,"timeout",2000);
+	r=gfx2d_bus_call(t,"Wait",NULL);
+	bool same=!r;
+	for(unsigned i=0;i<16;i++){
+		uint8_t*p=(uint8_t*)bo->cpu+i*4;
+		same&=p[0]==255&&p[1]==0x12&&p[2]==0x34&&p[3]==0x56;
+	}
+	check(same,"gfx2d Wait observes writes through the original shared mapping");
+	gfx2d_bus_begin(t);
+	ipcbus_write_key(&t->writer,"ops");
+	ipcbus_write_blob(&t->writer,&cmd,sizeof(cmd));
+	check(gfx2d_bus_call(t,"Submit",NULL)==ENOENT,"gfx2d rejects a released BO handle");
+out:
+	if(t->conn)ipcbus_kconn_destroy(t->conn);
+	if(other)ipcbus_kconn_destroy(other);
+	check(!t->dev.client_count&&!t->dev.clients,"gfx2d disconnect drains queues and releases client state");
+	if(registered)window_bus_unregister(&t->dev);
+	gfx_bo_put(bo);
+	free(t);
+}

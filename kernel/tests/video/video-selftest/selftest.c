@@ -14,6 +14,9 @@ static int video_selftest(void){
 	test_display_primary_scanout();
 	test_display_owned_layer();
 	test_blit2d_engine();
+	test_gfx2d();
+	test_gfx2d_cpu();
+	test_gfx2d_bus();
 	test_window_snapshot();
 	test_window_compositor();
 	test_window_borders();

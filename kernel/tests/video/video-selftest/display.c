@@ -122,6 +122,14 @@ void test_drawing(void){
 		"image drawing clips at the right and bottom edges"
 	);
 	check(screen_draw_image(&scr,&outside,FORMAT_RGBA8888,image,2,2,NULL)==ERANGE,"image drawing rejects an origin outside the framebuffer");
+	{
+		uint8_t copied[64];
+		point origin={0,0};
+		for(size_t i=0;i<sizeof(copied);i++)copied[i]=(uint8_t)(i*17U);
+		check(screen_draw_image(&scr,&origin,FORMAT_RGBA8888,copied,4,4,NULL)==0&&
+			!memcmp(scr.buffer,copied,sizeof(copied)),
+			"same-format image drawing copies all framebuffer rows exactly");
+	}
 	check(
 		screen_fill_block(&scr,&reversed,color_red)==0&&screen_pixel(&scr,1,1)[0]==0xff&&screen_pixel(&scr,2,2)[0]==0xff,
 		"reversed fill coordinates normalize without underflow"

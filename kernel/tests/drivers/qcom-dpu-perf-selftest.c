@@ -421,6 +421,8 @@ static int dpu_perf_selftest(void)
 	struct perf_fixture *test = zalloc(sizeof(*test));
 	const struct dpu_perf_cfg *cfg = dpu_v12_0_sm8750.perf;
 	struct dpu_perf_demand demand;
+	display_layer_view *layers = NULL;
+	display_layer_view *overload = NULL;
 	display_timing wide = {
 		.clock_khz = 969645, .hdisplay = 3200, .hsync_start = 3434,
 		.hsync_end = 3466, .htotal = 3498, .vdisplay = 2136,
@@ -435,8 +437,18 @@ static int dpu_perf_selftest(void)
 
 	if (!test)
 		return ENOMEM;
+	layers = calloc(7, sizeof(*layers));
+	overload = calloc(64, sizeof(*overload));
+	if (!layers || !overload) {
+		free(layers);
+		free(overload);
+		free(test);
+		return ENOMEM;
+	}
 	test->tree = malloc(8192);
 	if (!test->tree) {
+		free(layers);
+		free(overload);
 		free(test);
 		return ENOMEM;
 	}
@@ -568,6 +580,20 @@ static int dpu_perf_selftest(void)
 	      "hold the parent bus throughout performance ownership before the first fetch");
 	pipe = &test->dpus[0].pipes[0];
 	other = &test->dpus[1].pipes[0];
+	for (unsigned int i = 0; i < 7; i++)
+		layers[i] = first;
+	check(!dpu_perf_check_layers(pipe, &mode_1080, layers, 7, &demand) &&
+	      demand.bytes_per_second == UINT64_C(4354560000),
+	      "sum seven fullscreen source rates before a multi-plane commit");
+	layers[0].info.state.x = mode_1080.hdisplay;
+	layers[1].info.state.visible = false;
+	check(!dpu_perf_check_layers(pipe, &mode_1080, layers, 7, &demand) &&
+	      demand.bytes_per_second == UINT64_C(3110400000),
+	      "invisible and offscreen sources consume no fetch bandwidth");
+	for (unsigned int i = 0; i < 64; i++)
+		overload[i] = first;
+	check(dpu_perf_check_layers(pipe, &mode_1080, overload, 64, &demand) == ERANGE,
+	      "reject a source plan beyond catalog bandwidth before programming hardware");
 	test->event_count = 0;
 	check(!dpu_perf_prepare(pipe, &mode_1080, &first) &&
 	      test->average[0] == 311040 && test->average[2] == 311040 &&
@@ -639,6 +665,8 @@ static int dpu_perf_selftest(void)
 	r = 0;
 out:
 	cleanup = perf_cleanup(test);
+	free(overload);
+	free(layers);
 	log_info("Qualcomm DPU performance self test: %u passed, %u failed", passed, failed);
 	return cleanup ? cleanup : r;
 #undef check

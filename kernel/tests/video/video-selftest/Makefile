@@ -5,6 +5,9 @@ target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selfte
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/layers.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/snapshot.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/blit2d.c.o
+target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/gfx2d.c.o
+target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/gfx2d-cpu.c.o
+target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/gfx2d-bus.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/selftest.c.o
 target-kernel-tests-video-video-selftest += $(O)/kernel/tests/video/video-selftest/seat.c.o
 $(O)/kernel/tests/video/video-selftest/builtin.a: $(target-kernel-tests-video-video-selftest)

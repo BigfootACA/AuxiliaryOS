@@ -43,6 +43,7 @@ typedef struct display_pipeline_test_state{
 	unsigned dp_disables;
 	size_t plane_layer_count;
 	const void*plane_buffers[2];
+	const void*reject_buffer;
 	uint32_t fail_crtc_mode;
 	display_connector_status connector_status[2];
 	uint8_t dpcd[64];
@@ -163,6 +164,13 @@ static int plane_commit(
 	return 0;
 }
 
+static int plane_check(display_plane*plane,display_crtc*crtc,const display_timing*mode,
+	const display_layer_view*layers,size_t count){
+	(void)plane;(void)crtc;(void)mode;
+	for(size_t i=0;i<count;i++)if(layers[i].buffer==state.reject_buffer)return ENOTSUP;
+	return 0;
+}
+
 static void plane_disable(display_plane*plane,display_crtc*crtc){
 	(void)plane;(void)crtc;
 	state.plane_disables++;
@@ -219,6 +227,7 @@ static void bridge_disable(display_bridge*bridge){
 }
 
 static const display_plane_ops plane_ops={
+	.check=plane_check,
 	.commit=plane_commit,
 	.disable=plane_disable,
 };
@@ -689,6 +698,16 @@ static int test_surface_commits(void){
 		r=EFAULT;
 		goto out;
 	}
+	state.reject_buffer=background_buffer;
+	if((r=display_layer_refresh_owned_area(background,&(area){{0,0},{4,4}},&owner))!=0)goto out;
+	if(!test_output[1].hardware_composed||test_output[1].software_layers!=1||
+		state.plane_layer_count!=2||state.plane_buffers[0]!=scanout||
+		state.plane_buffers[1]!=overlay_buffer){r=EFAULT;goto out;}
+	state.reject_buffer=overlay_buffer;
+	if((r=display_layer_refresh_owned_area(background,&(area){{0,0},{4,4}},&owner))!=0)goto out;
+	if(test_output[1].hardware_composed||state.plane_layer_count!=1||
+		state.plane_buffers[0]!=scanout){r=EFAULT;goto out;}
+	state.reject_buffer=NULL;
 	if((r=display_layer_destroy(overlay))!=0)goto out;
 	overlay=NULL;
 	if((r=display_layer_destroy_owned(background,&owner))!=0)goto out;
@@ -705,6 +724,7 @@ static int test_surface_commits(void){
 		state.plane_buffers[0]!=scanout
 	)r=EFAULT;
 out:
+	state.reject_buffer=NULL;
 	test_plane[1].max_layers=1;
 	if(alias){
 		cleanup=display_layer_destroy(alias);
