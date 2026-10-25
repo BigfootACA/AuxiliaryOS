@@ -410,6 +410,12 @@ expect_in "product-programs" "$LOGDIR/product-programs.log" \
 	'ktest: [0-9]+ passed, 0 failed' \
 	"product command links, copying and multicall dispatch work through kifs"
 
+run_case "adb-reboot" 1 yes \
+	"loglevel=6 driver_selftest=adb-reboot adb_reboot_test kernel_only_test"
+expect_in "adb-reboot" "$LOGDIR/adb-reboot.log" \
+	'ADB reboot self test done: 2 passed, 0 failed' \
+	"a reboot request is not lost with its ADB session"
+
 run_case "kconf" 1 yes "loglevel=6 driver_selftest=kconf kernel_only_test"
 expect_in "kconf" "$LOGDIR/kconf.log" \
 	'kconf self test done: [0-9]+ passed, 0 failed' \

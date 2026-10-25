@@ -41,6 +41,7 @@ int adb_shell_service(adb_session *s)
 	bool v2 = false, pty, stdout_done = false, stderr_done = false;
 	uint8_t channel = 0;
 	int r = ENOTSUP, code = 1;
+	bool joined = false;
 
 	if (!command)
 		return ENOTSUP;
@@ -78,6 +79,8 @@ int adb_shell_service(adb_session *s)
 	}
 	command++;
 	if (reboot) {
+		log_notice("ADB reboot request for %s",
+			   *command ? command : "default");
 		argv[0] = "reboot";
 		argv[1] = *command ? command : NULL;
 	} else if (*command)
@@ -248,7 +251,8 @@ int adb_shell_service(adb_session *s)
 		if (!progress)
 			task_msleep(2);
 	}
-	r = adb_session_stopped(s) ? ESHUTDOWN : 0;
+	/* A reboot already handed to userspace must not die with this session. */
+	r = adb_session_stopped(s) && !reboot ? ESHUTDOWN : 0;
 	while (child && !r) {
 		bool exited;
 
@@ -258,7 +262,7 @@ int adb_shell_service(adb_session *s)
 		sched_lock_release();
 		if (exited)
 			break;
-		if (adb_session_stopped(s))
+		if (adb_session_stopped(s) && !reboot)
 			r = ESHUTDOWN;
 		else
 			task_msleep(2);
@@ -283,8 +287,12 @@ done:
 				task_msleep(1);
 			}
 		}
-		(void)task_join(child, &code);
+		joined = !task_join(child, &code);
 	}
+	if (reboot && r)
+		log_error("ADB reboot request failed: %s", strerror(r));
+	else if (reboot && joined && code)
+		log_error("ADB reboot request failed with status %d", code);
 	if (v2 && !r) {
 		out[5] = code;
 		r = adb_shell_output(s, true, 3, out, 1);
