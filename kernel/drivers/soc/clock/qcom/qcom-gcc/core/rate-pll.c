@@ -297,6 +297,10 @@ static const qcom_pll_layout qcom_pll_layouts[]={
 		0x10,0x00,0x14,0x18,0x00,0x1c,0x20,0x24,0x28,
 		0x2c,0x30,0x00,0x00,0x00,0x0c,0x04,
 	},
+	[QCOM_PLL_TYPE_LUCID_OLE]={
+		0x10,0x14,0x18,0x1c,0x00,0x20,0x24,0x28,0x00,
+		0x2c,0x30,0x34,0x38,0x00,0x0c,0x04,
+	},
 };
 
 const qcom_pll_layout*qcom_pll_layout_for(uint8_t type){
@@ -349,6 +353,7 @@ int qcom_pll_vote(qcom_gcc_clock*clock,bool enable){
 uint32_t qcom_pll_user_vote_bit(const qcom_gcc_clock_desc*desc){
 	if(!desc)return 0;
 	if(desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU)return QCOM_PLL_TAYCAN_VOTE_RUN;
+	if(desc->shift==QCOM_PLL_TYPE_LUCID_OLE)return QCOM_PLL_LUCID_VOTE_RUN;
 	if(desc->shift==QCOM_PLL_TYPE_LUCID_5LPE)return QCOM_PLL_5LPE_VOTE_RUN;
 	return 0;
 }

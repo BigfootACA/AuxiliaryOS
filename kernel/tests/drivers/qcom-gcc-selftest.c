@@ -140,6 +140,30 @@ done:
 	return ok;
 }
 
+static bool qcom_gcc_taycan_regression_test(void){
+	static const qcom_pll_layout expected={
+		0x10,0x14,0x18,0x1c,0x00,0x20,0x24,0x28,0x00,
+		0x2c,0x30,0x00,0x00,0x00,0x0c,0x04,
+	};
+	static const qcom_gcc_clock_desc desc={
+		.name="gcc-test-taycan",.type=QCOM_CLK_PLL,
+		.shift=QCOM_PLL_TYPE_TAYCAN_ELU,.reg=0x100,
+	};
+	uint32_t regs[128]={0};
+	qcom_gcc_bank bank={.base=(uint8_t*)regs,.size=sizeof(regs)};
+	qcom_gcc_data data={.banks=&bank,.num_banks=1};
+	qcom_gcc_clock clock={.owner=&data,.desc=&desc};
+	clk_hw hw={.private=&clock};
+	const qcom_pll_layout*layout=qcom_pll_layout_for(QCOM_PLL_TYPE_TAYCAN_ELU);
+	uint64_t rate;
+	if(!layout||memcmp(layout,&expected,sizeof(expected)))return false;
+	if(qcom_pll_user_vote_bit(&desc)!=QCOM_PLL_TAYCAN_VOTE_RUN)return false;
+	regs[(desc.reg+layout->l)/sizeof(uint32_t)]=0xabcd0015U;
+	regs[(desc.reg+layout->alpha)/sizeof(uint32_t)]=0;
+	rate=qcom_clock_ops(QCOM_CLK_PLL)->recalc_rate(&hw,QCOM_PLL_PARENT_RATE);
+	return rate==403200000ULL;
+}
+
 static int qcom_gcc_sdm845_dispcc_selftest(void){
 	static const unsigned expected[41]={
 		0,1,2,3,4,5,6,7,
@@ -175,6 +199,7 @@ static int qcom_gcc_sdm845_dispcc_selftest(void){
 		qcom_gcc_find_compatible_profile(&qcom_gcc_sdm845_profiles,"qcom,sdm845-dispcc")==profile,
 		"preserve mainline SDM845 DISP_CC profile"
 	);
+	check(qcom_gcc_taycan_regression_test(),"preserve Taycan ELU PLL layout, vote, and rate");
 	if(!profile)return EIO;
 	clocks = zalloc(ARRAY_SIZE(hws) * sizeof(*clocks));
 	if (!clocks)

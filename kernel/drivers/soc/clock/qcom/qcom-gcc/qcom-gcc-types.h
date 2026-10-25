@@ -58,9 +58,11 @@
 #define QCOM_PLL_TYPE_PONGO_ELU      5U
 #define QCOM_PLL_TYPE_LUCID_5LPE     6U
 #define QCOM_PLL_TYPE_RIVIAN_ELU     7U
+#define QCOM_PLL_TYPE_LUCID_OLE      8U
 #define QCOM_PLL_LUCID_CAL_L         0x44U
 #define QCOM_PLL_TAYCAN_CAL_SHIFT    16U
 #define QCOM_PLL_TAYCAN_VOTE_RUN     BIT(25)
+#define QCOM_PLL_LUCID_VOTE_RUN      BIT(25)
 #define QCOM_PLL_TAYCAN_PCAL_NEEDED  BIT(8)
 #define QCOM_PLL_5LPE_PCAL_DONE      BIT(11)
 #define QCOM_PLL_5LPE_LATCH_INPUT    BIT(14)
@@ -303,6 +305,7 @@ extern const qcom_gcc_profile_group qcom_gcc_sc8280xp_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8250_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8750_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_kaanapali_profiles;
+extern const qcom_gcc_profile_group qcom_gcc_sm8650_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_display_profiles;
 
 #endif

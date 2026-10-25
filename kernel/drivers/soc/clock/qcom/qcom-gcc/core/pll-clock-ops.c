@@ -157,7 +157,7 @@ static uint64_t qcom_pll_recalc_rate(clk_hw*hw,uint64_t parent_rate){
 	if(qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg+layout->l,&l)!=0)return 0;
 	if(clock->desc->shift==QCOM_PLL_TYPE_RIVIAN_ELU)return parent_rate*l;
 	if(clock->desc->shift!=QCOM_PLL_TYPE_PONGO_ELU&&qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg+layout->alpha,&alpha)!=0)return 0;
-	if(clock->desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU)l&=0xffffU;
+	if(clock->desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU||clock->desc->shift==QCOM_PLL_TYPE_LUCID_OLE)l&=0xffffU;
 	else if(clock->desc->shift==QCOM_PLL_TYPE_PONGO_ELU)l&=0xfffU;
 	alpha&=qcom_mask(QCOM_PLL_ALPHA_WIDTH);
 	return parent_rate*l+((parent_rate*alpha)>>QCOM_PLL_ALPHA_WIDTH);
