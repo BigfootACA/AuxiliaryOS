@@ -82,6 +82,7 @@ union driver_feature{
 		bool irq:1;
 		/* The DRIVER_BUS object embeds bus_driver and supplies translate. */
 		bool bus_translate:1;
+		bool describe_only:1;
 		#endif
 	};
 };

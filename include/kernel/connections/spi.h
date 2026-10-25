@@ -192,6 +192,7 @@ typedef int(*spi_probe_fn)(spi_device*spi,const spi_device_id*id);
 typedef int(*spi_remove_fn)(spi_device*spi);
 struct spi_driver{
 	char name[SPI_NAME_SIZE];
+	const struct driver_acpi_ops*acpi;
 	const spi_device_id*id_table;
 	const struct of_match*of_match_table;
 	spi_probe_fn probe;

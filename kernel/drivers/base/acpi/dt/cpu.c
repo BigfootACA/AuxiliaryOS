@@ -13,7 +13,7 @@
 #define CPU_STA_DISABLED 0x0d
 #define CPU_MAX_PER_CLUSTER 100
 
-static void cpu_begin(aml_bytes*scope,acpi_dt_context*context){
+void acpi_dt_cpu_begin(aml_bytes*scope,acpi_dt_context*context){
 	aml_bytes system,cluster,processor;
 	char name[5],path[ACPI_NAMESPACE_PATH_MAX];
 	const acpi_dt_topology*topology=&context->topology;
@@ -67,8 +67,3 @@ static void cpu_begin(aml_bytes*scope,acpi_dt_context*context){
 	aml_gen_device(scope,CPU_SYSTEM_NAME,&system);
 	aml_bytes_free(&system);
 }
-
-const acpi_dt_driver acpi_dt_driver_cpu={
-	.name="processors",
-	.begin=cpu_begin,
-};

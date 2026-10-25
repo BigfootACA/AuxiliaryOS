@@ -21,5 +21,6 @@ include $(TOPDIR)/kernel/drivers/serial/Makefile
 include $(TOPDIR)/kernel/drivers/rtc/Makefile
 include $(TOPDIR)/kernel/drivers/remoteproc/Makefile
 include $(TOPDIR)/kernel/drivers/net/Makefile
+include $(TOPDIR)/kernel/drivers/acpi.mk
 $(O)/kernel/drivers/builtin.a: $(target-kernel-drivers)
 target-kernel += $(O)/kernel/drivers/builtin.a

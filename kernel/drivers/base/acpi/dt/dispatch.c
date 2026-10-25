@@ -133,40 +133,107 @@ void acpi_dt_context_destroy(acpi_dt_context*context){
 	aml_bytes_free(&context->system_init);
 	acpi_namespace_free(&context->namespace);
 	acpi_dt_topology_free(&context->topology);
+	free(context->claims);
+	free(context->resources);
 	acpi_dt_index_release();
 }
 
-/* Each node goes to the first driver listing a fragment of its compatible. */
-static const acpi_dt_driver*driver_for(const void*fdt,int node,size_t*index){
-	for(size_t i=0;i<acpi_dt_driver_count;i++){
-		const acpi_dt_driver*driver=acpi_dt_drivers[i];
-		if(!driver||!driver->compatible)continue;
-		for(size_t which=0;driver->compatible[which];which++)if(acpi_dt_compatible_contains(fdt,node,driver->compatible[which])){
-			*index=i;
-			return driver;
+/* Real drivers take precedence over description-only fallbacks. */
+static const driver_acpi_ops*driver_for(const void*fdt,int node,const acpi_dt_owner*owners,size_t count){
+	int strings=fdt_stringlist_count(fdt,node,"compatible");
+	for(unsigned only=0;only<2;only++)for(int c=0;c<strings;c++){
+		const char*compatible=fdt_stringlist_get(fdt,node,"compatible",c,NULL);
+		for(size_t i=0;i<count;i++){
+			const acpi_dt_owner*owner=owners+i;
+			if(!owner->matches||owner->describe_only!=(bool)only)continue;
+			for(const of_match*match=owner->matches;match->compatible;match++){
+				if(strcmp(match->compatible,compatible))continue;
+				for(const driver_acpi_ops*ops=owner->ops;ops;ops=ops->dt_next)
+					if(ops->dt_describe||ops->dt_end)return ops;
+				return acpi_dt_legacy_for(fdt,node);
+			}
 		}
 	}
-	return NULL;
+	return acpi_dt_legacy_for(fdt,node);
+}
+
+int acpi_dt_next_owned(acpi_dt_context*context,const driver_acpi_ops*ops,int after){
+	for(size_t i=0;i<context->claim_count;i++)
+		if(context->claims[i].node>after&&context->claims[i].ops==ops)return context->claims[i].node;
+	return -FDT_ERR_NOTFOUND;
+}
+
+int acpi_dt_next_matching(acpi_dt_context*context,const driver_acpi_ops*ops,int after){
+	for(int node=fdt_next_node(context->fdt,after,NULL);node>=0;node=fdt_next_node(context->fdt,node,NULL))
+		if(acpi_dt_is_enabled(context->fdt,node)&&driver_for(context->fdt,node,context->owners,context->owner_count)==ops)return node;
+	return -FDT_ERR_NOTFOUND;
+}
+
+int acpi_dt_schedule_resource(acpi_dt_context*context,const acpi_dt_resource*resource){
+	if(resource->owner_node<0||resource->node<0||!resource->describe)return EINVAL;
+	for(size_t i=0;i<context->resource_count;i++)if(context->resources[i].node==resource->node)return 0;
+	acpi_dt_resource*resources=realloc(context->resources,(context->resource_count+1)*sizeof(*resources));
+	if(!resources)return context->devices.error=ENOMEM;
+	context->resources=resources;
+	resources[context->resource_count++]=*resource;
+	return 0;
 }
 
 void acpi_dt_run_drivers(acpi_dt_context*context){
-	size_t*claimed=calloc(acpi_dt_driver_count?acpi_dt_driver_count:1,sizeof(size_t));
+	const driver_acpi_ops**ops;
+	acpi_dt_owner*owners;
+	size_t count,owner_count;
+	int error=acpi_dt_collect_ops(&ops,&count);
+	if(error){
+		context->devices.error=error;
+		return;
+	}
+	if((error=acpi_dt_collect_owners(&owners,&owner_count))){
+		free(ops);
+		context->devices.error=error;
+		return;
+	}
+	size_t*claimed=calloc(count?:1,sizeof(size_t));
 	if(!claimed){
+		free(ops);
+		free(owners);
 		context->devices.error=ENOMEM;
 		return;
 	}
-	for(size_t i=0;i<acpi_dt_driver_count;i++)
-		if(acpi_dt_drivers[i]&&acpi_dt_drivers[i]->begin)acpi_dt_drivers[i]->begin(&context->devices,context);
+	context->owners=owners;
+	context->owner_count=owner_count;
+	for(size_t i=0;i<count;i++)
+		if(ops[i]->dt_prepare)ops[i]->dt_prepare(&context->devices,context);
+	acpi_dt_common_begin(&context->devices,context);
+	acpi_dt_cpu_begin(&context->devices,context);
+	for(size_t i=0;i<count;i++)
+		if(ops[i]->dt_begin)ops[i]->dt_begin(&context->devices,context);
 	for(int node=fdt_next_node(context->fdt,-1,NULL);node>=0;node=fdt_next_node(context->fdt,node,NULL)){
-		size_t index;
-		const acpi_dt_driver*driver=driver_for(context->fdt,node,&index);
-		if(!driver||!acpi_dt_is_enabled(context->fdt,node))continue;
-		if(driver->add)driver->add(&context->devices,context,node,claimed[index]);
-		claimed[index]++;
+		size_t index=0;
+		if(!acpi_dt_is_enabled(context->fdt,node))continue;
+		const driver_acpi_ops*driver=driver_for(context->fdt,node,owners,owner_count);
+		if(driver){
+			acpi_dt_claim*claims=realloc(context->claims,(context->claim_count+1)*sizeof(*claims));
+			if(!claims){context->devices.error=ENOMEM;break;}
+			context->claims=claims;
+			claims[context->claim_count++]=(acpi_dt_claim){node,driver};
+			while(index<count&&ops[index]!=driver)index++;
+			if(index==count){context->devices.error=EINVAL;break;}
+			if(driver->dt_describe)driver->dt_describe(&context->devices,context,node,claimed[index]);
+			claimed[index]++;
+		}
+		for(size_t i=0;i<context->resource_count;i++){
+			const acpi_dt_resource*resource=context->resources+i;
+			if(resource->node==node)resource->describe(&context->devices,context,node,resource->index);
+		}
 	}
-	for(size_t i=0;i<acpi_dt_driver_count;i++)
-		if(acpi_dt_drivers[i]&&acpi_dt_drivers[i]->end)acpi_dt_drivers[i]->end(&context->devices,context,claimed[i]);
+	for(size_t i=0;i<count;i++)
+		if(ops[i]->dt_end)ops[i]->dt_end(&context->devices,context,claimed[i]);
 	free(claimed);
+	free(ops);
+	free(owners);
+	context->owners=NULL;
+	context->owner_count=0;
 	if(context->system_init.size)aml_gen_method(&context->devices,"_INI",0,false,&context->system_init);
 }
 

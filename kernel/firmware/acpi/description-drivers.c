@@ -6,7 +6,7 @@
 #include<kernel/core/initdata.h>
 
 static const driver_acpi_ops*description_ops(const driver*driver){
-	if(driver->acpi)return driver->acpi;
+	if(driver->acpi&&driver->acpi->describe)return driver->acpi;
 	FOREACH_INITDATA(INITDATA_ACPI_DESCRIPTION,item){
 		const acpi_driver_description*description=item.data->value;
 		if(

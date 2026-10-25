@@ -4,7 +4,7 @@
 #include"acpi-dt.h"
 #include<stdio.h>
 #include<stdlib.h>
-#if defined(__aarch64__)
+#if defined(__aarch64__)&&!defined(ACPI_DT_HOST)
 #include<cpu-identity.h>
 #endif
 
@@ -82,7 +82,7 @@ static uint64_t cache_property(const void*fdt,int node,const char*prefix,const c
 	return acpi_dt_get_integer(fdt,node,property,&value)?0:value;
 }
 
-#if defined(__aarch64__)
+#if defined(__aarch64__)&&!defined(ACPI_DT_HOST)
 static bool identity_geometry(uint64_t mpidr,unsigned level,uint8_t kind,pptt_geometry*out){
 	static const uint8_t kinds[]={
 		[PPTT_CACHE_DATA]=ARM_CPU_CACHE_DATA,
@@ -119,7 +119,7 @@ static bool geometry(const acpi_dt_context*context,int node,const char*prefix,ui
 		if(out->sets&&out->line&&!(out->size%(out->sets*out->line)))out->ways=out->size/(out->sets*out->line);
 		return true;
 	}
-	#if defined(__aarch64__)
+	#if defined(__aarch64__)&&!defined(ACPI_DT_HOST)
 	return identity_geometry(mpidr&UINT64_C(0xFF00FFFFFF),level,kind,out);
 	#else
 	(void)mpidr,(void)level,(void)kind;

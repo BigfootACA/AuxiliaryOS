@@ -126,7 +126,7 @@ static const struct{
 #define SYSTEM_OSC_DWORD_CONTROL 1
 #define SYSTEM_OSC_PCLPI (1U<<7)
 
-static void common_begin(aml_bytes*scope,acpi_dt_context*context){
+void acpi_dt_common_begin(aml_bytes*scope,acpi_dt_context*context){
 	for(size_t i=0;i<ARRAY_SIZE(global_strings);i++)aml_gen_name_string8(scope,global_strings[i].name,global_strings[i].value);
 	for(size_t i=0;i<ARRAY_SIZE(globals);i++){
 		if(globals[i].resolve)aml_gen_name_qword(scope,globals[i].name,globals[i].resolve(context,globals[i].value));
@@ -135,11 +135,6 @@ static void common_begin(aml_bytes*scope,acpi_dt_context*context){
 	/* Grant platform-coordinated LPI, which the processor containers use. */
 	aml_gen_osc(scope,SYSTEM_OSC_UUID,SYSTEM_OSC_REVISION,SYSTEM_OSC_DWORD_CONTROL,SYSTEM_OSC_PCLPI);
 }
-
-const acpi_dt_driver acpi_dt_driver_common={
-	.name="globals",
-	.begin=common_begin,
-};
 
 void dsdt_add_tree_path(aml_bytes*device,const void*fdt,int node){
 	char path[DSDT_MAX_TREE_PATH];

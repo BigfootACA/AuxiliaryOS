@@ -65,12 +65,12 @@ static bool driver_match_index_build(void){
 	if(driver_matches_tried)return driver_matches.buckets!=NULL;
 	driver_matches_tried=true;
 	FOREACH_INITDATA(INITDATA_DRIVER,item){
-		if(!(drv=item.data->value)||!drv->of)continue;
+		if(!(drv=item.data->value)||!drv->of||drv->features.describe_only)continue;
 		for(match=drv->of;match->compatible;match++)count++;
 	}
 	if(!count||hashmap_init(&driver_matches,count*2U)!=0)return false;
 	FOREACH_INITDATA(INITDATA_DRIVER,item){
-		if(!(drv=item.data->value)||!drv->of)continue;
+		if(!(drv=item.data->value)||!drv->of||drv->features.describe_only)continue;
 		for(match=drv->of;match->compatible;match++,order++){
 			if(!(entry=zalloc(sizeof(*entry)))){
 				driver_match_index_clear();
@@ -91,7 +91,7 @@ static const driver*driver_find_by_compatible_linear(const char*comp,int len,of_
 	of_match*match;
 	driver*drv;
 	FOREACH_INITDATA(INITDATA_DRIVER,item){
-		if(!(drv=item.data->value)||!drv->of)continue;
+		if(!(drv=item.data->value)||!drv->of||drv->features.describe_only)continue;
 		for(i=0;(match=&drv->of[i])->compatible;i++){
 			if(strlen(match->compatible)!=(size_t)len)continue;
 			if(strncmp(match->compatible,comp,(size_t)len)!=0)continue;

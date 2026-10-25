@@ -8,6 +8,10 @@
 #include<stdbool.h>
 
 struct device;
+struct acpi_dt_context;
+struct acpi_dt_console;
+struct acpi_dt_services;
+struct aml_bytes;
 typedef struct acpi_description_builder acpi_description_builder;
 typedef uint32_t acpi_object_token;
 #define ACPI_OBJECT_TOKEN_NONE ((acpi_object_token)0)
@@ -138,10 +142,68 @@ typedef struct acpi_object_description{
 	};
 }acpi_object_description;
 
+/* AML ordering is ABI: callbacks refer to namespaces published by prior phases. */
+typedef enum driver_acpi_phase{
+	ACPI_DT_PEP=2, /* Power dependencies precede consumers. */
+	ACPI_DT_SCM, /* Secure firmware precedes remote processors. */
+	ACPI_DT_TIMER, /* Architected timer ownership. */
+	ACPI_DT_PSCI, /* Firmware power interface ownership. */
+	ACPI_DT_SMMU, /* IOMMU names precede DMA consumers. */
+	ACPI_DT_GPIO, /* GPIO paths precede GPIO consumers. */
+	ACPI_DT_REGULATOR, /* Collect rails before consumer finalization. */
+	ACPI_DT_PCIE, /* Root bridges precede their final resource assembly. */
+	ACPI_DT_UFS, /* Storage namespace order. */
+	ACPI_DT_SPMI, /* PMIC paths precede PMIC consumers. */
+	ACPI_DT_ADC, /* ADC depends on SPMI/PMIC paths. */
+	ACPI_DT_FAN, /* Cooling paths precede thermal zones. */
+	ACPI_DT_TSENS, /* Thermal-zone finalization follows cooling publication. */
+	ACPI_DT_SDHC, /* Removable-storage namespace order. */
+	ACPI_DT_USB, /* USB resources precede debug-table assembly. */
+	ACPI_DT_UART, /* Serial paths precede Bluetooth. */
+	ACPI_DT_BLUETOOTH, /* Uses UART and GPIO paths. */
+	ACPI_DT_LID, /* Uses GPIO paths. */
+	ACPI_DT_ADSP, /* Audio processor precedes FastRPC finalization. */
+	ACPI_DT_CDSP, /* Compute processor follows audio processor. */
+	ACPI_DT_IPCC, /* Mailbox paths precede IPC consumers. */
+	ACPI_DT_MPROC, /* IPC namespaces precede FastRPC. */
+	ACPI_DT_FASTRPC, /* Uses processor and SMMU paths. */
+	ACPI_DT_LLCC, /* System-cache namespace order. */
+	ACPI_DT_RNG, /* Random-generator namespace order. */
+	ACPI_DT_BAM, /* DMA paths precede serial buses. */
+	ACPI_DT_GPI, /* Serial-engine DMA paths precede serial buses. */
+	ACPI_DT_QCE, /* Crypto namespace order. */
+	ACPI_DT_I2C, /* I2C paths precede client finalization. */
+	ACPI_DT_SPI, /* SPI paths precede client finalization. */
+	ACPI_DT_NANOSIC, /* Keyboard client uses I2C and supply paths. */
+	ACPI_DT_NOVATEK, /* Touch client uses SPI and supply paths. */
+	ACPI_DT_FS19XX, /* Amplifier clients use I2C paths. */
+	ACPI_DT_FINGERPRINT, /* Fingerprint uses GPIO and supply paths. */
+	ACPI_DT_SC96231, /* Charger client uses I2C and GPIO paths. */
+	ACPI_DT_KTZ8866, /* Backlight clients use I2C paths. */
+	ACPI_DT_PMIC_GLINK, /* PMIC clients use completed serial-bus paths. */
+	ACPI_DT_MDSS, /* Display consumes IOMMU and power paths. */
+	ACPI_DT_GPU, /* Combined graphics ownership follows display. */
+	ACPI_DT_SCMI_MAILBOX, /* Mailbox paths precede SCMI finalization. */
+	ACPI_DT_SCMI_SHMEM, /* Shared-memory paths precede SCMI finalization. */
+	ACPI_DT_CLOCK, /* Clock initialization reads the complete namespace. */
+	ACPI_DT_PINCTRL, /* Pin initialization follows clock initialization. */
+}driver_acpi_phase;
+
 typedef struct driver_acpi_ops{
 	/* Called with a lifecycle pin, no global device spinlock. No hardware
 	 * initialization/side effects. Error discards the collection transaction. */
 	int(*describe)(struct device*device,const acpi_description_context*context,acpi_description_builder*builder);
+	/* DT descriptions run without a device or probe, in stable namespace order. */
+	driver_acpi_phase dt_order;
+	int(*dt_console)(const void*fdt,struct acpi_dt_console*console);
+	void(*dt_prepare)(struct aml_bytes*scope,struct acpi_dt_context*context);
+	bool(*dt_bus_name)(struct aml_bytes*scope,const void*fdt,int node);
+	void(*dt_services)(struct acpi_dt_services*services);
+	int(*dt_objects)(struct acpi_dt_context*context,acpi_description_builder*builder,acpi_object_kind kind);
+	void(*dt_begin)(struct aml_bytes*scope,struct acpi_dt_context*context);
+	void(*dt_describe)(struct aml_bytes*scope,struct acpi_dt_context*context,int node,size_t index);
+	void(*dt_end)(struct aml_bytes*scope,struct acpi_dt_context*context,size_t count);
+	const struct driver_acpi_ops*dt_next;
 }driver_acpi_ops;
 
 typedef enum acpi_description_source{

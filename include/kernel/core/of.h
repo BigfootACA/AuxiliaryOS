@@ -6,12 +6,12 @@
 #define _KERNEL_OF_H
 #include<kernel/core/fdt.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/of-match.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
 
 typedef union of_node of_node;
-typedef struct of_match of_match;
 typedef struct of_phandle_args of_phandle_args;
 
 #define OF_MAX_PHANDLE_ARGS 8
@@ -28,12 +28,6 @@ union of_node{
 static_assert(sizeof(of_node)==24,"of_node size mismatch");
 #define HAVE_of_node
 #endif
-
-struct of_match{
-	const char*compatible;
-	const void*data;
-};
-#define HAVE_of_match
 
 #if defined(HAVE_of_node)&&defined(HAVE_uint32_t)
 struct of_phandle_args{

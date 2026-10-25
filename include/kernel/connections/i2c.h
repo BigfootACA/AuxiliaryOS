@@ -112,6 +112,7 @@ typedef int(*i2c_probe_fn)(i2c_client*client,const i2c_device_id*id);
 typedef int(*i2c_remove_fn)(i2c_client*client);
 struct i2c_driver{
 	char name[I2C_NAME_SIZE];
+	const struct driver_acpi_ops*acpi;
 	const i2c_device_id*id_table;
 	const of_match*of_match_table;
 	i2c_probe_fn probe;

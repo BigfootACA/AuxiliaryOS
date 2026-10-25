@@ -5,6 +5,7 @@ target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/downstrea
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/namespace.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/topology.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/dispatch.c.o
+target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/driver-ops.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/list.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/common.c.o
 target-kernel-drivers-base-acpi-dt += $(O)/kernel/drivers/base/acpi/dt/resource.c.o
