@@ -60,6 +60,26 @@ static const qcom_tcsr_variant qcom_tcsr_sm8750={
 	.count=4,.last_reg=0x3000,.first_parentless=true,
 };
 
+static const char*const qcom_tcsr_sm8650_names[6]={
+	"tcsr_pcie_0_clkref_en","tcsr_pcie_1_clkref_en","tcsr_ufs_clkref_en",
+	"tcsr_ufs_pad_clkref_en","tcsr_usb2_clkref_en","tcsr_usb3_clkref_en",
+};
+static const uint32_t qcom_tcsr_sm8650_offsets[6]={
+	0x31100,0x31114,0x31110,0x31104,0x31118,0x31108,
+};
+const qcom_tcsr_variant qcom_tcsr_sm8650={
+	.names=qcom_tcsr_sm8650_names,.offsets=qcom_tcsr_sm8650_offsets,
+	.count=6,.last_reg=0x3b000,
+};
+
+static const uint32_t qcom_tcsr_pineapple_offsets[6]={
+	0xb1100,0xb1114,0xb1110,0xb1104,0xb1118,0xb1108,
+};
+const qcom_tcsr_variant qcom_tcsr_pineapple={
+	.names=qcom_tcsr_sm8650_names,.offsets=qcom_tcsr_pineapple_offsets,
+	.count=6,.last_reg=0xbb000,.parentless=true,
+};
+
 static qcom_tcsr_clock*qcom_tcsr_from_hw(clk_hw*hw){
 	return hw?hw->private:NULL;
 }
@@ -217,6 +237,8 @@ static int qcom_tcsr_remove(device*dev){
 }
 
 static of_match qcom_tcsr_matches[]={
+	{"qcom,sm8650-tcsr",&qcom_tcsr_sm8650},
+	{"qcom,pineapple-tcsrcc",&qcom_tcsr_pineapple},
 	{"qcom,sm8750-tcsr",&qcom_tcsr_sm8750},
 	{"qcom,sun-tcsrcc",&qcom_tcsr_sm8750},
 	{NULL,NULL},
