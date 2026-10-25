@@ -72,6 +72,7 @@ int wiphy_register(struct wiphy*p){
 	p->index=next_index++;
 	snprintf(p->name,sizeof(p->name),"phy%u",p->index);
 	p->wdev->wiphy=p;
+	cfg80211_rsn_init(p->wdev);
 	p->closing=false;
 	if((r=cfg80211_bus_register(p)))goto out;
 	p->registered=true;
@@ -97,6 +98,7 @@ void wiphy_unregister(struct wiphy*p){
 	if(registered)cfg80211_phy_event(p,"DelWiphy");
 	mutex_unlock(&cfg80211_mutex);
 	cfg80211_bus_unregister(p);
+	cfg80211_rsn_free(p->wdev);
 }
 
 void wiphy_free(struct wiphy*p){

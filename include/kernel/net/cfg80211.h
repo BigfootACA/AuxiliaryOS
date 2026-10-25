@@ -17,6 +17,7 @@
 
 struct wiphy;
 struct wireless_dev;
+struct cfg80211_rsn;
 struct ieee80211_channel{
 	uint32_t center_freq;
 	uint32_t flags;
@@ -91,8 +92,9 @@ struct wireless_dev{
 	struct cfg80211_bss bss;
 	bool authorized,privacy,mfp,connecting;
 	crypto_sae*sae;
+	struct cfg80211_rsn*rsn;
+	delayed_work rsn_work;
 	uint16_t auth_type;
-	uint8_t sae_peer[6];
 	uint64_t owner,sequence;
 	ipcbus_kwatch*watch;
 	ipcbus_kchannel*events;

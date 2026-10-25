@@ -81,6 +81,7 @@ void cfg80211_scan_done(struct wiphy*p,uint64_t cookie,bool aborted){
 	p->scanning=false;
 	p->scan_generation++;
 	cfg80211_event(p->wdev,"ScanDone",aborted?ECANCELED:0,NULL,0,false);
+	cfg80211_rsn_scan_done(p->wdev,aborted);
 }
 
 void cfg80211_write_bss(ipcbus_writer*w,const struct cfg80211_bss*b){

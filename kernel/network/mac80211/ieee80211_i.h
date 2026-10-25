@@ -26,7 +26,7 @@ struct ieee80211_local{
 	bool rx_sequence_valid;
 	size_t scan_channel;
 	uint64_t scan_cookie,scan_due,mlme_deadline;
-	struct ieee80211_key keys[7];
+	struct ieee80211_key keys[9];
 };
 
 static inline struct ieee80211_local*hw_to_local(struct ieee80211_hw*hw){

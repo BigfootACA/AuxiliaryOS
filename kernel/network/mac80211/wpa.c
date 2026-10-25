@@ -65,6 +65,10 @@ static int bip_mic(struct ieee80211_key*key,struct sk_buff*skb,uint8_t digest[16
 	ieee80211_put_le16(data,fc);
 	memcpy(data+2,skb->data+4,18);
 	memcpy(data+20,skb->data+24,skb->len-24);
+	if((fc&0x00fc)==IEEE80211_STYPE_BEACON){
+		if(skb->len<54){free(data);return EINVAL;}
+		memset(data+20,0,8);
+	}
 	memset(data+length-8,0,8);
 	crypto_request r={.algorithm=CRYPTO_ALGORITHM_AES_CMAC,.key=key->conf.key,.key_length=16,
 		.src=data,.length=length,.digest=digest,.digest_length=16};

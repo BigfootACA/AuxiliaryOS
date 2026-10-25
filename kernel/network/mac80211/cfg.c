@@ -3,7 +3,7 @@
 
 static int ieee80211_del_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,bool pairwise){
 	struct ieee80211_local*l=p->priv;
-	if(index>=6||(pairwise&&index))return EINVAL;
+	if(index>=8||(pairwise&&index))return EINVAL;
 	struct ieee80211_key*key=&l->keys[pairwise?0:index+1];
 	if(!key->valid)return ENOENT;
 	int r=key->offloaded?l->ops->set_key(&l->hw,DISABLE_KEY,&l->vif,&key->conf):0;
@@ -16,7 +16,7 @@ static int ieee80211_del_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,
 }
 
 void ieee80211_clear_keys(struct ieee80211_local*l){
-	for(unsigned i=0;i<7;i++)if(l->keys[i].valid){
+	for(unsigned i=0;i<ARRAY_SIZE(l->keys);i++)if(l->keys[i].valid){
 		if(l->keys[i].offloaded)l->ops->set_key(&l->hw,DISABLE_KEY,&l->vif,&l->keys[i].conf);
 		crypto_memzero(&l->keys[i],sizeof(l->keys[i]));
 	}
@@ -26,7 +26,7 @@ static int ieee80211_add_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,
 	struct ieee80211_local*l=p->priv;
 	(void)d;
 	bool management=params->cipher==WLAN_CIPHER_SUITE_AES_CMAC;
-	if(index>=6||(pairwise&&index)||(management?(pairwise||index<4):(index>=4||params->cipher!=WLAN_CIPHER_SUITE_CCMP))||
+	if(index>=8||(pairwise&&index)||(management?(pairwise||index<4):(index>=4||params->cipher!=WLAN_CIPHER_SUITE_CCMP))||
 		params->key_len!=16||(params->seq_len&&params->seq_len!=6))return EOPNOTSUPP;
 	struct ieee80211_key*old=&l->keys[pairwise?0:index+1];
 	/* Reinstalling the same key must not reset packet numbers. */

@@ -47,6 +47,7 @@ int cfg80211_associate(struct wireless_dev*d,struct cfg80211_assoc_request*req){
 
 void cfg80211_rx_auth(struct wireless_dev*d,const uint8_t*frame,size_t len,uint16_t status,bool done){
 	if(d->state!=CFG80211_AUTHENTICATING)return;
+	if(cfg80211_rsn_auth(d,frame,len,status))return;
 	if(status){d->state=CFG80211_IDLE;d->connecting=false;}
 	else if(done)d->state=CFG80211_AUTHENTICATED;
 	cfg80211_event(d,"Authenticate",status,frame,len,true);
@@ -65,6 +66,7 @@ void cfg80211_rx_assoc_resp(struct wireless_dev*d,const uint8_t*frame,size_t len
 	d->authorized=!status&&!d->privacy;
 	netdev_set_carrier(d->netdev,!status);
 	cfg80211_event(d,"Associate",status,frame,len,true);
+	cfg80211_rsn_assoc(d,status);
 }
 
 void cfg80211_disconnected(struct wireless_dev*d,uint16_t reason){
@@ -78,17 +80,25 @@ void cfg80211_disconnected(struct wireless_dev*d,uint16_t reason){
 	d->assoc_ie_len=0;
 	memset(&d->bss,0,sizeof(d->bss));
 	netdev_set_carrier(d->netdev,false);
+	cfg80211_rsn_lost(d,reason?ECONNRESET:0);
 	cfg80211_event(d,"Disconnected",reason,NULL,0,false);
 }
 
 void cfg80211_mgmt_timeout(struct wireless_dev*d){
 	if(d->state!=CFG80211_AUTHENTICATING&&d->state!=CFG80211_ASSOCIATING)return;
+	if(cfg80211_rsn_managed(d)){
+		cfg80211_rsn_timeout(d);
+		cfg80211_event(d,"Timeout",ETIMEDOUT,NULL,0,false);
+		return;
+	}
 	d->state=CFG80211_IDLE;
 	d->connecting=false;
+	cfg80211_rsn_lost(d,ETIMEDOUT);
 	cfg80211_event(d,"Timeout",ETIMEDOUT,NULL,0,false);
 }
 
 void cfg80211_rx_control_port(struct wireless_dev*d,const uint8_t*frame,size_t len){
+	if(cfg80211_rsn_managed(d)){cfg80211_rsn_rx(d,frame,len);return;}
 	if(d->state==CFG80211_ASSOCIATED)cfg80211_event(d,"ControlPortRx",0,frame,len,true);
 }
 

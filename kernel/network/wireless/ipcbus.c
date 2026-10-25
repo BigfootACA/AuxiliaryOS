@@ -28,6 +28,7 @@ static void cfg80211_state_value(struct wireless_dev*d,ipcbus_writer*w){
 	ipcbus_write_key(w,"address");ipcbus_write_blob(w,d->netdev->dev_addr,6);
 	ipcbus_write_key(w,"bssid");ipcbus_write_blob(w,d->bss.bssid,6);
 	ipcbus_write_key(w,"frequency");ipcbus_write_int(w,d->bss.freq);
+	cfg80211_rsn_status(d,w);
 	ipcbus_write_map_end(w);
 }
 
@@ -70,6 +71,7 @@ static void cfg80211_owner_gone(uint64_t bus,void*priv){
 		watch=d->watch;
 		d->watch=NULL;
 		d->owner=0;
+		cfg80211_rsn_stop(d);
 		if(d->wiphy->scanning&&d->wiphy->ops->abort_scan)d->wiphy->ops->abort_scan(d->wiphy);
 		if(d->wiphy->ops->disconnect)d->wiphy->ops->disconnect(d->wiphy,d,3);
 		cfg80211_update_state(d);
@@ -155,44 +157,8 @@ out:
 enum cfg80211_bus_op{
 	BUS_CLAIM,BUS_RELEASE,BUS_SCAN,BUS_RESULTS,BUS_AUTH,BUS_ASSOC,BUS_CONNECT,
 	BUS_DISCONNECT,BUS_NEW_KEY,BUS_DEL_KEY,BUS_STATION,BUS_CONTROL,BUS_FRAME,
-	BUS_SAE_START,BUS_SAE_COMMIT,BUS_SAE_CONFIRM,
+	BUS_STATUS,
 };
-
-static int cfg80211_bus_sae(ipcbus_kcall*call,struct wireless_dev*d,ipcbus_view req,enum cfg80211_bus_op op){
-	uint8_t output[98];
-	size_t length=0,input_len=0;
-	int ret;
-	if(op==BUS_SAE_START){
-		struct cfg80211_bss*bss=cfg80211_arg_bss(d->wiphy,req);
-		const uint8_t*password=ipcbus_view_blob(ipcbus_view_get(req,"password"),&input_len);
-		if(d->state!=CFG80211_IDLE||!bss||!password||!input_len||input_len>63)return EINVAL;
-		crypto_sae_free(d->sae);
-		d->sae=crypto_sae_create(d->netdev->dev_addr,bss->bssid,password,input_len);
-		if(!d->sae)return errno?:EKEYREJECTED;
-		memcpy(d->sae_peer,bss->bssid,6);
-		ret=crypto_sae_commit(d->sae,output,sizeof(output),&length);
-	}else{
-		const uint8_t*input=ipcbus_view_blob(ipcbus_view_get(req,"data"),&input_len);
-		if(!d->sae||!input||memcmp(d->sae_peer,d->bss.bssid,6))return EINVAL;
-		if(op==BUS_SAE_COMMIT)ret=crypto_sae_process(d->sae,input,input_len,output,sizeof(output),&length);
-		else{
-			ret=crypto_sae_confirm(d->sae,input,input_len,output);length=32;
-			if(!ret){d->state=CFG80211_AUTHENTICATED;cfg80211_update_state(d);}
-			crypto_sae_free(d->sae);d->sae=NULL;
-		}
-	}
-	if(!ret){
-		ipcbus_writer w;
-		ipcbus_writer_init(&w,NULL,0);
-		ipcbus_write_map_begin(&w);
-		ipcbus_write_key(&w,"data");ipcbus_write_blob(&w,output,length);
-		ipcbus_write_map_end(&w);
-		ret=cfg80211_reply(call,&w);
-		ipcbus_writer_fini(&w);
-	}
-	crypto_memzero(output,sizeof(output));
-	return ret;
-}
 
 static int cfg80211_bus_mlme(struct wireless_dev*d,ipcbus_view req,enum cfg80211_bus_op op){
 	struct cfg80211_bss*bss=cfg80211_arg_bss(d->wiphy,req);
@@ -258,7 +224,7 @@ static int cfg80211_bus_call(ipcbus_kcall*call,void*priv,enum cfg80211_bus_op op
 	uid_t uid;
 	int r=0;
 	ipcbus_kcall_creds(call,&uid,NULL);
-	if(op!=BUS_RESULTS&&uid)return EACCES;
+	if(op!=BUS_RESULTS&&op!=BUS_STATUS&&uid)return EACCES;
 	if(!ipcbus_view_is_null(req)&&ipcbus_view_type(req)!=IPCBUS_TYPE_MAP)return EINVAL;
 	mutex_lock_uninterruptible(&p->lock);
 	if(p->closing){r=ENODEV;goto out;}
@@ -270,11 +236,18 @@ static int cfg80211_bus_call(ipcbus_kcall*call,void*priv,enum cfg80211_bus_op op
 		goto out;
 	}
 	if(op==BUS_RESULTS){r=cfg80211_scan_results(p,call);goto out;}
-	if((d->owner&&d->owner!=bus)||(!d->owner&&op!=BUS_SCAN)){r=EACCES;goto out;}
+	if(op==BUS_STATUS){
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,NULL,0);cfg80211_state_value(d,&w);
+		r=cfg80211_reply(call,&w);ipcbus_writer_fini(&w);goto out;
+	}
+	if((d->owner&&d->owner!=bus)||(!d->owner&&op!=BUS_SCAN&&op!=BUS_CONNECT&&op!=BUS_DISCONNECT)){r=EACCES;goto out;}
+	if(op==BUS_CONNECT&&!d->owner&&!ipcbus_view_get(req,"ssid").at){r=EACCES;goto out;}
 	if(op==BUS_RELEASE){
 		cancel=d->watch;
 		d->watch=NULL;
 		d->owner=0;
+		cfg80211_rsn_stop(d);
 		if(p->scanning&&p->ops->abort_scan)p->ops->abort_scan(p);
 		if(p->ops->disconnect)r=p->ops->disconnect(p,d,3);
 		cfg80211_update_state(d);
@@ -292,14 +265,19 @@ static int cfg80211_bus_call(ipcbus_kcall*call,void*priv,enum cfg80211_bus_op op
 			r=cfg80211_reply(call,&w);
 			ipcbus_writer_fini(&w);
 		}
-	}else if(op==BUS_AUTH||op==BUS_ASSOC||op==BUS_CONNECT)r=cfg80211_bus_mlme(d,req,op);
-	else if(op==BUS_SAE_START||op==BUS_SAE_COMMIT||op==BUS_SAE_CONFIRM)r=cfg80211_bus_sae(call,d,req,op);
+	}else if(op==BUS_CONNECT&&ipcbus_view_get(req,"ssid").at)r=cfg80211_rsn_connect(d,req);
+	else if(cfg80211_rsn_managed(d)&&op!=BUS_CONNECT&&op!=BUS_DISCONNECT){r=EBUSY;goto out;}
+	else if(op==BUS_AUTH||op==BUS_ASSOC||op==BUS_CONNECT)r=cfg80211_bus_mlme(d,req,op);
 	else if(op==BUS_NEW_KEY||op==BUS_DEL_KEY)r=cfg80211_bus_key(d,req,op==BUS_NEW_KEY);
 	else if(op==BUS_DISCONNECT){
 		int64_t reason=3;
 		ipcbus_view v=ipcbus_view_get(req,"reason");
 		if(v.at&&!cfg80211_arg_int(req,"reason",1,UINT16_MAX,&reason))r=EINVAL;
-		else r=p->ops->disconnect?p->ops->disconnect(p,d,reason):EOPNOTSUPP;
+		else{
+			cfg80211_rsn_stop(d);
+			if(p->scanning&&p->ops->abort_scan)p->ops->abort_scan(p);
+			r=p->ops->disconnect?p->ops->disconnect(p,d,reason):EOPNOTSUPP;
+		}
 	}else if(op==BUS_STATION){
 		bool authorized;
 		if(!ipcbus_view_bool(ipcbus_view_get(req,"authorized"),&authorized))r=EINVAL;
@@ -325,6 +303,7 @@ BUS_HANDLER(claim,BUS_CLAIM)
 BUS_HANDLER(release,BUS_RELEASE)
 BUS_HANDLER(scan,BUS_SCAN)
 BUS_HANDLER(results,BUS_RESULTS)
+BUS_HANDLER(status,BUS_STATUS)
 BUS_HANDLER(auth,BUS_AUTH)
 BUS_HANDLER(assoc,BUS_ASSOC)
 BUS_HANDLER(connect,BUS_CONNECT)
@@ -334,9 +313,6 @@ BUS_HANDLER(del_key,BUS_DEL_KEY)
 BUS_HANDLER(station,BUS_STATION)
 BUS_HANDLER(control,BUS_CONTROL)
 BUS_HANDLER(frame,BUS_FRAME)
-BUS_HANDLER(sae_start,BUS_SAE_START)
-BUS_HANDLER(sae_commit,BUS_SAE_COMMIT)
-BUS_HANDLER(sae_confirm,BUS_SAE_CONFIRM)
 
 static int cfg80211_property(const char*path,const char*name,ipcbus_writer*w,ipcbus_kproperty**prop){
 	const void*data;
@@ -350,10 +326,10 @@ static int cfg80211_property(const char*path,const char*name,ipcbus_writer*w,ipc
 int cfg80211_bus_register(struct wiphy*p){
 	static const struct{const char*name;ipcbus_kmethod_fn fn;}methods[]={
 		{"Claim",bus_claim},{"Release",bus_release},{"Scan",bus_scan},{"ScanResults",bus_results},
+		{"Status",bus_status},
 		{"Authenticate",bus_auth},{"Associate",bus_assoc},{"Connect",bus_connect},
 		{"Disconnect",bus_disconnect},{"NewKey",bus_new_key},{"DelKey",bus_del_key},
 		{"SetStation",bus_station},{"ControlPortTx",bus_control},{"TxFrame",bus_frame},
-		{"SaeStart",bus_sae_start},{"SaeCommit",bus_sae_commit},{"SaeConfirm",bus_sae_confirm},
 	};
 	struct wireless_dev*d=p->wdev;
 	ipcbus_writer w;

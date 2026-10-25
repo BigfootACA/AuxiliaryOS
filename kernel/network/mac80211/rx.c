@@ -5,6 +5,14 @@
 static bool ieee80211_rx_pmf(struct ieee80211_local*l,struct sk_buff*skb){
 	uint16_t fc=ieee80211_get_le16(skb->data),type=fc&0x00fc;
 	bool protected=!!(fc&IEEE80211_FCTL_PROTECTED);
+	if(type==IEEE80211_STYPE_BEACON&&l->wdev.authorized){
+		if(l->keys[7].valid||l->keys[8].valid){
+			if(protected||memcmp(skb->data+10,l->vif.bssid,6)||memcmp(skb->data+16,l->vif.bssid,6))return false;
+			if(skb->len<54)return false;
+			unsigned index=ieee80211_get_le16(skb->data+skb->len-16);
+			return index>=6&&index<=7&&!ieee80211_bip_verify(&l->keys[index+1],skb);
+		}
+	}
 	if(!l->wdev.mfp||!l->wdev.authorized)return !protected;
 	if(memcmp(skb->data+10,l->vif.bssid,6)||memcmp(skb->data+16,l->vif.bssid,6))return false;
 	bool multicast=!!(skb->data[4]&1);

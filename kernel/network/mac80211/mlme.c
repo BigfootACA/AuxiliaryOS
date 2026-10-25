@@ -24,7 +24,7 @@ int ieee80211_mgd_auth(struct wiphy*p,struct wireless_dev*d,struct cfg80211_auth
 	struct sk_buff*skb;
 	int r;
 	if((req->auth_type!=0&&req->auth_type!=3)||(!req->auth_type&&req->auth_data_len)||
-		(req->auth_type==3&&(!req->auth_data||req->auth_data_len<4||req->auth_data_len>128)))return EOPNOTSUPP;
+		(req->auth_type==3&&(!req->auth_data||req->auth_data_len<4||req->auth_data_len>410)))return EOPNOTSUPP;
 	if((r=ieee80211_config_channel(l,req->bss->freq)))return r;
 	memcpy(l->vif.bssid,d->bss.bssid,6);
 	size_t body_len=req->auth_type==3?2+req->auth_data_len:6;
