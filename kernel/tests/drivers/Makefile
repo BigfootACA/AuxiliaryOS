@@ -8,6 +8,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmh-clock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-icc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pinctrl-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qcs6490-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/regulator-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/blit2d-registry-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-client-capacity-selftest.c.o
