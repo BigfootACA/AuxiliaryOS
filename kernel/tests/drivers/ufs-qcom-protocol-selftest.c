@@ -136,6 +136,18 @@ static int ufs_qcom_protocol_selftest(void){
 	check(qcom_ufs_validate_freq_table_count(-FDT_ERR_NOTFOUND,9)==0,"accept a missing optional UFS frequency table");
 	check(qcom_ufs_validate_freq_table_count(17,9)==EINVAL,"reject a truncated UFS frequency table");
 	check(qcom_ufs_validate_freq_table_count(-FDT_ERR_BADVALUE,9)==EINVAL,"reject a malformed UFS frequency table");
+	memzero(ufs_test_registers,sizeof(ufs_test_registers));
+	qcom_ufs_write(&q,UFS_REG_CONTROLLER_STATUS,UFS_HCS_UIC_READY);
+	q.hw_version=0x40000000U;
+	q.unipro_rate=201600000U;
+	check(qcom_ufs_configure_unipro_clock(&q)==0&&
+		(qcom_ufs_read(&q,UFS_REG_UIC_ARG3)&0x7fU)==8U,
+		"encode the 201.6 MHz UniPro clock as 202 cycles per microsecond");
+	memzero(ufs_test_registers,sizeof(ufs_test_registers));
+	qcom_ufs_write(&q,UFS_REG_CONTROLLER_STATUS,UFS_HCS_UIC_READY);
+	q.unipro_rate=403200000U;
+	check(qcom_ufs_configure_unipro_clock(&q)==EINVAL,
+		"reject the doubled 403.2 MHz UniPro clock");
 	check(qcom_ufs_prepare_utrd(&q,UFS_UTP_CMD_SCSI,UFS_UTP_DIR_DEVICE_TO_HOST,64,NULL,NULL)==0,"prepare one-entry UFS transfer descriptor");
 	check(q.utrd->header[3]==(UFS_UTP_CMD_SCSI<<4|UFS_UTP_DIR_DEVICE_TO_HOST<<1),"encode SCSI command type and direction");
 	check(ufs_le64(q.utrd->command_desc_base)==q.descriptors_dma+QCOM_UFS_UCD_OFFSET,"encode UFS command descriptor address");

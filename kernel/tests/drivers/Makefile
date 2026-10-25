@@ -5,6 +5,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/driver-remove-selftest.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/clock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/clock-handoff-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/sm8550-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmh-clock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-icc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sm8650-boot-selftest.c.o

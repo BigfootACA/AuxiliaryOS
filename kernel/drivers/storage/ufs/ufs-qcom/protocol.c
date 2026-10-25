@@ -364,7 +364,7 @@ static int qcom_ufs_device_init(qcom_ufs*q){
 	return EBUSY;
 }
 
-static int qcom_ufs_configure_unipro_clock(qcom_ufs*q){
+int qcom_ufs_configure_unipro_clock(qcom_ufs*q){
 	uint64_t rate=q->unipro_rate?:150000000U;
 	uint32_t cycles=(uint32_t)((rate+999999U)/1000000U),reg,cycles_40ns;
 	int r;

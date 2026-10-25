@@ -439,6 +439,7 @@ extern int qcom_ufs_device_reset(qcom_ufs*q);
 extern int qcom_ufs_validate_dma(qcom_ufs*q);
 extern int qcom_ufs_alloc_dma(qcom_ufs*q);
 extern int qcom_ufs_uic(qcom_ufs*q,uint32_t command,uint32_t arg1,uint32_t arg2,uint32_t arg3,uint32_t*out);
+extern int qcom_ufs_configure_unipro_clock(qcom_ufs*q);
 extern int qcom_ufs_init_resources(qcom_ufs *q);
 extern void qcom_ufs_release_mcq(qcom_ufs *q);
 extern int qcom_ufs_setup_mcq(qcom_ufs *q);

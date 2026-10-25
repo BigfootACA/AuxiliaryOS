@@ -23,6 +23,21 @@ static bool group_in_function(const struct pinfunction*function,const char*name)
 	return false;
 }
 
+static bool gpio_layout_valid(const struct msm_pinctrl_soc_data*soc,int target_bit){
+	unsigned groups=0;
+	for(unsigned gpio=0;gpio<soc->ngpios;gpio++){
+		const struct msm_pingroup*g=&soc->groups[gpio];
+		if(!g->funcs)continue;
+		groups++;
+		if(g->in_bit!=0||g->out_bit!=1||
+			g->intr_enable_bit!=0||g->intr_status_bit!=0||
+			g->intr_target_bit!=target_bit||g->intr_target_kpss_val!=3||
+			g->intr_raw_status_bit!=4||g->intr_polarity_bit!=1||
+			g->intr_detection_bit!=2||g->intr_detection_width!=2)return false;
+	}
+	return groups>0;
+}
+
 static const struct msm_gpio_wakeirq_map*wake_map(const struct msm_pinctrl_soc_data*soc,unsigned gpio){
 	for(unsigned index=0;index<soc->nwakeirq_map;index++)
 		if(soc->wakeirq_map[index].gpio==gpio)return &soc->wakeirq_map[index];
@@ -51,6 +66,13 @@ static int qcom_pinctrl_selftest(void){
 			log_error("FAIL: %s",w); \
 		} \
 	}while(0)
+	check(gpio_layout_valid(&qcom_sm8550_pinctrl,5),"describe SM8550 GPIO output and IRQ fields");
+	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl,5),"describe downstream SM8550 GPIO output and IRQ fields");
+	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl_v2,5),"describe v2 downstream SM8550 GPIO output and IRQ fields");
+	check(gpio_layout_valid(sm8650,8),"describe SM8650 GPIO output and IRQ fields");
+	check(gpio_layout_valid(&qcom_sm8650_downstream_pinctrl,8),"describe downstream SM8650 GPIO output and IRQ fields");
+	check(gpio_layout_valid(sm8750,8),"describe SM8750 GPIO output and IRQ fields");
+	check(gpio_layout_valid(&qcom_sm8750_downstream_pinctrl,8),"describe downstream SM8750 GPIO output and IRQ fields");
 	check(sm8650->npins==214&&sm8650->ngpios==211&&sm8650->ngroups==214,"describe SM8650 TLMM pins and groups");
 	check(sm8650->egpio_func==10&&sm8650->pins[210].number==210,"describe SM8650 TLMM control layout");
 	check(strcmp(sm8650->pins[210].name,"UFS_RESET")==0&&strcmp(sm8650->pins[213].name,"SDC2_DATA")==0,"name SM8650 special pins");

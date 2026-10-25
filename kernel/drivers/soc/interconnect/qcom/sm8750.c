@@ -8,6 +8,10 @@
 
 #include "sm8750-data.h"
 
+const of_match*sm8750_icc_of_match(void){
+	return qnoc_of_match;
+}
+
 static driver qnoc_sm8750_driver={
 	.id="qnoc-sm8750",
 	.name="Qualcomm SM8750 RPMh Interconnect",
