@@ -197,6 +197,7 @@ typedef struct ipcbus_desc{
 	uint16_t gen;
 	uint8_t state;
 	uint8_t type;
+	bool secret;
 	uint64_t cookie;
 	// EVENT: whose queue limit it counts against
 	ipcbus_sub*sub;
@@ -499,6 +500,7 @@ struct ipcbus_pending{
 	wait_queue wq;
 	uint8_t state;
 	bool async;
+	bool secret;
 	uint64_t id;
 	ipcbus_conn*server;
 	ipcbus_method*method;

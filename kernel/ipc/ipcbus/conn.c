@@ -200,6 +200,7 @@ int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc
 		return r;
 	}
 	d->type=(uint8_t)msg->type;
+	d->secret=(msg->flags&IPCBUS_MSGF_SECRET)!=0;
 	d->cookie=msg->cookie;
 	*out=d;
 	return 0;

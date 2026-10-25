@@ -62,7 +62,10 @@ void ipcbus_pool_fini(ipcbus_pool*pool){
 		for(s=pool->processes[i];s;s=next){next=s->next;free(s);}
 	}
 	if(pool->desc){
-		for(uint32_t i=0;i<pool->ndesc;i++)free(pool->desc[i].files);
+		for(uint32_t i=0;i<pool->ndesc;i++){
+			if(pool->desc[i].secret)explicit_bzero(pool->base+pool->desc[i].off,pool->desc[i].size);
+			free(pool->desc[i].files);
+		}
 		free(pool->desc);
 	}
 	free(pool->free_desc);
@@ -141,6 +144,7 @@ ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
 	if(!++d->gen)d->gen=1;
 	d->state=IPCBUS_DESC_FILL;
 	d->type=0;
+	d->secret=false;
 	d->cookie=0;
 	d->sub=NULL;
 	d->pending=NULL;
@@ -197,6 +201,7 @@ static void unshare_locked(ipcbus_pool*pool,ipcbus_desc*d){
 }
 
 void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d){
+	if(d->secret)explicit_bzero(pool->base+d->off,d->size);
 	unshare_locked(pool,d);
 	d->state=IPCBUS_DESC_FREE;
 	d->sub=NULL;

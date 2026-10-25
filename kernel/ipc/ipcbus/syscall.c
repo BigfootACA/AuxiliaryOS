@@ -165,7 +165,7 @@ typedef enum reg_kind{
 }reg_kind;
 
 // how a method shares its name
-#define METHOD_FLAGS (IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_REPLACE|IPCBUS_REG_QUEUE)
+#define METHOD_FLAGS (IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_REPLACE|IPCBUS_REG_QUEUE|IPCBUS_REG_SECRET)
 
 // the permission bits a new object asks for, with IPCBUS_REG_MODE, else the default
 static int object_mode(uint32_t flags,uint32_t mode,uint32_t*out){

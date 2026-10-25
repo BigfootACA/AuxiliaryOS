@@ -449,7 +449,9 @@ static int reserve(ipcbus_writer*w,size_t n,size_t*at){
 		uint8_t*grown;
 		if(!w->grows)return fail(w,ENOBUFS);
 		while(want-w->len<n)want*=2;
-		if(!(grown=realloc(w->buf,want)))return fail(w,ENOMEM);
+		if(!(grown=malloc(want)))return fail(w,ENOMEM);
+		if(w->len)memcpy(grown,w->buf,w->len);
+		free(w->buf);
 		w->buf=grown;
 		w->cap=want;
 	}

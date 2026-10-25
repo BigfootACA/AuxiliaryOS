@@ -100,7 +100,7 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	int r;
 	*out=NULL;
 	// kernel methods neither queue nor give way
-	if(flags&~NAME_FLAGS||(flags&&(fn||!conn)))return EINVAL;
+	if(flags&~(NAME_FLAGS|IPCBUS_REG_SECRET)||(flags&&(fn||!conn)))return EINVAL;
 	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&charged)))return r;
 	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e))){
 		ipcbus_name_uncharge(&charged);
@@ -297,6 +297,7 @@ void ipcbus_pending_put(ipcbus_pending*p){
 	ipcbus_conn_put(p->server);
 	ipcbus_conn_put(p->caller);
 	if(p->bus)file_unref(p->bus);
+	if(p->secret)explicit_bzero(p->inline_buf,sizeof(p->inline_buf));
 	if(p->cached)kmem_cache_free(pending_cache,p);
 	else free(p);
 	__atomic_sub_fetch(&ipcbus_alive_calls,1,__ATOMIC_RELAXED);
@@ -315,6 +316,7 @@ ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool async)
 	p->wq=wait_queue_initiator("ipcbus-call");
 	p->state=IPCBUS_PEND_WAITING;
 	p->async=async;
+	p->secret=(m->flags&IPCBUS_REG_SECRET)!=0;
 	p->server=ipcbus_conn_get(m->conn);
 	p->method=ipcbus_method_get(m);
 	p->caller=ipcbus_conn_get(caller);
@@ -422,6 +424,7 @@ int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*in){
 	bool put=false;
 	int r;
 	msg.type=p->method->call_type;
+	if(p->secret)msg.flags|=IPCBUS_MSGF_SECRET;
 	msg.cookie=p->method->cookie;
 	spinlock_lock(&server->lock);
 	if(p->method->dead)r=ENOENT;
@@ -451,7 +454,8 @@ int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*in){
 		ipcbus_files_put(files,msg.nfiles);
 	}
 	// copied from where it was checked, still the kernel's until it is queued
-	if(!r)ipcbus_monitor(p->method->entry,&msg,ipcbus_conn_payload(server,d));
+	if(!r&&!(p->method->flags&IPCBUS_REG_SECRET))
+		ipcbus_monitor(p->method->entry,&msg,ipcbus_conn_payload(server,d));
 	spinlock_lock(&server->lock);
 	// closed or withdrawn while it was being written
 	if(!r&&(server->closed||p->method->dead||!p->in_server))r=ECONNRESET;
@@ -486,6 +490,7 @@ int ipcbus_call_oneway(ipcbus_method*m,const ipcbus_msg*in){
 	ipcbus_desc*d=NULL;
 	int r;
 	msg.type=m->call_type;
+	if(m->flags&IPCBUS_REG_SECRET)msg.flags|=IPCBUS_MSGF_SECRET;
 	msg.flags|=IPCBUS_MSGF_NOREPLY;
 	msg.cookie=m->cookie;
 	msg.call_id=0;
@@ -500,7 +505,7 @@ int ipcbus_call_oneway(ipcbus_method*m,const ipcbus_msg*in){
 		r=ipcbus_conn_attach(server,d,files,msg.nfiles);
 		ipcbus_files_put(files,msg.nfiles);
 	}
-	if(!r)ipcbus_monitor(m->entry,&msg,ipcbus_conn_payload(server,d));
+	if(!r&&!(m->flags&IPCBUS_REG_SECRET))ipcbus_monitor(m->entry,&msg,ipcbus_conn_payload(server,d));
 	// a server that went meanwhile drops it
 	r=ipcbus_conn_commit(server,d,r);
 	return r==EPIPE?ECONNRESET:r;
@@ -570,6 +575,7 @@ static int prepare_answer(uint8_t*at,const ipcbus_msg*msg,file**files){
 
 // a monitor's copy of an answer, read from where it landed and was checked
 static void monitor_answer(const ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,const void*payload){
+	if(p->method->flags&IPCBUS_REG_SECRET)return;
 	ipcbus_msg copy={
 		.type=IPCBUS_MSG_REPLY,
 		.flags=msg->flags&IPCBUS_MSGF_ERROR,
@@ -620,6 +626,7 @@ static int answer_sync(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*
 	}else{
 		ipcbus_msg spill=*msg;
 		spill.type=IPCBUS_MSG_REPLY;
+		if(p->secret)spill.flags|=IPCBUS_MSGF_SECRET;
 		spill.status=status;
 		spill.call_id=p->id;
 		// a synchronous answer's descriptors go back with the call itself
@@ -637,7 +644,7 @@ static int answer_sync(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*
 		*error=caller_error(r);
 		return r;
 	}
-	p->reply_flags=msg->flags&IPCBUS_MSGF_ERROR;
+	p->reply_flags=(msg->flags&IPCBUS_MSGF_ERROR)|(p->secret?IPCBUS_MSGF_SECRET:0);
 	monitor_answer(p,status,msg,at);
 	if(!msg->nfiles)return 0;
 	// a kernel caller has no table to take them into
@@ -660,6 +667,7 @@ static int answer_async(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int
 	int r;
 	*error=0;
 	reply.type=IPCBUS_MSG_REPLY;
+	if(p->secret)reply.flags|=IPCBUS_MSGF_SECRET;
 	reply.cookie=p->cookie;
 	reply.call_id=p->id;
 	reply.status=status;

@@ -111,6 +111,7 @@ struct ipcbus_lib{
 	 */
 	bool folding;
 	bool reply_pending;
+	bool reply_secret;
 	struct ipcbus_reply_args reply;
 	uint64_t reply_data[REPLY_FOLD_MAX/8];
 };
@@ -128,6 +129,7 @@ struct ipcbus_call{
 	bool answered;
 	bool deferred;
 	bool heap;
+	bool secret;
 	// a one way call: answering it does nothing
 	bool noreply;
 };
@@ -459,6 +461,8 @@ int ipcbus_destroy(int bus){
 		rec->cb.done(lib->fd,fd,&msg,rec->userdata);
 	}
 	lib->dispatching--;
+	flush_release(lib);
+	if(lib->reply_secret)explicit_bzero(lib->reply_data,sizeof(lib->reply_data));
 	while(lib->recs){
 		ipcbus_rec*rec=lib->recs;
 		lib->recs=rec->next;
@@ -755,11 +759,12 @@ int ipcbus_send_channel_writer(int channel,ipcbus_writer*w){
  * next, saving a system call. One a callback gives goes at once: it may be
  * waited on by whoever the callback calls next.
  */
-static bool fold_reply(const struct ipcbus_reply_args*a,int bus){
+static bool fold_reply(const struct ipcbus_reply_args*a,int bus,bool secret){
 	ipcbus_lib*lib;
 	if(a->nfds||a->len>REPLY_FOLD_MAX)return false;
 	if(!(lib=find_bus(bus))||!lib->folding||lib->reply_pending)return false;
 	lib->reply=*a;
+	lib->reply_secret=secret;
 	if(a->len){
 		memcpy(lib->reply_data,(const void*)(uintptr_t)a->data,a->len);
 		lib->reply.data=(uintptr_t)lib->reply_data;
@@ -780,7 +785,7 @@ static int reply_payload(ipcbus_call*call,int32_t status,const payload*p,uint32_
 	};
 	int r=0;
 	if(call->noreply);
-	else if(call->heap||!fold_reply(&a,call->bus))r=ipcbus_sys_reply(call->bus,&a);
+	else if(call->heap||!fold_reply(&a,call->bus,call->secret))r=ipcbus_sys_reply(call->bus,&a);
 	call->answered=true;
 	if(call->heap)free(call);
 	return r<0?-1:0;
@@ -974,6 +979,7 @@ void ipcbus_result_release(int bus,ipcbus_result*result){
 	if(lib&&result->handle)queue_release(lib,result->handle);
 	result->handle=0;
 	result->value=(ipcbus_view){0};
+	if(result->flags&IPCBUS_MSGF_SECRET)explicit_bzero(result->space,sizeof(result->space));
 }
 
 static int call_async_payload(ipcbus_lib*lib,const char*path,const char*name,const payload*p,ipcbus_done_cb cb,void*userdata){
@@ -1218,6 +1224,8 @@ static void flush_reply(ipcbus_lib*lib){
 	if(!lib->reply_pending)return;
 	lib->reply_pending=false;
 	(void)ipcbus_sys_reply(lib->fd,&lib->reply);
+	if(lib->reply_secret)explicit_bzero(lib->reply_data,sizeof(lib->reply_data));
+	lib->reply_secret=false;
 }
 
 static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
@@ -1236,7 +1244,8 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 	switch(ent->type){
 		case IPCBUS_MSG_CALL:{
 			const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+ent->off);
-			ipcbus_call call={.bus=lib->fd,.bus_id=lib->id,.id=h->call_id,.noreply=(h->flags&IPCBUS_MSGF_NOREPLY)!=0};
+		ipcbus_call call={.bus=lib->fd,.bus_id=lib->id,.id=h->call_id,
+			.secret=(h->flags&IPCBUS_MSGF_SECRET)!=0,.noreply=(h->flags&IPCBUS_MSGF_NOREPLY)!=0};
 			int32_t status;
 			if(!rec||rec->dead||rec->kind!=REC_METHOD){
 				auto_reply(lib,&call,-ENOENT);

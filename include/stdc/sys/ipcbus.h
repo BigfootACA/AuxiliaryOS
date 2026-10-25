@@ -136,6 +136,8 @@ enum ipcbus_object{
  * change of some other property may come between them.
  */
 #define IPCBUS_MSGF_MORE      0x10
+/* The payload belongs to a method made with IPCBUS_REG_SECRET. */
+#define IPCBUS_MSGF_SECRET    0x20
 
 /*
  * What the kernel writes at the start of each message in the pool. The
@@ -244,6 +246,8 @@ struct ipcbus_recv_ent{
  * permission bits are mode, 0777 at most, rather than 0777.
  */
 #define IPCBUS_REG_MODE          0x200U
+/* Method calls and answers are excluded from monitors. */
+#define IPCBUS_REG_SECRET        0x400U
 
 // ipcbus_channel, ipcbus_subscribe, ipcbus_method
 struct ipcbus_reg_args{
