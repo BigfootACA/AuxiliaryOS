@@ -1,0 +1,17 @@
+Linux reference: 2b03881f374e95d7e868c24bfc9dbba90608da4c (full-v7.3)
+  drivers/bus/mhi/common.h
+  drivers/bus/mhi/host/{init,main,boot,pm}.c
+  include/linux/mhi.h
+
+Native GPL-2.0-only host implementation. The controller owns its register access,
+IRQ scheduling and reset operation; host code owns contexts, rings and firmware
+DMA. Channel configuration is data, independent of the PCI or DT binding.
+Native DMA direction values differ from Linux, so channel types are explicitly
+encoded as 1 (outbound) and 2 (inbound). Errors use positive errno.
+
+Initial subset: software channels, non-burst doorbells, BHI/FBC boot, M0,
+command/transfer/state/EE events. No runtime power save, hardware offload rings,
+RDDM collection or PCI binding. Call mhi_process_events from a serialized task
+on IRQ and periodically during boot, until ready or error. The controller reset
+callback must stop DMA before power_down can retire allocations. Failed DMA
+retirement retains allocations for retry. Transfers use coherent bounce buffers.

@@ -1,0 +1,7 @@
+Linux reference: 2b03881f374e95d7e868c24bfc9dbba90608da4c,
+drivers/net/wireless/ath/ath10k/snoc.c and qcom,wcn3990-wifi binding.
+
+The SNOC path uses QRTR/QMI as a transport state machine and keeps WMI
+startup after WLFW service discovery. It accepts both the mainline WCN3990
+compatible and the downstream ath10k SNOC compatible. SNOC resource and
+remoteproc power sequencing remain hardware-only verification items.

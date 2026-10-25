@@ -155,12 +155,16 @@ fail:
 
 int request_firmware_in(const firmware**out,const char*directory,const char*name,device*dev){
 	char path[FILE_PATH_MAX];
-	const char*base;
+	const char*base,*separator;
 	int written;
-	if(unlikely(!out||!directory||!directory[0]||!name||!name[0]))return EINVAL;
+	if(unlikely(!out))return EINVAL;
+	*out=NULL;
+	if(unlikely(!directory||!directory[0]||!name||!name[0]))return EINVAL;
 	base=strrchr(name,'/');
 	base=base?base+1:name;
-	written=snprintf(path,sizeof(path),"%s/%s",directory,base);
+	if(unlikely(!firmware_name_valid(base)))return EINVAL;
+	separator=directory[strlen(directory)-1U]=='/'?"":"/";
+	written=snprintf(path,sizeof(path),"%s%s%s",directory,separator,base);
 	if(unlikely(written<0||(size_t)written>=sizeof(path)))return ENAMETOOLONG;
 	return request_firmware(out,path,dev);
 }

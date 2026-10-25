@@ -1,0 +1,290 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+#include"qrtr.h"
+
+mutex qrtr_lock=mutex_initiator("qrtr");
+qrtr_node*qrtr_nodes;
+static unsigned qrtr_num_nodes;
+static DEFINE_IDR(qrtr_ports);
+
+static void qrtr_ref_done(struct kref*ref){
+	qrtr_ref*r=container_of(ref,qrtr_ref,ref);
+	complete_all(&r->done);
+}
+
+static void qrtr_ref_init(qrtr_ref*ref){
+	kref_init(&ref->ref);
+	completion_init(&ref->done,"qrtr-drain");
+}
+
+static void qrtr_ref_put(qrtr_ref*ref){
+	kref_put(&ref->ref,qrtr_ref_done);
+}
+
+static void qrtr_ref_drain(qrtr_ref*ref){
+	qrtr_ref_put(ref);
+	while(wait_for_completion(&ref->done)==EINTR){}
+}
+
+static uint32_t qrtr_get32(const uint8_t*p){
+	uint32_t value;
+	memcpy(&value,p,sizeof(value));
+	return le32toh(value);
+}
+
+static uint32_t qrtr_get16(const uint8_t*p){
+	return (uint32_t)p[0]|((uint32_t)p[1]<<8);
+}
+
+static void qrtr_put32(uint8_t*p,uint32_t value){
+	value=htole32(value);
+	memcpy(p,&value,sizeof(value));
+}
+
+static qrtr_node*qrtr_find_node(uint32_t nid){
+	for(qrtr_node*node=qrtr_nodes;node;node=node->next)if(node->nid==nid)return node;
+	return NULL;
+}
+
+static int qrtr_node_xmit(qrtr_node*node,unsigned type,const qrtr_address*from,const qrtr_address*to,
+	const void*data,size_t len,bool confirm){
+	struct sk_buff*skb;
+	uint8_t*p;
+	size_t padded=(len+3)&~(size_t)3;
+	if(!(skb=alloc_skb(32+padded,GFP_KERNEL)))return ENOMEM;
+	p=skb_put_zero(skb,32+padded);
+	qrtr_put32(p,1);
+	qrtr_put32(p+4,type);
+	qrtr_put32(p+8,from->node);
+	qrtr_put32(p+12,from->port);
+	qrtr_put32(p+16,confirm);
+	qrtr_put32(p+20,len);
+	qrtr_put32(p+24,to->node);
+	qrtr_put32(p+28,to->port);
+	memcpy(p+32,data,len);
+	return node->ep->xmit(node->ep,skb);
+}
+
+static int qrtr_hello(qrtr_node*node){
+	qrtr_address from={QRTR_LOCAL_NODE,QRTR_PORT_CTRL},to={node->nid,QRTR_PORT_CTRL};
+	qrtr_ctrl_pkt pkt={.cmd=htole32(QRTR_TYPE_HELLO)};
+	return qrtr_node_xmit(node,QRTR_TYPE_HELLO,&from,&to,&pkt,sizeof(pkt),false);
+}
+
+int qrtr_endpoint_register(qrtr_endpoint*ep,uint32_t nid){
+	qrtr_node*node;
+	int r;
+	if(!ep||!ep->xmit||ep->node||nid==QRTR_LOCAL_NODE||nid==QRTR_PORT_CTRL)return EINVAL;
+	if(!(node=zalloc(sizeof(*node))))return ENOMEM;
+	qrtr_ref_init(&node->ref);
+	node->ep=ep;
+	node->nid=nid;
+	if((r=mutex_lock(&qrtr_lock))){free(node);return r;}
+	if(qrtr_num_nodes==QRTR_MAX_NODES)r=ENOSPC;
+	else if(nid!=QRTR_EP_NID_AUTO&&qrtr_find_node(nid))r=EEXIST;
+	else{
+		node->next=qrtr_nodes;
+		qrtr_nodes=node;
+		qrtr_num_nodes++;
+		ep->node=node;
+	}
+	mutex_unlock(&qrtr_lock);
+	if(r)free(node);
+	return r;
+}
+
+void qrtr_endpoint_unregister(qrtr_endpoint*ep){
+	qrtr_node*node,**at;
+	if(!ep)return;
+	(void)mutex_lock_uninterruptible(&qrtr_lock);
+	node=ep->node;
+	if(!node){mutex_unlock(&qrtr_lock);return;}
+	for(at=&qrtr_nodes;*at&&*at!=node;at=&(*at)->next){}
+	if(*at)*at=node->next;
+	qrtr_num_nodes--;
+	ep->node=NULL;
+	mutex_unlock(&qrtr_lock);
+	qrtr_ref_drain(&node->ref);
+	qrtr_ns_remove(node);
+	while(node->flows){qrtr_flow*flow=node->flows;node->flows=flow->next;free(flow);}
+	free(node);
+}
+
+int qrtr_endpoint_hello(qrtr_endpoint*ep){
+	qrtr_node*node;
+	int r;
+	if(!ep)return EINVAL;
+	if((r=mutex_lock(&qrtr_lock)))return r;
+	node=ep->node;
+	if(node){kref_get(&node->ref.ref);node->hello=true;}
+	mutex_unlock(&qrtr_lock);
+	if(!node)return ENODEV;
+	r=qrtr_hello(node);
+	qrtr_ref_put(&node->ref);
+	return r;
+}
+
+int qrtr_client_open(qrtr_client**out,qrtr_receive_fn receive,void*priv){
+	qrtr_client*client;
+	int id,r;
+	if(!out)return EINVAL;
+	*out=NULL;
+	if(!receive)return EINVAL;
+	if(!(client=zalloc(sizeof(*client))))return ENOMEM;
+	qrtr_ref_init(&client->ref);
+	client->receive=receive,client->priv=priv;
+	if((r=mutex_lock(&qrtr_lock))){free(client);return r;}
+	id=idr_alloc_cyclic(&qrtr_ports,client,0x4000,0x8000,GFP_KERNEL);
+	if(id>=0)client->address=(qrtr_address){QRTR_LOCAL_NODE,id};
+	mutex_unlock(&qrtr_lock);
+	if(id<0){free(client);return -id;}
+	*out=client;
+	return 0;
+}
+
+void qrtr_client_close(qrtr_client*client){
+	qrtr_node**nodes;
+	unsigned count=0;
+	if(!client)return;
+	nodes=calloc(QRTR_MAX_NODES,sizeof(*nodes));
+	(void)mutex_lock_uninterruptible(&qrtr_lock);
+	idr_remove(&qrtr_ports,client->address.port);
+	if(nodes)for(qrtr_node*node=qrtr_nodes;node;node=node->next){
+		kref_get(&node->ref.ref);
+		nodes[count++]=node;
+	}
+	mutex_unlock(&qrtr_lock);
+	qrtr_ref_drain(&client->ref);
+	for(unsigned i=0;i<count;i++){
+		qrtr_address from={QRTR_LOCAL_NODE,QRTR_PORT_CTRL},to={nodes[i]->nid,QRTR_PORT_CTRL};
+		qrtr_ctrl_pkt pkt={
+			.cmd=htole32(QRTR_TYPE_DEL_CLIENT),
+			.client={htole32(QRTR_LOCAL_NODE),htole32(client->address.port)},
+		};
+		(void)qrtr_node_xmit(nodes[i],QRTR_TYPE_DEL_CLIENT,&from,&to,&pkt,sizeof(pkt),false);
+		qrtr_ref_put(&nodes[i]->ref);
+	}
+	free(nodes);
+	free(client);
+}
+
+qrtr_address qrtr_client_address(const qrtr_client*client){
+	return client?client->address:(qrtr_address){0};
+}
+
+int qrtr_send(qrtr_client*client,const qrtr_address*dest,const void*data,size_t len){
+	qrtr_node*node;
+	qrtr_flow*flow;
+	bool confirm,reserved;
+	uint64_t generation;
+	int r;
+	if(!client||!dest||!data||!len||len>QRTR_MAX_PAYLOAD||dest->port>=QRTR_PORT_CTRL)return EINVAL;
+	if((r=mutex_lock(&qrtr_lock)))return r;
+	node=qrtr_find_node(dest->node);
+	if(!node){mutex_unlock(&qrtr_lock);return ENODEV;}
+	for(flow=node->flows;flow&&flow->port!=dest->port;flow=flow->next){}
+	if(!flow){
+		if(node->num_flows==QRTR_MAX_FLOWS){mutex_unlock(&qrtr_lock);return ENOSPC;}
+		if(!(flow=zalloc(sizeof(*flow)))){mutex_unlock(&qrtr_lock);return ENOMEM;}
+		flow->port=dest->port;
+		flow->next=node->flows;
+		node->flows=flow;
+		node->num_flows++;
+	}
+	if(flow->pending>=10&&!flow->retry){mutex_unlock(&qrtr_lock);return EAGAIN;}
+	reserved=!flow->retry;
+	confirm=flow->retry||(reserved&&++flow->pending==5);
+	flow->retry=false;
+	generation=flow->generation;
+	kref_get(&node->ref.ref);
+	kref_get(&client->ref.ref);
+	mutex_unlock(&qrtr_lock);
+	r=qrtr_node_xmit(node,QRTR_TYPE_DATA,&client->address,dest,data,len,confirm);
+	if(r){
+		(void)mutex_lock_uninterruptible(&qrtr_lock);
+		if(flow->generation==generation){
+			if(reserved&&flow->pending)flow->pending--;
+			flow->retry=true;
+		}
+		mutex_unlock(&qrtr_lock);
+	}
+	qrtr_ref_put(&node->ref);
+	qrtr_ref_put(&client->ref);
+	return r;
+}
+
+int qrtr_endpoint_post(qrtr_endpoint*ep,const void*data,size_t len){
+	const uint8_t*p=data;
+	qrtr_address from,to;
+	qrtr_node*node;
+	qrtr_client*client=NULL;
+	qrtr_ctrl_pkt pkt;
+	size_t header,size;
+	unsigned type;
+	bool confirm,hello=false;
+	int r;
+	if(!ep||!data||len<16||(len&3))return EINVAL;
+	if(p[0]==1){
+		if(len<32||qrtr_get32(p)!=1)return EBADMSG;
+		header=32,type=qrtr_get32(p+4);
+		from=(qrtr_address){qrtr_get32(p+8),qrtr_get32(p+12)};
+		to=(qrtr_address){qrtr_get32(p+24),qrtr_get32(p+28)};
+		confirm=qrtr_get32(p+16)!=0;
+		size=qrtr_get32(p+20);
+	}else if(p[0]==3){
+		header=16+p[3],type=p[1],confirm=p[2]&1;
+		size=qrtr_get32(p+4);
+		from=(qrtr_address){qrtr_get16(p+8),qrtr_get16(p+10)};
+		to=(qrtr_address){qrtr_get16(p+12),qrtr_get16(p+14)};
+		if(from.port==0xfffe)from.port=QRTR_PORT_CTRL;
+		if(to.port==0xfffe)to.port=QRTR_PORT_CTRL;
+	}else return EPROTONOSUPPORT;
+	if(to.port==0xffff)to.port=QRTR_PORT_CTRL;
+	if(!size||size>QRTR_MAX_PAYLOAD||header>len||len-header!=((size+3)&~(size_t)3)||
+		!type||type>QRTR_TYPE_DEL_LOOKUP||from.node==QRTR_LOCAL_NODE||from.node>=QRTR_PORT_CTRL||
+		(to.node!=QRTR_LOCAL_NODE&&to.node!=QRTR_NODE_BCAST))return EBADMSG;
+	if(type!=QRTR_TYPE_DATA){
+		if(size!=sizeof(pkt)||(to.port!=QRTR_PORT_CTRL&&type!=QRTR_TYPE_RESUME_TX))return EBADMSG;
+		memcpy(&pkt,p+header,sizeof(pkt));
+		if(le32toh(pkt.cmd)!=type)return EBADMSG;
+	}
+	if((r=mutex_lock(&qrtr_lock)))return r;
+	node=ep->node;
+	if(!node){r=ENODEV;goto unlock;}
+	if(node->nid==QRTR_EP_NID_AUTO){
+		if(qrtr_find_node(from.node)){r=EEXIST;goto unlock;}
+		node->nid=from.node;
+	}
+	if(node->nid!=from.node){r=EBADMSG;goto unlock;}
+	kref_get(&node->ref.ref);
+	if(type==QRTR_TYPE_DATA){
+		client=idr_find(&qrtr_ports,to.port);
+		if(client)kref_get(&client->ref.ref);
+		else r=ENOENT;
+	}else if(type==QRTR_TYPE_RESUME_TX){
+		if(le32toh(pkt.client.node)!=node->nid)r=EBADMSG;
+		else for(qrtr_flow*f=node->flows;f;f=f->next)
+			if(f->port==le32toh(pkt.client.port)){
+				f->pending=0,f->retry=false,f->generation++;
+			}
+	}else if(type==QRTR_TYPE_HELLO){
+		hello=!node->hello;
+		node->hello=true;
+	}else r=qrtr_ns_message(node,type,&pkt);
+	mutex_unlock(&qrtr_lock);
+	if(hello)r=qrtr_hello(node);
+	if(client){
+		client->receive(client->priv,&from,p+header,size);
+		qrtr_ref_put(&client->ref);
+	}
+	if(type==QRTR_TYPE_DATA&&confirm){
+		qrtr_ctrl_pkt ack={.cmd=htole32(QRTR_TYPE_RESUME_TX),.client={htole32(to.node),htole32(to.port)}};
+		int ack_r=qrtr_node_xmit(node,QRTR_TYPE_RESUME_TX,&to,&from,&ack,sizeof(ack),false);
+		if(!r)r=ack_r;
+	}
+	qrtr_ref_put(&node->ref);
+	return r;
+unlock:
+	mutex_unlock(&qrtr_lock);
+	return r;
+}

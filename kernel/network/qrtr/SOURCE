@@ -1,0 +1,17 @@
+Linux reference: 2b03881f374e95d7e868c24bfc9dbba90608da4c (full-v7.3)
+  net/qrtr/{af_qrtr,ns,mhi}.c
+  net/qrtr/qrtr.h
+  include/uapi/linux/qrtr.h
+
+Native GPL-2.0-only client router and remote name-service cache. It uses the
+shared skb, kref and IDR facilities, not Linux sockets. Public errors are positive
+errno. Frames are v1 on transmit and v1/v2 on receive. Point-to-point endpoints
+learn a node ID from their first packet. Bridging distant nodes, local service
+publication and an AF_QIPCRTR userspace socket ABI are outside this subset.
+Kernel users discover services with a consistent qrtr_lookup snapshot; eventual
+userspace management belongs on ipcbus. Counts are bounded as in Linux NS.
+
+Callbacks run synchronously in the ingress task, outside registry locks. Closing
+a client/endpoint waits for active callbacks/sends and must be outside callbacks.
+The transport stops ingress before unregistering. Data flow uses Linux's low/high
+watermarks (5/10); send returns EAGAIN at the high watermark until RESUME_TX.

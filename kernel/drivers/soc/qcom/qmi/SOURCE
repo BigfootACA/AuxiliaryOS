@@ -1,0 +1,20 @@
+Linux reference: 2b03881f374e95d7e868c24bfc9dbba90608da4c (full-v7.3)
+  drivers/soc/qcom/qmi_encdec.c
+  drivers/soc/qcom/qmi_interface.c
+  include/linux/soc/qcom/qmi.h
+
+Native GPL-2.0-only implementation of the QMI descriptor and wire formats.
+Names and descriptor layout follow Linux. Public calls return positive errno;
+qmi_encode_message returns its malloc allocation through an output argument.
+No Linux socket ABI is exported. Transactions use the native QRTR client API.
+The owner polls responses, indications, service loss and deadlines from its
+worker; QRTR ingress only queues bounded messages. Transaction IDs are never
+reused within a handle; recreate it after exhausting the 16-bit ID space.
+Poll and transaction/lifecycle APIs are serialized by the owner. Indication
+callbacks may send/cancel transactions but must not release the handle.
+
+Descriptors and object storage belong to trusted kernel callers. Wire accesses
+are bounded and unaligned-safe; unknown optional TLVs are skipped, duplicate
+known TLVs and missing mandatory TLVs are rejected. QMI_DATA_LEN is a native
+uint32_t in the object and one or two bytes on the wire. String elem_len is the
+destination capacity, including its terminator (as required by Linux decode).

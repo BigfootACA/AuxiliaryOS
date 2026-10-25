@@ -1,0 +1,12 @@
+Linux reference: 2b03881f374e95d7e868c24bfc9dbba90608da4c (full-v7.3)
+  drivers/net/wireless/ath/ath12k/{qmi.c,qmi.h,mhi.c}
+  drivers/net/wireless/ath/ath12k/wifi7/{hw.c,mhi.c,pci.c}
+
+Native BSD-3-Clause-Clear implementation using the kernel's MHI, QRTR, QMI,
+DMA and firmware services. WCN7850/WCN7860 revision 2 parameters follow the
+reference tables. Hardware-specific capabilities stay in matching data.
+
+WLFW startup currently negotiates PHY/host capabilities, registers indications,
+allocates requested host memory and reads target capabilities. It does not yet
+publish a radio. Transport reset must succeed before coherent memory is freed.
+Secure memory and MLO requests are rejected until their dependencies exist.

@@ -1,0 +1,6 @@
+Vendor source: /mnt/remote/linux/aic8800 (aic8800_bsp, aic8800_fdrv).
+Mainline USB/USB host and cfg80211/mac80211 interfaces are used for the
+transport and full-MAC registration. Firmware is read from the vendor UFS
+partition URL, sent in bounded vendor-control transfers, then retained for the
+radio lifetime. A failed transfer releases the interface claim and firmware;
+SDIO transport and hardware scan/data operations remain pending.

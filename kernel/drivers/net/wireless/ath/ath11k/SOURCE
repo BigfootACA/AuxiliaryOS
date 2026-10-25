@@ -1,0 +1,7 @@
+Linux reference: 2b03881f374e95d7e868c24bfc9dbba90608da4c,
+drivers/net/wireless/ath/ath11k/{pci.c,mhi.c,qmi.c}.
+
+This native PCI front end keeps the shared MHI controller contract and the
+17cb:1101/17cb:1103 matching data. Probe owns BAR, MSI and MHI resources and
+quiesce stops DMA before remove. Firmware and radio/MAC operations are the
+next stage; no hardware or firmware path is claimed by the QEMU hwsim tests.

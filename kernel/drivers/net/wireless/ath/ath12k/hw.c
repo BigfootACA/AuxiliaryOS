@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
+#include"hw.h"
+
+static const mhi_channel_config ath12k_mhi_channels_wcn7850[]={
+	{.num=20,.name="IPCR",.num_elements=64,.event_ring=1,.dir=DMA_TO_DEVICE,.ee_mask=BIT(MHI_EE_AMSS)},
+	{.num=21,.name="IPCR",.num_elements=64,.event_ring=1,.dir=DMA_FROM_DEVICE,.ee_mask=BIT(MHI_EE_AMSS)},
+};
+
+static const mhi_event_config ath12k_mhi_events_wcn7850[]={
+	{.num_elements=32,.irq=1},
+	{.num_elements=256,.irq=2,.irq_moderation_ms=1},
+};
+
+static const mhi_controller_config ath12k_mhi_config_wcn7850={
+	.max_channels=128,.num_channels=ARRAY_SIZE(ath12k_mhi_channels_wcn7850),
+	.ch_cfg=ath12k_mhi_channels_wcn7850,.num_events=ARRAY_SIZE(ath12k_mhi_events_wcn7850),
+	.event_cfg=ath12k_mhi_events_wcn7850,
+};
+
+static const struct ath12k_hw_params ath12k_hw_params[]={
+	{.name="wcn7850",.fw_dir="ath12k/WCN7850/hw2.0",.device_id=0x1107,
+	 .qmi_instance=1,.cnss_features=BIT(3)|BIT(4),.mhi_config=&ath12k_mhi_config_wcn7850},
+	{.name="wcn7860",.fw_dir="ath12k/WCN7860/hw2.0",.device_id=0x110e,
+	 .qmi_instance=1,.cnss_features=BIT(4)|BIT(6),.download_aux_ucode=true,
+	 .mhi_config=&ath12k_mhi_config_wcn7850},
+};
+
+const struct ath12k_hw_params*ath12k_hw_params_find(uint16_t vendor,uint16_t device,unsigned major){
+	if(vendor!=0x17cb||major!=2)return NULL;
+	for(unsigned i=0;i<ARRAY_SIZE(ath12k_hw_params);i++)
+		if(ath12k_hw_params[i].device_id==device)return &ath12k_hw_params[i];
+	return NULL;
+}

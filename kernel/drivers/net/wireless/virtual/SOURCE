@@ -1,0 +1,6 @@
+Linux 7.3, commit 2b03881f374e95d7e868c24bfc9dbba90608da4c
+Reference: drivers/net/wireless/virtual/mac80211_hwsim_main.c,
+mac80211_hwsim_tx_frame_no_nl(), mac80211_hwsim_config(), hwsim radio list.
+Native in-kernel radio medium with channel matching and copied raw 802.11 frames.
+No netlink, userspace radio transport, AP implementation or virtio dependency.
+The separate test peer implements the AP protocol used by QEMU tests.
