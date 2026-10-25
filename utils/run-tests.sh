@@ -68,7 +68,7 @@ if [ -z "${QEMU_CPU+x}" ];then
 fi
 MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
-LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"
+mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
 TESTS=0
 FAILURES=0
 
