@@ -21,6 +21,7 @@ target-user-esysmgr += $(O)/user/esysmgr/bus.c.o
 target-user-esysmgr += $(O)/user/esysmgr/config.c.o
 target-user-esysmgr += $(O)/user/libyaml.so
 target-user-esysmgr += $(O)/user/libcjson.so
+target-user-esysmgr += $(O)/user/libconf.so
 
 target-flags-user-esysmgr += \
 	-I$(TOPDIR)/libs/libyaml/include \

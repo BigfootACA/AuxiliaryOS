@@ -2,6 +2,7 @@
 
 #include<errno.h>
 #include<ipcbus.h>
+#include<conf.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -15,14 +16,29 @@
 #define CONFIG_MOUNT "/data"
 #define CONFIG_DIR CONFIG_MOUNT "/auxiliaryos"
 #define CONFIG_FILE CONFIG_DIR "/config.json"
+#define SECRET_FILE CONFIG_DIR "/secrets.bin"
+#define SECRET_KEY CONFIG_DIR "/secrets.key"
 
 static int config_bus=-1;
 static bool booted,ready,attached,dirty,busy;
+static bool secret_attempted;
 static uint64_t due;
 static dev_t device;
 static mgr_timer tick;
 
 static void config_done(int bus,int handle,const ipcbus_message*m,void*userdata);
+
+static void secret_attach(void){
+	struct stat st;
+	bool create=false;
+	if(secret_attempted)return;
+	secret_attempted=true;
+	if(lstat(SECRET_FILE,&st)<0&&errno==ENOENT){
+		if(lstat(SECRET_KEY,&st)<0&&errno==ENOENT)create=true;
+	}
+	if(conf_secret_open(config_bus,SECRET_FILE,SECRET_KEY,create)<0)
+		mgr_log(LOG_ERR,"config: secret store unavailable: %s",strerror(errno));
+}
 
 static int config_call(const char*method,const char*path,bool wait){
 	ipcbus_writer w;
@@ -76,7 +92,7 @@ static bool storage(void){
 	struct statfs fs;
 	if(!mounted_at(CONFIG_MOUNT,source,sizeof(source),type,sizeof(type))||
 		stat(CONFIG_MOUNT,&st)<0||statfs(CONFIG_MOUNT,&fs)<0||fs.f_type!=0xef53||(fs.f_flags&ST_RDONLY))return false;
-	if(device!=st.st_dev){attached=false;device=st.st_dev;}
+	if(device!=st.st_dev){attached=false;secret_attempted=false;device=st.st_dev;}
 	return true;
 }
 
@@ -84,9 +100,15 @@ static void config_tick(mgr_timer*t){
 	(void)t;
 	if(config_bus>=0)(void)ipcbus_poll(config_bus,0);
 	if(!shutting_down()&&booted&&ready&&!busy){
-		if(!storage())attached=false;
+		if(!storage()){
+			attached=false;
+			if(secret_attempted){(void)conf_secret_lock(config_bus);secret_attempted=false;}
+		}
 		else if(!attached){
-			if((mkdir(CONFIG_DIR,0700)==0||errno==EEXIST)&&config_call("Load",CONFIG_FILE,false)==0)busy=true;
+			if(mkdir(CONFIG_DIR,0700)==0||errno==EEXIST){
+				secret_attach();
+				if(config_call("Load",CONFIG_FILE,false)==0)busy=true;
+			}
 		}else if(dirty&&now_ms()>=due){
 			if(config_call("Save",CONFIG_FILE,false)==0)busy=true,dirty=false;
 		}
@@ -97,7 +119,7 @@ static void config_tick(mgr_timer*t){
 void config_unit_changed(unit*u){
 	if(!strcmp(u->name,"default")&&unit_active(u))booted=true;
 	if(strcmp(u->name,"confd"))return;
-	if(u->status==STAT_STOPPED){ready=false;attached=false;return;}
+	if(u->status==STAT_STOPPED){ready=false;attached=false;secret_attempted=false;return;}
 	if(u->status!=STAT_RUNNING)return;
 	ready=true;attached=false;dirty=true;
 	if(config_bus<0){
