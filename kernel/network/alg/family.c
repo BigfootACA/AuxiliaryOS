@@ -1,0 +1,335 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include<defines.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/socket.h>
+#include<linux/if_alg.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/sections.h>
+#include<kernel/net/socket.h>
+#include<kernel/crypt/hash.h>
+#include<kernel/core/log.h>
+
+#define ALG_MAX_INPUT (1U<<20)
+
+typedef struct alg_state{
+	char type[15],name[65];
+	crypto_algorithm algorithm;
+	uint8_t*key,*input,*output;
+	size_t key_len,input_len,output_len,output_pos;
+	uint32_t auth_size,assoc_len;
+	uint8_t iv[32];
+	size_t iv_len;
+	int op,pending_error;
+	crypto_hash*hash;
+	bool final;
+}alg_state;
+
+static crypto_algorithm alg_hash(const char*n){
+	if(!strcmp(n,"md5"))return CRYPTO_ALGORITHM_MD5;
+	if(!strcmp(n,"sha1"))return CRYPTO_ALGORITHM_SHA1;
+	if(!strcmp(n,"sha224"))return CRYPTO_ALGORITHM_SHA224;
+	if(!strcmp(n,"sha256"))return CRYPTO_ALGORITHM_SHA256;
+	if(!strcmp(n,"sha384"))return CRYPTO_ALGORITHM_SHA384;
+	if(!strcmp(n,"sha512"))return CRYPTO_ALGORITHM_SHA512;
+	if(!strcmp(n,"hmac(sha1)"))return CRYPTO_ALGORITHM_HMAC_SHA1;
+	if(!strcmp(n,"hmac(sha256)"))return CRYPTO_ALGORITHM_HMAC_SHA256;
+	if(!strcmp(n,"hmac(sha384)"))return CRYPTO_ALGORITHM_HMAC_SHA384;
+	if(!strcmp(n,"hmac(sha512)"))return CRYPTO_ALGORITHM_HMAC_SHA512;
+	if(!strcmp(n,"cmac(aes)"))return CRYPTO_ALGORITHM_AES_CMAC;
+	return CRYPTO_ALGORITHM_INVALID;
+}
+
+static crypto_algorithm alg_cipher(const char*n){
+	if(!strcmp(n,"ecb(aes)"))return CRYPTO_ALGORITHM_AES_ECB;
+	if(!strcmp(n,"cbc(aes)"))return CRYPTO_ALGORITHM_AES_CBC;
+	if(!strcmp(n,"ctr(aes)"))return CRYPTO_ALGORITHM_AES_CTR;
+	if(!strcmp(n,"cmac(aes)"))return CRYPTO_ALGORITHM_AES_CMAC;
+	if(!strcmp(n,"kw(aes)"))return CRYPTO_ALGORITHM_AES_KW;
+	if(!strcmp(n,"gcm(aes)"))return CRYPTO_ALGORITHM_AES_GCM;
+	if(!strcmp(n,"ccm(aes)"))return CRYPTO_ALGORITHM_AES_CCM;
+	return CRYPTO_ALGORITHM_INVALID;
+}
+
+static crypto_algorithm alg_hmac_base(crypto_algorithm algorithm){
+	switch(algorithm){
+	case CRYPTO_ALGORITHM_HMAC_SHA1:return CRYPTO_ALGORITHM_SHA1;
+	case CRYPTO_ALGORITHM_HMAC_SHA256:return CRYPTO_ALGORITHM_SHA256;
+	case CRYPTO_ALGORITHM_HMAC_SHA384:return CRYPTO_ALGORITHM_SHA384;
+	case CRYPTO_ALGORITHM_HMAC_SHA512:return CRYPTO_ALGORITHM_SHA512;
+	default:return CRYPTO_ALGORITHM_INVALID;
+	}
+}
+
+static bool alg_is_hash(const alg_state*a){
+	return !strcmp(a->type,"hash");
+}
+
+static int alg_release(socket*s){
+	alg_state*a=s?s->private:NULL;
+	if(!a)return 0;
+	crypto_hash_free(a->hash);
+	crypto_memzero(a->key,a->key_len);free(a->key);
+	crypto_memzero(a->input,a->input_len);free(a->input);
+	crypto_memzero(a->output,a->output_len);free(a->output);
+	crypto_memzero(a,sizeof(*a));free(a);s->private=NULL;
+	return 0;
+}
+
+static int alg_bind(socket*s,const socket_address*address){
+	alg_state*a=s?s->private:NULL;const struct sockaddr_alg*sa;
+	size_t type_len,name_len;
+	if(!a||!address||address->length<sizeof(struct sockaddr_alg))return EINVAL;
+	sa=(const void*)address->data;
+	if(sa->salg_family!=AF_ALG)return EAFNOSUPPORT;
+	type_len=strnlen((const char*)sa->salg_type,sizeof(sa->salg_type));
+	name_len=strnlen((const char*)sa->salg_name,sizeof(sa->salg_name));
+	if(type_len>=sizeof(a->type)||name_len>=sizeof(a->name))return EINVAL;
+	memcpy(a->type,sa->salg_type,type_len);a->type[type_len]=0;
+	memcpy(a->name,sa->salg_name,name_len);a->name[name_len]=0;
+	if(!strcmp(a->type,"hash"))a->algorithm=alg_hash(a->name);
+	else if(!strcmp(a->type,"skcipher")||!strcmp(a->type,"aead"))a->algorithm=alg_cipher(a->name);
+	else return EOPNOTSUPP;
+	if(a->algorithm==CRYPTO_ALGORITHM_INVALID)return ENOENT;
+	if(!strcmp(a->type,"aead")&&a->algorithm!=CRYPTO_ALGORITHM_AES_GCM&&
+		a->algorithm!=CRYPTO_ALGORITHM_AES_CCM)return ENOENT;
+	if(!strcmp(a->type,"skcipher")&&(a->algorithm==CRYPTO_ALGORITHM_AES_GCM||
+		a->algorithm==CRYPTO_ALGORITHM_AES_CCM||a->algorithm==CRYPTO_ALGORITHM_AES_CMAC))return ENOENT;
+	s->state=SOCKET_CONNECTED;
+	return 0;
+}
+
+static int alg_setsockopt(socket*s,int level,int option,const socket_buffer*v){
+	alg_state*a=s?s->private:NULL;uint8_t*key;uint32_t size;
+	if(!a||level!=SOL_ALG)return ENOPROTOOPT;
+	if(option==ALG_SET_KEY){
+		if(!v||!v->length||v->length>ALG_MAX_INPUT)return EINVAL;
+		if(!(key=malloc(v->length)))return ENOMEM;
+		if(socket_buffer_read(v,0,key,v->length)){crypto_memzero(key,v->length);free(key);return EFAULT;}
+		crypto_memzero(a->key,a->key_len);free(a->key);a->key=key;a->key_len=v->length;
+		return 0;
+	}
+	if(option==ALG_SET_AEAD_AUTHSIZE){
+		if(strcmp(a->type,"aead")||!v)return EINVAL;
+		size=v->length;
+		if(size!=4&&size!=8&&size!=12&&size!=13&&size!=14&&size!=15&&size!=16)return EINVAL;
+		if(a->algorithm==CRYPTO_ALGORITHM_AES_CCM&&(size&1))return EINVAL;
+		a->auth_size=size;
+		return 0;
+	}
+	if(!v||v->length!=sizeof(size))return EINVAL;
+	if(socket_buffer_read(v,0,&size,sizeof(size)))return EFAULT;
+	if(option==ALG_SET_AEAD_ASSOCLEN){
+		if(size>ALG_MAX_INPUT)return E2BIG;
+		a->assoc_len=size;return 0;
+	}
+	return EOPNOTSUPP;
+}
+
+static int alg_accept(socket*s,socket*c,int flags,socket_address*peer){
+	alg_state*src=s?s->private:NULL,*dst;
+	(void)flags;(void)peer;
+	if(!src||!c||s->state!=SOCKET_CONNECTED)return EINVAL;
+	if(!(dst=zalloc(sizeof(*dst))))return ENOMEM;
+	c->private=dst;
+	memcpy(dst,src,sizeof(*dst));dst->key=NULL;dst->input=NULL;dst->output=NULL;dst->hash=NULL;
+	dst->output_len=dst->output_pos=0;
+	dst->key_len=dst->input_len=0;
+	if(src->key_len){
+		if(!(dst->key=malloc(src->key_len))){free(dst);c->private=NULL;return ENOMEM;}
+		memcpy(dst->key,src->key,src->key_len);
+		dst->key_len=src->key_len;
+	}
+	if(src->input_len){
+		if(!(dst->input=malloc(src->input_len))){alg_release(c);c->private=NULL;return ENOMEM;}
+		memcpy(dst->input,src->input,src->input_len);
+		dst->input_len=src->input_len;
+	}
+	if(src->hash){
+		dst->hash=crypto_hash_clone(src->hash);
+		if(!dst->hash){alg_release(c);c->private=NULL;return ENOMEM;}
+	}
+	return 0;
+}
+
+static int alg_cmsg(const socket_message*m,alg_state*a){
+	uint8_t control[256];size_t off=0;
+	if(m->control_length>sizeof(control))return EMSGSIZE;
+	if(socket_buffer_read(&m->control,0,control,m->control_length))return EFAULT;
+	while(off+sizeof(struct cmsghdr)<=m->control_length){
+		struct cmsghdr*h=(void*)(control+off);size_t n=CMSG_ALIGN(h->cmsg_len);
+		if(h->cmsg_len<sizeof(*h)||n>m->control_length-off)return EINVAL;
+		if(h->cmsg_level==SOL_ALG&&h->cmsg_type==ALG_SET_OP){
+			if(h->cmsg_len<CMSG_LEN(sizeof(uint32_t)))return EINVAL;
+			memcpy(&a->op,CMSG_DATA(h),sizeof(uint32_t));
+			if(a->op!=ALG_OP_ENCRYPT&&a->op!=ALG_OP_DECRYPT)return EINVAL;
+		}else if(h->cmsg_level==SOL_ALG&&h->cmsg_type==ALG_SET_IV){
+			struct af_alg_iv*iv;
+			if(h->cmsg_len<CMSG_LEN(sizeof(uint32_t)))return EINVAL;
+			iv=(void*)CMSG_DATA(h);
+			if(iv->ivlen>sizeof(a->iv)||CMSG_LEN(sizeof(uint32_t)+iv->ivlen)>h->cmsg_len)return EINVAL;
+			a->iv_len=iv->ivlen;memcpy(a->iv,iv->iv,iv->ivlen);
+		}else if(h->cmsg_level==SOL_ALG&&h->cmsg_type==ALG_SET_AEAD_ASSOCLEN){
+			if(strcmp(a->type,"aead")||h->cmsg_len!=CMSG_LEN(sizeof(uint32_t)))return EINVAL;
+			memcpy(&a->assoc_len,CMSG_DATA(h),sizeof(a->assoc_len));
+			if(a->assoc_len>ALG_MAX_INPUT)return E2BIG;
+		}else return EINVAL;
+		off+=n;
+	}
+	return 0;
+}
+
+static int alg_append(alg_state*a,const void*data,size_t length){
+	uint8_t*grown;
+	if(length>ALG_MAX_INPUT-a->input_len)return E2BIG;
+	if(!length)return 0;
+	if(!(grown=realloc(a->input,a->input_len+length)))return ENOMEM;
+	a->input=grown;memcpy(a->input+a->input_len,data,length);a->input_len+=length;
+	return 0;
+}
+
+static int alg_hash_send(alg_state*a,const uint8_t*data,size_t length,bool more){
+	int ret;crypto_algorithm base=alg_hmac_base(a->algorithm);
+	if(a->final)return EINVAL;
+	if(a->algorithm==CRYPTO_ALGORITHM_AES_CMAC){
+		if((ret=alg_append(a,data,length)))return ret;
+		if(more)return 0;
+		if(!(a->output=malloc(16)))return ENOMEM;
+		crypto_request r={.algorithm=CRYPTO_ALGORITHM_AES_CMAC,.key=a->key,.key_length=a->key_len,
+			.src=a->input,.length=a->input_len,.digest=a->output,.digest_length=16};
+		ret=crypto_submit(&r);
+		if(ret){crypto_memzero(a->output,16);free(a->output);a->output=NULL;return ret;}
+		a->output_len=16;a->final=true;return 0;
+	}
+	if(a->algorithm>=CRYPTO_ALGORITHM_HMAC_SHA1&&a->algorithm<=CRYPTO_ALGORITHM_HMAC_SHA512){
+		if(!a->key_len)return EINVAL;
+		if((ret=alg_append(a,data,length)))return ret;
+		if(more)return 0;
+		if(!(a->output=malloc(crypto_hash_size(base))))return ENOMEM;
+		crypto_request r={.algorithm=a->algorithm,.auth_key=a->key,.auth_key_length=a->key_len,
+			.src=a->input,.length=a->input_len,.digest=a->output,.digest_length=crypto_hash_size(base)};
+		ret=crypto_submit(&r);
+		if(ret){crypto_memzero(a->output,crypto_hash_size(base));free(a->output);a->output=NULL;return ret;}
+		a->output_len=crypto_hash_size(base);a->final=true;
+		return ret;
+	}
+	if(!a->hash&&!(a->hash=crypto_hash_create(a->algorithm)))return errno?:ENOMEM;
+	if((ret=crypto_hash_update(a->hash,data,length)))return ret;
+	if(more)return 0;
+	if(!(a->output=malloc(crypto_hash_size(a->algorithm))))return ENOMEM;
+	ret=crypto_hash_final(a->hash,a->output,crypto_hash_size(a->algorithm));
+	if(ret){crypto_memzero(a->output,crypto_hash_size(a->algorithm));free(a->output);a->output=NULL;return ret;}
+	a->output_len=crypto_hash_size(a->algorithm);a->final=true;
+	return ret;
+}
+
+static int alg_kw_send(alg_state*a,const uint8_t*data,size_t length){
+	uint8_t*work;
+	if(a->output)return EBUSY;
+	if(length<16||length%8||a->iv_len!=8)return EINVAL;
+	if(!(work=malloc(length+8)))return ENOMEM;
+	if(!(a->output=malloc(length))){free(work);return ENOMEM;}
+	bool encrypt=a->op==ALG_OP_ENCRYPT;
+	if(!encrypt){memcpy(work,a->iv,8);memcpy(work+8,data,length);}
+	crypto_request r={.algorithm=CRYPTO_ALGORITHM_AES_KW,.encrypt=encrypt,.key=a->key,.key_length=a->key_len,
+		.src=encrypt?data:work,.dst=encrypt?work:a->output,.length=encrypt?length:length+8,
+		.output_length=encrypt?length+8:length};
+	int ret=crypto_submit(&r);
+	if(!ret&&encrypt){memcpy(a->iv,work,8);memcpy(a->output,work+8,length);}
+	crypto_memzero(work,length+8);free(work);
+	if(ret){crypto_memzero(a->output,length);free(a->output);a->output=NULL;}
+	else a->output_len=length;
+	return ret;
+}
+
+static int alg_cipher_send(alg_state*a,const uint8_t*data,size_t length){
+	crypto_request r={0};const uint8_t*input=data;size_t in_len=length,tag_len=a->auth_size?:16;
+	size_t aad_len=0;
+	if(a->algorithm==CRYPTO_ALGORITHM_AES_KW)return alg_kw_send(a,data,length);
+	if(a->output)return EBUSY;
+	if(a->algorithm==CRYPTO_ALGORITHM_AES_GCM||a->algorithm==CRYPTO_ALGORITHM_AES_CCM){
+		if(a->assoc_len>length)return EINVAL;
+		aad_len=a->assoc_len;
+		if(a->op==ALG_OP_DECRYPT){
+			if(length<a->assoc_len+tag_len)return EINVAL;
+			r.tag=(uint8_t*)data+length-tag_len;in_len=length-tag_len;
+		}
+		r.associated_data=data;r.associated_data_length=aad_len;
+		input=(uint8_t*)data+a->assoc_len;in_len-=a->assoc_len;
+	}
+	if(a->algorithm==CRYPTO_ALGORITHM_AES_KW){
+		if(a->op==ALG_OP_DECRYPT&&length<24)return EINVAL;
+		a->output_len=a->op==ALG_OP_ENCRYPT?length+8:length-8;
+	}else if(a->algorithm==CRYPTO_ALGORITHM_AES_GCM||a->algorithm==CRYPTO_ALGORITHM_AES_CCM)
+		a->output_len=aad_len+in_len+(a->op==ALG_OP_ENCRYPT?tag_len:0);
+	else a->output_len=in_len;
+	if(!(a->output=malloc(a->output_len?:1)))return ENOMEM;
+	if(aad_len)memcpy(a->output,data,aad_len);
+	uint8_t tag[16];
+	r=(crypto_request){.algorithm=a->algorithm,.encrypt=a->op==ALG_OP_ENCRYPT,.key=a->key,
+		.key_length=a->key_len,.iv=a->iv_len?a->iv:NULL,.iv_length=a->iv_len,.src=input,.dst=a->output+aad_len,
+		.length=in_len,.output_length=a->output_len,.associated_data=r.associated_data,
+		.associated_data_length=r.associated_data_length,.tag=aad_len||!strcmp(a->type,"aead")?tag:NULL,
+		.tag_length=!strcmp(a->type,"aead")?tag_len:0};
+	if(a->op==ALG_OP_DECRYPT&&!strcmp(a->type,"aead"))r.tag=(uint8_t*)data+length-tag_len;
+	int ret=crypto_submit(&r);
+	if(!ret&&r.encrypt&&!strcmp(a->type,"aead"))
+		memcpy(a->output+aad_len+in_len,tag,tag_len);
+	if(ret){crypto_memzero(a->output,a->output_len);free(a->output);a->output=NULL;a->output_len=0;}
+	crypto_memzero(tag,sizeof(tag));
+	return ret;
+}
+
+static int alg_sendmsg(socket*s,socket_message*m,size_t*sent){
+	alg_state*a=s?s->private:NULL;uint8_t*in=NULL;size_t n=m?m->length:0;int ret;
+	if(!a||!m)return EINVAL;
+	if((ret=alg_cmsg(m,a)))return ret;
+	if(!n&&!a->input_len&&!strcmp(a->type,"skcipher")){if(sent)*sent=0;return 0;}
+	if(n>ALG_MAX_INPUT)return E2BIG;
+	if(n&&!(in=malloc(n)))return ENOMEM;
+	if(n&&socket_message_read(m,0,in,n)){crypto_memzero(in,n);free(in);return EFAULT;}
+	if(alg_is_hash(a))ret=alg_hash_send(a,in,n,has_bit(m->flags,MSG_MORE));
+	else if(has_bit(m->flags,MSG_MORE)){ret=alg_append(a,in,n);}
+	else{
+		ret=alg_append(a,in,n);
+		if(!ret){
+			ret=alg_cipher_send(a,a->input,a->input_len);
+			if(ret!=EBUSY){a->pending_error=ret;ret=0;}
+		}
+		if(ret!=EBUSY){
+			crypto_memzero(a->input,a->input_len);free(a->input);a->input=NULL;a->input_len=0;
+		}
+	}
+	crypto_memzero(in,n);
+	free(in);if(!ret&&sent)*sent=n;return ret;
+}
+
+static int alg_recvmsg(socket*s,socket_message*m,size_t*received){
+	alg_state*a=s?s->private:NULL;size_t n;
+	if(a&&a->pending_error){int ret=a->pending_error;a->pending_error=0;return ret;}
+	if(a&&alg_is_hash(a)&&!a->final){
+		int r=alg_hash_send(a,NULL,0,false);
+		if(r)return r;
+	}
+	if(!a||!m||!a->output||a->output_pos>=a->output_len)return EAGAIN;
+	n=MIN(m->length,a->output_len-a->output_pos);
+	if(socket_message_write(m,0,a->output+a->output_pos,n))return EFAULT;
+	a->output_pos+=n;if(alg_is_hash(a)||a->output_pos==a->output_len){
+		crypto_memzero(a->output,a->output_len);free(a->output);a->output=NULL;
+		a->output_len=a->output_pos=0;
+	}
+	if(received)*received=n;
+	return 0;
+}
+
+static const socket_operations alg_ops={.release=alg_release,.bind=alg_bind,.accept=alg_accept,
+	.sendmsg=alg_sendmsg,.recvmsg=alg_recvmsg,.setsockopt=alg_setsockopt};
+static int alg_create(socket*s,int protocol){
+	alg_state*a;
+	if(!s||s->type!=SOCK_SEQPACKET||protocol)return EPROTONOSUPPORT;
+	if(!(a=zalloc(sizeof(*a))))return ENOMEM;
+	s->private=a;s->ops=&alg_ops;return 0;
+}
+static socket_family alg_family={.family=AF_ALG,.create=alg_create};
+REGISTER_SOCKET_FAMILY(alg_family);

@@ -29,8 +29,6 @@
 #include<kernel/net/udp.h>
 #include"network-selftest-private.h"
 
-#define SOCKET_TEST_FAMILY AF_ALG
-
 typedef struct socket_test_state{
 	struct socket_test_state*peer;
 	uint8_t data[64];
@@ -125,7 +123,6 @@ static int socket_test_create(socket*sock,int protocol){
 }
 
 static socket_family socket_test_family={
-	.family=SOCKET_TEST_FAMILY,
 	.create=socket_test_create,
 };
 
@@ -383,6 +380,7 @@ int network_selftest_socket(void){
 	char output[64]={0};
 	int option_value=0;
 	int failed=0;
+	int test_family=AF_MAX-1;
 	socket*sock;
 	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
 	transport_flow.local.address.family=AF_INET;
@@ -391,9 +389,12 @@ int network_selftest_socket(void){
 	transport_flow.remote.address=transport_flow.local.address;
 	transport_flow.remote.port=htons(40001);
 
+	while(test_family>0&&socket_family_find(test_family))test_family--;
+	if(!test_family)return ENOSPC;
+	socket_test_family.family=test_family;
 	check(socket_family_register(&socket_test_family)==0,"register a socket family");
 	check(
-		socket_create_file(SOCKET_TEST_FAMILY,SOCK_STREAM|SOCK_NONBLOCK,7,&single)==0,
+		socket_create_file(test_family,SOCK_STREAM|SOCK_NONBLOCK,7,&single)==0,
 		"create an anonymous socket file"
 	);
 	if(single){
@@ -414,7 +415,7 @@ int network_selftest_socket(void){
 		file_unref(single),single=NULL;
 	}
 	check(
-		socket_pair_files(SOCKET_TEST_FAMILY,SOCK_STREAM|SOCK_CLOEXEC,0,&first,&second)==0,
+		socket_pair_files(test_family,SOCK_STREAM|SOCK_CLOEXEC,0,&first,&second)==0,
 		"create a protocol socket pair"
 	);
 	if(first&&second){
@@ -429,7 +430,7 @@ int network_selftest_socket(void){
 	if(second)file_unref(second);
 	check(socket_family_unregister(&socket_test_family)==0,"unregister an unused socket family");
 	check(
-		socket_create_file(SOCKET_TEST_FAMILY,SOCK_STREAM,0,&single)==EAFNOSUPPORT,
+		socket_create_file(test_family,SOCK_STREAM,0,&single)==EAFNOSUPPORT,
 		"refuse a socket family that is not registered"
 	);
 	if(single)file_unref(single);
