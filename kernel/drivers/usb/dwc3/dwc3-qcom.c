@@ -154,8 +154,7 @@ static int qcom_dwc3_set_vbus_override(qcom_dwc3_wrapper*wrapper,bool enabled){
 	uint32_t ss_clear=enabled?0:LANE0_PWR_PRESENT;
 	uint32_t hs_old,ss_old;
 	int original,rollback_hs,rollback_ss,r;
-	if(unlikely(!wrapper||!wrapper->qscratch||wrapper->length<QSCRATCH_BASE_OFFSET||
-		wrapper->length-QSCRATCH_BASE_OFFSET<QSCRATCH_SIZE))return EINVAL;
+	if(unlikely(!wrapper||!wrapper->qscratch||wrapper->length<QSCRATCH_SIZE))return EINVAL;
 	if(wrapper->vbus_override_valid&&wrapper->vbus_override==enabled)return 0;
 	hs_old=mmio_read32(wrapper->qscratch+QSCRATCH_HS_PHY_CTRL);
 	ss_old=mmio_read32(wrapper->qscratch+QSCRATCH_SS_PHY_CTRL);
@@ -265,8 +264,11 @@ static int qcom_dwc3_probe(device*dev){
 	memzero(wrapper,sizeof(*wrapper));
 	wrapper->base=(uint8_t*)(uintn_t)memory->base;
 	wrapper->length=(size_t)memory->length;
-	if(wrapper->length<QSCRATCH_BASE_OFFSET||wrapper->length-QSCRATCH_BASE_OFFSET<QSCRATCH_SIZE)return ERANGE;
-	wrapper->qscratch=wrapper->base+QSCRATCH_BASE_OFFSET;
+	if(wrapper->length==QSCRATCH_SIZE)wrapper->qscratch=wrapper->base;
+	else{
+		if(wrapper->length<QSCRATCH_BASE_OFFSET||wrapper->length-QSCRATCH_BASE_OFFSET<QSCRATCH_SIZE)return ERANGE;
+		wrapper->qscratch=wrapper->base+QSCRATCH_BASE_OFFSET;
+	}
 	dev_verbose(dev,"DWC3 resource-ok");
 	dev_verbose(dev,"DWC3 mode-scan");
 	if((r=qcom_dwc3_child_device_mode(dev,&device_mode))!=0){
