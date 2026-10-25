@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"qce-driver.h"
 
 static int qce_submit(crypto_provider*provider,crypto_request*r){
@@ -95,11 +98,23 @@ static int qce_get_resources(qce_device*qce){
 	return 0;
 }
 
+static int qce_probe_check(device*dev){
+	if(unlikely(!dev||!dev->data||!dev->res||dev->res->next||dev->res->length<QCE_MINIMUM_MMIO_SIZE||dev->res->length>SIZE_MAX))return ENODEV;
+	if(of_is_compatible(&dev->of,"qcom,qcedev")){
+		fdt tree=of_node_get_fdt(&dev->of);
+		/* Legacy pipe-pair properties do not supply DMA-engine channels. */
+		if(!tree||fdt_stringlist_search(tree,dev->of.node,"dma-names","rx")<0||
+			fdt_stringlist_search(tree,dev->of.node,"dma-names","tx")<0)return ENODEV;
+	}
+	return 0;
+}
+
 static int qce_probe(device*dev){
 	qce_device*qce;
 	uint32_t version,pipe_sets;
 	int r;
-	if(unlikely(!dev||!(qce=dev->data)||!dev->res||dev->res->next||dev->res->length<QCE_MINIMUM_MMIO_SIZE||dev->res->length>SIZE_MAX))return ENODEV;
+	if((r=qce_probe_check(dev))!=0)return r;
+	qce=dev->data;
 	memzero(qce,sizeof(*qce));
 	qce->dev=dev;
 	qce->base=(uint8_t*)(uintptr_t)dev->res->base;
@@ -161,11 +176,13 @@ static int qce_remove(device*dev){
 	return 0;
 }
 
+#endif
 #define QCE_MATCH(_compatible) {.compatible=(_compatible),.data=NULL}
 static const of_match qce_matches[]={
 	QCE_MATCH("qcom,crypto-v5.1"),
 	QCE_MATCH("qcom,crypto-v5.4"),
 	QCE_MATCH("qcom,qce"),
+	QCE_MATCH("qcom,qcedev"),
 	QCE_MATCH("qcom,ipq4019-qce"),
 	QCE_MATCH("qcom,sm8150-qce"),
 	QCE_MATCH("qcom,ipq6018-qce"),
@@ -192,12 +209,19 @@ static const of_match qce_matches[]={
 };
 #undef QCE_MATCH
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_qce_acpi,qce_matches,false);
+#else
+extern const struct driver_acpi_ops qcom_qce_acpi;
+
 static driver qce_driver={
+	.acpi=&qcom_qce_acpi,
 	.id="qcom-qce",
 	.name="Qualcomm Crypto Engine",
 	.type=DRIVER_GENERIC,
 	.data_size=sizeof(qce_device),
 	.probe=qce_probe,
+	.probe_check=qce_probe_check,
 	.remove=qce_remove,
 	.of=(of_match*)qce_matches,
 	.features={
@@ -206,3 +230,4 @@ static driver qce_driver={
 	},
 };
 REGISTER_DRIVER(qce_driver);
+#endif

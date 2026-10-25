@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* A GPIO-switched fan (FAN0) with its power resource (FANP). */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 #include<stdio.h>
 
 #define FAN_DEVICE_NAME "FAN0"
@@ -206,10 +206,8 @@ static void fan_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,FAN_DEVICE_NAME);
 }
 
-static const char*const fan_compatible[]={"pwm-fan",NULL};
 
-const acpi_dt_driver acpi_dt_driver_fan={
-	.name="FAN",
-	.compatible=fan_compatible,
-	.add=fan_add,
+const driver_acpi_ops pwm_fan_acpi={
+	.dt_order=ACPI_DT_FAN,
+	.dt_describe=fan_add,
 };

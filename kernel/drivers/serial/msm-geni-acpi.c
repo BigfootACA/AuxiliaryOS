@@ -1,8 +1,59 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* GENI UARTs: the debug console (UARD) and the other QUP UARTs (UARn). */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
 #include<stdio.h>
+
+#define SERIAL_TYPE_GENI_7_372MHZ 0x13
+#define SERIAL_FALLBACK_COMPATIBLE "qcom,geni-debug-uart"
+#define SERIAL_FIRST_PORT_ALIAS "serial0"
+
+static const struct{
+	const char*compatible;
+	uint16_t type;
+}serial_kinds[]={
+	{"qcom,geni-debug-uart",SERIAL_TYPE_GENI_7_372MHZ},
+	{"qcom,geni-uart",SERIAL_TYPE_GENI_7_372MHZ},
+};
+
+static bool serial_kind(const void*fdt,int node,uint16_t*type){
+	if(node<0)return false;
+	for(size_t i=0;i<ARRAY_SIZE(serial_kinds);i++)if(acpi_dt_is_compatible(fdt,node,serial_kinds[i].compatible)){
+		*type=serial_kinds[i].type;
+		return true;
+	}
+	return false;
+}
+
+static int geni_find_console(const void*fdt,acpi_dt_console*console){
+	const char*options;
+	uint16_t type;
+	int node=acpi_dt_stdout_node(fdt,&options);
+	if(!serial_kind(fdt,node,&type)){
+		if(node>=0)acpi_dt_warn("stdout-path names %s, which is not a known serial port",fdt_get_name(fdt,node,NULL));
+		options=NULL;
+		node=acpi_dt_node_by_alias(fdt,SERIAL_FIRST_PORT_ALIAS);
+		if(!serial_kind(fdt,node,&type)){
+			node=acpi_dt_find_compatible(fdt,SERIAL_FALLBACK_COMPATIBLE);
+			if(!serial_kind(fdt,node,&type))return ENOENT;
+		}
+	}
+	memset(console,0,sizeof(*console));
+	int error=acpi_dt_get_reg(fdt,node,0,&console->base,&console->size);
+	if(error){
+		acpi_dt_error("%s has no reg",fdt_get_name(fdt,node,NULL));
+		return error;
+	}
+	console->node=node;
+	console->options=options;
+	console->type=type;
+	console->has_interrupt=!acpi_dt_get_interrupt(fdt,node,0,&console->gsi,NULL);
+	acpi_dt_info(
+		"%s, type 0x%02x, 0x%llx size 0x%llx, GSIV %u",fdt_get_name(fdt,node,NULL),console->type,
+		(unsigned long long)console->base,(unsigned long long)console->size,console->gsi
+	);
+	return 0;
+}
 
 #define UART_DEVICE_NAME "UARD"
 #define UART_HID "QCOM1A16"
@@ -196,11 +247,30 @@ static void uart_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	acpi_dt_dbg2_record(&context->dbg2,&port);
 }
 
-static const char*const uart_compatible[]={"qcom,geni-debug-uart","qcom,geni-uart",NULL};
 
-const acpi_dt_driver acpi_dt_driver_uart={
-	.name="debug UART",
-	.compatible=uart_compatible,
-	.add=uart_add,
-	.end=uart_end,
+#ifndef ACPI_DT_HOST
+static int uart_objects(acpi_dt_context*context,acpi_description_builder*builder,acpi_object_kind kind){
+	acpi_dt_line line;
+	if(kind!=ACPI_OBJECT_UART||!context->has_console||!context->console.has_interrupt)return 0;
+	acpi_object_description object={.kind=ACPI_OBJECT_UART,.uid=0,.name="UARD"};
+	object.uart.type=ACPI_SERIAL_GENI;
+	object.uart.width=ACPI_SERIAL_32BIT;
+	object.uart.base=context->console.base;
+	object.uart.size=context->console.size;
+	object.uart.gsi=context->console.gsi;
+	object.uart.console=true;
+	if(acpi_dt_parse_line(context->console.options,&line))object.uart.baud=line.baud;
+	acpi_object_token token;
+	return acpi_description_add(builder,&object,&token);
+}
+#endif
+
+const driver_acpi_ops msm_geni_acpi={
+	.dt_order=ACPI_DT_UART,
+	#ifndef ACPI_DT_HOST
+	.dt_objects=uart_objects,
+	#endif
+	.dt_console=geni_find_console,
+	.dt_describe=uart_add,
+	.dt_end=uart_end,
 };

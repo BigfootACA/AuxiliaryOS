@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* DWC3 USB controllers: role-switch (URSn) or host-only xHCI (XHCn). */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
 #include<stdio.h>
 
 #define USB_ROLE_SWITCH_HID "QCOM0D8B"
@@ -153,6 +153,7 @@ static const usb_debug_oem_data usb_debug_oem[]={
 
 static int usb_nodes[USB_MAX];
 static size_t usb_count;
+static size_t usb_claimed;
 
 static const char*const usb_compatible[]={"dwc3","xhci",NULL};
 
@@ -163,6 +164,7 @@ static bool usb_is_controller(const void*fdt,int node){
 
 static void usb_begin(aml_bytes*scope,acpi_dt_context*context){
 	usb_count=0;
+	usb_claimed=0;
 }
 
 typedef struct usb_dsm_case{
@@ -414,6 +416,9 @@ static void usb_add_role(aml_bytes*device,const char*name,uint64_t address,bool 
 }
 
 static void usb_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
+	/* Legacy glue is represented by its child controller. */
+	if(!fdt_node_check_compatible(context->fdt,node,USB_VENDOR_GLUE))return;
+	index=usb_claimed++;
 	aml_bytes device,registers,host_interrupts,function_interrupts;
 	char name[5];
 	aml_bytes_init(&registers);
@@ -477,7 +482,7 @@ static bool usb_is_wrapper(const void*fdt,int node){
 static void usb_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	acpi_dt_dbg2_port port,super_speed[USB_MAX];
 	size_t super_speed_count=0;
-	if(claimed>USB_MAX)acpi_dt_warn("%zu USB controllers; only the first %u are debug ports",claimed,USB_MAX);
+	if(usb_claimed>USB_MAX)acpi_dt_warn("%zu USB controllers; only the first %u are debug ports",usb_claimed,USB_MAX);
 	for(size_t i=0;i<usb_count;i++){
 		uint64_t base,size;
 		int node=usb_nodes[i];
@@ -511,10 +516,9 @@ static void usb_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	for(size_t i=0;i<super_speed_count;i++)acpi_dt_dbg2_record(&context->dbg2,super_speed+i);
 }
 
-const acpi_dt_driver acpi_dt_driver_usb={
-	.name="USB",
-	.compatible=usb_compatible,
-	.begin=usb_begin,
-	.add=usb_add,
-	.end=usb_end,
+const driver_acpi_ops dwc3_acpi={
+	.dt_order=ACPI_DT_USB,
+	.dt_begin=usb_begin,
+	.dt_describe=usb_add,
+	.dt_end=usb_end,
 };

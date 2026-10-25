@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* QUP GPI DMA engines (QGPI). */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
+#include<stdio.h>
 
 #define GPI_HID "QCOMF185"
 #define GPI_GSI_OFFSET 0x4000U
@@ -96,10 +97,21 @@ static void gpi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	aml_bytes_free(&resources);
 }
 
-static const char*const gpi_compatible[]={"qcom,sm8750-gpi-dma",NULL};
 
-const acpi_dt_driver acpi_dt_driver_gpi={
-	.name="GPI",
-	.compatible=gpi_compatible,
-	.add=gpi_add,
+static bool gpi_bus_name(aml_bytes*device,const void*fdt,int node){
+	int length;
+	const uint32_t*dmas=fdt_getprop(fdt,node,"dmas",&length);
+	size_t block;
+	uint32_t engine;
+	if(!gpi_dma_engine(fdt,dmas,length,&block,&engine))return false;
+	char text[24];
+	snprintf(text,sizeof(text),"QUP_%u_SE_%u",(unsigned)block,engine);
+	aml_gen_name_unicode(device,"_STR",text);
+	return true;
+}
+
+const driver_acpi_ops qcom_gpi_acpi={
+	.dt_order=ACPI_DT_GPI,
+	.dt_bus_name=gpi_bus_name,
+	.dt_describe=gpi_add,
 };

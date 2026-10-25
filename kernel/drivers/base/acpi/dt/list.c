@@ -8,10 +8,7 @@
 #define DRIVER(name,phase) extern const acpi_dt_driver acpi_dt_driver_##name;
 #endif
 #define DRIVERS(X) \
-	X(pcie,PCIE) X(ufs,UFS) X(adc,ADC) X(fan,FAN) X(tsens,TSENS) \
-	X(sdhc,SDHC) X(usb,USB) X(uart,UART) X(bluetooth,BLUETOOTH) \
-	X(adsp,ADSP) X(cdsp,CDSP) X(fastrpc,FASTRPC) X(rng,RNG) \
-	X(bam,BAM) X(gpi,GPI) X(qce,QCE) X(i2c,I2C) X(spi,SPI) \
+	X(bluetooth,BLUETOOTH) X(adsp,ADSP) X(cdsp,CDSP) X(fastrpc,FASTRPC) \
 	X(nanosic,NANOSIC) X(novatek,NOVATEK) X(fs19xx,FS19XX) \
 	X(fingerprint,FINGERPRINT) X(sc96231,SC96231) X(ktz8866,KTZ8866) X(lid,LID) \
 	X(mdss,MDSS) X(gpu,GPU)

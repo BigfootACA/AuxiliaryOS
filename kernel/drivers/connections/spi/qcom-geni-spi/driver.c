@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"geni-spi.h"
 
 static int geni_spi_setup_gpi(geni_spi*d){
@@ -151,13 +154,20 @@ static int geni_spi_remove(device*dev){
 	return 0;
 }
 
+#endif
 static const of_match geni_spi_of_match[]={
 	{"qcom,geni-spi",NULL},
 	{"qcom,spi-geni",NULL},
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_geni_spi_acpi,geni_spi_of_match,false);
+#else
+extern const struct driver_acpi_ops qcom_geni_spi_acpi;
+
 static driver geni_spi_driver={
+	.acpi=&qcom_geni_spi_acpi,
 	.id="qcom-geni-spi",
 	.name="Qualcomm GENI SPI controller",
 	.type=DRIVER_SPI_BUS,
@@ -173,3 +183,4 @@ static driver geni_spi_driver={
 };
 
 REGISTER_DRIVER(geni_spi_driver);
+#endif

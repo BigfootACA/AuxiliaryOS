@@ -5,6 +5,9 @@
  */
 
 #define TAG "qcom-bam-dma"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"qcom-bam.h"
 
 static dma_chan*bam_xlate(dma_device*engine,const uint32_t*args,unsigned count){
@@ -174,15 +177,22 @@ static int bam_remove(device*dev){
 	return 0;
 }
 
+#endif
 static const of_match bam_of_match[]={
-	{"qcom,bam-v1.3.0",bam_v1_3},
-	{"qcom,bam-v1.4.0",bam_v1_4},
-	{"qcom,bam-v1.7.0",bam_v1_7},
-	{"qcom,bam-v1.7.4",bam_v1_7},
+	OF_MATCH("qcom,bam-v1.3.0",bam_v1_3),
+	OF_MATCH("qcom,bam-v1.4.0",bam_v1_4),
+	OF_MATCH("qcom,bam-v1.7.0",bam_v1_7),
+	OF_MATCH("qcom,bam-v1.7.4",bam_v1_7),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_bam_acpi,bam_of_match,false);
+#else
+extern const struct driver_acpi_ops qcom_bam_acpi;
+
 static driver bam_driver={
+	.acpi=&qcom_bam_acpi,
 	.id="qcom-bam-dma",
 	.name="Qualcomm BAM DMA Controller",
 	.type=DRIVER_GENERIC,
@@ -198,3 +208,4 @@ static driver bam_driver={
 };
 
 REGISTER_DRIVER(bam_driver);
+#endif

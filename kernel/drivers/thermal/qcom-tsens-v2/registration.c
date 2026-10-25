@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #define TAG "qcom-tsens-v2"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"tsens.h"
 
 static device_mem*tsens_nth_resource(device*dev,unsigned index){
@@ -101,7 +104,8 @@ static int tsens_remove(device*dev){
 	return tsens_cleanup(tsens);
 }
 
-#define TSENS_V2_SOC(soc) {"qcom," soc "-tsens",&tsens_v2_generic}
+#endif
+#define TSENS_V2_SOC(soc) OF_MATCH("qcom," soc "-tsens",&tsens_v2_generic)
 
 static of_match tsens_matches[]={
 	TSENS_V2_SOC("eliza"),TSENS_V2_SOC("glymur"),
@@ -120,16 +124,22 @@ static of_match tsens_matches[]={
 	TSENS_V2_SOC("sm8450"),TSENS_V2_SOC("sm8550"),
 	TSENS_V2_SOC("sm8650"),TSENS_V2_SOC("sm8750"),
 	TSENS_V2_SOC("x1e80100"),
-	{"qcom,tsens-v2",&tsens_v2_generic},
-	{"qcom,ipq5332-tsens",&tsens_v2_ipq5332},
-	{"qcom,ipq5424-tsens",&tsens_v2_ipq5424},
-	{"qcom,ipq8074-tsens",&tsens_v2_ipq8074},
-	{"qcom,ipq6018-tsens",&tsens_v2_ipq8074},
-	{"qcom,ipq9574-tsens",&tsens_v2_ipq8074},
+	OF_MATCH("qcom,tsens-v2",&tsens_v2_generic),
+	OF_MATCH("qcom,ipq5332-tsens",&tsens_v2_ipq5332),
+	OF_MATCH("qcom,ipq5424-tsens",&tsens_v2_ipq5424),
+	OF_MATCH("qcom,ipq8074-tsens",&tsens_v2_ipq8074),
+	OF_MATCH("qcom,ipq6018-tsens",&tsens_v2_ipq8074),
+	OF_MATCH("qcom,ipq9574-tsens",&tsens_v2_ipq8074),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_tsens_acpi,tsens_matches,false);
+#else
+extern const struct driver_acpi_ops qcom_tsens_acpi;
+
 static driver tsens_driver={
+	.acpi=&qcom_tsens_acpi,
 	.id="qcom-tsens-v2",
 	.name="Qualcomm TSENS v2",
 	.type=DRIVER_GENERIC,
@@ -145,3 +155,4 @@ static driver tsens_driver={
 };
 
 REGISTER_DRIVER(tsens_driver);
+#endif

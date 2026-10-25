@@ -5,6 +5,9 @@
  */
 
 #define TAG "dwc3-qcom"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -331,6 +334,7 @@ static int qcom_dwc3_remove(device*dev){
 	return 0;
 }
 
+#endif
 static of_match qcom_dwc3_of_match[]={
 	/* SoC compatibles are shared by legacy and flat bindings. */
 	{"qcom,dwc3",NULL},
@@ -339,7 +343,13 @@ static of_match qcom_dwc3_of_match[]={
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(dwc3_acpi,qcom_dwc3_of_match,false);
+#else
+extern const struct driver_acpi_ops dwc3_acpi;
+
 static driver qcom_dwc3_driver={
+	.acpi=&dwc3_acpi,
 	.id="qcom-dwc3",
 	.name="Qualcomm DWC3 wrapper",
 	.type=DRIVER_GENERIC,
@@ -354,3 +364,4 @@ static driver qcom_dwc3_driver={
 };
 
 REGISTER_DRIVER(qcom_dwc3_driver);
+#endif

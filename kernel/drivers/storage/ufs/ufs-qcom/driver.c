@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"ufs-qcom.h"
 #include<kernel/core/board-serial.h>
 
@@ -217,15 +220,22 @@ static const qcom_ufs_cfg qcom_ufs_firmware_cfg = {
 	.mcq_layout = &qcom_ufs_mcq_layout_data,
 };
 
+#endif
 static const of_match qcom_ufs_of_match[]={
-	{"qcom,ufshc",&qcom_ufs_generic_cfg},
-	{"qcom,sm8550-ufshc",&qcom_ufs_generic_cfg},
-	{"qcom,sm8650-ufshc",&qcom_ufs_generic_cfg},
-	{"qcom,sa8255p-ufshc",&qcom_ufs_firmware_cfg},
+	OF_MATCH("qcom,ufshc",&qcom_ufs_generic_cfg),
+	OF_MATCH("qcom,sm8550-ufshc",&qcom_ufs_generic_cfg),
+	OF_MATCH("qcom,sm8650-ufshc",&qcom_ufs_generic_cfg),
+	OF_MATCH("qcom,sa8255p-ufshc",&qcom_ufs_firmware_cfg),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_ufs_acpi,qcom_ufs_of_match,false);
+#else
+extern const struct driver_acpi_ops qcom_ufs_acpi;
+
 static driver qcom_ufs_driver={
+	.acpi=&qcom_ufs_acpi,
 	.id="ufs-qcom",
 	.name="Qualcomm UFS host controller",
 	.type=DRIVER_GENERIC,
@@ -240,3 +250,4 @@ static driver qcom_ufs_driver={
 };
 
 REGISTER_DRIVER(qcom_ufs_driver);
+#endif

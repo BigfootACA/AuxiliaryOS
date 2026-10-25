@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Qualcomm SDCC variant data and driver registration. */
 
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include "sdhci-msm.h"
 
 static const qcom_sdhci_offsets qcom_v5_offsets={
@@ -281,63 +284,70 @@ static int qcom_remove(device *dev)
 	return 0;
 }
 
+#endif
 static of_match qcom_sdhci_of_match[]={
-	{"qcom,sdhci-msm-v4",&qcom_v4_variant},
-	{"qcom,apq8084-sdhci",&qcom_v4_variant},
-	{"qcom,ipq4019-sdhci",&qcom_v4_variant},
-	{"qcom,ipq8074-sdhci",&qcom_v4_variant},
-	{"qcom,msm8226-sdhci",&qcom_v4_variant},
-	{"qcom,msm8916-sdhci",&qcom_v4_variant},
-	{"qcom,msm8953-sdhci",&qcom_v4_variant},
-	{"qcom,msm8974-sdhci",&qcom_v4_variant},
-	{"qcom,msm8976-sdhci",&qcom_v4_variant},
-	{"qcom,msm8992-sdhci",&qcom_v4_variant},
-	{"qcom,msm8994-sdhci",&qcom_v4_variant},
-	{"qcom,msm8996-sdhci",&qcom_v4_variant},
-	{"qcom,msm8998-sdhci",&qcom_v4_variant},
-	{"qcom,sdhci-msm-v5",&qcom_v5_variant},
-	{"qcom,ipq5018-sdhci",&qcom_v5_variant},
-	{"qcom,ipq5210-sdhci",&qcom_v5_variant},
-	{"qcom,ipq5332-sdhci",&qcom_v5_variant},
-	{"qcom,ipq5424-sdhci",&qcom_v5_variant},
-	{"qcom,ipq6018-sdhci",&qcom_v5_variant},
-	{"qcom,ipq9574-sdhci",&qcom_v5_variant},
-	{"qcom,ipq9650-sdhci",&qcom_v5_variant},
-	{"qcom,kaanapali-sdhci",&qcom_v5_variant},
-	{"qcom,milos-sdhci",&qcom_v5_variant},
-	{"qcom,qcm2290-sdhci",&qcom_v5_variant},
-	{"qcom,qcs404-sdhci",&qcom_v5_variant},
-	{"qcom,qcs615-sdhci",&qcom_v5_variant},
-	{"qcom,qcs8300-sdhci",&qcom_v5_variant},
-	{"qcom,qdu1000-sdhci",&qcom_v5_variant},
-	{"qcom,sa8775p-sdhci",&qcom_v5_variant},
-	{"qcom,sar2130p-sdhci",&qcom_v5_variant},
-	{"qcom,sc7280-sdhci",&qcom_v5_variant},
-	{"qcom,sc8280xp-sdhci",&qcom_v5_variant},
-	{"qcom,sdm630-sdhci",&qcom_v5_variant},
-	{"qcom,sdx55-sdhci",&qcom_v5_variant},
-	{"qcom,sdx65-sdhci",&qcom_v5_variant},
-	{"qcom,sdx75-sdhci",&qcom_v5_variant},
-	{"qcom,sm6115-sdhci",&qcom_v5_variant},
-	{"qcom,sm6125-sdhci",&qcom_v5_variant},
-	{"qcom,sm6350-sdhci",&qcom_v5_variant},
-	{"qcom,sm6375-sdhci",&qcom_v5_variant},
-	{"qcom,sm7150-sdhci",&qcom_v5_variant},
-	{"qcom,sm8150-sdhci",&qcom_v5_variant},
-	{"qcom,sm8250-sdhci",&qcom_v5_variant},
-	{"qcom,sm8350-sdhci",&qcom_v5_variant},
-	{"qcom,sm8450-sdhci",&qcom_v5_variant},
-	{"qcom,sm8550-sdhci",&qcom_v5_variant},
-	{"qcom,sm8650-sdhci",&qcom_v5_variant},
-	{"qcom,sm8750-sdhci",&qcom_v5_variant},
-	{"qcom,x1e80100-sdhci",&qcom_v5_variant},
-	{"qcom,sdm670-sdhci",&qcom_v5_restore_variant},
-	{"qcom,sdm845-sdhci",&qcom_v5_restore_variant},
-	{"qcom,sc7180-sdhci",&qcom_v5_restore_variant},
+	OF_MATCH("qcom,sdhci-msm-v4",&qcom_v4_variant),
+	OF_MATCH("qcom,apq8084-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,ipq4019-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,ipq8074-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,msm8226-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,msm8916-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,msm8953-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,msm8974-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,msm8976-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,msm8992-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,msm8994-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,msm8996-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,msm8998-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,sdhci-msm-v5",&qcom_v5_variant),
+	OF_MATCH("qcom,ipq5018-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,ipq5210-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,ipq5332-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,ipq5424-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,ipq6018-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,ipq9574-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,ipq9650-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,kaanapali-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,milos-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,qcm2290-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,qcs404-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,qcs615-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,qcs8300-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,qdu1000-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sa8775p-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sar2130p-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sc7280-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sc8280xp-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sdm630-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sdx55-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sdx65-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sdx75-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm6115-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm6125-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm6350-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm6375-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm7150-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm8150-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm8250-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm8350-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm8450-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm8550-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm8650-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sm8750-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,x1e80100-sdhci",&qcom_v5_variant),
+	OF_MATCH("qcom,sdm670-sdhci",&qcom_v5_restore_variant),
+	OF_MATCH("qcom,sdm845-sdhci",&qcom_v5_restore_variant),
+	OF_MATCH("qcom,sc7180-sdhci",&qcom_v5_restore_variant),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_sdhci_acpi,qcom_sdhci_of_match,false);
+#else
+extern const struct driver_acpi_ops qcom_sdhci_acpi;
+
 static driver qcom_sdhci_driver={
+	.acpi=&qcom_sdhci_acpi,
 	.id="sdhci-msm",
 	.name="Qualcomm SDHCI controller",
 	.type=DRIVER_GENERIC,
@@ -353,3 +363,4 @@ static driver qcom_sdhci_driver={
 };
 
 REGISTER_DRIVER(qcom_sdhci_driver);
+#endif

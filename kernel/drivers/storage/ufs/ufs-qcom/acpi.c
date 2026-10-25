@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* UFS host controllers (UFSn) with their embedded device. */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 #define UFS_DEVICE_NAME "DEV0"
 #define UFS_DEVICE_ADDRESS 0x08
@@ -56,10 +56,8 @@ static void ufs_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	aml_bytes_free(&resources);
 }
 
-static const char*const ufs_compatible[]={"qcom,ufshc","jedec,ufs-2.0",NULL};
 
-const acpi_dt_driver acpi_dt_driver_ufs={
-	.name="UFS",
-	.compatible=ufs_compatible,
-	.add=ufs_add,
+const driver_acpi_ops qcom_ufs_acpi={
+	.dt_order=ACPI_DT_UFS,
+	.dt_describe=ufs_add,
 };

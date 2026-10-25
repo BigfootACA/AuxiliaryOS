@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"description-private.h"
+#include<kernel/firmware/acpi-dt.h>
+#ifndef ACPI_DT_HOST
+#include"../base/acpi/description-private.h"
 #include<kernel/pci/pci.h>
 #include<kernel/soc/dma.h>
 
@@ -91,5 +93,13 @@ static int describe_ecam(device*dev,const acpi_description_context*context,acpi_
 	return 0;
 }
 
-static const driver_acpi_ops ecam_ops={.describe=describe_ecam};
-REGISTER_DRIVER_ACPI(ecam_description,"pci-ecam",&ecam_ops);
+#endif
+
+extern const driver_acpi_ops qcom_pcie_acpi;
+
+const driver_acpi_ops pci_ecam_acpi={
+	#ifndef ACPI_DT_HOST
+	.describe=describe_ecam,
+	#endif
+	.dt_next=&qcom_pcie_acpi,
+};

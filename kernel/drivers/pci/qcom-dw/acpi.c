@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* PCIe host bridges (PCIx), their child devices and the QPPX power device. */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
 
 #define PCIE_HID "PNP0A08"
 #define PCIE_CID "PNP0A03"
@@ -574,12 +574,10 @@ static void pcie_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	for(size_t i=0;i<context->pcie.count;i++)pcie_write_device(scope,context,&context->pcie.entries[i]);
 }
 
-static const char*const pcie_compatible[]={"pcie","pci-host",NULL};
 
-const acpi_dt_driver acpi_dt_driver_pcie={
-	.name="PCIe",
-	.compatible=pcie_compatible,
-	.begin=pcie_begin,
-	.add=pcie_add,
-	.end=pcie_end,
+const driver_acpi_ops qcom_pcie_acpi={
+	.dt_order=ACPI_DT_PCIE,
+	.dt_begin=pcie_begin,
+	.dt_describe=pcie_add,
+	.dt_end=pcie_end,
 };

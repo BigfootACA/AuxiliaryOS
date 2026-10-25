@@ -2,6 +2,9 @@
 /* Qualcomm PMIC ADC5/ADC7 conversion and driver registration. */
 
 #define TAG "qcom-spmi-adc"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"qcom-spmi-adc.h"
 #include"qcom-spmi-adc-data.h"
 
@@ -316,16 +319,23 @@ static int qcom_adc_remove(device*dev){
 	return 0;
 }
 
+#endif
 static of_match qcom_adc_matches[]={
-	{"qcom,spmi-adc5",&adc5_variant},
-	{"qcom,spmi-adc7",&adc7_variant},
-	{"qcom,spmi-adc-rev2",&adc5_rev2_variant},
-	{"qcom,spmi-adc5-gen3",&adc5_gen3_variant},
-	{"qcom,qpnp-vadc-hc",&qpnp_vadc_hc_variant},
+	OF_MATCH("qcom,spmi-adc5",&adc5_variant),
+	OF_MATCH("qcom,spmi-adc7",&adc7_variant),
+	OF_MATCH("qcom,spmi-adc-rev2",&adc5_rev2_variant),
+	OF_MATCH("qcom,spmi-adc5-gen3",&adc5_gen3_variant),
+	OF_MATCH("qcom,qpnp-vadc-hc",&qpnp_vadc_hc_variant),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_adc_acpi,qcom_adc_matches,false);
+#else
+extern const struct driver_acpi_ops qcom_adc_acpi;
+
 static driver qcom_adc_driver={
+	.acpi=&qcom_adc_acpi,
 	.id="qcom-spmi-adc",
 	.name="Qualcomm SPMI PMIC ADC5/ADC7",
 	.type=DRIVER_GENERIC,
@@ -336,3 +346,4 @@ static driver qcom_adc_driver={
 	.features={.irq=true},
 };
 REGISTER_DRIVER(qcom_adc_driver);
+#endif

@@ -1,16 +1,22 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* True random number generator (QRNG). */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 #define RNG_DEVICE_NAME "QRNG"
 #define RNG_HID "QCOMF172"
 #define RNG_STA_PRESENT 0x0f
 #define RNG_PEP_PATH "\\_SB.PEP0"
 
+static size_t rng_count;
+
+static void rng_begin(aml_bytes*scope,acpi_dt_context*context){
+	rng_count=0;
+}
+
 static void rng_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	aml_bytes device,resources;
-	if(index)return;
+	if(!acpi_dt_is_compatible(context->fdt,node,"qcom,trng")||rng_count++)return;
 	aml_bytes_init(&resources);
 	if(dsdt_add_dt_resources(&resources,context->fdt,node)){
 		acpi_dt_warn("%s has no register window; not published",fdt_get_name(context->fdt,node,NULL));
@@ -34,10 +40,9 @@ static void rng_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	aml_bytes_free(&resources);
 }
 
-static const char*const rng_compatible[]={"qcom,trng",NULL};
 
-const acpi_dt_driver acpi_dt_driver_rng={
-	.name="RNG",
-	.compatible=rng_compatible,
-	.add=rng_add,
+const driver_acpi_ops qcom_rng_acpi={
+	.dt_order=ACPI_DT_RNG,
+	.dt_begin=rng_begin,
+	.dt_describe=rng_add,
 };

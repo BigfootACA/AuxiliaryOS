@@ -2,6 +2,9 @@
 /* Qualcomm PRNG/TRNG, based on Linux drivers/crypto/qcom-rng.c. */
 
 #define TAG "qcom-rng"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -146,11 +149,12 @@ static const qcom_rng_data prng_ee_data={true,false,700,0x008};
 static const qcom_rng_data trng_data={true,false,1024,0x008};
 static const qcom_rng_data downstream_prng_data={false,true,700,0x008};
 
-#define TRNG_MATCH(_compatible) {_compatible,&trng_data}
+#endif
+#define TRNG_MATCH(_compatible) OF_MATCH(_compatible,&trng_data)
 static of_match qcom_rng_matches[]={
-	{"qcom,msm-rng",&downstream_prng_data},
-	{"qcom,prng",&prng_data},
-	{"qcom,prng-ee",&prng_ee_data},
+	OF_MATCH("qcom,msm-rng",&downstream_prng_data),
+	OF_MATCH("qcom,prng",&prng_data),
+	OF_MATCH("qcom,prng-ee",&prng_ee_data),
 	TRNG_MATCH("qcom,ipq5332-trng"),
 	TRNG_MATCH("qcom,ipq5424-trng"),
 	TRNG_MATCH("qcom,ipq9574-trng"),
@@ -171,6 +175,9 @@ static of_match qcom_rng_matches[]={
 };
 #undef TRNG_MATCH
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_rng_acpi,qcom_rng_matches,false);
+#else
 static int qcom_rng_acquire_clock(qcom_rng*rng){
 	const char*name;
 	if(rng->variant->downstream){
@@ -223,7 +230,10 @@ static int qcom_rng_remove(device*dev){
 	return qcom_rng_release(rng);
 }
 
+extern const struct driver_acpi_ops qcom_rng_acpi;
+
 static driver qcom_rng_driver={
+	.acpi=&qcom_rng_acpi,
 	.id="qcom-rng",
 	.name="Qualcomm random number generator",
 	.type=DRIVER_GENERIC,
@@ -237,3 +247,4 @@ static driver qcom_rng_driver={
 	},
 };
 REGISTER_DRIVER(qcom_rng_driver);
+#endif

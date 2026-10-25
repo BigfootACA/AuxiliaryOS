@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* TSENS sensors (TSNn) and the virtual CPU/GPU thermal zones built on them (TZCn). */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 #include<stdio.h>
 
 #define TSENS_HID_PREFIX "QCOMF"
@@ -43,7 +43,6 @@
 #define TSENS_GPU_TSP 2
 #define TSENS_MAX_COOLING (ACPI_MAX_CLUSTERS*16+1+ACPI_COOLING_MAX)
 
-static const char*const tsens_compatible[]={"qcom,tsens-v2",NULL};
 
 static const char*const tsens_cluster_hid[]={"QCOMF154","QCOMF151"};
 
@@ -70,6 +69,7 @@ static void tsens_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t in
 	const void*fdt=context->fdt;
 	int length;
 	size_t sensors;
+	if(!acpi_dt_is_compatible(fdt,node,"qcom,tsens-v2"))return;
 	cell=fdt_getprop(fdt,node,TSENS_SENSOR_COUNT,&length);
 	if(!cell||length<(int)sizeof(uint32_t)){
 		acpi_dt_error("%s has no %s; its sensors are not published",fdt_get_name(fdt,node,NULL),TSENS_SENSOR_COUNT);
@@ -116,11 +116,14 @@ static int tsens_phandle_node(const void*fdt,int node,const char*property){
 	return fdt_node_offset_by_phandle(fdt,fdt32_to_cpu(*cell));
 }
 
-static bool tsens_zone_is_tsens(const void*fdt,int zone){
-	int sensor=tsens_phandle_node(fdt,zone,TSENS_ZONE_SENSORS);
+extern const driver_acpi_ops qcom_tsens_acpi;
+
+static bool tsens_zone_is_tsens(acpi_dt_context*context,int zone){
+	int sensor=tsens_phandle_node(context->fdt,zone,TSENS_ZONE_SENSORS);
 	if(sensor<0)return false;
-	for(const char*const*compatible=tsens_compatible;*compatible;compatible++)
-		if(acpi_dt_is_compatible(fdt,sensor,*compatible))return true;
+	if(!acpi_dt_is_compatible(context->fdt,sensor,"qcom,tsens-v2"))return false;
+	for(int node=acpi_dt_next_owned(context,&qcom_tsens_acpi,-1);node>=0;node=acpi_dt_next_owned(context,&qcom_tsens_acpi,node))
+		if(node==sensor)return true;
 	return false;
 }
 
@@ -171,7 +174,8 @@ static void tsens_zone_trips(const void*fdt,int zone,tsens_trips*trips){
 	}
 }
 
-static void tsens_collect_trips(const void*fdt,const acpi_dt_topology*topology,size_t cluster,tsens_trips*trips){
+static void tsens_collect_trips(acpi_dt_context*context,const acpi_dt_topology*topology,size_t cluster,tsens_trips*trips){
+	const void*fdt=context->fdt;
 	int zones,zone;
 	trips->passive=TSENS_NO_TRIP;
 	trips->critical=TSENS_NO_TRIP;
@@ -181,7 +185,7 @@ static void tsens_collect_trips(const void*fdt,const acpi_dt_topology*topology,s
 	zones=fdt_path_offset(fdt,TSENS_ZONES_PATH);
 	if(zones<0)return;
 	fdt_for_each_subnode(zone,fdt,zones){
-		if(!tsens_zone_is_tsens(fdt,zone)||!tsens_zone_cools_cluster(fdt,zone,topology,cluster))continue;
+		if(!tsens_zone_is_tsens(context,zone)||!tsens_zone_cools_cluster(fdt,zone,topology,cluster))continue;
 		tsens_zone_trips(fdt,zone,trips);
 	}
 	if(trips->passive!=TSENS_NO_TRIP&&trips->passive<TSENS_CPU_PASSIVE_MIN)trips->passive=TSENS_CPU_PASSIVE_MIN;
@@ -252,7 +256,7 @@ static void tsens_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	size_t cooling_count;
 	if(!tsens_next_sensor)return;
 	for(size_t cluster=0;cluster<topology->cluster_count&&cluster<ARRAY_SIZE(tsens_cluster_hid);cluster++){
-		tsens_collect_trips(context->fdt,topology,cluster,&trips);
+		tsens_collect_trips(context,topology,cluster,&trips);
 		trips.critical=TSENS_NO_TRIP;
 		if(trips.active_device>=0)trips.active_path=acpi_namespace_lookup(&context->namespace,trips.active_device);
 		tsens_add_virtual_zone(scope,tsens_cluster_hid[cluster],TSENS_VZONE_SENSOR_UID,NULL,NULL,0,0,0,TSENS_CLUSTER_TSP);
@@ -269,7 +273,7 @@ static void tsens_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	}
 	cooling[cooling_count++]=TSENS_PEP_PATH;
 	for(size_t i=0;i<context->cooling.count&&i<ACPI_COOLING_MAX;i++)cooling[cooling_count++]=context->cooling.paths[i];
-	tsens_collect_trips(context->fdt,topology,TSENS_ALL_CLUSTERS,&trips);
+	tsens_collect_trips(context,topology,TSENS_ALL_CLUSTERS,&trips);
 	if(trips.active_device>=0)trips.active_path=acpi_namespace_lookup(&context->namespace,trips.active_device);
 	tsens_add_virtual_zone(
 		scope,TSENS_CRT_HID,TSENS_VZONE_SENSOR_UID,&trips,cooling,cooling_count,TSENS_CRT_TC1,TSENS_CRT_TC2,TSENS_CRT_TSP
@@ -277,10 +281,9 @@ static void tsens_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	tsens_add_virtual_zone(scope,TSENS_GPU_HID,TSENS_VZONE_SENSOR_UID,NULL,NULL,0,0,0,TSENS_GPU_TSP);
 }
 
-const acpi_dt_driver acpi_dt_driver_tsens={
-	.name="TSENS",
-	.compatible=tsens_compatible,
-	.begin=tsens_begin,
-	.add=tsens_add,
-	.end=tsens_end,
+const driver_acpi_ops qcom_tsens_acpi={
+	.dt_order=ACPI_DT_TSENS,
+	.dt_begin=tsens_begin,
+	.dt_describe=tsens_add,
+	.dt_end=tsens_end,
 };

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* BAM DMA engine of the crypto block (BAM1). */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 #define BAM_DEVICE_NAME "BAM1"
 #define BAM_HID "QCOMF180"
@@ -75,12 +75,10 @@ static void bam_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes_free(&resources);
 }
 
-static const char*const bam_compatible[]={"qcom,bam-v1.7.0",NULL};
 
-const acpi_dt_driver acpi_dt_driver_bam={
-	.name="BAM",
-	.compatible=bam_compatible,
-	.begin=bam_begin,
-	.add=bam_add,
-	.end=bam_end,
+const driver_acpi_ops qcom_bam_acpi={
+	.dt_order=ACPI_DT_BAM,
+	.dt_begin=bam_begin,
+	.dt_describe=bam_add,
+	.dt_end=bam_end,
 };

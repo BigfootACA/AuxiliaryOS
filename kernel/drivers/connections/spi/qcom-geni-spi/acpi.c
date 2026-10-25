@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* GENI SPI controllers (SPIn). */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
 
 #define SPI_SE_PER_QUP 8
 
@@ -42,12 +42,9 @@ static void spi_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	dsdt_report_serial_bus("SPI",count,spi_published);
 }
 
-static const char*const spi_compatible[]={"geni-spi",NULL};
-
-const acpi_dt_driver acpi_dt_driver_spi={
-	.name="SPI",
-	.compatible=spi_compatible,
-	.begin=spi_begin,
-	.add=spi_add,
-	.end=spi_end,
+const driver_acpi_ops qcom_geni_spi_acpi={
+	.dt_order=ACPI_DT_SPI,
+	.dt_begin=spi_begin,
+	.dt_describe=spi_add,
+	.dt_end=spi_end,
 };

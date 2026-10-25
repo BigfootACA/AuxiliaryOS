@@ -5,6 +5,9 @@
  */
 
 #define TAG "pci-host-generic"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -210,13 +213,20 @@ static int pci_ecam_remove(device*dev){
 	return 0;
 }
 
+#endif
 static of_match pci_ecam_of_match[]={
-	{"pci-host-cam-generic",(void*)&pci_cam_mode},
-	{"pci-host-ecam-generic",(void*)&pci_ecam_mode},
+	OF_MATCH("pci-host-cam-generic",(void*)&pci_cam_mode),
+	OF_MATCH("pci-host-ecam-generic",(void*)&pci_ecam_mode),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(pci_ecam_acpi,pci_ecam_of_match,false);
+#else
+extern const struct driver_acpi_ops pci_ecam_acpi;
+
 static driver pci_ecam_driver={
+	.acpi      = &pci_ecam_acpi,
 	.id        = "pci-ecam",
 	.name      = "Generic PCI CAM/ECAM host bridge",
 	.type      = DRIVER_BUS,
@@ -228,3 +238,4 @@ static driver pci_ecam_driver={
 };
 
 REGISTER_DRIVER(pci_ecam_driver);
+#endif

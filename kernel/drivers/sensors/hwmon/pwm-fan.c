@@ -2,6 +2,9 @@
 /* PWM fan and thermal cooling device, based on Linux pwm-fan.c. */
 
 #define TAG "pwm-fan"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -428,12 +431,19 @@ static int pwm_fan_remove(device*dev){
 	return 0;
 }
 
+#endif
 static const of_match pwm_fan_matches[]={
 	{"pwm-fan",NULL},
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(pwm_fan_acpi,pwm_fan_matches,false);
+#else
+extern const struct driver_acpi_ops pwm_fan_acpi;
+
 static driver pwm_fan_driver={
+	.acpi=&pwm_fan_acpi,
 	.id="pwm-fan",
 	.name="PWM fan",
 	.type=DRIVER_GENERIC,
@@ -443,3 +453,4 @@ static driver pwm_fan_driver={
 	.of=(of_match*)pwm_fan_matches,
 };
 REGISTER_DRIVER(pwm_fan_driver);
+#endif

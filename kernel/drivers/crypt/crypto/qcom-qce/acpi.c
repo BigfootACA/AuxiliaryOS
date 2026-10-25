@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Crypto engine (QCE0). */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 #define QCE_DEVICE_NAME "QCE0"
 #define QCE_HID "QCOMF170"
@@ -19,9 +19,16 @@ static int qce_add_resources(aml_bytes*resources,const void*fdt,int node){
 	return 0;
 }
 
+static size_t qce_count;
+
+static void qce_begin(aml_bytes*scope,acpi_dt_context*context){
+	qce_count=0;
+}
+
 static void qce_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	aml_bytes device,resources;
-	if(index)return;
+	if((!acpi_dt_is_compatible(context->fdt,node,"qcom,qce")&&
+		!acpi_dt_is_compatible(context->fdt,node,QCE_VENDOR_COMPATIBLE))||qce_count++)return;
 	aml_bytes_init(&resources);
 	if(qce_add_resources(&resources,context->fdt,node)){
 		acpi_dt_warn("%s has no register window; not published",fdt_get_name(context->fdt,node,NULL));
@@ -44,10 +51,8 @@ static void qce_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	aml_bytes_free(&resources);
 }
 
-static const char*const qce_compatible[]={"qcom,qce",NULL};
-
-const acpi_dt_driver acpi_dt_driver_qce={
-	.name="QCE",
-	.compatible=qce_compatible,
-	.add=qce_add,
+const driver_acpi_ops qcom_qce_acpi={
+	.dt_order=ACPI_DT_QCE,
+	.dt_begin=qce_begin,
+	.dt_describe=qce_add,
 };

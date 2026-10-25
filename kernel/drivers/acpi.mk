@@ -23,13 +23,47 @@ driver-acpi-sources := \
 	kernel/drivers/soc/spmi/qcom-spmi-pmic-arb/acpi.c \
 	kernel/drivers/soc/firmware/psci/acpi.c \
 	kernel/drivers/soc/timer/arm-arch-timer-acpi.c \
+	kernel/drivers/sensors/adc/qcom-spmi-adc/acpi.c \
+	kernel/drivers/soc/dma/qcom-bam/acpi.c \
+	kernel/drivers/soc/dma/qcom-gpi/acpi.c \
+	kernel/drivers/connections/i2c/qcom-geni-i2c/acpi.c \
+	kernel/drivers/connections/spi/qcom-geni-spi/acpi.c \
+	kernel/drivers/crypt/crypto/qcom-qce/acpi.c \
+	kernel/drivers/crypt/rng/qcom-rng-acpi.c \
+	kernel/drivers/pci/ecam-acpi.c \
+	kernel/drivers/pci/qcom-dw/acpi.c \
+	kernel/drivers/sensors/hwmon/pwm-fan-acpi.c \
+	kernel/drivers/serial/msm-geni-acpi.c \
+	kernel/drivers/storage/mmc/sdhci-msm/acpi.c \
+	kernel/drivers/storage/ufs/ufs-qcom/acpi.c \
+	kernel/drivers/thermal/qcom-tsens-v2/acpi.c \
+	kernel/drivers/usb/dwc3/acpi.c
 
 ifeq ($(ACPI_DT_HOST),1)
 driver-acpi-sources += $(wildcard kernel/drivers/base/acpi/dt/qcom/*.c)
 driver-acpi-sources += \
 	kernel/arch/arm64/cpu/timer.c \
+	kernel/drivers/connections/i2c/qcom-geni-i2c/controller.c \
 	kernel/drivers/connections/pinctrl/qcom/qcom-msm/driver.c \
+	kernel/drivers/connections/spi/qcom-geni-spi/driver.c \
+	kernel/drivers/crypt/crypto/qcom-qce/provider.c \
+	kernel/drivers/crypt/rng/qcom-rng.c \
+	kernel/drivers/interaction/display/backlight/ktz8866.c \
+	kernel/drivers/interaction/display/qcom/mdss.c \
+	kernel/drivers/interaction/input/button/gpio-keys.c \
+	kernel/drivers/interaction/input/button/remote-switch.c \
+	kernel/drivers/interaction/input/keyboard/nanosic-keyboard/lifecycle.c \
+	kernel/drivers/interaction/input/touchscreen/novatek-nt36532/lifecycle.c \
+	kernel/drivers/pci/ecam.c \
+	kernel/drivers/pci/qcom-dw/lifecycle.c \
 	kernel/drivers/power/regulator/fixed-regulator.c \
+	kernel/drivers/power/supply/sc96231.c \
+	kernel/drivers/remoteproc/qcom-q6v5-pas/matches.c \
+	kernel/drivers/sensors/adc/qcom-spmi-adc/driver.c \
+	kernel/drivers/sensors/hwmon/pwm-fan.c \
+	kernel/drivers/serial/msm_geni.c \
+	kernel/drivers/soc/dma/qcom-bam/registration.c \
+	kernel/drivers/soc/dma/qcom-gpi/controller.c \
 	kernel/drivers/soc/firmware/psci/psci-firmware.c \
 	kernel/drivers/soc/firmware/qcom-scm/registration.c \
 	kernel/drivers/soc/firmware/scmi-smc/driver.c \
@@ -39,7 +73,12 @@ driver-acpi-sources += \
 	kernel/drivers/soc/qcom/llcc/registration.c \
 	kernel/drivers/soc/qcom/pmic-glink.c \
 	kernel/drivers/soc/qcom/smem/api.c \
-	kernel/drivers/soc/spmi/qcom-spmi-pmic-arb/registration.c
+	kernel/drivers/soc/spmi/qcom-spmi-pmic-arb/registration.c \
+	kernel/drivers/storage/mmc/sdhci-msm/registration.c \
+	kernel/drivers/storage/ufs/ufs-qcom/driver.c \
+	kernel/drivers/thermal/qcom-tsens-v2/registration.c \
+	kernel/drivers/usb/dwc3/dwc3-host/driver.c \
+	kernel/drivers/usb/dwc3/dwc3-qcom.c
 .PHONY: acpi-sources
 acpi-sources:
 	@printf '%s\n' $(driver-acpi-sources)

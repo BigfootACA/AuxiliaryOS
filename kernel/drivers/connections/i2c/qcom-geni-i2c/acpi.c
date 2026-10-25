@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* GENI I2C controllers (I2Cn). */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 static size_t i2c_published;
 
@@ -42,12 +42,9 @@ static void i2c_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	dsdt_report_serial_bus("I2C",count,i2c_published);
 }
 
-static const char*const i2c_compatible[]={"geni-i2c",NULL};
-
-const acpi_dt_driver acpi_dt_driver_i2c={
-	.name="I2C",
-	.compatible=i2c_compatible,
-	.begin=i2c_begin,
-	.add=i2c_add,
-	.end=i2c_end,
+const driver_acpi_ops qcom_geni_i2c_acpi={
+	.dt_order=ACPI_DT_I2C,
+	.dt_begin=i2c_begin,
+	.dt_describe=i2c_add,
+	.dt_end=i2c_end,
 };

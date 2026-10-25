@@ -1,4 +1,7 @@
 /* Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>, SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<stdint.h>
@@ -428,20 +431,28 @@ static int geni_remove(device*dev){
 	msm_geni_uart_release_resources(port);
 	return 0;
 }
+#endif
 static const of_match msm_geni_console_of_match[]={
-	{"qcom,msm-geni-console",&uart_msm_geni_console},
-	{"qcom,geni-debug-uart",&uart_msm_geni_debug},
-	{"qcom,sa8255p-geni-debug-uart",&uart_msm_geni_debug},
+	OF_MATCH("qcom,msm-geni-console",&uart_msm_geni_console),
+	OF_MATCH("qcom,geni-debug-uart",&uart_msm_geni_debug),
+	OF_MATCH("qcom,sa8255p-geni-debug-uart",&uart_msm_geni_debug),
 	{NULL,NULL},
 };
 static const of_match msm_geni_uart_of_match[]={
-	{"qcom,msm-geni-serial-hs",&uart_msm_geni_legacy_uart},
-	{"qcom,geni-uart",&uart_msm_geni_uart},
-	{"qcom,sa8255p-geni-uart",&uart_msm_geni_uart},
+	OF_MATCH("qcom,msm-geni-serial-hs",&uart_msm_geni_legacy_uart),
+	OF_MATCH("qcom,geni-uart",&uart_msm_geni_uart),
+	OF_MATCH("qcom,sa8255p-geni-uart",&uart_msm_geni_uart),
 	{NULL,NULL},
 };
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(msm_geni_acpi,msm_geni_console_of_match,false);
+ACPI_DRIVER_HOST(msm_geni_acpi,msm_geni_uart_of_match,false);
+#else
+extern const struct driver_acpi_ops msm_geni_acpi;
+
 static serial_driver msm_geni_console={
 	.driver={
+		.acpi=&msm_geni_acpi,
 		.id="msm-geni-console",
 		.name="Qualcomm QUP GENI console driver",
 		.type=DRIVER_SERIAL,
@@ -469,6 +480,7 @@ static serial_driver msm_geni_console={
 };
 static serial_driver msm_geni_uart={
 	.driver={
+		.acpi=&msm_geni_acpi,
 		.id="msm-geni-uart",
 		.name="Qualcomm QUP GENI UART driver",
 		.type=DRIVER_SERIAL,
@@ -490,3 +502,4 @@ static serial_driver msm_geni_uart={
 };
 REGISTER_DRIVER(msm_geni_console);
 REGISTER_DRIVER(msm_geni_uart);
+#endif

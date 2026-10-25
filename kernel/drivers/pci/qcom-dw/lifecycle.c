@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /* Qualcomm DesignWare PCIe link lifecycle and platform registration. */
 
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include "qcom-dw-pcie.h"
 #include <kernel/mm/memory.h>
 
@@ -297,40 +300,47 @@ static const qcom_pcie_cfg qcom_cfg_downstream={.ip=QCOM_PCIE_2_7_0,.downstream_
 static const qcom_pcie_cfg qcom_cfg_2_9_0={.ip=QCOM_PCIE_2_9_0};
 static const qcom_pcie_cfg qcom_cfg_firmware={.ip=QCOM_PCIE_FIRMWARE,.firmware_managed=true};
 
+#endif
 static const of_match qcom_dw_pcie_of_match[]={
-	{"qcom,pcie-apq8064",&qcom_cfg_2_1_0},
-	{"qcom,pcie-apq8084",&qcom_cfg_1_0_0},
-	{"qcom,pcie-ipq4019",&qcom_cfg_2_4_0},
-	{"qcom,pcie-ipq5018",&qcom_cfg_2_9_0},
-	{"qcom,pcie-ipq6018",&qcom_cfg_2_9_0},
-	{"qcom,pcie-ipq8064",&qcom_cfg_2_1_0},
-	{"qcom,pcie-ipq8064-v2",&qcom_cfg_2_1_0},
-	{"qcom,pcie-ipq8074",&qcom_cfg_2_3_3},
-	{"qcom,pcie-ipq8074-gen3",&qcom_cfg_2_9_0},
-	{"qcom,pcie-ipq9574",&qcom_cfg_2_9_0},
-	{"qcom,pcie-msm8996",&qcom_cfg_2_3_2},
-	{"qcom,pcie-qcs404",&qcom_cfg_2_4_0},
-	{"qcom,pcie-sa8255p",&qcom_cfg_firmware},
-	{"qcom,pcie-sa8540p",&qcom_cfg_1_21_0},
-	{"qcom,pcie-sa8775p",&qcom_cfg_1_34_0},
-	{"qcom,pcie-sc7280",&qcom_cfg_1_9_0},
-	{"qcom,pcie-sc8180x",&qcom_cfg_1_9_0},
-	{"qcom,pcie-sc8280xp",&qcom_cfg_1_21_0},
-	{"qcom,pcie-sdm845",&qcom_cfg_2_7_0},
-	{"qcom,pci-msm",&qcom_cfg_downstream},
-	{"qcom,pcie-sdx55",&qcom_cfg_1_9_0},
-	{"qcom,pcie-sm8150",&qcom_cfg_1_9_0},
-	{"qcom,pcie-sm8250",&qcom_cfg_1_9_0},
-	{"qcom,pcie-sm8350",&qcom_cfg_1_9_0},
-	{"qcom,pcie-sm8450-pcie0",&qcom_cfg_1_9_0},
-	{"qcom,pcie-sm8450-pcie1",&qcom_cfg_1_9_0},
-	{"qcom,pcie-sm8550",&qcom_cfg_1_9_0},
-	{"qcom,pcie-sm8750",&qcom_cfg_1_9_0_ecam},
-	{"qcom,pcie-x1e80100",&qcom_cfg_1_21_0},
+	OF_MATCH("qcom,pcie-apq8064",&qcom_cfg_2_1_0),
+	OF_MATCH("qcom,pcie-apq8084",&qcom_cfg_1_0_0),
+	OF_MATCH("qcom,pcie-ipq4019",&qcom_cfg_2_4_0),
+	OF_MATCH("qcom,pcie-ipq5018",&qcom_cfg_2_9_0),
+	OF_MATCH("qcom,pcie-ipq6018",&qcom_cfg_2_9_0),
+	OF_MATCH("qcom,pcie-ipq8064",&qcom_cfg_2_1_0),
+	OF_MATCH("qcom,pcie-ipq8064-v2",&qcom_cfg_2_1_0),
+	OF_MATCH("qcom,pcie-ipq8074",&qcom_cfg_2_3_3),
+	OF_MATCH("qcom,pcie-ipq8074-gen3",&qcom_cfg_2_9_0),
+	OF_MATCH("qcom,pcie-ipq9574",&qcom_cfg_2_9_0),
+	OF_MATCH("qcom,pcie-msm8996",&qcom_cfg_2_3_2),
+	OF_MATCH("qcom,pcie-qcs404",&qcom_cfg_2_4_0),
+	OF_MATCH("qcom,pcie-sa8255p",&qcom_cfg_firmware),
+	OF_MATCH("qcom,pcie-sa8540p",&qcom_cfg_1_21_0),
+	OF_MATCH("qcom,pcie-sa8775p",&qcom_cfg_1_34_0),
+	OF_MATCH("qcom,pcie-sc7280",&qcom_cfg_1_9_0),
+	OF_MATCH("qcom,pcie-sc8180x",&qcom_cfg_1_9_0),
+	OF_MATCH("qcom,pcie-sc8280xp",&qcom_cfg_1_21_0),
+	OF_MATCH("qcom,pcie-sdm845",&qcom_cfg_2_7_0),
+	OF_MATCH("qcom,pci-msm",&qcom_cfg_downstream),
+	OF_MATCH("qcom,pcie-sdx55",&qcom_cfg_1_9_0),
+	OF_MATCH("qcom,pcie-sm8150",&qcom_cfg_1_9_0),
+	OF_MATCH("qcom,pcie-sm8250",&qcom_cfg_1_9_0),
+	OF_MATCH("qcom,pcie-sm8350",&qcom_cfg_1_9_0),
+	OF_MATCH("qcom,pcie-sm8450-pcie0",&qcom_cfg_1_9_0),
+	OF_MATCH("qcom,pcie-sm8450-pcie1",&qcom_cfg_1_9_0),
+	OF_MATCH("qcom,pcie-sm8550",&qcom_cfg_1_9_0),
+	OF_MATCH("qcom,pcie-sm8750",&qcom_cfg_1_9_0_ecam),
+	OF_MATCH("qcom,pcie-x1e80100",&qcom_cfg_1_21_0),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_pcie_acpi,qcom_dw_pcie_of_match,false);
+#else
+extern const struct driver_acpi_ops qcom_pcie_acpi;
+
 static driver qcom_dw_pcie_driver={
+	.acpi=&qcom_pcie_acpi,
 	.id="qcom-dw-pcie",
 	.name="Qualcomm DesignWare PCIe root complex",
 	.type=DRIVER_BUS,
@@ -345,3 +355,4 @@ static driver qcom_dw_pcie_driver={
 };
 
 REGISTER_DRIVER(qcom_dw_pcie_driver);
+#endif

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* SDHCI controllers (SDCn). */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 /*
  * A soldered card and a card slot are different devices to the bus driver:
@@ -61,10 +61,8 @@ static void sdhc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	aml_bytes_free(&resources);
 }
 
-static const char*const sdhc_compatible[]={"sdhci-msm",NULL};
 
-const acpi_dt_driver acpi_dt_driver_sdhc={
-	.name="SDHC",
-	.compatible=sdhc_compatible,
-	.add=sdhc_add,
+const driver_acpi_ops qcom_sdhci_acpi={
+	.dt_order=ACPI_DT_SDHC,
+	.dt_describe=sdhc_add,
 };

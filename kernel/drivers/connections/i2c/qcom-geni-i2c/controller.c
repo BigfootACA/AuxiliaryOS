@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include "geni-i2c-private.h"
 
 static void geni_i2c_gpi_callback(void*arg){
@@ -323,14 +326,21 @@ static int geni_i2c_remove(device*dev){
 	return geni_i2c_release(d);
 }
 
+#endif
 static const of_match geni_i2c_of_match[]={
-	{"qcom,geni-i2c",&geni_i2c_standard},
-	{"qcom,i2c-geni",&geni_i2c_downstream},
-	{"qcom,geni-i2c-master-hub",&geni_i2c_master_hub},
+	OF_MATCH("qcom,geni-i2c",&geni_i2c_standard),
+	OF_MATCH("qcom,i2c-geni",&geni_i2c_downstream),
+	OF_MATCH("qcom,geni-i2c-master-hub",&geni_i2c_master_hub),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_geni_i2c_acpi,geni_i2c_of_match,false);
+#else
+extern const struct driver_acpi_ops qcom_geni_i2c_acpi;
+
 static driver geni_i2c_driver={
+	.acpi=&qcom_geni_i2c_acpi,
 	.id="qcom-geni-i2c",
 	.name="Qualcomm GENI I2C controller",
 	.type=DRIVER_I2C_BUS,
@@ -346,3 +356,4 @@ static driver geni_i2c_driver={
 };
 
 REGISTER_DRIVER(geni_i2c_driver);
+#endif

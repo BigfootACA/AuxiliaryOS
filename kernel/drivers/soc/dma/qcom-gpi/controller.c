@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include "qcom-gpi.h"
 
 static void gpi_complete_event(gpi_channel*channel,unsigned new_read,uint32_t transferred,uint8_t code){
@@ -439,38 +442,45 @@ static const gpi_variant gpi_ee0={.ee_offset=0,.downstream=false};
 static const gpi_variant gpi_ee10000={.ee_offset=0x10000U,.downstream=false};
 static const gpi_variant gpi_downstream_ee0={.ee_offset=0,.downstream=true};
 
+#endif
 static const of_match gpi_of_match[]={
-	{"qcom,gpi-dma",&gpi_downstream_ee0},
-	{"qcom,sdm845-gpi-dma",&gpi_ee0},
-	{"qcom,sm6350-gpi-dma",&gpi_ee10000},
-	{"qcom,glymur-gpi-dma",&gpi_ee10000},
-	{"qcom,kaanapali-gpi-dma",&gpi_ee10000},
-	{"qcom,milos-gpi-dma",&gpi_ee10000},
-	{"qcom,qcm2290-gpi-dma",&gpi_ee10000},
-	{"qcom,qcs8300-gpi-dma",&gpi_ee10000},
-	{"qcom,qdu1000-gpi-dma",&gpi_ee10000},
-	{"qcom,sa8775p-gpi-dma",&gpi_ee10000},
-	{"qcom,sar2130p-gpi-dma",&gpi_ee10000},
-	{"qcom,sc7280-gpi-dma",&gpi_ee10000},
-	{"qcom,sc8280xp-gpi-dma",&gpi_ee10000},
-	{"qcom,sdx75-gpi-dma",&gpi_ee10000},
-	{"qcom,sm6115-gpi-dma",&gpi_ee10000},
-	{"qcom,sm6375-gpi-dma",&gpi_ee10000},
-	{"qcom,sm8350-gpi-dma",&gpi_ee10000},
-	{"qcom,sm8450-gpi-dma",&gpi_ee10000},
-	{"qcom,sm8150-gpi-dma",&gpi_ee0},
-	{"qcom,sm8250-gpi-dma",&gpi_ee0},
-	{"qcom,sm8550-gpi-dma",&gpi_ee10000},
-	{"qcom,sm8650-gpi-dma",&gpi_ee10000},
-	{"qcom,sm8750-gpi-dma",&gpi_ee10000},
-	{"qcom,x1e80100-gpi-dma",&gpi_ee10000},
-	{"qcom,qcs615-gpi-dma",&gpi_ee0},
-	{"qcom,sdm670-gpi-dma",&gpi_ee0},
-	{"qcom,sm6125-gpi-dma",&gpi_ee0},
+	OF_MATCH("qcom,gpi-dma",&gpi_downstream_ee0),
+	OF_MATCH("qcom,sdm845-gpi-dma",&gpi_ee0),
+	OF_MATCH("qcom,sm6350-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,glymur-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,kaanapali-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,milos-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,qcm2290-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,qcs8300-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,qdu1000-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sa8775p-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sar2130p-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sc7280-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sc8280xp-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sdx75-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sm6115-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sm6375-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sm8350-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sm8450-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sm8150-gpi-dma",&gpi_ee0),
+	OF_MATCH("qcom,sm8250-gpi-dma",&gpi_ee0),
+	OF_MATCH("qcom,sm8550-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sm8650-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,sm8750-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,x1e80100-gpi-dma",&gpi_ee10000),
+	OF_MATCH("qcom,qcs615-gpi-dma",&gpi_ee0),
+	OF_MATCH("qcom,sdm670-gpi-dma",&gpi_ee0),
+	OF_MATCH("qcom,sm6125-gpi-dma",&gpi_ee0),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_gpi_acpi,gpi_of_match,false);
+#else
+extern const struct driver_acpi_ops qcom_gpi_acpi;
+
 static driver gpi_driver={
+	.acpi=&qcom_gpi_acpi,
 	.id="qcom-gpi-dma",
 	.name="Qualcomm GPI DMA Controller",
 	.type=DRIVER_GENERIC,
@@ -486,3 +496,4 @@ static driver gpi_driver={
 };
 
 REGISTER_DRIVER(gpi_driver);
+#endif

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* PMIC ADC5 Gen3 voltage ADCs (ADCn) and their die temperature zones (TZVn). */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
 #include<stdio.h>
 
 #define ADC_DEVICE_PREFIX "ADC"
@@ -408,6 +408,7 @@ static void adc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	int pmic,spmi;
 	uint32_t reg,slave_id;
 	size_t channels,interrupts;
+	if(!acpi_dt_is_compatible(fdt,node,"qcom,spmi-adc5-gen3"))return;
 	pmic=acpi_dt_parent(fdt,node);
 	spmi=pmic>=0?acpi_dt_parent(fdt,pmic):-1;
 	dependencies[0]=spmi>=0?acpi_namespace_lookup(&context->namespace,spmi):NULL;
@@ -453,11 +454,9 @@ static void adc_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	aml_bytes_free(&config);
 }
 
-static const char*const adc_compatible[]={"qcom,spmi-adc5-gen3",NULL};
 
-const acpi_dt_driver acpi_dt_driver_adc={
-	.name="ADC",
-	.compatible=adc_compatible,
-	.begin=adc_begin,
-	.add=adc_add,
+const driver_acpi_ops qcom_adc_acpi={
+	.dt_order=ACPI_DT_ADC,
+	.dt_begin=adc_begin,
+	.dt_describe=adc_add,
 };

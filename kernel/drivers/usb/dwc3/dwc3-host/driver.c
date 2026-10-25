@@ -1,4 +1,7 @@
 #define TAG "dwc3-host"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"dwc3-host.h"
 #include <kernel/core/cmdline.h>
 
@@ -363,6 +366,7 @@ static int dwc3_host_remove(device*dev){
 	return 0;
 }
 
+#endif
 static of_match dwc3_host_of_match[]={
 	{"qcom,snps-dwc3",NULL},
 	{"snps,dwc3",NULL},
@@ -370,7 +374,13 @@ static of_match dwc3_host_of_match[]={
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(dwc3_acpi,dwc3_host_of_match,false);
+#else
+extern const struct driver_acpi_ops dwc3_acpi;
+
 static driver dwc3_host_driver={
+	.acpi=&dwc3_acpi,
 	.id="dwc3-host",
 	.name="Synopsys DWC3 host controller",
 	.type=DRIVER_GENERIC,
@@ -386,3 +396,4 @@ static driver dwc3_host_driver={
 };
 
 REGISTER_DRIVER(dwc3_host_driver);
+#endif
