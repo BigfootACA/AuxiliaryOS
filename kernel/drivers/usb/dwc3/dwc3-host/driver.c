@@ -368,6 +368,7 @@ static int dwc3_host_remove(device*dev){
 
 #endif
 static of_match dwc3_host_of_match[]={
+	{"qcom,sm8650-dwc3",NULL},
 	{"qcom,snps-dwc3",NULL},
 	{"snps,dwc3",NULL},
 	{"synopsys,dwc3",NULL},
