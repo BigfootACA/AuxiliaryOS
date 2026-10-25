@@ -88,6 +88,11 @@ extern int dma_set_mask_and_coherent(device*dev,uint64_t mask);
 /* Upper bound for the current coherent backing allocator and device mask. */
 extern size_t dma_max_coherent_size(device *dev);
 extern void*dma_alloc_coherent(device*dev,size_t size,dma_addr_t*dma);
+/* Translated devices use scattered pages; retirement uses the coherent API. */
+extern void*dma_alloc_noncontiguous(device*dev,size_t size,dma_addr_t*dma);
+#define DMA_ATTR_SKIP_ZEROING BIT(0)
+/* SKIP_ZEROING requires the caller to initialize every requested byte before DMA. */
+extern void*dma_alloc_noncontiguous_attrs(device*dev,size_t size,dma_addr_t*dma,unsigned attrs);
 /* Failed retirement retains the exact allocation for a checked retry. */
 extern int dma_free_coherent_checked(device *dev, size_t size, void *cpu, dma_addr_t dma);
 /* Retry allocations that returned no CPU address but retained live mappings. */
@@ -102,7 +107,7 @@ extern bool dma_device_has_mappings(device*dev);
  * retaining allocated buffers until the old image is no longer executing. */
 extern int dma_shutdown_unmap(device*dev);
 extern int dma_handoff_check_coverage(bool(*covered)(device*dev,void*context),void*context);
-/* True when the DMA address belongs to a dma_alloc_coherent() allocation. */
+/* True when the DMA address belongs to an owned DMA allocation. */
 extern bool dma_is_coherent_allocation(device*dev,dma_addr_t dma,size_t size);
 
 /* Minimal DMAengine-style provider interface.  Mapping helpers above remain

@@ -336,6 +336,8 @@ uint32_t dpu_sspp_flush_bit(unsigned id){
 		case DPU_SSPP_DMA1:return BIT(12);
 		case DPU_SSPP_DMA2:return BIT(24);
 		case DPU_SSPP_DMA3:return BIT(25);
+		case DPU_SSPP_DMA4:return BIT(13);
+		case DPU_SSPP_DMA5:return BIT(14);
 		default:return 0;
 	}
 }

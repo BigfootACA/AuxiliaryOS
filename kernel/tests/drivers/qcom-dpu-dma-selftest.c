@@ -20,13 +20,14 @@ struct dma_domain {
 struct dma_fixture {
 	struct dma_fixture *next;
 	qcom_dpu dpu;
-	device parent, child, *provider_dev;
+	device parent, child, *provider_dev, *context_dev;
 	iommu_provider provider;
-	struct dma_domain domains[2];
+	struct dma_domain domains[3];
 	fdt tree;
 	uint32_t storage[1024];
 	uint8_t source[2 * PAGE_SIZE];
 	bool provider_registered;
+	bool downstream, context_registered;
 };
 
 /* Device tombstones keep their firmware nodes and callback context. */
@@ -47,16 +48,18 @@ static bool check(bool good, const char *message)
 static iommu_domain *domain_alloc(iommu_provider *provider, device *consumer)
 {
 	struct dma_fixture *fixture = provider->private;
-	struct dma_domain *domain = consumer == &fixture->parent ?
+	struct dma_domain *domain = consumer == fixture->context_dev ?
+		&fixture->domains[2] : consumer == &fixture->parent ?
 		&fixture->domains[0] : &fixture->domains[1];
 
 	if (domain->allocated ||
-	    (consumer != &fixture->parent && consumer != &fixture->child))
+	    (consumer != &fixture->parent && consumer != &fixture->child &&
+	     consumer != fixture->context_dev))
 		return NULL;
 	domain->core.private = domain;
 	domain->core.aperture_end = UINT32_MAX;
 	domain->consumer = consumer;
-	domain->sid = consumer == &fixture->parent ? 0x800 : 0x801;
+	domain->sid = consumer == &fixture->child ? 0x801 : 0x800;
 	domain->allocated = true;
 	return &domain->core;
 }
@@ -128,14 +131,19 @@ static size_t domain_unmap(iommu_domain *core, uint64_t iova, size_t size)
 	struct dma_domain *domain = core->private;
 
 	domain->unmaps++;
-	if (domain->deny_unmap || size != PAGE_SIZE)
+	if (domain->deny_unmap || !size || size % PAGE_SIZE)
 		return 0;
-	for (unsigned int i = 0; i < ARRAY_SIZE(domain->mapped); i++)
-		if (domain->mapped[i] && domain->iova[i] == iova) {
-			domain->mapped[i] = false;
-			return size;
-		}
-	return 0;
+	for (size_t offset = 0; offset < size; offset += PAGE_SIZE) {
+		unsigned int i;
+
+		for (i = 0; i < ARRAY_SIZE(domain->mapped); i++)
+			if (domain->mapped[i] && domain->iova[i] == iova + offset)
+				break;
+		if (i == ARRAY_SIZE(domain->mapped))
+			return offset;
+		domain->mapped[i] = false;
+	}
+	return size;
 }
 
 static uint64_t domain_translate(iommu_domain *core, uint64_t iova)
@@ -180,20 +188,24 @@ static const driver provider_driver = {
 
 static int fixture_start(struct dma_fixture *fixture)
 {
-	const char * const names[] = { "mdss", "dpu", "own-dpu" };
+	const char * const names[] = { "mdss", "dpu", "own-dpu", "unsecure" };
 	fdt32_t spec[] = { cpu_to_fdt32(1), cpu_to_fdt32(0x800), cpu_to_fdt32(2) };
 	int node, r;
 
 	fixture->tree = fixture->storage;
 	if (fdt_create_empty_tree(fixture->tree, sizeof(fixture->storage)))
 		return EIO;
-	for (unsigned int i = 0; i < ARRAY_SIZE(names); i++) {
+	for (unsigned int i = 0; i < ARRAY_SIZE(names) - !fixture->downstream; i++) {
 		node = fdt_add_subnode(fixture->tree, 0, names[i]);
 		if (node < 0 || fdt_setprop(fixture->tree, node, "dma-coherent", NULL, 0))
 			return EIO;
-		if (i == 2)
-			spec[1] = cpu_to_fdt32(0x801);
-		if (i != 1 && fdt_setprop(fixture->tree, node, "iommus", spec, sizeof(spec)))
+		spec[1] = cpu_to_fdt32(i == 2 ? 0x801 : 0x800);
+		if (i != 1 && !(i == 0 && fixture->downstream) &&
+		    fdt_setprop(fixture->tree, node, "iommus", spec, sizeof(spec)))
+			return EIO;
+		if (fixture->downstream && (i == 0 || i == 3) &&
+		    fdt_setprop_string(fixture->tree, node, "compatible",
+				      i == 0 ? "qcom,sde-kms" : "qcom,smmu_sde_unsec"))
 			return EIO;
 	}
 	node = fdt_add_subnode(fixture->tree, 0, "iommu");
@@ -224,6 +236,28 @@ static int fixture_start(struct dma_fixture *fixture)
 	fixture->dpu.dev = &fixture->child;
 	fixture->dpu.pipes[0].dpu = &fixture->dpu;
 	memset(fixture->source, 0x5a, sizeof(fixture->source));
+	if (!r && fixture->downstream) {
+		of_match *match = NULL;
+		const driver *driver = driver_find_by_compatible("qcom,smmu_sde_unsec",
+							 sizeof("qcom,smmu_sde_unsec") - 1, &match);
+
+		if (!driver)
+			return ENODEV;
+		fixture->context_dev = device_create_by_driver(driver);
+		if (!fixture->context_dev)
+			return ENOMEM;
+		fixture->context_dev->of = (of_node) {
+			.fdt = &fixture->tree, .node = fdt_path_offset(fixture->tree, "/unsecure"),
+			.match = match,
+		};
+		snprintf(fixture->context_dev->id, sizeof(fixture->context_dev->id),
+			 "dpu-dma-context-%u", serial++);
+		r = device_register(drv_system, fixture->context_dev);
+		if (r)
+			return r;
+		fixture->context_registered = true;
+		r = driver_call_probe(fixture->context_dev);
+	}
 	return r;
 }
 
@@ -236,11 +270,47 @@ static int stage(struct dma_fixture *fixture)
 	return dpu_scanout_stage(&fixture->dpu.pipes[0], &layer);
 }
 
+static int context_owner_test(void)
+{
+	struct dma_fixture *f = zalloc(sizeof(*f));
+	int r = EIO, cleanup;
+
+	if (!f)
+		return ENOMEM;
+	f->next = fixtures;
+	fixtures = f;
+	f->downstream = true;
+	if (!check(!fixture_start(f), "probe the actual downstream display context-bank driver"))
+		goto out;
+	if (!check(!dpu_configure_dma(&f->dpu, &f->parent) &&
+		   f->dpu.dma_dev == f->context_dev && !stage(f) &&
+		   f->domains[2].maps && !f->domains[0].maps && !f->domains[1].maps,
+		   "downstream scanout uses the unsecure context rather than the MDSS wrapper"))
+		goto out;
+	if (!check(dpu_unconfigure_dma(&f->dpu) == EBUSY &&
+		   !dpu_scanout_release(&f->dpu.pipes[0]) &&
+		   driver_call_remove(f->context_dev) == EBUSY,
+		   "the DMA owner remains leased until every frame and the DPU release it"))
+		goto out;
+	if (!check(!dpu_unconfigure_dma(&f->dpu), "release the downstream context lease"))
+		goto out;
+	r = 0;
+out:
+	cleanup = dpu_scanout_release(&f->dpu.pipes[0]);
+	if (!cleanup)
+		cleanup = dpu_unconfigure_dma(&f->dpu);
+	if (!cleanup && f->context_registered)
+		cleanup = device_unregister(f->context_dev);
+	if (!cleanup && f->provider_registered)
+		cleanup = device_unregister(f->provider_dev);
+	return cleanup ?: r;
+}
+
 static int qcom_dpu_dma_selftest(void)
 {
 	struct dma_fixture *fixture = zalloc(sizeof(*fixture));
 	qcom_dpu_pipe *pipe;
-	struct qcom_dpu_scanout *slot;
+	struct qcom_dpu_buffer *slot;
 	void *saved;
 	dma_addr_t dma;
 	unsigned int maps;
@@ -257,7 +327,7 @@ static int qcom_dpu_dma_selftest(void)
 	passed = failed = 0;
 	pipe = &fixture->dpu.pipes[0];
 	pipe->dpu = &fixture->dpu;
-	slot = &pipe->scanout[0];
+	slot = &pipe->scanout[0].buffers[0];
 	require(!fixture_start(fixture), "start a real registered RAM IOMMU provider");
 	require(!dpu_configure_dma(&fixture->dpu, &fixture->parent) &&
 		fixture->dpu.dma_dev == &fixture->child && !stage(fixture) &&
@@ -329,6 +399,8 @@ out:
 	if (!cleanup && fixture->provider_registered)
 		cleanup = device_unregister(fixture->provider_dev);
 	check(!cleanup, "retire the actual domains and registered provider without DMA leaks");
+	if (!cleanup && !r && !failed)
+		r = context_owner_test();
 	log_info("DPU DMA owner self test done: %u passed, %u failed", passed, failed);
 	return cleanup ?: r ?: (failed ? EIO : 0);
 #undef require

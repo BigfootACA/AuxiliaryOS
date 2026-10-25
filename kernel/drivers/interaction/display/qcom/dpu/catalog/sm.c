@@ -13,6 +13,24 @@ static const struct dpu_perf_cfg sm8750_perf = {
 	.has_3d_merge = true,
 };
 
+static const struct dpu_source_cfg sm8750_sources[]={
+	{0x24000,8192,0,0,DPU_SSPP_DMA0,1,true,true},
+	{0x26000,8192,0,0,DPU_SSPP_DMA1,5,true,true},
+	{0x28000,8192,0,0,DPU_SSPP_DMA2,9,true,true},
+	{0x2a000,8192,0,0,DPU_SSPP_DMA3,13,true,true},
+	{0x2c000,8192,0,0,DPU_SSPP_DMA4,14,true,true},
+	{0x2e000,8192,0,0,DPU_SSPP_DMA5,15,true,true},
+	{0x4000,8192,0xa00,0x1a00,DPU_SSPP_VIG0,0,false,true},
+	{0x6000,8192,0xa00,0x1a00,DPU_SSPP_VIG1,4,false,true},
+	{0x8000,8192,0xa00,0x1a00,DPU_SSPP_VIG2,8,false,true},
+	{0xa000,8192,0xa00,0x1a00,DPU_SSPP_VIG3,12,false,true},
+};
+
+static const struct dpu_mixer_cfg sm8750_mixers={
+	.sources=sm8750_sources,.source_count=ARRAY_SIZE(sm8750_sources),
+	.mixer_count=8,.stages=11,.stage_base=0x40,.stage_stride=0x30,
+};
+
 const qcom_dpu_variant dpu_v6_3_sm6115={
 	.name="SM6115",
 	.core_major=6,
@@ -218,6 +236,7 @@ const qcom_dpu_variant dpu_v10_0_sm8650={
 };
 
 const qcom_dpu_variant dpu_v12_0_sm8750={
+	.mixers=&sm8750_mixers,
 	.perf = &sm8750_perf,
 	.name="SM8750",
 	.fetch = &dpu_fetch_sm8750,
@@ -227,8 +246,8 @@ const qcom_dpu_variant dpu_v12_0_sm8750={
 	.intf_count=4,
 	.ctl={0x15000,0x16000,0x17000,0x18000,0x19000,0x1a000},
 	.sspp={0x24000,0x26000,0x28000,0x2a000,0x4000,0x6000},
-	.lm={0x44000,0x45000,0x46000,0x47000,0x48000,0x49000},
-	.lm_id={0,1,2,3,4,5},
+	.lm={0x44000,0x45000,0x46000,0x47000,0x48000,0x49000,0x4a000,0x4b000},
+	.lm_id={0,1,2,3,4,5,6,7},
 	.sspp_id={DPU_SSPP_DMA0,DPU_SSPP_DMA1,DPU_SSPP_DMA2,DPU_SSPP_DMA3,
 		DPU_SSPP_VIG0,DPU_SSPP_VIG1},
 	.multirect_sspp_mask = BIT(DPU_SSPP_DMA0) | BIT(DPU_SSPP_DMA1) |

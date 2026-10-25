@@ -4,6 +4,7 @@
 #include "../format.h"
 #include <platform.h>
 #include "internal.h"
+#include <kernel/task/task.h>
 
 static uint32_t dpu_sspp_active_bit(unsigned id){
 	switch(id){
@@ -93,29 +94,45 @@ static bool dpu_frame_latched(qcom_dpu_pipe *pipe)
 	return true;
 }
 
-static int dpu_wait_for_frame(qcom_dpu_pipe *pipe)
+static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe)
+{
+	if (!pipe->frame_pending)
+		return true;
+	if (!dpu_frame_latched(pipe))
+		return false;
+	if (!pipe->stop_pending) {
+		pipe->active_slot = pipe->pending_slot;
+		pipe->active_dma = UINT64_MAX;
+		if (pipe->active_slot)
+			for (unsigned int i = 0; i < DPU_MAX_SOURCES; i++) {
+				struct qcom_dpu_buffer *buffer =
+					&pipe->scanout[pipe->active_slot - 1].buffers[i];
+
+				if (buffer->cpu) {
+					pipe->active_dma = buffer->dma;
+					break;
+				}
+			}
+		pipe->active_size = pipe->pending_size;
+	}
+	pipe->pending_slot = 0;
+	pipe->pending_size = 0;
+	pipe->source_retired = 0;
+	pipe->source_flush = dpu_sources_flush(pipe, pipe->source_mask);
+	pipe->frame_pending = false;
+	return true;
+}
+
+static int dpu_finish_frame(qcom_dpu_pipe *pipe)
 {
 	qcom_dpu *dpu = pipe->dpu;
 	uint64_t deadline = timer_read_milliseconds() + DPU_COMMIT_TIMEOUT_MS;
 
 	for (;;) {
 		uintn_t flags = spinlock_lock_irqsave(&dpu->irq_lock);
-		bool pending = pipe->frame_pending;
-
-		if (pending && dpu_frame_latched(pipe)) {
-			if (!pipe->stop_pending) {
-				pipe->active_slot = pipe->pending_slot;
-				pipe->active_dma = pipe->active_slot
-						       ? pipe->scanout[pipe->active_slot - 1].dma
-						       : UINT64_MAX;
-				pipe->active_size = pipe->pending_size;
-			}
-			pipe->pending_slot = 0;
-			pipe->pending_size = 0;
-			pipe->frame_pending = pending = false;
-		}
+		bool ready = dpu_retire_frame_locked(pipe);
 		spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
-		if (!pending)
+		if (ready)
 			return 0;
 		if (timer_read_milliseconds() >= deadline) {
 			unsigned int index = (unsigned int)(pipe - dpu->pipes);
@@ -133,6 +150,49 @@ static int dpu_wait_for_frame(qcom_dpu_pipe *pipe)
 	}
 }
 
+static int dpu_wait_for_frame(qcom_dpu_pipe *pipe)
+{
+	uint64_t start = pipe->commit_started ? timer_read_tick() : 0;
+	int r = dpu_finish_frame(pipe);
+
+	if (start)
+		pipe->commit_wait += timer_read_tick() - start;
+	return r;
+}
+
+static int dpu_commit_ready(qcom_dpu_pipe *pipe)
+{
+	uintn_t flags;
+	bool ready;
+
+	if (!pipe->commit_nonblocking)
+		return dpu_wait_for_frame(pipe);
+	flags = spinlock_lock_irqsave(&pipe->dpu->irq_lock);
+	ready = dpu_retire_frame_locked(pipe);
+	spinlock_unlock_irqrestore(&pipe->dpu->irq_lock, flags);
+	return ready ? 0 : EAGAIN;
+}
+
+static void dpu_log_commit_timing(qcom_dpu_pipe *pipe, uint64_t flush, uint64_t wait, int r)
+{
+	uint64_t end = timer_read_tick(), frequency = timer_read_freq();
+	uint64_t gap = flush - pipe->commit_prepared;
+	uint64_t submit = end - flush - (pipe->commit_wait - wait);
+	task *current = task_current();
+
+	if (pipe->commit_started && frequency)
+		dev_info(pipe->dpu->dev,
+			 "DPU commit pipe=%u wait=%llu prepare=%llu gap=%llu submit=%llu total=%llu us prio=%d r=%d",
+			 (unsigned int)(pipe - pipe->dpu->pipes),
+			 (unsigned long long)(pipe->commit_wait * 1000000 / frequency),
+			 (unsigned long long)(pipe->commit_prepare * 1000000 / frequency),
+			 (unsigned long long)(gap * 1000000 / frequency),
+			 (unsigned long long)(submit * 1000000 / frequency),
+			 (unsigned long long)((end - pipe->commit_started) * 1000000 / frequency),
+			 current ? current->priority : -1, r);
+	pipe->commit_started = 0;
+}
+
 /* Pipes and mixers of every routed pipe staged in this pipe's CTL. */
 static void dpu_ctl_active_sets(qcom_dpu_pipe *pipe, uint32_t *pipes, uint32_t *layers)
 {
@@ -146,10 +206,13 @@ static void dpu_ctl_active_sets(qcom_dpu_pipe *pipe, uint32_t *pipes, uint32_t *
 	for (unsigned int i = 0; i < ARRAY_SIZE(parts); i++) {
 		unsigned int index;
 
-		if (!parts[i] || !parts[i]->dma_routed || dpu_pipe_ctl_index(parts[i]) != ctl_index)
+		if (!parts[i] || (!parts[i]->dma_routed && !parts[i]->mode_on) ||
+		    dpu_pipe_ctl_index(parts[i]) != ctl_index)
 			continue;
 		index = (unsigned int)(parts[i] - dpu->pipes);
-		*pipes |= dpu_sspp_active_bit(v->sspp_id[index]);
+		if (parts[i]->dma_routed)
+			*pipes |= owner->multi ? dpu_sources_active(owner, owner->source_mask) :
+				  dpu_sspp_active_bit(v->sspp_id[index]);
 		*layers |= BIT(v->lm_id[index]);
 	}
 }
@@ -193,6 +256,17 @@ static void dpu_ctl_route_dma(qcom_dpu_pipe*pipe,bool enable){
 	if(v->core_major>=7)dpu_block_write(dpu,ctl,CTL_FETCH_PIPE_ACTIVE,pipes);
 }
 
+static bool dpu_use_planes(qcom_dpu_pipe*pipe,const display_timing*mode,
+	const display_layer_view*layers,size_t count){
+	if(!pipe->dpu->variant->mixers||!count)return false;
+	if(count>1)return true;
+	const display_layer_info*info=&layers[0].info;
+	return !info->state.opaque||info->state.corner_radius||info->state.opacity!=255||
+		info->state.x<0||info->state.y<0||
+		(uint64_t)info->state.x+info->width>mode->hdisplay||
+		(uint64_t)info->state.y+info->height>mode->vdisplay;
+}
+
 static int dpu_plane_check(display_plane *plane, display_crtc *crtc, const display_timing *mode,
 			   const display_layer_view *layers, size_t count)
 {
@@ -204,12 +278,17 @@ static int dpu_plane_check(display_plane *plane, display_crtc *crtc, const displ
 
 	if (!pipe || !crtc || crtc != &pipe->crtc || !mode || (!layers && count))
 		return EINVAL;
-	if (!pipe->bound || count > 1 || mode->hdisplay > DPU_MAX_WIDTH ||
+	if (!pipe->bound || count > (plane->max_layers ?: 1) || mode->hdisplay > DPU_MAX_WIDTH ||
 	    mode->vdisplay > DPU_MAX_HEIGHT)
 		return ENOTSUP;
 	if (pipe->split_peer &&
 	    ((mode->hdisplay | mode->hsync_start | mode->hsync_end | mode->htotal) & 1))
 		return ERANGE;
+	if (dpu_use_planes(pipe, mode, layers, count)) {
+		dpu_plane_plan plan;
+
+		return dpu_planes_check(pipe, mode, layers, count, &plan, false);
+	}
 	if (!count || !layers[0].info.state.visible || !layers[0].info.state.opacity)
 		return 0;
 	layer = &layers[0];
@@ -320,6 +399,9 @@ static uint32_t dpu_pipe_flush_bits(qcom_dpu_pipe *pipe, uint32_t *dsc, uint32_t
 	unsigned int index = (unsigned int)(pipe - dpu->pipes);
 	uint32_t flush = dpu_sspp_flush_bit(v->sspp_id[index]) | dpu_lm_flush_bit(v->lm_id[index]) |
 			 CTL_FLUSH_MASK_CTL;
+	qcom_dpu_pipe *owner = pipe->split_owner ?: pipe;
+
+	flush |= owner->source_flush;
 
 	if (pipe->dsc_hw_on && v->core_major >= 5U) {
 		*dsc |= BIT(dpu_dsc_id(pipe));
@@ -462,7 +544,7 @@ static void dpu_log_commit_state(qcom_dpu_pipe*pipe){
 	pipe->commit_logged=true;
 }
 
-static int dpu_plane_commit(display_plane *plane, display_crtc *crtc, const display_timing *mode,
+static int dpu_plane_prepare(display_plane *plane, display_crtc *crtc, const display_timing *mode,
 			    const display_layer_view *layers, size_t count)
 {
 	qcom_dpu_pipe *pipe = plane ? plane->private : NULL;
@@ -476,17 +558,19 @@ static int dpu_plane_commit(display_plane *plane, display_crtc *crtc, const disp
 		return r;
 	if (!pipe->mode_on)
 		return ENODEV;
-	r = dpu_wait_for_frame(pipe);
+	r = dpu_commit_ready(pipe);
 	if (r)
 		return r;
 	if (pipe->stop_pending)
 		return EBUSY;
+	if (dpu_use_planes(pipe, mode, layers, count))
+		return dpu_planes_commit(pipe, mode, layers, count);
 	if (count && layers[0].info.state.visible && layers[0].info.state.opacity) {
 		layer = &layers[0];
 		r = dpu_scanout_stage(pipe, layer);
 		if (r)
 			return r;
-		dma = pipe->scanout[pipe->staged_slot - 1].dma;
+		dma = pipe->scanout[pipe->staged_slot - 1].buffers[0].dma;
 	} else {
 		pipe->staged_slot = 0;
 		pipe->staged_size = 0;
@@ -510,10 +594,34 @@ static int dpu_plane_commit(display_plane *plane, display_crtc *crtc, const disp
 		return r;
 	}
 	tile_width = pipe->split_peer ? mode->hdisplay / 2 : mode->hdisplay;
+	dpu_sources_legacy(pipe);
 	dpu_program_tile(pipe, mode, layer, dma, 0, tile_width);
 	if (pipe->split_peer)
 		dpu_program_tile(pipe->split_peer, mode, layer, dma, tile_width, tile_width);
 	return 0;
+}
+
+static int dpu_plane_commit(display_plane *plane, display_crtc *crtc, const display_timing *mode,
+			    const display_layer_view *layers, size_t count)
+{
+	qcom_dpu_pipe *pipe = plane ? plane->private : NULL;
+	int r;
+
+	if (pipe)
+		pipe->commit_nonblocking = display_flush_is_nonblocking(pipe->output_dev);
+	if (pipe && dpu_commit_timing) {
+		pipe->commit_started = timer_read_tick();
+		pipe->commit_wait = 0;
+	}
+	r = dpu_plane_prepare(plane, crtc, mode, layers, count);
+	if (pipe && pipe->commit_started) {
+		pipe->commit_prepared = timer_read_tick();
+		pipe->commit_prepare = pipe->commit_prepared - pipe->commit_started -
+			pipe->commit_wait;
+		if (r)
+			dpu_log_commit_timing(pipe, pipe->commit_prepared, pipe->commit_wait, r);
+	}
+	return r;
 }
 
 static int dpu_plane_disable_checked(display_plane *plane, display_crtc *crtc)
@@ -531,6 +639,7 @@ static void dpu_plane_disable(display_plane *plane, display_crtc *crtc)
 }
 
 const display_plane_ops dpu_plane_ops = {
+	.syncs_scanout = true,
 	.check = dpu_plane_check,
 	.commit = dpu_plane_commit,
 	.disable = dpu_plane_disable,
@@ -979,6 +1088,10 @@ static int dpu_crtc_disable_checked(display_crtc *crtc)
 		dpu_setup_split(pipe, false);
 	pipe->stop_pending = false;
 	pipe->staged_valid = false;
+	flags = spinlock_lock_irqsave(&dpu->irq_lock);
+	pipe->source_mask = pipe->source_retired = pipe->source_flush = 0;
+	pipe->multi = false;
+	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
 	return dpu_perf_stop(pipe);
 }
 
@@ -987,7 +1100,7 @@ static void dpu_crtc_disable(display_crtc *crtc)
 	(void)dpu_crtc_disable_checked(crtc);
 }
 
-static int dpu_crtc_flush(display_crtc *crtc)
+static int dpu_crtc_submit(display_crtc *crtc)
 {
 	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
 	int r;
@@ -996,7 +1109,7 @@ static int dpu_crtc_flush(display_crtc *crtc)
 		return ENODEV;
 	if (pipe->stop_pending)
 		return EBUSY;
-	r = dpu_wait_for_frame(pipe);
+	r = dpu_commit_ready(pipe);
 	if (r || !pipe->staged_valid)
 		return r;
 	if (!pipe->active_slot && !pipe->staged_slot) {
@@ -1006,6 +1119,18 @@ static int dpu_crtc_flush(display_crtc *crtc)
 	r = dpu_submit_frame(pipe, false);
 	if (!r)
 		dpu_log_commit_state(pipe);
+	return r;
+}
+
+static int dpu_crtc_flush(display_crtc *crtc)
+{
+	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
+	uint64_t start = pipe && pipe->commit_started ? timer_read_tick() : 0;
+	uint64_t wait = pipe ? pipe->commit_wait : 0;
+	int r = dpu_crtc_submit(crtc);
+
+	if (start)
+		dpu_log_commit_timing(pipe, start, wait, r);
 	return r;
 }
 
@@ -1079,13 +1204,15 @@ int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 	r = dpu_wait_for_frame(pipe);
 	if (r)
 		return r;
-	if (pipe->stop_pending)
+	if (pipe->stop_pending || pipe->staged_valid || (pipe->multi && !pipe->active_slot))
 		return EBUSY;
 	dpu_handoff_save(pipe, saved->sspp[0]);
 	if (pipe->split_peer)
 		dpu_handoff_save(pipe->split_peer, saved->sspp[1]);
 	saved->slot = pipe->active_slot;
 	saved->size = pipe->active_size;
+	saved->multi = pipe->multi;
+	pipe->multi = false;
 	dpu_program_tile(pipe, mode, &layer, address, 0, tile_width);
 	if (pipe->split_peer)
 		dpu_program_tile(pipe->split_peer, mode, &layer, address, tile_width, tile_width);
@@ -1104,9 +1231,14 @@ int dpu_handoff_unbind(qcom_dpu_pipe *pipe, const qcom_dpu_handoff_saved *saved)
 
 	if (r)
 		return r;
-	dpu_handoff_restore(pipe, saved->sspp[0], saved->slot != 0);
-	if (pipe->split_peer)
-		dpu_handoff_restore(pipe->split_peer, saved->sspp[1], saved->slot != 0);
+	pipe->multi = saved->multi;
+	if (saved->multi) {
+		dpu_planes_program(pipe, &pipe->timing, &pipe->scanout[saved->slot - 1]);
+	} else {
+		dpu_handoff_restore(pipe, saved->sspp[0], saved->slot != 0);
+		if (pipe->split_peer)
+			dpu_handoff_restore(pipe->split_peer, saved->sspp[1], saved->slot != 0);
+	}
 	r = dpu_handoff_latch(pipe, saved->slot, saved->size);
 	if (!r)
 		pipe->handoff_bound = false;
@@ -1286,6 +1418,12 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 		if (dpu_irq_valid(dpu, vblank) && (status[vblank.bank] & BIT(vblank.bit)) &&
 		    !pipe->split_owner)
 			display_crtc_handle_vblank(&pipe->crtc);
+	}
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+		qcom_dpu_pipe *pipe = &dpu->pipes[i];
+
+		if (pipe->bound && pipe->mode_on && !pipe->split_owner)
+			(void)dpu_retire_frame_locked(pipe);
 	}
 	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
 	/* Underruns can repeat every frame; report counts at powers of two. */

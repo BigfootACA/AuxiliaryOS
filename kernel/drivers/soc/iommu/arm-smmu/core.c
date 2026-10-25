@@ -240,7 +240,9 @@ static bool smmu_consumer_dma_direct(device*consumer){
 
 static bool smmu_consumer_private_domain(device*consumer){
 	if(unlikely(!consumer))return false;
-	return of_is_compatible(&consumer->of,"qcom,ipa-smmu-ap-cb")||
+	return of_is_compatible(&consumer->of,"qcom,smmu_sde_unsec")||
+		of_is_compatible(&consumer->of,"qcom,smmu_sde_sec")||
+		of_is_compatible(&consumer->of,"qcom,ipa-smmu-ap-cb")||
 		of_is_compatible(&consumer->of,"qcom,ipa-smmu-wlan-cb")||
 		of_is_compatible(&consumer->of,"qcom,ipa-smmu-uc-cb");
 }

@@ -62,6 +62,7 @@ struct qcom_mdss_bus;
 #define SSPP_CDP_CNTL               0x134U
 #define SSPP_MULTIRECT_OPMODE        0x170U
 #define SSPP_OP_PE_OVERRIDE         BIT(31)
+#define SSPP_OP_SRC_SPLIT_ORDER     BIT(4)
 #define SSPP_CDP_ENABLE             BIT(0)
 #define SSPP_CDP_PRELOAD_AHEAD_64    BIT(3)
 
@@ -82,6 +83,13 @@ struct qcom_mdss_bus;
 #define LM_BLEND_FG_SRC_SEL_V12     0x004U
 #define LM_BLEND_CONST_ALPHA_V12    0x008U
 #define LM_SRC_SEL_RESET_V12        0x0000c0c0U
+#define LM_BLEND_FG_PIXEL           (2U<<0)
+#define LM_BLEND_BG_CONST           BIT(8)
+#define LM_BLEND_BG_PIXEL           (2U<<8)
+#define LM_BLEND_BG_INV_ALPHA       BIT(10)
+#define LM_BLEND_FG_MOD_ALPHA       BIT(3)
+#define LM_BLEND_BG_MOD_ALPHA       BIT(11)
+#define LM_BLEND_BG_INV_MOD_ALPHA   BIT(12)
 
 #define CTL_TOP                     0x014U
 #define CTL_FLUSH                   0x018U
@@ -193,12 +201,29 @@ struct qcom_mdss_bus;
 #define DPU_MAX_WIDTH               8192U
 #define DPU_MAX_HEIGHT              8192U
 
-struct qcom_dpu_scanout {
+struct qcom_dpu_buffer {
 	void *cpu;
 	dma_addr_t dma;
 	size_t size;
 	bool retiring;
 };
+
+struct qcom_dpu_scanout {
+	struct qcom_dpu_buffer buffers[DPU_MAX_SOURCES];
+};
+
+typedef struct dpu_plane_part{
+	uint32_t sx,sy,x,y,width,height,stride,format,unpack;
+	uint8_t source,stage,mixer,opacity,layer;
+	bool pixel_alpha;
+}dpu_plane_part;
+
+typedef struct dpu_plane_plan{
+	dpu_plane_part parts[DPU_MAX_SOURCES];
+	size_t sizes[DPU_MAX_SOURCES],size;
+	uint32_t mask;
+	uint8_t count,layers;
+}dpu_plane_plan;
 
 #define DPU_HANDOFF_SSPP_REGS 18U
 
@@ -207,6 +232,7 @@ typedef struct qcom_dpu_handoff_saved{
 	uint32_t sspp[2][DPU_HANDOFF_SSPP_REGS];
 	unsigned int slot;
 	size_t size;
+	bool multi;
 }qcom_dpu_handoff_saved;
 
 typedef struct qcom_dpu_pipe{
@@ -233,6 +259,7 @@ typedef struct qcom_dpu_pipe{
 	uint64_t frame_timeouts;
 	uint64_t perf_failures;
 	uint64_t frame_start[2];
+	uint64_t commit_started,commit_prepared,commit_wait,commit_prepare;
 	unsigned int frame_required;
 	uint8_t te_source;
 	display_dsc_config dsc;
@@ -251,6 +278,7 @@ typedef struct qcom_dpu_pipe{
 	/* This pipe's SSPP and mixer are staged in its CTL. */
 	bool dma_routed;
 	bool frame_pending;
+	bool commit_nonblocking;
 	bool staged_valid;
 	bool scanout_cleanup_pending;
 	bool stop_pending;
@@ -259,6 +287,12 @@ typedef struct qcom_dpu_pipe{
 	bool crtc_registered;
 	/* Scans a retained framebuffer; handoff stop leaves it running. */
 	bool handoff_bound;
+	dpu_plane_plan planes;
+	uint32_t source_mask,source_retired,source_flush;
+	uint32_t plane_signature;
+	bool multi;
+	bool planes_fallback_reported;
+	bool planes_logged;
 }qcom_dpu_pipe;
 
 typedef struct qcom_dpu_tearcheck{
@@ -303,6 +337,8 @@ static inline device *dpu_dma_device(qcom_dpu *dpu)
 }
 
 extern int dpu_configure_dma(qcom_dpu *dpu, device *mdss_dev);
+extern uint32_t dpu_commit_timing;
+extern int dpu_unconfigure_dma(qcom_dpu *dpu);
 
 extern const char*const dpu_plane_names[QCOM_DPU_MAX_PIPES];
 extern const char*const dpu_crtc_names[QCOM_DPU_MAX_PIPES];
@@ -333,6 +369,23 @@ extern uint32_t dpu_sspp_flush_bit(unsigned id);
 extern unsigned dpu_vsync_bit(unsigned intf);
 extern bool dpu_irq_handler(unsigned irq,void*arg);
 extern int dpu_scanout_stage(qcom_dpu_pipe *pipe, const display_layer_view *layer);
+extern int dpu_perf_check_layers(qcom_dpu_pipe *pipe, const display_timing *mode,
+	const display_layer_view *layers, size_t count, struct dpu_perf_demand *demand);
+extern int dpu_scanout_stage_layers(qcom_dpu_pipe*pipe,const display_layer_view*layers,
+	size_t count,const dpu_plane_plan*plan);
+extern int dpu_planes_check(qcom_dpu_pipe*pipe,const display_timing*mode,
+	const display_layer_view*layers,size_t count,dpu_plane_plan*plan,bool reserve);
+extern int dpu_planes_commit(qcom_dpu_pipe*pipe,const display_timing*mode,
+	const display_layer_view*layers,size_t count);
+extern void dpu_planes_program(qcom_dpu_pipe*pipe,const display_timing*mode,
+	const struct qcom_dpu_scanout*frame);
+extern bool dpu_scanout_present(const qcom_dpu_pipe*pipe);
+extern uint32_t dpu_sources_active(qcom_dpu_pipe*pipe,uint32_t mask);
+extern uint32_t dpu_sources_flush(qcom_dpu_pipe*pipe,uint32_t mask);
+extern void dpu_sources_legacy(qcom_dpu_pipe*pipe);
+extern bool dpu_source_available(qcom_dpu*dpu,unsigned index);
+extern int dpu_perf_prepare_layers(qcom_dpu_pipe*pipe,const display_timing*mode,
+	const display_layer_view*layers,size_t count);
 extern int dpu_scanout_release(qcom_dpu_pipe *pipe);
 extern const struct dpu_irq_regs *dpu_irq_bank(qcom_dpu *dpu, unsigned int bank);
 extern bool dpu_irq_valid(qcom_dpu *dpu, struct dpu_irq irq);

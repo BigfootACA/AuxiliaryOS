@@ -176,12 +176,10 @@ int dpu_fetch_probe(qcom_dpu *dpu)
 	return r;
 }
 
-static int program_qos(qcom_dpu_pipe *pipe, const struct dpu_fetch_cfg *cfg)
+static int program_qos(qcom_dpu *dpu, const struct dpu_fetch_cfg *cfg,
+		       uint32_t sspp, unsigned int xin)
 {
-	qcom_dpu *dpu = pipe->dpu;
-	unsigned int index = (unsigned int)(pipe - dpu->pipes);
 	regmap *map = dpu->fetch->vbif;
-	uint32_t sspp = dpu->variant->sspp[index], xin = cfg->xin[index];
 	uint32_t shift = (xin % 8) * 4, mask = 7U << shift;
 	int r;
 
@@ -212,8 +210,6 @@ int dpu_fetch_prepare(qcom_dpu_pipe *pipe)
 	qcom_dpu *dpu = pipe ? pipe->dpu : NULL;
 	const struct dpu_fetch_cfg *cfg;
 	unsigned int index;
-	uint32_t reg, previous, current;
-	int r;
 
 	if (!dpu || !dpu->variant)
 		return EINVAL;
@@ -225,16 +221,29 @@ int dpu_fetch_prepare(qcom_dpu_pipe *pipe)
 		return EINVAL;
 	if (!(cfg->sspp_mask & BIT(dpu->variant->sspp_id[index])))
 		return 0;
+	return dpu_fetch_source(dpu, dpu->variant->sspp[index], cfg->xin[index]);
+}
+
+int dpu_fetch_source(qcom_dpu *dpu, uint32_t base, unsigned int xin)
+{
+	const struct dpu_fetch_cfg *cfg = dpu->variant->fetch;
+	uint32_t reg, previous, current;
+	int r;
+
+	if (!dpu->fetch)
+		return dpu->fetch_required ? ENODEV : 0;
+	if (!cfg || xin >= cfg->xin_count)
+		return EINVAL;
 	r = mutex_lock(&dpu->fetch->lock);
 	if (r)
 		return r;
-	reg = dpu->variant->sspp[index] + cfg->clk_ctrl;
+	reg = base + cfg->clk_ctrl;
 	previous = dpu_read(dpu, reg);
 	dpu_write(dpu, reg, previous | cfg->clk_mask);
 	if ((dpu_read(dpu, reg) & cfg->clk_mask) != cfg->clk_mask)
 		r = EIO;
 	else
-		r = program_qos(pipe, cfg);
+		r = program_qos(dpu, cfg, base, xin);
 	current = dpu_read(dpu, reg);
 	dpu_write(dpu, reg, (current & ~cfg->clk_mask) | (previous & cfg->clk_mask));
 	if ((dpu_read(dpu, reg) & cfg->clk_mask) != (previous & cfg->clk_mask))

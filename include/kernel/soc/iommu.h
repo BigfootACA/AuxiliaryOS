@@ -21,6 +21,7 @@ typedef struct iommu_fwspec iommu_fwspec;
 #define IOMMU_WRITE      BIT(1)
 #define IOMMU_CACHE      BIT(2)
 #define IOMMU_NOEXEC     BIT(3)
+#define IOMMU_PAGE_ONLY  BIT(4)
 
 #if defined(HAVE_device)&&defined(HAVE_uint32_t)&&defined(HAVE_uint64_t)&&\
 	defined(HAVE_size_t)&&defined(HAVE_bool)
@@ -36,6 +37,11 @@ struct iommu_domain{
 	uint64_t aperture_end;
 	bool dma_direct;
 };
+
+typedef struct iommu_resv_region{
+	uint64_t iova,physical;
+	size_t size;
+}iommu_resv_region;
 
 struct iommu_ops{
 	iommu_domain*(*domain_alloc)(iommu_provider*provider,device*consumer);
@@ -54,6 +60,8 @@ struct iommu_ops{
 	void(*flush_all)(iommu_domain*domain);
 	/* Hardware only: the consumer's streams as firmware left them. */
 	int(*handoff_release)(iommu_domain*domain,device*consumer);
+	/* The caller frees the returned array. */
+	int(*get_resv_regions)(device*consumer,iommu_resv_region**regions,size_t*count);
 };
 
 struct iommu_provider{
@@ -76,9 +84,22 @@ extern int iommu_handoff_release(device*consumer);
 extern bool iommu_device_is_attached(device*consumer);
 /* The IOMMU device translating for a consumer, or NULL when it has none. */
 extern device*iommu_device_provider(device*consumer);
+extern const iommu_domain*iommu_device_domain(device*consumer);
 extern bool iommu_device_dma_direct(device*consumer);
 extern int iommu_map_device(
 	device*consumer,uint64_t iova,uint64_t paddr,size_t size,unsigned prot
+);
+struct dma_sg;
+typedef struct iommu_map_stats{
+	uint64_t map_us,flush_us;
+}iommu_map_stats;
+extern int iommu_find_iova_device(
+	device*consumer,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
+);
+/* On error, mapped reports the prefix which the caller must retire. */
+extern int iommu_map_sg_device(
+	device*consumer,uint64_t iova,const struct dma_sg*sg,unsigned count,
+	unsigned prot,size_t*mapped,iommu_map_stats*stats
 );
 extern size_t iommu_unmap_device(device*consumer,uint64_t iova,size_t size);
 extern uint64_t iommu_iova_to_phys_device(device*consumer,uint64_t iova);

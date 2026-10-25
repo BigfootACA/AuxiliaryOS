@@ -17,29 +17,47 @@
 #include<kernel/core/of.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/time/timer.h>
 #include<kernel/connections/pinctrl.h>
 #include "novatek-nt36532.h"
 
+static uint32_t nvt_timing;
+REGISTER_CMDLINE(nt36532_timing){
+	.key="nt36532_timing=",.type=cmd_cb_unsigned,
+	.target.uint32=&nvt_timing,.val_len=sizeof(nvt_timing),.max.uint32=1,
+};
+
 static int nvt_start(nvt_ts*ts){
 	const char*step;
+	uint64_t begin=nvt_timing?timer_read_tick():0,locked,identified,loaded;
 	int r;
 	if(__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))return 0;
 	CHKRET(mutex_lock(&ts->lock));
+	locked=begin?timer_read_tick():0;
 	step="chip id";
 	r=nvt_check_chip_id(ts);
 	if(!r){
 		step="cascade detection";
 		r=nvt_detect_cascade(ts);
 	}
+	identified=begin?timer_read_tick():0;
 	if(!r){
 		step="firmware download";
 		r=nvt_fw_load(ts);
 	}
+	loaded=begin?timer_read_tick():0;
 	if(!r){
 		step="firmware info";
 		r=nvt_get_fw_info(ts);
 	}
 	mutex_unlock(&ts->lock);
+	if(begin&&timer_read_freq())dev_info(&ts->dev,
+		"NT36532 start lock=%llu identify=%llu download=%llu info=%llu us r=%d",
+		(unsigned long long)((locked-begin)*1000000/timer_read_freq()),
+		(unsigned long long)((identified-locked)*1000000/timer_read_freq()),
+		(unsigned long long)((loaded-identified)*1000000/timer_read_freq()),
+		(unsigned long long)((timer_read_tick()-loaded)*1000000/timer_read_freq()),r);
 	/* The panel follower keeps the error to itself; say here why touch stays off. */
 	if(r){
 		dev_err(&ts->dev,"start failed at %s: %s",step,strerror(r));
@@ -278,6 +296,7 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	nvt_ts*ts;
 	irq_type type;
 	of_phandle_args panel;
+	uint64_t begin=nvt_timing?timer_read_tick():0,request=0,dependency=0,at;
 	int cleanup;
 	int r;
 	(void)id;
@@ -300,7 +319,10 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	if(ts->downstream&&(r=pinctrl_select_state(&ts->dev,"pmx_ts_active"))!=0&&r!=ENOENT)goto fail;
 	if((r=nvt_alloc_buffers(ts))!=0)goto fail;
 	if((r=nvt_get_firmware_names(ts))!=0)goto fail;
-	if((r=nvt_fw_request(ts))!=0)goto fail;
+	at=begin?timer_read_tick():0;
+	r=nvt_fw_request(ts);
+	request=begin?timer_read_tick()-at:0;
+	if(r)goto fail;
 	if((r=nvt_enable_supplies(ts))!=0)goto fail;
 	ts->input=(input_dev){
 		.name="Novatek NT36532 Touchscreen",
@@ -342,6 +364,7 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	irq_disable(ts->irq);
 	spi->data=ts;
 	/* Its panels are downstream display nodes, never followed: the firmware left the one in use on. */
+	at=begin?timer_read_tick():0;
 	r=ts->downstream?ENOENT:of_parse_phandle_with_fixed_args(&ts->dev.of,"panel",0,0,&panel);
 	if(!r){
 		ts->follower=(display_panel_follower){
@@ -349,19 +372,34 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 			.ops=&nvt_follower_ops,
 			.private=ts,
 		};
-		if((r=display_panel_follower_register(&ts->follower))!=0)goto fail_data;
+		r=display_panel_follower_register(&ts->follower);
+		dependency=begin?timer_read_tick()-at:0;
+		if(r)goto fail_data;
 		ts->follower_registered=true;
 	}else if(r==ENOENT||r==-FDT_ERR_NOTFOUND){
-		if((r=nvt_start(ts))!=0)goto fail_data;
+		r=nvt_start(ts);
+		dependency=begin?timer_read_tick()-at:0;
+		if(r)goto fail_data;
 	}else goto fail_data;
 	if((r=task_start(ts->irq_worker))!=0)goto fail_data;
 	ts->worker_started=true;
 	if(__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))irq_enable(ts->irq);
+	if(begin&&timer_read_freq())dev_info(&ts->dev,
+		"NT36532 probe request=%llu dependency=%llu total=%llu us panel=%u r=0",
+		(unsigned long long)(request*1000000/timer_read_freq()),
+		(unsigned long long)(dependency*1000000/timer_read_freq()),
+		(unsigned long long)((timer_read_tick()-begin)*1000000/timer_read_freq()),
+		ts->follower_registered);
 	dev_info(&ts->dev,"NT36532 SPI touchscreen, %u firmware image%s",ts->fw_count,ts->fw_count==1?"":"s");
 	return 0;
 fail_data:
 	spi->data=NULL;
 fail:
+	if(begin&&timer_read_freq())dev_info(&ts->dev,
+		"NT36532 probe request=%llu dependency=%llu total=%llu us r=%d",
+		(unsigned long long)(request*1000000/timer_read_freq()),
+		(unsigned long long)(dependency*1000000/timer_read_freq()),
+		(unsigned long long)((timer_read_tick()-begin)*1000000/timer_read_freq()),r);
 	cleanup=nvt_cleanup(ts);
 	if(cleanup){
 		spi->data=ts;

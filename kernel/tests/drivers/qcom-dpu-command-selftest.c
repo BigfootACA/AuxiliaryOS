@@ -149,7 +149,7 @@ static int finish_worker(void *arg)
 	while (!__atomic_load_n(&fixture->stop_worker, __ATOMIC_ACQUIRE)) {
 		if (pipe->frame_pending) {
 			for (unsigned int i = 0; i < ARRAY_SIZE(pipe->scanout); i++) {
-				struct qcom_dpu_scanout *slot = &pipe->scanout[i];
+				struct qcom_dpu_buffer *slot = &pipe->scanout[i].buffers[0];
 
 				if (slot->cpu && dma_is_coherent_allocation(&fixture->dev,
 									    slot->dma, slot->size))
@@ -252,8 +252,10 @@ static int command_test(struct command_fixture *fixture)
 	if (r)
 		return r;
 	memset(pixels, 0, sizeof(pixels));
-	check(pipe->scanout[0].cpu && ((uint8_t *)pipe->scanout[0].cpu)[0] == 0x6a &&
-		  dma_is_coherent_allocation(&fixture->dev, pipe->scanout[0].dma, sizeof(pixels)),
+	check(pipe->scanout[0].buffers[0].cpu &&
+		  ((uint8_t *)pipe->scanout[0].buffers[0].cpu)[0] == 0x6a &&
+		  dma_is_coherent_allocation(&fixture->dev, pipe->scanout[0].buffers[0].dma,
+					    sizeof(pixels)),
 	      "modern command scanout owns real coherent pixels after caller storage changes");
 	inject_irq(fixture, 0, BIT(30) | BIT(31), 0, 0);
 	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
@@ -283,7 +285,7 @@ static int command_test(struct command_fixture *fixture)
 	      "both fresh TOP2 completions and cleared CTLs latch the owned frame");
 	r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
 	check(r == ETIMEDOUT && pipe->stop_pending && pipe->mode_on && peer->mode_on &&
-		  dpu_read(dpu, 0x35000 + INTF_TE_ENABLE) == 1 && pipe->scanout[0].cpu,
+		  dpu_read(dpu, 0x35000 + INTF_TE_ENABLE) == 1 && pipe->scanout[0].buffers[0].cpu,
 	      "command stop timeout retains interface TE, pending state and DMA ownership");
 	acknowledge(fixture, false);
 	inject_irq(fixture, 0, BIT(30) | BIT(31), 0, 0);
@@ -304,10 +306,10 @@ static int command_test(struct command_fixture *fixture)
 	if (join_worker(fixture))
 		return EIO;
 	check(dpu_read(dpu, 0x008) == BIT(6) && dpu_read(dpu, 0x35800) == BIT(3) &&
-		  !(dpu_read(dpu, 0x36800) & BIT(2)) && pipe->scanout[0].cpu,
+		  !(dpu_read(dpu, 0x36800) & BIT(2)) && pipe->scanout[0].buffers[0].cpu,
 	      "stop masks only owned IRQs and leaves the coherent allocation for plane retirement");
 	r = dpu_plane_ops.disable_checked(&pipe->plane, &pipe->crtc);
-	check(!r && !pipe->scanout[0].cpu && pipe->active_dma == UINT64_MAX,
+	check(!r && !pipe->scanout[0].buffers[0].cpu && pipe->active_dma == UINT64_MAX,
 	      "checked plane cleanup retires the modern command allocation after stop");
 	pipe->te_source = peer->te_source = 15;
 	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);

@@ -284,6 +284,36 @@ static uint64_t smmu_iova_to_phys(iommu_domain*core,uint64_t iova){
 	return UINT64_MAX;
 }
 
+static int smmu_get_resv_regions(device*consumer,iommu_resv_region**regions,size_t*count){
+	fdt tree;
+	of_node region;
+	int parent,node,len;
+	uint64_t base,size;
+	const char*label;
+	*regions=NULL;
+	*count=0;
+	if(!of_is_compatible(&consumer->of,"qcom,smmu_sde_unsec"))return 0;
+	if(!(tree=of_node_get_fdt(&consumer->of)))return 0;
+	parent=fdt_path_offset(tree,"/reserved-memory");
+	if(parent<0)return 0;
+	fdt_for_each_subnode(node,tree,parent){
+		label=fdt_getprop(tree,node,"label",&len);
+		if(!label||len!=sizeof("cont_splash_region")||
+			memcmp(label,"cont_splash_region",len))continue;
+		region=(of_node){.fdt=consumer->of.fdt,.node=node};
+		if(!of_get_reg(&region,0,&base,&size)||!size||base%PAGE_SIZE||
+			size>SIZE_MAX-(PAGE_SIZE-1))return EINVAL;
+		if(!(*regions=zalloc(sizeof(**regions))))return ENOMEM;
+		/* Preserve the bootloader's physical scanout before switching its context. */
+		**regions=(iommu_resv_region){
+			.iova=base,.physical=base,.size=round_up(size,PAGE_SIZE),
+		};
+		*count=1;
+		return 0;
+	}
+	return 0;
+}
+
 static const iommu_ops smmu_ops={
 	.domain_alloc=smmu_domain_alloc,
 	.domain_free=smmu_domain_free,
@@ -294,6 +324,7 @@ static const iommu_ops smmu_ops={
 	.unmap=smmu_unmap,
 	.iova_to_phys=smmu_iova_to_phys,
 	.flush_all=smmu_flush_all,
+	.get_resv_regions=smmu_get_resv_regions,
 };
 
 static bool smmu_fault_irq(unsigned irq,void*arg){

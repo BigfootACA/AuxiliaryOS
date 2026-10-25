@@ -24,6 +24,24 @@ enum dpu_sspp_id{
 	DPU_SSPP_DMA1,
 	DPU_SSPP_DMA2,
 	DPU_SSPP_DMA3,
+	DPU_SSPP_DMA4,
+	DPU_SSPP_DMA5,
+};
+
+#define DPU_MAX_SOURCES 10U
+
+struct dpu_source_cfg{
+	uint32_t base;
+	uint16_t max_width;
+	uint16_t scaler,csc;
+	uint8_t id,xin;
+	bool cdp,multirect;
+};
+
+struct dpu_mixer_cfg{
+	const struct dpu_source_cfg*sources;
+	uint8_t source_count,mixer_count,stages;
+	uint16_t stage_base,stage_stride;
 };
 
 enum dpu_irq_bank {
@@ -88,6 +106,7 @@ typedef struct qcom_dpu_variant{
 	bool dsc_wide_bus;
 	const struct dpu_perf_cfg *perf;
 	const struct dpu_fetch_cfg *fetch;
+	const struct dpu_mixer_cfg*mixers;
 }qcom_dpu_variant;
 
 #endif

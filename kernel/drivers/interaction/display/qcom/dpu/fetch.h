@@ -33,6 +33,7 @@ extern int dpu_fetch_probe(qcom_dpu *dpu);
 /* A successful bind takes ownership of the regmap. */
 extern int dpu_fetch_bind(qcom_dpu *dpu, regmap *vbif);
 extern int dpu_fetch_prepare(struct qcom_dpu_pipe *pipe);
+extern int dpu_fetch_source(qcom_dpu*dpu,uint32_t base,unsigned xin);
 extern int dpu_fetch_release(qcom_dpu *dpu);
 
 #endif

@@ -5,12 +5,94 @@
  */
 
 #include"iommu-core.h"
+#include<kernel/mm/page.h>
+#include<kernel/time/timer.h>
+#include<kernel/task/task.h>
 
 static bool mapping_valid(iommu_domain*domain,uint64_t iova,size_t size){
 	uint64_t last;
 	if(!size||iova>UINT64_MAX-(size-1))return false;
 	last=iova+(size-1);
 	return iova>=domain->aperture_start&&last<=domain->aperture_end;
+}
+
+int iommu_find_iova_device(
+	device*consumer,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
+){
+	iommu_attachment**items;
+	size_t count;
+	uint64_t start,end,at,next;
+	int r;
+
+	if(!consumer||!iova||!size||size%PAGE_SIZE)return EINVAL;
+	if((r=iommu_attachment_snapshot_get(consumer,&items,&count)))return r;
+	if(count!=1||items[0]->domain->dma_direct||!items[0]->provider->ops->iova_to_phys){
+		r=ENOTSUP;
+		goto out;
+	}
+	start=MAX(MAX(minimum,(uint64_t)PAGE_SIZE),items[0]->domain->aperture_start);
+	end=MIN(limit,items[0]->domain->aperture_end);
+	if(start>UINT64_MAX-(PAGE_SIZE-1)){r=ENOSPC;goto out;}
+	start=round_up(start,PAGE_SIZE);
+retry:
+	if(start>end||size-1>end-start){r=ENOSPC;goto out;}
+	if((r=iommu_reserved_iova_next(items[0]->domain,start,size,&next)))goto out;
+	if(next!=start){
+		if(next>UINT64_MAX-(PAGE_SIZE-1)){r=ENOSPC;goto out;}
+		start=round_up(next,PAGE_SIZE);
+		goto retry;
+	}
+	for(at=start;at-start<size;at+=PAGE_SIZE){
+		if(!(((at-start)/PAGE_SIZE)&63U))task_yield_if_safe();
+		if(items[0]->provider->ops->iova_to_phys(items[0]->domain,at)==UINT64_MAX)continue;
+		if(at>UINT64_MAX-PAGE_SIZE){r=ENOSPC;goto out;}
+		start=at+PAGE_SIZE;
+		goto retry;
+	}
+	*iova=start;
+	r=0;
+out:
+	iommu_attachment_snapshot_put(items,count);
+	return r;
+}
+
+int iommu_map_sg_device(
+	device*consumer,uint64_t iova,const struct dma_sg*sg,unsigned count,
+	unsigned prot,size_t*mapped,iommu_map_stats*stats
+){
+	iommu_attachment**items;
+	size_t n,total=0;
+	uint64_t start,end,frequency=stats?timer_read_freq():0;
+	int r;
+
+	if(stats)*stats=(iommu_map_stats){0};
+	if(!mapped)return EINVAL;
+	*mapped=0;
+	if(!consumer||!sg||!count||iova%PAGE_SIZE||!(prot&(IOMMU_READ|IOMMU_WRITE)))return EINVAL;
+	for(unsigned i=0;i<count;i++){
+		if(!sg[i].len||sg[i].len%PAGE_SIZE||sg[i].addr%PAGE_SIZE||
+			sg[i].addr>UINT64_MAX-(sg[i].len-1)||sg[i].len>SIZE_MAX-total)return EINVAL;
+		total+=sg[i].len;
+	}
+	if((r=iommu_attachment_snapshot_get(consumer,&items,&n)))return r;
+	if(n!=1||items[0]->domain->dma_direct){r=ENOTSUP;goto out;}
+	if(!mapping_valid(items[0]->domain,iova,total)){r=ERANGE;goto out;}
+	start=stats?timer_read_tick():0;
+	for(unsigned i=0;i<count;i++){
+		r=items[0]->provider->ops->map(
+			items[0]->domain,iova+*mapped,sg[i].addr,sg[i].len,prot
+		);
+		if(r)break;
+		*mapped+=sg[i].len;
+	}
+	end=stats?timer_read_tick():0;
+	if(stats&&frequency)stats->map_us=(end-start)*1000000/frequency;
+	if(*mapped&&items[0]->provider->ops->flush_all)
+		items[0]->provider->ops->flush_all(items[0]->domain);
+	if(stats&&frequency)stats->flush_us=(timer_read_tick()-end)*1000000/frequency;
+out:
+	iommu_attachment_snapshot_put(items,n);
+	return r;
 }
 
 int iommu_map_device(device*consumer,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
@@ -34,12 +116,13 @@ int iommu_map_device(device*consumer,uint64_t iova,uint64_t paddr,size_t size,un
 			r=ERANGE;
 			goto rollback;
 		}
+		/* Streaming aliases retire at page granularity. */
 		r=attachment->provider->ops->map(
 			attachment->domain,
 			iova,
 			paddr,
 			size,
-			prot
+			prot|IOMMU_PAGE_ONLY
 		);
 		if(r)goto rollback;
 		if(attachment->provider->ops->flush_all)

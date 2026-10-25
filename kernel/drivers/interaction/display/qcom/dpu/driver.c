@@ -5,7 +5,124 @@
 #include"internal.h"
 #include"catalog/catalog.h"
 #include<stdlib.h>
+#include<kernel/core/cmdline.h>
 #include <kernel/soc/iommu.h>
+
+static uint32_t requested_layers;
+uint32_t dpu_commit_timing;
+REGISTER_CMDLINE(qcom_dpu_timing){
+	.key="qcom_dpu_timing=",.type=cmd_cb_unsigned,
+	.target.uint32=&dpu_commit_timing,.val_len=sizeof(dpu_commit_timing),
+	.max.uint32=1,
+};
+
+REGISTER_CMDLINE(qcom_dpu_max_layers){
+	.key="qcom_dpu_max_layers=",.type=cmd_cb_unsigned,
+	.target.uint32=&requested_layers,.val_len=sizeof(requested_layers),
+	.min.uint32=1,.max.uint32=DPU_MAX_SOURCES,
+};
+
+struct dpu_dma_context {
+	qcom_dpu *owner;
+};
+
+static int dpu_context_probe(device *dev)
+{
+	if (!iommu_device_is_attached(dev))
+		return ENODEV;
+	return dma_set_mask_and_coherent(dev, UINT32_MAX);
+}
+
+static int dpu_context_remove(device *dev)
+{
+	struct dpu_dma_context *context = dev->data;
+
+	return context->owner ? EBUSY : 0;
+}
+
+static const of_match dpu_context_match[] = {
+	OF_MATCH("qcom,smmu_sde_unsec", NULL),
+	{},
+};
+
+static driver dpu_context_driver = {
+	.id = "qcom-display-iommu", .name = "Qualcomm display DMA context",
+	.type = DRIVER_GENERIC, .data_size = sizeof(struct dpu_dma_context),
+	.of = (of_match *)dpu_context_match,
+	.probe = dpu_context_probe, .remove = dpu_context_remove,
+};
+
+REGISTER_DRIVER(dpu_context_driver);
+
+static int dpu_context_owner(qcom_dpu *dpu, device *mdss, device **owner)
+{
+	fdt tree;
+	device *dev;
+	struct dpu_dma_context *context;
+	uintn_t flags;
+	int node, selected = -1, r;
+
+	if (!mdss || !of_is_compatible(&mdss->of, "qcom,sde-kms"))
+		return 0;
+	tree = of_node_get_fdt(&mdss->of);
+	if (!tree)
+		return 0;
+	for (node = fdt_node_offset_by_compatible(tree, -1, "qcom,smmu_sde_unsec"); node >= 0;
+	     node = fdt_node_offset_by_compatible(tree, node, "qcom,smmu_sde_unsec")) {
+		if (!fdt_is_enabled(tree, node))
+			continue;
+		if (selected >= 0)
+			return EINVAL;
+		selected = node;
+	}
+	if (selected < 0)
+		return 0;
+	dev = device_find_by_node(tree, selected);
+	if (!dev || dev->driver != &dpu_context_driver)
+		return EPROBE_DEFER;
+	r = driver_call_probe(dev);
+	if (r == EALREADY)
+		r = 0;
+	if (r)
+		return r;
+	flags = spinlock_lock_irqsave(&dev->lock);
+	context = dev->data;
+	if (dev->status != DEVICE_STARTED || dev->unregistering ||
+	    (context->owner && context->owner != dpu))
+		r = EBUSY;
+	else {
+		context->owner = dpu;
+		*owner = dev;
+	}
+	spinlock_unlock_irqrestore(&dev->lock, flags);
+	return r;
+}
+
+int dpu_unconfigure_dma(qcom_dpu *dpu)
+{
+	device *owner;
+
+	if (!dpu)
+		return EINVAL;
+	if (dpu->dma_handoff_registered)
+		return EBUSY;
+	for (unsigned int i = 0; i < ARRAY_SIZE(dpu->pipes); i++)
+		if (dpu->pipes[i].mode_on || dpu->pipes[i].frame_pending ||
+		    dpu->pipes[i].staged_valid || dpu->pipes[i].scanout_cleanup_pending ||
+		    dpu_scanout_present(&dpu->pipes[i]))
+			return EBUSY;
+	owner = dpu->dma_dev;
+	if (owner && owner->driver == &dpu_context_driver) {
+		struct dpu_dma_context *context = owner->data;
+		uintn_t flags = spinlock_lock_irqsave(&owner->lock);
+
+		if (context->owner == dpu)
+			context->owner = NULL;
+		spinlock_unlock_irqrestore(&owner->lock, flags);
+	}
+	dpu->dma_dev = NULL;
+	return 0;
+}
 
 int dpu_configure_dma(qcom_dpu *dpu, device *mdss_dev)
 {
@@ -14,12 +131,24 @@ int dpu_configure_dma(qcom_dpu *dpu, device *mdss_dev)
 
 	if (!dpu || !dpu->dev)
 		return EINVAL;
+	if (dpu->dma_dev && (r = dpu_unconfigure_dma(dpu)))
+		return r;
 	owner = dpu->dev;
 	if (!iommu_device_is_attached(owner) && iommu_device_is_attached(mdss_dev))
 		owner = mdss_dev;
+	if (!iommu_device_is_attached(owner)) {
+		r = dpu_context_owner(dpu, mdss_dev, &owner);
+		if (r)
+			return r;
+	}
+	dpu->dma_dev = owner;
 	r = dma_set_mask_and_coherent(owner, UINT32_MAX);
-	if (!r)
-		dpu->dma_dev = owner;
+	if (r)
+		(void)dpu_unconfigure_dma(dpu);
+	else
+		dev_info(dpu->dev, "DPU DMA owner %s (%s)", owner->id,
+			 iommu_device_is_attached(owner) && !iommu_device_dma_direct(owner) ?
+			 "translated" : "direct");
 	return r;
 }
 
@@ -30,6 +159,8 @@ static qcom_dpu *dpu_from_dma_owner(device *dev)
 
 	if (dev->driver && !strcmp(dev->driver->id, "qcom-mdss"))
 		dpu = qcom_dpu_from_mdss(dev->data);
+	else if (dev->driver == &dpu_context_driver)
+		dpu = ((struct dpu_dma_context *)dev->data)->owner;
 	return dpu && dpu->dma_handoff_registered && dpu->handoff.dev == dev ? dpu : NULL;
 }
 
@@ -60,7 +191,7 @@ int qcom_dpu_bind_output(
 			spinlock_unlock_irqrestore(&pipeline->lock,flags);
 			return EBUSY;
 		}
-		if(!selected&&!dpu->pipes[i].bound)selected=&dpu->pipes[i];
+		if(!selected&&!dpu->pipes[i].bound&&dpu_source_available(dpu,i))selected=&dpu->pipes[i];
 	}
 	if(!selected){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
@@ -103,7 +234,7 @@ int qcom_dpu_bind_output_topology(
 			spinlock_unlock_irqrestore(&pipeline->lock,flags);
 			return EBUSY;
 		}
-		if(candidate->bound)continue;
+		if(candidate->bound||!dpu_source_available(dpu,i))continue;
 		if(!primary)primary=candidate;
 		else if(!secondary)secondary=candidate;
 	}
@@ -154,7 +285,7 @@ int qcom_dpu_bind_bonded_output(
 			spinlock_unlock_irqrestore(&pipeline->lock,flags);
 			return EBUSY;
 		}
-		if(candidate->bound)continue;
+		if(candidate->bound||!dpu_source_available(dpu,i))continue;
 		if(!primary)primary=candidate;
 		else if(!secondary)secondary=candidate;
 	}
@@ -461,7 +592,7 @@ int qcom_dpu_unbind_output(qcom_dpu*dpu,device*dev,display_encoder*encoder){
 	}
 	if (pipe->mode_on || pipe->frame_pending || pipe->staged_valid || dpu_perf_busy(pipe) ||
 	    pipe->scanout_cleanup_pending ||
-	    pipe->scanout[0].cpu || pipe->scanout[1].cpu ||
+	    dpu_scanout_present(pipe) ||
 	    (pipe->split_peer && pipe->split_peer->mode_on)) {
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		return EBUSY;
@@ -547,9 +678,6 @@ static int dpu_release(qcom_dpu*dpu){
 			if (r)
 				return r;
 		}
-		if (!pipe->scanout[0].cpu && !pipe->scanout[1].cpu &&
-		    !pipe->scanout_cleanup_pending)
-			continue;
 		r = dpu_scanout_release(pipe);
 		if (r)
 			return r;
@@ -591,6 +719,9 @@ static int dpu_release(qcom_dpu*dpu){
 	dpu->clocks_on=false;
 	for(unsigned i=0;i<dpu->clock_count;i++)clk_put(dpu->clocks[i]);
 	dpu->clock_count=0;
+	r = dpu_unconfigure_dma(dpu);
+	if (r)
+		return r;
 	qcom_mdss_unregister_dpu(dpu->mdss,dpu);
 	return 0;
 }
@@ -626,9 +757,10 @@ static int dpu_start(
 			.name=dpu_plane_names[i],
 			.ops=&dpu_plane_ops,
 			.type=DISPLAY_PLANE_PRIMARY,
-			.max_layers=1,
+			.max_layers=variant->mixers?MIN(variant->mixers->source_count,variant->mixers->stages):1,
 			.private=pipe,
 		};
+		if(requested_layers)pipe->plane.max_layers=MIN(pipe->plane.max_layers,requested_layers);
 		pipe->crtc=(display_crtc){
 			.dev=dev,
 			.name=dpu_crtc_names[i],

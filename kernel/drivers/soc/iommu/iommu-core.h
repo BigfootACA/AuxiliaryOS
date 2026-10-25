@@ -40,5 +40,6 @@ struct iommu_attachment{
 
 extern int iommu_attachment_snapshot_get(device*consumer,iommu_attachment***out,size_t*out_count);
 extern void iommu_attachment_snapshot_put(iommu_attachment**items,size_t count);
+extern int iommu_reserved_iova_next(iommu_domain*domain,uint64_t start,size_t size,uint64_t*next);
 
 #endif

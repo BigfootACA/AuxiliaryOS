@@ -92,6 +92,50 @@ destroy:
 }
 
 
+static int arm_smmu_block_selftest(void)
+{
+	arm_lpae_pgtable table;
+	device dev = { 0 };
+	const unsigned int prot = IOMMU_READ | IOMMU_WRITE | IOMMU_NOEXEC;
+	const size_t large = BIT(30), block = BIT(21);
+	int r = arm_lpae_pgtable_init(&table, &dev, 32, UINT64_C(0x0000ffffffffffff));
+
+	if (r)
+		return r;
+	r = arm_lpae_map(&table, large, 2 * large, large, prot);
+	if (!r)
+		r = arm_lpae_map(&table, block, 0x20000000, block, prot);
+	if (r)
+		goto destroy;
+	if ((table.root->entries[1] & 3) != ARM_LPAE_VALID ||
+	    arm_lpae_iova_to_phys(&table, large + 12345) != 2 * large + 12345 ||
+	    arm_lpae_iova_to_phys(&table, block + 12345) != 0x20000000 + 12345 ||
+	    arm_lpae_unmap(&table, block + PAGE_SIZE, PAGE_SIZE) ||
+	    arm_lpae_iova_to_phys(&table, block + PAGE_SIZE) != 0x20000000 + PAGE_SIZE ||
+	    arm_lpae_map(&table, block - PAGE_SIZE, 0x11ff000, 2 * PAGE_SIZE, prot) != EEXIST ||
+	    arm_lpae_iova_to_phys(&table, block - PAGE_SIZE) != UINT64_MAX ||
+	    arm_lpae_unmap(&table, large, large) != large ||
+	    arm_lpae_unmap(&table, block, block) != block) {
+		r = EIO;
+		goto destroy;
+	}
+	r = arm_lpae_map(&table, 2 * block, 0x30000000, PAGE_SIZE, prot);
+	if (r)
+		goto destroy;
+	if (arm_lpae_unmap(&table, 2 * block, PAGE_SIZE) != PAGE_SIZE ||
+	    arm_lpae_map(&table, 0, 0x10000000, 3 * block, prot) ||
+	    arm_lpae_iova_to_phys(&table, 2 * block + 123) != 0x10000000 + 2 * block + 123 ||
+	    arm_lpae_unmap(&table, 0, 3 * block) != 3 * block ||
+	    arm_lpae_map(&table, 0, 0x10000000, block, prot | IOMMU_PAGE_ONLY) ||
+	    arm_lpae_unmap(&table, 0, PAGE_SIZE) != PAGE_SIZE ||
+	    arm_lpae_iova_to_phys(&table, PAGE_SIZE) != 0x10000000 + PAGE_SIZE ||
+	    arm_lpae_unmap(&table, PAGE_SIZE, block - PAGE_SIZE) != block - PAGE_SIZE)
+		r = EIO;
+destroy:
+	arm_lpae_pgtable_destroy(&table);
+	return r;
+}
+
 static int arm_smmu_selftest(void){
 	unsigned passed=0,failed=0;
 	const arm_smmu_profile qcom = {.qcom = true};
@@ -151,6 +195,7 @@ static int arm_smmu_selftest(void){
 		free(registers);
 	}
 	check(arm_smmu_pgtable_selftest()==0,"stage-1 DMA permissions and nonidentity RAM translations");
+	check(arm_smmu_block_selftest()==0,"large leaves, rollback and page-table reuse");
 	log_info("=== ARM SMMU self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;

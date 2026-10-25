@@ -15,6 +15,7 @@
 #include <kernel/soc/dma.h>
 #include <kernel/soc/iommu.h>
 #include <kernel/tests/selftest.h>
+#include <kernel/task/task-api.h>
 
 #define COHERENT_TEST_PAGES 16U
 #define COHERENT_CACHE_SEEDS 128U
@@ -35,6 +36,7 @@ struct coherent_domain {
 
 struct coherent_test {
 	struct coherent_test *next, *peer;
+	struct dma_race *racer;
 	uint64_t storage[512];
 	fdt tree;
 	device *provider_dev, *consumer_dev;
@@ -49,6 +51,8 @@ struct coherent_test {
 	int provider_node, consumer_node;
 	bool reenter, reentered, alias_live, duplicate_live, nested_live, deny_unmap, uncached;
 	bool failed_cleanup_reentry;
+	bool scattered;
+	bool race;
 };
 
 struct coherent_private {
@@ -178,7 +182,8 @@ static size_t coherent_unmap(iommu_domain *core, uint64_t iova, size_t size)
 	test->unmaps++;
 	if (test->unmaps <= ARRAY_SIZE(test->unmap_trace))
 		test->unmap_trace[test->unmaps - 1] = iova;
-	if (!coherent_check(test, size == PAGE_SIZE, "checked free retires one exact page"))
+	if (!coherent_check(test, size && !(size % PAGE_SIZE),
+			    "checked free retires an exact page range"))
 		return 0;
 	if (test->reenter && !test->reentered) {
 		test->reentered = true;
@@ -192,12 +197,29 @@ static size_t coherent_unmap(iommu_domain *core, uint64_t iova, size_t size)
 	if (test->failed_cleanup_reentry)
 		coherent_check(test, dma_cleanup_failed_coherent(test->consumer_dev) == EBUSY,
 			       "failed-allocation provider reentry keeps the reserved record");
+	if (test->scattered) {
+		size_t limit = test->deny_unmap || test->unmaps == test->fail_unmap_at ?
+			       test->short_result : size;
+
+		for (size_t offset = 0; offset < limit; offset += PAGE_SIZE) {
+			unsigned int i;
+
+			for (i = 0; i < COHERENT_TEST_PAGES; i++)
+				if (domain->pages[i].mapped &&
+				    domain->pages[i].iova == iova + offset)
+					break;
+			if (i == COHERENT_TEST_PAGES)
+				return offset;
+			domain->pages[i].mapped = false;
+		}
+		return limit;
+	}
 	if (test->deny_unmap || test->unmaps == test->fail_unmap_at)
 		return test->short_result;
 	for (unsigned int i = 0; i < COHERENT_TEST_PAGES; i++)
 		if (domain->pages[i].mapped && domain->pages[i].iova == iova) {
 			domain->pages[i].mapped = false;
-			return size;
+			return PAGE_SIZE;
 		}
 	return 0;
 }
@@ -305,6 +327,22 @@ static int coherent_fixture(struct coherent_test *test)
 			test->peer ? sizeof(spec) : 2 * sizeof(*spec)) ||
 	    (!test->uncached && fdt_setprop(test->tree, node, "dma-coherent", NULL, 0)))
 		return EINVAL;
+	if (test->scattered) {
+		fdt32_t reserved[] = { cpu_to_fdt32(2), 0, cpu_to_fdt32(0x60000) };
+		int region, parent;
+
+		if (fdt_setprop_u32(test->tree, node, "phandle", 2) ||
+		    fdt_setprop_u32(test->tree, node, "memory-region", 3))
+			return EINVAL;
+		parent = fdt_add_subnode(test->tree, 0, "reserved-memory");
+		if (parent < 0 || fdt_setprop_u32(test->tree, parent, "#address-cells", 1) ||
+		    fdt_setprop_u32(test->tree, parent, "#size-cells", 1))
+			return EINVAL;
+		region = fdt_add_subnode(test->tree, parent, "dma-window");
+		if (region < 0 || fdt_setprop_u32(test->tree, region, "phandle", 3) ||
+		    fdt_setprop(test->tree, region, "iommu-addresses", reserved, sizeof(reserved)))
+			return EINVAL;
+	}
 	test->provider_node = fdt_path_offset(test->tree, "/provider");
 	test->consumer_node = fdt_path_offset(test->tree, "/consumer");
 	r = coherent_start_provider(test);
@@ -395,6 +433,135 @@ out:
 	return r;
 }
 
+struct dma_race {
+	device dev;
+	void *cpu;
+	bool stop;
+	unsigned int loops;
+	int error;
+};
+
+static int unrelated_mapper(void *arg)
+{
+	struct dma_race *race = arg;
+
+	while (!__atomic_load_n(&race->stop, __ATOMIC_ACQUIRE)) {
+		dma_addr_t dma = dma_map_single(&race->dev, race->cpu, PAGE_SIZE, DMA_TO_DEVICE);
+
+		if (dma == UINT64_MAX) {
+			race->error = errno ?: EIO;
+			break;
+		}
+		dma_unmap_single(&race->dev, dma, PAGE_SIZE, DMA_TO_DEVICE);
+		race->loops++;
+		task_msleep(1);
+	}
+	return 0;
+}
+
+static int noncontiguous_race(struct coherent_test *test)
+{
+	struct dma_race *race;
+	task *worker;
+	int r = 0, joined, status;
+
+	race = zalloc(sizeof(*race));
+	if (!race)
+		return ENOMEM;
+	test->racer = race;
+	race->cpu = malloc(PAGE_SIZE);
+	if (!race->cpu) {
+		free(race);
+		test->racer = NULL;
+		return ENOMEM;
+	}
+	worker = task_create_kernel_ex("dma-unrelated-map", unrelated_mapper, race,
+				       TASK_PRIORITY_DEFAULT, false);
+	if (!worker) {
+		free(race->cpu);
+		free(race);
+		test->racer = NULL;
+		return ENOMEM;
+	}
+	r = task_start(worker);
+	if (r) {
+		task_free(worker);
+		free(race->cpu);
+		free(race);
+		test->racer = NULL;
+		return r;
+	}
+	for (unsigned int i = 0; i < 32; i++) {
+		test->cpu = dma_alloc_noncontiguous(test->consumer_dev, test->size, &test->dma);
+		if (!test->cpu) {
+			r = errno ?: ENOMEM;
+			break;
+		}
+		task_msleep(1);
+		r = dma_free_coherent_checked(test->consumer_dev, test->size, test->cpu, test->dma);
+		if (r)
+			break;
+		test->cpu = NULL;
+	}
+	__atomic_store_n(&race->stop, true, __ATOMIC_RELEASE);
+	joined = task_join(worker, &status);
+	if (joined)
+		return joined;
+	if (!coherent_check(test, !r && !status && !race->error && race->loops,
+			    "unrelated DMA mapping remains valid during retirement"))
+		r = EIO;
+	free(race->cpu);
+	free(race);
+	test->racer = NULL;
+	return r;
+}
+
+static int noncontiguous_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	unsigned int before;
+	int r = EIO;
+
+	test->size = 3 * PAGE_SIZE;
+	require(test, !dma_set_mask_and_coherent(dev, 0xfffff), "accept a small IOVA aperture");
+	test->cpu = dma_alloc_noncontiguous(dev, test->size, &test->dma);
+	require(test, test->cpu && test->dma >= 0x60000 &&
+		      test->dma + test->size - 1 <= 0xfffff,
+		"scattered backing uses a contiguous IOVA beyond the reserved firmware window");
+	for (size_t i = 0; i < test->size; i += PAGE_SIZE)
+		require(test, iommu_iova_to_phys_device(dev, test->dma + i) ==
+			      mm_virt_to_phys((uintn_t)test->cpu + i) &&
+			      mm_virt_to_phys((uintn_t)test->cpu + i) > dev->coherent_dma_mask,
+			"every IOVA page translates to the owned backing above the DMA mask");
+	test->alias = dma_map_single(dev, (uint8_t *)test->cpu + PAGE_SIZE / 2,
+				     PAGE_SIZE, DMA_BIDIRECTIONAL);
+	test->alias_live = test->alias != UINT64_MAX;
+	require(test, test->alias == test->dma + PAGE_SIZE / 2 &&
+		      dma_free_coherent_checked(dev, test->size, test->cpu, test->dma) == EBUSY,
+		"an alias spanning backing pages pins the entire translated allocation");
+	dma_unmap_single(dev, test->alias, PAGE_SIZE, DMA_BIDIRECTIONAL);
+	test->alias_live = false;
+	test->fail_unmap_at = test->unmaps + 1;
+	test->short_result = PAGE_SIZE;
+	test->reenter = true;
+	require(test, dma_free_coherent_checked(dev, test->size, test->cpu, test->dma) == EIO &&
+		      iommu_iova_to_phys_device(dev, test->dma) == UINT64_MAX &&
+		      iommu_iova_to_phys_device(dev, test->dma + PAGE_SIZE) != UINT64_MAX &&
+		      dma_is_coherent_allocation(dev, test->dma, test->size) &&
+		      iommu_detach_device(dev) == EBUSY,
+		"partial unmap retains pages and blocks domain retirement");
+	before = test->unmaps;
+	require(test, !dma_free_coherent_checked(dev, test->size, test->cpu, test->dma),
+		"checked retry finishes retirement of scattered backing");
+	test->cpu = NULL;
+	require(test, test->unmap_trace[before] == test->dma + PAGE_SIZE &&
+		      !dma_device_has_mappings(dev),
+		"retirement resumes after the confirmed prefix and releases all reservations");
+	r = test->race ? noncontiguous_race(test) : 0;
+out:
+	return r;
+}
+
 static int coherent_run(unsigned int mode)
 {
 	struct coherent_test *test = zalloc(sizeof(*test));
@@ -406,7 +573,9 @@ static int coherent_run(unsigned int mode)
 		return ENOMEM;
 	test->next = coherent_tests;
 	coherent_tests = test;
-	test->uncached = mode == 6;
+	test->uncached = mode == 6 || mode == 8;
+	test->scattered = mode >= 7;
+	test->race = mode == 9;
 	if (mode == 5) {
 		test->peer = zalloc(sizeof(*test->peer));
 		if (!test->peer)
@@ -421,6 +590,10 @@ static int coherent_run(unsigned int mode)
 		iommu_device_is_attached(dev) && test->attaches == 1 && test->allocs == 1,
 		"actual generic lifecycle attached one positive-count RAM domain");
 	require(test, !dma_set_mask_and_coherent(dev, UINT64_MAX), "consumer DMA masks accepted");
+	if (test->scattered) {
+		r = noncontiguous_case(test);
+		goto out;
+	}
 	if (mode == 6) {
 		r = coherent_cache_aliases(test);
 		goto out;
@@ -607,7 +780,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode < 7; mode++) {
+	for (unsigned int mode = 0; mode < 10; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

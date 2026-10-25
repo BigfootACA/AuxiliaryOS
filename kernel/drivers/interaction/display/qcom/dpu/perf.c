@@ -192,8 +192,70 @@ int dpu_perf_retire_firmware(qcom_dpu *dpu)
 	return qcom_mdss_retire_firmware(dpu->mdss, owned, ARRAY_SIZE(owned));
 }
 
-int dpu_perf_prepare(qcom_dpu_pipe *pipe, const display_timing *mode,
-		     const display_layer_view *layer)
+int dpu_perf_check_layers(qcom_dpu_pipe *pipe, const display_timing *mode,
+			 const display_layer_view *layers, size_t count,
+			 struct dpu_perf_demand *demand)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	struct qcom_dpu_perf *perf = dpu->perf;
+	uint64_t total = 0;
+	unsigned int index = (unsigned int)(pipe - dpu->pipes);
+	int r;
+
+	r = dpu_perf_check(pipe, mode, NULL, demand);
+	if (r || !perf)
+		return r;
+	for (size_t i = 0; i < count; i++) {
+		struct dpu_perf_demand layer;
+		display_layer_view clipped = layers[i];
+
+		if (!clipped.info.state.visible || !clipped.info.state.opacity)
+			continue;
+		if (clipped.info.width > UINT32_MAX || clipped.info.height > UINT32_MAX)
+			return ENOTSUP;
+		int64_t x = clipped.info.state.x, y = clipped.info.state.y;
+		if (x >= mode->hdisplay || y >= mode->vdisplay ||
+		    x <= -(int64_t)clipped.info.width || y <= -(int64_t)clipped.info.height)
+			continue;
+		int64_t right = MIN(x + (int64_t)clipped.info.width, mode->hdisplay);
+		int64_t bottom = MIN(y + (int64_t)clipped.info.height, mode->vdisplay);
+
+		x = MAX(x, 0), y = MAX(y, 0);
+		if (right <= x || bottom <= y)
+			continue;
+		clipped.info.width = right - x;
+		clipped.info.height = bottom - y;
+		r = dpu_perf_check(pipe, mode, &clipped, &layer);
+		if (r)
+			return r;
+		if (layer.bytes_per_second > UINT64_MAX - demand->bytes_per_second)
+			return EOVERFLOW;
+		demand->bytes_per_second += layer.bytes_per_second;
+		demand->core_hz = MAX(demand->core_hz, layer.core_hz);
+		demand->full_core_hz = MAX(demand->full_core_hz, layer.full_core_hz);
+	}
+	if (index >= dpu->variant->pipe_count || pipe->split_owner)
+		return EINVAL;
+	(void)mutex_lock_uninterruptible(&perf->lock);
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+		uint64_t bandwidth = perf->pipes[i].held.bytes_per_second;
+
+		if (i == index)
+			bandwidth = MAX(bandwidth, demand->bytes_per_second);
+		if (bandwidth > UINT64_MAX - total) {
+			r = EOVERFLOW;
+			break;
+		}
+		total += bandwidth;
+	}
+	if (!r && divide_up(total, 1000) > dpu->variant->perf->max_bandwidth_kbps)
+		r = ERANGE;
+	mutex_unlock(&perf->lock);
+	return r;
+}
+
+int dpu_perf_prepare_layers(qcom_dpu_pipe *pipe, const display_timing *mode,
+			   const display_layer_view *layers, size_t count)
 {
 	qcom_dpu *dpu = pipe->dpu;
 	struct qcom_dpu_perf *perf = dpu->perf;
@@ -201,13 +263,10 @@ int dpu_perf_prepare(qcom_dpu_pipe *pipe, const display_timing *mode,
 	struct dpu_perf_owner *owner;
 	uint64_t total = 0, rate;
 	unsigned int index = (unsigned int)(pipe - dpu->pipes);
-	int r;
+	int r = dpu_perf_check_layers(pipe, mode, layers, count, &demand);
 
-	r = dpu_perf_check(pipe, mode, layer, &demand);
 	if (r || !perf)
 		return r;
-	if (index >= dpu->variant->pipe_count || pipe->split_owner)
-		return EINVAL;
 	(void)mutex_lock_uninterruptible(&perf->lock);
 	if (perf->retiring) {
 		r = EBUSY;
@@ -246,6 +305,12 @@ int dpu_perf_prepare(qcom_dpu_pipe *pipe, const display_timing *mode,
 out:
 	mutex_unlock(&perf->lock);
 	return r;
+}
+
+int dpu_perf_prepare(qcom_dpu_pipe *pipe, const display_timing *mode,
+		     const display_layer_view *layer)
+{
+	return dpu_perf_prepare_layers(pipe, mode, layer, layer ? 1 : 0);
 }
 
 int dpu_perf_stop(qcom_dpu_pipe *pipe)

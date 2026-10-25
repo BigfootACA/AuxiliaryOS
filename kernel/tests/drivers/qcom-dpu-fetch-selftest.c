@@ -343,13 +343,14 @@ static int failure_tests(struct fetch_fixture *f)
 	r = dpu_plane_ops.commit(&pipe->plane, &pipe->crtc, &mode, &layer, 1);
 	check(r == EREMOTEIO && !pipe->staged_valid && !pipe->frame_pending &&
 	      !dpu_read(dpu, f->variant.sspp[0] + SSPP_SRC0_ADDR) &&
-	      pipe->scanout[0].cpu && !dpu_read(dpu, f->variant.ctl[0] + CTL_START),
+	      pipe->scanout[0].buffers[0].cpu && !dpu_read(dpu, f->variant.ctl[0] + CTL_START),
 	      "a failed real plane commit retains staged storage without arming DMA or a flush");
 	r = dpu_plane_ops.commit(&pipe->plane, &pipe->crtc, &mode, &layer, 1);
 	memset(f->source, 0x9c, sizeof(f->source));
 	check(!r && pipe->staged_valid && qos_matches(f, 0) && remap_matches(f, 1) &&
-	      dpu_read(dpu, f->variant.sspp[0] + SSPP_SRC0_ADDR) == pipe->scanout[0].dma &&
-	      ((uint8_t *)pipe->scanout[0].cpu)[0] == 0x5a,
+	      dpu_read(dpu, f->variant.sspp[0] + SSPP_SRC0_ADDR) ==
+		      pipe->scanout[0].buffers[0].dma &&
+	      ((uint8_t *)pipe->scanout[0].buffers[0].cpu)[0] == 0x5a,
 	      "real commit retry uses owned coherent pixels after the caller changes its source");
 	check(f->vbif[0xb0 / 4] == UINT32_C(0x88888888) &&
 	      f->vbif[0x200 / 4] == UINT32_C(0x88888888) &&

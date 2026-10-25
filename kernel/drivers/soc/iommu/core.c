@@ -197,6 +197,18 @@ int iommu_handoff_release(device*consumer){
 	return r;
 }
 
+const iommu_domain*iommu_device_domain(device*consumer){
+	const iommu_domain*domain=NULL;
+	uintn_t flags=spinlock_lock_irqsave(&iommu_lock);
+
+	for(iommu_attachment*a=iommu_attachments;a;a=a->next)if(a->consumer==consumer){
+		if(a->detaching||(domain&&domain!=a->domain)){domain=NULL;break;}
+		domain=a->domain;
+	}
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return domain;
+}
+
 bool iommu_device_dma_direct(device*consumer){
 	iommu_attachment*attachment;
 	uintn_t flags;
@@ -302,7 +314,7 @@ static uint64_t read_cells(const fdt32_t*cells,int count){
  * direct mapping, such as the scanout the firmware left running. It has to
  * be in the page table before the stream is switched to the domain.
  */
-static int map_direct_regions(device*consumer,iommu_provider*provider,iommu_domain*domain){
+static int map_of_direct_regions(device*consumer,iommu_provider*provider,iommu_domain*domain){
 	of_phandle_args args;
 	uint32_t self;
 	fdt tree;
@@ -345,6 +357,93 @@ static int map_direct_regions(device*consumer,iommu_provider*provider,iommu_doma
 		}
 	}
 	return 0;
+}
+
+static int map_direct_regions(device*consumer,iommu_provider*provider,iommu_domain*domain){
+	iommu_resv_region*regions=NULL;
+	size_t count=0;
+	int r=map_of_direct_regions(consumer,provider,domain);
+
+	if(r||domain->dma_direct||!provider->ops->get_resv_regions)return r;
+	r=provider->ops->get_resv_regions(consumer,&regions,&count);
+	for(size_t i=0;!r&&i<count;i++){
+		iommu_resv_region*p=&regions[i];
+
+		if(!p->size||p->size%PAGE_SIZE||p->iova%PAGE_SIZE||p->physical%PAGE_SIZE||
+			p->iova<domain->aperture_start||p->iova>domain->aperture_end||
+			p->size-1>domain->aperture_end-p->iova||p->physical>UINT64_MAX-(p->size-1)){
+			r=EINVAL;
+			break;
+		}
+		r=provider->ops->map(domain,p->iova,p->physical,p->size,IOMMU_READ|IOMMU_WRITE);
+		if(r==EEXIST&&provider->ops->iova_to_phys){
+			r=0;
+			for(size_t off=0;off<p->size;off+=PAGE_SIZE)
+				if(provider->ops->iova_to_phys(domain,p->iova+off)!=
+					p->physical+off){
+					r=EBUSY;
+					break;
+				}
+		}
+	}
+	free(regions);
+	return r;
+}
+
+static int consumer_reserved_iova_next(device*consumer,uint64_t start,size_t size,uint64_t*next){
+	of_phandle_args args;
+	fdt tree=of_node_get_fdt(&consumer->of);
+	uint32_t self;
+	int regions;
+
+	if(!tree||!(self=fdt_get_phandle(tree,consumer->of.node)))return 0;
+	regions=of_count_u32(&consumer->of,"memory-region");
+	for(int i=0;i<regions;i++){
+		const fdt32_t*prop;
+		fdt region;
+		int parent,ac,sc,stride,len;
+
+		if(of_parse_phandle_with_fixed_args(&consumer->of,"memory-region",0,i,&args))
+			continue;
+		region=of_node_get_fdt(&args.node);
+		if(!region||!(prop=fdt_getprop(region,args.node.node,"iommu-addresses",&len)))
+			continue;
+		parent=fdt_parent_offset(region,args.node.node);
+		if(parent<0)return EINVAL;
+		ac=fdt_address_cells(region,parent);
+		sc=fdt_size_cells(region,parent);
+		if(ac<1||ac>2||sc<1||sc>2)return EINVAL;
+		stride=1+ac+sc;
+		if(len<=0||len%(stride*(int)sizeof(*prop)))return EINVAL;
+		for(int off=0;off<len/(int)sizeof(*prop);off+=stride){
+			uint64_t base=read_cells(prop+off+1,ac);
+			uint64_t length=read_cells(prop+off+1+ac,sc),last;
+
+			if(fdt32_to_cpu(prop[off])!=self||!length)continue;
+			if(base>UINT64_MAX-(length-1))return EINVAL;
+			last=base+length-1;
+			if(base<=start+size-1&&last>=start){
+				if(last==UINT64_MAX)return ENOSPC;
+				*next=MAX(*next,last+1);
+			}
+		}
+	}
+	return 0;
+}
+
+int iommu_reserved_iova_next(iommu_domain*domain,uint64_t start,size_t size,uint64_t*next){
+	uintn_t flags;
+	int r=0;
+
+	*next=start;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(iommu_attachment*a=iommu_attachments;a;a=a->next){
+		if(a->domain!=domain)continue;
+		r=consumer_reserved_iova_next(a->consumer,start,size,next);
+		if(r)break;
+	}
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return r;
 }
 
 static int attach_provider_group(
