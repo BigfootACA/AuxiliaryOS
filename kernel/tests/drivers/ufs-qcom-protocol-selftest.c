@@ -62,6 +62,26 @@ static int ufs_qcom_protocol_selftest(void){
 	q.descriptors_dma=0x100000U;
 	q.base=ufs_test_registers;
 	q.length=sizeof(ufs_test_registers);
+	mmio_write32(q.base+UFS_REG_UIC_ERROR_PHY,UFS_UIC_ERROR_VALID|1U);
+	check(!qcom_ufs_check_errors(&q,UFS_INT_UIC_ERROR,false),"a completed transfer tolerates a PHY lane indication");
+	mmio_write32(q.base+UFS_REG_UIC_ERROR_PHY,UFS_UIC_ERROR_VALID|0x10U);
+	check(qcom_ufs_check_uic_errors(&q,UFS_INT_UIC_ERROR,UFS_UIC_DME_SET,ufs_uic_mib(UFS_PA_TX_GEAR))==EIO,
+	      "LINERESET fails an ordinary DME_SET attribute write");
+	check(!qcom_ufs_check_uic_errors(&q,UFS_INT_UIC_ERROR,UFS_UIC_DME_SET,ufs_uic_mib(UFS_PA_POWER_MODE)),
+	      "LINERESET is expected during PA_PWRMODE");
+	check(!qcom_ufs_check_uic_errors(&q,UFS_INT_UIC_ERROR,UFS_UIC_DME_LINK_STARTUP,0),
+	      "LINERESET is expected during link startup");
+	mmio_write32(q.base+UFS_REG_UIC_ERROR_PHY,0);
+	mmio_write32(q.base+UFS_REG_UIC_ERROR_PHY+4,UFS_UIC_ERROR_VALID|1U);
+	check(!qcom_ufs_check_errors(&q,UFS_INT_UIC_ERROR,false),"a recovered data-link indication does not discard the response");
+	mmio_write32(q.base+UFS_REG_UIC_ERROR_PHY+4,UFS_UIC_ERROR_VALID|0x2000U);
+	check(qcom_ufs_check_errors(&q,UFS_INT_UIC_ERROR,false)==EIO,"PA_INIT still requires link recovery");
+	mmio_write32(q.base+UFS_REG_UIC_ERROR_PHY+4,0);
+	mmio_write32(q.base+UFS_REG_UIC_ERROR_PHY+8,UFS_UIC_ERROR_VALID|1U);
+	check(qcom_ufs_check_errors(&q,UFS_INT_UIC_ERROR,false)==EIO,"network-layer errors still fail the transfer");
+	mmio_write32(q.base+UFS_REG_UIC_ERROR_PHY+8,0);
+	check(qcom_ufs_check_errors(&q,UFS_INT_CONTROLLER_FATAL,false)==EIO&&
+	      qcom_ufs_check_errors(&q,UFS_INT_UIC_LINK_LOST,false)==EIO,"controller and link failures remain fatal");
 	q.bounce=ufs_test_bounce;
 	q.bounce_dma=0x200000U;
 	q.utrd=(qcom_ufs_utrd*)ufs_test_descriptors;

@@ -155,6 +155,7 @@ static int qcom_ufs_complete_mcq(qcom_ufs*q,unsigned direction,size_t length){
 	qcom_ufs_cqe*cqe;
 	dma_addr_t command_desc;
 	uint32_t status,tail;
+	int r;
 	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+QCOM_UFS_COMMAND_TIMEOUT_MS:0;
 	uint64_t spins=(uint64_t)QCOM_UFS_COMMAND_TIMEOUT_MS*100000U;
 	for(;;){
@@ -173,6 +174,7 @@ static int qcom_ufs_complete_mcq(qcom_ufs*q,unsigned direction,size_t length){
 	if(!command_desc||((command_desc&~0x7fULL)!=((q->descriptors_dma+QCOM_UFS_UCD_OFFSET)&~0x7fULL)))return EPROTO;
 	q->utrd->header[8]=cqe->overall_status&0x0fU;
 	status=qcom_ufs_read(q,UFS_REG_INTERRUPT_STATUS);
+	r=qcom_ufs_check_errors(q,status,false);
 	qcom_ufs_write(q,UFS_REG_INTERRUPT_STATUS,status);
 	q->mcq_cq[q->mcq_cq_head].command_desc_base=0;
 	q->mcq_cq_head=(q->mcq_cq_head+1U)%q->mcq_depth;
@@ -181,7 +183,7 @@ static int qcom_ufs_complete_mcq(qcom_ufs*q,unsigned direction,size_t length){
 	q->mcq_inflight=false;
 	qcom_ufs_sync_for_cpu(q,direction,length);
 	mem_barrier();
-	if(status&(UFS_INT_FATAL_MASK|UFS_INT_UIC_ERROR|UFS_INT_UIC_LINK_LOST))return EIO;
+	if(r)return r;
 	return q->utrd->header[8]==UFS_OCS_SUCCESS?0:EIO;
 }
 
@@ -231,9 +233,9 @@ static int qcom_ufs_issue(
 	}
 	qcom_ufs_sync_for_cpu(q,direction,length);
 	status=qcom_ufs_read(q,UFS_REG_INTERRUPT_STATUS);
+	r=qcom_ufs_check_errors(q,status,false);
 	qcom_ufs_write(q,UFS_REG_INTERRUPT_STATUS,status);
-	if(status&(UFS_INT_FATAL_MASK|UFS_INT_UIC_ERROR|UFS_INT_UIC_LINK_LOST))
-		return EIO;
+	if(r)return r;
 	ocs=q->utrd->header[8]&0x0fU;
 	return ocs==UFS_OCS_SUCCESS?0:EIO;
 }
@@ -479,6 +481,8 @@ static int qcom_ufs_configure_hs(qcom_ufs*q){
 	if(!q->cfg->generic&&(r=qcom_ufs_update(
 		q,QCOM_UFS_CFG1,QCOM_UFS_DEV_REF_CLK_EN,QCOM_UFS_DEV_REF_CLK_EN
 	))!=0)return r;
+	if(!q->cfg->generic&&(q->hw_version>>28)>=4)
+		UFS_SET(UFS_PA_TX_HS_ADAPT_TYPE,gear>=4?UFS_PA_INITIAL_ADAPT:UFS_PA_NO_ADAPT);
 	usleep(1);
 	UFS_SET(UFS_PA_POWER_MODE,0x11U);
 #undef UFS_SET
@@ -613,11 +617,12 @@ int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd){
 	 * sense follows: QEMU's UFS writes it byte swapped.  The copy is bounded
 	 * by the sense length and the response buffer instead. */
 	if(data_segment){
+		if(data_segment<sizeof(sense_length))return EPROTO;
 		memcpy(&sense_length,q->response+QCOM_UFS_RESPONSE_DATA_OFFSET,sizeof(sense_length));
 		sense_length=ufs_be16(sense_length);
 		available=QCOM_UFS_UPIU_SIZE-QCOM_UFS_SENSE_DATA_OFFSET;
-		if(data_segment>=sizeof(sense_length))available=MIN(available,(uint16_t)(data_segment-sizeof(sense_length)));
-		sense_length=MIN(sense_length,available);
+		available=MIN(available,(uint16_t)(data_segment-sizeof(sense_length)));
+		if(sense_length>available)return EPROTO;
 		sense_length=MIN(sense_length,(uint16_t)MIN(QCOM_UFS_SENSE_SIZE,SCSI_SENSE_SIZE));
 		memcpy(cmd->sense,q->response+QCOM_UFS_SENSE_DATA_OFFSET,sense_length);
 		cmd->sense_len=sense_length;

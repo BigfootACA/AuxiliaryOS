@@ -67,6 +67,24 @@ int qcom_ufs_wait(qcom_ufs*q,unsigned offset,uint32_t mask,uint32_t expected,uns
 	return 0;
 }
 
+int qcom_ufs_check_errors(qcom_ufs*q,uint32_t status,bool line_reset_expected){
+	uint32_t error[5];
+	bool fatal=!!(status&(UFS_INT_FATAL_MASK|UFS_INT_UIC_LINK_LOST));
+	if(status&UFS_INT_UIC_ERROR){
+		for(unsigned i=0;i<ARRAY_SIZE(error);i++)
+			error[i]=qcom_ufs_read(q,UFS_REG_UIC_ERROR_PHY+i*4);
+		fatal|=(error[0]&UFS_UIC_ERROR_VALID)&&(error[0]&0x10U)&&!line_reset_expected;
+		fatal|=(error[1]&UFS_UIC_ERROR_VALID)&&(error[1]&0x2000U);
+		fatal|=(error[2]&UFS_UIC_ERROR_VALID)&&(error[2]&0x7U);
+		fatal|=(error[3]&UFS_UIC_ERROR_VALID)&&(error[3]&0x7fU);
+		fatal|=(error[4]&UFS_UIC_ERROR_VALID)&&(error[4]&0x1U);
+		dev_debug(q->dev,"UIC status %#x: PA %#x DL %#x NL %#x TL %#x DME %#x%s",
+			status,error[0],error[1],error[2],error[3],error[4],fatal?" (recovery required)":"");
+	}
+	if(fatal)dev_debug(q->dev,"UFS fatal interrupt status %#x",status);
+	return fatal?EIO:0;
+}
+
 int qcom_ufs_icc_set_bw(qcom_ufs*q,uint32_t mem_bw,uint32_t cfg_bw){
 	uint32_t old_mem,old_cfg;
 	int r,rollback;
@@ -472,11 +490,17 @@ int qcom_ufs_uic(qcom_ufs*q,uint32_t command,uint32_t arg1,uint32_t arg2,uint32_
 		return EPROTO;
 	}
 	/* PA_PWRMODE can complete both events at once; preserve its W1C bit. */
+	if((r=qcom_ufs_check_uic_errors(q,status,command,arg1))!=0){
+		qcom_ufs_write(q,UFS_REG_INTERRUPT_STATUS,status);
+		return r;
+	}
 	qcom_ufs_write(q,UFS_REG_INTERRUPT_STATUS,power_mode?UFS_INT_UIC_COMMAND_COMPLETE:status);
 	if(power_mode){
 		if((r=qcom_ufs_wait(q,UFS_REG_INTERRUPT_STATUS,UFS_INT_UIC_POWER_MODE,UFS_INT_UIC_POWER_MODE,1000))!=0)return r;
 		status=qcom_ufs_read(q,UFS_REG_INTERRUPT_STATUS);
+		r=qcom_ufs_check_errors(q,status,true);
 		qcom_ufs_write(q,UFS_REG_INTERRUPT_STATUS,status);
+		if(r)return r;
 		if(((qcom_ufs_read(q,UFS_REG_CONTROLLER_STATUS)>>8)&7U)!=UFS_HCS_PWR_LOCAL){
 			dev_error(
 				q->dev,"UIC power-mode command did not reach local state: IS %#x HCS %#x",

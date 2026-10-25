@@ -97,6 +97,9 @@
 #define UFS_INT_FATAL_MASK               (UFS_INT_DEVICE_FATAL|UFS_INT_UTP_ERROR|\
 	UFS_INT_CONTROLLER_FATAL|UFS_INT_SYSTEM_BUS_FATAL|UFS_INT_CRYPTO_FATAL)
 
+#define UFS_REG_UIC_ERROR_PHY            0x38U
+#define UFS_UIC_ERROR_VALID              BIT(31)
+
 #define QCOM_UFS_QUNIPRO_SEL             BIT(0)
 #define QCOM_UFS_PHY_SOFT_RESET          BIT(1)
 #define QCOM_UFS_QUNIPRO_G4_SEL          BIT(5)
@@ -124,6 +127,9 @@
 #define UFS_PA_RX_GEAR                   0x1583U
 #define UFS_PA_RX_TERMINATION            0x1584U
 #define UFS_PA_MAX_RX_HS_GEAR            0x1587U
+#define UFS_PA_TX_HS_ADAPT_TYPE          0x15d4U
+#define UFS_PA_INITIAL_ADAPT            1U
+#define UFS_PA_NO_ADAPT                 3U
 #define UFS_PA_PWR_USER_DATA0            0x15b0U
 #define UFS_PA_PWR_USER_DATA1            0x15b1U
 #define UFS_PA_PWR_USER_DATA2            0x15b2U
@@ -411,6 +417,11 @@ extern int qcom_ufs_update(qcom_ufs*q,unsigned offset,uint32_t mask,uint32_t val
 extern int qcom_ufs_crypto_init(qcom_ufs*q);
 extern int qcom_ufs_crypto_release(qcom_ufs*q);
 extern int qcom_ufs_wait(qcom_ufs*q,unsigned offset,uint32_t mask,uint32_t expected,unsigned timeout_ms);
+extern int qcom_ufs_check_errors(qcom_ufs*q,uint32_t status,bool line_reset_expected);
+static inline int qcom_ufs_check_uic_errors(qcom_ufs*q,uint32_t status,uint32_t command,uint32_t arg1){
+	bool power_mode=command==UFS_UIC_DME_SET&&arg1==ufs_uic_mib(UFS_PA_POWER_MODE);
+	return qcom_ufs_check_errors(q,status,power_mode||command==UFS_UIC_DME_LINK_STARTUP);
+}
 extern int qcom_ufs_icc_set_bw(qcom_ufs*q,uint32_t mem_bw,uint32_t cfg_bw);
 extern int qcom_ufs_icc_update_bw(qcom_ufs*q);
 extern void qcom_ufs_icc_release(qcom_ufs*q);
