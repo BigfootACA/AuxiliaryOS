@@ -37,7 +37,7 @@ static int arm_pmu_init_cpu_work(void*arg){
 	if(unlikely(!c||c->index>=ARRAYLEN(cpus_virt_map)))return EINVAL;
 	pmu_init_cpu();
 	mem_barrier();
-	arm_pmu_cpu_ready[c->index]=true;
+	__atomic_store_n(&arm_pmu_cpu_ready[c->index],true,__ATOMIC_RELEASE);
 	return 0;
 }
 
@@ -50,12 +50,12 @@ static int arm_pmu_init_all_cpus(void){
 	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
 		c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING||c==current)continue;
-		if(unlikely(c->todo))return EBUSY;
+		if(unlikely(__atomic_load_n(&c->todo,__ATOMIC_ACQUIRE)))return EBUSY;
 	}
 	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
 		c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING||c==current)continue;
-		c->todo=arm_pmu_init_cpu_work;
+		__atomic_store_n(&c->todo,arm_pmu_init_cpu_work,__ATOMIC_RELEASE);
 		sched_kick_cpu(c->index);
 	}
 	arm_pmu_init_cpu_work(current);
@@ -63,11 +63,12 @@ static int arm_pmu_init_all_cpus(void){
 	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
 		c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING||c==current)continue;
-		while(!arm_pmu_cpu_ready[i]){
+		while(!__atomic_load_n(&arm_pmu_cpu_ready[i],__ATOMIC_ACQUIRE)){
 			if(timer_read_milliseconds()>=deadline){
 				for(size_t j=0;j<ARRAYLEN(cpus_virt_map);j++){
 					c=cpus_virt_map[j];
-					if(c&&c->todo==arm_pmu_init_cpu_work)c->todo=NULL;
+					runnable_t*work=arm_pmu_init_cpu_work;
+					if(c)__atomic_compare_exchange_n(&c->todo,&work,NULL,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
 				}
 				return ETIMEDOUT;
 			}

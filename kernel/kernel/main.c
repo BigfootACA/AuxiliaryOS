@@ -376,8 +376,7 @@ void secondary_main(cpu*c){
 	 */
 	while(!sched_is_enabled()){
 		runnable_t*todo;
-		if((todo=c->todo)){
-			c->todo=NULL;
+		if((todo=__atomic_exchange_n(&c->todo,NULL,__ATOMIC_ACQUIRE))){
 			todo(c);
 		}else cpu_wait();
 	}

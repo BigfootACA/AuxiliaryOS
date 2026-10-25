@@ -134,6 +134,7 @@ void sched_start(void){
  * once wakeup IPIs exist, which an event does not end.
  */
 void sched_kick_cpu(unsigned int index){
+	mem_barrier();
 	if(index<64&&__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE)&&
 		irq_send_ipi(SCHED_WAKE_SGI,ULL(1)<<index)==0)return;
 	cpu_send();
@@ -152,8 +153,7 @@ noreturn void sched_idle_loop(void){
 		uintn_t flags;
 		sched_handoff_idle_checkpoint();
 		// cross cpu work item handoff, kept for the cpu bring up code
-		if(unlikely((todo=c->todo))){
-			c->todo=NULL;
+		if(unlikely((todo=__atomic_exchange_n(&c->todo,NULL,__ATOMIC_ACQUIRE)))){
 			todo(c);
 		}
 		/*
