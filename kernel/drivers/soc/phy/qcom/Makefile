@@ -2,6 +2,7 @@ target-kernel-drivers-soc-phy-qcom += $(O)/kernel/drivers/soc/phy/qcom/qcom-qusb
 target-kernel-drivers-soc-phy-qcom += $(O)/kernel/drivers/soc/phy/qcom/qcom-snps-femto-v2.c.o
 target-kernel-drivers-soc-phy-qcom += $(O)/kernel/drivers/soc/phy/qcom/qcom-eusb2-repeater.c.o
 target-kernel-drivers-soc-phy-qcom += $(O)/kernel/drivers/soc/phy/qcom/qcom-m31-eusb2.c.o
+target-kernel-drivers-soc-phy-qcom += $(O)/kernel/drivers/soc/phy/qcom/qcom-snps-eusb2.c.o
 include $(TOPDIR)/kernel/drivers/soc/phy/qcom/qcom-dsi-phy/Makefile
 include $(TOPDIR)/kernel/drivers/soc/phy/qcom/qcom-edp/Makefile
 include $(TOPDIR)/kernel/drivers/soc/phy/qcom/qcom-qmp-usb/Makefile
