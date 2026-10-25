@@ -220,8 +220,12 @@ static int msm_validate_soc(msm_pinctrl*p){
 			if(invalid)return ERANGE;
 		}
 	}
-	for(unsigned i=0;i<soc->nfunctions;i++)
-		if(!soc->functions[i].name||!soc->functions[i].groups||!soc->functions[i].ngroups)return EINVAL;
+	for(unsigned i=0;i<soc->nfunctions;i++){
+		const struct pinfunction*function=&soc->functions[i];
+		if(!function->name)return EINVAL;
+		if(function->flags&PINFUNCTION_FLAG_DERIVED)continue;
+		if(!function->groups||!function->ngroups)return EINVAL;
+	}
 	return 0;
 }
 
@@ -285,6 +289,13 @@ static void msm_release(msm_pinctrl*p){
 		(void)pinctrl_unregister(p->pctldev);
 		p->pctldev=NULL;
 	}
+	if(p->derived_functions){
+		for(unsigned i=0;i<p->soc->nfunctions;i++)
+			if(p->derived_functions[i].flags&PINFUNCTION_FLAG_DERIVED)
+				free((void*)p->derived_functions[i].groups);
+		free(p->derived_functions);
+		p->derived_functions=NULL;
+	}
 }
 
 static int msm_pinctrl_probe(device*dev){
@@ -317,6 +328,10 @@ static int msm_pinctrl_probe(device*dev){
 		return r;
 	}
 	dev_verbose(dev,"TLMM validate SoC data complete");
+	if((r=msm_build_derived_functions(p))!=0){
+		dev_verbose(dev,"TLMM derived function groups failed: %s",strerror(r));
+		goto fail;
+	}
 	dev_verbose(dev,"TLMM parse reserved GPIOs begin");
 	if((r=msm_parse_reserved(p))!=0){
 		dev_verbose(dev,"TLMM reserved GPIO parsing failed: %s",strerror(r));

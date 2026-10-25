@@ -35,6 +35,55 @@ bool msm_gpio_valid(msm_pinctrl*p,unsigned pin){
 		pin<p->soc->ngroups;
 }
 
+int msm_build_derived_functions(msm_pinctrl*p){
+	const struct msm_pinctrl_soc_data*soc;
+	struct pinfunction*derived;
+	bool needed=false;
+	if(unlikely(!p||!(soc=p->soc)))return EINVAL;
+	if(p->derived_functions)return 0;
+	for(unsigned function=0;function<soc->nfunctions;function++)
+		if(soc->functions[function].flags&PINFUNCTION_FLAG_DERIVED)needed=true;
+	if(!needed)return 0;
+	if(!(derived=zalloc(soc->nfunctions*sizeof(*derived))))return ENOMEM;
+	for(unsigned function=0;function<soc->nfunctions;function++){
+		const struct pinfunction*source=&soc->functions[function];
+		const char**groups;
+		size_t count=0;
+		derived[function]=*source;
+		if(!(source->flags&PINFUNCTION_FLAG_DERIVED))continue;
+		derived[function].groups=NULL;
+		derived[function].ngroups=0;
+		for(unsigned group=0;group<soc->ngroups;group++){
+			const struct msm_pingroup*pin=&soc->groups[group];
+			for(unsigned position=0;position<pin->nfuncs;position++){
+				if(pin->funcs[position]!=function)continue;
+				count++;
+				break;
+			}
+		}
+		if(!count||!(groups=zalloc(count*sizeof(*groups)))){
+			for(unsigned i=0;i<soc->nfunctions;i++)
+				if(derived[i].flags&PINFUNCTION_FLAG_DERIVED)
+					free((void*)derived[i].groups);
+			free(derived);
+			return count?ENOMEM:EINVAL;
+		}
+		count=0;
+		for(unsigned group=0;group<soc->ngroups;group++){
+			const struct msm_pingroup*pin=&soc->groups[group];
+			for(unsigned position=0;position<pin->nfuncs;position++){
+				if(pin->funcs[position]!=function)continue;
+				groups[count++]=pin->grp.name;
+				break;
+			}
+		}
+		derived[function].groups=groups;
+		derived[function].ngroups=count;
+	}
+	p->derived_functions=derived;
+	return 0;
+}
+
 int msm_group_by_name(msm_pinctrl*p,const char*name,unsigned*out){
 	if(unlikely(!p||!name||!out))return EINVAL;
 	for(unsigned i=0;i<p->soc->ngroups;i++){

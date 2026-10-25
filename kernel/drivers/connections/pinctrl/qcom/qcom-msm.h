@@ -17,6 +17,7 @@ typedef union of_node of_node;
 #include<kernel/connections/pinctrl.h>
 
 #define PINFUNCTION_FLAG_GPIO BIT(0)
+#define PINFUNCTION_FLAG_DERIVED BIT(1)
 
 struct pingroup{
 	const char*name;
@@ -125,6 +126,8 @@ extern const struct msm_pinctrl_soc_data qcom_sdm845_v2_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sc7280_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sc8280xp_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sm8250_pinctrl;
+extern const struct msm_pinctrl_soc_data qcom_sm8650_pinctrl;
+extern const struct msm_pinctrl_soc_data qcom_sm8650_downstream_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sm8750_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sm8750_downstream_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_kaanapali_pinctrl;

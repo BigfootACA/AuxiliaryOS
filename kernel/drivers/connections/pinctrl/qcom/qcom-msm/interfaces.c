@@ -274,6 +274,10 @@ int msm_get_function_groups(pinctrl_dev*pctldev,unsigned selector,const char*con
 	const struct pinfunction*function;
 	if(unlikely(!p||!groups||!num_groups||selector>=p->soc->nfunctions))return EINVAL;
 	function=&p->soc->functions[selector];
+	if(function->flags&PINFUNCTION_FLAG_DERIVED){
+		if(!p->derived_functions)return EINVAL;
+		function=&p->derived_functions[selector];
+	}
 	if(function->ngroups>UINT_MAX)return EOVERFLOW;
 	*groups=function->groups,*num_groups=(unsigned)function->ngroups;
 	return 0;

@@ -38,6 +38,7 @@
 typedef struct msm_pinctrl{
 	device*dev;
 	const struct msm_pinctrl_soc_data*soc;
+	struct pinfunction*derived_functions;
 	uint8_t*bases[MSM_TLMM_MAX_TILES];
 	size_t sizes[MSM_TLMM_MAX_TILES];
 	unsigned nbases;
@@ -108,6 +109,7 @@ extern int msm_get_group_pins(pinctrl_dev*pctldev,unsigned selector,const unsign
 extern int msm_get_functions_count(pinctrl_dev*pctldev);
 extern const char*msm_get_function_name(pinctrl_dev*pctldev,unsigned selector);
 extern int msm_get_function_groups(pinctrl_dev*pctldev,unsigned selector,const char*const**groups,unsigned*num_groups);
+extern int msm_build_derived_functions(msm_pinctrl*p);
 extern int msm_pinctrl_set_mux(pinctrl_dev*pctldev,unsigned function,unsigned group);
 extern int msm_pinctrl_gpio_request(pinctrl_dev*pctldev,unsigned pin);
 extern int msm_pinctrl_gpio_direction(pinctrl_dev*pctldev,unsigned pin,bool input);
