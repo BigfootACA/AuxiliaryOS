@@ -58,6 +58,7 @@ enum qce_flags{
 	QCE_F_XTS=BIT(11),
 	QCE_F_CCM=BIT(12),
 	QCE_F_RFC4309=BIT(13),
+	QCE_F_CMAC=BIT(14),
 };
 
 typedef struct qce_result_dump{

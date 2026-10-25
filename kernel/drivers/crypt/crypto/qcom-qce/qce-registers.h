@@ -82,6 +82,8 @@
 #define QCE_AUTH_MODE_HASH              0U
 #define QCE_AUTH_MODE_HMAC              1U
 #define QCE_AUTH_MODE_CCM               0U
+#define QCE_AUTH_MODE_CMAC              1U
+#define QCE_AUTH_SIZE_16_BYTES          15U
 #define QCE_AUTH_KEY_SIZE_SHIFT         3U
 #define QCE_AUTH_KEY_AES128             0U
 #define QCE_AUTH_KEY_AES256             2U

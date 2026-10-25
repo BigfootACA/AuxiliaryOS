@@ -184,6 +184,7 @@ unsigned qce_algorithm_flags(crypto_algorithm algorithm){
 		case CRYPTO_ALGORITHM_AUTHENC_SHA256_AES_CBC:return QCE_F_SHA256|QCE_F_HMAC|QCE_F_AES|QCE_F_CBC;
 		case CRYPTO_ALGORITHM_AES_CCM:return QCE_F_AES|QCE_F_CCM;
 		case CRYPTO_ALGORITHM_AES_CCM_RFC4309:return QCE_F_AES|QCE_F_CCM|QCE_F_RFC4309;
+		case CRYPTO_ALGORITHM_AES_CMAC:return QCE_F_CMAC;
 		default:return 0;
 	}
 }
@@ -196,6 +197,7 @@ bool qce_supports(crypto_provider*provider,crypto_algorithm algorithm){
 	if((flags&(QCE_F_DES|QCE_F_3DES))&&!(qce->engines&QCE_ENGINE_DES))return false;
 	if((flags&(QCE_F_SHA1|QCE_F_SHA256))&&!(qce->engines&QCE_ENGINE_SHA))return false;
 	if((flags&QCE_F_CCM)&&!(qce->engines&QCE_ENGINE_AUTH_AES))return false;
+	if((flags&QCE_F_CMAC)&&!(qce->engines&QCE_ENGINE_AUTH_AES))return false;
 	return true;
 }
 

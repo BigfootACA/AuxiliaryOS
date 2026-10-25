@@ -3,23 +3,47 @@
 #include<kernel/firmware/acpi-dt.h>
 #else
 #include"qce-driver.h"
+#include<kernel/crypt/hash.h>
+extern int crypto_software_aes_submit(crypto_request*r);
+
+static int qce_fallback(crypto_request*r,int error){
+	if(error!=EIO&&error!=ENXIO&&error!=ETIMEDOUT&&error!=ENOMEM)return error;
+	if(crypto_hash_size(r->algorithm)){
+		crypto_hash*h=crypto_hash_create(r->algorithm);
+		if(!h)return error;
+		int ret=crypto_hash_update(h,r->src,r->length);
+		if(!ret)ret=crypto_hash_final(h,r->digest,r->digest_length);
+		crypto_hash_free(h);
+		return ret;
+	}
+	if(r->algorithm==CRYPTO_ALGORITHM_HMAC_SHA1||r->algorithm==CRYPTO_ALGORITHM_HMAC_SHA256)
+		return crypto_hmac(r->algorithm,r->auth_key,r->auth_key_length,r->src,r->length,r->digest,r->digest_length);
+	if(r->algorithm==CRYPTO_ALGORITHM_AES_ECB||r->algorithm==CRYPTO_ALGORITHM_AES_CBC||
+		r->algorithm==CRYPTO_ALGORITHM_AES_CTR||r->algorithm==CRYPTO_ALGORITHM_AES_XTS||
+		r->algorithm==CRYPTO_ALGORITHM_AES_CCM||r->algorithm==CRYPTO_ALGORITHM_AES_CCM_RFC4309||
+		r->algorithm==CRYPTO_ALGORITHM_AES_CMAC)return crypto_software_aes_submit(r);
+	return error;
+}
 
 static int qce_submit(crypto_provider*provider,crypto_request*r){
 	qce_device*qce=provider?provider->private:NULL;
 	unsigned flags;
 	if(!qce||!r||(flags=qce_algorithm_flags(r->algorithm))==0)return EINVAL;
 	if(!qce_supports(provider,r->algorithm))return ENOTSUP;
-	if((flags&QCE_F_HMAC)&&(flags&(QCE_F_AES|QCE_F_DES|QCE_F_3DES)))return qce_submit_authenc(qce,r,flags);
-	if(flags&QCE_F_CCM)return qce_submit_ccm(qce,r,flags);
-	if(flags&(QCE_F_ECB|QCE_F_CBC|QCE_F_CTR|QCE_F_XTS))return qce_submit_cipher(qce,r,flags);
-	if((flags&(QCE_F_SHA1|QCE_F_SHA256))&&!(flags&(QCE_F_AES|QCE_F_DES|QCE_F_3DES)))return qce_submit_hash(qce,r,flags);
-	return ENOTSUP;
+	int ret=ENOTSUP;
+	if((flags&QCE_F_HMAC)&&(flags&(QCE_F_AES|QCE_F_DES|QCE_F_3DES)))ret=qce_submit_authenc(qce,r,flags);
+	else if(flags&QCE_F_CCM)ret=qce_submit_ccm(qce,r,flags);
+	else if(flags&QCE_F_CMAC)ret=qce_submit_hash(qce,r,flags);
+	else if(flags&(QCE_F_ECB|QCE_F_CBC|QCE_F_CTR|QCE_F_XTS))ret=qce_submit_cipher(qce,r,flags);
+	else if((flags&(QCE_F_SHA1|QCE_F_SHA256))&&!(flags&(QCE_F_AES|QCE_F_DES|QCE_F_3DES)))ret=qce_submit_hash(qce,r,flags);
+	return ret?qce_fallback(r,ret):0;
 }
 
 static bool qce_accepts(crypto_provider*provider,const crypto_request*r){
 	unsigned flags;
 	size_t total,header,assoc_length,key_length;
 	if(!provider||!r||!qce_supports(provider,r->algorithm)||!(flags=qce_algorithm_flags(r->algorithm)))return false;
+	if(flags&QCE_F_CMAC)return r->length&&r->length<=QCE_MAX_SEGMENT_SIZE&&(r->key_length==16||r->key_length==32);
 	if((flags&QCE_F_HMAC)&&(flags&(QCE_F_AES|QCE_F_DES|QCE_F_3DES))){
 		if(qce_validate_cipher_hardware(flags,r)!=0||!r->length||r->associated_data_length>QCE_MAX_ASSOC_OFFSET)return false;
 		return r->associated_data_length<=QCE_MAX_SEGMENT_SIZE-r->length;

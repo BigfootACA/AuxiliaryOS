@@ -15,11 +15,19 @@ static void qce_setup_hash(qce_device*qce,const crypto_request*r,unsigned flags,
 	qce_setup_common(qce);
 	qce_clear_words(qce,QCE_REG_AUTH_IV0,16);
 	qce_clear_words(qce,QCE_REG_AUTH_BYTECNT0,4);
-	qce_write_words(qce,QCE_REG_AUTH_IV0,initial,initial_words);
-	if(flags&QCE_F_HMAC){
+	if(flags&QCE_F_CMAC){
+		auth=(QCE_AUTH_ALG_AES<<QCE_AUTH_ALG_SHIFT)|(QCE_AUTH_MODE_CMAC<<QCE_AUTH_MODE_SHIFT)|
+			(QCE_AUTH_SIZE_16_BYTES<<QCE_AUTH_SIZE_SHIFT);
+		if(r->key_length==32)auth|=QCE_AUTH_KEY_AES256<<QCE_AUTH_KEY_SIZE_SHIFT;
+		qce_write_be_bytes(qce,QCE_REG_AUTH_KEY0,r->key,r->key_length);
+	}else if(flags&QCE_F_HMAC){
+		qce_write_words(qce,QCE_REG_AUTH_IV0,initial,initial_words);
 		auth|=QCE_AUTH_MODE_HMAC<<QCE_AUTH_MODE_SHIFT;
 		qce_write_be_bytes(qce,QCE_REG_AUTH_KEY0,hmac_key,QCE_SHA_BLOCK_SIZE);
-	}else auth|=QCE_AUTH_MODE_HASH<<QCE_AUTH_MODE_SHIFT;
+	}else{
+		qce_write_words(qce,QCE_REG_AUTH_IV0,initial,initial_words);
+		auth|=QCE_AUTH_MODE_HASH<<QCE_AUTH_MODE_SHIFT;
+	}
 	qce_write(qce,QCE_REG_AUTH_SEG_CFG,auth);
 	qce_write(qce,QCE_REG_AUTH_SEG_SIZE,(uint32_t)r->length);
 	qce_write(qce,QCE_REG_AUTH_SEG_START,0);
@@ -38,6 +46,7 @@ int qce_submit_hash(qce_device*qce,crypto_request*r,unsigned flags){
 	bool sha256=!!(flags&QCE_F_SHA256);
 	int result;
 	if(r->length>QCE_MAX_SEGMENT_SIZE)return E2BIG;
+	if((flags&QCE_F_CMAC)&&(!r->length||r->key_length==24))return ENOTSUP;
 	if(flags&QCE_F_HMAC){
 		if(!r->length){
 			qce_software_hmac(sha256,r->auth_key,r->auth_key_length,NULL,0,r->digest);
@@ -56,7 +65,10 @@ int qce_submit_hash(qce_device*qce,crypto_request*r,unsigned flags){
 		qce_setup_hash(qce,r,flags,normalized);
 		result=qce_dma_finish(qce,&wait,r->length);
 	}
-	if(!result)memcpy(r->digest,((qce_result_dump*)stage.aux)->auth_iv,sha256?CRYPTO_SHA256_DIGEST_SIZE:CRYPTO_SHA1_DIGEST_SIZE);
+	if(!result){
+		size_t size=(flags&QCE_F_CMAC)?16:sha256?CRYPTO_SHA256_DIGEST_SIZE:CRYPTO_SHA1_DIGEST_SIZE;
+		memcpy(r->digest,((qce_result_dump*)stage.aux)->auth_iv,size);
+	}
 	qce_stage_free(qce,&stage);
 out:
 	memzero(normalized,sizeof(normalized));
