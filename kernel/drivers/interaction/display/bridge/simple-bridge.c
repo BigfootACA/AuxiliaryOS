@@ -16,6 +16,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/connections/gpio.h>
+#include<kernel/connections/pinctrl.h>
 #include<kernel/power/regulator.h>
 
 typedef struct simple_bridge{
@@ -44,12 +45,13 @@ static int simple_bridge_probe(device*dev){
 	int r;
 	if(unlikely(!dev||!(bridge=dev->data)))return EINVAL;
 	bridge->dev=dev;
+	if((r=pinctrl_apply_default(dev))!=0)return r;
 	errno=0;
 	bridge->vdd=regulator_get_optional(dev,"vdd");
-	if(!bridge->vdd&&errno)return errno;
+	if(!bridge->vdd&&errno&&errno!=ENODEV&&errno!=ENOENT)return errno;
 	errno=0;
 	bridge->enable=gpiod_get_optional(dev,"enable",0);
-	if(!bridge->enable&&errno){
+	if(!bridge->enable&&errno&&errno!=ENODEV&&errno!=ENOENT){
 		r=errno;
 		goto fail;
 	}

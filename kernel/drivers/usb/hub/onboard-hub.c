@@ -165,8 +165,11 @@ static int onboard_usb_probe(device*dev){
 	}else if((r=clk_prepare_enable(state->clock))!=0)goto fail;
 	else state->clock_enabled=true;
 	for(unsigned i=0;i<data->num_supplies;i++){
-		regulator*reg=regulator_get(dev,data->supply_names[i]);
+		/* Omitted supplies are externally powered. */
+		errno=0;
+		regulator*reg=regulator_get_optional(dev,data->supply_names[i]);
 		if(!reg){
+			if(!errno||errno==ENODEV||errno==ENOENT)continue;
 			r=errno?:EPROBE_DEFER;
 			goto fail;
 		}
