@@ -45,6 +45,7 @@
 vgcore.*
 /build*
 /busybox
+/kernel-tests.*
 initramfs*.*
 initrd*.*
 System.map*

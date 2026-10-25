@@ -24,7 +24,7 @@
 #
 # Usage: utils/run-tests.sh [-q] [-k] [-j JOBS]
 #   -q  quiet, only the summary
-#   -k  keep the logs in /tmp instead of deleting them
+#   -k  keep the logs in $O/kernel-tests.* instead of deleting them
 #   -j  run this many direct QEMU boots in parallel
 #
 
@@ -68,7 +68,7 @@ if [ -z "${QEMU_CPU+x}" ];then
 fi
 MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
-LOGDIR="$(mktemp -d /tmp/kernel-tests.XXXXXX)"
+LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"
 TESTS=0
 FAILURES=0
 
