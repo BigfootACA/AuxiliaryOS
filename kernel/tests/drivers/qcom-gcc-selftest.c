@@ -3,6 +3,143 @@
 #include"../../drivers/soc/clock/qcom/qcom-gcc/core/qcom-gcc-private.h"
 #include<kernel/tests/selftest.h>
 
+typedef struct qcom_gcc_parent_fixture{
+	uint8_t storage[4096];
+	fdt tree;
+	clk_hw hws[7];
+	clk_hw*slots[7];
+	clk_provider providers[7];
+	device devices[7];
+	int consumer;
+	bool hw_registered[7];
+	bool provider_registered[7];
+}qcom_gcc_parent_fixture;
+
+static const clk_ops qcom_gcc_test_parent_ops={0};
+
+static bool qcom_gcc_parent_fixture_init(qcom_gcc_parent_fixture*f){
+	static const char names[]="bi_tcxo\0pcie_0_pipe_clk\0sleep_clk\0"
+		"ufs_phy_rx_symbol_0_clk\0ufs_phy_rx_symbol_1_clk\0"
+		"ufs_phy_tx_symbol_0_clk\0usb3_phy_wrapper_gcc_usb30_pipe_clk";
+	static const char*hw_names[7]={
+		"gcc-test-xo","gcc-test-pcie","gcc-test-sleep","gcc-test-ufs-rx0",
+		"gcc-test-ufs-rx1","gcc-test-ufs-tx0","gcc-test-usb",
+	};
+	fdt32_t clocks[7];
+	if(!f||fdt_create_empty_tree(f->tree,sizeof(f->storage))){
+		log_error("FAIL: create GCC parent fixture tree");
+		return false;
+	}
+	for(unsigned i=0;i<7;i++){
+		f->hws[i]=(clk_hw){.name=hw_names[i],.ops=&qcom_gcc_test_parent_ops};
+		f->slots[i]=&f->hws[i];
+		f->devices[i]=(device){.status=DEVICE_STARTED};
+		clocks[i]=cpu_to_fdt32(0x101U+i);
+		int node=fdt_add_subnode(f->tree,0,hw_names[i]);
+		if(node<0||fdt_setprop_u32(f->tree,node,"phandle",0x101U+i)<0||
+		   fdt_setprop_u32(f->tree,node,"#clock-cells",0)<0){
+			log_error("FAIL: build GCC parent provider %u",i);
+			return false;
+		}
+		f->providers[i]=(clk_provider){
+			.dev=&f->devices[i],
+			.of_fdt=f->tree,
+			.clocks=&f->slots[i],
+			.num_clocks=1,
+			.clock_cells=0,
+		};
+	}
+	if((f->consumer=fdt_add_subnode(f->tree,0,"gcc-test-consumer"))<0||
+	   fdt_setprop(f->tree,f->consumer,"clocks",clocks,sizeof(clocks))<0||
+	   fdt_setprop(f->tree,f->consumer,"clock-names",names,sizeof(names))<0){
+		log_error("FAIL: build GCC parent consumer");
+		return false;
+	}
+	for(unsigned i=0;i<7;i++){
+		int node=fdt_subnode_offset(f->tree,0,hw_names[i]);
+		if(node<0||(f->providers[i].of_node=node)<0){
+			log_error("FAIL: locate GCC parent provider %u",i);
+			return false;
+		}
+		f->providers[i].of_node_valid=true;
+	}
+	for(unsigned i=0;i<7;i++){
+		if(clk_hw_register(&f->hws[i])){
+			log_error("FAIL: register GCC parent clock %u",i);
+			return false;
+		}
+		f->hw_registered[i]=true;
+		int r=clk_provider_register(&f->providers[i]);
+		if(r){
+			log_error("FAIL: register GCC parent provider %u: %s (node %d)",i,strerror(r),
+				f->providers[i].of_node);
+			return false;
+		}
+		f->provider_registered[i]=true;
+	}
+	return true;
+}
+
+static void qcom_gcc_parent_fixture_free(qcom_gcc_parent_fixture*f){
+	if(!f)return;
+	for(unsigned i=7;i>0;i--)if(f->provider_registered[i-1]){
+		(void)clk_provider_unregister(&f->providers[i-1]);
+		f->provider_registered[i-1]=false;
+	}
+	for(unsigned i=7;i>0;i--)if(f->hw_registered[i-1]){
+		(void)clk_hw_unregister(&f->hws[i-1]);
+		f->hw_registered[i-1]=false;
+	}
+}
+
+/* Resolve each mainline input through the downstream DT names. */
+static bool qcom_gcc_parent_mapping_test(const qcom_gcc_binding*binding){
+	static const qcom_gcc_parent_desc parents[8]={
+		{.internal=-1,.input=0},{.internal=-1,.input=1},
+		{.internal=-1,.input=2},{.internal=-1,.input=3},
+		{.internal=-1,.input=4},{.internal=-1,.input=5},
+		{.internal=-1,.input=6},{.internal=-1,.input=7},
+	};
+	static const qcom_gcc_clock_desc desc={.name="gcc-test",.parent_count=8};
+	static const qcom_gcc_profile profile={
+		.compatible="gcc-test",.clocks=&desc,.num_clocks=1,
+		.parents=parents,.num_parents=8,
+	};
+	static const unsigned expected[8]={0,0,2,1,3,4,5,6};
+	qcom_gcc_parent_fixture*f=zalloc(sizeof(*f));
+	qcom_gcc_data data={.profile=&profile,.binding=binding};
+	clk_hw*resolved[8]={0};
+	clk*handles[8]={0};
+	qcom_gcc_clock clock={.parent_hws=resolved,.parent_handles=handles};
+	device dev={0};
+	bool ok=true;
+	if(!f)return false;
+	f->tree=f->storage;
+	if(!qcom_gcc_parent_fixture_init(f)){
+		log_error("FAIL: build downstream GCC parent fixture");
+		ok=false;
+		goto done;
+	}
+	dev.of=(of_node){.fdt=&f->tree,.node=f->consumer};
+	data.dev=&dev;
+	clock.owner=&data;
+	clock.desc=&desc;
+	for(unsigned i=0;i<8;i++){
+		clk_hw*hw=NULL;
+		int r=qcom_parent_get(&clock,i,&hw);
+		if(r||hw!=&f->hws[expected[i]]){
+			log_error("FAIL: resolve downstream GCC parent input %u: %s",i,strerror(r));
+			ok=false;
+		}
+	}
+	if(ok)log_debug("pass: resolve downstream GCC parent inputs by mainline enum");
+done:
+	for(unsigned i=0;i<8;i++)clk_put(handles[i]);
+	qcom_gcc_parent_fixture_free(f);
+	free(f);
+	return ok;
+}
+
 static int qcom_gcc_sdm845_dispcc_selftest(void){
 	static const unsigned expected[41]={
 		0,1,2,3,4,5,6,7,
@@ -60,6 +197,58 @@ static int qcom_gcc_sdm845_dispcc_selftest(void){
 	for(unsigned id=0;id<ARRAY_SIZE(hws);id++){
 		uint32_t args[]={id};
 		check(qcom_gcc_xlate(&provider,args,ARRAY_SIZE(args))==hws[id],"preserve mainline SDM845 DISP_CC clock ID");
+	}
+	{
+		const qcom_gcc_profile_group*group=&qcom_gcc_kaanapali_profiles;
+		const qcom_gcc_profile*kaanapali=qcom_gcc_find_profile(group,"qcom,kaanapali-gcc");
+		const qcom_gcc_binding*binding=NULL;
+		clk_hw*kaanapali_clocks=NULL;
+		clk_hw**kaanapali_hws=NULL;
+		qcom_gcc_data kaanapali_data={0};
+		device kaanapali_dev={0};
+		of_match kaanapali_match={"qcom,kaanapali-gcc",&qcom_gcc_kaanapali_profiles};
+		check(kaanapali!=NULL,"resolve mainline Kaanapali GCC profile");
+		check(kaanapali&&kaanapali->num_clocks==182&&kaanapali->num_resets==37&&kaanapali->num_gdscs==6,"size Kaanapali GCC profile");
+		for(unsigned i=0;i<group->num_bindings;i++)
+			if(strcmp(group->bindings[i].compatible,"qcom,canoe-gcc")==0)binding=&group->bindings[i];
+		check(binding&&binding->profile==kaanapali,"bind downstream Canoe GCC clocks");
+		check(binding&&binding->num_clock_ids==188,"cover downstream Canoe clock IDs");
+		check(binding&&qcom_gcc_parent_mapping_test(binding),"resolve downstream Canoe GCC parent inputs");
+		if(!kaanapali||!binding)goto kaanapali_done;
+		kaanapali_clocks=zalloc(sizeof(*kaanapali_clocks)*kaanapali->num_clocks);
+		kaanapali_hws=zalloc(sizeof(*kaanapali_hws)*kaanapali->num_clocks);
+		if(!kaanapali_clocks||!kaanapali_hws){failed++;goto kaanapali_done;}
+		for(unsigned id=0;id<kaanapali->num_clocks;id++)kaanapali_hws[id]=&kaanapali_clocks[id];
+		kaanapali_data.profile=kaanapali;
+		kaanapali_data.hws=kaanapali_hws;
+		kaanapali_dev.data=&kaanapali_data;
+		kaanapali_dev.of.match=&kaanapali_match;
+		provider.dev=&kaanapali_dev;
+		kaanapali_data.binding=NULL;
+		for(unsigned id=0;id<kaanapali->num_clocks;id++){
+			uint32_t args[]={id};
+			if(qcom_gcc_xlate(&provider,args,ARRAY_SIZE(args))!=kaanapali_hws[id]){
+				check(false,"preserve mainline Kaanapali clock ID");
+				break;
+			}
+		}
+		kaanapali_data.binding=binding;
+		kaanapali_match.compatible="qcom,canoe-gcc";
+		{
+			static const uint16_t rejected[]={2,14,157,160,163,172};
+			uint32_t id0[]={0},id147[]={147},id187[]={187},id188[]={188};
+			check(qcom_gcc_xlate(&provider,id0,1)==kaanapali_hws[0],"translate downstream Canoe clock 0");
+			for(unsigned i=0;i<ARRAY_SIZE(rejected);i++){
+				uint32_t id=rejected[i];
+				check(qcom_gcc_xlate(&provider,&id,1)==NULL,"reject every unregistered downstream Canoe clock");
+			}
+			check(qcom_gcc_xlate(&provider,id147,1)==kaanapali_hws[138],"translate downstream Canoe QUP AHB clock");
+			check(qcom_gcc_xlate(&provider,id187,1)==kaanapali_hws[174],"translate downstream Canoe video XO clock");
+			check(qcom_gcc_xlate(&provider,id188,1)==NULL,"reject clock past downstream Canoe binding");
+		}
+kaanapali_done:
+		free(kaanapali_hws);
+		free(kaanapali_clocks);
 	}
 	log_info("=== Qualcomm GCC self test: %u passed, %u failed ===",passed,failed);
 	#undef check
