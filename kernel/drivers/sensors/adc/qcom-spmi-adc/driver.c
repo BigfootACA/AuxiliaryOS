@@ -223,8 +223,10 @@ static int qcom_adc_cleanup(qcom_spmi_adc*adc){
 	int r;
 	if(!adc)return 0;
 	if(adc->adc.registered&&(r=adc_device_unregister(&adc->adc))!=0)return r;
-	if(adc->irq_registered)
+	if(adc->irq_registered){
+		irq_disable(adc->irq);
 		irq_unregister_handler(adc->irq,qcom_adc_irq,adc);
+	}
 	adc->irq_registered=false;
 	free(adc->channel);
 	adc->channel=NULL;
@@ -271,8 +273,9 @@ static int qcom_adc_probe(device*dev){
 	if(adc->variant->generation==QCOM_ADC5_GEN3){
 		for(unsigned i=0;i<adc->base_count;i++){
 			unsigned irq;
-			if((r=of_irq_get(&dev->of,(int)i,&irq,&type))!=0)goto fail;
-			if(!i)adc->irq=irq;
+			irq_type base_type;
+			if((r=of_irq_get(&dev->of,(int)i,&irq,&base_type))!=0)goto fail;
+			if(!i)adc->irq=irq,type=base_type;
 		}
 		r=0;
 	}else{
@@ -280,9 +283,12 @@ static int qcom_adc_probe(device*dev){
 		if(r&&has_irq)goto fail;
 	}
 	if(r==0){
+		if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(adc->irq,type))!=0&&r!=ENOTSUP)goto fail;
 		if((r=irq_register(adc->irq,qcom_adc_irq,adc,"qcom-spmi-adc"))!=0)
 			goto fail;
 		adc->irq_registered=true;
+		irq_enable(adc->irq);
+		r=0;
 	}else r=0;
 	adc->adc=(adc_device){
 		.name=dev->id,
