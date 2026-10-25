@@ -23,8 +23,27 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
+#include<kernel/core/cmdline.h>
 #include<smccc.h>
 #include<kernel/soc/watchdog.h>
+
+static bool qcom_scm_download_mode=true;
+
+REGISTER_EARLY_CMDLINE(qcom_scm_download_mode){
+	.key="qcom_scm.download_mode=",
+	.type=cmd_cb_bool,
+	.target.boolean=&qcom_scm_download_mode,
+	.val_len=sizeof(qcom_scm_download_mode),
+};
+
+static void qcom_scm_setup_boot_mode(device*dev,bool sdi_enabled){
+	int r;
+	dev_info(dev,"download mode %u",qcom_scm_download_mode);
+	if((r=qcom_scm_set_download_mode(qcom_scm_download_mode))!=0)
+		dev_warning(dev,"failed to set download mode %u: %s",qcom_scm_download_mode,strerror(r));
+	if((sdi_enabled||!qcom_scm_download_mode)&&(r=qcom_scm_disable_sdi())!=0&&r!=ENOTSUP)
+		dev_warning(dev,"failed to disable SDI: %s",strerror(r));
+}
 
 int qcom_scm_get_clocks(qcom_scm_state*scm){
 	static const char*const names[]={"core","iface","bus"};
@@ -183,11 +202,7 @@ static int qcom_scm_probe(device*dev){
 	scm->dload_service_available=qcom_scm_is_call_available_state(scm,QCOM_SCM_SVC_BOOT,QCOM_SCM_BOOT_SET_DLOAD_MODE);
 	if((r=kern_reboot_notify_register(REBOOT_PRIO_PRE,qcom_scm_reboot,scm))==0)scm->reboot_registered=true;
 	else dev_warning(dev,"failed to register reboot notifier: %s",strerror(r));
-	/* An abnormal reset from here on enters the full memory dump; the reboot notifier clears it on an orderly one. */
-	if((r=qcom_scm_set_download_mode(true))!=0)dev_warning(dev,"failed to enable download mode: %s",strerror(r));
-	/* As Linux: only a tree saying the boot loader left SDI on has it turned off; SDI takes a warm reset into the dump. */
-	if(tree&&fdt_getprop(tree,dev->of.node,"qcom,sdi-enabled",NULL)&&(r=qcom_scm_disable_sdi())!=0&&r!=ENOTSUP)
-		dev_warning(dev,"failed to disable SDI: %s",strerror(r));
+	qcom_scm_setup_boot_mode(dev,tree&&fdt_getprop(tree,dev->of.node,"qcom,sdi-enabled",NULL));
 	dev_info(
 		dev,
 		"Qualcomm SCM%s using %s convention%s",

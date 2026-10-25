@@ -138,7 +138,7 @@ int qcom_scm_deassert_ps_hold(void){
 	return qcom_scm_power_call(QCOM_SCM_PWR_DEASSERT_PS_HOLD);
 }
 
-/* Only an orderly shutdown or reboot clears download mode; a panic or any other reset lands in the dump. */
+/* Preserve the selected download mode on panic; clear it on orderly reboot. */
 void qcom_scm_reboot(kern_reboot_notify_data*data){
 	(void)data;
 	if(kern_panic_in_progress())return;
