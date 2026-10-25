@@ -127,5 +127,7 @@ extern const struct msm_pinctrl_soc_data qcom_sc8280xp_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sm8250_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sm8750_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sm8750_downstream_pinctrl;
+extern const struct msm_pinctrl_soc_data qcom_kaanapali_pinctrl;
+extern const struct msm_pinctrl_soc_data qcom_canoe_pinctrl;
 
 #endif

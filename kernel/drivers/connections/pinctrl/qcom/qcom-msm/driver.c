@@ -408,6 +408,8 @@ static const of_match msm_pinctrl_of_match[]={
 	OF_MATCH("qcom,sm8250-pinctrl",&qcom_sm8250_pinctrl),
 	OF_MATCH("qcom,sm8750-tlmm",&qcom_sm8750_pinctrl),
 	OF_MATCH("qcom,sun-tlmm",&qcom_sm8750_downstream_pinctrl),
+	OF_MATCH("qcom,kaanapali-tlmm",&qcom_kaanapali_pinctrl),
+	OF_MATCH("qcom,canoe-tlmm",&qcom_canoe_pinctrl),
 	{NULL,NULL},
 };
 
