@@ -197,6 +197,14 @@ static const rpmh_clock_source profile_kaanapali[RPMH_CLOCK_COUNT]={
 	PAIR(RPMH_RF_CLK4,VRM("C4A_E0",2)),PAIR(RPMH_RF_CLK5,VRM("C5A_E0",2)),
 	[RPMH_IPA_CLK]=BCM("IP0"),
 };
+static const rpmh_clock_source profile_canoe[RPMH_CLOCK_COUNT]={
+	PAIR(RPMH_CXO_PAD_CLK,ARC("xo.lvl",3,2)),[RPMH_DIV_CLK1]=VRM("C11A_E0",4),
+	PAIR(RPMH_LN_BB_CLK1,VRM("C6A_E0",2)),PAIR(RPMH_LN_BB_CLK2,VRM("C7A_E0",2)),
+	PAIR(RPMH_LN_BB_CLK3,VRM("C8A_E0",2)),PAIR(RPMH_RF_CLK1,VRM("C1A_E0",1)),
+	PAIR(RPMH_RF_CLK2,VRM("C2A_E0",1)),PAIR(RPMH_RF_CLK3,VRM("C3A_E0",2)),
+	PAIR(RPMH_RF_CLK4,VRM("C4A_E0",2)),PAIR(RPMH_RF_CLK5,VRM("C5A_E0",2)),
+	[RPMH_IPA_CLK]=BCM("IP0"),
+};
 static const rpmh_clock_source profile_eliza[RPMH_CLOCK_COUNT]={
 	PAIR(RPMH_CXO_CLK,ARC("xo.lvl",3,2)),
 	PAIR(RPMH_LN_BB_CLK1,VRM("clka6",2)),PAIR(RPMH_LN_BB_CLK3,VRM("clka8",2)),
@@ -240,6 +248,7 @@ static const rpmh_clock_profile desc_x1e80100={profile_x1e80100,false,false};
 static const rpmh_clock_profile desc_sm8750={profile_sm8750,true,false};
 static const rpmh_clock_profile desc_glymur={profile_glymur,false,false};
 static const rpmh_clock_profile desc_kaanapali={profile_kaanapali,false,false};
+static const rpmh_clock_profile desc_canoe={profile_canoe,false,true};
 static const rpmh_clock_profile desc_eliza={profile_eliza,false,false};
 static const rpmh_clock_profile desc_nord={profile_nord,false,false};
 
@@ -407,6 +416,7 @@ const clk_ops rpmh_bcm_ops={
 
 const of_match rpmh_clock_of_match[]={
 	{"qcom,eliza-rpmh-clk",&desc_eliza},
+	{"qcom,canoe-rpmh-clk",&desc_canoe},
 	{"qcom,glymur-rpmh-clk",&desc_glymur},
 	{"qcom,kaanapali-rpmh-clk",&desc_kaanapali},
 	{"qcom,milos-rpmh-clk",&desc_milos},
@@ -440,17 +450,21 @@ const of_match rpmh_clock_of_match[]={
 	{NULL,NULL},
 };
 
-/*
- * Downstream trees append CXO_PAD, the same xo.lvl vote at the same divider
- * as CXO, then LN_BB_CLK4, which this SoC's cmd-db does not carry.
- */
-static const uint8_t downstream_ids[]={
+/* Keep the existing Sun numbering, including its CXO aliases. */
+static const uint8_t sun_downstream_ids[]={
 	0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,
 	RPMH_CXO_CLK,RPMH_CXO_CLK_A,UINT8_MAX,UINT8_MAX,
 };
 
+/* Canoe exposes PAD before CXO, and LN_BB_CLK4 is absent from this cmd-db. */
+static const uint8_t canoe_downstream_ids[]={
+	0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,
+	RPMH_CXO_PAD_CLK,RPMH_CXO_PAD_CLK_A,UINT8_MAX,UINT8_MAX,
+};
+
 const rpmh_clock_binding rpmh_clock_bindings[]={
-	{"qcom,sun-rpmh-clk",downstream_ids,ARRAY_SIZE(downstream_ids)},
+	{"qcom,sun-rpmh-clk",sun_downstream_ids,ARRAY_SIZE(sun_downstream_ids)},
+	{"qcom,canoe-rpmh-clk",canoe_downstream_ids,ARRAY_SIZE(canoe_downstream_ids)},
 };
 
 const unsigned rpmh_clock_binding_count=ARRAY_SIZE(rpmh_clock_bindings);
