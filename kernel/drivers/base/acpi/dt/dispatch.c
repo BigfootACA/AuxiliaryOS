@@ -3,55 +3,19 @@
 #include"acpi-dt.h"
 #include<stdlib.h>
 
-#define SERIAL_TYPE_GENI_7_372MHZ 0x13
-#define SERIAL_FALLBACK_COMPATIBLE "qcom,geni-debug-uart"
-#define SERIAL_FIRST_PORT_ALIAS "serial0"
-
-static const struct{
-	const char*compatible;
-	uint16_t type;
-}serial_kinds[]={
-	{"qcom,geni-debug-uart",SERIAL_TYPE_GENI_7_372MHZ},
-	{"qcom,geni-uart",SERIAL_TYPE_GENI_7_372MHZ},
-};
-
-static bool serial_kind(const void*fdt,int node,uint16_t*type){
-	if(node<0)return false;
-	for(size_t i=0;i<ARRAY_SIZE(serial_kinds);i++)if(acpi_dt_is_compatible(fdt,node,serial_kinds[i].compatible)){
-		*type=serial_kinds[i].type;
-		return true;
-	}
-	return false;
-}
-
 int acpi_dt_find_console(const void*fdt,acpi_dt_console*console){
-	const char*options;
-	uint16_t type;
-	int node=acpi_dt_stdout_node(fdt,&options);
-	if(!serial_kind(fdt,node,&type)){
-		if(node>=0)acpi_dt_warn("stdout-path names %s, which is not a known serial port",fdt_get_name(fdt,node,NULL));
-		options=NULL;
-		node=acpi_dt_node_by_alias(fdt,SERIAL_FIRST_PORT_ALIAS);
-		if(!serial_kind(fdt,node,&type)){
-			node=acpi_dt_find_compatible(fdt,SERIAL_FALLBACK_COMPATIBLE);
-			if(!serial_kind(fdt,node,&type))return ENOENT;
-		}
+	const driver_acpi_ops**ops;
+	size_t count;
+	int error=acpi_dt_collect_ops(&ops,&count);
+	if(error)return error;
+	error=ENOENT;
+	for(size_t i=0;i<count;i++){
+		if(!ops[i]->dt_console)continue;
+		error=ops[i]->dt_console(fdt,console);
+		if(error!=ENOENT)break;
 	}
-	memset(console,0,sizeof(*console));
-	int error=acpi_dt_get_reg(fdt,node,0,&console->base,&console->size);
-	if(error){
-		acpi_dt_error("%s has no reg",fdt_get_name(fdt,node,NULL));
-		return error;
-	}
-	console->node=node;
-	console->options=options;
-	console->type=type;
-	console->has_interrupt=!acpi_dt_get_interrupt(fdt,node,0,&console->gsi,NULL);
-	acpi_dt_info(
-		"%s, type 0x%02x, 0x%llx size 0x%llx, GSIV %u",fdt_get_name(fdt,node,NULL),console->type,
-		(unsigned long long)console->base,(unsigned long long)console->size,console->gsi
-	);
-	return 0;
+	free(ops);
+	return error;
 }
 
 /* "115200n8" or "115200n8r"; anything else SPCR cannot express. */
@@ -150,11 +114,11 @@ static const driver_acpi_ops*driver_for(const void*fdt,int node,const acpi_dt_ow
 				if(strcmp(match->compatible,compatible))continue;
 				for(const driver_acpi_ops*ops=owner->ops;ops;ops=ops->dt_next)
 					if(ops->dt_describe||ops->dt_end)return ops;
-				return acpi_dt_legacy_for(fdt,node);
+				return NULL;
 			}
 		}
 	}
-	return acpi_dt_legacy_for(fdt,node);
+	return NULL;
 }
 
 int acpi_dt_next_owned(acpi_dt_context*context,const driver_acpi_ops*ops,int after){

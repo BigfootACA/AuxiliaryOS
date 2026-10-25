@@ -2,9 +2,7 @@
 
 #include"acpi-dt.h"
 #include<stdlib.h>
-#ifdef ACPI_DT_HOST
-static const acpi_dt_owner legacy_host __attribute__((used,section("acpi_drivers"),aligned(sizeof(void*))))={0};
-#else
+#ifndef ACPI_DT_HOST
 #include<kernel/core/driver.h>
 #include<kernel/core/initdata.h>
 #include<kernel/connections/i2c.h>
@@ -70,7 +68,7 @@ int acpi_dt_collect_owners(acpi_dt_owner**result,size_t*count){
 
 int acpi_dt_collect_ops(const driver_acpi_ops***result,size_t*count){
 	acpi_dt_owner*owners;
-	size_t owner_count,capacity=acpi_dt_legacy_count;
+	size_t owner_count,capacity=0;
 	int error=acpi_dt_collect_owners(&owners,&owner_count);
 	if(error)return error;
 	for(size_t i=0;i<owner_count;i++)capacity+=count_ops(owners[i].ops);
@@ -78,7 +76,6 @@ int acpi_dt_collect_ops(const driver_acpi_ops***result,size_t*count){
 	if(!ops){free(owners);return ENOMEM;}
 	*count=0;
 	for(size_t i=0;i<owner_count;i++)append_ops(ops,count,owners[i].ops);
-	for(size_t i=0;i<acpi_dt_legacy_count;i++)append_ops(ops,count,acpi_dt_legacy_ops(i));
 	free(owners);
 	for(size_t i=1;i<*count;i++){
 		const driver_acpi_ops*entry=ops[i];

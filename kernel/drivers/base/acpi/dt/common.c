@@ -429,20 +429,10 @@ static void serial_bus_string(aml_bytes*device,const void*fdt,int node){
 	const driver_acpi_ops**ops;
 	size_t count;
 	bool named=false;
-	int length;
-	const uint32_t*dmas=fdt_getprop(fdt,node,"dmas",&length);
-	size_t block;
-	uint32_t engine;
 	if(!acpi_dt_collect_ops(&ops,&count)){
 		for(size_t i=0;i<count&&!named;i++)
 			if(ops[i]->dt_bus_name)named=ops[i]->dt_bus_name(device,fdt,node);
 		free(ops);
-	}
-	if(!named&&gpi_dma_engine(fdt,dmas,length,&block,&engine)){
-		char text[24];
-		snprintf(text,sizeof(text),"QUP_%u_SE_%u",(unsigned)block,engine);
-		aml_gen_name_unicode(device,"_STR",text);
-		return;
 	}
 	if(!named)dsdt_add_tree_path(device,fdt,node);
 }
