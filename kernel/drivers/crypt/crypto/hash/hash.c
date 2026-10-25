@@ -14,7 +14,7 @@ struct crypto_hash{
 	mutex lock;
 	crypto_algorithm algorithm;
 	uint64_t bytes;
-	bool active;
+	bool active,software;
 	union{
 		mbedtls_md5_context md5;
 		mbedtls_sha1_context sha1;
@@ -87,6 +87,7 @@ crypto_hash*crypto_hash_clone(crypto_hash*source){
 			default:break;
 		}
 		copy->bytes=source->bytes;
+		copy->software=source->software;
 	}
 	mutex_unlock(&source->lock);
 	return copy;
@@ -156,4 +157,14 @@ void crypto_hash_free(crypto_hash*hash){
 	if(!hash)return;
 	mbedtls_platform_zeroize(&hash->context,sizeof(hash->context));
 	free(hash);
+}
+
+int crypto_software_hash_submit(crypto_request*r){
+	crypto_hash*hash=crypto_hash_create(r->algorithm);
+	if(!hash)return errno?:ENOMEM;
+	hash->software=true;
+	int ret=crypto_hash_update(hash,r->src,r->length);
+	if(!ret)ret=crypto_hash_final(hash,r->digest,r->digest_length);
+	crypto_hash_free(hash);
+	return ret;
 }

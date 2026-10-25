@@ -11,6 +11,11 @@
 #include<kernel/core/kernel.h>
 #include<kernel/crypt/crypto.h>
 
+void crypto_memzero(void*data,size_t len){
+	volatile uint8_t*p=data;
+	while(len--)*p++=0;
+}
+
 static spinlock crypto_lock=spinlock_initiator;
 static crypto_provider*crypto_providers;
 
@@ -27,6 +32,8 @@ static const char*const crypto_names[CRYPTO_ALGORITHM_MAX]={
 	[CRYPTO_ALGORITHM_SHA256]="sha256",
 	[CRYPTO_ALGORITHM_HMAC_SHA1]="hmac(sha1)",
 	[CRYPTO_ALGORITHM_HMAC_SHA256]="hmac(sha256)",
+	[CRYPTO_ALGORITHM_HMAC_SHA384]="hmac(sha384)",
+	[CRYPTO_ALGORITHM_HMAC_SHA512]="hmac(sha512)",
 	[CRYPTO_ALGORITHM_AUTHENC_SHA1_DES_CBC]="authenc(hmac(sha1),cbc(des))",
 	[CRYPTO_ALGORITHM_AUTHENC_SHA1_3DES_CBC]="authenc(hmac(sha1),cbc(des3_ede))",
 	[CRYPTO_ALGORITHM_AUTHENC_SHA256_DES_CBC]="authenc(hmac(sha256),cbc(des))",
@@ -34,6 +41,9 @@ static const char*const crypto_names[CRYPTO_ALGORITHM_MAX]={
 	[CRYPTO_ALGORITHM_AUTHENC_SHA256_AES_CBC]="authenc(hmac(sha256),cbc(aes))",
 	[CRYPTO_ALGORITHM_AES_CCM]="ccm(aes)",
 	[CRYPTO_ALGORITHM_AES_CCM_RFC4309]="rfc4309(ccm(aes))",
+	[CRYPTO_ALGORITHM_AES_GCM]="gcm(aes)",
+	[CRYPTO_ALGORITHM_AES_CMAC]="cmac(aes)",
+	[CRYPTO_ALGORITHM_AES_KW]="kw(aes)",
 	[CRYPTO_ALGORITHM_MD5]="md5",
 	[CRYPTO_ALGORITHM_SHA224]="sha224",
 	[CRYPTO_ALGORITHM_SHA384]="sha384",
@@ -52,7 +62,7 @@ static bool aes_key_size(size_t size){
 
 static bool algorithm_is_hash(crypto_algorithm algorithm){
 	return (algorithm>=CRYPTO_ALGORITHM_SHA1&&
-		algorithm<=CRYPTO_ALGORITHM_HMAC_SHA256)||
+			algorithm<=CRYPTO_ALGORITHM_HMAC_SHA512)||
 		algorithm==CRYPTO_ALGORITHM_MD5||
 		algorithm==CRYPTO_ALGORITHM_SHA224||
 		algorithm==CRYPTO_ALGORITHM_SHA384||
@@ -61,7 +71,7 @@ static bool algorithm_is_hash(crypto_algorithm algorithm){
 
 static bool algorithm_is_aead(crypto_algorithm algorithm){
 	return algorithm>=CRYPTO_ALGORITHM_AUTHENC_SHA1_DES_CBC&&
-		algorithm<=CRYPTO_ALGORITHM_AES_CCM_RFC4309;
+		algorithm<=CRYPTO_ALGORITHM_AES_GCM;
 }
 
 int crypto_request_validate(const crypto_request*r){
@@ -78,17 +88,19 @@ int crypto_request_validate(const crypto_request*r){
 			case CRYPTO_ALGORITHM_SHA224:
 				digest=CRYPTO_SHA224_DIGEST_SIZE;break;
 			case CRYPTO_ALGORITHM_SHA384:
+			case CRYPTO_ALGORITHM_HMAC_SHA384:
 				digest=CRYPTO_SHA384_DIGEST_SIZE;break;
 			case CRYPTO_ALGORITHM_SHA512:
+			case CRYPTO_ALGORITHM_HMAC_SHA512:
 				digest=CRYPTO_SHA512_DIGEST_SIZE;break;
 			default:digest=CRYPTO_SHA256_DIGEST_SIZE;break;
 		}
 		if(unlikely(!r->digest||r->digest_length<digest||r->dst||r->iv||r->tag||r->associated_data_length))RET(EINVAL);
-		if(r->algorithm==CRYPTO_ALGORITHM_HMAC_SHA1||r->algorithm==CRYPTO_ALGORITHM_HMAC_SHA256)
+		if(r->algorithm>=CRYPTO_ALGORITHM_HMAC_SHA1&&r->algorithm<=CRYPTO_ALGORITHM_HMAC_SHA512)
 			if(unlikely(!r->auth_key||!r->auth_key_length))RET(EINVAL);
 		return 0;
 	}
-	if(unlikely(r->length&&!r->dst))RET(EINVAL);
+	if(unlikely(r->length&&!r->dst&&r->algorithm!=CRYPTO_ALGORITHM_AES_CMAC))RET(EINVAL);
 	switch(r->algorithm){
 		case CRYPTO_ALGORITHM_AES_ECB:
 			block=16;
@@ -150,6 +162,16 @@ authenc:
 			if(unlikely((r->key_length!=19&&r->key_length!=27&&r->key_length!=35)||!r->iv||r->iv_length!=8||!r->tag))RET(EINVAL);
 			if(unlikely(r->tag_length!=8&&r->tag_length!=12&&r->tag_length!=16))RET(EINVAL);
 			break;
+		case CRYPTO_ALGORITHM_AES_GCM:
+			if(unlikely(!aes_key_size(r->key_length)||!r->iv||!r->iv_length||r->iv_length>16||!r->tag||r->tag_length<4||r->tag_length>16))RET(EINVAL);
+			break;
+		case CRYPTO_ALGORITHM_AES_CMAC:
+			if(unlikely(!r->key||!aes_key_size(r->key_length)||(!r->src&&r->length)||!r->digest||r->digest_length<16||r->dst||r->iv||r->tag||r->associated_data_length))RET(EINVAL);
+			return 0;
+		case CRYPTO_ALGORITHM_AES_KW:
+			if(unlikely(!r->key||!aes_key_size(r->key_length)||!r->src||!r->dst||r->length<16||r->length%8||
+				(!r->encrypt&&r->length<24)||r->output_length!=((r->encrypt)?r->length+8:r->length-8)))RET(EINVAL);
+			return 0;
 		default:RET(EINVAL);
 	}
 	if(unlikely(!r->key||!r->key_length||r->length%block))RET(EINVAL);

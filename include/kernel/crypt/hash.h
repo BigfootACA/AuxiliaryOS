@@ -17,4 +17,11 @@ extern int crypto_hash_update(crypto_hash*hash,const void*data,size_t length);
 extern int crypto_hash_final(crypto_hash*hash,void*output,size_t capacity);
 extern void crypto_hash_free(crypto_hash*hash);
 
+/* One-shot HMAC and PBKDF2 use the same hash contexts and zero all temporary
+ * key material before returning. */
+extern int crypto_hmac(crypto_algorithm algorithm,const void*key,size_t key_len,
+	const void*data,size_t data_len,void*digest,size_t digest_len);
+extern int crypto_pbkdf2(crypto_algorithm algorithm,const void*password,size_t password_len,
+	const void*salt,size_t salt_len,unsigned iterations,void*output,size_t output_len);
+
 #endif

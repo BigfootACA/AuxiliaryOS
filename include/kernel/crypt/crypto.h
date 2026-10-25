@@ -40,6 +40,8 @@ typedef enum crypto_algorithm{
 	CRYPTO_ALGORITHM_SHA256,
 	CRYPTO_ALGORITHM_HMAC_SHA1,
 	CRYPTO_ALGORITHM_HMAC_SHA256,
+	CRYPTO_ALGORITHM_HMAC_SHA384,
+	CRYPTO_ALGORITHM_HMAC_SHA512,
 	CRYPTO_ALGORITHM_AUTHENC_SHA1_DES_CBC,
 	CRYPTO_ALGORITHM_AUTHENC_SHA1_3DES_CBC,
 	CRYPTO_ALGORITHM_AUTHENC_SHA256_DES_CBC,
@@ -47,6 +49,9 @@ typedef enum crypto_algorithm{
 	CRYPTO_ALGORITHM_AUTHENC_SHA256_AES_CBC,
 	CRYPTO_ALGORITHM_AES_CCM,
 	CRYPTO_ALGORITHM_AES_CCM_RFC4309,
+	CRYPTO_ALGORITHM_AES_GCM,
+	CRYPTO_ALGORITHM_AES_CMAC,
+	CRYPTO_ALGORITHM_AES_KW,
 	CRYPTO_ALGORITHM_MD5,
 	CRYPTO_ALGORITHM_SHA224,
 	CRYPTO_ALGORITHM_SHA384,
@@ -70,6 +75,7 @@ struct crypto_request{
 	size_t associated_data_length;
 	uint8_t*tag;
 	size_t tag_length;
+	size_t output_length;
 	uint8_t*digest;
 	size_t digest_length;
 };
@@ -100,5 +106,6 @@ extern int crypto_provider_register(crypto_provider*provider);
 /* EBUSY is retryable after requests selected before removal have drained. */
 extern int crypto_provider_unregister(crypto_provider*provider);
 extern int crypto_submit(crypto_request*request);
+extern void crypto_memzero(void*data,size_t len);
 
 #endif
