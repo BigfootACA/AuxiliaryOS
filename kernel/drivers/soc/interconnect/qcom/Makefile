@@ -7,5 +7,6 @@ target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconn
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sm8250.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sm8750.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/kaanapali.c.o
+target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/qcom-sm8650.c.o
 $(O)/kernel/drivers/soc/interconnect/qcom/builtin.a: $(target-kernel-drivers-soc-interconnect-qcom)
 target-kernel-drivers-soc-interconnect += $(O)/kernel/drivers/soc/interconnect/qcom/builtin.a
