@@ -38,6 +38,10 @@ int qcom_gcc_configure_pll(qcom_gcc_data*data,const qcom_gcc_pll_config*config){
 	if(config->type==QCOM_PLL_TYPE_TAYCAN_ELU)
 		l_value|=(config->cal_l?:QCOM_PLL_LUCID_CAL_L)<<
 			QCOM_PLL_TAYCAN_CAL_SHIFT;
+	else if(config->type==QCOM_PLL_TYPE_LUCID_OLE){
+		l_value|=QCOM_PLL_LUCID_CAL_L<<QCOM_PLL_TAYCAN_CAL_SHIFT;
+		l_value|=QCOM_PLL_LUCID_CAL_L<<QCOM_PLL_OLE_RING_CAL_SHIFT;
+	}
 	user_value=config->user_ctl;
 	if(config->type==QCOM_PLL_TYPE_PONGO_ELU)user_value|=0x3U;
 #define PLL_CONFIG_SAVE(_offset,_needed) do{ \
@@ -109,7 +113,7 @@ int qcom_gcc_configure_pll(qcom_gcc_data*data,const qcom_gcc_pll_config*config){
 		if((r=qcom_gcc_update(data,config->bank,config->offset,QCOM_PLL_UPDATE_BYPASS,QCOM_PLL_UPDATE_BYPASS)))goto restore;
 		if((r=qcom_gcc_update(data,config->bank,config->offset,QCOM_PLL_OUTCTRL,0)))goto restore;
 		if((r=qcom_gcc_write(data,config->bank,config->offset+layout->opmode,QCOM_PLL_STANDBY)))goto restore;
-	}else if(config->type==QCOM_PLL_TYPE_TAYCAN_ELU){
+	}else if(config->type==QCOM_PLL_TYPE_TAYCAN_ELU||config->type==QCOM_PLL_TYPE_LUCID_OLE){
 		if((r=qcom_gcc_update(data,config->bank,config->offset,QCOM_PLL_OUTCTRL,0)))goto restore;
 		if((r=qcom_gcc_write(data,config->bank,config->offset+layout->opmode,QCOM_PLL_STANDBY)))goto restore;
 	}else if(config->type==QCOM_PLL_TYPE_PONGO_ELU){
@@ -147,7 +151,7 @@ int qcom_gcc_validate(qcom_gcc_data*data){
 		if(desc->bank>=profile->num_banks||desc->type>QCOM_CLK_PLL_POSTDIV)return EINVAL;
 		if(
 			desc->flags&~(QCOM_CLK_NO_DISABLE|QCOM_CLK_RATE_PARENT|QCOM_CLK_DFS|QCOM_CLK_RCG_SHARED|
-			QCOM_CLK_RCG_NO_INIT_PARK|QCOM_CLK_PLL_FIXED|QCOM_CLK_RCG_FLOOR)
+			QCOM_CLK_RCG_NO_INIT_PARK|QCOM_CLK_PLL_FIXED|QCOM_CLK_RCG_FLOOR|QCOM_CLK_PLL_RESET)
 		)return EINVAL;
 		if(!qcom_is_rcg(desc->type)&&(desc->flags&(QCOM_CLK_DFS|QCOM_CLK_RCG_SHARED|QCOM_CLK_RCG_NO_INIT_PARK|QCOM_CLK_RCG_FLOOR)))return EINVAL;
 		if((desc->flags&QCOM_CLK_RCG_NO_INIT_PARK)&&!(desc->flags&QCOM_CLK_RCG_SHARED))return EINVAL;

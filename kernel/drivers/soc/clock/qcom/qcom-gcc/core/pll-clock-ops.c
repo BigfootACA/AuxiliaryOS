@@ -68,6 +68,7 @@ static int qcom_pll_disable_direct(qcom_gcc_clock*clock){
 		desc->shift==QCOM_PLL_TYPE_ZONDA&&
 		(r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_RESET_N|QCOM_PLL_BYPASSNL,0))!=0
 	)goto restore;
+	if((desc->flags&QCOM_CLK_PLL_RESET)&&(r=qcom_gcc_update(clock->owner,desc->bank,desc->reg,QCOM_PLL_RESET_N,0))!=0)goto restore;
 	return 0;
 restore:
 	{
@@ -121,9 +122,9 @@ static int qcom_pll_prepare(clk_hw*hw){
 		return r == 1 ? 0 : (r ? r : EBUSY);
 	}
 	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg,&mode))!=0)return r;
-	if(desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU||desc->shift==QCOM_PLL_TYPE_LUCID_5LPE){
+	if(desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU||desc->shift==QCOM_PLL_TYPE_LUCID_OLE||desc->shift==QCOM_PLL_TYPE_LUCID_5LPE){
 		if(
-			(desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU&&!(mode&QCOM_PLL_TAYCAN_PCAL_NEEDED))||
+			((desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU||desc->shift==QCOM_PLL_TYPE_LUCID_OLE)&&!(mode&QCOM_PLL_TAYCAN_PCAL_NEEDED))||
 			(desc->shift==QCOM_PLL_TYPE_LUCID_5LPE&&(mode&QCOM_PLL_5LPE_PCAL_DONE))
 		)return 0;
 		if((r=qcom_pll_enable(hw))!=0)return r;
@@ -208,7 +209,11 @@ static int qcom_pll_latch_rate(qcom_gcc_clock*clock){
 static int qcom_pll_apply_rate(qcom_gcc_clock*clock,bool enabled){
 	uint32_t lock_mask,mode;
 	int r;
-	if(clock->desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU||clock->desc->shift==QCOM_PLL_TYPE_LUCID_5LPE){
+	if(
+		clock->desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU||
+		clock->desc->shift==QCOM_PLL_TYPE_LUCID_OLE||
+		clock->desc->shift==QCOM_PLL_TYPE_LUCID_5LPE
+	){
 		/*
 		 * As in Linux, latch L and alpha even while the output is off. A PLL
 		 * already out of reset runs from its last latched input once enabled,
@@ -249,7 +254,7 @@ static int qcom_pll_set_rate(clk_hw*hw,uint64_t wanted,uint64_t parent_rate){
 	if((enabled=qcom_pll_is_enabled(hw))!=0&&enabled!=1)return enabled;
 	if((r=qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg+layout->l,&old_l))!=0)return r;
 	if((r=qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg+layout->alpha,&old_alpha))!=0)return r;
-	if(clock->desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU)
+	if(clock->desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU||clock->desc->shift==QCOM_PLL_TYPE_LUCID_OLE)
 		r=qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg+layout->l,0xffffU,l);
 	else r=qcom_gcc_write(clock->owner,clock->desc->bank,clock->desc->reg+layout->l,l);
 	if(r)goto restore;

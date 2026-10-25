@@ -3,6 +3,7 @@
 
 #include "qcom-gcc-display/sc8180x-sm8150.h"
 #include "qcom-gcc-display/sm8250-sm8350.h"
+#include "qcom-gcc-display/sm8550.h"
 #include "qcom-gcc-display/sm8750.h"
 
 #endif

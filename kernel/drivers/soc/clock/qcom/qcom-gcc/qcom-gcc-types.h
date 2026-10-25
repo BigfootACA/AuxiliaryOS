@@ -61,6 +61,7 @@
 #define QCOM_PLL_TYPE_LUCID_OLE      8U
 #define QCOM_PLL_LUCID_CAL_L         0x44U
 #define QCOM_PLL_TAYCAN_CAL_SHIFT    16U
+#define QCOM_PLL_OLE_RING_CAL_SHIFT  24U
 #define QCOM_PLL_TAYCAN_VOTE_RUN     BIT(25)
 #define QCOM_PLL_LUCID_VOTE_RUN      BIT(25)
 #define QCOM_PLL_TAYCAN_PCAL_NEEDED  BIT(8)
@@ -100,6 +101,7 @@
 #define QCOM_CLK_RCG_NO_INIT_PARK    BIT(4)
 #define QCOM_CLK_PLL_FIXED           BIT(5)
 #define QCOM_CLK_RCG_FLOOR           BIT(6)
+#define QCOM_CLK_PLL_RESET           BIT(7)
 #define QCOM_GDSC_VOTABLE            BIT(0)
 #define QCOM_GDSC_ALWAYS_ON          BIT(1)
 #define QCOM_GDSC_RETAIN_FF          BIT(2)
@@ -303,9 +305,11 @@ extern const qcom_gcc_profile_group qcom_gcc_sdm845_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sc7280_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sc8280xp_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8250_profiles;
+extern const qcom_gcc_profile_group qcom_gcc_sm8550_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8750_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_kaanapali_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8650_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_display_profiles;
+extern const qcom_gcc_profile_group qcom_gcc_display_sm8550_profiles;
 
 #endif
