@@ -23,7 +23,7 @@
 #include <kernel/soc/clock.h>
 #include <kernel/soc/qcom/rpmh.h>
 
-#define RPMH_CLOCK_COUNT 27U
+#define RPMH_CLOCK_COUNT 29U
 
 enum rpmh_clock_id{
 	RPMH_CXO_CLK=0,RPMH_CXO_CLK_A=1,
@@ -39,6 +39,7 @@ enum rpmh_clock_id{
 	RPMH_RF_CLK5=21,RPMH_RF_CLK5_A=22,
 	RPMH_PKA_CLK=23,RPMH_HWKM_CLK=24,
 	RPMH_QLINK_CLK=25,RPMH_QLINK_CLK_A=26,
+	RPMH_CXO_PAD_CLK=27,RPMH_CXO_PAD_CLK_A=28,
 };
 
 enum rpmh_clock_type{RPMH_CLOCK_NONE,RPMH_CLOCK_ARC,RPMH_CLOCK_VRM,RPMH_CLOCK_BCM};
@@ -53,6 +54,7 @@ typedef struct rpmh_clock_source{
 typedef struct rpmh_clock_profile{
 	const rpmh_clock_source*sources;
 	bool clka_optional;
+	bool cxo_from_pad;
 }rpmh_clock_profile;
 
 typedef struct rpmh_clock_data rpmh_clock_data;
@@ -84,15 +86,20 @@ struct rpmh_clock_data{
 	clk*parent;
 	clk_hw*parent_hw;
 	clk_fixed_rate fixed_parent;
+	clk_fixed_factor cxo[2];
 	rpmh_clock clocks[RPMH_CLOCK_COUNT];
 	clk_hw*hws[RPMH_CLOCK_COUNT];
 	clk_provider provider;
+	unsigned registered;
 	spinlock lock;
 };
 
 extern const char*const rpmh_clock_names[RPMH_CLOCK_COUNT];
 extern int rpmh_clock_peer_id(unsigned id);
 extern bool rpmh_clock_is_always_on(unsigned id);
+extern int rpmh_clock_init_cxo(rpmh_clock_data*data);
+extern int rpmh_clock_register(rpmh_clock_data*data);
+extern int rpmh_clock_remove(device*dev);
 extern const clk_ops rpmh_clock_ops;
 extern const clk_ops rpmh_bcm_ops;
 extern const of_match rpmh_clock_of_match[];
