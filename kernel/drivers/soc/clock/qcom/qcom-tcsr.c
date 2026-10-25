@@ -72,6 +72,14 @@ const qcom_tcsr_variant qcom_tcsr_sm8650={
 	.count=6,.last_reg=0x3b000,
 };
 
+static const uint32_t qcom_tcsr_sm8550_offsets[6]={
+	0x15100,0x15114,0x15110,0x15104,0x15118,0x15108,
+};
+static const qcom_tcsr_variant qcom_tcsr_sm8550={
+	.names=qcom_tcsr_sm8650_names,.offsets=qcom_tcsr_sm8550_offsets,
+	.count=6,.last_reg=0x2f000,
+};
+
 static const uint32_t qcom_tcsr_pineapple_offsets[6]={
 	0xb1100,0xb1114,0xb1110,0xb1104,0xb1118,0xb1108,
 };
@@ -237,6 +245,8 @@ static int qcom_tcsr_remove(device*dev){
 }
 
 static of_match qcom_tcsr_matches[]={
+	{"qcom,sm8550-tcsr",&qcom_tcsr_sm8550},
+	{"qcom,kalama-tcsrcc",&qcom_tcsr_sm8550},
 	{"qcom,sm8650-tcsr",&qcom_tcsr_sm8650},
 	{"qcom,pineapple-tcsrcc",&qcom_tcsr_pineapple},
 	{"qcom,sm8750-tcsr",&qcom_tcsr_sm8750},
