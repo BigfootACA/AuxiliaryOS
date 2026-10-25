@@ -12,6 +12,7 @@
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
+#include<kernel/video/pixel-ops.h>
 
 int screen_draw_image_locked(
 	screen*scr,const point*p,
@@ -30,7 +31,7 @@ int screen_draw_image_locked(
 	if(unlikely(w>SIZE_MAX/sps))RET(EOVERFLOW);
 	src_stride=((size_t)w*sps)/8+!!(((size_t)w*sps)%8);
 	if(unlikely(!src_stride))RET(EOVERFLOW);
-	if(unlikely(!(conv=color_convertor_get(fmt,scr->format))))XERET(ENOTSUP);
+	if(fmt!=scr->format&&unlikely(!(conv=color_convertor_get(fmt,scr->format))))XERET(ENOTSUP);
 	rw=MIN(w,scr->width-p->x);
 	rows=MIN(h,scr->height-p->y);
 	if(unlikely(rows>1&&(rows-1)>SIZE_MAX/src_stride))RET(EOVERFLOW);
@@ -39,7 +40,8 @@ int screen_draw_image_locked(
 		size_t dpos=((dy+p->y)*scr->stride)+((p->x*dps)/8);
 		const void*sb=(const uint8_t*)img+spos;
 		void*db=(uint8_t*)scr->buffer+dpos;
-		r=color_convertor_call(conv,rw,1,fmt,sb,scr->format,db,arg);
+		r=fmt==scr->format?(pixel_copy(db,sb,rw*dps/8),0):
+			color_convertor_call(conv,rw,1,fmt,sb,scr->format,db,arg);
 		if(unlikely(r!=0))return r;
 	}
 	dirty=(area){*p,{p->x+rw,p->y+rows}};

@@ -14,6 +14,7 @@ static blit2d_engine*blit2d_engines_tail;
 static spinlock blit2d_lock=spinlock_initiator;
 static spinlock blit2d_builtins_lock=spinlock_initiator;
 static bool blit2d_builtins_ready;
+static unsigned gfx2d_engine_count;
 
 extern int blit2d_rga_engine_register(void);
 extern int blit2d_qcom_rot_engine_register(void);
@@ -36,13 +37,11 @@ static bool blit2d_engine_callback_get_locked(blit2d_engine*engine){
 }
 
 static void blit2d_engine_callback_put(blit2d_engine*engine){
-	bool idle=false;
 	uintn_t flags;
 	if(unlikely(!engine))return;
 	flags=spinlock_lock_irqsave(&blit2d_lock);
-	if(engine->callbacks)idle=--engine->callbacks==0;
+	if(engine->callbacks&&!--engine->callbacks)complete_all(&engine->callbacks_idle);
 	spinlock_unlock_irqrestore(&blit2d_lock,flags);
-	if(idle)complete_all(&engine->callbacks_idle);
 }
 
 static blit2d_engine*blit2d_default_engine_locked(void){
@@ -68,7 +67,8 @@ static blit2d_engine*blit2d_default_engine_acquire(void){
 int blit2d_engine_register(blit2d_engine*engine){
 	blit2d_engine*current;
 	uintn_t flags;
-	if(unlikely(!engine||!engine->name||!engine->ops))RET(EINVAL);
+	if(unlikely(!engine||!engine->name||!engine->ops||
+		!!engine->ops->map!=!!engine->ops->unmap))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&blit2d_lock);
 	if(unlikely(engine->unregistering)){
 		spinlock_unlock_irqrestore(&blit2d_lock,flags);
@@ -79,6 +79,10 @@ int blit2d_engine_register(blit2d_engine*engine){
 			spinlock_unlock_irqrestore(&blit2d_lock,flags);
 			RET(EEXIST);
 		}
+	if(gfx2d_engine_count==GFX2D_MAX_ENGINES){
+		spinlock_unlock_irqrestore(&blit2d_lock,flags);
+		RET(ENOSPC);
+	}
 	completion_init(&engine->callbacks_idle,"blit2d-engine");
 	engine->callbacks=0,engine->unregistering=false;
 	engine->next=NULL,engine->previous=blit2d_engines_tail;
@@ -86,7 +90,9 @@ int blit2d_engine_register(blit2d_engine*engine){
 	else blit2d_engines=engine;
 	blit2d_engines_tail=engine;
 	engine->registered=true;
+	gfx2d_engine_count++;
 	spinlock_unlock_irqrestore(&blit2d_lock,flags);
+	gfx2d_engines_changed();
 	RET(0);
 }
 
@@ -103,6 +109,7 @@ void blit2d_engine_unregister(blit2d_engine*engine){
 	if(engine->next)engine->next->previous=engine->previous;
 	else blit2d_engines_tail=engine->previous;
 	engine->registered=false,engine->unregistering=true;
+	gfx2d_engine_count--;
 	spinlock_unlock_irqrestore(&blit2d_lock,flags);
 	for(;;){
 		unsigned callbacks;
@@ -116,6 +123,91 @@ void blit2d_engine_unregister(blit2d_engine*engine){
 	engine->next=NULL,engine->previous=NULL;
 	engine->unregistering=false;
 	spinlock_unlock_irqrestore(&blit2d_lock,flags);
+	gfx2d_engines_changed();
+}
+
+static size_t gfx2d_engines_get(gfx2d_engine**engines){
+	size_t count=0;
+	uintn_t flags;
+	blit2d_register_builtins();
+	flags=spinlock_lock_irqsave(&blit2d_lock);
+	for(gfx2d_engine*e=blit2d_engines;e;e=e->next){
+		if(blit2d_engine_callback_get_locked(e))engines[count++]=e;
+	}
+	spinlock_unlock_irqrestore(&blit2d_lock,flags);
+	return count;
+}
+
+void gfx2d_engines_write(ipcbus_writer*writer){
+	gfx2d_engine*engines[GFX2D_MAX_ENGINES];
+	size_t count=gfx2d_engines_get(engines);
+	ipcbus_write_array_begin(writer);
+	for(size_t i=0;i<=count;i++){
+		gfx2d_engine*e=i<count?engines[i]:NULL;
+		ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"name");
+		ipcbus_write_string(writer,e?e->name:"cpu");
+		ipcbus_write_key(writer,"caps");
+		ipcbus_write_int(writer,e?e->caps:GFX2D_CAP_ALL);
+		ipcbus_write_key(writer,"formats");
+		ipcbus_write_int(writer,e?e->formats:GFX2D_FORMATS);
+		ipcbus_write_map_end(writer);
+		if(e)blit2d_engine_callback_put(e);
+	}
+	ipcbus_write_array_end(writer);
+}
+
+int gfx2d_execute(const gfx2d_op*op){
+	gfx2d_engine*engines[GFX2D_MAX_ENGINES];
+	size_t count;
+	int r=ENOTSUP;
+	CHKRET(gfx2d_validate(op));
+	/* Legacy DMA paths do not promise overlap-safe copies. */
+	if(gfx_bo_alias(op->src,op->dst))return gfx2d_cpu_exec(op);
+	count=gfx2d_engines_get(engines);
+	for(size_t i=0;i<count;i++){
+		gfx2d_engine*e=engines[i];
+		void*src=NULL,*dst=NULL;
+		bool src_mapped=false,dst_mapped=false;
+		if((r==ENOTSUP||r==EBUSY)&&e->ops->exec&&
+			(e->caps&GFX2D_CAP(op->cmd.op))&&
+			(e->formats&GFX2D_FORMAT(op->dst->format))&&
+			(!op->src||(e->formats&GFX2D_FORMAT(op->src->format)))){
+			r=0;
+			if(e->ops->map){
+				if(op->src){
+					r=e->ops->map(e,op->src,false,&src);
+					src_mapped=!r;
+				}
+				if(!r){
+					r=e->ops->map(e,op->dst,true,&dst);
+					dst_mapped=!r;
+				}
+			}
+			if(!r)r=e->ops->exec(e,op,src,dst);
+			if(dst_mapped)e->ops->unmap(e,op->dst,true,dst);
+			if(src_mapped)e->ops->unmap(e,op->src,false,src);
+		}
+		blit2d_engine_callback_put(e);
+	}
+	return r==ENOTSUP||r==EBUSY?gfx2d_cpu_exec(op):r;
+}
+
+int gfx2d_legacy_exec(gfx2d_engine*engine,const gfx2d_op*op){
+	const struct gfx2d_rect*d=&op->cmd.to,*s=&op->cmd.from;
+	gfx_bo*bo=op->dst;
+	screen output={.buffer=bo->cpu,.buffer_size=bo->size,.width=bo->width,
+		.height=bo->height,.stride=bo->stride,.format=bo->format};
+	area dest={{d->x,d->y},{d->x+d->w,d->y+d->h}};
+	area source={{s->x,s->y},{s->x+s->w,s->y+s->h}};
+	uint32_t c=op->cmd.argb;
+	spinlock_init(&output.lock);
+	if(op->cmd.op==GFX2D_FILL&&engine->ops->fill)
+		return engine->ops->fill(engine,&output,&dest,color_gen_argb(c>>24,c>>16,c>>8,c));
+	if(op->cmd.op==GFX2D_COPY&&engine->ops->copy)
+		return engine->ops->copy(engine,&output,&dest,op->src->cpu,
+			op->src->stride,op->src->format,&source);
+	return ENOTSUP;
 }
 
 blit2d_engine*blit2d_engine_get(const char*name){

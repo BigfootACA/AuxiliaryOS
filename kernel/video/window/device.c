@@ -389,6 +389,7 @@ void window_client_close(window_client*client){
 		else cpu_relax();
 	}
 	if((r=mutex_lock_uninterruptible(&client->control_lock))==0){
+		window_gfx2d_close(client);
 		r=window_client_destroy_surface(client,false);
 		mutex_unlock(&client->control_lock);
 	}

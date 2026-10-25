@@ -279,6 +279,8 @@ struct display_output{
 	size_t scanout_size;
 	mutex commit_lock;
 	int stop_error;
+	size_t composition_layers,software_layers;
+	bool composition_logged;
 	atomic_t references;
 	size_t index;
 	uint64_t generation;

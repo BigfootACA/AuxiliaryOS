@@ -694,11 +694,43 @@ static int display_pipeline_set_mode(device*dev,const display_mode*mode){
 	RET(ENOENT);
 }
 
+static int display_compose_prefix(display_output*output,const display_timing*mode,
+	const display_layer_view*layers,size_t count,size_t*software){
+	display_plane*plane=output->plane;
+	screen*scr=&output->display.screen;
+	display_layer_view*views;
+	area full={{0,0},{scr->width,scr->height}};
+	int r=ENOTSUP;
+	if(count<2||plane->max_layers<2||!plane->ops->check)return ENOTSUP;
+	size_t capacity=MIN(count,plane->max_layers);
+	if(!(views=calloc(capacity,sizeof(*views))))return ENOMEM;
+	views[0]=(display_layer_view){.buffer=scr->buffer,.info={
+		.state={.visible=true,.opaque=true,.opacity=255},
+		.width=scr->width,.height=scr->height,.stride=scr->stride,
+		.buffer_size=scr->buffer_size,.format=scr->format,
+	}};
+	for(size_t prefix=count-capacity+1;prefix<count;prefix++){
+		size_t n=count-prefix+1;
+		memcpy(views+1,layers+prefix,(n-1)*sizeof(*views));
+		r=plane->ops->check(plane,output->crtc,mode,views,n);
+		if(r==ENOTSUP||r==EBUSY)continue;
+		if(r)break;
+		/* A contiguous bottom group preserves alpha and z order above it. */
+		r=display_software_compose(scr,layers,prefix,&full);
+		if(!r)r=plane->ops->commit(plane,output->crtc,mode,views,n);
+		if(!r)*software=prefix;
+		break;
+	}
+	free(views);
+	return r;
+}
+
 static int display_pipeline_compose(device*dev,const display_layer_view*layers,size_t layer_count,const area*dirty){
 	display_output*output=dev?dev->data:NULL;
 	const display_timing*mode;
 	bool composed;
 	bool invalid;
+	size_t software=0;
 	int r;
 	(void)dirty;
 	if(unlikely(!output))RET(ENODEV);
@@ -714,23 +746,29 @@ static int display_pipeline_compose(device*dev,const display_layer_view*layers,s
 	}
 	mode=&output->timings[output->current_mode];
 	if(layer_count>output->plane->max_layers){
-		if(output->hardware_composed)output->generation++;
-		output->hardware_composed=false;
 		r=ENOTSUP;
-		goto out;
+		goto fallback;
 	}
 	if(output->plane->ops->check){
 		r=output->plane->ops->check(output->plane,output->crtc,mode,layers,layer_count);
 		if(r){
-			if(output->hardware_composed)output->generation++;
-			output->hardware_composed=false;
-			goto out;
+			goto fallback;
 		}
 	}
 	r=output->plane->ops->commit(output->plane,output->crtc,mode,layers,layer_count);
+fallback:
+	if(r==ENOTSUP||r==EBUSY)
+		r=display_compose_prefix(output,mode,layers,layer_count,&software);
 	composed=r==0;
 	if(output->hardware_composed!=composed)output->generation++;
 	output->hardware_composed=composed;
+	if(composed&&(!output->composition_logged||output->composition_layers!=layer_count||
+		output->software_layers!=software)){
+		dev_printf(dev,output->composition_logged?LOG_DEBUG:LOG_INFO,
+			"display planes: hardware=%zu software=%zu",layer_count-software,software);
+		output->composition_logged=true;
+		output->composition_layers=layer_count,output->software_layers=software;
+	}
 out:
 	mutex_unlock(&output->commit_lock);
 	return r;
@@ -1013,6 +1051,7 @@ initialize:
 	output->stop_error = 0;
 	output->link_updating = false;
 	output->active=false,output->hardware_composed=false;
+	output->composition_logged=false;
 	output->registered=false,output->unregistering=false,output->route_owned=false,output->owns_modes=true;
 	atomic_set(&output->references,0);
 	mutex_init(&output->commit_lock,"pipeline-output-commit");

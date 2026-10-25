@@ -254,7 +254,8 @@ static int qcom_rot_copy(
 	height=clipped.d.y-clipped.s.y;
 	if(local.s.x+width>local.d.x||local.s.y+height>local.d.y)RET(ERANGE);
 	if(qcom_sde_rotator_hw_ready()){
-		size_t src_size=(size_t)((local.s.y+height)*src_stride+local.s.x*color_format_bytes(src_format));
+		size_t src_size=(size_t)((local.s.y+height-1)*src_stride+
+			(local.s.x+width)*color_format_bytes(src_format));
 		src_dma=dma_map_single(rot->dev,(void*)src,src_size,DMA_TO_DEVICE);
 		dst_dma=dma_map_single(rot->dev,(void*)output->buffer,output->buffer_size,DMA_TO_DEVICE);
 		if(src_dma!=UINT64_MAX&&dst_dma!=UINT64_MAX&&src_dma<=UINT32_MAX&&dst_dma<=UINT32_MAX){
@@ -277,15 +278,24 @@ static int qcom_rot_copy(
 	return qcom_rot_cpu_copy_rows(output,&clipped,src,src_stride,src_format,&local);
 }
 
-static const blit2d_ops qcom_rot_blit2d_ops={
+static int qcom_rot_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
+	(void)src,(void)dst;
+	if(!qcom_sde_rotator_hw_ready())return ENOTSUP;
+	return gfx2d_legacy_exec(engine,op);
+}
+
+static const gfx2d_ops qcom_rot_blit2d_ops={
+	.exec=qcom_rot_exec,
 	.compose=qcom_rot_compose,
 	.fill=qcom_rot_fill,
 	.copy=qcom_rot_copy,
 };
 
-static blit2d_engine qcom_rot_blit2d_engine={
+static gfx2d_engine qcom_rot_blit2d_engine={
 	.name=BLIT2D_ENGINE_QCOM_ROT,
 	.ops=&qcom_rot_blit2d_ops,
+	.caps=GFX2D_CAP(GFX2D_FILL)|GFX2D_CAP(GFX2D_COPY),
+	.formats=GFX2D_FORMATS,
 };
 
 int blit2d_qcom_rot_engine_register(void){

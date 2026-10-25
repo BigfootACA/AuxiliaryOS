@@ -7,43 +7,17 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<sys/color.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
 
 typedef union color color;
 typedef union color pixel;
-typedef enum color_format color_format;
 typedef struct color_convertor color_convertor;
 typedef struct color_convertor_ctx color_convertor_ctx;
 typedef struct color_convertor_arg color_convertor_arg;
 typedef int(*color_convertor_func)(color_convertor_ctx*ctx);
-
-enum color_format{
-	FORMAT_NONE,
-	FORMAT_1BIT,
-	FORMAT_RGB565,
-	FORMAT_BGR565,
-	FORMAT_RGBA5551,
-	FORMAT_BGRA5551,
-	FORMAT_ARGB1555,
-	FORMAT_ABGR1555,
-	FORMAT_RGBA5658,
-	FORMAT_BGRA5658,
-	FORMAT_ARGB8565,
-	FORMAT_ABGR8565,
-	FORMAT_RGB888,
-	FORMAT_BGR888,
-	FORMAT_ARGB8888,
-	FORMAT_ABGR8888,
-	FORMAT_BGRA8888,
-	FORMAT_RGBA8888,
-	FORMAT_ARGB2101010,
-	FORMAT_ABGR2101010,
-	FORMAT_RGBA1010102,
-	FORMAT_BGRA1010102,
-};
-#define HAVE_color_format
 
 #if defined(HAVE_uint8_t)&&defined(HAVE_uint32_t)
 union color{

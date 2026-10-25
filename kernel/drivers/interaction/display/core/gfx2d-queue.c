@@ -1,0 +1,156 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<defines.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/task/wait-event.h>
+#include<kernel/interaction/display/gfx2d.h>
+
+typedef struct gfx2d_job gfx2d_job;
+struct gfx2d_job{
+	gfx2d_job*next;
+	gfx2d_queue*acquire;
+	uint64_t point,seq;
+	size_t count;
+	gfx2d_op ops[];
+};
+
+struct gfx2d_queue{
+	spinlock lock;
+	mutex submit_lock;
+	wait_queue wait;
+	workqueue*wq;
+	work_struct work;
+	gfx2d_job*head,*tail;
+	uint64_t submitted,signalled,failed;
+	int error;
+	unsigned pending,refs;
+	bool closing;
+};
+
+static void gfx2d_queue_put(gfx2d_queue*q){
+	if(q&&!__atomic_sub_fetch(&q->refs,1U,__ATOMIC_ACQ_REL))free(q);
+}
+
+int gfx2d_wait(gfx2d_queue*q,uint64_t seq,int timeout){
+	uintn_t flags;
+	int r=0;
+	if(!q||timeout< -1)return EINVAL;
+	if(seq>__atomic_load_n(&q->submitted,__ATOMIC_ACQUIRE))return EINVAL;
+	if(__atomic_load_n(&q->signalled,__ATOMIC_ACQUIRE)<seq){
+		if(!timeout)return ETIMEDOUT;
+		r=wait_event_timeout(&q->wait,
+			__atomic_load_n(&q->signalled,__ATOMIC_ACQUIRE)>=seq,timeout<0?0:timeout);
+	}
+	if(r)return r;
+	flags=spinlock_lock_irqsave(&q->lock);
+	if(q->failed&&seq>=q->failed)r=q->error;
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	return r;
+}
+
+static void gfx2d_run(work_struct*work){
+	gfx2d_queue*q=container_of(work,gfx2d_queue,work);
+	for(;;){
+		gfx2d_job*job;
+		uintn_t flags=spinlock_lock_irqsave(&q->lock);
+		int r=q->error;
+		job=q->head;
+		if(job){
+			q->head=job->next;
+			if(!q->head)q->tail=NULL;
+		}
+		spinlock_unlock_irqrestore(&q->lock,flags);
+		if(!job)return;
+		if(!r&&job->acquire)do{
+			r=gfx2d_wait(job->acquire,job->point,-1);
+		}while(r==EINTR);
+		for(size_t i=0;i<job->count&&!r;i++)r=gfx2d_execute(&job->ops[i]);
+		for(size_t i=0;i<job->count;i++){
+			gfx_bo_put(job->ops[i].src);
+			gfx_bo_put(job->ops[i].dst);
+		}
+		gfx2d_queue_put(job->acquire);
+		flags=spinlock_lock_irqsave(&q->lock);
+		if(r&&!q->failed)q->failed=job->seq,q->error=r;
+		q->pending--;
+		__atomic_store_n(&q->signalled,job->seq,__ATOMIC_RELEASE);
+		spinlock_unlock_irqrestore(&q->lock,flags);
+		(void)wait_queue_wake_all(&q->wait);
+		free(job);
+	}
+}
+
+gfx2d_queue*gfx2d_queue_create(void){
+	gfx2d_queue*q=zalloc(sizeof(*q));
+	if(!q)return NULL;
+	spinlock_init(&q->lock);
+	mutex_init(&q->submit_lock,"gfx2d-submit");
+	q->wait=wait_queue_initiator("gfx2d");
+	q->refs=1;
+	INIT_WORK(&q->work,gfx2d_run);
+	return q;
+}
+
+void gfx2d_queue_destroy(gfx2d_queue*q){
+	uintn_t flags;
+	if(!q)return;
+	(void)mutex_lock_uninterruptible(&q->submit_lock);
+	flags=spinlock_lock_irqsave(&q->lock);
+	q->closing=true;
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	mutex_unlock(&q->submit_lock);
+	destroy_workqueue(q->wq);
+	gfx2d_queue_put(q);
+}
+
+int gfx2d_submit(gfx2d_queue*q,const gfx2d_op*ops,size_t count,
+	gfx2d_queue*acquire,uint64_t point,uint64_t*release){
+	gfx2d_job*job;
+	uintn_t flags;
+	int r=0;
+	if(!q||!ops||!count||count>GFX2D_MAX_OPS||!release||(!acquire&&point))return EINVAL;
+	/* Only already submitted points are legal, so dependency cycles cannot form. */
+	if(acquire&&point>__atomic_load_n(&acquire->submitted,__ATOMIC_ACQUIRE))return EINVAL;
+	if(!(job=malloc(sizeof(*job)+count*sizeof(*ops))))return ENOMEM;
+	*job=(gfx2d_job){.count=count,.acquire=acquire,.point=point};
+	memcpy(job->ops,ops,count*sizeof(*ops));
+	for(size_t i=0;i<count;i++)if((r=gfx2d_validate(&job->ops[i])))goto fail;
+	(void)mutex_lock_uninterruptible(&q->submit_lock);
+	flags=spinlock_lock_irqsave(&q->lock);
+	if(q->closing)r=ESHUTDOWN;
+	else if(q->error)r=q->error;
+	else if(q->submitted==UINT64_MAX)r=EOVERFLOW;
+	else if(q->pending>=64)r=EBUSY;
+	if(r)goto unlock;
+	if(!q->wq){
+		spinlock_unlock_irqrestore(&q->lock,flags);
+		q->wq=alloc_ordered_workqueue("gfx2d",0);
+		if(!q->wq)r=errno?:ENOMEM;
+		flags=spinlock_lock_irqsave(&q->lock);
+		if(r)goto unlock;
+	}
+	for(size_t i=0;i<count;i++){
+		gfx_bo_get(job->ops[i].src);
+		gfx_bo_get(job->ops[i].dst);
+	}
+	if(acquire)__atomic_add_fetch(&acquire->refs,1U,__ATOMIC_RELAXED);
+	job->seq=q->submitted+1;
+	if(q->tail)q->tail->next=job;
+	else q->head=job;
+	q->tail=job;
+	q->pending++;
+	*release=job->seq;
+	__atomic_store_n(&q->submitted,job->seq,__ATOMIC_RELEASE);
+	(void)queue_work(q->wq,&q->work);
+unlock:
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	mutex_unlock(&q->submit_lock);
+	if(r)goto fail;
+	return 0;
+fail:
+	free(job);
+	return r;
+}

@@ -1,0 +1,212 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<defines.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/interaction/display/gfx2d.h>
+#include"device-private.h"
+
+_Static_assert(sizeof(struct gfx2d_cmd)==64,"gfx2d command layout");
+
+typedef struct window_gfx_bo window_gfx_bo;
+struct window_gfx_bo{
+	window_gfx_bo*next;
+	gfx_bo*bo;
+	uint32_t id;
+};
+
+struct window_gfx2d{
+	window_gfx_bo*bos;
+	uint32_t next_id,count;
+	size_t bytes;
+};
+
+static gfx_bo*window_gfx_bo_find(window_client*client,uint32_t id){
+	if(client->gfx)for(window_gfx_bo*b=client->gfx->bos;b;b=b->next)
+		if(b->id==id)return b->bo;
+	return NULL;
+}
+
+static int window_gfx_bo_add(window_request*request,bool import){
+	window_client*client=request->client;
+	struct window_gfx2d*g;
+	window_gfx_bo*b;
+	ipcbus_kshm shm;
+	uint32_t w,h,stride,fmt;
+	int r;
+	CHKRET(window_arg_require(window_arg_u32(request,"width",&w)));
+	CHKRET(window_arg_require(window_arg_u32(request,"height",&h)));
+	CHKRET(window_arg_require(window_arg_u32(request,"stride",&stride)));
+	CHKRET(window_arg_require(window_arg_u32(request,"format",&fmt)));
+	if(!client->gfx&&!(client->gfx=zalloc(sizeof(*client->gfx))))return ENOMEM;
+	g=client->gfx;
+	if(g->count==GFX2D_MAX_BOS)return ENOSPC;
+	if(g->next_id==UINT32_MAX)return EOVERFLOW;
+	if(!stride&&fmt>=FORMAT_RGB565&&fmt<=FORMAT_BGRA1010102){
+		if(w>GFX2D_MAX_SIZE/color_format_bytes(fmt))return EOVERFLOW;
+		stride=w*color_format_bytes(fmt);
+	}
+	if(!h||stride>(GFX2D_MAX_SIZE-g->bytes)/h)return EOVERFLOW;
+	if(!(b=zalloc(sizeof(*b))))return ENOMEM;
+	if(import){
+		r=ipcbus_kcall_shm(request->call,ipcbus_view_get(request->args,"shm"),&shm);
+		if(!r){
+			r=gfx_bo_import(&shm,w,h,stride,(color_format)fmt,&b->bo);
+			file_unref(shm.file);
+		}
+	}else r=gfx_bo_create(w,h,stride,(color_format)fmt,&b->bo);
+	if(r){free(b);return r;}
+	b->id=++g->next_id;
+	b->next=g->bos,g->bos=b,g->count++,g->bytes+=b->bo->size;
+	window_reply_uint(request,"bo",b->id);
+	window_reply_uint(request,"stride",b->bo->stride);
+	if(!import)return window_reply_shm(request,"shm",b->bo->memfd,b->bo->size,true);
+	return 0;
+}
+
+int window_method_bo_create(window_request*request){
+	return window_gfx_bo_add(request,false);
+}
+
+int window_method_bo_import(window_request*request){
+	return window_gfx_bo_add(request,true);
+}
+
+int window_method_bo_release(window_request*request){
+	struct window_gfx2d*g=request->client->gfx;
+	uint32_t id;
+	CHKRET(window_arg_require(window_arg_u32(request,"bo",&id)));
+	if(g)for(window_gfx_bo**p=&g->bos;*p;p=&(*p)->next){
+		window_gfx_bo*b=*p;
+		if(b->id!=id)continue;
+		*p=b->next,g->count--,g->bytes-=b->bo->size;
+		gfx_bo_put(b->bo);
+		free(b);
+		return 0;
+	}
+	return ENOENT;
+}
+
+int window_method_gfx2d_submit(window_request*request){
+	window_client*client=request->client,*owner=NULL;
+	gfx2d_queue*acquire=NULL,*queue;
+	gfx2d_op*ops;
+	const void*blob;
+	size_t length,count;
+	uint32_t id=0;
+	uint64_t release;
+	int64_t seq=0;
+	int r;
+	CHKRET(window_arg_require(window_arg_blob(request,"ops",&blob,&length)));
+	if(!length||length%sizeof(struct gfx2d_cmd)||length/sizeof(struct gfx2d_cmd)>GFX2D_MAX_OPS)return EINVAL;
+	count=length/sizeof(struct gfx2d_cmd);
+	r=window_arg_u32(request,"acquire_client",&id);
+	if(r&&r!=ENOENT)return r;
+	r=window_arg_int(request,"acquire",&seq);
+	if(r&&r!=ENOENT)return r;
+	if(!id&&seq)return EINVAL;
+	if(id){
+		owner=window_client_find(request->device,id,client->bus);
+		if(!owner)return ENOENT;
+		acquire=__atomic_load_n(&owner->gfx_queue,__ATOMIC_ACQUIRE);
+		if(!acquire){window_client_put(owner);return EINVAL;}
+	}
+	if(!(ops=calloc(count,sizeof(*ops)))){r=ENOMEM;goto out;}
+	for(size_t i=0;i<count;i++){
+		memcpy(&ops[i].cmd,(const uint8_t*)blob+i*sizeof(struct gfx2d_cmd),sizeof(ops[i].cmd));
+		ops[i].dst=window_gfx_bo_find(client,ops[i].cmd.dst);
+		ops[i].src=window_gfx_bo_find(client,ops[i].cmd.src);
+		if(!ops[i].dst||(ops[i].cmd.op!=GFX2D_FILL&&!ops[i].src)||
+			(ops[i].cmd.op==GFX2D_FILL&&ops[i].cmd.src)){r=ENOENT;goto free_ops;}
+	}
+	queue=__atomic_load_n(&client->gfx_queue,__ATOMIC_ACQUIRE);
+	if(!queue){
+		if(!(queue=gfx2d_queue_create())){r=ENOMEM;goto free_ops;}
+		__atomic_store_n(&client->gfx_queue,queue,__ATOMIC_RELEASE);
+	}
+	r=gfx2d_submit(queue,ops,count,acquire,(uint64_t)seq,&release);
+	/* IPC integers carry all 64 sequence bits, including the sign bit. */
+	if(!r)window_reply_int(request,"seq",(int64_t)release);
+free_ops:
+	free(ops);
+out:
+	if(owner)window_client_put(owner);
+	return r;
+}
+
+int window_method_gfx2d_wait(window_request*request){
+	int64_t seq,timeout;
+	gfx2d_queue*q=__atomic_load_n(&request->client->gfx_queue,__ATOMIC_ACQUIRE);
+	CHKRET(window_arg_require(window_arg_int(request,"seq",&seq)));
+	CHKRET(window_arg_require(window_arg_int(request,"timeout",&timeout)));
+	if(timeout< -1||timeout>INT32_MAX)return EINVAL;
+	if(!q)return EINVAL;
+	return gfx2d_wait(q,(uint64_t)seq,(int)timeout);
+}
+
+void window_gfx2d_close(window_client*client){
+	gfx2d_queue_destroy(client->gfx_queue);
+	client->gfx_queue=NULL;
+	if(!client->gfx)return;
+	while(client->gfx->bos){
+		window_gfx_bo*b=client->gfx->bos;
+		client->gfx->bos=b->next;
+		gfx_bo_put(b->bo);
+		free(b);
+	}
+	free(client->gfx);
+	client->gfx=NULL;
+}
+
+static void window_gfx2d_update(work_struct*work){
+	window_device*dev;
+	ipcbus_writer writer;
+	const void*data;
+	size_t length,cursor=0;
+	(void)work;
+	ipcbus_writer_init(&writer,NULL,0);
+	gfx2d_engines_write(&writer);
+	if(!ipcbus_writer_finish(&writer,&data,&length))
+		while((dev=window_device_acquire_next_output(&cursor))){
+			(void)mutex_lock_uninterruptible(&dev->lock);
+			if(dev->engines)(void)ipcbus_kproperty_set(dev->engines,data,length);
+			mutex_unlock(&dev->lock);
+			window_device_release_output(dev);
+		}
+	ipcbus_writer_fini(&writer);
+}
+
+static DECLARE_WORK(window_gfx2d_work,window_gfx2d_update);
+
+void gfx2d_engines_changed(void){
+	(void)schedule_work(&window_gfx2d_work);
+}
+
+int window_gfx2d_register(window_device*dev){
+	ipcbus_writer writer;
+	ipcbus_kproperty*prop=NULL;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	gfx2d_engines_write(&writer);
+	r=ipcbus_writer_finish(&writer,&data,&length);
+	if(!r)r=ipcbus_kproperty_create(dev->path,"Engines",IPCBUS_PROP_READONLY,
+		data,length,NULL,NULL,&prop);
+	ipcbus_writer_fini(&writer);
+	if(r)return r;
+	(void)ipcbus_kproperty_set_perm(prop,0,0,0660,NULL,0);
+	(void)mutex_lock_uninterruptible(&dev->lock);
+	dev->engines=prop;
+	mutex_unlock(&dev->lock);
+	gfx2d_engines_changed();
+	return 0;
+}
+
+void window_gfx2d_unregister(window_device*dev){
+	ipcbus_kproperty*prop;
+	(void)mutex_lock_uninterruptible(&dev->lock);
+	prop=dev->engines,dev->engines=NULL;
+	mutex_unlock(&dev->lock);
+	if(prop)ipcbus_kproperty_destroy(prop);
+}

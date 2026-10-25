@@ -214,7 +214,7 @@ static int rga_copy(
 	if(local.s.x+width>local.d.x||local.s.y+height>local.d.y)RET(ERANGE);
 	if(rockchip_rga_hw_ready()&&rga_hw_region_supported(width,height)){
 		size_t bytes=color_format_bytes(src_format);
-		size_t src_size=(size_t)((local.s.y+height)*src_stride+local.s.x*bytes);
+		size_t src_size=(size_t)((local.s.y+height-1)*src_stride+(local.s.x+width)*bytes);
 		r=rockchip_rga_hw_copy(
 			output->buffer,output->buffer_size,output->stride,output->format,
 			clipped.s.x,clipped.s.y,
@@ -227,15 +227,24 @@ static int rga_copy(
 	return rga_cpu_copy_rows(output,&clipped,src,src_stride,src_format,&local);
 }
 
-static const blit2d_ops rga_blit2d_ops={
+static int rga_exec(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
+	(void)src,(void)dst;
+	if(!rockchip_rga_hw_ready())return ENOTSUP;
+	return gfx2d_legacy_exec(engine,op);
+}
+
+static const gfx2d_ops rga_blit2d_ops={
+	.exec=rga_exec,
 	.compose=rga_compose,
 	.fill=rga_fill,
 	.copy=rga_copy,
 };
 
-static blit2d_engine rga_blit2d_engine={
+static gfx2d_engine rga_blit2d_engine={
 	.name=BLIT2D_ENGINE_RGA,
 	.ops=&rga_blit2d_ops,
+	.caps=GFX2D_CAP(GFX2D_FILL)|GFX2D_CAP(GFX2D_COPY),
+	.formats=GFX2D_FORMATS,
 };
 
 int blit2d_rga_engine_register(void){

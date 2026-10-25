@@ -210,6 +210,11 @@ static const window_method window_methods[]={
 	{"DesktopActivate",window_method_desktop_activate,0},
 	{"Blit2dFill",window_method_blit2d_fill,0},
 	{"Blit2dStatus",window_method_blit2d_status,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
+	{"BoCreate",window_method_bo_create,0},
+	{"BoImport",window_method_bo_import,0},
+	{"BoRelease",window_method_bo_release,0},
+	{"Submit",window_method_gfx2d_submit,0},
+	{"Wait",window_method_gfx2d_wait,0},
 	{"BootLogo",window_method_boot_logo,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
 	{"ManagerClaim",window_method_manager_claim,0},
 	{"ManagerRelease",window_method_manager_release,0},
@@ -325,6 +330,7 @@ int window_bus_register(window_device*windowdev){
 		(void)ipcbus_kmethod_set_perm(method,0,0,WINDOW_BUS_MODE,NULL,0);
 		windowdev->methods[windowdev->method_count++]=method;
 	}
+	if(!r)r=window_gfx2d_register(windowdev);
 	if(r){
 		window_bus_unregister(windowdev);
 		return r;
@@ -336,6 +342,7 @@ void window_bus_unregister(window_device*windowdev){
 	if(unlikely(!windowdev))return;
 	/* Each waits for the calls running in it, which may still use the output. */
 	while(windowdev->method_count)ipcbus_kmethod_destroy(windowdev->methods[--windowdev->method_count]);
+	window_gfx2d_unregister(windowdev);
 	if(windowdev->events){
 		ipcbus_kchannel_destroy(windowdev->events);
 		windowdev->events=NULL;

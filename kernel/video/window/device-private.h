@@ -23,7 +23,7 @@
 #define WINDOW_BUS_PREFIX "/kernel/window/"
 #define WINDOW_BUS_PATH_MAX 32U
 /* How many methods an output serves; see device-bus.c. */
-#define WINDOW_BUS_METHOD_MAX 48U
+#define WINDOW_BUS_METHOD_MAX 56U
 
 typedef struct window_device window_device;
 typedef struct window_client window_client;
@@ -58,6 +58,7 @@ struct window_device{
 	uint32_t next_client_id;
 	char path[WINDOW_BUS_PATH_MAX];
 	ipcbus_kchannel*events;
+	ipcbus_kproperty*engines;
 	ipcbus_kmethod*methods[WINDOW_BUS_METHOD_MAX];
 	size_t method_count;
 	/* what each method is handed: this output and its entry in the table; see device-bus.c */
@@ -93,6 +94,8 @@ struct window_client{
 	window_device*device;
 	window_client*next;
 	window*win;
+	struct window_gfx2d*gfx;
+	struct gfx2d_queue*gfx_queue;
 	mutex control_lock;
 	spinlock event_lock;
 	work_struct event_work;
@@ -145,6 +148,15 @@ struct window_request{
 };
 
 typedef int(*window_method_fn)(window_request*request);
+
+extern int window_method_bo_create(window_request*request);
+extern int window_method_bo_import(window_request*request);
+extern int window_method_bo_release(window_request*request);
+extern int window_method_gfx2d_submit(window_request*request);
+extern int window_method_gfx2d_wait(window_request*request);
+extern void window_gfx2d_close(window_client*client);
+extern int window_gfx2d_register(window_device*windowdev);
+extern void window_gfx2d_unregister(window_device*windowdev);
 
 /* NO_CLIENT: no client is named; NO_LOCK: the client's control lock is not taken. */
 #define WINDOW_METHOD_NO_CLIENT 0x1U

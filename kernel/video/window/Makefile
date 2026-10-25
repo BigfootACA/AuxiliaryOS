@@ -15,3 +15,4 @@ target-kernel-video-window += $(O)/kernel/video/window/device-manager.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-accessibility.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-clipboard.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-blit2d.c.o
+target-kernel-video-window += $(O)/kernel/video/window/device-gfx2d.c.o

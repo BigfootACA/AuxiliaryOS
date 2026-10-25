@@ -1,0 +1,93 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _KERNEL_INTERACTION_DISPLAY_GFX2D_H
+#define _KERNEL_INTERACTION_DISPLAY_GFX2D_H
+
+#include<sys/gfx2d.h>
+#include<kernel/interaction/display/display-core.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/shmem.h>
+
+#define GFX2D_FORMAT(fmt) (1ULL<<(fmt))
+#define GFX2D_FORMATS ((1ULL<<(FORMAT_BGRA1010102+1))-4)
+#define GFX2D_MAX_ENGINES 16U
+
+typedef struct gfx_bo gfx_bo;
+typedef struct gfx2d_op gfx2d_op;
+typedef struct gfx2d_queue gfx2d_queue;
+typedef struct gfx2d_engine gfx2d_engine;
+typedef struct gfx2d_ops gfx2d_ops;
+
+struct gfx_bo{
+	uint32_t width,height;
+	size_t stride,size;
+	color_format format;
+	page**pages;
+	size_t npages;
+	void*cpu;
+	file*memfd;
+	uint64_t offset;
+	shmem_kmapping*mapping;
+	unsigned refs;
+	bool writable;
+};
+
+struct gfx2d_op{
+	struct gfx2d_cmd cmd;
+	gfx_bo*src;
+	gfx_bo*dst;
+};
+
+struct gfx2d_ops{
+	/* Task context; return only once writes are visible to the next op. */
+	int(*exec)(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst);
+	int(*map)(gfx2d_engine*engine,gfx_bo*bo,bool write,void**mapping);
+	void(*unmap)(gfx2d_engine*engine,gfx_bo*bo,bool write,void*mapping);
+	int(*compose)(
+		gfx2d_engine*engine,screen*output,
+		const display_layer_view*layers,size_t layer_count,const area*dirty
+	);
+	int(*fill)(gfx2d_engine*engine,screen*output,const area*dirty,color fill);
+	int(*copy)(
+		gfx2d_engine*engine,screen*output,const area*dest,
+		const void*src,size_t src_stride,color_format src_format,const area*src_rect
+	);
+};
+
+struct gfx2d_engine{
+	const char*name;
+	const gfx2d_ops*ops;
+	uint32_t caps;
+	uint64_t formats;
+	void*private_data;
+	gfx2d_engine*next;
+	gfx2d_engine*previous;
+	completion callbacks_idle;
+	unsigned callbacks;
+	bool registered;
+	bool unregistering;
+};
+
+extern int gfx_bo_create(uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
+extern int gfx_bo_import(const ipcbus_kshm*shm,uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
+extern void gfx_bo_get(gfx_bo*bo);
+extern void gfx_bo_put(gfx_bo*bo);
+extern bool gfx_bo_alias(const gfx_bo*a,const gfx_bo*b);
+extern int gfx2d_validate(const gfx2d_op*op);
+extern int gfx2d_cpu_exec(const gfx2d_op*op);
+extern int gfx2d_cpu_exec_c(const gfx2d_op*op);
+extern int gfx2d_execute(const gfx2d_op*op);
+extern int gfx2d_legacy_exec(gfx2d_engine*engine,const gfx2d_op*op);
+extern int gfx2d_engine_register(gfx2d_engine*engine);
+extern void gfx2d_engine_unregister(gfx2d_engine*engine);
+extern void gfx2d_engines_write(ipcbus_writer*writer);
+extern void gfx2d_engines_changed(void);
+extern gfx2d_queue*gfx2d_queue_create(void);
+/* No new callers after destroy starts; accepted work drains before return. */
+extern void gfx2d_queue_destroy(gfx2d_queue*queue);
+extern int gfx2d_submit(gfx2d_queue*queue,const gfx2d_op*ops,size_t count,
+	gfx2d_queue*acquire,uint64_t point,uint64_t*release);
+/* Milliseconds: -1 forever, 0 poll. Failed queues keep their first error. */
+extern int gfx2d_wait(gfx2d_queue*queue,uint64_t seq,int timeout);
+
+#endif

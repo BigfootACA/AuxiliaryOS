@@ -10,6 +10,7 @@
 #include<stdbool.h>
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
+#include<kernel/video/pixel-ops.h>
 #include<kernel/video/screen.h>
 
 static int screen_fill_block_locked(screen*scr,const area*input,color c){
@@ -27,10 +28,10 @@ static int screen_fill_block_locked(screen*scr,const area*input,color c){
 	ex=MIN(block.d.x,scr->width),ey=MIN(block.d.y,scr->height);
 	if(unlikely(block.s.x>=ex||block.s.y>=ey))RET(EINVAL);
 	for(dy=block.s.y;dy<ey;dy++){
-		for(dx=block.s.x;dx<ex;dx++){
-			size_t pos=(dy*scr->stride)+(dx*ps);
-			memcpy((uint8_t*)scr->buffer+pos,buff,ps);
-		}
+		void*row=(uint8_t*)scr->buffer+dy*scr->stride+block.s.x*ps;
+		if(ps==4){uint32_t pixel;memcpy(&pixel,buff,4);pixel_fill32(row,pixel,ex-block.s.x);}
+		else if(ps==2){uint16_t pixel;memcpy(&pixel,buff,2);pixel_fill16(row,pixel,ex-block.s.x);}
+		else for(dx=block.s.x;dx<ex;dx++)memcpy((uint8_t*)scr->buffer+dy*scr->stride+dx*ps,buff,ps);
 	}
 	block.d.x=ex,block.d.y=ey;
 	return screen_mark_dirty_locked(scr,&block);
