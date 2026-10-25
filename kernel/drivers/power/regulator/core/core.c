@@ -56,6 +56,7 @@ static int lookup_supply_node(const of_node*consumer,const char*id,of_node*provi
 	if(unlikely(!consumer||!of_node_get_fdt((of_node*)consumer)||!id||!*id||!provider))return EINVAL;
 	if(snprintf(prop,sizeof(prop),"%s-supply",id)>=(int)sizeof(prop))return ENAMETOOLONG;
 	r=of_parse_phandle_with_fixed_args((of_node*)consumer,prop,0,0,&args);
+	if(r==ENOENT&&of_count_u8((of_node*)consumer,prop)>=0)return EPROBE_DEFER;
 	if(r)return r;
 	*provider=args.node;
 	return 0;
@@ -70,7 +71,7 @@ static int resolve_parent(regulator_dev*rdev){
 	/* Without a device-tree node there is no phandle to follow. */
 	if(!has_of_node(&rdev->supply_of_node))return 0;
 	r=lookup_supply_node(&rdev->supply_of_node,rdev->desc->supply_name,&provider);
-	if(r)return r==ENOENT?EPROBE_DEFER:r;
+	if(r)return r==ENOENT?0:r;
 	spinlock_lock(&regulator_lock);
 	supply=find_rdev_by_node_locked(&provider);
 	if(!supply)r=EPROBE_DEFER;

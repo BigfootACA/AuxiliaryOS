@@ -131,6 +131,65 @@ static const regulator_ops test_ops={
 	.set_mode = test_set_mode,
 };
 
+static void test_parent_bindings(void){
+	char blob[1024];
+	fdt tree=blob;
+	of_node child={.fdt=&tree,.node=0},parent={.fdt=&tree};
+	device dev={0};
+	struct test_data data[2]={0};
+	regulator_desc desc={.name="regulator-selftest-child",.ops=&test_ops,.supply_name="vin"};
+	regulator_desc parent_desc={.name="regulator-selftest-parent",.ops=&test_ops};
+	regulator_config config={.dev=&dev,.of_node=&child,.supply_of_node=&child,.driver_data=&data[0]};
+	regulator_dev*rdev=NULL,*supply=NULL;
+	regulator*reg=NULL;
+	int node;
+	strlcpy(dev.id,"regulator-selftest-bindings",sizeof(dev.id));
+	if(fdt_create_empty_tree(blob,sizeof(blob))||(node=fdt_add_subnode(tree,0,"parent"))<0||
+	   fdt_setprop_u32(tree,node,"phandle",1)){
+		check(false,"create regulator parent bindings");
+		return;
+	}
+	rdev=regulator_register(&desc,&config);
+	if(rdev)reg=regulator_get(NULL,desc.name);
+	check(reg&&!regulator_enable(reg)&&data[0].enabled,
+		"a supply omitted from firmware does not defer an independent rail");
+	if(reg){
+		check(!regulator_disable(reg),"disable a rail without a described supply");
+		regulator_put(reg),reg=NULL;
+	}
+	if(rdev){
+		check(!regulator_unregister(rdev),"release an independent firmware rail");
+		rdev=NULL;
+	}
+	for(unsigned phandle=0;phandle<=2;phandle+=2){
+		if(fdt_setprop_u32(tree,0,"vin-supply",phandle))return;
+		data[0].enabled=false;
+		rdev=regulator_register(&desc,&config);
+		if(rdev)reg=regulator_get(NULL,desc.name);
+		check(reg&&regulator_enable(reg)==EPROBE_DEFER&&!data[0].enabled,
+			"a zero or dangling explicit supply cannot enable independently");
+		if(reg)regulator_put(reg),reg=NULL;
+		if(rdev)check(!regulator_unregister(rdev),"release a rail with an unresolved supply");
+	}
+	if(fdt_setprop_u32(tree,0,"vin-supply",1))return;
+	parent.node=fdt_subnode_offset(tree,0,"parent");
+	rdev=regulator_register(&desc,&config);
+	if(!rdev){check(false,"register a rail with a pending supply");return;}
+	reg=regulator_get(NULL,desc.name);
+	check(reg&&regulator_enable(reg)==EPROBE_DEFER,
+		"an explicit supply still waits for its provider");
+	config.of_node=&parent,config.driver_data=&data[1];
+	supply=regulator_register(&parent_desc,&config);
+	check(supply&&reg&&!regulator_enable(reg)&&data[1].enabled,
+		"retry enabling a rail after its described supply appears");
+	if(reg){
+		check(!regulator_disable(reg),"disable a rail and its described supply");
+		regulator_put(reg);
+	}
+	check(!regulator_unregister(rdev),"release the dependent rail");
+	if(supply)check(!regulator_unregister(supply),"release the described supply");
+}
+
 static void regulator_selftest(void){
 	regulator_desc desc={
 		.name="regulator-selftest",
@@ -182,6 +241,7 @@ static void regulator_selftest(void){
 		if(reg)regulator_put(reg);
 		check(regulator_unregister(switch_rdev)==0,"unregister an enable-only regulator");
 	}
+	test_parent_bindings();
 	done:log_info(
 		"=== regulator self test done: %zu passed, %zu failed ===",
 		passed,failed
