@@ -18,6 +18,7 @@ include $(TOPDIR)/user/system-monitor/Makefile
 include $(TOPDIR)/user/file-manager/Makefile
 include $(TOPDIR)/user/text-editor/Makefile
 include $(TOPDIR)/user/image-viewer/Makefile
+include $(TOPDIR)/user/lvgl-benchmark/Makefile
 include $(TOPDIR)/user/desktop-shell/Makefile
 include $(TOPDIR)/user/window-manager/Makefile
 include $(TOPDIR)/user/desktop-session/Makefile

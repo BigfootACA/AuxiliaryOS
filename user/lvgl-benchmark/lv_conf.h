@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _USER_LVGL_BENCHMARK_LV_CONF_H
+#define _USER_LVGL_BENCHMARK_LV_CONF_H
+#include"../../libs/lvgl/lv_conf.h"
+#undef LV_FONT_MONTSERRAT_12
+#undef LV_FONT_MONTSERRAT_18
+#undef LV_FONT_MONTSERRAT_24
+#define LV_FONT_MONTSERRAT_12 1
+#define LV_FONT_MONTSERRAT_18 1
+#define LV_FONT_MONTSERRAT_24 1
+#undef LV_USE_DEMO_WIDGETS
+#undef LV_USE_DEMO_BENCHMARK
+#define LV_USE_DEMO_WIDGETS 1
+#define LV_USE_DEMO_BENCHMARK 1
+#endif

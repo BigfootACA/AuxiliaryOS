@@ -1,0 +1,19 @@
+# Simplified Chinese messages for lvgl-benchmark.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: lvgl-benchmark\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-25 00:00+0800\n"
+"PO-Revision-Date: 2026-10-25 00:00+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/lvgl-benchmark/main.c
+msgid "LVGL Benchmark"
+msgstr "LVGL 性能测试"
