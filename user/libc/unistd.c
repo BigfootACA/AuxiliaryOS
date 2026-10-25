@@ -390,6 +390,13 @@ char*getcwd(char*buf,size_t len){
 }
 int mkdir(const char*path,mode_t mode){ return (int)sysret(syscall(SYS_mkdirat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,(uintn_t)mode)); }
 int unlink(const char*path){ return (int)sysret(syscall(SYS_unlinkat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,0)); }
+int unlinkat(int dir,const char*path,int flags){
+	return (int)sysret(syscall(SYS_unlinkat,(uintn_t)(intn_t)dir,(uintn_t)path,(uintn_t)flags));
+}
+int renameat(int olddir,const char*old,int newdir,const char*new){
+	return (int)sysret(syscall(SYS_renameat,(uintn_t)(intn_t)olddir,(uintn_t)old,
+		(uintn_t)(intn_t)newdir,(uintn_t)new));
+}
 int rmdir(const char*path){ return (int)sysret(syscall(SYS_unlinkat,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path,AT_REMOVEDIR)); }
 int symlink(const char*target,const char*path){ return (int)sysret(syscall(SYS_symlinkat,(uintn_t)target,(uintn_t)(intn_t)AT_FDCWD,(uintn_t)path)); }
 ssize_t readlink(const char*path,char*buf,size_t len){

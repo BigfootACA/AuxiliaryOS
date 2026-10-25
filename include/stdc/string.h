@@ -32,6 +32,7 @@ extern size_t strlcat(char*,const char*,size_t);
 extern size_t strlcpy(char*,const char*,size_t);
 extern size_t strlncat(char*,const char*,size_t,size_t);
 extern void*memdup(const void*,size_t);
+extern void explicit_bzero(void*,size_t);
 extern void*memmem(const void*,size_t,const void*,size_t);
 extern void*memrchr(const void*,int,size_t);
 extern void*mempcpy(void*,const void*,size_t);

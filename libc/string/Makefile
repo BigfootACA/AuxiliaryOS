@@ -1,4 +1,5 @@
 target-libc-string += $(O)/libc/string/index.c.o
+target-libc-string += $(O)/libc/string/explicit_bzero.c.o
 target-libc-string += $(O)/libc/string/rindex.c.o
 target-libc-string += $(O)/libc/string/stpcpy.c.o
 target-libc-string += $(O)/libc/string/stpncpy.c.o

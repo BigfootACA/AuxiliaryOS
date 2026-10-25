@@ -51,6 +51,7 @@ extern int putchar(char ch);
 extern int puts(const char*str);
 extern int put(const char*str);
 extern int rename(const char*old,const char*new);
+extern int renameat(int olddir,const char*old,int newdir,const char*new);
 #ifdef USER
 extern FILE*fopen(const char*restrict path,const char*restrict mode);
 extern FILE*fdopen(int fd,const char*mode);

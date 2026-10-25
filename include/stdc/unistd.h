@@ -88,6 +88,7 @@ extern int chdir(const char*path);
 extern char*getcwd(char*buf,size_t len);
 extern int rmdir(const char*path);
 extern int unlink(const char*path);
+extern int unlinkat(int dir,const char*path,int flags);
 extern int symlink(const char*target,const char*path);
 extern ssize_t readlink(const char*path,char*buf,size_t len);
 extern int isatty(int fd);
