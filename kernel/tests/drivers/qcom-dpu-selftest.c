@@ -67,6 +67,15 @@ static void dpu_graph_selftest(int *passed, int *failed)
 		unsigned int stream;
 		uint32_t intf_id;
 	} routes[] = {
+		{&dpu_v8_0_sc8280xp, QCOM_DPU_INTF_DP, 0, 0, 0},
+		{&dpu_v8_0_sc8280xp, QCOM_DPU_INTF_DP, 0, 1, 3},
+		{&dpu_v8_0_sc8280xp, QCOM_DPU_INTF_DP, 4, 0, 4},
+		{&dpu_v8_0_sc8280xp, QCOM_DPU_INTF_DP, 4, 1, 8},
+		{&dpu_v8_0_sc8280xp, QCOM_DPU_INTF_DP, 5, 0, 5},
+		{&dpu_v8_0_sc8280xp, QCOM_DPU_INTF_DP, 6, 0, 6},
+		{&dpu_v8_0_sc8280xp, QCOM_DPU_INTF_DP, 6, 1, 7},
+		{&dpu_v8_0_sc8280xp, QCOM_DPU_INTF_DSI, 1, 0, 1},
+		{&dpu_v8_0_sc8280xp, QCOM_DPU_INTF_DSI, 2, 0, 2},
 		{&dpu_v12_0_sm8750, QCOM_DPU_INTF_DP, 2, 0, 0},
 		{&dpu_v12_0_sm8750, QCOM_DPU_INTF_DP, 2, 1, 3},
 		{&dpu_v12_0_sm8750, QCOM_DPU_INTF_DSI, 0, 0, 1},

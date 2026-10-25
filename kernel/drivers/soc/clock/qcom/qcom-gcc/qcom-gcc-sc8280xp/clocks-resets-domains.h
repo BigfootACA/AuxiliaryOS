@@ -45,6 +45,7 @@ static const qcom_gcc_clock_desc sc8280xp_clocks[389]={
 	[41]={"gcc_disp1_sf_axi_clk",QCOM_CLK_BRANCH,0,0U,0xbb018U,0x1U,0xbb018U,0xbb018U,0x0U,0U,0U,0U,3U,1U,2U,0U,0U,0U,12U,0U},
 	[42]={"gcc_disp1_throttle_nrt_axi_clk",QCOM_CLK_BRANCH,0,0U,0xbb024U,0x1U,0xbb024U,0xbb024U,0x0U,0U,0U,0U,3U,1U,2U,0U,0U,0U,12U,0U},
 	[43]={"gcc_disp1_throttle_rt_axi_clk",QCOM_CLK_BRANCH,0,0U,0xbb020U,0x1U,0xbb020U,0xbb020U,0x0U,0U,0U,0U,3U,1U,2U,0U,0U,0U,12U,0U},
+	[45]={"gcc_disp_ahb_clk",QCOM_CLK_BRANCH,QCOM_CLK_NO_DISABLE,0U,0x27004U,0x1U,0x27004U,0x0U,0x0U,0U,0U,0U,0U,0U,2U,0U,0U,0U,12U,0U},
 	[46]={"gcc_disp_hf_axi_clk",QCOM_CLK_BRANCH,0,0U,0x27010U,0x1U,0x27010U,0x27010U,0x0U,0U,0U,0U,3U,1U,2U,0U,0U,0U,12U,0U},
 	[47]={"gcc_disp_sf_axi_clk",QCOM_CLK_BRANCH,0,0U,0x27018U,0x1U,0x27018U,0x27018U,0x0U,0U,0U,0U,3U,1U,2U,0U,0U,0U,12U,0U},
 	[48]={"gcc_disp_throttle_nrt_axi_clk",QCOM_CLK_BRANCH,0,0U,0x27024U,0x1U,0x27024U,0x27024U,0x0U,0U,0U,0U,3U,1U,2U,0U,0U,0U,12U,0U},

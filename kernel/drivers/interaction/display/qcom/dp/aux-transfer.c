@@ -43,7 +43,8 @@ static int qcom_dp_aux_status_error(uint32_t status,bool native){
 static int qcom_dp_aux_wait(qcom_dp*dp,uint32_t*status){
 	for(unsigned timeout=25000;timeout;timeout--){
 		uint32_t value=__atomic_load_n(&dp->aux_status,__ATOMIC_ACQUIRE);
-		if(!value){
+		/* Once enabled, the IRQ handler owns acknowledgment of AUX events. */
+		if(!value&&!dp->irq_enabled){
 			value=qcom_dp_ahb_read(dp,REG_DP_INTR_STATUS)&DP_AUX_IRQS;
 			if(value){
 				qcom_dp_ack_ahb(dp,REG_DP_INTR_STATUS,DP_AUX_IRQS,value);
