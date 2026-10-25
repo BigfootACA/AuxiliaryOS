@@ -11,9 +11,9 @@ initramfs-deps := $(initramfs-icons) \
 		$(TOPDIR)/user/lvgl-benchmark/%,$(wildcard $(TOPDIR)/user/*/*.xml)) \
 	$(initramfs-locales)
 test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test \
-	wifi-test crypto-test lvgl-benchmark
+	gfx2d-scene gui-gfx2d-bench gui-simd-selftest wifi-test crypto-test lvgl-benchmark
 ifeq ($(ARCH),arm64)
-test-programs += kexec-test kvm-test kvm-linux-test
+test-programs += kexec-test kvm-test kvm-linux-test sve-selftest
 endif
 test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))),\
 	$(wildcard $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json))
