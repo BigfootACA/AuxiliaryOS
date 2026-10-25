@@ -310,6 +310,11 @@ extern void gui_window_client_deliver(
 extern void gui_window_client_deliver_lost(gui_window_client*client);
 /* For a transport of a test's own: the arguments a call carries, readable. */
 extern int gui_window_args_view(ipcbus_writer*args,ipcbus_view*view);
+/* Invoke one client method with a MAP begun by the caller. The call consumes args. */
+extern int gui_window_client_call_writer(
+	gui_window_client*client,const char*method,ipcbus_writer*args,gui_window_answer*answer
+);
+extern void gui_window_answer_release(gui_window_client*client,gui_window_answer*answer);
 /* For a transport of a test's own: writer starts the answer's MAP, finish closes it. */
 extern ipcbus_writer*gui_window_answer_begin(gui_window_answer*answer);
 extern int gui_window_answer_finish(gui_window_answer*answer);

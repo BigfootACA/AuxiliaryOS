@@ -6,7 +6,6 @@ lvgl-sources := $(shell find $(lvgl-src-root) -name '*.c' \
 	! -path '$(lvgl-src-root)/drivers/*' \
 	! -path '$(lvgl-src-root)/libs/*' \
 	! -name 'lv_freertos.c' \
-	! -name 'lv_pthread.c' \
 	! -name 'lv_rtthread.c' \
 	! -name 'lv_windows.c' \
 	! -name 'lv_cmsis_rtos2.c' \
@@ -48,6 +47,7 @@ target-flags-libs-lvgl += \
 	-Wno-strict-aliasing
 
 target-flags-libs-lvgl-src-libs-tjpgd-tjpgd.c.o += -DLV_USE_TJPGD=1
+target-flags-libs-lvgl-src-widgets-buttonmatrix-lv_buttonmatrix.c.o += -Wno-unused-but-set-variable
 
 ifeq ($(ARCH),arm64)
 # LVGL is user code on normal memory, where unaligned loads are fine; the

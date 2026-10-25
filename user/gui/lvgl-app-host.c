@@ -97,7 +97,7 @@ static int aux_lv_app_present_now(aux_lv_window*window,lv_obj_t*screen){
 		lv_obj_invalidate(screen);
 		lv_refr_now(display);
 	}
-	return aux_lv_window_present_full(window);
+	return aux_lv_window_present(window);
 }
 
 /*

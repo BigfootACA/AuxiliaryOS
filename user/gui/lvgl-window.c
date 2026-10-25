@@ -5,6 +5,7 @@
 #include<gui/shell-prefs.h>
 #include<gui/wm-protocol.h>
 #include"lvgl-accessibility.h"
+#include"lvgl-gfx2d.h"
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -115,6 +116,7 @@ static int aux_lv_buffer_size(uint32_t width,uint32_t height,size_t*size){
 int aux_lv_init(void){
 	if(aux_lv_ready)return 0;
 	lv_init();
+	(void)aux_lv_gfx2d_init();
 	aux_lv_millis=0;
 	aux_lv_ready=true;
 	return 0;
@@ -609,6 +611,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->display=lv_display_create((int32_t)options->width,(int32_t)options->height);
 	if(!window->display){errno=ENOMEM;goto fail;}
 	lv_display_set_user_data(window->display,window);
+	aux_lv_gfx2d_display_attach(window->display,&window->client);
 	lv_display_set_color_format(window->display,LV_COLOR_FORMAT_ARGB8888);
 	lv_display_set_dpi(
 		window->display,(int32_t)(options->dpi?options->dpi:LV_DPI_DEF)
@@ -698,6 +701,7 @@ void aux_lv_window_destroy(aux_lv_window*window){
 		window->group=NULL;
 	}
 	if(window->display){
+		aux_lv_gfx2d_display_destroy(window->display);
 		lv_display_delete(window->display);
 		window->display=NULL;
 	}
@@ -709,6 +713,10 @@ void aux_lv_window_destroy(aux_lv_window*window){
 
 gui_window_client*aux_lv_window_client(aux_lv_window*window){
 	return window?&window->client:NULL;
+}
+
+void*aux_lv_window_display(aux_lv_window*window){
+	return window?window->display:NULL;
 }
 
 uint32_t aux_lv_window_id(const aux_lv_window*window){

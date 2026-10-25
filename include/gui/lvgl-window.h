@@ -53,6 +53,8 @@ extern uint32_t aux_lv_timer_handler(void);
 extern aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options);
 extern void aux_lv_window_destroy(aux_lv_window*window);
 extern gui_window_client*aux_lv_window_client(aux_lv_window*window);
+/* The display and client an LVGL window owns. */
+extern void*aux_lv_window_display(aux_lv_window*window);
 extern uint32_t aux_lv_window_id(const aux_lv_window*window);
 /* False once the manager has destroyed the window. */
 extern bool aux_lv_window_alive(const aux_lv_window*window);

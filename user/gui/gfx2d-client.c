@@ -1,0 +1,159 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<gui/gfx2d-client.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+
+static void gfx2d_arg(ipcbus_writer*w,const char*key,int64_t value){
+	ipcbus_write_key(w,key);
+	ipcbus_write_int(w,value);
+}
+
+static int gfx2d_begin(gui_window_client*client,ipcbus_writer*w){
+	if(!client||!client->id){errno=ENOTCONN;return -1;}
+	ipcbus_writer_init(w,NULL,0);
+	ipcbus_write_map_begin(w);
+	gfx2d_arg(w,"client",client->id);
+	return 0;
+}
+
+static int gfx2d_call(gui_window_client*client,const char*method,
+	ipcbus_writer*w,gui_window_answer*answer){
+	return gui_window_client_call_writer(client,method,w,answer);
+}
+
+static int gfx2d_release(gui_window_client*client,uint32_t id){
+	ipcbus_writer w;
+	gui_window_answer answer={0};
+	if(gfx2d_begin(client,&w)<0)return -1;
+	gfx2d_arg(&w,"bo",id);
+	if(gfx2d_call(client,"BoRelease",&w,&answer)<0)return -1;
+	gui_window_answer_release(client,&answer);
+	return 0;
+}
+
+static int gfx2d_bo(gui_window_client*client,const ipcbus_shm_ref*shm,
+	uint32_t width,uint32_t height,uint32_t stride,uint32_t format,gui_gfx_bo*out){
+	gui_gfx_bo bo={.width=width,.height=height,.format=format,.shm.fd=-1};
+	gui_window_answer answer={0};
+	ipcbus_writer w;
+	int64_t id,row;
+	int saved;
+	if(!out){errno=EINVAL;return -1;}
+	if(gfx2d_begin(client,&w)<0)return -1;
+	gfx2d_arg(&w,"width",width);
+	gfx2d_arg(&w,"height",height);
+	gfx2d_arg(&w,"stride",stride);
+	gfx2d_arg(&w,"format",format);
+	if(shm){
+		ipcbus_write_key(&w,"shm");
+		ipcbus_write_shm(&w,shm->fd,shm->offset,shm->size,shm->writable);
+	}
+	if(gfx2d_call(client,shm?"BoImport":"BoCreate",&w,&answer)<0)return -1;
+	if(!ipcbus_view_int(ipcbus_view_get(answer.value,"bo"),&id)||id<=0||id>UINT32_MAX||
+		!ipcbus_view_int(ipcbus_view_get(answer.value,"stride"),&row)||row<=0||row>UINT32_MAX){
+		gui_window_answer_release(client,&answer);
+		errno=EPROTO;
+		return -1;
+	}
+	bo.id=id,bo.stride=row;
+	if(shm){
+		bo.shm=*shm;
+		bo.shm.fd=dup(shm->fd);
+	}else if(ipcbus_view_take_shm(ipcbus_view_get(answer.value,"shm"),&bo.shm)<0){
+		bo.shm.fd=-1;
+	}
+	saved=errno;
+	gui_window_answer_release(client,&answer);
+	if(bo.shm.fd<0){errno=saved;goto fail;}
+	if(ipcbus_shm_map(&bo.shm,bo.shm.writable,&bo.cpu)<0)goto fail;
+	*out=bo;
+	return 0;
+fail:
+	saved=errno;
+	if(bo.shm.fd>=0)(void)close(bo.shm.fd);
+	(void)gfx2d_release(client,bo.id);
+	errno=saved;
+	return -1;
+}
+
+int gui_gfx2d_bo_create(gui_window_client*client,uint32_t w,uint32_t h,
+	uint32_t stride,uint32_t format,gui_gfx_bo*out){
+	return gfx2d_bo(client,NULL,w,h,stride,format,out);
+}
+
+int gui_gfx2d_bo_import(gui_window_client*client,const ipcbus_shm_ref*shm,
+	uint32_t w,uint32_t h,uint32_t stride,uint32_t format,gui_gfx_bo*out){
+	if(!shm){errno=EINVAL;return -1;}
+	return gfx2d_bo(client,shm,w,h,stride,format,out);
+}
+
+int gui_gfx2d_bo_release(gui_window_client*client,gui_gfx_bo*bo){
+	if(!bo||!bo->id){errno=EINVAL;return -1;}
+	if(gfx2d_release(client,bo->id)<0)return -1;
+	if(bo->cpu)(void)ipcbus_shm_unmap(&bo->shm,bo->cpu);
+	(void)close(bo->shm.fd);
+	*bo=(gui_gfx_bo){.shm.fd=-1};
+	return 0;
+}
+
+int gui_gfx2d_record(gui_gfx2d_list*list,const struct gfx2d_cmd*op){
+	if(!list||!op||op->op>=GFX2D_OP_COUNT){errno=EINVAL;return -1;}
+	if(list->count>=GFX2D_MAX_OPS){errno=E2BIG;return -1;}
+	if(list->count==list->capacity){
+		size_t capacity=list->capacity?list->capacity*2:16;
+		struct gfx2d_cmd*ops=realloc(list->ops,capacity*sizeof(*ops));
+		if(!ops)return -1;
+		list->ops=ops,list->capacity=capacity;
+	}
+	list->ops[list->count++]=*op;
+	return 0;
+}
+
+void gui_gfx2d_reset(gui_gfx2d_list*list){
+	if(list)list->count=0;
+}
+
+void gui_gfx2d_fini(gui_gfx2d_list*list){
+	if(!list)return;
+	free(list->ops);
+	*list=(gui_gfx2d_list){0};
+}
+
+int gui_gfx2d_submit(gui_window_client*client,const gui_gfx2d_list*list,
+	gui_window_client*acquire,uint64_t point,uint64_t*release){
+	ipcbus_writer w;
+	gui_window_answer answer={0};
+	int64_t seq;
+	bool valid;
+	if(!client||!list||!list->ops||!list->count||list->count>GFX2D_MAX_OPS||!release||
+		(!acquire&&point)||(acquire&&(!acquire->id||strcmp(client->path,acquire->path)))){
+		errno=EINVAL;return -1;
+	}
+	if(gfx2d_begin(client,&w)<0)return -1;
+	ipcbus_write_key(&w,"ops");
+	ipcbus_write_blob(&w,list->ops,list->count*sizeof(*list->ops));
+	if(acquire){
+		gfx2d_arg(&w,"acquire_client",acquire->id);
+		gfx2d_arg(&w,"acquire",(int64_t)point);
+	}
+	if(gfx2d_call(client,"Submit",&w,&answer)<0)return -1;
+	valid=ipcbus_view_int(ipcbus_view_get(answer.value,"seq"),&seq);
+	gui_window_answer_release(client,&answer);
+	if(!valid){errno=EPROTO;return -1;}
+	*release=(uint64_t)seq;
+	return 0;
+}
+
+int gui_gfx2d_wait(gui_window_client*client,uint64_t seq,int timeout){
+	ipcbus_writer w;
+	gui_window_answer answer={0};
+	if(timeout< -1){errno=EINVAL;return -1;}
+	if(gfx2d_begin(client,&w)<0)return -1;
+	gfx2d_arg(&w,"seq",(int64_t)seq);
+	gfx2d_arg(&w,"timeout",timeout);
+	if(gfx2d_call(client,"Wait",&w,&answer)<0)return -1;
+	gui_window_answer_release(client,&answer);
+	return 0;
+}

@@ -1,14 +1,17 @@
 # Everything an application draws, it draws with LVGL; libgui.so is its window, models and services.
 target-user-gui-lvgl += $(O)/user/gui/lvgl-window.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-gfx2d.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-accessibility.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-evdev.c.o
 target-user-gui-lvgl += $(O)/user/gui/activity.c.o
 target-user-gui-lvgl += $(O)/user/gui/theme.c.o
 target-user-gui-lvgl += $(O)/user/gui/image.c.o
 target-user-gui-lvgl += $(O)/user/gui/image-raster.c.o
+target-user-gui-lvgl += $(O)/user/gui/image-pixels.c.o
 target-user-gui-lvgl += $(target-libs-nanosvg)
 target-user-gui-lvgl += $(O)/user/gui/wm-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/image-client.c.o
+target-user-gui-lvgl += $(O)/user/gui/gfx2d-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-app-host.c.o
 target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o
 target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
@@ -36,11 +39,17 @@ target-flags-user-gui-image-raster.c.o += -I$(TOPDIR)/libs/stb -Wno-unused-funct
 target-flags-user-gui-image-raster.c.o += -fno-lto -Werror=stack-usage=40960
 target-flags-user-gui += -fPIC
 ifeq ($(ARCH),arm64)
+target-user-gui-lvgl += $(O)/user/gui/image-sve2.S.o
 # libgui is user code on normal memory, as for LVGL.
 target-flags-user-gui += -mno-strict-align
 target-flags-libs-nanosvg += -mno-strict-align
 endif
 target-flags-user-gui-lvgl-window.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-lvgl-gfx2d.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \

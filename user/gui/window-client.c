@@ -219,7 +219,7 @@ int gui_window_answer_finish(gui_window_answer*answer){
 	return 0;
 }
 
-static void gui_window_answer_release(gui_window_client*client,gui_window_answer*answer){
+void gui_window_answer_release(gui_window_client*client,gui_window_answer*answer){
 	if(answer->written){
 		/* What the answer shared and nobody took goes with it, as a message's would. */
 		for(uint32_t index=0;index<answer->fds.count;index++)
@@ -296,7 +296,7 @@ static void gui_window_arg_bool(ipcbus_writer*args,const char*key,bool value){
  * frees: 0, or -1 and errno. With answer, what came back, a failure's too,
  * is kept there until gui_window_answer_release.
  */
-static int gui_window_call(
+int gui_window_client_call_writer(
 	gui_window_client*client,const char*method,ipcbus_writer*args,gui_window_answer*answer
 ){
 	gui_window_answer none;
@@ -320,6 +320,12 @@ static int gui_window_call(
 	return r;
 }
 
+static int gui_window_call(
+	gui_window_client*client,const char*method,ipcbus_writer*args,gui_window_answer*answer
+){
+	return gui_window_client_call_writer(client,method,args,answer);
+}
+
 static int gui_window_call_open(
 	gui_window_client*client,const char*method,ipcbus_writer*args,gui_window_answer*answer
 ){
@@ -328,7 +334,7 @@ static int gui_window_call_open(
 		errno=EBADF;
 		return -1;
 	}
-	return gui_window_call(client,method,args,answer);
+	return gui_window_client_call_writer(client,method,args,answer);
 }
 
 /* A call that only says whether it worked. */

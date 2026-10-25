@@ -12,6 +12,7 @@
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
+#include"image-pixels.h"
 
 #define STBI_NO_STDIO
 #define STBI_NO_HDR
@@ -144,7 +145,9 @@ int gui_image_decode_raster(const void*data,size_t length,uint32_t size,gui_imag
 		errno=ENOMEM;
 		return -1;
 	}
-	if(width<=(uint32_t)source_width&&height<=(uint32_t)source_height)
+	if(width==(uint32_t)source_width&&height==(uint32_t)source_height)
+		gui_image_rgba_to_bgra(image->pixels,rgba,(size_t)width*height);
+	else if(width<=(uint32_t)source_width&&height<=(uint32_t)source_height)
 		gui_raster_shrink(rgba,(uint32_t)source_width,(uint32_t)source_height,image->pixels,width,height);
 	else gui_raster_grow(rgba,(uint32_t)source_width,(uint32_t)source_height,image->pixels,width,height);
 	stbi_image_free(rgba);
