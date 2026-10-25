@@ -9,6 +9,16 @@
 #include<mbedtls/sha256.h>
 #include<mbedtls/sha512.h>
 #include<mbedtls/platform_util.h>
+#include<kernel/crypt/simd.h>
+#if defined(__aarch64__)
+#include<asm/hwcap.h>
+extern int ce_sha1_update(mbedtls_sha1_context*ctx,const unsigned char*data,size_t length);
+extern int ce_sha1_finish(mbedtls_sha1_context*ctx,unsigned char*out);
+extern int ce_sha256_update(mbedtls_sha256_context*ctx,const unsigned char*data,size_t length);
+extern int ce_sha256_finish(mbedtls_sha256_context*ctx,unsigned char*out);
+extern int ce_sha512_update(mbedtls_sha512_context*ctx,const unsigned char*data,size_t length);
+extern int ce_sha512_finish(mbedtls_sha512_context*ctx,unsigned char*out);
+#endif
 
 struct crypto_hash{
 	mutex lock;
@@ -22,6 +32,46 @@ struct crypto_hash{
 		mbedtls_sha512_context sha512;
 	}context;
 };
+
+static bool hash_simd_begin(crypto_hash*hash){
+#if defined(__aarch64__)
+	uint64_t cap=0;
+	if(hash->software)return false;
+	switch(hash->algorithm){
+		case CRYPTO_ALGORITHM_SHA1:cap=HWCAP_SHA1;break;
+		case CRYPTO_ALGORITHM_SHA224:case CRYPTO_ALGORITHM_SHA256:cap=HWCAP_SHA2;break;
+		case CRYPTO_ALGORITHM_SHA384:case CRYPTO_ALGORITHM_SHA512:cap=HWCAP_SHA512;break;
+		default:return false;
+	}
+	return crypto_simd_begin(cap|HWCAP_ASIMD);
+#else
+	(void)hash;
+	return false;
+#endif
+}
+
+static int hash_update_chunk(crypto_hash*hash,const void*data,size_t length){
+#if defined(__aarch64__)
+	if(hash_simd_begin(hash)){
+		int r;
+		if(hash->algorithm==CRYPTO_ALGORITHM_SHA1)r=ce_sha1_update(&hash->context.sha1,data,length);
+		else if(hash->algorithm==CRYPTO_ALGORITHM_SHA224||hash->algorithm==CRYPTO_ALGORITHM_SHA256)
+			r=ce_sha256_update(&hash->context.sha256,data,length);
+		else r=ce_sha512_update(&hash->context.sha512,data,length);
+		crypto_simd_end();
+		return r;
+	}
+#endif
+	switch(hash->algorithm){
+		case CRYPTO_ALGORITHM_MD5:return mbedtls_md5_update(&hash->context.md5,data,length);
+		case CRYPTO_ALGORITHM_SHA1:return mbedtls_sha1_update(&hash->context.sha1,data,length);
+		case CRYPTO_ALGORITHM_SHA224:case CRYPTO_ALGORITHM_SHA256:
+			return mbedtls_sha256_update(&hash->context.sha256,data,length);
+		case CRYPTO_ALGORITHM_SHA384:case CRYPTO_ALGORITHM_SHA512:
+			return mbedtls_sha512_update(&hash->context.sha512,data,length);
+		default:return -1;
+	}
+}
 
 size_t crypto_hash_size(crypto_algorithm algorithm){
 	switch(algorithm){
@@ -108,12 +158,13 @@ int crypto_hash_update(crypto_hash*hash,const void*data,size_t length){
 		error=0;
 		goto done;
 	}
-	switch(hash->algorithm){
-		case CRYPTO_ALGORITHM_MD5:r=mbedtls_md5_update(&hash->context.md5,data,length);break;
-		case CRYPTO_ALGORITHM_SHA1:r=mbedtls_sha1_update(&hash->context.sha1,data,length);break;
-		case CRYPTO_ALGORITHM_SHA224:case CRYPTO_ALGORITHM_SHA256:r=mbedtls_sha256_update(&hash->context.sha256,data,length);break;
-		case CRYPTO_ALGORITHM_SHA384:case CRYPTO_ALGORITHM_SHA512:r=mbedtls_sha512_update(&hash->context.sha512,data,length);break;
-		default:break;
+	size_t left=length;
+	while(left){
+		size_t take=MIN(left,(size_t)4096);
+		r=hash_update_chunk(hash,data,take);
+		if(r)break;
+		data=(const uint8_t*)data+take;
+		left-=take;
 	}
 	if(!r){
 		hash->bytes+=length;
@@ -135,6 +186,15 @@ int crypto_hash_final(crypto_hash*hash,void*output,size_t capacity){
 		error=EMSGSIZE;
 		goto done;
 	}
+#if defined(__aarch64__)
+	if(hash_simd_begin(hash)){
+		if(hash->algorithm==CRYPTO_ALGORITHM_SHA1)r=ce_sha1_finish(&hash->context.sha1,digest);
+		else if(hash->algorithm==CRYPTO_ALGORITHM_SHA224||hash->algorithm==CRYPTO_ALGORITHM_SHA256)
+			r=ce_sha256_finish(&hash->context.sha256,digest);
+		else r=ce_sha512_finish(&hash->context.sha512,digest);
+		crypto_simd_end();
+	}else
+#endif
 	switch(hash->algorithm){
 		case CRYPTO_ALGORITHM_MD5:r=mbedtls_md5_finish(&hash->context.md5,digest);break;
 		case CRYPTO_ALGORITHM_SHA1:r=mbedtls_sha1_finish(&hash->context.sha1,digest);break;

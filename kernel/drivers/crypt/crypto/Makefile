@@ -5,6 +5,7 @@ include $(TOPDIR)/kernel/drivers/crypt/crypto/hash/Makefile
 include $(TOPDIR)/kernel/drivers/crypt/crypto/aes/Makefile
 
 target-kernel-drivers-crypt-crypto += $(O)/kernel/drivers/crypt/crypto/core.c.o
+target-kernel-drivers-crypt-crypto += $(O)/kernel/drivers/crypt/crypto/simd.c.o
 target-kernel-drivers-crypt-crypto += $(O)/kernel/drivers/crypt/crypto/kdf.c.o
 target-kernel-drivers-crypt-crypto += $(O)/kernel/drivers/crypt/crypto/virtio-crypto.c.o
 target-kernel-drivers-crypt-crypto += $(O)/kernel/drivers/crypt/crypto/rockchip-rk3288/builtin.a
