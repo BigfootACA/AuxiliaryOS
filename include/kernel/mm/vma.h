@@ -148,6 +148,7 @@ struct mm_struct{
 	bool reclaiming;
 	// one OOM event already selected this shared address space
 	bool oom_victim;
+	bool nondumpable;
 };
 #define HAVE_mm_struct
 #endif

@@ -65,7 +65,7 @@ static bool shares_state(task*t){
  * ids follow the effective ones either way, as POSIX has it, so a process
  * that gave up root for a while does not hand it to what it runs.
  */
-static void exec_set_ids(task*t,const exec_image*image){
+static bool exec_set_ids(task*t,const exec_image*image){
 	uint32_t euid=t->euid,egid=t->egid;
 	if((image->set_uid||image->set_gid)&&shares_state(t))
 		log_info("task %"FMT_64": %s shares its state, set-id ignored",(int64_t)t->pid,t->name?:"?");
@@ -77,6 +77,7 @@ static void exec_set_ids(task*t,const exec_image*image){
 	t->sgid=t->egid;
 	// what it became is not sent the signal its parent's death was to send
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
+	return t->euid!=euid||t->egid!=egid;
 }
 
 /*
@@ -161,7 +162,7 @@ int user_task_entry(void*arg){
 		goto fail;
 	}
 	if((r=exec_task_adopt(t,&image)))goto fail;
-	exec_set_ids(t,&image);
+	mm->nondumpable=exec_set_ids(t,&image);
 	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
 	sched_lock_acquire();
 	t->cmdline=task_cmdline,t->cmdline_len=task_cmdline_len;
@@ -221,7 +222,7 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 		goto fail;
 	}
 	// past the last failure: the new image runs with the ids it is given
-	exec_set_ids(t,&image);
+	mm->nondumpable=exec_set_ids(t,&image);
 	sched_lock_acquire();
 	old=t->mm;
 	t->mm=mm;

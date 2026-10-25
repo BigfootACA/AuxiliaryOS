@@ -29,6 +29,7 @@
 #include<sys/statfs.h>
 #include<sys/wait.h>
 #include<sys/mman.h>
+#include<sys/prctl.h>
 #include<sys/shm.h>
 #include<termios.h>
 #include<pty.h>
@@ -10395,6 +10396,7 @@ int main(int argc,char**argv){
 	// which user it runs as, for a set-user-id copy of ktest
 	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
 	if(argc==2&&!strcmp(argv[1],"--secure-probe"))return secure_probe();
+	if(argc==2&&!strcmp(argv[1],"--dumpable-probe"))return prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL)==1?0:1;
 	// 0 when root, given up before the exec, cannot be taken back from the saved id
 	if(argc==2&&!strcmp(argv[1],"--seteuid-probe"))return seteuid(0)?0:1;
 	if(argc==2&&!strcmp(argv[1],"--fork-large-mapping"))return ktest_fork_large_mapping();

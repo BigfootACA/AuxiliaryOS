@@ -84,8 +84,13 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 			t->pdeath_signal=(int)a1;
 			return 0;
 		case PR_GET_PDEATHSIG:return put_int(t,a1,t->pdeath_signal);
-		case PR_GET_DUMPABLE:return 1;
-		case PR_SET_DUMPABLE:return a1>1?-EINVAL:0;
+		case PR_GET_DUMPABLE:
+		case PR_SET_DUMPABLE:
+			if(option==PR_SET_DUMPABLE&&a1>1)return -EINVAL;
+			if(!t->mm)return -ESRCH;
+			if(option==PR_SET_DUMPABLE)__atomic_store_n(&t->mm->nondumpable,!a1,__ATOMIC_RELAXED);
+			else r=!__atomic_load_n(&t->mm->nondumpable,__ATOMIC_RELAXED);
+			return r;
 		case PR_SET_NAME:return set_name(t,a1);
 		case PR_GET_NAME:return get_name(t,a1);
 		case PR_SET_CHILD_SUBREAPER:

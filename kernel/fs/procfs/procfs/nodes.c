@@ -337,6 +337,7 @@ static int proc_read(file*fo,void*buffer,size_t count,size_t*done){
 	int r=0;
 	if(unlikely(!fo||!buffer||!done||(n=fo->userdata)==NULL))RET(EINVAL);
 	if(unlikely(fo->pos<0))RET(EINVAL);
+	CHKRET(proc_check_dumpable(n));
 	if(n->kind==PROC_PCI_CONFIG){
 		if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
 		r=pci_user_config_read(dev,(size_t)fo->pos,buffer,count,&copy);

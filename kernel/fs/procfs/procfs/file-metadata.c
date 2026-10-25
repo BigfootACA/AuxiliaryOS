@@ -24,6 +24,7 @@ int proc_get_size(file*fo,size_t*size){
 	size_t used=0;
 	int r;
 	if(unlikely(!fo||!size||(n=fo->userdata)==NULL))RET(EINVAL);
+	CHKRET(proc_check_dumpable(n));
 	if(n->kind==PROC_PCI_CONFIG){
 		if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
 		*size=pci_config_size(dev);

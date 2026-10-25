@@ -5,6 +5,16 @@
 #include<kernel/task/task.h>
 #include<kernel/task/cgroup.h>
 
+int proc_check_dumpable(const proc_node*n){
+	mm_struct*mm;
+	bool deny;
+	if(n->kind!=PROC_PID_MEM&&n->kind!=PROC_PID_REGS)return 0;
+	if(!(mm=task_mm_get(n->pid)))return ESRCH;
+	deny=__atomic_load_n(&mm->nondumpable,__ATOMIC_RELAXED);
+	mm_unref(mm);
+	return deny?EACCES:0;
+}
+
 static int build_task_cmdline(text_buffer*b,pid_t pid){
 	size_t needed=0,actual=0;
 	int r;

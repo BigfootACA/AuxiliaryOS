@@ -375,6 +375,8 @@ void test_fsperm(void){
 	check(chmod(DIR_ "/probe",04755)==0&&as(OTHER,OTHER,run_probe)==(OWNER&0xFF),"with it, as its owner");
 	probe_mode="--secure-probe";
 	check(as(OTHER,OTHER,run_probe)==1,"told AT_SECURE, so a dynamic linker takes nothing from whoever ran it");
+	probe_mode="--dumpable-probe";
+	check(as(OTHER,OTHER,run_probe)==1,"a set-user-id exec stays non-dumpable");
 	check(as(OWNER,OWNER,run_probe)==0,"and not when its owner runs it, gaining nothing");
 	check(as(OTHER,OTHER,run_probe_shared)==0,"nor when its caller shares its state, the bit not honoured then");
 	probe_mode="--euid-probe";

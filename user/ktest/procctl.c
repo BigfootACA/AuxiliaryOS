@@ -171,6 +171,11 @@ static int exec_reaped_on_sigchld(void){
 	return exec_mode("--reaped-on-sigchld");
 }
 
+static int exec_dumpable(void){
+	if(prctl(PR_SET_DUMPABLE,0UL,0UL,0UL,0UL))return 1;
+	return exec_mode("--dumpable-probe");
+}
+
 #define LARGE_MAPPING ((size_t)1<<30)
 #define LARGE_TOUCHED ((size_t)64<<20)
 #define LARGE_FORKS 20
@@ -531,6 +536,7 @@ void test_procctl(void){
 	report(in_child(signalfd_blocking),"a blocking signalfd read waits for the signal, and says who sent it");
 	report(in_child_within(exec_fork_large_mapping,60000),"fork costs what is mapped, not what is reserved");
 	report(in_child_within(exec_reaped_on_sigchld,150000),"every child that ends can be reaped when its SIGCHLD comes");
+	report(in_child(exec_dumpable),"an ordinary exec resets dumpability");
 	report(in_child(timerfd_far),"a timer set very far off stays far off");
 	report(in_child(pdeath_dropped),"a process that changes who it is forgets its parent death signal");
 	report(in_child(pdeath_many),"every child of many hears of its parent ending");

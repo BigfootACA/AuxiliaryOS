@@ -460,6 +460,7 @@ mm_struct*mm_clone(mm_struct*src){
 	dst->brk_start=src->brk_start;
 	dst->brk_end=src->brk_end;
 	dst->stack_top=src->stack_top;
+	dst->nondumpable=__atomic_load_n(&src->nondumpable,__ATOMIC_RELAXED);
 	spinlock_lock(&src->lock);
 	if(mm_notify_begin_locked(src,&range,VIRT_USER_START,VIRT_USER_END,MM_INVALIDATE_CLONE)){
 		spinlock_unlock(&src->lock);
