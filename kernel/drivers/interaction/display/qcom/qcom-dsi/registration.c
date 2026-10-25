@@ -447,6 +447,7 @@ static const qcom_dsi_variant dsi_downstream={.name="Qualcomm downstream MDSS",.
 static const of_match qcom_dsi_of_match[]={
 	{"qcom,dsi-ctrl-hw-v2.2",&dsi_downstream},
 	{"qcom,dsi-ctrl-hw-v2.9",&dsi_downstream},
+	{"qcom,dsi-ctrl-hw-v2.10",&dsi_downstream},
 	{"qcom,mdss-dsi-ctrl",&dsi_generic},
 	{"qcom,dsi-ctrl-6g-qcm2290",&dsi_6g},
 	{"qcom,apq8064-dsi-ctrl",&dsi_generic},
