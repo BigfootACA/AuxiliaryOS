@@ -1,4 +1,7 @@
 target-kernel-kernel += $(O)/kernel/kernel/data.S.o
+target-kernel-kernel += $(O)/kernel/kernel/skbuff.c.o
+target-kernel-kernel += $(O)/kernel/kernel/rcupdate.c.o
+target-kernel-kernel += $(O)/kernel/kernel/idr.c.o
 include $(TOPDIR)/kernel/kernel/boot-trace/Makefile
 target-kernel-kernel += $(O)/kernel/kernel/fdt.c.o
 include $(TOPDIR)/kernel/kernel/log/Makefile
