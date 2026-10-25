@@ -102,8 +102,16 @@ DECL_ASM_FUNC(primary_setup_mmu)
 	ret
 END_ASM_FUNC(primary_setup_mmu)
 
+// input: $x0 = (cpu*) physical pointer
 DECL_ASM_FUNC(secondary_setup_mmu)
 	push6(x0,x1,x2,x3,x29,x30)
+	/* Cached reads must not see stale lines for the uncached startup frame. */
+	ldr x0, [sp, #0x20]
+	ldr x1, [x0, #CPU_OFF_STACK_PHYS_MEM]
+	ldr x2, [x0, #CPU_OFF_STACK_SIZE]
+	mov x0, x1
+	mov x1, x2
+	bl cache_inv_data
 
 	// load register
 	adrp x1, mmu_linear_table
@@ -122,6 +130,8 @@ DECL_ASM_FUNC(secondary_setup_mmu)
 	add x1, x1, #:lo12:arm64_default_mair
 	ldr x1, [x1]
 	msr mair_el1, x1
+	/* Drop reset-time translations before they can shadow the new tables. */
+	bl arm_inv_tlb_local_el1
 	dsb sy
 	isb
 

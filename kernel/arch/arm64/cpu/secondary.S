@@ -39,6 +39,7 @@ DECL_ASM_FUNC(secondary_cpu_entry)
 	bl arm_el3_to_el2
 	ldr x0, [x19, #CPU_OFF_INDEX]
 	bl hyp_init
+	mov x0, x19
 	bl secondary_setup_mmu
 	bl install_vectors
 	mrs x0, mpidr_el1
