@@ -108,6 +108,9 @@ typedef struct qcom_icc_desc{
 	/* Downstream one-cell node numbers, sorted, for providers bound that way. */
 	const qcom_icc_id_map*downstream_ids;
 	size_t num_downstream_ids;
+	/* Virtual voter or CRM IDs that need a separate topology, not an HLOS alias. */
+	const uint16_t*unsupported_ids;
+	size_t num_unsupported_ids;
 	const regmap_config*config;
 	qcom_icc_node*const*nodes;
 	size_t num_nodes;

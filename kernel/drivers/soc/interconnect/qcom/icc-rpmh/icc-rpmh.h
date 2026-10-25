@@ -46,6 +46,7 @@ extern void qcom_qos_release(qcom_icc_provider*provider);
 extern int qcom_qos_configure(qcom_icc_provider*provider);
 extern int qcom_commit_bcms(qcom_icc_bcm**bcms,size_t count);
 extern void qcom_aggregate_all(void);
+extern int qcom_icc_xlate(icc_provider*provider,const uint32_t*args,unsigned count,icc_endpoint*endpoint);
 extern int qcom_provider_set(
 	icc_provider*provider,const icc_path*cookie,
 	const icc_endpoint*source,const icc_endpoint*destination,

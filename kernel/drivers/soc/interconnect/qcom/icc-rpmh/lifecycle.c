@@ -36,13 +36,21 @@ static int qcom_initial_commit(qcom_icc_provider*qp){
 }
 
 /* A one-cell downstream provider names nodes by their binding-wide number; ENOENT marks one not modelled here. */
-static int qcom_icc_xlate(icc_provider*provider,const uint32_t*args,unsigned count,icc_endpoint*endpoint){
+int qcom_icc_xlate(icc_provider*provider,const uint32_t*args,unsigned count,icc_endpoint*endpoint){
 	qcom_icc_provider*qp=provider?provider->data:NULL;
 	const qcom_icc_desc*desc=qp?qp->desc:NULL;
 	size_t low=0,high;
 	uint32_t node;
 	if(!desc||!desc->downstream_ids||provider->cells!=1||count!=1||!args)
 		return icc_provider_onecell_xlate(provider,args,count,endpoint);
+	high=desc->num_unsupported_ids;
+	while(low<high){
+		size_t middle=low+(high-low)/2;
+		if(desc->unsupported_ids[middle]<args[0])low=middle+1;
+		else high=middle;
+	}
+	if(low<desc->num_unsupported_ids&&desc->unsupported_ids[low]==args[0])return ENOTSUP;
+	low=0;
 	high=desc->num_downstream_ids;
 	while(low<high){
 		size_t middle=low+(high-low)/2;
