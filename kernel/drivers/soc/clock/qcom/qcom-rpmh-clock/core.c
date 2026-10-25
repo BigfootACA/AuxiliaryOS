@@ -134,6 +134,16 @@ static const rpmh_clock_source profile_sm8550[RPMH_CLOCK_COUNT]={
 	PAIR(RPMH_RF_CLK2,VRM("clka2",1)),PAIR(RPMH_RF_CLK3,VRM("clka3",1)),
 	PAIR(RPMH_RF_CLK4,VRM("clka4",1)),[RPMH_IPA_CLK]=BCM("IP0"),
 };
+static const rpmh_clock_source profile_sm8550_downstream[RPMH_CLOCK_COUNT]={
+	[RPMH_CXO_CLK]=FIXED(RPMH_CXO_PAD_CLK,2),
+	[RPMH_CXO_CLK_A]=FIXED(RPMH_CXO_PAD_CLK_A,2),
+	PAIR(RPMH_CXO_PAD_CLK,ARC("xo.lvl",3,2)),
+	PAIR(RPMH_LN_BB_CLK1,VRM("clka6",2)),PAIR(RPMH_LN_BB_CLK2,VRM("clka7",2)),
+	PAIR(RPMH_LN_BB_CLK3,VRM("clka8",2)),PAIR(RPMH_RF_CLK1,VRM("clka1",1)),
+	PAIR(RPMH_RF_CLK2,VRM("clka2",1)),PAIR(RPMH_RF_CLK3,VRM("clka3",1)),
+	PAIR(RPMH_RF_CLK4,VRM("clka4",1)),PAIR(RPMH_RF_CLK5,VRM("clka5",2)),
+	[RPMH_IPA_CLK]=BCM("IP0"),
+};
 static const rpmh_clock_source profile_sm8650[RPMH_CLOCK_COUNT]={
 	PAIR(RPMH_CXO_CLK,ARC("xo.lvl",3,2)),
 	PAIR(RPMH_LN_BB_CLK1,VRM("clka6",2)),PAIR(RPMH_LN_BB_CLK2,VRM("clka7",2)),
@@ -254,6 +264,9 @@ static const rpmh_clock_profile desc_sm8350={profile_sm8350,false,false,0};
 static const rpmh_clock_profile desc_sc8280xp={profile_sc8280xp,false,false,0};
 static const rpmh_clock_profile desc_sm8450={profile_sm8450,false,false,0};
 static const rpmh_clock_profile desc_sm8550={profile_sm8550,true,false,0};
+static const rpmh_clock_profile desc_sm8550_downstream={
+	profile_sm8550_downstream,true,false,76800000ULL,
+};
 static const rpmh_clock_profile desc_sm8650={profile_sm8650,true,false,0};
 static const rpmh_clock_profile desc_sm8650_downstream={
 	profile_sm8650_downstream,true,false,76800000ULL,
@@ -463,6 +476,7 @@ const of_match rpmh_clock_of_match[]={
 	{"qcom,sm8350-rpmh-clk",&desc_sm8350},
 	{"qcom,sm8450-rpmh-clk",&desc_sm8450},
 	{"qcom,sm8550-rpmh-clk",&desc_sm8550},
+	{"qcom,kalama-rpmh-clk",&desc_sm8550_downstream},
 	{"qcom,sm8650-rpmh-clk",&desc_sm8650},
 	{"qcom,pineapple-rpmh-clk",&desc_sm8650_downstream},
 	{"qcom,sm8750-rpmh-clk",&desc_sm8750},
