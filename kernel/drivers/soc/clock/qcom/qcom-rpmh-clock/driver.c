@@ -1,13 +1,13 @@
 #include "rpmh-clock.h"
 
-#define RPMH_DOWNSTREAM_XO_RATE 38400000ULL
+#define RPMH_DEFAULT_XO_RATE 38400000ULL
 
 static uint32_t rpmh_aux_le32(const uint8_t*value){
 	return (uint32_t)value[0]|((uint32_t)value[1]<<8)|
 		((uint32_t)value[2]<<16)|((uint32_t)value[3]<<24);
 }
 
-static clk_hw*rpmh_clock_binding_xlate(clk_provider*provider,const uint32_t*args,unsigned count){
+clk_hw*rpmh_clock_binding_xlate(clk_provider*provider,const uint32_t*args,unsigned count){
 	rpmh_clock_data*data=provider?provider->dev->data:NULL;
 	uint32_t id;
 	if(!data||!data->binding||count!=1||args[0]>=data->binding->count)return NULL;
@@ -15,14 +15,74 @@ static clk_hw*rpmh_clock_binding_xlate(clk_provider*provider,const uint32_t*args
 	return clk_provider_simple_xlate(provider,&id,1);
 }
 
+uint64_t rpmh_clock_fallback_rate(const rpmh_clock_profile*profile){
+	return profile&&profile->xo_rate?profile->xo_rate:RPMH_DEFAULT_XO_RATE;
+}
+
+clk_hw*rpmh_clock_fallback_parent(rpmh_clock_data*data,const rpmh_clock_profile*profile){
+	if(!data)return NULL;
+	return clk_fixed_rate_init(&data->fixed_parent,"xo_board",rpmh_clock_fallback_rate(profile));
+}
+
+int rpmh_clock_setup_fixed(rpmh_clock_data*data,const rpmh_clock_profile*profile){
+	if(unlikely(!data||!profile))return EINVAL;
+	for(unsigned id=0;id<RPMH_CLOCK_COUNT;id++){
+		const rpmh_clock_source*source=&profile->sources[id];
+		rpmh_clock*clock=&data->clocks[id];
+		int peer;
+		if(source->type!=RPMH_CLOCK_FIXED)continue;
+		if(!source->div||source->parent>=RPMH_CLOCK_COUNT||!data->hws[source->parent])
+			return EINVAL;
+		*clock=(rpmh_clock){
+			.owner=data,
+			.source=source,
+			.id=(uint8_t)id,
+		};
+		snprintf(clock->name,sizeof(clock->name),"%s",rpmh_clock_names[id]);
+		clock->hw=(clk_hw){
+			.name=clock->name,
+			.ops=&rpmh_fixed_ops,
+			.parents=&data->hws[source->parent],
+			.num_parents=1,
+			.private=clock,
+		};
+		data->hws[id]=&clock->hw;
+		peer=rpmh_clock_peer_id(id);
+		if(peer>=0&&profile->sources[peer].type==RPMH_CLOCK_FIXED)
+			clock->peer=&data->clocks[peer];
+	}
+	return 0;
+}
+
+static int rpmh_clock_unregister(rpmh_clock_data*data){
+	int r;
+	if(!data->registered_count)return 0;
+	if((r=clk_hw_bulk_unregister(data->registered_hws,data->registered_count)))return r;
+	data->registered_count=0;
+	return 0;
+}
+
+static int rpmh_clock_register_all(rpmh_clock_data*data){
+	int cleanup,r;
+	for(unsigned id=0;id<RPMH_CLOCK_COUNT;id++)if(data->hws[id]){
+		if((r=clk_hw_register(data->hws[id]))!=0){
+			cleanup=rpmh_clock_unregister(data);
+			if(cleanup){
+				data->dev->remove_pending=true;
+				return cleanup;
+			}
+			return r;
+		}
+		data->registered_hws[data->registered_count++]=data->hws[id];
+	}
+	return 0;
+}
+
 int rpmh_clock_register(rpmh_clock_data*data){
 	int cleanup,r;
 	if(unlikely(!data||!data->dev))return EINVAL;
-	if(data->registered)RET(EBUSY);
-	for(unsigned id=0;id<RPMH_CLOCK_COUNT;id++)if(data->hws[id]){
-		if((r=clk_hw_register(data->hws[id]))!=0)goto fail;
-		data->registered=id+1;
-	}
+	if(data->provider.registered)RET(EBUSY);
+	if((r=rpmh_clock_register_all(data))!=0)return r;
 	data->provider=(clk_provider){
 		.dev=data->dev,
 		.clocks=data->hws,
@@ -30,16 +90,12 @@ int rpmh_clock_register(rpmh_clock_data*data){
 		.clock_cells=1,
 		.xlate=data->binding?rpmh_clock_binding_xlate:clk_provider_simple_xlate,
 	};
-	if((r=clk_provider_register(&data->provider))!=0)goto fail;
-	return 0;
-fail:
-	if(!data->registered)return r;
-	cleanup=clk_hw_bulk_unregister(data->hws,data->registered);
+	if((r=clk_provider_register(&data->provider))==0)return 0;
+	cleanup=rpmh_clock_unregister(data);
 	if(cleanup){
 		data->dev->remove_pending=true;
 		return cleanup;
 	}
-	data->registered=0;
 	return r;
 }
 
@@ -59,14 +115,12 @@ static int rpmh_clock_probe(device*dev){
 	errno=0;
 	data->parent=clk_get_optional(dev,"xo");
 	if(!data->parent&&errno)return errno;
-	if(!data->parent&&profile->cxo_from_pad){
+	if(!data->parent&&profile->xo_board_required){
 		data->parent=clk_get_by_name(dev,"xo_board");
 		if(!data->parent)return EPROBE_DEFER;
 	}
 	if(data->parent)data->parent_hw=data->parent->hw;
-	else data->parent_hw=clk_fixed_rate_init(
-		&data->fixed_parent,"xo_board",RPMH_DOWNSTREAM_XO_RATE
-	);
+	else data->parent_hw=rpmh_clock_fallback_parent(data,profile);
 	if(!data->parent_hw)return errno?:EINVAL;
 	for(unsigned id=0;id<RPMH_CLOCK_COUNT;id++){
 		const rpmh_clock_source*source=&profile->sources[id];
@@ -74,25 +128,22 @@ static int rpmh_clock_probe(device*dev){
 		const void*aux=NULL;
 		size_t aux_length=0;
 		uint32_t address;
-		uint8_t valid_state_mask;
 		int peer;
-		if(!source->resource)continue;
+		if(source->type==RPMH_CLOCK_FIXED||!source->resource)continue;
 		if((r=qcom_cmd_db_read_addr(source->resource,&address))!=0){
 			if(profile->clka_optional&&strncmp(source->resource,"clka",4)==0)
 				continue;
 			goto fail;
 		}
-		valid_state_mask=BIT(QCOM_RPMH_WAKE_ONLY_STATE)|BIT(QCOM_RPMH_ACTIVE_ONLY_STATE);
-		if(!rpmh_clock_is_always_on(id))valid_state_mask|=BIT(QCOM_RPMH_SLEEP_STATE);
 		*clock=(rpmh_clock){
 			.owner=data,
 			.source=source,
 			.address=address+(source->type==RPMH_CLOCK_VRM?4U:0U),
-			.valid_state_mask=valid_state_mask,
+			.valid_state_mask=rpmh_clock_state_mask(id),
 			.id=(uint8_t)id,
 			.unit=1000,
 		};
-		strncpy(clock->name,rpmh_clock_names[id],sizeof(clock->name)-1);
+		snprintf(clock->name,sizeof(clock->name),"%s",rpmh_clock_names[id]);
 		clock->hw=(clk_hw){
 			.name=clock->name,
 			.ops=source->type==RPMH_CLOCK_BCM?&rpmh_bcm_ops:&rpmh_clock_ops,
@@ -108,7 +159,7 @@ static int rpmh_clock_probe(device*dev){
 		if(peer>=0&&profile->sources[peer].resource)
 			clock->peer=&data->clocks[peer];
 	}
-	if(profile->cxo_from_pad&&(r=rpmh_clock_init_cxo(data))!=0)goto fail;
+	if((r=rpmh_clock_setup_fixed(data,profile))!=0)goto fail;
 	if((r=rpmh_clock_register(data))!=0)goto fail;
 	dev_info(dev,"Qualcomm RPMh clock provider registered");
 	return 0;
@@ -127,11 +178,10 @@ int rpmh_clock_remove(device*dev){
 	if(unlikely(!data))return EINVAL;
 	provider_registered=data->provider.registered;
 	if(provider_registered&&(r=clk_provider_unregister(&data->provider))!=0)return r;
-	if((r=clk_hw_bulk_unregister(data->hws,data->registered))!=0){
+	if((r=rpmh_clock_unregister(data))!=0){
 		if(provider_registered)(void)clk_provider_register(&data->provider);
 		return r;
 	}
-	data->registered=0;
 	clk_put(data->parent);
 	memzero(data,sizeof(*data));
 	return 0;

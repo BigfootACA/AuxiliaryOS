@@ -42,19 +42,24 @@ enum rpmh_clock_id{
 	RPMH_CXO_PAD_CLK=27,RPMH_CXO_PAD_CLK_A=28,
 };
 
-enum rpmh_clock_type{RPMH_CLOCK_NONE,RPMH_CLOCK_ARC,RPMH_CLOCK_VRM,RPMH_CLOCK_BCM};
+enum rpmh_clock_type{
+	RPMH_CLOCK_NONE,RPMH_CLOCK_ARC,RPMH_CLOCK_VRM,RPMH_CLOCK_BCM,
+	RPMH_CLOCK_FIXED,
+};
 
 typedef struct rpmh_clock_source{
 	const char*resource;
 	uint8_t div;
 	uint8_t on_value;
 	uint8_t type;
+	uint8_t parent;
 }rpmh_clock_source;
 
 typedef struct rpmh_clock_profile{
 	const rpmh_clock_source*sources;
 	bool clka_optional;
-	bool cxo_from_pad;
+	bool xo_board_required;
+	uint64_t xo_rate;
 }rpmh_clock_profile;
 
 typedef struct rpmh_clock_data rpmh_clock_data;
@@ -86,21 +91,26 @@ struct rpmh_clock_data{
 	clk*parent;
 	clk_hw*parent_hw;
 	clk_fixed_rate fixed_parent;
-	clk_fixed_factor cxo[2];
 	rpmh_clock clocks[RPMH_CLOCK_COUNT];
 	clk_hw*hws[RPMH_CLOCK_COUNT];
+	clk_hw*registered_hws[RPMH_CLOCK_COUNT];
+	unsigned registered_count;
 	clk_provider provider;
-	unsigned registered;
 	spinlock lock;
 };
 
 extern const char*const rpmh_clock_names[RPMH_CLOCK_COUNT];
 extern int rpmh_clock_peer_id(unsigned id);
 extern bool rpmh_clock_is_always_on(unsigned id);
-extern int rpmh_clock_init_cxo(rpmh_clock_data*data);
+extern uint8_t rpmh_clock_state_mask(unsigned id);
+extern uint64_t rpmh_clock_fallback_rate(const rpmh_clock_profile*profile);
+extern clk_hw*rpmh_clock_fallback_parent(rpmh_clock_data*data,const rpmh_clock_profile*profile);
+extern int rpmh_clock_setup_fixed(rpmh_clock_data*data,const rpmh_clock_profile*profile);
 extern int rpmh_clock_register(rpmh_clock_data*data);
+extern clk_hw*rpmh_clock_binding_xlate(clk_provider*provider,const uint32_t*args,unsigned count);
 extern int rpmh_clock_remove(device*dev);
 extern const clk_ops rpmh_clock_ops;
+extern const clk_ops rpmh_fixed_ops;
 extern const clk_ops rpmh_bcm_ops;
 extern const of_match rpmh_clock_of_match[];
 extern const rpmh_clock_binding rpmh_clock_bindings[];

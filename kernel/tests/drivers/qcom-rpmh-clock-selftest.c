@@ -18,6 +18,7 @@ static const rpmh_clock_binding*qcom_rpmh_clock_find_binding(const char*compatib
 typedef struct rpmh_clock_register_fixture{
 	clk_fixed_rate xo;
 	clk_fixed_factor pad[2];
+	clk_fixed_factor cxo[2];
 	rpmh_clock_data data;
 	device dev;
 	clk_hw conflict;
@@ -64,10 +65,14 @@ static bool qcom_rpmh_clock_fixture_init(rpmh_clock_register_fixture*f){
 	f->data.hws[RPMH_CXO_PAD_CLK_A]=clk_fixed_factor_init(
 		&f->pad[1],"rpmh-test-pad-ao",&f->xo.hw,1,2,0
 	);
-	if(!f->data.hws[RPMH_CXO_PAD_CLK]||!f->data.hws[RPMH_CXO_PAD_CLK_A]||
-	   rpmh_clock_init_cxo(&f->data)!=0)return false;
-	f->data.cxo[0].hw.name="rpmh-test-cxo";
-	f->data.cxo[1].hw.name="rpmh-test-cxo-ao";
+	if(!f->data.hws[RPMH_CXO_PAD_CLK]||!f->data.hws[RPMH_CXO_PAD_CLK_A])return false;
+	f->data.hws[RPMH_CXO_CLK]=clk_fixed_factor_init(
+		&f->cxo[0],"rpmh-test-cxo",f->data.hws[RPMH_CXO_PAD_CLK],1,2,0
+	);
+	f->data.hws[RPMH_CXO_CLK_A]=clk_fixed_factor_init(
+		&f->cxo[1],"rpmh-test-cxo-ao",f->data.hws[RPMH_CXO_PAD_CLK_A],1,2,0
+	);
+	if(!f->data.hws[RPMH_CXO_CLK]||!f->data.hws[RPMH_CXO_CLK_A])return false;
 	f->dev.status=DEVICE_STOPPED;
 	f->dev.data=&f->data;
 	f->dev.driver=(driver*)&qcom_rpmh_clock_fixture_driver;
@@ -178,7 +183,7 @@ static bool qcom_rpmh_clock_rollback_test(void){
 	stage="partial registration";
 	r=qcom_rpmh_clock_fixture_start(f);
 	if(r!=EBUSY||f->dev.status!=DEVICE_FAILED||
-	   f->data.registered!=RPMH_CXO_PAD_CLK_A||!f->dev.remove_pending||
+	   f->data.registered_count!=3||!f->dev.remove_pending||
 	   clk_hw_get_by_name("rpmh-test-cxo")!=f->data.hws[RPMH_CXO_CLK]||
 	   clk_hw_get_by_name("rpmh-test-cxo-ao")!=f->data.hws[RPMH_CXO_CLK_A]||
 	   clk_hw_get_by_name("rpmh-test-pad")!=f->data.hws[RPMH_CXO_PAD_CLK]||
@@ -212,7 +217,7 @@ static bool qcom_rpmh_clock_rollback_test(void){
 	stage="immediate rollback";
 	r=qcom_rpmh_clock_fixture_start(f);
 	if(r!=EEXIST||f->dev.status!=DEVICE_FAILED||f->dev.remove_pending||
-	   f->data.registered||clk_hw_get_by_name("rpmh-test-cxo")||
+	   f->data.registered_count||clk_hw_get_by_name("rpmh-test-cxo")||
 	   clk_hw_get_by_name("rpmh-test-cxo-ao")||
 	   clk_hw_get_by_name("rpmh-test-pad")||
 	   clk_hw_get_by_name(f->conflict.name)!=&f->conflict)goto done;
@@ -235,7 +240,7 @@ static bool qcom_rpmh_clock_rollback_test(void){
 	   fdt_setprop(f->tree,f->node,"assigned-clocks",assigned,sizeof(assigned))<0)
 		goto done;
 	r=rpmh_clock_register(&f->data);
-	if(r!=EINVAL||f->data.registered||f->data.provider.registered||
+	if(r!=EINVAL||f->data.registered_count||f->data.provider.registered||
 	   f->dev.remove_pending||!qcom_rpmh_clock_fixture_absent())goto done;
 	if(fdt_delprop(f->tree,f->node,"assigned-clock-rates")<0||
 	   fdt_delprop(f->tree,f->node,"assigned-clocks")<0)goto done;
@@ -286,11 +291,18 @@ static int qcom_rpmh_clock_selftest(void){
 	}while(0)
 	check(profile&&kaanapali&&sun&&canoe&&sun_binding&&data,"find Canoe, Kaanapali and Sun RPMh clock bindings");
 	if(!profile||!kaanapali||!sun||!canoe||!sun_binding||!data)goto done;
-	check(profile->cxo_from_pad&&profile->sources[RPMH_CXO_PAD_CLK].div==2U&&
+	check(profile->xo_board_required&&
+	      profile->sources[RPMH_CXO_CLK].type==RPMH_CLOCK_FIXED&&
+	      profile->sources[RPMH_CXO_CLK].parent==RPMH_CXO_PAD_CLK&&
+	      profile->sources[RPMH_CXO_CLK_A].type==RPMH_CLOCK_FIXED&&
+	      profile->sources[RPMH_CXO_CLK_A].parent==RPMH_CXO_PAD_CLK_A&&
+	      profile->sources[RPMH_CXO_PAD_CLK].div==2U&&
 	      profile->sources[RPMH_CXO_PAD_CLK_A].div==2U&&
 	      !profile->sources[RPMH_CXO_CLK].resource&&!profile->sources[RPMH_CXO_CLK_A].resource,
 	      "derive Canoe CXO from the PAD divider chain");
-	check(!kaanapali->cxo_from_pad&&kaanapali->sources[RPMH_CXO_CLK].div==2U&&
+	check(!kaanapali->xo_board_required&&
+	      kaanapali->sources[RPMH_CXO_CLK].type==RPMH_CLOCK_ARC&&
+	      kaanapali->sources[RPMH_CXO_CLK].div==2U&&
 	      !kaanapali->sources[RPMH_CXO_PAD_CLK].resource,
 	      "preserve the mainline Kaanapali CXO rate");
 	check(qcom_rpmh_clock_rollback_test(),
@@ -305,7 +317,7 @@ static int qcom_rpmh_clock_selftest(void){
 	clk_fixed_rate_init(&xo,"xo_board",76800000ULL);
 	data->hws[RPMH_CXO_PAD_CLK]=clk_fixed_factor_init(&pad[0],"cxo_pad",&xo.hw,1,2,0);
 	data->hws[RPMH_CXO_PAD_CLK_A]=clk_fixed_factor_init(&pad[1],"cxo_pad_ao",&xo.hw,1,2,0);
-	check(data->hws[27]&&data->hws[28]&&rpmh_clock_init_cxo(data)==0,
+	check(data->hws[27]&&data->hws[28]&&rpmh_clock_setup_fixed(data,profile)==0,
 	      "build Canoe PAD and CXO clock outputs");
 	cxo0.hw=data->hws[RPMH_CXO_CLK];
 	cxo1.hw=data->hws[RPMH_CXO_CLK_A];

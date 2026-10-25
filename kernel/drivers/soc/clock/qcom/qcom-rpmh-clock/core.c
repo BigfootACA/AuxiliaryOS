@@ -13,6 +13,11 @@
 	.on_value=(_on),\
 	.type=RPMH_CLOCK_ARC, \
 }
+#define FIXED(_parent,_div) { \
+	.div=(_div),\
+	.type=RPMH_CLOCK_FIXED, \
+	.parent=(_parent), \
+}
 #define VRM(_resource,_div) { \
 	.resource=(_resource),\
 	.div=(_div),\
@@ -198,6 +203,8 @@ static const rpmh_clock_source profile_kaanapali[RPMH_CLOCK_COUNT]={
 	[RPMH_IPA_CLK]=BCM("IP0"),
 };
 static const rpmh_clock_source profile_canoe[RPMH_CLOCK_COUNT]={
+	[RPMH_CXO_CLK]=FIXED(RPMH_CXO_PAD_CLK,2),
+	[RPMH_CXO_CLK_A]=FIXED(RPMH_CXO_PAD_CLK_A,2),
 	PAIR(RPMH_CXO_PAD_CLK,ARC("xo.lvl",3,2)),[RPMH_DIV_CLK1]=VRM("C11A_E0",4),
 	PAIR(RPMH_LN_BB_CLK1,VRM("C6A_E0",2)),PAIR(RPMH_LN_BB_CLK2,VRM("C7A_E0",2)),
 	PAIR(RPMH_LN_BB_CLK3,VRM("C8A_E0",2)),PAIR(RPMH_RF_CLK1,VRM("C1A_E0",1)),
@@ -220,37 +227,38 @@ static const rpmh_clock_source profile_nord[RPMH_CLOCK_COUNT]={
 
 #undef PAIR
 #undef BCM
+#undef FIXED
 #undef VRM
 #undef ARC
 
-static const rpmh_clock_profile desc_sar2130p={profile_sar2130p,false,false};
-static const rpmh_clock_profile desc_sdm845={profile_sdm845,false,false};
-static const rpmh_clock_profile desc_sa8775p={profile_sa8775p,false,false};
-static const rpmh_clock_profile desc_sdm670={profile_sdm670,false,false};
-static const rpmh_clock_profile desc_sdx55={profile_sdx55,false,false};
-static const rpmh_clock_profile desc_sm8150={profile_sm8150,false,false};
-static const rpmh_clock_profile desc_sc7180={profile_sc7180,false,false};
-static const rpmh_clock_profile desc_sc8180x={profile_sc8180x,false,false};
-static const rpmh_clock_profile desc_milos={profile_milos,false,false};
-static const rpmh_clock_profile desc_sm8250={profile_sm8250,false,false};
-static const rpmh_clock_profile desc_sm8350={profile_sm8350,false,false};
-static const rpmh_clock_profile desc_sc8280xp={profile_sc8280xp,false,false};
-static const rpmh_clock_profile desc_sm8450={profile_sm8450,false,false};
-static const rpmh_clock_profile desc_sm8550={profile_sm8550,true,false};
-static const rpmh_clock_profile desc_sm8650={profile_sm8650,true,false};
-static const rpmh_clock_profile desc_sc7280={profile_sc7280,false,false};
-static const rpmh_clock_profile desc_sm6350={profile_sm6350,false,false};
-static const rpmh_clock_profile desc_sdx65={profile_sdx65,false,false};
-static const rpmh_clock_profile desc_qdu1000={profile_qdu1000,false,false};
-static const rpmh_clock_profile desc_sdx75={profile_sdx75,false,false};
-static const rpmh_clock_profile desc_sm4450={profile_sm4450,false,false};
-static const rpmh_clock_profile desc_x1e80100={profile_x1e80100,false,false};
-static const rpmh_clock_profile desc_sm8750={profile_sm8750,true,false};
-static const rpmh_clock_profile desc_glymur={profile_glymur,false,false};
-static const rpmh_clock_profile desc_kaanapali={profile_kaanapali,false,false};
-static const rpmh_clock_profile desc_canoe={profile_canoe,false,true};
-static const rpmh_clock_profile desc_eliza={profile_eliza,false,false};
-static const rpmh_clock_profile desc_nord={profile_nord,false,false};
+static const rpmh_clock_profile desc_sar2130p={profile_sar2130p,false,false,0};
+static const rpmh_clock_profile desc_sdm845={profile_sdm845,false,false,0};
+static const rpmh_clock_profile desc_sa8775p={profile_sa8775p,false,false,0};
+static const rpmh_clock_profile desc_sdm670={profile_sdm670,false,false,0};
+static const rpmh_clock_profile desc_sdx55={profile_sdx55,false,false,0};
+static const rpmh_clock_profile desc_sm8150={profile_sm8150,false,false,0};
+static const rpmh_clock_profile desc_sc7180={profile_sc7180,false,false,0};
+static const rpmh_clock_profile desc_sc8180x={profile_sc8180x,false,false,0};
+static const rpmh_clock_profile desc_milos={profile_milos,false,false,0};
+static const rpmh_clock_profile desc_sm8250={profile_sm8250,false,false,0};
+static const rpmh_clock_profile desc_sm8350={profile_sm8350,false,false,0};
+static const rpmh_clock_profile desc_sc8280xp={profile_sc8280xp,false,false,0};
+static const rpmh_clock_profile desc_sm8450={profile_sm8450,false,false,0};
+static const rpmh_clock_profile desc_sm8550={profile_sm8550,true,false,0};
+static const rpmh_clock_profile desc_sm8650={profile_sm8650,true,false,0};
+static const rpmh_clock_profile desc_sc7280={profile_sc7280,false,false,0};
+static const rpmh_clock_profile desc_sm6350={profile_sm6350,false,false,0};
+static const rpmh_clock_profile desc_sdx65={profile_sdx65,false,false,0};
+static const rpmh_clock_profile desc_qdu1000={profile_qdu1000,false,false,0};
+static const rpmh_clock_profile desc_sdx75={profile_sdx75,false,false,0};
+static const rpmh_clock_profile desc_sm4450={profile_sm4450,false,false,0};
+static const rpmh_clock_profile desc_x1e80100={profile_x1e80100,false,false,0};
+static const rpmh_clock_profile desc_sm8750={profile_sm8750,true,false,0};
+static const rpmh_clock_profile desc_glymur={profile_glymur,false,false,0};
+static const rpmh_clock_profile desc_kaanapali={profile_kaanapali,false,false,0};
+static const rpmh_clock_profile desc_canoe={profile_canoe,false,true,0};
+static const rpmh_clock_profile desc_eliza={profile_eliza,false,false,0};
+static const rpmh_clock_profile desc_nord={profile_nord,false,false,0};
 
 const char*const rpmh_clock_names[RPMH_CLOCK_COUNT]={
 	"bi_tcxo","bi_tcxo_ao","ln_bb_clk2","ln_bb_clk2_ao",
@@ -279,17 +287,9 @@ bool rpmh_clock_is_always_on(unsigned id){
 	return peer>=0&&(unsigned)peer<id;
 }
 
-int rpmh_clock_init_cxo(rpmh_clock_data*data){
-	clk_hw*hw;
-	if(unlikely(!data||!data->hws[RPMH_CXO_PAD_CLK]||!data->hws[RPMH_CXO_PAD_CLK_A]))return EINVAL;
-	for(unsigned i=0;i<2;i++){
-		hw=clk_fixed_factor_init(
-			&data->cxo[i],rpmh_clock_names[i],data->hws[RPMH_CXO_PAD_CLK+i],1,2,0
-		);
-		if(unlikely(!hw))return errno?:EINVAL;
-		data->hws[i]=hw;
-	}
-	return 0;
+uint8_t rpmh_clock_state_mask(unsigned id){
+	uint8_t mask=BIT(QCOM_RPMH_WAKE_ONLY_STATE)|BIT(QCOM_RPMH_ACTIVE_ONLY_STATE);
+	return rpmh_clock_is_always_on(id)?mask:mask|BIT(QCOM_RPMH_SLEEP_STATE);
 }
 
 static int rpmh_clock_send_states(rpmh_clock*clock){
@@ -340,6 +340,11 @@ static void rpmh_clock_unprepare(clk_hw*hw){
 }
 
 static uint64_t rpmh_clock_recalc_rate(clk_hw*hw,uint64_t parent_rate){
+	rpmh_clock*clock=hw?hw->private:NULL;
+	return clock&&clock->source->div?parent_rate/clock->source->div:0;
+}
+
+static uint64_t rpmh_fixed_recalc_rate(clk_hw*hw,uint64_t parent_rate){
 	rpmh_clock*clock=hw?hw->private:NULL;
 	return clock&&clock->source->div?parent_rate/clock->source->div:0;
 }
@@ -406,6 +411,9 @@ const clk_ops rpmh_clock_ops={
 	.unprepare=rpmh_clock_unprepare,
 	.recalc_rate=rpmh_clock_recalc_rate,
 };
+const clk_ops rpmh_fixed_ops={
+	.recalc_rate=rpmh_fixed_recalc_rate,
+};
 const clk_ops rpmh_bcm_ops={
 	.prepare=rpmh_bcm_prepare,
 	.unprepare=rpmh_bcm_unprepare,
@@ -461,7 +469,6 @@ static const uint8_t canoe_downstream_ids[]={
 	0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,
 	RPMH_CXO_PAD_CLK,RPMH_CXO_PAD_CLK_A,UINT8_MAX,UINT8_MAX,
 };
-
 const rpmh_clock_binding rpmh_clock_bindings[]={
 	{"qcom,sun-rpmh-clk",sun_downstream_ids,ARRAY_SIZE(sun_downstream_ids)},
 	{"qcom,canoe-rpmh-clk",canoe_downstream_ids,ARRAY_SIZE(canoe_downstream_ids)},
