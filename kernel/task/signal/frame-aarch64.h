@@ -42,6 +42,8 @@ struct aarch64_ctx{
 };
 
 #define FPSIMD_MAGIC 0x46508001
+#define SVE_MAGIC 0x53564501
+#define SVE_VL 16U
 
 struct fpsimd_context{
 	struct aarch64_ctx head;
@@ -49,6 +51,17 @@ struct fpsimd_context{
 	uint32_t fpcr;
 	// two 64 bit halves rather than __uint128_t, which needs no alignment help
 	uint64_t vregs[64];
+};
+
+struct sve_context{
+	struct aarch64_ctx head;
+	uint16_t vl;
+	uint16_t flags;
+	uint32_t reserved;
+	uint8_t zregs[32][SVE_VL];
+	uint8_t predicates[16][SVE_VL/8];
+	uint8_t ffr[SVE_VL/8];
+	uint8_t pad[14];
 };
 
 static_assert(sizeof(struct k_siginfo)==128,"siginfo size mismatch");
@@ -61,6 +74,7 @@ static_assert(offsetof(struct k_ucontext,uc_sigmask)==0x28,"uc_sigmask offset mi
  */
 static_assert(offsetof(struct k_ucontext,uc_mcontext)==0xB0,"uc_mcontext offset mismatch");
 static_assert(sizeof(struct fpsimd_context)==528,"fpsimd_context size mismatch");
+static_assert(sizeof(struct sve_context)==576,"sve_context size mismatch");
 
 #define SIGNAL_FRAME_ALIGNMENT 16
 

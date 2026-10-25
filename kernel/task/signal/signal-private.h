@@ -21,4 +21,6 @@
 
 #define SIGPAGE_ADDR (VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE-PAGE_SIZE)
 
+extern noreturn void signal_terminate(int sig);
+
 #endif

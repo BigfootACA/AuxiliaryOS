@@ -128,6 +128,9 @@ int user_task_entry(void*arg){
 	t->user_entry=image.entry;
 	t->user_stack=image.stack;
 	t->user_tls=0;
+#if defined(__aarch64__)
+	arch_task_sve_disable(t);
+#endif
 	t->scope=TASK_USER;
 	/*
 	 * A process created from scratch has no parent to inherit descriptors
@@ -234,6 +237,9 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	t->user_entry=image.entry;
 	t->user_stack=image.stack;
 	t->user_tls=0;
+#if defined(__aarch64__)
+	arch_task_sve_disable(t);
+#endif
 	free(oldname);
 	free(oldcmdline);
 	fdtable_close_exec(t->files);

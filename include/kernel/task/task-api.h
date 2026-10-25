@@ -140,6 +140,14 @@ extern uintn_t arch_task_irq_flags(const cpu_context*ctx);
 extern uintn_t arch_task_context_sp(const cpu_context*ctx);
 extern void arch_task_init_context(cpu_context*ctx);
 extern void arch_task_switch_user_tls(const task*t);
+extern void arch_task_user_vector_enter(const task*t);
+extern void arch_task_user_vector_return(void);
+extern void arch_task_user_vector_exit(task*t);
+extern bool arch_task_sve_trap(task*t,cpu_context*ctx);
+extern void arch_task_sve_disable(task*t);
+extern bool arch_task_sve_active(const task*t);
+extern void arch_task_sve_copy_out(const task*t,void*predicates,void*ffr);
+extern void arch_task_sve_copy_in(task*t,const void*predicates,const void*ffr);
 #endif
 
 extern noreturn void task_entry_trampoline(void);

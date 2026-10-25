@@ -44,6 +44,9 @@ DECL_ASM_FUNC(arch_enter_user)
 	 * unmasked pstate below.
 	 */
 	msr daifset, #0xf
+	stp x0, x1, [sp, #-16]!
+	bl arch_task_user_vector_return
+	ldp x0, x1, [sp], #16
 	msr elr_el1, x0
 	msr sp_el0, x1
 
@@ -157,6 +160,7 @@ DECL_ASM_FUNC(arch_user_return)
 	 */
 	msr daifset, #0xf
 	mov x27, x0
+	bl arch_task_user_vector_return
 
 	ldr x1, [x27, #CTX_OFF_ELR]
 	msr elr_el1, x1

@@ -238,6 +238,10 @@ struct task{
 	uintn_t user_stack;
 	/* User thread pointer restored into TPIDR_EL0/TPIDRURW on each switch. */
 	uintn_t user_tls;
+	/* Fixed 128-bit SVE predicates and FFR; Z low halves live in cpu_context. */
+	uint8_t sve_p[16][2];
+	uint8_t sve_ffr[2];
+	bool sve_active;
 	/* CLONE_CHILD_CLEARTID address, cleared and futex-woken at thread exit. */
 	uintn_t clear_child_tid;
 	/*

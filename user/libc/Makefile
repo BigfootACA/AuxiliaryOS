@@ -44,6 +44,10 @@ target-user-libc-so += $(O)/user/libc/main.c.o
 target-user-libc-so += $(O)/libc/builtin.a
 target-user-libc-so += $(O)/libs/stb/builtin.a
 ifeq ($(ARCH),arm64)
+$(O)/user/sve-selftest.elf: $(O)/user/libc/tests/sve-selftest.c.o $(O)/user/libc/tests/sve-state.S.o
+target-user += $(O)/user/sve-selftest.stripped.elf
+sve-selftest: $(O)/user/sve-selftest.elf
+.PHONY: sve-selftest
 # The string routines start.c picks over the portable fallbacks, and the names bound to them.
 target-user-libc-so += $(O)/user/libc/string-aarch64.S.o
 target-user-libc-so += $(O)/libs/optimized-routines/builtin.a

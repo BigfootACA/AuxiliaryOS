@@ -117,6 +117,9 @@ intn_t task_clone(
 	child->user_entry=parent->user_entry;
 	child->user_stack=stack?:parent->user_stack;
 	child->user_tls=(flags&CLONE_SETTLS)?tls:parent->user_tls;
+#if defined(__aarch64__)
+	if(arch_task_sve_active(parent))arch_task_sve_copy_in(child,parent->sve_p,parent->sve_ffr);
+#endif
 	child->clear_child_tid=(flags&CLONE_CHILD_CLEARTID)?child_tid:0;
 	child->tgid=(flags&CLONE_THREAD)?parent->tgid:child->pid;
 	child->ppid=(flags&CLONE_THREAD)?parent->ppid:parent->tgid;

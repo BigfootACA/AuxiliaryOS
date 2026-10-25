@@ -4,8 +4,7 @@
  * comes up and keeps only what every CPU so far has, so a program may use
  * whatever it is told on whichever CPU it runs.
  *
- * SVE and SME are left out: EL0 traps their instructions, and the vector
- * state is not saved across a switch.
+ * SVE uses a 128-bit vector length. SME state is not supported.
  */
 #define TAG "hwcap"
 #include<defines.h>
@@ -14,6 +13,8 @@
 #include<platform.h>
 #include<crc.h>
 #include<asm/hwcap.h>
+#include<kernel/core/feature.h>
+#include<reference/id_aa64pfr0.h>
 
 static uint64_t hwcap,hwcap2;
 static bool hwcap_noted;
@@ -33,6 +34,12 @@ static void hwcap_read(uint64_t*cap,uint64_t*cap2){
 	if(fp==1U)c|=HWCAP_FPHP;
 	if(asimd!=0xfU)c|=HWCAP_ASIMD;
 	if(asimd==1U)c|=HWCAP_ASIMDHP;
+	if(id_field(pfr0,32)==ID_AA64PFR0_SVE_IMPLEMENTED&&
+		cpu_feature_is_available_by_id("sve-user"))c|=HWCAP_SVE;
+	if(c&HWCAP_SVE){
+		uint64_t zfr0=READ_ID(S3_0_C0_C4_4);
+		if(id_field(zfr0,0)>=1U)c2|=HWCAP2_SVE2;
+	}
 	if(id_field(isar0,4)>=1U)c|=HWCAP_AES;
 	if(id_field(isar0,4)>=2U)c|=HWCAP_PMULL;
 	if(id_field(isar0,8)>=1U)c|=HWCAP_SHA1;

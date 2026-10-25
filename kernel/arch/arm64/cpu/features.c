@@ -28,12 +28,20 @@ static int sve_enable(cpu_feature*feat cdecl_attr_unused){
 	data.SMEN=CPACR_4BIT_TRAP_EL0;
 	data.ZEN=CPACR_4BIT_TRAP_EL0;
 	arm_write_cpacr_el1(data);
+	asm volatile("msr zcr_el1, xzr\n\tisb");
 	return 1;
 }
 
 REGISTER_CPU_FEATURE(sve){
 	.id="sve",
 	.name="ARM SVE (Scalable Vector Extension)",
+	.default_status=CPU_FEAT_DISABLED,
+	.enable_func=sve_enable,
+};
+
+REGISTER_CPU_FEATURE(sve_user){
+	.id="sve-user",
+	.name="ARM SVE user state",
 	.enable_func=sve_enable,
 };
 
@@ -96,8 +104,10 @@ static void check_fp(id_aa64pfr0_fp fp){
 
 static int aa64pfr_checker(void*d cdecl_attr_unused){
 	id_aa64pfr0_data data=arm_read_id_aa64pfr0_el1();
-	if(data.SVE==ID_AA64PFR0_SVE_IMPLEMENTED)
+	if(data.SVE==ID_AA64PFR0_SVE_IMPLEMENTED){
 		cpu_feature_set_supported_by_id("sve");
+		cpu_feature_set_supported_by_id("sve-user");
+	}
 	check_fp(data.FP);
 	check_fp(data.AdvSIMD);
 	if(data.EL0==ID_AA64PFR0_EL01_A64_A32)

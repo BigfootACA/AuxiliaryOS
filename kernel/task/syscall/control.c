@@ -19,6 +19,10 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/signal.h>
 #include<kernel/mm/vma.h>
+#if defined(__aarch64__)
+#include<platform.h>
+#include<asm/hwcap.h>
+#endif
 
 #define PR_SET_PDEATHSIG        1
 #define PR_GET_PDEATHSIG        2
@@ -30,6 +34,8 @@
 #define PR_GET_CHILD_SUBREAPER 37
 #define PR_SET_NO_NEW_PRIVS    38
 #define PR_GET_NO_NEW_PRIVS    39
+#define PR_SVE_SET_VL          50
+#define PR_SVE_GET_VL          51
 
 // what Linux keeps of a name: 15 characters
 #define TASK_COMM_LEN 16
@@ -79,6 +85,13 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 	(void)a5;
 	if(!t)return -ESRCH;
 	switch(option){
+#if defined(__aarch64__)
+		case PR_SVE_SET_VL:
+			if(!(arm_hwcap()&HWCAP_SVE)||a1<16||a1>0xffff||a1%16||a2||a3||a4)return -EINVAL;
+			return 16;
+		case PR_SVE_GET_VL:
+			return arm_hwcap()&HWCAP_SVE?16:-EINVAL;
+#endif
 		case PR_SET_PDEATHSIG:
 			if(a1>NSIG)return -EINVAL;
 			t->pdeath_signal=(int)a1;

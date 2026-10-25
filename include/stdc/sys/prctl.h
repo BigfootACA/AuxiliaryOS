@@ -12,6 +12,8 @@
 #define PR_GET_CHILD_SUBREAPER 37
 #define PR_SET_NO_NEW_PRIVS    38
 #define PR_GET_NO_NEW_PRIVS    39
+#define PR_SVE_SET_VL          50
+#define PR_SVE_GET_VL          51
 
 #ifdef USER
 extern int prctl(int option,...);

@@ -20,6 +20,7 @@ static uint64_t sanitise_pstate(uint64_t pstate){
 void signal_frame_save(struct rt_sigframe*f,cpu_context*ctx,uint64_t mask){
 	int i;
 	struct fpsimd_context*fp;
+	struct sve_context*sve;
 	struct aarch64_ctx*end;
 	cpu_context_aarch64*cpu=&ctx->arm64;
 	f->uc.uc_sigmask=mask;
@@ -39,25 +40,61 @@ void signal_frame_save(struct rt_sigframe*f,cpu_context*ctx,uint64_t mask){
 	fp->fpsr=(uint32_t)cpu->fpsr;
 	fp->fpcr=(uint32_t)cpu->fpcr;
 	memcpy(fp->vregs,cpu->vregs,sizeof(fp->vregs));
+	sve=(struct sve_context*)(f->uc.uc_mcontext.__reserved+sizeof(*fp));
+	if(arch_task_sve_active(task_current())){
+		sve->head.magic=SVE_MAGIC,sve->head.size=sizeof(*sve),sve->vl=SVE_VL,sve->flags=0,sve->reserved=0;
+		memcpy(sve->zregs,cpu->vregs,sizeof(sve->zregs));
+		arch_task_sve_copy_out(task_current(),sve->predicates,sve->ffr);
+		end=(struct aarch64_ctx*)(sve+1);
+	}else end=(struct aarch64_ctx*)sve;
 	// a zero header ends the record list
-	end=(struct aarch64_ctx*)(f->uc.uc_mcontext.__reserved+sizeof(*fp));
 	end->magic=0,end->size=0;
+}
+
+static noreturn void bad_frame(struct rt_sigframe*f){
+	free(f);
+	signal_terminate(SIGSEGV);
 }
 
 void signal_frame_restore(struct rt_sigframe*f,cpu_context*ctx){
 	int i;
 	const struct fpsimd_context*fp;
+	const struct sve_context*sve;
+	const uint8_t*records=f->uc.uc_mcontext.__reserved;
+	size_t offset=0;
 	cpu_context_aarch64*cpu=&ctx->arm64;
 	for(i=0;i<31;i++)cpu->gregs[i]=f->uc.uc_mcontext.regs[i];
 	cpu->sp=f->uc.uc_mcontext.sp;
 	cpu->elr=f->uc.uc_mcontext.pc;
 	cpu->spsr=sanitise_pstate(f->uc.uc_mcontext.pstate);
-	fp=(const struct fpsimd_context*)f->uc.uc_mcontext.__reserved;
-	if(fp->head.magic==FPSIMD_MAGIC&&fp->head.size==sizeof(*fp)){
+	fp=NULL,sve=NULL;
+	while(offset+sizeof(struct aarch64_ctx)<=sizeof(f->uc.uc_mcontext.__reserved)){
+		const struct aarch64_ctx*head=(const struct aarch64_ctx*)(records+offset);
+		if(!head->magic&&!head->size)break;
+		if(!head->magic||head->size<16||head->size%16||
+			head->size>sizeof(f->uc.uc_mcontext.__reserved)-offset)bad_frame(f);
+		if(head->magic==FPSIMD_MAGIC){
+			if(fp||head->size!=sizeof(*fp))bad_frame(f);
+			fp=(const struct fpsimd_context*)head;
+		}else if(head->magic==SVE_MAGIC){
+			if(sve||(head->size!=16&&head->size!=sizeof(*sve)))bad_frame(f);
+			sve=(const struct sve_context*)head;
+			if(sve->vl!=SVE_VL||sve->flags||sve->reserved)bad_frame(f);
+		}
+		offset+=head->size;
+	}
+	if(!fp||offset+sizeof(struct aarch64_ctx)>sizeof(f->uc.uc_mcontext.__reserved))
+		bad_frame(f);
+	if(fp){
 		cpu->fpsr=fp->fpsr;
 		cpu->fpcr=fp->fpcr;
 		memcpy(cpu->vregs,fp->vregs,sizeof(fp->vregs));
 	}
+	if(sve&&sve->head.size==sizeof(*sve)){
+		memcpy(cpu->vregs,sve->zregs,sizeof(sve->zregs));
+		arch_task_sve_copy_in(task_current(),sve->predicates,sve->ffr);
+	}
+	else arch_task_sve_disable(task_current());
 }
 
 bool signal_context_supported(cpu_context*ctx){
@@ -71,6 +108,7 @@ uintn_t signal_context_sp(cpu_context*ctx){
 void signal_context_enter(
 	cpu_context*ctx,uintn_t frame_addr,int sig,uint64_t handler,uintn_t ret
 ){
+	arch_task_sve_disable(task_current());
 	ctx->arm64.sp=frame_addr;
 	ctx->arm64.elr=handler;
 	ctx->arm64.spsr=sanitise_pstate(ctx->arm64.spsr);

@@ -44,7 +44,7 @@ static int signal_next(signal_state*s){
  * follows the shell convention of 128 plus the signal number, since there is
  * no wait4 here to report it properly.
  */
-static noreturn void signal_terminate(int sig){
+noreturn void signal_terminate(int sig){
 	task*t=task_current();
 	log_level level=LOG_VERBOSE;
 	switch(sig){

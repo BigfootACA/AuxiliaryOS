@@ -323,6 +323,7 @@ static void trap_dispatch(exception_type type,cpu_context*ctx){
 			fatal_exception(type,ctx);
 			return;
 	}
+	if((type&EXC_EL_MASK)==EXC_EL_LOW&&arch_task_sve_trap(task_current(),ctx))return;
 	if(proc_break(type,ctx))return;
 	// an svc from EL0 is a system call
 	if(syscall_handle(ctx))return;
@@ -385,6 +386,7 @@ static void trap_timing_account(uint64_t start,uint64_t dispatched){
 }
 
 void trap_handler(exception_type type,cpu_context*ctx){
+	if((type&EXC_EL_MASK)==EXC_EL_LOW)arch_task_user_vector_exit(task_current());
 	/* Only tasks bound to a foreign executable format: blocking syscalls of
 	 * ordinary processes would swamp the per-trap average. */
 	task*timed_task=arm64_trap_timing&&(type&EXC_EL_MASK)==EXC_EL_LOW?task_current():NULL;
@@ -408,6 +410,7 @@ void trap_handler(exception_type type,cpu_context*ctx){
 			if(fast==EXEC_FAST_EXIT||current->need_resched||signal_pending(current))
 				exception_exit_to_user(ctx);
 			if(timed)trap_timing_account(start,handled);
+			arch_task_user_vector_return();
 			return;
 		}
 	}
@@ -416,4 +419,5 @@ void trap_handler(exception_type type,cpu_context*ctx){
 	// everything below only applies on the way back out to user mode
 	if((type&EXC_EL_MASK)==EXC_EL_LOW)exception_exit_to_user(ctx);
 	if(timed)trap_timing_account(start,dispatched);
+	if((type&EXC_EL_MASK)==EXC_EL_LOW)arch_task_user_vector_return();
 }

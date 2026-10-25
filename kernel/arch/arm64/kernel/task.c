@@ -22,7 +22,29 @@
 #include<kernel/core/kernel.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
+#include<kernel/core/feature.h>
 #include<platform.h>
+#include<reference/cpacr.h>
+#include<asm/hwcap.h>
+#include<reference/esr.h>
+
+extern void arch_sve_save(void*state);
+extern void arch_sve_restore(const void*state);
+
+static bool sve_available(void){
+	return (arm_hwcap()&HWCAP_SVE)!=0;
+}
+
+static void sve_trap_el0(bool enabled){
+	cpacr_data data=arm_read_cpacr_el1();
+	data.ZEN=enabled?CPACR_4BIT_NO_TRAPPED:CPACR_4BIT_TRAP_EL0;
+	arm_write_cpacr_el1(data);
+}
+
+static void sve_vector_length(void){
+	uint64_t length=0;
+	asm volatile("msr zcr_el1, %0\n\tisb"::"r"(length));
+}
 
 void arch_task_init_context(cpu_context*ctx){
 	if(unlikely(!ctx))return;
@@ -37,6 +59,59 @@ uintn_t arch_task_irq_flags(const cpu_context*ctx){
 
 uintn_t arch_task_context_sp(const cpu_context*ctx){
 	return ctx?(uintn_t)ctx->arm64.sp:0;
+}
+
+void arch_task_user_vector_enter(const task*t){
+	if(!sve_available())return;
+	sve_trap_el0(false);
+	sve_vector_length();
+	if(t&&t->scope==TASK_USER&&t->sve_active){
+		sve_trap_el0(true);
+		arch_sve_restore(t->sve_p);
+	}else sve_trap_el0(false);
+}
+
+void arch_task_user_vector_exit(task*t){
+	if(t&&t->scope==TASK_USER&&t->sve_active&&sve_available())
+		arch_sve_save(t->sve_p);
+}
+
+void arch_task_user_vector_return(void){
+	arch_task_user_vector_enter(task_current());
+}
+
+bool arch_task_sve_trap(task*t,cpu_context*ctx){
+	if(!t||!ctx||ctx->arch!=ARCH_ARM64||t->scope!=TASK_USER||
+		(ctx->arm64.esr>>26)!=ESR_EC_TRAP_SVE_ZEN||!sve_available())return false;
+	if(!t->sve_active){
+		memzero(t->sve_p,sizeof(t->sve_p));
+		memzero(t->sve_ffr,sizeof(t->sve_ffr));
+		t->sve_active=true;
+	}
+	return true;
+}
+
+void arch_task_sve_disable(task*t){
+	if(!t)return;
+	t->sve_active=false;
+	memzero(t->sve_p,sizeof(t->sve_p));
+	memzero(t->sve_ffr,sizeof(t->sve_ffr));
+}
+
+bool arch_task_sve_active(const task*t){
+	return t&&t->sve_active&&sve_available();
+}
+
+void arch_task_sve_copy_out(const task*t,void*predicates,void*ffr){
+	if(t&&predicates)memcpy(predicates,t->sve_p,sizeof(t->sve_p));
+	if(t&&ffr)memcpy(ffr,t->sve_ffr,sizeof(t->sve_ffr));
+}
+
+void arch_task_sve_copy_in(task*t,const void*predicates,const void*ffr){
+	if(!t||!predicates||!ffr)return;
+	memcpy(t->sve_p,predicates,sizeof(t->sve_p));
+	memcpy(t->sve_ffr,ffr,sizeof(t->sve_ffr));
+	t->sve_active=true;
 }
 
 void arch_task_switch_user_tls(const task*t){
