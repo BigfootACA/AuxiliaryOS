@@ -5,6 +5,7 @@ target-user-libc-so += $(O)/user/libc/linux.c.o
 target-user-libc-so += $(O)/user/libc/exit.c.o
 target-user-libc-so += $(O)/user/libc/abort.c.o
 target-user-libc-so += $(O)/user/libc/memory.c.o
+target-user-libc-so += $(O)/user/libc/crypt.c.o
 target-user-libc-so += $(O)/user/libc/errno.c.o
 target-user-libc-so += $(O)/user/libc/print.c.o
 target-user-libc-so += $(O)/user/libc/stdio.c.o
