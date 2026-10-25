@@ -8,6 +8,8 @@
 
 static const of_match qmp_combo_of_match_table[]={
 	{"qcom,glymur-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&glymur_usb3dpphy_cfg,false)},
+	{"qcom,kaanapali-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8750_usb3dpphy_cfg,false)},
+	{"qcom,canoe-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8750_usb3dpphy_cfg,true)},
 	{"qcom,sar2130p-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sar2130p_usb3dpphy_cfg,false)},
 	{"qcom,sc7180-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sc7180_usb3dpphy_cfg,false)},
 	{"qcom,sc7280-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8250_usb3dpphy_cfg,false)},
@@ -33,6 +35,7 @@ static const struct{
 	const struct qmp_phy_cfg*cfg;
 }qmp_combo_downstream_socs[]={
 	{"qcom,sun",&sm8750_usb3dpphy_cfg},
+	{"qcom,canoe",&sm8750_usb3dpphy_cfg},
 };
 
 const struct qmp_phy_cfg*qmp_combo_downstream_cfg(device*dev,const struct qmp_phy_cfg*fallback){
