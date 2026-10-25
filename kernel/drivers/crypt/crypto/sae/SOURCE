@@ -1,0 +1,3 @@
+Native SAE from IEEE 802.11-2020 section 12.4 and RFC 7664. H2E uses the
+simplified SWU mapping of RFC 9380. mbedTLS supplies only MPI and elliptic
+curve primitives; HMAC and KDF use kernel crypto interfaces.
