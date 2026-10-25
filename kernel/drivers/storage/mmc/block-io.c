@@ -53,6 +53,10 @@ static int mmc_rw_blocks(
 	bytes=(uint64_t)blocks*card->block_size;
 	if(bytes>SIZE_MAX)RET(EOVERFLOW);
 	if(write&&card->read_only)RET(EROFS);
+	if(card->byte_addressed){
+		if(start>UINT32_MAX/card->block_size)RET(EOVERFLOW);
+		start*=card->block_size;
+	}
 	memzero(&cmd,sizeof(cmd));
 	cmd.opcode=write?(blocks>1?25:24):(blocks>1?18:17);
 	cmd.arg=(uint32_t)start;

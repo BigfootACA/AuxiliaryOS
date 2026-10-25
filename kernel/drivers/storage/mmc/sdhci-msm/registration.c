@@ -264,6 +264,14 @@ static int qcom_probe(device *dev)
 		sdhci->adma?(sdhci->adma64?"64-bit ADMA2":"32-bit ADMA2"):"PIO",
 		bus_width
 	);
+	if(!sdhci->non_removable&&!qcom_sdhci_dt_bool(dev,"no-sd")){
+		r=mmc_sd_attach(&sdhci->host);
+		if(r&&r!=ENOMEDIUM){
+			int cleanup=qcom_remove(dev);
+			if(cleanup)dev->remove_pending=true;
+			return cleanup?:r;
+		}
+	}
 	return 0;
 	fail:
 	qcom_sdhci_release(sdhci);
@@ -275,6 +283,7 @@ static int qcom_remove(device *dev)
 	qcom_sdhci *sdhci;
 	int r;
 	if(!dev||!(sdhci=dev->data))return EINVAL;
+	if((r=mmc_sd_detach(&sdhci->host)))return r;
 	if(sdhci->handoff.dev&&(r=device_dma_handoff_unregister(&sdhci->handoff)))return r;
 	if((r=mmc_remove_host(&sdhci->host)))return r;
 	qcom_write32(sdhci,SDHCI_SIGNAL_ENABLE,0);

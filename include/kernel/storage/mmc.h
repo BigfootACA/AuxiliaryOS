@@ -115,6 +115,7 @@ struct mmc_card{
 	unsigned block_size;
 	uint32_t rca;
 	bool read_only;
+	bool byte_addressed;
 	void*priv;
 };
 
@@ -134,6 +135,8 @@ extern mmc_card*mmc_alloc_card(mmc_host*host);
 extern void mmc_free_card(mmc_card*card);
 extern int mmc_read_blocks(mmc_card*card,uint64_t start,unsigned blocks,void*buf);
 extern int mmc_write_blocks(mmc_card*card,uint64_t start,unsigned blocks,const void*buf);
+extern int mmc_sd_attach(mmc_host*host);
+extern int mmc_sd_detach(mmc_host*host);
 extern int mmc_pwrseq_register(mmc_pwrseq*pwrseq);
 extern int mmc_pwrseq_unregister(mmc_pwrseq*pwrseq);
 
