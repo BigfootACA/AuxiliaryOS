@@ -6,6 +6,33 @@
 
 #define CONF_BUS_PATH "/system/config"
 #define CONF_PATH_MAX 256
+#define CONF_SECRET_BUS_PATH "/system/secrets"
+#define CONF_SECRET_MAX 4096U
+#define CONF_SECRET_READERS 16U
+#define CONF_SECRET_OPAQUE 1
+#define CONF_SECRET_HASH 2
+#define CONF_SECRET_PASSWORD 3
+
+typedef struct conf_secret_buffer{
+	void*data;
+	size_t size;
+}conf_secret_buffer;
+
+/* Secret helpers disable process dumps. Wipe caller-owned input after use. */
+extern int conf_secret_open(int bus,const char*file,const char*key,bool create);
+extern int conf_secret_lock(int bus);
+extern int conf_secret_status(int bus,int*error);
+extern int conf_secret_migration_pending(int bus,bool*pending);
+extern int conf_secret_set(int bus,const char*path,int kind,const void*data,size_t size);
+extern int conf_secret_get(int bus,const char*path,conf_secret_buffer*out);
+extern int conf_secret_list(int bus,const char*path,ipcbus_value**value);
+/* Releases and explicitly wipes a returned secret. */
+extern void conf_secret_free(conf_secret_buffer*buffer);
+extern int conf_secret_delete(int bus,const char*path);
+extern int conf_secret_access(int bus,const char*path,uid_t uid,gid_t gid,mode_t mode,
+	const uid_t*readers,size_t count);
+extern int conf_secret_verify(int bus,const char*path,const char*password,bool*match);
+extern int conf_secret_import_pin(int bus,const char*hash);
 
 /* Access and SetGroup use the caller's uid and primary gid from ipcbus.
  * Supplementary groups are not carried by the bus credentials. */
