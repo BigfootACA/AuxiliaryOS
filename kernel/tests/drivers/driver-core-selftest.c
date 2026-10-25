@@ -12,8 +12,10 @@
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
+#include<kernel/firmware/acpi-dt.h>
 
 typedef struct driver_lifecycle_state{
 	unsigned probes;
@@ -52,6 +54,43 @@ static const driver driver_lifecycle_mock={
 	.remove=driver_lifecycle_remove,
 };
 
+static of_match describe_only_matches[]={
+	{"aux,selftest-describe-only",NULL},
+	{"aux,selftest-shared-driver",NULL},
+	{NULL,NULL},
+};
+
+static of_match real_driver_matches[]={
+	{"aux,selftest-shared-driver",NULL},
+	{NULL,NULL},
+};
+
+static void mock_dt_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
+	(void)scope;(void)context;(void)node;(void)index;
+}
+
+static const driver_acpi_ops describe_only_acpi={.dt_describe=mock_dt_add};
+static const driver_acpi_ops real_driver_acpi={.dt_describe=mock_dt_add};
+
+static const driver describe_only_mock={
+	.acpi=&describe_only_acpi,
+	.id="driver-describe-only-selftest",
+	.of=describe_only_matches,
+	.features={.describe_only=true},
+};
+REGISTER_DRIVER(describe_only_mock);
+
+static const driver real_driver_mock={
+	.acpi=&real_driver_acpi,
+	.id="driver-real-match-selftest",
+	.type=DRIVER_GENERIC,
+	.of=real_driver_matches,
+	.data_size=sizeof(driver_lifecycle_state),
+	.probe=driver_lifecycle_probe,
+	.remove=driver_lifecycle_remove,
+};
+REGISTER_DRIVER(real_driver_mock);
+
 static device*driver_lifecycle_device(const char*id){
 	device*dev=device_create_by_driver(&driver_lifecycle_mock);
 	if(dev)strlcpy(dev->id,id,sizeof(dev->id));
@@ -68,6 +107,56 @@ static void driver_lifecycle_dispose(device*dev){
 	device_mem_free_all(dev);
 	free(dev->data);
 	free(dev);
+}
+
+static int driver_describe_only_selftest(void){
+	static const char compatible[]="aux,selftest-describe-only\0aux,selftest-shared-driver";
+	uint64_t storage[128];
+	fdt tree=storage;
+	of_match*match=NULL;
+	const driver*found;
+	device*dev=NULL;
+	acpi_dt_context*context=NULL;
+	int node,r;
+	if((r=fdt_create_empty_tree(storage,sizeof(storage)))<0)goto fail;
+	if((node=fdt_add_subnode(storage,0,"device"))<0){
+		r=node;
+		goto fail;
+	}
+	if((r=fdt_setprop(storage,node,"compatible",compatible,sizeof(compatible)))<0)goto fail;
+	if(driver_find_by_compatible(describe_only_matches[0].compatible,strlen(describe_only_matches[0].compatible),NULL))goto bad;
+	if(driver_find_by_compatible(real_driver_matches[0].compatible,strlen(real_driver_matches[0].compatible),&match)!=&real_driver_mock)
+		goto bad;
+	if(match!=real_driver_matches)goto bad;
+	found=driver_find_by_node(storage,node,&match);
+	if(found!=&real_driver_mock||match!=real_driver_matches)goto bad;
+	if(!(context=calloc(1,sizeof(*context))))goto bad;
+	context->fdt=storage;
+	if(acpi_dt_collect_owners(&context->owners,&context->owner_count))goto bad;
+	if(acpi_dt_next_matching(context,&real_driver_acpi,-1)!=node||
+		acpi_dt_next_matching(context,&describe_only_acpi,-1)>=0)goto bad;
+	if(fdt_setprop_string(storage,node,"compatible","aux,selftest-shared-driver-suffix"))goto bad;
+	if(acpi_dt_next_matching(context,&real_driver_acpi,-1)>=0)goto bad;
+	if(fdt_setprop(storage,node,"compatible",compatible,sizeof(compatible)))goto bad;
+	free(context->owners);
+	free(context);
+	context=NULL;
+	if(!(dev=device_create_by_driver(found)))goto bad;
+	of_node of={.fdt=&tree,.node=node,.match=match};
+	if(device_fill_of_node(dev,&of)||device_register(drv_system,dev)||driver_call_probe(dev))goto bad;
+	if(dev->driver!=&real_driver_mock||((driver_lifecycle_state*)dev->data)->probes!=1)goto bad;
+	driver_lifecycle_dispose(dev);
+	log_info("describe-only matching self-test: real driver bound the shared node");
+	log_info("ACPI owner matching self-test: exact runtime match selected");
+	return 0;
+bad:
+	if(context){free(context->owners);free(context);}
+	driver_lifecycle_dispose(dev);
+	log_error("describe-only matching self-test: firmware driver shadowed a runtime match");
+	return EIO;
+fail:
+	log_error("describe-only matching self-test: %s",fdt_strerror(r));
+	return EIO;
 }
 
 static int driver_lifecycle_selftest(void){
@@ -166,7 +255,7 @@ static int fdt_selftest(void){
 		fdt_getprop_u32(storage,node,"values",-1,&value)!=-FDT_ERR_BADOFFSET
 	)
 		goto bad;
-	if(driver_lifecycle_selftest()!=0)return EIO;
+	if(driver_lifecycle_selftest()!=0||driver_describe_only_selftest()!=0)return EIO;
 	log_info("FDT self-test: all checks passed");
 	return 0;
 bad:
