@@ -4,6 +4,7 @@ include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sdm845-data/Makef
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sc7280-data/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sc8280xp-data/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sm8250-data/Makefile
+include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sm8650-data/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sm8750-data/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-kaanapali-data/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-lpass-lpi/Makefile
