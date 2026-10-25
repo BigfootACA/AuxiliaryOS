@@ -64,14 +64,16 @@ static uint64_t bcm_div(uint64_t value,uint32_t divisor){
 
 static void bcm_aggregate_mask(qcom_icc_bcm*bcm){
 	for(unsigned bucket=0;bucket<QCOM_ICC_NUM_BUCKETS;bucket++){
+		bool perf=false;
 		bcm->vote_x[bucket]=bcm->vote_y[bucket]=0;
 		for(size_t i=0;i<bcm->num_nodes;i++){
 			qcom_icc_node*node=bcm->nodes[i];
 			if(node&&(node->sum_avg[bucket]||node->max_peak[bucket])){
 				bcm->vote_y[bucket]=bcm->enable_mask;
-				break;
+				if(node->perf_mode[bucket])perf=true;
 			}
 		}
+		if(perf)bcm->vote_y[bucket]|=bcm->perf_mode_mask;
 	}
 	if(bcm->keepalive){
 		bcm->vote_x[QCOM_ICC_BUCKET_AMC]=bcm->enable_mask;
@@ -87,6 +89,7 @@ static int bcm_aggregate(qcom_icc_bcm*bcm){
 	uint64_t value;
 	if(unlikely(!bcm->aux_data.unit||!bcm->aux_data.width))return EINVAL;
 	for(unsigned bucket=0;bucket<QCOM_ICC_NUM_BUCKETS;bucket++){
+		bool perf=false;
 		for(size_t i=0;i<bcm->num_nodes;i++){
 			qcom_icc_node*node=bcm->nodes[i];
 			uint64_t divisor;
@@ -96,9 +99,11 @@ static int bcm_aggregate(qcom_icc_bcm*bcm){
 			if(value>average[bucket])average[bucket]=value;
 			value=bcm_div(bcm_mul(node->max_peak[bucket],bcm->aux_data.width),node->buswidth);
 			if(value>peak[bucket])peak[bucket]=value;
+			if(node->perf_mode[bucket])perf=true;
 		}
 		bcm->vote_x[bucket]=bcm_div(bcm_mul(average[bucket],bcm->vote_scale),bcm->aux_data.unit);
 		bcm->vote_y[bucket]=bcm_div(bcm_mul(peak[bucket],bcm->vote_scale),bcm->aux_data.unit);
+		if(perf)bcm->vote_y[bucket]|=bcm->perf_mode_mask;
 	}
 	if(bcm->keepalive&&!bcm->vote_x[QCOM_ICC_BUCKET_AMC]&&!bcm->vote_y[QCOM_ICC_BUCKET_AMC]){
 		bcm->vote_x[QCOM_ICC_BUCKET_AMC]=1;
@@ -116,6 +121,10 @@ static int bcm_calculate(qcom_icc_bcm*bcm){
 		return 0;
 	}
 	return bcm_aggregate(bcm);
+}
+
+int qcom_icc_bcm_calculate(qcom_icc_bcm*bcm){
+	return bcm_calculate(bcm);
 }
 
 static void bcm_sort(qcom_icc_bcm**bcms,size_t count){

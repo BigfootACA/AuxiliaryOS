@@ -70,13 +70,30 @@ int qcom_icc_rpmh_probe(device*dev){
 	if(unlikely(!dev||(qp=dev->data)==NULL||!dev->of.match))return EINVAL;
 	desc=dev->of.match->data;
 	if(unlikely(!desc||!desc->nodes||!desc->num_nodes))return EINVAL;
+	if(desc->num_voters>QCOM_ICC_MAX_VOTERS||(desc->num_voters&&!desc->voters))return EINVAL;
 	memzero(qp,sizeof(*qp));
 	qp->dev=dev;
 	qp->desc=desc;
-	if(!(qp->voter=qcom_icc_bcm_voter_get(dev,NULL)))return errno?:EPROBE_DEFER;
+	qp->num_voters=desc->num_voters?:1;
+	for(size_t i=0;i<qp->num_voters;i++){
+		const char*name=desc->num_voters?desc->voters[i]:NULL;
+		if(!(qp->voters[i]=qcom_icc_bcm_voter_get(dev,name))){
+			r=errno?:EPROBE_DEFER;
+			goto fail_voter;
+		}
+	}
+	qp->voter=qp->voters[0];
 	if((r=qcom_cmd_db_ready())!=0)goto fail_voter;
 	if((r=mutex_lock(&qcom_icc_lock))!=0)goto fail_voter;
-	for(size_t i=0;i<desc->num_bcms;i++)if(desc->bcms[i]&&(r=qcom_bcm_init(desc->bcms[i],qp->voter))!=0)break;
+	for(size_t i=0;i<desc->num_bcms;i++){
+		qcom_icc_bcm*bcm=desc->bcms[i];
+		if(!bcm)continue;
+		if(bcm->voter_idx>=qp->num_voters){
+			r=EINVAL;
+			break;
+		}
+		if((r=qcom_bcm_init(bcm,qp->voters[bcm->voter_idx]))!=0)break;
+	}
 	mutex_unlock(&qcom_icc_lock);
 	if(r)goto fail_voter;
 	if((r=qcom_qos_configure(qp))!=0)goto fail_voter;
@@ -115,8 +132,9 @@ int qcom_icc_rpmh_probe(device*dev){
 	fail_qos:
 	qcom_qos_release(qp);
 	fail_voter:
-	qcom_icc_bcm_voter_put(qp->voter);
+	for(size_t i=0;i<qp->num_voters;i++)qcom_icc_bcm_voter_put(qp->voters[i]);
 	qp->voter=NULL;
+	qp->num_voters=0;
 	return r;
 }
 
@@ -147,7 +165,8 @@ int qcom_icc_rpmh_remove(device*dev){
 	mutex_unlock(&qcom_icc_lock);
 	if(r)return r;
 	qcom_qos_release(qp);
-	qcom_icc_bcm_voter_put(qp->voter);
+	for(size_t i=0;i<qp->num_voters;i++)qcom_icc_bcm_voter_put(qp->voters[i]);
 	qp->voter=NULL;
+	qp->num_voters=0;
 	return 0;
 }

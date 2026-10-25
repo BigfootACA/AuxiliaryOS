@@ -280,20 +280,25 @@ static qcom_icc_request*qcom_request_find(const icc_path*cookie,qcom_icc_request
 	return *at;
 }
 
-void qcom_aggregate_all(void){
-	for(qcom_icc_provider*qp=qcom_providers;qp;qp=qp->next)
+bool qcom_icc_tag_valid(uint32_t tag){
+	return !(tag&~(QCOM_ICC_TAG_ALWAYS|QCOM_ICC_TAG_PERF_MODE));
+}
+
+void qcom_aggregate(qcom_icc_provider*providers,qcom_icc_request*requests){
+	for(qcom_icc_provider*qp=providers;qp;qp=qp->next)
 		for(size_t i=0;i<qp->desc->num_nodes;i++){
 			qcom_icc_node*node=qp->desc->nodes[i];
 			if(node){
 				memzero(node->sum_avg,sizeof(node->sum_avg));
 				memzero(node->max_peak,sizeof(node->max_peak));
+				memzero(node->perf_mode,sizeof(node->perf_mode));
 				/* Firmware may still be using the path, e.g. a boot display. */
 				if(node->boot_hold)
 					for(unsigned bucket=0;bucket<QCOM_ICC_NUM_BUCKETS;bucket++)
 						node->sum_avg[bucket]=node->max_peak[bucket]=QCOM_ICC_BOOT_BW;
 			}
 		}
-	for(qcom_icc_request*request=qcom_requests;request;request=request->next)
+	for(qcom_icc_request*request=requests;request;request=request->next)
 		for(size_t i=0;i<request->num_nodes;i++){
 			qcom_icc_node*node=request->nodes[i];
 			for(unsigned bucket=0;bucket<QCOM_ICC_NUM_BUCKETS;bucket++){
@@ -303,8 +308,14 @@ void qcom_aggregate_all(void){
 				else node->sum_avg[bucket]+=request->average;
 				if(request->peak>node->max_peak[bucket])
 					node->max_peak[bucket]=request->peak;
+				if((request->tag&QCOM_ICC_TAG_PERF_MODE)&&(request->average||request->peak))
+					node->perf_mode[bucket]=true;
 			}
 		}
+}
+
+void qcom_aggregate_all(void){
+	qcom_aggregate(qcom_providers,qcom_requests);
 }
 
 static int qcom_bcm_add(qcom_icc_bcm**bcms,size_t*count,size_t capacity,qcom_icc_bcm*bcm,bool dirty){
@@ -391,7 +402,7 @@ int qcom_provider_set(
 	if(source->tag&&destination->tag&&source->tag!=destination->tag)return EINVAL;
 	tag=source->tag?source->tag:destination->tag;
 	if(!tag)tag=QCOM_ICC_TAG_ALWAYS;
-	if(tag&~QCOM_ICC_TAG_ALWAYS)return EINVAL;
+	if(!qcom_icc_tag_valid(tag))return EINVAL;
 	if((r=mutex_lock(&qcom_icc_lock))!=0)return r;
 	if(unlikely(!qp->registered)){
 		r=ENODEV;

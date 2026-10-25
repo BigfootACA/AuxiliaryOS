@@ -41,11 +41,13 @@
 #define QCOM_ICC_TAG_ACTIVE_ONLY (QCOM_ICC_TAG_AMC|QCOM_ICC_TAG_WAKE)
 #define QCOM_ICC_TAG_ALWAYS \
 	(QCOM_ICC_TAG_AMC|QCOM_ICC_TAG_WAKE|QCOM_ICC_TAG_SLEEP)
+#define QCOM_ICC_TAG_PERF_MODE BIT(3)
 
 #define QCOM_ICC_MAX_PORTS 4U
 #define QCOM_ICC_MAX_LINKS 128U
 #define QCOM_ICC_MAX_BCMS 64U
 #define QCOM_ICC_MAX_BCM_PER_NODE 3U
+#define QCOM_ICC_MAX_VOTERS 8U
 
 typedef struct bcm_voter bcm_voter;
 typedef struct qcom_icc_bcm qcom_icc_bcm;
@@ -74,6 +76,7 @@ struct qcom_icc_node{
 	uint16_t buswidth;
 	uint64_t sum_avg[QCOM_ICC_NUM_BUCKETS];
 	uint64_t max_peak[QCOM_ICC_NUM_BUCKETS];
+	bool perf_mode[QCOM_ICC_NUM_BUCKETS];
 	qcom_icc_bcm*bcms[QCOM_ICC_MAX_BCM_PER_NODE];
 	size_t num_bcms;
 	const qcom_icc_qosbox*qosbox;
@@ -90,11 +93,13 @@ struct qcom_icc_bcm{
 	uint64_t vote_y[QCOM_ICC_NUM_BUCKETS];
 	uint64_t vote_scale;
 	uint32_t enable_mask;
+	uint32_t perf_mode_mask;
 	bool dirty;
 	bool keepalive;
 	bool initialized;
 	bcm_db aux_data;
 	bcm_voter*voter;
+	uint8_t voter_idx;
 	size_t num_nodes;
 	qcom_icc_node*nodes[];
 };
@@ -116,6 +121,8 @@ typedef struct qcom_icc_desc{
 	size_t num_nodes;
 	qcom_icc_bcm*const*bcms;
 	size_t num_bcms;
+	const char*const*voters;
+	size_t num_voters;
 	bool qos_requires_clocks;
 }qcom_icc_desc;
 
@@ -124,6 +131,8 @@ struct qcom_icc_provider{
 	device*dev;
 	const qcom_icc_desc*desc;
 	bcm_voter*voter;
+	bcm_voter*voters[QCOM_ICC_MAX_VOTERS];
+	size_t num_voters;
 	regmap*regmap;
 	clk**clocks;
 	size_t num_clocks;
