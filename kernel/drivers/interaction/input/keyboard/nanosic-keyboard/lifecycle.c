@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include"nanosic.h"
 
 static int nanosic_start_refresh(nanosic*nano){
@@ -419,15 +422,22 @@ static int nanosic_remove(i2c_client*client){
 	return 0;
 }
 
+#endif
 static const of_match nanosic_of_matches[]={
 	{"nanosic,803",NULL},{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(nanosic_acpi,nanosic_of_matches,false);
+#else
 static const i2c_device_id nanosic_i2c_ids[]={
 	{"nanosic-803",0},{{0},0},
 };
 
+extern const struct driver_acpi_ops nanosic_acpi;
+
 static i2c_driver nanosic_driver={
+	.acpi=&nanosic_acpi,
 	.name="nanosic",
 	.id_table=nanosic_i2c_ids,
 	.of_match_table=nanosic_of_matches,
@@ -441,3 +451,5 @@ static void nanosic_init(void){
 }
 
 KERNEL_CONSTRUCTOR(nanosic_init);
+INITDATA(nanosic_driver,INITDATA_I2C_DRIVER,&nanosic_driver);
+#endif

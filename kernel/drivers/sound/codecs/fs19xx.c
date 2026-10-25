@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* FourSemi FS19xx speaker amplifiers, described together as one device (SPKA). */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
+#ifndef ACPI_DT_HOST
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#endif
 
 #define FS19XX_HID "CLFN0003"
 #define FS19XX_DEVICE "SPKA"
@@ -11,7 +15,7 @@
 #define FS19XX_CHANNEL_BITS 2
 #define FS19XX_CHANNEL_MONO 3
 
-static const char*const fs19xx_compatible[]={"foursemi,fs19xx",NULL};
+static const driver_acpi_ops fs19xx_acpi;
 
 static bool fs19xx_add_reset(aml_bytes*resources,acpi_dt_context*context,int node,const char**controller_path){
 	const uint32_t*cells=acpi_dt_gpio_cells(context->fdt,node,"reset-gpios",NULL);
@@ -37,8 +41,8 @@ static void fs19xx_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes_init(&resources);
 	aml_bytes_init(&gpios);
 	for(
-		int node=acpi_dt_next_compatible(fdt,-1,fs19xx_compatible[0]);node>=0;
-		node=acpi_dt_next_compatible(fdt,node,fs19xx_compatible[0])
+		int node=acpi_dt_next_owned(context,&fs19xx_acpi,-1);node>=0;
+		node=acpi_dt_next_owned(context,&fs19xx_acpi,node)
 	){
 		if(!acpi_dt_is_enabled(fdt,node))continue;
 		if(count>=FS19XX_MAX_AMPS)break;
@@ -94,8 +98,23 @@ static void fs19xx_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes_free(&resources);
 }
 
-const acpi_dt_driver acpi_dt_driver_fs19xx={
-	.name="fs19xx",
-	.compatible=fs19xx_compatible,
-	.end=fs19xx_end,
+static const driver_acpi_ops fs19xx_acpi={
+	.dt_order=ACPI_DT_FS19XX,
+	.dt_end=fs19xx_end,
 };
+
+static of_match fs19xx_matches[]={
+	{"foursemi,fs19xx",NULL},{"foursemi,fs16xx",NULL},{NULL,NULL},
+};
+
+ACPI_DRIVER_HOST(fs19xx_acpi,fs19xx_matches,true);
+#ifndef ACPI_DT_HOST
+static driver fs19xx_driver={
+	.id="fs19xx",
+	.name="FourSemi FS19xx amplifier",
+	.of=fs19xx_matches,
+	.acpi=&fs19xx_acpi,
+	.features={.describe_only=true},
+};
+REGISTER_DRIVER(fs19xx_driver);
+#endif

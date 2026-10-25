@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* The display driver's panel XML, written from a downstream DSI panel node. */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 #include"panels.h"
-#include"pinctrl.h"
+#include"../../../connections/pinctrl/qcom/qcom-msm/acpi.h"
 #include<stdarg.h>
 #include<stdio.h>
 #include<stdlib.h>

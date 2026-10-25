@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Novatek NT36532 SPI touchscreen (NTVT). */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
+extern const driver_acpi_ops novatek_acpi;
 
 #define NOVATEK_HID "CLFN0001"
 #define NOVATEK_DEFAULT_SPEED 19200000
@@ -11,7 +12,6 @@
 #define NOVATEK_DT_IRQ_BOTH 3
 #define NOVATEK_DT_IRQ_LOW 8
 
-static const char*const novatek_compatible[]={"novatek,nt36532",NULL};
 static const char*const novatek_supplies[]={"vddio-supply"};
 
 static bool novatek_add_strap(aml_bytes*resources,acpi_dt_context*context,int node,const char**gpio_path){
@@ -59,7 +59,7 @@ static void novatek_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	uint64_t select,speed;
 	const void*fdt=context->fdt;
 	if(!claimed)return;
-	int node=acpi_dt_find_compatible(fdt,novatek_compatible[0]);
+	int node=acpi_dt_next_owned(context,&novatek_acpi,-1);
 	if(node<0)return;
 	int bus=acpi_dt_parent(fdt,node);
 	bus_path=bus>=0?acpi_namespace_lookup(&context->namespace,bus):NULL;
@@ -99,8 +99,7 @@ static void novatek_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes_free(&resources);
 }
 
-const acpi_dt_driver acpi_dt_driver_novatek={
-	.name="novatek",
-	.compatible=novatek_compatible,
-	.end=novatek_end,
+const driver_acpi_ops novatek_acpi={
+	.dt_order=ACPI_DT_NOVATEK,
+	.dt_end=novatek_end,
 };

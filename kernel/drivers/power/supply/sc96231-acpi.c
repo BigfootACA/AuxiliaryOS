@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* SouthChip SC96231 wireless reverse-charging transmitter (WLTX). */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
 
 #define SC96231_HID "CLFN0005"
 #define SC96231_DEVICE "WLTX"
@@ -11,7 +11,7 @@
 #define SC96231_DT_IRQ_BOTH 3
 #define SC96231_DT_IRQ_LOW 8
 
-static const char*const sc96231_compatible[]={"southchip,sc96231",NULL};
+extern const driver_acpi_ops sc96231_acpi;
 
 static bool sc96231_add_gpio(aml_bytes*resources,acpi_dt_context*context,int node,const char*property,const char**controller_path){
 	const uint32_t*cells=acpi_dt_gpio_cells(context->fdt,node,property,NULL);
@@ -83,8 +83,7 @@ static void sc96231_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	int length;
 	const void*fdt=context->fdt;
 	if(!claimed)return;
-	int node=acpi_dt_next_compatible(fdt,-1,sc96231_compatible[0]);
-	while(node>=0&&!acpi_dt_is_enabled(fdt,node))node=acpi_dt_next_compatible(fdt,node,sc96231_compatible[0]);
+	int node=acpi_dt_next_owned(context,&sc96231_acpi,-1);
 	if(node<0)return;
 	int bus=acpi_dt_parent(fdt,node);
 	bus_path=bus>=0?acpi_namespace_lookup(&context->namespace,bus):NULL;
@@ -125,8 +124,7 @@ static void sc96231_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes_free(&resources);
 }
 
-const acpi_dt_driver acpi_dt_driver_sc96231={
-	.name="sc96231",
-	.compatible=sc96231_compatible,
-	.end=sc96231_end,
+const driver_acpi_ops sc96231_acpi={
+	.dt_order=ACPI_DT_SC96231,
+	.dt_end=sc96231_end,
 };

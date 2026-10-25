@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -372,12 +375,19 @@ static int gpio_keys_remove(device*dev){
 	return gpio_keys_cleanup(dev?dev->data:NULL);
 }
 
+#endif
 static of_match gpio_keys_of_match[]={
 	{"gpio-keys",NULL},
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(gpio_keys_acpi,gpio_keys_of_match,false);
+#else
+extern const struct driver_acpi_ops gpio_keys_acpi;
+
 static driver gpio_keys_driver={
+	.acpi=&gpio_keys_acpi,
 	.id="gpio-keys",
 	.name="GPIO Keys",
 	.type=DRIVER_GENERIC,
@@ -388,3 +398,4 @@ static driver gpio_keys_driver={
 };
 
 REGISTER_DRIVER(gpio_keys_driver);
+#endif

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Display, GPU and video as the one graphics device (GPU0). */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 #include"panels.h"
 #include<stdio.h>
 #include<stdlib.h>
@@ -378,21 +378,12 @@ static void graphics_publish(aml_bytes*scope,acpi_dt_context*context,int mdss){
 }
 
 static void mdss_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
+	if(!acpi_dt_compatible_contains(context->fdt,node,GRAPHICS_MDSS_COMPATIBLE))return;
 	if(index)return;
 	graphics_publish(scope,context,node);
 }
 
-static const char*const mdss_compatible[]={GRAPHICS_MDSS_COMPATIBLE,NULL};
-static const char*const gpu_compatible[]={GRAPHICS_GPU_COMPATIBLE,NULL};
-
-const acpi_dt_driver acpi_dt_driver_mdss={
-	.name="display subsystem",
-	.compatible=mdss_compatible,
-	.add=mdss_add,
-};
-
-const acpi_dt_driver acpi_dt_driver_gpu={
-	.name="GPU",
-	/* Only claims the node: the GPU is described as part of GPU0. */
-	.compatible=gpu_compatible,
+const driver_acpi_ops qcom_mdss_acpi={
+	.dt_order=ACPI_DT_MDSS,
+	.dt_describe=mdss_add,
 };

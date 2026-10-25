@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* WCN Bluetooth on a GENI UART (BTH0). */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
+#ifndef ACPI_DT_HOST
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#endif
 
 #define BLUETOOTH_DEVICE_NAME "BTH0"
 #define BLUETOOTH_HID "QCOMF18C"
@@ -14,7 +18,6 @@
 #define BLUETOOTH_ENABLE_GPIO "bt-enable-gpios"
 #define BLUETOOTH_PMIC_GPIO "qcom,spmi-gpio"
 
-static const char*const bluetooth_compatible[]={"qcom,wcn7850-bt","qcom,wcn7860-bt",NULL};
 
 /* The supply is a regulator of the WCN power sequencer: pmu/regulators/ldo. */
 static int bluetooth_power_sequencer(const void*fdt,int node){
@@ -117,8 +120,24 @@ static void bluetooth_add(aml_bytes*scope,acpi_dt_context*context,int node,size_
 	aml_bytes_free(&resources);
 }
 
-const acpi_dt_driver acpi_dt_driver_bluetooth={
-	.name="Bluetooth",
-	.compatible=bluetooth_compatible,
-	.add=bluetooth_add,
+static const driver_acpi_ops qcom_bluetooth_acpi={
+	.dt_order=ACPI_DT_BLUETOOTH,
+	.dt_describe=bluetooth_add,
 };
+
+static of_match qcom_bluetooth_matches[]={
+	{"qcom,wcn7850-bt",NULL},{"qcom,wcn7860-bt",NULL},
+	{"qcom,peach-bt",NULL},{NULL,NULL},
+};
+
+ACPI_DRIVER_HOST(qcom_bluetooth_acpi,qcom_bluetooth_matches,true);
+#ifndef ACPI_DT_HOST
+static driver qcom_bluetooth_driver={
+	.id="qcom-wcn-bluetooth",
+	.name="Qualcomm WCN Bluetooth",
+	.of=qcom_bluetooth_matches,
+	.acpi=&qcom_bluetooth_acpi,
+	.features={.describe_only=true},
+};
+REGISTER_DRIVER(qcom_bluetooth_driver);
+#endif

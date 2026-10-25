@@ -7,11 +7,7 @@
 #else
 #define DRIVER(name,phase) extern const acpi_dt_driver acpi_dt_driver_##name;
 #endif
-#define DRIVERS(X) \
-	X(bluetooth,BLUETOOTH) X(adsp,ADSP) X(cdsp,CDSP) X(fastrpc,FASTRPC) \
-	X(nanosic,NANOSIC) X(novatek,NOVATEK) X(fs19xx,FS19XX) \
-	X(fingerprint,FINGERPRINT) X(sc96231,SC96231) X(ktz8866,KTZ8866) X(lid,LID) \
-	X(mdss,MDSS) X(gpu,GPU)
+#define DRIVERS(X)
 DRIVERS(DRIVER)
 #define ENTRY(name,phase) &acpi_dt_driver_##name,
 #define PHASE(name,phase) ACPI_DT_##phase,

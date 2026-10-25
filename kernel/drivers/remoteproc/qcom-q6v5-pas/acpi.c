@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Audio and compute DSPs (ADSP, CDSP), their loader, cooling device and audio children. */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 #define ADSP_DEVICE_NAME "ADSP"
 #define ADSP_HID "QCOMF10E"
@@ -146,9 +146,12 @@ static void tmd_add(aml_bytes*scope,acpi_dt_context*context,const char*name,cons
 	acpi_dt_info("%s is %s on %s",name,hid,subsystem);
 }
 
+static size_t adsp_count,cdsp_count;
+
 static void adsp_begin(aml_bytes*scope,acpi_dt_context*context){
 	adsp_pilc_added=false;
 	adsp_tmd_base_added=false;
+	adsp_count=cdsp_count=0;
 }
 
 static void adsp_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
@@ -293,19 +296,14 @@ static void cdsp_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t ind
 	tmd_add(scope,context,TMD_CDSP_NAME,TMD_CDSP_PATH,TMD_CDSP_HID,CDSP_PATH);
 }
 
-static const char*const adsp_compatible[]={"adsp-pas",NULL};
-static const char*const cdsp_compatible[]={"cdsp-pas",NULL};
+static void pas_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
+	if(acpi_dt_compatible_contains(context->fdt,node,"adsp-pas"))adsp_add(scope,context,node,adsp_count++);
+	else if(acpi_dt_compatible_contains(context->fdt,node,"cdsp-pas"))cdsp_add(scope,context,node,cdsp_count++);
+}
 
-const acpi_dt_driver acpi_dt_driver_adsp={
-	.name="ADSP",
-	.compatible=adsp_compatible,
-	.begin=adsp_begin,
-	.add=adsp_add,
-	.end=adsp_end,
-};
-
-const acpi_dt_driver acpi_dt_driver_cdsp={
-	.name="CDSP",
-	.compatible=cdsp_compatible,
-	.add=cdsp_add,
+const driver_acpi_ops qcom_pas_acpi={
+	.dt_order=ACPI_DT_ADSP,
+	.dt_begin=adsp_begin,
+	.dt_describe=pas_add,
+	.dt_end=adsp_end,
 };

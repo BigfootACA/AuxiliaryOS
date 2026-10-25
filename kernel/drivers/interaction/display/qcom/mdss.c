@@ -4,6 +4,9 @@
  * Qualcomm MDSS parent and interrupt controller, based on Linux msm_mdss.c.
  */
 
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -551,41 +554,48 @@ static const qcom_mdss_variant mdss_153k6={.reg_bus_bw=153600,.name="153.6k"};
 static const qcom_mdss_variant mdss_downstream={.reg_bus_bw=76800,.name="Downstream SDE",.embedded_dpu=true};
 
 /* Keep this table in lock-step with Linux drivers/gpu/drm/msm/msm_mdss.c. */
+#endif
 static const of_match qcom_mdss_of_match[]={
-	{"qcom,sde-kms",&mdss_downstream},
-	{"qcom,mdss",&mdss_153k6},
-	{"qcom,eliza-mdss",&mdss_57k},
-	{"qcom,glymur-mdss",&mdss_57k},
-	{"qcom,kaanapali-mdss",&mdss_57k},
-	{"qcom,msm8998-mdss",&mdss_76k8},
-	{"qcom,qcm2290-mdss",&mdss_76k8},
-	{"qcom,qcs8300-mdss",&mdss_74k},
-	{"qcom,sa8775p-mdss",&mdss_74k},
-	{"qcom,sar2130p-mdss",&mdss_74k},
-	{"qcom,sdm670-mdss",&mdss_76k8},
-	{"qcom,sdm845-mdss",&mdss_76k8},
-	{"qcom,sc7180-mdss",&mdss_76k8},
-	{"qcom,sc7280-mdss",&mdss_74k},
-	{"qcom,sc8180x-mdss",&mdss_76k8},
-	{"qcom,sc8280xp-mdss",&mdss_76k8},
-	{"qcom,sm6115-mdss",&mdss_76k8},
-	{"qcom,sm6125-mdss",&mdss_76k8},
-	{"qcom,sm6150-mdss",&mdss_76k8},
-	{"qcom,sm6350-mdss",&mdss_76k8},
-	{"qcom,sm6375-mdss",&mdss_76k8},
-	{"qcom,sm7150-mdss",&mdss_76k8},
-	{"qcom,sm8150-mdss",&mdss_76k8},
-	{"qcom,sm8250-mdss",&mdss_76k8},
-	{"qcom,sm8350-mdss",&mdss_74k},
-	{"qcom,sm8450-mdss",&mdss_74k},
-	{"qcom,sm8550-mdss",&mdss_57k},
-	{"qcom,sm8650-mdss",&mdss_57k},
-	{"qcom,sm8750-mdss", &mdss_sm8750},
-	{"qcom,x1e80100-mdss",&mdss_153k6},
+	OF_MATCH("qcom,sde-kms",&mdss_downstream),
+	OF_MATCH("qcom,mdss",&mdss_153k6),
+	OF_MATCH("qcom,eliza-mdss",&mdss_57k),
+	OF_MATCH("qcom,glymur-mdss",&mdss_57k),
+	OF_MATCH("qcom,kaanapali-mdss",&mdss_57k),
+	OF_MATCH("qcom,msm8998-mdss",&mdss_76k8),
+	OF_MATCH("qcom,qcm2290-mdss",&mdss_76k8),
+	OF_MATCH("qcom,qcs8300-mdss",&mdss_74k),
+	OF_MATCH("qcom,sa8775p-mdss",&mdss_74k),
+	OF_MATCH("qcom,sar2130p-mdss",&mdss_74k),
+	OF_MATCH("qcom,sdm670-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sdm845-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sc7180-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sc7280-mdss",&mdss_74k),
+	OF_MATCH("qcom,sc8180x-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sc8280xp-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sm6115-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sm6125-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sm6150-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sm6350-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sm6375-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sm7150-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sm8150-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sm8250-mdss",&mdss_76k8),
+	OF_MATCH("qcom,sm8350-mdss",&mdss_74k),
+	OF_MATCH("qcom,sm8450-mdss",&mdss_74k),
+	OF_MATCH("qcom,sm8550-mdss",&mdss_57k),
+	OF_MATCH("qcom,sm8650-mdss",&mdss_57k),
+	OF_MATCH("qcom,sm8750-mdss",&mdss_sm8750),
+	OF_MATCH("qcom,x1e80100-mdss",&mdss_153k6),
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(qcom_mdss_acpi,qcom_mdss_of_match,false);
+#else
+extern const struct driver_acpi_ops qcom_mdss_acpi;
+
 static driver qcom_mdss_driver={
+	.acpi=&qcom_mdss_acpi,
 	.id="qcom-mdss",
 	.name="Qualcomm Mobile Display Subsystem",
 	.type=DRIVER_INTC,
@@ -601,3 +611,4 @@ static driver qcom_mdss_driver={
 };
 
 REGISTER_DRIVER(qcom_mdss_driver);
+#endif

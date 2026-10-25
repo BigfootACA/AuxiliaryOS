@@ -2,6 +2,9 @@
 /* Southchip SC96231 wireless power transmitter, adapted from Linux mainline. */
 
 #define TAG "sc96231"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
@@ -577,12 +580,19 @@ static const i2c_device_id sc96231_ids[]={
 	{"sc96231",0},
 	{{0},0},
 };
+#endif
 static const of_match sc96231_matches[]={
 	{"southchip,sc96231",NULL},
 	{"sc,sc96231-wireless-charger",NULL},
 	{NULL,NULL},
 };
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(sc96231_acpi,sc96231_matches,false);
+#else
+extern const struct driver_acpi_ops sc96231_acpi;
+
 static i2c_driver sc96231_driver={
+	.acpi=&sc96231_acpi,
 	.name="sc96231-charger",
 	.id_table=sc96231_ids,
 	.of_match_table=sc96231_matches,
@@ -595,3 +605,5 @@ static void sc96231_init(void){
 	if(r&&r!=EEXIST)log_warn("I2C registration failed: %s",strerror(r));
 }
 KERNEL_CONSTRUCTOR(sc96231_init);
+INITDATA(sc96231_driver,INITDATA_I2C_DRIVER,&sc96231_driver);
+#endif

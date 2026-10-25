@@ -7,6 +7,9 @@
  */
 
 #define TAG "remote-switch"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
@@ -220,12 +223,19 @@ static int remote_switch_remove(device*dev){
 	return remote_switch_cleanup(dev?dev->data:NULL);
 }
 
+#endif
 static of_match remote_switch_of_match[]={
 	{"xiaomi-hall",NULL},
 	{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(gpio_keys_acpi,remote_switch_of_match,false);
+#else
+extern const struct driver_acpi_ops gpio_keys_acpi;
+
 static driver remote_switch_driver={
+	.acpi=&gpio_keys_acpi,
 	.id="remote-switch",
 	.name="Remote processor switches",
 	.type=DRIVER_GENERIC,
@@ -236,3 +246,4 @@ static driver remote_switch_driver={
 };
 
 REGISTER_DRIVER(remote_switch_driver);
+#endif

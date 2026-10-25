@@ -2,6 +2,9 @@
 /* Novatek NT36532 power, IRQ, panel following, and driver registration. */
 
 #define TAG "novatek-nt36532"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -385,9 +388,16 @@ static int nvt_remove(spi_device*spi){
 
 static const spi_device_id nvt_ids[]={{.name="nt36532"},{}};
 /* The vendor compatible names any Novatek TDDI; the chip ID check rejects other parts on start. */
+#endif
 static const of_match nvt_matches[]={{.compatible="novatek,nt36532"},{.compatible="novatek,NVT-ts-spi"},{}};
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(novatek_acpi,nvt_matches,false);
+#else
+
+extern const struct driver_acpi_ops novatek_acpi;
 
 static spi_driver nvt_driver={
+	.acpi=&novatek_acpi,
 	.name="novatek-nt36532",
 	.id_table=nvt_ids,
 	.of_match_table=nvt_matches,
@@ -401,3 +411,5 @@ static void nvt_init(void){
 }
 
 KERNEL_CONSTRUCTOR(nvt_init);
+INITDATA(nvt_driver,INITDATA_SPI_DRIVER,&nvt_driver);
+#endif

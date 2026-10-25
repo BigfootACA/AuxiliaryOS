@@ -1,14 +1,21 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Fingerprint sensor (FPNT): its interrupt and reset lines; the secure world owns the sensor. */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
+#ifndef ACPI_DT_HOST
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#endif
 #include<stdio.h>
 #include<stdlib.h>
 
 #define FINGERPRINT_HID "CLFN0004"
 #define FINGERPRINT_VENDOR "XMFP"
 
-static const char*const fingerprint_compatible[]={"xiaomi,xiaomi-fp","goodix,gf3656zs1",NULL};
+static of_match fingerprint_matches[]={
+	{"xiaomi,xiaomi-fp",NULL},{"goodix,gf3656zs1",NULL},{NULL,NULL},
+};
+static const driver_acpi_ops fingerprint_acpi;
 static const char*const fingerprint_supplies[]={"vdd-supply"};
 
 static bool fingerprint_state_has_pin(const void*fdt,int state,const char*pin_name){
@@ -102,10 +109,11 @@ static void fingerprint_end(aml_bytes*scope,acpi_dt_context*context,size_t claim
 	size_t count=0;
 	const void*fdt=context->fdt;
 	if(!claimed)return;
-	for(size_t index=0;fingerprint_compatible[index]&&!count;index++)for(
-		int node=acpi_dt_next_compatible(fdt,-1,fingerprint_compatible[index]);node>=0;
-		node=acpi_dt_next_compatible(fdt,node,fingerprint_compatible[index])
+	for(size_t index=0;fingerprint_matches[index].compatible&&!count;index++)for(
+		int node=acpi_dt_next_owned(context,&fingerprint_acpi,-1);node>=0;
+		node=acpi_dt_next_owned(context,&fingerprint_acpi,node)
 	){
+		if(fdt_node_check_compatible(fdt,node,fingerprint_matches[index].compatible))continue;
 		if(!acpi_dt_is_enabled(fdt,node))continue;
 		aml_bytes_init(&resources);
 		if(
@@ -138,8 +146,19 @@ static void fingerprint_end(aml_bytes*scope,acpi_dt_context*context,size_t claim
 	}
 }
 
-const acpi_dt_driver acpi_dt_driver_fingerprint={
-	.name="fingerprint",
-	.compatible=fingerprint_compatible,
-	.end=fingerprint_end,
+static const driver_acpi_ops fingerprint_acpi={
+	.dt_order=ACPI_DT_FINGERPRINT,
+	.dt_end=fingerprint_end,
 };
+
+ACPI_DRIVER_HOST(fingerprint_acpi,fingerprint_matches,true);
+#ifndef ACPI_DT_HOST
+static driver fingerprint_driver={
+	.id="goodix-gf3656",
+	.name="Goodix fingerprint sensor",
+	.of=fingerprint_matches,
+	.acpi=&fingerprint_acpi,
+	.features={.describe_only=true},
+};
+REGISTER_DRIVER(fingerprint_driver);
+#endif

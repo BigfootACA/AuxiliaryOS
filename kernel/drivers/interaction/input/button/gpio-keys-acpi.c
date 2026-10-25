@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* A lid switch on a TLMM pin (LID0), read straight from the pin's IN_OUT register. */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
 
 #define LID_DEVICE_NAME "LID0"
 #define LID_PATH "\\_SB.LID0"
@@ -147,12 +147,8 @@ static void lid_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	}
 }
 
-/* A vendor hall node describes its switches as gpio-keys children do. */
-static const char*const lid_compatible[]={"gpio-keys","xiaomi-hall",NULL};
-
-const acpi_dt_driver acpi_dt_driver_lid={
-	.name="lid",
-	.compatible=lid_compatible,
-	.begin=lid_begin,
-	.add=lid_add,
+const driver_acpi_ops gpio_keys_acpi={
+	.dt_order=ACPI_DT_LID,
+	.dt_begin=lid_begin,
+	.dt_describe=lid_add,
 };

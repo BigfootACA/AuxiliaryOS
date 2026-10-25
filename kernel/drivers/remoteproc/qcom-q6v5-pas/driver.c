@@ -274,7 +274,10 @@ static int qcom_pas_remove(device*dev){
 	return 0;
 }
 
+extern const struct driver_acpi_ops qcom_pas_acpi;
+
 static driver qcom_pas_driver={
+	.acpi=&qcom_pas_acpi,
 	.id="qcom-q6v5-pas",
 	.name="Qualcomm PAS remote processor",
 	.type=DRIVER_GENERIC,

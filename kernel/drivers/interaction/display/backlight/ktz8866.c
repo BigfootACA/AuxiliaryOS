@@ -2,6 +2,9 @@
 /* Kinetic KTZ8866 six-string backlight with optional follower device. */
 
 #define TAG "ktz8866"
+#ifdef ACPI_DT_HOST
+#include<kernel/firmware/acpi-dt.h>
+#else
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -529,15 +532,22 @@ static int ktz_remove(i2c_client *client)
 	return 0;
 }
 
+#endif
 static const of_match ktz_matches[]={
 	{"kinetic,ktz8866",NULL},{"ktz,ktz8866",NULL},{NULL,NULL},
 };
 
+#ifdef ACPI_DT_HOST
+ACPI_DRIVER_HOST(ktz8866_acpi,ktz_matches,false);
+#else
 static const i2c_device_id ktz_ids[]={
 	{"ktz8866",0},{{0},0},
 };
 
+extern const struct driver_acpi_ops ktz8866_acpi;
+
 static i2c_driver ktz_driver={
+	.acpi=&ktz8866_acpi,
 	.name="ktz8866",
 	.id_table=ktz_ids,
 	.of_match_table=ktz_matches,
@@ -550,3 +560,5 @@ static void ktz_init(void){
 	if(r&&r!=EEXIST)log_warn("driver registration failed: %s",strerror(r));
 }
 KERNEL_CONSTRUCTOR(ktz_init);
+INITDATA(ktz_driver,INITDATA_I2C_DRIVER,&ktz_driver);
+#endif

@@ -37,7 +37,20 @@ driver-acpi-sources := \
 	kernel/drivers/storage/mmc/sdhci-msm/acpi.c \
 	kernel/drivers/storage/ufs/ufs-qcom/acpi.c \
 	kernel/drivers/thermal/qcom-tsens-v2/acpi.c \
-	kernel/drivers/usb/dwc3/acpi.c
+	kernel/drivers/usb/dwc3/acpi.c \
+	kernel/drivers/interaction/display/backlight/ktz8866-acpi.c \
+	kernel/drivers/interaction/display/qcom/acpi.c \
+	kernel/drivers/interaction/display/qcom/panels.c \
+	kernel/drivers/interaction/display/qcom/panel-xml.c \
+	kernel/drivers/interaction/input/button/gpio-keys-acpi.c \
+	kernel/drivers/interaction/input/fingerprint/goodix-gf3656.c \
+	kernel/drivers/interaction/input/keyboard/nanosic-keyboard/acpi.c \
+	kernel/drivers/interaction/input/touchscreen/novatek-nt36532/acpi.c \
+	kernel/drivers/power/supply/sc96231-acpi.c \
+	kernel/drivers/radio/bluetooth/qcom-wcn-acpi.c \
+	kernel/drivers/remoteproc/fastrpc.c \
+	kernel/drivers/remoteproc/qcom-q6v5-pas/acpi.c \
+	kernel/drivers/sound/codecs/fs19xx.c
 
 ifeq ($(ACPI_DT_HOST),1)
 driver-acpi-sources += $(wildcard kernel/drivers/base/acpi/dt/qcom/*.c)

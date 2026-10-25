@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Nanosic 803 keyboard-dock controller (N803) and its laptop/slate indicator. */
 
-#include"../acpi-dt.h"
+#include<kernel/soc/qcom/acpi.h>
+extern const driver_acpi_ops nanosic_acpi;
 
 #define NANOSIC_HID "CLFN0002"
 #define NANOSIC_DEFAULT_SPEED 100000
@@ -24,7 +25,6 @@
 #define NANOSIC_CONVERTIBLE_HID "ID9001"
 #define NANOSIC_CONVERTIBLE_CID "PNP0C60"
 
-static const char*const nanosic_compatible[]={"nanosic,803",NULL};
 static const char*const nanosic_supplies[]={"dvdd-supply","vdd-supply"};
 static const char*const nanosic_gpios[]={"reset-gpios","sleep-gpios","wakeup-gpios"};
 /* The vendor binding's names for the same lines. */
@@ -147,7 +147,7 @@ static void nanosic_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	uint64_t address,speed;
 	const void*fdt=context->fdt;
 	if(!claimed)return;
-	int node=acpi_dt_find_compatible(fdt,nanosic_compatible[0]);
+	int node=acpi_dt_next_owned(context,&nanosic_acpi,-1);
 	if(node<0)return;
 	int bus=acpi_dt_parent(fdt,node);
 	bus_path=bus>=0?acpi_namespace_lookup(&context->namespace,bus):NULL;
@@ -199,8 +199,7 @@ static void nanosic_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	aml_bytes_free(&device);
 }
 
-const acpi_dt_driver acpi_dt_driver_nanosic={
-	.name="nanosic",
-	.compatible=nanosic_compatible,
-	.end=nanosic_end,
+const driver_acpi_ops nanosic_acpi={
+	.dt_order=ACPI_DT_NANOSIC,
+	.dt_end=nanosic_end,
 };

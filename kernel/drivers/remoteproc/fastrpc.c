@@ -1,7 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* FastRPC (ARPC), the NSP manager (NSPM) and the sensors client (SEN1). */
 
-#include"../acpi-dt.h"
+#include<kernel/firmware/acpi-dt.h>
+static const driver_acpi_ops fastrpc_acpi;
+#ifndef ACPI_DT_HOST
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#endif
 
 #define FASTRPC_DEVICE_NAME "ARPC"
 #define FASTRPC_HID "QCOMF115"
@@ -76,8 +81,8 @@ static void fastrpc_add_nspm(aml_bytes*scope,acpi_dt_context*context){
 	aml_bytes device;
 	int node,smmu;
 	for(
-		node=acpi_dt_next_compatible(context->fdt,-1,FASTRPC_COMPATIBLE);node>=0;
-		node=acpi_dt_next_compatible(context->fdt,node,FASTRPC_COMPATIBLE)
+		node=acpi_dt_next_owned(context,&fastrpc_acpi,-1);node>=0;
+		node=acpi_dt_next_owned(context,&fastrpc_acpi,node)
 	){
 		if(!acpi_dt_is_enabled(context->fdt,node))continue;
 		label=fdt_getprop(context->fdt,node,"label",NULL);
@@ -110,8 +115,8 @@ static void fastrpc_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	if(!count)return;
 	dependencies[0]=NULL;
 	for(
-		node=acpi_dt_next_compatible(context->fdt,-1,FASTRPC_COMPATIBLE);node>=0;
-		node=acpi_dt_next_compatible(context->fdt,node,FASTRPC_COMPATIBLE)
+		node=acpi_dt_next_owned(context,&fastrpc_acpi,-1);node>=0;
+		node=acpi_dt_next_owned(context,&fastrpc_acpi,node)
 	){
 		if(!acpi_dt_is_enabled(context->fdt,node))continue;
 		smmu=fastrpc_smmu(context->fdt,node);
@@ -139,10 +144,23 @@ static void fastrpc_end(aml_bytes*scope,acpi_dt_context*context,size_t count){
 	fastrpc_add_sensors(scope,context);
 }
 
-static const char*const fastrpc_compatible[]={FASTRPC_COMPATIBLE,NULL};
-
-const acpi_dt_driver acpi_dt_driver_fastrpc={
-	.name="FASTRPC",
-	.compatible=fastrpc_compatible,
-	.end=fastrpc_end,
+static const driver_acpi_ops fastrpc_acpi={
+	.dt_order=ACPI_DT_FASTRPC,
+	.dt_end=fastrpc_end,
 };
+
+static of_match fastrpc_matches[]={
+	{FASTRPC_COMPATIBLE,NULL},{NULL,NULL},
+};
+
+ACPI_DRIVER_HOST(fastrpc_acpi,fastrpc_matches,true);
+#ifndef ACPI_DT_HOST
+static driver fastrpc_driver={
+	.id="qcom-fastrpc",
+	.name="Qualcomm FastRPC",
+	.of=fastrpc_matches,
+	.acpi=&fastrpc_acpi,
+	.features={.describe_only=true},
+};
+REGISTER_DRIVER(fastrpc_driver);
+#endif
