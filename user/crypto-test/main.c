@@ -1,0 +1,101 @@
+/* SPDX-License-Identifier: BSD-3-Clause-only */
+#include<errno.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<string.h>
+#include<unistd.h>
+#include<sys/socket.h>
+#include<linux/if_alg.h>
+
+static unsigned checks,failures;
+static void check(int ok,const char*name){
+	checks++;
+	if(!ok){failures++;printf("FAIL af_alg: %s (%d)\n",name,errno);}
+}
+
+static int parent(const char*type,const char*name,const void*key,size_t length){
+	struct sockaddr_alg sa={.salg_family=AF_ALG};
+	int fd=socket(AF_ALG,SOCK_SEQPACKET,0);
+	if(fd<0)return -1;
+	memcpy(sa.salg_type,type,strlen(type)+1);memcpy(sa.salg_name,name,strlen(name)+1);
+	if(bind(fd,(const struct sockaddr*)&sa,sizeof(sa))<0||
+		(key&&setsockopt(fd,SOL_ALG,ALG_SET_KEY,key,length)<0)){close(fd);return -1;}
+	return fd;
+}
+
+static ssize_t request(int fd,unsigned op,const void*iv,size_t ivlen,unsigned aad,const void*data,size_t length){
+	union{struct cmsghdr align;uint8_t bytes[160];}control={0};
+	struct iovec iov={.iov_base=(void*)data,.iov_len=length};
+	struct msghdr msg={.msg_iov=&iov,.msg_iovlen=1,.msg_control=control.bytes};
+	struct cmsghdr*h=(void*)control.bytes;
+	h->cmsg_level=SOL_ALG;h->cmsg_type=ALG_SET_OP;h->cmsg_len=CMSG_LEN(sizeof(op));
+	memcpy(CMSG_DATA(h),&op,sizeof(op));
+	size_t used=CMSG_SPACE(sizeof(op));
+	if(iv){
+		h=(void*)(control.bytes+used);h->cmsg_level=SOL_ALG;h->cmsg_type=ALG_SET_IV;
+		h->cmsg_len=CMSG_LEN(sizeof(struct af_alg_iv)+ivlen);
+		struct af_alg_iv*v=(void*)CMSG_DATA(h);v->ivlen=ivlen;memcpy(v->iv,iv,ivlen);
+		used+=CMSG_SPACE(sizeof(*v)+ivlen);
+	}
+	h=(void*)(control.bytes+used);h->cmsg_level=SOL_ALG;h->cmsg_type=ALG_SET_AEAD_ASSOCLEN;
+	h->cmsg_len=CMSG_LEN(sizeof(aad));memcpy(CMSG_DATA(h),&aad,sizeof(aad));
+	msg.msg_controllen=used+(aad?CMSG_SPACE(sizeof(aad)):0);
+	return sendmsg(fd,&msg,0);
+}
+
+static void hashes(void){
+	static const uint8_t sha1[]={0xa9,0x99,0x3e,0x36,0x47,0x06,0x81,0x6a,0xba,0x3e,
+		0x25,0x71,0x78,0x50,0xc2,0x6c,0x9c,0xd0,0xd8,0x9d};
+	int fd=parent("hash","sha1",NULL,0),op=-1,copy=-1;
+	uint8_t out[64];
+	check(fd>=0,"bind sha1");if(fd<0)return;
+	check((op=accept(fd,NULL,NULL))>=0,"accept sha1");
+	check(send(op,"a",1,MSG_MORE)==1,"hash first fragment");
+	check((copy=accept(op,NULL,NULL))>=0,"clone pending hash");
+	check(send(op,"bc",2,MSG_MORE)==2&&read(op,out,20)==20&&!memcmp(out,sha1,20),"read finalizes MSG_MORE stream");
+	check(send(copy,"b",1,MSG_MORE)==1&&send(copy,"c",1,0)==1&&read(copy,out,20)==20&&
+		!memcmp(out,sha1,20),"clone completes independently");
+	close(copy);close(op);close(fd);
+	static const uint8_t cmac[]={0xbb,0x1d,0x69,0x29,0xe9,0x59,0x37,0x28,0x7f,0xa3,0x7d,0x12,0x9b,0x75,0x67,0x46};
+	static const uint8_t key[]={0x2b,0x7e,0x15,0x16,0x28,0xae,0xd2,0xa6,0xab,0xf7,0x15,0x88,0x09,0xcf,0x4f,0x3c};
+	fd=parent("hash","cmac(aes)",key,16);
+	check(fd>=0,"bind CMAC");if(fd<0)return;
+	op=accept(fd,NULL,NULL);
+	check(op>=0&&send(op,"",0,0)==0&&read(op,out,16)==16&&!memcmp(out,cmac,16),"RFC4493 empty CMAC");
+	close(op);close(fd);
+}
+
+static void gcm(void){
+	uint8_t key[16]={0},iv[12]={0},input[9]={1,2,3,4,5,6,7,8,9},cipher[25],plain[9];
+	int fd=parent("aead","gcm(aes)",key,16),op=-1;
+	check(fd>=0,"bind GCM");if(fd<0)return;
+	check(!setsockopt(fd,SOL_ALG,ALG_SET_AEAD_AUTHSIZE,NULL,16),"authsize NULL optval and size in optlen");
+	check((op=accept(fd,NULL,NULL))>=0,"accept GCM");
+	check(request(op,ALG_OP_ENCRYPT,iv,12,4,input,9)==9,"GCM send assoclen cmsg");
+	check(read(op,cipher,sizeof(cipher))==25&&!memcmp(cipher,input,4),"GCM returns AAD, ciphertext and tag");
+	close(op);op=accept(fd,NULL,NULL);
+	check(request(op,ALG_OP_DECRYPT,iv,12,4,cipher,25)==25&&read(op,plain,9)==9&&
+		!memcmp(plain,input,9),"GCM decrypt authenticates AAD and plaintext");
+	close(op);op=accept(fd,NULL,NULL);cipher[24]^=1;
+	check(request(op,ALG_OP_DECRYPT,iv,12,4,cipher,25)==25&&read(op,plain,9)<0&&errno==EBADMSG,"GCM read rejects corrupt tag");
+	close(op);close(fd);
+}
+
+static void keywrap(void){
+	static const uint8_t key[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+	static const uint8_t wrapped[]={0x1f,0xa6,0x8b,0x0a,0x81,0x12,0xb4,0x47,0xae,0xf3,0x4b,0xd8,
+		0xfb,0x5a,0x7b,0x82,0x9d,0x3e,0x86,0x23,0x71,0xd2,0xcf,0xe5};
+	static const uint8_t expected[]={0,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff};
+	uint8_t out[16];int fd=parent("skcipher","kw(aes)",key,16),op=-1;
+	check(fd>=0,"bind keywrap");if(fd<0)return;
+	op=accept(fd,NULL,NULL);
+	check(op>=0&&request(op,ALG_OP_DECRYPT,wrapped,8,0,wrapped+8,16)==16&&read(op,out,16)==16&&
+		!memcmp(out,expected,16),"RFC3394 unwrap with integrity prefix in IV");
+	close(op);close(fd);
+}
+
+int main(void){
+	hashes();gcm();keywrap();
+	printf("af_alg: %u checks, %u failures\n",checks,failures);
+	return failures?1:0;
+}

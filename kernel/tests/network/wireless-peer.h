@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _WIRELESS_PEER_H
+#define _WIRELESS_PEER_H
+#include<kernel/net/mac80211_hwsim.h>
+#include"../../network/mac80211/ieee80211_i.h"
+
+struct wireless_peer{
+	struct hwsim_radio*radio;
+	uint8_t addr[6],station[6];
+	unsigned probes,auths,assocs,data;
+	bool authenticated,associated,ignore_auth,reject_auth,ignore_assoc;
+	uint16_t seq;
+	bool privacy;
+	struct ieee80211_key key;
+	bool secure,handshake;
+	uint8_t pmk[32],anonce[32],snonce[32],ptk[64];
+	uint8_t replay[8];
+	uint8_t gtk[16];
+	unsigned handshake_stage;
+	bool sae_mode,sha256,h2e,token_mode,bad_token,tamper;
+	unsigned group_stage;
+	uint8_t token[16];
+	crypto_sae*sae;
+	struct ieee80211_key igtk;
+	struct ieee80211_key bigtk;
+	uint8_t sae_confirm[34];
+	uint8_t pmkid[16],station_ie[64];
+	size_t station_ie_len;
+};
+extern struct wireless_peer*wireless_peer_create(void);
+extern struct wireless_peer*wireless_peer_create_secure(void);
+extern void wireless_peer_destroy(struct wireless_peer*peer);
+extern int wireless_peer_send(struct wireless_peer*peer,const uint8_t*data,size_t len);
+#endif

@@ -245,6 +245,24 @@ mounted_out:
 		r==0&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload)),
 		"load firmware through an unmounted FAT partition URL"
 	))r=EIO;
+	if(r)goto out;
+	release_firmware(fw),fw=NULL;
+	r=request_firmware_in(&fw,"vfat://[block:partlabel:modem]/image/","qcom/adsp.mdt",NULL);
+	if(!fat_test_check(
+		r==0&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload)),
+		"load firmware basename from a partition directory URL"
+	))r=EIO;
+	if(r)goto out;
+	release_firmware(fw),fw=NULL;
+	if(!fat_test_check(
+		request_firmware_in(&fw,"vfat://[block:partlabel:modem]/image","missing.bin",NULL)==ENOENT&&!fw,
+		"missing partition firmware leaves no output reference"
+	))r=EIO;
+	if(!fat_test_check(
+		request_firmware_in(&fw,"vfat://[block:partlabel:modem]/image","..",NULL)==EINVAL&&!fw&&
+		request_firmware_in(&fw,"vfat://[block:partlabel:modem]/image","qcom/",NULL)==EINVAL&&!fw,
+		"partition firmware rejects directory basenames"
+	))r=EIO;
 out:
 	if(fw)release_firmware(fw);
 	if(partition_added){

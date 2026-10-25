@@ -27,6 +27,7 @@ include $(TOPDIR)/user/assistive/Makefile
 include $(TOPDIR)/user/esysmgr/Makefile
 include $(TOPDIR)/user/logd/Makefile
 include $(TOPDIR)/user/busctl/Makefile
+include $(TOPDIR)/user/wifi-test/Makefile
 include $(TOPDIR)/user/ktest/Makefile
 include $(TOPDIR)/user/ktools/Makefile
 include $(TOPDIR)/user/kexec-test/Makefile
@@ -138,3 +139,4 @@ $(O)/user/%.stripped.elf: $(O)/user/%.elf
 $(O)/user/%.stripped.so: $(O)/user/%.so
 	@echo "  STRIP   $$(realpath --relative-to=$(O) $@)"
 	@$(STRIP) -o $@ $<
+include $(TOPDIR)/user/crypto-test/Makefile
