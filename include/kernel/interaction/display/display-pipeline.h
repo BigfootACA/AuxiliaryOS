@@ -93,6 +93,8 @@ struct display_plane_ops{
 	void(*disable)(display_plane*plane,display_crtc*crtc);
 	/* Success confirms that hardware no longer references the plane buffers. */
 	int (*disable_checked)(display_plane *plane, display_crtc *crtc);
+	/* commit synchronizes every scanout address that it programs. */
+	bool syncs_scanout;
 };
 
 struct display_crtc_ops{

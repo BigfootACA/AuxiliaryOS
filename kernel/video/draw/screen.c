@@ -129,7 +129,7 @@ int screen_init(
 	return screen_mark_dirty_locked(scr,&full);
 }
 
-int screen_flush(screen*scr){
+static int screen_do_flush(screen*scr,bool nonblocking){
 	int r=0;
 	area dirty;
 	uintn_t flags;
@@ -143,17 +143,22 @@ int screen_flush(screen*scr){
 		dirty=scr->dirty;
 		scr->dirty_valid=false;
 		scr->flushing=true;
+		scr->flush_nonblocking=nonblocking;
 		flush=scr->flush;
 		spinlock_unlock_irqrestore(&scr->lock,flags);
 		r=flush?flush(scr,&dirty):0;
 		flags=spinlock_lock_irqsave(&scr->lock);
 		scr->flushing=false;
+		scr->flush_nonblocking=false;
 		if(unlikely(r!=0))screen_mark_dirty_locked(scr,&dirty);
 		else scr->frame++;
 	}
 	spinlock_unlock_irqrestore(&scr->lock,flags);
 	return r;
 }
+
+int screen_flush(screen*scr){return screen_do_flush(scr,false);}
+int screen_try_flush(screen*scr){return screen_do_flush(scr,true);}
 
 int screen_refresh(screen*scr,const area*dirty){
 	int r;

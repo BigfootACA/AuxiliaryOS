@@ -34,6 +34,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/tty/serial.h>
 #include<kernel/video/screen.h>
+#include<kernel/video/pixel-ops.h>
 #include<kernel/interaction/display/display.h>
 
 #define BOOTLOGO_FRAME_MS 33U
@@ -67,6 +68,15 @@ typedef struct bootlogo_lockup{
 	bootlogo_pose wordmark;
 }bootlogo_lockup;
 
+typedef struct bootlogo_plane{
+	display_layer*layer;
+	uint8_t*pixels;
+	uint8_t*spare;
+	size_t capacity;
+	size_t spare_capacity;
+	uint32_t width,height;
+}bootlogo_plane;
+
 typedef struct bootlogo_splash{
 	device*display;
 	/* The display whose cursor waits until the logo has come to rest. */
@@ -91,11 +101,22 @@ typedef struct bootlogo_splash{
 	bool exit_requested;
 	/* Where the logo comes to rest, side 0 to shrink the lockup away. */
 	bootlogo_pose target;
+	bootlogo_plane base;
+	bootlogo_plane planes[BOOTLOGO_ARTS][BOOTLOGO_MAX_LAYERS];
+	bool planes_active;
+	bool planes_reported,planes_failed;
+	bool retry_frame;
 }bootlogo_splash;
 
 static bootlogo_splash splash;
 static mutex splash_lock=mutex_initiator("bootlogo");
 static uint32_t bootlogo_enabled=1;
+static uint32_t bootlogo_timing;
+REGISTER_CMDLINE(bootlogo_timing){
+	.key="bootlogo_timing=",.type=cmd_cb_unsigned,
+	.target.uint32=&bootlogo_timing,.val_len=sizeof(bootlogo_timing),
+	.max.uint32=1,
+};
 
 REGISTER_EARLY_CMDLINE(bootlogo){
 	.key="bootlogo=",
@@ -330,6 +351,165 @@ static int splash_clear_outside(screen*scr,const area*old,const area*now){
 	return 0;
 }
 
+static void splash_planes_release_locked(void){
+	for(size_t art=0;art<BOOTLOGO_ARTS;art++)for(size_t mask=0;mask<BOOTLOGO_MAX_LAYERS;mask++){
+		bootlogo_plane*plane=&splash.planes[art][mask];
+		if(plane->layer){
+			if(display_layer_destroy_owned(plane->layer,&splash)!=0)continue;
+			plane->layer=NULL;
+		}
+		free(plane->pixels);
+		free(plane->spare);
+		*plane=(bootlogo_plane){0};
+	}
+	if(splash.base.layer&&display_layer_destroy_owned(splash.base.layer,&splash)==0)
+		splash.base.layer=NULL;
+	if(!splash.base.layer){
+		free(splash.base.pixels);
+		splash.base=(bootlogo_plane){0};
+		splash.planes_active=false;
+	}
+}
+
+static void splash_planes_hide_locked(void){
+	for(size_t art=0;art<BOOTLOGO_ARTS;art++)for(size_t mask=0;mask<BOOTLOGO_MAX_LAYERS;mask++){
+		bootlogo_plane*plane=&splash.planes[art][mask];
+		if(plane->layer){
+			display_layer_state state={.z=(int32_t)(art*BOOTLOGO_MAX_LAYERS+mask),.opacity=255,.visible=false};
+			(void)display_layer_set_owned_state(plane->layer,&state,&splash);
+		}
+	}
+}
+
+static int splash_plane_resize(bootlogo_plane*plane,uint32_t width,uint32_t height){
+	size_t stride,size;
+	uint8_t*pixels;
+	int r;
+	if(!plane||!width||!height||width>SIZE_MAX/4U)RET(EOVERFLOW);
+	stride=(size_t)width*4U;
+	if(height>SIZE_MAX/stride)RET(EOVERFLOW);
+	size=stride*height;
+	if(plane->pixels&&plane->capacity>=size&&plane->width==width&&plane->height==height)RET(0);
+	if(unlikely(!(pixels=malloc(size))))RET(ENOMEM);
+	if(plane->layer){
+		r=display_layer_set_owned_surface(
+			plane->layer,pixels,size,width,height,stride,FORMAT_BGRA8888,false,&splash
+		);
+		if(r){free(pixels);return r;}
+	}
+	free(plane->pixels);
+	plane->pixels=pixels,plane->capacity=size,plane->width=width,plane->height=height;
+	RET(0);
+}
+
+static int splash_plane_base_locked(void){
+	display_layer_state state={.z=INT32_MIN+1,.opacity=255,.visible=true,.opaque=true};
+	size_t size=(size_t)splash.width*splash.height*4U;
+	int r;
+	if(splash.base.layer)return 0;
+	if(!display_has_hardware_layers(splash.display))RET(ENOTSUP);
+	if((r=splash_plane_resize(&splash.base,splash.width,splash.height))!=0)return r;
+	pixel_fill32(splash.base.pixels,BOOTLOGO_BACKGROUND,(size_t)splash.width*splash.height);
+	r=display_layer_create_owned_with_state(
+		splash.display,&splash.base.layer,DISPLAY_LAYER_ID_AUTO,splash.base.pixels,size,
+		splash.width,splash.height,(size_t)splash.width*4U,FORMAT_BGRA8888,&state,&splash
+	);
+	if(r){free(splash.base.pixels);splash.base=(bootlogo_plane){0};}
+	else{
+		screen*screen=display_layer_get_owned_screen(splash.base.layer,&splash);
+		if(screen){area full={{0,0},{splash.width,splash.height}};(void)screen_mark_dirty(screen,&full);display_put_screen(screen);}
+	}
+	return r;
+}
+
+static int splash_plane_mask_locked(unsigned art,unsigned mask,const area*box){
+	bootlogo_plane*plane=&splash.planes[art][mask];
+	bootlogo_art*image=&splash.arts[art];
+	display_layer_state state={
+		.x=(int64_t)box->s.x,.y=(int64_t)box->s.y,.z=(int32_t)(art*BOOTLOGO_MAX_LAYERS+mask),
+		.opacity=255,.visible=true,.opaque=false,
+	};
+	uint32_t width=(uint32_t)(box->d.x-box->s.x),height=(uint32_t)(box->d.y-box->s.y);
+	size_t stride,size,old_capacity;
+	uint8_t*old;
+	bool created=!plane->layer;
+	int r;
+
+	if(!width||!height||width>SIZE_MAX/4U)return EOVERFLOW;
+	stride=(size_t)width*4U;
+	if(height>SIZE_MAX/stride)return EOVERFLOW;
+	size=stride*height;
+	if(plane->spare_capacity<size){
+		uint8_t*pixels=malloc(size);
+
+		if(!pixels)return ENOMEM;
+		free(plane->spare);
+		plane->spare=pixels;
+		plane->spare_capacity=size;
+	}
+	CHKRET(bootlogo_render_mask(plane->spare,stride,box->s.x,box->s.y,width,height,image,mask));
+	if(!plane->layer){
+		r=display_layer_create_owned_with_state(
+			splash.display,&plane->layer,DISPLAY_LAYER_ID_AUTO,plane->spare,
+			size,width,height,stride,FORMAT_BGRA8888,&state,&splash
+		);
+	}else r=display_layer_set_owned_surface(
+		plane->layer,plane->spare,size,width,height,stride,FORMAT_BGRA8888,false,&splash
+	);
+	if(r)return r;
+	old=plane->pixels;
+	old_capacity=plane->capacity;
+	plane->pixels=plane->spare;
+	plane->capacity=plane->spare_capacity;
+	plane->spare=old;
+	plane->spare_capacity=old_capacity;
+	plane->width=width;
+	plane->height=height;
+	return created?0:display_layer_set_owned_state(plane->layer,&state,&splash);
+}
+
+static int splash_planes_draw_locked(void){
+	screen*screen;
+	area dirty;
+	uint64_t start=bootlogo_timing?timer_read_tick():0,rendered;
+	int r;
+	if(!splash.display||!display_has_hardware_layers(splash.display))RET(ENOTSUP);
+	CHKRET(splash_plane_base_locked());
+	for(unsigned art=0;art<BOOTLOGO_ARTS;art++){
+		bootlogo_art*image=&splash.arts[art];
+		area box;
+		bool visible=image->pose.alpha&&image->masks&&image->masks->count;
+		if(visible)splash_art_box(image,&box);
+		for(unsigned mask=0;mask<BOOTLOGO_MAX_LAYERS;mask++){
+			bootlogo_plane*plane=&splash.planes[art][mask];
+			if(!visible||mask>=image->masks->count){
+				if(plane->layer){
+					display_layer_state state={.z=(int32_t)(art*BOOTLOGO_MAX_LAYERS+mask),.opacity=255,.visible=false};
+					if((r=display_layer_set_owned_state(plane->layer,&state,&splash))!=0)return r;
+				}
+				continue;
+			}
+			if((r=splash_plane_mask_locked(art,mask,&box))!=0)return r;
+		}
+	}
+	rendered=start?timer_read_tick():0;
+	if(!(screen=display_get_screen(splash.display)))RET(ENODEV);
+	dirty=(area){{0,0},{splash.width,splash.height}};
+	r=screen_mark_dirty(screen,&dirty);
+	display_put_screen(screen);
+	if(!r)r=display_try_refresh(splash.display);
+	if(!r)splash.planes_active=true;
+	if(!r&&!splash.planes_reported){
+		dev_info(splash.display,"bootlogo: hardware planes active");
+		splash.planes_reported=true;
+	}
+	if(start&&timer_read_freq())dev_info(splash.display,
+		"bootlogo frame render=%llu present=%llu us r=%d",
+		(unsigned long long)((rendered-start)*1000000/timer_read_freq()),
+		(unsigned long long)((timer_read_tick()-rendered)*1000000/timer_read_freq()),r);
+	return r;
+}
+
 /*
  * One frame of the posed artworks. The screen is taken for the frame only: a
  * display going away waits at most a frame, and a layer that becomes the
@@ -341,6 +521,24 @@ static int splash_draw_locked(void){
 	size_t pixels;
 	int r;
 	if(!splash.display||!(scr=display_get_screen(splash.display)))return ENODEV;
+	r=splash_planes_draw_locked();
+	if(r==0){
+		splash.box=(area){{0,0},{splash.width,splash.height}};
+		splash.drawn=true,splash.drawn_on=scr;
+		splash.retry_frame=false;
+		display_put_screen(scr);
+		return 0;
+	}
+	if(r==EAGAIN||r==EBUSY){
+		splash.retry_frame=true;
+		display_put_screen(scr);
+		return r;
+	}
+	if(display_has_hardware_layers(splash.display)&&!splash.planes_failed){
+		dev_warn(splash.display,"bootlogo: hardware planes unavailable: %s",strerror(r));
+		splash.planes_failed=true;
+	}
+	if(splash.planes_active)splash_planes_hide_locked();
 	/* A new screen is cleared around the logo, never under it: the loader may have drawn it already. */
 	if(scr!=splash.drawn_on)splash.drawn=false;
 	splash_frame_box(&box);
@@ -410,9 +608,11 @@ static int splash_attach_locked(device*dev){
 	splash.arts[BOOTLOGO_ART_LOGO].masks=&splash.logo;
 	splash.arts[BOOTLOGO_ART_WORDMARK].masks=&splash.wordmark;
 	splash.display=dev,splash.drawn=false,splash.drawn_on=NULL;
+	splash.planes_reported=false,splash.planes_failed=false;
+	splash.retry_frame=false;
 	if(splash.state<BOOTLOGO_LEFT)splash_hold_overlays_locked(dev);
 	(void)splash_advance_locked(splash_now());
-	return splash_draw_locked();
+	return sched_is_enabled()?0:splash_draw_locked();
 }
 
 void bootlogo_show_early(void){
@@ -469,6 +669,7 @@ static void splash_finish_locked(bool console){
 		display_put_screen(scr);
 	}
 	splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false;
+	splash_planes_release_locked();
 	bootlogo_masks_free(&splash.logo);
 	bootlogo_masks_free(&splash.wordmark);
 	free(splash.frame);
@@ -491,6 +692,8 @@ static int bootlogo_thread(void*unused){
 	(void)unused;
 	for(;;){
 		uint64_t now;
+		bool changed;
+
 		splash_lock_take();
 		if(splash.state==BOOTLOGO_DONE){
 			splash_lock_drop();
@@ -510,7 +713,10 @@ static int bootlogo_thread(void*unused){
 			break;
 		}
 		/* No screen to draw on: time still moves the logo along, so a caller waiting on it returns. */
-		if(splash_advance_locked(now)&&splash.display)(void)splash_draw_locked();
+		changed=splash_advance_locked(now);
+		if(splash.display&&splash.display->status==DEVICE_STARTED&&
+			(changed||!splash.drawn||splash.retry_frame))
+			(void)splash_draw_locked();
 		if(splash.state>=BOOTLOGO_LEFT)splash_release_overlays_locked();
 		splash_lock_drop();
 		task_msleep(BOOTLOGO_FRAME_MS);
@@ -572,10 +778,11 @@ static bool splash_firmware_display(const device*dev){
 static int bootlogo_display_added(device*dev){
 	int r;
 	if(!bootlogo_enabled)return 0;
+	if(!dev||(dev->status!=DEVICE_PROBING&&dev->status!=DEVICE_STARTED))return ENODEV;
 	splash_lock_take();
 	/* A native display replaces the firmware's framebuffer, even one that never retires it. */
 	if(splash.display&&splash.display!=dev&&splash_firmware_display(splash.display)&&!splash_firmware_display(dev))
-		splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false;
+		splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false,splash_planes_release_locked();
 	r=splash.state<BOOTLOGO_DONE?splash_attach_locked(dev):EALREADY;
 	splash_lock_drop();
 	return r==EALREADY||r==ENODEV?0:r;
@@ -583,7 +790,7 @@ static int bootlogo_display_added(device*dev){
 
 static int bootlogo_display_removed(device*dev){
 	splash_lock_take();
-	if(splash.display==dev)splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false;
+	if(splash.display==dev)splash.display=NULL,splash.drawn_on=NULL,splash.drawn=false,splash_planes_release_locked();
 	if(splash.held==dev)splash.held=NULL;
 	splash_lock_drop();
 	return 0;
@@ -600,7 +807,8 @@ static void bootlogo_initialize(void){
 	if(!bootlogo_enabled)return;
 	if((r=display_client_register(&bootlogo_client))!=0)
 		log_warn("cannot follow displays: %s",strerror(r));
-	if(!(thread=task_create_kernel("bootlogo",bootlogo_thread,NULL))||(r=task_start(thread))!=0){
+	thread=task_create_kernel_ex("bootlogo",bootlogo_thread,NULL,TASK_PRIORITY_DEFAULT,true);
+	if(!thread||(r=task_start(thread))!=0){
 		log_warn("cannot turn the logo: %s",thread?strerror(r):strerr);
 		return;
 	}

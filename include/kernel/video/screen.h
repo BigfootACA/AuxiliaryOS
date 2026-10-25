@@ -49,6 +49,7 @@ struct screen{
 	bool dirty_valid;
 	bool changing;
 	bool flushing;
+	bool flush_nonblocking;
 };
 #define HAVE_screen
 
@@ -62,6 +63,7 @@ extern int screen_init(
 );
 extern int screen_clear(screen*scr);
 extern int screen_flush(screen*scr);
+extern int screen_try_flush(screen*scr);
 extern int screen_refresh(screen*scr,const area*dirty);
 extern int screen_refresh_replace(screen*scr,const area*dirty);
 extern int screen_mark_dirty(screen*scr,const area*dirty);

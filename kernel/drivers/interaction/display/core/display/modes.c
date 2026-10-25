@@ -113,7 +113,7 @@ int display_mode_set(device*dev,size_t index){
 	return r;
 }
 
-int display_refresh(device*dev){
+static int display_refresh_mode(device*dev,bool nonblocking){
 	int r=0;
 	area mapped;
 	uintn_t flags,layer_flags,screen_flags;
@@ -137,7 +137,22 @@ int display_refresh(device*dev){
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(r)return r;
-	return screen_flush(&display->screen);
+	return nonblocking?screen_try_flush(&display->screen):screen_flush(&display->screen);
+}
+
+int display_refresh(device*dev){return display_refresh_mode(dev,false);}
+int display_try_refresh(device*dev){return display_refresh_mode(dev,true);}
+
+bool display_flush_is_nonblocking(device*dev){
+	display_device*display=display_from_device(dev);
+	uintn_t flags;
+	bool value;
+
+	if(!display)return false;
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	value=display->screen.flushing&&display->screen.flush_nonblocking;
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	return value;
 }
 
 /*

@@ -221,6 +221,9 @@ extern int display_mode_get(device*dev,size_t index,display_mode*mode);
 extern int display_mode_current(device*dev,size_t*index,display_mode*mode);
 extern int display_mode_set(device*dev,size_t index);
 extern int display_refresh(device*dev);
+/* Requests a refresh that may return EAGAIN instead of waiting for a frame. */
+extern int display_try_refresh(device*dev);
+extern bool display_flush_is_nonblocking(device*dev);
 extern int display_refresh_area(device*dev,const area*dirty);
 /* Keep overlays such as the cursor off the screen while a boot splash draws it, then show them from the next present. */
 extern int display_hold_overlays(device *dev, bool held);

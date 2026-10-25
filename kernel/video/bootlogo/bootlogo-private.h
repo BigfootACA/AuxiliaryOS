@@ -58,6 +58,15 @@ extern void bootlogo_compose(
 	uint32_t*pixels,size_t stride,int64_t left,int64_t top,uint32_t width,uint32_t height,
 	const bootlogo_art*arts,size_t count,uint32_t background
 );
+extern void bootlogo_compose_c(
+	uint32_t*pixels,size_t stride,int64_t left,int64_t top,uint32_t width,uint32_t height,
+	const bootlogo_art*arts,size_t count,uint32_t background
+);
+/* One coloured mask in BGRA8888 with coverage in alpha, for hardware blending. */
+extern int bootlogo_render_mask(
+	void*pixels,size_t stride,int64_t left,int64_t top,uint32_t width,uint32_t height,
+	const bootlogo_art*art,size_t index
+);
 /* sin of angle as 2.14 fixed point. */
 extern int32_t bootlogo_sine(uint32_t angle);
 

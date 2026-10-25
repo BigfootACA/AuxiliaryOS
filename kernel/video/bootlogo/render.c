@@ -11,6 +11,10 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/video/color.h>
+#include<kernel/video/pixel-ops.h>
+#include<kernel/interaction/display/gfx2d.h>
+#include<kernel/task/task.h>
 
 #define BOOTLOGO_HEADER 20U
 
@@ -199,8 +203,8 @@ static uint32_t bootlogo_sample(const uint8_t*mask,int64_t width,int64_t height,
 static uint32_t bootlogo_mix(uint32_t under,uint32_t over,uint32_t alpha){
 	uint32_t out=0xFF000000U;
 	for(unsigned shift=0;shift<24;shift+=8){
-		int32_t from=(int32_t)(under>>shift&0xFFU),to=(int32_t)(over>>shift&0xFFU);
-		out|=(uint32_t)(from+((to-from)*(int32_t)alpha+127)/255)<<shift;
+		uint32_t from=under>>shift&0xFFU,to=over>>shift&0xFFU;
+		out|=((from*(255-alpha)+to*alpha+127)/255)<<shift;
 	}
 	return out;
 }
@@ -242,6 +246,53 @@ void bootlogo_compose(
 	uint32_t*pixels,size_t stride,int64_t left,int64_t top,uint32_t width,uint32_t height,
 	const bootlogo_art*arts,size_t count,uint32_t background
 ){
+	uint32_t*scratch=NULL;
+	if(!pixels||(count&&!arts))return;
+	if(count>4)count=4;
+	if(width<=(size_t)-1/4U)scratch=malloc((size_t)width*4U);
+	if(!scratch){
+		bootlogo_compose_c(pixels,stride,left,top,width,height,arts,count,background);
+		return;
+	}
+	for(uint32_t y=0;y<height;y++){
+		uint32_t*line=pixels+(size_t)y*stride;
+		gfx_bo dest={.cpu=line,.size=(size_t)width*4,.stride=(size_t)width*4,
+			.width=width,.height=1,.format=FORMAT_BGRA8888,.writable=true};
+		gfx_bo source=dest;
+		source.cpu=scratch;
+		gfx2d_op op={.dst=&dest,.cmd={.op=GFX2D_FILL,.to={0,0,width,1},.argb=background}};
+		(void)gfx2d_cpu_exec(&op);
+		for(size_t i=0;i<count;i++){
+			bootlogo_walk walk;
+			bootlogo_walk_start(&walk,&arts[i]);
+			if(!walk.visible)continue;
+			bootlogo_walk_row(&walk,left,top+y);
+			for(size_t layer=0;layer<walk.art->masks->count;layer++){
+				uint8_t*bytes=(uint8_t*)scratch;
+				uint32_t color=walk.art->masks->colors[layer];
+				for(uint32_t x=0;x<width;x++){
+					int64_t centre=((left+x)<<16)+0x8000;
+					uint32_t alpha=centre>=walk.art->pose.clip_left?
+						bootlogo_sample(walk.art->masks->coverage[layer],walk.art->masks->width,
+						walk.art->masks->height,walk.u,walk.v)*walk.art->pose.alpha>>8:0;
+					memcpy(bytes+x*4,&color,4);
+					bytes[x*4+3]=alpha;
+					walk.u+=walk.ux,walk.v+=walk.vx;
+				}
+				op=(gfx2d_op){.src=&source,.dst=&dest,.cmd={.op=GFX2D_BLEND,
+					.from={0,0,width,1},.to={0,0,width,1},.alpha=255}};
+				(void)gfx2d_cpu_exec(&op);
+				bootlogo_walk_row(&walk,left,top+y);
+			}
+		}
+	}
+	free(scratch);
+}
+
+void bootlogo_compose_c(
+	uint32_t*pixels,size_t stride,int64_t left,int64_t top,uint32_t width,uint32_t height,
+	const bootlogo_art*arts,size_t count,uint32_t background
+){
 	bootlogo_walk walks[4];
 	if(!pixels||(count&&!arts))return;
 	if(count>4)count=4;
@@ -267,6 +318,40 @@ void bootlogo_compose(
 			line[x]=out;
 		}
 	}
+}
+
+int bootlogo_render_mask(
+	void*pixels,size_t stride,int64_t left,int64_t top,uint32_t width,uint32_t height,
+	const bootlogo_art*art,size_t index
+){
+	bootlogo_walk walk;
+	const bootlogo_masks*masks;
+	uint8_t color[4];
+	if(!pixels||!art||!(masks=art->masks)||index>=masks->count||stride<(size_t)width*4U)RET(EINVAL);
+	CHKRET(color_gen_pixel(FORMAT_BGRA8888,color_gen_argb(
+		masks->colors[index]>>24,masks->colors[index]>>16,masks->colors[index]>>8,masks->colors[index]
+	),color));
+	bootlogo_walk_start(&walk,art);
+	for(uint32_t y=0;y<height;y++){
+		uint8_t*row=(uint8_t*)pixels+(size_t)y*stride;
+
+		if(!(y&3U))task_yield_if_safe();
+		pixel_fill32(row,0,width);
+		if(!walk.visible)continue;
+		bootlogo_walk_row(&walk,left,top+y);
+		for(uint32_t x=0;x<width;x++){
+			int64_t centre=((left+x)<<16)+0x8000;
+			uint32_t coverage=centre>=art->pose.clip_left?
+				bootlogo_sample(masks->coverage[index],masks->width,masks->height,walk.u,walk.v):0;
+			if(coverage){
+				uint8_t*pixel=row+x*4;
+				memcpy(pixel,color,4);
+				pixel[3]=(uint32_t)coverage*art->pose.alpha>>8;
+			}
+			walk.u+=walk.ux,walk.v+=walk.vx;
+		}
+	}
+	RET(0);
 }
 
 int bootlogo_render(uint32_t*pixels,uint32_t side,size_t stride,uint32_t background){

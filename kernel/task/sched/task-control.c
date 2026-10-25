@@ -396,6 +396,14 @@ void task_yield(void){
 	schedule();
 }
 
+void task_yield_if_safe(void){
+	cpu*c;
+
+	if(!sched_is_enabled())return;
+	c=cpu_get_current();
+	if(c&&task_current()&&!c->atomic_depth&&!c->irq_frame&&irq_enabled())task_yield();
+}
+
 void task_block(task_state state){
 	task*t;
 	if(unlikely(!(t=task_current())))return;

@@ -734,7 +734,9 @@ static int display_pipeline_compose(device*dev,const display_layer_view*layers,s
 	int r;
 	(void)dirty;
 	if(unlikely(!output))RET(ENODEV);
-	CHKRET(mutex_lock(&output->commit_lock));
+	r=display_flush_is_nonblocking(dev)?mutex_trylock(&output->commit_lock):
+		mutex_lock(&output->commit_lock);
+	if(r)return r==EBUSY?EAGAIN:r;
 	if (output->stop_error) {
 		r = output->stop_error;
 		goto out;
@@ -759,6 +761,7 @@ static int display_pipeline_compose(device*dev,const display_layer_view*layers,s
 fallback:
 	if(r==ENOTSUP||r==EBUSY)
 		r=display_compose_prefix(output,mode,layers,layer_count,&software);
+	if(r==EAGAIN)goto out;
 	composed=r==0;
 	if(output->hardware_composed!=composed)output->generation++;
 	output->hardware_composed=composed;
@@ -783,7 +786,9 @@ static int display_pipeline_flush(device*dev,const area*dirty){
 	int r;
 	(void)dirty;
 	if(unlikely(!output))RET(ENODEV);
-	CHKRET(mutex_lock(&output->commit_lock));
+	r=display_flush_is_nonblocking(dev)?mutex_trylock(&output->commit_lock):
+		mutex_lock(&output->commit_lock);
+	if(r)return r==EBUSY?EAGAIN:r;
 	if (output->stop_error) {
 		r = output->stop_error;
 		goto out;
@@ -816,7 +821,9 @@ static int display_pipeline_flush(device*dev,const area*dirty){
 		r=output->plane->ops->commit(output->plane,output->crtc,mode,&view,1);
 		if(r)goto out;
 	}
-	dma_sync_single_for_device(dev,output->scanout_dma,output->scanout_size,DMA_TO_DEVICE);
+	if(!output->plane->ops->syncs_scanout)
+		dma_sync_single_for_device(dev,output->scanout_dma,
+			output->scanout_size,DMA_TO_DEVICE);
 	if(output->crtc->ops&&output->crtc->ops->atomic_flush)
 		r=output->crtc->ops->atomic_flush(output->crtc);
 	else r=0;

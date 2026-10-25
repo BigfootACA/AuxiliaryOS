@@ -76,6 +76,8 @@ extern int task_continue(task*t);
 extern void task_stop_current(int sig);
 extern int task_wake(task*t);
 extern void task_yield(void);
+/* A cooperative point outside IRQ, spinlock and kernel SIMD contexts. */
+extern void task_yield_if_safe(void);
 extern void task_block(task_state state);
 extern void task_msleep(uint64_t ms);
 extern int task_msleep_interruptible(uint64_t ms);
