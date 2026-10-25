@@ -267,6 +267,8 @@ typedef struct qcom_gcc_binding{
 	unsigned num_input_names;
 	const uint16_t*reset_ids;
 	unsigned num_reset_ids;
+	const uint16_t*clock_ids;
+	unsigned num_clock_ids;
 }qcom_gcc_binding;
 
 #define QCOM_GDSC_OBSERVE_MAX_REGS 8U
@@ -300,6 +302,7 @@ extern const qcom_gcc_profile_group qcom_gcc_sc7280_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sc8280xp_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8250_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8750_profiles;
+extern const qcom_gcc_profile_group qcom_gcc_kaanapali_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_display_profiles;
 
 #endif

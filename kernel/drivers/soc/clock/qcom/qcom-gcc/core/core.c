@@ -55,6 +55,7 @@ static int qcom_gcc_sdm845_downstream_disp_clock_id(unsigned id,unsigned*interna
 
 clk_hw*qcom_gcc_xlate(clk_provider*provider,const uint32_t*args,unsigned count){
 	qcom_gcc_data*data;
+	const qcom_gcc_binding*binding;
 	const char*compatible;
 	bool downstream;
 	unsigned id,internal;
@@ -68,6 +69,12 @@ clk_hw*qcom_gcc_xlate(clk_provider*provider,const uint32_t*args,unsigned count){
 	);
 	id=count?args[0]:0U;
 	internal=id;
+	binding=data->binding;
+	if(binding&&binding->clock_ids){
+		if(id>=binding->num_clock_ids)return NULL;
+		internal=binding->clock_ids[id];
+		if(internal==UINT16_MAX)return NULL;
+	}
 	if(downstream&&qcom_gcc_sdm845_downstream_clock_id(id,&internal)!=0)return NULL;
 	downstream=compatible&&(
 		strcmp(compatible,"qcom,dispcc-sdm845")==0||
