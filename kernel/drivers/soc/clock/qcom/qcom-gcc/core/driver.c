@@ -205,6 +205,7 @@ static const of_match qcom_gcc_of_match[]={
 	{"qcom,gcc-sc7280",&qcom_gcc_sc7280_profiles},
 	{"qcom,gcc-sc8280xp",&qcom_gcc_sc8280xp_profiles},
 	{"qcom,gcc-sm8250",&qcom_gcc_sm8250_profiles},
+	{"qcom,sm8650-gcc",&qcom_gcc_sm8650_profiles},
 	{"qcom,sm8750-gcc",&qcom_gcc_sm8750_profiles},
 	{"qcom,sun-gcc",&qcom_gcc_sm8750_profiles},
 	{"qcom,kaanapali-gcc",&qcom_gcc_kaanapali_profiles},

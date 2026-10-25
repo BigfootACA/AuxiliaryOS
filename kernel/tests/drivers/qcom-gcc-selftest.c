@@ -281,4 +281,144 @@ kaanapali_done:
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(qcom_gcc,"qcom-gcc","Qualcomm GCC binding self test",qcom_gcc_sdm845_dispcc_selftest,SELFTEST_DEFAULT);
+static int qcom_gcc_sm8650_selftest(void){
+	const qcom_gcc_profile*profile=qcom_gcc_find_compatible_profile(&qcom_gcc_sm8650_profiles,"qcom,sm8650-gcc");
+	const qcom_gcc_profile*sm8750=qcom_gcc_find_compatible_profile(&qcom_gcc_sm8750_profiles,"qcom,sm8750-gcc");
+	qcom_gcc_bank bank={0};
+	qcom_gcc_data data={.banks=&bank,.num_banks=1};
+	device dev={0};
+	const qcom_gcc_clock_desc*desc;
+	qcom_gcc_clock clock={0};
+	uint8_t*fixture;
+	unsigned id;
+	unsigned passed=0,failed=0;
+	#define check(c,w) do{ \
+		if(c){ \
+			passed++; \
+			log_debug("pass: %s",w); \
+		}else{ \
+			failed++; \
+			log_error("FAIL: %s",w); \
+		} \
+	}while(0)
+	check(profile&&strcmp(profile->compatible,"qcom,sm8650-gcc")==0,"resolve SM8650 GCC profile");
+	check(sm8750&&strcmp(sm8750->compatible,"qcom,sm8750-gcc")==0,"resolve SM8750 GCC profile");
+	fixture=zalloc(0x100000U);
+	check(fixture!=NULL,"allocate a full GCC MMIO fixture");
+	if(!profile||!sm8750||!fixture)goto done;
+	bank.base=fixture;
+	bank.size=0x100000U;
+	data.profile=profile;
+	data.dev=&dev;
+	spinlock_init(&data.lock);
+	{
+		int gcc_result=qcom_gcc_validate(&data);
+		if(gcc_result)log_error("SM8650 GCC validation failed: %s",strerror(gcc_result));
+		check(gcc_result==0,"validate the production SM8650 GCC profile");
+	}
+	id=0;
+	while(id<profile->num_clocks&&(!profile->clocks[id].name||
+		strcmp(profile->clocks[id].name,"gcc_aggre_ufs_phy_axi_clk")!=0))id++;
+	check(id<profile->num_clocks&&profile->clocks[id].type==QCOM_CLK_BRANCH&&
+		(profile->clocks[id].halt_check&QCOM_BRANCH_VOTED)&&
+		profile->clocks[id].hwcg_bit<32U,
+		"decode branch halt and hardware-gate fields from the table order");
+	data.profile=sm8750;
+	check(qcom_gcc_validate(&data)==0,"validate the SM8750 profile through shared PLL code");
+	data.profile=profile;
+	id=0;
+	while(id<profile->num_clocks&&(!profile->clocks[id].name||strcmp(profile->clocks[id].name,"gcc_ufs_phy_axi_clk_src")!=0))id++;
+	check(id<profile->num_clocks,"find the SM8650 UFS AXI source");
+	if(id<profile->num_clocks){
+		static const int16_t expected[]={-1,23,27,24};
+		static const uint8_t config[]={0,1,5,6};
+		static const char*names[]={NULL,"gcc_gpll0","gcc_gpll4","gcc_gpll0_out_even"};
+		desc=&profile->clocks[id];
+		check(desc->parent_count==ARRAY_SIZE(expected),"describe four UFS AXI parents");
+		for(unsigned i=0;i<ARRAY_SIZE(expected)&&i<desc->parent_count;i++){
+			const qcom_gcc_parent_desc*parent=&profile->parents[desc->parent_start+i];
+			check(parent->internal==expected[i]&&parent->config==config[i]&&
+				(expected[i]<0||strcmp(profile->clocks[expected[i]].name,names[i])==0),
+				"name the UFS AXI parent and selector");
+		}
+		for(unsigned i=0;i<desc->rate_count;i++){
+			bool mapped=false;
+			for(unsigned p=0;p<desc->parent_count;p++)
+				if(profile->parents[desc->parent_start+p].config==profile->rates[desc->rate_start+i].source)
+					mapped=true;
+			check(mapped,"map every UFS AXI rate to a named parent selector");
+		}
+	}
+	id=0;
+	while(id<profile->num_clocks&&(!profile->clocks[id].name||strcmp(profile->clocks[id].name,"gcc_gp2_clk")!=0))id++;
+	check(id<profile->num_clocks&&profile->clocks[id].parent_count==1&&
+		profile->parents[profile->clocks[id].parent_start].internal==20&&
+		strcmp(profile->clocks[20].name,"gcc_gp2_clk_src")==0,
+		"parent GP2 branch at its own source");
+	id=0;
+	while(id<profile->num_clocks&&(!profile->clocks[id].name||strcmp(profile->clocks[id].name,"gcc_gp3_clk")!=0))id++;
+	check(id<profile->num_clocks&&profile->clocks[id].parent_count==1&&
+		profile->parents[profile->clocks[id].parent_start].internal==22&&
+		strcmp(profile->clocks[22].name,"gcc_gp3_clk_src")==0,
+		"parent GP3 branch at its own source");
+	id=0;
+	while(id<profile->num_clocks&&(!profile->clocks[id].name||strcmp(profile->clocks[id].name,"gcc_gpll0_out_even")!=0))id++;
+	check(id<profile->num_clocks,"find the GPLL0 postdivider");
+	if(id<profile->num_clocks){
+		volatile uint32_t*reg=(volatile uint32_t*)(fixture+profile->clocks[id].reg);
+		desc=&profile->clocks[id];
+		clock=(qcom_gcc_clock){.owner=&data,.desc=desc};
+		clock.hw=(clk_hw){.name=desc->name,.ops=qcom_clock_ops(desc->type),.private=&clock};
+		*reg=BIT(0)|BIT(5)|(1U<<desc->shift);
+		check(reg&&clock.hw.ops->recalc_rate(&clock.hw,76800000)==38400000,
+			"recalculate the GPLL0 postdivider from USER_CTL");
+		*reg|=BIT(7);
+		check(clock.hw.ops->set_rate(&clock.hw,38400000,76800000)==0,
+			"program the GPLL0 postdivider");
+		check((*reg&(qcom_mask(desc->width)<<desc->shift))==(1U<<desc->shift)&&
+			(*reg&BIT(0))&&(*reg&BIT(5))&&(*reg&BIT(7)),
+			"preserve unrelated GPLL0 USER_CTL bits");
+	}
+	{
+		const qcom_pll_layout*layout=qcom_pll_layout_for(QCOM_PLL_TYPE_LUCID_OLE);
+		qcom_gcc_clock_desc ole={
+			.name="lucid-ole-test",.type=QCOM_CLK_PLL,.reg=0x3000U,
+			.mask=1U,.vote_reg=0x3100U,.shift=QCOM_PLL_TYPE_LUCID_OLE,
+		};
+		volatile uint32_t*base=(volatile uint32_t*)(fixture+ole.reg);
+		check(layout&&layout->status==0x0cU&&qcom_pll_user_vote_bit(&ole)==QCOM_PLL_LUCID_VOTE_RUN,
+			"describe LUCID_OLE STATUS and vote-run bit");
+		if(layout){
+			base[layout->l/sizeof(uint32_t)]=0xffff0040U;
+			base[layout->alpha/sizeof(uint32_t)]=0;
+			base[layout->user/sizeof(uint32_t)]=QCOM_PLL_LUCID_VOTE_RUN|BIT(3);
+			base[0]=QCOM_PLL_LOCK_DET;
+			*(volatile uint32_t*)(fixture+ole.vote_reg)=BIT(1);
+			clock=(qcom_gcc_clock){.owner=&data,.desc=&ole};
+			clock.hw=(clk_hw){.name=ole.name,.ops=qcom_clock_ops(ole.type),.private=&clock};
+			check(clock.hw.ops->recalc_rate(&clock.hw,19200000)==0x40ULL*19200000ULL,
+				"mask LUCID_OLE calibration bits from L");
+			check(clock.hw.ops->enable(&clock.hw)==0&&
+				(*(volatile uint32_t*)(fixture+ole.vote_reg)&(BIT(0)|BIT(1)))==(BIT(0)|BIT(1)),
+				"enable a LUCID_OLE vote-run PLL");
+			clock.hw.ops->disable(&clock.hw);
+			check(!(*(volatile uint32_t*)(fixture+ole.vote_reg)&BIT(0))&&
+				(*(volatile uint32_t*)(fixture+ole.vote_reg)&BIT(1))&&
+				(base[layout->user/sizeof(uint32_t)]&(QCOM_PLL_LUCID_VOTE_RUN|BIT(3)))==
+				(QCOM_PLL_LUCID_VOTE_RUN|BIT(3)),"disable without corrupting LUCID_OLE controls");
+		}
+	}
+done:
+	free(fixture);
+	log_info("=== Qualcomm SM8650 GCC self test: %u passed, %u failed ===",passed,failed);
+	#undef check
+	return failed?EIO:0;
+}
+
+static int qcom_gcc_selftest(void){
+	int dispcc=qcom_gcc_sdm845_dispcc_selftest();
+	int sm8650=qcom_gcc_sm8650_selftest();
+	return dispcc?dispcc:sm8650;
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_gcc,"qcom-gcc","Qualcomm GCC binding self test",qcom_gcc_selftest,SELFTEST_DEFAULT);

@@ -5,6 +5,7 @@ target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/q
 target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-sc7280.c.o
 target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-sc8280xp.c.o
 target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-sm8250.c.o
+target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-sm8650.c.o
 target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-sm8750.c.o
 target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-kaanapali.c.o
 target-kernel-drivers-soc-clock-qcom-qcom-gcc += $(O)/kernel/drivers/soc/clock/qcom/qcom-gcc/qcom-gcc-display.c.o
