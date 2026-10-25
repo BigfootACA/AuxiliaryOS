@@ -40,7 +40,7 @@
 #define QMP_UFS_INIT_TIMEOUT_US         10000U
 #define QMP_UFS_POLL_US                 200U
 #define QMP_UFS_MAX_CLOCKS              3U
-#define QMP_UFS_MAX_VREGS               2U
+#define QMP_UFS_MAX_VREGS               4U
 #define QMP_UFS_SYMBOL_CLOCKS           3U
 #define QMP_UFS_V3_DOWNSTREAM_LENGTH    0xddcU
 #define NUM_OVERLAY                     2
@@ -167,6 +167,8 @@ extern int qmp_ufs_find_provider_node(qcom_qmp_ufs*qmp);
 extern int qmp_ufs_parse_resources(qcom_qmp_ufs*qmp);
 extern int qmp_ufs_get_resources(qcom_qmp_ufs*qmp);
 extern void qmp_ufs_put_resources(qcom_qmp_ufs*qmp);
+extern int qmp_ufs_enable_regulators(qcom_qmp_ufs*qmp);
+extern void qmp_ufs_disable_regulators(qcom_qmp_ufs*qmp);
 extern const phy_ops qmp_ufs_phy_ops;
 
 #endif

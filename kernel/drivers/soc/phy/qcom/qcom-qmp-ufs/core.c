@@ -105,17 +105,30 @@ static int qmp_ufs_enable_clocks(qcom_qmp_ufs*qmp){
 	return 0;
 }
 
-static void qmp_ufs_disable_regulators(qcom_qmp_ufs*qmp){
+static const unsigned qmp_ufs_vreg_order[QMP_UFS_MAX_VREGS]={2,3,0,1};
+
+void qmp_ufs_disable_regulators(qcom_qmp_ufs*qmp){
+	unsigned total=QMP_UFS_MAX_VREGS;
 	if(!qmp->regulators_enabled)return;
-	for(unsigned i=qmp->num_vregs;i;i--)
-		(void)regulator_disable(qmp->vregs[i-1]);
+	while(total--){
+		unsigned index=qmp_ufs_vreg_order[total];
+		if(index>=QMP_UFS_MAX_VREGS||!qmp->vregs[index])continue;
+		(void)regulator_disable(qmp->vregs[index]);
+	}
 	qmp->regulators_enabled=false;
 }
 
-static int qmp_ufs_enable_regulators(qcom_qmp_ufs*qmp){
+int qmp_ufs_enable_regulators(qcom_qmp_ufs*qmp){
 	int r;
-	for(unsigned i=0;i<qmp->num_vregs;i++)if((r=regulator_enable(qmp->vregs[i]))!=0){
-		while(i)(void)regulator_disable(qmp->vregs[--i]);
+	for(unsigned i=0;i<ARRAY_SIZE(qmp_ufs_vreg_order);i++){
+		unsigned index=qmp_ufs_vreg_order[i];
+		if(index>=QMP_UFS_MAX_VREGS||!qmp->vregs[index])continue;
+		if((r=regulator_enable(qmp->vregs[index]))==0)continue;
+		while(i--){
+			unsigned previous=qmp_ufs_vreg_order[i];
+			if(previous<QMP_UFS_MAX_VREGS&&qmp->vregs[previous])
+				(void)regulator_disable(qmp->vregs[previous]);
+		}
 		return r;
 	}
 	qmp->regulators_enabled=true;
@@ -303,6 +316,28 @@ int qmp_ufs_parse_resources(qcom_qmp_ufs*qmp){
 /* Downstream also lists the symbol muxes the host drives; the PHY itself runs only its reference clocks. */
 static const char*const qmp_ufs_downstream_clocks[]={"ref_clk_src","ref_aux_clk","qref_clk"};
 
+static int qmp_ufs_vreg_load(qcom_qmp_ufs*qmp,regulator*reg,const char*supply,int default_load){
+	char property[64];
+	uint32_t load;
+	int length,r;
+	length=snprintf(property,sizeof(property),"%s-max-microamp",supply);
+	if(length<0||(size_t)length>=sizeof(property))return EOVERFLOW;
+	if(of_read_u32(&qmp->dev->of,property,&load))
+		load=default_load>0?(uint32_t)default_load:0;
+	if(load>INT_MAX)return EOVERFLOW;
+	if(!load)return 0;
+	r=regulator_set_load(reg,(int)load);
+	return r==ENOTSUP?0:r;
+}
+
+static int qmp_ufs_get_optional_vreg(qcom_qmp_ufs*qmp,unsigned index,const char*supply){
+	int r;
+	qmp->vregs[index]=regulator_get_optional(qmp->dev,supply);
+	if(!qmp->vregs[index])return errno==ENODEV||errno==ENOENT?0:errno?:ENODEV;
+	if((r=qmp_ufs_vreg_load(qmp,qmp->vregs[index],supply,0))!=0)return r;
+	return 0;
+}
+
 int qmp_ufs_get_resources(qcom_qmp_ufs*qmp){
 	const struct qmp_phy_cfg*cfg=qmp->cfg;
 	fdt tree=of_node_get_fdt(&qmp->dev->of);
@@ -325,28 +360,21 @@ int qmp_ufs_get_resources(qcom_qmp_ufs*qmp){
 	if(cfg->num_vregs<0||(unsigned)cfg->num_vregs>QMP_UFS_MAX_VREGS)
 		return E2BIG;
 	for(unsigned i=0;i<(unsigned)cfg->num_vregs;i++){
-		char property[64];
-		uint32_t load;
-		int length;
 		qmp->vregs[i]=regulator_get(qmp->dev,cfg->vreg_list[i].supply);
 		if(!qmp->vregs[i])return errno?:EPROBE_DEFER;
 		qmp->num_vregs++;
-		length=snprintf(property,sizeof(property),"%s-max-microamp",cfg->vreg_list[i].supply);
-		if(length<0||(size_t)length>=sizeof(property))return EOVERFLOW;
-		if(of_read_u32(&qmp->dev->of,property,&load))
-			load=cfg->vreg_list[i].init_load_uA>0?(uint32_t)cfg->vreg_list[i].init_load_uA:0;
-		if(load>INT_MAX)return EOVERFLOW;
-		if(load){
-			r=regulator_set_load(qmp->vregs[i],(int)load);
-			/* A fixed board rail is valid even without dynamic mode control. */
-			if(r&&r!=ENOTSUP)return r;
-		}
+		if((r=qmp_ufs_vreg_load(
+			qmp,qmp->vregs[i],cfg->vreg_list[i].supply,
+			cfg->vreg_list[i].init_load_uA
+		))!=0)return r;
 	}
+	if((r=qmp_ufs_get_optional_vreg(qmp,2,"vdd-phy-gdsc"))!=0)return r;
+	if((r=qmp_ufs_get_optional_vreg(qmp,3,"vdda-qref"))!=0)return r;
 	return 0;
 }
 
 void qmp_ufs_put_resources(qcom_qmp_ufs*qmp){
-	for(unsigned i=0;i<qmp->num_vregs;i++)
+	for(unsigned i=0;i<QMP_UFS_MAX_VREGS;i++)
 		regulator_put(qmp->vregs[i]),qmp->vregs[i]=NULL;
 	qmp->num_vregs=0;
 	for(unsigned i=0;i<qmp->num_clks;i++)
