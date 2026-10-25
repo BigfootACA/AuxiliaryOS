@@ -16,6 +16,8 @@
 static unsigned passed,failed,events;
 static bool up;
 extern void confd_test_values(int bus,void(*check)(bool,const char*));
+extern void confd_test_secrets(int bus,void(*check)(bool,const char*));
+extern void confd_test_secrets_restart(int bus,void(*check)(bool,const char*));
 
 static void check(bool ok,const char*name){
 	printf("confd selftest: %s: %s\n",ok?"ok":"FAIL",name);
@@ -286,8 +288,10 @@ int main(void){
 	check(shell_prefs_save(&prefs,NULL)==0&&get_string(bus,"/desktop/shell/theme","light")&&
 		access(TEST_STORE,F_OK)<0,"GUI updates memory before storage exists");
 	permissions(bus);api(bus);confd_test_values(bus,check);files(bus);large_tree();
+	confd_test_secrets(bus,check);
 	check(conf_save(bus,TEST_STORE,NULL)==0,"flush explicit persistent store");
 	stop_server(child);child=start_server(bus);
+	confd_test_secrets_restart(bus,check);
 	check(conf_get(bus,TEST_ROOT "/integer",&v)<0&&errno==ENOENT,"daemon restart remains empty until Load");
 	check(conf_load(bus,CONFD_DEFAULTS,NULL,true)==0&&conf_load(bus,TEST_STORE,NULL,false)==0&&
 		get_string(bus,"/desktop/shell/theme","light")&&get_int(bus,TEST_ROOT "/integer",INT64_MAX),

@@ -91,7 +91,7 @@ fail:
 static int document(confd_store*s,const char*text,size_t size,const char*format,bool defaults,bool include){
 	ipcbus_value*v=confd_parse(text,size,format);
 	ipcbus_writer w;
-	confd_store input={0};
+	confd_store input={.secrets=s->secrets};
 	ipcbus_view root,tree;
 	int r=-1,saved;
 	if(!v)return -1;
@@ -285,7 +285,7 @@ static int load_path(confd_store*s,const char*path,const char*format,bool defaul
 	r=!strcmp(format,"conf")?conf_text(s,text,path,defaults,include,depth,bytes):
 		document(s,text,n,format,defaults,include);
 done:
-	saved=errno;free(text);fclose(file);errno=saved;return r;
+	saved=errno;explicit_bzero(text,(size_t)st.st_size+2);free(text);fclose(file);errno=saved;return r;
 }
 
 int confd_load(confd_store*s,const char*path,const char*format,bool defaults,bool include){

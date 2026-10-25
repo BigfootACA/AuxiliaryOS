@@ -3,6 +3,8 @@
 #include"confd.h"
 #include<stdio.h>
 #include<sys/stat.h>
+#include<sys/prctl.h>
+#include<sys/resource.h>
 
 static volatile sig_atomic_t stopping;
 
@@ -16,6 +18,8 @@ int main(int argc,char**argv){
 	(void)argv;
 	if(argc!=1){fprintf(stderr,"Usage: confd\n");return 2;}
 	umask(0077);
+	struct rlimit limit={0};
+	if(setrlimit(RLIMIT_CORE,&limit)<0||prctl(PR_SET_DUMPABLE,0UL,0UL,0UL,0UL)<0)return 1;
 	if(signal(SIGTERM,confd_signal)==SIG_ERR||signal(SIGINT,confd_signal)==SIG_ERR||
 		signal(SIGPIPE,SIG_IGN)==SIG_ERR){perror("confd: signal");return 1;}
 	r=confd_run(&store,&stopping);

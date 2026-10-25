@@ -29,6 +29,7 @@ typedef struct confd_store{
 	confd_node*root;
 	uid_t uid;
 	gid_t gid;
+	struct confd_secrets*secrets;
 }confd_store;
 
 static inline int confd_result(int r){

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"confd.h"
+#include"secret.h"
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -61,7 +62,11 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 		field=ipcbus_view_get(m->value,"defaults");
 		if(field.at&&!ipcbus_view_bool(field,&defaults))return -EINVAL;
 		if(!strcmp(name,"Save")||!strcmp(name,"Flush"))return confd_save(store,path,format)<0?-errno:0;
-		if(confd_load(store,path,format,defaults,!strcmp(name,"Include"))<0)return -errno;
+		if(confd_load(store,path,format,defaults,!strcmp(name,"Include"))<0){
+			int saved=errno;
+			if(store->secrets&&store->secrets->migration_pending)changed(s,"/",false);
+			return -saved;
+		}
 		changed(s,"/",false);return 0;
 	}
 	if(!confd_path_valid(path))return -EINVAL;
@@ -115,7 +120,11 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 		if(!r)r=confd_set(store,path,ipcbus_view_root(w.buf,w.len,NULL),tree);
 		saved=errno;ipcbus_writer_fini(&w);ipcbus_value_free(v);errno=saved;
 	}
-	if(r<0)return -errno;
+	if(r<0){
+		int saved=errno;
+		if(store->secrets&&store->secrets->migration_pending)changed(s,"/",false);
+		return -saved;
+	}
 	changed(s,path,!strcmp(name,"Delete")||!strcmp(name,"Rename"));
 	return 0;
 }
@@ -127,12 +136,14 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 		"Load","Include","Save","Flush","Export","Import",
 	};
 	confd_server s={.store=store,.channel=-1};
+	confd_secrets secrets={0};
 	confd_method methods[sizeof(names)/sizeof(*names)];
 	const char*ready=getenv("ESYSMGR_STARTUP_FD");
 	int bus,r=-1,saved;
 	if((bus=ipcbus_create())<0)return -1;
 	if(ipcbus_set_policy(bus,CONF_BUS_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0||
 		(s.channel=ipcbus_create_channel(bus,CONF_BUS_PATH,"Changed"))<0)goto done;
+	if(confd_secret_register(bus,&secrets,store)<0)goto done;
 	for(size_t i=0;i<sizeof(names)/sizeof(*names);i++){
 		int h;
 		methods[i]=(confd_method){.server=&s,.name=names[i]};
@@ -155,5 +166,5 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 		if(ipcbus_poll(bus,0)<0&&errno!=EINTR){r=-1;break;}
 	}
 done:
-	saved=errno;ipcbus_destroy(bus);errno=saved;return r;
+	saved=errno;ipcbus_destroy(bus);confd_secret_fini(&secrets);store->secrets=NULL;errno=saved;return r;
 }

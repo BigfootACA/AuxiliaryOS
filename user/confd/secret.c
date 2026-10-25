@@ -1,0 +1,438 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"secret.h"
+#include<crypt.h>
+#include<crc.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/random.h>
+#include<time.h>
+
+#define SECRET_LEGACY_PIN 4
+#define SECRET_RATE_MAX 5U
+#define SECRET_FLOOD_MAX 128U
+
+typedef struct secret_entry{
+	const char*path;
+	const void*value;
+	size_t size;
+	uid_t uid;
+	gid_t gid;
+	mode_t mode;
+	int kind;
+	uid_t readers[CONF_SECRET_READERS];
+	size_t count;
+}secret_entry;
+
+typedef struct secret_data{
+	unsigned char*bytes;
+	size_t size;
+	ipcbus_view root;
+}secret_data;
+
+static bool hash_valid(const char*hash);
+
+static void wipe(void*data,size_t size){
+	if(data){explicit_bzero(data,size);free(data);}
+}
+
+void confd_secret_clear(confd_secrets*s){
+	free(s->file);free(s->key);s->file=s->key=NULL;s->error=ENOKEY;
+	if(s->rates)explicit_bzero(s->rates,sizeof(*s->rates)*CONFD_SECRET_RATES);
+	s->flood_window=s->flood_attempts=0;
+}
+
+void confd_secret_fini(confd_secrets*s){
+	confd_secret_clear(s);
+	free(s->rates);s->rates=NULL;
+}
+
+static const char*text(ipcbus_view value,const char*key){
+	size_t n;
+	const char*p=ipcbus_view_string(ipcbus_view_get(value,key),&n);
+	return p&&!memchr(p,0,n)?p:NULL;
+}
+
+static bool number(ipcbus_view value,const char*key,uint32_t*out){
+	int64_t n;
+	if(!ipcbus_view_int(ipcbus_view_get(value,key),&n)||n<0||n>UINT32_MAX)return false;
+	*out=n;return true;
+}
+
+static bool entry(ipcbus_view v,secret_entry*e){
+	uint32_t kind,mode;
+	ipcbus_view readers=ipcbus_view_get(v,"readers");
+	*e=(secret_entry){.path=text(v,"path")};
+	if(!e->path||!confd_path_valid(e->path)||!strcmp(e->path,"/")||
+		!number(v,"uid",&e->uid)||!number(v,"gid",&e->gid)||
+		!number(v,"mode",&mode)||mode&~0666U||!number(v,"kind",&kind)||
+		(kind!=CONF_SECRET_OPAQUE&&kind!=CONF_SECRET_HASH&&kind!=SECRET_LEGACY_PIN)||
+		ipcbus_view_type(readers)!=IPCBUS_TYPE_ARRAY||
+		(e->count=ipcbus_view_count(readers))>CONF_SECRET_READERS||
+		!(e->value=ipcbus_view_blob(ipcbus_view_get(v,"value"),&e->size))||e->size>CONF_SECRET_MAX)return false;
+	e->kind=kind;e->mode=mode;
+	if(kind!=CONF_SECRET_OPAQUE){
+		char hash[128]={0};
+		if(e->size>=sizeof(hash)||memchr(e->value,0,e->size))return false;
+		memcpy(hash,e->value,e->size);
+		bool valid=kind==CONF_SECRET_HASH?hash_valid(hash):e->size==8&&strspn(hash,"0123456789abcdef")==8;
+		explicit_bzero(hash,sizeof(hash));
+		if(!valid)return false;
+	}
+	for(size_t i=0;i<e->count;i++){
+		int64_t id;
+		if(!ipcbus_view_int(ipcbus_view_at(readers,i),&id)||id<0||id>UINT32_MAX)return false;
+		e->readers[i]=id;
+	}
+	return true;
+}
+
+static void write_entry(ipcbus_writer*w,const secret_entry*e){
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"path");ipcbus_write_string(w,e->path);
+	ipcbus_write_key(w,"uid");ipcbus_write_int(w,e->uid);
+	ipcbus_write_key(w,"gid");ipcbus_write_int(w,e->gid);
+	ipcbus_write_key(w,"mode");ipcbus_write_int(w,e->mode);
+	ipcbus_write_key(w,"kind");ipcbus_write_int(w,e->kind);
+	ipcbus_write_key(w,"readers");ipcbus_write_array_begin(w);
+	for(size_t i=0;i<e->count;i++)ipcbus_write_int(w,e->readers[i]);
+	ipcbus_write_array_end(w);
+	ipcbus_write_key(w,"value");ipcbus_write_blob(w,e->value,e->size);
+	ipcbus_write_map_end(w);
+}
+
+static bool allowed(const secret_entry*e,const ipcbus_message*m,unsigned access){
+	unsigned shift=m->uid==e->uid?6:m->gid==e->gid?3:0;
+	if(!m->uid||((e->mode>>shift)&access)==access)return true;
+	if(access==4)for(size_t i=0;i<e->count;i++)if(e->readers[i]==m->uid)return true;
+	return false;
+}
+
+static int load(confd_secrets*s,secret_data*d){
+	unsigned char key[32];
+	void*file=NULL;
+	size_t size=0;
+	int r=-1,saved;
+	*d=(secret_data){0};
+	if(!s->file){errno=s->error?:ENOKEY;return -1;}
+	if(confd_secret_key(s->key,key,false)<0||confd_secret_read(s->file,&file,&size)<0)goto done;
+	if(size<48||memcmp(file,"ACSECR1",8)){errno=EBADMSG;goto done;}
+	unsigned char*h=file;
+	uint32_t n=(uint32_t)h[8]|(uint32_t)h[9]<<8|(uint32_t)h[10]<<16|(uint32_t)h[11]<<24;
+	if(n>SECRET_MAX_STORE||size!=48U+n){errno=EBADMSG;goto done;}
+	if(!(d->bytes=malloc(n?:1)))goto done;
+	d->size=n;
+	if(confd_secret_crypt(false,key,h,h+32,n+16,d->bytes)<0)goto done;
+	if(ipcbus_value_check(d->bytes,n,NULL)){errno=EBADMSG;goto done;}
+	d->root=ipcbus_view_root(d->bytes,n,NULL);
+	if(ipcbus_view_type(d->root)!=IPCBUS_TYPE_ARRAY){errno=EBADMSG;goto done;}
+	for(size_t i=0;i<ipcbus_view_count(d->root);i++){
+		secret_entry e,previous;
+		if(!entry(ipcbus_view_at(d->root,i),&e)){errno=EBADMSG;goto done;}
+		for(size_t j=0;j<i;j++){
+			entry(ipcbus_view_at(d->root,j),&previous);
+			if(!strcmp(e.path,previous.path)){errno=EBADMSG;goto done;}
+		}
+	}
+	r=0;
+done:
+	saved=errno;explicit_bzero(key,sizeof(key));wipe(file,size);
+	if(r<0){wipe(d->bytes,d->size);*d=(secret_data){0};s->error=saved;}
+	else s->error=0;
+	errno=saved;return r;
+}
+
+static int save(confd_secrets*s,const void*data,size_t size,bool create){
+	unsigned char key[32],*file=NULL;
+	int r=-1,saved;
+	if(size>SECRET_MAX_STORE){errno=E2BIG;return -1;}
+	if(!(file=calloc(1,size+48)))return -1;
+	memcpy(file,"ACSECR1",8);
+	for(unsigned i=0;i<4;i++)file[8+i]=size>>(i*8);
+	if(confd_secret_key(s->key,key,false)<0||getentropy(file+12,12)<0||
+		confd_secret_crypt(true,key,file,data,size,file+32)<0)goto done;
+	r=confd_secret_write(s->file,file,size+48,create);
+done:
+	saved=errno;explicit_bzero(key,sizeof(key));wipe(file,size+48);
+	s->error=r<0?saved:0;errno=saved;return r;
+}
+
+static int replace(confd_secrets*s,secret_data*d,const char*path,const secret_entry*e){
+	ipcbus_writer w;
+	void*buffer=malloc(SECRET_MAX_STORE);
+	int r=-1,saved;
+	if(!buffer)return -1;
+	ipcbus_writer_init(&w,buffer,SECRET_MAX_STORE);ipcbus_write_array_begin(&w);
+	for(size_t i=0;i<ipcbus_view_count(d->root);i++){
+		ipcbus_view v=ipcbus_view_at(d->root,i);
+		if(strcmp(text(v,"path"),path))ipcbus_write_view(&w,v);
+	}
+	if(e)write_entry(&w,e);
+	ipcbus_write_array_end(&w);
+	if(w.error)errno=w.error;
+	else r=save(s,w.buf,w.len,false);
+	saved=errno;ipcbus_writer_fini(&w);wipe(buffer,SECRET_MAX_STORE);errno=saved;return r;
+}
+
+int confd_secret_migrate(confd_store*store,confd_store*next){
+	confd_store root=*next;
+	confd_node*n;
+	secret_data d={0};
+	const char*hash;
+	size_t size;
+	int r=-1,saved;
+	root.uid=0;
+	n=confd_lookup(&root,"/desktop/shell/lock_pin_hash",0);
+	if(!n||!n->value)return 0;
+	hash=ipcbus_value_as_string(n->value,&size);
+	if(!hash||!size||!strcmp(hash,"stored"))return 0;
+	if(size!=8||strspn(hash,"0123456789abcdef")!=8){errno=EINVAL;return -1;}
+	if(!store->secrets){errno=ENOKEY;return -1;}
+	store->secrets->migration_pending=true;
+	if(load(store->secrets,&d)<0)goto done;
+	secret_entry e={.path="/desktop/lock-pin",.kind=SECRET_LEGACY_PIN,.mode=0600,.value=hash,.size=size};
+	bool found=false;
+	for(size_t i=0;i<ipcbus_view_count(d.root);i++)if(!strcmp(text(ipcbus_view_at(d.root,i),"path"),e.path))found=true;
+	ipcbus_value*marker=ipcbus_value_string("stored");
+	if(!marker)goto done;
+	if(!found&&replace(store->secrets,&d,e.path,&e)<0){ipcbus_value_free(marker);goto done;}
+	ipcbus_value_free(n->value);n->value=marker;store->secrets->migration_pending=false;r=0;
+done:
+	saved=errno;wipe(d.bytes,d.size);errno=saved;return r;
+}
+
+static int open_store(confd_secrets*s,const ipcbus_message*m,bool create){
+	const char*path=text(m->value,"path"),*key=text(m->value,"key");
+	secret_data d={0};
+	unsigned char bytes[32],probe[24],header[32]={0};
+	uint64_t empty[2];
+	ipcbus_writer w;
+	int r=-1,saved;
+	if(m->uid){errno=EACCES;return -1;}
+	confd_secret_clear(s);
+	if(!path||!key||!strcmp(path,key)){errno=EINVAL;goto done;}
+	if(!(s->file=strdup(path))||!(s->key=strdup(key)))goto done;
+	if(!create){r=load(s,&d);goto done;}
+	/* Probe before provisioning a key on systems without AF_ALG. */
+	if(getentropy(bytes,32)<0||confd_secret_crypt(true,bytes,header,NULL,0,probe)<0)goto done;
+	void*existing=NULL;
+	size_t size;
+	if(confd_secret_read(path,&existing,&size)==0){wipe(existing,size);errno=EEXIST;goto done;}
+	if(errno!=ENOENT)goto done;
+	if(confd_secret_key(key,bytes,true)<0)goto done;
+	ipcbus_writer_init(&w,empty,sizeof(empty));ipcbus_write_array_begin(&w);ipcbus_write_array_end(&w);
+	r=save(s,w.buf,w.len,true);ipcbus_writer_fini(&w);
+done:
+	saved=errno;wipe(d.bytes,d.size);explicit_bzero(bytes,sizeof(bytes));explicit_bzero(probe,sizeof(probe));
+	if(r<0){confd_secret_clear(s);s->error=saved;}
+	errno=saved;return r;
+}
+
+static bool hash_valid(const char*hash){
+	const char*p=hash,*end;
+	if(strncmp(p,"$6$",3))return false;
+	p+=3;
+	if(!strncmp(p,"rounds=",7)){
+		char*tail;
+		unsigned long rounds=strtoul(p+7,&tail,10);
+		if(tail==p+7||*tail!='$'||rounds<1000||rounds>100000)return false;
+		p=tail+1;
+	}
+	end=strchr(p,'$');
+	if(!end||end==p||end-p>16||strlen(end+1)!=86)return false;
+	for(;*p;p++)if(*p!='$'&&!strchr("./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",*p))return false;
+	return true;
+}
+
+static int password_hash(const char*password,struct crypt_data*hash){
+	static const char digits[]="./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+	unsigned char random[16];
+	char setting[21]="$6$";
+	int r,saved;
+	if(getentropy(random,sizeof(random))<0)return -1;
+	for(unsigned i=0;i<16;i++)setting[i+3]=digits[random[i]&63];
+	setting[19]='$';setting[20]=0;
+	r=crypt_r(password,setting,hash)?0:-1;saved=errno;
+	explicit_bzero(random,sizeof(random));explicit_bzero(setting,sizeof(setting));errno=saved;return r;
+}
+
+static confd_secret_rate*rate_find(confd_secrets*s,const ipcbus_message*m,const char*path,
+	uint64_t stamp,unsigned*free_slot,unsigned*oldest
+){
+	confd_secret_rate*rate=NULL;
+	*free_slot=CONFD_SECRET_RATES;*oldest=0;
+	for(unsigned i=0;i<CONFD_SECRET_RATES;i++){
+		if(s->rates[i].window&&stamp-s->rates[i].window>=60)
+			s->rates[i]=(confd_secret_rate){0};
+		if(s->rates[i].window&&s->rates[i].uid==m->uid&&!strcmp(s->rates[i].name,path))
+			rate=&s->rates[i];
+		if(!s->rates[i].window)*free_slot=i;
+		if(s->rates[i].window<s->rates[*oldest].window)*oldest=i;
+	}
+	return rate;
+}
+
+static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,int outcome){
+	struct timespec now;
+	uint64_t seconds,stamp;
+	unsigned free_slot=CONFD_SECRET_RATES,oldest=0;
+	confd_secret_rate*rate;
+	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return -1;
+	seconds=now.tv_sec;stamp=seconds+1;
+	if(!s->flood_window||stamp-s->flood_window>=60){s->flood_window=stamp;s->flood_attempts=0;}
+	if(s->flood_attempts>=SECRET_FLOOD_MAX){errno=EAGAIN;return -1;}
+	rate=rate_find(s,m,path,stamp,&free_slot,&oldest);
+	if(outcome<0)return rate&&rate->attempts>=SECRET_RATE_MAX?(errno=EAGAIN,-1):0;
+	if(!rate){
+		if(free_slot==CONFD_SECRET_RATES)free_slot=oldest;
+		rate=&s->rates[free_slot];
+		*rate=(confd_secret_rate){.window=stamp,.uid=m->uid};
+		strlcpy(rate->name,path,sizeof(rate->name));
+	}
+	if(rate->attempts>=SECRET_RATE_MAX){errno=EAGAIN;return -1;}
+	s->flood_attempts++;
+	if(outcome)rate->attempts=0;
+	else rate->attempts++;
+	return 0;
+}
+
+static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*userdata){
+	confd_secret_method*handler=userdata;
+	confd_secrets*s=handler->store;
+	const char*method=handler->name,*path=text(m->value,"path");
+	secret_data d={0};
+	secret_entry e={0};
+	struct crypt_data hash={0};
+	char password[257]={0},stored[128]={0};
+	ipcbus_writer w;
+	void*response;
+	bool found=false,match=false;
+	int r=-1,saved;
+	(void)bus;
+	if(!method)return -EINVAL;
+	if(!strcmp(method,"Open")||!strcmp(method,"Initialize"))
+		return open_store(s,m,!strcmp(method,"Initialize"))<0?-errno:0;
+	if(!strcmp(method,"Lock")){
+		if(m->uid)return -EACCES;
+		confd_secret_clear(s);return 0;
+	}
+	if(!(response=malloc(CONF_SECRET_MAX+32)))return -ENOMEM;
+	ipcbus_writer_init(&w,response,CONF_SECRET_MAX+32);
+	if(!strcmp(method,"Status")){
+		ipcbus_write_int(&w,s->error);r=ipcbus_reply_writer(call,0,&w);goto done;
+	}
+	if(!strcmp(method,"MigrationPending")){
+		ipcbus_write_bool(&w,s->migration_pending);r=ipcbus_reply_writer(call,0,&w);goto done;
+	}
+	if(!path||!confd_path_valid(path)||(!strcmp(path,"/")&&strcmp(method,"List"))){errno=EINVAL;goto done;}
+	if(!strcmp(method,"ImportPin")&&(m->uid||strcmp(path,"/desktop/lock-pin"))){errno=EACCES;goto done;}
+	if(load(s,&d)<0)goto done;
+	if(!strcmp(method,"List")){
+		ipcbus_write_map_begin(&w);
+		for(size_t i=0;i<ipcbus_view_count(d.root);i++){
+			secret_entry listed;
+			entry(ipcbus_view_at(d.root,i),&listed);
+			if(listed.kind==CONF_SECRET_OPAQUE&&confd_contains(path,listed.path)&&
+				(!m->uid||m->uid==listed.uid)&&allowed(&listed,m,4)){
+				ipcbus_write_key(&w,listed.path);ipcbus_write_int(&w,listed.kind);
+			}
+		}
+		ipcbus_write_map_end(&w);r=ipcbus_reply_writer(call,0,&w);goto done;
+	}
+	for(size_t i=0;i<ipcbus_view_count(d.root);i++){
+		entry(ipcbus_view_at(d.root,i),&e);
+		if((found=!strcmp(e.path,path)))break;
+	}
+	if(!found){
+		if(strcmp(method,"Set")&&strcmp(method,"ImportPin")){errno=ENOENT;goto done;}
+		if(m->uid){errno=EACCES;goto done;}
+		e=(secret_entry){.path=path,.mode=0600};
+	}
+	if(!strcmp(method,"ImportPin")){
+		size_t size;
+		const char*value=ipcbus_view_blob(ipcbus_view_get(m->value,"value"),&size);
+		if(!value||size!=8){errno=EINVAL;goto done;}
+		memcpy(stored,value,8);
+		if(strspn(stored,"0123456789abcdef")!=8){errno=EINVAL;goto done;}
+		if(found)r=0;
+		else{e.kind=SECRET_LEGACY_PIN;e.value=stored;e.size=8;r=replace(s,&d,path,&e);}
+	}else if(!strcmp(method,"Get")){
+		if((e.kind!=CONF_SECRET_OPAQUE&&m->uid)||!allowed(&e,m,4)){errno=EACCES;goto done;}
+		ipcbus_write_blob(&w,e.value,e.size);r=ipcbus_reply_writer(call,0,&w);
+	}else if(!strcmp(method,"Verify")){
+		size_t size;
+		const void*candidate=ipcbus_view_blob(ipcbus_view_get(m->value,"value"),&size);
+		if(e.kind==CONF_SECRET_OPAQUE||!allowed(&e,m,4)){errno=EACCES;goto done;}
+		if(!candidate||size>256||memchr(candidate,0,size)||e.size>=sizeof(stored)){errno=EINVAL;goto done;}
+		if(rate(s,m,path,-1)<0)goto done;
+		memcpy(password,candidate,size);memcpy(stored,e.value,e.size);
+		if(e.kind==SECRET_LEGACY_PIN)snprintf(hash.output,sizeof(hash.output),"%08x",crc32(password,size));
+		else if(!hash_valid(stored)||!crypt_r(password,stored,&hash))goto done;
+		unsigned difference=0;
+		for(size_t i=0;i<sizeof(stored);i++)difference|=(unsigned char)stored[i]^(unsigned char)hash.output[i];
+		match=!difference;
+		if(rate(s,m,path,match?1:0)<0)goto done;
+		if(match&&e.kind==SECRET_LEGACY_PIN){
+			if(password_hash(password,&hash)<0)goto done;
+			e.kind=CONF_SECRET_HASH;e.value=hash.output;e.size=strlen(hash.output);
+			if(replace(s,&d,path,&e)<0)goto done;
+		}
+		ipcbus_write_bool(&w,match);r=ipcbus_reply_writer(call,0,&w);
+	}else if(!strcmp(method,"SetAccess")){
+		uint32_t uid,gid,mode;
+		ipcbus_view readers=ipcbus_view_get(m->value,"readers");
+		if(m->uid&&m->uid!=e.uid){errno=EACCES;goto done;}
+		if(!number(m->value,"uid",&uid)||!number(m->value,"gid",&gid)||!number(m->value,"mode",&mode)||
+			mode&~0666U||ipcbus_view_type(readers)!=IPCBUS_TYPE_ARRAY||
+			ipcbus_view_count(readers)>CONF_SECRET_READERS){errno=EINVAL;goto done;}
+		if(m->uid&&(uid!=e.uid||(gid!=e.gid&&gid!=m->gid))){errno=EACCES;goto done;}
+		e.uid=uid;e.gid=gid;e.mode=mode;e.count=ipcbus_view_count(readers);
+		for(size_t i=0;i<e.count;i++){
+			int64_t id;
+			if(!ipcbus_view_int(ipcbus_view_at(readers,i),&id)||id<0||id>UINT32_MAX){errno=EINVAL;goto done;}
+			e.readers[i]=id;
+		}
+		r=replace(s,&d,path,&e);
+	}else{
+		if(!allowed(&e,m,2)){errno=EACCES;goto done;}
+		if(!strcmp(method,"Delete"))r=replace(s,&d,path,NULL);
+		else if(!strcmp(method,"Set")){
+			uint32_t kind;
+			if(!number(m->value,"kind",&kind)||(kind!=CONF_SECRET_OPAQUE&&kind!=CONF_SECRET_HASH&&kind!=CONF_SECRET_PASSWORD)||
+				!(e.value=ipcbus_view_blob(ipcbus_view_get(m->value,"value"),&e.size))||e.size>CONF_SECRET_MAX){errno=EINVAL;goto done;}
+			if(kind!=CONF_SECRET_OPAQUE){
+				if(e.size>(kind==CONF_SECRET_HASH?127:256)||memchr(e.value,0,e.size)){errno=EINVAL;goto done;}
+				memcpy(kind==CONF_SECRET_HASH?stored:password,e.value,e.size);
+				if(kind==CONF_SECRET_HASH&&!hash_valid(stored)){errno=EINVAL;goto done;}
+				if(kind==CONF_SECRET_PASSWORD){
+					if(password_hash(password,&hash)<0)goto done;
+					e.value=hash.output;e.size=strlen(hash.output);
+				}
+				kind=CONF_SECRET_HASH;
+			}
+			e.kind=kind;r=replace(s,&d,path,&e);
+		}else errno=EOPNOTSUPP;
+	}
+done:
+	saved=errno;wipe(d.bytes,d.size);explicit_bzero(&hash,sizeof(hash));
+	explicit_bzero(password,sizeof(password));explicit_bzero(stored,sizeof(stored));
+	ipcbus_writer_fini(&w);wipe(response,CONF_SECRET_MAX+32);
+	return r<0?-(saved?:EIO):0;
+}
+
+int confd_secret_register(int bus,confd_secrets*s,confd_store*store){
+	static const char*const methods[]={"Open","Initialize","Lock","Status","MigrationPending",
+		"Set","Get","List","Delete","SetAccess","Verify","ImportPin"};
+	s->error=ENOKEY;
+	if(!(s->rates=calloc(CONFD_SECRET_RATES,sizeof(*s->rates))))return -1;
+	if(ipcbus_set_policy(bus,CONF_SECRET_BUS_PATH,0,-1)<0)goto fail;
+	for(size_t i=0;i<sizeof(methods)/sizeof(*methods);i++){
+		s->methods[i]=(confd_secret_method){.store=s,.name=methods[i]};
+		if(ipcbus_create_method_ex(bus,CONF_SECRET_BUS_PATH,methods[i],IPCBUS_REG_SECRET,dispatch,&s->methods[i])<0)goto fail;
+	}
+	store->secrets=s;
+	return 0;
+fail:
+	confd_secret_fini(s);return -1;
+}

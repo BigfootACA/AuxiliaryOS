@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"confd.h"
+#include"secret.h"
 #include<stdlib.h>
 #include<string.h>
 
@@ -147,7 +148,7 @@ fail:
 }
 
 int confd_clone(const confd_store*s,confd_store*next){
-	*next=(confd_store){.uid=s->uid,.gid=s->gid};
+	*next=(confd_store){.uid=s->uid,.gid=s->gid,.secrets=s->secrets};
 	if(s->root)return (next->root=clone_node(s->root))?0:-1;
 	if(!(next->root=confd_node_new("",true)))return -1;
 	next->root->mode=0755;
@@ -187,6 +188,7 @@ static int check_node(confd_node*n,size_t*bytes,unsigned depth,size_t pathlen){
 int confd_commit(confd_store*s,confd_store*next){
 	size_t bytes=0;
 	if(check_node(next->root,&bytes,0,0)<0)return -1;
+	if(confd_secret_migrate(s,next)<0)return -1;
 	confd_clear(s);s->root=next->root;next->root=NULL;
 	return 0;
 }

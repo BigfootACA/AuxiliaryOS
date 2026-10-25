@@ -1,0 +1,219 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../secret.h"
+#include<crypt.h>
+#include<gui/shell-prefs.h>
+#include<fcntl.h>
+#include<pthread.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<sys/prctl.h>
+#include<sys/wait.h>
+#include<unistd.h>
+
+#define SECRET_DIR "/tmp/confd-secret-test"
+#define SECRET_FILE SECRET_DIR "/store"
+#define SECRET_KEY SECRET_DIR "/key"
+#define SECRET_PATH "/wifi/test/psk"
+
+static const char canary[]="confd-secret-canary-7aBz93";
+static const char password[]="confd-password-canary-42";
+static bool available;
+static unsigned notices,monitored;
+
+static bool get(int bus,const char*path,const char*wanted){
+	conf_secret_buffer buffer={0};
+	bool ok=conf_secret_get(bus,path,&buffer)==0&&buffer.size==strlen(wanted)&&!memcmp(buffer.data,wanted,buffer.size);
+	conf_secret_free(&buffer);return ok&&!buffer.data&&!buffer.size;
+}
+
+static bool dump_denied(const char*path,off_t address){
+	uint64_t memory=0;
+	int fd=open(path,O_RDONLY),r,saved;
+	if(fd<0)return errno==EACCES;
+	if(address&&lseek(fd,address,SEEK_SET)<0){close(fd);return false;}
+	r=read(fd,&memory,sizeof(memory));saved=errno;close(fd);
+	return r<0&&saved==EACCES;
+}
+
+typedef struct dump_test{
+	int input;
+	bool ok;
+}dump_test;
+
+static void*fork_dump_test(void*userdata){
+	dump_test*t=userdata;
+	char go;
+	int status=0;
+	pid_t child;
+	if(read(t->input,&go,1)!=1)return NULL;
+	child=fork();
+	if(!child){
+		uint64_t memory=0;
+		_exit(prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL)==0&&
+			dump_denied("/proc/self/mem",(off_t)(uintptr_t)&memory)?0:1);
+	}
+	t->ok=child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
+	return NULL;
+}
+
+static bool fork_dump_inherited(int bus){
+	int fds[2],error;
+	pthread_t worker;
+	dump_test t={0};
+	if(pipe(fds)<0)return false;
+	t.input=fds[0];
+	int r=prctl(PR_SET_DUMPABLE,1UL,0UL,0UL,0UL)<0?-1:pthread_create(&worker,NULL,fork_dump_test,&t);
+	bool protected=conf_secret_status(bus,&error)==0;
+	if(!r)(void)write(fds[1],"x",1);
+	close(fds[1]);
+	if(!r)pthread_join(worker,NULL);
+	close(fds[0]);return !r&&protected&&t.ok;
+}
+
+static void event(int bus,int handle,const ipcbus_message*m,void*userdata){
+	(void)bus,(void)handle,(void)userdata;
+	if(m->type==IPCBUS_MSG_EVENT)notices++;
+}
+
+static void monitor(int bus,int handle,const ipcbus_message*m,void*userdata){
+	(void)bus,(void)handle,(void)userdata;
+	if(m->type==IPCBUS_MSG_CALL||m->type==IPCBUS_MSG_REPLY)monitored++;
+}
+
+static bool peer(uid_t uid,gid_t gid,unsigned test){
+	pid_t child=fork();
+	int status=0;
+	if(!child){
+		conf_secret_buffer buffer={0};
+		bool match;
+		int bus;
+		if(setgid(gid)<0||setuid(uid)<0||(bus=ipcbus_create())<0)_exit(1);
+		if(test==0){
+			if(!get(bus,"/test/owned",canary))_exit(2);
+			if(conf_secret_set(bus,"/test/owned",CONF_SECRET_OPAQUE,canary,strlen(canary))<0)_exit(3);
+		}else if(test==1){
+			if(!get(bus,"/test/group",canary))_exit(4);
+		}else if(test==2){
+			if(!get(bus,SECRET_PATH,canary))_exit(5);
+			if(conf_secret_get(bus,"/users/test/password",&buffer)>=0||errno!=EACCES)_exit(6);
+			if(conf_secret_verify(bus,"/users/test/password",password,&match)<0||!match)_exit(7);
+		}else{
+			if(conf_secret_get(bus,SECRET_PATH,&buffer)>=0||errno!=EACCES)_exit(8);
+		}
+		if(conf_secret_set(bus,SECRET_PATH,CONF_SECRET_OPAQUE,"x",1)>=0||errno!=EACCES)_exit(9);
+		if(conf_secret_open(bus,SECRET_FILE,SECRET_KEY,false)>=0||errno!=EACCES)_exit(10);
+		if(conf_secret_access(bus,SECRET_PATH,uid,gid,0666,NULL,0)>=0||errno!=EACCES)_exit(11);
+		ipcbus_destroy(bus);_exit(0);
+	}
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
+void confd_test_secrets(int bus,void(*check)(bool,const char*)){
+	ipcbus_value*v=NULL;
+	conf_secret_buffer buffer={0};
+	int error=0,sub=-1,mon=-1;
+	struct stat st;
+	bool match=false;
+	check(conf_secret_status(bus,&error)==0&&error==ENOKEY,"secret namespace starts explicitly locked");
+	uint64_t memory=0;
+	bool hidden=prctl(PR_GET_DUMPABLE,0UL,0UL,0UL,0UL)==0&&
+		dump_denied("/proc/self/mem",(off_t)(uintptr_t)&memory)&&dump_denied("/proc/self/regs",0);
+	check(hidden,"secret helpers prevent process memory and register dumps");
+	check(fork_dump_inherited(bus),"fork from an existing thread inherits the process dump restriction");
+	mkdir(SECRET_DIR,0700);unlink(SECRET_FILE);unlink(SECRET_KEY);
+	check(conf_secret_open(bus,SECRET_FILE,SECRET_KEY,false)<0&&errno==ENOENT&&
+		conf_secret_status(bus,&error)==0&&error==ENOENT,"missing secret key leaves an explicit failure state");
+	check(conf_secret_get(bus,SECRET_PATH,&buffer)<0&&errno==ENOENT&&!buffer.data,
+		"closed secret store never falls back to ordinary configuration");
+	sub=conf_watch(bus,event,NULL);mon=ipcbus_monitor(bus,CONF_SECRET_BUS_PATH,monitor,NULL);
+	(void)conf_secret_set(bus,SECRET_PATH,CONF_SECRET_OPAQUE,canary,strlen(canary));
+	ipcbus_poll(bus,0);
+	check(sub>=0&&mon>=0&&!notices&&!monitored,"failed secret requests leak no notifications or monitor copies");
+	if(sub>=0)ipcbus_close(sub);
+	if(mon>=0)ipcbus_close(mon);
+	available=conf_secret_open(bus,SECRET_FILE,SECRET_KEY,true)==0;
+	if(!available){
+		int reason=errno;
+		check((reason==EAFNOSUPPORT||reason==EPROTONOSUPPORT||reason==ENOENT||reason==ENOTSUP)&&
+			conf_secret_status(bus,&error)==0&&error==reason&&access(SECRET_KEY,F_OK)<0&&access(SECRET_FILE,F_OK)<0,
+			"missing AF_ALG fails closed without provisioning plaintext or a key");
+		printf("confd selftest: SKIP secret ACL, verify and persistence: AF_ALG unavailable (%d)\n",reason);
+		ipcbus_value*legacy=ipcbus_value_string("9be3e0a3");
+		shell_prefs prefs;
+		bool pending=false;
+		check(conf_set(bus,"/desktop/shell/lock_pin_hash",legacy)<0&&
+			conf_secret_migration_pending(bus,&pending)==0&&pending&&
+			shell_prefs_load(&prefs,NULL)==0&&prefs.lock_enabled&&!strcmp(prefs.lock_pin_hash,"stored"),
+			"failed credential migration keeps the desktop locked and publishes no hash");
+		ipcbus_value_free(legacy);
+		return;
+	}
+	sub=conf_watch(bus,event,NULL);mon=ipcbus_monitor(bus,CONF_SECRET_BUS_PATH,monitor,NULL);
+	check(sub>=0&&mon>=0,"observe ordinary changes and secret bus monitoring");
+	check(conf_secret_set(bus,SECRET_PATH,CONF_SECRET_OPAQUE,canary,strlen(canary))==0&&get(bus,SECRET_PATH,canary),
+		"opaque secrets round trip through the wiping client buffer");
+	check(conf_secret_set(bus,"/test/owned",CONF_SECRET_OPAQUE,canary,strlen(canary))==0&&
+		conf_secret_access(bus,"/test/owned",1001,1001,0600,NULL,0)==0&&
+		conf_secret_set(bus,"/test/group",CONF_SECRET_OPAQUE,canary,strlen(canary))==0&&
+		conf_secret_access(bus,"/test/group",0,1002,0640,NULL,0)==0,"provision owner and group ACLs");
+	uid_t reader=1003;
+	check(conf_secret_set(bus,"/users/test/password",CONF_SECRET_PASSWORD,password,strlen(password))==0&&
+		conf_secret_access(bus,SECRET_PATH,0,0,0600,&reader,1)==0&&
+		conf_secret_access(bus,"/users/test/password",0,0,0600,&reader,1)==0,"provision password and per-entry readers");
+	check(peer(1001,1001,0),"actual owner peer reads and writes its entry");
+	check(peer(1004,1002,1),"actual group peer reads its permitted entry");
+	check(peer(1003,1003,2),"named reader can read opaque and verify passwords without reading hashes");
+	check(peer(1005,1005,3),"unlisted peer cannot claim root credentials or change ACLs");
+	check(conf_get(bus,SECRET_PATH,&v)<0&&errno==ENOENT&&conf_list(bus,"/",&v)==0&&
+		!ipcbus_value_get(v,"wifi"),"ordinary Get and List cannot reach secrets");
+	ipcbus_value_free(v);v=NULL;
+	check(conf_export(bus,"/","json",&v)==0&&!strstr(ipcbus_value_as_string(v,NULL),canary)&&
+		!strstr(ipcbus_value_as_string(v,NULL),password),"ordinary dump and export omit secret values");
+	ipcbus_value_free(v);v=NULL;
+	ipcbus_result listing={0};
+	check(ipcbus_list(bus,CONF_SECRET_BUS_PATH,&listing)==0&&
+		!memmem(listing.value.at,ipcbus_view_size(listing.value),canary,strlen(canary)),"bus Show metadata contains no secret values");
+	ipcbus_result_release(bus,&listing);
+	ipcbus_poll(bus,0);
+	check(!notices&&!monitored,"secret operations emit no ordinary notifications or monitor copies");
+	if(sub>=0)ipcbus_close(sub);
+	if(mon>=0)ipcbus_close(mon);
+	check(conf_secret_verify(bus,"/users/test/password",password,&match)==0&&match&&
+		conf_secret_verify(bus,"/users/test/password","wrong",&match)==0&&!match,"right and wrong passwords return only booleans");
+	for(unsigned i=1;i<5;i++)(void)conf_secret_verify(bus,"/users/test/password","wrong",&match);
+	check(conf_secret_verify(bus,"/users/test/password",password,&match)<0&&errno==EAGAIN&&!match,
+		"verification rate limit survives new peer connections");
+	check(stat(SECRET_FILE,&st)==0&&(st.st_mode&0777)==0600&&stat(SECRET_KEY,&st)==0&&(st.st_mode&0777)==0600,
+		"secret store and separate key have private modes");
+	void*file=NULL;
+	size_t size=0;
+	check(confd_secret_read(SECRET_FILE,&file,&size)==0&&!memmem(file,size,canary,strlen(canary))&&
+		!memmem(file,size,password,strlen(password)),"persistent file contains no plaintext test secrets");
+	if(file){
+		((unsigned char*)file)[size-1]^=1;
+		check(confd_secret_write(SECRET_FILE,file,size,false)==0&&
+			conf_secret_open(bus,SECRET_FILE,SECRET_KEY,false)<0&&errno==EBADMSG&&
+			conf_secret_get(bus,SECRET_PATH,&buffer)<0,"tampered store locks the secret namespace");
+		((unsigned char*)file)[size-1]^=1;
+		check(confd_secret_write(SECRET_FILE,file,size-1,false)==0&&
+			conf_secret_open(bus,SECRET_FILE,SECRET_KEY,false)<0&&errno==EBADMSG,"truncated store rejected");
+		check(confd_secret_write(SECRET_FILE,file,size,false)==0&&
+			conf_secret_open(bus,SECRET_FILE,SECRET_KEY,false)==0&&get(bus,SECRET_PATH,canary),"intact authenticated store can be reopened");
+		explicit_bzero(file,size);free(file);
+	}
+}
+
+void confd_test_secrets_restart(int bus,void(*check)(bool,const char*)){
+	if(available){
+		conf_secret_buffer buffer={0};
+		check(conf_secret_open(bus,SECRET_FILE,SECRET_KEY,false)==0&&get(bus,SECRET_PATH,canary),
+			"encrypted secrets and ACLs survive a daemon restart");
+		check(rename(SECRET_KEY,SECRET_KEY ".away")==0&&
+			conf_secret_get(bus,SECRET_PATH,&buffer)<0&&errno==ENOENT&&
+			rename(SECRET_KEY ".away",SECRET_KEY)==0,"removing the device key disables secret reads");
+	}
+	unlink(SECRET_FILE);unlink(SECRET_KEY);rmdir(SECRET_DIR);
+}
