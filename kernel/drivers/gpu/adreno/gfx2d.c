@@ -10,7 +10,7 @@
 #include<kernel/interaction/display/gfx2d.h>
 
 typedef struct adreno_gfx_mapping{dma_addr_t iova;void*cpu;size_t size;bool completed;}adreno_gfx_mapping;
-static struct{adreno_exec*exec;device*dev;gfx2d_engine engine;}backend;
+static struct{adreno_exec*exec;device*dev;adreno_platform*gpu;gfx2d_engine engine;}backend;
 
 static int format(color_format format,enum adreno_2d_format*out){
 	if(format==FORMAT_RGBA8888)*out=ADRENO_2D_RGBA8888;
@@ -74,38 +74,57 @@ static int build(const gfx2d_op*op,void*src,void*dst,adreno_2d_op*out){
 	*out=command;
 	return 0;
 }
-static int execute(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
-	adreno_gfx_mapping*destination=dst;
-	adreno_2d_op command;
-	int error;
-	(void)engine;
-	if((error=build(op,src,dst,&command)))return error;
-	error=adreno_exec_blit_wait(backend.exec,&command,1000U);
-	if(!error)destination->completed=true;
-	return error==EINVAL?ENOTSUP:error;
-}
 static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
-	adreno_mem commands={.size=count*128U*4U};
-	unsigned used=0;
+	adreno_mem memory[3]={{0}};
+	unsigned used=0,ends[16],buffers=0,start=0;
 	int error=ENOTSUP;
 	(void)engine;
-	if(!count||count>GFX2D_MAX_OPS||commands.size>dma_max_coherent_size(backend.dev))return ENOTSUP;
-	commands.cpu=dma_alloc_coherent(backend.dev,commands.size,&commands.iova);
-	if(!commands.cpu)return ENOTSUP;
+	if(!count||count>GFX2D_MAX_OPS)return EINVAL;
+	memory[0].size=count*512U*4U,memory[1].size=count*sizeof(struct gfx2d_cmd);
+	for(size_t i=0;i<count;i++)memory[2].size=MAX(memory[2].size,adreno_paint_temporary_size(ops[i].op));
+	for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].size){
+		if(memory[i].size>dma_max_coherent_size(backend.dev))goto out;
+		memory[i].cpu=dma_alloc_coherent(backend.dev,memory[i].size,&memory[i].iova);
+		if(!memory[i].cpu)goto out;
+	}
 	for(size_t i=0;i<count;i++){
 		adreno_2d_op command;
-		unsigned emitted;
-		if((error=build(ops[i].op,ops[i].src,ops[i].dst,&command)))goto out;
-		error=adreno_2d_emit(&command,(uint32_t*)commands.cpu+used,count*128U-used,&emitted);
+		uint32_t words[512];
+		unsigned emitted=0;
+		error=build(ops[i].op,ops[i].src,ops[i].dst,&command);
+		if(!error)error=adreno_2d_emit(&command,words,ARRAY_SIZE(words),&emitted);
+		if(error&&backend.gpu->paint_validated){
+			adreno_gfx_mapping*source=ops[i].src,*destination=ops[i].dst;
+			adreno_paint_addresses addresses={.source=source?source->iova:0,
+				.destination=destination->iova,.command=memory[1].iova+i*sizeof(struct gfx2d_cmd),
+				.temporary=memory[2].iova};
+			memcpy((uint8_t*)memory[1].cpu+i*sizeof(struct gfx2d_cmd),&ops[i].op->cmd,sizeof(struct gfx2d_cmd));
+			error=adreno_paint_emit(ops[i].op,backend.gpu->shaders.iova+
+				backend.gpu->shader_offsets[ops[i].op->cmd.op],&addresses,words,ARRAY_SIZE(words),&emitted);
+		}
 		if(error){if(error==EINVAL)error=ENOTSUP;goto out;}
+		if(used-start+emitted>0xfffffU){
+			if(buffers==ARRAY_SIZE(ends)-1U){error=E2BIG;goto out;}
+			ends[buffers++]=used,start=used;
+		}
+		memcpy((uint32_t*)memory[0].cpu+used,words,emitted*4U);
 		used+=emitted;
 	}
-	error=adreno_exec_indirect_wait(backend.exec,&commands,used,1000U);
+	ends[buffers++]=used;
+	error=adreno_exec_indirects_wait(backend.exec,&memory[0],ends,buffers,5000U);
+	if(error)dev_err(backend.dev,"Adreno gfx2d batch %zu ops, %u words: %s",count,used,strerror(error));
 	if(!error)for(size_t i=0;i<count;i++)((adreno_gfx_mapping*)ops[i].dst)->completed=true;
 out:
 	if(__atomic_load_n(&backend.exec->irq_error,__ATOMIC_ACQUIRE)&&backend.exec->power_on)return error?:EIO;
-	int cleanup=dma_free_coherent_checked(backend.dev,commands.size,commands.cpu,commands.iova);
-	return error?:cleanup;
+	for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].cpu){
+		int cleanup=dma_free_coherent_checked(backend.dev,memory[i].size,memory[i].cpu,memory[i].iova);
+		if(!error)error=cleanup;
+	}
+	return error;
+}
+static int execute(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst){
+	gfx2d_binding binding={.op=op,.src=src,.dst=dst};
+	return batch(engine,&binding,1);
 }
 static const gfx2d_ops ops={.map=map,.unmap=unmap,.exec=execute,.batch=batch};
 
@@ -115,9 +134,14 @@ int adreno_gfx2d_register(adreno_exec*exec,device*dev){
 		!exec->pixel_validated||cmdline_lookup("adreno_gfx2d")<0)return ENOTSUP;
 	if(backend.exec)return EBUSY;
 	backend.exec=exec,backend.dev=dev;
+	backend.gpu=container_of(exec,adreno_platform,exec);
 	backend.engine=(gfx2d_engine){.name="adreno-2d",.ops=&ops,
 		.caps=GFX2D_CAP(GFX2D_FILL)|GFX2D_CAP(GFX2D_COPY)|GFX2D_CAP(GFX2D_SCALE)|GFX2D_CAP(GFX2D_CONVERT),
 		.formats=GFX2D_FORMAT(FORMAT_RGBA8888)|GFX2D_FORMAT(FORMAT_RGB565)};
+	if(backend.gpu->paint_validated){
+		backend.engine.caps=GFX2D_CAP_ALL;
+		backend.engine.formats|=GFX2D_FORMAT(FORMAT_BGRA8888)|GFX2D_FORMAT(FORMAT_A8);
+	}
 	error=gfx2d_engine_register(&backend.engine);
 	if(error)backend.exec=NULL,backend.dev=NULL;
 	return error;

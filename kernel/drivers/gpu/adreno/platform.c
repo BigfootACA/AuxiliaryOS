@@ -107,7 +107,9 @@ void adreno_handoff_setup(adreno_platform*gpu){
 static bool gpu_irq(unsigned irq,void*context){
 	adreno_platform*gpu=context;
 	(void)irq;
-	return adreno_exec_irq(&gpu->exec);
+	/* Fence polling can clear the status before this handler runs. */
+	(void)adreno_exec_irq(&gpu->exec);
+	return true;
 }
 static bool gmu_irq(unsigned irq,void*context){
 	adreno_platform*gpu=context;
@@ -276,10 +278,15 @@ static int hardware_selftest(void){
 		if(!error)error=adreno_exec_wait(&gpu->exec,fence,1000U);
 		if(error)dev_err(gpu->dev,"Adreno stop/start cycle %u: %s",i,strerror(error));
 	}
+	if(!error&&gpu->shaders.cpu)error=adreno_hardware_paint(gpu);
+	if(!error&&gpu->shaders.cpu)error=adreno_hardware_large_paint(gpu);
+	if(error)dev_err(gpu->dev,"Adreno comparison/cleanup: %s",strerror(error));
 	if(!error){
 		gpu->exec.pixel_validated=true;
 		if(cmdline_lookup("adreno_gfx2d")>=0){
 			error=adreno_gfx2d_register(&gpu->exec,gpu->dev);
+			if(error)dev_err(gpu->dev,"Adreno gfx2d registration: %s (state %u, pixels %u, model %u)",
+				strerror(error),gpu->exec.state,gpu->exec.pixel_validated,gpu->config.emulated);
 			#if __has_include(<kernel/interaction/display/gfx2d.h>)
 			if(!error)error=adreno_hardware_gfx2d_batch(gpu);
 			#else

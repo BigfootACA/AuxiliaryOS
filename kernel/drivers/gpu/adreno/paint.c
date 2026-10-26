@@ -1,0 +1,94 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"paint.h"
+#include"shaders/paint-0.h"
+#include"shaders/paint-1.h"
+#include"shaders/paint-2.h"
+#include"shaders/paint-3.h"
+#include"shaders/paint-4.h"
+#include"shaders/paint-6.h"
+#include"shaders/paint-7.h"
+#include"shaders/paint-8.h"
+#include"shaders/paint-10.h"
+#include"shaders/paint-11.h"
+#include"shaders/paint-12.h"
+#include"shaders/paint-13.h"
+#include"shaders/paint-14.h"
+
+static const adreno_shader*const programs[GFX2D_OP_COUNT]={
+	&adreno_paint_0,&adreno_paint_1,&adreno_paint_2,&adreno_paint_3,&adreno_paint_4,
+	&adreno_paint_1,&adreno_paint_6,&adreno_paint_7,&adreno_paint_8,&adreno_paint_6,
+	&adreno_paint_10,&adreno_paint_11,&adreno_paint_12,&adreno_paint_13,&adreno_paint_14,
+};
+
+size_t adreno_paint_library_size(void){
+	size_t size=0;
+	for(unsigned i=0;i<ARRAY_SIZE(programs);i++){
+		bool duplicate=false;
+		for(unsigned j=0;j<i;j++)if(programs[i]==programs[j])duplicate=true;
+		if(!duplicate)size+=round_up(programs[i]->size,128U);
+	}
+	return size;
+}
+
+void adreno_paint_library_copy(void*cpu,uint32_t offsets[GFX2D_OP_COUNT]){
+	size_t size=0;
+	for(unsigned i=0;i<ARRAY_SIZE(programs);i++){
+		unsigned j;
+		for(j=0;j<i;j++)if(programs[i]==programs[j])break;
+		if(j<i){offsets[i]=offsets[j];continue;}
+		offsets[i]=size;
+		memcpy((uint8_t*)cpu+size,programs[i]->code,programs[i]->size);
+		size+=round_up(programs[i]->size,128U);
+	}
+}
+
+size_t adreno_paint_temporary_size(const gfx2d_op*op){
+	if(op->cmd.op!=GFX2D_SHADOW)return 0;
+	unsigned radius=((uint32_t)op->cmd.paint.blur+65535U)/65536U;
+	return (size_t)op->cmd.to.w*(op->cmd.to.h+2U*radius)*4U;
+}
+
+static int format(color_format value,bool mask,uint32_t*out){
+	if(value==FORMAT_BGRA8888)*out=0;
+	else if(value==FORMAT_RGBA8888)*out=1;
+	else if(mask&&value==FORMAT_A8)*out=2;
+	else return ENOTSUP;
+	return 0;
+}
+
+int adreno_paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addresses*addresses,
+	uint32_t*words,unsigned capacity,unsigned*count){
+	uint32_t params[16]={0},output[512];
+	unsigned first=0,second=0;
+	int error;
+	if(!op||!addresses||!words||!count)return EINVAL;
+	*count=0;
+	if((error=gfx2d_validate(op)))return error;
+	if(gfx_bo_alias(op->src,op->dst)||op->dst->width>16384||op->dst->height>16384||
+		(op->dst->stride&3U)||(op->src&&(op->src->stride&3U)&&op->cmd.op!=GFX2D_MASK))return ENOTSUP;
+	if((addresses->destination&3U)||(addresses->command&3U)||!addresses->destination||!addresses->command||
+		(op->src&&(!addresses->source||(addresses->source&3U)))||
+		(op->cmd.op==GFX2D_SHADOW&&(!addresses->temporary||(addresses->temporary&3U))))return EINVAL;
+	if((error=format(op->dst->format,false,&params[11])))return error;
+	if(op->src&&(error=format(op->src->format,op->cmd.op==GFX2D_MASK,&params[10])))return error;
+	params[0]=addresses->source,params[1]=addresses->source>>32;
+	params[2]=addresses->destination,params[3]=addresses->destination>>32;
+	params[4]=addresses->command,params[5]=addresses->command>>32;
+	params[6]=addresses->temporary,params[7]=addresses->temporary>>32;
+	params[8]=op->src?op->src->stride:0,params[9]=op->dst->stride;
+	unsigned w=(op->cmd.to.w+7U)/8U,h=(op->cmd.to.h+7U)/8U;
+	const adreno_shader*program=programs[op->cmd.op];
+	if(op->cmd.op==GFX2D_SHADOW){
+		unsigned radius=((uint32_t)op->cmd.paint.blur+65535U)/65536U;
+		error=adreno_compute_emit(program,shader,params,w,(op->cmd.to.h+radius*2U+7U)/8U,
+			output,ARRAY_SIZE(output),&first);
+		if(error)return error;
+		params[12]=1;
+		error=adreno_compute_emit(program,shader,params,w,h,output+first,ARRAY_SIZE(output)-first,&second);
+	}else error=adreno_compute_emit(program,shader,params,w,h,output,ARRAY_SIZE(output),&first);
+	if(error)return error;
+	if(first+second>capacity)return ENOSPC;
+	memcpy(words,output,(first+second)*4U);
+	*count=first+second;
+	return 0;
+}

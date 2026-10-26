@@ -1,0 +1,297 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x=8,local_size_y=8) in;
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Input { uint d[]; };
+layout(buffer_reference,std430,buffer_reference_align=4) buffer Output { uint d[]; };
+layout(push_constant,std430) uniform Args {
+	Input source;
+	Output destination;
+	Input command;
+	Output temporary;
+	uint srcstride,dststride,srcformat,dstformat,pass;
+} args;
+#define C(i) args.command.d[i]
+#define P(i) int(C(16+(i)))
+#ifndef OP
+#define OP C(0)
+#endif
+#define FP 65536
+#define L(x) int64_t(x)
+uint mul255(uint a,uint b){return (a*b+127)/255;}
+uint swaprb(uint c){return (c&0xff00ff00u)|((c&255u)<<16)|((c>>16)&255u);}
+uint premultiply(uint c){
+	uint a=c>>24,r=a<<24;
+	for(uint s=0;s<24;s+=8)r|=mul255((c>>s)&255u,a)<<s;
+	return r;
+}
+uint multiply(uint c,uint a){
+	uint r=0;
+	for(uint s=0;s<32;s+=8)r|=mul255((c>>s)&255u,a)<<s;
+	return r;
+}
+uint source(uint x,uint y){
+	uint c=args.source.d[(y*args.srcstride+x*4)/4];
+	return args.srcformat==1?swaprb(c):c;
+}
+uint dest(uint x,uint y){
+	uint c=args.destination.d[(y*args.dststride+x*4)/4];
+	return args.dstformat==1?swaprb(c):c;
+}
+void store(uint x,uint y,uint c){
+	args.destination.d[(y*args.dststride+x*4)/4]=args.dstformat==1?swaprb(c):c;
+}
+uint64_t root(uint64_t n){
+	uint64_t r=0,b=uint64_t(1)<<62;
+	while(b>n)b>>=2;
+	while(b!=0){
+		if(n>=r+b){n-=r+b;r=(r>>1)+b;}
+		else r>>=1;
+		b>>=2;
+	}
+	return r;
+}
+int angle(int64_t x,int64_t y){
+	const int table[16]=int[16](2949120,1740967,919879,466945,234379,117304,
+		58666,29335,14668,7334,3667,1833,917,458,229,115);
+	int a=0;
+	if(x==0&&y==0)return 0;
+	x*=FP;y*=FP;
+	if(x<0){x=-x;y=-y;a=180*FP;}
+	for(uint i=0;i<16;i++){
+		int64_t old=x;
+		if(y>0){x+=y>>i;y-=old>>i;a+=table[i];}
+		else if(y<0){x-=y>>i;y+=old>>i;a-=table[i];}
+	}
+	a%=360*FP;
+	return a<0?a+360*FP:a;
+}
+int norm(int a){a%=360*FP;return a<0?a+360*FP:a;}
+bool rounded(int64_t x,int64_t y,int64_t inset,bool shadow){
+	int64_t left=P(0)/256,top=P(1)/256,w=P(2)/256,h=P(3)/256;
+	if(shadow){
+		left+=(L(P(11))-P(10))/256;top+=(L(P(12))-P(10))/256;
+		w+=2*L(P(10))/256;h+=2*L(P(10))/256;
+	}
+	uint sides=inset!=0?C(63):15;
+	if((sides&8)!=0){left+=inset;w-=inset;}
+	if((sides&1)!=0){top+=inset;h-=inset;}
+	if((sides&2)!=0)w-=inset;
+	if((sides&4)!=0)h-=inset;
+	x-=left;y-=top;
+	if(w<=0||h<=0||x<0||y<0||x>=w||y>=h)return false;
+	uint corner=y<h/2?(x<w/2?0:1):(x<w/2?3:2);
+	int64_t r=P(4+corner)/256-inset;
+	if(shadow)r+=P(10)/256;
+	r=max(L(0),min(r,min(w,h)/2));
+	int64_t dx=x<r?r-x:(x>w-r?x-(w-r):0);
+	int64_t dy=y<r?r-y:(y>h-r?y-(h-r):0);
+	return dx*dx+dy*dy<=r*r;
+}
+bool hit(int64_t x,int64_t y,uint op){
+	if(op==6||op==7||op==9)return rounded(x,y,0,false)&&(op!=7||!rounded(x,y,P(8)/256,false));
+	if(op==12){
+		int sign=0;
+		int64_t area=L(P(15)/256-P(13)/256)*(P(18)/256-P(14)/256)-
+			L(P(16)/256-P(14)/256)*(P(17)/256-P(13)/256);
+		if(area==0)return false;
+		for(uint i=0;i<3;i++){
+			uint j=(i+1)%3;
+			int64_t dx=P(13+j*2)/256-P(13+i*2)/256,dy=P(14+j*2)/256-P(14+i*2)/256;
+			int64_t cross=dx*(y-P(14+i*2)/256)-dy*(x-P(13+i*2)/256);
+			if(cross==0){
+				if(area<0){dx=-dx;dy=-dy;}
+				if(!(dy<0||(dy==0&&dx>0)))return false;
+			}else if(sign!=0&&sign!=(cross>0?1:-1))return false;
+			else sign=cross>0?1:-1;
+		}
+		return true;
+	}
+	if(op==13){
+		if(P(8)==0)return false;
+		int64_t dx=P(15)/256-P(13)/256,dy=P(16)/256-P(14)/256;
+		int64_t px=x-P(13)/256,py=y-P(14)/256;
+		int64_t len=dx*dx+dy*dy,dot=px*dx+py*dy,r=P(8)/512;
+		if(len==0)return (C(3)&96)!=0&&px*px+py*py<=r*r;
+		if(dot<0)return (C(3)&32)!=0&&px*px+py*py<=r*r;
+		if(dot>len){px-=dx;py-=dy;return (C(3)&64)!=0&&px*px+py*py<=r*r;}
+		int64_t cross=px*dy-py*dx;
+		return uint64_t(abs(cross))<=uint64_t(r)*root(uint64_t(len));
+	}
+	if(op==14){
+		if(P(8)==0||P(45)==P(46))return false;
+		int64_t dx=x-P(13)/256,dy=y-P(14)/256,outer=P(15)/256,inner=max(L(0),outer-P(8)/256);
+		int64_t d=dx*dx+dy*dy;
+		int sweep=P(46)-P(45);
+		if(sweep>=360*FP||sweep<=-360*FP)return d<=outer*outer&&d>=inner*inner;
+		sweep=norm(sweep);
+		if(norm(angle(dx,dy)-norm(P(45)))<=sweep&&d<=outer*outer&&d>=inner*inner)return true;
+		if((C(3)&96)!=0){
+			int64_t radius=(outer+inner)/2,cap=(outer-inner)/2;
+			for(uint end=0;end<2;end++){
+				if((C(3)&(end!=0?64:32))==0)continue;
+				int target=norm(end!=0?P(46):P(45)),quadrant=target/(90*FP),q=target%(90*FP);
+				int64_t lo=0,hi=radius;
+				while(lo<hi){
+					int64_t mx=(lo+hi)/2,my=L(root(uint64_t(radius*radius-mx*mx)));
+					if(angle(mx,my)>q)lo=mx+1;else hi=mx;
+				}
+				int64_t ex=lo,ey=L(root(uint64_t(radius*radius-ex*ex))),tx=ex;
+				if(quadrant==1){ex=-ey;ey=tx;}
+				if(quadrant==2){ex=-ex;ey=-ey;}
+				if(quadrant==3){ex=ey;ey=-tx;}
+				if((dx-ex)*(dx-ex)+(dy-ey)*(dy-ey)<=cap*cap)return true;
+			}
+		}
+	}
+	return false;
+}
+uint coverage(uint x,uint y,uint op){
+	if(op==6||op==9){
+		int64_t r=max(max(P(4),P(5)),max(P(6),P(7)))/256;
+		int64_t left=P(0)/256,top=P(1)/256,right=left+P(2)/256,bottom=top+P(3)/256;
+		if(L(x)*256+32>=left+r&&L(x)*256+224<right-r&&
+			L(y)*256+32>=top+r&&L(y)*256+224<bottom-r)return 255;
+	}
+	uint n=0;
+	for(uint sy=32;sy<256;sy+=64)for(uint sx=32;sx<256;sx+=64)n+=uint(hit(L(x)*256+sx,L(y)*256+sy,op));
+	return (n*255+8)/16;
+}
+uint gradient(uint x,uint y){
+	uint kind=C(41);
+	if(kind==0)return C(12);
+	int64_t dx=L(x)*256+128-P(13)/256,dy=L(y)*256+128-P(14)/256,t=0;
+	if(kind==4||kind==5){
+		uint axis=kind==4?0:1;
+		int64_t size=L(P(axis+2))-FP;
+		if(size>0)t=(L(axis!=0?y:x)*FP-P(axis))*65536/size;
+	}else if(kind==1){
+		int64_t vx=P(15)/256-P(13)/256,vy=P(16)/256-P(14)/256,len=vx*vx+vy*vy;
+		if(len!=0)t=(dx*vx+dy*vy)*65536/len;
+	}else if(kind==2)t=L(root(uint64_t(dx*dx+dy*dy)))*65536/max(1,P(15)/256);
+	else{
+		int sweep=P(46)-P(45);
+		if(sweep<=0)sweep=norm(sweep);
+		if(sweep!=0)t=L(norm(angle(dx,dy)-P(45)))*65536/sweep;
+	}
+	t=clamp(t,L(0),L(65536));
+	uint i=0;
+	while(i+1<C(42)&&t>=C(43+(i+1)*2))i++;
+	if(t<=C(43+i*2)||i+1==C(42))return C(44+i*2);
+	uint a=C(44+i*2),b=C(46+i*2),span=C(45+i*2)-C(43+i*2),pos=uint(t)-C(43+i*2),r=0;
+	for(uint s=0;s<32;s+=8)r|=((((a>>s)&255)*(span-pos)+((b>>s)&255)*pos+span/2)/span)<<s;
+	return r;
+}
+void over(uint x,uint y,uint s,uint cov){
+	uint d=dest(x,y),r=0;
+	bool straight=(C(3)&16)!=0;
+	if((C(3)&256)!=0){
+		uint a=mul255(cov,C(13));
+		store(x,y,straight?(d&0xffffff)|(mul255(d>>24,a)<<24):multiply(d,a));
+		return;
+	}
+	if(cov==0||C(13)==0||(s>>24)==0)return;
+	s=multiply(s,mul255(cov,C(13)));
+	if(straight)d=premultiply(d);
+	uint inv=255-(s>>24);
+	for(uint shift=0;shift<32;shift+=8)r|=min(255,((s>>shift)&255)+mul255((d>>shift)&255,inv))<<shift;
+	if(straight){
+		uint a=r>>24,rgb=0;
+		for(uint shift=0;shift<24;shift+=8)rgb|=(a!=0?min(255,(((r>>shift)&255)*255+a/2)/a):0)<<shift;
+		r=(r&0xff000000)|rgb;
+	}
+	store(x,y,r);
+}
+uint texel(int64_t x,int64_t y){
+	if(x<C(4)||y<C(5)||x>=L(C(4))+C(6)||y>=L(C(5))+C(7))return 0;
+	uint c=source(uint(x),uint(y));
+	return (C(3)&8)!=0?premultiply(c):c;
+}
+uint image(uint x,uint y){
+	int64_t cx=L(x)*FP+FP/2,cy=L(y)*FP+FP/2;
+	int64_t sx=(L(P(19))*cx+L(P(20))*cy)/FP+P(21),sy=(L(P(22))*cx+L(P(23))*cy)/FP+P(24);
+	uint r=0;
+	if((C(3)&1)==0)r=texel(sx>>16,sy>>16);
+	else{
+		sx-=FP/2;sy-=FP/2;
+		int64_t ix=sx>>16,iy=sy>>16;
+		uint ax=uint(sx)&65535,ay=uint(sy)&65535;
+		uint samples[4]=uint[4](texel(ix,iy),texel(ix+1,iy),texel(ix,iy+1),texel(ix+1,iy+1));
+		for(uint s=0;s<32;s+=8){
+			uint64_t top=((samples[0]>>s)&255)*(65536-ax)+((samples[1]>>s)&255)*ax;
+			uint64_t bottom=((samples[2]>>s)&255)*(65536-ax)+((samples[3]>>s)&255)*ax;
+			r|=uint((top*(65536-ay)+bottom*ay+(uint64_t(1)<<31))>>32)<<s;
+		}
+	}
+	uint a=r>>24,recolor=C(60);
+	if(recolor!=0)for(uint s=0;s<24;s+=8){
+		uint v=(((r>>s)&255)*(255-recolor)+mul255((C(59)>>s)&255,a)*recolor+127)/255;
+		r=(r&~(255u<<s))|(v<<s);
+	}
+	return r;
+}
+void main(){
+	uvec2 p=gl_GlobalInvocationID.xy;
+	uint op=OP,radius=(uint(P(9))+65535)/65536,kernel=radius*2+1;
+	if(op==8&&args.pass==0){
+		if(p.x>=C(10)||p.y>=C(11)+radius*2)return;
+		uint sum=0;
+		for(uint k=0;k<kernel;k++){
+			uint n=0;
+			for(uint sy=32;sy<256;sy+=64)for(uint sx=32;sx<256;sx+=64)
+				n+=uint(rounded((L(C(8))+p.x+k-radius)*256+sx,(L(C(9))+p.y-radius)*256+sy,0,true));
+			sum+=(n*255+8)/16;
+		}
+		args.temporary.d[p.y*C(10)+p.x]=(sum+kernel/2)/kernel;
+		return;
+	}
+	if(p.x>=C(10)||p.y>=C(11))return;
+	uint x=C(8)+p.x,y=C(9)+p.y,cov=255,color=C(12);
+	if(op==8){
+		uint sum=0;
+		for(uint k=0;k<kernel;k++)sum+=args.temporary.d[(p.y+k)*C(10)+p.x];
+		cov=(sum+kernel/2)/kernel;
+		if((C(3)&128)!=0)cov=mul255(cov,255-coverage(x,y,6));
+	}else if(op==10){
+		uint offset=(C(5)+p.y)*args.srcstride+C(4)+p.x;
+		cov=(args.source.d[offset/4]>>((offset&3)*8))&255;
+	}else if(op==11)color=image(x,y);
+	else if(op>=6){cov=coverage(x,y,op);color=gradient(x,y);}
+	else if(op==0){store(x,y,color);return;}
+	else{
+		uint sx=p.x,sy=p.y;
+		if(op==3){sx=p.x*C(6)/C(10);sy=p.y*C(7)/C(11);}
+		if(op==4){
+			uint tx=(C(3)&2)!=0?C(10)-1-p.x:p.x,ty=(C(3)&4)!=0?C(11)-1-p.y:p.y;
+			if(C(14)==90){sx=ty;sy=C(7)-1-tx;}
+			else if(C(14)==180){sx=C(6)-1-tx;sy=C(7)-1-ty;}
+			else if(C(14)==270){sx=C(6)-1-ty;sy=tx;}
+			else{sx=tx;sy=ty;}
+		}
+		color=source(C(4)+sx,C(5)+sy);
+		if(op==3&&(C(3)&1)!=0){
+			uint64_t fx=C(10)>1?uint64_t(p.x)*(C(6)-1)*65536/(C(10)-1):0;
+			uint64_t fy=C(11)>1?uint64_t(p.y)*(C(7)-1)*65536/(C(11)-1):0;
+			uint ix=uint(fx>>16),iy=uint(fy>>16),ax=uint(fx)&65535,ay=uint(fy)&65535;
+			uint samples[4]=uint[4](source(C(4)+ix,C(5)+iy),
+				source(C(4)+min(ix+1,C(6)-1),C(5)+iy),source(C(4)+ix,C(5)+min(iy+1,C(7)-1)),
+				source(C(4)+min(ix+1,C(6)-1),C(5)+min(iy+1,C(7)-1)));
+			color=0;
+			for(uint s=0;s<32;s+=8){
+				uint64_t top=((samples[0]>>s)&255)*(65536-ax)+((samples[1]>>s)&255)*ax;
+				uint64_t bottom=((samples[2]>>s)&255)*(65536-ax)+((samples[3]>>s)&255)*ax;
+				color|=uint((top*(65536-ay)+bottom*ay+(uint64_t(1)<<31))>>32)<<s;
+			}
+		}
+		if(op==2){
+			uint d=dest(x,y),a=mul255((C(3)&512)!=0?255:color>>24,C(13));
+			if((C(3)&2048)!=0&&a==0)return;
+			uint da=(C(3)&1024)!=0?255:d>>24,den=a*255+da*(255-a),r=0;
+			for(uint s=0;s<24;s+=8)r|=(den!=0?(((color>>s)&255)*a*255+((d>>s)&255)*da*(255-a)+den/2)/den:0)<<s;
+			store(x,y,r|(((den+127)/255)<<24));
+		}else store(x,y,color);
+		return;
+	}
+	if(cov!=0||(C(3)&256)!=0)over(x,y,color,cov);
+}

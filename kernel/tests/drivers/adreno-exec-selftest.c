@@ -151,8 +151,10 @@ static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,ui
 		if(type==7U&&op==0x3fU){
 			uint64_t address=ring[pointer]|((uint64_t)ring[(pointer+1U)%size]<<32);
 			unsigned words=ring[(pointer+2U)%size];
-			if(count!=3U||depth||address!=m->indirect.iova||!words||words>m->indirect.size/4U)m->bad++;
-			else (void)packets(m,m->indirect.cpu,0,words,words+1U,depth+1U);
+			uint64_t offset=address-m->indirect.iova;
+			if(count!=3U||depth||offset>m->indirect.size||(offset&3U)||!words||
+				words>(m->indirect.size-offset)/4U)m->bad++;
+			else (void)packets(m,(uint32_t*)((uint8_t*)m->indirect.cpu+offset),0,words,words+1U,depth+1U);
 		}
 		if(type==7U&&op==AD_CP_BLIT){
 			if(count!=1U||ring[pointer]!=3U)m->bad++;
@@ -298,6 +300,16 @@ static void pixels(model*m){
 	m->indirect.iova++;
 	check(adreno_exec_indirect_wait(&m->exec,&m->indirect,first+second,10U)==EINVAL&&
 		m->exec.submitted==before+1U,"reject unaligned indirect buffers before publication");
+	m->indirect.iova--;
+	unsigned ends[]={first,first+second};
+	memset(m->source,0x3c,sizeof(m->source));
+	memset(m->destination,0xa5,sizeof(m->destination));
+	check(!adreno_exec_indirects_wait(&m->exec,&m->indirect,ends,ARRAY_SIZE(ends),10U)&&
+		!m->bad&&m->exec.submitted==before+2U&&!memcmp(m->expected,m->destination,sizeof(m->expected)),
+		"multiple indirect buffers preserve dependencies with one final fence");
+	ends[1]=ends[0];
+	check(adreno_exec_indirects_wait(&m->exec,&m->indirect,ends,ARRAY_SIZE(ends),10U)==EINVAL&&
+		m->exec.submitted==before+2U,"reject empty indirect segments before publication");
 	m->indirect=(adreno_mem){0};
 }
 static int adreno_exec_selftest(void){

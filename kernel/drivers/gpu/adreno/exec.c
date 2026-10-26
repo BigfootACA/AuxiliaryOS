@@ -340,17 +340,31 @@ int adreno_exec_blit_wait(adreno_exec*exec,const adreno_2d_op*op,unsigned timeou
 }
 
 int adreno_exec_indirect_wait(adreno_exec*exec,const adreno_mem*commands,unsigned count,unsigned timeout){
-	uint32_t fence,words[4];
+	return adreno_exec_indirects_wait(exec,commands,&count,1,timeout);
+}
+
+int adreno_exec_indirects_wait(adreno_exec*exec,const adreno_mem*commands,
+	const unsigned*ends,unsigned buffers,unsigned timeout){
+	uint32_t fence,words[64];
+	unsigned start=0;
 	int error;
-	if(!exec||!exec->config||!commands||!count||count>0xfffffU||
-		!memory_valid(commands,(size_t)count*4U,4U,false))return EINVAL;
-	words[0]=adreno_pkt7(0x3fU,3U),words[1]=commands->iova;
-	words[2]=commands->iova>>32,words[3]=count;
+	if(!exec||!exec->config||!commands||!ends||!buffers||buffers>ARRAY_SIZE(words)/4U||
+		!memory_valid(commands,(size_t)ends[buffers-1]*4U,4U,false))return EINVAL;
+	for(unsigned i=0;i<buffers;i++){
+		if(ends[i]<=start||ends[i]-start>0xfffffU)return EINVAL;
+		uint64_t address=commands->iova+(uint64_t)start*4U;
+		words[i*4]=adreno_pkt7(0x3fU,3U),words[i*4+1]=address;
+		words[i*4+2]=address>>32,words[i*4+3]=ends[i]-start;
+		start=ends[i];
+	}
 	adreno_barrier();
 	mutex_lock_uninterruptible(&exec->lock);
-	error=submit(exec,words,ARRAY_SIZE(words),&fence);
+	error=submit(exec,words,buffers*4U,&fence);
 	if(!error)error=wait(exec,fence,timeout);
-	if(error&&__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))(void)shutdown(exec,true);
+	if(error&&__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
+		if(exec->power_on&&exec->config->ops->report_faults)exec->config->ops->report_faults(exec->config->context);
+		(void)shutdown(exec,true);
+	}
 	mutex_unlock(&exec->lock);
 	return error;
 }

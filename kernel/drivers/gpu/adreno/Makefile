@@ -9,5 +9,7 @@ target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/platform.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/gfx2d.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/screen.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/blit2d.c.o
+target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/compute.c.o
+target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/paint.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/hardware-test.c.o
 $(O)/kernel/drivers/gpu/adreno/builtin.a: $(target-kernel-drivers-gpu-adreno)

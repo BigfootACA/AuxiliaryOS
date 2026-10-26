@@ -4,6 +4,7 @@
 
 #include"exec.h"
 #include"binding.h"
+#include"paint.h"
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/cmdline.h>
@@ -45,7 +46,10 @@ typedef struct adreno_platform{
 	adreno_exec exec;
 	adreno_exec_config config;
 	adreno_dt_binding binding;
-	adreno_allocation allocations[10];
+	adreno_allocation allocations[11];
+	adreno_mem shaders;
+	uint32_t shader_offsets[GFX2D_OP_COUNT];
+	bool paint_validated;
 	unsigned allocation_count;
 	const firmware*fw[4];
 	clk*clocks[6];
@@ -82,6 +86,8 @@ extern void adreno_handoff_setup(adreno_platform*gpu);
 extern const char*adreno_zap_override(void);
 extern int adreno_hardware_pixels(adreno_platform*gpu);
 extern int adreno_hardware_gfx2d_batch(adreno_platform*gpu);
+extern int adreno_hardware_paint(adreno_platform*gpu);
+extern int adreno_hardware_large_paint(adreno_platform*gpu);
 extern int adreno_hardware_blit2d(adreno_platform*gpu);
 
 #endif

@@ -4,27 +4,160 @@
 #include<kernel/video/color.h>
 #if __has_include(<kernel/interaction/display/gfx2d.h>)
 #include<kernel/interaction/display/gfx2d.h>
+#include"paint-cases.h"
+
+int adreno_hardware_paint(adreno_platform*gpu){
+	adreno_mem memory[5]={{.size=4096},{.size=4096},{.size=4096},{.size=4096},{.size=4096}};
+	uint8_t*expected=NULL;
+	int error=ENOMEM;
+	bool safe=true;
+	for(unsigned i=0;i<ARRAY_SIZE(memory);i++){
+		memory[i].cpu=dma_alloc_coherent(gpu->dev,memory[i].size,&memory[i].iova);
+		if(!memory[i].cpu)goto out;
+	}
+	if(!(expected=malloc(memory[0].size)))goto out;
+	gfx_bo surface={.cpu=memory[0].cpu,.size=memory[0].size,.width=16,.height=16,
+		.stride=128,.format=FORMAT_BGRA8888,.writable=true};
+	gfx_bo reference=surface;
+	gfx_bo source=surface;
+	reference.cpu=expected;
+	source.cpu=memory[3].cpu,source.size=memory[3].size;
+	for(unsigned test=0;test<ARRAY_SIZE(paint_cases);test++){
+		const paint_case*spec=&paint_cases[test];
+		gfx2d_op op={.dst=&reference};
+		paint_case_init(spec,&op.cmd);
+		surface.format=reference.format=spec->destination,source.format=spec->source;
+		if(gfx2d_uses_source(op.cmd.op))op.src=&source;
+		memset(memory[0].cpu,0xa5,memory[0].size);
+		memset(memory[3].cpu,0x3c,memory[3].size);
+		for(unsigned y=0;y<16;y++)for(unsigned x=0;x<16;x++){
+			unsigned a=((x+y)%4)*85,r=x*17,g=y*17,b=(x^y)*17;
+			if(op.cmd.op==GFX2D_AFFINE&&spec->variant==2){
+				r=(r*a+127)/255,g=(g*a+127)/255,b=(b*a+127)/255;
+			}
+			uint32_t pixel=(a<<24)|(r<<16)|(g<<8)|b;
+			memcpy((uint8_t*)memory[3].cpu+y*128+x*4,&pixel,4);
+			pixel=0x9e38246aU^((x*7U+y*3U)&0x001f1f1fU);
+			memcpy((uint8_t*)memory[0].cpu+y*128+x*4,&pixel,4);
+		}
+		memcpy(expected,memory[0].cpu,memory[0].size);
+		if((error=gfx2d_cpu_exec(&op))){
+			dev_err(gpu->dev,"Adreno shader %s reference: %s",spec->name,strerror(error));goto out;
+		}
+		op.dst=&surface;
+		if(adreno_paint_temporary_size(&op)>memory[4].size){error=E2BIG;goto out;}
+		memcpy(memory[2].cpu,&op.cmd,sizeof(op.cmd));
+		adreno_paint_addresses addresses={.source=memory[3].iova,.destination=memory[0].iova,
+			.command=memory[2].iova,.temporary=memory[4].iova};
+		unsigned count=0;
+		error=adreno_paint_emit(&op,gpu->shaders.iova+gpu->shader_offsets[op.cmd.op],&addresses,
+			memory[1].cpu,memory[1].size/4,&count);
+		if(!error)error=adreno_exec_indirect_wait(&gpu->exec,&memory[1],count,1000);
+		adreno_barrier();
+		if(error){dev_err(gpu->dev,"Adreno shader %s: %s",spec->name,strerror(error));goto out;}
+		for(size_t byte=0;byte<memory[0].size;byte++){
+			unsigned actual=((uint8_t*)memory[0].cpu)[byte];
+			if(actual==expected[byte])continue;
+			dev_err(gpu->dev,"Adreno shader %s byte %zu read %#x expected %#x",
+				spec->name,byte,actual,expected[byte]);
+			error=EIO;goto out;
+		}
+		dev_info(gpu->dev,"Adreno shader %s matches CPU",spec->name);
+	}
+	gpu->paint_validated=true;
+	dev_info(gpu->dev,"Adreno %zu shader cases match CPU",ARRAY_SIZE(paint_cases));
+out:
+	if(error&&gpu->exec.power_on){
+		(void)adreno_exec_abort(&gpu->exec);
+		safe=!gpu->exec.power_on;
+	}
+	if(safe)for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].cpu){
+		int cleanup=dma_free_coherent_checked(gpu->dev,memory[i].size,memory[i].cpu,memory[i].iova);
+		if(!error)error=cleanup;
+	}
+	free(expected);
+	return error;
+}
+
+int adreno_hardware_large_paint(adreno_platform*gpu){
+	const int32_t fp=65536;
+	adreno_mem memory[3]={{.size=12864U*2136U},{.size=4096},{.size=4096}};
+	gfx_bo surface={.width=3200,.height=2136,.stride=12864,.size=memory[0].size,
+		.format=FORMAT_BGRA8888,.writable=true},reference=surface;
+	gfx2d_op op={.dst=&reference,.cmd={.op=GFX2D_ROUND_RECT,.to={3,2,3194,2132},
+		.argb=0x80402010,.alpha=177,.flags=GFX2D_DST_STRAIGHT,
+		.paint={.box={2*fp+fp/4,fp+fp/2,3195*fp+fp/2,2133*fp},
+			.radius={12*fp+fp/2,12*fp+fp/2,12*fp+fp/2,12*fp+fp/2}}}};
+	int error=ENOMEM;
+	unsigned count;
+	uint64_t start;
+	bool safe=true;
+	gpu->paint_validated=false;
+	if(!(reference.cpu=malloc(reference.size)))return ENOMEM;
+	for(unsigned i=0;i<ARRAY_SIZE(memory);i++){
+		memory[i].cpu=dma_alloc_coherent(gpu->dev,memory[i].size,&memory[i].iova);
+		if(!memory[i].cpu)goto out;
+	}
+	surface.cpu=memory[0].cpu;
+	memset(surface.cpu,0x3c,surface.size),memset(reference.cpu,0x3c,reference.size);
+	if((error=gfx2d_cpu_exec(&op)))goto out;
+	op.dst=&surface;
+	memcpy(memory[2].cpu,&op.cmd,sizeof(op.cmd));
+	adreno_paint_addresses addresses={.destination=memory[0].iova,.command=memory[2].iova};
+	error=adreno_paint_emit(&op,gpu->shaders.iova+gpu->shader_offsets[op.cmd.op],&addresses,
+		memory[1].cpu,memory[1].size/4,&count);
+	start=adreno_now(&gpu->exec);
+	if(!error)error=adreno_exec_indirect_wait(&gpu->exec,&memory[1],count,5000);
+	adreno_barrier();
+	if(!error&&memcmp(surface.cpu,reference.cpu,surface.size))error=EIO;
+	if(!error){
+		gpu->paint_validated=true;
+		dev_info(gpu->dev,"Adreno 3200x2136 shader matches CPU and padding in %"FMT_U64" ms",
+			adreno_now(&gpu->exec)-start);
+	}
+out:
+	if(error){
+		dev_err(gpu->dev,"Adreno large paint: %s",strerror(error));
+		if(gpu->exec.power_on){(void)adreno_exec_abort(&gpu->exec);safe=!gpu->exec.power_on;}
+	}
+	if(safe)for(unsigned i=0;i<ARRAY_SIZE(memory);i++)if(memory[i].cpu){
+		int cleanup=dma_free_coherent_checked(gpu->dev,memory[i].size,memory[i].cpu,memory[i].iova);
+		if(!error)error=cleanup;
+	}
+	free(reference.cpu);
+	return error;
+}
 
 int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
 	gfx_bo*bo[4]={0};
-	gfx2d_op ops[2],reference;
+	gfx2d_op ops[4],reference;
 	uint64_t hw=0,sw=0;
 	uint32_t before=gpu->exec.submitted;
 	int error;
 	for(unsigned i=0;i<ARRAY_SIZE(bo);i++){
-		if((error=gfx_bo_create(16,16,128,FORMAT_RGBA8888,&bo[i])))goto out;
+		if((error=gfx_bo_create(16,16,128,i%2?FORMAT_BGRA8888:FORMAT_RGBA8888,&bo[i]))){
+			dev_err(gpu->dev,"gfx2d batch BO %u create: %s",i,strerror(error));goto out;
+		}
 		memset(bo[i]->cpu,i%2?0xa5:0x3c,bo[i]->size);
 	}
 	ops[0]=(gfx2d_op){.dst=bo[0],.cmd={.op=GFX2D_FILL,.to={1,2,4,3},.argb=0xff123456}};
-	ops[1]=(gfx2d_op){.src=bo[0],.dst=bo[1],.cmd={.op=GFX2D_COPY,.from={1,2,4,3},.to={5,4,4,3}}};
-	reference=ops[0],reference.dst=bo[2];
-	if((error=gfx2d_cpu_exec(&reference)))goto out;
-	reference=ops[1],reference.src=bo[2],reference.dst=bo[3];
-	if((error=gfx2d_cpu_exec(&reference)))goto out;
+	ops[1]=(gfx2d_op){.src=bo[0],.dst=bo[1],.cmd={.op=GFX2D_CONVERT,.from={1,2,4,3},.to={5,4,4,3}}};
+	ops[2]=(gfx2d_op){.dst=bo[1]};
+	paint_case rounded={.op=GFX2D_ROUND_RECT};
+	paint_case_init(&rounded,&ops[2].cmd);
+	ops[3]=(gfx2d_op){.src=bo[0],.dst=bo[1],.cmd={.op=GFX2D_BLEND,
+		.from={1,2,4,3},.to={3,3,4,3},.alpha=139,.flags=GFX2D_DST_OPAQUE}};
+	for(unsigned i=0;i<ARRAY_SIZE(ops);i++){
+		reference=ops[i],reference.dst=ops[i].dst==bo[0]?bo[2]:bo[3];
+		if(reference.src)reference.src=bo[2];
+		if((error=gfx2d_cpu_exec(&reference))){
+			dev_err(gpu->dev,"gfx2d batch reference %u: %s",i,strerror(error));goto out;
+		}
+	}
 	if((error=gfx2d_execute_batch(ops,ARRAY_SIZE(ops),&hw,&sw))){
 		dev_err(gpu->dev,"gfx2d batch execution: %s",strerror(error));goto out;
 	}
-	if(hw!=2||sw||gpu->exec.submitted!=before+1){
+	if(hw!=ARRAY_SIZE(ops)||sw||gpu->exec.submitted!=before+1){
 		dev_err(gpu->dev,"gfx2d batch counts GPU %"FMT_U64" CPU %"FMT_U64" fences %u",
 			hw,sw,gpu->exec.submitted-before);
 		error=EIO;
@@ -35,7 +168,7 @@ int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
 		dev_err(gpu->dev,"gfx2d batch BO %u byte %zu read %#x expected %#x",i,byte,actual,expected);
 		error=EIO;break;
 	}
-	if(!error)dev_info(gpu->dev,"Adreno gfx2d fill/copy batch matches CPU with one fence");
+	if(!error)dev_info(gpu->dev,"Adreno gfx2d native/shader batch matches CPU with one fence");
 out:
 	for(unsigned i=0;i<ARRAY_SIZE(bo);i++)gfx_bo_put(bo[i]);
 	return error;
