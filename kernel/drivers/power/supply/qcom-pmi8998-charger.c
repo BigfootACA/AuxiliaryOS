@@ -22,6 +22,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/mfd.h>
 #include<kernel/core/irq.h>
 #include<kernel/soc/spmi.h>
 #include<kernel/sensors/adc.h>
@@ -477,20 +478,27 @@ static int smb2_init_hw(qcom_smb2*chip){
 	return 0;
 }
 
-static int smb2_register_irq(qcom_smb2*chip,unsigned slot,const char*name){
+static int smb2_register_irq(qcom_smb2*chip,unsigned slot,const char*name,const char*fallback){
 	fdt tree=device_get_fdt(chip->dev);
 	of_node node=chip->dev->of;
 	irq_type type;
 	int index,r,child;
 	if(!tree)return ENOENT;
-	index=fdt_stringlist_search(tree,node.node,"interrupt-names",name);
-	if(index<0)fdt_for_each_subnode(child,tree,chip->dev->of.node){
-		node.node=child;
-		if(!of_is_enabled(&node))continue;
-		index=fdt_stringlist_search(tree,child,"interrupt-names",name);
+	if(slot>=ARRAY_SIZE(chip->irqs))return EINVAL;
+	if(chip->irq_registered[slot])return EALREADY;
+	for(unsigned attempt=0;;attempt++){
+		node=chip->dev->of;
+		index=fdt_stringlist_search(tree,node.node,"interrupt-names",name);
+		if(index<0)fdt_for_each_subnode(child,tree,chip->dev->of.node){
+			node.node=child;
+			if(!of_is_enabled(&node))continue;
+			index=fdt_stringlist_search(tree,child,"interrupt-names",name);
+			if(index>=0)break;
+		}
 		if(index>=0)break;
+		if(attempt||!fallback)return ENOENT;
+		name=fallback;
 	}
-	if(index<0)return ENOENT;
 	if((r=of_irq_get(&node,index,&chip->irqs[slot],&type))!=0)return r;
 	if((r=irq_register(chip->irqs[slot],smb2_irq,chip,name))!=0)return r;
 	chip->irq_registered[slot]=true;
@@ -549,6 +557,13 @@ static int smb2_dt_limit(of_node*node,const char*name,unsigned min,unsigned max,
 	*value=raw;
 	return 0;
 }
+
+static const mfd_cell smb2_cells[]={
+	{.driver_id="qcom-smb2-regulator",.of_compatible="qcom,smb2-vbus",.of_name="smb2-vbus"},
+	{.driver_id="qcom-smb2-regulator",.of_name="qcom,smb2-vbus"},
+	{.driver_id="qcom-smb2-regulator",.of_compatible="qcom,smb2-vconn",.of_name="smb2-vconn"},
+	{.driver_id="qcom-smb2-regulator",.of_name="qcom,smb2-vconn"},
+};
 
 static int smb2_probe(device*dev){
 	static const char*const irq_names[]={
@@ -636,8 +651,11 @@ static int smb2_probe(device*dev){
 	}
 	if((r=task_start(chip->worker))!=0)goto fail;
 	chip->worker_started=true;
-	for(unsigned i=0;i<ARRAY_SIZE(irq_names);i++)
-		if((r=smb2_register_irq(chip,i,irq_names[i]))!=0)goto fail;
+	for(unsigned i=0;i<ARRAY_SIZE(irq_names);i++){
+		r=smb2_register_irq(chip,i,irq_names[i],i==0?"usbin-plugin":NULL);
+		if(r)goto fail;
+	}
+	if((r=mfd_add_devices(dev,smb2_cells,ARRAY_SIZE(smb2_cells)))!=0)goto fail;
 	complete(&chip->event);
 	dev_info(dev,"Qualcomm %s SMB2 charger at SID %u base %#x",chip->desc.name,chip->spmi.sid,chip->base);
 	return 0;
@@ -649,7 +667,9 @@ fail:
 
 static int smb2_remove(device*dev){
 	qcom_smb2*chip=dev?dev->data:NULL;
+	int r;
 	if(!chip)return EINVAL;
+	if((r=mfd_remove_devices(dev))!=0)return r;
 	return smb2_cleanup(chip);
 }
 
