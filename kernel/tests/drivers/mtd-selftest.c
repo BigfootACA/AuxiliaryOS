@@ -118,6 +118,7 @@ static int mtd_ioctl_selftest(mtd_info*mtd,const char*path,uint8_t*memory){
 		mm_write_user(mm,base,&erase64,sizeof(erase64))!=0||file_ioctl(rw,MEMERASE64,base,mm,&result)!=0||memory[0]!=0xff
 	))goto out;
 	erase32.start=1;
+	block=0;
 	if(unlikely(
 		mm_write_user(mm,base,&erase32,sizeof(erase32))!=0||
 		file_ioctl(rw,MEMERASE,base,mm,&result)!=EINVAL||
