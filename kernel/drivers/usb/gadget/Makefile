@@ -12,3 +12,5 @@ target-kernel-drivers-usb-gadget += $(target-kernel-drivers-usb-gadget-cdc-ncm)
 target-kernel-drivers-usb-gadget += $(target-kernel-drivers-usb-gadget-adb)
 include $(TOPDIR)/kernel/drivers/usb/gadget/rndis/Makefile
 target-kernel-drivers-usb-gadget += $(target-kernel-drivers-usb-gadget-rndis)
+include $(TOPDIR)/kernel/drivers/usb/gadget/storage/Makefile
+target-kernel-drivers-usb-gadget += $(target-kernel-drivers-usb-gadget-storage)

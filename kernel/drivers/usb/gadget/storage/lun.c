@@ -1,0 +1,134 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<errno.h>
+#include<string.h>
+#include"storage.h"
+
+mutex storage_lock=mutex_initiator("usb-storage");
+storage_lun storage_luns[STORAGE_LUNS];
+
+int storage_lun_sync(storage_lun*lun){
+	if(lun->ejected)return ENOMEDIUM;
+	return lun->disk?blk_flush(lun->disk):file_sync(lun->backing);
+}
+
+static void storage_lun_close(storage_lun*lun){
+	if(lun->disk){
+		blk_release(lun->disk,lun);
+		blk_disk_put(lun->disk);
+	}
+	if(lun->backing)file_close(lun->backing);
+	lun->disk=NULL;
+	lun->backing=NULL;
+	lun->ejected=true;
+}
+
+int storage_lun_load(storage_lun*lun){
+	file*fo=NULL;
+	gendisk*disk=NULL;
+	size_t bytes=0;
+	unsigned block=512;
+	int r;
+	if(!lun->ejected)return 0;
+	if((r=file_open(NULL,&fo,lun->path,lun->read_only?FILE_READ:FILE_RW)))return r;
+	if(fo->type==FILE_BLOCK){
+		if(!(disk=blk_disk_get_by_dev(fo->rdev))){r=ENODEV;goto fail;}
+		if((r=blk_claim(disk,lun)))goto fail;
+		if(!blk_disk_media_present(disk))r=ENOMEDIUM;
+		else if(!lun->read_only&&blk_disk_read_only(disk))r=EROFS;
+		else if(disk->capacity>INT64_MAX/512U)r=EOVERFLOW;
+		else{
+			bytes=disk->capacity*512U;
+			block=disk->logical_block_size?:512U;
+		}
+		if(r){blk_release(disk,lun);goto fail;}
+	}else if(fo->type!=FILE_NORMAL){r=EINVAL;goto fail;}
+	else if((r=file_get_size(fo,&bytes)))goto fail;
+	if(!bytes||bytes>INT64_MAX||block<512U||block>STORAGE_BUFFER||
+	   (block&(block-1U))||bytes%block){
+		r=EINVAL;
+		if(disk)blk_release(disk,lun);
+		goto fail;
+	}
+	lun->backing=fo;
+	lun->disk=disk;
+	lun->bytes=bytes;
+	lun->block_size=block;
+	lun->ejected=false;
+	lun->sense=0x062800;
+	lun->attention=true;
+	return 0;
+fail:
+	if(disk)blk_disk_put(disk);
+	file_close(fo);
+	return r;
+}
+
+int storage_lun_eject(storage_lun*lun,unsigned pins){
+	int r=0;
+	if(!lun)return EINVAL;
+	mutex_lock_uninterruptible(&storage_lock);
+	if(!lun->used)r=ENOENT;
+	else if(!lun->removable)r=EINVAL;
+	else if(lun->prevent||lun->loading||lun->removing||lun->users!=pins)r=EBUSY;
+	else if(!lun->ejected)lun->removing=true;
+	mutex_unlock(&storage_lock);
+	if(r||lun->ejected)return r;
+	if(!(r=storage_lun_sync(lun)))storage_lun_close(lun);
+	mutex_lock_uninterruptible(&storage_lock);
+	lun->removing=false;
+	mutex_unlock(&storage_lock);
+	return r;
+}
+
+int storage_lun_add(unsigned id,const char*path,bool read_only,bool removable){
+	storage_lun*lun;
+	int r;
+	if(id>=STORAGE_LUNS||!path||path[0]!='/'||strlen(path)>=FILE_PATH_MAX)return EINVAL;
+	mutex_lock_uninterruptible(&storage_lock);
+	lun=&storage_luns[id];
+	if(lun->used||lun->loading||lun->removing){r=EEXIST;goto out;}
+	memzero(lun,sizeof(*lun));
+	strlcpy(lun->path,path,sizeof(lun->path));
+	lun->read_only=read_only;
+	lun->removable=removable;
+	lun->ejected=true;
+	lun->used=true;
+	lun->loading=true;
+	mutex_unlock(&storage_lock);
+	r=storage_lun_load(lun);
+	mutex_lock_uninterruptible(&storage_lock);
+	lun->loading=false;
+	if(r)memzero(lun,sizeof(*lun));
+out:
+	mutex_unlock(&storage_lock);
+	return r;
+}
+
+int storage_lun_remove(unsigned id){
+	storage_lun*lun;
+	int r=0;
+	if(id>=STORAGE_LUNS)return EINVAL;
+	mutex_lock_uninterruptible(&storage_lock);
+	lun=&storage_luns[id];
+	if(!lun->used)r=ENOENT;
+	else if(lun->users||lun->loading||lun->removing||(!lun->ejected&&lun->prevent))r=EBUSY;
+	else if(!lun->ejected)lun->removing=true;
+	else memzero(lun,sizeof(*lun));
+	mutex_unlock(&storage_lock);
+	if(!r&&lun->removing){
+		if(!(r=storage_lun_sync(lun)))storage_lun_close(lun);
+		mutex_lock_uninterruptible(&storage_lock);
+		lun->removing=false;
+		if(!r)memzero(lun,sizeof(*lun));
+		mutex_unlock(&storage_lock);
+	}
+	return r;
+}
+
+unsigned storage_max_lun(void){
+	unsigned maximum=0;
+	mutex_lock_uninterruptible(&storage_lock);
+	for(unsigned i=0;i<STORAGE_LUNS;i++)if(storage_luns[i].used)maximum=i;
+	mutex_unlock(&storage_lock);
+	return maximum;
+}
