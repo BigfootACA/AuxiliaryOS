@@ -25,10 +25,18 @@
 #include<kernel/soc/qcom/scm.h>
 #include<platform.h>
 
+static const struct{
+	const char*compatible;
+	uint64_t priority;
+}msm_pshold_priorities[]={
+	{"qcom,sdm845",REBOOT_PRIO_ACTION+UINT64_C(0x100000000)},
+};
+
 typedef struct msm_pshold{
 	device*dev;
 	void*io;
 	void*tcsr;
+	uint64_t priority;
 	bool notifier_registered;
 }msm_pshold;
 
@@ -59,11 +67,19 @@ static int msm_pshold_probe(device*dev){
 	if(unlikely(dev->res->length<sizeof(uint32_t)))return ERANGE;
 	pshold->dev=dev;
 	pshold->io=(void*)(uintptr_t)dev->res->base;
+	pshold->priority=REBOOT_PRIO_ACTION;
+	of_node root=dev->of;
+	root.node=0;
+	for(unsigned i=0;i<ARRAY_SIZE(msm_pshold_priorities);i++)
+		if(of_is_compatible(&root,msm_pshold_priorities[i].compatible)){
+			pshold->priority=msm_pshold_priorities[i].priority;
+			break;
+		}
 	if(dev->res->next){
 		if(dev->res->next->length<sizeof(uint32_t))return ERANGE;
 		pshold->tcsr=(void*)(uintptr_t)dev->res->next->base;
 	}
-	if((r=kern_reboot_notify_register(REBOOT_PRIO_ACTION,msm_pshold_reboot,pshold))!=0)return r;
+	if((r=kern_reboot_notify_register(pshold->priority,msm_pshold_reboot,pshold))!=0)return r;
 	pshold->notifier_registered=true;
 	dev_info(dev,"Qualcomm PS_HOLD at 0x%"FMT_H64" (0x%"FMT_HN")",dev->res->real,(uintn_t)pshold->io);
 	return 0;
@@ -74,7 +90,7 @@ static int msm_pshold_remove(device*dev){
 	int r;
 	if(unlikely(!dev||!(pshold=dev->data)))return EINVAL;
 	if(!pshold->notifier_registered)return 0;
-	r=kern_reboot_notify_unregister(REBOOT_PRIO_ACTION,msm_pshold_reboot,pshold);
+	r=kern_reboot_notify_unregister(pshold->priority,msm_pshold_reboot,pshold);
 	if(r&&r!=ENOENT)return r;
 	pshold->notifier_registered=false;
 	return 0;
