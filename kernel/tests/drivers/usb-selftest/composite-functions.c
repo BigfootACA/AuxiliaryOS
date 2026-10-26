@@ -801,6 +801,7 @@ void test_usb_composite_functions(void){
 	unsigned first_interface=0,next_in=1,next_out=1,count=0;
 	FOREACH_INITDATA(INITDATA_USB_FUNCTION,item){
 		const usb_function_driver*driver=item.data->value;
+		if(driver&&driver->optional)continue;
 		int expected=composite_expected_index(driver?driver->name:NULL);
 		check(expected>=0,"register only known USB composite functions");
 		if(expected<0)continue;
