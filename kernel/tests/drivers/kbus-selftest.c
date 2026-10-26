@@ -247,13 +247,24 @@ static void supplier_race_test(bool firmware){
 		completion_reinit(&remove_entered);
 		completion_reinit(&remove_release);
 		held_device=p;
+		if(!check(device_bus_get(p),"pin supplier metadata before unregister"))goto done;
 		worker=task_create_kernel_ex("kbus-supplier-unregister",device_unregisterer,p,TASK_PRIORITY_DEFAULT,false);
 		if(!check(worker&&!task_start(worker),"unregister supplier while holding its remove callback")){
 			if(worker)task_free(worker);
+			device_bus_put(p);
 			goto done;
 		}
-		check(!wait_for_completion_timeout(&remove_entered,1000)&&!p->bus_registered,
-			"supplier is unpublished while teardown still owns resources");
+		uint64_t start=timer_read_milliseconds();
+		while(__atomic_load_n(&p->bus_registered,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()-start<10000)task_yield();
+		check(!__atomic_load_n(&p->bus_registered,__ATOMIC_ACQUIRE)&&
+			!p->remove_running&&p->remove_pending,
+			"supplier is unpublished while a metadata reader still pins teardown resources");
+		check(!device_find_owner_by_node(trees[0],p->of.node),
+			"unpublished supplier cannot be reacquired while metadata remains pinned");
+		device_bus_put(p);
+		check(!wait_for_completion_timeout(&remove_entered,10000),
+			"remove callback starts after metadata readers drain");
 		check(call("/kernel/device/kbus-race-consumer","Bind",NULL)==EPROBE_DEFER,
 			"unpublished supplier retains its teardown reservation");
 		complete_all(&remove_release);
