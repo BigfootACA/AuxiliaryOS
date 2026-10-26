@@ -13,6 +13,7 @@
 #include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/core/driver.h>
 #include<kernel/connections/i2c.h>
 #include<kernel/virtio/virtio.h>
@@ -111,6 +112,7 @@ struct aux_test_chain{
 
 struct aux_test_transport{
 	virtio_device vdev;
+	work_struct irq_work;
 	device dev;
 	enum aux_test_kind kind;
 	uint64_t features;

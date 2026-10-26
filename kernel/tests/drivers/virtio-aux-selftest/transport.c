@@ -92,6 +92,7 @@ static int aux_setup_queue(
 static void aux_del_queue(virtio_device*vdev,uint16_t index){
 	struct aux_test_transport*t=(struct aux_test_transport*)vdev;
 	(void)index;
+	cancel_work_sync(&t->irq_work);
 	t->queue_ready=false;
 	t->desc=NULL,t->avail=NULL,t->used=NULL;
 }
@@ -228,6 +229,11 @@ invalid:
 	return 0;
 }
 
+static void aux_interrupt(work_struct*work){
+	container_val(t,work,struct aux_test_transport,irq_work);
+	virtio_interrupt_queues(&t->vdev);
+}
+
 static void aux_notify_queue(virtio_device*vdev,uint16_t index){
 	struct aux_test_transport*t=(struct aux_test_transport*)vdev;
 	uint16_t avail;
@@ -251,7 +257,7 @@ static void aux_notify_queue(virtio_device*vdev,uint16_t index){
 		t->seen_avail++;
 	}
 	aux_device_write(t->used,sizeof(*t->used)+t->qsize*sizeof(struct virtio_vring_used_elem));
-	virtio_queue_interrupt(t->vdev.queues);
+	queue_work(system_wq,&t->irq_work);
 }
 
 static const virtio_transport_ops aux_ops={
@@ -271,6 +277,7 @@ void aux_init(
 	struct aux_test_transport*t,enum aux_test_kind kind,uint32_t device_id,const char*name
 ){
 	memzero(t,sizeof(*t));
+	INIT_WORK(&t->irq_work,aux_interrupt);
 	t->i2c_fail_at=-1;
 	t->kind=kind;
 	t->features=BIT(VIRTIO_F_VERSION_1);
