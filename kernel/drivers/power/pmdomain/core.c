@@ -249,6 +249,7 @@ static power_domain_handle*get_index_internal(device*consumer,unsigned index,boo
 	}
 	mutex_unlock(&power_domain_lock);
 	if(r){
+		if(r==EPROBE_DEFER)device_defer_supplier(consumer,&args.node,"power-domains");
 		free(handle);
 		EPRET(r);
 	}

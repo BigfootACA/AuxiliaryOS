@@ -346,7 +346,10 @@ static int lookup_desc(
 	if(!chip&&provider&&provider->status==DEVICE_STARTED)
 		chip=find_chip_by_device_locked(provider);
 	spinlock_unlock(&gpio_lock);
-	if(!chip||chip->dev->status!=DEVICE_STARTED)return EPROBE_DEFER;
+	if(!chip||chip->dev->status!=DEVICE_STARTED){
+		device_defer_supplier(consumer,&args.node,"gpios");
+		return EPROBE_DEFER;
+	}
 	if(chip->ops->of_xlate){
 		unsigned offset=0;
 		unsigned dt_flags=0;

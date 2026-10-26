@@ -11,6 +11,10 @@
 #ifndef _KERNEL_DEVTMPFS_H
 #define _KERNEL_DEVTMPFS_H
 
+#if defined(HAVE_size_t)
+extern size_t devfs_uevent_trigger(void);
+#endif
+
 #if defined(HAVE_file_operations)&&defined(HAVE_file_type)&&defined(HAVE_mode_t)&&defined(HAVE_dev_t)
 extern int devfs_register(
 	const char*name,file_type type,dev_t rdev,mode_t mode,

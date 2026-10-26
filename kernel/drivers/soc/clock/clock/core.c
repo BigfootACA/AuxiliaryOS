@@ -307,6 +307,7 @@ static int clk_get_from_args(device*consumer,const of_phandle_args*args,bool all
 	);
 	if(r){
 		spinlock_unlock(&clock_lock);
+		if(r==EPROBE_DEFER)device_defer_supplier(consumer,&args->node,"clocks");
 		free(clock);
 		return r;
 	}

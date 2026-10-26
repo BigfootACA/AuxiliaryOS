@@ -32,6 +32,8 @@
 #include<kernel/tty/tty-stream.h>
 #include<platform.h>
 #include<kernel/core/device-handoff.h>
+#include<kernel/time/timer.h>
+#include"bus-private.h"
 
 typedef struct driver_match_index{
 	list node;
@@ -42,7 +44,24 @@ typedef struct driver_match_index{
 }driver_match_index;
 
 static hashmap driver_matches=hashmap_initiator;
+static const driver unbound_driver={.id="unbound",.name="Unmatched device",.type=DRIVER_NONE,.features.describe_only=true};
 static bool driver_matches_tried=false;
+
+void device_defer_supplier(device*dev,const of_node*node,const char*reason){
+	if(!dev)return;
+	spinlock_lock(&dev->lock);
+	if(dev->probe_running){
+		dev->defer_node=node?*node:(of_node){0};
+		dev->defer_reason=reason;
+	}
+	spinlock_unlock(&dev->lock);
+}
+
+static void probe_step(device*dev,const char*step){
+	spinlock_lock(&dev->lock);
+	dev->probe_step=step;
+	spinlock_unlock(&dev->lock);
+}
 
 static void driver_match_index_clear(void){
 	list*l,*next;
@@ -110,16 +129,19 @@ static void scan_driver(device*parent,fdt*fdt,int off,int parent_node){
 	const driver*drv=NULL;
 	if(!parent)parent=drv_system;
 	if(!fdt_is_enabled(*fdt,off))return;
-	if((dev=device_find_by_node(*fdt,off)))parent=dev;
-	else if((drv=driver_find_by_node(*fdt,off,&match))){
+	if((dev=device_find_by_node(*fdt,off))){if(!dev->bus_unmatched)parent=dev;}
+	else if((drv=driver_find_by_node(*fdt,off,&match))||fdt_getprop(*fdt,off,"compatible",NULL)){
+		bool unmatched=!drv;
+		if(unmatched)drv=&unbound_driver;
 		if(unlikely(!(dev=device_create_by_driver(drv))))
 			EDONE(log_warn("create device failed: %s",strerr));
+		dev->bus_unmatched=dev->bus_unbound=unmatched;
 		node.fdt=fdt,node.node=off,node.match=match;
 		if(unlikely(device_fill_of_node_with_parent(dev,&node,parent_node)!=0))
 			EDONE(log_warn("fill of node failed: %s",strerr));
 		if(unlikely(device_register(parent,dev)!=0))
 			EDONE(log_warn("register device %s failed: %s",dev->id,strerr));
-		parent=dev;
+		if(!unmatched)parent=dev;
 	}
 	if((r=fdt_first_subnode(*fdt,off))>=0)do{
 		scan_driver(parent,fdt,r,off);
@@ -214,13 +236,17 @@ static int driver_call_probe_unlocked(device*dev){
 		default:;
 	}
 	dev->remove_detach_only = false;
-	if(dev->parent&&dev->parent->status!=DEVICE_STARTED)
+	if(dev->parent&&dev->parent->status!=DEVICE_STARTED){
+		device_defer_supplier(dev,&dev->parent->of,"parent");
 		RET(EPROBE_DEFER);
+	}
+	probe_step(dev,"probe-check");
 	if (dev->driver->probe_check) {
 		r = dev->driver->probe_check(dev);
 		if (r)
 			return r;
 	}
+	probe_step(dev,"interrupt-parent");
 	if(dev->driver->features.irq){
 		/* IRQ consumers must not register against an uninitialised domain.
 		 * Resolve the DT parent to a device so probe order follows the actual
@@ -230,12 +256,13 @@ static int driver_call_probe_unlocked(device*dev){
 		provider=device_find_by_node(
 			of_node_get_fdt(&parent),parent.node
 		);
-		if(unlikely(!provider||!provider->driver||provider->driver->type!=DRIVER_INTC))
+		if(unlikely(!provider||!provider->driver||provider->driver->type!=DRIVER_INTC||provider->status!=DEVICE_STARTED||!irq_is_ready())){
+			device_defer_supplier(dev,&parent,"interrupt-parent");
 			RET(EPROBE_DEFER);
-		if(unlikely(provider->status!=DEVICE_STARTED||!irq_is_ready()))
-			RET(EPROBE_DEFER);
+		}
 	}
 	dev_verbose(dev,"probe irq prerequisites ready");
+	probe_step(dev,"clock-defaults");
 	if((r=clk_set_defaults(dev,false))!=0){
 		dev->status=r==EPROBE_DEFER?DEVICE_DEFERRED:DEVICE_FAILED;
 		return r;
@@ -243,6 +270,7 @@ static int driver_call_probe_unlocked(device*dev){
 	dev_verbose(dev,"probe clock defaults ready");
 	device_retranslate_locked(dev);
 	dev_verbose(dev,"probe resources translated");
+	probe_step(dev,"power-domains");
 	if((r=power_domain_attach_all(dev))!=0){
 		/* Boot consoles run before domain providers exist; firmware keeps them on. */
 		if (dev->features.early && !dev->remove_pending && r == EPROBE_DEFER) {
@@ -259,6 +287,7 @@ static int driver_call_probe_unlocked(device*dev){
 		}
 	}
 	dev_verbose(dev,"probe power domains ready");
+	probe_step(dev,"iommu");
 	if((r=iommu_attach_device(dev))!=0){
 		int cleanup = power_domain_detach_all(dev);
 
@@ -273,6 +302,7 @@ static int driver_call_probe_unlocked(device*dev){
 	}
 	dev_verbose(dev,"probe iommu ready");
 	dev->status=DEVICE_PROBING;
+	probe_step(dev,"driver-probe");
 	dev_verbose(dev,"probe callback begin");
 	if(likely(dev->driver->probe))
 		r=dev->driver->probe(dev);
@@ -332,7 +362,42 @@ int driver_call_probe(device*dev){
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
 	int error=device_handoff_mutation_begin();
 	if(error)return error;
-	error=driver_call_probe_unlocked(dev);
+	of_node blocked={0};
+	int dependency=device_links_probe_begin(dev,&blocked);
+	if(dependency&&dependency!=EPROBE_DEFER){
+		device_handoff_mutation_end();
+		return dependency;
+	}
+	spinlock_lock(&dev->lock);
+	if(dev->probe_running||dev->remove_running||dev->bus_unbound||dev->unregistering||dev->status==DEVICE_PROBING||dev->status==DEVICE_REMOVING||dev->status==DEVICE_STARTED){
+		int unavailable=dev->status==DEVICE_STARTED?EALREADY:dev->unregistering?ENODEV:EBUSY;
+		spinlock_unlock(&dev->lock);
+		device_links_probe_end(dev);
+		device_handoff_mutation_end();
+		return unavailable;
+	}
+	dev->probe_running=true;
+	dev->probe_attempts++;
+	dev->probe_step="parent";
+	dev->probe_errno=0;
+	dev->defer_reason=NULL;
+	dev->defer_node=(of_node){0};
+	spinlock_unlock(&dev->lock);
+	uint64_t start=timer_is_initialized()?timer_read_milliseconds():0;
+	if(dependency){
+		probe_step(dev,"supplier-teardown");
+		device_defer_supplier(dev,&blocked,"supplier-teardown");
+		error=dependency;
+	}else error=driver_call_probe_unlocked(dev);
+	spinlock_lock(&dev->lock);
+	dev->probe_errno=error<0?-error:error;
+	dev->probe_time_ms=start?timer_read_milliseconds()-start:0;
+	if(error==EPROBE_DEFER&&dev->status!=DEVICE_FAILED)dev->status=DEVICE_DEFERRED;
+	else if(error&&error!=EBUSY&&error!=EALREADY&&dev->status!=DEVICE_STARTED)dev->status=DEVICE_FAILED;
+	dev->probe_running=false;
+	spinlock_unlock(&dev->lock);
+	device_links_probe_end(dev);
+	device_bus_event(dev,!error?"bind":"change");
 	device_handoff_mutation_end();
 	return error;
 }
@@ -364,7 +429,7 @@ static int driver_call_remove_impl(device*dev){
 	int r=0;
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
 	spinlock_lock(&dev->lock);
-	if(dev->remove_running){
+	if(dev->remove_running||dev->probe_running){
 		spinlock_unlock(&dev->lock);
 		RET(EBUSY);
 	}
@@ -434,10 +499,21 @@ static int driver_call_remove_impl(device*dev){
 	return driver_remove_complete(dev,DEVICE_STOPPED,0);
 }
 
+int driver_call_remove_reserved(device*dev){
+	bool bound=dev->status==DEVICE_STARTED;
+	int error=driver_call_remove_impl(dev);
+	if(!error&&dev->bus_registered)device_bus_event(dev,bound?"unbind":"change");
+	return error;
+}
+
 int driver_call_remove(device*dev){
+	if(!dev||!dev->driver)return SETERR(EINVAL);
 	int error=device_handoff_mutation_begin();
 	if(error)return error;
-	error=driver_call_remove_impl(dev);
+	if(!(error=device_links_remove_begin(dev))){
+		error=driver_call_remove_reserved(dev);
+		device_links_remove_end(dev);
+	}
 	device_handoff_mutation_end();
 	return error;
 }

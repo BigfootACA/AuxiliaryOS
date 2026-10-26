@@ -188,6 +188,26 @@ struct device{
 	bool domains_deferred;
 	/* Its driver found the hardware not fitted (probe returned ENODEV). */
 	bool absent;
+	bool probe_running;
+	/* Dependency reservations are protected by the device-links lock. */
+	bool link_owned,link_probing,link_removing,link_blocked,link_listed;
+	device*link_next;
+	bool bus_registered;
+	bool bus_unbound;
+	bool bus_unmatched;
+	bool bus_dirty;
+	unsigned bus_users;
+	void*bus_object;
+	uint64_t probe_time_ms;
+	unsigned probe_attempts;
+	int probe_errno;
+	const char*probe_step;
+	#if defined(HAVE_of_node)
+	of_node defer_node;
+	#else
+	char defer_node[24];
+	#endif
+	const char*defer_reason;
 };
 #define HAVE_device
 #endif
@@ -243,6 +263,7 @@ extern int device_fill_of_node_physical(device *dev, of_node *info);
 extern int device_fill_of_node_physical_locked(device *dev, of_node *info);
 extern int device_fill_of_node_with_parent(device*dev,of_node*info,int parent_node);
 extern int device_fill_of_node_with_parent_locked(device*dev,of_node*info,int parent_node);
+extern void device_defer_supplier(device*dev,const of_node*node,const char*reason);
 #endif
 extern device*device_create_by_driver(const driver*drv);
 extern int device_register_locked(device*parent,device*dev);

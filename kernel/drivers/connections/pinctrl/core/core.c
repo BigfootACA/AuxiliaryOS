@@ -325,7 +325,10 @@ int pinctrl_select_state_from_node(struct device*consumer,of_node*node,const cha
 	if(count<0)return count== -FDT_ERR_NOTFOUND?ENOENT:EINVAL;
 	for(i=0;i<count;i++){
 		if((r=of_parse_phandle_with_fixed_args(node,prop,0,i,&args)))return r;
-		if(!(p=find_provider_for_node(&args.node)))return EPROBE_DEFER;
+		if(!(p=find_provider_for_node(&args.node))){
+			device_defer_supplier(consumer,&args.node,"pinctrl");
+			return EPROBE_DEFER;
+		}
 		if((r=pinctrl_apply_node(p,&args.node)))return r;
 	}
 	return 0;

@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_BASE_BUS_PRIVATE_H
+#define KERNEL_DRIVERS_BASE_BUS_PRIVATE_H
+#include<kernel/core/driver.h>
+#include<kernel/ipc/kobject-bus.h>
+#include<kernel/task/sync.h>
+
+enum{DEVICE_BUS_FAIL_SNAPSHOT=1,DEVICE_BUS_FAIL_DEVICE,DEVICE_BUS_FAIL_DRIVER,DEVICE_BUS_FAIL_COMMIT};
+extern void device_bus_test_fail_publish(unsigned stage,const char*id);
+extern void device_bus_test_resume(void);
+extern int device_bus_test_publish_error(void);
+extern bool device_bus_test_fault_seen(void);
+extern void device_bus_test_hold_reader(const char*id,completion*entered,completion*release,completion*expired);
+
+extern device**device_bus_snapshot(size_t*count);
+extern void device_bus_snapshot_put(device**devices,size_t count);
+extern bool device_bus_get(device*dev);
+extern void device_bus_put(device*dev);
+extern void device_bus_event(device*dev,const char*action);
+extern void device_bus_remove(device*dev);
+extern void device_bus_flush(void);
+extern const char*device_bus_status(device*dev);
+extern int device_bus_resources(ipcbus_writer*w,device*dev);
+typedef void(*device_supplier_fn)(device*consumer,device*supplier,of_node*node,const char*property,void*data);
+typedef device*(*device_supplier_resolve)(of_node*node,void*data);
+extern void device_for_each_supplier(device*dev,device_supplier_resolve resolve,void*resolve_data,device_supplier_fn fn,void*data);
+extern void device_bus_suppliers(device*dev,device**devices,size_t count,device_supplier_fn fn,void*data);
+extern void device_links_add(device*dev);
+extern void device_links_del(device*dev);
+/* Probe end also balances EPROBE_DEFER; reserved remove needs remove_begin. */
+extern int device_links_probe_begin(device*dev,of_node*blocked);
+extern void device_links_probe_end(device*dev);
+extern int device_links_remove_begin(device*dev);
+extern void device_links_remove_end(device*dev);
+extern int driver_call_remove_reserved(device*dev);
+#endif

@@ -440,7 +440,10 @@ static regulator*get_common(device*consumer,const of_node*node,const char*id,boo
 		find_rdev_by_name_locked(id);
 	if(rdev)rdev->open_count++;
 	spinlock_unlock(&regulator_lock);
-	if(!rdev)EPRET(have_provider?EPROBE_DEFER:(optional?ENODEV:EPROBE_DEFER));
+	if(!rdev){
+		if(have_provider)device_defer_supplier(consumer,&provider,"regulator-supply");
+		EPRET(have_provider?EPROBE_DEFER:(optional?ENODEV:EPROBE_DEFER));
+	}
 	if(unlikely(!(reg=zalloc(sizeof(*reg))))){
 		spinlock_lock(&regulator_lock);
 		if(rdev->open_count)rdev->open_count--;

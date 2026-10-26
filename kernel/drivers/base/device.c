@@ -34,6 +34,8 @@
 #include<kernel/power/power_domain.h>
 #include<kernel/tty/serial.h>
 #include"observation-private.h"
+#include"bus-private.h"
+#include<kernel/task/task.h>
 
 list_ext*drv_devices=NULL;
 static spinlock devs_lock=spinlock_initiator;
@@ -245,7 +247,11 @@ static int device_register_impl(device*parent,device*dev){
 		list_obj_add_new(&parent->children,dev)
 	)!=0)goto done;
 	dev->parent=parent;
+	device_links_add(dev);
+	__atomic_store_n(&dev->bus_registered,true,__ATOMIC_RELEASE);
 	spinlock_unlock(&dev->lock);
+	device_bus_event(dev,"add");
+	if(parent)__atomic_store_n(&parent->bus_dirty,true,__ATOMIC_RELEASE);
 	RET(0);
 	done:err=errno?:EIO;
 	list_obj_del_data(&drv_devices,dev,NULL);
@@ -283,7 +289,7 @@ static int device_unregister_impl(device*dev){
 		r=EBUSY;
 		goto fail_locked;
 	}
-	if(dev->status==DEVICE_PROBING||(dev->status==DEVICE_REMOVING&&!dev->unregistering)){
+	if(dev->probe_running||dev->remove_running||dev->status==DEVICE_PROBING||(dev->status==DEVICE_REMOVING&&!dev->unregistering)){
 		r=EBUSY;
 		goto fail_locked;
 	}
@@ -315,12 +321,21 @@ static int device_unregister_impl(device*dev){
 		if(parent){
 			spinlock_lock(&parent->lock);
 			(void)list_obj_del_data(&parent->children,dev,NULL);
+			__atomic_store_n(&parent->bus_dirty,true,__ATOMIC_RELEASE);
 			spinlock_unlock(&parent->lock);
 		}
+		__atomic_store_n(&dev->bus_registered,false,__ATOMIC_RELEASE);
 	}
 	spinlock_unlock(&dev->lock);
 	spinlock_unlock(&devs_lock);
-	if((r=driver_call_remove(dev))!=0)return r;
+	device_bus_remove(dev);
+	bool bound=dev->remove_pending;
+	r=driver_call_remove_reserved(dev);
+	if(entry){
+		if(bound&&!r)device_bus_event(dev,"unbind");
+		device_bus_event(dev,"remove");
+	}
+	if(r)return r;
 	spinlock_lock(&dev->lock);
 	dev->parent=NULL;
 	spinlock_unlock(&dev->lock);
@@ -332,11 +347,62 @@ static int device_unregister_impl(device*dev){
 }
 
 int device_unregister(device*dev){
+	if(!dev||!dev->driver||dev==drv_system)return SETERR(EINVAL);
 	int error=device_handoff_mutation_begin();
 	if(error)return SETERR(error);
+	if((error=device_links_remove_begin(dev))){
+		device_handoff_mutation_end();
+		return SETERR(error);
+	}
 	error=device_unregister_impl(dev);
+	device_links_remove_end(dev);
+	if(!error)device_links_del(dev);
 	device_handoff_mutation_end();
 	return error;
+}
+
+bool device_bus_get(device*dev){
+	spinlock_lock(&devs_lock);
+	bool alive=dev->bus_registered;
+	if(alive)__atomic_add_fetch(&dev->bus_users,1,__ATOMIC_RELAXED);
+	spinlock_unlock(&devs_lock);
+	return alive;
+}
+
+void device_bus_put(device*dev){
+	__atomic_sub_fetch(&dev->bus_users,1,__ATOMIC_RELEASE);
+}
+
+device**device_bus_snapshot(size_t*count){
+	device**devices;
+	size_t capacity=0,used;
+	*count=0;
+	for(;;){
+		spinlock_lock(&devs_lock);
+		capacity=0;
+		for(list_ext*l=list_first_ext(drv_devices);l;l=list_next_ext(l))capacity++;
+		spinlock_unlock(&devs_lock);
+		if(!capacity){errno=0;return NULL;}
+		if(capacity>SIZE_MAX/sizeof(*devices))EPRET(EOVERFLOW);
+		devices=malloc(capacity*sizeof(*devices));
+		if(!devices)return NULL;
+		used=0;
+		spinlock_lock(&devs_lock);
+		list_ext*l=list_first_ext(drv_devices);
+		for(;l&&used<capacity;l=list_next_ext(l)){
+			device*dev=l->data;
+			__atomic_add_fetch(&dev->bus_users,1,__ATOMIC_RELAXED);
+			devices[used++]=dev;
+		}
+		spinlock_unlock(&devs_lock);
+		if(!l){*count=used;errno=0;return devices;}
+		device_bus_snapshot_put(devices,used);
+	}
+}
+
+void device_bus_snapshot_put(device**devices,size_t count){
+	for(size_t i=0;i<count;i++)device_bus_put(devices[i]);
+	free(devices);
 }
 
 static device**device_snapshot(size_t*count){
@@ -529,6 +595,7 @@ static void probe_suppliers(device*dev,unsigned depth){
 static bool probe_one(device*dev){
 	uint64_t start;
 	int r;
+	if(dev->bus_unbound)return false;
 	switch(dev->status){
 		case DEVICE_STOPPED:
 		case DEVICE_DEFERRED:break;
@@ -581,7 +648,7 @@ static void device_report_not_started(void){
 		/* A deferred device is still waiting for a supplier, not a fault worth a line. */
 		if(dev&&dev->status==DEVICE_STARTED&&dev->domains_deferred)
 			dev_warn(dev,"power domains never registered, firmware state was kept");
-		if(!dev||!dev->driver||dev->status==DEVICE_STARTED||dev->status==DEVICE_DEFERRED)continue;
+		if(!dev||!dev->driver||dev->bus_unbound||dev->status==DEVICE_STARTED||dev->status==DEVICE_DEFERRED)continue;
 		/* Hardware not fitted, and what hangs below it, was said when its probe found that. */
 		if(device_absent_below(dev))continue;
 		log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev->status));
@@ -650,6 +717,7 @@ size_t device_probe_all_locked(void){
 
 static bool probe_with_parents(device*dev){
 	if(unlikely(!dev||!dev->driver))return false;
+	if(dev->bus_unbound)return false;
 	if(dev->status==DEVICE_STARTED)return true;
 	if(dev->parent&&dev->parent!=drv_system&&dev->parent->status!=DEVICE_STARTED&&!probe_with_parents(dev->parent))return false;
 	return driver_call_probe(dev)==0;

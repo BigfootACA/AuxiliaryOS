@@ -18,6 +18,7 @@
 #include<stddef.h>
 #include<stdlib.h>
 #include<string.h>
+#include<stdio.h>
 #include<sys/stat.h>
 #include<list.h>
 #include<kernel/core/log.h>
@@ -28,6 +29,8 @@
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/task/workqueue.h>
+#include<kernel/ipc/kobject-bus.h>
+#include<kernel/ipc/uevent.h>
 
 #define DEVICES_BUS_PATH "/kernel/devices"
 
@@ -118,6 +121,46 @@ static devfs_entry*lookup_name_locked(const char*name){
 	return NULL;
 }
 
+static void devfs_event(devfs_entry*e,const char*action){
+	if(!kernel_uevent_listening())return;
+	char path[256],name[FILE_NAME_MAX+8],major_value[32],minor_value[32];
+	const char*env[]={name,major_value,minor_value};
+	if(kobject_bus_path(path,sizeof(path),"/kernel/devnode",e->name))return;
+	snprintf(name,sizeof(name),"DEVNAME=%s",e->name);
+	snprintf(major_value,sizeof(major_value),"MAJOR=%u",(unsigned)major(e->rdev));
+	snprintf(minor_value,sizeof(minor_value),"MINOR=%u",(unsigned)minor(e->rdev));
+	(void)kernel_uevent(action,path,e->type==FILE_BLOCK?"block":"char",e->name,"",env,ARRAY_SIZE(env));
+}
+
+size_t devfs_uevent_trigger(void){
+	devfs_entry*copy;
+	size_t capacity,count;
+	for(;;){
+		capacity=0;
+		spinlock_lock(&devices_lock);
+		for(list_ext*l=list_first_ext(devices);l;l=list_next_ext(l))capacity++;
+		spinlock_unlock(&devices_lock);
+		if(!capacity||capacity>SIZE_MAX/sizeof(*copy))return 0;
+		if(!(copy=malloc(capacity*sizeof(*copy))))return 0;
+		count=0;
+		spinlock_lock(&devices_lock);
+		list_ext*l=list_first_ext(devices);
+		for(;l&&count<capacity;l=list_next_ext(l)){
+			devfs_entry*e=l->data;
+			if(!e->unregistering)copy[count++]=*e;
+		}
+		spinlock_unlock(&devices_lock);
+		if(!l)break;
+		free(copy);
+	}
+	for(size_t i=0;i<count;i++){
+		devfs_event(&copy[i],"add");
+		if(i%32==31)kernel_uevent_flush();
+	}
+	free(copy);
+	return count;
+}
+
 static bool valid_device_path(const char*name){
 	const char*at=name,*start=name;
 	if(!name||!name[0]||name[0]=='/'||strlen(name)>=FILE_NAME_MAX)return false;
@@ -182,6 +225,7 @@ int devfs_register(
 	spinlock_lock(&devices_lock);
 	if(lookup_name_locked(name))r=EEXIST;
 	else if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
+	if(!r)devfs_event(e,"add");
 	spinlock_unlock(&devices_lock);
 	if(unlikely(r!=0)){
 		free(e);
@@ -191,6 +235,7 @@ int devfs_register(
 		log_warn("create /dev/%s failed: %s",name,strerror(r));
 		spinlock_lock(&devices_lock);
 		list_obj_del_data(&devices,e,NULL);
+		devfs_event(e,"remove");
 		spinlock_unlock(&devices_lock);
 		free(e);
 		RET(r);
@@ -237,6 +282,7 @@ int devfs_unregister(const char*name,file_type type,dev_t rdev){
 		RET(ENODEV);
 	}
 	list_obj_del_data(&devices,e,NULL);
+	devfs_event(e,"remove");
 	spinlock_unlock(&devices_lock);
 	free(e);
 	devices_changed(type);

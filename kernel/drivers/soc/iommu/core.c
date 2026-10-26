@@ -258,6 +258,7 @@ static int parse_iommus(device*consumer,parsed_iommu**out,unsigned*out_count){
 			of_node_get_fdt(&args.node),args.node.node
 		);
 		if(!provider_dev||provider_dev->status!=DEVICE_STARTED){
+			device_defer_supplier(consumer,&args.node,"iommus");
 			r=EPROBE_DEFER;
 			goto fail;
 		}
@@ -265,6 +266,7 @@ static int parse_iommus(device*consumer,parsed_iommu**out,unsigned*out_count){
 		provider=find_provider_locked(provider_dev);
 		spinlock_unlock_irqrestore(&iommu_lock,flags);
 		if(!provider){
+			device_defer_supplier(consumer,&args.node,"iommus");
 			r=EPROBE_DEFER;
 			goto fail;
 		}
