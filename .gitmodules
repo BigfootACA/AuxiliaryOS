@@ -22,3 +22,6 @@
 [submodule "libs/lua/upstream"]
 	path = libs/lua/upstream
 	url = https://github.com/lua/lua.git
+[submodule "libs/quickjs/upstream"]
+	path = libs/quickjs/upstream
+	url = https://github.com/quickjs-ng/quickjs.git

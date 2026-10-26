@@ -6,7 +6,7 @@ endif
 target-user-script := $(addprefix $(O)/user/script/,$(addsuffix .c.o,main backend value javascript lua python $(script-native)))
 target-user-script += $(O)/libs/quickjs.a $(O)/libs/lua.a $(O)/libs/micropython.a \
 	$(script-native-libs) $(O)/libs/script-math.a $(O)/user/libconf.so
-target-flags-user-script += -I$(TOPDIR)/libs/lua/upstream \
+target-flags-user-script += -I$(TOPDIR)/libs/lua/upstream -I$(TOPDIR)/libs/quickjs/upstream \
 	-I$(TOPDIR)/libs/micropython \
 	-I$(TOPDIR)/libs/micropython/ports/embed -I$(O)/libs/micropython/embed \
 	-I$(TOPDIR)/libs/script-math/include -I$(TOPDIR)/libs

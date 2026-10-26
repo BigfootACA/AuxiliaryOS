@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"script.h"
-#include<quickjs/quickjs.h>
+#include<quickjs.h>
 #include<errno.h>
 #include<limits.h>
 #include<math.h>

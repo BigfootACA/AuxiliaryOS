@@ -1,5 +1,5 @@
 # QuickJS-ng v0.10.1, embedded core only.
-target-libs-quickjs := $(addprefix $(O)/libs/quickjs/,$(addsuffix .c.o,quickjs cutils libregexp libunicode xsum))
+target-libs-quickjs := $(addprefix $(O)/libs/quickjs/upstream/,$(addsuffix .c.o,quickjs cutils libregexp libunicode xsum))
 target-flags-libs-quickjs += -DUSER -DNDEBUG -D__wasi__ -D__STDC_NO_ATOMICS__=1 \
 	-fPIC -fno-lto -ffunction-sections -fdata-sections -std=gnu11 -Wno-error -Wno-error=stack-usage=4096 \
 	-I$(TOPDIR)/libs/script-math/include -U__linux__ \
