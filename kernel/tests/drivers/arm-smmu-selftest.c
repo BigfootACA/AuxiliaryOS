@@ -552,6 +552,50 @@ out:
 	return error;
 }
 
+static int attach_before_tbu(void){
+	arm_smmu_profile profile={.version=ARM_SMMU_V2,.qcom=true,.mmu500=true};
+	smmu_actlr_fixture*test=zalloc(sizeof(*test));
+	arm_smmu_stream stream={0};
+	iommu_fwspec spec={.args_count=1U,.args={0x1405U}};
+	iommu_domain*core=NULL;
+	fdt32_t range[]={cpu_to_fdt32(0x1400U),cpu_to_fdt32(0x400U)};
+	bool attached=false;
+	int node,error=EIO;
+	if(!test)return ENOMEM;
+	fdt tree=test->tree;
+	if(fdt_create_empty_tree(tree,sizeof(test->tree))||fdt_add_subnode(tree,0,"smmu")<0||
+		fdt_add_subnode(tree,0,"consumer")<0)goto out;
+	node=fdt_path_offset(tree,"/smmu");
+	if(fdt_add_subnode(tree,node,"tbu")<0)goto out;
+	node=fdt_path_offset(tree,"/smmu/tbu");
+	if(fdt_setprop_string(tree,node,"compatible","qcom,qtb500")||
+		fdt_setprop(tree,node,"qcom,stream-id-range",range,sizeof(range)))goto out;
+	actlr_nodes(test,&tree);
+	arm_smmu_hw*hw=&test->hw;
+	*hw=(arm_smmu_hw){.dev=&test->owner,.profile=&profile,.base=(uint8_t*)test->registers,
+		.size=sizeof(test->registers),.pgshift=12U,.numpage=2U,.num_context_banks=2U,
+		.num_mapping_groups=1U,.streamid_mask=UINT16_MAX,.stream_match=true,.streams=&stream,
+		.iova_bits=39U,.pa_mask=UINT64_C(0x0000ffffffffffff),.configured=true};
+	mutex_init(&hw->lock,"smmu-attach-test");
+	iommu_provider provider={.private=hw,.ops=&smmu_ops};
+	if(!(core=smmu_ops.domain_alloc(&provider,&test->consumer)))goto out;
+	if(smmu_ops.attach_dev(core,&test->consumer,&spec,1U))goto out;
+	attached=true;
+	if(!stream.refs||!hw->context_active[stream.context_bank])goto out;
+	if(smmu_ops.map(core,0x4000U,0x100000U,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE)||
+		smmu_ops.iova_to_phys(core,0x4000U)!=0x100000U||
+		smmu_ops.unmap(core,0x4000U,PAGE_SIZE)!=PAGE_SIZE)goto out;
+	if(smmu_ops.detach_dev(core,&test->consumer))goto out;
+	attached=false;
+	if(stream.refs||hw->attachments||hw->context_active[stream.context_bank])goto out;
+	error=0;
+out:
+	if(attached)(void)smmu_ops.detach_dev(core,&test->consumer);
+	if(core)smmu_ops.domain_free(core);
+	free(test);
+	return error;
+}
+
 static int arm_smmu_selftest(void){
 	unsigned passed=0,failed=0;
 	const arm_smmu_profile qcom = {.qcom = true};
@@ -592,6 +636,7 @@ static int arm_smmu_selftest(void){
 	check(!adreno_context_banks(),"reserve GPU context bank zero and leave later banks to other consumers");
 	check(!display_domains(),"secure and unsecure display contexts retain isolated translations");
 	check(!qcom_context_policy(),"Qualcomm client and stream policies select isolated contexts and reject conflicts");
+	check(!attach_before_tbu(),"attach and map a DMA consumer before its optional TBU debug device probes");
 	check(smmu_fault_status(0x400U)==0,"ignore implementation-defined non-fault FSR bits");
 	check(
 		smmu_fault_status(0x40000402U)==(SMMU_FSR_SS|SMMU_FSR_TF),

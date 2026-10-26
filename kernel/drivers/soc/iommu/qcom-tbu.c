@@ -243,38 +243,6 @@ static void qcom_tbu_put(qcom_tbu*tbu){
 	spinlock_unlock(&qcom_tbu_lock);
 }
 
-int qcom_tbu_ready(arm_smmu_hw*hw,const iommu_fwspec*specs,unsigned count){
-	if(!hw||!hw->profile||!hw->profile->qcom)return 0;
-	fdt tree=hw&&hw->dev?of_node_get_fdt(&hw->dev->of):NULL;
-	int node;
-	if(!tree)return 0;
-	fdt_for_each_subnode(node,tree,hw->dev->of.node){
-		const char*status=fdt_getprop(tree,node,"status",NULL);
-		of_node child={.fdt=&tree,.node=node};
-		uint32_t base,size;
-		bool needed=false,ready=false;
-		if(status&&strcmp(status,"okay")&&strcmp(status,"ok"))continue;
-		if(fdt_node_check_compatible(tree,node,"qcom,qsmmuv500-tbu")&&
-			fdt_node_check_compatible(tree,node,"qcom,qtb500"))continue;
-		if(of_read_u32_index(&child,"qcom,stream-id-range",0,&base)||
-			of_read_u32_index(&child,"qcom,stream-id-range",1,&size)||
-			!size||base>=QCOM_TBU_STREAM_IDS||size>QCOM_TBU_STREAM_IDS-base)return EINVAL;
-		for(unsigned i=0;i<count&&!needed;i++){
-			if(!specs[i].args_count||specs[i].args_count>2U)return EINVAL;
-			uint32_t id=specs[i].args[0],mask=specs[i].args_count>1U?specs[i].args[1]:0U;
-			if(id>UINT16_MAX||mask>UINT16_MAX)return EINVAL;
-			for(uint32_t sid=base;sid<base+size;sid++)if(!((sid^id)&~mask)){needed=true;break;}
-		}
-		if(!needed)continue;
-		spinlock_lock(&qcom_tbu_lock);
-		for(qcom_tbu*tbu=qcom_tbus;tbu;tbu=tbu->next)if(tbu->registered&&!tbu->removing&&
-			tbu->smmu==hw&&tbu->dev->of.node==node){ready=true;break;}
-		spinlock_unlock(&qcom_tbu_lock);
-		if(!ready)return EPROBE_DEFER;
-	}
-	return 0;
-}
-
 bool qcom_tbu_smmu_busy(arm_smmu_hw*hw){
 	qcom_tbu*tbu;
 	bool busy=false;

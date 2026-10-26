@@ -23,7 +23,6 @@ static int tbu_case(bool qtb,bool no_halt){
 	bool probed=false;
 	int parent,node,error=EIO,cleanup;
 	uint64_t phys,expected=UINT64_C(0x8b8000078),reserved=BIT(40)|BIT(12);
-	iommu_fwspec spec={.args_count=1U,.args={0x1405U}};
 	if(!t)return ENOMEM;
 	t->tree=t->tree_data;
 	t->smmu_driver=(driver){.id="arm-smmu"};
@@ -58,10 +57,8 @@ static int tbu_case(bool qtb,bool no_halt){
 	if(!drv||!drv->probe||!drv->remove)goto out;
 	t->dev.driver=drv;
 	if(!(t->dev.data=zalloc(drv->data_size)))goto out;
-	if(qcom_tbu_ready(&t->hw,&spec,1U)!=EPROBE_DEFER)goto out;
-	spec.args[0]=0x2000U;
-	if(qcom_tbu_ready(&t->hw,&spec,1U))goto out;
-	spec.args[0]=0x1405U;
+	arm_smmu_domain domain={.hw=&t->hw,.attach_refs=1U,.context_bank=1U};
+	if(qcom_tbu_iova_to_phys(&domain,0x1405U,0x12345678U,&phys)!=ENODEV)goto out;
 	if(qtb){
 		if(drv->probe(&t->dev)!=EINVAL)goto out;
 		if(fdt_setprop_u32(t->tree,t->dev.of.node,"qcom,num-qtb-ports",2U))goto out;
@@ -74,8 +71,7 @@ static int tbu_case(bool qtb,bool no_halt){
 	if(drv->probe(&t->dev))goto out;
 	probed=true;
 	t->dev.status=DEVICE_STARTED;
-	if(qcom_tbu_ready(&t->hw,&spec,1U)||!qcom_tbu_smmu_busy(&t->hw))goto out;
-	arm_smmu_domain domain={.hw=&t->hw,.attach_refs=1U,.context_bank=1U};
+	if(!qcom_tbu_smmu_busy(&t->hw))goto out;
 	uint32_t cb=smmu_context_base(&t->hw,1U),sctlr=0x12300e7U;
 	smmu_write(&t->hw,cb+SMMU_CB_SCTLR,sctlr);
 	smmu_write(&t->hw,cb+SMMU_CB_FSR,SMMU_FSR_SS|SMMU_FSR_TF);

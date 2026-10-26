@@ -62,7 +62,6 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 	bool context_published=false,started=false;
 	int r=0;
 	if(unlikely(!domain||(hw=domain->hw)==NULL||!consumer||!specs||!count))return EINVAL;
-	if((r=qcom_tbu_ready(hw,specs,count))!=0)return r;
 	if((size_t)count>SIZE_MAX/sizeof(*attachment->slots))return EOVERFLOW;
 	if(unlikely(!(attachment=zalloc(sizeof(*attachment)))))return ENOMEM;
 	attachment->slots=zalloc((size_t)count*sizeof(*attachment->slots));
@@ -419,7 +418,7 @@ static int smmu_report_faults(iommu_domain*core){
 	return 0;
 }
 
-static const iommu_ops smmu_ops={
+const iommu_ops smmu_ops={
 	.domain_alloc=smmu_domain_alloc,
 	.domain_free=smmu_domain_free,
 	.attach_dev=smmu_attach,

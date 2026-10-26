@@ -296,6 +296,7 @@ extern int smmu_global_sync(arm_smmu_hw *hw);
 int smmu_context_flush(arm_smmu_domain *domain);
 extern void smmu_flush_all(iommu_domain*core);
 extern int smmu_lock(arm_smmu_hw*hw);
+extern const iommu_ops smmu_ops;
 extern iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer);
 extern void smmu_domain_free(iommu_domain*core);
 extern bool smmu_context_mode_valid(uint32_t cbar,uint32_t sctlr,bool direct);
