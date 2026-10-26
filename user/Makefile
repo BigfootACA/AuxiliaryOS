@@ -154,3 +154,4 @@ $(O)/user/%.stripped.so: $(O)/user/%.so
 	@echo "  STRIP   $$(realpath --relative-to=$(O) $@)"
 	@$(STRIP) -o $@ $<
 include $(TOPDIR)/user/crypto-test/Makefile
+include $(TOPDIR)/user/compress-test/Makefile

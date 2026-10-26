@@ -41,3 +41,7 @@ $(O)/user/libcompress/zlib/%.c.o: $(TOPDIR)/libs/zlib/upstream/%.c $(O)/include/
 $(O)/user/libcompress.so: $(target-user-libcompress) $(O)/user/libc.so
 target-flags-user-libcompress.so += -Wl,-soname,libcompress.so
 target-user += $(O)/user/libcompress.stripped.so
+target-user-compress-test += $(O)/user/compress-test/main.c.o
+target-user-compress-test += $(O)/user/libcompress.so
+$(O)/user/compress-test.elf: $(target-user-compress-test)
+target-user += $(O)/user/compress-test.stripped.elf
