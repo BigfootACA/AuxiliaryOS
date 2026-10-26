@@ -6,8 +6,10 @@ wanted-by:
 after:
   - system
   - confd
+  - portald
 requires:
   - confd
+  - portald
 # a display may come up after init does: wait for it rather than give up
 conditions:
   bus-object: /kernel/window/0

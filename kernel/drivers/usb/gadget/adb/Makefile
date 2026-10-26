@@ -5,3 +5,4 @@ target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/shell
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/sync.c.o
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/auth.c.o
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/rsa.c.o
+target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/tcp.c.o

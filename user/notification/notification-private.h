@@ -103,6 +103,7 @@ struct notification_daemon_config{
 };
 
 struct notification_daemon{
+	struct notification_portal_action*portal_actions[NOTIFICATION_QUEUE_MAX];
 	notification_model model;
 	notification_summary snapshot[NOTIFICATION_SNAPSHOT_MAX];
 	notification_waiter*waiters;

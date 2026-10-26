@@ -1,0 +1,258 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"portal.h"
+#include<errno.h>
+#include<poll.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+#include<gui/wm-client.h>
+
+void portal_announce(portal*s,const portal_item*item,const char*state){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"id");ipcbus_write_int(&w,item->id);
+	ipcbus_write_key(&w,"state");ipcbus_write_string(&w,state);
+	ipcbus_write_map_end(&w);
+	if(!w.error)(void)ipcbus_send_channel_writer(s->events,&w);
+	ipcbus_writer_fini(&w);
+}
+
+void portal_finish(portal*s,size_t index,unsigned choice,bool remember,const char*reason){
+	if(index>=s->count)return;
+	portal_item*item=&s->items[index];
+	ipcbus_writer w;
+	if(choice&&portal_now()>=item->deadline){choice=0;reason="timeout";}
+	if(choice>=item->request.count)choice=0;
+	remember=choice&&remember&&item->request.remember;
+	if(item->origin[0]){
+		int result=portal_adb_answer(s,item,choice,remember);
+		if(result<0)choice=0,remember=false;
+		else remember=remember&&result>0;
+	}
+	if(item->call){
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"id");ipcbus_write_int(&w,item->id);
+		ipcbus_write_key(&w,"choice");ipcbus_write_int(&w,choice);
+		ipcbus_write_key(&w,"remember");ipcbus_write_bool(&w,remember);
+		ipcbus_write_key(&w,"reason");ipcbus_write_string(&w,reason);
+		ipcbus_write_map_end(&w);
+		(void)ipcbus_reply_writer(item->call,0,&w);
+		ipcbus_writer_fini(&w);
+	}
+	portal_announce(s,item,"closed");
+	if(!index)portal_ui_close(s);
+	if(index+1<s->count)memmove(item,item+1,(s->count-index-1)*sizeof(*item));
+	memset(&s->items[--s->count],0,sizeof(*item));
+	s->adb_dirty=true;
+}
+
+static int32_t request(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
+	portal_item*item;
+	(void)bus;
+	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
+	if(s->count==PORTAL_QUEUE_MAX)return -EBUSY;
+	item=&s->items[s->count];
+	memset(item,0,sizeof(*item));
+	if(portal_request_read(msg->value,&item->request)<0)return -errno;
+	if(!strcmp(item->request.kind,"adb"))return -EPERM;
+	if(!(item->call=ipcbus_defer(call)))return -errno;
+	item->id=++s->next_id,item->bus=msg->bus,item->uid=msg->uid,item->pid=msg->tgid;
+	item->deadline=portal_now()+item->request.timeout;
+	s->count++;
+	portal_announce(s,item,"new");
+	return 0;
+}
+
+static void canceled(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
+	(void)bus;(void)handle;
+	for(size_t i=0;i<s->count;i++)if(s->items[i].call&&
+		ipcbus_call_id(s->items[i].call)==msg->call_id){
+		portal_finish(s,i,0,false,"canceled");break;
+	}
+}
+
+static int32_t cancel(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
+	int64_t id;
+	(void)bus;(void)call;
+	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"id"),&id)||id<0)return -EINVAL;
+	for(size_t i=s->count;i>0;i--)if(s->items[i-1].bus==msg->bus&&
+		(!id||s->items[i-1].id==(uint64_t)id))portal_finish(s,i-1,0,false,"canceled");
+	return 0;
+}
+
+static int32_t list(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
+	ipcbus_writer w;
+	(void)bus;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_array_begin(&w);
+	for(size_t i=0;i<s->count;i++)if(!msg->uid||s->items[i].bus==msg->bus){
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"id");ipcbus_write_int(&w,s->items[i].id);
+		ipcbus_write_key(&w,"active");ipcbus_write_bool(&w,!i&&s->window);
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_array_end(&w);
+	int r=ipcbus_reply_writer(call,0,&w);
+	ipcbus_writer_fini(&w);
+	return r<0?-errno:0;
+}
+
+static void adb_event(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
+	(void)bus;(void)handle;(void)msg;
+	s->adb_dirty=true;
+}
+
+static bool test_enabled(void){
+	FILE*file=fopen("/proc/cmdline","r");
+	char*line=NULL,*save=NULL;
+	size_t size=0;
+	bool enabled=false;
+	if(!file)return false;
+	if(getline(&line,&size,file)>0)
+		for(char*word=strtok_r(line," \t\r\n",&save);word;word=strtok_r(NULL," \t\r\n",&save))
+			if(!strcmp(word,"portal_test=1"))enabled=true;
+	free(line);fclose(file);
+	return enabled;
+}
+
+static int32_t test_inspect(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
+	ipcbus_writer w;
+	uint64_t now=portal_now();
+	(void)bus;
+	if(msg->uid)return -EACCES;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_array_begin(&w);
+	for(size_t i=0;i<s->count;i++){
+		portal_item*item=&s->items[i];
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"id");ipcbus_write_int(&w,item->id);
+		ipcbus_write_key(&w,"active");ipcbus_write_bool(&w,!i&&s->window);
+		ipcbus_write_key(&w,"uid");ipcbus_write_int(&w,item->uid);
+		ipcbus_write_key(&w,"pid");ipcbus_write_int(&w,item->pid);
+		ipcbus_write_key(&w,"origin");ipcbus_write_string(&w,item->origin);
+		ipcbus_write_key(&w,"source_id");ipcbus_write_int(&w,item->adb_id);
+		ipcbus_write_key(&w,"remaining");ipcbus_write_int(&w,item->deadline>now?item->deadline-now:0);
+		ipcbus_write_key(&w,"request");portal_request_write(&w,&item->request);
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_array_end(&w);
+	int r=ipcbus_reply_writer(call,0,&w);
+	ipcbus_writer_fini(&w);
+	return r<0?-errno:0;
+}
+
+static int32_t test_answer(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
+	int64_t id,choice;
+	bool remember=false;
+	ipcbus_view field=ipcbus_view_get(msg->value,"remember");
+	(void)bus;(void)call;
+	if(msg->uid)return -EACCES;
+	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"id"),&id)||id<=0||
+		!ipcbus_view_int(ipcbus_view_get(msg->value,"choice"),&choice)||choice<0||
+		(field.at&&!ipcbus_view_bool(field,&remember)))return -EINVAL;
+	if(!s->count||!s->window||s->shown!=(uint64_t)id)return -ESTALE;
+	if(choice>=s->items[0].request.count)return -EINVAL;
+	if(portal_now()>=s->items[0].deadline){portal_finish(s,0,0,false,"timeout");return -ESTALE;}
+	portal_finish(s,0,choice,remember,"choice");
+	return 0;
+}
+
+int portal_open(portal*s,const char*path){
+	int method;
+	s->path=path?:PORTAL_PATH;
+	s->backend=-1;
+	s->bus=ipcbus_create();
+	if(s->bus<0)return -1;
+	if((s->backend=ipcbus_create())<0)goto fail;
+	ipcbus_set_timeout(s->backend,1000);
+	if(ipcbus_set_policy(s->bus,s->path,geteuid(),-1)<0)goto fail;
+	if((s->events=ipcbus_create_channel(s->bus,s->path,"Requests"))<0)goto fail;
+	if((method=ipcbus_create_method_ex(s->bus,s->path,"Request",IPCBUS_REG_CANCEL,request,s))<0||
+		ipcbus_method_on_cancel(method,canceled)<0||
+		ipcbus_create_method(s->bus,s->path,"Cancel",cancel,s)<0||
+		ipcbus_create_method(s->bus,s->path,"List",list,s)<0)goto fail;
+	if(ipcbus_subscribe_prefix(s->bus,"/kernel/usb/adb",adb_event,s)<0||
+		ipcbus_watch_names(s->bus,"/kernel/usb/adb",adb_event,s)<0)goto fail;
+	if(test_enabled()){
+		if((method=ipcbus_create_method(s->bus,s->path,"TestInspect",test_inspect,s))<0||
+			ipcbus_chmod(method,0600)<0)goto fail;
+		if((method=ipcbus_create_method(s->bus,s->path,"TestAnswer",test_answer,s))<0||
+			ipcbus_chmod(method,0600)<0)goto fail;
+	}
+	s->adb_dirty=true;
+	s->last_tick=portal_now();
+	return 0;
+fail:
+	int saved=errno;
+	if(s->backend>=0)ipcbus_destroy(s->backend);
+	ipcbus_destroy(s->bus);s->bus=-1;errno=saved;
+	return -1;
+}
+
+void portal_close(portal*s){
+	while(s->count)portal_finish(s,0,0,false,"shutdown");
+	portal_ui_close(s);
+	if(s->bus>=0)ipcbus_destroy(s->bus);
+	if(s->backend>=0)ipcbus_destroy(s->backend);
+	s->bus=-1;
+	s->backend=-1;
+}
+
+int portal_step(portal*s,int timeout){
+	uint64_t now=portal_now();
+	struct pollfd fds[2]={{.fd=s->bus,.events=POLLIN}};
+	nfds_t count=1;
+	if(s->adb_dirty||now>=s->adb_check){
+		s->adb_dirty=false;(void)portal_adb_refresh(s);
+		now=portal_now();s->adb_check=now+1000;
+	}
+	for(size_t i=s->count;i>0;i--)if(now>=s->items[i-1].deadline)
+		portal_finish(s,i-1,0,false,"timeout");
+	if(s->count&&!s->window&&portal_ui_show(s)<0)portal_finish(s,0,0,false,"no-display");
+	if(s->window){
+		fds[count++]=(struct pollfd){.fd=gui_window_client_poll_fd(aux_lv_window_client(s->window)),.events=POLLIN};
+		if(timeout<0||timeout>16)timeout=16;
+	}
+	int check=s->adb_check>now?(int)(s->adb_check-now):0;
+	if(timeout<0||check<timeout)timeout=check;
+	for(size_t i=0;i<s->count;i++){
+		int remain=s->items[i].deadline>now?(int)(s->items[i].deadline-now):0;
+		if(timeout<0||remain<timeout)timeout=remain;
+	}
+	int r=poll(fds,count,timeout);
+	if(r<0&&errno!=EINTR)return -1;
+	if(ipcbus_poll(s->bus,0)<0&&errno!=EINTR)return -1;
+	if(s->window){
+		if(aux_lv_window_poll(s->window,0)<0||!aux_lv_window_alive(s->window)){
+			portal_finish(s,0,0,false,"no-display");return 0;
+		}
+		now=portal_now();aux_lv_tick(now-s->last_tick);s->last_tick=now;
+		aux_lv_timer_handler();
+		if(s->answer){
+			s->answer=false;
+			gui_window_info info;
+			if(gui_window_client_get_info(aux_lv_window_client(s->window),&info)<0||
+				!(info.flags&WINDOW_CREATE_VISIBLE)||!info.opacity||!info.focused){
+				s->raise=true;return 0;
+			}
+			portal_finish(s,0,s->choice,s->remember_choice,"choice");return 0;
+		}
+		if(s->raise){
+			s->raise=false;
+			if(s->ops)(void)gui_window_client_restack(aux_lv_window_client(s->window),WINDOW_RESTACK_RAISE,0);
+			else (void)gui_wm_client_activate(NULL,aux_lv_window_id(s->window));
+		}
+		(void)aux_lv_window_present(s->window);
+	}
+	return 0;
+}

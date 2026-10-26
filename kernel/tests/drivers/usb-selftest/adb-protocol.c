@@ -27,6 +27,121 @@ static int adb_cancel_writer(void *argument)
 	return adb_stream_write(test->session, "blocked", 7);
 }
 
+static int adb_test_authorize(adb_state *state, uint64_t id, bool allow)
+{
+	ipcbus_kconn *conn = NULL;
+	ipcbus_writer writer;
+	uint64_t data[16], reply[16];
+	const void *value;
+	size_t length, used;
+	int status = 0, r;
+
+	ipcbus_writer_init(&writer, data, sizeof(data));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "id");
+	ipcbus_write_int(&writer, id);
+	ipcbus_write_key(&writer, "allow");
+	ipcbus_write_bool(&writer, allow);
+	ipcbus_write_map_end(&writer);
+	r = ipcbus_writer_finish(&writer, &value, &length);
+	if (!r)
+		r = ipcbus_kconn_create(0, &conn);
+	if (!r)
+		r = ipcbus_kconn_call(conn, state->auth_path, "Authorize", value,
+				     length, reply, sizeof(reply), &used, &status,
+				     1000);
+	if (conn)
+		ipcbus_kconn_destroy(conn);
+	ipcbus_writer_fini(&writer);
+	return r ? r : -status;
+}
+
+static void adb_test_portal(adb_state *state)
+{
+	static const char alphabet[] =
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	char key[701];
+	unsigned int bits = 0;
+	uint32_t accumulator = 0;
+	size_t at = 0;
+	uint64_t id;
+
+	for (size_t i = 0; i < sizeof(adb_test_key); i++) {
+		accumulator = accumulator << 8 | adb_test_key[i];
+		bits += 8;
+		while (bits >= 6) {
+			bits -= 6;
+			key[at++] = alphabet[(accumulator >> bits) & 63];
+		}
+	}
+	if (bits)
+		key[at++] = alphabet[(accumulator << (6 - bits)) & 63];
+	key[at++] = '=';
+	key[at] = 0;
+	completion_init(&state->rx_ready, "adb-auth-test");
+	check(!adb_auth_init(state), "publish ADB authorization methods");
+	state->connected = false;
+	check(adb_auth_offer(state, key, sizeof(key)) == EACCES,
+	      "a public key alone cannot reuse remembered host trust");
+	memcpy(state->token, adb_test_token, sizeof(state->token));
+	state->token_valid = true;
+	state->challenge_pending = true;
+	state->tx_count = 0;
+	state->tx_active = false;
+	adb_message message = {
+		.command = usb_cpu_to_le32(ADB_COMMAND_AUTH),
+		.arg0 = usb_cpu_to_le32(2),
+	};
+	check(!adb_protocol_receive(state, &message, adb_test_signature,
+				    sizeof(adb_test_signature)) &&
+		      state->auth_signature_count == 1,
+	      "remember a host signature while its key is unknown");
+	message.arg0 = usb_cpu_to_le32(3);
+	check(!adb_protocol_receive(state, &message, key, sizeof(key)) && state->auth_id &&
+		      !state->connected && !adb_auth_take(state),
+	      "unknown ADB key stays unauthorized without a user answer");
+	id = state->auth_id;
+	check(!adb_test_authorize(state, id, false) && !state->auth_id &&
+		      !adb_auth_take(state) && !state->connected,
+	      "portal denial leaves an unknown host unauthorized");
+	check(adb_test_authorize(state, id, true) == ESTALE,
+	      "reject stale authorization after denial");
+	(void)adb_auth_offer(state, key, sizeof(key));
+	check(!state->auth_id, "do not repeat a denied question on one connection");
+	adb_auth_reset(state);
+	state->auth_signature_count = 1;
+	(void)adb_auth_offer(state, key, sizeof(key));
+	state->auth_deadline = 0;
+	check(adb_test_authorize(state, state->auth_id, true) == ESTALE &&
+		      !adb_auth_take(state),
+	      "the kernel rejects an expired approval even when the portal is stalled");
+	adb_auth_reset(state);
+	state->auth_signature_count = 1;
+	check(!adb_auth_offer(state, key, sizeof(key)) &&
+		      !adb_test_authorize(state, state->auth_id, true) &&
+		      !state->connected && adb_auth_take(state) &&
+		      !adb_auth_take(state),
+	      "portal acceptance is consumed once by the USB worker");
+	adb_auth_reset(state);
+	state->auth_signature_count = 1;
+	(void)adb_auth_offer(state, key, sizeof(key));
+	id = state->auth_id;
+	state->configured = false;
+	adb_auth_cancel(state);
+	check(!state->auth_id && state->auth_signature_count == 1 &&
+		      adb_auth_offer(state, key, sizeof(key)) == ESHUTDOWN,
+	      "transport cancellation revokes the request without racing receive signature state");
+	check(adb_test_authorize(state, id, true) == ESTALE,
+	      "disconnect invalidates an outstanding host authorization");
+	adb_auth_reset(state);
+	state->configured = true;
+	state->connected = true;
+	check(!adb_protocol_receive(state, &message, key, sizeof(key)) &&
+		      state->connected,
+	      "late host authentication does not tear down an accepted connection");
+	adb_auth_destroy(state);
+}
+
 void test_usb_adb_protocol(void)
 {
 	usb_request request = { .allocated = true };
@@ -76,6 +191,7 @@ void test_usb_adb_protocol(void)
 	s = &state->sessions[0];
 	s->state = state;
 	s->active = true;
+	s->stopped = false;
 	s->local_id = 3;
 	s->remote_id = 7;
 	message = (adb_message){
@@ -150,8 +266,9 @@ void test_usb_adb_protocol(void)
 		}
 	}
 	adb_protocol_reset(state);
-	check(!state->connected && !s->active && !state->challenge_pending,
-	      "reset ADB authorization and session ownership on reconnect");
+	check(!state->connected && s->active && s->stopped &&
+		      !state->challenge_pending,
+	      "reset ADB authorization while retaining stopped worker ownership");
 	check(adb_rsa_verify(adb_test_key, adb_test_signature, adb_test_token),
 	      "verify an independently generated Android RSA-2048 host signature");
 	for (size_t i = 0; i < sizeof(signature); i++) {
@@ -166,5 +283,6 @@ void test_usb_adb_protocol(void)
 	signature[0] ^= 1;
 	check(!adb_rsa_verify(adb_test_key, adb_test_signature, signature),
 	      "bind Android host authorization to the current random challenge");
+	adb_test_portal(state);
 	free(state);
 }

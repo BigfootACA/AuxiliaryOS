@@ -53,6 +53,8 @@ static bool adb_start_next_tx_locked(adb_state *state)
 	if (state->tx_active || !state->configured || !state->tx_count)
 		return false;
 	state->tx_active = true;
+	if (state->tx_notify)
+		return true;
 	state->tx_stage = ADB_TX_HEADER;
 	adb_prepare_tx_locked(state);
 	return true;
@@ -77,6 +79,10 @@ static bool adb_finish_tx_stage_locked(adb_state *state)
 
 static void adb_queue_prepared_tx(adb_state *state)
 {
+	if (state->tx_notify) {
+		state->tx_notify(state);
+		return;
+	}
 	int r = usb_ep_queue(state->function->endpoints[1], state->in_request);
 	uintn_t flags;
 
@@ -345,6 +351,11 @@ static int adb_daemon(void *argument)
 			    state->rx_received == state->rx_expected)
 				adb_handle_message(state);
 		}
+		if (adb_auth_take(state)) {
+			state->challenge_pending = false;
+			state->token_valid = false;
+			(void)adb_protocol_authorized(state);
+		}
 		r = adb_queue_out(state);
 		if (r) {
 			if (state->configured)
@@ -493,8 +504,12 @@ static int adb_bind(usb_function *function)
 	state->out_request->context = state;
 	state->in_request->complete = adb_in_complete;
 	state->in_request->context = state;
+	r = adb_auth_init(state);
+	if (r)
+		goto fail;
 	return 0;
 fail:
+	adb_auth_destroy(state);
 	r = errno ?: ENOMEM;
 	if (state->in_request)
 		usb_ep_free_request(function->endpoints[1], state->in_request);
@@ -513,6 +528,7 @@ static void adb_unbind(usb_function *function)
 		return;
 	if (adb_disable(state))
 		return;
+	adb_auth_destroy(state);
 	if (state->in_request)
 		usb_ep_free_request(function->endpoints[1], state->in_request);
 	if (state->out_request)

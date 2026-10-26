@@ -7,6 +7,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <kernel/task/sync.h>
+#include <kernel/task/workqueue.h>
+#include <kernel/ipc/ipcbus.h>
 #include <kernel/usb/usb-composite.h>
 
 #define ADB_MAX_PAYLOAD 4096U
@@ -16,6 +18,8 @@
 #define ADB_AUTH_TOKEN_SIZE 20U
 #define ADB_RSA_KEY_SIZE 524U
 #define ADB_RSA_SIGNATURE_SIZE 256U
+#define ADB_AUTH_SIGNATURE_MAX 16U
+#define ADB_AUTH_TIMEOUT_MS 60000U
 
 #define ADB_COMMAND_SYNC 0x434e5953U
 #define ADB_COMMAND_CNXN 0x4e584e43U
@@ -75,11 +79,24 @@ struct adb_state {
 	wait_queue changed;
 	completion rx_ready;
 	task *daemon;
+	void (*tx_notify)(struct adb_state *state);
 	adb_tx_frame tx_frames[ADB_TX_QUEUE_DEPTH];
 	adb_session sessions[ADB_MAX_SESSIONS];
 	adb_message rx_message;
 	uint8_t *rx_buffer;
 	uint8_t token[ADB_AUTH_TOKEN_SIZE];
+	uint8_t auth_signatures[ADB_AUTH_SIGNATURE_MAX][ADB_RSA_SIGNATURE_SIZE];
+	unsigned int auth_signature_count;
+	char auth_key[1025];
+	char auth_path[64];
+	uint64_t auth_id;
+	uint64_t auth_deadline;
+	delayed_work auth_timeout;
+	bool auth_allow;
+	bool auth_offered;
+	ipcbus_kchannel *auth_events;
+	ipcbus_kmethod *auth_pending_method;
+	ipcbus_kmethod *auth_authorize_method;
 	unsigned int tx_head;
 	unsigned int tx_count;
 	size_t rx_received;
@@ -125,6 +142,13 @@ int adb_service_worker(void *argument);
 int adb_shell_service(adb_session *session);
 int adb_sync_service(adb_session *session);
 int adb_auth_challenge(adb_state *state);
+int adb_auth_init(adb_state *state);
+void adb_auth_destroy(adb_state *state);
+void adb_auth_reset(adb_state *state);
+void adb_auth_cancel(adb_state *state);
+int adb_auth_offer(adb_state *state, const void *payload, size_t length);
+bool adb_auth_take(adb_state *state);
+int adb_protocol_authorized(adb_state *state);
 bool adb_auth_verify(const uint8_t *token, const void *signature,
 		     size_t length);
 bool adb_rsa_verify(const uint8_t *key, const uint8_t *signature,

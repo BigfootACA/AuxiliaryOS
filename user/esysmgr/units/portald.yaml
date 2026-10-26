@@ -1,0 +1,18 @@
+name: portald
+type: service
+description: User approval requests on the system bus
+require-by:
+  - core
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/portal
+  actions:
+    start:
+      command: /bin/portald

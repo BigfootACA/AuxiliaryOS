@@ -21,7 +21,7 @@ static adb_session *adb_find_session(adb_state *state, uint32_t local,
 	return NULL;
 }
 
-static int adb_send_connection(adb_state *state)
+int adb_protocol_authorized(adb_state *state)
 {
 	static const char banner[] =
 		"device::ro.product.name=AuxiliaryOS;ro.product.model=AuxiliaryOS;"
@@ -175,6 +175,8 @@ void adb_protocol_reset(adb_state *state)
 
 	state->connected = false;
 	state->challenge_pending = false;
+	state->token_valid = false;
+	adb_auth_reset(state);
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++)
 		state->sessions[i].stopped = true;
@@ -252,17 +254,27 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 			return EPROTO;
 		state->peer_version = MIN(remote, ADB_PROTOCOL_VERSION);
 		state->peer_payload = MIN(local, ADB_MAX_PAYLOAD);
-		return state->no_auth ? adb_send_connection(state) :
+		return state->no_auth ? adb_protocol_authorized(state) :
 					adb_auth_challenge(state);
 	}
-	if (command == ADB_COMMAND_AUTH && !state->connected) {
+	if (command == ADB_COMMAND_AUTH) {
+		if (state->connected)
+			return 0;
+		if (remote == 2 && state->challenge_pending &&
+		    length == ADB_RSA_SIGNATURE_SIZE &&
+		    state->auth_signature_count < ADB_AUTH_SIGNATURE_MAX) {
+			memcpy(state->auth_signatures[state->auth_signature_count++],
+			       payload, length);
+		}
 		if (remote == 2 && state->challenge_pending &&
 		    adb_auth_verify(state->token, payload, length)) {
+			adb_auth_reset(state);
 			state->challenge_pending = false;
 			state->token_valid = false;
-			return adb_send_connection(state);
+			return adb_protocol_authorized(state);
 		}
-		/* Public-key offers require authorization outside the USB transport. */
+		if (remote == 3 && state->challenge_pending)
+			return adb_auth_offer(state, payload, length);
 		return remote == 2 ? adb_auth_challenge(state) : EACCES;
 	}
 	if (!state->connected)

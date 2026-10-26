@@ -116,6 +116,9 @@ void notification_message_write(ipcbus_writer*writer,const notification_message*
 		ipcbus_write_key(writer,"wait");
 		ipcbus_write_bool(writer,true);
 	}
+	if(message->flags&NOTIFICATION_FLAG_PORTAL){
+		ipcbus_write_key(writer,"portal");ipcbus_write_bool(writer,true);
+	}
 	if(message->replace_id)notification_write_int(writer,"replaceId",message->replace_id);
 	if(message->output!=NOTIFICATION_OUTPUT_DEFAULT)
 		notification_write_int(writer,"output",message->output);
@@ -136,6 +139,9 @@ void notification_summary_write(ipcbus_writer*writer,const notification_summary*
 	if(summary->flags&NOTIFICATION_FLAG_TRANSIENT){
 		ipcbus_write_key(writer,"transient");
 		ipcbus_write_bool(writer,true);
+	}
+	if(summary->flags&NOTIFICATION_FLAG_PORTAL){
+		ipcbus_write_key(writer,"portal");ipcbus_write_bool(writer,true);
 	}
 	notification_write_int(writer,"output",summary->output);
 	notification_write_actions(writer,summary->actions,summary->action_count);
@@ -235,6 +241,7 @@ int notification_message_read(ipcbus_view value,notification_message*message){
 		notification_read_urgency(value,&urgency)<0||
 		notification_read_flag(value,"transient",NOTIFICATION_FLAG_TRANSIENT,&message->flags)<0||
 		notification_read_flag(value,"wait",NOTIFICATION_FLAG_WAIT,&message->flags)<0||
+		notification_read_flag(value,"portal",NOTIFICATION_FLAG_PORTAL,&message->flags)<0||
 		notification_read_actions(value,message->actions,&message->action_count)<0||
 		notification_output_read(value,&message->output)<0)return -1;
 	message->urgency=(notification_urgency)urgency;
@@ -264,6 +271,7 @@ int notification_summary_read(ipcbus_view value,notification_summary*summary){
 		notification_read_string(value,"appIcon",summary->app_icon,sizeof(summary->app_icon))<0||
 		notification_read_urgency(value,&summary->urgency)<0||
 		notification_read_flag(value,"transient",NOTIFICATION_FLAG_TRANSIENT,&summary->flags)<0||
+		notification_read_flag(value,"portal",NOTIFICATION_FLAG_PORTAL,&summary->flags)<0||
 		notification_read_actions(value,summary->actions,&summary->action_count)<0||
 		!summary->title[0]){
 		errno=EPROTO;

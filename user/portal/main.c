@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"portal.h"
+#include<errno.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+
+static portal service;
+static volatile sig_atomic_t stopping;
+static void stop(int signal){(void)signal;stopping=1;}
+
+int main(void){
+	int result=0;
+	signal(SIGTERM,stop);signal(SIGINT,stop);signal(SIGPIPE,SIG_IGN);
+	if(portal_open(&service,NULL)<0){perror("portald");return 1;}
+	const char*pipe=getenv("ESYSMGR_STARTUP_FD");
+	if(pipe){int fd=atoi(pipe);(void)write(fd,"OK\n",3);close(fd);}
+	while(!stopping)if(portal_step(&service,-1)<0){
+		fprintf(stderr,"portald: %s\n",strerror(errno));result=1;break;
+	}
+	portal_close(&service);
+	return result;
+}

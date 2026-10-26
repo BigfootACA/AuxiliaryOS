@@ -7,7 +7,7 @@
  * The notification service, on IPCBUS at NOTIFICATION_BUS_PATH
  *
  *   Submit {title, body, app, icon, appIcon, category, hint, urgency,
- *          timeout, transient, replaceId, output, wait,
+ *          timeout, transient, replaceId, output, wait, portal,
  *          actions: [{name, label}, ...]}
  *                              {id}; with wait the caller hears Closed
  *   List {output}              [{id, created, title, body, app, icon,
@@ -22,6 +22,7 @@
  *
  * Every answer's status is 0 or a negative errno. Leaving out output means
  * the service's own display; leaving out anything else, its default.
+ * With portal=true, activating an action asks for confirmation first.
  */
 
 #include<ipcbus.h>
@@ -47,8 +48,9 @@
 
 #define NOTIFICATION_FLAG_TRANSIENT UINT32_C(0x00000001)
 #define NOTIFICATION_FLAG_WAIT UINT32_C(0x00000002)
-#define NOTIFICATION_FLAGS_STORED NOTIFICATION_FLAG_TRANSIENT
-#define NOTIFICATION_FLAGS_VALID (NOTIFICATION_FLAG_TRANSIENT|NOTIFICATION_FLAG_WAIT)
+#define NOTIFICATION_FLAG_PORTAL UINT32_C(0x00000004)
+#define NOTIFICATION_FLAGS_STORED (NOTIFICATION_FLAG_TRANSIENT|NOTIFICATION_FLAG_PORTAL)
+#define NOTIFICATION_FLAGS_VALID (NOTIFICATION_FLAGS_STORED|NOTIFICATION_FLAG_WAIT)
 #define NOTIFICATION_ACTION_NONE UINT32_MAX
 
 typedef enum notification_urgency notification_urgency;

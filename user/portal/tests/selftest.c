@@ -1,0 +1,299 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"../portal.h"
+#include"../../gui/tests/window-fake.h"
+#include"../../notification/notification-private.h"
+#include<errno.h>
+#include<conf.h>
+#include<fcntl.h>
+#include<linux/input-event-codes.h>
+#include<mbedtls/base64.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<sys/wait.h>
+#include<unistd.h>
+
+static portal service;
+static window_fake display;
+static unsigned failures,checks;
+extern void portal_test_auth(portal*s,int bus,const char*file,const char*master,void(*check)(bool,const char*));
+static notification_daemon notices;
+static const portal_request question={.kind="permission",.title="Test permission",
+	.body="Approve a test operation",.requester="selftest",.count=2,.timeout=10000,
+	.remember=true,.choices={"Deny","Allow"}};
+typedef struct answer{bool done,remember;int64_t choice;int error;}answer;
+
+static void check(bool ok,const char*message){
+	checks++;if(ok)return;
+	failures++;printf("FAIL: %s\n",message);
+}
+
+static void answered(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	answer*a=opaque;
+	(void)bus;(void)handle;
+	a->done=true;a->error=msg->error?:-msg->status;
+	ipcbus_view_int(ipcbus_view_get(msg->value,"choice"),&a->choice);
+	ipcbus_view_bool(ipcbus_view_get(msg->value,"remember"),&a->remember);
+}
+
+static int submit(int bus,answer*a){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);portal_request_write(&w,&question);
+	int r=ipcbus_call_method_async_writer(bus,service.path,"Request",&w,answered,a);
+	ipcbus_writer_fini(&w);return r;
+}
+
+static void pump(int bus){
+	for(unsigned i=0;i<4;i++){
+		check(portal_step(&service,0)==0,"dispatch portal");
+		if(bus>=0)check(ipcbus_poll(bus,0)>=0,"dispatch client");
+	}
+}
+
+static void protocol(void){
+	int bus=ipcbus_create(),other=ipcbus_create();
+	answer a={0},b={0};
+	check(submit(bus,&a)>=0&&submit(other,&b)>=0,"queue two requests");
+	pump(bus);
+	check(service.count==2&&service.window&&service.shown==service.items[0].id,
+		"one modal serves the head of the queue");
+	check(service.items[0].uid==getuid()&&service.items[0].pid==getpid(),"authenticated requester identity");
+	service.items[1].deadline=portal_now();pump(bus);ipcbus_poll(other,0);
+	check(b.done&&!b.error&&!b.choice&&service.count==1,"queued timeout denies without interrupting head");
+	portal_finish(&service,0,1,true,"choice");pump(bus);
+	check(a.done&&!a.error&&a.choice==1&&a.remember&&!service.count,"accept and remember result");
+	a=(answer){0};submit(bus,&a);pump(bus);
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"id");ipcbus_write_int(&w,0);ipcbus_write_map_end(&w);
+	int cancel=ipcbus_call_method_async_writer(other,service.path,"Cancel",&w,answered,&b);
+	pump(other);check(cancel>=0&&service.count==1,"another requester cannot cancel a request");
+	ipcbus_writer_fini(&w);
+	int call=submit(other,&b);pump(other);
+	check(service.count==2,"second requester queued");
+	ipcbus_close(call);pump(other);
+	check(service.count==1,"async caller cancellation removes queued request");
+	service.items[0].deadline=portal_now();pump(bus);
+	check(a.done&&!a.choice&&!a.remember,"active timeout defaults to deny");
+	ipcbus_destroy(other);ipcbus_destroy(bus);
+}
+
+static void requester_exit(void){
+	int ready[2],hold[2],status;
+	check(!pipe(ready)&&!pipe(hold),"create requester synchronization");
+	pid_t child=fork();
+	if(!child){
+		close(ready[0]);close(hold[1]);
+		int bus=ipcbus_create();answer a={0};
+		if(bus<0||submit(bus,&a)<0)_exit(1);
+		write(ready[1],"x",1);char c;read(hold[0],&c,1);_exit(0);
+	}
+	close(ready[1]);close(hold[0]);char c;
+	check(child>0&&read(ready[0],&c,1)==1,"requester submits before exit");
+	pump(-1);check(service.count==1,"live requester has a dialog");
+	close(hold[1]);waitpid(child,&status,0);close(ready[0]);pump(-1);
+	check(WIFEXITED(status)&&!WEXITSTATUS(status)&&!service.count&&!service.window,
+		"requester exit removes its modal immediately");
+}
+
+static void inspect_answer(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	answer*a=opaque;
+	(void)bus;(void)handle;
+	a->done=true;a->error=msg->error?:-msg->status;
+	if(a->error)return;
+	if(!ipcbus_view_count(msg->value))return;
+	ipcbus_view item=ipcbus_view_at(msg->value,0),request=ipcbus_view_get(item,"request");
+	const char*title=ipcbus_view_string(ipcbus_view_get(request,"title"),NULL);
+	check(title&&!strcmp(title,question.title)&&
+		ipcbus_view_count(ipcbus_view_get(request,"choices"))==2,"operator can inspect the displayed question and choices");
+}
+
+static void operator_access(void){
+	int bus=ipcbus_create();
+	answer info={0},a={0},reply={0};
+	int r=ipcbus_call_method_async(bus,service.path,"TestInspect",NULL,inspect_answer,&info);
+	if(r<0){
+		check(errno==ENOENT,"ordinary boot omits operator inspection");
+		check(ipcbus_call_method_async(bus,service.path,"TestAnswer",NULL,answered,&reply)<0&&
+			errno==ENOENT,"ordinary boot omits operator answers");
+		ipcbus_destroy(bus);return;
+	}
+	pump(bus);
+	if(info.error){
+		check(info.error==ENOENT,"ordinary boot omits the operator test interface");
+		ipcbus_destroy(bus);return;
+	}
+	int status;
+	pid_t child=fork();
+	if(!child){
+		if(setgid(1001)<0||setuid(1001)<0)_exit(1);
+		int client=ipcbus_create();
+		if(client<0)_exit(2);
+		ipcbus_set_timeout(client,1000);
+		const char*methods[]={"TestInspect","TestAnswer"};
+		for(unsigned i=0;i<2;i++){
+			ipcbus_result result={0};
+			int r=ipcbus_call_method(client,service.path,methods[i],NULL,&result);
+			bool denied=r<0?errno==EACCES:result.status==-EACCES;
+			if(!r)ipcbus_result_release(client,&result);
+			if(!denied)_exit(3);
+		}
+		ipcbus_destroy(client);_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"operator inspect and answer reject unprivileged callers");
+	submit(bus,&a);pump(bus);
+	info=(answer){0};
+	ipcbus_call_method_async(bus,service.path,"TestInspect",NULL,inspect_answer,&info);pump(bus);
+	check(info.done&&!info.error,"root can inspect on a gated boot");
+	uint64_t id=service.items[0].id;
+	for(unsigned i=0;i<3;i++){
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,NULL,0);ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"id");ipcbus_write_int(&w,i==0?id+1:id);
+		ipcbus_write_key(&w,"choice");ipcbus_write_int(&w,1);
+		ipcbus_write_map_end(&w);
+		reply=(answer){0};
+		ipcbus_call_method_async_writer(bus,service.path,"TestAnswer",&w,answered,&reply);
+		ipcbus_writer_fini(&w);pump(bus);
+		check(reply.done&&reply.error==(i==1?0:ESTALE),"operator answer checks the active request ID and rejects replay");
+	}
+	check(a.done&&a.choice==1&&!service.count,"operator answer completes the actual request");
+	ipcbus_destroy(bus);
+}
+
+static void ui(void){
+	int bus=ipcbus_create();answer a={0};
+	submit(bus,&a);pump(bus);
+	aux_lv_window_inject_key(service.window,KEY_ENTER,1);
+	aux_lv_tick(20);pump(bus);
+	if(service.window){aux_lv_window_inject_key(service.window,KEY_ENTER,0);aux_lv_tick(20);pump(bus);}
+	check(a.done&&!a.choice,"keyboard Enter defaults to deny");
+	if(service.count)portal_finish(&service,0,0,false,"test");
+	a=(answer){0};submit(bus,&a);pump(bus);
+	struct window_event focus={.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT,
+		.window_id=aux_lv_window_id(service.window)};
+	unsigned restacks=display.restacks;
+	window_fake_events(&display,&focus,1);pump(bus);
+	check(display.restacks>restacks,"modal raises over a lock or newly focused window");
+	portal_finish(&service,0,0,false,"test");pump(bus);
+	a=(answer){0};submit(bus,&a);pump(bus);
+	for(unsigned mode=0;mode<3;mode++){
+		display.info.focused=mode!=0;
+		display.info.opacity=mode==1?0:255;
+		if(mode==2)display.info.flags&=~WINDOW_CREATE_VISIBLE;
+		service.answer=true;service.choice=1;pump(bus);
+		check(!a.done&&service.count==1,"discard a queued approval after focus or visibility is lost");
+	}
+	display.info.flags|=WINDOW_CREATE_VISIBLE;
+	display.info.focused=true;display.info.opacity=255;
+	service.answer=true;service.choice=1;pump(bus);
+	check(a.done&&a.choice==1,"accept approval only after the prompt is visible and focused");
+	window_fake_set_size(&display,360,800);
+	a=(answer){0};submit(bus,&a);pump(bus);
+	check(service.window&&display.presents,"mobile dialog renders");
+	portal_finish(&service,0,0,false,"test");pump(bus);
+	display.fail_method="Create";display.fail_errno=ENODEV;
+	a=(answer){0};submit(bus,&a);pump(bus);
+	check(a.done&&!a.choice&&!a.remember,"no display never accepts");
+	if(service.count)portal_finish(&service,0,0,false,"test");
+	ipcbus_destroy(bus);
+}
+
+static void storage(void){
+	unsigned char decoded[524]={64};
+	char key[704],fingerprint[48],directory[96],path[128],data[704];
+	size_t size;
+	decoded[523]=1;
+	check(!mbedtls_base64_encode((unsigned char*)key,sizeof(key),&size,decoded,sizeof(decoded))&&size==700,
+		"encode Android public key");
+	check(!portal_adb_fingerprint(key,fingerprint,sizeof(fingerprint))&&strlen(fingerprint)==47,
+		"Android RSA key fingerprint");
+	snprintf(directory,sizeof(directory),"/var/portal-test-%d",getpid());mkdir(directory,0700);
+	snprintf(path,sizeof(path),"%s/adb_keys",directory);
+	check(!portal_adb_remember(directory,key)&&!portal_adb_remember(directory,key),"remember key atomically and deduplicate");
+	int fd=open(path,O_RDONLY);ssize_t n=fd<0?-1:read(fd,data,sizeof(data));if(fd>=0)close(fd);
+	check(n==701&&!memcmp(data,key,700)&&data[700]=='\n',"Android adb_keys format survives reopen");
+	unlink(path);
+	symlink("/dev/null",path);
+	check(portal_adb_remember(directory,key)<0,"reject a symlink key store");
+	unlink(path);rmdir(directory);
+}
+
+static void ready(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	(void)bus;(void)handle;
+	if(msg->type==IPCBUS_MSG_UP)*(bool*)opaque=true;
+}
+
+static void secret_storage(void){
+	unsigned char decoded[524]={64};char key[704];size_t size;
+	char directory[96],file[128],master[128];
+	int bus=ipcbus_create(),status=0;
+	bool up=false;
+	int watch=ipcbus_watch_method(bus,CONF_SECRET_BUS_PATH,"Status",ready,&up);
+	ipcbus_poll(bus,0);
+	pid_t child=0;
+	if(!up){
+		child=fork();
+		if(!child){
+			char*const args[]={"/bin/confd",NULL};unsetenv("ESYSMGR_STARTUP_FD");
+			execv(args[0],args);_exit(127);
+		}
+		for(unsigned i=0;i<50&&!up;i++)ipcbus_poll(bus,100);
+	}
+	check(up,"trusted-key store service starts");
+	if(watch>=0)ipcbus_close(watch);
+	if(!up)goto done;
+	snprintf(directory,sizeof(directory),"/var/portal-secret-%d",getpid());mkdir(directory,0700);
+	snprintf(file,sizeof(file),"%s/trust",directory);snprintf(master,sizeof(master),"%s/master",directory);
+	check(!mbedtls_base64_encode((unsigned char*)key,sizeof(key),&size,decoded,sizeof(decoded)),"encode remembered key");
+	check(portal_adb_trust(bus,key,false)<0,"locked trust store cannot authorize");
+	check(conf_secret_open(bus,file,master,true)==0,"initialize trusted-key store");
+	check(portal_adb_trust(bus,key,false)<0,"unknown key is not trusted");
+	check(!portal_adb_trust(bus,key,true)&&!portal_adb_trust(bus,key,false),"remembered key is trusted");
+	check(conf_secret_lock(bus)==0&&portal_adb_trust(bus,key,false)<0,"locking revokes readable trust");
+	check(conf_secret_open(bus,file,master,false)==0&&!portal_adb_trust(bus,key,false),"remember survives store close and reopen");
+	portal_test_auth(&service,bus,file,master,check);
+	conf_secret_lock(bus);unlink(file);unlink(master);rmdir(directory);
+done:
+	if(child>0){kill(child,SIGTERM);waitpid(child,&status,0);}
+	ipcbus_destroy(bus);
+}
+
+static void notification(void){
+	portal_close(&service);
+	check(portal_open(&service,PORTAL_PATH)==0,"open system portal for notifications");
+	notification_daemon_config config={.path="/test/portal-notifications"};
+	notification_message message;
+	uint32_t id=0;
+	check(notification_daemon_init(&notices,&config)==0&&notification_daemon_open(&notices)==0,
+		"open notification service");
+	notification_message_init(&message);
+	strcpy(message.title,"Confirm notification action");strcpy(message.app,"selftest");
+	message.flags=NOTIFICATION_FLAG_PORTAL;message.action_count=1;
+	strcpy(message.actions[0].name,"accept");strcpy(message.actions[0].label,"Accept");
+	check(notification_model_submit(&notices.model,&message,portal_now(),&id)==0&&
+		notification_daemon_activate(&notices,id,0)==0,"notification action submits portal request");
+	pump(notices.bus);
+	check(service.count==1&&notices.model.count==1,"notification waits for approval");
+	if(service.count)portal_finish(&service,0,0,false,"choice");
+	pump(notices.bus);
+	check(notices.model.count==1,"denied notification action stays unactivated");
+	check(notification_daemon_activate(&notices,id,0)==0,"retry notification action");pump(notices.bus);
+	if(service.count)portal_finish(&service,0,1,false,"choice");
+	pump(notices.bus);
+	check(!notices.model.count,"approved notification action completes");
+	notification_daemon_destroy(&notices);
+}
+
+int main(void){
+	window_fake_init(&display,1024,768);
+	service.ops=&window_fake_ops;service.ops_opaque=&display;
+	if(portal_open(&service,"/test/portal")<0){perror("portal open");return 1;}
+	operator_access();protocol();requester_exit();ui();storage();secret_storage();notification();
+	portal_close(&service);window_fake_fini(&display);
+	printf("portal selftest: %u checks, %u failures\n",checks,failures);
+	return failures?1:0;
+}

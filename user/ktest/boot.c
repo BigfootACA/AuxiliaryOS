@@ -352,6 +352,10 @@ int ktest_boot(void){
 	}
 	start_dhcp();
 	if(!strcmp(mode,"--test")){
+		if(arg&&!strcmp(arg,"portal")){
+			char*const portal_argv[]={"/bin/portal-selftest",NULL};
+			return run(portal_argv[0],portal_argv);
+		}
 		if(arg&&!strcmp(arg,"confd")){
 			char*const confd_argv[]={"/bin/confd-selftest",NULL};
 			return run(confd_argv[0],confd_argv);

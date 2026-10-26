@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"notification-private.h"
+#include"../portal/portal.h"
 #include<errno.h>
 #include<limits.h>
 #include<stdlib.h>
@@ -291,7 +292,7 @@ static void notification_changed_send(notification_daemon*daemon){
 	ipcbus_writer_fini(&writer);
 }
 
-int notification_daemon_activate(
+static int notification_activate_direct(
 	notification_daemon*daemon,uint32_t id,uint32_t action_index
 ){
 	notification_item*item=NULL;
@@ -309,6 +310,76 @@ int notification_daemon_activate(
 	if(notification_model_dismiss(&daemon->model,id)<0)return -1;
 	daemon->dirty=true;
 	return 1;
+}
+
+struct notification_portal_action{
+	notification_daemon*daemon;
+	uint32_t id,action;
+	uint64_t sequence;
+	size_t slot;
+	int handle;
+};
+
+static bool notification_portal_valid(struct notification_portal_action*action){
+	for(size_t i=0;i<action->daemon->model.count;i++){
+		notification_item*item=&action->daemon->model.items[i];
+		if(item->id==action->id&&item->sequence==action->sequence)return true;
+	}
+	return false;
+}
+
+static void notification_portal_done(int bus,int handle,const ipcbus_message*msg,void*opaque){
+	struct notification_portal_action*action=opaque;
+	int64_t choice=0;
+	(void)bus;(void)handle;
+	action->daemon->portal_actions[action->slot]=NULL;
+	if(!msg->error&&!msg->status&&ipcbus_view_int(ipcbus_view_get(msg->value,"choice"),&choice)&&
+		choice==1&&notification_portal_valid(action))
+		(void)notification_activate_direct(action->daemon,action->id,action->action);
+	free(action);
+}
+
+int notification_daemon_activate(notification_daemon*daemon,uint32_t id,uint32_t action_index){
+	notification_item*item=NULL;
+	struct notification_portal_action*action;
+	ipcbus_writer w;
+	size_t slot;
+	for(size_t i=0;i<daemon->model.count;i++)if(daemon->model.items[i].id==id)item=&daemon->model.items[i];
+	if(!item){errno=ENOENT;return -1;}
+	if(action_index>=item->message.action_count){errno=EINVAL;return -1;}
+	if(!(item->message.flags&NOTIFICATION_FLAG_PORTAL))return notification_activate_direct(daemon,id,action_index);
+	for(slot=0;slot<NOTIFICATION_QUEUE_MAX;slot++){
+		if(daemon->portal_actions[slot]&&daemon->portal_actions[slot]->id==id)return 0;
+	}
+	for(slot=0;slot<NOTIFICATION_QUEUE_MAX&&daemon->portal_actions[slot];slot++);
+	if(slot==NOTIFICATION_QUEUE_MAX){errno=EBUSY;return -1;}
+	if(!(action=calloc(1,sizeof(*action))))return -1;
+	*action=(struct notification_portal_action){.daemon=daemon,.id=id,.action=action_index,
+		.sequence=item->sequence,.slot=slot};
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"kind");ipcbus_write_string(&w,"notification");
+	ipcbus_write_key(&w,"title");ipcbus_write_string(&w,item->message.title);
+	ipcbus_write_key(&w,"body");ipcbus_write_string(&w,item->message.body);
+	ipcbus_write_key(&w,"requester");ipcbus_write_string(&w,item->message.app);
+	ipcbus_write_key(&w,"choices");ipcbus_write_array_begin(&w);
+	ipcbus_write_string(&w,"Cancel");ipcbus_write_string(&w,item->message.actions[action_index].label);
+	ipcbus_write_array_end(&w);ipcbus_write_map_end(&w);
+	ipcbus_set_timeout(daemon->bus,65000);
+	action->handle=ipcbus_call_method_async_writer(daemon->bus,PORTAL_PATH,"Request",&w,notification_portal_done,action);
+	ipcbus_set_timeout(daemon->bus,0);ipcbus_writer_fini(&w);
+	if(action->handle<0){free(action);return -1;}
+	daemon->portal_actions[slot]=action;
+	return 0;
+}
+
+static void notification_portal_cancel(notification_daemon*daemon,bool all){
+	for(size_t i=0;i<NOTIFICATION_QUEUE_MAX;i++){
+		struct notification_portal_action*action=daemon->portal_actions[i];
+		if(action&&(all||!notification_portal_valid(action))){
+			ipcbus_close(action->handle);daemon->portal_actions[i]=NULL;free(action);
+		}
+	}
 }
 
 static int notification_poll_dispatch(
@@ -344,6 +415,8 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0||
 		notification_model_timeout(&daemon->model,now_ms,&expiry_timeout)<0)return -1;
 	if(expiry_timeout>=0&&(timeout_ms<0||expiry_timeout<timeout_ms))timeout_ms=expiry_timeout;
+	int bus_timeout=ipcbus_timeout(daemon->bus);
+	if(bus_timeout>=0&&(timeout_ms<0||bus_timeout<timeout_ms))timeout_ms=bus_timeout;
 	if(notification_poll_build(daemon,&count)<0)return -1;
 	for(size_t index=0;index<daemon->output_count;index++)
 		if(notification_output_pending(daemon->outputs[index]))timeout_ms=0;
@@ -356,6 +429,7 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 	)<0)return -1;
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0)return -1;
 	if(notification_model_expire(&daemon->model,now_ms))daemon->dirty=true;
+	notification_portal_cancel(daemon,false);
 	notification_waiters_refresh(daemon);
 	if(daemon->dirty){
 		notification_changed_send(daemon);
@@ -368,6 +442,7 @@ int notification_daemon_destroy(notification_daemon*daemon){
 	int saved=0;
 	if(!daemon||!daemon->initialized)return 0;
 	daemon->running=false;
+	notification_portal_cancel(daemon,true);
 	notification_outputs_destroy(daemon);
 	free(daemon->waiters),free(daemon->poll_fds),free(daemon->poll_map);
 	daemon->waiters=NULL,daemon->poll_fds=NULL,daemon->poll_map=NULL;
