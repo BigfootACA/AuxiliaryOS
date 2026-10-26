@@ -199,18 +199,7 @@ static void binding_tests(void){
 		of_match*match=NULL;
 		int offset=fdt_path_offset(tree,paths[i]);
 		const driver*drv=driver_find_by_node(tree,offset,&match);
-		check(drv&&match&&match->data,"select downstream admission policy from matching data");
-		if(!drv||!match)continue;
-		device*dev=device_create_by_driver(drv);
-		check(dev!=NULL,"create real downstream GPU driver instance");
-		if(!dev)continue;
-		dev->of=(of_node){.fdt=&tree,.node=offset,.match=match};
-		check(driver_call_probe(dev)==ENOTSUP&&dev->status==DEVICE_FAILED&&
-			!dev->res&&!dev->remove_pending&&!dev->domains_deferred,
-			"reject unsupported downstream binding before resource lookup or hardware access");
-		check(driver_call_probe(dev)==ENOTSUP&&dev->status!=DEVICE_DEFERRED,
-			"downstream rejection remains deterministic without invented mainline properties");
-		device_mem_free_all(dev);free(dev->data);free(dev);
+		check(!drv&&!match,"leave unsupported downstream resources unmatched");
 	}
 	free(tree);
 	#undef S

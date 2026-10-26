@@ -11,18 +11,13 @@
 
 static char zap_override[128];
 static adreno_platform*active_gpu;
-static const bool kgsl_binding=true;
 const char*adreno_zap_override(void){return zap_override;}
 REGISTER_CMDLINE(adreno_zap){
 	.key="adreno_zap=",.type=cmd_cb_str,.target.ptr=zap_override,.val_len=sizeof(zap_override),
 };
 
 static int probe_check(device*dev){
-	if(dev&&dev->of.match&&dev->of.match->data==&kgsl_binding){
-		if(dev->status!=DEVICE_FAILED)dev_warn(dev,"KGSL resource binding is not supported");
-		dev->status=DEVICE_FAILED;
-		return ENOTSUP;
-	}
+	(void)dev;
 	return cmdline_lookup("adreno_enable")>=0?0:ENODEV;
 }
 static void report_faults(void*context){
@@ -238,10 +233,10 @@ static int gmu_remove(device*dev){
 	return 0;
 }
 static const of_match gpu_match[]={
-	{"qcom,adreno-44050001",NULL},{"qcom,kgsl-3d0",&kgsl_binding},{NULL,NULL},
+	{"qcom,adreno-44050001",NULL},{NULL,NULL},
 };
 static const of_match gmu_match[]={
-	{"qcom,adreno-gmu-830.1",NULL},{"qcom,gen8-gmu",&kgsl_binding},{NULL,NULL},
+	{"qcom,adreno-gmu-830.1",NULL},{NULL,NULL},
 };
 static driver gpu_driver={
 	.id="adreno",.name="Qualcomm Adreno GPU",.type=DRIVER_GENERIC,.data_size=sizeof(adreno_platform),
