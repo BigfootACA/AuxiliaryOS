@@ -152,6 +152,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-metadata-selft
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-bus-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-command-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/device-opp-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/power-domain-perf-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-perf-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/clock-idle-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dvfs-selftest.c.o

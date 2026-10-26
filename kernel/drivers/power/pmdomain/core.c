@@ -36,7 +36,8 @@ int power_domain_add_parent(power_domain*domain,power_domain*parent){
 	int r=0;
 	if(unlikely(!domain||!parent||domain==parent))return EINVAL;
 	(void)mutex_lock_uninterruptible(&power_domain_lock);
-	if (domain->use_count || domain->parents_held || domain->parents_pinned)
+	if (domain->use_count || domain->parents_held || domain->parents_pinned ||
+	    domain->performance_state)
 		r = EBUSY;
 	else if(domain->parent==parent)r=0;
 	else{
@@ -490,14 +491,41 @@ int power_domain_power_off(power_domain_handle*handle){
 	return r;
 }
 
-static int set_performance_state_locked(power_domain_handle *handle,
-					uint32_t state)
+static bool inherits_performance(power_domain *domain)
 {
-	power_domain *domain = handle->domain;
-	power_domain_handle *it;
-	uint32_t target = state;
-	int r = 0;
+	return domain->parent && !domain->num_additional_parents &&
+		(!domain->ops || !domain->ops->set_performance_state);
+}
 
+static uint32_t aggregate_performance(power_domain *domain,
+				      power_domain_handle *exclude, uint32_t state)
+{
+	power_domain_provider *provider;
+	power_domain_handle *it;
+	unsigned int i;
+
+	for (it = power_domain_handles; it; it = it->next)
+		if (it != exclude && it->domain == domain &&
+		    it->performance_state > state)
+			state = it->performance_state;
+	for (provider = power_domain_providers; provider; provider = provider->next)
+		for (i = 0; i < provider->num_domains; i++) {
+			power_domain *child = provider->domains[i];
+
+			if (child && inherits_performance(child) &&
+			    child->parent == domain && child->performance_state > state)
+				state = child->performance_state;
+		}
+	return state;
+}
+
+static int validate_performance(power_domain *domain, uint32_t state,
+				unsigned int depth)
+{
+	int r;
+
+	if (depth >= POWER_DOMAIN_MAX_DEPTH)
+		return ELOOP;
 	if (!domain->provider || !domain->provider->registered)
 		return ENODEV;
 	if (domain->ops && domain->ops->validate_performance_state) {
@@ -505,17 +533,50 @@ static int set_performance_state_locked(power_domain_handle *handle,
 		if (r)
 			return r;
 	}
-	for (it = power_domain_handles; it; it = it->next)
-		if (it != handle && it->domain == domain && it->performance_state > target)
-			target = it->performance_state;
+	if (domain->ops && domain->ops->set_performance_state)
+		return 0;
+	/* No local OPP table: inherit one parent's levels without translation. */
+	if (inherits_performance(domain))
+		return validate_performance(domain->parent, state, depth + 1);
+	return state ? ENOTSUP : 0;
+}
+
+static int update_performance(power_domain *domain, uint32_t target,
+			      unsigned int depth)
+{
+	uint32_t previous = domain->performance_state;
+	int r = 0;
+
+	if (depth >= POWER_DOMAIN_MAX_DEPTH)
+		return ELOOP;
+	if (inherits_performance(domain)) {
+		domain->performance_state = target;
+		r = update_performance(domain->parent,
+			aggregate_performance(domain->parent, NULL, 0), depth + 1);
+		if (r)
+			domain->performance_state = previous;
+		return r;
+	}
 	if (domain->ops && domain->ops->set_performance_state)
 		r = domain->ops->set_performance_state(domain, target);
 	else if (target)
 		r = ENOTSUP;
-	if (!r) {
-		handle->performance_state = state;
+	if (!r)
 		domain->performance_state = target;
-	}
+	return r;
+}
+
+static int set_performance_state_locked(power_domain_handle *handle,
+					uint32_t state)
+{
+	power_domain *domain = handle->domain;
+	int r = validate_performance(domain, state, 0);
+
+	if (!r)
+		r = update_performance(domain,
+			aggregate_performance(domain, handle, state), 0);
+	if (!r)
+		handle->performance_state = state;
 	return r;
 }
 
