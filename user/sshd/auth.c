@@ -1,0 +1,174 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"sshd.h"
+#include<conf.h>
+#include<crypt.h>
+#include<mbedtls/base64.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<time.h>
+#include<unistd.h>
+
+static bool account(sshbuf name,sshuser*u){
+	char line[2048],wanted[64];
+	if(!ssh_copy(name,wanted,sizeof(wanted))||!wanted[0]||
+		strspn(wanted,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=strlen(wanted))return false;
+	FILE*f=fopen("/etc/passwd","r");
+	if(!f)return false;
+	bool found=false;
+	while(fgets(line,sizeof(line),f)){
+		char*part[7],*at=line;
+		for(unsigned i=0;i<7;i++){
+			part[i]=at;
+			char*end=strchr(at,i==6?'\n':':');
+			if(!end){at=NULL;break;}
+			*end=0;at=end+1;
+		}
+		if(!at||strcmp(part[0],wanted))continue;
+		char*end;
+		unsigned long uid=strtoul(part[2],&end,10);
+		if(!*part[2]||*end||uid>UINT32_MAX)break;
+		unsigned long gid=strtoul(part[3],&end,10);
+		if(!*part[3]||*end||gid>UINT32_MAX||part[5][0]!='/'||part[6][0]!='/'||
+			strlen(part[5])>=sizeof(u->home)||strlen(part[6])>=sizeof(u->shell)||
+			strstr(part[6],"nologin")||!strcmp(part[6],"/bin/false"))break;
+		*u=(sshuser){.uid=uid,.gid=gid};
+		strcpy(u->name,wanted);strcpy(u->home,part[5]);strcpy(u->shell,part[6]);found=true;break;
+	}
+	fclose(f);return found;
+}
+
+static bool safe(const struct stat*st,const sshuser*u,bool directory){
+	return (directory?S_ISDIR(st->st_mode):S_ISREG(st->st_mode))&&
+		(st->st_uid==u->uid||!st->st_uid)&&!(st->st_mode&022);
+}
+
+static bool authorized(const sshuser*u,sshbuf key){
+	struct stat st;
+	char*line=malloc(8192);
+	int home=-1,dir=-1,fd=-1;
+	FILE*f=NULL;
+	bool found=false;
+	if(!line||(home=open(u->home,O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||fstat(home,&st)<0||!safe(&st,u,true)||
+		(dir=openat(home,".ssh",O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||fstat(dir,&st)<0||!safe(&st,u,true)||
+		(fd=openat(dir,"authorized_keys",O_RDONLY|O_NOFOLLOW|O_CLOEXEC))<0||fstat(fd,&st)<0||
+		!safe(&st,u,false)||st.st_size>1024*1024||(f=fdopen(fd,"r"))==NULL)goto done;
+	fd=-1;
+	while(fgets(line,8192,f)){
+		if(!strchr(line,'\n')&&!feof(f))break;
+		char*save=NULL,*kind=strtok_r(line," \t\r\n",&save),*encoded=strtok_r(NULL," \t\r\n",&save);
+		if(!kind||!encoded||(strcmp(kind,"ssh-ed25519")&&strcmp(kind,"ssh-rsa")))continue;
+		uint8_t*decoded=malloc(strlen(encoded));
+		size_t length=0;
+		if(!decoded)break;
+		sshbuf scan=ssh_view(key.d,key.len);
+		if(!mbedtls_base64_decode(decoded,strlen(encoded),&length,(void*)encoded,strlen(encoded))&&
+			length==key.len&&!memcmp(decoded,key.d,length)&&ssh_equal(ssh_getstring(&scan),kind))found=true;
+		free(decoded);
+		if(found)break;
+	}
+done:
+	if(f)fclose(f);
+	if(fd>=0)close(fd);
+	if(dir>=0)close(dir);
+	if(home>=0)close(home);
+	free(line);return found;
+}
+
+static bool password(const sshuser*u,sshbuf pass){
+	char text[257],path[128];
+	bool match=false;
+	int bus=-1;
+	if(!ssh_copy(pass,text,sizeof(text))||!text[0])goto done;
+	snprintf(path,sizeof(path),"/users/%s/password",u->name);
+	if((bus=ipcbus_create())<0)goto done;
+	if(conf_secret_verify(bus,path,text,&match)<0)match=false;
+done:
+	if(bus>=0)ipcbus_destroy(bus);
+	explicit_bzero(text,sizeof(text));return match;
+}
+
+static void dummy_password(sshbuf pass){
+	char text[257];
+	struct crypt_data hash={0};
+	if(!ssh_copy(pass,text,sizeof(text)))strcpy(text,"invalid");
+	(void)crypt_r(text,"$6$sshdummy$",&hash);
+	explicit_bzero(text,sizeof(text));explicit_bzero(&hash,sizeof(hash));
+}
+
+int ssh_auth(sshconn*c){
+	sshbuf b={0},reply={0},signed_data={0};
+	int r=-1;
+	unsigned failures=0,requests=0;
+	bool service=false;
+	struct timespec start,now;
+	clock_gettime(CLOCK_MONOTONIC,&start);
+	while(failures<6&&requests++<24){
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		if(now.tv_sec-start.tv_sec>c->config->grace||ssh_next(c,&b))break;
+		int64_t started=ssh_now();
+		sshbuf packet=ssh_view(b.d,b.len);
+		unsigned type=ssh_get8(&packet);
+		ssh_reset(&reply);
+		if(type==1)break;
+		if(type==20){if(ssh_kex(c,&b))break;continue;}
+		if(type==2||type==4)continue;
+		if(type==5){
+			if(!ssh_equal(ssh_getstring(&packet),"ssh-userauth")||!ssh_done(&packet))break;
+			ssh_u8(&reply,6);ssh_text(&reply,"ssh-userauth");
+			if(ssh_send(c,&reply))break;
+			service=true;continue;
+		}
+		if(type!=50||!service)break;
+		sshbuf name=ssh_getstring(&packet),target=ssh_getstring(&packet),method=ssh_getstring(&packet);
+		bool valid=account(name,&c->user)&&(!c->user.uid?c->config->root!=0:true);
+		if(!ssh_equal(target,"ssh-connection")||packet.bad)break;
+		bool ok=false,probe=false;
+		if(ssh_equal(method,"publickey")){
+			unsigned signed_request=ssh_get8(&packet);
+			sshbuf algorithm=ssh_getstring(&packet),key=ssh_getstring(&packet);
+			char alg[32];
+			if(signed_request>1||!ssh_copy(algorithm,alg,sizeof(alg)))break;
+			bool supported=!strcmp(alg,"ssh-ed25519")||!strcmp(alg,"rsa-sha2-256")||!strcmp(alg,"rsa-sha2-512");
+			sshbuf keyscan=ssh_view(key.d,key.len),kind=ssh_getstring(&keyscan);
+			supported=supported&&ssh_equal(kind,!strcmp(alg,"ssh-ed25519")?"ssh-ed25519":"ssh-rsa");
+			ok=valid&&supported&&authorized(&c->user,key);
+			if(!signed_request){
+				if(!ssh_done(&packet))break;
+				probe=true;
+				if(ok){ssh_u8(&reply,60);ssh_string(&reply,algorithm.d,algorithm.len);ssh_string(&reply,key.d,key.len);}
+			}else{
+				size_t size=packet.pos;
+				sshbuf signature=ssh_getstring(&packet);
+				if(!ssh_done(&packet))break;
+				ssh_reset(&signed_data);ssh_string(&signed_data,c->session,32);ssh_put(&signed_data,b.d,size);
+				ok=ok&&!signed_data.bad&&!ssh_verify(key,alg,signature,signed_data.d,signed_data.len);
+			}
+		}else if(ssh_equal(method,"password")){
+			unsigned change=ssh_get8(&packet);
+			sshbuf pass=ssh_getstring(&packet);
+			if(!ssh_done(&packet))break;
+			bool allowed=!change&&valid&&c->config->password&&(c->user.uid||c->config->root==2);
+			if(allowed)ok=password(&c->user,pass);
+			else dummy_password(pass);
+		}else if(ssh_equal(method,"none")){if(!ssh_done(&packet))break;}
+		else packet.pos=packet.len;
+		if(ok&&!probe){
+			if(ssh_reserve())break;
+			ssh_u8(&reply,52);
+			if(!ssh_send(c,&reply)){c->authenticated=true;r=0;}
+			break;
+		}
+		if(!reply.len){
+			ssh_u8(&reply,51);ssh_text(&reply,c->config->password?"publickey,password":"publickey");ssh_u8(&reply,0);
+			if(!ssh_equal(method,"none"))failures++;
+			int64_t delay=started+200-ssh_now();
+			if(delay>0){struct timespec pause={.tv_nsec=delay*1000000};nanosleep(&pause,NULL);}
+		}
+		if(ssh_send(c,&reply))break;
+	}
+	ssh_free(&b);ssh_free(&reply);ssh_free(&signed_data);return r;
+}
