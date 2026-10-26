@@ -64,6 +64,32 @@ target-libs-berkeley-softfloat-3 += $(berkeley-softfloat-3-obj)/ui64_to_f32.c.o
 target-libs-berkeley-softfloat-3 += $(berkeley-softfloat-3-obj)/ui64_to_f64.c.o
 target-libs-berkeley-softfloat-3 += $(O)/libs/berkeley-softfloat-3/arm_sfp.c.o
 $(O)/libs/berkeley-softfloat-3/builtin.a: $(target-libs-berkeley-softfloat-3)
+
+softfloat-test-dir := $(O)/libs/berkeley-softfloat-3/tests
+softfloat-test-elf := $(softfloat-test-dir)/selftest.elf
+softfloat-test-log := $(softfloat-test-dir)/selftest.log
+$(softfloat-test-elf): $(TOPDIR)/libs/berkeley-softfloat-3/tests/start.S \
+	$(TOPDIR)/libs/berkeley-softfloat-3/tests/selftest.c \
+	$(TOPDIR)/libs/berkeley-softfloat-3/tests/aeabi.h \
+	$(TOPDIR)/libs/berkeley-softfloat-3/tests/link.ld \
+	$(O)/libs/berkeley-softfloat-3/builtin.a
+	@mkdir -p $(@D)
+	@echo "  LD      $$(realpath --relative-to=$(O) $@)"
+	@$(CC) -O2 -std=gnu11 -ffreestanding -fno-builtin -fshort-wchar -marm \
+		-mfloat-abi=soft -Wl,-e,_start -Wl,-T,$(TOPDIR)/libs/berkeley-softfloat-3/tests/link.ld \
+		-nostdlib -nostartfiles $(TOPDIR)/libs/berkeley-softfloat-3/tests/start.S \
+		$(TOPDIR)/libs/berkeley-softfloat-3/tests/selftest.c \
+		$(O)/libs/berkeley-softfloat-3/builtin.a -Wl,--start-group -lgcc -Wl,--end-group -o $@
+.PHONY: softfloat-selftest
+softfloat-selftest: $(softfloat-test-elf)
+	@while read -r sym;do \
+		$(NM) -g --defined-only $(O)/libs/berkeley-softfloat-3/builtin.a | \
+			grep -q " T $${sym}$$" || { echo "missing ABI symbol: $${sym}";exit 1;}; \
+	done < $(TOPDIR)/libs/berkeley-softfloat-3/tests/abi-symbols.txt
+	@timeout 30 $(QEMU) -M virt -cpu cortex-a15 -nographic -semihosting \
+		-kernel $< >$(softfloat-test-log) 2>&1 || { cat $(softfloat-test-log);exit 1; }
+	@grep -q '^PASS' $(softfloat-test-log) || { cat $(softfloat-test-log);exit 1; }
+	@echo "softfloat selftest: PASS"
 target-libs += $(O)/libs/berkeley-softfloat-3/builtin.a
 default-incs += -I$(TOPDIR)/libs/berkeley-softfloat-3
 default-incs += -I$(berkeley-softfloat-3-src)/include

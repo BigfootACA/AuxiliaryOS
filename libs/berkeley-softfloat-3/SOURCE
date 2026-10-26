@@ -1,0 +1,11 @@
+Berkeley SoftFloat Release 3e
+
+Upstream: https://github.com/ucb-bar/berkeley-softfloat-3
+Commit: f74b1e48110ac3a27dd49b787d164e55e42d81d1
+
+The ARM32 ABI adapter in arm_sfp.c and platform.h comes from EDK2
+ArmPkg/Library/ArmSoftFloatLib, tag edk2-stable202411
+(0f3867fa6ef0553e26c42f7d71ff6bdb98429742).  The source keeps the
+BSD-2-Clause-Patent license and changes only formatting and the header
+comment layout.  arm_sfp.c implements the ARM Run-time ABI floating-point
+helpers on top of the pinned SoftFloat sources.
