@@ -71,6 +71,7 @@ static int stranger(void){
 	if(setuid(1000))return 1;
 	if(mkdir(CG "/nope",0755)>=0||errno!=EACCES)return 2;
 	if(write_file(GROUP "/cgroup.procs","0")>=0||errno!=EACCES)return 3;
+	if(write_file(GROUP "/cgroup.signal","15")>=0||errno!=EACCES)return 4;
 	return 0;
 }
 
@@ -116,6 +117,10 @@ void test_cgroup(void){
 		if(r)printf("  stranger failed at %d\n",r);
 		check(!r,"only root makes groups and moves processes");
 	}
+	check(write_file(GROUP "/cgroup.signal","0")<0&&errno==EINVAL,"cgroup.signal rejects invalid signals");
+	check(write_file(GROUP "/cgroup.signal","19")==0&&waitpid(child,&status,WUNTRACED)==child&&
+		WIFSTOPPED(status)&&WSTOPSIG(status)==SIGSTOP,"cgroup.signal stops members across process groups");
+	check(write_file(GROUP "/cgroup.signal","18")==0,"cgroup.signal continues members");
 	check(write_file(GROUP "/cgroup.kill","1")==0,"cgroup.kill");
 	p=(struct pollfd){.fd=events,.events=POLLPRI};
 	check(poll(&p,1,2000)==1&&(p.revents&POLLPRI),"ends everything in it, which the poller hears of");

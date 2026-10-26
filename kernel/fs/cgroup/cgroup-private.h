@@ -71,6 +71,7 @@ extern int cgroup_rmdir(cgroup*cg);
 extern int cgroup_attach(cgroup*cg,pid_t pid,bool thread);
 // SIGKILL to every task in cg and below
 extern int cgroup_kill(cgroup*cg);
+extern int cgroup_signal(cgroup*cg,int sig);
 /*
  * The ids of the processes, or every thread with threads, right in cg:
  * up to cap of them, *count saying how many there are.

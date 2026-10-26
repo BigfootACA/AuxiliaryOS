@@ -6,7 +6,8 @@
  * starts in its parent's group; writing a pid to cgroup.procs moves its
  * whole process. cgroup.events says whether anything is left below a
  * group, and cgroup.kill ends all of it. The tree is the cgroup2
- * filesystem, mounted at /sys/fs/cgroup.
+ * filesystem, mounted at /sys/fs/cgroup. The native cgroup.signal extension
+ * signals referenced members without looking their process ids up again.
  */
 #ifndef _KERNEL_TASK_CGROUP_H
 #define _KERNEL_TASK_CGROUP_H

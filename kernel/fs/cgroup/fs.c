@@ -10,6 +10,7 @@
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<kernel/task/poll.h>
+#include<kernel/task/signal.h>
 
 #define CGROUP2_SUPER_MAGIC 0x63677270
 #define CGROUP_DIR_MODE 0755
@@ -20,6 +21,7 @@ enum cg_kind{
 	CG_THREADS,
 	CG_EVENTS,
 	CG_KILL,
+	CG_SIGNAL,
 	CG_CONTROLLERS,
 	CG_SUBTREE,
 	CG_TYPE,
@@ -34,6 +36,7 @@ static const struct{
 	[CG_THREADS]={"cgroup.threads",0644},
 	[CG_EVENTS]={"cgroup.events",0444},
 	[CG_KILL]={"cgroup.kill",0200},
+	[CG_SIGNAL]={"cgroup.signal",0200},
 	[CG_CONTROLLERS]={"cgroup.controllers",0444},
 	[CG_SUBTREE]={"cgroup.subtree_control",0644},
 	[CG_TYPE]={"cgroup.type",0444},
@@ -284,6 +287,10 @@ static int cg_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 			if((r=parse_number(buff,to_write,&value)))return r;
 			// as on Linux, the root has none: everything but init is too much to ask for in one write
 			r=value==1&&h->cg!=&cgroup_root?cgroup_kill(h->cg):EINVAL;
+			break;
+		case CG_SIGNAL:
+			if((r=parse_number(buff,to_write,&value)))return r;
+			r=h->cg!=&cgroup_root&&value>0&&value<NSIG?cgroup_signal(h->cg,value):EINVAL;
 			break;
 		case CG_SUBTREE:
 			// there are no controllers to enable, so only nothing may be asked for
