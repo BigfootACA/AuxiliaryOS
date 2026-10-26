@@ -11,6 +11,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<stdio.h>
 #include<limits.h>
 #include<string.h>
 #include<sys/stat.h>
@@ -34,6 +35,7 @@
 #define VIRTIO_BLK_T_IN 0
 #define VIRTIO_BLK_T_OUT 1
 #define VIRTIO_BLK_T_FLUSH 4
+#define VIRTIO_BLK_T_GET_ID 8
 #define VIRTIO_BLK_S_OK 0
 #define VIRTIO_BLK_S_IOERR 1
 #define VIRTIO_BLK_S_UNSUPP 2
@@ -161,7 +163,7 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 		sg[1]=(virtio_sg){
 			.addr=blk->bounce,
 			.length=b->bytes,
-			.device_writes=type==VIRTIO_BLK_T_IN,
+			.device_writes=type==VIRTIO_BLK_T_IN||type==VIRTIO_BLK_T_GET_ID,
 			.dma=blk->bounce_dma,
 			.dma_mapped=true,
 		};
@@ -215,8 +217,8 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 		goto out;
 	}
 	if(unlikely(used<1U||
-		(type==VIRTIO_BLK_T_IN&&used>b->bytes+1U)||
-		(type!=VIRTIO_BLK_T_IN&&used!=1U))){
+		((type==VIRTIO_BLK_T_IN||type==VIRTIO_BLK_T_GET_ID)&&used>b->bytes+1U)||
+		(type!=VIRTIO_BLK_T_IN&&type!=VIRTIO_BLK_T_GET_ID&&used!=1U))){
 		log_debug("request type %u returned invalid used length %u",type,used);
 		r=EPROTO;
 		goto out;
@@ -226,7 +228,7 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 		"request type %u sector %"FMT_U64" failed with device status %u (used %u)",
 		type,b->sector,(unsigned)*blk->status,used
 	);
-	if(!r&&type==VIRTIO_BLK_T_IN){
+	if(!r&&(type==VIRTIO_BLK_T_IN||type==VIRTIO_BLK_T_GET_ID)){
 		vblk_copy_from_bounce(blk,b);
 	}
 out:
@@ -311,6 +313,26 @@ static int vblk_read_config(virtio_device*vdev,size_t off,void*buf,size_t len){
 	return vdev->ops->read_config(vdev,off,buf,len);
 }
 
+static void vblk_identity(virtio_blk*blk){
+	uint8_t serial[20];
+	bio_vec vector={.data=serial,.len=sizeof(serial)};
+	bio request={.vecs=&vector,.vec_count=1,.bytes=sizeof(serial)};
+	blk_disk_identity*identity=blk_disk_identity_get(&blk->disk);
+	size_t length=sizeof(serial);
+	if(!identity)return;
+	strlcpy(identity->bus,"virtio",sizeof(identity->bus));
+	if(blk->vdev->dev&&blk->vdev->dev->id[0]){
+		if(strchr(blk->vdev->dev->id,':'))
+			snprintf(identity->path,sizeof(identity->path),"pci-%s",blk->vdev->dev->id);
+		else snprintf(identity->path,sizeof(identity->path),"virtio-%s",blk->vdev->dev->id);
+		strlcpy(identity->controller,identity->path,sizeof(identity->controller));
+	}
+	if(vblk_submit_req(blk,&request,VIRTIO_BLK_T_GET_ID)!=0)return;
+	while(length&&(serial[length-1]==' '||!serial[length-1]))length--;
+	if(length>=sizeof(identity->serial))length=sizeof(identity->serial)-1U;
+	memcpy(identity->serial,serial,length),identity->serial[length]=0;
+}
+
 static int vblk_probe(virtio_device*vdev){
 	virtio_blk*blk;
 	uint64_t capacity;
@@ -372,6 +394,7 @@ static int vblk_probe(virtio_device*vdev){
 	/* The transport calls this through virtio_queue_interrupt(). */
 	virtio_queue_set_callback(blk->vq,vblk_irq);
 	if(unlikely((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0))goto fail_dma;
+	vblk_identity(blk);
 	if(unlikely((r=add_disk(&blk->disk))!=0))goto fail_dma;
 	log_info("%s: %"FMT_U64" sectors, logical block %u%s",
 		blk->disk.name,capacity,block_size,blk->disk.read_only?", read-only":"");
@@ -384,6 +407,7 @@ fail_dma:
 fail_queue:
 	if(blk->vq)virtio_queue_delete(blk->vq);
 fail:
+	blk_disk_identity_put(&blk->disk);
 	vdev->driver_data=NULL;
 	free(blk);
 	return r;
