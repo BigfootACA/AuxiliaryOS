@@ -29,7 +29,7 @@ static const struct{
 	const char*compatible;
 	uint64_t priority;
 }msm_pshold_priorities[]={
-	{"qcom,sdm845",REBOOT_PRIO_ACTION+UINT64_C(0x100000000)},
+	{"qcom,sdm845",REBOOT_PRIO_FIRMWARE_FALLBACK},
 };
 
 typedef struct msm_pshold{

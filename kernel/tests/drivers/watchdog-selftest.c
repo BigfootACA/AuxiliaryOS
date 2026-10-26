@@ -86,6 +86,30 @@ static int watchdog_selftest(void){
 			failed++; \
 		} \
 	}while(0)
+	static const struct{
+		kern_reboot_mode mode;
+		bool expired,panic,keep;
+	}policies[]={
+		{REBOOT_REBOOT_WARM,false,false,false},
+		{REBOOT_REBOOT_COLD,false,false,false},
+		{REBOOT_REBOOT_WARM,true,false,true},
+		{REBOOT_REBOOT_COLD,false,true,true},
+		{REBOOT_POWER_OFF,false,false,false},
+		{REBOOT_POWER_OFF,true,false,false},
+		{REBOOT_POWER_OFF,true,true,false},
+		{REBOOT_HALT,true,true,false},
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(policies);i++){
+		unsigned flags=kern_reboot_watchdog_flags(policies[i].mode,policies[i].expired,policies[i].panic);
+		bool restart=policies[i].mode==REBOOT_REBOOT_WARM||policies[i].mode==REBOOT_REBOOT_COLD;
+		check(!!(flags&REBOOT_NOTIFY_WATCHDOG_BACKSTOP)==policies[i].keep);
+		check(watchdog_reboot_action(policies[i].mode,false,flags)==
+			(policies[i].keep?WDOG_REBOOT_KEEP:WDOG_REBOOT_STOP));
+		check(watchdog_reboot_action(policies[i].mode,true,flags)==
+			(restart?WDOG_REBOOT_RESTART:WDOG_REBOOT_STOP));
+	}
+	check(REBOOT_PRIO_FIRMWARE_FALLBACK==REBOOT_PRIO_FIRMWARE+1U);
+	check(REBOOT_PRIO_ACTION-1U<REBOOT_PRIO_FIRMWARE&&REBOOT_PRIO_FIRMWARE_FALLBACK<REBOOT_PRIO_POST);
 	wd=(watchdog_device){.name="selftest-wdt",.ops=&mock_ops,.timeout=30,.max_timeout=60};
 	check(watchdog_register(&wd)==0);
 	check(wd.handoff_registered);

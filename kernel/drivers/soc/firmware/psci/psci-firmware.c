@@ -77,7 +77,7 @@ static int psci_probe(device*dev){
 	if(likely(ctx->version->init))
 		if((r=ctx->version->init(ctx))!=0)return r;
 	if((r=kern_reboot_notify_register(
-		REBOOT_PRIO_ACTION+UINT32_MAX,
+		REBOOT_PRIO_FIRMWARE,
 		psci_reboot,ctx
 	))!=0)return r;
 	r = psci_domains_create(ctx);

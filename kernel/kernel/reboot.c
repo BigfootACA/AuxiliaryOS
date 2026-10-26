@@ -47,11 +47,24 @@ static uint64_t reboot_exec=0;
 static unsigned reboot_timeout;
 static bool reboot_stall_test;
 
+enum reboot_phase{
+	REBOOT_PREPARING=1,
+	REBOOT_ACTION,
+	REBOOT_FINAL,
+};
+
+unsigned kern_reboot_watchdog_flags(kern_reboot_mode mode,bool expired,bool panicking){
+	if(mode!=REBOOT_REBOOT_WARM&&mode!=REBOOT_REBOOT_COLD)return 0;
+	return expired||panicking?REBOOT_NOTIFY_WATCHDOG_BACKSTOP:0;
+}
+
 bool kern_reboot_watchdog_enabled(void){
 	return reboot_timeout!=0;
 }
 
 bool kern_reboot_watchdog_expired(void){
+	uint64_t state=__atomic_load_n(&reboot_exec,__ATOMIC_ACQUIRE);
+	if(state)return !!(state&REBOOT_NOTIFY_WATCHDOG_BACKSTOP);
 	return reboot_timeout&&timer_read_milliseconds()>=(uint64_t)reboot_timeout*1000U;
 }
 
@@ -72,13 +85,6 @@ static void reboot_stall(kern_reboot_notify_data*data){
 	}
 }
 
-/* After a panic the scheduler may be gone and interrupts masked: wait on the counter. */
-static void reboot_spin_delay(unsigned seconds){
-	uint64_t start=timer_read_milliseconds();
-	if(!timer_read_freq())return;
-	while(timer_read_milliseconds()-start<(uint64_t)seconds*1000U)cpu_relax();
-}
-
 int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	list_ext*l,*f;
 	uint64_t cp,np=0;
@@ -88,7 +94,9 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	if(unlikely((arg==NULL)==(len>0)))RET(EINVAL);
 	if(mode!=REBOOT_REBOOT_COLD&&mode!=REBOOT_REBOOT_WARM&&
 		mode!=REBOOT_POWER_OFF&&mode!=REBOOT_HALT)RET(ENOTSUP);
-	if(!__atomic_compare_exchange_n(&reboot_exec,&expected,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))RET(EBUSY);
+	unsigned flags=kern_reboot_watchdog_flags(mode,kern_reboot_watchdog_expired(),panicking);
+	uint64_t state=((uint64_t)REBOOT_PREPARING<<32)|flags;
+	if(!__atomic_compare_exchange_n(&reboot_exec,&expected,state,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))RET(EBUSY);
 	reboot_trace("begin",0,NULL);
 	if(!panicking){
 		switch(mode){
@@ -110,7 +118,7 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 		serial_drain_all();
 		reboot_trace("console flush returned",0,NULL);
 	}
-	d.mode=mode,d.arg=arg,d.len=len;
+	d.mode=mode,d.arg=arg,d.len=len,d.flags=flags;
 	/* Registration freezes at reboot_exec; callbacks can sleep without this lock. */
 	if(panicking&&spinlock_trylock(&reboot_lock)!=0){
 		reboot_trace("notifier registry busy; waiting for watchdog",0,NULL);
@@ -128,17 +136,17 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 			if(n->priority>cp&&(np==cp||np>n->priority))
 				np=n->priority;
 			if(n->priority!=cp)continue;
+			if(cp>=REBOOT_PRIO_ACTION)
+				__atomic_store_n(&reboot_exec,((uint64_t)REBOOT_ACTION<<32)|flags,__ATOMIC_RELEASE);
 			d.priority=n->priority,d.data=n->data;
 			reboot_trace("notifier begin",cp,n->func);
 			n->func(&d);
 			reboot_trace("notifier returned",cp,n->func);
 		}while((l=list_next_ext(l)));
 	}while(np!=cp);
+	__atomic_store_n(&reboot_exec,((uint64_t)REBOOT_FINAL<<32)|flags,__ATOMIC_RELEASE);
+	reboot_trace("final action returned",0,NULL);
 	kernel_running=false;
-	if(mode==REBOOT_HALT)cpu_freeze();
-	if(panicking)reboot_spin_delay(5);
-	else sleep(5);
-	reboot_trace("reset returned; waiting for watchdog",0,NULL);
 	cpu_freeze();
 	RET(0);
 }

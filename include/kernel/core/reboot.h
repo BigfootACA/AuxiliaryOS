@@ -7,6 +7,9 @@ extern "C"{
 #define REBOOT_PRIO_PRE    0x4000000000000000
 #define REBOOT_PRIO_ACTION 0x8000000000000000
 #define REBOOT_PRIO_POST   0xc000000000000000
+#define REBOOT_PRIO_FIRMWARE (REBOOT_PRIO_ACTION+0xffffffffULL)
+#define REBOOT_PRIO_FIRMWARE_FALLBACK (REBOOT_PRIO_FIRMWARE+1ULL)
+#define REBOOT_NOTIFY_WATCHDOG_BACKSTOP (1U<<0)
 typedef enum kern_reboot_mode kern_reboot_mode;
 typedef struct kern_reboot_notify_data kern_reboot_notify_data;
 typedef void(*kern_reboot_notify)(kern_reboot_notify_data*data);
@@ -23,6 +26,7 @@ extern int kern_reboot(kern_reboot_mode mode);
 #if defined(HAVE_bool)
 extern bool kern_reboot_watchdog_enabled(void);
 extern bool kern_reboot_watchdog_expired(void);
+extern unsigned kern_reboot_watchdog_flags(kern_reboot_mode mode,bool expired,bool panicking);
 #endif
 #if defined(HAVE_size_t)
 extern int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len);
@@ -32,6 +36,7 @@ struct kern_reboot_notify_data{
 	const void*arg;
 	size_t len;
 	void*data;
+	unsigned flags;
 };
 #define HAVE_kern_reboot_notify_data
 #endif

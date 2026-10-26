@@ -9,6 +9,7 @@
 #include<errno.h>
 #include<limits.h>
 #include<kernel/core/device-handoff.h>
+#include<kernel/core/reboot.h>
 #include<kernel/task/sync.h>
 
 typedef struct device device;
@@ -25,6 +26,14 @@ struct watchdog_pretimeout{
 
 #define WDOG_ACTIVE BIT(0)
 #define WDOG_NO_WAY_OUT BIT(1)
+
+typedef enum watchdog_reboot_operation{
+	WDOG_REBOOT_STOP,
+	WDOG_REBOOT_KEEP,
+	WDOG_REBOOT_RESTART,
+}watchdog_reboot_operation;
+
+extern watchdog_reboot_operation watchdog_reboot_action(kern_reboot_mode mode,bool final,unsigned flags);
 
 struct watchdog_ops{
 	int(*start)(watchdog_device*wd);

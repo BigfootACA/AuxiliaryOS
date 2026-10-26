@@ -27,6 +27,12 @@ static spinlock pretimeout_lock=spinlock_initiator;
 static watchdog_pretimeout*pretimeout_entries;
 static bool pretimeout_busy;
 
+watchdog_reboot_operation watchdog_reboot_action(kern_reboot_mode mode,bool final,unsigned flags){
+	if(mode!=REBOOT_REBOOT_WARM&&mode!=REBOOT_REBOOT_COLD)return WDOG_REBOOT_STOP;
+	if(final)return WDOG_REBOOT_RESTART;
+	return flags&REBOOT_NOTIFY_WATCHDOG_BACKSTOP?WDOG_REBOOT_KEEP:WDOG_REBOOT_STOP;
+}
+
 static void watchdog_pretimeout_worker(work_struct*work){
 	(void)work;
 	for(watchdog_pretimeout*at=pretimeout_entries;at;at=at->next){

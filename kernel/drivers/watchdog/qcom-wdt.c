@@ -120,7 +120,7 @@ typedef struct qcom_wdt{
 	uint64_t rate;
 	unsigned bark_irq;
 	bool bark_irq_registered;
-	bool reboot_registered;
+	unsigned reboot_registered;
 	watchdog_device watchdog;
 }qcom_wdt;
 
@@ -213,16 +213,22 @@ static bool qcom_wdt_bark(unsigned irq,void*arg){
 static void qcom_wdt_reboot(kern_reboot_notify_data*data){
 	qcom_wdt*wdt=data?data->data:NULL;
 	if(!wdt)return;
-	if(data->mode!=REBOOT_REBOOT_COLD&&data->mode!=REBOOT_REBOOT_WARM){
-		if(data->mode!=REBOOT_POWER_OFF||!kern_reboot_watchdog_enabled())return;
-	}
-	if(!kern_reboot_watchdog_enabled()){
-		qcom_wdt_write(wdt,QCOM_WDT_EN,0);
-		mem_barrier();
-		return;
-	}
 	__atomic_store_n(&wdt->watchdog.supervisor_stop,true,__ATOMIC_RELEASE);
+	watchdog_reboot_operation operation=watchdog_reboot_action(data->mode,
+		data->priority>=REBOOT_PRIO_POST,data->flags);
+	if(operation==WDOG_REBOOT_KEEP)return;
+	qcom_wdt_write(wdt,QCOM_WDT_EN,0);
+	if(operation==WDOG_REBOOT_RESTART){
+		uint32_t ticks=(uint32_t)MAX(wdt->rate*QCOM_WDT_RESTART_MS/1000U,1U);
+		qcom_wdt_write(wdt,QCOM_WDT_RST,1);
+		qcom_wdt_write(wdt,QCOM_WDT_BARK_TIME,ticks);
+		qcom_wdt_write(wdt,QCOM_WDT_BITE_TIME,ticks);
+		qcom_wdt_write(wdt,QCOM_WDT_EN,QCOM_WDT_ENABLE);
+	}
+	mem_barrier();
 }
+
+static const uint64_t qcom_wdt_reboot_priorities[]={REBOOT_PRIO_ACTION-1U,REBOOT_PRIO_POST};
 
 static bool qcom_wdt_has_interrupt(device*dev){
 	fdt tree=of_node_get_fdt(&dev->of);
@@ -232,9 +238,10 @@ static bool qcom_wdt_has_interrupt(device*dev){
 
 static void qcom_wdt_cleanup(qcom_wdt*wdt){
 	if(!wdt)return;
-	if(wdt->reboot_registered)
-		(void)kern_reboot_notify_unregister(REBOOT_PRIO_POST,qcom_wdt_reboot,wdt);
-	wdt->reboot_registered=false;
+	for(unsigned i=0;i<ARRAY_SIZE(qcom_wdt_reboot_priorities);i++)
+		if(wdt->reboot_registered&BIT(i))
+			(void)kern_reboot_notify_unregister(qcom_wdt_reboot_priorities[i],qcom_wdt_reboot,wdt);
+	wdt->reboot_registered=0;
 	if(wdt->bark_irq_registered)
 		irq_disable(wdt->bark_irq);
 	if(wdt->bark_irq_registered)
@@ -298,12 +305,14 @@ static int qcom_wdt_probe(device*dev){
 	dev_info(dev,"watchdog boot state: enable %#x status %#x bark %#x bite %#x",enable,status,bark_time,bite_time);
 	if((r=watchdog_register(&wdt->watchdog))!=0)goto fail;
 	wdt->watchdog.running=running;
-	if((r=kern_reboot_notify_register(REBOOT_PRIO_POST,qcom_wdt_reboot,wdt))!=0){
-		(void)watchdog_stop(&wdt->watchdog);
-		(void)watchdog_unregister(&wdt->watchdog);
-		goto fail;
+	for(unsigned i=0;i<ARRAY_SIZE(qcom_wdt_reboot_priorities);i++){
+		if((r=kern_reboot_notify_register(qcom_wdt_reboot_priorities[i],qcom_wdt_reboot,wdt))!=0){
+			(void)watchdog_stop(&wdt->watchdog);
+			(void)watchdog_unregister(&wdt->watchdog);
+			goto fail;
+		}
+		wdt->reboot_registered|=BIT(i);
 	}
-	wdt->reboot_registered=true;
 	if(wdt->bark_irq_registered){
 		if(!qcom_wdt_trace_ipi_ready&&irq_register(QCOM_WDT_TRACE_SGI,qcom_wdt_sample_cpu,NULL,"watchdog-cpu-snapshot")==0){
 			irq_enable(QCOM_WDT_TRACE_SGI);
