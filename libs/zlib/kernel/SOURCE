@@ -1,0 +1,20 @@
+Linux lib/zlib_inflate decoder subset
+
+Reference tree: /mnt/linux-mainline
+Reference commit: 2b03881f374e95d7e868c24bfc9dbba90608da4c
+Reference version: v7.3-813-g2b03881f374e9
+
+The following files are copies from lib/zlib_inflate/; infutil.h has one
+trailing whitespace removed:
+
+7b93ca7ec098cd51b4ca78f568aadf4a240388dbc6ca8af616c034679ccdc6a1  inflate.c
+22801fe981eddd9a3a09b937efecff7e5b780259474a9784a4439509a49165ac  inffast.c
+aae006184419e407c703efd51e4c9267bf5459287e4869fb63397f48502b9dc3  inftrees.c
+5b3101e5c251432b3bf7b00d108105f8a3d26a94bc2f7a5e8cd33fc243699d76  inffast.h
+88a340c8e628d56682a99c3a9a38e44fafeb8b4c609e0df85ea17c66011e0f42  inffixed.h
+16faa7c5902264439e12f6b6062fc260e53798b8ac8f2f0a187c958506e92243  inflate.h
+b07a23beb8ea744842482c6857b7a764f4089199de9146d5f735a0a411d353df  inftrees.h
+7d87160274b96e9d08d45c19235df31d9159d5b2f4f605b3ba6b561d197dd2c1  infutil.h
+
+The minimal include/linux/zlib.h and include/linux/zutil.h are local
+adaptations for this kernel's freestanding environment, not upstream copies.
