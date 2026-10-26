@@ -240,8 +240,8 @@ static int command_test(struct command_fixture *fixture)
 	check(dpu_read(dpu, 0x35000 + INTF_MUX) == 0xabcd0004 &&
 		  dpu_read(dpu, 0x36000 + INTF_MUX) == 0x12340005 &&
 		  dpu_read(dpu, 0x19000 + CTL_TOP) == ((0xfU << 28) | BIT(17)) &&
-		  dpu_read(dpu, 0x1a000 + CTL_TOP) == ((0xfU << 28) | BIT(17)),
-	      "bind explicit PP4/PP5 identities and select command mode on both CTLs");
+		  !dpu_read(dpu, 0x1a000 + CTL_TOP),
+	      "bind explicit PP4/PP5 identities and use the owner's shared command CTL");
 	check((dpu_read(dpu, 0x008) & (BIT(30) | BIT(31) | BIT(6))) ==
 		      (BIT(30) | BIT(31) | BIT(6)) &&
 		  (dpu_read(dpu, 0x35800) & (BIT(2) | BIT(3))) == (BIT(2) | BIT(3)) &&
