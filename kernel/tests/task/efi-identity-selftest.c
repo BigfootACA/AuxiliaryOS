@@ -42,6 +42,12 @@ static int identity_selftest(void){
 		efi_domain_allocate_owned(domain,efi_loader_data,pages,VM_READ|VM_WRITE,&memory)==EFI_SUCCESS,
 		"add an actual48MiB mapping requiring multiple table chunks"
 	))goto done;
+	bool split=true;
+	for(size_t offset=1;offset<pages;offset+=2U*1024*1024/PAGE_SIZE)
+		split&=efi_domain_protect_owned(
+			domain,memory+offset*PAGE_SIZE,1,efi_loader_data,VM_READ
+		)==EFI_SUCCESS;
+	if(!check(split,"split large identity blocks into distinct small-page tables"))goto done;
 	check(
 		translated(domain,memory,ARM64_STAGE1_WRITE)&&translated(domain,memory+pages*PAGE_SIZE-1,ARM64_STAGE1_READ),
 		"map both boundaries after bulk table reservation"
