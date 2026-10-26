@@ -6,6 +6,7 @@ target-user-settings-core += $(O)/user/settings/menu.c.o
 target-user-settings-core += $(O)/user/settings/live-information.c.o
 target-user-settings-core += $(O)/user/settings/datetime.c.o
 target-user-settings-core += $(O)/user/settings/services.c.o
+target-user-settings-core += $(O)/user/settings/bluetooth.c.o
 target-user-settings-core += $(O)/user/settings/ui.c.o
 
 target-flags-user-settings += \

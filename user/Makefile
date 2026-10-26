@@ -15,6 +15,7 @@ include $(TOPDIR)/user/terminal/Makefile
 include $(TOPDIR)/user/settings/Makefile
 include $(TOPDIR)/user/bootmenu/Makefile
 include $(TOPDIR)/user/bootmgrd/Makefile
+include $(TOPDIR)/user/btmgrd/Makefile
 include $(TOPDIR)/user/system-monitor/Makefile
 include $(TOPDIR)/user/file-manager/Makefile
 include $(TOPDIR)/user/text-editor/Makefile

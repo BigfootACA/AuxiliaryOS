@@ -17,9 +17,10 @@ import time
 
 
 class Desktop:
-    def __init__(self, build, output, disk=None, qemu_args=(), cmdline="loglevel=6"):
+    def __init__(self, build, output, disk=None, qemu_args=(), cmdline="loglevel=6",
+                 initrd="initramfs.cpio"):
         self.output = output
-        self.sockets = Path(tempfile.mkdtemp(prefix="confd-desktop-"))
+        self.sockets = Path(tempfile.mkdtemp(prefix="desktop-", dir=build))
         self.serial = None
         self.qmp = None
         self.process = None
@@ -47,7 +48,7 @@ class Desktop:
                        check=True, stderr=subprocess.PIPE)
         self.process = subprocess.Popen(common + [
             "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
-            "-initrd", str(build / "initramfs.cpio"), "-append", cmdline,
+            "-initrd", str(build / initrd), "-append", cmdline,
             "-qmp", f"unix:{self.sockets}/qmp,server=on,wait=off",
             "-chardev", f"socket,id=con,path={self.sockets}/con,server=on,wait=off,"
             f"logfile={output}/serial.log", "-serial", "chardev:con"],

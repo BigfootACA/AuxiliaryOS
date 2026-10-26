@@ -12,7 +12,7 @@ initramfs-deps := $(initramfs-icons) \
 	$(initramfs-locales)
 test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest script-selftest script-check portal-selftest \
 	portal-overlay-test ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test gfx2d-scene gui-gfx2d-bench \
-	gui-simd-selftest wifi-test crypto-test lvgl-benchmark settings-selftest
+	gui-simd-selftest wifi-test crypto-test lvgl-benchmark settings-selftest btmgrd-selftest btmgrd-secret-selftest
 ifeq ($(ARCH),arm64)
 test-programs += kexec-test kvm-test kvm-linux-test sve-selftest
 endif

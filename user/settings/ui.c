@@ -5,6 +5,7 @@
 #include"live-information.h"
 #include"datetime.h"
 #include"services.h"
+#include"bluetooth.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
@@ -43,6 +44,7 @@ typedef enum settings_view_id{
 	SETTINGS_VIEW_CUTOUT,
 	SETTINGS_VIEW_INPUT,
 	SETTINGS_VIEW_NETWORK,
+	SETTINGS_VIEW_BLUETOOTH,
 	SETTINGS_VIEW_SYSTEM,
 	SETTINGS_VIEW_ABOUT,
 	SETTINGS_VIEW_WIFI,
@@ -102,6 +104,13 @@ typedef struct settings_ctx{
 	bool ime_visible;
 	bool render_pending;
 	bool log_console_level;
+	settings_bluetooth bluetooth;
+	struct{const char*method;char adapter[64],key[192];ipcbus_value*args;lv_obj_t*item,*entry;}bt_actions[320];
+	unsigned bt_count;
+	struct{char key[192],text[7];bool used;}bt_drafts[64];
+	char bt_focus[192];
+	bool bt_focus_entry;
+	const ipcbus_value*bt_device;
 }settings_ctx;
 
 static settings_ctx settings_main;
@@ -266,12 +275,17 @@ static lv_obj_t*settings_page_begin(lv_obj_t*root,const char*title,settings_view
 	return settings_main.content;
 }
 
+static void settings_reveal_focused(lv_event_t*event){
+	lv_obj_scroll_to_view_recursive(lv_event_get_target(event),LV_ANIM_OFF);
+}
+
 static lv_obj_t*settings_link(
 	lv_obj_t*list,const char*icon,const char*headline,const char*supporting,settings_view_id page
 ){
 	lv_obj_t*item=aux_m3_list_item(list,icon,headline,supporting);
 	(void)aux_m3_list_item_chevron(item);
 	lv_obj_add_event_cb(item,settings_go_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)page);
+	lv_obj_add_event_cb(item,settings_reveal_focused,LV_EVENT_FOCUSED,NULL);
 	return item;
 }
 
@@ -855,6 +869,7 @@ static void settings_page_home(lv_obj_t*root){
 	(void)settings_link(list,LV_SYMBOL_WIFI,_("Wi-Fi"),NULL,SETTINGS_VIEW_WIFI);
 	(void)settings_link(list,SETTINGS_ICON_GLOBE,_("Network"),NULL,SETTINGS_VIEW_NETWORK);
 	(void)settings_link(list,LV_SYMBOL_PLAY,_("Performance"),NULL,SETTINGS_VIEW_PERFORMANCE);
+	(void)settings_link(list,LV_SYMBOL_BLUETOOTH,_("Bluetooth"),NULL,SETTINGS_VIEW_BLUETOOTH);
 	(void)settings_link(list,LV_SYMBOL_SETTINGS,_("System"),NULL,SETTINGS_VIEW_SYSTEM);
 	(void)settings_link(list,SETTINGS_ICON_INFO,_("About"),NULL,SETTINGS_VIEW_ABOUT);
 }
@@ -947,6 +962,8 @@ static void settings_clock_update(lv_timer_t*timer){
 	time_t now=time(NULL);
 	struct tm local;
 	(void)timer;
+	if(settings_main.page==SETTINGS_VIEW_BLUETOOTH&&settings_bluetooth_refresh(&settings_main.bluetooth)>0)
+		settings_open(SETTINGS_VIEW_BLUETOOTH);
 	if(!settings_main.clock_label||!localtime_r(&now,&local))return;
 	if(!strftime(text,sizeof(text),"%H:%M:%S",&local))return;
 	if(strcmp(lv_label_get_text(settings_main.clock_label),text))
@@ -1179,6 +1196,166 @@ static void settings_page_network(lv_obj_t*root){
 
 static void settings_page_system(lv_obj_t*root){
 	settings_page_information(root,_("System"),settings_live_information_show_system);
+}
+
+static bool bt_bool(const ipcbus_value*v,const char*name){
+	bool value=false;ipcbus_value_as_bool(ipcbus_value_get(v,name),&value);return value;
+}
+
+static unsigned bt_int(const ipcbus_value*v,const char*name){
+	int64_t value=0;ipcbus_value_as_int(ipcbus_value_get(v,name),&value);return value<0?0:(unsigned)value;
+}
+
+static const char*bt_string(const ipcbus_value*v,const char*name){
+	return ipcbus_value_as_string(ipcbus_value_get(v,name),NULL);
+}
+
+static unsigned settings_bt_draft(const char*key){
+	unsigned empty=UINT_MAX;
+	for(unsigned i=0;i<ARRAY_SIZE(settings_main.bt_drafts);i++){
+		if(!strcmp(settings_main.bt_drafts[i].key,key))return i;
+		if(!settings_main.bt_drafts[i].key[0])empty=i;
+	}
+	if(empty!=UINT_MAX)strlcpy(settings_main.bt_drafts[empty].key,key,sizeof(settings_main.bt_drafts[empty].key));
+	return empty;
+}
+
+static void settings_bt_remember(void){
+	if(settings_main.shown!=SETTINGS_VIEW_BLUETOOTH)return;
+	settings_main.bt_focus[0]=0;
+	for(unsigned i=0;i<settings_main.bt_count;i++){
+		lv_obj_t*item=settings_main.bt_actions[i].item,*entry=settings_main.bt_actions[i].entry;
+		if(entry){
+			unsigned d=settings_bt_draft(settings_main.bt_actions[i].key);
+			if(d!=UINT_MAX)strlcpy(settings_main.bt_drafts[d].text,lv_textarea_get_text(entry),sizeof(settings_main.bt_drafts[d].text));
+		}
+		lv_group_t*group=lv_obj_get_group(item);
+		lv_obj_t*focus=group?lv_group_get_focused(group):NULL;
+		if(focus&&(focus==item||focus==entry)){
+			strlcpy(settings_main.bt_focus,settings_main.bt_actions[i].key,sizeof(settings_main.bt_focus));
+			settings_main.bt_focus_entry=focus==entry;
+		}
+	}
+}
+
+static void settings_bt_restore(void){
+	if(settings_main.page!=SETTINGS_VIEW_BLUETOOTH)return;
+	for(unsigned i=0;i<settings_main.bt_count;i++)if(!strcmp(settings_main.bt_focus,settings_main.bt_actions[i].key)){
+		lv_obj_t*item=settings_main.bt_focus_entry?settings_main.bt_actions[i].entry:settings_main.bt_actions[i].item;
+		if(item)lv_group_focus_obj(item);
+		break;
+	}
+}
+
+static void settings_bt_clear(void){
+	for(unsigned i=0;i<settings_main.bt_count;i++)ipcbus_value_free(settings_main.bt_actions[i].args);
+	settings_main.bt_count=0;
+}
+
+static void settings_bt_clicked(lv_event_t*event){
+	unsigned i=(uintptr_t)lv_event_get_user_data(event);
+	if(i>=settings_main.bt_count)return;
+	if(settings_main.bt_actions[i].entry){
+		const char*text=lv_textarea_get_text(settings_main.bt_actions[i].entry);
+		if(strlen(text)!=6){snprintf(settings_main.status,sizeof(settings_main.status),"%s",_("Enter six digits"));settings_open(SETTINGS_VIEW_BLUETOOTH);return;}
+		ipcbus_value_set(settings_main.bt_actions[i].args,"Passkey",ipcbus_value_int(strtoul(text,NULL,10)));
+	}
+	if(settings_bluetooth_call(&settings_main.bluetooth,settings_main.bt_actions[i].adapter,
+		settings_main.bt_actions[i].method,settings_main.bt_actions[i].args)<0)
+		snprintf(settings_main.status,sizeof(settings_main.status),"%s",strerror(errno));
+	else settings_main.status[0]=0;
+	settings_open(SETTINGS_VIEW_BLUETOOTH);
+}
+
+static unsigned settings_bt_action(lv_obj_t*list,const char*label,const char*supporting,
+	const char*adapter,const char*method,ipcbus_value*args){
+	unsigned i=settings_main.bt_count;
+	if(i>=ARRAY_SIZE(settings_main.bt_actions)){ipcbus_value_free(args);return UINT_MAX;}
+	settings_main.bt_count++;
+	settings_main.bt_actions[i].method=method;settings_main.bt_actions[i].args=args;settings_main.bt_actions[i].entry=NULL;
+	strlcpy(settings_main.bt_actions[i].adapter,adapter,sizeof(settings_main.bt_actions[i].adapter));
+	const ipcbus_value*d=settings_main.bt_device;int64_t connection=0;
+	if(d)ipcbus_value_as_int(ipcbus_value_get(d,"Connection"),&connection);
+	snprintf(settings_main.bt_actions[i].key,sizeof(settings_main.bt_actions[i].key),"%s|%s|%s|%u|%u|%lld|%u",
+		adapter,method,d&&!connection?(bt_string(d,"Identity")?:bt_string(d,"Address")?:""):"",
+		d&&!connection?bt_int(d,"IdentityAddressType"):0,d?bt_bool(d,"LE"):0,
+		(long long)connection,args&&ipcbus_value_type(args)==IPCBUS_TYPE_MAP?bt_bool(args,"Accept"):0);
+	lv_obj_t*item=aux_m3_list_item(list,NULL,label,supporting);
+	settings_main.bt_actions[i].item=item;
+	lv_obj_add_event_cb(item,settings_bt_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)i);
+	lv_obj_add_event_cb(item,settings_reveal_focused,LV_EVENT_FOCUSED,NULL);
+	return i;
+}
+
+static ipcbus_value*settings_bt_connection(const ipcbus_value*device){
+	int64_t serial=0;ipcbus_value_as_int(ipcbus_value_get(device,"Connection"),&serial);
+	ipcbus_value*args=ipcbus_value_map();ipcbus_value_set(args,"Handle",ipcbus_value_int(bt_int(device,"Handle")));
+	ipcbus_value_set(args,"Connection",ipcbus_value_int(serial));return args;
+}
+
+static void settings_page_bluetooth(lv_obj_t*root){
+	settings_bluetooth*bt=&settings_main.bluetooth;
+	settings_bt_clear();
+	settings_main.bt_device=NULL;
+	for(unsigned i=0;i<ARRAY_SIZE(settings_main.bt_drafts);i++)settings_main.bt_drafts[i].used=false;
+	lv_obj_t*page=settings_page_begin(root,_("Bluetooth"),SETTINGS_VIEW_HOME);
+	lv_obj_t*bar=lv_obj_get_child(root,0),*action=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
+	lv_obj_add_event_cb(action,settings_redraw_clicked,LV_EVENT_CLICKED,NULL);
+	if(settings_bluetooth_refresh(bt)<0){(void)aux_m3_text(page,AUX_M3_TEXT_BODY,_("Bluetooth is unavailable"));return;}
+	if(bt_int(bt->state,"StoreError"))
+		(void)aux_m3_text(page,AUX_M3_TEXT_BODY_SMALL,_("Bonds are kept until restart while secure storage is unavailable."));
+	ipcbus_value*adapters=ipcbus_value_get(bt->state,"Adapters");
+	if(!ipcbus_value_count(adapters))(void)aux_m3_text(page,AUX_M3_TEXT_BODY,_("No Bluetooth adapter"));
+	for(size_t i=0;i<ipcbus_value_count(adapters);i++){
+		const ipcbus_value*a=ipcbus_value_at(adapters,i);const char*path=bt_string(a,"Path");
+		if(!path)continue;
+		(void)aux_m3_section(page,bt_string(a,"Address")?:_("Bluetooth adapter"));
+		lv_obj_t*list=aux_m3_list(page);
+		settings_bt_action(list,bt_bool(a,"Powered")?_("Turn off"):_("Turn on"),NULL,path,"SetPowered",ipcbus_value_bool(!bt_bool(a,"Powered")));
+		settings_bt_action(list,bt_bool(a,"Blocked")?_("Unblock radio"):_("Block radio"),NULL,path,"SetBlocked",ipcbus_value_bool(!bt_bool(a,"Blocked")));
+		if(bt_bool(a,"Powered")){
+			settings_bt_action(list,_("Find devices"),NULL,path,"StartDiscovery",NULL);
+			settings_bt_action(list,_("Stop discovery"),NULL,path,"StopDiscovery",NULL);
+			settings_bt_action(list,bt_bool(a,"Connectable")?_("Stop accepting connections"):_("Allow incoming connections"),NULL,path,"SetConnectable",ipcbus_value_bool(!bt_bool(a,"Connectable")));
+		}
+	}
+	const ipcbus_value*devices=ipcbus_value_get(bt->state,"Devices");
+	for(size_t i=0;i<ipcbus_value_count(devices);i++){
+		const ipcbus_value*d=ipcbus_value_at(devices,i);
+		settings_main.bt_device=d;
+		const char*path=bt_string(d,"Adapter"),*address=bt_string(d,"Address"),*prompt=bt_string(d,"Prompt");
+		if(!path||!address)continue;
+		(void)aux_m3_section(page,address);lv_obj_t*list=aux_m3_list(page);
+		ipcbus_value*args;
+		if(bt_bool(d,"Connected")){
+			settings_bt_action(list,_("Disconnect"),bt_bool(d,"Ready")?_("Input device ready"):_("Connected"),path,"Disconnect",settings_bt_connection(d));
+			args=settings_bt_connection(d);ipcbus_value_set(args,"MITM",ipcbus_value_bool(true));
+			settings_bt_action(list,_("Pair"),bt_bool(d,"Paired")?_("Bonded"):NULL,path,"Pair",args);
+		}else{
+			args=ipcbus_value_map();ipcbus_value_set(args,"Address",ipcbus_value_string(address));
+			ipcbus_value_set(args,"LE",ipcbus_value_bool(bt_bool(d,"LE")));ipcbus_value_set(args,"AddressType",ipcbus_value_int(bt_int(d,"AddressType")));
+			settings_bt_action(list,_("Connect"),bt_bool(d,"Paired")?_("Bonded"):NULL,path,"Connect",args);
+		}
+		if(!prompt||!*prompt)continue;
+		char number[80];snprintf(number,sizeof(number),_("Pairing code: %06u"),bt_int(d,"Value"));
+		if(!strcmp(prompt,"PasskeyNotify")){(void)aux_m3_text(page,AUX_M3_TEXT_BODY,number);continue;}
+		args=settings_bt_connection(d);ipcbus_value_set(args,"Accept",ipcbus_value_bool(true));
+		unsigned index=settings_bt_action(list,_("Confirm pairing"),!strcmp(prompt,"UserConfirmRequest")?number:_("Enter the code shown on the device"),path,"UserConfirmReply",args);
+		if(!strcmp(prompt,"UserPasskeyRequest")&&index!=UINT_MAX){
+			lv_obj_t*entry=lv_textarea_create(page);lv_textarea_set_one_line(entry,true);lv_textarea_set_accepted_chars(entry,"0123456789");lv_textarea_set_max_length(entry,6);
+			settings_main.bt_actions[index].entry=entry;
+			lv_obj_add_event_cb(entry,settings_reveal_focused,LV_EVENT_FOCUSED,NULL);
+			unsigned draft=settings_bt_draft(settings_main.bt_actions[index].key);
+			if(draft!=UINT_MAX){settings_main.bt_drafts[draft].used=true;lv_textarea_set_text(entry,settings_main.bt_drafts[draft].text);}
+			lv_obj_t*keyboard=lv_keyboard_create(page);lv_keyboard_set_mode(keyboard,LV_KEYBOARD_MODE_NUMBER);lv_keyboard_set_textarea(keyboard,entry);
+			lv_group_remove_obj(keyboard);
+		}
+		args=settings_bt_connection(d);ipcbus_value_set(args,"Accept",ipcbus_value_bool(false));
+		settings_bt_action(list,_("Reject pairing"),NULL,path,"UserConfirmReply",args);
+	}
+	settings_main.bt_device=NULL;
+	for(unsigned i=0;i<ARRAY_SIZE(settings_main.bt_drafts);i++)if(!settings_main.bt_drafts[i].used)
+		explicit_bzero(&settings_main.bt_drafts[i],sizeof(settings_main.bt_drafts[i]));
 }
 
 static void settings_page_about(lv_obj_t*root){
@@ -1503,6 +1680,7 @@ static void(*const settings_pages[SETTINGS_VIEW_COUNT])(lv_obj_t*root)={
 	[SETTINGS_VIEW_CUTOUT]=settings_page_cutout,
 	[SETTINGS_VIEW_INPUT]=settings_page_input,
 	[SETTINGS_VIEW_NETWORK]=settings_page_network,
+	[SETTINGS_VIEW_BLUETOOTH]=settings_page_bluetooth,
 	[SETTINGS_VIEW_SYSTEM]=settings_page_system,
 	[SETTINGS_VIEW_ABOUT]=settings_page_about,
 	[SETTINGS_VIEW_WIFI]=settings_page_wifi,
@@ -1550,6 +1728,7 @@ static lv_obj_t*settings_focus_find(lv_group_t*group,const char*name){
 static void settings_draw(lv_obj_t*screen,int32_t scroll){
 	lv_group_t*group=lv_group_get_default();
 	lv_obj_t*first,*restore=NULL;
+	settings_bt_clear();
 	settings_main.content=NULL;
 	settings_main.clock_label=NULL;
 	settings_main.password_input=NULL;
@@ -1560,6 +1739,7 @@ static void settings_draw(lv_obj_t*screen,int32_t scroll){
 		lv_obj_update_layout(screen);
 		lv_obj_scroll_to_y(settings_main.content,scroll,LV_ANIM_OFF);
 	}
+	settings_bt_restore();
 	settings_sync_ime();
 	/* LVGL's keypad handler only moves focus once a control has it. */
 	if(!group){
@@ -1609,6 +1789,7 @@ static void settings_render_async(void*unused){
 	}
 	/* The field's delete event must not clear what the rebuilt field restores. */
 	settings_main.password_input=NULL;
+	settings_bt_remember();
 	lv_obj_clean(settings_main.screen);
 	settings_draw(settings_main.screen,scroll);
 }
@@ -1724,6 +1905,7 @@ enum aux_lv_app_back_result settings_back_step(void*opaque){
 int settings_ui_init(const settings_ui_config*config){
 	if(!config||!config->backend){errno=EINVAL;return -1;}
 	memset(&settings_main,0,sizeof(settings_main));
+	settings_main.bluetooth.bus=-1;
 	settings_main.preferences=config->preferences?config->preferences:&settings_preferences;
 	settings_main.preferences_opaque=config->preferences_opaque;
 	shell_prefs_init(&settings_main.prefs);
@@ -1750,6 +1932,8 @@ int settings_ui_init(const settings_ui_config*config){
 }
 
 void settings_ui_destroy(void){
+	settings_bt_clear();settings_bluetooth_close(&settings_main.bluetooth);
+	explicit_bzero(settings_main.bt_drafts,sizeof(settings_main.bt_drafts));
 	if(settings_main.ime_visible){
 		(void)gui_wm_client_ime_hide(settings_main.socket_path);
 		settings_main.ime_visible=false;

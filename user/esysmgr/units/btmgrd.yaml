@@ -1,0 +1,18 @@
+name: btmgrd
+type: service
+description: Bluetooth pairing, keys and HID reconnect over IPCBUS
+wanted-by:
+  - system
+restart:
+  mode: always
+  delay: 2
+  limit: 0
+service:
+  mode: foreground
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/bluetooth
+  actions:
+    start:
+      command: /bin/btmgrd
