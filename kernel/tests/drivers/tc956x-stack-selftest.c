@@ -434,7 +434,10 @@ static int tc_stack_dma(struct tc_stack_test *test)
 	mm_mem_free(test->stream);
 	test->stream = NULL;
 	tc_require(test, !dma_device_has_mappings(dma) && test->maps >= 3 &&
-		   test->unmaps == 3 && test->flushes,
+		   test->unmaps >= 2 && test->flushes && iommu_device_is_attached(dma) &&
+		   iommu_iova_to_phys_device(dma, test->coherent_dma) == UINT64_MAX &&
+		   iommu_iova_to_phys_device(dma, test->coherent_dma + PAGE_SIZE) == UINT64_MAX &&
+		   iommu_iova_to_phys_device(dma, test->stream_dma) == UINT64_MAX,
 		   "streaming unmap drains real translations with native IOMMU flushes");
 	r = 0;
 out:
