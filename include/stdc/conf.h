@@ -12,6 +12,20 @@
 #define CONF_SECRET_OPAQUE 1
 #define CONF_SECRET_HASH 2
 #define CONF_SECRET_PASSWORD 3
+#define CONF_FLAT_TEXT_MAX 16384U
+#define CONF_FLAT_KEY_MAX 64U
+#define CONF_FLAT_VALUE_MAX 512U
+
+typedef struct conf_flat_field{
+	char key[CONF_FLAT_KEY_MAX];
+	char value[CONF_FLAT_VALUE_MAX];
+}conf_flat_field;
+
+/* Bounded key = value lines, for local read-only metadata files. */
+extern int conf_parse_flat(
+	const char*text,size_t length,conf_flat_field*fields,size_t capacity,
+	size_t*count
+);
 
 typedef struct conf_secret_buffer{
 	void*data;
