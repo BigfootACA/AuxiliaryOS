@@ -415,6 +415,15 @@ expect_in "busctl-scale" "$LOGDIR/busctl-scale.log" \
 	'busctl scale self test done: [1-9][0-9]* passed, 0 failed' \
 	"paged listings stream large namespaces and deep paths"
 
+run_case "compress-user" 1 yes "loglevel=6 rdinit=/bin/compress-test poweroff_after_test"
+expect_in "compress-user" "$LOGDIR/compress-user.log" \
+	'compress: [1-9][0-9]* checks, 0 failures' \
+	"gzip, zlib and raw deflate encode/decode through the shared API"
+run_case "compress-kernel" 1 yes "loglevel=6 driver_selftest=compress kernel_only_test"
+expect_in "compress-kernel" "$LOGDIR/compress-kernel.log" \
+	'compress self test: [1-9][0-9]* passed, 0 failed' \
+	"kernel gzip, zlib and raw deflate decoders enforce limits and checksums"
+
 run_case "adb-reboot" 1 yes \
 	"loglevel=6 driver_selftest=adb-reboot adb_reboot_test kernel_only_test"
 expect_in "adb-reboot" "$LOGDIR/adb-reboot.log" \
