@@ -27,3 +27,10 @@ include $(TOPDIR)/libs/libzip/Makefile
 $(O)/libs/builtin.a: $(target-libs)
 target-kernel += $(O)/libs/builtin.a
 target += $(O)/libs/builtin.a
+
+.PHONY: libs-selftest
+libs-selftest: mbedtls-config-selftest libfdt-selftest
+	@sh $(TOPDIR)/utils/test-libs-pins.sh
+ifeq ($(ARCH),arm)
+libs-selftest: softfloat-selftest
+endif

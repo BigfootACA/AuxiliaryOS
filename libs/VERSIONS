@@ -1,0 +1,18 @@
+# Submodule pins.  The gitlink is authoritative; this file is checked by
+# utils/test-libs-pins.sh.  libcxxabi shares the libcxx submodule.
+libs/berkeley-softfloat-3/upstream f74b1e48110ac3a27dd49b787d164e55e42d81d1 Release-3e
+libs/cjson/upstream acc76239bee01d8e9c858ae2cab296704e52d916 v1.7.18
+libs/freetype2/upstream 526ec5c47b9ebccc4754c85ac0c0cdf7c85a5e9b VER-2-14-1
+libs/libcxx/upstream 948bffa951cf143da5f4caa461b25ce76fa137d0 948bffa
+libs/libfdt/upstream 039a99414e778332d8f9c04cbd3072e1dcc62798 v1.7.0
+libs/libyaml/upstream 2c891fc7a770e8ba2fec34fc6b545c672beb37e6 0.2.5
+libs/libzip/upstream 6f8a0cdd24a0dc6cce9dac4a7679da784ab124ea v1.11.4
+libs/lua/upstream 6e22fedb74cf0c9b6656e9fce8b7331db847c605 v5.4.8
+libs/mbedtls/upstream 068ff080b369adfac81509f9b57b2afabaf82dc5 mbedtls-3.6.7
+libs/micropython/upstream 647c8b96cae7e202c7a020395b7cfe65e5b8ce04 v1.26.1
+libs/monocypher/upstream 0d85f98c9d9b0227e42cf795cb527dff372b40a4 4.0.2
+libs/nanosvg/upstream 419782d3d16e88cfa0695aa0b86c956352846712 419782d
+libs/quickjs/upstream 3c9afc9943323ee9c7dbd123c0cd991448f4b6c2 v0.10.1
+libs/tinycc/upstream e23dabed154a8495f3ac1ff3cc9d04fa1c207893 e23dabed
+libs/webp/upstream 4fa21912338357f89e4fd51cf2368325b59e9bd9 v1.6.0
+libs/zlib/upstream 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf v1.3.1
