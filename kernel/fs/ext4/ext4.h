@@ -325,6 +325,7 @@ extern int ext_symlink_cb(file*parent,file**out,const char*name,const char*targe
 extern int ext_readlink_cb(file*fo,char*target,size_t len,size_t*used);
 
 extern fs_driver ext4_driver;
+extern int ext_probe_metadata(void*source,fs_volume_metadata*metadata);
 extern int ext_probe(void*source,bool*match);
 
 #endif

@@ -215,6 +215,7 @@ extern int fat_set_label(filesystem*fs,const char*label);
 
 extern fs_driver fat_driver;
 extern int fat_probe(void*source,bool*match);
+extern int fat_probe_metadata(void*source,fs_volume_metadata*metadata);
 extern int fat_super_mount(filesystem*fs,file*root);
 extern int fat_super_umount(filesystem*fs);
 extern int fat_mount_cb(filesystem*fs,file*root);

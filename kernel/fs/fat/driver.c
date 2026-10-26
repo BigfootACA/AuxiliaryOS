@@ -296,6 +296,7 @@ static int fat_statfs_cb(filesystem*fs,struct statfs*st){
 	.requires_device=true, \
 	.case_insensitive=true, \
 	.fs_probe=fat_probe, \
+	.fs_probe_metadata=fat_probe_metadata, \
 	.fs_mount=fat_super_mount, \
 	.fs_umount=fat_super_umount, \
 	.fs_sync=fat_sync_cb, \

@@ -185,6 +185,11 @@ struct file_perm{
 #define FILE_PERM_MODE  0x4U
 #define FILE_PERM_ACL   0x8U
 
+typedef struct fs_volume_metadata{
+	char uuid[64];
+	char label[FILE_NAME_MAX];
+}fs_volume_metadata;
+
 struct fs_driver{
 	char name[FILE_NAME_MAX];
 	uint64_t sign;
@@ -194,6 +199,8 @@ struct fs_driver{
 	bool case_insensitive;
 	/* Identify media without acquiring a filesystem claim or writing it. */
 	int(*fs_probe)(void*source,bool*match);
+	/* Read stable volume metadata without mounting or modifying the media. */
+	int(*fs_probe_metadata)(void*source,fs_volume_metadata*metadata);
 	/*
 	 * Turn `root` into this filesystem's root directory: attach whatever
 	 * per file state the driver needs and set its type and mode. Called

@@ -228,6 +228,7 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 	.sign=EXT_MAGIC, \
 	.requires_device=true, \
 	.fs_probe=ext_probe, \
+	.fs_probe_metadata=ext_probe_metadata, \
 	.fs_mount=ext_super_mount, \
 	.fs_umount=ext_super_umount, \
 	.fs_sync=ext_sync_cb, \
