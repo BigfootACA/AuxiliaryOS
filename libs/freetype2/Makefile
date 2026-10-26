@@ -1,6 +1,6 @@
 # FreeType 2.14.1, reduced to the modules required for TrueType bitmap fonts.
 
-freetype2-src-root := $(TOPDIR)/libs/freetype2/src
+freetype2-src-root := $(TOPDIR)/libs/freetype2/upstream/src
 
 freetype2-sources := \
 	$(freetype2-src-root)/base/ftbase.c \
@@ -19,8 +19,10 @@ target-flags-libs-freetype2 += \
 	-fPIC \
 	-DUSER \
 	-DFT2_BUILD_LIBRARY \
-	-I$(TOPDIR)/libs/freetype2/include \
-	-I$(TOPDIR)/libs/freetype2/src \
+	-DFT_CONFIG_OPTIONS_H=\"lvgl/src/libs/freetype/ftoption.h\" \
+	-DFT_CONFIG_MODULES_H=\"lvgl/src/libs/freetype/ftmodule.h\" \
+	-I$(TOPDIR)/libs/freetype2/upstream/include \
+	-I$(TOPDIR)/libs/freetype2/upstream/src \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src \
 	-Wno-cast-function-type \
@@ -33,7 +35,7 @@ target-flags-libs-freetype2 += \
 	-Wno-unused-parameter \
 	-Wno-unused-variable
 
-target-flags-libs-freetype2-src-smooth-smooth.c.o += -fno-lto -Werror=stack-usage=32768
+target-flags-libs-freetype2-upstream-src-smooth-smooth.c.o += -fno-lto -Werror=stack-usage=32768
 
 ifeq ($(ARCH),arm64)
 # Only liblvgl.so links FreeType: user code on normal memory, as for LVGL.

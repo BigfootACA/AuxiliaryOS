@@ -31,3 +31,6 @@
 [submodule "libs/libfdt/upstream"]
 	path = libs/libfdt/upstream
 	url = https://git.kernel.org/pub/scm/utils/dtc/dtc.git
+[submodule "libs/freetype2/upstream"]
+	path = libs/freetype2/upstream
+	url = https://github.com/freetype/freetype.git

@@ -31,7 +31,7 @@ target-flags-libs-lvgl += \
 	-DUSER \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
-	-I$(TOPDIR)/libs/freetype2/include \
+	-I$(TOPDIR)/libs/freetype2/upstream/include \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src \
 	-Wno-unused-parameter \
