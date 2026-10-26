@@ -138,6 +138,29 @@ static int python_invoke(script_callback*c,const ipcbus_value*v){
 }
 static void python_release(script_callback*c){ free(c); }
 
+static mp_obj_t python_output(size_t n,const mp_obj_t*argv,FILE*out){
+	script_value args[SCRIPT_ARGS]={0};
+	nlr_buf_t nlr;
+	int error=0;
+	if(n>SCRIPT_ARGS)mp_raise_OSError(E2BIG);
+	if(nlr_push(&nlr)){
+		for(size_t i=0;i<SCRIPT_ARGS;i++)script_value_free(args+i);
+		nlr_jump(nlr.ret_val);
+	}
+	for(size_t i=0;i<n;i++){
+		if(!(args[i].value=python_read(argv[i],0))){ error=EINVAL;goto done; }
+	}
+	if(script_print(args,n,out)<0)error=errno?errno:EIO;
+done:
+	for(size_t i=0;i<SCRIPT_ARGS;i++)script_value_free(args+i);
+	nlr_pop();
+	if(error)mp_raise_OSError(error);
+	return mp_const_none;
+}
+
+static mp_obj_t python_print(size_t n,const mp_obj_t*argv){ return python_output(n,argv,stdout); }
+static MP_DEFINE_CONST_FUN_OBJ_VAR(python_print_obj,0,python_print);
+
 static mp_obj_t python_call(size_t n,const mp_obj_t*argv){
 	script_value*args=calloc(SCRIPT_ARGS,sizeof(*args));
 	script_value*out=calloc(1,sizeof(*out));
@@ -215,6 +238,7 @@ static int python_init(script*s){
 	mp_obj_module_t*sys=MP_OBJ_TO_PTR(mp_obj_new_module(qstr_from_str("sys")));
 	mp_obj_dict_store(MP_OBJ_FROM_PTR(sys->globals),MP_OBJ_NEW_QSTR(qstr_from_str("call")),MP_OBJ_FROM_PTR(&python_call_obj));
 	mp_obj_dict_store(MP_OBJ_FROM_PTR(sys->globals),MP_OBJ_NEW_QSTR(qstr_from_str("null")),mp_const_none);
+	mp_obj_dict_store(MP_OBJ_FROM_PTR(mp_globals_get()),MP_OBJ_NEW_QSTR(qstr_from_str("print")),MP_OBJ_FROM_PTR(&python_print_obj));
 	nlr_pop();
 	return 0;
 }

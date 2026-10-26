@@ -17,6 +17,7 @@ static unsigned passed,failed;
 static bool ready;
 static int channel;
 static unsigned logs;
+static const char*wanted_error;
 static const char expected[]="script common: values errors buffers files processes confd log bus async timers OK\n";
 
 static int64_t now(void){
@@ -65,6 +66,9 @@ static int run(int bus,char*const argv[],const char*input,const char*wanted){
 		int fd=open("/tmp/script-output",O_WRONLY|O_CREAT|O_TRUNC,0600);
 		if(fd<0||dup2(fd,STDOUT_FILENO)<0)_exit(126);
 		close(fd);
+		fd=open("/tmp/script-error",O_WRONLY|O_CREAT|O_TRUNC,0600);
+		if(fd<0||dup2(fd,STDERR_FILENO)<0)_exit(126);
+		close(fd);
 		if(input){
 			fd=open(input,O_RDONLY);
 			if(fd<0||dup2(fd,STDIN_FILENO)<0)_exit(126);
@@ -86,18 +90,22 @@ static int run(int bus,char*const argv[],const char*input,const char*wanted){
 	int code=WEXITSTATUS(status);
 	if(code&&wanted){
 		char output[1024];
-		int fd=open("/tmp/script-output",O_RDONLY);
+		int fd=open("/tmp/script-error",O_RDONLY);
 		ssize_t n;
 		while(fd>=0&&(n=read(fd,output,sizeof(output)))>0)fwrite(output,1,n,stderr);
 		if(fd>=0)close(fd);
 	}
 	if(!code&&wanted){
-		char out[1024]={0};
+		char out[1024]={0},err[1024]={0};
 		int fd=open("/tmp/script-output",O_RDONLY);
 		ssize_t n=fd<0?-1:read(fd,out,sizeof(out)-1);
 		if(fd>=0)close(fd);
-		if(n!=strlen(wanted)||strcmp(out,wanted)){
-			fprintf(stderr,"script selftest: unexpected output: %s\n",out);return -1;
+		fd=open("/tmp/script-error",O_RDONLY);
+		ssize_t en=fd<0?-1:read(fd,err,sizeof(err)-1);
+		if(fd>=0)close(fd);
+		if(n!=strlen(wanted)||strcmp(out,wanted)||
+		   (wanted_error?en!=strlen(wanted_error)||strcmp(err,wanted_error):en>0)){
+			fprintf(stderr,"script selftest: unexpected output: %s%s\n",out,err);return -1;
 		}
 	}
 	return code;
@@ -164,6 +172,13 @@ int main(void){
 		char*const evaluate[]={"/bin/script","-l",(char*)languages[i],"-e",(char*)expression,NULL};
 		snprintf(label,sizeof(label),"%s evaluates -e",languages[i]);
 		check(run(bus,evaluate,NULL,NULL)==0,label);
+		snprintf(file,sizeof(file),"/usr/share/script-tests/output.%s",languages[i]);
+		char*const output[]={"/bin/script",file,NULL};
+		const char*wanted="plain 1 true null\nlog 2.5\ninfo [1,2]\nwarn {key:value}\n";
+		snprintf(label,sizeof(label),"%s output helpers",languages[i]);
+		wanted_error=i==0?"error 42\n":NULL;
+		check(run(bus,output,NULL,wanted)==0,label);
+		wanted_error=NULL;
 		char*const repl[]={"/bin/script","-l",(char*)languages[i],NULL};
 		int fd=open("/tmp/script-repl",O_WRONLY|O_CREAT|O_TRUNC,0600);
 		if(fd>=0){ write(fd,expression,strlen(expression));write(fd,"\n",1);close(fd); }

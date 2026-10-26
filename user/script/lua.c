@@ -175,6 +175,22 @@ static void lua_release(script_callback*base){
 	luaL_unref(cb->state,LUA_REGISTRYINDEX,cb->reference);free(cb);
 }
 
+static int lua_output(lua_State*l,FILE*out){
+	int n=lua_gettop(l),error=0;
+	script_value args[SCRIPT_ARGS]={0};
+	if(n>SCRIPT_ARGS)return luaL_error(l,"too many print arguments");
+	for(int i=1;i<=n;i++){
+		if(!(args[i-1].value=lua_read(l,i,0))){ error=EINVAL;goto done; }
+	}
+	if(script_print(args,n,out)<0)error=errno?errno:EIO;
+done:
+	for(int i=0;i<SCRIPT_ARGS;i++)script_value_free(args+i);
+	if(error)return luaL_error(l,"%s",strerror(error));
+	return 0;
+}
+
+static int lua_print(lua_State*l){ return lua_output(l,stdout); }
+
 typedef struct lua_call_frame{
 	script_value args[SCRIPT_ARGS],out;
 }lua_call_frame;
@@ -267,6 +283,7 @@ static int lua_init(script*s){
 	lua_pushcfunction(l,lua_native_call);lua_setfield(l,-2,"call");
 	lua_pushlightuserdata(l,&null_value);lua_setfield(l,-2,"null");
 	lua_setglobal(l,"sys");
+	lua_pushcfunction(l,lua_print);lua_setglobal(l,"print");
 	return 0;
 }
 

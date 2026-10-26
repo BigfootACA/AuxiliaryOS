@@ -175,6 +175,36 @@ fail:
 	return NULL;
 }
 
+static int js_output(JSContext*c,int argc,JSValueConst*argv,FILE*out){
+	script_value args[SCRIPT_ARGS]={0};
+	int error=0;
+	if(argc>SCRIPT_ARGS){ errno=E2BIG;return -1; }
+	for(int i=0;i<argc;i++){
+		if(!(args[i].value=js_read(c,argv[i],0))){ error=errno?errno:EINVAL;goto done; }
+	}
+	if(script_print(args,argc,out)<0)error=errno?errno:EIO;
+done:
+	for(int i=0;i<SCRIPT_ARGS;i++)script_value_free(args+i);
+	return error? -1:0;
+}
+
+static JSValue js_print(JSContext*c,JSValueConst self,int argc,JSValueConst*argv){
+	(void)self;
+	if(js_output(c,argc,argv,stdout)<0)return JS_ThrowInternalError(c,"print failed");
+	return JS_UNDEFINED;
+}
+
+static JSValue js_console_error(JSContext*c,JSValueConst self,int argc,JSValueConst*argv){
+	(void)self;
+	if(js_output(c,argc,argv,stderr)<0)return JS_ThrowInternalError(c,"console.error failed");
+	return JS_UNDEFINED;
+}
+
+static int js_set_function(JSContext*c,JSValue obj,const char*name,JSCFunction*function){
+	JSValue value=JS_NewCFunction(c,function,name,1);
+	return JS_SetPropertyStr(c,obj,name,value)<0? -1:0;
+}
+
 static JSValue js_write(JSContext*c,const ipcbus_value*v){
 	bool b;
 	int64_t n;
@@ -310,11 +340,20 @@ static int js_init(script*s){
 	JS_NewClassID(e->runtime,&e->resource);
 	JSClassDef def={.class_name="Resource",.finalizer=js_finalizer};
 	if(JS_NewClass(e->runtime,e->resource,&def)<0)return -1;
-	JSValue global=JS_GetGlobalObject(e->context),sys=JS_NewObject(e->context);
+	JSValue global=JS_GetGlobalObject(e->context),sys=JS_NewObject(e->context),console=JS_NewObject(e->context);
 	e->plain=JS_GetClassID(sys);
 	JS_SetPropertyStr(e->context,sys,"call",JS_NewCFunction(e->context,js_call,"call",1));
 	JS_SetPropertyStr(e->context,sys,"null",JS_NULL);
-	int rc=JS_SetPropertyStr(e->context,global,"sys",sys);
+	int rc=JS_SetPropertyStr(e->context,global,"sys",sys)<0? -1:0;
+	if(JS_IsException(console)){ rc=-1;goto done; }
+	if(!rc)rc=js_set_function(e->context,console,"log",js_print);
+	if(!rc)rc=js_set_function(e->context,console,"info",js_print);
+	if(!rc)rc=js_set_function(e->context,console,"warn",js_print);
+	if(!rc)rc=js_set_function(e->context,console,"error",js_console_error);
+	if(!rc)rc=JS_SetPropertyStr(e->context,global,"console",console)<0? -1:0;
+	else JS_FreeValue(e->context,console);
+	if(!rc)rc=js_set_function(e->context,global,"print",js_print);
+done:
 	JS_FreeValue(e->context,global);
 	return rc<0?-1:0;
 }

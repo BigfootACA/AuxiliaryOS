@@ -152,6 +152,46 @@ fail:
 static const char*text(const script_value*v){ return ipcbus_value_as_string(v->value,NULL); }
 static int64_t integer(const script_value*v){ int64_t n=0;ipcbus_value_as_int(v->value,&n);return n; }
 
+int script_write(const ipcbus_value*v,FILE*out){
+	bool b;
+	int64_t n;
+	double d;
+	size_t len;
+	const void*p;
+	switch(ipcbus_value_type(v)){
+		case IPCBUS_TYPE_NULL:fputs("null",out);return 0;
+		case IPCBUS_TYPE_BOOL:
+			if(!ipcbus_value_as_bool(v,&b))return -1;
+			fputs(b?"true":"false",out);return 0;
+		case IPCBUS_TYPE_INTEGER:
+			if(!ipcbus_value_as_int(v,&n))return -1;
+			return fprintf(out,"%lld",(long long)n)<0? -1:0;
+		case IPCBUS_TYPE_NUMBER:
+			if(!ipcbus_value_as_number(v,&d))return -1;
+			return fprintf(out,"%.17g",d)<0? -1:0;
+		case IPCBUS_TYPE_STRING:p=ipcbus_value_as_string(v,&len);return fwrite(p,1,len,out)==len?0:-1;
+		case IPCBUS_TYPE_ARRAY:case IPCBUS_TYPE_MAP:{
+			bool array=ipcbus_value_type(v)==IPCBUS_TYPE_ARRAY;
+			if(fputc(array?'[':'{',out)==EOF)return -1;
+			for(size_t i=0;i<ipcbus_value_count(v);i++){
+				if(i&&fputc(',',out)==EOF)return -1;
+				if(!array&&fprintf(out,"%s:",ipcbus_value_key_at(v,i))<0)return -1;
+				if(script_write(script_tree_at(v,i),out)<0)return -1;
+			}
+			return fputc(array?']':'}',out)==EOF? -1:0;
+		}
+		default:fputs("[native]",out);return 0;
+	}
+}
+
+int script_print(const script_value*args,size_t n,FILE*out){
+	for(size_t i=0;i<n;i++){
+		if(i&&fputc(' ',out)==EOF)return -1;
+		if(args[i].value&&script_write(args[i].value,out)<0)return -1;
+	}
+	return fputc('\n',out)==EOF? -1:0;
+}
+
 static int file_open(script*s,script_value*a,script_value*r){
 	const char*mode=text(a+1);
 	int flags,fd;
@@ -328,12 +368,8 @@ static int value_echo(script*s,script_value*a,script_value*r){
 }
 
 static int print_line(script*s,script_value*a,script_value*r){
-	size_t n;
-	const char*p=ipcbus_value_as_string(a->value,&n);
 	(void)s;(void)r;
-	if(!p){ errno=EINVAL;return -1; }
-	if(fwrite(p,1,n,stdout)!=n||putchar('\n')==EOF)return -1;
-	return 0;
+	return script_print(a,1,stdout);
 }
 
 static int result_copy(script*s,ipcbus_result*res,script_value*r){

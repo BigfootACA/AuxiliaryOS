@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #ifndef SCRIPT_H
 #define SCRIPT_H
+#include<stdio.h>
 #include<ipcbus.h>
 
 #define SCRIPT_ARGS 8
@@ -51,6 +52,8 @@ typedef struct script_engine{
 }script_engine;
 extern const script_engine script_js,script_lua,script_python;
 extern void script_value_free(script_value*v);
+extern int script_write(const ipcbus_value*v,FILE*out);
+extern int script_print(const script_value*args,size_t n,FILE*out);
 extern void script_result_discard(script_value*v);
 extern void script_object_ref(script_object*o);
 extern void script_object_unref(script_object*o);
