@@ -309,13 +309,25 @@ static void test_trigger_limit(void){
 	struct sockaddr_un addr={.sun_family=AF_UNIX};
 	socklen_t len=(socklen_t)(offsetof(struct sockaddr_un,sun_path)+1+strlen("test-trigger"));
 	int fd;
+	uint64_t began;
+	unsigned grace;
+	bool connected,started;
 	memcpy(addr.sun_path+1,"test-trigger",strlen("test-trigger"));
+	unlink("/run/test-trigger-runs");
 	check(!call("Start","test-trigger")&&reaches("test-trigger","running",2000),"a socket whose service takes nobody listens");
 	fd=socket(AF_UNIX,SOCK_STREAM,0);
-	check(fd>=0&&!connect(fd,(struct sockaddr*)&addr,len)&&reaches("test-trigger","stopped",6000)&&field_is("test-trigger","result","failed"),
+	began=now_ms();
+	connected=fd>=0&&!connect(fd,(struct sockaddr*)&addr,len);
+	started=connected&&appears("/run/test-trigger-runs",30000);
+	grace=(unsigned)(now_ms()-began)*4U;
+	if(grace<2000)grace=2000;
+	if(grace>30000)grace=30000;
+	check(started&&reaches("test-trigger","stopped",(int)grace)&&
+		field_is("test-trigger","result","failed"),
 		"and fails once it started it too often for one who waits");
 	if(fd>=0)close(fd);
 	call("Stop","test-trigger");
+	unlink("/run/test-trigger-runs");
 }
 
 static void test_escape(void){

@@ -4,3 +4,5 @@ description: Starts test-trigger-run, which takes nobody, until it has done so t
 socket:
   service: test-trigger-run
   listen: unix://@test-trigger
+  trigger-limit-burst: 1
+  trigger-limit-interval-sec: 60

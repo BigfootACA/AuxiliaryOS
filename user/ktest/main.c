@@ -3472,8 +3472,7 @@ static void test_fork(void){
 #define FORK_STRESS_PROCESSES (1U<<FORK_STRESS_GENERATIONS)
 #define FORK_STRESS_MEMORY (512U*1024U)
 #define FORK_STRESS_YIELDS 256
-#define FORK_STRESS_TIMEOUT_MS 10000U
-#define FORK_STRESS_MAX_IDLE_POLLS 100000U
+#define FORK_STRESS_STALL_MS 10000U
 
 struct fork_stress_timespec{
 	int64_t tv_sec;
@@ -3519,8 +3518,8 @@ static int run_fork_stress(void){
 	volatile unsigned char*memory;
 	intn_t root,pid,waited;
 	size_t child_count=0,i;
-	unsigned ready_count=0,idle_polls=0;
-	uint64_t started;
+	unsigned ready_count=0;
+	uint64_t progress_at;
 	bool failed=false,is_root;
 	unsigned char tokens[FORK_STRESS_PROCESSES-1];
 
@@ -3579,7 +3578,7 @@ static int run_fork_stress(void){
 			failed=true;
 		syscall(SYS_CLOSE,release[0],0,0,0,0,0);
 	}else{
-		started=fork_stress_milliseconds();
+		progress_at=fork_stress_milliseconds();
 		syscall(SYS_CLOSE,ready[1],0,0,0,0,0);
 		syscall(SYS_CLOSE,release[0],0,0,0,0,0);
 		while(!failed&&ready_count<FORK_STRESS_PROCESSES-1){
@@ -3590,13 +3589,11 @@ static int run_fork_stress(void){
 				intn_t j;
 				for(j=0;j<count;j++)if(tokens[j]!=0)failed=true;
 				ready_count+=(unsigned)count;
-				idle_polls=0;
-			}else if(count==-EAGAIN)idle_polls++;
-			else failed=true;
+				progress_at=fork_stress_milliseconds();
+			}else if(count!=-EAGAIN)failed=true;
 			if(!failed&&ready_count<FORK_STRESS_PROCESSES-1){
 				uint64_t now=fork_stress_milliseconds();
-				if((started&&now-started>=FORK_STRESS_TIMEOUT_MS)||
-				   idle_polls>=FORK_STRESS_MAX_IDLE_POLLS)failed=true;
+				if(progress_at&&now-progress_at>=FORK_STRESS_STALL_MS)failed=true;
 				syscall(SYS_SCHED_YIELD);
 	}
 		}

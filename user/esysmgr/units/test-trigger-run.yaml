@@ -5,4 +5,4 @@ service:
   mode: once
   actions:
     start:
-      command: /bin/true
+      execute: [/bin/sh, -c, "echo x >> /run/test-trigger-runs"]
