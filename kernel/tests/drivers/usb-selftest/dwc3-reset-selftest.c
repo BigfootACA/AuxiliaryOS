@@ -102,3 +102,52 @@ void test_dwc3_reset_setup_transfer(void){
 	free(gadget);
 	free(registers);
 }
+
+void test_dwc3_ep0_zlp(void){
+	dwc3_gadget*gadget=zalloc(sizeof(*gadget));
+	dwc3_trb trbs[2];
+	dwc3_request request={0};
+	dma_addr_t dma=0x12340000;
+	if(unlikely(!gadget)){
+		check(false,"allocate DWC3 EP0 ZLP self-test state");
+		return;
+	}
+	memzero(trbs,sizeof(trbs));
+	gadget->eps[0].gadget=gadget;
+	gadget->eps[0].desired_packet=64;
+	gadget->ep0_trbs=trbs;
+	gadget->bounce_dma=dma+0x1000;
+	request.dep=&gadget->eps[0];
+	request.request.dma=dma;
+	request.request.zero=true;
+	gadget->ep0_host_length=255;
+	check(!dwc3_ep0_prepare_data_trbs_locked(gadget,&request,false,true,64,dma)&&
+	      request.transfer_length==64&&request.data_trbs==1&&request.total_trbs==2&&
+	      (trbs[0].size&DWC3_TRB_SIZE_MASK)==64&&
+	      (trbs[0].ctrl&DWC3_TRB_CTRL_CHN)&&!(trbs[0].ctrl&DWC3_TRB_CTRL_LST)&&
+	      !(trbs[1].size&DWC3_TRB_SIZE_MASK)&&(trbs[1].ctrl&DWC3_TRB_CTRL_IOC)&&
+	      (trbs[1].ctrl&DWC3_TRB_CTRL_LST)&&(trbs[1].ctrl&DWC3_TRB_CTRL_HWO),
+	      "chain a zero-length DWC3 EP0 TRB after an exact 64-byte response");
+	memzero(trbs,sizeof(trbs));
+	request.total_trbs=request.data_trbs=0;
+	request.request.zero=false;
+	gadget->ep0_host_length=64;
+	check(!dwc3_ep0_prepare_data_trbs_locked(gadget,&request,false,true,64,dma)&&
+	      request.total_trbs==1&&request.data_trbs==1&&
+	      (trbs[0].size&DWC3_TRB_SIZE_MASK)==64&&
+	      (trbs[0].ctrl&DWC3_TRB_CTRL_IOC)&&(trbs[0].ctrl&DWC3_TRB_CTRL_LST)&&
+	      !(trbs[1].ctrl&DWC3_TRB_CTRL_HWO),
+	      "keep a single DWC3 EP0 TRB when the host length ends at 64 bytes");
+	memzero(trbs,sizeof(trbs));
+	request.total_trbs=request.data_trbs=0;
+	request.request.zero=true;
+	gadget->ep0_host_length=255;
+	check(!dwc3_ep0_prepare_data_trbs_locked(gadget,&request,false,true,18,dma)&&
+	      request.total_trbs==1&&!(trbs[1].ctrl&DWC3_TRB_CTRL_HWO),
+	      "do not add a ZLP after a short DWC3 EP0 response");
+	memzero(trbs,sizeof(trbs));
+	check(!dwc3_ep0_prepare_data_trbs_locked(gadget,NULL,true,true,64,dma)&&
+	      (trbs[1].ctrl&DWC3_TRB_CTRL_HWO),
+	      "chain a ZLP after an exact DWC3 internal response shorter than wLength");
+	free(gadget);
+}
