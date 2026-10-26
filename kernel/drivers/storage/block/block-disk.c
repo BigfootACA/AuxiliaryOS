@@ -112,6 +112,9 @@ static int disk_ioctl(
 			if(unlikely(d->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
 			size=d->capacity*BLOCK_SECTOR_SIZE;
 			return mm_copy_to_user(mm,value,&size,sizeof(size));
+		case BLKGETDISKSEQ:
+			size=blk_disk_sequence(d);
+			return mm_copy_to_user(mm,value,&size,sizeof(size));
 		default:RET(ENOTTY);
 	}
 }
@@ -144,6 +147,18 @@ static const file_operations disk_fops={
 	.get_size=disk_get_size,
 };
 
+blk_disk_identity*blk_disk_identity_get(gendisk*disk){
+	if(unlikely(!disk))return NULL;
+	if(!disk->identity)disk->identity=zalloc(sizeof(*disk->identity));
+	return disk->identity;
+}
+
+void blk_disk_identity_put(gendisk*disk){
+	if(unlikely(!disk||disk->parent))return;
+	free(disk->identity);
+	disk->identity=NULL;
+}
+
 int add_disk(gendisk*d){
 	int r,partition_result;
 	if(unlikely(!d||!d->name[0]||strlen(d->name)>=FILE_NAME_MAX))RET(EINVAL);
@@ -160,6 +175,8 @@ int add_disk(gendisk*d){
 		d->raw_owner=NULL;
 	}
 	spinlock_init(&d->lifetime_lock);
+	d->probe_users=0,d->probe_stopped=false;
+	completion_init(&d->probe_idle,"block-probe-idle");
 	d->hardware_read_only|=d->read_only;
 	d->openers=0,d->in_flight=0,d->removing=false,d->remove_active=false;
 	r=devfs_register(
@@ -192,17 +209,23 @@ int del_disk(gendisk*d){
 	bool unpublish=false;
 	int first_error=0,r=0;
 	if(unlikely(!d))RET(EINVAL);
-	/* A volume URL access left mounted holds a claim; removal ends it. */
-	file_url_forget_disk(d);
 	spinlock_lock(&d->lifetime_lock);
 	if(d->remove_active){
 		spinlock_unlock(&d->lifetime_lock);
 		RET(EBUSY);
 	}
 	d->remove_active=true;
+	spinlock_unlock(&d->lifetime_lock);
+	blk_disk_probe_stop(d);
+	/* A volume URL access left mounted holds a claim; removal ends it. */
+	file_url_forget_disk(d);
+	spinlock_lock(&d->lifetime_lock);
 	if(d->registered&&(d->openers||d->in_flight||blk_claimed(d))){
+		d->probe_stopped=false;
+		completion_reinit(&d->probe_idle);
 		d->remove_active=false;
 		spinlock_unlock(&d->lifetime_lock);
+		blk_disk_notify_policy_change(d);
 		RET(EBUSY);
 	}
 	if(d->registered){
@@ -244,6 +267,7 @@ int del_disk(gendisk*d){
 	d->remove_active=false;
 	spinlock_unlock(&d->lifetime_lock);
 	if(!r)blk_registry_remove(d);
+	if(!r&&!first_error)blk_disk_identity_put(d);
 	if(first_error)return first_error;
 	return r;
 }

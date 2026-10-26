@@ -18,6 +18,7 @@ typedef enum blk_disk_capability{
 typedef struct blk_disk_record{
 	uint64_t id;
 	uint64_t parent_id;
+	uint64_t diskseq;
 	/* Media incarnation; policy-only changes do not invalidate cached MediaId. */
 	uint64_t generation;
 	dev_t dev;
@@ -38,6 +39,7 @@ typedef struct blk_disk_record{
 	bool write_caching;
 	blk_disk_capability capabilities;
 	blk_partition_info partition;
+	blk_disk_identity identity;
 }blk_disk_record;
 
 typedef void(*blk_registry_observer)(uint64_t generation);
@@ -51,9 +53,13 @@ typedef void(*blk_registry_observer)(uint64_t generation);
 
 extern int blk_registry_snapshot(blk_disk_record*records,size_t capacity,size_t*written,size_t*total);
 extern uint64_t blk_registry_generation(void);
+extern uint64_t blk_disk_sequence(gendisk*disk);
 
 /* Every successful lookup owns a temporary disk and parent opener pin. */
 extern gendisk*blk_disk_get_by_id(uint64_t id);
+extern gendisk*blk_disk_probe_get_by_id(uint64_t id);
+extern void blk_disk_probe_put(gendisk*disk);
+extern void blk_disk_probe_stop(gendisk*disk);
 extern gendisk*blk_disk_get_by_dev(dev_t dev);
 /* Caller holds a lookup pin or driver ownership throughout this operation. */
 extern int blk_disk_record_get(gendisk*disk,blk_disk_record*record);

@@ -103,6 +103,7 @@ int blk_partition_add(gendisk*d,unsigned index,sector_t start,sector_t count,con
 		p->dev=makedev(BLOCK_EXTENDED_MAJOR,extended_minor);
 	}
 	if(label)strlcpy(p->part_label,label,sizeof(p->part_label));
+	p->partition.number=index+1U;
 	p->capacity=count;
 	p->start_sector=d->start_sector+start;
 	p->logical_block_size=d->logical_block_size;
@@ -120,6 +121,7 @@ int blk_partition_add(gendisk*d,unsigned index,sector_t start,sector_t count,con
 	p->removable=d->removable;
 	p->no_media=d->no_media;
 	p->write_caching=d->write_caching;
+	p->identity=d->identity;
 	if(info)p->partition=*info;
 	p->queue=d->queue,p->ops=d->ops,p->private=d->private,p->parent=d;
 	d->partitions[index]=p;

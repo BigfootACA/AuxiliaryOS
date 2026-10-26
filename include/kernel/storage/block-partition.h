@@ -32,4 +32,23 @@ typedef struct blk_partition_info{
 	uint8_t boot_platform;
 }blk_partition_info;
 
+typedef enum blk_boot_signature{
+	BLK_BOOT_SIGNATURE_NONE,
+	BLK_BOOT_SIGNATURE_MBR,
+	BLK_BOOT_SIGNATURE_GUID,
+}blk_boot_signature;
+
+/* Firmware description of the partition the running image was loaded from. */
+typedef struct blk_boot_partition{
+	uint64_t start_lba;
+	uint64_t size_lba;
+	uint32_t boot_entry;
+	uint8_t scheme;
+	uint8_t signature_type;
+	uint8_t reserved[2];
+	uint8_t signature[16];
+}blk_boot_partition;
+
+#define BLK_BOOT_PARTITION_PROP "auxiliaryos,boot-partition"
+
 #endif

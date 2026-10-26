@@ -39,6 +39,7 @@ extern "C"{
 #define BLKROSET 0x125DU
 #define BLKSSZGET 0x1268U
 #define BLKGETSIZE64 0x80081272U
+#define BLKGETDISKSEQ 0x80081280U
 
 #define BLK_CRYPTO_MAX_RAW_KEY_SIZE 64U
 #define BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE 128U
@@ -188,9 +189,37 @@ struct block_device_operations{
 	int(*reset)(gendisk*disk,bool extended_verify);
 };
 
+/* Driver-supplied stable identity; the block core neither reads the device nor
+ * changes these strings after publication. */
+typedef struct blk_disk_identity{
+	char bus[16];
+	char vendor[32];
+	char model[64];
+	char serial[80];
+	char revision[24];
+	char designator[128];
+	char scsi_id[FILE_NAME_MAX];
+	/* Android controller path and Linux ID_PATH, respectively. */
+	char controller[FILE_NAME_MAX];
+	char path[FILE_NAME_MAX];
+	char usb_serial[80];
+	char usb_vendor[32];
+	char usb_product[64];
+	uint32_t namespace_id;
+	uint32_t scsi_target;
+	uint32_t scsi_lun;
+	uint8_t namespace_uuid[16];
+	uint8_t namespace_nguid[16];
+	uint8_t eui64[8];
+	uint8_t usb_revision;
+	bool namespace_valid;
+	bool scsi_valid;
+}blk_disk_identity;
+
 struct gendisk{
 	char name[FILE_NAME_MAX];
 	char part_label[FILE_NAME_MAX];
+	blk_disk_identity*identity;
 	dev_t dev;
 	sector_t capacity;
 	sector_t start_sector;
@@ -225,17 +254,25 @@ struct gendisk{
 	/* Protects publication and open/request users during hot removal. */
 	spinlock lifetime_lock;
 	unsigned openers;
+	unsigned probe_users;
+	completion probe_idle;
+	bool probe_stopped;
 	unsigned in_flight;
 	bool registered;
 	bool registry_registered;
 	bool removing;
 	bool remove_active;
 	uint64_t registry_id;
+	/* Shared by a whole disk and its partitions, as Linux's diskseq is. */
+	uint64_t diskseq;
 	uint64_t media_generation;
 	list registry_node;
 };
 
 extern void blk_queue_init(request_queue*queue);
+/* Allocation belongs to the block core; partitions share their parent's. */
+extern blk_disk_identity*blk_disk_identity_get(gendisk*disk);
+extern void blk_disk_identity_put(gendisk*disk);
 extern void bio_endio(bio*bio,int status);
 extern int submit_bio(bio*bio);
 extern int blk_crypto_init_key(

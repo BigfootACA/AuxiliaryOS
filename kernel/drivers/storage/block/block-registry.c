@@ -6,6 +6,7 @@
 static list*block_disks;
 static spinlock block_disks_lock=spinlock_initiator;
 static uint64_t next_disk_id=1;
+static uint64_t next_diskseq=1;
 static uint64_t registry_generation;
 
 typedef enum blk_registry_match{
@@ -38,20 +39,25 @@ static bool disk_available(gendisk*disk){
 	return true;
 }
 
-static bool pin_disk(gendisk*disk){
+static bool pin_disk(gendisk*disk,bool probe){
 	bool pinned=false;
-	if(disk->parent&&!pin_disk(disk->parent))return false;
+	if(disk->parent&&!pin_disk(disk->parent,probe))return false;
 	spinlock_lock(&disk->lifetime_lock);
-	if(disk->registered&&!disk->removing&&disk->openers<UINT_MAX){
+	if(disk->registered&&!disk->removing&&disk->openers<UINT_MAX&&
+		(!probe||!disk->probe_stopped)){
 		disk->openers++;
+		if(probe)disk->probe_users++;
 		pinned=true;
 	}
 	spinlock_unlock(&disk->lifetime_lock);
-	if(!pinned&&disk->parent)blk_disk_put(disk->parent);
+	if(!pinned&&disk->parent){
+		if(probe)blk_disk_probe_put(disk->parent);
+		else blk_disk_put(disk->parent);
+	}
 	return pinned;
 }
 
-static gendisk*get_matching(blk_registry_match match,const char*text,uint64_t value){
+static gendisk*get_matching(blk_registry_match match,const char*text,uint64_t value,bool probe){
 	gendisk*found=NULL;
 	bool ambiguous=false;
 	list*entry;
@@ -75,26 +81,52 @@ static gendisk*get_matching(blk_registry_match match,const char*text,uint64_t va
 		found=disk;
 		if(match!=BLK_REGISTRY_DEV)break;
 	}
-	if(ambiguous||!found||!pin_disk(found))found=NULL;
+	if(ambiguous||!found||!pin_disk(found,probe))found=NULL;
 	spinlock_unlock(&block_disks_lock);
 	return found;
 }
 
 gendisk*blk_disk_get_by_name(const char*name){
-	return get_matching(BLK_REGISTRY_NAME,name,0);
+	return get_matching(BLK_REGISTRY_NAME,name,0,false);
 }
 
 gendisk*blk_disk_get_by_partlabel(const char*label){
-	return get_matching(BLK_REGISTRY_PART_LABEL,label,0);
+	return get_matching(BLK_REGISTRY_PART_LABEL,label,0,false);
 }
 
 gendisk*blk_disk_get_by_id(uint64_t id){
 	if(!id)return NULL;
-	return get_matching(BLK_REGISTRY_ID,NULL,id);
+	return get_matching(BLK_REGISTRY_ID,NULL,id,false);
+}
+
+gendisk*blk_disk_probe_get_by_id(uint64_t id){
+	if(!id)return NULL;
+	return get_matching(BLK_REGISTRY_ID,NULL,id,true);
+}
+
+void blk_disk_probe_put(gendisk*disk){
+	while(disk){
+		gendisk*parent=disk->parent;
+		spinlock_lock(&disk->lifetime_lock);
+		WARN_ON(!disk->probe_users||!disk->openers);
+		disk->probe_users--,disk->openers--;
+		if(disk->probe_stopped&&!disk->probe_users)complete_all(&disk->probe_idle);
+		spinlock_unlock(&disk->lifetime_lock);
+		disk=parent;
+	}
+}
+
+void blk_disk_probe_stop(gendisk*disk){
+	bool busy;
+	spinlock_lock(&disk->lifetime_lock);
+	disk->probe_stopped=true;
+	busy=disk->probe_users!=0;
+	spinlock_unlock(&disk->lifetime_lock);
+	if(busy)while(wait_for_completion(&disk->probe_idle)!=0)task_yield();
 }
 
 gendisk*blk_disk_get_by_dev(dev_t dev){
-	return get_matching(BLK_REGISTRY_DEV,NULL,(uint64_t)dev);
+	return get_matching(BLK_REGISTRY_DEV,NULL,(uint64_t)dev,false);
 }
 
 void blk_disk_put(gendisk*disk){
@@ -141,6 +173,16 @@ uint64_t blk_disk_media_generation(gendisk*disk){
 	return generation;
 }
 
+uint64_t blk_disk_sequence(gendisk*disk){
+	uint64_t sequence;
+	if(!disk)return 0;
+	while(disk->parent)disk=disk->parent;
+	spinlock_lock(&disk->lifetime_lock);
+	sequence=disk->diskseq;
+	spinlock_unlock(&disk->lifetime_lock);
+	return sequence;
+}
+
 static void record_locked(gendisk*disk,blk_disk_record*record){
 	memzero(record,sizeof(*record));
 	spinlock_lock(&disk->lifetime_lock);
@@ -161,11 +203,13 @@ static void record_locked(gendisk*disk,blk_disk_record*record){
 	record->removable=disk->removable;
 	record->write_caching=disk->write_caching;
 	record->partition=disk->partition;
+	if(disk->identity)record->identity=*disk->identity;
 	if(disk->ops&&disk->ops->submit)record->capabilities|=BLK_DISK_CAP_READ|BLK_DISK_CAP_WRITE;
 	if(disk->ops&&disk->ops->flush)record->capabilities|=BLK_DISK_CAP_FLUSH;
 	if(disk->ops&&disk->ops->reset)record->capabilities|=BLK_DISK_CAP_RESET;
 	if(disk->physical_block_size)record->capabilities|=BLK_DISK_CAP_PHYSICAL_GEOMETRY;
 	spinlock_unlock(&disk->lifetime_lock);
+	record->diskseq=blk_disk_sequence(disk);
 	record->generation=blk_disk_media_generation(disk);
 	record->read_only=blk_disk_read_only(disk);
 	record->media_present=blk_disk_media_present(disk);
@@ -211,11 +255,12 @@ int blk_registry_publish(gendisk*disk){
 	uint64_t generation=0;
 	int r;
 	spinlock_lock(&block_disks_lock);
-	if(!next_disk_id||registry_generation==UINT64_MAX)r=EOVERFLOW;
+	if(!next_disk_id||(!disk->parent&&!next_diskseq)||registry_generation==UINT64_MAX)r=EOVERFLOW;
 	else r=list_obj_insert(&block_disks,&disk->registry_node);
 	if(!r){
 		spinlock_lock(&disk->lifetime_lock);
 		disk->registry_id=next_disk_id++;
+		disk->diskseq=disk->parent?blk_disk_sequence(disk->parent):next_diskseq++;
 		disk->media_generation=++registry_generation;
 		disk->registry_registered=true;
 		disk->registered=true;
@@ -245,8 +290,17 @@ static void disk_notify(gendisk*disk,blk_registry_change change){
 	if(!disk)return;
 	spinlock_lock(&block_disks_lock);
 	if(disk->registry_registered&&disk_available(disk)){
+		if(change==BLK_REGISTRY_MEDIA_CHANGE&&!next_diskseq){
+			spinlock_unlock(&block_disks_lock);
+			return;
+		}
 		if(registry_generation!=UINT64_MAX)registry_generation++;
 		if(change==BLK_REGISTRY_MEDIA_CHANGE){
+			gendisk*whole=disk;
+			while(whole->parent)whole=whole->parent;
+			spinlock_lock(&whole->lifetime_lock);
+			whole->diskseq=next_diskseq++;
+			spinlock_unlock(&whole->lifetime_lock);
 			spinlock_lock(&disk->lifetime_lock);
 			disk->media_generation=registry_generation;
 			spinlock_unlock(&disk->lifetime_lock);
