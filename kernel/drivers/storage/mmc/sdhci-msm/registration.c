@@ -266,11 +266,8 @@ static int qcom_probe(device *dev)
 	);
 	if(!sdhci->non_removable&&!qcom_sdhci_dt_bool(dev,"no-sd")){
 		r=mmc_sd_attach(&sdhci->host);
-		if(r&&r!=ENOMEDIUM){
-			int cleanup=qcom_remove(dev);
-			if(cleanup)dev->remove_pending=true;
-			return cleanup?:r;
-		}
+		if(r&&r!=ENOMEDIUM)
+			dev_warn(dev,"SD card discovery failed: %s",strerror(r));
 	}
 	return 0;
 	fail:

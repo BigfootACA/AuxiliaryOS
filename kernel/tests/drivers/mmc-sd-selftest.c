@@ -22,6 +22,7 @@ typedef struct sd_test{
 	bool high_capacity,present;
 	uint32_t last_arg;
 	unsigned width,block_length,reads,largest;
+	unsigned fail_opcode;
 }sd_test;
 
 static size_t passed,failed;
@@ -35,6 +36,11 @@ static int sd_test_request(mmc_host*host,mmc_request*request){
 	sd_test*test=container_of(host,sd_test,host);
 	mmc_command*command=request->cmd;
 	memzero(command->resp,sizeof(command->resp));
+	if(test->fail_opcode&&command->opcode==test->fail_opcode){
+		command->error=ETIMEDOUT;
+		request->done(request);
+		return 0;
+	}
 	switch(command->opcode){
 	case 55:command->resp[0]=BIT(5);break;
 	case 8:command->resp[0]=0x1aa;break;
@@ -126,6 +132,10 @@ static int mmc_sd_selftest(void){
 	test.host.max_req_size=4096,test.host.max_blk_count=0;
 	check(mmc_sd_attach(&test.host)==EINVAL&&!test.host.card,"reject a zero block-count limit");
 	test.host.max_blk_count=64;
+	test.fail_opcode=55;
+	check(mmc_sd_attach(&test.host)==ETIMEDOUT&&test.host.registered&&!test.host.card,
+		"an unresponsive card leaves the registered host available for another scan");
+	test.fail_opcode=0;
 	check(!(r=mmc_sd_attach(&test.host)),"discover SDHC storage through the MMC host API");
 	if(!r){
 		check(test.host.card->capacity==8192&&!test.host.card->byte_addressed&&test.width==4,
