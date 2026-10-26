@@ -27,7 +27,7 @@ static void efi_show_ver(void){
 		"UEFI system table: 0x%"FMT_HN" (0x%"FMT_HN")",
 		mm_virt_to_phys((uintn_t)efi_rt.st),(uintn_t)efi_rt.st
 	);
-	log_verb(
+	log_info(
 		"UEFI runtime services: 0x%"FMT_HN" (0x%"FMT_HN")",
 		mm_virt_to_phys((uintn_t)efi_rt.rt),(uintn_t)efi_rt.rt
 	);
