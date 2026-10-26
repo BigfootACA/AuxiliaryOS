@@ -21,7 +21,7 @@ extern void ktest_check(bool ok,const char*what);
 #define TARGET "/tmp/fuse-peer"
 typedef struct peer_stats{
 	unsigned init,opens,releases,flushes,lookups,forgets,accesses,interrupts,written,dirs,bad;
-	unsigned getattr,read_flags,write_flags;
+	unsigned getattr,reads,read_flags,write_flags;
 	uint64_t read_offset,write_offset;
 }peer_stats;
 typedef struct wire_peer{
@@ -113,9 +113,12 @@ static void process(wire_peer*p,const fuse_in_header*in){
 		}
 		case FUSE_READ:{
 			const fuse_read_in*read=body;
+			p->count.reads++;
 			p->count.read_flags=read->flags;p->count.read_offset=read->offset;
 			if(read->fh!=42||read->size>4096)p->count.bad++;
-			char*data=calloc(1,read->size?:1);reply(p,in->unique,0,data,read->size);free(data);break;
+			char*data=calloc(1,read->size?:1);
+			if(p->policy==15)for(unsigned i=0;i<read->size;i++)data[i]='a'+(read->offset+i)%26;
+			reply(p,in->unique,0,data,read->size);free(data);break;
 		}
 		case FUSE_READDIR:
 			if(((const fuse_read_in*)body)->size>4096)p->count.bad++;
@@ -524,18 +527,52 @@ static void dynamic_flags(void){
 	if(fd>=0)close(fd);
 	stop(&p);
 }
-static void mapping_refusal(void){
+static void mappings(void){
 	int ordinary=open("/proc/version",O_RDONLY);
 	void*shared=ordinary<0?MAP_FAILED:mmap(NULL,4096,PROT_READ,MAP_SHARED,ordinary,0);
 	check(shared!=MAP_FAILED,"a non-FUSE filesystem without fs_map permits a read-only shared mapping");
 	if(shared!=MAP_FAILED)munmap(shared,4096);
 	if(ordinary>=0)close(ordinary);
-	peer p=start(true,false,0,3);check(p.pid>0,"start mapping refusal peer");if(p.pid<0)return;
-	int fd=open(TARGET "/file",O_RDWR);
-	check(fd>=0&&mmap(NULL,4096,PROT_READ,MAP_PRIVATE,fd,0)==MAP_FAILED&&errno==ENOTSUP,
-		"private FUSE mappings are refused before stale pages can be faulted");
+	peer p=start(true,false,0,15);check(p.pid>0,"start file mapping peer");if(p.pid<0)return;
+	int fd=open(TARGET "/file",O_RDWR),ro=open(TARGET "/file",O_RDONLY);
+	peer_stats before=snapshot(&p);
+	char*private=fd<0?MAP_FAILED:mmap(NULL,4096,PROT_READ,MAP_PRIVATE,fd,4096);
+	check(private!=MAP_FAILED,"private FUSE mappings are accepted");
+	if(private!=MAP_FAILED){
+		check(private[0]=='a'+4096%26&&private[4095]=='a'+8191%26,
+			"private faults read actual FUSE contents at the mapped offset");
+		check(mprotect(private,4096,PROT_READ|PROT_WRITE)==0,
+			"a private FUSE mapping can become writable");
+		private[0]='!';check(private[0]=='!',"private writes update the mapped page");
+		munmap(private,4096);
+	}
+	private=ro<0?MAP_FAILED:mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE,ro,0);
+	check(private!=MAP_FAILED,"a read-only descriptor permits a writable private mapping");
+	if(private!=MAP_FAILED){
+		check(private[0]=='a',"a second private mapping reads the file contents");
+		private[0]='?';munmap(private,4096);
+	}
+	for(unsigned i=0;i<2;i++){
+		int backing=i?ro:fd;
+		shared=backing<0?MAP_FAILED:mmap(NULL,4096,PROT_READ,MAP_SHARED,backing,0);
+		check(shared!=MAP_FAILED,"FUSE permits a read-only shared mapping");
+		if(shared!=MAP_FAILED){
+			check(*(char*)shared=='a',"read-only shared faults read actual FUSE contents");
+			check(mprotect(shared,4096,PROT_READ|PROT_WRITE)<0&&errno==EACCES,
+				"mprotect cannot enable shared writes without writeback support");
+			munmap(shared,4096);
+		}
+	}
+	char data[2]={0};
+	check(fd>=0&&pread(fd,data,1,4096)==1&&data[0]=='a'+4096%26&&
+		pread(fd,data,1,0)==1&&data[0]=='a',"private writes leave the file contents unchanged");
+	check(fd>=0&&lseek(fd,0,SEEK_CUR)==0,"mapping faults leave the descriptor position unchanged");
+	peer_stats after=snapshot(&p);
+	check(after.reads>=before.reads+4&&after.written==before.written,
+		"mapping faults send READ and private writes send no WRITE");
 	check(fd>=0&&mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0)==MAP_FAILED&&errno==ENOTSUP,
-		"shared FUSE mappings are refused before writes can be silently lost");
+		"shared writable FUSE mappings require writeback support");
+	if(ro>=0)close(ro);
 	if(fd>=0)close(fd);
 	stop(&p);
 }
@@ -644,6 +681,6 @@ void test_fuse_regressions(void){
 	mkdir(TARGET,0755);initialization();identity(false);identity(true);permissions();open_permissions();
 	delayed(FUSE_WRITE,1);delayed(FUSE_OPEN,2);delayed(FUSE_CREATE,1);
 	ignored_signal();flush_interrupt();release_background();attribute_aliases();
-	write_privileges();dynamic_flags();mapping_refusal();malformed_replies();
+	write_privileges();dynamic_flags();mappings();malformed_replies();
 	writer_serialization();stat_interrupt();unmount_without_destroy();rmdir(TARGET);
 }

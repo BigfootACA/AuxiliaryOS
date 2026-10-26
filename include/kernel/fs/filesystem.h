@@ -198,8 +198,8 @@ struct fs_driver{
 	bool requires_device;
 	/* fs_open already matches names regardless of case. */
 	bool case_insensitive;
-	/* The format cannot provide coherent file-backed pages. */
-	bool no_mmap;
+	/* Shared writable mappings require file writeback support. */
+	bool no_shared_write_mmap;
 	/* Identify media without acquiring a filesystem claim or writing it. */
 	int(*fs_probe)(void*source,bool*match);
 	/* Read stable volume metadata without mounting or modifying the media. */

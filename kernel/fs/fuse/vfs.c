@@ -745,7 +745,7 @@ static int fuse_statfs(filesystem*fs,struct statfs*st){
 }
 
 #define FUSE_DRIVER_OPS \
-	.sign=FUSE_SUPER_MAGIC,.no_mmap=true,.fs_mount=fuse_mount,.fs_umount=fuse_umount,\
+	.sign=FUSE_SUPER_MAGIC,.no_shared_write_mmap=true,.fs_mount=fuse_mount,.fs_umount=fuse_umount,\
 	.fs_open=fuse_open,.fs_open_file=fuse_open_file,.fs_close=fuse_close,.fs_create=fuse_create,\
 	.fs_remove=fuse_remove,.fs_rename=fuse_rename,.fs_move=fuse_move,\
 	.fs_read=fuse_read,.fs_write=fuse_write,.fs_readdir=fuse_readdir,\

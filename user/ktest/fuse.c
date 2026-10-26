@@ -240,12 +240,12 @@ static void high_test(void){
 	if(fd>=0){
 		check(write(fd,data,9000)==9000,"FUSE writes preserve a multi-page binary payload");
 		check(pread(fd,out,9000,0)==9000&&!memcmp(data,out,9000),"FUSE READ replies survive record writev and syscall chunking");
-			void*mapping=mmap(NULL,9000,PROT_READ,MAP_PRIVATE,fd,0);
-			check(mapping==MAP_FAILED&&errno==ENOTSUP,"FUSE private mappings are refused instead of returning stale pages");
-			if(mapping!=MAP_FAILED)munmap(mapping,9000);
-			mapping=mmap(NULL,9000,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
-			check(mapping==MAP_FAILED&&errno==ENOTSUP,"FUSE shared mappings are refused instead of silently losing writes");
-			if(mapping!=MAP_FAILED)munmap(mapping,9000);
+		void*mapping=mmap(NULL,9000,PROT_READ,MAP_PRIVATE,fd,0);
+		check(mapping!=MAP_FAILED&&!memcmp(mapping,data,9000),"FUSE private mappings read the complete binary payload");
+		if(mapping!=MAP_FAILED)munmap(mapping,9000);
+		mapping=mmap(NULL,9000,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+		check(mapping==MAP_FAILED&&errno==ENOTSUP,"FUSE shared writable mappings require writeback support");
+		if(mapping!=MAP_FAILED)munmap(mapping,9000);
 		check(fsync(fd)==0,"FUSE FSYNC completes");
 		check(umount(MOUNT)==-1&&errno==EBUSY,"busy FUSE unmount returns EBUSY while a child is open");
 		check(ftruncate(fd,123)==0&&fstat(fd,&st)==0&&st.st_size==123,"FUSE SETATTR truncates and GETATTR reports the new length");
