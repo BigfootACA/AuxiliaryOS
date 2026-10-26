@@ -132,7 +132,7 @@ static int qca808x_sample(phy_device*phy){
 	}else if(phy->supported&PHY_FEATURE_2500){
 		if((r=qca808x_seed(phy))<0)return r;
 	}
-	return qca808x_fifo(phy);
+	return 0;
 }
 
 static int qca808x_status(phy_device*phy){
@@ -141,6 +141,7 @@ static int qca808x_status(phy_device*phy){
 	bool link=phy->link,pause=phy->pause,asym=phy->asym_pause;
 	bool autoneg=phy->autoneg,complete=phy->autoneg_complete;
 	int r=qca808x_sample(phy);
+	if(!r&&link!=phy->link)r=qca808x_fifo(phy);
 	if(r<0){
 		/* Preserve the transition for the state worker's next good sample. */
 		phy->speed=speed;

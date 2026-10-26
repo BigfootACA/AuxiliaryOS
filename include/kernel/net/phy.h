@@ -91,6 +91,7 @@ struct phy_driver{
 	uint32_t phy_id_mask;
 	uint64_t features;
 	bool(*match)(phy_device*phydev);
+	/* Probe returns zero or negative errno, like MDIO operations. */
 	int(*probe)(phy_device*phydev);
 	void(*remove)(phy_device*phydev);
 	int(*soft_reset)(phy_device*phydev);

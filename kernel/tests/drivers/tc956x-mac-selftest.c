@@ -15,7 +15,7 @@ struct tc_mac_test{
 	unsigned indirect,native_copper;
 	unsigned checks,failed;
 	unsigned sequence,pma_speed_at,pma_type_at,an_at,bmcr_at;
-	unsigned fault_hits,fifo_samples,up,down;
+	unsigned fault_hits,fifo_samples,status_samples,up,down;
 	int fault_addr,fault_devad,fault_reg;
 	bool fault_write;
 	bool fault;
@@ -74,6 +74,7 @@ static int tc_mmd_write(mii_bus*bus,int addr,int devad,uint16_t reg,uint16_t val
 static int tc_read(mii_bus*bus,int addr,int reg){
 	struct tc_mac_test*t=bus->private;
 	if(addr!=28)return -ENODEV;
+	if(reg==MII_BMSR)tc_note(t,&t->status_samples);
 	if(reg==0x1e&&t->c22[0x1d]==9)return t->seed_debug;
 	if(reg==MII_MMD_DATA&&(t->c22[MII_MMD_CTRL]&MII_MMD_CTRL_NOINCR)){
 		t->indirect++;
@@ -387,13 +388,14 @@ static int tc_worker_test(struct tc_mac_test*t,phy_device*phy,net_device*netdev)
 		tc_check(t,!r&&tc_carrier(netdev,false),
 			"bus recovery delivers the pending down notification to shared stmmac");
 		if(r)break;
+		unsigned fifo=tc_count(t,&t->fifo_samples);
 		for(unsigned sample=0;sample<2;sample++){
-			unsigned before=tc_count(t,&t->fifo_samples);
+			unsigned before=tc_count(t,&t->status_samples);
 			phy_trigger_machine(phy);
-			if((r=tc_wait(t,&t->fifo_samples,before+1))!=0)break;
+			if((r=tc_wait(t,&t->status_samples,before+1))!=0)break;
 		}
-		tc_check(t,!r&&tc_count(t,&t->down)==down+1,
-			"stable down samples produce exactly one eventual down notification");
+		tc_check(t,!r&&tc_count(t,&t->down)==down+1&&tc_count(t,&t->fifo_samples)==fifo,
+			"stable down samples do not touch the FIFO or repeat the down notification");
 		if(r)break;
 		unsigned up=tc_count(t,&t->up);
 		if((r=mutex_lock(&phy->bus->lock))!=0)break;
@@ -497,6 +499,10 @@ static int qca808x_selftest(void){
 	tc_check(t,phy->drv&&!strcmp(phy->drv->name,"Qualcomm QCA8081")&&
 		(phy->supported&PHY_FEATURE_2500),"QCA8081 overrides generic PHY and discovers 2.5G");
 	if(!phy->drv||!phy->drv->config_aneg||!phy->drv->read_status){r=EIO;goto out;}
+	t->fault_addr=28;t->fault_devad=7;t->fault_reg=0x901d;
+	tc_check(t,phy->drv->probe(phy)==-EIO,
+		"the QCA probe callback itself returns negative MDIO errno");
+	t->fault_addr=-1;
 	tc_check(t,!phy->drv->config_aneg(phy)&&(t->mmd[0][7][32]&BIT(7))&&
 		!t->native_copper&&
 		(t->c22[MII_ADVERTISE]&0x1001)==0x1001&&
@@ -508,9 +514,13 @@ static int qca808x_selftest(void){
 		phy->interface==PHY_INTERFACE_MODE_2500BASEX&&
 		t->mmd[0][1][0x72]==0x55aa&&t->mmd[1][1][0x72]==0xa955,
 		"resolved 2.5G releases only the SerDes FIFO at the next MDIO address");
+	unsigned fifo=t->fifo_samples;
+	tc_check(t,!phy->drv->read_status(phy)&&t->fifo_samples==fifo,
+		"stable up status does not sample or rewrite the SerDes FIFO");
 	t->c22[0x11]=BIT(11)|BIT(13)|(2U<<7);
 	tc_check(t,!phy->drv->read_status(phy)&&phy->speed==SPEED_1000&&
-		phy->interface==PHY_INTERFACE_MODE_SGMII,"gigabit returns to SGMII");
+		phy->interface==PHY_INTERFACE_MODE_SGMII&&t->fifo_samples==fifo,
+		"gigabit returns to SGMII without repeating the link-change FIFO operation");
 	t->c22[MII_BMSR]&=~BMSR_LSTATUS;
 	tc_check(t,!phy->drv->read_status(phy)&&!phy->link&&
 		t->mmd[0][1][0x72]==0x55aa&&t->mmd[1][1][0x72]==0xa155,
@@ -521,10 +531,13 @@ static int qca808x_selftest(void){
 		"master-slave fault disables only seed enable and preserves configured seed bits");
 	t->c22[MII_STAT1000]=0;
 	for(unsigned write=0;write<2;write++){
+		phy->link=true;
 		t->fault_addr=29;t->fault_devad=1;t->fault_reg=0x9072;t->fault_write=write;
 		t->mmd[1][1][0x72]=0xa955;
-		tc_check(t,phy->drv->read_status(phy)==-EIO,"SerDes read/write failures propagate");
+		tc_check(t,phy->drv->read_status(phy)==-EIO&&phy->link,
+			"SerDes transition read/write failures propagate and retain the pending link change");
 	}
+	phy->link=false;
 	t->fault_addr=-1;
 	t->fault=true;
 	tc_check(t,phy->drv->read_status(phy)==-EIO,"PHY read failures propagate");
