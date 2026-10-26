@@ -6,6 +6,7 @@
 #undef TAG
 #define TAG "file-metadata-selftest"
 #include<kernel/tests/selftest.h>
+#include<kernel/task/task.h>
 
 static unsigned passed,failed;
 
@@ -209,7 +210,13 @@ static void tmpfs_suite(void){
 		actual.times.modify_nsec==expected.times.modify_nsec&&actual.birth==expected.birth&&actual.birth_nsec==expected.birth_nsec,
 		"tmpfs metadata survives dropping every open file handle"
 	);
-	check(file_open(mount.root,&other,"metadata",FILE_WRITE)==EACCES&&!other,"reopened read-only tmpfs mode refuses write access");
+	task*t=task_current();
+	uint32_t uid=t->euid;
+	t->euid=1;
+	int access=file_open(mount.root,&other,"metadata",FILE_WRITE);
+	t->euid=uid;
+	check(access==EACCES&&!other,"reopened read-only tmpfs mode refuses write access");
+	if(other)file_unref(other),other=NULL;
 	invalid_requests(fo);
 	invalid=metadata_request(false);
 	mount.fs->mount_flags|=MS_RDONLY;

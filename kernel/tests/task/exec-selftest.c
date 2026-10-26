@@ -12,6 +12,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 
 static unsigned finalized,passed,failed;
@@ -86,7 +87,14 @@ static void file_access_tests(void){
 	file_metadata metadata={.fields=FILE_METADATA_MODE,.mode=0111};
 	r=file_set_metadata(f,&metadata);
 	check(!r,"remove read permission from the image fixture");
-	if(!r)check(exec_image_prepare_request(&request,&image)==EACCES,"loadable images still require file read permission");
+	if(!r){
+		task*t=task_current();
+		uint32_t uid=t->euid;
+		t->euid=1;
+		int access=exec_image_prepare_request(&request,&image);
+		t->euid=uid;
+		check(access==EACCES,"loadable images still require file read permission");
+	}
 	check(file_remove(f)==0,"remove the permission fixture after loading");
 	file_unref(f);
 }
