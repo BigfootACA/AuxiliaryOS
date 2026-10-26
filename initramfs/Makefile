@@ -29,6 +29,11 @@ test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-p
 script-test-sources := $(wildcard $(TOPDIR)/user/script/tests/*.js \
 	$(TOPDIR)/user/script/tests/*.lua $(TOPDIR)/user/script/tests/*.py)
 test-initramfs-deps += $(script-test-sources)
+ifneq ($(tcc-target),)
+include $(TOPDIR)/libs/tinycc/sdk.mk
+initramfs-deps += $(script-sdk-headers) $(O)/libs/tinycc/libtcc1.a $(TOPDIR)/libs/tinycc/sdk.mk \
+	$(TOPDIR)/libs/tinycc/upstream/COPYING
+endif
 
 $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $(@D)
@@ -37,6 +42,14 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps $(INITRAMFS_DIR)/usr/share/locale
 	@cp $(initramfs-icons) $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos/
+ifneq ($(tcc-target),)
+	@mkdir -p $(INITRAMFS_DIR)/usr/lib/script/include/sys
+	@cp $(filter-out %/sys/types.h,$(script-sdk-headers)) $(INITRAMFS_DIR)/usr/lib/script/include/
+	@cp $(TOPDIR)/include/stdc/sys/types.h $(INITRAMFS_DIR)/usr/lib/script/include/sys/
+	@cp $(O)/libs/tinycc/libtcc1.a $(INITRAMFS_DIR)/usr/lib/script/
+	@mkdir -p $(INITRAMFS_DIR)/usr/share/licenses/tinycc
+	@cp $(TOPDIR)/libs/tinycc/upstream/COPYING $(INITRAMFS_DIR)/usr/share/licenses/tinycc/
+endif
 	@cp $(filter %.xml,$(initramfs-deps)) $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(initramfs-locales)) $(INITRAMFS_DIR)/usr/share/locale/)
 	@(cd $(INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) > $@
