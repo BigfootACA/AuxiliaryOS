@@ -103,6 +103,33 @@ static int test_control(usb_test_state*state,usb_urb*urb){
 				if((value&0xff)==1)return copy_control_data(urb,test_second_config_descriptor,sizeof(test_second_config_descriptor));
 				return EPIPE;
 			case USB_DT_REPORT:return copy_control_data(urb,test_report_descriptor,sizeof(test_report_descriptor));
+			case USB_DT_STRING:{
+				uint8_t raw[64]={0};
+				const char*text;
+				size_t length;
+				if(!(value&0xffU)){
+					state->language_requests++;
+					if(state->string_error)return state->string_error;
+					if(state->empty_language)return copy_control_data(urb,raw,0);
+					raw[0]=state->malformed_language?2U:4U;
+					raw[1]=USB_DT_STRING;
+					raw[2]=(uint8_t)state->string_langid;
+					raw[3]=(uint8_t)(state->string_langid>>8);
+					return copy_control_data(urb,raw,raw[0]);
+				}
+				if(!state->string_langid||usb_get_le16(&setup->wIndex)!=state->string_langid)
+					return EPIPE;
+				switch(value&0xffU){
+					case 1:text="Vendor";break;
+					case 2:text="Storage";break;
+					case 3:text="NONENGLISH";break;
+					default:return EPIPE;
+				}
+				length=strlen(text);
+				raw[0]=(uint8_t)(length*2U+2U),raw[1]=USB_DT_STRING;
+				for(size_t index=0;index<length;index++)raw[2U+index*2U]=(uint8_t)text[index];
+				return copy_control_data(urb,raw,raw[0]);
+			}
 			default:return EPIPE;
 		}
 	}

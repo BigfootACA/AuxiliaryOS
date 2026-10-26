@@ -1,7 +1,84 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"fat-selftest-private.h"
+#include<stdio.h>
 #include<kernel/firmware/firmware.h>
+#include<kernel/storage/block-registry.h>
+
+static __attribute__((noinline)) bool fat_test_label_link(const char*label,const char*name){
+	char path[FILE_PATH_MAX],target[FILE_PATH_MAX],value[FILE_PATH_MAX];
+	size_t used=0;
+	snprintf(path,sizeof(path),"disk/by-label/%s",label);
+	snprintf(target,sizeof(target),"/dev/%s",name);
+	for(unsigned attempt=0;attempt<60U;attempt++){
+		if(!devfs_readlink(path,value,sizeof(value),&used)&&used<sizeof(value)){
+			value[used]=0;
+			if(!strcmp(value,target))return true;
+		}
+		task_msleep(50);
+	}
+	return false;
+}
+
+static int fat_test_metadata32(bool end,bool invalid){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_super view={0};
+	fs_volume_metadata metadata;
+	uint8_t boot[512],first[512],second[512],next[4];
+	bool published=false;
+	int r=ENOMEM;
+	if(!td)return r;
+	if((r=fat_test_disk_init(td,FAT_KIND_32))!=0)goto out;
+	view.disk=&td->disk;
+	if((r=fat_raw_read(&view,0,boot,sizeof(boot)))!=0)goto out;
+	fat_put_le16(boot+40,invalid?0x0082U:0x0081U);
+	boot[66]=0x29U,boot[67]=0x34U;
+	memcpy(boot+71,end?"BOOTLABEL  ":"NO NAME    ",11U);
+	if((r=fat_raw_write(&view,0,boot,sizeof(boot)))!=0)goto out;
+	fat_put_le32(next,3U);
+	if((r=fat_raw_write(&view,(32U+520U)*512U+8U,next,sizeof(next)))!=0)goto out;
+	fat_put_le32(next,0x0fffffffU);
+	if((r=fat_raw_write(&view,(32U+520U)*512U+12U,next,sizeof(next)))!=0)goto out;
+	memzero(first,sizeof(first));
+	if(!end)for(size_t offset=0;offset<sizeof(first);offset+=32U)first[offset]=0xe5U;
+	memzero(second,sizeof(second));
+	memcpy(second,end?"STALE      ":"ACTIVEFAT  ",11U);
+	second[11]=FAT_ATTR_VOLUME;
+	if((r=fat_raw_write(&view,1072U*512U,first,sizeof(first)))!=0)goto out;
+	if((r=fat_raw_write(&view,1073U*512U,second,sizeof(second)))!=0)goto out;
+	r=fat_probe_metadata(&td->disk,&metadata);
+	if(invalid){
+		fat_test_check(r==ENOENT&&!metadata.label[0],"reject an out-of-range FAT32 active FAT");
+		r=0;
+		goto out;
+	}
+	if(r)goto out;
+	fat_test_check(!strcmp(metadata.label,end?"BOOTLABEL":"ACTIVEFAT"),
+		end?"stop the complete FAT32 directory at its end marker":
+		"follow the active FAT past deleted root directory entries");
+	strlcpy(td->disk.name,end?"fat32-label-end":"fat32-label-active",sizeof(td->disk.name));
+	td->disk.dev=makedev(243,end?64:48);
+	td->disk.registered=false,td->disk.no_partition_scan=true;
+	if((r=add_disk(&td->disk))!=0)goto out;
+	published=true;
+	fat_test_check(fat_test_label_link(end?"BOOTLABEL":"ACTIVEFAT",td->disk.name),
+		end?"publish the boot-label fallback after a FAT32 directory end":
+		"publish by-label from the active FAT32 root cluster chain");
+	if(end){
+		size_t used;
+		char value[64];
+		fat_test_check(devfs_readlink("disk/by-label/STALE",value,sizeof(value),&used)==ENOENT,
+			"never publish a stale volume label after the FAT32 directory end");
+	}
+out:
+	if(published){
+		int removed=del_disk(&td->disk);
+		if(removed)return r?:removed;
+	}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
 
 static int fat_test_rename(file*root){
 	static const char old_name[]="before rename.txt";
@@ -265,17 +342,28 @@ mounted_out:
 	))r=EIO;
 out:
 	if(fw)release_firmware(fw);
-	if(partition_added){
-		close_r=del_disk(partition);
-		if(!r)r=close_r;
-	}
-	if(disk_added){
-		close_r=del_disk(&td->disk);
-		if(!r)r=close_r;
-	}
-	if(mount.fs)fat_test_mount_close(&mount);
 	if(fo)file_unref(fo);
 	if(folder)file_unref(folder);
+	if(mount.fs){
+		close_r=fat_test_mount_close(&mount);
+		if(close_r)return r?:close_r;
+	}
+	if(partition_added){
+		for(unsigned attempt=0;;attempt++){
+			close_r=del_disk(partition);
+			if(close_r!=EBUSY||attempt>=1000U)break;
+			task_yield();
+		}
+		if(close_r)return r?:close_r;
+	}
+	if(disk_added){
+		for(unsigned attempt=0;;attempt++){
+			close_r=del_disk(&td->disk);
+			if(close_r!=EBUSY||attempt>=1000U)break;
+			task_yield();
+		}
+		if(close_r)return r?:close_r;
+	}
 	fat_test_disk_destroy(td);
 	free(partition);
 	free(td);
@@ -296,8 +384,12 @@ int fat_selftest(void){
 	if(r32)log_error("FAT32 regression suite returned %s",strerror(r32));
 	fat_test_check(r32==0,"complete FAT32 cluster-root regression");
 	url=fat_test_firmware_url();
+	for(unsigned iteration=0;!url&&iteration<7U;iteration++)url=fat_test_firmware_url();
 	if(url)log_error("FAT firmware URL regression returned %s",strerror(url));
 	fat_test_check(url==0,"complete unmounted FAT firmware URL regression");
+	fat_test_check(fat_test_metadata32(false,false)==0,"complete active FAT32 label regression");
+	fat_test_check(fat_test_metadata32(true,false)==0,"complete FAT32 directory end regression");
+	fat_test_check(fat_test_metadata32(false,true)==0,"complete invalid FAT32 active index regression");
 	log_info("=== FAT self test: %"FMT_S" passed, %"FMT_S" failed ===",fat_test_passed,fat_test_failed);
 	return fat_test_failed?EIO:0;
 }

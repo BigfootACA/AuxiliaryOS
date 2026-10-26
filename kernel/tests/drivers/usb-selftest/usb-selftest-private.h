@@ -37,6 +37,11 @@ typedef struct usb_test_state{
 	unsigned interrupts;
 	unsigned isochronous;
 	bool iso_overflow;
+	uint16_t string_langid;
+	unsigned language_requests;
+	int string_error;
+	bool malformed_language;
+	bool empty_language;
 }usb_test_state;
 
 extern size_t usb_passed;

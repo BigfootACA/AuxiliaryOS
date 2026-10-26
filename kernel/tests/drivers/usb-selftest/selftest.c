@@ -20,7 +20,70 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/usb/usb.h>
+#include<kernel/storage/block-registry.h>
 #include"usb-selftest-private.h"
+
+static __attribute__((noinline)) void test_usb_strings(usb_test_state*state,usb_device*udev){
+	blk_disk_identity*identity=zalloc(sizeof(*identity));
+	gendisk*disk=NULL;
+	char value[FILE_PATH_MAX],target[FILE_PATH_MAX],text[32];
+	size_t used=0;
+	bool linked=false;
+	unsigned requests=state->language_requests;
+	if(!identity){
+		check(false,"allocate USB string identity storage");
+		return;
+	}
+	state->string_langid=0x0411U;
+	check(usb_string(udev,1,identity->usb_vendor,sizeof(identity->usb_vendor))==0&&
+		usb_string(udev,2,identity->usb_product,sizeof(identity->usb_product))==0&&
+		usb_string(udev,3,identity->usb_serial,sizeof(identity->usb_serial))==0&&
+		!strcmp(identity->usb_serial,"NONENGLISH")&&state->language_requests==requests+1U,
+		"read and cache a device's non-English string language before its identity strings");
+	strlcpy(identity->bus,"scsi",sizeof(identity->bus));
+	identity->scsi_valid=true;
+	if(ramdisk_create("usb-lang-test",makedev(243,32),16U*BLOCK_SECTOR_SIZE,&disk)==0){
+		spinlock_lock(&disk->lifetime_lock);
+		disk->identity=identity;
+		spinlock_unlock(&disk->lifetime_lock);
+		identity=NULL;
+		blk_disk_notify_policy_change(disk);
+		snprintf(target,sizeof(target),"/dev/%s",disk->name);
+		for(unsigned attempt=0;attempt<60U;attempt++){
+			if(!devfs_readlink("disk/by-id/usb-Vendor_Storage_NONENGLISH-0:0",
+				value,sizeof(value),&used)&&used<sizeof(value)){
+				value[used]=0;
+				if(!strcmp(value,target)){
+					linked=true;
+					break;
+				}
+			}
+			task_msleep(50);
+		}
+	}
+	check(linked,"publish the full USB by-id from non-English language descriptor replies");
+	if(disk)check(del_disk(disk)==0,"remove the USB language-test disk after its metadata readers drain");
+	free(identity);
+	state->string_langid=0x0409U,state->malformed_language=true;
+	__atomic_store_n(&udev->string_langid,0,__ATOMIC_RELEASE);
+	check(usb_string(udev,3,text,sizeof(text))==0&&!strcmp(text,"NONENGLISH"),
+		"fall back to English for a malformed positive language-table reply");
+	state->string_error=EPIPE,state->malformed_language=false;
+	__atomic_store_n(&udev->string_langid,0,__ATOMIC_RELEASE);
+	requests=state->language_requests;
+	check(usb_string(udev,3,text,sizeof(text))==EPIPE&&!text[0]&&
+		usb_string(udev,2,text,sizeof(text))==EPIPE&&state->language_requests==requests+1U,
+		"cache unsupported string tables without forcing English after a transfer error");
+	state->string_error=0,state->empty_language=true;
+	__atomic_store_n(&udev->string_langid,0,__ATOMIC_RELEASE);
+	requests=state->language_requests;
+	check(usb_string(udev,3,text,sizeof(text))==EPIPE&&!text[0]&&
+		usb_string(udev,2,text,sizeof(text))==EPIPE&&state->language_requests==requests+1U,
+		"cache an empty language transfer as unsupported instead of forcing English");
+	state->empty_language=false;
+	state->string_error=0,state->string_langid=0;
+	__atomic_store_n(&udev->string_langid,0,__ATOMIC_RELEASE);
+}
 
 file*test_usbfs_abi(usb_test_state*state,usb_device*udev){
 	const uintn_t base=0x12000000;
@@ -485,3 +548,26 @@ static int usb_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(usb,"usb","USB self test",usb_selftest,SELFTEST_DEFAULT);
+
+static int usb_strings_selftest(void){
+	usb_test_state state={0};
+	usb_device*udev=NULL;
+	int r;
+	passed=failed=0;
+	strlcpy(state.hcd.bus.name,"usb-string-test",sizeof(state.hcd.bus.name));
+	state.hcd.bus.busnum=-1,state.hcd.ops=&test_hcd_ops,state.hcd.data=&state;
+	r=usb_register_hcd(&state.hcd);
+	check(r==0,"register the USB string-test controller");
+	if(!r){
+		r=usb_enumerate_device(&state.hcd,NULL,1,USB_SPEED_FULL,&udev);
+		check(!r&&udev,"enumerate the non-English USB string-test device");
+		if(!r&&udev)test_usb_strings(&state,udev);
+	}
+	if(state.hcd.bus.registered)
+		check(usb_unregister_hcd(&state.hcd)==0,"unregister the USB string-test controller");
+	log_info("=== USB string self test done: %"FMT_S" passed, %"FMT_S" failed ===",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(usb_strings,"usb-strings","USB string self test",
+	usb_strings_selftest,SELFTEST_DEFAULT);
