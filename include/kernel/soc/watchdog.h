@@ -15,6 +15,13 @@ typedef struct device device;
 typedef struct task task;
 typedef struct watchdog_device watchdog_device;
 typedef struct watchdog_ops watchdog_ops;
+typedef struct watchdog_pretimeout watchdog_pretimeout;
+
+struct watchdog_pretimeout{
+	int(*dump)(void*data);
+	void*data;
+	watchdog_pretimeout*next;
+};
 
 #define WDOG_ACTIVE BIT(0)
 #define WDOG_NO_WAY_OUT BIT(1)
@@ -53,6 +60,11 @@ extern int watchdog_stop(watchdog_device*wd);
 extern int watchdog_ping(watchdog_device*wd);
 extern int watchdog_set_timeout(watchdog_device*wd,uint32_t seconds);
 extern int watchdog_get_timeleft(watchdog_device*wd,uint32_t*seconds);
+/* notify queues worker delivery; callbacks return errno.
+ * Registry changes return EBUSY while delivery owns the entries. */
+extern int watchdog_pretimeout_register(watchdog_pretimeout*entry);
+extern int watchdog_pretimeout_unregister(watchdog_pretimeout*entry);
+extern int watchdog_pretimeout_notify(void);
 /* Gunyah hypervisor watchdog behind SMCCC; ENODEV when the hypervisor lacks it. */
 extern int gunyah_watchdog_register(device*dev);
 

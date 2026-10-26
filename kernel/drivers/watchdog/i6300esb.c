@@ -130,6 +130,7 @@ static int esb_initialize(esb_watchdog*esb){
 static void esb_reboot(kern_reboot_notify_data*notify){
 	esb_watchdog*esb=notify?notify->data:NULL;
 	if(!esb)return;
+	if(kern_reboot_watchdog_expired())return;
 	(void)esb_stop(&esb->watchdog);
 }
 

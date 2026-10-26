@@ -18,6 +18,7 @@
 #include<stddef.h>
 #include<limits.h>
 #include<string.h>
+#include<stdio.h>
 #include<list.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
@@ -43,6 +44,33 @@ struct reboot_notifier{
 static list_ext*reboot_notify=NULL;
 static spinlock reboot_lock=spinlock_initiator;
 static uint64_t reboot_exec=0;
+static unsigned reboot_timeout;
+static bool reboot_stall_test;
+
+bool kern_reboot_watchdog_enabled(void){
+	return reboot_timeout!=0;
+}
+
+bool kern_reboot_watchdog_expired(void){
+	return reboot_timeout&&timer_read_milliseconds()>=(uint64_t)reboot_timeout*1000U;
+}
+
+static void reboot_trace(const char*phase,uint64_t priority,kern_reboot_notify func){
+	char line[192];
+	int length=snprintf(line,sizeof(line),"NOTICE: reboot: %s priority %#"FMT_H64" callback %p\n",
+		phase,priority,(void*)func);
+	if(length>0)(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
+	if(!kern_panic_in_progress())log_print(LOG_NOTICE,line);
+}
+
+static void reboot_stall(kern_reboot_notify_data*data){
+	(void)data;
+	reboot_trace("test notifier stalled; watchdog must reset",0,NULL);
+	for(;;){
+		task_msleep(5000);
+		reboot_trace("test notifier still scheduled",0,NULL);
+	}
+}
 
 /* After a panic the scheduler may be gone and interrupts masked: wait on the counter. */
 static void reboot_spin_delay(unsigned seconds){
@@ -54,37 +82,45 @@ static void reboot_spin_delay(unsigned seconds){
 int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	list_ext*l,*f;
 	uint64_t cp,np=0;
+	uint64_t expected=0;
 	kern_reboot_notify_data d;
 	bool panicking=kern_panic_in_progress();
 	if(unlikely((arg==NULL)==(len>0)))RET(EINVAL);
-	if(unlikely(reboot_exec))RET(EBUSY);
-	reboot_exec=1;
-	switch(mode){
-		case REBOOT_REBOOT_COLD:
-		case REBOOT_REBOOT_WARM:
-			if(len)log_alert("Rebooting with '%.*s'...",(int)MIN(len,(size_t)INT_MAX),(const char*)arg);
-			else log_alert("Rebooting...");
-		break;
-		case REBOOT_POWER_OFF:
-			log_alert("Powering off...");
-		break;
-		case REBOOT_HALT:
-			log_alert("System halted");
-		break;
-		default:RET(ENOTSUP);
-	}
-	log_flush_sync();
-	serial_drain_all();
-	d.mode=mode,d.arg=arg,d.len=len;
-	/* A panic inside a notifier registration must not deadlock its own reboot. */
-	if(panicking){
-		if(spinlock_trylock(&reboot_lock)!=0){
-			log_emerg("reboot notifiers are locked, waiting for the watchdog");
-			kernel_running=false;
-			cpu_freeze();
+	if(mode!=REBOOT_REBOOT_COLD&&mode!=REBOOT_REBOOT_WARM&&
+		mode!=REBOOT_POWER_OFF&&mode!=REBOOT_HALT)RET(ENOTSUP);
+	if(!__atomic_compare_exchange_n(&reboot_exec,&expected,1,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))RET(EBUSY);
+	reboot_trace("begin",0,NULL);
+	if(!panicking){
+		switch(mode){
+			case REBOOT_REBOOT_COLD:
+			case REBOOT_REBOOT_WARM:
+				if(len)log_alert("Rebooting with '%.*s'...",(int)MIN(len,(size_t)INT_MAX),(const char*)arg);
+				else log_alert("Rebooting...");
+			break;
+			case REBOOT_POWER_OFF:
+				log_alert("Powering off...");
+			break;
+			case REBOOT_HALT:
+				log_alert("System halted");
+			break;
+			default:RET(ENOTSUP);
 		}
-	}else spinlock_lock(&reboot_lock);
-	if((f=list_first_ext(reboot_notify)))do{
+		reboot_trace("console flush begin",0,NULL);
+		log_flush_sync();
+		serial_drain_all();
+		reboot_trace("console flush returned",0,NULL);
+	}
+	d.mode=mode,d.arg=arg,d.len=len;
+	/* Registration freezes at reboot_exec; callbacks can sleep without this lock. */
+	if(panicking&&spinlock_trylock(&reboot_lock)!=0){
+		reboot_trace("notifier registry busy; waiting for watchdog",0,NULL);
+		kernel_running=false;
+		cpu_freeze();
+	}
+	if(!panicking)spinlock_lock(&reboot_lock);
+	f=list_first_ext(reboot_notify);
+	spinlock_unlock(&reboot_lock);
+	if(f)do{
 		cp=np,l=f;
 		do{
 			LIST_DATA_DECLARE(n,l,struct reboot_notifier*);
@@ -93,16 +129,16 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 				np=n->priority;
 			if(n->priority!=cp)continue;
 			d.priority=n->priority,d.data=n->data;
+			reboot_trace("notifier begin",cp,n->func);
 			n->func(&d);
+			reboot_trace("notifier returned",cp,n->func);
 		}while((l=list_next_ext(l)));
 	}while(np!=cp);
-	spinlock_unlock(&reboot_lock);
 	kernel_running=false;
 	if(mode==REBOOT_HALT)cpu_freeze();
 	if(panicking)reboot_spin_delay(5);
 	else sleep(5);
-	/* A panicked kernel no longer feeds the watchdog, which resets the SoC from here. */
-	log_emerg("Reboot call failed");
+	reboot_trace("reset returned; waiting for watchdog",0,NULL);
 	cpu_freeze();
 	RET(0);
 }
@@ -121,9 +157,14 @@ int kern_reboot_notify_register(uint64_t priority,kern_reboot_notify func,void*d
 	int ret;
 	struct reboot_notifier notifier;
 	if(unlikely(!func))RET(EINVAL);
+	if(__atomic_load_n(&reboot_exec,__ATOMIC_ACQUIRE))RET(EBUSY);
 	notifier.priority=priority;
 	notifier.func=func,notifier.data=data;
 	spinlock_lock(&reboot_lock);
+	if(__atomic_load_n(&reboot_exec,__ATOMIC_ACQUIRE)){
+		spinlock_unlock(&reboot_lock);
+		RET(EBUSY);
+	}
 	if(likely(!list_search_one(
 		(list*)reboot_notify,
 		notifier_cmp,
@@ -145,9 +186,14 @@ int kern_reboot_notify_unregister(uint64_t priority,kern_reboot_notify func,void
 	list_ext*l;
 	struct reboot_notifier notifier;
 	if(unlikely(!func))RET(EINVAL);
+	if(__atomic_load_n(&reboot_exec,__ATOMIC_ACQUIRE))RET(EBUSY);
 	notifier.priority=priority;
 	notifier.func=func,notifier.data=data;
 	spinlock_lock(&reboot_lock);
+	if(__atomic_load_n(&reboot_exec,__ATOMIC_ACQUIRE)){
+		spinlock_unlock(&reboot_lock);
+		RET(EBUSY);
+	}
 	l=(list_ext*)list_search_one(
 		(list*)reboot_notify,
 		notifier_cmp,
@@ -164,7 +210,6 @@ int kern_reboot_notify_unregister(uint64_t priority,kern_reboot_notify func,void
 	RET(ret);
 }
 
-static unsigned reboot_timeout;
 static char reboot_timeout_reason[CMDLINE_VALUE_MAX];
 static spinlock reboot_timeout_lock=spinlock_initiator;
 static wait_queue reboot_timeout_wait=wait_queue_initiator("reboot-timeout");
@@ -178,6 +223,7 @@ static int reboot_timeout_worker(void*data){
 	while((now=timer_read_milliseconds())<deadline)
 		(void)sched_handoff_wait(&reboot_timeout_wait,&reboot_timeout_lock,&flags,deadline-now);
 	spinlock_unlock_irqrestore(&reboot_timeout_lock,flags);
+	reboot_trace("boot deadline expired; watchdog pings blocked",0,NULL);
 	log_notice("reboot: %u seconds since boot elapsed",reboot_timeout);
 	if(length)(void)kern_reboot_with(REBOOT_REBOOT_WARM,reboot_timeout_reason,length);
 	else (void)kern_reboot(REBOOT_REBOOT_WARM);
@@ -187,6 +233,8 @@ static int reboot_timeout_worker(void*data){
 static void reboot_timeout_start(void){
 	task*worker;
 	int r;
+	if(reboot_stall_test&&(r=kern_reboot_notify_register(REBOOT_PRIO_PRE+1U,reboot_stall,NULL))!=0)
+		log_err("reboot: cannot register stalled notifier test: %s",strerror(r));
 	if(!reboot_timeout)return;
 	worker=task_create_kernel_ex("reboot-timeout",reboot_timeout_worker,NULL,TASK_PRIORITY_DEFAULT,false);
 	if(unlikely(!worker)){
@@ -202,6 +250,12 @@ static void reboot_timeout_start(void){
 }
 
 REGISTER_TASK_INIT(reboot_timeout_start);
+REGISTER_EARLY_CMDLINE(reboot_stall_test){
+	.key="reboot_stall_test=",
+	.type=cmd_cb_bool,
+	.target.boolean=&reboot_stall_test,
+	.val_len=sizeof(reboot_stall_test),
+};
 REGISTER_EARLY_CMDLINE(reboot_timeout){
 	.key="reboot_timeout=",
 	.type=cmd_cb_unsigned,

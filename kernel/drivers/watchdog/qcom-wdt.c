@@ -10,6 +10,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
+#include<stdio.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
@@ -22,6 +23,9 @@
 #include<kernel/soc/clock.h>
 #include<kernel/core/reboot.h>
 #include<kernel/soc/watchdog.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/task/context.h>
+#include<kernel/tty/serial.h>
 #include<platform.h>
 
 enum qcom_wdt_reg{
@@ -33,6 +37,74 @@ enum qcom_wdt_reg{
 #define QCOM_WDT_EXPIRED BIT(0)
 #define QCOM_WDT_DEFAULT_TIMEOUT 30U
 #define QCOM_WDT_RESTART_MS 128U
+#define QCOM_WDT_TRACE_SGI 15U
+
+typedef struct qcom_wdt_cpu_sample{
+	uint64_t pc,lr,state;
+	unsigned depth;
+	int pid;
+	unsigned generation;
+}qcom_wdt_cpu_sample;
+
+static qcom_wdt_cpu_sample qcom_wdt_samples[64];
+static unsigned qcom_wdt_generation;
+static bool qcom_wdt_trace_ipi_ready;
+
+static bool qcom_wdt_sample_cpu(unsigned irq,void*arg){
+	cpu*c=cpu_get_current();
+	(void)irq,(void)arg;
+	if(!c||c->index>=ARRAYLEN(qcom_wdt_samples)||!c->irq_frame)return false;
+	qcom_wdt_cpu_sample*sample=&qcom_wdt_samples[c->index];
+	unsigned generation=__atomic_load_n(&qcom_wdt_generation,__ATOMIC_ACQUIRE);
+	if(!generation)return false;
+#if defined(__aarch64__)
+	sample->pc=c->irq_frame->arm64.elr;
+	sample->lr=c->irq_frame->arm64.lr;
+	sample->state=c->irq_frame->arm64.spsr;
+#else
+	return false;
+#endif
+	sample->depth=c->atomic_depth;
+	sample->pid=c->task?(int)c->task->pid:-1;
+	__atomic_store_n(&sample->generation,generation,__ATOMIC_RELEASE);
+	return true;
+}
+
+static void qcom_wdt_dump_cpus(void){
+	uint64_t mask=0,received=0;
+	cpu*current=cpu_get_current();
+	char line[224];
+	__atomic_add_fetch(&qcom_wdt_generation,1,__ATOMIC_RELEASE);
+	for(unsigned i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		cpu*c=cpus_virt_map[i];
+		if(c&&c->status==CPU_RUNNING&&c->index<64U)mask|=ULL(1)<<c->index;
+	}
+	(void)qcom_wdt_sample_cpu(0,NULL);
+	if(current&&current->index<64U){
+		qcom_wdt_cpu_sample*sample=&qcom_wdt_samples[current->index];
+		int length=snprintf(line,sizeof(line),"WARN: watchdog bark CPU %u PC %#"FMT_H64" LR %#"FMT_H64" SPSR %#"FMT_H64" pid %d depth %u\n",
+			(unsigned)current->index,sample->pc,sample->lr,sample->state,sample->pid,sample->depth);
+		if(length>0)(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
+	}
+	uint64_t others=current&&current->index<64U?mask&~(ULL(1)<<current->index):mask;
+	if(qcom_wdt_trace_ipi_ready&&others)(void)irq_send_ipi(QCOM_WDT_TRACE_SGI,others);
+	for(unsigned spin=0;spin<10000U;spin++){
+		for(unsigned i=0;i<64U;i++)if((mask&(ULL(1)<<i))&&
+		__atomic_load_n(&qcom_wdt_samples[i].generation,__ATOMIC_ACQUIRE)==qcom_wdt_generation)
+			received|=ULL(1)<<i;
+		if(received==mask)break;
+		cpu_relax();
+	}
+	for(unsigned i=0;i<64U;i++)if(mask&(ULL(1)<<i)){
+		qcom_wdt_cpu_sample*sample=&qcom_wdt_samples[i];
+		int length;
+		if(received&(ULL(1)<<i))length=snprintf(line,sizeof(line),
+			"WARN: watchdog CPU %u live PC %#"FMT_H64" LR %#"FMT_H64" SPSR %#"FMT_H64" pid %d depth %u\n",
+			i,sample->pc,sample->lr,sample->state,sample->pid,sample->depth);
+		else length=snprintf(line,sizeof(line),"WARN: watchdog CPU %u running: PC/LR unavailable, no diagnostic IPI response\n",i);
+		if(length>0)(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
+	}
+}
 
 typedef struct qcom_wdt_match_data{
 	uint32_t offset[QCOM_WDT_REG_COUNT];
@@ -84,11 +156,16 @@ static void qcom_wdt_program(qcom_wdt*wdt,uint32_t timeout,bool enable){
 	qcom_wdt_write(wdt,QCOM_WDT_BARK_TIME,qcom_wdt_ticks(wdt,timeout-pretimeout));
 	qcom_wdt_write(wdt,QCOM_WDT_BITE_TIME,qcom_wdt_ticks(wdt,timeout));
 	if(enable)qcom_wdt_write(wdt,QCOM_WDT_EN,QCOM_WDT_ENABLE);
+	if(enable&&wdt->bark_irq_registered)irq_enable(wdt->bark_irq);
 }
 
 static int qcom_wdt_start(watchdog_device*watchdog){
 	qcom_wdt*wdt=container_of(watchdog,qcom_wdt,watchdog);
 	qcom_wdt_program(wdt,watchdog->timeout,true);
+	uint32_t enable=qcom_wdt_read(wdt,QCOM_WDT_EN);
+	dev_info(wdt->dev,"watchdog armed: enable %#x bark %#x bite %#x rate %"FMT_U64,
+		enable,qcom_wdt_read(wdt,QCOM_WDT_BARK_TIME),qcom_wdt_read(wdt,QCOM_WDT_BITE_TIME),wdt->rate);
+	if(!(enable&QCOM_WDT_ENABLE))return EIO;
 	return 0;
 }
 
@@ -121,17 +198,30 @@ static const watchdog_ops qcom_wdt_ops={
 
 static bool qcom_wdt_bark(unsigned irq,void*arg){
 	qcom_wdt*wdt=arg;
-	(void)irq;
 	if(!wdt)return false;
-	dev_err(wdt->dev,"watchdog bark: reset is imminent");
+	static const char message[]="WARN: watchdog bark enter: reset is imminent\n";
+	(void)ramoops_write_atomic(message,sizeof(message)-1U);
+	qcom_wdt_dump_cpus();
+	irq_disable(irq);
+	if(watchdog_pretimeout_notify()!=0){
+		static const char busy[]="WARN: watchdog deferred diagnostics unavailable\n";
+		(void)ramoops_write_atomic(busy,sizeof(busy)-1U);
+	}
 	return true;
 }
 
 static void qcom_wdt_reboot(kern_reboot_notify_data*data){
 	qcom_wdt*wdt=data?data->data:NULL;
-	if(!wdt||(data->mode!=REBOOT_REBOOT_COLD&&data->mode!=REBOOT_REBOOT_WARM))return;
-	qcom_wdt_write(wdt,QCOM_WDT_EN,0);
-	mem_barrier();
+	if(!wdt)return;
+	if(data->mode!=REBOOT_REBOOT_COLD&&data->mode!=REBOOT_REBOOT_WARM){
+		if(data->mode!=REBOOT_POWER_OFF||!kern_reboot_watchdog_enabled())return;
+	}
+	if(!kern_reboot_watchdog_enabled()){
+		qcom_wdt_write(wdt,QCOM_WDT_EN,0);
+		mem_barrier();
+		return;
+	}
+	__atomic_store_n(&wdt->watchdog.supervisor_stop,true,__ATOMIC_RELEASE);
 }
 
 static bool qcom_wdt_has_interrupt(device*dev){
@@ -145,6 +235,8 @@ static void qcom_wdt_cleanup(qcom_wdt*wdt){
 	if(wdt->reboot_registered)
 		(void)kern_reboot_notify_unregister(REBOOT_PRIO_POST,qcom_wdt_reboot,wdt);
 	wdt->reboot_registered=false;
+	if(wdt->bark_irq_registered)
+		irq_disable(wdt->bark_irq);
 	if(wdt->bark_irq_registered)
 		(void)irq_unregister_handler(wdt->bark_irq,qcom_wdt_bark,wdt);
 	wdt->bark_irq_registered=false;
@@ -180,6 +272,9 @@ static int qcom_wdt_probe(device*dev){
 	if(wdt->layout->pretimeout&&qcom_wdt_has_interrupt(dev)){
 		r=of_irq_get(&dev->of,0,&wdt->bark_irq,&irq_type);
 		if(!r){
+			if(irq_type==IRQ_TYPE_NONE)irq_type=IRQ_TYPE_EDGE_RISING;
+			r=irq_set_type(wdt->bark_irq,irq_type);
+			if(r&&r!=ENOTSUP)goto fail;
 			r=irq_register(wdt->bark_irq,qcom_wdt_bark,wdt,"qcom-wdt-bark");
 			if(r&&!of_is_compatible(&dev->of,"qcom,msm-watchdog"))goto fail;
 			wdt->bark_irq_registered=!r;
@@ -209,6 +304,14 @@ static int qcom_wdt_probe(device*dev){
 		goto fail;
 	}
 	wdt->reboot_registered=true;
+	if(wdt->bark_irq_registered){
+		if(!qcom_wdt_trace_ipi_ready&&irq_register(QCOM_WDT_TRACE_SGI,qcom_wdt_sample_cpu,NULL,"watchdog-cpu-snapshot")==0){
+			irq_enable(QCOM_WDT_TRACE_SGI);
+			qcom_wdt_trace_ipi_ready=true;
+		}
+		irq_enable(wdt->bark_irq);
+		dev_info(dev,"watchdog bark IRQ %u enabled, CPU snapshot IPI %u",wdt->bark_irq,qcom_wdt_trace_ipi_ready);
+	}
 	dev_info(
 		dev,
 		"Qualcomm watchdog at %"FMT_U64" Hz (%u second max)%s%s",

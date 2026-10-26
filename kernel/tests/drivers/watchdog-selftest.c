@@ -8,6 +8,33 @@
 #include<kernel/core/log.h>
 #include<kernel/soc/watchdog.h>
 #include<kernel/task/task-api.h>
+#include<kernel/core/irq.h>
+
+typedef struct pretimeout_test{
+	unsigned calls;
+	bool masked,fail;
+	int nested,unregister;
+	watchdog_pretimeout*entry;
+}pretimeout_test;
+
+static int test_pretimeout(void*arg){
+	pretimeout_test*test=arg;
+	test->masked=!irq_enabled();
+	test->nested=watchdog_pretimeout_notify();
+	test->unregister=watchdog_pretimeout_unregister(test->entry);
+	__atomic_add_fetch(&test->calls,1,__ATOMIC_RELEASE);
+	return test->fail?EIO:0;
+}
+
+static int unregister_pretimeout(watchdog_pretimeout*entry){
+	int r;
+	for(unsigned i=0;i<200;i++){
+		r=watchdog_pretimeout_unregister(entry);
+		if(r!=EBUSY)return r;
+		task_msleep(10);
+	}
+	return EBUSY;
+}
 
 typedef struct mock_watchdog{
 	unsigned starts;
@@ -70,6 +97,26 @@ static int watchdog_selftest(void){
 	check(watchdog_unregister(&wd)==0);
 	check(!wd.handoff_registered&&!wd.registered);
 	check(watchdog_get("selftest-wdt")==NULL);
+	static pretimeout_test test[2];
+	static watchdog_pretimeout entry[2];
+	for(unsigned i=0;i<2;i++){
+		test[i]=(pretimeout_test){.entry=&entry[i],.fail=i==1};
+		entry[i]=(watchdog_pretimeout){.dump=test_pretimeout,.data=&test[i]};
+		check(!watchdog_pretimeout_register(&entry[i]));
+	}
+	check(watchdog_pretimeout_register(&entry[0])==EEXIST);
+	uintn_t flags=irq_save();
+	int notified=watchdog_pretimeout_notify();
+	irq_restore(flags);
+	check(!notified);
+	for(unsigned i=0;i<200&&(__atomic_load_n(&test[0].calls,__ATOMIC_ACQUIRE)!=1||
+		__atomic_load_n(&test[1].calls,__ATOMIC_ACQUIRE)!=1);i++)task_msleep(10);
+	for(unsigned i=0;i<2;i++){
+		check(__atomic_load_n(&test[i].calls,__ATOMIC_ACQUIRE)==1&&!test[i].masked&&
+			test[i].nested==EBUSY&&test[i].unregister==EBUSY);
+		check(!unregister_pretimeout(&entry[i]));
+	}
+	check(watchdog_pretimeout_unregister(&entry[0])==ENOENT);
 	#undef check
 	if(failed)log_error("watchdog self-test: %d failures",failed);
 	else log_info("watchdog self-test: all checks passed");

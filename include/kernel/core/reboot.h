@@ -20,6 +20,10 @@ enum kern_reboot_mode{
 	REBOOT_EXECUTE     = 0xdff5ba914b4b4db2ULL,
 };
 extern int kern_reboot(kern_reboot_mode mode);
+#if defined(HAVE_bool)
+extern bool kern_reboot_watchdog_enabled(void);
+extern bool kern_reboot_watchdog_expired(void);
+#endif
 #if defined(HAVE_size_t)
 extern int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len);
 struct kern_reboot_notify_data{
