@@ -1,0 +1,84 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_GPU_ADRENO_PLATFORM_H
+#define KERNEL_DRIVERS_GPU_ADRENO_PLATFORM_H
+
+#include"exec.h"
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/device-handoff.h>
+#include<kernel/firmware/firmware.h>
+#include<kernel/soc/dma.h>
+#include<kernel/soc/iommu.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/interconnect.h>
+#include<kernel/soc/qcom/scm.h>
+#include<kernel/soc/qcom/mdt-loader.h>
+#include<kernel/power/power_domain.h>
+
+typedef struct adreno_allocation{
+	device*dev;
+	adreno_mem*memory;
+	dma_addr_t original;
+	size_t retired;
+	unsigned prot;
+	bool alias;
+}adreno_allocation;
+typedef struct adreno_gmu_host{device*dev;device*consumer;}adreno_gmu_host;
+struct adreno_platform;
+typedef struct adreno_lifecycle_ops{
+	int(*stop)(struct adreno_platform*gpu);
+	int(*abort)(struct adreno_platform*gpu);
+	int(*start)(struct adreno_platform*gpu);
+	int(*retire)(struct adreno_platform*gpu);
+	int(*restore)(struct adreno_platform*gpu);
+	bool(*registered)(struct adreno_platform*gpu);
+	void(*unregister)(struct adreno_platform*gpu);
+	int(*publish)(struct adreno_platform*gpu);
+}adreno_lifecycle_ops;
+enum adreno_drain_stage{ADRENO_DRAIN_NONE,ADRENO_DRAIN_STOPPING,ADRENO_DRAIN_RETIRING,ADRENO_DRAIN_DONE};
+typedef struct adreno_platform{
+	device*dev;
+	adreno_gmu_host*gmu;
+	adreno_exec exec;
+	adreno_exec_config config;
+	adreno_allocation allocations[10];
+	unsigned allocation_count;
+	const firmware*fw[4];
+	clk*clocks[5];
+	unsigned clocks_enabled;
+	power_domain_handle*cx,*gx;
+	bool cx_on,gx_on;
+	icc_path*bus;
+	qcom_scm_pas_context zap;
+	void*zap_memory;
+	char*zap_name;
+	uint64_t zap_relocation;
+	uint32_t bw_table[160];
+	uint32_t boot_gmu_khz,boot_hub_khz,boot_bw;
+	unsigned irq[3],irq_count;
+	device_handoff_participant handoff;
+	const adreno_lifecycle_ops*lifecycle;
+	enum adreno_drain_stage drain_stage;
+	bool initialized,was_running,was_registered;
+}adreno_platform;
+
+extern int adreno_resources(adreno_platform*gpu);
+extern int adreno_resources_put(adreno_platform*gpu);
+extern int adreno_native_power(void*context,bool on);
+extern int adreno_native_secure(void*context);
+extern int adreno_native_zap(void*context,bool on);
+extern int adreno_native_reset(void*context);
+extern int adreno_native_release(void*context);
+extern int adreno_aliases_retire(adreno_platform*gpu);
+extern int adreno_aliases_restore(adreno_platform*gpu);
+extern int adreno_gfx2d_register(adreno_exec*exec,device*dev);
+extern void adreno_gfx2d_unregister(adreno_exec*exec);
+extern bool adreno_gfx2d_registered(adreno_exec*exec);
+extern void adreno_handoff_setup(adreno_platform*gpu);
+extern const char*adreno_zap_override(void);
+extern int adreno_hardware_pixels(adreno_platform*gpu);
+extern int adreno_hardware_blit2d(adreno_platform*gpu);
+
+#endif

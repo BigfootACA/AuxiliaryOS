@@ -1,0 +1,115 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_GPU_ADRENO_EXEC_H
+#define KERNEL_DRIVERS_GPU_ADRENO_EXEC_H
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/task/sync.h>
+#include"adreno.h"
+#include"regs.h"
+
+typedef struct adreno_exec adreno_exec;
+typedef struct adreno_mem{void*cpu;uint64_t iova;size_t size;}adreno_mem;
+typedef struct adreno_mmio{volatile uint8_t*base;uint32_t offset;size_t size;}adreno_mmio;
+typedef struct adreno_exec_ops{
+	int(*power)(void*context,bool on);
+	int(*secure_init)(void*context);
+	int(*zap)(void*context,bool on);
+	int(*reset)(void*context);
+	int(*release)(void*context);
+	void(*report_faults)(void*context);
+	uint64_t(*now)(void*context);
+	void(*progress)(void*context);
+	void(*written)(void*context,uint32_t reg,uint32_t value);
+}adreno_exec_ops;
+typedef struct adreno_level{uint32_t vote,dependency,khz;}adreno_level;
+typedef struct adreno_reg{uint32_t reg,value;}adreno_reg;
+typedef struct adreno_exec_config{
+	const adreno_exec_ops*ops;
+	void*context;
+	adreno_mmio mmio[3];
+	unsigned mmio_count;
+	const void*firmware;
+	size_t firmware_size;
+	adreno_mem hfi,icache,dummy,debug,log,ring,memstore,sqe,aqe,pwrup;
+	adreno_level gx[16],cx[4];
+	unsigned gx_count,cx_count;
+	const uint32_t*bw_table;
+	unsigned bw_words;
+	uint32_t chipid,gbif_halt_clear;
+	const adreno_reg*gbif;
+	unsigned gbif_count;
+	bool emulated,zap;
+}adreno_exec_config;
+typedef enum adreno_exec_state{
+	ADRENO_EXEC_OFF,ADRENO_EXEC_GMU,ADRENO_EXEC_RUNNING,
+	ADRENO_EXEC_STOPPED,ADRENO_EXEC_FAULT,
+}adreno_exec_state;
+struct adreno_exec{
+	const adreno_exec_config*config;
+	adreno_hfi hfi;
+	mutex lock;
+	spinlock ring_lock;
+	adreno_exec_state state;
+	uint32_t wptr,submitted,completed,failed_through,irq_error;
+	unsigned recoveries;
+	bool power_on,firmware_started,zap_on,oob,sleeping;
+	bool pixel_validated;
+};
+enum adreno_2d_opcode{ADRENO_2D_FILL,ADRENO_2D_COPY,ADRENO_2D_SCALE,ADRENO_2D_CONVERT};
+/* RGB565 sources expand to opaque RGBA. */
+enum adreno_2d_format{ADRENO_2D_RGBA8888,ADRENO_2D_RGB565};
+typedef struct adreno_2d_surface{
+	uint64_t iova;
+	size_t size;
+	uint32_t width,height,stride;
+	enum adreno_2d_format format;
+}adreno_2d_surface;
+typedef struct adreno_2d_op{
+	enum adreno_2d_opcode opcode;
+	adreno_2d_surface src,dst;
+	uint32_t sx,sy,sw,sh,dx,dy,dw,dh,argb;
+}adreno_2d_op;
+
+extern uint32_t adreno_pkt4(uint32_t reg,unsigned words);
+extern uint32_t adreno_pkt7(unsigned opcode,unsigned words);
+extern void adreno_barrier(void);
+extern int adreno_read(adreno_exec*exec,uint32_t reg,uint32_t*out);
+extern int adreno_write(adreno_exec*exec,uint32_t reg,uint32_t value);
+extern int adreno_write64(adreno_exec*exec,uint32_t reg,uint64_t value);
+extern int adreno_poll(adreno_exec*exec,uint32_t reg,uint32_t mask,uint32_t wanted,unsigned ms);
+extern uint64_t adreno_now(adreno_exec*exec);
+extern void adreno_progress(adreno_exec*exec);
+extern int adreno_hfi_command(adreno_exec*exec,unsigned id,const uint32_t*message,unsigned words);
+extern int adreno_gmu_start(adreno_exec*exec);
+extern int adreno_gmu_stop(adreno_exec*exec,bool force);
+extern int adreno_a830_init(adreno_exec*exec);
+extern const adreno_reg adreno_a830_gbif[6];
+extern int adreno_a830_pwrup(adreno_exec*exec);
+extern int adreno_a830_hwcg(adreno_exec*exec);
+extern int adreno_a830_nonsecure(adreno_exec*exec);
+extern void adreno_a830_fault_state(adreno_exec*exec);
+extern int adreno_oob(adreno_exec*exec,bool on);
+extern int adreno_exec_init(adreno_exec*exec,const adreno_exec_config*config);
+extern int adreno_exec_start(adreno_exec*exec);
+extern int adreno_exec_stop(adreno_exec*exec);
+extern int adreno_exec_abort(adreno_exec*exec);
+extern int adreno_exec_handoff(adreno_exec*exec);
+extern int adreno_exec_recover(adreno_exec*exec);
+extern bool adreno_exec_irq(adreno_exec*exec);
+extern int adreno_exec_nop(adreno_exec*exec,uint32_t*fence);
+extern int adreno_exec_submit(adreno_exec*exec,const uint32_t*commands,unsigned count,uint32_t*fence);
+extern int adreno_exec_wait(adreno_exec*exec,uint32_t fence,unsigned timeout);
+extern int adreno_2d_emit(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count);
+extern int adreno_exec_blit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*fence);
+extern int adreno_exec_blit_wait(adreno_exec*exec,const adreno_2d_op*op,unsigned timeout);
+
+#endif

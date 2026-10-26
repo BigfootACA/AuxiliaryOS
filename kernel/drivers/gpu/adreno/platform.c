@@ -1,0 +1,288 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+#define TAG "adreno"
+#include"platform.h"
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/sections.h>
+#include<kernel/tests/selftest.h>
+
+static char zap_override[128];
+static adreno_platform*active_gpu;
+static const bool kgsl_binding=true;
+const char*adreno_zap_override(void){return zap_override;}
+REGISTER_CMDLINE(adreno_zap){
+	.key="adreno_zap=",.type=cmd_cb_str,.target.ptr=zap_override,.val_len=sizeof(zap_override),
+};
+
+static int probe_check(device*dev){
+	if(dev&&dev->of.match&&dev->of.match->data==&kgsl_binding){
+		if(dev->status!=DEVICE_FAILED)dev_warn(dev,"KGSL resource binding is not supported");
+		dev->status=DEVICE_FAILED;
+		return ENOTSUP;
+	}
+	return cmdline_lookup("adreno_enable")>=0?0:ENODEV;
+}
+static void report_faults(void*context){
+	adreno_platform*gpu=context;
+	(void)iommu_report_faults(gpu->dev);
+	(void)iommu_report_faults(gpu->gmu->dev);
+	adreno_a830_fault_state(&gpu->exec);
+}
+static const adreno_exec_ops native_ops={
+	.power=adreno_native_power,.secure_init=adreno_native_secure,.zap=adreno_native_zap,
+	.reset=adreno_native_reset,.release=adreno_native_release,
+	.report_faults=report_faults,
+};
+static int lifecycle_stop(adreno_platform*gpu){return adreno_exec_stop(&gpu->exec);}
+static int lifecycle_abort(adreno_platform*gpu){return adreno_exec_abort(&gpu->exec);}
+static int lifecycle_start(adreno_platform*gpu){return adreno_exec_start(&gpu->exec);}
+static bool lifecycle_registered(adreno_platform*gpu){return adreno_gfx2d_registered(&gpu->exec);}
+static void lifecycle_unregister(adreno_platform*gpu){adreno_gfx2d_unregister(&gpu->exec);}
+static int lifecycle_publish(adreno_platform*gpu){return adreno_gfx2d_register(&gpu->exec,gpu->dev);}
+static const adreno_lifecycle_ops lifecycle_ops={
+	.stop=lifecycle_stop,.abort=lifecycle_abort,.start=lifecycle_start,
+	.retire=adreno_aliases_retire,.restore=adreno_aliases_restore,
+	.registered=lifecycle_registered,.unregister=lifecycle_unregister,.publish=lifecycle_publish,
+};
+static int handoff_prepare(device_handoff_participant*participant,void**prepared){
+	*prepared=participant->context;
+	return 0;
+}
+static int handoff_drain(device_handoff_participant*participant,void*prepared){
+	adreno_platform*gpu=prepared;
+	int error;
+	(void)participant;
+	const adreno_lifecycle_ops*ops=gpu->lifecycle;
+	gpu->was_running=gpu->exec.state==ADRENO_EXEC_RUNNING;
+	gpu->was_registered=ops->registered(gpu);
+	if(gpu->was_registered)ops->unregister(gpu);
+	gpu->drain_stage=ADRENO_DRAIN_STOPPING;
+	if((error=ops->stop(gpu)))return error;
+	gpu->drain_stage=ADRENO_DRAIN_RETIRING;
+	if((error=ops->retire(gpu)))return error;
+	gpu->drain_stage=ADRENO_DRAIN_DONE;
+	return error;
+}
+static void handoff_rollback(device_handoff_participant*participant,void*prepared){
+	adreno_platform*gpu=prepared;
+	const adreno_lifecycle_ops*ops=gpu->lifecycle;
+	int error=0;
+	(void)participant;
+	if(gpu->drain_stage==ADRENO_DRAIN_NONE)return;
+	if(gpu->exec.state!=ADRENO_EXEC_RUNNING&&gpu->exec.power_on)error=ops->abort(gpu);
+	if(!error&&gpu->drain_stage>=ADRENO_DRAIN_RETIRING)error=ops->restore(gpu);
+	if(!error&&gpu->was_running&&gpu->exec.state!=ADRENO_EXEC_RUNNING)error=ops->start(gpu);
+	if(!error&&gpu->was_registered)error=ops->publish(gpu);
+	if(error)dev_err(gpu->dev,"Adreno handoff rollback failed: %s",strerror(error));
+	else gpu->drain_stage=ADRENO_DRAIN_NONE;
+}
+static void handoff_release(device_handoff_participant*participant,void*prepared){
+	(void)participant;(void)prepared;
+}
+static bool handoff_owns(device_handoff_participant*participant,void*prepared,device*owner){
+	adreno_platform*gpu=prepared;
+	(void)participant;
+	return owner==gpu->dev||owner==gpu->gmu->dev;
+}
+static int handoff_stop(device_handoff_participant*participant,void*prepared){
+	adreno_platform*gpu=prepared;
+	(void)participant;
+	if(gpu->drain_stage!=ADRENO_DRAIN_DONE||gpu->exec.power_on)return EBUSY;
+	__atomic_store_n(&gpu->dev->dma_stopped,true,__ATOMIC_RELEASE);
+	__atomic_store_n(&gpu->gmu->dev->dma_stopped,true,__ATOMIC_RELEASE);
+	return adreno_native_release(gpu);
+}
+static const device_handoff_ops handoff_ops={
+	.prepare=handoff_prepare,.drain=handoff_drain,.rollback=handoff_rollback,
+	.release=handoff_release,.stop=handoff_stop,.owns_dma=handoff_owns,
+};
+void adreno_handoff_setup(adreno_platform*gpu){
+	if(!gpu->lifecycle)gpu->lifecycle=&lifecycle_ops;
+	gpu->handoff=(device_handoff_participant){.name=gpu->dev->id,.context=gpu,.ops=&handoff_ops};
+}
+
+static bool gpu_irq(unsigned irq,void*context){
+	adreno_platform*gpu=context;
+	(void)irq;
+	return adreno_exec_irq(&gpu->exec);
+}
+static bool gmu_irq(unsigned irq,void*context){
+	adreno_platform*gpu=context;
+	uint32_t status;
+	uintn_t flags;
+	(void)irq;
+	flags=spinlock_lock_irqsave(&gpu->exec.ring_lock);
+	if(gpu->exec.state!=ADRENO_EXEC_RUNNING||
+		adreno_read(&gpu->exec,AD_GMU_AO_STATUS,&status)||!status){
+		spinlock_unlock_irqrestore(&gpu->exec.ring_lock,flags);
+		return false;
+	}
+	(void)adreno_write(&gpu->exec,AD_GMU_AO_CLR,status);
+	if(status&(BIT(0)|BIT(3)|BIT(5)))
+		__atomic_store_n(&gpu->exec.irq_error,EIO,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&gpu->exec.ring_lock,flags);
+	return true;
+}
+static bool hfi_irq(unsigned irq,void*context){
+	adreno_platform*gpu=context;
+	uint32_t status;
+	uintn_t flags;
+	(void)irq;
+	flags=spinlock_lock_irqsave(&gpu->exec.ring_lock);
+	if(gpu->exec.state!=ADRENO_EXEC_RUNNING||
+		adreno_read(&gpu->exec,AD_GMU_INTR_INFO,&status)||!status){
+		spinlock_unlock_irqrestore(&gpu->exec.ring_lock,flags);
+		return false;
+	}
+	(void)adreno_write(&gpu->exec,AD_GMU_INTR_CLR,status);
+	if(status&BIT(23))__atomic_store_n(&gpu->exec.irq_error,EIO,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&gpu->exec.ring_lock,flags);
+	return true;
+}
+static int irqs(adreno_platform*gpu){
+	irq_type type;
+	int error;
+	if((error=of_irq_get(&gpu->dev->of,0,&gpu->irq[0],&type)))return error;
+	if((error=of_irq_get(&gpu->gmu->dev->of,0,&gpu->irq[1],&type)))return error;
+	if((error=of_irq_get(&gpu->gmu->dev->of,1,&gpu->irq[2],&type)))return error;
+	irq_handler handlers[]={gpu_irq,hfi_irq,gmu_irq};
+	while(gpu->irq_count<3U){
+		unsigned i=gpu->irq_count;
+		if((error=irq_register(gpu->irq[i],handlers[i],gpu,"adreno")))return error;
+		gpu->irq_count++;
+		irq_enable(gpu->irq[i]);
+	}
+	return 0;
+}
+static int stop_irqs(adreno_platform*gpu){
+	irq_handler handlers[]={gpu_irq,hfi_irq,gmu_irq};
+	while(gpu->irq_count){
+		unsigned i=gpu->irq_count-1U;
+		int error;
+		irq_disable(gpu->irq[i]);
+		if((error=irq_unregister_handler(gpu->irq[i],handlers[i],gpu)))return error;
+		gpu->irq_count--;
+	}
+	return 0;
+}
+static int gpu_remove(device*dev){
+	adreno_platform*gpu=dev?dev->data:NULL;
+	int error;
+	if(!gpu)return EINVAL;
+	if(gpu->handoff.registered&&(error=device_handoff_unregister(&gpu->handoff)))return error;
+	adreno_gfx2d_unregister(&gpu->exec);
+	if(gpu->initialized){
+		error=adreno_exec_stop(&gpu->exec);
+		if(error&&gpu->exec.power_on)error=adreno_exec_abort(&gpu->exec);
+		if(error)return error;
+	}
+	if((error=stop_irqs(gpu)))return error;
+	if((error=adreno_resources_put(gpu)))return error;
+	if(gpu->gmu)gpu->gmu->consumer=NULL;
+	if(active_gpu==gpu)active_gpu=NULL;
+	memzero(gpu,sizeof(*gpu));
+	return 0;
+}
+static int gpu_probe(device*dev){
+	adreno_platform*gpu=dev?dev->data:NULL;
+	of_phandle_args args;
+	device*gmu;
+	int error;
+	if(!gpu||!dev->of.match)return EINVAL;
+	if(active_gpu)return EBUSY;
+	if((error=of_parse_phandle_with_fixed_args(&dev->of,"qcom,gmu",0,0,&args)))return error;
+	gmu=device_find_by_node(of_node_get_fdt(&args.node),args.node.node);
+	if(!gmu||gmu->status!=DEVICE_STARTED||!gmu->driver||strcmp(gmu->driver->id,"adreno-gmu"))return EPROBE_DEFER;
+	memzero(gpu,sizeof(*gpu));
+	gpu->dev=dev,gpu->gmu=gmu->data;
+	if(gpu->gmu->consumer)return EBUSY;
+	gpu->gmu->consumer=dev;
+	gpu->config.ops=&native_ops,gpu->config.context=gpu;
+	if((error=adreno_resources(gpu)))goto fail_resources;
+	if((error=adreno_exec_init(&gpu->exec,&gpu->config)))goto fail_exec;
+	gpu->initialized=true;
+	if((error=irqs(gpu)))goto fail_irqs;
+	if((error=adreno_exec_start(&gpu->exec)))goto fail_start;
+	adreno_handoff_setup(gpu);
+	if((error=device_handoff_register(&gpu->handoff)))goto fail_handoff;
+	active_gpu=gpu;
+	(void)adreno_gfx2d_register(&gpu->exec,dev);
+	dev_info(dev,"Adreno 830 GMU and CP started; hardware pixel validation pending");
+	return 0;
+	fail_resources: dev_err(dev,"resources: %s",strerror(error));goto fail;
+	fail_exec: dev_err(dev,"exec init: %s",strerror(error));goto fail;
+	fail_irqs: dev_err(dev,"irq setup: %s",strerror(error));goto fail;
+	fail_start: dev_err(dev,"exec start: %s",strerror(error));goto fail;
+	fail_handoff: dev_err(dev,"handoff registration: %s",strerror(error));goto fail;
+fail:
+	{
+		int cleanup=gpu_remove(dev);
+		if(cleanup){dev->remove_pending=true;return cleanup;}
+	}
+	return error;
+}
+static int gmu_probe(device*dev){
+	adreno_gmu_host*host=dev?dev->data:NULL;
+	if(!host||!dev->res)return EINVAL;
+	host->dev=dev;
+	return 0;
+}
+static int gmu_remove(device*dev){
+	adreno_gmu_host*host=dev?dev->data:NULL;
+	if(!host)return EINVAL;
+	if(host->consumer)return EBUSY;
+	host->dev=NULL;
+	return 0;
+}
+static const of_match gpu_match[]={
+	{"qcom,adreno-44050001",NULL},{"qcom,kgsl-3d0",&kgsl_binding},{NULL,NULL},
+};
+static const of_match gmu_match[]={
+	{"qcom,adreno-gmu-830.1",NULL},{"qcom,gen8-gmu",&kgsl_binding},{NULL,NULL},
+};
+static driver gpu_driver={
+	.id="adreno",.name="Qualcomm Adreno GPU",.type=DRIVER_GENERIC,.data_size=sizeof(adreno_platform),
+	.of=(of_match*)gpu_match,.probe_check=probe_check,.probe=gpu_probe,.remove=gpu_remove,
+	.features={.mmio=true,.translatable=true,.irq=true,.manual_power=true,.private_iommu=true},
+};
+static driver gmu_driver={
+	.id="adreno-gmu",.name="Qualcomm Adreno GMU",.type=DRIVER_GENERIC,.data_size=sizeof(adreno_gmu_host),
+	.of=(of_match*)gmu_match,.probe_check=probe_check,.probe=gmu_probe,.remove=gmu_remove,
+	.features={.mmio=true,.translatable=true,.irq=true,.manual_power=true,.private_iommu=true},
+};
+REGISTER_DRIVER(gpu_driver);
+REGISTER_DRIVER(gmu_driver);
+
+static int hardware_selftest(void){
+	adreno_platform*gpu=active_gpu;
+	uint32_t fence;
+	int error;
+	if(!gpu)return ENODEV;
+	adreno_gfx2d_unregister(&gpu->exec);
+	error=adreno_exec_nop(&gpu->exec,&fence);
+	if(!error)error=adreno_exec_wait(&gpu->exec,fence,1000U);
+	if(!error)dev_info(gpu->dev,"Adreno NOP fence %u passed",fence);
+	if(!error)error=adreno_hardware_pixels(gpu);
+	for(unsigned i=0;!error&&i<3U;i++){
+		error=adreno_exec_stop(&gpu->exec);
+		if(!error)error=adreno_exec_start(&gpu->exec);
+		if(!error)error=adreno_exec_nop(&gpu->exec,&fence);
+		if(!error)error=adreno_exec_wait(&gpu->exec,fence,1000U);
+	}
+	if(!error){
+		gpu->exec.pixel_validated=true;
+		if(cmdline_lookup("adreno_gfx2d")>=0){
+			error=adreno_gfx2d_register(&gpu->exec,gpu->dev);
+			#if !__has_include(<kernel/interaction/display/gfx2d.h>)
+			if(!error)error=adreno_hardware_blit2d(gpu);
+			#endif
+			if(error){adreno_gfx2d_unregister(&gpu->exec);return error;}
+		}
+		dev_info(gpu->dev,"Adreno NOP, pixels and three stop/start cycles passed");
+	}
+	return error;
+}
+REGISTER_DRIVER_SELFTEST(adreno_hw,"adreno-hw","Adreno hardware execution",hardware_selftest,SELFTEST_ALLOW_ENODEV);

@@ -1,0 +1,388 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "adreno-exec-test"
+#include"../../drivers/gpu/adreno/exec.h"
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/mm/fault.h>
+#include<kernel/tests/selftest.h>
+
+typedef struct model{
+	adreno_exec exec;
+	adreno_exec_config cfg;
+	uint32_t*regs;
+	uint64_t time;
+	unsigned commands,power_votes,secure_calls,zap_calls,zap_stops,resets,releases,bad,rscc_wakes,fault_reports,bus_clears;
+	bool drop_ack,drop_fence,reject_power,reject_secure,reject_ack,hold_ring,rscc_sleep,bus_halted;
+	unsigned ack_mode;
+	bool dirty_2d;
+	uint8_t source[2048],destination[2048],expected[2048];
+}model;
+static unsigned passed,failed;
+static bool check(bool good,const char*message){
+	if(good)passed++;
+	else failed++,log_error("FAIL: %s",message);
+	return good;
+}
+static unsigned parity(uint32_t value){
+	unsigned bits=0;
+	while(value){bits+=value&1U;value>>=1;}
+	return (bits+1U)&1U;
+}
+static int power(void*context,bool on){
+	model*m=context;
+	if(m->reject_power)return EBUSY;
+	if(on){m->power_votes++;m->regs[AD_CP_RPTR]=0U;}
+	else if(m->power_votes)m->power_votes--;
+	return 0;
+}
+static int secure(void*context){model*m=context;m->secure_calls++;return m->reject_secure?EACCES:0;}
+static int zap(void*context,bool on){
+	model*m=context;
+	if(on)m->zap_calls++;
+	else m->zap_stops++;
+	return 0;
+}
+static int reset(void*context){model*m=context;m->regs[AD_GMU_PWR_STATUS]=3U;m->resets++;return 0;}
+static int release(void*context){((model*)context)->releases++;return 0;}
+static void report_faults(void*context){
+	model*m=context;
+	if(!m->power_votes)m->bad++;
+	m->fault_reports++;
+}
+static uint64_t now(void*context){return ((model*)context)->time;}
+static void progress(void*context){((model*)context)->time++;}
+
+static void hfi(model*m){
+	volatile adreno_hfi_queue_header*cmd=m->exec.hfi.queues[0].header;
+	volatile adreno_hfi_queue_header*reply=m->exec.hfi.queues[1].header;
+	volatile uint32_t*data=m->exec.hfi.queues[0].data;
+	volatile uint32_t*response=m->exec.hfi.queues[1].data;
+	uint32_t header=data[cmd->read_index],size=(header>>8)&255U,id=header&255U;
+	if(!size||size>cmd->size){m->bad++;return;}
+	m->commands++;
+	cmd->read_index=(cmd->read_index+((size+3U)&~3U))%cmd->size;
+	if(m->drop_ack)return;
+	uint32_t index=reply->write_index;
+	response[index]=(m->ack_mode==1U?0U:1U<<16)|((m->ack_mode==2U?2U:3U)<<8)|id;
+	uint32_t returned=header|BIT(19);
+	if(m->ack_mode==3U)returned^=1U;
+	if(m->ack_mode==4U)returned^=BIT(8);
+	if(m->ack_mode==5U||m->ack_mode==6U)returned^=BIT(20);
+	response[(index+1U)%reply->size]=returned;
+	response[(index+2U)%reply->size]=m->reject_ack?1U:0U;
+	response[(index+3U)%reply->size]=0xfafafafaU;
+	reply->write_index=(index+4U)%reply->size;
+	if(m->ack_mode==6U){
+		index=reply->write_index;
+		response[index]=(1U<<16)|(3U<<8)|id;
+		response[(index+1U)%reply->size]=header;
+		response[(index+2U)%reply->size]=0U;
+		response[(index+3U)%reply->size]=0xfafafafaU;
+		reply->write_index=(index+4U)%reply->size;
+	}
+	m->regs[AD_GMU_INTR_INFO]|=1U;
+	if(id==30U)m->regs[AD_GMU_PWR_STATUS]=0U;
+	if(id==33U)m->regs[AD_GMU_PWR_STATUS]=3U;
+}
+static uint8_t*pixel(model*m,uint64_t base,unsigned x,unsigned y,unsigned pitch,unsigned bpp){
+	uint64_t offset=(uint64_t)y*pitch+(uint64_t)x*bpp;
+	if(offset>sizeof(m->source)-bpp){m->bad++;return NULL;}
+	if(base==0x70000000U)return m->source+offset;
+	if(base==0x71000000U)return m->destination+offset;
+	m->bad++;return NULL;
+}
+static void a2d(model*m){
+	uint32_t*r=m->regs;
+	unsigned dx=r[0x8505U]&0xffffU,dy=r[0x8505U]>>16;
+	unsigned dw=(r[0x8506U]&0xffffU)-dx+1U,dh=(r[0x8506U]>>16)-dy+1U;
+	unsigned sx=r[0x8501U]>>8,sy=r[0x8503U]>>8;
+	unsigned sw=(r[0x8502U]>>8)-sx+1U,sh=(r[0x8504U]>>8)-sy+1U;
+	unsigned db=(r[0x8c17U]&255U)==0x30U?4U:2U;
+	unsigned sb=(r[0xb2c0U]&255U)==0x30U?4U:2U;
+	uint64_t dst=r[0x8c18U]|((uint64_t)r[0x8c19U]<<32);
+	uint64_t src=r[0xb2c2U]|((uint64_t)r[0xb2c3U]<<32);
+	if(dw>32U||dh>16U){m->bad++;return;}
+	for(unsigned y=0;y<dh;y++)for(unsigned x=0;x<dw;x++){
+		unsigned red,green,blue,alpha;
+		if(r[0x8c00U]&BIT(7)){
+			red=r[0x8c2cU],green=r[0x8c2dU],blue=r[0x8c2eU],alpha=r[0x8c2fU];
+		}else{
+			uint8_t*p=pixel(m,src,sx+x*sw/dw,sy+y*sh/dh,r[0xb2c4U]>>3,sb);
+			if(!p)return;
+			if(sb==4U)red=p[0],green=p[1],blue=p[2],alpha=p[3];
+			else{
+				unsigned v=p[0]|((unsigned)p[1]<<8);
+				red=((v&31U)*255U+15U)/31U;
+				green=(((v>>5)&63U)*255U+31U)/63U;
+				blue=((v>>11)*255U+15U)/31U,alpha=255U;
+			}
+		}
+		uint8_t*p=pixel(m,dst,dx+x,dy+y,r[0x8c1aU]<<6,db);
+		if(!p)return;
+		if(db==4U)p[0]=red,p[1]=green,p[2]=blue,p[3]=alpha;
+		else{
+			unsigned v=(blue>>3)<<11|(green>>2)<<5|(red>>3);
+			p[0]=v,p[1]=v>>8;
+		}
+	}
+}
+static void command_processor(model*m,uint32_t target){
+	volatile uint32_t*ring=m->cfg.ring.cpu;
+	uint32_t pointer=m->regs[AD_CP_RPTR];
+	unsigned budget=8192U;
+	while(pointer!=target&&budget--){
+		uint32_t header=ring[pointer],type=header>>28,count,reg=0,op=0;
+		pointer=(pointer+1U)%8192U;
+		if(type==4U){
+			count=header&127U,reg=(header>>8)&0x3ffffU;
+			if(((header>>7)&1U)!=parity(count)||((header>>27)&1U)!=parity(reg))m->bad++;
+		}else if(type==7U){
+			count=header&0x3fffU,op=(header>>16)&127U;
+			if(((header>>15)&1U)!=parity(count)||((header>>23)&1U)!=parity(op))m->bad++;
+		}else{m->bad++;break;}
+		if(count>255U){m->bad++;break;}
+		if(type==4U){
+			if(reg+count>0xa0000U/4U){m->bad++;break;}
+			for(unsigned i=0;i<count;i++)m->regs[reg+i]=ring[(pointer+i)%8192U];
+		}
+		if(type==7U&&op==AD_CP_BLIT){
+			if(count!=1U||ring[pointer]!=3U)m->bad++;
+			else{a2d(m);m->dirty_2d=true;}
+		}
+		if(type==7U&&op==AD_CP_EVENT&&count==1U){
+			if(ring[pointer]==0x21U)m->dirty_2d=false;
+		}else if(type==7U&&op==AD_CP_EVENT&&!m->drop_fence){
+			uint64_t address=ring[(pointer+1U)%8192U]|((uint64_t)ring[(pointer+2U)%8192U]<<32);
+			if(count!=4U||address!=m->cfg.memstore.iova||m->dirty_2d)m->bad++;
+			else{
+				*(uint32_t*)m->cfg.memstore.cpu=ring[(pointer+3U)%8192U];
+				m->regs[AD_RBBM_INT_STATUS]|=BIT(20);
+			}
+		}
+		pointer=(pointer+count)%8192U;
+	}
+	if(!budget)m->bad++;
+	m->regs[AD_CP_RPTR]=pointer;
+}
+static void written(void*context,uint32_t reg,uint32_t value){
+	model*m=context;
+	if(reg==AD_GMU_RESET&&!value){
+		if(!m->regs[AD_GMU_ITCM]||!m->regs[AD_GMU_QTBL_ADDR])m->bad++;
+		for(unsigned i=0;i<4U;i++)if(m->regs[0x3c03U+i]!=0x71e20U)m->bad++;
+		if(m->regs[AD_GBIF_CONFIG]!=0x20023000U||m->regs[AD_GMU_QOS]!=0x33U)m->bad++;
+		if(!m->bus_halted)m->regs[AD_GMU_INIT_RESULT]=0x100U;
+	}
+	if(reg==AD_GMU_HFI_INIT)m->regs[AD_GMU_HFI_STATUS]=value;
+	if(reg==AD_GMU_INTR_SET){
+		if(value==1U)hfi(m);
+		if(value==BIT(30))m->regs[AD_GMU_INTR_INFO]|=BIT(31);
+	}
+	if(reg==AD_GMU_INTR_CLR)m->regs[AD_GMU_INTR_INFO]&=~value;
+	if(reg==AD_GMU_RSCC_REQ){
+		if(value==1U&&m->bus_halted)m->bad++;
+		if(value&1U)m->rscc_sleep=true;
+		if(value&2U){
+			m->rscc_wakes++;
+			if(!m->rscc_sleep)return;
+			m->rscc_sleep=false;
+		}
+		m->regs[AD_GMU_RSCC_ACK]=value;
+		if(value==1U)m->regs[AD_RSCC_STATUS]=BIT(16);
+	}
+	if(reg==AD_GBIF_HALT){
+		if((value&3U)&&m->exec.firmware_started&&!m->rscc_sleep)m->bad++;
+		m->bus_halted=!!(value&3U);
+		if(m->bus_halted)m->regs[AD_GBIF_ACK]=value&3U;
+		if(value==BIT(3)&&m->regs[AD_GMU_RESET])m->bus_clears++;
+	}
+	if(reg==AD_RBBM_GBIF_HALT)m->regs[AD_RBBM_GBIF_ACK]=value;
+	if(reg==AD_RBBM_CGC_TRIG)m->regs[AD_RBBM_CGC_STATUS]=value;
+	if(reg==AD_RBBM_INT_CLEAR)m->regs[AD_RBBM_INT_STATUS]&=~value;
+	if(reg==AD_CP_WPTR&&!m->hold_ring)command_processor(m,value);
+}
+static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.reset=reset,
+	.release=release,.report_faults=report_faults,.now=now,.progress=progress,.written=written};
+static int memory(adreno_mem*mem,size_t size,uint64_t iova){
+	mem->cpu=vmalloc(size);
+	if(!mem->cpu)return ENOMEM;
+	memzero(mem->cpu,size);
+	mem->size=size,mem->iova=iova;
+	return 0;
+}
+static void free_model(model*m){
+	adreno_mem*mem[]={&m->cfg.hfi,&m->cfg.icache,&m->cfg.dummy,&m->cfg.debug,&m->cfg.log,
+		&m->cfg.ring,&m->cfg.memstore,&m->cfg.pwrup,&m->cfg.sqe,&m->cfg.aqe};
+	for(unsigned i=0;i<ARRAY_SIZE(mem);i++)if(mem[i]->cpu)vfree(mem[i]->cpu);
+	if(m->regs)vfree(m->regs);
+	free(m);
+}
+static void pixels(model*m){
+	adreno_2d_op op={.dst={.iova=0x71000000U,.size=2048U,.width=16U,.height=16U,.stride=128U},
+		.src={.iova=0x70000000U,.size=2048U,.width=16U,.height=16U,.stride=128U},
+		.sx=2U,.sy=3U,.sw=4U,.sh=3U,.dx=1U,.dy=2U,.dw=4U,.dh=3U,.argb=0x9a12bc56U};
+	for(unsigned mode=0;mode<6U;mode++){
+		op.opcode=mode==0U?ADRENO_2D_FILL:mode==1U?ADRENO_2D_COPY:
+			mode==2U?ADRENO_2D_SCALE:ADRENO_2D_CONVERT;
+		op.src.format=mode==4U?ADRENO_2D_RGB565:ADRENO_2D_RGBA8888;
+		op.dst.format=mode==3U||mode==5U?ADRENO_2D_RGB565:ADRENO_2D_RGBA8888;
+		op.dw=mode==2U?8U:4U,op.dh=mode==2U?6U:3U;
+		for(unsigned i=0;i<sizeof(m->source);i++)m->source[i]=(uint8_t)(i*29U+i/7U);
+		memset(m->destination,0xa5U,sizeof(m->destination));
+		memcpy(m->expected,m->destination,sizeof(m->expected));
+		for(unsigned y=0;y<op.dh;y++)for(unsigned x=0;x<op.dw;x++){
+			uint32_t color=op.argb;
+			unsigned sb=op.src.format==ADRENO_2D_RGBA8888?4U:2U;
+			unsigned db=op.dst.format==ADRENO_2D_RGBA8888?4U:2U;
+			if(mode){
+				const uint8_t*p=m->source+(op.sy+y*op.sh/op.dh)*128U+(op.sx+x*op.sw/op.dw)*sb;
+				if(sb==4U)color=((uint32_t)p[3]<<24)|((uint32_t)p[0]<<16)|((uint32_t)p[1]<<8)|p[2];
+				else{
+					unsigned v=p[0]|((unsigned)p[1]<<8);
+					unsigned rr=v&31U,gg=(v>>5)&63U,bb=(v>>11)&31U;
+					rr=(rr*255U+15U)/31U,gg=(gg*255U+31U)/63U,bb=(bb*255U+15U)/31U;
+					color=0xff000000U|(rr<<16)|(gg<<8)|bb;
+				}
+			}
+			uint8_t*p=m->expected+(op.dy+y)*128U+(op.dx+x)*db;
+			if(db==4U)p[0]=color>>16,p[1]=color>>8,p[2]=color,p[3]=color>>24;
+			else{unsigned v=((color>>3)&31U)<<11|((color>>10)&63U)<<5|((color>>19)&31U);p[0]=v,p[1]=v>>8;}
+		}
+		check(!adreno_exec_blit_wait(&m->exec,&op,10U)&&!m->bad&&
+			!memcmp(m->expected,m->destination,sizeof(m->expected)),
+			"decode A2D packets and compare pixels, borders and stride padding");
+	}
+	uint32_t words[128];
+	unsigned count;
+	memset(words,0xa5U,sizeof(words));
+	check(adreno_2d_emit(&op,words,1U,&count)==ENOSPC&&words[0]==0xa5a5a5a5U&&!count,
+		"reject short command buffers without partial output");
+	op.dst.iova=op.src.iova;
+	check(adreno_2d_emit(&op,words,128U,&count)==ENOTSUP,
+		"reject overlapping source and destination buffers");
+	op.dst.iova=0x71000000U,op.dx=15U;
+	check(adreno_2d_emit(&op,words,128U,&count)==EINVAL,
+		"reject destination rectangles outside the allocation");
+}
+static int adreno_exec_selftest(void){
+	static const uint8_t fw[]={0U,0U,0U,0U,4U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0x42U,0U,0U,0U};
+	static const uint32_t bw[160]={0U,1U,1U,3U,1U,7U};
+	model*m=zalloc(sizeof(*m));
+	uint32_t fence=0,other=0;
+	int error=EIO;
+	passed=failed=0;
+	if(!m)return ENOMEM;
+	#define REQUIRE(c,s) do{if(!check(c,s))goto out;}while(0)
+	m->regs=vmalloc(0xa0000U);
+	REQUIRE(m->regs,"allocate bounded fake MMIO");
+	memzero(m->regs,0xa0000U);
+	m->regs[AD_GMU_DTCM+0xff8U]=0x20010005U;
+	m->regs[AD_GBIF_HALT]=m->regs[AD_GBIF_ACK]=3U;
+	m->bus_halted=true;
+	m->cfg=(adreno_exec_config){.ops=&ops,.context=m,.mmio_count=1U,
+		.mmio={{.base=(void*)m->regs,.size=0xa0000U}},.firmware=fw,.firmware_size=sizeof(fw),
+		.gx_count=2U,.cx_count=2U,.gx={{0U,UINT32_MAX,0U},{1U,1U,160000U}},
+		.cx={{0U,0U,0U},{1U,0U,500000U}},.bw_table=bw,.bw_words=ARRAY_SIZE(bw),
+		.chipid=0x8000100U,.gbif_halt_clear=BIT(3),.emulated=true,.zap=true,
+		.gbif=adreno_a830_gbif,.gbif_count=ARRAY_SIZE(adreno_a830_gbif)};
+	REQUIRE(!memory(&m->cfg.hfi,16384U,0x61000000U)&&!memory(&m->cfg.icache,0xffc000U,0x4000U)&&
+		!memory(&m->cfg.dummy,16384U,0x60000000U)&&!memory(&m->cfg.debug,7U*4096U,0x60400000U)&&
+		!memory(&m->cfg.log,16384U,0x61010000U)&&!memory(&m->cfg.ring,32768U,0x62000000U)&&
+		!memory(&m->cfg.memstore,4096U,0x62010000U)&&!memory(&m->cfg.pwrup,8192U,0x62011000U)&&
+		!memory(&m->cfg.sqe,4096U,0x62020000U)&&
+		!memory(&m->cfg.aqe,4096U,0x62030000U),"allocate real-sized coherent-memory fixtures");
+	REQUIRE(adreno_pkt7(AD_CP_NOP,1U)==0x70100001U&&adreno_pkt4(0U,1U)==0x48000001U,
+		"match independently specified PM4 parity vectors");
+	REQUIRE(!adreno_exec_init(&m->exec,&m->cfg),"validate MMIO and IOVA extents before boot");
+	error=adreno_exec_start(&m->exec);
+	if(error||m->exec.state!=ADRENO_EXEC_RUNNING||m->bad||m->commands!=6U)
+		log_error("start=%d state=%d bad=%u commands=%u",error,m->exec.state,m->bad,m->commands);
+	REQUIRE(!error&&m->exec.state==ADRENO_EXEC_RUNNING&&!m->bad&&m->commands==6U,
+		"load firmware before CM3 reset release and complete six HFI handshakes");
+	REQUIRE(m->secure_calls==1U&&m->zap_calls==1U&&m->power_votes==1U,
+		"hold power and secure firmware ownership through CP start");
+	REQUIRE(!m->rscc_wakes,"cold boot does not request a wake from an awake RSC");
+	REQUIRE(m->bus_clears==1U&&!m->bus_halted&&m->regs[AD_GBIF_ACK]==3U,
+		"clear a retained bus halt before starting firmware");
+	{
+		const int errors[]={EPROTO,EPROTO,EPROTO,EPROTO,ETIMEDOUT,0};
+		const char*names[]={"reject non-ACK messages","reject short ACKs",
+			"reject a different returned command","reject a different returned size",
+			"bound stale ACK sequences","consume a stale ACK before the matching reply"};
+		uint32_t message[]={0U};
+		for(unsigned i=0;i<ARRAY_SIZE(errors);i++){
+			m->ack_mode=i+1U;
+			REQUIRE(adreno_hfi_command(&m->exec,10U,message,1U)==errors[i],names[i]);
+		}
+		m->ack_mode=0U;
+	}
+	{
+		volatile uint32_t*ring=m->cfg.ring.cpu,*list=m->cfg.pwrup.cpu;
+		REQUIRE(ring[2]==adreno_pkt7(AD_CP_ME_INIT,7U)&&ring[3]==0x14bU&&
+			ring[4]==3U&&ring[5]==0x20000000U&&ring[6]==2U&&
+			ring[7]==(uint32_t)m->cfg.pwrup.iova&&ring[8]==0U&&ring[9]==BIT(31)&&
+			list[3]==(48U<<8)&&list[4]==0xe01U&&list[5]==m->regs[0xe01U],
+			"encode the A8xx CP init with a populated power-up register list");
+	}
+	REQUIRE(!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U)&&fence==1U,
+		"complete NOP only from the GPU-written memstore fence");
+	pixels(m);
+	for(unsigned i=0;i<1200U;i++){
+		if(adreno_exec_nop(&m->exec,&fence)||adreno_exec_wait(&m->exec,fence,10U)){m->bad++;break;}
+	}
+	REQUIRE(!m->bad,"wrap the real 32 KiB ring without corrupting packet boundaries");
+	m->hold_ring=true;
+	m->regs[AD_CP_RPTR]=(m->exec.wptr+1U)%8192U;
+	uint32_t saved=m->exec.wptr,submitted=m->exec.submitted;
+	REQUIRE(adreno_exec_nop(&m->exec,&fence)==EBUSY&&m->exec.wptr==saved&&m->exec.submitted==submitted,
+		"reject a full ring without advancing pointers or fence sequence");
+	m->hold_ring=false,m->regs[AD_CP_RPTR]=saved;
+	m->drop_fence=true;
+	REQUIRE(!adreno_exec_nop(&m->exec,&other)&&adreno_exec_wait(&m->exec,other,5U)==ETIMEDOUT,
+		"time out an unretired fence without manufacturing completion");
+	m->drop_fence=false;
+	REQUIRE(!adreno_exec_recover(&m->exec)&&m->resets&&m->exec.recoveries==1U&&m->bus_clears==2U,
+		"collapse and reboot the GMU during task-context recovery");
+	REQUIRE(m->rscc_wakes==1U,"wake the RSC after an acknowledged sleep during recovery");
+	REQUIRE(adreno_exec_wait(&m->exec,other,1U)==EIO,"keep the failed fence failed after recovery");
+	REQUIRE(!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U)&&fence>other,
+		"use a new sequence after recovery");
+	REQUIRE(!adreno_exec_stop(&m->exec)&&!m->power_votes&&m->regs[AD_GMU_RESET]==1U,
+		"halt CP and CM3 and observe GX collapse before dropping power");
+	REQUIRE(!adreno_exec_handoff(&m->exec)&&m->releases==1U,
+		"release translation only after hardware stop");
+	REQUIRE(!adreno_exec_start(&m->exec)&&!adreno_exec_stop(&m->exec)&&m->bus_clears==3U,
+		"repeat the full boot-to-stop sequence after a retained bus halt");
+	m->reject_secure=true;
+	REQUIRE(adreno_exec_start(&m->exec)==EACCES&&!m->power_votes&&!m->exec.power_on,
+		"unwind a secure initialization failure without restarting the GPU");
+	REQUIRE(m->fault_reports==1U&&!m->bad,"report startup faults while hardware power is still held");
+	m->reject_secure=false,m->reject_ack=true;
+	REQUIRE(adreno_exec_start(&m->exec)==EIO&&!m->power_votes&&!m->exec.power_on,
+		"unwind a negative HFI acknowledgment");
+	m->reject_ack=false,m->drop_ack=true;
+	REQUIRE(adreno_exec_start(&m->exec)==ETIMEDOUT&&!m->power_votes&&!m->exec.power_on,
+		"bound a missing HFI acknowledgment and release power after reset");
+	m->drop_ack=false;
+	m->regs[AD_GMU_BUSY]=BIT(23);
+	REQUIRE(adreno_exec_start(&m->exec)==ETIMEDOUT&&!m->power_votes&&!m->exec.power_on,
+		"refuse to consider the ring idle while the GMU reports busy");
+	m->regs[AD_GMU_BUSY]=0U;
+	REQUIRE(!adreno_exec_start(&m->exec)&&!adreno_exec_stop(&m->exec),
+		"boot again after each failed-start cleanup");
+	m->cfg.zap=false;
+	m->regs[AD_RBBM_SECVID_TRUST_CNTL]=UINT32_MAX;
+	unsigned zap_calls=m->zap_calls,zap_stops=m->zap_stops;
+	REQUIRE(!adreno_exec_start(&m->exec)&&!m->exec.zap_on&&m->regs[AD_RBBM_SECVID_TRUST_CNTL]==0U,
+		"leave secure mode through SECVID_TRUST_CNTL without zap firmware");
+	REQUIRE(!adreno_exec_stop(&m->exec)&&m->zap_calls==zap_calls&&m->zap_stops==zap_stops,
+		"skip zap load and shutdown when the device tree names no zap firmware");
+	error=failed?EIO:0;
+out:
+	log_info("=== Adreno execution self test: %u passed, %u failed ===",passed,failed);
+	free_model(m);
+	#undef REQUIRE
+	return error;
+}
+REGISTER_DRIVER_SELFTEST(adreno_exec,"adreno-exec","Adreno GMU CP and ring execution",adreno_exec_selftest,SELFTEST_DEFAULT);
