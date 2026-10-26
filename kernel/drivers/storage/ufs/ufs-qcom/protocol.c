@@ -364,32 +364,42 @@ static int qcom_ufs_device_init(qcom_ufs*q){
 	return EBUSY;
 }
 
+int qcom_ufs_unipro_clock_values(
+	uint32_t version,uint64_t rate,uint32_t*cycles,uint32_t*cycles_40ns
+){
+	uint64_t count=rate/1000000U+(rate%1000000U!=0);
+	if(!cycles||!cycles_40ns)return EINVAL;
+	if(!count||count>((version>>28)>=4?0xfffU:QCOM_UFS_CORE_CLK_MASK))return ERANGE;
+	*cycles=(uint32_t)count;
+	*cycles_40ns=0;
+	if((version>>28)<4)return 0;
+	switch(count){
+		case 403:*cycles_40ns=16;break;
+		case 300:*cycles_40ns=12;break;
+		case 202:*cycles_40ns=8;break;
+		case 150:*cycles_40ns=6;break;
+		case 100:*cycles_40ns=4;break;
+		case 75:*cycles_40ns=3;break;
+		case 38:*cycles_40ns=2;break;
+		default:return EINVAL;
+	}
+	return 0;
+}
+
 int qcom_ufs_configure_unipro_clock(qcom_ufs*q){
-	uint64_t rate=q->unipro_rate?:150000000U;
-	uint32_t cycles=(uint32_t)((rate+999999U)/1000000U),reg,cycles_40ns;
+	uint32_t cycles,cycles_40ns,reg;
 	int r;
-	if(!cycles)return ERANGE;
+	r=qcom_ufs_unipro_clock_values(
+		q->hw_version,q->unipro_rate?:150000000U,&cycles,&cycles_40ns
+	);
+	if(r)return r;
 	if((r=qcom_ufs_dme_get(q,QCOM_UFS_DME_CORE_CLK_CTRL,false,&reg))!=0)
 		return r;
 	reg&=~QCOM_UFS_CORE_CLK_DIV_EN;
-	if((q->hw_version>>28)>=4){
-		if(cycles>0xfffU)return ERANGE;
+	if((q->hw_version>>28)>=4)
 		reg=(reg&~QCOM_UFS_CORE_CLK_MASK_V4)|(cycles<<16);
-	}else{
-		if(cycles>QCOM_UFS_CORE_CLK_MASK)return ERANGE;
-		reg=(reg&~QCOM_UFS_CORE_CLK_MASK)|cycles;
-	}
+	else reg=(reg&~QCOM_UFS_CORE_CLK_MASK)|cycles;
 	if((r=qcom_ufs_dme_set(q,QCOM_UFS_DME_CORE_CLK_CTRL,reg))!=0||(q->hw_version>>28)<4)return r;
-	switch(cycles){
-		case 403:cycles_40ns=16;break;
-		case 300:cycles_40ns=12;break;
-		case 202:cycles_40ns=8;break;
-		case 150:cycles_40ns=6;break;
-		case 100:cycles_40ns=4;break;
-		case 75:cycles_40ns=3;break;
-		case 38:cycles_40ns=2;break;
-		default:return EINVAL;
-	}
 	if((r=qcom_ufs_dme_get(q,QCOM_UFS_PA_CORE_CLK_40NS,false,&reg))!=0)
 		return r;
 	return qcom_ufs_dme_set(q,QCOM_UFS_PA_CORE_CLK_40NS,(reg&~0x7fU)|cycles_40ns);

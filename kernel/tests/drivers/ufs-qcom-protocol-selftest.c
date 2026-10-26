@@ -140,8 +140,9 @@ static int ufs_qcom_protocol_selftest(void){
 	qcom_ufs_write(&q,UFS_REG_CONTROLLER_STATUS,UFS_HCS_UIC_READY);
 	q.hw_version=0x40000000U;
 	q.unipro_rate=201600000U;
-	check(qcom_ufs_configure_unipro_clock(&q)==0&&
-		(qcom_ufs_read(&q,UFS_REG_UIC_ARG3)&0x7fU)==8U,
+	uint32_t cycles,cycles_40ns;
+	check(qcom_ufs_unipro_clock_values(q.hw_version,q.unipro_rate,&cycles,&cycles_40ns)==0&&
+		cycles==202&&cycles_40ns==8,
 		"encode the 201.6 MHz UniPro clock as 202 cycles per microsecond");
 	memzero(ufs_test_registers,sizeof(ufs_test_registers));
 	qcom_ufs_write(&q,UFS_REG_CONTROLLER_STATUS,UFS_HCS_UIC_READY);
