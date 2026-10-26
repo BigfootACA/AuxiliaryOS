@@ -127,6 +127,7 @@ void usb_ep_free_request(usb_ep*ep,usb_request*request){
 }
 
 int usb_ep_queue(usb_ep*ep,usb_request*request){
+	unsigned streams=0;
 	int r;
 	if(
 		unlikely(
@@ -135,6 +136,11 @@ int usb_ep_queue(usb_ep*ep,usb_request*request){
 		)
 	)RET(EINVAL);
 	if(ep->address&&!ep->enabled)RET(ESHUTDOWN);
+	if(ep->desc&&ep->comp_desc&&
+	   (ep->desc->bmAttributes&USB_ENDPOINT_XFERTYPE_MASK)==USB_ENDPOINT_XFER_BULK)
+		streams=usb_ss_max_streams(ep->comp_desc);
+	if(request->stream_id>UINT16_MAX||
+	   (streams?(!request->stream_id||request->stream_id>streams):request->stream_id))RET(EINVAL);
 	request->actual=0;
 	request->status=EINPROGRESS;
 	request->queued=true;

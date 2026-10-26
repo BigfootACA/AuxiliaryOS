@@ -14,9 +14,12 @@
 #include<kernel/usb/usb-composite.h>
 #include"composite.h"
 #include <kernel/core/cmdline.h>
+#include<kernel/time/timer.h>
 
 static usb_composite_state composite;
 static char function_selection[CMDLINE_VALUE_MAX];
+static mutex composition_lock=mutex_initiator("usb-composition");
+static bool composition_enabled=true;
 
 REGISTER_CMDLINE(usb_gadget_functions) {
 	.key = "usb_gadget_functions=", .type = cmd_cb_str,
@@ -124,6 +127,23 @@ static int composite_claim_endpoints(usb_function*function){
 	return 0;
 }
 
+static int composite_preflight(usb_gadget*gadget,const usb_function_driver**drivers,unsigned count){
+	uint64_t used=0;
+	for(unsigned i=0;i<count;i++)for(unsigned j=0;j<drivers[i]->endpoint_count;j++){
+		unsigned index=0;
+		usb_ep*ep;
+		for(ep=gadget->endpoints;ep;ep=ep->next,index++){
+			usb_ep candidate=*ep;
+			if(index>=USB_MAX_ENDPOINTS)return E2BIG;
+			candidate.claimed=false;
+			if(!(used&(UINT64_C(1)<<index))&&composite_endpoint_matches(&candidate,&drivers[i]->endpoints[j]))break;
+		}
+		if(!ep)return ENOSPC;
+		used|=UINT64_C(1)<<index;
+	}
+	return 0;
+}
+
 static void composite_release_endpoints(usb_function*function){
 	if(!function)return;
 	for(unsigned index=0;index<function->endpoint_count;index++){
@@ -157,19 +177,27 @@ static int composite_insert_driver(
 	return 0;
 }
 
-static int composite_collect_drivers(
-	const usb_function_driver**drivers,unsigned*count
+static int composite_collect_selection(
+	const char*selection,const usb_function_driver**drivers,unsigned*count
 ){
 	int r;
 	*count=0;
 	FOREACH_INITDATA(INITDATA_USB_FUNCTION,item){
 		const usb_function_driver*driver=item.data->value;
+		if(!selection[0]&&driver->optional)continue;
 		if((r=composite_insert_driver(driver,drivers,count))!=0)return r;
 	}
-	r = usb_composite_select_drivers(function_selection, drivers, count);
+	r = usb_composite_select_drivers(selection, drivers, count);
 	if (r)
 		return r;
+	for(unsigned i=0;i<*count;i++)if(drivers[i]->exclusive_group)
+		for(unsigned j=0;j<i;j++)if(drivers[j]->exclusive_group&&
+			!strcmp(drivers[i]->exclusive_group,drivers[j]->exclusive_group))return EBUSY;
 	return *count?0:ENODEV;
+}
+
+static int composite_collect_drivers(const usb_function_driver**drivers,unsigned*count){
+	return composite_collect_selection(function_selection,drivers,count);
 }
 
 static void composite_disable_functions(usb_composite_state*state){
@@ -366,6 +394,19 @@ static void composite_unbind(usb_gadget*gadget){
 	gadget->driver_data=NULL;
 }
 
+static void composite_endpoint_cleared(usb_gadget*gadget,usb_ep*ep){
+	usb_composite_state*state=composite_from_gadget(gadget);
+	if(!state)return;
+	for(unsigned i=0;i<state->function_count;i++){
+		usb_function*function=&state->functions[i];
+		if(!function->driver->endpoint_cleared)continue;
+		for(unsigned j=0;j<function->endpoint_count;j++)if(function->endpoints[j]==ep){
+			function->driver->endpoint_cleared(function,ep);
+			return;
+		}
+	}
+}
+
 static usb_gadget_driver composite_driver={
 	.name="auxiliary-composite-gadget",
 	.udc_name=NULL,
@@ -377,7 +418,102 @@ static usb_gadget_driver composite_driver={
 	.suspend=NULL,
 	.resume=NULL,
 	.reset=composite_reset,
+	.endpoint_cleared=composite_endpoint_cleared,
 };
+
+int usb_composite_get_functions(char*selection,size_t capacity){
+	const char*value;
+	int r=0;
+	if(!selection||!capacity)return EINVAL;
+	mutex_lock_uninterruptible(&composition_lock);
+	value=!composition_enabled?"none":function_selection[0]?function_selection:"default";
+	if(strlen(value)>=capacity)r=ENOSPC;
+	else strlcpy(selection,value,capacity);
+	mutex_unlock(&composition_lock);
+	return r;
+}
+
+int usb_composite_validate_functions(const char*selection){
+	const usb_function_driver*drivers[USB_COMPOSITE_MAX_FUNCTIONS];
+	unsigned count;
+	if(!selection||!*selection||strlen(selection)>=sizeof(function_selection))return EINVAL;
+	if(!strcmp(selection,"none"))return 0;
+	return composite_collect_selection(!strcmp(selection,"default")?"":selection,drivers,&count);
+}
+
+bool usb_composite_is_configured(void){
+	bool configured=false;
+	mutex_lock_uninterruptible(&composition_lock);
+	if(composite_driver.gadget){
+		usb_gadget*gadget=composite_driver.gadget;
+		spinlock_lock(&gadget->state_lock);
+		configured=gadget->state==USB_STATE_CONFIGURED&&gadget->connected;
+		spinlock_unlock(&gadget->state_lock);
+	}
+	mutex_unlock(&composition_lock);
+	return configured;
+}
+
+int usb_composite_set_functions_until(const char*selection,uint64_t deadline){
+	const usb_function_driver*drivers[USB_COMPOSITE_MAX_FUNCTIONS];
+	char previous[CMDLINE_VALUE_MAX];
+	unsigned count;
+	usb_gadget*previous_gadget;
+	bool enabled,registered;
+	int r,restore;
+	if(!selection||!*selection||strlen(selection)>=sizeof(function_selection))return EINVAL;
+	mutex_lock_uninterruptible(&composition_lock);
+	if(deadline&&timer_read_milliseconds()>=deadline){r=ETIMEDOUT;goto out;}
+	strlcpy(previous,function_selection,sizeof(previous));
+	enabled=composition_enabled;
+	registered=composite_driver.registered;
+	previous_gadget=composite_driver.gadget;
+	composition_enabled=strcmp(selection,"none")!=0;
+	strlcpy(function_selection,!strcmp(selection,"default")?"":selection,sizeof(function_selection));
+	if(composition_enabled&&(r=composite_collect_drivers(drivers,&count)))goto restore_selection;
+	if(composition_enabled&&previous_gadget&&(r=composite_preflight(previous_gadget,drivers,count))){
+		log_warn("composition '%s' needs unavailable endpoints: %s",selection,strerror(r));
+		goto restore_selection;
+	}
+	if(registered){
+		/* Stop completions before unregister checks callback references. */
+		r=previous_gadget?usb_gadget_disconnect(previous_gadget):0;
+		if(!r)r=usb_gadget_unregister_driver(&composite_driver);
+		if(r){
+			log_error("stop composition failed: %s",strerror(r));
+			if(previous_gadget){
+				restore=usb_gadget_connect(previous_gadget);
+				if(restore)log_error("reconnect previous composition failed: %s",strerror(restore));
+			}
+			goto restore_selection;
+		}
+	}
+	r=composition_enabled?usb_gadget_register_driver(&composite_driver):0;
+	if(!r&&composition_enabled&&previous_gadget&&!composite_driver.bound)r=ENOSPC;
+	if(!r)goto out;
+	log_error("bind composition '%s' failed: %s; restoring previous",selection,strerror(r));
+	if(composite_driver.registered){
+		restore=usb_gadget_unregister_driver(&composite_driver);
+		if(restore){log_error("retire failed composition: %s",strerror(restore));goto out;}
+	}
+	strlcpy(function_selection,previous,sizeof(function_selection));
+	composition_enabled=enabled;
+	if(registered){
+		restore=usb_gadget_register_driver(&composite_driver);
+		if(restore)log_error("restore composition failed: %s",strerror(restore));
+	}
+	goto out;
+restore_selection:
+	strlcpy(function_selection,previous,sizeof(function_selection));
+	composition_enabled=enabled;
+out:
+	mutex_unlock(&composition_lock);
+	return r;
+}
+
+int usb_composite_set_functions(const char*selection){
+	return usb_composite_set_functions_until(selection,0);
+}
 
 static void composite_register(void){
 	int r=usb_gadget_register_driver(&composite_driver);

@@ -191,7 +191,20 @@ static int composite_bos_descriptor(usb_composite_state*state,void*buffer,size_t
 	return 0;
 }
 
-static int composite_add_superspeed_companions(void*buffer,size_t capacity,size_t*length){
+static int composite_check_superspeed_companion(
+	const usb_endpoint_descriptor*endpoint,const usb_ss_endpoint_comp_descriptor*companion
+){
+	unsigned exponent;
+	if(companion->bMaxBurst>15U||
+	   (endpoint->bmAttributes&USB_ENDPOINT_XFERTYPE_MASK)!=USB_ENDPOINT_XFER_BULK)
+		return 0;
+	exponent=companion->bmAttributes&0x1fU;
+	if((companion->bmAttributes&~0x1fU)||usb_get_le16(&companion->wBytesPerInterval)||
+	   exponent>8U)return EPROTO;
+	return 0;
+}
+
+int usb_composite_add_superspeed_companions(void*buffer,size_t capacity,size_t*length){
 	uint8_t*data=buffer;
 	size_t offset=0;
 	if(unlikely(!buffer||!length))return EINVAL;
@@ -203,9 +216,18 @@ static int composite_add_superspeed_companions(void*buffer,size_t capacity,size_
 		if(*length-offset<sizeof(*header))return EPROTO;
 		descriptor_length=header->bLength;
 		if(descriptor_length<sizeof(*header)||descriptor_length>*length-offset)return EPROTO;
-		offset+=descriptor_length;
-		if(header->bDescriptorType!=USB_DT_ENDPOINT)continue;
+		if(header->bDescriptorType==USB_DT_SS_ENDPOINT_COMP)return EPROTO;
+		if(header->bDescriptorType!=USB_DT_ENDPOINT){offset+=descriptor_length;continue;}
 		if(descriptor_length<sizeof(*endpoint))return EPROTO;
+		offset+=descriptor_length;
+		if(*length-offset>=sizeof(*header)&&data[offset+1]==USB_DT_SS_ENDPOINT_COMP){
+			if(data[offset]!=sizeof(*companion)||*length-offset<sizeof(*companion))return EPROTO;
+			companion=(usb_ss_endpoint_comp_descriptor*)(data+offset);
+			endpoint=(usb_endpoint_descriptor*)((uint8_t*)header);
+			if(composite_check_superspeed_companion(endpoint,companion))return EPROTO;
+			offset+=sizeof(*companion);
+			continue;
+		}
 		if(sizeof(*companion)>capacity-*length)return ENOSPC;
 		endpoint=(usb_endpoint_descriptor*)((uint8_t*)header);
 		memmove(data+offset+sizeof(*companion),data+offset,*length-offset);
@@ -249,7 +271,7 @@ static int composite_configuration(
 		if(r)return r;
 		if(!fragment||fragment>capacity-used)return EPROTO;
 		if(state->gadget->speed>=USB_SPEED_SUPER&&!other){
-			r=composite_add_superspeed_companions((uint8_t*)buffer+used,capacity-used,&fragment);
+			r=usb_composite_add_superspeed_companions((uint8_t*)buffer+used,capacity-used,&fragment);
 			if(r)return r;
 		}
 		used+=fragment;

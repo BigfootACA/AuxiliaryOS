@@ -103,6 +103,7 @@
 #define DWC3_DCTL_ULSTCHNGREQ_MASK         (0xfU<<5)
 #define DWC3_DCTL_ULSTCHNGREQ(v)           (((v)&0xfU)<<5)
 #define DWC3_DCTL_INITU2ENA               BIT(12)
+#define DWC3_DCTL_CSFTRST                 BIT(30)
 #define DWC3_DCTL_ACCEPTU2ENA             BIT(11)
 #define DWC3_DCTL_INITU1ENA               BIT(10)
 #define DWC3_DCTL_ACCEPTU1ENA             BIT(9)
@@ -328,6 +329,7 @@ struct dwc3_gadget{
 	device_dma_handoff handoff;
 	struct dwc3_gadget*handoff_next;
 	uint8_t*base;
+	void(*write_reg)(struct dwc3_gadget*g,unsigned offset,uint32_t value);
 	size_t length;
 	usb_gadget gadget;
 	dwc3_ep eps[DWC3_MAX_ENDPOINTS];
@@ -392,6 +394,7 @@ struct dwc3_gadget{
 	bool bound;
 	bool pullup_wanted;
 	bool running;
+	bool needs_restart;
 	bool connected;
 	bool suspended;
 	bool vbus_active;

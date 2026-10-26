@@ -1,11 +1,9 @@
 #define TAG "dwc3-gadget"
 #include"gadget-controller.h"
 
-int dwc3_run_stop_locked(dwc3_gadget*g,bool run){
-	uint32_t dctl,expected=run?0:DWC3_DSTS_DEVCTRLHLT;
+static uint32_t dwc3_set_run_stop_locked(dwc3_gadget*g,bool run){
+	uint32_t dctl;
 	uint32_t phy,saved_phy=0;
-	int r=ETIMEDOUT;
-	if(g->running==run&&(dwc3_readl(g,DWC3_DSTS)&DWC3_DSTS_DEVCTRLHLT)==expected)return 0;
 	if(dwc3_offset_valid(g,DWC3_GUSB2PHYCFG(0))){
 		phy=dwc3_readl(g,DWC3_GUSB2PHYCFG(0));
 		saved_phy=phy&(DWC3_GUSB2PHYCFG_SUSPHY|DWC3_GUSB2PHYCFG_ENBLSLPM);
@@ -14,18 +12,52 @@ int dwc3_run_stop_locked(dwc3_gadget*g,bool run){
 	dctl=dwc3_readl(g,DWC3_DCTL);
 	if(run)dctl|=DWC3_DCTL_RUN_STOP;else dctl&=~DWC3_DCTL_RUN_STOP;
 	dwc3_writel(g,DWC3_DCTL,dctl);
+	return saved_phy;
+}
+
+static int dwc3_wait_run_stop(dwc3_gadget*g,bool run,bool poll_events){
+	uint32_t expected=run?0:DWC3_DSTS_DEVCTRLHLT;
 	for(unsigned i=0;i<DWC3_RUN_STOP_TIMEOUT_US;i++){
-		if((dwc3_readl(g,DWC3_DSTS)&DWC3_DSTS_DEVCTRLHLT)==expected){
-			g->running=run;
-			r=0;
-			break;
-		}
+		if((dwc3_readl(g,DWC3_DSTS)&DWC3_DSTS_DEVCTRLHLT)==expected)return 0;
+		if(poll_events)(void)dwc3_irq_handler(g->irq,g);
 		usleep(1);
 	}
+	return ETIMEDOUT;
+}
+
+static void dwc3_restore_phy_locked(dwc3_gadget*g,uint32_t saved_phy){
 	if(saved_phy){
-		phy=dwc3_readl(g,DWC3_GUSB2PHYCFG(0));
+		uint32_t phy=dwc3_readl(g,DWC3_GUSB2PHYCFG(0));
 		dwc3_writel(g,DWC3_GUSB2PHYCFG(0),phy|saved_phy);
 	}
+}
+
+int dwc3_run_stop_locked(dwc3_gadget*g,bool run){
+	uint32_t expected=run?0:DWC3_DSTS_DEVCTRLHLT;
+	if(g->running==run&&(dwc3_readl(g,DWC3_DSTS)&DWC3_DSTS_DEVCTRLHLT)==expected&&
+	   !!(dwc3_readl(g,DWC3_DCTL)&DWC3_DCTL_RUN_STOP)==run)return 0;
+	uint32_t saved_phy=dwc3_set_run_stop_locked(g,run);
+	int r=dwc3_wait_run_stop(g,run,false);
+	if(!r)g->running=run;
+	dwc3_restore_phy_locked(g,saved_phy);
+	return r;
+}
+
+static int dwc3_quiesce_locked(dwc3_gadget*g,uintn_t*flags){
+	int r;
+	g->stopping=true;
+	for(unsigned i=2;i<g->num_eps;i++)if((r=dwc3_end_transfer_locked(&g->eps[i],true))){
+		g->stopping=false;
+		return r;
+	}
+	uint32_t saved_phy=dwc3_set_run_stop_locked(g,false);
+	/* Drain masked events while waiting for HALT without holding the lock. */
+	spinlock_unlock_irqrestore(&g->lock,*flags);
+	r=dwc3_wait_run_stop(g,false,true);
+	*flags=spinlock_lock_irqsave(&g->lock);
+	dwc3_restore_phy_locked(g,saved_phy);
+	if(!r)g->running=false;
+	else g->stopping=false;
 	return r;
 }
 
@@ -94,13 +126,44 @@ static int dwc3_gadget_vbus_draw_op(usb_gadget*gadget,unsigned milliamps){
 	return 0;
 }
 
+static int dwc3_restart_locked(dwc3_gadget*g){
+	unsigned retries=dwc3_classic(g)?1000U:10U;
+	unsigned delay=dwc3_classic(g)?1U:20000U;
+	uint32_t count;
+	int r;
+	dwc3_writel(g,DWC3_DCTL,DWC3_DCTL_CSFTRST);
+	while(dwc3_readl(g,DWC3_DCTL)&DWC3_DCTL_CSFTRST){
+		if(!retries--)return ETIMEDOUT;
+		usleep(delay);
+	}
+	if((g->snpsid>>16)==0x3331U&&g->revision<0x190aU)usleep(50000);
+	dwc3_writel(g,DWC3_DEVTEN,0);
+	dwc3_writel(g,DWC3_DALEPENA,0);
+	dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_INTMASK|DWC3_EVENT_BUFFER_SIZE);
+	dwc3_writel(g,DWC3_GEVNTADRLO(0),dwc3_dma_low(g->event_dma));
+	dwc3_writel(g,DWC3_GEVNTADRHI(0),dwc3_dma_high(g->event_dma));
+	spinlock_lock(&g->event_lock);
+	count=dwc3_readl(g,DWC3_GEVNTCOUNT(0))&DWC3_GEVNTCOUNT_MASK;
+	if(count)dwc3_writel(g,DWC3_GEVNTCOUNT(0),count);
+	g->event_pos=0;g->event_count=0;
+	__atomic_store_n(&g->event_pending,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&g->event_fault,false,__ATOMIC_RELEASE);
+	spinlock_unlock(&g->event_lock);
+	for(unsigned i=0;i<g->num_eps;i++)g->eps[i].hw_enabled=false;
+	dwc3_program_dcfg_locked(g);
+	r=dwc3_configure_endpoints_locked(g);
+	if(!r)g->needs_restart=false;
+	return r;
+}
+
 static int dwc3_gadget_pullup_op(usb_gadget*gadget,bool connected){
 	dwc3_gadget*g=dwc3_from_usb_gadget(gadget);
 	dwc3_request*done=NULL,*tail=NULL;
 	uintn_t flags;
-	bool notify=false;
+	bool prepared=false,quiesced=false;
 	int r=0;
 	if(unlikely(!g))RET(EINVAL);
+	if(!connected&&g->event_worker==task_current())return EDEADLK;
 	flags=spinlock_lock_irqsave(&g->lock);
 	g->pullup_wanted=connected;
 	if(!g->active||g->activating||g->stopping)goto out;
@@ -109,18 +172,25 @@ static int dwc3_gadget_pullup_op(usb_gadget*gadget,bool connected){
 			r=ENODEV;
 			goto out;
 		}
-		if(!g->running&&(r=dwc3_ep0_arm_setup_locked(g))==0)
-			r=dwc3_run_stop_locked(g,true);
+		if(!g->running){
+			if(g->needs_restart&&(r=dwc3_restart_locked(g)))goto out;
+			r=dwc3_ep0_arm_setup_locked(g);
+			prepared=!r;
+		}else r=dwc3_run_stop_locked(g,true);
 	}else if(g->running||g->connected){
-		if(g->running&&(r=dwc3_run_stop_locked(g,false))!=0)goto out;
+		if((r=dwc3_quiesce_locked(g,&flags)))goto out;
+		quiesced=true;
 		/* DSTS confirmed halt, so no DMA transaction can remain in flight. */
 		for(unsigned i=0;i<g->num_eps;i++){
 			g->eps[i].transfer_started=false;
 			g->eps[i].resource_index=0;
 		}
 		if((r=dwc3_detach_all_locked(g,ESHUTDOWN,&done,&tail))!=0)goto out;
-		dwc3_writel(g,DWC3_DCTL,dwc3_readl(g,DWC3_DCTL)&~(DWC3_DCTL_INITU1ENA|DWC3_DCTL_INITU2ENA));
-		notify=g->connected;
+		dwc3_writel(g,DWC3_DCTL,dwc3_readl(g,DWC3_DCTL)&~(
+			DWC3_DCTL_INITU1ENA|DWC3_DCTL_INITU2ENA|DWC3_DCTL_ACCEPTU1ENA|DWC3_DCTL_ACCEPTU2ENA));
+		dwc3_writel(g,DWC3_DEVTEN,0);
+		dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_INTMASK|DWC3_EVENT_BUFFER_SIZE);
+		g->needs_restart=true;
 		g->connected=false;
 		g->suspended=false;
 		g->ep0_state=DWC3_EP0_UNCONNECTED;
@@ -129,8 +199,22 @@ static int dwc3_gadget_pullup_op(usb_gadget*gadget,bool connected){
 out:
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	dwc3_finish_requests(g,done);
-	/* usb_gadget_disconnect() owns the protocol disconnect notification. */
-	(void)notify;
+	if(!r&&!connected)r=dwc3_stop_event_worker(g);
+	if(quiesced&&!r){
+		flags=spinlock_lock_irqsave(&g->lock);
+		g->stopping=false;
+		spinlock_unlock_irqrestore(&g->lock,flags);
+	}
+	if(!r&&prepared){
+		r=dwc3_start_event_worker(g);
+		if(!r){
+			flags=spinlock_lock_irqsave(&g->lock);
+			dwc3_writel(g,DWC3_DEVTEN,dwc3_event_enable_mask(g));
+			dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_EVENT_BUFFER_SIZE);
+			r=dwc3_run_stop_locked(g,true);
+			spinlock_unlock_irqrestore(&g->lock,flags);
+		}
+	}
 	return r;
 }
 
@@ -160,7 +244,7 @@ static int dwc3_gadget_udc_stop_op(usb_gadget*gadget){
 		RET(EBUSY);
 	}
 	if(g->active){
-		if(g->running&&(r=dwc3_run_stop_locked(g,false))!=0)goto out;
+		if((r=dwc3_run_stop_locked(g,false))!=0)goto out;
 		for(unsigned i=0;i<g->num_eps;i++){
 			g->eps[i].transfer_started=false;
 			g->eps[i].resource_index=0;
@@ -172,9 +256,11 @@ static int dwc3_gadget_udc_stop_op(usb_gadget*gadget){
 	}
 	g->bound=false;
 	g->pullup_wanted=false;
+	g->needs_restart=g->active;
 out:
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	dwc3_finish_requests(g,done);
+	if(!r)r=dwc3_stop_event_worker(g);
 	return r;
 }
 

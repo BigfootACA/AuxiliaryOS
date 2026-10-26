@@ -140,6 +140,7 @@ struct usb_gadget_driver{
 	usb_gadget_event_fn suspend;
 	usb_gadget_event_fn resume;
 	usb_gadget_event_fn reset;
+	void(*endpoint_cleared)(usb_gadget*gadget,usb_ep*ep);
 	usb_gadget*gadget;
 	usb_gadget_driver*next;
 	bool registered;

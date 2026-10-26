@@ -36,6 +36,8 @@ struct usb_function_driver{
 	const usb_function_endpoint*endpoints;
 	unsigned endpoint_count;
 	const usb_os_descriptor*os;
+	bool optional;
+	const char*exclusive_group;
 	int(*bind)(usb_function*function);
 	void(*unbind)(usb_function*function);
 	int(*describe)(
@@ -46,6 +48,7 @@ struct usb_function_driver{
 	int(*set_configuration)(usb_function*function,uint8_t configuration);
 	int(*set_interface)(usb_function*function,uint8_t interface,uint8_t alternate);
 	const char*(*get_string)(usb_function*function,uint8_t index);
+	void(*endpoint_cleared)(usb_function*function,usb_ep*ep);
 	void(*disconnect)(usb_function*function);
 	void(*reset)(usb_function*function);
 };
@@ -61,6 +64,19 @@ struct usb_function{
 };
 
 extern uint8_t usb_function_interface(const usb_function*function,unsigned relative);
+extern int usb_composite_set_functions(const char*selection);
+extern int usb_composite_get_functions(char*selection,size_t capacity);
+typedef struct usb_composite_switch{
+	uint64_t generation,deadline;
+	int error;
+	bool pending,testing;
+}usb_composite_switch;
+extern int usb_composite_validate_functions(const char*selection);
+extern int usb_composite_request_functions(const char*selection,unsigned seconds,uint64_t*generation);
+extern int usb_composite_confirm(uint64_t generation);
+extern void usb_composite_switch_status(usb_composite_switch*status);
+extern void usb_composite_switch_notify(void(*notify)(void));
+extern bool usb_composite_is_configured(void);
 extern int usb_composite_ep0_queue(
 	usb_function*function,void*buffer,size_t length,
 	usb_request_complete_fn complete,void*context

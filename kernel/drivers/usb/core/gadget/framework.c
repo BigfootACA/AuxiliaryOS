@@ -116,6 +116,7 @@ static int gadget_dispatch_setup(
 					return 0;
 				}
 				CHKRET(usb_ep_set_halt(ep,set));
+				if(!set&&driver->endpoint_cleared)driver->endpoint_cleared(gadget,ep);
 				*internal_response=true;
 				return 0;
 			}
@@ -416,7 +417,7 @@ int usb_del_gadget_udc(usb_gadget*gadget){
 int usb_gadget_register_driver(usb_gadget_driver*driver){
 	usb_gadget*gadget=NULL;
 	usb_gadget_driver*it;
-	int r;
+	int r=0;
 	if(
 		unlikely(
 			!driver||!driver->name||!driver->name[0]||!driver->bind||!driver->unbind||!driver->setup||
@@ -442,7 +443,7 @@ int usb_gadget_register_driver(usb_gadget_driver*driver){
 	if(gadget)r=gadget_bind_pair_unlock(gadget,driver);
 	else mutex_unlock(&gadget_registry_lock);
 	if(gadget&&r)dev_warn(gadget->parent,"failed to bind gadget driver %s: %s",driver->name,strerror(r));
-	return 0;
+	return r;
 }
 int usb_gadget_unregister_driver(usb_gadget_driver*driver){
 	usb_gadget_driver**at;

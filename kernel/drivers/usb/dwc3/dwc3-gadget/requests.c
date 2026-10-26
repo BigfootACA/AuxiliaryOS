@@ -18,7 +18,7 @@ static int dwc3_ep_queue_op(usb_ep*usb_ep,usb_request*usb_request){
 	if(unlikely(!g||!request||request->dep!=ep||ep->physical<=1U))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&g->lock);
 	if(!dwc3_endpoint_can_queue_locked(ep))r=ESHUTDOWN;
-	else if(ep->stream_capable&&request->request.stream_id>(ep->stream_bits==16U?UINT16_MAX:((1U<<ep->stream_bits)-1U)))r=EINVAL;
+	else if(ep->stream_capable&&request->request.stream_id>(ep->stream_bits==16U?UINT16_MAX:(1U<<ep->stream_bits)))r=EINVAL;
 	else r=0;
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	if(r)return r;

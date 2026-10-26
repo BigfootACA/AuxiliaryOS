@@ -10,6 +10,7 @@ uint32_t dwc3_readl(const dwc3_gadget*g,unsigned offset){
 }
 
 void dwc3_writel(dwc3_gadget*g,unsigned offset,uint32_t value){
+	if(g->write_reg){g->write_reg(g,offset,value);return;}
 	mmio_write32(g->base+offset,value);
 }
 
