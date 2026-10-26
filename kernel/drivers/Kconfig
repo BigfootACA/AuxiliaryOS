@@ -8,5 +8,6 @@ source "kernel/drivers/misc/Kconfig"
 source "kernel/drivers/net/Kconfig"
 source "kernel/drivers/storage/Kconfig"
 source "kernel/drivers/rtc/Kconfig"
+source "kernel/drivers/gpu/Kconfig"
 source "kernel/drivers/interaction/display/Kconfig"
 endmenu

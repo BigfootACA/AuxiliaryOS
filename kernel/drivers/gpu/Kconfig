@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "GPU drivers"
+
+config DRM_ADRENO
+	bool "Qualcomm Adreno GPU"
+	select QCOM_SOC
+	default y if FULL
+	help
+	  Enable the Adreno GPU driver with GMU firmware loading,
+	  execution queues and guarded 2D acceleration. This also builds
+	  the Qualcomm GX clock and power-domain support used by the GPU
+	  resource and handoff paths.
+
+endmenu
