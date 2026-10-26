@@ -78,6 +78,38 @@ FILE*fopen(const char*restrict path,const char*restrict mode){
 	return stream;
 }
 
+FILE*freopen(const char*restrict path,const char*restrict mode,FILE*restrict stream){
+	unsigned stream_flags=0,old_flags;
+	int old_fd,flags,fd=-1,error=0,locked;
+	if(!stream){errno=EINVAL;return NULL;}
+	if((locked=pthread_mutex_lock(&stream->lock))){errno=locked;return NULL;}
+	old_fd=stream->fd;old_flags=stream->flags;
+	stream->fd=-1;
+	if(!path){error=EINVAL;goto done;}
+	if((flags=mode_flags(mode,&stream_flags))<0){error=errno;goto done;}
+	if((fd=open(path,flags,0666))<0){error=errno;goto done;}
+	if(old_fd>=0&&fd!=old_fd){
+		if(dup2(fd,old_fd)<0){error=errno;close(fd);goto done;}
+		close(fd);fd=old_fd;
+		if((flags&O_CLOEXEC)&&fcntl(fd,F_SETFD,FD_CLOEXEC)<0){
+			error=errno;goto done;
+		}
+	}
+	stream->fd=fd;
+	stream->flags=stream_flags|(old_flags&FILE_STATIC);
+	stream->eof=stream->error=0;stream->pushback=-1;
+done:
+	if(error&&old_fd>=0)close(old_fd);
+	pthread_mutex_unlock(&stream->lock);
+	if(error){
+		if(!(old_flags&FILE_STATIC)){
+			pthread_mutex_destroy(&stream->lock);free(stream);
+		}
+		errno=error;return NULL;
+	}
+	return stream;
+}
+
 int fclose(FILE*stream){
 	int result,locked;
 	unsigned flags;

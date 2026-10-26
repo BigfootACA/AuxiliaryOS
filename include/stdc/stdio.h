@@ -54,6 +54,7 @@ extern int rename(const char*old,const char*new);
 extern int renameat(int olddir,const char*old,int newdir,const char*new);
 #ifdef USER
 extern FILE*fopen(const char*restrict path,const char*restrict mode);
+extern FILE*freopen(const char*restrict path,const char*restrict mode,FILE*restrict stream);
 extern FILE*fdopen(int fd,const char*mode);
 extern int fclose(FILE*stream);
 extern int fflush(FILE*stream);

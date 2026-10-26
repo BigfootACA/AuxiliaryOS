@@ -70,11 +70,18 @@ typedef ssize_t intptr_t;
 typedef ssize_t ptrdiff_t;
 #define HAVE_intptr_t
 #define HAVE_ptrdiff_t
+#define INTPTR_MAX __INTPTR_MAX__
+#define INTPTR_MIN (-__INTPTR_MAX__-1)
+#define PTRDIFF_MAX __PTRDIFF_MAX__
+#define PTRDIFF_MIN (-__PTRDIFF_MAX__-1)
 #endif
 #if defined(HAVE_uintn_t)
 typedef size_t uintptr_t;
 #define HAVE_uintptr_t
 #define UINTPTR_MAX __UINTPTR_MAX__
+#ifndef SIZE_MAX
+#define SIZE_MAX __SIZE_MAX__
+#endif
 #endif
 typedef int mode_t;
 typedef uint64_t dev_t;
