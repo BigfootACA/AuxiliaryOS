@@ -2,7 +2,7 @@ target-libs-image += $(O)/libs/image/decode.c.o
 target-libs-image += $(O)/libs/image/backend.c.o
 target-libs-image += $(O)/libs/image/lodepng.c.o
 target-libs-image += $(O)/libs/image/tjpgd.c.o
-target-flags-libs-image += -fPIC
+target-flags-libs-image += -fPIC -I$(TOPDIR)/libs/webp/upstream/src
 
 image-png-flags := -DLODEPNG_NO_COMPILE_DISK -DLODEPNG_NO_COMPILE_ENCODER -DLODEPNG_NO_COMPILE_ANCILLARY_CHUNKS \
 	-DLODEPNG_MAX_ALLOC=33554432
