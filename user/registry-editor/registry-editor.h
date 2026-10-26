@@ -5,6 +5,7 @@
 
 #include"../regedit/regedit.h"
 #include<gui/lvgl-app-host.h>
+#include<gui/lvgl-material.h>
 #include<lvgl.h>
 
 #define REGISTRY_PATH_MAX 1024U
@@ -19,7 +20,9 @@ typedef struct registry_key_ref{
 typedef struct registry_value_ref{
 	char*name;
 	hive_type type;
+	hive_value_h value;
 	char summary[192];
+	bool summary_loaded;
 }registry_value_ref;
 
 typedef enum registry_dialog_kind{
@@ -48,6 +51,8 @@ typedef struct registry_editor_app{
 	lv_obj_t*screen;
 	lv_obj_t*tree;
 	lv_obj_t*value_list;
+	lv_obj_t*status_label;
+	aux_m3_vlist*value_vlist;
 	lv_obj_t*dialog;
 	lv_obj_t*input;
 	lv_obj_t*second_input;
@@ -55,6 +60,7 @@ typedef struct registry_editor_app{
 	char*edit_name;
 	hive_type edit_type;
 	bool pending;
+	bool lists_pending;
 }registry_editor_app;
 
 extern int registry_editor_init(registry_editor_app*app,const char*path);

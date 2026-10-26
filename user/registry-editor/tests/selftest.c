@@ -30,7 +30,7 @@ static void check(bool condition,const char*message){
 static int prepare_hive(void){
 	regedit_hive hive;
 	uint32_t number=42;
-	int result=-1;
+	int result=-1,ready;
 	memset(long_name,'n',sizeof(long_name)-1);
 	for(size_t index=0;index<40;index++)
 		strcat(deep_path,index?"\\abcdefghijklmnopqrstuvwxyz012345":"abcdefghijklmnopqrstuvwxyz012345");
@@ -41,14 +41,22 @@ static int prepare_hive(void){
 		snprintf(key,sizeof(key),"Wide\\Key%03zu",index);
 		if(regedit_mkdir(&hive,key)<0){regedit_close(&hive);return -1;}
 	}
-	if(regedit_mkdir(&hive,"Branch\\Child")==0&&regedit_mkdir(&hive,deep_path)==0&&
+	ready=regedit_mkdir(&hive,"Branch\\Child")==0&&regedit_mkdir(&hive,deep_path)==0&&
 		regedit_mkdir(&hive,"Foo\\Nested\\Child")==0&&
 		regedit_set_text(&hive,"Foo\\Nested","Content",hive_t_REG_SZ,"before")==0&&
 		regedit_set_text(&hive,"",long_name,hive_t_REG_SZ,"long name")==0&&
 		regedit_set_value(&hive,"","Multi",hive_t_REG_MULTI_SZ,multi,sizeof(multi))==0&&
 		regedit_set_text(&hive,"","Default",hive_t_REG_SZ,"hello")==0&&
 		regedit_set_value(&hive,"","Number",hive_t_REG_DWORD,&number,sizeof(number))==0&&
-		regedit_commit(&hive)==0)result=0;
+		regedit_mkdir(&hive,"Scale")==0;
+	for(size_t index=0;ready&&index<512;index++){
+		char name[40];
+		uint32_t value=(uint32_t)index;
+		snprintf(name,sizeof(name),"Value%03zu",index);
+		if(regedit_set_value(&hive,"Scale",name,hive_t_REG_DWORD,
+			&value,sizeof(value))<0)ready=0;
+	}
+	if(ready&&regedit_commit(&hive)==0)result=0;
 	regedit_close(&hive);
 	return result;
 }
@@ -132,6 +140,17 @@ static void test_window(void){
 		check(regedit_node(&app.hive,"New\\Tree",false)!=0,
 			"the dialog creates and commits a key");
 	}
+	free(app.selected),app.selected=strdup("\\Scale"),app.child_page=0;
+	registry_editor_build(screen,&app);
+	aux_lv_tick(33);
+	aux_lv_timer_handler();
+	check(app.value_count==512&&lv_obj_get_child_count(app.value_list)<app.value_count,
+		"a long value list renders only the rows around the viewport");
+	lv_obj_scroll_to_y(app.value_list,aux_m3_dp(72*400),LV_ANIM_OFF);
+	aux_lv_tick(33);
+	aux_lv_timer_handler();
+	check(lv_obj_get_child_count(app.value_list)<app.value_count,
+		"scrolling a long value list keeps the row set bounded");
 	free(app.selected),app.selected=strdup("\\");
 	registry_editor_build(screen,&app);
 	for(size_t index=0;index<app.value_count;index++){

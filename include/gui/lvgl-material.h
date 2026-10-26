@@ -15,6 +15,7 @@
 #include<gui/shell-prefs.h>
 #include<lvgl.h>
 #include<stdbool.h>
+#include<stddef.h>
 #include<stdint.h>
 
 #ifdef __cplusplus
@@ -137,6 +138,24 @@ extern lv_obj_t*aux_m3_list(lv_obj_t*parent);
 extern lv_obj_t*aux_m3_list_item(
 	lv_obj_t*parent,const char*icon,const char*headline,const char*supporting
 );
+
+/*
+ * Rows for a long flex column: only the rows around the viewport exist, and
+ * spacers keep the scroll range and positions of the rest. The caller keeps
+ * the column's size, style and scrolling; height returns one row's height.
+ */
+typedef struct aux_m3_vlist aux_m3_vlist;
+typedef int32_t(*aux_m3_vlist_height_fn)(size_t index,void*opaque);
+typedef lv_obj_t*(*aux_m3_vlist_row_fn)(lv_obj_t*parent,size_t index,void*opaque);
+extern aux_m3_vlist*aux_m3_vlist_create(
+	lv_obj_t*list,size_t count,aux_m3_vlist_height_fn height,
+	aux_m3_vlist_row_fn row,void*opaque
+);
+extern void aux_m3_vlist_set_count(aux_m3_vlist*list,size_t count);
+extern void aux_m3_vlist_refresh(aux_m3_vlist*list);
+extern void aux_m3_vlist_invalidate(aux_m3_vlist*list);
+extern void aux_m3_vlist_destroy(aux_m3_vlist*list);
+
 extern lv_obj_t*aux_m3_list_item_trailing(lv_obj_t*item);
 extern void aux_m3_list_item_set_supporting(lv_obj_t*item,const char*supporting);
 extern void aux_m3_list_item_set_headline(lv_obj_t*item,const char*headline);

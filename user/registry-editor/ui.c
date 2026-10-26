@@ -9,6 +9,9 @@
 #include<stdlib.h>
 #include<string.h>
 
+static void registry_render_async(void*opaque);
+static void registry_lists_async(void*opaque);
+
 static void registry_clear_refs(registry_editor_app*app){
 	for(size_t i=0;i<app->key_count;i++)free(app->keys[i].path),free(app->keys[i].name);
 	free(app->keys),app->keys=NULL,app->key_count=0;
@@ -44,6 +47,9 @@ int registry_editor_init(registry_editor_app*app,const char*path){
 
 void registry_editor_destroy(registry_editor_app*app){
 	if(!app)return;
+	if(app->pending)(void)lv_async_call_cancel(registry_render_async,app);
+	if(app->lists_pending)(void)lv_async_call_cancel(registry_lists_async,app);
+	aux_m3_vlist_destroy(app->value_vlist);
 	registry_clear_refs(app);
 	if(app->open)regedit_close(&app->hive);
 	free(app->selected),free(app->path),free(app->edit_name);
@@ -136,11 +142,11 @@ static char*registry_value_edit_text(hive_h*hive,hive_node_h node,const char*nam
 }
 
 static void registry_value_summary(
-	hive_h*hive,hive_node_h node,const char*name,hive_type type,
+	hive_h*hive,hive_value_h value,hive_type type,
 	char*text,size_t size
 ){
-	hive_value_h value=hivex_node_get_value(hive,node,name?name:"");
 	char*string=NULL;
+	if(!value){text[0]=0;return;}
 	switch(type){
 	case hive_t_REG_SZ:
 	case hive_t_REG_EXPAND_SZ:
@@ -188,9 +194,7 @@ static int registry_load_values(registry_editor_app*app){
 		}
 		app->values=next,ref=&app->values[app->value_count++];
 		memset(ref,0,sizeof(*ref));
-		ref->name=name,ref->type=type;
-		registry_value_summary(app->hive.hive,node,name,type,
-			ref->summary,sizeof(ref->summary));
+		ref->name=name,ref->type=type,ref->value=values[i];
 	}
 	free(values);
 	return 0;
@@ -202,7 +206,25 @@ static void registry_render_async(void*opaque){
 	if(app->screen)registry_editor_build(app->screen,app);
 }
 
+static void registry_reload_lists(registry_editor_app*app);
+
+static void registry_lists_async(void*opaque){
+	registry_editor_app*app=opaque;
+	app->lists_pending=false;
+	if(app->screen)registry_reload_lists(app);
+}
+
+static void registry_schedule_lists(registry_editor_app*app){
+	if(app->lists_pending)return;
+	app->lists_pending=true;
+	lv_async_call(registry_lists_async,app);
+}
+
 static void registry_schedule(registry_editor_app*app){
+	if(app->lists_pending){
+		(void)lv_async_call_cancel(registry_lists_async,app);
+		app->lists_pending=false;
+	}
 	if(app->pending)return;
 	app->pending=true;
 	lv_async_call(registry_render_async,app);
@@ -217,7 +239,11 @@ static void registry_select_key(lv_event_t*event){
 	if(!path)return;
 	free(app->selected),app->selected=path,app->child_page=0;
 	app->selected_value=0;
-	registry_schedule(app);
+	for(size_t i=0;i<app->key_count;i++){
+		lv_obj_t*row=lv_obj_get_child(app->tree,(int32_t)i);
+		if(row)aux_m3_list_item_set_selected(row,!strcmp(app->keys[i].path,app->selected));
+	}
+	registry_schedule_lists(app);
 }
 
 static void registry_select_value(lv_event_t*event){
@@ -233,21 +259,62 @@ static void registry_new_value_save(lv_event_t*event);
 static void registry_io_save(lv_event_t*event);
 static void registry_edit_save(lv_event_t*event);
 
-static void registry_render_values(registry_editor_app*app,lv_obj_t*parent){
-	for(size_t i=0;i<app->value_count;i++){
-		char supporting[REGISTRY_NAME_MAX+220];
-		lv_obj_t*item;
-		snprintf(supporting,sizeof(supporting),"%s  %s",
-			regedit_type_name(app->values[i].type),app->values[i].summary);
-		item=aux_m3_list_item(
-			parent,NULL,app->values[i].name[0]?app->values[i].name:"(Default)",
-			supporting
-		);
-		aux_m3_list_item_chevron(item);
-		aux_lv_set_accessible_name(item,supporting);
-		lv_obj_add_event_cb(item,registry_select_value,LV_EVENT_CLICKED,app);
-		lv_obj_add_event_cb(item,registry_edit_value,LV_EVENT_CLICKED,app);
+static int32_t registry_value_height(size_t index,void*opaque){
+	(void)index,(void)opaque;
+	return aux_m3_dp(72);
+}
+
+static lv_obj_t*registry_value_row(lv_obj_t*parent,size_t index,void*opaque){
+	registry_editor_app*app=opaque;
+	char supporting[REGISTRY_NAME_MAX+220];
+	lv_obj_t*item;
+	if(index>=app->value_count)return NULL;
+	if(!app->values[index].summary_loaded){
+		registry_value_summary(app->hive.hive,app->values[index].value,
+			app->values[index].type,app->values[index].summary,
+			sizeof(app->values[index].summary));
+		app->values[index].summary_loaded=true;
 	}
+	snprintf(supporting,sizeof(supporting),"%s  %s",
+		regedit_type_name(app->values[index].type),app->values[index].summary);
+	item=aux_m3_list_item(parent,NULL,
+		app->values[index].name[0]?app->values[index].name:"(Default)",supporting);
+	aux_m3_list_item_chevron(item);
+	aux_lv_set_accessible_name(item,supporting);
+	lv_obj_add_event_cb(item,registry_select_value,LV_EVENT_CLICKED,app);
+	lv_obj_add_event_cb(item,registry_edit_value,LV_EVENT_CLICKED,app);
+	return item;
+}
+
+static void registry_update_status(registry_editor_app*app){
+	if(!app->status_label)return;
+	lv_label_set_text(app->status_label,
+		app->status[0]?app->status:(app->selected?app->selected:_("Open a hive to begin")));
+}
+
+static void registry_render_tree(registry_editor_app*app){
+	if(!app->tree)return;
+	lv_obj_clean(app->tree);
+	for(size_t i=0;i<app->key_count;i++){
+		lv_obj_t*item;
+		size_t depth=app->keys[i].depth>8?8:app->keys[i].depth;
+		item=aux_m3_list_item(app->tree,depth?LV_SYMBOL_DIRECTORY:LV_SYMBOL_HOME,
+			app->keys[i].name[0]?app->keys[i].name:"/",app->keys[i].path);
+		if(!strcmp(app->keys[i].path,app->selected))
+			aux_m3_list_item_set_selected(item,true);
+		lv_obj_add_event_cb(item,registry_select_key,LV_EVENT_CLICKED,app);
+	}
+}
+
+static void registry_reload_lists(registry_editor_app*app){
+	registry_clear_refs(app);
+	if(registry_load_keys(app)<0||registry_load_values(app)<0)
+		snprintf(app->status,sizeof(app->status),"%s: %s",
+			_("Cannot read hive"),strerror(errno));
+	if(app->selected_value>=app->value_count)app->selected_value=0;
+	registry_render_tree(app);
+	if(app->value_vlist)aux_m3_vlist_set_count(app->value_vlist,app->value_count);
+	registry_update_status(app);
 }
 
 static void registry_dialog_cancel(lv_event_t*event){
@@ -461,13 +528,13 @@ static lv_obj_t*registry_toolbar_button(
 static void registry_previous(lv_event_t*event){
 	registry_editor_app*app=lv_event_get_user_data(event);
 	app->child_page=app->child_page>=128?app->child_page-128:0;
-	registry_schedule(app);
+	registry_schedule_lists(app);
 }
 
 static void registry_next(lv_event_t*event){
 	registry_editor_app*app=lv_event_get_user_data(event);
 	if(app->child_page+128<app->child_count)app->child_page+=128;
-	registry_schedule(app);
+	registry_schedule_lists(app);
 }
 
 void registry_editor_build(lv_obj_t*screen,void*opaque){
@@ -475,6 +542,8 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	lv_obj_t*bar,*toolbar,*panes,*tree,*values,*status,*open;
 	if(!app||!screen)return;
 	app->screen=screen;
+	aux_m3_vlist_destroy(app->value_vlist);
+	app->value_vlist=NULL,app->value_list=NULL,app->tree=NULL,app->status_label=NULL;
 	registry_clear_refs(app);
 	if(registry_load_keys(app)<0||registry_load_values(app)<0)
 		snprintf(app->status,sizeof(app->status),"%s: %s",
@@ -519,22 +588,16 @@ void registry_editor_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_width(tree,LV_PCT(46));
 	lv_obj_set_height(tree,LV_PCT(100));
 	app->tree=tree;
-	for(size_t i=0;i<app->key_count;i++){
-		lv_obj_t*item;
-		size_t depth=app->keys[i].depth>8?8:app->keys[i].depth;
-		item=aux_m3_list_item(tree,depth?LV_SYMBOL_DIRECTORY:LV_SYMBOL_HOME,
-			app->keys[i].name[0]?app->keys[i].name:"/",app->keys[i].path);
-		if(!strcmp(app->keys[i].path,app->selected))
-			aux_m3_list_item_set_selected(item,true);
-		lv_obj_add_event_cb(item,registry_select_key,LV_EVENT_CLICKED,app);
-	}
+	registry_render_tree(app);
 	values=aux_m3_list(panes);
 	lv_obj_set_height(values,LV_PCT(100));
 	lv_obj_set_flex_grow(values,1);
 	app->value_list=values;
-	registry_render_values(app,values);
-	status=aux_m3_text(screen,AUX_M3_TEXT_BODY_SMALL,
-		app->status[0]?app->status:(app->selected?:_("Open a hive to begin")));
+	app->value_vlist=aux_m3_vlist_create(
+		values,app->value_count,registry_value_height,registry_value_row,app);
+	status=aux_m3_text(screen,AUX_M3_TEXT_BODY_SMALL,"");
 	aux_m3_text_set_variant(status);
 	lv_label_set_long_mode(status,LV_LABEL_LONG_DOT);
+	app->status_label=status;
+	registry_update_status(app);
 }

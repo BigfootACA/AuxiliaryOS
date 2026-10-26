@@ -444,7 +444,7 @@ int busmgr_select_path(busmgr_model*model,const char*path){
 		set_error(model,BUSMGR_ERROR_WATCH,errno);
 	}
 	if(read_properties(model)<0)result=-1;
-	model->tree_dirty=model->details_dirty=true;
+	model->tree_selection_dirty=model->details_dirty=true;
 	return result;
 }
 

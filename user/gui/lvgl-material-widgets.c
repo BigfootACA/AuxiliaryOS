@@ -2,6 +2,9 @@
 
 #include"lvgl-material-private.h"
 #include<gui/lvgl-fonts.h>
+#include<stdbool.h>
+#include<stdint.h>
+#include<stdlib.h>
 #include<string.h>
 
 /* A layout box inside a component: invisible, and taps reach the component. */
@@ -176,6 +179,214 @@ lv_obj_t*aux_m3_list(lv_obj_t*parent){
 	lv_obj_remove_flag(list,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(list,LV_OBJ_FLAG_CLICKABLE);
 	return list;
+}
+
+#define AUX_M3_VLIST_BUFFER 2U
+
+struct aux_m3_vlist{
+	lv_obj_t*list;
+	lv_obj_t*top;
+	lv_obj_t*bottom;
+	lv_obj_t**rows;
+	int32_t*offsets;
+	size_t count;
+	size_t first,last;
+	aux_m3_vlist_height_fn height;
+	aux_m3_vlist_row_fn row;
+	void*opaque;
+	bool updating;
+};
+
+static int32_t aux_m3_vlist_row_height(aux_m3_vlist*list,size_t index){
+	int32_t height=list->height?list->height(index,list->opaque):0;
+	return height>0?height:1;
+}
+
+static void aux_m3_vlist_measure(aux_m3_vlist*list){
+	int32_t pad=lv_obj_get_style_pad_row(list->list,0);
+	if(!list->offsets)return;
+	list->offsets[0]=0;
+	for(size_t index=0;index<list->count;index++)
+		list->offsets[index+1]=list->offsets[index]+
+			aux_m3_vlist_row_height(list,index)+pad;
+}
+
+static size_t aux_m3_vlist_index(const aux_m3_vlist*list,int32_t y){
+	size_t low=0,high=list->count;
+	if(!high)return 0;
+	while(low+1<high){
+		size_t middle=(low+high)/2;
+		if(list->offsets[middle]<=y)low=middle;
+		else high=middle;
+	}
+	return low;
+}
+
+static void aux_m3_vlist_drop(aux_m3_vlist*list){
+	bool updating=list->updating;
+	if(!list->rows)return;
+	list->updating=true;
+	for(size_t index=list->first;index<list->last;index++)if(list->rows[index]){
+		lv_obj_delete(list->rows[index]);
+		list->rows[index]=NULL;
+	}
+	list->first=list->last=0;
+	list->updating=updating;
+}
+
+static lv_obj_t*aux_m3_vlist_spacer(lv_obj_t*parent){
+	lv_obj_t*spacer=lv_obj_create(parent);
+	lv_obj_set_width(spacer,LV_PCT(100));
+	lv_obj_remove_flag(spacer,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(spacer,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_set_style_bg_opa(spacer,LV_OPA_TRANSP,0);
+	lv_obj_set_style_border_width(spacer,0,0);
+	lv_obj_set_style_pad_all(spacer,0,0);
+	return spacer;
+}
+
+static void aux_m3_vlist_sync(aux_m3_vlist*list,bool force){
+	int32_t pad=lv_obj_get_style_pad_row(list->list,0);
+	int32_t scroll,view;
+	size_t first,last,index;
+	if(!list->list)return;
+	if(!list->count){
+		list->updating=true;
+		aux_m3_vlist_drop(list);
+		if(list->top)lv_obj_delete(list->top),list->top=NULL;
+		if(list->bottom)lv_obj_delete(list->bottom),list->bottom=NULL;
+		list->updating=false;
+		return;
+	}
+	scroll=lv_obj_get_scroll_y(list->list);
+	if(scroll<0)scroll=0;
+	view=lv_obj_get_content_height(list->list);
+	if(view<=0)view=lv_obj_get_height(list->list);
+	if(view<=0)view=aux_m3_dp(512);
+	first=aux_m3_vlist_index(list,scroll);
+	if(first>AUX_M3_VLIST_BUFFER)first-=AUX_M3_VLIST_BUFFER;
+	else first=0;
+	last=aux_m3_vlist_index(list,scroll+view)+1U+AUX_M3_VLIST_BUFFER;
+	if(last>list->count)last=list->count;
+	if(last<=first)last=(first+1U)<list->count?first+1U:list->count;
+	if(!force&&first==list->first&&last==list->last)return;
+	list->updating=true;
+	for(index=list->first;index<list->last;index++)
+		if(index<first||index>=last){
+			lv_obj_delete(list->rows[index]);
+			list->rows[index]=NULL;
+		}
+	for(index=first;index<last;index++)if(!list->rows[index]){
+		lv_obj_t*row=list->row?list->row(list->list,index,list->opaque):NULL;
+		if(!row){
+			row=lv_obj_create(list->list);
+			lv_obj_set_size(row,LV_PCT(100),aux_m3_vlist_row_height(list,index));
+			lv_obj_remove_flag(row,LV_OBJ_FLAG_SCROLLABLE);
+		}
+		list->rows[index]=row;
+	}
+	if(first){
+		if(!list->top)list->top=aux_m3_vlist_spacer(list->list);
+		lv_obj_set_height(list->top,list->offsets[first]-pad);
+		lv_obj_move_to_index(list->top,0);
+	}else if(list->top){
+		lv_obj_delete(list->top);
+		list->top=NULL;
+	}
+	{
+		int32_t base=list->top?1:0;
+		for(index=first;index<last;index++)
+			lv_obj_move_to_index(list->rows[index],base+(int32_t)(index-first));
+		if(last<list->count){
+			if(!list->bottom)list->bottom=aux_m3_vlist_spacer(list->list);
+			lv_obj_set_height(list->bottom,
+				list->offsets[list->count]-pad-list->offsets[last]);
+			lv_obj_move_to_index(list->bottom,base+(int32_t)(last-first));
+		}else if(list->bottom){
+			lv_obj_delete(list->bottom);
+			list->bottom=NULL;
+		}
+	}
+	list->first=first,list->last=last;
+	list->updating=false;
+}
+
+static void aux_m3_vlist_scroll(lv_event_t*event){
+	aux_m3_vlist*list=lv_event_get_user_data(event);
+	if(list&&!list->updating)aux_m3_vlist_sync(list,false);
+}
+
+static void aux_m3_vlist_deleted(lv_event_t*event){
+	aux_m3_vlist*list=lv_event_get_user_data(event);
+	if(!list)return;
+	free(list->rows),free(list->offsets);
+	list->list=NULL,list->top=NULL,list->bottom=NULL;
+	list->rows=NULL,list->offsets=NULL;
+	list->count=list->first=list->last=0;
+}
+
+aux_m3_vlist*aux_m3_vlist_create(
+	lv_obj_t*object,size_t count,aux_m3_vlist_height_fn height,
+	aux_m3_vlist_row_fn row,void*opaque
+){
+	aux_m3_vlist*list;
+	if(!object)return NULL;
+	if(!(list=calloc(1,sizeof(*list))))return NULL;
+	list->list=object,list->count=count,list->height=height,list->row=row,list->opaque=opaque;
+	if(count&&!(list->rows=calloc(count,sizeof(*list->rows)))){
+		free(list);
+		return NULL;
+	}
+	if(!(list->offsets=malloc((count+1U)*sizeof(*list->offsets)))){
+		free(list->rows),free(list);
+		return NULL;
+	}
+	lv_obj_add_flag(object,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_scroll_dir(object,LV_DIR_VER);
+	lv_obj_set_scrollbar_mode(object,LV_SCROLLBAR_MODE_ACTIVE);
+	lv_obj_add_event_cb(object,aux_m3_vlist_scroll,LV_EVENT_SCROLL,list);
+	lv_obj_add_event_cb(object,aux_m3_vlist_scroll,LV_EVENT_SIZE_CHANGED,list);
+	lv_obj_add_event_cb(object,aux_m3_vlist_deleted,LV_EVENT_DELETE,list);
+	aux_m3_vlist_measure(list);
+	aux_m3_vlist_sync(list,true);
+	return list;
+}
+
+void aux_m3_vlist_set_count(aux_m3_vlist*list,size_t count){
+	if(!list||!list->list)return;
+	aux_m3_vlist_drop(list);
+	free(list->offsets),free(list->rows);
+	list->count=count;
+	list->rows=count?calloc(count,sizeof(*list->rows)):NULL;
+	list->offsets=malloc((count+1U)*sizeof(*list->offsets));
+	if((count&&!list->rows)||!list->offsets){
+		list->count=0,list->first=list->last=0;
+		return;
+	}
+	aux_m3_vlist_measure(list);
+	aux_m3_vlist_sync(list,true);
+}
+
+void aux_m3_vlist_refresh(aux_m3_vlist*list){
+	if(!list||!list->list)return;
+	aux_m3_vlist_drop(list);
+	aux_m3_vlist_measure(list);
+	aux_m3_vlist_sync(list,true);
+}
+
+void aux_m3_vlist_invalidate(aux_m3_vlist*list){
+	if(!list||!list->list)return;
+	aux_m3_vlist_drop(list);
+	aux_m3_vlist_sync(list,true);
+}
+
+void aux_m3_vlist_destroy(aux_m3_vlist*list){
+	if(!list)return;
+	if(list->list){
+		lv_obj_remove_event_cb_with_user_data(list->list,aux_m3_vlist_scroll,list);
+		lv_obj_remove_event_cb_with_user_data(list->list,aux_m3_vlist_deleted,list);
+	}
+	free(list->rows),free(list->offsets),free(list);
 }
 
 /* Children: [icon,] text column (headline, supporting), trailing row. */

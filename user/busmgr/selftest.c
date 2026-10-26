@@ -527,6 +527,10 @@ int busmgr_selftest(int bus){
 	check(busmgr_select_path(model,"not/absolute")<0&&
 		model->error!=BUSMGR_ERROR_NONE,"surfaces a failed property watch");
 	check(busmgr_select_path(model,path)==0,"restores the selected test path");
+	model->tree_dirty=model->tree_selection_dirty=false;
+	check(busmgr_select_path(model,path)==0&&model->tree_selection_dirty&&!model->tree_dirty,
+		"selecting a path only invalidates the visible tree rows");
+	model->tree_selection_dirty=false;
 	model->refresh_due=false;
 	value=ipcbus_value_int(1);
 	for(unsigned i=0;i<300;i++)if(value&&ipcbus_property_set(property,value)<0)break;
