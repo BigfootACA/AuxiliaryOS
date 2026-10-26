@@ -5,6 +5,7 @@
 #include "tc956x-stack-selftest.h"
 #include <kernel/core/of.h>
 #include <kernel/core/device-snapshot.h>
+#include "../../kernel/irq/irq-private.h"
 
 #define MSIGEN_OUT 0x00U
 #define MSIGEN_CLEAR 0x0cU
@@ -128,6 +129,14 @@ static int tc_stack_msigen_fanin(struct tc_stack_test *test)
 		   "an endpoint event or unknown status bit cannot mask the parent MSI");
 	test->msigen_source[0][TC956X_IRQ_XPCS].handled = false;
 	tc_stack_write(test, 0, 1, base + MSIGEN_STATUS, BIT(TC956X_IRQ_XPCS));
+	tc_require(test, tc_stack_msigen_dispatch(test, 0) &&
+		   tc_stack_read(test, 0, 1, base + MSIGEN_OUT) == MSIGEN_ALL,
+		   "an isolated unhandled child preserves its source and the parent MSI");
+	for (unsigned int i = 0; i < IRQ_UNHANDLED_WINDOW * 2U &&
+	     (tc_stack_read(test, 0, 1, base + MSIGEN_OUT) & BIT(TC956X_IRQ_XPCS)); i++) {
+		tc_stack_write(test, 0, 1, base + MSIGEN_STATUS, BIT(TC956X_IRQ_XPCS));
+		(void)tc_stack_msigen_dispatch(test, 0);
+	}
 	tc_require(test, tc_stack_msigen_dispatch(test, 0) &&
 		   tc_stack_read(test, 0, 1, base + MSIGEN_OUT) == (MSIGEN_ALL & ~BIT(TC956X_IRQ_XPCS)),
 		   "an unhandled child masks only its source");
