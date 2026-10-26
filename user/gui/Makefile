@@ -113,6 +113,21 @@ $(O)/user/gui-lvgl-selftest.elf: $(target-user-gui-lvgl-selftest)
 gui-lvgl-selftest: $(O)/user/gui-lvgl-selftest.elf
 .PHONY: gui-lvgl-selftest
 
+target-user-gui-image-animation-selftest += $(O)/user/gui/tests/image-animation-selftest.c.o
+target-user-gui-image-animation-selftest += $(O)/user/libgui.so
+target-user-gui-image-animation-selftest += $(O)/user/liblvgl.so
+
+target-flags-user-gui-tests-image-animation-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+$(O)/user/gui-image-animation-selftest.elf: $(target-user-gui-image-animation-selftest)
+target-user += $(O)/user/gui-image-animation-selftest.stripped.elf
+gui-image-animation-selftest: $(O)/user/gui-image-animation-selftest.elf
+.PHONY: gui-image-animation-selftest
+
 target-flags-user-gui-tests-gfx2d-selftest.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \

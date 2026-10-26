@@ -18,3 +18,14 @@ $(O)/libs/image/tjpgd.c.o: $(TOPDIR)/libs/lvgl/src/libs/tjpgd/tjpgd.c $(O)/inclu
 
 $(O)/libs/image/builtin.a: $(target-libs-image)
 target-libs += $(O)/libs/image/builtin.a
+
+target-user-image-selftest += $(O)/libs/image/tests/selftest.c.o
+target-user-image-selftest += $(O)/libs/image/builtin.a
+target-user-image-selftest += $(O)/libs/image/webp.c.o
+target-user-image-selftest += $(O)/libs/webp/builtin.a
+
+$(O)/user/image-selftest.elf: $(target-user-image-selftest)
+target-user += $(O)/user/image-selftest.stripped.elf
+
+image-selftest: $(O)/user/image-selftest.elf
+.PHONY: image-selftest

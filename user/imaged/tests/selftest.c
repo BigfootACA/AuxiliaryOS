@@ -6,6 +6,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<ipcbus.h>
+#include<poll.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -37,6 +38,26 @@ static const uint8_t fixture_png[]={
 	0x60,0x82,
 };
 
+/* Three 4x2 frames of red, blue and red, with delays 30, 70 and 40 ms. */
+static const uint8_t fixture_anim[]={
+	0x52,0x49,0x46,0x46,0xb4,0x00,0x00,0x00,0x57,0x45,0x42,0x50,
+	0x56,0x50,0x38,0x58,0x0a,0x00,0x00,0x00,0x02,0x00,0x00,0x00,
+	0x03,0x00,0x00,0x01,0x00,0x00,0x41,0x4e,0x49,0x4d,0x06,0x00,
+	0x00,0x00,0x00,0x00,0x00,0x00,0x02,0x00,0x41,0x4e,0x4d,0x46,
+	0x28,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x03,0x00,
+	0x00,0x01,0x00,0x00,0x1e,0x00,0x00,0x02,0x56,0x50,0x38,0x4c,
+	0x0f,0x00,0x00,0x00,0x2f,0x03,0x40,0x00,0x00,0x07,0x10,0xfd,
+	0x8f,0xfe,0x07,0x22,0xa2,0xff,0x01,0x00,0x41,0x4e,0x4d,0x46,
+	0x28,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x03,0x00,
+	0x00,0x01,0x00,0x00,0x46,0x00,0x00,0x00,0x56,0x50,0x38,0x4c,
+	0x0f,0x00,0x00,0x00,0x2f,0x03,0x40,0x00,0x00,0x07,0x10,0xd1,
+	0xff,0xfe,0x07,0x22,0xa2,0xff,0x01,0x00,0x41,0x4e,0x4d,0x46,
+	0x28,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x03,0x00,
+	0x00,0x01,0x00,0x00,0x28,0x00,0x00,0x00,0x56,0x50,0x38,0x4c,
+	0x0f,0x00,0x00,0x00,0x2f,0x03,0x40,0x00,0x00,0x07,0x10,0xfd,
+	0x8f,0xfe,0x07,0x22,0xa2,0xff,0x01,0x00,
+};
+
 /* Progressive, 4:4:4: the old tjpgd path refused this kind of file. */
 static const uint8_t fixture_jpeg[]={
 	0xff,0xd8,0xff,0xe0,0x00,0x10,0x4a,0x46,0x49,0x46,0x00,0x01,0x01,0x00,0x00,0x01,0x00,0x01,0x00,0x00,
@@ -46,9 +67,9 @@ static const uint8_t fixture_jpeg[]={
 	0x0b,0x0c,0x0b,0x0a,0x0c,0x09,0x0a,0x0a,0x0a,0xff,0xdb,0x00,0x43,0x01,0x02,0x02,0x02,0x02,0x02,0x02,
 	0x05,0x03,0x03,0x05,0x0a,0x07,0x06,0x07,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,
 	0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,
-	0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,
-	0x0a,0x0a,0x0a,0x0a,0xff,0xc2,0x00,0x11,0x08,0x00,0x02,0x00,0x04,0x03,0x01,0x11,0x00,0x02,0x11,0x01,
-	0x03,0x11,0x01,0xff,0xc4,0x00,0x14,0x00,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+	0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0x0a,0xff,0xc2,
+	0x00,0x11,0x08,0x00,0x02,0x00,0x04,0x03,0x01,0x11,0x00,0x02,0x11,0x01,0x03,0x11,0x01,0xff,0xc4,0x00,
+	0x14,0x00,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
 	0x00,0x00,0x00,0x00,0x08,0xff,0xc4,0x00,0x15,0x01,0x01,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
 	0x00,0x00,0x00,0x00,0x00,0x00,0x06,0x08,0xff,0xda,0x00,0x0c,0x03,0x01,0x00,0x02,0x10,0x03,0x10,0x00,
 	0x00,0x01,0x28,0x55,0x28,0x3f,0xff,0xc4,0x00,0x15,0x10,0x01,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
@@ -116,16 +137,28 @@ static int fake_stamp(void*opaque,const struct imaged_request*request,imaged_sta
 }
 
 /* A solid square whose colour encodes the name's first byte and the source version. */
-static int fake_decode(void*opaque,const struct imaged_request*request,gui_image*image){
+static int fake_decode(void*opaque,const struct imaged_request*request,gui_image_animation*image){
 	fake_source*source=opaque;
 	uint32_t side=request->size?request->size:8U;
+	uint32_t count=request->animate&&!strcmp(request->name,"anim")?2U:1U;
+	size_t frame=(size_t)side*side*4U;
 	source->decodes++;
 	image->width=image->height=side;
 	image->stride=(size_t)side*4U;
-	image->size=image->stride*side;
-	if(!(image->pixels=malloc(image->size)))return -1;
-	for(size_t index=0;index<(size_t)side*side;index++)
+	image->size=frame*count;
+	image->frame_count=count;
+	image->loop_count=count>1?3U:0;
+	image->duration_ms=count>1?100U:0;
+	if(!(image->pixels=malloc(image->size))||
+		!(image->frames=calloc(count,sizeof(*image->frames)))){
+		free(image->pixels);
+		image->pixels=NULL;
+		return -1;
+	}
+	for(size_t index=0;index<(size_t)side*side*count;index++)
 		image->pixels[index]=0xff000000U|(uint32_t)(uint8_t)request->name[0]<<8|source->version;
+	for(uint32_t index=0;index<count;index++)
+		image->frames[index]=(image_frame){(uint32_t)(frame*index),count>1?(index?70U:30U):0U};
 	return 0;
 }
 
@@ -165,7 +198,12 @@ static void test_cache(void){
 	struct imaged_stats stats;
 	imaged_cache cache;
 	const uint32_t*held;
+	uint64_t frame_bytes=0;
 	check(imaged_cache_init(&cache,3,3U*16U*16U*4U,&source)==0,"cache initialises");
+	check(imaged_layout_check(4,2,16,1,32,&frame_bytes)==0&&frame_bytes==32&&
+		imaged_layout_check(4,2,16,1,31,&frame_bytes)==EINVAL&&
+		imaged_layout_check(4,2,(uint64_t)UINT32_MAX+1U,1,32,&frame_bytes)==EINVAL,
+		"the shared layout check rejects a short map and an oversized stride");
 	request=request_for(IMAGED_REQUEST_ICON,"a",16);
 	check(imaged_cache_lookup(&cache,&request,&a)==0&&a.fd>=0&&
 		a.width==16&&a.height==16&&a.stride==64&&a.bytes==1024&&fake.decodes==1,
@@ -220,6 +258,17 @@ static void test_cache(void){
 	check(stats.entries==3&&stats.bytes==3U*1024U&&stats.evictions==2&&stats.hits==2&&
 		stats.misses==7&&stats.failures==5&&stats.budget==3U*16U*16U*4U,
 		"statistics count hits, misses, evictions and failures");
+	request=request_for(IMAGED_REQUEST_ICON,"anim",16);
+	imaged_image still,animated;
+	check(imaged_cache_lookup(&cache,&request,&still)==0&&still.frame_count==1&&
+		still.bytes==1024U&&still.frames[0].offset==0,
+		"a static request caches only the first frame");
+	request.animate=true;
+	check(imaged_cache_lookup(&cache,&request,&animated)==0&&animated.fd!=still.fd&&
+		animated.frame_count==2&&animated.loop_count==3&&animated.duration_ms==100&&
+		animated.bytes==2048U&&animated.frames[1].offset==1024U&&
+		animated.frames[1].delay_ms==70,
+		"the animate flag separates the animation cache key");
 	request=request_for(IMAGED_REQUEST_ICON,"d",16);
 	(void)imaged_cache_lookup(&cache,&request,&d);
 	imaged_cache_destroy(&cache);
@@ -281,6 +330,24 @@ static void test_formats(void){
 		(void)snprintf(what,sizeof(what),"%s scales to fit the requested size",path);
 		check(imaged_cache_lookup(&cache,&request,&reply)==0&&reply.width==8&&reply.height==4,what);
 	}
+	request=request_for(IMAGED_REQUEST_FILE,SELFTEST_FILE ".webp",0);
+	check(write_fixture(SELFTEST_FILE ".webp",fixture_anim,sizeof(fixture_anim))==0&&
+		imaged_cache_lookup(&cache,&request,&reply)==0&&reply.frame_count==1&&
+		reply.bytes==32U,"an animated file requested still publishes its first frame");
+	request.animate=true;
+	check(imaged_cache_lookup(&cache,&request,&reply)==0&&reply.frame_count==3&&
+		reply.loop_count==2&&reply.duration_ms==140&&reply.bytes==96U&&
+		reply.frames[0].offset==0&&reply.frames[1].offset==32&&
+		reply.frames[2].offset==64&&reply.frames[0].delay_ms==30&&
+		reply.frames[1].delay_ms==70&&reply.frames[2].delay_ms==40,
+		"an animated WebP file publishes every frame and its delays");
+	{
+		const uint32_t*pixels=map_image(&reply);
+		check(pixels!=MAP_FAILED&&near(pixels[0],0xffff0000U)&&
+			near(pixels[8],0xff0000ffU)&&near(pixels[16],0xffff0000U),
+			"every animated frame has its own pixels in the shared image");
+		if(pixels!=MAP_FAILED)(void)munmap((void*)pixels,(size_t)reply.bytes);
+	}
 	request=request_for(IMAGED_REQUEST_FILE,SELFTEST_FILE ".ppm",0);
 	check(write_fixture(SELFTEST_FILE ".ppm",fixture_green_ppm,sizeof(fixture_green_ppm)-1U)==0&&
 		imaged_cache_lookup(&cache,&request,&reply)==0&&near(first_pixel(&reply),0xff00ff00U),
@@ -295,12 +362,36 @@ static void test_formats(void){
 	request=request_for(IMAGED_REQUEST_FILE,SELFTEST_FILE ".txt",0);
 	errno=0;
 	check(imaged_cache_lookup(&cache,&request,&reply)<0&&errno==ENOTSUP,"an unknown format reports ENOTSUP");
+	gui_image_animation animation={0};
+	check(gui_image_animation_decode(
+		fixture_anim,sizeof(fixture_anim),NULL,0,true,&animation)==0&&
+		animation.frame_count==3&&animation.frames[2].offset==64,
+		"the GUI animation decoder returns all frames");
+	gui_image_animation_destroy(&animation);
+	check(gui_image_animation_decode(
+		fixture_jpeg,sizeof(fixture_jpeg),NULL,0,false,&animation)==0&&
+		animation.frame_count==1,
+		"a progressive JPEG falls back to stb after the bounded backend declines");
+	gui_image_animation_destroy(&animation);
+	errno=0;
+	check(gui_image_animation_decode(
+		"not an image",12,NULL,0,true,&animation)<0&&errno==ENOTSUP&&!animation.pixels,
+		"an unknown GUI animation format reports ENOTSUP");
+	errno=0;
+	check(gui_image_animation_decode(
+		fixture_anim,20,NULL,0,true,&animation)<0&&errno==EINVAL&&!animation.pixels,
+		"a truncated WebP fails in the bounded backend without stb fallback");
+	errno=0;
+	check(gui_image_animation_decode(
+		fixture_anim,IMAGE_INPUT_LIMIT+1U,NULL,0,true,&animation)<0&&errno==EFBIG,
+		"the GUI animation entry point enforces the input limit before decoding");
 	imaged_cache_destroy(&cache);
 	for(size_t index=0;index<sizeof(fixtures)/sizeof(fixtures[0]);index++){
 		(void)snprintf(path,sizeof(path),SELFTEST_FILE "%s",fixtures[index].suffix);
 		(void)unlink(path);
 	}
 	(void)unlink(SELFTEST_FILE ".txt");
+	(void)unlink(SELFTEST_FILE ".webp");
 }
 
 static volatile sig_atomic_t server_stopping;
@@ -324,6 +415,123 @@ static bool server_wait(int bus){
 	return up;
 }
 
+/* A deliberately malformed reply: mode picks which animation field is wrong. */
+static void bad_int(ipcbus_writer*writer,const char*key,int64_t value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_int(writer,value);
+}
+
+struct bad_server_state{
+	int fd;
+	unsigned mode;
+};
+
+static int32_t bad_image_reply(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	struct bad_server_state*state=userdata;
+	unsigned mode=state->mode;
+	ipcbus_writer writer;
+	uint32_t count=mode==4?1U:3U;
+	uint64_t bytes=mode==4?32U:mode==3?95U:96U;
+	(void)bus,(void)message;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	bad_int(&writer,"width",4);
+	bad_int(&writer,"height",2);
+	bad_int(&writer,"stride",16);
+	bad_int(&writer,"bytes",(int64_t)bytes);
+	bad_int(&writer,"frame_count",count);
+	bad_int(&writer,"loop_count",2);
+	bad_int(&writer,"duration_ms",count==1?10:140);
+	if(mode==1||mode>=3){
+		ipcbus_write_key(&writer,"frame_offsets");
+		ipcbus_write_array_begin(&writer);
+		for(uint32_t index=0;index<count;index++)ipcbus_write_int(&writer,index*32);
+		ipcbus_write_array_end(&writer);
+	}
+	if(mode==2||mode>=3){
+		ipcbus_write_key(&writer,"frame_delays_ms");
+		ipcbus_write_array_begin(&writer);
+		if(count==1)ipcbus_write_int(&writer,10);
+		else{
+			ipcbus_write_int(&writer,30);
+			ipcbus_write_int(&writer,70);
+			ipcbus_write_int(&writer,40);
+		}
+		ipcbus_write_array_end(&writer);
+	}
+	ipcbus_write_key(&writer,"pixels");
+	ipcbus_write_shm(&writer,state->fd,0,96,false);
+	ipcbus_write_map_end(&writer);
+	int32_t result=ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
+static void test_malformed_server(void){
+	int ready[2],status=0;
+	pid_t child;
+	(void)gui_bus();
+	check(pipe(ready)==0,"make the malformed reply server gate");
+	if(ready[0]<0)return;
+	fflush(stdout);
+	child=fork();
+	if(child==0){
+		int bus=ipcbus_create(),fd;
+		void*target;
+		char paths[5][32];
+		struct bad_server_state states[5];
+		(void)close(ready[0]);
+		if(bus<0||(fd=ipcbus_shm_create("imaged-bad",96,&target))<0)_exit(2);
+		memset(target,0,96);
+		(void)munmap(target,96);
+		for(unsigned mode=0;mode<5;mode++){
+			states[mode]=(struct bad_server_state){fd,mode};
+			(void)snprintf(paths[mode],sizeof(paths[mode]),"/test/images-bad%u",mode);
+			if(ipcbus_create_method(bus,paths[mode],"File",bad_image_reply,&states[mode])<0)_exit(3);
+		}
+		if(write(ready[1],"1",1)!=1)_exit(4);
+		(void)close(ready[1]);
+		for(;;){
+			struct pollfd readyfd={.fd=bus,.events=POLLIN};
+			if(poll(&readyfd,1,1000)<0){
+				if(errno==EINTR)continue;
+				break;
+			}
+			(void)ipcbus_poll(bus,0);
+		}
+		_exit(0);
+	}
+	(void)close(ready[1]);
+	char gate=0;
+	check(child>0&&read(ready[0],&gate,1)==1,"start the malformed reply server");
+	(void)close(ready[0]);
+	if(child>0){
+		for(unsigned mode=0;mode<4;mode++){
+			char path[32];
+			gui_image_animation_view view;
+			(void)snprintf(path,sizeof(path),"/test/images-bad%u",mode);
+			errno=0;
+			check(gui_image_client_attach_animation(
+				path,IMAGED_REQUEST_FILE,"anything",0,&view)<0&&errno==EPROTO,
+				mode==0?"an animation reply without frame arrays is refused":
+				mode==1?"an animation reply without delays is refused":
+				mode==2?"an animation reply without offsets is refused":
+				"an animation reply with a short byte count is refused");
+		}
+		gui_image_animation_view one;
+		check(gui_image_client_attach_animation(
+			"/test/images-bad4",IMAGED_REQUEST_FILE,"anything",0,&one)==0&&
+			one.frame_count==1&&one.frames[0].offset==0&&one.frames[0].delay_ms==10&&
+			one.image.bytes==32U,
+			"a one-frame animation still supplies both frame arrays");
+		if(one.frames)gui_image_client_detach_animation(&one);
+		(void)kill(child,SIGTERM);
+		(void)waitpid(child,&status,0);
+	}
+}
+
 static void test_server(void){
 	static imaged_cache cache,unused;
 	struct imaged_stats stats;
@@ -331,6 +539,7 @@ static void test_server(void){
 	int status=0,other;
 	pid_t child;
 	check(write_fixture(SELFTEST_FILE ".png",fixture_png,sizeof(fixture_png))==0,"write the served fixture");
+	check(write_fixture(SELFTEST_FILE ".webp",fixture_anim,sizeof(fixture_anim))==0,"write the served animation");
 	fflush(stdout);
 	child=fork();
 	if(child==0){
@@ -348,7 +557,8 @@ static void test_server(void){
 	check(other>=0&&imaged_open(other,SELFTEST_PATH,&unused)<0,"a second daemon cannot serve the same path");
 	if(other>=0)(void)ipcbus_destroy(other);
 	check(gui_image_client_attach(SELFTEST_PATH,IMAGED_REQUEST_FILE,SELFTEST_FILE ".png",0,&first)==0&&
-		first.width==4&&first.height==2&&first.stride==16&&near(first.pixels[0],0xffff0000U),
+		first.width==4&&first.height==2&&first.stride==16&&first.bytes==32U&&
+		near(first.pixels[0],0xffff0000U),
 		"a client maps a decoded file");
 	check(gui_image_client_attach(SELFTEST_PATH,IMAGED_REQUEST_FILE,SELFTEST_FILE ".png",0,&second)==0&&
 		second.pixels!=first.pixels&&second.pixels[7]==first.pixels[7],
@@ -361,6 +571,18 @@ static void test_server(void){
 		errno==EINVAL,"the daemon refuses a relative path");
 	check(gui_image_client_stats(SELFTEST_PATH,&stats)==0&&stats.hits==1&&stats.misses==1&&
 		stats.failures==2&&stats.entries==1,"the daemon reports its statistics");
+	gui_image_animation_view animated;
+	check(gui_image_client_attach_animation(
+		SELFTEST_PATH,IMAGED_REQUEST_FILE,SELFTEST_FILE ".webp",0,&animated
+	)==0&&animated.frame_count==3&&animated.loop_count==2&&
+		animated.duration_ms==140&&animated.frames[0].offset==0&&
+		animated.frames[1].offset==32&&animated.frames[2].delay_ms==40&&
+		animated.image.bytes==96U&&animated.image.pixels[0]==0xffff0000U&&
+		animated.image.pixels[8]==0xff0000ffU,
+		"a client maps one shared image with all animation metadata");
+	gui_image_client_detach_animation(&animated);
+	check(!animated.image.pixels&&!animated.frames&&!animated.frame_count,
+		"detaching an animation view releases its mapping and frame table");
 	(void)kill(child,SIGTERM);
 	check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0,"the daemon stops on SIGTERM");
 	check(first.pixels[0]==second.pixels[0],"mapped pixels outlive the daemon");
@@ -368,11 +590,13 @@ static void test_server(void){
 	gui_image_client_detach(&second);
 	check(!first.pixels&&!second.pixels,"a view detached forgets its pixels");
 	(void)unlink(SELFTEST_FILE ".png");
+	(void)unlink(SELFTEST_FILE ".webp");
 }
 
 int main(void){
 	test_cache();
 	test_formats();
+	test_malformed_server();
 	test_server();
 	if(failures){
 		printf("imaged selftest: %u failure(s)\n",failures);
