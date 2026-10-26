@@ -151,7 +151,19 @@ extern uint64_t ipcbus_bus_id(int bus);
  */
 extern int ipcbus_describe(int handle,const ipcbus_value*description);
 extern int ipcbus_describe_writer(int handle,ipcbus_writer*w);
+/* Single-message compatibility call; use pages for an unbounded namespace. */
 extern int ipcbus_list(int bus,const char*prefix,ipcbus_result*result);
+typedef struct ipcbus_list_cursor{
+	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
+	unsigned kind;
+	bool done;
+}ipcbus_list_cursor;
+/* Start with a zero cursor; release each page before asking for the next.
+ * result.value is an array, cursor.done marks the end. Concurrent inserts
+ * behind the cursor may be missed; returned keys never repeat. */
+extern int ipcbus_list_page(int bus,const char*prefix,ipcbus_list_cursor*cursor,ipcbus_result*result);
+/* unavailable lists failed namespace providers, valid until result release. */
+extern int ipcbus_list_page_ex(int bus,const char*prefix,ipcbus_list_cursor*cursor,ipcbus_result*result,ipcbus_view*unavailable);
 /*
  * Root's: only uid, and members of gid unless it is -1, may make names
  * under prefix from now on; or anyone again. 0, else -1 and errno, EPERM

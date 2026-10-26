@@ -43,6 +43,7 @@
 static bool json;
 static int timeout_ms;
 static int bus=-1;
+static char listing_where[2*IPCBUS_PATH_MAX+IPCBUS_NAME_MAX+96];
 
 static void usage(FILE*f){
 	fputs("usage: busctl [--json] [--timeout MS] COMMAND [ARGS]\n"
@@ -139,25 +140,35 @@ static void print_answer(ipcbus_view v){
 
 /* ------------------------------------------------------------- listings */
 
-// a listing's entries, sorted by path then name
+// A page's entries, sorted by path/name/kind.
 typedef struct entry{
 	const char*path;
 	const char*name;
 	ipcbus_view v;
 }entry;
 
-static int compare_entries(const void*a,const void*b){
-	const entry*x=a,*y=b;
-	int r=strcmp(x->path,y->path);
-	return r?r:strcmp(x->name,y->name);
-}
-
-// what List says under prefix, sorted, in res to be released; NULL with errno
-static entry*listing(const char*prefix,ipcbus_result*res,size_t*count){
+// One ordered page; its views stay in res until released.
+static entry*listing(const char*prefix,ipcbus_list_cursor*cursor,ipcbus_result*res,size_t*count){
 	entry*e;
 	size_t n;
+	if(!prefix)prefix="/";
+	snprintf(listing_where,sizeof(listing_where),"%s.ListPage prefix=%s after=%s/%s kind=%u",
+		KERNEL_PATH,prefix,cursor->path[0]?cursor->path:"<start>",cursor->name,cursor->kind);
 	*res=(ipcbus_result){.timeout_ms=timeout_ms};
-	if(ipcbus_list(bus,prefix,res)<0)return NULL;
+	ipcbus_view unavailable={0};
+	if(ipcbus_list_page_ex(bus,prefix,cursor,res,&unavailable)<0)return NULL;
+	if(res->status<0||(res->flags&IPCBUS_MSGF_ERROR)){
+		int r=res->status<0?-res->status:EIO;
+		ipcbus_result_release(bus,res);
+		errno=r;
+		return NULL;
+	}
+	for(size_t i=0;i<ipcbus_view_count(unavailable);i++){
+		ipcbus_view issue=ipcbus_view_at(unavailable,i);
+		fprintf(stderr,"busctl: %s: unavailable service=%s path=%s name=%s stage=%s: %s\n",
+			listing_where,string_of(issue,"service"),string_of(issue,"path"),
+			string_of(issue,"name"),string_of(issue,"stage"),explain((int)int_of(issue,"error")));
+	}
 	n=ipcbus_view_count(res->value);
 	if(!(e=calloc(n?n:1,sizeof(*e)))){
 		ipcbus_result_release(bus,res);
@@ -168,8 +179,12 @@ static entry*listing(const char*prefix,ipcbus_result*res,size_t*count){
 		e[i].v=ipcbus_view_at(res->value,i);
 		e[i].path=string_of(e[i].v,"path");
 		e[i].name=string_of(e[i].v,"name");
+		int error=(int)int_of(e[i].v,"error");
+		if(error)fprintf(stderr,"busctl: %s: unavailable path=%s name=%s service=%s bus=%lld pid=%lld stage=%s: %s\n",
+			listing_where,e[i].path,e[i].name,int_of(e[i].v,"pid")?"userspace":"kernel",
+			(long long)int_of(e[i].v,"bus"),(long long)int_of(e[i].v,"pid"),
+			string_of(e[i].v,"stage"),explain(error));
 	}
-	qsort(e,n,sizeof(*e),compare_entries);
 	*count=n;
 	return e;
 }
@@ -190,60 +205,78 @@ static void print_description(ipcbus_view v){
 
 static int do_list(const char*prefix,bool tree){
 	ipcbus_result res;
-	const char*last=NULL;
+	ipcbus_list_cursor cursor={0};
+	char last[IPCBUS_PATH_MAX]={0};
+	bool first=true;
 	size_t n;
-	entry*e=listing(prefix?prefix:"/",&res,&n);
-	if(!e)return failed("List",errno);
-	if(json){
-		putchar('[');
+	entry*e=listing(prefix?prefix:"/",&cursor,&res,&n);
+	if(!e)return failed(listing_where,errno);
+	if(json)putchar('[');
+	for(;;){
 		for(size_t i=0;i<n;i++){
-			if(i)putchar(',');
-			value_print(stdout,e[i].v,-1);
+			if(json){
+				if(!first)putchar(',');
+				first=false;
+				value_print(stdout,e[i].v,-1);
+				continue;
+			}
+			if(tree){
+				if(strcmp(last,e[i].path))printf("%s\n",e[i].path);
+				strlcpy(last,e[i].path,sizeof(last));
+				printf("  %-9s %-28s ",kind_name(int_of(e[i].v,"kind")),e[i].name);
+			}else printf("%-9s %s%s%s  ",kind_name(int_of(e[i].v,"kind")),e[i].path,strcmp(e[i].path,"/")?"/":"",e[i].name);
+			print_owner(e[i].v);
+			print_description(e[i].v);
+			if(int_of(e[i].v,"error"))printf("  [unavailable: %s]",explain((int)int_of(e[i].v,"error")));
+			putchar('\n');
 		}
-		puts("]");
-	}else for(size_t i=0;i<n;i++){
-		if(tree){
-			if(!last||strcmp(last,e[i].path))printf("%s\n",e[i].path);
-			last=e[i].path;
-			printf("  %-9s %-28s ",kind_name(int_of(e[i].v,"kind")),e[i].name);
-		}else printf("%-9s %s%s%s  ",kind_name(int_of(e[i].v,"kind")),e[i].path,strcmp(e[i].path,"/")?"/":"",e[i].name);
-		print_owner(e[i].v);
-		print_description(e[i].v);
-		putchar('\n');
+		fflush(stdout);
+		free(e);
+		ipcbus_result_release(bus,&res);
+		if(cursor.done)break;
+		if(!(e=listing(prefix?prefix:"/",&cursor,&res,&n)))return failed(listing_where,errno);
 	}
-	free(e);
-	ipcbus_result_release(bus,&res);
+	if(json)puts("]");
 	return 0;
 }
 
 static int do_introspect(const char*path){
 	ipcbus_result res,props={.timeout_ms=timeout_ms};
+	ipcbus_list_cursor cursor={0};
 	bool have_props;
 	size_t n,shown=0;
-	entry*e=listing(path,&res,&n);
-	if(!e)return failed("List",errno);
-	have_props=ipcbus_read_properties(bus,path,&props)>=0;
-	for(size_t i=0;i<n;i++){
-		int64_t kind=int_of(e[i].v,"kind");
-		if(strcmp(e[i].path,path))continue;
-		shown++;
-		printf("%-9s %-28s ",kind_name(kind),e[i].name);
-		print_owner(e[i].v);
-		print_description(e[i].v);
-		putchar('\n');
-		if(kind==IPCBUS_OBJ_PROPERTY&&have_props){
-			ipcbus_view v=ipcbus_view_get(props.value,e[i].name);
-			if(ipcbus_view_type(v)!=IPCBUS_TYPE_INVALID){
-				fputs("          = ",stdout);
-				value_print(stdout,v,-1);
-				putchar('\n');
+	entry*e=listing(path,&cursor,&res,&n);
+	if(!e)return failed(listing_where,errno);
+	have_props=ipcbus_read_properties(bus,path,&props)>=0&&props.status>=0;
+	for(;;){
+		for(size_t i=0;i<n;i++){
+			int64_t kind=int_of(e[i].v,"kind");
+			if(strcmp(e[i].path,path))continue;
+			shown++;
+			printf("%-9s %-28s ",kind_name(kind),e[i].name);
+			print_owner(e[i].v);
+			print_description(e[i].v);
+			putchar('\n');
+			if(kind==IPCBUS_OBJ_PROPERTY&&have_props){
+				ipcbus_view v=ipcbus_view_get(props.value,e[i].name);
+				if(ipcbus_view_type(v)!=IPCBUS_TYPE_INVALID){
+					fputs("          = ",stdout);
+					value_print(stdout,v,-1);
+					putchar('\n');
+				}
 			}
+		}
+		free(e);
+		ipcbus_result_release(bus,&res);
+		if(cursor.done)break;
+		if(!(e=listing(path,&cursor,&res,&n))){
+			int r=errno;
+			ipcbus_result_release(bus,&props);
+			return failed(listing_where,r);
 		}
 	}
 	if(!shown)fprintf(stderr,"busctl: nothing at %s\n",path);
-	if(have_props)ipcbus_result_release(bus,&props);
-	free(e);
-	ipcbus_result_release(bus,&res);
+	ipcbus_result_release(bus,&props);
 	return shown?0:1;
 }
 
@@ -394,13 +427,20 @@ static bool run(volatile bool*stop,int ms){
 // the kind of what is at path/name, 0 for nothing there now
 static int64_t kind_at(const char*path,const char*name){
 	ipcbus_result res;
+	ipcbus_list_cursor cursor={0};
 	int64_t kind=0;
 	size_t n;
-	entry*e=listing(path,&res,&n);
-	if(!e)return 0;
-	for(size_t i=0;i<n;i++)if(!strcmp(e[i].path,path)&&!strcmp(e[i].name,name))kind=int_of(e[i].v,"kind");
-	free(e);
-	ipcbus_result_release(bus,&res);
+	bool past=false;
+	do{
+		entry*e=listing(path,&cursor,&res,&n);
+		if(!e)return 0;
+		for(size_t i=0;i<n;i++){
+			if(strcmp(e[i].path,path)){past=true;break;}
+			if(!strcmp(e[i].name,name))kind=int_of(e[i].v,"kind");
+		}
+		free(e);
+		ipcbus_result_release(bus,&res);
+	}while(!cursor.done&&!past);
 	return kind;
 }
 
@@ -426,17 +466,20 @@ static int do_watch(const char*path,const char*name){
 
 static int do_names(const char*prefix){
 	ipcbus_result res;
+	ipcbus_list_cursor cursor={0};
 	size_t n;
 	entry*e;
 	// watched first, so nothing that comes meanwhile is missed
 	if(ipcbus_watch_names(bus,prefix,on_message,NULL)<0)return failed(prefix,errno);
-	if(!(e=listing(prefix,&res,&n)))return failed("List",errno);
-	for(size_t i=0;i<n;i++){
-		ipcbus_message m={.type=IPCBUS_MSG_UP,.path=e[i].path,.name=e[i].name,.kind=(uint16_t)int_of(e[i].v,"kind")};
-		print_message(&m,NULL,NULL);
-	}
-	free(e);
-	ipcbus_result_release(bus,&res);
+	do{
+		if(!(e=listing(prefix,&cursor,&res,&n)))return failed(listing_where,errno);
+		for(size_t i=0;i<n;i++){
+			ipcbus_message m={.type=IPCBUS_MSG_UP,.path=e[i].path,.name=e[i].name,.kind=(uint16_t)int_of(e[i].v,"kind")};
+			print_message(&m,NULL,NULL);
+		}
+		free(e);
+		ipcbus_result_release(bus,&res);
+	}while(!cursor.done);
 	fflush(stdout);
 	return run(NULL,-1)?0:1;
 }

@@ -8,3 +8,6 @@ target-flags-user-busctl += -I$(TOPDIR)/libs/cjson
 
 $(O)/user/busctl.elf: $(target-user-busctl)
 target-user += $(O)/user/busctl.stripped.elf
+
+target-user-busctl-scale-selftest += $(O)/user/busctl/tests/scale-selftest.c.o
+$(O)/user/busctl-scale-selftest.elf: $(target-user-busctl-scale-selftest)

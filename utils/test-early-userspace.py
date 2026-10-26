@@ -17,6 +17,7 @@ QEMU = os.environ.get('QEMU', 'qemu-system-aarch64')
 ACCEL = os.environ.get('QEMU_ACCEL') or subprocess.check_output(
     [str(TOPDIR / 'utils/qemu-accel.sh'), QEMU], text=True).strip()
 CPU = os.environ.get('QEMU_CPU', 'host' if ACCEL == 'kvm' else 'cortex-a710')
+KERNEL_LOG = re.compile(rb'\[[ \t]*[0-9]+\.[0-9]+\][ \t]+[A-Z]+:[^\r\n]*\r?\n')
 
 
 def boot(directory, cpus, archive, degraded=False, real_config=False):
@@ -54,9 +55,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     log.flush()
                     if b'PANIC' in data or b'Unhandled CPU Exception' in data:
                         raise RuntimeError(f'{name}: kernel failure; see {log.name}')
-                    output = re.sub(
-                        rb'\[[ \t]*[0-9]+\.[0-9]+\][ \t]+[A-Z]+:[^\r\n]*\r?\n',
-                        b'', data)
+                    output = KERNEL_LOG.sub(b'', data)
                     if marker in output:
                         return
 
@@ -80,6 +79,15 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             receive(b'EARLY_SHELL_OK')
             send('busctl get /kernel/boot State')
             receive(b'"completed"')
+            start = len(data)
+            send("devctl show /bad//path; printf 'DEVCTL_SHOW_EXIT_%s\\n' $?; "
+                 "devctl why /bad//path; printf 'DEVCTL_WHY_EXIT_%s\\n' $?; "
+                 "printf 'EARLY_DEVCTL_%s\\n' DONE")
+            receive(b'EARLY_DEVCTL_DONE')
+            errors = KERNEL_LOG.sub(b'', data[start:])
+            if (errors.count(b'Invalid argument') != 2 or
+                    b'DEVCTL_SHOW_EXIT_1' not in errors or b'DEVCTL_WHY_EXIT_1' not in errors):
+                raise RuntimeError('devctl did not preserve server EINVAL')
             units = {}
             for unit_name in (() if degraded else ('core', 'kernel-boot', 'base', 'default')):
                 start = len(data)
@@ -87,8 +95,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                 send(f"busctl --json call /system/esysmgr Get '{request}'; "
                      f"printf 'EARLY_%s_DONE\\n' {unit_name}")
                 receive(f'EARLY_{unit_name}_DONE'.encode())
-                reply = re.sub(rb'\[[ \t]*[0-9]+\.[0-9]+\][ \t]+[A-Z]+:[^\r\n]*\r?\n',
-                               b'', data[start:])
+                reply = KERNEL_LOG.sub(b'', data[start:])
                 replies = re.findall(rb'(?m)^\{"status":0,"value":.*', reply)
                 if not replies:
                     raise RuntimeError(f'{unit_name}: missing manager reply')

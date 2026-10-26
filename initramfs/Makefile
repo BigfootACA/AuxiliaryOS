@@ -10,7 +10,7 @@ initramfs-deps := $(initramfs-icons) \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
 		$(TOPDIR)/user/lvgl-benchmark/%,$(wildcard $(TOPDIR)/user/*/*.xml)) \
 	$(initramfs-locales)
-test-programs := confd-selftest logd-selftest ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test \
+test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test \
 	wifi-test crypto-test lvgl-benchmark
 ifeq ($(ARCH),arm64)
 test-programs += kexec-test kvm-test kvm-linux-test

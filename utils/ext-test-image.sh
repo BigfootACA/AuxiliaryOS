@@ -35,7 +35,7 @@ extract_partition(){
 
 create_disk(){
 	local disk="$1" work cleanup payload image index type features
-	work="$(mktemp -d /tmp/test1-ext-image.XXXXXX)"
+	work="$(mktemp -d "$(dirname "$disk")/test1-ext-image.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
 	trap "$cleanup" EXIT
 	payload="$work/fixture.txt"
@@ -72,7 +72,7 @@ create_disk(){
 
 verify_disk(){
 	local disk="$1" work cleanup image index type status=0
-	work="$(mktemp -d /tmp/test1-ext-verify.XXXXXX)"
+	work="$(mktemp -d "$(dirname "$disk")/test1-ext-verify.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
 	trap "$cleanup" EXIT
 	for index in 0 1 2;do
