@@ -48,6 +48,7 @@ enum initdata_type{
 	INITDATA_I2C_DRIVER         = 0x1000001F,
 	INITDATA_SPI_DRIVER         = 0x10000020,
 	INITDATA_PROBE_INIT         = 0x10000021,
+	INITDATA_IPCBUS_NAMESPACE   = 0x10000022,
 	INITDATA_TYPE_MAX          = UINTN_MAX,
 };
 #define HAVE_initdata_type

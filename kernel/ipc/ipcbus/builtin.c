@@ -131,7 +131,7 @@ static void write_acl(ipcbus_writer*w,const perm_acl*acl,uint32_t mode){
 // a description larger than this is left out of a list, which holds every object's
 #define LISTED_DESC_MAX 4096U
 
-static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sender*owner,const ipcbus_perm*perm,const ipcbus_pvalue*desc,bool readable){
+static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sender*owner,const ipcbus_perm*perm,const ipcbus_pvalue*desc,bool readable,unsigned nested,int error,bool ready){
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"path");
 	ipcbus_write_string(w,e->key);
@@ -154,6 +154,12 @@ static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sende
 	}
 	ipcbus_write_key(w,"bus");
 	ipcbus_write_int(w,(int64_t)owner->bus);
+	if(error&&readable){
+		ipcbus_write_key(w,"unavailable");ipcbus_write_bool(w,true);
+		ipcbus_write_key(w,"error");ipcbus_write_int(w,error);
+		ipcbus_write_key(w,"stage");ipcbus_write_string(w,e->kind==IPCBUS_KIND_PROPERTY?"getter":"call");
+	}
+	if(!ready&&readable){ipcbus_write_key(w,"valueReady");ipcbus_write_bool(w,false);}
 	if(desc&&readable){
 		ipcbus_view v=ipcbus_view_root(desc->data,desc->len,NULL);
 		ipcbus_write_key(w,"description");
@@ -161,10 +167,29 @@ static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sende
 		 * One object's says what it is, it does not make the list fail for
 		 * everyone: too large or too deep to go here, it is left out.
 		 */
-		if(desc->len>LISTED_DESC_MAX||w->depth+ipcbus_view_depth(v)>IPCBUS_VALUE_DEPTH)ipcbus_write_null(w);
+		if(desc->len>LISTED_DESC_MAX||w->depth+nested+ipcbus_view_depth(v)>IPCBUS_VALUE_DEPTH)ipcbus_write_null(w);
 		else ipcbus_write_view(w,v);
 	}
 	ipcbus_write_map_end(w);
+}
+
+bool ipcbus_listed_write(ipcbus_writer*w,ipcbus_entry*entry,ipcbus_kcall*call,unsigned nested){
+	ipcbus_pvalue*desc=NULL;
+	ipcbus_sender owner;
+	ipcbus_perm perm;
+	spinlock_lock(&entry->lock);
+	bool live=listed_locked(entry,&owner,&perm,&desc);
+	int error=entry->prop?__atomic_load_n(&entry->prop->read_error,__ATOMIC_ACQUIRE):
+		entry->m?__atomic_load_n(&entry->m->last_error,__ATOMIC_ACQUIRE):0;
+	bool ready=!entry->prop||entry->prop->value_ready;
+	spinlock_unlock(&entry->lock);
+	if(live){
+		bool readable=entry->kind==IPCBUS_KIND_METHOD||ipcbus_perm_allows(entry,&perm,call->cred,PERM_READ);
+		write_listed(w,entry,&owner,&perm,desc,readable,nested,error,ready);
+		ipcbus_perm_fini(&perm);
+	}
+	ipcbus_pvalue_put(desc);
+	return live;
 }
 
 static int list_names(ipcbus_kcall*call,void*priv){
@@ -182,6 +207,7 @@ static int list_names(ipcbus_kcall*call,void*priv){
 		if(at.at&&!(prefix=ipcbus_view_string(at,NULL)))return -EINVAL;
 	}
 	if(ipcbus_check_path(prefix))return -EINVAL;
+	if((r=ipcbus_namespace_prepare(prefix)))return -r;
 	/*
 	 * As many as there are, once there is room for them all, and no more
 	 * than a list has: more than that may come only on a later look, with
@@ -198,21 +224,7 @@ static int list_names(ipcbus_kcall*call,void*priv){
 	ipcbus_write_array_begin(&w);
 	for(size_t i=0;i<n;i++){
 		ipcbus_entry*e=found[i];
-		ipcbus_pvalue*desc=NULL;
-		ipcbus_sender owner;
-		ipcbus_perm perm;
-		bool live;
-		spinlock_lock(&e->lock);
-		live=listed_locked(e,&owner,&perm,&desc);
-		spinlock_unlock(&e->lock);
-		if(live){
-			// a method is there to be called; a channel or property is read, by those who may
-			bool readable=e->kind==IPCBUS_KIND_METHOD||ipcbus_perm_allows(e,&perm,call->cred,PERM_READ);
-			write_listed(&w,e,&owner,&perm,desc,readable);
-			ipcbus_perm_fini(&perm);
-			count++;
-		}
-		ipcbus_pvalue_put(desc);
+		if(ipcbus_listed_write(&w,e,call,0))count++;
 		ipcbus_entry_put(e);
 	}
 	free(found);
@@ -232,6 +244,7 @@ static int properties(ipcbus_kcall*call,void*priv){
 	(void)priv;
 	if(ipcbus_view_type(request)==IPCBUS_TYPE_MAP)path=ipcbus_view_string(ipcbus_view_get(request,"path"),NULL);
 	if(!path||ipcbus_check_path(path))return -EINVAL;
+	if((r=ipcbus_namespace_prepare(path)))return -r;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	if(!(r=ipcbus_property_read_path(path,call->cred,&w,&count))){

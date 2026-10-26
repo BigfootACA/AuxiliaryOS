@@ -316,11 +316,13 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,const char*name,uint64_t cookie,ipcbus_sub**out){
 	bool watch=kind==IPCBUS_KIND_PROPERTY;
 	ipcbus_pvalue*first=NULL;
+	ipcbus_property*property=NULL;
 	ipcbus_sub*sub;
 	ipcbus_entry*e;
 	ipcbus_charge charged;
 	int r;
 	*out=NULL;
+	if((r=ipcbus_namespace_prepare(path)))return r;
 	if((r=ipcbus_name_charge(!conn->kernel,path,&charged)))return r;
 	if((r=ipcbus_entry_get(kind,path,name,true,&e))){
 		ipcbus_name_uncharge(&charged);
@@ -353,14 +355,17 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	sub->linked=true;
 	// an object that is already there is reported as coming up
 	if(e->ch||e->m||e->prop)sub_report(sub,IPCBUS_SUBCTL_UP);
-	if(e->prop)first=ipcbus_pvalue_get(e->prop->value);
+	if(e->prop){first=ipcbus_pvalue_get(e->prop->value);property=ipcbus_property_get(e->prop);}
 	spinlock_unlock(&e->lock);
 	if(first){
 		ipcbus_msg msg;
-		ipcbus_pvalue_msg(first,&msg);
-		(void)ipcbus_entry_send(e,&msg,0,sub);
+		if(!ipcbus_property_refresh(property,&first)){
+			ipcbus_pvalue_msg(first,&msg);
+			(void)ipcbus_entry_send(e,&msg,0,sub);
+		}
 		ipcbus_pvalue_put(first);
 	}
+	ipcbus_property_put(property);
 	if(watch)mutex_unlock(&e->wlock);
 	ipcbus_entry_put(e);
 	*out=sub;
@@ -372,6 +377,7 @@ int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind
 	ipcbus_sub*sub;
 	int r;
 	*out=NULL;
+	if(mode!=IPCBUS_SUB_ACTIVATOR&&(r=ipcbus_namespace_prepare(prefix)))return r;
 	if(mode==IPCBUS_SUB_NAME)return EINVAL;
 	// counted against its user as one name holds, and more, see IPCBUS_PREFIX_WEIGHT
 	if((r=ipcbus_name_charge(!conn->kernel,prefix,&charged)))return r;
@@ -636,6 +642,26 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 	if(prepared)ipcbus_files_put(files,msg.nfiles);
 	if(to!=stack)free(to);
 	return r;
+}
+
+bool ipcbus_entry_listening(ipcbus_entry*entry){
+	bool prefixes=__atomic_load_n(&prefix_senders,__ATOMIC_ACQUIRE)!=0,listening=false;
+	spinlock_lock(&entry->lock);
+	const ipcbus_perm*perm=ipcbus_entry_perm_locked(entry);
+	for(list*l=entry->subs.head;l;l=list_next(l)){
+		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
+		if(ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ)){listening=true;break;}
+	}
+	if(!listening&&prefixes){
+		ipcbus_msg event={.type=IPCBUS_MSG_EVENT};
+		spinlock_lock(&ipcbus_prefix_lock);
+		ipcbus_sub*sub;
+		for(prefix_walk w=prefix_walk_of(&prefix_sending,entry);(sub=prefix_next(&w));)
+			if(sends_to(sub,entry,perm,&event)){listening=true;break;}
+		spinlock_unlock(&ipcbus_prefix_lock);
+	}
+	spinlock_unlock(&entry->lock);
+	return listening;
 }
 
 int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub*extra){

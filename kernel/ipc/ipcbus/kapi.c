@@ -20,6 +20,10 @@ int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len){
 	return ipcbus_kchannel_send_to(ch,0,data,len);
 }
 
+bool ipcbus_kchannel_listening(ipcbus_kchannel*ch){
+	return ch&&ipcbus_entry_listening(ch->entry);
+}
+
 int ipcbus_kchannel_send_to(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len){
 	return ipcbus_kchannel_send_files(ch,bus,data,len,NULL,0);
 }
@@ -88,12 +92,45 @@ int ipcbus_kproperty_describe(ipcbus_kproperty*prop,const void*data,size_t len){
 }
 
 int ipcbus_kproperty_create(const char*path,const char*name,uint32_t flags,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out){
+	return ipcbus_kproperty_create_mode(path,name,flags,IPCBUS_MODE_DEFAULT,data,len,review,priv,out);
+}
+
+int ipcbus_kproperty_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out){
 	ipcbus_pvalue*value;
 	int r;
 	if(!out)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name))||(r=kernel_value(data,len,&value)))return r;
-	return ipcbus_property_create(NULL,NULL,path,name,0,flags,IPCBUS_MODE_DEFAULT,value,review,priv,out);
+	return ipcbus_property_create(NULL,NULL,path,name,0,flags,mode,value,review,priv,out);
+}
+
+int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out){
+	ipcbus_writer w;
+	ipcbus_pvalue*value;
+	const void*data;
+	size_t len;
+	int r;
+	if(!out||!read)return EINVAL;
+	*out=NULL;
+	if((r=ipcbus_check_names(path,name)))return r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_null(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=kernel_value(data,len,&value);
+	ipcbus_writer_fini(&w);
+	return r?r:ipcbus_property_create_reader(path,name,flags,mode,value,review,read,priv,out);
+}
+
+int ipcbus_kproperty_read(ipcbus_kproperty*prop,ipcbus_writer*w){
+	if(!prop||!w)return EINVAL;
+	spinlock_lock(&prop->entry->lock);
+	ipcbus_pvalue*value=ipcbus_pvalue_get(prop->value);
+	spinlock_unlock(&prop->entry->lock);
+	if(!value)return ENOENT;
+	int r=ipcbus_property_refresh(prop,&value);
+	if(!r)r=ipcbus_write_view(w,ipcbus_view_root(value->data,value->len,NULL));
+	ipcbus_pvalue_put(value);
+	return r;
 }
 
 // what kernel code may change of its own objects: everything
@@ -147,6 +184,17 @@ int ipcbus_kproperty_set_many(ipcbus_kproperty*const*props,const void*const*data
 int ipcbus_kproperty_set_flags(ipcbus_kproperty*prop,uint32_t flags){
 	if(!prop)return EINVAL;
 	return ipcbus_property_set_flags(prop,flags);
+}
+
+int ipcbus_kproperty_set_reader(ipcbus_kproperty*prop,ipcbus_kproperty_read_fn read,void*priv){
+	if(!prop||prop->conn)return EINVAL;
+	mutex_lock_uninterruptible(&prop->read_lock);
+	spinlock_lock(&prop->read_state);
+	prop->read=read;
+	prop->read_priv=priv;
+	spinlock_unlock(&prop->read_state);
+	mutex_unlock(&prop->read_lock);
+	return 0;
 }
 
 void ipcbus_kproperty_destroy(ipcbus_kproperty*prop){

@@ -54,6 +54,7 @@
 
 // both include the terminating NUL
 #define IPCBUS_PATH_MAX 256
+#define IPCBUS_PATH_DEPTH_MAX 32U
 #define IPCBUS_NAME_MAX 64
 // descriptors passed with one message, FD and SHM values together
 #define IPCBUS_MAX_FDS 16
@@ -70,6 +71,8 @@
 #define IPCBUS_OFF_NONE 0xFFFFFFFFU
 // a synchronous answer up to this long comes back in the call's own buffer
 #define IPCBUS_REPLY_INLINE 512U
+#define IPCBUS_LIST_PAGE_MAX 64U
+#define IPCBUS_LIST_PAGE_BYTES 32768U
 // the largest value a property holds
 #define IPCBUS_PROPERTY_MAX 0x10000U
 

@@ -27,11 +27,21 @@
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/core/initdata.h>
+#include<kernel/core/sections.h>
 
 #define PROP_FLAGS (IPCBUS_PROP_READONLY|IPCBUS_PROP_REVIEW|IPCBUS_PROP_PERSISTENT)
 
 unsigned ipcbus_alive_properties;
 unsigned ipcbus_alive_values;
+static workqueue*read_wq;
+static void property_read_work(work_struct*work);
+
+static void property_read_init(void){
+	read_wq=alloc_workqueue("ipcbus-read",0,4);
+	if(!read_wq)log_error("cannot create property reader workers");
+}
+REGISTER_TASK_INIT(property_read_init);
 
 ipcbus_pvalue*ipcbus_pvalue_get(ipcbus_pvalue*v){
 	if(v)__atomic_add_fetch(&v->refs,1,__ATOMIC_RELAXED);
@@ -89,6 +99,7 @@ void ipcbus_property_put(ipcbus_property*prop){
 	if(!prop||__atomic_sub_fetch(&prop->refs,1,__ATOMIC_ACQ_REL))return;
 	ipcbus_pvalue_put(prop->value);
 	ipcbus_pvalue_put(prop->desc);
+	ipcbus_pvalue_put(prop->read_value);
 	ipcbus_entry_put(prop->entry);
 	ipcbus_name_uncharge(&prop->charged);
 	ipcbus_conn_put(prop->conn);
@@ -128,6 +139,7 @@ static int store(ipcbus_property*prop,ipcbus_pvalue*value,bool tell_owner,uint64
 	value->version=++e->seq;
 	old=prop->value;
 	prop->value=value;
+	prop->value_ready=true;
 	spinlock_unlock(&e->lock);
 	ipcbus_charge_shrink(&prop->charged,ipcbus_value_weight(old));
 	if(version)*version=value->version;
@@ -152,7 +164,7 @@ static int review_kernel(ipcbus_kcall*kc,void*priv){
 	return 0;
 }
 
-int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out){
+static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
 	ipcbus_property*prop,*dropped=NULL;
 	perm_cred cred;
 	ipcbus_entry*e;
@@ -176,11 +188,18 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	}
 	__atomic_add_fetch(&ipcbus_alive_properties,1,__ATOMIC_RELAXED);
 	prop->refs=1;
+	mutex_init(&prop->read_lock,"ipcbus-property-reader");
+	spinlock_init(&prop->read_state);
+	INIT_WORK(&prop->read_work,property_read_work);
+	completion_init(&prop->read_done,"ipcbus-property-read");
 	prop->conn=ipcbus_conn_get(conn);
 	prop->cookie=cookie;
 	prop->flags=flags;
 	prop->fn=fn;
 	prop->priv=priv;
+	prop->read=read;
+	prop->read_priv=priv;
+	prop->value_ready=!read;
 	if(conn)ipcbus_sender_current(&prop->owner,conn);
 	ipcbus_perm_init(&prop->perm,conn?&prop->owner:NULL,mode);
 	perm_cred_current(&cred);
@@ -257,13 +276,23 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	ipcbus_entry_changed_locked(e,true);
 	spinlock_unlock(&e->lock);
 	// after the UP, which is queued already
-	ipcbus_pvalue_msg(value,&msg);
-	(void)ipcbus_entry_send(e,&msg,IPCBUS_SEND_SUBS,NULL);
+	if(prop->value_ready){
+		ipcbus_pvalue_msg(value,&msg);
+		(void)ipcbus_entry_send(e,&msg,IPCBUS_SEND_SUBS,NULL);
+	}
 	mutex_unlock(&e->wlock);
 	ipcbus_property_put(dropped);
 	prop->bus=bus?file_ref(bus):NULL;
 	*out=prop;
 	return 0;
+}
+
+int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out){
+	return property_create(conn,bus,path,name,cookie,flags,mode,value,fn,NULL,priv,out);
+}
+
+int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
+	return property_create(NULL,NULL,path,name,0,flags,mode,value,fn,read,priv,out);
 }
 
 void ipcbus_property_destroy(ipcbus_property*prop){
@@ -287,6 +316,13 @@ void ipcbus_property_destroy(ipcbus_property*prop){
 	 * Nobody can find the property any more. Reviewed writes the owner has
 	 * not read fail; ones it has read wait for its answer, or its bus.
 	 */
+	mutex_lock_uninterruptible(&prop->read_lock);
+	spinlock_lock(&prop->read_state);
+	prop->read=NULL;
+	prop->read_priv=NULL;
+	spinlock_unlock(&prop->read_state);
+	mutex_unlock(&prop->read_lock);
+	flush_work(&prop->read_work);
 	if(prop->review){
 		ipcbus_method_destroy(prop->review);
 		prop->review=NULL;
@@ -359,21 +395,105 @@ int ipcbus_property_set_flags(ipcbus_property*prop,uint32_t flags){
 	return 0;
 }
 
+static void property_read_work(work_struct*work){
+	ipcbus_property*found=container_of_work(work,ipcbus_property,read_work);
+	int r=0;
+	uint64_t version=0;
+	ipcbus_pvalue*fresh=NULL;
+	mutex_lock_uninterruptible(&found->read_lock);
+	if(found->read){
+		spinlock_lock(&found->entry->lock);
+		bool alive=found->entry->prop==found;
+		if(alive)version=found->value->version;
+		spinlock_unlock(&found->entry->lock);
+		if(!alive)r=ENOENT;
+		else{
+			ipcbus_writer w;
+			const void*data;
+			size_t len;
+			ipcbus_writer_init(&w,NULL,0);
+			r=found->read(&w,found->read_priv);
+			if(!r)r=ipcbus_writer_finish(&w,&data,&len);
+			if(!r){
+				ipcbus_src src={.kptr=data,.len=len};
+				ipcbus_sender who={0};
+				r=ipcbus_pvalue_new(&src,&who,&fresh);
+			}
+			ipcbus_writer_fini(&w);
+		}
+	}else r=ENOENT;
+	mutex_unlock(&found->read_lock);
+	if(fresh)fresh->version=version;
+	spinlock_lock(&found->read_state);
+	found->read_value=fresh;
+	found->read_result=r;
+	int old=__atomic_exchange_n(&found->read_error,r,__ATOMIC_ACQ_REL);
+	found->reading=false;
+	complete_all(&found->read_done);
+	spinlock_unlock(&found->read_state);
+	if(r==ETIMEDOUT&&old!=r)log_warning("unavailable path=%s name=%s service=kernel stage=getter error=%d",
+		found->entry->key,found->entry->name,r);
+}
+
+int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value){
+	int r=0;
+	spinlock_lock(&found->read_state);
+	if(!found->read){
+		spinlock_unlock(&found->read_state);
+		spinlock_lock(&found->entry->lock);
+		bool ready=found->value_ready;
+		spinlock_unlock(&found->entry->lock);
+		return ready?0:EAGAIN;
+	}
+	if(!read_wq){spinlock_unlock(&found->read_state);return ENOTSUP;}
+	if(!found->reading&&!found->read_waiters){
+		ipcbus_pvalue_put(found->read_value);
+		found->read_value=NULL;
+		found->reading=true;
+		completion_reinit(&found->read_done);
+		queue_work(read_wq,&found->read_work);
+	}
+	found->read_waiters++;
+	spinlock_unlock(&found->read_state);
+	r=wait_for_completion_timeout(&found->read_done,1000);
+	if(found->test_read_wait)found->test_read_wait(r,found->test_read_data);
+	spinlock_lock(&found->read_state);
+	if(!r){
+		r=found->read_result;
+		if(!r){
+			ipcbus_pvalue_put(*value);
+			*value=ipcbus_pvalue_get(found->read_value);
+		}
+	}
+	found->read_waiters--;
+	bool report=r==ETIMEDOUT&&found->reading&&
+		__atomic_exchange_n(&found->read_error,r,__ATOMIC_ACQ_REL)!=r;
+	spinlock_unlock(&found->read_state);
+	if(report)log_warning("unavailable path=%s name=%s service=kernel stage=getter error=%d",
+		found->entry->key,found->entry->name,r);
+	return r;
+}
+
 int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,uint32_t want,ipcbus_property**prop,ipcbus_pvalue**value){
-	ipcbus_property*found;
+	ipcbus_property*found=NULL;
 	ipcbus_entry*e;
 	int r;
 	if(prop)*prop=NULL;
 	if(value)*value=NULL;
+	if((r=ipcbus_namespace_prepare(path)))return r;
 	if((r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,false,&e)))return r;
 	spinlock_lock(&e->lock);
-	if(!(found=e->prop))r=ENOENT;
-	else if(want&&!ipcbus_perm_allows_locked(&found->perm,cred,want))r=EACCES;
+	if(!e->prop)r=ENOENT;
+	else if(want&&!ipcbus_perm_allows_locked(&e->prop->perm,cred,want))r=EACCES;
 	else{
-		if(prop)*prop=ipcbus_property_get(found);
+		found=ipcbus_property_get(e->prop);
 		if(value)*value=ipcbus_pvalue_get(found->value);
 	}
 	spinlock_unlock(&e->lock);
+	if(found&&value)r=ipcbus_property_refresh(found,value);
+	if(r&&value){ipcbus_pvalue_put(*value);*value=NULL;}
+	if(!r&&prop)*prop=ipcbus_property_get(found);
+	ipcbus_property_put(found);
 	ipcbus_entry_put(e);
 	return r;
 }
@@ -456,6 +576,7 @@ int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size
 		// the old value goes back in its place, to be put
 		along[i]=e->prop->value;
 		e->prop->value=value;
+		e->prop->value_ready=true;
 		spinlock_unlock(&e->lock);
 		if((now=ipcbus_value_weight(along[i]))>then)ipcbus_charge_shrink(&which[i]->charged,now-then);
 	}
@@ -479,7 +600,7 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,ipcbus_writer
 		free(found);
 		if(total>IPCBUS_LIST_MAX)return E2BIG;
 		cap=total+16;
-		if(!(found=malloc(cap*sizeof(*found)*2)))return ENOMEM;
+		if(!(found=zalloc(cap*sizeof(*found)*3)))return ENOMEM;
 	}
 	// the properties right at the path, the rest let go
 	for(size_t i=0;i<n;i++){
@@ -488,6 +609,7 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,ipcbus_writer
 		else ipcbus_entry_put(e);
 	}
 	values=(ipcbus_pvalue**)(found+cap);
+	ipcbus_property**props=(ipcbus_property**)(values+cap);
 	sort_by_entry(found,NULL,kept);
 	// writes of several hold all their wlocks, so this sees all of one or none
 	if(!(r=lock_all(found,kept,&locked)))for(size_t i=0;i<kept;i++){
@@ -496,9 +618,11 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,ipcbus_writer
 		prop=found[i]->prop;
 		// one the caller may not read is not there for it
 		values[i]=prop&&ipcbus_perm_allows_locked(&prop->perm,cred,PERM_READ)?ipcbus_pvalue_get(prop->value):NULL;
+		if(values[i])props[i]=ipcbus_property_get(prop);
 		spinlock_unlock(&found[i]->lock);
 	}
 	unlock_all(found,locked);
+	for(size_t i=0;i<kept&&!r;i++)if(props[i])r=ipcbus_property_refresh(props[i],&values[i]);
 	for(size_t i=0;i<kept;i++){
 		if(!r&&values[i]){
 			ipcbus_view v=ipcbus_view_root(values[i]->data,values[i]->len,NULL);
@@ -508,7 +632,8 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,ipcbus_writer
 			else ipcbus_write_view(w,v);
 			(*count)++;
 		}
-		if(!r)ipcbus_pvalue_put(values[i]);
+		ipcbus_pvalue_put(values[i]);
+		ipcbus_property_put(props[i]);
 		ipcbus_entry_put(found[i]);
 	}
 	free(found);

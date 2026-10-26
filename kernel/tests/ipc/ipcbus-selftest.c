@@ -977,6 +977,33 @@ static ipcbus_view listed(ipcbus_view list,const char*name){
 	return (ipcbus_view){0};
 }
 
+static bool root_pages(void){
+	static uint64_t reply[IPCBUS_LIST_PAGE_BYTES/8];
+	ipcbus_view next={0};
+	unsigned total=0;
+	bool found=false;
+	for(unsigned page=0;page<4096;page++){
+		const void*data;
+		size_t len;
+		int status=0;
+		ipcbus_writer_reset(&tw);
+		ipcbus_write_map_begin(&tw);
+		ipcbus_write_key(&tw,"prefix");ipcbus_write_string(&tw,"/");
+		if(next.at){ipcbus_write_key(&tw,"cursor");ipcbus_write_view(&tw,next);}
+		ipcbus_write_map_end(&tw);
+		if(ipcbus_writer_finish(&tw,&data,&len)||
+		   ipcbus_kconn_call(NULL,"/kernel/ipcbus","ListPage",data,len,reply,sizeof(reply),&len,&status,1000)||status<0)return false;
+		ipcbus_view result=ipcbus_view_root(reply,len,NULL),rows=ipcbus_view_get(result,"entries");
+		if(ipcbus_view_type(rows)!=IPCBUS_TYPE_ARRAY||(size_t)status!=ipcbus_view_count(rows))return false;
+		total+=(unsigned)status;
+		if(listed(rows,"List").at)found=true;
+		next=ipcbus_view_get(result,"next");
+		if(ipcbus_view_is_null(next))return total>=5&&found;
+		if(ipcbus_view_type(next)!=IPCBUS_TYPE_MAP)return false;
+	}
+	return false;
+}
+
 static void test_list(void){
 	// everything there is, which grows as the kernel puts more on the bus
 	static uint64_t reply[1024];
@@ -1001,8 +1028,7 @@ static void test_list(void){
 	one=listed(root,"L2");
 	check(ipcbus_view_int(ipcbus_view_get(one,"kind"),&kind)&&kind==IPCBUS_OBJ_METHOD&&
 		!ipcbus_view_get(one,"description").at,"and none for one that has none");
-	check(list_under(NULL,reply,sizeof(reply),&len)>=5&&listed(ipcbus_view_root(reply,len,NULL),"List").at,
-		"everything is under /, the kernel's own methods too");
+	check(root_pages(),"paged listing covers / including the kernel's own methods");
 	check(list_under("not a path",reply,sizeof(reply),&len)==-EINVAL,"a prefix that is not a path is refused");
 	check(!ipcbus_kchannel_describe(ch,NULL,0)&&list_under(SUB,reply,sizeof(reply),&len)==2&&
 		!ipcbus_view_get(listed(ipcbus_view_root(reply,len,NULL),"L1"),"description").at,"a description can be taken away");
@@ -1210,6 +1236,68 @@ static void test_queued(void){
 	ipcbus_conn_put(s.conn);
 }
 
+typedef struct read_race{
+	completion getter,finish,expired,late,release_expired,release_late;
+}read_race;
+
+typedef struct read_client{completion done;int result;int64_t value;}read_client;
+
+static int race_getter(ipcbus_writer*w,void*data){
+	read_race*r=data;
+	complete(&r->getter);
+	wait_for_completion(&r->finish);
+	return ipcbus_write_int(w,42);
+}
+
+static void race_wait(int error,void*data){
+	read_race*r=data;
+	if(error==ETIMEDOUT){complete(&r->expired);wait_for_completion(&r->release_expired);}
+	else if(!error){complete(&r->late);wait_for_completion(&r->release_late);}
+}
+
+static int race_reader(void*data){
+	read_client*c=data;
+	uint64_t value[8];
+	size_t len=0;
+	c->result=ipcbus_kproperty_get(PATH,"SharedRead",value,sizeof(value),&len,NULL);
+	if(!c->result&&!ipcbus_view_int(ipcbus_view_root(value,len,NULL),&c->value))c->result=EINVAL;
+	complete(&c->done);
+	return 0;
+}
+
+static void test_read_completion(void){
+	read_race r={0};
+	read_client a={0},b={0};
+	ipcbus_kproperty*property=NULL;
+	task*first=NULL,*second=NULL;
+	completion_init(&r.getter,"shared-getter");completion_init(&r.finish,"shared-finish");
+	completion_init(&r.expired,"shared-expired");completion_init(&r.late,"shared-late");
+	completion_init(&r.release_expired,"shared-release-expired");completion_init(&r.release_late,"shared-release-late");
+	completion_init(&a.done,"shared-first-done");completion_init(&b.done,"shared-second-done");
+	if(!check(!ipcbus_kproperty_create_lazy(PATH,"SharedRead",IPCBUS_PROP_READONLY,0444,NULL,race_getter,&r,&property),
+		"create a shared getter completion race"))return;
+	property->test_read_wait=race_wait;property->test_read_data=&r;
+	first=spawn("shared-first",race_reader,&a);
+	if(!check(first&&!wait_for_completion_timeout(&r.getter,1000),"first reader enters the shared getter"))goto done;
+	task_msleep(500);
+	second=spawn("shared-second",race_reader,&b);
+	if(!check(second&&!wait_for_completion_timeout(&r.expired,1500),"first deadline expires before the getter completes"))goto done;
+	complete_all(&r.finish);
+	if(!check(!wait_for_completion_timeout(&r.late,500),"getter succeeds before the second reader consumes its result"))goto done;
+	complete_all(&r.release_expired);
+	check(!wait_for_completion_timeout(&a.done,500)&&a.result==ETIMEDOUT,
+		"expired reader finishes before the successful reader consumes the shared result");
+	complete_all(&r.release_late);
+	check(!wait_for_completion_timeout(&b.done,500)&&!b.result&&b.value==42,
+		"a timely reader keeps the successful result after another deadline expires");
+	check(!__atomic_load_n(&property->read_error,__ATOMIC_ACQUIRE),"expired waiter cannot mark a completed getter unavailable");
+done:
+	complete_all(&r.finish);complete_all(&r.release_expired);complete_all(&r.release_late);
+	if(first)reap(first,NULL);
+	if(second)reap(second,NULL);
+	ipcbus_kproperty_destroy(property);
+}
+
 static int ipcbus_selftest(void){
 	size_t names=ipcbus_entry_count();
 	passed=failed=0;
@@ -1230,6 +1318,7 @@ static int ipcbus_selftest(void){
 	test_list();
 	test_many();
 	test_queued();
+	test_read_completion();
 	ipcbus_writer_fini(&tw);
 	check(ipcbus_entry_count()==names,"every name taken is released");
 	log_info("ipcbus self test done: %u passed, %u failed",passed,failed);

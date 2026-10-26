@@ -527,6 +527,10 @@ int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms){
 				p->state=IPCBUS_PEND_ABANDONED;
 				spinlock_unlock(&p->lock);
 				call_leave(p,true);
+				if(r==ETIMEDOUT&&__atomic_exchange_n(&p->method->last_error,r,__ATOMIC_ACQ_REL)!=r)
+					log_warning("unavailable path=%s name=%s service=%llu pid=%d stage=call error=%d",
+						p->method->entry->key,p->method->entry->name,
+						(unsigned long long)p->method->owner.bus,p->method->owner.pid,r);
 				return r;
 			}
 			/* A caller waiting for an answer, such as one to Boot, must not hold up an OS handoff. */
@@ -547,6 +551,8 @@ int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms){
 		(void)wait_queue_wait_guarded_uninterruptible(&p->wq,&p->lock);
 	}
 	spinlock_unlock(&p->lock);
+	__atomic_store_n(&p->method->last_error,
+		p->error==ETIMEDOUT||p->error==ECONNRESET?p->error:0,__ATOMIC_RELEASE);
 	return p->error;
 }
 

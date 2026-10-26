@@ -11,3 +11,5 @@ target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/shm.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/kapi.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/syscall.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/builtin.c.o
+target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/listing.c.o
+target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/prepare.c.o

@@ -27,6 +27,22 @@
 #include<sys/ipcbus.h>
 #include<ipcbus-value.h>
 
+typedef struct ipcbus_namespace{
+	const char*prefix;
+	int(*prepare)(void);
+	/* Snapshot progress without waiting for prepare. */
+	void(*status)(ipcbus_writer*w);
+	int last_error;
+	struct ipcbus_namespace*next;
+}ipcbus_namespace;
+
+/* Preparation must bound its waits, return errno and not query its namespace. */
+#define REGISTER_IPCBUS_NAMESPACE_STATUS(_name,_prefix,_prepare,_status) \
+	static ipcbus_namespace ipcbus_namespace_##_name={.prefix=(_prefix),.prepare=(_prepare),.status=(_status)}; \
+	INITDATA(ipcbus_namespace_##_name,INITDATA_IPCBUS_NAMESPACE,&ipcbus_namespace_##_name)
+#define REGISTER_IPCBUS_NAMESPACE(_name,_prefix,_prepare) \
+	REGISTER_IPCBUS_NAMESPACE_STATUS(_name,_prefix,_prepare,NULL)
+
 struct file;
 extern bool ipcbus_file_is_bus(struct file*fo);
 typedef struct ipcbus_channel ipcbus_kchannel;
@@ -49,9 +65,11 @@ typedef int(*ipcbus_kmethod_fn)(ipcbus_kcall*call,void*priv);
  * whatever the property should hold instead, less than 0 refuses.
  */
 typedef int(*ipcbus_kproperty_review_fn)(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,void*priv);
+typedef int(*ipcbus_kproperty_read_fn)(ipcbus_writer*w,void*priv);
 
 // kernel/ipc/ipcbus/kapi.c: 0 or a positive errno, EEXIST when taken
 extern int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out);
+extern bool ipcbus_kchannel_listening(ipcbus_kchannel*ch);
 // never blocks on a subscriber; one whose queue is full gets a LOST
 extern int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len);
 // to the subscriptions of the bus of that id only
@@ -78,8 +96,15 @@ extern void ipcbus_kmethod_destroy(ipcbus_kmethod*m);
  * IPCBUS_PROP_REVIEW needs review, which may be NULL otherwise.
  */
 extern int ipcbus_kproperty_create(const char*path,const char*name,uint32_t flags,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out);
+extern int ipcbus_kproperty_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out);
+/* Publish the reader without fetching or announcing an initial value. */
+extern int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
+extern int ipcbus_kproperty_read(ipcbus_kproperty*prop,ipcbus_writer*w);
 extern int ipcbus_kproperty_set(ipcbus_kproperty*prop,const void*data,size_t len);
 extern int ipcbus_kproperty_set_flags(ipcbus_kproperty*prop,uint32_t flags);
+/* Readers run on a bus worker. Calls wait interruptibly for at most 1 s;
+ * destroy drains the worker before the owner's storage may be freed. */
+extern int ipcbus_kproperty_set_reader(ipcbus_kproperty*prop,ipcbus_kproperty_read_fn read,void*priv);
 // n properties at once, all or none, see struct ipcbus_prop_many_args
 extern int ipcbus_kproperty_set_many(ipcbus_kproperty*const*props,const void*const*data,const size_t*len,size_t n);
 // returns once no review is running any more

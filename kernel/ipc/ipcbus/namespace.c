@@ -24,6 +24,44 @@
 
 spinlock ipcbus_ns_lock=spinlock_initiator;
 static hashmap names=hashmap_initiator;
+static avl_root ordered_names;
+
+static int compare_key(const ipcbus_entry*entry,const char*path,const char*name,uint8_t kind){
+	int r=strcmp(entry->key,path);
+	if(!r)r=strcmp(entry->name,name);
+	return r?r:(int)entry->kind-(int)kind;
+}
+
+static void order_add(ipcbus_entry*entry){
+	avl_node**slot=&ordered_names.node,*parent=NULL;
+	while(*slot){
+		ipcbus_entry*at=container_of(*slot,ipcbus_entry,order);
+		parent=*slot;
+		slot=compare_key(entry,at->key,at->name,at->kind)<0?&parent->left:&parent->right;
+	}
+	avl_insert(&ordered_names,&entry->order,parent,slot);
+}
+
+static ipcbus_entry*order_after(const char*path,const char*name,uint8_t kind){
+	avl_node*node=ordered_names.node;
+	ipcbus_entry*after=NULL;
+	while(node){
+		ipcbus_entry*entry=container_of(node,ipcbus_entry,order);
+		if(compare_key(entry,path,name,kind)>0){after=entry;node=node->left;}
+		else node=node->right;
+	}
+	return after;
+}
+
+static ipcbus_entry*order_next(ipcbus_entry*entry){
+	avl_node*node=&entry->order;
+	if(node->right){
+		for(node=node->right;node->left;node=node->left);
+		return container_of(node,ipcbus_entry,order);
+	}
+	while(node->parent&&node==node->parent->right)node=node->parent;
+	return node->parent?container_of(node->parent,ipcbus_entry,order):NULL;
+}
 // how many of the table's are paths' nodes, under ipcbus_ns_lock
 static size_t path_nodes;
 
@@ -454,6 +492,7 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 		e->refs=1;
 		e->hash=hash;
 		hashmap_add(&names,&e->hnode,hash);
+		order_add(e);
 		hang_locked(e,up);
 		spinlock_unlock(&ipcbus_ns_lock);
 		break;
@@ -484,6 +523,7 @@ void ipcbus_entry_put(ipcbus_entry*e){
 		// it goes, and every node that held nothing but it on the way up
 		for(ipcbus_entry*x=e;;){
 			ipcbus_entry*dir=x->dir;
+			if(x->kind!=IPCBUS_KIND_PATH)avl_erase(&ordered_names,&x->order);
 			hashmap_del(&names,&x->hnode,x->hash);
 			if(x->kind==IPCBUS_KIND_PATH)path_nodes--;
 			gone[n++]=x;
@@ -565,6 +605,38 @@ size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t
 	return n;
 }
 
+size_t ipcbus_entry_page(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more){
+	size_t n=0;
+	size_t plen=strlen(prefix);
+	bool descendants=path&&strcmp(path,prefix);
+	char child[IPCBUS_PATH_MAX+1];
+	*more=false;
+	if(!cap)return 0;
+	spinlock_lock(&ipcbus_ns_lock);
+	ipcbus_entry*entry=order_after(path?:prefix,name?:"",path?kind:0);
+	while(entry){
+		if(!ipcbus_path_under(entry,prefix,plen)){
+			if(descendants)break;
+			memcpy(child,prefix,plen);child[plen]='/';child[plen+1]=0;
+			entry=order_after(child,"",0);
+			descendants=true;
+			continue;
+		}
+		if(strcmp(entry->key,prefix))descendants=true;
+		spinlock_lock(&entry->lock);
+		bool live=entry->ch||entry->m||entry->prop;
+		spinlock_unlock(&entry->lock);
+		if(live){
+			if(n==cap){*more=true;break;}
+			out[n++]=entry;
+		}
+		entry=order_next(entry);
+	}
+	for(size_t i=0;i<n;i++)out[i]->refs++;
+	spinlock_unlock(&ipcbus_ns_lock);
+	return n;
+}
+
 int ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value,ipcbus_charge*charge){
 	ipcbus_pvalue*old;
 	int r;
@@ -583,6 +655,8 @@ int ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value,ipcbu
 }
 
 int ipcbus_call_lookup(const char*path,const char*name,const perm_cred*cred,ipcbus_method**out){
+	int prepared=ipcbus_namespace_prepare(path);
+	if(prepared){*out=NULL;return prepared;}
 	char key[IPCBUS_PATH_MAX+IPCBUS_NAME_MAX];
 	size_t keylen=make_key(key,path,name);
 	ipcbus_method*m=NULL;

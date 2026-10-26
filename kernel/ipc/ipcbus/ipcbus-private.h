@@ -58,6 +58,7 @@
 #include<poll.h>
 #include<list.h>
 #include<hashmap.h>
+#include<avltree.h>
 #include<sys/ipcbus.h>
 #include<ipcbus-value.h>
 #include<kernel/core/log.h>
@@ -74,6 +75,7 @@
 #include<kernel/mm/user-pages.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/perm.h>
 #include<kernel/ipc/ipcbus.h>
@@ -103,8 +105,6 @@
  */
 #define IPCBUS_PREFIX_WEIGHT 512U
 #define IPCBUS_ENTRY_USERS 1024U
-// the components a path may have, so that one name never keeps more than so many nodes
-#define IPCBUS_PATH_DEPTH_MAX 32U
 // names one list of what is under a path has at most: more is E2BIG, for a narrower prefix
 #define IPCBUS_LIST_MAX 16384U
 
@@ -307,6 +307,7 @@ enum ipcbus_kind{
 
 struct ipcbus_entry{
 	list hnode;
+	avl_node order;
 	uint64_t hash;
 	// under ipcbus_ns_lock
 	unsigned refs;
@@ -443,6 +444,7 @@ struct ipcbus_sub{
 
 struct ipcbus_method{
 	unsigned refs;
+	int last_error;
 	ipcbus_entry*entry;
 	// the bus that serves it, NULL for a kernel method
 	ipcbus_conn*conn;
@@ -549,6 +551,19 @@ struct ipcbus_pvalue{
 
 struct ipcbus_property{
 	unsigned refs;
+	mutex read_lock;
+	spinlock read_state;
+	work_struct read_work;
+	completion read_done;
+	ipcbus_pvalue*read_value;
+	unsigned read_waiters;
+	bool reading;
+	int read_result;
+	int read_error;
+	void(*test_read_wait)(int error,void*data);
+	void*test_read_data;
+	ipcbus_kproperty_read_fn read;
+	void*read_priv;
 	ipcbus_entry*entry;
 	// the owner's bus, NULL for a kernel property
 	ipcbus_conn*conn;
@@ -557,6 +572,7 @@ struct ipcbus_property{
 	// under entry->lock: IPCBUS_PROP_*, and the value
 	uint32_t flags;
 	ipcbus_pvalue*value;
+	bool value_ready;
 	/*
 	 * Under entry->lock: a persistent property whose owner went, with no
 	 * owner_sub, review or conn, kept by its own reference until taken over.
@@ -765,6 +781,11 @@ static inline uint32_t ipcbus_value_weight(const ipcbus_pvalue*v){
 }
 // how many names exist, which the self test expects back at 0
 extern size_t ipcbus_entry_count(void);
+extern int ipcbus_namespace_prepare(const char*prefix);
+extern int ipcbus_namespace_list(const char*prefix,ipcbus_writer*w);
+extern bool ipcbus_entry_listening(ipcbus_entry*entry);
+extern size_t ipcbus_entry_page(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more);
+extern bool ipcbus_listed_write(ipcbus_writer*w,ipcbus_entry*entry,ipcbus_kcall*call,unsigned nested);
 // whether a checked value is an error answer's, {"error": STRING, "message": STRING}
 extern int ipcbus_error_check(const void*data,size_t len);
 // whether e's path is prefix, of len bytes, or below it
@@ -862,6 +883,8 @@ extern int ipcbus_pvalue_new(const ipcbus_src*src,const ipcbus_sender*who,ipcbus
 extern void ipcbus_pvalue_msg(const ipcbus_pvalue*v,ipcbus_msg*msg);
 // taking over an orphan takes being its owning user, or root, else EACCES
 extern int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out);
+extern int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out);
+extern int ipcbus_property_refresh(ipcbus_property*prop,ipcbus_pvalue**value);
 extern void ipcbus_property_destroy(ipcbus_property*prop);
 // the owner's handle closed: a persistent property is orphaned, any other destroyed
 extern void ipcbus_property_release(ipcbus_property*prop);
