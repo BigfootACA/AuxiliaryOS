@@ -1,4 +1,4 @@
-crypto-sae-flags := -I$(TOPDIR)/libs/mbedtls/include -I$(TOPDIR)/libs/mbedtls/library \
+crypto-sae-flags := $(mbedtls-upstream-includes) \
 	-I$(shell $(CC) -print-file-name=include) -I$(TOPDIR)/kernel/drivers/crypt/crypto \
 	-DMBEDTLS_CONFIG_FILE='"ecdh-config.h"' -U__ARM_NEON -U__ARM_NEON__
 ifeq ($(ARCH),arm64)

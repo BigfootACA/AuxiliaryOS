@@ -27,16 +27,16 @@ $(O)/kernel/drivers/crypt/crypto/ecdh.c.o: $(TOPDIR)/kernel/drivers/crypt/crypto
 	$(TOPDIR)/kernel/drivers/crypt/crypto/ecdh-config.h $(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) \
-		-I$(TOPDIR)/libs/mbedtls/include -I$(TOPDIR)/libs/mbedtls/library \
+		$(mbedtls-upstream-includes) \
 		-I$(shell $(CC) -print-file-name=include) -U__ARM_NEON -U__ARM_NEON__ \
 		-I$(TOPDIR)/kernel/drivers/crypt/crypto -DMBEDTLS_CONFIG_FILE='"ecdh-config.h"' \
 		-MMD -c $< -o $@
 
-$(O)/kernel/drivers/crypt/crypto/ecdh-mbedtls/%.c.o: $(TOPDIR)/libs/mbedtls/library/%.c \
+$(O)/kernel/drivers/crypt/crypto/ecdh-mbedtls/%.c.o: $(TOPDIR)/libs/mbedtls/upstream/library/%.c \
 	$(TOPDIR)/kernel/drivers/crypt/crypto/ecdh-config.h $(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) \
-		-I$(TOPDIR)/libs/mbedtls/include -I$(TOPDIR)/libs/mbedtls/library \
+		$(mbedtls-upstream-includes) \
 		-I$(shell $(CC) -print-file-name=include) -U__ARM_NEON -U__ARM_NEON__ \
 		-I$(TOPDIR)/kernel/drivers/crypt/crypto -DMBEDTLS_CONFIG_FILE='"ecdh-config.h"' \
 		-MMD -c $< -o $@

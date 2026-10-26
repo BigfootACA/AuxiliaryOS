@@ -1,6 +1,6 @@
 target-user-sshd += $(addprefix $(O)/user/sshd/,\
 	main.c.o buffer.c.o crypto.c.o packet.c.o keys.c.o kex.c.o auth.c.o channel.c.o group.c.o sftp.c.o tests/protocol.c.o)
-target-flags-user-sshd += -I$(TOPDIR)/libs/mbedtls/include \
+target-flags-user-sshd += $(mbedtls-user-flags) \
 	-I$(TOPDIR)/libs/monocypher/upstream/src \
 	-I$(TOPDIR)/libs/monocypher/upstream/src/optional
 $(O)/user/sshd.elf: $(target-user-sshd) $(O)/user/libconf.so \

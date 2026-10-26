@@ -1,4 +1,4 @@
-crypto-hash-library-flags := -I$(TOPDIR)/libs/mbedtls/include -I$(TOPDIR)/libs/mbedtls/library \
+crypto-hash-library-flags := $(mbedtls-upstream-includes) \
 	-I$(TOPDIR)/kernel/drivers/crypt/crypto/hash -DMBEDTLS_CONFIG_FILE='"hash-config.h"' \
 	-U__ARM_NEON -U__ARM_NEON__
 ifeq ($(ARCH),arm64)
@@ -16,7 +16,7 @@ $(O)/kernel/drivers/crypt/crypto/hash/hash.c.o: $(TOPDIR)/kernel/drivers/crypt/c
 	@mkdir -p $(@D)
 	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) $(crypto-hash-library-flags) -MMD -c $< -o $@
 
-$(O)/kernel/drivers/crypt/crypto/hash/mbedtls/%.c.o: $(TOPDIR)/libs/mbedtls/library/%.c \
+$(O)/kernel/drivers/crypt/crypto/hash/mbedtls/%.c.o: $(TOPDIR)/libs/mbedtls/upstream/library/%.c \
 	$(TOPDIR)/kernel/drivers/crypt/crypto/hash/hash-config.h $(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) $(crypto-hash-library-flags) -MMD -c $< -o $@

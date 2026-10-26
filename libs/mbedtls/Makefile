@@ -1,5 +1,12 @@
 # Keep this list aligned with mbedtls_config.h.  Compiling every upstream
 # module roughly doubles clean-build work despite most modules being disabled.
+mbedtls-upstream-includes := \
+	-I$(TOPDIR)/libs/mbedtls/upstream/include \
+	-I$(TOPDIR)/libs/mbedtls/upstream/library
+mbedtls-user-flags := \
+	-I$(TOPDIR)/libs/mbedtls/config/include \
+	$(mbedtls-upstream-includes)
+
 mbedtls-library-source-names := \
 	aes.c \
 	asn1parse.c \
@@ -63,7 +70,7 @@ mbedtls-library-source-names := \
 	x509_crt.c
 
 mbedtls-library-sources := $(addprefix \
-	$(TOPDIR)/libs/mbedtls/library/,$(mbedtls-library-source-names) \
+	$(TOPDIR)/libs/mbedtls/upstream/library/,$(mbedtls-library-source-names) \
 )
 target-libs-mbedtls := \
 	$(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(mbedtls-library-sources)) \
@@ -75,8 +82,7 @@ target-flags-libs-mbedtls += \
 	-fno-lto \
 	-include $(TOPDIR)/include/defines.h \
 	-include $(TOPDIR)/include/stdc/assert.h \
-	-I$(TOPDIR)/libs/mbedtls/include \
-	-I$(TOPDIR)/libs/mbedtls/library \
+	$(mbedtls-user-flags) \
 	-U__ARM_NEON \
 	-U__ARM_NEON__ \
 	-Wno-unused-function \

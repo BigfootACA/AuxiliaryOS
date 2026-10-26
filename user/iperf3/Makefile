@@ -12,7 +12,7 @@ iperf3-cflags := \
 	-DAUXILIARYOS_NO_NORETURN_MACRO \
 	-I$(TOPDIR)/user/iperf3/compat \
 	-I$(TOPDIR)/user/iperf3/upstream \
-	-I$(TOPDIR)/libs/mbedtls/include \
+	$(mbedtls-user-flags) \
 	-Wno-unused-parameter \
 	-Wno-missing-field-initializers \
 	-Wno-error=implicit-fallthrough \

@@ -1,4 +1,4 @@
-crypto-aes-flags := -I$(TOPDIR)/libs/mbedtls/include -I$(TOPDIR)/libs/mbedtls/library \
+crypto-aes-flags := $(mbedtls-upstream-includes) \
 	-I$(TOPDIR)/kernel/drivers/crypt/crypto/aes -DMBEDTLS_CONFIG_FILE='"aes-config.h"' \
 	-U__ARM_NEON -U__ARM_NEON__
 ifeq ($(ARCH),arm64)
@@ -36,22 +36,22 @@ $(O)/kernel/drivers/crypt/crypto/aes/arm64-ce.c.o: $(TOPDIR)/kernel/drivers/cryp
 		$(O)/include/config.h $(build-options-stamp)
 		@mkdir -p $(@D)
 		$(CC) $(default-incs) $(default-ccflags) $(default-cflags) \
-			-march=armv8-a+crypto -I$(TOPDIR)/libs/mbedtls/include \
+			-march=armv8-a+crypto $(mbedtls-upstream-includes) \
 			-I$(shell $(CC) -print-file-name=include) \
-			-I$(TOPDIR)/libs/mbedtls/library -I$(TOPDIR)/kernel/drivers/crypt/crypto/aes \
+			-I$(TOPDIR)/kernel/drivers/crypt/crypto/aes \
 		-DMBEDTLS_CONFIG_FILE='"aes-config.h"' \
 		-Wno-unused-parameter -Wno-missing-braces -MMD -c $< -o $@
 
-$(O)/kernel/drivers/crypt/crypto/aes/mbedtls/%.c.o: $(TOPDIR)/libs/mbedtls/library/%.c \
+$(O)/kernel/drivers/crypt/crypto/aes/mbedtls/%.c.o: $(TOPDIR)/libs/mbedtls/upstream/library/%.c \
 	$(TOPDIR)/kernel/drivers/crypt/crypto/aes/aes-config.h $(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) $(crypto-aes-flags) -MMD -c $< -o $@
 
-$(O)/kernel/drivers/crypt/crypto/aes/mbedtls/aesce.c.o: $(TOPDIR)/libs/mbedtls/library/aesce.c \
+$(O)/kernel/drivers/crypt/crypto/aes/mbedtls/aesce.c.o: $(TOPDIR)/libs/mbedtls/upstream/library/aesce.c \
 	$(TOPDIR)/kernel/drivers/crypt/crypto/aes/aes-config.h $(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) -march=armv8-a+crypto \
-		-I$(TOPDIR)/libs/mbedtls/include -I$(TOPDIR)/libs/mbedtls/library -I$(shell $(CC) -print-file-name=include) \
+		$(mbedtls-upstream-includes) -I$(shell $(CC) -print-file-name=include) \
 		-I$(TOPDIR)/kernel/drivers/crypt/crypto/aes -DMBEDTLS_CONFIG_FILE='"aes-config.h"' -DMBEDTLS_AESCE_C \
 		-DMBEDTLS_AES_USE_HARDWARE_ONLY -Wno-unused-parameter -Wno-missing-braces -MMD -c $< -o $@
 
@@ -59,11 +59,11 @@ $(O)/kernel/drivers/crypt/crypto/aes/arm64-ce-hash.c.o: $(TOPDIR)/kernel/drivers
 	$(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) -march=armv8-a+crypto \
-		-I$(TOPDIR)/libs/mbedtls/include -I$(TOPDIR)/libs/mbedtls/library -I$(shell $(CC) -print-file-name=include) \
+		$(mbedtls-upstream-includes) -I$(shell $(CC) -print-file-name=include) \
 		-I$(TOPDIR)/kernel/drivers/crypt/crypto/hash -DMBEDTLS_CONFIG_FILE='"hash-config.h"' \
 		-Wno-unused-parameter -Wno-missing-braces -MMD -c $< -o $@
 
-$(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha1.c.o: $(TOPDIR)/libs/mbedtls/library/sha1.c \
+$(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha1.c.o: $(TOPDIR)/libs/mbedtls/upstream/library/sha1.c \
 	$(TOPDIR)/kernel/drivers/crypt/crypto/hash/hash-config.h $(TOPDIR)/kernel/drivers/crypt/crypto/aes/Makefile \
 	$(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
@@ -74,12 +74,12 @@ $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha1.c.o: $(TOPDIR)/libs/mbedtls
 		-Dmbedtls_sha1=ce_sha1 -Dmbedtls_internal_sha1_process=ce_internal_sha1_process \
 		-MMD -c $< -o $@
 
-$(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha256.c.o: $(TOPDIR)/libs/mbedtls/library/sha256.c \
+$(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha256.c.o: $(TOPDIR)/libs/mbedtls/upstream/library/sha256.c \
 	$(TOPDIR)/kernel/drivers/crypt/crypto/hash/hash-config.h $(TOPDIR)/kernel/drivers/crypt/crypto/aes/Makefile \
 	$(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) -march=armv8-a+crypto \
-		-I$(TOPDIR)/libs/mbedtls/include -I$(TOPDIR)/libs/mbedtls/library -I$(shell $(CC) -print-file-name=include) \
+		$(mbedtls-upstream-includes) -I$(shell $(CC) -print-file-name=include) \
 		-I$(TOPDIR)/kernel/drivers/crypt/crypto/hash -DMBEDTLS_CONFIG_FILE='"hash-config.h"' \
 		-DMBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_ONLY \
 		-Dmbedtls_sha256_init=ce_sha256_init -Dmbedtls_sha256_free=ce_sha256_free \
@@ -92,12 +92,12 @@ $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha256.c.o: $(TOPDIR)/libs/mbedt
 		-Wno-unused-parameter -Wno-missing-braces \
 		-MMD -c $< -o $@
 
-$(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha512.c.o: $(TOPDIR)/libs/mbedtls/library/sha512.c \
+$(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ce-sha512.c.o: $(TOPDIR)/libs/mbedtls/upstream/library/sha512.c \
 	$(TOPDIR)/kernel/drivers/crypt/crypto/hash/hash-config.h $(TOPDIR)/kernel/drivers/crypt/crypto/aes/Makefile \
 	$(O)/include/config.h $(build-options-stamp)
 	@mkdir -p $(@D)
 	$(CC) $(default-incs) $(default-ccflags) $(default-cflags) -march=armv8.2-a+sha3 \
-		-I$(TOPDIR)/libs/mbedtls/include -I$(TOPDIR)/libs/mbedtls/library -I$(shell $(CC) -print-file-name=include) \
+		$(mbedtls-upstream-includes) -I$(shell $(CC) -print-file-name=include) \
 		-I$(TOPDIR)/kernel/drivers/crypt/crypto/hash -DMBEDTLS_CONFIG_FILE='"hash-config.h"' \
 		-DMBEDTLS_SHA512_USE_A64_CRYPTO_ONLY \
 		-Dmbedtls_sha512_init=ce_sha512_init -Dmbedtls_sha512_free=ce_sha512_free \

@@ -40,3 +40,6 @@
 [submodule "libs/libcxx/upstream"]
 	path = libs/libcxx/upstream
 	url = https://github.com/llvm/llvm-project.git
+[submodule "libs/mbedtls/upstream"]
+	path = libs/mbedtls/upstream
+	url = https://github.com/Mbed-TLS/mbedtls.git

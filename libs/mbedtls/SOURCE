@@ -7,10 +7,8 @@ Commit: 068ff080b369adfac81509f9b57b2afabaf82dc5
 Archive: https://github.com/Mbed-TLS/mbedtls/archive/refs/tags/mbedtls-3.6.7.tar.gz
 Archive SHA-256: 807f0a1cc7c63b571180e9efeb6236b677e550869eb0442ace33aa9c69055fcc
 
-Imported paths: include, library, configs, LICENSE, README.md, ChangeLog,
-SECURITY.md. Upstream programs and tests are intentionally excluded. The
-AuxiliaryOS build profile is include/mbedtls/mbedtls_config.h; the upstream
-default profile is retained as configs/mbedtls_config-upstream.h.
+Upstream sources are pinned as the libs/mbedtls/upstream submodule. The
+AuxiliaryOS build profile is config/include/mbedtls/mbedtls_config.h.
 
 CA bundle: https://curl.se/ca/cacert.pem
 Mozilla certificate data: 2026-07-16
