@@ -136,6 +136,7 @@ int cdc_ncm_describe(
 	descriptor.data_idle.bAlternateSetting=0;
 	descriptor.data_idle.bNumEndpoints=0;
 	descriptor.data_idle.bInterfaceClass=USB_CLASS_CDC_DATA;
+	descriptor.data_idle.bInterfaceProtocol=1;
 	descriptor.data_active=descriptor.data_idle;
 	descriptor.data_active.bAlternateSetting=1;
 	descriptor.data_active.bNumEndpoints=2;

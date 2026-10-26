@@ -188,6 +188,23 @@ void test_usb_ncm_lifecycle(void){
 	check(!r,"bind the actual NCM function");
 	if(r)goto done;
 	cdc_ncm_state*state=function->private;
+	uint8_t descriptors[128];
+	unsigned alternates=0;
+	bool protocol_valid=true;
+	r=driver->describe(function,USB_SPEED_HIGH,false,descriptors,sizeof(descriptors),&length);
+	for(size_t offset=0;!r&&offset+2<=length;){
+		uint8_t size=descriptors[offset];
+		if(size<2||size>length-offset){protocol_valid=false;break;}
+		if(descriptors[offset+1]==USB_DT_INTERFACE&&size>=9&&
+		   descriptors[offset+5]==USB_CLASS_CDC_DATA){
+			protocol_valid&=descriptors[offset+7]==1;
+			if(descriptors[offset+3]<2)alternates|=1U<<descriptors[offset+3];
+			else protocol_valid=false;
+		}
+		offset+=size;
+	}
+	check(!r&&protocol_valid&&alternates==3,
+		"advertise NTB protocol on both NCM data interface alternates");
 	for(unsigned i=0;i<6;i++)snprintf(device_mac+i*2,sizeof(device_mac)-i*2,"%02X",state->netdev->dev_addr[i]);
 	r=usb_composite_copy_descriptor(composite,USB_DT_STRING,CDC_NCM_MAC_STRING,0x0409,string,sizeof(string),&length);
 	bool matches=!r&&length==26;
