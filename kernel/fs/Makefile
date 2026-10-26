@@ -16,5 +16,6 @@ include $(if $(CONFIG_UDF_FS),$(TOPDIR)/kernel/fs/udf/Makefile)
 include $(if $(CONFIG_9P_FS),$(TOPDIR)/kernel/fs/9p/Makefile)
 include $(if $(CONFIG_VIRTIO_FS),$(TOPDIR)/kernel/fs/virtio-fs/Makefile)
 include $(TOPDIR)/kernel/fs/fuse/Makefile
+include $(if $(CONFIG_ZIP_FS),$(TOPDIR)/kernel/fs/zipfs/Makefile)
 $(O)/kernel/fs/builtin.a: $(target-kernel-fs)
 target-kernel += $(O)/kernel/fs/builtin.a

@@ -29,4 +29,8 @@ config VIRTIO_FS
 	bool "Virtio filesystem"
 	default y if FULL
 
+config ZIP_FS
+	bool "Read-only ZIP filesystem"
+	default y if FULL
+
 endmenu
