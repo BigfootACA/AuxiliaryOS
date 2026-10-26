@@ -59,6 +59,28 @@ static const clk_ops clock_test_rate_ops={
 };
 static const clk_ops clock_test_parent_ops={.recalc_rate=clock_test_parent_rate};
 
+typedef struct clock_test_shared{
+	clk_hw hw;
+	unsigned disables;
+}clock_test_shared;
+
+static int clock_test_shared_quiesced(clk_hw*hw,bool*quiesced){
+	(void)hw;
+	*quiesced=false;
+	return 0;
+}
+
+static int clock_test_shared_disable_checked(clk_hw*hw){
+	clock_test_shared*state=hw->private;
+	state->disables++;
+	return 0;
+}
+
+static const clk_ops clock_test_shared_ops={
+	.is_quiesced=clock_test_shared_quiesced,
+	.disable_checked=clock_test_shared_disable_checked,
+};
+
 struct clock_test_late_parent {
 	clk_hw hw;
 	clk_hw *parents[2];
@@ -204,6 +226,27 @@ static void clock_selftest(void){
 	clk_disable_unprepare(&clock);
 	check((gate_reg&BIT(3))==0);
 	check(root.hw.prepare_count==0&&root.hw.enable_count==0);
+	clock_test_shared shared={.hw={.name="test-shared",.ops=&clock_test_shared_ops}};
+	clk shared_first={.hw=&shared.hw},shared_second={.hw=&shared.hw};
+	shared.hw.private=&shared;
+	check(clk_prepare_enable(&shared_first)==0);
+	check(clk_prepare_enable(&shared_second)==0);
+	check(shared.hw.prepare_count==2&&shared.hw.enable_count==2);
+	check(shared_first.prepare_count==1&&shared_first.enable_count==1);
+	check(shared_second.prepare_count==1&&shared_second.enable_count==1);
+	check(clk_disable_unprepare_checked(&shared_second)==0);
+	check(shared.hw.prepare_count==1&&shared.hw.enable_count==1);
+	check(shared_first.prepare_count==1&&shared_first.enable_count==1);
+	check(shared_second.prepare_count==0&&shared_second.enable_count==0);
+	check(clk_disable_unprepare_checked(&shared_first)==0);
+	check(!shared.hw.prepare_count&&!shared.hw.enable_count&&shared.disables==1);
+	check(clk_prepare(&shared_first)==0);
+	unsigned disables=shared.disables;
+	check(clk_disable_unprepare_checked(&shared_second)==0);
+	check(shared.hw.prepare_count==1&&!shared.hw.enable_count);
+	check(shared_first.prepare_count==1&&shared.disables==disables);
+	clk_unprepare(&shared_first);
+	check(!shared.hw.prepare_count&&!shared.hw.enable_count);
 	if(failed)log_error("%d clock self-tests failed",failed);
 	else log_info("all clock self-tests passed");
 	#undef check

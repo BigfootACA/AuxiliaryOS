@@ -63,6 +63,7 @@ struct clk_ops{
 	unsigned(*get_parent)(clk_hw*hw);
 	int(*set_parent)(clk_hw*hw,unsigned index);
 	int (*resolve_parent)(clk_hw *hw, unsigned int index, clk_hw **parent);
+	int(*disable_checked)(clk_hw*hw);
 };
 
 struct clk_hw{
@@ -104,6 +105,15 @@ struct clk_provider{
 	bool configuring;
 	bool of_node_valid;
 };
+
+/* Static adapters are used only when "clocks" is absent; count returns -ENOENT for unrelated nodes. */
+struct clk_firmware_binding{
+	int(*count)(of_node*node);
+	int(*resolve)(of_node*node,const char*name,unsigned index,of_phandle_args*args);
+	struct clk_firmware_binding*next;
+};
+
+extern int clk_firmware_binding_register(struct clk_firmware_binding*binding);
 
 struct clk_fixed_rate{
 	clk_hw hw;
@@ -151,6 +161,7 @@ extern clk_hw*clk_provider_simple_xlate(clk_provider*provider,const uint32_t*arg
 extern clk*clk_get(device*consumer,const char*id);
 extern clk*clk_get_by_name(device*consumer,const char*name);
 extern clk*clk_get_index(device*consumer,unsigned index);
+extern int clk_get_count(device*consumer);
 extern clk*clk_get_optional(device*consumer,const char*id);
 extern clk*clk_get_from_node(device*consumer,of_node*node,const char*id);
 extern clk*clk_get_index_from_node(device*consumer,of_node*node,unsigned index);
@@ -163,6 +174,7 @@ extern int clk_enable(clk*clock);
 extern void clk_disable(clk*clock);
 extern int clk_prepare_enable(clk*clock);
 extern void clk_disable_unprepare(clk*clock);
+extern int clk_disable_unprepare_checked(clk*clock);
 extern int clk_is_enabled(clk*clock);
 /* Zero means a valid result in *quiesced; errors leave it false.
  * The caller serializes clock ownership and rate/gate changes.

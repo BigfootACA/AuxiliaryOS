@@ -17,6 +17,8 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/regmap.h>
 #include<kernel/power/regulator.h>
 
 #define GDSC_CFG_OFFSET           0x04U
@@ -36,6 +38,8 @@ typedef struct qcom_gdsc_regulator{
 	uint8_t*base;
 	regulator_desc desc;
 	regulator_dev*rdev;
+	regmap*collapse;
+	uint32_t collapse_mask;
 	unsigned timeout_us;
 	uint8_t en_rest_wait;
 	uint8_t en_few_wait;
@@ -79,13 +83,15 @@ static int qcom_gdsc_enable(regulator_dev*rdev){
 	if(unlikely(!gdsc||!gdsc->base))return EINVAL;
 	value=qcom_gdsc_read(gdsc,0);
 	value&=~(
-		GDSC_HW_CONTROL|GDSC_SW_OVERRIDE|GDSC_SW_COLLAPSE|
+		GDSC_HW_CONTROL|GDSC_SW_OVERRIDE|
 		GDSC_EN_REST_WAIT_MASK|GDSC_EN_FEW_WAIT_MASK|GDSC_CLK_DIS_WAIT_MASK
 	);
+	if(!gdsc->collapse)value&=~GDSC_SW_COLLAPSE;
 	value|=(uint32_t)gdsc->en_rest_wait<<20;
 	value|=(uint32_t)gdsc->en_few_wait<<16;
 	value|=(uint32_t)gdsc->clk_dis_wait<<12;
 	qcom_gdsc_write(gdsc,0,value);
+	if(gdsc->collapse&&(r=regmap_clear_bits(gdsc->collapse,0,gdsc->collapse_mask)))return r;
 	usleep(1);
 	if((r=qcom_gdsc_wait(gdsc,true))!=0)
 		dev_err(gdsc->dev,"GDSC enable timed out: GDSCR 0x%08x",qcom_gdsc_read(gdsc,0));
@@ -97,8 +103,12 @@ static int qcom_gdsc_disable(regulator_dev*rdev){
 	uint32_t value;
 	int r;
 	if(unlikely(!gdsc||!gdsc->base))return EINVAL;
-	value=qcom_gdsc_read(gdsc,0)|GDSC_SW_COLLAPSE;
-	qcom_gdsc_write(gdsc,0,value);
+	if(gdsc->collapse){
+		if((r=regmap_set_bits(gdsc->collapse,0,gdsc->collapse_mask)))return r;
+	}else{
+		value=qcom_gdsc_read(gdsc,0)|GDSC_SW_COLLAPSE;
+		qcom_gdsc_write(gdsc,0,value);
+	}
 	usleep(1);
 	if(gdsc->no_status_disable){
 		usleep(gdsc->timeout_us);
@@ -112,7 +122,12 @@ static int qcom_gdsc_disable(regulator_dev*rdev){
 static int qcom_gdsc_is_enabled(regulator_dev*rdev){
 	qcom_gdsc_regulator*gdsc=regulator_get_drvdata(rdev);
 	uint32_t value;
+	int r;
 	if(unlikely(!gdsc||!gdsc->base))return EINVAL;
+	if(gdsc->collapse){
+		if((r=regmap_read(gdsc->collapse,0,&value)))return r;
+		return !(value&gdsc->collapse_mask);
+	}
 	value=qcom_gdsc_read(gdsc,0);
 	return !!((value&GDSC_POWER_ON)&&!(value&GDSC_SW_COLLAPSE));
 }
@@ -163,7 +178,17 @@ static int qcom_gdsc_probe(device*dev){
 	gdsc->poll_cfg=of_count_u8(&dev->of,"qcom,poll-cfg-gdscr")>=0||of_count_u8(&dev->of,"qcom,support-cfg-gdscr")>=0;
 	gdsc->no_status_disable=of_count_u8(&dev->of,"qcom,no-status-check-on-disable")>=0;
 	gdsc->support_hw_trigger=of_count_u8(&dev->of,"qcom,support-hw-trigger")>=0;
-	gdsc->desc=(regulator_desc){.name="qcom-gdsc",.ops=&qcom_gdsc_ops};
+	if(of_read_bool(&dev->of,"qcom,collapse-vote")){
+		of_phandle_args args;
+		int r=of_parse_phandle_with_fixed_args(&dev->of,"qcom,collapse-vote",1,0,&args);
+		if(r)return r;
+		if(args.args[0]>31||of_count_u32(&dev->of,"qcom,collapse-vote")!=2)return EINVAL;
+		gdsc->collapse=syscon_node_to_regmap(&args.node);
+		if(!gdsc->collapse)return errno?:EPROBE_DEFER;
+		gdsc->collapse_mask=BIT(args.args[0]);
+	}
+	gdsc->desc=(regulator_desc){.name="qcom-gdsc",.ops=&qcom_gdsc_ops,
+		.supply_name=of_read_bool(&dev->of,"parent-supply")?"parent":NULL};
 	config=(regulator_config){.dev=dev,.of_node=&dev->of,.driver_data=gdsc};
 	if(unlikely(!(gdsc->rdev=regulator_register(&gdsc->desc,&config))))return errno?:EIO;
 	dev_verbose(dev,"registered downstream GDSC regulator");

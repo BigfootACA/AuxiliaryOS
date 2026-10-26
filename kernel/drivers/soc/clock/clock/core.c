@@ -17,6 +17,45 @@ static mutex clock_registration_lock=mutex_initiator("clock-registration");
 static clk_provider*providers;
 static clk_hw*clocks;
 static clk*handles;
+static struct clk_firmware_binding*firmware_bindings;
+
+int clk_firmware_binding_register(struct clk_firmware_binding*binding){
+	struct clk_firmware_binding*at;
+	if(!binding||!binding->count||!binding->resolve)return EINVAL;
+	spinlock_lock(&clock_lock);
+	for(at=firmware_bindings;at&&at!=binding;at=at->next);
+	if(!at){
+		binding->next=firmware_bindings;
+		firmware_bindings=binding;
+	}
+	spinlock_unlock(&clock_lock);
+	return at?EEXIST:0;
+}
+
+static int firmware_binding(of_node*node,struct clk_firmware_binding**out){
+	struct clk_firmware_binding*at,*found=NULL;
+	int count=0;
+	for(at=firmware_bindings;at;at=at->next){
+		int r=at->count(node);
+		if(r==-ENOENT)continue;
+		if(r<0)return r;
+		if(found)return -EEXIST;
+		found=at;
+		count=r;
+	}
+	*out=found;
+	return found?count:0;
+}
+
+int clk_get_count(device*consumer){
+	struct clk_firmware_binding*binding;
+	of_node*node=consumer?&consumer->of:NULL;
+	fdt tree=node?of_node_get_fdt(node):NULL;
+	if(!tree)return -ENODEV;
+	if(fdt_getprop(tree,node->node,"clocks",NULL))
+		return of_count_phandle_with_args(node,"clocks","#clock-cells");
+	return firmware_binding(node,&binding);
+}
 
 bool clk_consumer_owns_hw(device *consumer, clk_hw *hw)
 {
@@ -353,9 +392,17 @@ static clk*clk_get_internal(device*consumer,of_node*node,const char*id,unsigned 
 	int r;
 	clk*clock=NULL;
 	of_phandle_args args;
+	fdt tree;
 	if(unlikely(!consumer||!node))EPRET(EINVAL);
+	tree=of_node_get_fdt(node);
 	if(id)r=of_parse_phandle_with_args_by_name(node,"clocks","#clock-cells","clock-names",id,&args);
 	else r=of_parse_phandle_with_args(node,"clocks","#clock-cells",(int)index,&args);
+	if(tree&&!fdt_getprop(tree,node->node,"clocks",NULL)){
+		struct clk_firmware_binding*binding=NULL;
+		int count=firmware_binding(node,&binding);
+		if(count<0)r=-count;
+		else if(binding)r=binding->resolve(node,id,index,&args);
+	}
 	if(r){
 		if(optional&&(r==ENOENT||r==ENODEV)){
 			errno=0;

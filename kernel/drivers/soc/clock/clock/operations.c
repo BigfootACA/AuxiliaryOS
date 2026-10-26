@@ -199,6 +199,52 @@ void clk_disable_unprepare(clk*clock){
 	clk_disable(clock);
 	clk_unprepare(clock);
 }
+
+static int hw_disable_checked(clk_hw*hw){
+	unsigned count;
+	int r;
+	if(!hw)return 0;
+	spinlock_lock(&clock_lock);
+	count=hw->enable_count;
+	if(count>1)hw->enable_count--;
+	spinlock_unlock(&clock_lock);
+	if(count>1)return 0;
+	if(!count){
+		bool quiet=true;
+		if(!hw->ops||!hw->ops->disable_checked||!hw->ops->is_quiesced)return 0;
+		r=hw->ops->is_quiesced(hw,&quiet);
+		if(r||quiet)return r;
+		return hw->ops->disable_checked(hw);
+	}
+	if(!clk_hw_boot_protected(hw)&&hw->ops){
+		if(hw->ops->disable_checked){
+			if((r=hw->ops->disable_checked(hw)))return r;
+		}else if(hw->ops->disable)hw->ops->disable(hw);
+	}
+	if((r=hw_disable_checked(hw_parent(hw))))return r;
+	spinlock_lock(&clock_lock);
+	hw->enable_count--;
+	spinlock_unlock(&clock_lock);
+	return 0;
+}
+
+int clk_disable_unprepare_checked(clk*clock){
+	int r;
+	bool owned,prepared;
+	if(!clock||!clock->hw)return EINVAL;
+	spinlock_lock(&clock_lock);
+	owned=clock->enable_count!=0;
+	prepared=clock->prepare_count!=0;
+	spinlock_unlock(&clock_lock);
+	if(!owned)return 0;
+	r=hw_disable_checked(clock->hw);
+	if(r)return r;
+	spinlock_lock(&clock_lock);
+	if(clock->enable_count)clock->enable_count--;
+	spinlock_unlock(&clock_lock);
+	if(prepared)clk_unprepare(clock);
+	return 0;
+}
 int clk_is_enabled(clk*clock){
 	if(unlikely(!clock||!clock->hw))RET(EINVAL);
 	if(clock->hw->ops&&clock->hw->ops->is_enabled)return clock->hw->ops->is_enabled(clock->hw);
