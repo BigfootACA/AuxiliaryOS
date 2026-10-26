@@ -1,0 +1,17 @@
+# MicroPython v1.26.1 embed package, generated using the pinned upstream tools.
+micropython-src := $(wildcard $(TOPDIR)/libs/micropython/py/*.c)
+target-libs-micropython := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(micropython-src))
+target-flags-libs-micropython += -DUSER -DNDEBUG -fPIC -fno-lto -ffunction-sections -fdata-sections -std=gnu11 \
+	-Wno-error -Wno-error=stack-usage=4096 \
+	-I$(TOPDIR)/libs/micropython -I$(TOPDIR)/libs/micropython/ports/embed \
+	-I$(O)/libs/micropython/embed -I$(TOPDIR)/libs/script-math/include \
+	-include $(TOPDIR)/libs/script-math/include/math-extra.h
+$(O)/libs/micropython/embed/genhdr/qstrdefs.generated.h: \
+	$(TOPDIR)/libs/micropython/mpconfigport.h
+	@mkdir -p $(O)/libs/micropython
+	@cd $(TOPDIR)/libs/micropython && $(MAKE) -f ports/embed/embed.mk \
+		MICROPYTHON_TOP=$(TOPDIR)/libs/micropython \
+		BUILD=$(O)/libs/micropython/headers PACKAGE_DIR=$(O)/libs/micropython/embed \
+		CC=$(CC) CFLAGS='-DUSER -DNDEBUG $(default-incs) -I$(TOPDIR)/libs/micropython -I$(TOPDIR)/libs/micropython/ports/embed -I$(O)/libs/micropython/headers -I$(TOPDIR)/libs/script-math/include'
+$(target-libs-micropython): $(O)/libs/micropython/embed/genhdr/qstrdefs.generated.h
+$(O)/libs/micropython.a: $(target-libs-micropython)
