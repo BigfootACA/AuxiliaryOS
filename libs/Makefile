@@ -23,6 +23,7 @@ include $(TOPDIR)/libs/hivex/Makefile
 include $(TOPDIR)/libs/libbcdedit/Makefile
 include $(TOPDIR)/libs/compress/Makefile
 include $(TOPDIR)/libs/tinycc/Makefile
+include $(TOPDIR)/libs/libzip/Makefile
 $(O)/libs/builtin.a: $(target-libs)
 target-kernel += $(O)/libs/builtin.a
 target += $(O)/libs/builtin.a

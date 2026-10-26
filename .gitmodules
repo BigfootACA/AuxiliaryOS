@@ -10,3 +10,6 @@
 [submodule "libs/webp/upstream"]
 	path = libs/webp/upstream
 	url = https://chromium.googlesource.com/webm/libwebp
+[submodule "libs/libzip/upstream"]
+	path = libs/libzip/upstream
+	url = https://github.com/nih-at/libzip.git

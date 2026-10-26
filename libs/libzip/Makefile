@@ -1,0 +1,39 @@
+libzip-upstream-dir := $(TOPDIR)/libs/libzip/upstream/lib
+libzip-exclude := \
+	zip_algorithm_bzip2.c zip_algorithm_deflate.c zip_algorithm_xz.c zip_algorithm_zstd.c \
+	zip_crypto_commoncrypto.c zip_crypto_gnutls.c zip_crypto_mbedtls.c zip_crypto_openssl.c zip_crypto_win.c \
+	zip_fdopen.c zip_random_unix.c zip_random_uwp.c zip_random_win32.c \
+	zip_source_file_common.c zip_source_file_stdio.c zip_source_file_stdio_named.c \
+	zip_source_file_win32.c zip_source_file_win32_ansi.c zip_source_file_win32_named.c \
+	zip_source_file_win32_utf16.c zip_source_file_win32_utf8.c \
+	zip_source_pkware_encode.c zip_source_winzip_aes_decode.c \
+	zip_source_winzip_aes_encode.c zip_winzip_aes.c
+libzip-sources := $(filter-out $(addprefix $(libzip-upstream-dir)/,$(libzip-exclude)),\
+	$(wildcard $(libzip-upstream-dir)/*.c))
+target-libs-libzip := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(libzip-sources))
+target-libs-libzip += $(O)/libs/libzip/zipfs-adapter.c.o
+target-libs-libzip += $(O)/libs/libzip/zipfs-check.c.o
+target-libs-libzip += $(O)/libs/libzip/zipfs-name.c.o
+target-libs-libzip += $(O)/libs/libzip/zipfs-time.c.o
+target-libs-libzip += $(O)/libs/libzip/zip_err_str.c.o
+target-flags-libs-libzip += -fPIC -iquote $(TOPDIR)/libs/libzip \
+	-I$(TOPDIR)/libs/libzip -I$(TOPDIR)/libs/libzip/include -I$(libzip-upstream-dir) \
+	-include $(TOPDIR)/libs/libzip/zipfs-kernel.h -Wno-unused-parameter
+# Nonseekable sources use an 8 KiB skip buffer; URL sources are seekable.
+target-flags-libs-libzip-upstream-lib-zip_source_window.c.o += -fno-lto -Wno-error=stack-usage=4096
+
+$(O)/libs/libzip/zip_err_str.c: $(TOPDIR)/libs/libzip/upstream/cmake/GenerateZipErrorStrings.cmake \
+	$(libzip-upstream-dir)/zip.h $(libzip-upstream-dir)/zipint.h
+	@mkdir -p $(@D)
+	@cd $(@D)&&cmake "-DPROJECT_SOURCE_DIR=$(TOPDIR)/libs/libzip/upstream" \
+		-P $(TOPDIR)/libs/libzip/upstream/cmake/GenerateZipErrorStrings.cmake
+
+.SECONDARY: $(O)/libs/libzip/zip_err_str.c
+
+$(O)/libs/libzip/zip_err_str.c.o: $(O)/libs/libzip/zip_err_str.c
+	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
+	@$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) \
+		$(target-flags-libs-libzip) -Wno-error -c $< -o $@
+
+$(O)/libs/libzip/builtin.a: $(target-libs-libzip)
+target-libs += $(O)/libs/libzip/builtin.a

@@ -1,0 +1,12 @@
+#ifndef LIBZIP_ZIPFS_LIMITS_H
+#define LIBZIP_ZIPFS_LIMITS_H
+
+#define ZIPFS_MAX_ARCHIVE_SIZE       (16ULL<<30)
+#define ZIPFS_MAX_CENTRAL_DIR_SIZE   (64ULL<<20)
+#define ZIPFS_MAX_ENTRIES            262144U
+#define ZIPFS_MAX_INDEX_SIZE         (64ULL<<20)
+#define ZIPFS_MAX_ENTRY_SIZE         (8ULL<<30)
+#define ZIPFS_MAX_TOTAL_SIZE         (64ULL<<30)
+#define ZIPFS_EOCD_WINDOW            (128U<<10)
+
+#endif
