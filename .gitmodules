@@ -43,3 +43,6 @@
 [submodule "libs/mbedtls/upstream"]
 	path = libs/mbedtls/upstream
 	url = https://github.com/Mbed-TLS/mbedtls.git
+[submodule "libs/micropython/upstream"]
+	path = libs/micropython/upstream
+	url = https://github.com/micropython/micropython.git
