@@ -117,7 +117,7 @@ int cdc_ncm_describe(
 	descriptor.ethernet.bFunctionLength=sizeof(descriptor.ethernet);
 	descriptor.ethernet.bDescriptorType=USB_DT_CS_INTERFACE;
 	descriptor.ethernet.bDescriptorSubType=USB_CDC_ETHERNET_TYPE;
-	descriptor.ethernet.iMACAddress=6;
+	descriptor.ethernet.iMACAddress=CDC_NCM_MAC_STRING;
 	descriptor.ethernet.wMaxSegmentSize=usb_cpu_to_le16(CDC_NCM_MAX_FRAME);
 	descriptor.ncm.bFunctionLength=sizeof(descriptor.ncm);
 	descriptor.ncm.bDescriptorType=USB_DT_CS_INTERFACE;

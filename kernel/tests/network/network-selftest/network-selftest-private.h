@@ -17,6 +17,7 @@ extern int network_selftest_socket(void);
 extern int network_selftest_loopback(void);
 extern int network_selftest_ipv4(void);
 extern int network_selftest_tcp(void);
+extern int network_selftest_tcp_bind(void);
 extern int network_selftest_vsock(void);
 extern int network_selftest_udp_options(void);
 

@@ -8,5 +8,6 @@ target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selfte
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/selftest.c.o
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/rndis-protocol.c.o
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/rndis-lifecycle.c.o
+target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/ncm-lifecycle.c.o
 $(O)/kernel/tests/drivers/usb-selftest/builtin.a: $(target-kernel-tests-drivers-usb-selftest)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-selftest/builtin.a

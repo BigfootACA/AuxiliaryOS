@@ -120,7 +120,9 @@ net_device*netdev_alloc(
 	return dev;
 }
 
-static void netdev_run_notifiers(net_device*dev,bool changed){
+enum{NETDEV_NOTIFY_REMOVE,NETDEV_NOTIFY_CHANGE,NETDEV_NOTIFY_ADD};
+
+static void netdev_run_notifiers(net_device*dev,unsigned event){
 	netdev_unregister_notifier*snapshot[NETDEV_RX_HANDLERS_MAX],*notifier;
 	size_t i=0;
 	if(unlikely(!dev))return;
@@ -137,7 +139,8 @@ static void netdev_run_notifiers(net_device*dev,bool changed){
 	for(size_t n=0;n<i;n++){
 		netdev_unregister_notify_fn fn;
 		notifier=snapshot[n];
-		if((fn=changed?notifier->changed:notifier->notify))fn(dev);
+		if((fn=event==NETDEV_NOTIFY_ADD?notifier->added:
+			event==NETDEV_NOTIFY_CHANGE?notifier->changed:notifier->notify))fn(dev);
 		spinlock_lock(&netdev_lock);
 		WARN_ON(!notifier->active);
 		if(notifier->active)notifier->active--;
@@ -146,7 +149,7 @@ static void netdev_run_notifiers(net_device*dev,bool changed){
 }
 
 void netdev_notify_changed(net_device*dev){
-	netdev_run_notifiers(dev,true);
+	netdev_run_notifiers(dev,NETDEV_NOTIFY_CHANGE);
 }
 
 net_device*netdev_get(net_device*dev){
@@ -218,6 +221,7 @@ int netdev_register(net_device*dev){
 	spinlock_unlock(&netdev_lock);
 	mutex_unlock(&dev->lifecycle_lock);
 	if(r)return SETERR(r);
+	netdev_run_notifiers(dev,NETDEV_NOTIFY_ADD);
 	return 0;
 }
 
@@ -288,7 +292,7 @@ int netdev_unregister(net_device*dev){
 	dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	spinlock_unlock(&netdev_lock);
-	netdev_run_notifiers(dev,false);
+	netdev_run_notifiers(dev,NETDEV_NOTIFY_REMOVE);
 	/* Dynamic receive-mode ownership ends with this device registration. */
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
 	dev->promiscuity=0;

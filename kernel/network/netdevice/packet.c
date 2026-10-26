@@ -447,7 +447,7 @@ static int netdev_dispatch_packet(
 		if(!r){
 			dev->stats.rx_packets++;
 			dev->stats.rx_bytes+=length;
-		}else if(r==ENOPROTOOPT)dev->stats.rx_dropped++;
+		}else if(r==ENOPROTOOPT||r==EHOSTUNREACH||r==ENETUNREACH||r==ENETDOWN)dev->stats.rx_dropped++;
 		else dev->stats.rx_errors++;
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	}

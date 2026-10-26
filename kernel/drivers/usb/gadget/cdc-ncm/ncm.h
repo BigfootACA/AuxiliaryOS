@@ -11,6 +11,7 @@
 
 #define CDC_NCM_NTB_SIZE 16384U
 #define CDC_NCM_MAX_FRAME 1514U
+#define CDC_NCM_MAC_STRING 6U
 #define CDC_NCM_NTH16_SIGNATURE UINT32_C(0x484d434e)
 #define CDC_NCM_NDP16_SIGNATURE UINT32_C(0x304d434e)
 
@@ -39,6 +40,7 @@ typedef struct cdc_ncm_state{
 	usb_endpoint_descriptor out_descriptor;
 	usb_endpoint_descriptor in_descriptor;
 	ncm_ntb_parameters parameters;
+	char host_mac[13];
 	uint8_t notification[8];
 	uint8_t control_buffer[8];
 	uint8_t out_buffer[CDC_NCM_NTB_SIZE];

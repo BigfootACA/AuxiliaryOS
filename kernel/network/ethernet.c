@@ -135,7 +135,12 @@ int ethernet_receive_info(
 		((header->destination[0]&1)&&(
 			has_bit(info.flags,NETDEV_F_ALLMULTI)
 	));
-	if(!accepted)RET(EHOSTUNREACH);
+	if(!accepted){
+		uintn_t flags=spinlock_lock_irqsave(&dev->lock);
+		dev->stats.rx_dropped++;
+		spinlock_unlock_irqrestore(&dev->lock,flags);
+		RET(EHOSTUNREACH);
+	}
 	protocol=ntohs(header->protocol);
 	while(ethernet_vlan_protocol(protocol)){
 		const ethernet_vlan_header*vlan;

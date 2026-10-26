@@ -402,9 +402,17 @@ int ipv4_ioctl(
 				goto out;
 			}
 			if(r!=0)goto out;
-			if(action==SIOCSIFADDR)address.address=value32;
+			if(action==SIOCSIFADDR){
+				if(address.address==value32)goto out;
+				address.address=value32;address.netmask=0;address.broadcast=0;
+			}
 			else if(action==SIOCSIFBRDADDR)address.broadcast=value32;
-			else address.netmask=value32;
+			else{
+				if(has_bit(dev->flags,NETDEV_F_BROADCAST)&&ntohl(value32)<UINT32_C(0xfffffffe)&&
+					address.broadcast==(address.address|~address.netmask))
+					address.broadcast=address.address|~value32;
+				address.netmask=value32;
+			}
 			r=ipv4_address_update_primary(
 				dev,address.address,address.netmask,address.broadcast
 			);

@@ -69,7 +69,7 @@ int cdc_ncm_receive_ntb(cdc_ncm_state*state,const void*buffer,size_t length){
 	const ncm_nth16*nth;
 	const uint8_t*ndp;
 	uint16_t block_length,ndp_index,ndp_length;
-	int first=0,r;
+	int first=0;
 	if(unlikely(!state||!buffer||length<sizeof(*nth)))return EINVAL;
 	nth=(const ncm_nth16*)buffer;
 	if(usb_get_le32(&nth->signature)!=CDC_NCM_NTH16_SIGNATURE||usb_get_le16(&nth->header_length)!=sizeof(*nth))return EPROTO;
@@ -88,8 +88,8 @@ int cdc_ncm_receive_ntb(cdc_ncm_state*state,const void*buffer,size_t length){
 			if(!first)first=EPROTO;
 			continue;
 		}
-		r=ethernet_receive(state->netdev,bytes+data_index,data_length);
-		if(r&&!first)first=r;
+		/* Delivery errors apply to this datagram, not the NTB framing. */
+		(void)ethernet_receive(state->netdev,bytes+data_index,data_length);
 	}
 	return first;
 }

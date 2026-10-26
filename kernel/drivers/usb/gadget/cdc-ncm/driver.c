@@ -9,9 +9,11 @@
 #include<stdbool.h>
 #include<string.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<net/if_arp.h>
 #include<linux/if_ether.h>
 #include<kernel/core/log.h>
+#include<kernel/crypt/hwrng.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/usb/usb-composite.h>
 #include"ncm.h"
@@ -93,6 +95,8 @@ static void cdc_ncm_control_complete(usb_ep*ep,usb_request*request){
 static int cdc_ncm_notify_connection(cdc_ncm_state*state,bool connected){
 	usb_request*request=state->notification_request;
 	uint8_t*notification=state->notification;
+	/* Alternate changes can repeat before the host consumes this notice. */
+	if(request->queued)return 0;
 	notification[0]=0xa1;
 	notification[1]=USB_CDC_NOTIFY_NETWORK_CONNECTION;
 	notification[2]=connected?1:0;
@@ -304,12 +308,18 @@ static int cdc_ncm_setup(usb_function*function,const usb_ctrlrequest*request){
 
 static int cdc_ncm_bind(usb_function*function){
 	static const uint8_t mac[]={0x02,0x00,0x00,0x00,0x00,0x03};
+	uint8_t host[sizeof(mac)];
 	cdc_ncm_state*state;
 	net_device*netdev;
 	int r=ENOMEM;
 	if(unlikely(!function||function->endpoint_count!=3U))return EINVAL;
 	if(unlikely(!(state=zalloc(sizeof(*state)))))return ENOMEM;
 	state->function=function;
+	if(hwrng_read_random(host,sizeof(host),true))memcpy(host,mac,sizeof(host));
+	host[0]=(host[0]&0xfeU)|0x02U;
+	if(!memcmp(host,mac,sizeof(host)))host[5]^=1U;
+	for(unsigned i=0;i<sizeof(host);i++)
+		snprintf(state->host_mac+i*2,sizeof(state->host_mac)-i*2,"%02X",host[i]);
 	state->ntb_input_size=CDC_NCM_NTB_SIZE;
 	state->max_datagram_size=CDC_NCM_MAX_FRAME;
 	state->parameters=(ncm_ntb_parameters){
@@ -386,6 +396,11 @@ static const usb_os_descriptor cdc_ncm_os_descriptor={
 	.compatible_id="WINNCM",
 };
 
+static const char*cdc_ncm_get_string(usb_function*function,uint8_t index){
+	cdc_ncm_state*state=function->private;
+	return state&&index==CDC_NCM_MAC_STRING?state->host_mac:NULL;
+}
+
 static const usb_function_driver cdc_ncm_driver={
 	.name="cdc-ncm",
 	.order=40,
@@ -399,6 +414,7 @@ static const usb_function_driver cdc_ncm_driver={
 	.setup=cdc_ncm_setup,
 	.set_configuration=cdc_ncm_set_configuration,
 	.set_interface=cdc_ncm_set_interface,
+	.get_string=cdc_ncm_get_string,
 	.disconnect=NULL,
 	.reset=NULL,
 };

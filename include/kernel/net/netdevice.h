@@ -197,6 +197,8 @@ struct netdev_unregister_notifier{
 	netdev_unregister_notify_fn notify;
 	// optional: dev's address or MTU changed, called with no lock of dev's held
 	netdev_unregister_notify_fn changed;
+	// after the interface is visible in the registry, with no device lock held
+	netdev_unregister_notify_fn added;
 	netdev_unregister_notifier*next;
 	unsigned active;
 	bool registered;

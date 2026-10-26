@@ -288,6 +288,17 @@ int tcp_shutdown(socket*sock,int how){
 	if(unlikely(!endpoint))RET(EINVAL);
 	spinlock_lock(&endpoint->lock);
 	state=endpoint->state;
+	if(state==TCP_LISTEN&&shut_read){
+		endpoint->state=TCP_CLOSE;
+		endpoint->read_shutdown=true;
+		tcp_wake_all_locked(endpoint);
+		spinlock_unlock(&endpoint->lock);
+		tcp_listener_drain(endpoint);
+		spinlock_lock(&sock->lock);
+		sock->accepting=false;
+		spinlock_unlock(&sock->lock);
+		return 0;
+	}
 	if(state==TCP_CLOSE||state==TCP_LISTEN||state==TCP_SYN_SENT||state==TCP_SYN_RECV){
 		spinlock_unlock(&endpoint->lock);
 		RET(ENOTCONN);

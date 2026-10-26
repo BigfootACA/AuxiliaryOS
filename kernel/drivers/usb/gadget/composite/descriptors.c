@@ -305,7 +305,6 @@ static int composite_string(
 		NULL,
 		"Composite configuration",
 		"020000000001",
-		"020000000003",
 	};
 	uint8_t*descriptor=buffer;
 	const char*string;
@@ -319,8 +318,13 @@ static int composite_string(
 		if(!usb_composite_os_descriptor_present(state))return EINVAL;
 		return usb_composite_copy_os_string(language,buffer,capacity,length);
 	}
-	if(language!=0x0409||index>=ARRAY_SIZE(strings))return EINVAL;
-	string=index==COMPOSITE_SERIAL_INDEX?composite_serial():strings[index];
+	if(language!=0x0409)return EINVAL;
+	string=index==COMPOSITE_SERIAL_INDEX?composite_serial():
+		index<ARRAY_SIZE(strings)?strings[index]:NULL;
+	for(unsigned i=0;!string&&i<state->function_count;i++){
+		usb_function*function=&state->functions[i];
+		if(function->driver->get_string)string=function->driver->get_string(function,index);
+	}
 	if(!string)return EINVAL;
 	string_length=strlen(string);
 	total=2U+string_length*2U;

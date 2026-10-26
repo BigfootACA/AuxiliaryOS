@@ -11,6 +11,7 @@ static int network_selftest(void){
 	if(network_selftest_loopback())failed++;
 	if(network_selftest_ipv4())failed++;
 	if(network_selftest_tcp())failed++;
+	if(network_selftest_tcp_bind())failed++;
 	if(network_selftest_vsock())failed++;
 	if(network_selftest_udp_options())failed++;
 	return failed?EIO:0;

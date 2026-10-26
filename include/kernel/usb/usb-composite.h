@@ -45,6 +45,7 @@ struct usb_function_driver{
 	int(*setup)(usb_function*function,const usb_ctrlrequest*request);
 	int(*set_configuration)(usb_function*function,uint8_t configuration);
 	int(*set_interface)(usb_function*function,uint8_t interface,uint8_t alternate);
+	const char*(*get_string)(usb_function*function,uint8_t index);
 	void(*disconnect)(usb_function*function);
 	void(*reset)(usb_function*function);
 };
