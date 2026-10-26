@@ -343,8 +343,9 @@ int i2c_device_selftest(void)
 		goto cleanup;
 	r = device_unregister(fixture->bus);
 	if (!check(r == EBUSY && fixture->adapter.registered &&
-		   fixture->bus->remove_pending && fixture->bus_removes == 1,
-		   "the parent callback cannot discard the retained transport"))
+		   !fixture->bus->remove_pending && !fixture->bus_removes &&
+		   fixture->bus->bus_registered,
+		   "the supplier guard preserves the retained transport before removal"))
 		goto cleanup;
 	r = device_unregister(fixture->child);
 	if (!check(!r && fixture->removes == 2 && !child->connection.client &&

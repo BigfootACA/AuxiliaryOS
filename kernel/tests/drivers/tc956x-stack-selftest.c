@@ -486,6 +486,9 @@ static int tc_stack_msi_failure(struct tc_stack_test *test)
 	tc_require(test, !driver_call_remove(test->owner[1]) &&
 		   !regmap_lookup_by_device(test->owner[1]) && !test->msi_irq[1],
 		   "drain the secondary before testing exact primary MSI failure ownership");
+	tc_require(test, !device_unregister(test->child_dev) &&
+		   !gpiochip_find_by_device(test->child_dev),
+		   "drain the GPIO child before checked primary MSI retirement");
 	if (test->mode == TC_STACK_MSI_DISABLE_FAIL)
 		test->msi_disable_error = EIO;
 	else if (test->mode == TC_STACK_PVM_MASK_FAIL)

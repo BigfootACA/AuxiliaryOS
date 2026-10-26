@@ -580,6 +580,11 @@ static int provider_run(struct provider_fixture *test)
 				       test->child_probes == probes,
 				       "draining child cannot reprobe");
 		} else if (test->mode == PROVIDER_DIRECT_OWNER) {
+			provider_check(test, driver_call_remove(test->owner_dev) == EBUSY &&
+				       test->map && test->gpio && !test->owner_removes,
+				       "supplier links retain the parent until its child is removed");
+			provider_check(test, !pci_function_child_unregister(test->child),
+				       "remove the child before directly removing its parent");
 			provider_check(test, !driver_call_remove(test->owner_dev) && !test->map &&
 				       !test->gpio && test->owner_removes == 1,
 				       "direct parent removal drains children before common");

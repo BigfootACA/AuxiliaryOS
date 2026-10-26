@@ -264,6 +264,15 @@ int tc_stack_msigen_test(struct tc_stack_test *test, struct tc956x_resources res
 		tc_require(test, !of_node_get_fdt(&test->owner[0]->of) &&
 			   !of_node_get_fdt(&test->owner[1]->of),
 			   "hardware-discovered functions need no fabricated endpoint firmware nodes");
+	if (test->mode == TC_STACK_MSIGEN_RETAIN || test->mode == TC_STACK_MSIGEN_SUBDOMAIN ||
+	    test->mode == TC_STACK_MSIGEN_WAIT) {
+		if (test->child_dev)
+			tc_require(test, !device_unregister(test->child_dev),
+				   "drain GPIO before testing primary MSIGEN retirement");
+		tc_require(test, !driver_call_remove(test->owner[1]) &&
+			   !regmap_lookup_by_device(test->owner[1]),
+			   "drain the secondary before testing primary MSIGEN refusal");
+	}
 	if (test->mode == TC_STACK_MSIGEN_WAIT) {
 		r = tc_stack_msigen_wait_test(test);
 		goto out;
