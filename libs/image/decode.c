@@ -1,17 +1,15 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<image-decode.h>
+#include<image-plugin.h>
+#include<errno.h>
+#include<limits.h>
 #include<stdlib.h>
 #include<string.h>
-#include<stdbool.h>
-#include<limits.h>
-#include<errno.h>
 #include"../lvgl/src/libs/lodepng/lodepng.h"
 #include"../lvgl/src/libs/tjpgd/tjpgd.h"
 
 #define IMAGE_JPEG_WORKSPACE (32U*1024U)
-#define IMAGE_DECODE_PIXEL_LIMIT (4U*1024U*1024U)
-#define IMAGE_DECODE_INPUT_LIMIT (32U*1024U*1024U)
 
 typedef struct jpeg_source{
 	const uint8_t*bytes;
@@ -86,11 +84,12 @@ static int jpeg_validate(const uint8_t*bytes,size_t size){
 	return EINVAL;
 }
 
-static bool dimensions(unsigned width,unsigned height,size_t limit){
-	return width&&height&&width<=UINT16_MAX&&height<=UINT16_MAX&&(size_t)width*height<=limit;
+static bool dimensions(unsigned width,unsigned height,uint64_t limit){
+	return width&&height&&width<=UINT16_MAX&&height<=UINT16_MAX&&
+		(uint64_t)width*height<=limit;
 }
 
-static int png_decode(const void*bytes,size_t size,size_t limit,decoded_image*image){
+static int png_decode(const void*bytes,size_t size,uint64_t limit,decoded_image*image){
 	LodePNGState state;
 	lodepng_state_init(&state);
 	unsigned width=0,height=0,error=lodepng_inspect(&width,&height,&state,bytes,size);
@@ -100,7 +99,7 @@ static int png_decode(const void*bytes,size_t size,size_t limit,decoded_image*im
 	}
 	uint8_t*pixels=NULL;
 	if(!error){
-		/* Raw PNG scanlines can contain16-bit RGBA plus Adam7 row/filter overhead. */
+		/* Raw PNG scanlines can contain 16-bit RGBA plus Adam7 row/filter overhead. */
 		state.decoder.zlibsettings.max_output_size=(size_t)width*height*8+(size_t)height*8+1024;
 		error=lodepng_decode(&pixels,&width,&height,&state,bytes,size);
 	}
@@ -131,7 +130,7 @@ static int jpeg_write(JDEC*decoder,void*bitmap,JRECT*rectangle){
 	const uint8_t*bgr=bitmap;
 	for(unsigned y=rectangle->top;y<=rectangle->bottom;y++)for(unsigned x=rectangle->left;x<=rectangle->right;x++){
 		uint8_t*pixel=source->image.pixels+((size_t)y*source->image.width+x)*4;
-		/* This existing LVGL decoder emits BGR888 despite JD_FORMAT's RGB label. */
+		/* This LVGL decoder emits BGR888 despite JD_FORMAT's RGB label. */
 		pixel[0]=bgr[2];
 		pixel[1]=bgr[1];
 		pixel[2]=bgr[0];
@@ -141,7 +140,7 @@ static int jpeg_write(JDEC*decoder,void*bitmap,JRECT*rectangle){
 	return 1;
 }
 
-static int jpeg_decode(const void*bytes,size_t size,size_t limit,decoded_image*image){
+static int jpeg_decode(const void*bytes,size_t size,uint64_t limit,decoded_image*image){
 	int validation=jpeg_validate(bytes,size);
 	if(validation)return validation;
 	jpeg_source source={.bytes=bytes,.size=size};
@@ -169,65 +168,153 @@ static int jpeg_decode(const void*bytes,size_t size,size_t limit,decoded_image*i
 		*image=source.image;
 		source.image.pixels=NULL;
 		error=0;
-	}else if(result==JDR_FMT2||result==JDR_FMT3)error=ENOTSUP;
+	}else if(result==JDR_MEM1||result==JDR_MEM2)error=ENOMEM;
+	else if(result==JDR_FMT2||result==JDR_FMT3)error=ENOTSUP;
 done:
 	free(source.image.pixels);
 	free(workspace);
 	return error;
 }
 
-int image_decode(const void*bytes,size_t size,image_encoding encoding,size_t pixel_limit,decoded_image*image){
-	if(!bytes||!size||size>IMAGE_DECODE_INPUT_LIMIT||!image||!pixel_limit||pixel_limit>IMAGE_DECODE_PIXEL_LIMIT)return EINVAL;
-	if(encoding==IMAGE_ENCODING_PNG)return png_decode(bytes,size,pixel_limit,image);
-	if(encoding==IMAGE_ENCODING_JPEG)return jpeg_decode(bytes,size,pixel_limit,image);
-	return ENOTSUP;
+static int png_probe(const image_input*input,const char*mime,const char*extension){
+	static const uint8_t signature[]={0x89,'P','N','G','\r','\n',0x1a,'\n'};
+	(void)mime,(void)extension;
+	return input->size>=sizeof(signature)&&!memcmp(input->bytes,signature,sizeof(signature))?100:0;
 }
 
-void image_decode_release(decoded_image*image){
-	if(!image)return;
-	free(image->pixels);
-	memzero(image,sizeof(*image));
+static int jpeg_probe(const image_input*input,const char*mime,const char*extension){
+	(void)mime,(void)extension;
+	return input->size>=2&&input->bytes[0]==0xff&&input->bytes[1]==JPEG_MARKER_START?80:0;
 }
 
-int image_inspect(const void*bytes,size_t size,image_encoding encoding,size_t pixel_limit,inspected_image*out){
-	if(!bytes||!size||size>IMAGE_DECODE_INPUT_LIMIT||!out||!pixel_limit||pixel_limit>IMAGE_DECODE_PIXEL_LIMIT)return EINVAL;
+static int png_info(
+	const image_input*input,const image_limits*limits,inspected_image*out
+){
+	LodePNGState state;
 	inspected_image image={0};
-	if(encoding==IMAGE_ENCODING_PNG){
-		LodePNGState state;
-		lodepng_state_init(&state);
-		unsigned error=lodepng_inspect(&image.width,&image.height,&state,bytes,size);
+	lodepng_state_init(&state);
+	unsigned error=lodepng_inspect(
+		&image.width,&image.height,&state,input->bytes,input->size
+	);
+	if(!error){
 		image.channels=lodepng_get_channels(&state.info_png.color);
 		image.depth=lodepng_get_bpp(&state.info_png.color);
 		image.interlaced=state.info_png.interlace_method!=0;
-		lodepng_state_cleanup(&state);
-		if(error)return error==PNG_ALLOCATION_FAILURE?ENOMEM:EINVAL;
-	}else if(encoding==IMAGE_ENCODING_JPEG){
-		const uint8_t*data=bytes;
-		if(size<4||data[0]!=0xff||data[1]!=JPEG_MARKER_START)return EINVAL;
-		size_t at=2;
-		bool frame=false;
-		while(size-at>=4){
-			if(data[at]!=0xff)return EINVAL;
-			unsigned marker=data[at+1],length=be16(data+at+2);
-			at+=4;
-			if(length<2||(size_t)length-2>size-at)return EINVAL;
-			length-=2;
-			if(marker==JPEG_MARKER_BASELINE||marker==JPEG_MARKER_EXTENDED||marker==JPEG_MARKER_PROGRESSIVE){
-				if(length<6)return EINVAL;
-				image.height=be16(data+at+1);
-				image.width=be16(data+at+3);
-				image.channels=data[at+5];
-				if(!image.channels||image.channels>4||length!=6+3*image.channels)return EINVAL;
-				image.depth=data[at]*image.channels;
-				image.progressive=marker==JPEG_MARKER_PROGRESSIVE;
-				frame=true;
-				break;
-			}
-			at+=length;
-		}
-		if(!frame)return EINVAL;
-	}else return ENOTSUP;
-	if(!dimensions(image.width,image.height,pixel_limit))return EINVAL;
+		image.alpha=lodepng_can_have_alpha(&state.info_png.color)!=0;
+		image.frame_count=1;
+	}
+	lodepng_state_cleanup(&state);
+	if(error)return error==PNG_ALLOCATION_FAILURE?ENOMEM:EINVAL;
+	if(!dimensions(image.width,image.height,limits->max_pixels))return EINVAL;
 	*out=image;
 	return 0;
 }
+
+static int jpeg_info(
+	const image_input*input,const image_limits*limits,inspected_image*out
+){
+	const uint8_t*data=input->bytes;
+	inspected_image image={0};
+	if(input->size<4||data[0]!=0xff||data[1]!=JPEG_MARKER_START)return EINVAL;
+	size_t at=2;
+	bool frame=false;
+	while(input->size-at>=4){
+		if(data[at]!=0xff)return EINVAL;
+		unsigned marker=data[at+1],length=be16(data+at+2);
+		at+=4;
+		if(length<2||(size_t)length-2>input->size-at)return EINVAL;
+		length-=2;
+		if(marker==JPEG_MARKER_BASELINE||marker==JPEG_MARKER_EXTENDED||marker==JPEG_MARKER_PROGRESSIVE){
+			if(length<6)return EINVAL;
+			image.height=be16(data+at+1);
+			image.width=be16(data+at+3);
+			image.channels=data[at+5];
+			if(!image.channels||image.channels>4||length!=6+3*image.channels)return EINVAL;
+			image.depth=data[at]*image.channels;
+			image.progressive=marker==JPEG_MARKER_PROGRESSIVE;
+			image.frame_count=1;
+			frame=true;
+			break;
+		}
+		at+=length;
+	}
+	if(!frame||!dimensions(image.width,image.height,limits->max_pixels))return EINVAL;
+	*out=image;
+	return 0;
+}
+
+static int png_decode_backend(
+	const image_input*input,const image_limits*limits,bool animate,image_output*output
+){
+	inspected_image info={0};
+	decoded_image image={0};
+	uint8_t*canvas=NULL;
+	(void)animate;
+	int error=png_info(input,limits,&info);
+	if(error)return -error;
+	error=png_decode(input->bytes,input->size,limits->max_pixels,&image);
+	if(error)return -error;
+	error=output->begin(output->opaque,&info,&canvas);
+	if(error<0||!canvas)goto abort;
+	memcpy(canvas,image.pixels,(size_t)info.width*4U*info.height);
+	error=output->frame(output->opaque,canvas,0);
+	if(error<0)goto abort;
+	error=output->commit(output->opaque);
+	if(error<0)goto abort;
+	free(image.pixels);
+	return 0;
+abort:
+	output->abort(output->opaque);
+	free(image.pixels);
+	return error<0?error:-EPROTO;
+}
+
+static int jpeg_decode_backend(
+	const image_input*input,const image_limits*limits,bool animate,image_output*output
+){
+	inspected_image info={0};
+	decoded_image image={0};
+	uint8_t*canvas=NULL;
+	(void)animate;
+	int error=jpeg_info(input,limits,&info);
+	if(error)return -error;
+	error=jpeg_decode(input->bytes,input->size,limits->max_pixels,&image);
+	if(error)return -error;
+	error=output->begin(output->opaque,&info,&canvas);
+	if(error<0||!canvas)goto abort;
+	memcpy(canvas,image.pixels,(size_t)info.width*4U*info.height);
+	error=output->frame(output->opaque,canvas,0);
+	if(error<0)goto abort;
+	error=output->commit(output->opaque);
+	if(error<0)goto abort;
+	free(image.pixels);
+	return 0;
+abort:
+	output->abort(output->opaque);
+	free(image.pixels);
+	return error<0?error:-EPROTO;
+}
+
+const image_backend image_backend_png={
+	.struct_size=sizeof(image_backend),
+	.abi_major=IMAGE_PLUGIN_ABI_MAJOR,
+	.abi_minor=IMAGE_PLUGIN_ABI_MINOR,
+	.name="png",
+	.mime="image/png",
+	.extensions="png",
+	.probe=png_probe,
+	.info=png_info,
+	.decode=png_decode_backend,
+};
+
+const image_backend image_backend_jpeg={
+	.struct_size=sizeof(image_backend),
+	.abi_major=IMAGE_PLUGIN_ABI_MAJOR,
+	.abi_minor=IMAGE_PLUGIN_ABI_MINOR,
+	.name="jpeg",
+	.mime="image/jpeg",
+	.extensions="jpg jpeg",
+	.probe=jpeg_probe,
+	.info=jpeg_info,
+	.decode=jpeg_decode_backend,
+};

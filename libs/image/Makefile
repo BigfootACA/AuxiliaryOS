@@ -1,4 +1,5 @@
 target-libs-image += $(O)/libs/image/decode.c.o
+target-libs-image += $(O)/libs/image/backend.c.o
 target-libs-image += $(O)/libs/image/lodepng.c.o
 target-libs-image += $(O)/libs/image/tjpgd.c.o
 target-flags-libs-image += -fPIC
