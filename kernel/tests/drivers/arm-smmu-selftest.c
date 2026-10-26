@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include"../../drivers/soc/iommu/iommu-core.h"
 #include"../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
 #include<kernel/tests/selftest.h>
 
@@ -136,6 +137,113 @@ destroy:
 	return r;
 }
 
+static uint64_t arm_smmu_iova_test_translate(iommu_domain*core,uint64_t iova)
+{
+	arm_smmu_domain *domain = core->private;
+
+	return arm_lpae_iova_to_phys(&domain->table, iova);
+}
+
+typedef struct arm_smmu_iova_test_span arm_smmu_iova_test_span;
+
+struct arm_smmu_iova_test_span{
+	uint64_t start,end;
+};
+
+static uint64_t arm_smmu_iova_test_span_translate(iommu_domain*core,uint64_t iova)
+{
+	arm_smmu_iova_test_span *span = core->private;
+
+	return iova >= span->start && iova <= span->end ? 0 : UINT64_MAX;
+}
+
+static const iommu_ops arm_smmu_iova_test_ops = {
+	.iova_to_phys = arm_smmu_iova_test_translate,
+};
+
+static const iommu_ops arm_smmu_iova_test_span_ops = {
+	.iova_to_phys = arm_smmu_iova_test_span_translate,
+};
+
+static int arm_smmu_iova_selftest(void)
+{
+	const unsigned int prot = IOMMU_READ | IOMMU_WRITE | IOMMU_PAGE_ONLY;
+	const uint64_t page = ARM_LPAE_PAGE_SIZE, long_run = 64 * page;
+	const uint64_t last = UINT64_MAX - page + 1;
+	iommu_provider provider = { .ops = &arm_smmu_iova_test_ops };
+	iommu_domain edge = {
+		.provider = &provider, .aperture_start = page,
+		.aperture_end = UINT64_MAX,
+	};
+	arm_smmu_iova_test_span span = { 0 };
+	arm_smmu_domain domain = { 0 };
+	device dev = { 0 };
+	uint64_t iova;
+	int r;
+
+	domain.core.provider = &provider;
+	domain.core.private = &domain;
+	domain.core.aperture_start = page;
+	domain.core.aperture_end = 0x70fff;
+	r = arm_lpae_pgtable_init(&domain.table, &dev, 32, UINT64_C(0x0000ffffffffffff));
+	if (r)
+		return r;
+	for (unsigned int i = 0; i < 3; i++) {
+		r = arm_lpae_map(&domain.table, page + i * 4 * page,
+				 0x10000000 + i * page, page, prot);
+		if (r)
+			goto out;
+	}
+	r = arm_lpae_map(&domain.table, 0x20000, 0x20000000, long_run, prot);
+	if (r)
+		goto out;
+	r = iommu_find_iova_domain(&domain.core, page, 0x70fff, 2 * page, &iova);
+	if (r || iova != 0x2000) {
+		r = EIO;
+		goto out;
+	}
+	r = iommu_find_iova_domain(&domain.core, page, 0x70fff, 4 * page, &iova);
+	if (r || iova != 0xa000) {
+		r = EIO;
+		goto out;
+	}
+	r = iommu_find_iova_domain(&domain.core, 0x20000, 0x70fff, 2 * page, &iova);
+	if (r || iova != 0x60000) {
+		r = EIO;
+		goto out;
+	}
+	r = iommu_find_iova_domain(&domain.core, 0x70000, 0x70fff, page, &iova);
+	if (r || iova != 0x70000) {
+		r = EIO;
+		goto out;
+	}
+	r = arm_lpae_map(&domain.table, 0x70000, 0x30000000, page, prot);
+	if (!r)
+		r = iommu_find_iova_domain(&domain.core, 0x70000, 0x70fff, page, &iova);
+	if (r != ENOSPC)
+		r = EIO;
+	else
+		r = 0;
+	provider.ops = &arm_smmu_iova_test_span_ops;
+	edge.private = &span;
+	span.start = span.end = last;
+	if (iommu_find_iova_domain(&edge, last, UINT64_MAX, page, &iova) != ENOSPC)
+		r = EIO;
+	span.start = span.end = last - page;
+	if (iommu_find_iova_domain(&edge, last - page, UINT64_MAX, page, &iova) ||
+	    iova != last)
+		r = EIO;
+	if (iommu_find_iova_domain(&edge, last - page, UINT64_MAX, 2 * page, &iova) != ENOSPC)
+		r = EIO;
+	span.start = 1;
+	span.end = 0;
+	if (iommu_find_iova_domain(&edge, last, UINT64_MAX, page, &iova) || iova != last)
+		r = EIO;
+out:
+	arm_lpae_pgtable_destroy(&domain.table);
+	return r;
+}
+
 static int arm_smmu_selftest(void){
 	unsigned passed=0,failed=0;
 	const arm_smmu_profile qcom = {.qcom = true};
@@ -196,6 +304,7 @@ static int arm_smmu_selftest(void){
 	}
 	check(arm_smmu_pgtable_selftest()==0,"stage-1 DMA permissions and nonidentity RAM translations");
 	check(arm_smmu_block_selftest()==0,"large leaves, rollback and page-table reuse");
+	check(arm_smmu_iova_selftest()==0,"free IOVA search skips scattered and long mapped runs");
 	log_info("=== ARM SMMU self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;
