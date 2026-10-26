@@ -20,13 +20,14 @@ int iommu_find_iova_device(
 	device*consumer,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
 ){
 	iommu_attachment**items;
+	uint64_t(*iova_to_phys)(iommu_domain*,uint64_t);
 	size_t count;
-	uint64_t start,end,at,next;
+	uint64_t start,end,at,next,scanned=0;
 	int r;
 
 	if(!consumer||!iova||!size||size%PAGE_SIZE)return EINVAL;
 	if((r=iommu_attachment_snapshot_get(consumer,&items,&count)))return r;
-	if(count!=1||items[0]->domain->dma_direct||!items[0]->provider->ops->iova_to_phys){
+	if(count!=1||items[0]->domain->dma_direct||!(iova_to_phys=items[0]->provider->ops->iova_to_phys)){
 		r=ENOTSUP;
 		goto out;
 	}
@@ -43,10 +44,15 @@ retry:
 		goto retry;
 	}
 	for(at=start;at-start<size;at+=PAGE_SIZE){
-		if(!(((at-start)/PAGE_SIZE)&63U))task_yield_if_safe();
-		if(items[0]->provider->ops->iova_to_phys(items[0]->domain,at)==UINT64_MAX)continue;
-		if(at>UINT64_MAX-PAGE_SIZE){r=ENOSPC;goto out;}
-		start=at+PAGE_SIZE;
+		if(!(++scanned&63U))task_yield_if_safe();
+		if(iova_to_phys(items[0]->domain,at)==UINT64_MAX)continue;
+		/* Skip the whole mapped run: every retry parses the reserved regions again. */
+		do{
+			if(at>=end||at>UINT64_MAX-PAGE_SIZE){r=ENOSPC;goto out;}
+			at+=PAGE_SIZE;
+			if(!(++scanned&63U))task_yield_if_safe();
+		}while(iova_to_phys(items[0]->domain,at)!=UINT64_MAX);
+		start=at;
 		goto retry;
 	}
 	*iova=start;
