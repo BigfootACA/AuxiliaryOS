@@ -16,11 +16,11 @@ typedef struct composite_function_expectation{
 }composite_function_expectation;
 
 static const composite_function_expectation composite_expected[]={
+	{ "rndis", 5, 2, 3, "RNDIS", "5162001", NULL },
 	{"diagnostic",10,1,2,NULL,NULL,NULL},
 	{"cdc-acm",20,2,3,NULL,NULL,NULL},
 	{"cdc-ecm",30,2,3,NULL,NULL,NULL},
 	{"cdc-ncm",40,2,3,"WINNCM",NULL,NULL},
-	{ "rndis", 45, 2, 3, "RNDIS", "5162001", NULL },
 	{"adb",50,1,2,"WINUSB",NULL,"{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}"},
 };
 
@@ -132,23 +132,27 @@ static void composite_test_driver(
 static void composite_test_selection(const usb_function_driver *const *all)
 {
 	const usb_function_driver *drivers[ARRAY_SIZE(composite_expected)];
+	const usb_function_driver *diagnostic = all[composite_expected_index("diagnostic")];
+	const usb_function_driver *ncm = all[composite_expected_index("cdc-ncm")];
 	static const char *const invalid[] = {
 		"diagnostic,diagnostic", "unknown", "diagnostic,", ",diagnostic", "diagnostic,,adb",
 	};
 	static const int errors[] = { EEXIST, ENOENT, EINVAL, EINVAL, EINVAL };
 	unsigned int count = ARRAY_SIZE(drivers);
 
+	check(!strcmp(all[0]->name, "rndis"),
+	      "place RNDIS at the first composite interface for Windows");
 	memcpy(drivers, all, sizeof(drivers));
 	check(!usb_composite_select_drivers(NULL, drivers, &count) &&
 	      count == ARRAY_SIZE(drivers) && !memcmp(drivers, all, sizeof(drivers)),
 	      "absent function selection preserves the complete composition");
 	check(!usb_composite_select_drivers("cdc-ncm,diagnostic", drivers, &count) &&
-	      count == 2 && drivers[0] == all[0] && drivers[1] == all[3],
+	      count == 2 && drivers[0] == diagnostic && drivers[1] == ncm,
 	      "explicit selection preserves registered function order");
 	count = ARRAY_SIZE(drivers);
 	memcpy(drivers, all, sizeof(drivers));
 	check(!usb_composite_select_drivers("diagnostic", drivers, &count) &&
-	      count == 1 && drivers[0] == all[0], "select a single diagnostic function");
+	      count == 1 && drivers[0] == diagnostic, "select a single diagnostic function");
 	for (unsigned int i = 0; i < ARRAY_SIZE(invalid); i++) {
 		count = ARRAY_SIZE(drivers);
 		memcpy(drivers, all, sizeof(drivers));

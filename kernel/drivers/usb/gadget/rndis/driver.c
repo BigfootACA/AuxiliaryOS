@@ -497,7 +497,7 @@ static const usb_os_descriptor rndis_os_descriptor = {
 
 static const usb_function_driver rndis_driver = {
 	.name = "rndis",
-	.order = 45,
+	.order = 5,
 	.interface_count = 2,
 	.endpoints = rndis_endpoints,
 	.endpoint_count = ARRAY_SIZE(rndis_endpoints),
