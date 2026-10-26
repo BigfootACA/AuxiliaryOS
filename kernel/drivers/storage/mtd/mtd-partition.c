@@ -54,7 +54,6 @@ int mtd_add_partition(
 	else if(size>parent->size-offset)size=parent->size-offset;
 	if(parent->erasesize&&(offset%parent->erasesize||
 		(offset+size)%parent->erasesize))readonly=true;
-	if(mtd_partition_overlaps(parent,offset,size))RET(EEXIST);
 	if(unlikely(!(copy=strdup(name))))RET(ENOMEM);
 	if(unlikely(!(part=zalloc(sizeof(*part))))){
 		free(copy);
