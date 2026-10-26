@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
+#ifndef ATH12K_TRANSPORT_H
+#define ATH12K_TRANSPORT_H
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+
+struct ath12k_pci;
+struct sk_buff;
+
+struct ath12k_ce_target{
+	uint32_t pipe,direction,entries,bytes,flags;
+};
+
+struct ath12k_ce_service{
+	uint32_t service,direction,pipe;
+};
+
+struct ath12k_ce_host{
+	unsigned source,destination,bytes,flags;
+};
+
+struct ath12k_ce_config{
+	uint32_t source_base,destination_base,stride;
+	unsigned num_host,num_target,num_services;
+	const struct ath12k_ce_target*target;
+	const struct ath12k_ce_service*services;
+	const struct ath12k_ce_host*host;
+};
+
+extern const struct ath12k_ce_config ath12k_ce_wcn7850;
+/* Callers retain the PCI device until all transport users have drained. */
+extern int ath12k_transport_step(struct ath12k_pci*ar,uint64_t now);
+extern int ath12k_transport_quiesce(struct ath12k_pci*ar,bool dma_stopped);
+extern int ath12k_transport_destroy(struct ath12k_pci*ar);
+extern bool ath12k_transport_ready(struct ath12k_pci*ar);
+extern int ath12k_transport_send(struct ath12k_pci*ar,unsigned service,const void*data,size_t length);
+extern int ath12k_transport_receive(struct ath12k_pci*ar,unsigned*service,struct sk_buff**packet);
+#endif

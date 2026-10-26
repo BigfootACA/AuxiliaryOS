@@ -1,0 +1,182 @@
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
+#include"transport-internal.h"
+
+static int read_msi(struct ath12k_transport*t){
+	pci_dev*pdev=t->ar->pdev;
+	uint32_t low,high=0;
+	uint16_t control,data;
+	int r;
+	if(!pdev->msi_cap||pdev->msi_pending)return ENOTCONN;
+	if((r=pci_read_config_word(pdev,pdev->msi_cap+2,&control)))return r;
+	if(!(control&1))return ENOTCONN;
+	if((r=pci_read_config_dword(pdev,pdev->msi_cap+4,&low)))return r;
+	if(control&BIT(7))if((r=pci_read_config_dword(pdev,pdev->msi_cap+8,&high)))return r;
+	if((r=pci_read_config_word(pdev,pdev->msi_cap+(control&BIT(7)?12:8),&data)))return r;
+	t->msi=((uint64_t)high<<32)|low,t->msi_data=data;
+	if(!t->msi||(t->msi>>40))return ERANGE;
+	return ath12k_pci_msi_user(t->ar->vectors,"CE",&t->msi_base,&t->msi_count);
+}
+
+static int create(struct ath12k_pci*ar){
+	struct ath12k_transport*t;
+	unsigned pipe;
+	int r;
+	if(!ar->hw->ce)return ENOTSUP;
+	t=zalloc(sizeof(*t));
+	if(!t)return ENOMEM;
+	t->ar=ar,t->config=ar->hw->ce;
+	mutex_init(&t->lock,"ath12k-transport");
+	skb_queue_head_init(&t->receive);
+	/* Publish ownership before allocations that may need reset-time retirement. */
+	__atomic_store_n(&ar->transport,t,__ATOMIC_RELEASE);
+	if((r=ath12k_service_pipe(t->config,ATH12K_HTC_CONTROL,2,&pipe)))return r;
+	t->endpoint[0]=(struct ath12k_htc_endpoint){.service=ATH12K_HTC_CONTROL,.pipe=pipe,
+		.max_tx=256,.connected=true};
+	if((r=read_msi(t)))return r;
+	return ath12k_ce_alloc(t);
+}
+
+static int response(struct ath12k_transport*t){
+	int r=qmi_txn_result(&t->ar->qmi.txn);
+	return r?:ath12k_qmi_response_result(&t->ar->qmi,&t->ar->qmi.response);
+}
+
+static int connect_service(struct ath12k_transport*t,unsigned service){
+	unsigned credits=service==ATH12K_HTC_WMI?MIN(t->credits,255U):0;
+	uint32_t req[]={htole32(2|(service<<16)),htole32(credits?credits<<8:BIT(3))};
+	int r=ath12k_htc_send(t,ATH12K_HTC_CONTROL,req,sizeof(req));
+	if(!r)t->waiting=service;
+	return r;
+}
+
+static int step(struct ath12k_transport*t,uint64_t now){
+	struct ath12k_qmi*qmi=&t->ar->qmi;
+	int r;
+	if(t->state==ATH12K_TRANSPORT_STOPPED||t->failed)return ENOTCONN;
+	if(t->running)if((r=ath12k_ce_poll(t)))return r;
+	if(t->state!=ATH12K_TRANSPORT_NEW&&t->state!=ATH12K_TRANSPORT_READY&&now>=t->deadline)
+		return ETIMEDOUT;
+	switch(t->state){
+		case ATH12K_TRANSPORT_NEW:
+			if((r=ath12k_qmi_wlan_ini(qmi)))return r;
+			t->state=ATH12K_TRANSPORT_INI;
+			break;
+		case ATH12K_TRANSPORT_INI:
+			if((r=response(t)))return r;
+			if((r=ath12k_qmi_wlan_config(qmi,t->config)))return r;
+			t->state=ATH12K_TRANSPORT_CFG;
+			break;
+		case ATH12K_TRANSPORT_CFG:
+			if((r=response(t)))return r;
+			if((r=ath12k_ce_start(t)))return r;
+			t->running=true;
+			if((r=ath12k_qmi_wlan_mode(qmi)))return r;
+			t->state=ATH12K_TRANSPORT_MODE;
+			break;
+		case ATH12K_TRANSPORT_MODE:
+			if((r=response(t)))return r;
+			dev_info(qmi->dev,"ath12k CE rings enabled; WLFW mission mode accepted");
+			t->state=ATH12K_TRANSPORT_HTC_READY;
+			break;
+		case ATH12K_TRANSPORT_HTC_READY:
+			if(!t->htc_ready)return EAGAIN;
+			if((r=connect_service(t,ATH12K_HTC_HTT)))return r;
+			t->state=ATH12K_TRANSPORT_HTT;
+			break;
+		case ATH12K_TRANSPORT_HTT:
+			if(t->waiting)return EAGAIN;
+			if((r=connect_service(t,ATH12K_HTC_WMI)))return r;
+			t->state=ATH12K_TRANSPORT_WMI;
+			break;
+		case ATH12K_TRANSPORT_WMI:{
+			uint32_t req[]={htole32(5),0,0};
+			if(t->waiting)return EAGAIN;
+			if((r=ath12k_htc_send(t,ATH12K_HTC_CONTROL,req,sizeof(req))))return r;
+			t->state=ATH12K_TRANSPORT_SERVICE;
+			break;
+		}
+		case ATH12K_TRANSPORT_SERVICE:
+			if(!t->service_seen)return EAGAIN;
+			t->state=ATH12K_TRANSPORT_READY;
+			return 0;
+		case ATH12K_TRANSPORT_READY:return 0;
+		default:return EPROTO;
+	}
+	t->deadline=now+ATH12K_QMI_TIMEOUT_MS;
+	return EAGAIN;
+}
+
+int ath12k_transport_step(struct ath12k_pci*ar,uint64_t now){
+	struct ath12k_transport*t;
+	int r;
+	if(!ar||ar->qmi.state!=ATH12K_QMI_FW_READY)return ENOTCONN;
+	if(!ar->transport)if((r=create(ar)))return r;
+	t=ar->transport;
+	if((r=mutex_lock(&t->lock)))return r;
+	r=step(t,now);
+	if(r&&r!=EAGAIN){
+		t->failed=true,t->running=false;
+		dev_info(pci_dma_device(ar->pdev),"ath12k control transport failed in state %u: %s",
+			t->state,strerror(r));
+	}
+	mutex_unlock(&t->lock);
+	return r;
+}
+
+int ath12k_transport_quiesce(struct ath12k_pci*ar,bool dma_stopped){
+	struct ath12k_transport*t=ar->transport;
+	int r;
+	if(!t)return 0;
+	if((r=mutex_lock_uninterruptible(&t->lock)))return r;
+	t->running=false,t->state=ATH12K_TRANSPORT_STOPPED;
+	skb_queue_purge(&t->receive),t->queued=0;
+	r=ath12k_ce_free(t,dma_stopped);
+	mutex_unlock(&t->lock);
+	return r;
+}
+
+int ath12k_transport_destroy(struct ath12k_pci*ar){
+	struct ath12k_transport*t=ar->transport;
+	if(!t)return 0;
+	if(t->published||t->state!=ATH12K_TRANSPORT_STOPPED)return EBUSY;
+	ar->transport=NULL;
+	free(t);
+	return 0;
+}
+
+bool ath12k_transport_ready(struct ath12k_pci*ar){
+	struct ath12k_transport*t=__atomic_load_n(&ar->transport,__ATOMIC_ACQUIRE);
+	bool ready;
+	if(!t||mutex_lock(&t->lock))return false;
+	ready=t->running&&!t->failed&&t->state==ATH12K_TRANSPORT_READY;
+	mutex_unlock(&t->lock);
+	return ready;
+}
+
+int ath12k_transport_send(struct ath12k_pci*ar,unsigned service,const void*data,size_t length){
+	struct ath12k_transport*t=__atomic_load_n(&ar->transport,__ATOMIC_ACQUIRE);
+	int r;
+	if(!t)return ENOTCONN;
+	if((r=mutex_lock(&t->lock)))return r;
+	if(!t->running||t->failed||t->state!=ATH12K_TRANSPORT_READY)r=ENOTCONN;
+	else r=ath12k_htc_send(t,service,data,length);
+	mutex_unlock(&t->lock);
+	return r;
+}
+
+int ath12k_transport_receive(struct ath12k_pci*ar,unsigned*service,struct sk_buff**packet){
+	struct ath12k_transport*t=__atomic_load_n(&ar->transport,__ATOMIC_ACQUIRE);
+	struct sk_buff*skb;
+	int r;
+	if(!service||!packet)return EINVAL;
+	*packet=NULL;
+	if(!t)return ENOTCONN;
+	if((r=mutex_lock(&t->lock)))return r;
+	skb=skb_dequeue(&t->receive);
+	if(skb){
+		t->queued--;
+		*service=ATH12K_TRANSPORT_CB(skb)->service,*packet=skb;
+	}
+	mutex_unlock(&t->lock);
+	return skb?0:EAGAIN;
+}

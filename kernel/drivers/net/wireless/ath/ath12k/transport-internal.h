@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
+#ifndef ATH12K_TRANSPORT_INTERNAL_H
+#define ATH12K_TRANSPORT_INTERNAL_H
+#include<defines.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<endian.h>
+#include<platform.h>
+#include<kernel/core/log.h>
+#include<kernel/core/skbuff.h>
+#include<kernel/time/timer.h>
+#include"pci.h"
+#include"hal-srng.h"
+#include"transport.h"
+
+#define ATH12K_CE_MAX 16U
+#define ATH12K_HTC_MAX_EP 32U
+#define ATH12K_HTC_CONTROL 1U
+#define ATH12K_HTC_WMI 0x100U
+#define ATH12K_HTC_HTT 0x300U
+
+enum ath12k_transport_state{
+	ATH12K_TRANSPORT_NEW,ATH12K_TRANSPORT_INI,ATH12K_TRANSPORT_CFG,
+	ATH12K_TRANSPORT_MODE,ATH12K_TRANSPORT_HTC_READY,ATH12K_TRANSPORT_HTT,
+	ATH12K_TRANSPORT_WMI,ATH12K_TRANSPORT_SERVICE,ATH12K_TRANSPORT_READY,
+	ATH12K_TRANSPORT_STOPPED,
+};
+
+struct ath12k_ce_pipe{
+	struct ath12k_ring tx,rx,status;
+	struct ath12k_dma_buf*txbuf,*rxbuf;
+};
+
+struct ath12k_htc_endpoint{
+	unsigned service,max_tx,pipe,credits,limit;
+	uint8_t sequence;
+	bool connected,flow;
+};
+
+struct ath12k_transport{
+	struct ath12k_pci*ar;
+	const struct ath12k_ce_config*config;
+	mutex lock;
+	enum ath12k_transport_state state;
+	struct ath12k_ce_pipe pipes[ATH12K_CE_MAX];
+	struct ath12k_htc_endpoint endpoint[ATH12K_HTC_MAX_EP];
+	struct sk_buff_head receive;
+	unsigned queued,credits,credit_size,max_endpoints,waiting;
+	uint64_t msi,deadline;
+	unsigned msi_data,msi_base,msi_count;
+	bool running,published,htc_ready,service_seen,failed;
+};
+
+struct ath12k_transport_cb{unsigned service;};
+#define ATH12K_TRANSPORT_CB(_skb) ((struct ath12k_transport_cb*)(_skb)->cb)
+
+/* CE and HTC helpers run with the transport mutex held. */
+extern int ath12k_ce_send(struct ath12k_transport*t,unsigned pipe,unsigned endpoint,
+	const uint32_t header[2],const void*data,size_t length);
+extern int ath12k_htc_send(struct ath12k_transport*t,unsigned service,const void*data,size_t length);
+extern int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length);
+extern int ath12k_service_pipe(const struct ath12k_ce_config*config,unsigned service,
+	unsigned direction,unsigned*pipe);
+extern int ath12k_ce_alloc(struct ath12k_transport*t);
+extern int ath12k_ce_start(struct ath12k_transport*t);
+extern int ath12k_ce_poll(struct ath12k_transport*t);
+extern int ath12k_ce_free(struct ath12k_transport*t,bool dma_stopped);
+extern int ath12k_qmi_wlan_ini(struct ath12k_qmi*qmi);
+extern int ath12k_qmi_wlan_config(struct ath12k_qmi*qmi,const struct ath12k_ce_config*config);
+extern int ath12k_qmi_wlan_mode(struct ath12k_qmi*qmi);
+#endif

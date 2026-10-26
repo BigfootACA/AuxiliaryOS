@@ -6,6 +6,7 @@
 #include<kernel/net/qrtr-mhi.h>
 #include"qmi.h"
 #include"firmware.h"
+struct ath12k_transport;
 
 struct ath12k_pci{
 	pci_dev*pdev;
@@ -19,6 +20,7 @@ struct ath12k_pci{
 	qrtr_mhi*qrtr;
 	struct ath12k_qmi qmi;
 	struct ath12k_fw firmware;
+	struct ath12k_transport*transport;
 	workqueue*queue;
 	delayed_work work;
 	unsigned vectors,handlers;

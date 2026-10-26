@@ -14,14 +14,20 @@
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
 #include"pci.h"
+#include"transport.h"
 
 #define WINDOW_START 0x80000U
 #define WINDOW_MASK (WINDOW_START-1)
 
 static bool ath12k_start;
+static bool ath12k_radio;
 REGISTER_CMDLINE(ath12k_start){
 	.key="ath12k_start=",.type=cmd_cb_bool,
 	.target.boolean=&ath12k_start,.val_len=sizeof(ath12k_start),
+};
+REGISTER_CMDLINE(ath12k_radio){
+	.key="ath12k_radio=",.type=cmd_cb_bool,
+	.target.boolean=&ath12k_radio,.val_len=sizeof(ath12k_radio),
 };
 
 int ath12k_pci_record_error(struct ath12k_pci*ar,uint32_t off,uint32_t value,int error){
@@ -102,8 +108,12 @@ static bool ath12k_irq(unsigned irq,void*arg){
 }
 
 static int stop_transport(struct ath12k_pci*ar){
-	int r=ar->mhi.host?mhi_power_down(&ar->mhi):0;
+	int r=ath12k_transport_quiesce(ar,false);
+	if(r&&r!=EBUSY)return r;
+	r=ar->mhi.host?mhi_power_down(&ar->mhi):0;
 	if(r)return r;
+	if((r=pci_clear_master_checked(ar->pdev)))return r;
+	if((r=ath12k_transport_quiesce(ar,true)))return r;
 	if(ar->qrtr){
 		if((r=qrtr_mhi_remove(ar->qrtr)))return r;
 		ar->qrtr=NULL;
@@ -166,10 +176,16 @@ static void ath12k_work(work_struct*work){
 	ar->stage="WLFW";
 	r=ath12k_qmi_poll(&ar->qmi,now);
 	if(r&&r!=EAGAIN)goto fail;
+	if(ath12k_radio&&ar->qmi.state==ATH12K_QMI_FW_READY){
+		ar->stage="CE/HTC";
+		r=ath12k_transport_step(ar,now);
+		if(r&&r!=EAGAIN)goto fail;
+	}
 again:
 	device_handoff_mutation_end();
 	if(!__atomic_load_n(&ar->stopping,__ATOMIC_ACQUIRE))
-		queue_delayed_work(ar->queue,&ar->work,ar->started&&ar->qmi.state!=ATH12K_QMI_FW_READY?5:100);
+		queue_delayed_work(ar->queue,&ar->work,ar->started&&
+			(ath12k_radio||ar->qmi.state!=ATH12K_QMI_FW_READY)?5:100);
 	return;
 fail:
 	ar->failed=true;
@@ -231,10 +247,10 @@ static int ath12k_probe(pci_dev*pdev,const struct pci_device_id*id){
 	if(!ar->queue){r=errno?:ENOMEM;goto unregister;}
 	INIT_DELAYED_WORK(&ar->work,ath12k_work);
 	ath12k_pci_msi_user(vectors,"MHI",&base,&count);
-	for(unsigned i=0;i<count;i++){
-		int irq=pci_irq_vector(pdev,base+i);
+	for(unsigned i=0;i<(ath12k_radio?(unsigned)vectors:count);i++){
+		int irq=pci_irq_vector(pdev,i);
 		if(irq<0){r=-irq;goto handlers;}
-		if((r=irq_register(irq,ath12k_irq,ar,"ath12k-mhi")))goto handlers;
+		if((r=irq_register(irq,ath12k_irq,ar,"ath12k")))goto handlers;
 		ar->handlers++;
 		irq_enable(irq);
 	}
@@ -297,6 +313,7 @@ static void ath12k_remove(pci_dev*pdev){
 	struct ath12k_pci*ar=pci_get_drvdata(pdev);
 	if(!ar)return;
 	if(ath12k_quiesce(pdev))return;
+	if(ath12k_transport_destroy(ar))return;
 	if(ar->mhi.host&&mhi_unregister_controller(&ar->mhi))return;
 	if(ar->queue)destroy_workqueue(ar->queue);
 	if(ar->aspm_saved)pci_write_config_word(pdev,pdev->pcie_cap+0x10,ar->link_control);

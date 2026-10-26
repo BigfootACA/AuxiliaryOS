@@ -1,0 +1,100 @@
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
+#define TAG "ath12k-transport-test"
+#include<kernel/tests/selftest.h>
+#include"../../drivers/net/wireless/ath/ath12k/transport-internal.h"
+
+static int transport_selftest(void){
+	device dev={0};
+	pci_dev pdev={.dev=&dev};
+	static struct ath12k_pci ar;
+	struct ath12k_transport*t=NULL;
+	struct ath12k_ce_config config=ath12k_ce_wcn7850;
+	struct ath12k_ce_host host[9];
+	struct sk_buff*skb;
+	uint32_t packet[8]={0},payload[2]={htole32(0x1234),0};
+	unsigned checks=0,pipe;
+	int r=ENOMEM;
+	ar=(struct ath12k_pci){.pdev=&pdev,.hw=ath12k_hw_params_find(0x17cb,0x1107,2),.bar_size=1U<<20};
+	ar.bar=zalloc(ar.bar_size);
+	if(!ar.bar)return r;
+	spinlock_init(&ar.window_lock);
+	t=zalloc(sizeof(*t));
+	if(!t)goto out;
+	memcpy(host,config.host,sizeof(host)),config.host=host;
+	for(unsigned i=0;i<ARRAY_SIZE(host);i++){
+		if(host[i].source)host[i].source=4;
+		if(host[i].destination)host[i].destination=4;
+	}
+	t->ar=&ar,t->config=&config,t->msi=0x17a50040,t->msi_count=1;
+	mutex_init(&t->lock,"ath12k-transport-test");
+	skb_queue_head_init(&t->receive);
+	ar.transport=t;
+	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
+	check(!dma_set_mask_and_coherent(&dev,(1ULL<<36)-1));
+	check(!ath12k_service_pipe(&config,ATH12K_HTC_WMI,2,&pipe)&&pipe==3);
+	check(ath12k_service_pipe(&config,0x999,2,&pipe)==ENOENT);
+	check(ath12k_service_pipe(&config,1,3,&pipe)==EINVAL);
+	check(!ath12k_ce_alloc(t)&&!ath12k_ce_start(t));
+	t->running=true;
+	check(ath12k_ce_free(t,false)==EBUSY&&t->pipes[2].rxbuf);
+	t->endpoint[0]=(struct ath12k_htc_endpoint){.connected=true,.service=1,.max_tx=256,.pipe=0};
+	check(ath12k_htc_receive(t,packet,7)==EBADMSG);
+	packet[0]=htole32(12U<<16),packet[2]=htole32(1|(12U<<16));
+	packet[3]=htole32(256|(8U<<16)),packet[4]=0;
+	check(!ath12k_htc_receive(t,packet,20)&&t->htc_ready&&t->credits==12);
+	check(ath12k_htc_receive(t,packet,20)==EBADMSG);
+	packet[2]=htole32(3|(ATH12K_HTC_HTT<<16)),packet[3]=htole32((1U<<8)|(256U<<16));
+	check(ath12k_htc_receive(t,packet,20)==EBADMSG);
+	t->waiting=ATH12K_HTC_HTT;
+	check(!ath12k_htc_receive(t,packet,20)&&t->endpoint[1].connected&&!t->waiting);
+	t->waiting=ATH12K_HTC_WMI;
+	packet[2]=htole32(3|(ATH12K_HTC_WMI<<16)),packet[3]=htole32((2U<<8)|(2048U<<16));
+	check(!ath12k_htc_receive(t,packet,20)&&t->endpoint[2].flow&&t->endpoint[2].credits==12);
+	check(!ath12k_htc_send(t,ATH12K_HTC_WMI,payload,sizeof(payload))&&t->endpoint[2].credits==11);
+	check(le32toh(((uint32_t*)t->pipes[3].txbuf[0].cpu)[0])==(2|BIT(8)|(8U<<16)));
+	check(le32toh(((uint32_t*)t->pipes[3].tx.desc.cpu)[1])>>16==16);
+	*(uint32_t*)t->pipes[3].tx.remote.cpu=htole32(t->pipes[3].tx.position);
+	check(!ath12k_ce_poll(t)&&!t->pipes[3].txbuf[0].cpu);
+	t->endpoint[2].credits=0;
+	check(ath12k_htc_send(t,ATH12K_HTC_WMI,payload,sizeof(payload))==EAGAIN);
+	packet[0]=htole32(2|BIT(9)|(8U<<16)),packet[1]=htole32(8);
+	packet[2]=htole32(1|(4U<<8)),packet[3]=htole32(2|(12U<<8));
+	check(!ath12k_htc_receive(t,packet,16)&&t->endpoint[2].credits==12&&!t->queued);
+	check(ath12k_htc_receive(t,packet,16)==EBADMSG&&t->endpoint[2].credits==12);
+	packet[1]=htole32(9);
+	check(ath12k_htc_receive(t,packet,16)==EBADMSG);
+	packet[0]=htole32(2|(8U<<16)),packet[1]=0,packet[2]=htole32(1),packet[3]=0;
+	memcpy(t->pipes[2].rxbuf[0].cpu,packet,16);
+	((uint32_t*)t->pipes[2].status.desc.cpu)[0]=htole32(16U<<16);
+	*(uint32_t*)t->pipes[2].status.remote.cpu=htole32(4);
+	check(!ath12k_ce_poll(t)&&!t->queued);
+	*(uint32_t*)t->pipes[2].rx.remote.cpu=htole32(2);
+	check(!ath12k_ce_poll(t)&&t->queued==1&&t->service_seen);
+	check(!ath12k_transport_receive(&ar,&pipe,&skb)&&pipe==ATH12K_HTC_WMI&&skb->len==8);
+	kfree_skb(skb);
+	check(!t->queued);
+	packet[0]=htole32(9|(8U<<16));
+	check(ath12k_htc_receive(t,packet,16)==EBADMSG);
+	packet[0]=htole32(2|(9U<<16));
+	check(ath12k_htc_receive(t,packet,16)==EBADMSG);
+	packet[0]=htole32(2|BIT(12)|(8U<<16));
+	check(ath12k_htc_receive(t,packet,16)==ENOTSUP);
+	check(ath12k_transport_quiesce(&ar,false)==EBUSY&&!t->running);
+	check(ath12k_transport_send(&ar,ATH12K_HTC_WMI,payload,sizeof(payload))==ENOTCONN);
+	check(!ath12k_transport_quiesce(&ar,true)&&!t->published);
+	check(!ath12k_transport_destroy(&ar)&&!ar.transport);
+	t=NULL;
+	log_info("ath12k transport self-test: %u checks passed",checks);
+	r=0;
+out:
+	if(t){
+		int cleanup=ath12k_transport_quiesce(&ar,true);
+		if(cleanup)return cleanup;
+		ath12k_transport_destroy(&ar);
+	}
+	free(ar.bar);
+	#undef check
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(ath12k_transport,"ath12k-transport","ath12k CE ownership and HTC protocol",transport_selftest,SELFTEST_DEFAULT);

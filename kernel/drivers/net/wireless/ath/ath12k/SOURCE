@@ -34,5 +34,8 @@ BAR diagnostics require readable PCI configuration, memory decode and a link.
 SRNG register setup and pointer ownership follow hal.c and wifi7/hal.c,
 with CE register layouts from wifi7/hal_wcn7850.c and hal_qcc2072.c.
 The ring core retains DMA allocations until reset is confirmed and checks
-firmware pointers before consuming descriptors. CE/HTC/WMI integration is
-still required before this core can drive a radio.
+firmware pointers before consuming descriptors. CE tables and descriptors
+follow wifi7/ce.c and wifi7/hal.c; HTC follows htc.c/h. ath12k_radio=1 enables
+WLFW INI/CFG/MODE, CE polling and HTC service connections after FW_READY.
+This control stage receives WMI events without registering a radio; WMI
+initialization and the packet datapath remain necessary for radio operation.
