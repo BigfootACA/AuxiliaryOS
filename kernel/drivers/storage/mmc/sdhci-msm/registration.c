@@ -163,6 +163,7 @@ static int qcom_probe(device *dev)
 	spinlock_init(&sdhci->pwr_lock);
 	if((r=qcom_sdhci_get_reset(sdhci)))goto fail;
 	if((r=qcom_sdhci_get_clocks(sdhci)))goto fail;
+	if((r=pinctrl_apply_default(dev)))goto fail;
 	if(
 		(r=qcom_sdhci_optional_regulator(dev,"vmmc",&sdhci->vmmc))||
 		(r=qcom_sdhci_optional_regulator(dev,"vqmmc",&sdhci->vqmmc))||
