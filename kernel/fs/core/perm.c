@@ -12,6 +12,7 @@
 
 #include"fs.h"
 #include<kernel/fs/metadata.h>
+#include<kernel/fs/perm.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/perm.h>
 
@@ -36,10 +37,13 @@ void file_perm_fini(file_perm*perm){
 
 int file_permission_cred(file*fo,const perm_cred*cred,uint32_t want){
 	file_perm perm;
+	fs_driver*drv;
 	int r;
 	if(unlikely(!fo||!cred))RET(EINVAL);
 	// a folder is searched, never run
 	if(fo->type==FILE_FOLDER)want&=~PERM_RUN;
+	if((drv=file_driver(fo))&&drv->fs_permission)return drv->fs_permission(fo,cred,want);
+	want&=~(PERM_ACCESS|PERM_CHDIR);
 	// root needs nothing looked up, unless it would run what nobody may
 	if(!cred->uid&&!(want&PERM_RUN))return 0;
 	if((r=file_get_perm(fo,&perm)))return r;
@@ -50,9 +54,14 @@ int file_permission_cred(file*fo,const perm_cred*cred,uint32_t want){
 
 int file_permission(file*fo,uint32_t want){
 	task*t=task_current();
+	fs_driver*drv;
 	perm_cred cred;
 	if(unlikely(!fo))RET(EINVAL);
 	if(fo->type==FILE_FOLDER)want&=~PERM_RUN;
+	if((drv=file_driver(fo))&&drv->fs_permission){
+		perm_cred_current(&cred);
+		return drv->fs_permission(fo,&cred,want);
+	}
 	// every lookup asks, so root is let through before its ids are copied
 	if((!t||!t->euid)&&!(want&PERM_RUN))return 0;
 	perm_cred_current(&cred);
@@ -64,27 +73,30 @@ int file_permission(file*fo,uint32_t want){
  * one change at a time, so a chmod checked against an owner a chown is
  * changing does not land after it, as a set-user-id file of the new owner.
  */
-static mutex perm_changing=mutex_initiator("file-perm");
-
-void file_drop_privs(file*fo){
+int file_drop_privs_locked(file*fo){
 	task*t=task_current();
 	fs_driver*drv;
 	file_perm cur,perm={0};
 	mode_t drop;
+	int r;
 	// root keeps them, as on Linux; so does what keeps no owners, which grants nothing
-	if(!t||!t->mm||!t->euid||!(drv=file_driver(fo))||!drv->fs_get_perm||!drv->fs_set_perm)return;
-	if(file_get_perm(fo,&cur))return;
-	drop=cur.mode&S_ISUID;
-	if((cur.mode&(S_ISGID|S_IXGRP))==(S_ISGID|S_IXGRP))drop|=S_ISGID;
-	file_perm_fini(&cur);
-	if(!drop)return;
-	(void)mutex_lock_uninterruptible(&perm_changing);
-	if(!file_get_perm(fo,&cur)){
+	if(!t||!t->mm||!t->euid||!(drv=file_driver(fo))||!drv->fs_get_perm||!drv->fs_set_perm)return 0;
+	if(!(r=file_get_perm(fo,&cur))){
+		drop=cur.mode&S_ISUID;
+		if((cur.mode&(S_ISGID|S_IXGRP))==(S_ISGID|S_IXGRP))drop|=S_ISGID;
 		perm.mode=cur.mode&~drop;
-		if(perm.mode!=cur.mode&&!drv->fs_set_perm(fo,FILE_PERM_MODE,&perm))fo->mode=perm.mode;
+		if(drop&&!(r=drv->fs_set_perm(fo,FILE_PERM_MODE,&perm)))fo->mode=perm.mode;
 		file_perm_fini(&cur);
 	}
-	mutex_unlock(&perm_changing);
+	return r;
+}
+
+int file_drop_privs(file*fo){
+	file_perm_change*change=file_perm_change_begin(fo);
+	if(!change)return ENOMEM;
+	int r=file_drop_privs_locked(fo);
+	file_perm_change_end(change);
+	return r;
 }
 
 // a driver that can change owners or lists, on a filesystem that may be written
@@ -99,13 +111,14 @@ int file_chmod(file*fo,mode_t mode){
 	perm_cred cred;
 	file_perm cur,perm={0};
 	fs_driver*drv;
+	file_perm_change*change;
 	int r;
 	if(unlikely(mode&~07777))RET(EINVAL);
 	if((r=writable(fo,&drv)))return r;
 	perm_cred_current(&cred);
-	(void)mutex_lock_uninterruptible(&perm_changing);
+	if(!(change=file_perm_change_begin(fo)))return ENOMEM;
 	if((r=file_get_perm(fo,&cur))){
-		mutex_unlock(&perm_changing);
+		file_perm_change_end(change);
 		return r;
 	}
 	if(!perm_is_owner(&cred,cur.uid))r=EPERM;
@@ -120,7 +133,7 @@ int file_chmod(file*fo,mode_t mode){
 		}
 		if(!r)fo->mode=mode;
 	}
-	mutex_unlock(&perm_changing);
+	file_perm_change_end(change);
 	file_perm_fini(&cur);
 	return r;
 }
@@ -129,12 +142,13 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 	perm_cred cred;
 	file_perm cur,perm={0};
 	fs_driver*drv;
+	file_perm_change*change;
 	int r;
 	if((r=writable(fo,&drv)))return r;
 	perm_cred_current(&cred);
-	(void)mutex_lock_uninterruptible(&perm_changing);
+	if(!(change=file_perm_change_begin(fo)))return ENOMEM;
 	if((r=file_get_perm(fo,&cur))){
-		mutex_unlock(&perm_changing);
+		file_perm_change_end(change);
 		return r;
 	}
 	if(uid==(uid_t)-1)uid=cur.uid;
@@ -155,7 +169,7 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 		r=drv->fs_set_perm(fo,FILE_PERM_OWNER|FILE_PERM_GROUP|FILE_PERM_MODE,&perm);
 		if(!r)fo->mode=perm.mode;
 	}
-	mutex_unlock(&perm_changing);
+	file_perm_change_end(change);
 	file_perm_fini(&cur);
 	return r;
 }
@@ -198,14 +212,15 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 	perm_acl*acl=NULL;
 	perm_cred cred;
 	fs_driver*drv;
+	file_perm_change*change;
 	int r;
 	if((r=writable(fo,&drv)))return r;
 	if(unlikely(type!=ACL_TYPE_ACCESS&&type!=ACL_TYPE_DEFAULT))RET(EINVAL);
 	if(len&&(r=perm_acl_parse(data,len,&acl)))return r;
 	perm_cred_current(&cred);
-	(void)mutex_lock_uninterruptible(&perm_changing);
+	if(!(change=file_perm_change_begin(fo))){perm_acl_put(acl);return ENOMEM;}
 	if((r=file_get_perm(fo,&cur))){
-		mutex_unlock(&perm_changing);
+		file_perm_change_end(change);
 		perm_acl_put(acl);
 		return r;
 	}
@@ -226,7 +241,7 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 		}
 		if(!(r=drv->fs_set_perm(fo,what,&perm))&&(what&FILE_PERM_MODE))fo->mode=perm.mode;
 	}
-	mutex_unlock(&perm_changing);
+	file_perm_change_end(change);
 	file_perm_fini(&cur);
 	perm_acl_put(acl);
 	return r;
@@ -290,8 +305,14 @@ void file_create_end(file*fo,file_create_perm*fn){
 			what|=FILE_PERM_MODE;
 		}
 		// where the format keeps owners and lists, else it has none to set
-		if(what&&drv->fs_set_perm)(void)drv->fs_set_perm(fo,what,&fn->perm);
-		if(fn->dflt&&drv->fs_set_default_acl)(void)drv->fs_set_default_acl(fo,fn->dflt);
+		if(what||fn->dflt){
+			file_perm_change*change=file_perm_change_begin(fo);
+			if(change){
+				if(what&&drv->fs_set_perm)(void)drv->fs_set_perm(fo,what,&fn->perm);
+				if(fn->dflt&&drv->fs_set_default_acl)(void)drv->fs_set_default_acl(fo,fn->dflt);
+				file_perm_change_end(change);
+			}
+		}
 	}
 	perm_acl_put(fn->perm.acl);
 	perm_acl_put(fn->dflt);

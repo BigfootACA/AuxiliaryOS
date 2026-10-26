@@ -13,23 +13,106 @@
 #define FUSE_ASYNC_READ (1U<<0)
 #define FUSE_BIG_WRITES (1U<<5)
 #define FUSE_MAX_PAGES (1U<<22)
+#define FUSE_DO_READDIRPLUS (1U<<13)
+#define FOPEN_DIRECT_IO (1U<<0)
+#define FOPEN_KEEP_CACHE (1U<<1)
+#define FATTR_MODE (1U<<0)
+#define FATTR_UID (1U<<1)
+#define FATTR_GID (1U<<2)
+#define FATTR_SIZE (1U<<3)
+#define FATTR_ATIME (1U<<4)
+#define FATTR_MTIME (1U<<5)
+#define FATTR_FH (1U<<6)
+#define FATTR_ATIME_NOW (1U<<7)
+#define FATTR_MTIME_NOW (1U<<8)
+#define FUSE_GETATTR_FH (1U<<0)
+#define FUSE_MIN_READ_BUFFER 8192U
 
 enum fuse_opcode{
 	FUSE_LOOKUP=1,
 	FUSE_FORGET=2,
 	FUSE_GETATTR=3,
+	FUSE_SETATTR=4,
 	FUSE_READLINK=5,
+	FUSE_MKDIR=9,
+	FUSE_UNLINK=10,
+	FUSE_RMDIR=11,
+	FUSE_RENAME=12,
 	FUSE_OPEN=14,
 	FUSE_READ=15,
 	FUSE_WRITE=16,
 	FUSE_STATFS=17,
 	FUSE_RELEASE=18,
+	FUSE_FSYNC=20,
+	FUSE_FLUSH=25,
 	FUSE_INIT=26,
 	FUSE_OPENDIR=27,
 	FUSE_READDIR=28,
 	FUSE_RELEASEDIR=29,
+	FUSE_FSYNCDIR=30,
+	FUSE_ACCESS=34,
+	FUSE_CREATE=35,
+	FUSE_INTERRUPT=36,
 	FUSE_DESTROY=38,
+	FUSE_READDIRPLUS=44,
 };
+
+typedef struct fuse_mkdir_in{
+	uint32_t mode;
+	uint32_t umask;
+}fuse_mkdir_in;
+
+typedef struct fuse_create_in{
+	uint32_t flags;
+	uint32_t mode;
+	uint32_t umask;
+	uint32_t open_flags;
+}fuse_create_in;
+
+typedef struct fuse_rename_in{
+	uint64_t newdir;
+}fuse_rename_in;
+
+typedef struct fuse_setattr_in{
+	uint32_t valid;
+	uint32_t padding;
+	uint64_t fh;
+	uint64_t size;
+	uint64_t lock_owner;
+	uint64_t atime;
+	uint64_t mtime;
+	uint64_t ctime;
+	uint32_t atimensec;
+	uint32_t mtimensec;
+	uint32_t ctimensec;
+	uint32_t mode;
+	uint32_t unused4;
+	uint32_t uid;
+	uint32_t gid;
+	uint32_t unused5;
+}fuse_setattr_in;
+
+typedef struct fuse_flush_in{
+	uint64_t fh;
+	uint32_t unused;
+	uint32_t padding;
+	uint64_t lock_owner;
+}fuse_flush_in;
+
+typedef struct fuse_fsync_in{
+	uint64_t fh;
+	uint32_t fsync_flags;
+	uint32_t padding;
+}fuse_fsync_in;
+
+typedef struct fuse_interrupt_in{
+	uint64_t unique;
+}fuse_interrupt_in;
+
+typedef struct fuse_access_in{
+	uint32_t mask;
+	uint32_t padding;
+}fuse_access_in;
 
 typedef struct fuse_attr{
 	uint64_t ino;
@@ -189,9 +272,16 @@ typedef struct fuse_dirent{
 	char name[];
 }fuse_dirent;
 
+typedef struct fuse_direntplus{
+	fuse_entry_out entry_out;
+	fuse_dirent dirent;
+}fuse_direntplus;
+
 #define FUSE_REC_ALIGN(_x) (((_x)+sizeof(uint64_t)-1U)&~(sizeof(uint64_t)-1U))
 #define FUSE_NAME_OFFSET offsetof(fuse_dirent,name)
 #define FUSE_DIRENT_SIZE(_d) FUSE_REC_ALIGN(FUSE_NAME_OFFSET+(_d)->namelen)
+#define FUSE_NAME_OFFSET_DIRENTPLUS offsetof(fuse_direntplus,dirent.name)
+#define FUSE_DIRENTPLUS_SIZE(_d) FUSE_REC_ALIGN(FUSE_NAME_OFFSET_DIRENTPLUS+(_d)->dirent.namelen)
 
 static_assert(sizeof(fuse_attr)==88,"FUSE attribute ABI size mismatch");
 static_assert(sizeof(fuse_kstatfs)==80,"FUSE statfs ABI size mismatch");

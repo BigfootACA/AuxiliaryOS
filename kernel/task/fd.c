@@ -51,6 +51,11 @@ fd_table*fdtable_ref(fd_table*t){
 	return t;
 }
 
+static int fd_flush(file*f){
+	if(!f->ops&&f->fs&&f->fs->drv&&f->fs->drv->fs_flush)return f->fs->drv->fs_flush(f);
+	return 0;
+}
+
 void fdtable_unref(fd_table*t){
 	int i,left;
 	file**dead;
@@ -74,6 +79,7 @@ void fdtable_unref(fd_table*t){
 			t->fds[i].f=NULL;
 			t->fds[i].reserved=false;
 			if(f){
+				(void)fd_flush(f);
 				file_fd_unref(f);
 				file_unref(f);
 			}
@@ -105,6 +111,7 @@ void fdtable_unref(fd_table*t){
 		return;
 	}
 	for(i=0;i<FD_MAX;i++)if(dead[i]){
+		(void)fd_flush(dead[i]);
 		file_fd_unref(dead[i]);
 		file_unref(dead[i]);
 	}
@@ -128,6 +135,7 @@ void fdtable_close_exec(fd_table*t){
 	}
 	spinlock_unlock(&t->lock);
 	for(i=0;i<n;i++){
+		(void)fd_flush(dead[i]);
 		file_fd_unref(dead[i]);
 		file_unref(dead[i]);
 	}
@@ -322,6 +330,7 @@ int fd_install_at(int fd,file*f,uint32_t flags){
 	spinlock_unlock(&t->lock);
 	// outside the lock, see the note at the top
 	if(old){
+		(void)fd_flush(old);
 		file_fd_unref(old);
 		file_unref(old);
 	}
@@ -331,6 +340,7 @@ int fd_install_at(int fd,file*f,uint32_t flags){
 int fd_close(int fd){
 	fd_table*t;
 	file*f;
+	int r=0;
 	if(unlikely(fd<0||fd>=FD_MAX))RET(EBADF);
 	if(unlikely(!(t=current_files())))RET(EBADF);
 	spinlock_lock(&t->lock);
@@ -343,9 +353,10 @@ int fd_close(int fd){
 	t->fds[fd].flags=0;
 	t->fds[fd].dir_pos=0;
 	spinlock_unlock(&t->lock);
+	r=fd_flush(f);
 	file_fd_unref(f);
 	file_unref(f);
-	return 0;
+	return r;
 }
 
 size_t fd_count(void){

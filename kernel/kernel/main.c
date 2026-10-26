@@ -138,6 +138,8 @@ static void kernel_init_root(void){
 
 	/* Register Linux-compatible devices, then materialize them under /dev. */
 	PANIC_IF(memdev_init()!=0,"initialize memory devices failed: %s",strerr);
+	extern int fuse_dev_init(void);
+	PANIC_IF(fuse_dev_init()!=0,"initialize FUSE device failed: %s",strerr);
 	PANIC_IF(tty_init()!=0,"initialize tty devices failed: %s",strerr);
 	PANIC_IF(devtmpfs_init()!=0,"mount devtmpfs failed: %s",strerr);
 }

@@ -171,7 +171,7 @@ static intn_t sys_chdir(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	file_unref(base);
 	if(r!=0)return -r;
 	// a working directory is one to search
-	if((r=file_permission(dir,PERM_EXEC))!=0){
+	if((r=file_permission(dir,PERM_EXEC|PERM_CHDIR))!=0){
 		file_unref(dir);
 		return -r;
 	}
@@ -225,7 +225,7 @@ static intn_t sys_mount(
 	char type_name[FILE_NAME_MAX];
 	file*base=NULL,*at=NULL,*device=NULL;
 	gendisk*disk=NULL;
-	bool block_backed,is_9p;
+	bool block_backed,is_9p,is_virtio;
 	mm_struct*mm=syscall_file_mm();
 	(void)a5;
 	if(!mm)return -EFAULT;
@@ -244,15 +244,17 @@ static intn_t sys_mount(
 	memzero(options,sizeof(options));
 	if(data&&(r=mm_copy_str_from_user(mm,options,data,sizeof(options)))!=0)
 		return -r;
-	/* No current driver parses filesystem-specific mount data. */
-	if(options[0])return -EOPNOTSUPP;
+	bool is_fuse=!strcmp(type_name,"fuse")||!strncmp(type_name,"fuse.",5);
+	if(options[0]&&!is_fuse)return -EOPNOTSUPP;
+	if(is_fuse)strlcpy(type_name,"fuse",sizeof(type_name));
 	is_9p=!strcmp(type_name,"9p");
+	is_virtio=!strcmp(type_name,"virtio-fs");
 	if(!strcmp(type_name,"vfat")||!strcmp(type_name,"msdos"))
 		strlcpy(type_name,"fat",sizeof(type_name));
 	fs_driver*driver=fs_driver_lookup(type_name);
 	if(!driver)return -ENODEV;
 	block_backed=driver->requires_device;
-	if(strcmp(type_name,"tmpfs")&&!block_backed&&!is_9p)
+	if(strcmp(type_name,"tmpfs")&&!block_backed&&!is_9p&&!is_fuse&&!is_virtio)
 		return fs_driver_lookup(type_name)?-EOPNOTSUPP:-ENODEV;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;
 	r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
@@ -274,7 +276,12 @@ static intn_t sys_mount(
 		r=filesystem_mount_ex(
 			at,type_name,source_name,disk,flags,options[0]?options:NULL,NULL
 		);
-	}else if(is_9p)r=filesystem_mount_ex(
+	}else if(is_virtio)r=source_name[0]?filesystem_mount_ex(
+		at,"virtio-fs",source_name,NULL,flags,NULL,NULL
+	):EINVAL;
+	else if(is_fuse)r=filesystem_mount_ex(
+		at,"fuse",source_name[0]?source_name:"fuse",NULL,flags,options,NULL
+	);else if(is_9p)r=filesystem_mount_ex(
 		at,"9p",source_name[0]?source_name:"9p",NULL,
 		flags,options[0]?options:NULL,NULL
 	);else r=filesystem_mount_ex(

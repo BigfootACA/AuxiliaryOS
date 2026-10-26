@@ -67,8 +67,14 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 			file_unref(backing);
 			return -EINVAL;
 		}
+		fs_driver*drv=backing->ops?NULL:(backing->fs?backing->fs->drv:NULL);
+		if(drv&&drv->no_mmap){
+			file_unref(backing);
+			return -ENOTSUP;
+		}
 	}
 	vmflags|=has_bit(flags,MAP_SHARED)?VM_SHARED:VM_PRIVATE;
+	if(!backing)vmflags|=VM_ANON;
 	// what could not be mapped writable cannot be made writable later either
 	if(backing&&has_bit(flags,MAP_SHARED)&&!has_bit(backing->flags,FILE_WRITE))vmflags|=VM_NOWRITE;
 	if(has_bit(flags,MAP_FIXED))vmflags|=VM_FIXED;

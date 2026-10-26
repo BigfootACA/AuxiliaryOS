@@ -1,0 +1,88 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include"inode-private.h"
+#include<stdlib.h>
+#include<sys/stat.h>
+#include<kernel/time/timer.h>
+
+fuse_inode*fuse_inode_get(fuse_super*super,uint64_t nodeid){
+	fuse_inode*spare=zalloc(sizeof(*spare)),*node;
+	if(!spare)return NULL;
+	mutex_init(&spare->change,"fuse-inode");
+	uintn_t flags=spinlock_lock_irqsave(&super->attr_lock);
+	for(node=super->nodes;node;node=node->next)if(node->nodeid==nodeid)break;
+	if(!node){
+		node=spare;spare=NULL;node->super=super;node->nodeid=nodeid;
+		node->next=super->nodes;super->nodes=node;
+	}
+	node->refs++;
+	spinlock_unlock_irqrestore(&super->attr_lock,flags);
+	free(spare);
+	return node;
+}
+
+fuse_inode*fuse_inode_ref(fuse_inode*node){
+	uintn_t flags=spinlock_lock_irqsave(&node->super->attr_lock);
+	node->refs++;
+	spinlock_unlock_irqrestore(&node->super->attr_lock,flags);
+	return node;
+}
+
+void fuse_inode_put(fuse_inode*node){
+	if(!node)return;
+	fuse_super*super=node->super;
+	uintn_t flags=spinlock_lock_irqsave(&super->attr_lock);
+	bool idle=!--node->refs;
+	if(idle){
+		fuse_inode**at=&super->nodes;
+		while(*at!=node)at=&(*at)->next;
+		*at=node->next;
+	}
+	spinlock_unlock_irqrestore(&super->attr_lock,flags);
+	if(idle)free(node);
+}
+
+uint64_t fuse_attr_version(fuse_super*super){
+	uintn_t flags=spinlock_lock_irqsave(&super->attr_lock);
+	uint64_t version=super->attr_version;
+	spinlock_unlock_irqrestore(&super->attr_lock,flags);
+	return version;
+}
+
+void fuse_inode_read(fuse_inode*node,fuse_attr*attr,uint64_t*until,bool*busy){
+	uintn_t flags=spinlock_lock_irqsave(&node->super->attr_lock);
+	*attr=node->attr;
+	if(until)*until=node->until;
+	if(busy)*busy=node->busy;
+	spinlock_unlock_irqrestore(&node->super->attr_lock,flags);
+}
+
+int fuse_inode_apply(fuse_inode*node,const fuse_attr*attr,uint64_t seconds,
+	uint32_t nsec,uint64_t version,bool force,bool*applied
+){
+	if(!(attr->mode&S_IFMT)||attr->size>INT64_MAX||attr->atimensec>=1000000000||
+		attr->mtimensec>=1000000000||attr->ctimensec>=1000000000||nsec>=1000000000)return EPROTO;
+	uint64_t now=timer_read_milliseconds();
+	uint64_t until=seconds>(UINT64_MAX-now-1000)/1000?UINT64_MAX:now+seconds*1000+nsec/1000000;
+	fuse_super*super=node->super;
+	uintn_t flags=spinlock_lock_irqsave(&super->attr_lock);
+	bool accept=force||(!node->busy&&node->version<=version);
+	if(accept){
+		node->attr=*attr;node->until=until;node->version=++super->attr_version;
+	}
+	spinlock_unlock_irqrestore(&super->attr_lock,flags);
+	if(applied)*applied=accept;
+	return 0;
+}
+
+void fuse_inode_invalidate(fuse_inode*node){
+	uintn_t flags=spinlock_lock_irqsave(&node->super->attr_lock);
+	node->until=0;node->version=++node->super->attr_version;
+	spinlock_unlock_irqrestore(&node->super->attr_lock,flags);
+}
+
+void fuse_inode_change(fuse_inode*node,bool begin){
+	uintn_t flags=spinlock_lock_irqsave(&node->super->attr_lock);
+	node->busy=begin;
+	if(begin){node->until=0;node->version=++node->super->attr_version;}
+	spinlock_unlock_irqrestore(&node->super->attr_lock,flags);
+}

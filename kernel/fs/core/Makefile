@@ -10,6 +10,7 @@ target-kernel-fs-core += $(O)/kernel/fs/core/url.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/ops.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/metadata.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/perm.c.o
+target-kernel-fs-core += $(O)/kernel/fs/core/perm-lock.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/map.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/path.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/driver.c.o

@@ -153,6 +153,7 @@ void complete_all(completion*c){
 typedef enum completion_wait_mode{
 	COMPLETION_WAIT_NORMAL,
 	COMPLETION_WAIT_HANDOFF,
+	COMPLETION_WAIT_UNINTERRUPTIBLE,
 }completion_wait_mode;
 
 static int completion_wait(completion*c,completion_wait_mode mode){
@@ -162,6 +163,8 @@ static int completion_wait(completion*c,completion_wait_mode mode){
 	flags=spinlock_lock_irqsave(&c->lock);
 	while(!c->all&&c->done==0){
 		if(mode==COMPLETION_WAIT_HANDOFF)r=sched_handoff_wait(&c->wait,&c->lock,&flags,0);
+		else if(mode==COMPLETION_WAIT_UNINTERRUPTIBLE)
+			r=wait_queue_wait_guarded_irqsave_uninterruptible(&c->wait,&c->lock,&flags);
 		else r=wait_queue_wait_guarded_irqsave(&c->wait,&c->lock,&flags);
 		if(r){
 			spinlock_unlock_irqrestore(&c->lock,flags);
@@ -175,6 +178,10 @@ static int completion_wait(completion*c,completion_wait_mode mode){
 
 int wait_for_completion(completion*c){
 	return completion_wait(c,COMPLETION_WAIT_NORMAL);
+}
+
+int wait_for_completion_uninterruptible(completion*c){
+	return completion_wait(c,COMPLETION_WAIT_UNINTERRUPTIBLE);
 }
 
 int wait_for_completion_handoff(completion*c){

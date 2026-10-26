@@ -122,7 +122,7 @@ static int file_lookup_mode(
 	 */
 	if(unlikely(!(drv=file_driver(parent))))RET(ENOENT);
 	if(unlikely(!drv->fs_open))RET(ENOTSUP);
-	r=drv->fs_open(parent,&fo,name,flag&FILE_ACCESS);
+	r=drv->fs_open(parent,&fo,name,flag&(FILE_ACCESS|FILE_STATUS|FILE_PATH));
 	if(r!=0){
 		// nothing there, create it if the caller asked us to
 		if(r!=ENOENT||!has_bit(flag,FILE_CREATE))RET(r);
@@ -301,6 +301,14 @@ int file_open_mode(
 		file_unref(fo);
 		return r;
 	}
+	fs_driver*drv=file_driver(fo);
+	if(!has_bit(flag,FILE_PATH)&&drv&&drv->fs_open_file){
+		file*opened=NULL;
+		r=drv->fs_open_file(fo,&opened,flag);
+		file_unref(fo);
+		if(r)return r;
+		fo=opened;fresh=true;
+	}
 	/*
 	 * Only a handle this call created may have its per handle state set.
 	 * "/" and any path ending in "." or ".." give back a folder that other
@@ -309,6 +317,10 @@ int file_open_mode(
 	if(fresh){
 		fo->flags=flag&(FILE_ACCESS|FILE_STATUS|FILE_PATH|FILE_NOCTTY);
 		fo->pos=0;
+	}
+	if((r=file_write_access_track(fo))){
+		file_unref(fo);
+		return r;
 	}
 	if((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&!has_bit(flag,FILE_PATH)&&unlikely((r=devfs_bind(fo))!=0)){
 		file_unref(fo);

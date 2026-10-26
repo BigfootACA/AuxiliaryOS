@@ -73,6 +73,7 @@ int file_sync(file*fo){
 		return fo->ops->sync(fo);
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(drv->fs_file_sync)return drv->fs_file_sync(fo);
 	if(unlikely(!drv->fs_sync))return 0;
 	return drv->fs_sync(fo->fs);
 }
@@ -290,6 +291,7 @@ mode_t file_get_mode(file*fo){
 
 int file_truncate(file*fo,size_t size){
 	fs_driver*drv;
+	int r;
 	if(unlikely(!fo))RET(EINVAL);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
 	if(fo->ops){
@@ -301,6 +303,6 @@ int file_truncate(file*fo,size_t size){
 	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_truncate))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
-	file_drop_privs(fo);
+	if((r=file_drop_privs(fo)))return r;
 	return drv->fs_truncate(fo,size);
 }

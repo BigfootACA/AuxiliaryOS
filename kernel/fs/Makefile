@@ -15,5 +15,6 @@ include $(TOPDIR)/kernel/fs/erofs/Makefile
 include $(TOPDIR)/kernel/fs/udf/Makefile
 include $(TOPDIR)/kernel/fs/9p/Makefile
 include $(TOPDIR)/kernel/fs/virtio-fs/Makefile
+include $(TOPDIR)/kernel/fs/fuse/Makefile
 $(O)/kernel/fs/builtin.a: $(target-kernel-fs)
 target-kernel += $(O)/kernel/fs/builtin.a

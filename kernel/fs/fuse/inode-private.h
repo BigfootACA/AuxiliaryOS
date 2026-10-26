@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef KERNEL_FS_FUSE_INODE_PRIVATE_H
+#define KERNEL_FS_FUSE_INODE_PRIVATE_H
+#include"fuse-private.h"
+struct fuse_inode{
+	fuse_inode*next;
+	fuse_super*super;
+	uint64_t nodeid,version,until;
+	unsigned refs;
+	fuse_attr attr;
+	mutex change;
+	bool busy;
+};
+extern fuse_inode*fuse_inode_get(fuse_super*super,uint64_t nodeid);
+extern fuse_inode*fuse_inode_ref(fuse_inode*node);
+extern void fuse_inode_put(fuse_inode*node);
+extern uint64_t fuse_attr_version(fuse_super*super);
+extern void fuse_inode_read(fuse_inode*node,fuse_attr*attr,uint64_t*until,bool*busy);
+extern int fuse_inode_apply(fuse_inode*node,const fuse_attr*attr,uint64_t seconds,
+	uint32_t nsec,uint64_t version,bool force,bool*applied);
+extern void fuse_inode_invalidate(fuse_inode*node);
+extern void fuse_inode_change(fuse_inode*node,bool begin);
+#endif

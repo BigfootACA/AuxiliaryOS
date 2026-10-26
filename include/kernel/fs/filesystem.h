@@ -96,7 +96,7 @@ enum file_flag{
 	FILE_RW     = FILE_READ|FILE_WRITE,
 	FILE_ROX    = FILE_READ|FILE_EXEC,
 	FILE_RWX    = FILE_READ|FILE_WRITE|FILE_EXEC,
-	// the access bits, the only ones a driver is asked to honour
+	// access bits, passed with status and path flags to fs_open
 	FILE_ACCESS = FILE_READ|FILE_WRITE|FILE_EXEC,
 	// the bits a handle keeps and that fcntl may change afterwards
 	FILE_STATUS = FILE_APPEND|FILE_NONBLOCK,
@@ -131,6 +131,7 @@ struct file_operations{
 		file*fo,struct mm_struct*mm,uintn_t buff,
 		size_t to_write,size_t*writes
 	);
+	int(*writev_user)(file*fo,struct mm_struct*mm,uintn_t vec,size_t count,size_t*writes);
 	int(*ioctl)(
 		file*fo,uint64_t action,uint64_t value,
 		struct mm_struct*mm,intn_t*result
@@ -197,6 +198,8 @@ struct fs_driver{
 	bool requires_device;
 	/* fs_open already matches names regardless of case. */
 	bool case_insensitive;
+	/* The format cannot provide coherent file-backed pages. */
+	bool no_mmap;
 	/* Identify media without acquiring a filesystem claim or writing it. */
 	int(*fs_probe)(void*source,bool*match);
 	/* Read stable volume metadata without mounting or modifying the media. */
@@ -216,6 +219,11 @@ struct fs_driver{
 	int(*fs_umount)(filesystem*fs);
 	/* Write filesystem metadata and its backing store to stable storage. */
 	int(*fs_sync)(filesystem*fs);
+	int(*fs_file_sync)(file*fo);
+	int(*fs_flush)(file*fo);
+	int(*fs_permission)(file*fo,const struct perm_cred*cred,uint32_t want);
+	/* Shared by metadata changes and writers of the same underlying object. */
+	mutex*(*fs_perm_mutex)(file*fo);
 	/* Fill the Linux statfs fields which are meaningful for this driver. */
 	int(*fs_statfs)(filesystem*fs,struct statfs*st);
 	/*
@@ -225,6 +233,8 @@ struct fs_driver{
 	 * result so that the parent and filesystem references are right.
 	 */
 	int(*fs_open)(file*parent,file**out,const char*name,file_flag flag);
+	/* Open a resolved path as an independent description, returning a reference. */
+	int(*fs_open_file)(file*path,file**out,file_flag flag);
 	// create a normal file, or a folder when flag has FILE_DIR
 	int(*fs_create)(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
 	int(*fs_mknod)(file*parent,file**out,const char*name,file_type type,mode_t mode,dev_t rdev);
@@ -525,7 +535,7 @@ extern int file_chmod(file*fo,mode_t mode);
  * set-id bits go. A write drops them in the driver, under the lock it
  * writes under, as tmpfs does, rather than at a cost for every write.
  */
-extern void file_drop_privs(file*fo);
+extern int file_drop_privs(file*fo);
 extern int file_chown(file*fo,uid_t uid,gid_t gid);
 /*
  * The access or default list (ACL_TYPE_*) in its extended attribute form:

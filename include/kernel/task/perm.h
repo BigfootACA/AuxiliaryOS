@@ -34,6 +34,8 @@ extern "C"{
 #define PERM_EXEC  ACL_EXECUTE
 // with PERM_EXEC: to run a file, which root may not either unless someone may
 #define PERM_RUN   0x8U
+#define PERM_ACCESS 0x10U
+#define PERM_CHDIR 0x20U
 // the permission bits of a mode, those a list stands for
 #define PERM_MODE_BITS 0777U
 // entries one list holds at most
