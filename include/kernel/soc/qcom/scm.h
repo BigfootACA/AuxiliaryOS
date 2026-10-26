@@ -151,6 +151,13 @@ typedef struct qcom_scm_pas_context{
 #define QCOM_SCM_WAITQ_GET_WQ_CTX            0x03U
 #define QCOM_SCM_WAITQ_GET_INFO              0x04U
 
+#define QCOM_SCM_SVC_GPU                     0x28U
+#define QCOM_SCM_GPU_INIT_REGS               0x01U
+#define QCOM_SCM_GPU_ALWAYS_EN_REQ           BIT(0)
+#define QCOM_SCM_GPU_BCL_EN_REQ              BIT(1)
+#define QCOM_SCM_GPU_CLX_EN_REQ              BIT(2)
+#define QCOM_SCM_GPU_TSENSE_EN_REQ           BIT(3)
+
 #define QCOM_SCM_V2_EBUSY                    (-12)
 #define QCOM_SCM_ENOMEM                      (-5)
 #define QCOM_SCM_EOPNOTSUPP                  (-4)
@@ -200,6 +207,7 @@ extern int qcom_scm_assign_mem(
 extern int qcom_scm_restore_sec_cfg(uint32_t device_id,uint32_t spare);
 extern bool qcom_scm_restore_sec_cfg_available(void);
 extern int qcom_scm_set_gpu_smmu_aperture(unsigned context_bank);
+extern int qcom_scm_gpu_init_regs(uint32_t gpu_req);
 extern int qcom_scm_iommu_secure_ptbl_size(uint32_t spare,size_t*size);
 extern int qcom_scm_iommu_secure_ptbl_init(
 	uint64_t address,uint32_t size,uint32_t spare

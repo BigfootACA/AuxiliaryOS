@@ -5,6 +5,7 @@ target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/
 target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/boot.c.o
 target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/pas.c.o
 target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/memory.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/gpu.c.o
 target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/lmh.c.o
 target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/ice.c.o
 target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/shared-memory.c.o
