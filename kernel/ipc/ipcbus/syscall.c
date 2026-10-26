@@ -518,6 +518,7 @@ static int kernel_request(mm_struct*mm,const struct ipcbus_call_args*a,ipcbus_kc
 	// an empty request, a NULL value, has nothing to read
 	if((a->len&&(r=mm_copy_from_user(mm,buf,(uintn_t)a->data,a->len)))||(r=ipcbus_value_check(buf,a->len,&info))||
 		(r=ipcbus_files_get(mm,(uintn_t)a->fds,a->nfds,files))){
+		if(kc->secret&&a->len)explicit_bzero(buf,a->len);
 		if(buf!=(uint8_t*)stack)free(buf);
 		return r;
 	}
@@ -528,6 +529,7 @@ static int kernel_request(mm_struct*mm,const struct ipcbus_call_args*a,ipcbus_kc
 }
 
 static void kernel_request_done(uint64_t*stack,ipcbus_kcall*kc){
+	if(kc->secret&&kc->req_len)explicit_bzero((void*)kc->req,kc->req_len);
 	if(kc->req!=(uint8_t*)stack)free((void*)kc->req);
 	ipcbus_files_put(kc->files,kc->nfiles);
 }
@@ -562,6 +564,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		.cap=MIN(a->reply_cap,IPCBUS_INLINE_REPLY),
 		.caller=conn,
 		.cred=cred,
+		.secret=(m->flags&IPCBUS_REG_SECRET)!=0,
 	};
 	file*files[IPCBUS_MAX_FDS];
 	int32_t status=0;
@@ -598,6 +601,7 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 		.to_pool=true,
 		.cookie=a->cookie,
 		.cred=cred,
+		.secret=(m->flags&IPCBUS_REG_SECRET)!=0,
 	};
 	file*files[IPCBUS_MAX_FDS];
 	ipcbus_pending*p;
@@ -639,7 +643,10 @@ static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 	int r;
 	if(m->fn){
 		uint64_t stack[KERNEL_REQUEST_STACK/8];
-		ipcbus_kcall kc={.req_len=a->len,.mm=mm,.caller=conn,.noreply=true,.cred=cred};
+		ipcbus_kcall kc={
+			.req_len=a->len,.mm=mm,.caller=conn,.noreply=true,.cred=cred,
+			.secret=(m->flags&IPCBUS_REG_SECRET)!=0,
+		};
 		int32_t status;
 		if((r=kernel_request(mm,a,&kc,files,stack)))return r;
 		ipcbus_sender_current(&kc.who,conn);

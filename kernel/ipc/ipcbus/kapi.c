@@ -49,11 +49,15 @@ void ipcbus_kchannel_destroy(ipcbus_kchannel*ch){
 }
 
 int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
+	return ipcbus_kmethod_create_ex(path,name,0,fn,priv,out);
+}
+
+int ipcbus_kmethod_create_ex(const char*path,const char*name,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
 	int r;
 	if(!out||!fn)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name)))return r;
-	return ipcbus_method_create(NULL,NULL,path,name,0,0,IPCBUS_MODE_DEFAULT,fn,priv,out);
+	return ipcbus_method_create(NULL,NULL,path,name,0,flags,IPCBUS_MODE_DEFAULT,fn,priv,out);
 }
 
 void ipcbus_kmethod_destroy(ipcbus_kmethod*m){
@@ -336,7 +340,7 @@ static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t fla
 	if(call->replied)return EALREADY;
 	if((len&&!buf)||(nfiles&&!files)||nfiles>IPCBUS_MAX_FDS)return EINVAL;
 	if((r=ipcbus_value_check(buf,len,&info)))return r;
-	if(call->about){
+	if(call->about&&!call->secret){
 		ipcbus_msg msg={.type=IPCBUS_MSG_REPLY,.flags=flags,.data={.len=len}};
 		ipcbus_monitor(call->about,&msg,buf);
 	}

@@ -324,12 +324,13 @@ static int cfg80211_property(const char*path,const char*name,ipcbus_writer*w,ipc
 }
 
 int cfg80211_bus_register(struct wiphy*p){
-	static const struct{const char*name;ipcbus_kmethod_fn fn;}methods[]={
-		{"Claim",bus_claim},{"Release",bus_release},{"Scan",bus_scan},{"ScanResults",bus_results},
-		{"Status",bus_status},
-		{"Authenticate",bus_auth},{"Associate",bus_assoc},{"Connect",bus_connect},
-		{"Disconnect",bus_disconnect},{"NewKey",bus_new_key},{"DelKey",bus_del_key},
-		{"SetStation",bus_station},{"ControlPortTx",bus_control},{"TxFrame",bus_frame},
+	static const struct{const char*name;ipcbus_kmethod_fn fn;uint32_t flags;}methods[]={
+		{"Claim",bus_claim,0},{"Release",bus_release,0},{"Scan",bus_scan,0},
+		{"ScanResults",bus_results,0},{"Status",bus_status,0},
+		{"Authenticate",bus_auth,0},{"Associate",bus_assoc,0},
+		{"Connect",bus_connect,IPCBUS_REG_SECRET},{"Disconnect",bus_disconnect,0},
+		{"NewKey",bus_new_key,0},{"DelKey",bus_del_key,0},{"SetStation",bus_station,0},
+		{"ControlPortTx",bus_control,0},{"TxFrame",bus_frame,0},
 	};
 	struct wireless_dev*d=p->wdev;
 	ipcbus_writer w;
@@ -366,7 +367,8 @@ int cfg80211_bus_register(struct wiphy*p){
 	if((r=cfg80211_property(d->path,"State",&w,&d->state_prop)))goto out;
 	if((r=ipcbus_kchannel_create(d->path,"Events",&d->events)))goto out;
 	for(size_t i=0;i<sizeof(methods)/sizeof(methods[0]);i++){
-		if((r=ipcbus_kmethod_create(d->path,methods[i].name,methods[i].fn,d,&d->methods[d->n_methods])))goto out;
+		if((r=ipcbus_kmethod_create_ex(d->path,methods[i].name,methods[i].flags,
+			methods[i].fn,d,&d->methods[d->n_methods])))goto out;
 		d->n_methods++;
 	}
 out:

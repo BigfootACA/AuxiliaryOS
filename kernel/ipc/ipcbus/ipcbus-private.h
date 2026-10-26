@@ -672,6 +672,8 @@ struct ipcbus_kcall{
 	uint64_t cookie;
 	size_t reply_len;
 	bool replied;
+	/* A secret request and answer stay out of monitors and traces. */
+	bool secret;
 	// IPCBUS_MSGF_ERROR for an error answer
 	uint32_t reply_flags;
 	// why the answer could not go into the caller's pool, which the caller is told

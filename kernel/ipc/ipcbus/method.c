@@ -100,7 +100,9 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	int r;
 	*out=NULL;
 	// kernel methods neither queue nor give way
-	if(flags&~(NAME_FLAGS|IPCBUS_REG_SECRET|IPCBUS_REG_CANCEL)||(flags&&(fn||!conn)))return EINVAL;
+	if(flags&~(NAME_FLAGS|IPCBUS_REG_SECRET|IPCBUS_REG_CANCEL)||
+		((flags&(NAME_FLAGS|IPCBUS_REG_CANCEL))&&(fn||!conn))||
+		((flags&IPCBUS_REG_SECRET)&&!fn&&!conn))return EINVAL;
 	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&charged)))return r;
 	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e))){
 		ipcbus_name_uncharge(&charged);
@@ -256,8 +258,9 @@ int ipcbus_kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status){
 	m->active++;
 	spinlock_unlock(&m->klock);
 	kc->about=m->entry;
+	kc->secret=(m->flags&IPCBUS_REG_SECRET)!=0;
 	ipcbus_msg msg={.type=m->call_type,.who=kc->who,.data={.len=kc->req_len}};
-	ipcbus_monitor(m->entry,&msg,kc->req);
+	if(!kc->secret)ipcbus_monitor(m->entry,&msg,kc->req);
 	result=m->fn(kc,m->priv);
 	spinlock_lock(&m->klock);
 	if(!--m->active&&m->kdead)wait_queue_wake_all(&m->idle);

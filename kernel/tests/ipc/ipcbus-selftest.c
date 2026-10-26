@@ -866,7 +866,7 @@ static void test_prefix(void){
 	ipcbus_kconn*c=NULL,*c1=NULL,*c2=NULL;
 	ipcbus_kproperty*p=NULL;
 	ipcbus_kchannel*ch=NULL;
-	ipcbus_kmethod*m=NULL;
+	ipcbus_kmethod*m=NULL,*secret=NULL;
 	unsigned calls=0;
 	uint64_t reply[8];
 	const void*data;
@@ -906,6 +906,21 @@ static void test_prefix(void){
 		is_string(ipcbus_kconn_value(c,&e[0]),"seen")&&is_string(ipcbus_kconn_value(c,&e[1]),"seen"),
 		"the monitor sees the call and its answer");
 	release_all(c,e,n);
+	if(check(!ipcbus_kmethod_create_ex(SUB,"S",IPCBUS_REG_SECRET,echo,&calls,&secret),
+		"create a secret method")){
+		n=take(c,e);
+		release_all(c,e,n);
+		data=value_string("password1",&len);
+		check(!ipcbus_kconn_call(NULL,SUB,"S",data,len,reply,sizeof(reply),&reply_len,
+			&status,0)&&status==7&&
+			is_string(ipcbus_view_root(reply,reply_len,NULL),"password1"),
+			"a secret method still receives its call and answers");
+		check(!take(c,e),"a secret method's call and answer stay out of monitors");
+		ipcbus_kmethod_destroy(secret);
+		secret=NULL;
+		n=take(c,e);
+		release_all(c,e,n);
+	}
 	data=value_int(9,&len);
 	if(!check(!ipcbus_kproperty_create(SUB,"P",0,data,len,NULL,NULL,&p),"create a property"))goto out;
 	n=take(c,e);
@@ -944,6 +959,7 @@ static void test_prefix(void){
 	if(t2)ipcbus_ksub_destroy(t2);
 	if(ch)ipcbus_kchannel_destroy(ch);
 	if(p)ipcbus_kproperty_destroy(p);
+	if(secret)ipcbus_kmethod_destroy(secret);
 	if(m)ipcbus_kmethod_destroy(m);
 	for(unsigned i=0;i<5;i++)if(s[i])ipcbus_ksub_destroy(s[i]);
 	ipcbus_kconn_destroy(c);
