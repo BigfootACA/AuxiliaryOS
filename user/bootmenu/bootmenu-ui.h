@@ -27,6 +27,7 @@ typedef struct bootmenu_ui{
 	uint32_t height;
 	uint32_t dpi;
 	shell_prefs_theme theme;
+	const char*theme_pack;
 	/* A window on the desktop, not the screen the session shows at boot. */
 	bool app;
 	/* Seconds before the selected entry boots; negative waits for a choice. */

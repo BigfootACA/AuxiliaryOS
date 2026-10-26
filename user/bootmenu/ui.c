@@ -5,6 +5,7 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
+#include<gui/theme-pack.h>
 #include<gui/session.h>
 #include<gui/window-client.h>
 #include<gui/wm-client.h>
@@ -278,7 +279,17 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 	lv_obj_t*screen=ui->screen,*column,*footer,*text;
 	int32_t edge;
 	lv_display_t*display=lv_obj_get_display(screen);
-	if(display&&aux_m3_theme_init(display,ui->theme))aux_lv_fonts_apply(display);
+	if(display){
+		const char*id=ui->theme_pack[0]?ui->theme_pack:
+			shell_prefs_theme_pack_default(ui->theme);
+		aux_theme_pack*pack=aux_theme_pack_load(id);
+		if(!pack&&strcmp(id,shell_prefs_theme_pack_default(ui->theme)))
+			pack=aux_theme_pack_load(shell_prefs_theme_pack_default(ui->theme));
+		if(pack)aux_m3_theme_init_pack(display,pack);
+		else aux_m3_theme_init(display,ui->theme);
+		aux_theme_pack_release(pack);
+		aux_lv_fonts_apply(display);
+	}
 	/* The screen took its styles when it was made; give it the theme's. */
 	lv_theme_apply(screen);
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);

@@ -159,6 +159,7 @@ int main(int argc,char**argv){
 		ui.y=(int64_t)(caps.height-ui.height)/2;
 	}
 	ui.theme=prefs.theme;
+	ui.theme_pack=prefs.theme_pack;
 	shell_prefs_set_ui_dpi(ui.dpi);
 	r=bootmenu_ui_run(&ui);
 	if(r<0)fprintf(stderr,"bootmenu: %s\n",strerror(errno));
