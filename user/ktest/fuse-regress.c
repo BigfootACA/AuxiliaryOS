@@ -173,7 +173,7 @@ static void peer_loop(int command,int eventfd,int stats,bool allow,bool held,uin
 		.hold=hold,.policy=policy,.strict=hold!=0&&policy!=14};
 	p.size=8192;if(policy>=3){p.mode=S_IFREG|06777;p.uid=p.gid=1001;}
 	if(policy==13)p.mode=S_IFREG|0600;
-	uint8_t*input=malloc(65536);p.pending=calloc(1,65536);
+	uint8_t*input=malloc(65536);p.pending=calloc(1,65536);bool stopped=false;
 	p.fd=open("/dev/fuse",O_RDWR|O_NONBLOCK);
 	char options[160];snprintf(options,sizeof(options),"fd=%d,rootmode=40755,user_id=0,group_id=0%s%s",
 		p.fd,allow?",allow_other":"",policy>=3?",default_permissions":"");
@@ -204,7 +204,7 @@ static void peer_loop(int command,int eventfd,int stats,bool allow,bool held,uin
 			else if(c=='q')notice(&p,'A');
 			else if(c=='t'||c=='r'){p.paused=c=='t';notice(&p,'A');}
 			else if(c=='b')notice(&p,ready(p.fd)?'B':'N');
-			else if(c=='z')break;
+			else if(c=='z'){stopped=true;break;}
 		}
 		if(!p.paused&&(items[1].revents&POLLIN)){
 			ssize_t size=read(p.fd,input,65536);
@@ -217,7 +217,7 @@ static void peer_loop(int command,int eventfd,int stats,bool allow,bool held,uin
 			break;
 		}
 	}
-	if(policy==6||(policy>=8&&policy<=10))while(1){
+	if(!stopped&&(policy==6||(policy>=8&&policy<=10)))while(1){
 		char c;
 		if(read(command,&c,1)!=1||c=='z')break;
 		if(c=='s')(void)write(p.stats,&p.count,sizeof(p.count));
@@ -259,6 +259,14 @@ static void stop(peer*p){
 static void ignore(int sig){(void)sig;}
 static void handler(void){struct sigaction action={.sa_handler=ignore};sigemptyset(&action.sa_mask);sigaction(SIGUSR1,&action,NULL);}
 static bool child_ok(pid_t child){int status=0;return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);}
+static bool interrupted(pid_t child){
+	for(unsigned i=0;child>0&&i<200;i++){
+		int status=0;
+		if(waitpid(child,&status,WNOHANG)==child)return WIFEXITED(status)&&!WEXITSTATUS(status);
+		kill(child,SIGUSR1);usleep(10000);
+	}
+	return false;
+}
 static bool reaped(pid_t child,int*status){
 	for(unsigned i=0;child>0&&i<200;i++){
 		if(waitpid(child,status,WNOHANG)==child)return true;
@@ -499,8 +507,8 @@ static void release_background(void){
 	close(result[1]);check(event(&p,'H'),"peer holds RELEASE while close returns");
 	struct pollfd item={.fd=result[0],.events=POLLIN};char c;
 	check(poll(&item,1,500)==1&&read(result[0],&c,1)==1&&c=='D',
-		"close does not wait for a local RELEASE reply");kill(child,SIGUSR1);
-	check(child_ok(child),"a handled signal after close remains deliverable while RELEASE is pending");
+		"close does not wait for a local RELEASE reply");
+	check(interrupted(child),"a handled signal after close remains deliverable while RELEASE is pending");
 	command(&p,'p');peer_stats stats=snapshot(&p);
 	check(stats.opens==stats.releases,"background RELEASE reply balances its fh");
 	check(!stats.bad,"background RELEASE reply carries a valid fh");
@@ -739,7 +747,7 @@ static void stat_interrupt(void){
 	}
 	close(ready[1]);char barrier=0;
 	check(read(ready[0],&barrier,1)==1&&barrier=='R',"interruptible stat waiter installs its handler");
-	kill(statter,SIGUSR1);check(child_ok(statter),"stat behind WRITE returns EINTR instead of sleeping uninterruptibly");
+	check(interrupted(statter),"stat behind WRITE returns EINTR instead of sleeping uninterruptibly");
 	command(&p,'p');check(child_ok(writer),"the held WRITE still completes after its stat waiter returns");
 	close(ready[0]);close(fd);stop(&p);
 }
