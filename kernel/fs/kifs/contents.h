@@ -59,9 +59,11 @@ KIFS_BIN(registry_editor,registry-editor)
 KIFS_BIN(boot_config,boot-config)
 KIFS_BIN(sh,sh)
 KIFS_BIN(toolbox,toolbox)
+#ifdef CONFIG_FUSE_FS
 KIFS_BIN(fusermount3,fusermount3)
 KIFS_BIN(fuse_hello,fuse-hello)
 KIFS_BIN(fuse_passthrough,fuse-passthrough)
+#endif
 KIFS_FILE(ldso,"/lib/ld.so",OUTDIR,/user/ldso.stripped.elf,0555)
 KIFS_LIB(libc)
 KIFS_LIB(libconf)
@@ -74,7 +76,9 @@ KIFS_LIB(libyaml)
 KIFS_LIB(libcjson)
 KIFS_LIB(libhivex)
 KIFS_LIB(libbcdedit)
+#ifdef CONFIG_FUSE_FS
 KIFS_LIB(libfuse3)
+#endif
 KIFS_UNIT(unit_confd,confd)
 KIFS_UNIT(unit_portald,portald)
 KIFS_UNIT(unit_sshd,sshd)

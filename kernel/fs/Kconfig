@@ -29,6 +29,15 @@ config VIRTIO_FS
 	bool "Virtio filesystem"
 	default y if FULL
 
+config FUSE_FS
+	bool "FUSE filesystem"
+	default y if FULL
+	help
+	  Enable FUSE filesystem support, including the /dev/fuse device
+	  and the kernel protocol used by userspace filesystem daemons.
+	  The userspace library, mount helper and examples are built
+	  with the default full feature set.
+
 config ZIP_FS
 	bool "Read-only ZIP filesystem"
 	default y if FULL

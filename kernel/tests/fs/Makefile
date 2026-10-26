@@ -7,4 +7,4 @@ target-kernel-tests-fs += $(O)/kernel/tests/fs/sysfs-attributes-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/file-read-guard-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/tmpfs-lifetime-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/pipe-stream-selftest.c.o
-target-kernel-tests-fs += $(O)/kernel/tests/fs/fuse-selftest.c.o
+target-kernel-tests-fs += $(if $(CONFIG_FUSE_FS),$(O)/kernel/tests/fs/fuse-selftest.c.o)

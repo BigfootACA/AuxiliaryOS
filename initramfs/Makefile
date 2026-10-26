@@ -19,8 +19,11 @@ test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selft
 	gui-simd-selftest gui-css-selftest wifi-test crypto-test compress-test lvgl-benchmark settings-selftest \
 	btmgrd-selftest btmgrd-secret-selftest regedit-selftest \
 	bcdedit-selftest hive-parsing \
-	registry-editor-selftest boot-config-selftest fuse-api-test sshd-session-test \
+	registry-editor-selftest boot-config-selftest sshd-session-test \
 	image-selftest imaged-selftest gui-image-animation-selftest
+ifeq ($(CONFIG_FUSE_FS),y)
+test-programs += fuse-api-test
+endif
 ifeq ($(ARCH),arm64)
 test-programs += kexec-test kvm-test kvm-linux-test sve-selftest
 endif
