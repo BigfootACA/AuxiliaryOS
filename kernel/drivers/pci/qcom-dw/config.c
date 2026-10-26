@@ -163,7 +163,7 @@ static int qcom_pcie_config_validate(qcom_pcie*pcie,uint8_t bus,uint8_t devfn,un
 	if(!pcie->cfg->firmware_managed&&bus==pcie->host.bus_start)return devfn?ENODEV:0;
 	if((!pcie->native_ecam||pcie->ecam_layout)&&!qcom_pcie_link_up(pcie))return ENODEV;
 	/* The link below the root port carries one device; the rest is blocked. */
-	if(pcie->ecam_layout&&bus==pcie->host.bus_start+1U&&PCI_SLOT(devfn))return ENODEV;
+	if(!pcie->cfg->firmware_managed&&bus==pcie->host.bus_start+1U&&PCI_SLOT(devfn))return ENODEV;
 	return 0;
 }
 
@@ -210,11 +210,12 @@ int qcom_pcie_config_read(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsigne
 	if(!pcie||!value)return EINVAL;
 	*value=UINT32_MAX;
 	if((r=qcom_pcie_config_validate(pcie,bus,devfn,where,size))!=0)return r;
-	if(pcie->native_ecam){
+	if(!pcie->cfg->firmware_managed&&bus==host->bus_start){
+		if(where>pcie->dbi_size||size>pcie->dbi_size-where)return EFAULT;
+		address=pcie->dbi+where;
+	}else if(pcie->native_ecam){
 		if((r=qcom_pcie_config_ecam_address(pcie,bus,devfn,where,size,&address))!=0)return r;
-	}else if(bus!=host->bus_start)return qcom_pcie_config_child(pcie,bus,devfn,where,size,false,value);
-	else address=pcie->dbi+where;
-	if(!pcie->native_ecam&&(where>pcie->dbi_size||size>pcie->dbi_size-where))return EFAULT;
+	}else return qcom_pcie_config_child(pcie,bus,devfn,where,size,false,value);
 	switch(size){
 		case 1:*value=mmio_read8(address);break;
 		case 2:*value=mmio_read16(address);break;
@@ -229,11 +230,12 @@ int qcom_pcie_config_write(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsign
 	int r;
 	if(!pcie)return EINVAL;
 	if((r=qcom_pcie_config_validate(pcie,bus,devfn,where,size))!=0)return r;
-	if(pcie->native_ecam){
+	if(!pcie->cfg->firmware_managed&&bus==host->bus_start){
+		if(where>pcie->dbi_size||size>pcie->dbi_size-where)return EFAULT;
+		address=pcie->dbi+where;
+	}else if(pcie->native_ecam){
 		if((r=qcom_pcie_config_ecam_address(pcie,bus,devfn,where,size,&address))!=0)return r;
-	}else if(bus!=host->bus_start)return qcom_pcie_config_child(pcie,bus,devfn,where,size,true,&value);
-	else address=pcie->dbi+where;
-	if(!pcie->native_ecam&&(where>pcie->dbi_size||size>pcie->dbi_size-where))return EFAULT;
+	}else return qcom_pcie_config_child(pcie,bus,devfn,where,size,true,&value);
 	switch(size){
 		case 1:mmio_write8(address,(uint8_t)value);break;
 		case 2:mmio_write16(address,(uint16_t)value);break;

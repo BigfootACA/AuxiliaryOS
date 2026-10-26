@@ -330,9 +330,9 @@ int qcom_pcie_program_window(qcom_pcie*pcie,unsigned region,const struct pci_win
 }
 
 int qcom_pcie_program_windows(qcom_pcie*pcie){
-	unsigned region=pcie->ecam_layout?2U:pcie->native_ecam?0U:1U;
+	unsigned region=pcie->native_ecam?2U:1U;
 	int r;
-	if(pcie->ecam_layout&&(r=qcom_pcie_program_ecam(pcie))!=0)return r;
+	if(pcie->native_ecam&&!pcie->cfg->firmware_managed&&(r=qcom_pcie_program_ecam(pcie))!=0)return r;
 	for(unsigned i=0;i<pcie->host.window_count;i++){
 		const struct pci_window*window=&pcie->host.windows[i];
 		uint64_t cpu;

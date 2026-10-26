@@ -103,7 +103,9 @@ int qcom_pcie_map_resources(qcom_pcie*pcie){
 	pcie->dbi_phys=pcie->dbi_res?pcie->dbi_res->real:0;
 	pcie->atu_phys=pcie->atu_res?pcie->atu_res->real:0;
 	if(pcie->cfg->ecam_window&&pcie->config_size<required)return qcom_pcie_place_ecam(pcie,required);
-	pcie->native_ecam=pcie->config_size>=required;
+	/* DWC config shift uses all eight bus bits; firmware owns its own layout. */
+	pcie->native_ecam=pcie->config_size>=required&&
+		(pcie->cfg->firmware_managed||!(pcie->config_res->real&(ECAM_WINDOW_ALIGN-1U)));
 	if(pcie->cfg->firmware_managed&&!pcie->native_ecam)return EINVAL;
 	pcie->host.ecam=pcie->native_ecam?pcie->config_res->real:0;
 	return 0;
