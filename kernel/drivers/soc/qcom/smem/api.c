@@ -231,6 +231,32 @@ int qcom_smem_get_feature_code(uint32_t*code){
 	return 0;
 }
 
+int qcom_socinfo_parse_code(const void*data,size_t size,uint32_t*code){
+	const uint8_t*info=data;
+	uint32_t feature,pcode=0;
+	if(!info||!code)return EINVAL;
+	if(size<4U)return EOVERFLOW;
+	if(smem_read_le32(info)<SMEM_SOCINFO_VERSION_16)return ENOTSUP;
+	if(size<SMEM_SOCINFO_MIN_FEATURE_SIZE)return EOVERFLOW;
+	feature=smem_read_le32(info+SMEM_SOCINFO_FEATURE_OFFSET);
+	if(feature>SMEM_SOCINFO_FEATURE_MAX)feature=0;
+	if(feature>=0xf1U){
+		if(size<SMEM_SOCINFO_FEATURE_OFFSET+8U)return EOVERFLOW;
+		pcode=smem_read_le32(info+SMEM_SOCINFO_FEATURE_OFFSET+4U);
+		if(pcode>UINT16_MAX)return ERANGE;
+	}
+	*code=(pcode<<16)|feature;
+	return 0;
+}
+
+int qcom_smem_get_soc_code(uint32_t*code){
+	const void*info;
+	size_t size;
+	info=qcom_smem_get(QCOM_SMEM_HOST_ANY,SMEM_SOCINFO_ITEM,&size);
+	if(!info)return errno?:ENXIO;
+	return qcom_socinfo_parse_code(info,size,code);
+}
+
 static void smem_probe_cleanup(qcom_smem*smem){
 	if(!smem)return;
 	if(smem->hwlock){

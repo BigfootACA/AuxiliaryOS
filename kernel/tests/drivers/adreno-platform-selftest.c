@@ -2,6 +2,7 @@
 
 #include"../../drivers/gpu/adreno/platform.h"
 #include"../../drivers/gpu/adreno/screen.h"
+#include"../../drivers/soc/qcom/smem/qcom-smem.h"
 #include<libfdt.h>
 #include<kernel/tests/selftest.h>
 
@@ -64,6 +65,32 @@ static void screen_tests(void){
 	check(adreno_screen_begin(&output,&left,&second)==EBUSY&&adreno_screen_commit(&first,a,0)==EBUSY&&
 		!output.dirty_valid,"flush transaction rejects admission and publication without damage");
 	output.flushing=false;
+}
+
+static void smem_tests(void){
+	uint8_t data[64]={0};
+	smem_partition partition={.base=data,.size=sizeof(data),.cacheline=8U};
+	smem_partition_header*header=(smem_partition_header*)data;
+	smem_private_entry*entry=(smem_private_entry*)(data+sizeof(*header));
+	smem_write_le32(header->offset_free_uncached,sizeof(*header)+sizeof(*entry)+8U);
+	smem_write_le32(header->offset_free_cached,sizeof(data));
+	smem_write_le16(entry->canary,SMEM_PRIVATE_CANARY);
+	smem_write_le16(entry->item,SMEM_SOCINFO_ITEM);
+	smem_write_le32(entry->size,8U);
+	smem_write_le16(entry->padding_data,3U);
+	smem_write_le16(entry->padding_header,0U);
+	smem_write_le32(entry->reserved,0U);
+	size_t size=0;
+	check(smem_private_find(&partition,SMEM_SOCINFO_ITEM,NULL,&size)==0&&size==5U,
+		"private SMEM item size excludes its bounded padding");
+	smem_write_le16(entry->padding_data,9U);
+	check(smem_private_find(&partition,SMEM_SOCINFO_ITEM,NULL,&size)==EINVAL,
+		"private SMEM rejects padding larger than the declared item");
+	smem_write_le16(entry->padding_data,0U);
+	smem_write_le32(entry->size,64U);
+	check(smem_private_find(&partition,SMEM_SOCINFO_ITEM,NULL,&size)==EINVAL&&
+		!smem_range_valid(sizeof(data),sizeof(data)-8U,16U),
+		"SMEM rejects items extending beyond their partition or mapped region");
 }
 
 typedef struct lifecycle_model{
@@ -213,7 +240,22 @@ fail:
 
 static int adreno_platform_selftest(void){
 	passed=failed=0;
-	screen_tests();lifecycle_tests();binding_tests();
+	uint8_t socinfo[184]={16};
+	uint32_t code;
+	socinfo[176]=3,socinfo[180]=2;
+	check(!qcom_socinfo_parse_code(socinfo,sizeof(socinfo),&code)&&code==3,
+		"commercial SKU reads the v16 feature field and excludes Pcode");
+	socinfo[176]=0xf1;
+	check(!qcom_socinfo_parse_code(socinfo,sizeof(socinfo),&code)&&code==0x200f1U,
+		"internal SKU combines the v16 feature and Pcode fields");
+	socinfo[176]=0,socinfo[177]=1;
+	check(!qcom_socinfo_parse_code(socinfo,sizeof(socinfo),&code)&&code==0x20100U,
+		"the final internal feature code retains its Pcode");
+	check(qcom_socinfo_parse_code(socinfo,180,&code)==EOVERFLOW,"truncated internal SKU cannot select a power bin");
+	socinfo[180]=0,socinfo[181]=0,socinfo[182]=1;
+	check(qcom_socinfo_parse_code(socinfo,sizeof(socinfo),&code)==ERANGE,
+		"internal Pcodes wider than the combined ABI field are rejected");
+	smem_tests();screen_tests();lifecycle_tests();binding_tests();
 	log_info("Adreno platform self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
