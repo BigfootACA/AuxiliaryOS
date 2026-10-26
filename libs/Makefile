@@ -15,6 +15,7 @@ include $(TOPDIR)/libs/mxml/Makefile
 include $(TOPDIR)/libs/libtsm/Makefile
 include $(TOPDIR)/libs/script-math/Makefile
 include $(TOPDIR)/libs/quickjs/Makefile
+include $(TOPDIR)/libs/lua/Makefile
 $(O)/libs/builtin.a: $(target-libs)
 target-kernel += $(O)/libs/builtin.a
 target += $(O)/libs/builtin.a

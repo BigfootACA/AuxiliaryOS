@@ -1,0 +1,282 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"script.h"
+#include<lua/lua.h>
+#include<lua/lauxlib.h>
+#include<lua/lualib.h>
+#include<errno.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+
+typedef struct lua_callback{
+	script_callback base;
+	lua_State*state;
+	int reference;
+}lua_callback;
+static char null_value;
+
+static int lua_error_message(lua_State*l){
+	if(lua_istable(l,1)){ lua_pushliteral(l,"message");lua_rawget(l,1); }
+	else lua_pushvalue(l,1);
+	return 1;
+}
+
+static void lua_error_print(lua_State*l){
+	int top=lua_gettop(l);
+	const char*message="Lua exception";
+	if(lua_checkstack(l,3)){
+		lua_pushcfunction(l,lua_error_message);lua_pushvalue(l,top);
+		if(!lua_pcall(l,1,1,0)&&lua_type(l,-1)==LUA_TSTRING)message=lua_tostring(l,-1);
+	}
+	fprintf(stderr,"script: %s\n",message);
+	lua_settop(l,top);
+}
+
+#ifdef SCRIPT_TEST
+static void*lua_test_alloc(void*data,void*ptr,size_t old,size_t size){
+	script*s=data;
+	(void)old;
+	if(!size){ free(ptr);return NULL; }
+	return s->fail_alloc?NULL:realloc(ptr,size);
+}
+#endif
+
+static ipcbus_value*lua_read(lua_State*l,int at,unsigned depth){
+	ipcbus_value*v=NULL;
+	if(depth>SCRIPT_DEPTH||!lua_checkstack(l,4))return NULL;
+	at=lua_absindex(l,at);
+	switch(lua_type(l,at)){
+		case LUA_TNIL:return ipcbus_value_null();
+		case LUA_TBOOLEAN:return ipcbus_value_bool(lua_toboolean(l,at));
+		case LUA_TNUMBER:return lua_isinteger(l,at)?ipcbus_value_int(lua_tointeger(l,at)):
+			ipcbus_value_number(lua_tonumber(l,at));
+		case LUA_TSTRING:{
+			size_t n;
+			const char*p=lua_tolstring(l,at,&n);
+			ipcbus_value*value=ipcbus_value_stringn(p,n);
+			return value?value:ipcbus_value_blob(p,n);
+		}
+		case LUA_TLIGHTUSERDATA:
+			return lua_touserdata(l,at)==&null_value?ipcbus_value_null():NULL;
+		case LUA_TUSERDATA:{
+			script_object**o=luaL_testudata(l,at,"script.resource");
+			if(o)return *o?script_object_value(*o):NULL;
+			ipcbus_value**blob=luaL_testudata(l,at,"script.buffer");
+			size_t n;
+			const void*p=blob?ipcbus_value_as_blob(*blob,&n):NULL;
+			return p?ipcbus_value_blob(p,n):NULL;
+		}
+		case LUA_TTABLE:{
+			size_t count=0,n=lua_rawlen(l,at);
+			bool array=n>0;
+			if(lua_getmetatable(l,at)){
+				luaL_getmetatable(l,"script.array");
+				array=lua_rawequal(l,-1,-2);
+				lua_pop(l,2);
+			}
+			lua_pushnil(l);
+			while(lua_next(l,at)){
+				count++;
+				if(array&&(!lua_isinteger(l,-2)||lua_tointeger(l,-2)<1||lua_tointeger(l,-2)>n)){
+					lua_pop(l,2);return NULL;
+				}
+				lua_pop(l,1);
+			}
+			if(array&&count!=n)return NULL;
+			if(!(v=array?ipcbus_value_array():ipcbus_value_map()))return NULL;
+			if(array){
+				for(size_t i=1;i<=n;i++){
+					lua_rawgeti(l,at,i);
+					ipcbus_value*item=lua_read(l,-1,depth+1);
+					lua_pop(l,1);
+					if(!item||script_tree_append(v,item)<0)goto fail;
+				}
+			}else{
+				lua_pushnil(l);
+				while(lua_next(l,at)){
+					size_t len=0;
+					const char*key=lua_type(l,-2)==LUA_TSTRING?lua_tolstring(l,-2,&len):NULL;
+					ipcbus_value*item=key&&strlen(key)==len?lua_read(l,-1,depth+1):NULL;
+					int rc=item?script_tree_set(v,key,item):-1;
+					lua_pop(l,1);
+					if(rc<0){ lua_pop(l,1);goto fail; }
+				}
+			}
+			return v;
+		}
+		default:return NULL;
+	}
+fail:
+	script_tree_free(v);
+	return NULL;
+}
+
+static void lua_write(lua_State*l,const ipcbus_value*v){
+	if(!lua_checkstack(l,4))luaL_error(l,"out of memory");
+	bool b;
+	int64_t n;
+	double d;
+	size_t len;
+	const void*p;
+	switch(ipcbus_value_type(v)){
+		case IPCBUS_TYPE_NULL:lua_pushlightuserdata(l,&null_value);break;
+		case IPCBUS_TYPE_BOOL:ipcbus_value_as_bool(v,&b);lua_pushboolean(l,b);break;
+		case IPCBUS_TYPE_INTEGER:ipcbus_value_as_int(v,&n);lua_pushinteger(l,n);break;
+		case IPCBUS_TYPE_NUMBER:ipcbus_value_as_number(v,&d);lua_pushnumber(l,d);break;
+		case IPCBUS_TYPE_STRING:p=ipcbus_value_as_string(v,&len);lua_pushlstring(l,p,len);break;
+		case IPCBUS_TYPE_BLOB:{
+			ipcbus_value**blob=lua_newuserdatauv(l,sizeof(*blob),0);
+			*blob=NULL;
+			luaL_setmetatable(l,"script.buffer");
+			p=ipcbus_value_as_blob(v,&len);
+			if(!(*blob=ipcbus_value_blob(p,len)))luaL_error(l,"out of memory");
+			break;
+		}
+		case IPCBUS_TYPE_FD:case IPCBUS_TYPE_SHM:{
+			script_object**o=lua_newuserdatauv(l,sizeof(*o),0);
+			*o=NULL;luaL_setmetatable(l,"script.resource");
+			if(!(*o=script_object_import(*(script**)lua_getextraspace(l),v)))luaL_error(l,"%s",strerror(errno));
+			break;
+		}
+		case IPCBUS_TYPE_ARRAY:case IPCBUS_TYPE_MAP:{
+			bool array=ipcbus_value_type(v)==IPCBUS_TYPE_ARRAY;
+			lua_newtable(l);
+			if(array)luaL_setmetatable(l,"script.array");
+			for(size_t i=0;i<ipcbus_value_count(v);i++){
+				lua_write(l,script_tree_at(v,i));
+				if(array)lua_rawseti(l,-2,i+1);
+				else lua_setfield(l,-2,ipcbus_value_key_at(v,i));
+			}
+			break;
+		}
+		default:luaL_error(l,"unsupported native value");
+	}
+}
+
+static int lua_push_value(lua_State*l){
+	lua_write(l,lua_touserdata(l,1));
+	return 1;
+}
+
+static int lua_invoke(script_callback*base,const ipcbus_value*v){
+	lua_callback*cb=(lua_callback*)base;
+	lua_State*l=cb->state;
+	lua_rawgeti(l,LUA_REGISTRYINDEX,cb->reference);
+	lua_pushcfunction(l,lua_push_value);lua_pushlightuserdata(l,(void*)v);
+	int rc=lua_pcall(l,1,1,0);
+	if(!rc)rc=lua_pcall(l,1,0,0);
+	else lua_remove(l,-2);
+	if(rc){ lua_error_print(l);lua_pop(l,1); }
+	return rc?-1:0;
+}
+
+static void lua_release(script_callback*base){
+	lua_callback*cb=(lua_callback*)base;
+	luaL_unref(cb->state,LUA_REGISTRYINDEX,cb->reference);free(cb);
+}
+
+typedef struct lua_call_frame{
+	script_value args[SCRIPT_ARGS],out;
+}lua_call_frame;
+
+static int lua_native_call_inner(lua_State*l){
+	script*s=*(script**)lua_getextraspace(l);
+	lua_call_frame*frame=lua_touserdata(l,lua_upvalueindex(1));
+	script_value*args=frame->args,*out=&frame->out;
+	int n=lua_gettop(l),error=0;
+	size_t len;
+	const char*name=luaL_checklstring(l,1,&len);
+	if(n<1||n>SCRIPT_ARGS+1||strlen(name)!=len)return luaL_error(l,"call(name, arguments...)");
+	for(int i=2;i<=n;i++){
+		script_value*a=args+i-2;
+		script_object**o=luaL_testudata(l,i,"script.resource");
+		if(o){ a->object=*o;script_object_ref(*o);if(*o)a->value=script_object_value(*o); }
+		else if(lua_isfunction(l,i)){
+			lua_callback*cb=calloc(1,sizeof(*cb));
+			if(!cb){ error=ENOMEM;goto done; }
+			cb->base=(script_callback){.refs=1,.invoke=lua_invoke,.release=lua_release};
+			cb->state=s->engine;cb->reference=LUA_NOREF;a->callback=&cb->base;
+			lua_pushvalue(l,i);cb->reference=luaL_ref(l,LUA_REGISTRYINDEX);
+		}else if(!(a->value=lua_read(l,i,0))){ error=EINVAL;goto done; }
+	}
+	if(script_call(s,name,n-1,args,out)<0){ error=errno;goto done; }
+	if(out->object){
+#ifdef SCRIPT_TEST
+		if(script_test_wrap(s))s->fail_alloc=true;
+#endif
+		script_object**o=lua_newuserdatauv(l,sizeof(*o),0);
+		*o=NULL;luaL_setmetatable(l,"script.resource");
+		*o=out->object;out->object=NULL;
+	}else lua_write(l,out->value);
+done:
+	if(error){
+		lua_newtable(l);
+		lua_pushinteger(l,error);lua_setfield(l,-2,"errno");
+		lua_pushstring(l,strerror(error));lua_setfield(l,-2,"message");
+		return lua_error(l);
+	}
+	return 1;
+}
+
+static int lua_native_call(lua_State*l){
+	lua_call_frame frame={0};
+	int n=lua_gettop(l);
+	if(!lua_checkstack(l,3))return luaL_error(l,"out of memory");
+	lua_pushlightuserdata(l,&frame);lua_pushcclosure(l,lua_native_call_inner,1);
+	lua_insert(l,1);
+	int rc=lua_pcall(l,n,1,0);
+#ifdef SCRIPT_TEST
+	(*(script**)lua_getextraspace(l))->fail_alloc=false;
+#endif
+	for(int i=0;i<SCRIPT_ARGS;i++)script_value_free(frame.args+i);
+	script_result_discard(&frame.out);
+	if(rc)return lua_error(l);
+	return 1;
+}
+
+static int lua_resource_gc(lua_State*l){
+	script_object**o=luaL_checkudata(l,1,"script.resource");
+	script_object_unref(*o);*o=NULL;
+	return 0;
+}
+static int lua_buffer_gc(lua_State*l){
+	ipcbus_value**v=luaL_checkudata(l,1,"script.buffer");
+	ipcbus_value_free(*v);*v=NULL;
+	return 0;
+}
+
+static int lua_init(script*s){
+#ifdef SCRIPT_TEST
+	lua_State*l=lua_newstate(lua_test_alloc,s);
+#else
+	lua_State*l=luaL_newstate();
+#endif
+	if(!l)return -1;
+	s->engine=l;*(script**)lua_getextraspace(l)=s;
+	const struct{ const char*name;lua_CFunction open; }libs[]={
+		{"_G",luaopen_base},{"table",luaopen_table},{"string",luaopen_string},
+		{"utf8",luaopen_utf8},{"coroutine",luaopen_coroutine},
+	};
+	for(size_t i=0;i<sizeof(libs)/sizeof(*libs);i++){ luaL_requiref(l,libs[i].name,libs[i].open,1);lua_pop(l,1); }
+	luaL_newmetatable(l,"script.resource");
+	lua_pushcfunction(l,lua_resource_gc);lua_setfield(l,-2,"__gc");lua_pop(l,1);
+	luaL_newmetatable(l,"script.buffer");
+	lua_pushcfunction(l,lua_buffer_gc);lua_setfield(l,-2,"__gc");lua_pop(l,1);
+	luaL_newmetatable(l,"script.array");lua_pop(l,1);
+	lua_newtable(l);
+	lua_pushcfunction(l,lua_native_call);lua_setfield(l,-2,"call");
+	lua_pushlightuserdata(l,&null_value);lua_setfield(l,-2,"null");
+	lua_setglobal(l,"sys");
+	return 0;
+}
+
+static int lua_eval(script*s,const char*src,size_t len,const char*name,bool repl){
+	lua_State*l=s->engine;
+	int rc=luaL_loadbufferx(l,src,len,name,"t");
+	(void)repl;
+	if(!rc)rc=lua_pcall(l,0,0,0);
+	if(rc){ lua_error_print(l);lua_pop(l,1); }
+	return rc?-1:0;
+}
+static void lua_destroy(script*s){ if(s->engine)lua_close(s->engine);s->engine=NULL; }
+const script_engine script_lua={"lua",lua_init,lua_eval,NULL,lua_destroy};
