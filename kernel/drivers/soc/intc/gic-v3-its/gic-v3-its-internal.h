@@ -121,7 +121,7 @@ typedef struct gic_its{
 	uint64_t phys;
 	uint64_t typer;
 	unsigned device_bits;
-	unsigned device_count;
+	uint64_t device_limit;
 	unsigned event_bits;
 	unsigned ite_size;
 	void*cmdq;
@@ -151,5 +151,6 @@ extern int its_set_affinity(irq_data*data,uint64_t cpu_mask);
 extern const irq_domain_ops its_domain_ops;
 extern const struct pci_msi_ops its_msi_ops;
 extern int its_setup_hardware(gic_its*its);
+extern int its_device_table_layout(unsigned bits,unsigned entry,size_t page_size,size_t*size,uint64_t*limit);
 
 #endif

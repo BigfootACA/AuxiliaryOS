@@ -5,6 +5,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qce-binding-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/driver-remove-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/sysfs-lifecycle-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/clock-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gic-its-table-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/clock-handoff-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-config-selftest.c.o
