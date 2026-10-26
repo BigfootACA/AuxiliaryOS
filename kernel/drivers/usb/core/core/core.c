@@ -10,12 +10,37 @@
 
 #include"core-registration.h"
 #include<kernel/core/device-handoff.h>
+#include<kernel/core/module.h>
 
 spinlock usb_lock=spinlock_initiator;
 usb_hcd*hcds;
 usb_device*devices;
 usb_interface*interfaces;
 usb_driver*usb_drivers;
+
+#ifdef CONFIG_MODULES
+static void usb_modalias(usb_interface*interface,char*buffer,size_t size){
+	usb_device_descriptor*d=&interface->udev->descriptor;
+	usb_interface_descriptor*i=&interface->cur_altsetting->desc;
+	snprintf(buffer,size,"usb:v%04Xp%04Xd%04Xdc%02Xdsc%02Xdp%02Xic%02Xisc%02Xip%02Xin%02X",
+		usb_get_le16(&d->idVendor),usb_get_le16(&d->idProduct),usb_get_le16(&d->bcdDevice),
+		d->bDeviceClass,d->bDeviceSubClass,d->bDeviceProtocol,
+		i->bInterfaceClass,i->bInterfaceSubClass,i->bInterfaceProtocol,i->bInterfaceNumber);
+}
+
+int usb_modalias_snapshot(char*buffer,size_t stride,size_t capacity,size_t*count){
+	if(!count||stride<100||(capacity&&!buffer))return EINVAL;
+	size_t total=0;
+	spinlock_lock(&usb_lock);
+	for(usb_interface*interface=interfaces;interface;interface=interface->next)if(interface->cur_altsetting){
+		if(total<capacity)usb_modalias(interface,buffer+total*stride,stride);
+		total++;
+	}
+	spinlock_unlock(&usb_lock);
+	*count=total;
+	return total>capacity?ENOSPC:0;
+}
+#endif
 
 static bool id_matches(usb_interface*interface,const usb_device_id*id){
 	usb_device_descriptor*d=&interface->udev->descriptor;
@@ -85,6 +110,66 @@ static usb_driver *usb_match_driver_locked(usb_interface *interface, unsigned in
 	return NULL;
 }
 
+#ifdef CONFIG_MODULES
+static int usb_bind_interface_impl(usb_interface*interface,char*alias,size_t size){
+	const usb_device_id*id=NULL;
+	usb_device*udev;
+	usb_driver*driver;
+	int r=0;
+	spinlock_lock(&usb_lock);
+	/* A configuration replacement may have retired the caller's pointer. */
+	usb_interface*live;
+	for(live=interfaces;live&&live!=interface;live=live->next);
+	if(
+		!live||!(udev=interface->udev)||!interface->registered||
+		!udev->registered||udev->unregistering||udev->configuring||!udev->configuration_value||
+		interface->driver||interface->claim_owner||interface->probing
+	){
+		spinlock_unlock(&usb_lock);
+		return 0;
+	}
+	if(unlikely(udev->users==UINT_MAX)){
+		spinlock_unlock(&usb_lock);
+		RET(EOVERFLOW);
+	}
+	udev->users++;
+	interface->probing=true;
+	for(unsigned skip=0;;skip++){
+		driver=usb_match_driver_locked(interface,skip,&id);
+		if(!driver){r=0;break;}
+		interface->driver=driver,interface->id=id;
+		spinlock_unlock(&usb_lock);
+		r=driver->probe?driver->probe(interface,id):0;
+		spinlock_lock(&usb_lock);
+		bool valid=interface->registered&&interface->driver==driver&&driver->registered&&
+			!driver->unregistering&&!udev->unregistering;
+		if(!r&&valid)break;
+		interface->driver=NULL,interface->id=NULL,interface->data=NULL;
+		if(!valid||(r!=ENODEV&&r!=ENXIO))break;
+	}
+	if(alias&&interface->cur_altsetting)usb_modalias(interface,alias,size);
+	interface->probing=false;
+	spinlock_unlock(&usb_lock);
+	usb_put_device(udev);
+	return r;
+}
+
+int usb_bind_interface(usb_interface*interface){
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+#ifdef CONFIG_MODULES
+	char alias[128]={0};
+	r=usb_bind_interface_impl(interface,alias,sizeof(alias));
+#else
+	r=usb_bind_interface_impl(interface,NULL,0);
+#endif
+	device_handoff_mutation_end();
+#ifdef CONFIG_MODULES
+	if(alias[0])module_alias_notify(alias);
+#endif
+	return r;
+}
+#else
 static int usb_bind_interface_impl(usb_interface *interface, unsigned int skip, bool *tried)
 {
 	const usb_device_id*id=NULL;
@@ -141,6 +226,7 @@ int usb_bind_interface(usb_interface*interface){
 	device_handoff_mutation_end();
 	return r;
 }
+#endif
 
 int usb_replace_configuration(usb_device*udev,usb_device*replacement){
 	usb_config_descriptor config;

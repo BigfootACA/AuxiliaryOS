@@ -19,12 +19,18 @@ extern "C"{
 #include<stdbool.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#ifdef CONFIG_MODULES
+#include<kernel/core/module.h>
+#endif
 
 typedef struct pci_host_bridge pci_host_bridge;
 typedef struct pci_domain pci_domain;
 typedef struct pci_bus pci_bus;
 typedef struct pci_dev pci_dev;
 typedef struct pci_driver pci_driver;
+#ifdef CONFIG_MODULES
+extern int pci_modalias_snapshot(char*buffer,size_t stride,size_t capacity,size_t*count);
+#endif
 struct device;
 union of_node;
 
@@ -137,6 +143,9 @@ struct pci_device_id{
 };
 
 struct pci_driver{
+#ifdef CONFIG_MODULES
+	module*module;
+#endif
 	const char*name;
 	const struct pci_device_id*id_table;
 	int(*probe)(pci_dev*dev,const struct pci_device_id*id);
@@ -360,11 +369,23 @@ extern int pci_free_irq_vectors_checked(pci_dev *dev);
 extern int pci_irq_vector(pci_dev*dev,unsigned vector);
 extern void pci_free_irq_vectors(pci_dev*dev);
 
+#ifdef MODULE
+#define REGISTER_PCI_DRIVER(_driver) \
+	static int pci_module_init(void){ \
+		_driver.module=THIS_MODULE; \
+		return pci_register_driver(&_driver); \
+	} \
+	static int pci_module_exit(void){return pci_try_unregister_driver(&_driver);} \
+	module_init(pci_module_init); \
+	module_exit(pci_module_exit); \
+	MODULE_LICENSE("LGPL")
+#else
 #define REGISTER_PCI_DRIVER(_driver) \
 	static void pci_register_##_driver(void){ \
 		pci_register_driver(&_driver); \
 	} \
 	KERNEL_CONSTRUCTOR(pci_register_##_driver)
+#endif
 
 #ifdef __cplusplus
 }

@@ -107,6 +107,9 @@ extern int usb_unregister_device(usb_device*udev);
 extern usb_device*usb_find_device(usb_bus*bus,uint8_t address);
 extern usb_device*usb_find_port_device(usb_bus*bus,usb_device*parent,unsigned port);
 extern bool usb_device_is_registered(const usb_device*udev);
+#ifdef CONFIG_MODULES
+extern int usb_modalias_snapshot(char*buffer,size_t stride,size_t capacity,size_t*count);
+#endif
 extern bool usb_port_is_registered(usb_bus*bus,usb_device*parent,unsigned port);
 
 extern void usb_init_urb(usb_urb*urb);

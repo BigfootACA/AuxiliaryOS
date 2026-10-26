@@ -13,6 +13,9 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<string.h>
+#ifdef CONFIG_MODULES
+#include<stdio.h>
+#endif
 #include<list.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
@@ -31,6 +34,26 @@ static pci_host_bridge*hosts;
 static pci_driver*drivers;
 static pci_dev*devices;
 static spinlock pci_lock=spinlock_initiator;
+
+#ifdef CONFIG_MODULES
+static void pci_modalias(pci_dev*dev,char*buffer,size_t size){
+	snprintf(buffer,size,"pci:v%08Xd%08Xsv%08Xsd%08Xbc%02Xsc%02Xi%02X",dev->vendor,dev->device,
+		dev->subsystem_vendor,dev->subsystem_device,(dev->class>>16)&255,(dev->class>>8)&255,dev->class&255);
+}
+
+int pci_modalias_snapshot(char*buffer,size_t stride,size_t capacity,size_t*count){
+	if(!count||stride<100||(capacity&&!buffer))return EINVAL;
+	spinlock_lock(&pci_lock);
+	size_t total=0;
+	for(pci_dev*dev=devices;dev;dev=dev->global_next)if(!dev->removed){
+		if(total<capacity)pci_modalias(dev,buffer+total*stride,stride);
+		total++;
+	}
+	spinlock_unlock(&pci_lock);
+	*count=total;
+	return total>capacity?ENOSPC:0;
+}
+#endif
 
 int pci_handoff_snapshot(pci_dev**out,size_t capacity,size_t*count){
 	if(!count||(capacity&&!out))return EINVAL;
@@ -280,10 +303,16 @@ static int pci_probe_driver(pci_dev*dev,pci_driver*drv,bool report){
 	}
 	spinlock_unlock(&pci_lock);
 	if(!(id=pci_match_id(drv->id_table,dev)))return ENOENT;
+#ifdef CONFIG_MODULES
+	if(!module_get(drv->module))return EBUSY;
+#endif
 	attached=dev->dev&&iommu_device_is_attached(dev->dev);
 	if(dev->dev&&(r=iommu_attach_device(dev->dev))!=0){
 		if(report&&r!=EPROBE_DEFER)
 			log_warn("%s: endpoint IOMMU attach failed: %s",dev->name,strerror(r));
+#ifdef CONFIG_MODULES
+		module_put(drv->module);
+#endif
 		return r;
 	}
 	dev->driver=drv,dev->id=id;
@@ -312,6 +341,9 @@ static int pci_probe_driver(pci_dev*dev,pci_driver*drv,bool report){
 			return 0;
 		}
 		dev->driver=NULL,dev->id=NULL;
+#ifdef CONFIG_MODULES
+		module_put(drv->module);
+#endif
 		return r;
 	}
 	if(report)log_info("%s: bound to %s",dev->name,drv->name);
@@ -323,12 +355,35 @@ static void pci_bind_device_impl(pci_dev*dev){
 	int r;
 	if (unlikely(!dev || dev->removed || dev->driver))
 		return;
+#ifdef CONFIG_MODULES
+	spinlock_lock(&pci_lock);
+	drv=drivers;
+	while(drv&&!module_get(drv->module))drv=drv->next;
+	spinlock_unlock(&pci_lock);
+	bool matched=false;
+	while(drv){
+		r=pci_probe_driver(dev,drv,true);
+		matched=r==0||r==EPROBE_DEFER;
+		spinlock_lock(&pci_lock);
+		pci_driver*next=matched?NULL:drv->next;
+		while(next&&!module_get(next->module))next=next->next;
+		spinlock_unlock(&pci_lock);
+		module_put(drv->module);
+		drv=next;
+	}
+	if(!matched){
+		char alias[128];
+		pci_modalias(dev,alias,sizeof(alias));
+		module_alias_notify(alias);
+	}
+#else
 	for(drv=drivers;drv;drv=drv->next){
 		r=pci_probe_driver(dev,drv,true);
 		if(r==0)return;
 		if(r==ENOENT||r==ENODEV)continue;
 		if(r==EPROBE_DEFER)return;
 	}
+#endif
 }
 
 void pci_bind_device(pci_dev*dev){
@@ -398,6 +453,9 @@ void pci_release_bound_device(pci_dev*dev){
 	if(unlikely(!dev||!(driver=dev->driver)))return;
 	if(driver->remove)driver->remove(dev);
 	dev->driver=NULL,dev->id=NULL;
+#ifdef CONFIG_MODULES
+	module_put(driver->module);
+#endif
 }
 
 static int pci_try_unregister_driver_impl(pci_driver*driver){

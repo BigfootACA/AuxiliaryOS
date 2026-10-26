@@ -74,6 +74,9 @@ extern bool mm_vmalloc_fault(fault_info*fi);
 extern void*vmalloc(size_t size);
 extern void*vzalloc(size_t size);
 extern void vfree(void*addr);
+#ifdef CONFIG_MODULES
+extern int vfree_checked(void*addr);
+#endif
 
 // kernel/mm/vmalloc.c: bytes reserved and bytes actually populated
 extern size_t vmalloc_reserved(void);

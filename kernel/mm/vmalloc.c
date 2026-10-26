@@ -353,6 +353,50 @@ static int unmap_area(vm_struct*a){
 	return status;
 }
 
+#ifdef CONFIG_MODULES
+static int vfree_internal(void*addr){
+	vm_struct*a;
+	int r;
+	uintn_t va=(uintn_t)addr;
+	if(unlikely(!addr))return 0;
+	if(WARN_ON(va<VIRT_VMALLOC_START||va>=VIRT_VMALLOC_END))return EINVAL;
+	spinlock_lock(&vmalloc_lock);
+	if(unlikely(!(a=find_area(va)))){
+		spinlock_unlock(&vmalloc_lock);
+		WARN_ON(true);
+		return ENOENT;
+	}
+	if(unlikely(a->addr!=va)){
+		// only the pointer vmalloc() returned may be freed
+		spinlock_unlock(&vmalloc_lock);
+		WARN_ON(true);
+		return EINVAL;
+	}
+	if(a->physical_zero&&a->refs>1){
+		a->refs--;
+		spinlock_unlock(&vmalloc_lock);
+		return 0;
+	}
+	/* Keep the reservation visible until all of its old PTEs are gone. */
+	if(unlikely((r=unmap_area(a))!=0)){
+		spinlock_unlock(&vmalloc_lock);
+		return r;
+	}
+	list_obj_strip(&vmalloc_areas,&a->node);
+	if(vmalloc_bytes>=a->size)vmalloc_bytes-=a->size;
+	spinlock_unlock(&vmalloc_lock);
+	log_verbose("released 0x%"FMT_HN" - 0x%"FMT_HN,a->addr,a->addr+a->size);
+	free(a);
+	return 0;
+}
+
+void vfree(void*addr){
+	int r=vfree_internal(addr);
+	if(r)log_error("release 0x%"FMT_HN" failed: %s",(uintn_t)addr,strerror(r));
+}
+
+int vfree_checked(void*addr){return vfree_internal(addr);}
+#else
 void vfree(void*addr){
 	vm_struct*a;
 	int r;
@@ -388,6 +432,7 @@ void vfree(void*addr){
 	log_verbose("released 0x%"FMT_HN" - 0x%"FMT_HN,a->addr,a->addr+a->size);
 	free(a);
 }
+#endif
 
 void vmalloc_dump(void){
 	char b1[32],b2[32];

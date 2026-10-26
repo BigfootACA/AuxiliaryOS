@@ -1,0 +1,79 @@
+Build and configuration
+-----------------------
+make O=build-codex/modules ARCH=arm64 modules_defconfig
+make O=build-codex/modules ARCH=arm64 -j32 all
+
+The module defconfig builds e100, PCnet and RTL8139 as ELF64 ET_REL .ko files.
+Normal defconfig keeps the original drivers built in and disables MODULES.
+The core frameworks and drivers without configuration switches remain built in.
+
+make modules builds selected modules, modules.alias and modules.symbols. all packages them in
+initramfs.cpio and test-initramfs.cpio under /lib/modules. modules_install copies
+them into INSTALL_MOD_PATH/lib/modules (default: O/rootfs).
+
+Module interface
+----------------
+Include kernel/core/module.h. module_init(fn) and module_exit(fn) take functions
+returning zero or an errno. Init must unwind its resources before returning an
+error. A failed init never runs exit; users pinned by the failed probe keep the
+module in going state until they drop, then rmmod releases it. Exit may refuse
+removal with EBUSY. A live module without exit cannot be removed.
+EXPORT_SYMBOL and EXPORT_SYMBOL_GPL publish functions or
+data. The first MODULE_LICENSE tag selects the Linux-compatible GPL list, with
+LGPL retained for this tree.
+module_param(name,int/uint/bool/charp,mode) accepts name=value arguments at load.
+String values live until unload. Arguments are separated by spaces or tabs.
+
+Symbol imports load their providers from modules.symbols and pin them.
+MODULE_DEPENDS("provider,other") adds explicit dependencies without an import.
+Providers cannot be unloaded while used.
+Rebuild modules with the kernel headers and configuration; there is no stable
+binary module ABI. Every module carries a release and a hash of the
+configuration, compiler version and flags; the loader rejects a missing or
+mismatched vermagic before loading dependencies. Dependency chains are limited
+to eight levels, and names in depends= are limited to 63 bytes. Recursive load
+requests from module init/exit are unsupported; declare dependencies with
+MODULE_DEPENDS.
+
+PCI driver registration sets THIS_MODULE and pins it for every bound device,
+including a failed probe that retains DMA or IRQ ownership. New module users
+must hold module_get/module_put around every reference that outlives a call.
+
+The loader checks ELF headers, section ranges, symbol and relocation bounds,
+and rejects unsupported relocations. Both arm64 and x86_64 relocation arithmetic
+is implemented; this tree's executable kernel targets are ARM and arm64.
+Modules use the large code model, no PIC and no LTO, and retain kernel stack
+protection. Text becomes RX, constants
+RO/NX and data RW/NX after relocation; the direct-map alias becomes RO/NX for
+text and constants only when that alias is already page-granular. No executable
+mapping exists during relocation.
+Distant arm64 calls and jumps use RX trampolines within the module mapping.
+
+Allocated SHT_NOTE, SHT_INIT_ARRAY and x86_64 unwind sections are rejected.
+Unsupported arm64 relocations include CONDBR19, TSTBR14, LD_PREL_LO19, signed
+MOVW and GOT forms. Cortex-A53 erratum 843419 ADRP veneers are not implemented;
+modules on affected A53 systems require a loader workaround before use.
+
+Administration and device matching
+----------------------------------
+insmod PATH [name=value ...], rmmod NAME, lsmod, modprobe NAME [name=value ...].
+modprobe also accepts an of:, pci: or usb: modalias. Operations use ipcbus at
+/kernel/modules; Load, Remove, Probe and Autoload require root, List is readable.
+
+MODULE_DEVICE_TABLE(pci,table) derives aliases from the driver's match table;
+MODULE_ALIAS adds strings to modules.alias. PCI and USB aliases use the usual
+vendor/product/class format. DT aliases use of:N<name>T<type>C<compatible>, with
+<NULL> for a missing device_type. Aliases may contain shell wildcards.
+An initial scan runs after rootfs loading and device probing. The modules
+esysmgr unit starts modprobe --watch, refreshes that scan, then listens for
+new PCI/USB alias events.
+
+Tests
+-----
+MODULE_SELFTEST adds test modules and driver_selftest=modules. It exercises
+parameters, imports, license restrictions, dependencies, rejected ELF files,
+load/unload loops, alias matching, page permissions and busy PCI bindings.
+module-reloc-test runs host checks for arm64 and x86_64 relocations.
+utils/run-module-tests.sh boots SMP1/SMP4; utils/test-modules-userspace.py drives
+the command applets and autoload service through the serial shell. Run build
+and QEMU commands through the host's normal job limiter.
