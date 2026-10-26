@@ -17,6 +17,8 @@
  */
 #include<errno.h>
 #include<fcntl.h>
+#include<stdarg.h>
+#include<stdint.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -24,10 +26,70 @@
 #include<cJSON.h>
 #include"busctl.h"
 
-// one character to f, which stdio here writes as one long
-static void out(int c,FILE*f){
+typedef struct value_sink{
+	FILE*f;
+	char*buf;
+	size_t len,cap;
+	bool grow,failed;
+}value_sink;
+
+static char*sink_room(value_sink*s,size_t len){
+	if(s->len+len+1U>s->cap){
+		size_t cap=s->cap?s->cap:128U;
+		char*grown;
+		if(!s->grow){
+			s->failed=true;
+			return NULL;
+		}
+		while(cap<s->len+len+1U){
+			if(cap>(size_t)-1/2U){s->failed=true;return NULL;}
+			cap*=2U;
+		}
+		if(!(grown=realloc(s->buf,cap))){s->failed=true;return NULL;}
+		s->buf=grown,s->cap=cap;
+	}
+	return s->buf+s->len;
+}
+
+static void sink_add(value_sink*s,const char*text,size_t len){
+	char*at;
+	if(!len)return;
+	if(s->f){
+		(void)fwrite(text,1,len,s->f);
+		return;
+	}
+	if(!(at=sink_room(s,len)))return;
+	memcpy(at,text,len);
+	s->len+=len;
+}
+
+static void out(int c,value_sink*s){
 	char ch=(char)c;
-	(void)fwrite(&ch,1,1,f);
+	sink_add(s,&ch,1);
+}
+
+static void outs(const char*text,value_sink*s){
+	sink_add(s,text,strlen(text));
+}
+
+static void outf(value_sink*s,const char*format,...){
+	va_list args,copy;
+	char*at;
+	int len;
+	va_start(args,format);
+	va_copy(copy,args);
+	len=vsnprintf(NULL,0,format,copy);
+	va_end(copy);
+	if(len<0){va_end(args);s->failed=true;return;}
+	if(s->f){
+		if(vfprintf(s->f,format,args)<0)s->failed=true;
+		va_end(args);
+		return;
+	}
+	if(!(at=sink_room(s,(size_t)len))){va_end(args);return;}
+	(void)vsnprintf(at,(size_t)len+1U,format,args);
+	va_end(args);
+	s->len+=(size_t)len;
 }
 
 static const char b64[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -59,13 +121,13 @@ static ssize_t b64_decode(const char*text,uint8_t*out){
 	return (ssize_t)n;
 }
 
-static void b64_print(FILE*f,const uint8_t*data,size_t len){
+static void b64_print(value_sink*s,const uint8_t*data,size_t len){
 	for(size_t i=0;i<len;i+=3){
 		uint32_t v=(uint32_t)data[i]<<16|(i+1<len?(uint32_t)data[i+1]<<8:0)|(i+2<len?data[i+2]:0);
-		out(b64[v>>18&63],f);
-		out(b64[v>>12&63],f);
-		out(i+1<len?b64[v>>6&63]:'=',f);
-		out(i+2<len?b64[v&63]:'=',f);
+		out(b64[v>>18&63],s);
+		out(b64[v>>12&63],s);
+		out(i+1<len?b64[v>>6&63]:'=',s);
+		out(i+2<len?b64[v&63]:'=',s);
 	}
 }
 
@@ -117,17 +179,21 @@ static int from_json(ipcbus_writer*w,const cJSON*j,unsigned depth,char*error,siz
 		return r;
 	}
 	if((t=tagged(j,"$fd"))){
+		unsigned before;
 		int fd;
+		int r;
 		if(!cJSON_IsString(t)){
 			snprintf(error,len,"$fd is a path to open");
 			return EINVAL;
 		}
-		// open while the value goes, closed when the program ends
 		if((fd=open(t->valuestring,O_RDONLY|O_CLOEXEC))<0){
 			snprintf(error,len,"%s: %s",t->valuestring,strerror(errno));
 			return errno;
 		}
-		return ipcbus_write_fd(w,fd);
+		before=w->nfds;
+		r=ipcbus_write_fd(w,fd);
+		if(r&&w->nfds==before)close(fd);
+		return r;
 	}
 	if((t=tagged(j,"$int"))){
 		char*end;
@@ -165,57 +231,77 @@ static bool looks_tagged(ipcbus_view v){
 	return false;
 }
 
-int value_parse(ipcbus_writer*w,const char*text,char*error,size_t len){
-	cJSON*j=cJSON_Parse(text);
+int value_parse(ipcbus_writer*w,const char*text,bool strict,char*error,size_t len){
+	const char*end;
+	cJSON*j;
 	int r;
+	if(!text)text="";
 	error[0]=0;
-	// not JSON: a word as it is
-	if(!j)return ipcbus_write_string(w,text);
+	j=cJSON_ParseWithOpts(text,&end,strict);
+	if(strict){
+		// one value and nothing else: no word, no truncated nor trailing text
+		if(!j||*end){
+			cJSON_Delete(j);
+			snprintf(error,len,"not one complete JSON value");
+			return EINVAL;
+		}
+	}else if(!j){
+		// not JSON: a word as it is
+		return ipcbus_write_string(w,text);
+	}
 	r=from_json(w,j,0,error,len);
 	cJSON_Delete(j);
+	if(r)value_fds_close(w);
 	if(r&&!error[0])snprintf(error,len,"%s",strerror(r));
 	return r;
 }
 
+void value_fds_close(ipcbus_writer*w){
+	for(unsigned i=0;i<w->nfds;i++)(void)close(w->fds[i]);
+	w->nfds=0;
+}
+
 /* -------------------------------------------------------------- printing */
 
-static void print_string(FILE*f,const char*s,size_t len){
-	out('"',f);
+static void print_string(value_sink*sink,const char*s,size_t len){
+	out('"',sink);
 	for(size_t i=0;i<len;i++){
 		unsigned char c=(unsigned char)s[i];
 		switch(c){
-			case '"':fputs("\\\"",f);break;
-			case '\\':fputs("\\\\",f);break;
-			case '\n':fputs("\\n",f);break;
-			case '\r':fputs("\\r",f);break;
-			case '\t':fputs("\\t",f);break;
+			case '"':outs("\\\"",sink);break;
+			case '\\':outs("\\\\",sink);break;
+			case '\n':outs("\\n",sink);break;
+			case '\r':outs("\\r",sink);break;
+			case '\t':outs("\\t",sink);break;
 			default:
-				if(c<0x20||c==0x7f)fprintf(f,"\\u%04x",c);
+				if(c<0x20||c==0x7f)outf(sink,"\\u%04x",c);
 				// U+0080 to U+009F, C1 controls a terminal acts on as on C0 ones
 				else if(c==0xc2&&i+1<len&&(unsigned char)s[i+1]>=0x80&&(unsigned char)s[i+1]<=0x9f)
-					fprintf(f,"\\u%04x",(unsigned char)s[++i]);
-				else out(c,f);
+					outf(sink,"\\u%04x",(unsigned char)s[++i]);
+				else out(c,sink);
 		}
 	}
-	out('"',f);
+	out('"',sink);
 }
 
 void text_print(FILE*f,const char*s){
+	value_sink sink={.f=f};
 	for(size_t i=0;s&&s[i];i++){
 		unsigned char c=(unsigned char)s[i];
-		if(c<0x20||c==0x7f)fprintf(f,"\\x%02x",c);
-		else if(c==0xc2&&(unsigned char)s[i+1]>=0x80&&(unsigned char)s[i+1]<=0x9f)fprintf(f,"\\x%02x",(unsigned char)s[++i]);
-		else out(c,f);
+		if(c<0x20||c==0x7f)outf(&sink,"\\x%02x",c);
+		else if(c==0xc2&&(unsigned char)s[i+1]>=0x80&&
+			(unsigned char)s[i+1]<=0x9f)outf(&sink,"\\x%02x",(unsigned char)s[++i]);
+		else out(c,&sink);
 	}
 }
 
-static void newline(FILE*f,int indent,unsigned depth){
+static void newline(value_sink*s,int indent,unsigned depth){
 	if(indent<0)return;
-	out('\n',f);
-	for(unsigned i=0;i<(unsigned)indent+depth*2;i++)out(' ',f);
+	out('\n',s);
+	for(unsigned i=0;i<(unsigned)indent+depth*2;i++)out(' ',s);
 }
 
-static void print_view(FILE*f,ipcbus_view v,int indent,unsigned depth){
+static void print_view(value_sink*sink,ipcbus_view v,int indent,unsigned depth){
 	const char*s;
 	const void*blob;
 	ipcbus_shm_ref shm;
@@ -224,75 +310,93 @@ static void print_view(FILE*f,ipcbus_view v,int indent,unsigned depth){
 	double d;
 	bool b;
 	switch(ipcbus_view_type(v)){
-		case IPCBUS_TYPE_NULL:fputs("null",f);break;
-		case IPCBUS_TYPE_BOOL:fputs(ipcbus_view_bool(v,&b)&&b?"true":"false",f);break;
+		case IPCBUS_TYPE_NULL:outs("null",sink);break;
+		case IPCBUS_TYPE_BOOL:outs(ipcbus_view_bool(v,&b)&&b?"true":"false",sink);break;
 		case IPCBUS_TYPE_INTEGER:
 			(void)ipcbus_view_int(v,&i);
 			// past what a double holds exactly, tagged, so reading it back loses nothing
-			if(i<=-9007199254740992LL||i>=9007199254740992LL)fprintf(f,"{\"$int\":\"%lld\"}",(long long)i);
-			else fprintf(f,"%lld",(long long)i);
+			if(i<=-9007199254740992LL||i>=9007199254740992LL)
+				outf(sink,"{\"$int\":\"%lld\"}",(long long)i);
+			else outf(sink,"%lld",(long long)i);
 			break;
 		case IPCBUS_TYPE_NUMBER:
 			(void)ipcbus_view_number(v,&d);
 			// JSON has no NaN nor infinity: null, so what is printed stays JSON
-			if(d!=d||d>1.7976931348623157e308||d<-1.7976931348623157e308)fputs("null",f);
+			if(d!=d||d>1.7976931348623157e308||
+				d<-1.7976931348623157e308)outs("null",sink);
 			// with a point or exponent, so it reads back as a number
-			else if(d>-1e15&&d<1e15&&d==(double)(long long)d)fprintf(f,"%.1f",d);
-			else fprintf(f,"%.17g",d);
+			else if(d>-1e15&&d<1e15&&d==(double)(long long)d)outf(sink,"%.1f",d);
+			else outf(sink,"%.17g",d);
 			break;
 		case IPCBUS_TYPE_STRING:
 			s=ipcbus_view_string(v,&len);
-			print_string(f,s?s:"",s?len:0);
+			print_string(sink,s?s:"",s?len:0);
 			break;
 		case IPCBUS_TYPE_BLOB:
 			blob=ipcbus_view_blob(v,&len);
-			fputs("{\"$blob\":\"",f);
-			b64_print(f,blob,blob?len:0);
-			fputs("\"}",f);
+			outs("{\"$blob\":\"",sink);
+			b64_print(sink,blob,blob?len:0);
+			outs("\"}",sink);
 			break;
-		case IPCBUS_TYPE_FD:fprintf(f,"{\"$fd\":%d}",ipcbus_view_fd(v));break;
+		case IPCBUS_TYPE_FD:outf(sink,"{\"$fd\":%d}",ipcbus_view_fd(v));break;
 		case IPCBUS_TYPE_SHM:
-			if(ipcbus_view_shm(v,&shm))fprintf(f,"{\"$shm\":{\"fd\":%d,\"offset\":%llu,\"size\":%llu,\"writable\":%s}}",shm.fd,
+			if(ipcbus_view_shm(v,&shm))outf(sink,
+				"{\"$shm\":{\"fd\":%d,\"offset\":%llu,"
+				"\"size\":%llu,\"writable\":%s}}",shm.fd,
 				(unsigned long long)shm.offset,(unsigned long long)shm.size,shm.writable?"true":"false");
-			else fputs("{\"$shm\":null}",f);
+			else outs("{\"$shm\":null}",sink);
 			break;
 		case IPCBUS_TYPE_ARRAY:
 			n=ipcbus_view_count(v);
-			out('[',f);
+			out('[',sink);
 			for(size_t k=0;k<n;k++){
-				if(k)out(',',f);
-				newline(f,indent,depth+1);
-				print_view(f,ipcbus_view_at(v,k),indent,depth+1);
+				if(k)out(',',sink);
+				newline(sink,indent,depth+1);
+				print_view(sink,ipcbus_view_at(v,k),indent,depth+1);
 			}
-			if(n)newline(f,indent,depth);
-			out(']',f);
+			if(n)newline(sink,indent,depth);
+			out(']',sink);
 			break;
 		case IPCBUS_TYPE_MAP:
 			if(looks_tagged(v)){
-				fputs("{\"$map\":",f);
-				newline(f,indent,depth+1);
+				outs("{\"$map\":",sink);
+				newline(sink,indent,depth+1);
 			}
 			n=ipcbus_view_count(v);
-			out('{',f);
+			out('{',sink);
 			for(size_t k=0;k<n;k++){
 				const char*key=ipcbus_view_key_at(v,k,&len);
-				if(k)out(',',f);
-				newline(f,indent,depth+1);
-				print_string(f,key?key:"",key?len:0);
-				fputs(indent<0?":":": ",f);
-				print_view(f,ipcbus_view_at(v,k),indent,depth+1);
+				if(k)out(',',sink);
+				newline(sink,indent,depth+1);
+				print_string(sink,key?key:"",key?len:0);
+				outs(indent<0?":":": ",sink);
+				print_view(sink,ipcbus_view_at(v,k),indent,depth+1);
 			}
-			if(n)newline(f,indent,depth);
-			out('}',f);
+			if(n)newline(sink,indent,depth);
+			out('}',sink);
 			if(looks_tagged(v)){
-				newline(f,indent,depth);
-				out('}',f);
+				newline(sink,indent,depth);
+				out('}',sink);
 			}
 			break;
-		default:fputs("null",f);
+		default:outs("null",sink);
 	}
 }
 
 void value_print(FILE*f,ipcbus_view v,int indent){
-	print_view(f,v,indent,0);
+	value_sink sink={.f=f};
+	print_view(&sink,v,indent,0);
+}
+
+char*value_string(ipcbus_view v,int indent){
+	value_sink sink={.grow=true};
+	print_view(&sink,v,indent,0);
+	if(sink.failed){
+		free(sink.buf);
+		errno=ENOMEM;
+		return NULL;
+	}
+	if(!sink.buf&&!(sink.buf=malloc(1)))return NULL;
+	sink.buf[sink.len]=0;
+	return sink.buf;
 }

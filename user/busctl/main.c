@@ -94,7 +94,7 @@ static int failed(const char*what,int e){
 static int argument(ipcbus_writer*w,const char*text){
 	char error[160];
 	ipcbus_writer_init(w,NULL,0);
-	if(value_parse(w,text,error,sizeof(error))){
+	if(value_parse(w,text,false,error,sizeof(error))){
 		fprintf(stderr,"busctl: %s: %s\n",text,error);
 		ipcbus_writer_fini(w);
 		return 2;
@@ -306,6 +306,7 @@ static int do_call(const char*path,const char*name,const char*value,bool oneway)
 	if(!value)ipcbus_writer_init(&w,NULL,0);
 	if(oneway)r=ipcbus_call_method_oneway_writer(bus,path,name,&w);
 	else r=ipcbus_call_method_writer(bus,path,name,&w,&res);
+	value_fds_close(&w);
 	ipcbus_writer_fini(&w);
 	if(r<0)return failed(name,errno);
 	if(oneway)return 0;
@@ -346,6 +347,7 @@ static int do_set(const char*path,const char*name,const char*value){
 	int r;
 	if((r=argument(&w,value)))return r;
 	r=ipcbus_write_property_writer(bus,path,name,&w);
+	value_fds_close(&w);
 	ipcbus_writer_fini(&w);
 	return r<0?failed(name,errno):0;
 }
@@ -596,6 +598,7 @@ static int do_emit(const char*path,const char*name,const char*value){
 		return failed(name,errno);
 	}
 	r=ipcbus_send_channel_writer(ch,&w);
+	value_fds_close(&w);
 	ipcbus_writer_fini(&w);
 	ipcbus_close(ch);
 	return r<0?failed(name,errno):0;
@@ -603,12 +606,6 @@ static int do_emit(const char*path,const char*name,const char*value){
 
 // what serve answers with, NULL to answer with what was sent
 static const char*answer_text;
-
-// the files argument() opened for a value, closed once it is sent: the kernel keeps its own
-static void close_opened(ipcbus_writer*w){
-	for(unsigned i=0;i<w->nfds;i++)(void)close(w->fds[i]);
-	w->nfds=0;
-}
 
 static int32_t on_serve(int b,ipcbus_call*call,const ipcbus_message*m,void*ud){
 	ipcbus_writer w;
@@ -623,7 +620,7 @@ static int32_t on_serve(int b,ipcbus_call*call,const ipcbus_message*m,void*ud){
 	}
 	(void)ipcbus_reply_writer(call,0,&w);
 	// each answer opens them anew, so a caller after a caller would run it out of descriptors
-	if(answer_text)close_opened(&w);
+	if(answer_text)value_fds_close(&w);
 	ipcbus_writer_fini(&w);
 	return 0;
 }
@@ -634,7 +631,7 @@ static int do_serve(const char*path,const char*name,const char*value){
 	// a bad answer is said now, not to each caller
 	if(value){
 		if(argument(&w,value))return 2;
-		close_opened(&w);
+		value_fds_close(&w);
 		ipcbus_writer_fini(&w);
 	}
 	answer_text=value;
@@ -650,6 +647,7 @@ int main(int argc,char**argv){
 	int n=0,r;
 	long long count=4;
 	const char*cmd;
+	bool self_test=false;
 	// options anywhere, the rest in order
 	for(int i=1;i<argc;i++){
 		long long v;
@@ -658,6 +656,7 @@ int main(int argc,char**argv){
 			return 0;
 		}
 		if(!strcmp(argv[i],"--json"))json=true;
+		else if(!strcmp(argv[i],"--self-test"))self_test=true;
 		else if(!strcmp(argv[i],"--timeout")&&i+1<argc&&number(argv[i+1],&v)&&v>=0&&v<=0x7fffffff){
 			timeout_ms=(int)v;
 			i++;
@@ -672,6 +671,7 @@ int main(int argc,char**argv){
 			return 2;
 		}
 	}
+	if(self_test)return busctl_selftest();
 	if(!n){
 		usage(stderr);
 		return 2;

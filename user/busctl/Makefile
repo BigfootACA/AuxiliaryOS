@@ -2,6 +2,7 @@
 
 target-user-busctl += $(O)/user/busctl/main.c.o
 target-user-busctl += $(O)/user/busctl/value.c.o
+target-user-busctl += $(O)/user/busctl/selftest.c.o
 target-user-busctl += $(O)/user/libcjson.so
 
 target-flags-user-busctl += -I$(TOPDIR)/libs/cjson
