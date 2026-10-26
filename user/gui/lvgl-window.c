@@ -193,6 +193,10 @@ static void aux_lv_flush(
 		lv_display_flush_ready(display);
 		return;
 	}
+	if(aux_lv_gfx2d_flush(display)<0){
+		lv_display_flush_ready(display);
+		return;
+	}
 	if(area->x1<0||area->y1<0||area->x2<area->x1||area->y2<area->y1||
 		area->x2>=lv_display_get_horizontal_resolution(display)||
 		area->y2>=lv_display_get_vertical_resolution(display)){

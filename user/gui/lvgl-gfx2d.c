@@ -39,6 +39,9 @@ typedef struct aux_gfx_target{
 	void*pixels;
 	uint64_t generation,hardware,software;
 	aux_lv_gfx2d_stats stats;
+	gui_gfx2d_list pending;
+	lv_draw_task_t*pending_task[GFX2D_MAX_OPS];
+	unsigned pending_tasks;
 	bool failed;
 }aux_gfx_target;
 
@@ -58,6 +61,61 @@ typedef struct aux_gfx_unit{
 }aux_gfx_unit;
 
 static aux_gfx_unit*unit;
+
+static bool queued(aux_gfx_target*t,lv_draw_task_t*task){
+	for(unsigned i=0;i<t->pending_tasks;i++)if(t->pending_task[i]==task)return true;
+	return false;
+}
+
+static int submit(aux_gfx_target*t,const gui_gfx2d_list*list,unsigned tasks){
+	uint64_t seq,hw=0,sw=0;
+	int r;
+	if(gui_gfx2d_submit(t->client,list,NULL,0,&seq)<0)goto fail;
+	r=gui_gfx2d_wait_stats(t->client,seq,-1,&hw,&sw);
+	if(r<0&&errno!=EPROTO)goto fail;
+	if(!r){
+		if(hw>t->hardware&&sw==t->software)t->stats.gpu_tasks+=tasks;
+		else t->stats.cpu_tasks+=tasks;
+		t->stats.gpu_ops+=hw-t->hardware,t->stats.cpu_ops+=sw-t->software;
+		t->hardware=hw,t->software=sw;
+	}else t->stats.unknown_tasks+=tasks;
+	return 0;
+fail:
+	t->failed=true,t->stats.unknown_tasks+=tasks;
+	return -1;
+}
+
+static int flush_target(aux_gfx_target*t){
+	if(!t->pending.count)return 0;
+	int r=submit(t,&t->pending,t->pending_tasks);
+	for(unsigned i=0;i<t->pending_tasks;i++){
+		lv_draw_task_t*task=t->pending_task[i];
+		if(r<0){
+			task->preferred_draw_unit_id=1,task->preference_score=100;
+			task->state=LV_DRAW_TASK_STATE_QUEUED;
+		}else task->state=LV_DRAW_TASK_STATE_READY;
+	}
+	gui_gfx2d_reset(&t->pending);
+	t->pending_tasks=0;
+	lv_draw_dispatch_request();
+	return r;
+}
+
+static int flush_all(aux_gfx_unit*u){
+	int r=0;
+	for(aux_gfx_target*t=u->targets;t;t=t->next)if(flush_target(t)<0)r=-1;
+	return r;
+}
+
+static bool pending_reads(aux_gfx_target*t,const gui_gfx_bo*bo,unsigned x,unsigned y,unsigned w,unsigned h){
+	for(size_t i=0;i<t->pending.count;i++){
+		const struct gfx2d_cmd*c=&t->pending.ops[i];
+		if(c->dst==bo->id)return true;
+		if(c->src==bo->id&&x<(uint64_t)c->from.x+c->from.w&&
+			c->from.x<(uint64_t)x+w&&y<(uint64_t)c->from.y+c->from.h&&c->from.y<(uint64_t)y+h)return true;
+	}
+	return false;
+}
 
 static bool format_ok(lv_color_format_t format){
 	return format==LV_COLOR_FORMAT_ARGB8888||format==LV_COLOR_FORMAT_XRGB8888;
@@ -116,8 +174,10 @@ static int32_t evaluate(lv_draw_unit_t*base,lv_draw_task_t*task){
 }
 
 static int bo_get(aux_gfx_target*t,gui_gfx_bo*bo,unsigned w,unsigned h,unsigned format){
-	if(bo->id&&(bo->width!=w||bo->height!=h||bo->format!=format))
+	if(bo->id&&(bo->width!=w||bo->height!=h||bo->format!=format)){
+		if(flush_target(t)<0)return -1;
 		if(gui_gfx2d_bo_release(t->client,bo)<0)return -1;
+	}
 	return bo->id?0:gui_gfx2d_bo_create(t->client,w,h,0,format,bo);
 }
 
@@ -130,8 +190,10 @@ static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
 	gui_window_client*c=t->client;
 	if(layer->color_format==LV_COLOR_FORMAT_ARGB8888&&
 		layer->draw_buf->data==gui_window_client_pixels(c)&&c->info.format==WINDOW_FORMAT_BGRA8888){
-		if(t->dest.id&&(t->pixels!=c->mapping||t->generation!=c->mapped_info.generation))
+		if(t->dest.id&&(t->pixels!=c->mapping||t->generation!=c->mapped_info.generation)){
+			if(flush_target(t)<0)return NULL;
 			if(gui_gfx2d_bo_release(c,&t->dest)<0)return NULL;
+		}
 		if(!t->dest.id){
 			if(gui_gfx2d_bo_import(c,&c->mapped,c->mapped_info.width,c->mapped_info.height,
 				c->mapped_info.stride,FORMAT_BGRA8888,&t->dest)<0)return NULL;
@@ -140,6 +202,7 @@ static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
 		return &t->dest;
 	}
 	unsigned w=lv_area_get_width(&layer->buf_area),h=lv_area_get_height(&layer->buf_area);
+	if(flush_target(t)<0)return NULL;
 	if(bo_get(t,&t->scratch,w,h,FORMAT_BGRA8888)<0)return NULL;
 	rows(t->scratch.cpu,t->scratch.stride,layer->draw_buf->data,layer->draw_buf->header.stride,w*4,h);
 	if(layer->color_format==LV_COLOR_FORMAT_XRGB8888)
@@ -205,6 +268,15 @@ static int image(aux_gfx_unit*u,lv_draw_task_t*task){
 	if(!cache)cache=&t->images[t->image_next++%CACHE_SIZE];
 	if(bo_get(t,&cache->bo,img->header.w,img->header.h,FORMAT_BGRA8888)<0)return -1;
 	cache->key=img->data;
+	bool changed=false;
+	for(unsigned y=0;y<img->header.h&&!changed;y++)for(unsigned x=0;x<img->header.w;x++){
+		uint32_t expected,actual;
+		memcpy(&expected,img->data+y*img->header.stride+x*4,4);
+		memcpy(&actual,(uint8_t*)cache->bo.cpu+y*cache->bo.stride+x*4,4);
+		if(img->header.cf==LV_COLOR_FORMAT_XRGB8888)expected|=0xff000000U;
+		if(expected!=actual){changed=true;break;}
+	}
+	if(changed&&pending_reads(t,&cache->bo,0,0,img->header.w,img->header.h)&&flush_target(t)<0)return -1;
 	for(unsigned y=0;y<img->header.h;y++){
 		uint8_t*row=(uint8_t*)cache->bo.cpu+y*cache->bo.stride;
 		if(memcmp(row,img->data+y*img->header.stride,img->header.w*4))
@@ -270,6 +342,11 @@ static void glyph(lv_draw_unit_t*base,lv_draw_glyph_dsc_t*g,lv_draw_fill_dsc_t*d
 			.x=t->atlas_x,.y=t->atlas_y,.w=w,.h=h};
 		t->glyphs=cached,t->atlas_x+=w,t->atlas_row=LV_MAX(t->atlas_row,h);
 	}
+	bool changed=false;
+	for(unsigned y=0;y<h&&!changed;y++)changed=memcmp(
+		(uint8_t*)t->atlas.cpu+(cached->y+y)*t->atlas.stride+cached->x,
+		buf->data+y*buf->header.stride,w)!=0;
+	if(changed&&pending_reads(t,&t->atlas,cached->x,cached->y,w,h)&&flush_target(t)<0){u->error=errno;return;}
 	rows((uint8_t*)t->atlas.cpu+cached->y*t->atlas.stride+cached->x,t->atlas.stride,
 		buf->data,buf->header.stride,w,h);
 	struct gfx2d_cmd c={.op=GFX2D_MASK};
@@ -347,10 +424,12 @@ static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
 
 static int render(aux_gfx_unit*u,lv_layer_t*layer,lv_draw_task_t*task){
 	aux_gfx_target*t=target_find(u,layer);
-	uint64_t seq,hw,sw;
 	int r;
 	u->active=t,u->layer=layer,u->task=task,u->error=0;
-	lv_draw_wait_for_finish();
+	for(unsigned i=0;i<u->software_count;i++){
+		lv_draw_unit_t*base=u->software[i].base;
+		if(base->wait_for_finish_cb)base->wait_for_finish_cb(base);
+	}
 	if(!(u->dest=destination(t,layer)))return -1;
 	gui_gfx2d_reset(&u->list);
 	if(task->type==LV_DRAW_TASK_TYPE_FILL)r=fill(u,task->draw_dsc,&task->area);
@@ -362,17 +441,19 @@ static int render(aux_gfx_unit*u,lv_layer_t*layer,lv_draw_task_t*task){
 	}else r=shape(u,task);
 	if(r<0||u->error)return -1;
 	if(!u->list.count)return 0;
-	if(gui_gfx2d_submit(t->client,&u->list,NULL,0,&seq)<0)return -1;
-	r=gui_gfx2d_wait_stats(t->client,seq,-1,&hw,&sw);
-	if(r<0&&errno!=EPROTO)return -1;
-	if(u->dest==&t->scratch)rows(layer->draw_buf->data,layer->draw_buf->header.stride,
-		t->scratch.cpu,t->scratch.stride,t->scratch.width*4,t->scratch.height);
-	if(!r){
-		if(hw>t->hardware&&sw==t->software)t->stats.gpu_tasks++;
-		else t->stats.cpu_tasks++;
-		t->stats.gpu_ops+=hw-t->hardware,t->stats.cpu_ops+=sw-t->software;
-		t->hardware=hw,t->software=sw;
-	}else t->stats.unknown_tasks++;
+	if(u->dest==&t->dest){
+		if(t->pending.count+u->list.count>GFX2D_MAX_OPS&&flush_target(t)<0)return -1;
+		size_t old=t->pending.count;
+		for(size_t i=0;i<u->list.count;i++)if(gui_gfx2d_record(&t->pending,&u->list.ops[i])<0){
+			t->pending.count=old;
+			return -1;
+		}
+		t->pending_task[t->pending_tasks++]=task;
+	}else{
+		if(flush_target(t)<0||submit(t,&u->list,1)<0)return -1;
+		rows(layer->draw_buf->data,layer->draw_buf->header.stride,
+			t->scratch.cpu,t->scratch.stride,t->scratch.width*4,t->scratch.height);
+	}
 	return 0;
 }
 
@@ -380,6 +461,7 @@ static int32_t software_dispatch(lv_draw_unit_t*base,lv_layer_t*layer){
 	bool pending=lv_draw_get_next_available_task(layer,NULL,1)!=NULL;
 	aux_gfx_target*t=target_find(unit,layer);
 	for(unsigned i=0;i<unit->software_count;i++)if(unit->software[i].base==base){
+		if(pending)(void)flush_all(unit);
 		int32_t r=unit->software[i].dispatch(base,layer);
 		if(t&&pending&&r>0)t->stats.software_tasks++;
 		return r;
@@ -387,21 +469,32 @@ static int32_t software_dispatch(lv_draw_unit_t*base,lv_layer_t*layer){
 	return LV_DRAW_UNIT_IDLE;
 }
 
+static int32_t wait(lv_draw_unit_t*base){return flush_all((aux_gfx_unit*)base);}
+
 static int32_t dispatch(lv_draw_unit_t*base,lv_layer_t*layer){
 	aux_gfx_unit*u=(aux_gfx_unit*)base;
-	lv_draw_task_t*task=lv_draw_get_next_available_task(layer,NULL,AUX_GFX_UNIT);
+	aux_gfx_target*t=target_find(u,layer);
+	lv_draw_task_t*task;
+	if(t&&layer==t->display->layer_head){
+		for(task=layer->draw_task_head;task;task=task->next){
+			if(task->state==LV_DRAW_TASK_STATE_READY||queued(t,task))continue;
+			if(task->state!=LV_DRAW_TASK_STATE_QUEUED||task->preferred_draw_unit_id!=AUX_GFX_UNIT)task=NULL;
+			break;
+		}
+	}else task=lv_draw_get_next_available_task(layer,NULL,AUX_GFX_UNIT);
 	if(!task)return LV_DRAW_UNIT_IDLE;
 	errno=0;
 	if(!supported(u,layer,task)||render(u,layer,task)<0){
-		aux_gfx_target*t=target_find(u,layer);
 		if(t&&(errno==EPIPE||errno==ECONNRESET||errno==ENOTCONN||errno==EBADF))t->failed=true;
 		task->preferred_draw_unit_id=1,task->preference_score=100;
-	}else task->state=LV_DRAW_TASK_STATE_READY;
+	}else task->state=t&&queued(t,task)?LV_DRAW_TASK_STATE_IN_PROGRESS:LV_DRAW_TASK_STATE_READY;
 	lv_draw_dispatch_request();
 	return 1;
 }
 
 static void target_release(aux_gfx_target*t){
+	(void)flush_target(t);
+	gui_gfx2d_fini(&t->pending);
 	if(t->dest.id)(void)gui_gfx2d_bo_release(t->client,&t->dest);
 	if(t->scratch.id)(void)gui_gfx2d_bo_release(t->client,&t->scratch);
 	if(t->atlas.id)(void)gui_gfx2d_bo_release(t->client,&t->atlas);
@@ -422,8 +515,16 @@ static void frame(lv_event_t*event){
 }
 
 int aux_lv_gfx2d_get_stats(void*display,aux_lv_gfx2d_stats*out){
-	if(unit&&out)for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display){*out=t->stats;return 0;}
+	if(unit&&out)for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display){
+		if(flush_target(t)<0)return -1;
+		*out=t->stats;return 0;
+	}
 	return -1;
+}
+
+int aux_lv_gfx2d_flush(void*display){
+	if(unit)for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display)return flush_target(t);
+	return 0;
 }
 
 static int32_t destroy(lv_draw_unit_t*base){
@@ -462,6 +563,7 @@ lv_draw_unit_t*aux_lv_gfx2d_init(void){
 	if(unit)return &unit->base;
 	if(!(unit=lv_draw_create_unit(sizeof(*unit))))return NULL;
 	unit->base.evaluate_cb=evaluate,unit->base.dispatch_cb=dispatch,unit->base.delete_cb=destroy;
+	unit->base.wait_for_finish_cb=wait;
 	for(lv_draw_unit_t*base=unit->base.next;base&&unit->software_count<LV_DRAW_SW_DRAW_UNIT_CNT;base=base->next){
 		unsigned i=unit->software_count++;
 		unit->software[i].base=base,unit->software[i].dispatch=base->dispatch_cb;

@@ -15,7 +15,7 @@
 typedef struct gfx_fake{
 	uint32_t bo;
 	uint64_t sequence;
-	unsigned imports,submits,waits,creates,masks,borders;
+	unsigned imports,submits,waits,creates,masks,borders,operations;
 	struct{
 		int fd;
 		uint8_t*data;
@@ -110,7 +110,7 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 			if(op->op==GFX2D_MASK)state->masks++;
 			if(op->op==GFX2D_BORDER)state->borders++;
 		}
-		state->sequence++,state->submits++;
+		state->sequence++,state->submits++,state->operations+=length/sizeof(*ops);
 		reply_int(answer,"seq",(int64_t)state->sequence);
 		return 0;
 	}
@@ -118,7 +118,7 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 		state->waits++;
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"hardware");ipcbus_write_int(writer,0);
-		ipcbus_write_key(writer,"software");ipcbus_write_int(writer,state->submits);
+		ipcbus_write_key(writer,"software");ipcbus_write_int(writer,state->operations);
 		return gui_window_answer_finish(answer);
 	}
 	return WINDOW_FAKE_UNHANDLED;
@@ -209,6 +209,32 @@ static void test_default_fill(void){
 	lv_draw_label(layer,&label,&area);
 	finish(layer);
 	check(gfx.borders>0,"missing glyphs retain their placeholder border through gfx2d");
+	unsigned before=gfx.submits;
+	lv_draw_rect_dsc_t solid;
+	lv_area_t small={0,0,3,3};
+	lv_draw_rect_dsc_init(&solid);
+	solid.bg_color=lv_color_hex(0x123456);
+	lv_draw_rect(layer,&solid,&small);
+	solid.bg_color=lv_color_hex(0x345678);
+	lv_draw_rect(layer,&solid,&small);
+	check(gfx.submits==before,"overlapping tasks remain queued until the draw unit waits");
+	finish(layer);
+	expected=0xff345678;
+	check(gfx.submits==before+1&&!memcmp(fake->pixels,&expected,4),
+		"one gfx2d submission preserves ordered overlapping tasks");
+	before=gfx.submits;
+	lv_draw_image_dsc_t versioned;
+	lv_draw_image_dsc_init(&versioned);
+	versioned.src=&image;
+	lv_draw_image(layer,&versioned,&area);
+	uint32_t previous=data[0];
+	data[0]=0xff192837;
+	lv_draw_image(layer,&versioned,&area);
+	check(gfx.submits==before+1&&!memcmp(fake->pixels,&previous,4),
+		"changing a queued image executes its previous cached contents first");
+	finish(layer);
+	check(gfx.submits==before+2&&!memcmp(fake->pixels,data,4),
+		"the next image draw observes the new cached contents");
 	unsigned submitted=gfx.submits;
 	fake->fail_method="Submit",fake->fail_errno=EPIPE;
 	data[0]=0xff6a21b4;

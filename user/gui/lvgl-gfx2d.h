@@ -11,4 +11,5 @@ extern lv_draw_unit_t*aux_lv_gfx2d_init(void);
 extern void aux_lv_gfx2d_display_attach(void*display,void*client);
 extern void aux_lv_gfx2d_display_destroy(void*display);
 extern int aux_lv_gfx2d_get_stats(void*display,aux_lv_gfx2d_stats*out);
+extern int aux_lv_gfx2d_flush(void*display);
 #endif
