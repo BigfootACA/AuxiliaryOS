@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef SCRIPT_H
+#define SCRIPT_H
+#include<ipcbus.h>
+
+#define SCRIPT_ARGS 8
+#define SCRIPT_DEPTH 32
+typedef struct script script;
+typedef struct script_object script_object;
+typedef struct script_callback script_callback;
+typedef struct script_event script_event;
+typedef struct script_value{
+	ipcbus_value*value;
+	script_object*object;
+	script_callback*callback;
+}script_value;
+
+struct script_callback{
+	unsigned refs;
+	void*data;
+	int(*invoke)(script_callback*,const ipcbus_value*);
+	void(*release)(script_callback*);
+};
+struct script_object{
+	unsigned refs;
+	script*owner;
+	script_object*next;
+	int kind,fd;
+	bool active,held;
+	int64_t due;
+	script_callback*callback;
+	ipcbus_shm_ref memory;
+};
+struct script{
+	int bus;
+	bool running,failed,interactive;
+	script_object*objects;
+	script_event*head,*tail;
+	void*engine;
+#ifdef SCRIPT_TEST
+	bool fail_wrap,fail_alloc;
+	unsigned wrap_failures;
+#endif
+};
+typedef struct script_engine{
+	const char*name;
+	int(*init)(script*);
+	int(*eval)(script*,const char*,size_t,const char*,bool);
+	int(*jobs)(script*);
+	void(*destroy)(script*);
+}script_engine;
+extern const script_engine script_js,script_lua,script_python;
+extern void script_value_free(script_value*v);
+extern void script_result_discard(script_value*v);
+extern void script_object_ref(script_object*o);
+extern void script_object_unref(script_object*o);
+#ifdef SCRIPT_TEST
+extern bool script_test_wrap(script*s);
+#endif
+extern void script_callback_ref(script_callback*c);
+extern void script_callback_unref(script_callback*c);
+extern int script_call(script*s,const char*name,size_t n,script_value*a,script_value*out);
+extern int script_loop(script*s,const script_engine*engine);
+extern void script_shutdown(script*s);
+extern bool script_serializable(const ipcbus_value*v,unsigned depth);
+extern ipcbus_value*script_tree_at(const ipcbus_value*v,size_t i);
+extern void script_tree_free(ipcbus_value*v);
+extern int script_tree_append(ipcbus_value*v,ipcbus_value*item);
+extern int script_tree_set(ipcbus_value*v,const char*key,ipcbus_value*item);
+extern ipcbus_value*script_tree_import(ipcbus_view view);
+extern ipcbus_value*script_object_value(script_object*o);
+extern script_object*script_object_import(script*s,const ipcbus_value*v);
+#endif
