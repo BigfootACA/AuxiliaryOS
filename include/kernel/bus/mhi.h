@@ -69,6 +69,9 @@ struct mhi_controller{
 	unsigned timeout_ms;
 	size_t sbl_size,seg_len;
 	const char*fw_image;
+	/* Optional image owned by the caller until mhi_async_power_up returns. */
+	const uint8_t*fw_data;
+	size_t fw_size;
 	const char*firmware_directory;
 	int(*read_reg)(mhi_controller*cntrl,uint32_t offset,uint32_t*value);
 	int(*write_reg)(mhi_controller*cntrl,uint32_t offset,uint32_t value);

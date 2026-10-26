@@ -2,11 +2,31 @@ Linux reference: 2b03881f374e95d7e868c24bfc9dbba90608da4c (full-v7.3)
   drivers/net/wireless/ath/ath12k/{qmi.c,qmi.h,mhi.c}
   drivers/net/wireless/ath/ath12k/wifi7/{hw.c,mhi.c,pci.c}
 
+CNSS reference: d50b305f7da9e14715a25120a4ac7b1a4b8b97c3
+  OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8750
+  vendor/qcom/opensource/wlan/platform/cnss2/{main.c,bus.c,pci.c,qmi.c}
+The native loader tries the generic Qualcomm modem partition and the chip's
+CNSS directory before the Linux layout, and keeps the selected layout for
+the session. Revision 2 uses amss20.bin, phy_ucode20.elf (M3_INFO payload),
+aux_ucode20.elf and qdss_trace_config_v2.cfg; BDF names follow the QMI ID.
+
 Native BSD-3-Clause-Clear implementation using the kernel's MHI, QRTR, QMI,
 DMA and firmware services. WCN7850/WCN7860 revision 2 parameters follow the
 reference tables. Hardware-specific capabilities stay in matching data.
 
 WLFW startup currently negotiates PHY/host capabilities, registers indications,
-allocates requested host memory and reads target capabilities. It does not yet
-publish a radio. Transport reset must succeed before coherent memory is freed.
+allocates requested host memory, selects board-2/regdb using PCI/QMI and DT or
+SMBIOS identifiers, and transfers board data, M3, AUX and QDSS through FW_READY.
+PCI startup uses an ordered worker, BAR windows and shared/multiple MSI user
+assignments. It does not yet publish a radio. Transport reset must succeed
+before coherent memory is freed.
 Secure memory and MLO requests are rejected until their dependencies exist.
+
+PCI startup requires ath12k_start=1 before endpoint register accesses.
+Cold PCI power-up follows the CNSS MHI path: enable memory and bus mastering,
+disable ASPM, enable MSI, then prepare and start MHI. The cold path omits the
+legacy GCC/global-reset sequence; this still requires hardware validation.
+Pending MHI reset is bounded; SYS_ERR or a
+running execution environment uses MHI controller reset before new contexts.
+Failure diagnostics preserve raw register values and the first failing offset;
+BAR diagnostics require readable PCI configuration, memory decode and a link.

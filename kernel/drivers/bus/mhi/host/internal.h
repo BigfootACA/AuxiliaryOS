@@ -29,6 +29,7 @@
 #define BHI_IMGADDR 0x08
 #define BHI_IMGSIZE 0x10
 #define BHI_IMGTXDB 0x18
+#define BHI_INTVEC 0x20
 #define BHI_EXECENV 0x28
 #define BHI_STATUS 0x2c
 #define BHIE_TXVECADDR 0x2c

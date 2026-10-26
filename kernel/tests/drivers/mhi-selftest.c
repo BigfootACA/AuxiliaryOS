@@ -59,6 +59,7 @@ static int mhi_test_reset(mhi_controller*c){
 	memset(t->regs,0,sizeof(t->regs));
 	t->regs[BHIOFF/4]=0x100;
 	t->regs[BHIEOFF/4]=0x200;
+	t->regs[(0x100+BHI_INTVEC)/4]=UINT32_MAX;
 	t->regs[CHDBOFF/4]=0x400;
 	t->regs[ERDBOFF/4]=0x800;
 	return 0;
@@ -168,7 +169,7 @@ static int mhi_selftest(void){
 	if((r=mhi_test_reset(&t->cntrl))||(r=mhi_register_controller(&t->cntrl,&config)))goto out;
 	if((r=mhi_test_boot(t)))goto out;
 	h=t->cntrl.host;
-	if(h->num_segments!=3||h->sbl.len!=4||memcmp(h->sbl.buf,image,4)||
+	if(t->regs[(0x100+BHI_INTVEC)/4]||h->num_segments!=3||h->sbl.len!=4||memcmp(h->sbl.buf,image,4)||
 		h->segments[2].len!=2||memcmp(h->segments[2].buf,image+10,2)){r=EIO;goto out;}
 	for(unsigned i=0;i<3;i++){
 		bhi_vec_entry*v=h->vectors.buf;
@@ -204,7 +205,10 @@ static int mhi_selftest(void){
 	t->deny_reset=false;
 	if((r=mhi_power_down(&t->cntrl)))goto out;
 	if(t->cancelled!=1||dma_device_has_mappings(&t->dev)){r=EIO;goto out;}
+	t->cntrl.fw_data=image,t->cntrl.fw_size=sizeof(image);
 	if((r=mhi_prepare_for_power_up(&t->cntrl))||(r=mhi_async_power_up(&t->cntrl)))goto out;
+	if(h->num_segments!=3||memcmp(h->segments[2].buf,image+10,2)){r=EIO;goto out;}
+	t->cntrl.fw_data=NULL,t->cntrl.fw_size=0;
 	h->deadline=0;
 	if(mhi_process_events(&t->cntrl)!=ETIMEDOUT){r=EIO;goto out;}
 	if((r=mhi_power_down(&t->cntrl)))goto out;

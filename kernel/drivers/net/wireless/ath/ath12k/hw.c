@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include"hw.h"
+#include<kernel/soc/qcom/mdt-loader.h>
 
 static const mhi_channel_config ath12k_mhi_channels_wcn7850[]={
 	{.num=20,.name="IPCR",.num_elements=64,.event_ring=1,.dir=DMA_TO_DEVICE,.ee_mask=BIT(MHI_EE_AMSS)},
@@ -19,9 +20,13 @@ static const mhi_controller_config ath12k_mhi_config_wcn7850={
 
 static const struct ath12k_hw_params ath12k_hw_params[]={
 	{.name="wcn7850",.fw_dir="ath12k/WCN7850/hw2.0",.device_id=0x1107,
-	 .qmi_instance=1,.cnss_features=BIT(3)|BIT(4),.mhi_config=&ath12k_mhi_config_wcn7850},
+	 .cnss_dir=QCOM_FIRMWARE_PARTITION_DIR "/kiwi",
+	 .qmi_instance=1,.window_reg=0x310c,
+	 .cnss_features=BIT(3)|BIT(4),.mhi_config=&ath12k_mhi_config_wcn7850},
 	{.name="wcn7860",.fw_dir="ath12k/WCN7860/hw2.0",.device_id=0x110e,
-	 .qmi_instance=1,.cnss_features=BIT(4)|BIT(6),.download_aux_ucode=true,
+	 .cnss_dir=QCOM_FIRMWARE_PARTITION_DIR "/peach",
+	 .qmi_instance=1,.window_reg=0x3278,
+	 .cnss_features=BIT(4)|BIT(6),.download_aux_ucode=true,
 	 .mhi_config=&ath12k_mhi_config_wcn7850},
 };
 

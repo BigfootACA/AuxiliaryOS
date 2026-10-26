@@ -17,21 +17,26 @@ int mhi_free_firmware(mhi_controller*c){
 int mhi_fw_load_handler(mhi_controller*c){
 	mhi_host*h=c->host;
 	const firmware*fw=NULL;
+	const uint8_t*data=c->fw_data;
+	size_t size=c->fw_size;
 	bhi_vec_entry*vectors;
 	size_t sbl,segments;
 	int r;
-	if(!c->fw_image)return ENOENT;
-	if(c->firmware_directory)
-		r=request_firmware_in(&fw,c->firmware_directory,c->fw_image,c->cntrl_dev);
-	else r=request_firmware(&fw,c->fw_image,c->cntrl_dev);
-	if(r)return r;
-	if(!fw->size||!c->seg_len||c->sbl_size>UINT32_MAX){r=EINVAL;goto out;}
-	sbl=fw->size<c->sbl_size?fw->size:c->sbl_size;
-	if(!h->bhie&&sbl!=fw->size){r=EFBIG;goto out;}
+	if(!data){
+		if(!c->fw_image)return ENOENT;
+		if(c->firmware_directory)
+			r=request_firmware_in(&fw,c->firmware_directory,c->fw_image,c->cntrl_dev);
+		else r=request_firmware(&fw,c->fw_image,c->cntrl_dev);
+		if(r)return r;
+		data=fw->data,size=fw->size;
+	}
+	if(!size||!c->seg_len||c->sbl_size>UINT32_MAX){r=EINVAL;goto out;}
+	sbl=size<c->sbl_size?size:c->sbl_size;
+	if(!h->bhie&&sbl!=size){r=EFBIG;goto out;}
 	if((r=mhi_alloc_buf(c,&h->sbl,sbl)))goto out;
-	memcpy(h->sbl.buf,fw->data,sbl);
+	memcpy(h->sbl.buf,data,sbl);
 	if(h->bhie){
-		segments=(fw->size-1)/c->seg_len+1;
+		segments=(size-1)/c->seg_len+1;
 		if(segments>UINT32_MAX/sizeof(*vectors)){r=EFBIG;goto out;}
 		h->segments=calloc(segments,sizeof(*h->segments));
 		if(!h->segments){r=ENOMEM;goto out;}
@@ -40,10 +45,10 @@ int mhi_fw_load_handler(mhi_controller*c){
 		vectors=h->vectors.buf;
 		for(unsigned i=0;i<segments;i++){
 			size_t offset=(size_t)i*c->seg_len;
-			size_t length=fw->size-offset;
+			size_t length=size-offset;
 			if(length>c->seg_len)length=c->seg_len;
 			if((r=mhi_alloc_buf(c,&h->segments[i],length)))goto out;
-			memcpy(h->segments[i].buf,fw->data+offset,length);
+			memcpy(h->segments[i].buf,data+offset,length);
 			vectors[i].dma_addr=htole64(h->segments[i].dma);
 			vectors[i].size=htole64(length);
 		}
@@ -72,6 +77,7 @@ int mhi_async_power_up(mhi_controller*c){
 		(h->bhie&&((h->bhie&3)||h->bhie>c->reg_len-0x48)))return ERANGE;
 	if((r=mhi_read_reg(c,h->bhi+BHI_EXECENV,&ee)))return r;
 	if(ee!=MHI_EE_PBL&&ee!=MHI_EE_AMSS&&ee!=MHI_EE_WFW)return ENOTSUP;
+	if((r=mhi_write_reg(c,h->bhi+BHI_INTVEC,0)))return r;
 	h->started=true;
 	h->ee=ee;
 	h->deadline=timer_read_milliseconds()+c->timeout_ms;

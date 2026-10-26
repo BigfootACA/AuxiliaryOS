@@ -4,9 +4,10 @@
 #include<kernel/bus/mhi.h>
 
 struct ath12k_hw_params{
-	const char*name,*fw_dir;
+	const char*name,*fw_dir,*cnss_dir;
 	uint16_t device_id;
 	uint32_t qmi_instance;
+	uint32_t window_reg;
 	uint64_t cnss_features;
 	bool download_aux_ucode;
 	const mhi_controller_config*mhi_config;

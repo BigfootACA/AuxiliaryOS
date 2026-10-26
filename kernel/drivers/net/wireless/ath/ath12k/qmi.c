@@ -47,6 +47,9 @@ static void ath12k_qmi_indication(void*priv,unsigned id,const void*data,size_t l
 	}else if(id==0x37){
 		if(len!=sizeof(qmi_header)||!qmi->mem_requested)qmi->error=EPROTO;
 		else qmi->mem_ready=true;
+	}else if(id==0x38){
+		if(len!=sizeof(qmi_header))qmi->error=EPROTO;
+		else qmi->fw_ready=true;
 	}
 }
 
@@ -60,15 +63,27 @@ int ath12k_qmi_init(struct ath12k_qmi*qmi,device*dev,const struct ath12k_hw_para
 }
 
 int ath12k_qmi_deinit(struct ath12k_qmi*qmi,bool dma_stopped){
+	int r;
 	if(!qmi)return EINVAL;
+	if((qmi->m3.vaddr||qmi->aux.vaddr)&&!dma_stopped)return EBUSY;
 	for(unsigned i=0;i<ATH12K_QMI_MAX_MEM_SEG;i++)
 		if(qmi->mem[i].vaddr&&!dma_stopped)return EBUSY;
 	qmi_handle_release(qmi->handle);
 	qmi->handle=NULL;
+	release_firmware(qmi->bdf.fw),qmi->bdf=(struct ath12k_board_data){0};
+	release_firmware(qmi->regdb.fw),qmi->regdb=(struct ath12k_board_data){0};
+	release_firmware(qmi->trace.fw),qmi->trace=(struct ath12k_board_data){0};
+	struct ath12k_mem_chunk*images[]={&qmi->m3,&qmi->aux};
+	for(unsigned i=0;i<ARRAY_SIZE(images);i++){
+		struct ath12k_mem_chunk*m=images[i];
+		if(!m->vaddr)continue;
+		if((r=dma_free_coherent_checked(qmi->dev,m->size,m->vaddr,m->paddr)))return r;
+		*m=(struct ath12k_mem_chunk){0};
+	}
 	return ath_wlfw_mem_free(qmi->dev,qmi->mem,ATH12K_QMI_MAX_MEM_SEG,dma_stopped);
 }
 
-static int ath12k_qmi_send(struct ath12k_qmi*qmi,unsigned id,size_t len,const qmi_elem_info*ei,
+int ath12k_qmi_send(struct ath12k_qmi*qmi,unsigned id,size_t len,const qmi_elem_info*ei,
 	const void*req,const qmi_elem_info*resp_ei,void*resp){
 	return ath_wlfw_send(qmi->handle,&qmi->txn,id,len,ei,req,resp_ei,resp);
 }
@@ -92,7 +107,11 @@ int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now){
 	}
 	if((r=qmi_handle_poll(qmi->handle,now)))goto fail;
 	if(qmi->error){r=qmi->error;goto fail;}
-	if(qmi->state==ATH12K_QMI_CAP_READY)return 0;
+	if(qmi->state>=ATH12K_QMI_CAP_READY&&qmi->state<ATH12K_QMI_FAILED){
+		r=ath12k_qmi_boot_step(qmi,now);
+		if(!r||r==EAGAIN)return r;
+		goto fail;
+	}
 	if(qmi->state!=ATH12K_QMI_REQUEST_MEM&&qmi->state!=ATH12K_QMI_MEM_READY){
 		r=qmi_txn_result(&qmi->txn);
 		if(r==EAGAIN)return r;
@@ -136,7 +155,8 @@ int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now){
 			qmi->state=ATH12K_QMI_TARGET_CAP;
 			break;
 		case ATH12K_QMI_TARGET_CAP:
-			if(!qmi->target.chip_valid||!qmi->target.board_valid||!qmi->target.soc_valid){r=EBADMSG;break;}
+			if(!qmi->target.chip_valid||!qmi->target.soc_valid){r=EBADMSG;break;}
+			if(!qmi->target.board_valid)qmi->target.board=0xff;
 			qmi->state=ATH12K_QMI_CAP_READY;
 			return 0;
 		default:r=EPROTO;break;

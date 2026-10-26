@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
+#ifndef ATH12K_PCI_H
+#define ATH12K_PCI_H
+#include<kernel/task/workqueue.h>
+#include<kernel/task/sync.h>
+#include<kernel/net/qrtr-mhi.h>
+#include"qmi.h"
+#include"firmware.h"
+
+struct ath12k_pci{
+	pci_dev*pdev;
+	const struct ath12k_hw_params*hw;
+	void*bar;
+	size_t bar_size;
+	spinlock window_lock;
+	mhi_controller mhi;
+	mhi_event_config events[2];
+	mhi_controller_config config;
+	qrtr_mhi*qrtr;
+	struct ath12k_qmi qmi;
+	struct ath12k_fw firmware;
+	workqueue*queue;
+	delayed_work work;
+	unsigned vectors,handlers;
+	uint64_t retry,deadline;
+	uint16_t link_control;
+	const char*stage;
+	uint32_t error_offset,error_value;
+	int mmio_error;
+	bool stopping,started,qrtr_started,failed,aspm_saved;
+};
+
+extern int ath12k_pci_read32(struct ath12k_pci*ar,uint32_t off,uint32_t*value);
+extern int ath12k_pci_write32(struct ath12k_pci*ar,uint32_t off,uint32_t value);
+extern int ath12k_pci_msi_user(unsigned vectors,const char*name,unsigned*base,unsigned*count);
+extern int ath12k_pci_record_error(struct ath12k_pci*ar,uint32_t off,uint32_t value,int error);
+extern int ath12k_pci_start(struct ath12k_pci*ar);
+extern int ath12k_pci_mhi_reset(mhi_controller*c);
+
+struct ath12k_pci_snapshot{
+	uint32_t mhi[9],command,link,window;
+	uint16_t msi;
+	unsigned mapped;
+	int command_error,link_error,msi_error;
+};
+
+extern void ath12k_pci_snapshot(struct ath12k_pci*ar,struct ath12k_pci_snapshot*s);
+extern void ath12k_pci_diagnose(struct ath12k_pci*ar);
+#endif

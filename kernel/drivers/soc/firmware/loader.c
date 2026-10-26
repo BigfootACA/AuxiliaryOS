@@ -30,9 +30,15 @@
 static char firmware_custom_path[FILE_PATH_MAX];
 static completion firmware_root=completion_initiator("firmware-root");
 static completion firmware_storage=completion_initiator("firmware-storage");
+static bool root_available;
 
 void firmware_root_ready(void){
 	complete_all(&firmware_root);
+	__atomic_store_n(&root_available,true,__ATOMIC_RELEASE);
+}
+
+bool firmware_root_available(void){
+	return __atomic_load_n(&root_available,__ATOMIC_ACQUIRE);
 }
 
 bool firmware_root_available(void){
