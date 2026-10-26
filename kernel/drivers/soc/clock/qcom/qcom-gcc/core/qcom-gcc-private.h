@@ -52,6 +52,7 @@ typedef struct qcom_gcc_clock {
 	bool parked_valid;
 	bool parked;
 	bool dfs_enabled;
+	bool pll_configured;
 } qcom_gcc_clock;
 
 typedef struct qcom_gcc_domain {
@@ -60,6 +61,7 @@ typedef struct qcom_gcc_domain {
 	const qcom_gcc_gdsc_desc *desc;
 	regulator *supply;
 	bool supply_enabled;
+	bool configured;
 } qcom_gcc_domain;
 
 struct qcom_gcc_data {

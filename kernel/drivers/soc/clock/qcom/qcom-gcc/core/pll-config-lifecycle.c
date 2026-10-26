@@ -296,8 +296,6 @@ int qcom_gcc_validate(qcom_gcc_data*data){
 int qcom_gcc_initialize(qcom_gcc_data*data){
 	const qcom_gcc_profile*profile=data->profile;
 	int r;
-	for(unsigned index=0;index<profile->num_pll_configs;index++)
-		if((r=qcom_gcc_configure_pll(data,&profile->pll_configs[index]))!=0)return r;
 	for(unsigned index=0;index<profile->num_inits;index++){
 		const qcom_gcc_reg_init*init=&profile->inits[index];
 		if((r=qcom_gcc_update(data,init->bank,init->reg,init->mask,init->value))!=0)return r;

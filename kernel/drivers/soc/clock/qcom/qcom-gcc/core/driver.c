@@ -1,5 +1,17 @@
 #define TAG "qcom-gcc"
 #include"qcom-gcc-private.h"
+#include<kernel/core/cmdline.h>
+
+static uint32_t trace_probe;
+REGISTER_CMDLINE(qcom_gcc_trace_probe){
+	.key="qcom_gcc.trace_probe=",.type=cmd_cb_unsigned,
+	.target.uint32=&trace_probe,.val_len=sizeof(trace_probe),
+	.min.uint32=0,.max.uint32=1,
+};
+
+static void qcom_gcc_probe_trace(qcom_gcc_data*data,const char*stage,const char*name){
+	if(trace_probe)dev_info(data->dev,"probe %s: %s",stage,name?:data->profile->compatible);
+}
 
 static int qcom_gcc_probe(device*dev){
 	qcom_gcc_data*data;
@@ -17,6 +29,7 @@ static int qcom_gcc_probe(device*dev){
 	data->dev=dev;
 	data->profile=profile;
 	data->match_data = group;
+	qcom_gcc_probe_trace(data,"begin",NULL);
 	spinlock_init(&data->lock);
 	if(!profile->num_banks){
 		r=EINVAL;
@@ -87,6 +100,7 @@ static int qcom_gcc_probe(device*dev){
 		if (r)
 			goto fail;
 	}
+	qcom_gcc_probe_trace(data,"keepalive",NULL);
 	r = qcom_gcc_initialize(data);
 	if (r)
 		goto fail;
@@ -97,14 +111,17 @@ static int qcom_gcc_probe(device*dev){
 
 		if (!hw)
 			continue;
-		if(qcom_is_rcg(desc->type)&&(r=qcom_rcg_initialize(clock))!=0)
-			goto fail;
+		if(qcom_is_rcg(desc->type)){
+			qcom_gcc_probe_trace(data,"root",desc->name);
+			if((r=qcom_rcg_initialize(clock))!=0)goto fail;
+		}
 		if((desc->flags&QCOM_CLK_RATE_PARENT)&&desc->type!=QCOM_CLK_RCG2)
 			hw->flags|=CLK_SET_RATE_PARENT;
 		if((r=clk_hw_register(hw))!=0)goto fail;
 		data->registered_hws[data->registered_count++]=hw;
 	}
 	if(profile->num_clocks){
+		qcom_gcc_probe_trace(data,"clock provider",NULL);
 		if((r=clk_provider_register(&data->clock_provider))!=0)goto fail;
 		provider_registered=true;
 	}
@@ -151,6 +168,7 @@ static int qcom_gcc_probe(device*dev){
 			else if(data->parent_domain)parent=data->parent_domain->domain;
 			if(parent&&(r=power_domain_add_parent(&gdsc->domain,parent))!=0)
 				goto fail;
+			qcom_gcc_probe_trace(data,"domain",desc->name);
 			if((r=qcom_gdsc_initialize(gdsc))!=0)goto fail;
 		}
 		data->domain_provider=(power_domain_provider){

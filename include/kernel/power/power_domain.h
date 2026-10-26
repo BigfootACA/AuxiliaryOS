@@ -29,6 +29,8 @@ struct power_domain_ops{
 	int(*power_off)(power_domain*domain);
 	int(*set_performance_state)(power_domain*domain,uint32_t state);
 	int (*validate_performance_state)(power_domain *domain, uint32_t state);
+	/* Take a provider vote without cycling a firmware-enabled domain. */
+	int(*adopt)(power_domain*domain);
 };
 
 struct power_domain{

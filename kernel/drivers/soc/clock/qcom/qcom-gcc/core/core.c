@@ -575,13 +575,11 @@ int qcom_rcg_initialize(qcom_gcc_clock*clock){
 		return 0;
 	}
 	if(clock->dfs_enabled||!qcom_rcg_shared(clock))return 0;
-	if(desc->flags&QCOM_CLK_RCG_NO_INIT_PARK){
-		if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&clock->parked_cfg)))return r;
-		clock->parked_valid=true;
-		clock->parked=true;
-		return 0;
-	}
-	return qcom_rcg_park(clock);
+	/* A firmware consumer may still need this root before its driver probes. */
+	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&clock->parked_cfg)))return r;
+	clock->parked_valid=true;
+	clock->parked=false;
+	return 0;
 }
 
 int qcom_rcg_enable(clk_hw*hw){

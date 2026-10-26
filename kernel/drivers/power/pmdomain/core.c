@@ -395,7 +395,9 @@ static int domain_on_locked(power_domain *domain, power_domain **stack,
 		domain->parents_held++;
 	}
 	r = 0;
-	if (!domain->powered && domain->ops && domain->ops->power_on)
+	if (domain->powered && domain->ops && domain->ops->adopt)
+		r = domain->ops->adopt(domain);
+	else if (!domain->powered && domain->ops && domain->ops->power_on)
 		r = domain->ops->power_on(domain);
 	if (r)
 		goto rollback;

@@ -1,5 +1,9 @@
 #define TAG "qcom-gcc-pll-clock-ops"
 #include"qcom-gcc-private.h"
+#include<kernel/task/sync.h>
+
+static mutex pll_config_lock=mutex_initiator("qcom-pll-config");
+static int qcom_pll_configure_once(qcom_gcc_clock*clock);
 
 static int qcom_pll_is_enabled(clk_hw*hw){
 	qcom_gcc_clock*clock=qcom_clock(hw);
@@ -21,6 +25,7 @@ static int qcom_pll_enable(clk_hw*hw){
 	uint32_t lock_mask,mode,opmode,user,vote_bit;
 	int enabled,r;
 	if(unlikely(!clock||!clock->owner||(desc=clock->desc)==NULL||!(layout=qcom_pll_layout_for(desc->shift))))return EINVAL;
+	if((r=qcom_pll_configure_once(clock))!=0)return r;
 	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg,&mode))!=0)return r;
 	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+layout->user,&user))!=0)return r;
 	vote_bit=qcom_pll_user_vote_bit(desc);
@@ -98,6 +103,23 @@ done:
 	if(r)dev_warn(clock->owner->dev,"%s failed to disable PLL: %s",desc->name,strerror(r));
 }
 
+static int qcom_pll_configure_once(qcom_gcc_clock*clock){
+	const qcom_gcc_profile*profile=clock->owner->profile;
+	int r=0;
+	if(__atomic_load_n(&clock->pll_configured,__ATOMIC_ACQUIRE))return 0;
+	(void)mutex_lock_uninterruptible(&pll_config_lock);
+	if(clock->pll_configured)goto out;
+	for(unsigned i=0;profile&&i<profile->num_pll_configs;i++){
+		const qcom_gcc_pll_config*config=&profile->pll_configs[i];
+		if(config->bank!=clock->desc->bank||config->offset!=clock->desc->reg)continue;
+		if((r=qcom_gcc_configure_pll(clock->owner,config))!=0)goto out;
+	}
+	__atomic_store_n(&clock->pll_configured,true,__ATOMIC_RELEASE);
+out:
+	mutex_unlock(&pll_config_lock);
+	return r;
+}
+
 static int qcom_pll_prepare(clk_hw*hw){
 	qcom_gcc_clock*clock=qcom_clock(hw);
 	const qcom_gcc_clock_desc*desc;
@@ -121,6 +143,7 @@ static int qcom_pll_prepare(clk_hw*hw){
 		r = qcom_pll_is_enabled(hw);
 		return r == 1 ? 0 : (r ? r : EBUSY);
 	}
+	if((r=qcom_pll_configure_once(clock))!=0)return r;
 	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg,&mode))!=0)return r;
 	if(desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU||desc->shift==QCOM_PLL_TYPE_LUCID_OLE||desc->shift==QCOM_PLL_TYPE_LUCID_5LPE){
 		if(
@@ -251,6 +274,7 @@ static int qcom_pll_set_rate(clk_hw*hw,uint64_t wanted,uint64_t parent_rate){
 	if(clock->desc->flags&QCOM_CLK_PLL_FIXED)return ENOTSUP;
 	if(!(rounded=qcom_pll_calc(wanted,parent_rate,&l,&alpha)))return ERANGE;
 	if(rounded!=wanted)return ERANGE;
+	if((r=qcom_pll_configure_once(clock))!=0)return r;
 	if((enabled=qcom_pll_is_enabled(hw))!=0&&enabled!=1)return enabled;
 	if((r=qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg+layout->l,&old_l))!=0)return r;
 	if((r=qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg+layout->alpha,&old_alpha))!=0)return r;

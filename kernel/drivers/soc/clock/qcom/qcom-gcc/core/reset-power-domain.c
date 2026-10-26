@@ -302,6 +302,27 @@ static int qcom_gdsc_aon_reset(qcom_gcc_domain*gdsc){
 	return r;
 }
 
+static int qcom_gdsc_configure(qcom_gcc_domain*gdsc);
+
+static int qcom_gdsc_hold(qcom_gcc_domain*gdsc){
+	const qcom_gcc_gdsc_desc*desc=gdsc->desc;
+	uint32_t reg=desc->collapse_mask?desc->collapse_ctrl:desc->gdscr;
+	uint32_t mask=desc->collapse_mask?:QCOM_GDSC_SW_COLLAPSE;
+	uint32_t before;
+	bool supply_here=gdsc->supply&&!gdsc->supply_enabled;
+	int r,cleanup;
+	if((r=qcom_gcc_read(gdsc->owner,desc->bank,reg,&before))!=0)return r;
+	if((r=qcom_gdsc_logic(gdsc,true))!=0)return r;
+	if(desc->pwrsts!=QCOM_GDSC_PWRSTS_ON||(r=qcom_gdsc_resets(gdsc,false))==0)return 0;
+	cleanup=qcom_gcc_update(gdsc->owner,desc->bank,reg,mask,before);
+	if(supply_here){
+		int supply_error=qcom_gdsc_supply_disable(gdsc);
+		if(!cleanup)cleanup=supply_error;
+	}
+	if(cleanup)return cleanup;
+	return r;
+}
+
 static int qcom_gdsc_power_on(power_domain*domain){
 	qcom_gcc_domain*gdsc=domain?domain->private:NULL;
 	const qcom_gcc_gdsc_desc*desc;
@@ -311,19 +332,14 @@ static int qcom_gdsc_power_on(power_domain*domain){
 	int on,r;
 	if(unlikely(!gdsc||!gdsc->owner||(desc=gdsc->desc)==NULL))return EINVAL;
 	if(desc->dummy_on)return qcom_gdsc_supply_enable(gdsc);
+	on=qcom_gdsc_status(gdsc,true);
+	if(on<0)return -on;
+	if(on)return qcom_gdsc_hold(gdsc);
+	if(!gdsc->configured&&(r=qcom_gdsc_configure(gdsc))!=0)return r;
 	if(desc->pwrsts==QCOM_GDSC_PWRSTS_ON)return qcom_gdsc_resets(gdsc,false);
 	on=qcom_gdsc_status(gdsc,true);
 	if(on<0)return -on;
-	if(on){
-		if((desc->flags&QCOM_GDSC_VOTABLE)&&(r=qcom_gdsc_collapse(gdsc,false))!=0)return r;
-		if((desc->pwrsts&QCOM_GDSC_PWRSTS_OFF)&&(r=qcom_gdsc_memory(gdsc,true))!=0)return r;
-		if(
-			(desc->flags&QCOM_GDSC_RETAIN_FF)&&
-			(r=qcom_gcc_update(gdsc->owner,desc->bank,desc->gdscr,QCOM_GDSC_RETAIN_FF_ENABLE,QCOM_GDSC_RETAIN_FF_ENABLE))!=0
-		)return r;
-		if((desc->flags&QCOM_GDSC_HW_CTRL)&&(r=qcom_gdsc_hwctrl(gdsc,true))!=0)return r;
-		return qcom_gdsc_supply_enable(gdsc);
-	}
+	if(on)return qcom_gdsc_hold(gdsc);
 	if((r=qcom_gcc_read(gdsc->owner,desc->bank,desc->gdscr,&gdscr_before))!=0)return r;
 	if(desc->flags&QCOM_GDSC_SW_RESET){
 		if((r=qcom_gdsc_resets(gdsc,true))!=0)return r;
@@ -399,9 +415,10 @@ rollback:
 const power_domain_ops qcom_gdsc_ops={
 	.power_on=qcom_gdsc_power_on,
 	.power_off=qcom_gdsc_power_off,
+	.adopt=qcom_gdsc_power_on,
 };
 
-int qcom_gdsc_initialize(qcom_gcc_domain*gdsc){
+static int qcom_gdsc_configure(qcom_gcc_domain*gdsc){
 	const qcom_gcc_gdsc_desc*desc=gdsc->desc;
 	uint32_t collapse_mask,collapse_reg,collapse_value,gdscr_before;
 	uint32_t mask,value;
@@ -435,13 +452,11 @@ int qcom_gdsc_initialize(qcom_gcc_domain*gdsc){
 		retain_set=!!(desc->flags&QCOM_GDSC_RETAIN_FF);
 		if((desc->flags&QCOM_GDSC_HW_CTRL)&&(r=qcom_gdsc_hwctrl(gdsc,true))!=0)goto rollback;
 		hwctrl_set=!!(desc->flags&QCOM_GDSC_HW_CTRL);
-	}else if(desc->flags&QCOM_GDSC_ALWAYS_ON){
-		if((r=qcom_gdsc_power_on(&gdsc->domain))!=0)goto restore_config;
-		on=1;
 	}
 	if((on||(desc->pwrsts&QCOM_GDSC_PWRSTS_RET))&&(r=qcom_gdsc_memory(gdsc,true))!=0)goto rollback;
 	if(!on&&!(desc->pwrsts&QCOM_GDSC_PWRSTS_RET)&&(r=qcom_gdsc_memory(gdsc,false))!=0)goto rollback;
 	gdsc->domain.powered=on!=0;
+	gdsc->configured=true;
 	return 0;
 rollback:
 	if(hwctrl_set)(void)qcom_gcc_update(gdsc->owner,desc->bank,desc->gdscr,QCOM_GDSC_HW_CONTROL,gdscr_before);
@@ -452,4 +467,16 @@ restore_config:
 	cleanup=qcom_gcc_update(gdsc->owner,desc->bank,desc->gdscr,mask,gdscr_before);
 	if(cleanup)dev_warn(gdsc->owner->dev,"%s failed to restore GDSCR after initialization error",desc->name);
 	return r;
+}
+
+int qcom_gdsc_initialize(qcom_gcc_domain*gdsc){
+	int on,r;
+	if(unlikely(!gdsc||!gdsc->owner||!gdsc->desc))return EINVAL;
+	on=qcom_gdsc_status(gdsc,true);
+	if(on<0)return -on;
+	gdsc->domain.powered=on!=0;
+	if(!(gdsc->desc->flags&QCOM_GDSC_ALWAYS_ON))return 0;
+	if((r=qcom_gdsc_power_on(&gdsc->domain))!=0)return r;
+	gdsc->domain.powered=true;
+	return 0;
 }
