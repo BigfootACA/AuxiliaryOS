@@ -176,6 +176,16 @@ static int nvme_identify_controller(nvme_controller*c){
 	if(nvme_admin(c,&command,c->identify_buffer,NVME_PAGE_SIZE,&completion)!=0)return EIO;
 	dma_sync_single_for_cpu(c->dma_device,c->identify_dma,NVME_PAGE_SIZE,DMA_FROM_DEVICE);
 	identify=c->identify_buffer;
+	size_t length;
+	length=strnlen(identify->serial,sizeof(identify->serial));
+	while(length&&(identify->serial[length-1]==' '||!identify->serial[length-1]))length--;
+	memcpy(c->serial,identify->serial,length),c->serial[length]=0;
+	length=strnlen(identify->model,sizeof(identify->model));
+	while(length&&(identify->model[length-1]==' '||!identify->model[length-1]))length--;
+	memcpy(c->model,identify->model,length),c->model[length]=0;
+	length=strnlen(identify->firmware,sizeof(identify->firmware));
+	while(length&&(identify->firmware[length-1]==' '||!identify->firmware[length-1]))length--;
+	memcpy(c->firmware,identify->firmware,length),c->firmware[length]=0;
 	c->namespace_total=nvme_le32(identify->namespace_count);
 	c->max_transfer=NVME_BOUNCE_SIZE;
 	if(identify->mdts&&identify->mdts<16U){

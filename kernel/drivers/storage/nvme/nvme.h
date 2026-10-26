@@ -49,6 +49,7 @@ extern "C"{
 #define NVME_NVM_READ 0x02U
 #define NVME_IDENTIFY_CONTROLLER 0x01U
 #define NVME_IDENTIFY_NAMESPACE 0x00U
+#define NVME_IDENTIFY_NAMESPACE_DESCRIPTORS 0x03U
 #define NVME_PAGE_SIZE 4096U
 #define NVME_ADMIN_DEPTH 32U
 #define NVME_IO_DEPTH 64U
@@ -230,6 +231,9 @@ struct nvme_controller{
 	unsigned namespace_count;
 	uint32_t namespace_total;
 	uint32_t max_transfer;
+	char serial[21];
+	char model[41];
+	char firmware[9];
 	unsigned instance;
 	mutex controller_lock;
 	bool enabled;
@@ -239,6 +243,13 @@ struct nvme_controller{
 extern int nvme_controller_start(nvme_controller*controller);
 extern int nvme_controller_quiesce(nvme_controller*controller);
 extern int nvme_controller_stop(nvme_controller*controller);
+extern void nvme_namespace_identity(
+	blk_disk_identity*identity,const nvme_id_namespace*identify,
+	const void*descriptors,size_t length
+);
+extern int nvme_namespace_read_identity(nvme_namespace*n,const nvme_id_namespace*identify,
+	blk_disk_identity*identity
+);
 extern int nvme_io_transfer(nvme_namespace*namespace,bio*bio);
 extern int nvme_io_flush(nvme_namespace*namespace);
 extern const block_device_operations nvme_block_ops;
