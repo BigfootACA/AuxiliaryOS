@@ -286,7 +286,7 @@ static bool hw_rate_unchanged(clk_hw *hw, uint64_t rate, uint64_t parent_rate)
 
 static int hw_set_rate(clk_hw*hw,uint64_t rate){
 	int r;
-	uint64_t parent_rate;
+	uint64_t parent_rate,wanted=rate;
 	clk_hw*parent;
 	if(unlikely(!hw))return EINVAL;
 	parent=hw_parent(hw);
@@ -295,12 +295,14 @@ static int hw_set_rate(clk_hw*hw,uint64_t rate){
 		return 0;
 	if (clk_hw_boot_protected(hw))
 		return EBUSY;
+	if(hw->ops&&hw->ops->round_rate){
+		uint64_t target=parent_rate;
+		int64_t rounded=hw->ops->round_rate(hw,rate,&target);
+		if(rounded<0)return (int)-rounded;
+		rate=(uint64_t)rounded;
+		if(hw->flags&CLK_SET_RATE_PARENT)wanted=target;
+	}
 	if(hw->flags&CLK_SET_RATE_PARENT){
-		uint64_t wanted=rate;
-		if(hw->ops&&hw->ops->round_rate){
-			int64_t rounded=hw->ops->round_rate(hw,rate,&wanted);
-			if(rounded<0)return (int)-rounded;
-		}
 		if(parent&&(r=hw_set_rate(parent,wanted))!=0)return r;
 		parent_rate=hw_get_rate(parent);
 	}

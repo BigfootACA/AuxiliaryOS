@@ -49,7 +49,14 @@ static uint64_t clock_test_parent_rate(clk_hw*hw,uint64_t parent_rate){
 	return parent_rate;
 }
 
-static const clk_ops clock_test_rate_ops={.recalc_rate=clock_test_recalc_rate,.set_rate=clock_test_set_rate};
+static int64_t clock_test_round_rate(clk_hw*hw,uint64_t rate,uint64_t*parent_rate){
+	(void)hw;(void)parent_rate;
+	return (int64_t)((rate+999999U)/1000000U*1000000U);
+}
+
+static const clk_ops clock_test_rate_ops={
+	.recalc_rate=clock_test_recalc_rate,.set_rate=clock_test_set_rate,.round_rate=clock_test_round_rate,
+};
 static const clk_ops clock_test_parent_ops={.recalc_rate=clock_test_parent_rate};
 
 struct clock_test_late_parent {
@@ -183,6 +190,8 @@ static void clock_selftest(void){
 	check(clk_get_rate(&clock)==6000000);
 	check(clk_set_rate(&(clk){.hw=&passthrough},150000000)==0);
 	check(adjustable.rate==150000000&&clk_get_rate(&(clk){.hw=&passthrough})==150000000);
+	check(clk_set_rate(&(clk){.hw=&passthrough},150000001)==0);
+	check(adjustable.rate==151000000&&clk_get_rate(&(clk){.hw=&passthrough})==151000000);
 	parents[1]=&mux.hw;
 	check(clk_set_parent(&clock,&mux.hw)==ELOOP&&mux_reg==0);
 	child_parents[0]=&mux.hw;
