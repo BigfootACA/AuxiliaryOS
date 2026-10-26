@@ -97,9 +97,16 @@ struct scsi_host{
 	device*dev;
 	void*hostdata;
 	unsigned host_no;
+	unsigned local_no;
 	unsigned max_id;
 	unsigned max_lun;
 	unsigned max_sectors;
+	char disk_path[FILE_PATH_MAX];
+	char disk_controller[FILE_PATH_MAX];
+	char usb_serial[80];
+	char usb_vendor[32];
+	char usb_product[64];
+	uint8_t usb_revision;
 	blk_crypto_profile*crypto_profile;
 	unsigned device_count;
 	mutex lock;
@@ -136,6 +143,9 @@ struct scsi_device{
 extern scsi_host*scsi_host_alloc(const scsi_host_template*template,size_t private_size);
 extern void scsi_host_free(scsi_host*host);
 extern int scsi_add_host(scsi_host*host,device*dev);
+extern void scsi_host_set_usb_path(
+	scsi_host*host,const char*ports,unsigned config,unsigned interface
+);
 /* EBUSY means a published disk still has open or in-flight users. */
 extern int scsi_remove_host(scsi_host*host);
 /*
@@ -167,6 +177,9 @@ extern int scsi_execute_crypt(
 );
 extern int scsi_test_unit_ready(scsi_device*device);
 extern int scsi_inquiry(scsi_device*device,void*data,size_t length);
+extern int scsi_inquiry_vpd(
+	scsi_device*device,uint8_t page,void*data,size_t length,size_t*actual
+);
 extern int scsi_read_capacity(scsi_device*device,uint64_t*blocks,uint32_t*sector_size);
 extern int scsi_read_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,void*data);
 extern int scsi_write_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,const void*data);

@@ -14,8 +14,10 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/core/of.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/task.h>
@@ -276,6 +278,43 @@ static int usb_storage_get_max_lun(usb_storage*storage){
 	return 0;
 }
 
+static void usb_storage_ports(usb_device*device,char*out,size_t size,size_t*used){
+	char number[16];
+	size_t length;
+	if(!device||!out||!size||!used)return;
+	if(device->parent)usb_storage_ports(device->parent,out,size,used);
+	length=(size_t)snprintf(number,sizeof(number),"%u",device->port);
+	if(*used&&*used+1U<size)out[(*used)++]='.';
+	if(*used+length>=size)return;
+	memcpy(out+*used,number,length);
+	*used+=length,out[*used]=0;
+}
+
+static void usb_storage_identity(usb_interface*interface,scsi_host*host){
+	usb_device*device=interface?interface->udev:NULL;
+	usb_hcd*hcd=device&&device->bus?device->bus->hcd:NULL;
+	char ports[USB_NAME_SIZE]={0};
+	size_t used=0;
+	if(!device||!hcd||!host)return;
+	usb_storage_ports(device,ports,sizeof(ports),&used);
+	scsi_host_set_usb_path(host,ports,device->configuration_value,interface->number);
+	host->local_no=0;
+	switch(device->speed){
+		case USB_SPEED_LOW:
+		case USB_SPEED_FULL:host->usb_revision=1;break;
+		case USB_SPEED_HIGH:host->usb_revision=2;break;
+		case USB_SPEED_SUPER:
+		case USB_SPEED_SUPER_PLUS:host->usb_revision=3;break;
+		default:break;
+	}
+	(void)usb_string(device,device->descriptor.iManufacturer,
+		host->usb_vendor,sizeof(host->usb_vendor));
+	(void)usb_string(device,device->descriptor.iProduct,
+		host->usb_product,sizeof(host->usb_product));
+	(void)usb_string(device,device->descriptor.iSerialNumber,
+		host->usb_serial,sizeof(host->usb_serial));
+}
+
 static int usb_storage_probe(usb_interface*interface,const usb_device_id*id){
 	usb_storage*storage;
 	scsi_host*host;
@@ -291,6 +330,7 @@ static int usb_storage_probe(usb_interface*interface,const usb_device_id*id){
 	max_lun=MIN((unsigned)storage->max_lun+1U,SCSI_MAX_LUNS);
 	host->max_id=1,host->max_lun=max_lun,host->max_sectors=USB_STORAGE_MAX_SECTORS;
 	if((r=scsi_add_host(host,interface->udev->bus->hcd->dev))!=0)goto fail;
+	usb_storage_identity(interface,host);
 	usb_set_intfdata(interface,storage);
 	scan_result=scsi_scan_host(host);
 	if(scan_result)

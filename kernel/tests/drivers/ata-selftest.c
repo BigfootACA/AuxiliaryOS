@@ -35,8 +35,8 @@ int ahci_selftest(void){
 	ahci_port port={0};
 	ahci_hba*hba=NULL;
 	scsi_host host={0};
-	scsi_device device={.host=&host};
-	scsi_command command={.device=&device};
+	scsi_device*device=NULL;
+	scsi_command command={0};
 	unsigned passed=0,failed=0;
 	#define check(c,w) do{ \
 		if(c){ \
@@ -48,6 +48,11 @@ int ahci_selftest(void){
 		} \
 	}while(0)
 	log_info("=== AHCI self test start ===");
+	if(!(device=zalloc(sizeof(*device)))){
+		log_error("FAIL: allocate a synthetic SCSI disk");
+		return ENOMEM;
+	}
+	device->host=&host,command.device=device;
 	ahci_build_fis(fis,ATA_CMD_WRITE_DMA_EXT,0x112233445566ULL,0x1234,true);
 	check(
 		fis[0]==0x27&&fis[1]==0x80&&fis[2]==ATA_CMD_WRITE_DMA_EXT&&fis[4]==0x66&&fis[5]==0x55&&fis[6]==0x44&&fis[8]==0x33&&
@@ -81,11 +86,11 @@ int ahci_selftest(void){
 		command.direction=SCSI_DATA_FROM_DEVICE;
 		command.data=inquiry,command.data_len=sizeof(inquiry),command.resid=sizeof(inquiry);
 		check(ahci_scsi_queue(&command)==0&&command.resid==0&&inquiry[0]==SCSI_TYPE_DISK&&inquiry[4]==31,"serve the minimum five-byte SCSI INQUIRY");
-		memzero(&command,sizeof(command)),command.device=&device;
+		memzero(&command,sizeof(command)),command.device=device;
 		command.cdb[0]=SCSI_OP_READ_10,command.cdb_len=10;
 		command.direction=SCSI_DATA_FROM_DEVICE;
 		check(ahci_scsi_queue(&command)==0&&command.resid==0,"complete a zero-block SCSI read without issuing ATA I/O");
-		memzero(&command,sizeof(command)),command.device=&device;
+		memzero(&command,sizeof(command)),command.device=device;
 		command.cdb[0]=SCSI_OP_WRITE_10,command.cdb[1]=SCSI_RW_FUA;
 		command.cdb_len=10,command.cdb[8]=1;
 		command.direction=SCSI_DATA_TO_DEVICE;
@@ -94,6 +99,7 @@ int ahci_selftest(void){
 		check(ahci_scsi_queue(&command)==ENOTSUP,"reject FUA writes when the device cannot flush its cache");
 		free(hba);
 	}
+	free(device);
 	memzero(identify,sizeof(identify));
 	check(ahci_parse_identify(&port,identify)==EINVAL,"reject an empty IDENTIFY response");
 	log_info("=== AHCI self test done: %u passed, %u failed ===",passed,failed);

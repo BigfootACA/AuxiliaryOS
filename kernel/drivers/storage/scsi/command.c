@@ -59,6 +59,26 @@ int scsi_inquiry(scsi_device*d,void*data,size_t len){
 	return scsi_execute(d,cdb,sizeof(cdb),SCSI_DATA_FROM_DEVICE,data,len,NULL);
 }
 
+int scsi_inquiry_vpd(
+	scsi_device*d,uint8_t page,void*data,size_t len,size_t*actual
+){
+	uint8_t cdb[6]={SCSI_OP_INQUIRY,1,page,0,0,0},*buffer=data;
+	size_t transferred=0,reported;
+	int r;
+	if(unlikely(!data||len<4||len>UINT16_MAX||!actual))RET(EINVAL);
+	*actual=0;
+	cdb[3]=(uint8_t)(len>>8);
+	cdb[4]=(uint8_t)len;
+	r=scsi_execute_crypt_flags(d,cdb,sizeof(cdb),SCSI_DATA_FROM_DEVICE,
+		data,len,NULL,NULL,NULL,true,&transferred);
+	if(r)return r;
+	if(transferred<4U||buffer[1]!=page)return EPROTO;
+	reported=((size_t)buffer[2]<<8|buffer[3])+4U;
+	if(transferred<MIN(reported,len))return EPROTO;
+	*actual=MIN(reported,len);
+	return 0;
+}
+
 int scsi_read_capacity(scsi_device*d,uint64_t*blocks,uint32_t*sector_size){
 	uint8_t cdb10[10]={SCSI_OP_READ_CAPACITY_10},data10[8];
 	uint32_t last,size;

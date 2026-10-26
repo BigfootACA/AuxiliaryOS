@@ -11,6 +11,12 @@ extern scsi_device*scsi_device_lookup_locked(
 extern uint16_t scsi_get_be16(const void*value);
 extern uint32_t scsi_get_be32(const void*value);
 extern uint64_t scsi_get_be64(const void*value);
+extern int scsi_execute_crypt_flags(
+	scsi_device*device,const void*cdb,unsigned cdb_len,
+	scsi_data_direction direction,void*data,size_t data_len,uint8_t*sense,
+	const bio_crypt_ctx*crypt_ctx,blk_crypto_keyslot*crypt_keyslot,
+	bool short_ok,size_t*transferred
+);
 extern void scsi_put_be16(void*value,uint16_t data);
 extern void scsi_put_be32(void*value,uint32_t data);
 extern void scsi_put_be64(void*value,uint64_t data);

@@ -45,6 +45,7 @@ void scsi_host_free(scsi_host*h){
 
 int scsi_add_host(scsi_host*h,device*dev){
 	scsi_host*at;
+	unsigned local;
 	if(unlikely(!h||!h->template||!h->template->name||!h->template->queuecommand))RET(EINVAL);
 	if(unlikely(h->registered))RET(EEXIST);
 	if(unlikely(h->devices))RET(EBUSY);
@@ -59,7 +60,17 @@ int scsi_add_host(scsi_host*h,device*dev){
 		spinlock_unlock(&hosts_lock);
 		RET(EEXIST);
 	}
-	h->host_no=next_host++,h->dev=dev,h->online=true,h->registered=true;
+	for(local=0;;local++){
+		bool used=false;
+		for(at=hosts;at;at=at->next)
+			if(at->dev==dev&&at->local_no==local){
+				used=true;
+				break;
+			}
+		if(!used)break;
+	}
+	h->host_no=next_host++,h->local_no=local;
+	h->dev=dev,h->online=true,h->registered=true;
 	h->next=hosts,hosts=h;
 	spinlock_unlock(&hosts_lock);
 	return 0;
@@ -250,14 +261,15 @@ static void scsi_request_sense_locked(scsi_command*cmd){
 	cmd->sense_len=request.data_len-MIN(request.resid,request.data_len);
 }
 
-int scsi_execute_crypt(
+int scsi_execute_crypt_flags(
 	scsi_device*d,const void*cdb,unsigned cdb_len,scsi_data_direction dir,
 	void*data,size_t data_len,uint8_t*sense,const bio_crypt_ctx*crypt_ctx,
-	blk_crypto_keyslot*crypt_keyslot
+	blk_crypto_keyslot*crypt_keyslot,bool short_ok,size_t*transferred
 ){
 	scsi_command cmd={0};
 	bio_crypt_ctx last;
 	int r;
+	if(transferred)*transferred=0;
 	if(unlikely(!d||!d->host||!cdb||!cdb_len||cdb_len>SCSI_MAX_CDB_SIZE))RET(EINVAL);
 	if(unlikely(dir>SCSI_DATA_FROM_DEVICE||((data_len!=0)!=!!data)||(dir==SCSI_DATA_NONE&&data_len)))RET(EINVAL);
 	if(crypt_ctx){
@@ -287,9 +299,20 @@ int scsi_execute_crypt(
 		scsi_request_sense_locked(&cmd);
 	mutex_unlock(&d->host->lock);
 	if(!r)r=cmd.result;
-	if(!r&&cmd.resid)r=EIO;
+	if(!r&&cmd.resid&&!(short_ok&&dir==SCSI_DATA_FROM_DEVICE&&
+		((const uint8_t*)cdb)[0]==SCSI_OP_INQUIRY))r=EIO;
+	if(!r&&transferred)*transferred=data_len-MIN(cmd.resid,data_len);
 	if(sense)memcpy(sense,cmd.sense,sizeof(cmd.sense));
 	return r;
+}
+
+int scsi_execute_crypt(
+	scsi_device*d,const void*cdb,unsigned cdb_len,scsi_data_direction dir,
+	void*data,size_t data_len,uint8_t*sense,const bio_crypt_ctx*crypt_ctx,
+	blk_crypto_keyslot*crypt_keyslot
+){
+	return scsi_execute_crypt_flags(d,cdb,cdb_len,dir,data,data_len,sense,
+		crypt_ctx,crypt_keyslot,false,NULL);
 }
 
 int scsi_execute(
