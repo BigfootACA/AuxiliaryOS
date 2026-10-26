@@ -330,7 +330,8 @@ static int failure_tests(struct fetch_fixture *f)
 	check(f->reentry_busy && dpu->fetch,
 	      "provider reentry cannot release the fetch state while its transaction owns it");
 	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
-	if (!check(!r && pipe->mode_on && dpu_read(dpu, 0x34000) == 1 &&
+	if (!check(!r && pipe->mode_on && pipe->timing_engine_pending &&
+		   !dpu_read(dpu, 0x34000) &&
 		   remap_matches(f, 1) && qos_matches(f, 0) && f->force_seen &&
 		   dpu_read(dpu, clock) == UINT32_C(0xa5a5a5a4),
 		   "CRTC retry programs RT priorities and restores its temporary clock force"))

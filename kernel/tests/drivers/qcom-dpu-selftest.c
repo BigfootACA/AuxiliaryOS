@@ -315,7 +315,8 @@ static void dpu_piano_ctl_selftest(uint8_t *registers, int *passed, int *failed)
 	for (unsigned int i = 1; i <= 2; i++) {
 		good &= dpu_read(dpu, v->intf[i] + INTF_HSYNC_CTL) == ((576U << 16) | 16U);
 		good &= (dpu_read(dpu, v->intf[i] + INTF_CONFIG2) & compressed) == compressed;
-		good &= dpu_read(dpu, v->intf[i] + INTF_TIMING_ENGINE_EN) == 1;
+		good &= dpu->pipes[i - 1].timing_engine_pending &&
+			!dpu_read(dpu, v->intf[i] + INTF_TIMING_ENGINE_EN);
 	}
 	dpu_selftest_check(good, "piano interfaces run 576 cycle compressed lines", passed, failed);
 	dpu_crtc_ops.atomic_disable(&dpu->pipes[0].crtc);
@@ -408,8 +409,9 @@ static int qcom_dpu_command_selftest(void)
 	dpu_selftest_check(dpu_read(dpu, 0x1000 + CTL_TOP) == 0x30U,
 			   "select video mode on DSI interface 2", &passed,
 			   &failed);
-	dpu_selftest_check(dpu_read(dpu, 0x6b000 + INTF_TIMING_ENGINE_EN) == 1,
-			   "enable video timing engine", &passed, &failed);
+	dpu_selftest_check(pipe->timing_engine_pending &&
+			   !dpu_read(dpu, 0x6b000 + INTF_TIMING_ENGINE_EN),
+			   "defer video timing until the first scanout flush", &passed, &failed);
 	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_TEAR_CHECK_EN) == 0,
 			   "leave tear check disabled in video mode", &passed,
 			   &failed);
