@@ -150,6 +150,21 @@ const lv_font_t*aux_lv_font_mono_px(uint32_t base_px){
 	return aux_lv_font_px(base_px);
 }
 
+uint32_t aux_lv_font_px_of(const lv_font_t*font){
+	int32_t line;
+	if(!font)return 0;
+	for(unsigned index=0;index<AUX_LV_FONT_FACE_COUNT;index++)
+		if(aux_lv_faces[index].primary==font)return aux_lv_font_sizes[index];
+	for(unsigned index=0;index<AUX_LV_FONT_SIZED_MAX;index++)
+		if(aux_lv_sized[index].base&&aux_lv_sized[index].faces.primary==font)
+			return aux_lv_sized[index].base;
+	for(unsigned index=0;index<AUX_LV_FONT_MONO_MAX;index++)
+		if(aux_lv_mono[index].base&&aux_lv_mono[index].faces.primary==font)
+			return aux_lv_mono[index].base;
+	line=lv_font_get_line_height(font);
+	return line>0?(uint32_t)line:0;
+}
+
 static bool aux_lv_font_is_stock(const lv_font_t*font){
 	if(!font||font==LV_FONT_DEFAULT)return true;
 #if LV_FONT_UNSCII_16
@@ -224,6 +239,11 @@ const lv_font_t*aux_lv_font_px(uint32_t base_px){
 const lv_font_t*aux_lv_font_mono_px(uint32_t base_px){
 	(void)base_px;
 	return LV_FONT_DEFAULT;
+}
+
+uint32_t aux_lv_font_px_of(const lv_font_t*font){
+	int32_t line=font?lv_font_get_line_height(font):0;
+	return line>0?(uint32_t)line:0;
 }
 
 const lv_font_t*aux_lv_font_small(void){

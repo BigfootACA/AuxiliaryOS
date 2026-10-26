@@ -28,6 +28,8 @@ extern const lv_font_t*aux_lv_font_large(void);
 extern const lv_font_t*aux_lv_font_px(uint32_t base_px);
 /* The monospaced face at base_px, likewise; the UI face where it cannot be made. */
 extern const lv_font_t*aux_lv_font_mono_px(uint32_t base_px);
+/* The base pixel size a font was made for; its line height for other fonts. */
+extern uint32_t aux_lv_font_px_of(const lv_font_t*font);
 
 /* CLIP + width + text in font, the UI face when it is NULL. */
 extern void aux_lv_label_setup_ttf(
