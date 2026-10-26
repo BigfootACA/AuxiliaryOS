@@ -350,17 +350,12 @@ static const usb_function_endpoint cdc_acm_endpoints[]={
 	{.direction=USB_DIR_IN,.type=USB_ENDPOINT_XFER_BULK},
 };
 
-static const usb_os_descriptor cdc_acm_os_descriptor={
-	.compatible_id="usbser",
-};
-
 static const usb_function_driver cdc_acm_driver={
 	.name="cdc-acm",
 	.order=20,
 	.interface_count=2,
 	.endpoints=cdc_acm_endpoints,
 	.endpoint_count=ARRAY_SIZE(cdc_acm_endpoints),
-	.os=&cdc_acm_os_descriptor,
 	.bind=cdc_acm_bind,
 	.unbind=cdc_acm_unbind,
 	.describe=cdc_acm_describe,
