@@ -35,6 +35,7 @@ extern int pci_assign_resources(pci_host_bridge*host);
 extern void pci_program_bridges(pci_host_bridge*host);
 extern int pci_of_map_irq(pci_dev*dev);
 void pci_of_associate_function(pci_dev *dev);
+bool pci_of_skip_config_read(pci_bus *bus, uint8_t devfn);
 /* Called by unpublish with pci_lock held. */
 void pci_of_clear_function(pci_dev *dev);
 extern void pci_publish_device(pci_dev*dev);

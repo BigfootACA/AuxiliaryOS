@@ -585,9 +585,12 @@ static pci_bus*new_bus(
 static bool read_vendor(pci_bus*bus,uint8_t devfn,uint16_t*vendor){
 	struct pci_vendor_retry retry;
 	uint32_t value=0xffffffff;
-	int r = pci_bus_read_config(bus, devfn, PCI_VENDOR_ID, 4, &value);
+	int r;
 	bool rrs;
 
+	if (pci_of_skip_config_read(bus, devfn))
+		return false;
+	r = pci_bus_read_config(bus, devfn, PCI_VENDOR_ID, 4, &value);
 	pci_enum_record(bus, devfn, PCI_ENUM_VENDOR, r, value, 0);
 	if (r)
 		return false;

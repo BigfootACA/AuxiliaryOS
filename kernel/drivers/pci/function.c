@@ -286,7 +286,7 @@ static int function_pci_probe(pci_dev *pci, const struct pci_device_id *id)
 	struct function_driver_record *record;
 	pci_function_owner *owner, *other;
 	pci_host_bridge *host;
-	device *parent;
+	device *parent, *existing;
 	of_node node;
 	bool available;
 	int r;
@@ -305,8 +305,11 @@ static int function_pci_probe(pci_dev *pci, const struct pci_device_id *id)
 		return r;
 	if (!r && !available)
 		return ENODEV;
-	if (!r && device_find_by_node(of_node_get_fdt(&node), node.node))
-		return EEXIST;
+	if (!r) {
+		existing = device_find_owner_by_node(of_node_get_fdt(&node), node.node);
+		if (existing)
+			return EEXIST;
+	}
 	owner = zalloc(sizeof(*owner));
 	if (!owner)
 		return ENOMEM;

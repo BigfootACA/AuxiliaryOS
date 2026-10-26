@@ -234,3 +234,29 @@ int pci_of_map_irq(pci_dev*dev){
 		return line;
 	return -1;
 }
+
+/* A disabled bridge node is a powered-off port; reads to it may never complete. */
+bool pci_of_skip_config_read(pci_bus *bus, uint8_t devfn)
+{
+	pci_host_bridge *host;
+	pci_dev *bridge;
+	fdt tree;
+	bool available;
+	int parent, node;
+
+	if (!bus || !bus->domain || !(host = bus->domain->host) || !(tree = host->of_fdt))
+		return false;
+	parent = host->of_node;
+	if (bus->parent) {
+		bridge = bus->self;
+		if (!bridge || bridge->function_of_fdt != tree ||
+		    (bridge->function_of_state != PCI_FUNCTION_OF_AVAILABLE &&
+		     bridge->function_of_state != PCI_FUNCTION_OF_UNAVAILABLE))
+			return false;
+		parent = bridge->function_of_node;
+	}
+	if (parent < 0 || pci_of_find_function(tree, parent, devfn, &node, &available) || available)
+		return false;
+	return fdt_getprop(tree, node, "bus-range", NULL) &&
+	       !strcmp(fdt_getprop(tree, node, "device_type", NULL) ?: "", "pci");
+}

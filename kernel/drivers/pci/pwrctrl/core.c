@@ -488,6 +488,7 @@ static int create_control(pci_pwrctrl_group *group, struct pwrctrl_entry *entry)
 {
 	struct pwrctrl_driver_record *record, *chosen = NULL;
 	struct pwrctrl_control *control;
+	struct device *existing;
 	of_node requirement = {.fdt = &group->tree, .node = entry->target}, node = {0};
 	device *parent = NULL;
 	unsigned int depth = 0;
@@ -542,7 +543,8 @@ static int create_control(pci_pwrctrl_group *group, struct pwrctrl_entry *entry)
 			goto release;
 		}
 	/* Existing controls are borrowed only through their own registered provider. */
-	if (device_find_by_node(group->tree, node.node)) {
+	existing = device_find_owner_by_node(group->tree, node.node);
+	if (existing) {
 		r = EPROBE_DEFER;
 		goto release;
 	}
