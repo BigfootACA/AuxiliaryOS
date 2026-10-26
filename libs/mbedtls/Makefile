@@ -3,7 +3,10 @@
 mbedtls-upstream-includes := \
 	-I$(TOPDIR)/libs/mbedtls/upstream/include \
 	-I$(TOPDIR)/libs/mbedtls/upstream/library
+mbedtls-config-file := \
+	$(TOPDIR)/libs/mbedtls/config/include/mbedtls/mbedtls_config.h
 mbedtls-user-flags := \
+	-DMBEDTLS_CONFIG_FILE=<$(mbedtls-config-file)> \
 	-I$(TOPDIR)/libs/mbedtls/config/include \
 	$(mbedtls-upstream-includes)
 
@@ -89,3 +92,13 @@ target-flags-libs-mbedtls += \
 	-Wno-unused-parameter
 
 $(O)/libs/mbedtls/builtin.a: $(target-libs-mbedtls)
+
+mbedtls-config-selftest := $(O)/libs/mbedtls/tests/config-selftest.c.o
+$(mbedtls-config-selftest): $(TOPDIR)/libs/mbedtls/tests/config-selftest.c \
+	$(mbedtls-config-file)
+	@mkdir -p $(@D)
+	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
+	@FLAGS='$(mbedtls-user-flags)';CMD="$(HOSTCC) -std=c11 -Wall -Wextra -Werror $${FLAGS} -MMD -MF $@.d -c $< -o $@";$$CMD
+	@grep -Fq '$(mbedtls-config-file)' $@.d
+.PHONY: mbedtls-config-selftest
+mbedtls-config-selftest: $(mbedtls-config-selftest)
