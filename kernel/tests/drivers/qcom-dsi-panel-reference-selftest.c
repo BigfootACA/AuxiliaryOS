@@ -167,12 +167,18 @@ static int reference_selftest(void)
 			goto out;
 		r = dsi_downstream_resolve(d);
 		check(r == c->error, c->name);
-		check(c->error ? !d->downstream_panel_valid :
+		check(c->error || !c->active ? !d->downstream_panel_valid :
 		      d->downstream_panel_valid &&
 		      fdt_get_phandle(f->tree, d->downstream_panel.node) == c->selected,
 		      "publish only the selected valid panel reference");
 		if (c->error)
 			continue;
+		if (!c->active) {
+			check(!d->downstream_active && !d->downstream_intf_id &&
+			      !d->downstream_mode.clock_khz,
+			      "inactive panels publish neither an interface nor a mode");
+			continue;
+		}
 		check(d->downstream_active == c->active &&
 		      d->downstream_controller_index == 0 && d->downstream_intf_id == 1,
 		      "panel fallback preserves wrapper activation and controller selection");
