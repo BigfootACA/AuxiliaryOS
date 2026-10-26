@@ -4,6 +4,9 @@ winreg_root="$(cd "$(dirname "$0")/../../.." && pwd)"
 winreg_host_dir="$winreg_root/build-codex/winreg-host"
 mkdir -p "$winreg_host_dir"
 export TMPDIR="$winreg_host_dir"
+if [ -d "$winreg_root/build-codex/ref/yarp/hives_for_tests" ];then
+	export WINREG_LOG_SAMPLES="$winreg_root/build-codex/ref/yarp/hives_for_tests"
+fi
 cd "$winreg_root"
 flags=(-D_GNU_SOURCE -Ilibs/hivex/include -Ilibs/libbcdedit
 	-include user/gui/tests/winreg-host.h

@@ -125,6 +125,107 @@ static bool copy_file(const char*source,const char*destination){
 	return result;
 }
 
+static bool write_log(const char*path,uint32_t type,uint32_t sequence){
+	uint8_t data[1536]={0};
+	static const uint64_t hashes[]={
+		UINT64_C(0x3ea409fa8262e1e4),UINT64_C(0xe1790c780cd5505b),
+		UINT64_C(0xe9cfbca4be13eace),UINT64_C(0xf881f4e8622ca197),
+	};
+	uint32_t checksum=0;
+	memcpy(data,"regf",4);
+	put32(data,4,sequence),put32(data,8,sequence);
+	put32(data,20,1),put32(data,24,5),put32(data,28,type);
+	put32(data,32,1),put32(data,40,4096),put32(data,44,1);
+	for(size_t offset=0;offset<508;offset+=4){
+		uint32_t word;
+		memcpy(&word,data+offset,4),checksum^=word;
+	}
+	put32(data,508,checksum?checksum:1);
+	if(type==6){
+		uint8_t*entry=data+512;
+		if(sequence>=sizeof(hashes)/sizeof(hashes[0]))return false;
+		memcpy(entry,"HvLE",4),put32(entry,4,1024),put32(entry,12,sequence);
+		put32(entry,16,4096),put32(entry,20,1);
+		put32(entry,24,0x188885be),put32(entry,28,0x7dff7f80);
+		put32(entry,32,(uint32_t)hashes[sequence]);
+		put32(entry,36,(uint32_t)(hashes[sequence]>>32));
+		put32(entry,44,512),memset(entry+48,0x5a,512);
+	}else memcpy(data+512,"DIRT\1",5);
+	return write_file(path,data,sizeof(data));
+}
+
+static void test_log_sequences(void){
+	regedit_hive hive;
+	for(uint32_t type=1;type<=6;type++){
+		if(type>2&&type<6)continue;
+		check(make_hive(TEST_COPY)==0&&copy_file(TEST_COPY,TEST_BIG),
+			"prepare a synchronized hive for transaction log decisions");
+		check(write_log(TEST_COPY ".LOG1",type,0),"write an older transaction log");
+		check(regedit_open(&hive,TEST_COPY,false)==0&&hive.logs&&!hive.recovery,
+			"an older valid log leaves a synchronized hive writable");
+		regedit_close(&hive);
+		check(write_log(TEST_COPY ".LOG1",type,1),"write a checkpoint transaction log");
+		check(regedit_open(&hive,TEST_COPY,false)==0&&!hive.recovery,
+			"an already checkpointed valid log does not require replay");
+		regedit_close(&hive);
+		check(write_log(TEST_COPY ".LOG2",type,2),"write a newer transaction log");
+		check(regedit_open(&hive,TEST_COPY,false)==0&&hive.logs&&hive.recovery&&hive.dry_run,
+			"a newer log in LOG2 blocks writes even when LOG1 is stale");
+		check(regedit_mkdir(&hive,"MustNotExist")<0&&errno==EROFS&&
+			regedit_commit(&hive)==0&&!hive.dirty&&!hive.failed,
+			"pending replay permits reads and rejects mutations without committing");
+		regedit_close(&hive);
+		check(same_file(TEST_COPY,TEST_BIG),"pending log detection preserves the primary hive");
+		unlink(TEST_COPY ".LOG1"),unlink(TEST_COPY ".LOG2");
+	}
+	check(write_log(TEST_COPY ".LOG1",6,1)&&write_log(TEST_COPY ".LOG2",6,2),
+		"prepare consecutive modern log records");
+	size_t length;
+	uint8_t*data=read_file(TEST_COPY ".LOG2",&length);
+	FILE*file=fopen(TEST_COPY ".LOG1","ab");
+	check(data&&length==1536&&file&&fwrite(data+512,1,1024,file)==1024&&fclose(file)==0,
+		"append a newer record after a checkpointed record");
+	free(data),unlink(TEST_COPY ".LOG2");
+	check(regedit_open(&hive,TEST_COPY,false)==0&&hive.recovery,
+		"log entry sequences are checked beyond the log base block");
+	regedit_close(&hive);
+	check(write_log(TEST_COPY ".LOG1",6,2),"prepare a log with corrupt entry hashes");
+	file=fopen(TEST_COPY ".LOG1","r+b");
+	check(file&&fseek(file,560,SEEK_SET)==0&&fputc(0,file)!=EOF&&fclose(file)==0,
+		"corrupt a byte in a modern log dirty page");
+	check(regedit_open(&hive,TEST_COPY,false)==0&&hive.logs&&!hive.recovery,
+		"invalid log entry hashes do not override a synchronized primary hive");
+	regedit_close(&hive),unlink(TEST_COPY ".LOG1"),unlink(TEST_COPY),unlink(TEST_BIG);
+}
+
+static void test_path_preflight(void){
+	regedit_hive hive;
+	check(make_hive(TEST_COPY)==0&&copy_file(TEST_COPY,TEST_BIG)&&
+		regedit_open(&hive,TEST_COPY,false)==0,"prepare a path preflight hive");
+	errno=0;
+	check(regedit_mkdir(&hive,"First\\Second\\caf\xc3\xa9")<0&&errno==ENOTSUP&&
+		!hive.dirty&&!hive.failed&&!regedit_node(&hive,"First",false),
+		"a non-ASCII suffix is rejected before any ASCII prefix is created");
+	check(regedit_set_text(&hive,"First\\Second\\\xe0","Name",hive_t_REG_SZ,"value")<0&&
+		!hive.dirty&&!hive.failed&&!regedit_node(&hive,"First",false),
+		"a malformed UTF-8 suffix leaves all prefixes and session flags unchanged");
+	check(regedit_commit(&hive)==0&&same_file(TEST_COPY,TEST_BIG),
+		"committing rejected paths preserves the file bytes");
+	check(regedit_mkdir(&hive,"Existing")==0&&regedit_commit(&hive)==0,
+		"prepare an existing ASCII prefix");
+	check(regedit_mkdir(&hive,"Existing\\Missing\\caf\xc3\xa9")<0&&
+		!hive.dirty&&!hive.failed&&!regedit_node(&hive,"Existing\\Missing",false),
+		"a rejected suffix preserves an existing prefix without creating children");
+	check(regedit_mkdir(&hive,"Existing\\Valid")==0&&regedit_commit(&hive)==0,
+		"a valid edit still commits after a rejected path");
+	hive_node_h node=regedit_node(&hive,"cafe",true);
+	struct ntreg_nk_record*nk=(struct ntreg_nk_record*)((char*)hive.hive->addr+node);
+	nk->name[3]=(char)0xe9;
+	check(regedit_mkdir(&hive,"caf\xc3\xa9\\Ascii")==0,
+		"an existing non-ASCII ancestor still accepts a new ASCII child");
+	regedit_close(&hive),unlink(TEST_COPY),unlink(TEST_BIG);
+}
+
 static void test_dirty_recovery(void){
 	regedit_hive hive;
 	size_t length,after_length;
@@ -644,6 +745,37 @@ static void test_review_regressions(void){
 	}
 }
 
+static void test_real_logs(void){
+	const char*root=getenv("WINREG_LOG_SAMPLES");
+	static const char*const directories[]={"OldDirtyHive","NewDirtyHive1"};
+	static const char*const names[]={"OldDirtyHive","NewDirtyHive"};
+	static const char*const recovered[]={"RecoveredHive_Windows7","RecoveredHive_Windows10"};
+	if(!root)return;
+	for(unsigned index=0;index<2;index++){
+		char source[1024];
+		regedit_hive hive;
+		for(unsigned log=1;log<=2;log++){
+			char destination[1024];
+			snprintf(source,sizeof(source),"%s/%s/%s.LOG%u",
+				root,directories[index],names[index],log);
+			snprintf(destination,sizeof(destination),"%s.LOG%u",TEST_COPY,log);
+			check(copy_file(source,destination),"copy a real Windows transaction log");
+		}
+		for(unsigned clean=0;clean<2;clean++){
+			snprintf(source,sizeof(source),"%s/%s/%s",root,directories[index],
+				clean?recovered[index]:names[index]);
+			check(copy_file(source,TEST_COPY)&&regedit_open(&hive,TEST_COPY,false)==0,
+				"open a real Windows hive beside its transaction logs");
+			check(hive.logs&&hive.recovery==!clean&&hive.dry_run==!clean,
+				"Windows dirty and recovered fixtures select the expected recovery state");
+			check(regedit_commit(&hive)==0,"an untouched Windows hive needs no commit");
+			regedit_close(&hive);
+			check(same_file(source,TEST_COPY),"real log inspection preserves the Windows hive bytes");
+		}
+		unlink(TEST_COPY ".LOG1"),unlink(TEST_COPY ".LOG2"),unlink(TEST_COPY);
+	}
+}
+
 static void test_real_system(void){
 	const char*sample=TEST_DIRECTORY "/windows.SYSTEM";
 	regedit_hive hive;
@@ -729,6 +861,8 @@ static void test_paths_and_failed_import(void){
 int main(void){
 	check(make_hive(TEST_HIVE)==0,"generate an empty registry hive");
 	test_dirty_recovery();
+	test_log_sequences();
+	test_path_preflight();
 	test_symbolic_link_commit();
 	test_big_data_dump();
 	test_wide_tree();
@@ -742,6 +876,7 @@ int main(void){
 	test_review_regressions();
 	test_paths_and_failed_import();
 	test_real_system();
+	test_real_logs();
 	unlink(TEST_HIVE),unlink(TEST_COPY),unlink(TEST_EXPORT),unlink(TEST_DUMP);
 	printf("regedit selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;

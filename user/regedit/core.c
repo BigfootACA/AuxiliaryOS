@@ -203,31 +203,111 @@ static char*path_normalize(const char*path){
 	return result;
 }
 
+static uint32_t header_u32(const uint8_t*data,size_t offset){
+	return (uint32_t)data[offset]|((uint32_t)data[offset+1]<<8)|
+		((uint32_t)data[offset+2]<<16)|((uint32_t)data[offset+3]<<24);
+}
+
+static bool sequence_after(uint32_t first,uint32_t second){
+	uint32_t distance=first-second;
+	return distance&&distance<UINT32_C(0x80000000);
+}
+
+static void log_hash_word(uint32_t*low,uint32_t*high,uint32_t word){
+	*low+=word,*high^=*low;
+	*low=(*low<<20|*low>>12)+*high;
+	*high=(*high<<9|*high>>23)^*low;
+	*low=(*low<<27|*low>>5)+*high;
+	*high=*high<<19|*high>>13;
+}
+
+static bool log_hash(FILE*file,const uint8_t*data,size_t length,const uint8_t*expected){
+	uint32_t low=UINT32_C(0x7a4e55c5),high=UINT32_C(0x82ef4d88);
+	uint8_t buffer[512];
+	while(length){
+		size_t chunk=length<sizeof(buffer)?length:sizeof(buffer);
+		if(file){
+			if(fread(buffer,1,chunk,file)!=chunk)return false;
+			data=buffer;
+		}
+		for(size_t offset=0;offset<chunk;offset+=4)
+			log_hash_word(&low,&high,header_u32(data,offset));
+		length-=chunk;
+		if(!file)data+=chunk;
+	}
+	log_hash_word(&low,&high,0x80),log_hash_word(&low,&high,0);
+	return low==header_u32(expected,0)&&high==header_u32(expected,4);
+}
+
+static int log_needs_replay(const char*path,uint32_t sequence,bool*present){
+	uint8_t base[512],entry[40];
+	uint32_t checksum=0,type,start;
+	struct stat status;
+	FILE*file=fopen(path,"rb");
+	int result=0;
+	if(!file)return errno==ENOENT?0:-1;
+	if(fstat(fileno(file),&status)<0){fclose(file);return -1;}
+	if(status.st_size>0)*present=true;
+	if(fread(base,1,sizeof(base),file)!=sizeof(base))goto done;
+	if(memcmp(base,"regf",4))goto done;
+	for(size_t offset=0;offset<508;offset+=4)checksum^=header_u32(base,offset);
+	if(checksum==UINT32_MAX)checksum--;
+	else if(!checksum)checksum=1;
+	start=header_u32(base,4),type=header_u32(base,28);
+	if(checksum!=header_u32(base,508)||start!=header_u32(base,8)||
+		header_u32(base,20)!=1||header_u32(base,32)!=1)goto done;
+	if(type==1||type==2){
+		if(status.st_size>=1536&&fread(entry,1,4,file)==4&&
+			!memcmp(entry,"DIRT",4)&&sequence_after(start,sequence))result=1;
+	}else if(type==6){
+		off_t offset=512;
+		while(status.st_size-offset>=40&&fread(entry,1,40,file)==40){
+			uint32_t size=header_u32(entry,4),pages=header_u32(entry,20);
+			if(memcmp(entry,"HvLE",4)||size<512||size%512||
+				size>status.st_size-offset||header_u32(entry,12)!=start||
+				!header_u32(entry,16)||header_u32(entry,16)%4096||
+				!pages||pages>(size-40)/8||
+				!log_hash(NULL,entry,32,entry+32)||
+				!log_hash(file,NULL,size-40,entry+24))break;
+			/* Newer log records require recovery before we may edit. */
+			if(sequence_after(start,sequence)){result=1;break;}
+			offset+=size,start++;
+			if(fseek(file,offset,SEEK_SET)<0){result=-1;break;}
+		}
+	}
+done:
+	if(ferror(file))result=-1;
+	fclose(file);
+	return result;
+}
+
 int regedit_open(regedit_hive*hive,const char*path,bool dry_run){
 	FILE*header;
+	uint8_t base[36];
 	uint32_t sequence1,sequence2,file_type,format;
-	struct stat status;
 	char*log;
 	if(!hive||!path||!path[0])return -(errno=EINVAL);
 	memset(hive,0,sizeof(*hive));
 	if(!(hive->path=strdup(path)))return -1;
 	hive->dry_run=dry_run;
 	if(!(header=fopen(path,"rb")))goto fail;
-	if(fseek(header,4,SEEK_SET)<0||fread(&sequence1,4,1,header)!=1||
-		fread(&sequence2,4,1,header)!=1||fseek(header,0x1c,SEEK_SET)<0||
-		fread(&file_type,4,1,header)!=1||fread(&format,4,1,header)!=1){
+	if(fread(base,1,sizeof(base),header)!=sizeof(base)){
 		fclose(header);goto fail;
 	}
 	fclose(header);
-	if(sequence1!=sequence2||file_type!=0||format!=1)hive->dry_run=true;
+	sequence1=header_u32(base,4),sequence2=header_u32(base,8);
+	file_type=header_u32(base,28),format=header_u32(base,32);
 	hive->recovery=sequence1!=sequence2||file_type!=0||format!=1;
-	if((log=malloc(strlen(path)+6))){
-		for(unsigned index=1;index<=2;index++){
-			sprintf(log,"%s.LOG%u",path,index);
-			if(stat(log,&status)==0&&status.st_size>0)hive->logs=true;
-		}
-		free(log);
+	if(!(log=malloc(strlen(path)+6)))goto fail;
+	for(unsigned index=1;index<=2;index++){
+		int replay;
+		sprintf(log,"%s.LOG%u",path,index);
+		replay=log_needs_replay(log,sequence2,&hive->logs);
+		if(replay<0){free(log);goto fail;}
+		if(replay)hive->recovery=true;
 	}
+	free(log);
+	if(hive->recovery)hive->dry_run=true;
 	if(!(hive->hive=hivex_open(path,HIVEX_OPEN_WRITE))){
 		goto fail;
 	}
@@ -320,7 +400,7 @@ hive_node_h regedit_node(regedit_hive*hive,const char*path,bool create){
 		if(!child&&errno){free(normalized);return 0;}
 		if(!child)errno=ENOENT;
 		if(!child&&create){
-			if(!utf8_valid(component)||!ascii_valid(component)){
+			if(!ascii_valid(component)||!ascii_valid(next)){
 				free(normalized);errno=ENOTSUP;return 0;
 			}
 			child=hivex_node_add_child(hive->hive,node,component);
