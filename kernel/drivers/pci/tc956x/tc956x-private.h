@@ -68,6 +68,7 @@ struct tc956x_function {
 	struct tc956x_msigen msigen;
 	uint8_t *sfr_base;
 	pci_function_child *gpio_child;
+	pci_function_child *mac_child;
 	uint64_t old_dma_mask, old_coherent_mask;
 	unsigned int users;
 	unsigned int child_users;

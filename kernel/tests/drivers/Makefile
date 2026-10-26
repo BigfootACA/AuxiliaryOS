@@ -119,6 +119,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/stmmac-xgmac-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xpcs-regmap-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dma-coherent-free-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-hw-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-mac-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/phy-match-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dio36600-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/nxp-eusb2-repeater-selftest.c.o

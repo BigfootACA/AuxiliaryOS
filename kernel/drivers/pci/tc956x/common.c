@@ -460,19 +460,24 @@ static int tc956x_acquire(struct tc956x_function *function)
 		return r;
 	if (!function->resources.mac_id) {
 		r = tc956x_gpio_node(dev, &node);
-		if (r == ENOENT)
-			return 0;
-		if (r)
+		if (r && r != ENOENT)
 			return r;
-		data = (struct tc956x_gpio_data) {
-			.map = function->resources.sfr,
-			.tree = of_node_get_fdt(&dev->of),
-			.node = node,
-		};
-
-		return pci_function_child_publish(function->owner, &tc956x_gpio_driver,
-						  &data, sizeof(data), &function->gpio_child);
+		if (!r) {
+			data = (struct tc956x_gpio_data) {
+				.map = function->resources.sfr,
+				.tree = of_node_get_fdt(&dev->of),
+				.node = node,
+			};
+			r = pci_function_child_publish(function->owner, &tc956x_gpio_driver,
+						       &data, sizeof(data), &function->gpio_child);
+			if (r)
+				return r;
+		}
 	}
+	if (of_read_bool(&dev->of, "phy-mode") ||
+	    of_read_bool(&dev->of, "phy-connection-type"))
+		return pci_function_child_publish(function->owner, &tc956x_mac_driver,
+						  NULL, 0, &function->mac_child);
 	return 0;
 }
 

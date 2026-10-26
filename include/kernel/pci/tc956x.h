@@ -84,6 +84,7 @@ enum tc956x_common_clock_id {
 
 extern const pci_function_driver tc956x_function_driver;
 extern const pci_function_child_driver tc956x_gpio_driver;
+extern const pci_function_child_driver tc956x_mac_driver;
 
 /* External users retain a device_snapshot through lookup and resource use. */
 int tc956x_function_get_ready(device *dev, tc956x_function **out);
