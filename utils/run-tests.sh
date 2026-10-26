@@ -527,6 +527,11 @@ expect_in "dlopen" "$LOGDIR/dlopen.log" \
 	'dlopen selftest: [1-9][0-9]* passed, 0 failed' \
 	"runtime dynamic loading, TLS rejection and thread safety pass"
 
+run_case "gui-lvgl" 1 yes "loglevel=6 rdinit=/bin/gui-lvgl-selftest poweroff_after_test"
+expect_in "gui-lvgl" "$LOGDIR/gui-lvgl.log" \
+	'gui-lvgl-selftest passed' \
+	'LVGL window input and accessibility checks pass'
+
 run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_after_test" gpu
 expect_in "settings" "$LOGDIR/settings.log" \
 	'settings selftest: all checks passed' \
