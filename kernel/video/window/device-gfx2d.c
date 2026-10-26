@@ -94,18 +94,16 @@ int window_method_gfx2d_submit(window_request*request){
 	gfx2d_queue*acquire=NULL,*queue;
 	gfx2d_op*ops;
 	const void*blob;
+	shmem_kmapping*mapping=NULL;
 	size_t length,count,packet;
 	uint32_t id=0,version=1;
 	uint64_t release;
 	int64_t seq=0;
 	int r;
-	CHKRET(window_arg_require(window_arg_blob(request,"ops",&blob,&length)));
 	r=window_arg_u32(request,"version",&version);
 	if(r&&r!=ENOENT)return r;
 	if(version!=1&&version!=GFX2D_ABI_VERSION)return ENOTSUP;
 	packet=version==1?GFX2D_V1_SIZE:sizeof(struct gfx2d_cmd);
-	if(!length||length%packet||length/packet>GFX2D_MAX_OPS)return EINVAL;
-	count=length/packet;
 	r=window_arg_u32(request,"acquire_client",&id);
 	if(r&&r!=ENOENT)return r;
 	r=window_arg_int(request,"acquire",&seq);
@@ -117,9 +115,28 @@ int window_method_gfx2d_submit(window_request*request){
 		acquire=__atomic_load_n(&owner->gfx_queue,__ATOMIC_ACQUIRE);
 		if(!acquire){window_client_put(owner);return EINVAL;}
 	}
+	r=window_arg_blob(request,"ops",&blob,&length);
+	if(!r&&ipcbus_view_get(request->args,"ops_shm").at){r=EINVAL;goto out;}
+	if(r==ENOENT){
+		ipcbus_kshm shared;
+		void*data;
+		r=ipcbus_kcall_shm(request->call,ipcbus_view_get(request->args,"ops_shm"),&shared);
+		if(!r){
+			length=shared.size;
+			if(!shared.size||shared.size>GFX2D_MAX_OPS*packet)r=EINVAL;
+			else r=shmem_kmap(shared.file,shared.offset,length,false,&mapping,&data);
+			file_unref(shared.file);
+		}
+		if(!r)blob=data;
+	}
+	if(r){r=window_arg_require(r);goto out;}
+	if(!length||length%packet||length/packet>GFX2D_MAX_OPS){r=EINVAL;goto out;}
+	count=length/packet;
 	if(!(ops=calloc(count,sizeof(*ops)))){r=ENOMEM;goto out;}
+	for(size_t i=0;i<count;i++)memcpy(&ops[i].cmd,(const uint8_t*)blob+i*packet,packet);
+	window_arg_shm_release(mapping);
+	mapping=NULL;
 	for(size_t i=0;i<count;i++){
-		memcpy(&ops[i].cmd,(const uint8_t*)blob+i*packet,packet);
 		if(version==1&&ops[i].cmd.op>GFX2D_CONVERT){r=ENOTSUP;goto free_ops;}
 		ops[i].dst=window_gfx_bo_find(client,ops[i].cmd.dst);
 		ops[i].src=window_gfx_bo_find(client,ops[i].cmd.src);
@@ -138,6 +155,7 @@ int window_method_gfx2d_submit(window_request*request){
 free_ops:
 	free(ops);
 out:
+	window_arg_shm_release(mapping);
 	if(owner)window_client_put(owner);
 	return r;
 }

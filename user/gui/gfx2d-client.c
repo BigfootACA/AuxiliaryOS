@@ -4,6 +4,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<sys/mman.h>
 
 static void gfx2d_arg(ipcbus_writer*w,const char*key,int64_t value){
 	ipcbus_write_key(w,key);
@@ -127,24 +128,45 @@ int gui_gfx2d_submit(gui_window_client*client,const gui_gfx2d_list*list,
 	gui_window_answer answer={0};
 	int64_t seq;
 	bool valid;
+	int fd=-1,result,saved;
+	size_t size;
 	if(!client||!list||!list->ops||!list->count||list->count>GFX2D_MAX_OPS||!release||
 		(!acquire&&point)||(acquire&&(!acquire->id||strcmp(client->path,acquire->path)))){
 		errno=EINVAL;return -1;
 	}
 	if(gfx2d_begin(client,&w)<0)return -1;
-	ipcbus_write_key(&w,"ops");
-	ipcbus_write_blob(&w,list->ops,list->count*sizeof(*list->ops));
+	size=list->count*sizeof(*list->ops);
+	if(size>65536U){
+		void*data;
+		if((fd=ipcbus_shm_create("gfx2d-commands",size,&data))<0)goto fail;
+		memcpy(data,list->ops,size);
+		if(munmap(data,size)<0)goto fail;
+		ipcbus_write_key(&w,"ops_shm");
+		ipcbus_write_shm(&w,fd,0,size,false);
+	}else{
+		ipcbus_write_key(&w,"ops");
+		ipcbus_write_blob(&w,list->ops,size);
+	}
 	gfx2d_arg(&w,"version",GFX2D_ABI_VERSION);
 	if(acquire){
 		gfx2d_arg(&w,"acquire_client",acquire->id);
 		gfx2d_arg(&w,"acquire",(int64_t)point);
 	}
-	if(gfx2d_call(client,"Submit",&w,&answer)<0)return -1;
+	result=gfx2d_call(client,"Submit",&w,&answer);
+	saved=errno;
+	if(fd>=0)(void)close(fd);
+	if(result<0){errno=saved;return -1;}
 	valid=ipcbus_view_int(ipcbus_view_get(answer.value,"seq"),&seq);
 	gui_window_answer_release(client,&answer);
 	if(!valid){errno=EPROTO;return -1;}
 	*release=(uint64_t)seq;
 	return 0;
+fail:
+	saved=errno;
+	if(fd>=0)(void)close(fd);
+	ipcbus_writer_fini(&w);
+	errno=saved;
+	return -1;
 }
 
 int gui_gfx2d_wait_stats(gui_window_client*client,uint64_t seq,int timeout,

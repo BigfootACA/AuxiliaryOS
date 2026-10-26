@@ -17,12 +17,13 @@ int gfx2d_validate(const gfx2d_op*op){
 	if(c->op>=GFX2D_ROUND_RECT)return gfx2d_paint_validate(op);
 	if(op->dst->format==FORMAT_A8||(op->src&&op->src->format==FORMAT_A8))return ENOTSUP;
 	if(c->op==GFX2D_SCALE)flags=GFX2D_BILINEAR;
+	if(c->op==GFX2D_BLEND)flags=GFX2D_SRC_OPAQUE|GFX2D_DST_OPAQUE|GFX2D_ZERO_PASSTHROUGH;
 	if(c->op==GFX2D_ROTATE)flags=GFX2D_FLIP_H|GFX2D_FLIP_V;
 	if(c->flags&~flags)return EINVAL;
 	if(c->op==GFX2D_BLEND&&c->alpha>255)return EINVAL;
 	if(c->op==GFX2D_FILL)return op->src?EINVAL:0;
 	if(!gfx_bo_rect_valid(op->src,&c->from))return EINVAL;
-	if(c->op!=GFX2D_CONVERT&&op->src->format!=op->dst->format)return ENOTSUP;
+	if(c->op!=GFX2D_CONVERT&&c->op!=GFX2D_BLEND&&op->src->format!=op->dst->format)return ENOTSUP;
 	if(c->op==GFX2D_SCALE)return 0;
 	if(c->op==GFX2D_ROTATE){
 		if(c->rotation!=0&&c->rotation!=90&&c->rotation!=180&&c->rotation!=270)return EINVAL;
@@ -47,7 +48,10 @@ static color gfx2d_read(const gfx_bo*bo,uint32_t x,uint32_t y){
 	return c;
 }
 
-static color gfx2d_blend(color s,color d,uint32_t alpha){
+static color gfx2d_blend(color s,color d,uint32_t alpha,uint32_t flags){
+	if(flags&GFX2D_SRC_OPAQUE)s.alpha=255;
+	if((flags&GFX2D_ZERO_PASSTHROUGH)&&!((s.alpha*alpha+127)/255))return d;
+	if(flags&GFX2D_DST_OPAQUE)d.alpha=255;
 	uint32_t a=(s.alpha*alpha+127)/255,b=d.alpha*(255-a),den=a*255+b;
 	color c={0};
 	if(!den)return c;
@@ -129,7 +133,7 @@ static int gfx2d_cpu_run(const gfx2d_op*op,bool fast){
 			pixel_fill32(row,pixel,c.to.w);
 			continue;
 		}
-		if(fast&&c.op==GFX2D_BLEND){
+		if(fast&&c.op==GFX2D_BLEND&&!c.flags){
 			int alpha=gfx2d_alpha_byte(dst->format);
 			bool opaque=alpha>=0;
 			for(uint32_t x=0;opaque&&x<c.to.w;x++)opaque=row[x*4+alpha]==255;
@@ -173,7 +177,7 @@ static int gfx2d_cpu_run(const gfx2d_op*op,bool fast){
 					continue;
 				}
 				pixel=gfx2d_read(src,c.from.x+sx,c.from.y+sy);
-				pixel=gfx2d_blend(pixel,gfx2d_read(dst,c.to.x+x,c.to.y+y),c.alpha);
+				pixel=gfx2d_blend(pixel,gfx2d_read(dst,c.to.x+x,c.to.y+y),c.alpha,c.flags);
 			}
 			r=color_gen_pixel(dst->format,pixel,to);
 			if(r)break;

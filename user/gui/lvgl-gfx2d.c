@@ -263,6 +263,12 @@ static int image(aux_gfx_unit*u,lv_draw_task_t*task){
 		(img->header.flags&LV_IMAGE_FLAGS_COMPRESSED)||img->header.stride<img->header.w*4U||
 		img->data_size<(size_t)img->header.stride*img->header.h)return -1;
 	aux_gfx_target*t=u->active;
+	for(aux_gfx_target*target=u->targets;target;target=target->next){
+		uintptr_t source=(uintptr_t)img->data,destination=(uintptr_t)target->pixels;
+		if(target->pending.count&&target->pixels&&
+			(source>=destination?source-destination<target->dest.shm.size:destination-source<img->data_size)&&
+			flush_target(target)<0)return -1;
+	}
 	aux_gfx_image*cache=NULL;
 	for(unsigned i=0;i<CACHE_SIZE;i++)if(t->images[i].key==img->data){cache=&t->images[i];break;}
 	if(!cache)cache=&t->images[t->image_next++%CACHE_SIZE];

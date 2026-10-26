@@ -5,6 +5,7 @@
 #include<display/lv_display_private.h>
 #include<core/lv_refr_private.h>
 #include<gui/lvgl-window.h>
+#include<gui/gfx2d-client.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -15,7 +16,7 @@
 typedef struct gfx_fake{
 	uint32_t bo;
 	uint64_t sequence;
-	unsigned imports,submits,waits,creates,masks,borders,operations;
+	unsigned imports,submits,waits,creates,masks,borders,operations,shared;
 	struct{
 		int fd;
 		uint8_t*data;
@@ -89,11 +90,17 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 	if(!strcmp(method,"BoRelease"))return 0;
 	if(!strcmp(method,"Submit")){
 		const void*data;
+		void*shared=NULL;
+		ipcbus_shm_ref ref;
 		size_t length;
 		const struct gfx2d_cmd*ops;
 		int64_t version;
 		if(!window_fake_arg_int(args,"version",&version)||version!=GFX2D_ABI_VERSION){errno=EINVAL;return -1;}
-		if(!(data=ipcbus_view_blob(ipcbus_view_get(args,"ops"),&length))||length%sizeof(*ops)){errno=EINVAL;return -1;}
+		data=ipcbus_view_blob(ipcbus_view_get(args,"ops"),&length);
+		if(!data&&window_fake_arg_shm(args,"ops_shm",&ref,&shared)){
+			data=shared,length=ref.size,state->shared++;
+		}
+		if(!data||length%sizeof(*ops)){errno=EINVAL;return -1;}
 		ops=data;
 		for(size_t i=0;i<length/sizeof(*ops);i++){
 			const struct gfx2d_cmd*op=&ops[i];
@@ -111,6 +118,7 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 			if(op->op==GFX2D_BORDER)state->borders++;
 		}
 		state->sequence++,state->submits++,state->operations+=length/sizeof(*ops);
+		if(shared)(void)ipcbus_shm_unmap(&ref,shared);
 		reply_int(answer,"seq",(int64_t)state->sequence);
 		return 0;
 	}
@@ -235,6 +243,20 @@ static void test_default_fill(void){
 	finish(layer);
 	check(gfx.submits==before+2&&!memcmp(fake->pixels,data,4),
 		"the next image draw observes the new cached contents");
+	unsigned alias_submits=gfx.submits;
+	solid.bg_color=lv_color_hex(0x7a3412);
+	lv_draw_rect(layer,&solid,&small);
+	lv_image_dsc_t alias={.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_ARGB8888,
+		.w=4,.h=4,.stride=fake->info.stride},.data_size=fake->info.map_size,.data=fake->pixels};
+	draw=lv_malloc(sizeof(*draw));
+	lv_draw_image_dsc_init(draw);
+	draw->src=&alias;
+	task=lv_draw_add_task(layer,&small);
+	task->draw_dsc=draw,task->type=LV_DRAW_TASK_TYPE_IMAGE;
+	lv_draw_finalize_task_creation(layer,task);
+	finish(layer);
+	check(gfx.submits==alias_submits+2&&!memcmp(fake->pixels,(uint32_t[]){0xff7a3412},4),
+		"an image reading the root buffer observes queued destination writes before caching");
 	unsigned submitted=gfx.submits;
 	fake->fail_method="Submit",fake->fail_errno=EPIPE;
 	data[0]=0xff6a21b4;
@@ -249,6 +271,18 @@ static void test_default_fill(void){
 		"transport loss falls back to software while preserving the image task");
 	check(!aux_lv_gfx2d_get_stats(display,&stats)&&stats.software_tasks>0&&!stats.gpu_tasks,
 		"transport fallback increments the actual software task counter");
+	fake->fail_method=NULL;
+	gui_gfx2d_list large={0};
+	struct gfx2d_cmd command={.op=GFX2D_FILL,.dst=gfx.bo,.to={0,0,1,1}};
+	uint64_t release=0;
+	int result=0;
+	for(unsigned i=0;i<GFX2D_MAX_OPS&&!result;i++)result=gui_gfx2d_record(&large,&command);
+	if(!result)result=gui_gfx2d_submit(aux_lv_window_client(window),&large,NULL,0,&release);
+	check(!result&&gfx.shared==1&&release==gfx.sequence,
+		"a full command list uses shared memory beyond the IPC payload limit");
+	check(gui_gfx2d_record(&large,&command)<0&&errno==E2BIG,
+		"recording rejects commands beyond the list limit");
+	gui_gfx2d_fini(&large);
 	lv_free(data);
 destroy:
 	lv_refr_set_disp_refreshing(NULL);

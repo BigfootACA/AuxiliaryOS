@@ -54,6 +54,9 @@ void test_gfx2d_bus(void){
 	gfx2d_bus_test*t=zalloc(sizeof(*t));
 	ipcbus_kconn*other=NULL;
 	gfx_bo*bo=NULL;
+	file*commands=NULL;
+	shmem_kmapping*mapping=NULL;
+	void*data=NULL;
 	uint32_t id=0;
 	uint64_t seq=0;
 	bool registered=false;
@@ -124,6 +127,23 @@ void test_gfx2d_bus(void){
 	seq=gfx2d_bus_number(t,"seq");
 	check(!r&&seq==1,"gfx2d Submit returns the first release sequence");
 	if(r)goto out;
+	size_t bytes=GFX2D_MAX_OPS*sizeof(cmd);
+	r=shmem_file_create("gfx2d-commands",bytes,FILE_READ|FILE_WRITE,&commands);
+	if(!r)shmem_allow_sealing(commands);
+	if(!r)r=shmem_add_seals(commands,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW);
+	if(!r)r=shmem_kmap(commands,0,bytes,true,&mapping,&data);
+	if(!r){
+		for(unsigned i=0;i<GFX2D_MAX_OPS;i++)memcpy((uint8_t*)data+i*sizeof(cmd),&cmd,sizeof(cmd));
+		gfx2d_bus_begin(t);
+		gfx2d_bus_int(t,"version",GFX2D_ABI_VERSION);
+		ipcbus_write_key(&t->writer,"ops_shm");
+		ipcbus_write_shm(&t->writer,0,0,bytes,false);
+		r=gfx2d_bus_call(t,"Submit",commands);
+		seq=gfx2d_bus_number(t,"seq");
+		memset(data,0xff,bytes);
+	}
+	check(!r&&seq==2,"gfx2d snapshots a shared command list larger than an IPC payload");
+	if(r)goto out;
 	gfx2d_bus_begin(t);
 	gfx2d_bus_int(t,"bo",id);
 	check(!gfx2d_bus_call(t,"BoRelease",NULL),"gfx2d releases a handle while its submission retains the BO");
@@ -142,6 +162,8 @@ void test_gfx2d_bus(void){
 	ipcbus_write_blob(&t->writer,&cmd,GFX2D_V1_SIZE);
 	check(gfx2d_bus_call(t,"Submit",NULL)==ENOENT,"gfx2d rejects a released BO handle");
 out:
+	if(mapping)shmem_kunmap(mapping);
+	if(commands)file_unref(commands);
 	if(t->conn)ipcbus_kconn_destroy(t->conn);
 	if(other)ipcbus_kconn_destroy(other);
 	check(!t->dev.client_count&&!t->dev.clients,"gfx2d disconnect drains queues and releases client state");
