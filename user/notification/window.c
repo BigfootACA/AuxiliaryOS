@@ -6,6 +6,7 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/shell-prefs.h>
+#include<gui/theme-pack.h>
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<lvgl.h>
@@ -144,9 +145,17 @@ static void notification_action_clicked(lv_event_t*event){
 static void notification_apply_theme(lv_obj_t*screen){
 	lv_display_t*display=lv_obj_get_display(screen);
 	shell_prefs prefs;
+	aux_theme_pack*pack;
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
-	if(!display||!aux_m3_theme_init(display,prefs.theme))return;
+	if(!display)return;
+	pack=aux_theme_pack_load(prefs.theme_pack);
+	if(!pack)pack=aux_theme_pack_load(shell_prefs_theme_pack_default(prefs.theme));
+	if(!(pack?aux_m3_theme_init_pack(display,pack):aux_m3_theme_init(display,prefs.theme))){
+		aux_theme_pack_release(pack);
+		return;
+	}
+	aux_theme_pack_release(pack);
 	aux_lv_fonts_apply(display);
 	lv_theme_apply(screen);
 	/* The theme paints screens a surface; behind these cards the desktop shows instead. */
