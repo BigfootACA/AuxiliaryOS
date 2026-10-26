@@ -30,7 +30,8 @@ static int its_setup_table(gic_its*its,unsigned index){
 		page_size/=4;
 	}
 	value=readback;
-	if(type==GITS_BASER_TYPE_DEVICE)count=1U<<MIN(its->device_bits,16U);
+	if(type==GITS_BASER_TYPE_DEVICE)
+		count=MIN(1ULL<<its->device_bits,page_size*256/entry);
 	else count=its->collection_count;
 	size=round_up((size_t)entry*count,page_size);
 	if(size/page_size>256)return E2BIG;
@@ -44,6 +45,7 @@ static int its_setup_table(gic_its*its,unsigned index){
 	readback=mmio_read64((uint8_t*)its->base+GITS_BASER+index*8);
 	uint64_t required=GITS_BASER_VALID|GITS_BASER_ADDR_MASK|GITS_BASER_PAGE_MASK|GITS_BASER_PAGES_MASK;
 	if((value&required)!=(readback&required))return EIO;
+	if(type==GITS_BASER_TYPE_DEVICE)its->device_count=count;
 	return 0;
 }
 

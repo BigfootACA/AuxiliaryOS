@@ -121,6 +121,7 @@ typedef struct gic_its{
 	uint64_t phys;
 	uint64_t typer;
 	unsigned device_bits;
+	unsigned device_count;
 	unsigned event_bits;
 	unsigned ite_size;
 	void*cmdq;

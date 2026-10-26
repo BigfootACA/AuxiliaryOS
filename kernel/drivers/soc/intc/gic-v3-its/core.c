@@ -476,6 +476,8 @@ static int its_msi_alloc_aligned_checked(
 	    alignment > UINT16_MAX + 1U || (alignment & (alignment - 1U)) ||
 	    (its->device_bits < 32 && devid >= BIT(its->device_bits)))
 		return EINVAL;
+	if (its->device_count && devid >= its->device_count)
+		return ERANGE;
 	r = its_lpi_alloc(its, &lpi);
 	if (r)
 		return r;
