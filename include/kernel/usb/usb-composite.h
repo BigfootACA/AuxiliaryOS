@@ -16,10 +16,17 @@
 typedef struct usb_function usb_function;
 typedef struct usb_function_driver usb_function_driver;
 typedef struct usb_function_endpoint usb_function_endpoint;
+typedef struct usb_os_descriptor usb_os_descriptor;
 
 struct usb_function_endpoint{
 	uint8_t direction;
 	uint8_t type;
+};
+
+struct usb_os_descriptor{
+	const char*compatible_id;
+	const char*sub_compatible_id;
+	const char*interface_guid;
 };
 
 struct usb_function_driver{
@@ -28,6 +35,7 @@ struct usb_function_driver{
 	unsigned interface_count;
 	const usb_function_endpoint*endpoints;
 	unsigned endpoint_count;
+	const usb_os_descriptor*os;
 	int(*bind)(usb_function*function);
 	void(*unbind)(usb_function*function);
 	int(*describe)(

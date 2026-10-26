@@ -478,6 +478,7 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 	g->gadget.ops=&dwc3_gadget_ops;
 	g->gadget.controller_data=g;
 	g->gadget.max_speed=dwc3_parse_maximum_speed(g);
+	g->gadget.lpm_capable=!g->usb2_lpm_disabled;
 	snprintf(g->name,sizeof(g->name),"%s-gadget",dev->id[0]?dev->id:"dwc3");
 	g->gadget.name=g->name;
 	if((r=dwc3_initialize_endpoints(g))!=0)goto fail;

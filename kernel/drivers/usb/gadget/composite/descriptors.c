@@ -43,16 +43,32 @@ typedef struct usb_composite_superspeed_capability{
 	uint16_t bU2DevExitLat;
 }cdecl_attr_packed usb_composite_superspeed_capability;
 
+typedef struct usb_composite_platform_capability{
+	uint8_t bLength;
+	uint8_t bDescriptorType;
+	uint8_t bDevCapabilityType;
+	uint8_t bReserved;
+	uint8_t UUID[16];
+	uint32_t dwWindowsVersion;
+	uint16_t wMSOSDescriptorSetTotalLength;
+	uint8_t bMS_VendorCode;
+	uint8_t bAltEnumCode;
+}cdecl_attr_packed usb_composite_platform_capability;
+
 typedef struct usb_composite_bos{
 	usb_bos_descriptor bos;
 	usb_composite_extension_capability extension;
 	usb_composite_superspeed_capability superspeed;
+	usb_composite_platform_capability platform;
 }cdecl_attr_packed usb_composite_bos;
 
 static_assert(sizeof(usb_composite_qualifier)==10,"USB device qualifier descriptor size mismatch");
 static_assert(sizeof(usb_composite_extension_capability)==7,"USB extension capability descriptor size mismatch");
 static_assert(sizeof(usb_composite_superspeed_capability)==10,"USB SuperSpeed capability descriptor size mismatch");
-static_assert(sizeof(usb_composite_bos)==22,"USB BOS descriptor set size mismatch");
+static_assert(sizeof(usb_composite_platform_capability)==28,
+	"USB platform capability descriptor size mismatch");
+static_assert(offsetof(usb_composite_bos,platform)==22,
+	"USB platform capability descriptor offset mismatch");
 
 static int composite_copy(const void*source,size_t source_length,void*buffer,size_t capacity,size_t*length){
 	if(unlikely(!source||!buffer||!length))return EINVAL;
@@ -62,12 +78,19 @@ static int composite_copy(const void*source,size_t source_length,void*buffer,siz
 	return 0;
 }
 
+static uint16_t composite_bcdusb(usb_composite_state*state,bool superspeed){
+	if(superspeed)return 0x0310;
+	if(state->gadget->max_speed>=USB_SPEED_SUPER||
+		usb_composite_os_descriptor_present(state))return 0x0210;
+	return 0x0200;
+}
+
 static int composite_device(usb_composite_state*state,void*buffer,size_t capacity,size_t*length){
 	bool superspeed=state->gadget->speed>=USB_SPEED_SUPER;
 	const usb_device_descriptor descriptor={
 		.bLength=sizeof(descriptor),
 		.bDescriptorType=USB_DT_DEVICE,
-		.bcdUSB=usb_cpu_to_le16(superspeed?0x0310:state->gadget->max_speed>=USB_SPEED_SUPER?0x0210:0x0200),
+		.bcdUSB=usb_cpu_to_le16(composite_bcdusb(state,superspeed)),
 		.bDeviceClass=0xef,
 		.bDeviceSubClass=0x02,
 		.bDeviceProtocol=0x01,
@@ -87,7 +110,7 @@ static int composite_qualifier(usb_composite_state*state,void*buffer,size_t capa
 	const usb_composite_qualifier descriptor={
 		.bLength=sizeof(descriptor),
 		.bDescriptorType=USB_DT_DEVICE_QUALIFIER,
-		.bcdUSB=usb_cpu_to_le16(state->gadget->max_speed>=USB_SPEED_SUPER?0x0210:0x0200),
+		.bcdUSB=usb_cpu_to_le16(composite_bcdusb(state,false)),
 		.bDeviceClass=0xef,
 		.bDeviceSubClass=0x02,
 		.bDeviceProtocol=0x01,
@@ -99,32 +122,73 @@ static int composite_qualifier(usb_composite_state*state,void*buffer,size_t capa
 }
 
 static int composite_bos_descriptor(usb_composite_state*state,void*buffer,size_t capacity,size_t*length){
-	const usb_composite_bos descriptor={
-		.bos={
-			.bLength=sizeof(descriptor.bos),
-			.bDescriptorType=USB_DT_BOS,
-			.wTotalLength=usb_cpu_to_le16(sizeof(descriptor)),
-			.bNumDeviceCaps=2,
-		},
-		.extension={
-			.bLength=sizeof(descriptor.extension),
-			.bDescriptorType=USB_DT_DEVICE_CAPABILITY,
-			.bDevCapabilityType=2,
-			.bmAttributes=usb_cpu_to_le32(0x06),
-		},
-		.superspeed={
-			.bLength=sizeof(descriptor.superspeed),
-			.bDescriptorType=USB_DT_DEVICE_CAPABILITY,
-			.bDevCapabilityType=3,
-			.bmAttributes=0,
-			.wSpeedsSupported=usb_cpu_to_le16(0x0f),
-			.bFunctionalitySupport=1,
-			.bU1DevExitLat=1,
-			.bU2DevExitLat=usb_cpu_to_le16(500),
-		},
+	static const uint8_t uuid[]={
+		0xdf,0x60,0xdd,0xd8,0x89,0x45,0xc7,0x4c,
+		0x9c,0xd2,0x65,0x9d,0x9e,0x64,0x8a,0x9f,
 	};
-	if(state->gadget->max_speed<USB_SPEED_SUPER)return ENOTSUP;
-	return composite_copy(&descriptor,sizeof(descriptor),buffer,capacity,length);
+	const usb_composite_extension_capability extension={
+		.bLength=sizeof(extension),
+		.bDescriptorType=USB_DT_DEVICE_CAPABILITY,
+		.bDevCapabilityType=2,
+		.bmAttributes=usb_cpu_to_le32(0x06),
+	};
+	const usb_composite_superspeed_capability superspeed={
+		.bLength=sizeof(superspeed),
+		.bDescriptorType=USB_DT_DEVICE_CAPABILITY,
+		.bDevCapabilityType=3,
+		.bmAttributes=0,
+		.wSpeedsSupported=usb_cpu_to_le16(0x0f),
+		.bFunctionalitySupport=1,
+		.bU1DevExitLat=1,
+		.bU2DevExitLat=usb_cpu_to_le16(500),
+	};
+	const bool os=usb_composite_os_descriptor_present(state);
+	const size_t os_length=usb_composite_os_descriptor_length(state);
+	size_t total=sizeof(usb_bos_descriptor),offset;
+	unsigned caps=0;
+	usb_bos_descriptor bos;
+	if(state->gadget->lpm_capable)total+=sizeof(extension),caps++;
+	if(state->gadget->max_speed>=USB_SPEED_SUPER)total+=sizeof(superspeed),caps++;
+	if(os)total+=sizeof(usb_composite_platform_capability),caps++;
+	if(state->gadget->max_speed<USB_SPEED_SUPER&&!os)return ENOTSUP;
+	if(total>UINT16_MAX||os_length>UINT16_MAX)return EOVERFLOW;
+	if(!buffer||!length)return EINVAL;
+	if(capacity<total)return ENOSPC;
+	memzero(buffer,total);
+	bos=(usb_bos_descriptor){
+		.bLength=sizeof(bos),
+		.bDescriptorType=USB_DT_BOS,
+		.wTotalLength=usb_cpu_to_le16((uint16_t)total),
+		.bNumDeviceCaps=(uint8_t)caps,
+	};
+	memcpy(buffer,&bos,sizeof(bos));
+	offset=sizeof(bos);
+	if(state->gadget->lpm_capable){
+		memcpy((uint8_t*)buffer+offset,&extension,sizeof(extension));
+		offset+=sizeof(extension);
+	}
+	if(state->gadget->max_speed>=USB_SPEED_SUPER){
+		memcpy((uint8_t*)buffer+offset,&superspeed,sizeof(superspeed));
+		offset+=sizeof(superspeed);
+	}
+	if(os){
+		const usb_composite_platform_capability platform={
+			.bLength=sizeof(platform),
+			.bDescriptorType=USB_DT_DEVICE_CAPABILITY,
+			.bDevCapabilityType=5,
+			.bReserved=0,
+			.dwWindowsVersion=usb_cpu_to_le32(0x06030000),
+			.wMSOSDescriptorSetTotalLength=usb_cpu_to_le16((uint16_t)os_length),
+			.bMS_VendorCode=1,
+			.bAltEnumCode=0,
+		};
+		usb_composite_platform_capability capability=platform;
+		memcpy(capability.UUID,uuid,sizeof(uuid));
+		memcpy((uint8_t*)buffer+offset,&capability,sizeof(capability));
+		offset+=sizeof(capability);
+	}
+	*length=offset;
+	return 0;
 }
 
 static int composite_add_superspeed_companions(void*buffer,size_t capacity,size_t*length){
@@ -231,7 +295,8 @@ static const char*composite_serial(void){
 }
 
 static int composite_string(
-	uint8_t index,uint16_t language,void*buffer,size_t capacity,size_t*length
+	usb_composite_state*state,uint8_t index,uint16_t language,
+	void*buffer,size_t capacity,size_t*length
 ){
 	static const char*const strings[]={
 		NULL,
@@ -249,6 +314,10 @@ static int composite_string(
 	if(!index){
 		static const uint8_t languages[]={4,USB_DT_STRING,0x09,0x04};
 		return composite_copy(languages,sizeof(languages),buffer,capacity,length);
+	}
+	if(index==0xee){
+		if(!usb_composite_os_descriptor_present(state))return EINVAL;
+		return usb_composite_copy_os_string(language,buffer,capacity,length);
 	}
 	if(language!=0x0409||index>=ARRAY_SIZE(strings))return EINVAL;
 	string=index==COMPOSITE_SERIAL_INDEX?composite_serial():strings[index];
@@ -290,7 +359,8 @@ int usb_composite_copy_descriptor(
 		case USB_DT_BOS:
 			if(index||language)return EINVAL;
 			return composite_bos_descriptor(state,buffer,capacity,length);
-		case USB_DT_STRING:return composite_string(index,language,buffer,capacity,length);
+		case USB_DT_STRING:
+			return composite_string(state,index,language,buffer,capacity,length);
 		default:return ENOTSUP;
 	}
 }

@@ -115,6 +115,7 @@ struct usb_gadget{
 	bool unregistering;
 	bool connected;
 	bool deactivated;
+	bool lpm_capable;
 	bool selfpowered;
 	bool remote_wakeup;
 	bool suspended;

@@ -29,4 +29,15 @@ extern int usb_composite_copy_descriptor(
 	void*buffer,size_t capacity,size_t*length
 );
 
+extern bool usb_composite_os_descriptor_present(const usb_composite_state*state);
+extern size_t usb_composite_os_descriptor_length(const usb_composite_state*state);
+extern int usb_composite_vendor_request(
+	usb_composite_state*state,const usb_ctrlrequest*request,
+	void*buffer,size_t capacity,size_t*length
+);
+extern int usb_composite_setup(usb_gadget*gadget,const usb_ctrlrequest*request);
+extern int usb_composite_copy_os_string(
+	uint16_t language,void*buffer,size_t capacity,size_t*length
+);
+
 #endif

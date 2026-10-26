@@ -217,7 +217,7 @@ static int composite_queue_control(usb_composite_state*state,size_t length,uint1
 	return usb_ep_queue(state->gadget->ep0,request);
 }
 
-static int composite_setup(usb_gadget*gadget,const usb_ctrlrequest*request){
+int usb_composite_setup(usb_gadget*gadget,const usb_ctrlrequest*request){
 	usb_composite_state*state=composite_from_gadget(gadget);
 	usb_function*function;
 	uint16_t value,index,length;
@@ -237,6 +237,19 @@ static int composite_setup(usb_gadget*gadget,const usb_ctrlrequest*request){
 		);
 		if(r)return r;
 		return composite_queue_control(state,response_length,length);
+	}
+	if(
+		request->bRequestType==(USB_DIR_IN|USB_TYPE_VENDOR|USB_RECIP_DEVICE)||
+		request->bRequestType==(USB_DIR_IN|USB_TYPE_VENDOR|USB_RECIP_INTERFACE)
+	){
+		r=usb_composite_vendor_request(
+			state,request,state->control_buffer,sizeof(state->control_buffer),
+			&response_length
+		);
+		if(r!=ENOTSUP){
+			if(r)return r;
+			return composite_queue_control(state,response_length,length);
+		}
 	}
 	if(
 		request->bRequestType==(USB_DIR_IN|USB_TYPE_STANDARD|USB_RECIP_INTERFACE)&&
@@ -359,7 +372,7 @@ static usb_gadget_driver composite_driver={
 	.max_speed=USB_SPEED_SUPER,
 	.bind=composite_bind,
 	.unbind=composite_unbind,
-	.setup=composite_setup,
+	.setup=usb_composite_setup,
 	.disconnect=composite_disconnect,
 	.suspend=NULL,
 	.resume=NULL,
