@@ -219,6 +219,7 @@ void dwxgmac_kick_rx(stmmac_priv *priv, dma_addr_t tail)
 uint32_t dwxgmac_irq(stmmac_priv *priv, uint32_t causes)
 {
 	uint32_t mask = 0, allowed = 0, raw, status, enabled, result = 0;
+	uint32_t ack, foreign;
 
 	if (causes & STMMAC_IRQ_RX)
 		mask |= XGMAC_DMA_RX_STATUS;
@@ -231,11 +232,14 @@ uint32_t dwxgmac_irq(stmmac_priv *priv, uint32_t causes)
 		mask |= XGMAC_DMA_RBU | XGMAC_DMA_TBU;
 	if (!mask)
 		return 0;
+	/* MAC status also contains read-to-clear events outside the DMA channel. */
+	if (causes & STMMAC_IRQ_EVENT)
+		(void)stmmac_read(priv, XGMAC_INT_STATUS);
 	enabled = stmmac_read(priv, XGMAC_DMA_INT_ENABLE);
 	if (enabled & XGMAC_DMA_NIS)
 		allowed |= enabled & XGMAC_DMA_NORMAL_STATUS;
 	if (enabled & XGMAC_DMA_AIS)
-		allowed |= enabled & XGMAC_DMA_ABNORMAL_STATUS;
+		allowed |= XGMAC_DMA_FATAL_STATUS | (enabled & XGMAC_DMA_RBU);
 	mask &= allowed;
 	raw = stmmac_read(priv, XGMAC_DMA_STATUS);
 	status = raw & mask;
@@ -247,15 +251,16 @@ uint32_t dwxgmac_irq(stmmac_priv *priv, uint32_t causes)
 		result |= STMMAC_IRQ_TX;
 	if (status & XGMAC_DMA_FATAL_STATUS)
 		result |= STMMAC_IRQ_FATAL;
-	if (result) {
-		uint32_t summary = 0;
+	ack = status;
+	foreign = raw & allowed & ~mask;
 
-		if (status & XGMAC_DMA_NORMAL_STATUS)
-			summary |= raw & XGMAC_DMA_NIS;
-		if (status & XGMAC_DMA_ABNORMAL_STATUS)
-			summary |= raw & XGMAC_DMA_AIS;
-
-		stmmac_write(priv, XGMAC_DMA_STATUS, status | summary);
-	}
+	if (((status & XGMAC_DMA_NORMAL_STATUS) || (causes & STMMAC_IRQ_EVENT)) &&
+	    !(foreign & XGMAC_DMA_NORMAL_STATUS))
+		ack |= raw & enabled & XGMAC_DMA_NIS;
+	if (((status & XGMAC_DMA_ABNORMAL_STATUS) || (causes & STMMAC_IRQ_EVENT)) &&
+	    !(foreign & XGMAC_DMA_ABNORMAL_STATUS))
+		ack |= raw & enabled & XGMAC_DMA_AIS;
+	if (ack)
+		stmmac_write(priv, XGMAC_DMA_STATUS, ack);
 	return result;
 }

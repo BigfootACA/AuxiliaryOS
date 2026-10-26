@@ -213,7 +213,8 @@ bool stmmac_irq(unsigned irq,void*arg){
 			 priv->hw->irq_status(priv);
 	if(!status){
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
-		return false;
+		/* A split summary can outlive the queue status already handled. */
+		return !!(context->resource.causes & STMMAC_IRQ_EVENT);
 	}
 	if(status&STMMAC_IRQ_TX)stmmac_tx_reclaim_locked(priv);
 	if(status&STMMAC_IRQ_RX){
@@ -270,9 +271,19 @@ void stmmac_adjust_link(net_device *dev, phy_device *phydev)
 	} else if (phydev->link && priv->hw->set_link) {
 		priv->hw->set_link(priv, phydev->speed, phydev->duplex);
 	}
-	(void)netdev_set_carrier(dev, phydev->link &&
-		!__atomic_load_n(&priv->io_error, __ATOMIC_ACQUIRE));
+	bool link = phydev->link &&
+		!__atomic_load_n(&priv->io_error, __ATOMIC_ACQUIRE);
+	(void)netdev_set_link_settings(dev,
+		link ? (uint32_t)phydev->speed : NETDEV_SPEED_UNKNOWN,
+		link ? (uint8_t)phydev->duplex : NETDEV_DUPLEX_UNKNOWN);
+	(void)netdev_set_carrier(dev, link);
+	if (link)
+		dev_info(priv->dev, "link up at %d Mbps, %s duplex",
+			 phydev->speed, phydev->duplex == DUPLEX_FULL ? "full" : "half");
 out:
+	if (r)
+		(void)netdev_set_link_settings(dev, NETDEV_SPEED_UNKNOWN,
+					       NETDEV_DUPLEX_UNKNOWN);
 	mutex_unlock(&priv->link_lock);
 }
 

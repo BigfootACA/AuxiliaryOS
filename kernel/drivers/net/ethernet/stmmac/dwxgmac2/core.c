@@ -36,13 +36,14 @@ static void dwxgmac_set_mac(stmmac_priv *priv, const uint8_t mac[ETH_ALEN])
 	uint32_t low = (uint32_t)mac[0] | ((uint32_t)mac[1] << 8) |
 		       ((uint32_t)mac[2] << 16) | ((uint32_t)mac[3] << 24);
 
-	stmmac_write(priv, XGMAC_ADDR_LOW, low);
+	/* The low word commits the address filter entry. */
 	stmmac_write(priv, XGMAC_ADDR_HIGH, high | XGMAC_ADDR_ENABLE);
+	stmmac_write(priv, XGMAC_ADDR_LOW, low);
 }
 
 static void dwxgmac_set_filter(stmmac_priv *priv, uint32_t flags)
 {
-	uint32_t value = XGMAC_FILTER_PCF;
+	uint32_t value = XGMAC_FILTER_PCF | XGMAC_FILTER_HPF;
 
 	if (flags & NETDEV_F_PROMISC)
 		value |= XGMAC_FILTER_PR;

@@ -147,6 +147,8 @@ struct stmmac_hw_ops{
 struct stmmac_platform_data{
 	const stmmac_hw_ops*ops;
 	int(*setup)(stmmac_priv*priv);
+	/* Restore platform state after HW reset, before DMA/MDIO; positive errno. */
+	int(*post_reset)(stmmac_priv*priv);
 	int(*fix_mac_speed)(stmmac_priv*priv,int speed);
 	int(*teardown)(stmmac_priv*priv);
 	void(*cleanup)(stmmac_priv*priv);

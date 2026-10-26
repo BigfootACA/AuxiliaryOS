@@ -239,25 +239,36 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		*xgmac_register(test, XGMAC_DMA_STATUS) = XGMAC_DMA_TI | XGMAC_DMA_RI |
 			XGMAC_DMA_NIS | BIT(5);
 		require(ops->irq_status_masked(priv, STMMAC_IRQ_RX) == STMMAC_IRQ_RX &&
-			*xgmac_register(test, XGMAC_DMA_STATUS) == (XGMAC_DMA_RI | XGMAC_DMA_NIS),
+			*xgmac_register(test, XGMAC_DMA_STATUS) == XGMAC_DMA_RI,
 			"RX acknowledgment writes exclude TX and reserved status bits");
 		*xgmac_register(test, XGMAC_DMA_STATUS) = XGMAC_DMA_TI | XGMAC_DMA_RI |
 			XGMAC_DMA_NIS;
 		require(ops->irq_status_masked(priv, STMMAC_IRQ_TX) == STMMAC_IRQ_TX &&
-			*xgmac_register(test, XGMAC_DMA_STATUS) == (XGMAC_DMA_TI | XGMAC_DMA_NIS),
+			*xgmac_register(test, XGMAC_DMA_STATUS) == XGMAC_DMA_TI,
 			"TX acknowledgment writes exclude RX status");
 		*xgmac_register(test, XGMAC_DMA_INT_ENABLE) = XGMAC_DMA_NIS;
 		*xgmac_register(test, XGMAC_DMA_STATUS) = XGMAC_DMA_RI | XGMAC_DMA_NIS;
 		require(!ops->irq_status_masked(priv, STMMAC_IRQ_ALL) &&
-			*xgmac_register(test, XGMAC_DMA_STATUS) == (XGMAC_DMA_RI | XGMAC_DMA_NIS),
+			*xgmac_register(test, XGMAC_DMA_STATUS) == XGMAC_DMA_NIS,
 			"disabled packet sources cannot consume their pending status");
 		*xgmac_register(test, XGMAC_DMA_INT_ENABLE) = XGMAC_DMA_RI;
 		require(!ops->irq_status_masked(priv, STMMAC_IRQ_ALL),
 			"packet enable alone cannot bypass a disabled normal summary");
-		*xgmac_register(test, XGMAC_DMA_INT_ENABLE) = XGMAC_DMA_AIS;
+		*xgmac_register(test, XGMAC_DMA_INT_ENABLE) = 0;
 		*xgmac_register(test, XGMAC_DMA_STATUS) = XGMAC_DMA_FBE | XGMAC_DMA_AIS;
 		require(!ops->irq_status_masked(priv, STMMAC_IRQ_ALL),
-			"abnormal summary alone cannot bypass a disabled fatal source");
+			"a disabled abnormal summary cannot report fatal status");
+		const uint32_t disabled[] = { XGMAC_DMA_FBE, XGMAC_DMA_TI, XGMAC_DMA_RBU };
+
+		for (unsigned int i = 0; i < ARRAY_SIZE(disabled); i++) {
+			uint32_t summary = i == 1 ? XGMAC_DMA_NIS : XGMAC_DMA_AIS;
+
+			*xgmac_register(test, XGMAC_DMA_INT_ENABLE) = 0;
+			*xgmac_register(test, XGMAC_DMA_STATUS) = disabled[i] | summary;
+			require(!ops->irq_status_masked(priv, STMMAC_IRQ_ALL) &&
+				*xgmac_register(test, XGMAC_DMA_STATUS) == (disabled[i] | summary),
+				"disabled fatal, TX and RBU interrupts receive no acknowledgment");
+		}
 		*xgmac_register(test, XGMAC_DMA_INT_ENABLE) = XGMAC_DMA_IRQ_MASK;
 		*xgmac_register(test, XGMAC_DMA_STATUS) =
 			XGMAC_DMA_FBE | XGMAC_DMA_AIS | XGMAC_DMA_RI;
@@ -284,14 +295,40 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 			"normal RX acknowledgment leaves the unrelated abnormal summary alone");
 		require(!ops->irq_status_masked(priv, STMMAC_IRQ_EVENT),
 			"unrelated MAC events do not consume packet completion status");
+		*xgmac_register(test, XGMAC_DMA_STATUS) = XGMAC_DMA_TI | XGMAC_DMA_NIS |
+			XGMAC_DMA_FBE | XGMAC_DMA_AIS;
+		require(!ops->irq_status_masked(priv, STMMAC_IRQ_EVENT) &&
+			*xgmac_register(test, XGMAC_DMA_STATUS) ==
+				(XGMAC_DMA_TI | XGMAC_DMA_NIS | XGMAC_DMA_FBE | XGMAC_DMA_AIS),
+			"shared event leaves summaries of enabled foreign TX and fatal sources pending");
+		require(XGMAC_DMA_IRQ_MASK == 0xc0c1,
+			"default interrupt enables exclude idle TX buffer-unavailable events");
+		*xgmac_register(test, XGMAC_DMA_STATUS) = XGMAC_DMA_TBU | XGMAC_DMA_NIS;
+		require(!ops->irq_status_masked(priv, STMMAC_IRQ_EVENT) &&
+			*xgmac_register(test, XGMAC_DMA_STATUS) == XGMAC_DMA_NIS,
+			"a masked idle TX condition only acknowledges its stale summary");
+		*xgmac_register(test, XGMAC_DMA_INT_ENABLE) |= XGMAC_DMA_TBU;
 		*xgmac_register(test, XGMAC_DMA_STATUS) =
 			XGMAC_DMA_RBU | XGMAC_DMA_TBU | XGMAC_DMA_RI | XGMAC_DMA_TI |
 			XGMAC_DMA_NIS | XGMAC_DMA_AIS;
 		require(ops->irq_status_masked(priv, STMMAC_IRQ_EVENT) ==
 				(STMMAC_IRQ_RX | STMMAC_IRQ_TX) &&
 			*xgmac_register(test, XGMAC_DMA_STATUS) ==
-				(XGMAC_DMA_RBU | XGMAC_DMA_TBU | XGMAC_DMA_NIS | XGMAC_DMA_AIS),
+				(XGMAC_DMA_RBU | XGMAC_DMA_TBU | XGMAC_DMA_AIS),
 			"shared buffer events schedule queue work without consuming RI or TI");
+		*xgmac_register(test, XGMAC_DMA_STATUS) =
+			XGMAC_DMA_RI | XGMAC_DMA_NIS | XGMAC_DMA_AIS;
+		require(!ops->irq_status_masked(priv, STMMAC_IRQ_EVENT) &&
+			*xgmac_register(test, XGMAC_DMA_STATUS) ==
+				XGMAC_DMA_AIS,
+			"shared summary acknowledgement leaves the dedicated queue status alone");
+		*xgmac_register(test, XGMAC_DMA_STATUS) = 0;
+		priv->opened = true;
+		priv->irqs[0].priv = priv;
+		priv->irqs[2].priv = priv;
+		require(stmmac_irq(0, &priv->irqs[2]) &&
+			!stmmac_irq(0, &priv->irqs[0]),
+			"an already-cleared split summary keeps the shared event IRQ enabled");
 	} else if (mode == 7) {
 		const uint8_t mac[] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
 		const int speeds[] = { 10, 100, 1000, 2500, 5000, 10000 };
@@ -302,11 +339,11 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 			*xgmac_register(test, XGMAC_ADDR_HIGH) == 0x80005544,
 			"MAC address uses XGMAC offsets and address enable");
 		ops->set_filter(priv, NETDEV_F_PROMISC | NETDEV_F_ALLMULTI);
-		require(*xgmac_register(test, XGMAC_PACKET_FILTER) == 0x91,
+		require(*xgmac_register(test, XGMAC_PACKET_FILTER) == 0x491,
 			"promiscuous and all-multicast filter modes compose");
 		ops->set_filter(priv, 0);
-		require(*xgmac_register(test, XGMAC_PACKET_FILTER) == 0x80,
-			"normal filtering removes previous promiscuous state");
+		require(*xgmac_register(test, XGMAC_PACKET_FILTER) == 0x480,
+			"normal filtering retains perfect address matches after promiscuous mode");
 		for (unsigned int i = 0; i < ARRAY_SIZE(speeds); i++) {
 			*xgmac_register(test, XGMAC_TX_CONFIG) = XGMAC_TX_JD | XGMAC_TX_ENABLE;
 			require(!ops->set_link_checked(priv, speeds[i], DUPLEX_FULL) &&

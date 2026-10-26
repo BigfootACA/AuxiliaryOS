@@ -228,6 +228,16 @@ static int stmmac_test_reset(stmmac_priv *priv)
 	return 0;
 }
 
+static int stmmac_test_post_reset(stmmac_priv *priv)
+{
+	struct stmmac_test *test = stmmac_test_for(priv);
+
+	test->post_resets++;
+	return stmmac_test_check(test, test->resets == test->post_resets && !test->inits &&
+				     !priv->rx_desc && !priv->tx_desc,
+				"platform restore follows reset before DMA setup") ? test->post_reset_error : EIO;
+}
+
 static int stmmac_test_init(stmmac_priv *priv)
 {
 	struct stmmac_test *test = stmmac_test_for(priv);
@@ -349,6 +359,7 @@ static const stmmac_hw_ops stmmac_test_hw = {
 
 static const stmmac_platform_data stmmac_test_platform = {
 	.ops = &stmmac_test_hw,
+	.post_reset = stmmac_test_post_reset,
 	.fix_mac_speed = stmmac_test_link_speed,
 	.teardown = stmmac_test_teardown,
 	.cleanup = stmmac_test_cleanup,
@@ -575,6 +586,16 @@ static int stmmac_test_run(struct stmmac_test *test)
 		    "probe actual RAM provider and original DMA device");
 	priv = test->mac_dev->data;
 	resources = stmmac_test_resources(test);
+	if (test->mode == 20) {
+		test->post_reset_error = EIO;
+		mac_require(driver_call_probe(test->mac_dev) == EIO &&
+			    !priv->initialized && test->resets == 1 &&
+			    test->post_resets == 1 && !test->maps &&
+			    !test->inits && !test->starts && test->teardowns == 1,
+			    "platform restore failure rolls back before DMA, MDIO or netdevice publication");
+		r = 0;
+		goto out;
+	}
 	if (test->mode == 4)
 		test->start_error = EIO, test->stop_error = ETIMEDOUT;
 	if (test->mode == 5)

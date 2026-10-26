@@ -7,7 +7,7 @@
 #include <kernel/mm/memory.h>
 
 #define TEST_PAGES 256U
-#define TEST_MODES 20U
+#define TEST_MODES 21U
 #define TEST_MASK ((UINT64_C(1) << 36) - 1)
 
 struct stmmac_test {
@@ -23,11 +23,11 @@ struct stmmac_test {
 	uint64_t iova[TEST_PAGES], phys[TEST_PAGES];
 	unsigned int irq[3], enabled, pending, scopes;
 	unsigned int mode, serial, checks, failures, maps, unmaps, attempts;
-	unsigned int starts, stops, inits, resets, teardowns, cleanups, domains,
+	unsigned int starts, stops, inits, resets, post_resets, teardowns, cleanups, domains,
 		frees;
 	unsigned int fail_unmap;
 	uint64_t offset, tx_tail;
-	int stop_error, start_error, irq_enable_error;
+	int stop_error, start_error, irq_enable_error, post_reset_error;
 	bool attached, registered, bad_io;
 	stmmac_hw_ops hw;
 	stmmac_platform_data platform;

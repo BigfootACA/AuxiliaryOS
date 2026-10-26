@@ -265,6 +265,11 @@ static int stmmac_probe_common(device *dev, const stmmac_platform_data *plat,
 	r = priv->hw->reset(priv);
 	if (r)
 		goto fail_release;
+	if (plat->post_reset) {
+		r = plat->post_reset(priv);
+		if (r)
+			goto fail_release;
+	}
 	r = __atomic_load_n(&priv->io_error, __ATOMIC_ACQUIRE);
 	if (r)
 		goto fail_release;
