@@ -10,6 +10,22 @@ typedef struct st_touch{
 	bool ftm5;
 }st_touch;
 
+static uint16_t st_le16(const uint8_t*data){return data[0]|((uint16_t)data[1]<<8);}
+
+static int st_ftm5_range(i2c_touch*ts){
+	const uint8_t command[]={0xa6,0,0};
+	uint8_t info[84]={0};
+	int r=touch_read(ts,command,sizeof(command),info,sizeof(info));
+	if(r)return r;
+	if(info[0]!=0xa5||info[1]!=1||st_le16(info+10)!=0x3639)return EPROTO;
+	/* FTM5 0x3639 system info places the native axis bounds at 80/82. */
+	unsigned x=st_le16(info+80),y=st_le16(info+82);
+	if(!x||!y||x>0xfffU||y>0xfffU)return ERANGE;
+	ts->prop.max_x=x,ts->prop.max_y=y;
+	dev_info(ts->dev,"system-info coordinate bounds X=%u Y=%u",x,y);
+	return 0;
+}
+
 static int st_identify(i2c_touch*ts){
 	st_touch*chip=ts->chip;
 	uint8_t cmd[]={0xb6,0,4},id[3]={0};
@@ -30,6 +46,7 @@ static int st_identify(i2c_touch*ts){
 	}
 	ts->slots=10;
 	dev_info(ts->dev,"controller ID %#x",chip->ftm5?(id[0]<<8)|id[1]:(id[1]<<8)|id[2]);
+	if(chip->ftm5&&(r=st_ftm5_range(ts)))dev_warn(ts->dev,"system-info geometry unavailable: %s",strerror(r));
 	return 0;
 }
 

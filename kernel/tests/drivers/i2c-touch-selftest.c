@@ -15,7 +15,10 @@ typedef struct touch_fixture{
 	uint8_t page;
 	bool absent;
 	bool ftm5,release;
-	unsigned system_info;
+	bool bad_info,bad_type,bad_chip,short_info;
+	int info_error;
+	unsigned system_info,info_requests;
+	unsigned bound_x,bound_y;
 	unsigned x,y;
 }touch_fixture;
 
@@ -24,7 +27,7 @@ static int touch_fake_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 	*done=0;
 	if(f->absent)return ENXIO;
 	if(count==1){
-		if(f->ftm5&&msgs[0].buf[0]==0xa4)f->system_info++;
+		if(f->ftm5&&msgs[0].buf[0]==0xa4)f->info_requests++;
 		if(f->ts.protocol==&touch_rmi4&&msgs[0].len==2&&msgs[0].buf[0]==255)f->page=msgs[0].buf[1];
 		*done=1;return 0;
 	}
@@ -35,7 +38,13 @@ static int touch_fake_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 			msgs[1].buf[0]=0x36,msgs[1].buf[1]=0x39;
 		}else if(f->ftm5&&msgs[0].buf[0]==0xa6){
 			f->system_info++;
-			return EIO;
+			if(f->info_error)return f->info_error;
+			if(f->short_info){*done=1;return 0;}
+			if(msgs[0].len!=3||msgs[0].buf[1]||msgs[0].buf[2]||msgs[1].len!=84)return EINVAL;
+			msgs[1].buf[0]=f->bad_info?0:0xa5,msgs[1].buf[1]=f->bad_type?2:1;
+			msgs[1].buf[7]=2,msgs[1].buf[10]=f->bad_chip?0:0x39,msgs[1].buf[11]=0x36;
+			msgs[1].buf[80]=f->bound_x,msgs[1].buf[81]=f->bound_x>>8;
+			msgs[1].buf[82]=f->bound_y,msgs[1].buf[83]=f->bound_y>>8;
 		}else if(f->ftm5&&msgs[0].buf[0]==0x86&&f->events++==0){
 			uint8_t event[]={f->release?0x33:0x13,0x21,f->x,(f->x>>8)|((f->y&15)<<4),f->y>>4,0,0,0};
 			memcpy(msgs[1].buf,event,MIN(msgs[1].len,sizeof(event)));
@@ -140,30 +149,78 @@ static int touch_test(void){
 		}
 		if(i==3){
 			f->ftm5=true;
+			f->bound_x=2247,f->bound_y=1079;
 			f->ts.prop.max_x=f->ts.prop.max_y=0;
-			check(!touch_detect(&f->ts)&&!f->ts.prop.max_x&&!f->ts.prop.max_y&&!f->system_info);
-			f->ts.prop.max_x=1079,f->ts.prop.max_y=2247;
+			check(!touch_detect(&f->ts)&&f->ts.prop.max_x==2247&&f->ts.prop.max_y==1079);
+			check(f->system_info==1&&!f->info_requests);
 			f->x=0x356,f->y=0x789;
 			f->events=0;
-			check(protocols[i]->read(&f->ts)==0&&f->ts.contacts[2].active&&f->ts.contacts[2].x==0x356&&f->ts.contacts[2].y==0x789);
+			check(protocols[i]->read(&f->ts)==0&&f->ts.contacts[2].active&&f->ts.contacts[2].x==0x356&&f->ts.contacts[2].y==1079);
 			f->events=0,f->release=true;
 			check(protocols[i]->read(&f->ts)==0&&!f->ts.contacts[2].active);
 			fdt tree=zalloc(1024);
 			if(!tree||fdt_create_empty_tree(tree,1024)){free(tree);failed++;break;}
 			f->dev.of=(of_node){.fdt=&tree,.node=0};
-			f->ts.prop=(touchscreen_properties){0};
-			check(touch_geometry(&f->ts)==EINVAL);
 			for(unsigned binding=0;binding<2;binding++){
+				check(!fdt_create_empty_tree(tree,1024));
+				check(!fdt_setprop_string(tree,0,"compatible","st,fts"));
+				if(!binding)check(!fdt_setprop_u32(tree,0,"fts,irq-flags",0x2008));
+				f->ts.prop=(touchscreen_properties){0};
+				check(!touch_detect(&f->ts)&&!touch_geometry(&f->ts));
+				check(f->ts.prop.max_x==2247&&f->ts.prop.max_y==1079);
+				f->ts.input=(input_dev){.name="i2c-touch-geometry-test",.dev=&f->dev,.kind=INPUT_DEVICE_TOUCHSCREEN};
+				check(!input_set_abs_params(&f->ts.input,ABS_MT_POSITION_X,0,f->ts.prop.max_x,0,0,0));
+				check(!input_set_abs_params(&f->ts.input,ABS_MT_POSITION_Y,0,f->ts.prop.max_y,0,0,0));
+				int registered=input_register_device(&f->ts.input);
+				check(!registered);
+				if(registered)break;
+				for(unsigned mask=0;mask<(binding?8U:1U);mask++){
+					const char*flags[]={"touchscreen-inverted-x","touchscreen-inverted-y","touchscreen-swapped-x-y"};
+					for(unsigned bit=0;bit<ARRAY_SIZE(flags);bit++){
+						if(mask&BIT(bit))check(!fdt_setprop(tree,0,flags[bit],NULL,0));
+						else (void)fdt_delprop(tree,0,flags[bit]);
+					}
+					check(!touchscreen_parse_properties(&f->ts.input,true,&f->ts.prop));
+					check(f->ts.prop.max_x==2247&&f->ts.prop.max_y==1079&&
+						f->ts.prop.invert_x==!!(mask&1)&&f->ts.prop.invert_y==!!(mask&2)&&f->ts.prop.swap_x_y==!!(mask&4));
+					check(f->ts.input.absinfo[ABS_MT_POSITION_X].maximum==((mask&4)?1079:2247)&&
+						f->ts.input.absinfo[ABS_MT_POSITION_Y].maximum==((mask&4)?2247:1079));
+					for(unsigned endpoint=0;endpoint<5;endpoint++){
+						f->x=endpoint==4?71:endpoint&1?2247:0,f->y=endpoint==4?132:endpoint&2?1079:0;
+						f->events=0,f->release=false;
+						check(!protocols[i]->read(&f->ts)&&f->ts.contacts[2].x==f->x&&f->ts.contacts[2].y==f->y);
+						unsigned x=mask&1?2247-f->x:f->x,y=mask&2?1079-f->y:f->y;
+						touchscreen_report_pos(&f->ts.input,&f->ts.prop,f->ts.contacts[2].x,f->ts.contacts[2].y,true);
+						check(f->ts.input.absinfo[ABS_MT_POSITION_X].value==((mask&4)?y:x)&&
+							f->ts.input.absinfo[ABS_MT_POSITION_Y].value==((mask&4)?x:y));
+					}
+					/* Reparse starts from controller axes, not the last swapped axes. */
+					check(!input_set_abs_params(&f->ts.input,ABS_MT_POSITION_X,0,2247,0,0,0));
+					check(!input_set_abs_params(&f->ts.input,ABS_MT_POSITION_Y,0,1079,0,0,0));
+				}
+				check(!input_unregister_device(&f->ts.input));
 				check(!fdt_setprop_u32(tree,0,binding?"touchscreen-size-x":"fts,x-max",binding?1080:1079));
 				check(!fdt_setprop_u32(tree,0,binding?"touchscreen-size-y":"fts,y-max",binding?2248:2247));
-				check(!touch_detect(&f->ts)&&!touch_geometry(&f->ts)&&!f->system_info);
+				check(!touch_detect(&f->ts)&&!touch_geometry(&f->ts));
 				check(f->ts.prop.max_x==1079&&f->ts.prop.max_y==2247);
-				for(unsigned endpoint=0;endpoint<4;endpoint++){
-					f->x=endpoint&1?1079:0,f->y=endpoint&2?2247:0;
-					f->events=0,f->release=false;
-					check(!protocols[i]->read(&f->ts)&&f->ts.contacts[2].x==f->x&&f->ts.contacts[2].y==f->y);
-				}
 			}
+			check(!fdt_create_empty_tree(tree,1024));
+			for(unsigned fault=0;fault<8;fault++){
+				f->bad_info=fault==0,f->bad_type=fault==1,f->bad_chip=fault==2,f->short_info=fault==3;
+				f->info_error=fault==4?ETIMEDOUT:0;
+				f->bound_x=fault==5?0:fault==6?4096:2247,f->bound_y=fault==7?0:1079;
+				f->ts.prop=(touchscreen_properties){0};
+				check(!touch_detect(&f->ts)&&touch_geometry(&f->ts)==EINVAL);
+				check(!fdt_setprop_u32(tree,0,"touchscreen-size-x",800)&&!fdt_setprop_u32(tree,0,"touchscreen-size-y",1280));
+				check(!touch_detect(&f->ts)&&!touch_geometry(&f->ts)&&f->ts.prop.max_x==799&&f->ts.prop.max_y==1279);
+				check(!fdt_delprop(tree,0,"touchscreen-size-x")&&!fdt_delprop(tree,0,"touchscreen-size-y"));
+			}
+			f->bad_info=f->bad_type=f->bad_chip=f->short_info=false,f->info_error=0;
+			f->bound_x=f->bound_y=4095;
+			check(!touch_detect(&f->ts)&&!touch_geometry(&f->ts)&&f->ts.prop.max_x==4095&&f->ts.prop.max_y==4095);
+			f->x=f->y=4095,f->events=0,f->release=false;
+			check(!protocols[i]->read(&f->ts)&&f->ts.contacts[2].x==4095&&f->ts.contacts[2].y==4095);
+			check(!f->info_requests);
 			free(tree);
 			f->dev.of=(of_node){0};
 			f->ftm5=false;
