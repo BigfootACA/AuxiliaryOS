@@ -364,8 +364,8 @@ int wait_queue_wait_guarded_timeout(
  * sched_lock. Drop both masks before switching away, then reacquire the guard
  * with a fresh saved state before returning to the condition loop.
  */
-int wait_queue_wait_guarded_irqsave(
-	wait_queue*wq,spinlock*guard,uintn_t*flags
+static int wait_queue_wait_guarded_irqsave_signal(
+	wait_queue*wq,spinlock*guard,uintn_t*flags,bool fatal
 ){
 	task*t;
 	if(unlikely(!wq||!guard||!flags))RET(EINVAL);
@@ -373,7 +373,7 @@ int wait_queue_wait_guarded_irqsave(
 	if(unlikely(!(t=task_current())))RET(ESRCH);
 	if(unlikely(t->is_idle))RET(EPERM);
 	sched_lock_acquire();
-	if(signal_pending(t)){
+	if(fatal?signal_pending_fatal(t):signal_pending(t)){
 		sched_lock_release();
 		return EINTR;
 	}
@@ -382,8 +382,20 @@ int wait_queue_wait_guarded_irqsave(
 	spinlock_unlock_irqrestore(guard,*flags);
 	schedule();
 	*flags=spinlock_lock_irqsave(guard);
-	if(signal_pending(t))return EINTR;
+	if(fatal?signal_pending_fatal(t):signal_pending(t))return EINTR;
 	return 0;
+}
+
+int wait_queue_wait_guarded_irqsave(
+	wait_queue*wq,spinlock*guard,uintn_t*flags
+){
+	return wait_queue_wait_guarded_irqsave_signal(wq,guard,flags,false);
+}
+
+int wait_queue_wait_guarded_irqsave_killable(
+	wait_queue*wq,spinlock*guard,uintn_t*flags
+){
+	return wait_queue_wait_guarded_irqsave_signal(wq,guard,flags,true);
 }
 
 // as wait_queue_wait_guarded_uninterruptible, for a guard taken with IRQs masked

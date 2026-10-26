@@ -180,12 +180,12 @@ static int fuse_dev_rpc(fuse_super*super,const void*in,size_t size,
 	if((r=fuse_enqueue(c,req))){fuse_request_free(req);return r;}
 	if(force)r=wait_for_completion_uninterruptible(&req->done);
 	else for(;;){
-		r=wait_for_completion(&req->done);
+		r=req->interrupt_requested?wait_for_completion_killable(&req->done):wait_for_completion(&req->done);
 		if(r!=EINTR)break;
 		if(!t||!signal_pending_effective(t))continue;
 		spinlock_lock(&c->lock);
 		if(req->finished){spinlock_unlock(&c->lock);break;}
-		if(!req->sent&&fuse_fatal_signal()){
+		if(!req->sent&&signal_pending_fatal(t)){
 			r=EINTR;fuse_unlink(c,req);removed=true;
 			spinlock_unlock(&c->lock);
 			wait_queue_wake_all(&c->writable);
@@ -196,10 +196,10 @@ static int fuse_dev_rpc(fuse_super*super,const void*in,size_t size,
 			req->interrupt_unique=fuse_next_unique(super);
 			req->interrupt_pending=true;
 		}
+		bool sent=req->sent;
 		spinlock_unlock(&c->lock);
 		wait_queue_wake_all(&c->readable);
-		r=wait_for_completion_uninterruptible(&req->done);
-		break;
+		if(sent){r=wait_for_completion_uninterruptible(&req->done);break;}
 	}
 	spinlock_lock(&c->lock);
 	if(req->finished){

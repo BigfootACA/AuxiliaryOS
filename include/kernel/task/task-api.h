@@ -119,6 +119,9 @@ extern int wait_queue_wait_guarded_timeout(
 extern int wait_queue_wait_guarded_irqsave(
 	wait_queue*wq,spinlock*guard,uintn_t*flags
 );
+extern int wait_queue_wait_guarded_irqsave_killable(
+	wait_queue*wq,spinlock*guard,uintn_t*flags
+);
 extern int wait_queue_wait_guarded_irqsave_uninterruptible(
 	wait_queue*wq,spinlock*guard,uintn_t*flags
 );

@@ -21,14 +21,14 @@ extern void ktest_check(bool ok,const char*what);
 #define TARGET "/tmp/fuse-peer"
 typedef struct peer_stats{
 	unsigned init,opens,releases,flushes,lookups,forgets,accesses,interrupts,written,dirs,bad;
-	unsigned getattr,reads,read_flags,write_flags;
+	unsigned getattr,reads,statfs,read_flags,write_flags;
 	uint64_t read_offset,write_offset;
 }peer_stats;
 typedef struct wire_peer{
 	int fd,event,stats;
 	uint32_t hold;
 	unsigned policy;
-	bool held_init,created,run;
+	bool held_init,created,run,paused;
 	bool strict,flushed,saw_enodev;
 	char access_mode;
 	mode_t mode;
@@ -160,6 +160,7 @@ static void process(wire_peer*p,const fuse_in_header*in){
 			break;
 		case FUSE_STATFS:{
 			fuse_statfs_out out={.st={.bsize=4096,.frsize=4096,.namelen=255}};
+			p->count.statfs++;
 			reply(p,in->unique,0,&out,sizeof(out));break;
 		}
 		case FUSE_DESTROY:reply(p,in->unique,0,NULL,0);p->run=false;break;
@@ -179,7 +180,7 @@ static void peer_loop(int command,int eventfd,int stats,bool allow,bool held,uin
 	if(!input||!p.pending||p.fd<0||mount("peer",TARGET,"fuse",0,options)<0)_exit(101);
 	notice(&p,'R');
 	while(p.run){
-		struct pollfd items[2]={{.fd=command,.events=POLLIN},{.fd=p.fd,.events=POLLIN}};
+		struct pollfd items[2]={{.fd=command,.events=POLLIN},{.fd=p.paused?-1:p.fd,.events=POLLIN}};
 		if(poll(items,2,-1)<0){if(errno==EINTR)continue;break;}
 		if(items[0].revents&POLLIN){
 			char c;if(read(command,&c,1)!=1)break;
@@ -201,9 +202,11 @@ static void peer_loop(int command,int eventfd,int stats,bool allow,bool held,uin
 			else if(c=='x'){p.mode=S_IFREG|0555;notice(&p,'A');}
 			else if(c=='d'||c=='n'){p.access_mode=c;notice(&p,'A');}
 			else if(c=='q')notice(&p,'A');
+			else if(c=='t'||c=='r'){p.paused=c=='t';notice(&p,'A');}
+			else if(c=='b')notice(&p,ready(p.fd)?'B':'N');
 			else if(c=='z')break;
 		}
-		if(items[1].revents&POLLIN){
+		if(!p.paused&&(items[1].revents&POLLIN)){
 			ssize_t size=read(p.fd,input,65536);
 			if(size>0)process(&p,(void*)input);
 			else if(size<0&&errno!=EAGAIN)break;
@@ -256,6 +259,13 @@ static void stop(peer*p){
 static void ignore(int sig){(void)sig;}
 static void handler(void){struct sigaction action={.sa_handler=ignore};sigemptyset(&action.sa_mask);sigaction(SIGUSR1,&action,NULL);}
 static bool child_ok(pid_t child){int status=0;return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);}
+static bool reaped(pid_t child,int*status){
+	for(unsigned i=0;child>0&&i<200;i++){
+		if(waitpid(child,status,WNOHANG)==child)return true;
+		usleep(10000);
+	}
+	return false;
+}
 
 static void initialization(void){
 	peer p=start(false,true,0,0);check(p.pid>0,"INIT is sent without any client or init callback readiness dependency");
@@ -404,6 +414,32 @@ static void ignored_signal(void){
 	struct pollfd item={.fd=result[0],.events=POLLIN};
 	check(poll(&item,1,100)==0,"an ignored signal does not return EINTR from GETATTR");
 	command(&p,'p');check(child_ok(child),"GETATTR completes after the ignored signal");close(result[0]);stop(&p);
+}
+static void unsent_signal(bool handled){
+	peer p=start(true,false,0,0);check(p.pid>0,"start unsent request signal peer");if(p.pid<0)return;
+	peer_stats before=snapshot(&p);command(&p,'t');check(event(&p,'A'),"pause daemon reads before queuing STATFS");
+	int result[2];pipe(result);pid_t child=fork();
+	if(!child){
+		close(result[0]);handler();struct statfs st;int r=statfs(TARGET,&st);
+		write(result[1],r<0&&errno==EINTR?"I":"E",1);_exit(2);
+	}
+	close(result[1]);command(&p,'b');check(event(&p,'B'),"STATFS is queued but has not reached the daemon");
+	if(handled){
+		check(!kill(child,SIGUSR1),"post a handled signal to the unsent request");
+		struct pollfd item={.fd=result[0],.events=POLLIN};
+		check(poll(&item,1,100)==0,"a handled signal retains the unsent request until a reply or fatal signal");
+	}
+	check(!kill(child,SIGKILL),"post a fatal signal while the request remains unsent");
+	int status=0;bool ended=reaped(child,&status);
+	check(ended&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL,
+		handled?"a later SIGKILL cancels the unsent request without a daemon reply":
+		"SIGKILL cancels an unsent request without a daemon reply");
+	command(&p,'r');check(event(&p,'A'),"resume reads after cancelling the request");
+	if(!ended)waitpid(child,&status,0);
+	peer_stats after=snapshot(&p);
+	check(after.statfs==before.statfs+1&&after.interrupts==before.interrupts,
+		"the cancelled request and its INTERRUPT are both absent from the daemon queue");
+	close(result[0]);stop(&p);
 }
 static void flush_interrupt(void){
 	peer p=start(true,false,FUSE_FLUSH,0);check(p.pid>0,"start delayed FLUSH peer");if(p.pid<0)return;
@@ -680,7 +716,8 @@ void test_fuse_regressions(void){
 	check(child_ok(unit),"native library fault injection restores backing fds and node references");
 	mkdir(TARGET,0755);initialization();identity(false);identity(true);permissions();open_permissions();
 	delayed(FUSE_WRITE,1);delayed(FUSE_OPEN,2);delayed(FUSE_CREATE,1);
-	ignored_signal();flush_interrupt();release_background();attribute_aliases();
+	ignored_signal();unsent_signal(false);unsent_signal(true);
+	flush_interrupt();release_background();attribute_aliases();
 	write_privileges();dynamic_flags();mappings();malformed_replies();
 	writer_serialization();stat_interrupt();unmount_without_destroy();rmdir(TARGET);
 }

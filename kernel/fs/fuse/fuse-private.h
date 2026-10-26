@@ -56,7 +56,6 @@ extern int fuse_ensure_init(fuse_super*super);
 extern int fuse_start_init(fuse_super*super);
 extern int fuse_accessible(fuse_super*super);
 extern bool fuse_force(uint32_t opcode);
-extern bool fuse_fatal_signal(void);
 extern int fuse_call(fuse_super*super,uint32_t opcode,uint64_t nodeid,
 	const void*payload,size_t size,const void*tail,size_t tail_size,
 	void*out,size_t capacity,size_t*used);

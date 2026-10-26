@@ -51,6 +51,7 @@ extern void completion_reinit(completion*c);
 extern void complete(completion*c);
 extern void complete_all(completion*c);
 extern int wait_for_completion(completion*c);
+extern int wait_for_completion_killable(completion*c);
 extern int wait_for_completion_uninterruptible(completion*c);
 /* Explicit lock-free worker boundary: callers must hold no other locks.
  * Freezing does not consume or fabricate a completion. */

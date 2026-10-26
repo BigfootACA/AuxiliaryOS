@@ -185,6 +185,7 @@ extern bool signal_pending(struct task*t);
  * through, is dropped here instead.
  */
 extern bool signal_pending_effective(struct task*t);
+extern bool signal_pending_fatal(struct task*t);
 // what init takes with no handler for it: a fault of its own, and the kernel's SIGKILL
 extern bool signal_init_forced(int sig,int code);
 extern void signal_defer_mask_restore(struct task*t,uint64_t saved);

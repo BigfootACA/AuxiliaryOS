@@ -159,6 +159,23 @@ bool signal_pending(task*t){
 	return ret;
 }
 
+bool signal_pending_fatal(task*t){
+	signal_state*s=t?t->signals:NULL;
+	uint64_t pending;
+	bool fatal=false;
+	if(!s)return false;
+	spinlock_lock(&s->lock);
+	pending=s->pending&~s->blocked;
+	spinlock_unlock(&s->lock);
+	if(!pending)return false;
+	spinlock_lock(&s->handlers->lock);
+	for(int sig=1;sig<=NSIG&&!fatal;sig++)
+		fatal=(pending&sigmask(sig))&&s->handlers->action[sig-1].handler==SIG_DFL&&
+			signal_default_is_fatal(sig);
+	spinlock_unlock(&s->handlers->lock);
+	return fatal;
+}
+
 bool signal_pending_effective(task*t){
 	signal_state*s;
 	uint64_t ready,ignored=0;
