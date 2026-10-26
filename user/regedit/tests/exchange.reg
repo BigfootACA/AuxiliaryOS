@@ -1,0 +1,28 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\RoundTrip]
+@="default"
+"a=b\"\\"="escaped name"
+"None"=hex(0):
+"String"="plain text"
+"Expand"=hex(2):25,00,53,00,79,00,73,00,74,00,65,00,6d,00,52,00,6f,00,6f,00,74,00,25,00,00,00
+"Binary"=hex:00,01,7f,ff
+"Dword"=dword:00000010
+"HexDword"=dword:12345678
+"BigEndian"=hex(5):01,23,45,67
+"Link"=hex(6):61,00,00,00
+"Multi"=hex(7):61,00,3b,00,00,00,00,00,62,00,00,00,00,00,00,00
+"Resource"=hex(8):01,02,03
+"Descriptor"=hex(9):04,05,06
+"Requirements"=hex(a):07,08,09
+"Qword"=hex(b):88,77,66,55,44,33,22,11
+"Embedded"=hex(1):61,00,00,00,62,00,0a,00,00,00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\RoundTrip\Nested]
+"Number"=dword:0000000a
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Has/Slash]
+"Literal"=dword:12345678
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\$$$PROTO.HIV]
+"Literal"="same name as internal root"
