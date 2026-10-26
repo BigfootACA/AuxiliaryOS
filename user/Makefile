@@ -50,6 +50,10 @@ include $(TOPDIR)/user/ipcbus-bench/Makefile
 include $(TOPDIR)/user/ipcbus-stress/Makefile
 include $(TOPDIR)/user/toolbox/Makefile
 include $(TOPDIR)/user/sh/Makefile
+include $(TOPDIR)/user/regedit/Makefile
+include $(TOPDIR)/user/bcdedit/Makefile
+include $(TOPDIR)/user/registry-editor/Makefile
+include $(TOPDIR)/user/boot-config/Makefile
 target-user += $(O)/user/start.c.o
 
 # Each program translates its text in its own gettext domain, named after its

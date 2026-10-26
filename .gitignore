@@ -69,3 +69,4 @@ __pycache__
 utils/gen-symtab
 utils/print-folder
 /files
+/kernel-tests.*

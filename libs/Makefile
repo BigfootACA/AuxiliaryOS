@@ -17,6 +17,8 @@ include $(TOPDIR)/libs/quickjs/Makefile
 include $(TOPDIR)/libs/lua/Makefile
 include $(TOPDIR)/libs/micropython/Makefile
 include $(TOPDIR)/libs/script-math/Makefile
+include $(TOPDIR)/libs/hivex/Makefile
+include $(TOPDIR)/libs/libbcdedit/Makefile
 $(O)/libs/builtin.a: $(target-libs)
 target-kernel += $(O)/libs/builtin.a
 target += $(O)/libs/builtin.a

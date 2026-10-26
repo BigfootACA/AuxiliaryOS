@@ -455,6 +455,33 @@ expect_in "settings" "$LOGDIR/settings.log" \
 	'settings selftest: all checks passed' \
 	'settings pages, service updates and accessibility checks pass'
 
+run_case "regedit" 1 yes "loglevel=6 rdinit=/bin/regedit-selftest poweroff_after_test"
+expect_in "regedit" "$LOGDIR/regedit.log" \
+	'regedit selftest: [0-9]+ passed, 0 failed' \
+	'registry values, exchange files and untouched hives pass'
+
+run_case "bcdedit" 1 yes "loglevel=6 rdinit=/bin/bcdedit-selftest poweroff_after_test"
+expect_in "bcdedit" "$LOGDIR/bcdedit.log" \
+	'bcdedit selftest: [0-9]+ passed, 0 failed' \
+	'BCD objects, elements, devices and command operations pass'
+
+run_case "hive-parsing" 1 yes "loglevel=6 rdinit=/bin/hive-parsing poweroff_after_test"
+expect_in "hive-parsing" "$LOGDIR/hive-parsing.log" \
+	'hivex parsing tests: 0 failure\(s\)' \
+	'big-data and malformed hive records are handled safely'
+
+run_case "registry-editor" 1 yes \
+	"loglevel=6 rdinit=/bin/registry-editor-selftest poweroff_after_test"
+expect_in "registry-editor" "$LOGDIR/registry-editor.log" \
+	'registry-editor selftest: all checks passed' \
+	'the registry editor tree, actions and dialogs work'
+
+run_case "boot-config" 1 yes \
+	"loglevel=6 rdinit=/bin/boot-config-selftest poweroff_after_test"
+expect_in "boot-config" "$LOGDIR/boot-config.log" \
+	'boot-config selftest: all checks passed' \
+	'the boot configuration list, actions and dialogs work'
+
 # One complete kernel + userspace regression. Keep it at debug level: verbose
 # syscall tracing emits well over one hundred thousand serial lines and can
 # dominate the test runtime on a busy host. The short SMP kernel-only run

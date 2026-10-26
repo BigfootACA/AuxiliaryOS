@@ -2,8 +2,10 @@ kifs-programs := esysmgr esysctl busctl busmgr devctl confd logd logctl logcat s
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	desktop-shell window-manager screenshot desktop-session notificationd \
 	notify-send portald imaged assistive terminal settings bootmenu bootmgrd btmgrd \
-	system-monitor sh toolbox ldso script
-kifs-libraries := libc libconf liblvgl libgui libmxml libtsm libyaml libcjson
+	system-monitor regedit bcdedit registry-editor boot-config sh toolbox \
+	ldso script
+kifs-libraries := libc libconf liblvgl libgui libmxml libtsm libyaml libcjson \
+	libhivex libbcdedit
 kifs-units := confd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp
 $(O)/kernel/fs/kifs/builtin.S.o: \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-programs))) \
