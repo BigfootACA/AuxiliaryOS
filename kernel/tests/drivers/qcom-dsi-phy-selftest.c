@@ -28,6 +28,28 @@ static int qcom_dsi_phy_build_clock_tree(fdt tree,size_t size,int*phy_node,int*c
 	return *phy_node<0||*consumer_node<0?EIO:0;
 }
 
+static bool qcom_dsi_phy_test_adopt(unsigned mux,bool cphy,bool valid,uint64_t pixel){
+	static const qcom_dsi_phy_variant variant={
+		.generation=QCOM_DSI_PHY_7NM,
+		.min_pll_rate=600000000ULL,
+		.max_pll_rate=5000000000ULL,
+	};
+	uint32_t registers[0x400/sizeof(uint32_t)]={0};
+	device dev={.id="dsi-phy-selftest"};
+	qcom_dsi_phy d={
+		.dev=&dev,.variant=&variant,.base=(uint8_t*)registers,
+		.base_length=0x200,.pll_base=(uint8_t*)registers+0x200,.pll_length=0x200,
+		.bit_rate=756840000,.pixel_rate=172992000,.cphy=cphy,
+	};
+	int r;
+	phy_write(&d,0x10,0x21);
+	phy_write(&d,0x14,0x30|mux);
+	pll_write(&d,0xe0,19);
+	pll_write(&d,0x1b0,1);
+	r=dsi_phy_adopt_pll(&d);
+	return valid?!r&&d.pll_on&&d.pixel_rate==pixel:r==ENXIO&&!d.pll_on;
+}
+
 static int qcom_dsi_phy_clock_selftest(void){
 	static const qcom_dsi_phy_variant variant={
 		.name="10nm downstream selftest",
@@ -90,6 +112,11 @@ static int qcom_dsi_phy_clock_selftest(void){
 	check(!r && d.byte_rate == 100000000ULL && d.bit_rate == 800000000ULL &&
 	      d.pixel_rate == 266666666ULL,
 	      "propagate byte rates and round pixel output to a real PHY postdivider");
+	check(qcom_dsi_phy_test_adopt(0,true,true,378420000),"adopt C-PHY from the bit-clock mux");
+	check(qcom_dsi_phy_test_adopt(1,true,true,189210000),"adopt C-PHY from the divided bit-clock mux");
+	check(qcom_dsi_phy_test_adopt(3,true,true,108120000),"adopt C-PHY from the VCO two-sevenths mux");
+	check(qcom_dsi_phy_test_adopt(2,true,false,0),"reject an unsupported C-PHY pixel mux");
+	check(qcom_dsi_phy_test_adopt(3,false,false,0),"reject the C-PHY-only mux on D-PHY");
 	r=failed?EIO:0;
 out:
 	clk_put(pixel_clock);

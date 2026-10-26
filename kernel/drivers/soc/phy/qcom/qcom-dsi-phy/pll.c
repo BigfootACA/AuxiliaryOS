@@ -615,9 +615,9 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 	dev_dbg(d->dev, "firmware PLL: lock %#x multiplier %#x dividers %#x mux %u, wanted %#x bit divider %u at %llu Hz",
 		 lock, running_dec, running_dividers, running_mux, dec, bit_div, (unsigned long long)d->vco_rate);
 	if (!(lock & BIT(0)) || running_dec != dec || (running_dividers & 0xfU) != bit_div || !running_pixel_div ||
-	    running_mux != (d->cphy ? 3U : running_mux & 1U))
+	    (running_mux > 1U && (!d->cphy || running_mux != 3U)))
 		return ENXIO;
-	input = d->cphy ? d->vco_rate * 2 / 7 : d->bit_rate;
+	input = running_mux == 3U ? d->vco_rate * 2 / 7 : d->bit_rate;
 	d->pixel_rate = input / (running_pixel_div * (running_mux == 1 ? 2U : 1U));
 	if (peer)
 		peer->pixel_rate = d->pixel_rate;

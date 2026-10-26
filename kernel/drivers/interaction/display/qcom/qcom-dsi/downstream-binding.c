@@ -280,6 +280,23 @@ static int dsi_downstream_read_timing(qcom_dsi*d,int*timing_node){
 	return 0;
 }
 
+static int dsi_downstream_parse_link(qcom_dsi*d){
+	static const char*const lanes[]={
+		"qcom,mdss-dsi-lane-0-state","qcom,mdss-dsi-lane-1-state",
+		"qcom,mdss-dsi-lane-2-state","qcom,mdss-dsi-lane-3-state",
+	};
+	unsigned mask=0;
+	d->cphy=dsi_property_present(&d->downstream_panel,"qcom,panel-cphy-mode");
+	for(unsigned i=0;i<ARRAY_SIZE(lanes);i++)
+		if(dsi_property_present(&d->downstream_panel,lanes[i]))mask|=BIT(i);
+	if(!mask)mask=d->cphy?7U:15U;
+	/* Non-contiguous physical lanes need an explicit lane-swap mapping. */
+	if((mask&(mask+1U))||(d->cphy&&mask>7U))return ENOTSUP;
+	d->lanes=d->max_data_lanes=(unsigned)__builtin_popcount(mask);
+	d->lane_swap=0;
+	return 0;
+}
+
 static int dsi_downstream_parse_phy_timing(qcom_dsi*d){
 	const uint8_t*bytes;
 	uint32_t value;
@@ -364,7 +381,7 @@ static const dsi_downstream_rc dsi_downstream_rc_scr1[]={
 
 static int dsi_downstream_fill_rc(display_dsc_config*c,uint32_t scr){
 	static const uint8_t thresholds[]={0x0e,0x1c,0x2a,0x38,0x46,0x54,0x62,0x69,0x70,0x77,0x79,0x7b,0x7d,0x7e};
-	const dsi_downstream_rc*table=scr?dsi_downstream_rc_scr1:dsi_downstream_rc_v11,*rc=NULL;
+	const dsi_downstream_rc*table=scr||c->dsc_version_minor==2U?dsi_downstream_rc_scr1:dsi_downstream_rc_v11,*rc=NULL;
 	for(unsigned i=0;i<ARRAY_SIZE(dsi_downstream_rc_v11);i++)
 		if(table[i].bpc==c->bits_per_component&&table[i].bpp==c->bits_per_pixel>>4)rc=&table[i];
 	if(!rc)return ENOTSUP;
@@ -380,6 +397,10 @@ static int dsi_downstream_fill_rc(display_dsc_config*c,uint32_t scr){
 	c->initial_offset=rc->initial_offset;
 	c->initial_xmit_delay=rc->initial_xmit_delay;
 	c->first_line_bpg_offset=scr?15U:12U;
+	if(c->dsc_version_minor==2U){
+		unsigned height=c->slice_height;
+		c->first_line_bpg_offset=height<8U?2U*(height-1U):12U+9U*MIN(34U,height-8U)/100U;
+	}
 	c->line_buf_depth=c->bits_per_component+1U;
 	return 0;
 }
@@ -393,10 +414,10 @@ static int dsi_downstream_parse_dsc(qcom_dsi*d,int timing_node){
 	if(!dsi_property_present(&timing,"qcom,compression-mode"))return 0;
 	if((r=dsi_read_optional_u32(&timing,"qcom,mdss-dsc-version",&version))!=0)return r;
 	if((r=dsi_read_optional_u32(&timing,"qcom,mdss-dsc-scr-version",&scr))!=0)return r;
-	if(version!=0x11||scr>1U)return ENOTSUP;
+	if((version!=0x11&&version!=0x12)||scr>1U)return ENOTSUP;
 	*c=(display_dsc_config){
 		.dsc_version_major=1,
-		.dsc_version_minor=1,
+		.dsc_version_minor=version&0xfU,
 		.convert_rgb=true,
 		.rc_tgt_offset_high=3,
 		.rc_tgt_offset_low=3,
@@ -409,7 +430,7 @@ static int dsi_downstream_parse_dsc(qcom_dsi*d,int timing_node){
 	};
 	if(of_read_u32(&timing,"qcom,mdss-dsc-slice-width",&value)||value>UINT16_MAX)return EINVAL;
 	c->slice_width=(uint16_t)value;
-	if(of_read_u32(&timing,"qcom,mdss-dsc-slice-height",&value)||value>UINT16_MAX)return EINVAL;
+	if(of_read_u32(&timing,"qcom,mdss-dsc-slice-height",&value)||!value||value>UINT16_MAX)return EINVAL;
 	c->slice_height=(uint16_t)value;
 	if(of_read_u32(&timing,"qcom,mdss-dsc-slice-per-pkt",&value)||!value||value>UINT8_MAX)return EINVAL;
 	d->downstream_slices_per_packet=value;
@@ -527,6 +548,7 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	if (r)
 		return r;
 	d->downstream_panel_valid=true;
+	if((r=dsi_downstream_parse_link(d))!=0)return r;
 	(void)of_read_u32(&d->dev->of,"cell-index",&cell);
 	d->downstream_intf_id=cell+1U;
 	(void)of_read_u32(&d->downstream_panel,"qcom,mdss-dsi-virtual-channel-id",&channel);

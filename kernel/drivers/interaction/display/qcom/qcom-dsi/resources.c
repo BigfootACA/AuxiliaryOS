@@ -46,6 +46,7 @@ static int dsi_parse_lane_map(qcom_dsi*d){
 	uint32_t lanes[4]={0,1,2,3};
 	int count;
 	int r;
+	if(d->downstream&&d->downstream_active)return 0;
 	d->max_data_lanes=4;
 	d->lanes=4;
 	d->lane_swap=0;
@@ -71,6 +72,7 @@ static int dsi_detect_phy_mode(qcom_dsi*d){
 	of_phandle_args args;
 	uint32_t type;
 	int r;
+	if(d->downstream&&d->downstream_active)return 0;
 	r=of_parse_phandle_with_args(
 		&d->dev->of,
 		"phys",
@@ -198,8 +200,14 @@ static int dsi_get_panel_supplies(qcom_dsi*d){
 		}
 		return 0;
 	}
-	for(unsigned i=0;i<ARRAY_SIZE(dsi_panel_supply_candidates);i++)
+	/* Disabled legacy aliases are not active panel requirements. */
+	for(unsigned i=0;i<ARRAY_SIZE(dsi_panel_supply_candidates);i++){
+		char property[32];
+		snprintf(property,sizeof(property),"%s-supply",dsi_panel_supply_candidates[i]);
+		if(!of_parse_phandle_with_fixed_args(&d->downstream_display,property,0,0,&args)&&
+		   !of_is_enabled(&args.node))continue;
 		if((r=dsi_get_panel_supply(d,dsi_panel_supply_candidates[i]))!=0)return r;
+	}
 	return 0;
 }
 
