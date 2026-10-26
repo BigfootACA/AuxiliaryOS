@@ -45,6 +45,7 @@ extern int qcom_icc_xlate(icc_provider*provider,const uint32_t*args,unsigned cou
 extern int qcom_bcm_calculate(qcom_icc_bcm*bcm);
 extern uint32_t qcom_bcm_command_data(qcom_icc_bcm*bcm,unsigned bucket,bool commit);
 extern int qcom_bcm_init(qcom_icc_bcm*bcm,bcm_voter*voter);
+extern void qcom_bcm_put(qcom_icc_bcm*bcm);
 extern void qcom_qos_release(qcom_icc_provider*provider);
 extern int qcom_qos_configure(qcom_icc_provider*provider);
 extern int qcom_commit_bcms(qcom_icc_bcm**bcms,size_t count);

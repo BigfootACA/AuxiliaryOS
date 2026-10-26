@@ -47,9 +47,10 @@ int qcom_bcm_init(qcom_icc_bcm*bcm,bcm_voter*voter){
 	int r;
 	if(unlikely(!bcm||!bcm->name||!*bcm->name||!voter||bcm->num_nodes>QCOM_ICC_MAX_LINKS))return EINVAL;
 	if(bcm->initialized){
-		if(bcm->voter==voter)return 0;
-		if(!qcom_icc_bcm_voter_can_rebind(bcm->voter))return EBUSY;
+		if(bcm->users&&bcm->voter!=voter)return EBUSY;
+		if(bcm->users==UINT_MAX)return EOVERFLOW;
 		bcm->voter=voter;
+		bcm->users++;
 		return 0;
 	}
 	if((r=qcom_cmd_db_read_addr(bcm->name,&address))!=0)return r;
@@ -80,7 +81,12 @@ int qcom_bcm_init(qcom_icc_bcm*bcm,bcm_voter*voter){
 		if(!qcom_node_has_bcm(node,bcm))node->bcms[node->num_bcms++]=bcm;
 	}
 	bcm->initialized=true;
+	bcm->users=1;
 	return 0;
+}
+
+void qcom_bcm_put(qcom_icc_bcm*bcm){
+	if(bcm&&bcm->users&&!--bcm->users)bcm->voter=NULL;
 }
 
 static int qcom_qos_clocks_get(qcom_icc_provider*qp){

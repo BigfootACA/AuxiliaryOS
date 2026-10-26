@@ -65,6 +65,7 @@ int qcom_icc_xlate(icc_provider*provider,const uint32_t*args,unsigned count,icc_
 
 int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 	qcom_icc_provider*qp;
+	size_t acquired=0;
 	int r;
 	if(unlikely(!dev||(qp=dev->data)==NULL))return EINVAL;
 	if(unlikely(!desc||!desc->nodes||!desc->num_nodes))return EINVAL;
@@ -91,6 +92,7 @@ int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 			break;
 		}
 		if((r=qcom_bcm_init(bcm,qp->voters[bcm->voter_idx]))!=0)break;
+		acquired=i+1;
 	}
 	mutex_unlock(&qcom_icc_lock);
 	if(r)goto fail_voter;
@@ -137,6 +139,11 @@ int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 	fail_qos:
 	qcom_qos_release(qp);
 	fail_voter:
+	if(acquired){
+		(void)mutex_lock_uninterruptible(&qcom_icc_lock);
+		for(size_t i=0;i<acquired;i++)qcom_bcm_put(desc->bcms[i]);
+		mutex_unlock(&qcom_icc_lock);
+	}
 	for(size_t i=0;i<qp->num_voters;i++)qcom_icc_bcm_voter_put(qp->voters[i]);
 	qp->voter=NULL;
 	qp->num_voters=0;
@@ -203,6 +210,7 @@ int qcom_icc_rpmh_remove(device*dev){
 	*at=qp->next;
 	qp->next=NULL;
 	qp->registered=false;
+	for(size_t i=0;i<qp->desc->num_bcms;i++)qcom_bcm_put(qp->desc->bcms[i]);
 	done:
 	mutex_unlock(&qcom_icc_lock);
 	if(r)return r;

@@ -334,15 +334,6 @@ void qcom_icc_bcm_voter_put(bcm_voter*voter){
 	spinlock_unlock(&voter_registry_lock);
 }
 
-bool qcom_icc_bcm_voter_can_rebind(bcm_voter*voter){
-	bool available;
-	if(!voter)return true;
-	spinlock_lock(&voter_registry_lock);
-	available=!voter->registered&&!voter->users;
-	spinlock_unlock(&voter_registry_lock);
-	return available;
-}
-
 static int bcm_voter_probe(device*dev){
 	bcm_voter*voter;
 	bcm_voter*it;

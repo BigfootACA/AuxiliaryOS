@@ -107,6 +107,25 @@ static int qcom_icc_kaanapali_selftest(void){
 			log_error("FAIL: %s",w); \
 		} \
 	}while(0)
+	uintptr_t owners[2]={0};
+	bcm_voter*first=(void*)&owners[0],*second=(void*)&owners[1];
+	qcom_icc_bcm shared={.name="test-shared",.initialized=true};
+	check(!qcom_bcm_init(&shared,first)&&shared.users==1,"first provider owns the BCM voter");
+	check(!qcom_bcm_init(&shared,first)&&shared.users==2,"another provider shares the same voter");
+	check(qcom_bcm_init(&shared,second)==EBUSY&&shared.voter==first&&shared.users==2,
+		"a provider cannot redirect a shared BCM");
+	qcom_bcm_put(&shared);
+	check(qcom_bcm_init(&shared,second)==EBUSY&&shared.users==1,"one remaining owner prevents rebinding");
+	qcom_bcm_put(&shared);
+	check(!shared.voter&&!shared.users,"last provider clears the voter before its release");
+	check(!qcom_bcm_init(&shared,second)&&shared.voter==second&&shared.users==1,
+		"reprobe binds the unowned BCM to a fresh voter");
+	shared.users=UINT_MAX;
+	check(qcom_bcm_init(&shared,second)==EOVERFLOW&&shared.users==UINT_MAX,"BCM ownership cannot wrap");
+	shared.users=1;
+	qcom_bcm_put(&shared);
+	qcom_bcm_put(&shared);
+	check(!shared.voter&&!shared.users,"failed provider unwind cannot underflow ownership");
 	for(size_t i=0;i<ARRAY_SIZE(providers);i++){
 		maps[i]=providers[i].map;
 		counts[i]=providers[i].count;

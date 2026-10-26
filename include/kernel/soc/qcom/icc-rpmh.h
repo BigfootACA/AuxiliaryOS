@@ -97,6 +97,7 @@ struct qcom_icc_bcm{
 	bool dirty;
 	bool keepalive;
 	bool initialized;
+	unsigned users;
 	bcm_db aux_data;
 	bcm_voter*voter;
 	uint8_t voter_idx;
@@ -150,7 +151,6 @@ struct qcom_icc_provider{
 
 extern bcm_voter*qcom_icc_bcm_voter_get(device*dev,const char*name);
 extern void qcom_icc_bcm_voter_put(bcm_voter*voter);
-extern bool qcom_icc_bcm_voter_can_rebind(bcm_voter*voter);
 extern bool qcom_icc_trace_enabled(void);
 extern int qcom_icc_bcm_voter_commit(bcm_voter*voter,qcom_icc_bcm*const*bcms,size_t count);
 
