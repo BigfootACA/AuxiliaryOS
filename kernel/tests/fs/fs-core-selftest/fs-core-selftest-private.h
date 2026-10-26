@@ -32,5 +32,6 @@ extern void test_tmpfs(void);
 extern void test_tmpfs_large(void);
 extern void test_tmpfs_large_dir(void);
 extern void test_tmpfs_many(void);
+extern void test_zipfs(void);
 
 #endif
