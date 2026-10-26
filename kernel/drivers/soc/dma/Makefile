@@ -1,8 +1,8 @@
-include $(TOPDIR)/kernel/drivers/soc/dma/sun6i-dma/Makefile
-include $(TOPDIR)/kernel/drivers/soc/dma/sun4i-dma/Makefile
-include $(TOPDIR)/kernel/drivers/soc/dma/pl330/Makefile
-include $(TOPDIR)/kernel/drivers/soc/dma/qcom-bam/Makefile
-include $(TOPDIR)/kernel/drivers/soc/dma/qcom-gpi/Makefile
+include $(if $(CONFIG_DMA_SUNXI),$(TOPDIR)/kernel/drivers/soc/dma/sun6i-dma/Makefile)
+include $(if $(CONFIG_DMA_SUNXI),$(TOPDIR)/kernel/drivers/soc/dma/sun4i-dma/Makefile)
+include $(if $(CONFIG_DMA_PL330),$(TOPDIR)/kernel/drivers/soc/dma/pl330/Makefile)
+include $(if $(CONFIG_DMA_QCOM),$(TOPDIR)/kernel/drivers/soc/dma/qcom-bam/Makefile)
+include $(if $(CONFIG_DMA_QCOM),$(TOPDIR)/kernel/drivers/soc/dma/qcom-gpi/Makefile)
 target-kernel-drivers-soc-dma += $(target-kernel-drivers-soc-dma-sun6i-dma)
 target-kernel-drivers-soc-dma += $(target-kernel-drivers-soc-dma-sun4i-dma)
 target-kernel-drivers-soc-dma += $(target-kernel-drivers-soc-dma-pl330)

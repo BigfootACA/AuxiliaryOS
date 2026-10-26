@@ -22,8 +22,12 @@ extern int blit2d_qcom_rot_engine_register(void);
 static void blit2d_register_builtins(void){
 	uintn_t flags=spinlock_lock_irqsave(&blit2d_builtins_lock);
 	if(!blit2d_builtins_ready){
+#ifdef CONFIG_BLIT_QCOM_ROT
 		(void)blit2d_qcom_rot_engine_register();
+#endif
+#ifdef CONFIG_BLIT_RGA
 		(void)blit2d_rga_engine_register();
+#endif
 		blit2d_builtins_ready=true;
 	}
 	spinlock_unlock_irqrestore(&blit2d_builtins_lock,flags);

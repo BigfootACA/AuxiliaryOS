@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "Network devices"
+
+config REALTEK_PHY
+	bool "Realtek Ethernet PHYs"
+	default y if FULL
+config MOTORCOMM_PHY
+	bool "Motorcomm Ethernet PHYs"
+	default y if FULL
+config XPOWERS_PHY
+	bool "X-Powers AC300 Ethernet PHY"
+	default y if FULL
+config SFP
+	bool "SFP transceivers"
+	default y if FULL
+
+config NET_ETHERNET
+	bool "Hardware Ethernet drivers"
+	default y if FULL
+
+config VIRTIO_NET
+	bool "Virtio network"
+	default y if FULL || QEMU
+
+if NET_ETHERNET
+
+config TULIP
+	bool "DEC Tulip"
+	default y
+
+config NE2K_PCI
+	bool "PCI NE2000"
+	default y
+
+config PCNET32
+	tristate "AMD PCnet"
+	default y
+
+config BCMGENET
+	bool "Broadcom GENET"
+	default y
+
+config STMMAC_ETH
+	bool "Synopsys Ethernet controllers"
+	default y
+
+config E100
+	tristate "Intel PRO/100"
+	default y
+
+config E1000
+	bool "Intel PRO/1000"
+	default y
+
+config E1000E
+	bool "Intel PCIe PRO/1000"
+	default y
+
+config IGB
+	bool "Intel IGB"
+	default y
+
+config RTL8139
+	tristate "Realtek RTL8139"
+	default y
+
+config R8169
+	bool "Realtek RTL8169"
+	default y
+
+config VMXNET3
+	bool "VMware VMXNET3"
+	default y
+
+config ROCKER
+	bool "Rocker switch"
+	default y
+
+endif
+
+config QCOM_IPA
+	bool "Qualcomm IP accelerator"
+	select QCOM_SOC
+	default y if FULL
+
+config USB_NET
+	bool "USB network adapters"
+	default y if FULL
+
+config CAN_DEV
+	bool "CAN controllers"
+	default y if FULL
+
+config MAC80211_HWSIM
+	bool "Virtual wireless adapter"
+	default y if FULL
+
+config ATH10K
+	bool "Qualcomm Atheros 802.11ac wireless"
+	default y if FULL
+
+config ATH11K
+	bool "Qualcomm 802.11ax wireless"
+	select MHI_BUS
+	select QCOM_SOC
+	default y if FULL
+
+config ATH12K
+	bool "Qualcomm 802.11be wireless"
+	select MHI_BUS
+	select QCOM_SOC
+	default y if FULL
+
+config AIC8800
+	bool "AIC8800 wireless"
+	default y if FULL
+
+endmenu

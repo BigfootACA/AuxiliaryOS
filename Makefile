@@ -42,6 +42,7 @@ default-cxxflags := $(CXXFLAGS) \
 	-fno-exceptions -fno-rtti \
 	-fshort-wchar
 default-incs := $(INCS) \
+	-include $(O)/include/generated/autoconf.h \
 	-I$(O)/include \
 	-I$(TOPDIR)/include \
 	-I$(TOPDIR)/include/stdc \
@@ -70,13 +71,15 @@ export O
 
 all: $(O)/kernel.kern.gz kernel.kern initramfs.cpio test-initramfs.cpio compile_commands.json
 
+include $(TOPDIR)/scripts/kconfig.mk
 include $(TOPDIR)/libc/Makefile
 include $(TOPDIR)/libs/Makefile
 include $(TOPDIR)/utils/Makefile
 include $(TOPDIR)/user/Makefile
 include $(TOPDIR)/kernel/Makefile
 include $(TOPDIR)/initramfs/Makefile
-build-object-targets := $(sort $(filter $(O)/%.o,$(foreach name,$(filter target-%,$(.VARIABLES)),$($(name)))))
+build-object-targets := $(sort $(filter $(O)/%.o,$(foreach name,$(filter target-%,$(.VARIABLES)),$($(name))) \
+	$(foreach name,$(module-names),$(module-objects-$(name))) $(module-common-objects)))
 build-dependency-files := $(patsubst %.o,%.d,$(build-object-targets))
 -include $(O)/*.d $(build-dependency-files)
 
@@ -104,23 +107,32 @@ default-cxxflags += -O0
 endif
 
 build-options-stamp := $(O)/.build-options
+cc-version := $(shell $(CC) --version 2>/dev/null | head -n1)
 build-options-value := \
 	ARCH=$(ARCH)|CROSS_COMPILE=$(CROSS_COMPILE)| \
-	CC=$(CC)|CXX=$(CXX)|CPP=$(CPP)|AS=$(AS)|LINK=$(LINK)| \
+	CC=$(CC)|CC_VERSION=$(cc-version)|CXX=$(CXX)|CPP=$(CPP)|AS=$(AS)|LINK=$(LINK)| \
 	OPTIMIZE=$(OPTIMIZE)|LTO=$(LTO)| \
 	CFLAGS=$(default-cflags)|CXXFLAGS=$(default-cxxflags)| \
 	CCFLAGS=$(default-ccflags)|INCS=$(default-incs)
 
 build-version-stamp := $(O)/.build-version
+module-vermagic-header := $(O)/include/generated/module-vermagic.h
 
 $(build-version-stamp): .FORCE
 	@mkdir -p $(@D)
-	@git describe --tags --always >$@.new 2>/dev/null || printf '%s\n' trunk >$@.new
+	@git describe --tags --always --dirty >$@.new 2>/dev/null || printf '%s\n' trunk >$@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
 
 $(build-options-stamp): .FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(build-options-value)' > $@.new
+	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
+
+$(module-vermagic-header): $(KCONFIG_AUTOCONFIG) $(build-version-stamp) $(build-options-stamp)
+	@mkdir -p $(@D)
+	@release=$$(cat $(build-version-stamp)); \
+	hash=$$(cat $(KCONFIG_AUTOCONFIG) $(build-options-stamp)|sha256sum|cut -c1-16); \
+	printf '#define MODULE_VERMAGIC "%s %s"\n' "$$release" "$$hash" >$@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
 
 $(O)/%.c.o: %.c $(O)/include/config.h $(build-options-stamp)
@@ -141,7 +153,7 @@ $(O)/%.cpp.o: %.cpp $(O)/include/config.h $(build-options-stamp)
 	CMD="$(CXX) -MMD $(default-incs) $(default-ccflags) $(default-cxxflags) $${FLAGS} -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/%.S.o: %.S $(O)/utils/print-folder $(build-options-stamp)
+$(O)/%.S.o: %.S $(O)/include/config.h $(O)/utils/print-folder $(build-options-stamp)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@[ -x $(O)/utils/print-folder ]
 	@DST=$$(realpath --relative-to=$(O) $@);\
@@ -157,20 +169,20 @@ $(O)/%.s.o: %.s $(build-options-stamp)
 	CMD="$(AS) -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/%.lds: %.lds.S $(O)/utils/print-folder $(build-options-stamp)
+$(O)/%.lds: %.lds.S $(O)/include/config.h $(O)/utils/print-folder $(build-options-stamp)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CPP     $${DST}";\
 	CMD="$(CPP) -MMD $(default-incs) $(default-ccflags) -D_ASM_FILE $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/%.a:
+$(O)/%.a: $(KCONFIG_AUTOCONFIG)
 	@mkdir -p $$(dirname $@)
 	@echo "  AR      $$(realpath --relative-to=$(O) $@)"
 	@rm -f $@
-	@$(AR) cDPrST $@ $^
+	@$(AR) cDPrST $@ $(filter %.o %.a,$^)
 	@$(RANLIB) $@
-	@(for i in $^;do case $$i in *.a)echo '-include' $$(dirname $$i)/\*.d;;*.o)echo '-include' $${i%.o}.d;;esac;done)>$@.d
+	@(for i in $(filter %.o %.a,$^);do case $$i in *.a)echo '-include' $$(dirname $$i)/\*.d;;*.o)echo '-include' $${i%.o}.d;;esac;done)>$@.d
 
 $(O)/%.dtb: %.dts
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
@@ -182,7 +194,8 @@ $(O)/%.dtb: %.dts
 	dtc -I dts -O dtb -o $@ $@.tmp
 
 $(O)/include/config.h: $(TOPDIR)/utils/gen-config-h.sh \
-	$(O)/utils/print-folder $(build-options-stamp) $(build-version-stamp)
+	$(O)/utils/print-folder $(build-options-stamp) $(build-version-stamp) \
+	$(KCONFIG_AUTOHEADER) $(module-vermagic-header)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  GEN     $${DST}";\
@@ -247,6 +260,7 @@ clean:
 	@find $(O) -type f -name '*.bin' -delete
 	@find $(O) -type f -name '*.d' -delete
 	@find $(O) -type f -name '*.o' -delete
+	@find $(O) -type f -name '*.ko' -delete
 	@find $(O) -type f -name '*.a' -delete
 	@find $(O) -type f -name '*.elf' -delete
 	@find $(O) -type f -name '*.lds' -delete

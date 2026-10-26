@@ -16,6 +16,7 @@ include $(TOPDIR)/kernel/tests/Makefile
 include $(TOPDIR)/kernel/uefi/Makefile
 include $(TOPDIR)/kernel/firmware/tables/Makefile
 include $(TOPDIR)/kernel/firmware/acpi/Makefile
+include $(TOPDIR)/kernel/module/Makefile
 
 kernel-ldflags := $(LDFLAGS) \
 	-shared -static \
@@ -26,7 +27,7 @@ kernel-ldflags := $(LDFLAGS) \
 
 $(O)/kernel.a: $(target-kernel)
 
-$(O)/kernel.sym.cmd: $(O)/kernel.a $(TOPDIR)/kernel/Makefile $(TOPDIR)/kernel/arch/$(ARCH)/Makefile
+$(O)/kernel.sym.cmd: $(O)/kernel.a $(TOPDIR)/kernel/Makefile $(TOPDIR)/kernel/arch/$(ARCH)/Makefile $(KCONFIG_AUTOCONFIG)
 	@mkdir -p $$(dirname $@)
 	@echo "  GEN     $$(realpath --relative-to=$(O) $@)"
 	@rm -f $@

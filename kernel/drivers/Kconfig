@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "Device drivers"
+source "kernel/drivers/connections/Kconfig"
+source "kernel/drivers/soc/Kconfig"
+source "kernel/drivers/power/Kconfig"
+source "kernel/drivers/platform.Kconfig"
+source "kernel/drivers/misc/Kconfig"
+source "kernel/drivers/net/Kconfig"
+source "kernel/drivers/storage/Kconfig"
+source "kernel/drivers/rtc/Kconfig"
+source "kernel/drivers/interaction/display/Kconfig"
+endmenu

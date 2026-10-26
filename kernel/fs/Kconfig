@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "Filesystems"
+
+config FAT_FS
+	bool "FAT filesystem"
+	default y if FULL
+
+config EXT4_FS
+	bool "Ext2/3/4 filesystem"
+	default y if FULL
+
+config ISO9660_FS
+	bool "ISO 9660 filesystem"
+	default y if FULL
+
+config UDF_FS
+	bool "UDF filesystem"
+	default y if FULL
+
+config EROFS_FS
+	bool "EROFS filesystem"
+	default y if FULL
+
+config 9P_FS
+	bool "9P filesystem"
+	default y if FULL
+
+config VIRTIO_FS
+	bool "Virtio filesystem"
+	default y if FULL
+
+endmenu

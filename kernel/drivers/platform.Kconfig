@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "Additional hardware drivers"
+config CRYPTO_QCOM_QCE
+	bool "Qualcomm crypto engine"
+	select QCOM_SOC
+	default y if FULL
+config CRYPTO_SUN8I_CE
+	bool "Allwinner crypto engine"
+	default y if FULL
+config CRYPTO_ROCKCHIP
+	bool "Rockchip crypto engine"
+	default y if FULL
+config RNG_QCOM
+	bool "Qualcomm random generator"
+	default y if FULL
+config RNG_ROCKCHIP
+	bool "Rockchip random generator"
+	default y if FULL
+config PCI_BRCMSTB
+	bool "Broadcom PCI host"
+	default y if FULL
+config PCI_QCOM
+	bool "Qualcomm PCI host"
+	select QCOM_SOC
+	select PHY_QCOM
+	default y if FULL
+config PCI_ROCKCHIP
+	bool "Rockchip PCI hosts"
+	default y if FULL
+config PCI_TC956X
+	bool "TC956x PCI support"
+	default y if FULL
+config PCI_PWRCTRL_QCOM
+	bool "Qualcomm wireless PCI power control"
+	select QCOM_SOC
+	default y if FULL
+config MHI_BUS
+	bool "MHI host bus"
+	default y if FULL
+config USB_DWC3
+	bool "Synopsys DWC3 and platform glue"
+	select QCOM_SOC
+	select USB_HCD_PLATFORM
+	default y if FULL
+config USB_MUSB
+	bool "Mentor MUSB and platform glue"
+	default y if FULL
+config USB_GADGET
+	bool "USB gadget functions"
+	default y if FULL
+config USB_HCD_PLATFORM
+	bool "Platform USB host controllers"
+	default y if FULL
+config USB_TYPEC_QCOM
+	bool "Qualcomm PMIC Type-C"
+	default y if FULL
+config USB_TYPEC_FUSB302
+	bool "FUSB302 Type-C"
+	default y if FULL
+config USB_TYPEC_SWITCH
+	bool "Type-C hardware switches"
+	default y if FULL
+config SERIAL_BCM2835
+	bool "Broadcom auxiliary UART"
+	default y if FULL
+config SERIAL_QCOM
+	bool "Qualcomm UARTs"
+	select QCOM_SOC
+	default y if FULL
+config ADC_QCOM
+	bool "Qualcomm PMIC ADCs"
+	default y if FULL
+config ADC_ROCKCHIP
+	bool "Rockchip ADC"
+	default y if FULL
+config ADC_SUN20I
+	bool "Allwinner ADC"
+	default y if FULL
+config HWMON_PWM_FAN
+	bool "PWM fan"
+	default y if FULL
+config HWMON_I2C
+	bool "I2C temperature, pressure and power monitors"
+	default y if FULL
+config IIO_ST_MAGN
+	bool "ST magnetometer"
+	default y if FULL
+config THERMAL_QCOM
+	bool "Qualcomm thermal sensors"
+	select ADC_QCOM
+	select QCOM_SOC
+	default y if FULL
+config THERMAL_ROCKCHIP
+	bool "Rockchip thermal sensor"
+	default y if FULL
+config THERMAL_SUN8I
+	bool "Allwinner thermal sensor"
+	default y if FULL
+config WATCHDOG_QCOM
+	bool "Qualcomm and Gunyah watchdogs"
+	default y if FULL
+config WATCHDOG_BCM2835
+	bool "Broadcom watchdog"
+	default y if FULL
+config WATCHDOG_SUNXI
+	bool "Allwinner watchdog"
+	default y if FULL
+config WATCHDOG_DW
+	bool "DesignWare watchdog"
+	default y if FULL
+config WATCHDOG_I6300ESB
+	bool "Intel 6300ESB watchdog"
+	default y if FULL || QEMU
+config TOUCHSCREEN_I2C
+	bool "I2C touchscreens"
+	default y if FULL
+config KEYBOARD_NANOSIC
+	bool "Nanosic keyboard"
+	default y if FULL
+config INPUT_BUTTONS
+	bool "GPIO, ADC and PMIC buttons"
+	default y if FULL
+config INPUT_IR
+	bool "Infrared receivers"
+	default y if FULL
+config INPUT_QCOM_HAPTICS
+	bool "Qualcomm haptics"
+	default y if FULL
+config LEDS_HARDWARE
+	bool "GPIO, I2C and PMIC LEDs"
+	default y if FULL
+config BACKLIGHT_KTZ8866
+	bool "KTZ8866 backlight"
+	default y if FULL
+config BACKLIGHT_QCOM_WLED
+	bool "Qualcomm WLED backlight"
+	default y if FULL
+config DRM_PANEL_HARDWARE
+	bool "DSI and I2C panels"
+	default y if FULL
+config DRM_BRIDGE_HARDWARE
+	bool "Display bridge devices"
+	default y if FULL
+config BLIT_RGA
+	bool "Rockchip RGA"
+	default y if FULL
+config BLIT_QCOM_ROT
+	bool "Qualcomm rotator"
+	select QCOM_SOC
+	default y if FULL
+config VIDEO_SNPS_HDMIRX
+	bool "Synopsys HDMI receiver"
+	default y if FULL
+config IPACK_TPCI200
+	bool "TPCI200 and IPOctal"
+	default y if FULL
+endmenu

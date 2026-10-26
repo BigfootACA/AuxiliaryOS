@@ -1,9 +1,9 @@
 include $(TOPDIR)/kernel/drivers/usb/core/Makefile
-include $(TOPDIR)/kernel/drivers/usb/gadget/Makefile
+include $(if $(CONFIG_USB_GADGET),$(TOPDIR)/kernel/drivers/usb/gadget/Makefile)
 include $(TOPDIR)/kernel/drivers/usb/hub/Makefile
 include $(TOPDIR)/kernel/drivers/usb/typec/Makefile
-include $(TOPDIR)/kernel/drivers/usb/dwc3/Makefile
-include $(TOPDIR)/kernel/drivers/usb/musb/Makefile
+include $(if $(CONFIG_USB_DWC3),$(TOPDIR)/kernel/drivers/usb/dwc3/Makefile)
+include $(if $(CONFIG_USB_MUSB),$(TOPDIR)/kernel/drivers/usb/musb/Makefile)
 include $(TOPDIR)/kernel/drivers/usb/host/Makefile
 target-kernel-drivers-usb += $(target-kernel-drivers-usb-core)
 target-kernel-drivers-usb += $(target-kernel-drivers-usb-gadget)

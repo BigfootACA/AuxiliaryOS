@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "GPIO, pin control and peripheral buses"
+
+config GPIO_ROCKCHIP
+	bool "Rockchip GPIO"
+	default y if FULL
+config GPIO_PL061
+	bool "PrimeCell PL061 GPIO"
+	default y if FULL || QEMU
+config GPIO_PCA953X
+	bool "PCA953x GPIO expanders"
+	default y if FULL
+config GPIO_TC956X
+	bool "TC956x GPIO"
+	select PCI_TC956X
+	default y if FULL
+config GPIO_VIRTIO
+	bool "Virtio GPIO"
+	default y if FULL || QEMU
+config PINCTRL_QCOM
+	bool "Qualcomm pin controllers"
+	select QCOM_SOC
+	default y if FULL
+config PINCTRL_ROCKCHIP
+	bool "Rockchip pin controllers"
+	default y if FULL
+config PINCTRL_SUNXI
+	bool "Allwinner pin controllers"
+	default y if FULL
+config PINCTRL_BCM
+	bool "Broadcom pin controllers"
+	default y if FULL
+config I2C_GPIO
+	bool "GPIO I2C"
+	default y if FULL
+config I2C_RK3X
+	bool "Rockchip I2C"
+	default y if FULL
+config I2C_BCM2835
+	bool "Broadcom I2C"
+	default y if FULL
+config I2C_MV64XXX
+	bool "Marvell and Allwinner I2C"
+	default y if FULL
+config I2C_QCOM_GENI
+	bool "Qualcomm GENI I2C"
+	select QCOM_SOC
+	default y if FULL
+config I2C_VIRTIO
+	bool "Virtio I2C"
+	default y if FULL || QEMU
+config I2C_MUX_PCA954X
+	bool "PCA954x I2C muxes"
+	default y if FULL
+config SPI_BCM2835
+	bool "Broadcom SPI controllers"
+	default y if FULL
+config SPI_SUN6I
+	bool "Allwinner SPI"
+	default y if FULL
+config SPI_ROCKCHIP
+	bool "Rockchip SPI and SFC"
+	default y if FULL
+config SPI_QCOM_GENI
+	bool "Qualcomm GENI SPI"
+	select QCOM_SOC
+	default y if FULL
+config SPI_QCOM_QSPI
+	bool "Qualcomm QSPI"
+	default y if FULL
+config SPI_VIRTIO
+	bool "Virtio SPI"
+	default y if FULL || QEMU
+config PWM_QCOM_LPG
+	bool "Qualcomm LPG PWM"
+	default y if FULL
+config PWM_SUNXI
+	bool "Allwinner PWM"
+	default y if FULL
+config PWM_BCM2835
+	bool "Broadcom PWM"
+	default y if FULL
+config PWM_ROCKCHIP
+	bool "Rockchip PWM"
+	default y if FULL
+endmenu

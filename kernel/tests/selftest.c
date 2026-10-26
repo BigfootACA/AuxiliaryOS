@@ -164,6 +164,16 @@ static void selftest_run_requested(void){
 	bool all_drivers=selftest_all_drivers_selected();
 	bool have_drivers=all_drivers||(driver_selftest_requested&&driver_selectors[0]!=0);
 
+#ifndef CONFIG_FULL_SELFTEST
+	if(have_drivers)log_info("unavailable driver integration selftests skipped: disabled in configuration");
+	if(fs_selftest_requested)log_info("filesystem selftests skipped: disabled in configuration");
+#endif
+#ifndef CONFIG_MM_SELFTEST
+	if(mm_selftest_requested||memtest_requested)log_info("memory selftests skipped: disabled in configuration");
+#endif
+#ifndef CONFIG_SCHED_SELFTEST
+	if(sched_selftest_requested)log_info("scheduler selftests skipped: disabled in configuration");
+#endif
 	if(have_drivers&&!all_drivers)selftest_warn_unknown(driver_selectors);
 
 	FOREACH_INITDATA(INITDATA_SELFTEST,item){

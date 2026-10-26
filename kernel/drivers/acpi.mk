@@ -96,6 +96,59 @@ driver-acpi-sources += \
 acpi-sources:
 	@printf '%s\n' $(driver-acpi-sources)
 else
+driver-acpi-y := kernel/drivers/soc/qcom/acpi-downstream.c
+driver-acpi-$(CONFIG_ADC_QCOM) += kernel/drivers/sensors/adc/qcom-spmi-adc/acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/remoteproc/qcom-q6v5-pas/acpi.c
+driver-acpi-$(CONFIG_DMA_QCOM) += kernel/drivers/soc/dma/qcom-bam/acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/radio/bluetooth/qcom-wcn-acpi.c
+driver-acpi-$(CONFIG_COMMON_CLK_QCOM) += \
+	kernel/drivers/soc/clock/qcom/qcom-gcc/acpi.c \
+	kernel/drivers/soc/clock/qcom/qcom-gcc/acpi-sm8750.c
+driver-acpi-$(CONFIG_ARM_SMMU) += kernel/drivers/soc/iommu/arm-smmu/acpi-sm8750.c
+driver-acpi-$(CONFIG_HWMON_PWM_FAN) += kernel/drivers/sensors/hwmon/pwm-fan-acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/remoteproc/fastrpc.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/interaction/input/fingerprint/goodix-gf3656.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/sound/codecs/fs19xx.c
+driver-acpi-$(CONFIG_DMA_QCOM) += kernel/drivers/soc/dma/qcom-gpi/acpi.c
+driver-acpi-$(CONFIG_PINCTRL_QCOM) += kernel/drivers/connections/pinctrl/qcom/qcom-msm/acpi-gpio.c
+driver-acpi-$(CONFIG_DRM_MSM) += kernel/drivers/interaction/display/qcom/acpi.c
+driver-acpi-$(CONFIG_I2C_QCOM_GENI) += kernel/drivers/connections/i2c/qcom-geni-i2c/acpi.c
+driver-acpi-$(CONFIG_MAILBOX_QCOM) += kernel/drivers/soc/mailbox/qcom-ipcc-acpi.c
+driver-acpi-$(CONFIG_MAILBOX_QCOM) += kernel/drivers/soc/mailbox/qcom-cpucp-acpi.c
+driver-acpi-$(CONFIG_BACKLIGHT_KTZ8866) += kernel/drivers/interaction/display/backlight/ktz8866-acpi.c
+driver-acpi-$(CONFIG_INPUT_BUTTONS) += kernel/drivers/interaction/input/button/gpio-keys-acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/llcc/acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi-globals.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/smem/acpi-services.c
+driver-acpi-$(CONFIG_KEYBOARD_NANOSIC) += kernel/drivers/interaction/input/keyboard/nanosic-keyboard/acpi.c
+driver-acpi-$(CONFIG_TOUCHSCREEN_I2C) += kernel/drivers/interaction/input/touchscreen/novatek-nt36532/acpi.c
+driver-acpi-$(CONFIG_DRM_MSM) += kernel/drivers/interaction/display/qcom/panels.c
+driver-acpi-$(CONFIG_DRM_MSM) += kernel/drivers/interaction/display/qcom/panel-xml.c
+driver-acpi-$(CONFIG_PCI_QCOM) += kernel/drivers/pci/qcom-dw/acpi.c
+driver-acpi-y += kernel/drivers/pci/ecam-acpi.c
+driver-acpi-$(CONFIG_QCOM_RPMHPD) += kernel/drivers/power/pmdomain/qcom-rpmhpd-acpi.c
+driver-acpi-$(CONFIG_PINCTRL_QCOM) += kernel/drivers/connections/pinctrl/qcom/qcom-msm/acpi.c
+driver-acpi-$(CONFIG_PINCTRL_QCOM) += kernel/drivers/connections/pinctrl/qcom/qcom-sm8750-data/acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/qcom/pmic-glink-acpi.c
+driver-acpi-$(CONFIG_CRYPTO_QCOM_QCE) += kernel/drivers/crypt/crypto/qcom-qce/acpi.c
+driver-acpi-y += kernel/drivers/power/regulator/fixed-regulator-acpi.c
+driver-acpi-$(CONFIG_REGULATOR_QCOM) += kernel/drivers/power/regulator/qcom/qcom-rpmh-regulator/acpi.c
+driver-acpi-$(CONFIG_RNG_QCOM) += kernel/drivers/crypt/rng/qcom-rng-acpi.c
+driver-acpi-$(CONFIG_CHARGER_SC96231) += kernel/drivers/power/supply/sc96231-acpi.c
+driver-acpi-$(CONFIG_QCOM_SOC) += kernel/drivers/soc/firmware/qcom-scm/acpi.c
+driver-acpi-$(CONFIG_ARM_SCMI) += kernel/drivers/soc/firmware/scmi-smc/acpi.c
+driver-acpi-$(CONFIG_MMC) += kernel/drivers/storage/mmc/sdhci-msm/acpi.c
+driver-acpi-$(CONFIG_ARM_SMMU) += kernel/drivers/soc/iommu/arm-smmu/acpi.c
+driver-acpi-$(CONFIG_SPI_QCOM_GENI) += kernel/drivers/connections/spi/qcom-geni-spi/acpi.c
+driver-acpi-$(CONFIG_SPMI_QCOM) += kernel/drivers/soc/spmi/qcom-spmi-pmic-arb/acpi.c
+driver-acpi-$(CONFIG_THERMAL_QCOM) += kernel/drivers/thermal/qcom-tsens-v2/acpi.c
+driver-acpi-$(CONFIG_SERIAL_QCOM) += kernel/drivers/serial/msm-geni-acpi.c
+driver-acpi-$(CONFIG_UFS) += kernel/drivers/storage/ufs/ufs-qcom/acpi.c
+driver-acpi-$(CONFIG_USB_DWC3) += kernel/drivers/usb/dwc3/acpi.c
+driver-acpi-y += kernel/drivers/soc/timer/arm-arch-timer-acpi.c
+driver-acpi-y += kernel/drivers/soc/firmware/psci/acpi.c
+driver-acpi-sources := $(driver-acpi-y)
 target-kernel-drivers += $(addprefix $(O)/,$(addsuffix .o,$(driver-acpi-sources)))
 $(foreach src,$(driver-acpi-sources),$(eval target-flags-$(subst /,-,$(src)).o += -Wno-unused-parameter))
 endif

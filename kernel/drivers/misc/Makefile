@@ -1,10 +1,11 @@
-target-kernel-drivers-misc += $(O)/kernel/drivers/misc/sram.c.o
-target-kernel-drivers-misc += $(O)/kernel/drivers/misc/qcom-coincell-misc.c.o
-target-kernel-drivers-misc += $(O)/kernel/drivers/misc/qcom-eud.c.o
-target-kernel-drivers-misc += $(O)/kernel/drivers/misc/virtio-balloon.c.o
-target-kernel-drivers-misc += $(O)/kernel/drivers/misc/virtio-mem.c.o
-target-kernel-drivers-misc += $(O)/kernel/drivers/misc/pvpanic.c.o
-target-kernel-drivers-misc += $(O)/kernel/drivers/misc/tpm-tis-mmio.c.o
-target-kernel-drivers-misc += $(O)/kernel/drivers/misc/tpm-tis-i2c.c.o
+obj-y := sram.c.o
+obj-$(CONFIG_QCOM_COINCELL) += qcom-coincell-misc.c.o
+obj-$(CONFIG_QCOM_EUD) += qcom-eud.c.o
+obj-$(CONFIG_VIRTIO_BALLOON) += virtio-balloon.c.o
+obj-$(CONFIG_VIRTIO_MEM) += virtio-mem.c.o
+obj-$(CONFIG_PVPANIC) += pvpanic.c.o
+obj-$(CONFIG_TCG_TIS_MMIO) += tpm-tis-mmio.c.o
+obj-$(CONFIG_TCG_TIS_I2C) += tpm-tis-i2c.c.o
+target-kernel-drivers-misc += $(addprefix $(O)/kernel/drivers/misc/,$(obj-y))
 $(O)/kernel/drivers/misc/builtin.a: $(target-kernel-drivers-misc)
 target-kernel-drivers += $(O)/kernel/drivers/misc/builtin.a

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+config MODULES
+	bool "Loadable kernel modules"
+	modules
+	depends on "$(ARCH)" = "arm64" || "$(ARCH)" = "x86_64"
+	default n
+	help
+	  Build selected tristate drivers as relocatable ELF modules.
+
+config MODULE_SELFTEST
+	bool "Kernel module selftests"
+	depends on MODULES && SELFTEST
+	default n

@@ -1,7 +1,7 @@
-include $(TOPDIR)/kernel/drivers/soc/iommu/rockchip-iommu/Makefile
-include $(TOPDIR)/kernel/drivers/soc/iommu/sun50i/Makefile
-include $(TOPDIR)/kernel/drivers/soc/iommu/arm-smmu/Makefile
-include $(TOPDIR)/kernel/drivers/soc/iommu/arm-smmu-v3/Makefile
+include $(if $(CONFIG_IOMMU_ROCKCHIP),$(TOPDIR)/kernel/drivers/soc/iommu/rockchip-iommu/Makefile)
+include $(if $(CONFIG_IOMMU_SUN50I),$(TOPDIR)/kernel/drivers/soc/iommu/sun50i/Makefile)
+include $(if $(CONFIG_ARM_SMMU),$(TOPDIR)/kernel/drivers/soc/iommu/arm-smmu/Makefile)
+include $(if $(CONFIG_ARM_SMMU_V3),$(TOPDIR)/kernel/drivers/soc/iommu/arm-smmu-v3/Makefile)
 target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/core.c.o
 target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/mapping.c.o
 target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/arm-smmu-pgtable.c.o
@@ -9,8 +9,10 @@ target-kernel-drivers-soc-iommu += $(target-kernel-drivers-soc-iommu-rockchip-io
 target-kernel-drivers-soc-iommu += $(target-kernel-drivers-soc-iommu-sun50i)
 target-kernel-drivers-soc-iommu += $(target-kernel-drivers-soc-iommu-arm-smmu)
 target-kernel-drivers-soc-iommu += $(target-kernel-drivers-soc-iommu-arm-smmu-v3)
-target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/qcom-tbu.c.o
-target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/qcom-qtb500.c.o
-target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/virtio-iommu.c.o
+obj-y :=
+obj-$(CONFIG_ARM_SMMU) += qcom-tbu.c.o
+obj-$(CONFIG_ARM_SMMU) += qcom-qtb500.c.o
+obj-$(CONFIG_VIRTIO_IOMMU) += virtio-iommu.c.o
+target-kernel-drivers-soc-iommu += $(addprefix $(O)/kernel/drivers/soc/iommu/,$(obj-y))
 $(O)/kernel/drivers/soc/iommu/builtin.a: $(target-kernel-drivers-soc-iommu)
 target-kernel-drivers-soc += $(O)/kernel/drivers/soc/iommu/builtin.a

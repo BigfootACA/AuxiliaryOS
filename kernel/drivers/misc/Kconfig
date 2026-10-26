@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "Miscellaneous devices"
+
+config QCOM_COINCELL
+	bool "Qualcomm coincell charger"
+	default y if FULL
+
+config QCOM_EUD
+	bool "Qualcomm embedded USB debug"
+	select QCOM_SOC
+	default y if FULL
+
+config VIRTIO_BALLOON
+	bool "Virtio balloon"
+	default y if FULL || QEMU
+
+config VIRTIO_MEM
+	bool "Virtio memory"
+	default y if FULL || QEMU
+
+config PVPANIC
+	bool "Virtual machine panic notification"
+	default y if FULL || QEMU
+
+config TCG_TIS_MMIO
+	bool "TPM TIS MMIO"
+	default y if FULL
+
+config TCG_TIS_I2C
+	bool "TPM TIS I2C"
+	default y if FULL
+
+endmenu

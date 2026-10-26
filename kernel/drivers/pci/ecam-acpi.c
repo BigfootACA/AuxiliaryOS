@@ -95,11 +95,15 @@ static int describe_ecam(device*dev,const acpi_description_context*context,acpi_
 
 #endif
 
+#if defined(ACPI_DT_HOST)||defined(CONFIG_PCI_QCOM)
 extern const driver_acpi_ops qcom_pcie_acpi;
+#endif
 
 const driver_acpi_ops pci_ecam_acpi={
 	#ifndef ACPI_DT_HOST
 	.describe=describe_ecam,
 	#endif
+#if defined(ACPI_DT_HOST)||defined(CONFIG_PCI_QCOM)
 	.dt_next=&qcom_pcie_acpi,
+#endif
 };

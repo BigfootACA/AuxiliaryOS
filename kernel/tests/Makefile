@@ -8,8 +8,11 @@ include $(TOPDIR)/kernel/tests/drivers/Makefile
 include $(TOPDIR)/kernel/tests/virt/Makefile
 include $(TOPDIR)/kernel/tests/ipc/Makefile
 target-kernel-tests += $(O)/kernel/tests/selftest.c.o
-target-kernel-tests += $(target-kernel-tests-network)
+target-kernel-tests += $(if $(CONFIG_FULL_SELFTEST),$(target-kernel-tests-network))
+ifeq ($(CONFIG_MM_SELFTEST),y)
 target-kernel-tests += $(target-kernel-tests-mm)
+endif
+ifeq ($(CONFIG_FULL_SELFTEST),y)
 target-kernel-tests += $(target-kernel-tests-video)
 target-kernel-tests += $(target-kernel-tests-fs)
 target-kernel-tests += $(target-kernel-tests-kernel)
@@ -17,9 +20,12 @@ target-kernel-tests += $(target-kernel-tests-task)
 target-kernel-tests += $(target-kernel-tests-drivers)
 target-kernel-tests += $(target-kernel-tests-virt)
 target-kernel-tests += $(target-kernel-tests-ipc)
+else ifeq ($(CONFIG_SCHED_SELFTEST),y)
+target-kernel-tests += $(O)/kernel/tests/task/task-selftest/builtin.a
+endif
 include $(TOPDIR)/kernel/tests/kernel/kexec-selftest/Makefile
-target-kernel-tests += $(target-kernel-tests-kernel-kexec)
+target-kernel-tests += $(if $(CONFIG_FULL_SELFTEST),$(target-kernel-tests-kernel-kexec))
 include $(TOPDIR)/kernel/tests/kernel/handoff-selftest/Makefile
-target-kernel-tests += $(target-kernel-tests-kernel-handoff)
+target-kernel-tests += $(if $(CONFIG_FULL_SELFTEST),$(target-kernel-tests-kernel-handoff))
 $(O)/kernel/tests/builtin.a: $(target-kernel-tests)
 target-kernel += $(O)/kernel/tests/builtin.a

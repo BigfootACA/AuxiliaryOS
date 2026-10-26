@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "Real time clocks"
+
+config RTC_DRV_PL031
+	bool "ARM PrimeCell PL031"
+	default y if FULL || QEMU
+
+config RTC_DRV_SUN6I
+	bool "Allwinner RTC"
+	default y if FULL
+
+config RTC_DRV_HYM8563
+	bool "HYM8563 RTC"
+	default y if FULL
+
+config RTC_DRV_M41T80
+	bool "M41T80 RTC"
+	default y if FULL
+
+config RTC_DRV_RS5C372
+	bool "RS5C372 RTC"
+	default y if FULL
+
+config RTC_DRV_PM8XXX
+	bool "Qualcomm PM8xxx RTC"
+	default y if FULL
+
+config RTC_DRV_DS1307
+	bool "DS1307 RTC"
+	default y if FULL
+
+endmenu

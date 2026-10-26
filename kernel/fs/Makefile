@@ -7,14 +7,14 @@ include $(TOPDIR)/kernel/fs/sysfs/Makefile
 include $(TOPDIR)/kernel/fs/cgroup/Makefile
 include $(TOPDIR)/kernel/fs/cpio/Makefile
 include $(TOPDIR)/kernel/fs/pipe/Makefile
-include $(TOPDIR)/kernel/fs/fat/Makefile
-include $(TOPDIR)/kernel/fs/ext4/Makefile
+include $(if $(CONFIG_FAT_FS),$(TOPDIR)/kernel/fs/fat/Makefile)
+include $(if $(CONFIG_EXT4_FS),$(TOPDIR)/kernel/fs/ext4/Makefile)
 include $(TOPDIR)/kernel/fs/optical/Makefile
-include $(TOPDIR)/kernel/fs/iso9660/Makefile
-include $(TOPDIR)/kernel/fs/erofs/Makefile
-include $(TOPDIR)/kernel/fs/udf/Makefile
-include $(TOPDIR)/kernel/fs/9p/Makefile
-include $(TOPDIR)/kernel/fs/virtio-fs/Makefile
+include $(if $(CONFIG_ISO9660_FS),$(TOPDIR)/kernel/fs/iso9660/Makefile)
+include $(if $(CONFIG_EROFS_FS),$(TOPDIR)/kernel/fs/erofs/Makefile)
+include $(if $(CONFIG_UDF_FS),$(TOPDIR)/kernel/fs/udf/Makefile)
+include $(if $(CONFIG_9P_FS),$(TOPDIR)/kernel/fs/9p/Makefile)
+include $(if $(CONFIG_VIRTIO_FS),$(TOPDIR)/kernel/fs/virtio-fs/Makefile)
 include $(TOPDIR)/kernel/fs/fuse/Makefile
 $(O)/kernel/fs/builtin.a: $(target-kernel-fs)
 target-kernel += $(O)/kernel/fs/builtin.a

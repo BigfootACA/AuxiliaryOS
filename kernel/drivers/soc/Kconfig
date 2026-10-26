@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "SoC controllers"
+config QCOM_SOC
+	bool "Qualcomm shared services and firmware"
+	default y if FULL
+	help
+	  Command DB, GENI, RPMh, shared memory, GLINK, SCM and PMIC services
+	  shared by Qualcomm peripheral drivers.
+config COMMON_CLK_QCOM
+	bool "Qualcomm clock controllers"
+	select QCOM_SOC
+	default y if FULL
+config COMMON_CLK_ROCKCHIP
+	bool "Rockchip clock and reset controllers"
+	default y if FULL
+config COMMON_CLK_SUNXI
+	bool "Allwinner clock and reset controllers"
+	default y if FULL
+config COMMON_CLK_BCM2835
+	bool "Broadcom clock controllers"
+	default y if FULL
+config CORESIGHT
+	bool "CoreSight trace devices"
+	default y if FULL
+config CPUFREQ_DT
+	bool "Device tree CPU frequency scaling"
+	default y if FULL
+config QCOM_CPUFREQ_HW
+	bool "Qualcomm CPU frequency scaling"
+	select QCOM_SOC
+	default y if FULL
+config QCOM_ICC_BWMON
+	bool "Qualcomm bandwidth monitor"
+	select QCOM_SOC
+	default y if FULL
+config ROCKCHIP_DFI
+	bool "Rockchip DFI monitor and IO domains"
+	default y if FULL
+config DMA_SUNXI
+	bool "Allwinner DMA controllers"
+	default y if FULL
+config DMA_PL330
+	bool "PrimeCell PL330 DMA"
+	default y if FULL
+config DMA_QCOM
+	bool "Qualcomm BAM and GPI DMA"
+	select QCOM_SOC
+	default y if FULL
+config ARM_SCMI
+	bool "ARM SCMI SMC firmware"
+	default y if FULL
+config HWSPINLOCK_QCOM
+	bool "Qualcomm hardware spinlocks"
+	default y if FULL
+config HWSPINLOCK_SUN6I
+	bool "Allwinner hardware spinlocks"
+	default y if FULL
+config ARM_GIC_V5
+	bool "ARM GICv5"
+	default y if FULL
+config IRQ_BCM2835
+	bool "Broadcom interrupt controllers"
+	default y if FULL
+config IRQ_QCOM_PDC
+	bool "Qualcomm PDC interrupt controller"
+	default y if FULL
+config IRQ_SUNXI
+	bool "Allwinner interrupt controllers and timer"
+	default y if FULL
+config INTERCONNECT_QCOM
+	bool "Qualcomm interconnect providers"
+	select QCOM_SOC
+	default y if FULL
+config ARM_SMMU
+	bool "ARM SMMU v1/v2 and Qualcomm TBU"
+	select QCOM_SOC
+	default y if FULL
+config ARM_SMMU_V3
+	bool "ARM SMMU v3"
+	default y if FULL || QEMU
+config IOMMU_ROCKCHIP
+	bool "Rockchip IOMMU"
+	default y if FULL
+config IOMMU_SUN50I
+	bool "Allwinner IOMMU and SRAM controller"
+	default y if FULL
+config VIRTIO_IOMMU
+	bool "Virtio IOMMU"
+	default y if FULL || QEMU
+config MAILBOX_QCOM
+	bool "Qualcomm mailbox controllers"
+	default y if FULL
+config MAILBOX_BCM2835
+	bool "Broadcom mailbox"
+	default y if FULL
+config MAILBOX_SUN6I
+	bool "Allwinner mailbox"
+	default y if FULL
+config PHY_QCOM
+	bool "Qualcomm PHY drivers"
+	select QCOM_SOC
+	default y if FULL
+config PHY_ROCKCHIP
+	bool "Rockchip PHY drivers"
+	default y if FULL
+config PHY_SUNXI
+	bool "Allwinner PHY drivers"
+	default y if FULL
+config PHY_DIOO
+	bool "DIOO PHY"
+	default y if FULL
+config SPMI_QCOM
+	bool "Qualcomm SPMI controllers and PMICs"
+	default y if FULL
+endmenu

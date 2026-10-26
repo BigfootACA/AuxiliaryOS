@@ -6,6 +6,7 @@ mkdir -p "$(dirname "${OUTPUT}")"
 VERSION="$(git describe --tags --always 2>/dev/null||true)"
 [ -n "${VERSION}" ]||VERSION=trunk
 echo "// Autogeneratd config header file" > "$OUTPUT"
+echo '#include <generated/autoconf.h>' >>"$OUTPUT"
 echo "#define CONFIG_ARCH              ${ARCH}" >>"$OUTPUT"
 echo "#define CONFIG_VERSION           \"${VERSION}\"" >>"$OUTPUT"
 echo "#define CONFIG_BUILD_DATE_YEAR   $(date '+%Y')" >>"$OUTPUT"

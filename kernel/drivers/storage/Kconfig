@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "Storage devices"
+
+config ATA
+	bool "ATA controllers"
+	default y if FULL
+
+config EEPROM
+	bool "EEPROM and fuse providers"
+	select QCOM_SOC
+	default y if FULL
+
+config MMC
+	bool "MMC and SD controllers"
+	select QCOM_SOC
+	select COMMON_CLK_BCM2835
+	default y if FULL
+
+config MTD
+	bool "Flash devices"
+	default y if FULL
+
+config BLK_DEV_NVME
+	bool "NVMe controllers"
+	default y if FULL
+
+config UFS
+	bool "UFS controllers"
+	select QCOM_SOC
+	select PHY_QCOM
+	default y if FULL
+
+config SCSI_VIRTIO
+	bool "Virtio SCSI"
+	default y if FULL || QEMU
+config SCSI_USB
+	bool "USB mass storage and UAS"
+	default y if FULL || QEMU
+config SCSI_PVSCSI
+	bool "VMware PVSCSI"
+	default y if FULL
+config SCSI_ESP
+	bool "ESP SCSI"
+	default y if FULL
+config SCSI_SYM
+	bool "Symbios SCSI"
+	default y if FULL
+config SCSI_MEGARAID
+	bool "MegaRAID SCSI"
+	default y if FULL
+config SCSI_MPTSAS
+	bool "MPT SAS"
+	default y if FULL
+config SCSI_DC390
+	bool "DC390 SCSI"
+	default y if FULL
+
+endmenu

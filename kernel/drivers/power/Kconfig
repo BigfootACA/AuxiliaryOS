@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "Power providers"
+config REGULATOR_AXP
+	bool "X-Powers regulators"
+	default y if FULL
+config REGULATOR_RK8XX
+	bool "Rockchip RK8xx regulators"
+	default y if FULL
+config REGULATOR_QCOM
+	bool "Qualcomm regulators"
+	select QCOM_SOC
+	default y if FULL
+config REGULATOR_FAN53555
+	bool "FAN53555 regulator"
+	default y if FULL
+config REGULATOR_SY8106A
+	bool "SY8106A regulator"
+	default y if FULL
+config RESET_QCOM
+	bool "Qualcomm reset providers"
+	default y if FULL
+config REBOOT_QCOM
+	bool "Qualcomm restart and power off"
+	select QCOM_SOC
+	default y if FULL
+config NVMEM_REBOOT_MODE
+	bool "NVMEM reboot mode"
+	default y if FULL
+config QCOM_RPMHPD
+	bool "Qualcomm RPMh power domains"
+	select QCOM_SOC
+	default y if FULL
+config ROCKCHIP_PM_DOMAINS
+	bool "Rockchip power domains"
+	default y if FULL
+config SUN50I_PPU
+	bool "Allwinner power domains"
+	default y if FULL
+config BATTERY_BQ27XXX
+	bool "BQ27xxx battery monitor"
+	default y if FULL
+config CHARGER_QCOM
+	bool "Qualcomm PMIC chargers and fuel gauge"
+	select QCOM_SOC
+	default y if FULL
+config CHARGER_IDT_P9220
+	bool "IDT P9220 charger"
+	default y if FULL
+config CHARGER_SC8541
+	bool "SC8541 charger"
+	default y if FULL
+config CHARGER_SC96231
+	bool "SC96231 charger"
+	default y if FULL
+config CHARGER_RK8XX
+	bool "Rockchip RK8xx charger"
+	default y if FULL
+config CHARGER_MCA
+	bool "MCA charger"
+	default y if FULL
+endmenu

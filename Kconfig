@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+mainmenu "AuxiliaryOS kernel configuration"
+
+config FULL
+	bool "Default full feature set"
+	default y
+	help
+	  Enable the existing drivers and selftests by default. Individual
+	  features can still be disabled below.
+
+config QEMU
+	bool "Default virtual machine drivers"
+	default y
+
+source "kernel/module/Kconfig"
+source "kernel/fs/Kconfig"
+source "kernel/drivers/Kconfig"
+source "kernel/tests/Kconfig"

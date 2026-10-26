@@ -1,11 +1,11 @@
-include $(TOPDIR)/kernel/drivers/storage/ata/Makefile
+include $(if $(CONFIG_ATA),$(TOPDIR)/kernel/drivers/storage/ata/Makefile)
 include $(TOPDIR)/kernel/drivers/storage/block/Makefile
 include $(TOPDIR)/kernel/drivers/storage/dm/Makefile
 include $(TOPDIR)/kernel/drivers/storage/eeprom/Makefile
-include $(TOPDIR)/kernel/drivers/storage/mmc/Makefile
-include $(TOPDIR)/kernel/drivers/storage/mtd/Makefile
-include $(TOPDIR)/kernel/drivers/storage/nvme/Makefile
+include $(if $(CONFIG_MMC),$(TOPDIR)/kernel/drivers/storage/mmc/Makefile)
+include $(if $(CONFIG_MTD),$(TOPDIR)/kernel/drivers/storage/mtd/Makefile)
+include $(if $(CONFIG_BLK_DEV_NVME),$(TOPDIR)/kernel/drivers/storage/nvme/Makefile)
 include $(TOPDIR)/kernel/drivers/storage/scsi/Makefile
-include $(TOPDIR)/kernel/drivers/storage/ufs/Makefile
+include $(if $(CONFIG_UFS),$(TOPDIR)/kernel/drivers/storage/ufs/Makefile)
 $(O)/kernel/drivers/storage/builtin.a: $(target-kernel-drivers-storage)
 target-kernel-drivers += $(O)/kernel/drivers/storage/builtin.a
