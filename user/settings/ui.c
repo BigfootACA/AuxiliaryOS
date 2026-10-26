@@ -11,6 +11,7 @@
 #include<gui/i18n.h>
 #include<gui/session.h>
 #include<gui/shell-prefs.h>
+#include<gui/theme-pack.h>
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
@@ -86,6 +87,8 @@ typedef struct settings_ctx{
 	char focus_name[256];
 	/* Rows the live information pages describe themselves with. */
 	settings_menu menu;
+	aux_theme_pack_info theme_packs[AUX_THEME_PACK_MAX];
+	size_t theme_pack_count;
 	const settings_preferences_ops*preferences;
 	void*preferences_opaque;
 	lv_obj_t*password_input;
@@ -400,6 +403,18 @@ static const char*settings_theme_label(shell_prefs_theme theme){
 	}
 }
 
+static const aux_theme_pack_info*settings_theme_pack(void){
+	for(size_t index=0;index<settings_main.theme_pack_count;index++)
+		if(!strcmp(settings_main.theme_packs[index].id,settings_main.prefs.theme_pack))
+			return &settings_main.theme_packs[index];
+	return NULL;
+}
+
+static const char*settings_theme_pack_label(void){
+	const aux_theme_pack_info*pack=settings_theme_pack();
+	return pack?pack->name:settings_theme_label(settings_main.prefs.theme);
+}
+
 static const char*settings_wallpaper_label(shell_prefs_wallpaper wallpaper){
 	switch(wallpaper){
 	case SHELL_PREFS_WALLPAPER_AURORA:return _("Aurora");
@@ -426,8 +441,13 @@ static void settings_choose_mode(uintptr_t value){
 }
 
 static void settings_choose_theme(uintptr_t value){
+	const aux_theme_pack_info*pack;
 	shell_prefs previous=settings_main.prefs;
-	settings_main.prefs.theme=(shell_prefs_theme)value;
+	if(!value||value>settings_main.theme_pack_count)return;
+	pack=&settings_main.theme_packs[value-1U];
+	snprintf(settings_main.prefs.theme_pack,
+		sizeof(settings_main.prefs.theme_pack),"%s",pack->id);
+	settings_main.prefs.theme=pack->appearance;
 	settings_commit(&previous);
 }
 
@@ -833,7 +853,7 @@ static void settings_page_home(lv_obj_t*root){
 	list=aux_m3_list(page);
 	(void)settings_link(
 		list,LV_SYMBOL_TINT,_("Theme"),
-		settings_theme_label(settings_main.prefs.theme),SETTINGS_VIEW_THEME
+		settings_theme_pack_label(),SETTINGS_VIEW_THEME
 	);
 	(void)settings_link(
 		list,LV_SYMBOL_IMAGE,_("Wallpaper"),
@@ -875,14 +895,13 @@ static void settings_page_home(lv_obj_t*root){
 }
 
 static void settings_page_theme(lv_obj_t*root){
-	static const shell_prefs_theme themes[]={
-		SHELL_PREFS_THEME_DARK,SHELL_PREFS_THEME_LIGHT,SHELL_PREFS_THEME_HIGH_CONTRAST,
-	};
 	lv_obj_t*list=aux_m3_list(settings_page_begin(root,_("Theme"),SETTINGS_VIEW_HOME));
 	settings_main.choose=settings_choose_theme;
-	for(size_t index=0;index<sizeof(themes)/sizeof(themes[0]);index++)(void)settings_choice(
-		list,settings_theme_label(themes[index]),themes[index],settings_main.prefs.theme==themes[index]
-	);
+	for(size_t index=0;index<settings_main.theme_pack_count;index++){
+		const aux_theme_pack_info*pack=&settings_main.theme_packs[index];
+		(void)settings_choice(list,pack->name,index+1U,
+			!strcmp(pack->id,settings_main.prefs.theme_pack));
+	}
 }
 
 static void settings_page_wallpaper(lv_obj_t*root){
@@ -1924,6 +1943,9 @@ int settings_ui_init(const settings_ui_config*config){
 	if(config->prefs)settings_main.prefs=*config->prefs;
 	else if(shell_prefs_load(&settings_main.prefs,NULL)<0)
 		settings_status_error("Load settings",errno);
+	if(aux_theme_pack_list(
+		settings_main.theme_packs,AUX_THEME_PACK_MAX,&settings_main.theme_pack_count
+	)<0)settings_status_error("Load themes",errno);
 	gui_i18n_init_from_prefs(&settings_main.prefs);
 	settings_main.output=config->output;
 	if(gui_window_output_dpi(config->output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
