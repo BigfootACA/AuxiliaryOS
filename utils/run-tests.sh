@@ -450,6 +450,11 @@ expect_in "confd" "$LOGDIR/confd.log" \
 	'confd selftest: [0-9]+ passed, 0 failed' \
 	'configuration types, permissions, watches and recovery pass'
 
+run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_after_test" gpu
+expect_in "settings" "$LOGDIR/settings.log" \
+	'settings selftest: all checks passed' \
+	'settings pages, service updates and accessibility checks pass'
+
 # One complete kernel + userspace regression. Keep it at debug level: verbose
 # syscall tracing emits well over one hundred thousand serial lines and can
 # dominate the test runtime on a busy host. The short SMP kernel-only run

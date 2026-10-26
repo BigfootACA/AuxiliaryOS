@@ -5,20 +5,28 @@
 #include"../menu.h"
 #include"../live-information.h"
 #include"../datetime.h"
+#include"../services.h"
 #include"../ui.h"
 #include"../../gui/tests/window-fake.h"
+#include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
+#include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<ipcbus.h>
 #include<linux/input-event-codes.h>
 #include<net/if.h>
+#include<signal.h>
 #include<stdio.h>
 #include<string.h>
 #include<sys/un.h>
+#include<sys/mman.h>
+#include<sys/wait.h>
 #include<unistd.h>
+#include"widgets/textarea/lv_textarea_private.h"
 
 /* Tall enough that every row of the home page is in view. */
 #define MOCK_WIDTH 480U
@@ -41,6 +49,129 @@ static unsigned network_calls;
 static unsigned system_calls;
 static window_fake window_mock;
 static settings_preferences_mock preferences_mock;
+
+typedef struct services_mock{
+	int bus;
+	int wireless_state;
+	int governor;
+	int log_level;
+	int log_size;
+	int boot_entries;
+	unsigned wifi_scans;
+	unsigned wifi_connects;
+	unsigned wifi_disconnects;
+	unsigned log_clears;
+	unsigned boot_rescans;
+}services_mock;
+
+static services_mock services_mock_state;
+
+typedef struct mock_owner{
+	int command_fd;
+	int acknowledgement_fd;
+	pid_t child;
+	int secret_error;
+	int connect_error;
+	bool secret_migrating;
+}mock_owner;
+
+typedef struct mock_owner_command{
+	uint32_t kind;
+	int32_t secret_error;
+	int32_t connect_error;
+	bool secret_migrating;
+}mock_owner_command;
+
+enum{
+	MOCK_OWNER_SECRET,
+	MOCK_OWNER_CONNECT,
+};
+
+static mock_owner service_owner={.command_fd=-1,.acknowledgement_fd=-1,.child=-1};
+
+#define CONNECT_CAPTURE_MAX 10U
+
+typedef struct connect_capture{
+	uint8_t ssid[SETTINGS_WIFI_SSID_MAX];
+	char security[16];
+	char credential_type[16];
+	uint8_t credential[256];
+	size_t ssid_length;
+	size_t credential_length;
+	bool has_ssid;
+	bool has_bssid;
+	bool has_frequency;
+	bool has_credential;
+	bool reconnect;
+}connect_capture;
+
+static connect_capture connect_captures[CONNECT_CAPTURE_MAX];
+static unsigned connect_capture_count;
+
+static void copy_capture_text(char*out,size_t size,ipcbus_view value){
+	size_t length=0;
+	const char*text=ipcbus_view_string(value,&length);
+	if(!size)return;
+	if(!text)length=0;
+	if(length>=size)length=size-1U;
+	if(length)memcpy(out,text,length);
+	out[length]=0;
+}
+
+static int32_t mock_connect(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	connect_capture*capture;
+	ipcbus_view credential;
+	const uint8_t*value;
+	bool flag=false;
+	size_t length=0;
+	(void)bus;(void)call;(void)opaque;
+	if(connect_capture_count>=CONNECT_CAPTURE_MAX)return -ENOSPC;
+	capture=&connect_captures[connect_capture_count++];
+	memset(capture,0,sizeof(*capture));
+	value=ipcbus_view_blob(ipcbus_view_get(message->value,"ssid"),&length);
+	capture->has_ssid=value!=NULL;
+	if(value&&length<=sizeof(capture->ssid)){
+		memcpy(capture->ssid,value,length);
+		capture->ssid_length=length;
+	}
+	capture->has_bssid=ipcbus_view_get(message->value,"bssid").at!=NULL;
+	capture->has_frequency=ipcbus_view_get(message->value,"frequency").at!=NULL;
+	copy_capture_text(capture->security,sizeof(capture->security),
+		ipcbus_view_get(message->value,"security"));
+	capture->reconnect=ipcbus_view_bool(
+		ipcbus_view_get(message->value,"reconnect"),&flag
+	)&&flag;
+	credential=ipcbus_view_get(message->value,"credential");
+	capture->has_credential=credential.at!=NULL;
+	if(capture->has_credential){
+		copy_capture_text(capture->credential_type,sizeof(capture->credential_type),
+			ipcbus_view_get(credential,"type"));
+		value=ipcbus_view_blob(ipcbus_view_get(credential,"value"),&length);
+		if(value&&length<=sizeof(capture->credential)){
+			memcpy(capture->credential,value,length);
+			capture->credential_length=length;
+		}
+	}
+	return 0;
+}
+
+static int mock_connect_owner(int ready_fd,int result_fd){
+	int bus=-1,method=-1,result=1;
+	char ready='1';
+	if((bus=ipcbus_create())<0||
+		(method=ipcbus_create_method(bus,"/kernel/wireless/wlan0","Connect",
+			mock_connect,NULL))<0||write(ready_fd,&ready,1)!=1)goto done;
+	for(unsigned wait=0;wait<100U&&connect_capture_count<CONNECT_CAPTURE_MAX;wait++)
+		if(ipcbus_poll(bus,100)<0)goto done;
+	if(connect_capture_count!=CONNECT_CAPTURE_MAX)goto done;
+	if(write(result_fd,connect_captures,sizeof(connect_captures))!=
+		(ssize_t)sizeof(connect_captures))goto done;
+	result=0;
+done:
+	if(method>=0)(void)ipcbus_close(method);
+	if(bus>=0)(void)ipcbus_destroy(bus);
+	return result;
+}
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -67,6 +198,535 @@ static const settings_preferences_ops mock_preferences_ops={
 	.save=mock_preferences_save,
 	.notify=mock_preferences_notify,
 };
+
+static int mock_property(int bus,const char*path,const char*name,ipcbus_value*value){
+	int property=ipcbus_create_property(bus,path,name,0,value,NULL,NULL);
+	ipcbus_value_free(value);
+	return property;
+}
+
+static int mock_property_string(int bus,const char*path,const char*name,const char*text){
+	return mock_property(bus,path,name,ipcbus_value_string(text));
+}
+
+static int mock_property_int(int bus,const char*path,const char*name,int64_t value){
+	return mock_property(bus,path,name,ipcbus_value_int(value));
+}
+
+static int32_t mock_wifi_scan(int,ipcbus_call*,const ipcbus_message*,void*);
+static int32_t mock_wifi_results(int,ipcbus_call*,const ipcbus_message*,void*);
+static int32_t mock_wifi_connect(int,ipcbus_call*,const ipcbus_message*,void*);
+static int32_t mock_wifi_disconnect(int,ipcbus_call*,const ipcbus_message*,void*);
+static int32_t mock_log_clear(int,ipcbus_call*,const ipcbus_message*,void*);
+static int32_t mock_boot_rescan(int,ipcbus_call*,const ipcbus_message*,void*);
+
+static void mock_services_open(void){
+	int bus=services_mock_state.bus=ipcbus_create();
+	ipcbus_value*state,*entries,*array,*entry;
+	uint8_t bssid[6]={0x02,0,0,0,0,1};
+	services_mock_state.wireless_state=services_mock_state.governor=-1;
+	services_mock_state.log_level=services_mock_state.log_size=-1;
+	services_mock_state.boot_entries=-1;
+	if(bus<0)return;
+	state=ipcbus_value_map();
+	ipcbus_value_set(state,"state",ipcbus_value_string("associated"));
+	ipcbus_value_set(state,"authentication",ipcbus_value_string("connected"));
+	ipcbus_value_set(state,"ifname",ipcbus_value_string("wlan0"));
+	ipcbus_value_set(state,"authorized",ipcbus_value_bool(true));
+	ipcbus_value_set(state,"claimed",ipcbus_value_bool(false));
+	ipcbus_value_set(state,"scanning",ipcbus_value_bool(false));
+	ipcbus_value_set(state,"error",ipcbus_value_int(0));
+	ipcbus_value_set(state,"bssid",ipcbus_value_blob(bssid,sizeof(bssid)));
+	services_mock_state.wireless_state=mock_property(
+		bus,"/kernel/wireless/wlan0","State",state
+	);
+	services_mock_state.governor=mock_property_string(
+		bus,"/kernel/cpufreq/policy0","Governor","performance"
+	);
+	(void)mock_property_string(bus,"/kernel/cpufreq/policy0","AvailableGovernors",
+		"performance powersave schedutil");
+	(void)mock_property_int(bus,"/kernel/cpufreq/policy0","MinFreq",500000000);
+	(void)mock_property_int(bus,"/kernel/cpufreq/policy0","MaxFreq",2400000000);
+	(void)mock_property_int(bus,"/kernel/cpufreq/policy0","CurFreq",1800000000);
+	services_mock_state.log_level=mock_property_int(bus,"/system/log","Level",4);
+	(void)mock_property_int(bus,"/system/log","ConsoleLevel",4);
+	(void)mock_property_int(bus,"/system/log","Capacity",128);
+	services_mock_state.log_size=mock_property_int(bus,"/system/log","Size",3);
+	entries=ipcbus_value_map();
+	ipcbus_value_set(entries,"generation",ipcbus_value_int(2));
+	array=ipcbus_value_array();
+	entry=ipcbus_value_map();
+	ipcbus_value_set(entry,"id",ipcbus_value_string("test"));
+	ipcbus_value_set(entry,"title",ipcbus_value_string("Test entry"));
+	ipcbus_value_set(entry,"detail",ipcbus_value_string("Mock boot target"));
+	ipcbus_value_set(entry,"backend",ipcbus_value_string("efi"));
+	ipcbus_value_set(entry,"efi",ipcbus_value_bool(true));
+	ipcbus_value_append(array,entry);
+	ipcbus_value_set(entries,"entries",array);
+	services_mock_state.boot_entries=mock_property(bus,"/system/bootmgr","Entries",entries);
+	(void)mock_property_int(bus,"/kernel/devices","Blocks",7);
+}
+
+static void mock_service_methods_open(void){
+	int bus=services_mock_state.bus;
+	if(bus<0)return;
+	(void)ipcbus_create_method(bus,"/kernel/wireless/wlan0","Scan",mock_wifi_scan,NULL);
+	(void)ipcbus_create_method(bus,"/kernel/wireless/wlan0","ScanResults",mock_wifi_results,NULL);
+	(void)ipcbus_create_method(bus,"/kernel/wireless/wlan0","Connect",mock_wifi_connect,NULL);
+	(void)ipcbus_create_method(bus,"/kernel/wireless/wlan0","Disconnect",mock_wifi_disconnect,NULL);
+	(void)ipcbus_create_method(bus,"/system/log","Clear",mock_log_clear,NULL);
+	(void)ipcbus_create_method(bus,"/system/bootmgr","Rescan",mock_boot_rescan,NULL);
+}
+
+static void mock_services_close(void){
+	if(services_mock_state.bus>=0)(void)ipcbus_destroy(services_mock_state.bus);
+	memset(&services_mock_state,0,sizeof(services_mock_state));
+	services_mock_state.bus=-1;
+}
+
+static void mock_wifi_publish(
+	const char*state_text,const char*authentication,bool authorized,int error
+){
+	uint8_t bssid[6]={0x02,0,0,0,0,1};
+	ipcbus_value*state=ipcbus_value_map();
+	ipcbus_value_set(state,"state",ipcbus_value_string(state_text));
+	ipcbus_value_set(state,"authentication",ipcbus_value_string(authentication));
+	ipcbus_value_set(state,"ifname",ipcbus_value_string("wlan0"));
+	ipcbus_value_set(state,"authorized",ipcbus_value_bool(authorized));
+	ipcbus_value_set(state,"claimed",ipcbus_value_bool(false));
+	ipcbus_value_set(state,"scanning",ipcbus_value_bool(false));
+	ipcbus_value_set(state,"error",ipcbus_value_int(error));
+	ipcbus_value_set(state,"bssid",ipcbus_value_blob(bssid,sizeof(bssid)));
+	if(services_mock_state.wireless_state>=0)
+		(void)ipcbus_property_set(services_mock_state.wireless_state,state);
+	ipcbus_value_free(state);
+}
+
+static void mock_publish_wifi(const char*authentication,int error){
+	mock_wifi_publish("associated",authentication,true,error);
+}
+
+static int32_t mock_reply_empty(ipcbus_call*call,int32_t status){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	result=ipcbus_reply_writer(call,status,&writer);
+	ipcbus_writer_fini(&writer);
+	return result<0?-errno:status;
+}
+
+static void mock_write_bss(
+	ipcbus_writer*writer,const char*ssid,uint8_t last,const char*security,
+	int64_t frequency,int64_t signal_mbm
+){
+	static const uint8_t psk_ies[]={
+		0x30,0x14,0x01,0x00,0x00,0x0f,0xac,0x04,0x01,0x00,0x00,0x0f,
+		0xac,0x04,0x01,0x00,0x00,0x0f,0xac,0x02,0x00,0x00,
+	};
+	static const uint8_t sae_ies[]={
+		0x30,0x14,0x01,0x00,0x00,0x0f,0xac,0x04,0x01,0x00,0x00,0x0f,
+		0xac,0x04,0x01,0x00,0x00,0x0f,0xac,0x08,0x80,0x00,
+	};
+	uint8_t bssid[6]={0x02,0,0,0,0,last};
+	const uint8_t*ies=!strcmp(security,"psk")?psk_ies:
+		!strcmp(security,"sae")?sae_ies:NULL;
+	size_t ies_length=ies?sizeof(psk_ies):0;
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"bssid");
+	ipcbus_write_blob(writer,bssid,sizeof(bssid));
+	ipcbus_write_key(writer,"ssid");
+	ipcbus_write_blob(writer,ssid,strlen(ssid));
+	ipcbus_write_key(writer,"frequency");
+	ipcbus_write_int(writer,frequency);
+	ipcbus_write_key(writer,"signal_mbm");
+	ipcbus_write_int(writer,signal_mbm);
+	ipcbus_write_key(writer,"capability");
+	ipcbus_write_int(writer,ies?0x0010:0);
+	if(ies){
+		ipcbus_write_key(writer,"ies");
+		ipcbus_write_blob(writer,ies,ies_length);
+	}
+	ipcbus_write_map_end(writer);
+}
+
+static int32_t mock_wifi_scan(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	(void)bus;(void)message;(void)opaque;
+	services_mock_state.wifi_scans++;
+	mock_wifi_publish("associated","scanning",false,0);
+	printf("mock wifi: scan\n");
+	fflush(stdout);
+	return mock_reply_empty(call,0);
+}
+
+static int32_t mock_wifi_results(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	void*map=NULL;
+	ipcbus_writer data,response;
+	const void*payload=NULL;
+	size_t length=0;
+	int fd,result;
+	(void)bus;(void)message;(void)opaque;
+	if((fd=ipcbus_shm_create("settings-scan",8192,&map))<0)return -errno;
+	ipcbus_writer_init(&data,map,8192);
+	ipcbus_write_array_begin(&data);
+	mock_write_bss(&data,"Guest network",1,"open",2412,-4500);
+	mock_write_bss(&data,"Home network",2,"psk",5180,-5000);
+	mock_write_bss(&data,"WPA3 network",3,"sae",5745,-5200);
+	ipcbus_write_array_end(&data);
+	if(data.error||ipcbus_writer_finish(&data,&payload,&length)<0){
+		result=-EIO;
+		goto done;
+	}
+	ipcbus_writer_init(&response,NULL,0);
+	ipcbus_write_map_begin(&response);
+	ipcbus_write_key(&response,"results");
+	ipcbus_write_shm(&response,fd,0,length,false);
+	ipcbus_write_map_end(&response);
+	result=ipcbus_reply_writer(call,response.error?-EIO:0,&response);
+	ipcbus_writer_fini(&response);
+	result=result<0?-errno:0;
+done:
+	ipcbus_writer_fini(&data);
+	munmap(map,8192);
+	close(fd);
+	return result;
+}
+
+static int32_t mock_wifi_disconnect(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	(void)bus;(void)message;(void)opaque;
+	services_mock_state.wifi_disconnects++;
+	mock_wifi_publish("idle","idle",false,0);
+	printf("mock wifi: disconnect\n");
+	fflush(stdout);
+	return mock_reply_empty(call,0);
+}
+
+static const char*mock_scan_security(const uint8_t*ssid,size_t length){
+	if(length==13U&&!memcmp(ssid,"Guest network",13U))return "open";
+	if(length==12U&&!memcmp(ssid,"Home network",12U))return "psk";
+	if(length==12U&&!memcmp(ssid,"WPA3 network",12U))return "sae";
+	return NULL;
+}
+
+static bool mock_password_ok(const char*security,size_t length){
+	if(!strcmp(security,"open"))return !length;
+	if(!strcmp(security,"sae"))return length>=1U&&length<=255U;
+	if(!strcmp(security,"psk")||!strcmp(security,"psk-sha256"))
+		return length>=8U&&length<=63U;
+	return false;
+}
+
+static int32_t mock_wifi_connect(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	ipcbus_view credential;
+	const uint8_t*ssid,*password=NULL;
+	const char*security,*credential_type=NULL,*expected;
+	size_t ssid_length=0,password_length=0,security_length=0;
+	char name[16];
+	int error=0;
+	(void)bus;(void)opaque;
+	ssid=ipcbus_view_blob(ipcbus_view_get(message->value,"ssid"),&ssid_length);
+	security=ipcbus_view_string(ipcbus_view_get(message->value,"security"),&security_length);
+	credential=ipcbus_view_get(message->value,"credential");
+	if(credential.at){
+		password=ipcbus_view_blob(ipcbus_view_get(credential,"value"),&password_length);
+		credential_type=ipcbus_view_string(ipcbus_view_get(credential,"type"),NULL);
+	}
+	if(!ssid||!ssid_length||ssid_length>SETTINGS_WIFI_SSID_MAX||
+		!security||security_length>=sizeof(name))
+		error=EINVAL;
+	if(!error){
+		memcpy(name,security,security_length);
+		name[security_length]=0;
+		if(!strcmp(name,"open")&&credential.at)error=EINVAL;
+		else if(!(expected=mock_scan_security(ssid,ssid_length))||strcmp(expected,name))
+			error=EINVAL;
+		else if(strcmp(name,"open")&&
+			(!credential.at||!password||!credential_type||
+			strcmp(credential_type,"passphrase")))error=EINVAL;
+		else if(!mock_password_ok(name,password_length))
+			error=!strcmp(name,"open")||!strcmp(name,"sae")||
+				!strcmp(name,"psk")||!strcmp(name,"psk-sha256")?EINVAL:EOPNOTSUPP;
+	}
+	if(error){
+		mock_wifi_publish("associated","idle",false,error);
+		return mock_reply_empty(call,-error);
+	}
+	services_mock_state.wifi_connects++;
+	mock_wifi_publish("associated","connected",true,0);
+	printf("mock wifi: connect security=%s ssid=%zu credential=%zu\n",
+		name,ssid_length,password_length);
+	fflush(stdout);
+	return mock_reply_empty(call,0);
+}
+
+static int32_t mock_log_clear(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	ipcbus_value*value;
+	(void)bus;(void)message;(void)opaque;
+	services_mock_state.log_clears++;
+	printf("mock log: clear\n");
+	fflush(stdout);
+	if(services_mock_state.log_size>=0){
+		value=ipcbus_value_int(0);
+		if(value)(void)ipcbus_property_set(services_mock_state.log_size,value);
+		ipcbus_value_free(value);
+	}
+	return mock_reply_empty(call,0);
+}
+
+static int32_t mock_boot_rescan(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	(void)bus;(void)message;(void)opaque;
+	services_mock_state.boot_rescans++;
+	printf("mock boot: rescan\n");
+	fflush(stdout);
+	return mock_reply_empty(call,0);
+}
+
+static int32_t mock_reply_bool(ipcbus_call*call,bool value){
+	uint64_t bytes[8]={0};
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,bytes,sizeof(bytes));
+	ipcbus_write_bool(&writer,value);
+	result=ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+	return result<0?-errno:0;
+}
+
+static int32_t mock_reply_int(ipcbus_call*call,int64_t value){
+	uint64_t bytes[8]={0};
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,bytes,sizeof(bytes));
+	ipcbus_write_int(&writer,value);
+	result=ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+	return result<0?-errno:0;
+}
+
+static int32_t mock_secret_status(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	(void)bus;(void)message;(void)opaque;
+	return mock_reply_int(call,service_owner.secret_error);
+}
+
+static int32_t mock_secret_migration(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	(void)bus;(void)message;(void)opaque;
+	return mock_reply_bool(call,service_owner.secret_migrating);
+}
+
+static int32_t mock_owner_connect(int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque){
+	(void)bus;(void)message;(void)opaque;
+	return mock_reply_empty(call,-service_owner.connect_error);
+}
+
+static int mock_owner_run(int command,int acknowledgement){
+	static const char*const paths[]={
+		CONF_SECRET_BUS_PATH,CONF_SECRET_BUS_PATH,"/kernel/wireless/wlan0"
+	};
+	static const char*const names[]={"Status","MigrationPending","Connect"};
+	ipcbus_method_cb callbacks[]={mock_secret_status,mock_secret_migration,mock_owner_connect};
+	int bus=-1,methods[3]={-1,-1,-1},result=1;
+	char ready='1';
+	if((bus=ipcbus_create())<0)goto done;
+	for(size_t index=0;index<3U;index++){
+		methods[index]=ipcbus_create_method(
+			bus,paths[index],names[index],callbacks[index],NULL
+		);
+		if(methods[index]<0&&errno!=EEXIST)goto done;
+	}
+	if(write(acknowledgement,&ready,1)!=1)goto done;
+	(void)fcntl(command,F_SETFL,fcntl(command,F_GETFL)|O_NONBLOCK);
+	for(;;){
+		mock_owner_command next;
+		ssize_t length=read(command,&next,sizeof(next));
+		if(length==(ssize_t)sizeof(next)){
+			if(next.kind==MOCK_OWNER_SECRET){
+				service_owner.secret_error=next.secret_error;
+				service_owner.secret_migrating=next.secret_migrating;
+			}else if(next.kind==MOCK_OWNER_CONNECT){
+				service_owner.connect_error=next.connect_error;
+			}
+			if(write(acknowledgement,&ready,1)!=1)break;
+		}else if(length==0||(length<0&&errno!=EAGAIN))break;
+		if(ipcbus_poll(bus,20)<0)break;
+	}
+	result=0;
+done:
+	for(size_t index=0;index<3U;index++)if(methods[index]>=0)(void)ipcbus_close(methods[index]);
+	if(bus>=0)(void)ipcbus_destroy(bus);
+	return result;
+}
+
+static bool mock_owner_start(void){
+	int command[2],acknowledgement[2];
+	char ready;
+	if(pipe(command)<0||pipe(acknowledgement)<0)return false;
+	fflush(stdout);
+	if((service_owner.child=fork())==0){
+		(void)close(command[1]);
+		(void)close(acknowledgement[0]);
+		_exit(mock_owner_run(command[0],acknowledgement[1]));
+	}
+	(void)close(command[0]);
+	(void)close(acknowledgement[1]);
+	service_owner.command_fd=command[1];
+	service_owner.acknowledgement_fd=acknowledgement[0];
+	if(service_owner.child<0||read(service_owner.acknowledgement_fd,&ready,1)!=1)return false;
+	return true;
+}
+
+static bool mock_owner_send(const mock_owner_command*command){
+	char ready;
+	if(service_owner.command_fd<0)return false;
+	if(write(service_owner.command_fd,command,sizeof(*command))!=(ssize_t)sizeof(*command))return false;
+	return read(service_owner.acknowledgement_fd,&ready,1)==1;
+}
+
+static bool mock_connect_reply(int error){
+	mock_owner_command command;
+	memset(&command,0,sizeof(command));
+	command.kind=MOCK_OWNER_CONNECT;
+	command.connect_error=error;
+	return mock_owner_send(&command);
+}
+
+static void mock_owner_stop(void){
+	int status;
+	if(service_owner.command_fd>=0)(void)close(service_owner.command_fd);
+	if(service_owner.acknowledgement_fd>=0)(void)close(service_owner.acknowledgement_fd);
+	if(service_owner.child>0)(void)waitpid(service_owner.child,&status,0);
+	memset(&service_owner,0,sizeof(service_owner));
+	service_owner.command_fd=service_owner.acknowledgement_fd=-1;
+	service_owner.child=-1;
+}
+
+static void test_wifi_connect(void){
+	settings_wifi_ap psk={
+		.ssid="Home network",.ssid_length=12,.security="psk",
+	};
+	settings_wifi_ap sae={
+		.ssid="WPA3 network",.ssid_length=12,.security="sae",
+	};
+	settings_wifi_ap open={
+		.ssid="Guest network",.ssid_length=13,.security="open",.open=true,
+	};
+	settings_wifi_ap invalid={.security="psk"};
+	static connect_capture captures[CONNECT_CAPTURE_MAX];
+	char psk7[8],psk8[9],psk63[64],psk64[65],psk64hex[65];
+	char sae7[8],sae64[65],sae255[256],long_password[257];
+	static char utf8_psk[65],utf8_sae254[255],utf8_sae256[257];
+	int ready[2],result[2],status=0;
+	ssize_t length=0;
+	pid_t child=-1;
+	memset(connect_captures,0,sizeof(connect_captures));
+	connect_capture_count=0;
+	memset(psk7,'f',sizeof(psk7)-1U),psk7[sizeof(psk7)-1U]=0;
+	memset(psk8,'a',sizeof(psk8)-1U),psk8[sizeof(psk8)-1U]=0;
+	memset(psk63,'b',sizeof(psk63)-1U),psk63[sizeof(psk63)-1U]=0;
+	memset(psk64,'g',sizeof(psk64)-1U),psk64[sizeof(psk64)-1U]=0;
+	for(size_t index=0;index<64U;index++)psk64hex[index]="0123456789abcdef"[index%16U];
+	psk64hex[64]=0;
+	memset(sae7,'c',sizeof(sae7)-1U),sae7[sizeof(sae7)-1U]=0;
+	memset(sae64,'d',sizeof(sae64)-1U),sae64[sizeof(sae64)-1U]=0;
+	memset(sae255,'e',sizeof(sae255)-1U),sae255[sizeof(sae255)-1U]=0;
+	memset(long_password,'x',sizeof(long_password)-1U);
+	long_password[sizeof(long_password)-1U]=0;
+	for(size_t index=0;index<32U;index++)memcpy(utf8_psk+2U*index,"\xc3\xa9",2U);
+	utf8_psk[64]=0;
+	for(size_t index=0;index<127U;index++)memcpy(utf8_sae254+2U*index,"\xc3\xa9",2U);
+	utf8_sae254[254]=0;
+	for(size_t index=0;index<128U;index++)memcpy(utf8_sae256+2U*index,"\xc3\xa9",2U);
+	utf8_sae256[256]=0;
+	check(pipe(ready)==0&&pipe(result)==0,"Wi-Fi mock owner pipes open");
+	fflush(stdout);
+	if((child=fork())==0){
+		(void)close(ready[0]);
+		(void)close(result[0]);
+		_exit(mock_connect_owner(ready[1],result[1]));
+	}
+	(void)close(ready[1]);
+	(void)close(result[1]);
+	check(child>0&&read(ready[0],&status,1)==1,
+		"the Wi-Fi mock owner publishes its Connect method");
+	(void)close(ready[0]);
+	settings_services_refresh_wifi();
+	check(settings_services_state()->wifi.present,
+		"the settings client discovers the wireless owner");
+	errno=0;
+	check(settings_services_wifi_connect_ap(&invalid,"password1")<0&&errno==EINVAL,
+		"a connection without an SSID is rejected");
+	strcpy(invalid.ssid,"Home network");
+	invalid.ssid_length=12;
+	errno=0;
+	check(settings_services_wifi_connect_ap(&invalid,"short")<0&&errno==EINVAL,
+		"WPA2 passphrases shorter than eight bytes are rejected");
+	errno=0;
+	check(strlen(long_password)==256U,
+		"the over-length passphrase is 256 bytes and terminated");
+	errno=0;
+	check(settings_services_wifi_connect_ap(&invalid,long_password)<0&&errno==EINVAL,
+		"WPA2 passphrases longer than 63 bytes are rejected");
+	check(settings_services_wifi_connect_ap(&invalid,psk7)<0&&errno==EINVAL,
+		"a seven-byte WPA2 passphrase is rejected");
+	check(settings_services_wifi_connect_ap(&invalid,psk64)<0&&errno==EINVAL,
+		"a 64-byte non-hexadecimal WPA2 passphrase is rejected");
+	check(!settings_services_wifi_password_valid("psk",NULL,8U)&&
+		settings_services_wifi_password_valid("psk",psk64hex,64U)&&
+		!settings_services_wifi_password_valid("psk",psk64,64U),
+		"a 64-character hexadecimal WPA2 PSK is accepted as a PMK");
+	errno=0;
+	check(settings_services_wifi_connect_ap(&sae,"")<0&&errno==EINVAL,
+		"empty WPA3 passwords are rejected");
+	check(settings_services_wifi_connect_ap(&sae,long_password)<0&&errno==EINVAL,
+		"WPA3 passwords longer than 255 bytes are rejected");
+	check(!settings_services_wifi_password_valid("psk",utf8_psk,sizeof(utf8_psk)-1U)&&
+		settings_services_wifi_password_valid("sae",utf8_sae254,sizeof(utf8_sae254)-1U)&&
+		!settings_services_wifi_password_valid("sae",utf8_sae256,sizeof(utf8_sae256)-1U),
+		"password limits count UTF-8 bytes rather than characters");
+	errno=0;
+	check(settings_services_wifi_connect_ap(&psk,"password1")==0,
+		"a WPA2 connection carries its SSID and passphrase");
+	check(settings_services_wifi_connect_ap(&sae,"x")==0,
+		"WPA3 accepts the short passwords its owner allows");
+	check(settings_services_wifi_connect_ap(&open,NULL)==0,
+		"an open network connects without a credential");
+	check(settings_services_wifi_connect_ap(&psk,psk8)==0&&
+		settings_services_wifi_connect_ap(&psk,psk63)==0&&
+		settings_services_wifi_connect_ap(&psk,psk64hex)==0&&
+		settings_services_wifi_connect_ap(&sae,sae7)==0&&
+		settings_services_wifi_connect_ap(&sae,sae64)==0&&
+		settings_services_wifi_connect_ap(&sae,sae255)==0&&
+		settings_services_wifi_connect_ap(&sae,utf8_sae254)==0,
+		"WPA2 and WPA3 accept both password boundaries");
+	if(child>0)length=read(result[0],captures,sizeof(captures));
+	(void)close(result[0]);
+	if(child>0)(void)waitpid(child,&status,0);
+	check(length==(ssize_t)sizeof(captures)&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"the Wi-Fi mock owner answers every call");
+	check(!captures[0].has_bssid&&!captures[0].has_frequency&&
+		captures[0].has_ssid&&captures[0].ssid_length==12&&
+		!memcmp(captures[0].ssid,"Home network",12)&&
+		!strcmp(captures[0].security,"psk")&&captures[0].reconnect,
+		"WPA2 Connect names the SSID instead of a BSSID");
+	check(captures[0].has_credential&&
+		!strcmp(captures[0].credential_type,"passphrase")&&
+		captures[0].credential_length==9&&
+		!memcmp(captures[0].credential,"password1",9),
+		"WPA2 Connect carries a passphrase credential");
+	check(captures[1].has_credential&&
+		!strcmp(captures[1].security,"sae")&&captures[1].credential_length==1&&
+		captures[1].credential[0]=='x',"WPA3 Connect carries its password");
+	check(!captures[2].has_credential&&!strcmp(captures[2].security,"open")&&
+		captures[2].ssid_length==13&&!memcmp(captures[2].ssid,"Guest network",13),
+		"open Connect carries no credential");
+	check(captures[3].security[0]&&captures[3].credential_length==8&&
+		captures[4].credential_length==63&&
+		!strcmp(captures[5].credential_type,"pmk")&&
+		captures[5].credential_length==32U&&captures[5].credential[0]==0x01U&&
+		captures[5].credential[1]==0x23U&&captures[5].credential[31]==0xefU&&
+		captures[6].credential_length==7&&
+		captures[7].credential_length==64&&captures[8].credential_length==255&&
+		captures[9].credential_length==254,
+		"Connect keeps the credential length in bytes at each boundary");
+}
 
 static void test_preferences_wm_socket(void){
 	char path[UNIX_PATH_MAX],long_path[UNIX_PATH_MAX+1];
@@ -144,6 +804,316 @@ static void test_dynamic_information_storage(void){
 	settings_network_info_destroy(&info);
 	check(!info.interfaces&&!info.count&&!info.capacity,
 		"settings network destruction releases dynamic records");
+}
+
+static void test_wifi_security(void){
+	static const uint8_t rsn_psk[]={
+		48,18,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x02,
+	};
+	static const uint8_t rsn_sae[]={
+		48,20,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x08,0x80,0x00,
+	};
+	static const uint8_t rsn_both[]={
+		48,24,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		2,0,0x00,0x0f,0xac,0x02,0x00,0x0f,0xac,0x08,0x80,0x00,
+	};
+	static const uint8_t rsn_psk_then_sae[]={
+		48,18,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x02,
+		48,20,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x08,0x80,0x00,
+	};
+	static const uint8_t rsn_sae_then_psk[]={
+		48,20,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x08,0x80,0x00,
+		48,18,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x02,
+	};
+	static const uint8_t rsn_sae_no_mfpc[]={
+		48,20,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x08,0x00,0x00,
+	};
+	static const uint8_t rsn_mfpr_without_mfpc[]={
+		48,20,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x02,0x40,0x00,
+	};
+	static const uint8_t rsn_truncated_pmkid[]={
+		48,22,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x02,0x00,0x00,1,0,
+	};
+	static const uint8_t rsn_unknown_group_mgmt[]={
+		48,26,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x02,0x00,0x00,0,0,0x00,0x0f,0xac,0x04,
+	};
+	static const uint8_t rsn_valid_group_mgmt[]={
+		48,26,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x02,0x00,0x00,0,0,0x00,0x0f,0xac,0x06,
+	};
+	static const uint8_t rsn_short[]={48,20,1,0};
+	static const uint8_t rsn_vendor[]={
+		48,18,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x50,0xf2,0x08,
+	};
+	static const uint8_t rsn_tkip_pair[]={
+		48,18,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x02,
+		1,0,0x00,0x0f,0xac,0x02,
+	};
+	static const uint8_t rsn_tkip_group[]={
+		48,18,1,0,0x00,0x0f,0xac,0x02,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x02,
+	};
+	static const uint8_t rsn_version2[]={
+		48,18,2,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x02,
+	};
+	static const uint8_t rsn_enterprise[]={
+		48,18,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x01,
+	};
+	static const uint8_t rsn_trailing[]={
+		48,18,1,0,0x00,0x0f,0xac,0x04,1,0,0x00,0x0f,0xac,0x04,
+		1,0,0x00,0x0f,0xac,0x02,48,9,0,0,
+	};
+	static const uint8_t wpa1[]={221,8,0,0x50,0xf2,1,1,0,0,0};
+	char security[16];
+	bool open;
+	settings_services_parse_security(0,NULL,0,security,sizeof(security),&open);
+	check(!strcmp(security,"open")&&open,
+		"an open network with no security information parses as open");
+	settings_services_parse_security(0x10,rsn_psk,sizeof(rsn_psk),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"psk")&&!open,
+		"an RSN PSK access point parses as WPA2");
+	settings_services_parse_security(0x10,rsn_sae,sizeof(rsn_sae),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"sae")&&!open,
+		"an RSN SAE access point parses as WPA3");
+	settings_services_parse_security(0x10,rsn_both,sizeof(rsn_both),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"sae")&&!open,
+		"a WPA2 and WPA3 transition access point uses its WPA3 AKM");
+	settings_services_parse_security(0x10,rsn_psk_then_sae,sizeof(rsn_psk_then_sae),
+		security,sizeof(security),&open);
+	check(!strcmp(security,"psk")&&!open,
+		"the first of two RSN elements selects the security mode");
+	settings_services_parse_security(0x10,rsn_sae_then_psk,sizeof(rsn_sae_then_psk),
+		security,sizeof(security),&open);
+	check(!strcmp(security,"sae")&&!open,
+		"a later RSN element does not override the first");
+	settings_services_parse_security(0x10,rsn_short,sizeof(rsn_short),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"a truncated RSN element is not offered as a supported security mode");
+	settings_services_parse_security(0,rsn_psk,sizeof(rsn_psk),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"an RSN profile without the Privacy capability is unsupported");
+	settings_services_parse_security(0x10,rsn_sae_no_mfpc,sizeof(rsn_sae_no_mfpc),
+		security,sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"SAE without management-frame protection is unsupported");
+	settings_services_parse_security(0x10,rsn_mfpr_without_mfpc,
+		sizeof(rsn_mfpr_without_mfpc),security,sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"required management-frame protection without its capability is unsupported");
+	settings_services_parse_security(0x10,rsn_truncated_pmkid,
+		sizeof(rsn_truncated_pmkid),security,sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"a PMKID list longer than its RSN element is unsupported");
+	settings_services_parse_security(0x10,rsn_unknown_group_mgmt,
+		sizeof(rsn_unknown_group_mgmt),security,sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"an unknown protected management-frame cipher is unsupported");
+	settings_services_parse_security(0x10,rsn_valid_group_mgmt,
+		sizeof(rsn_valid_group_mgmt),security,sizeof(security),&open);
+	check(!strcmp(security,"psk")&&!open,
+		"a standard protected management-frame cipher is accepted");
+	settings_services_parse_security(0x10,rsn_vendor,sizeof(rsn_vendor),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"a vendor AKM does not select a standard WPA security mode");
+	settings_services_parse_security(0x10,rsn_enterprise,sizeof(rsn_enterprise),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"enterprise authentication is not offered as a personal Wi-Fi mode");
+	settings_services_parse_security(0x10,rsn_tkip_pair,sizeof(rsn_tkip_pair),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"an RSN profile without a CCMP pairwise cipher is unsupported");
+	settings_services_parse_security(0x10,rsn_tkip_group,sizeof(rsn_tkip_group),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"an RSN profile without a CCMP group cipher is unsupported");
+	settings_services_parse_security(0x10,rsn_version2,sizeof(rsn_version2),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"an unknown RSN version is unsupported");
+	settings_services_parse_security(0x10,rsn_trailing,sizeof(rsn_trailing),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"a malformed information element after RSN is unsupported");
+	settings_services_parse_security(0x10,wpa1,sizeof(wpa1),security,
+		sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"WPA1 is not offered as WPA2");
+	settings_services_parse_security(0x10,NULL,0,security,sizeof(security),&open);
+	check(!strcmp(security,"unsupported")&&!open,
+		"privacy without a supported RSN profile is not treated as open");
+}
+
+static size_t append_smbios_record(
+	uint8_t*table,size_t at,uint8_t type,size_t length,
+	const char*const*strings,size_t count
+){
+	size_t offset=at+length;
+	memset(table+at,0,length);
+	table[at]=type;
+	table[at+1]=(uint8_t)length;
+	if(!count)table[offset++]=0;
+	for(size_t index=0;index<count;index++){
+		size_t size=strlen(strings[index]);
+		memcpy(table+offset,strings[index],size);
+		offset+=size;
+		table[offset++]=0;
+	}
+	table[offset++]=0;
+	return offset;
+}
+
+static void test_smbios(void){
+	static const char*vendor[]={"Vendor X","Version Y"};
+	static const char*one[]={"Only X"};
+	static const char*system[]={"System X","Product Y","Version Z","Serial 7"};
+	static const char*board[]={"Board X","Board Y"};
+	uint8_t table[512],single[64],empty[64],unknown[64];
+	uint8_t malformed[8]={0,4,0,0,0,0,0,0};
+	uint8_t truncated[6]={0,20,0,0,0,0};
+	settings_smbios info={0},other={0};
+	size_t end=0,bios,system_at,board_at;
+	memset(table,0,sizeof(table));
+	bios=end;
+	end=append_smbios_record(table,end,0,22,vendor,2);
+	table[bios+4]=1,table[bios+5]=2,table[bios+20]=3,table[bios+21]=7;
+	system_at=end;
+	end=append_smbios_record(table,end,1,27,system,4);
+	table[system_at+4]=1,table[system_at+5]=2;
+	table[system_at+6]=3,table[system_at+7]=4;
+	board_at=end;
+	end=append_smbios_record(table,end,2,8,board,2);
+	table[board_at+4]=1,table[board_at+5]=2;
+	end=append_smbios_record(table,end,127,4,NULL,0);
+	settings_services_parse_smbios(table,end,&info);
+	check(info.valid&&info.table_size==end&&info.release_valid&&
+		info.release_major==3&&info.release_minor==7,
+		"SMBIOS reports its table size and BIOS release");
+	check(!strcmp(info.bios_vendor,"Vendor X")&&!strcmp(info.bios_version,"Version Y"),
+		"SMBIOS type 0 fills the BIOS fields");
+	check(!strcmp(info.system_vendor,"System X")&&!strcmp(info.product,"Product Y")&&
+		!strcmp(info.version,"Version Z")&&!strcmp(info.serial,"Serial 7"),
+		"SMBIOS type 1 fills the system fields");
+	check(!strcmp(info.board_vendor,"Board X")&&!strcmp(info.board_name,"Board Y"),
+		"SMBIOS type 2 fills the board fields");
+	end=append_smbios_record(single,0,0,22,one,1);
+	single[4]=1;
+	settings_services_parse_smbios(single,end,&other);
+	check(!strcmp(other.bios_vendor,"Only X")&&!other.bios_version[0],
+		"the last string in a one-string record is kept");
+	end=append_smbios_record(empty,0,0,22,NULL,0);
+	settings_services_parse_smbios(empty,end,&other);
+	check(other.valid&&!other.bios_vendor[0]&&!other.bios_version[0],
+		"a record with no strings leaves its fields empty");
+	end=append_smbios_record(unknown,0,0,22,NULL,0);
+	unknown[20]=unknown[21]=0xff;
+	settings_services_parse_smbios(unknown,end,&other);
+	check(!other.release_valid,"an unknown BIOS release of ff.ff is hidden");
+	memset(&info,0,sizeof(info));
+	settings_services_parse_smbios(malformed,sizeof(malformed),&info);
+	check(info.valid&&!info.bios_vendor[0]&&!info.bios_version[0]&&!info.release_valid,
+		"SMBIOS field reads stay inside short records");
+	memset(&info,0,sizeof(info));
+	settings_services_parse_smbios(truncated,sizeof(truncated),&info);
+	check(info.valid&&!info.bios_vendor[0],"a truncated structure is not read past its end");
+}
+
+static int smbios_method(const char*name,const char*path){
+	ipcbus_value*args=NULL;
+	ipcbus_result result={0};
+	int bus=settings_services_state()->bus;
+	int status;
+	if(path){
+		args=ipcbus_value_map();
+		if(args)ipcbus_value_set(args,"path",ipcbus_value_string(path));
+	}
+	result.timeout_ms=5000;
+	if(bus<0||ipcbus_call_method(bus,"/kernel/firmware/smbios",name,args,&result)<0)return -1;
+	status=result.status;
+	ipcbus_result_release(bus,&result);
+	ipcbus_value_free(args);
+	if(status<0){errno=-status;return -1;}
+	return 0;
+}
+
+static void test_smbios_service(void){
+	static const char path[]="/smbios-test.dtb";
+	settings_smbios*info;
+	char initial[64]="",loaded[64]="",cleared[64]="";
+	settings_services_init();
+	settings_services_refresh_smbios();
+	info=&settings_services_state()->smbios;
+	snprintf(initial,sizeof(initial),"%s",info->source);
+	check(info->present&&info->valid&&initial[0],
+		"the firmware page reads the live SMBIOS owner");
+	check(smbios_method("Load",path)==0,"the firmware owner accepts an external description");
+	settings_services_refresh_smbios();
+	snprintf(loaded,sizeof(loaded),"%s",info->source);
+	check(info->present&&info->valid&&strcmp(loaded,initial),
+		"an external firmware Load reaches the open page without another notification");
+	check(smbios_method("Clear",NULL)==0,"the firmware owner clears the external description");
+	settings_services_refresh_smbios();
+	snprintf(cleared,sizeof(cleared),"%s",info->source);
+	check(info->present&&info->valid&&!strcmp(cleared,initial),
+		"an external firmware Clear refreshes the page back to the baseline");
+	settings_services_destroy();
+}
+
+static void test_governor_iterator(void){
+	settings_dvfs_policy policy={.available="performance powersave schedutil"};
+	char name[24];
+	check(settings_services_governor_at(&policy,0,name,sizeof(name))&&
+		!strcmp(name,"performance"),"governor iterator returns the first name");
+	check(settings_services_governor_at(&policy,2,name,sizeof(name))&&
+		!strcmp(name,"schedutil"),"governor iterator returns a later name");
+	check(!settings_services_governor_at(&policy,3,name,sizeof(name))&&!name[0],
+		"governor iterator stops after the available names");
+}
+
+static void test_locales(void){
+	bool en=false,simplified=false,traditional=false;
+	gui_i18n_init("settings");
+	for(size_t index=0;index<gui_i18n_locale_count();index++){
+		const gui_i18n_locale_info*locale=gui_i18n_locale_at(index);
+		if(!locale||!locale->code)continue;
+		if(!strcmp(locale->code,"en"))en=true;
+		if(!strcmp(locale->code,"zh-CN"))simplified=true;
+		if(!strcmp(locale->code,"zh-TW"))traditional=true;
+	}
+	check(en&&simplified&&traditional,
+		"settings offers English, Simplified Chinese and Traditional Chinese");
+	check(!strcmp(gui_i18n_locale_label("zh-TW"),"繁體中文"),
+		"Traditional Chinese has its own locale label");
+	gui_i18n_set_locale("zh-CN");
+	check(!strcmp(_("%zu bytes"),"%zu 字节"),
+		"the firmware size format is translated in Simplified Chinese");
+	check(!strcmp(_("8 to 63 characters or 64 hex digits"),"任选 8 到 63 个字符或 64 个十六进制数字"),
+		"the Wi-Fi byte limit is translated in Simplified Chinese");
+	gui_i18n_set_locale("zh-TW");
+	check(!strcmp(_("%zu bytes"),"%zu 位元組"),
+		"the firmware size format is translated in Traditional Chinese");
+	check(!strcmp(_("8 to 63 characters or 64 hex digits"),"任選 8 到 63 個字元或 64 個十六進位數字"),
+		"the Wi-Fi byte limit is translated in Traditional Chinese");
+	gui_i18n_set_locale("en");
 }
 
 static void test_preferences_commit(void){
@@ -534,6 +1504,49 @@ static bool press(aux_lv_window*window,const char*name){
 	return aux_lv_window_dispatch_input(window)==0&&aux_lv_window_poll(window,MOCK_SETTLE_MS)==0;
 }
 
+static bool press_prefix(aux_lv_window*window,const char*prefix){
+	size_t length=strlen(prefix);
+	for(size_t index=0;index<window_mock.accessibility_count;index++){
+		const struct window_accessibility_node*node=&window_mock.accessibility_nodes[index];
+		if(node->role!=WINDOW_ACCESSIBILITY_ROLE_BUTTON||node->name_length<length||
+			memcmp(window_mock.accessibility_text+node->name_offset,prefix,length))continue;
+		window_fake_accessibility_action(&window_mock,node->id,
+			WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+		return aux_lv_window_dispatch_input(window)==0&&
+			aux_lv_window_poll(window,MOCK_SETTLE_MS)==0;
+	}
+	return false;
+}
+
+static bool accessible_contains(const char*needle){
+	size_t length=strlen(needle);
+	for(size_t index=0;index<window_mock.accessibility_count;index++){
+		const struct window_accessibility_node*node=&window_mock.accessibility_nodes[index];
+		const char*name=window_mock.accessibility_text+node->name_offset;
+		for(size_t at=0;at+length<=node->name_length;at++)
+			if(!memcmp(name+at,needle,length))return true;
+	}
+	return false;
+}
+
+static const char*accessibility_value(const struct window_accessibility_node*node){
+	if(!node||!node->value_length)return "";
+	return window_mock.accessibility_text+node->value_offset;
+}
+
+/* True when the published tree marks a control with this prefix as focused. */
+static bool focused_contains(const char*prefix){
+	size_t length=strlen(prefix);
+	for(size_t index=0;index<window_mock.accessibility_count;index++){
+		const struct window_accessibility_node*node=&window_mock.accessibility_nodes[index];
+		if(!(node->state&WINDOW_ACCESSIBILITY_STATE_FOCUSED)||
+			node->name_length<length||
+			memcmp(window_mock.accessibility_text+node->name_offset,prefix,length))continue;
+		return true;
+	}
+	return false;
+}
+
 /* True when a published label holds text. */
 static bool label_contains(const char*text){
 	size_t length=strlen(text);
@@ -556,6 +1569,79 @@ static int window_event_type(uint32_t type,uint16_t code){
 	return settings_event(&event,NULL);
 }
 
+static lv_obj_t*find_password_textarea(lv_obj_t*obj){
+	uint32_t count=lv_obj_get_child_count(obj);
+	if(lv_obj_check_type(obj,&lv_textarea_class)&&lv_textarea_get_password_mode(obj))return obj;
+	for(uint32_t index=0;index<count;index++){
+		lv_obj_t*found=find_password_textarea(lv_obj_get_child(obj,(int32_t)index));
+		if(found)return found;
+	}
+	return NULL;
+}
+
+/* Every byte the hidden password buffer owns, including unused capacity. */
+static bool password_storage_zero(lv_obj_t*obj){
+	lv_textarea_t*ta=(lv_textarea_t*)obj;
+	if(!ta||!ta->pwd_tmp||!ta->pwd_tmp_size)return false;
+	for(size_t index=0;index<ta->pwd_tmp_size;index++)
+		if(ta->pwd_tmp[index])return false;
+	return true;
+}
+
+static bool password_tail_zero(lv_obj_t*obj){
+	lv_textarea_t*ta=(lv_textarea_t*)obj;
+	size_t used;
+	if(!ta||!ta->pwd_tmp||!ta->pwd_tmp_size)return false;
+	used=strlen(ta->pwd_tmp)+1U;
+	for(size_t index=used;index<ta->pwd_tmp_size;index++)
+		if(ta->pwd_tmp[index])return false;
+	return true;
+}
+
+static bool key_press(aux_lv_window*window,uint16_t code){
+	struct window_event events[2]={
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,
+			.input={.input_type=EV_KEY,.input_code=code,.input_value=1}},
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,
+			.input={.input_type=EV_KEY,.input_code=code,.input_value=0}},
+	};
+	window_fake_events(&window_mock,events,2);
+	return aux_lv_window_dispatch_input(window)==0;
+}
+
+static bool focus_by_tab(aux_lv_window*window,const char*name){
+	for(unsigned count=0;count<40U;count++){
+		if(focused_contains(name))return true;
+		if(!key_press(window,KEY_TAB)||aux_lv_window_poll(window,MOCK_SETTLE_MS)<0)return false;
+	}
+	return focused_contains(name);
+}
+
+static lv_obj_t*find_button(lv_obj_t*obj,const char*text){
+	uint32_t count=lv_obj_get_child_count(obj);
+	if(lv_obj_check_type(obj,&lv_button_class)){
+		lv_obj_t*label=aux_m3_button_label(obj);
+		if(label&&!strcmp(lv_label_get_text(label),text))return obj;
+	}
+	for(uint32_t index=0;index<count;index++){
+		lv_obj_t*found=find_button(lv_obj_get_child(obj,(int32_t)index),text);
+		if(found)return found;
+	}
+	return NULL;
+}
+
+static bool click_button(lv_obj_t*screen,const char*text){
+	lv_obj_t*button=find_button(screen,text);
+	if(!button)return false;
+	lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	return true;
+}
+
+static bool escape_to_home(aux_lv_window*window){
+	return window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)==AUX_LV_APP_EVENT_NONE&&
+		aux_lv_window_poll(window,MOCK_SETTLE_MS)==0;
+}
+
 /* The LVGL window over a mock backend and preference store: pages, choices and going back. */
 static void test_window(void){
 	struct aux_lv_window_create options={
@@ -565,7 +1651,7 @@ static void test_window(void){
 		.ops=&window_fake_ops,
 		.ops_opaque=&window_mock,
 	};
-	shell_prefs prefs;
+	static shell_prefs prefs;
 	settings_ui_config config={
 		.backend=&mock_backend,
 		.preferences=&mock_preferences_ops,
@@ -577,15 +1663,40 @@ static void test_window(void){
 	shell_prefs_init(&prefs);
 	prefs.theme=SHELL_PREFS_THEME_DARK;
 	memset(&preferences_mock,0,sizeof(preferences_mock));
+	memset(&services_mock_state,0,sizeof(services_mock_state));
+	services_mock_state.bus=-1;
+	mock_services_open();
+	service_owner.secret_error=ENOKEY;
 	window_fake_init(&window_mock,MOCK_WIDTH,MOCK_HEIGHT);
 	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	check(settings_ui_init(&config)==0,"the settings pages initialize over a mock backend");
+	test_wifi_connect();
+	check(mock_owner_start(),"the live service owner starts for page refreshes");
+	{
+			settings_wifi*wifi=&settings_services_state()->wifi;
+			memset(wifi->aps,0,sizeof(wifi->aps));
+			wifi->count=2;
+			wifi->results_valid=true;
+			strcpy(wifi->aps[0].ssid,"Home network");
+			wifi->aps[0].ssid_length=12;
+			strcpy(wifi->aps[0].security,"psk");
+			wifi->aps[0].bssid[0]=0x02,wifi->aps[0].bssid[5]=1;
+			wifi->aps[0].frequency=2412;
+			wifi->aps[0].signal_mbm=-4500;
+			strcpy(wifi->aps[1].ssid,"WPA3 network");
+			wifi->aps[1].ssid_length=12;
+			strcpy(wifi->aps[1].security,"sae");
+			wifi->aps[1].bssid[0]=0x02,wifi->aps[1].bssid[5]=2;
+			wifi->aps[1].frequency=5180;
+			wifi->aps[1].signal_mbm=-5000;
+	}
 	check(aux_lv_init()==0,"LVGL initializes");
 	window=aux_lv_window_create(&options);
 	check(window!=NULL,"open a settings window");
 	if(!window){
 		settings_ui_destroy();
 		window_fake_fini(&window_mock);
+		mock_owner_stop();
 		return;
 	}
 	screen=aux_lv_window_screen(window);
@@ -596,7 +1707,11 @@ static void test_window(void){
 	aux_lv_timer_handler();
 	check(aux_lv_window_present(window)==0&&window_mock.accessibility_sets==1&&
 		window_fake_accessibility_find(&window_mock,"Theme Dark",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		focused_contains("Theme Dark")&&
+		window_fake_accessibility_find(&window_mock,"Wi-Fi",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&window_mock,"Performance",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"Network",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&window_mock,"Logging",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"About",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"the home page publishes its rows, each named by its headline and value");
 	check(press(window,"Theme Dark")&&
@@ -608,20 +1723,223 @@ static void test_window(void){
 		preferences_mock.saved.theme==SHELL_PREFS_THEME_LIGHT,
 		"a choice is saved and announced");
 	(void)window_event_type(WINDOW_EVENT_KEYBOARD_FOCUS_IN,0);
-	check(window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)==AUX_LV_APP_EVENT_NONE&&
-		aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&
+	check(escape_to_home(window)&&
 		window_fake_accessibility_find(&window_mock,"Theme Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"escape goes back home, where the row shows the new choice");
 	check(press(window,"Network")&&label_contains("10.0.2.15")&&label_contains("eth0"),
 		"the network page shows what the backend reports");
-	check(window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)==AUX_LV_APP_EVENT_NONE&&
-		aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&
-		window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)==AUX_LV_APP_EVENT_QUIT,
+	check(escape_to_home(window),"the network page goes back home");
+	check(press(window,"Wi-Fi")&&accessible_contains("wlan0")&&
+			accessible_contains("Home network")&&accessible_contains("WPA2")&&
+			accessible_contains("Disconnect")&&accessible_contains("-45 dBm"),
+			"the Wi-Fi page shows the interface and scan results");
+	mock_publish_wifi("reconnecting",EKEYREJECTED);
+	aux_lv_tick(600);
+	aux_lv_timer_handler();
+	aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	check(accessible_contains("Connection error")&&accessible_contains("Key was rejected"),
+		"an asynchronous rejected key reaches the open Wi-Fi page");
+	mock_publish_wifi("idle",ETIMEDOUT);
+	aux_lv_tick(600);
+	aux_lv_timer_handler();
+	aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	check(accessible_contains("Connection timed out"),
+		"a later connection timeout replaces the previous error");
+	mock_publish_wifi("connected",0);
+	aux_lv_tick(600);
+	aux_lv_timer_handler();
+	aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	check(!accessible_contains("Connection error"),
+		"a recovered connection clears the error row");
+	check(press_prefix(window,"WPA3 network")&&
+		window_fake_accessibility_find(&window_mock,"1 to 255 bytes",
+			WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD)&&escape_to_home(window),
+		"a WPA3 network accepts the owner's password length");
+	check(press_prefix(window,"Home network")&&
+		window_fake_accessibility_find(&window_mock,"8 to 63 characters or 64 hex digits",
+			WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD)&&
+		window_fake_accessibility_find(&window_mock,"Connect",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"a secured network opens the passphrase page");
+	{
+		lv_obj_t*password=find_password_textarea(aux_lv_window_screen(window));
+		lv_textarea_t*storage=(lv_textarea_t*)password;
+		ipcbus_value*value;
+		check(password!=NULL,"the passphrase page has a hidden password field");
+		lv_textarea_set_text(password,"secret123");
+		lv_textarea_set_cursor_pos(password,3);
+		check(storage->pwd_tmp_size>10U&&!strncmp(storage->pwd_tmp,"secret123",9U),
+			"the password field stores the hidden passphrase");
+		check(!strstr(lv_label_get_text(lv_obj_get_child(password,0)),"secret123"),
+			"the password field label never holds the clear passphrase");
+		lv_textarea_set_text(password,lv_textarea_get_text(password));
+		check(!strcmp(lv_textarea_get_text(password),"secret123"),
+			"setting a password field from its own hidden buffer keeps the passphrase");
+		aux_lv_timer_handler();
+		aux_lv_window_poll(window,MOCK_SETTLE_MS);
+		{
+			const struct window_accessibility_node*field=window_fake_accessibility_find(
+				&window_mock,"8 to 63 characters or 64 hex digits",
+				WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD
+			);
+			check(field&&(field->state&WINDOW_ACCESSIBILITY_STATE_PROTECTED)&&
+				field->value_length>0U&&!strstr(accessibility_value(field),"secret123")&&
+				!strstr(window_mock.accessibility_text,"secret123"),
+				"the accessibility tree publishes a protected, masked passphrase field");
+		}
+		lv_textarea_delete_char(password);
+		check(password_tail_zero(password),
+			"deleting a password character scrubs the released bytes");
+	lv_textarea_set_text(password,"tiny");
+	check(!strcmp(lv_textarea_get_text(password),"tiny")&&password_tail_zero(password),
+		"replacing a passphrase scrubs the old buffer");
+	check(click_button(aux_lv_window_screen(window),"Connect")&&
+		aux_lv_window_poll(window,MOCK_SETTLE_MS)==0,
+		"an invalid passphrase rebuilds the passphrase page");
+	password=find_password_textarea(aux_lv_window_screen(window));
+	check(password!=NULL&&!strcmp(lv_textarea_get_text(password),"tiny"),
+		"a page rebuild keeps the passphrase the user typed");
+	check(focus_by_tab(window,"Cancel"),
+			"Tab gives the passphrase Cancel button focus");
+		value=ipcbus_value_int(2);
+		check(ipcbus_property_set(services_mock_state.log_level,value)==0,
+			"an unrelated log property changes while the passphrase page is open");
+		ipcbus_value_free(value);
+		aux_lv_tick(600);
+		aux_lv_timer_handler();
+		aux_lv_window_poll(window,MOCK_SETTLE_MS);
+		check(focused_contains("Cancel")&&accessible_contains("Passphrase"),
+			"an unrelated service notification keeps passphrase focus");
+		check(mock_connect_reply(EKEYREJECTED),
+			"the mock owner is told to reject the next connection");
+		lv_textarea_set_text(password,"password1");
+		check(!strcmp(lv_textarea_get_text(password),"password1"),
+			"the test passphrase is in the hidden field");
+		check(click_button(aux_lv_window_screen(window),"Connect"),
+			"the passphrase Connect button handles a click");
+		check(password_storage_zero(password),
+			"a failed Connect wipes the hidden passphrase");
+		check(aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&
+			accessible_contains("Key was rejected")&&accessible_contains("Passphrase"),
+			"a failed Connect reports the error on the passphrase page");
+		check(mock_connect_reply(0),
+			"the mock owner is told to accept the next connection");
+		password=find_password_textarea(aux_lv_window_screen(window));
+		check(password!=NULL,"the passphrase page is ready after a failed Connect");
+		lv_textarea_set_text(password,"password1");
+		check(click_button(aux_lv_window_screen(window),"Connect")&&password_storage_zero(password),
+			"a successful Connect wipes the hidden passphrase");
+		check(aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&accessible_contains("wlan0")&&
+			!accessible_contains("Connect failed"),
+			"a successful Connect returns to the Wi-Fi page");
+		check(press_prefix(window,"Home network"),
+			"the secured network opens again for cancellation");
+		password=find_password_textarea(aux_lv_window_screen(window));
+		check(password!=NULL,"the reopened passphrase page has its field");
+		lv_textarea_set_text(password,"cancel-me");
+		check(click_button(aux_lv_window_screen(window),"Cancel")&&password_storage_zero(password),
+			"cancelling wipes the hidden passphrase");
+		check(aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&accessible_contains("wlan0"),
+			"cancelling returns to the Wi-Fi page");
+		check(press_prefix(window,"Home network"),
+			"the passphrase page opens for the back-navigation checks");
+	}
+	check(escape_to_home(window)&&escape_to_home(window),
+		"the passphrase page goes back through Wi-Fi to home");
+	check(press(window,"Performance")&&accessible_contains("policy0")&&
+		accessible_contains("performance"),
+		"the performance page lists DVFS policies");
+	check(press_prefix(window,"CPU policy policy0")&&accessible_contains("schedutil"),
+		"a DVFS policy opens its governor choices");
+	{
+		ipcbus_value*value;
+		check(focus_by_tab(window,"schedutil"),
+			"Tab reaches the governor choices");
+		value=ipcbus_value_int(3);
+		check(ipcbus_property_set(services_mock_state.log_level,value)==0,
+			"the log level changes while the governor page is open");
+		ipcbus_value_free(value);
+		aux_lv_tick(600);
+		aux_lv_timer_handler();
+		aux_lv_window_poll(window,MOCK_SETTLE_MS);
+		check(focused_contains("schedutil"),
+			"an unrelated log notification keeps governor focus");
+		value=ipcbus_value_string("powersave");
+		check(ipcbus_property_set(services_mock_state.governor,value)==0,
+			"the governor changes while its page is open");
+		ipcbus_value_free(value);
+		aux_lv_tick(600);
+		aux_lv_timer_handler();
+		aux_lv_window_poll(window,MOCK_SETTLE_MS);
+		check(accessible_contains("powersave")&&focused_contains("schedutil"),
+			"a relevant update rebuilds the choices and keeps their focus");
+	}
+	check(escape_to_home(window)&&escape_to_home(window),
+		"the governor page goes back through performance to home");
+	check(press(window,"Logging")&&accessible_contains("System log level")&&
+		accessible_contains("Warning"),
+		"the logging page shows levels and capacity");
+	check(press_prefix(window,"System log level")&&
+		window_fake_accessibility_find(&window_mock,"Verbose",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"the log level page offers every system level");
+	check(escape_to_home(window),"the log level page goes back to logging");
+	{
+		ipcbus_value*value=ipcbus_value_int(7);
+		int result=ipcbus_property_set(services_mock_state.log_level,value);
+		ipcbus_value_free(value);
+		check(result==0,"the mock log owner publishes a new level");
+	}
+	aux_lv_tick(600);
+	aux_lv_timer_handler();
+	aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	check(accessible_contains("Debug"),
+		"a log property change reaches the open page without leaving it");
+	check(escape_to_home(window),"the logging page goes back home");
+	check(press(window,"Boot entries")&&accessible_contains("Test entry")&&
+		accessible_contains("Mock boot target"),
+		"the boot page lists entries from the boot manager");
+	check(escape_to_home(window),"the boot page goes back home");
+	check(press(window,"Firmware")&&accessible_contains("Source")&&
+		accessible_contains("baseline"),
+		"the firmware page reads the SMBIOS table service");
+	check(escape_to_home(window),"the firmware page goes back home");
+	check(press(window,"Security")&&accessible_contains("Secret service")&&
+		accessible_contains("Not configured")&&accessible_contains("Locked"),
+		"the security page shows lock, PIN and secret service state");
+	{
+		static mock_owner_command command;
+		memset(&command,0,sizeof(command));
+		command.kind=MOCK_OWNER_SECRET,command.secret_migrating=true;
+		check(mock_owner_send(&command),"the secret owner unlocks and starts migration");
+	}
+	aux_lv_tick(600);
+	aux_lv_timer_handler();
+	aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	check(accessible_contains("Ready")&&accessible_contains("Secret migration pending"),
+		"an unlocked secret store and migration reach the idle security page");
+	check(escape_to_home(window),"the security page goes back home");
+	check(press(window,"Storage")&&accessible_contains("Block device generation"),
+		"the storage page shows the block device generation");
+	check(escape_to_home(window),"the storage page goes back home");
+	check(window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)==AUX_LV_APP_EVENT_QUIT,
 		"escape on the home page quits");
-	settings_ui_destroy();
-	aux_lv_window_destroy(window);
-	check(window_mock.closes==1,"the window closes once");
+	check(press(window,"Wi-Fi")&&press_prefix(window,"Home network"),
+		"the passphrase page opens before the window closes");
+	{
+		lv_obj_t*password=find_password_textarea(aux_lv_window_screen(window));
+		check(password!=NULL,"the closing window has a password field");
+		lv_textarea_set_text(password,"close-me");
+		check(!strcmp(lv_textarea_get_text(password),"close-me"),
+			"the closing window holds its passphrase before teardown");
+		settings_ui_destroy();
+		check(password_storage_zero(password),
+			"app cleanup before window destruction wipes the hidden passphrase");
+		aux_lv_window_destroy(window);
+	}
+	check(window_mock.closes==1,
+		"app cleanup before window destruction leaves no textarea to destroy twice");
 	window_fake_fini(&window_mock);
+	mock_owner_stop();
+	mock_services_close();
 }
 
 static void test_datetime(void){
@@ -654,11 +1972,40 @@ static void test_datetime(void){
 	unlink("/tmp/settings-selftest-TZ");
 }
 
-int main(void){
+static volatile sig_atomic_t owner_stopping;
+
+static void owner_signal(int signal_number){
+	(void)signal_number;
+	owner_stopping=1;
+}
+
+static int mock_owner_main(void){
+	if(signal(SIGINT,owner_signal)==SIG_ERR||signal(SIGTERM,owner_signal)==SIG_ERR)
+		return 1;
+	mock_services_open();
+	mock_service_methods_open();
+	service_owner.secret_error=ENOKEY;
+	if(services_mock_state.bus<0||!mock_owner_start())return 1;
+	printf("settings mock owner: ready\n");
+	fflush(stdout);
+	while(!owner_stopping&&ipcbus_poll(services_mock_state.bus,250)>=0);
+	mock_owner_stop();
+	mock_services_close();
+	return 0;
+}
+
+int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"mock-owner"))return mock_owner_main();
+	if(argc!=1&&!(argc==2&&!strcmp(argv[1],"--test")))return 2;
 	test_datetime();
 	test_preferences_wm_socket();
 	test_dynamic_menu();
 	test_dynamic_information_storage();
+	test_wifi_security();
+	test_smbios();
+	test_smbios_service();
+	test_governor_iterator();
+	test_locales();
 	test_preferences_commit();
 	test_idle_lock_preferences();
 	test_pin_entry();
