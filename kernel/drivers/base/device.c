@@ -30,6 +30,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/time/timer.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/mfd.h>
 #include<kernel/core/device-handoff.h>
 #include<kernel/power/power_domain.h>
 #include<kernel/tty/serial.h>
@@ -352,7 +353,8 @@ int device_unregister(device*dev){
 	if(!dev||!dev->driver||dev==drv_system)return SETERR(EINVAL);
 	int error=device_handoff_mutation_begin();
 	if(error)return SETERR(error);
-	if((error=device_links_remove_begin(dev))){
+	error=mfd_remove_devices(dev);
+	if(error||(error=device_links_remove_begin(dev))){
 		device_handoff_mutation_end();
 		return SETERR(error);
 	}
