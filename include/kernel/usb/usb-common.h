@@ -192,6 +192,7 @@ struct usb_device{
 	usb_interface*interfaces;
 	unsigned num_interfaces;
 	uint8_t configuration_value;
+	int string_langid;
 	void*data;
 	void*hcd_data;
 	usb_device*next;

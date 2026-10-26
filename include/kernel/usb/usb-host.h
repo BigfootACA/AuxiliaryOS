@@ -137,6 +137,7 @@ extern int usb_control_msg(usb_device*udev,uint8_t request_type,uint8_t request,
 extern int usb_bulk_msg(usb_device*udev,uint8_t endpoint,void*data,size_t len,size_t*actual);
 extern int usb_interrupt_msg(usb_device*udev,uint8_t endpoint,void*data,size_t len,unsigned interval,size_t*actual);
 extern int usb_get_descriptor(usb_device*udev,uint8_t type,uint8_t index,void*data,size_t len,size_t*actual);
+extern int usb_string(usb_device*udev,uint8_t index,char*out,size_t size);
 extern int usb_set_configuration(usb_device*udev,uint8_t configuration);
 extern int usb_clear_halt(usb_device*udev,uint8_t endpoint);
 extern int usb_reset_device(usb_device*udev);

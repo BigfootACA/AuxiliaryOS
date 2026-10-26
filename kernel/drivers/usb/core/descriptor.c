@@ -25,6 +25,56 @@
 #include<kernel/usb/usb.h>
 #include"usb-internal.h"
 
+int usb_string(usb_device*udev,uint8_t index,char*out,size_t size){
+	uint8_t raw[255];
+	size_t actual=0,used=0,length;
+	int langid,r;
+	if(!udev||!out||!size)return EINVAL;
+	out[0]=0;
+	if(!index)return ENOENT;
+	langid=__atomic_load_n(&udev->string_langid,__ATOMIC_ACQUIRE);
+	if(!langid){
+		r=usb_get_descriptor(udev,USB_DT_STRING,0,raw,sizeof(raw),&actual);
+		if(r&&r!=ENODATA)langid=-1;
+		else if(r==ENODATA||(actual>=2U&&raw[1]!=USB_DT_STRING))
+			langid=0x0409;
+		else{
+			actual=actual>=2U?MIN(actual,(size_t)raw[0])&~(size_t)1U:0;
+			if(actual<2U)langid=-1;
+			else if(actual<4U)langid=0x0409;
+			else langid=usb_get_le16(raw+2);
+		}
+		if(!langid)langid=-1;
+		__atomic_store_n(&udev->string_langid,langid,__ATOMIC_RELEASE);
+	}
+	if(langid<0)return EPIPE;
+	r=usb_control_msg(udev,USB_DIR_IN|USB_TYPE_STANDARD|USB_RECIP_DEVICE,
+		USB_REQ_GET_DESCRIPTOR,(uint16_t)(USB_DT_STRING<<8|index),(uint16_t)langid,
+		raw,sizeof(raw),&actual);
+	if(r)return r;
+	if(actual<2U||raw[0]<2U||raw[1]!=USB_DT_STRING)return ENODATA;
+	length=MIN(actual,(size_t)raw[0]);
+	for(size_t offset=2;offset+1U<length;offset+=2){
+		uint32_t code=usb_get_le16(raw+offset);
+		if(!code)break;
+		if(code<0x80U){
+			if(used+1U>=size)break;
+			out[used++]=(char)code;
+		}else if(code<0x800U){
+			if(used+2U>=size)break;
+			out[used++]=(char)(0xc0U|(code>>6));
+			out[used++]=(char)(0x80U|(code&0x3fU));
+		}else{
+			if(used+3U>=size)break;
+			out[used++]=(char)(0xe0U|(code>>12));
+			out[used++]=(char)(0x80U|((code>>6)&0x3fU));
+			out[used++]=(char)(0x80U|(code&0x3fU));
+		}
+	}
+	out[used]=0;
+	return 0;
+}
+
 void usb_release_bos_descriptor(usb_device*udev){
 	if(!udev)return;
 	free(udev->bos_blob);
