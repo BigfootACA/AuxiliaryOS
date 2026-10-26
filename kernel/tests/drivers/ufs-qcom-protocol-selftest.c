@@ -326,8 +326,8 @@ static int ufs_qcom_protocol_selftest(void){
 	);
 	ufs_test_put_be16(q.response+10,3);
 	check(
-		qcom_ufs_scsi_complete(&q,&command)==EIO&&command.sense_len==1&&command.sense[0]=='S',
-		"bound a truncated UFS sense segment to the bytes it contains"
+		qcom_ufs_scsi_complete(&q,&command)==EPROTO&&!command.sense_len&&!command.sense[0],
+		"reject a sense length beyond the response data segment"
 	);
 	command.cdb[0]=SCSI_OP_INQUIRY;
 	ufs_test_put_be16(q.response+10,0);

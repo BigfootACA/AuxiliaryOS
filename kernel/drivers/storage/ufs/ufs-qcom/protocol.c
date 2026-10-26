@@ -623,9 +623,7 @@ int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd){
 	if(status==UFS_SCSI_STATUS_GOOD)return 0;
 	memcpy(&data_segment,q->response+10,sizeof(data_segment));
 	data_segment=ufs_be16(data_segment);
-	/* As in ufshcd_copy_sense_data, the segment length says only whether
-	 * sense follows: QEMU's UFS writes it byte swapped.  The copy is bounded
-	 * by the sense length and the response buffer instead. */
+	/* Validate both lengths before copying sense bytes. */
 	if(data_segment){
 		if(data_segment<sizeof(sense_length))return EPROTO;
 		memcpy(&sense_length,q->response+QCOM_UFS_RESPONSE_DATA_OFFSET,sizeof(sense_length));
