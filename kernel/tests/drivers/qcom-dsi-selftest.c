@@ -408,7 +408,9 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		check(dsi_downstream_panel_enable(d)==0&&d->bl_pending&&transfer.count==3,
 			"defer brightness until a completed scanout flush");
 		d->bridge.private=d;
-		check(qcom_dsi_bridge_ops.atomic_post_flush(&d->bridge)==0&&!d->bl_pending&&transfer.count==4,
+		r=qcom_dsi_bridge_ops.atomic_post_flush(&d->bridge);
+		flush_work(&d->bl_work);
+		check(r==0&&!d->bl_pending&&transfer.count==4,
 			"enable brightness after first scanout flush");
 		check(qcom_dsi_bridge_ops.atomic_post_flush(&d->bridge)==0&&transfer.count==4,
 			"subsequent flushes preserve brightness");
