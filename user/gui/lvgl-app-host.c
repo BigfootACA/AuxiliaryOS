@@ -120,6 +120,10 @@ static void aux_lv_app_build(const struct aux_lv_app_host*host,lv_obj_t*screen){
 	if(display)lv_display_enable_invalidation(display,true);
 }
 
+static void aux_lv_app_cleanup(const struct aux_lv_app_host*host){
+	if(host->cleanup)host->cleanup(host->opaque);
+}
+
 /* Reload outside the callback, after the current frame. */
 static void aux_lv_app_prefs_saved(int bus,int watch,const ipcbus_message*message,void*userdata){
 	bool*due=userdata;
@@ -173,7 +177,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}
 	aux_lv_app_stopping=0;
 	if(signal(SIGINT,aux_lv_app_signal)==SIG_ERR||
-		signal(SIGTERM,aux_lv_app_signal)==SIG_ERR)return -1;
+		signal(SIGTERM,aux_lv_app_signal)==SIG_ERR){
+		aux_lv_app_cleanup(host);
+		return -1;
+	}
 	if(host->domain)(void)textdomain(host->domain);
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
@@ -200,11 +207,15 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.event_opaque=&observer,
 	};
 	window=aux_lv_window_create(&create);
-	if(!window)return -1;
+	if(!window){
+		aux_lv_app_cleanup(host);
+		return -1;
+	}
 	setvbuf(stderr,NULL,_IONBF,0);
 	fprintf(stderr,"lvgl-app: created %s id=%u\n",host->title,aux_lv_window_id(window));
 	screen=(lv_obj_t*)aux_lv_window_screen(window);
 	if(!screen){
+		aux_lv_app_cleanup(host);
 		aux_lv_window_destroy(window);
 		errno=EINVAL;
 		return -1;
@@ -216,6 +227,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	fprintf(stderr,"lvgl-app: built %s\n",host->title);
 	if(aux_lv_app_present_now(window,screen)<0){
 		int saved=errno;
+		aux_lv_app_cleanup(host);
 		aux_lv_window_destroy(window);
 		errno=saved;
 		return -1;
@@ -273,6 +285,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}
 	{
 		int saved=errno;
+		aux_lv_app_cleanup(host);
 		aux_lv_window_destroy(window);
 		if(result<0)errno=saved;
 	}

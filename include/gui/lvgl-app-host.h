@@ -16,6 +16,8 @@
 
 typedef void(*aux_lv_app_build_fn)(lv_obj_t*screen,void*opaque);
 typedef int(*aux_lv_app_event_fn)(const struct window_event*event,void*opaque);
+/* Called once when the run ends, before its window is destroyed. */
+typedef void(*aux_lv_app_cleanup_fn)(void*opaque);
 /* Called before a rebuild when the saved shell theme changed. */
 typedef void(*aux_lv_app_theme_fn)(shell_prefs_theme kind,void*opaque);
 /* What Back did in the app. */
@@ -52,6 +54,7 @@ struct aux_lv_app_host{
 	/* Makes the widgets on screen; LVGL draws them and runs their input and timers. */
 	aux_lv_app_build_fn build;
 	aux_lv_app_event_fn event;
+	aux_lv_app_cleanup_fn cleanup;
 	aux_lv_app_theme_fn theme_changed;
 	/*
 	 * Back with nowhere left to go inside the app, or no back here at all,
