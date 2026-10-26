@@ -591,8 +591,19 @@ static int stmmac_test_run(struct stmmac_test *test)
 		mac_require(driver_call_probe(test->mac_dev) == EIO &&
 			    !priv->initialized && test->resets == 1 &&
 			    test->post_resets == 1 && !test->maps &&
-			    !test->inits && !test->starts && test->teardowns == 1,
+			    !test->inits && !test->starts && !priv->netdev &&
+			    !priv->mdiobus && test->teardowns == 1,
 			    "platform restore failure rolls back before DMA, MDIO or netdevice publication");
+		test->post_reset_error = 0;
+		mac_require(!driver_call_probe(test->mac_dev) &&
+			    priv->initialized && test->resets == 2 &&
+			    test->post_resets == 2 && test->inits == 1 &&
+			    test->starts == 1 && test->teardowns == 1,
+			    "retry restores platform state again before publishing the MAC");
+		mac_require(!driver_call_remove(test->mac_dev) &&
+			    !priv->initialized && test->maps == test->unmaps &&
+			    test->teardowns == 2,
+			    "successful retry retires every DMA mapping and platform lease");
 		r = 0;
 		goto out;
 	}

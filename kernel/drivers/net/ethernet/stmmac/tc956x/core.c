@@ -60,16 +60,16 @@ static int tc956x_post_reset(stmmac_priv*priv){
 
 int tc956x_teardown(stmmac_priv*priv){
 	struct tc956x_mac*mac=priv->plat->private;
-	int r;
+	int r,error=0;
 	if((r=xpcs_regmap_mdiobus_destroy(&mac->pcs))!=0)return r;
 	if(mac->pcs_map){
-		if((r=regmap_exit(mac->pcs_map))!=0)return r;
-		mac->pcs_map=NULL;
+		error=regmap_exit(mac->pcs_map);
+		if(!error)mac->pcs_map=NULL;
 	}
-	if((r=tc956x_port_disable(mac))!=0)return r;
+	if((r=tc956x_port_disable(mac))!=0&&!error)error=r;
 	gpiod_put(mac->phy_reset);
 	mac->phy_reset=NULL;
-	return 0;
+	return error;
 }
 
 int tc956x_mac_address(struct tc956x_mac*mac,device*dev,uint8_t*address,bool*supplied){

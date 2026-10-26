@@ -434,6 +434,41 @@ static int tc_teardown_test(struct tc_mac_test*t){
 	return r;
 }
 
+static int tc_gpio_get(gpio_chip*chip,unsigned offset){
+	(void)chip;(void)offset;
+	return 0;
+}
+
+static int tc_gpio_set(gpio_chip*chip,unsigned offset,bool value){
+	(void)value;
+	return tc_gpio_get(chip,offset);
+}
+
+static int tc_teardown_error_test(struct tc_mac_test*t){
+	static const gpio_ops ops={.get=tc_gpio_get,.set=tc_gpio_set,
+		.direction_input=tc_gpio_get,.direction_output=tc_gpio_set};
+	gpio_chip chip={.label="tc956x-reset-test",.dev=&t->dev,.ops=&ops,.ngpio=1,.base=-1};
+	const struct tc956x_resources resources={0};
+	regmap unregistered={0};
+	struct tc956x_mac mac={.pcs_map=&unregistered,.res=&resources,.dirty=true};
+	int r=gpiochip_add(&chip);
+	if(r)return r;
+	mac.priv.plat=&mac.plat;mac.plat.private=&mac;
+	mac.phy_reset=gpio_to_desc(&chip,0,0);
+	if(!mac.phy_reset){r=errno;gpiochip_remove(&chip);return r;}
+	tc_check(t,gpiochip_remove(&chip)==EBUSY,"PHY reset descriptor owns its GPIO provider");
+	r=tc956x_teardown(&mac.priv);
+	tc_check(t,r==ENOENT&&mac.pcs_map==&unregistered&&!mac.pcs&&!mac.phy_reset,
+		"regmap failure retains its handle and first error while releasing the independent GPIO");
+	if(mac.phy_reset){gpiod_put(mac.phy_reset);mac.phy_reset=NULL;}
+	r=gpiochip_remove(&chip);
+	tc_check(t,!r,"regmap failure does not leave the GPIO provider pinned");
+	mac.pcs_map=NULL;
+	tc_check(t,tc956x_teardown(&mac.priv)==EINVAL&&mac.dirty,
+		"port disable failure remains retryable after independent resources are gone");
+	return r;
+}
+
 static int tc956x_mac_selftest(void){
 	struct tc_mac_test*t=zalloc(sizeof(*t));
 	mii_bus*bus=mdiobus_alloc();
@@ -451,6 +486,7 @@ static int tc956x_mac_selftest(void){
 	tc_codec_test(t);
 	tc_pcs_test(t,bus);
 	if((r=tc_teardown_test(t))!=0)goto out;
+	if((r=tc_teardown_error_test(t))!=0)goto out;
 	r=t->failed?EIO:0;
 out:
 	if(bus)mdiobus_free(bus);
