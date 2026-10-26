@@ -1,0 +1,32 @@
+libbcdedit is local code on top of hivex, not an upstream library import.
+
+The object, element and alias tables follow the public BCD model, cross-checked
+with simple-init include/bcd.h and src/bcd/{data,element_value,lib}.c. Application
+element lookup retains the applicable object types; library elements are shared.
+
+Device record layout was additionally checked against DiscUtils/DiscUtils,
+commit 59d7cadab839c6d8dfcf52f8be5efe6d2ced190f:
+Library/DiscUtils.BootConfig/DeviceElementValue.cs (16-byte options-object GUID),
+DeviceRecord.cs (type and size header), PartitionRecord.cs (GPT identifiers),
+DeviceAndPathRecord.cs (nested device at record+0x34 followed by a UTF-16 path).
+Source: https://github.com/DiscUtils/DiscUtils
+
+The host compatibility test accepts an optional read-only sample using
+WINREG_BCD_SAMPLE. Tests never modify the sample and edit a private copy only.
+Generated fixtures and independent field/byte assertions are used by QEMU tests.
+Windows boot validation is a separate requirement; parsing and writing a hive
+does not establish that firmware or Windows will accept every device variant.
+
+PartitionRecord.cs:51-61,115-137 distinguishes GPT from MBR. The MBR text form
+is partition=mbr:SIGNATURE:BYTE_OFFSET, with hexadecimal fields. A ramdisk can
+use the same mbr:SIGNATURE:BYTE_OFFSET container inside its brackets. Text saves
+leave unchanged records untouched and retain unexpressed bytes when editing a
+compatible record layout; unsupported opaque layout changes fail explicitly.
+
+Integer writes follow Element.cs:451,481, IntegerElementValue.cs:33-60 and
+DiscUtilsRegistryStorage.cs:54: REG_BINARY, eight little-endian bytes for an
+integer, one byte for a boolean. Legacy DWORD/QWORD integer reads remain valid.
+
+Integer lists follow IntegerListElementValue.cs:32-38,72-80 and
+Element.cs:454-455,485-486: REG_BINARY with eight little-endian bytes per item.
+Object lists use ordered REG_MULTI_SZ GUID strings (Element.cs:448-449,477-478).
