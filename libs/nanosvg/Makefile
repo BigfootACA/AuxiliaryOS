@@ -5,7 +5,7 @@ target-libs-nanosvg += $(O)/libs/nanosvg/nanosvg.c.o
 target-flags-libs-nanosvg += \
 	-fPIC \
 	-DUSER \
-	-I$(TOPDIR)/libs/nanosvg/src \
+	-I$(TOPDIR)/libs/nanosvg/upstream/src \
 	-Wno-sign-compare \
 	-Wno-unused-parameter \
 	-Wno-unused-but-set-variable \

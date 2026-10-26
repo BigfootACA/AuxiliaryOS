@@ -38,7 +38,7 @@ target-user-gui-lvgl += $(O)/user/gui/fonts/liberation_mono_lat_ttf.c.o
 # The terminal's screen model and escape parser.
 target-user-gui-lvgl += $(O)/user/gui/terminal.c.o
 target-user-gui-lvgl += $(O)/user/gui/terminal-parser.c.o
-target-flags-user-gui-image.c.o += -I$(TOPDIR)/libs/nanosvg/src
+target-flags-user-gui-image.c.o += -I$(TOPDIR)/libs/nanosvg/upstream/src
 target-flags-user-gui-image-animation.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \

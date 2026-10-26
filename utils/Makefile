@@ -23,7 +23,7 @@ print-folder: $(O)/utils/print-folder
 $(O)/utils/gen-bootlogo: $(TOPDIR)/utils/gen-bootlogo.c
 	@mkdir -p $$(dirname $@)
 	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
-	@$(HOSTCC) -I$(TOPDIR)/libs/nanosvg/src -Wall -Wextra -Werror \
+	@$(HOSTCC) -I$(TOPDIR)/libs/nanosvg/upstream/src -Wall -Wextra -Werror \
 		-Wno-unused-parameter -Wno-sign-compare -Wno-unused-but-set-variable $^ -lm -o $@
 
 gen-bootlogo: $(O)/utils/gen-bootlogo

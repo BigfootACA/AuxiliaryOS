@@ -25,3 +25,6 @@
 [submodule "libs/quickjs/upstream"]
 	path = libs/quickjs/upstream
 	url = https://github.com/quickjs-ng/quickjs.git
+[submodule "libs/nanosvg/upstream"]
+	path = libs/nanosvg/upstream
+	url = https://github.com/memononen/nanosvg.git
