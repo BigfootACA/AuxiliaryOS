@@ -25,13 +25,13 @@ static int console_remove_child(device*child){
 	return 0;
 }
 
-static int console_populate_one(device*pdev){
+int console_populate_one(device*pdev,const driver*drv){
 	int r;
 	list_ext*l,*n;
 	size_t i=0;
 	char buff[128];
-	const driver*drv;
 	device*ndev;
+	if(unlikely(!drv))e_log_warn(ENOTSUP,"vconsole driver not found");
 	{
 		screen*output=display_get_screen(pdev);
 		if(!output)RET(ENODEV);
@@ -47,10 +47,6 @@ static int console_populate_one(device*pdev){
 		memzero(buff,sizeof(buff));
 		snprintf(buff,sizeof(buff)-1,"console%"FMT_S,i++);
 	}while(unlikely(device_find_by_id(buff)));
-	if(unlikely(!(drv=driver_find_by_id("screen-vconsole")))){
-		e_log_warn(ENOTSUP,"vconsole driver not found");
-		RET(ENOTSUP);
-	}
 	if(unlikely(!(ndev=device_create_by_driver(drv)))){
 		r=errno?:ENOMEM;
 		e_log_warn(r,"create vconsole failed: %s",strerr);
@@ -85,7 +81,9 @@ int console_populate(void){
 		if(unlikely(!d||!d->driver))continue;
 		if(d->driver->type!=DRIVER_DISPLAY)continue;
 		if(!d->driver->features.console)continue;
-		if((r=console_populate_one(d))!=0&&!first)first=r;
+		if((r=console_populate_one(
+			d,driver_find_by_id("screen-vconsole")
+		))!=0&&!first)first=r;
 	}while((l=n));
 	RET(first);
 }
@@ -95,7 +93,7 @@ static int console_display_removed(device*dev);
 static int console_display_added(device*dev){
 	int r;
 	if(dev->status!=DEVICE_STARTED||!dev->driver->features.console)return ENODEV;
-	if((r=console_populate_one(dev))!=0)return r;
+	if((r=console_populate_one(dev,driver_find_by_id("screen-vconsole")))!=0)return r;
 	if(!tty_is_initialized())return 0;
 	if(!(r=tty_populate()))return 0;
 	int cleanup=console_display_removed(dev);

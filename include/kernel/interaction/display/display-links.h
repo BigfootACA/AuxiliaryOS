@@ -315,5 +315,7 @@ extern void display_dp_stream_disable(
 );
 
 extern int console_populate(void);
+/* Attach one console backend to an output; a missing backend leaves it unchanged. */
+extern int console_populate_one(device*dev,const driver*drv);
 
 #endif

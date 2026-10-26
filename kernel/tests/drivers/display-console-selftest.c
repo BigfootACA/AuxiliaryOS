@@ -7,10 +7,16 @@
 #include<kernel/tty/tty-stream.h>
 #include<stdlib.h>
 #include<string.h>
+#include"../../drivers/interaction/display/core/display/endpoint-private.h"
 
 static const display_ops console_test_ops={0};
 static display_driver console_test_driver={
 	.driver={.id="display-console-test",.type=DRIVER_DISPLAY,.features={.console=true}},
+	.ops=&console_test_ops,
+};
+
+static display_driver console_no_backend_driver={
+	.driver={.id="display-console-no-backend",.type=DRIVER_DISPLAY},
 	.ops=&console_test_ops,
 };
 
@@ -56,12 +62,17 @@ static int display_console_selftest(void){
 	static const display_mode small_mode={
 		.width=32,.height=64,.stride=128,.buffer_length=8192,.format=FORMAT_BGRA8888,
 	};
-	display_device display={0},small={0};
+	display_device display={0},small={0},missing={0};
 	device dev={.id="display-console-test",.driver=&console_test_driver.driver,.data=&display,.status=DEVICE_STARTED};
 	device small_dev={.id="display-console-small",.driver=&console_test_driver.driver,.data=&small,.status=DEVICE_STARTED};
+	device missing_dev={
+		.id="display-console-no-backend",.driver=&console_no_backend_driver.driver,
+		.data=&missing,.status=DEVICE_STARTED,
+	};
 	void*pixels=zalloc(mode.buffer_length),*small_pixels=zalloc(small_mode.buffer_length);
 	device*collision=NULL,*child=NULL;
 	char child_id[64]={0};
+	area dirty={{0,0},{1,1}};
 	int passed=0,failed=0,r;
 	#define check(_condition,_message) do{ \
 		if(_condition)passed++; \
@@ -72,6 +83,8 @@ static int display_console_selftest(void){
 	spinlock_init(&dev.tx_lock);
 	spinlock_init(&small_dev.lock);
 	spinlock_init(&small_dev.tx_lock);
+	spinlock_init(&missing_dev.lock);
+	spinlock_init(&missing_dev.tx_lock);
 	if((r=tty_init())!=0)goto out;
 	collision=device_create_by_driver(&console_collision_driver);
 	if(collision){
@@ -91,14 +104,28 @@ static int display_console_selftest(void){
 	check(strcmp(child_id,"console0"),"skip a colliding console device ID");
 	check(atomic_read(&display.screen_references)>0,"the console retains its screen while attached");
 	check(console_tty_connected(child_id),"publish tty endpoints for the attached console");
+	check(!display_endpoint_suspend(display.endpoint),
+		"suspend the output endpoint before removal");
+	check(display_endpoint_refresh(display.endpoint,&dirty)==ENODEV,
+		"reject endpoint access while the output is suspended");
 	r=display_device_unregister(&display);
 	check(!r&&!console_children(&dev,NULL)&&!atomic_read(&display.screen_references),
-		"detach the console and release its screen before removing the output");
+		"detach the console and release its screen from a suspended endpoint");
 	check(!console_tty_connected(child_id),"disconnect the console tty before freeing its device");
 	check(!collision||device_find_by_id(collision->id)==collision,"leave unrelated child devices alone");
 	if(collision&&collision->parent&&!device_unregister(collision)){
 		free(collision);
 		collision=NULL;
+	}
+	r=display_device_init(&missing,&missing_dev,pixels,mode.buffer_length,&mode,1,0);
+	check(!r,"register an output without a console backend");
+	if(!r){
+		check(console_populate_one(&missing_dev,NULL)==ENOTSUP,
+			"report a missing console backend");
+		check(!console_children(&missing_dev,NULL),
+			"leave an output unchanged when its console backend is missing");
+		r=display_device_unregister(&missing);
+		check(!r,"remove an output without a console backend");
 	}
 	r=display_device_init(&small,&small_dev,small_pixels,small_mode.buffer_length,&small_mode,1,0);
 	check(!r,"publish an output whose console child probe fails");
@@ -111,6 +138,7 @@ static int display_console_selftest(void){
 out:
 	if(display.registered)(void)display_device_unregister(&display);
 	if(small.registered)(void)display_device_unregister(&small);
+	if(missing.registered)(void)display_device_unregister(&missing);
 	if(collision&&collision->parent&&!device_unregister(collision)){
 		free(collision);
 		collision=NULL;
