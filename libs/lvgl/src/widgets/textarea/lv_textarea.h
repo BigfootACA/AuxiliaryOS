@@ -144,6 +144,12 @@ void lv_textarea_set_cursor_click_pos(lv_obj_t * obj, bool en);
 void lv_textarea_set_password_mode(lv_obj_t * obj, bool en);
 
 /**
+ * Erase the hidden password and empty the text area.
+ * @param obj       pointer to a text area object
+ */
+void lv_textarea_wipe_password(lv_obj_t * obj);
+
+/**
  * Set the replacement characters to show in password mode
  * @param obj       pointer to a text area object
  * @param bullet    pointer to the replacement text

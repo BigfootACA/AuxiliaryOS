@@ -51,8 +51,13 @@ static void lv_textarea_event(const lv_obj_class_t * class_p, lv_event_t * e);
 static void label_event_cb(lv_event_t * e);
 static void cursor_blink_anim_cb(void * obj, int32_t show);
 static void pwd_char_hider_anim(void * obj, int32_t x);
-static void pwd_char_hider_anim_completed(lv_anim_t * a);
 static void pwd_char_hider(lv_obj_t * obj);
+static void pwd_wipe_bytes(void * data, size_t size);
+static void pwd_label_set(lv_textarea_t * ta, const char * txt);
+static bool pwd_reserve(lv_textarea_t * ta, size_t size);
+static bool pwd_set(lv_textarea_t * ta, const char * txt);
+static void pwd_scrub_tail(lv_textarea_t * ta);
+static void pwd_wipe(lv_textarea_t * ta);
 static bool char_is_accepted(lv_obj_t * obj, uint32_t c);
 static void start_cursor_blink(lv_obj_t * obj);
 static void refr_cursor_area(lv_obj_t * obj);
@@ -60,7 +65,6 @@ static void update_cursor_position_on_click(lv_event_t * e);
 static lv_result_t insert_handler(lv_obj_t * obj, const char * txt);
 static void draw_placeholder(lv_event_t * e);
 static void draw_cursor(lv_event_t * e);
-static void auto_hide_characters(lv_obj_t * obj);
 static void auto_hide_characters_cancel(lv_obj_t * obj);
 static inline bool is_valid_but_non_printable_char(const uint32_t letter);
 
@@ -174,6 +178,64 @@ const lv_obj_class_t lv_textarea_class = {
 
 static const char * ta_insert_replace;
 
+/* A volatile write survives optimization, unlike a memset that precedes free. */
+static void pwd_wipe_bytes(void * data, size_t size)
+{
+    volatile uint8_t * bytes = data;
+    while(size--) *bytes++ = 0;
+}
+
+/* Keep the hidden text in one growable buffer, scrubbing every byte before it is let go. */
+static void pwd_wipe(lv_textarea_t * ta)
+{
+    if(ta->pwd_tmp) pwd_wipe_bytes(ta->pwd_tmp, ta->pwd_tmp_size);
+}
+
+static void pwd_label_set(lv_textarea_t * ta, const char * txt)
+{
+    lv_label_t * label = (lv_label_t *)ta->label;
+    if(label->text && !label->static_txt) pwd_wipe_bytes(label->text, lv_strlen(label->text));
+    lv_label_set_text(ta->label, txt);
+}
+
+static bool pwd_reserve(lv_textarea_t * ta, size_t size)
+{
+    size_t capacity = ta->pwd_tmp_size;
+    char * next;
+    if(capacity >= size) return true;
+    if(capacity < 64U) capacity = 64U;
+    while(capacity < size) capacity <<= 1;
+    next = lv_malloc_zeroed(capacity);
+    LV_ASSERT_MALLOC(next);
+    if(next == NULL) return false;
+    if(ta->pwd_tmp) {
+        size_t used = lv_strlen(ta->pwd_tmp) + 1U;
+        if(used > size) used = size;
+        lv_memcpy(next, ta->pwd_tmp, used);
+        pwd_wipe(ta);
+        lv_free(ta->pwd_tmp);
+    }
+    ta->pwd_tmp = next;
+    ta->pwd_tmp_size = capacity;
+    return true;
+}
+
+static bool pwd_set(lv_textarea_t * ta, const char * txt)
+{
+    size_t length = lv_strlen(txt);
+    if(txt == ta->pwd_tmp) return true;
+    if(pwd_reserve(ta, length + 1U) == false) return false;
+    pwd_wipe(ta);
+    lv_memcpy(ta->pwd_tmp, txt, length + 1U);
+    return true;
+}
+
+static void pwd_scrub_tail(lv_textarea_t * ta)
+{
+    size_t used = lv_strlen(ta->pwd_tmp) + 1U;
+    if(used < ta->pwd_tmp_size) pwd_wipe_bytes(ta->pwd_tmp + used, ta->pwd_tmp_size - used);
+}
+
 /**********************
  *      MACROS
  **********************/
@@ -236,28 +298,24 @@ void lv_textarea_add_char(lv_obj_t * obj, uint32_t c)
         return;
     }
 
-    if(ta->pwd_mode) pwd_char_hider(obj); /*Make sure all the current text contains only '*'*/
-
     /*If the textarea is empty, invalidate it to hide the placeholder*/
     if(ta->placeholder_txt) {
         const char * txt = lv_label_get_text(ta->label);
         if(txt[0] == '\0') lv_obj_invalidate(obj);
     }
 
-    lv_label_ins_text(ta->label, ta->cursor.pos, letter_buf); /*Insert the character*/
     lv_textarea_clear_selection(obj); /*Clear selection*/
 
     if(ta->pwd_mode) {
-        /*+2: the new char + \0*/
-        size_t realloc_size = lv_strlen(ta->pwd_tmp) + lv_strlen(letter_buf) + 1;
-        ta->pwd_tmp = lv_realloc(ta->pwd_tmp, realloc_size);
-        LV_ASSERT_MALLOC(ta->pwd_tmp);
-        if(ta->pwd_tmp == NULL) return;
+        size_t needed = lv_strlen(ta->pwd_tmp) + lv_strlen(letter_buf) + 1U;
+        if(pwd_reserve(ta, needed) == false) return;
 
         lv_text_ins(ta->pwd_tmp, ta->cursor.pos, (const char *)letter_buf);
-
-        /*Auto hide characters*/
-        auto_hide_characters(obj);
+        pwd_scrub_tail(ta);
+        pwd_char_hider(obj);
+    }
+    else {
+        lv_label_ins_text(ta->label, ta->cursor.pos, letter_buf); /*Insert the character*/
     }
 
     /*Move the cursor after the new character*/
@@ -272,8 +330,6 @@ void lv_textarea_add_text(lv_obj_t * obj, const char * txt)
     LV_ASSERT_NULL(txt);
 
     lv_textarea_t * ta = (lv_textarea_t *)obj;
-
-    if(ta->pwd_mode) pwd_char_hider(obj); /*Make sure all the current text contains only '*'*/
 
     /*Add the character one-by-one if not all characters are accepted or there is character limit.*/
     if(lv_textarea_get_accepted_chars(obj) || lv_textarea_get_max_length(obj)) {
@@ -294,20 +350,18 @@ void lv_textarea_add_text(lv_obj_t * obj, const char * txt)
         if(txt_act[0] == '\0') lv_obj_invalidate(obj);
     }
 
-    /*Insert the text*/
-    lv_label_ins_text(ta->label, ta->cursor.pos, txt);
     lv_textarea_clear_selection(obj);
 
     if(ta->pwd_mode) {
-        size_t realloc_size = lv_strlen(ta->pwd_tmp) + lv_strlen(txt) + 1;
-        ta->pwd_tmp = lv_realloc(ta->pwd_tmp, realloc_size);
-        LV_ASSERT_MALLOC(ta->pwd_tmp);
-        if(ta->pwd_tmp == NULL) return;
+        size_t needed = lv_strlen(ta->pwd_tmp) + lv_strlen(txt) + 1U;
+        if(pwd_reserve(ta, needed) == false) return;
 
         lv_text_ins(ta->pwd_tmp, ta->cursor.pos, txt);
-
-        /*Auto hide characters*/
-        auto_hide_characters(obj);
+        pwd_scrub_tail(ta);
+        pwd_char_hider(obj);
+    }
+    else {
+        lv_label_ins_text(ta->label, ta->cursor.pos, txt);
     }
 
     /*Move the cursor after the new text*/
@@ -347,10 +401,7 @@ void lv_textarea_delete_char(lv_obj_t * obj)
 
     if(ta->pwd_mode) {
         lv_text_cut(ta->pwd_tmp, ta->cursor.pos - 1, 1);
-
-        ta->pwd_tmp = lv_realloc(ta->pwd_tmp, lv_strlen(ta->pwd_tmp) + 1);
-        LV_ASSERT_MALLOC(ta->pwd_tmp);
-        if(ta->pwd_tmp == NULL) return;
+        pwd_scrub_tail(ta);
     }
 
     /*Move the cursor to the place of the deleted character*/
@@ -379,17 +430,18 @@ void lv_textarea_set_text(lv_obj_t * obj, const char * txt)
     LV_ASSERT_NULL(txt);
 
     lv_textarea_t * ta = (lv_textarea_t *)obj;
+    bool constrained = lv_textarea_get_accepted_chars(obj) || lv_textarea_get_max_length(obj);
+    if(ta->pwd_mode && txt == ta->pwd_tmp) return;
 
     /*Clear the existing selection*/
     lv_textarea_clear_selection(obj);
 
     /*Add the character one-by-one if not all characters are accepted or there is character limit.*/
-    if(lv_textarea_get_accepted_chars(obj) || lv_textarea_get_max_length(obj)) {
-        lv_label_set_text(ta->label, "");
+    if(constrained) {
+        if(ta->pwd_mode) pwd_label_set(ta, "");
+        else lv_label_set_text(ta->label, "");
         lv_textarea_set_cursor_pos(obj, LV_TEXTAREA_CURSOR_LAST);
-        if(ta->pwd_mode) {
-            ta->pwd_tmp[0] = '\0'; /*Clear the password too*/
-        }
+        if(ta->pwd_mode) pwd_wipe(ta);
         uint32_t i = 0;
         while(txt[i] != '\0') {
             uint32_t c = lv_text_encoded_next(txt, &i);
@@ -397,7 +449,8 @@ void lv_textarea_set_text(lv_obj_t * obj, const char * txt)
         }
     }
     else {
-        lv_label_set_text(ta->label, txt);
+        if(ta->pwd_mode) pwd_label_set(ta, "");
+        else lv_label_set_text(ta->label, txt);
         lv_textarea_set_cursor_pos(obj, LV_TEXTAREA_CURSOR_LAST);
     }
 
@@ -408,10 +461,7 @@ void lv_textarea_set_text(lv_obj_t * obj, const char * txt)
     }
 
     if(ta->pwd_mode) {
-        lv_free(ta->pwd_tmp);
-        ta->pwd_tmp = lv_strdup(txt);
-        LV_ASSERT_MALLOC(ta->pwd_tmp);
-        if(ta->pwd_tmp == NULL) return;
+        if(!constrained && pwd_set(ta, txt) == false) return;
 
         pwd_char_hider(obj);
     }
@@ -519,10 +569,7 @@ void lv_textarea_set_password_mode(lv_obj_t * obj, bool en)
     /*Pwd mode is now enabled*/
     if(en) {
         char * txt = lv_label_get_text(ta->label);
-        lv_free(ta->pwd_tmp);
-        ta->pwd_tmp = lv_strdup(txt);
-        LV_ASSERT_MALLOC(ta->pwd_tmp);
-        if(ta->pwd_tmp == NULL) return;
+        if(pwd_set(ta, txt) == false) return;
 
         pwd_char_hider(obj);
 
@@ -531,12 +578,23 @@ void lv_textarea_set_password_mode(lv_obj_t * obj, bool en)
     /*Pwd mode is now disabled*/
     else {
         lv_textarea_clear_selection(obj);
-        lv_label_set_text(ta->label, ta->pwd_tmp);
+        lv_label_set_text(ta->label, ta->pwd_tmp ? ta->pwd_tmp : "");
+        pwd_wipe(ta);
         lv_free(ta->pwd_tmp);
         ta->pwd_tmp = NULL;
+        ta->pwd_tmp_size = 0;
     }
 
     refr_cursor_area(obj);
+}
+
+void lv_textarea_wipe_password(lv_obj_t * obj)
+{
+    LV_ASSERT_OBJ(obj, MY_CLASS);
+
+    lv_textarea_t * ta = (lv_textarea_t *)obj;
+    if(ta->pwd_mode == 0) return;
+    lv_textarea_set_text(obj, "");
 }
 
 void lv_textarea_set_password_bullet(lv_obj_t * obj, const char * bullet)
@@ -929,6 +987,7 @@ static void lv_textarea_constructor(const lv_obj_class_t * class_p, lv_obj_t * o
 
     ta->pwd_mode          = 0;
     ta->pwd_tmp           = NULL;
+    ta->pwd_tmp_size      = 0;
     ta->pwd_bullet        = NULL;
     ta->pwd_show_time     = LV_TEXTAREA_DEF_PWD_SHOW_TIME;
     ta->accepted_chars    = NULL;
@@ -965,8 +1024,10 @@ static void lv_textarea_destructor(const lv_obj_class_t * class_p, lv_obj_t * ob
 
     lv_textarea_t * ta = (lv_textarea_t *)obj;
     if(ta->pwd_tmp != NULL) {
+        pwd_wipe(ta);
         lv_free(ta->pwd_tmp);
         ta->pwd_tmp = NULL;
+        ta->pwd_tmp_size = 0;
     }
     if(ta->pwd_bullet != NULL) {
         lv_free(ta->pwd_bullet);
@@ -1076,16 +1137,6 @@ static void pwd_char_hider_anim(void * obj, int32_t x)
 }
 
 /**
- * Call when an animation is ready to convert all characters to '*'
- * @param a pointer to the animation
- */
-static void pwd_char_hider_anim_completed(lv_anim_t * a)
-{
-    lv_obj_t * obj = a->var;
-    pwd_char_hider(obj);
-}
-
-/**
  * Hide all characters (convert them to '*')
  * @param ta pointer to text area object
  */
@@ -1097,8 +1148,7 @@ static void pwd_char_hider(lv_obj_t * obj)
     }
 
     /* When ta->label is empty we get 0 back */
-    char * txt = lv_label_get_text(ta->label);
-    uint32_t enc_len = lv_text_get_encoded_length(txt);
+    uint32_t enc_len = ta->pwd_tmp ? lv_text_get_encoded_length(ta->pwd_tmp) : 0U;
     if(enc_len == 0) return;
 
     const char * bullet = lv_textarea_get_password_bullet(obj);
@@ -1111,7 +1161,7 @@ static void pwd_char_hider(lv_obj_t * obj)
     }
     txt_tmp[i * bullet_len] = '\0';
 
-    lv_label_set_text(ta->label, txt_tmp);
+    pwd_label_set(ta, txt_tmp);
     lv_free(txt_tmp);
 
     auto_hide_characters_cancel(obj);
@@ -1462,26 +1512,6 @@ static void draw_cursor(lv_event_t * e)
         cur_label_dsc.text = letter_buf;
         cur_label_dsc.text_local = true;
         lv_draw_label(layer, &cur_label_dsc, &cur_area);
-    }
-}
-
-static void auto_hide_characters(lv_obj_t * obj)
-{
-    lv_textarea_t * ta = (lv_textarea_t *) obj;
-
-    if(ta->pwd_show_time == 0) {
-        pwd_char_hider(obj);
-    }
-    else {
-        lv_anim_t a;
-        lv_anim_init(&a);
-        lv_anim_set_var(&a, ta);
-        lv_anim_set_exec_cb(&a, pwd_char_hider_anim);
-        lv_anim_set_duration(&a, ta->pwd_show_time);
-        lv_anim_set_values(&a, 0, 1);
-        lv_anim_set_path_cb(&a, lv_anim_path_step);
-        lv_anim_set_completed_cb(&a, pwd_char_hider_anim_completed);
-        lv_anim_start(&a);
     }
 }
 
