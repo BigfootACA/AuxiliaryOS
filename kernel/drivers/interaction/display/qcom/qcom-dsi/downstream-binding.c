@@ -280,15 +280,35 @@ static int dsi_downstream_read_timing(qcom_dsi*d,int*timing_node){
 	return 0;
 }
 
+static int dsi_downstream_read_bool(of_node*node,const char*name,bool*value){
+	const void*property;
+	int length;
+	if(unlikely(!node||!name||!value))return EINVAL;
+	property=fdt_getprop(of_node_get_fdt(node),node->node,name,&length);
+	if(!property){
+		*value=false;
+		return length==-FDT_ERR_NOTFOUND?0:EINVAL;
+	}
+	/* Boolean properties are presence-only; a value is a different binding. */
+	if(length)return EINVAL;
+	*value=true;
+	return 0;
+}
+
 static int dsi_downstream_parse_link(qcom_dsi*d){
 	static const char*const lanes[]={
 		"qcom,mdss-dsi-lane-0-state","qcom,mdss-dsi-lane-1-state",
 		"qcom,mdss-dsi-lane-2-state","qcom,mdss-dsi-lane-3-state",
 	};
+	bool state;
 	unsigned mask=0;
-	d->cphy=dsi_property_present(&d->downstream_panel,"qcom,panel-cphy-mode");
-	for(unsigned i=0;i<ARRAY_SIZE(lanes);i++)
-		if(dsi_property_present(&d->downstream_panel,lanes[i]))mask|=BIT(i);
+	int r;
+	if(unlikely(!of_is_enabled(&d->downstream_panel)))return ENODEV;
+	if((r=dsi_downstream_read_bool(&d->downstream_panel,"qcom,panel-cphy-mode",&d->cphy))!=0)return r;
+	for(unsigned i=0;i<ARRAY_SIZE(lanes);i++){
+		if((r=dsi_downstream_read_bool(&d->downstream_panel,lanes[i],&state))!=0)return r;
+		if(state)mask|=BIT(i);
+	}
 	if(!mask)mask=d->cphy?7U:15U;
 	/* Non-contiguous physical lanes need an explicit lane-swap mapping. */
 	if((mask&(mask+1U))||(d->cphy&&mask>7U))return ENOTSUP;
@@ -408,16 +428,17 @@ static int dsi_downstream_fill_rc(display_dsc_config*c,uint32_t scr){
 static int dsi_downstream_parse_dsc(qcom_dsi*d,int timing_node){
 	of_node timing=d->downstream_panel;
 	display_dsc_config*c=&d->downstream_dsc;
-	uint32_t value,version=0x11,scr=0;
+	uint32_t value,version=0x11,scr=0,major,minor;
 	int r;
 	timing.node=timing_node;
 	if(!dsi_property_present(&timing,"qcom,compression-mode"))return 0;
 	if((r=dsi_read_optional_u32(&timing,"qcom,mdss-dsc-version",&version))!=0)return r;
 	if((r=dsi_read_optional_u32(&timing,"qcom,mdss-dsc-scr-version",&scr))!=0)return r;
-	if((version!=0x11&&version!=0x12)||scr>1U)return ENOTSUP;
+	major=(version>>4)&0xfU,minor=version&0xfU;
+	if((version&~0xffU)||major!=1U||(minor!=1U&&minor!=2U)||scr>1U)return ENOTSUP;
 	*c=(display_dsc_config){
-		.dsc_version_major=1,
-		.dsc_version_minor=version&0xfU,
+		.dsc_version_major=(uint8_t)major,
+		.dsc_version_minor=(uint8_t)minor,
 		.convert_rgb=true,
 		.rc_tgt_offset_high=3,
 		.rc_tgt_offset_low=3,

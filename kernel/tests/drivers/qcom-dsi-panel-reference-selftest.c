@@ -123,6 +123,16 @@ static int build_fixture(struct reference_fixture *f, const struct reference_cas
 	return 0;
 }
 
+static int build_explicit_fixture(struct reference_fixture *f)
+{
+	static const struct reference_case explicit_panel = {
+		"explicit panel", 4, -1, EXPLICIT_PANEL_PHANDLE, 0, 0,
+		EXPLICIT_PANEL_PHANDLE, true,
+	};
+
+	return build_fixture(f, &explicit_panel);
+}
+
 static int reference_selftest(void)
 {
 	static const struct reference_case cases[] = {
@@ -143,7 +153,7 @@ static int reference_selftest(void)
 		{ "require a panel reference", -1, -1, 0, 0, ENOENT, 0, true },
 	};
 	struct reference_fixture *f = zalloc(sizeof(*f));
-	int r = 0;
+	int panel, timing, r = 0;
 
 	if (!f)
 		return ENOMEM;
@@ -172,6 +182,43 @@ static int reference_selftest(void)
 		      d->downstream_mode.clock_khz == 285600,
 		      "resolve the source-derived single-link RGB888 timing");
 	}
+	r = build_explicit_fixture(f);
+	if (r)
+		goto out;
+	panel = fdt_node_offset_by_phandle(f->tree, EXPLICIT_PANEL_PHANDLE);
+	if (panel < 0 || fdt_setprop_string(f->tree, panel, "status", "disabled")) {
+		r = EIO;
+		goto out;
+	}
+	f->dev.of.node = fdt_path_offset(f->tree, "/soc/dsi-controller");
+	r = dsi_downstream_resolve(&f->host);
+	check(r == ENODEV, "reject a disabled panel behind a DT reference");
+	r = build_explicit_fixture(f);
+	if (r)
+		goto out;
+	panel = fdt_node_offset_by_phandle(f->tree, EXPLICIT_PANEL_PHANDLE);
+	if (panel < 0 || fdt_setprop_u32(f->tree, panel, "qcom,mdss-dsi-lane-0-state", 0)) {
+		r = EIO;
+		goto out;
+	}
+	f->dev.of.node = fdt_path_offset(f->tree, "/soc/dsi-controller");
+	r = dsi_downstream_resolve(&f->host);
+	check(r == EINVAL, "reject a valued lane state behind a DT reference");
+	r = build_explicit_fixture(f);
+	if (r)
+		goto out;
+	panel = fdt_node_offset_by_phandle(f->tree, EXPLICIT_PANEL_PHANDLE);
+	timing = fdt_subnode_offset(f->tree, panel, "qcom,mdss-dsi-display-timings");
+	timing = timing < 0 ? timing : fdt_first_subnode(f->tree, timing);
+	if (timing < 0 ||
+	    fdt_setprop_string(f->tree, timing, "qcom,compression-mode", "dsc") ||
+	    fdt_setprop_u32(f->tree, timing, "qcom,mdss-dsc-version", 0x112)) {
+		r = EIO;
+		goto out;
+	}
+	f->dev.of.node = fdt_path_offset(f->tree, "/soc/dsi-controller");
+	r = dsi_downstream_resolve(&f->host);
+	check(r == ENOTSUP, "reject a truncated DSC version behind a DT reference");
 	r = failed ? EIO : 0;
 	log_info("DSI panel reference self test: %u passed, %u failed", passed, failed);
 out:

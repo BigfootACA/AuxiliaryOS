@@ -393,7 +393,25 @@ static int qcom_dsi_downstream_binding_selftest(void){
 			"encode the DSC 1.2 version and 10-bit component depth in PPS");
 	}
 	{
+		int timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		if(fdt_setprop_u32(tree,timing,"qcom,mdss-dsc-version",0x112)<0){r=EIO;goto out;}
+		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		check(dsi_downstream_resolve(d)==ENOTSUP,"reject DSC version bits outside the encoded byte");
+		if(fdt_setprop_u32(tree,timing,"qcom,mdss-dsc-version",0x22)<0){r=EIO;goto out;}
+		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		check(dsi_downstream_resolve(d)==ENOTSUP,"reject an unsupported DSC major version");
+		if(fdt_setprop_u32(tree,timing,"qcom,mdss-dsc-version",0x12)<0){r=EIO;goto out;}
+	}
+	{
 		int panel=fdt_path_offset(tree,"/soc/panel");
+		if(fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-lane-1-state",0)<0){r=EIO;goto out;}
+		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		check(dsi_downstream_resolve(d)==EINVAL,"reject a non-Boolean data-lane state");
+		if(fdt_setprop(tree,panel,"qcom,mdss-dsi-lane-1-state",NULL,0)<0){r=EIO;goto out;}
+		if(fdt_setprop_string(tree,panel,"status","disabled")<0){r=EIO;goto out;}
+		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		check(dsi_downstream_resolve(d)==ENODEV,"reject a disabled downstream panel");
+		if(fdt_delprop(tree,panel,"status")<0){r=EIO;goto out;}
 		if(fdt_setprop(tree,panel,"qcom,mdss-dsi-lane-3-state",NULL,0)<0){r=EIO;goto out;}
 		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		check(dsi_downstream_resolve(d)==ENOTSUP,"reject a four-trio C-PHY panel");
