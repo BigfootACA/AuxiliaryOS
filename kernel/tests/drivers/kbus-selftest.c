@@ -15,12 +15,13 @@
 #include<kernel/task/signal.h>
 #include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
+#include<stdio.h>
 #include"../../drivers/base/bus-private.h"
 
 static unsigned passed,failed;
 static uint64_t*reply;
 static size_t reply_len;
-static uint64_t tree_storage[2][512];
+static uint64_t tree_storage[2][2048];
 static fdt trees[2];
 static device*held_device;
 static completion remove_entered,remove_release;
@@ -29,6 +30,8 @@ static completion probe_entered,probe_release;
 static completion silent_reply=completion_initiator("kbus-silent-reply");
 static bool silent_namespace;
 static bool silent_boot;
+#define SCALE_DEVICES 420
+#define SCALE_SUPPLIES 16
 REGISTER_CMDLINE(kbus_test_silent){
 	.key="kbus_test_silent",.type=cmd_cb_bool,
 	.target.boolean=&silent_boot,.val_len=sizeof(silent_boot),
@@ -185,6 +188,107 @@ static void device_tests(void){
 	check(r==ENOENT,"unregister removes all device properties");
 done:
 	free_device(child);free_device(bad);free_device(parent);
+}
+
+static int list_page_call(const char*filter,const char*cursor,size_t*count,char*next,size_t next_size){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int status=0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"filter");ipcbus_write_string(&w,filter);
+	if(*cursor){
+		ipcbus_write_key(&w,"cursor");ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"id");ipcbus_write_string(&w,cursor);
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kconn_call(NULL,"/kernel/device","ListPage",data,len,reply,IPCBUS_LIST_PAGE_BYTES,&reply_len,&status,1000);
+	ipcbus_writer_fini(&w);
+	*next=0;
+	if(r||status<0)return r?r:-status;
+	ipcbus_view page=ipcbus_view_root(reply,reply_len,NULL),rows=ipcbus_view_get(page,"entries");
+	if(ipcbus_view_type(rows)!=IPCBUS_TYPE_ARRAY||ipcbus_view_count(rows)>IPCBUS_LIST_PAGE_MAX||
+	   ipcbus_view_count(rows)!=(size_t)status||ipcbus_view_size(page)>IPCBUS_LIST_PAGE_BYTES)return EBADMSG;
+	ipcbus_view at=ipcbus_view_get(page,"next");
+	if(!ipcbus_view_is_null(at)){
+		if(ipcbus_view_type(at)!=IPCBUS_TYPE_MAP)return EBADMSG;
+		const char*id=ipcbus_view_string(ipcbus_view_get(at,"id"),NULL);
+		if(!id||!*id||strlcpy(next,id,next_size)>=next_size||!strcmp(next,cursor))return EBADMSG;
+	}
+	*count=ipcbus_view_count(rows);
+	return 0;
+}
+
+static bool list_page_counts(const char*filter,unsigned*rows,unsigned*pages){
+	char cursor[64]={0};
+	*rows=*pages=0;
+	do{
+		size_t count;
+		char next[64];
+		int r=list_page_call(filter,cursor,&count,next,sizeof(next));
+		if(r){log_error("device bus scale: %s page: %s",filter,strerror(r));return false;}
+		*rows+=count;
+		(*pages)++;
+		strlcpy(cursor,next,sizeof(cursor));
+	}while(*cursor);
+	return true;
+}
+
+static void scale_tests(void){
+	unsigned before=0,before_pages=0,unbound_before=0,unbound_pages=0;
+	device*consumers[SCALE_DEVICES]={0},*supplier=NULL;
+	unsigned made=0;
+	if(!check(list_page_counts("all",&before,&before_pages)&&list_page_counts("unbound",&unbound_before,&unbound_pages),
+		"enumerate the starting device registry in bounded pages"))return;
+	if(!check(trees[0]&&(fdt_add_subnode(trees[0],0,"kbus-scale-consumer")>=0),"create the large consumer node"))return;
+	int node=fdt_path_offset(trees[0],"/kbus-scale-consumer");
+	bool built=node>=0;
+	for(unsigned i=0;built&&i<SCALE_SUPPLIES;i++){
+		char name[32];
+		snprintf(name,sizeof(name),"scale%u-supply",i);
+		built=!fdt_setprop_u32(trees[0],node,name,1);
+	}
+	if(!check(built,"create repeated supplier references"))return;
+	of_node supplier_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/supplier")};
+	of_node consumer_of={.fdt=&trees[0],.node=node};
+	supplier=make_device_node(drv_system,"kbus-scale-supplier",0,&supplier_of);
+	if(!check(supplier!=NULL,"register the scale tree supplier"))goto done;
+	for(;made<SCALE_DEVICES;made++){
+		char id[64];
+		snprintf(id,sizeof(id),"kbus-scale-%04u",made);
+		if(!(consumers[made]=make_device_node(drv_system,id,0,&consumer_of)))break;
+	}
+	if(!check(made==SCALE_DEVICES,"register 420 dependent devices"))goto done;
+	device_bus_flush();
+	unsigned all=0,pages=0,unbound=0,unbound_now=0;
+	check(list_page_counts("all",&all,&pages)&&all==before+SCALE_DEVICES+1&&pages>before_pages,
+		"paged List covers the large registry without one oversized reply");
+	check(list_page_counts("unbound",&unbound,&unbound_now)&&unbound==unbound_before,
+		"unbound filter starts with no scale devices");
+	unsigned marked=3;
+	for(unsigned i=0;i<marked;i++){
+		char path[256];
+		kobject_bus_path(path,sizeof(path),"/kernel/device",consumers[i]->id);
+		if(!check(!call(path,"Unbind",NULL),"unbind a scale consumer"))break;
+	}
+	check(list_page_counts("unbound",&unbound,&unbound_now)&&unbound==unbound_before+marked,
+		"unbound filter includes exactly the unbound scale devices");
+	static uint64_t value[4096];
+	size_t len;
+	uint64_t start=timer_read_milliseconds();
+	int r=ipcbus_kproperty_get("/kernel/device/kbus-scale-supplier","Consumers",value,sizeof(value),&len,NULL);
+	uint64_t elapsed=timer_read_milliseconds()-start;
+	ipcbus_view found=ipcbus_view_root(value,r?0:len,NULL);
+	log_info("device bus scale: %u devices in %u pages, Consumers %u in %llu ms",
+		all,pages,(unsigned)ipcbus_view_count(found),(unsigned long long)elapsed);
+	check(!r&&ipcbus_view_count(found)==SCALE_DEVICES&&elapsed<1000,
+		"Consumers returns the whole large reverse dependency set within one second");
+done:
+	for(unsigned i=0;i<made;i++)free_device(consumers[i]);
+	free_device(supplier);
 }
 
 static int resource_remover(void*data){return driver_call_remove(data);}
@@ -1162,6 +1266,7 @@ static int kbus_selftest(void){
 	device_tests();
 	removal_resources_test();
 	binding_tests();
+	scale_tests();
 	supplier_race_test(false);
 	supplier_race_test(true);
 	diagnostic_race_test();

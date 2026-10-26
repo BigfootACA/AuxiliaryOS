@@ -25,6 +25,7 @@ typedef void(*device_supplier_fn)(device*consumer,device*supplier,of_node*node,c
 typedef device*(*device_supplier_resolve)(of_node*node,void*data);
 extern void device_for_each_supplier(device*dev,device_supplier_resolve resolve,void*resolve_data,device_supplier_fn fn,void*data);
 extern void device_bus_suppliers(device*dev,device**devices,size_t count,device_supplier_fn fn,void*data);
+extern bool device_bus_has_supplier(device*consumer,device*supplier);
 extern void device_links_add(device*dev);
 extern void device_links_del(device*dev);
 /* Probe end also balances EPROBE_DEFER; reserved remove needs remove_begin. */

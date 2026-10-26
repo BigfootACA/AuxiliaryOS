@@ -35,6 +35,7 @@ extern void kobject_bus_unregister(kobject_bus*bus);
 extern int kobject_bus_update(kobject_bus*bus,unsigned id);
 /* A successful state commit queues failed Changed notifications for retry. */
 extern int kobject_bus_set(kobject_bus*bus,unsigned id,ipcbus_writer*w);
+extern bool kobject_bus_listening(kobject_bus*bus,unsigned id);
 extern int kobject_bus_reply(ipcbus_kcall*call,ipcbus_writer*w);
 extern int kobject_bus_path(char*out,size_t size,const char*prefix,const char*id);
 #endif

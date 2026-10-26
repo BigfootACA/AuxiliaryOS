@@ -82,12 +82,14 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             start = len(data)
             send("devctl show /bad//path; printf 'DEVCTL_SHOW_EXIT_%s\\n' $?; "
                  "devctl why /bad//path; printf 'DEVCTL_WHY_EXIT_%s\\n' $?; "
+                 "devctl list unbound >/dev/null; printf 'DEVCTL_LIST_EXIT_%s\\n' $?; "
                  "printf 'EARLY_DEVCTL_%s\\n' DONE")
             receive(b'EARLY_DEVCTL_DONE')
             errors = KERNEL_LOG.sub(b'', data[start:])
             if (errors.count(b'Invalid argument') != 2 or
-                    b'DEVCTL_SHOW_EXIT_1' not in errors or b'DEVCTL_WHY_EXIT_1' not in errors):
-                raise RuntimeError('devctl did not preserve server EINVAL')
+                    b'DEVCTL_SHOW_EXIT_1' not in errors or b'DEVCTL_WHY_EXIT_1' not in errors or
+                    b'DEVCTL_LIST_EXIT_0' not in errors):
+                raise RuntimeError('devctl did not preserve server EINVAL or list devices')
             units = {}
             for unit_name in (() if degraded else ('core', 'kernel-boot', 'base', 'default')):
                 start = len(data)

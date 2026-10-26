@@ -248,3 +248,9 @@ int kobject_bus_update(kobject_bus*bus,unsigned id){
 	}
 	return ENOENT;
 }
+
+bool kobject_bus_listening(kobject_bus*bus,unsigned id){
+	for(size_t i=0;bus&&i<bus->desc->nproperties;i++)
+		if(bus->props[i].desc->id==id)return ipcbus_kproperty_listening(bus->props[i].prop);
+	return false;
+}

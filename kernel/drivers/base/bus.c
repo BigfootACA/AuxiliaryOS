@@ -141,7 +141,6 @@ static void write_of_path(ipcbus_writer*w,of_node*node){
 
 typedef struct link_writer{
 	ipcbus_writer*w;
-	device*target;
 	bool deferred,written;
 }link_writer;
 
@@ -149,10 +148,6 @@ static void write_supplier(device*consumer,device*supplier,of_node*node,const ch
 	link_writer*state=data;
 	ipcbus_writer*w=state->w;
 	(void)consumer;
-	if(state->target){
-		if(supplier==state->target&&!state->written){ipcbus_write_string(w,consumer->id);state->written=true;}
-		return;
-	}
 	if(state->deferred){
 		if(state->written||(supplier&&supplier->status==DEVICE_STARTED))return;
 		state->written=true;
@@ -247,10 +242,7 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 				if(id==PROP_SUPPLIERS)device_bus_suppliers(dev,devices,count,write_supplier,&state);
 				else for(size_t i=0;i<count;i++){
 					if(id==PROP_CHILDREN){if(devices[i]->parent==dev)ipcbus_write_string(w,devices[i]->id);}
-					else{
-						state.target=dev;state.written=false;
-						device_bus_suppliers(devices[i],devices,count,write_supplier,&state);
-					}
+					else if(device_bus_has_supplier(devices[i],dev))ipcbus_write_string(w,devices[i]->id);
 				}
 				ipcbus_write_array_end(w);
 			}
@@ -353,19 +345,32 @@ static void summary(ipcbus_writer*w,device*dev){
 	ipcbus_write_map_end(w);
 }
 
-static int list_devices(ipcbus_kcall*call,void*data){
-	(void)data;
+static int list_request(ipcbus_kcall*call,const char**filter,const char**after){
 	ipcbus_view req=ipcbus_kcall_request(call);
-	const char*filter="all";
-	if(ipcbus_view_type(req)==IPCBUS_TYPE_STRING)filter=ipcbus_view_string(req,NULL);
+	*filter="all";*after=NULL;
+	if(ipcbus_view_type(req)==IPCBUS_TYPE_STRING)*filter=ipcbus_view_string(req,NULL);
 	else if(ipcbus_view_type(req)==IPCBUS_TYPE_MAP){
-		filter=ipcbus_view_string(ipcbus_view_get(req,"filter"),NULL);
-		if(!filter)return -EINVAL;
+		ipcbus_view value=ipcbus_view_get(req,"filter");
+		if(value.at&&!(*filter=ipcbus_view_string(value,NULL)))return -EINVAL;
+		value=ipcbus_view_get(req,"cursor");
+		if(value.at&&!ipcbus_view_is_null(value)){
+			if(ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)return -EINVAL;
+			*after=ipcbus_view_string(ipcbus_view_get(value,"id"),NULL);
+			if(!*after||!**after)return -EINVAL;
+		}
 	}else if(ipcbus_view_type(req)!=IPCBUS_TYPE_INVALID&&ipcbus_view_type(req)!=IPCBUS_TYPE_NULL)return -EINVAL;
 	static const char*const filters[]={"all","started","failed","deferred","stopped","unbound"};
 	bool valid=false;
-	for(unsigned i=0;i<ARRAY_SIZE(filters);i++)if(!strcmp(filter,filters[i]))valid=true;
+	for(unsigned i=0;i<ARRAY_SIZE(filters);i++)if(!strcmp(*filter,filters[i]))valid=true;
 	if(!valid)return -EINVAL;
+	return 0;
+}
+
+static int list_devices(ipcbus_kcall*call,void*data){
+	(void)data;
+	const char*filter,*after;
+	int r=list_request(call,&filter,&after);
+	if(r)return r;
 	size_t count;
 	device**devices=device_bus_snapshot(&count);
 	if(!devices&&errno)return -errno;
@@ -375,9 +380,62 @@ static int list_devices(ipcbus_kcall*call,void*data){
 	for(size_t i=0;i<count;i++)if(matches(devices[i],filter))summary(&w,devices[i]);
 	ipcbus_write_array_end(&w);
 	device_bus_snapshot_put(devices,count);
-	int r=kobject_bus_reply(call,&w);
+	r=kobject_bus_reply(call,&w);
 	ipcbus_writer_fini(&w);
 	return r?-r:0;
+}
+
+static int list_devices_page(ipcbus_kcall*call,void*data){
+	(void)data;
+	const char*filter,*after;
+	int r=list_request(call,&filter,&after);
+	if(r)return r;
+	size_t count;
+	device**devices=device_bus_snapshot(&count);
+	if(!devices&&errno)return -errno;
+	size_t start=0;
+	if(after){
+		for(;start<count;start++)if(!strcmp(devices[start]->id,after))break;
+		if(start==count){device_bus_snapshot_put(devices,count);return -EINVAL;}
+		start++;
+	}
+	ipcbus_writer out,row;
+	ipcbus_writer_init(&out,NULL,0);
+	ipcbus_writer_init(&row,NULL,0);
+	ipcbus_write_map_begin(&out);
+	ipcbus_write_key(&out,"entries");ipcbus_write_array_begin(&out);
+	size_t page=0;
+	device*last=NULL;
+	size_t i=start;
+	for(;i<count&&page<IPCBUS_LIST_PAGE_MAX;i++){
+		if(!matches(devices[i],filter))continue;
+		ipcbus_writer_reset(&row);
+		summary(&row,devices[i]);
+		const void*value;
+		size_t len;
+		if((r=ipcbus_writer_finish(&row,&value,&len)))goto done;
+		if(out.len+len+1024>IPCBUS_LIST_PAGE_BYTES){
+			if(!page){r=EMSGSIZE;goto done;}
+			break;
+		}
+		if((r=ipcbus_write_view(&out,ipcbus_view_root(value,len,NULL))))goto done;
+		last=devices[i];
+		page++;
+	}
+	ipcbus_write_array_end(&out);
+	ipcbus_write_key(&out,"next");
+	if(last&&i<count){
+		ipcbus_write_map_begin(&out);
+		ipcbus_write_key(&out,"id");ipcbus_write_string(&out,last->id);
+		ipcbus_write_map_end(&out);
+	}else ipcbus_write_null(&out);
+	ipcbus_write_map_end(&out);
+	if(!r)r=kobject_bus_reply(call,&out);
+done:
+	device_bus_snapshot_put(devices,count);
+	ipcbus_writer_fini(&row);
+	ipcbus_writer_fini(&out);
+	return r?-r:(int)page;
 }
 
 static int trigger(ipcbus_kcall*call,void*data){
@@ -474,6 +532,13 @@ static int publish_value(device_bus_object*object,unsigned id){
 	return r;
 }
 
+static bool publish_wanted(device_bus_object*object,unsigned id){
+	if(id!=PROP_CONSUMERS||kobject_bus_listening(object->bus,id))return true;
+	object->pending&=~(1U<<id);
+	if(object->stalled==id+1)object->stalled=0;
+	return false;
+}
+
 static void publish_retry(void){
 	queue_delayed_work(publish_wq,&publish_work,retry_delay);
 	if(retry_delay<2000)retry_delay=MIN(retry_delay*2,2000U);
@@ -549,13 +614,15 @@ static void publish_devices(work_struct*work){
 		if(related)object->pending|=(1U<<PROP_SUPPLIERS)|(1U<<PROP_CONSUMERS);
 		if(object->stalled){
 			unsigned p=object->stalled-1;
-			publish_progress(path,properties[p].name,"getter",i,count);
-			int r=publish_value(object,p);
-			if(!r)object->pending&=~(1U<<p);
-			if(r==ETIMEDOUT){again=true;continue;}
-			object->stalled=0;
+			if(publish_wanted(object,p)){
+				publish_progress(path,properties[p].name,"getter",i,count);
+				int r=publish_value(object,p);
+				if(!r)object->pending&=~(1U<<p);
+				if(r==ETIMEDOUT){again=true;continue;}
+				object->stalled=0;
+			}
 		}
-		for(unsigned p=0;p<ARRAY_SIZE(properties);p++)if(object->pending&(1U<<p)){
+		for(unsigned p=0;p<ARRAY_SIZE(properties);p++)if(object->pending&(1U<<p)&&publish_wanted(object,p)){
 			publish_progress(path,properties[p].name,"getter",i,count);
 			int r=publish_value(object,p);
 			if(!r)object->pending&=~(1U<<p);
@@ -685,10 +752,13 @@ static int list_drivers(ipcbus_kcall*call,void*data){
 }
 
 static void device_bus_init(void){
-	static const kobject_bus_method list_methods[]={{.name="List",.call=list_devices,.mode=0555}};
+	static const kobject_bus_method list_methods[]={
+		{.name="List",.call=list_devices,.mode=0555},
+		{.name="ListPage",.call=list_devices_page,.mode=0555},
+	};
 	static const kobject_bus_method driver_methods[]={{.name="List",.call=list_drivers,.mode=0555}};
 	static const kobject_bus_method event_methods[]={{.name="Trigger",.call=trigger,.mode=0600}};
-	static const kobject_bus_desc list_desc={.methods=list_methods,.nmethods=1};
+	static const kobject_bus_desc list_desc={.methods=list_methods,.nmethods=ARRAY_SIZE(list_methods)};
 	static const kobject_bus_desc drivers_desc={.methods=driver_methods,.nmethods=1};
 	static const kobject_bus_desc event_desc={.methods=event_methods,.nmethods=1};
 	publish_wq=alloc_ordered_workqueue("device-bus",0);

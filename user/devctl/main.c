@@ -57,20 +57,76 @@ static void print_tree(ipcbus_view rows,const char*parent,unsigned depth){
 	}
 }
 
-static int list(const char*filter,bool tree){
+static int list_page(const char*filter,const char*cursor,ipcbus_result*res){
 	ipcbus_writer w;
-	ipcbus_result res={0};
 	ipcbus_writer_init(&w,NULL,0);
-	ipcbus_write_string(&w,filter);
-	int r=ipcbus_call_method_writer(bus,"/kernel/device","List",&w,&res);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"filter");ipcbus_write_string(&w,filter);
+	if(cursor[0]){
+		ipcbus_write_key(&w,"cursor");ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"id");ipcbus_write_string(&w,cursor);
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_call_method_writer(bus,"/kernel/device","ListPage",&w,res);
 	ipcbus_writer_fini(&w);
-	if(r<0)return fail("List",errno);
-	if(res.status<0)r=fail("List",-res.status);
-	else if(json)print_value(res.value);
-	else if(tree)print_tree(res.value,"",0);
-	else for(size_t i=0;i<ipcbus_view_count(res.value);i++)print_row(ipcbus_view_at(res.value,i),0);
-	ipcbus_result_release(bus,&res);
-	return r<0?1:r;
+	if(r<0)return errno;
+	if(res->status<0)return -res->status;
+	if(res->flags&IPCBUS_MSGF_ERROR)return EIO;
+	ipcbus_view rows=ipcbus_view_get(res->value,"entries");
+	if(ipcbus_view_type(rows)!=IPCBUS_TYPE_ARRAY||ipcbus_view_count(rows)>IPCBUS_LIST_PAGE_MAX||
+	   ipcbus_view_count(rows)!=(size_t)res->status||ipcbus_view_size(res->value)>IPCBUS_LIST_PAGE_BYTES)return EBADMSG;
+	return 0;
+}
+
+static int list(const char*filter,bool tree){
+	char cursor[64]={0};
+	ipcbus_writer all;
+	ipcbus_writer_init(&all,NULL,0);
+	if(tree&&!json)ipcbus_write_array_begin(&all);
+	if(json)putchar('[');
+	bool first=true;
+	int r=0;
+	for(;;){
+		ipcbus_result res={0};
+		if((r=list_page(filter,cursor,&res))){
+			ipcbus_result_release(bus,&res);
+			r=fail("ListPage",r);
+			break;
+		}
+		ipcbus_view rows=ipcbus_view_get(res.value,"entries");
+		for(size_t i=0;i<ipcbus_view_count(rows);i++){
+			ipcbus_view row=ipcbus_view_at(rows,i);
+			if(json){
+				if(!first)putchar(',');
+				first=false;
+				value_print(stdout,row,-1);
+			}else if(tree)r=ipcbus_write_view(&all,row);
+			else print_row(row,0);
+			if(r)break;
+		}
+		char next[64]={0};
+		ipcbus_view at=ipcbus_view_get(res.value,"next");
+		if(!ipcbus_view_is_null(at)){
+			const char*id=ipcbus_view_string(ipcbus_view_get(at,"id"),NULL);
+			if(!id||!*id||strlcpy(next,id,sizeof(next))>=sizeof(next))r=EBADMSG;
+			else if(!strcmp(next,cursor))r=EBADMSG;
+		}
+		ipcbus_result_release(bus,&res);
+		if(r)break;
+		if(!next[0])break;
+		strlcpy(cursor,next,sizeof(cursor));
+	}
+	if(json)puts("]");
+	if(tree&&!json){
+		ipcbus_write_array_end(&all);
+		const void*data;
+		size_t len;
+		if(!r)r=ipcbus_writer_finish(&all,&data,&len);
+		if(!r)print_tree(ipcbus_view_root(data,len,NULL),"",0);
+	}
+	ipcbus_writer_fini(&all);
+	return r?r:0;
 }
 
 static int read_properties(const char*path,ipcbus_result*res){

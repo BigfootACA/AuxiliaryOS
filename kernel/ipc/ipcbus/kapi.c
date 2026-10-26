@@ -24,6 +24,10 @@ bool ipcbus_kchannel_listening(ipcbus_kchannel*ch){
 	return ch&&ipcbus_entry_listening(ch->entry);
 }
 
+bool ipcbus_kproperty_listening(ipcbus_kproperty*prop){
+	return prop&&ipcbus_entry_listening(prop->entry);
+}
+
 int ipcbus_kchannel_send_to(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len){
 	return ipcbus_kchannel_send_files(ch,bus,data,len,NULL,0);
 }

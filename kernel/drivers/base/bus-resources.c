@@ -88,6 +88,26 @@ void device_bus_suppliers(device*dev,device**devices,size_t count,device_supplie
 	device_for_each_supplier(dev,find_supplier,&snapshot,fn,data);
 }
 
+static device*match_supplier(of_node*node,void*data){
+	device*target=data;
+	fdt tree=of_node_get_fdt(node);
+	if(!tree||tree!=of_node_get_fdt(&target->of))return NULL;
+	for(int off=node->node;off>=0;off=fdt_parent_offset(tree,off))
+		if(target->of.node==off)return target;
+	return NULL;
+}
+
+static void found_supplier(device*consumer,device*supplier,of_node*node,const char*property,void*data){
+	(void)consumer;(void)node;(void)property;
+	if(supplier)*(bool*)data=true;
+}
+
+bool device_bus_has_supplier(device*consumer,device*supplier){
+	bool found=false;
+	if(consumer&&supplier)device_for_each_supplier(consumer,match_supplier,supplier,found_supplier,&found);
+	return found;
+}
+
 static void write_irq(ipcbus_writer*w,of_node*parent,const fdt32_t*cells,unsigned count){
 	char path[512];
 	fdt tree=of_node_get_fdt(parent);

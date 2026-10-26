@@ -70,6 +70,7 @@ typedef int(*ipcbus_kproperty_read_fn)(ipcbus_writer*w,void*priv);
 // kernel/ipc/ipcbus/kapi.c: 0 or a positive errno, EEXIST when taken
 extern int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out);
 extern bool ipcbus_kchannel_listening(ipcbus_kchannel*ch);
+extern bool ipcbus_kproperty_listening(ipcbus_kproperty*prop);
 extern int ipcbus_kmethod_create_ex(const char*path,const char*name,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 // never blocks on a subscriber; one whose queue is full gets a LOST
 extern int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len);
