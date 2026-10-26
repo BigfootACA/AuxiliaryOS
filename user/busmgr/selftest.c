@@ -143,6 +143,36 @@ static int open_fds(void){
 	return count;
 }
 
+static __attribute__((noinline)) void test_refresh_failure_cleanup(int bus){
+	busmgr_model*model;
+	pid_t server;
+	int before;
+	if(!(model=malloc(sizeof(*model)))){
+		check(false,"allocates a failed-refresh model");
+		return;
+	}
+	before=open_fds();
+	if(busmgr_model_init(model,bus)<0){
+		check(false,"initializes a failed-refresh model");
+		busmgr_model_destroy(model);
+		free(model);
+		check(open_fds()==before,"releases a model after initialization fails");
+		return;
+	}
+	model->list_path=page_path,model->paged=0;
+	page_fail=1;
+	server=page_server_start();
+	if(server>0){
+		check(busmgr_refresh(model)<0&&errno==EIO&&model->error==BUSMGR_ERROR_LIST,
+			"fails the forced refresh");
+		page_server_stop(server);
+	}else check(false,"starts the failing paging stub");
+	page_fail=0;
+	busmgr_model_destroy(model);
+	free(model);
+	check(open_fds()==before,"releases the model descriptors after a failed refresh");
+}
+
 static busmgr_entry*snapshot_entry(const char*path,const char*name){
 	busmgr_entry*entry;
 	if(!(entry=calloc(1,sizeof(*entry))))return NULL;
@@ -339,7 +369,7 @@ int busmgr_selftest(int bus){
 	busmgr_model*model=NULL;
 	int property=-1,child_property=-1,null_property=-1,method=-1,channel=-1,later=-1;
 	int count_method=-1;
-	int discovered=-1,fds_before;
+	int discovered=-1,fds_before,init_result;
 	ipcbus_value*value=NULL;
 	size_t visible=0;
 	uint64_t request=0,request_a=0,request_b=0;
@@ -363,8 +393,18 @@ int busmgr_selftest(int bus){
 		later>=0&&count_method>=0,"creates test objects");
 	if(property<0||child_property<0||null_property<0||method<0||channel<0||later<0)goto out;
 	if(!(model=malloc(sizeof(*model))))goto out;
-	check(busmgr_model_init(model,bus)==0,"lists the bus");
+	fds_before=open_fds();
+	init_result=busmgr_model_init(model,bus);
+	check(init_result==0,"lists the bus");
+	if(init_result<0){
+		busmgr_model_destroy(model);
+		free(model);
+		model=NULL;
+		check(open_fds()==fds_before,"releases a failed model initialization");
+	}
+	test_refresh_failure_cleanup(bus);
 	test_name_watch_failure(bus);
+	if(!model)goto out;
 	check(has_entry(model,path,"TestProperty",IPCBUS_OBJ_PROPERTY),"finds the test property");
 	check(has_entry(model,child,"TestProperty",IPCBUS_OBJ_PROPERTY),"finds the child property");
 	check(has_entry(model,path,"Echo",IPCBUS_OBJ_METHOD),"finds the test method");

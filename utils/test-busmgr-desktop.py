@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Exercise the IPC Bus Manager in QEMU desktop and mobile sessions."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+
+
+TRACE = "/tmp/busmgr-ui.trace"
+
+
+class Desktop:
+    def __init__(self, build, output, width=1024, height=768):
+        self.output = output
+        self.width = width
+        self.height = height
+        self.sockets = Path(tempfile.mkdtemp(prefix="sockets-", dir=output))
+        self.serial = None
+        self.qmp = None
+        self.process = None
+        self.reader = None
+        self.stopping = threading.Event()
+        self.sequence = 0
+        self.history = ""
+        self.transcript = None
+        try:
+            self.transcript = (output / "commands.log").open("w")
+            qemu = os.environ.get("QEMU", "qemu-system-aarch64")
+            accel = os.environ.get("QEMU_ACCEL", "kvm")
+            cpu = os.environ.get("QEMU_CPU", "host" if accel == "kvm" else "cortex-a710")
+            common = [qemu, "-machine", "virt,virtualization=off", "-accel", accel,
+                      "-cpu", cpu, "-m", "512", "-smp", "2", "-display", "none",
+                      "-device", "virtio-rng-pci", "-device",
+                      f"virtio-gpu-pci,xres={width},yres={height}", "-device",
+                      "virtio-tablet-pci", "-device", "virtio-keyboard-pci"]
+            dtb = output / "desktop.dtb"
+            subprocess.run(common + ["-machine", f"dumpdtb={dtb}"], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            subprocess.run(
+                ["dtc", "-I", "dtb", "-O", "dtb", "-o", str(dtb), str(dtb)],
+                check=True, stderr=subprocess.PIPE)
+            self.process = subprocess.Popen(common + [
+                "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
+                "-initrd", str(build / "initramfs.cpio"), "-append", "loglevel=6",
+                "-qmp", f"unix:{self.sockets}/qmp,server=on,wait=off",
+                "-chardev", f"socket,id=con,path={self.sockets}/con,server=on,wait=off,"
+                f"logfile={output}/serial.log", "-serial", "chardev:con"],
+                stdout=subprocess.DEVNULL, stderr=self.transcript)
+            self.serial = self.connect("con")
+            self.serial.settimeout(0.2)
+            self.reader = threading.Thread(target=self.read_console, daemon=True)
+            self.reader.start()
+            self.qmp = self.connect("qmp").makefile("rwb", buffering=0)
+            self.qmp.readline()
+            self.control("qmp_capabilities")
+            self.wait_log("login:")
+            self.serial.sendall(b"root\n")
+            self.wait_log("/ # ")
+        except BaseException:
+            self.close()
+            raise
+
+    def connect(self, name):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            sock = socket.socket(socket.AF_UNIX)
+            try:
+                sock.connect(str(self.sockets / name))
+                sock.settimeout(30)
+                return sock
+            except (FileNotFoundError, ConnectionRefusedError):
+                sock.close()
+                time.sleep(0.05)
+        raise TimeoutError(f"QEMU did not open {name}")
+
+    def wait_log(self, text, start=0, timeout=30):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if text in self.history[start:]:
+                return
+            time.sleep(0.05)
+        raise TimeoutError(f"guest did not report {text!r}")
+
+    def record(self, data):
+        text = data.decode(errors="replace")
+        self.history += text
+        self.transcript.write(text)
+        self.transcript.flush()
+
+    def read_console(self):
+        while not self.stopping.is_set():
+            try:
+                data = self.serial.recv(65536)
+                if not data:
+                    return
+                self.record(data)
+            except socket.timeout:
+                pass
+            except OSError:
+                return
+
+    def control(self, command, arguments=None):
+        request = {"execute": command}
+        if arguments is not None:
+            request["arguments"] = arguments
+        self.qmp.write(json.dumps(request).encode() + b"\n")
+        while True:
+            response = json.loads(self.qmp.readline())
+            if "error" in response:
+                raise RuntimeError(response)
+            if "return" in response:
+                return response["return"]
+
+    def command(self, command, timeout=30):
+        self.sequence += 1
+        marker = f"__BUSMGR_{self.sequence}__"
+        start = len(self.history)
+        separator = " " if command.endswith("&") else "; "
+        self.serial.sendall(f"{command}{separator}echo {marker}:$?\n".encode())
+        deadline = time.monotonic() + timeout
+        pattern = re.compile(marker + r":(\d+)(?=\D)")
+        while time.monotonic() < deadline:
+            result = self.history[start:]
+            match = pattern.search(result)
+            if match:
+                if int(match[1]):
+                    raise RuntimeError(result)
+                return result
+            time.sleep(0.02)
+        raise TimeoutError(f"guest command timed out: {command}")
+
+    def call(self, path, method):
+        output = self.command(f"busctl --json --timeout 10000 call {path} {method}")
+        for line in output.splitlines():
+            if line.startswith('{"status":'):
+                return json.loads(line)["value"]
+        raise RuntimeError(output)
+
+    def click(self, x, y):
+        self.control("input-send-event", {"events": [
+            {"type": "abs", "data": {"axis": "x", "value": x * 32767 // (self.width - 1)}},
+            {"type": "abs", "data": {"axis": "y", "value": y * 32767 // (self.height - 1)}},
+            {"type": "btn", "data": {"down": True, "button": "left"}}]})
+        time.sleep(0.1)
+        self.control("input-send-event", {"events": [
+            {"type": "btn", "data": {"down": False, "button": "left"}}]})
+        time.sleep(0.5)
+
+    def screenshot(self, name):
+        path = self.output / f"{name}.ppm"
+        self.control("screendump", {"filename": str(path)})
+        data = path.read_bytes()
+        header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+        assert header and int(header[1]) == self.width and int(header[2]) == self.height
+        pixels = data[header.end():]
+        assert max(pixels) - min(pixels) > 80, (name, "blank screen")
+        return path
+
+    def wait_painted(self, name):
+        for _ in range(50):
+            path = self.screenshot(name)
+            data = path.read_bytes()
+            header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+            pixels = data[header.end():]
+            colors = set()
+            for y in range(self.height // 6, self.height * 5 // 6, 20):
+                for x in range(self.width // 16, self.width * 15 // 16,
+                               max(8, self.width // 30)):
+                    offset = (y * self.width + x) * 3
+                    colors.add(pixels[offset:offset + 3])
+            if len(colors) > 8:
+                return path
+            time.sleep(0.1)
+        raise AssertionError(f"{name} stayed blank")
+
+    def clear_trace(self):
+        self.command(f": > {TRACE}")
+
+    def trace(self):
+        return self.command(f"cat {TRACE} 2>/dev/null || true", timeout=10)
+
+    def wait_trace(self, pattern, timeout=20):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            text = self.trace()
+            if re.search(pattern, text):
+                return text
+            time.sleep(0.1)
+        raise AssertionError(f"trace did not report {pattern!r}:\n{self.trace()}")
+
+    def launch(self, filter_text):
+        self.clear_trace()
+        start = len(self.history)
+        self.command(f"BUSMGR_TRACE={TRACE} busmgr --filter={shlex.quote(filter_text)} &")
+        self.wait_log("lvgl-app: first present Bus Manager", start)
+
+    def stop_app(self):
+        self.command(
+            "killall -KILL busmgr 2>/dev/null || true; wait 2>/dev/null || true",
+            timeout=10)
+
+    def desktop(self):
+        self.command("busctl --timeout 15000 wait /desktop/session Continue")
+        self.call("/desktop/session", "Continue")
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            result = self.command("busctl --json get /desktop/session DesktopShown")
+            if '"value":1' in result:
+                self.command("while pidof bootmenu >/dev/null; do sleep 1; done; true")
+                return
+            time.sleep(0.2)
+        raise TimeoutError("desktop did not become visible")
+
+    def poweroff(self):
+        self.serial.sendall(b"esysctl poweroff\n")
+        self.process.wait(timeout=30)
+        assert self.process.returncode == 0
+
+    def close(self):
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.stopping.set()
+        if self.serial:
+            self.serial.close()
+        if self.reader:
+            self.reader.join(timeout=2)
+        if self.qmp:
+            self.qmp.close()
+        if self.transcript:
+            self.transcript.close()
+        shutil.rmtree(self.sockets, ignore_errors=True)
+
+
+def check_dialog(text, kind, screen_width, screen_height):
+    matches = list(re.finditer(
+        rf"dialog kind={kind} x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+) "
+        rf"screen=(\d+),(\d+)", text))
+    assert matches, text
+    match = matches[-1]
+    x, y, width, height, sw, sh = (int(value) for value in match.groups())
+    assert sw <= screen_width and sh <= screen_height, match.group(0)
+    assert x >= 0 and y >= 0, match.group(0)
+    assert x + width <= min(sw, screen_width), match.group(0)
+    assert y + height <= min(sh, screen_height), match.group(0)
+    assert width <= sw * 92 // 100 + 2, match.group(0)
+    return width, height
+
+
+def harness_selftest(output):
+    class Process:
+        def __init__(self):
+            self.terminations = 0
+
+        def poll(self):
+            return None if not self.terminations else -15
+
+        def terminate(self):
+            self.terminations += 1
+
+        def kill(self):
+            self.terminations += 1
+
+        def wait(self, timeout=None):
+            return 0
+
+    class Wire:
+        def settimeout(self, value):
+            pass
+
+        def sendall(self, data):
+            pass
+
+        def makefile(self, mode, buffering=0):
+            return self
+
+        def readline(self):
+            return b'{"return":{}}\n'
+
+        def write(self, data):
+            pass
+
+        def close(self):
+            pass
+
+    def fail(self, *args, **kwargs):
+        raise TimeoutError("injected startup failure")
+
+    saved = (subprocess.Popen, subprocess.run, Desktop.connect,
+             Desktop.wait_log, Desktop.read_console)
+    subprocess.run = lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0)
+    Desktop.read_console = lambda self: time.sleep(0.01)
+    output.mkdir(parents=True, exist_ok=True)
+    try:
+        for stage in ("connect", "login"):
+            process = Process()
+            subprocess.Popen = lambda *args, _process=process, **kwargs: _process
+            Desktop.connect = fail if stage == "connect" else (lambda self, name: Wire())
+            Desktop.wait_log = fail if stage == "login" else saved[3]
+            try:
+                Desktop(Path(".").resolve(), output)
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError(f"a failed {stage} did not raise")
+            assert process.terminations, f"a failed {stage} left QEMU running"
+            assert not list(output.glob("sockets-*")), \
+                f"a failed {stage} left socket scratch files"
+    finally:
+        (subprocess.Popen, subprocess.run, Desktop.connect,
+         Desktop.wait_log, Desktop.read_console) = saved
+    print("PASS: a failed startup stops QEMU and removes its scratch files", flush=True)
+
+
+def run_desktop(build, output):
+    guest = None
+    try:
+        guest = Desktop(build, output)
+        guest.desktop()
+        for command in ("busctl --self-test", "busmgr --self-test"):
+            result = guest.command(command, timeout=120)
+            assert re.search(r"selftest: \d+ passed, 0 failed", result), result
+        print("PASS: shared formatter and inspector model regressions", flush=True)
+
+        guest.launch("/desktop/session")
+        guest.wait_painted("desktop-open")
+        trace = guest.wait_trace(r"build path=/kernel/ipcbus mobile=0")
+        screen_width, screen_height = guest.width, guest.height
+        guest.click(120, 230)
+        guest.wait_trace(r"selected path=/desktop/session name= kind=0")
+        guest.wait_trace(r"property-preview path=/desktop/session name=DesktopShown value=1")
+        guest.clear_trace()
+        guest.command("busctl set /desktop/session DesktopShown 0")
+        guest.wait_trace(r"property-preview path=/desktop/session name=DesktopShown value=0")
+        guest.command("busctl set /desktop/session DesktopShown 1")
+        guest.wait_trace(r"property-preview path=/desktop/session name=DesktopShown value=1")
+        guest.click(500, 290)
+        trace = guest.wait_trace(r"value path=/desktop/session name=DesktopShown")
+        assert "value-body request=0 1" in trace, trace
+        check_dialog(trace, "value", screen_width, screen_height)
+        guest.screenshot("desktop-value")
+        print("PASS: selected object and viewed its property value", flush=True)
+        guest.stop_app()
+
+        guest.launch("ipcbus")
+        guest.wait_painted("desktop-methods")
+        guest.click(120, 230)
+        guest.wait_trace(r"selected path=/kernel/ipcbus name= kind=0")
+        guest.click(586, 230)
+        guest.click(500, 372)
+        trace = guest.wait_trace(r"method path=/kernel/ipcbus name=ListPage")
+        screen_width, screen_height = guest.width, guest.height
+        check_dialog(trace, "call", screen_width, screen_height)
+        guest.screenshot("desktop-call")
+        guest.click(290, 226)
+        guest.screenshot("desktop-call-none")
+        guest.click(748, 525)
+        trace = guest.wait_trace(r"call request=\d+ path=/kernel/ipcbus name=ListPage result=0")
+        request = re.search(r"call request=(\d+)", trace)
+        assert request, trace
+        trace = guest.wait_trace(rf"reply request={request[1]} kind=1 status=0")
+        length = re.search(rf"reply request={request[1]} kind=1 status=0 length=(\d+)", trace)
+        assert length and int(length[1]) > 1024, trace
+        view = re.search(rf"call-view request={request[1]} box=(\d+) content=(\d+)", trace)
+        assert view and int(view[2]) > int(view[1]), trace
+        assert f"reply-body request={request[1]}" in trace
+        assert '"entries"' in trace and '"next"' in trace, trace
+        guest.screenshot("desktop-reply")
+        print("PASS: submitted a method call and displayed its full long reply", flush=True)
+        guest.stop_app()
+
+        unique = f"busmgr-e2e-{os.getpid()}-{int(time.time())}"
+        guest.launch("/system/config")
+        guest.wait_painted("desktop-channels")
+        guest.click(120, 230)
+        guest.wait_trace(r"selected path=/system/config name= kind=0")
+        guest.click(744, 230)
+        guest.click(500, 300)
+        guest.wait_trace(r"channel path=/system/config name=Changed listening=1")
+        guest.click(900, 230)
+        guest.command(
+            "busctl call /system/config Set "
+            + shlex.quote(json.dumps({"path": f"/{unique}", "value": unique}))
+        )
+        guest.wait_trace(rf"event .*{re.escape(unique)}")
+        guest.screenshot("desktop-event")
+        print("PASS: subscribed to a channel and logged its unique live payload", flush=True)
+        guest.stop_app()
+        guest.poweroff()
+    finally:
+        if guest:
+            guest.close()
+
+
+def run_mobile(build, output):
+    guest = None
+    try:
+        guest = Desktop(build, output, width=480, height=800)
+        guest.desktop()
+        guest.launch("ipcbus")
+        guest.wait_painted("mobile-tree")
+        trace = guest.wait_trace(r"build path=/kernel/ipcbus mobile=1")
+        screen = re.search(r"screen=\d+,\d+ tree=(\d+),(\d+)", trace)
+        assert screen, trace
+        tree_width = int(screen[1])
+        screen_width, screen_height = guest.width, guest.height
+        assert abs(tree_width - screen_width) <= 2, trace
+        guest.click(150, 185)
+        guest.wait_trace(r"selected path=/kernel/ipcbus name= kind=0")
+        guest.click(175, 183)
+        guest.click(190, 327)
+        trace = guest.wait_trace(r"method path=/kernel/ipcbus name=ListPage")
+        width, height = check_dialog(trace, "call", screen_width, screen_height)
+        assert width >= screen_width * 80 // 100, trace
+        assert height < screen_height, trace
+        guest.screenshot("mobile-dialog")
+        guest.click(74, 250)
+        guest.wait_trace(r"argument type=0")
+        guest.screenshot("mobile-dialog-none")
+        guest.click(411, 537)
+        trace = guest.wait_trace(r"call request=\d+ path=/kernel/ipcbus name=ListPage result=0")
+        request = re.search(r"call request=(\d+)", trace)
+        assert request, trace
+        guest.wait_trace(rf"reply request={request[1]} kind=1 status=0")
+        guest.screenshot("mobile-reply")
+        print("PASS: mobile tree uses the full width and its dialog stays on screen",
+              flush=True)
+        guest.stop_app()
+        guest.poweroff()
+    finally:
+        if guest:
+            guest.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", default=os.environ.get("O", "build-codex"))
+    parser.add_argument("--output")
+    parser.add_argument("--desktop-only", action="store_true")
+    parser.add_argument("--mobile-only", action="store_true")
+    args = parser.parse_args()
+    build = Path(args.build).resolve()
+    output = Path(args.output).resolve() if args.output else Path(
+        tempfile.mkdtemp(prefix="busmgr-desktop-", dir=build))
+    output.mkdir(parents=True, exist_ok=True)
+    try:
+        harness_selftest(output)
+        if not args.mobile_only:
+            desktop = output / "desktop"
+            desktop.mkdir()
+            run_desktop(build, desktop)
+        if not args.desktop_only:
+            mobile = output / "mobile"
+            mobile.mkdir()
+            run_mobile(build, mobile)
+    finally:
+        print(f"artifacts: {output}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
