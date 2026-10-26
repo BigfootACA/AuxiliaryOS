@@ -95,7 +95,7 @@ static int assistive_announce_node(
 	static const char value_prefix[]="\" value \"";
 	char prefix[128];
 	const char*name,*value;
-	const char*focused;
+	const char*focused,*protected;
 	size_t prefix_length,required,position=0;
 	int length;
 	if(assistive_text_slice(
@@ -104,9 +104,11 @@ static int assistive_announce_node(
 		text,text_length,node->value_offset,node->value_length,&value
 	)<0)return -1;
 	focused=(node->state&WINDOW_ACCESSIBILITY_STATE_FOCUSED)?" focused":"";
+	protected=(node->state&WINDOW_ACCESSIBILITY_STATE_PROTECTED)?" protected":"";
 	length=snprintf(
-		prefix,sizeof(prefix),"window %u node %llu %s%s \"",
-		window_id,(unsigned long long)node->id,assistive_role_name(node->role),focused
+		prefix,sizeof(prefix),"window %u node %llu %s%s%s \"",
+		window_id,(unsigned long long)node->id,assistive_role_name(node->role),focused,
+		protected
 	);
 	if(length<0||(size_t)length>=sizeof(prefix)){errno=EOVERFLOW;return -1;}
 	prefix_length=(size_t)length,required=prefix_length;

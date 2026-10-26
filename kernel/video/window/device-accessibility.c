@@ -38,7 +38,7 @@
 _Static_assert(sizeof(struct window_accessibility_node)==128,"window accessibility node layout");
 _Static_assert(sizeof(struct window_event_accessibility)==96,"window accessibility event layout");
 
-#define WINDOW_ACCESSIBILITY_STATE_MASK UINT32_C(0x000001ff)
+#define WINDOW_ACCESSIBILITY_STATE_MASK UINT32_C(0x000003ff)
 #define WINDOW_ACCESSIBILITY_ACTION_MASK \
 	((UINT32_C(1)<<WINDOW_ACCESSIBILITY_ACTION_COUNT)-1U)
 

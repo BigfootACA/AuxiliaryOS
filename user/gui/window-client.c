@@ -1802,7 +1802,7 @@ int gui_window_client_accessibility_set(
 	for(size_t index=0;index<tree->count;index++){
 		const gui_accessibility_node*node=&tree->nodes[index];
 		if(node->id==GUI_ACCESSIBILITY_ID_NONE||node->role>=GUI_ACCESSIBILITY_ROLE_COUNT||
-			node->state&~UINT32_C(0x000001ff)||
+			node->state&~UINT32_C(0x000003ff)||
 			node->actions&~((UINT32_C(1)<<GUI_ACCESSIBILITY_ACTION_COUNT)-1U)||
 			(node->numeric&&(node->value_minimum>node->value_maximum||
 				node->value_now<node->value_minimum||node->value_now>node->value_maximum||

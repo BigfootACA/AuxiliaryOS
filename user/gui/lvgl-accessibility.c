@@ -7,6 +7,7 @@
 #include<string.h>
 #include<time.h>
 #include<misc/lv_area_private.h>
+#include<misc/lv_text_private.h>
 #include<widgets/table/lv_table_private.h>
 
 #define AUX_LV_ACCESSIBILITY_NODE_LIMIT 512U
@@ -315,7 +316,23 @@ static bool aux_lv_accessibility_node(
 	case GUI_ACCESSIBILITY_ROLE_TEXT_FIELD:
 		node->actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
-		node->value=lv_textarea_get_text(object);
+		if(lv_textarea_get_password_mode(object)){
+			const char*masked="";
+			const char*text=lv_textarea_get_text(object);
+			const char*bullet=lv_textarea_get_password_bullet(object);
+			size_t count=text?lv_text_get_encoded_length(text):0U;
+			size_t bullet_length=strlen(bullet);
+			char value[1024];
+			size_t used=0;
+			node->state|=GUI_ACCESSIBILITY_STATE_PROTECTED;
+			while(count--&&bullet_length&&used+bullet_length<sizeof(value)){
+				memcpy(value+used,bullet,bullet_length);
+				used+=bullet_length;
+			}
+			if(used)masked=aux_lv_accessibility_keep(accessibility,value,used);
+			node->value=masked;
+		}
+		else node->value=lv_textarea_get_text(object);
 		if(!lv_textarea_get_one_line(object))node->state|=GUI_ACCESSIBILITY_STATE_MULTILINE;
 		name=lv_textarea_get_placeholder_text(object);
 		break;
