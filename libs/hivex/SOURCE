@@ -1,0 +1,51 @@
+hivex 1.3.24
+
+Upstream: https://github.com/libguestfs/hivex
+Tag: v1.3.24
+Tag object: 42b85349d73c482748290376ff178d58e316b41a
+Commit: 7996d79cf910758fcb29554e83f44c94560f170d
+Archive: https://codeload.github.com/libguestfs/hivex/tar.gz/refs/tags/v1.3.24
+Archive SHA-256: ad919b43b3b6da483bff475ec101581e97ebd2fd3309e2a0745d28bb6d3345d1
+
+Imported paths: LICENSE, README.md, lib, include/hivex.h, and the gnulib
+module sources full-read, full-write, safe-read, safe-write and c-ctype.
+include/hivex.h is the generated public header from the v1.3.24 generator;
+its UEFI-only declarations remain behind ENABLE_UEFI. The build profile is
+config.h. compat/iconv.h and compat/iconv.c provide only the Latin-1 and
+UTF-16LE conversions used by hivex because the AuxiliaryOS libc has no iconv.
+No language bindings or upstream tools are built.
+
+Local hardening patches:
+
+- handle.c and hivex-internal.h record whether addr came from malloc or mmap,
+  so closing a hive that was forced read-only never calls munmap on the heap.
+  A header with mismatched sequence numbers or unsupported type/format is
+  marked dirty_header and opened read-only, as is a hive whose final hbin
+  extent does not match the file size.
+- node.c and value.c validate nk and vk records against their minimum record
+  lengths and bound key-name lengths before reading fields. value.c also keeps
+  the declared output length when len_rtn is NULL, checks the value data block
+  is at least four bytes, checks db block-list and subblock lengths before
+  using them, and allocates one byte for empty values because the AuxiliaryOS
+  libc returns NULL from malloc(0).
+- write.c refuses mutations on hives needing recovery, rejects non-ASCII child
+  names, validates parent and sibling sk records before changing refcounts,
+  preflights the complete subtree, value data, db block lists and fragments
+  before deleting, counts sk references against their refcounts, rejects
+  classnames that alias sk records, releases every fragment exactly once,
+  supports lf, lh and li parent links, and rejects new or replacement values
+  that would need a big-data rewrite instead of writing them as a flat cell.
+  hivex_node_delete_value deletes one vk and its data tree without rewriting
+  the key's other values, including large db values.
+- hivex-internal.h and write.c require a block to be at least six bytes long
+  before matching its two-byte id, and make block_len const-correct.
+
+Local empty-value patch: hivex_node_set_value allocates one byte for an empty
+value. The same applies to hivex_value_value when reading one. The AuxiliaryOS
+libc returns NULL from malloc(0), which made REG_NONE fail.
+
+Local iconv adapter patch: lib/handle.c, lib/hivex-internal.h and lib/utf16.c
+use iconv_t rather than iconv_t * for conversion descriptors. The local adapter
+defines iconv_t as an opaque pointer handle; the upstream declarations add an
+extra pointer level. The patch aligns fields and return types with iconv_open.
+Other imported source changes are listed above.
