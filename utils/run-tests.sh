@@ -460,12 +460,16 @@ fi
 
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
 run_case "script" 2 yes "loglevel=6 driver_selftest=execmem rdinit=/bin/script-selftest poweroff_after_test"
+run_case "dlopen" 2 yes "loglevel=6 rdinit=/bin/dlopen-selftest poweroff_after_test"
 expect_in "script" "$LOGDIR/script.log" \
 	'script selftest: [0-9]+ passed, 0 failed' \
 	"all script engines use the common system API backend"
 expect_in "confd" "$LOGDIR/confd.log" \
 	'confd selftest: [0-9]+ passed, 0 failed' \
 	'configuration types, permissions, watches and recovery pass'
+expect_in "dlopen" "$LOGDIR/dlopen.log" \
+	'dlopen selftest: [1-9][0-9]* passed, 0 failed' \
+	"runtime dynamic loading, TLS rejection and thread safety pass"
 
 run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_after_test" gpu
 expect_in "settings" "$LOGDIR/settings.log" \

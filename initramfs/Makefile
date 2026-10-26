@@ -15,6 +15,7 @@ initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
 test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest script-selftest script-check portal-selftest \
 	portal-overlay-test ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test gfx2d-scene gui-gfx2d-bench \
+	dlopen-selftest \
 	gui-simd-selftest wifi-test crypto-test compress-test lvgl-benchmark settings-selftest \
 	btmgrd-selftest btmgrd-secret-selftest regedit-selftest \
 	bcdedit-selftest hive-parsing \
@@ -46,6 +47,15 @@ include $(TOPDIR)/libs/tinycc/sdk.mk
 initramfs-deps += $(script-sdk-headers) $(O)/libs/tinycc/libtcc1.a $(TOPDIR)/libs/tinycc/sdk.mk \
 	$(TOPDIR)/libs/tinycc/upstream/COPYING
 endif
+dlopen-plugins := libdlopen-plugin.so libdlopen-user.so libdlopen-tls.so
+dlopen-plugins += libdlopen-bad.so
+dlopen-support-plugins := libdlopen-dep.so libdlopen-scope-leaf.so
+dlopen-support-plugins += libdlopen-scope-mid.so libdlopen-scope-root.so
+dlopen-support-plugins += libdlopen-order-first.so libdlopen-order-second.so
+dlopen-support-plugins += libdlopen-order-root.so libdlopen-shared-dep.so
+dlopen-support-plugins += libdlopen-shared-a.so libdlopen-shared-b.so
+test-initramfs-deps += $(addprefix $(O)/user/,$(dlopen-plugins)) \
+	$(addprefix $(O)/user/,$(dlopen-support-plugins))
 
 $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $(@D)
@@ -74,11 +84,17 @@ endif
 $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@echo "  CPIO    $$(realpath --relative-to=$(O) $@)"
 	@rm -rf $(TEST_INITRAMFS_DIR)
-	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/bin $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units
+	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/bin $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units \
+		$(TEST_INITRAMFS_DIR)/usr/lib/dlopen $(TEST_INITRAMFS_DIR)/.local/lib
 	@cp -r $(INITRAMFS_DIR)/. $(TEST_INITRAMFS_DIR)/
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(test-units) $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units/
+	@cp $(O)/user/libdlopen-plugin.so $(O)/user/libdlopen-tls.so $(TEST_INITRAMFS_DIR)/usr/lib/
+	@cp $(O)/user/libdlopen-bad.so $(TEST_INITRAMFS_DIR)/usr/lib/
+	@cp $(addprefix $(O)/user/,$(dlopen-support-plugins)) \
+		$(TEST_INITRAMFS_DIR)/usr/lib/dlopen/
+	@cp $(O)/user/libdlopen-user.so $(TEST_INITRAMFS_DIR)/.local/lib/
 	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/share/script-tests
 	@cp $(script-test-sources) $(TEST_INITRAMFS_DIR)/usr/share/script-tests/
 	@cp $(filter %.xml,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
