@@ -7,3 +7,6 @@
 [submodule "libs/monocypher/upstream"]
 	path = libs/monocypher/upstream
 	url = https://github.com/LoupVaillant/Monocypher
+[submodule "libs/webp/upstream"]
+	path = libs/webp/upstream
+	url = https://chromium.googlesource.com/webm/libwebp
