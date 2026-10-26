@@ -279,6 +279,7 @@ static int dsi_wait_command(qcom_dsi*d,bool*polled){
 		spinlock_unlock_irqrestore(&d->irq_lock,flags);
 		if(r!=ETIMEDOUT||timer_read_milliseconds()>=deadline)break;
 		usleep(DSI_TRANSFER_POLL_DELAY_US);
+		task_yield_if_safe();
 	}
 	if(r==ETIMEDOUT&&dsi_command_status(d,&observed_result)){
 		observed=true;

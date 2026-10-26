@@ -3,6 +3,7 @@
 #define TAG "qcom-dp"
 #include "qcom-dp.h"
 #include <platform.h>
+#include <kernel/task/task.h>
 
 static bool mst_edid_valid(const uint8_t data[128])
 {
@@ -220,6 +221,7 @@ static int mst_source_act(qcom_dp *dp)
 		if (!qcom_dp_link_read(dp, REG_DP_MST_ACT))
 			return 0;
 		usleep(1000);
+		task_yield_if_safe();
 	}
 	return ETIMEDOUT;
 }
@@ -261,6 +263,7 @@ static int mst_push_vcpf(qcom_dp *dp, const struct qcom_dp_stream_layout *layout
 			return 0;
 		}
 		usleep(1000);
+		task_yield_if_safe();
 	}
 	return ETIMEDOUT;
 }
