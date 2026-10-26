@@ -35,7 +35,8 @@
 #define DEVICES_BUS_PATH "/kernel/devices"
 
 typedef struct devfs_entry{
-	char name[FILE_NAME_MAX];
+	char name[FILE_PATH_MAX];
+	char target[FILE_PATH_MAX];
 	file_type type;
 	dev_t rdev;
 	mode_t mode;
@@ -163,7 +164,7 @@ size_t devfs_uevent_trigger(void){
 
 static bool valid_device_path(const char*name){
 	const char*at=name,*start=name;
-	if(!name||!name[0]||name[0]=='/'||strlen(name)>=FILE_NAME_MAX)return false;
+	if(!name||!name[0]||name[0]=='/'||strlen(name)>=FILE_PATH_MAX)return false;
 	for(;;at++)if(*at=='/'||!*at){
 		size_t len=(size_t)(at-start);
 		if(!len||(len==1&&start[0]=='.')||(len==2&&start[0]=='.'&&start[1]=='.'))return false;
@@ -173,7 +174,7 @@ static bool valid_device_path(const char*name){
 }
 
 static int device_parent(const char*name,file**out,const char**leaf){
-	char path[FILE_NAME_MAX],*at,*next;
+	char path[FILE_PATH_MAX],*at,*next;
 	file*parent,*child=NULL;
 	int r;
 	if(unlikely(!dev_root||!out||!leaf||!valid_device_path(name)))RET(EINVAL);
@@ -206,7 +207,10 @@ static int populate_one(devfs_entry*e){
 	int r;
 	if(unlikely(!e||!dev_root))RET(EINVAL);
 	if(unlikely((r=device_parent(e->name,&parent,&leaf))!=0))return r;
-	r=file_mknod(parent,NULL,leaf,e->type,e->mode,e->rdev);
+	if(e->type==FILE_SYMLINK)
+		r=file_symlink(parent,NULL,leaf,e->target);
+	else if(e->type==FILE_FOLDER)r=file_mkdir(parent,NULL,leaf,e->mode);
+	else r=file_mknod(parent,NULL,leaf,e->type,e->mode,e->rdev);
 	file_unref(parent);
 	return r==EEXIST?0:r;
 }
@@ -291,6 +295,142 @@ fail:
 	spinlock_lock(&devices_lock);
 	if(lookup_name_locked(name)==e)
 		e->unregistering=false,e->remove_active=false;
+	spinlock_unlock(&devices_lock);
+	return r;
+}
+
+int devfs_symlink(const char*name,const char*target){
+	devfs_entry*e;
+	int r=0;
+	if(unlikely(!valid_device_path(name)||!target||!target[0]||
+		strlen(target)>=FILE_PATH_MAX))RET(EINVAL);
+	if(unlikely(!(e=zalloc(sizeof(devfs_entry)))))RET(ENOMEM);
+	strlcpy(e->name,name,sizeof(e->name));
+	strlcpy(e->target,target,sizeof(e->target));
+	e->type=FILE_SYMLINK,e->mode=S_IRWXU|S_IRWXG|S_IRWXO;
+	spinlock_lock(&devices_lock);
+	if(lookup_name_locked(name))r=EEXIST;
+	else if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
+	spinlock_unlock(&devices_lock);
+	if(unlikely(r!=0))goto fail;
+	if(dev_root&&unlikely((r=populate_one(e))!=0)){
+		log_warn("create /dev/%s failed: %s",name,strerror(r));
+		spinlock_lock(&devices_lock);
+		list_obj_del_data(&devices,e,NULL);
+		spinlock_unlock(&devices_lock);
+		goto fail;
+	}
+	return 0;
+fail:
+	free(e);
+	RET(r);
+}
+
+int devfs_mkdir(const char*name){
+	devfs_entry*e;
+	int r=0;
+	if(unlikely(!valid_device_path(name)))RET(EINVAL);
+	spinlock_lock(&devices_lock);
+	e=lookup_name_locked(name);
+	if(e){
+		r=e->type==FILE_FOLDER?0:EEXIST;
+		spinlock_unlock(&devices_lock);
+		return r;
+	}
+	if(unlikely(!(e=zalloc(sizeof(devfs_entry))))){
+		spinlock_unlock(&devices_lock);
+		RET(ENOMEM);
+	}
+	strlcpy(e->name,name,sizeof(e->name));
+	e->type=FILE_FOLDER,e->mode=S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH;
+	if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
+	spinlock_unlock(&devices_lock);
+	if(r){
+		free(e);
+		RET(r);
+	}
+	if(dev_root&&unlikely((r=populate_one(e))!=0)){
+		log_warn("create /dev/%s failed: %s",name,strerror(r));
+		spinlock_lock(&devices_lock);
+		list_obj_del_data(&devices,e,NULL);
+		spinlock_unlock(&devices_lock);
+		free(e);
+	}
+	return r;
+}
+
+static int open_link(const char*name,file**out){
+	int r;
+	if(unlikely(!dev_root||!name||!out))RET(EINVAL);
+	*out=NULL;
+	r=file_open(dev_root,out,name,FILE_READ|FILE_PATH|FILE_NOFOLLOW);
+	if(unlikely(r!=0))return r;
+	if(unlikely((*out)->type!=FILE_SYMLINK)){
+		file_unref(*out);
+		*out=NULL;
+		RET(EINVAL);
+	}
+	return 0;
+}
+
+int devfs_readlink(const char*name,char*target,size_t size,size_t*used){
+	file*node=NULL;
+	int r;
+	if(used)*used=0;
+	if(unlikely(!target||!size))RET(EINVAL);
+	if(unlikely((r=open_link(name,&node))!=0))return r;
+	r=file_readlink(node,target,size,used);
+	file_unref(node);
+	return r;
+}
+
+int devfs_unlink(const char*name,const char*target){
+	devfs_entry*e;
+	file*node=NULL;
+	char current[FILE_PATH_MAX];
+	size_t used=0;
+	int r;
+	if(unlikely(!valid_device_path(name)||!target))RET(EINVAL);
+	spinlock_lock(&devices_lock);
+	e=lookup_name_locked(name);
+	if(!e||e->type!=FILE_SYMLINK||strcmp(e->target,target)){
+		spinlock_unlock(&devices_lock);
+		RET(ENODEV);
+	}
+	if(e->remove_active){
+		spinlock_unlock(&devices_lock);
+		RET(EBUSY);
+	}
+	e->unregistering=e->remove_active=true;
+	spinlock_unlock(&devices_lock);
+	if(dev_root){
+		if((r=open_link(name,&node))!=0)goto fail;
+		if(unlikely((r=file_readlink(node,current,sizeof(current),&used))!=0))goto fail;
+		if(unlikely(used>=sizeof(current)))r=ENAMETOOLONG;
+		else{
+			current[used]=0;
+			if(strcmp(current,target))r=ENODEV;
+		}
+		if(r)goto fail;
+		r=file_remove(node);
+		file_unref(node),node=NULL;
+		if(unlikely(r!=0))goto fail;
+	}
+	spinlock_lock(&devices_lock);
+	if(lookup_name_locked(name)!=e){
+		e->remove_active=false;
+		spinlock_unlock(&devices_lock);
+		RET(ENODEV);
+	}
+	list_obj_del_data(&devices,e,NULL);
+	spinlock_unlock(&devices_lock);
+	free(e);
+	return 0;
+fail:
+	if(node)file_unref(node);
+	spinlock_lock(&devices_lock);
+	if(lookup_name_locked(name)==e)
+		e->unregistering=e->remove_active=false;
 	spinlock_unlock(&devices_lock);
 	return r;
 }
