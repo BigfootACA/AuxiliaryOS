@@ -421,6 +421,14 @@ expect_in "adb-reboot" "$LOGDIR/adb-reboot.log" \
 	'ADB reboot self test done: 2 passed, 0 failed' \
 	"a reboot request is not lost with its ADB session"
 
+run_case "fuse" 2 yes "loglevel=6 poweroff_after_test driver_selftest=fuse ktest_only=fuse"
+expect_in "fuse" "$LOGDIR/fuse.log" \
+	'fuse self test done: [0-9]+ passed, 0 failed' \
+	"FUSE protocol validation and kernel abort tests pass"
+expect_in "fuse" "$LOGDIR/fuse.log" \
+	'ktest: [0-9]+ passed, 0 failed' \
+	"FUSE daemon mounts, POSIX operations, busy unmount and pending I/O abort work"
+
 run_case "kconf" 1 yes "loglevel=6 driver_selftest=kconf kernel_only_test"
 expect_in "kconf" "$LOGDIR/kconf.log" \
 	'kconf self test done: [0-9]+ passed, 0 failed' \

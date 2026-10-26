@@ -3,6 +3,9 @@ target-user-ktest += $(O)/user/ktest/ipcbus.c.o
 target-user-ktest += $(O)/user/ktest/threads.c.o
 target-user-ktest += $(O)/user/ktest/creds.c.o
 target-user-ktest += $(O)/user/ktest/fsperm.c.o
+target-user-ktest += $(O)/user/ktest/fuse.c.o
+target-user-ktest += $(O)/user/ktest/fuse-regress.c.o
+target-user-ktest += $(O)/user/ktest/fuse-review.c.o
 target-user-ktest += $(O)/user/ktest/procctl.c.o
 target-user-ktest += $(O)/user/ktest/cgroup.c.o
 target-user-ktest += $(O)/user/ktest/esysmgr.c.o
@@ -13,5 +16,5 @@ target-user-ktest += $(O)/user/ktest/shcmdsubst.c.o
 ifeq ($(ARCH),arm64)
 target-user-ktest += $(O)/user/ktest/tls-schedule.c.o
 endif
-$(O)/user/ktest.elf: $(target-user-ktest)
+$(O)/user/ktest.elf: $(target-user-ktest) $(O)/user/libfuse/hello.c.o $(O)/user/libfuse3.so
 target-user += $(O)/user/ktest.stripped.elf

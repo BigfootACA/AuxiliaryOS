@@ -10473,12 +10473,14 @@ int main(int argc,char**argv){
 		printf("ktest external network: %d passed, %d failed\n",passed,failed);
 		return failed==0?0:1;
 	}
+	extern void test_fuse(void);
 	// --only GROUP[,GROUP]...: those groups alone, for a quicker look at one area
 	if(argc==3&&!strcmp(argv[1],"--only")){
 		static const struct{
 			const char*name;
 			void(*run)(void);
 		}groups[]={
+			{"fuse",test_fuse},
 			{"procctl",test_procctl},{"console",test_console},{"links",test_links},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},

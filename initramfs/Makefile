@@ -15,7 +15,7 @@ test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selft
 	gui-simd-selftest wifi-test crypto-test lvgl-benchmark settings-selftest \
 	btmgrd-selftest btmgrd-secret-selftest regedit-selftest \
 	bcdedit-selftest hive-parsing \
-	registry-editor-selftest boot-config-selftest
+	registry-editor-selftest boot-config-selftest fuse-api-test
 ifeq ($(ARCH),arm64)
 test-programs += kexec-test kvm-test kvm-linux-test sve-selftest
 endif
