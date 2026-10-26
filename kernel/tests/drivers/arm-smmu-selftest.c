@@ -596,6 +596,78 @@ out:
 	return error;
 }
 
+typedef struct smmu_fault_fixture{
+	arm_smmu_hw hw;
+	device dev;
+	uint64_t registers[3*PAGE_SIZE/sizeof(uint64_t)];
+	work_struct blocker;
+	completion entered,release;
+}smmu_fault_fixture;
+
+static void smmu_fault_blocker(work_struct*work){
+	smmu_fault_fixture*f=container_of_work(work,smmu_fault_fixture,blocker);
+	complete(&f->entered);
+	(void)wait_for_completion_timeout(&f->release,2000);
+}
+
+static int smmu_fault_selftest(void){
+	smmu_fault_fixture*f=zalloc(sizeof(*f));
+	const arm_smmu_profile profile={.version=ARM_SMMU_V2};
+	unsigned passed=0,failed=0;
+	#define fault_check(c) do{if(c)passed++;else{failed++;log_error("FAIL: fault worker: %s",#c);}}while(0)
+	if(!f)return ENOMEM;
+	workqueue*queue=alloc_ordered_workqueue("smmu-fault-test",WQ_HIGHPRI);
+	if(!queue){free(f);return ENOMEM;}
+	f->hw=(arm_smmu_hw){.dev=&f->dev,.profile=&profile,.base=(void*)f->registers,
+		.size=sizeof(f->registers),.num_context_banks=1,.pgshift=12,.numpage=2};
+	strlcpy(f->dev.id,"smmu-fault-test",sizeof(f->dev.id));
+	f->hw.context_active[0]=true;
+	smmu_fault_init(&f->hw);
+	f->hw.fault_queue=queue;
+	INIT_WORK(&f->blocker,smmu_fault_blocker);
+	completion_init(&f->entered,"smmu-fault-enter");
+	completion_init(&f->release,"smmu-fault-release");
+	fault_check(queue_work(queue,&f->blocker));
+	fault_check(!wait_for_completion_timeout(&f->entered,2000));
+	uint32_t cb=smmu_context_base(&f->hw,0);
+	smmu_write(&f->hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE);
+	smmu_write(&f->hw,cb+SMMU_CB_FSR,SMMU_FSR_SS|SMMU_FSR_TF);
+	mmio_write64(f->hw.base+cb+SMMU_CB_FAR,UINT64_C(0x12345000));
+	for(unsigned i=0;i<32;i++){
+		uintn_t flags=irq_save();
+		bool handled=smmu_fault_irq(0,&f->hw);
+		irq_restore(flags);
+		fault_check(handled);
+	}
+	fault_check(f->hw.fault_count==8&&f->hw.fault_dropped==24);
+	fault_check(f->hw.faults[0].far==UINT64_C(0x12345000));
+	fault_check(!(smmu_read(&f->hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFIE));
+	fault_check(smmu_read(&f->hw,cb+SMMU_CB_RESUME)==SMMU_RESUME_TERMINATE);
+	complete(&f->release);
+	flush_workqueue(queue);
+	fault_check(!f->hw.fault_count&&!f->hw.fault_dropped);
+	fault_check(smmu_read(&f->hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFIE);
+	completion_reinit(&f->entered);
+	completion_reinit(&f->release);
+	fault_check(queue_work(queue,&f->blocker));
+	fault_check(!wait_for_completion_timeout(&f->entered,2000));
+	smmu_write(&f->hw,SMMU_GR0_SCR0,SMMU_SCR0_GFIE);
+	smmu_write(&f->hw,SMMU_GR0_GFSR,1);
+	fault_check(smmu_fault_irq(0,&f->hw));
+	fault_check(!(smmu_read(&f->hw,SMMU_GR0_SCR0)&SMMU_SCR0_GFIE));
+	smmu_fault_stop(&f->hw);
+	fault_check(!work_pending(&f->hw.fault_work));
+	f->hw.base=NULL;
+	fault_check(!smmu_fault_irq(0,&f->hw));
+	complete(&f->release);
+	flush_workqueue(queue);
+	destroy_workqueue(queue);
+	free(f);
+	log_info("ARM SMMU fault worker self test: %u passed, %u failed",passed,failed);
+	#undef fault_check
+	return failed?EIO:0;
+}
+
 static int arm_smmu_selftest(void){
 	unsigned passed=0,failed=0;
 	const arm_smmu_profile qcom = {.qcom = true};
@@ -711,6 +783,7 @@ static int arm_smmu_selftest(void){
 	check(arm_smmu_pgtable_selftest()==0,"stage-1 DMA permissions and nonidentity RAM translations");
 	check(arm_smmu_block_selftest()==0,"large leaves, rollback and page-table reuse");
 	check(arm_smmu_iova_selftest()==0,"free IOVA search skips scattered and long mapped runs");
+	check(smmu_fault_selftest()==0,"bounded fault storm reporting and queued teardown");
 	log_info("=== ARM SMMU self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;

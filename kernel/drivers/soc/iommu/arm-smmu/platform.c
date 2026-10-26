@@ -3,12 +3,10 @@
 #include<kernel/firmware/acpi-dt.h>
 #else
 #include"arm-smmu.h"
-#include<stdio.h>
 #include <kernel/core/boot-trace.h>
 #include"../qcom-tbu.h"
 #include<kernel/soc/dma.h>
 #include<kernel/time/timer.h>
-#include<kernel/tty/serial.h>
 
 static const arm_smmu_profile profile_v1 = {
 	.version = ARM_SMMU_V1, .s2cr_shcfg = true,
@@ -434,74 +432,8 @@ const iommu_ops smmu_ops={
 	.report_faults=smmu_report_faults,
 };
 
-static bool smmu_fault_irq(unsigned irq,void*arg){
-	arm_smmu_hw*hw=arg;
-	uint32_t fsr,gfsr,cb,sid,synr;
-	uint32_t global_syn[3]={0};
-	uint64_t far;
-	struct{
-		unsigned context;
-		int result;
-		uint32_t fsr,sid,synr;
-		uint64_t far;
-	}faults[8];
-	unsigned recorded=0,dropped=0;
-	char line[256];
-	bool handled=false;
-	(void)irq;
-	if(!hw)return false;
-	gfsr=smmu_read(hw,SMMU_GR0_GFSR);
-	if(gfsr){
-		global_syn[0]=smmu_read(hw,SMMU_GR0_GFSYNR0);
-		global_syn[1]=smmu_read(hw,SMMU_GR0_GFSYNR1);
-		global_syn[2]=smmu_read(hw,SMMU_GR0_GFSYNR2);
-		smmu_write(hw,SMMU_GR0_GFSR,gfsr);
-		mem_barrier();
-		handled=true;
-	}
-	for(unsigned context=0;context<hw->num_context_banks;context++){
-		if(!hw->context_active[context])continue;
-		mem_barrier();
-		cb=smmu_context_base(hw,context);
-		fsr=smmu_fault_status(smmu_read(hw,cb+SMMU_CB_FSR));
-		if(!fsr)continue;
-		far=mmio_read64(hw->base+cb+SMMU_CB_FAR);
-		synr=smmu_read(hw,cb+SMMU_CB_FSYNR0);
-		sid=UINT32_MAX;
-		if(hw->profile->qcom){
-			uint32_t reg=BIT(hw->pgshift)+SMMU_GR1_CBFRSYNRA(context);
-			if(!smmu_check(hw,reg,sizeof(uint32_t)))sid=smmu_read(hw,reg)&UINT16_MAX;
-		}
-		/* The DMA API has no fault repair callback; report it as unhandled. */
-		int result=smmu_complete_fault(hw,context,fsr,ENOSYS);
-		if(recorded<ARRAY_SIZE(faults)){
-			faults[recorded].result=result;
-			faults[recorded].context=context;
-			faults[recorded].fsr=fsr;
-			faults[recorded].sid=sid;
-			faults[recorded].synr=synr;
-			faults[recorded++].far=far;
-		}else dropped++;
-		handled=true;
-	}
-	if(gfsr){
-		snprintf(line,sizeof(line),"ERROR: %s: global fault %#x syndrome %#x/%#x/%#x\n",
-			hw->dev->id,gfsr,global_syn[0],global_syn[1],global_syn[2]);
-		(void)ramoops_write_atomic(line,strlen(line));
-	}
-	for(unsigned i=0;i<recorded;i++){
-		snprintf(line,sizeof(line),"ERROR: %s: context %u SID %#x fault %#x syndrome %#x address %#llx terminated error %d\n",
-			hw->dev->id,faults[i].context,faults[i].sid,faults[i].fsr,faults[i].synr,(unsigned long long)faults[i].far,faults[i].result);
-		(void)ramoops_write_atomic(line,strlen(line));
-	}
-	if(dropped){
-		snprintf(line,sizeof(line),"ERROR: %s: %u additional context faults terminated\n",hw->dev->id,dropped);
-		(void)ramoops_write_atomic(line,strlen(line));
-	}
-	return handled;
-}
-
 static void smmu_release_irqs(arm_smmu_hw*hw){
+	smmu_fault_stop(hw);
 	while(hw->irq_count){
 		unsigned irq=hw->irqs[--hw->irq_count];
 		irq_disable(irq);
@@ -513,6 +445,7 @@ static int smmu_setup_irqs(arm_smmu_hw*hw){
 	irq_type types[SMMU_MAX_IRQS];
 	unsigned count;
 	int r;
+	if(!hw->fault_queue)return EPROBE_DEFER;
 	if((r=of_irq_get_array(&hw->dev->of,hw->irqs,types,SMMU_MAX_IRQS,&count))!=0)return r;
 	for(unsigned index=0;index<count;index++){
 		if((r=irq_register(hw->irqs[index],smmu_fault_irq,hw,"arm-smmu"))!=0)return r;
@@ -745,6 +678,7 @@ static int arm_smmu_probe(device*dev){
 	memzero(hw,sizeof(*hw));
 	hw->profile=dev->of.match->data;
 	hw->dev=dev;
+	smmu_fault_init(hw);
 	hw->base=(uint8_t*)(uintptr_t)dev->res->base;
 	hw->size=(size_t)dev->res->length;
 	tree=device_get_fdt(dev);

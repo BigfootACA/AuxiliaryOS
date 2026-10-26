@@ -22,6 +22,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
@@ -203,6 +204,12 @@ typedef struct arm_smmu_actlr_def{
 }arm_smmu_actlr_def;
 
 typedef struct arm_smmu_hw arm_smmu_hw;
+typedef struct arm_smmu_fault{
+	unsigned context;
+	uint32_t fsr,sid,synr;
+	uint64_t far;
+}arm_smmu_fault;
+
 typedef struct arm_smmu_domain{
 	iommu_domain core;
 	arm_smmu_hw*hw;
@@ -271,7 +278,19 @@ struct arm_smmu_hw{
 	arm_smmu_domain*shared_domain;
 	mutex lock;
 	bool configured;
+	spinlock fault_lock;
+	work_struct fault_work;
+	workqueue*fault_queue;
+	arm_smmu_fault faults[8];
+	unsigned fault_count,fault_dropped;
+	uint32_t global_fault,global_syn[3];
+	bool fault_masked[SMMU_MAX_CONTEXTS];
+	bool global_fault_masked,fault_stopping;
 };
+
+extern void smmu_fault_init(arm_smmu_hw*hw);
+extern void smmu_fault_stop(arm_smmu_hw*hw);
+extern bool smmu_fault_irq(unsigned irq,void*arg);
 
 extern unsigned smmu_size_bits(unsigned value);
 extern unsigned smmu_limit_iova_bits(unsigned bits,bool three_level);
