@@ -3,10 +3,12 @@
 #include<kernel/firmware/acpi-dt.h>
 #else
 #include"arm-smmu.h"
+#include<stdio.h>
 #include <kernel/core/boot-trace.h>
 #include"../qcom-tbu.h"
 #include<kernel/soc/dma.h>
 #include<kernel/time/timer.h>
+#include<kernel/tty/serial.h>
 
 static const arm_smmu_profile profile_v1 = {
 	.version = ARM_SMMU_V1, .s2cr_shcfg = true,
@@ -46,11 +48,7 @@ static const arm_smmu_profile profile_qsmmuv500 = {
 };
 
 static bool smmu_consumer_handoff_bypass(device*consumer){
-	fdt tree;
-	if(!consumer)return false;
-	if(of_is_compatible(&consumer->of,"qcom,sde-kms"))return true;
-	tree=of_node_get_fdt(&consumer->of);
-	return tree&&fdt_getprop(tree,consumer->of.node,"qcom,smmu-s1-bypass",NULL)!=NULL;
+	return smmu_consumer_dma_direct(consumer);
 }
 
 static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*specs,unsigned count){
@@ -119,10 +117,13 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 	for(;processed<count;processed++)
 		if((r=smmu_get_stream(domain,&specs[processed],&attachment->slots[processed]))!=0)goto out;
 	if((r=smmu_global_flush(hw))!=0)goto out;
-	for(unsigned index=0;index<count;index++)dev_verbose(
-		consumer,"ARM SMMU stream %#x slot %u context %u mode %s",
-		specs[index].args[0],attachment->slots[index],domain->context_bank,domain->core.dma_direct?"stage-1-bypass":"translated"
-	);
+	for(unsigned index=0;index<count;index++){
+		uint32_t cb=smmu_context_base(hw,domain->context_bank),slot=attachment->slots[index];
+		dev_info(consumer,"SMMU SID %#x slot %u SMR %#x S2CR %#x CB %u SCTLR %#x SCR0 %#x root %#"FMT_H64" mode %s",
+			specs[index].args[0],slot,hw->stream_match?smmu_read(hw,SMMU_GR0_SMR(slot)):0,
+			smmu_read(hw,SMMU_GR0_S2CR(slot)),domain->context_bank,smmu_read(hw,cb+SMMU_CB_SCTLR),
+			smmu_read(hw,SMMU_GR0_SCR0),domain->table.root->dma,domain->core.dma_direct?"stage-1-bypass":"translated");
+	}
 	{
 		uintptr_t trace_base;
 		size_t trace_size;
@@ -435,17 +436,27 @@ const iommu_ops smmu_ops={
 
 static bool smmu_fault_irq(unsigned irq,void*arg){
 	arm_smmu_hw*hw=arg;
-	arm_smmu_domain*domain;
 	uint32_t fsr,gfsr,cb,sid,synr;
-	uint64_t far,phys;
+	uint32_t global_syn[3]={0};
+	uint64_t far;
+	struct{
+		unsigned context;
+		int result;
+		uint32_t fsr,sid,synr;
+		uint64_t far;
+	}faults[8];
+	unsigned recorded=0,dropped=0;
+	char line[256];
 	bool handled=false;
-	int atos;
 	(void)irq;
 	if(!hw)return false;
 	gfsr=smmu_read(hw,SMMU_GR0_GFSR);
 	if(gfsr){
-		dev_error(hw->dev,"global fault status %#x",gfsr);
+		global_syn[0]=smmu_read(hw,SMMU_GR0_GFSYNR0);
+		global_syn[1]=smmu_read(hw,SMMU_GR0_GFSYNR1);
+		global_syn[2]=smmu_read(hw,SMMU_GR0_GFSYNR2);
 		smmu_write(hw,SMMU_GR0_GFSR,gfsr);
+		mem_barrier();
 		handled=true;
 	}
 	for(unsigned context=0;context<hw->num_context_banks;context++){
@@ -455,29 +466,37 @@ static bool smmu_fault_irq(unsigned irq,void*arg){
 		fsr=smmu_fault_status(smmu_read(hw,cb+SMMU_CB_FSR));
 		if(!fsr)continue;
 		far=mmio_read64(hw->base+cb+SMMU_CB_FAR);
-		dev_error(hw->dev,"context %u fault status %#x address %#llx",context,fsr,(unsigned long long)far);
-		handled=true;
-			if(hw->profile->qcom){
-			synr=BIT(hw->pgshift)+SMMU_GR1_CBFRSYNRA(context);
-			if(smmu_check(hw,synr,sizeof(uint32_t))!=0)goto clear;
-			sid=smmu_read(hw,synr)&UINT16_MAX;
-			dev_error(hw->dev, "context %u fault SID %#x", context, sid);
-			if(hw->context_direct[context])
-				dev_error(hw->dev,"stage-1 bypass context %u SID %#x faulted at physical address %#llx",context,sid,(unsigned long long)far);
-			else{
-				domain=hw->shared_domain;
-				if(!domain||!domain->attach_refs||domain->context_bank!=context)goto clear;
-				if(!hw->disable_atos){
-					atos=qcom_tbu_iova_to_phys(domain,sid,far,&phys);
-					if(!atos)dev_error(hw->dev,"context SID %#x ATOS physical address %#llx",sid,(unsigned long long)phys);
-					else if(atos!=ENODEV)dev_warn(hw->dev,"context SID %#x ATOS failed: %s",sid,strerror(atos));
-				}
-			}
+		synr=smmu_read(hw,cb+SMMU_CB_FSYNR0);
+		sid=UINT32_MAX;
+		if(hw->profile->qcom){
+			uint32_t reg=BIT(hw->pgshift)+SMMU_GR1_CBFRSYNRA(context);
+			if(!smmu_check(hw,reg,sizeof(uint32_t)))sid=smmu_read(hw,reg)&UINT16_MAX;
 		}
-clear:
-		smmu_write(hw,cb+SMMU_CB_FSR,fsr);
-		mem_barrier();
-		if(fsr&SMMU_FSR_SS)smmu_write(hw,cb+SMMU_CB_RESUME,1);
+		/* The DMA API has no fault repair callback; report it as unhandled. */
+		int result=smmu_complete_fault(hw,context,fsr,ENOSYS);
+		if(recorded<ARRAY_SIZE(faults)){
+			faults[recorded].result=result;
+			faults[recorded].context=context;
+			faults[recorded].fsr=fsr;
+			faults[recorded].sid=sid;
+			faults[recorded].synr=synr;
+			faults[recorded++].far=far;
+		}else dropped++;
+		handled=true;
+	}
+	if(gfsr){
+		snprintf(line,sizeof(line),"ERROR: %s: global fault %#x syndrome %#x/%#x/%#x\n",
+			hw->dev->id,gfsr,global_syn[0],global_syn[1],global_syn[2]);
+		(void)ramoops_write_atomic(line,strlen(line));
+	}
+	for(unsigned i=0;i<recorded;i++){
+		snprintf(line,sizeof(line),"ERROR: %s: context %u SID %#x fault %#x syndrome %#x address %#llx terminated error %d\n",
+			hw->dev->id,faults[i].context,faults[i].sid,faults[i].fsr,faults[i].synr,(unsigned long long)faults[i].far,faults[i].result);
+		(void)ramoops_write_atomic(line,strlen(line));
+	}
+	if(dropped){
+		snprintf(line,sizeof(line),"ERROR: %s: %u additional context faults terminated\n",hw->dev->id,dropped);
+		(void)ramoops_write_atomic(line,strlen(line));
 	}
 	return handled;
 }
@@ -760,6 +779,7 @@ static int arm_smmu_probe(device*dev){
 		dev,"ARM SMMUv%u: %u context banks, %u stream groups",
 		hw->profile->version==ARM_SMMU_V2?2U:1U,hw->num_context_banks,hw->num_mapping_groups
 	);
+	dev_info(dev,"fault IRQs %u SCR0 %#x",hw->irq_count,smmu_read(hw,SMMU_GR0_SCR0));
 	return 0;
 fail_irqs:
 	smmu_release_irqs(hw);

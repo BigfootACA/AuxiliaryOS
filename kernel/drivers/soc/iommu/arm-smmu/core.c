@@ -231,11 +231,12 @@ int smmu_lock(arm_smmu_hw*hw){
 	return r;
 }
 
-static bool smmu_consumer_dma_direct(device*consumer){
+bool smmu_consumer_dma_direct(device*consumer){
 	fdt tree;
 	if(unlikely(!consumer||(tree=of_node_get_fdt(&consumer->of))==NULL))return false;
 	return of_is_compatible(&consumer->of,"qcom,sde-kms")||
-		fdt_getprop(tree,consumer->of.node,"qcom,smmu-s1-bypass",NULL)!=NULL;
+		fdt_getprop(tree,consumer->of.node,"qcom,smmu-s1-bypass",NULL)!=NULL||
+		fdt_getprop(tree,consumer->of.node,"qcom,iommu-s1-bypass",NULL)!=NULL;
 }
 
 static bool smmu_consumer_private_domain(device*consumer){
@@ -350,15 +351,27 @@ bool smmu_context_mode_valid(uint32_t cbar,uint32_t sctlr,bool direct){
 	return !!(sctlr&SMMU_SCTLR_M)!=direct;
 }
 
+int smmu_complete_fault(arm_smmu_hw*hw,unsigned context,uint32_t fsr,int result){
+	if(!hw||context>=hw->num_context_banks||!smmu_fault_status(fsr))return EINVAL;
+	uint32_t cb=smmu_context_base(hw,context);
+	smmu_write(hw,cb+SMMU_CB_FSR,fsr);
+	mem_barrier();
+	/* EAGAIN means a fault handler repaired the mapping and requests retry. */
+	if(fsr&SMMU_FSR_SS)smmu_write(hw,cb+SMMU_CB_RESUME,result==EAGAIN?0:SMMU_RESUME_TERMINATE);
+	mem_barrier();
+	return result;
+}
+
 int smmu_program_context(arm_smmu_domain*domain){
 	arm_smmu_hw*hw=domain->hw;
 	uint32_t gr1=smmu_gr1_base(hw);
 	uint32_t cb=smmu_context_base(hw,domain->context_bank);
-	uint32_t actual_cbar,actual_sctlr,sctlr,tcr,actlr;
+	uint32_t actual_cbar,actual_sctlr,sctlr,tcr,actlr,stall=0;
 	uint64_t ttbr;
 	if(domain->context_bank>=hw->num_context_banks)return ENOSPC;
 	if(!domain->table.root)return EINVAL;
 	if(smmu_check(hw,cb+SMMU_CB_TLBSTATUS,sizeof(uint32_t))!=0)return ERANGE;
+	if(domain->handoff_context)stall=smmu_read(hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFCFG;
 	smmu_write(hw,cb+SMMU_CB_SCTLR,0);
 	if(domain->has_actlr&&!domain->core.dma_direct)smmu_write(hw,cb+SMMU_CB_ACTLR,domain->actlr);
 	if(hw->profile->mmu500){
@@ -383,19 +396,23 @@ int smmu_program_context(arm_smmu_domain*domain){
 	smmu_write(hw,cb+SMMU_CB_MAIR0,(uint32_t)SMMU_MAIR);
 	smmu_write(hw,cb+SMMU_CB_MAIR1,(uint32_t)(SMMU_MAIR>>32));
 	smmu_write(hw,cb+SMMU_CB_FSR,UINT32_MAX);
-	sctlr=SMMU_SCTLR_S1_ASIDPNE|SMMU_SCTLR_CFCFG|SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE|SMMU_SCTLR_SHCFG_NSH|SMMU_SCTLR_AFE|SMMU_SCTLR_TRE;
+	/* New DMA contexts have no recoverable-fault client; retain handoff policy. */
+	sctlr=stall|SMMU_SCTLR_S1_ASIDPNE|SMMU_SCTLR_HUPCF|SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE|SMMU_SCTLR_SHCFG_NSH|SMMU_SCTLR_AFE|SMMU_SCTLR_TRE;
 	if(!domain->core.dma_direct)sctlr|=SMMU_SCTLR_M;
 	smmu_write(hw,cb+SMMU_CB_SCTLR,sctlr);
 	actual_cbar=smmu_read(hw,gr1+SMMU_GR1_CBAR(domain->context_bank));
 	actual_sctlr=smmu_read(hw,cb+SMMU_CB_SCTLR);
-	/* Qualcomm MMU-500 implementations may treat advisory cache, shareability and fault-control fields as RAZ/WI. */
-	if(!smmu_context_mode_valid(actual_cbar,actual_sctlr,domain->core.dma_direct)){
+	/* Some Qualcomm MMU-500 cache and shareability fields are RAZ/WI. */
+	if(!smmu_context_mode_valid(actual_cbar,actual_sctlr,domain->core.dma_direct)||
+		(!domain->handoff_context&&(actual_sctlr&SMMU_SCTLR_CFCFG))){
 		dev_error(
 			hw->dev,"context %u essential register readback failed in %s mode: CBAR %#x SCTLR %#x",
 			domain->context_bank,domain->core.dma_direct?"stage-1-bypass":"translated",actual_cbar,actual_sctlr
 		);
 		return EIO;
 	}
+	dev_info(hw->dev,"context %u SCTLR %#x fault mode %s",domain->context_bank,
+		actual_sctlr,actual_sctlr&SMMU_SCTLR_CFCFG?"stall":"terminate");
 	if(domain->core.dma_direct){
 		dev_verbose(hw->dev,"stage-1 bypass context %u programmed with complete translation registers",domain->context_bank);
 		return smmu_global_flush(hw);
@@ -525,6 +542,8 @@ int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot
 	if (stream->valid && (stream->firmware || stream->refs)) {
 		if(unlikely(stream->refs==UINT_MAX))return EOVERFLOW;
 		if(stream->firmware&&!stream->refs){
+			dev_info(hw->dev,"firmware SID %#x mask %#x slot %u saved S2CR %#x",
+				stream->id,stream->mask,(unsigned)index,stream->saved_s2cr);
 			if(stream->id!=sid||stream->mask!=mask)return EBUSY;
 			s2cr = domain->context_bank | smmu_s2cr_shareability(hw);
 			if(hw->extended_ids)s2cr|=SMMU_S2CR_EXIDVALID;

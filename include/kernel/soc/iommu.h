@@ -16,6 +16,7 @@ typedef struct iommu_provider iommu_provider;
 typedef struct iommu_domain iommu_domain;
 typedef struct iommu_ops iommu_ops;
 typedef struct iommu_fwspec iommu_fwspec;
+union of_node;
 
 #define IOMMU_READ       BIT(0)
 #define IOMMU_WRITE      BIT(1)
@@ -80,6 +81,8 @@ struct iommu_provider{
 extern int iommu_provider_register(iommu_provider*provider);
 extern int iommu_provider_unregister(iommu_provider*provider);
 extern int iommu_attach_device(device*consumer);
+/* Read stream specs from node; consumer keeps DMA and detach ownership. */
+extern int iommu_attach_device_from_node(device*consumer,const union of_node*node);
 extern int iommu_detach_device(device*consumer);
 /* For a machine being handed to its next owner, after the consumer's DMA
  * has stopped: its streams return to the firmware's state, whatever is

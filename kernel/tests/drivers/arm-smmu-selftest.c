@@ -601,7 +601,7 @@ static int arm_smmu_selftest(void){
 	const arm_smmu_profile qcom = {.qcom = true};
 	const arm_smmu_profile legacy = {.s2cr_shcfg = true};
 	arm_smmu_hw hw = {.profile = &qcom};
-	uint8_t *registers = zalloc(PAGE_SIZE);
+	uint8_t *registers = zalloc(3 * PAGE_SIZE);
 	#define check(c,w) do{ \
 		if(c){ \
 			passed++; \
@@ -643,6 +643,17 @@ static int arm_smmu_selftest(void){
 		"retain defined translation and stalled fault status bits"
 	);
 	check(registers != NULL, "allocate isolated SMMU register storage");
+	fdt binding=zalloc(512);
+	if(!binding)return ENOMEM;
+	if(fdt_create_empty_tree(binding,512)){free(binding);return EIO;}
+	device consumer={.of={.fdt=&binding,.node=0}};
+	check(!smmu_consumer_dma_direct(&consumer),"ordinary consumers use translated domains");
+	check(!fdt_setprop(binding,0,"qcom,iommu-s1-bypass",NULL,0)&&smmu_consumer_dma_direct(&consumer),
+		"honor the legacy GENI stage-1 bypass binding");
+	fdt_delprop(binding,0,"qcom,iommu-s1-bypass");
+	check(!fdt_setprop(binding,0,"qcom,smmu-s1-bypass",NULL,0)&&smmu_consumer_dma_direct(&consumer),
+		"preserve the existing stage-1 bypass binding");
+	free(binding);
 	if (registers) {
 		hw.base = registers;
 		smmu_write_bypass(&hw, 0);
@@ -658,6 +669,43 @@ static int arm_smmu_selftest(void){
 		smmu_write_bypass(&hw, 0);
 		check(smmu_read(&hw, SMMU_GR0_S2CR(0)) == 0x10300U,
 		      "legacy stream mappings retain non-shareable configuration");
+		const arm_smmu_profile profile = {.version = ARM_SMMU_V2};
+		arm_lpae_page root = {.dma = 0x12345000U};
+		arm_smmu_domain domain = {.hw = &hw, .asid = 1,
+			.table = {.root = &root, .iova_bits = 36}};
+		hw.profile = &profile;
+		hw.size = 3 * PAGE_SIZE;
+		hw.pgshift = 12;
+		hw.numpage = 2;
+		hw.num_context_banks = 1;
+		uint32_t cb = smmu_context_base(&hw, 0);
+		smmu_write(&hw, cb + SMMU_CB_SCTLR, SMMU_SCTLR_CFCFG);
+		check(!smmu_program_context(&domain) &&
+		      (smmu_read(&hw, cb + SMMU_CB_SCTLR) &
+		       (SMMU_SCTLR_HUPCF | SMMU_SCTLR_CFCFG | SMMU_SCTLR_CFIE | SMMU_SCTLR_CFRE | SMMU_SCTLR_M)) ==
+		      (SMMU_SCTLR_HUPCF | SMMU_SCTLR_CFIE | SMMU_SCTLR_CFRE | SMMU_SCTLR_M),
+		      "ordinary DMA terminates faults while retaining translation and fault IRQs");
+		check(smmu_context_mode_valid(SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS,
+			SMMU_SCTLR_M|SMMU_SCTLR_CFCFG,false),"accept firmware stall mode independently of translation mode");
+		domain.handoff_context=true;
+		smmu_write(&hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_M|SMMU_SCTLR_CFCFG);
+		check(!smmu_program_context(&domain)&&(smmu_read(&hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFCFG),
+			"retain the fault policy of a reused firmware context");
+		domain.handoff_context=false;
+		domain.core.dma_direct=true;
+		check(!smmu_program_context(&domain)&&
+			!(smmu_read(&hw,cb+SMMU_CB_SCTLR)&(SMMU_SCTLR_M|SMMU_SCTLR_CFCFG)),
+			"stage-1 bypass contexts also terminate faults");
+		smmu_write(&hw,cb+SMMU_CB_RESUME,0);
+		check(smmu_complete_fault(&hw,0,SMMU_FSR_SS|SMMU_FSR_TF,ENOSYS)==ENOSYS&&
+			smmu_read(&hw,cb+SMMU_CB_RESUME)==SMMU_RESUME_TERMINATE,
+			"terminate a stalled request after acknowledging its fault");
+		check(smmu_complete_fault(&hw,0,SMMU_FSR_SS|SMMU_FSR_TF,EAGAIN)==EAGAIN&&
+			!smmu_read(&hw,cb+SMMU_CB_RESUME),"retry only an explicitly repaired fault");
+		check(smmu_complete_fault(&hw,1,SMMU_FSR_TF,ENOSYS)==EINVAL,"reject an unowned context index");
+		smmu_write(&hw,cb+SMMU_CB_RESUME,0);
+		(void)smmu_complete_fault(&hw,0,SMMU_FSR_TF,ENOSYS);
+		check(!smmu_read(&hw,cb+SMMU_CB_RESUME),"do not resume a request that never stalled");
 		free(registers);
 	}
 	check(arm_smmu_pgtable_selftest()==0,"stage-1 DMA permissions and nonidentity RAM translations");

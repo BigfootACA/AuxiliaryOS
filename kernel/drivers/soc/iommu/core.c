@@ -241,7 +241,7 @@ static bool iommu_device_has_rollback_failure(device*consumer){
 	return found;
 }
 
-static int parse_iommus(device*consumer,parsed_iommu**out,unsigned*out_count){
+static int parse_iommus(device*consumer,of_node*binding,parsed_iommu**out,unsigned*out_count){
 	parsed_iommu*parsed;
 	of_phandle_args args;
 	device*provider_dev;
@@ -254,8 +254,8 @@ static int parse_iommus(device*consumer,parsed_iommu**out,unsigned*out_count){
 		r=parse_iommu_map(consumer,out,out_count);
 		if(r||*out_count)return r;
 	}
-	if(of_count_u32(&consumer->of,"iommus")<0)return 0;
-	count=of_count_phandle_with_args(&consumer->of,"iommus","#iommu-cells");
+	if(of_count_u32(binding,"iommus")<0)return 0;
+	count=of_count_phandle_with_args(binding,"iommus","#iommu-cells");
 	if(count<0)return -count;
 	if(!count)return EINVAL;
 	if((size_t)count>SIZE_MAX/sizeof(*parsed))return EOVERFLOW;
@@ -263,7 +263,7 @@ static int parse_iommus(device*consumer,parsed_iommu**out,unsigned*out_count){
 	if(unlikely(!parsed))return ENOMEM;
 	for(i=0;i<count;i++){
 		r=of_parse_phandle_with_args(
-			&consumer->of,"iommus","#iommu-cells",i,&args
+			binding,"iommus","#iommu-cells",i,&args
 		);
 		if(r)goto fail;
 		provider_dev=device_find_by_node(
@@ -540,20 +540,21 @@ static int release_attachment_list(iommu_attachment*attachments,iommu_attachment
 	return first_error;
 }
 
-int iommu_attach_device(device*consumer){
+int iommu_attach_device_from_node(device*consumer,const of_node*node){
 	parsed_iommu*parsed;
 	iommu_attachment*attached=NULL,*failed=NULL,*it,*tail;
 	uintn_t flags;
 	unsigned count=0,i;
 	int cleanup,r;
-	if(unlikely(!consumer))return EINVAL;
+	if(unlikely(!consumer||!node))return EINVAL;
+	of_node binding=*node;
 	if((r=mutex_lock(&iommu_lifecycle_lock))!=0)return r;
 	if(iommu_device_is_attached(consumer)){
 		r=iommu_device_has_rollback_failure(consumer)?EBUSY:0;
 		mutex_unlock(&iommu_lifecycle_lock);
 		return r;
 	}
-	if((r=parse_iommus(consumer,&parsed,&count))!=0){
+	if((r=parse_iommus(consumer,&binding,&parsed,&count))!=0){
 		mutex_unlock(&iommu_lifecycle_lock);
 		return r;
 	}
@@ -589,6 +590,11 @@ fail:
 	publish_attachments(failed);
 	mutex_unlock(&iommu_lifecycle_lock);
 	return cleanup?:r;
+}
+
+int iommu_attach_device(device*consumer){
+	if(!consumer)return EINVAL;
+	return iommu_attach_device_from_node(consumer,&consumer->of);
 }
 
 int iommu_detach_device(device*consumer){

@@ -65,6 +65,9 @@
 #define SMMU_ID2_UBS              (0xfU<<8)
 #define SMMU_ID2_OAS              (0xfU<<4)
 #define SMMU_GR0_GFSR             0x048U
+#define SMMU_GR0_GFSYNR0          0x050U
+#define SMMU_GR0_GFSYNR1          0x054U
+#define SMMU_GR0_GFSYNR2          0x058U
 #define SMMU_GR0_TLBIALLNSNH      0x068U
 #define SMMU_GR0_TLBIALLH         0x06cU
 #define SMMU_GR0_TLBGSYNC         0x070U
@@ -100,6 +103,7 @@
 #define SMMU_MMU500_ACTLR_CPRE    BIT(1)
 #define SMMU_QCOM_ACTLR_PREFETCH_DEEP (3U<<8)
 #define SMMU_SCTLR_S1_ASIDPNE     BIT(12)
+#define SMMU_SCTLR_HUPCF          BIT(8)
 #define SMMU_SCTLR_CFCFG          BIT(7)
 #define SMMU_SCTLR_CFIE           BIT(6)
 #define SMMU_SCTLR_CFRE           BIT(5)
@@ -114,6 +118,7 @@
 #define SMMU_SCTLR_TRE            BIT(1)
 #define SMMU_SCTLR_M              BIT(0)
 #define SMMU_CB_RESUME            0x008U
+#define SMMU_RESUME_TERMINATE     BIT(0)
 #define SMMU_CB_TCR2              0x010U
 #define SMMU_TCR2_SEP_UPSTREAM    (7U<<15)
 #define SMMU_TCR2_AS              BIT(4)
@@ -143,6 +148,7 @@
 #define SMMU_FSR_FAULT            (SMMU_FSR_MULTI|SMMU_FSR_SS|SMMU_FSR_UUT|SMMU_FSR_ASF|SMMU_FSR_TLBLKF|\
 	SMMU_FSR_TLBMCF|SMMU_FSR_EF|SMMU_FSR_PF|SMMU_FSR_AFF|SMMU_FSR_TF)
 #define SMMU_CB_FAR               0x060U
+#define SMMU_CB_FSYNR0            0x068U
 #define SMMU_CB_TLBIASID          0x610U
 #define SMMU_CB_TLBSYNC           0x7f0U
 #define SMMU_CB_TLBSTATUS         0x7f4U
@@ -302,6 +308,8 @@ extern void smmu_domain_free(iommu_domain*core);
 extern bool smmu_context_mode_valid(uint32_t cbar,uint32_t sctlr,bool direct);
 extern int smmu_program_context(arm_smmu_domain*domain);
 extern uint32_t smmu_gr1_base(arm_smmu_hw*hw);
+extern bool smmu_consumer_dma_direct(device*consumer);
+extern int smmu_complete_fault(arm_smmu_hw*hw,unsigned context,uint32_t fsr,int result);
 extern unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw);
 extern int smmu_find_handoff_context(arm_smmu_hw*hw,const iommu_fwspec*specs,unsigned count);
 extern int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot);
