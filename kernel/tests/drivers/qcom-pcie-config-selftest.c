@@ -106,6 +106,24 @@ static int qcom_pcie_config_selftest(void){
 			t->regs[2][region+PCIE_ATU_LOWER_TARGET/4]==(c->ecam?0:((2U<<24)|(3U<<19)|(1U<<16))),
 			"route a switched function through a Type 1 iATU window");
 	}
+	if((r=qcom_config_setup(t,&cases[3]))!=0){free(t->config),free(t);return r;}
+	t->cfg.ecam_window=true;
+	unsigned stride=PCIE_ATU_UNROLL_STRIDE/4;
+	t->regs[2][2U*stride+PCIE_ATU_LOWER_TARGET/4]=0x5a5a5a5a;
+	r=qcom_pcie_map_resources(&t->pcie);
+	check(!r&&!t->pcie.native_ecam&&!t->pcie.ecam_layout&&!t->pcie.host.ecam,
+		"existing translated config resource overrides optional ECAM placement policy");
+	if(!r)r=qcom_pcie_program_windows(&t->pcie);
+	check(!r&&t->regs[2][stride+PCIE_ATU_REGION_CTRL1/4]==PCIE_ATU_TYPE_MEM&&
+		t->regs[2][stride+PCIE_ATU_LOWER_TARGET/4]==0x60000000&&
+		t->regs[2][2U*stride+PCIE_ATU_LOWER_TARGET/4]==0x5a5a5a5a,
+		"translated config reserves region zero and programs its host memory window in region one");
+	mmio_write32(t->config,0x02201179);
+	if(!r)r=qcom_pcie_config_read(&t->pcie.host,2,PCI_DEVFN(3,1),0,4,&value);
+	check(!r&&value==0x02201179&&t->regs[2][PCIE_ATU_REGION_CTRL1/4]==PCIE_ATU_TYPE_CFG1&&
+		t->regs[2][stride+PCIE_ATU_LOWER_TARGET/4]==0x60000000&&
+		t->regs[2][2U*stride+PCIE_ATU_LOWER_TARGET/4]==0x5a5a5a5a,
+		"translated config access preserves the programmed memory region and unused ECAM region");
 	if((r=qcom_config_setup(t,&cases[0]))!=0){free(t->config),free(t);return r;}
 	t->cfg.ecam_window=true;
 	t->mem[3].length=4096;
