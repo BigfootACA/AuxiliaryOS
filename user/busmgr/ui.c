@@ -1,0 +1,819 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"ui.h"
+#include<gui/lvgl-fonts.h>
+#include<gui/lvgl-material.h>
+#include<gui/i18n.h>
+#include<errno.h>
+#include<linux/input-event-codes.h>
+#include<lvgl.h>
+#include<stdarg.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+
+#define BUSMGR_ICON_SEARCH "\xEF\x80\x82"
+#define BUSMGR_TREE_WIDTH 300
+
+enum busmgr_tab{
+	BUSMGR_TAB_PROPERTIES,
+	BUSMGR_TAB_METHODS,
+	BUSMGR_TAB_CHANNELS,
+	BUSMGR_TAB_EVENTS,
+	BUSMGR_TAB_COUNT,
+};
+
+typedef struct busmgr_target busmgr_target;
+typedef struct busmgr_call_dialog busmgr_call_dialog;
+typedef struct busmgr_ui busmgr_ui;
+
+#define BUSMGR_DIALOG_WIDTH 560
+
+struct busmgr_target{
+	char path[BUSMGR_PATH_MAX];
+	char name[BUSMGR_NAME_MAX];
+	int64_t kind;
+};
+
+struct busmgr_call_dialog{
+	lv_obj_t*dialog;
+	lv_obj_t*input_field;
+	lv_obj_t*input;
+	lv_obj_t*result_box;
+	lv_obj_t*result;
+	lv_obj_t*chips[5];
+	char path[BUSMGR_PATH_MAX];
+	char name[BUSMGR_NAME_MAX];
+	busmgr_argument_type type;
+	uint64_t request;
+	bool closed;
+};
+
+struct busmgr_ui{
+	busmgr_model*model;
+	lv_obj_t*screen;
+	lv_obj_t*navigation;
+	lv_obj_t*tree_pane;
+	lv_obj_t*details_pane;
+	lv_obj_t*tree;
+	lv_obj_t*filter;
+	lv_obj_t*tree_status;
+	lv_obj_t*path_label;
+	lv_obj_t*tabs;
+	lv_obj_t*pages[BUSMGR_TAB_COUNT];
+	lv_obj_t*events_text;
+	lv_obj_t*value_dialog;
+	busmgr_call_dialog*call;
+	bool details_open;
+	bool sync_pending;
+};
+
+static busmgr_ui busmgr_main;
+static lv_timer_t*busmgr_timer;
+static FILE*trace_file;
+
+static void busmgr_sync(void*unused);
+static void update_call_dialog(void);
+
+static void trace(const char*format,...){
+	char text[1024];
+	va_list args;
+	int length;
+	if(!trace_file)return;
+	va_start(args,format);
+	length=vsnprintf(text,sizeof(text),format,args);
+	va_end(args);
+	if(length<0)return;
+	if((size_t)length>=sizeof(text))length=sizeof(text)-1U;
+	(void)fwrite(text,1,(size_t)length,trace_file);
+	fputc('\n',trace_file);
+	fflush(trace_file);
+}
+
+static const char*error_reason(int error){
+	switch(error){
+		case ENOENT:return _("Not found");
+		case EACCES:
+		case EPERM:return _("Permission denied");
+		case EBUSY:return _("Busy");
+		case ENOMEM:return _("Out of memory");
+		default:return _("Unknown error");
+	}
+}
+
+static const char*model_error_text(const busmgr_model*model){
+	static char text[160];
+	const char*reason=error_reason(model->error_code);
+	const char*format;
+	switch(model->error){
+		case BUSMGR_ERROR_LIST:format=_("Could not list objects: %s");break;
+		case BUSMGR_ERROR_WATCH:format=_("Could not watch properties: %s");break;
+		case BUSMGR_ERROR_NAME_WATCH:format=_("Could not watch object names: %s");break;
+		case BUSMGR_ERROR_READ:format=_("Could not read properties: %s");break;
+		case BUSMGR_ERROR_SUBSCRIBE:format=_("Could not subscribe: %s");break;
+		default:return "";
+	}
+	snprintf(text,sizeof(text),format,reason);
+	return text;
+}
+
+static const char*property_text(
+	const busmgr_model*model,const char*name,const char**value
+){
+	const char*cached=NULL;
+	busmgr_value_state state=busmgr_property_state(model,name,&cached);
+	if(value)*value=cached;
+	switch(state){
+		case BUSMGR_VALUE_PRESENT:return cached?cached:"";
+		case BUSMGR_VALUE_NONE:return _("(no value)");
+		case BUSMGR_VALUE_UNAVAILABLE:return _("(unavailable)");
+		default:return _("(unreadable)");
+	}
+}
+
+static void size_dialog(lv_obj_t*dialog){
+	lv_obj_set_width(dialog,LV_PCT(92));
+	lv_obj_set_style_max_width(dialog,aux_m3_dp(BUSMGR_DIALOG_WIDTH),0);
+}
+
+static void trace_dialog_geometry(const char*kind,lv_obj_t*dialog){
+	lv_area_t area;
+	lv_obj_t*screen=busmgr_main.screen;
+	if(!trace_file||!dialog||!screen)return;
+	lv_obj_update_layout(dialog);
+	lv_obj_get_coords(dialog,&area);
+	trace("dialog kind=%s x=%d y=%d width=%d height=%d screen=%d,%d",kind,
+		(int)area.x1,(int)area.y1,(int)lv_area_get_width(&area),
+		(int)lv_area_get_height(&area),lv_obj_get_width(screen),lv_obj_get_height(screen));
+}
+
+static void trace_body(const char*tag,uint64_t request,const char*text){
+	if(!trace_file)return;
+	fprintf(trace_file,"%s request=%llu ",tag,(unsigned long long)request);
+	if(text)fputs(text,trace_file);
+	fputc('\n',trace_file);
+	fflush(trace_file);
+}
+
+static void busmgr_schedule(void){
+	if(busmgr_main.sync_pending)return;
+	busmgr_main.sync_pending=true;
+	lv_async_call(busmgr_sync,NULL);
+}
+
+static const char*kind_icon(int64_t kind){
+	switch(kind){
+		case IPCBUS_OBJ_CHANNEL:return LV_SYMBOL_BELL;
+		case IPCBUS_OBJ_METHOD:return LV_SYMBOL_PLAY;
+		case IPCBUS_OBJ_PROPERTY:return LV_SYMBOL_EDIT;
+		default:return LV_SYMBOL_FILE;
+	}
+}
+
+static const char*kind_name(int64_t kind){
+	switch(kind){
+		case IPCBUS_OBJ_CHANNEL:return _("Channel");
+		case IPCBUS_OBJ_METHOD:return _("Method");
+		case IPCBUS_OBJ_PROPERTY:return _("Property");
+		default:return _("Object");
+	}
+}
+
+static void apply_mode(void){
+	bool show_details=!busmgr_main.model->mobile||busmgr_main.details_open;
+	if(busmgr_main.model->mobile){
+		if(show_details)lv_obj_add_flag(busmgr_main.tree_pane,LV_OBJ_FLAG_HIDDEN);
+		else lv_obj_remove_flag(busmgr_main.tree_pane,LV_OBJ_FLAG_HIDDEN);
+		if(show_details)lv_obj_remove_flag(busmgr_main.details_pane,LV_OBJ_FLAG_HIDDEN);
+		else lv_obj_add_flag(busmgr_main.details_pane,LV_OBJ_FLAG_HIDDEN);
+		if(busmgr_main.details_open)lv_obj_remove_flag(busmgr_main.navigation,LV_OBJ_FLAG_HIDDEN);
+		else lv_obj_add_flag(busmgr_main.navigation,LV_OBJ_FLAG_HIDDEN);
+	}else{
+		lv_obj_remove_flag(busmgr_main.tree_pane,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(busmgr_main.details_pane,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(busmgr_main.navigation,LV_OBJ_FLAG_HIDDEN);
+	}
+}
+
+static void target_free(lv_event_t*event){
+	free(lv_event_get_user_data(event));
+}
+
+static void select_tab(enum busmgr_tab tab){
+	if(busmgr_main.tabs)lv_tabview_set_active(busmgr_main.tabs,(uint32_t)tab,LV_ANIM_OFF);
+}
+
+static void tree_target_clicked(lv_event_t*event){
+	busmgr_target*target=lv_event_get_user_data(event);
+	if(!target)return;
+	if(target->name[0])busmgr_select_object(busmgr_main.model,target->path,target->name,target->kind);
+	else busmgr_select_path(busmgr_main.model,target->path);
+	if(target->kind==IPCBUS_OBJ_PROPERTY)select_tab(BUSMGR_TAB_PROPERTIES);
+	else if(target->kind==IPCBUS_OBJ_METHOD)select_tab(BUSMGR_TAB_METHODS);
+	else if(target->kind==IPCBUS_OBJ_CHANNEL)select_tab(BUSMGR_TAB_CHANNELS);
+	trace("selected path=%s name=%s kind=%lld tab=%u",target->path,target->name,
+		(long long)target->kind,target->kind==IPCBUS_OBJ_METHOD?BUSMGR_TAB_METHODS:
+		target->kind==IPCBUS_OBJ_CHANNEL?BUSMGR_TAB_CHANNELS:BUSMGR_TAB_PROPERTIES);
+	busmgr_main.details_open=true;
+	apply_mode();
+	busmgr_schedule();
+}
+
+static unsigned path_depth(const char*path){
+	unsigned depth=0;
+	for(;path&&*path;path++)if(*path=='/')depth++;
+	return depth?depth-1U:0;
+}
+
+static lv_obj_t*add_tree_row(
+	lv_obj_t*parent,const char*icon,const char*headline,const char*supporting,
+	const char*path,const char*name,int64_t kind,bool selected
+){
+	lv_obj_t*item=aux_m3_list_item(parent,icon,headline,supporting);
+	busmgr_target*target=malloc(sizeof(*target));
+	if(target){
+		snprintf(target->path,sizeof(target->path),"%s",path?path:"");
+		snprintf(target->name,sizeof(target->name),"%s",name?name:"");
+		target->kind=kind;
+		lv_obj_add_event_cb(item,tree_target_clicked,LV_EVENT_CLICKED,target);
+		lv_obj_add_event_cb(item,target_free,LV_EVENT_DELETE,target);
+	}
+	lv_obj_set_style_pad_left(item,aux_m3_dp(12+(int32_t)path_depth(path)*(name&&*name?20:12)),0);
+	aux_m3_list_item_set_selected(item,selected);
+	return item;
+}
+
+static void refresh_tree(void){
+	busmgr_model*model=busmgr_main.model;
+	const char*last_path=NULL;
+	char status[160];
+	size_t shown=0;
+	if(!busmgr_main.tree)return;
+	lv_obj_clean(busmgr_main.tree);
+	for(size_t i=0;i<model->count;i++){
+		busmgr_entry*entry=&model->entries[i];
+		bool selected;
+		if(!busmgr_entry_visible(model,entry))continue;
+		if(!last_path||strcmp(last_path,entry->path)){
+			last_path=entry->path;
+			selected=!model->name[0]&&!strcmp(model->path,entry->path);
+			(void)add_tree_row(busmgr_main.tree,LV_SYMBOL_DIRECTORY,entry->path,NULL,
+				entry->path,NULL,0,selected);
+		}
+		selected=!strcmp(model->path,entry->path)&&!strcmp(model->name,entry->name)&&
+			model->selected_kind==entry->kind;
+		(void)add_tree_row(busmgr_main.tree,kind_icon(entry->kind),entry->name,
+			entry->description?entry->description:kind_name(entry->kind),entry->path,entry->name,
+			entry->kind,selected);
+		shown++;
+	}
+	if(!shown){
+		lv_obj_t*empty=aux_m3_text(busmgr_main.tree,AUX_M3_TEXT_BODY,_("No matching objects"));
+		lv_obj_set_width(empty,LV_PCT(100));
+		lv_obj_set_style_text_align(empty,LV_TEXT_ALIGN_CENTER,0);
+	}
+	if(model->error!=BUSMGR_ERROR_NONE)snprintf(status,sizeof(status),"%s",model_error_text(model));
+	else snprintf(status,sizeof(status),_("%zu objects shown"),shown);
+	if(busmgr_main.tree_status)lv_label_set_text(busmgr_main.tree_status,status);
+}
+
+static void add_empty(lv_obj_t*parent,const char*text){
+	lv_obj_t*label=aux_m3_text(parent,AUX_M3_TEXT_BODY_SMALL,text);
+	lv_obj_set_width(label,LV_PCT(100));
+	lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
+	lv_obj_set_style_pad_ver(label,aux_m3_dp(24),0);
+}
+
+static void close_dialog(lv_event_t*event){
+	lv_obj_t*dialog=lv_event_get_user_data(event);
+	if(dialog==busmgr_main.value_dialog)busmgr_main.value_dialog=NULL;
+	if(dialog)aux_m3_dialog_close(dialog);
+}
+
+static void value_dialog(const char*path,const char*name,const char*value){
+	lv_obj_t*dialog=aux_m3_dialog(NULL,name,path);
+	lv_obj_t*content=lv_msgbox_get_content(dialog);
+	lv_obj_t*box=lv_obj_create(content);
+	lv_obj_t*text=lv_label_create(box);
+	lv_obj_t*button;
+	busmgr_main.value_dialog=dialog;
+	trace("value path=%s name=%s",path,name);
+	size_dialog(dialog);
+	lv_obj_set_size(box,LV_PCT(100),aux_m3_dp(180));
+	lv_obj_set_scroll_dir(box,LV_DIR_VER);
+	lv_label_set_text(text,value?value:"");
+	lv_label_set_long_mode(text,LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(text,LV_PCT(100));
+	lv_obj_set_style_text_font(text,aux_lv_font_px(14),0);
+	button=aux_m3_dialog_action(dialog,_("Close"));
+	lv_obj_add_event_cb(button,close_dialog,LV_EVENT_CLICKED,dialog);
+	trace_dialog_geometry("value",dialog);
+	trace_body("value-body",0,value?value:"");
+}
+
+static void property_clicked(lv_event_t*event){
+	busmgr_target*target=lv_event_get_user_data(event);
+	const char*value,*raw=NULL;
+	if(!target)return;
+	value=property_text(busmgr_main.model,target->name,&raw);
+	value_dialog(target->path,target->name,value);
+}
+
+static void refresh_properties_page(lv_obj_t*page){
+	busmgr_model*model=busmgr_main.model;
+	lv_obj_t*list;
+	size_t count=0;
+	lv_obj_clean(page);
+	list=aux_m3_list(page);
+	for(size_t i=0;i<model->count;i++){
+		busmgr_entry*entry=&model->entries[i];
+		const char*value;
+		lv_obj_t*item;
+		busmgr_target*target;
+		if(entry->kind!=IPCBUS_OBJ_PROPERTY||strcmp(entry->path,model->path))continue;
+		value=property_text(model,entry->name,NULL);
+		trace("property-preview path=%s name=%s value=%s",entry->path,
+			entry->name,value?value:"");
+		item=aux_m3_list_item(list,LV_SYMBOL_EDIT,entry->name,value?value:entry->description);
+		target=malloc(sizeof(*target));
+		if(target){
+			snprintf(target->path,sizeof(target->path),"%s",entry->path);
+			snprintf(target->name,sizeof(target->name),"%s",entry->name);
+			target->kind=entry->kind;
+			lv_obj_add_event_cb(item,property_clicked,LV_EVENT_CLICKED,target);
+			lv_obj_add_event_cb(item,target_free,LV_EVENT_DELETE,target);
+		}
+		count++;
+	}
+	if(!count)add_empty(page,_("No properties at this path"));
+}
+
+static void call_dialog_delete(lv_event_t*event){
+	busmgr_call_dialog*context=lv_event_get_user_data(event);
+	if(busmgr_main.call==context)busmgr_main.call=NULL;
+	free(context);
+}
+
+static void call_type_changed(lv_event_t*event){
+	busmgr_call_dialog*context=lv_event_get_user_data(event);
+	lv_obj_t*target=lv_event_get_target(event);
+	if(!context||!target)return;
+	for(unsigned i=0;i<5;i++)if(context->chips[i]==target){
+		context->type=(busmgr_argument_type)i;
+		for(unsigned j=0;j<5;j++){
+			if(context->chips[j]==target)lv_obj_add_state(context->chips[j],LV_STATE_CHECKED);
+			else lv_obj_remove_state(context->chips[j],LV_STATE_CHECKED);
+		}
+		trace("argument type=%u",(unsigned)context->type);
+		break;
+	}
+	if(context->type==BUSMGR_ARGUMENT_NONE)lv_obj_add_flag(context->input_field,LV_OBJ_FLAG_HIDDEN);
+	else{
+		lv_obj_remove_flag(context->input_field,LV_OBJ_FLAG_HIDDEN);
+		if(context->type==BUSMGR_ARGUMENT_INTEGER)lv_textarea_set_placeholder_text(
+			context->input,_("Integer, base 0"));
+		else if(context->type==BUSMGR_ARGUMENT_BOOLEAN)lv_textarea_set_placeholder_text(
+			context->input,_("true or false"));
+		else if(context->type==BUSMGR_ARGUMENT_STRING)lv_textarea_set_placeholder_text(
+			context->input,_("Text"));
+		else lv_textarea_set_placeholder_text(context->input,_("JSON value"));
+	}
+}
+
+static void call_dialog_call(lv_event_t*event){
+	busmgr_call_dialog*context=lv_event_get_user_data(event);
+	busmgr_model*model=busmgr_main.model;
+	int result;
+	(void)event;
+	if(!context)return;
+	trace("call button path=%s name=%s",context->path,context->name);
+	if(model->call_pending){
+		lv_label_set_text(context->result,_("Another call is pending"));
+		return;
+	}
+	context->request=0;
+	result=busmgr_call(model,context->path,context->name,context->type,
+		lv_textarea_get_text(context->input),&context->request);
+	if(context->request)trace("call request=%llu path=%s name=%s result=%d",
+		(unsigned long long)context->request,context->path,context->name,result);
+	if(!result)lv_label_set_text(context->result,_("Calling..."));
+	else update_call_dialog();
+}
+
+static void method_clicked(lv_event_t*event){
+	busmgr_target*target=lv_event_get_user_data(event);
+	busmgr_call_dialog*context;
+	lv_obj_t*content,*row,*button;
+	static const char*const labels[]={
+		N_("None"),N_("String"),N_("Integer"),N_("Boolean"),N_("JSON"),
+	};
+	if(!target||busmgr_main.call)return;
+	if(!(context=calloc(1,sizeof(*context))))return;
+	context->type=BUSMGR_ARGUMENT_JSON;
+	snprintf(context->path,sizeof(context->path),"%s",target->path);
+	snprintf(context->name,sizeof(context->name),"%s",target->name);
+	context->dialog=aux_m3_dialog(NULL,target->name,target->path);
+	trace("method path=%s name=%s",context->path,context->name);
+	size_dialog(context->dialog);
+	content=lv_msgbox_get_content(context->dialog);
+	lv_obj_set_flex_flow(content,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(content,aux_m3_dp(10),0);
+	row=lv_obj_create(content);
+	lv_obj_set_size(row,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW_WRAP);
+	lv_obj_set_style_pad_gap(row,aux_m3_dp(6),0);
+	lv_obj_remove_flag(row,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(row,LV_OBJ_FLAG_CLICKABLE);
+	for(unsigned i=0;i<5;i++){
+		context->chips[i]=aux_m3_chip(row,NULL,_(labels[i]),true);
+		if(i==BUSMGR_ARGUMENT_JSON)lv_obj_add_state(context->chips[i],LV_STATE_CHECKED);
+		lv_obj_add_event_cb(context->chips[i],call_type_changed,LV_EVENT_CLICKED,context);
+	}
+	context->input_field=aux_m3_text_field(content,_("Arguments"),_("JSON value"));
+	context->input=aux_m3_text_field_input(context->input_field);
+	lv_textarea_set_one_line(context->input,false);
+	lv_obj_set_height(context->input,aux_m3_dp(96));
+	context->result_box=lv_obj_create(content);
+	lv_obj_set_size(context->result_box,LV_PCT(100),aux_m3_dp(160));
+	lv_obj_set_scroll_dir(context->result_box,LV_DIR_VER);
+	context->result=aux_m3_text(context->result_box,AUX_M3_TEXT_BODY_SMALL,"");
+	lv_obj_set_width(context->result,LV_PCT(100));
+	lv_label_set_long_mode(context->result,LV_LABEL_LONG_WRAP);
+	button=aux_m3_dialog_action(context->dialog,_("Cancel"));
+	lv_obj_add_event_cb(button,close_dialog,LV_EVENT_CLICKED,context->dialog);
+	button=aux_m3_dialog_action(context->dialog,_("Call"));
+	lv_obj_add_event_cb(button,call_dialog_call,LV_EVENT_CLICKED,context);
+	lv_obj_add_event_cb(context->dialog,call_dialog_delete,LV_EVENT_DELETE,context);
+	busmgr_main.call=context;
+	trace_dialog_geometry("call",context->dialog);
+}
+
+static void refresh_methods_page(lv_obj_t*page){
+	busmgr_model*model=busmgr_main.model;
+	lv_obj_t*list;
+	size_t count=0;
+	lv_obj_clean(page);
+	list=aux_m3_list(page);
+	for(size_t i=0;i<model->count;i++){
+		busmgr_entry*entry=&model->entries[i];
+		lv_obj_t*item;
+		busmgr_target*target;
+		if(entry->kind!=IPCBUS_OBJ_METHOD||strcmp(entry->path,model->path))continue;
+		item=aux_m3_list_item(list,LV_SYMBOL_PLAY,entry->name,
+			entry->description?entry->description:_("Call this method"));
+		(void)aux_m3_list_item_chevron(item);
+		target=malloc(sizeof(*target));
+		if(target){
+			snprintf(target->path,sizeof(target->path),"%s",entry->path);
+			snprintf(target->name,sizeof(target->name),"%s",entry->name);
+			target->kind=entry->kind;
+			lv_obj_add_event_cb(item,method_clicked,LV_EVENT_CLICKED,target);
+			lv_obj_add_event_cb(item,target_free,LV_EVENT_DELETE,target);
+		}
+		count++;
+	}
+	if(!count)add_empty(page,_("No methods at this path"));
+}
+
+static void channel_clicked(lv_event_t*event){
+	busmgr_target*target=lv_event_get_user_data(event);
+	if(!target)return;
+	(void)busmgr_toggle_channel(busmgr_main.model,target->path,target->name);
+	trace("channel path=%s name=%s listening=%d",target->path,target->name,
+		busmgr_main.model->channel_listening);
+	busmgr_schedule();
+}
+
+static void refresh_channels_page(lv_obj_t*page){
+	busmgr_model*model=busmgr_main.model;
+	lv_obj_t*list;
+	size_t count=0;
+	lv_obj_clean(page);
+	list=aux_m3_list(page);
+	for(size_t i=0;i<model->count;i++){
+		busmgr_entry*entry=&model->entries[i];
+		bool listening;
+		lv_obj_t*item;
+		busmgr_target*target;
+		if(entry->kind!=IPCBUS_OBJ_CHANNEL||strcmp(entry->path,model->path))continue;
+		listening=model->channel_listening&&!strcmp(model->channel_path,entry->path)&&
+			!strcmp(model->channel_name,entry->name);
+		item=aux_m3_list_item(list,LV_SYMBOL_BELL,entry->name,
+			entry->description?entry->description:_("Live event channel"));
+		(void)aux_m3_list_item_value(item,listening?_("Listening"):_("Listen"));
+		if(listening)aux_m3_list_item_set_selected(item,true);
+		target=malloc(sizeof(*target));
+		if(target){
+			snprintf(target->path,sizeof(target->path),"%s",entry->path);
+			snprintf(target->name,sizeof(target->name),"%s",entry->name);
+			target->kind=entry->kind;
+			lv_obj_add_event_cb(item,channel_clicked,LV_EVENT_CLICKED,target);
+			lv_obj_add_event_cb(item,target_free,LV_EVENT_DELETE,target);
+		}
+		count++;
+	}
+	if(!count)add_empty(page,_("No channels at this path"));
+}
+
+static void clear_log_clicked(lv_event_t*event){
+	(void)event;
+	busmgr_clear_log(busmgr_main.model);
+	busmgr_schedule();
+}
+
+static void refresh_events_page(void){
+	busmgr_model*model=busmgr_main.model;
+	char status[BUSMGR_PATH_MAX+BUSMGR_NAME_MAX+32];
+	lv_obj_t*page=busmgr_main.pages[BUSMGR_TAB_EVENTS];
+	lv_obj_t*bar;
+	if(!page)return;
+	lv_obj_clean(page);
+	bar=lv_obj_create(page);
+	lv_obj_set_size(bar,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(bar,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(bar,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(bar,aux_m3_dp(8),0);
+	lv_obj_remove_flag(bar,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(bar,LV_OBJ_FLAG_CLICKABLE);
+	if(model->channel_listening)snprintf(status,sizeof(status),_("Listening to %s%s%s"),
+		model->channel_path,strcmp(model->channel_path,"/")?"/":"",model->channel_name);
+	else snprintf(status,sizeof(status),"%s",_("Choose a channel and select Listen"));
+	{
+		lv_obj_t*label=aux_m3_text(bar,AUX_M3_TEXT_BODY_SMALL,status);
+		lv_obj_set_flex_grow(label,1);
+		lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
+	}
+	{
+		lv_obj_t*button=aux_m3_button(bar,AUX_M3_BUTTON_TEXT,LV_SYMBOL_TRASH,_("Clear"));
+		lv_obj_add_event_cb(button,clear_log_clicked,LV_EVENT_CLICKED,NULL);
+	}
+	busmgr_main.events_text=lv_label_create(page);
+	lv_obj_set_width(busmgr_main.events_text,LV_PCT(100));
+	lv_label_set_long_mode(busmgr_main.events_text,LV_LABEL_LONG_WRAP);
+	lv_obj_set_style_text_font(busmgr_main.events_text,aux_lv_font_px(14),0);
+	lv_label_set_text(busmgr_main.events_text,busmgr_log_text(model));
+}
+
+static void refresh_details(void){
+	busmgr_model*model=busmgr_main.model;
+	uint32_t active;
+	char path[sizeof(model->path)+sizeof(model->name)+8];
+	if(!busmgr_main.tabs)return;
+	active=lv_tabview_get_tab_active(busmgr_main.tabs);
+	if(model->name[0])snprintf(path,sizeof(path),"%s%s%s",model->path,
+		strcmp(model->path,"/")?"/":"",model->name);
+	else snprintf(path,sizeof(path),"%s",model->path[0]?model->path:"/");
+	lv_label_set_text(busmgr_main.path_label,path);
+	refresh_properties_page(busmgr_main.pages[BUSMGR_TAB_PROPERTIES]);
+	refresh_methods_page(busmgr_main.pages[BUSMGR_TAB_METHODS]);
+	refresh_channels_page(busmgr_main.pages[BUSMGR_TAB_CHANNELS]);
+	refresh_events_page();
+	if(active<BUSMGR_TAB_COUNT)lv_tabview_set_active(busmgr_main.tabs,active,LV_ANIM_OFF);
+}
+
+static const char*call_result_text(const busmgr_model*model){
+	static char text[BUSMGR_STATUS_MAX+64];
+	switch(model->call_kind){
+		case BUSMGR_CALL_VALUE:return model->call_result?model->call_result:"";
+		case BUSMGR_CALL_INTEGER_EXPECTED:return _("Integer expected");
+		case BUSMGR_CALL_BOOLEAN_EXPECTED:return _("True or false expected");
+		case BUSMGR_CALL_JSON_INVALID:return _("Invalid JSON");
+		case BUSMGR_CALL_REMOTE_ERROR:
+			snprintf(text,sizeof(text),_("Method failed: %s"),model->call_result?model->call_result:"");
+			return text;
+		case BUSMGR_CALL_STATUS:
+			if(model->call_status<0)snprintf(text,sizeof(text),_("Method failed: %s"),
+				error_reason(-model->call_status));
+			else snprintf(text,sizeof(text),_("Method returned status %d"),model->call_status);
+			return text;
+		case BUSMGR_CALL_FAILED:
+			snprintf(text,sizeof(text),_("Call failed: %s"),error_reason(model->call_status));
+			return text;
+		case BUSMGR_CALL_NONE:return _("No reply value");
+		default:return "";
+	}
+}
+
+static void update_call_dialog(void){
+	busmgr_call_dialog*context=busmgr_main.call;
+	busmgr_model*model=busmgr_main.model;
+	if(!context||!context->result||!context->request)return;
+	if(model->call_pending){
+		if(context->request==model->call_request)lv_label_set_text(context->result,_("Calling..."));
+		return;
+	}
+	if(busmgr_call_result_owned(model,context->request)){
+		lv_label_set_text(context->result,call_result_text(model));
+		trace("reply request=%llu kind=%u status=%d length=%zu",
+			(unsigned long long)context->request,(unsigned)model->call_kind,
+			model->call_status,model->call_result?strlen(model->call_result):0U);
+		trace_body("reply-body",context->request,model->call_result?model->call_result:"");
+		lv_obj_update_layout(context->result_box);
+		trace("call-view request=%llu box=%d content=%d",(unsigned long long)context->request,
+			lv_obj_get_height(context->result_box),lv_obj_get_height(context->result));
+	}
+}
+
+static void busmgr_sync(void*unused){
+	busmgr_model*model=busmgr_main.model;
+	(void)unused;
+	busmgr_main.sync_pending=false;
+	if(!model)return;
+	if(model->refresh_due)(void)busmgr_refresh(model);
+	if(model->tree_dirty){
+		refresh_tree();
+		model->tree_dirty=false;
+	}
+	if(model->details_dirty){
+		refresh_details();
+		model->details_dirty=false;
+	}
+	if(model->log_dirty){
+		const char*log=busmgr_log_text(model),*line=strrchr(log,'\n');
+		if(busmgr_main.events_text)lv_label_set_text(busmgr_main.events_text,log);
+		trace("event %s",line?line+1:log);
+		model->log_dirty=false;
+	}
+	if(model->call_dirty){
+		update_call_dialog();
+		model->call_dirty=false;
+	}
+}
+
+static void tick(lv_timer_t*timer){
+	busmgr_model*model=busmgr_main.model;
+	(void)timer;
+	if(!model)return;
+	if(model->refresh_due||model->tree_dirty||model->details_dirty||model->log_dirty||
+		model->call_dirty)busmgr_schedule();
+}
+
+static void filter_changed(lv_event_t*event){
+	(void)event;
+	(void)busmgr_set_filter(busmgr_main.model,lv_textarea_get_text(busmgr_main.filter));
+	busmgr_schedule();
+}
+
+static void refresh_clicked(lv_event_t*event){
+	(void)event;
+	(void)busmgr_refresh(busmgr_main.model);
+	busmgr_schedule();
+}
+
+static void back_clicked(lv_event_t*event){
+	(void)event;
+	busmgr_main.details_open=false;
+	apply_mode();
+}
+
+static lv_obj_t*bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t callback){
+	lv_obj_t*button=aux_m3_app_bar_action(bar,icon,NULL);
+	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,NULL);
+	return button;
+}
+
+static lv_obj_t*build_tree_pane(lv_obj_t*parent){
+	const aux_m3_scheme*scheme=aux_m3_scheme_current();
+	lv_obj_t*pane=lv_obj_create(parent),*strip;
+	char placeholder[64];
+	if(busmgr_main.model->mobile)lv_obj_set_size(pane,LV_PCT(100),LV_PCT(100));
+	else lv_obj_set_size(pane,aux_m3_dp(BUSMGR_TREE_WIDTH),LV_PCT(100));
+	lv_obj_set_style_bg_color(pane,scheme->surface_container_low,0);
+	lv_obj_set_style_bg_opa(pane,LV_OPA_COVER,0);
+	lv_obj_set_style_pad_all(pane,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_row(pane,aux_m3_dp(6),0);
+	lv_obj_set_flex_flow(pane,LV_FLEX_FLOW_COLUMN);
+	lv_obj_remove_flag(pane,LV_OBJ_FLAG_SCROLLABLE);
+	strip=lv_obj_create(pane);
+	lv_obj_set_size(strip,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_remove_flag(strip,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(strip,LV_OBJ_FLAG_CLICKABLE);
+	busmgr_main.filter=lv_textarea_create(strip);
+	lv_textarea_set_one_line(busmgr_main.filter,true);
+	snprintf(placeholder,sizeof(placeholder),BUSMGR_ICON_SEARCH "  %s",_("Search objects"));
+	lv_textarea_set_placeholder_text(busmgr_main.filter,placeholder);
+	lv_textarea_set_text(busmgr_main.filter,busmgr_main.model->filter);
+	lv_obj_set_width(busmgr_main.filter,LV_PCT(100));
+	lv_obj_set_style_radius(busmgr_main.filter,LV_RADIUS_CIRCLE,0);
+	lv_obj_set_style_bg_color(busmgr_main.filter,scheme->surface_container_high,0);
+	lv_obj_set_style_bg_opa(busmgr_main.filter,LV_OPA_COVER,0);
+	lv_obj_set_style_border_width(busmgr_main.filter,0,0);
+	lv_obj_set_style_pad_ver(busmgr_main.filter,aux_m3_dp(10),0);
+	lv_obj_add_event_cb(busmgr_main.filter,filter_changed,LV_EVENT_VALUE_CHANGED,NULL);
+	lv_obj_set_style_anim_duration(busmgr_main.filter,0,LV_PART_CURSOR);
+	busmgr_main.tree=aux_m3_page(pane);
+	lv_obj_set_flex_flow(busmgr_main.tree,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(busmgr_main.tree,aux_m3_dp(2),0);
+	busmgr_main.tree_status=aux_m3_text(pane,AUX_M3_TEXT_BODY_SMALL,"");
+	aux_m3_text_set_variant(busmgr_main.tree_status);
+	lv_label_set_long_mode(busmgr_main.tree_status,LV_LABEL_LONG_DOT);
+	return pane;
+}
+
+static lv_obj_t*build_details_pane(lv_obj_t*parent){
+	lv_obj_t*pane=lv_obj_create(parent),*path_bar;
+	static const char*const names[BUSMGR_TAB_COUNT]={
+		N_("Properties"),N_("Methods"),N_("Channels"),N_("Events"),
+	};
+	lv_obj_set_flex_grow(pane,1);
+	lv_obj_set_height(pane,LV_PCT(100));
+	lv_obj_set_flex_flow(pane,LV_FLEX_FLOW_COLUMN);
+	lv_obj_remove_flag(pane,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_style_pad_all(pane,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_row(pane,aux_m3_dp(6),0);
+	path_bar=lv_obj_create(pane);
+	lv_obj_set_size(path_bar,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_style_pad_hor(path_bar,aux_m3_dp(12),0);
+	lv_obj_set_style_pad_ver(path_bar,aux_m3_dp(6),0);
+	lv_obj_set_style_bg_opa(path_bar,LV_OPA_TRANSP,0);
+	lv_obj_remove_flag(path_bar,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(path_bar,LV_OBJ_FLAG_CLICKABLE);
+	busmgr_main.path_label=aux_m3_text(path_bar,AUX_M3_TEXT_TITLE,"/");
+	lv_label_set_long_mode(busmgr_main.path_label,LV_LABEL_LONG_DOT);
+	lv_obj_set_width(busmgr_main.path_label,LV_PCT(100));
+	busmgr_main.tabs=aux_m3_tabs(pane);
+	for(unsigned i=0;i<BUSMGR_TAB_COUNT;i++){
+		busmgr_main.pages[i]=lv_tabview_add_tab(busmgr_main.tabs,_(names[i]));
+		lv_obj_set_flex_flow(busmgr_main.pages[i],LV_FLEX_FLOW_COLUMN);
+		lv_obj_set_style_pad_all(busmgr_main.pages[i],aux_m3_dp(8),0);
+		lv_obj_set_style_pad_row(busmgr_main.pages[i],aux_m3_dp(6),0);
+	}
+	return pane;
+}
+
+void busmgr_ui_init(busmgr_model*model){
+	memset(&busmgr_main,0,sizeof(busmgr_main));
+	busmgr_main.model=model;
+}
+
+void busmgr_ui_destroy(void){
+	if(busmgr_timer)lv_timer_delete(busmgr_timer);
+	busmgr_timer=NULL;
+	if(busmgr_main.sync_pending)(void)lv_async_call_cancel(busmgr_sync,NULL);
+	if(trace_file){
+		fclose(trace_file);
+		trace_file=NULL;
+	}
+	memset(&busmgr_main,0,sizeof(busmgr_main));
+}
+
+void busmgr_ui_build(lv_obj_t*screen,void*opaque){
+	lv_obj_t*bar,*body;
+	const char*trace_path=getenv("BUSMGR_TRACE");
+	(void)opaque;
+	if(trace_path&&!trace_file)trace_file=fopen(trace_path,"a");
+	busmgr_main.screen=screen;
+	/* A rebuild cleans the screen, but dialogs live on the top layer. */
+	if(busmgr_main.call&&busmgr_main.call->dialog)aux_m3_dialog_close(busmgr_main.call->dialog);
+	if(busmgr_main.value_dialog)aux_m3_dialog_close(busmgr_main.value_dialog);
+	busmgr_main.events_text=NULL;
+	busmgr_main.value_dialog=NULL;
+	busmgr_main.call=NULL;
+	if(!busmgr_timer)busmgr_timer=lv_timer_create(tick,250,NULL);
+	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
+	bar=aux_m3_app_bar(screen,LV_SYMBOL_LEFT,_("Bus Manager"));
+	busmgr_main.navigation=aux_m3_app_bar_navigation(bar);
+	lv_obj_add_event_cb(busmgr_main.navigation,back_clicked,LV_EVENT_CLICKED,NULL);
+	(void)bar_action(bar,LV_SYMBOL_REFRESH,refresh_clicked);
+	body=lv_obj_create(screen);
+	lv_obj_set_width(body,LV_PCT(100));
+	lv_obj_set_flex_grow(body,1);
+	lv_obj_set_flex_flow(body,LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_all(body,0,0);
+	lv_obj_set_style_pad_column(body,aux_m3_dp(1),0);
+	lv_obj_remove_flag(body,LV_OBJ_FLAG_SCROLLABLE);
+	busmgr_main.tree_pane=build_tree_pane(body);
+	busmgr_main.details_pane=build_details_pane(body);
+	refresh_tree();
+	refresh_details();
+	busmgr_main.model->tree_dirty=busmgr_main.model->details_dirty=false;
+	apply_mode();
+	lv_obj_update_layout(screen);
+	trace("build path=%s mobile=%d screen=%d,%d tree=%d,%d",busmgr_main.model->path,
+		busmgr_main.model->mobile,lv_obj_get_width(screen),lv_obj_get_height(screen),
+		lv_obj_get_width(busmgr_main.tree_pane),lv_obj_get_height(busmgr_main.tree_pane));
+}
+
+int busmgr_ui_event(const struct window_event*event,void*opaque){
+	(void)opaque;
+	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+	if(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.input_type==EV_KEY&&
+		event->input.input_value&&event->input.input_code==KEY_ESC){
+		if(busmgr_main.model->mobile&&busmgr_main.details_open){
+			busmgr_main.details_open=false;
+			apply_mode();
+		}else if(busmgr_main.filter)lv_textarea_set_text(busmgr_main.filter,"");
+	}
+	return AUX_LV_APP_EVENT_NONE;
+}
+
+enum aux_lv_app_back_result busmgr_ui_back(void*opaque){
+	(void)opaque;
+	if(busmgr_main.model&&busmgr_main.model->mobile&&busmgr_main.details_open){
+		busmgr_main.details_open=false;
+		apply_mode();
+		return AUX_LV_APP_BACK_HANDLED;
+	}
+	return AUX_LV_APP_BACK_UNHANDLED;
+}

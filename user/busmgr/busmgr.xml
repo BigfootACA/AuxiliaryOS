@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<application id="busmgr" domain="busmgr">
+	<name>Bus Manager</name>
+	<exec>/bin/busmgr</exec>
+	<icon>busmgr</icon>
+</application>
