@@ -531,6 +531,10 @@ int busmgr_selftest(int bus){
 	check(busmgr_select_path(model,path)==0&&model->tree_selection_dirty&&!model->tree_dirty,
 		"selecting a path only invalidates the visible tree rows");
 	model->tree_selection_dirty=false;
+	model->tree_dirty=model->tree_selection_dirty=true;
+	check(busmgr_take_tree_dirty(model)==(BUSMGR_TREE_REFRESH|BUSMGR_TREE_SELECTION)&&
+		!model->tree_dirty&&!model->tree_selection_dirty,
+		"one sync takes refresh and selection changes without dropping either");
 	model->refresh_due=false;
 	value=ipcbus_value_int(1);
 	for(unsigned i=0;i<300;i++)if(value&&ipcbus_property_set(property,value)<0)break;

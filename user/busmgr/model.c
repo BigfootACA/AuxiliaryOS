@@ -448,6 +448,15 @@ int busmgr_select_path(busmgr_model*model,const char*path){
 	return result;
 }
 
+unsigned busmgr_take_tree_dirty(busmgr_model*model){
+	unsigned dirty=0;
+	if(!model)return 0;
+	if(model->tree_dirty)dirty|=BUSMGR_TREE_REFRESH,model->tree_dirty=false;
+	if(model->tree_selection_dirty)
+		dirty|=BUSMGR_TREE_SELECTION,model->tree_selection_dirty=false;
+	return dirty;
+}
+
 int busmgr_select_object(busmgr_model*model,const char*path,const char*name,int64_t kind){
 	int result=0;
 	if(!model||!path||!name||!*name){errno=EINVAL;return -1;}

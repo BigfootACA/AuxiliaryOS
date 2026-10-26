@@ -300,11 +300,12 @@ static lv_obj_t*tree_row_render(lv_obj_t*parent,size_t index,void*opaque){
 		entry->path,entry->name,entry->kind,selected);
 }
 
-static void refresh_tree(void){
+static int refresh_tree(void){
 	busmgr_model*model=busmgr_main.model;
 	const char*last_path=NULL;
 	char status[160];
-	if(!busmgr_main.tree)return;
+	int result=0;
+	if(!busmgr_main.tree)return -(errno=EINVAL);
 	busmgr_main.tree_row_count=0;
 	busmgr_main.tree_shown=0;
 	for(size_t i=0;i<model->count;i++){
@@ -318,15 +319,20 @@ static void refresh_tree(void){
 		busmgr_main.tree_shown++;
 	}
 	busmgr_main.tree_empty=!busmgr_main.tree_shown;
-	if(busmgr_main.tree_vlist)aux_m3_vlist_set_count(busmgr_main.tree_vlist,
-		busmgr_main.tree_empty?1:busmgr_main.tree_row_count);
-	if(model->error!=BUSMGR_ERROR_NONE)snprintf(status,sizeof(status),"%s",model_error_text(model));
+	if(busmgr_main.tree_vlist&&aux_m3_vlist_set_count(busmgr_main.tree_vlist,
+		busmgr_main.tree_empty?1:busmgr_main.tree_row_count)<0){
+		snprintf(status,sizeof(status),"%s: %s",_("Cannot show objects"),strerror(errno));
+		result=-1;
+	}else if(model->error!=BUSMGR_ERROR_NONE)
+		snprintf(status,sizeof(status),"%s",model_error_text(model));
 	else snprintf(status,sizeof(status),_("%zu objects shown"),busmgr_main.tree_shown);
 	if(busmgr_main.tree_status)lv_label_set_text(busmgr_main.tree_status,status);
+	return result;
 }
 
-static void refresh_tree_selection(void){
-	if(busmgr_main.tree_vlist)aux_m3_vlist_invalidate(busmgr_main.tree_vlist);
+static int refresh_tree_selection(void){
+	return busmgr_main.tree_vlist?aux_m3_vlist_invalidate(busmgr_main.tree_vlist):
+		-(errno=EINVAL);
 }
 
 static void add_empty(lv_obj_t*parent,const char*text){
@@ -686,15 +692,15 @@ static void update_call_dialog(void){
 
 static void busmgr_sync(void*unused){
 	busmgr_model*model=busmgr_main.model;
+	unsigned tree_dirty;
 	(void)unused;
 	busmgr_main.sync_pending=false;
 	if(!model)return;
 	if(model->refresh_due)(void)busmgr_refresh(model);
-	if(model->tree_dirty){
-		refresh_tree();
-		model->tree_dirty=false;
-	}else if(model->tree_selection_dirty)refresh_tree_selection();
-	model->tree_selection_dirty=false;
+	tree_dirty=busmgr_take_tree_dirty(model);
+	if((tree_dirty&BUSMGR_TREE_REFRESH)&&refresh_tree()<0)model->tree_dirty=true;
+	if((tree_dirty&BUSMGR_TREE_SELECTION)&&refresh_tree_selection()<0)
+		model->tree_selection_dirty=true;
 	if(model->details_dirty){
 		refresh_details();
 		model->details_dirty=false;
@@ -866,7 +872,7 @@ void busmgr_ui_build(lv_obj_t*screen,void*opaque){
 	lv_obj_remove_flag(body,LV_OBJ_FLAG_SCROLLABLE);
 	busmgr_main.tree_pane=build_tree_pane(body);
 	busmgr_main.details_pane=build_details_pane(body);
-	refresh_tree();
+	(void)refresh_tree();
 	refresh_details();
 	busmgr_main.model->tree_dirty=busmgr_main.model->details_dirty=false;
 	apply_mode();

@@ -15,6 +15,9 @@
 #define BUSMGR_LOG_LINE_MAX 512U
 #define BUSMGR_LOG_TEXT_MAX (BUSMGR_LOG_COUNT*(BUSMGR_LOG_LINE_MAX-1U)+BUSMGR_LOG_COUNT+1U)
 
+#define BUSMGR_TREE_REFRESH 1U
+#define BUSMGR_TREE_SELECTION 2U
+
 typedef enum busmgr_argument_type{
 	BUSMGR_ARGUMENT_NONE,
 	BUSMGR_ARGUMENT_STRING,
@@ -99,6 +102,7 @@ extern int busmgr_refresh(busmgr_model*model);
 extern int busmgr_set_filter(busmgr_model*model,const char*filter);
 extern int busmgr_select_path(busmgr_model*model,const char*path);
 extern int busmgr_select_object(busmgr_model*model,const char*path,const char*name,int64_t kind);
+extern unsigned busmgr_take_tree_dirty(busmgr_model*model);
 extern int busmgr_call(
 	busmgr_model*model,const char*path,const char*name,
 	busmgr_argument_type type,const char*text,uint64_t*request
