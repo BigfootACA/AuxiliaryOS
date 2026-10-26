@@ -54,7 +54,7 @@ int ath12k_board_parse(const void*data,size_t size,const char*name,unsigned type
 		bool match=false;
 		while(len){
 			if((r=next_ie(&body,&len,&sub,&part,&n)))return r;
-			if(sub==0)match=n==strlen(name)&&!memcmp(part,name,n);
+			if(sub==0)match|=n==strlen(name)&&!memcmp(part,name,n);
 			else if(sub==1&&match){
 				if(!n||n>256U*1024)return EBADMSG;
 				*out=part,*length=n;

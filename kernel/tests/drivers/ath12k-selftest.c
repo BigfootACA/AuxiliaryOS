@@ -59,6 +59,7 @@ static int fixtures(void){
 	memcpy(data,"QCA-ATH12K-BOARD",17);
 	if((r=ath12k_board_name(&id,name,sizeof(name),false)))goto out;
 	len=ie(body,0,name,strlen(name));
+	len+=ie(body+len,0,"alias",5);
 	len+=ie(body+len,1,image,7000);
 	size+=ie(data+size,0,body,len);
 	len=ie(body,0,"bus=pci",7);
@@ -311,13 +312,19 @@ static int ath12k_selftest(void){
 	CHECK(!ath12k_board_smbios(smbios,sizeof(smbios),variant,sizeof(variant))&&!strcmp(variant,"test"));
 	CHECK(ath12k_board_smbios(smbios,sizeof(smbios)-1,variant,sizeof(variant))==EBADMSG);
 	memcpy(data,"QCA-ATH12K-BOARD",17);
-	n=ie(body,0,"key",3);n+=ie(body+n,1,"data",4);
+	n=ie(body,0,"key",3);n+=ie(body+n,0,"alias",5);n+=ie(body+n,1,"data",4);
 	len=20+ie(data+20,0,body,n);
 	CHECK(!ath12k_board_parse(data,len,"key",0,&out_data,&n)&&n==4&&!memcmp(out_data,"data",4));
+	CHECK(!ath12k_board_parse(data,len,"alias",0,&out_data,&n)&&n==4&&!memcmp(out_data,"data",4));
 	CHECK(ath12k_board_parse(data,len,"other",0,&out_data,&n)==ENOENT);
 	CHECK(ath12k_board_parse(data,len-1,"key",0,&out_data,&n)==EBADMSG);
 	put32(data+24,UINT32_MAX);
 	CHECK(ath12k_board_parse(data,len,"key",0,&out_data,&n)==EBADMSG);
+	n=ie(body,0,"key",3);
+	len=20+ie(data+20,0,body,n);
+	n=ie(body,0,"other",5);n+=ie(body+n,1,"data",4);
+	len+=ie(data+len,0,body,n);
+	CHECK(ath12k_board_parse(data,len,"key",0,&out_data,&n)==ENOENT);
 	CHECK(!fixtures());
 	CHECK(!firmware_rules());
 	CHECK(!negotiation(0,false,false,false));
