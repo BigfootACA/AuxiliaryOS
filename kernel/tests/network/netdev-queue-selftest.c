@@ -4,7 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <kernel/core/log.h>
+#include <kernel/core/irq.h>
 #include <kernel/net/netdevice.h>
+#include <kernel/soc/cpu.h>
+#include <kernel/task/handoff.h>
 #include <kernel/task/sync.h>
 #include <kernel/tests/selftest.h>
 #include <kernel/time/timer.h>
@@ -942,6 +945,154 @@ static void queue_byte_limit_case(void)
 done:
 	queue_cleanup(fixture);
 }
+
+#if defined(__aarch64__)
+#define REGISTRY_TEST_SGI 14U
+
+struct registry_irq_test {
+	net_device *dev;
+	unsigned int hits, errors;
+	bool stop;
+};
+
+static bool registry_irq(unsigned int irq, void *argument)
+{
+	struct registry_irq_test *test = argument;
+	net_device *dev = netdev_get(test->dev);
+
+	(void)irq;
+	if (irq_enabled() || dev != test->dev)
+		__atomic_add_fetch(&test->errors, 1, __ATOMIC_RELAXED);
+	if (dev) {
+		if (netdev_tx_wake(dev))
+			__atomic_add_fetch(&test->errors, 1, __ATOMIC_RELAXED);
+		netdev_put(dev);
+	}
+	__atomic_add_fetch(&test->hits, 1, __ATOMIC_RELEASE);
+	return true;
+}
+
+static int registry_irq_sender(void *argument)
+{
+	struct registry_irq_test *test = argument;
+
+	while (!__atomic_load_n(&test->stop, __ATOMIC_ACQUIRE)) {
+		if (irq_send_ipi(REGISTRY_TEST_SGI, 1))
+			__atomic_add_fetch(&test->errors, 1, __ATOMIC_RELAXED);
+		task_msleep(1);
+	}
+	return 0;
+}
+#endif
+
+static int netdev_registry_selftest(void)
+{
+#if defined(__aarch64__)
+	struct registry_irq_test *test = NULL;
+	struct queue_fixture *fixture = NULL;
+	net_device_info info[2];
+	irq_data *data = irq_get_data(REGISTRY_TEST_SGI);
+	irq_stat stat;
+	task *sender = NULL;
+	uint64_t deadline;
+	unsigned int cursor = 0, reads = 0, hits = 0;
+	int binding, r = 0;
+	bool masked, registered = false, started = false, drained = true;
+
+	checks = failures = 0;
+	if (!cpus_virt_map[1] || cpus_virt_map[1]->status != CPU_RUNNING ||
+	    !data || data->hwirq != REGISTRY_TEST_SGI ||
+	    !(data->flags & IRQ_DATA_PER_CPU))
+		goto skip;
+	while (irq_stat_next(&cursor, &stat))
+		if (stat.irq == REGISTRY_TEST_SGI)
+			goto skip;
+	if (task_get_cpu_binding(task_current(), &binding) ||
+	    task_bind_cpu(task_current(), 0))
+		return EBUSY;
+	task_yield();
+	if (irq_get_irqchip_state(REGISTRY_TEST_SGI, IRQCHIP_STATE_MASKED, &masked) || !masked)
+		goto out;
+	fixture = queue_create(4);
+	if (!fixture)
+		goto out;
+	test = zalloc(sizeof(*test));
+	if (!test) {
+		r = ENOMEM;
+		goto out;
+	}
+	test->dev = fixture->dev;
+	r = irq_register(REGISTRY_TEST_SGI, registry_irq, test, "netdev-registry-test");
+	if (!queue_check(!r, "register a free SGI for completion reference acquisition"))
+		goto out;
+	registered = true;
+	irq_enable(REGISTRY_TEST_SGI);
+	sender = task_create_kernel_ex("netdev-registry-ipi", registry_irq_sender, test,
+				       TASK_PRIORITY_DEFAULT, false);
+	if (!queue_check(sender && !task_bind_cpu(sender, 1) && !task_start(sender),
+			 "send completion interrupts from another CPU"))
+		goto out;
+	started = true;
+	deadline = timer_read_milliseconds() + 500;
+	do {
+		net_device *dev = netdev_get_by_name(test->dev->name);
+
+		if (dev != test->dev || netdev_snapshot(info, ARRAYLEN(info), NULL, NULL))
+			__atomic_add_fetch(&test->errors, 1, __ATOMIC_RELAXED);
+		if (dev)
+			netdev_put(dev);
+		dev = netdev_get_by_index(test->dev->ifindex);
+		if (dev != test->dev)
+			__atomic_add_fetch(&test->errors, 1, __ATOMIC_RELAXED);
+		if (dev)
+			netdev_put(dev);
+		reads++;
+	} while (timer_read_milliseconds() < deadline);
+out:
+	if (test)
+		__atomic_store_n(&test->stop, true, __ATOMIC_RELEASE);
+	if (started) {
+		r = task_join(sender, NULL);
+		drained = !r;
+		task_msleep(1);
+	} else if (sender) {
+		task_free(sender);
+	}
+	if (registered) {
+		int cleanup;
+
+		irq_disable(REGISTRY_TEST_SGI);
+		cleanup = irq_unregister_handler(REGISTRY_TEST_SGI, registry_irq, test);
+		if (cleanup)
+			drained = false;
+		if (!r)
+			r = cleanup;
+	}
+	if (test)
+		hits = __atomic_load_n(&test->hits, __ATOMIC_ACQUIRE);
+	if (started)
+		queue_check(!r && reads && hits &&
+			    !__atomic_load_n(&test->errors, __ATOMIC_RELAXED),
+			    "registry lookups and snapshots progress across hard IRQ get, wake and put");
+	if (drained) {
+		if (fixture)
+			queue_cleanup(fixture);
+		free(test);
+	}
+	if (task_bind_cpu(task_current(), binding))
+		r = EBUSY;
+	task_yield();
+	log_info("netdev registry IRQ self test done: %u checks, %u failures, %u IRQs, %u reads",
+		 checks, failures, hits, reads);
+	return r ? r : failures ? EIO : 0;
+skip:
+#endif
+	log_info("netdev registry IRQ test requires two CPUs and a free SGI");
+	return 0;
+}
+
+REGISTER_DRIVER_SELFTEST(netdev_registry, "netdev-registry", "Network registry across completion IRQs",
+			netdev_registry_selftest, SELFTEST_DEFAULT);
 
 static int netdev_queue_selftest(void)
 {

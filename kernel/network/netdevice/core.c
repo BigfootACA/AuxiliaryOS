@@ -21,6 +21,7 @@
 #include<kernel/net/netdevice.h>
 #include "tx-queue.h"
 
+/* TX completion IRQs can acquire device references. */
 static spinlock netdev_lock=spinlock_initiator;
 static net_device*netdev_list;
 static netdev_unregister_notifier*unregister_notifiers;
@@ -125,8 +126,9 @@ enum{NETDEV_NOTIFY_REMOVE,NETDEV_NOTIFY_CHANGE,NETDEV_NOTIFY_ADD};
 static void netdev_run_notifiers(net_device*dev,unsigned event){
 	netdev_unregister_notifier*snapshot[NETDEV_RX_HANDLERS_MAX],*notifier;
 	size_t i=0;
+	uintn_t flags;
 	if(unlikely(!dev))return;
-	spinlock_lock(&netdev_lock);
+	flags=spinlock_lock_irqsave(&netdev_lock);
 	for(
 		notifier=unregister_notifiers;notifier&&i<ARRAYLEN(snapshot);
 		notifier=notifier->next
@@ -135,16 +137,16 @@ static void netdev_run_notifiers(net_device*dev,unsigned event){
 			notifier->active++;
 			snapshot[i++]=notifier;
 		}
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	for(size_t n=0;n<i;n++){
 		netdev_unregister_notify_fn fn;
 		notifier=snapshot[n];
 		if((fn=event==NETDEV_NOTIFY_ADD?notifier->added:
 			event==NETDEV_NOTIFY_CHANGE?notifier->changed:notifier->notify))fn(dev);
-		spinlock_lock(&netdev_lock);
+		flags=spinlock_lock_irqsave(&netdev_lock);
 		WARN_ON(!notifier->active);
 		if(notifier->active)notifier->active--;
-		spinlock_unlock(&netdev_lock);
+		spinlock_unlock_irqrestore(&netdev_lock,flags);
 	}
 }
 
@@ -153,27 +155,29 @@ void netdev_notify_changed(net_device*dev){
 }
 
 net_device*netdev_get(net_device*dev){
+	uintn_t flags;
 	if(unlikely(!dev))return NULL;
-	spinlock_lock(&netdev_lock);
+	flags=spinlock_lock_irqsave(&netdev_lock);
 	if(unlikely(!dev->refcnt))dev=NULL;
 	else dev->refcnt++;
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	return dev;
 }
 
 void netdev_put(net_device*dev){
 	bool release=false;
+	uintn_t flags;
 	if(unlikely(!dev))return;
-	spinlock_lock(&netdev_lock);
+	flags=spinlock_lock_irqsave(&netdev_lock);
 	if(WARN_ON(!dev->refcnt)){
-		spinlock_unlock(&netdev_lock);
+		spinlock_unlock_irqrestore(&netdev_lock,flags);
 		return;
 	}
 	if(--dev->refcnt==0){
 		if(WARN_ON(dev->registered))dev->refcnt++;
 		else release=true;
 	}
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	if(release)free(dev);
 }
 
@@ -184,14 +188,14 @@ void*netdev_priv(net_device*dev){
 int netdev_register(net_device*dev){
 	int r;
 	uint32_t index;
-	uintn_t flags;
+	uintn_t flags,registry_flags;
 	if(
 		unlikely(
 			!dev||!dev->ops||!dev->ops->start_xmit||!name_valid(dev->name,true)
 		)
 	)RET(EINVAL);
 	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
-	spinlock_lock(&netdev_lock);
+	registry_flags=spinlock_lock_irqsave(&netdev_lock);
 	if(dev->registered){
 		r=EEXIST;
 		goto done;
@@ -218,7 +222,7 @@ int netdev_register(net_device*dev){
 	dev->refcnt++; /* registry reference */
 	r=0;
 	done:
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,registry_flags);
 	mutex_unlock(&dev->lifecycle_lock);
 	if(r)return SETERR(r);
 	netdev_run_notifiers(dev,NETDEV_NOTIFY_ADD);
@@ -228,15 +232,15 @@ int netdev_register(net_device*dev){
 int netdev_unregister(net_device*dev){
 	net_device**at;
 	bool stop;
-	uintn_t dev_flags,tx_flags;
+	uintn_t dev_flags,tx_flags,registry_flags;
 	int r=0;
 	if(unlikely(!dev))RET(EINVAL);
 	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
 	tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
-	spinlock_lock(&netdev_lock);
+	registry_flags=spinlock_lock_irqsave(&netdev_lock);
 	for(at=&netdev_list;*at&&*at!=dev;at=&(*at)->next);
 	if(!*at){
-		spinlock_unlock(&netdev_lock);
+		spinlock_unlock_irqrestore(&netdev_lock,registry_flags);
 		spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
 		mutex_unlock(&dev->lifecycle_lock);
 		RET(ENOENT);
@@ -249,7 +253,7 @@ int netdev_unregister(net_device*dev){
 	dev->stop_pending=stop;
 	dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,registry_flags);
 	(void)wait_queue_wake_all(&dev->tx_ready_wait);
 	/* The state is already down, so no new TX or RX callback can enter. Drain
 	 * callbacks before stopping the driver, but do not let a pending signal abort an
@@ -277,10 +281,10 @@ int netdev_unregister(net_device*dev){
 		mutex_unlock(&dev->lifecycle_lock);
 		return SETERR(r);
 	}
-	spinlock_lock(&netdev_lock);
+	registry_flags=spinlock_lock_irqsave(&netdev_lock);
 	for(at=&netdev_list;*at&&*at!=dev;at=&(*at)->next);
 	if(unlikely(!*at)){
-		spinlock_unlock(&netdev_lock);
+		spinlock_unlock_irqrestore(&netdev_lock,registry_flags);
 		mutex_unlock(&dev->lifecycle_lock);
 		RET(ENOENT);
 	}
@@ -291,7 +295,7 @@ int netdev_unregister(net_device*dev){
 	dev->stop_pending=false;
 	dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,registry_flags);
 	netdev_run_notifiers(dev,NETDEV_NOTIFY_REMOVE);
 	/* Dynamic receive-mode ownership ends with this device registration. */
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
@@ -307,15 +311,16 @@ int netdev_unregister(net_device*dev){
 }
 
 int netdev_register_unregister_notifier(netdev_unregister_notifier*notifier){
+	uintn_t flags;
 	if(unlikely(!notifier||!notifier->notify))RET(EINVAL);
-	spinlock_lock(&netdev_lock);
+	flags=spinlock_lock_irqsave(&netdev_lock);
 	for(netdev_unregister_notifier*it=unregister_notifiers;it;it=it->next)
 		if(it==notifier||it->notify==notifier->notify){
-			spinlock_unlock(&netdev_lock);
+			spinlock_unlock_irqrestore(&netdev_lock,flags);
 			RET(EEXIST);
 		}
 	if(unregister_notifier_count>=NETDEV_RX_HANDLERS_MAX){
-		spinlock_unlock(&netdev_lock);
+		spinlock_unlock_irqrestore(&netdev_lock,flags);
 		RET(ENOSPC);
 	}
 	notifier->next=unregister_notifiers;
@@ -323,49 +328,52 @@ int netdev_register_unregister_notifier(netdev_unregister_notifier*notifier){
 	notifier->registered=true;
 	unregister_notifiers=notifier;
 	unregister_notifier_count++;
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	return 0;
 }
 
 int netdev_unregister_unregister_notifier(netdev_unregister_notifier*notifier){
 	netdev_unregister_notifier**at;
+	uintn_t flags;
 	if(unlikely(!notifier))RET(EINVAL);
-	spinlock_lock(&netdev_lock);
+	flags=spinlock_lock_irqsave(&netdev_lock);
 	for(at=&unregister_notifiers;*at&&*at!=notifier;at=&(*at)->next);
 	if(!*at){
-		spinlock_unlock(&netdev_lock);
+		spinlock_unlock_irqrestore(&netdev_lock,flags);
 		RET(ENOENT);
 	}
 	if(notifier->active){
-		spinlock_unlock(&netdev_lock);
+		spinlock_unlock_irqrestore(&netdev_lock,flags);
 		RET(EBUSY);
 	}
 	*at=notifier->next;
 	notifier->next=NULL;
 	notifier->registered=false;
 	if(unregister_notifier_count)unregister_notifier_count--;
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	return 0;
 }
 
 net_device*netdev_get_by_name(const char*name){
 	net_device*dev;
+	uintn_t flags;
 	if(unlikely(!name||!name[0]))EPRET(EINVAL);
-	spinlock_lock(&netdev_lock);
+	flags=spinlock_lock_irqsave(&netdev_lock);
 	dev=find_name_locked(name);
 	if(dev)dev->refcnt++;
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	if(!dev)SETERR(ENODEV);
 	return dev;
 }
 
 net_device*netdev_get_by_index(uint32_t ifindex){
 	net_device*dev;
+	uintn_t flags;
 	if(unlikely(!ifindex))EPRET(EINVAL);
-	spinlock_lock(&netdev_lock);
+	flags=spinlock_lock_irqsave(&netdev_lock);
 	dev=find_index_locked(ifindex);
 	if(dev)dev->refcnt++;
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	if(!dev)SETERR(ENODEV);
 	return dev;
 }
@@ -403,8 +411,9 @@ int netdev_snapshot(
 ){
 	net_device*dev;
 	size_t count=0,used=0;
+	uintn_t registry_flags;
 	if(unlikely(capacity&&!out))RET(EINVAL);
-	spinlock_lock(&netdev_lock);
+	registry_flags=spinlock_lock_irqsave(&netdev_lock);
 	for(dev=netdev_list;dev;dev=dev->next){
 		if(used<capacity){
 			uintn_t flags=spinlock_lock_irqsave(&dev->lock);
@@ -414,7 +423,7 @@ int netdev_snapshot(
 		}
 		count++;
 	}
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,registry_flags);
 	if(written)*written=used;
 	if(total)*total=count;
 	return 0;
@@ -422,10 +431,10 @@ int netdev_snapshot(
 
 int netdev_set_name(net_device*dev,const char*name){
 	int r=0;
-	uintn_t flags;
+	uintn_t flags,registry_flags;
 	if(unlikely(!dev||!name_valid(name,false)))RET(EINVAL);
 	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
-	spinlock_lock(&netdev_lock);
+	registry_flags=spinlock_lock_irqsave(&netdev_lock);
 	if(!dev->registered)r=ENODEV;
 	else if(find_name_locked(name)&&strcmp(dev->name,name))r=EEXIST;
 	else{
@@ -433,7 +442,7 @@ int netdev_set_name(net_device*dev,const char*name){
 		strlcpy(dev->name,name,sizeof(dev->name));
 		spinlock_unlock_irqrestore(&dev->lock,flags);
 	}
-	spinlock_unlock(&netdev_lock);
+	spinlock_unlock_irqrestore(&netdev_lock,registry_flags);
 	mutex_unlock(&dev->lifecycle_lock);
 	if(r)return SETERR(r);
 	return 0;
