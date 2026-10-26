@@ -1706,25 +1706,31 @@ static void test_window(void){
 	aux_lv_tick(33);
 	aux_lv_timer_handler();
 	check(aux_lv_window_present(window)==0&&window_mock.accessibility_sets==1&&
-		window_fake_accessibility_find(&window_mock,"Theme Dark",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
-		focused_contains("Theme Dark")&&
+		window_fake_accessibility_find(
+			&window_mock,"Theme Material 3 Dark",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+		)&&
+		focused_contains("Theme Material 3 Dark")&&
 		window_fake_accessibility_find(&window_mock,"Wi-Fi",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"Performance",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"Network",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"Logging",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"About",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"the home page publishes its rows, each named by its headline and value");
-	check(press(window,"Theme Dark")&&
-		window_fake_accessibility_find(&window_mock,"Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+	check(press(window,"Theme Material 3 Dark")&&
+		window_fake_accessibility_find(&window_mock,"Material 3 Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"Back",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"a row opens its page of choices");
-	check(press(window,"Light")&&settings_ui_prefs()->theme==SHELL_PREFS_THEME_LIGHT&&
+	check(press(window,"Material 3 Light")&&settings_ui_prefs()->theme==SHELL_PREFS_THEME_LIGHT&&
+		!strcmp(settings_ui_prefs()->theme_pack,"material3-light")&&
 		preferences_mock.saves==1&&preferences_mock.notifications==1&&
-		preferences_mock.saved.theme==SHELL_PREFS_THEME_LIGHT,
+		preferences_mock.saved.theme==SHELL_PREFS_THEME_LIGHT&&
+		!strcmp(preferences_mock.saved.theme_pack,"material3-light"),
 		"a choice is saved and announced");
 	(void)window_event_type(WINDOW_EVENT_KEYBOARD_FOCUS_IN,0);
 	check(escape_to_home(window)&&
-		window_fake_accessibility_find(&window_mock,"Theme Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		window_fake_accessibility_find(
+			&window_mock,"Theme Material 3 Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+		),
 		"escape goes back home, where the row shows the new choice");
 	check(press(window,"Network")&&label_contains("10.0.2.15")&&label_contains("eth0"),
 		"the network page shows what the backend reports");
