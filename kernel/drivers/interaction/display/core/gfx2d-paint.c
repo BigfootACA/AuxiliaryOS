@@ -88,6 +88,21 @@ static int32_t angle(int64_t x,int64_t y){
 
 static int32_t norm(int32_t a){a%=360*FP;return a<0?a+360*FP:a;}
 
+void gfx2d_arc_cap(const struct gfx2d_paint*p,unsigned end,int32_t point[2]){
+	int64_t outer=p->point[2]/256,inner=MAX(0,outer-p->width/256),radius=(outer+inner)/2;
+	int32_t target=norm(end?p->end_angle:p->start_angle),quadrant=target/(90*FP),q=target%(90*FP);
+	int64_t lo=0,hi=radius;
+	while(lo<hi){
+		int64_t mx=(lo+hi)/2,my=root(radius*radius-mx*mx);
+		if(angle(mx,my)>q)lo=mx+1;else hi=mx;
+	}
+	int64_t ex=lo,ey=root(radius*radius-ex*ex),tx=ex;
+	if(quadrant==1)ex=-ey,ey=tx;
+	if(quadrant==2)ex=-ex,ey=-ey;
+	if(quadrant==3)ex=ey,ey=-tx;
+	point[0]=ex,point[1]=ey;
+}
+
 static bool rounded(const struct gfx2d_paint*p,int64_t x,int64_t y,int64_t inset,bool shadow){
 	int64_t left=p->box[0]/256,top=p->box[1]/256;
 	int64_t w=p->box[2]/256,h=p->box[3]/256;
@@ -158,23 +173,13 @@ static bool hit(const struct gfx2d_cmd*c,int64_t x,int64_t y){
 		if(rel<=sweep&&d<=outer*outer&&d>=inner*inner)return true;
 		/* A round endpoint is a disk around the arc's centerline. */
 		if(c->flags&(GFX2D_ROUND_START|GFX2D_ROUND_END)){
-			int64_t radius=(outer+inner)/2,cap=(outer-inner)/2;
+			int64_t cap=(outer-inner)/2;
 			for(unsigned end=0;end<2;end++){
 				if(!(c->flags&(end?GFX2D_ROUND_END:GFX2D_ROUND_START)))continue;
-				int32_t target=norm(end?p->end_angle:p->start_angle);
-				int64_t lo=-radius,hi=radius;
-				/* Project the endpoint by searching the first-quadrant circle. */
-				int32_t quadrant=target/(90*FP),q=target%(90*FP);
-				lo=0,hi=radius;
-				while(lo<hi){
-					int64_t mx=(lo+hi)/2,my=root(radius*radius-mx*mx);
-					if(angle(mx,my)>q)lo=mx+1;else hi=mx;
-				}
-				int64_t ex=lo,ey=root(radius*radius-ex*ex),tx=ex;
-				if(quadrant==1)ex=-ey,ey=tx;
-				if(quadrant==2)ex=-ex,ey=-ey;
-				if(quadrant==3)ex=ey,ey=-tx;
-				if((dx-ex)*(dx-ex)+(dy-ey)*(dy-ey)<=cap*cap)return true;
+				int32_t point[2];
+				gfx2d_arc_cap(p,end,point);
+				int64_t px=dx-point[0],py=dy-point[1];
+				if(px*px+py*py<=cap*cap)return true;
 			}
 		}
 	}

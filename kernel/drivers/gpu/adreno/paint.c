@@ -80,6 +80,11 @@ int adreno_paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addre
 	params[4]=addresses->command,params[5]=addresses->command>>32;
 	params[6]=addresses->temporary,params[7]=addresses->temporary>>32;
 	params[8]=op->src?op->src->stride:0,params[9]=op->dst->stride;
+	if(op->cmd.op==GFX2D_ARC)for(unsigned end=0;end<2;end++){
+		int32_t point[2];
+		gfx2d_arc_cap(&op->cmd.paint,end,point);
+		params[12+end*2]=point[0],params[13+end*2]=point[1];
+	}
 	unsigned w=(op->cmd.to.w+7U)/8U,h=(op->cmd.to.h+7U)/8U;
 	const adreno_shader*program=programs[op->cmd.op];
 	if(op->cmd.op==GFX2D_SHADOW){

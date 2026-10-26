@@ -47,6 +47,10 @@ static const paint_case paint_cases[]={
 	{"arc-caps",GFX2D_ARC,0,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"arc-full",GFX2D_ARC,1,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"arc-wrap",GFX2D_ARC,2,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"arc-large-clipped",GFX2D_ARC,3,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"arc-large-cap",GFX2D_ARC,4,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"arc-tiny-cap",GFX2D_ARC,5,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"arc-wide-cap",GFX2D_ARC,6,FORMAT_BGRA8888,FORMAT_BGRA8888},
 };
 
 static void paint_case_init(const paint_case*test,struct gfx2d_cmd*c){
@@ -123,6 +127,22 @@ static void paint_case_init(const paint_case*test,struct gfx2d_cmd*c){
 		if(test->variant==1)c->paint.start_angle=0,c->paint.end_angle=360*fp;
 		else c->flags|=GFX2D_ROUND_START|GFX2D_ROUND_END;
 		if(test->variant==2)c->paint.start_angle=-60*fp,c->paint.end_angle=60*fp;
+		if(test->variant==3||test->variant==4){
+			c->paint.point[0]=(test->variant==3?503:359)*fp;
+			c->paint.point[1]=(test->variant==3?8:-343)*fp;
+			c->paint.point[2]=503*fp,c->paint.width=15*fp;
+			c->paint.start_angle=135*fp,c->paint.end_angle=9*fp;
+		}
+		if(test->variant==5){
+			c->paint.point[0]=8*fp+fp/8-256,c->paint.point[1]=8*fp+fp/8;
+			c->paint.point[2]=512,c->paint.width=256;
+			c->paint.start_angle=45*fp,c->paint.end_angle=90*fp;
+		}
+		if(test->variant==6){
+			c->paint.point[0]=8*fp+fp/8+256,c->paint.point[1]=8*fp+fp/8-256;
+			c->paint.point[2]=fp,c->paint.width=fp;
+			c->paint.start_angle=38*fp,c->paint.end_angle=90*fp;
+		}
 	}
 }
 #endif

@@ -85,6 +85,8 @@ extern bool gfx_bo_alias(const gfx_bo*a,const gfx_bo*b);
 extern int gfx2d_validate(const gfx2d_op*op);
 extern int gfx2d_paint_validate(const gfx2d_op*op);
 extern int gfx2d_paint_exec(const gfx2d_op*op);
+/* Endpoint offsets use 1/256 pixel units. */
+extern void gfx2d_arc_cap(const struct gfx2d_paint*p,unsigned end,int32_t point[2]);
 extern int gfx2d_execute_counted(const gfx2d_op*op,bool*hardware);
 extern int gfx2d_execute_batch(const gfx2d_op*ops,size_t count,uint64_t*hardware,uint64_t*software);
 extern int gfx2d_accelerate_batch(const gfx2d_op*ops,size_t count);

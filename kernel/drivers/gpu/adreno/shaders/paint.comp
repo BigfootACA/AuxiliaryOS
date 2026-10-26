@@ -11,6 +11,7 @@ layout(push_constant,std430) uniform Args {
 	Input command;
 	Output temporary;
 	uint srcstride,dststride,srcformat,dstformat,pass;
+	int cap_y0,cap_x1,cap_y1;
 } args;
 #define C(i) args.command.d[i]
 #define P(i) int(C(16+(i)))
@@ -132,24 +133,20 @@ bool hit(int64_t x,int64_t y,uint op){
 		if(P(8)==0||P(45)==P(46))return false;
 		int64_t dx=x-P(13)/256,dy=y-P(14)/256,outer=P(15)/256,inner=max(L(0),outer-P(8)/256);
 		int64_t d=dx*dx+dy*dy;
+		bool ring=d<=outer*outer&&d>=inner*inner;
 		int sweep=P(46)-P(45);
-		if(sweep>=360*FP||sweep<=-360*FP)return d<=outer*outer&&d>=inner*inner;
+		if(sweep>=360*FP||sweep<=-360*FP)return ring;
+		if(!ring){
+			int64_t low=max(L(0),inner-1),high=outer+1;
+			if((C(3)&96)==0||d<low*low||d>high*high)return false;
+		}
 		sweep=norm(sweep);
-		if(norm(angle(dx,dy)-norm(P(45)))<=sweep&&d<=outer*outer&&d>=inner*inner)return true;
+		if(ring&&norm(angle(dx,dy)-norm(P(45)))<=sweep)return true;
 		if((C(3)&96)!=0){
-			int64_t radius=(outer+inner)/2,cap=(outer-inner)/2;
+			int64_t cap=(outer-inner)/2;
 			for(uint end=0;end<2;end++){
 				if((C(3)&(end!=0?64:32))==0)continue;
-				int target=norm(end!=0?P(46):P(45)),quadrant=target/(90*FP),q=target%(90*FP);
-				int64_t lo=0,hi=radius;
-				while(lo<hi){
-					int64_t mx=(lo+hi)/2,my=L(root(uint64_t(radius*radius-mx*mx)));
-					if(angle(mx,my)>q)lo=mx+1;else hi=mx;
-				}
-				int64_t ex=lo,ey=L(root(uint64_t(radius*radius-ex*ex))),tx=ex;
-				if(quadrant==1){ex=-ey;ey=tx;}
-				if(quadrant==2){ex=-ex;ey=-ey;}
-				if(quadrant==3){ex=ey;ey=-tx;}
+				int64_t ex=end!=0?args.cap_x1:int(args.pass),ey=end!=0?args.cap_y1:args.cap_y0;
 				if((dx-ex)*(dx-ex)+(dy-ey)*(dy-ey)<=cap*cap)return true;
 			}
 		}
