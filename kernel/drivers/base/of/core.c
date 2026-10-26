@@ -27,8 +27,8 @@ char*of_get_path(of_node*node,size_t*length){
 	if(unlikely(!of_node_get_fdt(node)))return NULL;
 	if(unlikely(!(ret=zalloc(PAGE_SIZE*2))))return NULL;
 	r=fdt_get_path(of_node_get_fdt(node),node->node,ret,PAGE_SIZE*2-1);
-	if(likely(r>0)){
-		if(length)*length=r;
+	if(likely(r>=0)){
+		if(length)*length=strlen(ret);
 		return ret;
 	}
 	free(ret);
