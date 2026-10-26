@@ -7,6 +7,9 @@ kifs-programs := esysmgr esysctl busctl busmgr devctl confd sshd logd logctl log
 kifs-libraries := libc libconf libcompress liblvgl libgui libmxml libtsm libyaml libcjson \
 	libhivex libbcdedit libfuse3
 kifs-units := confd sshd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp
+ifeq ($(CONFIG_MODULES),y)
+kifs-units += modules
+endif
 $(O)/kernel/fs/kifs/builtin.S.o: \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-programs))) \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.so,$(kifs-libraries))) \

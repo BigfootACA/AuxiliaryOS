@@ -73,5 +73,6 @@ extern int setpci_main(int argc,char**argv);
 extern int usb_devices_main(int argc,char**argv);
 extern int usbhid_dump_main(int argc,char**argv);
 extern int usbreset_main(int argc,char**argv);
+extern int modules_main(int argc,char**argv);
 
 #endif

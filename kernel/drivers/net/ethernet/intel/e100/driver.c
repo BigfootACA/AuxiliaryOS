@@ -430,3 +430,6 @@ static pci_driver e100_driver={
 };
 
 REGISTER_PCI_DRIVER(e100_driver);
+#ifdef MODULE
+MODULE_DEVICE_TABLE(pci,e100_pci_ids);
+#endif

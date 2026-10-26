@@ -1,0 +1,15 @@
+name: modules
+type: service
+description: Load matching kernel modules over IPCBUS
+wanted-by: [base]
+before: [base]
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  console: null
+  actions:
+    start:
+      command: /bin/modprobe --watch

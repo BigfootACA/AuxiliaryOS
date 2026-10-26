@@ -85,6 +85,9 @@ KIFS_UNIT(unit_bootmgrd,bootmgrd)
 KIFS_UNIT(unit_btmgrd,btmgrd)
 KIFS_UNIT(unit_desktop_session,desktop-session)
 KIFS_UNIT(unit_network_dhcp,network-dhcp)
+#ifdef CONFIG_MODULES
+KIFS_UNIT(unit_modules,modules)
+#endif
 KIFS_FILE(confd_desktop,"/etc/confd/desktop.conf",SRCDIR,/user/confd/defaults/desktop.conf,0444)
 KIFS_FILE(sshd_config,"/etc/sshd.conf",SRCDIR,/user/sshd/sshd.conf,0444)
 KIFS_FILE(cacert,"/etc/ssl/certs/ca-certificates.crt",SRCDIR,/libs/mbedtls/cacert.pem,0444)
@@ -133,6 +136,12 @@ KIFS_APP(i2cget,ktools)
 KIFS_APP(i2cset,ktools)
 KIFS_APP(i2ctransfer,ktools)
 KIFS_APP(kexec,ktools)
+#ifdef CONFIG_MODULES
+KIFS_APP(insmod,ktools)
+KIFS_APP(rmmod,ktools)
+KIFS_APP(lsmod,ktools)
+KIFS_APP(modprobe,ktools)
+#endif
 KIFS_APP(losetup,ktools)
 KIFS_APP(lsblk,ktools)
 KIFS_APP(lsgpio,ktools)

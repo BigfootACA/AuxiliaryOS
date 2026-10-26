@@ -1,5 +1,8 @@
 target-user-ktools += $(O)/user/ktools/main.c.o
 target-user-ktools += $(O)/user/ktools/common.c.o
+ifeq ($(CONFIG_MODULES),y)
+target-user-ktools += $(O)/user/ktools/modules.c.o
+endif
 target-user-ktools += $(O)/user/ktools/kexec.c.o
 target-user-ktools += $(O)/user/ktools/kexec-buffer.c.o
 target-user-ktools += $(O)/user/ktools/kexec-raw.c.o

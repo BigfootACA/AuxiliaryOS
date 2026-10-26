@@ -9,7 +9,10 @@ test-locales := $(filter-out $(initramfs-locales),$(user-mo-files))
 initramfs-deps := $(initramfs-icons) \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
 		$(TOPDIR)/user/lvgl-benchmark/%,$(wildcard $(TOPDIR)/user/*/*.xml)) \
-	$(initramfs-locales)
+	$(initramfs-locales) $(KCONFIG_AUTOCONFIG)
+ifeq ($(CONFIG_MODULES),y)
+initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
+endif
 test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest script-selftest script-check portal-selftest \
 	portal-overlay-test ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test gfx2d-scene gui-gfx2d-bench \
 	gui-simd-selftest wifi-test crypto-test compress-test lvgl-benchmark settings-selftest \
@@ -21,6 +24,9 @@ test-programs += kexec-test kvm-test kvm-linux-test sve-selftest
 endif
 test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))),\
 	$(wildcard $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json))
+ifneq ($(CONFIG_MODULES),y)
+test-units := $(filter-out $(TOPDIR)/user/esysmgr/units/modules.yaml,$(test-units))
+endif
 test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-programs))) \
 	$(O)/kernel/tests/task/smbios-external.dtb \
 	$(test-units) $(test-locales) $(wildcard $(TOPDIR)/user/touch-test/*.xml \
@@ -57,6 +63,10 @@ ifneq ($(tcc-target),)
 endif
 	@cp $(filter %.xml,$(initramfs-deps)) $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(initramfs-locales)) $(INITRAMFS_DIR)/usr/share/locale/)
+ifeq ($(CONFIG_MODULES),y)
+	@mkdir -p $(INITRAMFS_DIR)/lib/modules
+	@cp $(module-binaries) $(module-aliases) $(module-symbols) $(INITRAMFS_DIR)/lib/modules/
+endif
 	@(cd $(INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) > $@
 	@ls -l $@
 

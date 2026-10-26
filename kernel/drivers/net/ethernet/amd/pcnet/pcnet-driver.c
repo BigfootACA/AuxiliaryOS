@@ -506,3 +506,6 @@ static pci_driver pcnet_driver={
 };
 
 REGISTER_PCI_DRIVER(pcnet_driver);
+#ifdef MODULE
+MODULE_DEVICE_TABLE(pci,pcnet_pci_ids);
+#endif

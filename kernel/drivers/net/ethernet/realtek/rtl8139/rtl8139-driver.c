@@ -370,3 +370,6 @@ static pci_driver rtl8139_driver={
 };
 
 REGISTER_PCI_DRIVER(rtl8139_driver);
+#ifdef MODULE
+MODULE_DEVICE_TABLE(pci,rtl8139_pci_ids);
+#endif

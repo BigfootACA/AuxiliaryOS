@@ -10,6 +10,12 @@
 const char*ktool_name="ktools";
 
 static const ktool_applet applets[]={
+#ifdef CONFIG_MODULES
+	{"insmod",modules_main},
+	{"lsmod",modules_main},
+	{"modprobe",modules_main},
+	{"rmmod",modules_main},
+#endif
 	{"eeprog",eeprog_main},
 	{"flash_erase",flash_erase_main},
 	{"flash_eraseall",flash_eraseall_main},
