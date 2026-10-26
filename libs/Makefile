@@ -19,6 +19,7 @@ include $(TOPDIR)/libs/micropython/Makefile
 include $(TOPDIR)/libs/script-math/Makefile
 include $(TOPDIR)/libs/hivex/Makefile
 include $(TOPDIR)/libs/libbcdedit/Makefile
+include $(TOPDIR)/libs/compress/Makefile
 $(O)/libs/builtin.a: $(target-libs)
 target-kernel += $(O)/libs/builtin.a
 target += $(O)/libs/builtin.a
