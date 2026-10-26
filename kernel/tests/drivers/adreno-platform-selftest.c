@@ -5,6 +5,7 @@
 #include"../../drivers/soc/qcom/smem/qcom-smem.h"
 #include<libfdt.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/soc/qcom/smem.h>
 
 static unsigned passed,failed,flushes;
 static area flushed;
@@ -216,18 +217,66 @@ static void binding_tests(void){
 		8171875U,10687500U,12449218U,14398437U,16500000U,18597656U);
 	F(node=fdt_add_subnode(tree,node,"qcom,gpu-pwrlevel-bins"));
 	S("compatible","qcom,gpu-pwrlevels-bins");C("#address-cells",1U);C("#size-cells",0U);
+	F(node=fdt_add_subnode(tree,node,"fallback"));
+	C("qcom,sku-codes",0U);C("#address-cells",1U);C("#size-cells",0U);
+	F(node=fdt_add_subnode(tree,node,"level@0"));
+	C("reg",0U);C("qcom,gpu-freq",600000000U);C("qcom,level",128U);C("qcom,bus-freq",5U);
+	F(node=fdt_path_offset(tree,"/gpu@3d00000/qcom,gpu-pwrlevel-bins"));
 	F(node=fdt_add_subnode(tree,node,"qcom,gpu-pwrlevels-0"));
+	C("qcom,speed-bin",190U);C("qcom,sku-codes",2U);
 	C("#address-cells",1U);C("#size-cells",0U);C("qcom,initial-pwrlevel",10U);
 	F(node=fdt_add_subnode(tree,node,"qcom,gpu-pwrlevel@0"));
 	C("reg",0U);C("qcom,gpu-freq",900000000U);C("qcom,level",384U);
 	C("qcom,bus-freq",11U);C("qcom,bus-min",11U);C("qcom,bus-max",11U);
+	F(node=fdt_add_subnode(tree,0,"smmu@3da0000"));
+	S("compatible","qcom,adreno-smmu");C("reg",0x3da0000U,0x40000U);
+	C("#iommu-cells",2U);C("phandle",5U);
+	F(node=fdt_add_subnode(tree,0,"iommu-wrapper"));
+	S("compatible","qcom,kgsl-smmu-v2");
+	F(node=fdt_add_subnode(tree,node,"gfx3d_secure"));
+	S("compatible","qcom,smmu-kgsl-cb");C("iommus",5U,2U,0U);
+	F(node=fdt_path_offset(tree,"/iommu-wrapper"));
+	F(node=fdt_add_subnode(tree,node,"gfx3d_lpac"));
+	S("compatible","qcom,smmu-kgsl-cb");C("iommus",5U,1U,0U);
+	F(node=fdt_path_offset(tree,"/iommu-wrapper"));
+	F(node=fdt_add_subnode(tree,node,"gfx3d_user"));
+	S("compatible","qcom,smmu-kgsl-cb");C("iommus",5U,0U,0U);
 	const char*paths[]={"/gpu@3d00000","/gmu@3d37000"};
 	for(unsigned i=0;i<ARRAY_SIZE(paths);i++){
 		of_match*match=NULL;
 		int offset=fdt_path_offset(tree,paths[i]);
 		const driver*drv=driver_find_by_node(tree,offset,&match);
-		check(!drv&&!match,"leave unsupported downstream resources unmatched");
+		check(drv&&match&&!strcmp(drv->id,i?"adreno-gmu":"adreno"),"match downstream GPU and GMU bindings");
 	}
+	of_node gpu={.fdt=&tree,.node=fdt_path_offset(tree,paths[0])};
+	adreno_dt_binding binding;
+	check(!adreno_dt_parse(&gpu,&binding)&&binding.downstream&&
+		binding.rscc.address==0x3d50000U&&binding.rscc.size==0x10000U&&
+		binding.gmu_regs.address==0x3d37000U,"resolve downstream GMU and separately named RSCC regions");
+	adreno_dt_level table[3];
+	unsigned count=0;
+	check(!adreno_dt_levels(&gpu,true,190U,2U,table,ARRAY_SIZE(table),&count)&&
+		count==1U&&table[0].khz==900000U&&table[0].bandwidth==18597656U,
+		"downstream levels require both matching speed bin and SKU");
+	check(!adreno_dt_levels(&gpu,true,190U,3U,table,ARRAY_SIZE(table),&count)&&table[0].khz==600000U,
+		"SKU mismatch selects the declared wildcard bin");
+	check(!adreno_dt_levels(&gpu,true,221U,2U,table,ARRAY_SIZE(table),&count)&&table[0].khz==600000U,
+		"speed-bin mismatch cannot be overridden by a matching SKU");
+	check(!adreno_dt_levels(&binding.gmu,false,0,0,table,ARRAY_SIZE(table),&count)&&
+		count==2U&&table[0].khz==500000U&&table[1].level==128U,"decode paired GMU frequency and voltage levels");
+	device consumer={.of=gpu};
+	of_node sources[2];
+	bool streams=!adreno_dt_iommu_sources(&consumer,sources,ARRAY_SIZE(sources),&count)&&count==2U;
+	for(unsigned i=0;i<2&&streams;i++){
+		of_phandle_args args;
+		streams=!of_parse_phandle_with_args(&sources[i],"iommus","#iommu-cells",0,&args)&&
+			args.args_count==2&&args.args[0]==i;
+	}
+	check(streams,"GPU IOMMU aliases include user and LPAC streams but exclude the secure context");
+	check(!adreno_dt_gmu_check(&binding.gmu),"downstream GMU validates its supported GPU owner before DMA setup");
+	F(node=fdt_path_offset(tree,"/gpu@3d00000"));C("qcom,chipid",0x12345678U);
+	gpu.node=fdt_path_offset(tree,"/gpu@3d00000");
+	check(adreno_dt_parse(&gpu,&binding)==ENODEV,"reject a different GPU chip before preparing hardware resources");
 	free(tree);
 	#undef S
 	#undef C
@@ -235,6 +284,50 @@ static void binding_tests(void){
 	return;
 fail:
 	check(false,"construct downstream resource fixture");
+	free(tree);
+}
+
+static void mainline_binding_tests(void){
+	fdt tree=malloc(4096U);
+	int node,error;
+	check(tree!=NULL,"allocate mainline binding fixture");
+	if(!tree)return;
+	#define F(call) do{if((error=(call))<0)goto fail;}while(0)
+	#define C(name,...) do{const uint32_t data[]={__VA_ARGS__};F(cells(tree,node,name,data,ARRAY_SIZE(data)));}while(0)
+	#define S(name,value) F(fdt_setprop(tree,node,name,value,sizeof(value)))
+	F(fdt_create_empty_tree(tree,4096U));node=0;
+	C("#address-cells",2U);C("#size-cells",2U);
+	F(node=fdt_add_subnode(tree,0,"opp-table"));C("phandle",8U);
+	F(node=fdt_add_subnode(tree,node,"opp-500000000"));
+	C("opp-hz",0U,500000000U);C("opp-level",64U);C("opp-peak-kBps",6000000U);
+	F(node=fdt_add_subnode(tree,0,"gmu@3d37000"));
+	S("compatible","qcom,adreno-gmu-830.1");C("phandle",7U);
+	C("reg",0U,0x3d37000U,0U,0x68000U);S("reg-names","gmu");
+	C("operating-points-v2",8U);C("iommus",5U,5U,0U);
+	F(node=fdt_add_subnode(tree,0,"gpu@3d00000"));
+	S("compatible","qcom,adreno-44050001\0qcom,adreno");C("qcom,gmu",7U);
+	C("reg",0U,0x3d00000U,0U,0x40000U);S("reg-names","kgsl_3d0_reg_memory");
+	C("operating-points-v2",8U);C("iommus",5U,0U,0U,5U,1U,0U);
+	of_node gpu={.fdt=&tree,.node=fdt_path_offset(tree,"/gpu@3d00000")};
+	adreno_dt_binding binding;
+	check(!adreno_dt_parse(&gpu,&binding)&&!binding.downstream&&binding.rscc.address==0x3d50000U&&
+		binding.rscc.size==0x1000U,"mainline DT retains its GMU-contained RSCC window with 64-bit reg cells");
+	adreno_dt_level table[2];
+	unsigned count;
+	check(!adreno_dt_levels(&gpu,true,0,0,table,ARRAY_SIZE(table),&count)&&count==1U&&
+		table[0].khz==500000U&&table[0].level==64U&&table[0].bandwidth==6000000U,
+		"mainline OPP decoding retains frequency, regulator level and peak bandwidth");
+	device consumer={.of=gpu};
+	of_node sources[2];
+	check(!adreno_dt_iommu_sources(&consumer,sources,ARRAY_SIZE(sources),&count)&&
+		count==1U&&sources[0].node==gpu.node,"mainline direct iommus stay on the GPU node");
+	free(tree);
+	#undef S
+	#undef C
+	#undef F
+	return;
+fail:
+	check(false,"construct mainline resource fixture");
 	free(tree);
 }
 
@@ -255,7 +348,7 @@ static int adreno_platform_selftest(void){
 	socinfo[180]=0,socinfo[181]=0,socinfo[182]=1;
 	check(qcom_socinfo_parse_code(socinfo,sizeof(socinfo),&code)==ERANGE,
 		"internal Pcodes wider than the combined ABI field are rejected");
-	smem_tests();screen_tests();lifecycle_tests();binding_tests();
+	smem_tests();screen_tests();lifecycle_tests();binding_tests();mainline_binding_tests();
 	log_info("Adreno platform self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

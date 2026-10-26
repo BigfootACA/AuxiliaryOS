@@ -10,6 +10,8 @@
 #include<kernel/mm/memory.h>
 #include<kernel/soc/qcom/rpmh.h>
 #include<kernel/soc/qcom/gxclkctl.h>
+#include<kernel/soc/qcom/smem.h>
+#include<kernel/storage/eeprom.h>
 
 static int firmware_get(adreno_platform*gpu,unsigned index,const char*name){
 	char path[160];
@@ -83,53 +85,38 @@ static int arc_vote(const char*primary,const char*secondary,uint32_t level,uint3
 	*vote=((uint32_t)le16((const uint8_t*)p+pi*2U)<<16)|(si<<8)|pi;
 	return 0;
 }
-static int levels(device*dev,adreno_level*out,unsigned capacity,unsigned*count,bool gx){
-	of_phandle_args args;
-	fdt tree;
-	int child,error;
+static int levels(adreno_level*out,unsigned capacity,unsigned*count,bool gx,
+	const adreno_dt_level*table,unsigned entries){
+	int error;
 	const void*unused;
 	size_t length;
 	const char*secondary="mx.lvl";
 	*count=1U;
 	out[0]=(adreno_level){.dependency=UINT32_MAX};
 	if(gx&&!qcom_cmd_db_read_aux_data("gmxc.lvl",&unused,&length))secondary="gmxc.lvl";
-	if((error=of_parse_phandle_with_fixed_args(&dev->of,"operating-points-v2",0,0,&args))!=0)return error;
-	tree=of_node_get_fdt(&args.node);
-	fdt_for_each_subnode(child,tree,args.node.node){
-		of_node node={.fdt=&tree,.node=child};
-		uint64_t hz;
-		uint32_t level,vote,dependency;
-		if(!fdt_is_enabled(tree,child))continue;
-		if(of_read_u64(&node,"opp-hz",&hz)||of_read_u32(&node,"opp-level",&level)||!hz||hz/1000U>UINT32_MAX)return EINVAL;
+	for(unsigned i=0;i<entries;i++){
+		uint32_t level=table[i].level,vote,dependency;
 		if(*count>=capacity)return E2BIG;
 		if((error=arc_vote(gx?"gfx.lvl":"cx.lvl",gx?secondary:"mx.lvl",level,&vote))!=0)return error;
 		if((error=arc_vote("mx.lvl","mx.lvl",level,&dependency))!=0)return error;
-		out[(*count)++]=(adreno_level){.vote=vote,.dependency=0x0fffc0ffU|((dependency&255U)<<8),.khz=(uint32_t)(hz/1000U)};
+		out[(*count)++]=(adreno_level){.vote=vote,.dependency=0x0fffc0ffU|((dependency&255U)<<8),.khz=table[i].khz};
 	}
 	for(unsigned i=1U;i<*count;i++)for(unsigned j=i+1U;j<*count;j++)if(out[j].khz<out[i].khz){
 		adreno_level swap=out[i];out[i]=out[j],out[j]=swap;
 	}
 	return *count>1U?0:EINVAL;
 }
-static int bus_table(adreno_platform*gpu){
+static int bus_table(adreno_platform*gpu,const adreno_dt_level*table,unsigned entries){
 	static const struct{const char*name;unsigned width;bool fixed;}bcms[]={
 		{"SH0",16U,false},{"MC0",4U,false},{"ACV",0U,true},
 	};
 	const void*aux[ARRAY_SIZE(bcms)];
 	size_t length[ARRAY_SIZE(bcms)];
 	uint32_t address[ARRAY_SIZE(bcms)],bandwidth[16]={0U};
-	of_phandle_args args;
-	fdt tree;
-	int child;
 	unsigned count=1U;
 	int error;
-	if((error=of_parse_phandle_with_fixed_args(&gpu->dev->of,"operating-points-v2",0,0,&args)))return error;
-	tree=of_node_get_fdt(&args.node);
-	fdt_for_each_subnode(child,tree,args.node.node){
-		of_node node={.fdt=&tree,.node=child};
-		uint32_t peak;
-		if(!fdt_is_enabled(tree,child))continue;
-		if(of_read_u32(&node,"opp-peak-kBps",&peak))return ENOTSUP;
+	for(unsigned i=0;i<entries;i++){
+		uint32_t peak=table[i].bandwidth;
 		if(!peak||count>=ARRAY_SIZE(bandwidth))return E2BIG;
 		bandwidth[count++]=peak;
 	}
@@ -191,34 +178,77 @@ static int zap_resources(adreno_platform*gpu){
 	if((error=qcom_scm_pas_context_init(&gpu->zap,gpu->dev,13U,physical,(size_t)size))!=0)return error;
 	return firmware_get(gpu,3U,gpu->zap_name);
 }
+static void*region_map(device*dev,const adreno_dt_region*region){
+	for(device_mem*res=dev->res;res;res=res->next){
+		if(region->address<res->real||region->address-res->real>res->length)continue;
+		uint64_t offset=region->address-res->real;
+		if(region->size<=res->length-offset)return (void*)(uintptr_t)(res->base+offset);
+	}
+	return NULL;
+}
+
+static int speed_bin(device*dev,uint32_t*speed){
+	nvmem_cell*cell;
+	uint8_t*data;
+	size_t length;
+	int error=0;
+	*speed=0;
+	if(!of_read_bool(&dev->of,"nvmem-cells"))return 0;
+	if(!(cell=nvmem_cell_get(dev,"speed_bin")))return errno?:EPROBE_DEFER;
+	data=nvmem_cell_read(cell,&length);
+	nvmem_cell_put(cell);
+	if(!data)return errno?:EIO;
+	if(!length||length>sizeof(*speed))error=EINVAL;
+	else for(size_t i=0;i<length;i++)*speed|=(uint32_t)data[i]<<(i*8);
+	free(data);
+	return error;
+}
+
 int adreno_resources(adreno_platform*gpu){
 	adreno_exec_config*cfg=&gpu->config;
+	adreno_dt_binding*binding=&gpu->binding;
+	adreno_dt_level gx[15],cx[3];
+	unsigned ng,nc;
+	uint32_t speed=0,soc=0;
 	device*gmu=gpu->gmu->dev;
 	const char*names[]={"ahb","gmu","cxo","memnoc","hub"};
-	device_mem*res=gpu->dev->res,*gmu_res=gmu->res;
+	const char*downstream[]={"ahb_clk","gmu_clk","cxo_clk","memnoc_clk","hub_clk","axi_clk"};
+	void*gpu_regs=region_map(gpu->dev,&binding->gpu_regs);
+	void*gmu_regs=region_map(gmu,&binding->gmu_regs);
+	void*rscc=region_map(binding->downstream?gpu->dev:gmu,&binding->rscc);
 	int error;
-	if(!res||!gmu_res||gmu_res->real<res->real||gmu_res->real-res->real>UINT32_MAX)return ERANGE;
-	cfg->mmio[0]=(adreno_mmio){.base=(void*)(uintptr_t)res->base,.size=res->length};
-	if(gmu_res->length<0x1a000U)return ERANGE;
-	cfg->mmio[1]=(adreno_mmio){.base=(void*)((uintptr_t)gmu_res->base+0x19000U),
-		.offset=0x50000U,.size=0x1000U};
-	cfg->mmio[2]=(adreno_mmio){.base=(void*)(uintptr_t)gmu_res->base,
-		.offset=(uint32_t)(gmu_res->real-res->real),.size=gmu_res->length};
+	if(!gpu_regs||!gmu_regs||!rscc)return ERANGE;
+	cfg->mmio[0]=(adreno_mmio){.base=gpu_regs,.size=binding->gpu_regs.size};
+	cfg->mmio[1]=(adreno_mmio){.base=rscc,
+		.offset=binding->rscc.address-binding->gpu_regs.address,.size=binding->rscc.size};
+	cfg->mmio[2]=(adreno_mmio){.base=gmu_regs,
+		.offset=binding->gmu_regs.address-binding->gpu_regs.address,.size=binding->gmu_regs.size};
 	cfg->mmio_count=3U,cfg->chipid=0x8000100U;
 	cfg->gbif_halt_clear=BIT(3);
 	cfg->gbif=adreno_a830_gbif,cfg->gbif_count=ARRAY_SIZE(adreno_a830_gbif);
 	gpu->boot_gmu_khz=200000U,gpu->boot_hub_khz=150000U;
-	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
-		gpu->clocks[i]=clk_get(gmu,names[i]);
+	gpu->clock_count=binding->downstream?ARRAY_SIZE(downstream):ARRAY_SIZE(names);
+	for(unsigned i=0;i<gpu->clock_count;i++){
+		gpu->clocks[i]=clk_get(gmu,binding->downstream?downstream[i]:names[i]);
 		if(!gpu->clocks[i])return errno?:EPROBE_DEFER;
 	}
-	gpu->cx=power_domain_get(gmu,"cx"),gpu->gx=power_domain_get(gmu,"gx");
+	const char*cx_name=binding->downstream&&
+		fdt_stringlist_search(of_node_get_fdt(&gmu->of),gmu->of.node,"power-domain-names","gmu_cx")>=0?"gmu_cx":"cx";
+	gpu->cx=power_domain_get(gmu,cx_name),gpu->gx=power_domain_get(gmu,"gx");
 	if(!gpu->cx||!gpu->gx)return errno?:EPROBE_DEFER;
-	gpu->bus=icc_get(gpu->dev,"gfx-mem");
+	gpu->bus=icc_get(gpu->dev,binding->downstream?"gpu_icc_path":"gfx-mem");
 	if(!gpu->bus)return errno?:EPROBE_DEFER;
-	if((error=levels(gpu->dev,cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true))!=0)return error;
-	if((error=levels(gmu,cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false))!=0)return error;
-	if((error=bus_table(gpu))!=0)return error;
+	if(binding->downstream){
+		if((error=speed_bin(gpu->dev,&speed)))return error;
+		error=qcom_smem_get_soc_code(&soc);
+		if(error&&error!=ENOTSUP)return error;
+		dev_info(gpu->dev,"GPU speed bin %#x SoC code %#x",speed,soc);
+	}
+	if((error=adreno_dt_levels(&gpu->dev->of,true,speed,soc,gx,ARRAY_SIZE(gx),&ng))||
+		(error=adreno_dt_levels(&gmu->of,false,0,0,cx,ARRAY_SIZE(cx),&nc)))return error;
+	if((error=levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,gx,ng))||
+		(error=levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,cx,nc)))return error;
+	if((error=bus_table(gpu,gx,ng))!=0)return error;
 	if((error=firmware_get(gpu,0U,"gen80000_gmu.bin"))!=0)return error;
 	if((error=firmware_get(gpu,1U,"gen80000_sqe.fw"))!=0)return error;
 	if((error=firmware_get(gpu,2U,"gen80000_aqe.fw"))!=0)return error;
@@ -269,14 +299,14 @@ int adreno_native_power(void*context,bool on){
 		}
 		if((error=clk_set_rate(gpu->clocks[1],(uint64_t)gpu->boot_gmu_khz*1000U)))goto fail_gmu_rate;
 		if((error=clk_set_rate(gpu->clocks[4],(uint64_t)gpu->boot_hub_khz*1000U)))goto fail_hub_rate;
-		while(gpu->clocks_enabled<ARRAY_SIZE(gpu->clocks)){
+		while(gpu->clocks_enabled<gpu->clock_count){
 			if((error=clk_prepare_enable(gpu->clocks[gpu->clocks_enabled])))goto fail_enable;
 			gpu->clocks_enabled++;
 		}
 		if(!(error=icc_set_bw(gpu->bus,0U,gpu->boot_bw))){
 			dev_info(gpu->dev,"GMU clock %"FMT_U64" Hz; hub clock %"FMT_U64" Hz",
 				clk_get_rate(gpu->clocks[1]),clk_get_rate(gpu->clocks[4]));
-			for(unsigned i=0;i<ARRAY_SIZE(gpu->clocks);i++)
+			for(unsigned i=0;i<gpu->clock_count;i++)
 				dev_info(gpu->dev,"clock %s enabled %d rate %"FMT_U64,
 					gpu->clocks[i]->hw->name?:"unnamed",clk_is_enabled(gpu->clocks[i]),
 					clk_get_rate(gpu->clocks[i]));

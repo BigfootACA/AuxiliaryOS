@@ -4,6 +4,7 @@ target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/exec.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a830.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/gmu.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/resources.c.o
+target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/binding.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/platform.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/gfx2d.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/screen.c.o

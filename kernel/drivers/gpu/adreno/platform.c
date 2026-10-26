@@ -17,8 +17,13 @@ REGISTER_CMDLINE(adreno_zap){
 };
 
 static int probe_check(device*dev){
-	(void)dev;
-	return cmdline_lookup("adreno_enable")>=0?0:ENODEV;
+	adreno_dt_binding binding;
+	if(cmdline_lookup("adreno_enable")<0)return ENODEV;
+	if(of_is_compatible(&dev->of,"qcom,kgsl-3d0")||
+		of_is_compatible(&dev->of,"qcom,adreno-gpu-gen8-0-1")||
+		of_is_compatible(&dev->of,"qcom,adreno-44050001"))return adreno_dt_parse(&dev->of,&binding);
+	if(of_is_compatible(&dev->of,"qcom,gen8-gmu"))return adreno_dt_gmu_check(&dev->of);
+	return 0;
 }
 static void report_faults(void*context){
 	adreno_platform*gpu=context;
@@ -183,16 +188,17 @@ static int gpu_remove(device*dev){
 }
 static int gpu_probe(device*dev){
 	adreno_platform*gpu=dev?dev->data:NULL;
-	of_phandle_args args;
+	adreno_dt_binding binding;
 	device*gmu;
 	int error;
 	if(!gpu||!dev->of.match)return EINVAL;
 	if(active_gpu)return EBUSY;
-	if((error=of_parse_phandle_with_fixed_args(&dev->of,"qcom,gmu",0,0,&args)))return error;
-	gmu=device_find_by_node(of_node_get_fdt(&args.node),args.node.node);
+	if((error=adreno_dt_parse(&dev->of,&binding)))return error;
+	gmu=device_find_by_node(of_node_get_fdt(&binding.gmu),binding.gmu.node);
 	if(!gmu||gmu->status!=DEVICE_STARTED||!gmu->driver||strcmp(gmu->driver->id,"adreno-gmu"))return EPROBE_DEFER;
 	memzero(gpu,sizeof(*gpu));
 	gpu->dev=dev,gpu->gmu=gmu->data;
+	gpu->binding=binding;
 	if(gpu->gmu->consumer)return EBUSY;
 	gpu->gmu->consumer=dev;
 	gpu->config.ops=&native_ops,gpu->config.context=gpu;
@@ -233,14 +239,16 @@ static int gmu_remove(device*dev){
 	return 0;
 }
 static const of_match gpu_match[]={
-	{"qcom,adreno-44050001",NULL},{NULL,NULL},
+	{"qcom,adreno-44050001",NULL},{"qcom,adreno-gpu-gen8-0-1",NULL},
+	{"qcom,kgsl-3d0",NULL},{NULL,NULL},
 };
 static const of_match gmu_match[]={
-	{"qcom,adreno-gmu-830.1",NULL},{NULL,NULL},
+	{"qcom,adreno-gmu-830.1",NULL},{"qcom,gen8-gmu",NULL},{NULL,NULL},
 };
 static driver gpu_driver={
 	.id="adreno",.name="Qualcomm Adreno GPU",.type=DRIVER_GENERIC,.data_size=sizeof(adreno_platform),
 	.of=(of_match*)gpu_match,.probe_check=probe_check,.probe=gpu_probe,.remove=gpu_remove,
+	.iommu_sources=adreno_dt_iommu_sources,
 	.features={.mmio=true,.translatable=true,.irq=true,.manual_power=true,.private_iommu=true},
 };
 static driver gmu_driver={

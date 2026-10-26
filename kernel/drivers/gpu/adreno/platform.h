@@ -3,6 +3,7 @@
 #define KERNEL_DRIVERS_GPU_ADRENO_PLATFORM_H
 
 #include"exec.h"
+#include"binding.h"
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/cmdline.h>
@@ -43,11 +44,12 @@ typedef struct adreno_platform{
 	adreno_gmu_host*gmu;
 	adreno_exec exec;
 	adreno_exec_config config;
+	adreno_dt_binding binding;
 	adreno_allocation allocations[10];
 	unsigned allocation_count;
 	const firmware*fw[4];
-	clk*clocks[5];
-	unsigned clocks_enabled;
+	clk*clocks[6];
+	unsigned clocks_enabled,clock_count;
 	power_domain_handle*cx,*gx;
 	bool cx_on,gx_on;
 	icc_path*bus;
