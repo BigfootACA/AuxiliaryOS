@@ -3,25 +3,156 @@
 #include<kernel/firmware/acpi-dt.h>
 #else
 #include "geni-i2c-private.h"
+#include<kernel/soc/cpu.h>
+#include<kernel/task/signal.h>
+#include<kernel/soc/iommu.h>
+
+static void geni_i2c_gpi_dump(void*arg){
+	geni_i2c*d=arg;
+	char line[160];
+	if(!d->gpi_diag||!d->gpi_mode||!d->current)return;
+	int length=snprintf(line,sizeof(line),"WARN: %s: SE snapshot begin resources %u\n",d->dev->id,d->resources_on);
+	if(length>0)geni_i2c_probe_trace(line);
+	const unsigned offsets[]={GENI_FW_REVISION_RO,SE_GENI_STATUS,GENI_SER_M_CLK_CFG,
+		SE_GENI_CLK_SEL,SE_GENI_DMA_MODE_EN,SE_GSI_EVENT_EN,SE_GENI_M_CMD0,
+		SE_GENI_M_IRQ_STATUS,SE_GENI_S_IRQ_STATUS,SE_DMA_TX_IRQ_STAT,SE_DMA_RX_IRQ_STAT};
+	for(unsigned i=0;i<ARRAYLEN(offsets);i++){
+		length=snprintf(line,sizeof(line),"WARN: %s: SE reg %#x = %#x\n",d->dev->id,offsets[i],geni_i2c_read(d,offsets[i]));
+		if(length>0)geni_i2c_probe_trace(line);
+	}
+}
+
+static void geni_i2c_trace_clock(geni_i2c*d,clk*clock){
+	char line[192];
+	if(!clock||!clock->hw)return;
+	int length=snprintf(line,sizeof(line),"WARN: %s: clock %s refs %u/%u hw refs %u/%u enabled %d rate %"FMT_U64"\n",
+		d->dev->id,clock->hw->name,clock->prepare_count,clock->enable_count,
+		clock->hw->prepare_count,clock->hw->enable_count,clk_is_enabled(clock),clk_get_rate(clock));
+	if(length>0)geni_i2c_probe_trace(line);
+}
+
+static void geni_i2c_gpi_trace(geni_i2c*d,const char*phase,int result){
+	cpu*c=cpu_get_current();
+	task*t=task_current();
+	signal_state*s=t?t->signals:NULL;
+	bool pending=s&&(__atomic_load_n(&s->pending,__ATOMIC_RELAXED)&
+		~__atomic_load_n(&s->blocked,__ATOMIC_RELAXED));
+	char line[224];
+	int length=snprintf(line,sizeof(line),"WARN: %s: GPI %s result %d CPU %u pid %d irqs %u depth %u block %u signal %u\n",
+		d->dev->id,phase,result,c?(unsigned)c->index:UINT_MAX,t?(int)t->pid:-1,
+		irq_enabled(),c?c->atomic_depth:0,sched_can_block(),pending);
+	if(length>0)geni_i2c_probe_trace(line);
+}
 
 static void geni_i2c_gpi_callback(void*arg){
 	geni_i2c*d=arg;
-	if(d)complete(&d->complete);
+	if(d){
+		if(d->gpi_diag&&__atomic_load_n(&d->gpi_recovering,__ATOMIC_ACQUIRE))geni_i2c_gpi_trace(d,"callback complete begin",0);
+		complete(&d->complete);
+		if(d->gpi_diag&&__atomic_load_n(&d->gpi_recovering,__ATOMIC_ACQUIRE))geni_i2c_gpi_trace(d,"callback complete returned",0);
+	}
 }
 
-static int geni_i2c_wait_gpi(geni_i2c*d,dma_cookie_t cookie){
-	dma_status status;
+static void geni_i2c_gpi_step(geni_i2c*d,const char*phase,int result){
+	if(d->gpi_diag&&__atomic_load_n(&d->gpi_recovering,__ATOMIC_ACQUIRE))geni_i2c_gpi_trace(d,phase,result);
+}
+
+static int geni_i2c_gpi_stop(geni_i2c*d){
+	bool paired=qcom_gpi_channels_paired(d->tx_channel,d->rx_channel);
+	int tx,rx=0;
+	geni_i2c_gpi_step(d,"terminate TX begin",paired);
+	tx=dmaengine_terminate_all(d->tx_channel);
+	geni_i2c_gpi_step(d,"terminate TX returned",tx);
+	if(!paired){
+		geni_i2c_gpi_step(d,"terminate RX begin",0);
+		rx=dmaengine_terminate_all(d->rx_channel);
+		geni_i2c_gpi_step(d,"terminate RX returned",rx);
+	}
+	return tx?:rx;
+}
+
+static void geni_i2c_gpi_free_buffer(geni_i2c*d){
+	geni_i2c_gpi_step(d,"buffer unmap begin",0);
+	dma_unmap_single(geni_i2c_dma_device(d),d->gpi_address,d->gpi_length,
+		d->gpi_read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
+	geni_i2c_gpi_step(d,"buffer unmap returned",0);
+	geni_i2c_gpi_step(d,"buffer free begin",0);
+	mm_mem_free(d->gpi_buffer);
+	geni_i2c_gpi_step(d,"buffer free returned",0);
+	d->gpi_buffer=NULL;
+	d->gpi_length=0;
+	geni_i2c_gpi_step(d,"buffer cleared",0);
+}
+
+int geni_i2c_gpi_alloc_buffer(geni_i2c*d,size_t length,bool read){
+	device*owner=geni_i2c_dma_device(d);
+	uint64_t mask=owner->dma_mask?:UINT64_MAX;
+	bool translated=iommu_device_is_attached(owner)&&!iommu_device_dma_direct(owner);
+	int r=0;
+	if(!length||length>SIZE_MAX-(PAGE_SIZE-1U))return EINVAL;
+	if(!(d->gpi_buffer=mm_mem_alloc_align_below(PAGE_SIZE,round_up(length,PAGE_SIZE),(uintn_t)mask)))return ENOMEM;
+	d->gpi_length=length,d->gpi_read=read;
+	d->gpi_address=dma_map_single(owner,d->gpi_buffer,length,
+		read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
+	if(d->gpi_address==UINT64_MAX){
+		mm_mem_free(d->gpi_buffer);
+		d->gpi_buffer=NULL;
+		return EIO;
+	}
+	/* Check the DMA owner's page table before hardware can consume the TRE. */
+	if(d->gpi_diag&&translated)for(size_t offset=0;offset<length;offset+=PAGE_SIZE){
+		uint64_t physical=mm_virt_to_phys((uintptr_t)d->gpi_buffer+offset);
+		if(iommu_iova_to_phys_device(owner,d->gpi_address+offset)!=physical){
+			r=EFAULT;
+			break;
+		}
+	}
+	if(d->gpi_diag&&!d->gpi_wait_trace){
+		char line[256];
+		device*provider=iommu_device_provider(owner);
+		uint64_t physical=mm_virt_to_phys((uintptr_t)d->gpi_buffer);
+		int size=snprintf(line,sizeof(line),"WARN: %s: GPI DMA owner %s mask %#"FMT_H64" IOMMU %s translated %u IOVA %#"FMT_H64" phys %#"FMT_H64" walk %#"FMT_H64" verified %u\n",
+			d->dev->id,owner->id,mask,provider?provider->id:"none",translated,d->gpi_address,physical,
+			translated?iommu_iova_to_phys_device(owner,d->gpi_address):physical,!r);
+		if(size>0)geni_i2c_probe_trace(line);
+	}
+	if(r){
+		geni_i2c_gpi_free_buffer(d);
+		return r;
+	}
+	return 0;
+}
+
+int geni_i2c_gpi_recover(geni_i2c*d){
 	int r;
-	do{
-		r=wait_for_completion_timeout(
-			&d->complete,d->adapter.timeout_ms?:GENI_I2C_TIMEOUT_MS
-		);
-	}while(r==EINTR);
+	if(!d->gpi_buffer)return 0;
+	__atomic_store_n(&d->gpi_recovering,true,__ATOMIC_RELEASE);
+	geni_i2c_gpi_step(d,"retained buffer recovery begin",0);
+	if((r=geni_i2c_gpi_stop(d))!=0)return r;
+	geni_i2c_gpi_free_buffer(d);
+	geni_i2c_gpi_step(d,"retained buffer recovery returned",0);
+	__atomic_store_n(&d->gpi_recovering,false,__ATOMIC_RELEASE);
+	return 0;
+}
+
+int geni_i2c_wait_gpi(geni_i2c*d,dma_cookie_t cookie){
+	dma_status status;
+	dma_tx_state state={0};
+	bool trace=d->gpi_diag&&!d->gpi_wait_trace;
+	int r;
+	d->gpi_wait_trace=true;
+	if(trace)geni_i2c_gpi_trace(d,"wait enter",0);
+	/* A pending signal stays pending until this syscall returns. */
+	r=sched_can_block()?wait_for_completion_timeout(
+		&d->complete,d->adapter.timeout_ms?:GENI_I2C_TIMEOUT_MS
+	):EAGAIN;
+	if(trace)geni_i2c_gpi_trace(d,"wait returned",r);
 	if(r)return r;
 	status=dmaengine_tx_status(
-		(d->current->flags&I2C_M_RD)?d->rx_channel:d->tx_channel,cookie,NULL
+		(d->current->flags&I2C_M_RD)?d->rx_channel:d->tx_channel,cookie,&state
 	);
-	if(status==DMA_TX_ERROR||status==DMA_TX_UNKNOWN)return EIO;
+	if(status==DMA_TX_ERROR)return state.error?:EIO;
+	if(status==DMA_TX_UNKNOWN)return EIO;
 	return 0;
 }
 
@@ -32,10 +163,20 @@ static int geni_i2c_gpi_one(geni_i2c*d,i2c_msg*msg,bool first,bool last){
 	dma_sg tx_sg={0},rx_sg={0};
 	dma_addr_t mapped=UINT64_MAX;
 	dma_cookie_t tx_cookie=DMA_COOKIE_INVALID,rx_cookie=DMA_COOKIE_INVALID;
-	device*dma_dev=geni_i2c_dma_device(d);
 	bool read=msg->flags&I2C_M_RD;
+	device*dma_dev=geni_i2c_dma_device(d);
+	bool retain=false;
+	bool trace=d->gpi_diag&&!d->gpi_trace;
 	int r;
 	if(!msg->len)return ENOTSUP;
+	if(trace){
+		char line[160];
+		int length=snprintf(line,sizeof(line),"WARN: %s: first GPI transfer prepare addr %#x len %u read %u\n",
+			d->dev->id,msg->addr,msg->len,read);
+		d->gpi_trace=true;
+		if(length>0)geni_i2c_probe_trace(line);
+	}
+	if((r=geni_i2c_gpi_recover(d))!=0)return r;
 	completion_reinit(&d->complete);
 	peripheral.set_config=true;
 	peripheral.pack_enable=3U;
@@ -48,11 +189,10 @@ static int geni_i2c_gpi_one(geni_i2c*d,i2c_msg*msg,bool first,bool last){
 	peripheral.rx_len=msg->len;
 	config.peripheral_config=&peripheral;
 	config.peripheral_size=sizeof(peripheral);
-	mapped=dma_map_single(
-		dma_dev,msg->buf,msg->len,
-		read?DMA_FROM_DEVICE:DMA_TO_DEVICE
-	);
-	if(mapped==UINT64_MAX)return EIO;
+	if((r=geni_i2c_gpi_alloc_buffer(d,msg->len,read))!=0)return r;
+	mapped=d->gpi_address;
+	if(!read)memcpy(d->gpi_buffer,msg->buf,msg->len);
+	dma_sync_single_for_device(dma_dev,mapped,msg->len,read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
 	if(read){
 		peripheral.set_config=false,peripheral.op=I2C_READ;
 		config.direction=DMA_DEV_TO_MEM;
@@ -107,22 +247,66 @@ static int geni_i2c_gpi_one(geni_i2c*d,i2c_msg*msg,bool first,bool last){
 		goto stop;
 	}
 	d->current=msg,d->tx_cookie=tx_cookie,d->rx_cookie=rx_cookie;
+	if(trace){
+		char line[224];
+		uint32_t master=UINT32_MAX,slave=UINT32_MAX;
+		(void)of_read_u32(&d->se.wrapper->dev->of,"qcom,bus-mas-id",&master);
+		(void)of_read_u32(&d->se.wrapper->dev->of,"qcom,bus-slv-id",&slave);
+		int length=snprintf(line,sizeof(line),"WARN: %s: ICC declared %u legacy master/slave %u/%u, bandwidth %s refs %u memory %u/%u kB/s max_set_bw_ms %"FMT_U64"\n",
+			d->dev->id,geni_i2c_has_property(d,"interconnects"),master,slave,
+			d->se.icc_paths[2]?"managed":"unmanaged",d->se.icc_refs,
+			d->se.icc_average[2],d->se.icc_peak[2],d->se.icc_max_set_bw_ms);
+		if(length>0)geni_i2c_probe_trace(line);
+		geni_i2c_trace_clock(d,d->se.clock);
+		for(unsigned i=0;i<GENI_MAX_WRAPPER_CLOCKS;i++)geni_i2c_trace_clock(d,d->se.bus_clocks[i]);
+		for(unsigned i=0;i<d->se.wrapper->num_clocks;i++)geni_i2c_trace_clock(d,d->se.wrapper->clocks[i]);
+		geni_i2c_gpi_dump(d);
+	}
 	if(rx)dma_async_issue_pending(d->rx_channel);
 	dma_async_issue_pending(d->tx_channel);
+	if(trace)geni_i2c_gpi_trace(d,"issue caller returned",0);
 	r=geni_i2c_wait_gpi(d,read?rx_cookie:tx_cookie);
 stop:
+	if(r)__atomic_store_n(&d->gpi_recovering,true,__ATOMIC_RELEASE);
+	geni_i2c_gpi_step(d,"transfer cleanup begin",r);
 	if(r){
-		(void)dmaengine_terminate_all(d->tx_channel);
-		if(d->rx_channel)(void)dmaengine_terminate_all(d->rx_channel);
+		int stopped;
+		dev_error(d->dev,"GPI transfer failed: %s, DMA owner %s address %#"FMT_H64,
+			r==ENXIO?"NACK":strerror(r),dma_dev->id,mapped);
+		stopped=geni_i2c_gpi_stop(d);
+		retain=stopped!=0;
+		if(retain)dev_error(d->dev,"GPI DMA did not stop (%d), retaining buffer %#"FMT_H64,
+			stopped,mapped);
 	}
 out:
+	if(r)__atomic_store_n(&d->gpi_recovering,true,__ATOMIC_RELEASE);
+	geni_i2c_gpi_step(d,"clear current begin",r);
 	d->current=NULL;
-	if(tx&&tx_cookie==DMA_COOKIE_INVALID)(void)dmaengine_desc_free(tx);
-	if(rx&&rx_cookie==DMA_COOKIE_INVALID)(void)dmaengine_desc_free(rx);
-	dma_unmap_single(
-		dma_dev,mapped,msg->len,
-		read?DMA_FROM_DEVICE:DMA_TO_DEVICE
-	);
+	geni_i2c_gpi_step(d,"clear current returned",r);
+	if(tx&&tx_cookie==DMA_COOKIE_INVALID){
+		geni_i2c_gpi_step(d,"unsubmitted TX free begin",0);
+		int freed=dmaengine_desc_free(tx);
+		geni_i2c_gpi_step(d,"unsubmitted TX free returned",freed);
+	}
+	if(rx&&rx_cookie==DMA_COOKIE_INVALID){
+		geni_i2c_gpi_step(d,"unsubmitted RX free begin",0);
+		int freed=dmaengine_desc_free(rx);
+		geni_i2c_gpi_step(d,"unsubmitted RX free returned",freed);
+	}
+	if(!retain){
+		geni_i2c_gpi_step(d,"buffer sync CPU begin",read);
+		dma_sync_single_for_cpu(dma_dev,mapped,msg->len,read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
+		geni_i2c_gpi_step(d,"buffer sync CPU returned",0);
+		if(!r&&read){
+			geni_i2c_gpi_step(d,"RX copy begin",0);
+			memcpy(msg->buf,d->gpi_buffer,msg->len);
+			geni_i2c_gpi_step(d,"RX copy returned",0);
+		}
+		geni_i2c_gpi_free_buffer(d);
+		if(r&&d->gpi_diag)dev_info(d->dev,"GPI recovery completed and DMA buffer released");
+	}
+	geni_i2c_gpi_step(d,"transfer cleanup returned",r);
+	__atomic_store_n(&d->gpi_recovering,false,__ATOMIC_RELEASE);
 	return r;
 }
 
@@ -170,6 +354,8 @@ static const i2c_algorithm geni_i2c_algorithm={
 };
 
 static int geni_i2c_setup_gpi(geni_i2c*d){
+	int r;
+	if((r=geni_se_select_mode(&d->se,GENI_GPI_DMA))!=0)return r;
 	if(!(d->tx_channel=dma_request_chan(d->dev,"tx")))return EPROBE_DEFER;
 	if(!(d->rx_channel=dma_request_chan(d->dev,"rx"))){
 		dma_release_chan(d->tx_channel);
@@ -177,13 +363,14 @@ static int geni_i2c_setup_gpi(geni_i2c*d){
 		return EPROBE_DEFER;
 	}
 	d->gpi_mode=true;
-	return geni_se_select_mode(&d->se,GENI_GPI_DMA);
+	return 0;
 }
 
 static int geni_i2c_release(geni_i2c*d){
 	int first=0,r;
 	if(!d)return 0;
 	if(d->adapter.registered&&(r=i2c_del_adapter(&d->adapter))!=0)return r;
+	if((r=geni_i2c_gpi_recover(d))!=0)return r;
 	if(d->irq_claimed){
 		geni_i2c_disarm_irq(d);
 		if((r=irq_unregister_handler(d->irq,geni_i2c_irq_handler,d))!=0&&r!=ENOENT)return r;
@@ -211,6 +398,21 @@ static int geni_i2c_release(geni_i2c*d){
 	geni_se_resources_put(&d->se);
 	d->gpi_mode=false;
 	return first;
+}
+
+int geni_i2c_probe_check(device*dev){
+	fdt tree=dev?of_node_get_fdt(&dev->of):NULL;
+	const char*names[]={"tx","rx"};
+	if(!tree||!fdt_getprop(tree,dev->of.node,"dmas",NULL))return 0;
+	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
+		of_phandle_args args;
+		int r=of_parse_phandle_with_args_by_name(&dev->of,"dmas","#dma-cells","dma-names",names[i],&args);
+		if(r)return r>0?r:EINVAL;
+		if(!fdt_is_enabled(tree,args.node.node)||!driver_find_by_node(tree,args.node.node,NULL))continue;
+		device*provider=device_find_by_node(tree,args.node.node);
+		if(!provider||provider->status!=DEVICE_STARTED)return EPROBE_DEFER;
+	}
+	return 0;
 }
 
 static int geni_i2c_probe(device*dev){
@@ -245,9 +447,13 @@ static int geni_i2c_probe(device*dev){
 		if((r=clk_prepare_enable(d->core_clock))!=0)goto fail;
 		d->core_clock_on=true;
 	}
+	if((r=geni_i2c_select_timing(d))!=0)goto fail;
+	/* Legacy I2C requests 960 B/s average and 19.2 MHz * 4 B peak. */
+	uint32_t average=d->se.icc_legacy?1U:d->timing->bus_hz/1000U;
+	uint32_t peak=d->se.icc_legacy?76800U:average;
+	if((r=geni_se_icc_set_bw(&d->se,2,average,peak))!=0)goto fail;
 	if((r=geni_se_resources_on(&d->se))!=0)goto fail;
 	d->resources_on=true;
-	if((r=geni_i2c_select_timing(d))!=0)goto fail;
 	/*
 	 * Another execution environment drives this engine too; only GSI can
 	 * take its lock, and the timing then travels in each config element.
@@ -277,6 +483,14 @@ static int geni_i2c_probe(device*dev){
 	d->irq=irq,d->irq_type=type,d->irq_claimed=true;
 	force_gpi=geni_i2c_has_property(d,"qcom,enable-gsi-dma");
 	fifo_disabled=!!(geni_i2c_read(d,GENI_IF_DISABLE_RO)&FIFO_IF_DISABLE);
+	if(geni_i2c_probe_fifo_requested(dev)){
+		if(fifo_disabled||d->shared){
+			dev_error(dev,"FIFO probe unavailable: IF_DISABLE_RO %u shared %u",fifo_disabled,d->shared);
+			r=ENOTSUP;
+			goto fail;
+		}
+		force_gpi=false;
+	}
 	if(d->shared&&d->desc->no_internal_dma){
 		r=ENOTSUP;
 		goto fail;
@@ -346,6 +560,7 @@ static driver geni_i2c_driver={
 	.type=DRIVER_I2C_BUS,
 	.data_size=sizeof(geni_i2c),
 	.probe=geni_i2c_probe,
+	.probe_check=geni_i2c_probe_check,
 	.remove=geni_i2c_remove,
 	.of=(of_match*)geni_i2c_of_match,
 	.features={

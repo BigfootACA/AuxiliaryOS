@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <libfdt.h>
 #include <list.h>
@@ -19,6 +20,7 @@
 #include <kernel/core/log.h>
 #include <kernel/core/irq.h>
 #include <kernel/mm/mmio.h>
+#include <kernel/mm/memory.h>
 #include <kernel/core/spinlock.h>
 #include <kernel/task/task.h>
 #include <kernel/task/sync.h>
@@ -31,6 +33,7 @@
 #include <kernel/soc/dma.h>
 #include <kernel/soc/qcom/geni-se.h>
 #include <kernel/soc/qcom/gpi_dma.h>
+#include <kernel/tty/serial.h>
 #include <platform.h>
 
 #define SE_I2C_TX_TRANS_LEN 0x26cU
@@ -83,6 +86,14 @@ typedef struct geni_i2c{
 	dma_addr_t dma_address;
 	dma_cookie_t tx_cookie;
 	dma_cookie_t rx_cookie;
+	void*gpi_buffer;
+	dma_addr_t gpi_address;
+	size_t gpi_length;
+	bool gpi_read;
+	bool gpi_trace;
+	bool gpi_wait_trace;
+	bool gpi_diag;
+	bool gpi_recovering;
 	size_t tx_position;
 	size_t rx_position;
 	unsigned tx_watermark;
@@ -114,6 +125,12 @@ extern void geni_i2c_program_timing(geni_i2c*d);
 extern bool geni_i2c_irq_handler(unsigned irq,void*arg);
 extern void geni_i2c_disarm_irq(geni_i2c*d);
 extern device*geni_i2c_dma_device(geni_i2c*d);
+extern int geni_i2c_probe_check(device*dev);
+extern int geni_i2c_gpi_recover(geni_i2c*d);
+extern int geni_i2c_wait_gpi(geni_i2c*d,dma_cookie_t cookie);
+extern int geni_i2c_gpi_alloc_buffer(geni_i2c*d,size_t length,bool read);
 extern int geni_i2c_fifo_xfer(geni_i2c*d,i2c_msg*msgs,int count,int*done);
+extern bool geni_i2c_probe_fifo_requested(device*dev);
+extern void geni_i2c_probe_trace(const char*line);
 
 #endif

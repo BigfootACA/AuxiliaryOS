@@ -132,7 +132,10 @@ void gpi_desc_retire(gpi_channel*channel,gpi_desc*head){
 	else channel->retired_head=head;
 	channel->retired_tail=tail;
 	spinlock_unlock_irqrestore(&channel->lock,flags);
-	(void)queue_work(system_highpri_wq,&channel->retire_work);
+	gpi_probe_step(channel,"retire queue begin",0);
+	if(!__atomic_load_n(&channel->instance->quiescing,__ATOMIC_ACQUIRE))
+		(void)queue_work(system_highpri_wq,&channel->retire_work);
+	gpi_probe_step(channel,"retire queue returned",0);
 }
 
 static gpi_desc*gpi_retired_take(gpi_channel*channel){
@@ -146,7 +149,13 @@ static gpi_desc*gpi_retired_take(gpi_channel*channel){
 
 void gpi_retire_work(work_struct*work){
 	gpi_channel*channel=container_of_work(work,gpi_channel,retire_work);
-	gpi_desc_free_list(gpi_retired_take(channel),true);
+	__atomic_store_n(&channel->retire_task,task_current(),__ATOMIC_RELEASE);
+	gpi_probe_step(channel,"retire take begin",0);
+	gpi_desc*head=gpi_retired_take(channel);
+	gpi_probe_step(channel,"retire callbacks/free begin",0);
+	gpi_desc_free_list(head,true);
+	gpi_probe_step(channel,"retire callbacks/free returned",0);
+	__atomic_store_n(&channel->retire_task,NULL,__ATOMIC_RELEASE);
 }
 
 uint8_t gpi_channel_hw_state(gpi_instance*instance,unsigned chid){
@@ -159,9 +168,42 @@ uint8_t gpi_event_hw_state(gpi_instance*instance){
 	return (uint8_t)((value&GPI_EV_STATE_MASK)>>20);
 }
 
+static int gpi_irq_state(unsigned irq,irqchip_irq_state which){
+	bool state;
+	return irq_get_irqchip_state(irq,which,&state)?-1:(int)state;
+}
+
+void gpi_command_status(gpi_instance*instance){
+	gpi_device*gpi=instance->gpi;
+	unsigned id=instance->id;
+	irq_data*data=irq_get_data(instance->irq);
+	irq_stat stat={0};
+	unsigned cursor=instance->irq;
+	int masked=gpi_irq_state(instance->irq,IRQCHIP_STATE_MASKED);
+	if(!irq_stat_next(&cursor,&stat)||stat.irq!=instance->irq)memzero(&stat,sizeof(stat));
+	dev_error(gpi->dev,"GPI%u dispatch: IRQ %u hw %"FMT_U64" type %u line_enabled %u state %u core_enabled %u count %"FMT_U64" calls %u ignored %u GIC enabled/pending/active %d/%d/%d",
+		id,instance->irq,data?data->hwirq:UINT64_MAX,data?(unsigned)data->type:0,
+		instance->irq_line_enabled,(unsigned)instance->state,stat.enabled,stat.count,
+		__atomic_load_n(&instance->irq_calls,__ATOMIC_RELAXED),__atomic_load_n(&instance->irq_ignored,__ATOMIC_RELAXED),
+		masked<0?-1:!masked,gpi_irq_state(instance->irq,IRQCHIP_STATE_PENDING),gpi_irq_state(instance->irq,IRQCHIP_STATE_ACTIVE));
+	dev_error(gpi->dev,"GPI%u IRQ: type %#x mask %#x CH %#x/%#x EV %#x/%#x IEOB mask %#x INTSET %#x",
+		id,gpi_read(gpi,GPI_IRQ_TYPE(id)),gpi_read(gpi,GPI_IRQ_TYPE_MASK(id)),
+		gpi_read(gpi,GPI_CH_IRQ_SOURCE(id)),gpi_read(gpi,GPI_CH_IRQ_MASK(id)),
+		gpi_read(gpi,GPI_EV_IRQ_SOURCE(id)),gpi_read(gpi,GPI_EV_IRQ_MASK(id)),
+		gpi_read(gpi,GPI_IEOB_IRQ_MASK(id)),gpi_read(gpi,GPI_INTERRUPT_SET(id)));
+	dev_error(gpi->dev,"GPI%u context: TX %#x RX %#x EV %#x EV RP %#x TX RP/WP %#x/%#x RX RP/WP %#x/%#x",
+		id,gpi_read(gpi,GPI_CH_CONTEXT(id,0)),gpi_read(gpi,GPI_CH_CONTEXT(id,1)),
+		gpi_read(gpi,GPI_EV_CONTEXT(id)),gpi_read(gpi,GPI_EV_CONTEXT(id)+GPI_CONTEXT_RP_LSB),
+		gpi_read(gpi,GPI_CH_CONTEXT(id,0)+GPI_CONTEXT_RP_LSB),gpi_read(gpi,GPI_CH_CONTEXT(id,0)+GPI_CONTEXT_WP_LSB),
+		gpi_read(gpi,GPI_CH_CONTEXT(id,1)+GPI_CONTEXT_RP_LSB),gpi_read(gpi,GPI_CH_CONTEXT(id,1)+GPI_CONTEXT_WP_LSB));
+}
+
 int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode,uint8_t expected,bool ignore_state){
 	gpi_device*gpi=instance->gpi;
+	uint64_t start;
 	int r;
+	gpi_probe_step(channel,"command begin opcode",opcode);
+	uintn_t flags=gpi_irq_lock(instance);
 	completion_reinit(&instance->command_completion);
 	instance->command_waiting=true;
 	instance->command_is_event=false;
@@ -172,13 +214,19 @@ int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode
 	instance->command_expected=expected;
 	mem_barrier();
 	gpi_write(gpi,GPI_CH_IRQ_CLEAR(instance->id),BIT(channel->chid));
+	start=timer_read_milliseconds();
 	gpi_write(gpi,GPI_CH_COMMAND(instance->id),((uint32_t)opcode<<24)|channel->chid);
+	gpi_irq_unlock(instance,flags);
 	r=instance->irq_line_enabled?
 		wait_for_completion_timeout(&instance->command_completion,250U):ENOTSUP;
 	if(!r)goto completed;
-	if(r==ETIMEDOUT)dev_warn(gpi->dev,"GPI%u channel %u command %#x: no completion interrupt in 250 ms",
-		instance->id,channel->chid,opcode);
+	if(r==ETIMEDOUT){
+		dev_warn(gpi->dev,"GPI%u channel %u command %#x: no completion interrupt in 250 ms",
+			instance->id,channel->chid,opcode);
+		if(instance->probe_armed)gpi_command_status(instance);
+	}
 	for(unsigned timeout=0;timeout<GPI_COMMAND_SPINS;timeout++){
+		if(!(timeout&0xffU))(void)gpi_poll_irq(instance);
 		uint32_t source=gpi_read(gpi,GPI_CH_IRQ_SOURCE(instance->id));
 		uint8_t state=gpi_channel_hw_state(instance,channel->chid);
 		instance->channel_state[channel->chid]=state;
@@ -191,34 +239,35 @@ int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode
 			if(instance->interrupts_configured)__atomic_store_n(&instance->irq_consumed,true,__ATOMIC_RELEASE);
 			if(opcode==GPI_CH_CMD_DEALLOCATE)
 				instance->channel_state[channel->chid]=GPI_STATE_NOT_ALLOCATED;
-			if(ignore_state||opcode==GPI_CH_CMD_DEALLOCATE||state==expected){
+			if(opcode==GPI_CH_CMD_DEALLOCATE||state!=GPI_STATE_STOPPING){
 				r=0;
 				goto completed;
 			}
-		}
-		if(!ignore_state&&opcode!=GPI_CH_CMD_DEALLOCATE&&state==expected){
-			r=0;
-			goto completed;
 		}
 		if(state==GPI_STATE_ERROR){
 			r=EIO;
 			goto completed;
 		}
+		if(timer_is_initialized()&&timer_read_milliseconds()-start>=250U)break;
 		cpu_relax();
 	}
 	r=r==ENOTSUP||r==EINTR?ETIMEDOUT:r;
 	completed:
+	gpi_probe_step(channel,"command finalize begin",r);
 	if(!r&&opcode==GPI_CH_CMD_DEALLOCATE)
 		instance->channel_state[channel->chid]=GPI_STATE_NOT_ALLOCATED;
 	if(!r&&!ignore_state&&opcode!=GPI_CH_CMD_DEALLOCATE&&instance->channel_state[channel->chid]!=expected)r=EIO;
 	mem_barrier();
 	instance->command_waiting=false;
+	gpi_probe_step(channel,"command returned",r);
 	return r;
 }
 
 int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected){
 	gpi_device*gpi=instance->gpi;
+	uint64_t start;
 	int r;
+	uintn_t flags=gpi_irq_lock(instance);
 	completion_reinit(&instance->command_completion);
 	instance->command_waiting=true;
 	instance->command_is_event=true;
@@ -229,12 +278,18 @@ int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected){
 	instance->command_expected=expected;
 	mem_barrier();
 	gpi_write(gpi,GPI_EV_IRQ_CLEAR(instance->id),BIT(0));
+	start=timer_read_milliseconds();
 	gpi_write(instance->gpi,GPI_EV_COMMAND(instance->id),(uint32_t)opcode<<24);
+	gpi_irq_unlock(instance,flags);
 	r=instance->irq_line_enabled?
 		wait_for_completion_timeout(&instance->command_completion,250U):ENOTSUP;
 	if(!r)goto completed;
-	if(r==ETIMEDOUT)dev_warn(gpi->dev,"GPI%u event command %#x: no completion interrupt in 250 ms",instance->id,opcode);
+	if(r==ETIMEDOUT){
+		dev_warn(gpi->dev,"GPI%u event command %#x: no completion interrupt in 250 ms",instance->id,opcode);
+		if(instance->probe_armed)gpi_command_status(instance);
+	}
 	for(unsigned timeout=0;timeout<GPI_COMMAND_SPINS;timeout++){
+		if(!(timeout&0xffU))(void)gpi_poll_irq(instance);
 		uint32_t source=gpi_read(gpi,GPI_EV_IRQ_SOURCE(instance->id));
 		uint8_t state=gpi_event_hw_state(instance);
 		instance->event_state=state;
@@ -247,12 +302,6 @@ int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected){
 			if(instance->interrupts_configured)__atomic_store_n(&instance->irq_consumed,true,__ATOMIC_RELEASE);
 			if(opcode==GPI_EV_CMD_DEALLOCATE)
 				instance->event_state=GPI_STATE_NOT_ALLOCATED;
-			if(opcode==GPI_EV_CMD_DEALLOCATE||state==expected){
-				r=0;
-				goto completed;
-			}
-		}
-		if(opcode!=GPI_EV_CMD_DEALLOCATE&&state==expected){
 			r=0;
 			goto completed;
 		}
@@ -260,6 +309,7 @@ int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected){
 			r=EIO;
 			goto completed;
 		}
+		if(timer_is_initialized()&&timer_read_milliseconds()-start>=250U)break;
 		cpu_relax();
 	}
 	r=r==ENOTSUP||r==EINTR?ETIMEDOUT:r;
@@ -273,7 +323,7 @@ int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected){
 	return r;
 }
 
-void gpi_disable_interrupts(gpi_instance*instance){
+void gpi_disable_interrupts_locked(gpi_instance*instance){
 	gpi_device*gpi=instance->gpi;
 	gpi_update(gpi,GPI_IRQ_TYPE_MASK(instance->id),0x7fU,0);
 	gpi_update(gpi,GPI_IEOB_IRQ_MASK(instance->id),BIT(0),0);
@@ -285,8 +335,15 @@ void gpi_disable_interrupts(gpi_instance*instance){
 	instance->interrupts_configured=false;
 }
 
+void gpi_disable_interrupts(gpi_instance*instance){
+	uintn_t flags=gpi_irq_lock(instance);
+	gpi_disable_interrupts_locked(instance);
+	gpi_irq_unlock(instance,flags);
+}
+
 static void gpi_enable_interrupts(gpi_instance*instance){
 	gpi_device*gpi=instance->gpi;
+	uintn_t flags=gpi_irq_lock(instance);
 	gpi_update(gpi,GPI_IRQ_TYPE_MASK(instance->id),0x7fU,GPI_IRQ_ALL);
 	gpi_update(gpi,GPI_IEOB_IRQ_MASK(instance->id),BIT(0),1);
 	gpi_update(gpi,GPI_CH_IRQ_MASK(instance->id),0x3U,3);
@@ -300,6 +357,7 @@ static void gpi_enable_interrupts(gpi_instance*instance){
 	gpi_update(gpi,GPI_INTERRUPT_SET(instance->id),BIT(0),1);
 	gpi_write(gpi,GPI_ERROR_LOG(instance->id),0);
 	instance->interrupts_configured=true;
+	gpi_irq_unlock(instance,flags);
 }
 
 static void gpi_program_event_ring(gpi_instance*instance){
@@ -365,21 +423,25 @@ static int gpi_event_ring_init(gpi_instance*instance){
 	gpi_program_event_ring(instance);
 	return 0;
 	fail:
-	if(instance->event_state!=GPI_STATE_NOT_ALLOCATED)
-		(void)gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED);
+	if(instance->event_state!=GPI_STATE_NOT_ALLOCATED&&
+		gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED))return r;
 	gpi_disable_interrupts(instance);
+	(void)mutex_lock_uninterruptible(&instance->event_lock);
 	gpi_ring_free(instance->gpi,&instance->event_ring);
+	mutex_unlock(&instance->event_lock);
 	instance->state=gpi_has_resources(instance)?GPI_SW_CONFIGURED:
 		GPI_SW_DISABLED;
 	return r;
 }
 
-static void gpi_event_ring_deinit(gpi_instance*instance){
-	if(!instance->event_ring.configured)return;
-	if(instance->event_state!=GPI_STATE_NOT_ALLOCATED)
-		(void)gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED);
+static int gpi_event_ring_deinit(gpi_instance*instance){
+	int r;
+	if(!instance->event_ring.configured)return 0;
+	if(instance->event_state!=GPI_STATE_NOT_ALLOCATED&&
+		(r=gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED)))return r;
 	gpi_disable_interrupts(instance);
 	gpi_ring_free(instance->gpi,&instance->event_ring);
+	return 0;
 }
 
 /*
@@ -405,6 +467,7 @@ static int gpi_channels_start(gpi_instance*instance,bool paused){
 
 void gpi_purge_channel(gpi_channel*channel,bool error){
 	gpi_desc*pending,*active,*desc;
+	gpi_probe_step(channel,"purge channel lock begin",error);
 	uintn_t flags=spinlock_lock_irqsave(&channel->lock);
 	pending=channel->pending_head;
 	active=channel->active_head;
@@ -424,6 +487,7 @@ void gpi_purge_channel(gpi_channel*channel,bool error){
 		channel->failed=true;
 	}
 	spinlock_unlock_irqrestore(&channel->lock,flags);
+	gpi_probe_step(channel,"purge channel lock released",error);
 	if(active){
 		gpi_desc*tail=active;
 		while(tail->next)tail=tail->next;
@@ -434,10 +498,11 @@ void gpi_purge_channel(gpi_channel*channel,bool error){
 		gpi_desc_retire(channel,active);
 		return;
 	}
-	/* As a Linux terminate, finished descriptors not yet called back are dropped with the rest. */
-	(void)cancel_work_sync(&channel->retire_work);
+	/* The caller has stopped DMA and synchronized callbacks before taking locks. */
 	gpi_desc_free_list(gpi_retired_take(channel),false);
+	gpi_probe_step(channel,"active descriptors free begin",0);
 	gpi_desc_free_list(active,false);
+	gpi_probe_step(channel,"active descriptors free returned",0);
 }
 
 int gpi_alloc_chan(dma_chan*chan){
@@ -447,6 +512,7 @@ int gpi_alloc_chan(dma_chan*chan){
 	bool event_created=false,paused,mismatch=false;
 	int r=0;
 	if(!channel||(instance=channel->instance)==NULL)return EINVAL;
+	if(__atomic_load_n(&instance->quiescing,__ATOMIC_ACQUIRE))return EBUSY;
 	if((r=mutex_lock(&instance->control_lock))!=0)return r;
 	if(channel->resources)goto out;
 	previous=instance->state;
@@ -466,15 +532,24 @@ int gpi_alloc_chan(dma_chan*chan){
 	if(event_created&&(r=gpi_event_ring_init(instance))!=0)goto fail_ring;
 	if((r=gpi_channels_start(instance,paused))!=0)goto fail_hardware;
 	instance->state=paused?GPI_SW_PAUSED:GPI_SW_ACTIVE;
+	dev_info(instance->gpi->dev,"GPI%u SE%u protocol %u ready: IRQ %u TX/RX/EV DMA %#"FMT_H64"/%#"FMT_H64"/%#"FMT_H64,
+		instance->id,channel->seid,channel->protocol,instance->irq,
+		instance->channels[0].ring.dma,instance->channels[1].ring.dma,instance->event_ring.dma);
 	goto out;
 	fail_hardware:
 	for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++){
 		gpi_channel*pair=&instance->channels[chid];
 		if(instance->channel_state[chid]==GPI_STATE_NOT_ALLOCATED)continue;
-		(void)gpi_channel_command(instance,pair,GPI_CH_CMD_RESET,GPI_STATE_ALLOCATED,false);
-		(void)gpi_channel_command(instance,pair,GPI_CH_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED,false);
+		if(gpi_channel_command(instance,pair,GPI_CH_CMD_RESET,GPI_STATE_ALLOCATED,false)||
+			gpi_channel_command(instance,pair,GPI_CH_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED,false)){
+			instance->state=GPI_SW_FAULTED;
+			goto out;
+		}
 	}
-	if(event_created)gpi_event_ring_deinit(instance);
+	if(event_created&&gpi_event_ring_deinit(instance)){
+		instance->state=GPI_SW_FAULTED;
+		goto out;
+	}
 	instance->state=gpi_has_resources(instance)?previous:GPI_SW_DISABLED;
 	fail_ring:
 	gpi_ring_free(instance->gpi,&channel->ring);
@@ -490,19 +565,25 @@ void gpi_free_chan(dma_chan*chan){
 	gpi_instance*instance;
 	gpi_sw_state previous;
 	if(!channel||(instance=channel->instance)==NULL)return;
-	if(mutex_lock(&instance->control_lock)!=0)return;
+	if(gpi_terminate(chan))return;
+	if(__atomic_exchange_n(&instance->quiescing,true,__ATOMIC_ACQ_REL))return;
+	(void)cancel_work_sync(&instance->event_work);
+	for(unsigned i=0;i<GPI_CHANNELS_PER_INSTANCE;i++)
+		(void)cancel_work_sync(&instance->channels[i].retire_work);
+	if(mutex_lock(&instance->control_lock)!=0)goto release;
+	if(mutex_lock(&instance->event_lock)!=0){mutex_unlock(&instance->control_lock);goto release;}
 	previous=instance->state;
 	if(channel->resources&&instance->event_ring.configured){
 		instance->state=GPI_SW_TERMINATING;
 		if(instance->channel_state[channel->chid]==GPI_STATE_STARTED)
 			(void)gpi_channel_command(instance,channel,GPI_CH_CMD_STOP,GPI_STATE_STOPPED,false);
-		gpi_mark_stale_events(channel);
-		gpi_purge_channel(channel,false);
 		if(instance->channel_state[channel->chid]!=GPI_STATE_NOT_ALLOCATED){
-			(void)gpi_channel_command(instance,channel,GPI_CH_CMD_RESET,GPI_STATE_ALLOCATED,false);
-			(void)gpi_channel_command(instance,channel,GPI_CH_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED,false);
+			if(gpi_channel_command(instance,channel,GPI_CH_CMD_RESET,GPI_STATE_ALLOCATED,false)||
+				gpi_mark_stale_events_locked(channel)||
+				gpi_channel_command(instance,channel,GPI_CH_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED,false))goto fault;
 		}
-	}else gpi_purge_channel(channel,false);
+	}
+	gpi_purge_channel(channel,false);
 	gpi_ring_free(instance->gpi,&channel->ring);
 	free(channel->peripheral_config);
 	channel->peripheral_config=NULL;
@@ -510,7 +591,7 @@ void gpi_free_chan(dma_chan*chan){
 	channel->resources=false;
 	channel->failed=false;
 	if(!gpi_has_resources(instance)){
-		gpi_event_ring_deinit(instance);
+		if(gpi_event_ring_deinit(instance))goto fault;
 		instance->channels[0].seid=0;
 		instance->channels[1].seid=0;
 		instance->channels[0].protocol=0;
@@ -518,9 +599,14 @@ void gpi_free_chan(dma_chan*chan){
 		instance->state=GPI_SW_DISABLED;
 	}else{
 		instance->state=previous==GPI_SW_PAUSED?GPI_SW_PAUSED:GPI_SW_ACTIVE;
-		if(instance->state==GPI_SW_ACTIVE)
-			for(unsigned i=0;i<GPI_CHANNELS_PER_INSTANCE;i++)
-				if(instance->channels[i].resources)gpi_issue_pending(instance->channels[i].chan);
 	}
+	goto out;
+	fault:
+	channel->failed=true;
+	instance->state=GPI_SW_FAULTED;
+	out:
+	mutex_unlock(&instance->event_lock);
 	mutex_unlock(&instance->control_lock);
+	release:
+	__atomic_store_n(&instance->quiescing,false,__ATOMIC_RELEASE);
 }

@@ -16,6 +16,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
@@ -26,11 +27,14 @@
 #include<kernel/core/irq.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
+#include<kernel/time/timer.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/tty/serial.h>
 #include<kernel/soc/dma.h>
 #include<kernel/soc/dma-handoff.h>
 #include<kernel/soc/qcom/gpi_dma.h>
@@ -46,6 +50,7 @@
 #define GPI_COMMAND_SPINS         1000000U
 #define GPI_TRE_MAX_LENGTH        0x00ffffffU
 
+#define GPI_TRE_NOP               0x01U
 #define GPI_TRE_DMA               0x10U
 #define GPI_TRE_IMMEDIATE_DMA     0x11U
 #define GPI_TRE_GO                0x20U
@@ -158,6 +163,7 @@ typedef enum gpi_sw_state{
 	GPI_SW_ACTIVE,
 	GPI_SW_TERMINATING,
 	GPI_SW_PAUSED,
+	GPI_SW_FAULTED,
 }gpi_sw_state;
 
 typedef struct gpi_ring{
@@ -177,6 +183,7 @@ typedef struct gpi_desc gpi_desc;
 typedef struct gpi_channel gpi_channel;
 typedef struct gpi_instance gpi_instance;
 typedef struct gpi_device gpi_device;
+extern int gpi_probe_snapshot(gpi_instance*instance,const char*phase);
 
 struct gpi_desc{
 	dma_async_tx_descriptor tx;
@@ -208,9 +215,12 @@ struct gpi_channel{
 	gpi_desc*retired_head;
 	gpi_desc*retired_tail;
 	work_struct retire_work;
+	task*retire_task;
 	dma_cookie_t completed_cookie;
 	dma_cookie_t error_first;
 	dma_cookie_t error_last;
+	dma_cookie_t result_cookie;
+	int result;
 	bool resources;
 	bool failed;
 };
@@ -223,7 +233,24 @@ struct gpi_instance{
 	bool irq_registered;
 	bool irq_line_enabled;
 	bool interrupts_configured;
+	spinlock irq_lock;
+	mutex event_lock;
+	work_struct event_work;
+	uint32_t irq_error_type;
+	uint32_t irq_error_status;
+	bool trace_transfer;
+	bool trace_issue_return;
+	bool trace_irq;
+	unsigned transfer_sequence;
+	unsigned trace_irq_count,trace_poll_count;
+	unsigned irq_calls;
+	unsigned irq_ignored;
+	bool probe_armed;
+	bool probe_recovery;
+	unsigned probe_doorbell;
 	mutex control_lock;
+	bool quiescing;
+	bool recovery_needed;
 	completion command_completion;
 	volatile bool command_waiting;
 	volatile bool command_is_event;
@@ -281,21 +308,36 @@ extern uint8_t gpi_event_hw_state(gpi_instance*instance);
 extern int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode,uint8_t expected,bool ignore_state);
 extern int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected);
 extern void gpi_disable_interrupts(gpi_instance*instance);
+extern void gpi_disable_interrupts_locked(gpi_instance*instance);
 extern void gpi_program_channel(gpi_channel*channel);
 extern void gpi_purge_channel(gpi_channel*channel,bool error);
 extern int gpi_alloc_chan(dma_chan*chan);
 extern void gpi_free_chan(dma_chan*chan);
 extern int gpi_config(dma_chan*chan,const dma_slave_config*config);
+extern dma_async_tx_descriptor*gpi_probe_prep_nop(gpi_channel*channel);
+extern dma_async_tx_descriptor*gpi_probe_prep_i2c(gpi_channel*channel,const gpi_i2c_config*config,bool go);
 extern dma_async_tx_descriptor*gpi_prep_slave_sg(dma_chan*chan,const dma_sg*sg,unsigned sg_count,dma_transfer_direction direction,unsigned flags);
 extern int gpi_free_descriptor(dma_async_tx_descriptor*tx);
 extern dma_cookie_t gpi_submit(dma_async_tx_descriptor*tx);
 extern void gpi_issue_locked(gpi_channel*channel);
 extern void gpi_issue_pending(dma_chan*chan);
 extern dma_status gpi_tx_status(dma_chan*chan,dma_cookie_t cookie,dma_tx_state*state);
-extern void gpi_mark_stale_events(gpi_channel*channel);
+extern int gpi_i2c_status_error(uint16_t status);
+extern int gpi_mark_stale_events(gpi_channel*channel);
+extern int gpi_mark_stale_events_locked(gpi_channel*channel);
 extern int gpi_terminate(dma_chan*chan);
+extern int gpi_reset(dma_chan*chan,bool callbacks);
 extern int gpi_pause(dma_chan*chan);
 extern int gpi_resume(dma_chan*chan);
 extern bool gpi_irq(unsigned irq,void*arg);
+extern bool gpi_poll_irq(gpi_instance*instance);
+extern uintn_t gpi_irq_lock(gpi_instance*instance);
+extern void gpi_irq_unlock(gpi_instance*instance,uintn_t flags);
+extern void gpi_command_status(gpi_instance*instance);
+extern void gpi_event_work(work_struct*work);
+extern void gpi_trace(gpi_instance*instance,const char*phase);
+extern void gpi_probe_log(const char*line);
+extern void gpi_probe_step(gpi_channel*channel,const char*phase,int value);
+extern void gpi_probe_dump_events(gpi_instance*instance);
 
 #endif

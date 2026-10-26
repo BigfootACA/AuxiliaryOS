@@ -59,6 +59,16 @@ typedef struct gpi_i2c_config{
 	bool unlock_bus;
 }gpi_i2c_config;
 
+struct dma_chan;
+struct dma_async_tx_descriptor;
+extern bool qcom_gpi_channels_paired(struct dma_chan*tx,struct dma_chan*rx);
+extern int qcom_gpi_probe_arm(struct dma_chan*chan);
+extern struct dma_async_tx_descriptor*qcom_gpi_probe_prep_nop(struct dma_chan*chan);
+/* Caller holds the adapter bus lock and owns an unshared SE. */
+extern struct dma_async_tx_descriptor*qcom_gpi_probe_prep_i2c(struct dma_chan*chan,const gpi_i2c_config*config,bool go);
+extern unsigned qcom_gpi_probe_doorbell(struct dma_chan*chan);
+extern int qcom_gpi_probe_snapshot(struct dma_chan*chan,const char*phase);
+
 #ifdef __cplusplus
 }
 #endif

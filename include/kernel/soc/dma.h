@@ -139,6 +139,7 @@ struct dma_slave_config{
 struct dma_tx_state{
 	size_t residue;
 	size_t transferred;
+	int error; /* Positive errno, zero when unspecified. */
 };
 struct dma_chan{
 	dma_device*device;
