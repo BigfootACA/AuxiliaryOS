@@ -109,6 +109,9 @@ config PHY_SUNXI
 config PHY_DIOO
 	bool "DIOO PHY"
 	default y if FULL
+config PHY_NXP_EUSB2
+	bool "NXP eUSB2 repeater"
+	default y if FULL
 config SPMI_QCOM
 	bool "Qualcomm SPMI controllers and PMICs"
 	default y if FULL
