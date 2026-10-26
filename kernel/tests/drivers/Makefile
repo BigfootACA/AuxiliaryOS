@@ -22,6 +22,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-adc-channels-selft
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sdhci-work-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/blit2d-registry-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-client-capacity-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-console-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-handoff-selftest.c.o
 include $(TOPDIR)/kernel/tests/drivers/display-endpoint-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-pipeline-selftest.c.o

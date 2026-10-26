@@ -4,6 +4,8 @@
  */
 
 #include"display-core.h"
+#include<kernel/core/initdata.h>
+#include<kernel/tty/tty.h>
 #include<kernel/video/bootlogo.h>
 
 static int console_populate_one(device*pdev){
@@ -56,3 +58,40 @@ int console_populate(void){
 	}while((l=n));
 	RET(0);
 }
+
+static int console_display_added(device*dev){
+	int r;
+	if(dev->status!=DEVICE_STARTED||!dev->driver->features.console)return ENODEV;
+	if((r=console_populate_one(dev))!=0)return r;
+	return tty_is_initialized()?tty_populate():0;
+}
+
+static int console_display_removed(device*dev){
+	const driver*drv=driver_find_by_id("screen-vconsole");
+	int r;
+	if(!drv)return 0;
+	for(;;){
+		device*child=NULL;
+		list_ext*l;
+		spinlock_lock(&dev->lock);
+		if((l=list_first_ext(dev->children)))do{
+			LIST_DATA_DECLARE(candidate,l,device*);
+			if(candidate&&candidate->driver==drv){child=candidate;break;}
+		}while((l=list_next_ext(l)));
+		spinlock_unlock(&dev->lock);
+		if(!child)return 0;
+		if((r=device_unregister(child))!=0)return r;
+	}
+}
+
+static display_client console_display_client={
+	.added=console_display_added,
+	.removed=console_display_removed,
+};
+
+static void console_display_init(void){
+	int r=display_client_register(&console_display_client);
+	if(r&&r!=EALREADY)log_warn("register console display client failed: %s",strerror(r));
+}
+
+KERNEL_CONSTRUCTOR(console_display_init);
