@@ -72,6 +72,15 @@ static int qcom_gpi_selftest(void){
 	check(gpi_i2c_status_error(0x200)==EAGAIN,"distinguish arbitration loss");
 	check(gpi_i2c_status_error(0x140)==EPROTO,"do not hide a protocol error behind NACK");
 	check(gpi_i2c_status_error(0)==EIO,"an unspecified hardware error stays generic");
+	for(unsigned combination=0;combination<8;combination++){
+		uint16_t status=(combination&1?BIT(6):0)|(combination&2?BIT(8):0)|(combination&4?BIT(9):0);
+		int error=combination&2?EPROTO:combination&4?EAGAIN:combination&1?ENXIO:EIO;
+		check(gpi_i2c_status_error(status)==error,"known status combinations preserve error precedence");
+		for(unsigned bit=0;bit<16;bit++){
+			if(bit==6||bit==8||bit==9)continue;
+			check(gpi_i2c_status_error(status|BIT(bit))==EIO,"unknown status bits cannot request an arbitration retry");
+		}
+	}
 	strlcpy(dev.id,"gpi-test",sizeof(dev.id));
 	completion_init(&instance.command_completion,"gpi-test-command");
 	spinlock_init(&instance.irq_lock);

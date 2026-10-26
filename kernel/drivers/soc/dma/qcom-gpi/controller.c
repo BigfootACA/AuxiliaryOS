@@ -36,10 +36,16 @@ void gpi_irq_unlock(gpi_instance*instance,uintn_t flags){
 	spinlock_unlock_irqrestore(&instance->irq_lock,flags);
 }
 
+#define GPI_I2C_NACK BIT(6)
+#define GPI_I2C_PROTOCOL BIT(8)
+#define GPI_I2C_ARBITRATION BIT(9)
+
 int gpi_i2c_status_error(uint16_t status){
-	if(status&BIT(8))return EPROTO;
-	if(status&BIT(9))return EAGAIN;
-	if(status==BIT(6))return ENXIO;
+	/* GENI GP_IRQ1/3/4 appear at event status bits 6/8/9. */
+	if(status&~(GPI_I2C_NACK|GPI_I2C_PROTOCOL|GPI_I2C_ARBITRATION))return EIO;
+	if(status&GPI_I2C_PROTOCOL)return EPROTO;
+	if(status&GPI_I2C_ARBITRATION)return EAGAIN;
+	if(status&GPI_I2C_NACK)return ENXIO;
 	return EIO;
 }
 
