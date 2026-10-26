@@ -1,12 +1,11 @@
 # Simplified Chinese messages for settings.
 # SPDX-License-Identifier: LGPL-3.0-or-later
-#
 msgid ""
 msgstr ""
 "Project-Id-Version: settings\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-23 10:37+0800\n"
-"PO-Revision-Date: 2026-10-23 10:37+0800\n"
+"POT-Creation-Date: 2026-10-26 05:45+0800\n"
+"PO-Revision-Date: 2026-10-26 01:00+0800\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: zh_CN\n"
@@ -63,6 +62,102 @@ msgid "15 minutes"
 msgstr "15 分钟"
 
 #: user/settings/ui.c
+msgid "Alert"
+msgstr "警报"
+
+#: user/settings/ui.c
+msgid "Critical"
+msgstr "严重"
+
+#: user/settings/ui.c
+msgid "Emergency"
+msgstr "紧急"
+
+#: user/settings/ui.c
+msgid "Error"
+msgstr "错误"
+
+#: user/settings/ui.c
+msgid "Warning"
+msgstr "警告"
+
+#: user/settings/ui.c
+msgid "Debug"
+msgstr "调试"
+
+#: user/settings/ui.c
+msgid "Info"
+msgstr "信息"
+
+#: user/settings/ui.c
+msgid "Notice"
+msgstr "通知"
+
+#: user/settings/ui.c
+msgid "Verbose"
+msgstr "详细"
+
+#: user/settings/ui.c
+msgid "Unknown"
+msgstr "未知"
+
+#: user/settings/ui.c
+msgid "WPA3"
+msgstr "WPA3"
+
+#: user/settings/ui.c
+msgid "WPA2-SHA256"
+msgstr "WPA2-SHA256"
+
+#: user/settings/ui.c
+msgid "WPA2"
+msgstr "WPA2"
+
+#: user/settings/ui.c
+msgid "Open"
+msgstr "开放"
+
+#: user/settings/ui.c
+msgid "Unsupported security"
+msgstr "不支持的安全机制"
+
+#: user/settings/ui.c
+msgid "Idle"
+msgstr "空闲"
+
+#: user/settings/ui.c
+msgid "Authenticating"
+msgstr "正在认证"
+
+#: user/settings/ui.c
+msgid "Authenticated"
+msgstr "已认证"
+
+#: user/settings/ui.c
+msgid "Associating"
+msgstr "正在关联"
+
+#: user/settings/ui.c
+msgid "Associated"
+msgstr "已关联"
+
+#: user/settings/ui.c
+msgid "Scanning"
+msgstr "正在扫描"
+
+#: user/settings/ui.c
+msgid "Four-way handshake"
+msgstr "四次握手"
+
+#: user/settings/ui.c
+msgid "Connected"
+msgstr "已连接"
+
+#: user/settings/ui.c
+msgid "Reconnecting"
+msgstr "正在重新连接"
+
+#: user/settings/ui.c
 msgid "Mode: Desktop"
 msgstr "模式：桌面"
 
@@ -115,6 +210,46 @@ msgid "Fullscreen gestures"
 msgstr "全屏手势"
 
 #: user/settings/ui.c
+msgid "Scan"
+msgstr "扫描"
+
+#: user/settings/ui.c
+msgid "Disconnect"
+msgstr "断开连接"
+
+#: user/settings/ui.c
+msgid "Hidden networks need an SSID and are not supported here."
+msgstr "隐藏网络需要提供 SSID，此处不支持。"
+
+#: user/settings/ui.c
+msgid "Connect"
+msgstr "连接"
+
+#: user/settings/ui.c
+msgid "Passphrase must be 1 to 255 UTF-8 bytes."
+msgstr "密码短语必须为 1 到 255 个 UTF-8 字节。"
+
+#: user/settings/ui.c
+msgid "Passphrase must be 8 to 63 UTF-8 bytes or 64 hex digits."
+msgstr "密码短语必须为 8 到 63 个 UTF-8 字节或 64 个十六进制数字。"
+
+#: user/settings/ui.c
+msgid "Set governor"
+msgstr "设置调控器"
+
+#: user/settings/ui.c
+msgid "Set log level"
+msgstr "设置日志级别"
+
+#: user/settings/ui.c
+msgid "Clear log"
+msgstr "清除日志"
+
+#: user/settings/ui.c
+msgid "Rescan"
+msgstr "重新扫描"
+
+#: user/settings/ui.c
 msgid "Cancel"
 msgstr "取消"
 
@@ -147,24 +282,40 @@ msgid "Date & time"
 msgstr "日期和时间"
 
 #: user/settings/ui.c
-msgid "Lock"
-msgstr "锁屏"
+msgid "Security"
+msgstr "安全"
 
 #: user/settings/ui.c
-msgid "Lock disabled"
-msgstr "锁屏已禁用"
+msgid "Logging"
+msgstr "日志"
 
 #: user/settings/ui.c
-msgid "Lock enabled"
-msgstr "锁屏已启用"
+msgid "Boot entries"
+msgstr "启动项"
+
+#: user/settings/ui.c
+msgid "Firmware"
+msgstr "固件"
+
+#: user/settings/ui.c
+msgid "Storage"
+msgstr "存储"
 
 #: user/settings/ui.c
 msgid "Device"
 msgstr "设备"
 
 #: user/settings/ui.c
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+#: user/settings/ui.c
 msgid "Network"
 msgstr "网络"
+
+#: user/settings/ui.c
+msgid "Performance"
+msgstr "性能"
 
 #: user/settings/ui.c
 msgid "About"
@@ -197,6 +348,10 @@ msgstr "时区"
 #: user/settings/ui.c
 msgid "Set time"
 msgstr "设置时间"
+
+#: user/settings/ui.c
+msgid "Lock"
+msgstr "锁屏"
 
 #: user/settings/ui.c
 msgid "Lock timeout"
@@ -277,3 +432,290 @@ msgstr "AuxiliaryOS 设置"
 #: user/settings/ui.c
 msgid "Mobile + desktop shell prefs"
 msgstr "移动与桌面外壳偏好"
+
+#: user/settings/ui.c
+msgid "Wi-Fi service unavailable"
+msgstr "Wi-Fi 服务不可用"
+
+#: user/settings/ui.c
+msgid "No wireless interface is published over ipcbus."
+msgstr "没有通过 ipcbus 发布的无线接口。"
+
+#: user/settings/ui.c
+#, c-format
+msgid "Connect failed: %s"
+msgstr "连接失败：%s"
+
+#: user/settings/ui.c
+msgid "Connection error"
+msgstr "连接错误"
+
+#: user/settings/ui.c
+msgid "Scan for networks"
+msgstr "扫描网络"
+
+#: user/settings/ui.c
+msgid "Look for nearby access points."
+msgstr "查找附近的接入点。"
+
+#: user/settings/ui.c
+msgid "Scanning..."
+msgstr "正在扫描..."
+
+#: user/settings/ui.c
+msgid "Release the current wireless connection."
+msgstr "释放当前无线连接。"
+
+#: user/settings/ui.c
+msgid "Networks"
+msgstr "网络"
+
+#: user/settings/ui.c
+msgid "No scan results"
+msgstr "没有扫描结果"
+
+#: user/settings/ui.c
+msgid "Start a scan to find nearby networks."
+msgstr "开始扫描以查找附近的网络。"
+
+#: user/settings/ui.c
+msgid "No networks found"
+msgstr "未找到网络"
+
+#: user/settings/ui.c
+msgid "Hidden network"
+msgstr "隐藏网络"
+
+#: user/settings/ui.c
+#, c-format
+msgid "Connect to %s"
+msgstr "连接到 %s"
+
+#: user/settings/ui.c
+msgid "Wi-Fi network"
+msgstr "Wi-Fi 网络"
+
+#: user/settings/ui.c
+msgid "Passphrase"
+msgstr "密码短语"
+
+#: user/settings/ui.c
+msgid "1 to 255 bytes"
+msgstr "1 到 255 个字节"
+
+#: user/settings/ui.c
+msgid "8 to 63 characters or 64 hex digits"
+msgstr "任选 8 到 63 个字符或 64 个十六进制数字"
+
+#: user/settings/ui.c
+msgid "WPA3 accepts a password of 1 to 255 UTF-8 bytes."
+msgstr "WPA3 接受 1 到 255 个 UTF-8 字节的密码。"
+
+#: user/settings/ui.c
+msgid "WPA2 uses a passphrase of 8 to 63 UTF-8 bytes or a 64-digit hexadecimal PSK."
+msgstr "WPA2 使用 8 到 63 个 UTF-8 字节的密码短语，或 64 位十六进制 PSK。"
+
+#: user/settings/ui.c
+msgid "No DVFS policies"
+msgstr "没有 DVFS 策略"
+
+#: user/settings/ui.c
+msgid "No CPU or device frequency policy is published over ipcbus."
+msgstr "未通过 ipcbus 发布 CPU 或设备频率策略。"
+
+#: user/settings/ui.c
+msgid "CPU policy"
+msgstr "CPU 策略"
+
+#: user/settings/ui.c
+msgid "Governor"
+msgstr "调控器"
+
+#: user/settings/ui.c
+msgid "Policy unavailable"
+msgstr "策略不可用"
+
+#: user/settings/ui.c
+msgid "No governors available"
+msgstr "没有可用的调控器"
+
+#: user/settings/ui.c
+msgid "Logging service unavailable"
+msgstr "日志服务不可用"
+
+#: user/settings/ui.c
+msgid "No log service is published over ipcbus."
+msgstr "未通过 ipcbus 发布日志服务。"
+
+#: user/settings/ui.c
+msgid "System log level"
+msgstr "系统日志级别"
+
+#: user/settings/ui.c
+msgid "Console log level"
+msgstr "控制台日志级别"
+
+#: user/settings/ui.c
+msgid "Used entries"
+msgstr "已用条目"
+
+#: user/settings/ui.c
+msgid "Capacity"
+msgstr "容量"
+
+#: user/settings/ui.c
+msgid "Remove every stored log entry."
+msgstr "删除所有已存储的日志条目。"
+
+#: user/settings/ui.c
+msgid "Clear"
+msgstr "清除"
+
+#: user/settings/ui.c
+msgid "Boot manager unavailable"
+msgstr "启动管理器不可用"
+
+#: user/settings/ui.c
+msgid "No boot manager is published over ipcbus."
+msgstr "未通过 ipcbus 发布启动管理器。"
+
+#: user/settings/ui.c
+msgid "Rescan boot entries"
+msgstr "重新扫描启动项"
+
+#: user/settings/ui.c
+msgid "Unavailable"
+msgstr "不可用"
+
+#: user/settings/ui.c
+msgid "Firmware information unavailable"
+msgstr "固件信息不可用"
+
+#: user/settings/ui.c
+msgid "No firmware table service is published over ipcbus."
+msgstr "未通过 ipcbus 发布固件表服务。"
+
+#: user/settings/ui.c
+msgid "Source"
+msgstr "来源"
+
+#: user/settings/ui.c
+msgid "BIOS release"
+msgstr "BIOS 发行版本"
+
+#: user/settings/ui.c
+#, c-format
+msgid "%zu bytes"
+msgstr "%zu 字节"
+
+#: user/settings/ui.c
+msgid "Table size"
+msgstr "表大小"
+
+#: user/settings/ui.c
+msgid "BIOS vendor"
+msgstr "BIOS 厂商"
+
+#: user/settings/ui.c
+msgid "BIOS version"
+msgstr "BIOS 版本"
+
+#: user/settings/ui.c
+msgid "System vendor"
+msgstr "系统厂商"
+
+#: user/settings/ui.c
+msgid "Product"
+msgstr "产品"
+
+#: user/settings/ui.c
+msgid "System version"
+msgstr "系统版本"
+
+#: user/settings/ui.c
+msgid "Serial number"
+msgstr "序列号"
+
+#: user/settings/ui.c
+msgid "Board vendor"
+msgstr "主板厂商"
+
+#: user/settings/ui.c
+msgid "Board name"
+msgstr "主板名称"
+
+#: user/settings/ui.c
+msgid "Locked"
+msgstr "已锁定"
+
+#: user/settings/ui.c
+msgid "No key"
+msgstr "没有密钥"
+
+#: user/settings/ui.c
+msgid "Ready"
+msgstr "就绪"
+
+#: user/settings/ui.c
+msgid "Lock screen"
+msgstr "锁屏"
+
+#: user/settings/ui.c
+msgid "Disabled"
+msgstr "已禁用"
+
+#: user/settings/ui.c
+msgid "Enabled"
+msgstr "已启用"
+
+#: user/settings/ui.c
+msgid "PIN"
+msgstr "PIN"
+
+#: user/settings/ui.c
+msgid "Configured"
+msgstr "已配置"
+
+#: user/settings/ui.c
+msgid "Not configured"
+msgstr "未配置"
+
+#: user/settings/ui.c
+msgid "Secrets"
+msgstr "密钥"
+
+#: user/settings/ui.c
+msgid "Secret service"
+msgstr "密钥服务"
+
+#: user/settings/ui.c
+msgid "Secret migration pending"
+msgstr "密钥迁移待处理"
+
+#: user/settings/ui.c
+msgid "Stored secrets will move to the protected store."
+msgstr "已存储的密钥将迁移到受保护的存储。"
+
+#: user/settings/ui.c
+msgid "Block device generation"
+msgstr "块设备代次"
+
+#: user/settings/ui.c
+msgid "Storage information unavailable"
+msgstr "存储信息不可用"
+
+#: user/settings/ui.c
+msgid "No block device service is published over ipcbus."
+msgstr "未通过 ipcbus 发布块设备服务。"
+
+#~ msgid "8 to 63 characters"
+#~ msgstr "8 到 63 个字符"
+
+#~ msgid "1 to 255 characters"
+#~ msgstr "1 到 255 个字符"
+
+#~ msgid "WPA3 accepts a password of 1 to 255 characters."
+#~ msgstr "WPA3 接受 1 到 255 个字符的密码。"
+
+#~ msgid "WPA2 uses a passphrase of 8 to 63 characters."
+#~ msgstr "WPA2 使用 8 到 63 个字符的密码短语。"

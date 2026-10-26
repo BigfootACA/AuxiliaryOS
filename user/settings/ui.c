@@ -4,6 +4,7 @@
 #include"menu.h"
 #include"live-information.h"
 #include"datetime.h"
+#include"services.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
@@ -44,6 +45,16 @@ typedef enum settings_view_id{
 	SETTINGS_VIEW_NETWORK,
 	SETTINGS_VIEW_SYSTEM,
 	SETTINGS_VIEW_ABOUT,
+	SETTINGS_VIEW_WIFI,
+	SETTINGS_VIEW_WIFI_PASSWORD,
+	SETTINGS_VIEW_PERFORMANCE,
+	SETTINGS_VIEW_GOVERNOR,
+	SETTINGS_VIEW_LOGGING,
+	SETTINGS_VIEW_LOG_LEVEL,
+	SETTINGS_VIEW_BOOT,
+	SETTINGS_VIEW_FIRMWARE,
+	SETTINGS_VIEW_SECURITY,
+	SETTINGS_VIEW_STORAGE,
 	SETTINGS_VIEW_COUNT,
 }settings_view_id;
 
@@ -65,18 +76,32 @@ typedef struct settings_ctx{
 	char status[128];
 	settings_pin_entry pin;
 	settings_cutout_entry cutout;
+	settings_wifi_ap selected_ap;
+	char password[256];
+	bool password_overflow;
+	char governor_choices[8][24];
+	/* The focused control's text and place, to keep it across a page rebuild. */
+	char focus_name[256];
 	/* Rows the live information pages describe themselves with. */
 	settings_menu menu;
 	const settings_preferences_ops*preferences;
 	void*preferences_opaque;
+	lv_obj_t*password_input;
 	lv_timer_t*clock_timer;
+	lv_timer_t*service_timer;
 	uint32_t window_id;
 	unsigned output;
+	size_t selected_policy;
+	size_t governor_count;
 	/* Density the output reports, 0 when unknown; shown and stepped from when dpi is automatic. */
 	uint32_t output_dpi;
+	uint32_t focus_cursor;
+	int focus_index;
 	bool focused;
+	bool restore_focus;
 	bool ime_visible;
 	bool render_pending;
+	bool log_console_level;
 }settings_ctx;
 
 static settings_ctx settings_main;
@@ -114,6 +139,9 @@ static void settings_sync_ime(void){
 	)||settings_cutout_entry_wants_ime(
 		&settings_main.cutout,settings_main.focused,
 		settings_main.window_id!=WINDOW_UAPI_ID_AUTO
+	)||(
+		settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD&&settings_main.password_input&&
+		settings_main.focused&&settings_main.window_id!=WINDOW_UAPI_ID_AUTO
 	);
 	if(requested==settings_main.ime_visible)return;
 	if(requested)(void)gui_wm_client_ime_show(
@@ -125,14 +153,53 @@ static void settings_sync_ime(void){
 
 static void settings_render_async(void*unused);
 
+static void settings_password_clear(void){
+	explicit_bzero(settings_main.password,sizeof(settings_main.password));
+	settings_main.password_overflow=false;
+	if(settings_main.password_input)lv_textarea_wipe_password(settings_main.password_input);
+}
+
+/* The window may go before the app does; its passphrase must not outlive it. */
+static void settings_password_deleted(lv_event_t*event){
+	if(lv_event_get_target(event)!=settings_main.password_input)return;
+	explicit_bzero(settings_main.password,sizeof(settings_main.password));
+	settings_main.password_overflow=false;
+	settings_main.password_input=NULL;
+}
+
+static void settings_refresh_page(settings_view_id page){
+	switch(page){
+	case SETTINGS_VIEW_WIFI:
+	case SETTINGS_VIEW_WIFI_PASSWORD:
+		settings_services_refresh_wifi();
+		break;
+	case SETTINGS_VIEW_PERFORMANCE:
+	case SETTINGS_VIEW_GOVERNOR:
+		settings_services_refresh_dvfs();
+		break;
+	case SETTINGS_VIEW_LOGGING:
+	case SETTINGS_VIEW_LOG_LEVEL:
+		settings_services_refresh_log();
+		break;
+	case SETTINGS_VIEW_BOOT:settings_services_refresh_boot();break;
+	case SETTINGS_VIEW_FIRMWARE:settings_services_refresh_smbios();break;
+	case SETTINGS_VIEW_SECURITY:settings_services_refresh_secrets();break;
+	case SETTINGS_VIEW_STORAGE:settings_services_refresh_blocks();break;
+	default:break;
+	}
+}
+
 /*
  * Pages are rebuilt from the model after every change. The rebuild waits for
  * the next timer pass, because the change usually comes from an event of an
  * object the rebuild deletes.
  */
 static void settings_open(settings_view_id page){
+	if(settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD&&page!=SETTINGS_VIEW_WIFI_PASSWORD)
+		settings_password_clear();
 	settings_main.page=page;
 	if(settings_main.render_pending)return;
+	settings_refresh_page(page);
 	settings_main.render_pending=true;
 	lv_async_call(settings_render_async,NULL);
 }
@@ -230,6 +297,72 @@ static lv_obj_t*settings_step_button(lv_obj_t*item,const char*icon,lv_event_cb_t
 	lv_obj_t*button=aux_m3_button(aux_m3_list_item_trailing(item),AUX_M3_BUTTON_ICON,icon,NULL);
 	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
 	return button;
+}
+
+/* A row that names an action and keeps its button reachable by name. */
+static lv_obj_t*settings_action_item(
+	lv_obj_t*list,const char*icon,const char*headline,const char*supporting,
+	const char*action,lv_event_cb_t callback,void*user
+){
+	lv_obj_t*item=settings_static_item(list,icon,headline,supporting);
+	lv_obj_t*button=aux_m3_button(
+		aux_m3_list_item_trailing(item),AUX_M3_BUTTON_TEXT,NULL,action
+	);
+	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,user);
+	return item;
+}
+
+static const char*settings_log_level_label(int level){
+	static const char*const labels[]={
+		N_("Emergency"),N_("Alert"),N_("Critical"),N_("Error"),N_("Warning"),
+		N_("Notice"),N_("Info"),N_("Debug"),N_("Verbose"),
+	};
+	return level>=0&&level<(int)(sizeof(labels)/sizeof(labels[0]))?_(labels[level]):_("Unknown");
+}
+
+static const char*settings_wifi_security_label(const char*security){
+	if(!strcmp(security,"sae"))return _("WPA3");
+	if(!strcmp(security,"psk-sha256"))return _("WPA2-SHA256");
+	if(!strcmp(security,"psk"))return _("WPA2");
+	if(!strcmp(security,"open"))return _("Open");
+	if(!strcmp(security,"unsupported"))return _("Unsupported security");
+	return _("Unknown");
+}
+
+static bool settings_wifi_connection_active(const settings_wifi*wifi){
+	return wifi->claimed||wifi->authorized||(wifi->valid&&
+		((wifi->authentication[0]&&strcmp(wifi->authentication,"idle"))||
+		(wifi->state[0]&&strcmp(wifi->state,"idle"))));
+}
+
+static const char*settings_wifi_state_label(const char*state){
+	if(!strcmp(state,"idle"))return _("Idle");
+	if(!strcmp(state,"authenticating"))return _("Authenticating");
+	if(!strcmp(state,"authenticated"))return _("Authenticated");
+	if(!strcmp(state,"associating"))return _("Associating");
+	if(!strcmp(state,"associated"))return _("Associated");
+	return state&&state[0]?state:_("Unknown");
+}
+
+static const char*settings_wifi_auth_label(const char*authentication){
+	if(!strcmp(authentication,"scanning"))return _("Scanning");
+	if(!strcmp(authentication,"authenticating"))return _("Authenticating");
+	if(!strcmp(authentication,"associating"))return _("Associating");
+	if(!strcmp(authentication,"four-way"))return _("Four-way handshake");
+	if(!strcmp(authentication,"connected"))return _("Connected");
+	if(!strcmp(authentication,"reconnecting"))return _("Reconnecting");
+	return authentication&&authentication[0]?authentication:_("Idle");
+}
+
+static void settings_fact(lv_obj_t*list,const char*label,const char*value){
+	if(value&&value[0])(void)settings_static_item(list,NULL,label,value);
+}
+
+static void settings_frequency(char*out,size_t size,int64_t hz){
+	if(hz>=1000000000LL)snprintf(out,size,"%lld.%02lld GHz",hz/1000000000LL,
+		hz%1000000000LL/10000000LL);
+	else if(hz>0)snprintf(out,size,"%lld MHz",hz/1000000LL);
+	else snprintf(out,size,"-");
 }
 
 /* The density in use: an automatic dpi resolves to the output's report. */
@@ -376,6 +509,142 @@ static void settings_clear_pin(lv_event_t*event){
 	if(shell_prefs_remove_pin()<0){settings_status_error("Clear PIN",errno);return;}
 	settings_main.prefs.lock_pin_hash[0]=0;
 	settings_commit(&previous);
+}
+
+static void settings_wifi_scan_clicked(lv_event_t*event){
+	(void)event;
+	settings_main.status[0]=0;
+	if(settings_services_wifi_scan()<0)settings_status_error(_("Scan"),errno);
+	settings_open(SETTINGS_VIEW_WIFI);
+}
+
+static void settings_wifi_disconnect_clicked(lv_event_t*event){
+	(void)event;
+	settings_main.status[0]=0;
+	if(settings_services_wifi_disconnect()<0)settings_status_error(_("Disconnect"),errno);
+	settings_open(SETTINGS_VIEW_WIFI);
+}
+
+static void settings_wifi_ap_clicked(lv_event_t*event){
+	settings_services*services=settings_services_state();
+	size_t index=(size_t)(uintptr_t)lv_event_get_user_data(event);
+	int result,saved;
+	settings_main.status[0]=0;
+	if(index>=services->wifi.count){errno=EINVAL;result=-1;}
+	else if(!strcmp(services->wifi.aps[index].security,"unsupported")){
+		settings_status_error(_("Unsupported security"),EOPNOTSUPP);
+		settings_open(SETTINGS_VIEW_WIFI);
+		return;
+	}
+	else if(!services->wifi.aps[index].ssid_length){
+		snprintf(settings_main.status,sizeof(settings_main.status),"%s",
+			_("Hidden networks need an SSID and are not supported here."));
+		settings_open(SETTINGS_VIEW_WIFI);
+		return;
+	}
+	else if(services->wifi.aps[index].open)
+		result=settings_services_wifi_connect(index,NULL);
+	else{
+		settings_main.selected_ap=services->wifi.aps[index];
+		settings_password_clear();
+		settings_go(SETTINGS_VIEW_WIFI_PASSWORD);
+		return;
+	}
+	saved=errno;
+	settings_password_clear();
+	if(result<0)settings_status_error(_("Connect"),saved);
+	settings_open(SETTINGS_VIEW_WIFI);
+}
+
+static void settings_password_changed(lv_event_t*event){
+	const char*text=lv_textarea_get_text(lv_event_get_target(event));
+	size_t length=text?strlen(text):0;
+	explicit_bzero(settings_main.password,sizeof(settings_main.password));
+	if(length>=sizeof(settings_main.password)){
+		settings_main.password_overflow=true;
+	}else{
+		if(length)memcpy(settings_main.password,text,length);
+		settings_main.password[length]=0;
+		settings_main.password_overflow=false;
+	}
+}
+
+static void settings_password_submit(lv_event_t*event){
+	size_t length=strlen(settings_main.password);
+	bool sae=!strcmp(settings_main.selected_ap.security,"sae");
+	int result,saved;
+	(void)event;
+	settings_main.status[0]=0;
+	if(settings_main.password_overflow||
+		!settings_services_wifi_password_valid(
+			settings_main.selected_ap.security,settings_main.password,length
+		)){
+		snprintf(settings_main.status,sizeof(settings_main.status),"%s",sae?
+			_("Passphrase must be 1 to 255 UTF-8 bytes."):
+			_("Passphrase must be 8 to 63 UTF-8 bytes or 64 hex digits."));
+		settings_open(SETTINGS_VIEW_WIFI_PASSWORD);
+		return;
+	}
+	result=settings_services_wifi_connect_ap(
+		&settings_main.selected_ap,settings_main.password
+	);
+	saved=errno;
+	settings_password_clear();
+	if(result<0)settings_status_error(_("Connect"),saved);
+	settings_open(result<0?SETTINGS_VIEW_WIFI_PASSWORD:SETTINGS_VIEW_WIFI);
+}
+
+static void settings_governor_clicked(lv_event_t*event){
+	size_t index=(size_t)(uintptr_t)lv_event_get_user_data(event);
+	if(index>=settings_services_state()->dvfs_count)return;
+	settings_main.selected_policy=index;
+	settings_main.governor_count=0;
+	settings_go(SETTINGS_VIEW_GOVERNOR);
+}
+
+static void settings_choose_governor(uintptr_t value){
+	settings_services*services=settings_services_state();
+	int saved;
+	settings_main.status[0]=0;
+	if(value>=settings_main.governor_count||
+		settings_main.selected_policy>=services->dvfs_count){
+		settings_status_error(_("Set governor"),EINVAL);
+	}else if(settings_services_set_governor(
+		settings_main.selected_policy,settings_main.governor_choices[value]
+	)<0){
+		saved=errno;
+		settings_status_error(_("Set governor"),saved);
+	}
+	settings_open(SETTINGS_VIEW_GOVERNOR);
+}
+
+static void settings_log_level_clicked(lv_event_t*event){
+	settings_main.log_console_level=lv_event_get_user_data(event)!=NULL;
+	settings_go(SETTINGS_VIEW_LOG_LEVEL);
+}
+
+static void settings_choose_log_level(uintptr_t value){
+	int saved;
+	settings_main.status[0]=0;
+	if(settings_services_set_level(settings_main.log_console_level,(int)value)<0){
+		saved=errno;
+		settings_status_error(_("Set log level"),saved);
+	}
+	settings_open(SETTINGS_VIEW_LOG_LEVEL);
+}
+
+static void settings_clear_log_clicked(lv_event_t*event){
+	(void)event;
+	settings_main.status[0]=0;
+	if(settings_services_clear_log()<0)settings_status_error(_("Clear log"),errno);
+	settings_open(SETTINGS_VIEW_LOGGING);
+}
+
+static void settings_boot_rescan_clicked(lv_event_t*event){
+	(void)event;
+	settings_main.status[0]=0;
+	if(settings_services_rescan_boot()<0)settings_status_error(_("Rescan"),errno);
+	settings_open(SETTINGS_VIEW_BOOT);
 }
 
 static void settings_shift_time(lv_event_t*event){
@@ -575,14 +844,17 @@ static void settings_page_home(lv_obj_t*root){
 	if(settings_datetime_current_zone(&minutes)==0)settings_datetime_zone_label(minutes,zone,sizeof(zone));
 	snprintf(line,sizeof(line),"%s, %s",clock,zone);
 	(void)settings_link(list,SETTINGS_ICON_CLOCK,_("Date & time"),line,SETTINGS_VIEW_DATETIME);
-	(void)settings_link(
-		list,SETTINGS_ICON_LOCK,_("Lock"),
-		settings_main.prefs.lock_enabled?_("Lock enabled"):_("Lock disabled"),SETTINGS_VIEW_LOCK
-	);
+	(void)settings_link(list,SETTINGS_ICON_LOCK,_("Security"),NULL,SETTINGS_VIEW_SECURITY);
+	(void)settings_link(list,LV_SYMBOL_LIST,_("Logging"),NULL,SETTINGS_VIEW_LOGGING);
+	(void)settings_link(list,LV_SYMBOL_DRIVE,_("Boot entries"),NULL,SETTINGS_VIEW_BOOT);
+	(void)settings_link(list,SETTINGS_ICON_DESKTOP,_("Firmware"),NULL,SETTINGS_VIEW_FIRMWARE);
+	(void)settings_link(list,LV_SYMBOL_DIRECTORY,_("Storage"),NULL,SETTINGS_VIEW_STORAGE);
 	(void)aux_m3_section(page,_("Device"));
 	list=aux_m3_list(page);
 	(void)settings_link(list,LV_SYMBOL_KEYBOARD,_("Input devices"),NULL,SETTINGS_VIEW_INPUT);
-	(void)settings_link(list,LV_SYMBOL_WIFI,_("Network"),NULL,SETTINGS_VIEW_NETWORK);
+	(void)settings_link(list,LV_SYMBOL_WIFI,_("Wi-Fi"),NULL,SETTINGS_VIEW_WIFI);
+	(void)settings_link(list,SETTINGS_ICON_GLOBE,_("Network"),NULL,SETTINGS_VIEW_NETWORK);
+	(void)settings_link(list,LV_SYMBOL_PLAY,_("Performance"),NULL,SETTINGS_VIEW_PERFORMANCE);
 	(void)settings_link(list,LV_SYMBOL_SETTINGS,_("System"),NULL,SETTINGS_VIEW_SYSTEM);
 	(void)settings_link(list,SETTINGS_ICON_INFO,_("About"),NULL,SETTINGS_VIEW_ABOUT);
 }
@@ -679,6 +951,36 @@ static void settings_clock_update(lv_timer_t*timer){
 	if(!strftime(text,sizeof(text),"%H:%M:%S",&local))return;
 	if(strcmp(lv_label_get_text(settings_main.clock_label),text))
 		lv_label_set_text(settings_main.clock_label,text);
+}
+
+/* How much of a page's state each service source can change. */
+static unsigned settings_page_dirty_mask(settings_view_id page){
+	switch(page){
+	case SETTINGS_VIEW_WIFI:return SETTINGS_DIRTY_WIFI;
+	/* The passphrase page edits a snapshot; notifications must not rebuild it. */
+	case SETTINGS_VIEW_WIFI_PASSWORD:return 0;
+	case SETTINGS_VIEW_PERFORMANCE:return SETTINGS_DIRTY_DVFS|SETTINGS_DIRTY_RATE;
+	case SETTINGS_VIEW_GOVERNOR:return SETTINGS_DIRTY_DVFS;
+	case SETTINGS_VIEW_LOGGING:return SETTINGS_DIRTY_LOG_LEVEL|SETTINGS_DIRTY_LOG_SIZE;
+	case SETTINGS_VIEW_LOG_LEVEL:return SETTINGS_DIRTY_LOG_LEVEL;
+	case SETTINGS_VIEW_BOOT:return SETTINGS_DIRTY_BOOT;
+	case SETTINGS_VIEW_FIRMWARE:return SETTINGS_DIRTY_SMBIOS;
+	case SETTINGS_VIEW_SECURITY:return SETTINGS_DIRTY_SECRET;
+	case SETTINGS_VIEW_STORAGE:return SETTINGS_DIRTY_DEVICES;
+	default:return 0;
+	}
+}
+
+static void settings_service_update(lv_timer_t*timer){
+	int changed;
+	(void)timer;
+	if(!settings_main.screen||settings_main.render_pending)return;
+	if(settings_main.page==SETTINGS_VIEW_FIRMWARE||
+		settings_main.page==SETTINGS_VIEW_SECURITY)
+		settings_refresh_page(settings_main.page);
+	changed=settings_services_poll();
+	if(changed>0&&(changed&(int)settings_page_dirty_mask(settings_main.page)))
+		settings_open(settings_main.page);
 }
 
 static void settings_page_datetime(lv_obj_t*root){
@@ -888,6 +1190,305 @@ static void settings_page_about(lv_obj_t*root){
 	aux_m3_text_set_variant(text);
 }
 
+static void settings_page_wifi(lv_obj_t*root){
+	settings_wifi*wifi=&settings_services_state()->wifi;
+	char headline[96],supporting[192],frequency[32];
+	lv_obj_t*page=settings_page_begin(root,_("Wi-Fi"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list;
+	if(!wifi->present){
+		list=aux_m3_list(page);
+		(void)settings_static_item(list,LV_SYMBOL_WIFI,_("Wi-Fi service unavailable"),
+			_("No wireless interface is published over ipcbus."));
+		return;
+	}
+	list=aux_m3_list(page);
+	if(wifi->valid){
+		snprintf(headline,sizeof(headline),"%s: %s",
+			wifi->interface[0]?wifi->interface:_("Wi-Fi"),
+			settings_wifi_state_label(wifi->state));
+		snprintf(supporting,sizeof(supporting),"%s%s%s",
+			settings_wifi_auth_label(wifi->authentication),
+			wifi->ssid[0]?" · ":"",wifi->ssid);
+		(void)settings_static_item(list,LV_SYMBOL_WIFI,headline,supporting);
+	}
+	if(wifi->valid&&wifi->error){
+		int error=wifi->error>0&&wifi->error<4096?(int)wifi->error:EIO;
+		snprintf(supporting,sizeof(supporting),_("Connect failed: %s"),strerror(error));
+		(void)settings_static_item(list,LV_SYMBOL_WARNING,_("Connection error"),supporting);
+	}
+	(void)settings_action_item(list,LV_SYMBOL_REFRESH,_("Scan for networks"),
+		wifi->scanning?_("Scanning..."):_("Look for nearby access points."),
+		_("Scan"),settings_wifi_scan_clicked,NULL);
+	if(settings_wifi_connection_active(wifi))(void)settings_action_item(
+		list,LV_SYMBOL_CLOSE,_("Disconnect"),
+		_("Release the current wireless connection."),_("Disconnect"),
+		settings_wifi_disconnect_clicked,NULL
+	);
+	(void)aux_m3_section(page,_("Networks"));
+	list=aux_m3_list(page);
+	if(wifi->scanning){
+		(void)settings_static_item(list,LV_SYMBOL_REFRESH,_("Scanning..."),NULL);
+	}else if(!wifi->results_valid){
+		(void)settings_static_item(list,LV_SYMBOL_WIFI,_("No scan results"),
+			_("Start a scan to find nearby networks."));
+	}else if(!wifi->count){
+		(void)settings_static_item(list,LV_SYMBOL_WIFI,_("No networks found"),NULL);
+	}else for(size_t index=0;index<wifi->count;index++){
+		const settings_wifi_ap*ap=&wifi->aps[index];
+		lv_obj_t*item;
+		snprintf(headline,sizeof(headline),"%s",ap->ssid[0]?ap->ssid:_("Hidden network"));
+		snprintf(frequency,sizeof(frequency),"%lld MHz",(long long)ap->frequency);
+		snprintf(supporting,sizeof(supporting),"%s, %s, %lld dBm",
+			settings_wifi_security_label(ap->security),frequency,
+			(long long)(ap->signal_mbm/100));
+		item=aux_m3_list_item(list,ap->open?LV_SYMBOL_WIFI:SETTINGS_ICON_LOCK,headline,supporting);
+		(void)aux_m3_list_item_chevron(item);
+		lv_obj_add_event_cb(item,settings_wifi_ap_clicked,LV_EVENT_CLICKED,
+			(void*)(uintptr_t)index);
+	}
+}
+
+static void settings_page_wifi_password(lv_obj_t*root){
+	const settings_wifi_ap*ap=&settings_main.selected_ap;
+	bool sae=!strcmp(ap->security,"sae");
+	char title[96];
+	lv_obj_t*page,*list,*row,*button,*field,*input,*help;
+	snprintf(title,sizeof(title),_("Connect to %s"),ap->ssid[0]?ap->ssid:_("Wi-Fi network"));
+	page=settings_page_begin(root,title,SETTINGS_VIEW_WIFI);
+	list=aux_m3_list(page);
+	(void)settings_static_item(list,ap->open?LV_SYMBOL_WIFI:SETTINGS_ICON_LOCK,
+		ap->ssid[0]?ap->ssid:_("Hidden network"),settings_wifi_security_label(ap->security));
+	field=aux_m3_text_field(page,_("Passphrase"),
+		sae?_("1 to 255 bytes"):_("8 to 63 characters or 64 hex digits"));
+	lv_obj_set_style_max_width(field,aux_m3_dp(480),0);
+	settings_main.password_input=aux_m3_text_field_input(field);
+	input=settings_main.password_input;
+	lv_textarea_set_password_mode(input,true);
+	lv_textarea_set_password_show_time(input,0);
+	lv_textarea_set_max_length(input,sae?255U:64U);
+	lv_textarea_set_text(input,settings_main.password);
+	lv_obj_add_event_cb(input,settings_password_deleted,LV_EVENT_DELETE,NULL);
+	lv_obj_add_event_cb(input,settings_password_changed,LV_EVENT_VALUE_CHANGED,NULL);
+	lv_obj_add_event_cb(input,settings_password_submit,LV_EVENT_READY,NULL);
+	lv_obj_set_style_anim_duration(input,0,LV_PART_CURSOR);
+	lv_obj_set_style_anim_duration(input,0,LV_PART_CURSOR|LV_STATE_FOCUSED);
+	lv_obj_set_style_anim_duration(input,0,LV_PART_CURSOR|LV_STATE_FOCUSED|LV_STATE_FOCUS_KEY);
+	help=aux_m3_text(page,AUX_M3_TEXT_BODY_SMALL,sae?
+		_("WPA3 accepts a password of 1 to 255 UTF-8 bytes."):
+		_("WPA2 uses a passphrase of 8 to 63 UTF-8 bytes or a 64-digit hexadecimal PSK."));
+	aux_m3_text_set_variant(help);
+	row=lv_obj_create(page);
+	lv_obj_remove_flag(row,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(row,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_set_size(row,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(row,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(row,aux_m3_dp(8),0);
+	button=aux_m3_button(row,AUX_M3_BUTTON_TEXT,NULL,_("Cancel"));
+	if(lv_group_get_default())lv_group_add_obj(lv_group_get_default(),button);
+	lv_obj_add_event_cb(button,settings_back_clicked,LV_EVENT_CLICKED,NULL);
+	button=aux_m3_button(row,AUX_M3_BUTTON_FILLED,NULL,_("Connect"));
+	if(lv_group_get_default())lv_group_add_obj(lv_group_get_default(),button);
+	lv_obj_add_event_cb(button,settings_password_submit,LV_EVENT_CLICKED,NULL);
+	lv_group_focus_obj(input);
+}
+
+static void settings_page_performance(lv_obj_t*root){
+	settings_services*services=settings_services_state();
+	char headline[64],supporting[160],current[32],minimum[32],maximum[32];
+	lv_obj_t*page=settings_page_begin(root,_("Performance"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list=aux_m3_list(page);
+	if(!services->dvfs_count){
+		(void)settings_static_item(list,LV_SYMBOL_SETTINGS,_("No DVFS policies"),
+			_("No CPU or device frequency policy is published over ipcbus."));
+		return;
+	}
+	for(size_t index=0;index<services->dvfs_count;index++){
+		const settings_dvfs_policy*policy=&services->dvfs[index];
+		lv_obj_t*item;
+		settings_frequency(current,sizeof(current),policy->current);
+		settings_frequency(minimum,sizeof(minimum),policy->min);
+		settings_frequency(maximum,sizeof(maximum),policy->max);
+		snprintf(headline,sizeof(headline),"%s %s",
+			policy->devfreq?_("Device"):_("CPU policy"),policy->device);
+		snprintf(supporting,sizeof(supporting),"%s, %s (%s-%s)",
+			policy->governor,current,minimum,maximum);
+		item=aux_m3_list_item(list,LV_SYMBOL_SETTINGS,headline,supporting);
+		(void)aux_m3_list_item_chevron(item);
+		lv_obj_add_event_cb(item,settings_governor_clicked,LV_EVENT_CLICKED,
+			(void*)(uintptr_t)index);
+	}
+}
+
+static void settings_page_governor(lv_obj_t*root){
+	settings_services*services=settings_services_state();
+	const settings_dvfs_policy*policy;
+	lv_obj_t*page,*list;
+	if(settings_main.selected_policy>=services->dvfs_count){
+		page=settings_page_begin(root,_("Governor"),SETTINGS_VIEW_PERFORMANCE);
+		list=aux_m3_list(page);
+		(void)settings_static_item(list,LV_SYMBOL_SETTINGS,_("Policy unavailable"),NULL);
+		return;
+	}
+	policy=&services->dvfs[settings_main.selected_policy];
+	page=settings_page_begin(root,_("Governor"),SETTINGS_VIEW_PERFORMANCE);
+	list=aux_m3_list(page);
+	settings_main.governor_count=0;
+	for(size_t index=0;
+		index<sizeof(settings_main.governor_choices)/sizeof(settings_main.governor_choices[0]);
+		index++)if(settings_services_governor_at(
+			policy,index,settings_main.governor_choices[index],
+			sizeof(settings_main.governor_choices[index])
+		))settings_main.governor_count++;
+	if(!settings_main.governor_count){
+		(void)settings_static_item(list,LV_SYMBOL_SETTINGS,_("No governors available"),NULL);
+		return;
+	}
+	settings_main.choose=settings_choose_governor;
+	for(size_t index=0;index<settings_main.governor_count;index++)(void)settings_choice(
+		list,settings_main.governor_choices[index],index,
+		!strcmp(policy->governor,settings_main.governor_choices[index])
+	);
+}
+
+static void settings_page_logging(lv_obj_t*root){
+	settings_services*services=settings_services_state();
+	char line[64];
+	lv_obj_t*page=settings_page_begin(root,_("Logging"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list,*item,*button;
+	if(!services->log_present){
+		list=aux_m3_list(page);
+		(void)settings_static_item(list,LV_SYMBOL_LIST,_("Logging service unavailable"),
+			_("No log service is published over ipcbus."));
+		return;
+	}
+	list=aux_m3_list(page);
+	item=aux_m3_list_item(list,LV_SYMBOL_LIST,_("System log level"),
+		settings_log_level_label(services->level));
+	(void)aux_m3_list_item_chevron(item);
+	lv_obj_add_event_cb(item,settings_log_level_clicked,LV_EVENT_CLICKED,NULL);
+	item=aux_m3_list_item(list,LV_SYMBOL_LIST,_("Console log level"),
+		settings_log_level_label(services->console_level));
+	(void)aux_m3_list_item_chevron(item);
+	lv_obj_add_event_cb(item,settings_log_level_clicked,LV_EVENT_CLICKED,(void*)1);
+	snprintf(line,sizeof(line),"%d",services->log_size);
+	(void)settings_static_item(list,LV_SYMBOL_DIRECTORY,_("Used entries"),line);
+	snprintf(line,sizeof(line),"%d",services->log_capacity);
+	(void)settings_static_item(list,LV_SYMBOL_DIRECTORY,_("Capacity"),line);
+	item=settings_static_item(list,LV_SYMBOL_TRASH,_("Clear log"),
+		_("Remove every stored log entry."));
+	button=aux_m3_button(aux_m3_list_item_trailing(item),AUX_M3_BUTTON_ERROR,NULL,_("Clear"));
+	lv_obj_add_event_cb(button,settings_clear_log_clicked,LV_EVENT_CLICKED,NULL);
+}
+
+static void settings_page_log_level(lv_obj_t*root){
+	settings_services*services=settings_services_state();
+	int selected=settings_main.log_console_level?services->console_level:services->level;
+	unsigned count=settings_main.log_console_level?5U:9U;
+	lv_obj_t*page=settings_page_begin(
+		root,settings_main.log_console_level?_("Console log level"):_("System log level"),
+		SETTINGS_VIEW_LOGGING
+	);
+	lv_obj_t*list=aux_m3_list(page);
+	if(!services->log_present){
+		(void)settings_static_item(list,LV_SYMBOL_LIST,_("Logging service unavailable"),NULL);
+		return;
+	}
+	settings_main.choose=settings_choose_log_level;
+	for(unsigned level=0;level<count;level++)(void)settings_choice(
+		list,settings_log_level_label((int)level),level,selected==(int)level
+	);
+}
+
+static void settings_page_boot(lv_obj_t*root){
+	settings_services*services=settings_services_state();
+	char line[64];
+	lv_obj_t*page=settings_page_begin(root,_("Boot entries"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list=aux_m3_list(page);
+	if(!services->boot_present){
+		(void)settings_static_item(list,LV_SYMBOL_DRIVE,_("Boot manager unavailable"),
+			_("No boot manager is published over ipcbus."));
+		return;
+	}
+	snprintf(line,sizeof(line),"%llu",(unsigned long long)services->boot_generation);
+	(void)settings_action_item(list,LV_SYMBOL_REFRESH,_("Rescan boot entries"),line,
+		_("Rescan"),settings_boot_rescan_clicked,NULL);
+	for(size_t index=0;index<services->boot_count;index++){
+		const settings_boot_entry*entry=&services->boot[index];
+		const char*detail=entry->detail[0]?entry->detail:entry->version;
+		lv_obj_t*item=settings_static_item(list,LV_SYMBOL_DRIVE,
+			entry->title[0]?entry->title:entry->id,detail[0]?detail:NULL);
+		if(entry->bad)(void)aux_m3_list_item_value(item,_("Unavailable"));
+	}
+}
+
+static void settings_page_firmware(lv_obj_t*root){
+	settings_smbios*info=&settings_services_state()->smbios;
+	char line[64];
+	lv_obj_t*page=settings_page_begin(root,_("Firmware"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list=aux_m3_list(page);
+	if(!info->present){
+		(void)settings_static_item(list,SETTINGS_ICON_DESKTOP,_("Firmware information unavailable"),
+			_("No firmware table service is published over ipcbus."));
+		return;
+	}
+	settings_fact(list,_("Source"),info->source);
+	if(info->release_valid){
+		snprintf(line,sizeof(line),"%u.%u",info->release_major,info->release_minor);
+		settings_fact(list,_("BIOS release"),line);
+	}
+	snprintf(line,sizeof(line),_("%zu bytes"),info->table_size);
+	settings_fact(list,_("Table size"),line);
+	settings_fact(list,_("BIOS vendor"),info->bios_vendor);
+	settings_fact(list,_("BIOS version"),info->bios_version);
+	settings_fact(list,_("System vendor"),info->system_vendor);
+	settings_fact(list,_("Product"),info->product);
+	settings_fact(list,_("System version"),info->version);
+	settings_fact(list,_("Serial number"),info->serial);
+	settings_fact(list,_("Board vendor"),info->board_vendor);
+	settings_fact(list,_("Board name"),info->board_name);
+}
+
+static const char*settings_secret_status(const settings_services*services){
+	if(!services->secret_present)return _("Unavailable");
+	if(services->secret_error==ENOKEY)return _("Locked");
+	if(services->secret_error==ENOENT)return _("No key");
+	if(services->secret_error)return strerror(services->secret_error);
+	return _("Ready");
+}
+
+static void settings_page_security(lv_obj_t*root){
+	settings_services*services=settings_services_state();
+	lv_obj_t*page=settings_page_begin(root,_("Security"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list=aux_m3_list(page);
+	(void)settings_link(list,SETTINGS_ICON_LOCK,_("Lock screen"),
+		settings_main.prefs.lock_enabled?_("Enabled"):_("Disabled"),SETTINGS_VIEW_LOCK);
+	(void)settings_static_item(list,SETTINGS_ICON_LOCK,_("PIN"),
+		settings_main.prefs.lock_pin_hash[0]?_("Configured"):_("Not configured"));
+	(void)aux_m3_section(page,_("Secrets"));
+	list=aux_m3_list(page);
+	(void)settings_static_item(list,LV_SYMBOL_KEYBOARD,_("Secret service"),
+		settings_secret_status(services));
+	if(services->secret_migrating)(void)settings_static_item(
+		list,LV_SYMBOL_WARNING,_("Secret migration pending"),
+		_("Stored secrets will move to the protected store.")
+	);
+}
+
+static void settings_page_storage(lv_obj_t*root){
+	settings_services*services=settings_services_state();
+	char line[64];
+	lv_obj_t*page=settings_page_begin(root,_("Storage"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list=aux_m3_list(page);
+	if(services->blocks_present){
+		snprintf(line,sizeof(line),"%lld",(long long)services->blocks);
+		(void)settings_static_item(list,LV_SYMBOL_DIRECTORY,_("Block device generation"),line);
+	}else (void)settings_static_item(list,LV_SYMBOL_DIRECTORY,_("Storage information unavailable"),
+		_("No block device service is published over ipcbus."));
+	(void)settings_link(list,LV_SYMBOL_DRIVE,_("Boot entries"),NULL,SETTINGS_VIEW_BOOT);
+	(void)settings_link(list,SETTINGS_ICON_DESKTOP,_("Firmware"),NULL,SETTINGS_VIEW_FIRMWARE);
+}
+
 static void(*const settings_pages[SETTINGS_VIEW_COUNT])(lv_obj_t*root)={
 	[SETTINGS_VIEW_HOME]=settings_page_home,
 	[SETTINGS_VIEW_THEME]=settings_page_theme,
@@ -904,12 +1505,54 @@ static void(*const settings_pages[SETTINGS_VIEW_COUNT])(lv_obj_t*root)={
 	[SETTINGS_VIEW_NETWORK]=settings_page_network,
 	[SETTINGS_VIEW_SYSTEM]=settings_page_system,
 	[SETTINGS_VIEW_ABOUT]=settings_page_about,
+	[SETTINGS_VIEW_WIFI]=settings_page_wifi,
+	[SETTINGS_VIEW_WIFI_PASSWORD]=settings_page_wifi_password,
+	[SETTINGS_VIEW_PERFORMANCE]=settings_page_performance,
+	[SETTINGS_VIEW_GOVERNOR]=settings_page_governor,
+	[SETTINGS_VIEW_LOGGING]=settings_page_logging,
+	[SETTINGS_VIEW_LOG_LEVEL]=settings_page_log_level,
+	[SETTINGS_VIEW_BOOT]=settings_page_boot,
+	[SETTINGS_VIEW_FIRMWARE]=settings_page_firmware,
+	[SETTINGS_VIEW_SECURITY]=settings_page_security,
+	[SETTINGS_VIEW_STORAGE]=settings_page_storage,
 };
+
+/* The text a control presents, so the same control can be found after a rebuild. */
+static void settings_focus_text(lv_obj_t*obj,char*out,size_t size){
+	size_t used=strlen(out);
+	uint32_t count=lv_obj_get_child_count(obj);
+	if(lv_obj_check_type(obj,&lv_textarea_class)&&lv_textarea_get_password_mode(obj))return;
+	if(lv_obj_check_type(obj,&lv_label_class)){
+		const char*text=lv_label_get_text(obj);
+		size_t length=text?strlen(text):0;
+		if(used&&used+1U<size)out[used++]=' ';
+		if(length>=size-used)length=size-used-1U;
+		if(length)memcpy(out+used,text,length),used+=length;
+		out[used]=0;
+	}
+	for(uint32_t index=0;index<count;index++)
+		settings_focus_text(lv_obj_get_child(obj,(int32_t)index),out,size);
+}
+
+static lv_obj_t*settings_focus_find(lv_group_t*group,const char*name){
+	char text[sizeof(settings_main.focus_name)];
+	if(!name[0])return NULL;
+	for(uint32_t index=0;index<lv_group_get_obj_count(group);index++){
+		lv_obj_t*obj=lv_group_get_obj_by_index(group,index);
+		text[0]=0;
+		settings_focus_text(obj,text,sizeof(text));
+		if(!strcmp(text,name))return obj;
+	}
+	return NULL;
+}
 
 /* Draws the current page into a cleaned screen; a redraw of the same page keeps its scroll. */
 static void settings_draw(lv_obj_t*screen,int32_t scroll){
+	lv_group_t*group=lv_group_get_default();
+	lv_obj_t*first,*restore=NULL;
 	settings_main.content=NULL;
 	settings_main.clock_label=NULL;
+	settings_main.password_input=NULL;
 	settings_main.choose=NULL;
 	settings_pages[settings_main.page](screen);
 	settings_main.shown=settings_main.page;
@@ -918,15 +1561,54 @@ static void settings_draw(lv_obj_t*screen,int32_t scroll){
 		lv_obj_scroll_to_y(settings_main.content,scroll,LV_ANIM_OFF);
 	}
 	settings_sync_ime();
+	/* LVGL's keypad handler only moves focus once a control has it. */
+	if(!group){
+		explicit_bzero(settings_main.focus_name,sizeof(settings_main.focus_name));
+		return;
+	}
+	if(settings_main.restore_focus){
+		restore=settings_focus_find(group,settings_main.focus_name);
+		if(!restore&&settings_main.focus_index>=0)
+			restore=lv_group_get_obj_by_index(group,(uint32_t)settings_main.focus_index);
+		settings_main.restore_focus=false;
+	}
+	if(restore){
+		lv_group_focus_obj(restore);
+		if(lv_obj_check_type(restore,&lv_textarea_class))
+			lv_textarea_set_cursor_pos(restore,settings_main.focus_cursor);
+	}else if(!lv_group_get_focused(group)&&(first=lv_group_get_obj_by_index(group,0)))
+		lv_group_focus_obj(first);
+	explicit_bzero(settings_main.focus_name,sizeof(settings_main.focus_name));
 }
 
 static void settings_render_async(void*unused){
 	int32_t scroll=0;
+	lv_group_t*group=lv_group_get_default();
+	lv_obj_t*focused;
 	(void)unused;
 	settings_main.render_pending=false;
 	if(!settings_main.screen)return;
 	if(settings_main.content&&settings_main.shown==settings_main.page)
 		scroll=lv_obj_get_scroll_y(settings_main.content);
+	settings_main.restore_focus=false;
+	settings_main.focus_name[0]=0;
+	settings_main.focus_index=-1;
+	settings_main.focus_cursor=0;
+	focused=group?lv_group_get_focused(group):NULL;
+	if(focused&&settings_main.shown==settings_main.page){
+		settings_focus_text(focused,settings_main.focus_name,
+			sizeof(settings_main.focus_name));
+		for(uint32_t index=0;index<lv_group_get_obj_count(group);index++)
+			if(lv_group_get_obj_by_index(group,index)==focused){
+				settings_main.focus_index=(int)index;
+				break;
+			}
+		if(lv_obj_check_type(focused,&lv_textarea_class))
+			settings_main.focus_cursor=lv_textarea_get_cursor_pos(focused);
+		settings_main.restore_focus=true;
+	}
+	/* The field's delete event must not clear what the rebuilt field restores. */
+	settings_main.password_input=NULL;
 	lv_obj_clean(settings_main.screen);
 	settings_draw(settings_main.screen,scroll);
 }
@@ -937,6 +1619,8 @@ void settings_build(lv_obj_t*screen,void*opaque){
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	if(!settings_main.clock_timer)settings_main.clock_timer=lv_timer_create(settings_clock_update,1000,NULL);
+	if(!settings_main.service_timer)
+		settings_main.service_timer=lv_timer_create(settings_service_update,400,NULL);
 	settings_draw(screen,0);
 }
 
@@ -1061,6 +1745,7 @@ int settings_ui_init(const settings_ui_config*config){
 	gui_i18n_init_from_prefs(&settings_main.prefs);
 	settings_main.output=config->output;
 	if(gui_window_output_dpi(config->output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
+	settings_services_init();
 	return 0;
 }
 
@@ -1071,13 +1756,19 @@ void settings_ui_destroy(void){
 	}
 	if(settings_main.clock_timer)lv_timer_delete(settings_main.clock_timer);
 	settings_main.clock_timer=NULL;
+	if(settings_main.service_timer)lv_timer_delete(settings_main.service_timer);
+	settings_main.service_timer=NULL;
 	if(settings_main.render_pending)(void)lv_async_call_cancel(settings_render_async,NULL);
 	settings_main.render_pending=false;
+	settings_password_clear();
+	explicit_bzero(settings_main.focus_name,sizeof(settings_main.focus_name));
 	settings_main.screen=settings_main.content=settings_main.clock_label=NULL;
+	settings_main.password_input=NULL;
 	settings_pin_entry_cancel(&settings_main.pin);
 	settings_cutout_entry_cancel(&settings_main.cutout);
 	settings_row_menu_destroy(&settings_main.menu);
 	settings_live_information_destroy(&settings_main.information);
+	settings_services_destroy();
 }
 
 const shell_prefs*settings_ui_prefs(void){

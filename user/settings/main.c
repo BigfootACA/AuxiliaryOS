@@ -28,6 +28,11 @@ static int parse_u(const char*text,unsigned max,unsigned*out){
 	*out=(unsigned)v;return 0;
 }
 
+static void settings_app_cleanup(void*opaque){
+	(void)opaque;
+	settings_ui_destroy();
+}
+
 int main(int argc,char**argv){
 	enum{OPT_ONCE=256};
 	static const struct option opts[]={
@@ -41,6 +46,7 @@ int main(int argc,char**argv){
 		.width=SETTINGS_WINDOW_WIDTH,.height=SETTINGS_WINDOW_HEIGHT,.domain="settings",.title=N_("Settings"),
 		.build=settings_build,
 		.event=settings_event,
+		.cleanup=settings_app_cleanup,
 		.back=settings_back_step,
 	};
 	settings_ui_config config={.backend=&settings_posix_backend};
@@ -71,7 +77,6 @@ int main(int argc,char**argv){
 		host.y=caps.height?(int64_t)(caps.height-host.height)/2:0;
 	}
 	rc=aux_lv_app_run(&host);
-	settings_ui_destroy();
 	if(rc<0){fprintf(stderr,"settings: %s\n",strerror(errno));return 1;}
 	return rc;
 }

@@ -19,7 +19,10 @@ static lv_obj_t*aux_m3_box(lv_obj_t*parent,lv_flex_flow_t flow){
 /* Plain objects stay out of the keyboard's way; a component row joins it. */
 static void aux_m3_focusable(lv_obj_t*obj){
 	lv_group_t*group=lv_group_get_default();
-	if(group)lv_group_add_obj(group,obj);
+	if(group){
+		lv_obj_add_flag(obj,LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+		lv_group_add_obj(group,obj);
+	}
 }
 
 static const lv_font_t*aux_m3_role_font(aux_m3_text_role role){
@@ -356,6 +359,7 @@ lv_obj_t*aux_m3_text_field(lv_obj_t*parent,const char*label,const char*placehold
 	input=lv_textarea_create(field);
 	lv_textarea_set_one_line(input,true);
 	lv_obj_set_width(input,LV_PCT(100));
+	aux_m3_focusable(input);
 	if(placeholder)lv_textarea_set_placeholder_text(input,placeholder);
 	return field;
 }

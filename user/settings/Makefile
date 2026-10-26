@@ -5,6 +5,7 @@ target-user-settings-core += $(O)/user/settings/preferences.c.o
 target-user-settings-core += $(O)/user/settings/menu.c.o
 target-user-settings-core += $(O)/user/settings/live-information.c.o
 target-user-settings-core += $(O)/user/settings/datetime.c.o
+target-user-settings-core += $(O)/user/settings/services.c.o
 target-user-settings-core += $(O)/user/settings/ui.c.o
 
 target-flags-user-settings += \
@@ -15,6 +16,7 @@ target-flags-user-settings += \
 
 target-user-settings += $(O)/user/settings/main.c.o
 target-user-settings += $(target-user-settings-core)
+target-user-settings += $(O)/user/libconf.so
 target-user-settings += $(O)/user/libgui.so
 target-user-settings += $(O)/user/liblvgl.so
 
@@ -24,6 +26,7 @@ target-user += $(O)/user/settings.stripped.elf
 target-user-settings-selftest += $(O)/user/settings/tests/selftest.c.o
 target-user-settings-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-settings-selftest += $(target-user-settings-core)
+target-user-settings-selftest += $(O)/user/libconf.so
 target-user-settings-selftest += $(O)/user/libgui.so
 target-user-settings-selftest += $(O)/user/liblvgl.so
 

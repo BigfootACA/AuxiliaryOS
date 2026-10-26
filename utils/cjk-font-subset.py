@@ -8,9 +8,10 @@ every non-ASCII character the user programs' sources and translations
 (user/*/po/*.po) contain, so a new translation shows its text rather than
 boxes. Needs fontTools.
 
-  utils/cjk-font-subset.py NotoSansSC-Regular.ttf [--check]
+  utils/cjk-font-subset.py [NotoSansSC-Regular.ttf] [--check]
 
-With --check it only lists the characters the current subset lacks.
+With --check it only lists the characters the current subset lacks, and needs
+no source font.
 """
 import argparse
 import pathlib
@@ -41,18 +42,20 @@ def source_characters():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('source', help='NotoSansSC-Regular.ttf with glyf outlines')
+    parser.add_argument('source', nargs='?', help='NotoSansSC-Regular.ttf with glyf outlines')
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
 
     current = set(TTFont(FONT).getBestCmap())
-    source = TTFont(args.source)
-    available = set(source.getBestCmap())
     wanted = source_characters()
     missing = sorted(wanted - current)
     print('missing:', ''.join(map(chr, missing)) or 'none')
     if args.check:
         return 1 if missing else 0
+    if not args.source:
+        parser.error('a source font is required to rebuild the subset')
+    source = TTFont(args.source)
+    available = set(source.getBestCmap())
     if 'glyf' not in source:
         sys.exit(f'{args.source}: no TrueType outlines')
     keep = (current | wanted) & available

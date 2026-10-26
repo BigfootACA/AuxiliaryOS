@@ -11,6 +11,7 @@ static char gui_i18n_locale[GUI_I18N_LOCALE_MAX];
 static const gui_i18n_locale_info gui_i18n_locales[]={
 	{"en","English"},
 	{"zh-CN","简体中文"},
+	{"zh-TW","繁體中文"},
 };
 
 void gui_i18n_init(const char*domain){

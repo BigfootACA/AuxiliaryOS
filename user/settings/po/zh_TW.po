@@ -1,0 +1,721 @@
+# Traditional Chinese messages for settings.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+msgid ""
+msgstr ""
+"Project-Id-Version: settings\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-26 05:45+0800\n"
+"PO-Revision-Date: 2026-10-26 01:00+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/settings/live-information.c
+msgid "Back"
+msgstr "返回"
+
+#: user/settings/live-information.c
+msgid "Refresh"
+msgstr "重新整理"
+
+#: user/settings/live-information.c user/settings/ui.c
+msgid "Input devices"
+msgstr "輸入裝置"
+
+#: user/settings/live-information.c
+msgid "No input source observed"
+msgstr "未偵測到輸入來源"
+
+#: user/settings/live-information.c
+msgid "No network interfaces"
+msgstr "沒有網路介面"
+
+#: user/settings/main.c user/settings/ui.c
+msgid "Settings"
+msgstr "設定"
+
+#: user/settings/preferences.c
+msgid "Never"
+msgstr "永不"
+
+#: user/settings/preferences.c
+msgid "15 seconds"
+msgstr "15 秒"
+
+#: user/settings/preferences.c
+msgid "30 seconds"
+msgstr "30 秒"
+
+#: user/settings/preferences.c
+msgid "1 minute"
+msgstr "1 分鐘"
+
+#: user/settings/preferences.c
+msgid "5 minutes"
+msgstr "5 分鐘"
+
+#: user/settings/preferences.c
+msgid "15 minutes"
+msgstr "15 分鐘"
+
+#: user/settings/ui.c
+msgid "Alert"
+msgstr "警報"
+
+#: user/settings/ui.c
+msgid "Critical"
+msgstr "嚴重"
+
+#: user/settings/ui.c
+msgid "Emergency"
+msgstr "緊急"
+
+#: user/settings/ui.c
+msgid "Error"
+msgstr "錯誤"
+
+#: user/settings/ui.c
+msgid "Warning"
+msgstr "警告"
+
+#: user/settings/ui.c
+msgid "Debug"
+msgstr "偵錯"
+
+#: user/settings/ui.c
+msgid "Info"
+msgstr "資訊"
+
+#: user/settings/ui.c
+msgid "Notice"
+msgstr "通知"
+
+#: user/settings/ui.c
+msgid "Verbose"
+msgstr "詳細"
+
+#: user/settings/ui.c
+msgid "Unknown"
+msgstr "未知"
+
+#: user/settings/ui.c
+msgid "WPA3"
+msgstr "WPA3"
+
+#: user/settings/ui.c
+msgid "WPA2-SHA256"
+msgstr "WPA2-SHA256"
+
+#: user/settings/ui.c
+msgid "WPA2"
+msgstr "WPA2"
+
+#: user/settings/ui.c
+msgid "Open"
+msgstr "開放"
+
+#: user/settings/ui.c
+msgid "Unsupported security"
+msgstr "不支援的安全機制"
+
+#: user/settings/ui.c
+msgid "Idle"
+msgstr "閒置"
+
+#: user/settings/ui.c
+msgid "Authenticating"
+msgstr "正在驗證"
+
+#: user/settings/ui.c
+msgid "Authenticated"
+msgstr "已驗證"
+
+#: user/settings/ui.c
+msgid "Associating"
+msgstr "正在關聯"
+
+#: user/settings/ui.c
+msgid "Associated"
+msgstr "已關聯"
+
+#: user/settings/ui.c
+msgid "Scanning"
+msgstr "正在掃描"
+
+#: user/settings/ui.c
+msgid "Four-way handshake"
+msgstr "四次握手"
+
+#: user/settings/ui.c
+msgid "Connected"
+msgstr "已連線"
+
+#: user/settings/ui.c
+msgid "Reconnecting"
+msgstr "正在重新連線"
+
+#: user/settings/ui.c
+msgid "Mode: Desktop"
+msgstr "模式：桌面"
+
+#: user/settings/ui.c
+msgid "Mode: Mobile"
+msgstr "模式：行動"
+
+#: user/settings/ui.c
+msgid "Mode: Auto"
+msgstr "模式：自動"
+
+#: user/settings/ui.c
+msgid "Light"
+msgstr "淺色"
+
+#: user/settings/ui.c
+msgid "High contrast"
+msgstr "高對比度"
+
+#: user/settings/ui.c
+msgid "Dark"
+msgstr "深色"
+
+#: user/settings/ui.c
+msgid "Aurora"
+msgstr "極光"
+
+#: user/settings/ui.c
+msgid "Dusk"
+msgstr "暮色"
+
+#: user/settings/ui.c
+msgid "Mist"
+msgstr "薄霧"
+
+#: user/settings/ui.c
+msgid "Solid"
+msgstr "純色"
+
+#: user/settings/ui.c
+msgid "Auto"
+msgstr "自動"
+
+#: user/settings/ui.c
+msgid "Bottom buttons"
+msgstr "底部按鈕"
+
+#: user/settings/ui.c
+msgid "Fullscreen gestures"
+msgstr "全螢幕手勢"
+
+#: user/settings/ui.c
+msgid "Scan"
+msgstr "掃描"
+
+#: user/settings/ui.c
+msgid "Disconnect"
+msgstr "中斷連線"
+
+#: user/settings/ui.c
+msgid "Hidden networks need an SSID and are not supported here."
+msgstr "隱藏網路需要提供 SSID，此處不支援。"
+
+#: user/settings/ui.c
+msgid "Connect"
+msgstr "連線"
+
+#: user/settings/ui.c
+msgid "Passphrase must be 1 to 255 UTF-8 bytes."
+msgstr "密碼短語必須為 1 到 255 個 UTF-8 位元組。"
+
+#: user/settings/ui.c
+msgid "Passphrase must be 8 to 63 UTF-8 bytes or 64 hex digits."
+msgstr "密碼短語必須為 8 到 63 個 UTF-8 位元組或 64 個十六進位數字。"
+
+#: user/settings/ui.c
+msgid "Set governor"
+msgstr "設定調速器"
+
+#: user/settings/ui.c
+msgid "Set log level"
+msgstr "設定日誌等級"
+
+#: user/settings/ui.c
+msgid "Clear log"
+msgstr "清除日誌"
+
+#: user/settings/ui.c
+msgid "Rescan"
+msgstr "重新掃描"
+
+#: user/settings/ui.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/settings/ui.c
+msgid "Display"
+msgstr "顯示"
+
+#: user/settings/ui.c
+msgid "Theme"
+msgstr "主題"
+
+#: user/settings/ui.c
+msgid "Wallpaper"
+msgstr "桌布"
+
+#: user/settings/ui.c
+msgid "Navigation"
+msgstr "導覽"
+
+#: user/settings/ui.c
+msgid "System"
+msgstr "系統"
+
+#: user/settings/ui.c
+msgid "Language"
+msgstr "語言"
+
+#: user/settings/ui.c
+msgid "Date & time"
+msgstr "日期與時間"
+
+#: user/settings/ui.c
+msgid "Security"
+msgstr "安全性"
+
+#: user/settings/ui.c
+msgid "Logging"
+msgstr "日誌"
+
+#: user/settings/ui.c
+msgid "Boot entries"
+msgstr "開機項目"
+
+#: user/settings/ui.c
+msgid "Firmware"
+msgstr "韌體"
+
+#: user/settings/ui.c
+msgid "Storage"
+msgstr "儲存空間"
+
+#: user/settings/ui.c
+msgid "Device"
+msgstr "裝置"
+
+#: user/settings/ui.c
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+#: user/settings/ui.c
+msgid "Network"
+msgstr "網路"
+
+#: user/settings/ui.c
+msgid "Performance"
+msgstr "效能"
+
+#: user/settings/ui.c
+msgid "About"
+msgstr "關於"
+
+#: user/settings/ui.c
+msgid "Configure cutout"
+msgstr "設定挖孔"
+
+#: user/settings/ui.c
+msgid "Clear cutout"
+msgstr "清除挖孔"
+
+#: user/settings/ui.c
+msgid "Day"
+msgstr "日"
+
+#: user/settings/ui.c
+msgid "Hour"
+msgstr "時"
+
+#: user/settings/ui.c
+msgid "Minute"
+msgstr "分"
+
+#: user/settings/ui.c
+msgid "Time zone"
+msgstr "時區"
+
+#: user/settings/ui.c
+msgid "Set time"
+msgstr "設定時間"
+
+#: user/settings/ui.c
+msgid "Lock"
+msgstr "鎖定"
+
+#: user/settings/ui.c
+msgid "Lock timeout"
+msgstr "自動鎖定逾時"
+
+#: user/settings/ui.c
+msgid "second"
+msgstr "秒"
+
+#: user/settings/ui.c
+msgid "seconds"
+msgstr "秒"
+
+#: user/settings/ui.c
+msgid "Set PIN"
+msgstr "設定 PIN"
+
+#: user/settings/ui.c
+msgid "Clear PIN"
+msgstr "清除 PIN"
+
+#: user/settings/ui.c
+msgid "PIN must contain at least 4 digits"
+msgstr "PIN 至少需要 4 位數字"
+
+#: user/settings/ui.c
+msgid "PINs do not match"
+msgstr "兩次輸入的 PIN 不一致"
+
+#: user/settings/ui.c
+msgid "Confirm PIN"
+msgstr "確認 PIN"
+
+#: user/settings/ui.c
+msgid "Enter new PIN"
+msgstr "輸入新 PIN"
+
+#: user/settings/ui.c
+msgid "Continue"
+msgstr "繼續"
+
+#: user/settings/ui.c
+msgid "Save PIN"
+msgstr "儲存 PIN"
+
+#: user/settings/ui.c
+msgid "Cutout X position"
+msgstr "挖孔 X 座標"
+
+#: user/settings/ui.c
+msgid "Cutout Y position"
+msgstr "挖孔 Y 座標"
+
+#: user/settings/ui.c
+msgid "Cutout width"
+msgstr "挖孔寬度"
+
+#: user/settings/ui.c
+msgid "Cutout height"
+msgstr "挖孔高度"
+
+#: user/settings/ui.c
+msgid "A number is required"
+msgstr "需要輸入數值"
+
+#: user/settings/ui.c
+msgid "Value is out of range"
+msgstr "數值超出範圍"
+
+#: user/settings/ui.c
+msgid "Apply"
+msgstr "套用"
+
+#: user/settings/ui.c
+msgid "AuxiliaryOS Settings"
+msgstr "AuxiliaryOS 設定"
+
+#: user/settings/ui.c
+msgid "Mobile + desktop shell prefs"
+msgstr "行動與桌面外殼偏好"
+
+#: user/settings/ui.c
+msgid "Wi-Fi service unavailable"
+msgstr "Wi-Fi 服務無法使用"
+
+#: user/settings/ui.c
+msgid "No wireless interface is published over ipcbus."
+msgstr "沒有透過 ipcbus 發佈的無線介面。"
+
+#: user/settings/ui.c
+#, c-format
+msgid "Connect failed: %s"
+msgstr "連線失敗：%s"
+
+#: user/settings/ui.c
+msgid "Connection error"
+msgstr "連線錯誤"
+
+#: user/settings/ui.c
+msgid "Scan for networks"
+msgstr "掃描網路"
+
+#: user/settings/ui.c
+msgid "Look for nearby access points."
+msgstr "尋找附近的存取點。"
+
+#: user/settings/ui.c
+msgid "Scanning..."
+msgstr "正在掃描..."
+
+#: user/settings/ui.c
+msgid "Release the current wireless connection."
+msgstr "釋放目前的無線連線。"
+
+#: user/settings/ui.c
+msgid "Networks"
+msgstr "網路"
+
+#: user/settings/ui.c
+msgid "No scan results"
+msgstr "沒有掃描結果"
+
+#: user/settings/ui.c
+msgid "Start a scan to find nearby networks."
+msgstr "開始掃描以尋找附近的網路。"
+
+#: user/settings/ui.c
+msgid "No networks found"
+msgstr "找不到網路"
+
+#: user/settings/ui.c
+msgid "Hidden network"
+msgstr "隱藏網路"
+
+#: user/settings/ui.c
+#, c-format
+msgid "Connect to %s"
+msgstr "連線到 %s"
+
+#: user/settings/ui.c
+msgid "Wi-Fi network"
+msgstr "Wi-Fi 網路"
+
+#: user/settings/ui.c
+msgid "Passphrase"
+msgstr "密碼"
+
+#: user/settings/ui.c
+msgid "1 to 255 bytes"
+msgstr "1 到 255 個位元組"
+
+#: user/settings/ui.c
+msgid "8 to 63 characters or 64 hex digits"
+msgstr "任選 8 到 63 個字元或 64 個十六進位數字"
+
+#: user/settings/ui.c
+msgid "WPA3 accepts a password of 1 to 255 UTF-8 bytes."
+msgstr "WPA3 接受 1 到 255 個 UTF-8 位元組的密碼。"
+
+#: user/settings/ui.c
+msgid "WPA2 uses a passphrase of 8 to 63 UTF-8 bytes or a 64-digit hexadecimal PSK."
+msgstr "WPA2 使用 8 到 63 個 UTF-8 位元組的密碼短語，或 64 位十六進位 PSK。"
+
+#: user/settings/ui.c
+msgid "No DVFS policies"
+msgstr "沒有 DVFS 原則"
+
+#: user/settings/ui.c
+msgid "No CPU or device frequency policy is published over ipcbus."
+msgstr "未透過 ipcbus 發佈 CPU 或裝置頻率原則。"
+
+#: user/settings/ui.c
+msgid "CPU policy"
+msgstr "CPU 原則"
+
+#: user/settings/ui.c
+msgid "Governor"
+msgstr "調速器"
+
+#: user/settings/ui.c
+msgid "Policy unavailable"
+msgstr "原則無法使用"
+
+#: user/settings/ui.c
+msgid "No governors available"
+msgstr "沒有可用的調速器"
+
+#: user/settings/ui.c
+msgid "Logging service unavailable"
+msgstr "日誌服務無法使用"
+
+#: user/settings/ui.c
+msgid "No log service is published over ipcbus."
+msgstr "未透過 ipcbus 發佈日誌服務。"
+
+#: user/settings/ui.c
+msgid "System log level"
+msgstr "系統日誌等級"
+
+#: user/settings/ui.c
+msgid "Console log level"
+msgstr "主控台日誌等級"
+
+#: user/settings/ui.c
+msgid "Used entries"
+msgstr "已使用項目"
+
+#: user/settings/ui.c
+msgid "Capacity"
+msgstr "容量"
+
+#: user/settings/ui.c
+msgid "Remove every stored log entry."
+msgstr "刪除所有已儲存的日誌項目。"
+
+#: user/settings/ui.c
+msgid "Clear"
+msgstr "清除"
+
+#: user/settings/ui.c
+msgid "Boot manager unavailable"
+msgstr "開機管理程式無法使用"
+
+#: user/settings/ui.c
+msgid "No boot manager is published over ipcbus."
+msgstr "未透過 ipcbus 發佈開機管理程式。"
+
+#: user/settings/ui.c
+msgid "Rescan boot entries"
+msgstr "重新掃描開機項目"
+
+#: user/settings/ui.c
+msgid "Unavailable"
+msgstr "無法使用"
+
+#: user/settings/ui.c
+msgid "Firmware information unavailable"
+msgstr "韌體資訊無法使用"
+
+#: user/settings/ui.c
+msgid "No firmware table service is published over ipcbus."
+msgstr "未透過 ipcbus 發佈韌體表服務。"
+
+#: user/settings/ui.c
+msgid "Source"
+msgstr "來源"
+
+#: user/settings/ui.c
+msgid "BIOS release"
+msgstr "BIOS 發行版本"
+
+#: user/settings/ui.c
+#, c-format
+msgid "%zu bytes"
+msgstr "%zu 位元組"
+
+#: user/settings/ui.c
+msgid "Table size"
+msgstr "表大小"
+
+#: user/settings/ui.c
+msgid "BIOS vendor"
+msgstr "BIOS 廠商"
+
+#: user/settings/ui.c
+msgid "BIOS version"
+msgstr "BIOS 版本"
+
+#: user/settings/ui.c
+msgid "System vendor"
+msgstr "系統廠商"
+
+#: user/settings/ui.c
+msgid "Product"
+msgstr "產品"
+
+#: user/settings/ui.c
+msgid "System version"
+msgstr "系統版本"
+
+#: user/settings/ui.c
+msgid "Serial number"
+msgstr "序號"
+
+#: user/settings/ui.c
+msgid "Board vendor"
+msgstr "主機板廠商"
+
+#: user/settings/ui.c
+msgid "Board name"
+msgstr "主機板名稱"
+
+#: user/settings/ui.c
+msgid "Locked"
+msgstr "已鎖定"
+
+#: user/settings/ui.c
+msgid "No key"
+msgstr "沒有金鑰"
+
+#: user/settings/ui.c
+msgid "Ready"
+msgstr "就緒"
+
+#: user/settings/ui.c
+msgid "Lock screen"
+msgstr "鎖定畫面"
+
+#: user/settings/ui.c
+msgid "Disabled"
+msgstr "已停用"
+
+#: user/settings/ui.c
+msgid "Enabled"
+msgstr "已啟用"
+
+#: user/settings/ui.c
+msgid "PIN"
+msgstr "PIN"
+
+#: user/settings/ui.c
+msgid "Configured"
+msgstr "已設定"
+
+#: user/settings/ui.c
+msgid "Not configured"
+msgstr "未設定"
+
+#: user/settings/ui.c
+msgid "Secrets"
+msgstr "機密"
+
+#: user/settings/ui.c
+msgid "Secret service"
+msgstr "機密服務"
+
+#: user/settings/ui.c
+msgid "Secret migration pending"
+msgstr "機密遷移待處理"
+
+#: user/settings/ui.c
+msgid "Stored secrets will move to the protected store."
+msgstr "已儲存的機密將遷移至受保護的儲存區。"
+
+#: user/settings/ui.c
+msgid "Block device generation"
+msgstr "區塊裝置代次"
+
+#: user/settings/ui.c
+msgid "Storage information unavailable"
+msgstr "儲存資訊無法使用"
+
+#: user/settings/ui.c
+msgid "No block device service is published over ipcbus."
+msgstr "未透過 ipcbus 發佈區塊裝置服務。"
+
+#~ msgid "8 to 63 characters"
+#~ msgstr "8 到 63 個字元"
+
+#~ msgid "1 to 255 characters"
+#~ msgstr "1 到 255 個字元"
+
+#~ msgid "WPA3 accepts a password of 1 to 255 characters."
+#~ msgstr "WPA3 接受 1 到 255 個字元的密碼。"
+
+#~ msgid "WPA2 uses a passphrase of 8 to 63 characters."
+#~ msgstr "WPA2 使用 8 到 63 個字元的密碼。"
