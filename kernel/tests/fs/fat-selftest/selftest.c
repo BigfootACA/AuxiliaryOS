@@ -2,7 +2,9 @@
 
 #include"fat-selftest-private.h"
 #include<stdio.h>
+#include<kernel/core/driver.h>
 #include<kernel/firmware/firmware.h>
+#include<kernel/remoteproc/remoteproc.h>
 #include<kernel/storage/block-registry.h>
 
 static __attribute__((noinline)) bool fat_test_label_link(const char*label,const char*name){
@@ -276,8 +278,31 @@ static void fat_test_init_partition(
 	partition->parent=&td->disk;
 }
 
+static int fat_test_rproc_load(remoteproc*rproc,const firmware*fw){
+	unsigned*counts=rproc->private;
+	if(!fw||!fw->data||!fw->size)return EINVAL;
+	counts[0]++;
+	return 0;
+}
+
+static int fat_test_rproc_start(remoteproc*rproc){
+	unsigned*counts=rproc->private;
+	counts[1]++;
+	return 0;
+}
+
+static int fat_test_rproc_stop(remoteproc*rproc){
+	unsigned*counts=rproc->private;
+	counts[2]++;
+	return 0;
+}
+
 static int fat_test_firmware_url(void){
 	static const char payload[]="firmware-through-unmounted-fat";
+	static const remoteproc_ops ops={.load=fat_test_rproc_load,.start=fat_test_rproc_start,.stop=fat_test_rproc_stop};
+	device dev={0};
+	remoteproc rproc;
+	unsigned counts[3]={0};
 	fat_test_disk*td=zalloc(sizeof(*td));
 	fat_test_mount mount={0};
 	gendisk*partition=zalloc(sizeof(*partition));
@@ -286,9 +311,23 @@ static int fat_test_firmware_url(void){
 	size_t done=0;
 	bool disk_added=false;
 	bool partition_added=false;
+	bool registered=false;
 	int close_r,r=0;
 	if(!td||!partition){
 		r=ENOMEM;
+		goto out;
+	}
+	strlcpy(dev.id,"firmware-url-test",sizeof(dev.id));
+	if((r=remoteproc_init(&rproc,&dev,"firmware-url-test",&ops,"qcom/selftest-adsp.mdt",counts,false)))goto out;
+	rproc.firmware_fallback="vfat://[block:partlabel:modem]/image";
+	rproc.firmware_fallback_name="adsp.mdt";
+	if((r=remoteproc_register(&rproc)))goto out;
+	registered=true;
+	r=remoteproc_boot(&rproc);
+	if(!fat_test_check(r==EPROBE_DEFER&&rproc.registered&&remoteproc_get_state(&rproc)==REMOTEPROC_OFFLINE&&
+		rproc.last_error==EPROBE_DEFER&&!counts[0]&&!counts[1],
+		"remoteproc waits for unpublished firmware storage without loading or failing permanently")){
+		r=EIO;
 		goto out;
 	}
 	if(unlikely((r=fat_test_disk_init(td,FAT_KIND_12))!=0))goto out;
@@ -313,6 +352,21 @@ mounted_out:
 	fat_test_init_partition(partition,td,"fat-url-modem","modem");
 	if(unlikely((r=add_disk(partition))!=0))goto out;
 	partition_added=true;
+	r=remoteproc_boot(&rproc);
+	if(!fat_test_check(!r&&remoteproc_get_state(&rproc)==REMOTEPROC_RUNNING&&counts[0]==1U&&counts[1]==1U,
+		"remoteproc retries and boots when its firmware partition appears")){
+		r=EIO;
+		goto out;
+	}
+	if((r=remoteproc_shutdown(&rproc)))goto out;
+	rproc.firmware_fallback_name="missing.bin";
+	r=remoteproc_boot(&rproc);
+	if(!fat_test_check(r==ENOENT&&remoteproc_get_state(&rproc)==REMOTEPROC_FAILED&&
+		rproc.last_error==ENOENT&&counts[0]==1U&&counts[1]==1U&&counts[2]==1U,
+		"an absent image on available storage leaves a clear remoteproc failure")){
+		r=EIO;
+		goto out;
+	}
 	r=request_firmware(
 		&fw,
 		"vfat://[block:partlabel:modem]/image/adsp.mdt",
@@ -342,6 +396,10 @@ mounted_out:
 	))r=EIO;
 out:
 	if(fw)release_firmware(fw);
+	if(registered){
+		close_r=remoteproc_unregister(&rproc);
+		if(close_r)return r?:close_r;
+	}
 	if(fo)file_unref(fo);
 	if(folder)file_unref(folder);
 	if(mount.fs){

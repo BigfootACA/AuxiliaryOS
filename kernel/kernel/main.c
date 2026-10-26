@@ -225,6 +225,7 @@ static int kernel_init_task(void*arg){
 	firmware_root_ready();
 	kernel_boot_state("probing");
 	device_probe_all();
+	firmware_storage_ready();
 	PANIC_IF(!irq_is_ready(),"no interrupt controller was enumerated after probing");
 	console_populate();
 	PANIC_IF(tty_populate()!=0,"populate tty devices failed: %s",strerr);

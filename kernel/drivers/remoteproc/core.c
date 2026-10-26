@@ -170,6 +170,11 @@ int remoteproc_boot(remoteproc*rproc){
 	}
 	remoteproc_set_result(rproc,REMOTEPROC_LOADING,0);
 	if((r=remoteproc_request_firmware(rproc,&fw,rproc->firmware_name,rproc->firmware_fallback_name))!=0){
+		if(r==ENXIO||r==ENODEV){
+			r=EPROBE_DEFER;
+			remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,r);
+			goto out;
+		}
 		dev_error(
 			rproc->dev,
 			"remoteproc %s firmware request failed: %s",
@@ -275,8 +280,12 @@ static int remoteproc_autoboot(void*argument){
 	remoteproc*rproc=argument;
 	int r=firmware_root_wait();
 	if(!r)r=remoteproc_boot(rproc);
+	if(r==EPROBE_DEFER){
+		r=firmware_storage_wait();
+		if(!r)r=remoteproc_boot(rproc);
+	}
 	if(!r)dev_info(rproc->dev,"remote processor %s is running",rproc->name);
-	else dev_error(rproc->dev,"failed to boot remote processor %s: %s",rproc->name,strerror(r));
+	else if(r!=EPROBE_DEFER)dev_error(rproc->dev,"failed to boot remote processor %s: %s",rproc->name,strerror(r));
 	/* The last use of rproc: unregister may release it once this is complete. */
 	complete_all(&rproc->autoboot_done);
 	return r;

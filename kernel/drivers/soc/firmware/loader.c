@@ -29,6 +29,7 @@
 
 static char firmware_custom_path[FILE_PATH_MAX];
 static completion firmware_root=completion_initiator("firmware-root");
+static completion firmware_storage=completion_initiator("firmware-storage");
 
 void firmware_root_ready(void){
 	complete_all(&firmware_root);
@@ -36,6 +37,14 @@ void firmware_root_ready(void){
 
 int firmware_root_wait(void){
 	return wait_for_completion(&firmware_root);
+}
+
+void firmware_storage_ready(void){
+	complete_all(&firmware_storage);
+}
+
+int firmware_storage_wait(void){
+	return wait_for_completion(&firmware_storage);
 }
 
 REGISTER_CMDLINE(firmware_class_path){
