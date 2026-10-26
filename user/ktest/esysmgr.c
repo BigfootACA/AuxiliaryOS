@@ -361,6 +361,11 @@ static void test_activation(void){
 		"calling a method nobody serves starts the service that does");
 	ipcbus_result_release(bus,&res);
 	check(reaches("test-activated","running",1000),"which is running");
+	uint64_t started=now_ms();
+	int r=ipcbus_call_method(bus,"/test/esysmgr","Missing",NULL,&res);
+	check(r<0&&errno==ENOENT&&now_ms()-started<1000,
+		"a running service rejects an absent method without activation timeout");
+	if(!r)ipcbus_result_release(bus,&res);
 	call("Stop","test-activated");
 	check(reaches("test-activated","stopped",3000),"and stops");
 }

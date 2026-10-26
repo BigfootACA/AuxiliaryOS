@@ -116,6 +116,8 @@ enum ipcbus_msg_type{
 	IPCBUS_MSG_NAME_LOST     = 10,
 	// to an activator: start whatever serves the method named in the header
 	IPCBUS_MSG_ACTIVATE      = 11,
+	// a received call was withdrawn; arg is its call id, cookie the method's
+	IPCBUS_MSG_CANCEL        = 12,
 };
 
 // what kind of object a name is, as ipcbus_msg_hdr.kind and listings say
@@ -251,6 +253,8 @@ struct ipcbus_recv_ent{
 #define IPCBUS_REG_MODE          0x200U
 /* Method calls and answers are excluded from monitors. */
 #define IPCBUS_REG_SECRET        0x400U
+// notify the method when a received call is withdrawn
+#define IPCBUS_REG_CANCEL        0x800U
 
 // ipcbus_channel, ipcbus_subscribe, ipcbus_method
 struct ipcbus_reg_args{

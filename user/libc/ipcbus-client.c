@@ -56,6 +56,7 @@ typedef struct ipcbus_rec{
 		ipcbus_property_cb property;
 	}cb;
 	void*userdata;
+	ipcbus_event_cb cancel;
 	bool dead;
 	// asynchronous calls: when to give up, on the monotonic clock in ms, and the next to
 	uint64_t deadline;
@@ -873,6 +874,14 @@ uint64_t ipcbus_call_id(const ipcbus_call*call){
 	return call?call->id:0;
 }
 
+int ipcbus_method_on_cancel(int method,ipcbus_event_cb callback){
+	ipcbus_rec*rec=find_rec(method,NULL);
+	if(!rec)return -1;
+	if(rec->kind!=REC_METHOD){errno=EINVAL;return -1;}
+	rec->cancel=callback;
+	return 0;
+}
+
 /*
  * A sync call to a method this bus serves never returns: the thread that
  * would read the call is the one waiting, in dispatch or not. Only while
@@ -1189,6 +1198,7 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	if(ent->type==IPCBUS_MSG_LOST)msg->lost=(uint64_t)ent->arg;
 	if(ent->off==IPCBUS_OFF_NONE){
 		if(ent->type==IPCBUS_MSG_REPLY)msg->error=(int)-ent->arg;
+		if(ent->type==IPCBUS_MSG_CANCEL)msg->call_id=(uint64_t)ent->arg;
 		return;
 	}
 	h=(const void*)(lib->pool+ent->off);
@@ -1242,6 +1252,10 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 		return;
 	}
 	switch(ent->type){
+		case IPCBUS_MSG_CANCEL:
+			if(rec&&!rec->dead&&rec->kind==REC_METHOD&&rec->cancel)
+				rec->cancel(lib->fd,rec->fd,&msg,rec->userdata);
+		break;
 		case IPCBUS_MSG_CALL:{
 			const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+ent->off);
 		ipcbus_call call={.bus=lib->fd,.bus_id=lib->id,.id=h->call_id,

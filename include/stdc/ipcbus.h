@@ -228,6 +228,8 @@ extern int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_m
  */
 extern int ipcbus_create_method_ex(int bus,const char*path,const char*name,uint32_t flags,ipcbus_method_cb cb,void*userdata);
 extern int ipcbus_method_owns(int method);
+/* With IPCBUS_REG_CANCEL: CANCEL carries the withdrawn call_id. */
+extern int ipcbus_method_on_cancel(int method,ipcbus_event_cb callback);
 extern int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_value*answer);
 extern int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w);
 /*

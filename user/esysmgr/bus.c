@@ -487,6 +487,10 @@ static void on_activate(int b,int handle,const ipcbus_message*msg,void*ud){
 		(void)ipcbus_activation_failed(handle,msg->path,msg->name,ENOENT);
 		return;
 	}
+	if(u->status==STAT_RUNNING){
+		(void)ipcbus_activation_failed(handle,msg->path,msg->name,ENOENT);
+		return;
+	}
 	// kept apart: starting may end with the unit, and act, gone
 	if(!(name=strdup(u->name)))return;
 	/*

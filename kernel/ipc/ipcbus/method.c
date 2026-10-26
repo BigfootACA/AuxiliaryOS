@@ -100,7 +100,7 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	int r;
 	*out=NULL;
 	// kernel methods neither queue nor give way
-	if(flags&~(NAME_FLAGS|IPCBUS_REG_SECRET)||(flags&&(fn||!conn)))return EINVAL;
+	if(flags&~(NAME_FLAGS|IPCBUS_REG_SECRET|IPCBUS_REG_CANCEL)||(flags&&(fn||!conn)))return EINVAL;
 	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&charged)))return r;
 	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e))){
 		ipcbus_name_uncharge(&charged);
@@ -338,6 +338,11 @@ static void server_forget(ipcbus_pending*p){
 		p->in_server=false;
 		server->ncalls--;
 		put=true;
+		if(p->received&&!server->closed&&(p->method->flags&IPCBUS_REG_CANCEL)){
+			p->cancel_ctl.kind=IPCBUS_Q_CANCEL;
+			ipcbus_pending_get(p);
+			ipcbus_conn_queue_locked(server,&p->cancel_ctl);
+		}
 	}
 	if(p->call_desc&&p->call_desc->state==IPCBUS_DESC_QUEUED)
 		ipcbus_conn_discard_locked(server,p->call_desc,&trash);

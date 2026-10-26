@@ -144,7 +144,7 @@ void ipcbus_conn_discard_ctl_locked(ipcbus_conn*conn,ipcbus_qnode*q,list_queue*t
 	list_queue_remove(&conn->queue,&q->node);
 	q->queued=false;
 	// a subscription's record holds nothing, a REPLY record holds its call
-	if(q->kind==IPCBUS_Q_REPLY)list_queue_push(trash,&q->node);
+	if(q->kind==IPCBUS_Q_REPLY||q->kind==IPCBUS_Q_CANCEL)list_queue_push(trash,&q->node);
 }
 
 void ipcbus_conn_flush(ipcbus_conn*conn,list_queue*trash){
@@ -154,6 +154,10 @@ void ipcbus_conn_flush(ipcbus_conn*conn,list_queue*trash){
 		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
 		if(q->kind==IPCBUS_Q_REPLY){
 			ipcbus_pending_put(container_of(q,ipcbus_pending,ctl));
+			continue;
+		}
+		if(q->kind==IPCBUS_Q_CANCEL){
+			ipcbus_pending_put(container_of(q,ipcbus_pending,cancel_ctl));
 			continue;
 		}
 		ipcbus_desc*d=container_of(q,ipcbus_desc,q);
@@ -526,6 +530,12 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 		if(q->kind==IPCBUS_Q_REPLY){
 			ipcbus_pending*p=container_of(q,ipcbus_pending,ctl);
 			emit(&ents[n++],IPCBUS_MSG_REPLY,p->cookie,-(int64_t)p->error);
+			put[nput++]=p;
+			continue;
+		}
+		if(q->kind==IPCBUS_Q_CANCEL){
+			ipcbus_pending*p=container_of(q,ipcbus_pending,cancel_ctl);
+			emit(&ents[n++],IPCBUS_MSG_CANCEL,p->method->cookie,(int64_t)p->id);
 			put[nput++]=p;
 			continue;
 		}

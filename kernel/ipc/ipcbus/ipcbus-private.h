@@ -170,6 +170,7 @@ enum ipcbus_qkind{
 	IPCBUS_Q_REPLY,
 	// a method's record of getting or losing its name
 	IPCBUS_Q_NAME,
+	IPCBUS_Q_CANCEL,
 };
 
 typedef struct ipcbus_qnode{
@@ -514,6 +515,7 @@ struct ipcbus_pending{
 	list snode;
 	bool in_server;
 	bool received;
+	ipcbus_qnode cancel_ctl;
 	ipcbus_desc*call_desc;
 	// under caller->lock, asynchronous calls only
 	ipcbus_qnode ctl;
