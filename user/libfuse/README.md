@@ -44,12 +44,14 @@ all match the mount owner. Without `default_permissions`, ordinary opens
 use daemon permissions, while execution still requires inode execute bits
 and `access(2)` uses the daemon's ACCESS callback. Once a request has been
 delivered, interruption retains its result until the daemon replies or the
-connection aborts. FLUSH and RELEASE requests survive ordinary signals.
+connection aborts. FLUSH survives fatal signals and can request INTERRUPT;
+RELEASE runs in the background on local connections.
 
 Names are looked up each time because the VFS has no dentry cache.
 Attribute timeouts apply within each open handle. The existing private
-file-mapping path reads pages through the same FUSE client; shared
-writeback mappings are not implemented.
+file-mapping path reads pages through the same FUSE client. Read-only shared
+mappings are accepted; shared writes and writable mprotect upgrades are
+rejected because writeback mappings are not implemented.
 
 Run `ktest --only fuse` for daemon and POSIX tests, and boot with
 `driver_selftest=fuse` for framing and disconnect tests. Both are part

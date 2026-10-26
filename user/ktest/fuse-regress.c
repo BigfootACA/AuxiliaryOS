@@ -455,6 +455,40 @@ static void flush_interrupt(void){
 	peer_stats stats=snapshot(&p);check(stats.interrupts==1&&stats.flushes>0&&stats.opens==stats.releases,
 		"FLUSH interrupt preserves fh and cleanup accounting");stop(&p);
 }
+static void unsent_flush(void){
+	peer p=start(true,false,FUSE_FLUSH,0);check(p.pid>0,"start forced unsent FLUSH peer");if(p.pid<0)return;
+	int trigger[2],result[2];pipe(trigger);pipe(result);pid_t child=fork();
+	if(!child){
+		close(trigger[1]);close(result[0]);int fd=open(TARGET "/file",O_RDONLY);char c;
+		write(result[1],fd>=0?"R":"E",1);read(trigger[0],&c,1);
+		_exit(fd>=0&&close(fd)==0?0:2);
+	}
+	close(trigger[0]);close(result[1]);char c=0;
+	check(ready(result[0])&&read(result[0],&c,1)==1&&c=='R',"open the client handle before pausing daemon reads");
+	command(&p,'t');check(event(&p,'A'),"pause reads before the client closes its handle");
+	write(trigger[1],"C",1);command(&p,'b');check(event(&p,'B'),"FLUSH is queued but has not reached the daemon");
+	check(!kill(child,SIGKILL),"post SIGKILL while FLUSH remains unsent");
+	struct pollfd item={.fd=result[0],.events=POLLIN};
+	check(poll(&item,1,100)==0,"fatal cleanup waits for the forced FLUSH");
+	int status=0;bool ended=waitpid(child,&status,WNOHANG)==child;
+	check(!ended,"SIGKILL cannot discard an unsent FLUSH");
+	command(&p,'r');check(event(&p,'A'),"resume daemon reads for fatal cleanup");
+	bool held=event(&p,'H');check(held,"the daemon receives FLUSH despite the fatal signal");
+	if(held){
+		check(event(&p,'K'),"the forced FLUSH still requests INTERRUPT");command(&p,'p');
+	}
+	if(!ended)ended=reaped(child,&status);
+	check(ended&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL,
+		"the fatal signal is delivered after the FLUSH reply");
+	close(trigger[1]);close(result[0]);
+	if(!ended){
+		umount(TARGET);waitpid(child,NULL,0);waitpid(p.pid,NULL,0);
+		close(p.command);close(p.event);close(p.stats);return;
+	}
+	peer_stats stats=snapshot(&p);
+	check(stats.flushes==1&&stats.interrupts==1&&stats.opens==stats.releases&&!stats.bad,
+		"fatal FLUSH preserves the interrupt and handle cleanup accounting");stop(&p);
+}
 static void release_background(void){
 	peer p=start(true,false,FUSE_RELEASE,14);check(p.pid>0,"start background RELEASE peer");if(p.pid<0)return;
 	int result[2];pipe(result);pid_t child=fork();
@@ -717,7 +751,7 @@ void test_fuse_regressions(void){
 	mkdir(TARGET,0755);initialization();identity(false);identity(true);permissions();open_permissions();
 	delayed(FUSE_WRITE,1);delayed(FUSE_OPEN,2);delayed(FUSE_CREATE,1);
 	ignored_signal();unsent_signal(false);unsent_signal(true);
-	flush_interrupt();release_background();attribute_aliases();
+	flush_interrupt();unsent_flush();release_background();attribute_aliases();
 	write_privileges();dynamic_flags();mappings();malformed_replies();
 	writer_serialization();stat_interrupt();unmount_without_destroy();rmdir(TARGET);
 }

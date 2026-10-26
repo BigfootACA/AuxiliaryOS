@@ -6,7 +6,7 @@
 
 bool fuse_force(uint32_t opcode){
 	return opcode==FUSE_INIT||opcode==FUSE_RELEASE||opcode==FUSE_RELEASEDIR||
-		opcode==FUSE_FORGET||opcode==FUSE_DESTROY;
+		opcode==FUSE_FLUSH||opcode==FUSE_FORGET||opcode==FUSE_DESTROY;
 }
 
 int fuse_accessible(fuse_super*super){
