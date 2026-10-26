@@ -19,6 +19,7 @@
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/time/timer.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
@@ -308,13 +309,24 @@ static int pm8941_set_s2_type(pm8941_pwrkey*pwrkey,uint8_t type){
 }
 
 /*
+ * Opt-in: some firmware leaves the PON PBS write channel unmapped for the
+ * kernel although the arbiter reports it as ours, and the write aborts.
+ */
+static uint32_t pon_warm_s2;
+REGISTER_CMDLINE(pon_warm_s2){
+	.key="pon_warm_s2=",.type=cmd_cb_unsigned,
+	.target.uint32=&pon_warm_s2,.val_len=sizeof(pon_warm_s2),
+	.max.uint32=1,
+};
+
+/*
  * A long press that resets the SoC warm keeps the download mode cookie, so a
  * hang held down on the power key lands in the memory dump.
  */
 static void pm8941_warm_s2(pm8941_pwrkey*pwrkey){
 	uint8_t timers[4];
 	int r;
-	if(!pwrkey->variant->warm_s2||!pwrkey->pon_pbs_base)return;
+	if(!pon_warm_s2||!pwrkey->variant->warm_s2||!pwrkey->pon_pbs_base)return;
 	if((r=spmi_read(&pwrkey->spmi,(uint16_t)(pwrkey->pon_pbs_base+PON_PBS_KPDPWR_S1_TIMER),timers,sizeof(timers)))!=0){
 		dev_warn(pwrkey->dev,"cannot read the KPDPWR stage 2 reset: %s",strerror(r));
 		return;
