@@ -37,6 +37,7 @@ include $(TOPDIR)/user/busctl/Makefile
 include $(TOPDIR)/user/devctl/Makefile
 include $(TOPDIR)/user/busmgr/Makefile
 include $(TOPDIR)/user/script/Makefile
+include $(TOPDIR)/user/usbstorage/Makefile
 include $(TOPDIR)/user/wifi-test/Makefile
 include $(TOPDIR)/user/smbiosctl/Makefile
 include $(TOPDIR)/user/ktest/Makefile
