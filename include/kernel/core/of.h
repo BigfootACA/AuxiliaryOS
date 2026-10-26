@@ -4,6 +4,7 @@
 
 #ifndef _KERNEL_OF_H
 #define _KERNEL_OF_H
+#include<assert.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/of-match.h>

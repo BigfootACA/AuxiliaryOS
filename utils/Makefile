@@ -35,7 +35,6 @@ $(O)/utils/smbios-from-dt: $(TOPDIR)/utils/smbios-from-dt.c \
 	@mkdir -p $$(dirname $@)
 	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
 	@$(HOSTCC) -DSMBIOS_HOST -idirafter $(TOPDIR)/include \
-		-idirafter $(TOPDIR)/libs/libfdt \
 		-idirafter $(TOPDIR)/libs/libfdt/upstream/libfdt \
 		-Wall -Wextra -Werror $(filter %.c,$^) -lfdt -o $@
 
