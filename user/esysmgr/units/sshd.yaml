@@ -1,0 +1,17 @@
+name: sshd
+type: service
+description: SSH remote sessions and file transfer
+wanted-by: [daemon]
+after:
+  - confd
+  - network
+restart:
+  mode: failed
+  delay: 5
+service:
+  mode: foreground
+  startup-pipe: true
+  console: log
+  actions:
+    start:
+      command: /bin/sshd

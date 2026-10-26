@@ -1,0 +1,89 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<stdio.h>
+#include<arpa/inet.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<poll.h>
+#include<signal.h>
+#include<string.h>
+#include<sys/ioctl.h>
+#include<termios.h>
+#include<unistd.h>
+#include<sys/resource.h>
+#include<sys/stat.h>
+#include<sys/socket.h>
+
+static int marker=-1;
+
+static void hup(int number){
+	(void)number;
+	if(marker>=0)(void)write(marker,"HUP\n",4);
+}
+
+int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"flood")){
+		struct sockaddr_in peer={.sin_family=AF_INET,.sin_port=htons(22),.sin_addr.s_addr=htonl(0x7f000001)};
+		int sockets[3];char banner[256];
+		for(unsigned i=0;i<3;i++){
+			if((sockets[i]=socket(AF_INET,SOCK_STREAM,0))<0||connect(sockets[i],(void*)&peer,sizeof(peer))<0||
+				recv(sockets[i],banner,sizeof(banner),0)<=0)return 1;
+		}
+		puts("READY");fflush(stdout);sleep(12);
+		for(unsigned i=0;i<3;i++)close(sockets[i]);
+		return 0;
+	}
+	if(argc==2&&!strcmp(argv[1],"defaults")){
+		struct rlimit core,files;
+		if(getrlimit(RLIMIT_CORE,&core)||getrlimit(RLIMIT_NOFILE,&files))return 1;
+		mode_t mask=umask(022);
+		printf("%03o %llu %llu\n",mask,(unsigned long long)core.rlim_cur,(unsigned long long)files.rlim_cur);
+		return 0;
+	}
+	if(argc==2&&!strcmp(argv[1],"drain")){
+		char data[2048];unsigned long long total=0;
+		ssize_t n;
+		while((n=read(0,data,sizeof(data)))>0)total+=n;
+		printf("%llu\n",total);return n<0?1:0;
+	}
+	if(argc==3&&(!strcmp(argv[1],"hold")||!strcmp(argv[1],"tree"))){
+		marker=open(argv[2],O_WRONLY|O_CREAT|O_APPEND,0600);
+		if(marker<0||signal(SIGHUP,hup)==SIG_ERR)return 1;
+		if(!strcmp(argv[1],"hold")){printf("%d\n",getpid());fflush(stdout);}
+		else{
+			pid_t top=getpid(),middle=fork();
+			if(middle<0)return 1;
+			if(!middle){
+				if(setsid()<0)return 1;
+				middle=getpid();
+				pid_t leaf=fork();
+				if(leaf<0)return 1;
+				if(!leaf){printf("%d %d %d\n",top,middle,getpid());fflush(stdout);}
+			}
+		}
+		for(;;)pause();
+	}
+	if(argc==3&&!strcmp(argv[1],"pty")){
+		struct termios t;
+		if(tcgetattr(0,&t)<0)return 1;
+		t.c_lflag&=~ECHO;
+		if(!strcmp(argv[2],"raw")){t.c_lflag&=~ICANON;t.c_cc[VMIN]=0;t.c_cc[VTIME]=1;}
+		else t.c_cc[VEOF]=26;
+		if(tcsetattr(0,TCSANOW,&t)<0)return 1;
+		puts("READY");fflush(stdout);
+		struct pollfd p={.fd=0,.events=POLLIN};
+		int ready=poll(&p,1,400);
+		char data[32];ssize_t n=ready>0?read(0,data,sizeof(data)):0;
+		printf("INPUT %d\n",(int)n);return n?1:0;
+	}
+	if(argc==2&&!strcmp(argv[1],"credentials")){
+		char path[512];
+		if(!getcwd(path,sizeof(path)))return 1;
+		printf("%u %u %u %u %d\n%s\n",getuid(),geteuid(),getgid(),getegid(),getgroups(0,NULL),path);
+		return 0;
+	}
+	if(argc!=1)return 2;
+	struct winsize size;
+	if(ioctl(STDIN_FILENO,TIOCGWINSZ,&size)<0)return 1;
+	printf("%u %u\n",size.ws_row,size.ws_col);
+	return 0;
+}

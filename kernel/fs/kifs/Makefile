@@ -1,4 +1,4 @@
-kifs-programs := esysmgr esysctl busctl busmgr devctl confd logd logctl logcat smbiosctl efi ktools perf nettools iperf3 open \
+kifs-programs := esysmgr esysctl busctl busmgr devctl confd sshd logd logctl logcat smbiosctl efi ktools perf nettools iperf3 open \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	desktop-shell window-manager screenshot desktop-session notificationd \
 	notify-send portald imaged assistive terminal settings bootmenu bootmgrd btmgrd \
@@ -6,13 +6,13 @@ kifs-programs := esysmgr esysctl busctl busmgr devctl confd logd logctl logcat s
 	ldso script fusermount3 fuse-hello fuse-passthrough
 kifs-libraries := libc libconf libcompress liblvgl libgui libmxml libtsm libyaml libcjson \
 	libhivex libbcdedit libfuse3
-kifs-units := confd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp
+kifs-units := confd sshd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp
 $(O)/kernel/fs/kifs/builtin.S.o: \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-programs))) \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.so,$(kifs-libraries))) \
 	$(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))) \
 	$(TOPDIR)/libs/mbedtls/cacert.pem \
-	$(TOPDIR)/user/confd/defaults/desktop.conf
+	$(TOPDIR)/user/confd/defaults/desktop.conf $(TOPDIR)/user/sshd/sshd.conf
 target-flags-kernel-fs-kifs += -DOUTDIR=$(O) -DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs.c.o

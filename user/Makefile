@@ -4,6 +4,7 @@ include $(TOPDIR)/user/libconf/Makefile
 include $(TOPDIR)/user/libfuse/Makefile
 include $(TOPDIR)/user/libcompress/Makefile
 include $(TOPDIR)/user/confd/Makefile
+include $(TOPDIR)/user/sshd/Makefile
 include $(TOPDIR)/user/ldso/Makefile
 include $(TOPDIR)/user/gui/Makefile
 include $(TOPDIR)/user/app-launcher/Makefile

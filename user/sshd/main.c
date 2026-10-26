@@ -1,0 +1,324 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"sshd.h"
+#include<ipcbus.h>
+#include<arpa/inet.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<poll.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/prctl.h>
+#include<sys/resource.h>
+#include<sys/socket.h>
+#include<sys/stat.h>
+#include<sys/time.h>
+#include<sys/wait.h>
+#include<time.h>
+#include<unistd.h>
+
+typedef struct sshsession{
+	pid_t pid;
+	uint32_t ip;
+	bool authenticated;
+	char address[64];
+}sshsession;
+
+typedef struct sshserver{
+	sshsession sessions[SSH_WORKERS];
+	struct{uint32_t ip;time_t stamp;unsigned tokens;bool used;}rates[128];
+	int property;
+	unsigned max_sessions;
+}sshserver;
+
+static volatile sig_atomic_t stopping;
+static int worker=-1;
+
+static void stop(int number){
+	(void)number;stopping=1;
+	if(worker>=0)shutdown(worker,SHUT_RDWR);
+}
+
+static int boolean(const char*text,bool*out){
+	if(!strcmp(text,"yes"))*out=true;
+	else if(!strcmp(text,"no"))*out=false;
+	else return -1;
+	return 0;
+}
+
+static int count(const char*text,unsigned low,unsigned high,unsigned*out){
+	char*end;
+	errno=0;
+	unsigned long n=strtoul(text,&end,10);
+	if(!*text||*end||errno||n<low||n>high)return -1;
+	*out=n;return 0;
+}
+
+static int config(sshconfig*c,const char*file,bool required){
+	*c=(sshconfig){.port=22,.max_sessions=SSH_SESSIONS,.grace=60,.password=true,.root=1,.rekey=1024*1024*1024U};
+	strcpy(c->address,"0.0.0.0");strcpy(c->keydir,"/var/lib/sshd");
+	int fd=open(file,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return !required&&errno==ENOENT?0:-1;
+	struct stat st;
+	if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_uid||st.st_mode&022){close(fd);return -1;}
+	FILE*f=fdopen(fd,"r");
+	if(!f){close(fd);return -1;}
+	char line[1024];
+	int r=-1;
+	while(fgets(line,sizeof(line),f)){
+		if(!strchr(line,'\n')&&!feof(f))goto done;
+		char*hash=strchr(line,'#');
+		if(hash)*hash=0;
+		char*save=NULL,*key=strtok_r(line," \t\r\n",&save);
+		if(!key)continue;
+		char*value=strtok_r(NULL," \t\r\n",&save);
+		if(!value||strtok_r(NULL," \t\r\n",&save))goto done;
+		if(!strcmp(key,"Port")){if(count(value,1,65535,&c->port))goto done;}
+		else if(!strcmp(key,"MaxSessions")){if(count(value,1,SSH_SESSIONS,&c->max_sessions))goto done;}
+		else if(!strcmp(key,"LoginGraceTime")){if(count(value,5,300,&c->grace))goto done;}
+		else if(!strcmp(key,"RekeyLimit")){
+			unsigned limit;if(count(value,65536,UINT32_MAX,&limit))goto done;c->rekey=limit;
+		}
+		else if(!strcmp(key,"PasswordAuthentication")){if(boolean(value,&c->password))goto done;}
+		else if(!strcmp(key,"PermitRootLogin")){
+			if(!strcmp(value,"no"))c->root=0;
+			else if(!strcmp(value,"prohibit-password"))c->root=1;
+			else if(!strcmp(value,"yes"))c->root=2;
+			else goto done;
+		}else if(!strcmp(key,"ListenAddress")){
+			if(strlen(value)>=sizeof(c->address))goto done;
+			strcpy(c->address,value);
+		}else if(!strcmp(key,"HostKeyDirectory")){
+			if(value[0]!='/'||strlen(value)>=sizeof(c->keydir))goto done;
+			strcpy(c->keydir,value);
+		}else if(strcmp(key,"AllowTcpForwarding")||strcmp(value,"no"))goto done;
+	}
+	if(ferror(f))goto done;
+	r=0;
+done:
+	fclose(f);return r;
+}
+
+static int32_t kill_session(int bus,ipcbus_call*call,const ipcbus_message*m,void*data){
+	sshserver*s=data;
+	int64_t pid;
+	(void)bus;(void)call;
+	if(m->uid)return -EACCES;
+	if(!ipcbus_view_int(ipcbus_view_get(m->value,"pid"),&pid)||pid<=0||pid>INT32_MAX)return -EINVAL;
+	for(unsigned i=0;i<SSH_WORKERS;i++)if(s->sessions[i].pid==pid)return kill(pid,SIGTERM)<0?-errno:0;
+	return -ESRCH;
+}
+
+static int publish(sshserver*s){
+	ipcbus_value*list=ipcbus_value_array();
+	if(!list)return -1;
+	for(unsigned i=0;i<SSH_WORKERS;i++)if(s->sessions[i].pid){
+		ipcbus_value*entry=ipcbus_value_map();
+		if(!entry){ipcbus_value_free(list);return -1;}
+		if(ipcbus_value_set(entry,"pid",ipcbus_value_int(s->sessions[i].pid))<0||
+			ipcbus_value_set(entry,"address",ipcbus_value_string(s->sessions[i].address))<0){
+			ipcbus_value_free(entry);ipcbus_value_free(list);return -1;
+		}
+		if(ipcbus_value_append(list,entry)<0){ipcbus_value_free(list);return -1;}
+	}
+	int r=ipcbus_property_set(s->property,list);
+	ipcbus_value_free(list);return r;
+}
+
+static int32_t authenticated(int bus,ipcbus_call*call,const ipcbus_message*m,void*data){
+	sshserver*s=data;
+	(void)bus;(void)call;
+	if(m->uid)return -EACCES;
+	unsigned count=0;
+	for(unsigned i=0;i<SSH_WORKERS;i++)if(s->sessions[i].pid&&s->sessions[i].authenticated)count++;
+	for(unsigned i=0;i<SSH_WORKERS;i++)if(s->sessions[i].pid==m->tgid){
+		if(s->sessions[i].authenticated)return 0;
+		if(count>=s->max_sessions)return -ENOSPC;
+		s->sessions[i].authenticated=true;return 0;
+	}
+	return -ESRCH;
+}
+
+static bool admit(sshserver*s,uint32_t ip);
+
+static bool startup(sshserver*s,uint32_t ip,unsigned max){
+	unsigned ready=0,pending=0,source=0;
+	for(unsigned i=0;i<SSH_WORKERS;i++)if(s->sessions[i].pid){
+		if(s->sessions[i].authenticated)ready++;
+		else{pending++;if(s->sessions[i].ip==ip)source++;}
+	}
+	if(ready>=max||pending>=SSH_STARTUPS||source>=3)return false;
+	uint8_t random;
+	if(pending>=4&&(ssh_random(NULL,&random,1)||random<(pending-4)*64))return false;
+	return admit(s,ip);
+}
+
+static bool reap(sshserver*s){
+	bool changed=false;
+	pid_t pid;
+	while((pid=waitpid(-1,NULL,WNOHANG))>0)for(unsigned i=0;i<SSH_WORKERS;i++){
+		if(s->sessions[i].pid==pid){s->sessions[i]=(sshsession){0};changed=true;break;}
+	}
+	return changed;
+}
+
+static bool admit(sshserver*s,uint32_t ip){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	unsigned oldest=0,index;
+	for(index=0;index<128;index++){
+		if(s->rates[index].used&&s->rates[index].ip==ip)break;
+		if(s->rates[index].stamp<s->rates[oldest].stamp)oldest=index;
+	}
+	if(index==128){
+		index=oldest;
+		s->rates[index].ip=ip;s->rates[index].tokens=32;s->rates[index].stamp=now.tv_sec;
+		s->rates[index].used=true;
+	}
+	unsigned refill=(now.tv_sec-s->rates[index].stamp)/2;
+	if(refill){
+		unsigned tokens=s->rates[index].tokens+refill;
+		s->rates[index].tokens=tokens>32?32:tokens;
+		s->rates[index].stamp=now.tv_sec;
+	}
+	if(!s->rates[index].tokens)return false;
+	s->rates[index].tokens--;return true;
+}
+
+static int connection(int fd,sshkeys*keys,sshconfig*cfg){
+	sshconn*c=calloc(1,sizeof(*c));
+	if(!c)return 1;
+	c->fd=fd;c->keys=keys;c->config=cfg;
+	int64_t deadline=ssh_now()+cfg->grace*1000;
+	c->deadline=ssh_now()+(cfg->grace<10?cfg->grace:10)*1000;
+	struct timeval timeout={.tv_sec=cfg->grace};
+	worker=fd;
+	int r=1,bus=-1;
+	if(prctl(PR_SET_PDEATHSIG,(uintn_t)SIGTERM,0UL,0UL,0UL)<0||getppid()==1||setsid()<0||
+		setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0||
+		setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))<0)goto done;
+	if(stopping||ssh_identify(c))goto done;
+	c->deadline=deadline;
+	if(ssh_kex(c,NULL)||ssh_auth(c)||stopping)goto done;
+	c->deadline=0;
+	char path[96];
+	snprintf(path,sizeof(path),SSH_BUS"/sessions/%d",getpid());
+	ipcbus_value*name=ipcbus_value_string(c->user.name);
+	if(!name||(bus=ipcbus_create())<0){ipcbus_value_free(name);goto done;}
+	int property=ipcbus_create_property(bus,path,"User",IPCBUS_PROP_READONLY,name,NULL,NULL);
+	ipcbus_value_free(name);
+	if(property<0||ipcbus_chmod(property,0444)<0)goto done;
+	timeout.tv_sec=300;
+	if(setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))<0||
+		setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))<0)goto done;
+	ssh_channels(c);r=0;
+done:
+	if(bus>=0)ipcbus_destroy(bus);
+	ssh_free(&c->queued);
+	explicit_bzero(c,sizeof(*c));free(c);return r;
+}
+
+int ssh_reserve(void){
+	int bus=ipcbus_create();
+	if(bus<0)return -1;
+	ipcbus_result result={0};
+	int r=ipcbus_call_method(bus,SSH_BUS,"Authenticated",NULL,&result);
+	if(!r){r=result.status? -1:0;ipcbus_result_release(bus,&result);}
+	ipcbus_destroy(bus);return r;
+}
+
+int main(int argc,char**argv){
+	sshconfig cfg;
+	sshkeys keys={0};
+	sshserver*s=NULL;
+	const char*file="/etc/sshd.conf";
+	int listener=-1,bus=-1,r=1;
+	if(argc==2&&!strcmp(argv[1],"--selftest"))return ssh_selftest();
+	if(argc==3&&!strcmp(argv[1],"-f"))file=argv[2];
+	else if(argc!=1){fprintf(stderr,"Usage: sshd [-f CONFIG] | --selftest\n");return 2;}
+	umask(0077);
+	struct rlimit core={0},files;
+	struct rlimit login[2];
+	if(geteuid()){fprintf(stderr,"sshd: root privileges are required\n");return 1;}
+	if(getrlimit(RLIMIT_NOFILE,&files)<0||getrlimit(RLIMIT_CORE,&login[0])<0){perror("sshd: limits");return 1;}
+	login[1]=files;
+	if(files.rlim_cur>1024)files.rlim_cur=1024;
+	if(files.rlim_max>1024)files.rlim_max=1024;
+	if(setrlimit(RLIMIT_CORE,&core)<0||setrlimit(RLIMIT_NOFILE,&files)<0||
+		prctl(PR_SET_DUMPABLE,0UL,0UL,0UL,0UL)<0){perror("sshd: process limits");return 1;}
+	if(config(&cfg,file,argc==3)){
+		fprintf(stderr,"sshd: invalid configuration: %s\n",file);return 1;
+	}
+	memcpy(cfg.limits,login,sizeof(login));
+	if(signal(SIGTERM,stop)==SIG_ERR||signal(SIGINT,stop)==SIG_ERR||signal(SIGPIPE,SIG_IGN)==SIG_ERR||
+		signal(SIGCHLD,SIG_DFL)==SIG_ERR)return 1;
+	if(!strcmp(cfg.keydir,"/var/lib/sshd")){
+		if((mkdir("/var",0755)<0&&errno!=EEXIST)||(mkdir("/var/lib",0755)<0&&errno!=EEXIST))return 1;
+	}
+	if(ssh_keys(&keys,cfg.keydir)){fprintf(stderr,"sshd: cannot load or persist host keys\n");return 1;}
+	struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(cfg.port)};
+	int yes=1;
+	if(inet_pton(AF_INET,cfg.address,&address.sin_addr)!=1||
+		(listener=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0))<0||
+		setsockopt(listener,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes))<0||
+		bind(listener,(void*)&address,sizeof(address))<0||listen(listener,32)<0||(bus=ipcbus_create())<0)goto done;
+	if(!(s=calloc(1,sizeof(*s))))goto done;
+	s->max_sessions=cfg.max_sessions;
+	ipcbus_value*empty=ipcbus_value_array();
+	if(!empty)goto done;
+	s->property=ipcbus_create_property(bus,SSH_BUS,"Sessions",IPCBUS_PROP_READONLY,empty,NULL,NULL);
+	ipcbus_value_free(empty);
+	int method=ipcbus_create_method(bus,SSH_BUS,"Kill",kill_session,s);
+	int auth=ipcbus_create_method(bus,SSH_BUS,"Authenticated",authenticated,s);
+	if(s->property<0||method<0||auth<0||ipcbus_chmod(auth,0500)<0||
+		ipcbus_chmod(s->property,0444)<0||ipcbus_chmod(method,0500)<0||
+		ipcbus_set_policy(bus,SSH_BUS,0,-1)<0||ipcbus_set_mode(bus,0555)<0)goto done;
+	const char*ready=getenv("ESYSMGR_STARTUP_FD");
+	if(ready){
+		unsigned fd;
+		if(count(ready,3,1023,&fd)||ssh_io(fd,"OK\n",3,true)||close(fd)<0)goto done;
+	}
+	fprintf(stderr,"sshd: listening on %s:%u\n",cfg.address,cfg.port);r=0;
+	while(!stopping){
+		pid_t pid;
+		if(reap(s)&&publish(s)<0){r=1;break;}
+		struct pollfd fds[]={{.fd=listener,.events=POLLIN},{.fd=bus,.events=POLLIN}};
+		if(poll(fds,2,200)<0&&errno!=EINTR){r=1;break;}
+		if(fds[1].revents&&ipcbus_poll(bus,0)<0&&errno!=EINTR){r=1;break;}
+		if(!(fds[0].revents&POLLIN))continue;
+		struct sockaddr_in peer;
+		socklen_t size=sizeof(peer);
+		if(reap(s)&&publish(s)<0)break;
+		int fd=accept4(listener,(void*)&peer,&size,SOCK_CLOEXEC);
+		if(fd<0)continue;
+		if(reap(s)&&publish(s)<0){close(fd);r=1;break;}
+		unsigned index;
+		for(index=0;index<SSH_WORKERS;index++)if(!s->sessions[index].pid)break;
+		if(index==SSH_WORKERS||!startup(s,peer.sin_addr.s_addr,cfg.max_sessions)){close(fd);continue;}
+		pid=fork();
+		if(!pid){
+			close(listener);
+			/* Forked buses retain descriptors but cannot use the client API. */
+			close(auth);close(method);close(s->property);close(bus);free(s);
+			int status=connection(fd,&keys,&cfg);
+			close(fd);ssh_keys_free(&keys);_exit(status);
+		}
+		close(fd);
+		if(pid<0)continue;
+		s->sessions[index].pid=pid;
+		s->sessions[index].ip=peer.sin_addr.s_addr;s->sessions[index].authenticated=false;
+		inet_ntop(AF_INET,&peer.sin_addr,s->sessions[index].address,sizeof(s->sessions[index].address));
+		if(publish(s)<0){r=1;break;}
+	}
+done:
+	if(r)perror("sshd");
+	if(listener>=0)close(listener);
+	if(s){
+		for(unsigned i=0;i<SSH_WORKERS;i++)if(s->sessions[i].pid)kill(s->sessions[i].pid,SIGTERM);
+		while(waitpid(-1,NULL,0)>0||errno==EINTR);
+		free(s);
+	}
+	if(bus>=0)ipcbus_destroy(bus);
+	ssh_keys_free(&keys);return r;
+}
