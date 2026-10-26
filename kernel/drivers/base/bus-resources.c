@@ -153,7 +153,7 @@ static void found_supplier(device*consumer,device*supplier,of_node*node,const ch
 
 static bool single_supplier_ref(const char*name){
 	size_t n=strlen(name);
-	return (n>7&&!strcmp(name+n-7,"-supply"))||!strcmp(name,"msi-parent")||!strcmp(name,"qcom,gmu")?
+	return (n>7&&!strcmp(name+n-7,"-supply"))||!strcmp(name,"msi-parent")?
 		1:!strncmp(name,"pinctrl-",8)&&name[8]>='0'&&name[8]<='9'?2:0;
 }
 
