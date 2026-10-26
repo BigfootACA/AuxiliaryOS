@@ -29,6 +29,9 @@ static void check(bool ok,const char*name){
 	printf("script selftest: %s: %s\n",ok?"ok":"FAIL",name);
 	if(ok)passed++;else failed++;
 }
+#ifdef SCRIPT_NATIVE
+#include"execmem.c"
+#endif
 static int32_t echo(int bus,ipcbus_call*call,const ipcbus_message*m,void*data){
 	ipcbus_writer w;
 	(void)bus;(void)data;
@@ -112,6 +115,9 @@ static int run(int bus,char*const argv[],const char*input,const char*wanted){
 }
 
 int main(void){
+#ifdef SCRIPT_NATIVE
+	execmem_test();
+#endif
 	int bus=ipcbus_create(),watch=-1,status;
 	pid_t conf=-1,logger=-1;
 	FILE*f=fopen("/tmp/script-reopen","w");
@@ -219,8 +225,69 @@ int main(void){
 	check(run(bus,recursion,NULL,"script recursion: caught\n")==0,"Python catches deep native recursion");
 	char*const memory[]={"/bin/script","/usr/share/script-tests/memory.py",NULL};
 	check(run(bus,memory,NULL,"script memory: canceled unpublished timer\n")==0,"Python heap exhaustion rolls back timer");
+#ifdef SCRIPT_NATIVE
+	char*const ownership[]={"/bin/script-ownership",NULL};
+	check(run(bus,ownership,NULL,"script ownership: failure paths and lifetime checks passed\n")==0,
+		"C allocator and descriptor failure paths");
+	char*const native[]={"/bin/script","/usr/share/script-tests/common.c",NULL};
+	check(run(bus,native,NULL,expected)==0,"C common API and callbacks");
+	char*const explicit_c[]={"/bin/script","-l","c","/usr/share/script-tests/common.c",NULL};
+	check(run(bus,explicit_c,NULL,expected)==0,"C explicit language");
+	char*const allocation_c[]={"/bin/script-check","/usr/share/script-tests/allocation.c",NULL};
+	check(run(bus,allocation_c,NULL,"script allocation: canceled unpublished operations\n")==0,
+		"C wrapper allocation rollback");
+	const struct{ const char*source,*wanted;int status; }native_edges[]={
+		{"?invalid",NULL,1},
+		{"int other(void){return 0;}",NULL,1},
+		{"int script_main(void*c){return 9;}",NULL,1},
+		{"int script_main(void*c){extern void missing(void);missing();return 0;}",NULL,1},
+		{"#include <stdio.h>\nint script_main(void*c){puts(\"C expression\");return 0;}","C expression\n",0},
+		{"#include <script-sys.h>\nstatic int bad(sys_context*c,sys_value*e,void*d){return -1;}\n"
+		 "int script_main(sys_context*c){sys_value*a[]={sys.integer(c,0),sys.callback(c,bad,0,0)},*r;"
+		 "return sys.call(c,\"timer\",2,a,&r);}",NULL,1},
+		{"#include <script-sys.h>\n#include <stdio.h>\n"
+		 "static int cb(sys_context*c,sys_value*e,void*d){return 0;}\n"
+		 "static void done(void*d){puts(\"C released\");}\n"
+		 "int script_main(sys_context*c){return !sys.callback(c,cb,0,done);}","C released\n",0},
+		{"#include <script-sys.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
+		 "static sys_value*t;\nstatic int cb(sys_context*c,sys_value*e,void*d){return 0;}\n"
+		 "static void done(void*c){sys_value*r;if(sys.call(c,\"close\",1,&t,&r))abort();"
+		 "sys.drop(c,r);puts(\"C reentrant release\");}\n"
+		 "int script_main(sys_context*c){sys_value*f=sys.callback(c,cb,c,done);"
+		 "sys_value*a[]={sys.integer(c,0),f};if(sys.call(c,\"timer\",2,a,&t))return 1;"
+		 "sys.drop(c,f);return 0;}","C reentrant release\n",0},
+	};
+	for(size_t i=0;i<sizeof(native_edges)/sizeof(*native_edges);i++){
+		char label[80];snprintf(label,sizeof(label),"C compile/lifetime edge %zu",i);
+		char*const argv[]={"/bin/script","-l","c","-e",(char*)native_edges[i].source,NULL};
+		check(run(bus,argv,NULL,native_edges[i].wanted)==native_edges[i].status,label);
+	}
+	char*const repl_c[]={"/bin/script","-l","c",NULL};
+	check(run(bus,repl_c,NULL,NULL)==2,"C rejects a source-less REPL");
+	int fd=open("/tmp/script-nul.c",O_WRONLY|O_CREAT|O_TRUNC,0600);
+	const char nul_source[]="int script_main(void*c){return 0;}\0invalid";
+	bool written=fd>=0&&write(fd,nul_source,sizeof(nul_source)-1)==sizeof(nul_source)-1;
+	if(fd>=0)close(fd);
+	char*const nul_c[]={"/bin/script","/tmp/script-nul.c",NULL};
+	check(written&&run(bus,nul_c,NULL,NULL)==1,"C rejects embedded source NULs");
+	f=fopen("/tmp/script-once.h","w");
+	bool once=f&&fputs("#pragma once\nstruct once { int value; };\n",f)>=0;
+	if(f)fclose(f);
+	once=once&&!symlink("/tmp","/tmp/script-once-alias");
+	if(!once)fprintf(stderr,"script selftest: pragma once fixture: %s\n",strerror(errno));
+	char*const once_c[]={"/bin/script","-l","c","-e",
+		"#include \"/tmp/script-once.h\"\n#include \"/tmp/script-once-alias/script-once.h\"\n"
+		"int script_main(void*c){return sizeof(struct once)!=sizeof(int);}",NULL};
+	check(once&&run(bus,once_c,NULL,"")==0,"C pragma once compares file identity");
+	check(!access("/usr/share/licenses/tinycc/COPYING",R_OK),"TinyCC license accompanies SDK");
+#endif
 	aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="script-test"};
-	check(aux_log_read(bus,&query,on_log,NULL,NULL)==6&&logs==6,"all languages publish to logd");
+	unsigned expected_logs=6;
+#ifdef SCRIPT_NATIVE
+	expected_logs+=2;
+#endif
+	check(aux_log_read(bus,&query,on_log,NULL,NULL)==expected_logs&&logs==expected_logs,
+		"all languages publish to logd");
 done:
 	if(logger>0){ kill(logger,SIGTERM);waitpid(logger,&status,0); }
 	if(conf>0){ kill(conf,SIGTERM);waitpid(conf,&status,0); }

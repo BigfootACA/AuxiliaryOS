@@ -28,6 +28,11 @@ test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-p
 	$(TOPDIR)/data/icons/lvgl-benchmark.svg
 script-test-sources := $(wildcard $(TOPDIR)/user/script/tests/*.js \
 	$(TOPDIR)/user/script/tests/*.lua $(TOPDIR)/user/script/tests/*.py)
+ifneq ($(tcc-target),)
+script-test-sources += $(TOPDIR)/user/script/tests/common.c $(TOPDIR)/user/script/tests/allocation.c
+test-initramfs-deps += $(O)/user/script-ownership.stripped.elf
+test-programs += script-ownership
+endif
 test-initramfs-deps += $(script-test-sources)
 ifneq ($(tcc-target),)
 include $(TOPDIR)/libs/tinycc/sdk.mk

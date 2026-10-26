@@ -459,7 +459,7 @@ else
 fi
 
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
-run_case "script" 1 yes "loglevel=6 rdinit=/bin/script-selftest poweroff_after_test"
+run_case "script" 2 yes "loglevel=6 driver_selftest=execmem rdinit=/bin/script-selftest poweroff_after_test"
 expect_in "script" "$LOGDIR/script.log" \
 	'script selftest: [0-9]+ passed, 0 failed' \
 	"all script engines use the common system API backend"

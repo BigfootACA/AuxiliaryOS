@@ -27,3 +27,10 @@ target-flags-user-script-tests-runner.c.o += -Wno-unused-parameter
 $(O)/user/script/tests/runner.c.o: $(O)/libs/micropython/embed/genhdr/qstrdefs.generated.h
 $(O)/user/script-check.elf: $(target-user-script-check)
 target-user += $(O)/user/script-check.stripped.elf
+
+ifneq ($(script-native),)
+target-user-script-ownership := $(O)/user/script/tests/ownership.c.o \
+	$(O)/user/script/execmem.c.o $(script-native-libs) $(O)/libs/script-math.a $(O)/user/libconf.so
+$(O)/user/script-ownership.elf: $(target-user-script-ownership)
+target-user += $(O)/user/script-ownership.stripped.elf
+endif

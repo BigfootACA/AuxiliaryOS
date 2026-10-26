@@ -5,4 +5,7 @@
 #include"../javascript.c"
 #include"../lua.c"
 #include"../python.c"
+#ifdef SCRIPT_NATIVE
+#include"../c.c"
+#endif
 #include"../main.c"
