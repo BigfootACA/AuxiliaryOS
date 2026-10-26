@@ -517,20 +517,35 @@ spinlock_lock_func(
 	(id),&devs_lock,id&&*id,PSETERR(EINVAL)
 )
 
-device*device_find_by_node_locked(fdt fdt,int node){
+static device*device_find_node_locked(fdt fdt,int node,bool placeholders){
 	list_ext*l;
+	device*placeholder=NULL;
 	if(unlikely(!fdt||node<0))EPRET(EINVAL);
 	if((l=list_first_ext(drv_devices)))do{
 		LIST_DATA_DECLARE(dev,l,device*);
 		if(unlikely(!dev||!dev->driver))continue;
 		if(unlikely(fdt!=device_get_fdt_locked(dev)))continue;
 		if(node!=dev->of.node)continue;
-		return dev;
+		if(!dev->bus_unmatched)return dev;
+		if(placeholders&&!placeholder)placeholder=dev;
 	}while((l=list_next_ext(l)));
+	if(placeholder)return placeholder;
 	EPRET(ENOENT);
+}
+
+device*device_find_by_node_locked(fdt fdt,int node){
+	return device_find_node_locked(fdt,node,true);
 }
 spinlock_lock_func(
 	device_find_by_node,device*,(fdt fdt,int node),
+	(fdt,node),&devs_lock,fdt&&node>=0,PSETERR(EINVAL)
+)
+
+static device*device_find_owner_by_node_locked(fdt fdt,int node){
+	return device_find_node_locked(fdt,node,false);
+}
+spinlock_lock_func(
+	device_find_owner_by_node,device*,(fdt fdt,int node),
 	(fdt,node),&devs_lock,fdt&&node>=0,PSETERR(EINVAL)
 )
 
@@ -568,9 +583,9 @@ static void probe_supplier_list(device*dev,unsigned depth,const char*list,const 
 		count=fdt_getprop(tree,node,cells_name,NULL);
 		index+=1+(count?(int)fdt32_to_cpu(*count):0);
 		/* A provider sub-node, such as one PSCI domain, belongs to its parent's device. */
-		provider=device_find_by_node(tree,node);
+		provider=device_find_owner_by_node(tree,node);
 		for(int up=0;!provider&&!clocks_only&&up<3&&(node=fdt_parent_offset(tree,node))>=0;up++)
-			provider=device_find_by_node(tree,node);
+			provider=device_find_owner_by_node(tree,node);
 		if(!provider||provider==dev||!provider->driver)continue;
 		if(clocks_only&&provider->driver->type!=DRIVER_CLOCK)continue;
 		if(provider->status==DEVICE_STARTED&&!clocks_only)probe_provider_children(provider,depth);

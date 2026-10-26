@@ -253,7 +253,7 @@ static int driver_call_probe_unlocked(device*dev){
 		 * hardware topology rather than the FDT traversal order. */
 		r=of_irq_get_parent(&dev->of,&parent);
 		if(unlikely(r!=0))RET(r==ENOENT?ENODEV:r);
-		provider=device_find_by_node(
+		provider=device_find_owner_by_node(
 			of_node_get_fdt(&parent),parent.node
 		);
 		if(unlikely(!provider||!provider->driver||provider->driver->type!=DRIVER_INTC||provider->status!=DEVICE_STARTED||!irq_is_ready())){

@@ -231,6 +231,7 @@ extern fdt device_get_fdt(device*dev);
 extern fdt device_get_fdt_locked(device*dev);
 extern device*device_find_by_node(fdt fdt,int node);
 extern device*device_find_by_node_locked(fdt fdt,int node);
+extern device*device_find_owner_by_node(fdt fdt,int node);
 #endif
 #if defined(HAVE_size_t)
 extern size_t device_probe_all(void);

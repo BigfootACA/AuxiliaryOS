@@ -956,6 +956,46 @@ static void binding_tests(void){
 	}
 }
 
+static void node_lookup_test(void){
+	static uint64_t storage[128];
+	static fdt tree;
+	static const driver drv={.id="kbus-node",.features.describe_only=true};
+	device*placeholder=NULL,*owner=NULL;
+	tree=storage;
+	if(!check(!fdt_create_empty_tree(tree,sizeof(storage)),"create node lookup tree"))return;
+	placeholder=device_create_by_driver(&drv);
+	owner=device_create_by_driver(&drv);
+	if(!check(placeholder&&owner,"allocate node lookup devices"))goto done;
+	strlcpy(placeholder->id,"kbus-node-placeholder",sizeof(placeholder->id));
+	strlcpy(owner->id,"kbus-node-owner",sizeof(owner->id));
+	placeholder->bus_unbound=placeholder->bus_unmatched=true;
+	of_node node={.fdt=&tree,.node=0};
+	if(!check(!device_fill_of_node(placeholder,&node)&&!device_fill_of_node(owner,&node)&&
+		!device_register(drv_system,placeholder),"register node lookup placeholder"))goto done;
+	check(device_find_by_node(tree,0)==placeholder,"node lookup preserves a lone placeholder");
+	check(!device_find_owner_by_node(tree,0)&&errno==ENOENT,
+		"provider lookup defers while only a descriptive placeholder exists");
+	if(!check(!device_register(drv_system,owner),"register owner after placeholder"))goto done;
+	check(device_find_by_node(tree,0)==owner,"placeholder never shadows a later owner");
+	check(device_find_owner_by_node(tree,0)==owner,"provider lookup finds a later real owner");
+	free_device(placeholder);placeholder=NULL;
+	placeholder=device_create_by_driver(&drv);
+	if(!check(placeholder!=NULL,"allocate a later placeholder"))goto done;
+	strlcpy(placeholder->id,"kbus-node-placeholder",sizeof(placeholder->id));
+	placeholder->bus_unbound=placeholder->bus_unmatched=true;
+	if(!check(!device_fill_of_node(placeholder,&node)&&!device_register(drv_system,placeholder),
+		"register placeholder after owner"))goto done;
+	check(device_find_by_node(tree,0)==owner,"node lookup keeps an earlier owner");
+	check(device_find_owner_by_node(tree,0)==owner,"provider lookup keeps an earlier real owner");
+	free_device(owner);owner=NULL;
+	check(device_find_by_node(tree,0)==placeholder,"node lookup falls back after owner removal");
+	check(!device_find_owner_by_node(tree,0),"owner removal restores consumer deferral");
+done:
+	if(owner){if(owner->parent)free_device(owner);else free(owner->data),free(owner);}
+	if(placeholder){if(placeholder->parent)free_device(placeholder);else free(placeholder->data),free(placeholder);}
+	check(!device_find_by_node(tree,0),"node lookup forgets removed devices");
+}
+
 static void unmatched_mmio_test(void){
 	static uint64_t storage[512];
 	static fdt tree;
@@ -1115,6 +1155,7 @@ static int kbus_selftest(void){
 	supplier_race_test(true);
 	diagnostic_race_test();
 	link_watch_test();
+	node_lookup_test();
 	unmatched_mmio_test();
 	listener_interest_test();
 	event_tests();

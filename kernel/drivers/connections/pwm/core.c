@@ -118,7 +118,7 @@ pwm_device*pwm_get_from_node(device*consumer,of_node*node,const char*con_id){
 			node,"pwms","#pwm-cells",0,&args
 		);
 		if(r)return PSETERR(r);
-		provider=device_find_by_node(of_node_get_fdt(&args.node),args.node.node);
+		provider=device_find_owner_by_node(of_node_get_fdt(&args.node),args.node.node);
 		if(!provider||provider->status!=DEVICE_STARTED)
 			return PSETERR(EPROBE_DEFER);
 		spinlock_lock(&pwm_lock);

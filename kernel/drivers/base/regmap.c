@@ -247,7 +247,7 @@ regmap*regmap_lookup_by_device(device*dev){
 regmap*syscon_node_to_regmap(of_node*node){
 	device*dev;
 	if(unlikely(!node||!of_node_get_fdt(node)))EPRET(EINVAL);
-	dev=device_find_by_node(of_node_get_fdt(node),node->node);
+	dev=device_find_owner_by_node(of_node_get_fdt(node),node->node);
 	if(!dev||dev->status!=DEVICE_STARTED)EPRET(EPROBE_DEFER);
 	return regmap_lookup_by_device(dev);
 }
