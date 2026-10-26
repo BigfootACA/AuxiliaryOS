@@ -12,7 +12,6 @@ static const qcom_gcc_profile*const profiles[]={
 	&sm8250_cam_profile,
 	&sm8750_cam_profile,
 	&sm8750_cambistmclk_profile,
-	&sun_gpu_profile,
 	&sdm845_disp_profile,
 	&sdm845_lpass_profile,
 };

@@ -147,3 +147,5 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/serdev-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qca-firmware-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qca-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/btusb-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gpucc-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gxclkctl-selftest.c.o

@@ -4,6 +4,7 @@ include $(TOPDIR)/kernel/drivers/connections/Makefile
 include $(TOPDIR)/kernel/drivers/crypt/Makefile
 include $(TOPDIR)/kernel/drivers/storage/Makefile
 include $(TOPDIR)/kernel/drivers/soc/Makefile
+include $(TOPDIR)/kernel/drivers/gpu/Makefile
 include $(TOPDIR)/kernel/drivers/sensors/Makefile
 include $(TOPDIR)/kernel/drivers/interaction/Makefile
 include $(TOPDIR)/kernel/drivers/radio/Makefile
