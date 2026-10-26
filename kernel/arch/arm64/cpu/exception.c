@@ -17,6 +17,7 @@
 #include<stddef.h>
 #include<string.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<stdbool.h>
 #include<list.h>
 #include<udisasm.h>
@@ -129,7 +130,7 @@ static void print_disasm(cpu_context_aarch64*cpu,int before,int after){
 	if((cpu->elr%4)!=0)log_emerg("   [Invalid opcode offset]");
 	else for(int i=0;i<before+after+1;i++,n=0,val=0){
 		memzero(buf,sizeof(buf));
-		if(valid_address(off,4,S_IROTH|S_IWOTH)){
+		if(platform_valid_address(off,4,S_IROTH)){
 			n=disasm(off,buf);
 			memcpy(&val,(void*)off,4);
 		}else strcpy(buf,"[BAD MEM PERM]");
@@ -140,16 +141,6 @@ static void print_disasm(cpu_context_aarch64*cpu,int before,int after){
 		);
 		off=n==0?off+4:n;
 	}
-}
-
-static void print_backtrace(cpu_context*ctx){
-	uintn_t*bt;
-	int cnt=0;
-	bt=stack_backtrace_context_alloc(ctx,0,&cnt);
-	if(unlikely(!bt||cnt<=0))return;
-	bt[0]=ctx->arm64.elr;
-	stack_backtrace_print_from(LOG_EMERG,bt,cnt);
-	free(bt);
 }
 
 static void print_iss(cpu_context_aarch64*cpu){
@@ -169,6 +160,7 @@ static void print_iss(cpu_context_aarch64*cpu){
 
 static void fatal_exception(exception_type type,cpu_context*ctx){
 	char buff[1024];
+	kern_symbol sym;
 	const char*str;
 	cpu_context_aarch64*cpu;
 	static int crash=0;
@@ -192,7 +184,9 @@ static void fatal_exception(exception_type type,cpu_context*ctx){
 	cpu=&ctx->arm64;
 	log_emerg("--------------------------------");
 	log_emerg("Catch unhandled exception in kernel");
-	address_stringify(cpu->elr,buff,sizeof(buff));
+	if(lookup_symbol_mem(cpu->elr,&sym))
+		snprintf(buff,sizeof(buff),"%s+0x%"FMT_H32,sym.name,sym.req_off);
+	else strcpy(buff,"unknown address");
 	log_emerg("Address: 0x%"FMT_H64" %s",cpu->elr,buff);
 	log_emerg(
 		"Type: %s, %s, %s, %s Exception",
@@ -205,7 +199,7 @@ static void fatal_exception(exception_type type,cpu_context*ctx){
 		log_emerg("Syndrome: %s",str);
 	print_iss(cpu);
 	print_reg(cpu);
-	print_backtrace(ctx);
+	arm64_exception_backtrace(LOG_EMERG,ctx);
 	print_disasm(cpu,4,4);
 	panic_advance(0,false,"Unhandled CPU Exception");
 }

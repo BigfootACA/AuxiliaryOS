@@ -1,5 +1,6 @@
 #ifndef _KERNEL_DEBUGGING_H
 #define _KERNEL_DEBUGGING_H
+#define STACK_BACKTRACE_MAX 64
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -38,6 +39,7 @@ extern bool lookup_symbol_mem(uintn_t addr,kern_symbol*sym);
 extern bool lookup_symbol_off(uintn_t addr,kern_symbol*sym);
 #if defined(HAVE_mode_t)
 extern bool valid_address(uintn_t addr,size_t len,mode_t mode);
+extern bool platform_valid_address(uintn_t addr,size_t len,mode_t mode);
 #endif
 #endif
 #if defined(HAVE_uintn_t)
@@ -60,6 +62,9 @@ extern uintn_t*stack_backtrace_context_alloc(cpu_context*ctx,int skip,int*cnt);
 #endif
 #if defined(HAVE_log_level)
 extern void stack_backtrace_context_print(log_level level,cpu_context*ctx,int skip);
+#if defined(__aarch64__)
+extern void arm64_exception_backtrace(log_level level,cpu_context*ctx);
+#endif
 #endif
 #endif
 #ifdef __cplusplus

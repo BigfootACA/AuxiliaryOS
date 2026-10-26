@@ -22,9 +22,10 @@
 # it start the ktest group, whose ktest-run unit runs the test asked for; a
 # plain test boot runs /usr/bin/ktest, which covers syscalls, memory mappings and fork.
 #
-# Usage: utils/run-tests.sh [-q] [-k] [-j JOBS]
+# Usage: utils/run-tests.sh [-q] [-k] [-b] [-j JOBS]
 #   -q  quiet, only the summary
 #   -k  keep the logs in $O/kernel-tests.* instead of deleting them
+#   -b  only test the arm64 exception backtrace
 #   -j  run this many direct QEMU boots in parallel
 #
 
@@ -40,13 +41,15 @@ esac
 
 QUIET=0
 KEEP=0
+BACKTRACE_ONLY=0
 JOBS=1
-while getopts "qkj:" opt;do
+while getopts "qkbj:" opt;do
 	case "$opt" in
 		q)QUIET=1;;
 		k)KEEP=1;;
+		b)BACKTRACE_ONLY=1;;
 		j)JOBS="$OPTARG";;
-		*)echo "usage: $0 [-q] [-k] [-j JOBS]";exit 2;;
+		*)echo "usage: $0 [-q] [-k] [-b] [-j JOBS]";exit 2;;
 	esac
 done
 case "$JOBS" in
@@ -190,6 +193,46 @@ run_case(){
 	return 0
 }
 
+run_backtrace_case(){
+	local log="$LOGDIR/backtrace.log" dtb="$LOGDIR/dtb-backtrace.dtb" reason
+	local args="loglevel=6 driver_selftest=backtrace exception_backtrace_test"
+	args="$args kernel_only_test panic=-1"
+	TESTS=$((TESTS+1))
+	if ! make_dtb 1 "$dtb"||
+	! timeout 45 "$QEMU" "${MACHINE[@]}" -smp 1 \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
+		-append "$args" \
+		-serial "file:$log" >"$LOGDIR/backtrace-qemu.log" 2>&1;then
+		echo "FAIL backtrace: qemu did not complete the deliberate abort"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	if ! awk '
+		/Catch unhandled exception in kernel/{fatal=1}
+		fatal&&/Stack backtrace:/{trace=1}
+		trace&&/#0 ELR .*backtrace_test_fault/{if(order==0)order=1;next}
+		trace&&/#1 LR .*backtrace_test_middle/{if(order==1)order=2;next}
+		trace&&/#2 .*backtrace_test_outer/{if(order==2)order=3;next}
+		trace&&/Backtrace stopped: /{stop=1}
+		/recursive exception/{bad=1}
+		END{exit !(fatal&&order==3&&stop&&!bad)}
+	' "$log"||! grep -aqE 'backtrace self test done: [1-9][0-9]* passed, 0 failed' "$log"||
+	! grep -aq 'Unhandled CPU Exception' "$log";then
+		echo "FAIL backtrace: missing ordered exception frames or self test results"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	for reason in "frame limit" "frame pointer did not increase" \
+		"unaligned frame pointer" "frame outside current stack" "unknown stack bounds";do
+		if ! grep -aq "Backtrace stopped: $reason" "$log";then
+			echo "FAIL backtrace: missing stop reason: $reason"
+			FAILURES=$((FAILURES+1))
+			return
+		fi
+	done
+	say "  ok   backtrace: data abort prints ELR, LR and callers in order"
+}
+
 # Run direct boots in bounded batches. Each case owns its serial log and DTB;
 # batching avoids multiplying the roughly three-minute userspace suite by every
 # matrix row while keeping output deterministic and resource use bounded.
@@ -325,6 +368,13 @@ if ! make -j"$BUILD_JOBS" >"$LOGDIR/build.log" 2>&1;then
 	exit 1
 fi
 say "  ok   build"
+
+run_backtrace_case
+if [ "$BACKTRACE_ONLY" = 1 ];then
+	echo "$TESTS checks, $FAILURES failures"
+	[ "$FAILURES" = 0 ]
+	exit $?
+fi
 
 # The complete userspace boot gets a partitioned ext2/ext3/ext4 disk. Create
 # it only after a successful build so compile failures stay on the fast path.

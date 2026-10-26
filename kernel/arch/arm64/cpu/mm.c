@@ -103,25 +103,26 @@ bool platform_valid_address(
 	mode_t mode cdecl_attr_unused
 ){
 	size_t kl=(size_t)&kernel_end-(size_t)&kernel_start;
+	if(len&&len-1>UINTN_MAX-addr)return false;
 	if(likely(arm_is_enabled_mmu())){
 		size_t block;
 		table_desc*desc;
-		virt_addr_desc va={.address=addr};
-		len+=va.blk_off,va.blk_off=0;
-		len=round_up(len,PAGE_SIZE);
-		while(len>=PAGE_SIZE){
+		while(len){
 			uint8_t lvl=0;
-			if(!(desc=mmu_lookup_map(va.address,&lvl))||lvl<=0||lvl>3)return false;
+			if(!(desc=mmu_lookup_map(addr,&lvl))||lvl<=0||lvl>3)return false;
 			if(has_flag(mode,R_OK)&&!desc->block.accessible)return false;
 			if(has_flag(mode,W_OK)&&desc->block.unwritable)return false;
 			if(has_flag(mode,X_OK)&&desc->block.priv_noexec)return false;
-			block=MMU_BLOCK_SIZE(lvl),len-=block,va.address+=block;
+			block=MMU_BLOCK_SIZE(lvl);
+			block=MIN(len,block-(addr&(block-1)));
+			len-=block;
+			if(len)addr+=block;
 		}
-		return len==0;
-	}
-	if(addr>=VIRT_KERNEL_START&&addr+len<VIRT_KERNEL_START+kl)
 		return true;
-	if(addr>=VIRT_MEMORY_START&&addr+len<VIRT_MEMORY_END)
+	}
+	if(addr>=VIRT_KERNEL_START&&addr<VIRT_KERNEL_START+kl&&len<=VIRT_KERNEL_START+kl-addr)
+		return true;
+	if(addr>=VIRT_MEMORY_START&&addr<VIRT_MEMORY_END&&len<=VIRT_MEMORY_END-addr)
 		return true;
 	return false;
 }

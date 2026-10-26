@@ -45,6 +45,12 @@ static void log_vprintf_int(int skip,bool flush,log_level level,const char*fmt,v
 	 * do not format it at all: every syscall logs one at verbose level.
 	 */
 	if(!log_level_enabled(level))return;
+	if(level==LOG_EMERG){
+		char emergency[1024];
+		vsnprintf(emergency,sizeof(emergency),fmt,va);
+		log_print_int(skip+1,flush,level,emergency);
+		return;
+	}
 	if(unlikely(vasprintf(&buffer,fmt,va)<0))return;
 	log_print_int(skip+1,flush,level,buffer);
 	free(buffer);
