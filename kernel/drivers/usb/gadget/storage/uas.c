@@ -39,12 +39,13 @@ static int uas_lun(const uint8_t*p,unsigned*lun){
 	return 0;
 }
 
-int storage_uas_decode(const void*data,size_t length,unsigned*lun,unsigned*tag,const uint8_t**cdb){
+int storage_uas_decode(const void*data,size_t length,unsigned streams,
+	unsigned*lun,unsigned*tag,const uint8_t**cdb){
 	const uint8_t*p=data;
 	if(!p||length!=32||p[0]!=1||p[1]||p[5]||p[6]||p[7]||
 	   (p[4]&~7U)||(p[4]&7U)>2U||uas_lun(p+8,lun))return EPROTO;
 	*tag=storage_be(p+2,2);
-	if(!*tag||*tag>STORAGE_TAGS)return EPROTO;
+	if(!*tag||*tag>MIN(streams,STORAGE_TAGS))return EPROTO;
 	*cdb=p+16;
 	return 0;
 }
@@ -213,7 +214,7 @@ static int uas_command(storage_uas*uas){
 	limit=storage_uas_streams(uas->port->function);
 	if(!tag||tag>STORAGE_TAGS||tag>limit)return EPROTO;
 	if(p[0]==5)return uas_task(uas,p,length,tag);
-	if((r=storage_uas_decode(p,length,&lun,&tag,&cdb)))return uas_response(uas,tag,2);
+	if((r=storage_uas_decode(p,length,limit,&lun,&tag,&cdb)))return uas_response(uas,tag,2);
 	storage_uas_slot*slot=&uas->slots[tag-1U];
 	if(slot->active){
 		/* The host may reuse a tag before its status callback is handled. */

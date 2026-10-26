@@ -400,6 +400,18 @@ static void make_iu(uint8_t*iu,unsigned tag,uint8_t opcode,unsigned blocks){
 	storage_put_be(iu+23,blocks,2);
 }
 
+static void test_uas_decode(void){
+	const uint8_t*cdb;
+	unsigned lun,tag;
+	uint8_t iu[32];
+	make_iu(iu,4,0,0);
+	check(!storage_uas_decode(iu,sizeof(iu),4,&lun,&tag,&cdb)&&
+		lun==0&&tag==4&&cdb==iu+16,"UAS decode accepts tags within stream capacity");
+	make_iu(iu,5,0,0);
+	check(storage_uas_decode(iu,sizeof(iu),4,&lun,&tag,&cdb)==EPROTO,
+		"UAS decode rejects tags beyond stream capacity");
+}
+
 static bool uas_submit(storage_test_port*port,const uint8_t*iu,size_t length){
 	usb_request*req=test_take(port,3);
 	if(!req)return false;
@@ -673,6 +685,7 @@ static int storage_selftest(void){
 	test_scsi();
 	test_bot_cases();
 	test_bot();
+	test_uas_decode();
 	test_uas();
 	test_block_claim();
 	test_control();

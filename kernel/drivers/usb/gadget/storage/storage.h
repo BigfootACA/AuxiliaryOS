@@ -83,7 +83,8 @@ extern void storage_scsi_error(storage_command*cmd,uint32_t sense);
 extern void storage_scsi_end(storage_command*cmd);
 extern int storage_bot_begin(storage_bot*bot,storage_command*cmd,const void*cbw,size_t length);
 extern void storage_bot_status(const storage_bot*bot,void*csw);
-extern int storage_uas_decode(const void*iu,size_t length,unsigned*lun,unsigned*tag,const uint8_t**cdb);
+extern int storage_uas_decode(const void*iu,size_t length,unsigned streams,
+	unsigned*lun,unsigned*tag,const uint8_t**cdb);
 extern size_t storage_uas_status(const storage_command*cmd,unsigned tag,void*buffer);
 extern bool storage_uas_supported(storage_port*port,usb_speed speed);
 extern unsigned storage_uas_streams(usb_function*function);
