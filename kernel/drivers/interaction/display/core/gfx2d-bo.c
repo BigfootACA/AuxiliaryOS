@@ -9,8 +9,8 @@
 
 static int gfx_bo_size(uint32_t w,uint32_t h,size_t stride,color_format fmt,size_t*size){
 	size_t bytes;
-	if(fmt<FORMAT_RGB565||fmt>FORMAT_BGRA1010102)return ENOTSUP;
-	bytes=color_format_bytes(fmt);
+	if((fmt<FORMAT_RGB565||fmt>FORMAT_BGRA1010102)&&fmt!=FORMAT_A8)return ENOTSUP;
+	bytes=fmt==FORMAT_A8?1:color_format_bytes(fmt);
 	if(!w||!h||w>GFX2D_MAX_SIZE/bytes||stride<w*bytes)return EINVAL;
 	if(stride>GFX2D_MAX_SIZE/h)return EOVERFLOW;
 	*size=stride*h;
@@ -56,7 +56,7 @@ int gfx_bo_create(uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**o
 	int r;
 	if(!out)return EINVAL;
 	*out=NULL;
-	if(!stride)stride=(size_t)w*color_format_bytes(fmt);
+	if(!stride)stride=(size_t)w*(fmt==FORMAT_A8?1:color_format_bytes(fmt));
 	CHKRET(gfx_bo_size(w,h,stride,fmt,&size));
 	shm.size=size;
 	CHKRET(shmem_file_create("gfx2d",size,FILE_READ|FILE_WRITE,&shm.file));
@@ -65,6 +65,26 @@ int gfx_bo_create(uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**o
 	if(!r)r=gfx_bo_import(&shm,w,h,stride,fmt,out);
 	file_unref(shm.file);
 	return r;
+}
+
+bool gfx_bo_rect_valid(const gfx_bo*bo,const struct gfx2d_rect*r){
+	size_t bytes,offset,span;
+	if(!bo||!r||!bo->cpu||((bo->format<FORMAT_RGB565||bo->format>FORMAT_BGRA1010102)&&
+		bo->format!=FORMAT_A8))return false;
+	bytes=bo->format==FORMAT_A8?1:color_format_bytes(bo->format);
+	if(!bo->width||!bo->height||bo->width>GFX2D_MAX_SIZE/bytes||
+		bo->stride<bo->width*bytes||bo->stride>GFX2D_MAX_SIZE/bo->height||
+		bo->size<bo->stride*bo->height)return false;
+	if(bo->memfd||bo->mapping||bo->pages||bo->npages){
+		if(!bo->memfd||!bo->mapping||!bo->pages||!bo->npages)return false;
+		offset=(size_t)(bo->offset%PAGE_SIZE);
+		if(bo->size>SIZE_MAX-offset)return false;
+		span=offset+bo->size;
+		if(span>SIZE_MAX-(PAGE_SIZE-1U)||bo->npages!=round_up(span,PAGE_SIZE)/PAGE_SIZE)return false;
+		for(size_t i=0;i<bo->npages;i++)if(!bo->pages[i])return false;
+	}
+	return r->w&&r->h&&r->x<bo->width&&r->y<bo->height&&
+		r->w<=bo->width-r->x&&r->h<=bo->height-r->y;
 }
 
 void gfx_bo_get(gfx_bo*bo){

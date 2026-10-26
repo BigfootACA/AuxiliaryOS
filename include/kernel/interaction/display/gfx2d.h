@@ -9,7 +9,7 @@
 #include<kernel/mm/shmem.h>
 
 #define GFX2D_FORMAT(fmt) (1ULL<<(fmt))
-#define GFX2D_FORMATS ((1ULL<<(FORMAT_BGRA1010102+1))-4)
+#define GFX2D_FORMATS ((1ULL<<(FORMAT_A8+1))-4)
 #define GFX2D_MAX_ENGINES 16U
 
 typedef struct gfx_bo gfx_bo;
@@ -72,8 +72,12 @@ extern int gfx_bo_create(uint32_t width,uint32_t height,size_t stride,color_form
 extern int gfx_bo_import(const ipcbus_kshm*shm,uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
 extern void gfx_bo_get(gfx_bo*bo);
 extern void gfx_bo_put(gfx_bo*bo);
+extern bool gfx_bo_rect_valid(const gfx_bo*bo,const struct gfx2d_rect*rect);
 extern bool gfx_bo_alias(const gfx_bo*a,const gfx_bo*b);
 extern int gfx2d_validate(const gfx2d_op*op);
+extern int gfx2d_paint_validate(const gfx2d_op*op);
+extern int gfx2d_paint_exec(const gfx2d_op*op);
+extern int gfx2d_execute_counted(const gfx2d_op*op,bool*hardware);
 extern int gfx2d_cpu_exec(const gfx2d_op*op);
 extern int gfx2d_cpu_exec_c(const gfx2d_op*op);
 extern int gfx2d_execute(const gfx2d_op*op);
@@ -89,5 +93,6 @@ extern int gfx2d_submit(gfx2d_queue*queue,const gfx2d_op*ops,size_t count,
 	gfx2d_queue*acquire,uint64_t point,uint64_t*release);
 /* Milliseconds: -1 forever, 0 poll. Failed queues keep their first error. */
 extern int gfx2d_wait(gfx2d_queue*queue,uint64_t seq,int timeout);
+extern void gfx2d_queue_stats(gfx2d_queue*queue,uint64_t*hardware,uint64_t*software);
 
 #endif

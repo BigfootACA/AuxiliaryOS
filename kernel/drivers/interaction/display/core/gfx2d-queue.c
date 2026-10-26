@@ -25,6 +25,7 @@ struct gfx2d_queue{
 	work_struct work;
 	gfx2d_job*head,*tail;
 	uint64_t submitted,signalled,failed;
+	uint64_t hardware,software;
 	int error;
 	unsigned pending,refs;
 	bool closing;
@@ -67,7 +68,11 @@ static void gfx2d_run(work_struct*work){
 		if(!r&&job->acquire)do{
 			r=gfx2d_wait(job->acquire,job->point,-1);
 		}while(r==EINTR);
-		for(size_t i=0;i<job->count&&!r;i++)r=gfx2d_execute(&job->ops[i]);
+		for(size_t i=0;i<job->count&&!r;i++){
+			bool hardware=false;
+			r=gfx2d_execute_counted(&job->ops[i],&hardware);
+			if(!r)__atomic_add_fetch(hardware?&q->hardware:&q->software,1,__ATOMIC_RELAXED);
+		}
 		for(size_t i=0;i<job->count;i++){
 			gfx_bo_put(job->ops[i].src);
 			gfx_bo_put(job->ops[i].dst);
@@ -92,6 +97,11 @@ gfx2d_queue*gfx2d_queue_create(void){
 	q->refs=1;
 	INIT_WORK(&q->work,gfx2d_run);
 	return q;
+}
+
+void gfx2d_queue_stats(gfx2d_queue*q,uint64_t*hardware,uint64_t*software){
+	*hardware=q?__atomic_load_n(&q->hardware,__ATOMIC_RELAXED):0;
+	*software=q?__atomic_load_n(&q->software,__ATOMIC_RELAXED):0;
 }
 
 void gfx2d_queue_destroy(gfx2d_queue*q){

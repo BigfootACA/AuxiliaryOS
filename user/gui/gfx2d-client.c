@@ -134,6 +134,7 @@ int gui_gfx2d_submit(gui_window_client*client,const gui_gfx2d_list*list,
 	if(gfx2d_begin(client,&w)<0)return -1;
 	ipcbus_write_key(&w,"ops");
 	ipcbus_write_blob(&w,list->ops,list->count*sizeof(*list->ops));
+	gfx2d_arg(&w,"version",GFX2D_ABI_VERSION);
 	if(acquire){
 		gfx2d_arg(&w,"acquire_client",acquire->id);
 		gfx2d_arg(&w,"acquire",(int64_t)point);
@@ -146,14 +147,29 @@ int gui_gfx2d_submit(gui_window_client*client,const gui_gfx2d_list*list,
 	return 0;
 }
 
-int gui_gfx2d_wait(gui_window_client*client,uint64_t seq,int timeout){
+int gui_gfx2d_wait_stats(gui_window_client*client,uint64_t seq,int timeout,
+	uint64_t*hardware,uint64_t*software){
 	ipcbus_writer w;
 	gui_window_answer answer={0};
+	int64_t hw=0,sw=0;
 	if(timeout< -1){errno=EINVAL;return -1;}
 	if(gfx2d_begin(client,&w)<0)return -1;
 	gfx2d_arg(&w,"seq",(int64_t)seq);
 	gfx2d_arg(&w,"timeout",timeout);
 	if(gfx2d_call(client,"Wait",&w,&answer)<0)return -1;
+	if(hardware||software){
+		if(!ipcbus_view_int(ipcbus_view_get(answer.value,"hardware"),&hw)||
+			!ipcbus_view_int(ipcbus_view_get(answer.value,"software"),&sw)){
+			gui_window_answer_release(client,&answer);
+			errno=EPROTO;return -1;
+		}
+		if(hardware)*hardware=(uint64_t)hw;
+		if(software)*software=(uint64_t)sw;
+	}
 	gui_window_answer_release(client,&answer);
 	return 0;
+}
+
+int gui_gfx2d_wait(gui_window_client*client,uint64_t seq,int timeout){
+	return gui_gfx2d_wait_stats(client,seq,timeout,NULL,NULL);
 }

@@ -25,6 +25,7 @@ typedef enum color_format{
 	FORMAT_ABGR2101010,
 	FORMAT_RGBA1010102,
 	FORMAT_BGRA1010102,
+	FORMAT_A8,
 }color_format;
 #define HAVE_color_format
 

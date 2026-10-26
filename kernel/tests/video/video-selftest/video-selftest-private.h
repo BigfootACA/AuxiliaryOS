@@ -75,6 +75,7 @@ extern void test_display_owned_layer(void);
 void test_blit2d_engine(void);
 extern void test_gfx2d(void);
 extern void test_gfx2d_cpu(void);
+extern void test_gfx2d_paint(void);
 extern void test_gfx2d_bus(void);
 extern void test_display_primary_scanout(void);
 extern void test_display_software_layers(void);

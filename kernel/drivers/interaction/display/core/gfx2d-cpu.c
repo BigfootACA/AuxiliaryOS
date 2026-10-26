@@ -6,31 +6,22 @@
 #include<kernel/interaction/display/gfx2d.h>
 #include<kernel/video/pixel-ops.h>
 
-static bool gfx2d_rect_valid(const gfx_bo*bo,const struct gfx2d_rect*r){
-	size_t bytes;
-	if(!bo||!bo->cpu||bo->format<FORMAT_RGB565||bo->format>FORMAT_BGRA1010102)return false;
-	bytes=color_format_bytes(bo->format);
-	if(!bo->width||!bo->height||bo->width>GFX2D_MAX_SIZE/bytes||
-		bo->stride<bo->width*bytes||bo->stride>GFX2D_MAX_SIZE/bo->height||
-		bo->size<bo->stride*bo->height)return false;
-	return r->w&&r->h&&r->x<bo->width&&r->y<bo->height&&
-		r->w<=bo->width-r->x&&r->h<=bo->height-r->y;
-}
-
 int gfx2d_validate(const gfx2d_op*op){
 	const struct gfx2d_cmd*c;
 	uint32_t flags=0;
 	if(!op)return EINVAL;
 	c=&op->cmd;
 	if(c->op>=GFX2D_OP_COUNT||c->reserved)return EINVAL;
-	if(!gfx2d_rect_valid(op->dst,&c->to))return EINVAL;
+	if(!gfx_bo_rect_valid(op->dst,&c->to))return EINVAL;
 	if(!op->dst->writable)return EACCES;
+	if(c->op>=GFX2D_ROUND_RECT)return gfx2d_paint_validate(op);
+	if(op->dst->format==FORMAT_A8||(op->src&&op->src->format==FORMAT_A8))return ENOTSUP;
 	if(c->op==GFX2D_SCALE)flags=GFX2D_BILINEAR;
 	if(c->op==GFX2D_ROTATE)flags=GFX2D_FLIP_H|GFX2D_FLIP_V;
 	if(c->flags&~flags)return EINVAL;
 	if(c->op==GFX2D_BLEND&&c->alpha>255)return EINVAL;
 	if(c->op==GFX2D_FILL)return op->src?EINVAL:0;
-	if(!gfx2d_rect_valid(op->src,&c->from))return EINVAL;
+	if(!gfx_bo_rect_valid(op->src,&c->from))return EINVAL;
 	if(c->op!=GFX2D_CONVERT&&op->src->format!=op->dst->format)return ENOTSUP;
 	if(c->op==GFX2D_SCALE)return 0;
 	if(c->op==GFX2D_ROTATE){
@@ -107,6 +98,7 @@ static int gfx2d_cpu_run(const gfx2d_op*op,bool fast){
 	size_t bytes;
 	int r=0;
 	CHKRET(gfx2d_validate(op));
+	if(op->cmd.op>=GFX2D_ROUND_RECT)return gfx2d_paint_exec(op);
 	c=op->cmd,src=op->src,dst=op->dst;
 	bytes=color_format_bytes(dst->format);
 	if(src&&gfx_bo_alias(src,dst)){

@@ -34,6 +34,8 @@ extern void gui_gfx2d_fini(gui_gfx2d_list*list);
 extern int gui_gfx2d_submit(gui_window_client*client,const gui_gfx2d_list*list,
 	gui_window_client*acquire,uint64_t point,uint64_t*release);
 extern int gui_gfx2d_wait(gui_window_client*client,uint64_t seq,int timeout);
+extern int gui_gfx2d_wait_stats(gui_window_client*client,uint64_t seq,int timeout,
+	uint64_t*hardware,uint64_t*software);
 
 #ifdef __cplusplus
 }

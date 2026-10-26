@@ -103,11 +103,23 @@ void test_gfx2d_bus(void){
 	struct gfx2d_cmd cmd={.op=GFX2D_FILL,.dst=id,.to={0,0,4,4},.argb=0xff123456};
 	gfx2d_bus_begin(t);
 	ipcbus_write_key(&t->writer,"ops");
-	ipcbus_write_blob(&t->writer,&cmd,sizeof(cmd)-1);
+	ipcbus_write_blob(&t->writer,&cmd,GFX2D_V1_SIZE-1);
 	check(gfx2d_bus_call(t,"Submit",NULL)==EINVAL,"gfx2d IPC rejects truncated command records");
 	gfx2d_bus_begin(t);
+	gfx2d_bus_int(t,"version",GFX2D_ABI_VERSION+1);
 	ipcbus_write_key(&t->writer,"ops");
 	ipcbus_write_blob(&t->writer,&cmd,sizeof(cmd));
+	check(gfx2d_bus_call(t,"Submit",NULL)==ENOTSUP,"gfx2d IPC rejects unknown ABI versions");
+	gfx2d_bus_begin(t);
+	gfx2d_bus_int(t,"version",GFX2D_ABI_VERSION);
+	ipcbus_write_key(&t->writer,"ops");
+	cmd.op=GFX2D_OP_COUNT;
+	ipcbus_write_blob(&t->writer,&cmd,sizeof(cmd));
+	check(gfx2d_bus_call(t,"Submit",NULL)==EINVAL,"gfx2d v2 rejects unknown operations without advancing the queue");
+	cmd.op=GFX2D_FILL;
+	gfx2d_bus_begin(t);
+	ipcbus_write_key(&t->writer,"ops");
+	ipcbus_write_blob(&t->writer,&cmd,GFX2D_V1_SIZE);
 	r=gfx2d_bus_call(t,"Submit",NULL);
 	seq=gfx2d_bus_number(t,"seq");
 	check(!r&&seq==1,"gfx2d Submit returns the first release sequence");
@@ -127,7 +139,7 @@ void test_gfx2d_bus(void){
 	check(same,"gfx2d Wait observes writes through the original shared mapping");
 	gfx2d_bus_begin(t);
 	ipcbus_write_key(&t->writer,"ops");
-	ipcbus_write_blob(&t->writer,&cmd,sizeof(cmd));
+	ipcbus_write_blob(&t->writer,&cmd,GFX2D_V1_SIZE);
 	check(gfx2d_bus_call(t,"Submit",NULL)==ENOENT,"gfx2d rejects a released BO handle");
 out:
 	if(t->conn)ipcbus_kconn_destroy(t->conn);

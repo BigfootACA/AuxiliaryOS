@@ -123,9 +123,15 @@ static void gfx2d_test_pixels(gfx2d_queue*q,gfx_bo*src,gfx_bo*dst){
 	ops[5]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_BLEND,.from={1,1,2,2},.to={0,0,2,2},.alpha=0}};
 	ops[6]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_BLEND,.from={1,1,2,2},.to={5,5,2,2},.alpha=255}};
 	ops[7]=(gfx2d_op){.src=src,.dst=dst,.cmd={.op=GFX2D_SCALE,.from={0,0,1,1},.to={7,0,1,8},.flags=GFX2D_BILINEAR}};
+	bool valid=true;
+	for(size_t i=0;i<ARRAY_SIZE(ops);i++)valid&=!gfx2d_validate(&ops[i]);
+	check(valid,
+		"gfx2d accepts valid imported backing extents before queue submission");
 	for(size_t i=0;i<ARRAY_SIZE(ops);i++)gfx2d_reference(&ops[i].cmd,src->cpu,expected);
-	check(!gfx2d_submit(q,ops,ARRAY_SIZE(ops),NULL,0,&seq)&&!gfx2d_wait(q,seq,2000)&&
-		gfx2d_checksum(dst->cpu,dst->size)==gfx2d_checksum(expected,sizeof(expected))&&
+	int r=gfx2d_submit(q,ops,ARRAY_SIZE(ops),NULL,0,&seq);
+	if(!r)r=gfx2d_wait(q,seq,2000);
+	check(!r,"gfx2d submits validated operations and completes their fence");
+	check(!r&&gfx2d_checksum(dst->cpu,dst->size)==gfx2d_checksum(expected,sizeof(expected))&&
 		!memcmp(dst->cpu,expected,sizeof(expected)),"gfx2d ordered fill/copy/blend/scale matches reference and padding");
 	for(unsigned angle=0;angle<360;angle+=90)for(unsigned flip=0;flip<4;flip++){
 		gfx2d_op op={.src=src,.dst=dst,.cmd={.op=GFX2D_ROTATE,.from={1,1,3,2},
@@ -210,6 +216,10 @@ static void gfx2d_test_import(gfx2d_queue*q,gfx_bo*src){
 		!memcmp(bo->cpu,(uint8_t*)src->cpu+40,200),"gfx2d imports unaligned shm offsets and shares pinned pages");
 	if(r)return;
 	gfx2d_op op={.dst=bo,.cmd={.op=GFX2D_FILL,.to={0,0,1,1}}};
+	size_t npages=bo->npages;
+	bo->npages=0;
+	check(gfx2d_validate(&op)==EINVAL,"gfx2d rejects an import with an incomplete page extent");
+	bo->npages=npages;
 	check(gfx2d_submit(q,&op,1,NULL,0,&seq)==EACCES,"gfx2d cannot write a readonly import");
 	shm.writable=true;
 	r=gfx_bo_import(&shm,8,5,40,src->format,&alias);

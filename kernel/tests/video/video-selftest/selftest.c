@@ -16,6 +16,7 @@ static int video_selftest(void){
 	test_blit2d_engine();
 	test_gfx2d();
 	test_gfx2d_cpu();
+	test_gfx2d_paint();
 	test_gfx2d_bus();
 	test_window_snapshot();
 	test_window_compositor();

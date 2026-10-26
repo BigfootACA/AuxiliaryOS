@@ -6,7 +6,8 @@
 #include<kernel/interaction/display/gfx2d.h>
 #include"device-private.h"
 
-_Static_assert(sizeof(struct gfx2d_cmd)==64,"gfx2d command layout");
+_Static_assert(offsetof(struct gfx2d_cmd,paint)==GFX2D_V1_SIZE,"gfx2d v1 layout");
+_Static_assert(sizeof(struct gfx2d_cmd)==GFX2D_V2_SIZE,"gfx2d v2 layout");
 
 typedef struct window_gfx_bo window_gfx_bo;
 struct window_gfx_bo{
@@ -42,9 +43,10 @@ static int window_gfx_bo_add(window_request*request,bool import){
 	g=client->gfx;
 	if(g->count==GFX2D_MAX_BOS)return ENOSPC;
 	if(g->next_id==UINT32_MAX)return EOVERFLOW;
-	if(!stride&&fmt>=FORMAT_RGB565&&fmt<=FORMAT_BGRA1010102){
-		if(w>GFX2D_MAX_SIZE/color_format_bytes(fmt))return EOVERFLOW;
-		stride=w*color_format_bytes(fmt);
+	if(!stride&&fmt>=FORMAT_RGB565&&fmt<=FORMAT_A8){
+		unsigned bytes=fmt==FORMAT_A8?1:color_format_bytes(fmt);
+		if(w>GFX2D_MAX_SIZE/bytes)return EOVERFLOW;
+		stride=w*bytes;
 	}
 	if(!h||stride>(GFX2D_MAX_SIZE-g->bytes)/h)return EOVERFLOW;
 	if(!(b=zalloc(sizeof(*b))))return ENOMEM;
@@ -92,14 +94,18 @@ int window_method_gfx2d_submit(window_request*request){
 	gfx2d_queue*acquire=NULL,*queue;
 	gfx2d_op*ops;
 	const void*blob;
-	size_t length,count;
-	uint32_t id=0;
+	size_t length,count,packet;
+	uint32_t id=0,version=1;
 	uint64_t release;
 	int64_t seq=0;
 	int r;
 	CHKRET(window_arg_require(window_arg_blob(request,"ops",&blob,&length)));
-	if(!length||length%sizeof(struct gfx2d_cmd)||length/sizeof(struct gfx2d_cmd)>GFX2D_MAX_OPS)return EINVAL;
-	count=length/sizeof(struct gfx2d_cmd);
+	r=window_arg_u32(request,"version",&version);
+	if(r&&r!=ENOENT)return r;
+	if(version!=1&&version!=GFX2D_ABI_VERSION)return ENOTSUP;
+	packet=version==1?GFX2D_V1_SIZE:sizeof(struct gfx2d_cmd);
+	if(!length||length%packet||length/packet>GFX2D_MAX_OPS)return EINVAL;
+	count=length/packet;
 	r=window_arg_u32(request,"acquire_client",&id);
 	if(r&&r!=ENOENT)return r;
 	r=window_arg_int(request,"acquire",&seq);
@@ -113,11 +119,13 @@ int window_method_gfx2d_submit(window_request*request){
 	}
 	if(!(ops=calloc(count,sizeof(*ops)))){r=ENOMEM;goto out;}
 	for(size_t i=0;i<count;i++){
-		memcpy(&ops[i].cmd,(const uint8_t*)blob+i*sizeof(struct gfx2d_cmd),sizeof(ops[i].cmd));
+		memcpy(&ops[i].cmd,(const uint8_t*)blob+i*packet,packet);
+		if(version==1&&ops[i].cmd.op>GFX2D_CONVERT){r=ENOTSUP;goto free_ops;}
 		ops[i].dst=window_gfx_bo_find(client,ops[i].cmd.dst);
 		ops[i].src=window_gfx_bo_find(client,ops[i].cmd.src);
-		if(!ops[i].dst||(ops[i].cmd.op!=GFX2D_FILL&&!ops[i].src)||
-			(ops[i].cmd.op==GFX2D_FILL&&ops[i].cmd.src)){r=ENOENT;goto free_ops;}
+		if(!ops[i].dst||(gfx2d_uses_source(ops[i].cmd.op)?!ops[i].src:ops[i].cmd.src)){
+			r=ENOENT;goto free_ops;
+		}
 	}
 	queue=__atomic_load_n(&client->gfx_queue,__ATOMIC_ACQUIRE);
 	if(!queue){
@@ -136,12 +144,20 @@ out:
 
 int window_method_gfx2d_wait(window_request*request){
 	int64_t seq,timeout;
+	uint64_t hardware,software;
+	int r;
 	gfx2d_queue*q=__atomic_load_n(&request->client->gfx_queue,__ATOMIC_ACQUIRE);
 	CHKRET(window_arg_require(window_arg_int(request,"seq",&seq)));
 	CHKRET(window_arg_require(window_arg_int(request,"timeout",&timeout)));
 	if(timeout< -1||timeout>INT32_MAX)return EINVAL;
 	if(!q)return EINVAL;
-	return gfx2d_wait(q,(uint64_t)seq,(int)timeout);
+	r=gfx2d_wait(q,(uint64_t)seq,(int)timeout);
+	if(!r){
+		gfx2d_queue_stats(q,&hardware,&software);
+		window_reply_uint(request,"hardware",hardware);
+		window_reply_uint(request,"software",software);
+	}
+	return r;
 }
 
 void window_gfx2d_close(window_client*client){
