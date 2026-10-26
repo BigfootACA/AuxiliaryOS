@@ -20,12 +20,15 @@ struct opp_fixture {
 	fdt tree;
 	device suppliers[3];
 	device consumers[2];
+	device boot_consumers[4];
 	clk_hw clocks[2];
 	struct clk_hw *clock_slots[2];
 	clk_provider clock_provider;
 	power_domain domains[2];
 	struct power_domain *domain_slots[2];
 	power_domain_provider providers[2];
+	power_domain_handle *peer;
+	uint32_t boot_minimum[2];
 	device_opp *opps[2];
 	clk *gate;
 	uint64_t rates[2];
@@ -69,7 +72,16 @@ static int opp_test_validate(power_domain *domain, uint32_t state)
 	return state == 0 || state == 64 || state == 128 ? 0 : ERANGE;
 }
 
+static int opp_test_power_on(power_domain *domain)
+{
+	struct opp_fixture *test = domain->private;
+	unsigned int i = (unsigned int)(domain - test->domains);
+
+	return domain->performance_state >= test->boot_minimum[i] ? 0 : EIO;
+}
+
 static const power_domain_ops opp_test_domain_ops = {
+	.power_on = opp_test_power_on,
 	.set_performance_state = opp_test_level,
 	.validate_performance_state = opp_test_validate,
 };
@@ -165,6 +177,10 @@ static int property_u32(fdt tree, const char *path, const char *name,
 	return property(tree, path, name, &encoded, sizeof(encoded));
 }
 
+static const char *const boot_paths[] = {
+	"/boot-default", "/boot-sparse", "/boot-malformed", "/boot-disabled",
+};
+
 static int fixture_tree(struct opp_fixture *test)
 {
 	static const char *const roots[] = {
@@ -196,6 +212,9 @@ static int fixture_tree(struct opp_fixture *test)
 		if (r)
 			return EINVAL;
 	}
+	for (size_t i = 0; i < ARRAY_SIZE(boot_paths); i++)
+		if (fdt_add_subnode(test->tree, 0, boot_paths[i] + 1) < 0)
+			return EINVAL;
 	for (size_t i = 0; i < ARRAY_SIZE(tables); i++) {
 		r = property(test->tree, tables[i], "compatible",
 			     "operating-points-v2", sizeof("operating-points-v2"));
@@ -252,7 +271,28 @@ static int fixture_tree(struct opp_fixture *test)
 		if (r)
 			return EINVAL;
 	}
-	return 0;
+	node = fdt_path_offset(test->tree, "/required-a");
+	if (node < 0 || fdt_add_subnode(test->tree, node, "opp-disabled") < 0)
+		return EINVAL;
+	r = property_u32(test->tree, "/required-a/opp-disabled", "phandle", 30);
+	r |= property_u32(test->tree, "/required-a/opp-disabled", "opp-level", 64);
+	r |= property(test->tree, "/required-a/opp-disabled", "status",
+		      "disabled", sizeof("disabled"));
+	refs[0] = cpu_to_fdt32(2);
+	refs[1] = 0;
+	refs[2] = cpu_to_fdt32(3);
+	refs[3] = 0;
+	for (size_t i = 0; i < ARRAY_SIZE(boot_paths); i++)
+		r |= property(test->tree, boot_paths[i], "power-domains", refs, sizeof(refs));
+	refs[0] = cpu_to_fdt32(10);
+	refs[1] = cpu_to_fdt32(21);
+	r |= property(test->tree, boot_paths[0], "required-opps", refs, 2 * sizeof(*refs));
+	r |= property(test->tree, boot_paths[2], "required-opps", refs, 3);
+	refs[0] = 0;
+	r |= property(test->tree, boot_paths[1], "required-opps", refs, 2 * sizeof(*refs));
+	refs[0] = cpu_to_fdt32(30);
+	r |= property(test->tree, boot_paths[3], "required-opps", refs, 2 * sizeof(*refs));
+	return r ? EINVAL : 0;
 }
 
 static int fixture_register(struct opp_fixture *test)
@@ -266,6 +306,12 @@ static int fixture_register(struct opp_fixture *test)
 		test->suppliers[i].status = DEVICE_STARTED;
 		test->suppliers[i].of = (of_node) {
 			.fdt = &test->tree, .node = fdt_path_offset(test->tree, suppliers[i]),
+		};
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(boot_paths); i++) {
+		test->boot_consumers[i].status = DEVICE_STARTED;
+		test->boot_consumers[i].of = (of_node) {
+			.fdt = &test->tree, .node = fdt_path_offset(test->tree, boot_paths[i]),
 		};
 	}
 	for (unsigned int i = 0; i < 2; i++) {
@@ -341,6 +387,20 @@ static int fixture_release(struct opp_fixture *test)
 		r = device_opp_put(&test->opps[i]);
 		if (r)
 			return r;
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(boot_paths); i++) {
+		r = power_domain_detach_all(&test->boot_consumers[i]);
+		if (r)
+			return r;
+	}
+	r = power_domain_detach_all(&test->consumers[1]);
+	if (r)
+		return r;
+	if (test->peer) {
+		if (test->peer->enable_count && (r = power_domain_power_off(test->peer)))
+			return r;
+		power_domain_put(test->peer);
+		test->peer = NULL;
 	}
 	if (test->clock_provider.registered) {
 		r = clk_provider_unregister(&test->clock_provider);
@@ -546,6 +606,52 @@ static int device_opp_selftest(void)
 	check(!device_opp_put(&test->opps[0]) && !test->opps[0] && test->gate_on[0] &&
 	      test->safe_parent && !test->domains[0].performance_state,
 	      "withdraw performance only after the always-on parent remains safely parked");
+	check(!power_domain_attach_all(&test->consumers[1]) &&
+	      !test->domains[0].performance_state && !test->domains[1].performance_state &&
+	      !power_domain_detach_all(&test->consumers[1]),
+	      "power consumers without required OPPs without adding performance votes");
+	test->boot_minimum[0] = 64;
+	test->boot_minimum[1] = 128;
+	check(!power_domain_attach_all(&test->boot_consumers[0]) &&
+	      test->domains[0].performance_state == 64 &&
+	      test->domains[1].performance_state == 128,
+	      "apply each indexed minimum before its domain can power on");
+	check(!power_domain_attach_all(&test->boot_consumers[0]) &&
+	      test->domains[0].use_count == 1 && test->domains[1].use_count == 1,
+	      "repeat automatic attachment without duplicating votes or power references");
+	test->peer = power_domain_get_index(&test->consumers[1], 0);
+	check(test->peer && !power_domain_set_performance_state(test->peer, 128) &&
+	      !power_domain_power_on(test->peer), "hold an independent higher peer vote");
+	check(!power_domain_detach_all(&test->boot_consumers[0]) &&
+	      test->domains[0].performance_state == 128 &&
+	      !test->domains[1].performance_state && !test->domains[1].use_count,
+	      "withdraw automatic minimums while preserving the independent peer");
+	check(!power_domain_power_off(test->peer) &&
+	      !power_domain_set_performance_state(test->peer, 0), "retire the peer vote");
+	power_domain_put(test->peer);
+	test->peer = NULL;
+	check(power_domain_attach_all(&test->boot_consumers[2]) == EINVAL &&
+	      !test->domains[0].use_count && !test->domains[1].use_count,
+	      "reject truncated boot requirements without retaining supplier handles");
+	check(power_domain_attach_all(&test->boot_consumers[3]) == ENODEV &&
+	      !test->domains[0].performance_state && !test->domains[1].performance_state,
+	      "reject a disabled required state before powering its consumer");
+	test->boot_minimum[0] = 0;
+	check(!power_domain_attach_all(&test->boot_consumers[1]) &&
+	      !test->domains[0].performance_state && test->domains[1].performance_state == 128 &&
+	      !power_domain_detach_all(&test->boot_consumers[1]),
+	      "preserve a null requirement for one domain while applying the next");
+	test->boot_minimum[0] = 64;
+	test->domain_fail_level[1] = 128;
+	test->domain_failures[1] = 1;
+	check(power_domain_attach_all(&test->boot_consumers[0]) == EREMOTEIO &&
+	      !test->domains[0].performance_state && !test->domains[1].performance_state &&
+	      !test->domains[0].use_count && !test->domains[1].use_count,
+	      "unwind earlier domain minimums when a later provider rejects its vote");
+	check(!power_domain_attach_all(&test->boot_consumers[0]) &&
+	      !power_domain_detach_all(&test->boot_consumers[0]) &&
+	      !test->domains[0].performance_state && !test->domains[1].performance_state,
+	      "retry a failed attachment and release all automatic minimums");
 	r = 0;
 out:
 	(void)device_opp_put(&duplicate);

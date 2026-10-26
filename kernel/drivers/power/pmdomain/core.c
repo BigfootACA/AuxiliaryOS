@@ -566,8 +566,27 @@ void power_domain_put(power_domain_handle *handle)
 	(void)power_domain_put_checked(handle);
 }
 
+static int required_state(device*consumer,unsigned index,uint32_t*state){
+	of_phandle_args opp;
+	fdt tree=of_node_get_fdt(&consumer->of);
+	const fdt32_t*values;
+	int length,parent,r;
+	*state=0;
+	if(!tree)return 0;
+	values=fdt_getprop(tree,consumer->of.node,"required-opps",&length);
+	if(!values)return length==-FDT_ERR_NOTFOUND?0:EINVAL;
+	if(length<0||length%(int)sizeof(*values))return EINVAL;
+	if(index>=(unsigned)length/sizeof(*values)||!fdt32_to_cpu(values[index]))return 0;
+	if((r=of_parse_phandle_with_fixed_args(&consumer->of,"required-opps",0,(int)index,&opp)))return r;
+	parent=fdt_parent_offset(tree,opp.node.node);
+	if(parent<0||!fdt_is_enabled(tree,parent)||!of_is_enabled(&opp.node))return ENODEV;
+	if(of_count_u32(&opp.node,"opp-level")!=1)return EINVAL;
+	return of_read_u32(&opp.node,"opp-level",state);
+}
+
 int power_domain_attach_all(device*consumer){
 	power_domain_handle*handle;
+	uint32_t state;
 	int count,i,r;
 	if(unlikely(!consumer))return EINVAL;
 	(void)mutex_lock_uninterruptible(&power_domain_lock);
@@ -587,7 +606,11 @@ int power_domain_attach_all(device*consumer){
 			goto fail;
 		}
 		handle->automatic=true;
-		if((r=power_domain_power_on(handle))!=0){
+		r=required_state(consumer,(unsigned)i,&state);
+		if(!r&&state)r=power_domain_set_performance_state(handle,state);
+		if(!r&&state)dev_debug(consumer,"required state %u for power domain %s",state,handle->domain->name?:"unnamed");
+		if(!r)r=power_domain_power_on(handle);
+		if(r){
 			power_domain_put(handle);
 			goto fail;
 		}
