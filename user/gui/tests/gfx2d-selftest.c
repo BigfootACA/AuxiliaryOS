@@ -15,13 +15,20 @@
 typedef struct gfx_fake{
 	uint32_t bo;
 	uint64_t sequence;
-	unsigned imports,submits,waits,creates;
-	int fd;
-	uint8_t*source;
-	size_t size,stride;
+	unsigned imports,submits,waits,creates,masks,borders;
+	struct{
+		int fd;
+		uint8_t*data;
+		size_t size,stride;
+	}buffers[32];
 }gfx_fake;
 
 static unsigned passed,failed;
+
+static bool missing_glyph(const lv_font_t*font,lv_font_glyph_dsc_t*dsc,uint32_t letter,uint32_t next){
+	(void)font;(void)dsc;(void)letter;(void)next;
+	return false;
+}
 
 static void check(bool ok,const char*name){
 	if(ok)passed++;
@@ -61,19 +68,22 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"BoCreate")){
-		int64_t width,height;
-		if(!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"height",&height))return -1;
-		state->stride=width*4,state->size=state->stride*height;
+		int64_t width,height,format;
+		if(!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"height",&height)||
+			!window_fake_arg_int(args,"format",&format)||state->creates>=30)return -1;
 		state->creates++;
-		state->fd=ipcbus_shm_create("gfx-fake",state->size,(void**)&state->source);
-		if(state->fd<0)return -1;
+		unsigned id=state->creates+1;
+		state->buffers[id].stride=width*(format==FORMAT_A8?1:4);
+		state->buffers[id].size=state->buffers[id].stride*height;
+		state->buffers[id].fd=ipcbus_shm_create("gfx-fake",state->buffers[id].size,(void**)&state->buffers[id].data);
+		if(state->buffers[id].fd<0)return -1;
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"bo");
-		ipcbus_write_int(writer,2);
+		ipcbus_write_int(writer,id);
 		ipcbus_write_key(writer,"stride");
-		ipcbus_write_int(writer,state->stride);
+		ipcbus_write_int(writer,state->buffers[id].stride);
 		ipcbus_write_key(writer,"shm");
-		ipcbus_write_shm(writer,dup(state->fd),0,state->size,true);
+		ipcbus_write_shm(writer,dup(state->buffers[id].fd),0,state->buffers[id].size,true);
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"BoRelease"))return 0;
@@ -81,22 +91,36 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 		const void*data;
 		size_t length;
 		const struct gfx2d_cmd*ops;
+		int64_t version;
+		if(!window_fake_arg_int(args,"version",&version)||version!=GFX2D_ABI_VERSION){errno=EINVAL;return -1;}
 		if(!(data=ipcbus_view_blob(ipcbus_view_get(args,"ops"),&length))||length%sizeof(*ops)){errno=EINVAL;return -1;}
 		ops=data;
 		for(size_t i=0;i<length/sizeof(*ops);i++){
 			const struct gfx2d_cmd*op=&ops[i];
 			if(op->dst!=state->bo||op->to.x+op->to.w>fake->info.width||op->to.y+op->to.h>fake->info.height){errno=EINVAL;return -1;}
-			if(op->op==GFX2D_FILL)for(uint32_t y=0;y<op->to.h;y++)for(uint32_t x=0;x<op->to.w;x++)
+			if(op->op==GFX2D_ROUND_RECT)for(uint32_t y=0;y<op->to.h;y++)for(uint32_t x=0;x<op->to.w;x++)
 				memcpy(fake->pixels+(op->to.y+y)*fake->info.stride+(op->to.x+x)*4,&op->argb,4);
-			if(op->op==GFX2D_COPY)for(uint32_t y=0;y<op->to.h;y++)
-				memcpy(fake->pixels+(op->to.y+y)*fake->info.stride+op->to.x*4,
-					state->source+(op->from.y+y)*state->stride+op->from.x*4,op->to.w*4);
+			if(op->op==GFX2D_AFFINE){
+				if(op->paint.matrix[0]!=65536||op->paint.matrix[4]!=65536||op->paint.matrix[1]||
+					op->paint.matrix[3]||op->paint.matrix[2]||op->paint.matrix[5]){errno=EINVAL;return -1;}
+				for(uint32_t y=0;y<op->to.h;y++)
+					memcpy(fake->pixels+(op->to.y+y)*fake->info.stride+op->to.x*4,
+						state->buffers[op->src].data+(op->from.y+y)*state->buffers[op->src].stride+op->from.x*4,op->to.w*4);
+			}
+			if(op->op==GFX2D_MASK)state->masks++;
+			if(op->op==GFX2D_BORDER)state->borders++;
 		}
 		state->sequence++,state->submits++;
 		reply_int(answer,"seq",(int64_t)state->sequence);
 		return 0;
 	}
-	if(!strcmp(method,"Wait")){state->waits++;return 0;}
+	if(!strcmp(method,"Wait")){
+		state->waits++;
+		ipcbus_writer*writer=gui_window_answer_begin(answer);
+		ipcbus_write_key(writer,"hardware");ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"software");ipcbus_write_int(writer,state->submits);
+		return gui_window_answer_finish(answer);
+	}
 	return WINDOW_FAKE_UNHANDLED;
 }
 
@@ -135,7 +159,7 @@ static void test_default_fill(void){
 	lv_draw_finalize_task_creation(layer,task);
 	finish(layer);
 	expected=0xff000000U|lv_color_to_u32(lv_color_hex(0x638ac4));
-	check(!gfx.imports&&!gfx.submits&&!gfx.waits,"local NEON fill avoids the measured slower IPC path");
+	check(gfx.imports==1&&gfx.submits==1,"fill tasks use the versioned gfx2d path without a size threshold");
 	uint32_t first_pixel=0;
 	memcpy(&first_pixel,fake->pixels,4);
 	if(first_pixel!=expected)printf("gfx2d fill: first=%#x expected=%#x cf=%u stride=%u\n",
@@ -143,7 +167,7 @@ static void test_default_fill(void){
 	check(
 		!memcmp(fake->pixels,&expected,sizeof(expected))&&
 		!memcmp(fake->pixels+(fake->info.height-1)*fake->info.stride+(fake->info.width-1)*4,&expected,sizeof(expected)),
-		"software fallback fills the direct LVGL window buffer");
+		"gfx2d fill writes the direct LVGL window buffer");
 	lv_draw_dispatch();
 	lv_draw_image_dsc_t*draw=lv_malloc(sizeof(*draw));
 	uint32_t*data=lv_malloc(256U*256U*4U);
@@ -157,7 +181,7 @@ static void test_default_fill(void){
 	task->draw_dsc=draw,task->type=LV_DRAW_TASK_TYPE_IMAGE;
 	lv_draw_finalize_task_creation(layer,task);
 	finish(layer);
-	check(gfx.imports==1&&gfx.submits==1&&gfx.waits==1,
+	check(gfx.imports==1&&gfx.submits==2,
 		"default image task imports its window and submits through the client transport");
 	check(!memcmp(fake->pixels,data,4)&&!memcmp(fake->pixels+fake->info.stride*255+255*4,data,4),
 		"default gfx2d image writes the shared root buffer");
@@ -169,8 +193,23 @@ static void test_default_fill(void){
 	task->draw_dsc=draw,task->type=LV_DRAW_TASK_TYPE_IMAGE;
 	lv_draw_finalize_task_creation(layer,task);
 	finish(layer);
-	check(gfx.creates==1&&gfx.imports==1&&gfx.submits==2&&gfx.waits==2&&
+	check(gfx.creates==1&&gfx.imports==1&&gfx.submits==3&&
 		!memcmp(fake->pixels,data,4),"retained source BO detects mutable image bytes and reuses both imports");
+	aux_lv_gfx2d_stats stats={0};
+	check(!aux_lv_gfx2d_get_stats(display,&stats)&&stats.cpu_tasks==3&&!stats.gpu_tasks&&!stats.software_tasks,
+		"CPU queue execution is counted separately from GPU and LVGL software tasks");
+	lv_draw_label_dsc_t label;
+	lv_draw_label_dsc_init(&label);
+	label.text="GPU glyphs",label.font=LV_FONT_DEFAULT;
+	lv_draw_label(layer,&label,&area);
+	finish(layer);
+	check(gfx.masks>0,"label glyphs are batched as A8 atlas coverage commands");
+	lv_font_t missing={.get_glyph_dsc=missing_glyph,.line_height=12,.base_line=2};
+	label.font=&missing,label.text="X";
+	lv_draw_label(layer,&label,&area);
+	finish(layer);
+	check(gfx.borders>0,"missing glyphs retain their placeholder border through gfx2d");
+	unsigned submitted=gfx.submits;
 	fake->fail_method="Submit",fake->fail_errno=EPIPE;
 	data[0]=0xff6a21b4;
 	draw=lv_malloc(sizeof(*draw));
@@ -180,8 +219,10 @@ static void test_default_fill(void){
 	task->draw_dsc=draw,task->type=LV_DRAW_TASK_TYPE_IMAGE;
 	lv_draw_finalize_task_creation(layer,task);
 	finish(layer);
-	check(gfx.submits==2&&!memcmp(fake->pixels,data,4),
+	check(gfx.submits==submitted&&!memcmp(fake->pixels,data,4),
 		"transport loss falls back to software while preserving the image task");
+	check(!aux_lv_gfx2d_get_stats(display,&stats)&&stats.software_tasks>0&&!stats.gpu_tasks,
+		"transport fallback increments the actual software task counter");
 	lv_free(data);
 destroy:
 	lv_refr_set_disp_refreshing(NULL);
@@ -189,7 +230,9 @@ destroy:
 out:
 	window_fake_fini(fake);
 	free(fake);
-	if(gfx.source){munmap(gfx.source,gfx.size);close(gfx.fd);}
+	for(unsigned i=0;i<sizeof(gfx.buffers)/sizeof(gfx.buffers[0]);i++)if(gfx.buffers[i].data){
+		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
+	}
 }
 
 int main(void){

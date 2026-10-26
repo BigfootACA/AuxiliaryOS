@@ -720,6 +720,11 @@ expect_in "gui-lvgl" "$LOGDIR/gui-lvgl.log" \
 	'gui-lvgl-selftest passed' \
 	'LVGL window input and accessibility checks pass'
 
+run_case "gui-gfx2d" 2 yes "loglevel=6 rdinit=/bin/gui-gfx2d-selftest poweroff_after_test"
+expect_in "gui-gfx2d" "$LOGDIR/gui-gfx2d.log" \
+	'gui-gfx2d-selftest: [1-9][0-9]* passed, 0 failed' \
+	'LVGL gfx2d ABI, atlas and execution counters pass'
+
 run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_after_test" gpu
 expect_in "settings" "$LOGDIR/settings.log" \
 	'settings selftest: all checks passed' \

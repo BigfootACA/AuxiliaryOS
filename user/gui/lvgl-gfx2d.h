@@ -3,7 +3,12 @@
 #define _GUI_LVGL_GFX2D_H
 #include<lvgl.h>
 
+typedef struct aux_lv_gfx2d_stats{
+	uint64_t gpu_tasks,cpu_tasks,software_tasks,unknown_tasks,gpu_ops,cpu_ops;
+}aux_lv_gfx2d_stats;
+
 extern lv_draw_unit_t*aux_lv_gfx2d_init(void);
 extern void aux_lv_gfx2d_display_attach(void*display,void*client);
 extern void aux_lv_gfx2d_display_destroy(void*display);
+extern int aux_lv_gfx2d_get_stats(void*display,aux_lv_gfx2d_stats*out);
 #endif

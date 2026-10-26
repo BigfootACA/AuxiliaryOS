@@ -1,33 +1,60 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"lvgl-gfx2d.h"
 #include<draw/lv_draw_private.h>
+#include<draw/lv_draw_label_private.h>
+#include<draw/lv_draw_mask_private.h>
 #include<display/lv_display_private.h>
 #include<misc/lv_area_private.h>
 #include<core/lv_refr_private.h>
 #include<gui/gfx2d-client.h>
 #include<errno.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 
 #define AUX_GFX_UNIT 2
-#define AUX_GFX_FILL_PIXELS SIZE_MAX
-#define AUX_GFX_IMAGE_PIXELS 65536U
-#define AUX_GFX_LAYER_PIXELS SIZE_MAX
+#define FP 65536
+#define ATLAS_SIZE 512U
+#define CACHE_SIZE 16U
+
+typedef struct aux_gfx_image{
+	const void*key;
+	gui_gfx_bo bo;
+}aux_gfx_image;
+
+typedef struct aux_gfx_glyph{
+	struct aux_gfx_glyph*next;
+	const lv_font_t*font;
+	uint32_t index,x,y,w,h;
+}aux_gfx_glyph;
 
 typedef struct aux_gfx_target{
 	struct aux_gfx_target*next;
 	lv_display_t*display;
 	gui_window_client*client;
-	gui_gfx_bo dest;
-	gui_gfx_bo source;
+	gui_gfx_bo dest,scratch,atlas;
+	aux_gfx_image images[CACHE_SIZE];
+	aux_gfx_glyph*glyphs;
+	unsigned image_next,atlas_x,atlas_y,atlas_row;
 	void*pixels;
-	uint64_t generation;
+	uint64_t generation,hardware,software;
+	aux_lv_gfx2d_stats stats;
 	bool failed;
 }aux_gfx_target;
 
 typedef struct aux_gfx_unit{
 	lv_draw_unit_t base;
-	aux_gfx_target*targets;
+	aux_gfx_target*targets,*active;
+	lv_layer_t*layer;
+	lv_draw_task_t*task;
+	gui_gfx2d_list list;
+	gui_gfx_bo*dest;
+	int error;
+	struct{
+		lv_draw_unit_t*base;
+		int32_t(*dispatch)(lv_draw_unit_t*,lv_layer_t*);
+	}software[LV_DRAW_SW_DRAW_UNIT_CNT];
+	unsigned software_count;
 }aux_gfx_unit;
 
 static aux_gfx_unit*unit;
@@ -36,167 +63,328 @@ static bool format_ok(lv_color_format_t format){
 	return format==LV_COLOR_FORMAT_ARGB8888||format==LV_COLOR_FORMAT_XRGB8888;
 }
 
-static size_t task_pixels(const lv_draw_task_t*task){
-	int32_t width=lv_area_get_width(&task->_real_area);
-	int32_t height=lv_area_get_height(&task->_real_area);
-	return width>0&&height>0&&(size_t)width<=SIZE_MAX/(size_t)height?(size_t)width*height:0;
-}
-
-static size_t task_minimum(const lv_draw_task_t*task){
-	if(task->type==LV_DRAW_TASK_TYPE_FILL)return AUX_GFX_FILL_PIXELS;
-	if(task->type==LV_DRAW_TASK_TYPE_LAYER)return AUX_GFX_LAYER_PIXELS;
-	return AUX_GFX_IMAGE_PIXELS;
-}
-
-static const lv_image_dsc_t*image_source(lv_draw_task_t*task){
-	lv_draw_image_dsc_t*d=task->draw_dsc;
-	if(task->type==LV_DRAW_TASK_TYPE_LAYER){
-		lv_layer_t*layer=(lv_layer_t*)d->src;
-		return layer?(const lv_image_dsc_t*)layer->draw_buf:NULL;
-	}
-	return lv_image_src_get_type(d->src)==LV_IMAGE_SRC_VARIABLE?d->src:NULL;
-}
-
 static aux_gfx_target*target_find(aux_gfx_unit*u,lv_layer_t*layer){
-	for(aux_gfx_target*target=u->targets;target;target=target->next)
-		if(target->display->layer_head==layer)return target;
+	while(layer&&layer->parent)layer=layer->parent;
+	for(aux_gfx_target*t=u->targets;t;t=t->next)if(t->display->layer_head==layer)return t;
 	return NULL;
 }
 
+static uint32_t argb(lv_color_t c){return 0xff000000U|lv_color_to_u32(c);}
+
+static uint32_t premul(lv_color_t c,unsigned a){
+	return (a<<24)|(((unsigned)c.red*a+127)/255<<16)|
+		(((unsigned)c.green*a+127)/255<<8)|((unsigned)c.blue*a+127)/255;
+}
+
+static bool grad_ok(const lv_grad_dsc_t*g){
+	return g->dir==LV_GRAD_DIR_NONE||((g->dir==LV_GRAD_DIR_HOR||g->dir==LV_GRAD_DIR_VER)&&
+		g->stops_count&&g->stops_count<=GFX2D_MAX_STOPS);
+}
+
 static bool supported(aux_gfx_unit*u,lv_layer_t*layer,lv_draw_task_t*task){
-	lv_draw_dsc_base_t*base=task->draw_dsc;
-	aux_gfx_target*target=target_find(u,layer);
-	if(!base||!base->layer||!format_ok(base->layer->color_format)||
-		!target||target->failed||!layer->draw_buf||
-		task_pixels(task)<task_minimum(task))return false;
-	if(target->client->info.format!=WINDOW_FORMAT_BGRA8888||
-		layer->draw_buf->data!=gui_window_client_pixels(target->client))return false;
-	if(task->type==LV_DRAW_TASK_TYPE_FILL){
-		lv_draw_fill_dsc_t*d=task->draw_dsc;
-		return !d->radius&&d->opa==255&&d->grad.dir==LV_GRAD_DIR_NONE;
+	aux_gfx_target*t=target_find(u,layer);
+	if(!task->draw_dsc||!t||t->failed||!format_ok(layer->color_format))return false;
+	switch(task->type){
+		case LV_DRAW_TASK_TYPE_FILL:return grad_ok(&((lv_draw_fill_dsc_t*)task->draw_dsc)->grad);
+		case LV_DRAW_TASK_TYPE_BORDER:return true;
+		case LV_DRAW_TASK_TYPE_BOX_SHADOW:return ((lv_draw_box_shadow_dsc_t*)task->draw_dsc)->width<=64;
+		case LV_DRAW_TASK_TYPE_TRIANGLE:return grad_ok(&((lv_draw_triangle_dsc_t*)task->draw_dsc)->bg_grad);
+		case LV_DRAW_TASK_TYPE_MASK_RECTANGLE:return true;
+		case LV_DRAW_TASK_TYPE_ARC:return !((lv_draw_arc_dsc_t*)task->draw_dsc)->img_src;
+		case LV_DRAW_TASK_TYPE_LINE:{
+			lv_draw_line_dsc_t*d=task->draw_dsc;
+			return !d->dash_width&&!d->dash_gap&&d->blend_mode==LV_BLEND_MODE_NORMAL;
+		}
+		case LV_DRAW_TASK_TYPE_LABEL:return ((lv_draw_label_dsc_t*)task->draw_dsc)->blend_mode==LV_BLEND_MODE_NORMAL;
+		case LV_DRAW_TASK_TYPE_IMAGE:
+		case LV_DRAW_TASK_TYPE_LAYER:{
+			lv_draw_image_dsc_t*d=task->draw_dsc;
+			return !d->skew_x&&!d->skew_y&&!d->tile&&!d->clip_radius&&!d->bitmap_mask_src&&
+				d->blend_mode==LV_BLEND_MODE_NORMAL&&d->scale_x>0&&d->scale_y>0&&
+				(task->type==LV_DRAW_TASK_TYPE_LAYER||lv_image_src_get_type(d->src)==LV_IMAGE_SRC_VARIABLE);
+		}
+		default:return false;
 	}
-	if(task->type!=LV_DRAW_TASK_TYPE_IMAGE&&task->type!=LV_DRAW_TASK_TYPE_LAYER)return false;
-	lv_draw_image_dsc_t*d=task->draw_dsc;
-	if(d->recolor_opa||d->skew_x||d->skew_y||d->tile||d->clip_radius||
-		d->bitmap_mask_src||d->blend_mode!=LV_BLEND_MODE_NORMAL||d->opa!=255)return false;
-	if(d->rotation){
-		if(d->rotation!=900&&d->rotation!=1800&&d->rotation!=2700)return false;
-		if(d->antialias||d->scale_x!=256||d->scale_y!=256)return false;
-	}else if(d->scale_x!=256||d->scale_y!=256){
-		if(d->antialias||d->pivot.x||d->pivot.y||
-			(d->scale_x!=128&&d->scale_x!=64)||
-			(d->scale_y!=128&&d->scale_y!=64))return false;
-	}
-	if(task->type==LV_DRAW_TASK_TYPE_LAYER)return !d->rotation&&d->scale_x==256&&d->scale_y==256;
-	const lv_image_dsc_t*source=image_source(task);
-	return source&&format_ok(source->header.cf)&&source->header.w&&source->header.h&&
-		!(source->header.flags&(LV_IMAGE_FLAGS_COMPRESSED|LV_IMAGE_FLAGS_PREMULTIPLIED));
-}
-
-static void target_release(aux_gfx_target*target){
-	if(target&&target->dest.id)(void)gui_gfx2d_bo_release(target->client,&target->dest);
-	if(target&&target->source.id)(void)gui_gfx2d_bo_release(target->client,&target->source);
-}
-
-static aux_gfx_target*target_get(aux_gfx_unit*u,lv_layer_t*layer){
-	aux_gfx_target*target=target_find(u,layer);
-	gui_window_client*client=target?target->client:NULL;
-	if(!target||!client)return NULL;
-	if(target->dest.id&&target->client==client&&target->pixels==client->mapping&&
-		target->generation==client->mapped_info.generation)return target;
-	target_release(target);
-	target->dest=(gui_gfx_bo){.shm.fd=-1};
-	target->client=client,target->pixels=client->mapping,target->generation=client->mapped_info.generation;
-	if(gui_gfx2d_bo_import(client,&client->mapped,client->mapped_info.width,
-		client->mapped_info.height,client->mapped_info.stride,FORMAT_BGRA8888,&target->dest)<0){
-		return NULL;
-	}
-	return target;
 }
 
 static int32_t evaluate(lv_draw_unit_t*base,lv_draw_task_t*task){
 	aux_gfx_unit*u=(aux_gfx_unit*)base;
 	lv_layer_t*layer=task->draw_dsc?((lv_draw_dsc_base_t*)task->draw_dsc)->layer:NULL;
-	bool ok=u&&layer&&supported(u,layer,task);
-	if(ok&&task->preference_score>90)
+	if(layer&&supported(u,layer,task)&&task->preference_score>80)
 		task->preferred_draw_unit_id=AUX_GFX_UNIT,task->preference_score=80;
 	return 0;
 }
 
-static int create_bo(aux_gfx_target*target,gui_gfx_bo*bo,unsigned width,unsigned height){
-	return gui_gfx2d_bo_create(target->client,width,height,0,FORMAT_BGRA8888,bo);
+static int bo_get(aux_gfx_target*t,gui_gfx_bo*bo,unsigned w,unsigned h,unsigned format){
+	if(bo->id&&(bo->width!=w||bo->height!=h||bo->format!=format))
+		if(gui_gfx2d_bo_release(t->client,bo)<0)return -1;
+	return bo->id?0:gui_gfx2d_bo_create(t->client,w,h,0,format,bo);
+}
+
+static void rows(void*to,unsigned stride,const void*from,unsigned row,unsigned w,unsigned h){
+	for(unsigned y=0;y<h;y++)memcpy((uint8_t*)to+y*stride,(const uint8_t*)from+y*row,w);
+}
+
+static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
+	if(!lv_draw_layer_alloc_buf(layer))return NULL;
+	gui_window_client*c=t->client;
+	if(layer->color_format==LV_COLOR_FORMAT_ARGB8888&&
+		layer->draw_buf->data==gui_window_client_pixels(c)&&c->info.format==WINDOW_FORMAT_BGRA8888){
+		if(t->dest.id&&(t->pixels!=c->mapping||t->generation!=c->mapped_info.generation))
+			if(gui_gfx2d_bo_release(c,&t->dest)<0)return NULL;
+		if(!t->dest.id){
+			if(gui_gfx2d_bo_import(c,&c->mapped,c->mapped_info.width,c->mapped_info.height,
+				c->mapped_info.stride,FORMAT_BGRA8888,&t->dest)<0)return NULL;
+			t->pixels=c->mapping,t->generation=c->mapped_info.generation;
+		}
+		return &t->dest;
+	}
+	unsigned w=lv_area_get_width(&layer->buf_area),h=lv_area_get_height(&layer->buf_area);
+	if(bo_get(t,&t->scratch,w,h,FORMAT_BGRA8888)<0)return NULL;
+	rows(t->scratch.cpu,t->scratch.stride,layer->draw_buf->data,layer->draw_buf->header.stride,w*4,h);
+	if(layer->color_format==LV_COLOR_FORMAT_XRGB8888)
+		for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++)((uint8_t*)t->scratch.cpu)[y*t->scratch.stride+x*4+3]=255;
+	return &t->scratch;
+}
+
+static bool command(aux_gfx_unit*u,struct gfx2d_cmd*c,const lv_area_t*area){
+	lv_area_t clip;
+	if(!lv_area_intersect(&clip,&u->task->clip_area,area)||
+		!lv_area_intersect(&clip,&clip,&u->layer->buf_area))return false;
+	c->dst=u->dest->id,c->alpha=255,c->flags=GFX2D_DST_STRAIGHT;
+	c->to=(struct gfx2d_rect){clip.x1-u->layer->buf_area.x1,clip.y1-u->layer->buf_area.y1,
+		lv_area_get_width(&clip),lv_area_get_height(&clip)};
+	c->paint.box[0]=(area->x1-u->layer->buf_area.x1)*FP;
+	c->paint.box[1]=(area->y1-u->layer->buf_area.y1)*FP;
+	c->paint.box[2]=lv_area_get_width(area)*FP,c->paint.box[3]=lv_area_get_height(area)*FP;
+	return true;
+}
+
+static void radius(struct gfx2d_cmd*c,int32_t r){
+	int32_t limit=LV_MIN(c->paint.box[2],c->paint.box[3])/2;
+	int32_t value=r>=LV_RADIUS_CIRCLE?limit:LV_MIN(r*FP,limit);
+	for(unsigned i=0;i<4;i++)c->paint.radius[i]=value;
+}
+
+static void gradient(struct gfx2d_cmd*c,const lv_grad_dsc_t*g){
+	if(g->dir==LV_GRAD_DIR_NONE)return;
+	struct gfx2d_paint*p=&c->paint;
+	p->gradient=g->dir==LV_GRAD_DIR_HOR?GFX2D_GRAD_HORIZONTAL:GFX2D_GRAD_VERTICAL;
+	p->stop_count=g->stops_count;
+	for(unsigned i=0;i<p->stop_count;i++)p->stops[i]=(struct gfx2d_stop){
+		(unsigned)g->stops[i].frac*65536/255,premul(g->stops[i].color,g->stops[i].opa)};
+}
+
+static int record(aux_gfx_unit*u,const struct gfx2d_cmd*c){
+	if(u->error)return -1;
+	if(gui_gfx2d_record(&u->list,c)<0){u->error=errno?:EIO;return -1;}
+	return 0;
+}
+
+static int fill(aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*area){
+	struct gfx2d_cmd c={.op=GFX2D_ROUND_RECT};
+	if(!command(u,&c,area))return 0;
+	c.argb=argb(d->color),c.alpha=d->opa;
+	radius(&c,d->radius),gradient(&c,&d->grad);
+	return record(u,&c);
+}
+
+static int image(aux_gfx_unit*u,lv_draw_task_t*task){
+	lv_draw_image_dsc_t*d=task->draw_dsc;
+	const lv_image_dsc_t*img=d->src;
+	if(task->type==LV_DRAW_TASK_TYPE_LAYER){
+		lv_layer_t*layer=(lv_layer_t*)d->src;
+		img=layer?(const lv_image_dsc_t*)layer->draw_buf:NULL;
+	}
+	if(!img||!img->data||!format_ok(img->header.cf)||!img->header.w||!img->header.h||
+		(img->header.flags&LV_IMAGE_FLAGS_COMPRESSED)||img->header.stride<img->header.w*4U||
+		img->data_size<(size_t)img->header.stride*img->header.h)return -1;
+	aux_gfx_target*t=u->active;
+	aux_gfx_image*cache=NULL;
+	for(unsigned i=0;i<CACHE_SIZE;i++)if(t->images[i].key==img->data){cache=&t->images[i];break;}
+	if(!cache)cache=&t->images[t->image_next++%CACHE_SIZE];
+	if(bo_get(t,&cache->bo,img->header.w,img->header.h,FORMAT_BGRA8888)<0)return -1;
+	cache->key=img->data;
+	for(unsigned y=0;y<img->header.h;y++){
+		uint8_t*row=(uint8_t*)cache->bo.cpu+y*cache->bo.stride;
+		if(memcmp(row,img->data+y*img->header.stride,img->header.w*4))
+			memcpy(row,img->data+y*img->header.stride,img->header.w*4);
+		if(img->header.cf==LV_COLOR_FORMAT_XRGB8888)for(unsigned x=0;x<img->header.w;x++)row[x*4+3]=255;
+	}
+	struct gfx2d_cmd c={.op=GFX2D_AFFINE};
+	if(!command(u,&c,&task->_real_area))return 0;
+	c.src=cache->bo.id,c.from=(struct gfx2d_rect){0,0,img->header.w,img->header.h};
+	c.alpha=d->opa;
+	if(!(img->header.flags&LV_IMAGE_FLAGS_PREMULTIPLIED))c.flags|=GFX2D_SRC_STRAIGHT;
+	if(d->antialias)c.flags|=GFX2D_BILINEAR;
+	c.paint.recolor=lv_color_to_u32(d->recolor),c.paint.recolor_alpha=d->recolor_opa;
+	int32_t degrees=(d->rotation%3600+3600)%3600,frac=degrees%10;
+	int32_t sn=(lv_trigo_sin(degrees/10)*(10-frac)+lv_trigo_sin(degrees/10+1)*frac)/10;
+	int32_t cs=(lv_trigo_cos(degrees/10)*(10-frac)+lv_trigo_cos(degrees/10+1)*frac)/10;
+	int64_t a=(int64_t)cs*512/d->scale_x,b=(int64_t)sn*512/d->scale_x;
+	int64_t e=-(int64_t)sn*512/d->scale_y,f=(int64_t)cs*512/d->scale_y;
+	int64_t ox=task->area.x1-u->layer->buf_area.x1+d->pivot.x;
+	int64_t oy=task->area.y1-u->layer->buf_area.y1+d->pivot.y;
+	int64_t tx=(int64_t)d->pivot.x*FP-a*ox-b*oy,ty=(int64_t)d->pivot.y*FP-e*ox-f*oy;
+	if(a<INT32_MIN||a>INT32_MAX||b<INT32_MIN||b>INT32_MAX||e<INT32_MIN||e>INT32_MAX||
+		f<INT32_MIN||f>INT32_MAX||tx<INT32_MIN||tx>INT32_MAX||ty<INT32_MIN||ty>INT32_MAX)return -1;
+	c.paint.matrix[0]=a,c.paint.matrix[1]=b,c.paint.matrix[2]=tx;
+	c.paint.matrix[3]=e,c.paint.matrix[4]=f,c.paint.matrix[5]=ty;
+	return record(u,&c);
+}
+
+static void glyph(lv_draw_unit_t*base,lv_draw_glyph_dsc_t*g,lv_draw_fill_dsc_t*d,const lv_area_t*area){
+	aux_gfx_unit*u=(aux_gfx_unit*)base;
+	aux_gfx_target*t=u->active;
+	if(u->error)return;
+	if(d&&area&&fill(u,d,area)<0)return;
+	if(!g)return;
+	if(g->format==LV_FONT_GLYPH_FORMAT_NONE){
+#if LV_USE_FONT_PLACEHOLDER
+		struct gfx2d_cmd c={.op=GFX2D_BORDER};
+		if(g->bg_coords&&command(u,&c,g->bg_coords)){
+			c.argb=argb(g->color),c.alpha=g->opa,c.paint.width=FP,c.paint.sides=15;
+			(void)record(u,&c);
+		}
+#endif
+		return;
+	}
+	if(g->format<LV_FONT_GLYPH_FORMAT_A1||g->format>LV_FONT_GLYPH_FORMAT_A8||!g->g||!g->glyph_data){
+		u->error=ENOTSUP;return;
+	}
+	const lv_draw_buf_t*buf=g->glyph_data;
+	unsigned w=lv_area_get_width(g->letter_coords),h=lv_area_get_height(g->letter_coords);
+	if(buf->header.cf!=LV_COLOR_FORMAT_A8||w>ATLAS_SIZE||h>ATLAS_SIZE||buf->header.stride<w){
+		u->error=ENOTSUP;return;
+	}
+	if(!w||!h)return;
+	if(bo_get(t,&t->atlas,ATLAS_SIZE,ATLAS_SIZE,FORMAT_A8)<0){u->error=errno;return;}
+	aux_gfx_glyph*cached;
+	for(cached=t->glyphs;cached;cached=cached->next)
+		if(cached->font==g->g->resolved_font&&cached->index==g->g->gid.index&&cached->w==w&&cached->h==h)break;
+	if(!cached){
+		if(t->atlas_x+w>ATLAS_SIZE)t->atlas_x=0,t->atlas_y+=t->atlas_row,t->atlas_row=0;
+		if(t->atlas_y+h>ATLAS_SIZE){u->error=ENOSPC;return;}
+		if(!(cached=calloc(1,sizeof(*cached)))){u->error=ENOMEM;return;}
+		*cached=(aux_gfx_glyph){.next=t->glyphs,.font=g->g->resolved_font,.index=g->g->gid.index,
+			.x=t->atlas_x,.y=t->atlas_y,.w=w,.h=h};
+		t->glyphs=cached,t->atlas_x+=w,t->atlas_row=LV_MAX(t->atlas_row,h);
+	}
+	rows((uint8_t*)t->atlas.cpu+cached->y*t->atlas.stride+cached->x,t->atlas.stride,
+		buf->data,buf->header.stride,w,h);
+	struct gfx2d_cmd c={.op=GFX2D_MASK};
+	if(!command(u,&c,g->letter_coords))return;
+	c.src=t->atlas.id,c.argb=argb(g->color),c.alpha=g->opa;
+	c.from=(struct gfx2d_rect){cached->x+c.to.x+u->layer->buf_area.x1-g->letter_coords->x1,
+		cached->y+c.to.y+u->layer->buf_area.y1-g->letter_coords->y1,c.to.w,c.to.h};
+	(void)record(u,&c);
+}
+
+static int shape(aux_gfx_unit*u,lv_draw_task_t*task){
+	struct gfx2d_cmd c={0};
+	if(!command(u,&c,&task->_real_area))return 0;
+	struct gfx2d_paint*p=&c.paint;
+	p->box[0]=(task->area.x1-u->layer->buf_area.x1)*FP;
+	p->box[1]=(task->area.y1-u->layer->buf_area.y1)*FP;
+	p->box[2]=lv_area_get_width(&task->area)*FP,p->box[3]=lv_area_get_height(&task->area)*FP;
+	switch(task->type){
+		case LV_DRAW_TASK_TYPE_BORDER:{
+			lv_draw_border_dsc_t*d=task->draw_dsc;
+			c.op=GFX2D_BORDER,c.argb=argb(d->color),c.alpha=d->opa,p->width=d->width*FP;
+			if(d->side&LV_BORDER_SIDE_TOP)p->sides|=GFX2D_BORDER_TOP;
+			if(d->side&LV_BORDER_SIDE_RIGHT)p->sides|=GFX2D_BORDER_RIGHT;
+			if(d->side&LV_BORDER_SIDE_BOTTOM)p->sides|=GFX2D_BORDER_BOTTOM;
+			if(d->side&LV_BORDER_SIDE_LEFT)p->sides|=GFX2D_BORDER_LEFT;
+			radius(&c,d->radius);break;
+		}
+		case LV_DRAW_TASK_TYPE_BOX_SHADOW:{
+			lv_draw_box_shadow_dsc_t*d=task->draw_dsc;
+			c.op=GFX2D_SHADOW,c.argb=argb(d->color),c.alpha=d->opa;
+			p->blur=d->width*FP/2,p->spread=d->spread*FP,p->offset[0]=d->ofs_x*FP,p->offset[1]=d->ofs_y*FP;
+			if(!d->bg_cover)c.flags|=GFX2D_SHADOW_KNOCKOUT;
+			radius(&c,d->radius);break;
+		}
+		case LV_DRAW_TASK_TYPE_LINE:{
+			lv_draw_line_dsc_t*d=task->draw_dsc;
+			c.op=GFX2D_LINE,c.argb=argb(d->color),c.alpha=d->opa,p->width=d->width*FP;
+			p->point[0]=(d->p1.x-u->layer->buf_area.x1)*FP+FP/2;
+			p->point[1]=(d->p1.y-u->layer->buf_area.y1)*FP+FP/2;
+			p->point[2]=(d->p2.x-u->layer->buf_area.x1)*FP+FP/2;
+			p->point[3]=(d->p2.y-u->layer->buf_area.y1)*FP+FP/2;
+			if(d->round_start)c.flags|=GFX2D_ROUND_START;
+			if(d->round_end)c.flags|=GFX2D_ROUND_END;
+			break;
+		}
+		case LV_DRAW_TASK_TYPE_TRIANGLE:{
+			lv_draw_triangle_dsc_t*d=task->draw_dsc;
+			c.op=GFX2D_TRIANGLE,c.argb=argb(d->bg_color),c.alpha=d->bg_opa;
+			gradient(&c,&d->bg_grad);
+			for(unsigned i=0;i<3;i++)p->point[i*2]=(d->p[i].x-u->layer->buf_area.x1)*FP,
+				p->point[i*2+1]=(d->p[i].y-u->layer->buf_area.y1)*FP;
+			break;
+		}
+		case LV_DRAW_TASK_TYPE_MASK_RECTANGLE:{
+			lv_draw_mask_rect_dsc_t*d=task->draw_dsc;
+			c.op=GFX2D_ROUND_RECT,c.flags|=GFX2D_DESTINATION_IN;
+			p->box[0]=(d->area.x1-u->layer->buf_area.x1)*FP;
+			p->box[1]=(d->area.y1-u->layer->buf_area.y1)*FP;
+			p->box[2]=lv_area_get_width(&d->area)*FP,p->box[3]=lv_area_get_height(&d->area)*FP;
+			radius(&c,d->radius);break;
+		}
+		case LV_DRAW_TASK_TYPE_ARC:{
+			lv_draw_arc_dsc_t*d=task->draw_dsc;
+			c.op=GFX2D_ARC,c.argb=argb(d->color),c.alpha=d->opa,p->width=d->width*FP;
+			p->point[0]=(d->center.x-u->layer->buf_area.x1)*FP;
+			p->point[1]=(d->center.y-u->layer->buf_area.y1)*FP,p->point[2]=d->radius*FP;
+			p->start_angle=d->start_angle*FP,p->end_angle=d->end_angle*FP;
+			if(d->rounded)c.flags|=GFX2D_ROUND_START|GFX2D_ROUND_END;
+			break;
+		}
+		default:return -1;
+	}
+	return record(u,&c);
 }
 
 static int render(aux_gfx_unit*u,lv_layer_t*layer,lv_draw_task_t*task){
-	aux_gfx_target*target=target_get(u,layer);
-	gui_gfx_bo source={.shm.fd=-1},transformed={.shm.fd=-1};
-	gui_gfx2d_list list={0};
-	lv_area_t clip,origin=task->area;
-	const lv_image_dsc_t*image=NULL;
-	lv_draw_image_dsc_t*d=NULL;
-	unsigned width,height;
-	uint64_t sequence;
-	int r=-1;
-	if(!target||!lv_area_intersect(&clip,&task->clip_area,&task->_real_area)||
-		!lv_area_intersect(&clip,&clip,&layer->buf_area))return -1;
-	if(task->type!=LV_DRAW_TASK_TYPE_FILL){
-		d=task->draw_dsc,image=image_source(task);
-		if(!image||!image->data||!format_ok(image->header.cf)||
-			(image->header.flags&(LV_IMAGE_FLAGS_COMPRESSED|LV_IMAGE_FLAGS_PREMULTIPLIED))||
-			image->header.stride<image->header.w*4U||
-			image->data_size<(size_t)image->header.stride*image->header.h)return -1;
-		width=image->header.w,height=image->header.h;
-		if(width!=(unsigned)lv_area_get_width(&task->area)||height!=(unsigned)lv_area_get_height(&task->area))return -1;
-		if(task->type==LV_DRAW_TASK_TYPE_IMAGE&&image->header.cf==LV_COLOR_FORMAT_ARGB8888)
-			for(unsigned y=0;y<height;y++)for(unsigned x=0;x<width;x++)
-				if(image->data[y*image->header.stride+x*4+3]!=255)return -1;
-		if(d->rotation){
-			if(d->rotation==900)origin.x1+=d->pivot.x+d->pivot.y-(int)height+1,origin.y1+=d->pivot.y-d->pivot.x;
-			if(d->rotation==1800)origin.x1+=2*d->pivot.x-(int)width+1,origin.y1+=2*d->pivot.y-(int)height+1;
-			if(d->rotation==2700)origin.x1+=d->pivot.x-d->pivot.y,origin.y1+=d->pivot.x+d->pivot.y-(int)width+1;
-			if(d->rotation!=1800){unsigned swap=width;width=height;height=swap;}
-		}else{
-			if(width%(256/d->scale_x)||height%(256/d->scale_y))return -1;
-			width=width*d->scale_x/256,height=height*d->scale_y/256;
-		}
-		origin.x2=origin.x1+width-1,origin.y2=origin.y1+height-1;
-		if(!lv_area_intersect(&clip,&clip,&origin))return 0;
+	aux_gfx_target*t=target_find(u,layer);
+	uint64_t seq,hw,sw;
+	int r;
+	u->active=t,u->layer=layer,u->task=task,u->error=0;
+	lv_draw_wait_for_finish();
+	if(!(u->dest=destination(t,layer)))return -1;
+	gui_gfx2d_reset(&u->list);
+	if(task->type==LV_DRAW_TASK_TYPE_FILL)r=fill(u,task->draw_dsc,&task->area);
+	else if(task->type==LV_DRAW_TASK_TYPE_IMAGE||task->type==LV_DRAW_TASK_TYPE_LAYER)r=image(u,task);
+	else if(task->type==LV_DRAW_TASK_TYPE_LABEL){
+		u->base.target_layer=layer,u->base.clip_area=&task->clip_area;
+		lv_draw_label_iterate_characters(&u->base,task->draw_dsc,&task->area,glyph);
+		r=u->error?-1:0;
+	}else r=shape(u,task);
+	if(r<0||u->error)return -1;
+	if(!u->list.count)return 0;
+	if(gui_gfx2d_submit(t->client,&u->list,NULL,0,&seq)<0)return -1;
+	r=gui_gfx2d_wait_stats(t->client,seq,-1,&hw,&sw);
+	if(r<0&&errno!=EPROTO)return -1;
+	if(u->dest==&t->scratch)rows(layer->draw_buf->data,layer->draw_buf->header.stride,
+		t->scratch.cpu,t->scratch.stride,t->scratch.width*4,t->scratch.height);
+	if(!r){
+		if(hw>t->hardware&&sw==t->software)t->stats.gpu_tasks++;
+		else t->stats.cpu_tasks++;
+		t->stats.gpu_ops+=hw-t->hardware,t->stats.cpu_ops+=sw-t->software;
+		t->hardware=hw,t->software=sw;
+	}else t->stats.unknown_tasks++;
+	return 0;
+}
+
+static int32_t software_dispatch(lv_draw_unit_t*base,lv_layer_t*layer){
+	bool pending=lv_draw_get_next_available_task(layer,NULL,1)!=NULL;
+	aux_gfx_target*t=target_find(unit,layer);
+	for(unsigned i=0;i<unit->software_count;i++)if(unit->software[i].base==base){
+		int32_t r=unit->software[i].dispatch(base,layer);
+		if(t&&pending&&r>0)t->stats.software_tasks++;
+		return r;
 	}
-	width=lv_area_get_width(&clip),height=lv_area_get_height(&clip);
-	struct gfx2d_cmd op={.dst=target->dest.id,.to={clip.x1,clip.y1,width,height},.alpha=255};
-	if(task->type==LV_DRAW_TASK_TYPE_FILL){
-		lv_draw_fill_dsc_t*fill=task->draw_dsc;
-		op.op=GFX2D_FILL,op.argb=0xff000000U|lv_color_to_u32(fill->color);
-	}else{
-		if(target->source.id&&(target->source.width!=image->header.w||target->source.height!=image->header.h))
-			if(gui_gfx2d_bo_release(target->client,&target->source)<0)goto out;
-		if(!target->source.id&&create_bo(target,&target->source,image->header.w,image->header.h)<0)goto out;
-		source=target->source;
-		for(unsigned y=0;y<source.height;y++){
-			uint8_t*row=(uint8_t*)source.cpu+y*source.stride;
-			if(memcmp(row,image->data+y*image->header.stride,source.width*4))
-				memcpy(row,image->data+y*image->header.stride,source.width*4);
-			if(image->header.cf==LV_COLOR_FORMAT_XRGB8888)for(unsigned x=0;x<source.width;x++)row[x*4+3]=255;
-		}
-		gui_gfx_bo*input=&source;
-		if(d->rotation||d->scale_x!=256||d->scale_y!=256){
-			if(create_bo(target,&transformed,lv_area_get_width(&origin),lv_area_get_height(&origin))<0)goto out;
-			struct gfx2d_cmd transform={.op=d->rotation?GFX2D_ROTATE:GFX2D_SCALE,
-				.src=source.id,.dst=transformed.id,.from={0,0,source.width,source.height},
-				.to={0,0,transformed.width,transformed.height},.rotation=d->rotation/10};
-			if(gui_gfx2d_record(&list,&transform)<0)goto out;
-			input=&transformed;
-		}
-		op.op=task->type==LV_DRAW_TASK_TYPE_LAYER?GFX2D_BLEND:GFX2D_COPY;
-		op.src=input->id,op.from=(struct gfx2d_rect){clip.x1-origin.x1,clip.y1-origin.y1,width,height};
-	}
-	if(gui_gfx2d_record(&list,&op)<0||gui_gfx2d_submit(target->client,&list,NULL,0,&sequence)<0||
-		gui_gfx2d_wait(target->client,sequence,-1)<0)goto out;
-	r=0;
-out:
-	if(transformed.id)(void)gui_gfx2d_bo_release(target->client,&transformed);
-	gui_gfx2d_fini(&list);
-	return r;
+	return LV_DRAW_UNIT_IDLE;
 }
 
 static int32_t dispatch(lv_draw_unit_t*base,lv_layer_t*layer){
@@ -205,44 +393,67 @@ static int32_t dispatch(lv_draw_unit_t*base,lv_layer_t*layer){
 	if(!task)return LV_DRAW_UNIT_IDLE;
 	errno=0;
 	if(!supported(u,layer,task)||render(u,layer,task)<0){
-		aux_gfx_target*target=target_find(u,layer);
-		if(target&&(errno==EPIPE||errno==ECONNRESET||errno==ENOTCONN||errno==EBADF))target->failed=true;
+		aux_gfx_target*t=target_find(u,layer);
+		if(t&&(errno==EPIPE||errno==ECONNRESET||errno==ENOTCONN||errno==EBADF))t->failed=true;
 		task->preferred_draw_unit_id=1,task->preference_score=100;
 	}else task->state=LV_DRAW_TASK_STATE_READY;
 	lv_draw_dispatch_request();
 	return 1;
 }
 
+static void target_release(aux_gfx_target*t){
+	if(t->dest.id)(void)gui_gfx2d_bo_release(t->client,&t->dest);
+	if(t->scratch.id)(void)gui_gfx2d_bo_release(t->client,&t->scratch);
+	if(t->atlas.id)(void)gui_gfx2d_bo_release(t->client,&t->atlas);
+	for(unsigned i=0;i<CACHE_SIZE;i++)if(t->images[i].bo.id)
+		(void)gui_gfx2d_bo_release(t->client,&t->images[i].bo);
+	while(t->glyphs){aux_gfx_glyph*g=t->glyphs;t->glyphs=g->next;free(g);}
+}
+
+static void frame(lv_event_t*event){
+	aux_gfx_target*t=lv_event_get_user_data(event);
+	const char*enabled=getenv("AUX_LV_GFX2D_STATS");
+	if(enabled&&strcmp(enabled,"0"))fprintf(stderr,
+		"gfx2d frame: gpu=%llu cpu=%llu software=%llu unknown=%llu gpu_ops=%llu cpu_ops=%llu\n",
+		(unsigned long long)t->stats.gpu_tasks,(unsigned long long)t->stats.cpu_tasks,
+		(unsigned long long)t->stats.software_tasks,(unsigned long long)t->stats.unknown_tasks,
+		(unsigned long long)t->stats.gpu_ops,(unsigned long long)t->stats.cpu_ops);
+	t->stats=(aux_lv_gfx2d_stats){0};
+}
+
+int aux_lv_gfx2d_get_stats(void*display,aux_lv_gfx2d_stats*out){
+	if(unit&&out)for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display){*out=t->stats;return 0;}
+	return -1;
+}
+
 static int32_t destroy(lv_draw_unit_t*base){
 	aux_gfx_unit*u=(aux_gfx_unit*)base;
+	for(unsigned i=0;i<u->software_count;i++)u->software[i].base->dispatch_cb=u->software[i].dispatch;
 	while(u->targets){
-		aux_gfx_target*target=u->targets;
-		u->targets=target->next;
-		target_release(target);
-		free(target);
+		aux_gfx_target*t=u->targets;u->targets=t->next;
+		(void)lv_display_remove_event_cb_with_user_data(t->display,frame,t);
+		target_release(t);free(t);
 	}
+	gui_gfx2d_fini(&u->list);
 	if(unit==u)unit=NULL;
 	return 0;
 }
 
 void aux_lv_gfx2d_display_destroy(void*display){
-	if(unit)for(aux_gfx_target**link=&unit->targets;*link;link=&(*link)->next)
-		if((*link)->display==display){
-			aux_gfx_target*target=*link;
-			*link=target->next;
-			target_release(target);
-			free(target);
-			break;
-		}
+	if(unit)for(aux_gfx_target**link=&unit->targets;*link;link=&(*link)->next)if((*link)->display==display){
+		aux_gfx_target*t=*link;*link=t->next;
+		(void)lv_display_remove_event_cb_with_user_data(t->display,frame,t);
+		target_release(t);free(t);break;
+	}
 }
 
 void aux_lv_gfx2d_display_attach(void*display,void*client){
-	aux_gfx_target*target;
+	aux_gfx_target*t;
 	if(!unit||!display||!client)return;
-	for(target=unit->targets;target;target=target->next)if(target->display==display)return;
-	if(!(target=calloc(1,sizeof(*target))))return;
-	target->display=display,target->client=client,target->dest.shm.fd=-1;
-	target->next=unit->targets,unit->targets=target;
+	for(t=unit->targets;t;t=t->next)if(t->display==display)return;
+	if(!(t=calloc(1,sizeof(*t))))return;
+	t->display=display,t->client=client,t->next=unit->targets,unit->targets=t;
+	lv_display_add_event_cb(display,frame,LV_EVENT_REFR_READY,t);
 }
 
 lv_draw_unit_t*aux_lv_gfx2d_init(void){
@@ -251,5 +462,10 @@ lv_draw_unit_t*aux_lv_gfx2d_init(void){
 	if(unit)return &unit->base;
 	if(!(unit=lv_draw_create_unit(sizeof(*unit))))return NULL;
 	unit->base.evaluate_cb=evaluate,unit->base.dispatch_cb=dispatch,unit->base.delete_cb=destroy;
+	for(lv_draw_unit_t*base=unit->base.next;base&&unit->software_count<LV_DRAW_SW_DRAW_UNIT_CNT;base=base->next){
+		unsigned i=unit->software_count++;
+		unit->software[i].base=base,unit->software[i].dispatch=base->dispatch_cb;
+		base->dispatch_cb=software_dispatch;
+	}
 	return &unit->base;
 }
