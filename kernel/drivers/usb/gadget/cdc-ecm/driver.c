@@ -115,9 +115,10 @@ static void cdc_ecm_in_complete(usb_ep*ep,usb_request*request){
 	cdc_ecm_state*state=request?request->context:NULL;
 	(void)ep;
 	if(!state)return;
-	__atomic_store_n(&state->tx_busy,false,__ATOMIC_RELEASE);
 	if(request->status&&request->status!=ESHUTDOWN&&request->status!=ECONNRESET)
 		log_warn("CDC ECM IN transfer failed: %s",strerror(request->status));
+	__atomic_store_n(&state->tx_busy,false,__ATOMIC_RELEASE);
+	(void)netdev_tx_wake(state->netdev);
 }
 
 static void cdc_ecm_out_complete(usb_ep*ep,usb_request*request){
@@ -177,7 +178,7 @@ static int cdc_ecm_xmit(net_device*dev,const void*packet,size_t length){
 	int r;
 	if(unlikely(!state||!packet||length>sizeof(state->in_buffer)))return EMSGSIZE;
 	if(!state->configured||!state->data_enabled)return ENETDOWN;
-	if(!__atomic_compare_exchange_n(&state->tx_busy,&expected,true,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return EBUSY;
+	if(!__atomic_compare_exchange_n(&state->tx_busy,&expected,true,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return EAGAIN;
 	memcpy(state->in_buffer,packet,length);
 	state->in_request->buf=state->in_buffer;
 	state->in_request->length=length;
@@ -185,7 +186,7 @@ static int cdc_ecm_xmit(net_device*dev,const void*packet,size_t length){
 	state->in_request->short_not_ok=false;
 	if((r=usb_ep_queue(state->function->endpoints[2],state->in_request))!=0){
 		__atomic_store_n(&state->tx_busy,false,__ATOMIC_RELEASE);
-		return r;
+		return r==ENOMEM||r==EBUSY?EAGAIN:r;
 	}
 	return 0;
 }

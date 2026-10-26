@@ -40,7 +40,7 @@ static cdc_ncm_state*cdc_ncm_from_netdev(net_device*dev){
 static int cdc_ncm_queue_out(cdc_ncm_state*state){
 	if(unlikely(!state||!state->configured||!state->data_enabled))return ESHUTDOWN;
 	state->out_request->buf=state->out_buffer;
-	state->out_request->length=state->ntb_input_size;
+	state->out_request->length=sizeof(state->out_buffer);
 	state->out_request->zero=false;
 	state->out_request->short_not_ok=false;
 	return usb_ep_queue(state->function->endpoints[1],state->out_request);
@@ -50,9 +50,10 @@ static void cdc_ncm_in_complete(usb_ep*ep,usb_request*request){
 	cdc_ncm_state*state=request?request->context:NULL;
 	(void)ep;
 	if(!state)return;
-	__atomic_store_n(&state->tx_busy,false,__ATOMIC_RELEASE);
 	if(request->status&&request->status!=ESHUTDOWN&&request->status!=ECONNRESET)
 		log_warn("CDC NCM IN transfer failed: %s",strerror(request->status));
+	__atomic_store_n(&state->tx_busy,false,__ATOMIC_RELEASE);
+	(void)netdev_tx_wake(state->netdev);
 }
 
 static void cdc_ncm_out_complete(usb_ep*ep,usb_request*request){
@@ -84,7 +85,8 @@ static void cdc_ncm_control_complete(usb_ep*ep,usb_request*request){
 	if(!state||request->status)return;
 	if(state->control_request==NCM_CONTROL_INPUT_SIZE&&request->actual==4U){
 		input_size=usb_get_le32(state->control_buffer);
-		if(input_size>=2048U&&input_size<=CDC_NCM_NTB_SIZE)state->ntb_input_size=input_size;
+		if(input_size>=2048U&&input_size<=CDC_NCM_NTB_SIZE)
+			__atomic_store_n(&state->ntb_input_size,input_size,__ATOMIC_RELEASE);
 	}else if(state->control_request==NCM_CONTROL_DATAGRAM_SIZE&&request->actual==2U){
 		datagram_size=usb_get_le16(state->control_buffer);
 		if(datagram_size>=ETH_HLEN&&datagram_size<=CDC_NCM_MAX_FRAME)state->max_datagram_size=datagram_size;
@@ -133,7 +135,7 @@ static int cdc_ncm_xmit(net_device*dev,const void*packet,size_t length){
 	int r;
 	if(unlikely(!state||!packet))return EINVAL;
 	if(!state->configured||!state->data_enabled)return ENETDOWN;
-	if(!__atomic_compare_exchange_n(&state->tx_busy,&expected,true,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return EBUSY;
+	if(!__atomic_compare_exchange_n(&state->tx_busy,&expected,true,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return EAGAIN;
 	if((r=cdc_ncm_build_ntb(state,packet,length,&ntb_length))!=0)goto fail;
 	state->in_request->buf=state->in_buffer;
 	state->in_request->length=ntb_length;
@@ -143,7 +145,7 @@ static int cdc_ncm_xmit(net_device*dev,const void*packet,size_t length){
 	return 0;
 fail:
 	__atomic_store_n(&state->tx_busy,false,__ATOMIC_RELEASE);
-	return r;
+	return r==ENOMEM||r==EBUSY?EAGAIN:r;
 }
 
 static const net_device_ops cdc_ncm_net_ops={
@@ -269,7 +271,7 @@ static int cdc_ncm_setup(usb_function*function,const usb_ctrlrequest*request){
 			return request->bRequestType==0x21&&!value&&!length?0:EINVAL;
 		case USB_CDC_REQ_GET_NTB_INPUT_SIZE:
 			if(request->bRequestType!=0xa1||value||length!=4U)return EINVAL;
-			control32=usb_cpu_to_le32(state->ntb_input_size);
+			control32=usb_cpu_to_le32(__atomic_load_n(&state->ntb_input_size,__ATOMIC_ACQUIRE));
 			memcpy(state->control_buffer,&control32,sizeof(control32));
 			return cdc_ncm_get_control(state,state->control_buffer,sizeof(control32),length);
 		case USB_CDC_REQ_SET_NTB_INPUT_SIZE:

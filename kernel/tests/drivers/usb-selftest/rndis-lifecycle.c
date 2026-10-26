@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <stdlib.h>
 #include <string.h>
+#include <net/if_arp.h>
 #include "../../../drivers/usb/gadget/rndis/rndis.h"
 #include "usb-selftest-private.h"
 
@@ -104,6 +105,10 @@ void test_usb_rndis_lifecycle(void)
 	if (r)
 		return;
 	state = function.private;
+	/* Keep automatic IPv6 traffic out of this raw transmit fixture. */
+	uintn_t flags = spinlock_lock_irqsave(&state->netdev->lock);
+	state->netdev->type = ARPHRD_NONE;
+	spinlock_unlock_irqrestore(&state->netdev->lock, flags);
 	r = driver->set_configuration(&function, 1);
 	check(!r && endpoints[1].pending == state->out_request,
 	      "configure the actual RNDIS function and arm Ethernet reception");

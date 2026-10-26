@@ -43,7 +43,8 @@ int cdc_ncm_build_ntb(
 	if(unlikely(!state||!frame||!ntb_length||frame_length<ETH_HLEN||frame_length>CDC_NCM_MAX_FRAME))return EINVAL;
 	ndp_index=round_up(data_index+frame_length,4U);
 	total=ndp_index+sizeof(*ndp);
-	if(total>sizeof(state->in_buffer)||total>UINT16_MAX)return EMSGSIZE;
+	if(total>sizeof(state->in_buffer)||total>UINT16_MAX||
+		total>__atomic_load_n(&state->ntb_input_size,__ATOMIC_ACQUIRE))return EMSGSIZE;
 	memzero(state->in_buffer,total);
 	nth=(ncm_nth16*)state->in_buffer;
 	nth->signature=usb_cpu_to_le32(CDC_NCM_NTH16_SIGNATURE);

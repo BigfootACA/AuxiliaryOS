@@ -2,6 +2,7 @@
 #include<stdlib.h>
 #include<stdio.h>
 #include<string.h>
+#include<linux/if_ether.h>
 #include"../../../drivers/usb/gadget/cdc-ncm/ncm.h"
 #include"../../../drivers/usb/gadget/composite/composite.h"
 #include"usb-selftest-private.h"
@@ -80,6 +81,85 @@ static void ncm_test_datagrams(cdc_ncm_state*state){
 	check(!net_packet_handler_unregister(&handler),"remove the NCM packet test handler");
 }
 
+static void ncm_test_framing(cdc_ncm_state*state){
+	uint8_t frame[CDC_NCM_MAX_FRAME];
+	const size_t sizes[]={ETH_HLEN,CDC_NCM_MAX_FRAME};
+	size_t length;
+	memset(frame,0xa5,sizeof(frame));
+	for(unsigned i=0;i<ARRAY_SIZE(sizes);i++){
+		uint16_t sequence=state->sequence;
+		size_t ndp=round_up(12U+sizes[i],4U);
+		int r=cdc_ncm_build_ntb(state,frame,sizes[i],&length);
+		const uint8_t*data=state->in_buffer;
+		check(!r&&length==ndp+16U&&length<=state->ntb_input_size&&
+			usb_get_le32(data)==CDC_NCM_NTH16_SIGNATURE&&usb_get_le16(data+4)==12&&
+			usb_get_le16(data+6)==sequence&&usb_get_le16(data+8)==length&&usb_get_le16(data+10)==ndp,
+			"NCM NTH16 describes the actual block within the negotiated IN limit");
+		check(usb_get_le32(data+ndp)==CDC_NCM_NDP16_SIGNATURE&&usb_get_le16(data+ndp+4)==16&&
+			!usb_get_le16(data+ndp+6)&&usb_get_le16(data+ndp+8)==12&&
+			usb_get_le16(data+ndp+10)==sizes[i]&&!usb_get_le32(data+ndp+12)&&
+			!memcmp(data+12,frame,sizes[i]),"NCM NDP16 records the full datagram and a zero terminator");
+		bool padding=true;
+		for(size_t j=12U+sizes[i];j<ndp;j++)if(data[j])padding=false;
+		check(padding,"zero NCM alignment padding before the NDP");
+	}
+	uint32_t limit=state->ntb_input_size;
+	uint16_t sequence=state->sequence;
+	__atomic_store_n(&state->ntb_input_size,32,__ATOMIC_RELEASE);
+	check(cdc_ncm_build_ntb(state,frame,ETH_HLEN,&length)==EMSGSIZE&&state->sequence==sequence,
+		"reject a block exceeding the IN budget before consuming its sequence");
+	__atomic_store_n(&state->ntb_input_size,limit,__ATOMIC_RELEASE);
+}
+
+static void ncm_test_input_size(usb_composite_state*composite,ncm_test_endpoint*out){
+	usb_function*function=&composite->functions[0];
+	cdc_ncm_state*state=function->private;
+	ncm_test_endpoint control={0};
+	control.ep=(usb_ep){.ops=&ncm_test_ops,.driver_data=&control};
+	composite->gadget->ep0=&control.ep;
+	composite->gadget->driver_data=composite;
+	composite->control_request=usb_ep_alloc_request(&control.ep);
+	check(composite->control_request,"allocate NCM size negotiation request");
+	if(!composite->control_request)goto done;
+	usb_ctrlrequest setup={.bRequestType=0xa1,.bRequest=0x80,
+		.wIndex=usb_cpu_to_le16(2),.wLength=usb_cpu_to_le16(sizeof(state->parameters))};
+	int r=function->driver->setup(function,&setup);
+	usb_request*request=control.pending;
+	check(!r&&request&&usb_get_le32((uint8_t*)request->buf+4)==CDC_NCM_NTB_SIZE&&
+		usb_get_le32((uint8_t*)request->buf+16)==CDC_NCM_NTB_SIZE,"advertise independent NCM IN and OUT maxima");
+	if(r||!request)goto done;
+	control.pending=NULL;
+	usb_gadget_giveback_request(&control.ep,request,0,request->length);
+	setup.bRequestType=0x21;setup.bRequest=0x86;setup.wLength=usb_cpu_to_le16(4);
+	r=function->driver->setup(function,&setup);
+	request=control.pending;
+	check(!r&&request,"submit SET_NTB_INPUT_SIZE through the actual control callback");
+	if(r||!request)goto done;
+	uint32_t size=usb_cpu_to_le32(2048);
+	memcpy(request->buf,&size,sizeof(size));
+	control.pending=NULL;
+	usb_gadget_giveback_request(&control.ep,request,0,4);
+	check(state->ntb_input_size==2048,"accept the host negotiated NCM IN size");
+	request=out->pending;out->pending=NULL;
+	if(request)usb_gadget_giveback_request(&out->ep,request,0,0);
+	check(out->pending&&out->pending->length==CDC_NCM_NTB_SIZE,
+		"negotiating a smaller IN size preserves the advertised OUT receive capacity");
+	setup.bRequestType=0xa1;setup.bRequest=0x85;
+	r=function->driver->setup(function,&setup);
+	request=control.pending;
+	check(!r&&request&&usb_get_le32(request->buf)==2048,"GET_NTB_INPUT_SIZE returns the negotiated IN limit");
+	if(r||!request)goto done;
+	control.pending=NULL;
+	usb_gadget_giveback_request(&control.ep,request,0,4);
+	ncm_test_framing(state);
+done:
+	(void)ncm_test_disable(&control.ep);
+	if(composite->control_request)usb_ep_free_request(&control.ep,composite->control_request);
+	composite->control_request=NULL;
+	composite->gadget->ep0=NULL;
+	composite->gadget->driver_data=NULL;
+}
+
 void test_usb_ncm_lifecycle(void){
 	ncm_test_endpoint endpoints[3]={0};
 	usb_gadget gadget={.speed=USB_SPEED_HIGH};
@@ -125,6 +205,7 @@ void test_usb_ncm_lifecycle(void){
 	usb_gadget_giveback_request(&endpoints[0].ep,request,0,8);
 	check(!driver->set_interface(function,3,0)&&!driver->set_interface(function,3,1)&&
 		endpoints[0].queues==2,"queue a fresh NCM notice after the preceding completion");
+	ncm_test_input_size(composite,&endpoints[1]);
 	ncm_test_datagrams(state);
 	check(!driver->set_configuration(function,0)&&!endpoints[0].pending&&
 		!state->notification_request->queued,"configuration teardown retires NCM notification ownership");
