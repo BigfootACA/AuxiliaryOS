@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: LGPL-3.0-or-later
+set -euo pipefail
+
+TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
+BUILD_DIR="${O:-$TOPDIR}"
+case "$BUILD_DIR" in
+	/*);;
+	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
+esac
+output="$1"
+root="${output%.cpio}.dir"
+fixtures=(probe error fault hold runtime boot-exit-probe callback callback-fault
+	memory-growth-probe rtc protocol font-package-probe file-probe block-probe
+	watchdog-probe watchdog-cancel watchdog-bad-data)
+targets=()
+for fixture in "${fixtures[@]}";do
+	targets+=("$BUILD_DIR/utils/efi-fixtures/$fixture.efi")
+done
+cd "$TOPDIR"
+make O="$BUILD_DIR" ARCH=arm64 -j8 "${targets[@]}"
+O="$BUILD_DIR" bash utils/build-efi-hello-world.sh
+rm -rf "$root"
+mkdir -p "$root"
+(cd "$root" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
+mkdir -p "$root/efi"
+cp "${targets[@]}" "$root/efi/"
+cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$root/efi/"
+chmod 755 "$root/efi/"*.efi
+(cd "$root" && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) >"$output"
+rm -rf "$root"

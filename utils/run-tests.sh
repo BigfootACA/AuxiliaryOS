@@ -99,6 +99,7 @@ need cpio
 say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 
 EXT_DISK="$LOGDIR/ext-regression.img"
+DRIVER_INITRAMFS="$BUILD_DIR/test-initramfs.cpio"
 
 # ---------------------------------------------------------------- device tree
 #
@@ -132,6 +133,9 @@ run_case(){
 		return 1
 	fi
 	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
+	case "$args" in
+		*driver_selftest=all*)extra="-m 512 -initrd $DRIVER_INITRAMFS";;
+	esac
 	if [ "$storage" = ext ];then
 		extra="$extra -drive if=none,file=$EXT_DISK,format=raw,id=extdisk"
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
@@ -370,12 +374,23 @@ if ! make -j"$BUILD_JOBS" >"$LOGDIR/build.log" 2>&1;then
 	exit 1
 fi
 say "  ok   build"
+[ ! -f "$AUTOCONF" ]||. "$AUTOCONF"
 
 run_backtrace_case
 if [ "$BACKTRACE_ONLY" = 1 ];then
 	echo "$TESTS checks, $FAILURES failures"
 	[ "$FAILURES" = 0 ]
 	exit $?
+fi
+
+if [ "${CONFIG_FULL_SELFTEST:-n}" = y ];then
+	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
+	if ! O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh "$DRIVER_INITRAMFS" \
+		>"$LOGDIR/driver-initramfs.log" 2>&1;then
+		echo "FAIL: driver selftest fixtures"
+		tail -30 "$LOGDIR/driver-initramfs.log"
+		exit 1
+	fi
 fi
 
 # The complete userspace boot gets a partitioned ext2/ext3/ext4 disk. Create
