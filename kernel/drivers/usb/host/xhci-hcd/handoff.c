@@ -3,6 +3,7 @@
 #include"../xhci.h"
 #include<kernel/mm/mmio.h>
 #include<kernel/time/timer.h>
+#include<kernel/task/task.h>
 
 typedef struct xhci_handoff{
 	xhci_controller*controller;
@@ -26,6 +27,7 @@ static int readers_idle(xhci_controller*xhci,uint64_t timeout_ms){
 	uint64_t start=timer_read_milliseconds();
 	while(__atomic_load_n(&xhci->interrupt_readers,__ATOMIC_SEQ_CST)){
 		if(timer_read_milliseconds()-start>=timeout_ms)return ETIMEDOUT;
+		task_yield_if_safe();
 		cpu_relax();
 	}
 	return 0;
@@ -69,6 +71,7 @@ int xhci_handoff_stop(void*prepared,uint64_t timeout_ms){
 		if(status==UINT32_MAX)return ENODEV;
 		if(status&XHCI_STS_HALTED)break;
 		if(timer_read_milliseconds()-start>=timeout_ms)return ETIMEDOUT;
+		task_yield_if_safe();
 		cpu_relax();
 	}
 	int error=readers_idle(xhci,timeout_ms);
@@ -83,6 +86,7 @@ int xhci_handoff_stop(void*prepared,uint64_t timeout_ms){
 		if(control==UINT32_MAX||status==UINT32_MAX)return ENODEV;
 		if(!(control&XHCI_CMD_RESET)&&!(status&XHCI_STS_CNR))break;
 		if(timer_read_milliseconds()-start>=timeout_ms)return ETIMEDOUT;
+		task_yield_if_safe();
 		cpu_relax();
 	}
 	xhci->running=false;

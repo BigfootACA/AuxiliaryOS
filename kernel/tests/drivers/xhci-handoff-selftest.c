@@ -79,8 +79,31 @@ static void gate_tests(xhci_controller*xhci,usb_device*udev){
 	xhci_handoff_release(prepared);
 }
 
-static void stop_tests(xhci_controller*xhci,mm_pinned_region*memory,bool halted){
+static struct{
+	completion done;
+	bool observed;
+}reset_fixture;
+
+static int reset_worker(void*arg){
+	xhci_controller*xhci=arg;
+	for(unsigned wait=0;wait<200;wait++){
+		uint32_t command=mmio_read32(xhci->op);
+		if(command&XHCI_CMD_RESET){
+			reset_fixture.observed=true;
+			mmio_write32(xhci->op,command&~XHCI_CMD_RESET);
+			mmio_write32(xhci->op+4,XHCI_STS_HALTED);
+			complete(&reset_fixture.done);
+			return 0;
+		}
+		task_msleep(1);
+	}
+	complete(&reset_fixture.done);
+	return ETIMEDOUT;
+}
+
+static bool stop_tests(xhci_controller*xhci,mm_pinned_region*memory,bool halted){
 	void*prepared=NULL;
+	task*worker=NULL;
 	uint64_t*data=mm_pinned_data(memory);
 	const uint64_t marker=UINT64_C(0x123456789abcdef0);
 	data[0]=marker;
@@ -95,9 +118,32 @@ static void stop_tests(xhci_controller*xhci,mm_pinned_region*memory,bool halted)
 	if(!check(!xhci_handoff_prepare(xhci,&prepared)&&!xhci_handoff_drain(prepared,1),"prepare and drain an idle simulated controller")){
 		xhci_handoff_rollback(prepared);
 		xhci_handoff_release(prepared);
-		return;
+		return true;
 	}
-	int error=xhci_handoff_stop(prepared,1);
+	if(halted){
+		reset_fixture.observed=false;
+		completion_init(&reset_fixture.done,"xhci-reset-fixture");
+		worker=task_create_kernel_ex(
+			"xhci-reset-fixture",reset_worker,xhci,TASK_PRIORITY_DEFAULT,false
+		);
+		if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
+		check(worker!=NULL,"start a bounded controller reset emulator");
+	}
+	int error=xhci_handoff_stop(prepared,halted?100:1);
+	if(worker){
+		if(!check(
+			!wait_for_completion_timeout(&reset_fixture.done,1000),
+			"the reset emulator finishes within its deadline"
+		)){
+			xhci_handoff_release(prepared);
+			return false;
+		}
+		int code=0;
+		check(
+			!task_join(worker,&code)&&!code&&reset_fixture.observed,
+			"the controller acknowledges HCRST before DMA retirement"
+		);
+	}
 	if(halted){
 		check(!error&&!xhci->running&&xhci->dma_quiesced,"confirmed Halted status completes hardware retirement");
 		check(!(mmio_read32(xhci->op)&(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE)),"stop clears both running and interrupt-enable command bits");
@@ -114,6 +160,7 @@ static void stop_tests(xhci_controller*xhci,mm_pinned_region*memory,bool halted)
 	/* This is private RAM standing in for registers; no real controller or
 	 * DMA engine is resumed. Restore only the fixture gate for its next case. */
 	usb_hcd_handoff_resume(&xhci->hcd);
+	return true;
 }
 
 static int selftest(void){
@@ -136,7 +183,7 @@ static int selftest(void){
 	udev->enumerating=true;
 	gate_tests(xhci,udev);
 	poller_freeze(&xhci->hcd);
-	stop_tests(xhci,memory,true);
+	if(!stop_tests(xhci,memory,true))goto report;
 	stop_tests(xhci,memory,false);
 done:
 	if(udev)usb_free_device(udev);
@@ -144,6 +191,7 @@ done:
 	mm_pinned_unref(memory);
 	free(registers);
 	free(xhci);
+report:
 	log_info("xHCI handoff self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
