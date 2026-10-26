@@ -2,6 +2,7 @@ user-exec-deps := $(O)/user/libc.so $(O)/user/start.c.o
 include $(TOPDIR)/user/libc/Makefile
 include $(TOPDIR)/user/libconf/Makefile
 include $(TOPDIR)/user/libfuse/Makefile
+include $(TOPDIR)/user/libcompress/Makefile
 include $(TOPDIR)/user/confd/Makefile
 include $(TOPDIR)/user/ldso/Makefile
 include $(TOPDIR)/user/gui/Makefile
