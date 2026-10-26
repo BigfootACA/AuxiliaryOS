@@ -140,7 +140,7 @@ int usb_set_configuration(usb_device*udev,uint8_t configuration){
  * configuration guard it works from a probe and beside other transfers, where
  * a driver recovering from a stall needs it.
  */
-int usb_clear_halt(usb_device*udev,uint8_t endpoint){
+static int usb_clear_halt_impl(usb_device*udev,uint8_t endpoint){
 	usb_hcd*hcd;
 	int r;
 	if(unlikely(!udev||(endpoint&~(USB_DIR_IN|USB_ENDPOINT_NUMBER_MASK))))RET(EINVAL);
@@ -149,5 +149,13 @@ int usb_clear_halt(usb_device*udev,uint8_t endpoint){
 	else if(!usb_find_endpoint(udev,endpoint))r=ENOENT;
 	else r=usb_control_msg(udev,USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_ENDPOINT,USB_REQ_CLEAR_FEATURE,USB_ENDPOINT_HALT,endpoint,NULL,0,NULL);
 	usb_hcd_release_device(hcd,udev);
+	return r;
+}
+
+int usb_clear_halt(usb_device*udev,uint8_t endpoint){
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+	r=usb_clear_halt_impl(udev,endpoint);
+	device_handoff_mutation_end();
 	return r;
 }
