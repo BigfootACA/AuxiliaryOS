@@ -18,6 +18,8 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/core/driver.h>
+#include<libfdt.h>
 
 #define TEST_DEVICES 5
 
@@ -41,6 +43,52 @@ static void check(bool ok,const char*what){
 		failed++;
 		log_error("FAIL: %s",what);
 	}
+}
+
+static void touchscreen_properties_selftest(void){
+	static const char*const flags[]={"touchscreen-inverted-x","touchscreen-inverted-y","touchscreen-swapped-x-y"};
+	struct{
+		input_dev input;
+		device parent;
+		uint32_t storage[256];
+		fdt tree;
+	}*f=zalloc(sizeof(*f));
+	touchscreen_properties prop;
+	if(!f){check(false,"allocate touchscreen property fixture");return;}
+	f->tree=f->storage;
+	f->parent.of=(of_node){.fdt=&f->tree,.node=0};
+	for(unsigned mt=0;mt<2;mt++){
+		unsigned x=mt?ABS_MT_POSITION_X:ABS_X,y=mt?ABS_MT_POSITION_Y:ABS_Y;
+		if(fdt_create_empty_tree(f->tree,sizeof(f->storage))){check(false,"create transform device tree");break;}
+		f->input=(input_dev){.name="input-test-transform",.dev=&f->parent,.kind=INPUT_DEVICE_TOUCHSCREEN};
+		check(!input_set_abs_params(&f->input,x,0,239,0,0,0)&&
+			!input_set_abs_params(&f->input,y,0,399,0,0,0),"configure controller coordinate defaults");
+		check(!touchscreen_parse_properties(&f->input,mt,&prop)&&prop.max_x==239&&prop.max_y==399,
+			"retain controller ranges when size properties are absent");
+		check(!fdt_setprop_u32(f->tree,0,"touchscreen-size-x",300)&&
+			!fdt_setprop_u32(f->tree,0,"touchscreen-size-y",500),"set explicit touchscreen dimensions");
+		if(input_register_device(&f->input)){check(false,"register transform fixture");break;}
+		for(unsigned mask=0;mask<8;mask++){
+			for(unsigned bit=0;bit<ARRAY_SIZE(flags);bit++){
+				if(mask&BIT(bit))fdt_setprop(f->tree,0,flags[bit],NULL,0);
+				else fdt_delprop(f->tree,0,flags[bit]);
+			}
+			check(!touchscreen_parse_properties(&f->input,mt,&prop)&&prop.max_x==299&&prop.max_y==499,
+				"preserve raw coordinate limits before transforms");
+			check(f->input.absinfo[x].maximum==((mask&4)?499:299)&&
+				f->input.absinfo[y].maximum==((mask&4)?299:499),"advertise swapped absolute axis ranges");
+			unsigned px=(mask&1)?228:71,py=(mask&2)?367:132;
+			touchscreen_report_pos(&f->input,&prop,71,132,mt);
+			check(f->input.absinfo[x].value==((mask&4)?py:px)&&
+				f->input.absinfo[y].value==((mask&4)?px:py),"invert raw axes before swapping coordinates");
+			px=(mask&1)?0:299,py=(mask&2)?0:499;
+			touchscreen_report_pos(&f->input,&prop,UINT32_MAX,UINT32_MAX,mt);
+			check(f->input.absinfo[x].value==((mask&4)?py:px)&&
+				f->input.absinfo[y].value==((mask&4)?px:py),"clamp raw coordinates before inversion");
+		}
+		if(input_unregister_device(&f->input)){check(false,"unregister transform fixture");return;}
+	}
+	free(f);
 }
 
 static bool test_match(input_dev*dev,void*data){
@@ -244,6 +292,7 @@ static int input_selftest(void){
 	check(all_state.disconnects==TEST_DEVICES,"disconnect handlers during device teardown");
 	check(input_unregister_handler(&all_handler)==0,"unregister the remaining handler");
 	check(input_find_device(devs[1].name)==NULL,"remove devices from the registry");
+	touchscreen_properties_selftest();
 	log_info("=== input self test done: %zu passed, %zu failed ===",passed,failed);
 	free(events);
 	free(devs);

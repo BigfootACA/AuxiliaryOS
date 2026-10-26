@@ -818,28 +818,32 @@ int touchscreen_parse_properties(input_dev*dev,bool multitouch,touchscreen_prope
 	int r;
 	if(unlikely(!dev||!dev->dev||!properties))return EINVAL;
 	memzero(properties,sizeof(*properties));
-	if((r=of_read_u32(&dev->dev->of,"touchscreen-size-x",&size_x))!=0)
-		return r==-FDT_ERR_NOTFOUND?ENOENT:r;
-	if((r=of_read_u32(&dev->dev->of,"touchscreen-size-y",&size_y))!=0)
-		return r==-FDT_ERR_NOTFOUND?ENOENT:r;
+	r=of_read_u32(&dev->dev->of,"touchscreen-size-x",&size_x);
+	if(r==-FDT_ERR_NOTFOUND&&input_test_capability(dev,EV_ABS,x)&&dev->absinfo[x].maximum>=0)
+		size_x=(uint32_t)dev->absinfo[x].maximum+1U;
+	else if(r)return r==-FDT_ERR_NOTFOUND?ENOENT:r;
+	r=of_read_u32(&dev->dev->of,"touchscreen-size-y",&size_y);
+	if(r==-FDT_ERR_NOTFOUND&&input_test_capability(dev,EV_ABS,y)&&dev->absinfo[y].maximum>=0)
+		size_y=(uint32_t)dev->absinfo[y].maximum+1U;
+	else if(r)return r==-FDT_ERR_NOTFOUND?ENOENT:r;
 	if(unlikely(!size_x||!size_y||size_x>INT_MAX||size_y>INT_MAX))
 		return ERANGE;
 	properties->max_x=size_x-1U,properties->max_y=size_y-1U;
 	properties->invert_x=input_property_present(dev->dev,"touchscreen-inverted-x");
 	properties->invert_y=input_property_present(dev->dev,"touchscreen-inverted-y");
 	properties->swap_x_y=input_property_present(dev->dev,"touchscreen-swapped-x-y");
-	CHKRET(input_set_abs_params(dev,x,0,(int)properties->max_x,0,0,0));
-	CHKRET(input_set_abs_params(dev,y,0,(int)properties->max_y,0,0,0));
+	CHKRET(input_set_abs_params(dev,x,0,(int)(properties->swap_x_y?properties->max_y:properties->max_x),0,0,0));
+	CHKRET(input_set_abs_params(dev,y,0,(int)(properties->swap_x_y?properties->max_x:properties->max_y),0,0,0));
 	return 0;
 }
 
 void touchscreen_report_pos(input_dev*dev,const touchscreen_properties*properties,uint32_t x,uint32_t y,bool multitouch){
 	uint32_t value;
 	if(!dev||!properties)return;
-	if(properties->swap_x_y)value=x,x=y,y=value;
 	x=MIN(x,properties->max_x),y=MIN(y,properties->max_y);
 	if(properties->invert_x)x=properties->max_x-x;
 	if(properties->invert_y)y=properties->max_y-y;
+	if(properties->swap_x_y)value=x,x=y,y=value;
 	input_report_abs(dev,multitouch?ABS_MT_POSITION_X:ABS_X,(int)x);
 	input_report_abs(dev,multitouch?ABS_MT_POSITION_Y:ABS_Y,(int)y);
 }

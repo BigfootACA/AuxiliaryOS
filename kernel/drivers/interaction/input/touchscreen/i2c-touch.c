@@ -201,15 +201,11 @@ int touch_geometry(i2c_touch*ts){
 }
 
 static int touch_properties(i2c_touch*ts){
-	of_node*node=&ts->dev->of;
 	int r=touch_geometry(ts);
 	if(r)return r;
-	fdt tree=device_get_fdt(ts->dev);
-	ts->prop.invert_x=!!fdt_getprop(tree,node->node,"touchscreen-inverted-x",NULL);
-	ts->prop.invert_y=!!fdt_getprop(tree,node->node,"touchscreen-inverted-y",NULL);
-	ts->prop.swap_x_y=!!fdt_getprop(tree,node->node,"touchscreen-swapped-x-y",NULL);
 	if((r=input_set_abs_params(&ts->input,ABS_MT_POSITION_X,0,ts->prop.max_x,0,0,0))!=0)return r;
 	if((r=input_set_abs_params(&ts->input,ABS_MT_POSITION_Y,0,ts->prop.max_y,0,0,0))!=0)return r;
+	if((r=touchscreen_parse_properties(&ts->input,true,&ts->prop))!=0)return r;
 	if((r=input_set_abs_params(&ts->input,ABS_MT_PRESSURE,0,255,0,0,0))!=0)return r;
 	return input_mt_init_slots(&ts->input,ts->slots,INPUT_MT_DIRECT);
 }
