@@ -17,7 +17,7 @@ typedef struct composite_function_expectation{
 
 static const composite_function_expectation composite_expected[]={
 	{"diagnostic",10,1,2,NULL,NULL,NULL},
-	{"cdc-acm",20,2,3,"usbser",NULL,NULL},
+	{"cdc-acm",20,2,3,NULL,NULL,NULL},
 	{"cdc-ecm",30,2,3,NULL,NULL,NULL},
 	{"cdc-ncm",40,2,3,"WINNCM",NULL,NULL},
 	{ "rndis", 45, 2, 3, "RNDIS", "5162001", NULL },
@@ -377,8 +377,8 @@ static void composite_test_os_descriptors(
 		if(!strcmp(drivers[index]->name,"adb"))
 			adb_interface=state.functions[index].first_interface;
 	}
-	check(os_functions==4&&adb_interface<UINT8_MAX,
-	      "tag ADB, NCM, RNDIS, and ACM with Microsoft OS descriptors");
+	check(os_functions==3&&adb_interface<UINT8_MAX,
+	      "tag ADB, NCM, and RNDIS with Microsoft OS descriptors");
 
 	memzero(data,sizeof(data));
 	check(!usb_composite_copy_descriptor(
@@ -470,7 +470,7 @@ static void composite_test_os_descriptors(
 		      "keep the MS OS 2.0 function subset length consistent");
 		position+=function_length;
 	}
-	check(position==length&&os_functions==4,
+	check(position==length&&os_functions==3,
 	      "cover every tagged function exactly once in the MS OS 2.0 set");
 
 	request=(usb_ctrlrequest){

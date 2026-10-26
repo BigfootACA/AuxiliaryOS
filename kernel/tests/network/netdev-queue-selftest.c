@@ -56,6 +56,7 @@ struct queue_fixture {
 	uint8_t fail_id;
 	const void *held_packet;
 	int stop_error;
+	int retry_error;
 	bool wake_retry;
 	bool driver_down;
 	bool invalid;
@@ -201,7 +202,7 @@ static int queue_test_output(net_device *dev, uint16_t protocol,
 		fixture->held_packet = packet;
 	if (fixture->retries) {
 		fixture->retries--;
-		error = EAGAIN;
+		error = fixture->retry_error;
 	}
 	if (fixture->wake_retry) {
 		fixture->wake_retry = false;
@@ -328,6 +329,7 @@ static struct queue_fixture *queue_create(unsigned int length)
 		return NULL;
 	fixture = netdev_priv(dev);
 	fixture->dev = dev;
+	fixture->retry_error = EAGAIN;
 	spinlock_init(&fixture->lock);
 	completion_init(&fixture->entered, "queue-test-entered");
 	completion_init(&fixture->release, "queue-test-release");
@@ -354,6 +356,7 @@ static void queue_cleanup(struct queue_fixture *fixture)
 
 	fixture->hold_id = 0;
 	fixture->retries = 0;
+	fixture->retry_error = 0;
 	fixture->wake_retry = false;
 	fixture->stop_error = 0;
 	spinlock_unlock_irqrestore(&fixture->lock, flags);
@@ -455,6 +458,7 @@ static void queue_retry_case(bool early_wake)
 
 	if (!fixture)
 		return;
+	fixture->retry_error = EAGAIN;
 	fixture->retries = early_wake ? 0 : 3;
 	fixture->wake_retry = early_wake;
 	memset(packet, 9, sizeof(packet));
@@ -475,6 +479,34 @@ static void queue_retry_case(bool early_wake)
 		    "retry only refused attempts without duplicating acceptance");
 	if (!early_wake)
 		queue_check(spaced, "wait at least one millisecond between unwoken retries");
+	queue_cleanup(fixture);
+}
+
+static void queue_retry_status_case(int error, bool queued)
+{
+	struct queue_fixture *fixture = queue_create(4);
+	uint8_t packet[QUEUE_TEST_PACKET];
+	struct queue_state state;
+
+	if (!fixture)
+		return;
+	fixture->retry_error = error;
+	fixture->retries = 1;
+	memset(packet, 11, sizeof(packet));
+	if (queued)
+		queue_check(!netdev_tx_stop(fixture->dev) &&
+			    !netdev_queue_xmit(fixture->dev, packet, sizeof(packet)) &&
+			    !netdev_tx_wake(fixture->dev),
+			    "start transient output behind a stopped driver");
+	else
+		queue_check(!netdev_queue_xmit(fixture->dev, packet, sizeof(packet)),
+			    "accept transient output on the fast path");
+	queue_check(queue_wait_records(fixture, 1) && queue_wait_idle(fixture) &&
+		    queue_records_match(fixture, (uint8_t[]) { 11 }, 1),
+		    "retry ENOMEM and EBUSY instead of consuming the frame");
+	state = queue_snapshot(fixture->dev);
+	queue_check(!state.stats.tx_dropped && state.stats.tx_packets == 1,
+		    "account a recovered transient refusal without a drop");
 	queue_cleanup(fixture);
 }
 
@@ -917,6 +949,10 @@ static int netdev_queue_selftest(void)
 	queue_fifo_case();
 	queue_retry_case(false);
 	queue_retry_case(true);
+	queue_retry_status_case(ENOMEM, false);
+	queue_retry_status_case(ENOMEM, true);
+	queue_retry_status_case(EBUSY, false);
+	queue_retry_status_case(EBUSY, true);
 	queue_disabled_case();
 	queue_error_case();
 	queue_metadata_case();

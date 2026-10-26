@@ -142,6 +142,12 @@ static uint64_t queue_retry_locked(net_device *dev, uint64_t generation)
 	       now + TX_BUSY_RETRY_MS;
 }
 
+static bool queue_retryable(int status)
+{
+	return status == EAGAIN || status == ENOSPC ||
+	       status == ENOMEM || status == EBUSY;
+}
+
 static void queue_finish(net_device *dev, uint64_t deadline, bool resource_busy,
 			 uint64_t retry_generation)
 {
@@ -191,7 +197,7 @@ static void queue_run(net_device *dev)
 		if (status < 0)
 			status = -status;
 		flags = spinlock_lock_irqsave(&dev->lock);
-		if (status == EAGAIN || status == ENOSPC) {
+		if (queue_retryable(status)) {
 			resource_busy = true;
 			retry_generation = generation;
 			deadline = queue_retry_locked(dev, generation);
@@ -298,7 +304,7 @@ static int queue_fast(net_device *dev, uint16_t protocol, const void *data,
 	status = netdev_xmit_queued(dev, protocol, data, length, protocol_aware, offload);
 	if (status < 0)
 		status = -status;
-	retry = status == EAGAIN || status == ENOSPC;
+	retry = queue_retryable(status);
 	if (retry)
 		packet = queue_copy(protocol, data, length, protocol_aware, offload);
 	flags = spinlock_lock_irqsave(&dev->lock);
