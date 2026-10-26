@@ -317,6 +317,8 @@ static const struct qcom_icc_desc sm8750_system_noc = {
 	.num_bcms = ARRAY_SIZE(system_noc_bcms),
 };
 
+#include "cesta-data.h"
+
 static of_match qnoc_of_match[] = {
 	{"qcom,sm8750-aggre1-noc",&sm8750_aggre1_noc},
 	{"qcom,sm8750-aggre2-noc",&sm8750_aggre2_noc},
@@ -337,14 +339,14 @@ static of_match qnoc_of_match[] = {
 	{"qcom,sun-clk_virt",&sm8750_clk_virt},
 	{"qcom,sun-cnoc_cfg",&sm8750_config_noc},
 	{"qcom,sun-cnoc_main",&sm8750_cnoc_main},
-	{"qcom,sun-gem_noc",&sm8750_gem_noc},
+	{"qcom,sun-gem_noc",&sun_cesta_gem},
 	{"qcom,sun-lpass_ag_noc",&sm8750_lpass_ag_noc},
 	{"qcom,sun-lpass_lpiaon_noc",&sm8750_lpass_lpiaon_noc},
 	{"qcom,sun-lpass_lpicx_noc",&sm8750_lpass_lpicx_noc},
-	{"qcom,sun-mc_virt",&sm8750_mc_virt},
+	{"qcom,sun-mc_virt",&sun_cesta_mc},
 	{"qcom,sun-mmss_noc",&sm8750_mmss_noc},
 	{"qcom,sun-nsp_noc",&sm8750_nsp_noc},
-	{"qcom,sun-pcie_anoc",&sm8750_pcie_anoc},
+	{"qcom,sun-pcie_anoc",&sun_cesta_pcie},
 	{"qcom,sun-system_noc",&sm8750_system_noc},
 	{}
 };

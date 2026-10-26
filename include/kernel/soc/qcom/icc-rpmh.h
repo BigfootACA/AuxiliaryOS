@@ -87,6 +87,7 @@ struct qcom_icc_node{
 
 struct qcom_icc_bcm{
 	const char*name;
+	uint32_t crm_node;
 	uint32_t type;
 	uint32_t addr;
 	uint64_t vote_x[QCOM_ICC_NUM_BUCKETS];
@@ -124,6 +125,8 @@ typedef struct qcom_icc_desc{
 	/* Virtual voter or CRM IDs that need a separate topology, not an HLOS alias. */
 	const uint16_t*unsupported_ids;
 	size_t num_unsupported_ids;
+	const qcom_icc_id_map*extra_downstream_ids;
+	size_t num_extra_downstream_ids;
 	const regmap_config*config;
 	qcom_icc_node*const*nodes;
 	size_t num_nodes;

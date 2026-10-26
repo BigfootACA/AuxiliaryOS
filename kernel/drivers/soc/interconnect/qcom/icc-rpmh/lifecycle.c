@@ -4,6 +4,15 @@
 #define TAG "qcom-icc-rpmh"
 #include"icc-rpmh.h"
 
+static void release_voters(qcom_icc_provider*qp){
+	for(size_t i=0;i<qp->num_voters;i++){
+		qcom_icc_bcm_voter_put(qp->voters[i]);
+		qp->voters[i]=NULL;
+	}
+	qp->num_voters=0;
+	qp->voter=NULL;
+}
+
 static bool qcom_provider_in_use(qcom_icc_provider*qp){
 	for(qcom_icc_request*request=qcom_requests;request;request=request->next)
 		for(size_t i=0;i<request->num_nodes;i++)
@@ -35,12 +44,26 @@ static int qcom_initial_commit(qcom_icc_provider*qp){
 	return r;
 }
 
-/* A one-cell downstream provider names nodes by their binding-wide number; ENOENT marks one not modelled here. */
+static bool downstream_id(const qcom_icc_id_map*ids,size_t count,uint32_t id,uint32_t*node){
+	size_t low=0,high=count;
+	while(low<high){
+		size_t middle=low+(high-low)/2;
+		if(ids[middle].id<id)low=middle+1;
+		else high=middle;
+	}
+	if(low>=count||ids[low].id!=id)return false;
+	*node=ids[low].node;
+	return true;
+}
+
+/* A one-cell downstream provider names nodes by their binding-wide number. */
 int qcom_icc_xlate(icc_provider*provider,const uint32_t*args,unsigned count,icc_endpoint*endpoint){
 	qcom_icc_provider*qp=provider?provider->data:NULL;
 	const qcom_icc_desc*desc=qp?qp->desc:NULL;
 	size_t low=0,high;
 	uint32_t node;
+	bool extra=false;
+	int r;
 	if(!desc||!desc->downstream_ids||provider->cells!=1||count!=1||!args)
 		return icc_provider_onecell_xlate(provider,args,count,endpoint);
 	high=desc->num_unsupported_ids;
@@ -50,17 +73,14 @@ int qcom_icc_xlate(icc_provider*provider,const uint32_t*args,unsigned count,icc_
 		else high=middle;
 	}
 	if(low<desc->num_unsupported_ids&&desc->unsupported_ids[low]==args[0])return ENOTSUP;
-	low=0;
-	high=desc->num_downstream_ids;
-	while(low<high){
-		size_t middle=low+(high-low)/2;
-		if(desc->downstream_ids[middle].id<args[0])low=middle+1;
-		else high=middle;
+	if(!downstream_id(desc->downstream_ids,desc->num_downstream_ids,args[0],&node)){
+		if(!downstream_id(desc->extra_downstream_ids,desc->num_extra_downstream_ids,args[0],&node))return ENOENT;
+		extra=true;
 	}
-	if(low>=desc->num_downstream_ids||desc->downstream_ids[low].id!=args[0])return ENOENT;
-	node=desc->downstream_ids[low].node;
 	if(node>=desc->num_nodes||!desc->nodes[node])return ENOENT;
-	return icc_provider_onecell_xlate(provider,&node,1,endpoint);
+	r=icc_provider_onecell_xlate(provider,&node,1,endpoint);
+	if(!r&&extra)endpoint->tag=QCOM_ICC_TAG_ACTIVE_ONLY;
+	return r;
 }
 
 int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
@@ -71,6 +91,7 @@ int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 	if(unlikely(!dev||(qp=dev->data)==NULL))return EINVAL;
 	if(unlikely(!desc||!desc->nodes||!desc->num_nodes))return EINVAL;
 	if(desc->num_voters>QCOM_ICC_MAX_VOTERS||(desc->num_voters&&!desc->voters))return EINVAL;
+	if(desc->num_bcms>QCOM_ICC_MAX_BCMS)return E2BIG;
 	memzero(qp,sizeof(*qp));
 	qp->dev=dev;
 	qp->desc=desc;
@@ -153,9 +174,7 @@ int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 		for(size_t i=0;i<acquired;i++)qcom_bcm_put(desc->bcms[i]);
 		mutex_unlock(&qcom_icc_lock);
 	}
-	for(size_t i=0;i<qp->num_voters;i++)qcom_icc_bcm_voter_put(qp->voters[i]);
-	qp->voter=NULL;
-	qp->num_voters=0;
+	release_voters(qp);
 	return r;
 }
 
@@ -224,8 +243,6 @@ int qcom_icc_rpmh_remove(device*dev){
 	mutex_unlock(&qcom_icc_lock);
 	if(r)return r;
 	qcom_qos_release(qp);
-	for(size_t i=0;i<qp->num_voters;i++)qcom_icc_bcm_voter_put(qp->voters[i]);
-	qp->voter=NULL;
-	qp->num_voters=0;
+	release_voters(qp);
 	return 0;
 }

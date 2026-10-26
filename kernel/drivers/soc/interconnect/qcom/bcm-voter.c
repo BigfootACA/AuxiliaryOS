@@ -29,6 +29,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/qcom/rpmh.h>
 #include<kernel/soc/qcom/icc-rpmh.h>
+#include<kernel/soc/qcom/crm.h>
 
 #define BCM_TCS_COMMIT BIT(30)
 #define BCM_TCS_VALID BIT(29)
@@ -61,6 +62,10 @@ struct bcm_voter{
 	bool registered;
 	bool removing;
 	bool owned;
+	const char*crm_name;
+	qcom_crm_client*crm;
+	unsigned crm_id,crm_states;
+	bool crm_sw;
 };
 
 static spinlock voter_registry_lock=spinlock_initiator;
@@ -252,6 +257,19 @@ int qcom_icc_bcm_voter_commit(bcm_voter*voter,qcom_icc_bcm*const*input,size_t co
 		active[active_count++]=bcm;
 	}
 	if(!active_count)goto done;
+	if(voter->crm_name){
+		if(!voter->crm){r=EPROBE_DEFER;goto done;}
+		for(size_t i=0;i<active_count;i++){
+			uint32_t votes[QCOM_CRM_MAX_STATES];
+			for(unsigned state=0;state<voter->crm_states;state++)
+				votes[state]=state<QCOM_ICC_NUM_BUCKETS?
+					qcom_bcm_command_data(active[i],state,true)|BCM_TCS_VALID:
+					BCM_TCS_COMMIT|BCM_TCS_VALID;
+			if((r=qcom_crm_set_bw(voter->crm,active[i]->crm_node,votes,voter->crm_states)))goto done;
+		}
+		for(size_t i=0;i<active_count;i++)active[i]->dirty=false;
+		goto done;
+	}
 	for(size_t i=0;i<active_count;i++){
 		qcom_icc_bcm*bcm=active[i];
 		bool needed=bcm->vote_x[QCOM_ICC_BUCKET_WAKE]!=
@@ -321,6 +339,18 @@ bcm_voter*qcom_icc_bcm_voter_get(device*dev,const char*name){
 		if(!overflow)device_defer_supplier(dev,&args.node,"qcom,bcm-voters");
 		EPRET(overflow?EOVERFLOW:EPROBE_DEFER);
 	}
+	if(voter->crm_name){
+		r=mutex_lock(&voter->lock);
+		if(!r){
+			if(voter->crm_sw)r=ENOTSUP;
+			else if(!voter->crm){
+				voter->crm=qcom_crm_get(voter->dev,voter->crm_name,voter->crm_id);
+				if(!voter->crm)r=errno?:EPROBE_DEFER;
+			}
+			mutex_unlock(&voter->lock);
+		}
+		if(r){qcom_icc_bcm_voter_put(voter);EPRET(r);}
+	}
 	errno=0;
 	return voter;
 }
@@ -348,6 +378,17 @@ static int bcm_voter_probe(device*dev){
 	voter->dev=dev;
 	voter->node=dev->of.node;
 	mutex_init(&voter->lock,"bcm-voter");
+	if(fdt_getprop(voter->tree,voter->node,"qcom,crm-name",NULL)){
+		int length;
+		uint32_t id,states;
+		voter->crm_name=fdt_stringlist_get(voter->tree,voter->node,"qcom,crm-name",0,&length);
+		if(!voter->crm_name||of_read_u32(&dev->of,"qcom,crm-client-idx",&id)||
+			of_read_u32(&dev->of,"qcom,crm-pwr-states",&states)||
+			!states||states>QCOM_CRM_MAX_STATES)return EINVAL;
+		voter->crm_id=id;
+		voter->crm_states=states;
+		voter->crm_sw=of_read_bool(&dev->of,"qcom,crm-sw-client");
+	}
 	r=of_read_u32(&dev->of,"qcom,tcs-wait",&wait);
 	if(!r)voter->tcs_wait=wait;
 	else if(r==ENOENT||r==-FDT_ERR_NOTFOUND)
@@ -364,7 +405,7 @@ static int bcm_voter_probe(device*dev){
 	voter->next=voters;
 	voters=voter;
 	spinlock_unlock(&voter_registry_lock);
-	dev_info(dev,"Qualcomm RPMh BCM voter ready");
+	dev_info(dev,"Qualcomm BCM voter registered");
 	return 0;
 }
 
@@ -391,6 +432,8 @@ static int bcm_voter_remove(device*dev){
 	voter->ws_bcms=NULL;
 	voter->ws_count=0;
 	voter->ws_capacity=0;
+	qcom_crm_put(voter->crm);
+	voter->crm=NULL;
 	return 0;
 }
 
