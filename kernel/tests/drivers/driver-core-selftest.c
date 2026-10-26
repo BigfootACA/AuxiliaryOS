@@ -159,6 +159,39 @@ fail:
 	return EIO;
 }
 
+static int manual_power_selftest(void){
+	uint64_t storage[128];
+	fdt tree=storage;
+	fdt32_t domain[]={cpu_to_fdt32(1U),0U};
+	driver manual=driver_lifecycle_mock;
+	device*dev=NULL;
+	int supplier,node,error=EIO;
+	if(fdt_create_empty_tree(tree,sizeof(storage)))return EIO;
+	supplier=fdt_add_subnode(tree,0,"power");
+	if(supplier<0||fdt_setprop_u32(tree,supplier,"phandle",1U)||
+		fdt_setprop_u32(tree,supplier,"#power-domain-cells",1U))return EIO;
+	node=fdt_add_subnode(tree,0,"consumer");
+	if(node<0||fdt_setprop(tree,node,"power-domains",domain,sizeof(domain)))return EIO;
+	for(unsigned mode=0;mode<2U;mode++){
+		dev=driver_lifecycle_device("driver-selftest-power");
+		if(!dev)return ENOMEM;
+		manual.features.manual_power=true;
+		if(mode)dev->driver=&manual;
+		dev->of=(of_node){.fdt=&tree,.node=node};
+		if(device_register(drv_system,dev))goto out;
+		int result=driver_call_probe(dev);
+		driver_lifecycle_state*state=dev->data;
+		if((!mode&&(result!=EPROBE_DEFER||state->probes))||
+			(mode&&(result||state->probes!=1U||dev->domains_deferred)))goto out;
+		driver_lifecycle_dispose(dev);
+		dev=NULL;
+	}
+	error=0;
+out:
+	driver_lifecycle_dispose(dev);
+	return error;
+}
+
 static int driver_lifecycle_selftest(void){
 	device*ordinary=NULL,*retry=NULL,*parent=NULL,*child=NULL;
 	driver_lifecycle_state*state;
@@ -169,6 +202,7 @@ static int driver_lifecycle_selftest(void){
 			log_error("driver self-test: %s",message); \
 		} \
 	}while(0)
+	check(!manual_power_selftest(),"only runtime-managed drivers bypass automatic power attachment");
 
 	ordinary=driver_lifecycle_device("driver-selftest-ordinary");
 	check(ordinary!=NULL,"allocate an ordinary device");

@@ -84,6 +84,9 @@ union driver_feature{
 		/* The DRIVER_BUS object embeds bus_driver and supplies translate. */
 		bool bus_translate:1;
 		bool describe_only:1;
+		/* The driver sequences its own runtime power-domain references. */
+		bool manual_power:1;
+		bool private_iommu:1;
 		#endif
 	};
 };

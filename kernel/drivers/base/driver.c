@@ -271,7 +271,7 @@ static int driver_call_probe_unlocked(device*dev){
 	device_retranslate_locked(dev);
 	dev_verbose(dev,"probe resources translated");
 	probe_step(dev,"power-domains");
-	if((r=power_domain_attach_all(dev))!=0){
+	if(!dev->driver->features.manual_power&&(r=power_domain_attach_all(dev))!=0){
 		/* Boot consoles run before domain providers exist; firmware keeps them on. */
 		if (dev->features.early && !dev->remove_pending && r == EPROBE_DEFER) {
 			dev->domains_deferred = true;
