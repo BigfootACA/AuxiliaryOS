@@ -551,7 +551,6 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 		.disable_cursor=ui->app,
 		/* At boot the window shows itself, faded in once painted; the app is shown with its frame. */
 		.start_hidden=true,
-		.partial_flush=true,
 	};
 	if(!(ui->window=aux_lv_window_create(&options)))return -1;
 	aux_lv_window_become_default(ui->window);

@@ -59,6 +59,7 @@ struct aux_lv_window{
 	bool transient_modal;
 	bool transient_wm_managed;
 	lv_display_t*display;
+	lv_draw_buf_t direct;
 	lv_indev_t*pointer;
 	lv_indev_t*keypad;
 	lv_group_t*group;
@@ -118,6 +119,7 @@ static int aux_lv_dispatch_queued(aux_lv_window*window,bool skip_frames);
 static int aux_lv_dispatch_transient_events(aux_lv_window*parent);
 static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed);
 static void aux_lv_sync_keypad(aux_lv_window*window);
+static int aux_lv_direct_buffer(aux_lv_window*window);
 
 static int aux_lv_buffer_size(uint32_t width,uint32_t height,size_t*size){
 	size_t stride;
@@ -138,18 +140,15 @@ static int aux_lv_buffers(aux_lv_window*window){
 	uint8_t*old=window->partial,*next=NULL;
 	size_t bytes;
 	bool partial=window->partial_flush||
-		window->client.info.stride!=(uint64_t)window->width*4U||
 		lv_display_get_rotation(display)!=LV_DISPLAY_ROTATION_0;
 	if(aux_lv_buffer_size(width,partial&&height>32U?32U:height,&bytes)<0)return -1;
 	if(partial){
 		next=malloc(bytes);
 		if(!next)return -1;
-	}
+		lv_display_set_buffers(display,next,NULL,(uint32_t)bytes,LV_DISPLAY_RENDER_MODE_PARTIAL);
+	}else if(aux_lv_direct_buffer(window)<0)return -1;
 	window->partial=next;
 	window->partial_bytes=partial?(uint32_t)bytes:0;
-	lv_display_set_buffers(display,partial?next:gui_window_client_pixels(&window->client),
-		NULL,(uint32_t)bytes,
-		partial?LV_DISPLAY_RENDER_MODE_PARTIAL:LV_DISPLAY_RENDER_MODE_DIRECT);
 	window->rotation=lv_display_get_rotation(display);
 	free(old);
 	return 0;
@@ -420,6 +419,21 @@ static void aux_lv_keyboard_reset(aux_lv_window*window){
 	}else window->key_pressed=false;
 	window->key_active=false;
 	window->last_key_code=0;
+}
+
+static int aux_lv_direct_buffer(aux_lv_window*window){
+	const gui_window_info*info=&window->client.info;
+	uint64_t bytes=info->stride*window->height;
+	if(info->stride>UINT16_MAX||bytes>UINT32_MAX||
+		lv_draw_buf_init(&window->direct,window->width,window->height,
+			LV_COLOR_FORMAT_ARGB8888,(uint32_t)info->stride,
+			gui_window_client_pixels(&window->client),(uint32_t)bytes)!=LV_RESULT_OK){
+		errno=EOVERFLOW;
+		return -1;
+	}
+	lv_display_set_draw_buffers(window->display,&window->direct,NULL);
+	lv_display_set_render_mode(window->display,LV_DISPLAY_RENDER_MODE_DIRECT);
+	return 0;
 }
 
 static int aux_lv_reconfigure(aux_lv_window*window){

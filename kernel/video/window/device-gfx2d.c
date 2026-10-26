@@ -48,7 +48,7 @@ static int window_gfx_bo_add(window_request*request,bool import){
 		if(w>GFX2D_MAX_SIZE/bytes)return EOVERFLOW;
 		stride=w*bytes;
 	}
-	if(!h||stride>(GFX2D_MAX_SIZE-g->bytes)/h)return EOVERFLOW;
+	if(!h||stride>(GFX2D_MAX_CLIENT_BYTES-g->bytes)/h)return EOVERFLOW;
 	if(!(b=zalloc(sizeof(*b))))return ENOMEM;
 	if(import){
 		r=ipcbus_kcall_shm(request->call,ipcbus_view_get(request->args,"shm"),&shm);

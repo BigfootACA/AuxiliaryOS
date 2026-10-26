@@ -5,9 +5,10 @@
 #include<stdint.h>
 #include<sys/color.h>
 
-#define GFX2D_MAX_OPS 4096U
-#define GFX2D_MAX_BOS 64U
+#define GFX2D_MAX_OPS 16384U
+#define GFX2D_MAX_BOS 2048U
 #define GFX2D_MAX_SIZE (64U*1024U*1024U)
+#define GFX2D_MAX_CLIENT_BYTES (256U*1024U*1024U)
 #define GFX2D_ABI_VERSION 2U
 #define GFX2D_V1_SIZE 64U
 #define GFX2D_V2_SIZE 272U

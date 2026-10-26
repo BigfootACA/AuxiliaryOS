@@ -11,16 +11,18 @@
 #include<string.h>
 #include<sys/gfx2d.h>
 #include<unistd.h>
+#include<fcntl.h>
 #include<sys/mman.h>
 
 typedef struct gfx_fake{
 	uint32_t bo;
 	uint64_t sequence;
-	unsigned imports,submits,waits,creates,masks,borders,operations,shared;
+	unsigned imports,submits,waits,creates,masks,borders,operations,shared,converts;
 	struct{
 		int fd;
 		uint8_t*data;
 		size_t size,stride;
+		uint32_t format;
 	}buffers[32];
 }gfx_fake;
 
@@ -75,6 +77,8 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 		state->creates++;
 		unsigned id=state->creates+1;
 		state->buffers[id].stride=width*(format==FORMAT_A8?1:4);
+		state->buffers[id].format=format;
+		if(format==FORMAT_BGR565)state->buffers[id].stride=(width*2+3)&~3U;
 		state->buffers[id].size=state->buffers[id].stride*height;
 		state->buffers[id].fd=ipcbus_shm_create("gfx-fake",state->buffers[id].size,(void**)&state->buffers[id].data);
 		if(state->buffers[id].fd<0)return -1;
@@ -104,15 +108,32 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 		ops=data;
 		for(size_t i=0;i<length/sizeof(*ops);i++){
 			const struct gfx2d_cmd*op=&ops[i];
-			if(op->dst!=state->bo||op->to.x+op->to.w>fake->info.width||op->to.y+op->to.h>fake->info.height){errno=EINVAL;return -1;}
+			if(op->dst>=32||(!state->buffers[op->dst].data&&op->dst!=state->bo)){errno=EINVAL;return -1;}
+			uint8_t*destination=op->dst==state->bo?fake->pixels:state->buffers[op->dst].data;
+			size_t stride=op->dst==state->bo?fake->info.stride:state->buffers[op->dst].stride;
+			size_t height=op->dst==state->bo?fake->info.height:state->buffers[op->dst].size/stride;
+			if(op->to.x+op->to.w>stride/4||op->to.y+op->to.h>height){errno=EINVAL;return -1;}
 			if(op->op==GFX2D_ROUND_RECT)for(uint32_t y=0;y<op->to.h;y++)for(uint32_t x=0;x<op->to.w;x++)
-				memcpy(fake->pixels+(op->to.y+y)*fake->info.stride+(op->to.x+x)*4,&op->argb,4);
+				memcpy(destination+(op->to.y+y)*stride+(op->to.x+x)*4,&op->argb,4);
 			if(op->op==GFX2D_AFFINE){
 				if(op->paint.matrix[0]!=65536||op->paint.matrix[4]!=65536||op->paint.matrix[1]||
-					op->paint.matrix[3]||op->paint.matrix[2]||op->paint.matrix[5]){errno=EINVAL;return -1;}
+					op->paint.matrix[3]){errno=EINVAL;return -1;}
+				int32_t sx=op->to.x+op->paint.matrix[2]/65536,sy=op->to.y+op->paint.matrix[5]/65536;
+				if(sx<0||sy<0||(uint32_t)sx+op->to.w>op->from.w||(uint32_t)sy+op->to.h>op->from.h)return -1;
 				for(uint32_t y=0;y<op->to.h;y++)
-					memcpy(fake->pixels+(op->to.y+y)*fake->info.stride+op->to.x*4,
-						state->buffers[op->src].data+(op->from.y+y)*state->buffers[op->src].stride+op->from.x*4,op->to.w*4);
+					memcpy(destination+(op->to.y+y)*stride+op->to.x*4,
+						state->buffers[op->src].data+(sy+y)*state->buffers[op->src].stride+sx*4,op->to.w*4);
+			}
+			if(op->op==GFX2D_CONVERT){
+				if(state->buffers[op->src].format!=FORMAT_BGR565)return -1;
+				state->converts++;
+				for(uint32_t y=0;y<op->to.h;y++)for(uint32_t x=0;x<op->to.w;x++){
+					uint16_t value;
+					memcpy(&value,state->buffers[op->src].data+y*state->buffers[op->src].stride+x*2,2);
+					uint32_t pixel=0xff000000U|((value>>11)*255/31<<16)|
+						(((value>>5)&63)*255/63<<8)|((value&31)*255/31);
+					memcpy(destination+y*stride+x*4,&pixel,4);
+				}
 			}
 			if(op->op==GFX2D_MASK)state->masks++;
 			if(op->op==GFX2D_BORDER)state->borders++;
@@ -295,10 +316,186 @@ out:
 	}
 }
 
+static void(*previous_layer_deinit)(lv_display_t*,lv_layer_t*);
+static bool empty_layer_tasks;
+static unsigned released_layers;
+
+static unsigned open_descriptors(void){
+	unsigned count=0;
+	for(int fd=0;fd<512;fd++)if(fcntl(fd,F_GETFD)>=0)count++;
+	return count;
+}
+
+static void nested_layer_deinit(lv_display_t*display,lv_layer_t*layer){
+	empty_layer_tasks&=layer->draw_task_head==NULL;
+	released_layers++;
+	if(previous_layer_deinit)previous_layer_deinit(display,layer);
+}
+
+static void test_nested_layers(bool failure){
+	window_fake*fake=calloc(1,sizeof(*fake));
+	gfx_fake gfx={0};
+	aux_lv_window*window;
+	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
+	lv_area_t full={0,0,15,15},small={0,0,3,3};
+	lv_draw_rect_dsc_t solid;
+	lv_draw_image_dsc_t image;
+	aux_lv_gfx2d_stats stats;
+	if(!fake){check(false,"allocates nested layer test state");return;}
+	window_fake_init(fake,16,16);
+	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
+	fake->hook=gfx_hook,fake->hook_opaque=&gfx;
+	if(!(window=aux_lv_window_create(&options))){check(false,"creates a nested layer window");goto out;}
+	unsigned descriptors=open_descriptors();
+	lv_display_t*display=aux_lv_window_display(window);
+	lv_refr_set_disp_refreshing(display);
+	lv_layer_t*root=display->layer_head;
+	root->draw_buf=display->buf_act;
+	root->buf_area=full,root->_clip_area=full,root->phy_clip_area=full;
+	previous_layer_deinit=display->layer_deinit,display->layer_deinit=nested_layer_deinit;
+	empty_layer_tasks=true,released_layers=0;
+	if(failure)fake->fail_method="Submit",fake->fail_errno=EPIPE;
+	unsigned rounds=failure?1:2;
+	for(unsigned round=0;round<rounds;round++){
+		lv_draw_rect_dsc_init(&solid);
+		solid.bg_color=lv_color_hex(0x123456);
+		lv_draw_rect(root,&solid,&small);
+		lv_layer_t*outer=lv_draw_layer_create(root,LV_COLOR_FORMAT_ARGB8888,&small);
+		solid.bg_color=lv_color_hex(0x654321);
+		lv_draw_rect(outer,&solid,&small);
+		lv_layer_t*inner=lv_draw_layer_create(outer,LV_COLOR_FORMAT_ARGB8888,&small);
+		solid.bg_color=lv_color_hex(0x26a451+round);
+		lv_draw_rect(inner,&solid,&small);
+		lv_draw_image_dsc_init(&image);
+		image.src=inner;
+		lv_draw_layer(outer,&image,&small);
+		image.src=outer;
+		lv_draw_layer(root,&image,&small);
+		finish(root);
+		uint32_t pixel=0xff26a451U+round;
+		check(!memcmp(fake->pixels,&pixel,4)&&!root->next&&empty_layer_tasks,
+			failure?"failed nested submission waits for software children before releasing layers":
+			"nested GPU layers preserve painter order and release completed child tasks");
+	}
+	check(released_layers==rounds*2,"nested layer cleanup retains the existing deinit callback");
+	check(open_descriptors()==descriptors+3,"mapped child BOs retain no client file descriptors");
+	check(!aux_lv_gfx2d_get_stats(display,&stats)&&
+		(failure?(stats.software_tasks>=5&&stats.unknown_tasks==5):
+			(gfx.submits==rounds&&gfx.operations==rounds*5&&gfx.creates==2&&!stats.software_tasks)),
+		failure?"nested transport failure preserves every task for software replay":
+		"each nested frame uses one submission and reuses child BOs");
+	display->layer_deinit=previous_layer_deinit;
+	lv_refr_set_disp_refreshing(NULL);
+	aux_lv_window_destroy(window);
+out:
+	window_fake_fini(fake);
+	free(fake);
+	for(unsigned i=0;i<32;i++)if(gfx.buffers[i].data){
+		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
+	}
+}
+
+static void test_refresh_frame(bool partial){
+	window_fake*fake=calloc(1,sizeof(*fake));
+	gfx_fake gfx={0};
+	aux_lv_window*window;
+	struct aux_lv_window_create options={.width=31,.height=65,.partial_flush=partial,
+		.ops=&window_fake_ops,.ops_opaque=fake};
+	if(!fake){check(false,"allocates refresh test state");return;}
+	window_fake_init(fake,31,65);
+	fake->stride_pad=16;
+	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
+	fake->hook=gfx_hook,fake->hook_opaque=&gfx;
+	if(!(window=aux_lv_window_create(&options))){check(false,"creates a refresh test window");goto out;}
+	lv_display_t*display=aux_lv_window_display(window);
+	check(partial?display->render_mode==LV_DISPLAY_RENDER_MODE_PARTIAL:
+		(display->render_mode==LV_DISPLAY_RENDER_MODE_DIRECT&&display->buf_act->header.stride==fake->info.stride),
+		"padded windows keep the requested render mode and buffer stride");
+	lv_obj_t*screen=lv_display_get_screen_active(display),*rects[2];
+	lv_obj_remove_style_all(screen);
+	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_style_bg_color(screen,lv_color_black(),0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	for(unsigned i=0;i<2;i++){
+		rects[i]=lv_obj_create(screen);
+		lv_obj_remove_style_all(rects[i]);
+		lv_obj_set_size(rects[i],4,4);
+		lv_obj_set_pos(rects[i],i*12,i*12);
+		lv_obj_set_style_bg_color(rects[i],lv_color_hex(0x134577+i),0);
+		lv_obj_set_style_bg_opa(rects[i],LV_OPA_COVER,0);
+	}
+	lv_refr_now(display);
+	check((partial?gfx.submits>1:gfx.submits==1)&&!memcmp(fake->pixels,(uint32_t[]){0xff134577},4)&&
+		!memcmp(fake->pixels+64*fake->info.stride,(uint32_t[]){0xff000000},4),
+		"a padded refresh completes every strip or records the direct frame in one submission");
+	unsigned submits=gfx.submits;
+	for(unsigned i=0;i<2;i++)lv_obj_set_style_bg_color(rects[i],lv_color_hex(0x26a451+i),0);
+	lv_refr_now(display);
+	check((partial?gfx.submits>submits:gfx.submits==submits+1)&&!memcmp(fake->pixels,(uint32_t[]){0xff26a451},4)&&
+		!memcmp(fake->pixels+12*fake->info.stride+12*4,(uint32_t[]){0xff26a452},4)&&
+		!memcmp(fake->pixels+8*fake->info.stride+8*4,(uint32_t[]){0xff000000},4),
+		"disjoint damage preserves pixels with a padded stride and changing partial geometry");
+	aux_lv_window_destroy(window);
+out:
+	window_fake_fini(fake);
+	free(fake);
+	for(unsigned i=0;i<32;i++)if(gfx.buffers[i].data){
+		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
+	}
+}
+
+static void test_tiled_rgb(void){
+	window_fake*fake=calloc(1,sizeof(*fake));
+	gfx_fake gfx={0};
+	aux_lv_window*window;
+	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
+	uint16_t data[8]={0xf800,0x07e0,0,0,0x001f,0xffff,0,0};
+	lv_image_dsc_t image={.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,
+		.w=2,.h=2,.stride=8},.data_size=sizeof(data),.data=(const uint8_t*)data};
+	lv_area_t full={0,0,15,15},area={-1,-1,5,5};
+	if(!fake){check(false,"allocates tiled image test state");return;}
+	window_fake_init(fake,16,16);
+	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
+	fake->hook=gfx_hook,fake->hook_opaque=&gfx;
+	if(!(window=aux_lv_window_create(&options))){check(false,"creates a tiled image window");goto out;}
+	lv_display_t*display=aux_lv_window_display(window);
+	lv_refr_set_disp_refreshing(display);
+	lv_layer_t*root=display->layer_head;
+	root->draw_buf=display->buf_act,root->buf_area=full,root->_clip_area=full,root->phy_clip_area=full;
+	for(unsigned round=0;round<3;round++){
+		if(round==2)data[5]=0;
+		lv_draw_image_dsc_t*draw=lv_malloc(sizeof(*draw));
+		lv_draw_image_dsc_init(draw);
+		draw->src=&image,draw->tile=true;
+		lv_draw_task_t*task=lv_draw_add_task(root,&area);
+		task->draw_dsc=draw,task->type=LV_DRAW_TASK_TYPE_IMAGE;
+		lv_draw_finalize_task_creation(root,task);
+		finish(root);
+		check(gfx.submits==round+1&&gfx.converts==(round==2?2:1)&&
+			!memcmp(fake->pixels,(uint32_t[]){round==2?0xff000000:0xffffffff},4)&&
+			!memcmp(fake->pixels+4,(uint32_t[]){0xff0000ff},4)&&
+			!memcmp(fake->pixels+fake->info.stride,(uint32_t[]){0xff00ff00},4),
+			"clipped RGB565 tiles convert on change and share one submission with affine painting");
+	}
+	lv_refr_set_disp_refreshing(NULL);
+	aux_lv_window_destroy(window);
+out:
+	window_fake_fini(fake);
+	free(fake);
+	for(unsigned i=0;i<32;i++)if(gfx.buffers[i].data){
+		munmap(gfx.buffers[i].data,gfx.buffers[i].size);close(gfx.buffers[i].fd);
+	}
+}
+
 int main(void){
 	unsetenv("AUX_LV_GFX2D");
 	if(aux_lv_init()<0)return 1;
 	test_default_fill();
+	test_nested_layers(false);
+	test_nested_layers(true);
+	test_refresh_frame(false);
+	test_refresh_frame(true);
+	test_tiled_rgb();
 	aux_lv_deinit();
 	printf("gui-gfx2d-selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;

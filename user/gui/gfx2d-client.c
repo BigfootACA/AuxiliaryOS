@@ -94,7 +94,7 @@ int gui_gfx2d_bo_release(gui_window_client*client,gui_gfx_bo*bo){
 	if(!bo||!bo->id){errno=EINVAL;return -1;}
 	if(gfx2d_release(client,bo->id)<0)return -1;
 	if(bo->cpu)(void)ipcbus_shm_unmap(&bo->shm,bo->cpu);
-	(void)close(bo->shm.fd);
+	if(bo->shm.fd>=0)(void)close(bo->shm.fd);
 	*bo=(gui_gfx_bo){.shm.fd=-1};
 	return 0;
 }
