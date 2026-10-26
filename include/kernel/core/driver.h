@@ -148,6 +148,8 @@ struct driver{
 	driver_probe probe_check;
 	/* Optional parent-bus validation after an OF compatible matched. */
 	driver_of_check of_check;
+	/* Binding aliases may keep DMA streams on separate context-bank nodes. */
+	int(*iommu_sources)(device*dev,of_node*nodes,unsigned capacity,unsigned*count);
 };
 #define HAVE_driver
 #endif

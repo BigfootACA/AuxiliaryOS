@@ -243,27 +243,43 @@ static bool iommu_device_has_rollback_failure(device*consumer){
 
 static int parse_iommus(device*consumer,of_node*binding,parsed_iommu**out,unsigned*out_count){
 	parsed_iommu*parsed;
+	of_node sources[8];
 	of_phandle_args args;
 	device*provider_dev;
 	iommu_provider*provider;
 	uintn_t flags;
-	int count,i,r;
+	unsigned source_count=1,used=0;
+	bool present=false;
+	int counts[ARRAY_SIZE(sources)],count=0,r;
 	*out=NULL;
 	*out_count=0;
 	if(consumer->dma_requester_valid){
 		r=parse_iommu_map(consumer,out,out_count);
 		if(r||*out_count)return r;
 	}
-	if(of_count_u32(binding,"iommus")<0)return 0;
-	count=of_count_phandle_with_args(binding,"iommus","#iommu-cells");
-	if(count<0)return -count;
-	if(!count)return EINVAL;
+	sources[0]=*binding;
+	if(binding->node==consumer->of.node&&of_node_get_fdt(binding)==of_node_get_fdt(&consumer->of)&&
+		consumer->driver&&consumer->driver->iommu_sources){
+		r=consumer->driver->iommu_sources(consumer,sources,ARRAY_SIZE(sources),&source_count);
+		if(r)return r;
+		if(!source_count||source_count>ARRAY_SIZE(sources))return EINVAL;
+	}
+	for(unsigned source=0;source<source_count;source++){
+		counts[source]=0;
+		if(of_count_u32(&sources[source],"iommus")<0)continue;
+		present=true;
+		counts[source]=of_count_phandle_with_args(&sources[source],"iommus","#iommu-cells");
+		if(counts[source]<0)return -counts[source];
+		if(counts[source]>INT_MAX-count)return EOVERFLOW;
+		count+=counts[source];
+	}
+	if(!count)return present?EINVAL:0;
 	if((size_t)count>SIZE_MAX/sizeof(*parsed))return EOVERFLOW;
 	parsed=zalloc((size_t)count*sizeof(*parsed));
 	if(unlikely(!parsed))return ENOMEM;
-	for(i=0;i<count;i++){
+	for(unsigned source=0;source<source_count;source++)for(int i=0;i<counts[source];i++){
 		r=of_parse_phandle_with_args(
-			binding,"iommus","#iommu-cells",i,&args
+			&sources[source],"iommus","#iommu-cells",i,&args
 		);
 		if(r)goto fail;
 		provider_dev=device_find_by_node(
@@ -286,16 +302,18 @@ static int parse_iommus(device*consumer,of_node*binding,parsed_iommu**out,unsign
 			r=EINVAL;
 			goto fail;
 		}
-		parsed[i].provider=provider;
-		parsed[i].spec.args_count=(unsigned)args.args_count;
+		parsed[used].provider=provider;
+		parsed[used].spec.args_count=(unsigned)args.args_count;
 		memcpy(
-			parsed[i].spec.args,
+			parsed[used].spec.args,
 			args.args,
 			(size_t)args.args_count*sizeof(args.args[0])
 		);
+		used++;
 	}
 	*out=parsed;
-	*out_count=(unsigned)count;
+	assert(used==(unsigned)count);
+	*out_count=used;
 	return 0;
 fail:
 	free(parsed);
