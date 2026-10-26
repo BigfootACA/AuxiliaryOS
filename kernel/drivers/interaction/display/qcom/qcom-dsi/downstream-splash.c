@@ -51,12 +51,22 @@ static bool splash_region(fdt tree,uint64_t*base,uint64_t*size){
 
 /* The bootloader names the panel it lit by node name, as downstream Linux looks it up. */
 static int splash_selected_panel(fdt tree){
-	const char*cmdline=cmdline_get(),*name,*end;
-	int node;
+	static const char*const properties[]={"qcom,dsi-panel","qcom,dsi-default-panel"};
+	const char*cmdline=cmdline_get(),*name,*end,*label;
+	const fdt32_t*phandle;
+	int node,length;
 	if(!cmdline||!(name=strstr(cmdline,SPLASH_SELECTION)))return -FDT_ERR_NOTFOUND;
 	name+=strlen(SPLASH_SELECTION);
 	for(end=name;*end&&*end!=':'&&*end!=' ';end++);
 	if(end==name)return -FDT_ERR_NOTFOUND;
+	for(node=fdt_node_offset_by_compatible(tree,-1,"qcom,dsi-display");node>=0;
+	    node=fdt_node_offset_by_compatible(tree,node,"qcom,dsi-display")){
+		label=fdt_getprop(tree,node,"label",&length);
+		if(!label||length!=(int)(end-name)+1||label[length-1]||memcmp(label,name,(size_t)(end-name)))continue;
+		for(unsigned i=0;i<ARRAY_SIZE(properties);i++)
+			if((phandle=fdt_getprop(tree,node,properties[i],&length))&&length==(int)sizeof(*phandle))
+				return fdt_node_offset_by_phandle(tree,fdt32_to_cpu(*phandle));
+	}
 	for(node=fdt_next_node(tree,-1,NULL);node>=0;node=fdt_next_node(tree,node,NULL)){
 		const char*node_name=fdt_get_name(tree,node,NULL);
 		if(node_name&&strlen(node_name)==(size_t)(end-name)&&!memcmp(node_name,name,(size_t)(end-name)))return node;
@@ -71,6 +81,7 @@ static int splash_default_panel(fdt tree){
 	int length;
 	for(;display>=0;display=fdt_node_offset_by_compatible(tree,display,"qcom,dsi-display")){
 		if(!fdt_is_enabled(tree,display))continue;
+		if(!fdt_getprop(tree,display,"qcom,dsi-display-active",NULL))continue;
 		for(unsigned i=0;i<ARRAY_SIZE(properties);i++)
 			if((phandle=fdt_getprop(tree,display,properties[i],&length))&&length>=(int)sizeof(*phandle))
 				return fdt_node_offset_by_phandle(tree,fdt32_to_cpu(*phandle));

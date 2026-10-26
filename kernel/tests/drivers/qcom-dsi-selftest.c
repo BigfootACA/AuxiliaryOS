@@ -2,6 +2,7 @@
 
 #include"../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/power/regulator.h>
 #include<libfdt.h>
 
 typedef struct qcom_dsi_test_transfer{
@@ -211,6 +212,51 @@ static int qcom_dsi_build_cphy_tree(fdt tree,size_t size,int*controller){
 	return *controller<0?*controller:0;
 }
 
+static int qcom_dsi_supply_test(unsigned count,uint32_t voltage,int expected){
+	static const qcom_dsi_variant variant={.force_6g=true,.downstream=true};
+	static const regulator_ops ops={0};
+	struct supply_fixture{
+		uint32_t storage[2048],registers[256];
+		device consumer,provider;
+		qcom_dsi host;
+		fdt tree;
+	}*f=zalloc(sizeof(*f));
+	regulator_desc desc={.name="dsi-supply-test",.ops=&ops,.n_voltages=count,.fixed_uV=voltage};
+	regulator_config config={0};
+	regulator_dev*rail=NULL;
+	int node,controller,r,cleanup;
+	if(!f)return ENOMEM;
+	f->tree=f->storage;
+	if((r=qcom_dsi_build_downstream_tree(f->tree,sizeof(f->storage),&controller))!=0)goto out;
+	node=fdt_path_offset(f->tree,"/soc");
+	if((node=fdt_add_subnode(f->tree,node,"rail"))<0||
+	   fdt_setprop_u32(f->tree,node,"phandle",0x104)||
+	   (node=fdt_path_offset(f->tree,"/soc/qcom,dsi-display@6"))<0||
+	   fdt_setprop_u32(f->tree,node,"ibb-supply",0x104)){
+		r=EIO;
+		goto out;
+	}
+	f->provider.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/soc/rail")};
+	config.dev=&f->provider;
+	if(!(rail=regulator_register(&desc,&config))){r=errno?:EIO;goto out;}
+	f->consumer.of=(of_node){.fdt=&f->tree,
+		.node=fdt_path_offset(f->tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000")};
+	f->host.dev=&f->consumer;
+	f->host.variant=&variant;
+	f->host.raw_base=(uint8_t*)f->registers;
+	f->host.raw_length=sizeof(f->registers);
+	if((r=dsi_downstream_resolve(&f->host))!=0)goto release;
+	r=dsi_acquire_resources(&f->host);
+	r=r==expected&&f->host.panel_supply_count==1?0:EIO;
+release:
+	cleanup=dsi_release_resources(&f->host);
+	if(cleanup)return cleanup;
+	if((cleanup=regulator_unregister(rail))!=0)return cleanup;
+out:
+	free(f);
+	return r;
+}
+
 static int qcom_dsi_downstream_binding_selftest(void){
 	void*storage=zalloc(8192);
 	qcom_dsi*d=zalloc(sizeof(*d));
@@ -238,6 +284,9 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		r=ENOMEM;
 		goto out;
 	}
+	check(!qcom_dsi_supply_test(0,0,EPROBE_DEFER),"acquire an enable-only panel rail before waiting for PHY");
+	check(!qcom_dsi_supply_test(1,5000000,EPROBE_DEFER),"accept a known panel voltage within its range");
+	check(!qcom_dsi_supply_test(1,1000000,EINVAL),"reject a known panel voltage outside its range");
 	if((r=qcom_dsi_build_downstream_tree(tree,8192,&controller))!=0)goto out;
 	dev.of=(of_node){.fdt=&holder,.node=controller};
 	d->dev=&dev;

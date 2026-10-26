@@ -8,6 +8,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/of.h>
+#include<kernel/core/log.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/dma.h>
 #include<kernel/soc/phy.h>
@@ -97,6 +98,7 @@ static int dsi_get_clocks_from_node(qcom_dsi*d,of_node*node){
 		d->clocks[index]=clk_get_index_from_node(d->dev,node,(unsigned)i);
 		if(!d->clocks[index]){
 			int r=errno?:EPROBE_DEFER;
+			if(r!=EPROBE_DEFER)dev_err(d->dev,"clock %s: %s",d->clock_names[index],strerror(r));
 			free(d->clock_names[index]);
 			d->clock_names[index]=NULL;
 			return r;
@@ -177,7 +179,7 @@ static int dsi_get_panel_supply(qcom_dsi*d,const char*name){
 	if(!d->panel_supplies[d->panel_supply_count])return errno?:EPROBE_DEFER;
 	d->panel_supply_names[d->panel_supply_count]=name;
 	d->panel_supply_count++;
-	if(!config->have_voltage)return 0;
+	if(!config->have_voltage||!regulator_count_voltages(d->panel_supplies[d->panel_supply_count-1U]))return 0;
 	voltage=regulator_get_voltage(d->panel_supplies[d->panel_supply_count-1U]);
 	if(voltage>=0&&voltage>=(int)config->min_uv&&voltage<=(int)config->max_uv)return 0;
 	return regulator_set_voltage(d->panel_supplies[d->panel_supply_count-1U],(int)config->min_uv,(int)config->max_uv);
@@ -237,19 +239,27 @@ static int dsi_get_panel_gpios(qcom_dsi*d){
 
 int dsi_acquire_resources(qcom_dsi*d){
 	int r;
-	if((r=dsi_get_clocks(d))!=0)return r;
-	if((r=dsi_detect_version(d))!=0)return r;
-	if((r=dsi_get_supplies(d))!=0)return r;
-	if((r=dsi_get_panel_supplies(d))!=0)return r;
-	if((r=dsi_get_panel_gpios(d))!=0)return r;
+#define DSI_RESOURCE(_call,_name) do{ \
+	if((r=(_call))!=0){ \
+		if(r!=EPROBE_DEFER)dev_err(d->dev,"%s: %s",_name,strerror(r)); \
+		return r; \
+	} \
+}while(0)
+	DSI_RESOURCE(dsi_get_clocks(d),"clocks");
+	DSI_RESOURCE(dsi_detect_version(d),"version");
+	DSI_RESOURCE(dsi_get_supplies(d),"supplies");
+	DSI_RESOURCE(dsi_get_panel_supplies(d),"panel supplies");
+	DSI_RESOURCE(dsi_get_panel_gpios(d),"panel GPIOs");
 	if(d->downstream)d->dsi_phy=dsi_downstream_get_phy(d);
 	else{
 		d->dsi_phy=phy_get(d->dev,"dsi");
 		if(!d->dsi_phy&&errno==ENOENT)d->dsi_phy=phy_get(d->dev,NULL);
 	}
 	if(!d->dsi_phy)return errno?:EPROBE_DEFER;
-	if((r=dsi_detect_phy_mode(d))!=0)return r;
-	return dsi_parse_lane_map(d);
+	DSI_RESOURCE(dsi_detect_phy_mode(d),"PHY mode");
+	DSI_RESOURCE(dsi_parse_lane_map(d),"lane map");
+#undef DSI_RESOURCE
+	return 0;
 }
 
 int dsi_release_resources(qcom_dsi *d)
