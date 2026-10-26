@@ -39,7 +39,7 @@ static bool msm_geni_uart_drain_rx_locked(geni_port*port,bool*received){
 		unsigned bytes=MSM_GENI_UART_FIFO_BYTES;
 		if(word+1U==words&&(status&RX_LAST)&&last)bytes=last;
 		for(unsigned byte=0;byte<bytes;byte++){
-			if(serial_ring_put(&port->rx,(uint8_t)value))*received=true;
+			if(msm_geni_uart_store_rx_locked(port,(uint8_t)value))*received=true;
 			value>>=8;
 		}
 	}
@@ -47,7 +47,7 @@ static bool msm_geni_uart_drain_rx_locked(geni_port*port,bool*received){
 }
 
 static bool msm_geni_uart_service_rx_locked(geni_port*port,bool*wake){
-	if(port->lent)return false;
+	if(port->lent||port->changing)return false;
 	uint32_t master=mmio_read32(port->se.base+SE_GENI_M_IRQ_STATUS)&MSM_GENI_M_RX_STATUS;
 	uint32_t secondary=mmio_read32(port->se.base+SE_GENI_S_IRQ_STATUS)&MSM_GENI_S_RX_IRQS;
 	uint32_t engine=mmio_read32(port->se.base+SE_GENI_STATUS);
@@ -55,6 +55,7 @@ static bool msm_geni_uart_service_rx_locked(geni_port*port,bool*wake){
 	bool drained;
 	bool handled;
 	bool error=(master&MSM_GENI_M_RX_ERRORS)||(secondary&MSM_GENI_S_RX_ERRORS);
+	if(error&&port->io_active){port->io_error=EIO;port->rx_overruns++;}
 	if(master)mmio_write32(port->se.base+SE_GENI_M_IRQ_CLEAR,master);
 	if(secondary)mmio_write32(port->se.base+SE_GENI_S_IRQ_CLEAR,secondary);
 	mem_barrier();
@@ -111,24 +112,27 @@ void msm_geni_uart_irq_quiesce(geni_port*port){
 
 static bool msm_geni_uart_irq_handler(unsigned irq,void*arg){
 	geni_port*port=arg;
-	bool wake=false;
+	bool wake=false,tx_wake=false;
 	uintn_t flags;
 	(void)irq;
 	if(unlikely(!port||!port->se.base))return true;
 	flags=spinlock_lock_irqsave(&port->rx_lock);
 	for(unsigned pass=0;pass<16U;pass++){
 		bool pass_wake=false;
-		bool pass_handled=msm_geni_uart_service_rx_locked(port,&pass_wake);
+		bool pass_handled=msm_geni_uart_service_tx_locked(port,&tx_wake);
+		pass_handled|=msm_geni_uart_service_rx_locked(port,&pass_wake);
 		if(!pass_handled)break;
 		wake|=pass_wake;
 	}
 	spinlock_unlock_irqrestore(&port->rx_lock,flags);
-	if(wake)wait_queue_wake_all(&port->rx_event);
+	if(wake||tx_wake)wait_queue_wake_all(&port->rx_event);
+	if(wake&&port->serdev)schedule_delayed_work(&port->receive_work,0);
+	if(tx_wake&&port->serdev)serdev_controller_write_wakeup(port->serdev);
 	/* A false return permanently masks this dedicated IRQ in the IRQ core. */
 	return true;
 }
 
-static bool msm_geni_uart_irq_start(geni_port*port){
+bool msm_geni_uart_irq_start(geni_port*port){
 	unsigned irq;
 	irq_type type;
 	bool newly_armed=false,wake=false;
@@ -167,6 +171,7 @@ static bool msm_geni_uart_irq_start(geni_port*port){
 	spinlock_unlock_irqrestore(&port->control_lock,flags);
 	if(newly_armed)dev_info(port->se.dev,"GENI UART RX interrupt %u enabled",port->irq);
 	if(wake)wait_queue_wake_all(&port->rx_event);
+	if(wake&&port->serdev)schedule_delayed_work(&port->receive_work,0);
 	return true;
 	fail:
 	if(r){
@@ -230,6 +235,9 @@ void msm_geni_uart_runtime_init(geni_port*port){
 	if(!port)return;
 	spinlock_init(&port->control_lock);
 	spinlock_init(&port->rx_lock);
+	mutex_init(&port->configuration_lock,"msm-geni-configuration");
+	port->baud_rate=115200;
+	port->rts=true;
 	port->rx_event=(wait_queue)wait_queue_initiator("msm-geni-rx");
 	port->rx.head=port->rx.tail=0;
 	port->irq=IRQ_SPURIOUS;
@@ -322,6 +330,7 @@ int msm_geni_uart_getc(device*dev,bool nonblock,uint8_t*character){
 	if(unlikely(!character))return -EINVAL;
 	*character=0;
 	if(unlikely(!dev||!(port=dev->data)||!port->se.base))return -EINVAL;
+	if(port->serdev)return -EBUSY;
 	if((r=msm_geni_uart_rx_wait(dev,nonblock))!=0){
 		errno=r;
 		return -r;

@@ -1,0 +1,186 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include<kernel/bluetooth/qca.h>
+#include<kernel/bluetooth/hci_core.h>
+#include<kernel/time/timer.h>
+#include<stdio.h>
+
+#define EDL_PATCH_CMD_OPCODE 0xfc00U
+#define EDL_PATCH_VER_REQ_CMD 0x19U
+#define EDL_PATCH_TLV_REQ_CMD 0x1eU
+#define EDL_GET_BUILD_INFO_CMD 0x20U
+#define EDL_GET_BID_REQ_CMD 0x23U
+#define MAX_SIZE_PER_TLV_SEGMENT 243U
+
+int qca_read_soc_version(struct hci_dev*hdev,struct qca_btsoc_version*version){
+	uint8_t command=EDL_PATCH_VER_REQ_CMD;
+	struct sk_buff*skb=NULL;
+	int r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,1,&command,HCI_INIT_TIMEOUT,&skb);
+	if(r)return r;
+	if(skb->len!=15||skb->data[0]||skb->data[1]!=EDL_PATCH_VER_REQ_CMD){r=EPROTO;goto done;}
+	const uint8_t*p=skb->data+3;
+	version->product_id=bt_get_le32(p);
+	version->patch_ver=bt_get_le16(p+4);
+	version->rom_ver=bt_get_le16(p+6);
+	version->soc_id=bt_get_le32(p+8);
+	if(!version->soc_id||!version->rom_ver)r=EPROTO;
+done:
+	kfree_skb(skb);
+	return r;
+}
+
+int qca_tlv_check_data(struct qca_fw_config*config,uint8_t*data,size_t size){
+	if(!config||!data)return EINVAL;
+	config->dnld_mode=QCA_SKIP_EVT_NONE;
+	if(config->type==ELF_TYPE_PATCH){
+		if(size<52||memcmp(data,"\177ELF",4)||data[4]!=1||data[5]!=1||data[6]!=1)return EINVAL;
+		config->dnld_mode=QCA_SKIP_EVT_VSE_CC;
+		return 0;
+	}
+	if(size<4)return EINVAL;
+	uint32_t header=bt_get_le32(data);
+	unsigned type=header&0xff;
+	size_t length=header>>8;
+	if(length>size-4)return EINVAL;
+	if(config->type==TLV_TYPE_PATCH){
+		if(type!=1||length<24||data[14]>QCA_SKIP_EVT_VSE_CC)return EINVAL;
+		config->dnld_mode=data[14];
+		return 0;
+	}
+	if(config->type!=TLV_TYPE_NVM)return EINVAL;
+	uint8_t*p=data+4;
+	if(type==4){
+		if(length<4)return EINVAL;
+		header=bt_get_le32(p);
+		type=header&0xff;
+		size_t inner=header>>8;
+		if(inner>length-4)return EINVAL;
+		length=inner;
+		p+=4;
+	}
+	if(type!=2)return EINVAL;
+	size_t offset=0;
+	while(offset<length){
+		if(length-offset<12)return EINVAL;
+		uint16_t tag=bt_get_le16(p+offset),len=bt_get_le16(p+offset+2);
+		if(len>length-offset-12)return EINVAL;
+		uint8_t*value=p+offset+12;
+		switch(tag){
+			case 2:if(len!=6)return EINVAL;break;
+			case 17:
+				if(len<3)return EINVAL;
+				value[0]|=0x80;
+				value[1]=config->user_baud_rate;
+				break;
+			case 27:
+				if(!len)return EINVAL;
+				value[0]|=1;
+				break;
+			default:break;
+		}
+		offset+=12U+len;
+	}
+	return 0;
+}
+
+static int qca_tlv_send_segment(struct hci_dev*hdev,const uint8_t*data,unsigned size,bool ack){
+	uint8_t command[MAX_SIZE_PER_TLV_SEGMENT+2];
+	struct sk_buff*skb=NULL;
+	command[0]=EDL_PATCH_TLV_REQ_CMD;
+	command[1]=size;
+	memcpy(command+2,data,size);
+	if(!ack)return hci_cmd_send(hdev,EDL_PATCH_CMD_OPCODE,size+2,command);
+	int r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,size+2,command,HCI_INIT_TIMEOUT,&skb);
+	if(!r&&(skb->len!=2||skb->data[0]||skb->data[1]!=EDL_PATCH_TLV_REQ_CMD))r=EPROTO;
+	kfree_skb(skb);
+	return r;
+}
+
+int qca_download_firmware(struct hci_dev*hdev,struct qca_fw_config*config){
+	const firmware*fw=NULL;
+	uint8_t*data;
+	int r=qca_request_firmware(&fw,config->fwname,&hdev->dev);
+	if(r&&firmware_missing(r)&&config->type==TLV_TYPE_NVM){
+		char*dot=strrchr(config->fwname,'.');
+		if(dot&&dot[1]=='b'&&strcmp(dot,".bin")){
+			strlcpy(dot,".bin",sizeof(config->fwname)-(dot-config->fwname));
+			r=qca_request_firmware(&fw,config->fwname,&hdev->dev);
+		}
+	}
+	if(r)return r;
+	if(!fw->size||fw->size>4U*1024U*1024U){release_firmware(fw);return EFBIG;}
+	size_t size=fw->size;
+	data=memdup(fw->data,size);
+	release_firmware(fw);
+	if(!data)return ENOMEM;
+	if((r=qca_tlv_check_data(config,data,size)))goto done;
+	for(size_t offset=0;offset<size;){
+		unsigned segment=MIN(size-offset,MAX_SIZE_PER_TLV_SEGMENT);
+		bool ack=offset+segment==size||config->dnld_mode==QCA_SKIP_EVT_NONE||config->dnld_mode==QCA_SKIP_EVT_CC;
+		if((r=qca_tlv_send_segment(hdev,data+offset,segment,ack)))break;
+		offset+=segment;
+	}
+done:
+	free(data);
+	return r;
+}
+
+static int qca_read_fw_id(struct hci_dev*hdev,uint16_t*id){
+	uint8_t command=EDL_GET_BID_REQ_CMD;
+	struct sk_buff*skb=NULL;
+	int r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,1,&command,HCI_INIT_TIMEOUT,&skb);
+	if(!r){
+		if(skb->len<5||skb->data[0]||skb->data[1]!=command)r=EPROTO;
+		else *id=((uint16_t)skb->data[3]<<8)|skb->data[4];
+	}
+	kfree_skb(skb);
+	return r;
+}
+
+static int qca_read_fw_build_info(struct hci_dev*hdev){
+	uint8_t command=EDL_GET_BUILD_INFO_CMD;
+	struct sk_buff*skb=NULL;
+	int r=hci_cmd_sync(hdev,EDL_PATCH_CMD_OPCODE,1,&command,HCI_INIT_TIMEOUT,&skb);
+	if(!r&&(skb->len<3||skb->data[0]||skb->data[1]!=command||skb->data[2]>skb->len-3))r=EPROTO;
+	kfree_skb(skb);
+	return r;
+}
+
+static int firmware_name(char*out,size_t size,const char*name,const char*stem,unsigned rom,uint16_t id,bool nvm){
+	int n;
+	if(name&&*name){
+		const char*dot=strrchr(name,'.');
+		if(!nvm||dot)return strlcpy(out,name,size)>=size?ENAMETOOLONG:0;
+		stem=name;
+		rom=0;
+	}
+	char version[4]="";
+	if(rom)snprintf(version,sizeof(version),"%02x",rom);
+	if(nvm&&id&&id!=0xffff)n=snprintf(out,size,"qca/%s%s.b%02x",stem,version,id);
+	else n=snprintf(out,size,"qca/%s%s.%s",stem,version,nvm?"bin":"mbn");
+	return n<0||(size_t)n>=size?ENAMETOOLONG:0;
+}
+
+int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
+	struct qca_btsoc_version version,const char*nvm,const char*patch){
+	struct qca_fw_config config={.user_baud_rate=baud};
+	unsigned rom=((version.rom_ver&0x0f00)>>4)|(version.rom_ver&0x0f);
+	uint16_t id=0;
+	int r;
+	if(type!=QCA_WCN7860&&type!=QCA_WCN7850)return ENOTSUP;
+	config.type=type==QCA_WCN7860?ELF_TYPE_PATCH:TLV_TYPE_PATCH;
+	if((r=firmware_name(config.fwname,sizeof(config.fwname),patch,type==QCA_WCN7860?"gngbtfw":"hmtbtfw",rom,0,false)))return r;
+	if(!patch&&type==QCA_WCN7850){
+		char*dot=strrchr(config.fwname,'.');
+		strlcpy(dot,".tlv",sizeof(config.fwname)-(dot-config.fwname));
+	}
+	if((r=qca_download_firmware(hdev,&config)))return r;
+	msleep(10);
+	if((r=qca_read_fw_id(hdev,&id)))return r;
+	config.type=TLV_TYPE_NVM;
+	if((r=firmware_name(config.fwname,sizeof(config.fwname),nvm,type==QCA_WCN7860?"gngbtnv":"hmtnv",rom,id,true)))return r;
+	if((r=qca_download_firmware(hdev,&config)))return r;
+	uint8_t logging[]={0x14,0};
+	if((r=hci_cmd_sync(hdev,0xfc17,2,logging,HCI_INIT_TIMEOUT,NULL)))return r;
+	if((r=hci_cmd_sync(hdev,HCI_OP_RESET,0,NULL,HCI_INIT_TIMEOUT,NULL)))return r;
+	return qca_read_fw_build_info(hdev);
+}

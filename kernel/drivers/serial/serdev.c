@@ -1,0 +1,280 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdlib.h>
+#include<libfdt.h>
+#include<kernel/core/of.h>
+#include<kernel/tty/serdev.h>
+#include<kernel/time/timer.h>
+
+static mutex controllers_lock=mutex_initiator("serdev-controllers");
+static struct serdev_controller*controllers;
+
+bool serdev_controller_attached(device*host){
+	bool found=false;
+	if(mutex_lock(&controllers_lock))return true;
+	for(struct serdev_controller*c=controllers;c;c=c->next)if(c->host==host){found=true;break;}
+	mutex_unlock(&controllers_lock);
+	return found;
+}
+
+bool serdev_controller_has_children(device*host){
+	fdt tree=host?of_node_get_fdt(&host->of):NULL;
+	int node;
+	if(!tree||host->of.node<0)return false;
+	fdt_for_each_subnode(node,tree,host->of.node)
+		if(fdt_is_enabled(tree,node)&&fdt_getprop(tree,node,"compatible",NULL))return true;
+	return false;
+}
+
+struct serdev_controller*serdev_controller_alloc(device*host,device*parent,size_t size){
+	struct serdev_controller*c;
+	if(!host||size>SIZE_MAX-sizeof(*c)){errno=EINVAL;return NULL;}
+	if(!(c=zalloc(sizeof(*c)+size)))return NULL;
+	c->host=host;
+	c->dev.parent=parent;
+	c->dev.data=size?c+1:NULL;
+	mutex_init(&c->lock,"serdev-control");
+	mutex_init(&c->receive_lock,"serdev-receive");
+	mutex_init(&c->lifecycle_lock,"serdev-lifecycle");
+	spinlock_init(&c->event_lock);
+	return c;
+}
+
+int serdev_controller_add(struct serdev_controller*c){
+	int r;
+	if(!c||!c->ops||!c->ops->write_buf)return EINVAL;
+	if(c->host->features.console||c->host->features.logger)return EBUSY;
+	if((r=mutex_lock(&controllers_lock)))return r;
+	for(struct serdev_controller*p=controllers;p;p=p->next)if(p->host==c->host){r=EEXIST;goto done;}
+	c->next=controllers;
+	controllers=c;
+	c->registered=true;
+done:
+	mutex_unlock(&controllers_lock);
+	return r;
+}
+
+int serdev_controller_remove(struct serdev_controller*c){
+	int r;
+	if(!c)return EINVAL;
+	if((r=mutex_lock(&controllers_lock)))return r;
+	if(c->serdev)r=EBUSY;
+	else{
+		struct serdev_controller**at=&controllers;
+		while(*at&&*at!=c)at=&(*at)->next;
+		if(!*at)r=ENOENT;
+		else{
+			*at=c->next;
+			c->registered=false;
+		}
+	}
+	mutex_unlock(&controllers_lock);
+	return r;
+}
+
+void serdev_controller_put(struct serdev_controller*c){
+	if(!c)return;
+	assert(!c->registered&&!c->serdev);
+	free(c);
+}
+
+static struct serdev_device*device_alloc_locked(struct serdev_controller*c){
+	struct serdev_device*d;
+	if(!c->registered||c->serdev){errno=EBUSY;return NULL;}
+	if(!(d=zalloc(sizeof(*d))))return NULL;
+	d->ctrl=c;
+	d->dev.parent=c->host;
+	mutex_init(&d->write_lock,"serdev-write");
+	completion_init(&d->write_comp,"serdev-tx");
+	uintn_t flags=spinlock_lock_irqsave(&c->event_lock);
+	__atomic_store_n(&c->serdev,d,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&c->event_lock,flags);
+	return d;
+}
+
+struct serdev_device*serdev_device_alloc(struct serdev_controller*c){
+	struct serdev_device*d;
+	int r;
+	if(!c){errno=EINVAL;return NULL;}
+	if((r=mutex_lock(&controllers_lock))){errno=r;return NULL;}
+	d=device_alloc_locked(c);
+	mutex_unlock(&controllers_lock);
+	return d;
+}
+
+struct serdev_device*serdev_device_get_from_node(device*consumer,of_node*controller){
+	struct serdev_device*d=NULL;
+	int r;
+	if(!consumer){errno=EINVAL;return NULL;}
+	fdt tree=of_node_get_fdt(&consumer->of);
+	int parent=tree?fdt_parent_offset(tree,consumer->of.node):-1;
+	if(controller){tree=of_node_get_fdt(controller);parent=controller->node;}
+	if((r=mutex_lock(&controllers_lock))){errno=r;return NULL;}
+	errno=EPROBE_DEFER;
+	for(struct serdev_controller*c=controllers;c;c=c->next){
+		if(c->host->status!=DEVICE_STARTED||c->host->unregistering||c->host->remove_pending)continue;
+		if((controller||consumer->parent!=c->host)&&
+			(!tree||tree!=of_node_get_fdt(&c->host->of)||parent!=c->host->of.node))continue;
+		d=device_alloc_locked(c);
+		if(d)d->dev.of=consumer->of;
+		break;
+	}
+	mutex_unlock(&controllers_lock);
+	return d;
+}
+
+struct serdev_device*serdev_device_get(device*consumer){return serdev_device_get_from_node(consumer,NULL);}
+
+int serdev_device_put(struct serdev_device*d){
+	int r;
+	if(!d)return EINVAL;
+	struct serdev_controller*c=d->ctrl;
+	if(d->opened||c->closing)return EBUSY;
+	if((r=mutex_lock(&c->receive_lock)))return r;
+	if((r=mutex_lock(&controllers_lock))){mutex_unlock(&c->receive_lock);return r;}
+	uintn_t flags=spinlock_lock_irqsave(&c->event_lock);
+	assert(c->serdev==d);
+	__atomic_store_n(&c->serdev,NULL,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&c->event_lock,flags);
+	mutex_unlock(&controllers_lock);
+	mutex_unlock(&c->receive_lock);
+	free(d);
+	return 0;
+}
+
+int serdev_device_open(struct serdev_device*d){
+	int r;
+	if(!d||!d->ops||!d->ops->receive_buf)return EINVAL;
+	struct serdev_controller*c=d->ctrl;
+	if((r=mutex_lock(&c->lifecycle_lock)))return r;
+	if((r=mutex_lock(&c->lock)))goto done;
+	if(d->opened||c->closing)r=EBUSY;
+	else if(c->host->status!=DEVICE_STARTED||c->host->unregistering||c->host->remove_pending)r=ENODEV;
+	else{
+		r=c->ops->open?c->ops->open(c):0;
+		if(!r)__atomic_store_n(&d->opened,true,__ATOMIC_RELEASE);
+	}
+	mutex_unlock(&c->lock);
+done:
+	mutex_unlock(&c->lifecycle_lock);
+	return r;
+}
+
+int serdev_device_close(struct serdev_device*d){
+	int r;
+	if(!d)return EINVAL;
+	struct serdev_controller*c=d->ctrl;
+	if((r=mutex_lock(&c->lifecycle_lock)))return r;
+	if((r=mutex_lock(&c->lock)))goto done;
+	if(!d->opened&&!c->closing){mutex_unlock(&c->lock);goto done;}
+	c->closing=true;
+	__atomic_store_n(&d->opened,false,__ATOMIC_RELEASE);
+	complete_all(&d->write_comp);
+	mutex_unlock(&c->lock);
+	r=c->ops->close?c->ops->close(c):0;
+	if(r)goto done;
+	/* The controller stopped ingress; drain any callback already admitted. */
+	if((r=mutex_lock(&c->receive_lock)))goto done;
+	mutex_unlock(&c->receive_lock);
+	if((r=mutex_lock(&c->lock)))goto done;
+	c->closing=false;
+	mutex_unlock(&c->lock);
+done:
+	mutex_unlock(&c->lifecycle_lock);
+	return r;
+}
+
+static int client_lock(struct serdev_device*d){
+	int r;
+	if(!d)return EINVAL;
+	struct serdev_controller*c=d->ctrl;
+	if((r=mutex_lock(&c->lock)))return r;
+	if(d->opened&&!c->closing&&c->host->status==DEVICE_STARTED&&
+		!c->host->unregistering&&!c->host->remove_pending)return 0;
+	mutex_unlock(&c->lock);
+	return ENODEV;
+}
+
+ssize_t serdev_device_write_buf(struct serdev_device*d,const uint8_t*data,size_t count){
+	int r;
+	if(!data||!count)return -EINVAL;
+	if((r=client_lock(d)))return -r;
+	ssize_t n=d->ctrl->ops->write_buf(d->ctrl,data,count);
+	mutex_unlock(&d->ctrl->lock);
+	return n;
+}
+
+ssize_t serdev_device_write(struct serdev_device*d,const uint8_t*data,size_t count,uint64_t timeout_ms){
+	size_t sent=0;
+	int r;
+	uint64_t start=timer_read_milliseconds();
+	if(!d||!data||count>SSIZE_MAX)return -EINVAL;
+	if((r=mutex_lock(&d->write_lock)))return -r;
+	while(sent<count){
+		completion_reinit(&d->write_comp);
+		ssize_t n=serdev_device_write_buf(d,data+sent,count-sent);
+		if(n<0){r=-n;break;}
+		if((size_t)n>count-sent){r=EIO;break;}
+		sent+=n;
+		if(sent==count||!timeout_ms)break;
+		uint64_t elapsed=timer_read_milliseconds()-start;
+		if(elapsed>=timeout_ms){r=ETIMEDOUT;break;}
+		if(!n&&(r=wait_for_completion_timeout(&d->write_comp,timeout_ms-elapsed)))break;
+	}
+	mutex_unlock(&d->write_lock);
+	return sent?(ssize_t)sent:r?-r:0;
+}
+
+unsigned serdev_device_set_baudrate(struct serdev_device*d,unsigned baud){
+	int r=client_lock(d);
+	if(r){errno=r;return 0;}
+	unsigned actual=d->ctrl->ops->set_baudrate?d->ctrl->ops->set_baudrate(d->ctrl,baud):0;
+	mutex_unlock(&d->ctrl->lock);
+	return actual;
+}
+
+int serdev_device_set_flow_control(struct serdev_device*d,bool enable){
+	int r=client_lock(d);
+	if(r)return r;
+	r=d->ctrl->ops->set_flow_control?d->ctrl->ops->set_flow_control(d->ctrl,enable):ENOTSUP;
+	mutex_unlock(&d->ctrl->lock);
+	return r;
+}
+
+int serdev_device_set_rts(struct serdev_device*d,bool enable){
+	int r=client_lock(d);
+	if(r)return r;
+	r=d->ctrl->ops->set_rts?d->ctrl->ops->set_rts(d->ctrl,enable):ENOTSUP;
+	mutex_unlock(&d->ctrl->lock);
+	return r;
+}
+
+int serdev_device_wait_until_sent(struct serdev_device*d,uint64_t timeout_ms){
+	int r=client_lock(d);
+	if(r)return r;
+	r=d->ctrl->ops->wait_until_sent?d->ctrl->ops->wait_until_sent(d->ctrl,timeout_ms):ENOTSUP;
+	mutex_unlock(&d->ctrl->lock);
+	return r;
+}
+
+size_t serdev_controller_receive_buf(struct serdev_controller*c,const uint8_t*data,size_t count){
+	size_t n=0;
+	if(!c||mutex_lock(&c->receive_lock))return 0;
+	struct serdev_device*d=__atomic_load_n(&c->serdev,__ATOMIC_ACQUIRE);
+	if(d&&__atomic_load_n(&d->opened,__ATOMIC_ACQUIRE))n=d->ops->receive_buf(d,data,count);
+	mutex_unlock(&c->receive_lock);
+	return MIN(n,count);
+}
+
+void serdev_controller_write_wakeup(struct serdev_controller*c){
+	uintn_t flags=spinlock_lock_irqsave(&c->event_lock);
+	struct serdev_device*d=c->serdev;
+	if(d&&__atomic_load_n(&d->opened,__ATOMIC_ACQUIRE)){
+		complete(&d->write_comp);
+		if(d->ops->write_wakeup)d->ops->write_wakeup(d);
+	}
+	spinlock_unlock_irqrestore(&c->event_lock,flags);
+}

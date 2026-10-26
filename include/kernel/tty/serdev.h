@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _KERNEL_TTY_SERDEV_H
+#define _KERNEL_TTY_SERDEV_H
+#include<kernel/core/driver.h>
+#include<kernel/task/sync.h>
+
+struct serdev_device;
+struct serdev_controller;
+
+struct serdev_device_ops{
+	size_t(*receive_buf)(struct serdev_device*dev,const uint8_t*data,size_t count);
+	void(*write_wakeup)(struct serdev_device*dev);
+};
+
+struct serdev_controller_ops{
+	ssize_t(*write_buf)(struct serdev_controller*ctrl,const uint8_t*data,size_t count);
+	int(*open)(struct serdev_controller*ctrl);
+	int(*close)(struct serdev_controller*ctrl);
+	unsigned(*set_baudrate)(struct serdev_controller*ctrl,unsigned baud);
+	int(*set_flow_control)(struct serdev_controller*ctrl,bool enable);
+	int(*set_rts)(struct serdev_controller*ctrl,bool enable);
+	int(*wait_until_sent)(struct serdev_controller*ctrl,uint64_t timeout_ms);
+};
+
+struct serdev_controller{
+	device dev;
+	device*host;
+	struct serdev_device*serdev;
+	const struct serdev_controller_ops*ops;
+	struct serdev_controller*next;
+	mutex lock,receive_lock,lifecycle_lock;
+	spinlock event_lock;
+	bool registered,closing;
+};
+
+struct serdev_device{
+	device dev;
+	struct serdev_controller*ctrl;
+	const struct serdev_device_ops*ops;
+	completion write_comp;
+	mutex write_lock;
+	bool opened;
+};
+
+extern struct serdev_controller*serdev_controller_alloc(device*host,device*parent,size_t size);
+extern int serdev_controller_add(struct serdev_controller*ctrl);
+extern int serdev_controller_remove(struct serdev_controller*ctrl);
+extern void serdev_controller_put(struct serdev_controller*ctrl);
+extern bool serdev_controller_has_children(device*host);
+extern bool serdev_controller_attached(device*host);
+extern struct serdev_device*serdev_device_alloc(struct serdev_controller*ctrl);
+extern struct serdev_device*serdev_device_get(device*consumer);
+extern struct serdev_device*serdev_device_get_from_node(device*consumer,of_node*controller);
+extern int serdev_device_put(struct serdev_device*dev);
+extern int serdev_device_open(struct serdev_device*dev);
+extern int serdev_device_close(struct serdev_device*dev);
+extern ssize_t serdev_device_write_buf(struct serdev_device*dev,const uint8_t*data,size_t count);
+extern ssize_t serdev_device_write(struct serdev_device*dev,const uint8_t*data,size_t count,uint64_t timeout_ms);
+extern unsigned serdev_device_set_baudrate(struct serdev_device*dev,unsigned baud);
+extern int serdev_device_set_flow_control(struct serdev_device*dev,bool enable);
+extern int serdev_device_set_rts(struct serdev_device*dev,bool enable);
+extern int serdev_device_wait_until_sent(struct serdev_device*dev,uint64_t timeout_ms);
+extern size_t serdev_controller_receive_buf(struct serdev_controller*ctrl,const uint8_t*data,size_t count);
+extern void serdev_controller_write_wakeup(struct serdev_controller*ctrl);
+
+static inline void*serdev_controller_get_drvdata(const struct serdev_controller*ctrl){return ctrl->dev.data;}
+static inline void serdev_controller_set_drvdata(struct serdev_controller*ctrl,void*data){ctrl->dev.data=data;}
+static inline void*serdev_device_get_drvdata(const struct serdev_device*dev){return dev->dev.data;}
+static inline void serdev_device_set_drvdata(struct serdev_device*dev,void*data){dev->dev.data=data;}
+/* Set callbacks before open; put requires exclusion from further client calls. */
+static inline void serdev_device_set_client_ops(struct serdev_device*dev,const struct serdev_device_ops*ops){dev->ops=ops;}
+#endif

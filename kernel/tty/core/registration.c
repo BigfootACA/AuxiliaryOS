@@ -18,6 +18,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
 #include<kernel/tty/serial.h>
+#include<kernel/tty/serdev.h>
 #include<kernel/tty/tty.h>
 #include"tty-private.h"
 
@@ -41,6 +42,7 @@ static bool serial_output(device*dev){
 	serial_driver*drv;
 	if(!dev||!dev->driver||dev->status!=DEVICE_STARTED)return false;
 	if(dev->driver->type!=DRIVER_SERIAL)return false;
+	if(serdev_controller_attached(dev))return false;
 	drv=(serial_driver*)dev->driver;
 	return drv->putc||drv->write;
 }

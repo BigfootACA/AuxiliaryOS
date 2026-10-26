@@ -11,6 +11,9 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/qcom/geni-se.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/tty/serdev.h>
+#include<kernel/tty/serial-config.h>
 #include"ring.h"
 
 #define MSM_GENI_UART_START_READ     1U
@@ -26,6 +29,23 @@ typedef struct geni_uart_desc{
 	bool rfr_open;
 }geni_uart_desc;
 
+typedef struct geni_buffer{
+	uint8_t*data;
+	uint32_t head,tail;
+	unsigned size;
+}geni_buffer;
+
+static inline unsigned geni_buffer_count(const geni_buffer*b){return b->head-b->tail;}
+static inline bool geni_buffer_put(geni_buffer*b,uint8_t value){
+	if(geni_buffer_count(b)==b->size)return false;
+	b->data[b->head++&(b->size-1)]=value;
+	return true;
+}
+static inline uint8_t geni_buffer_get(geni_buffer*b){
+	assert(geni_buffer_count(b));
+	return b->data[b->tail++&(b->size-1)];
+}
+
 typedef struct geni_port{
 	geni_se se;
 	clk*extra_clocks[GENI_MAX_WRAPPER_CLOCKS];
@@ -35,6 +55,14 @@ typedef struct geni_port{
 	spinlock rx_lock;
 	wait_queue rx_event;
 	serial_ring rx;
+	mutex configuration_lock;
+	struct serdev_controller*serdev;
+	delayed_work receive_work;
+	geni_buffer rx_buffer,tx_buffer;
+	unsigned baud_rate,tx_remaining;
+	unsigned rx_overruns;
+	int io_error;
+	bool io_active,tx_active,flow,rts,rx_throttled,changing;
 	uint64_t runtime_retry_at;
 	uint64_t irq_retry_at;
 	uint32_t clock_config;
@@ -80,5 +108,18 @@ extern int msm_geni_uart_rx_wait(device*dev,bool nonblock);
 extern int msm_geni_uart_rx_event_wait(device*dev,bool nonblock);
 extern void msm_geni_uart_rx_event_cancel(device*dev);
 extern int msm_geni_uart_getc(device*dev,bool nonblock,uint8_t*character);
+extern bool msm_geni_uart_irq_start(geni_port*port);
+extern int msm_geni_uart_serdev_add(geni_port*port);
+extern int msm_geni_uart_serdev_remove(geni_port*port);
+extern int msm_geni_uart_start_io(geni_port*port);
+extern int msm_geni_uart_stop_io(geni_port*port);
+extern bool msm_geni_uart_service_tx_locked(geni_port*port,bool*wake);
+extern bool msm_geni_uart_store_rx_locked(geni_port*port,uint8_t value);
+extern void msm_geni_uart_update_rfr_locked(geni_port*port);
+extern int msm_geni_uart_set_baud(geni_port*port,unsigned baud);
+extern int msm_geni_uart_get_configuration(device*dev,serial_configuration*configuration);
+extern int msm_geni_uart_set_configuration(device*dev,const serial_configuration*requested,serial_configuration*actual);
+extern int msm_geni_uart_get_control(device*dev,uint32_t*control);
+extern int msm_geni_uart_set_control(device*dev,uint32_t control);
 
 #endif
