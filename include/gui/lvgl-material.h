@@ -22,6 +22,7 @@ extern "C"{
 #endif
 
 typedef struct aux_m3_scheme aux_m3_scheme;
+struct aux_theme_pack;
 
 struct aux_m3_scheme{
 	lv_color_t primary;
@@ -55,11 +56,18 @@ struct aux_m3_scheme{
 
 /* The scheme for a saved preference, grown from that palette's accent. */
 extern void aux_m3_scheme_for(aux_m3_scheme*scheme,shell_prefs_theme kind);
+/* The same tonal scheme grown from an explicit accent seed. */
+extern void aux_m3_scheme_from(
+	aux_m3_scheme*scheme,shell_prefs_theme kind,lv_color_t seed
+);
 /* One tone (0 black .. 100 white) of the hue and chroma of a seed colour. */
 extern lv_color_t aux_m3_tone(lv_color_t seed,uint8_t tone,uint8_t chroma_percent);
 
 /* Builds and applies the theme to a display; the scheme stays current for the helpers. */
 extern lv_theme_t*aux_m3_theme_init(lv_display_t*display,shell_prefs_theme kind);
+extern lv_theme_t*aux_m3_theme_init_pack(
+	lv_display_t*display,const struct aux_theme_pack*pack
+);
 extern const aux_m3_scheme*aux_m3_scheme_current(void);
 /* A length given at SHELL_PREFS_DPI_DEFAULT, as the theme scales it. */
 extern int32_t aux_m3_dp(int32_t dp);

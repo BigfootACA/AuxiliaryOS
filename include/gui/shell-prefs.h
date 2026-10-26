@@ -19,6 +19,8 @@
 #define SHELL_PREFS_DPI_MAX 480U
 #define SHELL_PREFS_PIN_HASH_MAX 64U
 #define SHELL_PREFS_LANGUAGE_MAX 16U
+#define SHELL_PREFS_THEME_PACK_MAX 64U
+#define SHELL_PREFS_THEME_PACK_DEFAULT "material3-dark"
 
 typedef enum shell_prefs_mode{
 	SHELL_PREFS_MODE_AUTO,
@@ -48,6 +50,7 @@ typedef enum shell_prefs_wallpaper{
 typedef struct shell_prefs{
 	shell_prefs_mode mode;
 	shell_prefs_theme theme;
+	char theme_pack[SHELL_PREFS_THEME_PACK_MAX];
 	shell_prefs_nav nav;
 	shell_prefs_wallpaper wallpaper;
 	uint32_t dpi;
@@ -90,6 +93,10 @@ extern int shell_prefs_remove_pin(void);
 extern bool shell_prefs_pin_matches(const shell_prefs*prefs,const char*pin);
 extern const char*shell_prefs_mode_name(shell_prefs_mode mode);
 extern const char*shell_prefs_theme_name(shell_prefs_theme theme);
+extern const char*shell_prefs_theme_pack_default(shell_prefs_theme theme);
+extern bool shell_prefs_theme_pack_valid(const char*id);
+/* Follow a saved theme without replacing a custom pack with a legacy default. */
+extern bool shell_prefs_theme_sync(shell_prefs*prefs,const shell_prefs*current);
 extern const char*shell_prefs_nav_name(shell_prefs_nav nav);
 extern const char*shell_prefs_wallpaper_name(shell_prefs_wallpaper wallpaper);
 extern int shell_prefs_parse_mode(const char*text,shell_prefs_mode*mode);

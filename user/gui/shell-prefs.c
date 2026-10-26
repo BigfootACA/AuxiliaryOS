@@ -17,6 +17,7 @@ void shell_prefs_init(shell_prefs*prefs){
 	memset(prefs,0,sizeof(*prefs));
 	prefs->mode=SHELL_PREFS_MODE_AUTO;
 	prefs->theme=SHELL_PREFS_THEME_DARK;
+	memcpy(prefs->theme_pack,SHELL_PREFS_THEME_PACK_DEFAULT,sizeof(SHELL_PREFS_THEME_PACK_DEFAULT));
 	prefs->nav=SHELL_PREFS_NAV_BUTTONS;
 	prefs->wallpaper=SHELL_PREFS_WALLPAPER_AUTO;
 	/* 0 follows the density the output reports; see shell_prefs_resolve_dpi(). */
@@ -105,6 +106,46 @@ const char*shell_prefs_theme_name(shell_prefs_theme theme){
 	}
 }
 
+const char*shell_prefs_theme_pack_default(shell_prefs_theme theme){
+	switch(theme){
+	case SHELL_PREFS_THEME_LIGHT:return "material3-light";
+	case SHELL_PREFS_THEME_HIGH_CONTRAST:return "material3-high-contrast";
+	default:return SHELL_PREFS_THEME_PACK_DEFAULT;
+	}
+}
+
+bool shell_prefs_theme_pack_valid(const char*id){
+	size_t length;
+	if(!id)return false;
+	length=strlen(id);
+	if(!length||length>=SHELL_PREFS_THEME_PACK_MAX)return false;
+	if(!((id[0]>='a'&&id[0]<='z')||(id[0]>='0'&&id[0]<='9')))return false;
+	for(size_t index=1;index<length;index++){
+		char c=id[index];
+		if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'))return false;
+	}
+	return true;
+}
+
+bool shell_prefs_theme_sync(shell_prefs*prefs,const shell_prefs*current){
+	char pack[SHELL_PREFS_THEME_PACK_MAX];
+	bool pack_changed,theme_changed;
+	if(!prefs||!current){errno=EINVAL;return false;}
+	pack_changed=strcmp(prefs->theme_pack,current->theme_pack)!=0;
+	theme_changed=prefs->theme!=current->theme;
+	if(!pack_changed&&!theme_changed)return false;
+	memcpy(pack,current->theme_pack,sizeof(pack));
+	/* A legacy theme change only follows its own default pack, never a custom one. */
+	if(theme_changed&&!pack_changed){
+		if(!strcmp(prefs->theme_pack,shell_prefs_theme_pack_default(prefs->theme)))
+			snprintf(pack,sizeof(pack),"%s",shell_prefs_theme_pack_default(current->theme));
+		else memcpy(pack,prefs->theme_pack,sizeof(pack));
+	}
+	prefs->theme=current->theme;
+	memcpy(prefs->theme_pack,pack,sizeof(prefs->theme_pack));
+	return true;
+}
+
 const char*shell_prefs_nav_name(shell_prefs_nav nav){
 	return nav==SHELL_PREFS_NAV_GESTURES?"gestures":"buttons";
 }
@@ -121,7 +162,8 @@ const char*shell_prefs_wallpaper_name(shell_prefs_wallpaper wallpaper){
 
 bool shell_prefs_ui_changed(const shell_prefs*old,const shell_prefs*new){
 	if(!old||!new)return false;
-	if(old->mode!=new->mode||old->theme!=new->theme||old->nav!=new->nav||
+	if(old->mode!=new->mode||old->theme!=new->theme||
+		strcmp(old->theme_pack,new->theme_pack)||old->nav!=new->nav||
 		old->wallpaper!=new->wallpaper||
 		old->dpi!=new->dpi||old->cutout_x!=new->cutout_x||
 		old->cutout_y!=new->cutout_y||old->cutout_w!=new->cutout_w||
@@ -251,11 +293,17 @@ static int shell_prefs_set_kv(
 	else if(!strcmp(key,"lock_pin_hash"))field=1U<<11;
 	else if(!strcmp(key,"idle_lock_sec"))field=1U<<12;
 	else if(!strcmp(key,"language"))field=1U<<13;
+	else if(!strcmp(key,"theme_pack"))field=1U<<14;
 	else return 0;
 	if(*seen&field){errno=EEXIST;return -1;}
 	*seen|=field;
 	if(!strcmp(key,"mode"))return shell_prefs_parse_mode(value,&prefs->mode);
 	if(!strcmp(key,"theme"))return shell_prefs_parse_theme(value,&prefs->theme);
+	if(!strcmp(key,"theme_pack")){
+		if(!shell_prefs_theme_pack_valid(value)){errno=EINVAL;return -1;}
+		memcpy(prefs->theme_pack,value,strlen(value)+1);
+		return 0;
+	}
 	if(!strcmp(key,"nav"))return shell_prefs_parse_nav(value,&prefs->nav);
 	if(!strcmp(key,"wallpaper"))return shell_prefs_parse_wallpaper(value,&prefs->wallpaper);
 	if(!strcmp(key,"dpi")){
@@ -324,6 +372,8 @@ static int shell_prefs_load_config(shell_prefs*prefs){
 		else{errno=EINVAL;goto done;}
 		if(shell_prefs_set_kv(&parsed,key,text,&seen)<0)goto done;
 	}
+	if(!(seen&(1U<<14)))
+		strcpy(parsed.theme_pack,shell_prefs_theme_pack_default(parsed.theme));
 	bool pending=false;
 	if(conf_secret_migration_pending(bus,&pending)<0)goto done;
 	if(pending){parsed.lock_enabled=true;strcpy(parsed.lock_pin_hash,"stored");}
@@ -389,6 +439,8 @@ int shell_prefs_load(shell_prefs*prefs,const char*path){
 		goto fail;
 	}
 	if(fclose(file)<0)goto fail;
+	if(!(seen&(1U<<14)))
+		strcpy(parsed.theme_pack,shell_prefs_theme_pack_default(parsed.theme));
 	if(parsed.lock_pin_hash[0]&&strcmp(parsed.lock_pin_hash,"stored")){
 		int bus=ipcbus_create(),r,saved;
 		if(bus<0)goto fail;
@@ -409,6 +461,7 @@ fail:
 static int shell_prefs_validate(const shell_prefs*prefs){
 	if(!prefs||prefs->mode>SHELL_PREFS_MODE_MOBILE||
 		prefs->theme>SHELL_PREFS_THEME_HIGH_CONTRAST||
+		!shell_prefs_theme_pack_valid(prefs->theme_pack)||
 		prefs->nav>SHELL_PREFS_NAV_GESTURES||
 		prefs->wallpaper>SHELL_PREFS_WALLPAPER_SOLID||
 		(prefs->dpi!=SHELL_PREFS_DPI_AUTO&&(prefs->dpi<SHELL_PREFS_DPI_MIN||prefs->dpi>SHELL_PREFS_DPI_MAX))||
@@ -428,6 +481,7 @@ static int shell_prefs_save_config(const shell_prefs*prefs){
 	if(!(value=ipcbus_value_map()))return -1;
 	if(ipcbus_value_set(value,"mode",ipcbus_value_string(shell_prefs_mode_name(prefs->mode)))<0||
 		ipcbus_value_set(value,"theme",ipcbus_value_string(shell_prefs_theme_name(prefs->theme)))<0||
+		ipcbus_value_set(value,"theme_pack",ipcbus_value_string(prefs->theme_pack))<0||
 		ipcbus_value_set(value,"nav",ipcbus_value_string(shell_prefs_nav_name(prefs->nav)))<0||
 		ipcbus_value_set(value,"wallpaper",ipcbus_value_string(shell_prefs_wallpaper_name(prefs->wallpaper)))<0||
 		ipcbus_value_set(value,"dpi",ipcbus_value_int(prefs->dpi))<0||
@@ -507,6 +561,7 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		"version=%u\n"
 		"mode=%s\n"
 		"theme=%s\n"
+		"theme_pack=%s\n"
 		"nav=%s\n"
 		"wallpaper=%s\n"
 		"dpi=%u\n"
@@ -521,6 +576,7 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		(unsigned)SHELL_PREFS_FORMAT_VERSION,
 		shell_prefs_mode_name(prefs->mode),
 		shell_prefs_theme_name(prefs->theme),
+		prefs->theme_pack,
 		shell_prefs_nav_name(prefs->nav),
 		shell_prefs_wallpaper_name(prefs->wallpaper),
 		(unsigned)prefs->dpi,

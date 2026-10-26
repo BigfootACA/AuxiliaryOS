@@ -39,6 +39,8 @@ struct gui_theme{
 	bool high_contrast;
 	/* Shell preference this palette came from, for gui_theme_sync(). */
 	shell_prefs_theme kind;
+	/* Theme pack id, empty for a legacy palette. */
+	char pack[64];
 };
 
 extern void gui_theme_default(gui_theme*theme);

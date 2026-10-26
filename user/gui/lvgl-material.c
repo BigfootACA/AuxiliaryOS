@@ -4,7 +4,10 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/shell-prefs.h>
 #include<gui/theme.h>
+#include<gui/theme-pack.h>
+#include<errno.h>
 #include<math.h>
+#include<string.h>
 #include<themes/lv_theme_private.h>
 
 /*
@@ -105,13 +108,9 @@ lv_color_t aux_m3_tone(lv_color_t seed,uint8_t tone,uint8_t chroma_percent){
 	return aux_m3_palette_tone(&palette,tone);
 }
 
-void aux_m3_scheme_for(aux_m3_scheme*scheme,shell_prefs_theme kind){
-	gui_theme source;
-	lv_color_t seed;
+void aux_m3_scheme_from(aux_m3_scheme*scheme,shell_prefs_theme kind,lv_color_t seed){
 	aux_m3_palette p,s,t,e,n,nv;
 	if(!scheme)return;
-	gui_theme_select(&source,kind);
-	seed=lv_color_make(source.accent.red,source.accent.green,source.accent.blue);
 	p=aux_m3_palette_from(seed,100,0.0f);
 	s=aux_m3_palette_from(seed,33,0.0f);
 	t=aux_m3_palette_from(seed,50,60.0f);
@@ -210,6 +209,14 @@ void aux_m3_scheme_for(aux_m3_scheme*scheme,shell_prefs_theme kind){
 			.dark=true,
 		};
 	}
+}
+
+void aux_m3_scheme_for(aux_m3_scheme*scheme,shell_prefs_theme kind){
+	gui_theme source;
+	gui_theme_select(&source,kind);
+	aux_m3_scheme_from(
+		scheme,kind,lv_color_make(source.accent.red,source.accent.green,source.accent.blue)
+	);
 }
 
 int32_t aux_m3_dp(int32_t dp){
@@ -797,15 +804,18 @@ static void aux_m3_theme_apply(lv_theme_t*theme,lv_obj_t*obj){
 	(void)aux_m3_apply_views(obj);
 }
 
-lv_theme_t*aux_m3_theme_init(lv_display_t*display,shell_prefs_theme kind){
+static lv_theme_t*aux_m3_theme_finish(
+	lv_display_t*display,const aux_m3_scheme*scheme,
+	const lv_font_t*small,const lv_font_t*normal,const lv_font_t*large
+){
 	lv_theme_t*base;
 	if(!display)display=lv_display_get_default();
 	if(!display)return NULL;
 	(void)aux_lv_fonts_init();
-	aux_m3_scheme_for(&aux_m3_current,kind);
+	aux_m3_current=*scheme;
 	base=lv_theme_default_init(
 		display,aux_m3_current.primary,aux_m3_current.secondary,
-		aux_m3_current.dark,aux_lv_font_normal()
+		aux_m3_current.dark,normal
 	);
 	aux_m3_styles_build(&aux_m3_current);
 	aux_m3_theme.apply_cb=aux_m3_theme_apply;
@@ -814,12 +824,72 @@ lv_theme_t*aux_m3_theme_init(lv_display_t*display,shell_prefs_theme kind){
 	aux_m3_theme.disp=display;
 	aux_m3_theme.color_primary=aux_m3_current.primary;
 	aux_m3_theme.color_secondary=aux_m3_current.secondary;
-	aux_m3_theme.font_small=aux_lv_font_small();
-	aux_m3_theme.font_normal=aux_lv_font_normal();
-	aux_m3_theme.font_large=aux_lv_font_large();
+	aux_m3_theme.font_small=small;
+	aux_m3_theme.font_normal=normal;
+	aux_m3_theme.font_large=large;
 	/* Bit 0 is the default theme's dark flag; aux_lv_fonts_apply reads it back. */
 	aux_m3_theme.flags=aux_m3_current.dark?1U:0U;
 	lv_display_set_theme(display,&aux_m3_theme);
 	lv_obj_report_style_change(NULL);
 	return &aux_m3_theme;
+}
+
+lv_theme_t*aux_m3_theme_init(lv_display_t*display,shell_prefs_theme kind){
+	aux_m3_scheme scheme;
+	aux_m3_scheme_for(&scheme,kind);
+	return aux_m3_theme_finish(
+		display,&scheme,
+		aux_lv_font_small(),aux_lv_font_normal(),aux_lv_font_large()
+	);
+}
+
+static void aux_m3_pack_colors(aux_m3_scheme*scheme,const aux_theme_pack*pack){
+	lv_color_t color;
+#define AUX_M3_PACK_COLOR(token,field) \
+	if(aux_theme_pack_color(pack,"md-sys-color-" token,&color)==0)scheme->field=color
+	AUX_M3_PACK_COLOR("primary",primary);
+	AUX_M3_PACK_COLOR("on-primary",on_primary);
+	AUX_M3_PACK_COLOR("primary-container",primary_container);
+	AUX_M3_PACK_COLOR("on-primary-container",on_primary_container);
+	AUX_M3_PACK_COLOR("secondary",secondary);
+	AUX_M3_PACK_COLOR("secondary-container",secondary_container);
+	AUX_M3_PACK_COLOR("on-secondary-container",on_secondary_container);
+	AUX_M3_PACK_COLOR("tertiary-container",tertiary_container);
+	AUX_M3_PACK_COLOR("on-tertiary-container",on_tertiary_container);
+	AUX_M3_PACK_COLOR("error",error);
+	AUX_M3_PACK_COLOR("on-error",on_error);
+	AUX_M3_PACK_COLOR("error-container",error_container);
+	AUX_M3_PACK_COLOR("on-error-container",on_error_container);
+	AUX_M3_PACK_COLOR("surface",surface);
+	AUX_M3_PACK_COLOR("on-surface",on_surface);
+	AUX_M3_PACK_COLOR("on-surface-variant",on_surface_variant);
+	AUX_M3_PACK_COLOR("surface-container-lowest",surface_container_lowest);
+	AUX_M3_PACK_COLOR("surface-container-low",surface_container_low);
+	AUX_M3_PACK_COLOR("surface-container",surface_container);
+	AUX_M3_PACK_COLOR("surface-container-high",surface_container_high);
+	AUX_M3_PACK_COLOR("surface-container-highest",surface_container_highest);
+	AUX_M3_PACK_COLOR("inverse-surface",inverse_surface);
+	AUX_M3_PACK_COLOR("inverse-on-surface",inverse_on_surface);
+	AUX_M3_PACK_COLOR("outline",outline);
+	AUX_M3_PACK_COLOR("outline-variant",outline_variant);
+	AUX_M3_PACK_COLOR("scrim",scrim);
+#undef AUX_M3_PACK_COLOR
+}
+
+lv_theme_t*aux_m3_theme_init_pack(lv_display_t*display,const aux_theme_pack*pack){
+	aux_m3_scheme scheme;
+	if(!pack){errno=EINVAL;return NULL;}
+	aux_m3_scheme_from(&scheme,aux_theme_pack_appearance(pack),aux_theme_pack_accent(pack));
+	aux_m3_pack_colors(&scheme,pack);
+	uint32_t small=aux_theme_pack_font_px(pack,0);
+	uint32_t normal=aux_theme_pack_font_px(pack,1);
+	uint32_t large=aux_theme_pack_font_px(pack,2);
+	const char*family=aux_theme_pack_token(pack,"md-sys-font-family");
+	bool mono=aux_theme_pack_mono(pack)||(family&&!strcmp(family,"mono"));
+	return aux_m3_theme_finish(
+		display,&scheme,
+		mono?aux_lv_font_mono_px(small):aux_lv_font_px(small),
+		mono?aux_lv_font_mono_px(normal):aux_lv_font_px(normal),
+		mono?aux_lv_font_mono_px(large):aux_lv_font_px(large)
+	);
 }
