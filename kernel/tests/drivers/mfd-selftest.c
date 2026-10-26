@@ -33,6 +33,8 @@ typedef struct mfd_fixture{
 static unsigned mfd_child_probes;
 static unsigned mfd_child_removes;
 static bool mfd_probe_lock_held;
+static bool mfd_remove_fail;
+static int mfd_remove_add;
 
 static int mfd_child_probe(device*dev){
 	if(!dev)return EINVAL;
@@ -43,6 +45,7 @@ static int mfd_child_probe(device*dev){
 static int mfd_child_remove(device*dev){
 	if(!dev)return EINVAL;
 	mfd_child_removes++;
+	if(mfd_remove_fail)return EBUSY;
 	return 0;
 }
 
@@ -86,6 +89,7 @@ static int mfd_parent_probe(device*dev){
 }
 
 static int mfd_parent_remove(device*dev){
+	mfd_remove_add=mfd_add_devices(dev,&mfd_parent_remove_cell,1);
 	return mfd_remove_devices(dev);
 }
 
@@ -183,15 +187,30 @@ static int mfd_selftest(void){
 	check(!mfd_add_devices(f->parent,mfd_test_cells,ARRAY_SIZE(mfd_test_cells))&&
 		list_count((list*)f->parent->children)==3,"repeated registration preserves the existing children");
 	if((child=device_find_by_node(f->tree,f->name_node)))check(driver_call_probe(child)==0,"registered MFD child uses the normal probe entry point");
+	mfd_remove_fail=true;
+	check(mfd_remove_devices(f->parent)==EBUSY,"failed child teardown retains MFD ownership");
+	check(!mfd_add_devices(f->parent,mfd_test_cells,ARRAY_SIZE(mfd_test_cells))&&
+		list_count((list*)f->parent->children)<=3,"retry cannot duplicate an unpublished child retained after failure");
+	mfd_remove_fail=false;
 	check(mfd_remove_devices(f->parent)==0,"MFD children remove before their parent");
 	check(!device_find_by_node(f->tree,f->name_node)&&!device_find_by_node(f->tree,f->compat_node),"MFD removal unregisters created children");
 	check(device_find_by_node(f->tree,f->existing_node)==f->existing,"MFD removal leaves an existing child intact");
-	check(mfd_child_removes==1,"started MFD child receives its remove callback");
+	check(mfd_child_removes==2,"failed child removal is retried once");
 	check(mfd_add_devices(f->parent,mfd_unwind_cells,ARRAY_SIZE(mfd_unwind_cells))==ENOENT,"missing child driver fails the MFD transaction");
 	check(!device_find_by_node(f->tree,f->unwind_good_node),"MFD add failure unwinds earlier children");
+	check(mfd_add_devices(f->parent,mfd_unwind_cells,ARRAY_SIZE(mfd_unwind_cells))==ENOENT&&
+		!device_find_by_node(f->tree,f->unwind_good_node),"partial add failure remains idempotent on retry");
+	check(!mfd_remove_begin(f->parent),"reserve parent teardown before child cleanup");
+	check(mfd_add_devices(f->parent,mfd_test_cells,ARRAY_SIZE(mfd_test_cells))==EBUSY,
+		"parent teardown excludes child registration before unpublication");
+	check(device_unregister(f->parent)==EBUSY,"concurrent parent removal cannot release another reservation");
+	mfd_remove_end(f->parent);
 	check(mfd_add_devices(f->parent,&mfd_parent_remove_cell,1)==0,"register a child for parent teardown");
 	check(device_unregister(f->existing)==0,"remove a pre-existing child before its parent");
 	check(device_unregister(f->parent)==0,"parent unregister removes MFD children first");
+	check(mfd_remove_add==ENODEV,"parent remove callback cannot add children after unpublication");
+	check(mfd_add_devices(f->parent,mfd_test_cells,ARRAY_SIZE(mfd_test_cells))==ENODEV,
+		"unregistered parents cannot acquire new MFD children");
 	check(!device_find_by_node(f->tree,f->parent_remove_node),"parent teardown unregisters its MFD children");
 	r=0;
 out:

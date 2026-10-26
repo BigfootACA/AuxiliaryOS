@@ -353,14 +353,20 @@ int device_unregister(device*dev){
 	if(!dev||!dev->driver||dev==drv_system)return SETERR(EINVAL);
 	int error=device_handoff_mutation_begin();
 	if(error)return SETERR(error);
+	if((error=mfd_remove_begin(dev))!=0){
+		device_handoff_mutation_end();
+		return SETERR(error);
+	}
 	error=mfd_remove_devices(dev);
 	if(error||(error=device_links_remove_begin(dev))){
+		mfd_remove_end(dev);
 		device_handoff_mutation_end();
 		return SETERR(error);
 	}
 	error=device_unregister_impl(dev);
 	device_links_remove_end(dev);
 	if(!error)device_links_del(dev);
+	mfd_remove_end(dev);
 	device_handoff_mutation_end();
 	return error;
 }

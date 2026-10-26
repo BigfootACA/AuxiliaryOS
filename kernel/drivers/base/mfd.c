@@ -10,6 +10,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/mfd.h>
 #include<kernel/core/spinlock.h>
+#include"bus-private.h"
 
 typedef struct mfd_device mfd_device;
 struct mfd_device{
@@ -27,9 +28,10 @@ static mfd_device*mfd_devices;
 static mfd_operation*mfd_operations;
 static spinlock mfd_lock=spinlock_initiator;
 
-static bool mfd_begin(mfd_operation*operation,device*parent){
-	bool busy=false;
+static bool mfd_begin(mfd_operation*operation,device*parent,bool adding){
+	bool busy;
 	spinlock_lock(&mfd_lock);
+	busy=adding&&parent->mfd_closing;
 	for(mfd_operation*at=mfd_operations;at;at=at->next)if(at->parent==parent){busy=true;break;}
 	if(!busy){
 		operation->parent=parent;
@@ -146,7 +148,8 @@ int mfd_add_devices(device*parent,const mfd_cell*cells,int count){
 	fdt tree;
 	int child,r=0;
 	if(!parent||count<0||(count&&!cells)||!(tree=of_node_get_fdt(&parent->of)))return EINVAL;
-	if(!mfd_begin(&operation,parent))return EBUSY;
+	if(!device_bus_get(parent))return ENODEV;
+	if(!mfd_begin(&operation,parent,true)){device_bus_put(parent);return EBUSY;}
 	for(int i=0;i<count;i++){
 		if(!cells[i].driver_id||!*cells[i].driver_id||(!cells[i].of_compatible&&!cells[i].of_name)){
 			r=EINVAL;
@@ -167,11 +170,29 @@ int mfd_add_devices(device*parent,const mfd_cell*cells,int count){
 		mfd_store(entry);
 	}
 	mfd_end(&operation);
+	device_bus_put(parent);
 	return 0;
 fail:
 	r=mfd_unwind(created,r);
 	mfd_end(&operation);
+	device_bus_put(parent);
 	return r;
+}
+
+int mfd_remove_begin(device*parent){
+	bool busy;
+	spinlock_lock(&mfd_lock);
+	busy=parent->mfd_closing;
+	for(mfd_operation*at=mfd_operations;at;at=at->next)if(at->parent==parent){busy=true;break;}
+	if(!busy)parent->mfd_closing=true;
+	spinlock_unlock(&mfd_lock);
+	return busy?EBUSY:0;
+}
+
+void mfd_remove_end(device*parent){
+	spinlock_lock(&mfd_lock);
+	parent->mfd_closing=false;
+	spinlock_unlock(&mfd_lock);
 }
 
 int mfd_remove_devices(device*parent){
@@ -179,7 +200,7 @@ int mfd_remove_devices(device*parent){
 	mfd_operation operation;
 	int r;
 	if(!parent)return EINVAL;
-	if(!mfd_begin(&operation,parent))return EBUSY;
+	if(!mfd_begin(&operation,parent,false))return EBUSY;
 	for(;;){
 		spinlock_lock(&mfd_lock);
 		for(at=&mfd_devices;*at&&(*at)->parent!=parent;at=&(*at)->next);

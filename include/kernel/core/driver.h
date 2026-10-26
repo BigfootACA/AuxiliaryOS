@@ -183,6 +183,7 @@ struct device{
 	uint32_t dma_requester_id;
 	bool dma_requester_valid;
 	bool unregistering;
+	bool mfd_closing;
 	bool remove_pending;
 	bool remove_detach_only;
 	bool remove_running;

@@ -16,5 +16,7 @@ struct mfd_cell{
 
 extern int mfd_add_devices(device*parent,const mfd_cell*cells,int count);
 extern int mfd_remove_devices(device*parent);
+extern int mfd_remove_begin(device*parent);
+extern void mfd_remove_end(device*parent);
 
 #endif
