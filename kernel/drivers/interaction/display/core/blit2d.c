@@ -6,6 +6,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<string.h>
+#include<stdlib.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/interaction/display/display.h>
 
@@ -205,6 +206,86 @@ int gfx2d_execute_counted(const gfx2d_op*op,bool*hardware){
 
 int gfx2d_execute(const gfx2d_op*op){
 	return gfx2d_execute_counted(op,NULL);
+}
+
+typedef struct gfx2d_mapping{
+	gfx_bo*bo;
+	void*private;
+	bool write,mapped;
+}gfx2d_mapping;
+
+static bool gfx2d_engine_supports(gfx2d_engine*e,const gfx2d_op*op){
+	return (e->caps&GFX2D_CAP(op->cmd.op))&&
+		(e->formats&GFX2D_FORMAT(op->dst->format))&&
+		(!op->src||(e->formats&GFX2D_FORMAT(op->src->format)));
+}
+
+static int gfx2d_try_batch(gfx2d_engine*e,const gfx2d_op*ops,size_t count){
+	gfx2d_mapping*maps=calloc(count*2,sizeof(*maps));
+	gfx2d_binding*bindings=calloc(count,sizeof(*bindings));
+	size_t used=0;
+	int r=ENOMEM;
+	if(!maps||!bindings)goto out;
+	for(size_t i=0;i<count;i++)for(unsigned side=0;side<2;side++){
+		gfx_bo*bo=side?ops[i].dst:ops[i].src;
+		if(!bo)continue;
+		size_t j;
+		for(j=0;j<used;j++){
+			if(maps[j].bo==bo)break;
+			if(gfx_bo_alias(maps[j].bo,bo)){r=ENOTSUP;goto out;}
+		}
+		if(j==used)maps[used++].bo=bo;
+		if(side)maps[j].write=true;
+	}
+	for(size_t i=0;i<used;i++)if(e->ops->map){
+		r=e->ops->map(e,maps[i].bo,maps[i].write,&maps[i].private);
+		if(r)goto unmap;
+		maps[i].mapped=true;
+	}
+	for(size_t i=0;i<count;i++){
+		bindings[i].op=&ops[i];
+		for(size_t j=0;j<used;j++){
+			if(maps[j].bo==ops[i].src)bindings[i].src=maps[j].private;
+			if(maps[j].bo==ops[i].dst)bindings[i].dst=maps[j].private;
+		}
+	}
+	r=e->ops->batch(e,bindings,count);
+unmap:
+	for(size_t i=used;i>0;i--)if(maps[i-1].mapped)
+		e->ops->unmap(e,maps[i-1].bo,maps[i-1].write,maps[i-1].private);
+out:
+	free(bindings);free(maps);
+	return r;
+}
+
+int gfx2d_execute_batch(const gfx2d_op*ops,size_t count,uint64_t*hardware,uint64_t*software){
+	gfx2d_engine*engines[GFX2D_MAX_ENGINES];
+	size_t n;
+	int r=ENOTSUP;
+	bool alias=false;
+	if(!ops||!count||count>GFX2D_MAX_OPS||!hardware||!software)return EINVAL;
+	*hardware=*software=0;
+	for(size_t i=0;i<count;i++){
+		CHKRET(gfx2d_validate(&ops[i]));
+		alias|=gfx_bo_alias(ops[i].src,ops[i].dst);
+	}
+	n=gfx2d_engines_get(engines);
+	for(size_t i=0;i<n;i++){
+		gfx2d_engine*e=engines[i];
+		bool supported=!alias&&e->ops->batch;
+		for(size_t j=0;supported&&j<count;j++)supported=gfx2d_engine_supports(e,&ops[j]);
+		if((r==ENOTSUP||r==EBUSY)&&supported)r=gfx2d_try_batch(e,ops,count);
+		blit2d_engine_callback_put(e);
+	}
+	if(!r){*hardware=count;return 0;}
+	if(r!=ENOTSUP&&r!=EBUSY)return r;
+	for(size_t i=0;i<count;i++){
+		bool accelerated=false;
+		if((r=gfx2d_execute_counted(&ops[i],&accelerated)))return r;
+		if(accelerated)(*hardware)++;
+		else (*software)++;
+	}
+	return 0;
 }
 
 int gfx2d_legacy_exec(gfx2d_engine*engine,const gfx2d_op*op){

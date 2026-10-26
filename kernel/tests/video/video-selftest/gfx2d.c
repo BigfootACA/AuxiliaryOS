@@ -7,9 +7,9 @@
 
 typedef struct gfx2d_test_engine{
 	completion entered,release;
-	unsigned calls,maps,unmaps;
+	unsigned calls,maps,unmaps,batches;
 	bool gate;
-	int error;
+	int error,batch_error;
 }gfx2d_test_engine;
 
 static int gfx2d_test_exec(gfx2d_engine*e,const gfx2d_op*op,void*src,void*dst){
@@ -40,6 +40,22 @@ static void gfx2d_test_unmap(gfx2d_engine*e,gfx_bo*bo,bool write,void*mapping){
 
 static const gfx2d_ops gfx2d_test_ops={
 	.exec=gfx2d_test_exec,.map=gfx2d_test_map,.unmap=gfx2d_test_unmap,
+};
+
+static int gfx2d_test_batch_exec(gfx2d_engine*e,const gfx2d_binding*ops,size_t count){
+	gfx2d_test_engine*t=e->private_data;
+	t->batches++;
+	if(t->batch_error)return t->batch_error;
+	for(size_t i=0;i<count;i++){
+		int r=gfx2d_test_exec(e,ops[i].op,ops[i].src,ops[i].dst);
+		if(r)return r;
+	}
+	return 0;
+}
+
+static const gfx2d_ops gfx2d_test_batch_ops={
+	.exec=gfx2d_test_exec,.batch=gfx2d_test_batch_exec,
+	.map=gfx2d_test_map,.unmap=gfx2d_test_unmap,
 };
 
 static size_t gfx2d_test_workers(void){
@@ -272,6 +288,47 @@ out:
 	gfx2d_queue_destroy(b);
 }
 
+static void gfx2d_test_batch(gfx_bo*src,gfx_bo*dst){
+	gfx2d_test_engine state={0};
+	gfx2d_engine engine={.name="batch-cpu",.ops=&gfx2d_test_batch_ops,.caps=GFX2D_CAP_ALL,
+		.formats=GFX2D_FORMATS,.private_data=&state};
+	gfx2d_queue*q=gfx2d_queue_create();
+	gfx2d_op ops[]={
+		{.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,8,6},.argb=0xff123456}},
+		{.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,8,6},.to={0,0,8,6}}},
+	};
+	uint64_t seq=0,hw=0,sw=0;
+	int r=q?gfx2d_engine_register(&engine):ENOMEM;
+	check(!r,"gfx2d registers a batch engine");
+	if(r)goto out;
+	r=gfx2d_submit(q,ops,ARRAY_SIZE(ops),NULL,0,&seq);
+	if(!r)r=gfx2d_wait(q,seq,2000);
+	gfx2d_queue_stats(q,&hw,&sw);
+	check(!r&&state.batches==1&&state.calls==2&&state.maps==2&&state.unmaps==2&&
+		hw==2&&!sw&&((uint8_t*)dst->cpu)[1]==0x12,
+		"gfx2d batches ordered writes and reads with one mapping per BO");
+	state.batch_error=ENOTSUP;
+	check(!gfx2d_execute_batch(ops,2,&hw,&sw)&&hw==2&&!sw&&state.batches==2&&state.calls==4,
+		"gfx2d replays an unsupported batch through individual engines");
+	state.batch_error=EIO;
+	memset(dst->cpu,0x5a,dst->size);
+	check(gfx2d_execute_batch(ops,2,&hw,&sw)==EIO&&!hw&&!sw&&state.calls==4&&
+		((uint8_t*)dst->cpu)[1]==0x5a&&state.maps==state.unmaps,
+		"gfx2d does not replay a failed batch and releases every mapping");
+	state.batch_error=0;
+	engine.caps=GFX2D_CAP(GFX2D_FILL);
+	check(!gfx2d_execute_batch(ops,2,&hw,&sw)&&hw==1&&sw==1&&state.batches==3&&
+		((uint8_t*)dst->cpu)[1]==0x12,
+		"gfx2d preserves ordering and counts a batch with mixed engine support");
+	engine.caps=GFX2D_CAP_ALL;
+	ops[1].dst=src;
+	check(!gfx2d_execute_batch(ops,2,&hw,&sw)&&hw==1&&sw==1&&state.batches==3,
+		"gfx2d keeps aliased operations on the overlap-safe reference path");
+	gfx2d_engine_unregister(&engine);
+out:
+	gfx2d_queue_destroy(q);
+}
+
 void test_gfx2d(void){
 	gfx_bo*src=NULL,*dst=NULL;
 	gfx2d_queue*q=NULL;
@@ -303,6 +360,7 @@ void test_gfx2d(void){
 		gfx2d_engine_unregister(&engine);
 		check(state.calls>=24&&state.maps==state.unmaps,"gfx2d balances per-engine maps across delayed execution and errors");
 	}
+	gfx2d_test_batch(src,dst);
 out:
 	gfx2d_queue_destroy(q);
 	gfx_bo_put(src);

@@ -68,10 +68,11 @@ static void gfx2d_run(work_struct*work){
 		if(!r&&job->acquire)do{
 			r=gfx2d_wait(job->acquire,job->point,-1);
 		}while(r==EINTR);
-		for(size_t i=0;i<job->count&&!r;i++){
-			bool hardware=false;
-			r=gfx2d_execute_counted(&job->ops[i],&hardware);
-			if(!r)__atomic_add_fetch(hardware?&q->hardware:&q->software,1,__ATOMIC_RELAXED);
+		if(!r){
+			uint64_t hardware=0,software=0;
+			r=gfx2d_execute_batch(job->ops,job->count,&hardware,&software);
+			__atomic_add_fetch(&q->hardware,hardware,__ATOMIC_RELAXED);
+			__atomic_add_fetch(&q->software,software,__ATOMIC_RELAXED);
 		}
 		for(size_t i=0;i<job->count;i++){
 			gfx_bo_put(job->ops[i].src);
@@ -127,6 +128,10 @@ int gfx2d_submit(gfx2d_queue*q,const gfx2d_op*ops,size_t count,
 	if(!(job=malloc(sizeof(*job)+count*sizeof(*ops))))return ENOMEM;
 	*job=(gfx2d_job){.count=count,.acquire=acquire,.point=point};
 	memcpy(job->ops,ops,count*sizeof(*ops));
+	for(size_t i=0;i<count;i++){
+		gfx_bo_get(job->ops[i].src);
+		gfx_bo_get(job->ops[i].dst);
+	}
 	for(size_t i=0;i<count;i++)if((r=gfx2d_validate(&job->ops[i])))goto fail;
 	(void)mutex_lock_uninterruptible(&q->submit_lock);
 	flags=spinlock_lock_irqsave(&q->lock);
@@ -141,10 +146,6 @@ int gfx2d_submit(gfx2d_queue*q,const gfx2d_op*ops,size_t count,
 		if(!q->wq)r=errno?:ENOMEM;
 		flags=spinlock_lock_irqsave(&q->lock);
 		if(r)goto unlock;
-	}
-	for(size_t i=0;i<count;i++){
-		gfx_bo_get(job->ops[i].src);
-		gfx_bo_get(job->ops[i].dst);
 	}
 	if(acquire)__atomic_add_fetch(&acquire->refs,1U,__ATOMIC_RELAXED);
 	job->seq=q->submitted+1;
@@ -161,6 +162,10 @@ unlock:
 	if(r)goto fail;
 	return 0;
 fail:
+	for(size_t i=0;i<count;i++){
+		gfx_bo_put(job->ops[i].src);
+		gfx_bo_put(job->ops[i].dst);
+	}
 	free(job);
 	return r;
 }

@@ -17,6 +17,7 @@ typedef struct gfx2d_op gfx2d_op;
 typedef struct gfx2d_queue gfx2d_queue;
 typedef struct gfx2d_engine gfx2d_engine;
 typedef struct gfx2d_ops gfx2d_ops;
+typedef struct gfx2d_binding gfx2d_binding;
 
 struct gfx_bo{
 	uint32_t width,height;
@@ -38,9 +39,16 @@ struct gfx2d_op{
 	gfx_bo*dst;
 };
 
+struct gfx2d_binding{
+	const gfx2d_op*op;
+	void*src,*dst;
+};
+
 struct gfx2d_ops{
 	/* Task context; return only once writes are visible to the next op. */
 	int(*exec)(gfx2d_engine*engine,const gfx2d_op*op,void*src,void*dst);
+	/* ENOTSUP/EBUSY must leave every destination unchanged. */
+	int(*batch)(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count);
 	int(*map)(gfx2d_engine*engine,gfx_bo*bo,bool write,void**mapping);
 	void(*unmap)(gfx2d_engine*engine,gfx_bo*bo,bool write,void*mapping);
 	int(*compose)(
@@ -78,6 +86,7 @@ extern int gfx2d_validate(const gfx2d_op*op);
 extern int gfx2d_paint_validate(const gfx2d_op*op);
 extern int gfx2d_paint_exec(const gfx2d_op*op);
 extern int gfx2d_execute_counted(const gfx2d_op*op,bool*hardware);
+extern int gfx2d_execute_batch(const gfx2d_op*ops,size_t count,uint64_t*hardware,uint64_t*software);
 extern int gfx2d_cpu_exec(const gfx2d_op*op);
 extern int gfx2d_cpu_exec_c(const gfx2d_op*op);
 extern int gfx2d_execute(const gfx2d_op*op);
