@@ -109,7 +109,14 @@ typedef struct qcom_icc_id_map{
 	uint16_t node;
 }qcom_icc_id_map;
 
+typedef struct qcom_icc_legacy_path{
+	uint32_t master,slave,source,destination;
+	const char*name;
+}qcom_icc_legacy_path;
+
 typedef struct qcom_icc_desc{
+	const qcom_icc_legacy_path*legacy_paths;
+	size_t num_legacy_paths;
 	/* Downstream one-cell node numbers, sorted, for providers bound that way. */
 	const qcom_icc_id_map*downstream_ids;
 	size_t num_downstream_ids;
@@ -144,9 +151,12 @@ struct qcom_icc_provider{
 extern bcm_voter*qcom_icc_bcm_voter_get(device*dev,const char*name);
 extern void qcom_icc_bcm_voter_put(bcm_voter*voter);
 extern bool qcom_icc_bcm_voter_can_rebind(bcm_voter*voter);
+extern bool qcom_icc_trace_enabled(void);
 extern int qcom_icc_bcm_voter_commit(bcm_voter*voter,qcom_icc_bcm*const*bcms,size_t count);
 
 extern int qcom_icc_rpmh_probe(device*dev);
+extern int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc);
 extern int qcom_icc_rpmh_remove(device*dev);
+extern icc_path*qcom_icc_get_legacy(device*dev,uint32_t master,uint32_t slave,const char*name);
 
 #endif

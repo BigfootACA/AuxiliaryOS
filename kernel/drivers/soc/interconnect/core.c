@@ -150,6 +150,24 @@ static bool icc_provider_unbound(const of_phandle_args*args){
 	return tree&&fdt_is_enabled(tree,args->node.node)&&!driver_find_by_node(tree,args->node.node,NULL);
 }
 
+icc_path*icc_get_from_args(device*consumer,const of_phandle_args*source,const of_phandle_args*destination){
+	icc_path*path;
+	int r;
+	if(!consumer||!source||!destination)EPRET(EINVAL);
+	if(!(path=zalloc(sizeof(*path))))EPRET(ENOMEM);
+	path->consumer=consumer;
+	mutex_init(&path->lock,"icc-path");
+	r=icc_resolve_endpoint(source,&path->source);
+	if(!r)r=icc_resolve_endpoint(destination,&path->destination);
+	if(r){
+		icc_put_provider(path->source.provider);
+		free(path);
+		EPRET(r);
+	}
+	path->active=true;
+	return path;
+}
+
 static icc_path*icc_get_internal(device*consumer,const char*name,unsigned requested_index,bool optional){
 	of_phandle_args source;
 	of_phandle_args destination;

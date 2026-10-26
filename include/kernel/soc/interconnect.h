@@ -10,6 +10,7 @@ typedef struct device device;
 typedef struct icc_provider icc_provider;
 typedef struct icc_endpoint icc_endpoint;
 typedef struct icc_path icc_path;
+typedef struct of_phandle_args of_phandle_args;
 
 typedef int(*icc_xlate_fn)(icc_provider*provider,const uint32_t*args,unsigned count,icc_endpoint*endpoint);
 typedef int(*icc_set_fn)(
@@ -49,6 +50,7 @@ extern int icc_provider_onecell_xlate(icc_provider*provider,const uint32_t*args,
 extern icc_path*icc_get(device*consumer,const char*name);
 extern icc_path*icc_get_index(device*consumer,unsigned index);
 extern icc_path*icc_get_optional(device*consumer,const char*name);
+extern icc_path*icc_get_from_args(device*consumer,const of_phandle_args*source,const of_phandle_args*destination);
 extern void icc_put(icc_path*path);
 extern int icc_set_bw(icc_path*path,uint32_t average,uint32_t peak);
 extern int icc_set_tag(icc_path*path,uint32_t tag);

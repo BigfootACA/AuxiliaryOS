@@ -41,6 +41,9 @@ typedef struct qcom_icc_request{
 extern mutex qcom_icc_lock;
 extern qcom_icc_provider*qcom_providers;
 extern qcom_icc_request*qcom_requests;
+extern int qcom_icc_xlate(icc_provider*provider,const uint32_t*args,unsigned count,icc_endpoint*endpoint);
+extern int qcom_bcm_calculate(qcom_icc_bcm*bcm);
+extern uint32_t qcom_bcm_command_data(qcom_icc_bcm*bcm,unsigned bucket,bool commit);
 extern int qcom_bcm_init(qcom_icc_bcm*bcm,bcm_voter*voter);
 extern void qcom_qos_release(qcom_icc_provider*provider);
 extern int qcom_qos_configure(qcom_icc_provider*provider);

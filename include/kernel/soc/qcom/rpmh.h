@@ -46,6 +46,7 @@ extern bool qcom_cmd_db_match_resource_addr(uint32_t first,uint32_t second);
 extern int qcom_rpmh_write(device*client,qcom_rpmh_state state,const qcom_rpmh_command*commands,size_t count);
 extern int qcom_rpmh_write_async(device*client,qcom_rpmh_state state,const qcom_rpmh_command*commands,size_t count);
 extern int qcom_rpmh_invalidate(device*client);
+extern int qcom_rpmh_trace_bcm(device*client,const char*name,uint32_t address);
 
 #ifdef __cplusplus
 }

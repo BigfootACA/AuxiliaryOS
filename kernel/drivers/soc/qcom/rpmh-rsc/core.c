@@ -127,7 +127,9 @@ static rpmh_rsc*rpmh_get_for_client(device*client){
 	}
 	spinlock_unlock(&rpmh_registry_lock);
 	if(rsc)return rsc;
-	if(of_parse_phandle_with_args(&client->of,"mboxes","#mbox-cells",0,&mailbox)!=0)return NULL;
+	fdt tree=of_node_get_fdt(&client->of);
+	int index=tree?fdt_stringlist_search(tree,client->of.node,"mbox-names","apps_rsc"):-1;
+	if(of_parse_phandle_with_args(&client->of,"mboxes","#mbox-cells",index>=0?index:0,&mailbox)!=0)return NULL;
 	spinlock_lock(&rpmh_registry_lock);
 	for(rsc=rpmh_controllers;rsc;rsc=rsc->next)if(
 		rsc->registered&&rsc->dev->of.node==mailbox.node.node&&
@@ -148,6 +150,36 @@ static void rpmh_put_controller(rpmh_rsc*rsc){
 	spinlock_lock(&rpmh_registry_lock);
 	if(rsc->active_users)rsc->active_users--;
 	spinlock_unlock(&rpmh_registry_lock);
+}
+
+int qcom_rpmh_trace_bcm(device*client,const char*name,uint32_t address){
+	typedef struct sample{unsigned tcs,slot;uint32_t enable,data;}sample;
+	sample samples[RPMH_MAX_TCS];
+	rpmh_rsc*rsc=rpmh_get_for_client(client);
+	size_t count=0;
+	int r=0;
+	if(!rsc)return EPROBE_DEFER;
+	uintn_t flags=spinlock_lock_irqsave(&rsc->lock);
+	for(unsigned tcs=0;tcs<rsc->total_tcs;tcs++){
+		uint32_t enable;
+		if((r=rpmh_tcs_checked_read(rsc,rpmh_tcs_reg_offset(rsc,tcs,rsc->registers->command_enable),&enable))!=0)break;
+		for(unsigned slot=0;slot<RPMH_MAX_COMMANDS;slot++)if(enable&BIT(slot)){
+			uint32_t addr,data;
+			if((r=rpmh_tcs_checked_read(rsc,rpmh_tcs_cmd_offset(rsc,tcs,slot,rsc->registers->command_address),&addr))!=0)break;
+			if(addr!=address)continue;
+			if((r=rpmh_tcs_checked_read(rsc,rpmh_tcs_cmd_offset(rsc,tcs,slot,rsc->registers->command_data),&data))!=0)break;
+			if(count<ARRAY_SIZE(samples))samples[count++]=(sample){tcs,slot,enable,data};
+		}
+		if(r)break;
+	}
+	spinlock_unlock_irqrestore(&rsc->lock,flags);
+	if(!r){
+		dev_info(client,"BCM %s address %#x TCS staging snapshot: %zu matches (not live aggregate votes)",name,address,count);
+		for(size_t i=0;i<count;i++)dev_info(client,"BCM %s TCS %u slot %u enable %#x data %#x",
+			name,samples[i].tcs,samples[i].slot,samples[i].enable,samples[i].data);
+	}
+	rpmh_put_controller(rsc);
+	return r;
 }
 
 int rpmh_register_controller(rpmh_rsc*rsc){

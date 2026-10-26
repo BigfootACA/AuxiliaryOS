@@ -395,6 +395,7 @@ int qcom_provider_set(
 	qcom_icc_request*request,*created=NULL,**link=NULL;
 	qcom_icc_bcm**bcms=NULL;
 	qcom_icc_node**new_route=NULL;
+	bool*old_hold=NULL;
 	size_t new_count=0,bcm_count=0;
 	uint32_t old_average=0,old_peak=0,old_tag=0,tag;
 	int r,rollback;
@@ -433,6 +434,10 @@ int qcom_provider_set(
 	}
 	r=qcom_collect_bcms(request->nodes,request->num_nodes,NULL,0,&bcms,&bcm_count);
 	if(r)goto done;
+	if(average||peak){
+		if(!(old_hold=malloc(request->num_nodes*sizeof(*old_hold)))){r=ENOMEM;goto done;}
+		for(size_t i=0;i<request->num_nodes;i++)old_hold[i]=request->nodes[i]->boot_hold;
+	}
 	if(created){
 		created->next=qcom_requests;
 		qcom_requests=created;
@@ -463,6 +468,7 @@ int qcom_provider_set(
 			request->peak=old_peak;
 			request->tag=old_tag;
 		}
+		if(old_hold)for(size_t i=0;i<request->num_nodes;i++)request->nodes[i]->boot_hold=old_hold[i];
 		qcom_aggregate_all();
 		for(size_t i=0;i<bcm_count;i++)bcms[i]->dirty=true;
 		rollback=qcom_commit_bcms(bcms,bcm_count);
@@ -475,6 +481,7 @@ int qcom_provider_set(
 		request=NULL;
 	}else if(created)created=NULL;
 	done:
+	free(old_hold);
 	free(bcms);
 	free(new_route);
 	if(created){

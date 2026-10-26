@@ -25,6 +25,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/qcom/rpmh.h>
 #include<kernel/soc/qcom/icc-rpmh.h>
@@ -32,6 +33,19 @@
 #define BCM_TCS_COMMIT BIT(30)
 #define BCM_TCS_VALID BIT(29)
 #define BCM_TCS_VOTE_MASK 0x3fffU
+
+static bool qcom_icc_trace;
+
+REGISTER_EARLY_CMDLINE(qcom_icc_trace){
+	.key="qcom_icc_trace=",
+	.type=cmd_cb_bool,
+	.target.boolean=&qcom_icc_trace,
+	.val_len=sizeof(qcom_icc_trace),
+};
+
+bool qcom_icc_trace_enabled(void){
+	return qcom_icc_trace;
+}
 
 struct bcm_voter{
 	device*dev;
@@ -46,6 +60,7 @@ struct bcm_voter{
 	unsigned users;
 	bool registered;
 	bool removing;
+	bool owned;
 };
 
 static spinlock voter_registry_lock=spinlock_initiator;
@@ -114,7 +129,7 @@ static int bcm_aggregate(qcom_icc_bcm*bcm){
 	return 0;
 }
 
-static int bcm_calculate(qcom_icc_bcm*bcm){
+int qcom_bcm_calculate(qcom_icc_bcm*bcm){
 	if(unlikely(!bcm||!bcm->initialized))return EINVAL;
 	if(bcm->enable_mask){
 		bcm_aggregate_mask(bcm);
@@ -124,7 +139,7 @@ static int bcm_calculate(qcom_icc_bcm*bcm){
 }
 
 int qcom_icc_bcm_calculate(qcom_icc_bcm*bcm){
-	return bcm_calculate(bcm);
+	return qcom_bcm_calculate(bcm);
 }
 
 static void bcm_sort(qcom_icc_bcm**bcms,size_t count){
@@ -139,7 +154,7 @@ static void bcm_sort(qcom_icc_bcm**bcms,size_t count){
 	}
 }
 
-static uint32_t bcm_command_data(qcom_icc_bcm*bcm,unsigned bucket,bool commit){
+uint32_t qcom_bcm_command_data(qcom_icc_bcm*bcm,unsigned bucket,bool commit){
 	uint64_t x=bcm->vote_x[bucket],y=bcm->vote_y[bucket];
 	uint32_t data=commit?BCM_TCS_COMMIT:0;
 	if(x||y)data|=BCM_TCS_VALID;
@@ -163,7 +178,7 @@ static int voter_send_state(bcm_voter*voter,qcom_rpmh_state state,unsigned bucke
 				bool commit=i+1==group_end;
 				commands[batch++]=(qcom_rpmh_command){
 					.address=bcms[i]->addr,
-					.data=bcm_command_data(bcms[i],bucket,commit),
+					.data=qcom_bcm_command_data(bcms[i],bucket,commit),
 					.wait=commit&&!!(voter->tcs_wait&BIT(bucket)),
 				};
 			}
@@ -171,6 +186,8 @@ static int voter_send_state(bcm_voter*voter,qcom_rpmh_state state,unsigned bucke
 		}
 		if(unlikely(!batch))return EOVERFLOW;
 		if((r=qcom_rpmh_write(voter->dev,state,commands,batch))!=0)return r;
+		if(voter->owned&&qcom_icc_trace&&state==QCOM_RPMH_ACTIVE_ONLY_STATE)
+			for(size_t i=0;i<batch;i++)dev_info(voter->dev,"BCM active committed address %#x data %#x",commands[i].address,commands[i].data);
 		start=end;
 	}
 	return 0;
@@ -231,7 +248,7 @@ int qcom_icc_bcm_voter_commit(bcm_voter*voter,qcom_icc_bcm*const*input,size_t co
 			r=EOVERFLOW;
 			goto done;
 		}
-		if((r=bcm_calculate(bcm))!=0)goto done;
+		if((r=qcom_bcm_calculate(bcm))!=0)goto done;
 		active[active_count++]=bcm;
 	}
 	if(!active_count)goto done;
@@ -282,6 +299,14 @@ bcm_voter*qcom_icc_bcm_voter_get(device*dev,const char*name){
 	r=of_parse_phandle_with_fixed_args(
 		&dev->of,"qcom,bcm-voters",0,index,&args
 	);
+	if((r==ENOENT||r==-FDT_ERR_NOTFOUND)&&of_is_compatible(&dev->of,"qcom,msm-bus-device")){
+		if(!(voter=zalloc(sizeof(*voter))))EPRET(ENOMEM);
+		voter->dev=dev,voter->tree=tree,voter->node=dev->of.node;
+		voter->registered=true,voter->owned=true,voter->users=1;
+		voter->tcs_wait=QCOM_ICC_TAG_ACTIVE_ONLY;
+		mutex_init(&voter->lock,"bcm-voter");
+		return voter;
+	}
 	if(r)EPRET(r);
 	spinlock_lock(&voter_registry_lock);
 	for(voter=voters;voter;voter=voter->next)
@@ -299,6 +324,11 @@ bcm_voter*qcom_icc_bcm_voter_get(device*dev,const char*name){
 
 void qcom_icc_bcm_voter_put(bcm_voter*voter){
 	if(!voter)return;
+	if(voter->owned){
+		free(voter->ws_bcms);
+		free(voter);
+		return;
+	}
 	spinlock_lock(&voter_registry_lock);
 	if(voter->users)voter->users--;
 	spinlock_unlock(&voter_registry_lock);

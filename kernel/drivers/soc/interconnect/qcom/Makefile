@@ -1,6 +1,7 @@
 include $(TOPDIR)/kernel/drivers/soc/interconnect/qcom/icc-rpmh/Makefile
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/osm-l3.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/bcm-voter.c.o
+target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/msm-bus.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sdm845.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sc7280.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sc8280xp.c.o

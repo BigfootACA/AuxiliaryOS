@@ -63,12 +63,10 @@ int qcom_icc_xlate(icc_provider*provider,const uint32_t*args,unsigned count,icc_
 	return icc_provider_onecell_xlate(provider,&node,1,endpoint);
 }
 
-int qcom_icc_rpmh_probe(device*dev){
+int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 	qcom_icc_provider*qp;
-	const qcom_icc_desc*desc;
 	int r;
-	if(unlikely(!dev||(qp=dev->data)==NULL||!dev->of.match))return EINVAL;
-	desc=dev->of.match->data;
+	if(unlikely(!dev||(qp=dev->data)==NULL))return EINVAL;
 	if(unlikely(!desc||!desc->nodes||!desc->num_nodes))return EINVAL;
 	if(desc->num_voters>QCOM_ICC_MAX_VOTERS||(desc->num_voters&&!desc->voters))return EINVAL;
 	memzero(qp,sizeof(*qp));
@@ -96,9 +94,16 @@ int qcom_icc_rpmh_probe(device*dev){
 	}
 	mutex_unlock(&qcom_icc_lock);
 	if(r)goto fail_voter;
+	if(desc->num_legacy_paths&&qcom_icc_trace_enabled())for(size_t i=0;i<desc->num_bcms;i++){
+		qcom_icc_bcm*bcm=desc->bcms[i];
+		dev_info(dev,"BCM %s address %#x unit %u width %u VCD %u",bcm->name,bcm->addr,
+			bcm->aux_data.unit,bcm->aux_data.width,bcm->aux_data.vcd);
+		if((r=qcom_rpmh_trace_bcm(dev,bcm->name,bcm->addr))!=0)goto fail_voter;
+	}
 	if((r=qcom_qos_configure(qp))!=0)goto fail_voter;
 	qp->provider=(icc_provider){
 		.dev=dev,
+		.cells=desc->num_legacy_paths?1:0,
 		.xlate=qcom_icc_xlate,
 		.set=qcom_provider_set,
 		.nodes=(void**)desc->nodes,
@@ -136,6 +141,43 @@ int qcom_icc_rpmh_probe(device*dev){
 	qp->voter=NULL;
 	qp->num_voters=0;
 	return r;
+}
+
+int qcom_icc_rpmh_probe(device*dev){
+	if(!dev||!dev->of.match)return EINVAL;
+	return qcom_icc_rpmh_probe_desc(dev,dev->of.match->data);
+}
+
+icc_path*qcom_icc_get_legacy(device*dev,uint32_t master,uint32_t slave,const char*name){
+	icc_path*path=NULL;
+	qcom_icc_provider*selected=NULL;
+	const qcom_icc_legacy_path*route=NULL;
+	fdt tree=dev?of_node_get_fdt(&dev->of):NULL;
+	int r=EPROBE_DEFER;
+	if(!tree||!name)EPRET(EINVAL);
+	if((r=mutex_lock(&qcom_icc_lock))!=0)EPRET(r);
+	r=EPROBE_DEFER;
+	for(qcom_icc_provider*qp=qcom_providers;qp;qp=qp->next){
+		if(!qp->registered||of_node_get_fdt(&qp->dev->of)!=tree)continue;
+		if(qp->desc->num_legacy_paths)r=ENODEV;
+		for(size_t i=0;i<qp->desc->num_legacy_paths;i++){
+			const qcom_icc_legacy_path*entry=&qp->desc->legacy_paths[i];
+			if(entry->master!=master||entry->slave!=slave||strcmp(entry->name,name))continue;
+			if(route){r=EEXIST;goto done;}
+			selected=qp,route=entry;
+		}
+	}
+	if(route){
+		of_phandle_args source={.node=selected->dev->of,.args_count=1,.args={route->source}};
+		of_phandle_args destination={.node=selected->dev->of,.args_count=1,.args={route->destination}};
+		path=icc_get_from_args(dev,&source,&destination);
+		r=path?0:(errno?:EIO);
+		if(path)dev_dbg(dev,"legacy ICC %u/%u %s resolves %u -> %u",master,slave,name,route->source,route->destination);
+	}
+done:
+	mutex_unlock(&qcom_icc_lock);
+	if(!path)SETERR(r);
+	return path;
 }
 
 int qcom_icc_rpmh_remove(device*dev){
