@@ -50,6 +50,7 @@ typedef struct registry_editor_app{
 	size_t selected_value;
 	lv_obj_t*screen;
 	lv_obj_t*tree;
+	lv_obj_t*selected_row;
 	lv_obj_t*value_list;
 	lv_obj_t*status_label;
 	aux_m3_vlist*value_vlist;
@@ -65,6 +66,7 @@ typedef struct registry_editor_app{
 
 extern int registry_editor_init(registry_editor_app*app,const char*path);
 extern int registry_editor_open(registry_editor_app*app,const char*path);
+extern int registry_editor_reload(registry_editor_app*app);
 extern void registry_editor_destroy(registry_editor_app*app);
 extern void registry_editor_build(lv_obj_t*screen,void*opaque);
 

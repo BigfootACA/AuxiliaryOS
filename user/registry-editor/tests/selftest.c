@@ -74,6 +74,14 @@ static bool activate(aux_lv_window*window,const char*name){
 	return aux_lv_window_dispatch_input(window)==0&&aux_lv_window_poll(window,250)==0;
 }
 
+static lv_obj_t*value_row(size_t index){
+	for(int32_t i=0;i<lv_obj_get_child_count(app.value_list);i++){
+		lv_obj_t*row=lv_obj_get_child(app.value_list,i);
+		if((size_t)(uintptr_t)lv_obj_get_user_data(row)==index+1)return row;
+	}
+	return NULL;
+}
+
 static void save_dialog(aux_lv_window*window){
 	lv_obj_t*footer=app.dialog?lv_msgbox_get_footer(app.dialog):NULL;
 	lv_obj_t*button=footer?lv_obj_get_child(footer,0):NULL;
@@ -123,12 +131,24 @@ static void test_window(void){
 		"the registry editor window presents");
 	check(app.key_count>=2&&app.value_count>=2&&
 		lv_obj_get_child_count(app.tree)==app.key_count&&
-		lv_obj_get_child_count(app.value_list)==app.value_count,
+		lv_obj_get_child_count(app.value_list)<=app.value_count+1,
 		"the key tree and value list show the hive");
 	check(find_button("Import registry file")&&find_button("Export registry file")&&
 		find_button("New key")&&find_button("New value")&&
 		find_button("Delete key")&&find_button("Delete selected value"),
 		"the toolbar actions have accessibility names");
+	if(app.key_count>2){
+		lv_obj_t*target=lv_obj_get_child(app.tree,2);
+		char*expected=strdup(app.keys[2].path);
+		lv_obj_t*extra=lv_obj_create(app.tree);
+		lv_obj_move_to_index(extra,0);
+		lv_obj_send_event(target,LV_EVENT_CLICKED,NULL);
+		check(expected&&app.selected&&!strcmp(app.selected,expected)&&
+			app.selected_row==target,
+			"key rows keep their logical index when siblings are reordered");
+		free(expected);
+		lv_obj_delete(extra);
+	}
 	check(activate(window,"New key"),"activate the new key action");
 	check(app.dialog&&app.dialog_kind==REGISTRY_DIALOG_NEW_KEY,
 		"the new key action opens its dialog");
@@ -144,14 +164,56 @@ static void test_window(void){
 	registry_editor_build(screen,&app);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();
-	check(app.value_count==512&&lv_obj_get_child_count(app.value_list)<app.value_count,
-		"a long value list renders only the rows around the viewport");
-	lv_obj_scroll_to_y(app.value_list,aux_m3_dp(72*400),LV_ANIM_OFF);
-	aux_lv_tick(33);
-	aux_lv_timer_handler();
-	check(lv_obj_get_child_count(app.value_list)<app.value_count,
-		"scrolling a long value list keeps the row set bounded");
-	free(app.selected),app.selected=strdup("\\");
+	{
+		int32_t stride=aux_m3_dp(72)+lv_obj_get_style_pad_row(app.value_list,0);
+		int32_t content=512*aux_m3_dp(72)+511*lv_obj_get_style_pad_row(
+			app.value_list,0);
+		check(app.value_count==512&&lv_obj_get_child_count(app.value_list)<app.value_count&&
+			value_row(0)&&!value_row(511),
+			"a long value list materializes only the rows around the viewport");
+		lv_obj_scroll_to_y(app.value_list,stride*400,LV_ANIM_OFF);
+		lv_obj_update_layout(app.value_list);
+		lv_obj_t*row=value_row(400);
+		check(row&&lv_obj_get_y(row)==stride*400&&
+			lv_obj_get_y(row)+aux_m3_dp(72)>lv_obj_get_scroll_y(app.value_list)&&
+			lv_obj_get_y(row)<lv_obj_get_scroll_y(app.value_list)+
+				lv_obj_get_content_height(app.value_list)&&!value_row(0),
+			"scrolling maps a later value to its logical row and recycles the first");
+		lv_obj_scroll_to_y(app.value_list,INT32_MAX,LV_ANIM_OFF);
+		lv_obj_update_layout(app.value_list);
+		check(value_row(511)&&lv_obj_get_y(value_row(511))==stride*511&&
+			lv_obj_get_scroll_y(app.value_list)+
+				lv_obj_get_scroll_bottom(app.value_list)==
+				content-lv_obj_get_content_height(app.value_list),
+			"the last value is reachable and the long list keeps its scroll range");
+		lv_obj_scroll_to_y(app.value_list,0,LV_ANIM_OFF);
+		lv_obj_update_layout(app.value_list);
+		check(value_row(0)&&!value_row(511),
+			"scrolling back restores the first value row");
+		check(aux_m3_vlist_set_count(app.value_vlist,SIZE_MAX)<0&&errno==EOVERFLOW&&
+			value_row(0)&&lv_obj_get_scroll_bottom(app.value_list)==content-
+				lv_obj_get_content_height(app.value_list),
+			"a failed value-list resize preserves the current rows");
+		{
+			char*selected=app.selected;
+			size_t keys=app.key_count,values=app.value_count;
+			app.selected=strdup("\\Missing\\Key");
+			check(app.selected&&registry_editor_reload(&app)<0&&
+				app.key_count==keys&&app.value_count==values&&value_row(0)&&
+				app.status[0],
+				"a failed reload preserves the previous keys and values");
+			free(app.selected),app.selected=selected,app.status[0]=0;
+		}
+	}
+	lv_obj_scroll_to_y(app.value_list,INT32_MAX,LV_ANIM_OFF);
+	{
+		char*scale=app.selected;
+		app.selected=strdup("\\");
+		check(app.selected&&registry_editor_reload(&app)==0&&
+			lv_obj_get_scroll_y(app.value_list)==0&&value_row(0),
+			"replacing a long value list resets its clamped scroll position");
+		free(scale);
+	}
 	registry_editor_build(screen,&app);
 	for(size_t index=0;index<app.value_count;index++){
 		if(strcmp(app.values[index].name,long_name)&&strcmp(app.values[index].name,"Multi"))continue;
