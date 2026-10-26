@@ -35,6 +35,8 @@ extern int openat(int dirfd,const char*path,int flags,...);
 extern int close(int fd);
 extern ssize_t read(int fd,void*buf,size_t len);
 extern ssize_t write(int fd,const void*buf,size_t len);
+extern ssize_t pread(int fd,void*buf,size_t len,off_t off);
+extern ssize_t pwrite(int fd,const void*buf,size_t len,off_t off);
 extern off_t lseek(int fd,off_t off,int whence);
 extern int ftruncate(int fd,off_t len);
 extern int fsync(int fd);

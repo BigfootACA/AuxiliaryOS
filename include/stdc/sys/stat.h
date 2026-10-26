@@ -11,6 +11,7 @@
 #ifndef _SYS_STAT_H
 #define _SYS_STAT_H
 #include<stdint.h>
+#include<time.h>
 
 #define S_IFMT   0170000
 #define S_IFSOCK 0140000
@@ -51,12 +52,9 @@ struct stat{
 	int32_t st_blksize;
 	int32_t __pad2;
 	int64_t st_blocks;
-	int64_t st_atime;
-	uint64_t st_atime_nsec;
-	int64_t st_mtime;
-	uint64_t st_mtime_nsec;
-	int64_t st_ctime;
-	uint64_t st_ctime_nsec;
+	union{struct{int64_t st_atime;uint64_t st_atime_nsec;};struct timespec st_atim;};
+	union{struct{int64_t st_mtime;uint64_t st_mtime_nsec;};struct timespec st_mtim;};
+	union{struct{int64_t st_ctime;uint64_t st_ctime_nsec;};struct timespec st_ctim;};
 	uint32_t __unused4;
 	uint32_t __unused5;
 };

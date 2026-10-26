@@ -11,6 +11,7 @@
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/statfs.h>
+#include<sys/statvfs.h>
 
 #if WORD_SIZE==4
 #define SYS_mknodat 324
@@ -97,6 +98,26 @@ int fstatfs(int fd,struct statfs*buf){
 		SYS_fstatfs,(uintn_t)(intn_t)fd,(uintn_t)buf
 	));
 	#endif
+}
+
+static void statvfs_copy(const struct statfs*in,struct statvfs*out){
+	*out=(struct statvfs){.f_bsize=in->f_bsize,.f_frsize=in->f_frsize,.f_blocks=in->f_blocks,
+		.f_bfree=in->f_bfree,.f_bavail=in->f_bavail,.f_files=in->f_files,.f_ffree=in->f_ffree,
+		.f_favail=in->f_ffree,.f_flag=in->f_flags,.f_namemax=in->f_namelen};
+}
+
+int statvfs(const char*path,struct statvfs*out){
+	struct statfs st;
+	if(!out){errno=EFAULT;return -1;}
+	if(statfs(path,&st)<0)return -1;
+	statvfs_copy(&st,out);return 0;
+}
+
+int fstatvfs(int fd,struct statvfs*out){
+	struct statfs st;
+	if(!out){errno=EFAULT;return -1;}
+	if(fstatfs(fd,&st)<0)return -1;
+	statvfs_copy(&st,out);return 0;
 }
 
 int statmount(

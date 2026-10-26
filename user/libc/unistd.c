@@ -52,6 +52,13 @@
 #define SYS_read       63
 #define SYS_write      64
 #if WORD_SIZE==4
+#define SYS_pread64    180
+#define SYS_pwrite64   181
+#else
+#define SYS_pread64    67
+#define SYS_pwrite64   68
+#endif
+#if WORD_SIZE==4
 #define SYS_readv      145
 #define SYS_writev     146
 #else
@@ -141,6 +148,22 @@ static intn_t sysret(intn_t r){
 		return -1;
 	}
 	return r;
+}
+
+ssize_t pread(int fd,void*buf,size_t len,off_t off){
+#if WORD_SIZE==4
+	return sysret(syscall(SYS_pread64,fd,(uintn_t)buf,len,0,(uint32_t)off,(uint32_t)((uint64_t)off>>32)));
+#else
+	return sysret(syscall(SYS_pread64,fd,(uintn_t)buf,len,(uintn_t)off));
+#endif
+}
+
+ssize_t pwrite(int fd,const void*buf,size_t len,off_t off){
+#if WORD_SIZE==4
+	return sysret(syscall(SYS_pwrite64,fd,(uintn_t)buf,len,0,(uint32_t)off,(uint32_t)((uint64_t)off>>32)));
+#else
+	return sysret(syscall(SYS_pwrite64,fd,(uintn_t)buf,len,(uintn_t)off));
+#endif
 }
 
 int openat(int dirfd,const char*path,int flags,...){

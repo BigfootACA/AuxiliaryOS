@@ -5,7 +5,7 @@ kifs-programs := esysmgr esysctl busctl busmgr devctl confd logd logctl logcat s
 	system-monitor regedit bcdedit registry-editor boot-config sh toolbox \
 	ldso script
 kifs-libraries := libc libconf liblvgl libgui libmxml libtsm libyaml libcjson \
-	libhivex libbcdedit
+	libhivex libbcdedit libfuse3
 kifs-units := confd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp
 $(O)/kernel/fs/kifs/builtin.S.o: \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-programs))) \
