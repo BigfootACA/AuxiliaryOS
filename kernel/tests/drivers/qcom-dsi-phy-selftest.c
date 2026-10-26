@@ -28,7 +28,7 @@ static int qcom_dsi_phy_build_clock_tree(fdt tree,size_t size,int*phy_node,int*c
 	return *phy_node<0||*consumer_node<0?EIO:0;
 }
 
-static bool qcom_dsi_phy_test_adopt(unsigned mux,bool cphy,bool valid,uint64_t pixel){
+static bool qcom_dsi_phy_test_adopt(unsigned mux,bool cphy,bool valid,uint64_t pixel,unsigned dividers){
 	static const qcom_dsi_phy_variant variant={
 		.generation=QCOM_DSI_PHY_7NM,
 		.min_pll_rate=600000000ULL,
@@ -42,7 +42,7 @@ static bool qcom_dsi_phy_test_adopt(unsigned mux,bool cphy,bool valid,uint64_t p
 		.bit_rate=756840000,.pixel_rate=172992000,.cphy=cphy,
 	};
 	int r;
-	phy_write(&d,0x10,0x21);
+	phy_write(&d,0x10,dividers);
 	phy_write(&d,0x14,0x30|mux);
 	pll_write(&d,0xe0,19);
 	pll_write(&d,0x1b0,1);
@@ -112,11 +112,15 @@ static int qcom_dsi_phy_clock_selftest(void){
 	check(!r && d.byte_rate == 100000000ULL && d.bit_rate == 800000000ULL &&
 	      d.pixel_rate == 266666666ULL,
 	      "propagate byte rates and round pixel output to a real PHY postdivider");
-	check(qcom_dsi_phy_test_adopt(0,true,true,378420000),"adopt C-PHY from the bit-clock mux");
-	check(qcom_dsi_phy_test_adopt(1,true,true,189210000),"adopt C-PHY from the divided bit-clock mux");
-	check(qcom_dsi_phy_test_adopt(3,true,true,108120000),"adopt C-PHY from the VCO two-sevenths mux");
-	check(qcom_dsi_phy_test_adopt(2,true,false,0),"reject an unsupported C-PHY pixel mux");
-	check(qcom_dsi_phy_test_adopt(3,false,false,0),"reject the C-PHY-only mux on D-PHY");
+	check(qcom_dsi_phy_test_adopt(1,false,true,189210000,0x21),"adopt D-PHY from the divided bit-clock mux");
+	check(qcom_dsi_phy_test_adopt(3,true,true,108120000,0x21),"adopt C-PHY from the VCO two-sevenths mux");
+	check(qcom_dsi_phy_test_adopt(0,false,false,0,0x21),"reject the undefined D-PHY pixel mux");
+	check(qcom_dsi_phy_test_adopt(2,false,false,0,0x21),"reject an unsupported pixel mux");
+	check(qcom_dsi_phy_test_adopt(1,true,false,0,0x21),"reject the D-PHY pixel mux on C-PHY");
+	check(qcom_dsi_phy_test_adopt(2,true,false,0,0x21),"reject an unsupported C-PHY pixel mux");
+	check(qcom_dsi_phy_test_adopt(3,false,false,0,0x21),"reject the C-PHY-only mux on D-PHY");
+	check(qcom_dsi_phy_test_adopt(1,false,false,0,0x01),"reject a missing pixel divider");
+	check(qcom_dsi_phy_test_adopt(1,false,false,0,0x22),"reject a mismatched bit divider");
 	r=failed?EIO:0;
 out:
 	clk_put(pixel_clock);
