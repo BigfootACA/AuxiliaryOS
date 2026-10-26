@@ -6,6 +6,7 @@
 #include<gui/lvgl-material.h>
 #include<gui/session.h>
 #include<gui/shell-prefs.h>
+#include<gui/theme-pack.h>
 #include<gui/bus.h>
 #include<gui/wm-client.h>
 #include<errno.h>
@@ -104,20 +105,39 @@ static int aux_lv_app_present_now(aux_lv_window*window,lv_obj_t*screen){
  * Follow the saved shell theme so a light or high-contrast desktop does not
  * leave every LVGL application painted dark.
  */
-static void aux_lv_app_apply_theme(lv_obj_t*screen,shell_prefs_theme kind){
+static aux_theme_pack*aux_lv_app_load_pack(const shell_prefs*prefs){
+	aux_theme_pack*pack=aux_theme_pack_load(prefs->theme_pack);
+	if(pack)return pack;
+	int saved=errno;
+	const char*fallback=shell_prefs_theme_pack_default(prefs->theme);
+	fprintf(stderr,"theme: %s: %s\n",prefs->theme_pack,strerror(saved));
+	if(strcmp(fallback,prefs->theme_pack)&&(pack=aux_theme_pack_load(fallback)))return pack;
+	errno=saved;
+	return NULL;
+}
+
+static void aux_lv_app_apply_theme(
+	lv_obj_t*screen,const aux_theme_pack*pack,shell_prefs_theme kind
+){
 	lv_display_t*display=screen?lv_obj_get_display(screen):NULL;
 	if(!display)return;
-	if(!aux_m3_theme_init(display,kind))return;
+	if(!(pack?aux_m3_theme_init_pack(display,pack):aux_m3_theme_init(display,kind)))return;
 	aux_lv_fonts_apply(display);
 	/* The screen took its styles when it was made; give it the new theme's. */
 	lv_theme_apply(screen);
 }
 
-static void aux_lv_app_build(const struct aux_lv_app_host*host,lv_obj_t*screen){
+static void aux_lv_app_build(
+	const struct aux_lv_app_host*host,lv_obj_t*screen,const aux_theme_pack*pack
+){
 	lv_display_t*display=lv_obj_get_display(screen);
 	if(display)lv_display_enable_invalidation(display,false);
 	host->build(screen,host->opaque);
 	if(display)lv_display_enable_invalidation(display,true);
+	if(pack&&aux_theme_pack_sheet(pack)&&
+		aux_css_apply(aux_theme_pack_sheet(pack),screen)<0)
+		fprintf(stderr,"theme: %s: CSS apply failed: %s\n",
+			aux_theme_pack_id(pack),strerror(errno));
 }
 
 static void aux_lv_app_cleanup(const struct aux_lv_app_host*host){
@@ -136,22 +156,26 @@ static bool aux_lv_app_theme_changed(shell_prefs*prefs){
 	shell_prefs current;
 	shell_prefs_init(&current);
 	if(shell_prefs_load(&current,NULL)<0)return false;
-	if(current.theme==prefs->theme)return false;
-	prefs->theme=current.theme;
-	return true;
+	return shell_prefs_theme_sync(prefs,&current);
 }
 
-static void aux_lv_app_rebuild(
-	const struct aux_lv_app_host*host,aux_lv_window*window,lv_obj_t*screen
+static aux_theme_pack*aux_lv_app_rebuild(
+	const struct aux_lv_app_host*host,aux_lv_window*window,lv_obj_t*screen,
+	aux_theme_pack*old
 ){
 	shell_prefs prefs;
+	aux_theme_pack*pack;
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
+	pack=aux_lv_app_load_pack(&prefs);
 	(void)aux_lv_fonts_init();
+	aux_css_clear(screen);
 	lv_obj_clean(screen);
-	aux_lv_app_apply_theme(screen,prefs.theme);
-	aux_lv_app_build(host,screen);
+	aux_lv_app_apply_theme(screen,pack,prefs.theme);
+	aux_lv_app_build(host,screen,pack);
 	(void)aux_lv_app_present_now(window,screen);
+	aux_theme_pack_release(old);
+	return pack;
 }
 
 uint32_t aux_lv_app_output_dpi(unsigned output,uint32_t configured,gui_window_caps*caps){
@@ -168,6 +192,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	aux_lv_window*window;
 	gui_window_client*client;
 	lv_obj_t*screen;
+	aux_theme_pack*pack;
 	uint64_t rendered_generation;
 	uint32_t dpi,output_dpi=0;
 	int result=1;
@@ -222,8 +247,9 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}
 	aux_lv_window_set_refresh(window,false);
 	(void)aux_lv_fonts_init();
-	aux_lv_app_apply_theme(screen,prefs.theme);
-	aux_lv_app_build(host,screen);
+	pack=aux_lv_app_load_pack(&prefs);
+	aux_lv_app_apply_theme(screen,pack,prefs.theme);
+	aux_lv_app_build(host,screen,pack);
 	fprintf(stderr,"lvgl-app: built %s\n",host->title);
 	if(aux_lv_app_present_now(window,screen)<0){
 		int saved=errno;
@@ -273,10 +299,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 					if(gui_window_client_set_title(
 						aux_lv_window_client(window),_(host->title)
 					)<0)break;
-					aux_lv_app_rebuild(host,window,screen);
+					pack=aux_lv_app_rebuild(host,window,screen,pack);
 				}else if(aux_lv_app_theme_changed(&prefs)){
 					if(host->theme_changed)host->theme_changed(prefs.theme,host->opaque);
-					aux_lv_app_rebuild(host,window,screen);
+					pack=aux_lv_app_rebuild(host,window,screen,pack);
 				}
 			}
 			result=0;
@@ -286,6 +312,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	{
 		int saved=errno;
 		aux_lv_app_cleanup(host);
+		aux_css_clear(screen);
+		aux_theme_pack_release(pack);
 		aux_lv_window_destroy(window);
 		if(result<0)errno=saved;
 	}
