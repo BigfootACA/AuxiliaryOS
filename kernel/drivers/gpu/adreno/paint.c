@@ -70,7 +70,11 @@ int adreno_paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addre
 		(op->src&&(!addresses->source||(addresses->source&3U)))||
 		(op->cmd.op==GFX2D_SHADOW&&(!addresses->temporary||(addresses->temporary&3U))))return EINVAL;
 	if((error=format(op->dst->format,false,&params[11])))return error;
-	if(op->src&&(error=format(op->src->format,op->cmd.op==GFX2D_MASK,&params[10])))return error;
+	if(op->src){
+		if(op->src->format==FORMAT_BGR565)params[10]=3;
+		else if(op->src->format==FORMAT_RGB565)params[10]=4;
+		else if((error=format(op->src->format,op->cmd.op==GFX2D_MASK,&params[10])))return error;
+	}
 	params[0]=addresses->source,params[1]=addresses->source>>32;
 	params[2]=addresses->destination,params[3]=addresses->destination>>32;
 	params[4]=addresses->command,params[5]=addresses->command>>32;

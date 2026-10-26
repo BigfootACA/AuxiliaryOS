@@ -32,6 +32,15 @@ uint multiply(uint c,uint a){
 	return r;
 }
 uint source(uint x,uint y){
+#if OP == 1
+	if(args.srcformat>=3){
+		uint offset=y*args.srcstride+x*2;
+		uint v=args.source.d[offset/4]>>((offset&2u)*8u);
+		uint r=((v>>11)&31u)*255u+15u,g=((v>>5)&63u)*255u+31u,b=(v&31u)*255u+15u;
+		uint c=0xff000000u|((r/31u)<<16)|((g/63u)<<8)|(b/31u);
+		return args.srcformat==4?swaprb(c):c;
+	}
+#endif
 	uint c=args.source.d[(y*args.srcstride+x*4)/4];
 	return args.srcformat==1?swaprb(c):c;
 }

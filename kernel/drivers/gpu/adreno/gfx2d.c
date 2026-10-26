@@ -140,7 +140,8 @@ int adreno_gfx2d_register(adreno_exec*exec,device*dev){
 		.formats=GFX2D_FORMAT(FORMAT_RGBA8888)|GFX2D_FORMAT(FORMAT_RGB565)};
 	if(backend.gpu->paint_validated){
 		backend.engine.caps=GFX2D_CAP_ALL;
-		backend.engine.formats|=GFX2D_FORMAT(FORMAT_BGRA8888)|GFX2D_FORMAT(FORMAT_A8);
+		backend.engine.formats|=GFX2D_FORMAT(FORMAT_BGRA8888)|GFX2D_FORMAT(FORMAT_A8)|
+			GFX2D_FORMAT(FORMAT_BGR565);
 	}
 	error=gfx2d_engine_register(&backend.engine);
 	if(error)backend.exec=NULL,backend.dev=NULL;

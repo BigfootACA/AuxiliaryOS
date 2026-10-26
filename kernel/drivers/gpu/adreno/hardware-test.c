@@ -129,13 +129,14 @@ out:
 }
 
 int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
-	gfx_bo*bo[4]={0};
-	gfx2d_op ops[4],reference;
+	gfx_bo*bo[5]={0};
+	gfx2d_op ops[5],reference;
 	uint64_t hw=0,sw=0;
 	uint32_t before=gpu->exec.submitted;
 	int error;
 	for(unsigned i=0;i<ARRAY_SIZE(bo);i++){
-		if((error=gfx_bo_create(16,16,128,i%2?FORMAT_BGRA8888:FORMAT_RGBA8888,&bo[i]))){
+		color_format format=i==4?FORMAT_BGR565:i%2?FORMAT_BGRA8888:FORMAT_RGBA8888;
+		if((error=gfx_bo_create(16,16,128,format,&bo[i]))){
 			dev_err(gpu->dev,"gfx2d batch BO %u create: %s",i,strerror(error));goto out;
 		}
 		memset(bo[i]->cpu,i%2?0xa5:0x3c,bo[i]->size);
@@ -147,9 +148,11 @@ int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
 	paint_case_init(&rounded,&ops[2].cmd);
 	ops[3]=(gfx2d_op){.src=bo[0],.dst=bo[1],.cmd={.op=GFX2D_BLEND,
 		.from={1,2,4,3},.to={3,3,4,3},.alpha=139,.flags=GFX2D_DST_OPAQUE}};
+	ops[4]=(gfx2d_op){.src=bo[4],.dst=bo[1],.cmd={.op=GFX2D_CONVERT,
+		.from={2,3,5,3},.to={8,8,5,3}}};
 	for(unsigned i=0;i<ARRAY_SIZE(ops);i++){
 		reference=ops[i],reference.dst=ops[i].dst==bo[0]?bo[2]:bo[3];
-		if(reference.src)reference.src=bo[2];
+		if(reference.src==bo[0])reference.src=bo[2];
 		if((error=gfx2d_cpu_exec(&reference))){
 			dev_err(gpu->dev,"gfx2d batch reference %u: %s",i,strerror(error));goto out;
 		}
