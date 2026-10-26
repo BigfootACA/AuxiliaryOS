@@ -88,7 +88,7 @@ static void mm_fdt_add_reserved_region(fdt fdt){
 	memory_map item;
 	if((rsv=fdt_path_offset(fdt,"/reserved-memory"))<0)return;
 	if((r=fdt_first_subnode(fdt,rsv))>=0)do{
-		for(i=0;fdt_get_reg_with_parent(fdt,r,rsv,i,&addr,&size);i++){
+		for(i=0;fdt_get_reserved_reg(fdt,r,i,&addr,&size);i++){
 			if(unlikely(size<=0))continue;
 			if(
 				mm_lookup_phy_map_item(&item,addr)&&

@@ -161,6 +161,46 @@ bool fdt_get_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 	return fdt_get_reg_with_parent(fdt,off,parent,index,base,size);
 }
 
+bool fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
+	const void*prop;
+	uint64_t address=0,length=0,requested=0,alignment=0;
+	int parent,ac,sc,len;
+	if(base)*base=0;
+	if(size)*size=0;
+	if(!fdt||off<0||index<0||!fdt_is_enabled(fdt,off))return false;
+	parent=fdt_parent_offset(fdt,off);
+	if(parent<0||parent!=fdt_path_offset(fdt,"/reserved-memory"))return false;
+	if(!fdt_is_enabled(fdt,parent))return false;
+	ac=fdt_get_address_cells(fdt,parent);
+	sc=fdt_get_size_cells(fdt,parent);
+	if(ac<1||ac>2||sc<1||sc>2)return false;
+	prop=fdt_getprop(fdt,off,"reg",&len);
+	if(prop){
+		if(len<=0||len%((ac+sc)*(int)sizeof(fdt32_t)))return false;
+		if(!fdt_get_reg_with_parent(fdt,off,parent,index,&address,&length))return false;
+	}else{
+		if(len!=-FDT_ERR_NOTFOUND||index)return false;
+		prop=fdt_getprop(fdt,parent,"ranges",&len);
+		if(!prop||len)return false;
+		prop=fdt_getprop(fdt,off,"size",&len);
+		if(!prop||len!=sc*(int)sizeof(fdt32_t)||!fdt_apply_cells(sc,&requested,prop))return false;
+		prop=fdt_getprop(fdt,off,"alloc-ranges",&len);
+		if(!prop||len!=(ac+sc)*(int)sizeof(fdt32_t))return false;
+		if(!fdt_apply_cells(ac,&address,prop)||!fdt_apply_cells(sc,&length,prop+ac*sizeof(fdt32_t)))return false;
+		/* A range equal to the request leaves exactly one possible placement. */
+		if(length!=requested)return false;
+		prop=fdt_getprop(fdt,off,"alignment",&len);
+		if(prop){
+			if(len!=sc*(int)sizeof(fdt32_t)||!fdt_apply_cells(sc,&alignment,prop))return false;
+			if(!alignment||(alignment&(alignment-1U))||(address&(alignment-1U)))return false;
+		}else if(len!=-FDT_ERR_NOTFOUND)return false;
+	}
+	if(!length||address>UINT64_MAX-length)return false;
+	if(base)*base=address;
+	if(size)*size=length;
+	return true;
+}
+
 bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint64_t*size){
 	const void*prop;
 	int parent;

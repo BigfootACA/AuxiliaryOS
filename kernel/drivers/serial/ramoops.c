@@ -26,6 +26,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/cache.h>
 #include<kernel/mm/fault.h>
 #include<kernel/tty/serial.h>
 #include<platform.h>
@@ -105,6 +106,7 @@ static void ramoops_reset_buffer(struct ramoops_port*port){
 	port->buf->sig=RAMOOPS_SIG;
 	__atomic_store_n(&port->buf->size,0,__ATOMIC_RELEASE);
 	__atomic_store_n(&port->buf->start,0,__ATOMIC_RELEASE);
+	if(port->mem_type==2U)cache_wb_data(port->buf,sizeof(*port->buf));
 }
 
 static bool ramoops_buffer_valid(struct ramoops_port*port){
@@ -112,7 +114,7 @@ static bool ramoops_buffer_valid(struct ramoops_port*port){
 	if(port->buf->sig!=RAMOOPS_SIG)return false;
 	start=__atomic_load_n(&port->buf->start,__ATOMIC_ACQUIRE);
 	size=__atomic_load_n(&port->buf->size,__ATOMIC_ACQUIRE);
-	return size<=port->capacity&&start<=size;
+	return size<=port->capacity&&start<=size&&start<port->capacity;
 }
 
 static int ramoops_putc(device*dev,bool nonblock,uint8_t c){
@@ -126,10 +128,13 @@ static int ramoops_putc(device*dev,bool nonblock,uint8_t c){
 	start=__atomic_load_n(&port->buf->start,__ATOMIC_RELAXED);
 	size=__atomic_load_n(&port->buf->size,__ATOMIC_RELAXED);
 	port->buf->data[start]=c;
+	/* Persist the byte before publishing its ring position. */
+	if(port->mem_type==2U)cache_wb_data(&port->buf->data[start],1);
 	if(++start==port->capacity)start=0;
 	if(size<port->capacity)size++;
 	__atomic_store_n(&port->buf->size,size,__ATOMIC_RELEASE);
 	__atomic_store_n(&port->buf->start,start,__ATOMIC_RELEASE);
+	if(port->mem_type==2U)cache_wb_data(port->buf,sizeof(*port->buf));
 	spinlock_unlock_irqrestore(&port->lock,irq_flags);
 	errno=0;
 	return 1;
@@ -137,17 +142,27 @@ static int ramoops_putc(device*dev,bool nonblock,uint8_t c){
 
 static int ramoops_probe(device*dev){
 	struct ramoops_port*port;
+	of_phandle_args region;
 	memory_map_flags map_flags={.num=MEM_FLAG_RW};
 	uint64_t physical,total;
 	uintn_t aligned;
 	size_t memory_offset,mapping_size,span,offset=0,zone_size=0;
 	uint32_t value;
 	int r;
+	bool downstream;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
-	if(unlikely(of_address_to_resource(&dev->of,0,&physical,&total)!=0||!total))return ENODEV;
-	if(unlikely(of_get_reg(&dev->of,1,NULL,NULL)||physical>UINTN_MAX||total>SIZE_MAX||total<PAGE_SIZE))return ERANGE;
+	downstream=of_is_compatible(&dev->of,"qcom,ramoops");
+	if(downstream){
+		if((r=of_parse_phandle_with_fixed_args(&dev->of,"memory-region",0,0,&region))!=0)return r;
+		if(!fdt_get_reserved_reg(of_node_get_fdt(&region.node),region.node.node,0,&physical,&total))return ENODEV;
+		if(fdt_get_reserved_reg(of_node_get_fdt(&region.node),region.node.node,1,NULL,NULL))return EINVAL;
+	}else{
+		if(unlikely(of_address_to_resource(&dev->of,0,&physical,&total)!=0||!total))return ENODEV;
+		if(of_get_reg(&dev->of,1,NULL,NULL))return ERANGE;
+	}
+	if(unlikely(physical>UINTN_MAX||total>SIZE_MAX||total<PAGE_SIZE))return ERANGE;
 	CHKRET(ramoops_console_layout(dev,(size_t)total,&offset,&zone_size));
-	port->mem_type=fdt_getprop(of_node_get_fdt(&dev->of),dev->of.node,"unbuffered",NULL)?1U:0U;
+	port->mem_type=downstream?2U:fdt_getprop(of_node_get_fdt(&dev->of),dev->of.node,"unbuffered",NULL)?1U:0U;
 	if((r=of_read_u32(&dev->of,"mem-type",&value))==0)port->mem_type=value;
 	else if(r!=-FDT_ERR_NOTFOUND)return EINVAL;
 	if(port->mem_type>2U)return EINVAL;
@@ -188,6 +203,7 @@ static int ramoops_remove(device*dev){
 
 static of_match ramoops_of_match[]={
 	{"ramoops",NULL},
+	{"qcom,ramoops",NULL},
 	{NULL,NULL},
 };
 
