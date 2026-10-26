@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "qcom-adc-channels-test"
+#include"../../drivers/sensors/adc/qcom-spmi-adc/qcom-spmi-adc.h"
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+
+static void check(bool ok,const char*what){
+	if(ok)passed++;
+	else failed++,log_error("FAIL: %s",what);
+}
+
+static int qcom_adc_channels_selftest(void){
+	fdt tree=zalloc(4096);
+	device dev={0};
+	qcom_spmi_adc adc={.dev=&dev,.variant=&adc5_gen3_variant};
+	qcom_adc_channel*channel;
+	int node,child,r=EIO;
+	passed=failed=0;
+	if(!tree)return ENOMEM;
+	if(fdt_create_empty_tree(tree,4096)||(node=fdt_add_subnode(tree,0,"adc"))<0)goto out;
+	if((child=fdt_add_subnode(tree,node,"channel"))<0)goto out;
+	if(fdt_setprop_u32(tree,child,"reg",0x75e)||
+	   fdt_setprop(tree,child,"qcom,adc5-gen4",NULL,0)||
+	   fdt_setprop_u32(tree,child,"qcom,hw-settle-time",200))goto out;
+	dev.of=(of_node){.fdt=&tree,.node=node};
+	r=qcom_adc_parse_channels(&adc);
+	check(!r,"parse the gen4 fifth GPIO thermistor channel");
+	channel=qcom_adc_find_channel(&adc,0x75e);
+	check(channel&&channel->sid==7&&channel->channel==0x5e&&
+	      channel->scale==QCOM_ADC_SCALE_THERM_100K_ADC7&&channel->settle==2,
+	      "retain the PMIC SID, thermistor scale and physical settling time");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	if(fdt_delprop(tree,child,"qcom,adc5-gen4"))goto out;
+	r=qcom_adc_parse_channels(&adc);
+	check(r==EINVAL,"reject the gen4-only channel on a gen3 PMIC");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	if(fdt_setprop_u32(tree,child,"reg",0x144))goto out;
+	r=qcom_adc_parse_channels(&adc);
+	check(!r&&qcom_adc_find_channel(&adc,0x144),"accept the mainline gen3 thermistor channel");
+	r=failed?EIO:0;
+out:
+	if(r&&!failed)failed++,log_error("FAIL: construct ADC channel fixture");
+	free(adc.channel);
+	free(tree);
+	log_info("ADC channel self test done: %u passed, %u failed",passed,failed);
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_adc_channels,"qcom-adc-channels","PMIC ADC channel bindings",qcom_adc_channels_selftest,SELFTEST_DEFAULT);

@@ -18,6 +18,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-interconnect-selft
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/regulator-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/simple-bridge-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mmc-sd-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-adc-channels-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sdhci-work-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/blit2d-registry-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-client-capacity-selftest.c.o
