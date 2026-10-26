@@ -94,6 +94,8 @@ fail:
 	return NULL;
 }
 
+ipcbus_value*script_tree_clone(const ipcbus_value*v){ return clone(v,0); }
+
 ipcbus_value*script_tree_import(ipcbus_view view){
 	ipcbus_value*borrowed=ipcbus_value_from_view(view);
 	if(!borrowed)return NULL;

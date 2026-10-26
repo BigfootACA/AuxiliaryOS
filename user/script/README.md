@@ -83,3 +83,58 @@ The Python stack limit is 512 KiB, below the 1 MiB mapping. The JS heap limit is
 32 MiB and the MicroPython GC heap is 4 MiB. OS modules and dynamic module
 loaders are not included. MicroPython file imports are disabled; system access
 uses the common backend.
+
+`script file.c` and `script -l c -e 'source'` compile a complete C translation
+unit with TinyCC 0.9.28rc. C requires a file or expression and has no line REPL.
+The entry is `int script_main(sys_context*)`, with zero indicating success.
+Include `<script-sys.h>` for the versioned, read-only `sys` function table:
+
+```c
+#include<script-sys.h>
+int script_main(sys_context*c){
+	sys_value*text=sys.string(c,"hello",5),*out=NULL;
+	if(!text)return 1;
+	int rc=sys.call(c,"print",1,&text,&out);
+	sys.drop(c,text);
+	if(out)sys.drop(c,out);
+	return rc;
+}
+```
+
+C values are opaque and belong to one context. Constructors and `call`, `at`
+and `get` return owned values; use `drop` to release them, or `retain` to keep
+another reference. `append` and `set` copy their input, including independent
+descriptor references. `at` and `get` also copy. String and buffer constructors
+copy counted bytes; `bytes` and `key` return borrowed storage that expires when
+the value is changed or dropped. Call arguments are borrowed and stay valid
+after `sys.call`. API functions returning an integer status use zero or negative
+errno; constructors return NULL and set errno on failure. `type` returns
+SYS_INVALID for an invalid value; `count` returns zero for a non-container.
+
+`sys.callback` takes a C function, userdata and an optional destructor. On
+successful construction the callback owns userdata until the last callback
+reference is released; on failure userdata stays with the caller. The event
+argument is borrowed for the callback duration; retain it to keep it. Callback
+functions return zero or a failure status. Pending operations hold callbacks
+and resources even after their wrappers are dropped. Use the `close` operation
+to close a resource; dropping a wrapper only releases its reference. Remaining
+wrappers are released at shutdown while the compiled code is still mapped.
+New operations are refused during engine destruction.
+
+C runs as trusted native code, with the same process permissions and failure
+behavior as a native application. It can access memory and issue system calls;
+the public API is not a sandbox. It uses this system's libc through explicit
+symbols, selected system headers and libtcc1.a under `/usr/lib/script`.
+Dynamic library loading is disabled, and unavailable libc symbols fail at
+link time. The SDK includes integer, string, memory, stdio, errno, basic math
+and varargs headers; it is not a complete development sysroot.
+
+Compilation uses private anonymous RW pages, then publishes text as RX and
+rodata as R. Writable data uses separate pages. Permission failures prevent
+entry, and code stays mapped until asynchronous callbacks and destructors have
+finished. On this kernel, mprotect gaining EXEC performs instruction-cache
+publication. This allocation policy does not impose kernel-wide W^X on other
+applications.
+
+Call the C API from the entry/callback thread; contexts and values are not
+shared between threads or engine instances.

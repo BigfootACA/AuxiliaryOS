@@ -31,8 +31,9 @@ static void object_close(script_object*o){
 		o->fd=-1;
 	}
 	o->active=false;
-	script_callback_unref(o->callback);
+	script_callback*callback=o->callback;
 	o->callback=NULL;
+	script_callback_unref(callback);
 	if(o->held){ o->held=false;script_object_unref(o); }
 }
 

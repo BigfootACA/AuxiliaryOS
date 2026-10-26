@@ -50,7 +50,7 @@ typedef struct script_engine{
 	int(*jobs)(script*);
 	void(*destroy)(script*);
 }script_engine;
-extern const script_engine script_js,script_lua,script_python;
+extern const script_engine script_js,script_lua,script_python,script_c;
 extern void script_value_free(script_value*v);
 extern int script_write(const ipcbus_value*v,FILE*out);
 extern int script_print(const script_value*args,size_t n,FILE*out);
@@ -71,6 +71,7 @@ extern void script_tree_free(ipcbus_value*v);
 extern int script_tree_append(ipcbus_value*v,ipcbus_value*item);
 extern int script_tree_set(ipcbus_value*v,const char*key,ipcbus_value*item);
 extern ipcbus_value*script_tree_import(ipcbus_view view);
+extern ipcbus_value*script_tree_clone(const ipcbus_value*v);
 extern ipcbus_value*script_object_value(script_object*o);
 extern script_object*script_object_import(script*s,const ipcbus_value*v);
 #endif
