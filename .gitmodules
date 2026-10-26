@@ -37,3 +37,6 @@
 [submodule "libs/berkeley-softfloat-3/upstream"]
 	path = libs/berkeley-softfloat-3/upstream
 	url = https://github.com/ucb-bar/berkeley-softfloat-3.git
+[submodule "libs/libcxx/upstream"]
+	path = libs/libcxx/upstream
+	url = https://github.com/llvm/llvm-project.git
