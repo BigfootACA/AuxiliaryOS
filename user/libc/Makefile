@@ -41,6 +41,7 @@ target-user-libc-so += $(O)/user/libc/convert.c.o
 target-user-libc-so += $(O)/user/libc/getopt.c.o
 target-user-libc-so += $(O)/user/libc/intl.c.o
 target-user-libc-so += $(O)/user/libc/main.c.o
+target-user-libc-so += $(O)/user/libc/dlfcn.c.o
 target-user-libc-so += $(O)/libc/builtin.a
 target-user-libc-so += $(O)/libs/stb/builtin.a
 ifeq ($(ARCH),arm64)
@@ -62,10 +63,25 @@ target-flags-user-start.c.o += -fPIC -fno-lto
 
 target-flags-user-libc.so += \
 	-Wl,-soname,libc.so \
-	-Wl,--hash-style=sysv
+	-Wl,--hash-style=sysv \
+	-Wl,--unresolved-symbols=ignore-all
 
 $(O)/user/libc.so: $(target-user-libc-so)
 target-user += $(O)/user/libc.stripped.so
+
+libc-undefined-check := $(O)/user/libc.undefined-check
+target-user += $(libc-undefined-check)
+
+$(libc-undefined-check): $(O)/user/libc.so
+	@echo "  CHECK   $$(realpath --relative-to=$(O) $<) undefined symbols"
+	@unexpected="$$($(NM) -D --undefined-only $< | awk '{print $$NF}' | \
+		grep -Evx '__ldso_(dl_iterate_phdr|dladdr|dlclose|dlopen|dlsym)')"; \
+	if [ -n "$$unexpected" ]; then \
+		echo "libc.so: unexpected undefined symbols:" >&2; \
+		echo "$$unexpected" >&2; \
+		exit 1; \
+	fi
+	@touch $@
 
 target-user-libc-tz-selftest += $(O)/user/libc/tests/tz-selftest.c.o
 

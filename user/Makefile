@@ -93,6 +93,7 @@ user-dynamic-deps := $(O)/user/start.c.o $(O)/user/libc.so
 
 user-dyn-ldflags := \
 	-Wl,--no-undefined \
+	-Wl,--allow-shlib-undefined \
 	-Wl,-rpath-link,$(O)/user \
 	-pie \
 	-Wl,-dynamic-linker,/lib/ld.so \

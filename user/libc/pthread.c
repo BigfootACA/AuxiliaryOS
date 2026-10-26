@@ -55,6 +55,8 @@ struct __pthread{
 	unsigned cancel_unsafe;
 	int errno_value;
 	int h_errno_value;
+	char dlerror_buf[512];
+	int dlerror_valid;
 	void*result;
 	void*stack;
 	size_t stack_size;
@@ -79,6 +81,8 @@ extern void*__get_thread_pointer(void);
 static struct __pthread main_thread;
 static int fallback_errno;
 static int fallback_h_errno;
+static char fallback_dlerror[512];
+static int fallback_dlerror_valid;
 static volatile int pthread_initialized;
 static pthread_t detached_reap_head;
 
@@ -174,6 +178,31 @@ int*__errno_location(void){
 int*__h_errno_location(void){
 	pthread_t self=pthread_self();
 	return self?&self->h_errno_value:&fallback_h_errno;
+}
+
+void __dl_error_clear(void){
+	pthread_t self=pthread_self();
+	char*buf=self?self->dlerror_buf:fallback_dlerror;
+	int*valid=self?&self->dlerror_valid:&fallback_dlerror_valid;
+	*valid=0;
+	buf[0]=0;
+}
+
+void __dl_error_set(const char*messages){
+	pthread_t self=pthread_self();
+	char*buf=self?self->dlerror_buf:fallback_dlerror;
+	int*valid=self?&self->dlerror_valid:&fallback_dlerror_valid;
+	strlcpy(buf,messages,self?sizeof(self->dlerror_buf):sizeof(fallback_dlerror));
+	*valid=1;
+}
+
+char*__dl_error_get(void){
+	pthread_t self=pthread_self();
+	char*buf=self?self->dlerror_buf:fallback_dlerror;
+	int*valid=self?&self->dlerror_valid:&fallback_dlerror_valid;
+	if(!*valid)return NULL;
+	*valid=0;
+	return buf;
 }
 
 static noreturn void cancel_now(void){

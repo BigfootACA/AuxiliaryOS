@@ -9,7 +9,7 @@ test-locales := $(filter-out $(initramfs-locales),$(user-mo-files))
 initramfs-deps := $(initramfs-icons) \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
 		$(TOPDIR)/user/lvgl-benchmark/%,$(wildcard $(TOPDIR)/user/*/*.xml)) \
-	$(initramfs-locales) $(KCONFIG_AUTOCONFIG)
+	$(initramfs-locales) $(KCONFIG_AUTOCONFIG) $(libc-undefined-check)
 ifeq ($(CONFIG_MODULES),y)
 initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
