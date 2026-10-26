@@ -14,6 +14,7 @@
 #include<kernel/tests/selftest.h>
 #include"../../drivers/soc/cpu/cpufreq/cpufreq-domain.h"
 #include"../../drivers/thermal/core/thermal-core.h"
+#include"../../ipc/kobject-bus-private.h"
 
 #define LOW 100000000ULL
 #define MID 200000000ULL
@@ -309,6 +310,108 @@ static void bus_tests(void){
 	}
 }
 
+static void notification_failure_tests(void){
+	cpufreq_domain*d=test.domain;
+	const char*path=cpufreq_policy_path(d);
+	for(unsigned stage=1;stage<=2;stage++){
+		ipcbus_kconn*conn=NULL;
+		ipcbus_ksub*watch=NULL,*changed=NULL;
+		check(!cpufreq_set_limits(d,LOW,HIGH)&&!cpufreq_set_governor(d,"powersave"),
+			"prepare policy for Changed failure injection");
+		if(!check(!ipcbus_kconn_create(65536,&conn)&&
+			!ipcbus_kconn_watch(conn,path,"CurFreq",1,&watch)&&
+			!ipcbus_kconn_subscribe(conn,path,"Changed",2,&changed),
+			"watch policy state independently of its Changed channel"))goto done;
+		kobject_bus_test_fail_changed(d->bus.object,stage);
+		check(!cpufreq_set_governor(d,"performance")&&cpu_rate()==HIGH&&d->policy.cur==HIGH&&
+			property_is(path,"CurFreq",NULL,HIGH)&&property_is(path,"Governor","performance",0),
+			"Changed encoding or delivery failure preserves hardware, policy and getter state");
+		struct ipcbus_recv_ent ents[16];
+		uint32_t handles[16];
+		size_t n=0,release=0;
+		bool watched=false,event=false;
+		for(;;){
+			if(ipcbus_kconn_recv(conn,handles,release,ents,ARRAY_SIZE(ents),0,&n)||!n)break;
+			release=0;
+			for(size_t i=0;i<n;i++){
+				if(ents[i].off==IPCBUS_OFF_NONE)continue;
+				handles[release++]=ents[i].handle;
+				const struct ipcbus_msg_hdr*h=ipcbus_kconn_msg(conn,ents[i].off);
+				int64_t value=0;
+				if(h&&h->type==IPCBUS_MSG_CHANGED&&h->cookie==1&&
+				   ipcbus_view_int(ipcbus_kconn_value(conn,&ents[i]),&value)&&value==HIGH)watched=true;
+				if(h&&h->type==IPCBUS_MSG_EVENT)event=true;
+			}
+		}
+		check(watched&&!event,"native property watch commits despite the injected channel failure");
+		kobject_bus_test_fail_changed(d->bus.object,0);
+		kobject_bus_flush_changed(d->bus.object);
+		n=0;
+		int r=ipcbus_kconn_recv(conn,NULL,0,ents,ARRAY_SIZE(ents),0,&n);
+		release=0;
+		for(size_t i=0;!r&&i<n;i++){
+			if(ents[i].off==IPCBUS_OFF_NONE)continue;
+			handles[release++]=ents[i].handle;
+			const struct ipcbus_msg_hdr*h=ipcbus_kconn_msg(conn,ents[i].off);
+			const char*name=ipcbus_view_string(ipcbus_kconn_value(conn,&ents[i]),NULL);
+			if(h&&h->type==IPCBUS_MSG_EVENT&&name&&!strcmp(name,"CurFreq"))event=true;
+		}
+		check(!r&&event&&property_is(path,"CurFreq",NULL,HIGH),
+			"queued Changed notification retries without rolling state back");
+		if(release)ipcbus_kconn_recv(conn,handles,release,NULL,0,0,&n);
+done:
+		kobject_bus_test_fail_changed(d->bus.object,0);
+		ipcbus_ksub_destroy(watch);ipcbus_ksub_destroy(changed);ipcbus_kconn_destroy(conn);
+	}
+}
+
+static int reject_state_write(void*data,unsigned id,ipcbus_view value){
+	(void)data;(void)id;(void)value;
+	return EOPNOTSUPP;
+}
+
+static void commit_retry_test(void){
+	dvfs_interface bus={.path="/kernel/test/dvfs-commit",.write=reject_state_write};
+	dvfs_status state={.governor="performance",.available="performance",.min=LOW,.max=HIGH,.cur=LOW};
+	ipcbus_kconn*conn=NULL;
+	ipcbus_ksub*watch=NULL;
+	if(!check(!dvfs_interface_register(&bus,&state),"register a policy commit retry fixture"))return;
+	if(!check(!ipcbus_kconn_create(65536,&conn)&&
+		!ipcbus_kconn_watch(conn,bus.path,"MinFreq",1,&watch),"watch native policy commits"))goto done;
+	struct ipcbus_recv_ent entries[8];
+	uint32_t handles[8];
+	size_t count=0,release=0;
+	uint64_t before=0,after=0;
+	ipcbus_kconn_recv(conn,NULL,0,entries,8,0,&count);
+	for(size_t i=0;i<count;i++)if(entries[i].handle){
+		handles[release++]=entries[i].handle;
+		const struct ipcbus_msg_hdr*h=ipcbus_kconn_msg(conn,entries[i].off);
+		if(h&&h->type==IPCBUS_MSG_CHANGED)before=h->seq;
+	}
+	ipcbus_kconn_recv(conn,handles,release,NULL,0,0,&count);
+	kobject_bus_test_fail_set(bus.object,DVFS_MIN,true);
+	state.min=MID;
+	check(dvfs_interface_update(&bus,&state)==ENOMEM&&bus.published.min==MID&&
+		property_is(bus.path,"MinFreq",NULL,MID),"failed native commit preserves the applied state for getters");
+	check(ipcbus_kconn_recv(conn,NULL,0,entries,8,0,&count)==EAGAIN&&!count,
+		"a failed native commit does not advance its watch");
+	kobject_bus_test_fail_set(bus.object,DVFS_MIN,false);
+	check(!dvfs_interface_update(&bus,&state),"identical policy state retries its pending native commit");
+	bool committed=false;
+	int r=ipcbus_kconn_recv(conn,NULL,0,entries,8,0,&count);
+	for(size_t i=0;!r&&i<count;i++)if(entries[i].handle){
+		int64_t value=0;
+		const struct ipcbus_msg_hdr*h=ipcbus_kconn_msg(conn,entries[i].off);
+		if(h&&h->type==IPCBUS_MSG_CHANGED&&
+		   ipcbus_view_int(ipcbus_kconn_value(conn,&entries[i]),&value)&&value==MID){after=h->seq;committed=true;}
+	}
+	check(!r&&committed&&after>before,"retry advances the native value and version for existing watchers");
+done:
+	kobject_bus_test_fail_set(bus.object,DVFS_MIN,false);
+	ipcbus_ksub_destroy(watch);ipcbus_kconn_destroy(conn);
+	dvfs_interface_unregister(&bus);
+}
+
 static bool wait_device(uint64_t rate){
 	for(unsigned i=0;i<100;i++){
 		dvfs_status s;
@@ -566,7 +669,7 @@ static int dvfs_selftest(void){
 	size_t len;
 	passed=failed=0;
 	if(!check(!setup(false),"register fake CPU domain and devfreq device"))goto out;
-	cpu_tests();bus_tests();device_tests();thermal_tests();atomic_tests();
+	cpu_tests();bus_tests();notification_failure_tests();commit_retry_test();device_tests();thermal_tests();atomic_tests();
 	check(!test.bad_context,"sleeping driver callbacks always run in task context");
 	strlcpy(cpu_path,cpufreq_policy_path(test.domain),sizeof(cpu_path));
 	id=(unsigned)strtoul(cpu_path+strlen("/kernel/cpufreq/policy"),NULL,10);

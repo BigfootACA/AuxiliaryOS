@@ -2,7 +2,7 @@
 #ifndef _KERNEL_SOC_DVFS_H
 #define _KERNEL_SOC_DVFS_H
 #include<defines.h>
-#include<kernel/ipc/ipcbus.h>
+#include<kernel/ipc/kobject-bus.h>
 
 enum dvfs_property{
 	DVFS_GOVERNOR,
@@ -21,10 +21,11 @@ typedef struct dvfs_status{
 
 typedef struct dvfs_interface{
 	char path[64];
-	ipcbus_kproperty*props[DVFS_PROPERTIES];
+	kobject_bus*object;
 	int(*write)(void*data,unsigned property,ipcbus_view value);
 	void*data;
 	dvfs_status published;
+	unsigned pending;
 }dvfs_interface;
 
 extern int dvfs_interface_register(dvfs_interface*bus,const dvfs_status*status);
