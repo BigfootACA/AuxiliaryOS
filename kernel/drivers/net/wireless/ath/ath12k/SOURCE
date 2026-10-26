@@ -30,3 +30,9 @@ Pending MHI reset is bounded; SYS_ERR or a
 running execution environment uses MHI controller reset before new contexts.
 Failure diagnostics preserve raw register values and the first failing offset;
 BAR diagnostics require readable PCI configuration, memory decode and a link.
+
+SRNG register setup and pointer ownership follow hal.c and wifi7/hal.c,
+with CE register layouts from wifi7/hal_wcn7850.c and hal_qcc2072.c.
+The ring core retains DMA allocations until reset is confirmed and checks
+firmware pointers before consuming descriptors. CE/HTC/WMI integration is
+still required before this core can drive a radio.

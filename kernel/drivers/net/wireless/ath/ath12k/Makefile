@@ -6,3 +6,4 @@ target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/pci.c.o
 target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/pci-power.c.o
 target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/pci-diag.c.o
 target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/firmware.c.o
+target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/hal-srng.c.o
