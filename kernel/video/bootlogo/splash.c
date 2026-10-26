@@ -733,7 +733,7 @@ int bootlogo_reveal(void){
 }
 
 int bootlogo_exit(int64_t x,int64_t y,uint32_t side){
-	uint64_t waited=0,limit;
+	uint64_t start,limit;
 	splash_lock_take();
 	if(splash.state>=BOOTLOGO_LEFT){
 		splash_lock_drop();
@@ -749,13 +749,14 @@ int bootlogo_exit(int64_t x,int64_t y,uint32_t side){
 	splash_lock_drop();
 	/* The thread draws the way out; wait for it, but not past a few of its lengths. */
 	limit=(BOOTLOGO_SETTLE_MS+BOOTLOGO_REVEAL_MS+BOOTLOGO_HOLD_MS+BOOTLOGO_LEAVE_MS)*4U;
+	start=timer_read_milliseconds();
 	for(;;){
 		bootlogo_state state;
 		task_msleep(BOOTLOGO_FRAME_MS);
-		waited+=BOOTLOGO_FRAME_MS;
 		splash_lock_take();
 		state=splash.state;
-		if(state<BOOTLOGO_LEFT&&waited>=limit)splash.state=state=BOOTLOGO_LEFT;
+		/* Wall time: a frame stuck in the display path counts too. */
+		if(state<BOOTLOGO_LEFT&&timer_read_milliseconds()-start>=limit)splash.state=state=BOOTLOGO_LEFT;
 		/* The caller shows its window next, with the cursor over it. */
 		if(state>=BOOTLOGO_LEFT)splash_release_overlays_locked();
 		splash_lock_drop();
