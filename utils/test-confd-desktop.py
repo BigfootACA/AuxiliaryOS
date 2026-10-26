@@ -17,7 +17,7 @@ import time
 
 
 class Desktop:
-    def __init__(self, build, output, disk=None):
+    def __init__(self, build, output, disk=None, qemu_args=(), cmdline="loglevel=6"):
         self.output = output
         self.sockets = Path(tempfile.mkdtemp(prefix="confd-desktop-"))
         self.serial = None
@@ -36,6 +36,7 @@ class Desktop:
                   "-device", "virtio-rng-pci", "-device",
                   "virtio-gpu-pci,xres=1024,yres=768", "-device",
                   "virtio-tablet-pci", "-device", "virtio-keyboard-pci"]
+        common += list(qemu_args)
         if disk:
             common += ["-drive", f"if=none,file={disk},format=raw,id=config",
                        "-device", "virtio-blk-pci,drive=config"]
@@ -46,7 +47,7 @@ class Desktop:
                        check=True, stderr=subprocess.PIPE)
         self.process = subprocess.Popen(common + [
             "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
-            "-initrd", str(build / "initramfs.cpio"), "-append", "loglevel=6",
+            "-initrd", str(build / "initramfs.cpio"), "-append", cmdline,
             "-qmp", f"unix:{self.sockets}/qmp,server=on,wait=off",
             "-chardev", f"socket,id=con,path={self.sockets}/con,server=on,wait=off,"
             f"logfile={output}/serial.log", "-serial", "chardev:con"],
@@ -58,9 +59,9 @@ class Desktop:
         self.qmp = self.connect("qmp").makefile("rwb", buffering=0)
         self.qmp.readline()
         self.control("qmp_capabilities")
-        self.wait_log("localhost login:")
+        self.wait_log(" login:")
         self.serial.sendall(b"root\n")
-        self.wait_log("localhost: / # ")
+        self.wait_log(": / # ")
         self.command("true")
 
     def connect(self, name):
@@ -119,7 +120,10 @@ class Desktop:
         marker = f"__CONFD_{self.sequence}__"
         start = len(self.history)
         separator = " " if command.endswith("&") else "; "
-        self.serial.sendall(f"{command}{separator}echo {marker}:$?\n".encode())
+        wire = f"{command}{separator}echo {marker}:$?\n".encode()
+        for offset in range(0, len(wire), 8):
+            self.serial.sendall(wire[offset:offset + 8])
+            time.sleep(0.01)
         deadline = time.monotonic() + timeout
         pattern = re.compile(marker + r":(\d+)(?=\D)")
         while time.monotonic() < deadline:

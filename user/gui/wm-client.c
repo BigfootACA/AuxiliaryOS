@@ -147,6 +147,14 @@ int gui_wm_client_show_fullscreen(const char*path,uint32_t window_id){
 	return wm_call_window(path,"ShowFullscreen",window_id,NULL);
 }
 
+int gui_wm_client_show_modal(const char*path,uint32_t window_id){
+	return wm_call_window(path,"ShowModal",window_id,NULL);
+}
+
+int gui_wm_client_hide_modal(const char*path,uint32_t window_id){
+	return wm_call_window(path,"HideModal",window_id,NULL);
+}
+
 int gui_wm_client_minimize(const char*path,uint32_t window_id){
 	return wm_call_window(path,"Minimize",window_id,NULL);
 }

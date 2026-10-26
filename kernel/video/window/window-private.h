@@ -32,6 +32,7 @@ struct window{
 	bool visible;
 	bool input_ignore;
 	bool keyboard_focus_ignore;
+	bool system_cursor;
 };
 
 struct window_desktop{
@@ -48,6 +49,7 @@ struct window_compositor{
 	spinlock lock;
 	device*display;
 	window*windows;
+	window*modal;
 	window_desktop*desktops;
 	window_desktop*active_desktop;
 	struct window_seat*seat;

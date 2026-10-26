@@ -43,6 +43,7 @@ int window_seat_window_info_locked(window_seat*seat,uint32_t id,window_info*info
 	display_layer_info layer;
 	window_compositor*compositor=seat?seat->compositor:NULL;
 	if(unlikely(!compositor||!info||id==WINDOW_SEAT_TARGET_NONE))return EINVAL;
+	if(compositor->modal&&compositor->modal->id!=id)return ENOENT;
 	for(window*win=compositor->windows;win;win=win->next){
 		if(!window_valid_locked(win,compositor)||win->id!=id||win->desktop!=compositor->active_desktop||!win->visible)continue;
 		if(display_layer_get_info(win->layer,&layer)!=0||!layer.state.visible||!layer.state.opacity)return ENOENT;
@@ -231,6 +232,9 @@ void window_seat_validate_targets_locked(
 		(desktop_changed||window_seat_window_info_locked(seat,seat->keyboard_focus_id,&info)!=0)
 	)window_seat_focus_locked(seat,NULL,source,input,batch);
 	else if(seat->keyboard_focus_valid)seat->keyboard_focus_info=info;
+	if(seat->compositor->modal&&!seat->keyboard_focus_valid&&
+		!window_seat_window_info_locked(seat,seat->compositor->modal->id,&info))
+		window_seat_focus_locked(seat,&info,source,input,batch);
 	if(
 		seat->pointer_grab_valid&&
 		(desktop_changed||window_seat_window_info_locked(seat,seat->pointer_grab_id,&info)!=0)

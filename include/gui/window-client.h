@@ -136,6 +136,7 @@ struct gui_window_info{
 	uint64_t map_size;
 	uint64_t generation;
 	uint64_t frame;
+	bool focused;
 };
 
 struct gui_window_desktop{
@@ -444,6 +445,8 @@ extern int gui_window_client_manager_capture_shared(
 extern int gui_window_client_manager_activate(
 	gui_window_client*client,uint32_t id,bool activate_desktop,uint64_t cookie
 );
+extern int gui_window_client_manager_set_modal(gui_window_client*client,uint32_t id,bool modal,uint64_t cookie);
+extern int gui_window_client_manager_set_cursor(gui_window_client*client,uint32_t id,bool cursor,uint64_t cookie);
 extern int gui_window_client_manager_move(
 	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint64_t cookie
 );

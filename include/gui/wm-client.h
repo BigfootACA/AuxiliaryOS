@@ -29,6 +29,8 @@ extern int gui_wm_client_close(const char*path,uint32_t window_id);
 extern int gui_wm_client_show(const char*path,uint32_t window_id);
 /* Shows a window over the whole output with no frame, above the panels. */
 extern int gui_wm_client_show_fullscreen(const char*path,uint32_t window_id);
+extern int gui_wm_client_show_modal(const char*path,uint32_t window_id);
+extern int gui_wm_client_hide_modal(const char*path,uint32_t window_id);
 extern int gui_wm_client_minimize(const char*path,uint32_t window_id);
 extern int gui_wm_client_toggle_maximize(const char*path,uint32_t window_id);
 extern int gui_wm_client_snap_left(const char*path,uint32_t window_id);

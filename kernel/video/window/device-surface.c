@@ -318,6 +318,9 @@ int window_method_info(window_request*request){
 	window_reply_bool(request,"visible",info.config.visible);
 	window_reply_bool(request,"noInput",info.config.input_ignore);
 	window_reply_bool(request,"noKeyboardFocus",info.config.keyboard_focus_ignore);
+	window_seat_state seat={.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
+	window_reply_bool(request,"focused",request->device->seat&&
+		!window_seat_get_state(request->device->seat,&seat)&&seat.keyboard_focus_id==info.config.id);
 	return 0;
 }
 

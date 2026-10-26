@@ -233,6 +233,7 @@ int window_desktop_activate(window_desktop*desktop){
 	if(unlikely(!(compositor=desktop->compositor)))RET(ENODEV);
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!window_desktop_valid_locked(desktop,compositor)))r=ENODEV;
+	else if(compositor->modal&&desktop!=compositor->active_desktop)r=EBUSY;
 	else if(desktop==compositor->active_desktop){
 		spinlock_unlock_irqrestore(&compositor->lock,flags);
 		return window_desktop_refresh(compositor);
@@ -306,6 +307,7 @@ int window_set_desktop(window*win,window_desktop*desktop){
 	if(unlikely(!desktop->compositor))RET(ENODEV);
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!window_valid_locked(win,compositor)||!window_desktop_valid_locked(desktop,compositor)))r=ENODEV;
+	else if(compositor->modal==win&&desktop!=compositor->active_desktop)r=EBUSY;
 	else if(unlikely(compositor->updating||compositor->committing))r=EBUSY;
 	else if(win->desktop==desktop)r=0;
 	else{

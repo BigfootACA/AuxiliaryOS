@@ -699,6 +699,9 @@ int gui_window_client_close(gui_window_client*client){
 static bool gui_window_parse_info(ipcbus_view value,void*result){
 	gui_window_info*info=result;
 	bool visible,no_input,no_keyboard_focus;
+	info->focused=false;
+	ipcbus_view focused=ipcbus_view_get(value,"focused");
+	if(focused.at&&!ipcbus_view_bool(focused,&info->focused))return false;
 	if(!gui_window_get_u32(value,"id",&info->id)||
 		!gui_window_get_u32(value,"desktop",&info->desktop_id)||
 		!gui_window_get_int(value,"x",&info->x)||
@@ -1643,6 +1646,20 @@ int gui_window_client_manager_move(
 	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint64_t cookie
 ){
 	return gui_window_client_manager_move_deferred(client,id,x,y,cookie,false);
+}
+
+int gui_window_client_manager_set_modal(gui_window_client*client,uint32_t id,bool modal,uint64_t cookie){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"setModal",id,cookie)<0)return -1;
+	gui_window_arg_bool(&args,"modal",modal);
+	return gui_window_manager_act(client,&args);
+}
+
+int gui_window_client_manager_set_cursor(gui_window_client*client,uint32_t id,bool cursor,uint64_t cookie){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"setCursor",id,cookie)<0)return -1;
+	gui_window_arg_bool(&args,"cursor",cursor);
+	return gui_window_manager_act(client,&args);
 }
 
 int gui_window_client_manager_move_deferred(

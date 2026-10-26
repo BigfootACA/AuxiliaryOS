@@ -118,6 +118,8 @@ extern int window_move_deferred(window*win,int64_t x,int64_t y,bool defer);
 extern int window_resize(window*win,size_t width,size_t height);
 extern int window_set_border(window*win,size_t width,color border_color);
 extern int window_set_visible(window*win,bool visible);
+extern int window_set_modal(window*win,bool modal);
+extern int window_set_cursor(window*win,bool cursor);
 extern int window_set_opacity(window*win,uint8_t opacity);
 extern int window_raise(window*win);
 extern int window_lower(window*win);

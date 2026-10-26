@@ -56,6 +56,7 @@ static uint32_t wm_border_argb(bool focused){
 	return UINT32_C(0xff000000)|(lv_color_to_u32(wm_chrome_surface(focused))&UINT32_C(0x00ffffff));
 }
 static int wm_present_frame_chrome(wm_frame*frame);
+static void wm_modal_restore(wm_state*state);
 
 void wm_state_note_activity(
 	wm_state*state,const struct window_event*event
@@ -281,6 +282,7 @@ int wm_handle_global_key(wm_state*state,const struct window_event*event){
 	default:break;
 	}
 	if(event->input.input_value!=1)return 0;
+	if(state->modal_id)return 0;
 	/* Switching desktops does not depend on which window has focus. */
 	if(state->meta_pressed&&code>=KEY_1&&code<=KEY_8)
 		return wm_activate_desktop_index(state,(unsigned)(code-KEY_1));
@@ -330,6 +332,7 @@ static bool wm_is_fullscreen(const wm_state*state,uint32_t id){
 bool wm_is_shell_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
 	return !strcmp(window->title,"Desktop Shell")||
+		!strcmp(window->title,"System request")||
 		!strcmp(window->title,"Notifications")||
 		!strcmp(window->title,"Window Frame")||
 		!strcmp(window->title,"Lock Screen")||
@@ -345,6 +348,7 @@ bool wm_is_shell_chrome(const gui_window_manager_window*window){
 static bool wm_is_global_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
 	return !strcmp(window->title,"Desktop Shell")||
+		!strcmp(window->title,"System request")||
 		!strcmp(window->title,"Notifications")||
 		!strcmp(window->title,"Lock Screen")||
 		!strcmp(window->title,"System IME")||
@@ -479,7 +483,7 @@ static int wm_show_desktop(wm_state*state){
 	gui_window_manager_status status;
 	gui_window_manager_window window;
 	wm_frame*frame;
-	if(state->locked)return 0;
+	if(state->locked||state->modal_id)return 0;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
 	for(uint32_t index=0;index<status.window_count;index++){
 		if(gui_window_client_manager_window(
@@ -1161,6 +1165,7 @@ int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible){
 int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop){
 	unsigned spins=0;
 	int r;
+	if(state->modal_id&&id!=state->modal_id){id=state->modal_id;activate_desktop=false;}
 	for(;;){
 		r=gui_window_client_manager_activate(
 			&state->manager,id,activate_desktop,++state->cookie
@@ -1704,6 +1709,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		return wm_sync_all(state);
 	if(event->type==WINDOW_EVENT_MANAGER_REMOVED){
 		(void)wm_remove_client(state,event->window_id);
+		if(event->window_id==state->modal_id)wm_modal_restore(state);
 		if(event->window_id==state->apps_launcher_id){
 			state->apps_launcher_id=0;
 			state->launcher_restack_pending=false;
@@ -1831,7 +1837,11 @@ static int32_t wm_on_list(int bus,ipcbus_call*call,const ipcbus_message*message,
 	gui_window_manager_status status;
 	gui_window_manager_window window;
 	ipcbus_writer writer;
-	(void)bus,(void)message;
+	bool system=false;
+	(void)bus;
+	ipcbus_view field=ipcbus_view_get(message->value,"system");
+	if(field.at&&!ipcbus_view_bool(field,&system))return wm_bus_error(call,EINVAL);
+	if(system&&message->uid)return wm_bus_error(call,EACCES);
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return wm_bus_error(call,errno);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_array_begin(&writer);
@@ -1850,7 +1860,7 @@ static int32_t wm_on_list(int bus,ipcbus_call*call,const ipcbus_message*message,
 		if(!wm_should_decorate(state,&window)&&
 			(window.flags&WINDOW_STATE_MANAGER))continue;
 		if(wm_is_frame_window(state,window.id))continue;
-		if(wm_is_shell_chrome(&window))continue;
+		if(!system&&wm_is_shell_chrome(&window))continue;
 		flags=window.flags;
 		owner=wm_find_frame(state,window.id);
 		if(owner&&owner->maximized)flags|=WM_WINDOW_FLAG_MAXIMIZED;
@@ -1954,17 +1964,14 @@ static int32_t wm_on_show(int bus,ipcbus_call*call,const ipcbus_message*message,
  * A tool that draws over the whole output, such as a touch or screen test,
  * shows without a frame, at the output's origin and size, over the panels.
  */
-static int32_t wm_on_show_fullscreen(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
-	wm_state*state=userdata;
+static int wm_show_fullscreen_window(wm_state*state,uint32_t id){
 	gui_window_manager_window window;
-	uint32_t id;
-	(void)bus;
-	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
 	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
-		return wm_bus_error(call,errno);
-	if(wm_is_shell_chrome(&window)||(window.flags&WINDOW_STATE_MANAGER))return wm_bus_error(call,EPERM);
+		return -1;
+	if((wm_is_shell_chrome(&window)&&strcmp(window.title,"System request"))||
+		(window.flags&WINDOW_STATE_MANAGER)){errno=EPERM;return -1;}
 	if(!wm_is_fullscreen(state,id)){
-		if(state->fullscreen_count>=WM_FULLSCREEN_MAX)return wm_bus_error(call,ENOSPC);
+		if(state->fullscreen_count>=WM_FULLSCREEN_MAX){errno=ENOSPC;return -1;}
 		state->fullscreen_ids[state->fullscreen_count++]=id;
 	}
 	(void)wm_remove_client(state,id);
@@ -1973,10 +1980,70 @@ static int32_t wm_on_show_fullscreen(int bus,ipcbus_call*call,const ipcbus_messa
 			wm_manager_resize(state,id,state->output_width,state->output_height)<0)||
 		((window.x||window.y)&&wm_manager_move(state,id,0,0)<0)||
 		wm_manager_set_visible(state,id,true)<0||wm_manager_activate(state,id,true)<0)
-		return wm_bus_error(call,errno);
-	if(ipcbus_reply(call,0,NULL)<0)return -errno;
+		return -1;
 	if(wm_manager_restack(state,id)==0)state->raised_focus_id=id;
 	(void)wm_restack_cursor(state);
+	return 0;
+}
+
+static int32_t wm_on_show_fullscreen(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	uint32_t id;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||wm_show_fullscreen_window(userdata,id)<0)return wm_bus_error(call,errno);
+	return 0;
+}
+
+static void wm_modal_restore(wm_state*state){
+	gui_window_manager_status status;
+	gui_window_manager_window window;
+	uint32_t target=state->modal_return_id;
+	state->modal_id=0;state->modal_return_id=0;
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
+	for(uint32_t i=0;i<status.window_count;i++){
+		if(gui_window_client_manager_window(&state->manager,0,i,0,status.generation,&window)<0)continue;
+		if((window.flags&WINDOW_STATE_VISIBLE)&&
+			(!strcmp(window.title,"Lock Screen")||!strcmp(window.title,"Boot Menu"))){target=window.id;break;}
+	}
+	if(target)(void)wm_manager_activate(state,target,false);
+}
+
+static int32_t wm_on_show_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	gui_window_manager_window window;
+	gui_window_manager_status status;
+	uint32_t id;
+	(void)bus;
+	if(message->uid)return wm_bus_error(call,EACCES);
+	if(wm_bus_window(message,&id)<0||
+		gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
+		return wm_bus_error(call,errno);
+	if(window.owner_pid!=message->tgid||strcmp(window.title,"System request"))return wm_bus_error(call,EPERM);
+	if(state->modal_id&&state->modal_id!=id)return wm_bus_error(call,EBUSY);
+	if(!state->modal_id&&gui_window_client_manager_status(&state->manager,&status)==0)
+		state->modal_return_id=status.focused_id;
+	if(wm_show_fullscreen_window(state,id)<0||
+		gui_window_client_manager_set_modal(&state->manager,id,true,++state->cookie)<0)
+		return wm_bus_error(call,errno);
+	state->modal_id=id;
+	wm_border_resize_cancel(state,state->border_drag.slot);
+	state->edge_back.active=false;
+	return 0;
+}
+
+static int32_t wm_on_hide_modal(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	gui_window_manager_window window;
+	uint32_t id;
+	(void)bus;
+	if(message->uid)return wm_bus_error(call,EACCES);
+	if(wm_bus_window(message,&id)<0||
+		gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window)<0)
+		return wm_bus_error(call,errno);
+	if(window.owner_pid!=message->tgid||strcmp(window.title,"System request"))return wm_bus_error(call,EPERM);
+	if(gui_window_client_manager_set_modal(&state->manager,id,false,++state->cookie)<0)
+		return wm_bus_error(call,errno);
+	(void)wm_manager_set_visible(state,id,false);
+	wm_modal_restore(state);
 	return 0;
 }
 
@@ -2203,6 +2270,8 @@ static int wm_bus_open(wm_state*state){
 		{"Close",wm_on_close},
 		{"Show",wm_on_show},
 		{"ShowFullscreen",wm_on_show_fullscreen},
+		{"ShowModal",wm_on_show_modal},
+		{"HideModal",wm_on_hide_modal},
 		{"Minimize",wm_on_minimize},
 		{"ToggleMaximize",wm_on_toggle_maximize},
 		{"SnapLeft",wm_on_snap_left},
@@ -2335,6 +2404,10 @@ static int wm_cursor_open(wm_state*state){
 	state->cursor_window=aux_lv_window_create(&options);
 	if(!state->cursor_window)return -1;
 	state->cursor_id=aux_lv_window_id(state->cursor_window);
+	if(gui_window_client_manager_set_cursor(&state->manager,state->cursor_id,true,++state->cookie)<0){
+		aux_lv_window_destroy(state->cursor_window);
+		state->cursor_window=NULL;state->cursor_id=0;return -1;
+	}
 	screen=(lv_obj_t*)aux_lv_window_screen(state->cursor_window);
 	if(!screen){
 		aux_lv_window_destroy(state->cursor_window);

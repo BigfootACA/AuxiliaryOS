@@ -10,11 +10,12 @@
 /*
  * The window manager of display N, on IPCBUS at WM_BUS_PREFIX "N":
  *
- *   List                       [{id, desktop, flags, pid, x, y, width,
+ *   List {system?}             [{id, desktop, flags, pid, x, y, width,
  *                              height, frame, title}, ...]
  *   Activate, Close, Minimize, ToggleMaximize, SnapLeft, SnapRight {id}
  *   RestoreOrMinimize {id}     {minimized}
  *   ShowDesktop, ImeHide
+ *   ShowModal, HideModal {id}   root-owned system dialog, above the lock
  *   ImeShow {id}
  *   ImeStatus                  {id, visible}
  *   InjectKey {code, pressed}

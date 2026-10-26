@@ -164,6 +164,7 @@ static int window_fake_answer_info(window_fake*fake,gui_window_answer*answer){
 	window_fake_put_bool(writer,"visible",(info->flags&WINDOW_CREATE_VISIBLE)!=0);
 	window_fake_put_bool(writer,"noInput",(info->flags&WINDOW_CREATE_NO_INPUT)!=0);
 	window_fake_put_bool(writer,"noKeyboardFocus",(info->flags&WINDOW_CREATE_NO_KEYBOARD_FOCUS)!=0);
+	window_fake_put_bool(writer,"focused",info->focused);
 	return gui_window_answer_finish(answer);
 }
 
@@ -174,7 +175,7 @@ static int window_fake_create(window_fake*fake,ipcbus_view args,gui_window_answe
 	if(!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"height",&height)||
 		!window_fake_arg_int(args,"format",&format)||width<=0||height<=0){errno=EINVAL;return -1;}
 	fake->title_before_create=fake->title[0]!=0;
-	fake->info=(gui_window_info){.id=fake->create_id,.format=(uint32_t)format,.opacity=UINT8_MAX};
+	fake->info=(gui_window_info){.id=fake->create_id,.format=(uint32_t)format,.opacity=UINT8_MAX,.focused=true};
 	if(window_fake_arg_int(args,"x",&value))fake->info.x=value;
 	if(window_fake_arg_int(args,"y",&value))fake->info.y=value;
 	if(window_fake_arg_int(args,"desktop",&value))fake->info.desktop_id=(uint32_t)value;

@@ -194,14 +194,16 @@ static int window_order_normalize(window_compositor*compositor){
 	window_order_sort(entries,count);
 	base=-(int64_t)(count/2U);
 	for(size_t index=0;index<count;index++){
-		int32_t target=(int32_t)(base+(int64_t)index);
+		int32_t target=entries[index].win->system_cursor?INT32_MAX:
+			entries[index].win==compositor->modal?INT32_MAX-1:(int32_t)(base+(int64_t)index);
 		if(target>=entries[index].state.z)continue;
 		entries[index].state.z=target;
 		if((r=display_layer_set_state(entries[index].win->layer,&entries[index].state))!=0)goto out;
 	}
 	for(size_t index=count;index;index--){
 		window_order_entry*entry=&entries[index-1U];
-		int32_t target=(int32_t)(base+(int64_t)(index-1U));
+		int32_t target=entry->win->system_cursor?INT32_MAX:
+			entry->win==compositor->modal?INT32_MAX-1:(int32_t)(base+(int64_t)(index-1U));
 		if(target<=entry->state.z)continue;
 		entry->state.z=target;
 		if((r=display_layer_set_state(entry->win->layer,&entry->state))!=0)goto out;
@@ -228,7 +230,8 @@ static int window_order_reserve(
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!compositor->registered||!compositor->updating))r=ENODEV;
 	normalize=!r&&(
-		compositor->next_top_z>INT32_MAX||compositor->next_bottom_z<INT32_MIN||
+		compositor->next_top_z>INT32_MAX||
+		compositor->next_top_z>=INT32_MAX-2||compositor->next_bottom_z<INT32_MIN||
 		(sequence_required&&compositor->next_sequence==UINT64_MAX)
 	);
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
@@ -446,7 +449,7 @@ static int window_create_internal(
 		.opacity=config->opacity,
 		.visible=config->visible&&active,
 		.opaque=config->opacity==255&&!config->input_ignore,
-		.overlay=config->input_ignore,
+		.overlay=false,
 		.corner_radius=(uint32_t)window_surface_corner_radius(
 			config->width+config->border_width*2,
 			config->height+config->border_width*2,
@@ -528,6 +531,7 @@ int window_destroy(window*win){
 		win->desktop->generation++;
 	}else WARN_ON(true);
 	win->registered=false;
+	if(compositor->modal==win)compositor->modal=NULL;
 	win->next=NULL;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	window_end_scene_update(compositor);
@@ -705,7 +709,7 @@ int window_move_deferred(window*win,int64_t x,int64_t y,bool defer){
 	 * The overlay cursor must move while a client present holds updating.
 	 * begin_update would return EBUSY and leave the sprite parked.
 	 */
-	if(win->input_ignore){
+	if(win->system_cursor){
 		display_layer_info info;
 		if((r=display_layer_get_info(win->layer,&info))!=0)return r;
 		{
@@ -761,6 +765,50 @@ int window_move_deferred(window*win,int64_t x,int64_t y,bool defer){
 	return 0;
 }
 
+int window_set_cursor(window*win,bool cursor){
+	window_compositor*compositor;
+	display_layer_state state;
+	int r=window_begin_update(win,&compositor);
+	if(r)return r;
+	if(cursor&&!win->input_ignore)r=EINVAL;
+	if(!r)r=window_read_layer_state(win,&state);
+	if(!r){
+		state.z=cursor?INT32_MAX:(int32_t)compositor->next_top_z;
+		state.overlay=cursor;
+		r=display_layer_set_state(win->layer,&state);
+	}
+	if(r){window_end_update(compositor);return r;}
+	win->system_cursor=cursor;
+	window_end_scene_update(compositor);
+	return window_refresh_transition(win,NULL);
+}
+
+int window_set_modal(window*win,bool modal){
+	window_compositor*compositor;
+	display_layer_state state;
+	uintn_t flags;
+	int r=window_begin_update(win,&compositor);
+	if(r)return r;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(modal&&compositor->modal&&compositor->modal!=win)r=EBUSY;
+	else if(!modal&&compositor->modal&&compositor->modal!=win)r=EINVAL;
+	else if(modal&&(!win->visible||win->desktop!=compositor->active_desktop||
+		win->input_ignore||win->keyboard_focus_ignore))r=EINVAL;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(!r&&modal&&compositor->next_top_z>=INT32_MAX-2)r=window_order_normalize(compositor);
+	if(!r)r=window_read_layer_state(win,&state);
+	if(!r){
+		state.z=modal?INT32_MAX-1:(int32_t)compositor->next_top_z;
+		r=display_layer_set_state(win->layer,&state);
+	}
+	if(r){window_end_update(compositor);return r;}
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->modal=modal?win:NULL;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_end_scene_update(compositor);
+	return window_refresh_transition(win,NULL);
+}
+
 int window_set_visible(window*win,bool visible){
 	int r=0;
 	uintn_t flags;
@@ -778,6 +826,7 @@ int window_set_visible(window*win,bool visible){
 	 */
 	flags=spinlock_lock_irqsave(&owner->lock);
 	if(unlikely(!owner->registered||!window_valid_locked(win,owner)))r=ENODEV;
+	else if(owner->modal==win&&!visible)r=EBUSY;
 	else if(win->visible!=visible){
 		win->visible=visible;
 		win->desktop->generation++;
@@ -902,7 +951,7 @@ static int window_restack(window*win,bool raise){
 			if(!r)r=window_layer_mapped_area(win,&mapped);
 			if(!r)r=window_order_reserve(compositor,raise,false,&z,&sequence);
 			if(!r){
-				state.z=z;
+				state.z=win->system_cursor?INT32_MAX:win==compositor->modal?INT32_MAX-1:z;
 				r=display_layer_set_state(win->layer,&state);
 				if(!r){
 					flags=spinlock_lock_irqsave(&compositor->lock);
@@ -912,14 +961,14 @@ static int window_restack(window*win,bool raise){
 				}
 			}
 			if(r)window_end_update(compositor);
-			else if(win->input_ignore)window_end_update(compositor);
+			else if(win->system_cursor)window_end_update(compositor);
 			else window_end_scene_update(compositor);
 		}
 		if(r!=EBUSY||!sched_is_enabled()||spins>=WINDOW_TRANSACTION_RETRY_LIMIT)break;
 		task_msleep(1);
 		spins++;
 	}
-	if(r||win->input_ignore)return r;
+	if(r||win->system_cursor)return r;
 	if(!compositor)RET(ENODEV);
 	/*
 	 * Hit testing already uses the new z. Scanout stays stale until this

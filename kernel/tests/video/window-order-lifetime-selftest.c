@@ -186,6 +186,29 @@ static int window_order_lifetime_selftest(void){
 		window_compositor_hit_test(compositor,0,0,&hit)==0&&hit.config.id==3,
 		"sequence exhaustion compacts live windows before creating a new top window"
 	);
+	failed_config.input_ignore=true;
+	failed_config.keyboard_focus_ignore=true;
+	display_layer_info cursor_layer;
+	r=window_set_modal(first,true);
+	if(!r)r=window_create(compositor,&failed_config,&failed);
+	window_order_test_check(!r&&failed&&display_layer_get_info(failed->layer,&cursor_layer)==0&&
+		!cursor_layer.state.overlay&&window_get_info(failed,&second_info)==0&&
+		second_info.z<INT32_MAX-1,"ordinary noInput creation stays below the modal");
+	if(!r)r=window_raise(failed);
+	window_order_test_check(!r&&window_get_info(failed,&second_info)==0&&second_info.z<INT32_MAX-1,
+		"ordinary noInput raise stays below the modal");
+	window_order_test_set_counters(compositor,(int64_t)INT32_MAX+1,INT32_MIN,UINT64_MAX);
+	if(!r)r=window_raise(failed);
+	window_order_test_check(!r&&window_get_info(first,&first_info)==0&&first_info.z==INT32_MAX-1&&
+		window_get_info(failed,&second_info)==0&&second_info.z<first_info.z,
+		"normalization preserves the modal above ordinary input-transparent windows");
+	if(!r)r=window_set_cursor(failed,true);
+	window_order_test_set_counters(compositor,(int64_t)INT32_MAX+1,INT32_MIN,UINT64_MAX);
+	if(!r)r=window_raise(third);
+	window_order_test_check(!r&&display_layer_get_info(failed->layer,&cursor_layer)==0&&cursor_layer.state.overlay&&
+		window_get_info(failed,&second_info)==0&&second_info.z==INT32_MAX&&
+		window_get_info(first,&first_info)==0&&first_info.z==INT32_MAX-1,
+		"only the manager-granted cursor retains its reserved layer after normalization");
 out:
 	if(failed)(void)window_destroy(failed);
 	if(third)(void)window_destroy(third);

@@ -218,6 +218,7 @@ static void wm_edge_back_track(wm_state*state,const struct window_event*event){
 int wm_handle_global_input(wm_state*state,const struct window_event*event){
 	if(!state||!event){errno=EINVAL;return -1;}
 	if(!(event->flags&WINDOW_EVENT_GLOBAL))return 0;
+	if(state->modal_id&&event->type!=WINDOW_EVENT_KEYBOARD_KEY)return 0;
 	switch(event->type){
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		return wm_handle_global_key(state,event);

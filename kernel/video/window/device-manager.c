@@ -361,6 +361,17 @@ static int window_manager_perform(window_request*request,window_client*target,co
 		if((r=window_manager_flag(request,"desktop",&flag)))return r;
 		return window_manager_activate(target,flag);
 	}
+	if(!strcmp(action,"setModal")){
+		if((r=window_arg_require(window_arg_bool(request,"modal",&flag))))return r;
+		if((r=window_set_modal(target->win,flag)))return r;
+		if(flag)return window_seat_set_keyboard_focus(target->device->seat,target->win);
+		return 0;
+	}
+	if(!strcmp(action,"setCursor")){
+		if(target->owner_pid!=request->client->owner_pid)return EPERM;
+		if((r=window_arg_require(window_arg_bool(request,"cursor",&flag))))return r;
+		return window_set_cursor(target->win,flag);
+	}
 	if(!strcmp(action,"move")){
 		if((r=window_arg_require(window_arg_int(request,"x",&x)))||
 			(r=window_arg_require(window_arg_int(request,"y",&y)))||

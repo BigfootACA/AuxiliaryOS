@@ -210,6 +210,7 @@ struct wm_state{
 	uint32_t workarea_bottom;
 	bool workarea_published;
 	bool locked;
+	uint32_t modal_id,modal_return_id;
 	wm_border_drag border_drag;
 	wm_edge_back edge_back;
 	aux_lv_window*resize_preview_window;
