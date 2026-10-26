@@ -26,6 +26,7 @@ static watchdog_device*watchdogs;
 static spinlock pretimeout_lock=spinlock_initiator;
 static watchdog_pretimeout*pretimeout_entries;
 static bool pretimeout_busy;
+static uint64_t pretimeout_requested,pretimeout_delivered;
 
 watchdog_reboot_operation watchdog_reboot_action(kern_reboot_mode mode,bool final,unsigned flags){
 	if(mode!=REBOOT_REBOOT_WARM&&mode!=REBOOT_REBOOT_COLD)return WDOG_REBOOT_STOP;
@@ -35,13 +36,24 @@ watchdog_reboot_operation watchdog_reboot_action(kern_reboot_mode mode,bool fina
 
 static void watchdog_pretimeout_worker(work_struct*work){
 	(void)work;
+	uintn_t flags=spinlock_lock_irqsave(&pretimeout_lock);
+	uint64_t generation=__atomic_load_n(&pretimeout_requested,__ATOMIC_ACQUIRE);
+	if(generation==__atomic_load_n(&pretimeout_delivered,__ATOMIC_RELAXED)){
+		spinlock_unlock_irqrestore(&pretimeout_lock,flags);
+		return;
+	}
+	pretimeout_busy=true;
+	spinlock_unlock_irqrestore(&pretimeout_lock,flags);
 	for(watchdog_pretimeout*at=pretimeout_entries;at;at=at->next){
 		int r=at->dump(at->data);
 		if(r)log_warn("watchdog diagnostic callback %p failed: %s",(void*)at->dump,strerror(r));
 	}
-	uintn_t flags=spinlock_lock_irqsave(&pretimeout_lock);
+	flags=spinlock_lock_irqsave(&pretimeout_lock);
+	__atomic_store_n(&pretimeout_delivered,generation,__ATOMIC_RELEASE);
 	pretimeout_busy=false;
 	spinlock_unlock_irqrestore(&pretimeout_lock,flags);
+	if(generation!=__atomic_load_n(&pretimeout_requested,__ATOMIC_ACQUIRE))
+		(void)queue_work(system_highpri_wq,work);
 }
 
 static DECLARE_WORK(pretimeout_work,watchdog_pretimeout_worker);
@@ -57,6 +69,9 @@ int watchdog_pretimeout_register(watchdog_pretimeout*entry){
 	entry->next=pretimeout_entries;
 	pretimeout_entries=entry;
 	spinlock_unlock_irqrestore(&pretimeout_lock,flags);
+	if(system_highpri_wq&&__atomic_load_n(&pretimeout_requested,__ATOMIC_ACQUIRE)!=
+		__atomic_load_n(&pretimeout_delivered,__ATOMIC_ACQUIRE))
+		(void)queue_work(system_highpri_wq,&pretimeout_work);
 	return 0;
 }
 
@@ -76,20 +91,10 @@ int watchdog_pretimeout_unregister(watchdog_pretimeout*entry){
 }
 
 int watchdog_pretimeout_notify(void){
+	__atomic_add_fetch(&pretimeout_requested,1,__ATOMIC_RELEASE);
 	if(!system_highpri_wq)return ENODEV;
-	uintn_t flags=irq_save();
-	if(spinlock_trylock(&pretimeout_lock)){
-		irq_restore(flags);
-		return EAGAIN;
-	}
-	if(pretimeout_busy){spinlock_unlock_irqrestore(&pretimeout_lock,flags);return EBUSY;}
-	pretimeout_busy=true;
-	spinlock_unlock_irqrestore(&pretimeout_lock,flags);
-	if(queue_work(system_highpri_wq,&pretimeout_work))return 0;
-	flags=spinlock_lock_irqsave(&pretimeout_lock);
-	pretimeout_busy=false;
-	spinlock_unlock_irqrestore(&pretimeout_lock,flags);
-	return EAGAIN;
+	(void)queue_work(system_highpri_wq,&pretimeout_work);
+	return 0;
 }
 // a supervisor told to stop is woken here, rather than when its next ping is due
 static wait_queue watchdog_stop_wait=wait_queue_initiator("watchdog-stop");

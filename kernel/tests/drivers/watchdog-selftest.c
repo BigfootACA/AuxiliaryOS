@@ -12,7 +12,9 @@
 
 typedef struct pretimeout_test{
 	unsigned calls;
-	bool masked,fail;
+	bool masked,fail,hold;
+	completion entered,release;
+	int released;
 	int nested,unregister;
 	watchdog_pretimeout*entry;
 }pretimeout_test;
@@ -20,8 +22,12 @@ typedef struct pretimeout_test{
 static int test_pretimeout(void*arg){
 	pretimeout_test*test=arg;
 	test->masked=!irq_enabled();
-	test->nested=watchdog_pretimeout_notify();
+	if(!test->calls)test->nested=watchdog_pretimeout_notify();
 	test->unregister=watchdog_pretimeout_unregister(test->entry);
+	if(test->hold&&!test->calls){
+		complete(&test->entered);
+		test->released=wait_for_completion_timeout(&test->release,2000);
+	}
 	__atomic_add_fetch(&test->calls,1,__ATOMIC_RELEASE);
 	return test->fail?EIO:0;
 }
@@ -133,14 +139,28 @@ static int watchdog_selftest(void){
 	int notified=watchdog_pretimeout_notify();
 	irq_restore(flags);
 	check(!notified);
-	for(unsigned i=0;i<200&&(__atomic_load_n(&test[0].calls,__ATOMIC_ACQUIRE)!=1||
-		__atomic_load_n(&test[1].calls,__ATOMIC_ACQUIRE)!=1);i++)task_msleep(10);
+	for(unsigned i=0;i<200&&(__atomic_load_n(&test[0].calls,__ATOMIC_ACQUIRE)<2||
+		__atomic_load_n(&test[1].calls,__ATOMIC_ACQUIRE)<2);i++)task_msleep(10);
 	for(unsigned i=0;i<2;i++){
-		check(__atomic_load_n(&test[i].calls,__ATOMIC_ACQUIRE)==1&&!test[i].masked&&
-			test[i].nested==EBUSY&&test[i].unregister==EBUSY);
+		check(__atomic_load_n(&test[i].calls,__ATOMIC_ACQUIRE)==2&&!test[i].masked&&
+			!test[i].nested&&test[i].unregister==EBUSY);
 		check(!unregister_pretimeout(&entry[i]));
 	}
 	check(watchdog_pretimeout_unregister(&entry[0])==ENOENT);
+	test[0]=(pretimeout_test){.entry=&entry[0],.hold=true};
+	completion_init(&test[0].entered,"watchdog-diagnostic-enter");
+	completion_init(&test[0].release,"watchdog-diagnostic-release");
+	check(!watchdog_pretimeout_register(&entry[0]));
+	check(!watchdog_pretimeout_notify());
+	check(!wait_for_completion_timeout(&test[0].entered,2000));
+	check(watchdog_pretimeout_unregister(&entry[0])==EBUSY);
+	complete(&test[0].release);
+	for(unsigned i=0;i<200&&__atomic_load_n(&test[0].calls,__ATOMIC_ACQUIRE)<2;i++)task_msleep(10);
+	check(!unregister_pretimeout(&entry[0]));
+	check(!test[0].released&&__atomic_load_n(&test[0].calls,__ATOMIC_ACQUIRE)==2);
+	check(!watchdog_pretimeout_notify());
+	task_msleep(20);
+	check(__atomic_load_n(&test[0].calls,__ATOMIC_ACQUIRE)==2);
 	#undef check
 	if(failed)log_error("watchdog self-test: %d failures",failed);
 	else log_info("watchdog self-test: all checks passed");
