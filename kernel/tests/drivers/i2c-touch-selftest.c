@@ -3,6 +3,7 @@
 #define TAG "i2c-touch-test"
 #include"../../drivers/interaction/input/touchscreen/i2c-touch.h"
 #include<kernel/tests/selftest.h>
+#include<libfdt.h>
 
 typedef struct touch_fixture{
 	i2c_adapter adapter;
@@ -13,6 +14,9 @@ typedef struct touch_fixture{
 	unsigned events;
 	uint8_t page;
 	bool absent;
+	bool ftm5,bad_header,bad_range,stale,release;
+	bool large_range,truncated,short_read,timed_out,bad_type;
+	unsigned sequence;
 }touch_fixture;
 
 static int touch_fake_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
@@ -20,13 +24,32 @@ static int touch_fake_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 	*done=0;
 	if(f->absent)return ENXIO;
 	if(count==1){
+		if(f->ftm5&&msgs[0].len==3&&msgs[0].buf[0]==0xa4&&!f->stale)f->sequence++;
 		if(f->ts.protocol==&touch_rmi4&&msgs[0].len==2&&msgs[0].buf[0]==255)f->page=msgs[0].buf[1];
 		*done=1;return 0;
 	}
 	if(count!=2||!msgs[0].len||!(msgs[1].flags&I2C_M_RD))return EINVAL;
-	memzero(msgs[1].buf,msgs[1].len);
+	if(f->ftm5&&msgs[0].buf[0]==0xa6&&msgs[1].len==84){
+		if(f->timed_out)return ETIMEDOUT;
+		if(f->short_read){*done=1;return 0;}
+	}
+	if(!f->truncated)memzero(msgs[1].buf,msgs[1].len);
 	if(f->ts.protocol==&touch_st_fts){
-		if(msgs[0].buf[0]==0xb6&&msgs[0].buf[2]==4&&msgs[1].len==3){
+		if(f->ftm5&&msgs[0].buf[0]==0xfa&&msgs[1].len==2){
+			msgs[1].buf[0]=0x36,msgs[1].buf[1]=0x39;
+		}else if(f->ftm5&&msgs[0].buf[0]==0xa6){
+			msgs[1].buf[0]=f->bad_header?0:0xa5;
+			msgs[1].buf[1]=f->bad_type?2:1;
+			msgs[1].buf[2]=f->sequence&255;
+			msgs[1].buf[3]=f->sequence>>8;
+			if(msgs[1].len==84&&!f->bad_range&&!f->truncated){
+				msgs[1].buf[80]=0xa0,msgs[1].buf[81]=f->large_range?0xff:5;
+				msgs[1].buf[82]=0x80,msgs[1].buf[83]=12;
+			}
+		}else if(f->ftm5&&msgs[0].buf[0]==0x86&&f->events++==0){
+			uint8_t event[]={f->release?0x33:0x13,0x21,0x56,0x93,0x78,0,0,0};
+			memcpy(msgs[1].buf,event,MIN(msgs[1].len,sizeof(event)));
+		}else if(!f->ftm5&&msgs[0].buf[0]==0xb6&&msgs[0].buf[2]==4&&msgs[1].len==3){
 			msgs[1].buf[1]=0x36;
 			msgs[1].buf[2]=0x70;
 		}else if(msgs[0].buf[0]==0x85&&f->events++==0){
@@ -124,6 +147,41 @@ static int touch_test(void){
 			const uint8_t event[]={1,0x23,1,0x56,4,20,1,1};
 			memcpy(f->memory+0x91,event,sizeof(event));
 			check(protocols[i]->read(&f->ts)==0&&f->ts.contacts[0].active&&f->ts.contacts[0].x==0x123&&f->ts.contacts[0].y==0x456);
+		}
+		if(i==3){
+			f->ftm5=true;
+			f->ts.prop.max_x=f->ts.prop.max_y=0;
+			check(touch_detect(&f->ts)==0&&f->ts.prop.max_x==1439&&f->ts.prop.max_y==3199);
+			f->events=0;
+			check(protocols[i]->read(&f->ts)==0&&f->ts.contacts[2].active&&f->ts.contacts[2].x==0x356&&f->ts.contacts[2].y==0x789);
+			f->events=0,f->release=true;
+			check(protocols[i]->read(&f->ts)==0&&!f->ts.contacts[2].active);
+			fdt tree=zalloc(1024);
+			if(!tree||fdt_create_empty_tree(tree,1024)){free(tree);failed++;break;}
+			f->dev.of=(of_node){.fdt=&tree,.node=0};
+			for(unsigned fallback=0;fallback<3;fallback++){
+				if(fallback==1){
+					check(!fdt_setprop_u32(tree,0,"fts,x-max",799));
+					check(!fdt_setprop_u32(tree,0,"fts,y-max",1279));
+				}else if(fallback==2){
+					check(!fdt_delprop(tree,0,"fts,x-max"));
+					check(!fdt_delprop(tree,0,"fts,y-max"));
+				}
+				for(unsigned fault=0;fault<8;fault++){
+					f->bad_range=fault==0,f->large_range=fault==1,f->bad_header=fault==2;
+					f->stale=fault==3,f->truncated=fault==4,f->short_read=fault==5;
+					f->timed_out=fault==6,f->bad_type=fault==7;
+					f->ts.prop=(touchscreen_properties){.max_x=fallback==2?639:0,.max_y=fallback==2?479:0};
+					check(!touch_detect(&f->ts));
+					check(f->ts.prop.max_x==(fallback==2?639:0)&&f->ts.prop.max_y==(fallback==2?479:0));
+					int geometry=touch_geometry(&f->ts);
+					check(fallback?(!geometry&&f->ts.prop.max_x==(fallback==1?799:639)&&
+						f->ts.prop.max_y==(fallback==1?1279:479)):geometry==EINVAL);
+				}
+			}
+			free(tree);
+			f->dev.of=(of_node){0};
+			f->ftm5=f->stale=false;
 		}
 		free(f->ts.chip);
 	}

@@ -59,6 +59,7 @@ extern int touch_write(i2c_touch*ts,const uint8_t*data,size_t size);
 extern int touch_read8(i2c_touch*ts,uint8_t reg,void*data,size_t size);
 extern int touch_write8(i2c_touch*ts,uint8_t reg,uint8_t value);
 extern int touch_detect(i2c_touch*ts);
+extern int touch_geometry(i2c_touch*ts);
 extern void touch_contact(i2c_touch*ts,unsigned slot,bool active,unsigned x,unsigned y,unsigned pressure);
 extern int touch_probe(device*dev);
 extern int touch_remove(device*dev);

@@ -181,11 +181,10 @@ static int touch_reset(i2c_touch*ts){
 	return 0;
 }
 
-static int touch_properties(i2c_touch*ts){
+int touch_geometry(i2c_touch*ts){
 	of_node*node=&ts->dev->of;
 	char name[48];
 	uint32_t value;
-	int r;
 	if(ts->protocol->prefix){
 		snprintf(name,sizeof(name),"%s,x-max",ts->protocol->prefix);
 		if(!of_read_u32(node,name,&value))ts->prop.max_x=value;
@@ -198,6 +197,13 @@ static int touch_properties(i2c_touch*ts){
 	if(!of_read_u32(node,"touchscreen-size-y",&value)&&value)ts->prop.max_y=value-1U;
 	if(!ts->prop.max_x||!ts->prop.max_y||ts->prop.max_x>UINT16_MAX||ts->prop.max_y>UINT16_MAX)return EINVAL;
 	if(!ts->slots||ts->slots>TOUCH_CONTACTS)return EINVAL;
+	return 0;
+}
+
+static int touch_properties(i2c_touch*ts){
+	of_node*node=&ts->dev->of;
+	int r=touch_geometry(ts);
+	if(r)return r;
 	fdt tree=device_get_fdt(ts->dev);
 	ts->prop.invert_x=!!fdt_getprop(tree,node->node,"touchscreen-inverted-x",NULL);
 	ts->prop.invert_y=!!fdt_getprop(tree,node->node,"touchscreen-inverted-y",NULL);
@@ -242,7 +248,7 @@ int touch_probe(device*dev){
 	if((r=task_start(ts->worker))!=0)goto fail;
 	ts->worker_started=true;
 	irq_enable(ts->irq);
-	dev_info(dev,"%s, %ux%u, %u contacts",ts->protocol->name,ts->prop.max_x+1,ts->prop.max_y+1,ts->slots);
+	dev_info(dev,"%s, %ux%u, %u contacts, IRQ %u registered",ts->protocol->name,ts->prop.max_x+1,ts->prop.max_y+1,ts->slots,ts->irq);
 	return 0;
 fail:
 	cleanup=touch_cleanup(ts);
