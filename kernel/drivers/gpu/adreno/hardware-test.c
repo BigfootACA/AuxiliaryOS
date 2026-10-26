@@ -2,6 +2,45 @@
 
 #include"platform.h"
 #include<kernel/video/color.h>
+#if __has_include(<kernel/interaction/display/gfx2d.h>)
+#include<kernel/interaction/display/gfx2d.h>
+
+int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
+	gfx_bo*bo[4]={0};
+	gfx2d_op ops[2],reference;
+	uint64_t hw=0,sw=0;
+	uint32_t before=gpu->exec.submitted;
+	int error;
+	for(unsigned i=0;i<ARRAY_SIZE(bo);i++){
+		if((error=gfx_bo_create(16,16,128,FORMAT_RGBA8888,&bo[i])))goto out;
+		memset(bo[i]->cpu,i%2?0xa5:0x3c,bo[i]->size);
+	}
+	ops[0]=(gfx2d_op){.dst=bo[0],.cmd={.op=GFX2D_FILL,.to={1,2,4,3},.argb=0xff123456}};
+	ops[1]=(gfx2d_op){.src=bo[0],.dst=bo[1],.cmd={.op=GFX2D_COPY,.from={1,2,4,3},.to={5,4,4,3}}};
+	reference=ops[0],reference.dst=bo[2];
+	if((error=gfx2d_cpu_exec(&reference)))goto out;
+	reference=ops[1],reference.src=bo[2],reference.dst=bo[3];
+	if((error=gfx2d_cpu_exec(&reference)))goto out;
+	if((error=gfx2d_execute_batch(ops,ARRAY_SIZE(ops),&hw,&sw))){
+		dev_err(gpu->dev,"gfx2d batch execution: %s",strerror(error));goto out;
+	}
+	if(hw!=2||sw||gpu->exec.submitted!=before+1){
+		dev_err(gpu->dev,"gfx2d batch counts GPU %"FMT_U64" CPU %"FMT_U64" fences %u",
+			hw,sw,gpu->exec.submitted-before);
+		error=EIO;
+	}
+	for(unsigned i=0;i<2;i++)for(size_t byte=0;byte<bo[i]->size;byte++){
+		unsigned actual=((uint8_t*)bo[i]->cpu)[byte],expected=((uint8_t*)bo[i+2]->cpu)[byte];
+		if(actual==expected)continue;
+		dev_err(gpu->dev,"gfx2d batch BO %u byte %zu read %#x expected %#x",i,byte,actual,expected);
+		error=EIO;break;
+	}
+	if(!error)dev_info(gpu->dev,"Adreno gfx2d fill/copy batch matches CPU with one fence");
+out:
+	for(unsigned i=0;i<ARRAY_SIZE(bo);i++)gfx_bo_put(bo[i]);
+	return error;
+}
+#endif
 #if !__has_include(<kernel/interaction/display/gfx2d.h>)
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/display/blit2d.h>

@@ -11,6 +11,7 @@
 typedef struct model{
 	adreno_exec exec;
 	adreno_exec_config cfg;
+	adreno_mem indirect;
 	uint32_t*regs;
 	uint64_t time;
 	unsigned commands,power_votes,secure_calls,zap_calls,zap_stops,resets,releases,bad,rscc_wakes,fault_reports,bus_clears;
@@ -128,13 +129,12 @@ static void a2d(model*m){
 		}
 	}
 }
-static void command_processor(model*m,uint32_t target){
-	volatile uint32_t*ring=m->cfg.ring.cpu;
-	uint32_t pointer=m->regs[AD_CP_RPTR];
-	unsigned budget=8192U;
-	while(pointer!=target&&budget--){
+static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,uint32_t target,unsigned size,unsigned depth){
+	unsigned budget=size;
+	while(pointer!=target&&budget){
+		budget--;
 		uint32_t header=ring[pointer],type=header>>28,count,reg=0,op=0;
-		pointer=(pointer+1U)%8192U;
+		pointer=(pointer+1U)%size;
 		if(type==4U){
 			count=header&127U,reg=(header>>8)&0x3ffffU;
 			if(((header>>7)&1U)!=parity(count)||((header>>27)&1U)!=parity(reg))m->bad++;
@@ -145,7 +145,14 @@ static void command_processor(model*m,uint32_t target){
 		if(count>255U){m->bad++;break;}
 		if(type==4U){
 			if(reg+count>0xa0000U/4U){m->bad++;break;}
-			for(unsigned i=0;i<count;i++)m->regs[reg+i]=ring[(pointer+i)%8192U];
+			if(depth&&reg<0x8f00U&&reg+count>0x8e00U){m->bad++;break;}
+			for(unsigned i=0;i<count;i++)m->regs[reg+i]=ring[(pointer+i)%size];
+		}
+		if(type==7U&&op==0x3fU){
+			uint64_t address=ring[pointer]|((uint64_t)ring[(pointer+1U)%size]<<32);
+			unsigned words=ring[(pointer+2U)%size];
+			if(count!=3U||depth||address!=m->indirect.iova||!words||words>m->indirect.size/4U)m->bad++;
+			else (void)packets(m,m->indirect.cpu,0,words,words+1U,depth+1U);
 		}
 		if(type==7U&&op==AD_CP_BLIT){
 			if(count!=1U||ring[pointer]!=3U)m->bad++;
@@ -154,17 +161,20 @@ static void command_processor(model*m,uint32_t target){
 		if(type==7U&&op==AD_CP_EVENT&&count==1U){
 			if(ring[pointer]==0x21U)m->dirty_2d=false;
 		}else if(type==7U&&op==AD_CP_EVENT&&!m->drop_fence){
-			uint64_t address=ring[(pointer+1U)%8192U]|((uint64_t)ring[(pointer+2U)%8192U]<<32);
+			uint64_t address=ring[(pointer+1U)%size]|((uint64_t)ring[(pointer+2U)%size]<<32);
 			if(count!=4U||address!=m->cfg.memstore.iova||m->dirty_2d)m->bad++;
 			else{
-				*(uint32_t*)m->cfg.memstore.cpu=ring[(pointer+3U)%8192U];
+				*(uint32_t*)m->cfg.memstore.cpu=ring[(pointer+3U)%size];
 				m->regs[AD_RBBM_INT_STATUS]|=BIT(20);
 			}
 		}
-		pointer=(pointer+count)%8192U;
+		pointer=(pointer+count)%size;
 	}
 	if(!budget)m->bad++;
-	m->regs[AD_CP_RPTR]=pointer;
+	return pointer;
+}
+static void command_processor(model*m,uint32_t target){
+	m->regs[AD_CP_RPTR]=packets(m,m->cfg.ring.cpu,m->regs[AD_CP_RPTR],target,8192U,0U);
 }
 static void written(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
@@ -264,6 +274,31 @@ static void pixels(model*m){
 	op.dst.iova=0x71000000U,op.dx=15U;
 	check(adreno_2d_emit(&op,words,128U,&count)==EINVAL,
 		"reject destination rectangles outside the allocation");
+	uint32_t indirect[256];
+	unsigned first=0,second=0;
+	memset(m->source,0x3c,sizeof(m->source));
+	memset(m->destination,0xa5,sizeof(m->destination));
+	memcpy(m->expected,m->destination,sizeof(m->expected));
+	op=(adreno_2d_op){.opcode=ADRENO_2D_FILL,.dx=1,.dy=2,.dw=4,.dh=3,.argb=0xff123456,
+		.dst={.iova=0x70000000U,.size=sizeof(m->source),.width=16,.height=16,.stride=128,
+			.format=ADRENO_2D_RGBA8888}};
+	int r=adreno_2d_emit(&op,indirect,ARRAY_SIZE(indirect),&first);
+	op.opcode=ADRENO_2D_COPY,op.src=op.dst,op.dst.iova=0x71000000U;
+	op.sx=1,op.sy=2,op.sw=4,op.sh=3,op.dx=5,op.dy=4;
+	if(!r)r=adreno_2d_emit(&op,indirect+first,ARRAY_SIZE(indirect)-first,&second);
+	for(unsigned y=4;y<7;y++)for(unsigned x=5;x<9;x++){
+		uint8_t*p=m->expected+y*128U+x*4U;
+		p[0]=0x12,p[1]=0x34,p[2]=0x56,p[3]=0xff;
+	}
+	m->indirect=(adreno_mem){.cpu=indirect,.iova=0x72000000U,.size=sizeof(indirect)};
+	uint32_t before=m->exec.submitted;
+	check(!r&&!adreno_exec_indirect_wait(&m->exec,&m->indirect,first+second,10U)&&
+		!m->bad&&m->exec.submitted==before+1U&&!memcmp(m->expected,m->destination,sizeof(m->expected)),
+		"indirect fill then copy observes GPU writes and emits one fence");
+	m->indirect.iova++;
+	check(adreno_exec_indirect_wait(&m->exec,&m->indirect,first+second,10U)==EINVAL&&
+		m->exec.submitted==before+1U,"reject unaligned indirect buffers before publication");
+	m->indirect=(adreno_mem){0};
 }
 static int adreno_exec_selftest(void){
 	static const uint8_t fw[]={0U,0U,0U,0U,4U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0x42U,0U,0U,0U};

@@ -81,6 +81,7 @@ extern bool adreno_gfx2d_registered(adreno_exec*exec);
 extern void adreno_handoff_setup(adreno_platform*gpu);
 extern const char*adreno_zap_override(void);
 extern int adreno_hardware_pixels(adreno_platform*gpu);
+extern int adreno_hardware_gfx2d_batch(adreno_platform*gpu);
 extern int adreno_hardware_blit2d(adreno_platform*gpu);
 
 #endif

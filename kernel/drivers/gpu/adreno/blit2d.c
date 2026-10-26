@@ -54,7 +54,6 @@ int adreno_2d_emit(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsign
 	emit(&out,adreno_pkt7(0x65U,1U));emit(&out,12U);
 	emit(&out,adreno_pkt7(AD_CP_WAIT_IDLE,0U));
 	reg(&out,0x88e5U,0U);
-	reg(&out,0x8e07U,0x68U);
 	reg(&out,0x8500U,control);
 	reg(&out,0x8c00U,control);
 	reg(&out,0x8c01U,0U);

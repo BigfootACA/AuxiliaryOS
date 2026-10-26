@@ -338,3 +338,19 @@ int adreno_exec_blit_wait(adreno_exec*exec,const adreno_2d_op*op,unsigned timeou
 	mutex_unlock(&exec->lock);
 	return error;
 }
+
+int adreno_exec_indirect_wait(adreno_exec*exec,const adreno_mem*commands,unsigned count,unsigned timeout){
+	uint32_t fence,words[4];
+	int error;
+	if(!exec||!exec->config||!commands||!count||count>0xfffffU||
+		!memory_valid(commands,(size_t)count*4U,4U,false))return EINVAL;
+	words[0]=adreno_pkt7(0x3fU,3U),words[1]=commands->iova;
+	words[2]=commands->iova>>32,words[3]=count;
+	adreno_barrier();
+	mutex_lock_uninterruptible(&exec->lock);
+	error=submit(exec,words,ARRAY_SIZE(words),&fence);
+	if(!error)error=wait(exec,fence,timeout);
+	if(error&&__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))(void)shutdown(exec,true);
+	mutex_unlock(&exec->lock);
+	return error;
+}

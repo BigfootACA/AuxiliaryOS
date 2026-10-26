@@ -139,7 +139,7 @@ static void selftest_warn_unknown(const char*value){
 static int selftest_run_one(const selftest_entry*entry){
 	int r;
 	if(unlikely(!entry||!entry->run||!entry->description))return EINVAL;
-	device_bus_flush();
+	if(!(entry->flags&SELFTEST_NO_BUS_FLUSH))device_bus_flush();
 	r=entry->run();
 	if(!r){
 		log_info("%s passed",entry->description);

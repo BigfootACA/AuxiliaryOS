@@ -274,12 +274,15 @@ static int hardware_selftest(void){
 		if(!error)error=adreno_exec_start(&gpu->exec);
 		if(!error)error=adreno_exec_nop(&gpu->exec,&fence);
 		if(!error)error=adreno_exec_wait(&gpu->exec,fence,1000U);
+		if(error)dev_err(gpu->dev,"Adreno stop/start cycle %u: %s",i,strerror(error));
 	}
 	if(!error){
 		gpu->exec.pixel_validated=true;
 		if(cmdline_lookup("adreno_gfx2d")>=0){
 			error=adreno_gfx2d_register(&gpu->exec,gpu->dev);
-			#if !__has_include(<kernel/interaction/display/gfx2d.h>)
+			#if __has_include(<kernel/interaction/display/gfx2d.h>)
+			if(!error)error=adreno_hardware_gfx2d_batch(gpu);
+			#else
 			if(!error)error=adreno_hardware_blit2d(gpu);
 			#endif
 			if(error){adreno_gfx2d_unregister(&gpu->exec);return error;}
@@ -288,4 +291,5 @@ static int hardware_selftest(void){
 	}
 	return error;
 }
-REGISTER_DRIVER_SELFTEST(adreno_hw,"adreno-hw","Adreno hardware execution",hardware_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(adreno_hw,"adreno-hw","Adreno hardware execution",hardware_selftest,
+	SELFTEST_ALLOW_ENODEV|SELFTEST_NO_BUS_FLUSH);
