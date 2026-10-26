@@ -1,0 +1,26 @@
+Submodule: upstream, https://repo.or.cz/tinycc.git
+Revision: e23dabed154a8495f3ac1ff3cc9d04fa1c207893 (0.9.28rc)
+
+The complete upstream tree is pinned by commit, not by a release tag.
+There are no source modifications or omitted upstream files.
+
+Local files: adapter.c, compat.h, config.h, Makefile, sdk.mk, this file.
+adapter.c includes upstream/libtcc.c in ONE_SOURCE mode. Only the native
+ARM64 or X86_64 target, ELF linker and assembler are built. config.h sets
+STATIC=1, SEMLOCK=0, BCHECK=0, BACKTRACE=0, ASM, RUNMEM_RO=2 and
+RUNMEM_VIRTUALALLOC=1 (all with their upstream CONFIG_TCC_/CONFIG_ prefix).
+The existing VirtualAlloc/VirtualFree hooks route private anonymous pages
+through script execmem; mprotect and cache hooks use its publication API.
+The PE target and Windows protection code stay disabled. On this system
+realpath is adapted to a stat device/inode key solely for pragma-once
+identity comparisons. tcc_new supplies four LP64 limit macros through the
+public define API; upstream tccdefs.h is unchanged. compat.h maps ldexpl to
+the existing script-math library's musl v1.2.5 scalbnl implementation.
+The kernel publishes its instruction cache when mprotect gains EXEC;
+host tests use the host compiler's cache-maintenance implementation.
+
+libtcc1.a contains lib/lib-arm64.c (ARM64) or lib/libtcc1.c (X86_64), plus
+lib/builtin.c and lib/alloca.S, and lib/va_list.c on X86_64. sdk.mk lists
+the selected system headers and installs all upstream include/*.h files.
+The SDK ships upstream/COPYING at /usr/share/licenses/tinycc/COPYING.
+Scripts use explicit libc symbols; dynamic loading is disabled.

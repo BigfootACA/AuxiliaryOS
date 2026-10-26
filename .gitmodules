@@ -1,3 +1,6 @@
 [submodule "libs/zlib/upstream"]
 	path = libs/zlib/upstream
 	url = https://github.com/madler/zlib.git
+[submodule "libs/tinycc/upstream"]
+	path = libs/tinycc/upstream
+	url = https://repo.or.cz/tinycc.git
