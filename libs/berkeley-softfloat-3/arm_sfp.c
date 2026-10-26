@@ -1,10 +1,9 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 /*
  * Copyright (c) 2015 - 2019, Linaro Limited
- *
- * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 
-#include "sfp_platform.h"
+#include "platform.h"
 #include <softfloat.h>
 
 /*

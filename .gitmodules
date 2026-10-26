@@ -34,3 +34,6 @@
 [submodule "libs/freetype2/upstream"]
 	path = libs/freetype2/upstream
 	url = https://github.com/freetype/freetype.git
+[submodule "libs/berkeley-softfloat-3/upstream"]
+	path = libs/berkeley-softfloat-3/upstream
+	url = https://github.com/ucb-bar/berkeley-softfloat-3.git
