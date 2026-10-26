@@ -67,4 +67,5 @@ extern int fuse_background(fuse_super*super,uint32_t opcode,uint64_t nodeid,
 extern int fuse_dev_mount(filesystem*fs,fuse_super*super);
 extern int fuse_dev_init(void);
 extern int fuse_dev_connect(file*fo,fuse_transport**out);
+extern fuse_transport*virtio_fs_connect(const char*tag);
 #endif

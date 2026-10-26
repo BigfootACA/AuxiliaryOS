@@ -257,7 +257,7 @@ static int fuse_mount(filesystem*fs,file*root){
 		super->rootmode=S_IFDIR|0755;
 		mutex_init(&super->lock,"fuse-super");
 		if(!strcmp(fs->drv->name,"fuse"))r=fuse_dev_mount(fs,super);
-		else return ENODEV;
+		else r=(super->transport=virtio_fs_connect(fs->source_name))?0:ENODEV;
 		if(r){free(super);return r;}
 		if((r=fuse_start_init(super)))goto fail;
 		fs->userdata=super;
@@ -755,4 +755,6 @@ static int fuse_statfs(filesystem*fs,struct statfs*st){
 	.fs_readlink=fuse_readlink,.fs_statfs=fuse_statfs,.fs_flush=fuse_flush,.fs_file_sync=fuse_sync
 
 static fs_driver fuse_driver={.name="fuse",FUSE_DRIVER_OPS};
+static fs_driver virtio_fs_driver={.name="virtio-fs",FUSE_DRIVER_OPS};
 REGISTER_FILESYSTEM_DRIVER(fuse_driver);
+REGISTER_FILESYSTEM_DRIVER(virtio_fs_driver);

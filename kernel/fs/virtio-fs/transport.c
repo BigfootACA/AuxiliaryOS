@@ -31,6 +31,7 @@ typedef struct virtio_fs_rpc_request{
 
 static spinlock virtio_fs_transports_lock=spinlock_initiator;
 static virtio_fs_transport*virtio_fs_transports;
+static void virtio_fs_put_core(fuse_transport*core);
 
 static uint32_t virtio_fs_le32(uint32_t value){
 #if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
@@ -143,24 +144,15 @@ void virtio_fs_transport_put(virtio_fs_transport*transport){
 	if(release)free(transport);
 }
 
-uint64_t virtio_fs_next_unique(virtio_fs_super*super){
-	uint64_t unique;
-	if(!super)return 0;
-	unique=__atomic_fetch_add(&super->next_unique,1,__ATOMIC_RELAXED);
-	if(!unique)unique=__atomic_fetch_add(&super->next_unique,1,__ATOMIC_RELAXED);
-	return unique;
-}
-
 int virtio_fs_rpc(
 	virtio_fs_super*super,const void*request,size_t request_length,
 	void*response,size_t response_capacity,size_t*response_length
 ){
-	virtio_fs_transport*transport=super?super->transport:NULL;
+	virtio_fs_transport*transport=super&&super->transport?super->transport->private:NULL;
 	virtio_fs_rpc_request rpc;
 	virtio_sg sg[2];
 	const fuse_in_header*input=request;
 	fuse_out_header*output=response;
-	uint32_t used;
 	int r;
 	if(response_length)*response_length=0;
 	if(unlikely(!transport||!request||request_length<sizeof(*input)||
@@ -190,21 +182,7 @@ int virtio_fs_rpc(
 		if(r)goto out_active;
 	}
 	if((r=rpc.status)!=0)goto out_active;
-	used=rpc.length;
-	if(unlikely(used<sizeof(*output)||used>response_capacity)){
-		r=EPROTO;
-		goto out_active;
-	}
-	if(unlikely(output->len!=used||output->unique!=input->unique)){
-		r=EPROTO;
-		goto out_active;
-	}
-	if(response_length)*response_length=used;
-	if(output->error<0){
-		r=(int)-output->error;
-		goto out_active;
-	}
-	if(output->error>0)r=EIO;
+	if(response_length)*response_length=rpc.length;
 out_active:
 	virtio_fs_rpc_deactivate(transport,&rpc);
 out_unlock:
@@ -215,7 +193,7 @@ out_unlock:
 int virtio_fs_rpc_no_reply(
 	virtio_fs_super*super,const void*request,size_t request_length
 ){
-	virtio_fs_transport*transport=super?super->transport:NULL;
+	virtio_fs_transport*transport=super&&super->transport?super->transport->private:NULL;
 	virtio_fs_rpc_request rpc;
 	virtio_sg sg;
 	const fuse_in_header*input=request;
@@ -265,6 +243,8 @@ static int virtio_fs_probe(virtio_device*vdev){
 	if(unlikely(!queues||queues>=UINT16_MAX))RET(ENODEV);
 	if(unlikely(!(transport=zalloc(sizeof(*transport)))))RET(ENOMEM);
 	transport->vdev=vdev;
+	transport->core=(fuse_transport){.private=transport,.rpc=virtio_fs_rpc,
+		.forget=virtio_fs_rpc_no_reply,.put=virtio_fs_put_core};
 	transport->queue_count=queues+1U;
 	transport->max_request=VIRTIO_FS_MAX_REQUEST;
 	memcpy(transport->tag,config.tag,VIRTIO_FS_MAX_TAG);
@@ -306,6 +286,15 @@ fail_hiprio:
 fail:
 	free(transport);
 	return r;
+}
+
+static void virtio_fs_put_core(fuse_transport*core){
+	virtio_fs_transport_put(core->private);
+}
+
+fuse_transport*virtio_fs_connect(const char*tag){
+	virtio_fs_transport*transport=virtio_fs_transport_find(tag);
+	return transport?&transport->core:NULL;
 }
 
 static void virtio_fs_remove(virtio_device*vdev){
