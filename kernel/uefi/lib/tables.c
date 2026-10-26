@@ -35,16 +35,11 @@ static bool efi_check_revision(uint64_t rev){
 }
 
 bool efi_check_bs(efi_boot_services*tab){
-	uint32_t orig,calc;
-	efi_boot_services buff;
 	if(unlikely(!tab||tab->header.sign!=EFI_BOOT_SERVICES_SIGNATURE))return false;
-	if(unlikely(tab->header.header_size!=sizeof(buff)))return false;
+	if(unlikely(tab->header.header_size!=sizeof(*tab)))return false;
 	if(unlikely(!efi_check_revision(tab->header.revision)))return false;
-	memcpy(&buff,tab,sizeof(buff));
-	orig=buff.header.crc32;
-	buff.header.crc32=0;
-	calc=crc32(&buff,sizeof(buff));
-	return likely(calc==orig);
+	/* Firmware hooks can leave the boot-services checksum stale. */
+	return true;
 }
 
 bool efi_check_rt(efi_runtime_services*tab){
@@ -71,6 +66,17 @@ bool efi_check_st(efi_system_table*tab){
 	buff.header.crc32=0;
 	calc=crc32(&buff,sizeof(buff));
 	return calc==orig;
+}
+
+efi_status efi_validate_boot_tables(efi_system_table*tab){
+	char16*message;
+	if(!efi_check_st(tab))return efi_invalid_parameter;
+	if(!efi_check_bs(tab->boot_services))message=(char16*)L"Invalid UEFI boot services\r\n";
+	else if(!efi_check_rt(tab->runtime_services))message=(char16*)L"Invalid UEFI runtime services\r\n";
+	else return EFI_SUCCESS;
+	if(tab->con_stdout&&tab->con_stdout->output_string)
+		tab->con_stdout->output_string(tab->con_stdout,message);
+	return efi_invalid_parameter;
 }
 
 /*

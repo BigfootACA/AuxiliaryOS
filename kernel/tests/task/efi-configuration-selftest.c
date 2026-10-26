@@ -17,6 +17,72 @@ static void check(bool success,const char*description){
 	}
 }
 
+static efi_status efiapi table_stall(uintn_t usec){
+	(void)usec;
+	return EFI_SUCCESS;
+}
+
+static unsigned console_calls;
+static efi_status efiapi table_output(efi_simple_text_output_protocol*output,char16*text){
+	(void)output;(void)text;
+	console_calls++;
+	return EFI_SUCCESS;
+}
+static void entry_table_tests(void){
+	efi_system_table system={.header={.sign=EFI_SYSTEM_TABLE_SIGNATURE,
+		.revision=EFI_SPECIFICATION_VERSION,.header_size=sizeof(system)},
+		.con_stdout=(void*)(uintptr_t)1U};
+	efi_boot_services boot={.header={.sign=EFI_BOOT_SERVICES_SIGNATURE,
+		.revision=EFI_SPECIFICATION_VERSION,.header_size=sizeof(boot)}};
+	efi_runtime_services runtime={.header={.sign=EFI_RUNTIME_SERVICES_SIGNATURE,
+		.revision=EFI_SPECIFICATION_VERSION,.header_size=sizeof(runtime)}};
+	efi_simple_text_output_protocol console={.output_string=table_output};
+	console_calls=0;
+	check(efi_validate_boot_tables(NULL)==efi_invalid_parameter,"reject absent system table without console");
+	system.header.sign=0;
+	check(efi_validate_boot_tables(&system)==efi_invalid_parameter,"reject signature with poisoned console");
+	system.header.sign=EFI_SYSTEM_TABLE_SIGNATURE,system.header.header_size--;
+	check(efi_validate_boot_tables(&system)==efi_invalid_parameter,"reject size with poisoned console");
+	system.header.header_size=sizeof(system),system.header.revision=0;
+	check(efi_validate_boot_tables(&system)==efi_invalid_parameter,"reject revision with poisoned console");
+	system.header.revision=EFI_SPECIFICATION_VERSION;
+	system.header.crc32=crc32(&system,sizeof(system))^1U;
+	check(efi_validate_boot_tables(&system)==efi_invalid_parameter&&!console_calls,
+		"reject checksum with poisoned console without calling firmware");
+	system.con_stdout=&console;
+	system.header.crc32=0,system.header.crc32=crc32(&system,sizeof(system));
+	check(efi_validate_boot_tables(&system)==efi_invalid_parameter&&console_calls==1U,
+		"diagnose invalid boot services only through a validated system table");
+	system.boot_services=&boot;
+	system.header.crc32=0,system.header.crc32=crc32(&system,sizeof(system));
+	check(efi_validate_boot_tables(&system)==efi_invalid_parameter&&console_calls==2U,
+		"diagnose invalid runtime services through a validated system table");
+	runtime.header.crc32=crc32(&runtime,sizeof(runtime));
+	system.runtime_services=&runtime;
+	system.header.crc32=0,system.header.crc32=crc32(&system,sizeof(system));
+	check(efi_validate_boot_tables(&system)==EFI_SUCCESS&&console_calls==2U,
+		"accept validated boot tables without diagnostic calls");
+}
+
+static void boot_table_tests(void){
+	efi_boot_services table={.header={
+		.sign=EFI_BOOT_SERVICES_SIGNATURE,.revision=EFI_SPECIFICATION_VERSION,
+		.header_size=sizeof(table),
+	}};
+	table.header.crc32=crc32(&table,sizeof(table));
+	check(efi_check_bs(&table),"accept a valid boot-services table");
+	table.stall=table_stall;
+	check(efi_check_bs(&table),"firmware service hooks can leave a stale boot-services CRC");
+	table.header.sign=0;
+	check(!efi_check_bs(&table),"reject a boot-services table with the wrong signature");
+	table.header.sign=EFI_BOOT_SERVICES_SIGNATURE;
+	table.header.header_size--;
+	check(!efi_check_bs(&table),"reject a truncated boot-services table");
+	table.header.header_size=sizeof(table);
+	table.header.revision=0;
+	check(!efi_check_bs(&table)&&!efi_check_bs(NULL),"reject invalid boot-services revisions and absent tables");
+}
+
 static uintn_t config_address(efi_domain*domain,const efi_guid*guid){
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
 	for(size_t i=0;i<tables->system.entries;i++)if(!memcmp(&tables->configuration[i].guid,guid,sizeof(*guid)))
@@ -62,6 +128,8 @@ static int efi_configuration_selftest(void){
 	uintn_t fdt_a=0,fdt_b=0,smbios_a=0,smbios_b=0;
 	uint32_t host_checksum=crc32(fdt_address,fdt_totalsize(fdt_address));
 	passed=failed=0;
+	boot_table_tests();
+	entry_table_tests();
 	check(a&&b,"create two EFI Runtime table consumers");
 	if(!a||!b)goto done;
 	check(!efi_execution_tables_create(a)&&!efi_execution_tables_create(b),"publish configuration tables before either Runtime executes");

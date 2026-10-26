@@ -34,4 +34,5 @@ typedef struct efi_system_table{
 #define HAVE_efi_system_table
 extern void*uefi_get_cfg_table(efi_system_table*st,const efi_guid*guid);
 extern bool efi_check_st(efi_system_table*tab);
+extern efi_status efi_validate_boot_tables(efi_system_table*tab);
 #endif //EFI_WRAPPER_SYSTEM_TABLE_H
