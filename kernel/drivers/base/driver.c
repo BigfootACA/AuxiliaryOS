@@ -217,7 +217,7 @@ static int driver_detach_resources(device *dev)
 	return r;
 }
 
-static int driver_call_probe_unlocked(device*dev){
+static int driver_call_probe_unlocked(device*dev,bool*admitted){
 	int r=0;
 	of_node parent;
 	device*provider;
@@ -246,6 +246,7 @@ static int driver_call_probe_unlocked(device*dev){
 		if (r)
 			return r;
 	}
+	*admitted=true;
 	probe_step(dev,"interrupt-parent");
 	if(dev->driver->features.irq){
 		/* IRQ consumers must not register against an uninitialised domain.
@@ -384,16 +385,19 @@ int driver_call_probe(device*dev){
 	dev->defer_node=(of_node){0};
 	spinlock_unlock(&dev->lock);
 	uint64_t start=timer_is_initialized()?timer_read_milliseconds():0;
+	bool admitted=false;
 	if(dependency){
 		probe_step(dev,"supplier-teardown");
 		device_defer_supplier(dev,&blocked,"supplier-teardown");
 		error=dependency;
-	}else error=driver_call_probe_unlocked(dev);
+	}else error=driver_call_probe_unlocked(dev,&admitted);
 	spinlock_lock(&dev->lock);
 	dev->probe_errno=error<0?-error:error;
 	dev->probe_time_ms=start?timer_read_milliseconds()-start:0;
 	if(error==EPROBE_DEFER&&dev->status!=DEVICE_FAILED)dev->status=DEVICE_DEFERRED;
-	else if(error&&error!=EBUSY&&error!=EALREADY&&dev->status!=DEVICE_STARTED)dev->status=DEVICE_FAILED;
+	else if(
+		admitted&&error&&error!=EBUSY&&error!=EALREADY&&dev->status!=DEVICE_STARTED
+	)dev->status=DEVICE_FAILED;
 	dev->probe_running=false;
 	spinlock_unlock(&dev->lock);
 	device_links_probe_end(dev);
