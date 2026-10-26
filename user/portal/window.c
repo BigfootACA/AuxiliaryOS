@@ -3,6 +3,7 @@
 #include"../desktop-shell/icons.h"
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/theme-pack.h>
 #include<gui/wm-client.h>
 #include<linux/input-event-codes.h>
 #include<stdio.h>
@@ -39,6 +40,7 @@ int portal_ui_show(portal*s){
 		.event_observer=observe,.event_opaque=s,
 	};
 	shell_prefs prefs;
+	aux_theme_pack*pack;
 	lv_obj_t*screen,*card,*label,*row,*first=NULL;
 	portal_item*item=&s->items[0];
 	char identity[160];
@@ -47,7 +49,11 @@ int portal_ui_show(portal*s){
 	aux_lv_window_become_default(s->window);
 	screen=aux_lv_window_screen(s->window);
 	shell_prefs_init(&prefs);(void)shell_prefs_load(&prefs,NULL);
-	aux_m3_theme_init(lv_obj_get_display(screen),prefs.theme);
+	pack=aux_theme_pack_load(prefs.theme_pack);
+	if(!pack)pack=aux_theme_pack_load(shell_prefs_theme_pack_default(prefs.theme));
+	if(pack)aux_m3_theme_init_pack(lv_obj_get_display(screen),pack);
+	else aux_m3_theme_init(lv_obj_get_display(screen),prefs.theme);
+	aux_theme_pack_release(pack);
 	aux_lv_fonts_apply(lv_obj_get_display(screen));
 	lv_obj_set_style_bg_color(screen,aux_m3_scheme_current()->scrim,0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_80,0);
