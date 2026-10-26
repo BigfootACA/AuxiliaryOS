@@ -5,7 +5,7 @@ target-user-busctl += $(O)/user/busctl/value.c.o
 target-user-busctl += $(O)/user/busctl/selftest.c.o
 target-user-busctl += $(O)/user/libcjson.so
 
-target-flags-user-busctl += -I$(TOPDIR)/libs/cjson
+target-flags-user-busctl += -I$(TOPDIR)/libs/cjson/upstream
 
 $(O)/user/busctl.elf: $(target-user-busctl)
 target-user += $(O)/user/busctl.stripped.elf

@@ -13,3 +13,6 @@
 [submodule "libs/libzip/upstream"]
 	path = libs/libzip/upstream
 	url = https://github.com/nih-at/libzip.git
+[submodule "libs/cjson/upstream"]
+	path = libs/cjson/upstream
+	url = https://github.com/DaveGamble/cJSON.git

@@ -7,7 +7,7 @@ target-flags-user-busmgr += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/user/busctl \
-	-I$(TOPDIR)/libs/cjson \
+	-I$(TOPDIR)/libs/cjson/upstream \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
 

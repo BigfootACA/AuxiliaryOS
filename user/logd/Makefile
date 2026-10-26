@@ -3,7 +3,7 @@ target-user-logd += $(O)/user/logd/store.c.o
 target-user-logd += $(O)/user/logd/server.c.o
 target-user-logd += $(O)/user/logd/syslog.c.o
 target-user-logd += $(O)/user/libcjson.so
-target-flags-user-logd += -I$(TOPDIR)/libs/cjson
+target-flags-user-logd += -I$(TOPDIR)/libs/cjson/upstream
 $(O)/user/logd.elf: $(target-user-logd)
 target-user += $(O)/user/logd.stripped.elf
 

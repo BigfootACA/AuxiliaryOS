@@ -19,7 +19,7 @@ target-flags-user-lvgl-benchmark += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/user/lvgl-benchmark \
-	-I$(TOPDIR)/libs/cjson \
+	-I$(TOPDIR)/libs/cjson/upstream \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
 target-flags-libs-lvgl-demos += -I$(TOPDIR)/user/lvgl-benchmark

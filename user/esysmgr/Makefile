@@ -25,7 +25,7 @@ target-user-esysmgr += $(O)/user/libconf.so
 
 target-flags-user-esysmgr += \
 	-I$(TOPDIR)/libs/libyaml/include \
-	-I$(TOPDIR)/libs/cjson
+	-I$(TOPDIR)/libs/cjson/upstream
 
 $(O)/user/esysmgr.elf: $(target-user-esysmgr)
 target-user += $(O)/user/esysmgr.stripped.elf
