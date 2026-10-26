@@ -85,7 +85,10 @@ int geni_spi_clock_config(
 	*clock_divider=(unsigned)((source+requested-1U)/requested);
 	if(!*clock_divider||*clock_divider>0xfffU||index>CLK_SEL_MSK)
 		return ERANGE;
+	uint64_t previous=clk_get_rate(d->se.clock);
+	if(source>previous&&(r=geni_se_icc_set_rate(&d->se,source))!=0)return r;
 	if((r=clk_set_rate(d->se.clock,source))!=0)return r;
+	if(source<previous&&(r=geni_se_icc_set_rate(&d->se,source))!=0)return r;
 	geni_spi_write(d,SE_GENI_CLK_SEL,index&CLK_SEL_MSK);
 	geni_spi_write(d,GENI_SER_M_CLK_CFG,((uint32_t)*clock_divider<<CLK_DIV_SHFT)|SER_CLK_EN);
 	*clock_index=index;
@@ -318,7 +321,7 @@ static void geni_spi_reset_dma(geni_spi*d,bool read){
 }
 
 device*geni_spi_dma_device(geni_spi*d){
-	return d->dev->parent?:d->dev;
+	return geni_se_dma_device(&d->se);
 }
 
 void geni_spi_unmap_internal(geni_spi*d,int result){

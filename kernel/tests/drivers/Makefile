@@ -163,3 +163,4 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gpucc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-storage-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-composition-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mfd-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-icc-legacy-selftest.c.o

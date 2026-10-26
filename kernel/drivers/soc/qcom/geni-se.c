@@ -7,6 +7,8 @@
  */
 
 #define TAG "qcom-geni-se"
+#include<kernel/soc/qcom/icc-rpmh.h>
+#include<kernel/time/timer.h>
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -55,6 +57,97 @@
 #define PACKING_VECTOR_SHIFT       10U
 
 static const char*geni_se_bus_clock_names[GENI_MAX_WRAPPER_CLOCKS]={"m-ahb","s-ahb"};
+static const char*geni_se_icc_names[]={"qup-core","qup-config","qup-memory"};
+
+device*geni_se_dma_device(geni_se*se){
+	if(!se||!se->dev)return NULL;
+	if(se->wrapper&&se->wrapper->dev)return se->wrapper->dev;
+	return se->dev->parent?:se->dev;
+}
+
+static int geni_se_icc_vote(geni_se*se,unsigned index,uint32_t average,uint32_t peak){
+	uint64_t started=timer_read_milliseconds();
+	int r=icc_set_bw(se->icc_paths[index],average,peak);
+	uint64_t elapsed=timer_read_milliseconds()-started;
+	if(elapsed>se->icc_max_set_bw_ms)se->icc_max_set_bw_ms=elapsed;
+	return r;
+}
+
+int geni_se_icc_set_bw(geni_se*se,unsigned index,uint32_t average,uint32_t peak){
+	int r;
+	if(!se||index>=ARRAY_SIZE(se->icc_paths))return EINVAL;
+	if(se->icc_refs&&se->icc_paths[index]&&(r=geni_se_icc_vote(se,index,average,peak))!=0)return r;
+	se->icc_average[index]=average,se->icc_peak[index]=peak;
+	return 0;
+}
+
+int geni_se_icc_set_rate(geni_se*se,uint64_t rate){
+	if(!se)return EINVAL;
+	if(!se->icc_legacy)return 0;
+	/* Legacy QUP memory requests cover a four-byte beat per source clock. */
+	if(!rate)return EINVAL;
+	if(rate>(uint64_t)UINT32_MAX*250U)return EOVERFLOW;
+	return geni_se_icc_set_bw(se,2,se->icc_average[2],(uint32_t)((rate+249U)/250U));
+}
+
+int geni_se_icc_disable(geni_se*se){
+	int first=0;
+	if(!se)return EINVAL;
+	if(!se->icc_refs)return 0;
+	if(se->icc_refs>1){se->icc_refs--;return 0;}
+	for(unsigned i=ARRAY_SIZE(se->icc_paths);i>0;i--)if(se->icc_paths[i-1]){
+		int r=geni_se_icc_vote(se,i-1,0,0);
+		if(r&&!first)first=r;
+	}
+	if(!first)se->icc_refs=0;
+	return first;
+}
+
+int geni_se_icc_enable(geni_se*se){
+	int r;
+	if(!se)return EINVAL;
+	if(se->icc_refs==UINT_MAX)return EOVERFLOW;
+	if(se->icc_refs){se->icc_refs++;return 0;}
+	se->icc_refs=1;
+	for(unsigned i=0;i<ARRAY_SIZE(se->icc_paths);i++)if(se->icc_paths[i]){
+		if((r=geni_se_icc_vote(se,i,se->icc_average[i],se->icc_peak[i]))!=0){
+			int cleanup=geni_se_icc_disable(se);
+			if(cleanup)dev_warn(se->dev,"ICC rollback failed: %s",strerror(cleanup));
+			return r;
+		}
+		dev_dbg(se->dev,"ICC %s voted average %u peak %u kB/s",geni_se_icc_names[i],se->icc_average[i],se->icc_peak[i]);
+	}
+	return 0;
+}
+
+int geni_se_icc_get(geni_se*se){
+	if(!se||!se->dev||!se->wrapper||!se->wrapper->dev)return EINVAL;
+	for(unsigned i=0;i<ARRAY_SIZE(se->icc_paths);i++)if(se->icc_paths[i])return EBUSY;
+	se->icc_legacy=false;
+	fdt tree=of_node_get_fdt(&se->dev->of);
+	device*wrapper=se->wrapper->dev;
+	uint32_t master,slave;
+	int r;
+	bool native=tree&&fdt_getprop(tree,se->dev->of.node,"interconnects",NULL);
+	if(!native){
+		r=of_read_u32(&se->dev->of,"qcom,bus-mas-id",&master);
+		if(r==-FDT_ERR_NOTFOUND)r=of_read_u32(&wrapper->of,"qcom,bus-mas-id",&master);
+		if(r==-FDT_ERR_NOTFOUND)return 0;
+		if(r)return EINVAL;
+		r=of_read_u32(&se->dev->of,"qcom,bus-slv-id",&slave);
+		if(r==-FDT_ERR_NOTFOUND)r=of_read_u32(&wrapper->of,"qcom,bus-slv-id",&slave);
+		if(r)return EINVAL;
+		se->icc_legacy=true;
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(se->icc_paths);i++){
+		errno=0;
+		se->icc_paths[i]=native?icc_get_optional(se->dev,geni_se_icc_names[i]):
+			qcom_icc_get_legacy(se->dev,master,slave,geni_se_icc_names[i]);
+		if(!se->icc_paths[i]&&errno)return errno;
+		se->icc_average[i]=se->icc_peak[i]=1;
+	}
+	return 0;
+}
 
 static inline uint32_t geni_read(geni_se*se,unsigned reg){
 	return mmio_read32(se->base+reg);
@@ -143,6 +236,16 @@ void geni_se_abort_s_cmd(geni_se*se){
 
 void geni_se_resources_put(geni_se*se){
 	if(!se)return;
+	if(se->icc_refs){
+		se->icc_refs=1;
+		int r=geni_se_icc_disable(se);
+		if(r)dev_warn(se->dev,"ICC release failed: %s",strerror(r));
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(se->icc_paths);i++){
+		icc_put(se->icc_paths[i]);
+		se->icc_paths[i]=NULL;
+	}
+	se->icc_refs=0,se->icc_legacy=false;
 	for(unsigned i=0;i<GENI_MAX_WRAPPER_CLOCKS;i++)if(se->bus_clocks[i]){
 		clk_put(se->bus_clocks[i]);
 		se->bus_clocks[i]=NULL;
@@ -170,6 +273,7 @@ int geni_se_resources_get(geni_se*se){
 			goto fail;
 		}
 	}
+	if((r=geni_se_icc_get(se))!=0)goto fail;
 	return 0;
 fail:
 	geni_se_resources_put(se);
@@ -283,6 +387,8 @@ int geni_se_resources_on(geni_se*se){
 	unsigned wrapper_enabled=0,bus_index=0;
 	int r;
 	if(!se||!se->dev||!se->wrapper||!se->clock)return EINVAL;
+	if((r=geni_se_icc_set_rate(se,clk_get_rate(se->clock)))!=0)return r;
+	if((r=geni_se_icc_enable(se))!=0)return r;
 	for(;wrapper_enabled<se->wrapper->num_clocks;wrapper_enabled++)
 		if((r=clk_prepare_enable(se->wrapper->clocks[wrapper_enabled]))!=0)goto fail;
 	for(;bus_index<GENI_MAX_WRAPPER_CLOCKS;bus_index++)if(se->bus_clocks[bus_index])
@@ -296,6 +402,7 @@ int geni_se_resources_on(geni_se*se){
 fail:
 	while(bus_index)if(se->bus_clocks[--bus_index])clk_disable_unprepare(se->bus_clocks[bus_index]);
 	while(wrapper_enabled)clk_disable_unprepare(se->wrapper->clocks[--wrapper_enabled]);
+	(void)geni_se_icc_disable(se);
 	return r;
 }
 
@@ -309,6 +416,8 @@ int geni_se_resources_off(geni_se*se){
 		clk_disable_unprepare(se->bus_clocks[i-1U]);
 	for(unsigned i=se->wrapper->num_clocks;i>0;i--)
 		clk_disable_unprepare(se->wrapper->clocks[i-1U]);
+	int cleanup=geni_se_icc_disable(se);
+	if(!r)r=cleanup;
 	return r;
 }
 
@@ -421,7 +530,7 @@ int geni_se_tx_dma_prep(
 ){
 	device*dma_dev;
 	if(!se||!se->dev||!buffer||!length||length>UINT32_MAX||!address)return EINVAL;
-	dma_dev=se->dev->parent?:se->dev;
+	dma_dev=geni_se_dma_device(se);
 	*address=dma_map_single(dma_dev,buffer,length,DMA_TO_DEVICE);
 	if(*address==UINT64_MAX)return EIO;
 	geni_se_tx_init_dma(se,*address,length);
@@ -433,7 +542,7 @@ int geni_se_rx_dma_prep(
 ){
 	device*dma_dev;
 	if(!se||!se->dev||!buffer||!length||length>UINT32_MAX||!address)return EINVAL;
-	dma_dev=se->dev->parent?:se->dev;
+	dma_dev=geni_se_dma_device(se);
 	*address=dma_map_single(dma_dev,buffer,length,DMA_FROM_DEVICE);
 	if(*address==UINT64_MAX)return EIO;
 	geni_se_rx_init_dma(se,*address,length);
@@ -443,14 +552,14 @@ int geni_se_rx_dma_prep(
 void geni_se_tx_dma_unprep(geni_se*se,dma_addr_t address,size_t length){
 	device*dma_dev;
 	if(!se||!se->dev||address==UINT64_MAX||!length)return;
-	dma_dev=se->dev->parent?:se->dev;
+	dma_dev=geni_se_dma_device(se);
 	dma_unmap_single(dma_dev,address,length,DMA_TO_DEVICE);
 }
 
 void geni_se_rx_dma_unprep(geni_se*se,dma_addr_t address,size_t length){
 	device*dma_dev;
 	if(!se||!se->dev||address==UINT64_MAX||!length)return;
-	dma_dev=se->dev->parent?:se->dev;
+	dma_dev=geni_se_dma_device(se);
 	dma_unmap_single(dma_dev,address,length,DMA_FROM_DEVICE);
 }
 

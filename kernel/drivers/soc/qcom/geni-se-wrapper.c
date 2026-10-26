@@ -21,6 +21,8 @@
 #include<kernel/core/driver.h>
 #include<kernel/bus/bus.h>
 #include<kernel/soc/clock.h>
+#include<kernel/soc/iommu.h>
+#include<kernel/soc/dma.h>
 #include<kernel/soc/qcom/geni-se.h>
 
 typedef struct geni_wrapper_desc{
@@ -49,7 +51,8 @@ int geni_se_find_wrapper(device*dev,geni_wrapper**wrapper){
 		wrapper_dev=device_find_by_node(tree,args.node.node);
 	}
 	if(!wrapper_dev||!wrapper_dev->driver||strcmp(wrapper_dev->driver->id,"qcom-geni-se")!=0)return ENODEV;
-	if(!wrapper_dev->data||(wrapper_dev->status!=DEVICE_STARTED&&wrapper_dev->status!=DEVICE_PROBING))return EPROBE_DEFER;
+	if(!wrapper_dev->data||(wrapper_dev->status!=DEVICE_STARTED&&
+		!(wrapper_dev->status==DEVICE_PROBING&&dev->parent==wrapper_dev)))return EPROBE_DEFER;
 	*wrapper=wrapper_dev->data;
 	return 0;
 }
@@ -75,6 +78,22 @@ static const geni_wrapper_desc i2c_hub_desc={
 };
 static const geni_wrapper_desc sa8255p_desc={.num_clocks=0};
 
+static int geni_wrapper_attach_dma(device*dev){
+	fdt tree=of_node_get_fdt(&dev->of);
+	int found=-1;
+	if(!tree||fdt_getprop(tree,dev->of.node,"iommus",NULL))return 0;
+	for(int node=fdt_first_subnode(tree,dev->of.node);node>=0;node=fdt_next_subnode(tree,node)){
+		of_node binding={.fdt=&tree,.node=node};
+		if(!of_is_compatible(&binding,"qcom,qupv3-geni-se-cb")||!of_is_enabled(&binding))continue;
+		if(found>=0)return EINVAL;
+		found=node;
+	}
+	if(found<0)return 0;
+	of_node binding={.fdt=&tree,.node=found};
+	if(!fdt_getprop(tree,found,"iommus",NULL))return EINVAL;
+	return iommu_attach_device_from_node(dev,&binding);
+}
+
 static void geni_wrapper_release(geni_wrapper*wrapper){
 	if(!wrapper)return;
 	for(unsigned i=0;i<wrapper->num_clocks;i++)if(wrapper->clocks[i]){
@@ -97,6 +116,7 @@ static int geni_wrapper_probe(device*dev){
 	memzero(wrapper,sizeof(*wrapper));
 	wrapper->dev=dev;
 	wrapper->base=(uint8_t*)(uintptr_t)dev->res->base;
+	if((r=geni_wrapper_attach_dma(dev))!=0)goto fail;
 	for(unsigned i=0;i<desc->num_clocks;i++){
 		if(!(wrapper->clocks[i]=clk_get(dev,desc->clock_names[i]))){
 			r=errno?:EPROBE_DEFER;
@@ -119,6 +139,7 @@ static int geni_wrapper_probe(device*dev){
 static int geni_wrapper_remove(device*dev){
 	geni_wrapper*wrapper;
 	if(!dev||!(wrapper=dev->data))return EINVAL;
+	if(dma_device_has_mappings(dev))return EBUSY;
 	geni_wrapper_release(wrapper);
 	return 0;
 }

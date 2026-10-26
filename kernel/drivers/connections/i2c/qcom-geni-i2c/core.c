@@ -319,7 +319,7 @@ static void geni_i2c_reset_dma(geni_i2c*d,bool read){
 }
 
 device*geni_i2c_dma_device(geni_i2c*d){
-	return d->dev->parent?:d->dev;
+	return geni_se_dma_device(&d->se);
 }
 
 static int geni_i2c_prepare_message(geni_i2c*d,i2c_msg*msg,bool last){

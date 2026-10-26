@@ -13,6 +13,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/dma.h>
 #include<kernel/soc/clock.h>
+#include<kernel/soc/interconnect.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -54,7 +55,14 @@ typedef struct geni_se{
 	clk*bus_clocks[GENI_MAX_WRAPPER_CLOCKS];
 	uint64_t clk_perf_tbl[GENI_MAX_CLK_LEVELS];
 	unsigned num_clk_levels;
+	icc_path*icc_paths[3];
+	uint32_t icc_average[3],icc_peak[3];
+	unsigned icc_refs;
+	uint64_t icc_max_set_bw_ms;
+	bool icc_legacy;
 }geni_se;
+
+extern device*geni_se_dma_device(geni_se*se);
 
 /* Common QUPv3 wrapper registers. */
 #define QUPV3_HW_VER_REG             0x004U
@@ -294,6 +302,11 @@ extern void geni_se_abort_s_cmd(geni_se*se);
 extern int geni_se_find_wrapper(device*dev,geni_wrapper**wrapper);
 extern clk*geni_se_get_clock(device*dev);
 extern int geni_se_resources_get(geni_se*se);
+extern int geni_se_icc_get(geni_se*se);
+extern int geni_se_icc_set_bw(geni_se*se,unsigned index,uint32_t average,uint32_t peak);
+extern int geni_se_icc_set_rate(geni_se*se,uint64_t rate);
+extern int geni_se_icc_enable(geni_se*se);
+extern int geni_se_icc_disable(geni_se*se);
 extern void geni_se_resources_put(geni_se*se);
 extern int geni_se_init(geni_se*se,unsigned rx_watermark,unsigned rx_rfr);
 extern int geni_se_select_mode(geni_se*se,geni_se_xfer_mode mode);
