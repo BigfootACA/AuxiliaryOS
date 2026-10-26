@@ -2,6 +2,7 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/core/log.h>
 #include<kernel/time/timer.h>
 #include"qmi.h"
 
@@ -88,6 +89,13 @@ int ath12k_qmi_send(struct ath12k_qmi*qmi,unsigned id,size_t len,const qmi_elem_
 	return ath_wlfw_send(qmi->handle,&qmi->txn,id,len,ei,req,resp_ei,resp);
 }
 
+int ath12k_qmi_response_result(struct ath12k_qmi*qmi,const qmi_response_type_v01*resp){
+	if(!resp->result&&!resp->error)return 0;
+	dev_info(qmi->dev,"ath12k WLFW request 0x%04x result %u error %u (state %u)",
+		qmi->txn.msg_id,resp->result,resp->error,qmi->state);
+	return EREMOTEIO;
+}
+
 static int ath12k_qmi_respond_mem(struct ath12k_qmi*qmi){
 	return ath_wlfw_mem_respond(qmi->dev,qmi->handle,&qmi->txn,&qmi->response,&qmi->request,qmi->mem);
 }
@@ -118,7 +126,12 @@ int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now){
 		if(r)goto fail;
 		qmi_response_type_v01*resp=qmi->state==ATH12K_QMI_PHY_CAP?&qmi->phy.resp:
 			qmi->state==ATH12K_QMI_TARGET_CAP?&qmi->target.resp:&qmi->response;
-		if(resp->result||resp->error){r=EREMOTEIO;goto fail;}
+		if((r=ath12k_qmi_response_result(qmi,resp))){
+			if(qmi->state!=ATH12K_QMI_PHY_CAP)goto fail;
+			/* Older firmware can omit this optional capability query. */
+			qmi->phy=(struct ath12k_qmi_phy_cap){0};
+			dev_info(qmi->dev,"ath12k WLFW PHY capability unavailable");
+		}
 	}
 	switch(qmi->state){
 		case ATH12K_QMI_PHY_CAP:{
@@ -163,6 +176,8 @@ int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now){
 	}
 	if(!r)return EAGAIN;
 fail:
+	dev_info(qmi->dev,"ath12k WLFW state %u request 0x%04x failed: %s",
+		qmi->state,qmi->txn.msg_id,strerror(r));
 	qmi->error=r;
 	qmi->state=ATH12K_QMI_FAILED;
 	qmi_txn_cancel(&qmi->txn);

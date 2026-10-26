@@ -149,7 +149,7 @@ static int peer_reply(struct ath12k_peer*p){
 	unsigned id=p->id;
 	int r;
 	p->pending=false;
-	if(id==p->reject)body[3]=1,body[5]=1;
+	if(id==p->reject)body[3]=1,body[5]=id==0x57?QMI_ERR_NOT_SUPPORTED_V01:1;
 	if(id==0x57){uint8_t phys=1;size+=add_tlv(body+size,0x10,&phys,1);}
 	if(id==0x24){
 		uint32_t chip[]={htole32(1),htole32(1)},board=htole32(2),soc=htole32(3);
@@ -241,7 +241,7 @@ static int negotiation(unsigned reject,bool timeout,bool cnss,bool board_missing
 	if(!reject&&!timeout&&q->state!=ATH12K_QMI_FW_READY)
 		log_error("WLFW state %u error %d, last request 0x%x, chunks %u/%u images %u traces %u",
 			q->state,r,p->id,p->regdb_chunks,p->bdf_chunks,p->images,p->traces);
-	if(reject)CHECK(r==EREMOTEIO&&q->state==ATH12K_QMI_FAILED&&!p->images);
+	if(reject&&reject!=0x57)CHECK(r==EREMOTEIO&&q->state==ATH12K_QMI_FAILED&&!p->images);
 	else if(timeout)CHECK(r==ETIMEDOUT&&q->state==ATH12K_QMI_FAILED);
 	else CHECK(!r&&q->state==ATH12K_QMI_FW_READY&&p->bdf_chunks==2&&p->regdb_chunks==1&&p->images==2&&p->traces==1&&p->retries);
 	CHECK(q->target.board==(board_missing?0xffU:2U));
@@ -321,6 +321,7 @@ static int ath12k_selftest(void){
 	CHECK(!fixtures());
 	CHECK(!firmware_rules());
 	CHECK(!negotiation(0,false,false,false));
+	CHECK(!negotiation(0x57,false,false,false));
 	CHECK(!negotiation(0x25,false,false,false));
 	CHECK(!negotiation(0,true,false,false));
 	CHECK(!negotiation(0,false,true,false));

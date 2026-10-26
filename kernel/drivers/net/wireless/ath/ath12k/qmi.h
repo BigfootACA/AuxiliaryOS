@@ -65,6 +65,7 @@ extern int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now);
 extern int ath12k_qmi_boot_step(struct ath12k_qmi*qmi,uint64_t now);
 extern int ath12k_qmi_send(struct ath12k_qmi*qmi,unsigned id,size_t len,const qmi_elem_info*ei,
 	const void*req,const qmi_elem_info*resp_ei,void*resp);
+extern int ath12k_qmi_response_result(struct ath12k_qmi*qmi,const qmi_response_type_v01*resp);
 /* DMA may be freed only after the transport has confirmed endpoint reset. */
 extern int ath12k_qmi_deinit(struct ath12k_qmi*qmi,bool dma_stopped);
 #endif

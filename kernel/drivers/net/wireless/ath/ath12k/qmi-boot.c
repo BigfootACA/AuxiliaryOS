@@ -125,7 +125,7 @@ int ath12k_qmi_boot_step(struct ath12k_qmi*q,uint64_t now){
 		return r?:EAGAIN;
 	}
 	if((r=qmi_txn_result(&q->txn)))return r;
-	if(q->response.result||q->response.error)return EREMOTEIO;
+	if((r=ath12k_qmi_response_result(q,&q->response)))return r;
 	if(q->state==ATH12K_QMI_REGDB||q->state==ATH12K_QMI_BDF||q->state==ATH12K_QMI_QDSS){
 		struct ath12k_board_data*bd=current_file(q);
 		q->file_offset+=q->file_chunk;
