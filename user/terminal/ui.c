@@ -6,9 +6,11 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/session.h>
+#include<gui/theme-pack.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<poll.h>
+#include<stdio.h>
 #include<string.h>
 #include<time.h>
 
@@ -607,14 +609,38 @@ static void terminal_ui_sync_ime(terminal_ui*ui){
 	ui->ime_visible=requested;
 }
 
+static aux_theme_pack*terminal_ui_pack(terminal_ui*ui,shell_prefs_theme kind){
+	const char*id=ui->theme_pack[0]?ui->theme_pack:shell_prefs_theme_pack_default(kind);
+	aux_theme_pack*pack=aux_theme_pack_load(id);
+	if(!pack&&strcmp(id,shell_prefs_theme_pack_default(kind)))
+		pack=aux_theme_pack_load(shell_prefs_theme_pack_default(kind));
+	if(!ui->theme_pack[0])
+		snprintf(ui->theme_pack,sizeof(ui->theme_pack),"%s",id);
+	return pack;
+}
+
+static void terminal_ui_apply_pack_css(terminal_ui*ui){
+	aux_theme_pack*pack=terminal_ui_pack(ui,ui->theme);
+	if(pack&&aux_theme_pack_sheet(pack)&&
+		aux_css_apply(aux_theme_pack_sheet(pack),ui->screen)<0)
+		fprintf(stderr,"terminal: theme %s: %s\n",aux_theme_pack_id(pack),strerror(errno));
+	aux_theme_pack_release(pack);
+}
+
 static void terminal_ui_apply_theme(terminal_ui*ui,shell_prefs_theme kind){
 	lv_display_t*display=lv_obj_get_display(ui->screen);
-	if(!aux_m3_theme_init(display,kind))return;
+	aux_theme_pack*pack=terminal_ui_pack(ui,kind);
+	if(!(pack?aux_m3_theme_init_pack(display,pack):aux_m3_theme_init(display,kind))){
+		aux_theme_pack_release(pack);
+		return;
+	}
+	aux_theme_pack_release(pack);
 	aux_lv_fonts_apply(display);
 	ui->theme=kind;
 	if(ui->view){
 		terminal_ui_style(ui);
 		terminal_ui_apply_scheme(ui);
+		terminal_ui_apply_pack_css(ui);
 	}
 }
 
@@ -622,8 +648,11 @@ static void terminal_ui_apply_theme(terminal_ui*ui,shell_prefs_theme kind){
 static void terminal_prefs_check(terminal_ui*ui){
 	shell_prefs prefs;
 	shell_prefs_init(&prefs);
-	if(shell_prefs_load(&prefs,NULL)==0&&prefs.theme!=ui->theme)
+	if(shell_prefs_load(&prefs,NULL)==0&&(prefs.theme!=ui->theme||
+		strcmp(prefs.theme_pack,ui->theme_pack))){
+		snprintf(ui->theme_pack,sizeof(ui->theme_pack),"%s",prefs.theme_pack);
 		terminal_ui_apply_theme(ui,prefs.theme);
+	}
 	if(gui_i18n_sync_prefs(NULL)){
 		if(ui->app.title_is_default){
 			strlcpy(ui->app.title,_("Terminal"),sizeof(ui->app.title));
@@ -687,6 +716,7 @@ int terminal_ui_open(terminal_ui*ui,uint32_t dpi,const gui_window_caps*caps,shel
 	terminal_ui_apply_theme(ui,theme);
 	lv_theme_apply(ui->screen);
 	terminal_build(ui);
+	terminal_ui_apply_pack_css(ui);
 	lv_obj_update_layout(ui->screen);
 	terminal_ui_regrid(ui);
 	terminal_ui_apply_scheme(ui);

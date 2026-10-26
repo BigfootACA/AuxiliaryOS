@@ -36,6 +36,7 @@ struct terminal_ui{
 	char run[TERMINAL_RUN_BYTES];
 	char wm_socket[sizeof(WM_BUS_PREFIX)+16];
 	shell_prefs_theme theme;
+	char theme_pack[SHELL_PREFS_THEME_PACK_MAX];
 	uint64_t ticked;
 	int error;
 	bool started;
