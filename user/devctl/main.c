@@ -57,14 +57,23 @@ static void print_tree(ipcbus_view rows,const char*parent,unsigned depth){
 	}
 }
 
-static int list_page(const char*filter,const char*cursor,ipcbus_result*res){
+typedef struct list_cursor{
+	char filter[16];
+	char id[64];
+	uint64_t generation;
+	bool set;
+}list_cursor;
+
+static int list_page(const char*filter,const list_cursor*cursor,list_cursor*next,ipcbus_result*res){
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"filter");ipcbus_write_string(&w,filter);
-	if(cursor[0]){
+	if(cursor->set){
 		ipcbus_write_key(&w,"cursor");ipcbus_write_map_begin(&w);
-		ipcbus_write_key(&w,"id");ipcbus_write_string(&w,cursor);
+		ipcbus_write_key(&w,"filter");ipcbus_write_string(&w,cursor->filter);
+		ipcbus_write_key(&w,"generation");ipcbus_write_int(&w,cursor->generation);
+		ipcbus_write_key(&w,"id");ipcbus_write_string(&w,cursor->id);
 		ipcbus_write_map_end(&w);
 	}
 	ipcbus_write_map_end(&w);
@@ -76,11 +85,25 @@ static int list_page(const char*filter,const char*cursor,ipcbus_result*res){
 	ipcbus_view rows=ipcbus_view_get(res->value,"entries");
 	if(ipcbus_view_type(rows)!=IPCBUS_TYPE_ARRAY||ipcbus_view_count(rows)>IPCBUS_LIST_PAGE_MAX||
 	   ipcbus_view_count(rows)!=(size_t)res->status||ipcbus_view_size(res->value)>IPCBUS_LIST_PAGE_BYTES)return EBADMSG;
+	*next=(list_cursor){0};
+	ipcbus_view at=ipcbus_view_get(res->value,"next");
+	if(!ipcbus_view_is_null(at)){
+		int64_t generation;
+		const char*next_filter=ipcbus_view_string(ipcbus_view_get(at,"filter"),NULL);
+		const char*id=ipcbus_view_string(ipcbus_view_get(at,"id"),NULL);
+		if(!next_filter||strcmp(next_filter,filter)||!id||!*id||!ipcbus_view_int(ipcbus_view_get(at,"generation"),&generation)||
+		   generation<0||strlcpy(next->filter,next_filter,sizeof(next->filter))>=sizeof(next->filter)||
+		   strlcpy(next->id,id,sizeof(next->id))>=sizeof(next->id))return EBADMSG;
+		next->generation=(uint64_t)generation;
+		if(cursor->set&&next->generation!=cursor->generation)return EBADMSG;
+		if(cursor->set&&!strcmp(next->id,cursor->id))return EBADMSG;
+		next->set=true;
+	}
 	return 0;
 }
 
 static int list(const char*filter,bool tree){
-	char cursor[64]={0};
+	list_cursor cursor={0},next={0};
 	ipcbus_writer all;
 	ipcbus_writer_init(&all,NULL,0);
 	if(tree&&!json)ipcbus_write_array_begin(&all);
@@ -89,7 +112,7 @@ static int list(const char*filter,bool tree){
 	int r=0;
 	for(;;){
 		ipcbus_result res={0};
-		if((r=list_page(filter,cursor,&res))){
+		if((r=list_page(filter,&cursor,&next,&res))){
 			ipcbus_result_release(bus,&res);
 			r=fail("ListPage",r);
 			break;
@@ -105,17 +128,10 @@ static int list(const char*filter,bool tree){
 			else print_row(row,0);
 			if(r)break;
 		}
-		char next[64]={0};
-		ipcbus_view at=ipcbus_view_get(res.value,"next");
-		if(!ipcbus_view_is_null(at)){
-			const char*id=ipcbus_view_string(ipcbus_view_get(at,"id"),NULL);
-			if(!id||!*id||strlcpy(next,id,sizeof(next))>=sizeof(next))r=EBADMSG;
-			else if(!strcmp(next,cursor))r=EBADMSG;
-		}
 		ipcbus_result_release(bus,&res);
 		if(r)break;
-		if(!next[0])break;
-		strlcpy(cursor,next,sizeof(cursor));
+		if(!next.set)break;
+		cursor=next;
 	}
 	if(json)puts("]");
 	if(tree&&!json){

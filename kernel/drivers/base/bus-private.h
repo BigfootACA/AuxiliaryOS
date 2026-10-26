@@ -11,9 +11,11 @@ extern void device_bus_test_resume(void);
 extern int device_bus_test_publish_error(void);
 extern bool device_bus_test_fault_seen(void);
 extern void device_bus_test_hold_reader(const char*id,completion*entered,completion*release,completion*expired);
+extern void device_bus_test_hold_property(const char*id,const char*name,completion*entered,completion*release,completion*expired);
 
 extern device**device_bus_snapshot(size_t*count);
 extern void device_bus_snapshot_put(device**devices,size_t count);
+extern void device_bus_registry_changed(void);
 extern bool device_bus_get(device*dev);
 extern void device_bus_put(device*dev);
 extern void device_bus_event(device*dev,const char*action);

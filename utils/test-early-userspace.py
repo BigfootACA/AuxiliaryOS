@@ -81,15 +81,32 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             receive(b'"completed"')
             start = len(data)
             send("devctl show /bad//path; printf 'DEVCTL_SHOW_EXIT_%s\\n' $?; "
-                 "devctl why /bad//path; printf 'DEVCTL_WHY_EXIT_%s\\n' $?; "
-                 "devctl list unbound >/dev/null; printf 'DEVCTL_LIST_EXIT_%s\\n' $?; "
-                 "printf 'EARLY_DEVCTL_%s\\n' DONE")
+                 "devctl why /bad//path; printf 'DEVCTL_WHY_EXIT_%s\\n' $?")
+            receive(b'DEVCTL_WHY_EXIT_1')
+            send("printf 'DEVCTL_JSON_%s\\n' BEGIN; devctl --json list all; "
+                 "printf 'DEVCTL_JSON_EXIT_%s\\n' $?; printf 'DEVCTL_JSON_%s\\n' END")
+            receive(b'DEVCTL_JSON_END')
+            send("printf 'DEVCTL_TREE_%s\\n' BEGIN; devctl tree; "
+                 "printf 'DEVCTL_TREE_EXIT_%s\\n' $?; printf 'DEVCTL_TREE_%s\\n' END")
+            receive(b'DEVCTL_TREE_END')
+            send("printf 'EARLY_DEVCTL_%s\\n' DONE")
             receive(b'EARLY_DEVCTL_DONE')
             errors = KERNEL_LOG.sub(b'', data[start:])
             if (errors.count(b'Invalid argument') != 2 or
-                    b'DEVCTL_SHOW_EXIT_1' not in errors or b'DEVCTL_WHY_EXIT_1' not in errors or
-                    b'DEVCTL_LIST_EXIT_0' not in errors):
-                raise RuntimeError('devctl did not preserve server EINVAL or list devices')
+                    b'DEVCTL_SHOW_EXIT_1' not in errors or b'DEVCTL_WHY_EXIT_1' not in errors):
+                raise RuntimeError('devctl did not preserve server EINVAL')
+            listing = re.search(rb'DEVCTL_JSON_BEGIN\r?\n(.*?)DEVCTL_JSON_EXIT_(\d+)\r?\nDEVCTL_JSON_END',
+                                errors, re.S)
+            tree = re.search(rb'DEVCTL_TREE_BEGIN\r?\n(.*?)DEVCTL_TREE_EXIT_(\d+)\r?\nDEVCTL_TREE_END',
+                             errors, re.S)
+            if not listing or listing.group(2) != b'0' or not tree or tree.group(2) != b'0':
+                raise RuntimeError('devctl list or tree failed')
+            devices = json.loads(listing.group(1))
+            tree_lines = [line for line in tree.group(1).decode(errors='strict').splitlines() if line.strip()]
+            if (not isinstance(devices, list) or not devices or
+                    not all(isinstance(device, dict) and device.get('Id') for device in devices) or
+                    len(tree_lines) != len(devices)):
+                raise RuntimeError('devctl list JSON or tree output is incomplete')
             units = {}
             for unit_name in (() if degraded else ('core', 'kernel-boot', 'base', 'default')):
                 start = len(data)

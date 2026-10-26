@@ -92,6 +92,7 @@ static device*match_supplier(of_node*node,void*data){
 	device*target=data;
 	fdt tree=of_node_get_fdt(node);
 	if(!tree||tree!=of_node_get_fdt(&target->of))return NULL;
+	/* A reference may name a child of the supplier device's node. */
 	for(int off=node->node;off>=0;off=fdt_parent_offset(tree,off))
 		if(target->of.node==off)return target;
 	return NULL;

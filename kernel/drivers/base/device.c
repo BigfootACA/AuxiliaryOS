@@ -241,6 +241,7 @@ static int device_register_impl(device*parent,device*dev){
 		   (!device_path_name(dev,name,sizeof(name))||device_find_by_id_locked(name)))DONE(EEXIST);
 		strlcpy(dev->id,name,sizeof(dev->id));
 	}
+	device_bus_registry_changed();
 	if(list_obj_add_new(&drv_devices,dev)!=0)goto done;
 	if(parent&&spinlock_with_val(
 		&parent->lock,int,
@@ -311,6 +312,7 @@ static int device_unregister_impl(device*dev){
 		dev->remove_pending|=dev->status==DEVICE_STARTED;
 		dev->unregistering=true;
 		__atomic_store_n(&dev->status,DEVICE_REMOVING,__ATOMIC_RELEASE);
+		device_bus_registry_changed();
 		if(list_obj_del((list**)&drv_devices,(list*)entry,NULL)!=0){
 			dev->status=previous_status;
 			dev->remove_pending=previous_pending;
