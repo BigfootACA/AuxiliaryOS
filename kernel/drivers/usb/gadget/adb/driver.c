@@ -527,12 +527,18 @@ static const usb_function_endpoint adb_endpoints[] = {
 	{ .direction = USB_DIR_IN, .type = USB_ENDPOINT_XFER_BULK },
 };
 
+static const usb_os_descriptor adb_os_descriptor = {
+	.compatible_id = "WINUSB",
+	.interface_guid = "{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}",
+};
+
 static const usb_function_driver adb_driver = {
 	.name = "adb",
 	.order = 50,
 	.interface_count = 1,
 	.endpoints = adb_endpoints,
 	.endpoint_count = ARRAY_SIZE(adb_endpoints),
+	.os = &adb_os_descriptor,
 	.bind = adb_bind,
 	.unbind = adb_unbind,
 	.describe = adb_describe,

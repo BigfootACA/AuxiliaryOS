@@ -382,12 +382,17 @@ static const usb_function_endpoint cdc_ncm_endpoints[]={
 	{.direction=USB_DIR_IN,.type=USB_ENDPOINT_XFER_BULK},
 };
 
+static const usb_os_descriptor cdc_ncm_os_descriptor={
+	.compatible_id="WINNCM",
+};
+
 static const usb_function_driver cdc_ncm_driver={
 	.name="cdc-ncm",
 	.order=40,
 	.interface_count=2,
 	.endpoints=cdc_ncm_endpoints,
 	.endpoint_count=ARRAY_SIZE(cdc_ncm_endpoints),
+	.os=&cdc_ncm_os_descriptor,
 	.bind=cdc_ncm_bind,
 	.unbind=cdc_ncm_unbind,
 	.describe=cdc_ncm_describe,

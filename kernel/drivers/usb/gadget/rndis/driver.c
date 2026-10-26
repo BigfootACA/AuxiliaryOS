@@ -490,12 +490,18 @@ static const usb_function_endpoint rndis_endpoints[] = {
 	{ .direction = USB_DIR_IN, .type = USB_ENDPOINT_XFER_BULK },
 };
 
+static const usb_os_descriptor rndis_os_descriptor = {
+	.compatible_id = "RNDIS",
+	.sub_compatible_id = "5162001",
+};
+
 static const usb_function_driver rndis_driver = {
 	.name = "rndis",
 	.order = 45,
 	.interface_count = 2,
 	.endpoints = rndis_endpoints,
 	.endpoint_count = ARRAY_SIZE(rndis_endpoints),
+	.os = &rndis_os_descriptor,
 	.bind = rndis_bind,
 	.unbind = rndis_unbind,
 	.describe = rndis_describe,
