@@ -19,6 +19,8 @@ int sh_argc;
 bool sh_in_subshell;
 bool sh_should_exit;
 int sh_exit_status;
+bool sh_subst_ran;
+int sh_subst_status;
 static shell_function sh_functions[SH_MAX_FUNCTIONS];
 static size_t sh_function_count;
 

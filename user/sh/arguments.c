@@ -6,11 +6,6 @@
 /* argv construction and assignment handling. */
 #include"sh.h"
 
-static bool has_quote(const char*word){
-	for(;*word;word++)if(*word=='\''||*word=='"'||*word=='\\')return true;
-	return false;
-}
-
 static int add_arg(char***argv,size_t*argc,size_t*capacity,char*value){
 	char**items=sh_grow_array(*argv,capacity,*argc+2,sizeof(*items));
 	if(!items)return -1;
@@ -22,19 +17,14 @@ static int add_arg(char***argv,size_t*argc,size_t*capacity,char*value){
 
 static int add_positional(char***argv,size_t*argc,size_t*capacity){
 	int i;
-	for(i=0;i<sh_argc;i++)if(add_arg(
-		argv,argc,capacity,strdup(sh_argv[i])
-	)<0)return -1;
-	return 0;
-}
-
-static int split_fields(
-	char***argv,size_t*argc,size_t*capacity,char*expanded
-){
-	char*field;
-	char*cursor=expanded;
-	while((field=strsep(&cursor," \t\n")))if(*field)
-		if(add_arg(argv,argc,capacity,strdup(field))<0)return -1;
+	for(i=0;i<sh_argc;i++){
+		char*value=strdup(sh_argv[i]);
+		if(!value)return -1;
+		if(add_arg(argv,argc,capacity,value)<0){
+			free(value);
+			return -1;
+		}
+	}
 	return 0;
 }
 
@@ -43,6 +33,8 @@ char**sh_expand_argv(node*command,size_t*argc,size_t*assignments){
 	size_t i,capacity=0;
 	*argc=0;
 	*assignments=0;
+	sh_subst_ran=false;
+	sh_subst_status=0;
 	for(i=0;i<command->word_count;i++){
 		char*raw=command->words[i];
 		char*equals=strchr(raw,'=');
@@ -55,14 +47,27 @@ char**sh_expand_argv(node*command,size_t*argc,size_t*assignments){
 			if(add_positional(&argv,argc,&capacity)<0)goto fail;
 			continue;
 		}
-		expanded=sh_expand_word(raw);
-		if(!has_quote(raw)&&i>=*assignments){
-			if(split_fields(&argv,argc,&capacity,expanded)<0){
-				free(expanded);
-				goto fail;
+		if(i>=*assignments){
+			size_t count,j;
+			char**fields=sh_expand_fields(raw,&count);
+			if(!fields)goto fail;
+			for(j=0;j<count;j++){
+				if(add_arg(&argv,argc,&capacity,fields[j])<0){
+					while(j<count)free(fields[j++]);
+					free(fields);
+					goto fail;
+				}
+				fields[j]=NULL;
 			}
+			free(fields);
+			continue;
+		}
+		expanded=sh_expand_word(raw);
+		if(!expanded)goto fail;
+		if(add_arg(&argv,argc,&capacity,expanded)<0){
 			free(expanded);
-		}else if(add_arg(&argv,argc,&capacity,expanded)<0)goto fail;
+			goto fail;
+		}
 	}
 	if(!argv)argv=zalloc(sizeof(*argv));
 	return argv;

@@ -9,6 +9,7 @@ target-user-ktest += $(O)/user/ktest/esysmgr.c.o
 target-user-ktest += $(O)/user/ktest/link.c.o
 target-user-ktest += $(O)/user/ktest/console.c.o
 target-user-ktest += $(O)/user/ktest/boot.c.o
+target-user-ktest += $(O)/user/ktest/shcmdsubst.c.o
 ifeq ($(ARCH),arm64)
 target-user-ktest += $(O)/user/ktest/tls-schedule.c.o
 endif

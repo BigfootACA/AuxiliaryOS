@@ -43,11 +43,16 @@ typedef enum tok_type{
 	TOK_APPEND,
 	TOK_DUPIN,
 	TOK_DUPOUT,
+	TOK_HEREDOC,
+	TOK_HEREDOC_STRIP,
+	TOK_DSEMI,
 }tok_type;
 
 typedef struct token{
 	tok_type type;
 	char*text;
+	char*heredoc;
+	bool heredoc_quoted;
 	int io;
 }token;
 
@@ -74,14 +79,22 @@ typedef enum node_type{
 	NODE_UNTIL,
 	NODE_FOR,
 	NODE_FUNCTION,
+	NODE_CASE,
+	NODE_CASE_ITEM,
 }node_type;
 
 typedef struct redir{
 	int fd;
 	tok_type type;
 	char*word;
+	char*heredoc;
+	bool heredoc_quoted;
 	struct redir*next;
 }redir;
+
+#define SH_FD_UNSAVED -2
+#define SH_FD_CLOSED -1
+#define SH_FD_SAVE_FAILED -3
 
 typedef struct node node;
 struct node{
@@ -123,6 +136,8 @@ extern int sh_argc;
 extern bool sh_in_subshell;
 extern bool sh_should_exit;
 extern int sh_exit_status;
+extern bool sh_subst_ran;
+extern int sh_subst_status;
 extern char**environ;
 
 int sh_fdprintf(int fd,const char*fmt,...);
@@ -142,6 +157,8 @@ char**sh_build_env(void);
 void sh_free_env(char**env);
 
 int sh_lex(lexer*lex,const char*script);
+size_t sh_find_substitution_end(const char*script,size_t offset);
+size_t sh_find_backquote_end(const char*script,size_t offset);
 void sh_free_lexer(lexer*lex);
 node*sh_parse(lexer*lex);
 node*sh_parse_list(lexer*lex,const char**stop,size_t stop_count);
@@ -150,6 +167,8 @@ node*sh_clone_node(const node*command);
 void sh_free_node(node*command);
 
 char*sh_expand_word(const char*raw);
+char**sh_expand_fields(const char*raw,size_t*count);
+char*sh_expand_heredoc(const char*raw);
 // the $ expansion at raw[*offset], allocated; *offset left on the last character it took
 char*sh_expand_parameter(const char*raw,size_t*offset);
 // the jobs the shell has, running or stopped

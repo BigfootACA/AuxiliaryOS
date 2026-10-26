@@ -27,7 +27,8 @@ static bool word_is(lexer*lex,const char*word){
 
 static bool stopped_at(lexer*lex,const char**stop,size_t stop_count){
 	size_t i;
-	if(peek(lex)->type==TOK_RP||peek(lex)->type==TOK_EOF)return true;
+	if(peek(lex)->type==TOK_RP||peek(lex)->type==TOK_EOF||
+	   (stop_count&&peek(lex)->type==TOK_DSEMI))return true;
 	for(i=0;i<stop_count;i++)if(word_is(lex,stop[i]))return true;
 	return false;
 }
@@ -99,7 +100,13 @@ static redir*clone_redirections(const redir*source){
 		if(!copy)goto fail;
 		copy->fd=source->fd;
 		copy->type=source->type;
+		copy->heredoc_quoted=source->heredoc_quoted;
 		if(source->word&&!(copy->word=strdup(source->word))){
+			free(copy);
+			goto fail;
+		}
+		if(source->heredoc&&!(copy->heredoc=strdup(source->heredoc))){
+			free(copy->word);
 			free(copy);
 			goto fail;
 		}
@@ -112,6 +119,7 @@ static redir*clone_redirections(const redir*source){
 	while(root){
 		redir*next=root->next;
 		free(root->word);
+		free(root->heredoc);
 		free(root);
 		root=next;
 	}
@@ -168,6 +176,7 @@ void sh_free_node(node*command){
 	for(entry=command->redirs;entry;entry=next){
 		next=entry->next;
 		free(entry->word);
+		free(entry->heredoc);
 		free(entry);
 	}
 	free(command->items);

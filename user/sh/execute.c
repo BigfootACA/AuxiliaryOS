@@ -5,6 +5,7 @@
 
 /* AST execution, process creation and pipelines. */
 #include"sh.h"
+#include<fnmatch.h>
 
 static int run_function(shell_function*function,int argc,char**argv){
 	char**saved_argv=sh_argv;
@@ -35,7 +36,7 @@ static int run_simple_child(node*command,char**argv,size_t argc,size_t assignmen
 	int error,status;
 	sh_apply_assignments(argv,assignments,true);
 	if(sh_apply_redirs(command->redirs,NULL)<0)return 1;
-	if(argc==assignments)return 0;
+	if(argc==assignments)return sh_subst_ran?sh_subst_status:0;
 	if((function=sh_find_function(argv[assignments])))
 		return run_function(
 			function,(int)(argc-assignments),argv+assignments
@@ -60,10 +61,10 @@ static int run_parent_builtin(
 	int saved[10];
 	int status;
 	int i;
-	for(i=0;i<10;i++)saved[i]=-2;
+	for(i=0;i<10;i++)saved[i]=SH_FD_UNSAVED;
 	sh_apply_assignments(argv,assignments,false);
 	if(sh_apply_redirs(command->redirs,saved)<0)status=1;
-	else if(argc==assignments)status=0;
+	else if(argc==assignments)status=sh_subst_ran?sh_subst_status:0;
 	else if((function=sh_find_function(argv[assignments])))
 		status=run_function(
 			function,(int)(argc-assignments),argv+assignments
@@ -82,6 +83,12 @@ static int run_simple(node*command,bool child){
 	pid_t pid;
 	int status;
 	if(!argv)return 1;
+	if(argc==assignments){
+		status=child?run_simple_child(command,argv,argc,assignments):
+			run_parent_builtin(command,argv,argc,assignments);
+		sh_free_argv(argv);
+		return status;
+	}
 	if(child){
 		status=run_simple_child(command,argv,argc,assignments);
 		sh_free_argv(argv);
@@ -214,19 +221,51 @@ static int run_subshell(node*command){
 }
 
 static int execute_for(node*command){
-	size_t i;
+	size_t i,j;
 	int status=0;
 	if(command->value_count)for(i=0;
 		i<command->value_count&&!sh_should_exit;i++
 	){
-		char*value=sh_expand_word(command->values[i]);
-		sh_set_var(command->name,value,false);
-		free(value);
-		status=sh_execute(command->a,false);
+		size_t count;
+		char**values=sh_expand_fields(command->values[i],&count);
+		if(!values)return 1;
+		for(j=0;j<count&&!sh_should_exit;j++){
+			sh_set_var(command->name,values[j],false);
+			status=sh_execute(command->a,false);
+		}
+		sh_free_argv(values);
 	}else for(i=0;i<(size_t)sh_argc&&!sh_should_exit;i++){
 		sh_set_var(command->name,sh_argv[i],false);
 		status=sh_execute(command->a,false);
 	}
+	return status;
+}
+
+static int execute_case(node*command){
+	char*word=sh_expand_word(command->name);
+	int status=0;
+	size_t i,j;
+	if(!word)return 1;
+	for(i=0;i<command->count;i++){
+		node*item=command->items[i];
+		bool matched=false;
+		for(j=0;j<item->word_count;j++){
+			char*pattern=sh_expand_word(item->words[j]);
+			if(!pattern){
+				status=1;
+				goto done;
+			}
+			if(!fnmatch(pattern,word,0))matched=true;
+			free(pattern);
+			if(matched)break;
+		}
+		if(matched){
+			status=sh_execute(item->a,false);
+			break;
+		}
+	}
+	done:
+	free(word);
 	return status;
 }
 
@@ -237,7 +276,7 @@ static int execute_inner(node*command,bool child){
 	int i;
 	if(!command)return 0;
 	if(command->type!=NODE_SIMPLE&&command->redirs){
-		for(i=0;i<10;i++)saved[i]=-2;
+		for(i=0;i<10;i++)saved[i]=SH_FD_UNSAVED;
 		redirs=command->redirs;
 		command->redirs=NULL;
 		if(sh_apply_redirs(redirs,saved)<0)status=1;
@@ -276,6 +315,8 @@ static int execute_inner(node*command,bool child){
 			      !sh_should_exit)status=sh_execute(command->b,false);
 			return status;
 		case NODE_FOR:return execute_for(command);
+		case NODE_CASE:return execute_case(command);
+		case NODE_CASE_ITEM:return 0;
 		case NODE_FUNCTION:
 			return sh_set_function(command->name,command->a)<0?1:0;
 	}

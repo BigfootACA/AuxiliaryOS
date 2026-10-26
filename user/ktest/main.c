@@ -283,6 +283,7 @@ void ktest_check(bool ok,const char*what){
 }
 extern void test_ipcbus(void);
 extern void test_links(void);
+extern void test_shell_cmdsubst(void);
 extern void test_console(void);
 // procctl.c: run in a process of their own, exec'd for them
 extern int ktest_fork_large_mapping(void);
@@ -10484,6 +10485,7 @@ int main(int argc,char**argv){
 			{"toolbox-help",test_toolbox_help},
 			{"ktools",test_ktools},{"toolbox-copy",test_toolbox_copy_safety},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
+			{"shell-cmdsubst",test_shell_cmdsubst},
 		};
 		char list[256],*save=NULL;
 		snprintf(list,sizeof(list),"%s",argv[2]);
@@ -10552,6 +10554,7 @@ int main(int argc,char**argv){
 	test_ktools_hexdump();
 	test_ktools_mmio();
 	test_shell_toolbox();
+	test_shell_cmdsubst();
 	test_toolbox_extended();
 	test_toolbox_io_tools();
 	test_toolbox_mknod_options();

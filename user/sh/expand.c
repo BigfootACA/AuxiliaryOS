@@ -3,30 +3,53 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-/* Shell word and parameter expansion. */
+/* Shell word, parameter and command substitution. */
 #include"sh.h"
 
 typedef struct output{
 	char*text;
+	unsigned char*split;
 	size_t length;
 	size_t capacity;
+	bool quoted;
+	bool failed;
 }output;
 
-static void append(output*out,const char*text,size_t length){
-	char*next=sh_grow_array(
-		out->text,&out->capacity,out->length+length+1,sizeof(char)
-	);
-	if(!next)return;
-	out->text=next;
+static bool reserve(output*out,size_t need){
+	unsigned char*marks;
+	char*text;
+	size_t capacity=out->capacity?out->capacity:8;
+	if(out->failed)return false;
+	while(capacity<need)capacity*=2;
+	if(capacity==out->capacity)return true;
+	if(!(marks=realloc(out->split,capacity)))goto fail;
+	out->split=marks;
+	memzero(marks+out->capacity,capacity-out->capacity);
+	if(!(text=realloc(out->text,capacity)))goto fail;
+	out->text=text;
+	out->capacity=capacity;
+	return true;
+	fail:
+	out->failed=true;
+	return false;
+}
+
+static bool append(output*out,const char*text,size_t length,bool split){
+	if(out->failed)return false;
+	if(!length)return true;
+	if(!reserve(out,out->length+length+1))return false;
+	if(split)memset(out->split+out->length,1,length);
+	else memzero(out->split+out->length,length);
 	memcpy(out->text+out->length,text,length);
 	out->length+=length;
 	out->text[out->length]=0;
+	return true;
 }
 
-static void append_number(output*out,long long value){
+static bool append_number(output*out,long long value,bool split){
 	char text[32];
 	snprintf(text,sizeof(text),"%lld",value);
-	append(out,text,strlen(text));
+	return append(out,text,strlen(text),split);
 }
 
 static const char*positional(int index){
@@ -35,12 +58,13 @@ static const char*positional(int index){
 	return "";
 }
 
-static void append_all_args(output*out){
+static bool append_all_args(output*out,bool split){
 	int i;
 	for(i=0;i<sh_argc;i++){
-		if(i)append(out," ",1);
-		append(out,sh_argv[i],strlen(sh_argv[i]));
+		if(i&&!append(out," ",1,split))return false;
+		if(!append(out,sh_argv[i],strlen(sh_argv[i]),split))return false;
 	}
+	return true;
 }
 
 static bool name_char(char c){
@@ -48,29 +72,77 @@ static bool name_char(char c){
 		(c>='0'&&c<='9')||c=='_';
 }
 
-static bool append_braced_special(output*out,const char*expression){
-	if(!strcmp(expression,"?"))append_number(out,sh_last_status);
-	else if(!strcmp(expression,"$"))append_number(out,sh_pid);
-	else if(!strcmp(expression,"!"))append_number(out,sh_last_background_pid);
-	else if(!strcmp(expression,"#"))append_number(out,sh_argc);
+static char*command_substitute(const char*script){
+	char*text;
+	int pipefd[2];
+	int status=0;
+	pid_t pid,waited;
+	size_t length;
+	sh_subst_ran=true;
+	if(pipe(pipefd)<0){
+		sh_subst_status=1;
+		return strdup("");
+	}
+	pid=fork();
+	if(pid==0){
+		close(pipefd[0]);
+		if(dup2(pipefd[1],1)<0)_exit(1);
+		close(pipefd[1]);
+		sh_in_subshell=true;
+		sh_child_signals();
+		status=sh_eval(script);
+		_exit(sh_should_exit?sh_exit_status:status);
+	}
+	close(pipefd[1]);
+	if(pid<0){
+		close(pipefd[0]);
+		sh_subst_status=1;
+		return strdup("");
+	}
+	text=sh_read_all(pipefd[0]);
+	close(pipefd[0]);
+	do waited=waitpid(pid,&status,0);while(waited<0&&errno==EINTR);
+	if(waited<0)status=1;
+	else if(WIFEXITED(status))status=WEXITSTATUS(status);
+	else if(WIFSIGNALED(status))status=128+WTERMSIG(status);
+	else status=1;
+	sh_subst_status=status;
+	if(!text)return strdup("");
+	length=strlen(text);
+	while(length&&text[length-1]=='\n')text[--length]=0;
+	return text;
+}
+
+static bool append_braced_special(output*out,const char*expression,bool split){
+	if(!strcmp(expression,"?"))append_number(out,sh_last_status,split);
+	else if(!strcmp(expression,"$"))append_number(out,sh_pid,split);
+	else if(!strcmp(expression,"!"))append_number(
+		out,sh_last_background_pid,split
+	);
+	else if(!strcmp(expression,"#"))append_number(out,sh_argc,split);
 	else if(expression[0]>='0'&&expression[0]<='9'&&!expression[1]){
 		const char*value=positional(expression[0]-'0');
-		append(out,value,strlen(value));
+		append(out,value,strlen(value),split);
 	}else return false;
 	return true;
 }
 
-static void append_braced(output*out,const char*expression){
+static void append_braced(output*out,const char*expression,bool quoted){
 	char name[128];
 	char operator=0;
 	char*expanded=NULL;
 	const char*value;
 	variable*entry;
 	size_t at=0;
-	bool colon=false,use_default;
-	if(append_braced_special(out,expression))return;
+	bool colon=false,use_default,split=!quoted;
+	if(append_braced_special(out,expression,split)){
+		if(out->failed)return;
+		return;
+	}
 	if(expression[0]=='#'&&sh_name_ok(expression+1,strlen(expression+1))){
-		append_number(out,(long long)strlen(sh_get_var(expression+1)));
+		append_number(
+			out,(long long)strlen(sh_get_var(expression+1)),split
+		);
 		return;
 	}
 	while(expression[at]&&name_char(expression[at]))at++;
@@ -88,58 +160,110 @@ static void append_braced(output*out,const char*expression){
 	use_default=!entry||(colon&&!entry->value[0]);
 	if(!operator){
 		value=entry?entry->value:"";
-		append(out,value,strlen(value));
+		append(out,value,strlen(value),split);
 		return;
 	}
 	if(operator=='+')
 		expanded=use_default?strdup(""):sh_expand_word(expression+at);
 	else if(use_default){
 		expanded=sh_expand_word(expression+at);
-		if(operator=='=')sh_set_var(name,expanded,false);
-		if(operator=='?')sh_fdprintf(
-			2,"sh: %s: %s\n",name,*expanded?expanded:"parameter is unset"
-		);
-	}else expanded=strdup(entry->value);
-	if(expanded){
-		append(out,expanded,strlen(expanded));
-		free(expanded);
-	}
+		if(expanded){
+			if(operator=='=')sh_set_var(name,expanded,false);
+			if(operator=='?')sh_fdprintf(
+				2,"sh: %s: %s\n",name,
+				*expanded?expanded:"parameter is unset"
+			);
+		}
+	}else if(!(expanded=strdup(entry->value)))out->failed=true;
+	if(!expanded)out->failed=true;
+	else if(!append(out,expanded,strlen(expanded),split))out->failed=true;
+	free(expanded);
 }
 
-static void expand_dollar(output*out,const char*raw,size_t*offset){
+static void expand_backquote(
+	output*out,const char*raw,size_t*offset,bool quoted
+){
+	size_t end=sh_find_backquote_end(raw,*offset);
+	size_t i;
+	char*script,*cursor,*value;
+	if(end==(size_t)-1){
+		append(out,"`",1,false);
+		return;
+	}
+	if(!(script=malloc(end-*offset))){
+		*offset=end;
+		out->failed=true;
+		return;
+	}
+	cursor=script;
+	for(i=*offset+1;i<end;i++){
+		char c=raw[i];
+		if(c=='\\'&&i+1<end&&strchr("$`\\",raw[i+1])){
+			*cursor++=raw[++i];
+			continue;
+		}
+		if(c=='\\'&&raw[i+1]=='\n'){
+			i++;
+			continue;
+		}
+		*cursor++=c;
+	}
+	*cursor=0;
+	if(!(value=command_substitute(script)))out->failed=true;
+	else append(out,value,strlen(value),!quoted);
+	free(value);
+	free(script);
+	*offset=end;
+}
+
+static void expand_dollar(output*out,const char*raw,size_t*offset,bool quoted){
+	bool split=!quoted;
 	char c=raw[++*offset];
 	if(!c){
-		append(out,"$",1);
+		append(out,"$",1,false);
 		(*offset)--;
 		return;
 	}
-	if(c=='?')append_number(out,sh_last_status);
-	else if(c=='$')append_number(out,sh_pid);
-	else if(c=='!')append_number(out,sh_last_background_pid);
-	else if(c=='#')append_number(out,sh_argc);
+	if(c=='?')append_number(out,sh_last_status,split);
+	else if(c=='$')append_number(out,sh_pid,split);
+	else if(c=='!')append_number(out,sh_last_background_pid,split);
+	else if(c=='#')append_number(out,sh_argc,split);
 	else if(c>='0'&&c<='9'){
 		const char*value=positional(c-'0');
-		append(out,value,strlen(value));
-	}else if(c=='@'||c=='*')append_all_args(out);
-	else if(c=='{'){
+		append(out,value,strlen(value),split);
+	}else if(c=='@'||c=='*')append_all_args(out,split);
+	else if(c=='('){
+		size_t start=*offset+1;
+		size_t end=sh_find_substitution_end(raw,*offset-1);
+		char*script,*value;
+		if(end==(size_t)-1){
+			append(out,"$",1,false);
+			(*offset)--;
+			return;
+		}
+		if(!(script=strndup(raw+start,end-start))){
+			out->failed=true;
+			return;
+		}
+		if(!(value=command_substitute(script)))out->failed=true;
+		else append(out,value,strlen(value),split);
+		free(value);
+		free(script);
+		*offset=end;
+	}else if(c=='{'){
 		char expression[256];
 		size_t start=++*offset;
 		size_t length;
 		while(raw[*offset]&&raw[*offset]!='}')(*offset)++;
 		if(raw[*offset]!='}'){
-			/*
-			 * Never closed: the rest as it is, "${" and all, and the offset
-			 * left on its last character, which the caller steps past, not
-			 * on the end it would step over and read on beyond.
-			 */
-			append(out,raw+start-2,*offset-(start-2));
+			append(out,raw+start-2,*offset-(start-2),false);
 			(*offset)--;
 			return;
 		}
 		length=MIN(*offset-start,sizeof(expression)-1);
 		memcpy(expression,raw+start,length);
 		expression[length]=0;
-		append_braced(out,expression);
+		append_braced(out,expression,quoted);
 	}else if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_'){
 		char name[128];
 		size_t length=0;
@@ -149,50 +273,220 @@ static void expand_dollar(output*out,const char*raw,size_t*offset){
 			name[length++]=raw[++*offset];
 		name[length]=0;
 		value=sh_get_var(name);
-		append(out,value,strlen(value));
+		append(out,value,strlen(value),split);
 	}else{
-		append(out,"$",1);
+		append(out,"$",1,false);
 		(*offset)--;
 	}
 }
 
-char*sh_expand_parameter(const char*raw,size_t*offset){
-	output out={0};
-	expand_dollar(&out,raw,offset);
-	return out.text?out.text:strdup("");
-}
-
-char*sh_expand_word(const char*raw){
-	output out={0};
-	size_t i=0;
-	char quote=0;
-	if(raw[0]=='~'&&(raw[1]==0||raw[1]=='/')){
-		const char*home=sh_get_var("HOME");
-		append(&out,home,strlen(home));
-		i=1;
-	}
-	for(;raw[i];i++){
-		char c=raw[i];
-		if(quote=='\''){
-			if(c=='\'')quote=0;
-			else append(&out,&c,1);
+static void expand_double(output*out,const char*raw,size_t*offset){
+	(*offset)++;
+	out->quoted=true;
+	while(raw[*offset]&&raw[*offset]!='"'&&!out->failed){
+		char c=raw[*offset];
+		if(c=='\\'&&raw[*offset+1]){
+			char next=raw[*offset+1];
+			if(next=='$'||next=='`'||next=='"'||next=='\\'){
+				append(out,&next,1,false);
+				*offset+=2;
+				continue;
+			}
+			if(next=='\n'){
+				*offset+=2;
+				continue;
+			}
+		}
+		if(c=='`'){
+			expand_backquote(out,raw,offset,true);
+			(*offset)++;
 			continue;
 		}
-		if(c=='\''&&!quote){
-			quote=c;
+		if(c=='$'){
+			expand_dollar(out,raw,offset,true);
+			(*offset)++;
+			continue;
+		}
+		append(out,&c,1,false);
+		(*offset)++;
+	}
+}
+
+static char*expand_word(const char*raw,unsigned char**split,bool*quoted){
+	output out={0};
+	size_t i=0;
+	if(raw[0]=='~'&&(raw[1]==0||raw[1]=='/')){
+		const char*home=sh_get_var("HOME");
+		append(&out,home,strlen(home),false);
+		i=1;
+	}
+	for(;raw[i]&&!out.failed;i++){
+		char c=raw[i];
+		if(c=='\''){
+			out.quoted=true;
+			while(raw[++i]&&raw[i]!='\''&&!out.failed){
+				append(&out,raw+i,1,false);
+			}
 			continue;
 		}
 		if(c=='"'){
-			quote=quote?0:'"';
+			expand_double(&out,raw,&i);
 			continue;
 		}
 		if(c=='\\'&&raw[i+1]){
-			c=raw[++i];
-			append(&out,&c,1);
+			char next=raw[i+1];
+			if(next=='\n')i++;
+			else if(strchr("$`\"\\",next)){
+				append(&out,&next,1,false);
+				out.quoted=true;
+				i++;
+			}else append(&out,&c,1,false);
 			continue;
 		}
-		if(c=='$')expand_dollar(&out,raw,&i);
-		else append(&out,&c,1);
+		if(c=='`'){
+			expand_backquote(&out,raw,&i,false);
+			continue;
+		}
+		if(c=='$'){
+			expand_dollar(&out,raw,&i,false);
+			continue;
+		}
+		append(&out,&c,1,false);
+	}
+	if(out.failed){
+		free(out.text);
+		free(out.split);
+		return NULL;
+	}
+	if(!out.text&&!(out.text=strdup("")))return NULL;
+	if(split)*split=out.split;
+	else free(out.split);
+	if(quoted)*quoted=out.quoted;
+	return out.text;
+}
+
+char*sh_expand_parameter(const char*raw,size_t*offset){
+	output out={0};
+	expand_dollar(&out,raw,offset,false);
+	free(out.split);
+	if(out.failed){
+		free(out.text);
+		return NULL;
 	}
 	return out.text?:strdup("");
+}
+
+char*sh_expand_word(const char*raw){
+	return expand_word(raw,NULL,NULL);
+}
+
+char*sh_expand_heredoc(const char*raw){
+	output out={0};
+	size_t i;
+	for(i=0;raw[i]&&!out.failed;i++){
+		char c=raw[i];
+		if(c=='\\'&&raw[i+1]){
+			char next=raw[i+1];
+			if(next=='\n'){
+				i++;
+				continue;
+			}
+			if(next=='$'||next=='`'||next=='\\'){
+				append(&out,&next,1,false);
+				i++;
+				continue;
+			}
+		}
+		if(c=='`'){
+			expand_backquote(&out,raw,&i,true);
+			continue;
+		}
+		if(c=='$'){
+			expand_dollar(&out,raw,&i,true);
+			continue;
+		}
+		append(&out,&c,1,false);
+	}
+	if(out.failed){
+		free(out.text);
+		free(out.split);
+		return NULL;
+	}
+	free(out.split);
+	return out.text?:strdup("");
+}
+
+static int add_field(char***fields,size_t*count,size_t*capacity,
+	const char*text,size_t length
+){
+	char**items;
+	char*field;
+	if(!(field=malloc(length+1)))return -1;
+	memcpy(field,text,length);
+	field[length]=0;
+	items=sh_grow_array(*fields,capacity,*count+2,sizeof(*items));
+	if(!items){
+		free(field);
+		return -1;
+	}
+	*fields=items;
+	items[(*count)++]=field;
+	items[*count]=NULL;
+	return 0;
+}
+
+static bool ifs_white(const char*ifs,char c){
+	return strchr(ifs,c)&&(c==' '||c=='\t'||c=='\n');
+}
+
+char**sh_expand_fields(const char*raw,size_t*count){
+	unsigned char*split=NULL;
+	bool quoted=false;
+	char*text=expand_word(raw,&split,&quoted);
+	const char*ifs=" \t\n";
+	char**fields=NULL;
+	size_t capacity=0,length,i=0;
+	variable*entry;
+	*count=0;
+	if(!text)return NULL;
+	if((entry=sh_find_var("IFS")))ifs=entry->value;
+	length=strlen(text);
+	if(!*ifs){
+		if(length||quoted)
+			if(add_field(&fields,count,&capacity,text,length)<0)goto fail;
+		goto done;
+	}
+	if(!length){
+		if(quoted&&add_field(&fields,count,&capacity,"",0)<0)goto fail;
+		goto done;
+	}
+	while(i<length){
+		size_t start,end;
+		while(i<length&&split[i]&&ifs_white(ifs,text[i]))
+			i++;
+		if(i==length)break;
+		start=i;
+		while(i<length&&!(split[i]&&strchr(ifs,text[i])))i++;
+		end=i;
+		while(end>start&&split[end-1]&&ifs_white(ifs,text[end-1]))end--;
+		if(add_field(&fields,count,&capacity,text+start,end-start)<0)
+			goto fail;
+		if(i==length)break;
+		while(i<length&&split[i]&&ifs_white(ifs,text[i]))
+			i++;
+		if(i<length&&split[i]&&strchr(ifs,text[i])){
+			i++;
+			while(i<length&&split[i]&&ifs_white(ifs,text[i]))i++;
+		}
+	}
+	done:
+	free(split);
+	free(text);
+	if(!fields)fields=zalloc(sizeof(*fields));
+	return fields;
+	fail:
+	sh_free_argv(fields);
+	free(split);
+	free(text);
+	return NULL;
 }
