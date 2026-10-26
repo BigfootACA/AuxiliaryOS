@@ -6,6 +6,7 @@ include $(TOPDIR)/libs/stb/Makefile
 include $(TOPDIR)/libs/image/Makefile
 include $(TOPDIR)/libs/uefi-decompress/Makefile
 include $(TOPDIR)/libs/mbedtls/Makefile
+include $(TOPDIR)/libs/monocypher/Makefile
 include $(TOPDIR)/libs/freetype2/Makefile
 include $(TOPDIR)/libs/nanosvg/Makefile
 include $(TOPDIR)/libs/lvgl/Makefile

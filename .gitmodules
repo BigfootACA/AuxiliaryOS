@@ -4,3 +4,6 @@
 [submodule "libs/tinycc/upstream"]
 	path = libs/tinycc/upstream
 	url = https://repo.or.cz/tinycc.git
+[submodule "libs/monocypher/upstream"]
+	path = libs/monocypher/upstream
+	url = https://github.com/LoupVaillant/Monocypher
