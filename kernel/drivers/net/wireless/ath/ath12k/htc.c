@@ -130,18 +130,42 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 	bytes-=trail;
 	if(!bytes)return 0;
 	if(!endpoint)return control(t,payload,bytes);
-	bool service_ready=t->endpoint[endpoint].service==ATH12K_HTC_WMI&&bytes>=4&&
-		(get32(payload)&0xffffff)==1;
-	if(service_ready&&(bytes<8||(get32(payload+4)&0xffff)>bytes-8))return EBADMSG;
+	if(t->endpoint[endpoint].service==ATH12K_HTC_WMI){
+		bool extended=t->wmi.extended,extended2=t->wmi.extended2;
+		if((r=ath12k_wmi_event(&t->wmi,payload,bytes))){
+			dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI event 0x%x (%u bytes): %s; RF %u scan %u MACs %u memory %u",
+				bytes>=4?get32(payload)&0xffffff:0,bytes,strerror(r),t->wmi.service.rf_chains,
+				t->wmi.service.max_scan,t->wmi.service.max_macs,t->wmi.service.mem_requests);
+			if(t->wmi.num_modes<ARRAY_SIZE(t->wmi.modes)){
+				const struct ath12k_wmi_mode*mode=&t->wmi.modes[t->wmi.num_modes];
+				dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI next mode: id %u PHY map 0x%x config 0x%x",
+					mode->id,mode->phys,mode->config);
+			}
+			if(t->wmi.num_mac<ARRAY_SIZE(t->wmi.mac)){
+				const struct ath12k_wmi_mac_phy*mac=&t->wmi.mac[t->wmi.num_mac];
+				dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI caps: %u modes, %u MACs, %u PHYs; next MAC mode %u pdev %u PHY %u bands 0x%x",
+					t->wmi.num_modes,t->wmi.num_mac,t->wmi.num_phys,mac->mode,mac->pdev,mac->phy,mac->bands);
+			}
+			return r;
+		}
+		if(t->wmi.extended&&!extended)
+			dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI extended capabilities: %u modes, %u MAC/PHY records, %u PHYs",
+				t->wmi.num_modes,t->wmi.num_mac,t->wmi.num_phys);
+		if(t->wmi.extended2&&!extended2)
+			dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI extended2 capabilities: regulatory DB 0x%x, flags 0x%x",
+				t->wmi.reg_db,t->wmi.target_flags);
+	}
 	if(t->queued>=32)return ENOSPC;
 	skb=alloc_skb(bytes,0);
 	if(!skb)return ENOMEM;
 	skb_put_data(skb,payload,bytes);
 	ATH12K_TRANSPORT_CB(skb)->service=t->endpoint[endpoint].service;
 	skb_queue_tail(&t->receive,skb),t->queued++;
-	if(service_ready&&!t->service_seen){
+	if(t->wmi.service_seen&&!t->service_seen){
 		t->service_seen=true;
 		dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI service-ready event received (%u bytes)",bytes);
+		dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI firmware 0x%x: %u RF chains, %u MACs, %u scan channels",
+			t->wmi.service.version,t->wmi.service.rf_chains,t->wmi.service.max_macs,t->wmi.service.max_scan);
 	}
 	return 0;
 }

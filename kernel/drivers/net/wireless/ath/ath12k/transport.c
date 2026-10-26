@@ -33,6 +33,10 @@ static int create(struct ath12k_pci*ar){
 	t->endpoint[0]=(struct ath12k_htc_endpoint){.service=ATH12K_HTC_CONTROL,.pipe=pipe,
 		.max_tx=256,.connected=true};
 	if((r=read_msi(t)))return r;
+	if(ar->qmi.target.dev_mem_valid)
+		dev_info(pci_dma_device(ar->pdev),"ath12k firmware CMEM 0x%llx size 0x%llx",
+			(unsigned long long)ar->qmi.target.dev_mem[0].start,
+			(unsigned long long)ar->qmi.target.dev_mem[0].size);
 	return ath12k_ce_alloc(t);
 }
 
@@ -96,7 +100,7 @@ static int step(struct ath12k_transport*t,uint64_t now){
 			break;
 		}
 		case ATH12K_TRANSPORT_SERVICE:
-			if(!t->service_seen)return EAGAIN;
+			if(!ath12k_wmi_capabilities_ready(&t->wmi))return EAGAIN;
 			t->state=ATH12K_TRANSPORT_READY;
 			return 0;
 		case ATH12K_TRANSPORT_READY:return 0;

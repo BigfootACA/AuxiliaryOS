@@ -13,6 +13,7 @@
 #include"pci.h"
 #include"hal-srng.h"
 #include"transport.h"
+#include"wmi.h"
 
 #define ATH12K_CE_MAX 16U
 #define ATH12K_HTC_MAX_EP 32U
@@ -45,6 +46,7 @@ struct ath12k_transport{
 	enum ath12k_transport_state state;
 	struct ath12k_ce_pipe pipes[ATH12K_CE_MAX];
 	struct ath12k_htc_endpoint endpoint[ATH12K_HTC_MAX_EP];
+	struct ath12k_wmi_caps wmi;
 	struct sk_buff_head receive;
 	unsigned queued,credits,credit_size,max_endpoints,waiting;
 	uint64_t msi,deadline;

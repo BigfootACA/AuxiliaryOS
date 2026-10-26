@@ -144,7 +144,7 @@ static size_t add_tlv(uint8_t*p,unsigned type,const void*data,size_t size){
 }
 
 static int peer_reply(struct ath12k_peer*p){
-	uint8_t body[80]={2,4,0,0,0,0,0};
+	uint8_t body[160]={2,4,0,0,0,0,0};
 	size_t size=7,n;
 	const uint8_t*v;
 	unsigned id=p->id;
@@ -154,9 +154,11 @@ static int peer_reply(struct ath12k_peer*p){
 	if(id==0x57){uint8_t phys=1;size+=add_tlv(body+size,0x10,&phys,1);}
 	if(id==0x24){
 		uint32_t chip[]={htole32(1),htole32(1)},board=htole32(2),soc=htole32(3);
+		uint64_t memory[]={htole64(0x1000000),htole64(0x100000),0,0,0,0,0,0};
 		size+=add_tlv(body+size,0x10,chip,8);
 		if(!p->board_missing)size+=add_tlv(body+size,0x11,&board,4);
 		size+=add_tlv(body+size,0x12,&soc,4);
+		size+=add_tlv(body+size,0x1c,memory,sizeof(memory));
 	}
 	if(id==0x25||id==0x44){
 		unsigned data_type=id==0x25?0x13:0x12;
@@ -246,6 +248,8 @@ static int negotiation(unsigned reject,bool timeout,bool cnss,bool board_missing
 	else if(timeout)CHECK(r==ETIMEDOUT&&q->state==ATH12K_QMI_FAILED);
 	else CHECK(!r&&q->state==ATH12K_QMI_FW_READY&&p->bdf_chunks==2&&p->regdb_chunks==1&&p->images==2&&p->traces==1&&p->retries);
 	CHECK(q->target.board==(board_missing?0xffU:2U));
+	CHECK(q->target.dev_mem_valid&&q->target.dev_mem[0].start==0x1000000&&
+		q->target.dev_mem[0].size==0x100000&&!q->target.dev_mem[3].size);
 	CHECK(q->mem[0].vaddr&&ath12k_qmi_deinit(q,false)==EBUSY&&q->handle);
 	CHECK(!ath12k_qmi_deinit(q,true)&&!q->mem[0].vaddr&&!q->m3.vaddr&&!q->aux.vaddr);
 	r=0;
