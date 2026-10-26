@@ -11,6 +11,7 @@
 #include<sys/stat.h>
 #include"nanosvg.h"
 #include"nanosvgrast.h"
+#include"image-raster.h"
 
 #define GUI_IMAGE_CACHE_ENTRIES 48U
 #define GUI_IMAGE_CACHE_IDLE_MS 5000U
@@ -32,6 +33,30 @@ void gui_image_destroy(gui_image*image){
 	image->size=0;
 	image->width=image->height=0;
 	image->stride=0;
+}
+
+void gui_image_animation_destroy(gui_image_animation*image){
+	if(!image)return;
+	free(image->frames);
+	free(image->pixels);
+	memset(image,0,sizeof(*image));
+}
+
+static int gui_image_animation_static(gui_image*decoded,gui_image_animation*image){
+	image_frame*frames=calloc(1,sizeof(*frames));
+	if(!frames)return -1;
+	*image=(gui_image_animation){
+		.width=decoded->width,
+		.height=decoded->height,
+		.stride=decoded->stride,
+		.pixels=decoded->pixels,
+		.size=decoded->size,
+		.frame_count=1,
+		.frames=frames,
+	};
+	decoded->pixels=NULL;
+	decoded->size=0;
+	return 0;
 }
 
 /*
@@ -100,6 +125,26 @@ int gui_image_decode(
 	return gui_image_decode_raster(data,length,size,image);
 }
 
+int gui_image_animation_decode(
+	const void*data,size_t length,const char*type,uint32_t size,bool animate,
+	gui_image_animation*image
+){
+	gui_image decoded={0};
+	if(!data||!length||!image){errno=EINVAL;return -1;}
+	memset(image,0,sizeof(*image));
+	if(type&&!strcasecmp(type,"svg")){
+		if(gui_image_decode_svg(data,length,size,&decoded)<0)return -1;
+		if(gui_image_animation_static(&decoded,image)<0){
+			gui_image_destroy(&decoded);
+			errno=ENOMEM;
+			return -1;
+		}
+		gui_image_destroy(&decoded);
+		return 0;
+	}
+	return gui_image_decode_raster_animation(data,length,size,animate,image);
+}
+
 static int gui_image_read_file(const char*path,void**data,size_t*length){
 	struct stat info;
 	uint8_t*buffer;
@@ -145,6 +190,22 @@ int gui_image_load(const char*path,uint32_t size,gui_image*image){
 	else type=NULL;
 	if(gui_image_read_file(path,&data,&length)<0)return -1;
 	result=gui_image_decode(data,length,type,size,image);
+	free(data);
+	return result;
+}
+
+int gui_image_animation_load(
+	const char*path,uint32_t size,bool animate,gui_image_animation*image
+){
+	const char*type;
+	void*data=NULL;
+	size_t length=0;
+	int result;
+	if(!path||!image){errno=EINVAL;return -1;}
+	if((type=strrchr(path,'.'))&&!strchr(type,'/'))type++;
+	else type=NULL;
+	if(gui_image_read_file(path,&data,&length)<0)return -1;
+	result=gui_image_animation_decode(data,length,type,size,animate,image);
 	free(data);
 	return result;
 }

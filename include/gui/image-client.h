@@ -9,6 +9,7 @@
 #define AUXILIARYOS_GUI_IMAGE_CLIENT_H
 
 #include<gui/image-protocol.h>
+#include<image-decode.h>
 #include<stddef.h>
 #include<stdint.h>
 
@@ -17,6 +18,7 @@ extern "C"{
 #endif
 
 typedef struct gui_image_view gui_image_view;
+typedef struct gui_image_animation_view gui_image_animation_view;
 
 struct gui_image_view{
 	uint32_t width;
@@ -29,6 +31,14 @@ struct gui_image_view{
 	size_t map_size;
 };
 
+struct gui_image_animation_view{
+	gui_image_view image;   /* pixels maps every frame, frame_count of them */
+	uint32_t frame_count;
+	uint32_t loop_count;    /* 0 repeats forever */
+	uint64_t duration_ms;
+	image_frame*frames;     /* owned metadata, offsets relative to image.pixels */
+};
+
 /*
  * Map an icon (IMAGED_REQUEST_ICON) or an absolute file path
  * (IMAGED_REQUEST_FILE) fitted inside size x size; 0 keeps the natural size.
@@ -37,7 +47,13 @@ struct gui_image_view{
 extern int gui_image_client_attach(
 	const char*path,uint32_t type,const char*name,uint32_t size,gui_image_view*view
 );
+/* Attach every frame. The view owns frames and the mapping until detached. */
+extern int gui_image_client_attach_animation(
+	const char*path,uint32_t type,const char*name,uint32_t size,
+	gui_image_animation_view*view
+);
 extern void gui_image_client_detach(gui_image_view*view);
+extern void gui_image_client_detach_animation(gui_image_animation_view*view);
 extern int gui_image_client_stats(const char*path,struct imaged_stats*stats);
 
 #ifdef __cplusplus

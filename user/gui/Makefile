@@ -11,6 +11,7 @@ target-user-gui-lvgl += $(O)/user/gui/image-pixels.c.o
 target-user-gui-lvgl += $(target-libs-nanosvg)
 target-user-gui-lvgl += $(O)/user/gui/wm-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/image-client.c.o
+target-user-gui-lvgl += $(O)/user/gui/image-animation.c.o
 target-user-gui-lvgl += $(O)/user/gui/gfx2d-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-app-host.c.o
 target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o
@@ -25,6 +26,9 @@ target-user-gui-lvgl += $(O)/user/gui/bus.c.o
 target-user-gui-lvgl += $(O)/user/gui/session.c.o
 target-user-gui-lvgl += $(O)/user/gui/geometry.c.o
 target-user-gui-lvgl += $(O)/user/gui/scroll-input.c.o
+target-user-gui-lvgl += $(O)/libs/image/builtin.a
+target-user-gui-lvgl += $(O)/libs/image/webp.c.o
+target-user-gui-lvgl += $(O)/libs/webp/builtin.a
 # The model of an edited line, for front ends that keep their state in it.
 target-user-gui-lvgl += $(O)/user/gui/text-edit.c.o
 target-user-gui-lvgl += $(O)/user/gui/fonts/liberation_mono_lat_ttf.c.o
@@ -32,6 +36,11 @@ target-user-gui-lvgl += $(O)/user/gui/fonts/liberation_mono_lat_ttf.c.o
 target-user-gui-lvgl += $(O)/user/gui/terminal.c.o
 target-user-gui-lvgl += $(O)/user/gui/terminal-parser.c.o
 target-flags-user-gui-image.c.o += -I$(TOPDIR)/libs/nanosvg/src
+target-flags-user-gui-image-animation.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
 # stb_image is third-party code; its own style is not held to the project's warnings.
 # The GIF loader keeps its 32 KiB LZW table on the stack (thread default 256 KiB),
 # so like FreeType's smooth.c it is built outside LTO with a matching stack bound.

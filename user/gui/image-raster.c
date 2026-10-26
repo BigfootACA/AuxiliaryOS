@@ -1,18 +1,20 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * Raster image formats through stb_image v2.30 (MIT or public domain,
- * vendored as libs/stb/stb_image.h at nothings/stb 013ac3be): PNG, JPEG
- * including progressive, BMP, GIF (first frame), TGA, PSD (composite) and
- * PNM. The decoded bitmap is fitted to the requested size.
+ * Raster formats claimed by libs/image use its bounded decoders. stb_image
+ * v2.30 (MIT or public domain, vendored as libs/stb/stb_image.h at
+ * nothings/stb 013ac3be) remains the fallback for BMP, GIF, TGA, PSD and PNM.
+ * The decoded bitmap is fitted to the requested size.
  */
 
 #include<gui/image.h>
+#include<image-decode.h>
 #include<errno.h>
 #include<limits.h>
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
 #include"image-pixels.h"
+#include"image-raster.h"
 
 #define STBI_NO_STDIO
 #define STBI_NO_HDR
@@ -97,16 +99,158 @@ static void gui_raster_grow(
 
 bool gui_image_raster_supported(const void*data,size_t length){
 	int width,height,channels;
-	if(!data||!length||length>INT_MAX)return false;
+	if(!data||!length||length>IMAGE_INPUT_LIMIT||length>INT_MAX)return false;
 	return stbi_info_from_memory(data,(int)length,&width,&height,&channels)!=0;
 }
 
-int gui_image_decode_raster(const void*data,size_t length,uint32_t size,gui_image*image){
-	int source_width,source_height,channels;
+static void gui_raster_dimensions(
+	uint32_t source_width,uint32_t source_height,uint32_t size,
+	uint32_t*width,uint32_t*height
+){
+	uint32_t fit_width,fit_height;
+	/* A requested size bounds the longer side; 0 keeps the native size. */
+	fit_width=source_width,fit_height=source_height;
+	if(size){
+		if(size>GUI_IMAGE_MAX_SIZE)size=GUI_IMAGE_MAX_SIZE;
+		if(fit_width>=fit_height){
+			fit_height=(uint32_t)(((uint64_t)fit_height*size+fit_width/2U)/fit_width);
+			fit_width=size;
+		}else{
+			fit_width=(uint32_t)(((uint64_t)fit_width*size+fit_height/2U)/fit_height);
+			fit_height=size;
+		}
+		if(!fit_width)fit_width=1;
+		if(!fit_height)fit_height=1;
+	}
+	*width=fit_width;
+	*height=fit_height;
+}
+
+static void gui_raster_convert(
+	const uint8_t*rgba,uint32_t source_width,uint32_t source_height,
+	uint32_t*target,uint32_t width,uint32_t height
+){
+	if(width==source_width&&height==source_height)
+		gui_image_rgba_to_bgra(target,rgba,(size_t)width*height);
+	else if(width<=source_width&&height<=source_height)
+		gui_raster_shrink(rgba,source_width,source_height,target,width,height);
+	else gui_raster_grow(rgba,source_width,source_height,target,width,height);
+}
+
+static int gui_raster_image(
+	const uint8_t*rgba,uint32_t source_width,uint32_t source_height,
+	uint32_t size,gui_image*image
+){
 	uint32_t width,height;
+	gui_raster_dimensions(source_width,source_height,size,&width,&height);
+	memset(image,0,sizeof(*image));
+	image->width=width;
+	image->height=height;
+	image->stride=(size_t)width*4U;
+	image->size=image->stride*height;
+	if(!(image->pixels=malloc(image->size))){
+		memset(image,0,sizeof(*image));
+		return -ENOMEM;
+	}
+	gui_raster_convert(rgba,source_width,source_height,image->pixels,width,height);
+	return 0;
+}
+
+static int gui_raster_animation(
+	const decoded_animation*decoded,uint32_t size,gui_image_animation*image
+){
+	uint32_t width,height;
+	size_t source_frame;
+	if(!decoded->width||!decoded->height||!decoded->stride||!decoded->frame_count||
+		!decoded->frames||!decoded->pixels||decoded->frame_count>IMAGE_FRAME_LIMIT)return -EPROTO;
+	if((uint64_t)decoded->stride*decoded->height>SIZE_MAX)return -EFBIG;
+	source_frame=(size_t)decoded->stride*decoded->height;
+	if((uint64_t)source_frame*decoded->frame_count!=decoded->bytes)return -EPROTO;
+	gui_raster_dimensions(decoded->width,decoded->height,size,&width,&height);
+	size_t frame=(size_t)width*4U*height,total;
+	if(!frame||(uint64_t)frame*decoded->frame_count>IMAGE_OUTPUT_LIMIT||
+		(uint64_t)frame*decoded->frame_count>SIZE_MAX)return -EFBIG;
+	total=frame*decoded->frame_count;
+	uint8_t*pixels=malloc(total);
+	image_frame*frames=calloc(decoded->frame_count,sizeof(*frames));
+	if(!pixels||!frames){
+		free(pixels);
+		free(frames);
+		return -ENOMEM;
+	}
+	for(uint32_t index=0;index<decoded->frame_count;index++){
+		if(decoded->frames[index].offset!=(uint64_t)source_frame*index){
+			free(frames);
+			free(pixels);
+			return -EPROTO;
+		}
+		gui_raster_convert(
+			decoded->pixels+decoded->frames[index].offset,
+			decoded->width,decoded->height,(uint32_t*)(pixels+frame*index),width,height
+		);
+		frames[index]=(image_frame){(uint32_t)(frame*index),decoded->frames[index].delay_ms};
+	}
+	*image=(gui_image_animation){
+		.width=width,
+		.height=height,
+		.stride=(size_t)width*4U,
+		.pixels=(uint32_t*)pixels,
+		.size=total,
+		.frame_count=decoded->frame_count,
+		.loop_count=decoded->loop_count,
+		.duration_ms=decoded->duration_ms,
+		.frames=frames,
+	};
+	return 0;
+}
+
+static int gui_raster_static_animation(gui_image*decoded,gui_image_animation*image){
+	image_frame*frames=calloc(1,sizeof(*frames));
+	if(!frames)return -ENOMEM;
+	*image=(gui_image_animation){
+		.width=decoded->width,
+		.height=decoded->height,
+		.stride=decoded->stride,
+		.pixels=decoded->pixels,
+		.size=decoded->size,
+		.frame_count=1,
+		.frames=frames,
+	};
+	decoded->pixels=NULL;
+	decoded->size=0;
+	return 0;
+}
+
+int gui_image_decode_raster(const void*data,size_t length,uint32_t size,gui_image*image){
+	image_probe_result probe;
+	image_limits limits=image_limits_default();
+	decoded_animation animation={0};
+	int source_width,source_height,channels;
 	stbi_uc*rgba;
 	if(!data||!length||!image){errno=EINVAL;return -1;}
-	if(length>INT_MAX){errno=EFBIG;return -1;}
+	if(length>IMAGE_INPUT_LIMIT||length>INT_MAX){errno=EFBIG;return -1;}
+	if(image_probe(data,length,NULL,NULL,&probe)==0){
+		int error=image_decode_auto(data,length,NULL,NULL,false,&limits,&animation);
+		if(!error){
+			if(!animation.frame_count||!animation.frames){
+				image_decode_animation_release(&animation);
+				errno=EPROTO;
+				return -1;
+			}
+			error=gui_raster_image(
+				animation.pixels+animation.frames[0].offset,
+				animation.width,animation.height,size,image
+			);
+			image_decode_animation_release(&animation);
+			if(error<0){errno=-error;return -1;}
+			return 0;
+		}
+		/* Keep the old fallback for progressive JPEG until its new decoder lands. */
+		if(error!=ENOTSUP){
+			errno=error;
+			return -1;
+		}
+	}
 	if(!stbi_info_from_memory(data,(int)length,&source_width,&source_height,&channels)){
 		errno=ENOTSUP;
 		return -1;
@@ -120,36 +264,55 @@ int gui_image_decode_raster(const void*data,size_t length,uint32_t size,gui_imag
 		errno=EINVAL;
 		return -1;
 	}
-	/* A requested size bounds the longer side; 0 keeps the native size. */
-	width=(uint32_t)source_width,height=(uint32_t)source_height;
-	if(size){
-		if(size>GUI_IMAGE_MAX_SIZE)size=GUI_IMAGE_MAX_SIZE;
-		if(width>=height){
-			height=(uint32_t)(((uint64_t)height*size+width/2U)/width);
-			width=size;
-		}else{
-			width=(uint32_t)(((uint64_t)width*size+height/2U)/height);
-			height=size;
-		}
-		if(!width)width=1;
-		if(!height)height=1;
-	}
+	int error=gui_raster_image(
+		rgba,(uint32_t)source_width,(uint32_t)source_height,size,image
+	);
+	stbi_image_free(rgba);
+	if(error<0){errno=-error;return -1;}
+	return 0;
+}
+
+int gui_image_decode_raster_animation(
+	const void*data,size_t length,uint32_t size,bool animate,gui_image_animation*image
+){
+	image_probe_result probe;
+	image_limits limits=image_limits_default();
+	decoded_animation animation={0};
+	gui_image decoded={0};
+	int source_width,source_height,channels,error;
+	stbi_uc*rgba;
+	if(!data||!length||!image){errno=EINVAL;return -1;}
+	if(length>IMAGE_INPUT_LIMIT||length>INT_MAX){errno=EFBIG;return -1;}
 	memset(image,0,sizeof(*image));
-	image->width=width;
-	image->height=height;
-	image->stride=(size_t)width*4U;
-	image->size=image->stride*height;
-	if(!(image->pixels=malloc(image->size))){
-		stbi_image_free(rgba);
-		memset(image,0,sizeof(*image));
-		errno=ENOMEM;
+	if(image_probe(data,length,NULL,NULL,&probe)==0){
+		error=image_decode_auto(data,length,NULL,NULL,animate,&limits,&animation);
+		if(!error){
+			error=gui_raster_animation(&animation,size,image);
+			image_decode_animation_release(&animation);
+			if(!error)return 0;
+			errno=-error;
+			return -1;
+		}
+		if(error!=ENOTSUP){errno=error;return -1;}
+	}
+	if(!stbi_info_from_memory(data,(int)length,&source_width,&source_height,&channels)){
+		errno=ENOTSUP;
 		return -1;
 	}
-	if(width==(uint32_t)source_width&&height==(uint32_t)source_height)
-		gui_image_rgba_to_bgra(image->pixels,rgba,(size_t)width*height);
-	else if(width<=(uint32_t)source_width&&height<=(uint32_t)source_height)
-		gui_raster_shrink(rgba,(uint32_t)source_width,(uint32_t)source_height,image->pixels,width,height);
-	else gui_raster_grow(rgba,(uint32_t)source_width,(uint32_t)source_height,image->pixels,width,height);
+	if(source_width<=0||source_height<=0||
+		(uint64_t)source_width*(uint64_t)source_height>GUI_IMAGE_RASTER_PIXEL_LIMIT){
+		errno=EFBIG;
+		return -1;
+	}
+	if(!(rgba=stbi_load_from_memory(data,(int)length,&source_width,&source_height,&channels,4))){
+		errno=EINVAL;
+		return -1;
+	}
+	error=gui_raster_image(rgba,(uint32_t)source_width,(uint32_t)source_height,size,&decoded);
 	stbi_image_free(rgba);
+	if(error<0){errno=-error;return -1;}
+	error=gui_raster_static_animation(&decoded,image);
+	gui_image_destroy(&decoded);
+	if(error){free(image->frames);free(image->pixels);memset(image,0,sizeof(*image));errno=-error;return -1;}
 	return 0;
 }
