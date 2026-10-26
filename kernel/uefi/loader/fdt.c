@@ -162,6 +162,10 @@ bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map){
 	uint32_t checksum=crc32(map->map,map->map_size);
 	if(unlikely((r=fdt_setprop_u32(fdt,chosen,"auxiliaryos,uefi-mmap-crc32",checksum))))
 		EDONE(log_warn("cannot record memory map integrity: %s",fdt_strerror(r)));
+	blk_boot_partition boot;
+	if(uefi_loader_boot_partition(&boot)&&
+		(r=fdt_setprop(fdt,chosen,BLK_BOOT_PARTITION_PROP,&boot,sizeof(boot))))
+		log_warn("cannot record boot partition: %s",fdt_strerror(r));
 	fdt_pack(fdt);
 	return true;
 	done:

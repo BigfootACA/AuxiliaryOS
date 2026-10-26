@@ -6,13 +6,72 @@
 #include"uefi_loader.h"
 #include<path.h>
 #include<efi/protocols/loaded_image.h>
+#include<efi/protocols/device_path.h>
 #include<efi/guids/file_info.h>
 #include<kernel/core/cmdline.h>
 
 static efi_simple_file_system_protocol*fs=NULL;
+static blk_boot_partition boot_partition;
+static bool boot_partition_valid;
 
 // where a command line is looked for when the firmware supplied none
 #define CMDLINE_DEFAULT_PATH "\\cmdline.txt"
+
+bool uefi_loader_boot_partition(blk_boot_partition*out){
+	if(unlikely(!out||!boot_partition_valid))return false;
+	*out=boot_partition;
+	return true;
+}
+
+bool uefi_loader_parse_boot_path(const efi_device_path_protocol*path,blk_boot_partition*out){
+	const efi_device_path_protocol*node=path;
+	blk_boot_partition found={0};
+	if(!path||!out)return false;
+	for(size_t used=0;used+sizeof(*node)<=4096U;){
+		if(node->length<sizeof(*node)||node->length>4096U-used)return false;
+		if(node->type==DEVICE_PATH_TYPE_END){
+			if(!found.scheme)return false;
+			*out=found;
+			return true;
+		}
+		if(node->type==MEDIA_DEVICE_PATH&&node->sub_type==MEDIA_HARDDRIVE_DP&&
+			node->length>=sizeof(harddrive_device_path)){
+			const harddrive_device_path*hd=(const void*)node;
+			memzero(&found,sizeof(found));
+			found.start_lba=hd->part_start;
+			found.size_lba=hd->part_size;
+			switch(hd->signature_type){
+				case SIGNATURE_TYPE_GUID:
+					found.signature_type=BLK_BOOT_SIGNATURE_GUID;
+					memcpy(found.signature,hd->signature,
+						sizeof(found.signature));
+					break;
+				case SIGNATURE_TYPE_MBR:
+					found.signature_type=BLK_BOOT_SIGNATURE_MBR;
+					memcpy(found.signature,hd->signature,4);
+					break;
+				case NO_DISK_SIGNATURE:break;
+				default:return false;
+			}
+			if(hd->mbr_type==MBR_TYPE_EFI_PARTITION_TABLE_HEADER)
+				found.scheme=BLK_PARTITION_GPT;
+			else if(hd->mbr_type==MBR_TYPE_PCAT)
+				found.scheme=BLK_PARTITION_MBR;
+			else return false;
+		}else if(node->type==MEDIA_DEVICE_PATH&&node->sub_type==MEDIA_CDROM_DP&&
+			node->length>=sizeof(cdrom_device_path)){
+			const cdrom_device_path*cd=(const void*)node;
+			memzero(&found,sizeof(found));
+			found.start_lba=cd->part_start;
+			found.size_lba=cd->part_size;
+			found.boot_entry=cd->boot_entry;
+			found.scheme=BLK_PARTITION_ELTORITO;
+		}
+		used+=node->length;
+		node=(const void*)((const uint8_t*)node+node->length);
+	}
+	return false;
+}
 
 bool uefi_loader_parse_image(
 	efi_handle hand,
@@ -36,6 +95,11 @@ bool uefi_loader_parse_image(
 	size_t kl=(uintn_t)&kernel_end-(uintn_t)&kernel_start;
 	if(unlikely(li->image_size<kl))
 		EDONE(log_warn("image size mismatch"));
+	efi_device_path_protocol*path=NULL;
+	boot_partition_valid=false;
+	if(li->device_handle&&!efi_error(bs->handle_proto(li->device_handle,
+		&gEfiDevicePathProtocolGuid,(void**)&path)))
+		boot_partition_valid=uefi_loader_parse_boot_path(path,&boot_partition);
 	if(
 		li->load_options&&li->load_options_size>0&&
 		likely((ret=ustr2astrna(li->load_options,li->load_options_size)))

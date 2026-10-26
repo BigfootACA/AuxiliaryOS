@@ -26,8 +26,10 @@
 #include<kernel/mm/page.h>
 #include<efi/efi_spec.h>
 #include<efi/protocols/simple_filesystem.h>
+#include<efi/protocols/device_path.h>
 #include<efi/efi_string.h>
 #include<kernel/firmware/efi-rt.h>
+#include<kernel/storage/block-partition.h>
 extern bool uefi_loader_proc_fdt(efi_system_table*st);
 extern bool uefi_loader_find_efifb(efi_system_table*st);
 extern void uefi_loader_draw_logo(efi_system_table*st);
@@ -52,5 +54,7 @@ extern efi_status uefi_loader_open_file(efi_system_table *st, char16 *path,
 extern bool uefi_loader_load_initrd(efi_system_table*st,fdt fdt);
 extern void efi_jump_kernel(void);
 extern bool uefi_loader_parse_image(efi_handle hand,efi_system_table*st);
+extern bool uefi_loader_boot_partition(blk_boot_partition*out);
+extern bool uefi_loader_parse_boot_path(const efi_device_path_protocol*path,blk_boot_partition*out);
 extern int uefi_loader_output_register(efi_simple_text_output_protocol*out,const char*name,log_level level);
 #endif
