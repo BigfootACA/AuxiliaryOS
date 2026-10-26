@@ -19,6 +19,8 @@
 #include<linux/if_packet.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/ethernet.h>
+#include<kernel/crypt/hwrng.h>
+#include<kernel/time/timer.h>
 
 bool ethernet_address_broadcast(const uint8_t address[6]){
 	static const uint8_t broadcast[ETH_ALEN]={
@@ -31,6 +33,17 @@ bool ethernet_address_valid(const uint8_t address[6]){
 	static const uint8_t zero[ETH_ALEN]={0};
 	if(!address||!memcmp(address,zero,sizeof(zero)))return false;
 	return !(address[0]&1)&&!ethernet_address_broadcast(address);
+}
+
+void ethernet_random_address(uint8_t address[6]){
+	static unsigned sequence;
+	if(hwrng_read_random(address,ETH_ALEN,true)){
+		uint64_t value=(timer_read_tick()+
+			__atomic_add_fetch(&sequence,1,__ATOMIC_RELAXED)*0x9e3779b97f4a7c15ULL)*
+			0xbf58476d1ce4e5b9ULL;
+		memcpy(address,&value,ETH_ALEN);
+	}
+	address[0]=(uint8_t)((address[0]&0xfe)|0x02);
 }
 
 typedef struct ethernet_vlan_header{

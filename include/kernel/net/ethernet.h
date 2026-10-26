@@ -21,6 +21,7 @@ typedef struct ethernet_header{
 
 extern bool ethernet_address_valid(const uint8_t address[6]);
 extern bool ethernet_address_broadcast(const uint8_t address[6]);
+extern void ethernet_random_address(uint8_t address[6]);
 extern int ethernet_xmit(
 	struct net_device*dev,const uint8_t destination[6],uint16_t protocol,
 	const void*payload,size_t length

@@ -58,14 +58,7 @@ static made*links;
 static size_t nlinks;
 
 void link_random_address(uint8_t address[ETH_ALEN]){
-	static uint64_t mix=0x9e3779b97f4a7c15ULL;
-	if(hwrng_read_random(address,ETH_ALEN,true)){
-		// no generator yet: the clock, stirred, is unlikely to give two the same
-		uint64_t v=(mix+=timer_read_tick())*0xbf58476d1ce4e5b9ULL;
-		memcpy(address,&v,ETH_ALEN);
-	}
-	// one host's own, not a group's
-	address[0]=(uint8_t)((address[0]&0xfe)|0x02);
+	ethernet_random_address(address);
 }
 
 bool link_nest_enter(void){
