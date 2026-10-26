@@ -48,6 +48,7 @@ static int imaged_request_read(
 	size_t length;
 	int64_t size=0;
 	ipcbus_view field;
+	bool animate=false;
 	memset(request,0,sizeof(*request));
 	request->type=type;
 	name=ipcbus_view_string(ipcbus_view_get(value,key),&length);
@@ -57,6 +58,23 @@ static int imaged_request_read(
 	if(field.at&&(!ipcbus_view_int(field,&size)||size<0)){errno=EINVAL;return -1;}
 	if(size>IMAGED_MAX_SIZE){errno=E2BIG;return -1;}
 	request->size=(uint32_t)size;
+	field=ipcbus_view_get(value,"animate");
+	if(field.at&&!ipcbus_view_bool(field,&animate)){errno=EINVAL;return -1;}
+	request->animate=animate;
+	return 0;
+}
+
+static int imaged_image_check(const imaged_image*image,int animate){
+	uint64_t frame;
+	if(!image->width||!image->height||!image->stride||!image->frame_count||
+		image->frame_count>IMAGED_MAX_FRAMES||!image->frames)return EPROTO;
+	if(!animate&&image->frame_count!=1)return EPROTO;
+	if(imaged_layout_check(
+		image->width,image->height,image->stride,image->frame_count,
+		image->bytes,&frame
+	))return EPROTO;
+	for(uint32_t index=0;index<image->frame_count;index++)
+		if(image->frames[index].offset!=frame*index)return EPROTO;
 	return 0;
 }
 
@@ -69,11 +87,28 @@ static int32_t imaged_answer(ipcbus_call*call,const ipcbus_message*message,image
 		return imaged_reply_error(call,errno);
 	}
 	if(imaged_cache_lookup(cache,&request,&image)<0)return imaged_reply_error(call,errno);
+	if(imaged_image_check(&image,request.animate)<0)return imaged_reply_error(call,EPROTO);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	imaged_write_int(&writer,"width",image.width);
 	imaged_write_int(&writer,"height",image.height);
 	imaged_write_int(&writer,"stride",image.stride);
+	imaged_write_int(&writer,"bytes",image.bytes);
+	if(request.animate){
+		imaged_write_int(&writer,"frame_count",image.frame_count);
+		imaged_write_int(&writer,"loop_count",image.loop_count);
+		imaged_write_int(&writer,"duration_ms",image.duration_ms);
+		ipcbus_write_key(&writer,"frame_offsets");
+		ipcbus_write_array_begin(&writer);
+		for(uint32_t index=0;index<image.frame_count;index++)
+			ipcbus_write_int(&writer,image.frames[index].offset);
+		ipcbus_write_array_end(&writer);
+		ipcbus_write_key(&writer,"frame_delays_ms");
+		ipcbus_write_array_begin(&writer);
+		for(uint32_t index=0;index<image.frame_count;index++)
+			ipcbus_write_int(&writer,image.frames[index].delay_ms);
+		ipcbus_write_array_end(&writer);
+	}
 	ipcbus_write_key(&writer,"pixels");
 	ipcbus_write_shm(&writer,image.fd,0,image.bytes,false);
 	ipcbus_write_map_end(&writer);

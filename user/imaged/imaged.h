@@ -26,22 +26,27 @@ typedef struct imaged_stamp{
  */
 typedef struct imaged_source{
 	int(*stamp)(void*opaque,const struct imaged_request*request,imaged_stamp*stamp);
-	int(*decode)(void*opaque,const struct imaged_request*request,gui_image*image);
+	int(*decode)(void*opaque,const struct imaged_request*request,gui_image_animation*image);
 	void*opaque;
 }imaged_source;
 
-/* Decoded pixels, published: a sealed memfd of bytes, ARGB8888 rows of stride bytes. */
+/* Published pixels: one sealed memfd of all frames, ARGB8888 rows of stride bytes. */
 typedef struct imaged_image{
 	int fd;
 	uint32_t width;
 	uint32_t height;
 	uint32_t stride;
 	uint64_t bytes;
+	uint32_t frame_count;
+	uint32_t loop_count;
+	uint64_t duration_ms;
+	image_frame*frames;
 }imaged_image;
 
 typedef struct imaged_entry{
 	uint32_t type;
 	uint32_t size;
+	bool animate;
 	char name[IMAGED_NAME_MAX];
 	imaged_stamp stamp;
 	imaged_image image;
@@ -73,7 +78,7 @@ extern int imaged_cache_lookup(imaged_cache*cache,const struct imaged_request*re
 extern void imaged_cache_stats(const imaged_cache*cache,struct imaged_stats*stats);
 
 /* Copy decoded pixels into a new sealed memfd, or close one. */
-extern int imaged_publish(const gui_image*image,imaged_image*published);
+extern int imaged_publish(const gui_image_animation*image,imaged_image*published);
 extern void imaged_withdraw(imaged_image*image);
 
 /* The methods at path on bus, answered from cache: 0, or -1 and errno, EEXIST for a path served already. */
