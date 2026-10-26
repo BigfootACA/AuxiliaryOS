@@ -93,6 +93,9 @@ void lv_obj_remove_style(lv_obj_t * obj, const lv_style_t * style, lv_style_sele
  */
 void lv_obj_remove_style_all(lv_obj_t * obj);
 
+/* Number of normal, local and transition styles attached to an object. */
+uint32_t lv_obj_get_style_count(const lv_obj_t * obj);
+
 /**
  * Notify all object if a style is modified
  * @param style     pointer to a style. Only the objects with this style will be notified

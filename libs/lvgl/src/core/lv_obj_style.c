@@ -258,6 +258,11 @@ void lv_obj_remove_style_all(lv_obj_t * obj)
     lv_obj_remove_style(obj, NULL, LV_PART_ANY | LV_STATE_ANY);
 }
 
+uint32_t lv_obj_get_style_count(const lv_obj_t * obj)
+{
+    return obj ? obj->style_cnt : 0;
+}
+
 void lv_obj_report_style_change(lv_style_t * style)
 {
     if(!style_refr) return;
