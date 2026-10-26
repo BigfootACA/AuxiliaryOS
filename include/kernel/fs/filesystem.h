@@ -202,6 +202,8 @@ struct fs_driver{
 	bool no_shared_write_mmap;
 	/* Identify media without acquiring a filesystem claim or writing it. */
 	int(*fs_probe)(void*source,bool*match);
+	/* Mount an anonymous URL source; the driver owns fs->source. */
+	int(*fs_url_mount)(filesystem*fs,file*root,const char*description,size_t length);
 	/* Read stable volume metadata without mounting or modifying the media. */
 	int(*fs_probe_metadata)(void*source,fs_volume_metadata*metadata);
 	/*
@@ -449,8 +451,9 @@ extern char*file_append_path(file*file,char*out,size_t len);
 /*
  * kernel/fs/core/open.c: resolve path relative to parent (or to the root
  * when parent is NULL or path is absolute) and return a new handle.
- * Filesystem URLs use driver://[block:kernel:name]/path or
- * driver://[block:partlabel:label]/path and never enter the mount table.
+ * Filesystem URLs use driver://[source]/path and never enter the mount table.
+ * A source is a block selector, a path, or another URL; nested brackets pair,
+ * and %5B, %5D and %25 stand for literal brackets and percent signs.
  * "." and ".." are handled by the core, ".." at the root stays at the root.
  */
 extern int file_open(file*parent,file**out,const char*name,file_flag flag);
