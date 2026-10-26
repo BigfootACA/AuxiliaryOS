@@ -77,6 +77,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hcd-phy-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-ice-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qpnp-pdphy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm-smmu-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tbu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-crypto-selftest.c.o

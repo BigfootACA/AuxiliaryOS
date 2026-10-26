@@ -201,3 +201,29 @@ uint64_t iommu_iova_to_phys_device(device*consumer,uint64_t iova){
 	iommu_attachment_snapshot_put(attachments,count);
 	return phys;
 }
+
+int iommu_device_context_bank(device*consumer,unsigned*bank){
+	iommu_attachment**attachments;
+	size_t count=0;
+	int error;
+	if(!consumer||!bank)return EINVAL;
+	if((error=iommu_attachment_snapshot_get(consumer,&attachments,&count))!=0)return error;
+	if(count!=1U)error=count?ENOTSUP:ENODEV;
+	else if(!attachments[0]->provider->ops->context_bank)error=ENOTSUP;
+	else error=attachments[0]->provider->ops->context_bank(attachments[0]->domain,bank);
+	iommu_attachment_snapshot_put(attachments,count);
+	return error;
+}
+
+int iommu_report_faults(device*consumer){
+	iommu_attachment**attachments;
+	size_t count=0;
+	int error;
+	if(!consumer)return EINVAL;
+	if((error=iommu_attachment_snapshot_get(consumer,&attachments,&count))!=0)return error;
+	if(count!=1U)error=count?ENOTSUP:ENODEV;
+	else if(!attachments[0]->provider->ops->report_faults)error=ENOTSUP;
+	else error=attachments[0]->provider->ops->report_faults(attachments[0]->domain);
+	iommu_attachment_snapshot_put(attachments,count);
+	return error;
+}

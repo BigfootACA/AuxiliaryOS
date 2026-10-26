@@ -42,7 +42,7 @@ static int arm_smmu_pgtable_selftest(void)
 	const uint64_t xn = BIT(53) | BIT(54);
 	arm_lpae_pgtable table;
 	device dev = { 0 };
-	uint64_t rw_pte, ro_pte;
+	uint64_t rw_pte, ro_pte, exec_pte, io_pte;
 	int r;
 
 	for (unsigned int width = 0; width < ARRAY_SIZE(widths); width++) {
@@ -55,10 +55,22 @@ static int arm_smmu_pgtable_selftest(void)
 		r=arm_lpae_map(&table,iova+page_size,ro_phys,page_size,IOMMU_READ|IOMMU_NOEXEC);
 		if (r)
 			goto destroy;
+		r=arm_lpae_map(&table,iova+2*page_size,rw_phys,page_size,IOMMU_READ|IOMMU_WRITE|IOMMU_PRIV);
+		if (r)
+			goto destroy;
+		r=arm_lpae_map(&table,iova+3*page_size,ro_phys,page_size,IOMMU_READ|IOMMU_WRITE|IOMMU_MMIO);
+		if (r)
+			goto destroy;
 		r = arm_smmu_test_leaf(&table, iova, &rw_pte);
 		if (r)
 			goto destroy;
 		r = arm_smmu_test_leaf(&table, iova + page_size, &ro_pte);
+		if (r)
+			goto destroy;
+		r = arm_smmu_test_leaf(&table, iova + 2 * page_size, &exec_pte);
+		if (r)
+			goto destroy;
+		r = arm_smmu_test_leaf(&table, iova + 3 * page_size, &io_pte);
 		if (r)
 			goto destroy;
 		if(
@@ -70,8 +82,19 @@ static int arm_smmu_pgtable_selftest(void)
 			arm_smmu_test_access(ro_pte,true,true)||
 			!arm_smmu_test_access(ro_pte,false,false)||
 			arm_smmu_test_access(ro_pte,false,true)||
+			arm_smmu_test_access(exec_pte,true,false)||
+			arm_smmu_test_access(exec_pte,true,true)||
+			!arm_smmu_test_access(exec_pte,false,false)||
+			!arm_smmu_test_access(exec_pte,false,true)||
 			(rw_pte&xn)!=xn||(ro_pte&xn)!=xn||
-			((rw_pte>>2)&7)!=1||((ro_pte>>2)&7)!=0||
+			((rw_pte>>2)&7)!=1||((ro_pte>>2)&7)!=2||
+			((exec_pte>>2)&7)!=2||(exec_pte&xn)||((io_pte>>2)&7)!=0||
+			(rw_pte&(3ULL<<8))!=ARM_LPAE_SH_ISH||
+			(ro_pte&(3ULL<<8))!=ARM_LPAE_SH_OSH||
+			(exec_pte&(3ULL<<8))!=ARM_LPAE_SH_OSH||
+			(io_pte&(3ULL<<8))!=ARM_LPAE_SH_OSH||
+			!(rw_pte&ro_pte&exec_pte&io_pte&BIT(11))||
+			((SMMU_MAIR>>16)&255)!=0x44||
 			arm_lpae_iova_to_phys(&table,iova+123)!=rw_phys+123||
 			arm_lpae_iova_to_phys(&table,iova+page_size+456)!=ro_phys+456
 		){
@@ -79,7 +102,7 @@ static int arm_smmu_pgtable_selftest(void)
 			goto destroy;
 		}
 		if(
-			arm_lpae_unmap(&table,iova,2*page_size)!=2*page_size||
+			arm_lpae_unmap(&table,iova,4*page_size)!=4*page_size||
 			arm_lpae_iova_to_phys(&table,iova)!=UINT64_MAX||
 			arm_lpae_iova_to_phys(&table,iova+page_size)!=UINT64_MAX
 		)
@@ -98,6 +121,7 @@ static int arm_smmu_block_selftest(void)
 	arm_lpae_pgtable table;
 	device dev = { 0 };
 	const unsigned int prot = IOMMU_READ | IOMMU_WRITE | IOMMU_NOEXEC;
+	const unsigned int flags[] = { IOMMU_PAGE_ONLY, IOMMU_MMIO, IOMMU_PRIV };
 	const size_t large = BIT(30), block = BIT(21);
 	int r = arm_lpae_pgtable_init(&table, &dev, 32, UINT64_C(0x0000ffffffffffff));
 
@@ -132,6 +156,31 @@ static int arm_smmu_block_selftest(void)
 	    arm_lpae_iova_to_phys(&table, PAGE_SIZE) != 0x10000000 + PAGE_SIZE ||
 	    arm_lpae_unmap(&table, PAGE_SIZE, block - PAGE_SIZE) != block - PAGE_SIZE)
 		r = EIO;
+	if (r)
+		goto destroy;
+	for (unsigned int i = 0; i < ARRAY_SIZE(flags); i++) {
+		uint64_t pte;
+
+		arm_lpae_pgtable_destroy(&table);
+		r = arm_lpae_pgtable_init(&table, &dev, 32, UINT64_C(0x0000ffffffffffff));
+		if (r)
+			return r;
+		if (arm_lpae_map(&table, 0, 0x10000000, block, prot | flags[i])) {
+			r = EIO;
+			goto destroy;
+		}
+		if (i == 0) {
+			if (arm_smmu_test_leaf(&table, 0, &pte) || !(pte & ARM_LPAE_AP_UNPRIV) ||
+			    (pte & (7ULL << 2)) != ARM_LPAE_ATTR_NC)
+				r = EIO;
+		} else if (arm_smmu_test_leaf(&table, 0, &pte) != ENOENT) {
+			r = EIO;
+		}
+		if (arm_lpae_unmap(&table, 0, block) != block)
+			r = EIO;
+		if (r)
+			goto destroy;
+	}
 destroy:
 	arm_lpae_pgtable_destroy(&table);
 	return r;
@@ -244,6 +293,265 @@ out:
 	return r;
 }
 
+static int mmu500_prefetch(void){
+	arm_smmu_profile profile={.version=ARM_SMMU_V2,.mmu500=true};
+	arm_lpae_page root={.dma=0x100000U};
+	arm_smmu_hw*hw=zalloc(sizeof(*hw));
+	arm_smmu_domain domain={.hw=hw,.table={.root=&root,.iova_bits=32U}};
+	int error=EIO;
+	if(!hw)return ENOMEM;
+	*hw=(arm_smmu_hw){.profile=&profile,.size=0x4000U,
+		.pgshift=12U,.numpage=2U,.num_context_banks=2U};
+	hw->base=zalloc(hw->size);
+	if(!hw->base){error=ENOMEM;goto out;}
+	smmu_write(hw,0x2000U+SMMU_CB_ACTLR,0x303U);
+	smmu_write(hw,0x3000U+SMMU_CB_ACTLR,0x303U);
+	if(smmu_program_context(&domain))goto out;
+	if(smmu_read(hw,0x2000U+SMMU_CB_ACTLR)!=0x301U||
+		smmu_read(hw,0x3000U+SMMU_CB_ACTLR)!=0x303U)goto out;
+	profile.mmu500=false;
+	smmu_write(hw,0x2000U+SMMU_CB_ACTLR,0x303U);
+	if(smmu_program_context(&domain)||smmu_read(hw,0x2000U+SMMU_CB_ACTLR)!=0x303U)goto out;
+	error=0;
+out:
+	free(hw->base);
+	free(hw);
+	return error;
+}
+
+static int private_domains(void){
+	arm_smmu_hw*hw=zalloc(sizeof(*hw));
+	driver private_driver={.features={.private_iommu=true}};
+	device owner={0},consumer={.driver=&private_driver};
+	iommu_domain*a=NULL,*b=NULL,*shared=NULL,*other=NULL;
+	int error=EIO;
+	if(!hw)return ENOMEM;
+	mutex_init(&hw->lock,"smmu-private-test");
+	hw->dev=&owner,hw->num_context_banks=3U,hw->iova_bits=39U;
+	hw->pa_mask=UINT64_C(0x0000ffffffffffff);
+	iommu_provider provider={.private=hw};
+	a=smmu_domain_alloc(&provider,&consumer);
+	b=smmu_domain_alloc(&provider,&consumer);
+	shared=smmu_domain_alloc(&provider,&owner);
+	other=smmu_domain_alloc(&provider,&owner);
+	if(!a||!b||!shared||shared!=other||a==b||a==shared||b==shared)goto out;
+	arm_smmu_domain*da=a->private,*db=b->private;
+	if(da->context_bank==db->context_bank||da->shared||db->shared)goto out;
+	if(arm_lpae_map(&da->table,0x4000U,0x100000U,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE)||
+		arm_lpae_map(&db->table,0x4000U,0x200000U,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE))goto out;
+	if(arm_lpae_iova_to_phys(&da->table,0x4000U)!=0x100000U||
+		arm_lpae_iova_to_phys(&db->table,0x4000U)!=0x200000U)goto out;
+	error=0;
+out:
+	if(other)smmu_domain_free(other);
+	if(shared)smmu_domain_free(shared);
+	if(b)smmu_domain_free(b);
+	if(a)smmu_domain_free(a);
+	for(unsigned i=0;i<3U;i++)if(hw->context_owned[i])error=EIO;
+	free(hw);
+	return error;
+}
+
+static int adreno_context_banks(void){
+	uint64_t*storage=zalloc(1024U);
+	fdt tree=storage;
+	driver private_driver={.features={.private_iommu=true}};
+	device owner={0},gpu={.driver=&private_driver},gmu={.driver=&private_driver};
+	iommu_domain*a=NULL,*b=NULL,*c=NULL,*d=NULL;
+	arm_smmu_hw*hw=zalloc(sizeof(*hw));
+	int error=EIO,provider_node,gpu_node,gmu_node,r;
+	if(!hw||!storage){free(hw);free(storage);return ENOMEM;}
+	if((r=fdt_create_empty_tree(tree,1024U))){log_error("adreno SMMU fdt create %d",r);goto out;}
+	if(fdt_add_subnode(tree,0,"smmu")<0||fdt_add_subnode(tree,0,"gpu")<0||
+		fdt_add_subnode(tree,0,"gmu")<0){log_error("adreno SMMU fdt nodes");goto out;}
+	r=fdt_setprop_string(tree,fdt_path_offset(tree,"/smmu"),"compatible","qcom,adreno-smmu")||
+		fdt_setprop_string(tree,fdt_path_offset(tree,"/gpu"),"compatible","qcom,adreno")||
+		fdt_setprop_string(tree,fdt_path_offset(tree,"/gmu"),"compatible","qcom,adreno-gmu");
+	provider_node=fdt_path_offset(tree,"/smmu");
+	gpu_node=fdt_path_offset(tree,"/gpu");
+	gmu_node=fdt_path_offset(tree,"/gmu");
+	r=r||provider_node<0||gpu_node<0||gmu_node<0?EINVAL:0;
+	if(r){log_error("adreno SMMU fdt nodes %d/%d/%d: %d",provider_node,gpu_node,gmu_node,r);goto out;}
+	owner.of=(of_node){.fdt=&tree,.node=provider_node};
+	gpu.of=(of_node){.fdt=&tree,.node=gpu_node};
+	gmu.of=(of_node){.fdt=&tree,.node=gmu_node};
+	mutex_init(&hw->lock,"smmu-adreno-test");
+	hw->dev=&owner,hw->num_context_banks=3U,hw->iova_bits=39U;
+	hw->pa_mask=UINT64_C(0x0000ffffffffffff);
+	iommu_provider provider={.private=hw};
+	a=smmu_domain_alloc(&provider,&gmu);
+	b=smmu_domain_alloc(&provider,&gpu);
+	c=smmu_domain_alloc(&provider,&gmu);
+	d=smmu_domain_alloc(&provider,&gpu);
+	if(!a||!b||!c||d||((arm_smmu_domain*)b->private)->context_bank!=(0U)||
+		((arm_smmu_domain*)a->private)->context_bank!=(1U)||
+		((arm_smmu_domain*)c->private)->context_bank!=(2U))goto out;
+	error=0;
+out:
+	if(d)smmu_domain_free(d);
+	if(c)smmu_domain_free(c);
+	if(b)smmu_domain_free(b);
+	if(a)smmu_domain_free(a);
+	free(hw);
+	free(storage);
+	return error;
+}
+
+static int display_domains(void){
+	struct{
+		arm_smmu_hw hw;
+		device owner,unsecure,secure;
+		uint64_t tree[128];
+	}*test=zalloc(sizeof(*test));
+	iommu_domain*a=NULL,*b=NULL,*shared=NULL;
+	int error=EIO;
+	if(!test)return ENOMEM;
+	arm_smmu_hw*hw=&test->hw;
+	fdt tree=test->tree;
+	if(fdt_create_empty_tree(tree,sizeof(test->tree))||
+		fdt_add_subnode(tree,0,"unsecure")<0||fdt_add_subnode(tree,0,"secure")<0||
+		fdt_setprop_string(tree,fdt_path_offset(tree,"/unsecure"),"compatible","qcom,smmu_sde_unsec")||
+		fdt_setprop_string(tree,fdt_path_offset(tree,"/secure"),"compatible","qcom,smmu_sde_sec"))goto out;
+	test->unsecure.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/unsecure")};
+	test->secure.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/secure")};
+	mutex_init(&hw->lock,"smmu-display-test");
+	hw->dev=&test->owner,hw->num_context_banks=3U,hw->iova_bits=39U;
+	hw->pa_mask=UINT64_C(0x0000ffffffffffff);
+	iommu_provider provider={.private=hw};
+	a=smmu_domain_alloc(&provider,&test->unsecure);
+	b=smmu_domain_alloc(&provider,&test->secure);
+	shared=smmu_domain_alloc(&provider,&test->owner);
+	if(!a||!b||!shared||a==b||a==shared||b==shared)goto out;
+	arm_smmu_domain*da=a->private,*db=b->private;
+	if(da->shared||db->shared||da->context_bank==db->context_bank||
+		arm_lpae_map(&da->table,0x4000U,0x100000U,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE)||
+		arm_lpae_map(&db->table,0x4000U,0x200000U,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE)||
+		arm_lpae_iova_to_phys(&da->table,0x4000U)!=0x100000U||
+		arm_lpae_iova_to_phys(&db->table,0x4000U)!=0x200000U)goto out;
+	error=0;
+out:
+	if(shared)smmu_domain_free(shared);
+	if(b)smmu_domain_free(b);
+	if(a)smmu_domain_free(a);
+	for(unsigned i=0;i<3U;i++)if(hw->context_owned[i])error=EIO;
+	free(test);
+	return error;
+}
+
+typedef struct smmu_actlr_fixture{
+	arm_smmu_hw hw;
+	device owner,consumer;
+	uint64_t tree[256];
+	uint32_t registers[4096];
+}smmu_actlr_fixture;
+
+static void actlr_nodes(smmu_actlr_fixture*test,fdt*tree){
+	test->owner.of=(of_node){.fdt=tree,.node=fdt_path_offset(*tree,"/smmu")};
+	test->consumer.of=(of_node){.fdt=tree,.node=fdt_path_offset(*tree,"/consumer")};
+}
+
+static int qcom_context_policy(void){
+	static const char*const clients[]={"qcom,adreno","qcom,adreno-gmu","qcom,kgsl-3d0","qcom,gen8-gmu"};
+	arm_smmu_profile profile={.version=ARM_SMMU_V2,.qcom=true,.mmu500=true};
+	driver private_driver={.features={.private_iommu=true}};
+	smmu_actlr_fixture*test=zalloc(sizeof(*test));
+	iommu_domain*core=NULL,*other=NULL;
+	arm_smmu_domain*domain;
+	iommu_fwspec spec={.args_count=1U,.args={5U}};
+	fdt32_t rules[]={cpu_to_fdt32(0U),cpu_to_fdt32(0x3ffU),cpu_to_fdt32(0x32bU),
+		cpu_to_fdt32(5U),cpu_to_fdt32(0U),cpu_to_fdt32(0x303U)};
+	fdt tree;
+	int error=EIO;
+	if(!test)return ENOMEM;
+	tree=test->tree;
+	arm_smmu_hw*hw=&test->hw;
+	if(fdt_create_empty_tree(tree,sizeof(test->tree))||fdt_add_subnode(tree,0,"smmu")<0||
+		fdt_add_subnode(tree,0,"consumer")<0)goto out;
+	if(fdt_setprop_string(tree,fdt_path_offset(tree,"/smmu"),"compatible","qcom,adreno-smmu"))goto out;
+	actlr_nodes(test,&tree);
+	mutex_init(&hw->lock,"smmu-actlr-test");
+	hw->dev=&test->owner,hw->profile=&profile,hw->base=(uint8_t*)test->registers;
+	hw->size=sizeof(test->registers),hw->pgshift=12U,hw->numpage=2U;
+	hw->num_context_banks=2U,hw->iova_bits=39U,hw->pa_mask=UINT64_C(0x0000ffffffffffff);
+	iommu_provider provider={.private=hw};
+	test->consumer.driver=&private_driver;
+	for(unsigned i=0;i<ARRAY_SIZE(clients);i++){
+		spec.args[0]=(i&1U)?5U:0U;
+		if(fdt_setprop_string(tree,test->consumer.of.node,"compatible",clients[i]))goto out;
+		actlr_nodes(test,&tree);
+		if(!(core=smmu_domain_alloc(&provider,&test->consumer)))goto out;
+		domain=core->private;
+		uint32_t cb=smmu_context_base(hw,domain->context_bank);
+		unsigned other_bank=domain->context_bank^1U;
+		smmu_write(hw,smmu_context_base(hw,other_bank)+SMMU_CB_ACTLR,0xabcdefU);
+		if(smmu_qcom_select_actlr(domain,&test->consumer,&spec,1U)||smmu_program_context(domain)||
+			smmu_read(hw,cb+SMMU_CB_ACTLR)!=0x301U||
+			smmu_read(hw,smmu_context_base(hw,other_bank)+SMMU_CB_ACTLR)!=0xabcdefU)goto out;
+		smmu_domain_free(core),core=NULL;
+	}
+	if(fdt_setprop_string(tree,test->owner.of.node,"compatible","qcom,smmu-500")||
+		fdt_setprop(tree,fdt_path_offset(tree,"/smmu"),"qcom,actlr",rules,3U*sizeof(*rules))||
+		fdt_setprop_string(tree,fdt_path_offset(tree,"/consumer"),"compatible","test,unconfigured"))goto out;
+	actlr_nodes(test,&tree);
+	test->consumer.driver=NULL;
+	if(smmu_qcom_parse_actlr(hw))goto out;
+	core=smmu_domain_alloc(&provider,&test->consumer);
+	other=smmu_domain_alloc(&provider,&test->consumer);
+	if(!core||!other||core==other)goto out;
+	domain=core->private;
+	if(domain->shared||((arm_smmu_domain*)other->private)->shared)goto out;
+	uint32_t cb=smmu_context_base(hw,domain->context_bank);
+	if(smmu_qcom_select_actlr(domain,&test->consumer,&spec,1U)||smmu_program_context(domain)||
+		smmu_read(hw,cb+SMMU_CB_ACTLR)!=0x329U)goto out;
+	domain->attach_refs=1U;
+	uint32_t saved=domain->actlr;
+	if(fdt_setprop_string(tree,test->consumer.of.node,"compatible","qcom,adreno-gmu"))goto out;
+	actlr_nodes(test,&tree);
+	spec.args[0]=0x400U;
+	if(smmu_qcom_select_actlr(domain,&test->consumer,&spec,1U)!=EINVAL||
+		domain->actlr!=saved||smmu_read(hw,cb+SMMU_CB_ACTLR)!=0x329U)goto out;
+	domain->attach_refs=0;
+	spec.args[0]=5U,spec.args_count=2U,spec.args[1]=0x7ffU;
+	if(fdt_setprop_string(tree,test->consumer.of.node,"compatible","test,unconfigured"))goto out;
+	actlr_nodes(test,&tree);
+	if(smmu_qcom_select_actlr(domain,&test->consumer,&spec,1U)||domain->has_actlr)goto out;
+	spec.args[1]=0;
+	smmu_qcom_release_actlr(hw);
+	if(fdt_setprop(tree,test->owner.of.node,"qcom,actlr",rules,sizeof(rules)))goto out;
+	actlr_nodes(test,&tree);
+	if(smmu_qcom_parse_actlr(hw)||smmu_qcom_select_actlr(domain,&test->consumer,&spec,1U)!=EINVAL||
+		domain->has_actlr||smmu_read(hw,cb+SMMU_CB_ACTLR)!=0x329U)goto out;
+	smmu_qcom_release_actlr(hw);
+	if(fdt_setprop(tree,test->owner.of.node,"qcom,actlr",rules,2U*sizeof(*rules)))goto out;
+	actlr_nodes(test,&tree);
+	if(smmu_qcom_parse_actlr(hw)!=EINVAL||hw->actlr_defs||hw->actlr_count)goto out;
+	rules[0]=cpu_to_fdt32(0x10000U);
+	if(fdt_setprop(tree,test->owner.of.node,"qcom,actlr",rules,3U*sizeof(*rules)))goto out;
+	actlr_nodes(test,&tree);
+	if(smmu_qcom_parse_actlr(hw)!=EINVAL||hw->actlr_defs||hw->actlr_count)goto out;
+	rules[0]=cpu_to_fdt32(0U),rules[2]=cpu_to_fdt32(0U);
+	if(fdt_setprop(tree,test->owner.of.node,"qcom,actlr",rules,3U*sizeof(*rules)))goto out;
+	actlr_nodes(test,&tree);
+	if(smmu_qcom_parse_actlr(hw)||smmu_qcom_select_actlr(domain,&test->consumer,&spec,1U)||
+		!domain->has_actlr||domain->actlr||smmu_program_context(domain)||
+		smmu_read(hw,cb+SMMU_CB_ACTLR))goto out;
+	smmu_qcom_release_actlr(hw);
+	if(fdt_setprop_string(tree,fdt_path_offset(tree,"/consumer"),"compatible","qcom,adreno-gmu"))goto out;
+	actlr_nodes(test,&tree);
+	profile.qcom=false;
+	domain->has_actlr=false;
+	if(smmu_qcom_parse_actlr(hw)||hw->actlr_defs||smmu_qcom_private_context(hw,&test->consumer)||
+		smmu_qcom_select_actlr(domain,&test->consumer,&spec,1U)||domain->has_actlr)goto out;
+	error=0;
+out:
+	if(core)((arm_smmu_domain*)core->private)->attach_refs=0;
+	if(other)smmu_domain_free(other);
+	if(core)smmu_domain_free(core);
+	smmu_qcom_release_actlr(&test->hw);
+	free(test);
+	return error;
+}
+
 static int arm_smmu_selftest(void){
 	unsigned passed=0,failed=0;
 	const arm_smmu_profile qcom = {.qcom = true};
@@ -279,6 +587,11 @@ static int arm_smmu_selftest(void){
 	check(smmu_limit_iova_bits(48U,false)==48U,"retain a 48-bit IOVA width without the three-level quirk");
 	check(smmu_limit_iova_bits(48U,true)==39U,"limit a downstream three-level SMMU to a 39-bit IOVA width");
 	check(smmu_limit_iova_bits(36U,true)==36U,"retain a narrower hardware IOVA width in three-level mode");
+	check(!private_domains(),"private SMMU domains isolate identical IOVAs and retire every context");
+	check(!mmu500_prefetch(),"MMU-500 contexts disable prefetch without changing other banks or implementations");
+	check(!adreno_context_banks(),"reserve GPU context bank zero and leave later banks to other consumers");
+	check(!display_domains(),"secure and unsecure display contexts retain isolated translations");
+	check(!qcom_context_policy(),"Qualcomm client and stream policies select isolated contexts and reject conflicts");
 	check(smmu_fault_status(0x400U)==0,"ignore implementation-defined non-fault FSR bits");
 	check(
 		smmu_fault_status(0x40000402U)==(SMMU_FSR_SS|SMMU_FSR_TF),

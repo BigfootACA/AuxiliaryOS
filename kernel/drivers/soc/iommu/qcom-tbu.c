@@ -31,6 +31,7 @@
 
 #include"arm-smmu/arm-smmu.h"
 #include"qcom-tbu.h"
+#include"qcom-qtb500.h"
 
 #define QCOM_TBU_DEBUG_REGISTER_SIZE 0x38U
 #define QCOM_TBU_STREAM_IDS          65536U
@@ -69,6 +70,9 @@ struct qcom_tbu{
 	spinlock halt_lock;
 	unsigned users;
 	unsigned halt_count;
+	unsigned ports;
+	bool qtb;
+	bool no_halt;
 	bool registered;
 	bool removing;
 	bool clock_enabled;
@@ -239,6 +243,38 @@ static void qcom_tbu_put(qcom_tbu*tbu){
 	spinlock_unlock(&qcom_tbu_lock);
 }
 
+int qcom_tbu_ready(arm_smmu_hw*hw,const iommu_fwspec*specs,unsigned count){
+	if(!hw||!hw->profile||!hw->profile->qcom)return 0;
+	fdt tree=hw&&hw->dev?of_node_get_fdt(&hw->dev->of):NULL;
+	int node;
+	if(!tree)return 0;
+	fdt_for_each_subnode(node,tree,hw->dev->of.node){
+		const char*status=fdt_getprop(tree,node,"status",NULL);
+		of_node child={.fdt=&tree,.node=node};
+		uint32_t base,size;
+		bool needed=false,ready=false;
+		if(status&&strcmp(status,"okay")&&strcmp(status,"ok"))continue;
+		if(fdt_node_check_compatible(tree,node,"qcom,qsmmuv500-tbu")&&
+			fdt_node_check_compatible(tree,node,"qcom,qtb500"))continue;
+		if(of_read_u32_index(&child,"qcom,stream-id-range",0,&base)||
+			of_read_u32_index(&child,"qcom,stream-id-range",1,&size)||
+			!size||base>=QCOM_TBU_STREAM_IDS||size>QCOM_TBU_STREAM_IDS-base)return EINVAL;
+		for(unsigned i=0;i<count&&!needed;i++){
+			if(!specs[i].args_count||specs[i].args_count>2U)return EINVAL;
+			uint32_t id=specs[i].args[0],mask=specs[i].args_count>1U?specs[i].args[1]:0U;
+			if(id>UINT16_MAX||mask>UINT16_MAX)return EINVAL;
+			for(uint32_t sid=base;sid<base+size;sid++)if(!((sid^id)&~mask)){needed=true;break;}
+		}
+		if(!needed)continue;
+		spinlock_lock(&qcom_tbu_lock);
+		for(qcom_tbu*tbu=qcom_tbus;tbu;tbu=tbu->next)if(tbu->registered&&!tbu->removing&&
+			tbu->smmu==hw&&tbu->dev->of.node==node){ready=true;break;}
+		spinlock_unlock(&qcom_tbu_lock);
+		if(!ready)return EPROBE_DEFER;
+	}
+	return 0;
+}
+
 bool qcom_tbu_smmu_busy(arm_smmu_hw*hw){
 	qcom_tbu*tbu;
 	bool busy=false;
@@ -261,7 +297,8 @@ static bool qcom_tbu_wait_halt(qcom_tbu*tbu){
 		ticks=MAX((timer_read_freq()*QCOM_TBU_TIMEOUT_US+999999U)/1000000U,1U);
 	}
 	for(unsigned poll=0;;poll++){
-		if(mmio_read32(tbu->base+QCOM_TBU_STATUS_REG)&QCOM_TBU_STATUS_HALT_ACK)return true;
+		if(tbu->qtb?(tbu->no_halt||qcom_qtb500_halted(tbu->base)):
+			(mmio_read32(tbu->base+QCOM_TBU_STATUS_REG)&QCOM_TBU_STATUS_HALT_ACK))return true;
 		if(timed&&timer_read_tick()-start>=ticks)return false;
 		if(!timed&&poll>=QCOM_TBU_FALLBACK_POLLS)return false;
 		cpu_relax();
@@ -307,8 +344,12 @@ static int qcom_tbu_halt(qcom_tbu*tbu,arm_smmu_domain*domain){
 		spinlock_unlock_irqrestore(&tbu->halt_lock,flags);
 		return r;
 	}
-	value=mmio_read32(tbu->base+QCOM_TBU_SID_HALT_REG);
-	mmio_write32(tbu->base+QCOM_TBU_SID_HALT_REG,value|QCOM_TBU_SID_HALT);
+	if(tbu->qtb){
+		if(!tbu->no_halt)qcom_qtb500_halt(tbu->base,true);
+	}else{
+		value=mmio_read32(tbu->base+QCOM_TBU_SID_HALT_REG);
+		mmio_write32(tbu->base+QCOM_TBU_SID_HALT_REG,value|QCOM_TBU_SID_HALT);
+	}
 	fsr=smmu_read(hw,cb+SMMU_CB_FSR);
 	if(fsr&SMMU_FSR_SS){
 		sctlr=smmu_read(hw,cb+SMMU_CB_SCTLR);
@@ -319,8 +360,13 @@ static int qcom_tbu_halt(qcom_tbu*tbu,arm_smmu_domain*domain){
 	}
 	if(qcom_tbu_wait_halt(tbu))tbu->halt_count=1;
 	else{
-		value=mmio_read32(tbu->base+QCOM_TBU_SID_HALT_REG);
-		mmio_write32(tbu->base+QCOM_TBU_SID_HALT_REG,value&~QCOM_TBU_SID_HALT);
+		if(tbu->qtb){
+			qcom_qtb500_outstanding(tbu->base,tbu->ports);
+			if(!tbu->no_halt)qcom_qtb500_halt(tbu->base,false);
+		}else{
+			value=mmio_read32(tbu->base+QCOM_TBU_SID_HALT_REG);
+			mmio_write32(tbu->base+QCOM_TBU_SID_HALT_REG,value&~QCOM_TBU_SID_HALT);
+		}
 		r=ETIMEDOUT;
 	}
 	spinlock_unlock_irqrestore(&tbu->halt_lock,flags);
@@ -332,8 +378,12 @@ static void qcom_tbu_resume(qcom_tbu*tbu){
 	uintn_t flags=spinlock_lock_irqsave(&tbu->halt_lock);
 	if(tbu->halt_count>1)tbu->halt_count--;
 	else if(tbu->halt_count){
-		value=mmio_read32(tbu->base+QCOM_TBU_SID_HALT_REG);
-		mmio_write32(tbu->base+QCOM_TBU_SID_HALT_REG,value&~QCOM_TBU_SID_HALT);
+		if(tbu->qtb){
+			if(!tbu->no_halt)qcom_qtb500_halt(tbu->base,false);
+		}else{
+			value=mmio_read32(tbu->base+QCOM_TBU_SID_HALT_REG);
+			mmio_write32(tbu->base+QCOM_TBU_SID_HALT_REG,value&~QCOM_TBU_SID_HALT);
+		}
 		tbu->halt_count=0;
 	}
 	spinlock_unlock_irqrestore(&tbu->halt_lock,flags);
@@ -343,7 +393,7 @@ static int qcom_tbu_trigger_atos(qcom_tbu*tbu,uint32_t sid,uint64_t iova,uint64_
 	uint64_t value,par;
 	int r;
 	value=mmio_read64(tbu->base+QCOM_TBU_SID_HALT_REG);
-	value&=~QCOM_TBU_SID_MASK;
+	value&=~(uint64_t)QCOM_TBU_SID_MASK;
 	value|=sid&QCOM_TBU_SID_MASK;
 	mmio_write64(tbu->base+QCOM_TBU_SID_HALT_REG,value);
 	mmio_write64(tbu->base+QCOM_TBU_VA_REG,iova);
@@ -352,7 +402,7 @@ static int qcom_tbu_trigger_atos(qcom_tbu*tbu,uint32_t sid,uint64_t iova,uint64_
 	r=qcom_tbu_wait_atos(tbu);
 	par=mmio_read64(tbu->base+QCOM_TBU_PAR_REG);
 	if(!r&&(par&QCOM_TBU_PAR_FAULT))r=EFAULT;
-	if(!r)*phys=par&QCOM_TBU_PAR_PA;
+	if(!r)*phys=(par&QCOM_TBU_PAR_PA)|(iova&0xfffU);
 	mmio_write64(tbu->base+QCOM_TBU_TRANSACTION_REG,0);
 	mmio_write64(tbu->base+QCOM_TBU_VA_REG,0);
 	value=mmio_read32(tbu->base+QCOM_TBU_SID_HALT_REG);
@@ -377,14 +427,15 @@ int qcom_tbu_iova_to_phys(arm_smmu_domain*domain,uint32_t sid,uint64_t iova,uint
 	smmu_write(hw,cb+SMMU_CB_SCTLR,sctlr&~(SMMU_SCTLR_CFCFG|SMMU_SCTLR_CFIE));
 	qcom_tbu_clear_context_fault(domain);
 	for(unsigned attempt=0;attempt<3U;attempt++){
-		r=qcom_tbu_trigger_atos(tbu,sid,iova,phys);
+		r=tbu->qtb?qcom_qtb500_translate(tbu->base,tbu->size,sid,iova,phys):
+			qcom_tbu_trigger_atos(tbu,sid,iova,phys);
 		qcom_tbu_clear_context_fault(domain);
 		if(!r)break;
 	}
 	smmu_write(hw,cb+SMMU_CB_SCTLR,sctlr);
 	spinlock_unlock_irqrestore(&qcom_tbu_atos_lock,flags);
 	qcom_tbu_resume(tbu);
-	(void)mmio_read32(tbu->base+QCOM_TBU_STATUS_REG);
+	(void)mmio_read32(tbu->base+(tbu->qtb?0U:QCOM_TBU_STATUS_REG));
 done:
 	qcom_tbu_put(tbu);
 	return r;
@@ -428,7 +479,14 @@ static int qcom_tbu_probe(device*dev){
 	tbu->dev=dev;
 	tbu->base=(uint8_t*)(uintptr_t)dev->res->base;
 	tbu->size=(size_t)dev->res->length;
-	if(of_is_compatible(&dev->of,"qcom,qsmmuv500-tbu")){
+	tbu->qtb=of_is_compatible(&dev->of,"qcom,qtb500");
+	if(tbu->qtb){
+		if(of_read_u32(&dev->of,"qcom,num-qtb-ports",&tbu->ports))return EINVAL;
+		size_t required=qcom_qtb500_register_size(tbu->ports);
+		if(!required||required>tbu->size)return ERANGE;
+		tbu->no_halt=qcom_tbu_has_property(dev,"qcom,no-qtb-atos-halt");
+	}
+	if(tbu->qtb||of_is_compatible(&dev->of,"qcom,qsmmuv500-tbu")){
 		if(
 			of_read_u32_index(&dev->of,"qcom,stream-id-range",0,&tbu->sid_base)!=0||
 			of_read_u32_index(&dev->of,"qcom,stream-id-range",1,&tbu->sid_count)!=0
@@ -504,6 +562,7 @@ static const of_match qcom_tbu_of_match[]={
 	{"qcom,sc7280-tbu",NULL},
 	{"qcom,sdm845-tbu",NULL},
 	{"qcom,qsmmuv500-tbu",NULL},
+	{"qcom,qtb500",NULL},
 	{NULL,NULL},
 };
 

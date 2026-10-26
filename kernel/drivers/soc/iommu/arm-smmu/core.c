@@ -27,7 +27,7 @@ void smmu_write(arm_smmu_hw*hw,uint32_t offset,uint32_t value){
 	mmio_write32(hw->base+offset,value);
 }
 
-static uint32_t smmu_gr1_base(arm_smmu_hw*hw){
+uint32_t smmu_gr1_base(arm_smmu_hw*hw){
 	return BIT(hw->pgshift);
 }
 
@@ -240,6 +240,7 @@ static bool smmu_consumer_dma_direct(device*consumer){
 
 static bool smmu_consumer_private_domain(device*consumer){
 	if(unlikely(!consumer))return false;
+	if(consumer->driver&&consumer->driver->features.private_iommu)return true;
 	return of_is_compatible(&consumer->of,"qcom,smmu_sde_unsec")||
 		of_is_compatible(&consumer->of,"qcom,smmu_sde_sec")||
 		of_is_compatible(&consumer->of,"qcom,ipa-smmu-ap-cb")||
@@ -247,10 +248,12 @@ static bool smmu_consumer_private_domain(device*consumer){
 		of_is_compatible(&consumer->of,"qcom,ipa-smmu-uc-cb");
 }
 
-static int smmu_allocate_context(arm_smmu_hw*hw,unsigned*out){
+static int smmu_allocate_context(arm_smmu_hw*hw,unsigned first,unsigned count,unsigned*out){
 	unsigned context;
 	if(unlikely(!hw||!out))return EINVAL;
-	for(context=hw->num_s2_context_banks;context<hw->num_context_banks;context++){
+	if(first>=hw->num_context_banks)return ENOSPC;
+	count=MIN(count,hw->num_context_banks-first);
+	for(context=first;context<first+count;context++){
 		uint32_t base;
 		if(hw->context_owned[context])continue;
 		base=smmu_context_base(hw,context);
@@ -262,16 +265,25 @@ static int smmu_allocate_context(arm_smmu_hw*hw,unsigned*out){
 	return ENOSPC;
 }
 
+static bool smmu_adreno_gpu(device*consumer){
+	return consumer&&(of_is_compatible(&consumer->of,"qcom,adreno")||
+		of_is_compatible(&consumer->of,"qcom,kgsl-3d0"));
+}
+
 iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer){
 	arm_smmu_hw*hw=provider?provider->private:NULL;
 	arm_smmu_domain*domain;
-	unsigned context_bank,iova_bits;
-	bool direct,shared;
+	unsigned context_bank,iova_bits,first,count;
+	bool direct,shared,gpu;
 	int r;
 	if(unlikely(!hw))EPRET(EINVAL);
 	if(unlikely((r=smmu_lock(hw))!=0))EPRET(r);
 	direct=smmu_consumer_dma_direct(consumer);
-	shared=!direct&&!smmu_consumer_private_domain(consumer);
+	shared=!direct&&!smmu_consumer_private_domain(consumer)&&!smmu_qcom_private_context(hw,consumer);
+	first=hw->num_s2_context_banks,count=hw->num_context_banks;
+	gpu=smmu_is_adreno(hw)&&smmu_adreno_gpu(consumer);
+	if(gpu)first=0,count=1;
+	else if(smmu_is_adreno(hw))first=MAX(first,1U);
 	if(shared&&(domain=hw->shared_domain)){
 		domain->allocation_refs++;
 		mutex_unlock(&hw->lock);
@@ -288,7 +300,7 @@ iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer){
 	domain->core.aperture_end=UINT64_MAX;
 	domain->core.dma_direct=direct;
 	domain->shared=shared;
-	if((r=smmu_allocate_context(hw,&context_bank))!=0){
+	if((r=smmu_allocate_context(hw,first,count,&context_bank))!=0){
 		free(domain);
 		mutex_unlock(&hw->lock);
 		EPRET(r);
@@ -342,12 +354,20 @@ int smmu_program_context(arm_smmu_domain*domain){
 	arm_smmu_hw*hw=domain->hw;
 	uint32_t gr1=smmu_gr1_base(hw);
 	uint32_t cb=smmu_context_base(hw,domain->context_bank);
-	uint32_t actual_cbar,actual_sctlr,sctlr,tcr;
+	uint32_t actual_cbar,actual_sctlr,sctlr,tcr,actlr;
 	uint64_t ttbr;
 	if(domain->context_bank>=hw->num_context_banks)return ENOSPC;
 	if(!domain->table.root)return EINVAL;
 	if(smmu_check(hw,cb+SMMU_CB_TLBSTATUS,sizeof(uint32_t))!=0)return ERANGE;
 	smmu_write(hw,cb+SMMU_CB_SCTLR,0);
+	if(domain->has_actlr&&!domain->core.dma_direct)smmu_write(hw,cb+SMMU_CB_ACTLR,domain->actlr);
+	if(hw->profile->mmu500){
+		/* Disable next-page prefetch for the MMU-500 CPRE errata. */
+		actlr=smmu_read(hw,cb+SMMU_CB_ACTLR);
+		smmu_write(hw,cb+SMMU_CB_ACTLR,actlr&~SMMU_MMU500_ACTLR_CPRE);
+		if(smmu_read(hw,cb+SMMU_CB_ACTLR)&SMMU_MMU500_ACTLR_CPRE)
+			dev_warn(hw->dev,"context %u prefetch remains enabled",domain->context_bank);
+	}
 	if(hw->profile->version==ARM_SMMU_V2){
 		smmu_write(hw,gr1+SMMU_GR1_CBA2R(domain->context_bank),SMMU_CBA2R_VA64);
 		tcr=(64U-domain->table.iova_bits)|SMMU_TCR_EPD1|(1U<<8)|(1U<<10)|(3U<<12);
@@ -565,7 +585,8 @@ int smmu_firmware_stream(arm_smmu_hw*hw,unsigned slot,bool coherent){
 		return 0;
 	}
 	/* Without a free bank, physical addresses through a plain bypass. */
-	if((r=smmu_allocate_context(hw,&context))!=0){
+	if((r=smmu_allocate_context(hw,hw->num_s2_context_banks,
+		hw->num_context_banks,&context))!=0){
 		smmu_write_default_s2cr(hw,slot,true);
 		return r;
 	}

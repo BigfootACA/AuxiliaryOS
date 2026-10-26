@@ -145,11 +145,13 @@ static int arm_lpae_lookup(
 }
 
 static uint64_t arm_lpae_pte(uint64_t paddr,unsigned prot,unsigned level){
-	uint64_t pte=(paddr&ARM_LPAE_ADDR_MASK)|ARM_LPAE_VALID|ARM_LPAE_AF|ARM_LPAE_SH_ISH;
+	uint64_t pte=(paddr&ARM_LPAE_ADDR_MASK)|ARM_LPAE_VALID|ARM_LPAE_AF|ARM_LPAE_NG;
 
 	if(level==3U)pte|=ARM_LPAE_TABLE;
-	pte |= ARM_LPAE_AP_UNPRIV;
-	pte|=(prot&IOMMU_CACHE)?ARM_LPAE_ATTR_NORMAL:ARM_LPAE_ATTR_DEVICE;
+	pte|=(prot&IOMMU_CACHE)?ARM_LPAE_SH_ISH:ARM_LPAE_SH_OSH;
+	if(!(prot&IOMMU_PRIV))pte|=ARM_LPAE_AP_UNPRIV;
+	pte|=(prot&IOMMU_MMIO)?ARM_LPAE_ATTR_DEVICE:
+		(prot&IOMMU_CACHE)?ARM_LPAE_ATTR_NORMAL:ARM_LPAE_ATTR_NC;
 	if(!(prot&IOMMU_WRITE))pte|=ARM_LPAE_AP_RO;
 	if(prot&IOMMU_NOEXEC)pte|=ARM_LPAE_PXN|ARM_LPAE_UXN;
 	return pte;

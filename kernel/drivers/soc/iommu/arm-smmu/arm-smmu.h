@@ -36,6 +36,7 @@
 
 #define SMMU_GR0_SCR0             0x000U
 #define SMMU_GR0_ACR              0x010U
+#define SMMU_ID0_ATOSNS           BIT(26)
 #define SMMU_SCR0_VMID16EN        BIT(31)
 #define SMMU_SCR0_PTM             BIT(12)
 #define SMMU_SCR0_VMIDPNE         BIT(11)
@@ -95,6 +96,9 @@
 
 #define SMMU_CB_SCTLR             0x000U
 #define SMMU_CB_ACTLR             0x004U
+#define SMMU_MMU500_ACTLR_CMTLB   BIT(0)
+#define SMMU_MMU500_ACTLR_CPRE    BIT(1)
+#define SMMU_QCOM_ACTLR_PREFETCH_DEEP (3U<<8)
 #define SMMU_SCTLR_S1_ASIDPNE     BIT(12)
 #define SMMU_SCTLR_CFCFG          BIT(7)
 #define SMMU_SCTLR_CFIE           BIT(6)
@@ -121,7 +125,11 @@
 #define SMMU_CB_CONTEXTIDR        0x034U
 #define SMMU_CB_MAIR0             0x038U
 #define SMMU_CB_MAIR1             0x03cU
+#define SMMU_CB_PAR               0x050U
 #define SMMU_CB_FSR               0x058U
+#define SMMU_CB_ATS1PR            0x800U
+#define SMMU_CB_ATSR              0x8f0U
+#define SMMU_ATSR_ACTIVE          BIT(0)
 #define SMMU_FSR_MULTI            BIT(31)
 #define SMMU_FSR_SS               BIT(30)
 #define SMMU_FSR_UUT              BIT(8)
@@ -141,7 +149,7 @@
 
 #define SMMU_MAX_IRQS             256U
 #define SMMU_MAX_CONTEXTS         256U
-#define SMMU_MAIR                 0x000000000000ff04ULL
+#define SMMU_MAIR                 ARM_LPAE_MAIR
 #define SMMU_QCOM_ACTLR_SHAREABLE (BIT(30)|BIT(29)|BIT(28))
 
 enum arm_smmu_version{ARM_SMMU_V1,ARM_SMMU_V1_64K,ARM_SMMU_V2};
@@ -182,11 +190,18 @@ typedef struct arm_smmu_impl_def{
 	uint32_t value;
 }arm_smmu_impl_def;
 
+typedef struct arm_smmu_actlr_def{
+	uint16_t id;
+	uint16_t mask;
+	uint32_t value;
+}arm_smmu_actlr_def;
+
 typedef struct arm_smmu_hw arm_smmu_hw;
 typedef struct arm_smmu_domain{
 	iommu_domain core;
 	arm_smmu_hw*hw;
 	arm_lpae_pgtable table;
+	uint32_t actlr;
 	unsigned allocation_refs;
 	unsigned attach_refs;
 	uint16_t asid;
@@ -197,6 +212,7 @@ typedef struct arm_smmu_domain{
 	bool owns_context;
 	bool handoff_context;
 	bool shared;
+	bool has_actlr;
 }arm_smmu_domain;
 
 struct arm_smmu_hw{
@@ -228,6 +244,8 @@ struct arm_smmu_hw{
 	arm_smmu_attachment*attachments;
 	arm_smmu_impl_def*impl_defs;
 	unsigned impl_def_count;
+	arm_smmu_actlr_def*actlr_defs;
+	unsigned actlr_count;
 	regulator**regulators;
 	unsigned regulator_count;
 	unsigned regulator_enabled;
@@ -265,6 +283,11 @@ extern int smmu_apply_impl_reset(arm_smmu_hw*hw);
 extern int smmu_parse_impl_defs(arm_smmu_hw*hw);
 extern int smmu_apply_impl_defs(arm_smmu_hw*hw);
 extern void smmu_release_impl_defs(arm_smmu_hw*hw);
+extern int smmu_qcom_parse_actlr(arm_smmu_hw*hw);
+extern void smmu_qcom_release_actlr(arm_smmu_hw*hw);
+extern bool smmu_qcom_private_context(arm_smmu_hw*hw,device*consumer);
+extern int smmu_qcom_select_actlr(arm_smmu_domain*domain,device*consumer,
+	const iommu_fwspec*specs,unsigned count);
 extern int smmu_prepare_regulators(arm_smmu_hw*hw);
 extern int smmu_release_regulators(arm_smmu_hw*hw);
 extern int smmu_global_flush(arm_smmu_hw*hw);
@@ -277,6 +300,7 @@ extern iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer);
 extern void smmu_domain_free(iommu_domain*core);
 extern bool smmu_context_mode_valid(uint32_t cbar,uint32_t sctlr,bool direct);
 extern int smmu_program_context(arm_smmu_domain*domain);
+extern uint32_t smmu_gr1_base(arm_smmu_hw*hw);
 extern unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw);
 extern int smmu_find_handoff_context(arm_smmu_hw*hw,const iommu_fwspec*specs,unsigned count);
 extern int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot);

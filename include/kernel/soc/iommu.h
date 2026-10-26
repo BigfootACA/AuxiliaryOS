@@ -22,6 +22,8 @@ typedef struct iommu_fwspec iommu_fwspec;
 #define IOMMU_CACHE      BIT(2)
 #define IOMMU_NOEXEC     BIT(3)
 #define IOMMU_PAGE_ONLY  BIT(4)
+#define IOMMU_MMIO       BIT(5)
+#define IOMMU_PRIV       BIT(6)
 
 #if defined(HAVE_device)&&defined(HAVE_uint32_t)&&defined(HAVE_uint64_t)&&\
 	defined(HAVE_size_t)&&defined(HAVE_bool)
@@ -62,6 +64,8 @@ struct iommu_ops{
 	int(*handoff_release)(iommu_domain*domain,device*consumer);
 	/* The caller frees the returned array. */
 	int(*get_resv_regions)(device*consumer,iommu_resv_region**regions,size_t*count);
+	int(*context_bank)(iommu_domain*domain,unsigned*bank);
+	int(*report_faults)(iommu_domain*domain);
 };
 
 struct iommu_provider{
@@ -103,6 +107,9 @@ extern int iommu_map_sg_device(
 );
 extern size_t iommu_unmap_device(device*consumer,uint64_t iova,size_t size);
 extern uint64_t iommu_iova_to_phys_device(device*consumer,uint64_t iova);
+extern int iommu_device_context_bank(device*consumer,unsigned*bank);
+/* The caller keeps the consumer's translation hardware powered. */
+extern int iommu_report_faults(device*consumer);
 #endif
 
 #ifdef __cplusplus

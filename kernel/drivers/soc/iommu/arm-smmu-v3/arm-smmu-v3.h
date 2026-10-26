@@ -119,7 +119,7 @@
 #define SMMUV3_CD_A                    BIT(46)
 #define SMMUV3_CD_ASET                 BIT(47)
 #define SMMUV3_CD_TTB0_MASK            0x000ffffffffffff0ULL
-#define SMMUV3_MAIR                    0x000000000000ff04ULL
+#define SMMUV3_MAIR                    ARM_LPAE_MAIR
 
 #define SMMUV3_Q_BASE_RWA              BIT(62)
 #define SMMUV3_Q_BASE_ADDR_MASK        0x000ffffffffffffe0ULL

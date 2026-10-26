@@ -19,11 +19,15 @@
 #define ARM_LPAE_VALID      BIT(0)
 #define ARM_LPAE_TABLE      BIT(1)
 #define ARM_LPAE_AF         BIT(10)
+#define ARM_LPAE_NG         BIT(11)
 #define ARM_LPAE_SH_ISH     (3ULL<<8)
+#define ARM_LPAE_SH_OSH     (2ULL<<8)
 #define ARM_LPAE_AP_UNPRIV  BIT(6)
 #define ARM_LPAE_AP_RO      BIT(7)
 #define ARM_LPAE_ATTR_DEVICE (0ULL<<2)
 #define ARM_LPAE_ATTR_NORMAL (1ULL<<2)
+#define ARM_LPAE_ATTR_NC     (2ULL<<2)
+#define ARM_LPAE_MAIR        0x000000000044ff04ULL
 #define ARM_LPAE_PXN        BIT(53)
 #define ARM_LPAE_UXN        BIT(54)
 
