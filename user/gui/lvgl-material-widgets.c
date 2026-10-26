@@ -2,6 +2,7 @@
 
 #include"lvgl-material-private.h"
 #include<gui/lvgl-fonts.h>
+#include<errno.h>
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdlib.h>
@@ -185,8 +186,7 @@ lv_obj_t*aux_m3_list(lv_obj_t*parent){
 
 struct aux_m3_vlist{
 	lv_obj_t*list;
-	lv_obj_t*top;
-	lv_obj_t*bottom;
+	lv_obj_t*tail;
 	lv_obj_t**rows;
 	int32_t*offsets;
 	size_t count;
@@ -202,13 +202,17 @@ static int32_t aux_m3_vlist_row_height(aux_m3_vlist*list,size_t index){
 	return height>0?height:1;
 }
 
-static void aux_m3_vlist_measure(aux_m3_vlist*list){
+static int aux_m3_vlist_measure(aux_m3_vlist*list,size_t count,int32_t*offsets){
 	int32_t pad=lv_obj_get_style_pad_row(list->list,0);
-	if(!list->offsets)return;
-	list->offsets[0]=0;
-	for(size_t index=0;index<list->count;index++)
-		list->offsets[index+1]=list->offsets[index]+
-			aux_m3_vlist_row_height(list,index)+pad;
+	int64_t offset=0;
+	for(size_t index=0;index<count;index++){
+		offsets[index]=(int32_t)offset;
+		offset+=aux_m3_vlist_row_height(list,index);
+		if(index+1<count)offset+=pad;
+		if(offset>INT32_MAX)return -(errno=EOVERFLOW);
+	}
+	offsets[count]=(int32_t)offset;
+	return 0;
 }
 
 static size_t aux_m3_vlist_index(const aux_m3_vlist*list,int32_t y){
@@ -234,29 +238,26 @@ static void aux_m3_vlist_drop(aux_m3_vlist*list){
 	list->updating=updating;
 }
 
-static lv_obj_t*aux_m3_vlist_spacer(lv_obj_t*parent){
-	lv_obj_t*spacer=lv_obj_create(parent);
-	lv_obj_set_width(spacer,LV_PCT(100));
-	lv_obj_remove_flag(spacer,LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_remove_flag(spacer,LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_set_style_bg_opa(spacer,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_width(spacer,0,0);
-	lv_obj_set_style_pad_all(spacer,0,0);
-	return spacer;
+static lv_obj_t*aux_m3_vlist_sentinel(lv_obj_t*parent){
+	lv_obj_t*sentinel=lv_obj_create(parent);
+	lv_obj_remove_flag(sentinel,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(sentinel,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_set_style_bg_opa(sentinel,LV_OPA_TRANSP,0);
+	lv_obj_set_style_border_width(sentinel,0,0);
+	lv_obj_set_style_pad_all(sentinel,0,0);
+	return sentinel;
 }
 
-static void aux_m3_vlist_sync(aux_m3_vlist*list,bool force){
-	int32_t pad=lv_obj_get_style_pad_row(list->list,0);
+static int aux_m3_vlist_sync(aux_m3_vlist*list,bool force){
 	int32_t scroll,view;
 	size_t first,last,index;
-	if(!list->list)return;
+	if(!list->list)return -(errno=EINVAL);
 	if(!list->count){
 		list->updating=true;
 		aux_m3_vlist_drop(list);
-		if(list->top)lv_obj_delete(list->top),list->top=NULL;
-		if(list->bottom)lv_obj_delete(list->bottom),list->bottom=NULL;
+		if(list->tail)lv_obj_delete(list->tail),list->tail=NULL;
 		list->updating=false;
-		return;
+		return 0;
 	}
 	scroll=lv_obj_get_scroll_y(list->list);
 	if(scroll<0)scroll=0;
@@ -269,7 +270,7 @@ static void aux_m3_vlist_sync(aux_m3_vlist*list,bool force){
 	last=aux_m3_vlist_index(list,scroll+view)+1U+AUX_M3_VLIST_BUFFER;
 	if(last>list->count)last=list->count;
 	if(last<=first)last=(first+1U)<list->count?first+1U:list->count;
-	if(!force&&first==list->first&&last==list->last)return;
+	if(!force&&first==list->first&&last==list->last)return 0;
 	list->updating=true;
 	for(index=list->first;index<list->last;index++)
 		if(index<first||index>=last){
@@ -280,35 +281,31 @@ static void aux_m3_vlist_sync(aux_m3_vlist*list,bool force){
 		lv_obj_t*row=list->row?list->row(list->list,index,list->opaque):NULL;
 		if(!row){
 			row=lv_obj_create(list->list);
-			lv_obj_set_size(row,LV_PCT(100),aux_m3_vlist_row_height(list,index));
-			lv_obj_remove_flag(row,LV_OBJ_FLAG_SCROLLABLE);
+			if(!row){
+				list->updating=false;
+				return -1;
+			}
 		}
+		lv_obj_set_size(row,LV_PCT(100),aux_m3_vlist_row_height(list,index));
+		lv_obj_set_pos(row,0,list->offsets[index]);
+		lv_obj_remove_flag(row,LV_OBJ_FLAG_SCROLLABLE);
 		list->rows[index]=row;
 	}
-	if(first){
-		if(!list->top)list->top=aux_m3_vlist_spacer(list->list);
-		lv_obj_set_height(list->top,list->offsets[first]-pad);
-		lv_obj_move_to_index(list->top,0);
-	}else if(list->top){
-		lv_obj_delete(list->top);
-		list->top=NULL;
+	if(!list->tail&&!(list->tail=aux_m3_vlist_sentinel(list->list))){
+		list->updating=false;
+		return -1;
 	}
+	lv_obj_set_size(list->tail,LV_PCT(100),1);
+	lv_obj_set_pos(list->tail,0,list->offsets[list->count]-1);
 	{
-		int32_t base=list->top?1:0;
+		int32_t position=0;
 		for(index=first;index<last;index++)
-			lv_obj_move_to_index(list->rows[index],base+(int32_t)(index-first));
-		if(last<list->count){
-			if(!list->bottom)list->bottom=aux_m3_vlist_spacer(list->list);
-			lv_obj_set_height(list->bottom,
-				list->offsets[list->count]-pad-list->offsets[last]);
-			lv_obj_move_to_index(list->bottom,base+(int32_t)(last-first));
-		}else if(list->bottom){
-			lv_obj_delete(list->bottom);
-			list->bottom=NULL;
-		}
+			lv_obj_move_to_index(list->rows[index],position++);
+		lv_obj_move_to_index(list->tail,position);
 	}
 	list->first=first,list->last=last;
 	list->updating=false;
+	return 0;
 }
 
 static void aux_m3_vlist_scroll(lv_event_t*event){
@@ -320,9 +317,24 @@ static void aux_m3_vlist_deleted(lv_event_t*event){
 	aux_m3_vlist*list=lv_event_get_user_data(event);
 	if(!list)return;
 	free(list->rows),free(list->offsets);
-	list->list=NULL,list->top=NULL,list->bottom=NULL;
+	list->list=NULL,list->tail=NULL;
 	list->rows=NULL,list->offsets=NULL;
 	list->count=list->first=list->last=0;
+}
+
+static int aux_m3_vlist_arrays(size_t count,lv_obj_t***rows,int32_t**offsets){
+	if(!count){
+		*rows=NULL,*offsets=NULL;
+		return 0;
+	}
+	if(count>SIZE_MAX/sizeof(**rows)-1U||count>SIZE_MAX/sizeof(**offsets)-1U)
+		return -(errno=EOVERFLOW);
+	if(!(*rows=calloc(count,sizeof(**rows))))return -1;
+	if(!(*offsets=malloc((count+1U)*sizeof(**offsets)))){
+		free(*rows),*rows=NULL;
+		return -1;
+	}
+	return 0;
 }
 
 aux_m3_vlist*aux_m3_vlist_create(
@@ -332,52 +344,70 @@ aux_m3_vlist*aux_m3_vlist_create(
 	aux_m3_vlist*list;
 	if(!object)return NULL;
 	if(!(list=calloc(1,sizeof(*list))))return NULL;
-	list->list=object,list->count=count,list->height=height,list->row=row,list->opaque=opaque;
-	if(count&&!(list->rows=calloc(count,sizeof(*list->rows)))){
+	lv_obj_set_layout(object,LV_LAYOUT_NONE);
+	if(aux_m3_vlist_arrays(count,&list->rows,&list->offsets)<0){
 		free(list);
 		return NULL;
 	}
-	if(!(list->offsets=malloc((count+1U)*sizeof(*list->offsets)))){
-		free(list->rows),free(list);
+	list->list=object,list->count=count,list->height=height,list->row=row,list->opaque=opaque;
+	if(count&&aux_m3_vlist_measure(list,count,list->offsets)<0){
+		free(list->rows),free(list->offsets),free(list);
 		return NULL;
 	}
 	lv_obj_add_flag(object,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_scroll_dir(object,LV_DIR_VER);
 	lv_obj_set_scrollbar_mode(object,LV_SCROLLBAR_MODE_ACTIVE);
+	if(aux_m3_vlist_sync(list,true)<0){
+		free(list->rows),free(list->offsets),free(list);
+		return NULL;
+	}
 	lv_obj_add_event_cb(object,aux_m3_vlist_scroll,LV_EVENT_SCROLL,list);
 	lv_obj_add_event_cb(object,aux_m3_vlist_scroll,LV_EVENT_SIZE_CHANGED,list);
 	lv_obj_add_event_cb(object,aux_m3_vlist_deleted,LV_EVENT_DELETE,list);
-	aux_m3_vlist_measure(list);
-	aux_m3_vlist_sync(list,true);
 	return list;
 }
 
-void aux_m3_vlist_set_count(aux_m3_vlist*list,size_t count){
-	if(!list||!list->list)return;
+int aux_m3_vlist_set_count(aux_m3_vlist*list,size_t count){
+	lv_obj_t**rows;
+	int32_t*offsets;
+	int result;
+	if(!list||!list->list)return -(errno=EINVAL);
+	if(aux_m3_vlist_arrays(count,&rows,&offsets)<0)return -1;
+	if(count&&aux_m3_vlist_measure(list,count,offsets)<0){
+		free(rows),free(offsets);
+		return -1;
+	}
 	aux_m3_vlist_drop(list);
 	free(list->offsets),free(list->rows);
-	list->count=count;
-	list->rows=count?calloc(count,sizeof(*list->rows)):NULL;
-	list->offsets=malloc((count+1U)*sizeof(*list->offsets));
-	if((count&&!list->rows)||!list->offsets){
-		list->count=0,list->first=list->last=0;
-		return;
+	list->count=count,list->rows=rows,list->offsets=offsets;
+	if((result=aux_m3_vlist_sync(list,true))<0)return result;
+	list->updating=true;
+	lv_obj_readjust_scroll(list->list,LV_ANIM_OFF);
+	list->updating=false;
+	return aux_m3_vlist_sync(list,true);
+}
+
+int aux_m3_vlist_refresh(aux_m3_vlist*list){
+	int32_t*offsets;
+	if(!list||!list->list)return -(errno=EINVAL);
+	if(!list->count){
+		aux_m3_vlist_drop(list);
+		return aux_m3_vlist_sync(list,true);
 	}
-	aux_m3_vlist_measure(list);
-	aux_m3_vlist_sync(list,true);
+	if(!(offsets=malloc((list->count+1U)*sizeof(*offsets))))return -1;
+	if(aux_m3_vlist_measure(list,list->count,offsets)<0){
+		free(offsets);
+		return -1;
+	}
+	aux_m3_vlist_drop(list);
+	free(list->offsets),list->offsets=offsets;
+	return aux_m3_vlist_sync(list,true);
 }
 
-void aux_m3_vlist_refresh(aux_m3_vlist*list){
-	if(!list||!list->list)return;
+int aux_m3_vlist_invalidate(aux_m3_vlist*list){
+	if(!list||!list->list)return -(errno=EINVAL);
 	aux_m3_vlist_drop(list);
-	aux_m3_vlist_measure(list);
-	aux_m3_vlist_sync(list,true);
-}
-
-void aux_m3_vlist_invalidate(aux_m3_vlist*list){
-	if(!list||!list->list)return;
-	aux_m3_vlist_drop(list);
-	aux_m3_vlist_sync(list,true);
+	return aux_m3_vlist_sync(list,true);
 }
 
 void aux_m3_vlist_destroy(aux_m3_vlist*list){

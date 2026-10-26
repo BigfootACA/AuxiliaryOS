@@ -151,9 +151,9 @@ extern aux_m3_vlist*aux_m3_vlist_create(
 	lv_obj_t*list,size_t count,aux_m3_vlist_height_fn height,
 	aux_m3_vlist_row_fn row,void*opaque
 );
-extern void aux_m3_vlist_set_count(aux_m3_vlist*list,size_t count);
-extern void aux_m3_vlist_refresh(aux_m3_vlist*list);
-extern void aux_m3_vlist_invalidate(aux_m3_vlist*list);
+extern int aux_m3_vlist_set_count(aux_m3_vlist*list,size_t count);
+extern int aux_m3_vlist_refresh(aux_m3_vlist*list);
+extern int aux_m3_vlist_invalidate(aux_m3_vlist*list);
 extern void aux_m3_vlist_destroy(aux_m3_vlist*list);
 
 extern lv_obj_t*aux_m3_list_item_trailing(lv_obj_t*item);

@@ -2,6 +2,7 @@
 
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-evdev.h>
+#include<gui/lvgl-material.h>
 #include<gui/wm-protocol.h>
 #include<gui/window-client.h>
 #include<errno.h>
@@ -98,6 +99,80 @@ static void test_direct_evdev_key(aux_lv_window*window,lv_obj_t*textarea){
 static void button_clicked(lv_event_t*event){
 	(void)event;
 	button_clicks++;
+}
+
+#define VLIST_ROWS 200U
+#define VLIST_ROW_HEIGHT 40
+#define VLIST_PAD 2
+
+static int32_t vlist_height(size_t index,void*opaque){
+	(void)index,(void)opaque;
+	return VLIST_ROW_HEIGHT;
+}
+
+static lv_obj_t*vlist_row(lv_obj_t*parent,size_t index,void*opaque){
+	lv_obj_t*row=lv_obj_create(parent);
+	(void)opaque;
+	lv_obj_set_user_data(row,(void*)(uintptr_t)(index+1));
+	return row;
+}
+
+static lv_obj_t*vlist_find(lv_obj_t*list,size_t index){
+	for(int32_t i=0;i<lv_obj_get_child_count(list);i++){
+		lv_obj_t*row=lv_obj_get_child(list,i);
+		if((size_t)(uintptr_t)lv_obj_get_user_data(row)==index+1)return row;
+	}
+	return NULL;
+}
+
+static bool vlist_range(lv_obj_t*list,int32_t content){
+	int32_t remaining=lv_obj_get_scroll_y(list)+lv_obj_get_scroll_bottom(list);
+	int32_t expected=content-lv_obj_get_content_height(list);
+	return remaining>=expected-1&&remaining<=expected+1;
+}
+
+static void test_virtual_list(lv_obj_t*screen){
+	lv_obj_t*list=lv_obj_create(screen);
+	aux_m3_vlist*state;
+	int32_t position=VLIST_ROWS*VLIST_ROW_HEIGHT+(VLIST_ROWS-1)*VLIST_PAD;
+	lv_obj_set_pos(list,8,8);
+	lv_obj_set_size(list,200,200);
+	lv_obj_set_style_pad_all(list,0,0);
+	lv_obj_set_style_pad_row(list,VLIST_PAD,0);
+	state=aux_m3_vlist_create(list,VLIST_ROWS,vlist_height,vlist_row,NULL);
+	lv_obj_update_layout(list);
+	check(state!=NULL&&lv_obj_get_child_count(list)<VLIST_ROWS/4&&
+		vlist_range(list,position),
+		"virtual list keeps its scroll range while materializing one viewport");
+	check(vlist_find(list,0)&&!vlist_find(list,VLIST_ROWS-1),
+		"virtual list starts at the first logical row");
+	lv_obj_scroll_to_y(list,100*(VLIST_ROW_HEIGHT+VLIST_PAD),LV_ANIM_OFF);
+	lv_obj_update_layout(list);
+	{
+		lv_obj_t*row=vlist_find(list,100);
+		int32_t scroll=lv_obj_get_scroll_y(list);
+		check(row&&lv_obj_get_y(row)==100*(VLIST_ROW_HEIGHT+VLIST_PAD)&&
+			lv_obj_get_y(row)+VLIST_ROW_HEIGHT>scroll&&lv_obj_get_y(row)<scroll+200,
+			"virtual list keeps a middle row at its logical offset and visible");
+	}
+	check(!vlist_find(list,0),"virtual list recycles rows that leave its window");
+	lv_obj_scroll_to_y(list,INT32_MAX,LV_ANIM_OFF);
+	lv_obj_update_layout(list);
+	{
+		lv_obj_t*row=vlist_find(list,VLIST_ROWS-1);
+		check(row&&lv_obj_get_y(row)==(VLIST_ROWS-1)*(VLIST_ROW_HEIGHT+VLIST_PAD)&&
+			vlist_range(list,position),
+			"virtual list reaches the last row without moving its scroll range");
+	}
+	lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
+	lv_obj_update_layout(list);
+	check(vlist_find(list,0)&&!vlist_find(list,VLIST_ROWS-1),
+		"virtual list restores the first row after scrolling back");
+	check(aux_m3_vlist_set_count(state,SIZE_MAX)<0&&errno==EOVERFLOW&&
+		vlist_find(list,0)&&vlist_range(list,position),
+		"a failed resize preserves the virtual list and its scroll range");
+	aux_m3_vlist_destroy(state);
+	lv_obj_delete(list);
 }
 
 static void mock_reset(void);
@@ -471,6 +546,7 @@ int main(void){
 	lv_obj_set_scroll_dir(scroll,LV_DIR_ALL);
 	scroll_content=lv_obj_create(scroll);
 	lv_obj_set_size(scroll_content,360,360);
+	test_virtual_list(screen);
 	lv_obj_update_layout(screen);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();
