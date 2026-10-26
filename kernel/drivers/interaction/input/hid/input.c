@@ -254,7 +254,7 @@ static int hidinput_output_event(input_dev*input,unsigned type,unsigned code,int
 				field->usages[ui].type==EV_LED&&field->usages[ui].code==code){
 				unsigned index=ui<field->report_count?ui:field->report_count-1U;
 				field->value[index]=value?1:0;
-				return usbhid_set_output(hid,report);
+				return hid_set_output(hid,report);
 			}
 		}
 	}
@@ -268,14 +268,9 @@ int hidinput_connect(hid_device*hid){
 	hid->input=(input_dev){
 		.name=hid->name,
 		.phys=hid->phys,
-		.dev=hid->interface->udev->bus->hcd->dev,
+		.dev=hid_get_parent(hid),
 		.driver_data=hid,
-		.id={
-			.bustype=BUS_USB,
-			.vendor=usb_get_le16(&hid->interface->udev->descriptor.idVendor),
-			.product=usb_get_le16(&hid->interface->udev->descriptor.idProduct),
-			.version=usb_get_le16(&hid->interface->udev->descriptor.bcdDevice),
-		},
+		.id=hid_get_id(hid),
 		.kind=INPUT_DEVICE_GENERIC,
 		.output_event=hidinput_output_event,
 	};

@@ -317,6 +317,7 @@ extern "C"{
 
 #define BUS_PCI     0x01
 #define BUS_USB     0x03
+#define BUS_BLUETOOTH 0x05
 #define BUS_VIRTUAL 0x06
 #define BUS_I2C     0x18
 #define BUS_HOST    0x19

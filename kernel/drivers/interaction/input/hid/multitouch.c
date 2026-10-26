@@ -95,7 +95,7 @@ static int32_t hid_mt_signed_value(uint32_t value,unsigned size){
 }
 
 static unsigned hid_mt_feature_contact_max(hid_device*hid,unsigned application){
-	if(!hid||!hid->interface||!hid->interface->udev||!hid->interface->udev->registered)return 0;
+	if(!hid||(!hid->ll_driver&&(!hid->interface||!hid->interface->udev||!hid->interface->udev->registered)))return 0;
 	for(unsigned id=0;id<HID_MAX_REPORT_IDS;id++){
 		hid_report*report=hid->reports[HID_FEATURE_REPORT][id];
 		uint8_t*buffer;
@@ -105,7 +105,7 @@ static unsigned hid_mt_feature_contact_max(hid_device*hid,unsigned application){
 		length=(report->size+7U)/8U+1U;
 		if(length<2U||length>HID_MAX_BUFFER_SIZE+1U)continue;
 		if(!(buffer=zalloc(length)))return 0;
-		r=usbhid_raw_request(hid,id,buffer,length,HID_FEATURE_REPORT,true,&actual);
+		r=hid_raw_request(hid,id,buffer,length,HID_FEATURE_REPORT,true,&actual);
 		if(r||actual<length){
 			free(buffer);
 			continue;

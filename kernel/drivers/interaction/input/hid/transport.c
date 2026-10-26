@@ -156,7 +156,7 @@ static void usbhid_put_bits(uint8_t*data,unsigned offset,unsigned size,uint32_t 
 	}
 }
 
-int usbhid_set_output(hid_device*hid,hid_report*report){
+int hid_set_output(hid_device*hid,hid_report*report){
 	uint8_t*buffer;
 	size_t length;
 	int r;
@@ -171,7 +171,16 @@ int usbhid_set_output(hid_device*hid,hid_report*report){
 			usbhid_put_bits(buffer+(hid->numbered[HID_OUTPUT_REPORT]?1U:0U),
 				field->report_offset+i*field->report_size,field->report_size,(uint32_t)field->value[i]);
 	}
-	r=usb_control_msg(
+	if(hid->ll_driver){
+		size_t actual=0;
+		if(!hid->numbered[HID_OUTPUT_REPORT]){
+			uint8_t*numbered=malloc(length+1);
+			if(!numbered){free(buffer);return ENOMEM;}
+			numbered[0]=0;memcpy(numbered+1,buffer,length);
+			r=hid_raw_request(hid,report->id,numbered,length+1,HID_OUTPUT_REPORT,false,&actual);
+			free(numbered);
+		}else r=hid_raw_request(hid,report->id,buffer,length,HID_OUTPUT_REPORT,false,&actual);
+	}else r=usb_control_msg(
 		hid->interface->udev,USB_DIR_OUT|USB_TYPE_CLASS|USB_RECIP_INTERFACE,
 		HID_REQ_SET_REPORT,(uint16_t)HID_REPORT_TYPE_OUTPUT<<8|report->id,
 		hid->interface->number,buffer,length,NULL
@@ -179,6 +188,8 @@ int usbhid_set_output(hid_device*hid,hid_report*report){
 	free(buffer);
 	return r;
 }
+
+int usbhid_set_output(hid_device*hid,hid_report*report){return hid_set_output(hid,report);}
 
 int usbhid_raw_request(
 	hid_device*hid,unsigned report_number,uint8_t*buffer,size_t length,

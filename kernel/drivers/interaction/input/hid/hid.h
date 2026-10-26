@@ -12,6 +12,7 @@
 #include<kernel/task/task.h>
 #include<kernel/usb/usb.h>
 #include<kernel/interaction/input/input.h>
+#include<kernel/interaction/input/hid.h>
 
 #define HID_MAX_DESCRIPTOR_SIZE 4096U
 #define HID_MAX_BUFFER_SIZE     16384U
@@ -167,6 +168,10 @@ struct hid_collection{
 };
 
 struct hid_device{
+	device*parent;
+	input_id id;
+	const struct hid_ll_driver*ll_driver;
+	void*transport_data;
 	usb_interface*interface;
 	usb_endpoint*input_endpoint;
 	hid_report*reports[3][HID_MAX_REPORT_IDS];

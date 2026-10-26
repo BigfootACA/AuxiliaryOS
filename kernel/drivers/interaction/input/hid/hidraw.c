@@ -251,7 +251,7 @@ static int hidraw_send_report(hidraw_client*client,uint8_t*copy,size_t length,si
 	spinlock_unlock(&device->lock);
 	if(!r){
 		size_t actual=0;
-		r=usbhid_raw_request(device->hid,copy[0],copy,length,HID_OUTPUT_REPORT,false,&actual);
+		r=hid_raw_request(device->hid,copy[0],copy,length,HID_OUTPUT_REPORT,false,&actual);
 		if(!r)*writes=actual;
 	}
 	mutex_unlock(&device->io_lock);
@@ -348,7 +348,7 @@ static int hidraw_report_ioctl(
 		r=EFAULT;
 		goto out;
 	}
-	r=usbhid_raw_request(hid,buffer[0],buffer,length,report_type,get,&actual);
+	r=hid_raw_request(hid,buffer[0],buffer,length,report_type,get,&actual);
 	if(r)goto out;
 	actual=MIN(actual,length);
 	if(get&&actual&&mm_copy_to_user(mm,value,buffer,actual)!=0){
@@ -417,10 +417,11 @@ static int hidraw_ioctl(file*fo,uint64_t action,uint64_t value,struct mm_struct*
 		goto out;
 	}
 	if(action==HIDIOCGRAWINFO){
+		input_id id=hid_get_id(hid);
 		struct hidraw_devinfo info={
-			.bustype=BUS_USB,
-			.vendor=(int16_t)usb_get_le16(&hid->interface->udev->descriptor.idVendor),
-			.product=(int16_t)usb_get_le16(&hid->interface->udev->descriptor.idProduct),
+			.bustype=id.bustype,
+			.vendor=(int16_t)id.vendor,
+			.product=(int16_t)id.product,
 		};
 		if(!mm||!value){
 			r=EFAULT;
@@ -484,7 +485,7 @@ static int hidraw_descriptor_read(void *context, uint64_t offset, void *buffer, 
 static void hidraw_publish_descriptor(hidraw_device *device, hid_device *hid)
 {
 	static unsigned int sequence;
-	usb_device *udev = hid->interface->udev;
+	input_id identity = hid_get_id(hid);
 	unsigned int id = __atomic_fetch_add(&sequence, 1, __ATOMIC_RELAXED) & 0xffffU;
 
 	if (!hid->report_descriptor || !hid->report_descriptor_length)
@@ -496,11 +497,9 @@ static void hidraw_publish_descriptor(hidraw_device *device, hid_device *hid)
 	device->descriptor_length = hid->report_descriptor_length;
 	snprintf(device->descriptor_paths[0], sizeof(device->descriptor_paths[0]),
 		 "/class/hidraw/%s/device/report_descriptor", device->path);
-	/* Bus 0003 is BUS_USB, matching Linux HID device names. */
 	snprintf(device->descriptor_paths[1], sizeof(device->descriptor_paths[1]),
-		 "/bus/hid/devices/0003:%04X:%04X.%04X/report_descriptor",
-		 usb_get_le16(&udev->descriptor.idVendor),
-		 usb_get_le16(&udev->descriptor.idProduct), id);
+		 "/bus/hid/devices/%04X:%04X:%04X.%04X/report_descriptor",
+		 identity.bustype, identity.vendor, identity.product, id);
 	for (unsigned int i = 0; i < ARRAY_SIZE(device->descriptor_files); i++) {
 		int r;
 
@@ -536,7 +535,7 @@ static void hidraw_retire_descriptor(hidraw_device *device)
 int hidraw_connect(hid_device*hid){
 	hidraw_device*device;
 	int r=ENOSPC;
-	if(unlikely(!hid||!hid->interface))return EINVAL;
+	if(unlikely(!hid||(!hid->interface&&!hid->ll_driver)))return EINVAL;
 	if(unlikely(!(device=zalloc(sizeof(*device)))))return ENOMEM;
 	spinlock_init(&device->lock),mutex_init(&device->io_lock,"hidraw-io");
 	device->wait=wait_queue_initiator("hidraw");
