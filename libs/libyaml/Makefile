@@ -1,13 +1,14 @@
 # libyaml 0.2.5, unmodified but for src/config.h, as a shared library for userspace.
 
-target-libs-libyaml := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/libs/libyaml/src/*.c)))
+target-libs-libyaml := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/libs/libyaml/upstream/src/*.c)))
 
 target-flags-libs-libyaml += \
 	-fPIC \
 	-DUSER \
 	-DHAVE_CONFIG_H=1 \
-	-I$(TOPDIR)/libs/libyaml/include \
-	-I$(TOPDIR)/libs/libyaml/src \
+	-I$(TOPDIR)/libs/libyaml/upstream/include \
+	-I$(TOPDIR)/libs/libyaml/upstream/src \
+	-iquote$(TOPDIR)/libs/libyaml/src \
 	-Wno-unused-parameter \
 	-Wno-unused-value \
 	-Wno-sign-compare \

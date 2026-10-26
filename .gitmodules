@@ -16,3 +16,6 @@
 [submodule "libs/cjson/upstream"]
 	path = libs/cjson/upstream
 	url = https://github.com/DaveGamble/cJSON.git
+[submodule "libs/libyaml/upstream"]
+	path = libs/libyaml/upstream
+	url = https://github.com/yaml/libyaml.git
