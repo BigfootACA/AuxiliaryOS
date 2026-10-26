@@ -2,6 +2,8 @@
 #include<errno.h>
 #include<kernel/core/module.h>
 
+extern void module_test_note_init(const char*name);
+
 int module_test_data=17;
 const char module_test_ro[]="module";
 static bool enabled=true;
@@ -15,7 +17,10 @@ EXPORT_SYMBOL_GPL(module_test_value);
 EXPORT_SYMBOL(module_test_data);
 EXPORT_SYMBOL(module_test_ro);
 
-static int initialize(void){return label&&label[0]=='m'?0:EINVAL;}
+static int initialize(void){
+	module_test_note_init("module-base");
+	return label&&label[0]=='m'?0:EINVAL;
+}
 static int finish(void){return 0;}
 module_init(initialize);
 module_exit(finish);

@@ -10,7 +10,8 @@ ifeq ($(CONFIG_MODULE_SELFTEST),y)
 target-kernel += $(O)/kernel/module/selftest.c.o
 target-kernel += $(O)/kernel/module/usb-selftest.c.o
 	module-names += module-base module-user module-missing module-nongpl module-usb \
-		module-failed module-compat module-dual module-libc module-bad-depends module-duplicate
+		module-failed module-compat module-dual module-libc module-bad-depends module-duplicate \
+		module-dependent
 	module-objects-module-base := $(O)/kernel/module/tests/base.c.o
 	module-objects-module-user := $(O)/kernel/module/tests/user.c.o
 	module-objects-module-missing := $(O)/kernel/module/tests/missing.c.o
@@ -22,6 +23,7 @@ target-kernel += $(O)/kernel/module/usb-selftest.c.o
 	module-objects-module-libc := $(O)/kernel/module/tests/libc.c.o
 	module-objects-module-bad-depends := $(O)/kernel/module/tests/bad-depends.c.o
 	module-objects-module-duplicate := $(O)/kernel/module/tests/duplicate.c.o
+	module-objects-module-dependent := $(O)/kernel/module/tests/dependent.c.o
 target-flags-kernel-module-tests += -DMODULE -fno-lto -mcmodel=large
 endif
 

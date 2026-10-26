@@ -63,6 +63,9 @@ static list*vmalloc_areas=NULL;
 static spinlock vmalloc_lock=spinlock_initiator;
 static size_t vmalloc_bytes=0;
 static size_t vmalloc_pages=0;
+#ifdef CONFIG_MODULE_SELFTEST
+bool vmalloc_test_fail_unmap;
+#endif
 
 size_t vmalloc_reserved(void){
 	return vmalloc_bytes;
@@ -334,6 +337,12 @@ static int unmap_area(vm_struct*a){
 	uintn_t va;
 	page*p;
 	table_desc*d;
+#ifdef CONFIG_MODULE_SELFTEST
+	if(vmalloc_test_fail_unmap){
+		vmalloc_test_fail_unmap=false;
+		return ENOMEM;
+	}
+#endif
 	if(a->external_physical)return mm_unmap_virt(a->addr,a->size);
 	for(va=a->addr;va<a->addr+a->size;va+=PAGE_SIZE){
 		if(!(d=mmu_lookup_map(va,&lvl)))continue;

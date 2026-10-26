@@ -65,5 +65,6 @@ extern bool module_name_valid(const char*name);
 extern int module_pin_dependency(module*m,const char*name,unsigned depth);
 #ifdef CONFIG_MODULE_SELFTEST
 extern bool module_test_fail_memory_free;
+extern bool vmalloc_test_fail_unmap;
 #endif
 #endif

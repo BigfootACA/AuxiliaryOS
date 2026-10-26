@@ -7,6 +7,8 @@
 
 static unsigned passed,failed;
 static unsigned exit_calls;
+static char init_order[4][32];
+static unsigned init_order_count;
 #define check(test) do{if(test)passed++;else{failed++;log_error("FAIL: %s",#test);}}while(0)
 
 void module_test_put(const char*name){
@@ -19,6 +21,18 @@ EXPORT_SYMBOL(module_test_put);
 
 void module_test_note_exit(void){exit_calls++;}
 EXPORT_SYMBOL(module_test_note_exit);
+
+void module_test_note_init(const char*name){
+	if(init_order_count<ARRAY_SIZE(init_order))
+		strlcpy(init_order[init_order_count],name,sizeof(init_order[0]));
+	init_order_count++;
+}
+EXPORT_SYMBOL(module_test_note_init);
+
+static void reset_init_order(void){
+	init_order_count=0;
+	memset(init_order,0,sizeof(init_order));
+}
 
 static void release_imports(module*consumer){
 	for(size_t i=0;i<consumer->ndependencies;i++)module_put(consumer->dependencies[i]);
@@ -115,16 +129,44 @@ static void test_unload_contract(void){
 static void test_metadata_before_dependencies(void){
 	void*image=NULL;
 	size_t size=0;
-	check(read_image("/lib/modules/module-nongpl.ko",&image,&size));
+	check(read_image("/lib/modules/module-dependent.ko",&image,&size));
 	if(!image)return;
 	uint8_t*vermagic=find_text(image,size,"vermagic=");
 	check(vermagic!=NULL);
 	if(vermagic){
+		reset_init_order();
 		vermagic[9]^=1;
 		check(module_load("bad-vermagic-dep",image,size,NULL)==ENOEXEC);
+		check(init_order_count==0);
 		check(module_unload("module-base")==ENOENT);
+		vermagic[9]^=1;
+		reset_init_order();
+		check(module_load("module-dependent",image,size,NULL)==0);
+		check(init_order_count==2);
+		check(!strcmp(init_order[0],"module-base"));
+		check(!strcmp(init_order[1],"module-dependent"));
+		check(module_unload("module-dependent")==0);
+		check(module_unload("module-base")==0);
 	}
 	free(image);
+}
+
+static void test_vfree_failure(void){
+	void*image=NULL;
+	size_t size=0;
+	check(read_image("/lib/modules/module-base.ko",&image,&size));
+	if(!image)return;
+	check(module_load("module-base",image,size,"label=module")==0);
+	free(image);
+	module*found=NULL;
+	for(module*m=modules;m;m=m->next)if(!strcmp(m->name,"module-base")){found=m;break;}
+	check(found!=NULL);
+	vmalloc_test_fail_unmap=true;
+	check(module_unload("module-base")==ENOMEM);
+	check(found&&found->state==MODULE_GOING);
+	check(found&&found->image&&!found->exports&&!found->nexports);
+	check(module_unload("module-base")==0);
+	check(module_unload("module-base")==ENOENT);
 }
 
 static void test_invalid_images(void){
@@ -191,6 +233,7 @@ static int module_selftest(void){
 	check(identity_valid());
 	test_unload_contract();
 	test_metadata_before_dependencies();
+	test_vfree_failure();
 	check(module_request("module-missing")==ENOENT);
 	check(module_load_file("/lib/modules/module-base.ko","label=bad")==EINVAL);
 	check(module_load_file("/lib/modules/module-base.ko","module_test_data=08")==EINVAL);

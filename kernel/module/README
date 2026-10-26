@@ -71,8 +71,9 @@ new PCI/USB alias events.
 Tests
 -----
 MODULE_SELFTEST adds test modules and driver_selftest=modules. It exercises
-parameters, imports, license restrictions, dependencies, rejected ELF files,
-load/unload loops, alias matching, page permissions and busy PCI bindings.
+parameters, imports, license restrictions, dependency initialization order,
+rejected ELF files, injected vfree failures, load/unload loops, alias matching,
+page permissions and busy PCI bindings.
 module-reloc-test runs host checks for arm64 and x86_64 relocations.
 utils/run-module-tests.sh boots SMP1/SMP4; utils/test-modules-userspace.py drives
 the command applets and autoload service through the serial shell. Run build
