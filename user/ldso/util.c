@@ -35,8 +35,17 @@ void*ldso_memset(void*dst,int c,size_t n){
 	return dst;
 }
 
+/* Same body as ldso_memset; avoid a GOT trampoline under -fno-plt. */
+void*memset(void*dst,int c,size_t n)__attribute__((alias("ldso_memset")));
+
 int ldso_strcmp(const char*a,const char*b){
 	while(*a&&*a==*b){a++;b++;}
+	return (unsigned char)*a-(unsigned char)*b;
+}
+
+int ldso_strncmp(const char*a,const char*b,size_t n){
+	while(n&&*a&&*a==*b){a++;b++;n--;}
+	if(!n)return 0;
 	return (unsigned char)*a-(unsigned char)*b;
 }
 
@@ -48,4 +57,27 @@ size_t ldso_strlen(const char*s){
 
 void ldso_strcpy(char*dst,const char*src){
 	while((*dst++=*src++));
+}
+
+void ldso_strlcpy(char*dst,const char*src,size_t size){
+	size_t i=0;
+	if(!size)return;
+	while(i+1<size&&src[i]){dst[i]=src[i];i++;}
+	dst[i]=0;
+}
+
+const char*ldso_strchr(const char*s,int c){
+	for(;*s;s++)if(*s==c)return s;
+	return c?NULL:s;
+}
+
+const char*ldso_strrchr(const char*s,int c){
+	const char*last=NULL;
+	for(;*s;s++)if(*s==c)last=s;
+	return c?last:(*s==c?s:last);
+}
+
+int ldso_starts(const char*s,const char*prefix){
+	while(*prefix)if(*s++!=*prefix++)return 0;
+	return 1;
 }

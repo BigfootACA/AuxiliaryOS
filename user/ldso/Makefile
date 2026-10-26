@@ -3,6 +3,7 @@
 target-user-ldso += $(O)/user/ldso/main.c.o
 target-user-ldso += $(O)/user/ldso/load.c.o
 target-user-ldso += $(O)/user/ldso/reloc.c.o
+target-user-ldso += $(O)/user/ldso/runtime.c.o
 target-user-ldso += $(O)/user/ldso/util.c.o
 target-user-ldso += $(O)/user/libc/$(ARCH).S.o
 
