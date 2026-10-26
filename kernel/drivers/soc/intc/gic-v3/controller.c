@@ -171,12 +171,21 @@ void gic_v3_disable(irq_data*data){
 }
 
 int gic_v3_get_state(irq_data*data,irqchip_irq_state which,bool*state){
-	gic_v3*gic=data->chip_data;
-	if(which!=IRQCHIP_STATE_MASKED||data->hwirq>=IRQ_LPI_BASE)return ENOTSUP;
-	unsigned offset;
-	void*base=gic_v3_irq_base(gic,data->hwirq,&offset,GICD_ISENABLER,GICD_ISENABLERNE,32U);
+	gic_v3*gic;
+	unsigned offset,standard,extended;
+	if(!data||!state||!(gic=data->chip_data))return EINVAL;
+	if(data->hwirq>=1020U&&data->hwirq<=GIC_INTID_SPURIOUS)return EINVAL;
+	if(data->hwirq>=IRQ_LPI_BASE)return ENOTSUP;
+	switch(which){
+		case IRQCHIP_STATE_MASKED:standard=GICD_ISENABLER,extended=GICD_ISENABLERNE;break;
+		case IRQCHIP_STATE_PENDING:standard=GICD_ISPENDR,extended=GICD_ISPENDRNE;break;
+		case IRQCHIP_STATE_ACTIVE:standard=GICD_ISACTIVER,extended=GICD_ISACTIVERNE;break;
+		default:return ENOTSUP;
+	}
+	void*base=gic_v3_irq_base(gic,data->hwirq,&offset,standard,extended,32U);
 	if(!base)return EINVAL;
-	*state=!(mmio_read32((uint8_t*)base+offset)&BIT((unsigned)data->hwirq%32));
+	*state=!!(mmio_read32((uint8_t*)base+offset)&BIT((unsigned)data->hwirq%32));
+	if(which==IRQCHIP_STATE_MASKED)*state=!*state;
 	return 0;
 }
 

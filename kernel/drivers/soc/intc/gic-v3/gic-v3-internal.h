@@ -42,7 +42,9 @@
 #define GICD_IGROUPRNE         0x1000U
 #define GICD_ISENABLERNE       0x1200U
 #define GICD_ICENABLERNE       0x1400U
+#define GICD_ISPENDRNE         0x1600U
 #define GICD_ICPENDRNE         0x1800U
+#define GICD_ISACTIVERNE       0x1a00U
 #define GICD_ICACTIVERNE       0x1c00U
 #define GICD_IPRIORITYRNE      0x2000U
 #define GICD_ICFGRNE           0x3000U
