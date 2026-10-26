@@ -103,7 +103,34 @@ static void found_supplier(device*consumer,device*supplier,of_node*node,const ch
 	if(supplier)*(bool*)data=true;
 }
 
+static bool single_supplier_ref(const char*name){
+	size_t n=strlen(name);
+	return (n>7&&!strcmp(name+n-7,"-supply"))||!strcmp(name,"msi-parent")?
+		1:!strncmp(name,"pinctrl-",8)&&name[8]>='0'&&name[8]<='9'?2:0;
+}
+
 bool device_bus_has_supplier(device*consumer,device*supplier){
+	fdt tree;
+	int len;
+	const fdt32_t*phandle;
+	if(!consumer||!supplier||of_node_get_fdt(&consumer->of)!=of_node_get_fdt(&supplier->of))return false;
+	tree=of_node_get_fdt(&supplier->of);
+	if(!tree)return false;
+	phandle=fdt_getprop(tree,supplier->of.node,"phandle",&len);
+	if(!phandle||len!=4)phandle=fdt_getprop(tree,supplier->of.node,"linux,phandle",&len);
+	if(phandle&&len==4){
+		uint32_t target=fdt32_to_cpu(*phandle);
+		int off;
+		fdt_for_each_property_offset(off,tree,consumer->of.node){
+			const char*name;
+			const fdt32_t*value=fdt_getprop_by_offset(tree,off,&name,&len);
+			if(!value||!name)continue;
+			int kind=single_supplier_ref(name);
+			if(!kind)continue;
+			if(kind==1&&len>=4&&fdt32_to_cpu(value[0])==target)return true;
+			if(kind==2)for(int i=0;i<len/4;i++)if(fdt32_to_cpu(value[i])==target)return true;
+		}
+	}
 	bool found=false;
 	if(consumer&&supplier)device_for_each_supplier(consumer,match_supplier,supplier,found_supplier,&found);
 	return found;
