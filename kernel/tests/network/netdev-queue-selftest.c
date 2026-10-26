@@ -996,7 +996,7 @@ static int netdev_registry_selftest(void)
 	task *sender = NULL;
 	uint64_t deadline;
 	unsigned int cursor = 0, reads = 0, hits = 0;
-	int binding, r = 0;
+	int binding, join_error = 0, r = 0;
 	bool masked, registered = false, started = false, drained = true;
 
 	checks = failures = 0;
@@ -1011,8 +1011,10 @@ static int netdev_registry_selftest(void)
 	    task_bind_cpu(task_current(), 0))
 		return EBUSY;
 	task_yield();
-	if (irq_get_irqchip_state(REGISTRY_TEST_SGI, IRQCHIP_STATE_MASKED, &masked) || !masked)
+	if (irq_get_irqchip_state(REGISTRY_TEST_SGI, IRQCHIP_STATE_MASKED, &masked) || !masked) {
+		r = ENOTSUP;
 		goto out;
+	}
 	fixture = queue_create(4);
 	if (!fixture)
 		goto out;
@@ -1052,8 +1054,8 @@ out:
 	if (test)
 		__atomic_store_n(&test->stop, true, __ATOMIC_RELEASE);
 	if (started) {
-		r = task_join(sender, NULL);
-		drained = !r;
+		join_error = task_join(sender, NULL);
+		drained = !join_error;
 		task_msleep(1);
 	} else if (sender) {
 		task_free(sender);
@@ -1068,12 +1070,17 @@ out:
 		if (!r)
 			r = cleanup;
 	}
+	if (join_error && !r)
+		r = join_error;
 	if (test)
 		hits = __atomic_load_n(&test->hits, __ATOMIC_ACQUIRE);
-	if (started)
+	if (started) {
+		queue_check(!join_error,
+			    "join the completion IRQ sender before releasing its context");
 		queue_check(!r && reads && hits &&
 			    !__atomic_load_n(&test->errors, __ATOMIC_RELAXED),
 			    "registry lookups and snapshots progress across hard IRQ get, wake and put");
+	}
 	if (drained) {
 		if (fixture)
 			queue_cleanup(fixture);
@@ -1088,11 +1095,12 @@ out:
 skip:
 #endif
 	log_info("netdev registry IRQ test requires two CPUs and a free SGI");
-	return 0;
+	return ENOTSUP;
 }
 
-REGISTER_DRIVER_SELFTEST(netdev_registry, "netdev-registry", "Network registry across completion IRQs",
-			netdev_registry_selftest, SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(netdev_registry, "netdev-registry",
+			 "Network registry across completion IRQs",
+			 netdev_registry_selftest, SELFTEST_ALLOW_ENOTSUP);
 
 static int netdev_queue_selftest(void)
 {
