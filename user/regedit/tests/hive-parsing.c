@@ -179,6 +179,57 @@ static void test_header_recovery(void){
 	hivex_close(hive),free(data),unlink(path);
 }
 
+static void test_shared_value_delete(void){
+	const char*path=TEST_DIRECTORY "/hive-parsing-shared.hive";
+	for(unsigned big=0;big<2;big++){
+		check((big?gui_test_make_bigdata_hive(path):gui_test_make_hive(path))==0,
+			"prepare a shared value data hive");
+		hive_h*hive=hivex_open(path,HIVEX_OPEN_WRITE);
+		hive_node_h root=hivex_root(hive);
+		char bytes[8]={1,2,3,4,5,6,7,8};
+		hive_set_value one={.key="One",.t=hive_t_REG_BINARY,.len=8,.value=bytes};
+		hive_set_value two={.key="Two",.t=hive_t_REG_BINARY,.len=8,.value=bytes};
+		if(!big)check(hivex_node_set_value(hive,root,&one,0)==0&&
+			hivex_node_set_value(hive,root,&two,0)==0,"prepare two flat data values");
+		hive_value_h first=hivex_node_get_value(hive,root,big?"Big":"One");
+		hive_value_h second=hivex_node_get_value(hive,root,big?"Small":"Two");
+		struct ntreg_vk_record*a=(struct ntreg_vk_record*)((char*)hive->addr+first);
+		struct ntreg_vk_record*b=(struct ntreg_vk_record*)((char*)hive->addr+second);
+		b->data_offset=a->data_offset,b->data_len=a->data_len,b->data_type=a->data_type;
+		size_t shared=le32toh(a->data_offset)+0x1000;
+		check(hivex_node_delete_value(hive,root,big?"Big":"One")==0&&
+			IS_VALID_BLOCK(hive,shared),"deleting one shared value preserves its data tree");
+		size_t length=0;
+		char*data=hivex_value_value(hive,second,NULL,&length);
+		check(data&&length==(big?0x8000:8)&&
+			(big?((uint8_t)data[0]==0x5a&&(uint8_t)data[length-1]==0x5a):
+			!memcmp(data,bytes,8)),"the surviving flat or db value retains its bytes");
+		free(data);
+		check(hivex_commit(hive,path,0)==0,"commit a shared data value deletion");
+		hivex_close(hive),hive=hivex_open(path,HIVEX_OPEN_WRITE),root=hivex_root(hive);
+		second=hivex_node_get_value(hive,root,big?"Small":"Two");
+		data=hivex_value_value(hive,second,NULL,&length);
+		check(data&&length==(big?0x8000:8),"shared data remains readable after reopening");
+		free(data);
+		check(hivex_node_delete_value(hive,root,big?"Small":"Two")==0&&
+			!IS_VALID_BLOCK(hive,shared),"the last value releases the shared data tree");
+		hivex_close(hive),unlink(path);
+	}
+}
+
+static void reject_delete_unchanged(hive_h*hive,hive_node_h node,const char*message){
+	size_t bitmap_size=1+hive->size/32;
+	void*before=malloc(hive->size),*bitmap=malloc(bitmap_size);
+	if(!before||!bitmap){check(false,"allocate deletion snapshots");goto done;}
+	memcpy(before,hive->addr,hive->size),memcpy(bitmap,hive->bitmap,bitmap_size);
+	errno=0;
+	check(hivex_node_delete_child(hive,node)<0&&errno==EFAULT&&
+		!memcmp(before,hive->addr,hive->size)&&!memcmp(bitmap,hive->bitmap,bitmap_size),
+		message);
+done:
+	free(before),free(bitmap);
+}
+
 static void test_delete_preflight(void){
 	const char*path=TEST_DIRECTORY "/hive-parsing-delete.hive";
 	check(gui_test_make_hive(path)==0,"create a delete fixture");
@@ -254,6 +305,13 @@ static void test_delete_preflight(void){
 	sk_record->refcount=htole32(3);
 	((struct ntreg_nk_record*)((char*)hive->addr+grandchild))->classname=htole32(0xffffffff);
 	nk->classname=htole32(sk-0x1000);
+	sk_record->refcount=htole32(1);
+	reject_delete_unchanged(hive,child,
+		"combined classname/sk alias and low refcount leaves all bytes unchanged");
+	sk_record->refcount=htole32(2);
+	reject_delete_unchanged(hive,child,
+		"classname/sk alias with an exactly exhausted refcount is rejected atomically");
+	sk_record->refcount=htole32(3);
 	errno=0;
 	check(hivex_node_delete_child(hive,child)<0&&errno==EFAULT&&
 		hivex_node_get_child(hive,root,"Child")==child,
@@ -262,6 +320,25 @@ static void test_delete_preflight(void){
 	check(hivex_node_delete_child(hive,child)==0,
 		"the subtree deletes after its sk references are valid");
 	hivex_close(hive),unlink(path);
+
+	check(gui_test_make_hive(path)==0,"create an sk/data alias fixture");
+	hive=hivex_open(path,HIVEX_OPEN_WRITE),root=hivex_root(hive);
+	child=hivex_node_add_child(hive,root,"Child");
+	char security[32]={0};
+	hive_set_value alias={.key="Alias",.t=hive_t_REG_BINARY,.len=32,.value=security};
+	check(child&&hivex_node_set_value(hive,child,&alias,0)==0,
+		"prepare an external security-sized data cell");
+	hive_value_h handle=hivex_node_get_value(hive,child,"Alias");
+	first=(struct ntreg_vk_record*)((char*)hive->addr+handle);
+	size_t offset=le32toh(first->data_offset)+0x1000;
+	sk_record=(struct ntreg_sk_record*)((char*)hive->addr+offset);
+	memcpy(sk_record->id,"sk",2),sk_record->refcount=htole32(1);
+	sk_record->sk_prev=sk_record->sk_next=htole32(offset-0x1000);
+	nk=(struct ntreg_nk_record*)((char*)hive->addr+child);
+	nk->sk=htole32(offset-0x1000);
+	reject_delete_unchanged(hive,child,
+		"an sk/data alias is rejected before values or security records are freed");
+	hivex_close(hive),unlink(path);
 }
 
 int main(void){
@@ -269,6 +346,7 @@ int main(void){
 	test_malformed_db();
 	test_short_records();
 	test_header_recovery();
+	test_shared_value_delete();
 	test_delete_preflight();
 	printf("hivex parsing tests: %u failure(s)\n",failures);
 	return failures?1:0;

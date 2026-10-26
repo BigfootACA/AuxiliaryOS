@@ -408,11 +408,28 @@ hivex_node_delete_value (hive_h *h, hive_node_h node, const char *key)
     free (seen); free (release);
     goto error;
   }
-  for (size_t i = 0; i < count; ++i)
-    if (value_tree_blocks (h, values[i], seen, 0) == -1)
+  for (size_t i = 0; blocks[i]; ++i)
+    if (use_subtree_block (h, seen, blocks[i], 0) == -1)
       goto scan_error;
-  if (value_tree_blocks (h, values[target], release, 1) == -1)
+  for (size_t i = 0; i < count; ++i)
+    if (use_subtree_block (h, seen, values[i], 0) == -1)
+      goto scan_error;
+  BITMAP_CLR (seen, values[target]);
+  for (size_t i = 0; i < count; ++i) {
+    if (i == target)
+      continue;
+    memset (release, 0, bitmap_size);
+    if (value_tree_blocks (h, values[i], release, 0) == -1)
+      goto scan_error;
+    for (size_t j = 0; j < bitmap_size; ++j)
+      seen[j] |= release[j];
+  }
+  memset (release, 0, bitmap_size);
+  if (value_tree_blocks (h, values[target], release, 0) == -1)
     goto scan_error;
+  for (size_t offset = 0; offset < h->size; offset += 4)
+    if (BITMAP_TST (release, offset) && !BITMAP_TST (seen, offset))
+      mark_block_unused (h, offset);
 
   struct ntreg_nk_record *nk =
     (struct ntreg_nk_record *) ((char *) h->addr + node);
@@ -1259,6 +1276,16 @@ hivex_node_delete_child (hive_h *h, hive_node_h node)
     for (size_t i = 0; i < scan.nr_sks; ++i) {
       struct ntreg_sk_record *record =
         (struct ntreg_sk_record *) ((char *) h->addr + scan.sks[i].offset);
+      size_t previous = le32toh (record->sk_prev) + 0x1000;
+      size_t next = le32toh (record->sk_next) + 0x1000;
+      if (BITMAP_TST (scan.seen, scan.sks[i].offset) ||
+          BITMAP_TST (scan.seen, previous) ||
+          BITMAP_TST (scan.seen, next)) {
+        SET_ERRNO (EFAULT, "sk chain aliases deleted data at 0x%zx",
+                   scan.sks[i].offset);
+        valid = -1;
+        break;
+      }
       if (scan.sks[i].count > le32toh (record->refcount)) {
         SET_ERRNO (EFAULT, "sk refcount is too small at 0x%zx",
                    scan.sks[i].offset);

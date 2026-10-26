@@ -36,7 +36,9 @@ Local hardening patches:
   supports lf, lh and li parent links, and rejects new or replacement values
   that would need a big-data rewrite instead of writing them as a flat cell.
   hivex_node_delete_value deletes one vk and its data tree without rewriting
-  the key's other values, including large db values.
+  the key's other values, including large db values. It preserves flat cells,
+  db lists and fragments shared with retained values in the same key. Subtree
+  preflight rejects sk chains overlapping any block scheduled for deletion.
 - hivex-internal.h and write.c require a block to be at least six bytes long
   before matching its two-byte id, and make block_len const-correct.
 
