@@ -106,6 +106,7 @@ extern ssize_t serial_call_write_flags_locked(
 extern ssize_t serial_print(device*dev,const char*str);
 extern ssize_t serial_print_locked(device*dev,const char*str);
 extern ssize_t serial_print_first(const char*str);
+extern bool ramoops_write_atomic(const char*str,size_t len);
 #if defined(cdecl_attr_printf)
 extern ssize_t serial_printf(device*dev,const char*fmt,...) cdecl_attr_printf(2,3);
 #endif

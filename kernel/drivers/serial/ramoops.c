@@ -25,6 +25,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/irq.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/fault.h>
@@ -47,7 +48,19 @@ struct ramoops_port{
 	void*mapping;
 	size_t mapping_size;
 	spinlock lock;
+	struct ramoops_port*trace_next;
 };
+
+static spinlock ramoops_trace_lock=spinlock_initiator;
+static struct ramoops_port*ramoops_trace_port;
+
+static void ramoops_trace_add(struct ramoops_port*port){
+	uintn_t flags=spinlock_lock_irqsave(&ramoops_trace_lock);
+	struct ramoops_port**at=&ramoops_trace_port;
+	while(*at&&*at!=port)at=&(*at)->trace_next;
+	if(!*at)*at=port;
+	spinlock_unlock_irqrestore(&ramoops_trace_lock,flags);
+}
 
 static size_t ramoops_round_size(uint32_t value){
 	if(!value)return 0;
@@ -117,6 +130,37 @@ static bool ramoops_buffer_valid(struct ramoops_port*port){
 	return size<=port->capacity&&start<=size&&start<port->capacity;
 }
 
+bool ramoops_write_atomic(const char*str,size_t len){
+	struct ramoops_port*port;
+	uint32_t start,size;
+	bool written=false;
+	uintn_t flags;
+	if(!str||!len||len>256U)return false;
+	flags=irq_save();
+	if(spinlock_trylock(&ramoops_trace_lock)!=0){
+		irq_restore(flags);
+		return false;
+	}
+	port=ramoops_trace_port;
+	if(!port||!port->buf||spinlock_trylock(&port->lock)!=0)goto out;
+	if(!ramoops_buffer_valid(port))ramoops_reset_buffer(port);
+	start=port->buf->start,size=port->buf->size;
+	for(size_t i=0;i<len;i++){
+		port->buf->data[start]=str[i];
+		if(++start==port->capacity)start=0;
+		if(size<port->capacity)size++;
+	}
+	__atomic_store_n(&port->buf->size,size,__ATOMIC_RELEASE);
+	__atomic_store_n(&port->buf->start,start,__ATOMIC_RELEASE);
+	mem_barrier();
+	spinlock_unlock(&port->lock);
+	written=true;
+	out:
+	spinlock_unlock(&ramoops_trace_lock);
+	irq_restore(flags);
+	return written;
+}
+
 static int ramoops_putc(device*dev,bool nonblock,uint8_t c){
 	struct ramoops_port*port;
 	uint32_t start,size;
@@ -181,6 +225,7 @@ static int ramoops_probe(device*dev){
 	port->capacity=zone_size-sizeof(*port->buf);
 	spinlock_init(&port->lock);
 	if(!ramoops_buffer_valid(port))ramoops_reset_buffer(port);
+	ramoops_trace_add(port);
 	dev_info(
 		dev,"RAM Oops console 0x%"FMT_HN" bytes at 0x%"FMT_H64" (0x%"FMT_HN"), mem-type %"FMT_U32,
 		(uintn_t)zone_size,physical+offset,(uintn_t)port->buf,port->mem_type
@@ -193,8 +238,14 @@ static int ramoops_remove(device*dev){
 	int r;
 	if(unlikely(!dev||!(port=dev->data)))return EINVAL;
 	if((r=serial_logger_unregister(dev))!=0&&r!=ENOENT)return r;
+	uintn_t trace_flags=spinlock_lock_irqsave(&ramoops_trace_lock);
+	struct ramoops_port**at=&ramoops_trace_port;
+	while(*at&&*at!=port)at=&(*at)->trace_next;
+	if(*at)*at=port->trace_next;
+	port->trace_next=NULL;
 	port->buf=NULL;
 	port->capacity=0;
+	spinlock_unlock_irqrestore(&ramoops_trace_lock,trace_flags);
 	if(port->mapping)vfree(port->mapping);
 	port->mapping=NULL;
 	port->mapping_size=0;
