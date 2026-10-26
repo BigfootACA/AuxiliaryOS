@@ -1,0 +1,19 @@
+The conf/mconf sources and scripts/include headers are copied unchanged from
+Linux scripts/kconfig and scripts/include, revision
+2b03881f374e95d7e868c24bfc9dbba90608da4c. The build integration is in
+scripts/kconfig.mk. See the SPDX identifiers in each imported file and LICENSES/.
+
+Host dependencies: a C compiler, bison, flex; ncurses for menuconfig.
+
+make O=build-codex defconfig        # existing full feature set
+make O=build-codex qemu_defconfig   # reduced virtual machine configuration
+make O=build-codex minimal_defconfig
+make O=build-codex menuconfig
+make O=build-codex olddefconfig
+make O=build-codex savedefconfig    # writes build-codex/defconfig
+
+The output directory owns .config, generated headers and auto.conf. An ordinary
+build creates the full configuration if .config does not exist. Configuration
+changes rebuild archives as well as objects so disabling an option removes
+previously built objects. Configuration commands should run before a build,
+not concurrently with it in the same output directory.
