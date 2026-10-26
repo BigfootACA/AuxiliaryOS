@@ -9,3 +9,14 @@ target-flags-user-script-python.c.o += -Wno-unused-parameter
 $(O)/user/script/python.c.o: $(O)/libs/micropython/embed/genhdr/qstrdefs.generated.h
 $(O)/user/script.elf: $(target-user-script)
 target-user += $(O)/user/script.stripped.elf
+
+target-user-script-selftest := $(O)/user/script/tests/selftest.c.o
+$(O)/user/script-selftest.elf: $(target-user-script-selftest)
+target-user += $(O)/user/script-selftest.stripped.elf
+
+target-user-script-check := $(O)/user/script/tests/runner.c.o \
+	$(filter %.a %.so,$(target-user-script))
+target-flags-user-script-tests-runner.c.o += -Wno-unused-parameter
+$(O)/user/script/tests/runner.c.o: $(O)/libs/micropython/embed/genhdr/qstrdefs.generated.h
+$(O)/user/script-check.elf: $(target-user-script-check)
+target-user += $(O)/user/script-check.stripped.elf

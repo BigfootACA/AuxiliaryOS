@@ -10,8 +10,8 @@ initramfs-deps := $(initramfs-icons) \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
 		$(TOPDIR)/user/lvgl-benchmark/%,$(wildcard $(TOPDIR)/user/*/*.xml)) \
 	$(initramfs-locales)
-test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test \
-	gfx2d-scene gui-gfx2d-bench gui-simd-selftest wifi-test crypto-test lvgl-benchmark
+test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest script-selftest script-check ktest tcp-mass-stress \
+	ipcbus-bench ipcbus-stress touch-test screen-test gfx2d-scene gui-gfx2d-bench gui-simd-selftest wifi-test crypto-test lvgl-benchmark
 ifeq ($(ARCH),arm64)
 test-programs += kexec-test kvm-test kvm-linux-test sve-selftest
 endif
@@ -22,6 +22,9 @@ test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-p
 	$(test-units) $(test-locales) $(wildcard $(TOPDIR)/user/touch-test/*.xml \
 		$(TOPDIR)/user/screen-test/*.xml $(TOPDIR)/user/lvgl-benchmark/*.xml) \
 	$(TOPDIR)/data/icons/lvgl-benchmark.svg
+script-test-sources := $(wildcard $(TOPDIR)/user/script/tests/*.js \
+	$(TOPDIR)/user/script/tests/*.lua $(TOPDIR)/user/script/tests/*.py)
+test-initramfs-deps += $(script-test-sources)
 
 $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $(@D)
@@ -43,6 +46,8 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(test-units) $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units/
+	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/share/script-tests
+	@cp $(script-test-sources) $(TEST_INITRAMFS_DIR)/usr/share/script-tests/
 	@cp $(filter %.xml,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 	@cp $(filter $(TOPDIR)/data/icons/%,$(test-initramfs-deps)) \
 		$(TEST_INITRAMFS_DIR)/usr/share/icons/auxiliaryos/

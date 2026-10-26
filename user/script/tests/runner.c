@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define SCRIPT_TEST
+#include"../backend.c"
+#include"../value.c"
+#include"../javascript.c"
+#include"../lua.c"
+#include"../python.c"
+#include"../main.c"

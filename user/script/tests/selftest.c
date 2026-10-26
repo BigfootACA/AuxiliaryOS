@@ -1,0 +1,216 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<ipcbus.h>
+#include<aux-log.h>
+#include<conf.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/reboot.h>
+#include<sys/wait.h>
+#include<time.h>
+#include<unistd.h>
+
+static unsigned passed,failed;
+static bool ready;
+static int channel;
+static unsigned logs;
+static const char expected[]="script common: values errors buffers files processes confd log bus async timers OK\n";
+
+static int64_t now(void){
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC,&t);
+	return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
+}
+static void check(bool ok,const char*name){
+	printf("script selftest: %s: %s\n",ok?"ok":"FAIL",name);
+	if(ok)passed++;else failed++;
+}
+static int32_t echo(int bus,ipcbus_call*call,const ipcbus_message*m,void*data){
+	ipcbus_writer w;
+	(void)bus;(void)data;
+	ipcbus_writer_init(&w,NULL,0);
+	int rc=ipcbus_view_type(m->value)?ipcbus_write_view(&w,m->value):ipcbus_write_null(&w);
+	if(!rc)rc=ipcbus_reply_writer(call,0,&w);
+	ipcbus_writer_fini(&w);
+	return rc<0?-EIO:0;
+}
+static int32_t fail(int bus,ipcbus_call*call,const ipcbus_message*m,void*data){
+	(void)bus;(void)m;(void)data;
+	ipcbus_reply_error(call,-EINVAL,"script.Invalid","expected failure");
+	return 0;
+}
+static int32_t emit(int bus,ipcbus_call*call,const ipcbus_message*m,void*data){
+	ipcbus_value*v=ipcbus_value_string("event");
+	(void)bus;(void)call;(void)m;(void)data;
+	int rc=ipcbus_send_channel(channel,v);
+	ipcbus_value_free(v);
+	return rc<0?-EIO:0;
+}
+static void on_ready(int bus,int sub,const ipcbus_message*m,void*data){
+	(void)bus;(void)sub;(void)data;
+	if(m->type==IPCBUS_MSG_UP)ready=true;
+}
+static void on_log(const aux_log_record*record,void*data){
+	(void)data;
+	if(!strcmp(record->message,"shared backend"))logs++;
+}
+
+static int run(int bus,char*const argv[],const char*input,const char*wanted){
+	fflush(stdout);
+	pid_t child=fork();
+	if(!child){
+		int fd=open("/tmp/script-output",O_WRONLY|O_CREAT|O_TRUNC,0600);
+		if(fd<0||dup2(fd,STDOUT_FILENO)<0)_exit(126);
+		close(fd);
+		if(input){
+			fd=open(input,O_RDONLY);
+			if(fd<0||dup2(fd,STDIN_FILENO)<0)_exit(126);
+			close(fd);
+		}
+		execv(argv[0],argv);_exit(127);
+	}
+	if(child<0)return -1;
+	int status=0;
+	int64_t end=now()+15000;
+	for(;;){
+		pid_t done=waitpid(child,&status,WNOHANG);
+		if(done==child)break;
+		if(done<0&&errno!=EINTR)return -1;
+		if(now()>=end){ kill(child,SIGKILL);waitpid(child,&status,0);return -1; }
+		if(ipcbus_poll(bus,10)<0&&errno!=EINTR)return -1;
+	}
+	if(!WIFEXITED(status))return -1;
+	int code=WEXITSTATUS(status);
+	if(code&&wanted){
+		char output[1024];
+		int fd=open("/tmp/script-output",O_RDONLY);
+		ssize_t n;
+		while(fd>=0&&(n=read(fd,output,sizeof(output)))>0)fwrite(output,1,n,stderr);
+		if(fd>=0)close(fd);
+	}
+	if(!code&&wanted){
+		char out[1024]={0};
+		int fd=open("/tmp/script-output",O_RDONLY);
+		ssize_t n=fd<0?-1:read(fd,out,sizeof(out)-1);
+		if(fd>=0)close(fd);
+		if(n!=strlen(wanted)||strcmp(out,wanted)){
+			fprintf(stderr,"script selftest: unexpected output: %s\n",out);return -1;
+		}
+	}
+	return code;
+}
+
+int main(void){
+	int bus=ipcbus_create(),watch=-1,status;
+	pid_t conf=-1,logger=-1;
+	FILE*f=fopen("/tmp/script-reopen","w");
+	bool reopened=f&&fputs("abc",f)>=0;
+	if(f){
+		f=freopen("/tmp/script-reopen","re",f);
+		char data[4]={0};
+		reopened=reopened&&f&&fread(data,1,3,f)==3&&!strcmp(data,"abc")&&
+			(fcntl(fileno(f),F_GETFD)&FD_CLOEXEC);
+		if(f)fclose(f);
+	}
+	check(reopened,"freopen preserves stream and applies mode");
+	check(bus>=0,"create bus");
+	if(bus<0)goto done;
+	watch=ipcbus_watch_method(bus,CONF_BUS_PATH,"Get",on_ready,NULL);
+	fflush(stdout);conf=fork();
+	if(!conf){
+		char*const argv[]={"/bin/confd",NULL};
+		unsetenv("ESYSMGR_STARTUP_FD");execv(argv[0],argv);_exit(127);
+	}
+	int64_t end=now()+5000;
+	while(watch>=0&&conf>0&&!ready&&now()<end)ipcbus_poll(bus,100);
+	check(ready,"confd ready");
+	if(watch>=0)ipcbus_close(watch);
+	if(!ready)goto done;
+	ready=false;watch=ipcbus_watch_method(bus,AUX_LOG_PATH,"Write",on_ready,NULL);
+	fflush(stdout);logger=fork();
+	if(!logger){
+		char*const argv[]={"/bin/logd","--console-level","-1",NULL};
+		unsetenv("ESYSMGR_STARTUP_FD");execv(argv[0],argv);_exit(127);
+	}
+	end=now()+5000;
+	while(watch>=0&&logger>0&&!ready&&now()<end)ipcbus_poll(bus,100);
+	check(ready,"logd ready");
+	if(watch>=0)ipcbus_close(watch);
+	if(!ready)goto done;
+	ipcbus_value*v=ipcbus_value_int(0);
+	channel=ipcbus_create_channel(bus,"/script-test","Changed");
+	check(channel>=0&&ipcbus_create_method(bus,"/script-test","Echo",echo,NULL)>=0&&
+		ipcbus_create_method(bus,"/script-test","Fail",fail,NULL)>=0&&
+		ipcbus_create_method(bus,"/script-test","Emit",emit,NULL)>=0&&
+		ipcbus_create_property(bus,"/script-test","Value",0,v,NULL,NULL)>=0,"publish test service");
+	ipcbus_value_free(v);
+	const char*languages[]={"js","lua","py"};
+	for(size_t i=0;i<3;i++){
+		char file[128],label[128];
+		snprintf(file,sizeof(file),"/usr/share/script-tests/common.%s",languages[i]);
+		char*const argv[]={"/bin/script",file,NULL};
+		snprintf(label,sizeof(label),"%s common API and callbacks",languages[i]);
+		check(run(bus,argv,NULL,expected)==0,label);
+		char*const explicit[]={"/bin/script","-l",(char*)languages[i],file,NULL};
+		snprintf(label,sizeof(label),"%s explicit language",languages[i]);
+		check(run(bus,explicit,NULL,expected)==0,label);
+		char*const invalid[]={"/bin/script","-l",(char*)languages[i],"-e","?invalid",NULL};
+		snprintf(label,sizeof(label),"%s syntax errors fail",languages[i]);
+		check(run(bus,invalid,NULL,NULL)==1,label);
+		const char*expression=i==2?"import sys; sys.call('print', 'expression')":"sys.call('print', 'expression')";
+		char*const evaluate[]={"/bin/script","-l",(char*)languages[i],"-e",(char*)expression,NULL};
+		snprintf(label,sizeof(label),"%s evaluates -e",languages[i]);
+		check(run(bus,evaluate,NULL,NULL)==0,label);
+		char*const repl[]={"/bin/script","-l",(char*)languages[i],NULL};
+		int fd=open("/tmp/script-repl",O_WRONLY|O_CREAT|O_TRUNC,0600);
+		if(fd>=0){ write(fd,expression,strlen(expression));write(fd,"\n",1);close(fd); }
+		snprintf(label,sizeof(label),"%s REPL",languages[i]);
+		check(fd>=0&&run(bus,repl,"/tmp/script-repl",NULL)==0,label);
+		const char*throwing=i==2?"import sys\ndef bad(e):\n raise Exception('callback')\nt=sys.call('timer',0,bad)":
+			i==1?"t=sys.call('timer',0,function(e) error('callback') end)":
+			"let t=sys.call('timer',0,e=>{throw new Error('callback')})";
+		char*const callback[]={"/bin/script","-l",(char*)languages[i],"-e",(char*)throwing,NULL};
+		snprintf(label,sizeof(label),"%s callback exceptions fail",languages[i]);
+		check(run(bus,callback,NULL,NULL)==1,label);
+		snprintf(file,sizeof(file),"/usr/share/script-tests/allocation.%s",languages[i]);
+		char*const allocation[]={"/bin/script-check",file,NULL};
+		snprintf(label,sizeof(label),"%s wrapper allocation rollback",languages[i]);
+		check(run(bus,allocation,NULL,"script allocation: canceled unpublished operations\n")==0,label);
+	}
+	const struct{ const char*language,*source,*wanted,*label;int status; }edges[]={
+		{"lua","error(setmetatable({}, {__index=function() error('nested-error') end}))",NULL,
+			"Lua raw top-level error formatting",1},
+		{"lua","sys.call('timer',0,function() error(setmetatable({}, {__index=function() error('nested-error') end})) end)",NULL,
+			"Lua raw callback error formatting",1},
+		{"js","Promise.resolve().then(()=>{throw new Error('unhandled-job')})",NULL,
+			"JS unhandled rejected job fails",1},
+		{"js","sys.call('timer',0,async()=>{throw new Error('async-callback')})",NULL,
+			"JS rejected callback promise fails",1},
+		{"js","let p=Promise.resolve().then(()=>{throw new Error('caught')});"
+			"Promise.resolve().then(()=>p.catch(()=>sys.call('print','handled job')))","handled job\n",
+			"JS rejection handled during checkpoint",0},
+		{"js","sys.call('timer',0,async()=>{try{await Promise.reject(new Error('caught'))}"
+			"catch(e){sys.call('print','handled callback')}})","handled callback\n",
+			"JS callback rejection handled during checkpoint",0},
+	};
+	for(size_t i=0;i<sizeof(edges)/sizeof(*edges);i++){
+		char*const argv[]={"/bin/script","-l",(char*)edges[i].language,"-e",(char*)edges[i].source,NULL};
+		check(run(bus,argv,NULL,edges[i].wanted)==edges[i].status,edges[i].label);
+	}
+	char*const recursion[]={"/bin/script","/usr/share/script-tests/recursion.py",NULL};
+	check(run(bus,recursion,NULL,"script recursion: caught\n")==0,"Python catches deep native recursion");
+	char*const memory[]={"/bin/script","/usr/share/script-tests/memory.py",NULL};
+	check(run(bus,memory,NULL,"script memory: canceled unpublished timer\n")==0,"Python heap exhaustion rolls back timer");
+	aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="script-test"};
+	check(aux_log_read(bus,&query,on_log,NULL,NULL)==6&&logs==6,"all languages publish to logd");
+done:
+	if(logger>0){ kill(logger,SIGTERM);waitpid(logger,&status,0); }
+	if(conf>0){ kill(conf,SIGTERM);waitpid(conf,&status,0); }
+	if(bus>=0)ipcbus_destroy(bus);
+	printf("script selftest: %u passed, %u failed\n",passed,failed);fflush(stdout);
+	reboot(RB_POWER_OFF);
+	return failed?1:0;
+}

@@ -442,6 +442,10 @@ else
 fi
 
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
+run_case "script" 1 yes "loglevel=6 rdinit=/bin/script-selftest poweroff_after_test"
+expect_in "script" "$LOGDIR/script.log" \
+	'script selftest: [0-9]+ passed, 0 failed' \
+	"all script engines use the common system API backend"
 expect_in "confd" "$LOGDIR/confd.log" \
 	'confd selftest: [0-9]+ passed, 0 failed' \
 	'configuration types, permissions, watches and recovery pass'
