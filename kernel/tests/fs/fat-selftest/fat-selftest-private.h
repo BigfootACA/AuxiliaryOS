@@ -43,5 +43,6 @@ extern int fat_test_sparse(file*root);
 extern int fat_test_lfn(file*root);
 extern int fat_test_unlink_open(file*root);
 extern int fat_selftest(void);
+extern int fat_test_truncated(void);
 
 #endif

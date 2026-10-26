@@ -217,13 +217,23 @@ int crypto_provider_unregister(crypto_provider*p){
 	return 0;
 }
 
-int crypto_submit(crypto_request*r){
+unsigned crypto_provider_names(char(*names)[64],unsigned capacity){
+	unsigned n=0;
+	spinlock_lock(&crypto_lock);
+	for(crypto_provider*p=crypto_providers;p&&n<capacity;p=p->next)
+		if(p->registered&&!p->removing&&strlen(p->name)<64)strlcpy(names[n++],p->name,64);
+	spinlock_unlock(&crypto_lock);
+	return n;
+}
+
+int crypto_submit_provider(const char*name,crypto_request*r){
 	crypto_provider*p;
 	int result;
 	if(unlikely((result=crypto_request_validate(r))!=0))return result;
 	spinlock_lock(&crypto_lock);
 	for(p=crypto_providers;p;p=p->next)
-		if(p->registered&&!p->removing&&p->ops->supports(p,r->algorithm)&&(!p->ops->accepts||p->ops->accepts(p,r)))break;
+		if(p->registered&&!p->removing&&(!name||!strcmp(name,p->name))&&
+			p->ops->supports(p,r->algorithm)&&(!p->ops->accepts||p->ops->accepts(p,r)))break;
 	if(!p){
 		spinlock_unlock(&crypto_lock);
 		RET(ENOTSUP);
@@ -243,4 +253,8 @@ int crypto_submit(crypto_request*r){
 	if(p->users)p->users--;
 	spinlock_unlock(&crypto_lock);
 	return result;
+}
+
+int crypto_submit(crypto_request*r){
+	return crypto_submit_provider(NULL,r);
 }

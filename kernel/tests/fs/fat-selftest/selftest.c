@@ -390,6 +390,7 @@ int fat_selftest(void){
 	fat_test_check(fat_test_metadata32(false,false)==0,"complete active FAT32 label regression");
 	fat_test_check(fat_test_metadata32(true,false)==0,"complete FAT32 directory end regression");
 	fat_test_check(fat_test_metadata32(false,true)==0,"complete invalid FAT32 active index regression");
+	fat_test_check(fat_test_truncated()==0,"complete trimmed read-only FAT image regressions");
 	log_info("=== FAT self test: %"FMT_S" passed, %"FMT_S" failed ===",fat_test_passed,fat_test_failed);
 	return fat_test_failed?EIO:0;
 }

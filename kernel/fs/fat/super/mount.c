@@ -95,8 +95,19 @@ int fat_mount_cb(filesystem*fs,file*root){
 	}
 	disk_bytes=disk->capacity*BLOCK_SECTOR_SIZE;
 	if(unlikely((uint64_t)total*bps>disk_bytes)){
-		r=EIO;
-		goto fail;
+		uint64_t present=disk_bytes/bps;
+		uint64_t metadata=(uint64_t)reserved+(uint64_t)fats*spf+root_secs;
+		/* Trimmed read-only images may omit unused clusters, never metadata. */
+		if(!sb->read_only||present<=metadata||(present-metadata)/spc<1){
+			r=EIO;
+			goto fail;
+		}
+		usable_max=MIN(usable_max,(present-metadata)/spc+1);
+		if(sb->kind==FAT_KIND_32&&root_cluster>usable_max){
+			r=EIO;
+			goto fail;
+		}
+		total=present;
 	}
 	if(sb->read_only)fs->mount_flags|=MS_RDONLY;
 	sb->mirror_fats=sb->kind!=FAT_KIND_32||!(ext_flags&0x0080);
