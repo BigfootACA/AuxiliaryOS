@@ -28,3 +28,6 @@
 [submodule "libs/nanosvg/upstream"]
 	path = libs/nanosvg/upstream
 	url = https://github.com/memononen/nanosvg.git
+[submodule "libs/libfdt/upstream"]
+	path = libs/libfdt/upstream
+	url = https://git.kernel.org/pub/scm/utils/dtc/dtc.git

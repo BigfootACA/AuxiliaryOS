@@ -1,14 +1,11 @@
-target-libs-libfdt += $(O)/libs/libfdt/fdt_strerror.c.o
-target-flags-libs-libfdt += -fPIC
-target-libs-libfdt += $(O)/libs/libfdt/fdt_overlay.c.o
-target-libs-libfdt += $(O)/libs/libfdt/fdt_rw.c.o
-target-libs-libfdt += $(O)/libs/libfdt/fdt_addresses.c.o
-target-libs-libfdt += $(O)/libs/libfdt/fdt_sw.c.o
-target-libs-libfdt += $(O)/libs/libfdt/fdt_check.c.o
-target-libs-libfdt += $(O)/libs/libfdt/fdt.c.o
-target-libs-libfdt += $(O)/libs/libfdt/fdt_ro.c.o
-target-libs-libfdt += $(O)/libs/libfdt/fdt_wip.c.o
-target-libs-libfdt += $(O)/libs/libfdt/fdt_empty_tree.c.o
+libfdt-core := fdt_strerror fdt_overlay fdt_rw fdt_addresses fdt_sw \
+	fdt_check fdt fdt_ro fdt_wip fdt_empty_tree
+target-libs-libfdt += $(addprefix $(O)/libs/libfdt/upstream/libfdt/,$(addsuffix .c.o,$(libfdt-core)))
+target-flags-libs-libfdt += -fPIC \
+	-include $(TOPDIR)/libs/libfdt/libfdt_env.h \
+	-I$(TOPDIR)/libs/libfdt \
+	-I$(TOPDIR)/libs/libfdt/upstream/libfdt
 $(O)/libs/libfdt/builtin.a: $(target-libs-libfdt)
 target-libs += $(O)/libs/libfdt/builtin.a
-default-incs += -I$(TOPDIR)/libs/libfdt
+default-incs += -I$(TOPDIR)/libs/libfdt \
+	-I$(TOPDIR)/libs/libfdt/upstream/libfdt
