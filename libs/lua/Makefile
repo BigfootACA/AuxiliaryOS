@@ -2,7 +2,7 @@
 lua-core := lapi lauxlib lbaselib lcode lcorolib lctype ldebug ldo ldump lfunc \
 	lgc llex lmem lobject lopcodes lparser lstate lstring lstrlib ltable \
 	ltablib ltm lundump lutf8lib lvm lzio
-target-libs-lua := $(addprefix $(O)/libs/lua/,$(addsuffix .c.o,$(lua-core)))
+target-libs-lua := $(addprefix $(O)/libs/lua/upstream/,$(addsuffix .c.o,$(lua-core)))
 target-flags-libs-lua += -DUSER -fPIC -fno-lto -ffunction-sections -fdata-sections -std=gnu11 -Wno-error \
 	-I$(TOPDIR)/libs/script-math/include \
 	-include $(TOPDIR)/libs/script-math/include/math-extra.h \
