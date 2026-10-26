@@ -56,7 +56,7 @@ efi_status efi_protocol_install_child(
 	entry->handle=token;
 	entry->owned_handle=allocated;
 	entry->sequence=++domain->protocol_sequence;
-	list_obj_add(&domain->protocols,&entry->node);
+	efi_protocol_link_locked(domain,entry);
 	domain->protocol_count++;
 	domain->protocol_path_bytes+=entry->path_size;
 	efi_protocol_touch_handle_locked(domain,token,entry->sequence);
