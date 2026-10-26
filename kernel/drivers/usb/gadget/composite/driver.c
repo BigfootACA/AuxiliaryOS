@@ -212,7 +212,7 @@ static int composite_queue_control(usb_composite_state*state,size_t length,uint1
 	request->length=MIN(length,(size_t)host_length);
 	request->complete=NULL;
 	request->context=NULL;
-	request->zero=false;
+	request->zero=length<host_length;
 	request->short_not_ok=false;
 	return usb_ep_queue(state->gadget->ep0,request);
 }

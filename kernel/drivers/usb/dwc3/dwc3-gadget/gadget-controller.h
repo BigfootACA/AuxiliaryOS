@@ -458,6 +458,10 @@ extern void dwc3_ep_free_request_op(usb_ep*usb_ep,usb_request*usb_request);
 extern int dwc3_ep0_arm_setup_locked(dwc3_gadget*g);
 extern size_t dwc3_ep0_request_actual_locked(dwc3_gadget*g,dwc3_request*request);
 extern int dwc3_ep0_prepare_data_locked(dwc3_gadget*g,dwc3_request*request,bool internal);
+extern int dwc3_ep0_prepare_data_trbs_locked(
+	dwc3_gadget*g,dwc3_request*request,bool internal,
+	bool direction_in,size_t length,dma_addr_t dma
+);
 extern bool dwc3_ep0_status_direction(const dwc3_gadget*g);
 extern int dwc3_ep0_start_status_locked(dwc3_gadget*g);
 extern int dwc3_ep0_cancel_request_locked(dwc3_gadget*g,int status,dwc3_request**head,dwc3_request**tail);

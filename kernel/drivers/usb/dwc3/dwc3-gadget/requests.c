@@ -218,7 +218,7 @@ int dwc3_ep0_prepare_data_locked(dwc3_gadget*g,dwc3_request*request,bool interna
 	bool direction_in=g->ep0_expect_in;
 	dwc3_ep*physical=&g->eps[direction_in?1U:0U];
 	dma_addr_t dma;
-	size_t length,extra=0;
+	size_t length;
 	int r;
 	if(internal){
 		length=direction_in?g->ep0_internal_length:g->ep0_host_length;
@@ -234,17 +234,10 @@ int dwc3_ep0_prepare_data_locked(dwc3_gadget*g,dwc3_request*request,bool interna
 	}
 	if(length>DWC3_TRB_SIZE_MASK)RET(EMSGSIZE);
 	if(physical->transfer_started)RET(EBUSY);
-	if(length&&!direction_in&&(length%g->eps[0].desired_packet))
-		extra=g->eps[0].desired_packet-(length%g->eps[0].desired_packet);
-	if(extra>DWC3_BOUNCE_SIZE)RET(EOVERFLOW);
-	dwc3_ep0_clear_trbs_locked(g);
-	dwc3_ep0_prepare_trb_locked(g,0,dma,length,DWC3_TRBCTL_CONTROL_DATA,extra!=0);
-	if(extra)dwc3_ep0_prepare_trb_locked(g,1,g->bounce_dma,extra,DWC3_TRBCTL_CONTROL_DATA,false);
-	if(request){
-		request->data_trbs=1;
-		request->total_trbs=extra?2U:1U;
-		request->direction_in=direction_in;
-	}
+	r=dwc3_ep0_prepare_data_trbs_locked(
+		g,request,internal,direction_in,length,dma
+	);
+	if(r)return r;
 	r=dwc3_ep0_start_transfer_locked(g,direction_in);
 	if(!r){
 		g->ep0_state=DWC3_EP0_DATA;
@@ -253,6 +246,29 @@ int dwc3_ep0_prepare_data_locked(dwc3_gadget*g,dwc3_request*request,bool interna
 		if(request)request->started=true;
 	}
 	return r;
+}
+
+int dwc3_ep0_prepare_data_trbs_locked(
+	dwc3_gadget*g,dwc3_request*request,bool internal,
+	bool direction_in,size_t length,dma_addr_t dma
+){
+	size_t extra=0;
+	bool zlp=direction_in&&length&&!(length%g->eps[0].desired_packet)&&
+		(internal?length<g->ep0_host_length:request->request.zero);
+	if(length&&!direction_in&&(length%g->eps[0].desired_packet))
+		extra=g->eps[0].desired_packet-(length%g->eps[0].desired_packet);
+	if(extra>DWC3_BOUNCE_SIZE)RET(EOVERFLOW);
+	dwc3_ep0_clear_trbs_locked(g);
+	dwc3_ep0_prepare_trb_locked(g,0,dma,length,DWC3_TRBCTL_CONTROL_DATA,extra||zlp);
+	if(extra)dwc3_ep0_prepare_trb_locked(g,1,g->bounce_dma,extra,DWC3_TRBCTL_CONTROL_DATA,false);
+	else if(zlp)dwc3_ep0_prepare_trb_locked(g,1,g->bounce_dma,0,DWC3_TRBCTL_CONTROL_DATA,false);
+	if(request){
+		request->transfer_length=length;
+		request->data_trbs=1;
+		request->total_trbs=extra||zlp?2U:1U;
+		request->direction_in=direction_in;
+	}
+	return 0;
 }
 
 bool dwc3_ep0_status_direction(const dwc3_gadget*g){
