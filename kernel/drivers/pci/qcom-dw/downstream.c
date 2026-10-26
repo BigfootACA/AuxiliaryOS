@@ -66,6 +66,12 @@ int qcom_pcie_parse_downstream_resources(qcom_pcie*pcie){
 	property=fdt_getprop(tree,pcie->dev->of.node,"qcom,phy-status-offset",&length);
 	if(!property||length!=4)return EINVAL;
 	pcie->phy_status_offset=fdt32_to_cpu(*property);
+	pcie->phy_status_bit=6;
+	if(!of_read_u32(&pcie->dev->of,"qcom,phy-status-bit",&value))pcie->phy_status_bit=value;
+	if(pcie->phy_status_bit>31)return ERANGE;
+	pcie->perst_delay_us=1000;
+	if(!of_read_u32(&pcie->dev->of,"qcom,perst-delay-us-min",&value))pcie->perst_delay_us=value;
+	if(pcie->perst_delay_us>1000000)return ERANGE;
 	if(
 		(pcie->phy_status_offset&3U)||pcie->phy_status_offset>pcie->phy_size||
 		4U>pcie->phy_size-pcie->phy_status_offset
@@ -113,8 +119,10 @@ static int qcom_pcie_configure_downstream_supply(qcom_pcie*pcie,unsigned index){
 static int qcom_pcie_enable_downstream_supplies(qcom_pcie*pcie){
 	int r;
 	for(unsigned i=0;i<pcie->supply_count;i++){
-		if((r=qcom_pcie_configure_downstream_supply(pcie,i))!=0)return r;
-		if((r=regulator_enable(pcie->supplies[i]))!=0)return r;
+		if((r=qcom_pcie_configure_downstream_supply(pcie,i))!=0)
+			return qcom_pcie_resource_error(pcie,"supply configuration",pcie->supply_names[i],r);
+		if((r=regulator_enable(pcie->supplies[i]))!=0)
+			return qcom_pcie_resource_error(pcie,"supply enable",pcie->supply_names[i],r);
 		pcie->supply_enabled[i]=true;
 	}
 	return 0;
@@ -124,8 +132,10 @@ static int qcom_pcie_enable_downstream_clock(qcom_pcie*pcie,unsigned index){
 	int r;
 	if(pcie->clock_enabled[index])return 0;
 	if(pcie->clock_rates[index])
-		if((r=clk_set_rate(pcie->clocks[index],pcie->clock_rates[index]))!=0)return r;
-	if((r=clk_prepare_enable(pcie->clocks[index]))!=0)return r;
+		if((r=clk_set_rate(pcie->clocks[index],pcie->clock_rates[index]))!=0)
+			return qcom_pcie_resource_error(pcie,"clock rate",pcie->clocks[index]->hw->name,r);
+	if((r=clk_prepare_enable(pcie->clocks[index]))!=0)
+		return qcom_pcie_resource_error(pcie,"clock enable",pcie->clocks[index]->hw->name,r);
 	pcie->clock_enabled[index]=true;
 	return 0;
 }
@@ -142,13 +152,18 @@ static int qcom_pcie_enable_downstream_clocks(qcom_pcie*pcie){
 static int qcom_pcie_cycle_downstream_resets(qcom_pcie*pcie){
 	int r;
 	for(unsigned i=0;i<pcie->reset_count;i++){
-		if((r=reset_control_assert(pcie->resets[i]))!=0)return r;
+		if((r=reset_control_assert(pcie->resets[i]))!=0)
+			return qcom_pcie_reset_error(pcie,"reset assert",i,r);
 		pcie->reset_asserted[i]=true;
 		pcie->reset_touched[i]=true;
-		usleep(1000);
-		if((r=reset_control_deassert(pcie->resets[i]))!=0)return r;
-		pcie->reset_asserted[i]=false;
 	}
+	qcom_pcie_delay(pcie,1);
+	for(unsigned i=pcie->reset_count;i;i--){
+		if((r=reset_control_deassert(pcie->resets[i-1]))!=0)
+			return qcom_pcie_reset_error(pcie,"reset deassert",i-1,r);
+		pcie->reset_asserted[i-1]=false;
+	}
+	qcom_pcie_delay(pcie,1);
 	return 0;
 }
 
@@ -176,11 +191,17 @@ static int qcom_pcie_start_downstream_phy(qcom_pcie*pcie){
 	}
 	mem_barrier();
 	usleep(1000);
-	if((r=qcom_pcie_enable_downstream_clock(pcie,pcie->pipe_clock_index))!=0)return r;
+	/* Aggregate providers need no separate PIPE gate. */
+	if(pcie->pipe_clock_index!=UINT_MAX)
+		if((r=qcom_pcie_enable_downstream_clock(pcie,pcie->pipe_clock_index))!=0)return r;
 	for(unsigned retry=0;retry<10U;retry++){
-		if(!(mmio_read32(pcie->phy+pcie->phy_status_offset)&DOWNSTREAM_PHY_READY))return 0;
+		if(!(mmio_read32(pcie->phy+pcie->phy_status_offset)&BIT(pcie->phy_status_bit))){
+			dev_info(pcie->dev,"PCIe PHY ready, %u DT sequence writes",pcie->phy_sequence_count);
+			return 0;
+		}
 		usleep(1000);
 	}
+	qcom_pcie_link_diagnostics(pcie);
 	return ETIMEDOUT;
 }
 
@@ -226,24 +247,67 @@ int qcom_pcie_config_downstream_sid(qcom_pcie*pcie){
 	return 0;
 }
 
+static unsigned downstream_ext_cap(qcom_pcie*pcie,unsigned id){
+	unsigned offset=0x100;
+	for(unsigned ttl=0;ttl<960;ttl++){
+		uint32_t header;
+		if(offset<0x100||(offset&3)||offset>pcie->dbi_size||pcie->dbi_size-offset<4)return 0;
+		header=qcom_pcie_dbi_read32(pcie,offset);
+		if(!header||header==UINT32_MAX)return 0;
+		if((header&0xffff)==id)return offset;
+		offset=header>>20;
+	}
+	return 0;
+}
+
+static int downstream_presets(qcom_pcie*pcie,unsigned id,unsigned start,unsigned lanes,uint32_t preset){
+	unsigned cap=downstream_ext_cap(pcie,id);
+	if(!cap)return 0;
+	for(unsigned lane=0;lane<pcie->num_lanes;lane+=lanes){
+		unsigned offset=cap+start+(lane/lanes)*4;
+		if(offset>pcie->dbi_size||pcie->dbi_size-offset<4)return EFAULT;
+		qcom_pcie_dbi_write32(pcie,offset,preset);
+	}
+	return 0;
+}
+
+static int downstream_setting(qcom_pcie*pcie,const char*name,uint32_t*value){
+	if(!qcom_pcie_property_present(pcie,name))return 0;
+	return of_read_u32(&pcie->dev->of,name,value)?EINVAL:0;
+}
+
 int qcom_pcie_post_init_downstream(qcom_pcie*pcie){
-	uint32_t value;
+	uint32_t value,pset=0,fmdc=0,preset=0x55555555,aux=1;
+	int r;
 	if(pcie->dbi_size<PCIE_AUX_CLK_FREQ_REG+4U)return EFAULT;
-	qcom_pcie_dbi_write32(
-		pcie,PCIE_AUX_CLK_FREQ_REG,
-		qcom_pcie_property_present(pcie,"qcom,use-19p2mhz-aux-clk")?0x14U:0x01U
-	);
+	if(qcom_pcie_property_present(pcie,"qcom,use-19p2mhz-aux-clk"))aux=0x14;
+	if((r=downstream_setting(pcie,"qcom,aux-clk-freq",&aux)))return r;
+	qcom_pcie_dbi_write32(pcie,PCIE_AUX_CLK_FREQ_REG,aux);
 	value=qcom_pcie_dbi_read32(pcie,PCIE_DEVICE_CONTROL_STATUS);
 	qcom_pcie_dbi_write32(pcie,PCIE_DEVICE_CONTROL_STATUS,(value&~0x7000U)|(5U<<12));
-	if(pcie->max_link_speed!=3U)return 0;
-	value=qcom_pcie_dbi_read32(pcie,PCIE_LINK_WIDTH_SPEED_CONTROL);
-	qcom_pcie_dbi_write32(pcie,PCIE_LINK_WIDTH_SPEED_CONTROL,(value&~0x1ff00U)|0x100U);
-	qcom_pcie_dbi_write32(pcie,PCIE_GEN3_EQ_FB_MODE_DIR_CHANGE,(5U<<14)|(5U<<10)|(13U<<5));
-	qcom_pcie_dbi_write32(pcie,PCIE_GEN3_EQ_CONTROL,0x20U);
-	value=qcom_pcie_dbi_read32(pcie,GEN3_RELATED_OFF);
-	qcom_pcie_dbi_write32(pcie,GEN3_RELATED_OFF,value&~BIT(0));
-	qcom_pcie_dbi_write32(pcie,PCIE_GEN3_MISC_CONTROL,1U);
-	qcom_pcie_dbi_write32(pcie,PCIE_GEN3_SPCIE_CAP,0x77777777U);
-	qcom_pcie_dbi_write32(pcie,PCIE_GEN3_MISC_CONTROL,1U);
-	return 0;
+	if((r=qcom_pcie_parf_update(pcie,PARF_CFG_BITS_3,BIT(0),0)))return r;
+	if(pcie->parf_size<PARF_VERSION+4)return EFAULT;
+	if(mmio_read32(pcie->parf+PARF_VERSION)<0x1470)
+		if((r=qcom_pcie_parf_update(pcie,PARF_CFG_BITS_3,0,BIT(8))))return r;
+	value=qcom_pcie_dbi_read32(pcie,PCIE_LANE_SKEW);
+	qcom_pcie_dbi_write32(pcie,PCIE_LANE_SKEW,value|BIT(5));
+	if(pcie->max_link_speed<3)return 0;
+	if((r=downstream_setting(pcie,"qcom,eq-pset-req-vec",&pset))||
+		(r=downstream_setting(pcie,"qcom,eq-fmdc-t-min-phase23",&fmdc))||
+		(r=downstream_setting(pcie,"qcom,core-preset",&preset)))return r;
+	if(pset>0xffff||fmdc>31)return ERANGE;
+	for(unsigned speed=3;speed<=pcie->max_link_speed;speed++){
+		value=qcom_pcie_dbi_read32(pcie,GEN3_RELATED_OFF);
+		value=(value&~(BIT(24)|BIT(25)|BIT(0)))|((speed-3)<<24);
+		qcom_pcie_dbi_write32(pcie,GEN3_RELATED_OFF,value);
+		value=qcom_pcie_dbi_read32(pcie,PCIE_GEN3_EQ_CONTROL);
+		qcom_pcie_dbi_write32(pcie,PCIE_GEN3_EQ_CONTROL,(value&~0xffff00U)|(pset<<8));
+		value=qcom_pcie_dbi_read32(pcie,PCIE_GEN3_EQ_FB_MODE_DIR_CHANGE);
+		qcom_pcie_dbi_write32(pcie,PCIE_GEN3_EQ_FB_MODE_DIR_CHANGE,(value&~31U)|fmdc);
+	}
+	qcom_pcie_dbi_ro_write(pcie,true);
+	r=downstream_presets(pcie,0x19,0xc,2,preset);
+	if(!r&&pcie->max_link_speed>=4)r=downstream_presets(pcie,0x26,0x20,4,preset);
+	qcom_pcie_dbi_ro_write(pcie,false);
+	return r;
 }

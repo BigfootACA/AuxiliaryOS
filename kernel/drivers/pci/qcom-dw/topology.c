@@ -34,16 +34,16 @@ static int qcom_pcie_add_perst(qcom_pcie*pcie,device*consumer,const char*name,bo
 	desc=gpiod_get_optional(consumer,name,0);
 	if(!desc){
 		r=errno;
-		if(!r||r==ENOENT||r==ENODEV)return 0;
-		return r;
+		if(!r)return 0;
+		return qcom_pcie_resource_error(pcie,"GPIO lookup",name,r);
 	}
 	if((r=gpiod_request(desc,"qcom-pcie-perst"))!=0){
 		gpiod_put(desc);
-		return r;
+		return qcom_pcie_resource_error(pcie,"GPIO request",name,r);
 	}
 	if((r=gpiod_direction_output(desc,!legacy_active_low))!=0){
 		gpiod_put(desc);
-		return r;
+		return qcom_pcie_resource_error(pcie,"GPIO direction",name,r);
 	}
 	pcie->perst[pcie->perst_count]=desc;
 	pcie->perst_legacy_active_low[pcie->perst_count++]=legacy_active_low;
@@ -74,12 +74,12 @@ static int qcom_pcie_add_port(qcom_pcie*pcie,device*consumer,const char*name){
 	if(pcie->port_count>=QCOM_PCIE_MAX_PORTS)return E2BIG;
 	if(name)lane=phy_get(consumer,name);
 	else lane=phy_get(consumer,NULL);
-	if(!lane)return errno?:EPROBE_DEFER;
+	if(!lane)return qcom_pcie_resource_error(pcie,"PHY lookup",name?:"phys",errno?:EPROBE_DEFER);
 	port = &pcie->ports[pcie->port_count++];
 	port->lane=lane;
 	r = phy_init(lane);
 	if (r)
-		return r;
+		return qcom_pcie_resource_error(pcie,"PHY init",name?:"phys",r);
 	port->initialized=true;
 	return 0;
 }

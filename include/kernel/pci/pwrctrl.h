@@ -28,6 +28,8 @@ struct pci_pwrctrl_ops {
  */
 struct pci_pwrctrl_driver {
 	const driver *control_driver;
+	/* Pure firmware parser, also called after factory unregister. */
+	int (*host_requirement)(pci_host_bridge *host, bool *required);
 	int (*resolve)(pci_host_bridge *host, const of_node *requirement,
 		       of_node *control, device **parent);
 };
@@ -54,6 +56,7 @@ int pci_pwrctrl_power_off(pci_pwrctrl_group *group);
 /* Call after PCI cleanup. Failed removal retains all unfinished records. */
 int pci_pwrctrl_destroy(pci_pwrctrl_group *group);
 enum pci_pwrctrl_state pci_pwrctrl_get_state(const pci_pwrctrl_group *group);
+bool pci_pwrctrl_has_requirements(const pci_pwrctrl_group *group);
 /* Pure required-declaration/ACTIVE check; never powers hardware or rescans. */
 int pci_pwrctrl_check_ready(pci_host_bridge *host);
 

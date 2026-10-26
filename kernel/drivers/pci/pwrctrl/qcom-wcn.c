@@ -9,8 +9,10 @@
 #define TAG "qcom-wcn-pmu"
 #include <defines.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <string.h>
+#include <stdio.h>
 #include <libfdt.h>
 #include <kernel/core/kernel.h>
 #include <kernel/core/initdata.h>
@@ -24,6 +26,7 @@
 #include <kernel/power/pwrseq.h>
 #include <kernel/soc/clock.h>
 #include <kernel/task/sync.h>
+#include "qcom-wcn.h"
 
 #define WCN_PMU_MAX_SUPPLIES  8U
 #define WCN_PMU_MAX_CONSUMERS 4U
@@ -49,12 +52,14 @@ struct wcn_pmu {
 	const struct wcn_pmu_data *data;
 	mutex lock;
 	regulator *supplies[WCN_PMU_MAX_SUPPLIES];
+	unsigned int delays[WCN_PMU_MAX_SUPPLIES];
 	clk *clock;
 	gpio_desc *wlan_enable;
 	gpio_desc *bt_enable;
 	bool wlan_requested;
 	bool bt_requested;
 	bool clock_on;
+	bool configured;
 	unsigned int enabled_supplies;
 	struct pwrseq_device *sequence;
 	struct wcn_pmu_consumer consumers[WCN_PMU_MAX_CONSUMERS];
@@ -72,6 +77,7 @@ static const char *const wcn7860_supplies[] = {
 static const char *const wcn7860_legacy_supplies[] = {
 	"vdd-wlan-io", "vdd-wlan-io12", "vdd-wlan-aon", "vdd-wlan-dig",
 	"vdd-wlan-rfa2", "vdd-wlan-rfa1",
+	"vdd-wlan-ant-share",
 };
 
 static const struct wcn_pmu_data wcn7850_data = {
@@ -93,13 +99,75 @@ static const struct wcn_pmu_data wcn7860_legacy_data = {
 	.legacy = true,
 };
 
+static const of_match wcn_pmu_matches[] = {
+	{"qcom,wcn7850-pmu", &wcn7850_data},
+	{"qcom,wcn7860-pmu", &wcn7860_data},
+	{"qcom,cnss-peach", &wcn7860_legacy_data},
+	{NULL, NULL},
+};
+
+static int wcn_pmu_configure(struct wcn_pmu *pmu)
+{
+	device *dev = pmu->dev;
+	fdt tree = of_node_get_fdt(&dev->of);
+	static const char *const states[] = {
+		"wlan_en_sleep", "sw_ctrl", "sw_ctrl_wl_cx", "sol_default",
+	};
+	int r;
+
+	if (pmu->configured || !pmu->data->legacy)
+		return 0;
+	for (unsigned int i = 0; i < ARRAY_SIZE(states); i++) {
+		r = fdt_stringlist_search(tree, dev->of.node, "pinctrl-names", states[i]);
+		if (r == -FDT_ERR_NOTFOUND)
+			continue;
+		if (r < 0)
+			return EINVAL;
+		if ((r = pinctrl_select_state(dev, states[i])))
+			return r;
+	}
+	for (unsigned int i = 0; i < pmu->data->supply_count; i++) {
+		const fdt32_t *value;
+		char name[80];
+		uint32_t minimum, maximum, load, delay;
+		int length;
+
+		if (!pmu->supplies[i])
+			continue;
+		snprintf(name, sizeof(name), "qcom,%s-config", pmu->data->supplies[i]);
+		value = fdt_getprop(tree, dev->of.node, name, &length);
+		if (!value) {
+			if (length == -FDT_ERR_NOTFOUND)
+				continue;
+			return EINVAL;
+		}
+		if (length != 5 * sizeof(*value))
+			return EINVAL;
+		minimum = fdt32_to_cpu(value[0]);
+		maximum = fdt32_to_cpu(value[1]);
+		load = fdt32_to_cpu(value[2]);
+		delay = fdt32_to_cpu(value[3]);
+		if (minimum > maximum || maximum > INT_MAX || load > INT_MAX || delay > 1000000)
+			return ERANGE;
+		if (maximum && (r = regulator_set_voltage(pmu->supplies[i], minimum, maximum)))
+			return r;
+		if (load && (r = regulator_set_load(pmu->supplies[i], load)))
+			return r;
+		pmu->delays[i] = delay;
+	}
+	pmu->configured = true;
+	return 0;
+}
+
 static int wcn_pmu_disable_inputs(struct pwrseq_device *sequence)
 {
 	struct wcn_pmu *pmu = pwrseq_device_get_drvdata(sequence);
 	int r;
 
 	if (pmu->clock_on) {
-		clk_disable_unprepare(pmu->clock);
+		r = clk_disable_unprepare_checked(pmu->clock);
+		if (r)
+			return r;
 		pmu->clock_on = false;
 	}
 	while (pmu->enabled_supplies) {
@@ -117,12 +185,21 @@ static int wcn_pmu_enable_inputs(struct pwrseq_device *sequence)
 	struct wcn_pmu *pmu = pwrseq_device_get_drvdata(sequence);
 	int r;
 
+	if ((r = wcn_pmu_configure(pmu)))
+		return r;
 	while (pmu->enabled_supplies < pmu->data->supply_count) {
 		regulator *supply = pmu->supplies[pmu->enabled_supplies];
+		unsigned int delay = pmu->delays[pmu->enabled_supplies];
 
 		if (supply && (r = regulator_enable(supply)))
 			return r;
 		pmu->enabled_supplies++;
+		if (supply && delay) {
+			if (delay > 1000)
+				msleep((delay + 999) / 1000);
+			else
+				usleep(delay);
+		}
 	}
 	if (pmu->clock) {
 		r = clk_prepare_enable(pmu->clock);
@@ -133,18 +210,39 @@ static int wcn_pmu_enable_inputs(struct pwrseq_device *sequence)
 	return 0;
 }
 
+static int wcn_pmu_wlan_state(struct wcn_pmu *pmu, const char *state)
+{
+	fdt tree = of_node_get_fdt(&pmu->dev->of);
+	int index;
+
+	if (!pmu->data->legacy)
+		return 0;
+	index = fdt_stringlist_search(tree, pmu->dev->of.node, "pinctrl-names", state);
+	if (index == -FDT_ERR_NOTFOUND)
+		return 0;
+	if (index < 0)
+		return EINVAL;
+	return pinctrl_select_state(pmu->dev, state);
+}
+
 static int wcn_pmu_wlan_on(struct pwrseq_device *sequence)
 {
 	struct wcn_pmu *pmu = pwrseq_device_get_drvdata(sequence);
+	int r;
 
+	if ((r = wcn_pmu_wlan_state(pmu, "wlan_en_active")))
+		return r;
 	return pmu->wlan_enable ? gpiod_set_value(pmu->wlan_enable, true) : 0;
 }
 
 static int wcn_pmu_wlan_off(struct pwrseq_device *sequence)
 {
 	struct wcn_pmu *pmu = pwrseq_device_get_drvdata(sequence);
+	int r = pmu->wlan_enable ? gpiod_set_value(pmu->wlan_enable, false) : 0;
 
-	return pmu->wlan_enable ? gpiod_set_value(pmu->wlan_enable, false) : 0;
+	if (r)
+		return r;
+	return wcn_pmu_wlan_state(pmu, "wlan_en_sleep");
 }
 
 static int wcn_pmu_bt_on(struct pwrseq_device *sequence)
@@ -169,6 +267,16 @@ static int wcn_pmu_ready(struct pwrseq_device *sequence)
 	return 0;
 }
 
+static int wcn_pmu_wlan_ready(struct pwrseq_device *sequence)
+{
+	struct wcn_pmu *pmu = pwrseq_device_get_drvdata(sequence);
+	int r = wcn_pmu_ready(sequence);
+
+	if (!r)
+		dev_info(pmu->dev, "WCN WLAN power on");
+	return r;
+}
+
 static const struct pwrseq_unit_data wcn_inputs = {
 	.name = "inputs",
 	.enable = wcn_pmu_enable_inputs,
@@ -185,7 +293,7 @@ static const struct pwrseq_unit_data wcn_bt = {
 	.enable = wcn_pmu_bt_on, .disable = wcn_pmu_bt_off,
 };
 static const struct pwrseq_target_data wcn_wlan_target = {
-	.name = "wlan", .unit = &wcn_wlan, .post_enable = wcn_pmu_ready,
+	.name = "wlan", .unit = &wcn_wlan, .post_enable = wcn_pmu_wlan_ready,
 };
 static const struct pwrseq_target_data wcn_bt_target = {
 	.name = "bluetooth", .unit = &wcn_bt, .post_enable = wcn_pmu_ready,
@@ -327,6 +435,28 @@ static int wcn_pmu_register_consumers(struct wcn_pmu *pmu)
 	fdt tree = of_node_get_fdt(&pmu->dev->of);
 	int node, r;
 
+	if (pmu->data->legacy) {
+		struct wcn_pmu_consumer *consumer = &pmu->consumers[0];
+		of_node target;
+
+		if (!fdt_getprop(tree, pmu->dev->of.node, "qcom,wlan-rc-num", NULL))
+			return 0;
+		if ((r = qcom_wcn_pmu_target(&pmu->dev->of, &target)))
+			return r == ENOENT ? 0 : r;
+		consumer->pmu = pmu;
+		consumer->sequence = pwrseq_get(pmu->dev, "wlan");
+		if (!consumer->sequence)
+			return errno;
+		r = pci_pwrctrl_register(pmu->dev, &target, &wcn_pmu_ops, consumer,
+					 &consumer->provider);
+		if (r) {
+			(void)pwrseq_put(consumer->sequence);
+			consumer->sequence = NULL;
+			return r;
+		}
+		pmu->consumer_count = 1;
+		return 0;
+	}
 	for (node = fdt_next_node(tree, -1, NULL); node >= 0;
 	     node = fdt_next_node(tree, node, NULL)) {
 		struct wcn_pmu_consumer *consumer;
@@ -415,23 +545,34 @@ static int wcn_pmu_release(struct wcn_pmu *pmu)
 static int wcn_pmu_probe(device *dev)
 {
 	struct wcn_pmu *pmu = dev ? dev->data : NULL;
+	fdt tree = dev ? of_node_get_fdt(&dev->of) : NULL;
 	struct pwrseq_config config;
 	int r;
 
-	if (!pmu || !dev->of.match || !dev->of.match->data)
+	if (!pmu || !tree)
 		return EINVAL;
 	memzero(pmu, sizeof(*pmu));
 	pmu->dev = dev;
-	pmu->data = dev->of.match->data;
+	for (const of_match *match = wcn_pmu_matches; match->compatible; match++)
+		if (!fdt_node_check_compatible(tree, dev->of.node, match->compatible)) {
+			pmu->data = match->data;
+			break;
+		}
+	if (!pmu->data)
+		return ENODEV;
 	if (pmu->data->supply_count > WCN_PMU_MAX_SUPPLIES)
 		return E2BIG;
 	mutex_init(&pmu->lock, "qcom-wcn-pmu");
-	r = pinctrl_apply_default(dev);
+	r = pmu->data->legacy ? 0 : pinctrl_apply_default(dev);
 	if (r && r != ENOENT)
 		return r;
 	for (unsigned int i = 0; i < pmu->data->supply_count; i++) {
+		char name[80];
+
 		pmu->supplies[i] = regulator_get_optional(dev, pmu->data->supplies[i]);
-		if (!pmu->supplies[i] && errno != ENODEV) {
+		snprintf(name, sizeof(name), "%s-supply", pmu->data->supplies[i]);
+		if (!pmu->supplies[i] &&
+		    (errno != ENODEV || fdt_getprop(tree, dev->of.node, name, NULL))) {
 			r = errno ? errno : EPROBE_DEFER;
 			goto fail;
 		}
@@ -516,13 +657,6 @@ static int wcn_pmu_remove(device *dev)
 	return r;
 }
 
-static const of_match wcn_pmu_matches[] = {
-	{"qcom,wcn7850-pmu", &wcn7850_data},
-	{"qcom,wcn7860-pmu", &wcn7860_data},
-	{"qcom,cnss-peach", &wcn7860_legacy_data},
-	{NULL, NULL},
-};
-
 static driver wcn_pmu_driver = {
 	.id = "qcom-wcn-pmu",
 	.name = "Qualcomm WCN PMU",
@@ -534,3 +668,42 @@ static driver wcn_pmu_driver = {
 };
 
 REGISTER_DRIVER(wcn_pmu_driver);
+
+static const driver wcn_pmu_control_driver = {
+	.id = "qcom-wcn-pwrctrl", .name = "Qualcomm WCN power control",
+	.type = DRIVER_GENERIC, .data_size = sizeof(struct wcn_pmu),
+	.probe = wcn_pmu_probe, .remove = wcn_pmu_remove,
+};
+
+static int wcn_pmu_resolve(pci_host_bridge *host, const of_node *target,
+			   of_node *control, device **parent)
+{
+	int r = qcom_wcn_pmu_for_target(target, control);
+
+	if (r)
+		return r;
+	*parent = host->dev ? host->dev->parent : NULL;
+	return *parent ? 0 : EPROBE_DEFER;
+}
+
+static int wcn_pmu_host_requirement(pci_host_bridge *host, bool *required)
+{
+	of_node target = {.fdt = &host->of_fdt, .node = host->of_node}, pmu;
+	int r = qcom_wcn_pmu_for_target(&target, &pmu);
+
+	*required = !r;
+	return r == ENOENT ? 0 : r;
+}
+
+static const pci_pwrctrl_driver wcn_pmu_pwrctrl_driver = {
+	.control_driver = &wcn_pmu_control_driver,
+	.host_requirement = wcn_pmu_host_requirement,
+	.resolve = wcn_pmu_resolve,
+};
+
+static void wcn_pmu_init(void)
+{
+	(void)pci_pwrctrl_driver_register(&wcn_pmu_pwrctrl_driver);
+}
+
+KERNEL_CONSTRUCTOR(wcn_pmu_init);

@@ -146,6 +146,11 @@ static void kernel_init_root(void){
 }
 
 static bool core_ready;
+static bool boot_completed;
+
+bool kernel_boot_completed(void){
+	return __atomic_load_n(&boot_completed,__ATOMIC_ACQUIRE);
+}
 static wait_queue core_wait=wait_queue_initiator("core-ready");
 
 static int kernel_core_ready(ipcbus_kcall*call,void*priv){
@@ -232,6 +237,7 @@ static int kernel_init_task(void*arg){
 	PANIC_IF(tty_populate()!=0,"populate tty devices failed: %s",strerr);
 	initdata_run_probe_init();
 	kernel_boot_state("completed");
+	__atomic_store_n(&boot_completed,true,__ATOMIC_RELEASE);
 	log_verb("root filesystem contents:");
 	list_root();
 	sched_dump();

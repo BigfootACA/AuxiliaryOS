@@ -51,6 +51,13 @@ int qcom_pcie_setup_root(qcom_pcie*pcie){
 		return ENODEV;
 	}
 	value=qcom_pcie_dbi_read32(pcie,capability+PCI_EXP_LNKCAP);
+	if(!pcie->num_lanes)pcie->num_lanes=(value&PCI_EXP_LNKCAP_MLW)>>4;
+	if(!pcie->max_link_speed)pcie->max_link_speed=value&PCI_EXP_LNKCAP_SLS;
+	if(!pcie->num_lanes||pcie->num_lanes>16||(pcie->num_lanes&(pcie->num_lanes-1))||
+		!pcie->max_link_speed||pcie->max_link_speed>6){
+		qcom_pcie_dbi_ro_write(pcie,false);
+		return EINVAL;
+	}
 	value=(value&~PCI_EXP_LNKCAP_MLW)|(pcie->num_lanes<<4);
 	if(pcie->max_link_speed)value=(value&~PCI_EXP_LNKCAP_SLS)|pcie->max_link_speed;
 	if(pcie->cfg->no_l0s)value&=~PCI_EXP_LNKCAP_ASPM_L0S;
@@ -91,6 +98,8 @@ int qcom_pcie_setup_root(qcom_pcie*pcie){
 bool qcom_pcie_link_up(qcom_pcie*pcie){
 	unsigned capability;
 	if(!pcie||!pcie->dbi)return false;
+	if(pcie->cfg&&pcie->cfg->downstream_binding&&pcie->elbi&&pcie->elbi_size>=ELBI_SYS_STTS+4)
+		if(!(mmio_read32(pcie->elbi+ELBI_SYS_STTS)&BIT(10)))return false;
 	capability=qcom_pcie_find_capability(pcie,PCI_CAP_ID_EXP);
 	if(!capability)return false;
 	return !!(mmio_read16(pcie->dbi+capability+PCI_EXP_LNKSTA)&PCI_EXP_LNKSTA_DLLLA);
@@ -119,18 +128,34 @@ void qcom_pcie_interconnect_release(qcom_pcie*pcie){
 }
 
 int qcom_pcie_interconnect_init(qcom_pcie*pcie){
+	const char*name;
 	int r;
 	if(unlikely(!pcie||!pcie->dev))return EINVAL;
 	if(!qcom_pcie_property_present(pcie,"interconnects"))return 0;
-	pcie->icc_mem=icc_get(pcie->dev,"pcie-mem");
-	if(!pcie->icc_mem)return errno?:ENODEV;
+	name=pcie->cfg->downstream_binding?"icc_path":"pcie-mem";
+	pcie->icc_mem=icc_get(pcie->dev,name);
+	if(!pcie->icc_mem)return qcom_pcie_resource_error(pcie,"interconnect",name,errno?:ENODEV);
+	if(pcie->cfg->downstream_binding){
+		r=icc_set_bw(pcie->icc_mem,500,800);
+		if(r){
+			qcom_pcie_resource_error(pcie,"interconnect vote",name,r);
+			goto fail;
+		}
+		return 0;
+	}
 	pcie->icc_cpu=icc_get(pcie->dev,"cpu-pcie");
 	if(!pcie->icc_cpu){
-		r=errno?:ENODEV;
+		r=qcom_pcie_resource_error(pcie,"interconnect","cpu-pcie",errno?:ENODEV);
 		goto fail;
 	}
-	if((r=icc_set_bw(pcie->icc_mem,0,qcom_pcie_link_speed_bw(1)))!=0)goto fail;
-	if((r=icc_set_bw(pcie->icc_cpu,0,1))!=0)goto fail;
+	if((r=icc_set_bw(pcie->icc_mem,0,qcom_pcie_link_speed_bw(1)))!=0){
+		qcom_pcie_resource_error(pcie,"interconnect vote","pcie-mem",r);
+		goto fail;
+	}
+	if((r=icc_set_bw(pcie->icc_cpu,0,1))!=0){
+		qcom_pcie_resource_error(pcie,"interconnect vote","cpu-pcie",r);
+		goto fail;
+	}
 	return 0;
 fail:
 	qcom_pcie_interconnect_release(pcie);
@@ -145,6 +170,7 @@ int qcom_pcie_interconnect_update(qcom_pcie*pcie){
 	unsigned speed;
 	unsigned width;
 	if(!pcie||!pcie->icc_mem)return 0;
+	if(pcie->cfg->downstream_binding)return 0;
 	if(!qcom_pcie_link_up(pcie))return 0;
 	capability=qcom_pcie_find_capability(pcie,PCI_CAP_ID_EXP);
 	if(!capability)return 0;

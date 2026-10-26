@@ -144,8 +144,10 @@ static int walk_requirements(pci_host_bridge *host, int parent, unsigned int dep
 
 static int requirements(pci_host_bridge *host, pwrctrl_visit visit, void *context)
 {
+	struct pwrctrl_driver_record *record;
 	const fdt32_t *adapter;
 	int length, r;
+	bool required = false;
 
 	if (!host)
 		return EINVAL;
@@ -159,6 +161,32 @@ static int requirements(pci_host_bridge *host, pwrctrl_visit visit, void *contex
 		if (length != sizeof(*adapter) ||
 		    fdt_node_offset_by_phandle(host->of_fdt, fdt32_to_cpu(*adapter)) < 0)
 			return EINVAL;
+		required = true;
+	}
+	for (record = pwrctrl_drivers; record; record = record->next) {
+		bool external = false;
+
+		spinlock_lock(&pwrctrl_lock);
+		/* Firmware requirements outlive an unregistered control factory. */
+		if (!record->descriptor->host_requirement) {
+			spinlock_unlock(&pwrctrl_lock);
+			continue;
+		}
+		if (record->users == UINT_MAX) {
+			spinlock_unlock(&pwrctrl_lock);
+			return EBUSY;
+		}
+		record->users++;
+		spinlock_unlock(&pwrctrl_lock);
+		r = record->descriptor->host_requirement(host, &external);
+		spinlock_lock(&pwrctrl_lock);
+		record->users--;
+		spinlock_unlock(&pwrctrl_lock);
+		if (r)
+			return r;
+		required |= external;
+	}
+	if (required) {
 		r = visit(host, host->of_node, context);
 		if (r)
 			return r;
@@ -914,22 +942,34 @@ enum pci_pwrctrl_state pci_pwrctrl_get_state(const pci_pwrctrl_group *group)
 	return group ? group->state : PCI_PWRCTRL_UNKNOWN;
 }
 
+bool pci_pwrctrl_has_requirements(const pci_pwrctrl_group *group)
+{
+	return group && group->count;
+}
+
 static int check_requirement(pci_host_bridge *host, int node, void *context)
 {
 	pci_pwrctrl_group *group = context;
+	int r = EPROBE_DEFER;
 
 	(void)host;
+	spinlock_lock(&pwrctrl_lock);
 	if (!group || group->released || !group->ready || group->busy || group->draining ||
 	    group->state != PCI_PWRCTRL_ACTIVE)
-		return EPROBE_DEFER;
+		goto unlock;
 	for (size_t i = 0; i < group->count; i++) {
 		struct pwrctrl_entry *entry = &group->entries[i];
 
 		if (entry->target == node && entry->provider &&
-		    entry->provider->state == PCI_PWRCTRL_ACTIVE && provider_ready(entry->provider))
-			return 0;
+		    entry->provider->state == PCI_PWRCTRL_ACTIVE &&
+		    provider_ready(entry->provider)) {
+			r = 0;
+			break;
+		}
 	}
-	return EPROBE_DEFER;
+unlock:
+	spinlock_unlock(&pwrctrl_lock);
+	return r;
 }
 
 int pci_pwrctrl_check_ready(pci_host_bridge *host)
@@ -946,7 +986,6 @@ int pci_pwrctrl_check_ready(pci_host_bridge *host)
 		if (group->host == host && !group->released && group->tree == host->of_fdt &&
 		    group->host_node == host->of_node)
 			break;
-	r = requirements(host, check_requirement, group);
 	spinlock_unlock(&pwrctrl_lock);
-	return r;
+	return requirements(host, check_requirement, group);
 }

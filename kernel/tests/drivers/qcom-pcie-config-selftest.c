@@ -23,7 +23,7 @@ typedef struct qcom_config_case{
 
 static int qcom_config_setup(qcom_config_test*t,const qcom_config_case*c){
 	static const char upstream_names[]="parf\0dbi\0atu\0config\0phy";
-	static const char downstream_names[]="parf\0dm_core\0atu\0conf\0phy";
+	static const char downstream_names[]="parf\0dm_core\0iatu\0conf\0phy";
 	memzero(&t->pcie,sizeof(t->pcie));
 	memzero(t->regs,sizeof(t->regs));
 	memzero(t->config,3U*ECAM_BUS_SIZE);

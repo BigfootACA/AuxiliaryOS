@@ -35,11 +35,14 @@
 #include<kernel/connections/pinctrl.h>
 #include<kernel/power/regulator.h>
 #include<kernel/soc/reset.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/time/timer.h>
 #include<platform.h>
 
 #define QCOM_PCIE_MAX_CLOCKS 13U
 #define QCOM_PCIE_MAX_RESETS 12U
-#define QCOM_PCIE_MAX_SUPPLIES 4U
+#define QCOM_PCIE_MAX_SUPPLIES 5U
 #define QCOM_PCIE_MAX_PORTS 16U
 #define QCOM_PCIE_MAX_PERST 32U
 #define QCOM_PCIE_MAX_CONSUMERS 32U
@@ -54,6 +57,8 @@
 
 #define PARF_SYS_CTRL 0x000U
 #define PARF_PM_CTRL 0x020U
+#define PARF_VERSION 0x170U
+#define PARF_CFG_BITS_3 0x2c4U
 #define PARF_PCS_DEEMPH 0x034U
 #define PARF_PCS_SWING 0x038U
 #define PARF_PHY_CTRL 0x040U
@@ -102,6 +107,7 @@
 #define PARF_DEVICE_TYPE 0x1000U
 
 #define ELBI_SYS_CTRL 0x004U
+#define ELBI_SYS_STTS 0x008U
 #define AXI_MSTR_RESP_COMP_CTRL0 0x818U
 #define AXI_MSTR_RESP_COMP_CTRL1 0x81cU
 
@@ -148,6 +154,7 @@
 
 #define PCIE_PORT_AFR 0x70cU
 #define PCIE_PORT_LINK_CONTROL 0x710U
+#define PCIE_LANE_SKEW 0x714U
 #define PCIE_PORT_DEBUG0 0x728U
 #define PCIE_LTSSM_STATE_MASK 0x3fU
 #define PCIE_PORT_DLL_LINK_EN BIT(5)
@@ -241,6 +248,28 @@ typedef struct qcom_pcie_cfg{
 }qcom_pcie_cfg;
 
 typedef struct qcom_pcie qcom_pcie;
+
+struct qcom_pcie_link_ops{
+	int(*prepare)(qcom_pcie*pcie);
+	bool(*ready)(qcom_pcie*pcie);
+	int(*publish)(qcom_pcie*pcie);
+	int(*release)(qcom_pcie*pcie);
+	void(*diagnose)(qcom_pcie*pcie);
+	int(*reacquire)(qcom_pcie*pcie);
+};
+
+struct qcom_pcie_deferred{
+	delayed_work work;
+	workqueue*queue;
+	const struct qcom_pcie_link_ops*ops;
+	void(*retry_test)(qcom_pcie*pcie);
+	spinlock lock;
+	task*running;
+	uint64_t started;
+	unsigned timeout_ms;
+	int error;
+	bool enabled,prepared,stopping,timed_out,completed,refresh,defer_reported,wait_boot;
+};
 
 typedef struct qcom_pcie_port{
 	phy*lane;
@@ -338,6 +367,8 @@ struct qcom_pcie{
 	const fdt32_t*phy_sequence;
 	unsigned phy_sequence_count;
 	unsigned phy_status_offset;
+	unsigned phy_status_bit;
+	unsigned perst_delay_us;
 	unsigned downstream_slv_size;
 	unsigned endpoint_latency_ms;
 	unsigned num_lanes;
@@ -352,6 +383,7 @@ struct qcom_pcie{
 	bool resources_enabled;
 	bool ltssm_enabled;
 	bool host_registered;
+	struct qcom_pcie_deferred deferred;
 };
 
 extern bool qcom_pcie_property_present(qcom_pcie*pcie,const char*name);
@@ -381,6 +413,9 @@ extern bool qcom_pcie_link_up(qcom_pcie*pcie);
 extern void qcom_pcie_interconnect_release(qcom_pcie*pcie);
 extern int qcom_pcie_interconnect_init(qcom_pcie*pcie);
 extern int qcom_pcie_interconnect_update(qcom_pcie*pcie);
+extern int qcom_pcie_resource_error(qcom_pcie*pcie,const char*kind,const char*name,int error);
+extern int qcom_pcie_reset_error(qcom_pcie*pcie,const char*kind,unsigned index,int error);
+extern int qcom_pcie_probe_failed(qcom_pcie*pcie,const char*stage,int error,bool retain);
 extern int qcom_pcie_config_read(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsigned where,unsigned size,uint32_t*value);
 extern int qcom_pcie_config_write(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsigned where,unsigned size,uint32_t value);
 extern int qcom_pcie_parse_ports(qcom_pcie*pcie);
@@ -395,5 +430,9 @@ extern int qcom_pcie_config_downstream_sid(qcom_pcie*pcie);
 extern int qcom_pcie_config_sid(qcom_pcie*pcie);
 extern int qcom_pcie_cleanup_msi(qcom_pcie*pcie);
 extern int qcom_pcie_setup_msi(qcom_pcie*pcie);
+extern int qcom_pcie_defer_link(qcom_pcie*pcie,const struct qcom_pcie_link_ops*ops);
+extern int qcom_pcie_cancel_link(qcom_pcie*pcie);
+extern void qcom_pcie_link_diagnostics(qcom_pcie*pcie);
+extern void qcom_pcie_delay(qcom_pcie*pcie,unsigned ms);
 
 #endif

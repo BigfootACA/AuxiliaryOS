@@ -36,8 +36,8 @@ int qcom_pcie_parse_host(qcom_pcie*pcie,fdt tree,int node){
 	uint32_t domain=0;
 	uint32_t start=0;
 	uint32_t end=UINT8_MAX;
-	uint32_t lanes=1;
-	uint32_t speed=pcie->cfg->downstream_binding?2U:0U;
+	uint32_t lanes=pcie->cfg->downstream_binding?0U:1U;
+	uint32_t speed=0;
 	uint32_t boot_option=0;
 	int length;
 	property=fdt_getprop(tree,node,"bus-range",&length);
@@ -54,18 +54,22 @@ int qcom_pcie_parse_host(qcom_pcie*pcie,fdt tree,int node){
 	}
 	if(domain>UINT16_MAX)return ERANGE;
 	property=fdt_getprop(tree,node,"num-lanes",&length);
+	if(!property&&pcie->cfg->downstream_binding)
+		property=fdt_getprop(tree,node,"qcom,target-link-width",&length);
 	if(property){
 		if(length!=4)return EINVAL;
 		lanes=fdt32_to_cpu(*property);
 	}
-	if(!lanes||lanes>16||(lanes&(lanes-1)))return EINVAL;
+	if(lanes>16||(lanes&&(lanes&(lanes-1)))||(!lanes&&!pcie->cfg->downstream_binding))return EINVAL;
 	property=fdt_getprop(tree,node,"max-link-speed",&length);
 	if(!property&&pcie->cfg->downstream_binding)
 		property=fdt_getprop(tree,node,"qcom,max-link-speed",&length);
+	if(!property&&pcie->cfg->downstream_binding)
+		property=fdt_getprop(tree,node,"qcom,target-link-speed",&length);
 	if(property){
 		if(length!=4)return EINVAL;
 		speed=fdt32_to_cpu(*property);
-		if(!speed||speed>6)return ERANGE;
+		if(speed>6)return ERANGE;
 	}
 	if(pcie->cfg->downstream_binding){
 		property=fdt_getprop(tree,node,"qcom,boot-option",&length);

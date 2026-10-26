@@ -10,7 +10,8 @@
 static int qcom_pcie_set_perst(qcom_pcie*pcie,bool asserted){
 	int r;
 	for(unsigned i=0;i<pcie->perst_count;i++)
-		if((r=gpiod_set_value(pcie->perst[i],asserted^pcie->perst_legacy_active_low[i]))!=0)return r;
+		if((r=gpiod_set_value(pcie->perst[i],asserted^pcie->perst_legacy_active_low[i]))!=0)
+			return qcom_pcie_resource_error(pcie,"GPIO set","PERST",r);
 	return 0;
 }
 
@@ -27,29 +28,35 @@ static int qcom_pcie_set_ltssm(qcom_pcie*pcie,bool enable){
 	return qcom_pcie_parf_update(pcie,PARF_LTSSM,PARF_LTSSM_EN,enable?PARF_LTSSM_EN:0);
 }
 
-static int qcom_pcie_start_link(qcom_pcie*pcie){
+static int qcom_pcie_begin_link(qcom_pcie*pcie){
 	int r;
 	if(pcie->cfg->downstream_binding){
-		if(pcie->endpoint_latency_ms)msleep(pcie->endpoint_latency_ms);
+		if(pcie->endpoint_latency_ms)qcom_pcie_delay(pcie,pcie->endpoint_latency_ms);
 		if((r=qcom_pcie_set_perst(pcie,false))!=0)return r;
-		usleep(1000);
+		if(pcie->deferred.enabled)task_msleep((pcie->perst_delay_us+999)/1000);
+		else usleep(pcie->perst_delay_us);
+		dev_info(pcie->dev,"PCIe PERST released; enabling LTSSM after %u us",pcie->perst_delay_us);
 		if((r=qcom_pcie_set_ltssm(pcie,true))!=0)return r;
 		pcie->ltssm_enabled=true;
-		for(unsigned elapsed=0;elapsed<=100U;elapsed+=5U){
-			if(qcom_pcie_link_up(pcie))return 0;
-			if(elapsed!=100U)msleep(5);
-		}
-		return ETIMEDOUT;
+		return 0;
 	}
 	if((r=qcom_pcie_set_perst(pcie,true))!=0)return r;
 	if((r=qcom_pcie_set_ltssm(pcie,true))!=0)return r;
 	pcie->ltssm_enabled=true;
-	msleep(100);
+	qcom_pcie_delay(pcie,100);
 	if((r=qcom_pcie_set_perst(pcie,false))!=0)return r;
-	for(unsigned elapsed=0;elapsed<=1000;elapsed+=20){
+	return 0;
+}
+
+static int qcom_pcie_start_link(qcom_pcie*pcie){
+	unsigned limit=pcie->cfg->downstream_binding?100:1000;
+	int r=qcom_pcie_begin_link(pcie);
+	if(r)return r;
+	for(unsigned elapsed=0;elapsed<=limit;elapsed+=5){
 		if(qcom_pcie_link_up(pcie))return 0;
-		if(elapsed!=1000)msleep(20);
+		if(elapsed!=limit)msleep(5);
 	}
+	qcom_pcie_link_diagnostics(pcie);
 	return ETIMEDOUT;
 }
 
@@ -127,8 +134,10 @@ static int qcom_pcie_release(qcom_pcie *pcie)
 	}
 	pcie->resources_enabled = false;
 	for (unsigned int i = pcie->clock_count; i; i--)
-		if (pcie->clock_enabled[i - 1U]) {
-			clk_disable_unprepare(pcie->clocks[i - 1U]);
+		if (pcie->clocks[i - 1U]) {
+			r = clk_disable_unprepare_checked(pcie->clocks[i - 1U]);
+			if (r)
+				return r;
 			pcie->clock_enabled[i - 1U] = false;
 		}
 	for (unsigned int i = pcie->supply_count; i; i--)
@@ -173,10 +182,109 @@ static int qcom_pcie_release(qcom_pcie *pcie)
 	return 0;
 }
 
+int qcom_pcie_probe_failed(qcom_pcie*pcie,const char*stage,int error,bool retain){
+	int cleanup;
+	qcom_pcie_resource_error(pcie,"initialization",stage,error);
+	cleanup=qcom_pcie_release(pcie);
+	if(cleanup){
+		qcom_pcie_resource_error(pcie,"cleanup",stage,cleanup);
+		pcie->dev->remove_pending=true;
+		pcie->dev->remove_detach_only=false;
+		return cleanup;
+	}
+	if(retain&&error!=EPROBE_DEFER&&error!=ENOMEM){
+		dev_info(pcie->dev,"PCIe enumeration deferred; controller remains bound");
+		return 0;
+	}
+	return error?:EIO;
+}
+
+static int qcom_pcie_prepare_link(qcom_pcie*pcie){
+	const char*stage="PERST assert";
+	int r;
+	if((r=qcom_pcie_set_perst(pcie,true)))goto fail;
+	stage="controller resources enable";
+	if((r=qcom_pcie_enable_resources(pcie)))goto fail;
+	stage="LTSSM disable";
+	if((r=qcom_pcie_set_ltssm(pcie,false)))goto fail;
+	stage="PHY power on";
+	if((r=qcom_pcie_power_phys(pcie)))goto fail;
+	stage="endpoint power on";
+	if((r=pci_pwrctrl_power_on(pcie->power_group)))goto fail;
+	stage="root port setup";
+	if((r=qcom_pcie_setup_root(pcie)))goto fail;
+	dev_info(pcie->dev,"PCIe root limits Gen%u x%u",pcie->max_link_speed,pcie->num_lanes);
+	stage="controller post init";
+	if((r=qcom_pcie_post_init(pcie)))goto fail;
+	stage="iATU detection";
+	if((r=qcom_pcie_detect_iatu(pcie)))goto fail;
+	stage="outbound windows";
+	if((r=qcom_pcie_program_windows(pcie)))goto fail;
+	stage="stream ID mapping";
+	if((r=qcom_pcie_config_sid(pcie)))goto fail;
+	return 0;
+fail:
+	return qcom_pcie_resource_error(pcie,"initialization",stage,r);
+}
+
+static int qcom_pcie_publish_link(qcom_pcie*pcie){
+	bool up=qcom_pcie_link_up(pcie);
+	int r;
+	if(up){
+		unsigned cap=qcom_pcie_find_capability(pcie,PCI_CAP_ID_EXP);
+		uint16_t status=mmio_read16(pcie->dbi+cap+PCI_EXP_LNKSTA);
+		dev_info(pcie->dev,"PCIe link up, Gen%u x%u",status&PCI_EXP_LNKSTA_CLS,
+			(status&PCI_EXP_LNKSTA_NLW)>>PCI_EXP_LNKSTA_NLW_SHIFT);
+		if((r=qcom_pcie_interconnect_update(pcie)))
+			qcom_pcie_resource_error(pcie,"interconnect vote","link bandwidth",r);
+	}
+	if(!qcom_pcie_property_present(pcie,"msi-map")&&!qcom_pcie_property_present(pcie,"msi-parent"))
+		if((r=qcom_pcie_setup_msi(pcie)))return r;
+	if((r=qcom_pcie_block_ecam(pcie,up)))return r;
+	pcie->host.scan_after_reset=true;
+	if((r=pci_register_host_bridge(&pcie->host)))return r;
+	pcie->host_registered=true;
+	if((r=device_dma_handoff_register(&pcie->handoff,pcie->dev,NULL)))return r;
+	dev_info(pcie->dev,"Qualcomm DWC PCIe Gen%u x%u domain %u, buses %u-%u%s",
+		pcie->max_link_speed,pcie->num_lanes,pcie->host.domain.number,
+		pcie->host.bus_start,pcie->host.bus_end,pcie->native_ecam?" (native ECAM)":"");
+	return 0;
+}
+
+static int qcom_pcie_async_prepare(qcom_pcie*pcie){
+	int r=qcom_pcie_prepare_link(pcie);
+	return r?:qcom_pcie_begin_link(pcie);
+}
+
+static int qcom_pcie_reacquire(qcom_pcie*pcie){
+	fdt tree=of_node_get_fdt(&pcie->dev->of);
+	int r;
+	pcie->ecam_layout=false;
+	pcie->native_ecam=false;
+	pcie->shared_io=NULL;
+	pcie->consumer_count=0;
+	pcie->host.window_count=0;
+	if((r=qcom_pcie_parse_host(pcie,tree,pcie->dev->of.node)))return r;
+	if((r=pci_pwrctrl_prepare(&pcie->host,&pcie->power_group)))return r;
+	if((r=pinctrl_apply_default(pcie->dev))&&r!=ENOENT)return r;
+	if((r=qcom_pcie_parse_ranges(pcie,tree,pcie->dev->of.node)))return r;
+	if((r=qcom_pcie_map_resources(pcie)))return r;
+	if((r=qcom_pcie_interconnect_init(pcie)))return r;
+	return qcom_pcie_get_resources(pcie);
+}
+
+static const struct qcom_pcie_link_ops qcom_pcie_async_ops={
+	.prepare=qcom_pcie_async_prepare,.ready=qcom_pcie_link_up,
+	.publish=qcom_pcie_publish_link,.release=qcom_pcie_release,.diagnose=qcom_pcie_link_diagnostics,
+	.reacquire=qcom_pcie_reacquire,
+};
+
 static int qcom_dw_pcie_probe(device*dev){
 	qcom_pcie*pcie;
+	const char*stage="host description";
 	fdt tree;
 	bool internal_msi;
+	bool retain=false;
 	int r;
 	if(!dev||!dev->data||!dev->of.match||!dev->of.match->data)return EINVAL;
 	pcie=dev->data;
@@ -191,11 +299,8 @@ static int qcom_dw_pcie_probe(device*dev){
 	spinlock_init(&pcie->config_lock);
 	spinlock_init(&pcie->irq_lock);
 	spinlock_init(&pcie->msi_lock);
-	if((r=qcom_pcie_parse_host(pcie,tree,dev->of.node))!=0)return r;
-	if(pcie->cfg->downstream_binding&&(pcie->boot_option&QCOM_PCIE_NO_PROBE_ENUMERATION)){
-		dev_info(dev,"Qualcomm downstream PCIe enumeration left to the endpoint driver (boot option 0x%x)",pcie->boot_option);
-		return 0;
-	}
+	if((r=qcom_pcie_parse_host(pcie,tree,dev->of.node))!=0)goto fail;
+	retain=pcie->cfg->downstream_binding&&(pcie->boot_option&QCOM_PCIE_NO_PROBE_ENUMERATION);
 	pcie->host.dev=dev;
 	pcie->host.sysdata=pcie;
 	pcie->host.ops.read=qcom_pcie_config_read;
@@ -203,6 +308,7 @@ static int qcom_dw_pcie_probe(device*dev){
 	pcie->host.cfg_size=PCI_CFG_SPACE_EXP_SIZE;
 	pcie->host.of_fdt=tree;
 	pcie->host.of_node=dev->of.node;
+	stage="endpoint power control preparation";
 	if (!pcie->cfg->firmware_managed) {
 		r = pci_pwrctrl_prepare(&pcie->host, &pcie->power_group);
 		if (r)
@@ -210,21 +316,36 @@ static int qcom_dw_pcie_probe(device*dev){
 	} else {
 		r = pci_pwrctrl_check_ready(&pcie->host);
 		if (r)
-			return r;
+			goto fail;
 	}
+	if(pcie->cfg->downstream_binding&&(pcie->boot_option&QCOM_PCIE_NO_PROBE_ENUMERATION)){
+		if(!pci_pwrctrl_has_requirements(pcie->power_group)){
+			r=pci_pwrctrl_destroy(pcie->power_group);
+			if(r)goto fail;
+			pcie->power_group=NULL;
+			dev_info(dev,"Qualcomm downstream PCIe enumeration left to the endpoint driver (boot option 0x%x)",pcie->boot_option);
+			return 0;
+		}
+		dev_info(dev,"PCIe enumeration after endpoint power control (boot option 0x%x)",pcie->boot_option);
+	}
+	stage="pinctrl default";
 	r = pinctrl_apply_default(dev);
 	if (r && r != ENOENT)
 		goto fail;
+	stage="ranges";
 	r = qcom_pcie_parse_ranges(pcie, tree, dev->of.node);
 	if (r)
 		goto fail;
+	stage="reg-names mapping";
 	r = qcom_pcie_map_resources(pcie);
 	if (r)
 		goto fail;
 	internal_msi=!qcom_pcie_property_present(pcie,"msi-map")&&!qcom_pcie_property_present(pcie,"msi-parent");
 	if(pcie->cfg->firmware_managed){
+		stage="MSI setup";
 		if(internal_msi)
 			if((r=qcom_pcie_setup_msi(pcie))!=0)goto fail;
+		stage="PCI host registration";
 		if((r=pci_register_host_bridge(&pcie->host))!=0)goto fail;
 		pcie->host_registered=true;
 		dev_info(
@@ -233,52 +354,36 @@ static int qcom_dw_pcie_probe(device*dev){
 		);
 		return 0;
 	}
+	stage="interconnects";
 	if((r=qcom_pcie_interconnect_init(pcie))!=0)goto fail;
+	stage="controller resources";
 	if((r=qcom_pcie_get_resources(pcie))!=0)goto fail;
-	if((r=qcom_pcie_set_perst(pcie,true))!=0)goto fail;
-	if(pcie->cfg->downstream_binding)usleep(1000);
-	if((r=qcom_pcie_enable_resources(pcie))!=0)goto fail;
-	if((r=qcom_pcie_power_phys(pcie))!=0)goto fail;
-	r = pci_pwrctrl_power_on(pcie->power_group);
-	if (r)
-		goto fail;
-	if((r=qcom_pcie_post_init(pcie))!=0)goto fail;
-	if((r=qcom_pcie_detect_iatu(pcie))!=0)goto fail;
-	if((r=qcom_pcie_setup_root(pcie))!=0)goto fail;
-	if((r=qcom_pcie_program_windows(pcie))!=0)goto fail;
-	if((r=qcom_pcie_config_sid(pcie))!=0)goto fail;
-	if(internal_msi)
-		if((r=qcom_pcie_setup_msi(pcie))!=0)goto fail;
-	if((r=qcom_pcie_start_link(pcie))!=0)dev_warn(dev,"PCIe link did not come up; registering an empty host");
-	else if((r=qcom_pcie_interconnect_update(pcie))!=0)
-		dev_warn(dev,"failed to update PCIe interconnect vote: %s",strerror(r));
-	if((r=qcom_pcie_block_ecam(pcie,qcom_pcie_link_up(pcie)))!=0)goto fail;
-	pcie->host.scan_after_reset = true;
-	if((r=pci_register_host_bridge(&pcie->host))!=0)goto fail;
-	pcie->host_registered=true;
-	if((r=device_dma_handoff_register(&pcie->handoff,dev,NULL))!=0)goto fail;
-	dev_info(
-		dev,"Qualcomm DWC PCIe Gen%u x%u domain %u, buses %u-%u%s",
-		pcie->max_link_speed?:1U,pcie->num_lanes,pcie->host.domain.number,
-		pcie->host.bus_start,pcie->host.bus_end,pcie->native_ecam?" (native ECAM)":""
-	);
+	if(pci_pwrctrl_has_requirements(pcie->power_group)){
+		stage="deferred link work";
+		pcie->deferred.wait_boot=retain;
+		if((r=qcom_pcie_defer_link(pcie,&qcom_pcie_async_ops)))goto fail;
+		dev_info(dev,"PCIe endpoint power and link training queued");
+		return 0;
+	}
+	stage="link preparation";
+	if((r=qcom_pcie_prepare_link(pcie)))goto fail;
+	if((r=qcom_pcie_start_link(pcie))!=0){
+		dev_warn(dev,"PCIe link did not come up: %s; registering an empty host",strerror(r));
+	}
+	retain=false;
+	stage="PCI host registration";
+	if((r=qcom_pcie_publish_link(pcie)))goto fail;
 	return 0;
 fail:
-	{
-		int cleanup=qcom_pcie_release(pcie);
-
-		if (cleanup) {
-			dev->remove_pending = true;
-			dev->remove_detach_only = false;
-		}
-		return cleanup?:r?:EIO;
-	}
+	return qcom_pcie_probe_failed(pcie,stage,r,retain);
 }
 
 static int qcom_dw_pcie_remove(device*dev){
 	qcom_pcie*pcie;
 	if(unlikely(!dev||!dev->data))return EINVAL;
 	pcie=dev->data;
+	int r=qcom_pcie_cancel_link(pcie);
+	if(r)return r;
 	if(pcie->handoff.dev){
 		int r=device_dma_handoff_unregister(&pcie->handoff);
 		if(r)return r;

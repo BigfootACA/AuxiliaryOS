@@ -4,6 +4,19 @@
 #include "qcom-dw-pcie.h"
 #include <kernel/mm/memory.h>
 
+int qcom_pcie_resource_error(qcom_pcie*pcie,const char*kind,const char*name,int error){
+	if(error==EPROBE_DEFER)dev_debug(pcie->dev,"PCIe %s %s: probe deferred",kind,name);
+	else dev_err(pcie->dev,"PCIe %s %s: %s (%d)",kind,name,strerror(error),error);
+	return error;
+}
+
+int qcom_pcie_reset_error(qcom_pcie*pcie,const char*kind,unsigned index,int error){
+	char*name=of_read_string_index(&pcie->dev->of,"reset-names",(int)index,NULL);
+	int r=qcom_pcie_resource_error(pcie,kind,name?:"reset-names",error);
+	free(name);
+	return r;
+}
+
 /*
  * Qualcomm's boot firmware moves DBI to the start of the 64-bit window, where
  * it is the root bus's ECAM, and the iATU 256 MiB after it. An OS booted from
@@ -64,7 +77,7 @@ int qcom_pcie_map_resources(qcom_pcie*pcie){
 		pcie->phy_res=qcom_pcie_named_resource(pcie->dev,"phy");
 		pcie->dbi_res=qcom_pcie_named_resource(pcie->dev,pcie->cfg->downstream_binding?"dm_core":"dbi");
 		pcie->elbi_res=qcom_pcie_named_resource(pcie->dev,"elbi");
-		pcie->atu_res=qcom_pcie_named_resource(pcie->dev,"atu");
+		pcie->atu_res=qcom_pcie_named_resource(pcie->dev,pcie->cfg->downstream_binding?"iatu":"atu");
 		pcie->config_res=qcom_pcie_named_resource(pcie->dev,pcie->cfg->downstream_binding?"conf":"config");
 		pcie->mhi_res=qcom_pcie_named_resource(pcie->dev,"mhi");
 		if(!pcie->parf_res||!pcie->dbi_res||!pcie->config_res)return ENODEV;
@@ -117,6 +130,7 @@ static void qcom_pcie_select_supply_names(qcom_pcie*pcie){
 		pcie->supply_names[pcie->supply_count++]="vreg-0.9";
 		pcie->supply_names[pcie->supply_count++]="vreg-cx";
 		pcie->supply_names[pcie->supply_count++]="gdsc-vdd";
+		pcie->supply_names[pcie->supply_count++]="gdsc-phy-vdd";
 		return;
 	}
 	switch(pcie->cfg->ip){
@@ -157,28 +171,44 @@ int qcom_pcie_get_resources(qcom_pcie*pcie){
 			clock_rate_count=(unsigned)length/sizeof(*clock_rate_property);
 		}else if(length!=-FDT_ERR_NOTFOUND)return EINVAL;
 	}
-	count=of_count_string(&pcie->dev->of,"clock-names");
-	if(count<1)return ENODEV;
+	count=clk_get_count(pcie->dev);
+	if(count<1){
+		return qcom_pcie_resource_error(pcie,"clock list","clocks",count<0?-count:ENODEV);
+	}
 	if((unsigned)count>QCOM_PCIE_MAX_CLOCKS)return E2BIG;
 	for(int i=0;i<count;i++){
 		char*name=of_read_string_index(&pcie->dev->of,"clock-names",i,NULL);
+		const char*clock_name;
 		int r=0;
-		if(!name)return ENOMEM;
+		pcie->clocks[i]=clk_get_index(pcie->dev,(unsigned)i);
+		if(!pcie->clocks[i]){
+			snprintf(property,sizeof(property),"clocks[%d]",i);
+			r=qcom_pcie_resource_error(pcie,"clock",name?:property,errno?:EPROBE_DEFER);
+			free(name);
+			return r;
+		}
+		pcie->clock_count++;
+		clock_name=name?:pcie->clocks[i]->hw->name;
 		if(pcie->cfg->downstream_binding)
-			r=qcom_pcie_parse_downstream_clock(pcie,name,(unsigned)i,clock_rate_property,clock_rate_count);
+			r=qcom_pcie_parse_downstream_clock(pcie,clock_name,(unsigned)i,clock_rate_property,clock_rate_count);
+		if(r)qcom_pcie_resource_error(pcie,"clock rate",clock_name,r);
 		free(name);
 		if(r)return r;
-		pcie->clocks[i]=clk_get_index(pcie->dev,(unsigned)i);
-		if(!pcie->clocks[i])return errno?:EPROBE_DEFER;
-		pcie->clock_count++;
 	}
-	if(pcie->cfg->downstream_binding&&pcie->pipe_clock_index==UINT_MAX)return ENODEV;
 	count=of_count_string(&pcie->dev->of,"reset-names");
 	if(count<0)count=0;
 	if((unsigned)count>QCOM_PCIE_MAX_RESETS)return E2BIG;
 	for(int i=0;i<count;i++){
+		char*name=of_read_string_index(&pcie->dev->of,"reset-names",i,NULL);
+		int r;
+		if(!name)return ENOMEM;
 		pcie->resets[i]=reset_control_get_index(pcie->dev,(unsigned)i);
-		if(!pcie->resets[i])return errno?:EPROBE_DEFER;
+		if(!pcie->resets[i]){
+			r=qcom_pcie_resource_error(pcie,"reset",name,errno?:EPROBE_DEFER);
+			free(name);
+			return r;
+		}
+		free(name);
 		pcie->reset_count++;
 	}
 	qcom_pcie_select_supply_names(pcie);
@@ -189,7 +219,8 @@ int qcom_pcie_get_resources(qcom_pcie*pcie){
 		if(snprintf(property,sizeof(property),"%s-supply",name)>=(int)sizeof(property))return ENAMETOOLONG;
 		if(!fdt_getprop(tree,pcie->dev->of.node,property,NULL))continue;
 		pcie->supplies[pcie->supply_count]=regulator_get(pcie->dev,name);
-		if(!pcie->supplies[pcie->supply_count])return errno?:EPROBE_DEFER;
+		if(!pcie->supplies[pcie->supply_count])
+			return qcom_pcie_resource_error(pcie,"supply",name,errno?:EPROBE_DEFER);
 		pcie->supply_names[pcie->supply_count]=name;
 		pcie->supply_count++;
 	}
@@ -203,7 +234,8 @@ int qcom_pcie_get_resources(qcom_pcie*pcie){
 static int qcom_pcie_assert_resets(qcom_pcie*pcie){
 	int r;
 	for(unsigned i=0;i<pcie->reset_count;i++){
-		if((r=reset_control_assert(pcie->resets[i]))!=0)return r;
+		if((r=reset_control_assert(pcie->resets[i]))!=0)
+			return qcom_pcie_reset_error(pcie,"reset assert",i,r);
 		pcie->reset_asserted[i]=true;
 		pcie->reset_touched[i]=true;
 	}
@@ -213,7 +245,8 @@ static int qcom_pcie_assert_resets(qcom_pcie*pcie){
 static int qcom_pcie_deassert_resets(qcom_pcie*pcie){
 	int r;
 	for(unsigned i=0;i<pcie->reset_count;i++){
-		if((r=reset_control_deassert(pcie->resets[i]))!=0)return r;
+		if((r=reset_control_deassert(pcie->resets[i]))!=0)
+			return qcom_pcie_reset_error(pcie,"reset deassert",i,r);
 		pcie->reset_asserted[i]=false;
 		pcie->reset_touched[i]=true;
 	}
@@ -224,8 +257,10 @@ static int qcom_pcie_enable_clock(qcom_pcie*pcie,unsigned index){
 	int r;
 	if(pcie->clock_enabled[index])return 0;
 	if(pcie->clock_rates[index])
-		if((r=clk_set_rate(pcie->clocks[index],pcie->clock_rates[index]))!=0)return r;
-	if((r=clk_prepare_enable(pcie->clocks[index]))!=0)return r;
+		if((r=clk_set_rate(pcie->clocks[index],pcie->clock_rates[index]))!=0)
+			return qcom_pcie_resource_error(pcie,"clock rate",pcie->clocks[index]->hw->name,r);
+	if((r=clk_prepare_enable(pcie->clocks[index]))!=0)
+		return qcom_pcie_resource_error(pcie,"clock enable",pcie->clocks[index]->hw->name,r);
 	pcie->clock_enabled[index]=true;
 	return 0;
 }
@@ -241,7 +276,8 @@ static int qcom_pcie_enable_clocks(qcom_pcie*pcie){
 static int qcom_pcie_enable_supplies(qcom_pcie*pcie){
 	int r;
 	for(unsigned i=0;i<pcie->supply_count;i++){
-		if((r=regulator_enable(pcie->supplies[i]))!=0)return r;
+		if((r=regulator_enable(pcie->supplies[i]))!=0)
+			return qcom_pcie_resource_error(pcie,"supply enable",pcie->supply_names[i],r);
 		pcie->supply_enabled[i]=true;
 	}
 	return 0;
@@ -340,8 +376,10 @@ int qcom_pcie_power_phys(qcom_pcie*pcie){
 	int r;
 	for(unsigned i=0;i<pcie->port_count;i++){
 		qcom_pcie_port*port=&pcie->ports[i];
-		if((r=phy_set_mode(port->lane,PHY_MODE_PCIE,PHY_MODE_PCIE_RC))!=0)return r;
-		if((r=phy_power_on(port->lane))!=0)return r;
+		if((r=phy_set_mode(port->lane,PHY_MODE_PCIE,PHY_MODE_PCIE_RC))!=0)
+			return qcom_pcie_resource_error(pcie,"PHY mode","phys",r);
+		if((r=phy_power_on(port->lane))!=0)
+			return qcom_pcie_resource_error(pcie,"PHY power on","phys",r);
 		port->powered=true;
 	}
 	return 0;

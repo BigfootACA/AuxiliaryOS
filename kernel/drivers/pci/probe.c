@@ -1006,7 +1006,15 @@ static int scan_slot(pci_bus*bus,unsigned slot,uint8_t*highest){
 
 static int scan_bus(pci_bus*bus,uint8_t*highest){
 	int r,ret=0;
-	for(unsigned slot=0;slot<32;slot++)
+	unsigned slots=32;
+	uint16_t flags;
+	pci_dev*bridge=bus->self;
+	if(bridge&&bridge->pcie_cap&&
+		!pci_read_config_word(bridge,bridge->pcie_cap+PCI_EXP_FLAGS,&flags)){
+		unsigned type=(flags&PCI_EXP_FLAGS_TYPE)>>4;
+		if(type==PCI_EXP_TYPE_ROOT_PORT||type==PCI_EXP_TYPE_DOWNSTREAM)slots=1;
+	}
+	for(unsigned slot=0;slot<slots;slot++)
 		if((r=scan_slot(bus,slot,highest))!=0&&!ret)ret=r;
 	if(*highest>bus->subordinate)bus->subordinate=*highest;
 	return ret;
