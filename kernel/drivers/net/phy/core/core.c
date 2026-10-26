@@ -132,10 +132,14 @@ static phy_driver*phy_find_driver(phy_device*phydev){
 			if(!driver->match(phydev))continue;
 		}
 		else if((phydev->phy_id&driver->phy_id_mask)!=(driver->phy_id&driver->phy_id_mask))continue;
+		if(driver->fallback){
+			if(!found)found=driver;
+			continue;
+		}
 		found=driver;
-		found->users++;
 		break;
 	}
+	if(found)found->users++;
 	spinlock_unlock(&phy_driver_lock);
 	return found;
 }
@@ -215,13 +219,17 @@ int phy_modify(phy_device*phydev,int reg,uint16_t clear,uint16_t set){
 
 int phy_read_mmd(phy_device*phydev,int devad,uint16_t reg){
 	if(phydev)
-		return mdiobus_read_c45(phydev->bus,phydev->addr,devad,reg);
+		return phydev->is_c45?
+			mdiobus_read_c45(phydev->bus,phydev->addr,devad,reg):
+			mdiobus_read_mmd_indirect(phydev->bus,phydev->addr,devad,reg);
 	return -EINVAL;
 }
 
 int phy_write_mmd(phy_device*phydev,int devad,uint16_t reg,uint16_t value){
 	if(phydev)
-		return mdiobus_write_c45(phydev->bus,phydev->addr,devad,reg,value);
+		return phydev->is_c45?
+			mdiobus_write_c45(phydev->bus,phydev->addr,devad,reg,value):
+			mdiobus_write_mmd_indirect(phydev->bus,phydev->addr,devad,reg,value);
 	return -EINVAL;
 }
 
@@ -281,7 +289,8 @@ int genphy_config_aneg(phy_device*phydev){
 	if(phydev->advertising&PHY_FEATURE_ASYM)advertise|=ADVERTISE_PAUSE_ASYM;
 	if(phydev->advertising&PHY_FEATURE_1000)
 		ctrl1000=ADVERTISE_1000HALF|ADVERTISE_1000FULL;
-	if((r=phy_write(phydev,MII_ADVERTISE,(uint16_t)advertise))<0)return r;
+	uint16_t mask=ADVERTISE_ALL|ADVERTISE_100BASE4|ADVERTISE_PAUSE_CAP|ADVERTISE_PAUSE_ASYM;
+	if((r=phy_modify(phydev,MII_ADVERTISE,mask,(uint16_t)advertise&mask))<0)return r;
 	if(phydev->supported&PHY_FEATURE_1000)
 		if((r=phy_write(phydev,MII_CTRL1000,(uint16_t)ctrl1000))<0)return r;
 	return phy_modify(

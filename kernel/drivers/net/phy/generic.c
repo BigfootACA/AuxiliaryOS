@@ -239,6 +239,7 @@ int genphy_resume(phy_device*phydev){
 }
 
 static phy_driver generic_clause22_driver={
+	.fallback=true,
 	.name="Generic Clause 22 PHY",
 	.match=genphy_clause22_match,
 	.features=PHY_FEATURE_GBIT,
@@ -251,6 +252,7 @@ static phy_driver generic_clause22_driver={
 
 /* Clause 45 discovery binds this fallback explicitly rather than by ID. */
 static phy_driver generic_clause45_driver={
+	.fallback=true,
 	.name="Generic Clause 45 PHY",
 	.match=genphy_clause45_match,
 	.features=PHY_FEATURE_10|PHY_FEATURE_100|PHY_FEATURE_1000|

@@ -83,13 +83,13 @@ int mdiobus_write(mii_bus*bus,int addr,int reg,uint16_t value){
 	return r;
 }
 
-int mdiobus_read_c45(mii_bus*bus,int addr,int devad,uint16_t reg){
+static int mdiobus_read_mmd(mii_bus*bus,int addr,int devad,uint16_t reg,bool native){
 	int value;
 	if(unlikely(!bus||addr<0||addr>=PHY_MAX_ADDR||devad<0||devad>31))
 		return -EINVAL;
 	if((value=mutex_lock(&bus->lock))!=0)return -value;
 	if(bus->unregistering&&!bus->registered)value=-ENODEV;
-	else if(bus->read_c45)value=bus->read_c45(bus,addr,devad,reg);
+	else if(native&&bus->read_c45)value=bus->read_c45(bus,addr,devad,reg);
 	else if(!bus->read||!bus->write)value=-EOPNOTSUPP;
 	else{
 		value=mdiobus_write_unlocked(bus,addr,MII_MMD_CTRL,(uint16_t)devad);
@@ -103,15 +103,15 @@ int mdiobus_read_c45(mii_bus*bus,int addr,int devad,uint16_t reg){
 	return value;
 }
 
-int mdiobus_write_c45(
-	mii_bus*bus,int addr,int devad,uint16_t reg,uint16_t value
+static int mdiobus_write_mmd(
+	mii_bus*bus,int addr,int devad,uint16_t reg,uint16_t value,bool native
 ){
 	int r;
 	if(unlikely(!bus||addr<0||addr>=PHY_MAX_ADDR||devad<0||devad>31))
 		return -EINVAL;
 	if((r=mutex_lock(&bus->lock))!=0)return -r;
 	if(bus->unregistering&&!bus->registered)r=-ENODEV;
-	else if(bus->write_c45)r=bus->write_c45(bus,addr,devad,reg,value);
+	else if(native&&bus->write_c45)r=bus->write_c45(bus,addr,devad,reg,value);
 	else if(!bus->read||!bus->write)r=-EOPNOTSUPP;
 	else{
 		r=mdiobus_write_unlocked(bus,addr,MII_MMD_CTRL,(uint16_t)devad);
@@ -123,6 +123,22 @@ int mdiobus_write_c45(
 	}
 	mutex_unlock(&bus->lock);
 	return r;
+}
+
+int mdiobus_read_c45(mii_bus*bus,int addr,int devad,uint16_t reg){
+	return mdiobus_read_mmd(bus,addr,devad,reg,true);
+}
+
+int mdiobus_write_c45(mii_bus*bus,int addr,int devad,uint16_t reg,uint16_t value){
+	return mdiobus_write_mmd(bus,addr,devad,reg,value,true);
+}
+
+int mdiobus_read_mmd_indirect(mii_bus*bus,int addr,int devad,uint16_t reg){
+	return mdiobus_read_mmd(bus,addr,devad,reg,false);
+}
+
+int mdiobus_write_mmd_indirect(mii_bus*bus,int addr,int devad,uint16_t reg,uint16_t value){
+	return mdiobus_write_mmd(bus,addr,devad,reg,value,false);
 }
 
 int mdiobus_modify(

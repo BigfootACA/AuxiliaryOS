@@ -5,6 +5,7 @@ target-kernel-drivers-net-phy += $(target-kernel-drivers-net-phy-core)
 target-kernel-drivers-net-phy += $(O)/kernel/drivers/net/phy/fixed.c.o
 target-kernel-drivers-net-phy += $(O)/kernel/drivers/net/phy/phylink.c.o
 target-kernel-drivers-net-phy += $(O)/kernel/drivers/net/phy/generic.c.o
+target-kernel-drivers-net-phy += $(O)/kernel/drivers/net/phy/qca808x.c.o
 target-kernel-drivers-net-phy += $(target-kernel-drivers-net-phy-realtek)
 obj-y :=
 obj-$(CONFIG_MOTORCOMM_PHY) += motorcomm.c.o

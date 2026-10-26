@@ -104,6 +104,7 @@ struct phy_driver{
 	phy_driver*next;
 	unsigned users;
 	bool registered;
+	bool fallback;
 };
 
 struct phy_device{

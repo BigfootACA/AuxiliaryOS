@@ -70,6 +70,10 @@ extern int mdiobus_read_c45(mii_bus*bus,int addr,int devad,uint16_t reg);
 extern int mdiobus_write_c45(
 	mii_bus*bus,int addr,int devad,uint16_t reg,uint16_t value
 );
+extern int mdiobus_read_mmd_indirect(mii_bus*bus,int addr,int devad,uint16_t reg);
+extern int mdiobus_write_mmd_indirect(
+	mii_bus*bus,int addr,int devad,uint16_t reg,uint16_t value
+);
 extern int mdiobus_modify(
 	mii_bus*bus,int addr,int reg,uint16_t clear,uint16_t set
 );
