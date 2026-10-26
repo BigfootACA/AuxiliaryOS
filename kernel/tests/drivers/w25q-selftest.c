@@ -36,8 +36,10 @@
 #define TEST_PARTITION    "w25q-test-part"
 
 #define TEST_CMD_WRITE_ENABLE 0x06
+#define TEST_CMD_WRITE_DISABLE 0x04
 #define TEST_CMD_READ_STATUS  0x05
 #define TEST_CMD_READ_ID      0x9f
+#define TEST_CMD_READ_SFDP    0x5a
 #define TEST_CMD_READ_4B      0x13
 #define TEST_CMD_PROGRAM_4B   0x12
 #define TEST_CMD_ERASE_4B     0x21
@@ -154,6 +156,15 @@ static int test_tx(w25q_test_backend*state,const uint8_t*tx,size_t len){
 			state->status|=TEST_STATUS_WEL;
 			state->write_enables++;
 			return 0;
+		case TEST_CMD_WRITE_DISABLE:
+			if(len!=1||state->status&TEST_STATUS_BUSY)
+				return test_protocol_error(state);
+			state->status&=~TEST_STATUS_WEL;
+			return 0;
+		case TEST_CMD_READ_SFDP:
+			if(len!=5)return test_protocol_error(state);
+			state->pending_command=tx[0];
+			return 0;
 		case TEST_CMD_READ_STATUS:
 		case TEST_CMD_READ_ID:
 			if(len!=1)return test_protocol_error(state);
@@ -179,6 +190,9 @@ static int test_rx(w25q_test_backend*state,uint8_t*rx,size_t len){
 	size_t offset;
 	state->pending_command=0;
 	switch(command){
+		case TEST_CMD_READ_SFDP:
+			memset(rx,0xff,len);
+			return 0;
 		case TEST_CMD_READ_STATUS:
 			if(len!=1)return test_protocol_error(state);
 			rx[0]=state->status;
@@ -295,7 +309,7 @@ static int w25q_selftest(void){
 	r=spi_register_controller(&backend.controller);
 	check(r==0,"register the synthetic SPI controller");
 	if(r)goto done;
-	test_init_device(&device,"w25q256");
+	test_init_device(&device,"spi-nor");
 	r=spi_register_device(&device);
 	check(r==0&&device.driver&&device.data,"bind a W25Q256 SPI device");
 	if(r||!device.data)goto cleanup;
@@ -367,7 +381,7 @@ static int w25q_selftest(void){
 		"unbind W25Q state and unregister its MTD tree"
 	);
 	backend.jedec_id=UINT32_C(0x123456);
-	test_init_device(&unknown,"w25q256");
+	test_init_device(&unknown,"spi-nor");
 	r=spi_register_device(&unknown);
 	check(
 		r==0&&unknown.registered&&!unknown.driver&&!unknown.data&&w25q_get_mtd(&unknown)==NULL&&mtd_get_by_name(mtd_name)==NULL,
