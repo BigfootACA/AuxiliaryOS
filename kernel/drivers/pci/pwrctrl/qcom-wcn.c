@@ -410,7 +410,7 @@ static int wcn_pmu_get_bt_gpio(struct wcn_pmu *pmu)
 		return pmu->bt_enable ? 0 : errno;
 	if (pmu->data->legacy) {
 		pmu->bt_enable = gpiod_get_optional(pmu->dev, "qcom,bt-en", 0);
-		return pmu->bt_enable ? 0 : errno;
+		return pmu->bt_enable || errno == ENODEV ? 0 : errno;
 	}
 	pmu->bt_enable = gpiod_get_optional(pmu->dev, "qcom,bt-reset", 0);
 	if (pmu->bt_enable || (errno && errno != ENODEV))
