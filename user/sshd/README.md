@@ -1,0 +1,64 @@
+# SSH service
+
+`sshd` implements SSH-2 transport, user authentication, session channels and
+SFTP v3. Start it with the esysmgr `sshd` unit, or `sshd -f /etc/sshd.conf`.
+The configuration parser rejects unknown settings. Forwarding is disabled.
+
+The transport requires strict KEX and supports Curve25519 with SHA-256,
+Ed25519 and RSA SHA-256/512 signatures, ChaCha20-Poly1305 and AES-256-GCM.
+SHA-256/512 use AF_ALG; Mbed TLS supplies the other transport primitives.
+Monocypher's optional Ed25519 implementation supplies Edwards signatures.
+No SSH server implementation is embedded or linked.
+
+Host keys are generated on first start in `/var/lib/sshd`, with directory
+mode 0700 and file mode 0600. Mount persistent storage there before starting
+the service to retain identity across boots. The private formats are a
+32-byte Ed25519 seed and counted RSA integers; they are not OpenSSH key files.
+Existing keys with unsafe ownership, modes, links or encodings are rejected.
+
+Accounts come from `/etc/passwd`. Put plain `ssh-ed25519` or `ssh-rsa` public
+key lines in the account's `~/.ssh/authorized_keys`. Key options and certificate
+keys are unsupported and rejected. Home and SSH directories and the key file
+must be owned by root or the account and must not be writable by group/others.
+RSA keys must be 2048–4096 bits. Root permits public keys by default.
+
+Password authentication calls confd's secret `Verify` method over ipcbus at
+`/users/NAME/password`. An administrator must initialize/unlock the secret
+store and provision the password hash through confd. Missing or locked stores
+fail authentication. Empty passwords and password changes are unsupported.
+The listener admits up to eight unauthenticated workers and three per address,
+with early drop above four, and limits bursts per address. Identification has a
+ten-second deadline. Each connection permits six failed authentication attempts.
+
+Session channels support shell, exec, PTY modes, resizing, LANG/LC_ environment
+variables, signals, separate stderr and exit status. A connection admits eight
+session channels; MaxSessions bounds authenticated workers. Login children use
+umask 022 and the original resource limits. Each channel has its own cgroup below
+the service group. Cleanup sends HUP and CONT, allows a short grace period, then
+uses cgroup.kill and reaps descendants. The native cgroup.signal file signals
+referenced members without recycling process identifiers. The bus exposes `/system/sshd` Sessions
+and a root-only Kill method accepting `{"pid": WORKER_PID}`. Authenticated
+workers expose User at `/system/sshd/sessions/WORKER_PID`. The internal root-only
+Authenticated method reserves a slot for the calling worker after key/password
+verification; its caller PID must match a worker owned by the listener.
+
+SFTP supports versions 2 and 3, regular file and directory operations, symbolic links, attributes,
+posix-rename and fsync. Ownership and timestamp changes currently return failure.
+Copying file contents with modern scp
+or sftp is supported; preserving timestamps is unsupported.
+SYMLINK uses OpenSSH's historical target/link ordering. RekeyLimit sets the byte
+threshold per direction (default 1073741824); the inbound rekey queue has a
+separate bound covering all channel windows and protocol overhead.
+
+Run `sshd --selftest` inside the OS for protocol and cryptographic checks.
+On the build host, run the OpenSSH/QEMU integration test through aux-slot:
+
+```
+AUX_SLOTS=3 aux-slot sudo -u bigfoot sh -c \
+  'cd WORKTREE && O=WORKTREE/build-codex python3 user/sshd/tests/openssh.py'
+```
+
+It needs QEMU with KVM, dtc, cpio, OpenSSH clients, and Python Paramiko 4 or
+later. All fixtures, keys, console logs and QEMU artifacts stay below O.
+Pass `--service` to test login through the default esysmgr service and built-in
+configuration instead of the shell-driven test configuration.

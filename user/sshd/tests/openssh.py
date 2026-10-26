@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Run on the build host through aux-slot; all artifacts stay below O."""
+import base64
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shlex
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+import paramiko
+
+
+ROOT = Path(__file__).resolve().parents[3]
+OUT = Path(os.environ.get("O", ROOT / "build-codex")).resolve()
+if sys.argv[1:] not in ([], ["--service"], ["--large"]):
+    raise SystemExit("usage: openssh.py [--service|--large]")
+service_mode = sys.argv[1:] == ["--service"]
+large_mode = sys.argv[1:] == ["--large"]
+WORK = OUT / ("sshd-service-tests" if service_mode else "sshd-large-tests" if large_mode else "sshd-tests")
+WORK.mkdir(parents=True, exist_ok=True)
+passed = 0
+
+
+def run(args, **kwargs):
+    return subprocess.run(args, check=True, capture_output=True, timeout=90, **kwargs)
+
+
+def check(ok, name):
+    global passed
+    if not ok:
+        raise AssertionError(name)
+    passed += 1
+    print("ok:", name, flush=True)
+
+
+def wait_socket(path, process):
+    for _ in range(300):
+        if process.poll() is not None:
+            raise RuntimeError("QEMU exited before its console was ready")
+        try:
+            s = socket.socket(socket.AF_UNIX)
+            s.connect(str(path))
+            s.setblocking(False)
+            return s
+        except OSError:
+            s.close()
+            time.sleep(.1)
+    raise TimeoutError(path)
+
+
+for name, kind in (("ed25519", "ed25519"), ("rsa", "rsa"), ("unknown", "ed25519")):
+    key = WORK / name
+    if not key.exists():
+        run(["ssh-keygen", "-q", "-t", kind, "-N", "", "-f", str(key)])
+fixture = WORK / "root"
+(fixture / ".ssh").mkdir(parents=True, exist_ok=True)
+(fixture / ".ssh").chmod(0o700)
+(fixture / ".ssh/authorized_keys").write_bytes(
+    (WORK / "ed25519.pub").read_bytes() + (WORK / "rsa.pub").read_bytes())
+(fixture / ".ssh/authorized_keys").chmod(0o600)
+(fixture / "home/tester/.ssh").mkdir(parents=True, exist_ok=True)
+(fixture / "home/tester").chmod(0o700)
+(fixture / "home/tester/.ssh").chmod(0o700)
+shutil.copyfile(fixture / ".ssh/authorized_keys", fixture / "home/tester/.ssh/authorized_keys")
+(fixture / "home/tester/.ssh/authorized_keys").chmod(0o600)
+(fixture / "sshd-passwd").write_text(
+    "root::0:0:root:/:/bin/sh\ntester::1001:1001:SSH test:/home/tester:/bin/sh\n")
+(fixture / "sshd-test.conf").write_text(
+    "Port 22\nHostKeyDirectory /var/lib/sshd\nPermitRootLogin yes\nRekeyLimit "
+    + ("1073741824\n" if large_mode else "1048576\n"))
+(fixture / "sshd-test.conf").chmod(0o600)
+shutil.copyfile(OUT / "user/sshd-session-test.stripped.elf", fixture / "sshd-session-test")
+(fixture / "sshd-session-test").chmod(0o755)
+shutil.copyfile(OUT / "user/ktest.stripped.elf", fixture / "ktest")
+(fixture / "ktest").chmod(0o755)
+shutil.copyfile(ROOT / "user/sshd/tests/askpass.sh", WORK / "askpass")
+(WORK / "askpass").chmod(0o700)
+with (WORK / "root.cpio").open("wb") as archive:
+    subprocess.run("find . -mindepth 1 | sort | cpio -o --quiet -H newc --owner=0:0",
+                   shell=True, cwd=fixture, stdout=archive, check=True)
+with socket.socket() as probe:
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+console = WORK / "console"
+console.unlink(missing_ok=True)
+machine = ["qemu-system-aarch64", "-machine", "virt,virtualization=off",
+           "-accel", "kvm", "-cpu", "host", "-smp", "4", "-m", "1024",
+           "-display", "none", "-no-reboot", "-device", "virtio-rng-pci"]
+run(machine + ["-machine", f"dumpdtb={WORK / 'virt.dtb'}"])
+run(["dtc", "-I", "dtb", "-O", "dtb", "-o", str(WORK / "virt.dtb"), str(WORK / "virt.dtb")])
+qemu_log = (WORK / "qemu.log").open("wb")
+qemu = subprocess.Popen(machine + [
+    "-kernel", str(OUT / "kernel.kern"), "-dtb", str(WORK / "virt.dtb"),
+    "-initrd", str(WORK / "root.cpio"), "-append",
+    "loglevel=6" if service_mode else "rdinit=/bin/sh init.core_wait=0",
+    "-netdev", f"user,id=net,hostfwd=tcp:127.0.0.1:{port}-:22",
+    "-device", "virtio-net-pci,netdev=net", "-chardev",
+    f"socket,id=con,path={console},server=on,wait=off,logfile={WORK / 'serial.log'}",
+    "-serial", "chardev:con"], stdout=qemu_log, stderr=qemu_log)
+serial = None
+counter = 0
+
+
+def shell(command, timeout=90):
+    global counter
+    counter += 1
+    marker = f"__SSH_TEST_{counter}__"
+    separator = " " if command.rstrip().endswith("&") else "; "
+    serial.sendall((command + separator + "echo " + marker + ":$?\n").encode())
+    data = bytearray()
+    limit = time.monotonic() + timeout
+    while time.monotonic() < limit:
+        if not select.select([serial], [], [], 1)[0]:
+            continue
+        chunk = serial.recv(65536)
+        if not chunk:
+            raise RuntimeError("console disconnected")
+        data.extend(chunk)
+        text = data.decode(errors="replace").replace("\r", "")
+        result = re.search(r"\n" + marker + r":(\d+)\n", text)
+        if result:
+            if int(result[1]):
+                raise AssertionError(command + "\n" + text)
+            return text
+    raise TimeoutError(command + "\n" + data.decode(errors="replace"))
+
+
+options = ["-F", "/dev/null", "-o", "StrictHostKeyChecking=no", "-o",
+           "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10", "-o",
+           "IdentitiesOnly=yes", "-o", "BatchMode=yes"]
+
+
+def ssh(command, key="ed25519", extra=(), expected=0, user="root"):
+    args = ["ssh", *options, "-i", str(WORK / key), "-p", str(port),
+            *extra, user + "@127.0.0.1", command]
+    p = subprocess.run(args, capture_output=True, timeout=90)
+    (WORK / "client.log").open("ab").write(p.stderr)
+    if p.returncode != expected:
+        raise AssertionError(f"{args}: {p.returncode}\n{p.stderr.decode(errors='replace')}")
+    return p.stdout
+
+
+def connect(password, user="root"):
+    c = paramiko.SSHClient()
+    c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    try:
+        c.connect("127.0.0.1", port, user, password=password, look_for_keys=False,
+                  allow_agent=False, timeout=10, auth_timeout=20)
+    except BaseException:
+        c.close()
+        raise
+    return c
+
+
+def rejected(payload):
+    padding = 8 - (len(payload) + 5) % 8
+    if padding < 4:
+        padding += 8
+    wire = struct.pack(">IB", len(payload) + padding + 1, padding) + payload + bytes(padding)
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(b"SSH-2.0-protocol-test\r\n" + wire)
+        try:
+            banner = b""
+            while not banner.endswith(b"\n"):
+                byte = s.recv(1)
+                if not byte:
+                    return False
+                banner += byte
+            if not banner.startswith(b"SSH-2.0-"):
+                return False
+            while s.recv(4096):
+                pass
+            return True
+        except ConnectionResetError:
+            return True
+        except TimeoutError:
+            return False
+
+
+def interrupted(number, frame):
+    raise TimeoutError("SSH integration test interrupted")
+
+
+signal.signal(signal.SIGTERM, interrupted)
+try:
+    serial = wait_socket(console, qemu)
+    if service_mode:
+        boot = bytearray()
+        for _ in range(300):
+            while select.select([serial], [], [], 0)[0]:
+                chunk = serial.recv(65536)
+                if not chunk:
+                    raise RuntimeError("service console disconnected")
+                boot.extend(chunk)
+            if b"PANIC" in boot or b"Unhandled CPU Exception" in boot:
+                raise RuntimeError("kernel failed during service startup")
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=.2) as s:
+                    if s.recv(256).startswith(b"SSH-2.0-"):
+                        break
+            except OSError:
+                pass
+            time.sleep(.1)
+        else:
+            raise TimeoutError("esysmgr did not start the SSH listener")
+        check(ssh("echo SERVICE_OK").strip() == b"SERVICE_OK", "default esysmgr SSH login")
+        state = ssh("sleep 1; /bin/busctl --json call /system/esysmgr Get '{\"name\":\"sshd\"}'")
+        check(json.loads(state)["value"]["status"] == "running", "service startup pipe reports ready")
+        check(b"Sessions" in ssh("/bin/busctl props /system/sshd"), "default service bus properties")
+        print(f"sshd service OpenSSH: {passed} checks, 0 failures", flush=True)
+        raise SystemExit(0)
+    time.sleep(3)
+    text = shell("/bin/sshd --selftest")
+    check("0 failures" in text and "FAIL" not in text, "protocol selftests")
+    text = shell("/ktest --only cgroup")
+    check("0 failed" in text and "FAIL:" not in text, "cgroup lifecycle and stable signal targets")
+    shell("rm /etc/passwd; cp /sshd-passwd /etc/passwd; chmod 644 /etc/passwd")
+    shell("chown -R 1001:1001 /home/tester")
+    shell("/bin/nettools ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
+    shell("/bin/confd > /confd-test.log 2>&1 &")
+    shell("/bin/busctl --timeout 10000 wait /system/secrets Initialize")
+    shell("mkdir -p /var/lib/sshd-tests; chmod 700 /var/lib/sshd-tests")
+    shell("/bin/busctl call /system/secrets Initialize " + shlex.quote(json.dumps({
+        "path": "/var/lib/sshd-tests/secrets", "key": "/var/lib/sshd-tests/secret.key"})))
+    shell("/bin/busctl call /system/secrets Set " + shlex.quote(json.dumps({
+        "path": "/users/root/password", "kind": 3,
+        "value": {"$blob": base64.b64encode(b"ssh-test-password").decode()}})))
+    shell("/bin/busctl call /system/secrets Set " + shlex.quote(json.dumps({
+        "path": "/users/tester/password", "kind": 3,
+        "value": {"$blob": base64.b64encode(b"ssh-test-password").decode()}})))
+    text = shell("/bin/sshd -f /sshd-test.conf > /sshd-test.log 2>&1 & echo SSHD_PID:$!")
+    pid = int(re.search(r"\nSSHD_PID:(\d+)\n", text)[1])
+    for _ in range(60):
+        text = shell(f"sleep 1; cat /sshd-test.log; kill -0 {pid}")
+        if "sshd: listening on" in text:
+            break
+    else:
+        raise TimeoutError("server startup: " + text)
+    check("Sessions" in shell("/bin/busctl props /system/sshd"), "server publishes its bus interface")
+    if large_mode:
+        total = 1025 * 1048576
+        with (WORK / "large-client.log").open("wb") as error, (WORK / "large-output").open("wb") as output:
+            child = subprocess.Popen(["ssh", *options, "-vv", "-i", str(WORK / "ed25519"),
+                "-p", str(port), "-c", "aes256-gcm@openssh.com", "-o", "RekeyLimit=4G",
+                "root@127.0.0.1", "/sshd-session-test drain"], stdin=subprocess.PIPE, stdout=output, stderr=error)
+            try:
+                data = bytes(1048576)
+                for _ in range(1025):
+                    child.stdin.write(data)
+                child.stdin.close()
+                check(child.wait(timeout=480) == 0, "AES-GCM upload above one GiB completes")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+        check((WORK / "large-output").read_bytes().strip() == str(total).encode(), "large upload preserves every byte")
+        check((WORK / "large-client.log").read_text().count("SSH2_MSG_NEWKEYS received") >= 2,
+              "server initiates rekey below client four-GiB threshold")
+        print(f"sshd large upload: {passed} checks, 0 failures", flush=True)
+        raise SystemExit(0)
+    check(rejected(b"\x02\0\0\0\0"), "strict KEX rejects an injected initial IGNORE")
+    lists = ["curve25519-sha256", "ssh-ed25519", "aes256-gcm@openssh.com",
+             "aes256-gcm@openssh.com", "hmac-sha2-256", "hmac-sha2-256", "none", "none", "", ""]
+    payload = b"\x14" + bytes(16)
+    for value in lists:
+        payload += struct.pack(">I", len(value)) + value.encode()
+    check(rejected(payload + bytes(5)), "clients without strict KEX are rejected")
+    check(ssh("echo SSH_EXEC_OK", extra=("-vvv",)).strip() == b"SSH_EXEC_OK", "OpenSSH Ed25519 exec")
+    for cipher in ("chacha20-poly1305@openssh.com", "aes256-gcm@openssh.com"):
+        for host in ("ssh-ed25519", "rsa-sha2-256", "rsa-sha2-512"):
+            check(ssh("echo ALG_OK", extra=("-c", cipher, "-o", "HostKeyAlgorithms=" + host)).strip()
+                  == b"ALG_OK", cipher + " / " + host)
+    for algorithm in ("rsa-sha2-256", "rsa-sha2-512"):
+        check(ssh("echo RSA_OK", key="rsa", extra=("-o", "PubkeyAcceptedAlgorithms=" + algorithm)).strip()
+              == b"RSA_OK", "RSA user key " + algorithm)
+    check(ssh("exit 7", expected=7) == b"", "remote exit status")
+    check(b"PTY_OK" in ssh("echo PTY_OK", extra=("-tt",)), "PTY allocation")
+    login = run(["ssh", *options, "-i", str(WORK / "ed25519"), "-p", str(port),
+                 "-tt", "root@127.0.0.1"], input=b"echo SHELL_OK\nexit\n")
+    check(b"\nSHELL_OK\n" in login.stdout.replace(b"\r", b""), "interactive login shell")
+    (WORK / "input").write_bytes(bytes(range(256)) * 4096)
+    remote = "root@127.0.0.1:/var/lib/sshd-tests/copy"
+    for program in ("scp", "sftp"):
+        opts = [*options, "-i", str(WORK / "ed25519"), "-P", str(port)]
+        if program == "scp":
+            run(["scp", *opts, str(WORK / "input"), remote])
+            run(["scp", *opts, remote, str(WORK / "output")])
+        else:
+            batch = f"put {WORK / 'input'} /var/lib/sshd-tests/copy\nget /var/lib/sshd-tests/copy {WORK / 'output'}\nls /var/lib/sshd-tests\n"
+            run(["sftp", *opts, "-b", "-", "root@127.0.0.1"], input=batch.encode())
+        check((WORK / "input").read_bytes() == (WORK / "output").read_bytes(), program + " binary round trip")
+    credentials = ssh("/sshd-session-test credentials", user="tester").splitlines()
+    check(credentials == [b"1001 1001 1001 1001 0", b"/home/tester"],
+          "unprivileged UID, GID and home: " + repr(credentials))
+    check(ssh("cat /var/lib/sshd/ed25519.seed", user="tester", expected=1) == b"",
+          "unprivileged session cannot read host secrets")
+    opts = [*options, "-i", str(WORK / "ed25519"), "-P", str(port)]
+    run(["scp", *opts, str(WORK / "input"), "tester@127.0.0.1:/home/tester/copy"])
+    run(["scp", *opts, "tester@127.0.0.1:/home/tester/copy", str(WORK / "output")])
+    check((WORK / "input").read_bytes() == (WORK / "output").read_bytes(), "unprivileged SFTP binary round trip")
+    user = connect("ssh-test-password", user="tester")
+    _, stdout, _ = user.exec_command("/sshd-session-test credentials")
+    check(stdout.read().splitlines()[0] == b"1001 1001 1001 1001 0", "unprivileged confd password login")
+    user.close()
+    env = dict(os.environ, DISPLAY="sshd-test:0", SSH_ASKPASS=str(WORK / "askpass"),
+               SSH_ASKPASS_REQUIRE="force", SSHD_TEST_PASSWORD="ssh-test-password")
+    password_options = ["BatchMode=no" if item == "BatchMode=yes" else item for item in options]
+    args = ["ssh", *password_options, "-p", str(port), "-o",
+            "PreferredAuthentications=password", "-o", "NumberOfPasswordPrompts=1",
+            "root@127.0.0.1", "echo PASSWORD_OK"]
+    result = run(args, env=env, stdin=subprocess.DEVNULL)
+    check(result.stdout.strip() == b"PASSWORD_OK", "OpenSSH password authentication")
+    env["SSHD_TEST_PASSWORD"] = "wrong-password"
+    result = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    check(result.returncode == 255, "OpenSSH wrong password rejected")
+    ssh("echo DENIED", key="unknown", expected=255)
+    check(True, "OpenSSH unknown key rejected")
+    c = connect("ssh-test-password")
+    identity = c.get_transport().get_remote_server_key().asbytes()
+    check(c.get_transport().is_authenticated(), "confd password authentication")
+    try:
+        c.get_transport().open_channel("direct-tcpip", ("127.0.0.1", 22), ("127.0.0.1", 12345))
+        check(False, "local forwarding disabled")
+    except paramiko.ChannelException:
+        check(True, "local forwarding disabled")
+    channel = c.get_transport().open_session()
+    channel.get_pty(term="xterm", width=100, height=40)
+    channel.resize_pty(width=120, height=50)
+    channel.exec_command("/sshd-session-test")
+    check(b"50 120" in channel.makefile("rb").read(), "PTY window change")
+    for _ in range(10):
+        _, stdout, _ = c.exec_command("echo MULTIPLEX_OK")
+        check(stdout.read().strip() == b"MULTIPLEX_OK", "sequential session on one transport")
+    channel = c.get_transport().open_session()
+    channel.update_environment({"LANG": "C"})
+    channel.exec_command("echo $LANG")
+    check(channel.makefile("rb").read().strip() == b"C", "session environment")
+    channel = c.get_transport().open_session()
+    channel.exec_command("sleep 30")
+    message = paramiko.Message()
+    message.add_byte(b"\x62")
+    message.add_int(channel.remote_chanid)
+    message.add_string("signal")
+    message.add_boolean(False)
+    message.add_string("TERM")
+    c.get_transport()._send_user_message(message)
+    check(channel.recv_exit_status() == -1, "signal exit uses exit-signal instead of exit-status")
+    c.close()
+    opts = [*options, "-i", str(WORK / "ed25519"), "-P", str(port), "-o", "RekeyLimit=64K"]
+    run(["scp", *opts, str(WORK / "input"), remote])
+    run(["scp", *opts, remote, str(WORK / "output")])
+    check((WORK / "input").read_bytes() == (WORK / "output").read_bytes(), "file transfer across strict rekey")
+    try:
+        connect("wrong-password").close()
+        check(False, "wrong password rejected")
+    except paramiko.AuthenticationException:
+        check(True, "wrong password rejected")
+    time.sleep(30)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        check(all(x.strip() == b"CONCURRENT_OK" for x in pool.map(
+            ssh, ["echo CONCURRENT_OK"] * 8)), "eight OpenSSH sessions with bounded concurrent authentication")
+    c = connect("ssh-test-password")
+    channel = c.get_transport().open_session()
+    channel.exec_command("while true; do echo BUSY; done")
+    c.close()
+    check(ssh("echo ALIVE").strip() == b"ALIVE", "busy disconnect leaves server responsive")
+    check(b"Sessions" in ssh("/bin/busctl props /system/sshd"), "ipcbus session properties")
+    c = connect("ssh-test-password")
+    for _ in range(20):
+        text = shell("/bin/busctl --json get /system/sshd Sessions")
+        sessions = next(json.loads(line)["value"] for line in text.splitlines()
+                        if line.startswith('{"version":'))
+        if len(sessions) == 1:
+            break
+        time.sleep(.1)
+    check(len(sessions) == 1, "session property tracks authenticated worker")
+    shell("/bin/busctl call /system/sshd Kill " + shlex.quote(json.dumps({"pid": sessions[0]["pid"]})))
+    for _ in range(50):
+        if not c.get_transport().is_active():
+            break
+        time.sleep(.1)
+    check(not c.get_transport().is_active(), "ipcbus Kill disconnects the worker")
+    c.close()
+    shell(f"kill {pid}; sleep 1")
+    shell("/bin/sshd -f /sshd-test.conf >> /sshd-test.log 2>&1 &")
+    shell("/bin/busctl --timeout 60000 wait /system/sshd Kill", timeout=75)
+    c = connect("ssh-test-password")
+    check(c.get_transport().get_remote_server_key().asbytes() == identity, "host identity persists across restart")
+    c.close()
+    from regressions import run as review_tests
+    review_tests(globals())
+    shell("/bin/busctl call /system/secrets Lock")
+    try:
+        connect("ssh-test-password").close()
+        check(False, "locked secret store rejects passwords")
+    except paramiko.AuthenticationException:
+        check(True, "locked secret store rejects passwords")
+    check(ssh("echo KEY_OK").strip() == b"KEY_OK", "public keys work with locked secrets")
+    refused = 0
+    for _ in range(34):
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            try:
+                if not s.recv(256).startswith(b"SSH-2.0-"):
+                    refused += 1
+            except ConnectionResetError:
+                refused += 1
+        time.sleep(.02)
+    check(refused > 0, "connection burst rate limit")
+    print(f"sshd OpenSSH: {passed} checks, 0 failures", flush=True)
+finally:
+    if serial is not None:
+        if not service_mode:
+            try:
+                print(shell("cat /sshd-test.log", timeout=5), flush=True)
+            except Exception:
+                pass
+        serial.close()
+    qemu.terminate()
+    try:
+        qemu.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        qemu.kill()
+        qemu.wait()
+    qemu_log.close()
