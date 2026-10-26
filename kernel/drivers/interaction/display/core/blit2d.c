@@ -258,13 +258,12 @@ out:
 	return r;
 }
 
-int gfx2d_execute_batch(const gfx2d_op*ops,size_t count,uint64_t*hardware,uint64_t*software){
+int gfx2d_accelerate_batch(const gfx2d_op*ops,size_t count){
 	gfx2d_engine*engines[GFX2D_MAX_ENGINES];
 	size_t n;
 	int r=ENOTSUP;
 	bool alias=false;
-	if(!ops||!count||count>GFX2D_MAX_OPS||!hardware||!software)return EINVAL;
-	*hardware=*software=0;
+	if(!ops||!count||count>GFX2D_MAX_OPS)return EINVAL;
 	for(size_t i=0;i<count;i++){
 		CHKRET(gfx2d_validate(&ops[i]));
 		alias|=gfx_bo_alias(ops[i].src,ops[i].dst);
@@ -277,6 +276,14 @@ int gfx2d_execute_batch(const gfx2d_op*ops,size_t count,uint64_t*hardware,uint64
 		if((r==ENOTSUP||r==EBUSY)&&supported)r=gfx2d_try_batch(e,ops,count);
 		blit2d_engine_callback_put(e);
 	}
+	return r;
+}
+
+int gfx2d_execute_batch(const gfx2d_op*ops,size_t count,uint64_t*hardware,uint64_t*software){
+	int r;
+	if(!hardware||!software)return EINVAL;
+	*hardware=*software=0;
+	r=gfx2d_accelerate_batch(ops,count);
 	if(!r){*hardware=count;return 0;}
 	if(r!=ENOTSUP&&r!=EBUSY)return r;
 	for(size_t i=0;i<count;i++){

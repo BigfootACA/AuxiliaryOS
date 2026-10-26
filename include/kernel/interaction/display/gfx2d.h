@@ -87,6 +87,7 @@ extern int gfx2d_paint_validate(const gfx2d_op*op);
 extern int gfx2d_paint_exec(const gfx2d_op*op);
 extern int gfx2d_execute_counted(const gfx2d_op*op,bool*hardware);
 extern int gfx2d_execute_batch(const gfx2d_op*ops,size_t count,uint64_t*hardware,uint64_t*software);
+extern int gfx2d_accelerate_batch(const gfx2d_op*ops,size_t count);
 extern int gfx2d_cpu_exec(const gfx2d_op*op);
 extern int gfx2d_cpu_exec_c(const gfx2d_op*op);
 extern int gfx2d_execute(const gfx2d_op*op);

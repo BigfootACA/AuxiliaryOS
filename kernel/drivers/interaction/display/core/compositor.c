@@ -25,6 +25,7 @@
 #include<kernel/video/pixel-ops.h>
 #include<kernel/video/screen.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/gfx2d.h>
 
 #define COMPOSITOR_CHUNK_PIXELS 64
 
@@ -263,6 +264,74 @@ static bool compositor_layer_cover(
 	return true;
 }
 
+static bool compositor_gfx_op(screen*output,const display_layer_view*layer,const area*clip,
+	gfx_bo*source,gfx_bo*destination,bool copy,gfx2d_op*op){
+	uint64_t sx,sy,dx,dy,w,h;
+	if(!compositor_axis_clip(layer->info.state.x,layer->info.width,output->width,
+		clip->s.x,clip->d.x,&sx,&dx,&w)||
+		!compositor_axis_clip(layer->info.state.y,layer->info.height,output->height,
+		clip->s.y,clip->d.y,&sy,&dy,&h))return false;
+	*op=(gfx2d_op){.src=source,.dst=destination,.cmd={
+		.op=copy?(source->format==destination->format?GFX2D_COPY:GFX2D_CONVERT):GFX2D_BLEND,
+		.from={sx,sy,w,h},.to={dx,dy,w,h},.alpha=layer->info.state.opacity}};
+	if(!copy){
+		op->cmd.flags=GFX2D_DST_OPAQUE;
+		if(source->format==destination->format)op->cmd.flags|=GFX2D_ZERO_PASSTHROUGH;
+		if((layer->info.state.opaque&&!layer->info.state.corner_radius)||
+			!compositor_format_has_alpha(source->format))op->cmd.flags|=GFX2D_SRC_OPAQUE;
+	}
+	return true;
+}
+
+static int compositor_gfx2d(screen*output,const display_layer_view*layers,size_t count,
+	const area*clip,bool clear){
+	gfx_bo*source=NULL;
+	gfx2d_op*ops=NULL;
+	gfx_bo destination={.cpu=output->buffer,.size=output->buffer_size,
+		.width=output->width,.height=output->height,.stride=output->stride,
+		.format=output->format,.writable=true};
+	size_t used=0,start=SIZE_MAX;
+	int r=ENOTSUP;
+	if(count>(GFX2D_MAX_OPS-1U)/2U||output->width>UINT32_MAX||output->height>UINT32_MAX)return ENOTSUP;
+	if(!(ops=calloc(count*2U+1U,sizeof(*ops))))return ENOMEM;
+	if(count&&!(source=calloc(count,sizeof(*source)))){r=ENOMEM;goto out;}
+	if(clear)for(size_t i=count;i>0;i--){
+		area cover;
+		if(compositor_layer_opaque(&layers[i-1])&&compositor_layer_cover(output,&layers[i-1],clip,&cover)&&
+			compositor_area_contains(&cover,clip)){start=i-1;break;}
+	}
+	if(clear&&start==SIZE_MAX)ops[used++]=(gfx2d_op){.dst=&destination,.cmd={
+		.op=GFX2D_FILL,.argb=0xff000000,.to={clip->s.x,clip->s.y,clip->d.x-clip->s.x,clip->d.y-clip->s.y}}};
+	if(start==SIZE_MAX)start=0;
+	for(size_t i=start;i<count;i++){
+		const display_layer_view*layer=&layers[i];
+		area dest,cover,body=*clip,strip=*clip;
+		bool hidden=false,opaque=compositor_layer_opaque(layer);
+		if(!compositor_layer_dest(output,layer,clip,&dest))continue;
+		for(size_t j=i+1;clear&&j<count;j++)if(compositor_layer_opaque(&layers[j])&&
+			compositor_layer_cover(output,&layers[j],clip,&cover)&&compositor_area_contains(&cover,&dest)){
+			hidden=true;break;
+		}
+		if(hidden)continue;
+		if(layer->info.width>UINT32_MAX||layer->info.height>UINT32_MAX||
+			compositor_buffers_overlap(layer->buffer,layer->info.buffer_size,output->buffer,output->buffer_size))goto out;
+		source[i]=(gfx_bo){.cpu=(void*)layer->buffer,.size=layer->info.buffer_size,
+			.width=layer->info.width,.height=layer->info.height,.stride=layer->info.stride,.format=layer->info.format};
+		if(opaque&&layer->info.state.corner_radius){
+			uint64_t edge=(uint64_t)layer->info.state.y+layer->info.height;
+			edge=edge>layer->info.state.corner_radius?edge-layer->info.state.corner_radius:0;
+			body.d.y=MIN(body.d.y,edge),strip.s.y=MAX(strip.s.y,edge);
+			if(body.s.y<body.d.y&&compositor_gfx_op(output,layer,&body,&source[i],&destination,true,&ops[used]))used++;
+			if(strip.s.y<strip.d.y&&compositor_gfx_op(output,layer,&strip,&source[i],&destination,false,&ops[used]))used++;
+		}else if(compositor_gfx_op(output,layer,clip,&source[i],&destination,opaque,&ops[used]))used++;
+	}
+	for(size_t i=0;i<used;i++)if(gfx2d_validate(&ops[i]))goto out;
+	r=used?gfx2d_accelerate_batch(ops,used):0;
+out:
+	free(source);free(ops);
+	return r;
+}
+
 static int compositor_copy_opaque(
 	screen*output,const display_layer_view*layer,const area*dirty
 ){
@@ -457,24 +526,30 @@ out:
 
 int display_software_blend(screen*output,const display_layer_view*layer,const area*dirty){
 	area clipped;
+	int r;
 	if(unlikely(!output||!layer||!dirty||!screen_check(output)))RET(EINVAL);
 	clipped=*dirty,area_fix(&clipped);
 	if(unlikely(clipped.s.x>=output->width||clipped.s.y>=output->height))RET(ERANGE);
 	clipped.d.x=MIN(clipped.d.x,output->width);
 	clipped.d.y=MIN(clipped.d.y,output->height);
 	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(EINVAL);
+	r=compositor_gfx2d(output,layer,1,&clipped,false);
+	if(r!=ENOTSUP&&r!=EBUSY)return r;
 	return compositor_blend_layer(output,layer,&clipped);
 }
 
 int display_software_compose(screen*output,const display_layer_view*layers,size_t layer_count,const area*dirty){
 	area clipped;
 	size_t start;
+	int r;
 	if(unlikely(!output||!dirty||(layer_count&&!layers)||!screen_check(output)))RET(EINVAL);
 	clipped=*dirty,area_fix(&clipped);
 	if(unlikely(clipped.s.x>=output->width||clipped.s.y>=output->height))RET(ERANGE);
 	clipped.d.x=MIN(clipped.d.x,output->width);
 	clipped.d.y=MIN(clipped.d.y,output->height);
 	if(unlikely(clipped.s.x>=clipped.d.x||clipped.s.y>=clipped.d.y))RET(EINVAL);
+	r=compositor_gfx2d(output,layers,layer_count,&clipped,true);
+	if(r!=ENOTSUP&&r!=EBUSY)return r;
 	if(!layer_count)return compositor_clear(output,&clipped);
 	start=SIZE_MAX;
 	for(size_t i=layer_count;i>0;i--){

@@ -174,7 +174,7 @@ struct display_device{
 	screen screen;
 	struct display_endpoint*endpoint;
 	spinlock layer_lock;
-	spinlock overlay_lock;
+	mutex overlay_lock;
 	atomic_t screen_references;
 	device*dev;
 	const display_mode*modes;

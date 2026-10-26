@@ -176,7 +176,7 @@ int display_layer_create(
 int display_layer_destroy_owned(display_layer*layer,const void*owner){
 	int r=0;
 	area full;
-	uintn_t overlay_flags,flags,layer_flags,screen_flags,primary_flags=0;
+	uintn_t flags,layer_flags,screen_flags,primary_flags=0;
 	display_layer**entry;
 	display_device*display;
 	display_layer*primary=NULL,*notify=NULL;
@@ -186,7 +186,7 @@ int display_layer_destroy_owned(display_layer*layer,const void*owner){
 		RET(ENODEV);
 	display=layer->display;
 	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
-	overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
+	(void)mutex_lock_uninterruptible(&display->overlay_lock);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
@@ -216,7 +216,7 @@ int display_layer_destroy_owned(display_layer*layer,const void*owner){
 	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
-	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
+	mutex_unlock(&display->overlay_lock);
 	if(notify&&notify->storage_changed)
 		notify->storage_changed(notify,notify->owner);
 	if(!r){
@@ -296,7 +296,7 @@ int display_layer_get_info(display_layer*layer,display_layer_info*info){
 int display_layer_set_owned_state(display_layer*layer,const display_layer_state*state,const void*owner){
 	int r=0;
 	area full;
-	uintn_t overlay_flags,flags,layer_flags,screen_flags;
+	uintn_t flags,layer_flags,screen_flags;
 	display_device*display;
 	display_layer_state old_state;
 	uint64_t old_generation;
@@ -305,7 +305,7 @@ int display_layer_set_owned_state(display_layer*layer,const display_layer_state*
 	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
 	if(unlikely(state->z==INT32_MIN&&!owner))RET(EPERM);
 	display=layer->display;
-	overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
+	(void)mutex_lock_uninterruptible(&display->overlay_lock);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
@@ -335,7 +335,7 @@ int display_layer_set_owned_state(display_layer*layer,const display_layer_state*
 	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
-	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
+	mutex_unlock(&display->overlay_lock);
 	if(notify&&layer->storage_changed)
 		layer->storage_changed(layer,layer->owner);
 	return r;
@@ -350,7 +350,7 @@ static int display_layer_set_owned_position_int(
 ){
 	int r=0;
 	area full,old_mapped,new_mapped;
-	uintn_t overlay_flags=0,flags,layer_flags,screen_flags;
+	uintn_t flags,layer_flags,screen_flags;
 	display_device*display;
 	display_layer_state state;
 	display_layer_state old_state;
@@ -360,7 +360,7 @@ static int display_layer_set_owned_position_int(
 	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
 	display=layer->display;
 	if(!overlay_operation)
-		overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
+		(void)mutex_lock_uninterruptible(&display->overlay_lock);
 	software_overlay=layer->state.overlay&&!display_hardware_layers(display);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
@@ -401,7 +401,7 @@ static int display_layer_set_owned_position_int(
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(!overlay_operation)
-		spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
+		mutex_unlock(&display->overlay_lock);
 	if(notify&&layer->storage_changed)
 		layer->storage_changed(layer,layer->owner);
 	return r;
@@ -437,13 +437,13 @@ int display_layers_set_owned_visibility(const display_layer_visibility*updates,s
 	int r=0;
 	area dirty,mapped;
 	bool dirty_valid=false;
-	uintn_t overlay_flags,output_flags,layer_flags,screen_flags;
+	uintn_t output_flags,layer_flags,screen_flags;
 	display_layer*first;
 	display_device*display;
 	if(!count)RET(0);
 	if(unlikely(!updates||!(first=display_layer_valid(updates[0].layer))))RET(EINVAL);
 	display=first->display;
-	overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
+	(void)mutex_lock_uninterruptible(&display->overlay_lock);
 	output_flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(unlikely(!display->registered))r=ENODEV;
@@ -480,7 +480,7 @@ int display_layers_set_owned_visibility(const display_layer_visibility*updates,s
 	}
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,output_flags);
-	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
+	mutex_unlock(&display->overlay_lock);
 	return r;
 }
 
@@ -500,7 +500,7 @@ int display_layer_set_owned_surface(
 	size_t old_buffer_size,old_width,old_height,old_stride;
 	color_format old_format;
 	uintptr_t old_start,old_end,new_start,new_end;
-	uintn_t overlay_flags,flags,layer_flags,screen_flags;
+	uintn_t flags,layer_flags,screen_flags;
 	display_device*display;
 	if(unlikely(!buffer||!buffer_length||(uint64_t)width>SIZE_MAX||(uint64_t)height>SIZE_MAX||!display_layer_valid(layer)))RET(EINVAL);
 	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
@@ -508,7 +508,7 @@ int display_layer_set_owned_surface(
 	CHKRET(screen_required_size(width,height,stride,format,&required));
 	if(unlikely(required>buffer_length))RET(ENOSPC);
 	display=layer->display;
-	overlay_flags=spinlock_lock_irqsave(&display->overlay_lock);
+	(void)mutex_lock_uninterruptible(&display->overlay_lock);
 	flags=spinlock_lock_irqsave(&display->screen.lock);
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
@@ -535,7 +535,7 @@ int display_layer_set_owned_surface(
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(r){
-		spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
+		mutex_unlock(&display->overlay_lock);
 		return r;
 	}
 	if(preserve){
@@ -557,7 +557,7 @@ int display_layer_set_owned_surface(
 	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
-	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
+	mutex_unlock(&display->overlay_lock);
 	display_clients_schedule(display);
 	return r;
 }

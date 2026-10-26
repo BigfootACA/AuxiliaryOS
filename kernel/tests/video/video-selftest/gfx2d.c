@@ -329,6 +329,49 @@ out:
 	gfx2d_queue_destroy(q);
 }
 
+static void gfx2d_test_compositor(void){
+	uint8_t source[3][216],actual[216],expected[216];
+	screen output,reference;
+	area dirty={{0,0},{8,6}};
+	display_layer_view layers[3]={
+		{.info={.state={.visible=true,.opaque=true,.opacity=255},
+			.width=7,.height=6,.stride=36,.buffer_size=216,.format=FORMAT_BGRA8888},.buffer=source[0]},
+		{.info={.state={.visible=true,.opaque=true,.opacity=255,.x=-1,.y=2,.corner_radius=2},
+			.width=5,.height=4,.stride=24,.buffer_size=216,.format=FORMAT_BGRA8888},.buffer=source[1]},
+		{.info={.state={.visible=true,.opacity=139,.x=3,.y=-1},
+			.width=4,.height=4,.stride=20,.buffer_size=216,.format=FORMAT_RGBA8888},.buffer=source[2]},
+	};
+	gfx2d_test_engine state={0};
+	gfx2d_engine engine={.name="compositor-test",.ops=&gfx2d_test_batch_ops,
+		.caps=GFX2D_CAP_ALL,.formats=GFX2D_FORMATS,.private_data=&state};
+	for(unsigned i=0;i<sizeof(source);i++)((uint8_t*)source)[i]=(i*73+19)%256;
+	for(unsigned i=3;i<sizeof(source);i+=4)((uint8_t*)source)[i]=((i/4)%4)*85;
+	screen_init(&output,actual,sizeof(actual),8,6,36,FORMAT_BGRA8888);
+	screen_init(&reference,expected,sizeof(expected),8,6,36,FORMAT_BGRA8888);
+	bool same=true;
+	for(unsigned variant=0;variant<4;variant++){
+		layers[2].info.state.opaque=variant&1;
+		layers[2].info.format=variant&2?FORMAT_BGRA8888:FORMAT_RGBA8888;
+		memset(actual,0xa5,sizeof(actual)),memset(expected,0xa5,sizeof(expected));
+		int r=display_software_compose(&reference,layers,ARRAY_SIZE(layers),&dirty);
+		if(!r)r=gfx2d_engine_register(&engine);
+		if(r){same=false;break;}
+		r=display_software_compose(&output,layers,ARRAY_SIZE(layers),&dirty);
+		gfx2d_engine_unregister(&engine);
+		same&=!r&&!memcmp(actual,expected,sizeof(actual));
+	}
+	check(same&&state.batches==4&&state.maps==state.unmaps,
+		"gfx2d compositor preserves clips, padding, opacity, corners and format conversion in one batch");
+	memset(actual,0xa5,sizeof(actual));
+	state.batch_error=EIO;
+	int r=gfx2d_engine_register(&engine);
+	if(!r){
+		r=display_software_compose(&output,layers,ARRAY_SIZE(layers),&dirty);
+		gfx2d_engine_unregister(&engine);
+	}
+	check(r==EIO&&actual[0]==0xa5,"gfx2d compositor does not replay a failed GPU batch");
+}
+
 void test_gfx2d(void){
 	gfx_bo*src=NULL,*dst=NULL;
 	gfx2d_queue*q=NULL;
@@ -361,6 +404,7 @@ void test_gfx2d(void){
 		check(state.calls>=24&&state.maps==state.unmaps,"gfx2d balances per-engine maps across delayed execution and errors");
 	}
 	gfx2d_test_batch(src,dst);
+	gfx2d_test_compositor();
 out:
 	gfx2d_queue_destroy(q);
 	gfx_bo_put(src);
