@@ -1,0 +1,4 @@
+# Preserve the upstream license and generated tables verbatim.
+LICENSE whitespace=-blank-at-eol
+builtin-array-fromasync.h whitespace=-blank-at-eof
+libunicode-table.h whitespace=-blank-at-eof

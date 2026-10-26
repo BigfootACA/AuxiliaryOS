@@ -1,0 +1,363 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"script.h"
+#include<quickjs/quickjs.h>
+#include<errno.h>
+#include<limits.h>
+#include<math.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+
+typedef struct js_rejection{
+	struct js_rejection*next;
+	JSValue promise,reason;
+}js_rejection;
+typedef struct js_engine{
+	script*owner;
+	JSRuntime*runtime;
+	JSContext*context;
+	JSClassID resource,plain;
+	js_rejection*rejections;
+}js_engine;
+typedef struct js_callback{
+	script_callback base;
+	js_engine*engine;
+	JSValue function;
+}js_callback;
+typedef union js_allocation{
+	long double alignment;
+	size_t size;
+}js_allocation;
+
+static void*qjs_malloc(void*opaque,size_t size){
+	js_allocation*p;
+	(void)opaque;
+	if(size>SIZE_MAX-sizeof(*p)||!(p=malloc(sizeof(*p)+size)))return NULL;
+	p->size=size;
+	return p+1;
+}
+static void qjs_free(void*opaque,void*ptr){ (void)opaque;if(ptr)free((js_allocation*)ptr-1); }
+static void*qjs_calloc(void*opaque,size_t count,size_t size){
+	if(size&&count>SIZE_MAX/size)return NULL;
+	void*p=qjs_malloc(opaque,count*size);
+	if(p)memset(p,0,count*size);
+	return p;
+}
+static void*qjs_realloc(void*opaque,void*ptr,size_t size){
+	if(!ptr)return qjs_malloc(opaque,size);
+	if(!size){ qjs_free(opaque,ptr);return NULL; }
+	js_allocation*p;
+	if(size>SIZE_MAX-sizeof(*p)||!(p=realloc((js_allocation*)ptr-1,sizeof(*p)+size)))return NULL;
+	p->size=size;
+	return p+1;
+}
+static size_t js_usable(const void*ptr){ return ptr?((const js_allocation*)ptr-1)->size:0; }
+
+static void js_error(JSContext*c){
+	JSValue e=JS_GetException(c);
+	const char*p=JS_ToCString(c,e);
+	fprintf(stderr,"script: %s\n",p?p:"JavaScript exception");
+	JS_FreeCString(c,p);
+	if(JS_IsObject(e)){
+		JSValue stack=JS_GetPropertyStr(c,e,"stack");
+		if(JS_IsString(stack)){
+			p=JS_ToCString(c,stack);
+			if(p)fputs(p,stderr);
+			JS_FreeCString(c,p);
+		}
+		JS_FreeValue(c,stack);
+	}
+	JS_FreeValue(c,e);
+}
+
+static void js_rejected(JSContext*c,JSValueConst promise,JSValueConst reason,bool handled,void*data){
+	js_engine*e=data;
+	js_rejection**p=&e->rejections;
+	while(*p&&!JS_IsStrictEqual(c,(*p)->promise,promise))p=&(*p)->next;
+	if(*p){
+		if(handled){
+			js_rejection*r=*p;*p=r->next;
+			JS_FreeValue(c,r->promise);JS_FreeValue(c,r->reason);free(r);
+		}
+	}else if(!handled){
+		js_rejection*r=malloc(sizeof(*r));
+		if(!r){ e->owner->failed=true;fputs("script: cannot track promise rejection\n",stderr);return; }
+		*r=(js_rejection){.promise=JS_DupValue(c,promise),.reason=JS_DupValue(c,reason)};
+		*p=r;
+	}
+}
+
+static ipcbus_value*js_read(JSContext*c,JSValueConst x,unsigned depth){
+	ipcbus_value*v=NULL;
+	if(depth>SCRIPT_DEPTH)goto bad;
+	if(JS_IsNull(x)||JS_IsUndefined(x))return ipcbus_value_null();
+	if(JS_IsBool(x))return ipcbus_value_bool(JS_ToBool(c,x));
+	if(JS_IsBigInt(c,x)){
+		int64_t n;
+		if(JS_ToBigInt64(c,&n,x)<0)return NULL;
+		JSValue back=JS_NewBigInt64(c,n);
+		bool same=JS_IsStrictEqual(c,x,back);
+		JS_FreeValue(c,back);
+		if(!same)goto bad;
+		return ipcbus_value_int(n);
+	}
+	if(JS_IsNumber(x)){
+		double n;
+		if(JS_ToFloat64(c,&n,x)<0)return NULL;
+		if(isfinite(n)&&!(n==0&&signbit(n))&&n>=-9007199254740991.0&&n<=9007199254740991.0&&floor(n)==n)
+			return ipcbus_value_int((int64_t)n);
+		return ipcbus_value_number(n);
+	}
+	if(JS_IsString(x)){
+		size_t n;
+		const char*p=JS_ToCStringLen(c,&n,x);
+		if(p)v=ipcbus_value_stringn(p,n);
+		JS_FreeCString(c,p);
+		return v;
+	}
+	if(JS_IsArrayBuffer(x)){
+		size_t n;
+		uint8_t*p=JS_GetArrayBuffer(c,&n,x);
+		if(!p&&JS_HasException(c))return NULL;
+		return ipcbus_value_blob(p,n);
+	}
+	if(JS_GetTypedArrayType(x)>=0){
+		size_t offset,len,size,n;
+		JSValue buffer=JS_GetTypedArrayBuffer(c,x,&offset,&len,&size);
+		if(JS_IsException(buffer))return NULL;
+		uint8_t*p=JS_GetArrayBuffer(c,&n,buffer);
+		if(!JS_HasException(c)&&offset<=n&&len<=n-offset)v=ipcbus_value_blob(p?p+offset:NULL,len);
+		JS_FreeValue(c,buffer);
+		return v;
+	}
+	if(JS_IsArray(x)){
+		JSValue length=JS_GetPropertyStr(c,x,"length");
+		uint32_t n;
+		int rc=JS_ToUint32(c,&n,length);
+		JS_FreeValue(c,length);
+		if(rc<0||n>1000000)goto bad;
+		if(!(v=ipcbus_value_array()))return NULL;
+		for(uint32_t i=0;i<n;i++){
+			JSValue item=JS_GetPropertyUint32(c,x,i);
+			ipcbus_value*a=JS_IsException(item)?NULL:js_read(c,item,depth+1);
+			JS_FreeValue(c,item);
+			if(!a||script_tree_append(v,a)<0)goto fail;
+		}
+		return v;
+	}
+	if(JS_IsObject(x)&&!JS_IsFunction(c,x)){
+		js_engine*e=JS_GetContextOpaque(c);
+		script_object*o=JS_GetOpaque(x,e->resource);
+		if(o)return script_object_value(o);
+		JSPropertyEnum*props=NULL;
+		uint32_t n=0;
+		if(JS_GetClassID(x)!=e->plain)goto bad;
+		if(JS_GetOwnPropertyNames(c,&props,&n,x,JS_GPN_STRING_MASK|JS_GPN_ENUM_ONLY)<0)return NULL;
+		v=ipcbus_value_map();
+		for(uint32_t i=0;v&&i<n;i++){
+			JSValue key=JS_AtomToString(c,props[i].atom);
+			size_t len;
+			const char*p=JS_ToCStringLen(c,&len,key);
+			JSValue item=JS_GetProperty(c,x,props[i].atom);
+			ipcbus_value*a=p&&strlen(p)==len&&!JS_IsException(item)?js_read(c,item,depth+1):NULL;
+			int rc=a?script_tree_set(v,p,a):-1;
+			JS_FreeValue(c,item);JS_FreeCString(c,p);JS_FreeValue(c,key);
+			if(rc<0){ script_tree_free(v);v=NULL; }
+		}
+		JS_FreePropertyEnum(c,props,n);
+		if(v)return v;
+		goto bad;
+	}
+bad:
+	if(!JS_HasException(c))JS_ThrowTypeError(c,"unsupported value or excessive nesting");
+fail:
+	script_tree_free(v);
+	return NULL;
+}
+
+static JSValue js_write(JSContext*c,const ipcbus_value*v){
+	bool b;
+	int64_t n;
+	double d;
+	size_t len;
+	const void*p;
+	switch(ipcbus_value_type(v)){
+		case IPCBUS_TYPE_NULL:return JS_NULL;
+		case IPCBUS_TYPE_BOOL:ipcbus_value_as_bool(v,&b);return JS_NewBool(c,b);
+		case IPCBUS_TYPE_INTEGER:
+			ipcbus_value_as_int(v,&n);
+			return n>=-9007199254740991LL&&n<=9007199254740991LL?JS_NewInt64(c,n):JS_NewBigInt64(c,n);
+		case IPCBUS_TYPE_NUMBER:ipcbus_value_as_number(v,&d);return JS_NewFloat64(c,d);
+		case IPCBUS_TYPE_STRING:p=ipcbus_value_as_string(v,&len);return JS_NewStringLen(c,p,len);
+		case IPCBUS_TYPE_BLOB:p=ipcbus_value_as_blob(v,&len);return JS_NewArrayBufferCopy(c,p,len);
+		case IPCBUS_TYPE_FD:case IPCBUS_TYPE_SHM:{
+			js_engine*e=JS_GetContextOpaque(c);
+			script_object*o=script_object_import(e->owner,v);
+			if(!o)return JS_ThrowInternalError(c,"%s",strerror(errno));
+			JSValue x=JS_NewObjectClass(c,e->resource);
+			if(JS_IsException(x))script_object_unref(o);
+			else JS_SetOpaque(x,o);
+			return x;
+		}
+		case IPCBUS_TYPE_ARRAY:case IPCBUS_TYPE_MAP:{
+			bool array=ipcbus_value_type(v)==IPCBUS_TYPE_ARRAY;
+			JSValue x=array?JS_NewArray(c):JS_NewObjectProto(c,JS_NULL);
+			if(JS_IsException(x))return x;
+			for(size_t i=0;i<ipcbus_value_count(v);i++){
+				JSValue item=js_write(c,script_tree_at(v,i));
+				if(JS_IsException(item)){ JS_FreeValue(c,x);return item; }
+				int rc=array?JS_SetPropertyUint32(c,x,i,item):
+					JS_SetPropertyStr(c,x,ipcbus_value_key_at(v,i),item);
+				if(rc<0){ JS_FreeValue(c,x);return JS_EXCEPTION; }
+			}
+			return x;
+		}
+		default:return JS_ThrowTypeError(c,"unsupported native value");
+	}
+}
+
+static int js_invoke(script_callback*base,const ipcbus_value*v){
+	js_callback*cb=(js_callback*)base;
+	JSContext*c=cb->engine->context;
+	JSValue arg=js_write(c,v),ret=JS_EXCEPTION;
+	if(!JS_IsException(arg))ret=JS_Call(c,cb->function,JS_UNDEFINED,1,&arg);
+	JS_FreeValue(c,arg);
+	bool failed=JS_IsException(ret);
+	JS_FreeValue(c,ret);
+	if(failed)js_error(c);
+	return failed?-1:0;
+}
+
+static void js_release(script_callback*base){
+	js_callback*cb=(js_callback*)base;
+	JS_FreeValue(cb->engine->context,cb->function);
+	free(cb);
+}
+
+static JSValue js_call(JSContext*c,JSValueConst self,int argc,JSValueConst*argv){
+	js_engine*e=JS_GetContextOpaque(c);
+	script_value args[SCRIPT_ARGS]={0},out={0};
+	JSValue result=JS_EXCEPTION;
+	const char*name=NULL;
+	int error=0;
+	(void)self;
+	if(argc<1||argc>SCRIPT_ARGS+1||!JS_IsString(argv[0]))return JS_ThrowTypeError(c,"call(name, arguments...)");
+	size_t len;
+	name=JS_ToCStringLen(c,&len,argv[0]);
+	if(!name)return JS_EXCEPTION;
+	if(strlen(name)!=len){ error=EINVAL;goto done; }
+	for(int i=1;i<argc;i++){
+		script_value*a=args+i-1;
+		if((a->object=JS_GetOpaque(argv[i],e->resource))){
+			script_object_ref(a->object);a->value=script_object_value(a->object);
+		}
+		else if(JS_IsFunction(c,argv[i])){
+			js_callback*cb=calloc(1,sizeof(*cb));
+			if(!cb){ error=ENOMEM;goto done; }
+			cb->base=(script_callback){.refs=1,.invoke=js_invoke,.release=js_release};
+			cb->engine=e;cb->function=JS_DupValue(c,argv[i]);a->callback=&cb->base;
+		}else if(!(a->value=js_read(c,argv[i],0)))goto done;
+	}
+	if(script_call(e->owner,name,argc-1,args,&out)<0){ error=errno;goto done; }
+	if(out.object){
+#ifdef SCRIPT_TEST
+		bool fail=script_test_wrap(e->owner);
+		if(fail)JS_SetMemoryLimit(e->runtime,1);
+#endif
+		result=JS_NewObjectClass(c,e->resource);
+#ifdef SCRIPT_TEST
+		if(fail)JS_SetMemoryLimit(e->runtime,32*1024*1024);
+#endif
+		if(!JS_IsException(result)){
+			JS_SetOpaque(result,out.object);out.object=NULL;
+		}
+	}else result=js_write(c,out.value);
+done:
+	for(int i=0;i<SCRIPT_ARGS;i++)script_value_free(args+i);
+	script_result_discard(&out);JS_FreeCString(c,name);
+	if(error){
+		JSValue ex=JS_NewError(c);
+		if(JS_IsException(ex))return ex;
+		JSValue message=JS_NewString(c,strerror(error));
+		if(JS_IsException(message)){ JS_FreeValue(c,ex);return message; }
+		if(JS_SetPropertyStr(c,ex,"message",message)<0||
+		   JS_SetPropertyStr(c,ex,"errno",JS_NewInt32(c,error))<0){
+			JS_FreeValue(c,ex);return JS_EXCEPTION;
+		}
+		return JS_Throw(c,ex);
+	}
+	if(JS_IsException(result)&&!JS_HasException(c))return JS_ThrowOutOfMemory(c);
+	return result;
+}
+
+static void js_finalizer(JSRuntime*runtime,JSValue value){
+	js_engine*e=JS_GetRuntimeOpaque(runtime);
+	script_object_unref(JS_GetOpaque(value,e->resource));
+}
+
+static int js_init(script*s){
+	js_engine*e=calloc(1,sizeof(*e));
+	if(!e)return -1;
+	s->engine=e;e->owner=s;
+	const JSMallocFunctions allocator={qjs_calloc,qjs_malloc,qjs_free,qjs_realloc,js_usable};
+	if(!(e->runtime=JS_NewRuntime2(&allocator,NULL)))return -1;
+	JS_SetMemoryLimit(e->runtime,32*1024*1024);
+	JS_SetMaxStackSize(e->runtime,512*1024);
+	JS_SetRuntimeOpaque(e->runtime,e);
+	if(!(e->context=JS_NewContext(e->runtime)))return -1;
+	JS_SetContextOpaque(e->context,e);
+	JS_SetHostPromiseRejectionTracker(e->runtime,js_rejected,e);
+	JS_NewClassID(e->runtime,&e->resource);
+	JSClassDef def={.class_name="Resource",.finalizer=js_finalizer};
+	if(JS_NewClass(e->runtime,e->resource,&def)<0)return -1;
+	JSValue global=JS_GetGlobalObject(e->context),sys=JS_NewObject(e->context);
+	e->plain=JS_GetClassID(sys);
+	JS_SetPropertyStr(e->context,sys,"call",JS_NewCFunction(e->context,js_call,"call",1));
+	JS_SetPropertyStr(e->context,sys,"null",JS_NULL);
+	int rc=JS_SetPropertyStr(e->context,global,"sys",sys);
+	JS_FreeValue(e->context,global);
+	return rc<0?-1:0;
+}
+
+static int js_eval(script*s,const char*src,size_t len,const char*name,bool repl){
+	js_engine*e=s->engine;
+	JSValue ret=JS_Eval(e->context,src,len,name,JS_EVAL_TYPE_GLOBAL);
+	if(JS_IsException(ret)){ js_error(e->context);return -1; }
+	if(repl&&!JS_IsUndefined(ret)){
+		const char*p=JS_ToCString(e->context,ret);
+		if(p)puts(p);
+		JS_FreeCString(e->context,p);
+	}
+	JS_FreeValue(e->context,ret);
+	return 0;
+}
+
+static int js_jobs(script*s){
+	js_engine*e=s->engine;
+	JSContext*c;
+	int rc;
+	while((rc=JS_ExecutePendingJob(e->runtime,&c))>0);
+	if(rc<0)js_error(c);
+	bool rejected=e->rejections!=NULL;
+	while(e->rejections){
+		js_rejection*r=e->rejections;e->rejections=r->next;
+		JS_Throw(e->context,JS_DupValue(e->context,r->reason));js_error(e->context);
+		JS_FreeValue(e->context,r->promise);JS_FreeValue(e->context,r->reason);free(r);
+	}
+	return rc<0||rejected||s->failed?-1:0;
+}
+
+static void js_destroy(script*s){
+	js_engine*e=s->engine;
+	if(!e)return;
+	if(e->runtime)JS_SetHostPromiseRejectionTracker(e->runtime,NULL,NULL);
+	while(e->rejections){
+		js_rejection*r=e->rejections;e->rejections=r->next;
+		JS_FreeValueRT(e->runtime,r->promise);JS_FreeValueRT(e->runtime,r->reason);free(r);
+	}
+	if(e->context)JS_FreeContext(e->context);
+	if(e->runtime)JS_FreeRuntime(e->runtime);
+	free(e);s->engine=NULL;
+}
+
+const script_engine script_js={"js",js_init,js_eval,js_jobs,js_destroy};
