@@ -76,9 +76,11 @@ int main(int argc,char**argv){
 		printf("INPUT %d\n",(int)n);return n?1:0;
 	}
 	if(argc==2&&!strcmp(argv[1],"credentials")){
-		char path[512];
+		char path[512];gid_t groups[32];int count=getgroups(32,groups);
 		if(!getcwd(path,sizeof(path)))return 1;
-		printf("%u %u %u %u %d\n%s\n",getuid(),geteuid(),getgid(),getegid(),getgroups(0,NULL),path);
+		printf("%u %u %u %u %d",getuid(),geteuid(),getgid(),getegid(),count);
+		for(int i=0;i<count;i++)printf(" %u",groups[i]);
+		printf("\n%s\n",path);
 		return 0;
 	}
 	if(argc!=1)return 2;

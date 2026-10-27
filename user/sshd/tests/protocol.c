@@ -33,6 +33,10 @@ static void buffers(void){
 	check(b.bad,"outgoing allocation bounded");ssh_free(&b);
 	uint8_t embedded[]={'a',0,'b'};char text[4];
 	check(!ssh_copy(ssh_view(embedded,3),text,sizeof(text)),"embedded NUL rejected in text");
+	uint8_t left[32]={0},right[32]={0};
+	check(ssh_equal_bytes(left,right,sizeof(left)),"equal byte strings compare equal");
+	right[17]=1;
+	check(!ssh_equal_bytes(left,right,sizeof(left)),"one bit difference rejected");
 	mbedtls_mpi n;
 	mbedtls_mpi_init(&n);mbedtls_mpi_lset(&n,128);
 	ssh_mpint(&b,&n);

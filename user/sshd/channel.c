@@ -118,7 +118,8 @@ static int spawn(sshconn*c,channel*h,const char*command,bool sftp){
 		if(ssh_io(ready[1],"R",1,true))_exit(126);
 		close(ready[1]);
 		for(int fd=3;fd<1024;fd++)close(fd);
-		if(setgroups(0,NULL)<0||setresgid(c->user.gid,c->user.gid,c->user.gid)<0||
+		if(setgroups(c->user.group_count,c->user.groups)<0||
+			setresgid(c->user.gid,c->user.gid,c->user.gid)<0||
 			setresuid(c->user.uid,c->user.uid,c->user.uid)<0||chdir(c->user.home)<0)_exit(126);
 		if(prctl(PR_SET_PDEATHSIG,(uintn_t)SIGKILL,0UL,0UL,0UL)<0||getppid()==1)_exit(126);
 		ssh_keys_free(c->keys);explicit_bzero(c->session,sizeof(c->session));

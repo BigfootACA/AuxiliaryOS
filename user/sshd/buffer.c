@@ -73,6 +73,13 @@ sshbuf ssh_getstring(sshbuf*b){
 
 bool ssh_equal(sshbuf b,const char*s){return !b.bad&&b.len==strlen(s)&&!memcmp(b.d,s,b.len);}
 
+bool ssh_equal_bytes(const void*a,const void*b,size_t size){
+	const uint8_t*x=a,*y=b;
+	volatile uint8_t diff=0;
+	for(size_t i=0;i<size;i++)diff|=x[i]^y[i];
+	return !diff;
+}
+
 bool ssh_copy(sshbuf b,char*out,size_t size){
 	if(b.bad||b.len>=size||memchr(b.d,0,b.len))return false;
 	memcpy(out,b.d,b.len);out[b.len]=0;return true;

@@ -215,6 +215,7 @@ static int connection(int fd,sshkeys*keys,sshconfig*cfg){
 	ssh_channels(c);r=0;
 done:
 	if(bus>=0)ipcbus_destroy(bus);
+	free(c->user.groups);
 	ssh_free(&c->queued);
 	explicit_bzero(c,sizeof(*c));free(c);return r;
 }

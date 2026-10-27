@@ -12,6 +12,41 @@
 #include<time.h>
 #include<unistd.h>
 
+static bool member(const char*list,const char*name){
+	size_t length=strlen(name);
+	while(*list){
+		const char*end=strchr(list,',');
+		size_t size=end?(size_t)(end-list):strlen(list);
+		if(size==length&&!memcmp(list,name,size))return true;
+		if(!end)break;
+		list=end+1;
+	}
+	return false;
+}
+
+static __attribute__((noinline)) bool groups(sshuser*u){
+	char line[2048];
+	FILE*f=fopen("/etc/group","r");
+	if(!f)return true;
+	while(fgets(line,sizeof(line),f)){
+		char*first=strchr(line,':'),*second=first?strchr(first+1,':'):NULL;
+		char*third=second?strchr(second+1,':'):NULL;
+		if(!third)continue;
+		*third=0;
+		char*newline=strchr(third+1,'\n');
+		if(newline)*newline=0;
+		char*end;
+		errno=0;
+		unsigned long gid=strtoul(second+1,&end,10);
+		if(!second[1]||*end||errno||gid>UINT32_MAX||
+			gid==u->gid||!member(third+1,u->name))continue;
+		if(u->group_count==SSH_GROUPS){fclose(f);return false;}
+		u->groups[u->group_count++]=gid;
+	}
+	bool ok=!ferror(f);
+	fclose(f);return ok;
+}
+
 static bool account(sshbuf name,sshuser*u){
 	char line[2048],wanted[64];
 	if(!ssh_copy(name,wanted,sizeof(wanted))||!wanted[0]||
@@ -35,10 +70,13 @@ static bool account(sshbuf name,sshuser*u){
 		if(!*part[3]||*end||gid>UINT32_MAX||part[5][0]!='/'||part[6][0]!='/'||
 			strlen(part[5])>=sizeof(u->home)||strlen(part[6])>=sizeof(u->shell)||
 			strstr(part[6],"nologin")||!strcmp(part[6],"/bin/false"))break;
-		*u=(sshuser){.uid=uid,.gid=gid};
+		free(u->groups);
+		*u=(sshuser){.uid=uid,.gid=gid,.group_count=1};
+		if(!(u->groups=malloc(SSH_GROUPS*sizeof(*u->groups))))break;
+		u->groups[0]=gid;
 		strcpy(u->name,wanted);strcpy(u->home,part[5]);strcpy(u->shell,part[6]);found=true;break;
 	}
-	fclose(f);return found;
+	fclose(f);return found&&groups(u);
 }
 
 static bool safe(const struct stat*st,const sshuser*u,bool directory){
@@ -66,7 +104,7 @@ static bool authorized(const sshuser*u,sshbuf key){
 		if(!decoded)break;
 		sshbuf scan=ssh_view(key.d,key.len);
 		if(!mbedtls_base64_decode(decoded,strlen(encoded),&length,(void*)encoded,strlen(encoded))&&
-			length==key.len&&!memcmp(decoded,key.d,length)&&ssh_equal(ssh_getstring(&scan),kind))found=true;
+			length==key.len&&ssh_equal_bytes(decoded,key.d,length)&&ssh_equal(ssh_getstring(&scan),kind))found=true;
 		free(decoded);
 		if(found)break;
 	}

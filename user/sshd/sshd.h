@@ -17,6 +17,7 @@
 #define SSH_QUEUE_PACKETS 256U
 #define SSH_QUEUE_MAX (SSH_CHANNELS*SSH_WINDOW+SSH_MAX)
 #define SSH_QUEUE_OVERHEAD (3U*sizeof(uint32_t))
+#define SSH_GROUPS 128U
 #define SSH_BUS "/system/sshd"
 
 typedef struct sshbuf{
@@ -52,6 +53,8 @@ typedef struct sshuser{
 	char name[64],home[512],shell[256];
 	uid_t uid;
 	gid_t gid;
+	gid_t*groups;
+	unsigned group_count;
 }sshuser;
 
 typedef struct sshconn{
@@ -83,6 +86,7 @@ extern uint32_t ssh_get32(sshbuf*b);
 extern uint64_t ssh_get64(sshbuf*b);
 extern sshbuf ssh_getstring(sshbuf*b);
 extern bool ssh_equal(sshbuf b,const char*s);
+extern bool ssh_equal_bytes(const void*a,const void*b,size_t size);
 extern bool ssh_copy(sshbuf b,char*out,size_t size);
 extern bool ssh_done(const sshbuf*b);
 extern uint32_t ssh_load32(const uint8_t*p);

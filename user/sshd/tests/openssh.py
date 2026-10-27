@@ -74,7 +74,9 @@ fixture = WORK / "root"
 shutil.copyfile(fixture / ".ssh/authorized_keys", fixture / "home/tester/.ssh/authorized_keys")
 (fixture / "home/tester/.ssh/authorized_keys").chmod(0o600)
 (fixture / "sshd-passwd").write_text(
-    "root::0:0:root:/:/bin/sh\ntester::1001:1001:SSH test:/home/tester:/bin/sh\n")
+    "root::0:0:root:/:/bin/sh\ntester::1001:1001:SSH test:/home/tester:/bin/sh\n"
+    "other::1002:1002:Other test:/home/other:/bin/sh\n")
+(fixture / "sshd-group").write_text("tester:x:1001:\nstaff:x:2000:tester\n")
 (fixture / "sshd-test.conf").write_text(
     "Port 22\nHostKeyDirectory /var/lib/sshd\nPermitRootLogin yes\nRekeyLimit "
     + ("1073741824\n" if large_mode else "1048576\n"))
@@ -225,7 +227,14 @@ try:
     text = shell("/ktest --only cgroup")
     check("0 failed" in text and "FAIL:" not in text, "cgroup lifecycle and stable signal targets")
     shell("rm /etc/passwd; cp /sshd-passwd /etc/passwd; chmod 644 /etc/passwd")
+    shell("rm -f /etc/group; cp /sshd-group /etc/group; chmod 644 /etc/group")
     shell("chown -R 1001:1001 /home/tester")
+    shell("mkdir -p /home/other /srv/sshd-group")
+    shell("echo OTHER_SECRET > /home/other/secret; chmod 700 /home/other; chmod 600 /home/other/secret; "
+          "chown -R 1002:1002 /home/other")
+    shell("echo GROUP_READ > /srv/sshd-group/readable; chmod 750 /srv/sshd-group; "
+          "chmod 640 /srv/sshd-group/readable; chown root:2000 /srv/sshd-group; "
+          "chown root:2000 /srv/sshd-group/readable")
     shell("/bin/nettools ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
     shell("/bin/confd > /confd-test.log 2>&1 &")
     shell("/bin/busctl --timeout 10000 wait /system/secrets Initialize")
@@ -300,17 +309,31 @@ try:
             run(["sftp", *opts, "-b", "-", "root@127.0.0.1"], input=batch.encode())
         check((WORK / "input").read_bytes() == (WORK / "output").read_bytes(), program + " binary round trip")
     credentials = ssh("/sshd-session-test credentials", user="tester").splitlines()
-    check(credentials == [b"1001 1001 1001 1001 0", b"/home/tester"],
-          "unprivileged UID, GID and home: " + repr(credentials))
+    check(credentials == [b"1001 1001 1001 1001 2 1001 2000", b"/home/tester"],
+          "unprivileged UID, GID, supplementary groups and home: " + repr(credentials))
+    check(ssh("cat /srv/sshd-group/readable", user="tester").strip() == b"GROUP_READ",
+          "session receives supplementary group credentials")
     check(ssh("cat /var/lib/sshd/ed25519.seed", user="tester", expected=1) == b"",
           "unprivileged session cannot read host secrets")
+    check(ssh("cat /home/other/secret", user="tester", expected=1) == b"",
+          "unprivileged session cannot read another account's private file")
     opts = [*options, "-i", str(WORK / "ed25519"), "-P", str(port)]
     run(["scp", *opts, str(WORK / "input"), "tester@127.0.0.1:/home/tester/copy"])
     run(["scp", *opts, "tester@127.0.0.1:/home/tester/copy", str(WORK / "output")])
     check((WORK / "input").read_bytes() == (WORK / "output").read_bytes(), "unprivileged SFTP binary round trip")
     user = connect("ssh-test-password", user="tester")
+    sf = user.open_sftp()
+    try:
+        with sf.open("/home/other/secret"):
+            pass
+        denied = False
+    except IOError:
+        denied = True
+    sf.close()
+    check(denied, "SFTP uses account credentials for filesystem permission checks")
     _, stdout, _ = user.exec_command("/sshd-session-test credentials")
-    check(stdout.read().splitlines()[0] == b"1001 1001 1001 1001 0", "unprivileged confd password login")
+    check(stdout.read().splitlines()[0] == b"1001 1001 1001 1001 2 1001 2000",
+          "unprivileged confd password login")
     user.close()
     env = dict(os.environ, DISPLAY="sshd-test:0", SSH_ASKPASS=str(WORK / "askpass"),
                SSH_ASKPASS_REQUIRE="force", SSHD_TEST_PASSWORD="ssh-test-password")

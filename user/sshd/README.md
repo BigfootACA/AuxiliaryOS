@@ -22,6 +22,11 @@ keys are unsupported and rejected. Home and SSH directories and the key file
 must be owned by root or the account and must not be writable by group/others.
 RSA keys must be 2048–4096 bits. Root permits public keys by default.
 
+`PermitRootLogin no` rejects root; `prohibit-password` (the default) permits
+only public-key authentication for root; `yes` also permits password
+authentication. Once authenticated, root's shell and SFTP sessions have root's
+filesystem access.
+
 Password authentication calls confd's secret `Verify` method over ipcbus at
 `/users/NAME/password`. An administrator must initialize/unlock the secret
 store and provision the password hash through confd. Missing or locked stores
@@ -32,8 +37,10 @@ ten-second deadline. Each connection permits six failed authentication attempts.
 
 Session channels support shell, exec, PTY modes, resizing, LANG/LC_ environment
 variables, signals, separate stderr and exit status. A connection admits eight
-session channels; MaxSessions bounds authenticated workers. Login children use
-umask 022 and the original resource limits. Each channel has its own cgroup below
+session channels; MaxSessions bounds authenticated workers. Every login child
+uses the authenticated account's UID, primary GID, supplementary groups from
+`/etc/group`, home directory, login shell and umask 022, with the original
+resource limits. Each channel has its own cgroup below
 the service group. Cleanup sends HUP and CONT, allows a short grace period, then
 uses cgroup.kill and reaps descendants. The native cgroup.signal file signals
 referenced members without recycling process identifiers. The bus exposes `/system/sshd` Sessions
@@ -49,6 +56,9 @@ or sftp is supported; preserving timestamps is unsupported.
 SYMLINK uses OpenSSH's historical target/link ordering. RekeyLimit sets the byte
 threshold per direction (default 1073741824); the inbound rekey queue has a
 separate bound covering all channel windows and protocol overhead.
+
+SFTP runs as the authenticated account, so absolute paths and links are allowed
+where the kernel's ownership and mode checks permit access.
 
 Run `sshd --selftest` inside the OS for protocol and cryptographic checks.
 On the build host, run the OpenSSH/QEMU integration test through aux-slot:
