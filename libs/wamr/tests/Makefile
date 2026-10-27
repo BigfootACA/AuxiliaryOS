@@ -22,8 +22,10 @@ $(O)/invokeNative.o: $(src)/upstream/core/iwasm/common/arch/invokeNative_$(wamr-
 	$(HOSTCC) -c $< -o $@
 $(O)/fixtures/.stamp: $(src)/tests/fixtures.py
 	python3 $< $(O)/fixtures
-$(O)/selftest: $(src)/tests/selftest.c $(filter-out $(O)/slice.c.o,$(objects))
-	$(HOSTCC) $(flags) $(sanitize) $^ -Wl,--gc-sections -lm -pthread -o $@
+$(O)/selftest: $(src)/tests/selftest.c $(src)/slice.c $(src)/slice.h \
+	$(filter-out $(O)/slice.c.o,$(objects))
+	$(HOSTCC) $(flags) $(sanitize) $(filter-out $(src)/slice.c,$(filter %.c %.o,$^)) \
+		-Wl,--gc-sections -lm -pthread -o $@
 $(O)/script: $(src)/tests/cli.c $(objects) $(TOPDIR)/user/script/main.c \
 	$(TOPDIR)/user/script/wasm.c $(TOPDIR)/user/script/script.h
 	$(HOSTCC) $(flags) $(sanitize) -DSCRIPT_WASM -I$(src)/tests/host \

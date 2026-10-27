@@ -96,7 +96,7 @@ def padded_module():
 
 def module(code=b'\x41\x00\x0b', *, entry='script_main', params=b'', result=b'\x7f',
            mem=None, start=False, hook=None, imports=False, extra=b'', table=None,
-           functions=None, elements=None):
+           table_count=1, functions=None, elements=None, globals_=0, segment=None):
     funcs = functions or [code]
     data = b'\0asm\1\0\0\0' + section(1, b'\x01\x60' + u32(len(params)) + params
                                        + u32(len(result)) + result)
@@ -104,9 +104,13 @@ def module(code=b'\x41\x00\x0b', *, entry='script_main', params=b'', result=b'\x
         data += section(2, b'\x01' + name('env') + name('secret') + b'\0\0')
     data += section(3, u32(len(funcs)) + b'\0' * len(funcs))
     if table is not None:
-        data += section(4, b'\x01\x70\0' + u32(table))
+        data += section(4, u32(table_count)
+                        + (b'\x70\0' + u32(table)) * table_count)
     if mem is not None:
         data += section(5, b'\x01' + mem)
+    if globals_:
+        data += section(6, u32(globals_)
+                        + (b'\x7f\0\x41\0\x0b') * globals_)
     exports = name(entry) + b'\0\0'
     if hook:
         exports += name(hook) + b'\0\0'
@@ -117,6 +121,8 @@ def module(code=b'\x41\x00\x0b', *, entry='script_main', params=b'', result=b'\x
         data += section(9, elements)
     data += section(10, u32(len(funcs)) + b''.join(
         u32(len(body) + 1) + b'\0' + body for body in funcs))
+    if segment is not None:
+        data += section(11, b'\x01\0\x41\0\x0b' + u32(len(segment)) + segment)
     return data + extra
 
 
@@ -134,6 +140,16 @@ cases = {
     'i64': module(b'\x42\0\x0b', result=b'\x7e'),
     'void': module(b'\x0b', result=b''),
     'loop': module(b'\x03\x40\x0c\0\x0b\x00\x0b'),
+    'bulk-loop': module(
+        b'\x03\x40\x41\0\x41\0\x41\x80\x80\x80\x10'
+        b'\xfc\x0b\0\x0c\0\x0b\x41\0\x0b',
+        mem=b'\x01' + u32(512) + u32(512)),
+    'bulk-fill': module(
+        b'\x41\0\x41\0\x41\x80\x80\x80\x10\xfc\x0b\0\x41\0\x0b',
+        mem=b'\x01' + u32(512) + u32(512)),
+    'bulk-copy': module(
+        b'\x41\0\x41\x01\x41\xff\xff\xff\x0f\xfc\x0a\0\0\x41\0\x0b',
+        mem=b'\x01' + u32(512) + u32(512)),
     'calls': module(functions=[b'\x10\x01\x0b', b'\x03\x40\x0c\0\x0b\x00\x0b']),
     'indirect': module(b'\x03\x40\x41\0\x11\0\0\x1a\x0c\0\x0b\x00\x0b',
                        table=1, elements=b'\x01\0\x41\0\x0b\x01\x01',
@@ -162,6 +178,9 @@ cases = {
     'past-end': module(b'\x41\x80\x80\x04\x2d\0\0\x0b', mem=b'\0\x01'),
     'overflow-offset': module(b'\x41\x7f\x28\x02\xff\xff\xff\xff\x0f\x0b', mem=b'\0\x01'),
     'big-table': module(table=17000000),
+    'many-tables': module(table=1, table_count=64),
+    'many-globals': module(globals_=120000),
+    'huge-data': module(mem=b'\0' + u32(256), segment=b'\xa5' * (8 * 1024 * 1024)),
     'section-order': b'\0asm\1\0\0\0' + b''.join(
         raw for _, raw in sorted(split_sections(module()),
                                  key=lambda item: {3: 0, 1: 1}.get(item[0], item[0]))),
@@ -182,10 +201,25 @@ cases = {
         b'\x41\xff\x03\x40\0\x1a\x41\x01\x40\0'
         b'\x41\x7f\x47\x0b', mem=b'\x01\x01' + u32(513)),
     'bad-magic': b'badmagic',
+    'garbage': bytes((i * 73 + 19) & 255 for i in range(4096)),
     'bad-section': module() + b'\1\xff\xff\xff\xff\x1f',
     'bad-opcode': module(b'\xff\x0b'),
     'duplicate-export': module(hook='script_main'),
 }
+
+
+def pad_module(data, target):
+    start = target - len(data) - 32
+    for payload in range(start, target - len(data) + 1):
+        candidate = data + section(0, name('rss') + b'\xa5' * payload)
+        if len(candidate) == target:
+            return candidate
+    raise ValueError('cannot pad module to requested size')
+
+
+cases['max-module'] = pad_module(module(), 16 * 1024 * 1024)
+
+
 def automatic(hook=None):
     data = b'\0asm\1\0\0\0'
     # Separate () -> i32 entry and () -> void automatic function.

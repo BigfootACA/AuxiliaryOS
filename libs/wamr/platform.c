@@ -40,6 +40,43 @@ int os_mutex_init(korp_mutex *m) { return pthread_mutex_init(m, NULL); }
 int os_mutex_destroy(korp_mutex *m) { return pthread_mutex_destroy(m); }
 int os_mutex_lock(korp_mutex *m) { return pthread_mutex_lock(m); }
 int os_mutex_unlock(korp_mutex *m) { return pthread_mutex_unlock(m); }
+int os_cond_init(korp_cond *c) { return pthread_cond_init(c, NULL); }
+int os_cond_destroy(korp_cond *c) { return pthread_cond_destroy(c); }
+int os_cond_wait(korp_cond *c, korp_mutex *m) { return pthread_cond_wait(c, m); }
+int os_cond_reltimedwait(korp_cond *c, korp_mutex *m, uint64 usec)
+{
+	struct timespec ts;
+	uint64 sec = usec / 1000000;
+	long nsec = (long)(usec % 1000000) * 1000;
+
+	clock_gettime(CLOCK_REALTIME, &ts);
+	ts.tv_sec += sec;
+	ts.tv_nsec += nsec;
+	if (ts.tv_nsec >= 1000000000L) {
+		ts.tv_sec++;
+		ts.tv_nsec -= 1000000000L;
+	}
+	return pthread_cond_timedwait(c, m, &ts);
+}
+int os_cond_signal(korp_cond *c) { return pthread_cond_signal(c); }
+int os_cond_broadcast(korp_cond *c) { return pthread_cond_broadcast(c); }
+int os_thread_create(korp_tid *tid, thread_start_routine_t start, void *arg,
+		     unsigned int stack_size)
+{
+	pthread_attr_t attr;
+	int ret;
+
+	if (pthread_attr_init(&attr) || pthread_attr_setstacksize(&attr, stack_size)) {
+		pthread_attr_destroy(&attr);
+		return BHT_ERROR;
+	}
+	ret = pthread_create(tid, &attr, start, arg);
+	pthread_attr_destroy(&attr);
+	return ret ? BHT_ERROR : BHT_OK;
+}
+int os_thread_join(korp_tid tid, void **retval) { return pthread_join(tid, retval); }
+int os_thread_detach(korp_tid tid) { return pthread_detach(tid); }
+void os_thread_exit(void *retval) { pthread_exit(retval); }
 size_t os_getpagesize(void) { return 4096; }
 /* Usage-aware allocation handles linear memory; executable mappings fail. */
 void *os_mmap(void *hint, size_t size, int prot, int flags, os_file_handle file)
