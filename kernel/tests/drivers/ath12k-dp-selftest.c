@@ -10,6 +10,12 @@
 #include"../../drivers/net/wireless/ath/ath12k/pci.h"
 #include"../../drivers/net/wireless/ath/ath12k/dp.h"
 
+static uint32_t word(const void*buffer,size_t offset){
+	uint32_t value;
+	memcpy(&value,buffer+offset,4);
+	return le32toh(value);
+}
+
 static int dp_selftest(void){
 	device dev={0};
 	pci_dev pdev={.dev=&dev};
@@ -19,6 +25,8 @@ static int dp_selftest(void){
 	struct ath12k_hw_params params;
 	struct ath12k_ring_layout layout;
 	uint32_t value;
+	uint8_t packet[64];
+	size_t length;
 	unsigned count,checks=0;
 	int r=ENOMEM;
 	ar=(struct ath12k_pci){.pdev=&pdev,.bar_size=1U<<20};
@@ -61,6 +69,39 @@ static int dp_selftest(void){
 		check(ath12k_dp_free(&dp,false)==EBUSY&&dp&&dp->banks[0].cpu);
 		check(!ath12k_dp_program(dp,0x17a50040,7,0,1));
 		check(ath12k_dp_program(dp,0x17a50040,8,0,1)==EBUSY);
+		check(!ath12k_htt_version_request(packet,sizeof(packet),&length)&&length==8);
+		check(!word(packet,0)&&word(packet,4)==0x20405);
+		check(ath12k_htt_version_request(packet,7,&length)==EMSGSIZE&&!length);
+		check(ath12k_htt_ring_command(dp,ATH12K_DP_REFILL,packet,sizeof(packet),&length)==ENOTCONN);
+		value=htole32(0x020100);
+		check(ath12k_htt_event(dp,&value,4)==ENOTSUP&&!dp->htt_version);
+		value=htole32(0x030100);
+		check(ath12k_htt_event(dp,&value,3)==EBADMSG&&!dp->htt_version);
+		check(!ath12k_htt_event(dp,&value,4)&&dp->htt_major==3&&dp->htt_minor==1);
+		check(ath12k_htt_event(dp,&value,4)==EPROTO);
+		check(ath12k_htt_ring_command(dp,ATH12K_DP_REO,packet,sizeof(packet),&length)==EINVAL);
+		for(unsigned type=ATH12K_DP_REFILL;type<ATH12K_DP_RING_COUNT;type++){
+			struct ath12k_ring*ring=&dp->ring[type];
+			if(!ring->ar)continue;
+			check(!ath12k_htt_ring_command(dp,type,packet,sizeof(packet),&length)&&length==52);
+			unsigned header=type==ATH12K_DP_REFILL?0x0205000b:
+				type<ATH12K_DP_RX_ERROR?0x0100000b|((type-ATH12K_DP_RX_MAC+1)<<8):
+				0x0007000b|((type-ATH12K_DP_RX_ERROR+1)<<8);
+			check(word(packet,0)==header);
+			check(word(packet,4)==(uint32_t)ring->desc.dma&&word(packet,8)==ring->desc.dma>>32);
+			dma_addr_t hp=ring->layout.destination?ring->remote.dma:ring->local.dma;
+			dma_addr_t tp=ring->layout.destination?ring->local.dma:ring->remote.dma;
+			check(word(packet,16)==(uint32_t)hp&&word(packet,20)==hp>>32);
+			check(word(packet,24)==(uint32_t)tp&&word(packet,28)==tp>>32);
+			check(word(packet,12)==(ring->total|(ring->layout.words<<16)|
+				(type>=ATH12K_DP_RX_MAC&&type<ATH12K_DP_RX_ERROR?BIT(25):0)));
+			check(word(packet,32)==(type==ATH12K_DP_REFILL?0:0x17a50040)&&
+				word(packet,40)==(type==ATH12K_DP_REFILL?0:7));
+			check(ath12k_htt_ring_command(dp,type,packet,51,&length)==EMSGSIZE&&!length);
+			ring->local.dma|=1;
+			check(ath12k_htt_ring_command(dp,type,packet,sizeof(packet),&length)==ERANGE);
+			ring->local.dma&=~1ULL;
+		}
 		check(!ath12k_dp_free(&dp,true)&&!dp);
 	}
 	params=*ar.hw,bad=*ar.hw->dp;

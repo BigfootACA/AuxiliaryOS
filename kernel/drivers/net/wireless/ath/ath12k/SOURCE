@@ -58,3 +58,14 @@ uses software cookies, with REO/WBM pointer conversion disabled explicitly.
 The WMI INIT resource profile follows wifi7/wmi.c and wmi.h/wmi.c. Control
 startup waits for the real READY status and firmware MAC address. RX/TX
 packet processing and radio registration remain separate dependencies.
+
+Single-pdev startup selects supported capabilities by the reference mode
+priority, then requests runtime DBS separately after READY and negotiates
+HTT major version3 with TCL metadata version2. HTT shared RX
+ring exports follow dp_htt.c/h and dp_rx.c, including direction-specific
+HP/TP addresses and hardware MAC numbering. Packet buffers are not yet
+posted; exporting empty rings does not establish radio or RX/TX operation.
+The bounded event queue reports loss to its consumer through EOVERFLOW;
+an undrained queue does not reset an otherwise working firmware transport.
+Firmware diagnostic events only feed tracing in the reference driver and
+are discarded before this queue.

@@ -93,6 +93,27 @@ static int transport_selftest(void){
 	t->dp->ar=&ar,t->dp->config=ar.hw->dp,t->dp->num_banks=1;
 	t->dp->banks=zalloc(sizeof(*t->dp->banks));
 	check(t->dp->banks&&!ath12k_dma_alloc(&dev,t->dp->banks,64));
+	packet[0]=htole32(1|(4U<<16)),packet[1]=0,packet[2]=htole32(0x030100);
+	check(!ath12k_htc_receive(t,packet,12)&&t->dp->htt_version&&!t->queued);
+	check(ath12k_htc_receive(t,packet,12)==EPROTO);
+	packet[0]=htole32(1|(1U<<16));
+	check(ath12k_htc_receive(t,packet,9)==EBADMSG);
+	packet[0]=htole32(2|(4U<<16)),packet[1]=0,packet[2]=htole32(ATH12K_WMI_DIAGNOSTIC);
+	check(!ath12k_htc_receive(t,packet,12)&&!t->queued&&!t->dropped);
+	packet[2]=htole32(0xabcdef);
+	for(unsigned i=0;i<32;i++)check(!ath12k_htc_receive(t,packet,12));
+	check(t->queued==32&&!t->dropped);
+	check(!ath12k_htc_receive(t,packet,12)&&t->queued==32&&t->dropped==1&&t->overflow);
+	check(!t->failed&&t->running);
+	check(ath12k_transport_receive(&ar,&pipe,&skb)==EOVERFLOW&&!skb&&t->queued==32);
+	for(unsigned i=0;i<32;i++){
+		check(!ath12k_transport_receive(&ar,&pipe,&skb)&&pipe==ATH12K_HTC_WMI&&skb->len==4);
+		kfree_skb(skb);
+	}
+	check(!t->queued&&ath12k_transport_receive(&ar,&pipe,&skb)==EAGAIN);
+	check(!ath12k_htc_receive(t,packet,12)&&t->queued==1);
+	check(!ath12k_transport_receive(&ar,&pipe,&skb)&&skb->len==4);
+	kfree_skb(skb);
 	check(ath12k_transport_quiesce(&ar,false)==EBUSY&&!t->running);
 	check(t->dp&&t->dp->banks[0].cpu);
 	check(ath12k_transport_send(&ar,ATH12K_HTC_WMI,payload,sizeof(payload))==ENOTCONN);

@@ -45,7 +45,7 @@ static int wmi_selftest(void){
 	uint32_t bitmap[32]={0},available[]={128,0,0,BIT(28),0},soc[]={2,0},ready[15]={0};
 	uint8_t command[512];
 	size_t end,n,length;
-	unsigned checks=0;
+	unsigned checks=0,selected;
 	int r=ENOMEM;
 	if(!caps)return r;
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
@@ -134,6 +134,26 @@ static int wmi_selftest(void){
 	end=tlv(packet,1,ATH12K_WMI_TAG_READY,ready,sizeof(ready));
 	check(!ath12k_wmi_event(caps,packet,end*4)&&caps->ready);
 	check(!memcmp(caps->address,(uint8_t[]){2,0x11,0x22,0x33,0x44,0x55},6));
+	check(!ath12k_wmi_dbs_command(caps,command,sizeof(command),&length)&&length==20);
+	check(word(command,0)==0x401e&&word(command,4)==((515U<<16)|12));
+	check(!word(command,8)&&word(command,12)==1&&!word(command,16));
+	check(ath12k_wmi_dbs_command(caps,command,19,&length)==EMSGSIZE&&!length);
+	caps->modes[0].phys=3;
+	check(ath12k_wmi_dbs_command(caps,command,sizeof(command),&length)==EBADMSG);
+	caps->modes[0].phys=0;
+	check(ath12k_wmi_dbs_command(caps,command,sizeof(command),&length)==ENOTSUP);
+	caps->modes[0].phys=1;
+	caps->modes[0].id=caps->mac[0].mode=5;
+	check(!ath12k_wmi_select_mode(caps,&selected)&&selected==5);
+	check(!ath12k_wmi_dbs_command(caps,command,sizeof(command),&length)&&word(command,12)==1);
+	caps->modes[1].id=caps->mac[1].mode=1;
+	check(!ath12k_wmi_select_mode(caps,&selected)&&selected==1);
+	caps->modes[1].id=caps->mac[1].mode=4;
+	check(!ath12k_wmi_select_mode(caps,&selected)&&selected==4);
+	caps->modes[1].id=caps->mac[1].mode=0x1234;
+	caps->ready=false;
+	check(ath12k_wmi_dbs_command(caps,command,sizeof(command),&length)==ENOTCONN);
+	caps->ready=true;
 	check(ath12k_wmi_event(caps,packet,end*4)==EPROTO);
 	memset(caps,0,sizeof(*caps));
 	packet[0]=htole32(ATH12K_WMI_SERVICE_READY);

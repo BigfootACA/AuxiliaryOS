@@ -115,10 +115,41 @@ static int step(struct ath12k_transport*t,uint64_t now){
 			dev_info(qmi->dev,"ath12k datapath resources prepared; WMI INIT sent");
 			break;
 		}
-		case ATH12K_TRANSPORT_INIT:
+		case ATH12K_TRANSPORT_INIT:{
+			uint8_t command[20];
+			size_t length;
+			unsigned mode;
 			if(!t->wmi.ready)return EAGAIN;
+			if((r=ath12k_wmi_select_mode(&t->wmi,&mode)))return r;
+			if((r=ath12k_wmi_dbs_command(&t->wmi,command,sizeof(command),&length)))return r;
+			if((r=ath12k_htc_send(t,ATH12K_HTC_WMI,command,length)))return r;
+			t->state=ATH12K_TRANSPORT_VERSION;
+			dev_info(qmi->dev,"ath12k capability mode %u; runtime DBS requested",mode);
+			break;
+		}
+		case ATH12K_TRANSPORT_VERSION:{
+			uint8_t command[8];
+			size_t length;
+			if((r=ath12k_htt_version_request(command,sizeof(command),&length)))return r;
+			if((r=ath12k_htc_send(t,ATH12K_HTC_HTT,command,length)))return r;
+			t->state=ATH12K_TRANSPORT_RX_RINGS,t->next_ring=ATH12K_DP_REFILL;
+			break;
+		}
+		case ATH12K_TRANSPORT_RX_RINGS:{
+			uint8_t command[52];
+			size_t length;
+			if(!t->dp->htt_version)return EAGAIN;
+			while(t->next_ring<ATH12K_DP_RING_COUNT){
+				if(!t->dp->ring[t->next_ring].ar){t->next_ring++;continue;}
+				if((r=ath12k_htt_ring_command(t->dp,t->next_ring,command,sizeof(command),&length)))return r;
+				if((r=ath12k_htc_send(t,ATH12K_HTC_HTT,command,length)))return r;
+				t->next_ring++;
+			}
 			t->state=ATH12K_TRANSPORT_READY;
+			dev_info(qmi->dev,"ath12k HTT %u.%u; firmware RX rings exported",
+				t->dp->htt_major,t->dp->htt_minor);
 			return 0;
+		}
 		case ATH12K_TRANSPORT_READY:return 0;
 		default:return EPROTO;
 	}
@@ -193,6 +224,11 @@ int ath12k_transport_receive(struct ath12k_pci*ar,unsigned*service,struct sk_buf
 	*packet=NULL;
 	if(!t)return ENOTCONN;
 	if((r=mutex_lock(&t->lock)))return r;
+	if(t->overflow){
+		t->overflow=false;
+		mutex_unlock(&t->lock);
+		return EOVERFLOW;
+	}
 	skb=skb_dequeue(&t->receive);
 	if(skb){
 		t->queued--;

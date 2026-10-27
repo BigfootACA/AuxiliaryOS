@@ -42,6 +42,8 @@ struct ath12k_dp{
 	unsigned num_banks,bank_entries,link_entries;
 	uint64_t msi;
 	unsigned msi_data,msi_base,msi_count;
+	unsigned htt_major,htt_minor;
+	bool htt_version;
 	bool published,ready;
 };
 
@@ -53,4 +55,8 @@ extern int ath12k_dp_layout(const struct ath12k_dp_config*config,unsigned type,
 extern int ath12k_dp_alloc(struct ath12k_pci*ar,struct ath12k_dp**owner);
 extern int ath12k_dp_free(struct ath12k_dp**owner,bool dma_stopped);
 extern int ath12k_dp_program(struct ath12k_dp*dp,uint64_t msi,unsigned data,unsigned base,unsigned count);
+extern int ath12k_htt_version_request(void*data,size_t capacity,size_t*length);
+extern int ath12k_htt_event(struct ath12k_dp*dp,const void*data,size_t length);
+extern int ath12k_htt_ring_command(const struct ath12k_dp*dp,unsigned type,
+	void*data,size_t capacity,size_t*length);
 #endif

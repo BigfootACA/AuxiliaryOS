@@ -15,6 +15,7 @@
 #define ATH12K_WMI_SERVICE_AVAILABLE 3U
 #define ATH12K_WMI_SERVICE_EXT 0x4009U
 #define ATH12K_WMI_SERVICE_EXT2 0x4022U
+#define ATH12K_WMI_DIAGNOSTIC 0x1d011U
 
 enum ath12k_wmi_tag{
 	ATH12K_WMI_ARRAY_U32=16,ATH12K_WMI_ARRAY_BYTES=17,ATH12K_WMI_ARRAY_STRUCT=18,
@@ -100,4 +101,7 @@ extern void ath12k_wmi_resources_wcn7850(const struct ath12k_dp_config*config,
 	const struct ath12k_wmi_caps*caps,struct ath12k_wmi_resource*resource);
 extern int ath12k_wmi_init_command(const struct ath12k_dp_config*config,
 	const struct ath12k_wmi_caps*caps,void*data,size_t capacity,size_t*length);
+extern int ath12k_wmi_dbs_command(const struct ath12k_wmi_caps*caps,
+	void*data,size_t capacity,size_t*length);
+extern int ath12k_wmi_select_mode(const struct ath12k_wmi_caps*caps,unsigned*mode);
 #endif

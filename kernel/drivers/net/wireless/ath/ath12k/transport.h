@@ -35,5 +35,6 @@ extern int ath12k_transport_quiesce(struct ath12k_pci*ar,bool dma_stopped);
 extern int ath12k_transport_destroy(struct ath12k_pci*ar);
 extern bool ath12k_transport_ready(struct ath12k_pci*ar);
 extern int ath12k_transport_send(struct ath12k_pci*ar,unsigned service,const void*data,size_t length);
+/* EOVERFLOW reports lost events; the consumer must resynchronize its state. */
 extern int ath12k_transport_receive(struct ath12k_pci*ar,unsigned*service,struct sk_buff**packet);
 #endif

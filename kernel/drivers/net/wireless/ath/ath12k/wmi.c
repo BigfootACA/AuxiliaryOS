@@ -258,3 +258,42 @@ int ath12k_wmi_init_command(const struct ath12k_dp_config*config,
 }
 
 static_assert(sizeof(struct ath12k_wmi_resource)==292);
+
+int ath12k_wmi_select_mode(const struct ath12k_wmi_caps*caps,unsigned*mode){
+	static const unsigned priority[]={5,1,4,3,0,2};
+	unsigned phys=0,found=0,selected=6;
+	if(!caps||!mode)return EINVAL;
+	if(!ath12k_wmi_capabilities_ready(caps))return ENOTCONN;
+	if(caps->num_modes>ARRAY_SIZE(caps->modes)||caps->num_mac>ARRAY_SIZE(caps->mac))return EINVAL;
+	for(unsigned i=0;i<caps->num_modes;i++){
+		const struct ath12k_wmi_mode*m=&caps->modes[i];
+		if(m->id>=ARRAY_SIZE(priority)||!m->phys)continue;
+		if(selected==6||priority[m->id]<priority[selected])selected=m->id,phys=m->phys;
+	}
+	if(!phys||(phys&~7U))return ENOTSUP;
+	for(unsigned i=0;i<caps->num_mac;i++){
+		const struct ath12k_wmi_mac_phy*mac=&caps->mac[i];
+		if(mac->mode!=selected)continue;
+		if(mac->phy>=ATH12K_WMI_MAX_PHYS||!(phys&BIT(mac->phy))||
+			(found&BIT(mac->phy)))return EBADMSG;
+		found|=BIT(mac->phy);
+	}
+	if(found!=phys)return EBADMSG;
+	*mode=selected;
+	return 0;
+}
+
+int ath12k_wmi_dbs_command(const struct ath12k_wmi_caps*caps,
+	void*data,size_t capacity,size_t*length){
+	uint32_t packet[]={htole32(0x401e),htole32((515U<<16)|12),0,htole32(1),0};
+	unsigned mode;
+	int r;
+	if(!caps||!data||!length)return EINVAL;
+	*length=0;
+	if(!caps->ready)return ENOTCONN;
+	if((r=ath12k_wmi_select_mode(caps,&mode)))return r;
+	if(capacity<sizeof(packet))return EMSGSIZE;
+	memcpy(data,packet,sizeof(packet));
+	*length=sizeof(packet);
+	return 0;
+}

@@ -130,6 +130,11 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 	bytes-=trail;
 	if(!bytes)return 0;
 	if(!endpoint)return control(t,payload,bytes);
+	if(t->endpoint[endpoint].service==ATH12K_HTC_HTT){
+		if(!t->dp)return EPROTO;
+		if((r=ath12k_htt_event(t->dp,payload,bytes)))return r;
+		if(!(get32(payload)&255))return 0;
+	}
 	if(t->endpoint[endpoint].service==ATH12K_HTC_WMI){
 		bool extended=t->wmi.extended,extended2=t->wmi.extended2,ready=t->wmi.ready;
 		if((r=ath12k_wmi_event(&t->wmi,payload,bytes))){
@@ -158,8 +163,16 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 			dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI ready: %02x:%02x:%02x:%02x:%02x:%02x",
 				t->wmi.address[0],t->wmi.address[1],t->wmi.address[2],
 				t->wmi.address[3],t->wmi.address[4],t->wmi.address[5]);
+		if((get32(payload)&0xffffff)==ATH12K_WMI_DIAGNOSTIC)return 0;
 	}
-	if(t->queued>=32)return ENOSPC;
+	if(t->queued>=32){
+		if(!t->dropped)
+			dev_info(pci_dma_device(t->ar->pdev),"ath12k event queue overrun: service 0x%x event 0x%x",
+				t->endpoint[endpoint].service,bytes>=4?get32(payload):0);
+		if(t->dropped<UINT32_MAX)t->dropped++;
+		t->overflow=true;
+		return 0;
+	}
 	skb=alloc_skb(bytes,0);
 	if(!skb)return ENOMEM;
 	skb_put_data(skb,payload,bytes);
