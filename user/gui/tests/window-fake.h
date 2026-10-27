@@ -45,6 +45,7 @@ struct window_fake{
 	uint32_t client_id;
 	unsigned opens;
 	unsigned closes;
+	unsigned live_windows;
 	unsigned creates;
 	unsigned destroys;
 	unsigned buffers;
@@ -69,6 +70,7 @@ struct window_fake{
 	uint32_t stride_pad;
 	/* The client the fake's events go to, and those kept until one listens. */
 	gui_window_client*listener;
+	gui_window_client*primary_listener;
 	struct window_event held[WINDOW_FAKE_HELD_EVENTS];
 	size_t held_count;
 	window_fake_hook hook;

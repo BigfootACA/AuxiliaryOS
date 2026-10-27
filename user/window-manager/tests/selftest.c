@@ -905,7 +905,7 @@ static void test_border_input(void){
 }
 
 static void test_decorated_maximize(void){
-	wm_state state;
+	static wm_state state,small;
 	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,
@@ -921,7 +921,7 @@ static void test_decorated_maximize(void){
 	state.output_width=800;
 	state.output_height=600;
 	{
-		wm_state small={
+		small=(wm_state){
 			.output_width=WM_MIN_CLIENT_WIDTH,
 			.output_height=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT+
 				WM_MIN_CLIENT_HEIGHT,
@@ -1087,6 +1087,33 @@ static void test_maximize_rollback(void){
 		"restore reapplies the exact saved client geometry");
 }
 
+static void test_nested_transient_geometry(void){
+	wm_state state={.transients={
+		{.id=20,.parent_id=10,.modal=true},
+		{.id=30,.parent_id=20,.modal=true},
+		{.id=40,.parent_id=30,.modal=true},
+	},.transient_count=3};
+	int64_t x=0,y=0;
+	check(wm_state_transient_modal_leaf(&state,10)==40&&
+		wm_state_transient_modal_leaf(&state,20)==40&&
+		!wm_state_transient_modal_leaf(&state,40),
+		"activation follows the complete nested modal chain");
+	wm_state_transient_position(10,20,800,600,300,200,&x,&y);
+	check(x==260&&y==220,"transients center against the current parent geometry");
+	wm_state_transient_position(0,0,480,800,360,500,&x,&y);
+	check(x==60&&y==150,"portrait output geometry centers a nested transient");
+}
+
+static void test_nested_transient_cleanup(void){
+	wm_state state={.transients={
+		{.id=20,.parent_id=10,.modal=true},
+		{.id=30,.parent_id=20,.modal=true},
+		{.id=40,.parent_id=30,.modal=true},
+	},.transient_count=3};
+	wm_state_transient_remove(&state,20);
+	check(!state.transient_count,"removing a transient owner clears its entire descendant chain");
+}
+
 int main(void){
 	test_frame_capacity();
 	test_activity_tracking();
@@ -1106,6 +1133,8 @@ int main(void){
 	test_snap_placement();
 	test_drag_edge_placement();
 	test_maximize_rollback();
+	test_nested_transient_geometry();
+	test_nested_transient_cleanup();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

@@ -39,6 +39,7 @@ target-user-window-manager-selftest += $(O)/user/liblvgl.so
 
 $(O)/user/window-manager-selftest.elf: \
 	$(target-user-window-manager-selftest)
+target-user += $(O)/user/window-manager-selftest.stripped.elf
 
 window-manager-selftest: $(O)/user/window-manager-selftest.elf
 .PHONY: window-manager-selftest

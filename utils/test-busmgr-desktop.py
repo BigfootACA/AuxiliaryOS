@@ -17,10 +17,12 @@ import time
 
 
 TRACE = "/tmp/busmgr-ui.trace"
+KERNEL_CMDLINE = "loglevel=6 usb_gadget_functions=adb"
 
 
 class Desktop:
-    def __init__(self, build, output, width=1024, height=768):
+    def __init__(self, build, output, width=1024, height=768,
+                 initrd="initramfs.cpio"):
         self.output = output
         self.width = width
         self.height = height
@@ -43,6 +45,7 @@ class Desktop:
                       "-device", "virtio-rng-pci", "-device",
                       f"virtio-gpu-pci,xres={width},yres={height}", "-device",
                       "virtio-tablet-pci", "-device", "virtio-keyboard-pci"]
+            assert KERNEL_CMDLINE.split().count("usb_gadget_functions=adb") == 1
             dtb = output / "desktop.dtb"
             subprocess.run(common + ["-machine", f"dumpdtb={dtb}"], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -51,7 +54,7 @@ class Desktop:
                 check=True, stderr=subprocess.PIPE)
             self.process = subprocess.Popen(common + [
                 "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
-                "-initrd", str(build / "initramfs.cpio"), "-append", "loglevel=6",
+                "-initrd", str(build / initrd), "-append", KERNEL_CMDLINE,
                 "-qmp", f"unix:{self.sockets}/qmp,server=on,wait=off",
                 "-chardev", f"socket,id=con,path={self.sockets}/con,server=on,wait=off,"
                 f"logfile={output}/serial.log", "-serial", "chardev:con"],
@@ -66,6 +69,10 @@ class Desktop:
             self.wait_log("login:")
             self.serial.sendall(b"root\n")
             self.wait_log("/ # ")
+            self.command(
+                "test \"$(tr ' ' '\\n' </proc/cmdline | "
+                "grep -c '^usb_gadget_functions=adb$')\" = 1"
+            )
         except BaseException:
             self.close()
             raise
@@ -139,8 +146,9 @@ class Desktop:
             time.sleep(0.02)
         raise TimeoutError(f"guest command timed out: {command}")
 
-    def call(self, path, method):
-        output = self.command(f"busctl --json --timeout 10000 call {path} {method}")
+    def call(self, path, method, value=None):
+        args = "" if value is None else " " + shlex.quote(json.dumps(value))
+        output = self.command(f"busctl --json --timeout 10000 call {path} {method}{args}")
         for line in output.splitlines():
             if line.startswith('{"status":'):
                 return json.loads(line)["value"]
@@ -368,7 +376,7 @@ def run_desktop(build, output):
         guest.screenshot("desktop-call")
         guest.click(290, 226)
         guest.screenshot("desktop-call-none")
-        guest.click(748, 525)
+        guest.click(733, 513)
         trace = guest.wait_trace(r"call request=\d+ path=/kernel/ipcbus name=ListPage result=0")
         request = re.search(r"call request=(\d+)", trace)
         assert request, trace

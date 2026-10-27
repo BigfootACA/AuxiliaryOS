@@ -170,12 +170,14 @@ static int window_fake_answer_info(window_fake*fake,gui_window_answer*answer){
 
 static int window_fake_create(window_fake*fake,ipcbus_view args,gui_window_answer*answer){
 	int64_t width=0,height=0,format=0,value;
+	int64_t client=0;
 	bool flag;
-	if(fake->created){errno=EBUSY;return -1;}
 	if(!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"height",&height)||
 		!window_fake_arg_int(args,"format",&format)||width<=0||height<=0){errno=EINVAL;return -1;}
+	(void)window_fake_arg_int(args,"client",&client);
 	fake->title_before_create=fake->title[0]!=0;
-	fake->info=(gui_window_info){.id=fake->create_id,.format=(uint32_t)format,.opacity=UINT8_MAX,.focused=true};
+	fake->info=(gui_window_info){.id=fake->create_id+(uint32_t)(client?client-1:0),
+		.format=(uint32_t)format,.opacity=UINT8_MAX,.focused=true};
 	if(window_fake_arg_int(args,"x",&value))fake->info.x=value;
 	if(window_fake_arg_int(args,"y",&value))fake->info.y=value;
 	if(window_fake_arg_int(args,"desktop",&value))fake->info.desktop_id=(uint32_t)value;
@@ -187,7 +189,7 @@ static int window_fake_create(window_fake*fake,ipcbus_view args,gui_window_answe
 	if(window_fake_arg_bool(args,"noKeyboardFocus",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_NO_KEYBOARD_FOCUS;
 	window_fake_set_size(fake,(uint32_t)width,(uint32_t)height);
 	fake->info.generation=1;
-	fake->created=true;
+	fake->created=true,fake->live_windows++;
 	fake->creates++;
 	return window_fake_answer_buffer(fake,answer);
 }
@@ -248,7 +250,12 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 		return gui_window_answer_finish(answer);
 	}
 	/* As the output does, a client that closes takes its window with it. */
-	if(!strcmp(method,"Close")){fake->closes++,fake->created=false;return 0;}
+	if(!strcmp(method,"Close")){
+		fake->closes++;
+		if(fake->live_windows)fake->live_windows--;
+		fake->created=fake->live_windows!=0;
+		return 0;
+	}
 	if(!strcmp(method,"Caps"))return window_fake_answer_caps(fake,answer);
 	if(!strcmp(method,"Create"))return window_fake_create(fake,args,answer);
 	if(!strcmp(method,"SetTitle")){
@@ -260,7 +267,12 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 	if(!fake->created){errno=ENODEV;return -1;}
 	if(!strcmp(method,"Info"))return window_fake_answer_info(fake,answer);
 	if(!strcmp(method,"Buffer")){fake->buffers++;return window_fake_answer_buffer(fake,answer);}
-	if(!strcmp(method,"Destroy")){fake->destroys++,fake->created=false;return 0;}
+	if(!strcmp(method,"Destroy")){
+		fake->destroys++;
+		if(fake->live_windows)fake->live_windows--;
+		fake->created=fake->live_windows!=0;
+		return 0;
+	}
 	if(!strcmp(method,"Damage")){
 		fake->damages++;
 		fake->last_damage_full=!window_fake_arg_int(args,"width",&width);
@@ -343,6 +355,7 @@ static int window_fake_send(void*opaque,const char*path,const char*method,ipcbus
 
 static int window_fake_listen(void*opaque,gui_window_client*client){
 	window_fake*fake=opaque;
+	if(!fake->primary_listener)fake->primary_listener=client;
 	fake->listener=client;
 	if(fake->held_count)gui_window_client_deliver(client,fake->held,fake->held_count);
 	fake->held_count=0;
@@ -351,7 +364,9 @@ static int window_fake_listen(void*opaque,gui_window_client*client){
 
 static void window_fake_unlisten(void*opaque,gui_window_client*client){
 	window_fake*fake=opaque;
-	if(fake->listener==client)fake->listener=NULL;
+	if(fake->listener==client)fake->listener=fake->primary_listener==client?NULL:
+		fake->primary_listener;
+	if(fake->primary_listener==client)fake->primary_listener=NULL;
 }
 
 /* The client draws straight into the fake's pixels. */

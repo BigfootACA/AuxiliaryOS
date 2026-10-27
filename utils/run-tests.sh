@@ -669,6 +669,12 @@ expect_in "registry-editor" "$LOGDIR/registry-editor.log" \
 	'registry-editor selftest: all checks passed' \
 	'the registry editor tree, actions and dialogs work'
 
+run_case "window-manager" 1 yes \
+	"loglevel=6 rdinit=/bin/window-manager-selftest poweroff_after_test"
+expect_in "window-manager" "$LOGDIR/window-manager.log" \
+	'window-manager selftest: all checks passed' \
+	'nested transient modal chains and geometry helpers pass'
+
 run_case "boot-config" 1 yes \
 	"loglevel=6 rdinit=/bin/boot-config-selftest poweroff_after_test"
 expect_in "boot-config" "$LOGDIR/boot-config.log" \

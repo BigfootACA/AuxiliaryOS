@@ -195,6 +195,16 @@ def geometry(guest, output):
         assert not any(w["title"] == "System request" for w in guest.windows(False))
         guest.call("/desktop/wm/0", "Activate", {"id": calculator["id"]})
         modal = guest.until(lambda: (w if (w := guest.modal()) and w["flags"] & 2 else None), "modal lost focus")
+        guest.call("/system/config", "Set", {
+            "path": "/desktop/shell/mode", "value": "mobile" if mode == "desktop" else "desktop"
+        })
+        guest.until(lambda: (w if (w := guest.modal()) and
+                             (w["x"], w["y"], w["width"], w["height"]) ==
+                             (0, 0, 1024, 768) else None), "modal geometry changed with shell layout")
+        guest.call("/system/config", "Set", {"path": "/desktop/shell/mode", "value": mode})
+        guest.until(lambda: (w if (w := guest.modal()) and
+                             (w["x"], w["y"], w["width"], w["height"]) ==
+                             (0, 0, 1024, 768) else None), "modal geometry failed to recenter")
         guest.press("ctrl", True)
         guest.press("alt", True)
         guest.press("right")

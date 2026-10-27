@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/lvgl-window.h>
+#include<gui/lvgl-dialog.h>
 #include<gui/lvgl-evdev.h>
 #include<gui/lvgl-material.h>
 #include<gui/wm-protocol.h>
 #include<gui/window-client.h>
+#include<gui/wm-client.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<stdio.h>
+#include<signal.h>
 #include<string.h>
 #include<unistd.h>
 #include<lvgl.h>
@@ -18,10 +21,17 @@
 #define AUX_LV_TEST_SETTLE_MS 300
 
 static window_fake mock;
+static window_fake transient_parent_mock;
+static window_fake transient_child_mock;
 static unsigned failures;
 static unsigned button_clicks;
 static unsigned observed_events;
 static uint32_t observed_type;
+static unsigned dialog_completions;
+static unsigned dialog_destroys;
+static aux_lv_dialog_response dialog_response;
+static char dialog_text[64];
+static unsigned nested_order;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -99,6 +109,24 @@ static void test_direct_evdev_key(aux_lv_window*window,lv_obj_t*textarea){
 static void button_clicked(lv_event_t*event){
 	(void)event;
 	button_clicks++;
+}
+
+static void dialog_done(void*opaque,aux_lv_dialog_response response,const char*text){
+	(void)opaque;
+	dialog_completions++;
+	dialog_response=response;
+	snprintf(dialog_text,sizeof(dialog_text),"%s",text?text:"");
+}
+
+static void dialog_destroy(void*opaque){
+	(void)opaque;
+	dialog_destroys++;
+}
+
+static void nested_done(void*opaque,aux_lv_dialog_response response,const char*text){
+	(void)text;
+	check(response==AUX_LV_DIALOG_CANCEL,"owner teardown cancels each nested response");
+	nested_order=nested_order*10U+(unsigned)(uintptr_t)opaque;
 }
 
 #define VLIST_ROWS 200U
@@ -436,6 +464,246 @@ static void test_transparent_window(void){
 	aux_lv_window_destroy(window);
 }
 
+static __attribute__((noinline)) void test_modal_transient_window(void){
+	struct aux_lv_window_create parent_options={
+		.width=320,.height=240,.title="transient-parent",
+		.ops=&window_fake_ops,.ops_opaque=&transient_parent_mock,
+	};
+	struct aux_lv_window_create child_options={
+		.width=120,.height=80,.title="transient-child",
+		.ops=&window_fake_ops,.ops_opaque=&transient_child_mock,
+	};
+	aux_lv_window*parent,*child;
+	aux_lv_dialog*dialog;
+	lv_obj_t*button,*child_button;
+	lv_group_t*parent_group;
+	unsigned before=button_clicks;
+	struct window_event events[]={
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+			.input={.local_x=30,.local_y=30,.input_code=BTN_LEFT,.input_value=1}},
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_POINTER_BUTTON,
+			.input={.local_x=30,.local_y=30,.input_code=BTN_LEFT,.input_value=0}},
+	};
+	window_fake_init(&transient_parent_mock,320,240);
+	window_fake_init(&transient_child_mock,320,240);
+	parent=aux_lv_window_create(&parent_options);
+	child=aux_lv_window_create(&child_options);
+	check(parent&&child,"create independent transient test windows");
+	if(!parent||!child)goto out;
+	aux_lv_window_become_default(parent);
+	button=lv_button_create(aux_lv_window_screen(parent));
+	lv_obj_set_pos(button,20,20);
+	lv_obj_set_size(button,80,50);
+	lv_obj_add_event_cb(button,button_clicked,LV_EVENT_CLICKED,NULL);
+	aux_lv_window_become_default(child);
+	child_button=lv_button_create(aux_lv_window_screen(child));
+	lv_obj_set_pos(child_button,20,20);
+	lv_obj_set_size(child_button,80,50);
+	lv_obj_add_event_cb(child_button,button_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_update_layout(aux_lv_window_screen(parent));
+	lv_obj_update_layout(aux_lv_window_screen(child));
+	check(aux_lv_window_set_transient(child,parent,true)==0,
+		"attach a modal transient to its parent");
+	check(!aux_lv_dialog_show(parent,&(struct aux_lv_dialog_options){
+		.kind=AUX_LV_DIALOG_CUSTOM,
+	},NULL,NULL)&&errno==EINVAL,"custom dialogs require a content builder");
+	check(!aux_lv_dialog_show(parent,&(struct aux_lv_dialog_options){
+		.kind=AUX_LV_DIALOG_PROGRESS,
+	},NULL,NULL)&&errno==EINVAL,"progress dialogs require a nonzero maximum");
+	window_fake_events(&transient_parent_mock,events,2);
+	check(aux_lv_window_poll(parent,0)==0&&button_clicks==before,
+		"modal transient input is blocked from its parent");
+	window_fake_events(&transient_child_mock,events,2);
+	check(aux_lv_window_dispatch_input(parent)==0&&button_clicks==before+1,
+		"parent dispatch routes input to its transient child");
+	check(aux_lv_window_set_transient(child,NULL,false)==0,
+		"clear the modal transient relation");
+	window_fake_events(&transient_parent_mock,events,2);
+	check(aux_lv_window_poll(parent,0)==0&&button_clicks==before+2,
+		"parent input resumes after a modal transient closes");
+	parent_group=lv_obj_get_group(button);
+	dialog_completions=0,dialog_text[0]=0;
+	transient_parent_mock.created=false;
+	dialog=aux_lv_dialog_show(parent,&(struct aux_lv_dialog_options){
+		.kind=AUX_LV_DIALOG_CONFIRM,.title="Confirm",.accept_label="Apply",
+		.cancel_label="Cancel",
+	},dialog_done,NULL);
+	check(dialog&&aux_lv_dialog_window(dialog),
+		"common dialog creates an owned transient window");
+	if(dialog){
+		lv_obj_t*content=aux_lv_dialog_content(dialog);
+		lv_obj_t*panel=content?lv_obj_get_parent(content):NULL;
+		lv_obj_t*footer=panel?lv_obj_get_child(panel,-1):NULL;
+		lv_obj_t*accept=footer?lv_obj_get_child(footer,-1):NULL;
+		check(aux_lv_window_set_transient(aux_lv_dialog_window(dialog),parent,true)==0,
+			"common dialog remains modal to its owner");
+		check(lv_group_get_focused(lv_group_get_default())==accept,
+			"common dialog focuses its primary action");
+		if(accept)lv_obj_send_event(accept,LV_EVENT_CLICKED,NULL);
+		check(aux_lv_window_poll(parent,0)==0&&dialog_completions==1&&
+			dialog_response==AUX_LV_DIALOG_ACCEPT,
+			"accept completes a dialog callback exactly once");
+		check(lv_display_get_default()==aux_lv_window_display(parent)&&
+			lv_group_get_default()==parent_group,
+			"closing a dialog restores its parent's display and focus group");
+	}
+	transient_parent_mock.created=false;
+	dialog=aux_lv_dialog_show(parent,&(struct aux_lv_dialog_options){
+		.kind=AUX_LV_DIALOG_INPUT,.title="Input",.initial_text="initial",
+	},dialog_done,NULL);
+	check(dialog&&aux_lv_dialog_input(dialog),"input dialog creates a text field");
+	if(dialog){
+		lv_textarea_set_text(aux_lv_dialog_input(dialog),"typed value");
+		lv_obj_send_event(aux_lv_dialog_input(dialog),LV_EVENT_READY,NULL);
+		check(aux_lv_window_poll(parent,0)==0&&dialog_completions==2&&
+			dialog_response==AUX_LV_DIALOG_ACCEPT&&
+			!strcmp(dialog_text,"typed value"),
+			"input dialog returns a copy of its accepted text");
+	}
+	transient_parent_mock.created=false;
+	dialog=aux_lv_dialog_show(parent,&(struct aux_lv_dialog_options){
+		.kind=AUX_LV_DIALOG_MESSAGE,.title="Message",.cancellable=true,
+	},dialog_done,NULL);
+	check(dialog!=NULL,"message dialog opens for keyboard cancellation");
+	if(dialog){
+		struct window_event escape={
+			.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,
+			.input={.input_code=KEY_ESC,.input_value=1},
+		};
+		window_fake_events(&transient_parent_mock,&escape,1);
+		check(aux_lv_window_poll(parent,0)==0&&dialog_completions==3&&
+			dialog_response==AUX_LV_DIALOG_CANCEL,
+			"Escape cancels a dialog through its owner event loop");
+	}
+	transient_parent_mock.created=false;
+	dialog=aux_lv_dialog_show(parent,&(struct aux_lv_dialog_options){
+		.kind=AUX_LV_DIALOG_MESSAGE,.title="Notice",
+	},NULL,NULL);
+	check(dialog!=NULL,"message dialog opens without a completion callback");
+	if(dialog){
+		unsigned closes=transient_parent_mock.closes;
+		lv_obj_t*content=aux_lv_dialog_content(dialog);
+		lv_obj_t*panel=content?lv_obj_get_parent(content):NULL;
+		lv_obj_t*footer=panel?lv_obj_get_child(panel,-1):NULL;
+		lv_obj_t*accept=footer?lv_obj_get_child(footer,-1):NULL;
+		check(accept!=NULL,"message dialog exposes its default action");
+		if(accept)lv_obj_send_event(accept,LV_EVENT_CLICKED,NULL);
+		check(aux_lv_window_poll(parent,0)==0,
+			"message action dispatches through the owner event loop");
+		check(transient_parent_mock.closes==closes+1,
+			"a message action closes its window without a callback");
+		check(dialog_completions==3,
+			"a callback-free message does not call a completion handler");
+	}
+	transient_parent_mock.created=false;
+	dialog_destroys=0;
+	dialog=aux_lv_dialog_show(parent,&(struct aux_lv_dialog_options){
+		.kind=AUX_LV_DIALOG_CONFIRM,.title="Pending",
+		.destroy=dialog_destroy,
+	},dialog_done,NULL);
+	check(dialog!=NULL,"a pending dialog opens before owner teardown");
+	if(dialog){
+		lv_obj_t*content=aux_lv_dialog_content(dialog);
+		lv_obj_t*panel=content?lv_obj_get_parent(content):NULL;
+		lv_obj_t*footer=panel?lv_obj_get_child(panel,-1):NULL;
+		lv_obj_t*accept=footer?lv_obj_get_child(footer,-1):NULL;
+		check(accept!=NULL,"a pending dialog exposes its accept action");
+		if(accept)lv_obj_send_event(accept,LV_EVENT_CLICKED,NULL);
+		check(dialog_completions==3&&dialog_destroys==0,
+			"dialog completion waits for its queued asynchronous callback");
+	}
+	transient_parent_mock.created=false;
+	dialog=aux_lv_dialog_show(parent,&(struct aux_lv_dialog_options){
+		.kind=AUX_LV_DIALOG_MESSAGE,.title="Close pending",
+		.destroy=dialog_destroy,
+	},dialog_done,NULL);
+	check(dialog!=NULL,"a dialog opens before deferred close");
+	if(dialog)aux_lv_dialog_close(dialog);
+	check(aux_lv_window_set_transient(child,parent,true)==0,
+		"restore the transient relation for parent cleanup");
+	aux_lv_window_destroy(parent);
+	parent=NULL,child=NULL;
+	(void)lv_timer_handler();
+	check(dialog_completions==4&&dialog_response==AUX_LV_DIALOG_CANCEL&&dialog_destroys==2,
+		"owner teardown cancels queued work and preserves callback-free close");
+	check(transient_parent_mock.closes>=4&&transient_child_mock.closes==1,
+		"destroying a parent destroys its transient children");
+	parent=aux_lv_window_create(&parent_options);
+	check(parent!=NULL,"reopen an owner for nested modal dialogs");
+	if(parent){
+		aux_lv_window_become_default(parent);
+		unsigned completions=dialog_completions;
+		transient_parent_mock.created=false;
+		aux_lv_dialog*outer=aux_lv_dialog_show(parent,&(struct aux_lv_dialog_options){
+			.kind=AUX_LV_DIALOG_CONFIRM,.title="Outer",
+		},dialog_done,NULL);
+		aux_lv_dialog*inner=outer?aux_lv_dialog_show(
+			aux_lv_dialog_window(outer),&(struct aux_lv_dialog_options){
+				.kind=AUX_LV_DIALOG_CONFIRM,.title="Inner",
+			},dialog_done,NULL
+		):NULL;
+		check(outer&&inner,"nested modal dialogs attach to the preceding dialog");
+		if(inner){
+			check(lv_display_get_default()==aux_lv_window_display(aux_lv_dialog_window(inner)),
+				"the deepest nested dialog owns keyboard focus");
+			check(aux_lv_dialog_complete(inner,AUX_LV_DIALOG_ACCEPT)==0&&
+				aux_lv_window_poll(parent,0)==0&&dialog_completions==completions+1,
+				"the owner event loop dispatches nested dialog completion");
+			check(lv_display_get_default()==aux_lv_window_display(aux_lv_dialog_window(outer)),
+				"nested completion restores focus to its dialog parent");
+		}
+		if(outer)aux_lv_dialog_close(outer);
+		aux_lv_window_destroy(parent);
+		parent=NULL;
+		(void)lv_timer_handler();
+		check(transient_parent_mock.live_windows==0,
+			"closing an outer dialog destroys its nested transient windows");
+	}
+	parent=aux_lv_window_create(&parent_options);
+	check(parent!=NULL,"reopen an owner for close-versus-complete coverage");
+	if(parent){
+		transient_parent_mock.created=false;
+		unsigned completions=dialog_completions;
+		unsigned destroys=dialog_destroys;
+		aux_lv_dialog*pending=aux_lv_dialog_show(parent,&(struct aux_lv_dialog_options){
+			.kind=AUX_LV_DIALOG_MESSAGE,.title="Close wins",.destroy=dialog_destroy,
+		},dialog_done,NULL);
+		check(pending&&aux_lv_dialog_complete(pending,AUX_LV_DIALOG_ACCEPT)==0,
+			"queue a completion before an explicit close");
+		aux_lv_dialog_close(pending);
+		check(aux_lv_window_poll(parent,0)==0&&dialog_completions==completions&&
+			dialog_destroys==destroys+1,
+			"close cancels queued completion and runs destruction once");
+		aux_lv_window_destroy(parent);
+		parent=NULL;
+	}
+	parent=aux_lv_window_create(&parent_options);
+	if(parent){
+		unsigned destroys=dialog_destroys;
+		aux_lv_dialog*outer=aux_lv_dialog_show(parent,&(struct aux_lv_dialog_options){
+			.kind=AUX_LV_DIALOG_CONFIRM,.title="Pending outer",.destroy=dialog_destroy,
+		},nested_done,(void*)(uintptr_t)2);
+		aux_lv_dialog*inner=outer?aux_lv_dialog_show(aux_lv_dialog_window(outer),
+			&(struct aux_lv_dialog_options){
+				.kind=AUX_LV_DIALOG_CONFIRM,.title="Pending inner",.destroy=dialog_destroy,
+			},nested_done,(void*)(uintptr_t)1):NULL;
+		check(outer&&inner,"nested pending dialogs open before owner teardown");
+		if(outer)(void)aux_lv_dialog_complete(outer,AUX_LV_DIALOG_ACCEPT);
+		if(inner)(void)aux_lv_dialog_complete(inner,AUX_LV_DIALOG_ACCEPT);
+		nested_order=0;
+		aux_lv_window_destroy(parent),parent=NULL;
+		(void)lv_timer_handler();
+		check(nested_order==12&&dialog_destroys==destroys+2,
+			"nested teardown cancels queued callbacks in child-before-parent order");
+		check(!transient_parent_mock.live_windows,"nested teardown releases all windows");
+	}
+out:
+	if(parent)aux_lv_window_destroy(parent);
+	if(child)aux_lv_window_destroy(child);
+	window_fake_fini(&transient_parent_mock);
+	window_fake_fini(&transient_child_mock);
+}
+
 static __attribute__((noinline)) void test_external_resize_recovery(
 	aux_lv_window*window,lv_obj_t*screen
 ){
@@ -568,7 +836,60 @@ static __attribute__((noinline)) void test_configure_lifecycle(
 	}
 }
 
-int main(void){
+static volatile sig_atomic_t probe_resize;
+
+static void probe_signal(int number){
+	(void)number;
+	probe_resize=1;
+}
+
+static void probe_done(void*opaque,aux_lv_dialog_response response,const char*text){
+	aux_lv_dialog**handle=opaque;
+	(void)text;
+	*handle=NULL;
+	printf("dialog probe response=%d\n",response);
+	fflush(stdout);
+}
+
+static __attribute__((noinline)) int test_desktop_dialogs(void){
+	aux_lv_window*owner;
+	aux_lv_dialog*outer=NULL,*inner=NULL;
+	unsigned stage=0;
+	if(aux_lv_init()<0)return 1;
+	owner=aux_lv_window_create(&(struct aux_lv_window_create){
+		.width=420,.height=500,.title="Dialog probe owner",.decorated=true,
+	});
+	if(!owner)return 1;
+	aux_m3_theme_init(aux_lv_window_display(owner),SHELL_PREFS_THEME_LIGHT);
+	if(aux_lv_window_present_full(owner)<0||aux_lv_window_poll(owner,500)<0)goto out;
+	outer=aux_lv_dialog_show(owner,&(struct aux_lv_dialog_options){
+		.kind=AUX_LV_DIALOG_CONFIRM,.title="Dialog probe outer",
+		.message="Outer modal dialog",
+	},probe_done,&outer);
+	if(!outer)goto out;
+	inner=aux_lv_dialog_show(aux_lv_dialog_window(outer),&(struct aux_lv_dialog_options){
+		.kind=AUX_LV_DIALOG_CONFIRM,.title="Dialog probe inner",
+		.message="Inner modal dialog",
+	},probe_done,&inner);
+	if(!inner)goto out;
+	(void)signal(SIGUSR1,probe_signal);
+	puts("dialog probe ready"),fflush(stdout);
+	while(aux_lv_window_alive(owner)){
+		if(probe_resize){
+			probe_resize=0;
+			stage++;
+			if(aux_lv_window_resize(owner,stage%2?600:420,stage%2?360:500,stage)<0)goto out;
+			printf("dialog probe resized=%u\n",stage),fflush(stdout);
+		}
+		if(aux_lv_window_poll(owner,50)<0)goto out;
+	}
+out:
+	aux_lv_window_destroy(owner);
+	return 0;
+}
+
+int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--desktop-probe"))return test_desktop_dialogs();
 	aux_lv_window*window;
 	lv_obj_t*screen;
 	lv_obj_t*button;
@@ -853,6 +1174,7 @@ int main(void){
 	test_direct_evdev_wheel(window,scroll,wheel_step);
 	test_configure_lifecycle(window,screen,&options);
 	test_transparent_window();
+	test_modal_transient_window();
 	test_accessibility_bridge();
 	test_present_observer_lifetime();
 	if(failures){
