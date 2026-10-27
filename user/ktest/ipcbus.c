@@ -2116,13 +2116,27 @@ static bool busctl_said(const char*want){
 
 static bool busctl_said_part(const char*part){
 	static char buf[8192];
+	size_t keep=0,len=strlen(part);
 	ssize_t n;
+	bool found=!len;
 	int fd=open(BUSCTL_OUT,O_RDONLY|O_CLOEXEC);
 	if(fd<0)return false;
-	n=read(fd,buf,sizeof(buf)-1);
+	if(len>=sizeof(buf)){
+		close(fd);
+		return false;
+	}
+	while(!found&&(n=read(fd,buf+keep,sizeof(buf)-keep-1))>0){
+		size_t used=keep+(size_t)n;
+		buf[used]=0;
+		if(strstr(buf,part)){
+			found=true;
+			break;
+		}
+		keep=used<len-1?used:len-1;
+		memmove(buf,buf+used-keep,keep);
+	}
 	close(fd);
-	buf[n>0?n:0]=0;
-	return strstr(buf,part)!=NULL;
+	return found;
 }
 
 static void test_busctl(int bus){
