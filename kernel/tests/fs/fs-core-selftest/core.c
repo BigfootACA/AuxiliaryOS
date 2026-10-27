@@ -206,7 +206,7 @@ void test_readdir(void){
 		check(false,"open the root for reading");
 		return;
 	}
-	for(i=0;i<16;i++){
+	for(i=0;;i++){
 		if((r=file_readdir(fo,i,name,sizeof(name)))!=0)break;
 		found++;
 		log_debug("readdir / [%"FMT_S"] = %s",i,name);
