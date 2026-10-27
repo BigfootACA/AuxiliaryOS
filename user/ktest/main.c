@@ -57,6 +57,7 @@
 #include<linux/if_packet.h>
 #include<poll.h>
 #include<syscall.h>
+#include"../ktools/ipcbus-common.h"
 
 extern char**environ;
 
@@ -7244,11 +7245,13 @@ static void test_gpio_dev(void){
 
 static void test_ktools(void){
 	static const char script[]=
-		"applets1='eeprog flash_erase flash_eraseall flashcp gpio-event-mon "
+		"applets1='blkid bluetoothctl brightnessctl clk cpupower devfreq "
+		"eeprog flash_erase flash_eraseall flashcp gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
 		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "
 		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart'; "
-		"applets2='pcilmr setpci usb-devices usbhid-dump usbreset'; "
+		"applets2='pcilmr regulator rfkill sensors setpci thermal upower "
+		"usb-devices usbhid-dump usbreset'; "
 		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/ktools-expected; "
 		"/bin/ktools --list > /tmp/ktools-list || exit 100; "
 		"cmp -s /tmp/ktools-expected /tmp/ktools-list || { "
@@ -7256,11 +7259,12 @@ static void test_ktools(void){
 		"echo ktools-actual:; cat /tmp/ktools-list; exit 100; }; "
 		"/bin/ktools --help > /tmp/ktools-main-help || exit 114; "
 		"printf 'ktools\\n' > /tmp/ktools-link-expected; "
-		"for app in eeprog flash_erase flash_eraseall flashcp gpio-event-mon "
+		"for app in blkid bluetoothctl brightnessctl clk cpupower devfreq "
+		"eeprog flash_erase flash_eraseall flashcp gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
 		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "
 		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr "
-		"setpci usb-devices "
+		"regulator rfkill sensors setpci thermal upower usb-devices "
 		"usbhid-dump usbreset; do "
 		"[ -L /bin/$app ] || exit 101; "
 		"readlink /bin/$app > /tmp/ktools-link || exit 102; "
@@ -7278,8 +7282,8 @@ static void test_ktools(void){
 		"cmp -s /tmp/ktools-link-help /tmp/ktools-global-help || exit 115; "
 		"/bin/$app ignored-operand --help > /tmp/ktools-moved-help 2>&1 || exit 109; "
 		"cmp -s /tmp/ktools-link-help /tmp/ktools-moved-help || exit 109; "
-		"/bin/$app -- --help </dev/null >/dev/null 2>&1; "
-		"[ $? -ne 0 ] || exit 110; "
+		"/bin/$app -- --help </dev/null >/dev/null 2>&1; s=$?; "
+		"[ $s -ne 0 ] || { echo ktools-accepted-help: $app; exit 110; }; "
 		"done; "
 		"/bin/setpci COMMAND.W >/dev/null 2>&1; "
 		"[ $? -eq 1 ] || exit 107; "
@@ -7373,6 +7377,551 @@ static void test_ktools_block_applets(void){
 	check(n==pid&&status==0,"lsblk and lsscsi expose block-device ABI data");
 	if(n==pid&&status!=0)printf(
 		"block applet script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static int ktest_write_text(const char*path,const char*text){
+	size_t length=strlen(text),done=0;
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+	if(fd<0)return -1;
+	while(done<length){
+		ssize_t written=write(fd,text+done,length-done);
+		if(written<0&&errno==EINTR)continue;
+		if(written<=0){close(fd);return -1;}
+		done+=(size_t)written;
+	}
+	return close(fd)<0?-1:0;
+}
+
+static int ktest_sysfs_fixture(void){
+	static const char*dirs[]={
+		"/tmp/ktools-sysfs",
+		"/tmp/ktools-sysfs/sys",
+		"/tmp/ktools-sysfs/sys/class",
+		"/tmp/ktools-sysfs/sys/class/hwmon",
+		"/tmp/ktools-sysfs/sys/class/hwmon/hwmon0",
+		"/tmp/ktools-sysfs/sys/class/thermal",
+		"/tmp/ktools-sysfs/sys/class/thermal/thermal_zone0",
+		"/tmp/ktools-sysfs/sys/class/thermal/cooling_device0",
+		"/tmp/ktools-sysfs/sys/class/rfkill",
+		"/tmp/ktools-sysfs/sys/class/rfkill/rfkill0",
+		"/tmp/ktools-sysfs/sys/class/power_supply",
+		"/tmp/ktools-sysfs/sys/class/power_supply/BAT0",
+		"/tmp/ktools-sysfs/sys/class/backlight",
+		"/tmp/ktools-sysfs/sys/class/backlight/panel0",
+		"/tmp/ktools-sysfs/sys/class/regulator",
+		"/tmp/ktools-sysfs/sys/class/regulator/regulator0",
+		"/tmp/ktools-sysfs/sys/class/bluetooth",
+		"/tmp/ktools-sysfs/sys/class/bluetooth/hci0",
+		"/tmp/ktools-sysfs/sys/kernel",
+		"/tmp/ktools-sysfs/sys/kernel/clk",
+		"/tmp/ktools-sysfs/sys/kernel/clk/ref",
+	};
+	static const struct{const char*path;const char*text;}files[]={
+		{"/tmp/ktools-sysfs/sys/class/hwmon/hwmon0/name","testchip\n"},
+		{"/tmp/ktools-sysfs/sys/class/hwmon/hwmon0/temp1_input","42500\n"},
+		{"/tmp/ktools-sysfs/sys/class/hwmon/hwmon0/temp1_label","SoC\n"},
+		{"/tmp/ktools-sysfs/sys/class/hwmon/hwmon0/fan1_input","1200\n"},
+		{"/tmp/ktools-sysfs/sys/class/thermal/thermal_zone0/type","cpu-thermal\n"},
+		{"/tmp/ktools-sysfs/sys/class/thermal/thermal_zone0/temp","42500\n"},
+		{"/tmp/ktools-sysfs/sys/class/thermal/cooling_device0/type","cpufreq\n"},
+		{"/tmp/ktools-sysfs/sys/class/thermal/cooling_device0/cur_state","1\n"},
+		{"/tmp/ktools-sysfs/sys/class/thermal/cooling_device0/max_state","5\n"},
+		{"/tmp/ktools-sysfs/sys/class/rfkill/rfkill0/index","0\n"},
+		{"/tmp/ktools-sysfs/sys/class/rfkill/rfkill0/name","hci0\n"},
+		{"/tmp/ktools-sysfs/sys/class/rfkill/rfkill0/type","bluetooth\n"},
+		{"/tmp/ktools-sysfs/sys/class/rfkill/rfkill0/soft","1\n"},
+		{"/tmp/ktools-sysfs/sys/class/rfkill/rfkill0/hard","0\n"},
+		{"/tmp/ktools-sysfs/sys/class/power_supply/BAT0/type","Battery\n"},
+		{"/tmp/ktools-sysfs/sys/class/power_supply/BAT0/status","Discharging\n"},
+		{"/tmp/ktools-sysfs/sys/class/power_supply/BAT0/capacity","73\n"},
+		{"/tmp/ktools-sysfs/sys/class/power_supply/BAT0/present","1\n"},
+		{"/tmp/ktools-sysfs/sys/class/power_supply/BAT0/energy_now","10000000\n"},
+		{"/tmp/ktools-sysfs/sys/class/power_supply/BAT0/energy_full","20000000\n"},
+		{"/tmp/ktools-sysfs/sys/class/power_supply/BAT0/manufacturer","Vendor\n"},
+		{"/tmp/ktools-sysfs/sys/class/backlight/panel0/brightness","100\n"},
+		{"/tmp/ktools-sysfs/sys/class/backlight/panel0/max_brightness","200\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/name","vdd\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/state","enabled\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/microvolts","1500000\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/min_microvolts","1000000\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/max_microvolts","2000000\n"},
+		{"/tmp/ktools-sysfs/sys/class/regulator/regulator0/num_users","1\n"},
+		{"/tmp/ktools-sysfs/sys/kernel/clk/ref/rate","24000000\n"},
+		{"/tmp/ktools-sysfs/sys/kernel/clk/ref/enable_count","2\n"},
+		{"/tmp/ktools-sysfs/sys/kernel/clk/ref/prepare_count","3\n"},
+		{"/tmp/ktools-sysfs/sys/kernel/clk/ref/parent","xo\n"},
+		{"/tmp/ktools-sysfs/sys/class/bluetooth/hci0/address","AA:BB:CC:DD:EE:FF\n"},
+		{"/tmp/ktools-sysfs/sys/class/bluetooth/hci0/name","Test BT\n"},
+		{"/tmp/ktools-sysfs/sys/class/bluetooth/hci0/powered","1\n"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(dirs);i++)
+		if(mkdir(dirs[i],0755)<0&&errno!=EEXIST)return -1;
+	for(size_t i=0;i<ARRAY_SIZE(files);i++)
+		if(ktest_write_text(files[i].path,files[i].text)<0)return -1;
+	return 0;
+}
+
+static void test_ktools_sysfs_status(void){
+	static const char script[]=
+		"r=/tmp/ktools-sysfs; "
+		"clk -n | grep -E '^[^[:space:]]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+24000000([[:space:]]|$)' "
+		">/dev/null || exit 34; "
+		"sensors -A --sysroot $r > /tmp/ktools-sysfs/sensors || exit 2; "
+		"printf 'testchip\\nfan1: 1200 RPM\\nSoC: +42.5C\\n' > /tmp/ktools-sysfs/sensors.want; "
+		"cmp -s /tmp/ktools-sysfs/sensors /tmp/ktools-sysfs/sensors.want || { "
+		"echo sensors-actual:; cat /tmp/ktools-sysfs/sensors; "
+		"echo sensors-want:; cat /tmp/ktools-sysfs/sensors.want; exit 3; }; "
+		"thermal -n -r --sysroot $r | grep -F 'thermal_zone0' >/dev/null || exit 4; "
+		"thermal -j --sysroot $r > /tmp/ktools-sysfs/thermal || exit 5; "
+		"grep -F '\"temp\":42500' /tmp/ktools-sysfs/thermal >/dev/null || exit 6; "
+		"grep -F '\"cur_state\":1' /tmp/ktools-sysfs/thermal >/dev/null || exit 7; "
+		"rfkill -n -o ID,TYPE,DEVICE,SOFT,HARD --sysroot $r > /tmp/ktools-sysfs/rfkill || exit 8; "
+		"grep -E '^0[[:space:]]+bluetooth[[:space:]]+hci0[[:space:]]+blocked[[:space:]]+unblocked' "
+		"/tmp/ktools-sysfs/rfkill >/dev/null || exit 9; "
+		"rfkill --sysroot $r unblock 0 || exit 10; "
+		"grep -qx 0 $r/sys/class/rfkill/rfkill0/soft || exit 11; "
+		"upower -d --sysroot $r > /tmp/ktools-sysfs/upower || exit 12; "
+		"grep -F 'percentage:           73%' /tmp/ktools-sysfs/upower >/dev/null || exit 13; "
+		"grep -F 'state:                discharging' /tmp/ktools-sysfs/upower >/dev/null || exit 14; "
+		"rm $r/sys/class/power_supply/BAT0/energy_full || exit 40; "
+		"upower -d --sysroot $r > /tmp/ktools-sysfs/upower || exit 41; "
+		"grep -F 'energy-full:' /tmp/ktools-sysfs/upower >/dev/null && exit 42; "
+		"printf '1000000\\n' > $r/sys/class/power_supply/BAT0/charge_now || exit 43; "
+		"printf '2000000\\n' > $r/sys/class/power_supply/BAT0/charge_full || exit 44; "
+		"printf '10000000\\n' > $r/sys/class/power_supply/BAT0/voltage_now || exit 45; "
+		"upower -d --sysroot $r > /tmp/ktools-sysfs/upower-charge || exit 46; "
+		"grep -F 'energy-full:          20.0000 Wh' /tmp/ktools-sysfs/upower-charge >/dev/null || exit 47; "
+		"grep -F 'energy:               10.0000 Wh' /tmp/ktools-sysfs/upower-charge >/dev/null || exit 48; "
+		"brightnessctl -d panel0 --sysroot $r -g | grep -qx 100 || exit 15; "
+		"brightnessctl -d panel0 --sysroot $r 75 || exit 16; "
+		"brightnessctl -d panel0 --sysroot $r --save --save-file /tmp/ktools-sysfs/brightness.save || exit 17; "
+		"brightnessctl -d panel0 --sysroot $r 10 || exit 18; "
+		"brightnessctl -d panel0 --sysroot $r --restore --save-file /tmp/ktools-sysfs/brightness.save || exit 19; "
+		"brightnessctl -d panel0 --sysroot $r -g | grep -qx 75 || exit 20; "
+		"clk -n --sysroot $r | grep -E '^ref[[:space:]]+2[[:space:]]+3[[:space:]]+24000000[[:space:]]+xo$' "
+		">/dev/null || exit 21; "
+		"regulator -n --sysroot $r | grep -E '^vdd[[:space:]]+enabled[[:space:]]+1500000[[:space:]]+1000000[[:space:]]+2000000[[:space:]]+1$' "
+		">/dev/null || exit 22; "
+		"bluetoothctl --sysroot $r list | grep -F 'Controller AA:BB:CC:DD:EE:FF' >/dev/null || exit 23; "
+		"bluetoothctl --sysroot $r show | grep -F 'Powered: yes' >/dev/null || exit 24; "
+		"bluetoothctl --sysroot $r power off || exit 25; "
+		"grep -qx 1 $r/sys/class/rfkill/rfkill0/soft || exit 26; "
+		"bluetoothctl --sysroot $r power on || exit 27; "
+		"grep -qx 0 $r/sys/class/rfkill/rfkill0/soft || exit 28; "
+		"mv $r/sys/class/bluetooth $r/sys/class/bluetooth.hidden || exit 29; "
+		"bluetoothctl --sysroot $r list | grep -F 'Controller hci0' >/dev/null || exit 30; "
+		"bluetoothctl --sysroot $r show hci0 | grep -F 'Powered: yes' >/dev/null || exit 31; "
+		"bluetoothctl --sysroot $r show | grep -F 'Powered: yes' >/dev/null || exit 32; "
+		"mv $r/sys/class/bluetooth.hidden $r/sys/class/bluetooth || exit 33";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-sysfs",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int status=0;
+	intn_t pid,n;
+	if(ktest_sysfs_fixture()<0){
+		check(false,"create ktools sysfs fixtures");
+		return;
+	}
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the subsystem status command regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"power, thermal, radio, backlight and clock commands read the sysfs ABI");
+	if(n==pid&&status!=0)printf(
+		"subsystem status script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static int ktest_sysfs_error_fixture(void){
+	static const char*dirs[]={
+		"/tmp/ktools-error-sysfs",
+		"/tmp/ktools-error-sysfs/sys",
+		"/tmp/ktools-error-sysfs/sys/class",
+		"/tmp/ktools-error-sysfs/sys/class/hwmon",
+		"/tmp/ktools-error-sysfs/sys/class/hwmon/hwmon0",
+		"/tmp/ktools-error-sysfs/sys/class/hwmon/hwmon0/temp1_input",
+		"/tmp/ktools-error-sysfs/sys/class/thermal",
+		"/tmp/ktools-error-sysfs/sys/class/thermal/thermal_zone0",
+		"/tmp/ktools-error-sysfs/sys/class/rfkill",
+		"/tmp/ktools-error-sysfs/sys/class/rfkill/rfkill0",
+		"/tmp/ktools-error-sysfs/sys/class/power_supply",
+		"/tmp/ktools-error-sysfs/sys/class/power_supply/BAT0",
+		"/tmp/ktools-error-sysfs/sys/class/backlight",
+		"/tmp/ktools-error-sysfs/sys/class/backlight/panel0",
+		"/tmp/ktools-error-sysfs/sys/class/regulator",
+		"/tmp/ktools-error-sysfs/sys/class/regulator/regulator0",
+		"/tmp/ktools-error-sysfs/sys/kernel",
+		"/tmp/ktools-error-sysfs/sys/kernel/clk",
+		"/tmp/ktools-error-sysfs/sys/kernel/clk/ref",
+	};
+	static const struct{const char*path;const char*text;}files[]={
+		{"/tmp/ktools-error-sysfs/sys/class/hwmon/hwmon0/name","broken-chip\n"},
+		{"/tmp/ktools-error-sysfs/sys/class/thermal/thermal_zone0/type","cpu-thermal\n"},
+		{"/tmp/ktools-error-sysfs/sys/class/rfkill/rfkill0/index","0\n"},
+		{"/tmp/ktools-error-sysfs/sys/class/rfkill/rfkill0/name","hci0\n"},
+		{"/tmp/ktools-error-sysfs/sys/class/rfkill/rfkill0/type","bluetooth\n"},
+		{"/tmp/ktools-error-sysfs/sys/class/rfkill/rfkill0/hard","0\n"},
+		{"/tmp/ktools-error-sysfs/sys/class/power_supply/BAT0/type","Battery\n"},
+		{"/tmp/ktools-error-sysfs/sys/class/backlight/panel0/max_brightness","200\n"},
+		{"/tmp/ktools-error-sysfs/sys/class/regulator/regulator0/name","broken-rail\n"},
+		{"/tmp/ktools-error-sysfs/sys/class/regulator/regulator0/state","enabled\n"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(dirs);i++)
+		if(mkdir(dirs[i],0755)<0&&errno!=EEXIST)return -1;
+	(void)unlink("/tmp/ktools-error-sysfs/sys/class/power_supply/BAT0/capacity");
+	for(size_t i=0;i<ARRAY_SIZE(files);i++)
+		if(ktest_write_text(files[i].path,files[i].text)<0)return -1;
+	return 0;
+}
+
+static void test_ktools_sysfs_errors(void){
+	static const char script[]=
+		"r=/tmp/ktools-error-sysfs; e=/tmp/ktools-error-sysfs/error; "
+		"sensors -A --sysroot $r > $e; [ $? -eq 1 ] || exit 1; "
+		"grep -F 'testchip' $e >/dev/null && exit 2; "
+		"grep -F 'temp1: unavailable' $e >/dev/null || exit 3; "
+		"thermal -j --sysroot $r > $e; [ $? -eq 1 ] || exit 4; "
+		"grep -F '\"temp\":null' $e >/dev/null || exit 5; "
+		"printf 'evil\\033[31m\\n' > $r/sys/class/thermal/thermal_zone0/type || exit 20; "
+		"thermal -n --sysroot $r > $e; [ $? -eq 1 ] || exit 21; "
+		"grep -F 'evil\\x1b[31m' $e >/dev/null || exit 22; "
+		"grep -F \"$(printf '\\033')\" $e >/dev/null && exit 23; "
+		"clk -n --sysroot $r > $e; [ $? -eq 1 ] || exit 6; "
+		"grep -F 'unavailable' $e >/dev/null || exit 7; "
+		"regulator -n --sysroot $r > $e; [ $? -eq 1 ] || exit 8; "
+		"grep -F 'unavailable' $e >/dev/null || exit 9; "
+		"rfkill -n --sysroot $r > $e 2>&1; [ $? -eq 1 ] || exit 10; "
+		"[ -s $e ] || exit 11; "
+		"brightnessctl -d panel0 --sysroot $r -g > $e 2>&1; [ $? -eq 1 ] || exit 12; "
+		"[ -s $e ] || exit 13; "
+		"upower -d --sysroot $r > $e 2>&1; [ $? -eq 1 ] || exit 14; "
+		"grep -F 'percentage:           unavailable' $e >/dev/null || exit 15; "
+		"grep -E 'percentage:[[:space:]]+0%' $e >/dev/null && exit 16; "
+		"printf '0\\n' > $r/sys/class/power_supply/BAT0/capacity || exit 17; "
+		"upower -d --sysroot $r > $e 2>&1 || exit 18; "
+		"grep -F 'percentage:           0%' $e >/dev/null || exit 19";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-sysfs-errors",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int status=0;
+	intn_t pid,n;
+	if(ktest_sysfs_error_fixture()<0){
+		check(false,"create unavailable sysfs fixtures");
+		return;
+	}
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the unavailable subsystem data regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"subsystem commands identify unavailable values and return failure");
+	if(n==pid&&status!=0)printf(
+		"subsystem error script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_ktools_sysfs_write_permission(void){
+	static const char script[]=
+		"r=/tmp/ktools-sysfs; e=/tmp/ktools-sysfs-denied; "
+		"brightnessctl -d panel0 --sysroot $r -g | grep -qx 75 || exit 1; "
+		"brightnessctl -d panel0 --sysroot $r 10 >$e 2>&1 && exit 2; "
+		"[ -s $e ] || exit 3; grep -qx 75 $r/sys/class/backlight/panel0/brightness || exit 4; "
+		"rfkill --sysroot $r block 0 >$e 2>&1 && exit 5; "
+		"[ -s $e ] || exit 6; grep -qx 0 $r/sys/class/rfkill/rfkill0/soft || exit 7";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-sysfs-denied",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int status=0;
+	intn_t pid,n;
+	if(ktest_sysfs_fixture()<0||
+		ktest_write_text("/tmp/ktools-sysfs/sys/class/backlight/panel0/brightness","75\n")<0||
+		ktest_write_text("/tmp/ktools-sysfs/sys/class/rfkill/rfkill0/soft","0\n")<0){
+		check(false,"create unprivileged write fixtures");
+		return;
+	}
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		if(setresgid(1003,1003,1003)||setresuid(1003,1003,1003))
+			syscall(SYS_EXIT,126,0,0,0,0,0);
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the unprivileged write regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"unprivileged backlight and rfkill writes fail without changing state");
+	if(n==pid&&status!=0)printf(
+		"subsystem permission script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static int ktest_brightness_state_fixture(void){
+	char oversized[256];
+	if(ktest_sysfs_fixture()<0)return -1;
+	if(ktest_write_text("/tmp/ktools-sysfs/state.valid","backlight panel0 75\n")<0||
+	   ktest_write_text("/tmp/ktools-sysfs/state.truncated","backlight panel0 25")<0||
+	   ktest_write_text("/tmp/ktools-sysfs/state.trailing","backlight panel0 25\njunk\n")<0||
+	   ktest_write_text("/tmp/ktools-sysfs/state.overflow",
+		"backlight panel0 999999999999999999999999\n")<0||
+	   ktest_write_text("/tmp/ktools-sysfs/state.invalid","backlight panel0 nope\n")<0||
+	   ktest_write_text("/tmp/ktools-sysfs/state.range","backlight panel0 201\n")<0)
+		return -1;
+	memset(oversized,'x',sizeof(oversized)-1);
+	memcpy(oversized,"backlight panel0 25",sizeof("backlight panel0 25")-1);
+	oversized[sizeof(oversized)-2]='\n';
+	oversized[sizeof(oversized)-1]=0;
+	if(ktest_write_text("/tmp/ktools-sysfs/state.oversized",oversized)<0)return -1;
+	(void)unlink("/tmp/ktools-sysfs/state.symlink");
+	(void)unlink("/tmp/ktools-sysfs/state-dir");
+	if(symlink("state.valid","/tmp/ktools-sysfs/state.symlink")<0||
+	   symlink(".","/tmp/ktools-sysfs/state-dir")<0)return -1;
+	return 0;
+}
+
+static void test_ktools_brightness_state(void){
+	static const char script[]=
+		"r=/tmp/ktools-sysfs; e=$r/state.error; "
+		"brightnessctl -d panel0 --sysroot $r 10 >/dev/null || exit 1; "
+		"brightnessctl -d panel0 --sysroot $r --restore --save-file $r/state.valid "
+		">/dev/null || exit 2; "
+		"brightnessctl -d panel0 --sysroot $r -g | grep -qx 75 || exit 3; "
+		"for f in truncated trailing overflow invalid range oversized symlink; do "
+		"brightnessctl -d panel0 --sysroot $r 75 >/dev/null || exit 4; "
+		"brightnessctl -d panel0 --sysroot $r --restore --save-file $r/state.$f "
+		">$e 2>&1 && exit 5; "
+		"[ -s $e ] || exit 6; "
+		"brightnessctl -d panel0 --sysroot $r -g | grep -qx 75 || exit 7; "
+		"done; "
+		"brightnessctl -d panel0 --sysroot $r 10 >/dev/null || exit 8; "
+		"brightnessctl -d panel0 --sysroot $r --restore "
+		"--save-file $r/state-dir/state.valid >/dev/null || exit 9; "
+		"brightnessctl -d panel0 --sysroot $r -g | grep -qx 75 || exit 10; "
+		"brightnessctl -d panel0 --sysroot $r 60 >/dev/null || exit 11; "
+		"brightnessctl -d panel0 --sysroot $r --save --save-file $r/state.saved "
+		">/dev/null || exit 12; "
+		"brightnessctl -d panel0 --sysroot $r 10 >/dev/null || exit 13; "
+		"brightnessctl -d panel0 --sysroot $r --restore --save-file $r/state.saved "
+		">/dev/null || exit 14; "
+		"brightnessctl -d panel0 --sysroot $r -g | grep -qx 60 || exit 15";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-brightness-state",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int status=0;
+	intn_t pid,n;
+	if(ktest_brightness_state_fixture()<0){
+		check(false,"create brightness state fixtures");
+		return;
+	}
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the brightness state regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"brightness restore accepts a complete record and preserves state on bad input");
+	if(n==pid&&status!=0)printf(
+		"brightness state script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static void test_ktools_ipcbus_status(void){
+	int64_t value=0;
+	static const char script[]=
+		"cpupower --help | grep -F 'Usage: cpupower' >/dev/null || exit 1; "
+		"devfreq --help | grep -F 'Usage: devfreq' >/dev/null || exit 2; "
+		"iw --help | grep -F 'Usage: iw' >/dev/null || exit 3; "
+		"cpupower frequency-info -c 255 > /tmp/ipcbus-status 2>&1; s=$?; "
+		"echo cpupower-status=$s; cat /tmp/ipcbus-status; [ $s -eq 1 ] || exit 4; "
+		"[ -s /tmp/ipcbus-status ] || exit 5; "
+		"devfreq device255 > /tmp/ipcbus-status 2>&1; [ $? -eq 1 ] || exit 6; "
+		"[ -s /tmp/ipcbus-status ] || exit 7; "
+		"iw dev wlan255 info > /tmp/ipcbus-status 2>&1; [ $? -eq 1 ] || exit 8; "
+		"[ -s /tmp/ipcbus-status ] || exit 9; "
+		"for hz in nan inf 1e309 9223372036854775808; do "
+		"cpupower frequency-set -f $hz >/dev/null 2>&1; "
+		"[ $? -eq 1 ] || exit 10; done";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-ipcbus",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int status=0;
+	intn_t pid,n;
+	check(ktool_ipcbus_parse_hz("0",&value)&&value==0,
+		"ipcbus frequency parsing accepts zero Hz");
+	check(ktool_ipcbus_parse_hz("2400MHz",&value)&&value==INT64_C(2400000000),
+		"ipcbus frequency parsing applies an exact unit multiplier");
+	check(ktool_ipcbus_parse_hz("9223372036854775807",&value)&&value==INT64_MAX,
+		"ipcbus frequency parsing accepts 2^63-1");
+	check(ktool_ipcbus_parse_hz("9223372036GHz",&value)&&
+		value==INT64_C(9223372036000000000),
+		"ipcbus frequency parsing accepts the largest GHz value below 2^63");
+	check(!ktool_ipcbus_parse_hz("9223372036854775808",&value),
+		"ipcbus frequency parsing rejects 2^63");
+	check(!ktool_ipcbus_parse_hz("9223372036854775809",&value),
+		"ipcbus frequency parsing rejects values above 2^63");
+	check(!ktool_ipcbus_parse_hz("999999999999999999999999",&value),
+		"ipcbus frequency parsing rejects integer overflow");
+	check(!ktool_ipcbus_parse_hz("9223372037GHz",&value),
+		"ipcbus frequency parsing rejects unit multiplication overflow");
+	check(!ktool_ipcbus_parse_hz("-1",&value)&&
+		!ktool_ipcbus_parse_hz("-1Hz",&value),
+		"ipcbus frequency parsing rejects negative frequencies");
+	check(!ktool_ipcbus_parse_hz("-9223372036854775808",&value),
+		"ipcbus frequency parsing rejects INT64_MIN");
+	check(!ktool_ipcbus_parse_hz("-9223372036854775809",&value),
+		"ipcbus frequency parsing rejects values below INT64_MIN");
+	check(!ktool_ipcbus_parse_hz("1.5GHz",&value)&&
+		!ktool_ipcbus_parse_hz("1e309",&value)&&
+		!ktool_ipcbus_parse_hz("nan",&value),
+		"ipcbus frequency parsing accepts integer text only");
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the ipcbus status command regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"cpufreq, devfreq and wireless commands fail cleanly without matching devices");
+	if(n==pid&&status!=0)printf(
+		"ipcbus status script wait status: %d (exit %d)\n",
+		status,(status&0x7f)==0?(status>>8)&0xff:-1
+	);
+}
+
+static int ktest_blkid_create(const char*path,size_t size){
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	if(fd<0)return -1;
+	if(ftruncate(fd,(off_t)size)<0){close(fd);return -1;}
+	close(fd);
+	return 0;
+}
+
+static int ktest_blkid_write(const char*path,uint64_t offset,const void*data,size_t length){
+	int fd=open(path,O_WRONLY);
+	ssize_t done;
+	if(fd<0)return -1;
+	if(lseek(fd,(off_t)offset,SEEK_SET)<0){close(fd);return -1;}
+	done=write(fd,data,length);
+	if(close(fd)<0||done!=(ssize_t)length)return -1;
+	return 0;
+}
+
+static int ktest_blkid_fixtures(void){
+	static const char root[]="/tmp/ktools-blkid";
+	static const uint8_t ext_magic[2]={0x53,0xef},ext_rev[4]={1,0,0,0};
+	static const uint8_t ext_incompat[4]={0x40,0,0,0};
+	static const uint8_t ext_bad_label[16]={'A',0x1b,'B','\n','C'};
+	static const uint8_t ext_uuid[16]={0x12,0x34,0x56,0x78,0x12,0x34,0x56,0x78,
+		0x9a,0xbc,0xde,0xf0,0x12,0x34,0x56,0x78};
+	static const char ext_label[16]="TESTVOL";
+	static const uint8_t erofs_magic[4]={0xe2,0xe1,0xf5,0xe0};
+	static const uint8_t erofs_uuid[16]={0x11,0x11,0x11,0x11,0x22,0x22,0x33,0x33,
+		0x44,0x44,0x55,0x55,0x55,0x55,0x55,0x55};
+	static const char erofs_label[16]="TESTEROFS";
+	static const uint8_t swap_version[4]={1,0,0,0};
+	static const uint8_t swap_uuid[16]={0x66,0x66,0x66,0x66,0x77,0x77,0x88,0x88,
+		0x99,0x99,0xaa,0xaa,0xaa,0xaa,0xaa,0xaa};
+	static const char swap_label[16]="TESTSWAP";
+	static const uint8_t swap_signature[10]={'S','W','A','P','S','P','A','C','E','2'};
+	uint8_t fat[512]={0},sword[4]={0xcd,0xab,0x34,0x12};
+	char path[128];
+	int used;
+	(void)mkdir(root,0755);
+	snprintf(path,sizeof(path),"%s/ext.img",root);
+	if(ktest_blkid_create(path,4096)<0||
+	   ktest_blkid_write(path,1080,ext_magic,sizeof(ext_magic))<0||
+	   ktest_blkid_write(path,1100,ext_rev,sizeof(ext_rev))<0||
+	   ktest_blkid_write(path,1120,ext_incompat,sizeof(ext_incompat))<0||
+	   ktest_blkid_write(path,1128,ext_uuid,sizeof(ext_uuid))<0||
+	   ktest_blkid_write(path,1144,ext_label,sizeof(ext_label))<0)return -1;
+	snprintf(path,sizeof(path),"%s/bad-label.img",root);
+	if(ktest_blkid_create(path,4096)<0||
+	   ktest_blkid_write(path,1080,ext_magic,sizeof(ext_magic))<0||
+	   ktest_blkid_write(path,1100,ext_rev,sizeof(ext_rev))<0||
+	   ktest_blkid_write(path,1144,ext_bad_label,sizeof(ext_bad_label))<0)return -1;
+	snprintf(path,sizeof(path),"%s/fat.img",root);
+	fat[16]=32,fat[66]=0x29;
+	memcpy(fat+67,sword,sizeof(sword));
+	memcpy(fat+71,"TESTFAT",8);
+	memcpy(fat+82,"FAT32   ",8);
+	fat[510]=0x55,fat[511]=0xaa;
+	if(ktest_blkid_create(path,sizeof(fat))<0||
+	   ktest_blkid_write(path,0,fat,sizeof(fat))<0)return -1;
+	snprintf(path,sizeof(path),"%s/erofs.img",root);
+	if(ktest_blkid_create(path,2048)<0||
+	   ktest_blkid_write(path,1024,erofs_magic,sizeof(erofs_magic))<0||
+	   ktest_blkid_write(path,1072,erofs_uuid,sizeof(erofs_uuid))<0||
+	   ktest_blkid_write(path,1088,erofs_label,sizeof(erofs_label))<0)return -1;
+	snprintf(path,sizeof(path),"%s/swap.img",root);
+	if(ktest_blkid_create(path,8192)<0||
+	   ktest_blkid_write(path,2048,swap_version,sizeof(swap_version))<0||
+	   ktest_blkid_write(path,2060,swap_uuid,sizeof(swap_uuid))<0||
+	   ktest_blkid_write(path,2076,swap_label,sizeof(swap_label))<0||
+	   ktest_blkid_write(path,5110,swap_signature,sizeof(swap_signature))<0)return -1;
+	used=snprintf(path,sizeof(path),"%s",root);
+	return used<0||(size_t)used>=sizeof(path)?-1:0;
+}
+
+static void test_ktools_blkid(void){
+	static const char script[]=
+		"b=/tmp/ktools-blkid; "
+		"blkid -s TYPE -o value $b/ext.img | grep -qx ext4 || exit 1; "
+		"blkid -s VERSION -o value $b/ext.img | grep -qx 1.0 || exit 2; "
+		"blkid -s UUID -o value $b/fat.img | grep -qx 1234-ABCD || exit 3; "
+		"blkid -s VERSION -o value $b/fat.img | grep -qx FAT32 || exit 4; "
+		"blkid -s LABEL -o value $b/erofs.img | grep -qx TESTEROFS || exit 5; "
+		"blkid -s TYPE -o value $b/swap.img | grep -qx swap || exit 6; "
+		"blkid -s LABEL -o value $b/swap.img | grep -qx TESTSWAP || exit 7; "
+		"blkid -L TESTEROFS $b/erofs.img | grep -qx \"$b/erofs.img\" || exit 8; "
+		"blkid -U 12345678-1234-5678-9abc-def012345678 $b/ext.img "
+		"| grep -qx \"$b/ext.img\" || exit 9; "
+		"blkid -U 00000000-0000-0000-0000-000000000000 $b/ext.img >/dev/null 2>&1; "
+		"[ $? -eq 2 ] || exit 10; "
+		"blkid -L NO-SUCH-LABEL $b/ext.img >/dev/null 2>&1; [ $? -eq 2 ] || exit 11; "
+		"blkid -s INVALID $b/ext.img >/dev/null 2>&1; [ $? -eq 1 ] || exit 12; "
+		"blkid -o json $b/ext.img >/dev/null 2>&1; [ $? -eq 1 ] || exit 13; "
+		"blkid -o export $b/ext.img | grep -qx 'TYPE=ext4' || exit 14; "
+		"blkid -o value $b/ext.img > /tmp/blkid-values || exit 15; "
+		"wc -l /tmp/blkid-values | grep -qx '4 /tmp/blkid-values' || exit 16; "
+		"blkid -s LABEL -o value $b/bad-label.img | grep -qx 'A?B?C' || exit 17; "
+		"truncate -s 16 $b/short.img || exit 18; "
+		"blkid -o value $b/short.img > /tmp/blkid-short; [ $? -eq 1 ] || exit 19; "
+		"[ ! -s /tmp/blkid-short ] || exit 20";
+	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools-blkid",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	int status=0;
+	intn_t pid,n;
+	if(ktest_blkid_fixtures()<0){
+		check(false,"create blkid image fixtures");
+		return;
+	}
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts the blkid image regression child");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,
+		"blkid identifies ext, FAT, EROFS and swap headers and resolves labels and UUIDs");
+	if(n==pid&&status!=0)printf(
+		"blkid image script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
 	);
 }
@@ -10223,7 +10772,7 @@ static void test_toolbox_help(void){
 	static const char script[]=
 		"applets1='arch base32 base64 basename bits cal cat chgrp chmod chown cksum clear colrm column "
 		"cmp comm cp crc32 cut date df dd dir dirname dmesg du echo env expand false "
-		"factor fio fold free getfacl getopt getty grep groups halt head hostid hostname id join kill killall "
+		"factor fio fold free getfacl getopt getty grep groups halt head hostid hostname hwclock id join kill killall "
 		"ln login logname logger less look ls lscpu mcookie mkdir mktemp mknod more mount mountpoint mv namei'; "
 		"applets2='nl nohup nologin nproc paste pathchk pgrep pidof pkill poweroff printf "
 		"printenv prtstat ps pstree pwd readlink realpath reboot rename rev rm rmdir seq "
@@ -10241,7 +10790,7 @@ static void test_toolbox_help(void){
 		"for app in arch base32 base64 basename bits cal cat chgrp chmod chown cksum clear cmp colrm "
 		"column comm cp crc32 cut date df dd dir dirname du echo env expand false "
 		"dmesg factor fio fold free getfacl getopt getty grep groups halt head hostid hostname id join kill killall "
-		"ln login logname logger less look ls lscpu mcookie mkdir mktemp mknod more mount mountpoint mv namei "
+		"hwclock ln login logname logger less look ls lscpu mcookie mkdir mktemp mknod more mount mountpoint mv namei "
 		"nl nohup nologin nproc paste pathchk pgrep pidof pkill poweroff printf printenv "
 		"prtstat ps pstree pwd readlink realpath reboot rename rev rm rmdir seq setfacl setsid shutdown sleep "
 		"sort split stat strings sum sync tac tail tee test [ touch tr truncate timeout "
@@ -10960,10 +11509,19 @@ static void test_toolbox_system_control_tools(void){
 		"cmp -s /tmp/tsort /tmp/tsort.want || exit 16; "
 		"printf 'a b\nb a\n' | tsort >/dev/null 2>&1; [ $? -eq 1 ] || exit 17; "
 		"tty -s </dev/null; [ $? -eq 1 ] || exit 18; "
-		"for cmd in dmesg halt logger lscpu mcookie poweroff reboot shutdown tsort tty; do "
+		"printf '0\\n' > /tmp/hwclock-epoch || exit 25; "
+		"hwclock -u -f /tmp/hwclock-epoch | grep -F '1970-01-01 00:00:00' >/dev/null || exit 26; "
+		"hwclock -w -f /tmp/hwclock-epoch || exit 27; "
+		"grep -E '^[1-9][0-9]{8,}$' /tmp/hwclock-epoch >/dev/null || exit 28; "
+		"dmesg -T | grep -E '^\\[[A-Z][a-z][a-z] [A-Z][a-z][a-z] +[0-9]+ [0-9:]+ [0-9]{4}\\]' >/dev/null || exit 29; "
+		"printf -- '-1\\n' > /tmp/hwclock-epoch || exit 30; "
+		"hwclock -u -f /tmp/hwclock-epoch >/dev/null 2>&1; [ $? -eq 1 ] || exit 31; "
+		"printf '9223372036854775808\\n' > /tmp/hwclock-epoch || exit 32; "
+		"hwclock -u -f /tmp/hwclock-epoch >/dev/null 2>&1; [ $? -eq 1 ] || exit 33; "
+		"for cmd in dmesg halt hwclock logger lscpu mcookie poweroff reboot shutdown tsort tty; do "
 		"$cmd --help > /tmp/system-help || exit 19; "
 		"grep -F \"Usage: $cmd\" /tmp/system-help >/dev/null || exit 20; done; "
-		"for cmd in dmesg logger lscpu mcookie tsort tty; do "
+		"for cmd in dmesg hwclock logger lscpu mcookie tsort tty; do "
 		"$cmd --version | grep -F 'AuxiliaryOS toolbox' >/dev/null || exit 23; done; "
 		"for cmd in halt poweroff reboot shutdown; do "
 		"[ -L /usr/bin/$cmd ] || exit 21; "
@@ -11085,9 +11643,14 @@ int main(int argc,char**argv){
 			{"procctl",test_procctl},{"console",test_console},{"links",test_links},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
-			{"toolbox-help",test_toolbox_help},
-			{"ktools",test_ktools},{"toolbox-copy",test_toolbox_copy_safety},
+			{"ktools",test_ktools},{"ktools-sysfs",test_ktools_sysfs_status},
+			{"ktools-sysfs-errors",test_ktools_sysfs_errors},
+			{"ktools-sysfs-perm",test_ktools_sysfs_write_permission},
+			{"ktools-brightness-state",test_ktools_brightness_state},
+			{"ktools-ipcbus",test_ktools_ipcbus_status},{"ktools-blkid",test_ktools_blkid},
+			{"toolbox-copy",test_toolbox_copy_safety},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
+			{"toolbox-help",test_toolbox_help},
 			{"shell-cmdsubst",test_shell_cmdsubst},
 			{"rofs",test_readonly_filesystems},
 		};
@@ -11095,9 +11658,16 @@ int main(int argc,char**argv){
 		snprintf(list,sizeof(list),"%s",argv[2]);
 		for(char*name=strtok_r(list,",",&save);name;name=strtok_r(NULL,",",&save)){
 			bool known=false;
-			for(size_t i=0;i<sizeof(groups)/sizeof(*groups);i++)if(!strcmp(name,groups[i].name)){
-				groups[i].run();
-				known=true;
+			for(size_t i=0;i<sizeof(groups)/sizeof(*groups);i++){
+				const char*alias=groups[i].name;
+				if(!strcmp(alias,"ktools-sysfs-errors"))alias="ktools-errors";
+				else if(!strcmp(alias,"ktools-sysfs-perm"))alias="ktools-perm";
+				else if(!strcmp(alias,"ktools-brightness-state"))
+					alias="ktools-brightness";
+				if(!strcmp(name,alias)){
+					groups[i].run();
+					known=true;
+				}
 			}
 			if(!known)check(false,"ktest --only names groups there are");
 		}
@@ -11159,6 +11729,12 @@ int main(int argc,char**argv){
 	test_gpio_dev();
 	test_ktools();
 	test_ktools_block_applets();
+	test_ktools_sysfs_status();
+	test_ktools_sysfs_errors();
+	test_ktools_sysfs_write_permission();
+	test_ktools_brightness_state();
+	test_ktools_ipcbus_status();
+	test_ktools_blkid();
 	test_ktools_hexdump();
 	test_ktools_mmio();
 	test_shell_toolbox();

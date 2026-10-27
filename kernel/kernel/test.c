@@ -54,7 +54,7 @@ bool kernel_test_kernel_only(void){
 }
 
 bool kernel_test_init_args(char*argv[],size_t count,const char**mode){
-	static char value[128];
+	static char value[256];
 	bool poweroff=cmdline_lookup("poweroff_after_test")>=0;
 	*mode="";
 	for(size_t index=0;index<ARRAY_SIZE(kernel_test_modes);index++){

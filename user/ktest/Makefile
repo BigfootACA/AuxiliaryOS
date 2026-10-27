@@ -1,5 +1,6 @@
 target-user-ktest += $(O)/user/ktest/main.c.o
 target-user-ktest += $(O)/user/ktest/ipcbus.c.o
+target-user-ktest += $(O)/user/ktools/ipcbus-common.c.o
 target-user-ktest += $(O)/user/ktest/threads.c.o
 target-user-ktest += $(O)/user/ktest/creds.c.o
 target-user-ktest += $(O)/user/ktest/fsperm.c.o
