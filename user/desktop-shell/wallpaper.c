@@ -13,7 +13,6 @@ static uint8_t *wallpaper_pixels;
 static size_t wallpaper_capacity;
 static lv_image_dsc_t wallpaper_dsc;
 static uint32_t wallpaper_w;
-static uint32_t wallpaper_h;
 static int wallpaper_cached_kind=-1;
 static uint32_t wallpaper_cached_w;
 static uint32_t wallpaper_cached_h;
@@ -99,7 +98,6 @@ static int wallpaper_render(shell_prefs_wallpaper kind,uint32_t width,uint32_t h
 		wallpaper_capacity=bytes;
 	}
 	wallpaper_w=width;
-	wallpaper_h=height;
 	wallpaper_palette(kind,&top,&bottom,&glow_a,&glow_b);
 	for(y=0;y<height;y++){
 		uint32_t vt=height>1?(y<<8)/(height-1):0;

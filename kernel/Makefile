@@ -20,7 +20,7 @@ include $(TOPDIR)/kernel/module/Makefile
 
 kernel-ldflags := $(LDFLAGS) \
 	-shared -static \
-	-Wl,--no-warn-rwx-segments \
+	$(call gcc-only,-Xlinker --no-warn-rwx-segments) \
 	-Wl,--build-id=none \
 	-Wl,--export-dynamic \
 	-Wl,-z,notext

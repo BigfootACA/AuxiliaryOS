@@ -42,8 +42,8 @@ target-flags-libs-lvgl += \
 	-Wno-empty-body \
 	-Wno-char-subscripts \
 	-Wno-sign-compare \
-	-Wno-maybe-uninitialized \
-	-Wno-stringop-overflow \
+	$(call gcc-only,-Wno-maybe-uninitialized) \
+	$(call gcc-only,-Wno-stringop-overflow) \
 	-Wno-strict-aliasing
 
 target-flags-libs-lvgl-src-libs-tjpgd-tjpgd.c.o += -DLV_USE_TJPGD=1

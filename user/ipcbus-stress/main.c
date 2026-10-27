@@ -1325,15 +1325,12 @@ static void run_watcher(void){
 
 #define SHARED_PATH "/stress/shared"
 
-static unsigned share_acquired,share_lost;
-
 // echoes, and keeps count of the name coming and going
 static int32_t on_share(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
 	(void)ud;
 	if(!call){
-		if(msg->type==IPCBUS_MSG_NAME_ACQUIRED)share_acquired++;
-		else if(msg->type==IPCBUS_MSG_NAME_LOST)share_lost++;
-		else fail("a method's notice of no kind",0,msg->type);
+		if(msg->type!=IPCBUS_MSG_NAME_ACQUIRED&&msg->type!=IPCBUS_MSG_NAME_LOST)
+			fail("a method's notice of no kind",0,msg->type);
 		count(name_changes,1);
 		return 0;
 	}

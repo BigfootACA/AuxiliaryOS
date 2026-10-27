@@ -14,8 +14,8 @@ weak_func void __assert_fail(const char*expr,const char*file,int line,const char
 	abort();
 }
 
-void*__stack_chk_guard cdecl_attr(used,externally_visible);
-weak_func cdecl_attr(used,externally_visible) noreturn void __stack_chk_fail(void){
+void*__stack_chk_guard cdecl_attr_used cdecl_attr_externally_visible;
+weak_func cdecl_attr_used cdecl_attr_externally_visible noreturn void __stack_chk_fail(void){
 	printf("stack smashing detected\n");
 	abort();
 }

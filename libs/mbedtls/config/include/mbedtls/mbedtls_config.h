@@ -2,6 +2,10 @@
 #ifndef MBEDTLS_CONFIG_H
 #define MBEDTLS_CONFIG_H
 
+#if defined(__x86_64__)
+#define MBEDTLS_NO_UDBL_DIVISION
+#endif
+
 /* AuxiliaryOS HTTPS client profile for Mbed TLS 3.6 LTS. */
 #define MBEDTLS_CONFIG_VERSION 0x03060000
 

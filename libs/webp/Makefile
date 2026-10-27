@@ -11,6 +11,10 @@ webp-sources := \
 		huffman_utils.c palette.c quant_levels_dec_utils.c random_utils.c \
 		rescaler_utils.c thread_utils.c utils.c)
 webp-objects := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(webp-sources))
+ifeq ($(ARCH),x86_64)
+webp-sse2 := alpha_processing dec filters lossless rescaler upsampling yuv
+webp-objects += $(addprefix $(O)/libs/webp/upstream/src/dsp/,$(addsuffix _sse2.c.o,$(webp-sse2)))
+endif
 
 target-flags-libs-webp += -I$(TOPDIR)/libs/webp/upstream \
 	-I$(TOPDIR)/libs/webp/upstream/src \
@@ -18,6 +22,6 @@ target-flags-libs-webp += -I$(TOPDIR)/libs/webp/upstream \
 	-include $(TOPDIR)/libs/webp/aux-prefix.h \
 	-Wno-unused-function -Wno-unused-parameter -Wno-unused-variable \
 	-Wno-missing-field-initializers -Wno-array-bounds \
-	-Wno-stack-usage -fno-lto
+	$(stack-unlimited) -fno-lto
 
 $(O)/libs/webp/builtin.a: $(webp-objects)

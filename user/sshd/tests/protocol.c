@@ -88,6 +88,10 @@ static void packets(unsigned kind){
 		size_t block=kind==2?16:8,pad=block-(payload.len+1)%block;
 		if(pad<4)pad+=block;
 		size_t size=payload.len+pad+5+16;
+		if(size<16||size>sizeof(wire)){
+			check(false,"corrupt packet fits wire buffer");
+			goto done;
+		}
 		if(ssh_io(fds[1],wire,size,false))good=false;
 		wire[size-1]^=1;
 		b.in=before;
@@ -104,6 +108,7 @@ static void packets(unsigned kind){
 		a.out.seq=0;memset(a.out.iv+4,255,8);
 		check(ssh_send(&a,&payload)!=0,"GCM invocation counter exhaustion rejected");
 	}
+done:
 	ssh_free(&payload);ssh_free(&received);close(fds[0]);close(fds[1]);
 }
 

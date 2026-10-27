@@ -13,6 +13,7 @@
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
+#include<pthread.h>
 #include"image-pixels.h"
 #include"image-raster.h"
 
@@ -20,10 +21,28 @@
 #define STBI_NO_HDR
 #define STBI_NO_LINEAR
 #define STBI_NO_PIC
+#define STBI_NO_THREAD_LOCALS
 #define STBI_MAX_DIMENSIONS GUI_IMAGE_RASTER_MAX_DIMENSION
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #include"stb_image.h"
+
+/* The loader does not provide compiler TLS; serialize stb's global state. */
+static pthread_mutex_t stbi_lock=PTHREAD_MUTEX_INITIALIZER;
+
+static int raster_info(const void*data,int length,int*width,int*height,int*channels){
+	pthread_mutex_lock(&stbi_lock);
+	int result=stbi_info_from_memory(data,length,width,height,channels);
+	pthread_mutex_unlock(&stbi_lock);
+	return result;
+}
+
+static stbi_uc*raster_load(const void*data,int length,int*width,int*height,int*channels){
+	pthread_mutex_lock(&stbi_lock);
+	stbi_uc*result=stbi_load_from_memory(data,length,width,height,channels,4);
+	pthread_mutex_unlock(&stbi_lock);
+	return result;
+}
 
 /* Straight-alpha RGBA source, accumulated premultiplied so edges keep their colour. */
 typedef struct gui_raster_sum{
@@ -100,7 +119,7 @@ static void gui_raster_grow(
 bool gui_image_raster_supported(const void*data,size_t length){
 	int width,height,channels;
 	if(!data||!length||length>IMAGE_INPUT_LIMIT||length>INT_MAX)return false;
-	return stbi_info_from_memory(data,(int)length,&width,&height,&channels)!=0;
+	return raster_info(data,(int)length,&width,&height,&channels)!=0;
 }
 
 static void gui_raster_dimensions(
@@ -251,7 +270,7 @@ int gui_image_decode_raster(const void*data,size_t length,uint32_t size,gui_imag
 			return -1;
 		}
 	}
-	if(!stbi_info_from_memory(data,(int)length,&source_width,&source_height,&channels)){
+	if(!raster_info(data,(int)length,&source_width,&source_height,&channels)){
 		errno=ENOTSUP;
 		return -1;
 	}
@@ -260,7 +279,7 @@ int gui_image_decode_raster(const void*data,size_t length,uint32_t size,gui_imag
 		errno=EFBIG;
 		return -1;
 	}
-	if(!(rgba=stbi_load_from_memory(data,(int)length,&source_width,&source_height,&channels,4))){
+	if(!(rgba=raster_load(data,(int)length,&source_width,&source_height,&channels))){
 		errno=EINVAL;
 		return -1;
 	}
@@ -295,7 +314,7 @@ int gui_image_decode_raster_animation(
 		}
 		if(error!=ENOTSUP){errno=error;return -1;}
 	}
-	if(!stbi_info_from_memory(data,(int)length,&source_width,&source_height,&channels)){
+	if(!raster_info(data,(int)length,&source_width,&source_height,&channels)){
 		errno=ENOTSUP;
 		return -1;
 	}
@@ -304,7 +323,7 @@ int gui_image_decode_raster_animation(
 		errno=EFBIG;
 		return -1;
 	}
-	if(!(rgba=stbi_load_from_memory(data,(int)length,&source_width,&source_height,&channels,4))){
+	if(!(rgba=raster_load(data,(int)length,&source_width,&source_height,&channels))){
 		errno=EINVAL;
 		return -1;
 	}

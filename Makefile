@@ -6,6 +6,8 @@ OPTIMIZE      ?= 2
 ifeq ($(ARCH),arm)
 CROSS_COMPILE ?= arm-none-eabi-
 QEMU          ?= qemu-system-arm
+else ifeq ($(ARCH),x86_64)
+QEMU          ?= qemu-system-x86_64
 else
 CROSS_COMPILE ?= aarch64-linux-gnu-
 QEMU          ?= qemu-system-aarch64
@@ -23,6 +25,19 @@ OBJCOPY        = $(CROSS_COMPILE)objcopy
 RANLIB         = $(CROSS_COMPILE)ranlib
 STRIP          = $(CROSS_COMPILE)strip
 LD             = $(CROSS_COMPILE)ld
+ifeq ($(ARCH),x86_64)
+CC             = clang --target=x86_64-linux-gnu -Wno-unused-command-line-argument
+CXX            = clang++ --target=x86_64-linux-gnu -Wno-unused-command-line-argument
+CPP            = $(CC) -E
+CCLD           = $(CXX) -fuse-ld=lld
+AS             = $(CC) -c
+AR             = llvm-ar
+NM             = llvm-nm
+OBJCOPY        = llvm-objcopy
+RANLIB         = llvm-ranlib
+STRIP          = llvm-strip
+LD             = ld.lld
+endif
 LINK          ?= linux
 LTO           ?= 1
 default-ldflags := $(LDFLAGS) -EL -z noexecstack
@@ -51,13 +66,29 @@ default-incs := $(INCS) \
 	-I$(TOPDIR)/libs
 default-ccflags := $(CCFLAGS) \
 	-g -fno-plt -fno-pie -fno-pic \
-	-Werror=stack-usage=4096 \
-	-Wno-lto-type-mismatch \
 	-nostdlib -nostdinc -nostartfiles \
 	-ffreestanding -fno-common \
 	-fno-unwind-tables \
 	-fno-asynchronous-unwind-tables \
 	-fstack-protector-strong
+ifeq ($(ARCH),x86_64)
+stack-limit = -Wframe-larger-than=$(1)
+stack-warning-only = -Wno-error=frame-larger-than
+gcc-only =
+no-loop-vectorize = -fno-vectorize -fno-slp-vectorize
+stack-unlimited = -Wno-frame-larger-than
+default-ccflags += -Wframe-larger-than=4096
+default-ccflags += -fPIC
+default-cflags += -Wno-tautological-constant-out-of-range-compare
+default-cxxflags += -Wno-tautological-constant-out-of-range-compare
+else
+stack-limit = -Werror=stack-usage=$(1)
+stack-warning-only = -Wno-error=stack-usage=4096
+gcc-only = $(1)
+no-loop-vectorize = -fno-tree-loop-vectorize
+stack-unlimited = -Wno-stack-usage
+default-ccflags += -Werror=stack-usage=4096 -Wno-lto-type-mismatch
+endif
 default-ldflags := $(LDFLAGS) \
 	-Wl,--no-undefined \
 	-Wl,--no-dynamic-linker \

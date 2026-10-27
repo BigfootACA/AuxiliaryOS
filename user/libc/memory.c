@@ -27,6 +27,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<platform.h>
 #include<string.h>
 #include<syscall.h>
 #include<sys/mman.h>
@@ -87,7 +88,7 @@ extern void __pthread_cancel_unsafe_leave(void);
 static void heap_lock_acquire(void){
 	__pthread_cancel_unsafe_enter();
 	while(__atomic_exchange_n(&heap_lock,1,__ATOMIC_ACQUIRE))
-		__asm__ volatile("yield" ::: "memory");
+		cpu_relax();
 }
 
 static void heap_lock_release(void){

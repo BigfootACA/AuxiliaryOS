@@ -19,6 +19,9 @@ iperf3-cflags := \
 	-Wno-error=unused-variable
 
 target-flags-user-iperf3-upstream += $(iperf3-cflags) -fno-lto
+ifeq ($(ARCH),x86_64)
+target-flags-user-iperf3-upstream += -Wno-implicit-const-int-float-conversion
+endif
 target-flags-user-iperf3-compat += $(iperf3-cflags) -fno-lto
 
 $(O)/user/iperf3.elf: $(target-user-iperf3) $(O)/libs/mbedtls/builtin.a

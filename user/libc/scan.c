@@ -52,8 +52,8 @@ static char*bounded_number(const char*input,int width,const char**source){
 	return copy;
 }
 
-int vsscanf(
-	const char*restrict text,const char*restrict format,va_list arguments
+static int scan(
+	const char*restrict text,const char*restrict format,va_list*arguments
 ){
 	const char*input=text,*conversion_input,*end;
 	int assigned=0,input_failure=0;
@@ -99,12 +99,12 @@ int vsscanf(
 		if(conversion!='c'&&conversion!='n')
 			while(isspace((unsigned char)*input))input++;
 		if(conversion=='n'){
-			if(!suppress)assign_signed(&arguments,length,(long long)(input-text));
+			if(!suppress)assign_signed(arguments,length,(long long)(input-text));
 			continue;
 		}
 		if(conversion=='c'){
 			int count=width==INT_MAX?1:width;
-			char*destination=suppress?NULL:va_arg(arguments,char*);
+			char*destination=suppress?NULL:va_arg(*arguments,char*);
 			for(int index=0;index<count;index++){
 				if(!*input){input_failure=1;break;}
 				if(destination)destination[index]=*input;
@@ -116,7 +116,7 @@ int vsscanf(
 		}
 		if(conversion=='s'){
 			int count=0;
-			char*destination=suppress?NULL:va_arg(arguments,char*);
+			char*destination=suppress?NULL:va_arg(*arguments,char*);
 			while(*input&&!isspace((unsigned char)*input)&&count<width){
 				if(destination)destination[count]=*input;
 				input++;count++;
@@ -137,12 +137,12 @@ int vsscanf(
 				long long value=strtoll(conversion_input,(char**)&end,base);
 				if(end==conversion_input){free(allocated);input_failure=! *input;break;}
 				input+=(size_t)(end-conversion_input);
-				if(!suppress){assign_signed(&arguments,length,value);assigned++;}
+				if(!suppress){assign_signed(arguments,length,value);assigned++;}
 			}else{
 				unsigned long long value=strtoull(conversion_input,(char**)&end,base);
 				if(end==conversion_input){free(allocated);input_failure=! *input;break;}
 				input+=(size_t)(end-conversion_input);
-				if(!suppress){assign_unsigned(&arguments,length,value);assigned++;}
+				if(!suppress){assign_unsigned(arguments,length,value);assigned++;}
 			}
 			free(allocated);
 			continue;
@@ -156,9 +156,9 @@ int vsscanf(
 			if(end==conversion_input){free(allocated);input_failure=! *input;break;}
 			input+=(size_t)(end-conversion_input);
 			if(!suppress){
-				if(length==SCAN_LD)*va_arg(arguments,long double*)=value;
-				else if(length==SCAN_L)*va_arg(arguments,double*)=(double)value;
-				else *va_arg(arguments,float*)=(float)value;
+				if(length==SCAN_LD)*va_arg(*arguments,long double*)=value;
+				else if(length==SCAN_L)*va_arg(*arguments,double*)=(double)value;
+				else *va_arg(*arguments,float*)=(float)value;
 				assigned++;
 			}
 			free(allocated);
@@ -167,6 +167,15 @@ int vsscanf(
 		break;
 	}
 	return input_failure&&!assigned?EOF:assigned;
+}
+
+int vsscanf(const char*restrict text,const char*restrict format,va_list source){
+	va_list arguments;
+	int result;
+	va_copy(arguments,source);
+	result=scan(text,format,&arguments);
+	va_end(arguments);
+	return result;
 }
 
 int sscanf(const char*restrict text,const char*restrict format,...){

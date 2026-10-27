@@ -2,7 +2,7 @@
 micropython-src := $(wildcard $(TOPDIR)/libs/micropython/upstream/py/*.c)
 target-libs-micropython := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(micropython-src))
 target-flags-libs-micropython += -DUSER -DNDEBUG -fPIC -fno-lto -ffunction-sections -fdata-sections -std=gnu11 \
-	-Wno-error -Wno-error=stack-usage=4096 \
+	-Wno-error $(stack-warning-only) \
 	-I$(TOPDIR)/libs/micropython -I$(TOPDIR)/libs/micropython/upstream/ports/embed \
 	-I$(O)/libs/micropython/embed -I$(TOPDIR)/libs/script-math/include \
 	-include $(TOPDIR)/libs/script-math/include/math-extra.h
@@ -13,6 +13,6 @@ $(O)/libs/micropython/embed/genhdr/qstrdefs.generated.h: \
 		MICROPYTHON_TOP=$(TOPDIR)/libs/micropython/upstream \
 		BUILD=$(O)/libs/micropython/headers PACKAGE_DIR=$(O)/libs/micropython/embed \
 		VPATH=$(TOPDIR)/libs/micropython \
-		CC=$(CC) CFLAGS='-DUSER -DNDEBUG $(default-incs) -I$(TOPDIR)/libs/micropython -I$(TOPDIR)/libs/micropython/upstream -I$(TOPDIR)/libs/micropython/upstream/ports/embed -I$(O)/libs/micropython/headers -I$(TOPDIR)/libs/script-math/include'
+		CC='$(CC)' CFLAGS='-DUSER -DNDEBUG $(default-incs) -I$(TOPDIR)/libs/micropython -I$(TOPDIR)/libs/micropython/upstream -I$(TOPDIR)/libs/micropython/upstream/ports/embed -I$(O)/libs/micropython/headers -I$(TOPDIR)/libs/script-math/include'
 $(target-libs-micropython): $(O)/libs/micropython/embed/genhdr/qstrdefs.generated.h
 $(O)/libs/micropython.a: $(target-libs-micropython)

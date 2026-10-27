@@ -9,7 +9,7 @@ target-flags-libs-libtsm += \
 	-I$(TOPDIR)/libs/libtsm/external \
 	-Wno-unused-parameter \
 	-Wno-implicit-fallthrough \
-	-Wno-old-style-declaration
+	$(call gcc-only,-Wno-old-style-declaration)
 
 target-flags-user-libtsm.so += -Wl,-soname,libtsm.so -Wl,--hash-style=sysv
 $(O)/user/libtsm.so: $(target-libs-libtsm) $(O)/user/libc.so

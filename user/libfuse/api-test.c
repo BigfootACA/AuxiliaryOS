@@ -205,7 +205,6 @@ static void renames(void){
 }
 
 #define HIDE_ROOT "/tmp/fuse-api-hide"
-static struct fuse*hide_session;
 static fuse_node*hide_target;
 static bool hide_fail;
 static int hidden_getattr_error;
@@ -335,7 +334,7 @@ static void hidden_handles(void){
 	if(target>=0)close(target);
 	struct fuse_args args=FUSE_ARGS_INIT(0,NULL);struct fuse*f=fuse_new(&args,&hide_ops,sizeof(hide_ops),NULL);int fd[2];
 	if(!f||pipe(fd)){check(false,"create real hidden-name session");return;}
-	f->se->fd=fd[1];hide_session=f;char data[8]={0};
+	f->se->fd=fd[1];char data[8]={0};
 	uint64_t old=wire_lookup(f,fd[0],"old");hide_target=find_node(f,"/old");
 	uint64_t fresh=wire_lookup(f,fd[0],"new");
 	check(old&&fresh&&hide_target&&!wire_open(f,fd[0],old),"open the target before replacement");
@@ -376,7 +375,7 @@ static void hidden_handles(void){
 	int replay=open(HIDE_ROOT "/old",O_CREAT|O_RDWR,0600);if(replay>=0)write(replay,"old",3);
 	if(replay>=0)close(replay);
 	f=fuse_new(&args,&hide_ops,sizeof(hide_ops),NULL);if(!f||pipe(fd)){check(false,"recreate hidden-name session");return;}
-	f->se->fd=fd[1];hide_session=f;uint64_t ino=wire_lookup(f,fd[0],"old");hide_target=find_node(f,"/old");
+	f->se->fd=fd[1];uint64_t ino=wire_lookup(f,fd[0],"old");hide_target=find_node(f,"/old");
 	check(ino&&!wire_open(f,fd[0],ino),"open a file before unlink");
 	dispatch(f,FUSE_UNLINK,1,NULL,0,"old");
 	fuse_out_header out={0};check(read(fd[0],&out,sizeof(out))==sizeof(out)&&!out.error,"unlink the opened name");

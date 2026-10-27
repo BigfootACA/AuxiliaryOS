@@ -29,7 +29,7 @@ header_func force_inline uint32_t atomic32_and(atomic32*v,uint32_t i){
 	return __sync_and_and_fetch(&v->counter,i);
 }
 header_func force_inline uint32_t atomic32_nand(atomic32*v,uint32_t i){
-	return __sync_nand_and_fetch(&v->counter,i);
+	return __atomic_nand_fetch(&v->counter,i,__ATOMIC_SEQ_CST);
 }
 header_func force_inline uint32_t atomic32_add(atomic32*v,uint32_t i){
 	return __sync_add_and_fetch(&v->counter,i);
@@ -104,7 +104,7 @@ header_func force_inline uint64_t atomic64_and(atomic64*v,uint64_t i){
 	return __sync_and_and_fetch(&v->counter,i);
 }
 header_func force_inline uint64_t atomic64_nand(atomic64*v,uint64_t i){
-	return __sync_nand_and_fetch(&v->counter,i);
+	return __atomic_nand_fetch(&v->counter,i,__ATOMIC_SEQ_CST);
 }
 header_func force_inline uint64_t atomic64_add(atomic64*v,uint64_t i){
 	return __sync_add_and_fetch(&v->counter,i);

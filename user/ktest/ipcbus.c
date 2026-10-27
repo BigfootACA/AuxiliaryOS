@@ -353,8 +353,8 @@ static void test_values(void){
 	ipcbus_writer w;
 	ipcbus_value*tree,*copy;
 	ipcbus_view root;
-	const void*data;
-	size_t len;
+	const void*data=NULL;
+	size_t len=0;
 	int64_t i;
 	tree=ipcbus_value_map();
 	ipcbus_value_set(tree,"text",ipcbus_value_string("\xe4\xb8\xad\xe6\x96\x87"));

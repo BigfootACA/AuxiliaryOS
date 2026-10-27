@@ -51,7 +51,8 @@ target-flags-user-gui-image-animation.c.o += \
 # The GIF loader keeps its 32 KiB LZW table on the stack (thread default 256 KiB),
 # so like FreeType's smooth.c it is built outside LTO with a matching stack bound.
 target-flags-user-gui-image-raster.c.o += -I$(TOPDIR)/libs/stb -Wno-unused-function -Wno-cast-qual -Wno-sign-compare
-target-flags-user-gui-image-raster.c.o += -fno-lto -Werror=stack-usage=40960
+target-flags-user-gui-image-raster.c.o += -fno-lto $(call stack-limit,40960)
+target-flags-user-gui-image-raster.c.o += -isystem $(shell $(CC) -print-file-name=include)
 target-flags-user-gui += -fPIC
 ifeq ($(ARCH),arm64)
 target-user-gui-lvgl += $(O)/user/gui/image-sve2.S.o

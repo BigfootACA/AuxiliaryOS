@@ -108,6 +108,11 @@
 #define cdecl_attr_msabi cdecl_attr(ms_abi)
 #define cdecl_attr_hidden cdecl_attr_visibility(hidden)
 #define cdecl_attr_used cdecl_attr(used)
+#if defined(__clang__)
+#define cdecl_attr_externally_visible
+#else
+#define cdecl_attr_externally_visible cdecl_attr(externally_visible)
+#endif
 #define cdecl_attr_unused cdecl_attr(unused)
 #define cdecl_attr_packed cdecl_attr(packed)
 #define cdecl_attr_constructor cdecl_attr(constructor)

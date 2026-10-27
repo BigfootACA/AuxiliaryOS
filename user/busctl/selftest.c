@@ -60,8 +60,8 @@ static void test_parser_fds(void){
 static void test_strict_json(void){
 	static const char*invalid[]={"{","","true false","{\"a\":1}junk","  "};
 	ipcbus_writer writer;
-	const void*data;
-	size_t length;
+	const void*data=NULL;
+	size_t length=0;
 	ipcbus_view view;
 	char error[160];
 	bool rejected=true;

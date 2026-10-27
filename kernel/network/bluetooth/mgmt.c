@@ -156,7 +156,7 @@ int hci_conn_call(struct hci_conn*c,int(*fn)(struct hci_conn*,void*),void*data){
 	kref_get(&c->ref);
 	r=m?queue_job(m,&job):ENODEV;
 	mutex_unlock(&hdev->conn_lock);
-	if(!r){while(wait_for_completion(&job.done)==EINTR);r=job.result;}
+	if(!r){while(wait_for_completion(&job.done)==EINTR){}r=job.result;}
 	hci_conn_put(c);return r;
 }
 
@@ -586,7 +586,7 @@ static int submit_call(ipcbus_kcall*call,struct hci_mgmt*m,enum job_type type){
 		}
 	}
 	r=queue_job(m,j);
-	if(!r){while(wait_for_completion(&j->done)==EINTR);r=j->result;}
+	if(!r){while(wait_for_completion(&j->done)==EINTR){}r=j->result;}
 done:
 	release_job(j);return -r;
 }

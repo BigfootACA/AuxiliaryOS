@@ -96,8 +96,9 @@ static void test_malformed_db(void){
 	const char*path=TEST_DIRECTORY "/hive-parsing-db.hive";
 	size_t length;
 	uint8_t*data;
-	check(gui_test_make_bigdata_hive(path)==0&&(data=read_file(path,&length))!=NULL,
-		"read a valid db fixture");
+	bool ready=gui_test_make_bigdata_hive(path)==0&&(data=read_file(path,&length))!=NULL;
+	check(ready,"read a valid db fixture");
+	if(!ready)return;
 	put32(data,0x10be,2);
 	check(write_file(path,data,length)==0,"declare more fragments than the block list holds");
 	hive_h*hive=hivex_open(path,HIVEX_OPEN_WRITE);
@@ -107,8 +108,9 @@ static void test_malformed_db(void){
 		"a short db block list is rejected before reading it");
 	hivex_close(hive),free(data),unlink(path);
 
-	check(gui_test_make_bigdata_hive(path)==0&&(data=read_file(path,&length))!=NULL,
-		"read another valid db fixture");
+	ready=gui_test_make_bigdata_hive(path)==0&&(data=read_file(path,&length))!=NULL;
+	check(ready,"read another valid db fixture");
+	if(!ready)return;
 	put32(data,0x10b8,(uint32_t)-(int32_t)8);
 	put32(data,0x10c0,(uint32_t)-(int32_t)8),put32(data,0x10c4,0xc8);
 	put32(data,0x10c8,(uint32_t)-(int32_t)0x8008);
@@ -125,8 +127,9 @@ static void test_short_records(void){
 	const char*path=TEST_DIRECTORY "/hive-parsing-short.hive";
 	size_t length;
 	uint8_t*data;
-	check(gui_test_make_hive(path)==0&&(data=read_file(path,&length))!=NULL,
-		"read a base hive for short-record fixtures");
+	bool ready=gui_test_make_hive(path)==0&&(data=read_file(path,&length))!=NULL;
+	check(ready,"read a base hive for short-record fixtures");
+	if(!ready)return;
 	put32(data,0x1020,(uint32_t)-(int32_t)8),put32(data,0x1028,0xfd8);
 	check(write_file(path,data,length)==0,"write a short root record");
 	hive_h*hive=hivex_open(path,HIVEX_OPEN_WRITE);
@@ -134,8 +137,9 @@ static void test_short_records(void){
 		"a short nk record is rejected by node name reads");
 	hivex_close(hive),free(data),unlink(path);
 
-	check(gui_test_make_bigdata_hive(path)==0&&(data=read_file(path,&length))!=NULL,
-		"read a db hive for a short value record");
+	ready=gui_test_make_bigdata_hive(path)==0&&(data=read_file(path,&length))!=NULL;
+	check(ready,"read a db hive for a short value record");
+	if(!ready)return;
 	put32(data,0x109c,(uint32_t)-(int32_t)8),put32(data,0x10a4,0x8f5c);
 	check(write_file(path,data,length)==0,"write a short vk record");
 	hive=hivex_open(path,HIVEX_OPEN_WRITE),errno=0;

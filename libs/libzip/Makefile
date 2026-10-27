@@ -1,4 +1,7 @@
 libzip-upstream-dir := $(TOPDIR)/libs/libzip/upstream/lib
+ifeq ($(ARCH),x86_64)
+target-flags-libs-libzip += -Wno-error=frame-larger-than
+endif
 libzip-exclude := \
 	zip_algorithm_bzip2.c zip_algorithm_deflate.c zip_algorithm_xz.c zip_algorithm_zstd.c \
 	zip_crypto_commoncrypto.c zip_crypto_gnutls.c zip_crypto_mbedtls.c zip_crypto_openssl.c zip_crypto_win.c \
@@ -20,7 +23,7 @@ target-flags-libs-libzip += -fPIC -iquote $(TOPDIR)/libs/libzip \
 	-I$(TOPDIR)/libs/libzip -I$(TOPDIR)/libs/libzip/include -I$(libzip-upstream-dir) \
 	-include $(TOPDIR)/libs/libzip/zipfs-kernel.h -Wno-unused-parameter
 # Nonseekable sources use an 8 KiB skip buffer; URL sources are seekable.
-target-flags-libs-libzip-upstream-lib-zip_source_window.c.o += -fno-lto -Wno-error=stack-usage=4096
+target-flags-libs-libzip-upstream-lib-zip_source_window.c.o += -fno-lto $(stack-warning-only)
 
 $(O)/libs/libzip/zip_err_str.c: $(TOPDIR)/libs/libzip/upstream/cmake/GenerateZipErrorStrings.cmake \
 	$(libzip-upstream-dir)/zip.h $(libzip-upstream-dir)/zipint.h

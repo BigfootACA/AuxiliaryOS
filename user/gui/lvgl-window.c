@@ -92,7 +92,6 @@ struct aux_lv_window{
 };
 
 static bool aux_lv_ready;
-static uint32_t aux_lv_millis;
 
 static int aux_lv_dispatch_input_event(
 	aux_lv_window*window,const struct window_event*event
@@ -117,7 +116,6 @@ int aux_lv_init(void){
 	if(aux_lv_ready)return 0;
 	lv_init();
 	(void)aux_lv_gfx2d_init();
-	aux_lv_millis=0;
 	aux_lv_ready=true;
 	return 0;
 }
@@ -129,7 +127,6 @@ void aux_lv_deinit(void){
 }
 
 void aux_lv_tick(uint32_t milliseconds){
-	aux_lv_millis+=milliseconds;
 	lv_tick_inc(milliseconds);
 }
 

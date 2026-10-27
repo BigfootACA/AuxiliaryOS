@@ -7,7 +7,7 @@
 
 #define DECL_WRAPPER(_ret,_name,_decl,_arg)\
 	_ret(*impl_##_name) _decl=__##_name##_fallback;\
-	weak_func cdecl_attr(used,externally_visible) _ret _name _decl{\
+	weak_func cdecl_attr_used cdecl_attr_externally_visible _ret _name _decl{\
 		assert(impl_##_name!=NULL);\
 		return impl_##_name _arg;\
 	}

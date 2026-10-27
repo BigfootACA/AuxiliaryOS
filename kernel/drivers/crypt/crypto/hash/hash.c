@@ -33,8 +33,8 @@ struct crypto_hash{
 	}context;
 };
 
-static bool hash_simd_begin(crypto_hash*hash){
 #if defined(__aarch64__)
+static bool hash_simd_begin(crypto_hash*hash){
 	uint64_t cap=0;
 	if(hash->software)return false;
 	switch(hash->algorithm){
@@ -44,11 +44,8 @@ static bool hash_simd_begin(crypto_hash*hash){
 		default:return false;
 	}
 	return crypto_simd_begin(cap|HWCAP_ASIMD);
-#else
-	(void)hash;
-	return false;
-#endif
 }
+#endif
 
 static int hash_update_chunk(crypto_hash*hash,const void*data,size_t length){
 #if defined(__aarch64__)

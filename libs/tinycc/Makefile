@@ -8,7 +8,7 @@ tcc-target-flag := -DTCC_TARGET_X86_64
 endif
 ifneq ($(tcc-target),)
 target-flags-libs-tinycc += -DUSER -fPIC -fno-lto -ffunction-sections -fdata-sections \
-	-std=gnu11 -Wno-error -Wno-unused-parameter -Wno-error=stack-usage=4096 \
+	-std=gnu11 -Wno-error -Wno-unused-parameter $(stack-warning-only) \
 	$(tcc-target-flag) -I$(TOPDIR)/libs/script-math/include \
 	-iquote $(TOPDIR)/libs/tinycc -include $(TOPDIR)/libs/tinycc/compat.h
 target-flags-libs-tinycc-upstream-lib += -fno-stack-protector

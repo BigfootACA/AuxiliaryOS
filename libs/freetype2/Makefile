@@ -27,7 +27,7 @@ target-flags-libs-freetype2 += \
 	-I$(TOPDIR)/libs/lvgl/src \
 	-Wno-cast-function-type \
 	-Wno-implicit-fallthrough \
-	-Wno-maybe-uninitialized \
+	$(call gcc-only,-Wno-maybe-uninitialized) \
 	-Wno-missing-field-initializers \
 	-Wno-old-style-definition \
 	-Wno-sign-compare \
@@ -35,7 +35,7 @@ target-flags-libs-freetype2 += \
 	-Wno-unused-parameter \
 	-Wno-unused-variable
 
-target-flags-libs-freetype2-upstream-src-smooth-smooth.c.o += -fno-lto -Werror=stack-usage=32768
+target-flags-libs-freetype2-upstream-src-smooth-smooth.c.o += -fno-lto $(call stack-limit,32768)
 
 ifeq ($(ARCH),arm64)
 # Only liblvgl.so links FreeType: user code on normal memory, as for LVGL.
