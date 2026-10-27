@@ -31,7 +31,13 @@ static int memory_region(kvm_vm*vm,mm_struct*mm,uint64_t address){
 	struct kvm_userspace_memory_region region;
 	if(mm_copy_from_user(mm,&region,address,sizeof(region)))return EFAULT;
 	if(region.slot>=VIRT_MEMORY_SLOT_COUNT||region.flags&~KVM_MEM_READONLY)return EINVAL;
-	if(region.memory_size>SIZE_MAX||region.userspace_addr>UINTN_MAX)return EINVAL;
+	if(region.userspace_addr>UINTPTR_MAX||region.memory_size>UINT64_MAX-region.guest_phys_addr||
+		region.guest_phys_addr>=(UINT64_C(1)<<vm->info.max_ipa_bits)||
+		region.memory_size>(UINT64_C(1)<<vm->info.max_ipa_bits)-region.guest_phys_addr||
+		region.memory_size>UINTN_MAX-region.userspace_addr)return EINVAL;
+#if UINTPTR_MAX<UINT64_MAX
+	if(region.memory_size>SIZE_MAX)return EOVERFLOW;
+#endif
 	virt_user_region old;
 	int checked=virt_user_memory_get_slot(vm->source,region.slot,&old);
 	if(checked)return checked;

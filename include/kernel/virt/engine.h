@@ -207,7 +207,8 @@ typedef struct virt_engine_info{
 typedef struct virt_engine_ops{
 	int(*probe)(virt_engine_info*info);
 	int(*create_vm)(virt_memory_view*memory,void**backend);
-	void(*destroy_vm)(void*backend);
+	/* Failure leaves the backend and every retained owner record intact. */
+	int(*destroy_vm)(void*backend);
 	int(*replace_memory)(void*backend,virt_memory_view*memory);
 	/* Allocation-free synchronous descriptor retirement + TLB completion;
 	 * may run under a source-MM spinlock while guest execution is active. */

@@ -100,8 +100,18 @@ int virt_vm_copy_memory(virt_vm*vm,size_t offset,void*data,size_t size,bool writ
 	if(virt_vm_capability(vm,VIRT_CAP_DEDICATED_MEMORY))return ENOTSUP;
 	int result=mutex_lock(&vm->control);
 	if(result)return result;
-	result=vm->destroyed?ESHUTDOWN:
+	result=vm->destroyed?ESHUTDOWN:offset>vm->owned_size||size>vm->owned_size-offset?EINVAL:
 		vm->engine->ops->copy_memory?vm->engine->ops->copy_memory(vm->backend,offset,data,size,write):native_copy(vm,offset,data,size,write);
+	mutex_unlock(&vm->control);
+	return result;
+}
+
+int virt_vm_memory_range(virt_vm*vm,size_t offset,size_t size){
+	if(!vm)return EINVAL;
+	int result=mutex_lock(&vm->control);
+	if(result)return result;
+	result=vm->destroyed?ESHUTDOWN:offset>vm->owned_size||
+		size>vm->owned_size-offset?EINVAL:0;
 	mutex_unlock(&vm->control);
 	return result;
 }
@@ -112,7 +122,8 @@ int virt_vm_boot(virt_vm*vm,const virt_boot*boot){
 	if(virt_vm_capability(vm,boot->lend?VIRT_CAP_MEMORY_LEND:VIRT_CAP_MEMORY_SHARE))return ENOTSUP;
 	int result=mutex_lock(&vm->control);
 	if(result)return result;
-	result=vm->stopped?ESHUTDOWN:vm->engine->ops->boot(vm->backend,boot);
+	result=vm->stopped?ESHUTDOWN:!boot->dtb_size||boot->dtb_offset>vm->owned_size||
+		boot->dtb_size>vm->owned_size-boot->dtb_offset?EINVAL:vm->engine->ops->boot(vm->backend,boot);
 	mutex_unlock(&vm->control);
 	return result;
 }

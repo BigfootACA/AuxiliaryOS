@@ -164,6 +164,8 @@ struct mm_struct{
 extern mm_struct*mm_new(void);
 extern mm_struct*mm_ref(mm_struct*mm);
 extern void mm_unref(mm_struct*mm);
+extern bool mm_object_get(mm_struct*mm);
+extern void mm_object_put(mm_struct*mm);
 
 // kernel/mm/vma.c: make mm the address space of the calling cpu
 extern void mm_activate(mm_struct*mm);

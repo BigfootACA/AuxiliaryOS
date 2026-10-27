@@ -11,6 +11,10 @@ typedef struct virt_vcpu virt_vcpu;
 extern virt_vm*virt_vm_create(virt_engine_kind kind,unsigned ipa_bits);
 extern virt_vm*virt_vm_ref(virt_vm*vm);
 extern void virt_vm_unref(virt_vm*vm);
+/* Failed final teardown keeps the complete VM owner in quarantine until a
+ * retry confirms that the provider has released it. */
+extern unsigned virt_vm_quarantine_count(void);
+extern int virt_vm_retry_quarantine(void);
 extern int virt_vm_get_info(const virt_vm*vm,virt_engine_info*info);
 /* Old snapshots remain valid after an update, VM stop or VM destruction. */
 extern virt_memory_view*virt_vm_memory(virt_vm*vm);
@@ -32,6 +36,7 @@ extern bool virt_vm_memory_revoked(virt_vm*vm);
 extern int virt_vm_stop(virt_vm*vm);
 extern int virt_vm_capability(const virt_vm*vm,virt_capability capability);
 extern int virt_vm_alloc_memory(virt_vm*vm,size_t size);
+extern int virt_vm_memory_range(virt_vm*vm,size_t offset,size_t size);
 extern int virt_vm_copy_memory(virt_vm*vm,size_t offset,void*data,size_t size,bool write);
 extern int virt_vm_boot(virt_vm*vm,const virt_boot*boot);
 extern int virt_vm_reset(virt_vm*vm);

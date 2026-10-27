@@ -47,8 +47,9 @@ static int native_create_vm(virt_memory_view*memory,void**backend){
 	return 0;
 }
 
-static void native_destroy_vm(void*backend){
+static int native_destroy_vm(void*backend){
 	arm64_native_vm_unref(backend);
+	return 0;
 }
 
 static int native_replace_memory(void*backend,virt_memory_view*memory){

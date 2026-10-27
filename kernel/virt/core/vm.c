@@ -1,8 +1,27 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"vm-objects.h"
+#include<kernel/core/log.h>
 #include<errno.h>
 #include<stdlib.h>
+
+static virt_vm*quarantine;
+static spinlock quarantine_lock=spinlock_initiator;
+
+static void vm_dispose(virt_vm*vm){
+	virt_memory_view_unref(vm->memory);
+	free(vm);
+}
+
+static void vm_quarantine(virt_vm*vm){
+	uintn_t flags=spinlock_lock_irqsave(&quarantine_lock);
+	vm->quarantine_next=quarantine;
+	quarantine=vm;
+	unsigned count=0;
+	for(virt_vm*item=quarantine;item;item=item->quarantine_next)count++;
+	spinlock_unlock_irqrestore(&quarantine_lock,flags);
+	log_warn("VM teardown retained in quarantine (%u pending)",count);
+}
 
 virt_vm*virt_vm_create(virt_engine_kind kind,unsigned ipa_bits){
 	virt_engine_info info;
@@ -39,9 +58,44 @@ virt_vm*virt_vm_ref(virt_vm*vm){
 
 void virt_vm_unref(virt_vm*vm){
 	if(!vm||__atomic_sub_fetch(&vm->refs,1,__ATOMIC_ACQ_REL))return;
-	vm->engine->ops->destroy_vm(vm->backend);
-	virt_memory_view_unref(vm->memory);
-	free(vm);
+	if(vm->engine->ops->destroy_vm(vm->backend))vm_quarantine(vm);
+	else vm_dispose(vm);
+}
+
+unsigned virt_vm_quarantine_count(void){
+	uintn_t flags=spinlock_lock_irqsave(&quarantine_lock);
+	unsigned count=0;
+	for(virt_vm*item=quarantine;item;item=item->quarantine_next)count++;
+	spinlock_unlock_irqrestore(&quarantine_lock,flags);
+	return count;
+}
+
+int virt_vm_retry_quarantine(void){
+	uintn_t flags=spinlock_lock_irqsave(&quarantine_lock);
+	virt_vm*vm=quarantine;
+	quarantine=NULL;
+	spinlock_unlock_irqrestore(&quarantine_lock,flags);
+	virt_vm*failed=NULL;
+	int result=0,error=0;
+	while(vm){
+		virt_vm*next=vm->quarantine_next;
+		vm->quarantine_next=NULL;
+		result=vm->engine->ops->destroy_vm(vm->backend);
+		if(result){vm->quarantine_next=failed;failed=vm;error=result;}
+		else vm_dispose(vm);
+		vm=next;
+	}
+	if(failed){
+		flags=spinlock_lock_irqsave(&quarantine_lock);
+		while(failed){
+			virt_vm*next=failed->quarantine_next;
+			failed->quarantine_next=quarantine;
+			quarantine=failed;
+			failed=next;
+		}
+		spinlock_unlock_irqrestore(&quarantine_lock,flags);
+	}
+	return error;
 }
 
 int virt_vm_get_info(const virt_vm*vm,virt_engine_info*info){

@@ -25,6 +25,7 @@ struct virt_vm{
 	virt_memory_view*memory;
 	virt_vcpu*vcpus;
 	size_t owned_size;
+	virt_vm*quarantine_next;
 };
 
 struct virt_vcpu{
