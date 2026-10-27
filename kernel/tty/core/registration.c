@@ -104,6 +104,18 @@ static int tty_register_backend(
 	return 0;
 }
 
+void tty_console_requested(char*requested,size_t size){
+	memzero(requested,size);
+	if(cmdline_get_value(requested,size,"console")){
+		char*options=strchr(requested,',');
+		if(options)*options=0;
+	}
+}
+
+device*tty_console_choose(device*selected,device*boot,device*physical,device*first){
+	return selected?:boot?:physical?:first;
+}
+
 int tty_populate(void){
 	int r;
 	unsigned registered=0;
@@ -114,10 +126,7 @@ int tty_populate(void){
 	device*console;
 	device*selected=NULL;
 	char requested[64]={0};
-	if(cmdline_get_value(requested,sizeof(requested),"console")){
-		char*options=strchr(requested,',');
-		if(options)*options=0;
-	}
+	tty_console_requested(requested,sizeof(requested));
 	if((l=list_first_ext(drv_devices)))do{
 		LIST_DATA_DECLARE(dev,l,device*);
 		if(!serial_output(dev))continue;
@@ -132,7 +141,7 @@ int tty_populate(void){
 		if(registered)log_info("registered %u additional tty devices",registered);
 		return 0;
 	}
-	console=selected?:boot?:physical?:first;
+	console=tty_console_choose(selected,boot,physical,first);
 	if(unlikely(!console))RET(ENODEV);
 	if(unlikely((r=tty_register_port("console",5,1,console))!=0))RET(r);
 	if(unlikely((r=tty_register_port("tty0",4,0,console))!=0))RET(r);

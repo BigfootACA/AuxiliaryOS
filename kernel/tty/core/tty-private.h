@@ -12,6 +12,9 @@
 #include<kernel/fs/filesystem.h>
 #include<termios.h>
 
+extern void tty_console_requested(char*requested,size_t size);
+extern device*tty_console_choose(device*selected,device*boot,device*physical,device*first);
+
 typedef struct tty_port{
 	list node;
 	device*backend;

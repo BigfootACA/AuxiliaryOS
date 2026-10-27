@@ -34,8 +34,10 @@ fi
 echo "x86 context switch ABI selftest passed"
 run_case(){
 	local name="$1" args="$2" esp="$LOGDIR/esp-$1" log="$LOGDIR/$1.log"
-	local cpus=1
-	[ "$name" != kernel ]||cpus=4
+	local cpus="${X86_TEST_CPUS:-4}"
+	local status=0
+	local limit="${BOOT_TIMEOUT:-720}"
+	case "$name" in tlb-timeout|late-ap)limit=15;;esac
 	args="$args usb_gadget_functions=adb"
 	local count=0 item
 	for item in $args;do
@@ -50,15 +52,17 @@ run_case(){
 	cp "$BUILD_DIR/test-initramfs.cpio" "$esp/initramfs.cpio"
 	printf '%s\n' "$args" >"$esp/cmdline.txt"
 	cp "$UEFI_VARS" "$LOGDIR/vars-$name.fd"
-	timeout "${BOOT_TIMEOUT:-720}" "$QEMU" -machine q35 -accel "${QEMU_ACCEL:-kvm}" \
+	timeout "$limit" "$QEMU" -machine q35 -accel "${QEMU_ACCEL:-kvm}" \
 		-cpu "${QEMU_CPU:-host}" -smp "$cpus" -m 512 -display none -no-reboot \
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
 		-drive file=fat:rw:"$esp",format=raw -serial "file:$log" \
+		-qmp "unix:$LOGDIR/$name.qmp,server=on,wait=off" \
+		-gdb "unix:$LOGDIR/$name.gdb,server=on,wait=off" \
 		-vga none -device virtio-gpu-pci,disable-legacy=on,xres=1024,yres=768 \
 		-device virtio-tablet-pci -device virtio-keyboard-pci \
 		-device virtio-rng-pci,disable-legacy=on \
-		>"$LOGDIR/$name-qemu.log" 2>&1||return 1
+		>"$LOGDIR/$name-qemu.log" 2>&1||status=$?
 	local running
 	running="$(grep -a 'Command line:' "$log"|head -1|tr -d '\r')"
 	count=0
@@ -69,15 +73,37 @@ run_case(){
 		esac
 	done
 	[ "$count" = 1 ]||return 1
+	case "$name" in
+		tlb-timeout)
+			[ "$status" = 124 ]||return 1
+			grep -aq 'x86 TLB completion timed out:.*pending APIC mask .*0000000000000002' "$log"||return 1
+			if grep -aq 'TLB timeout incorrectly returned' "$log";then return 1;fi
+			return 0;;
+		late-ap)
+			[ "$status" = 124 ]||return 1
+			grep -aq 'x86 late AP test: rejected before online publication' "$log"||return 1
+			grep -aq 'startup closed, late APs discarded' "$log"||return 1
+			if grep -aq 'Booting secondary CPU' "$log";then return 1;fi
+			return 0;;
+	esac
+	[ "$status" = 0 ]||return 1
 	grep -aq 'Powering off' "$log"||return 1
 	if grep -aqE 'PANIC|x86 exception|FAIL:|[1-9][0-9]* failed' "$log";then
 		return 1
 	fi
+	grep -aq "x86 discovered $cpus CPUs" "$log"||return 1
+	[ "$(grep -ac 'Booting kernel on CPU' "$log")" = 1 ]||return 1
+	[ "$(grep -ac 'Booting secondary CPU' "$log"||true)" = "$((cpus-1))" ]||return 1
+	if [ "$name" = scheduler ];then
+		grep -aqE 'scheduler self test done: [1-9][0-9]* passed, 0 failed' "$log"||return 1
+		return 0
+	fi
 	if [ "$name" = kernel ];then
-		grep -aq 'x86 limited to one CPU; AP startup disabled until TLB shootdown exists' "$log"||return 1
-		[ "$(grep -ac 'Booting kernel on CPU' "$log")" = 1 ]||return 1
-		if grep -aq 'Booting secondary CPU' "$log";then return 1;fi
 		grep -aq 'x86 firmware selftest: bounds and unaligned table reads passed' "$log"||return 1
+		grep -aq 'x86 delayed NMI test: waited for completion' "$log"||return 1
+		grep -aq 'x86 subtree reuse test: 64 detach/free/reuse rounds with remote walkers passed' "$log"||return 1
+		grep -aq 'x86 TLB shootdown stress: 3 readers, 2048 remaps, 0 stale reads; IRQ-off lock wait passed' "$log"||return 1
+		grep -aq 'console policy: first value, comma options and 16 fallback combinations passed' "$log"||return 1
 		grep -aqE 'memory management self test done: [1-9][0-9]* passed, 0 failed' "$log"||return 1
 		grep -aqE 'scheduler self test done: [1-9][0-9]* passed, 0 failed' "$log"||return 1
 	elif [ "$name" = desktop ];then
@@ -92,7 +118,15 @@ run_case(){
 	fi
 	[ "$QUIET" = 1 ]||tail -n 10 "$log"
 }
-run_case kernel "loglevel=6 bootlogo=1 console=ttyS0,115200 x86_platform_selftest mm_selftest sched_selftest kernel_only_test"
-run_case user "loglevel=6 bootlogo=1 console=ttyS0,115200 x86_context_selftest poweroff_after_test"
-run_case desktop "loglevel=6 bootlogo=0 console=ttyS0,115200 desktop_smoke_test"
+for test_case in ${X86_TEST_CASES:-kernel user desktop tlb-timeout late-ap};do
+	case "$test_case" in
+		kernel)run_case kernel "loglevel=6 bootlogo=1 console=ttyS0,115200 console=ttyS1,9600 x86_platform_selftest driver_selftest=tty-console-policy mm_selftest sched_selftest kernel_only_test";;
+		user)run_case user "loglevel=6 bootlogo=1 console=ttyS0,115200 x86_context_selftest poweroff_after_test ${X86_KTEST_ONLY:+ktest_only=$X86_KTEST_ONLY}";;
+		desktop)run_case desktop "loglevel=6 bootlogo=0 console=ttyS0,115200 desktop_smoke_test";;
+		tlb-timeout)run_case tlb-timeout "loglevel=6 panic=0 console=ttyS0 x86_tlb_timeout_test mm_selftest kernel_only_test";;
+		late-ap)run_case late-ap "loglevel=6 panic=0 console=ttyS0 x86_smp_late_test kernel_only_test";;
+		scheduler)run_case scheduler "loglevel=6 bootlogo=0 console=ttyS0 sched_selftest kernel_only_test";;
+		*)echo "unknown x86 case: $test_case" >&2;exit 2;;
+	esac
+done
 echo "x86_64 UEFI kernel, userspace and desktop cases passed"

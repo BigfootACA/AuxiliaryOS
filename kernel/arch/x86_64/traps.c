@@ -45,6 +45,7 @@ extern void x86_syscall_entry(void);
 extern void x86_load_gdt(struct descriptor_pointer*pointer);
 extern void x86_irq_vector(cpu_context*ctx);
 extern void x86_tlb_interrupt(void);
+extern bool x86_tlb_test_fault(cpu_context*ctx);
 
 static struct trap_cpu*current_traps(void){
 	cpu*c=arch_get_cpu_pointer();
@@ -89,6 +90,7 @@ void x86_trap_handler(cpu_context*ctx){
 	cpu_context_x86_64*r=&ctx->x86_64;
 	/* Shootdowns must also complete while a target holds an irqsave lock. */
 	if(r->vector==2){x86_tlb_interrupt();return;}
+	if(r->vector==14&&x86_tlb_test_fault(ctx))return;
 	struct trap_cpu*s=current_traps();
 	bool user=(r->cs&3)==3;
 	task*t=task_current();
