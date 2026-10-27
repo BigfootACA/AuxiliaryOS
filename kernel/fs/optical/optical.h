@@ -63,6 +63,7 @@ struct optical_node{
 	uint64_t size;
 	uint64_t allocated;
 	uint64_t ino;
+	unsigned depth;
 	mode_t mode;
 	file_type type;
 	file_times times;

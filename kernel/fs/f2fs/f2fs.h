@@ -1,0 +1,189 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_FS_F2FS_F2FS_H
+#define KERNEL_FS_F2FS_F2FS_H
+
+#include"../optical/optical.h"
+
+#define F2FS_MAGIC 0xf2f52010U
+#define F2FS_BLOCK_SIZE 4096U
+#define F2FS_BLOCKS_PER_SEG 512U
+#define F2FS_SIT_VBLOCKS_MASK 0x03ffU
+#define F2FS_SUPER_OFFSET 1024U
+#define F2FS_SUPER_SIZE 3072U
+#define F2FS_SUPER_CRC_OFFSET 3068U
+#define F2FS_ROOT_INO_DEFAULT 3U
+#define F2FS_NAME_MAX 255U
+#define F2FS_SYMLINK_MAX 4096U
+#define F2FS_DIRECTORY_MAX (64U*1024U*1024U)
+
+#define F2FS_NAT_ENTRY_SIZE 9U
+#define F2FS_SIT_ENTRY_SIZE 74U
+#define F2FS_NAT_ENTRY_PER_BLOCK (F2FS_BLOCK_SIZE/F2FS_NAT_ENTRY_SIZE)
+#define F2FS_SIT_ENTRY_PER_BLOCK (F2FS_BLOCK_SIZE/F2FS_SIT_ENTRY_SIZE)
+#define F2FS_SUMMARY_SIZE 7U
+#define F2FS_SUM_FOOTER_SIZE 5U
+#define F2FS_ENTRIES_IN_SUM 512U
+#define F2FS_SUM_JOURNAL_SIZE (F2FS_BLOCK_SIZE-F2FS_SUM_FOOTER_SIZE-F2FS_ENTRIES_IN_SUM*F2FS_SUMMARY_SIZE)
+#define F2FS_NAT_JOURNAL_ENTRY_SIZE 13U
+#define F2FS_SIT_JOURNAL_ENTRY_SIZE 78U
+
+#define F2FS_CP_MIN_CHECKSUM 192U
+#define F2FS_CP_CHECKSUM (F2FS_BLOCK_SIZE-4U)
+#define F2FS_CP_UMOUNT 0x00000001U
+#define F2FS_CP_COMPACT_SUM 0x00000004U
+#define F2FS_CP_FASTBOOT 0x00000020U
+#define F2FS_CP_NAT_BITS 0x00000080U
+#define F2FS_CP_LARGE_NAT_BITMAP 0x00000400U
+
+#define F2FS_FEATURE_ENCRYPT 0x00000001U
+#define F2FS_FEATURE_BLKZONED 0x00000002U
+#define F2FS_FEATURE_EXTRA_ATTR 0x00000008U
+#define F2FS_FEATURE_INODE_CHKSUM 0x00000020U
+#define F2FS_FEATURE_FLEXIBLE_INLINE_XATTR 0x00000040U
+#define F2FS_FEATURE_INODE_CRTIME 0x00000100U
+#define F2FS_FEATURE_COMPRESSION 0x00002000U
+#define F2FS_FEATURE_DEVICE_ALIAS 0x00008000U
+#define F2FS_FEATURE_PACKED_SSA 0x00010000U
+
+#define F2FS_INLINE_XATTR 0x01U
+#define F2FS_INLINE_DATA 0x02U
+#define F2FS_INLINE_DENTRY 0x04U
+#define F2FS_EXTRA_ATTR 0x20U
+#define F2FS_COMPR_FL 0x00000004U
+
+#define F2FS_XATTR_MAGIC 0xf2f52011U
+#define F2FS_XATTR_INDEX_ENCRYPTION 9U
+
+#define F2FS_NULL_ADDR 0x00000000U
+#define F2FS_NEW_ADDR 0xffffffffU
+#define F2FS_COMPRESS_ADDR 0xfffffffeU
+#define F2FS_COMPRESS_LZ4 1U
+#define F2FS_COMPRESS_ZSTD 2U
+#define F2FS_COMPRESS_HEADER 24U
+
+#define F2FS_INODE_ADDR_OFFSET 360U
+#define F2FS_INODE_NID_OFFSET 4052U
+#define F2FS_NODE_FOOTER_OFFSET 4072U
+#define F2FS_DEF_ADDRS_PER_INODE 923U
+#define F2FS_ADDRS_PER_BLOCK 1018U
+#define F2FS_DEFAULT_INLINE_XATTR_ADDRS 50U
+
+#define F2FS_DENTRY_BITMAP_SIZE 27U
+#define F2FS_DENTRY_RESERVED_SIZE 3U
+#define F2FS_DENTRY_SIZE 11U
+#define F2FS_DENTRY_PER_BLOCK 214U
+#define F2FS_SLOT_SIZE 8U
+#define F2FS_DIRECTORY_ENTRIES_MAX 65536U
+
+typedef struct f2fs_nat_entry{
+	uint32_t ino;
+	uint32_t block;
+	uint8_t version;
+}f2fs_nat_entry;
+
+typedef struct f2fs_sit_entry{
+	uint16_t vblocks;
+	uint8_t valid[64];
+	uint64_t mtime;
+}f2fs_sit_entry;
+
+typedef struct f2fs_nat_journal{
+	uint32_t nid;
+	f2fs_nat_entry entry;
+}f2fs_nat_journal;
+
+typedef struct f2fs_sit_journal{
+	uint32_t segno;
+	f2fs_sit_entry entry;
+}f2fs_sit_journal;
+
+typedef struct f2fs_volume{
+	uint32_t feature;
+	uint32_t root_ino;
+	uint32_t segment_count_sit;
+	uint32_t segment_count_nat;
+	uint32_t segment_count_main;
+	uint32_t segment0_blkaddr;
+	uint32_t cp_blkaddr;
+	uint32_t sit_blkaddr;
+	uint32_t nat_blkaddr;
+	uint32_t ssa_blkaddr;
+	uint32_t main_blkaddr;
+	uint32_t cp_payload;
+	uint32_t sit_blocks;
+	uint32_t nat_blocks;
+	uint32_t max_nid;
+	uint32_t valid_node_count;
+	uint32_t valid_inode_count;
+	uint64_t block_count;
+	uint64_t user_block_count;
+	uint64_t valid_block_count;
+	uint8_t uuid[16];
+	uint8_t*cp;
+	size_t cp_size;
+	uint32_t cp_start;
+	uint32_t cp_flags;
+	uint32_t cp_pack_total;
+	uint32_t cp_pack_start;
+	uint8_t*sit_bitmap;
+	uint8_t*nat_bitmap;
+	size_t sit_bitmap_size;
+	size_t nat_bitmap_size;
+	f2fs_nat_journal*nat_journal;
+	size_t nat_journal_count;
+	f2fs_sit_journal*sit_journal;
+	size_t sit_journal_count;
+}f2fs_volume;
+
+typedef struct f2fs_dirent{
+	uint32_t ino;
+	char name[FILE_NAME_MAX];
+}f2fs_dirent;
+
+typedef struct f2fs_inode{
+	optical_super*super;
+	uint8_t*raw;
+	f2fs_dirent*entries;
+	size_t entry_count;
+	size_t entry_capacity;
+	uint64_t size;
+	uint64_t allocated;
+	uint32_t ino;
+	uint32_t flags;
+	uint32_t direct_addrs;
+	uint32_t extra_bytes;
+	uint32_t inline_xattr;
+	uint16_t mode;
+	uint8_t inline_flags;
+	uint8_t compress_algorithm;
+	uint8_t log_cluster_size;
+	uint16_t compress_flag;
+	bool encrypted;
+	bool compressed;
+}f2fs_inode;
+
+header_func f2fs_volume*f2fs_volume_of(optical_super*super){
+	return super?super->private:NULL;
+}
+
+header_func bool f2fs_test_bit(unsigned bit,const uint8_t*bitmap){
+	return bitmap[bit/8U]&(0x80U>>(bit&7U));
+}
+
+extern uint32_t f2fs_crc32(uint32_t seed,const void*data,size_t length);
+extern int f2fs_load_checkpoint(optical_super*super);
+extern int f2fs_nat_lookup(optical_super*super,uint32_t nid,f2fs_nat_entry*entry);
+extern int f2fs_sit_lookup(optical_super*super,uint32_t segno,f2fs_sit_entry*entry);
+extern int f2fs_valid_block(optical_super*super,uint32_t block);
+extern int f2fs_node_read(optical_super*super,uint32_t nid,uint8_t*block);
+extern int f2fs_load_root(optical_super*super);
+extern int f2fs_load(optical_super*super,uint64_t nid,optical_node**node);
+extern int f2fs_next(optical_node*directory,uint64_t*cursor,optical_entry*entry);
+extern int f2fs_map_block(f2fs_inode*inode,uint32_t logical,uint32_t*block);
+extern int f2fs_plain_read(f2fs_inode*inode,uint64_t offset,void*data,size_t length);
+extern int f2fs_read(optical_node*node,uint64_t offset,void*data,size_t length);
+extern int f2fs_compressed_read(optical_node*node,uint64_t offset,void*data,size_t length);
+extern int f2fs_directory_load(optical_node*node,f2fs_inode*inode);
+
+#endif

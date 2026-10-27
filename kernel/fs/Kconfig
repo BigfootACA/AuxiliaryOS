@@ -21,6 +21,23 @@ config EROFS_FS
 	bool "EROFS filesystem"
 	default y if FULL
 
+config EXFAT_FS
+	bool "Read-only exFAT filesystem"
+	default y if FULL
+
+config NTFS_FS
+	bool "Read-only NTFS filesystem"
+	default y if FULL
+
+config F2FS_FS
+	bool "Read-only F2FS filesystem"
+	default y if FULL
+	help
+	  Read checkpointed files, including LZ4-compressed clusters using
+	  the shared LZ4 decoder. Encrypted file data requires a key and
+	  is unavailable; zstd-compressed clusters are not supported.
+	  Recovery is not replayed and the backing media is never written.
+
 config 9P_FS
 	bool "9P filesystem"
 	default y if FULL
