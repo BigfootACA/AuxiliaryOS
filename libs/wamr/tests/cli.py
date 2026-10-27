@@ -6,6 +6,8 @@ import sys
 
 binary, directory = map(pathlib.Path, sys.argv[1:])
 cases = [
+    (['--selftest', str(directory)], 0, ''),
+    (['--help'], 0, 'wasm'),
     ([str(directory / 'ok.wasm')], 0, ''),
     (['-l', 'wasm', str(directory / 'ok.wasm')], 0, ''),
     (['-l', 'wasm'], 2, 'requires a binary file'),
@@ -23,5 +25,5 @@ for args, status, message in cases:
     result = subprocess.run([str(binary), *args], timeout=10,
                             capture_output=True, text=True)
     assert result.returncode == status, (args, result.returncode, result.stderr)
-    assert message in result.stderr, (args, result.stderr)
+    assert message in result.stderr + result.stdout, (args, result.stderr)
 print(f'wasm CLI: {len(cases)} cases passed (host backend stubs)')

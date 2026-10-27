@@ -36,9 +36,21 @@ int main(int argc,char**argv){
 	int status=0;
 	for(int i=1;i<argc;i++){
 		if(!strcmp(argv[i],"--help")){
-			puts("Usage: script [-l js|lua|py|c|wasm] [file | -e source]\n"
+			puts("Usage: script [-l js|lua|py"
+#ifdef SCRIPT_NATIVE
+			     "|c"
+#endif
+#ifdef SCRIPT_WASM
+			     "|wasm"
+#endif
+			     "] [file | -e source]\n"
 			     "Without a file, starts a line REPL (default js).\n"
-			     "C requires source; WASM requires a binary file.\n"
+#ifdef SCRIPT_NATIVE
+			     "C requires source.\n"
+#endif
+#ifdef SCRIPT_WASM
+			     "WASM requires a binary file.\n"
+#endif
 			     "JS/Lua/Python/C APIs: sys.call; Python: import sys; "
 			     "C: #include <script-sys.h>");
 			return 0;

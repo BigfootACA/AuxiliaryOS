@@ -145,25 +145,48 @@ result or trap fails. Text expressions and the REPL are rejected. This entry,
 input syntax and the following limits are experimental design choices, not a
 stable or user-approved ABI. WASI and the shared `sys.call` import ABI have not
 been implemented. No imports are accepted, so guest code has no host system
-capabilities in this slice.
+capabilities in this slice. The wrapper validates section order and duplicates,
+import/export framing and all export kind/index references before instantiation;
+WAMR then validates the complete instruction stream before creating an instance.
 
-WAMR's fast interpreter runs with software memory checks and a limit of
-1,000,000 interpreter dispatch units. Start sections and exports named
-`__post_instantiate`, `__wasm_call_ctors` or `_initialize` are rejected before
-instantiation. The budget covers the sole guest entry and its direct and
-indirect guest calls. It bounds dispatches, not elapsed time: one bulk memory
-operation can still process the bounded linear memory. Loader and instantiation
-work are outside that instruction budget. AOT, JIT, shared memory and threads
-are disabled.
+WAMR's fast interpreter runs with software memory checks, a limit of 1,000,000
+interpreter dispatch units and a 250 ms wall/CPU deadline. Start sections and
+exports named `__post_instantiate`, `__wasm_call_ctors` or `_initialize` are
+rejected before instantiation. The budget covers the sole guest entry and its
+direct and indirect guest calls. A per-run watchdog calls WAMR's
+`wasm_runtime_terminate()`, which sets the runtime exception and terminate flag;
+the interpreter unwinds itself with a trap at its next safe opcode boundary.
+The slice neither installs nor consumes process signals, so unrelated `SIGALRM`
+or other signal use remains isolated. WAMR's thread manager is compiled only for
+this stop path; guest threads and shared memory remain disabled. Bulk memory is
+enabled; `memory.fill`, `memory.copy` and `memory.init` are limited by the
+32 MiB linear-memory cap to at most 32 MiB per instruction. Loader and
+instantiation work are outside both execution limits. AOT and JIT are disabled.
+
+A single bulk instruction is not interruptible. On `.52` with GCC 15 and the
+focused ASan/UBSan suite, one near-32 MiB `memory.fill` or overlapping
+`memory.copy` measured at most 101,584 us (101.6 ms) over eight alternating
+operations; the test enforces a 200 ms ceiling. One bulk instruction can
+therefore delay the 250 ms deadline by the measured single-operation time,
+while a loop of bulk instructions traps after the current instruction and then
+at the next safe opcode boundary.
 
 The provisional caps are 16 MiB per module, 32 MiB of linear memory and a
-256 KiB guest stack. A 64 MiB live allocation budget includes WAMR runtime
-metadata, linear memory, allocation headers and the retained module copy.
-The caller's input, libc allocation overhead and transient realloc copies are
-outside that accounting. There is one runtime owner on one thread per process;
-this is not a general concurrent embedding API. The writable module copy is
-unloaded before it is freed; it outlives the CLI's input buffer and survives
-until engine destruction after `script_shutdown`.
+256 KiB guest stack. WAMR allocates from one fixed 64 MiB arena, so runtime
+metadata, linear memory, allocator headers, the retained module copy and
+transient realloc copies all share one hard budget. Arena admission, reset and
+free are serialized by a process mutex. The caller's input buffer and the
+process/libc baseline are outside the arena. The maximum-module harness fills
+and touches the arena while retaining a 16 MiB input. Its ASan/UBSan peak RSS
+ceiling is 144 MiB (measured up to 127,100 KiB); without sanitizers it measured
+83,188 KiB. This covers the 64 MiB arena, 16 MiB input and process overhead.
+There is one runtime owner thread per process; cross-thread load/run fails with
+`EBUSY`. `run` publishes the running state under the admission mutex, and `free`
+waits for the interpreter to trap before teardown. `script_main` runs once. An
+eval that fails during loading or execution destroys the runtime and clears it,
+so an embedder may retry with a fresh module. The writable module copy is
+unloaded before it is freed and survives until engine destruction after
+`script_shutdown`.
 
 `make wasm-selftest` runs focused host tests with ASan/UBSan (alignment checks
 are excluded for WAMR's unaligned operand decoding). The CLI host harness stubs

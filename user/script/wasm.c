@@ -12,7 +12,13 @@ static int wasm_eval(script*s,const char*data,size_t len,const char*filename,boo
 	(void)filename;
 	if(repl||s->engine){ fputs("script: WASM requires one binary file\n",stderr);return -1; }
 	s->engine=wamr_slice_load(data,len,error);
-	if(!s->engine||wamr_slice_run(s->engine,error)<0){ fprintf(stderr,"script: %s\n",error);return -1; }
+	if(!s->engine){ fprintf(stderr,"script: %s\n",error);return -1; }
+	if(wamr_slice_run(s->engine,error)<0){
+		fprintf(stderr,"script: %s\n",error);
+		wamr_slice_free(s->engine);
+		s->engine=NULL;
+		return -1;
+	}
 	return 0;
 }
 
