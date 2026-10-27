@@ -464,6 +464,8 @@ static int qcom_mdss_probe(device*dev){
 		mdss->firmware_scanout=qcom_dpu_embedded_firmware_scanout(
 			dev,(uintptr_t)mdp->base+dpu_offset,(size_t)mdp->length-dpu_offset,mdss_read(mdss,MDSS_HW_VERSION)
 		);
+	/* A command panel retains its image with the video timing engine off. */
+	mdss->firmware_scanout|=qcom_dsi_firmware_scanout(dev);
 	/*
 	 * As qcdxkm keeps the display UEFI left running: no panel reset and no
 	 * MDSS reset, the native output takes over the scanout as it is.

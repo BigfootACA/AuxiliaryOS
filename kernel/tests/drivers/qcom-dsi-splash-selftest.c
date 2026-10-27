@@ -1,0 +1,125 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "qcom-dsi-splash-test"
+#include"../../drivers/interaction/display/qcom/qcom-display.h"
+#include<kernel/tests/selftest.h>
+#include<libfdt.h>
+#include<stdlib.h>
+
+typedef struct splash_fixture{
+	uint32_t storage[2048];
+	fdt tree;
+	device mdss;
+}splash_fixture;
+
+static unsigned passed,failed;
+
+static void check(bool good,const char*message){
+	if(good)passed++;
+	else{failed++;log_error("FAIL: %s",message);}
+}
+
+static int splash_fixture_build(splash_fixture*f){
+	fdt tree=f->storage;
+	fdt64_t reg[]={cpu_to_fdt64(0x90000000),cpu_to_fdt64(0x1000000)};
+	int parent,node,timing;
+	f->tree=tree;
+	if(fdt_create_empty_tree(tree,sizeof(f->storage)))return EIO;
+	parent=fdt_add_subnode(tree,0,"reserved-memory");
+	if(parent<0||fdt_setprop_u32(tree,parent,"#address-cells",2)||
+	   fdt_setprop_u32(tree,parent,"#size-cells",2))return EIO;
+	node=fdt_add_subnode(tree,parent,"framebuffer@90000000");
+	if(node<0||fdt_setprop_string(tree,node,"label","cont_splash_region")||
+	   fdt_setprop(tree,node,"reg",reg,sizeof(reg)))return EIO;
+	parent=fdt_add_subnode(tree,0,"soc");
+	if(parent<0)return EIO;
+	node=fdt_add_subnode(tree,parent,"mdss");
+	if(node<0||fdt_setprop_string(tree,node,"compatible","qcom,sde-kms")||
+	   fdt_setprop_u32(tree,node,"phandle",4))return EIO;
+	for(unsigned i=0;i<2;i++){
+		parent=fdt_path_offset(tree,"/soc");
+		node=fdt_add_subnode(tree,parent,i?"controller@1":"controller@0");
+		if(node<0||fdt_setprop_string(tree,node,"compatible","qcom,dsi-ctrl-hw-v2.2")||
+		   fdt_setprop_u32(tree,node,"phandle",i?5:3)||
+		   fdt_setprop_u32(tree,node,"cell-index",i))return EIO;
+	}
+	parent=fdt_path_offset(tree,"/soc");
+	node=fdt_add_subnode(tree,parent,"panel");
+	if(node<0||fdt_setprop_u32(tree,node,"phandle",2)||
+	   fdt_setprop_string(tree,node,"qcom,mdss-dsi-panel-type","dsi_cmd_mode"))return EIO;
+	timing=fdt_add_subnode(tree,node,"qcom,mdss-dsi-display-timings");
+	if(timing<0||(timing=fdt_add_subnode(tree,timing,"timing@0"))<0||
+	   fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-width",1080)||
+	   fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-height",2248))return EIO;
+	parent=fdt_path_offset(tree,"/soc");
+	node=fdt_add_subnode(tree,parent,"display");
+	if(node<0||fdt_setprop_string(tree,node,"compatible","qcom,dsi-display")||
+	   fdt_setprop(tree,node,"qcom,dsi-display-active",NULL,0)||
+	   fdt_setprop_u32(tree,node,"qcom,mdp",4)||
+	   fdt_setprop_u32(tree,node,"qcom,dsi-ctrl",3)||
+	   fdt_setprop_u32(tree,node,"qcom,dsi-panel",2))return EIO;
+	return 0;
+}
+
+static uint32_t splash_interfaces(splash_fixture*f){
+	f->mdss.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/soc/mdss")};
+	return qcom_dsi_firmware_scanout(&f->mdss);
+}
+
+static int splash_selftest(void){
+	splash_fixture*f=zalloc(sizeof(*f));
+	fdt32_t controllers[]={cpu_to_fdt32(3),cpu_to_fdt32(5)};
+	int node,r=0;
+	if(!f)return ENOMEM;
+	passed=failed=0;
+#define RESET() do{if((r=splash_fixture_build(f))!=0)goto out;}while(0)
+#define SET(_path,_property,_value) do{ \
+	node=fdt_path_offset(f->tree,_path); \
+	if(node<0||(_value)){log_error("fixture property %s",_property);r=EIO;goto out;} \
+}while(0)
+	RESET();
+	check(splash_interfaces(f)==BIT(1),"retain a command panel without a video timing engine");
+	SET("/soc/display","qcom,mdp",fdt_delprop(f->tree,node,"qcom,mdp"));
+	check(splash_interfaces(f)==BIT(1),"accept legacy sibling controllers without an MDP reference");
+	SET("/soc/display","qcom,dsi-ctrl",fdt_setprop(f->tree,node,"qcom,dsi-ctrl",controllers,sizeof(controllers)));
+	check(splash_interfaces(f)==(BIT(1)|BIT(2)),"retain both controllers of a bonded firmware panel");
+	SET("/soc/display","qcom,dsi-default-panel",fdt_setprop_u32(f->tree,node,"qcom,dsi-default-panel",2));
+	SET("/soc/display","qcom,dsi-panel",fdt_delprop(f->tree,node,"qcom,dsi-panel"));
+	check(splash_interfaces(f)==(BIT(1)|BIT(2)),"accept the downstream default panel reference");
+	RESET();
+	SET("/soc/panel","type",fdt_setprop_string(f->tree,node,"qcom,mdss-dsi-panel-type","dsi_video_mode"));
+	check(!splash_interfaces(f),"leave video scanout detection to the timing engine");
+	const char*disabled[]={"/soc/display","/soc/panel","/soc/controller@0"};
+	for(unsigned i=0;i<ARRAY_SIZE(disabled);i++){
+		RESET();
+		SET(disabled[i],"status",fdt_setprop_string(f->tree,node,"status","disabled"));
+		check(!splash_interfaces(f),"ignore disabled firmware display resources");
+	}
+	RESET();
+	SET("/soc/display","qcom,mdp",fdt_setprop_u32(f->tree,node,"qcom,mdp",3));
+	check(!splash_interfaces(f),"do not claim another MDSS pipeline");
+	RESET();
+	SET("/soc/display","qcom,dsi-display-active",fdt_delprop(f->tree,node,"qcom,dsi-display-active"));
+	check(!splash_interfaces(f),"do not infer ownership from an inactive panel");
+	RESET();
+	SET("/reserved-memory/framebuffer@90000000","reg",fdt_delprop(f->tree,node,"reg"));
+	check(!splash_interfaces(f),"require a usable firmware framebuffer region");
+	RESET();
+	fdt64_t short_region[]={cpu_to_fdt64(0x90000000),cpu_to_fdt64(4096)};
+	SET("/reserved-memory/framebuffer@90000000","reg",fdt_setprop(f->tree,node,"reg",short_region,sizeof(short_region)));
+	check(!splash_interfaces(f),"reject a framebuffer smaller than the active panel");
+	RESET();
+	SET("/soc/controller@0","cell-index",fdt_setprop_u32(f->tree,node,"cell-index",31));
+	check(!splash_interfaces(f),"reject a controller index outside the supported interface map");
+	RESET();
+	SET("/soc/display","qcom,dsi-ctrl",fdt_setprop(f->tree,node,"qcom,dsi-ctrl",controllers,1));
+	check(!splash_interfaces(f),"reject a truncated controller reference");
+	log_info("Qualcomm DSI splash self test: %u passed, %u failed",passed,failed);
+	r=failed?EIO:0;
+out:
+	free(f);
+	return r;
+#undef SET
+#undef RESET
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_dsi_splash,"qcom-dsi-splash","Qualcomm command splash ownership",splash_selftest,SELFTEST_DEFAULT);

@@ -20,6 +20,7 @@ struct qcom_mdss_bus;
 struct clk;
 
 extern unsigned int qcom_display_irq_trace_begin(unsigned int *count);
+extern uint32_t qcom_dsi_firmware_scanout(device*dev);
 
 typedef struct qcom_dsi_phy_timing{
 	uint8_t clk_pre;
