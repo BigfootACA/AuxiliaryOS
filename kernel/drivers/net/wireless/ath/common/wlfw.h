@@ -27,9 +27,11 @@ struct ath_wlfw_bdf{
 };
 
 extern const qmi_elem_info ath_wlfw_response_ei[],ath_wlfw_target_ei[];
+/* req and resp must remain stable until completion or cancellation. */
 extern int ath_wlfw_send(qmi_handle*handle,qmi_txn*txn,unsigned id,size_t len,
 	const qmi_elem_info*ei,const void*req,const qmi_elem_info*resp_ei,void*resp);
 extern int ath_wlfw_result(const qmi_txn*txn,const qmi_response_type_v01*resp);
+/* data is copied before dispatch; resp remains stable until cancellation. */
 extern int ath_wlfw_download(qmi_handle*handle,qmi_txn*txn,qmi_response_type_v01*resp,
 	const void*data,size_t size,size_t offset,uint32_t segment,uint32_t file_id,
 	uint8_t type,bool fixed_size,size_t*sent);

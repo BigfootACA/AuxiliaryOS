@@ -29,9 +29,22 @@ struct ath_wlfw_mem_chunk{
 	uint32_t type;
 };
 
+struct ath_wlfw_mem_ops{
+	void*(*alloc)(device*dev,size_t size,dma_addr_t*paddr);
+	int(*free)(device*dev,size_t size,void*vaddr,dma_addr_t paddr);
+	int(*cleanup)(device*dev);
+	int(*send)(qmi_handle*handle,qmi_txn*txn,unsigned id,size_t len,
+		const qmi_elem_info*ei,const void*req,const qmi_elem_info*resp_ei,void*resp);
+};
+
 extern const qmi_elem_info ath_wlfw_request_mem_ei[];
 extern int ath_wlfw_mem_validate(const struct ath_wlfw_mem_request*req,size_t max_size);
+/* Allocation failure rolls back; sent chunks remain reserved until stopped. */
 extern int ath_wlfw_mem_respond(device*dev,qmi_handle*handle,qmi_txn*txn,
 	qmi_response_type_v01*resp,const struct ath_wlfw_mem_request*req,struct ath_wlfw_mem_chunk*mem);
+extern int ath_wlfw_mem_respond_ops(device*dev,qmi_handle*handle,qmi_txn*txn,
+	qmi_response_type_v01*resp,const struct ath_wlfw_mem_request*req,struct ath_wlfw_mem_chunk*mem,
+	const struct ath_wlfw_mem_ops*ops);
+/* stopped must be true only after firmware can no longer access the chunks. */
 extern int ath_wlfw_mem_free(device*dev,struct ath_wlfw_mem_chunk*mem,size_t count,bool stopped);
 #endif

@@ -299,6 +299,25 @@ out:
 	return r;
 }
 
+static int download_lifetime_test(void){
+	qmi_handle*handle=NULL;
+	qmi_txn txn={0};
+	qmi_response_type_v01 resp={0};
+	uint8_t data[10]={1,2,3,4,5,6,7,8,9,10};
+	uint8_t original[10];
+	size_t sent=0;
+	int r=0;
+
+	memcpy(original,data,sizeof(data));
+	CHECK(!qmi_handle_init(&handle,256,NULL,NULL));
+	CHECK(ath_wlfw_download(handle,&txn,&resp,data,sizeof(data),0,1,2,
+				3,false,&sent)==ENOTCONN);
+	CHECK(!sent&&!memcmp(data,original,sizeof(data)));
+out:
+	qmi_handle_release(handle);
+	return r;
+}
+
 static bool memory_response(struct ath_peer*p,struct ath_wlfw_mem_chunk*m){
 	static const uint8_t prefix[]={1,18,0,1},suffix[]={0,16,0,0,1,0,0,0,0};
 	uint64_t address=htole64(m->paddr);
@@ -467,6 +486,7 @@ static int ath_wlfw_selftest(void){
 	int r=board_test();
 	if(!r)r=htc_test();
 	if(!r)r=memory_test();
+	if(!r)r=download_lifetime_test();
 	if(!r)r=snoc_test(0,0,false);
 	if(!r)r=snoc_test(7,0,false);
 	if(!r)r=snoc_test(0,0,true);

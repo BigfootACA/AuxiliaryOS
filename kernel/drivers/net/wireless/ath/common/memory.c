@@ -79,11 +79,12 @@ int ath_wlfw_mem_free(device*dev,struct ath_wlfw_mem_chunk*mem,size_t count,bool
 	return dma_cleanup_failed_coherent(dev);
 }
 
-int ath_wlfw_mem_respond(device*dev,qmi_handle*handle,qmi_txn*txn,
-	qmi_response_type_v01*resp,const struct ath_wlfw_mem_request*req,struct ath_wlfw_mem_chunk*mem){
+int ath_wlfw_mem_respond_ops(device*dev,qmi_handle*handle,qmi_txn*txn,
+	qmi_response_type_v01*resp,const struct ath_wlfw_mem_request*req,struct ath_wlfw_mem_chunk*mem,
+	const struct ath_wlfw_mem_ops*ops){
 	struct respond_mem*reply;
-	int r;
-	if(!dev||!mem)return EINVAL;
+	int r,free_r=0;
+	if(!dev||!mem||!ops||!ops->alloc||!ops->free||!ops->cleanup||!ops->send)return EINVAL;
 	if((r=ath_wlfw_mem_validate(req,dma_max_coherent_size(dev))))return r;
 	for(unsigned i=0;i<req->n_seg;i++)if(mem[i].vaddr)return EBUSY;
 	if(!(reply=zalloc(sizeof(*reply))))return ENOMEM;
@@ -91,13 +92,46 @@ int ath_wlfw_mem_respond(device*dev,qmi_handle*handle,qmi_txn*txn,
 	for(unsigned i=0;i<req->n_seg;i++){
 		struct ath_wlfw_mem_chunk*m=&mem[i];
 		m->size=req->seg[i].size,m->type=req->seg[i].type;
-		if(!(m->vaddr=dma_alloc_coherent(dev,m->size,&m->paddr))){r=ENOMEM;goto out;}
+		if(!(m->vaddr=ops->alloc(dev,m->size,&m->paddr))){
+			r=ENOMEM;
+			goto rollback;
+		}
 		memset(m->vaddr,0,m->size);
 		reply->seg[i]=(struct mem_response){.addr=m->paddr,.size=m->size,.type=m->type};
 	}
 	__sync_synchronize();
-	r=ath_wlfw_send(handle,txn,0x36,888,respond_mem_ei,reply,ath_wlfw_response_ei,resp);
-out:
+	r=ops->send(handle,txn,0x36,888,respond_mem_ei,reply,ath_wlfw_response_ei,resp);
 	free(reply);
 	return r;
+rollback:
+	for(unsigned i=0;i<req->n_seg;i++){
+		struct ath_wlfw_mem_chunk*m=&mem[i];
+		if(!m->vaddr)continue;
+		if((free_r=ops->free(dev,m->size,m->vaddr,m->paddr)))break;
+		*m=(struct ath_wlfw_mem_chunk){0};
+	}
+	if(!free_r)free_r=ops->cleanup(dev);
+	free(reply);
+	return free_r?free_r:r;
+}
+
+static void*ath_wlfw_mem_alloc(device*dev,size_t size,dma_addr_t*paddr){
+	return dma_alloc_coherent(dev,size,paddr);
+}
+
+static int ath_wlfw_mem_free_one(device*dev,size_t size,void*vaddr,dma_addr_t paddr){
+	return dma_free_coherent_checked(dev,size,vaddr,paddr);
+}
+
+static int ath_wlfw_mem_cleanup(device*dev){
+	return dma_cleanup_failed_coherent(dev);
+}
+
+int ath_wlfw_mem_respond(device*dev,qmi_handle*handle,qmi_txn*txn,
+	qmi_response_type_v01*resp,const struct ath_wlfw_mem_request*req,struct ath_wlfw_mem_chunk*mem){
+	static const struct ath_wlfw_mem_ops ops={
+		.alloc=ath_wlfw_mem_alloc,.free=ath_wlfw_mem_free_one,
+		.cleanup=ath_wlfw_mem_cleanup,.send=ath_wlfw_send
+	};
+	return ath_wlfw_mem_respond_ops(dev,handle,txn,resp,req,mem,&ops);
 }

@@ -6,11 +6,14 @@
 #include<kernel/soc/qcom/qmi.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
+#include"../../drivers/net/wireless/ath/common/wlfw.h"
 
 typedef struct qmi_peer{
 	qrtr_endpoint ep;
 	uint32_t port;
 	unsigned indications;
+	unsigned datas;
+	const void*indication_data;
 	bool blocked;
 }qmi_peer;
 
@@ -30,7 +33,7 @@ static int qmi_peer_xmit(qrtr_endpoint*ep,struct sk_buff*skb){
 	uint32_t header[8];
 	memcpy(header,skb->data,sizeof(header));
 	bool data=le32toh(header[1])==QRTR_TYPE_DATA,ack=data&&le32toh(header[4]);
-	if(data)p->port=le32toh(header[3]);
+	if(data){p->port=le32toh(header[3]);p->datas++;}
 	kfree_skb(skb);
 	if(data&&p->blocked)return EAGAIN;
 	if(ack){
@@ -61,8 +64,9 @@ static int qmi_peer_reply(qmi_peer*p,unsigned port,unsigned type,unsigned txn,un
 
 static void qmi_peer_indication(void*priv,unsigned id,const void*data,size_t len){
 	qmi_peer*p=priv;
-	(void)data;
-	if(id==0x38&&len==7)p->indications++;
+	p->indication_data=data;
+	if(id==0x38&&len==7&&data&&((const uint8_t*)data)[6]==0)
+		p->indications++;
 }
 
 #define CHECK(_expr) do{if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
@@ -75,12 +79,38 @@ static int qmi_handle_selftest(void){
 	int r;
 	p.ep=(qrtr_endpoint){.xmit=qmi_peer_xmit,.priv=&p};
 	if((r=qrtr_endpoint_register(&p.ep,17)))return r;
-	if((r=qmi_handle_init(&qmi,256,qmi_peer_indication,&p)))goto out;
+	if((r=qmi_handle_init(&qmi,7000,qmi_peer_indication,&p)))goto out;
 	CHECK(qmi_connect_service(qmi,0x45,1,1,17)==ENOENT);
 	CHECK(!qmi_peer_control(&p,QRTR_TYPE_NEW_SERVER));
 	CHECK(qmi_connect_service(qmi,0x45,1,1,18)==ENOENT);
 	CHECK(!qmi_connect_service(qmi,0x45,1,1,17));
 	p.blocked=true;
+	{
+		qmi_txn download={0};
+		qmi_response_type_v01 download_resp={1,1};
+		uint8_t data[10]={1,2,3,4,5,6,7,8,9,10};
+		uint8_t original[10];
+		size_t sent=0;
+		unsigned datas=p.datas;
+		memcpy(original,data,sizeof(data));
+		CHECK(!ath_wlfw_download(qmi,&download,&download_resp,data,
+					sizeof(data),0,1,2,3,false,&sent)&&
+		      sent==sizeof(data));
+		CHECK(download.request&&download.request_len&&!download.sent);
+		CHECK(p.datas==datas+1);
+		qmi_txn_cancel(&download);
+		CHECK(qmi_txn_result(&download)==ECANCELED);
+		CHECK(!download.request&&!download.request_len&&!download.sent);
+		CHECK(!memcmp(data,original,sizeof(data)));
+		memset(data,0xff,sizeof(data));
+		p.blocked=false;
+		CHECK(!qmi_handle_poll(qmi,timer_read_milliseconds()));
+		CHECK(p.datas==datas+1);
+		CHECK(!qmi_peer_reply(&p,42,QMI_RESPONSE,download.id,0x25,true));
+		CHECK(!qmi_handle_poll(qmi,timer_read_milliseconds()));
+		CHECK(download_resp.result==1&&download_resp.error==1);
+		p.blocked=true;
+	}
 	CHECK(!qmi_txn_init(qmi,&first,response_ei,&a));
 	CHECK(!qmi_send_request(qmi,&first,0x24,0,NULL,NULL,1000));
 	CHECK(!first.sent&&first.request&&qmi_txn_result(&first)==EAGAIN);
@@ -111,6 +141,7 @@ static int qmi_handle_selftest(void){
 	CHECK(!qmi_peer_reply(&p,42,QMI_INDICATION,0,0x38,false));
 	CHECK(!qmi_peer_reply(&p,42,QMI_RESPONSE,first.id,0x24,true));
 	CHECK(!qmi_handle_poll(qmi,timer_read_milliseconds()));
+	CHECK(p.indication_data);
 	CHECK(!qmi_txn_result(&first)&&!a.result&&p.indications==1);
 	CHECK(!qmi_txn_init(qmi,&first,response_ei,&a));
 	CHECK(!qmi_send_request(qmi,&first,0x24,0,NULL,NULL,1000));

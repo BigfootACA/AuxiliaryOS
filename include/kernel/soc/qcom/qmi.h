@@ -86,7 +86,8 @@ typedef struct qmi_txn{
 typedef void(*qmi_indication_fn)(void*priv,unsigned msg_id,const void*data,size_t len);
 
 /* One caller serializes lifecycle, transactions and poll; QRTR RX only queues.
- * Response storage and transactions live until completion or cancellation. */
+ * Indication data is borrowed and valid only during its callback. Response
+ * storage and transactions live until completion or cancellation. */
 extern int qmi_handle_init(qmi_handle**out,size_t max_msg_len,qmi_indication_fn indication,void*priv);
 extern void qmi_handle_release(qmi_handle*qmi);
 /* node == QRTR_NODE_BCAST accepts a unique service on any node. */

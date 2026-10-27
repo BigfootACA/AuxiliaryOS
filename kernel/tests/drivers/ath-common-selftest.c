@@ -244,6 +244,163 @@ out:
 	return r;
 }
 
+struct memory_fault_state{
+	unsigned allocs,frees,cleanups,sends;
+	unsigned fail_alloc,fail_send;
+};
+
+static void *memory_fault_alloc(device *dev, size_t size, dma_addr_t *paddr)
+{
+	struct memory_fault_state *state = dev->data;
+	void *buffer;
+
+	state->allocs++;
+	if (state->fail_alloc && state->allocs == state->fail_alloc)
+		return NULL;
+	buffer = calloc(1, size);
+	if (!buffer)
+		return NULL;
+	*paddr = state->allocs;
+	return buffer;
+}
+
+static int memory_fault_free(device *dev, size_t size, void *vaddr,
+			     dma_addr_t paddr)
+{
+	struct memory_fault_state *state = dev->data;
+
+	(void)dev, (void)size, (void)paddr;
+	free(vaddr);
+	state->frees++;
+	return 0;
+}
+
+static int memory_fault_cleanup(device *dev)
+{
+	struct memory_fault_state *state = dev->data;
+
+	state->cleanups++;
+	return 0;
+}
+
+static int memory_fault_send(qmi_handle *handle, qmi_txn *txn, unsigned id,
+			     size_t len, const qmi_elem_info *ei,
+			     const void *req, const qmi_elem_info *resp_ei,
+			     void *resp)
+{
+	struct memory_fault_state *state = (struct memory_fault_state *)handle;
+
+	(void)txn, (void)id, (void)len, (void)ei, (void)req;
+	(void)resp_ei;
+	(void)resp;
+	state->sends++;
+	return state->fail_send ? EIO : 0;
+}
+
+static int memory_rollback_test(void)
+{
+	struct ath_wlfw_mem_request req = { .n_seg = 2 };
+	struct ath_wlfw_mem_chunk mem[2] = { 0 };
+	struct memory_fault_state state = { 0 };
+	qmi_response_type_v01 resp = { 0 };
+	struct ath_wlfw_mem_ops ops = {
+		.alloc = memory_fault_alloc, .free = memory_fault_free,
+		.cleanup = memory_fault_cleanup, .send = memory_fault_send
+	};
+	device dev = { .data = &state };
+	int r = 0;
+
+	req.seg[0] = (struct ath_wlfw_mem_seg){ .size = 4096, .type = 1 };
+	req.seg[1] = (struct ath_wlfw_mem_seg){ .size = 8192, .type = 4 };
+	state.fail_alloc = 2;
+	CHECK(ath_wlfw_mem_respond_ops(&dev, (qmi_handle *)&state, NULL, &resp,
+				      &req, mem, &ops) == ENOMEM);
+	CHECK(state.allocs == 2 && state.frees == 1 &&
+	      state.cleanups == 1 && state.sends == 0);
+	CHECK(!mem[0].vaddr && !mem[1].vaddr);
+	state = (struct memory_fault_state){ .fail_send = 1 };
+	CHECK(ath_wlfw_mem_respond_ops(&dev, (qmi_handle *)&state, NULL, &resp,
+				      &req, mem, &ops) == EIO);
+	CHECK(state.allocs == 2 && !state.frees && !state.cleanups &&
+	      state.sends == 1);
+	CHECK(mem[0].vaddr && mem[1].vaddr);
+	CHECK(ath_wlfw_mem_free(&dev, mem, 2, false) == EBUSY);
+	CHECK(!state.frees && !state.cleanups);
+	for (unsigned int i = 0; i < ARRAY_SIZE(mem); i++)
+		CHECK(!ops.free(&dev, mem[i].size, mem[i].vaddr, mem[i].paddr));
+	CHECK(!ops.cleanup(&dev));
+	CHECK(state.frees == 2 && state.cleanups == 1);
+	memset(mem, 0, sizeof(mem));
+	state = (struct memory_fault_state){ 0 };
+	CHECK(!ath_wlfw_mem_respond_ops(&dev, (qmi_handle *)&state, NULL, &resp, &req, mem,
+				       &ops));
+	CHECK(state.allocs == 2 && !state.frees && !state.cleanups &&
+	      state.sends == 1);
+	CHECK(mem[0].vaddr && mem[1].vaddr);
+	for (unsigned int i = 0; i < ARRAY_SIZE(mem); i++)
+		CHECK(!ops.free(&dev, mem[i].size, mem[i].vaddr, mem[i].paddr));
+	CHECK(!ops.cleanup(&dev));
+	CHECK(state.frees == 2 && state.cleanups == 1);
+	memset(mem, 0, sizeof(mem));
+out:
+	return r;
+}
+
+static void *memory_stop_alloc(device *dev, size_t size, dma_addr_t *paddr)
+{
+	return dma_alloc_coherent(dev, size, paddr);
+}
+
+static int memory_stop_free(device *dev, size_t size, void *vaddr,
+			    dma_addr_t paddr)
+{
+	return dma_free_coherent_checked(dev, size, vaddr, paddr);
+}
+
+static int memory_stop_cleanup(device *dev)
+{
+	return dma_cleanup_failed_coherent(dev);
+}
+
+static int memory_stop_send(qmi_handle *handle, qmi_txn *txn, unsigned int id,
+			    size_t len, const qmi_elem_info *ei,
+			    const void *req, const qmi_elem_info *resp_ei,
+			    void *resp)
+{
+	(void)handle, (void)txn, (void)id, (void)len, (void)ei;
+	(void)req, (void)resp_ei, (void)resp;
+	return EIO;
+}
+
+static int memory_stop_test(void)
+{
+	struct ath_wlfw_mem_request req = { .n_seg = 2 };
+	struct ath_wlfw_mem_chunk mem[2] = { 0 };
+	struct ath_wlfw_mem_ops ops = {
+		.alloc = memory_stop_alloc, .free = memory_stop_free,
+		.cleanup = memory_stop_cleanup, .send = memory_stop_send
+	};
+	qmi_response_type_v01 resp = { 0 };
+	device dev = { 0 };
+	int r = 0;
+
+	req.seg[0] = (struct ath_wlfw_mem_seg){ .size = 4096, .type = 1 };
+	req.seg[1] = (struct ath_wlfw_mem_seg){ .size = 8192, .type = 4 };
+	CHECK(ath_wlfw_mem_respond_ops(&dev, NULL, NULL, &resp, &req, mem, &ops) ==
+	      EIO);
+	CHECK(mem[0].vaddr && mem[1].vaddr && dma_device_has_mappings(&dev));
+	CHECK(ath_wlfw_mem_free(&dev, mem, 2, false) == EBUSY);
+	CHECK(dma_device_has_mappings(&dev));
+	CHECK(!ath_wlfw_mem_free(&dev, mem, 2, true));
+	CHECK(!mem[0].vaddr && !mem[1].vaddr && !dma_device_has_mappings(&dev));
+	CHECK(!ath_wlfw_mem_free(&dev, mem, 2, true));
+	CHECK(!dma_device_has_mappings(&dev));
+out:
+	if (dma_device_has_mappings(&dev))
+		ath_wlfw_mem_free(&dev, mem, 2, true);
+	return r;
+}
+
 /* WLFW 0x35: one-byte counts, 13-byte configurations, no C padding. */
 static const uint8_t memory_wire[] = {
 	4, 0, 0, 0x35, 0, 48, 0, 1, 45, 0, 2,
@@ -435,6 +592,10 @@ static int ath_common_selftest(void)
 		r = board_size_test();
 	if (!r)
 		r = memory_limits_test();
+	if (!r)
+		r = memory_rollback_test();
+	if (!r)
+		r = memory_stop_test();
 	if (!r)
 		r = memory_wire_test();
 	if (!r)
