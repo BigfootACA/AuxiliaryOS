@@ -4532,6 +4532,14 @@ static void test_mount_statfs(void){
 	rmdir(target);
 }
 
+static int mount_retry(const char*source,const char*target,const char*type){
+	int r;
+	/* A background filesystem probe can briefly hold a read-only block claim. */
+	for(unsigned tries=0;(r=mount(source,target,type,0,NULL))!=0&&
+		errno==EBUSY&&tries<300;tries++)usleep(10000);
+	return r;
+}
+
 static void test_ext_filesystems(void){
 	static const char*const types[]={"ext2","ext3","ext4"};
 	static const char fixture[]="persistent ext filesystem fixture\n";
@@ -4556,7 +4564,7 @@ static void test_ext_filesystems(void){
 		snprintf(link,sizeof(link),"%s/fixture-link",target);
 
 		check(mkdir(target,0755)==0||errno==EEXIST,"create an ext mount point");
-		if(mount(source,target,types[index],0,NULL)!=0){
+		if(mount_retry(source,target,types[index])!=0){
 			check(false,"mount an ext2/ext3/ext4 partition");
 			continue;
 		}
@@ -4603,7 +4611,7 @@ static void test_ext_filesystems(void){
 			check(false,"cleanly unmount an ext partition before remount");
 			continue;
 		}
-		if(mount(source,target,types[index],0,NULL)!=0){
+		if(mount_retry(source,target,types[index])!=0){
 			check(false,"remount an ext2/ext3/ext4 partition");
 			continue;
 		}
