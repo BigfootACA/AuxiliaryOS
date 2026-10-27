@@ -588,11 +588,14 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 		/*
 		 * Fill staging in CPU. blit2d_fill waits on virtio-gpu; a second
 		 * framed app create could hold that lock and freeze the desktop.
+		 * A window that starts hidden paints its whole first frame
+		 * before it is shown, so only a window shown at create time
+		 * needs the background here.
 		 */
 		if(pixels){
 			if(options->no_input||options->transparent)
 				memset(pixels,0,count*sizeof(uint32_t));
-			else{
+			else if(!options->start_hidden){
 				for(size_t index=0;index<count;index++)pixels[index]=0xFF1E2430U;
 			}
 		}
