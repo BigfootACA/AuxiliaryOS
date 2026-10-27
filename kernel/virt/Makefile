@@ -5,6 +5,8 @@ include $(TOPDIR)/kernel/virt/arm64/Makefile
 target-kernel-virt += $(target-kernel-virt-arm64)
 include $(TOPDIR)/kernel/virt/kvm/Makefile
 target-kernel-virt += $(target-kernel-virt-kvm)
+include $(TOPDIR)/kernel/virt/gunyah/Makefile
+target-kernel-virt += $(target-kernel-virt-gunyah)
 endif
 $(O)/kernel/virt/builtin.a: $(target-kernel-virt)
 target-kernel += $(O)/kernel/virt/builtin.a

@@ -1,0 +1,283 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "gunyah"
+#include"gunyah-private.h"
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/time/timer.h>
+#include<kernel/task/task-api.h>
+#include<kernel/core/irq-thread.h>
+#include<kernel/soc/qcom/scm.h>
+#include<libfdt.h>
+#include<errno.h>
+#include<string.h>
+#include<platform.h>
+
+typedef struct gh_device{
+	gh_hyp hyp;
+	uint64_t tx;
+	uint64_t rx;
+	gh_rm rm;
+	gh_rm_vm diagnostic_vm;
+	gh_host host;
+	of_node node;
+	irq_thread*rx_thread;
+}gh_device;
+
+static gh_device*primary;
+static gh_host*test_host;
+static mutex primary_lock=mutex_initiator("gunyah-primary");
+
+int gh_rm_dt_caps(of_node*node,uint64_t*tx,uint64_t*rx){
+	if(!node||!tx||!rx)return EINVAL;
+	fdt tree=of_node_get_fdt(node);
+	if(!tree||fdt_check_header(tree)||!of_is_enabled(node)||!of_is_compatible(node,"gunyah-resource-manager"))return ENODEV;
+	int parent=fdt_parent_offset(tree,node->node);
+	if(parent<0||!fdt_is_enabled(tree,parent))return ENODEV;
+	if(fdt_node_check_compatible(tree,parent,"gunyah-hypervisor")&&
+		fdt_node_check_compatible(tree,parent,"qcom,gunyah-hypervisor")&&
+		fdt_node_check_compatible(tree,parent,"qcom,haven-hypervisor"))return ENODEV;
+	if(fdt_address_cells(tree,parent)!=2||fdt_size_cells(tree,parent)!=0)return EINVAL;
+	if(of_count_u64(node,"reg")!=2||of_read_u64_index(node,"reg",0,tx)<0||
+		of_read_u64_index(node,"reg",1,rx)<0||*tx==UINT64_MAX||*rx==UINT64_MAX||*tx==*rx)return EINVAL;
+	return 0;
+}
+
+static int send_packet(void*data,const void*packet,size_t length,bool push){
+	gh_device*dev=data;
+	return gh_hyp_send(&dev->hyp,dev->tx,packet,length,push);
+}
+
+static int recv_packet(void*data,void*packet,size_t*length){
+	gh_device*dev=data;
+	return gh_hyp_recv(&dev->hyp,dev->rx,packet,length);
+}
+
+static uint64_t now_ms(void*data){
+	(void)data;
+	return timer_read_milliseconds();
+}
+
+static void yield(void*data){
+	(void)data;
+	task_yield();
+}
+
+static const gh_rm_io io={.send=send_packet,.recv=recv_packet,.now=now_ms,.yield=yield};
+
+static int assign_memory(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim){
+#ifdef CONFIG_QCOM_SOC
+	(void)data;
+	qcom_scm_vmperm destination[2];
+	unsigned n=0;
+	if(reclaim||!lend)destination[n++]=(qcom_scm_vmperm){.vmid=QCOM_SCM_VMID_HLOS,.perm=QCOM_SCM_PERM_RWX};
+	if(!reclaim)destination[n++]=(qcom_scm_vmperm){.vmid=guest<=0x3f?guest:0x3a,.perm=QCOM_SCM_PERM_RWX};
+	return qcom_scm_assign_mem(address,size,owners,destination,n);
+#else
+	(void)data;(void)address;(void)size;(void)owners;(void)guest;(void)lend;(void)reclaim;
+	return ENOTSUP;
+#endif
+}
+
+static int run_vcpu(void*data,uint64_t cap,const uint64_t resume[3],gh_run_reply*reply){
+	uintn_t flags=irq_save();
+	arm_enable_irq();
+	int result=gh_hyp_run(&((gh_device*)data)->hyp,cap,resume,reply);
+	irq_restore(flags);
+	return result;
+}
+
+static int send_bell(void*data,uint64_t cap,uint64_t flags){
+	return gh_hyp_bell(&((gh_device*)data)->hyp,cap,flags);
+}
+
+static int unmap_memory(void*data,uint64_t space,uint64_t extent,uint64_t address,uint32_t flags,uint64_t physical,size_t size){
+	return gh_hyp_unmap(&((gh_device*)data)->hyp,space,extent,address,flags,physical,size);
+}
+
+static int donate_memory(void*data,uint32_t flags,uint64_t from,uint64_t to,uint64_t physical,size_t size){
+	return gh_hyp_donate(&((gh_device*)data)->hyp,flags,from,to,physical,size);
+}
+
+static int create_irq(void*data,uint32_t virq,irq_handler handler,void*arg,unsigned*out){
+	gh_device*dev=data;
+	of_node parent;
+	if(virq<32||(virq>1019&&virq<4096)||virq>=5120)return EINVAL;
+	int result=of_irq_get_parent(&dev->node,&parent);
+	if(result)return result;
+	if(irq_find_mapping_hierarchy(irq_get_primary_domain(),virq))return EBUSY;
+	irq_fwspec spec={.fdt=of_node_get_fdt(&parent),.node=parent.node,.param_count=3,
+		.param={virq>=4096?2:0,virq>=4096?virq-4096:virq-32,IRQ_TYPE_EDGE_RISING}};
+	irq_type type;
+	result=irq_domain_resolve(&spec,out,&type);
+	if(result)return result;
+	bool registered=false;
+	result=irq_set_type(*out,type);
+	if(!result){result=irq_register(*out,handler,arg,"gunyah-vcpu");registered=!result;}
+	if(!result)result=irq_set_enabled_checked(*out,true);
+	if(result){
+		int cleanup=registered?irq_unregister_handler(*out,handler,arg):0;
+		if(!cleanup)cleanup=irq_domain_dispose_mapping(*out);
+		if(cleanup)return EOWNERDEAD;
+	}
+	return result;
+}
+
+static int release_irq(void*data,unsigned irq,irq_handler handler,void*arg){
+	(void)data;
+	int result=irq_unregister_handler(irq,handler,arg);
+	if(result)return result;
+	return irq_domain_dispose_mapping(irq);
+}
+
+static const gh_host_ops host_ops={
+	.assign=assign_memory,.run=run_vcpu,.bell=send_bell,.irq_create=create_irq,.irq_release=release_irq,
+	.unmap=unmap_memory,.donate=donate_memory,
+};
+
+static void receive_irq(unsigned irq,void*data){
+	(void)irq;
+	gh_device*dev=data;
+	if(mutex_lock_uninterruptible(&dev->rm.lock))return;
+	int result=gh_rm_poll(&dev->rm);
+	if(result&&result!=EAGAIN){
+		for(gh_rm_vm*vm=dev->rm.vms;vm;vm=vm->next){
+			vm->uncertain=true;
+			if(vm->changed)vm->changed(vm);
+		}
+		log_error("RM receive channel quarantined: %s",strerror(result));
+	}
+	mutex_unlock(&dev->rm.lock);
+}
+
+gh_host*gh_host_get(virt_engine_kind kind){
+	if(mutex_lock(&primary_lock))return NULL;
+	gh_host*host=primary?&primary->host:test_host;
+	if(host&&((primary&&!(primary->hyp.features[0]&BIT(5)))||
+		(kind==VIRT_ENGINE_GUNYAH_UPSTREAM&&host->legacy)||
+		(kind==VIRT_ENGINE_GUNYAH_DOWNSTREAM&&!host->legacy)))host=NULL;
+	if(host)__atomic_add_fetch(&host->refs,1,__ATOMIC_RELAXED);
+	mutex_unlock(&primary_lock);
+	return host;
+}
+
+void gh_host_put(gh_host*host){
+	if(host)__atomic_sub_fetch(&host->refs,1,__ATOMIC_RELEASE);
+}
+
+int gh_host_test_install(gh_host*host){
+	if(!host||!fdt_address||fdt_node_check_compatible(fdt_address,0,"linux,dummy-virt"))return ENOTSUP;
+	int result=mutex_lock(&primary_lock);
+	if(result)return result;
+	if(primary||test_host)result=EBUSY;
+	else{test_host=host;__atomic_add_fetch(&host->refs,1,__ATOMIC_RELAXED);}
+	mutex_unlock(&primary_lock);
+	return result;
+}
+
+static int probe(device*dev){
+	gh_device*data=dev->data;
+	int result=gh_rm_dt_caps(&dev->of,&data->tx,&data->rx);
+	if(result)return result;
+	fdt tree=of_node_get_fdt(&dev->of);
+	int parent=fdt_parent_offset(tree,dev->of.node);
+	log_info("identifying hypervisor for RM");
+	result=gh_hyp_identify(&data->hyp,false);
+	if(result==ENODEV&&(!fdt_node_check_compatible(tree,parent,"qcom,gunyah-hypervisor")||
+		!fdt_node_check_compatible(tree,parent,"qcom,haven-hypervisor")))result=gh_hyp_identify(&data->hyp,true);
+	if(result)return result;
+	gh_rm_init(&data->rm,&io,data);
+	data->host=(gh_host){.rm=&data->rm,.ops=&host_ops,.data=data,.legacy=data->hyp.legacy,
+		.extents=!data->hyp.legacy&&(data->hyp.features[0]&BIT(6)),.doorbells=data->hyp.features[0]&BIT(1),
+		.initial_owners=UINT64_C(1)<<QCOM_SCM_VMID_HLOS};
+	data->node=dev->of;
+	unsigned irq;
+	irq_type type;
+	result=of_irq_get(&dev->of,1,&irq,&type);
+	if(result)return result;
+	result=irq_set_type(irq,type);
+	if(result)return result;
+	data->rx_thread=irq_request_threaded(irq,NULL,receive_irq,data,"gunyah-rm",0);
+	if(!data->rx_thread)return errno?:ENOMEM;
+	result=mutex_lock(&primary_lock);
+	if(result){irq_free_threaded(data->rx_thread);data->rx_thread=NULL;return result;}
+	if(primary)result=EBUSY;
+	else primary=data;
+	mutex_unlock(&primary_lock);
+	if(result){irq_free_threaded(data->rx_thread);data->rx_thread=NULL;return result;}
+	log_info("hypervisor API v%u (%s), RM RPC v1 available",(unsigned)(data->hyp.api&0x3fff),data->hyp.legacy?"downstream":"SMCCC");
+	return 0;
+}
+
+static int remove_device(device*dev){
+	gh_device*data=dev->data;
+	int result=mutex_lock(&primary_lock);
+	if(result)return result;
+	result=mutex_lock_uninterruptible(&data->rm.lock);
+	if(result){mutex_unlock(&primary_lock);return result;}
+	if(data->rm.vms||data->rm.poisoned||__atomic_load_n(&data->host.refs,__ATOMIC_ACQUIRE))result=EBUSY;
+	else if(primary==data)primary=NULL;
+	mutex_unlock(&data->rm.lock);
+	mutex_unlock(&primary_lock);
+	if(!result&&data->rx_thread){irq_free_threaded(data->rx_thread);data->rx_thread=NULL;}
+	return result;
+}
+
+static int probe_diagnostic(void){
+	if(!fdt_address)return ENODEV;
+	int node=-1;
+	while((node=fdt_node_offset_by_compatible(fdt_address,node,"gunyah-resource-manager"))>=0){
+		of_node of={.fdt=&fdt_address,.node=node};
+		uint64_t tx,rx;
+		int result=gh_rm_dt_caps(&of,&tx,&rx);
+		if(result==ENODEV)continue;
+		if(result)return result;
+		device*dev=device_find_by_node(fdt_address,node);
+		if(!dev)return ENODEV;
+		return dev->status==DEVICE_STARTED?0:driver_call_probe(dev);
+	}
+	return ENODEV;
+}
+
+int gh_rm_diagnostic(void){
+	if(!timer_is_initialized()||!sched_can_block()||!irq_is_ready())return EWOULDBLOCK;
+	int result=probe_diagnostic();
+	if(result)return result;
+	result=mutex_lock(&primary_lock);
+	if(result)return result;
+	gh_device*dev=primary;
+	if(!dev){
+		result=ENODEV;
+		goto done;
+	}
+	uint16_t vmid;
+	result=gh_rm_query_vmid(&dev->rm,&vmid);
+	if(result)goto done;
+	log_info("RM RPC v1 reply validated, primary VMID %u",vmid);
+	result=gh_rm_vm_alloc(&dev->rm,&dev->diagnostic_vm);
+	if(result)goto done;
+	log_info("empty VM %u allocated",dev->diagnostic_vm.vmid);
+	result=gh_rm_vm_dealloc(&dev->diagnostic_vm);
+	if(!result)log_info("empty VM deallocated; no host memory shared or lent");
+done:
+	mutex_unlock(&primary_lock);
+	return result;
+}
+
+static of_match matches[]={
+	{"gunyah-resource-manager",NULL},
+	{NULL,NULL},
+};
+
+static driver rm_driver={
+	.id="gunyah-rm",
+	.name="Gunyah resource manager",
+	.type=DRIVER_GENERIC,
+	.features={.irq=true},
+	.data_size=sizeof(gh_device),
+	.probe=probe,
+	.remove=remove_device,
+	.of=matches,
+};
+
+REGISTER_DRIVER(rm_driver);

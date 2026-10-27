@@ -1,0 +1,148 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+#include"gunyah-private.h"
+#include<call.h>
+#include<smccc.h>
+#include<errno.h>
+
+#define GH_CALL(id) ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_64,ARM_SMCCC_OWNER_VENDOR_HYP,id)
+
+#define LEGACY_CALL(_name,_id) \
+static void _name(arm_smccc_1_2_regs*args,arm_smccc_1_2_regs*res){ \
+	register uint64_t x0 asm("x0")=args->a0; \
+	register uint64_t x1 asm("x1")=args->a1; \
+	register uint64_t x2 asm("x2")=args->a2; \
+	register uint64_t x3 asm("x3")=args->a3; \
+	register uint64_t x4 asm("x4")=args->a4; \
+	register uint64_t x5 asm("x5")=0; \
+	register uint64_t x6 asm("x6")=0; \
+	register uint64_t x7 asm("x7")=0; \
+	asm volatile("hvc %8" \
+		:"+r"(x0),"+r"(x1),"+r"(x2),"+r"(x3),"+r"(x4),"+r"(x5),"+r"(x6),"+r"(x7) \
+		:"i"(_id) \
+		:"x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","x18","cc","memory"); \
+	*res=(arm_smccc_1_2_regs){.a0=x0,.a1=x1,.a2=x2,.a3=x3,.a4=x4,.a5=x5,.a6=x6,.a7=x7}; \
+}
+
+LEGACY_CALL(legacy_identify,0x6000)
+LEGACY_CALL(legacy_send,0x601b)
+LEGACY_CALL(legacy_recv,0x601c)
+LEGACY_CALL(legacy_run,0x6065)
+LEGACY_CALL(legacy_bell,0x6012)
+
+int gh_hyp_error(uint64_t error){
+	int32_t status=(int32_t)error;
+	if(error!=(uint64_t)(int64_t)status&&error!=(uint32_t)status)return EPROTO;
+	switch(status){
+		case 0:return 0;
+		case -1:return ENOTSUP;
+		case -2:return EAGAIN;
+		case 1:case 2:case 3:case 20:case 21:case 22:return EINVAL;
+		case 10:return ENOMEM;
+		case 30:case 50:case 51:case 52:case 53:return EACCES;
+		case 31:case 32:case 54:return EBUSY;
+		case 40:case 41:return EIO;
+		default:return EPROTO;
+	}
+}
+
+static bool gunyah_uid(const arm_smccc_res*uid){
+	return (uint32_t)uid->a0==0xcd8fd5c1U&&(uint32_t)uid->a1==0xdb5f53a4U&&
+		(uint32_t)uid->a2==0x36ce6592U&&(uint32_t)uid->a3==0x145f3d67U;
+}
+
+int gh_hyp_identify(gh_hyp*hyp,bool legacy){
+	if(!hyp)return EINVAL;
+	arm_smccc_res uid={0};
+	if(legacy){
+		arm_smccc_smc(0x86003f01U,0,0,0,0,0,0,0,&uid);
+		bool first=uid.a0==0x19bd54bdU&&uid.a1==0x0b37571bU&&uid.a2==0x946f609bU&&uid.a3==0x54539de6U;
+		bool second=uid.a0==0xbd54bd19U&&uid.a1==0x1b57370bU&&uid.a2==0x9b606f94U&&uid.a3==0xe69d5354U;
+		if(!first&&!second)return ENODEV;
+	}else{
+		arm_call_method method=arm_smccc_1_1_get_conduit();
+		if(method==arm_call_method_smc)arm_smccc_smc(0x8600ff01U,0,0,0,0,0,0,0,&uid);
+		if(method!=arm_call_method_smc||!gunyah_uid(&uid))arm_smccc_hvc(0x8600ff01U,0,0,0,0,0,0,0,&uid);
+		if(!gunyah_uid(&uid))return ENODEV;
+	}
+	arm_smccc_1_2_regs args={.a0=legacy?0:GH_CALL(0x8000)},res={0};
+	if(legacy)legacy_identify(&args,&res);
+	else arm_smccc_1_2_hvc(&args,&res);
+	if((res.a0&0x3fff)!=1||!(res.a0&BIT(15))||(res.a0&BIT(14)))return ENOTSUP;
+	if(!(res.a1&BIT(2)))return ENOTSUP;
+	*hyp=(gh_hyp){.api=res.a0,.features={res.a1,res.a2,res.a3},.legacy=legacy};
+	return 0;
+}
+
+int gh_hyp_send(const gh_hyp*hyp,uint64_t cap,const void*packet,size_t length,bool push){
+	if(!hyp||!packet||!length||length>GH_RM_PACKET_SIZE||cap==UINT64_MAX)return EINVAL;
+	arm_smccc_1_2_regs args={0},res={0};
+	if(hyp->legacy){
+		args=(arm_smccc_1_2_regs){.a0=cap,.a1=length,.a2=(uintptr_t)packet,.a3=push?1:0};
+		legacy_send(&args,&res);
+	}else{
+		args=(arm_smccc_1_2_regs){.a0=GH_CALL(0x801b),.a1=cap,.a2=length,.a3=(uintptr_t)packet,.a4=push?1:0};
+		arm_smccc_1_2_hvc(&args,&res);
+	}
+	return res.a0==61?EAGAIN:gh_hyp_error(res.a0);
+}
+
+int gh_hyp_recv(const gh_hyp*hyp,uint64_t cap,void*packet,size_t*length){
+	if(!hyp||!packet||!length||!*length||*length>GH_RM_PACKET_SIZE||cap==UINT64_MAX)return EINVAL;
+	arm_smccc_1_2_regs args={0},res={0};
+	if(hyp->legacy){
+		args=(arm_smccc_1_2_regs){.a0=cap,.a1=(uintptr_t)packet,.a2=*length};
+		legacy_recv(&args,&res);
+	}else{
+		args=(arm_smccc_1_2_regs){.a0=GH_CALL(0x801c),.a1=cap,.a2=(uintptr_t)packet,.a3=*length};
+		arm_smccc_1_2_hvc(&args,&res);
+	}
+	if(res.a0==60)return EAGAIN;
+	int result=gh_hyp_error(res.a0);
+	if(result)return result;
+	if(res.a1>*length)return EPROTO;
+	*length=res.a1;
+	return 0;
+}
+
+int gh_hyp_run(const gh_hyp*hyp,uint64_t cap,const uint64_t resume[3],gh_run_reply*reply){
+	if(!hyp||!resume||!reply||cap==UINT64_MAX)return EINVAL;
+	arm_smccc_1_2_regs args={0},res={0};
+	if(hyp->legacy){
+		args=(arm_smccc_1_2_regs){.a0=cap,.a1=resume[0],.a2=resume[1],.a3=resume[2]};
+		legacy_run(&args,&res);
+	}else{
+		args=(arm_smccc_1_2_regs){.a0=GH_CALL(0x8065),.a1=cap,.a2=resume[0],.a3=resume[1],.a4=resume[2]};
+		arm_smccc_1_2_hvc(&args,&res);
+	}
+	int result=gh_hyp_error(res.a0);
+	if(!result)*reply=(gh_run_reply){.state=res.a1,.data={hyp->legacy?res.a3:res.a2,hyp->legacy?res.a4:res.a3,hyp->legacy?res.a5:res.a4}};
+	return result;
+}
+
+int gh_hyp_bell(const gh_hyp*hyp,uint64_t cap,uint64_t flags){
+	if(!hyp||!flags||cap==UINT64_MAX)return EINVAL;
+	arm_smccc_1_2_regs args={0},res={0};
+	if(hyp->legacy){
+		args=(arm_smccc_1_2_regs){.a0=cap,.a1=flags};
+		legacy_bell(&args,&res);
+	}else{
+		args=(arm_smccc_1_2_regs){.a0=GH_CALL(0x8012),.a1=cap,.a2=flags};
+		arm_smccc_1_2_hvc(&args,&res);
+	}
+	return gh_hyp_error(res.a0);
+}
+
+int gh_hyp_unmap(const gh_hyp*hyp,uint64_t space,uint64_t extent,uint64_t address,uint32_t flags,uint64_t physical,size_t size){
+	if(!hyp||hyp->legacy)return ENOTSUP;
+	arm_smccc_1_2_regs args={.a0=GH_CALL(0x802c),.a1=space,.a2=extent,.a3=address,.a4=flags,.a5=physical,.a6=size},res={0};
+	arm_smccc_1_2_hvc(&args,&res);
+	return gh_hyp_error(res.a0);
+}
+
+int gh_hyp_donate(const gh_hyp*hyp,uint32_t flags,uint64_t from,uint64_t to,uint64_t physical,size_t size){
+	if(!hyp||hyp->legacy)return ENOTSUP;
+	arm_smccc_1_2_regs args={.a0=GH_CALL(0x8061),.a1=flags,.a2=from,.a3=to,.a4=physical,.a5=size},res={0};
+	arm_smccc_1_2_hvc(&args,&res);
+	return gh_hyp_error(res.a0);
+}

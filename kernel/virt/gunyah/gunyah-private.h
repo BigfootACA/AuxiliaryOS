@@ -1,0 +1,109 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef VIRT_GUNYAH_PRIVATE_H
+#define VIRT_GUNYAH_PRIVATE_H
+
+#include<kernel/virt/gunyah-rpc.h>
+#include<assert.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/of.h>
+#include<kernel/virt/engine.h>
+
+typedef struct gh_hyp{
+	uint64_t api;
+	uint64_t features[3];
+	bool legacy;
+}gh_hyp;
+
+typedef struct gh_rm_io{
+	int(*send)(void*data,const void*packet,size_t length,bool push);
+	int(*recv)(void*data,void*packet,size_t*length);
+	uint64_t(*now)(void*data);
+	void(*yield)(void*data);
+}gh_rm_io;
+
+typedef struct gh_rm_vm gh_rm_vm;
+typedef struct gh_rm{
+	mutex lock;
+	const gh_rm_io*io;
+	void*data;
+	gh_rm_message message;
+	uint32_t sequence;
+	uint32_t generation;
+	uint32_t dropped;
+	uint16_t self_vmid;
+	bool pending;
+	bool ignoring;
+	uint16_t ignore_sequence;
+	uint32_t ignore_id;
+	unsigned ignore_fragments;
+	unsigned ignore_received;
+	bool poisoned;
+	gh_rm_vm*vms;
+	uint8_t payload[GH_RM_MAX_PAYLOAD];
+}gh_rm;
+
+/* Retain VM records until teardown is acknowledged, including on errors. */
+struct gh_rm_vm{
+	gh_rm*rm;
+	gh_rm_vm*next;
+	uint16_t vmid;
+	unsigned status;
+	bool allocated;
+	bool uncertain;
+	void*owner;
+	void(*changed)(gh_rm_vm*vm);
+};
+
+typedef struct gh_run_reply{
+	uint64_t state;
+	uint64_t data[3];
+}gh_run_reply;
+
+typedef struct gh_host_ops{
+	int(*assign)(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim);
+	int(*run)(void*data,uint64_t cap,const uint64_t resume[3],gh_run_reply*reply);
+	int(*bell)(void*data,uint64_t cap,uint64_t flags);
+	int(*irq_create)(void*data,uint32_t virq,irq_handler handler,void*arg,unsigned*irq);
+	int(*irq_release)(void*data,unsigned irq,irq_handler handler,void*arg);
+	int(*unmap)(void*data,uint64_t space,uint64_t extent,uint64_t address,uint32_t flags,uint64_t physical,size_t size);
+	int(*donate)(void*data,uint32_t flags,uint64_t from,uint64_t to,uint64_t physical,size_t size);
+}gh_host_ops;
+
+typedef struct gh_host{
+	gh_rm*rm;
+	const gh_host_ops*ops;
+	void*data;
+	bool legacy;
+	bool extents;
+	bool doorbells;
+	uint64_t initial_owners;
+	unsigned refs;
+}gh_host;
+
+extern int gh_hyp_identify(gh_hyp*hyp,bool legacy);
+extern int gh_hyp_send(const gh_hyp*hyp,uint64_t cap,const void*packet,size_t length,bool push);
+extern int gh_hyp_recv(const gh_hyp*hyp,uint64_t cap,void*packet,size_t*length);
+extern int gh_hyp_run(const gh_hyp*hyp,uint64_t cap,const uint64_t resume[3],gh_run_reply*reply);
+extern int gh_hyp_bell(const gh_hyp*hyp,uint64_t cap,uint64_t flags);
+extern int gh_hyp_unmap(const gh_hyp*hyp,uint64_t space,uint64_t extent,uint64_t address,uint32_t flags,uint64_t physical,size_t size);
+extern int gh_hyp_donate(const gh_hyp*hyp,uint32_t flags,uint64_t from,uint64_t to,uint64_t physical,size_t size);
+extern int gh_hyp_error(uint64_t error);
+extern gh_host*gh_host_get(virt_engine_kind kind);
+extern void gh_host_put(gh_host*host);
+extern int gh_host_test_install(gh_host*host);
+extern int gh_vm_create_host(gh_host*host,unsigned ipa_bits,void**backend);
+extern size_t gh_vm_owned_memory(void*backend);
+extern const virt_engine_ops gh_engine_ops;
+extern int gh_guest_diagnostic(void);
+extern int gh_rm_dt_caps(of_node*node,uint64_t*tx,uint64_t*rx);
+extern int gh_rm_diagnostic(void);
+extern void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data);
+/* Caller holds rm->lock. Ambiguous transactions permanently close the channel. */
+extern int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,size_t capacity,size_t*received);
+extern int gh_rm_poll(gh_rm*rm);
+extern int gh_rm_query_vmid(gh_rm*rm,uint16_t*vmid);
+extern int gh_rm_vm_alloc(gh_rm*rm,gh_rm_vm*vm);
+extern int gh_rm_vm_dealloc(gh_rm_vm*vm);
+
+#endif

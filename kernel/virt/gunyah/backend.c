@@ -1,0 +1,776 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "gunyah-vm"
+#include"gunyah-private.h"
+#include<kernel/mm/pinned.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/cache.h>
+#include<kernel/core/log.h>
+#include<kernel/task/task-api.h>
+#include<libfdt.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+
+#define GH_CPUS 8U
+#define GH_RESOURCES 64U
+#define GH_CHUNKS 64U
+#define GH_CHUNK_SIZE (PAGE_SIZE<<9)
+#define GH_VM_LAYOUT 0x56000034U
+#define GH_VM_DEMAND 0x56000033U
+#define GH_MEM_LEND 0x51000012U
+#define GH_MAP_PARTIAL BIT(0)
+#define GH_MAP_PRIVATE BIT(1)
+#define GH_MAP_VMMIO BIT(2)
+#define GH_DONATE_SIBLING 2U
+#define GH_DONATE_FROM_PROTECTED 4U
+#define GH_EXTENT_GUEST_PRIVATE 0U
+#define GH_EXTENT_HOST_SHARED 1U
+#define GH_EXTENT_HOST_PRIVATE 2U
+#define GH_EXTENT_GUEST_SHARED 3U
+
+typedef struct gh_vm gh_vm;
+
+typedef struct gh_resource{
+	gh_vm*vm;
+	unsigned type;
+	unsigned label;
+	uint64_t cap;
+	unsigned irq;
+	bool mapped;
+}gh_resource;
+
+typedef struct gh_chunk{
+	mm_pinned_region*pin;
+	size_t size;
+	uint64_t owners;
+}gh_chunk;
+
+typedef struct gh_cpu gh_cpu;
+
+struct gh_vm{
+	gh_host*host;
+	gh_rm_vm record;
+	uint16_t self_vmid;
+	unsigned ipa_bits;
+	gh_chunk chunks[GH_CHUNKS];
+	unsigned chunk_count;
+	size_t size;
+	uint32_t parcel;
+	bool shared;
+	bool accessible;
+	bool lend;
+	bool configured;
+	bool init_attempted;
+	bool started;
+	bool demand;
+	bool consumed;
+	bool extent_resources;
+	bool default_entry;
+	uint64_t guest_base;
+	uint64_t address_space;
+	uint64_t guest_extent;
+	uint64_t host_extent;
+	bool running;
+	bool broken;
+	bool quarantined;
+	unsigned cpu_mask;
+	spinlock cpu_lock;
+	gh_cpu*cpus[GH_CPUS];
+	unsigned resource_count;
+	gh_resource resources[GH_RESOURCES];
+};
+
+struct gh_cpu{
+	gh_vm*vm;
+	unsigned id;
+	bool stopped;
+	bool pending;
+	bool completed;
+	unsigned size;
+	uint64_t resume[3];
+	completion ready;
+};
+
+static void wake_all(gh_vm*vm){
+	uintn_t flags=spinlock_lock_irqsave(&vm->cpu_lock);
+	for(unsigned i=0;i<GH_CPUS;i++)if(vm->cpus[i])complete_all(&vm->cpus[i]->ready);
+	spinlock_unlock_irqrestore(&vm->cpu_lock,flags);
+}
+
+static void break_vm(gh_vm*vm){
+	__atomic_store_n(&vm->broken,true,__ATOMIC_RELEASE);
+	__atomic_store_n(&vm->running,false,__ATOMIC_RELEASE);
+	wake_all(vm);
+}
+
+static bool unavailable(const gh_vm*vm){
+	return __atomic_load_n(&vm->broken,__ATOMIC_ACQUIRE)||__atomic_load_n(&vm->quarantined,__ATOMIC_ACQUIRE);
+}
+
+static void changed(gh_rm_vm*record){
+	gh_vm*vm=record->owner;
+	if(record->uncertain)break_vm(vm);
+	if(record->status==9||record->status==11){
+		__atomic_store_n(&vm->running,false,__ATOMIC_RELEASE);
+		wake_all(vm);
+	}
+}
+
+static void protocol_error(gh_vm*vm){
+	gh_rm*rm=vm->host->rm;
+	if(!mutex_lock_uninterruptible(&rm->lock)){
+		rm->poisoned=true;
+		vm->record.uncertain=true;
+		mutex_unlock(&rm->lock);
+	}
+	break_vm(vm);
+}
+
+static int call(gh_vm*vm,uint32_t id,const void*request,size_t size,void*reply,size_t capacity,size_t*length){
+	gh_rm*rm=vm->host->rm;
+	if(!vm->record.allocated||!vm->record.vmid||vm->record.vmid==0xff||vm->record.vmid==vm->self_vmid)return EPERM;
+	int result=mutex_lock(&rm->lock);
+	if(result)return result;
+	result=gh_rm_call(rm,id,request,size,reply,capacity,length);
+	if(rm->poisoned||result==ETIMEDOUT){
+		vm->record.uncertain=true;
+		break_vm(vm);
+	}
+	mutex_unlock(&rm->lock);
+	return result;
+}
+
+static int vm_call(gh_vm*vm,uint32_t id){
+	uint8_t request[4]={0};
+	gh_put_le16(request,vm->record.vmid);
+	return call(vm,id,request,sizeof(request),NULL,0,NULL);
+}
+
+static int set_status(gh_vm*vm,unsigned status){
+	gh_rm*rm=vm->host->rm;
+	int result=mutex_lock_uninterruptible(&rm->lock);
+	if(result)return result;
+	if(vm->record.status==8)result=ENOEXEC;
+	else if(vm->record.status==9||(vm->record.status==11&&status!=5))result=ESHUTDOWN;
+	else vm->record.status=status;
+	mutex_unlock(&rm->lock);
+	return result;
+}
+
+static int wait_status(gh_vm*vm,unsigned status){
+	gh_rm*rm=vm->host->rm;
+	int result=mutex_lock(&rm->lock);
+	if(result)return result;
+	uint64_t start=rm->io->now(rm->data);
+	while(vm->record.status!=status){
+		result=gh_rm_poll(rm);
+		if(result&&result!=EAGAIN)break;
+		if(vm->record.status==status){result=0;break;}
+		if(rm->io->now(rm->data)-start>=1000){result=ETIMEDOUT;break;}
+		rm->io->yield(rm->data);
+	}
+	if(result){
+		vm->record.uncertain=true;
+		rm->poisoned=true;
+		break_vm(vm);
+	}
+	mutex_unlock(&rm->lock);
+	return result;
+}
+
+static void free_memory(gh_vm*vm){
+	for(unsigned i=0;i<vm->chunk_count;i++)mm_pinned_unref(vm->chunks[i].pin);
+	memzero(vm->chunks,sizeof(vm->chunks));
+	vm->chunk_count=0;
+	vm->size=0;
+}
+
+size_t gh_vm_owned_memory(void*backend){return ((gh_vm*)backend)->size;}
+
+static int alloc_memory(void*backend,size_t size){
+	gh_vm*vm=backend;
+	if(unavailable(vm))return EIO;
+	if(!vm->record.allocated)return ESHUTDOWN;
+	if(vm->size||vm->configured||vm->shared)return EBUSY;
+	if(!size||(size&(PAGE_SIZE-1))||size>GH_CHUNK_SIZE*GH_CHUNKS)return EINVAL;
+	while(vm->size<size){
+		size_t bytes=MIN(size-vm->size,(size_t)GH_CHUNK_SIZE);
+		unsigned order=0;
+		while((PAGE_SIZE<<order)<bytes)order++;
+		mm_pinned_region*pin=mm_pinned_alloc(order);
+		if(!pin){free_memory(vm);return errno?:ENOMEM;}
+		vm->chunks[vm->chunk_count++]=(gh_chunk){.pin=pin,.size=bytes,.owners=vm->host->initial_owners};
+		vm->size+=bytes;
+	}
+	vm->accessible=true;
+	return 0;
+}
+
+static int copy_memory(void*backend,size_t offset,void*data,size_t size,bool write){
+	gh_vm*vm=backend;
+	if(unavailable(vm))return EIO;
+	if(!vm->accessible)return EACCES;
+	if(offset>vm->size||size>vm->size-offset||(size&&!data))return EINVAL;
+	for(unsigned i=0;size&&i<vm->chunk_count;i++){
+		gh_chunk*chunk=&vm->chunks[i];
+		if(offset>=chunk->size){offset-=chunk->size;continue;}
+		size_t bytes=MIN(size,chunk->size-offset);
+		uint8_t*p=(uint8_t*)mm_pinned_data(chunk->pin)+offset;
+		if(write)memcpy(p,data,bytes);
+		else memcpy(data,p,bytes);
+		data=(uint8_t*)data+bytes;
+		size-=bytes;
+		offset=0;
+	}
+	return 0;
+}
+
+static int assign(gh_vm*vm,bool reclaim){
+	for(unsigned i=0;i<vm->chunk_count;i++){
+		gh_chunk*c=&vm->chunks[i];
+		if(reclaim&&c->owners==vm->host->initial_owners)continue;
+		int result=vm->host->ops->assign(vm->host->data,mm_pinned_phys(c->pin),c->size,&c->owners,
+			vm->record.vmid,vm->lend,reclaim);
+		if(result){break_vm(vm);return result;}
+	}
+	if(reclaim)vm->accessible=true;
+	if(reclaim)log_info("SCM memory ownership restored");
+	return 0;
+}
+
+static int share_memory(gh_vm*vm,bool lend){
+	size_t size=20+(lend?4:8)+(size_t)vm->chunk_count*16;
+	uint8_t*request=zalloc(size);
+	if(!request)return ENOMEM;
+	vm->lend=lend;
+	gh_put_le16(request+8,lend?1:2);
+	unsigned cursor=12;
+	if(!lend){
+		gh_put_le16(request+cursor,vm->self_vmid);
+		request[cursor+2]=7;
+		cursor+=4;
+	}
+	gh_put_le16(request+cursor,vm->record.vmid);
+	request[cursor+2]=7;
+	cursor+=4;
+	gh_put_le16(request+cursor,vm->chunk_count);
+	cursor+=4;
+	for(unsigned i=0;i<vm->chunk_count;i++){
+		gh_chunk*c=&vm->chunks[i];
+		gh_put_le64(request+cursor,mm_pinned_phys(c->pin));
+		gh_put_le64(request+cursor+8,c->size);
+		cursor+=16;
+		cache_wb_inv_data(mm_pinned_data(c->pin),c->size);
+	}
+	vm->accessible=!lend;
+	int result=assign(vm,false);
+	if(result){free(request);return result;}
+	uint8_t reply[4]={0};
+	size_t length;
+	result=call(vm,lend?GH_MEM_LEND:GH_RM_MEM_SHARE,request,size,reply,sizeof(reply),&length);
+	free(request);
+	if(result){
+		if(!__atomic_load_n(&vm->broken,__ATOMIC_ACQUIRE)){
+			int restored=assign(vm,true);
+			if(restored)return restored;
+		}
+		return result;
+	}
+	if(length!=4||gh_get_le32(reply)==UINT32_MAX){protocol_error(vm);return EPROTO;}
+	vm->parcel=gh_get_le32(reply);
+	vm->shared=true;
+	return 0;
+}
+
+static int return_parcel(gh_vm*vm){
+	if(vm->shared){
+		uint8_t request[8]={0};
+		gh_put_le32(request,vm->parcel);
+		int result=call(vm,GH_RM_MEM_RECLAIM,request,sizeof(request),NULL,0,NULL);
+		if(result)return result;
+		vm->shared=false;
+		result=assign(vm,true);
+		if(result)return result;
+		log_info("RM memory parcel reclaimed");
+	}
+	return 0;
+}
+
+static int return_extents(gh_vm*vm){
+	uint64_t address=vm->guest_base;
+	for(unsigned i=0;i<vm->chunk_count;i++){
+		gh_chunk*c=&vm->chunks[i];
+		uint64_t physical=mm_pinned_phys(c->pin);
+		int result=vm->host->ops->unmap(vm->host->data,vm->address_space,vm->guest_extent,
+			address,GH_MAP_PARTIAL|(vm->lend?GH_MAP_PRIVATE:GH_MAP_VMMIO),physical,c->size);
+		if(!result)result=vm->host->ops->donate(vm->host->data,vm->lend?GH_DONATE_FROM_PROTECTED:GH_DONATE_SIBLING,
+			vm->guest_extent,vm->host_extent,physical,c->size);
+		if(result){break_vm(vm);return result;}
+		address+=c->size;
+	}
+	vm->shared=false;
+	vm->consumed=false;
+	int result=assign(vm,true);
+	if(!result)log_info("guest memory extents returned");
+	return result;
+}
+
+static int reclaim_memory(void*backend){
+	gh_vm*vm=backend;
+	if(unavailable(vm))return EIO;
+	if(vm->configured||__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE))return EBUSY;
+	int result=return_parcel(vm);
+	if(result)return result;
+	size_t released=vm->size;
+	free_memory(vm);
+	if(released)log_info("dedicated guest memory released: %zu bytes",released);
+	return 0;
+}
+
+static bool wake_irq(unsigned irq,void*data){
+	(void)irq;
+	gh_resource*r=data;
+	uintn_t flags=spinlock_lock_irqsave(&r->vm->cpu_lock);
+	gh_cpu*cpu=r->label<GH_CPUS?r->vm->cpus[r->label]:NULL;
+	if(cpu)complete(&cpu->ready);
+	spinlock_unlock_irqrestore(&r->vm->cpu_lock,flags);
+	return true;
+}
+
+static int clear_resources(gh_vm*vm){
+	for(unsigned i=0;i<vm->resource_count;i++){
+		gh_resource*r=&vm->resources[i];
+		if(!r->mapped)continue;
+		int result=vm->host->ops->irq_release(vm->host->data,r->irq,wake_irq,r);
+		if(result){break_vm(vm);return result;}
+		r->mapped=false;
+	}
+	__atomic_store_n(&vm->resource_count,0,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static int resources(gh_vm*vm){
+	uint8_t request[4]={0};
+	uint8_t*reply=zalloc(4+44*GH_RESOURCES);
+	if(!reply)return ENOMEM;
+	gh_put_le16(request,vm->record.vmid);
+	size_t length;
+	int result=call(vm,GH_RM_VM_RESOURCES,request,sizeof(request),reply,4+44*GH_RESOURCES,&length);
+	if(result)goto done;
+	unsigned count=gh_get_le32(reply),cpus=0;
+	uint64_t space=UINT64_MAX,extents[4]={UINT64_MAX,UINT64_MAX,UINT64_MAX,UINT64_MAX};
+	if(length<4||count>GH_RESOURCES||length!=4+(size_t)count*44){result=EPROTO;goto bad;}
+	for(unsigned i=0;i<count;i++){
+		uint8_t*p=reply+4+i*44;
+		unsigned type=p[0],label=gh_get_le32(p+8);
+		uint64_t cap=gh_get_le64(p+12);
+		uint32_t virq=gh_get_le32(p+24);
+		if(p[1]||!cap||cap==UINT64_MAX||(type>4&&type!=9&&type!=10)){result=EPROTO;goto bad;}
+		for(unsigned j=0;j<i;j++)if(gh_get_le64(reply+4+j*44+12)==cap){result=EPROTO;goto bad;}
+		if(type==4){
+			if(label>=GH_CPUS||(cpus&BIT(label))||virq<32||
+				(virq>1019&&virq<4096)||virq>=5120){result=EPROTO;goto bad;}
+			for(unsigned j=0;j<i;j++)if(gh_get_le32(reply+4+j*44+24)==virq){result=EPROTO;goto bad;}
+			cpus|=BIT(label);
+		}
+		if(type==10&&label==0){if(space!=UINT64_MAX){result=EPROTO;goto bad;}space=cap;}
+		if(type==9&&label<4){if(extents[label]!=UINT64_MAX){result=EPROTO;goto bad;}extents[label]=cap;}
+	}
+	vm->extent_resources=space!=UINT64_MAX;
+	for(unsigned i=0;i<4;i++)if(extents[i]!=UINT64_MAX)vm->extent_resources=true;
+	if(vm->demand){
+		vm->address_space=space;
+		vm->guest_extent=extents[vm->lend?GH_EXTENT_GUEST_PRIVATE:GH_EXTENT_GUEST_SHARED];
+		vm->host_extent=extents[vm->lend?GH_EXTENT_HOST_PRIVATE:GH_EXTENT_HOST_SHARED];
+		if(space==UINT64_MAX||vm->guest_extent==UINT64_MAX||vm->host_extent==UINT64_MAX){result=EPROTO;goto bad;}
+	}else if(vm->extent_resources){result=ENOTSUP;goto done;}
+	uintn_t flags=spinlock_lock_irqsave(&vm->cpu_lock);
+	bool missing=vm->cpu_mask&~cpus;
+	spinlock_unlock_irqrestore(&vm->cpu_lock,flags);
+	if(!(cpus&1)||missing){result=EPROTO;goto bad;}
+	for(unsigned i=0;i<count;i++){
+		uint8_t*p=reply+4+i*44;
+		unsigned type=p[0],label=gh_get_le32(p+8);
+		uint64_t cap=gh_get_le64(p+12);
+		uint32_t virq=gh_get_le32(p+24);
+		gh_resource*r=&vm->resources[i];
+		*r=(gh_resource){.vm=vm,.type=type,.label=label,.cap=cap};
+		__atomic_store_n(&vm->resource_count,i+1,__ATOMIC_RELEASE);
+		if(type==4){
+			result=vm->host->ops->irq_create(vm->host->data,virq,wake_irq,r,&r->irq);
+			if(result){if(result==EOWNERDEAD)break_vm(vm);goto done;}
+			r->mapped=true;
+		}
+	}
+	goto done;
+bad:
+	protocol_error(vm);
+done:
+	free(reply);
+	return result;
+}
+
+static int validate_boot(gh_vm*vm,const virt_boot*boot){
+	if(!vm->size||!vm->accessible||vm->configured||vm->shared)return EBUSY;
+	if((boot->address&(PAGE_SIZE-1))||boot->address>UINT64_MAX-vm->size||
+		boot->address>=(UINT64_C(1)<<vm->ipa_bits)||vm->size>(UINT64_C(1)<<vm->ipa_bits)-boot->address||
+		boot->entry<boot->address||boot->entry-boot->address>=vm->size||boot->entry&3||
+		boot->dtb_offset>vm->size||boot->dtb_size>vm->size-boot->dtb_offset||
+		boot->dtb_size<sizeof(struct fdt_header)||boot->dtb_size>1024*1024)return EINVAL;
+	void*tree=malloc(boot->dtb_size);
+	if(!tree)return ENOMEM;
+	int result=copy_memory(vm,boot->dtb_offset,tree,boot->dtb_size,false);
+	if(!result&&fdt_check_full(tree,boot->dtb_size))result=EINVAL;
+	if(!result){
+		int node=fdt_path_offset(tree,"/gunyah-vm-config/vcpus"),length;
+		const char*affinity=node<0?NULL:fdt_getprop(tree,node,"affinity",&length);
+		if(!affinity||length!=6||memcmp(affinity,"proxy",6))result=ENOTSUP;
+		uint64_t base,size;
+		node=fdt_path_offset(tree,"/gunyah-vm-config/memory");
+		if(node<0||fdt_getprop_u64(tree,node,"base-address",0,&base)||base!=boot->address||
+			fdt_getprop_u64(tree,node,"size-max",0,&size)||size!=vm->size)result=EINVAL;
+		node=fdt_path_offset(tree,"/gunyah-vm-config");
+		vm->default_entry=node>=0&&!fdt_getprop(tree,node,"kernel-entry-offset",NULL)&&
+			!fdt_getprop(tree,node,"kernel-entry-segment",NULL);
+	}
+	free(tree);
+	return result;
+}
+
+static int boot_vm(void*backend,const virt_boot*boot){
+	gh_vm*vm=backend;
+	if(unavailable(vm))return EIO;
+	if(!vm->record.allocated)return ESHUTDOWN;
+	int result=validate_boot(vm,boot);
+	if(result)return result;
+	result=set_status(vm,5);
+	if(result)return result;
+	result=share_memory(vm,boot->lend);
+	if(result)return result;
+	uint8_t request[40]={0};
+	gh_put_le16(request,vm->record.vmid);
+	gh_put_le32(request+4,vm->parcel);
+	gh_put_le64(request+24,boot->dtb_offset);
+	gh_put_le64(request+32,boot->dtb_size);
+	result=call(vm,GH_RM_VM_CONFIG,request,sizeof(request),NULL,0,NULL);
+	if(result)return result;
+	vm->configured=true;
+	vm->guest_base=boot->address;
+	if(vm->host->extents){
+		if(!vm->host->ops->unmap||!vm->host->ops->donate)return ENOTSUP;
+		uint8_t ranges[24]={0};
+		gh_put_le16(ranges,vm->record.vmid);
+		gh_put_le32(ranges+4,1);
+		gh_put_le64(ranges+8,boot->address);
+		gh_put_le64(ranges+16,vm->size);
+		result=call(vm,GH_VM_DEMAND,ranges,sizeof(ranges),NULL,0,NULL);
+		if(result&&result!=ENOTSUP)return result;
+		vm->demand=!result;
+	}
+	if(vm->demand){
+		uint8_t layout[24]={0};
+		gh_put_le16(layout,vm->record.vmid);
+		gh_put_le64(layout+8,boot->address);
+		gh_put_le64(layout+16,vm->size);
+		result=call(vm,GH_VM_LAYOUT,layout,sizeof(layout),NULL,0,NULL);
+		if(result&&result!=ENOTSUP)return result;
+	}
+	/* A refused INIT still requires RESET before final teardown. */
+	vm->init_attempted=true;
+	result=vm_call(vm,GH_RM_VM_INIT);
+	if(!result){
+		result=vm->host->legacy?wait_status(vm,2):set_status(vm,2);
+	}
+	if(result)return result;
+	uint8_t context[16]={0};
+	gh_put_le16(context,vm->record.vmid);
+	context[2]=1;
+	gh_put_le64(context+8,boot->entry);
+	result=call(vm,GH_RM_VM_BOOT_CONTEXT,context,sizeof(context),NULL,0,NULL);
+	if(result==ENOTSUP&&boot->entry==boot->address&&vm->default_entry)result=0;
+	else if(!result){
+		context[2]=0;
+		gh_put_le64(context+8,boot->address+boot->dtb_offset);
+		result=call(vm,GH_RM_VM_BOOT_CONTEXT,context,sizeof(context),NULL,0,NULL);
+	}
+	if(!result)result=resources(vm);
+	if(result)return result;
+	result=vm_call(vm,GH_RM_VM_START);
+	if(!result){
+		vm->started=true;
+		vm->consumed=vm->demand;
+		result=set_status(vm,3);
+		if(!result)__atomic_store_n(&vm->running,true,__ATOMIC_RELEASE);
+	}
+	return result;
+}
+
+static int halt_vm(void*backend){
+	gh_vm*vm=backend;
+	if(unavailable(vm))return EIO;
+	if(!vm->started)return 0;
+	uint8_t request[8]={0};
+	gh_put_le16(request,vm->record.vmid);
+	request[2]=1;
+	gh_put_le32(request+4,3);
+	int result=0;
+	if(__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE))result=call(vm,GH_RM_VM_STOP,request,sizeof(request),NULL,0,NULL);
+	if(!result)result=wait_status(vm,9);
+	if(!result)__atomic_store_n(&vm->running,false,__ATOMIC_RELEASE);
+	return result;
+}
+
+static int reset_vm(void*backend){
+	gh_vm*vm=backend;
+	if(unavailable(vm))return EIO;
+	if(__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE))return EBUSY;
+	if(vm->configured){
+		int result=0;
+		if(vm->consumed)result=return_extents(vm);
+		else if(vm->demand||vm->extent_resources)result=return_parcel(vm);
+		if(!result&&vm->init_attempted){
+			result=vm_call(vm,GH_RM_VM_RESET);
+			if(!result)result=wait_status(vm,11);
+		}
+		if(result)return result;
+		result=clear_resources(vm);
+		if(result)return result;
+		vm->configured=false;
+		vm->init_attempted=false;
+		vm->started=false;
+		vm->demand=false;
+		vm->extent_resources=false;
+	}
+	uintn_t flags=spinlock_lock_irqsave(&vm->cpu_lock);
+	for(unsigned i=0;i<GH_CPUS;i++)if(vm->cpus[i]){
+		gh_cpu*cpu=vm->cpus[i];
+		__atomic_store_n(&cpu->stopped,false,__ATOMIC_RELEASE);
+		cpu->pending=cpu->completed=false;
+		memzero(cpu->resume,sizeof(cpu->resume));
+		completion_reinit(&cpu->ready);
+	}
+	spinlock_unlock_irqrestore(&vm->cpu_lock,flags);
+	return 0;
+}
+
+int gh_vm_create_host(gh_host*host,unsigned ipa_bits,void**backend){
+	if(!host||!backend||!host->initial_owners||!host->ops||!host->ops->assign||!host->ops->run||!host->ops->bell||
+		!host->ops->irq_create||!host->ops->irq_release||ipa_bits<32||ipa_bits>48)return EINVAL;
+	gh_vm*vm=zalloc(sizeof(*vm));
+	if(!vm)return ENOMEM;
+	vm->host=host;
+	vm->ipa_bits=ipa_bits;
+	spinlock_init(&vm->cpu_lock);
+	__atomic_add_fetch(&host->refs,1,__ATOMIC_RELAXED);
+	uint16_t self;
+	int result=gh_rm_query_vmid(host->rm,&self);
+	if(!result)vm->self_vmid=self;
+	if(!result)result=gh_rm_vm_alloc(host->rm,&vm->record);
+	if(result){
+		if(vm->record.uncertain){break_vm(vm);return result;}
+		gh_host_put(host);
+		free(vm);
+		return result;
+	}
+	mutex_lock_uninterruptible(&host->rm->lock);
+	vm->record.owner=vm;
+	vm->record.changed=changed;
+	if(vm->record.status<=1)vm->record.status=5;
+	if(host->rm->poisoned||vm->record.uncertain){vm->record.uncertain=true;break_vm(vm);result=EIO;}
+	mutex_unlock(&host->rm->lock);
+	if(result)return result;
+	*backend=vm;
+	return 0;
+}
+
+static int shutdown_vm(void*backend){
+	gh_vm*vm=backend;
+	__atomic_store_n(&vm->quarantined,false,__ATOMIC_RELEASE);
+	int result=halt_vm(vm);
+	if(!result)result=reset_vm(vm);
+	if(!result)result=reclaim_memory(vm);
+	if(!result&&vm->record.allocated){
+		unsigned id=vm->record.vmid;
+		result=gh_rm_vm_dealloc(&vm->record);
+		if(!result)log_info("VM %u deallocated",id);
+	}
+	if(result){
+		__atomic_store_n(&vm->running,false,__ATOMIC_RELEASE);
+		__atomic_store_n(&vm->quarantined,true,__ATOMIC_RELEASE);
+		wake_all(vm);
+		log_error("VM teardown quarantined: %s",strerror(result));
+	}
+	return result;
+}
+
+static int destroy_vm(void*backend){
+	gh_vm*vm=backend;
+	int result=shutdown_vm(vm);
+	if(result)return result;
+	gh_host_put(vm->host);
+	free(vm);
+	return 0;
+}
+
+static gh_resource*vcpu_resource(gh_cpu*cpu){
+	for(unsigned i=0;i<cpu->vm->resource_count;i++){
+		gh_resource*r=&cpu->vm->resources[i];
+		if(r->type==4&&r->label==cpu->id)return r;
+	}
+	return NULL;
+}
+
+static int create_cpu(void*backend,unsigned id,void**out){
+	gh_vm*vm=backend;
+	if(unavailable(vm))return EIO;
+	if(id>=GH_CPUS)return EINVAL;
+	gh_cpu*cpu=zalloc(sizeof(*cpu));
+	if(!cpu)return ENOMEM;
+	cpu->vm=vm;
+	cpu->id=id;
+	completion_init(&cpu->ready,"gunyah-vcpu");
+	if(vm->configured&&!vcpu_resource(cpu)){free(cpu);return ENODEV;}
+	uintn_t flags=spinlock_lock_irqsave(&vm->cpu_lock);
+	if(vm->cpu_mask&BIT(id)){
+		spinlock_unlock_irqrestore(&vm->cpu_lock,flags);
+		free(cpu);
+		return EBUSY;
+	}
+	vm->cpu_mask|=BIT(id);
+	vm->cpus[id]=cpu;
+	spinlock_unlock_irqrestore(&vm->cpu_lock,flags);
+	*out=cpu;
+	return 0;
+}
+
+static void destroy_cpu(void*backend){
+	gh_cpu*cpu=backend;
+	uintn_t flags=spinlock_lock_irqsave(&cpu->vm->cpu_lock);
+	cpu->vm->cpu_mask&=~BIT(cpu->id);
+	cpu->vm->cpus[cpu->id]=NULL;
+	spinlock_unlock_irqrestore(&cpu->vm->cpu_lock,flags);
+	free(cpu);
+}
+
+static int complete_mmio(void*backend,uint64_t data,bool fault){
+	gh_cpu*cpu=backend;
+	uintn_t flags=spinlock_lock_irqsave(&cpu->vm->cpu_lock);
+	int result=0;
+	if(__atomic_load_n(&cpu->stopped,__ATOMIC_ACQUIRE)||!__atomic_load_n(&cpu->vm->running,__ATOMIC_ACQUIRE))result=ESHUTDOWN;
+	else if(!cpu->pending||cpu->completed)result=EINVAL;
+	else if(cpu->size<8&&data>=(UINT64_C(1)<<(cpu->size*8)))result=EINVAL;
+	else{
+		cpu->resume[0]=data;
+		cpu->resume[1]=fault?2:0;
+		cpu->completed=true;
+	}
+	spinlock_unlock_irqrestore(&cpu->vm->cpu_lock,flags);
+	return result;
+}
+
+static int run_cpu(void*backend,unsigned budget,virt_exit*exit){
+	gh_cpu*cpu=backend;
+	gh_vm*vm=cpu->vm;
+	if(budget)return ENOTSUP;
+	if(unavailable(vm))return EIO;
+	if(__atomic_load_n(&cpu->stopped,__ATOMIC_ACQUIRE)){exit->reason=VIRT_EXIT_CANCELLED;return 0;}
+	if(!__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE)){exit->reason=VIRT_EXIT_SHUTDOWN;return 0;}
+	if(cpu->pending&&!cpu->completed)return EBUSY;
+	gh_resource*r=vcpu_resource(cpu);
+	if(!r)return ENODEV;
+	gh_run_reply reply={0};
+	int result=vm->host->ops->run(vm->host->data,r->cap,cpu->resume,&reply);
+	if(result==EAGAIN){exit->reason=VIRT_EXIT_INTERRUPT;return 0;}
+	if(result)return result;
+	cpu->pending=cpu->completed=false;
+	memzero(cpu->resume,sizeof(cpu->resume));
+	switch(reply.state){
+		case 0:exit->reason=VIRT_EXIT_INTERRUPT;break;
+		case 1:case 2:
+			result=wait_for_completion_timeout(&cpu->ready,100);
+			if(result&&result!=ETIMEDOUT)return result;
+			exit->reason=VIRT_EXIT_WFI;
+			break;
+		case 3:exit->reason=VIRT_EXIT_INTERRUPT;break;
+		case 4:case 5:{
+			if(vm->host->legacy)return ENOTSUP;
+			uint64_t size=reply.data[1];
+			if((size!=1&&size!=2&&size!=4&&size!=8)||reply.data[0]>UINT64_MAX-size){break_vm(vm);return EPROTO;}
+			cpu->pending=true;
+			cpu->size=size;
+			exit->reason=VIRT_EXIT_MMIO_DATA;
+			exit->mmio.address=reply.data[0];
+			exit->mmio.data=reply.state==5?(size==8?reply.data[2]:reply.data[2]&((UINT64_C(1)<<(size*8))-1)):0;
+			exit->mmio.size=size;
+			exit->mmio.write=reply.state==5;
+			break;
+		}
+		case 7:exit->reason=VIRT_EXIT_FAULT;break;
+		case 0x100:
+			__atomic_store_n(&vm->running,false,__ATOMIC_RELEASE);
+			exit->reason=VIRT_EXIT_SHUTDOWN;
+			break;
+		default:break_vm(vm);return EPROTO;
+	}
+	return 0;
+}
+
+static void stop_cpu(void*backend){
+	gh_cpu*cpu=backend;
+	__atomic_store_n(&cpu->stopped,true,__ATOMIC_RELEASE);
+	complete_all(&cpu->ready);
+}
+
+static int doorbell(void*backend,unsigned label,uint64_t flags){
+	gh_vm*vm=backend;
+	if(!vm->host->doorbells)return ENOTSUP;
+	if(unavailable(vm))return EIO;
+	if(!__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE))return ESHUTDOWN;
+	for(unsigned i=0;i<vm->resource_count;i++){
+		gh_resource*r=&vm->resources[i];
+		if(r->type==0&&r->label==label)return vm->host->ops->bell(vm->host->data,r->cap,flags);
+	}
+	return ENOENT;
+}
+
+static int probe_kind(virt_engine_kind kind,virt_engine_info*info){
+	gh_host*host=gh_host_get(kind);
+	if(!host)return ENODEV;
+	*info=(virt_engine_info){.architecture=VIRT_ARCH_ARM64,.run_model=VIRT_RUN_PROXY,
+		.capabilities=VIRT_CAP_IMAGE_BOOT|VIRT_CAP_DEDICATED_MEMORY|(host->doorbells?VIRT_CAP_DOORBELL:0)|
+			VIRT_CAP_MEMORY_SHARE|VIRT_CAP_MEMORY_LEND|(host->legacy?0:VIRT_CAP_MMIO_COMPLETION),
+		.max_vcpus=GH_CPUS,.min_ipa_bits=32,.max_ipa_bits=48,.max_memory_size=GH_CHUNK_SIZE*GH_CHUNKS};
+	gh_host_put(host);
+	return 0;
+}
+
+static int probe_any(virt_engine_info*info){return probe_kind(VIRT_ENGINE_AUTO,info);}
+static int probe_modern(virt_engine_info*info){return probe_kind(VIRT_ENGINE_GUNYAH_UPSTREAM,info);}
+static int probe_legacy(virt_engine_info*info){return probe_kind(VIRT_ENGINE_GUNYAH_DOWNSTREAM,info);}
+
+static int create_kind(virt_engine_kind kind,virt_memory_view*memory,void**out){
+	gh_host*host=gh_host_get(kind);
+	if(!host)return ENODEV;
+	int result=gh_vm_create_host(host,virt_memory_view_ipa_bits(memory),out);
+	gh_host_put(host);
+	return result;
+}
+
+static int create_any(virt_memory_view*memory,void**out){return create_kind(VIRT_ENGINE_AUTO,memory,out);}
+static int create_modern(virt_memory_view*memory,void**out){return create_kind(VIRT_ENGINE_GUNYAH_UPSTREAM,memory,out);}
+static int create_legacy(virt_memory_view*memory,void**out){return create_kind(VIRT_ENGINE_GUNYAH_DOWNSTREAM,memory,out);}
+
+#define GH_OPS(_probe,_create) { \
+	.probe=_probe,.create_vm=_create,.destroy_vm=destroy_vm,.create_vcpu=create_cpu,.destroy_vcpu=destroy_cpu, \
+	.run=run_cpu,.stop=stop_cpu,.alloc_memory=alloc_memory,.copy_memory=copy_memory,.boot=boot_vm, \
+	.halt_vm=halt_vm,.reset_vm=reset_vm,.reclaim_memory=reclaim_memory,.complete_mmio=complete_mmio,.doorbell=doorbell,.shutdown_vm=shutdown_vm, \
+}
+
+const virt_engine_ops gh_engine_ops=GH_OPS(probe_any,create_any);
+static const virt_engine_ops modern_ops=GH_OPS(probe_modern,create_modern);
+static const virt_engine_ops legacy_ops=GH_OPS(probe_legacy,create_legacy);
+static const virt_engine modern_engine={.name="gunyah",.kind=VIRT_ENGINE_GUNYAH_UPSTREAM,.priority=60,.ops=&modern_ops};
+static const virt_engine legacy_engine={.name="gunyah-legacy",.kind=VIRT_ENGINE_GUNYAH_DOWNSTREAM,.priority=60,.ops=&legacy_ops};
+REGISTER_VIRT_ENGINE(modern_engine);
+REGISTER_VIRT_ENGINE(legacy_engine);
