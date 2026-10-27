@@ -1,7 +1,7 @@
 kifs-programs := esysmgr esysctl busctl busmgr devctl usbstorage confd sshd logd logctl logcat smbiosctl efi ktools perf nettools iperf3 open \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	desktop-shell window-manager screenshot desktop-session notificationd \
-	notify-send portald imaged assistive terminal settings bootmenu bootmgrd btmgrd \
+	notify-send portald imaged assistive terminal settings confmgr bootmenu bootmgrd btmgrd \
 	system-monitor regedit bcdedit registry-editor boot-config sh toolbox \
 	ldso script xml-demo
 kifs-libraries := libc libconf libcompress liblvgl libgui libmxml libtsm libyaml libcjson \

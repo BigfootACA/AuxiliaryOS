@@ -368,6 +368,10 @@ int ktest_boot(void){
 			char*const confd_argv[]={"/bin/confd-selftest",NULL};
 			return run(confd_argv[0],confd_argv);
 		}
+		if(arg&&!strcmp(arg,"confmgr")){
+			char*const confmgr_argv[]={"/bin/confmgr-selftest",NULL};
+			return run(confmgr_argv[0],confmgr_argv);
+		}
 		// some groups alone, when the kernel was told which
 		char*const test_argv[]={"/bin/ktest",arg?"--only":NULL,(char*)arg,NULL};
 		return run("/bin/ktest",test_argv);

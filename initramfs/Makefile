@@ -22,6 +22,7 @@ test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selft
 	bcdedit-selftest hive-parsing \
 	registry-editor-selftest boot-config-selftest sshd-session-test \
 	image-selftest imaged-selftest gui-image-animation-selftest xml-demo-selftest
+test-programs += confmgr-selftest confmgr-drop
 ifeq ($(CONFIG_FUSE_FS),y)
 test-programs += fuse-api-test
 endif
