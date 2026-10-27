@@ -4,6 +4,9 @@ kifs-programs := esysmgr esysctl busctl busmgr devctl usbstorage confd sshd logd
 	notify-send portald imaged assistive terminal settings confmgr bootmenu bootmgrd btmgrd \
 	system-monitor regedit bcdedit registry-editor boot-config sh toolbox \
 	ldso script xml-demo
+ifeq ($(ARCH),arm64)
+kifs-programs += virt-vmm
+endif
 kifs-libraries := libc libconf libcompress liblvgl libgui libmxml libtsm libyaml libcjson \
 	libhivex libbcdedit libscript libguiscript
 kifs-units := confd sshd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp

@@ -27,7 +27,7 @@ ifeq ($(CONFIG_FUSE_FS),y)
 test-programs += fuse-api-test
 endif
 ifeq ($(ARCH),arm64)
-test-programs += kexec-test kvm-test kvm-linux-test sve-selftest
+test-programs += kexec-test kvm-test kvm-linux-test sve-selftest virt-vmm
 endif
 test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))),\
 	$(wildcard $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json))

@@ -516,6 +516,24 @@ FULL="mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_
 # several emulated CPUs. It also fails before the multi-minute userspace boot.
 run_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
 
+run_case "gunyah-smp4" 4 yes "loglevel=6 driver_selftest=gunyah-rpc,gunyah-backend kernel_only_test"
+expect_in "gunyah-rpc-smp4" "$LOGDIR/gunyah-smp4.log" \
+	'Gunyah RM RPC self test done: [1-9][0-9]* passed, 0 failed' \
+	"Gunyah RM parsing and transaction ownership pass"
+expect_in "gunyah-backend-smp4" "$LOGDIR/gunyah-smp4.log" \
+	'Gunyah backend self test done: [1-9][0-9]* passed, 0 failed' \
+	"Gunyah lifecycle and ownership fault injection pass"
+
+run_case "gunyah-vmm-model" 1 yes "loglevel=6 driver_selftest=gunyah-backend gunyah_vmm_model rdinit=/bin/virt-vmm poweroff_after_test"
+expect_in "gunyah-vmm-model" "$LOGDIR/gunyah-vmm-model.log" \
+	'VIRT_VMM_DONE: .*ioeventfd/irqfd 1' \
+	"the unified VMM handles MMIO and eventfd lifetimes through the QEMU logic model"
+
+run_case "gunyah-kvm-isolation" 1 yes "loglevel=6 driver_selftest=gunyah-backend gunyah_vmm_model rdinit=/bin/kvm-test poweroff_after_test"
+expect_in "gunyah-kvm-isolation" "$LOGDIR/gunyah-kvm-isolation.log" \
+	'KVM_UAPI_TEST_DONE: [1-9][0-9]* passed, 0 failed' \
+	"the Linux KVM frontend retains native semantics with a Gunyah provider present"
+
 for cpus in 1 4;do
 	run_case "dvfs-smp$cpus" "$cpus" yes "loglevel=6 driver_selftest=dvfs,scmi-cpufreq kernel_only_test"
 	expect_in "dvfs-smp$cpus" "$LOGDIR/dvfs-smp$cpus.log" \

@@ -28,6 +28,9 @@ KIFS_BIN(logd,logd)
 KIFS_BIN(logctl,logctl)
 KIFS_BIN(logcat,logcat)
 KIFS_BIN(efi,efi)
+#ifdef __aarch64__
+KIFS_BIN(virt_vmm,virt-vmm)
+#endif
 KIFS_BIN(ktools,ktools)
 KIFS_BIN(perf,perf)
 KIFS_BIN(nettools,nettools)

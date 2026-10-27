@@ -1,0 +1,683 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "gunyah-backend-test"
+#include"../../virt/gunyah/gunyah-private.h"
+#include<kernel/core/cmdline.h>
+#include<kernel/core/log.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/eventfd.h>
+#include<kernel/task/task-api.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/virt/vm.h>
+#include<aux/virt-guest.h>
+#include<platform.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+
+enum fault{
+	FAULT_NONE,FAULT_ASSIGN,FAULT_SHARE,FAULT_HANDLE,FAULT_START,FAULT_STOP,
+	FAULT_RESET,FAULT_RECLAIM,FAULT_RESTORE,FAULT_RESOURCE,FAULT_RUN,FAULT_WIDTH,FAULT_DEALLOC,FAULT_IRQ_CLEANUP,FAULT_START_LOST,
+	FAULT_UNMAP,FAULT_DONATE,
+	FAULT_INIT,FAULT_INIT_RESET,
+};
+
+typedef struct model_irq{
+	irq_handler handler;
+	void*arg;
+	unsigned irq;
+	bool active;
+}model_irq;
+
+typedef struct model{
+	struct model*next;
+	gh_rm rm;
+	gh_host host;
+	spinlock queue_lock;
+	uint8_t packets[16][GH_RM_PACKET_SIZE];
+	size_t lengths[16];
+	unsigned head,tail;
+	uint8_t request[2048];
+	size_t size;
+	uint16_t sequence;
+	uint32_t id;
+	unsigned fragments;
+	uint64_t clock;
+	unsigned assigned,restored,bells,phase,runs;
+	unsigned unmapped,donated;
+	unsigned resets;
+	uint64_t physical[64];
+	size_t spans[64];
+	unsigned last_command;
+	enum fault fault;
+	bool active,shared,configured,running,lend,demo,retry;
+	bool demand,extent_owned,no_demand,init_failed;
+	bool violation;
+	model_irq irq;
+	bool park;
+	completion entered;
+}model;
+
+static unsigned passed,failed;
+static bool model_requested;
+static model*retained;
+
+/* Quarantined teardowns keep their backing for good, so the fault loops use
+ * one small chunk each instead of starving the boot of contiguous memory. */
+#define FAULT_BYTES (128*1024)
+
+REGISTER_CMDLINE(gunyah_vmm_model){
+	.key="gunyah_vmm_model",.type=cmd_cb_bool,.target.boolean=&model_requested,.val_len=sizeof(model_requested),
+};
+
+static bool check(bool ok,const char*message){
+	if(ok)passed++;
+	else failed++,log_error("FAIL: %s",message);
+	return ok;
+}
+
+static void enqueue(model*m,const void*data,size_t size){
+	uintn_t flags=spinlock_lock_irqsave(&m->queue_lock);
+	if(m->tail-m->head>=16||size>GH_RM_PACKET_SIZE)m->violation=true;
+	else{
+		memcpy(m->packets[m->tail%16],data,size);
+		m->lengths[m->tail++%16]=size;
+	}
+	spinlock_unlock_irqrestore(&m->queue_lock,flags);
+}
+
+static void notification(model*m,unsigned status){
+	uint8_t packet[]={0x21,3,0,0,8,0,0x10,0x56,0x23,1,0,0,0,0,0,0};
+	packet[12]=status;
+	enqueue(m,packet,sizeof(packet));
+}
+
+static void response(model*m,uint32_t error,const void*data,size_t size){
+	unsigned count=size>228?(size-228+231)/232:0;
+	size_t offset=0;
+	for(unsigned fragment=0;fragment<=count;fragment++){
+		uint8_t packet[GH_RM_PACKET_SIZE]={0x21};
+		size_t header=fragment?8:12;
+		size_t bytes=MIN(size-offset,GH_RM_PACKET_SIZE-header);
+		packet[1]=(count<<2)|(fragment?0:2);
+		gh_put_le16(packet+2,m->sequence);
+		gh_put_le32(packet+4,m->id);
+		if(!fragment)gh_put_le32(packet+8,error);
+		if(bytes)memcpy(packet+header,(const uint8_t*)data+offset,bytes);
+		enqueue(m,packet,header+bytes);
+		offset+=bytes;
+	}
+}
+
+static int send(void*data,const void*packet,size_t length,bool push){
+	model*m=data;
+	const uint8_t*p=packet;
+	if(length<8||p[0]!=0x21)return EPROTO;
+	if((p[1]&3)==1){
+		m->size=0;m->fragments=p[1]>>2;
+		m->sequence=gh_get_le16(p+2);m->id=gh_get_le32(p+4);
+	}else if((p[1]&3)||m->sequence!=gh_get_le16(p+2)||m->id!=gh_get_le32(p+4))return EPROTO;
+	if(length-8>sizeof(m->request)-m->size)return EMSGSIZE;
+	memcpy(m->request+m->size,p+8,length-8);
+	m->size+=length-8;
+	if(!push)return 0;
+	uint8_t reply[312]={0};
+	uint32_t error=0;
+	size_t bytes=0;
+	m->last_command=m->id;
+	switch(m->id){
+		case GH_RM_GET_VMID:gh_put_le32(reply,3);bytes=4;break;
+		case GH_RM_VM_ALLOC:
+			if(m->active)m->violation=true;
+			m->active=true;gh_put_le32(reply,0x123);bytes=4;break;
+		case GH_RM_MEM_SHARE:case 0x51000012:{
+			unsigned acl=gh_get_le16(m->request+8);
+			unsigned cursor=12+acl*4;
+			unsigned entries=gh_get_le16(m->request+cursor);
+			m->lend=m->id==0x51000012;
+			if(!m->active||!m->assigned||acl!=(m->lend?1:2)||!entries||
+				m->size!=20+acl*4+(size_t)entries*16||entries!=m->assigned||
+				gh_get_le16(m->request+12)!=(m->lend?0x123:3))m->violation=true;
+			for(unsigned i=0;i<acl;i++)if(m->request[12+i*4+2]!=7||m->request[12+i*4+3])m->violation=true;
+			m->shared=true;
+			if(m->fault==FAULT_SHARE)return 0;
+			gh_put_le32(reply,m->fault==FAULT_HANDLE?UINT32_MAX:0x45678);bytes=4;break;
+		}
+		case GH_RM_VM_CONFIG:
+			if(!m->shared||m->size!=40||gh_get_le32(m->request+4)!=0x45678||gh_get_le64(m->request+24)!=0x10000)m->violation=true;
+			m->configured=true;break;
+		case 0x56000033:
+			if(!m->host.extents||m->size!=24||gh_get_le32(m->request+4)!=1||gh_get_le64(m->request+8)!=0x40000000)m->violation=true;
+			if(m->no_demand){error=UINT32_MAX;break;}
+			m->demand=true;break;
+		case 0x56000034:if(!m->demand||m->size!=24||gh_get_le64(m->request+8)!=0x40000000)m->violation=true;break;
+		case GH_RM_VM_INIT:
+			if(m->fault==FAULT_INIT||m->fault==FAULT_INIT_RESET){
+				m->init_failed=true;
+				notification(m,8);
+				error=3;
+				break;
+			}
+			if(m->host.legacy){response(m,0,NULL,0);notification(m,2);return 0;}
+			break;
+		case GH_RM_VM_BOOT_CONTEXT:
+			if(!m->demand){error=UINT32_MAX;break;}
+			if(m->size!=16||m->request[2]>1||gh_get_le16(m->request)!=0x123)m->violation=true;
+			break;
+		case GH_RM_VM_RESOURCES:
+			gh_put_le32(reply,m->demand?7:2);
+			reply[4]=4;gh_put_le64(reply+16,0x111);gh_put_le32(reply+28,96);
+			reply[48]=m->fault==FAULT_RESOURCE?99:0;
+			gh_put_le32(reply+56,1);gh_put_le64(reply+60,0x222);
+			bytes=92;
+			if(m->demand){
+				static const unsigned types[]={10,9,9,9,9},labels[]={0,0,1,2,3};
+				static const uint64_t caps[]={0x333,0x555,0x888,0x777,0x666};
+				for(unsigned i=0;i<5;i++){
+					uint8_t*r=reply+4+(i+2)*44;
+					r[0]=types[i];gh_put_le32(r+8,labels[i]);gh_put_le64(r+12,caps[i]);
+				}
+				bytes=sizeof(reply);
+			}
+			break;
+		case GH_RM_VM_START:
+			if(m->fault==FAULT_START){error=5;break;}
+			m->running=true;
+			if(m->demand){m->shared=false;m->extent_owned=true;}
+			if(m->fault==FAULT_START_LOST)return 0;
+			break;
+		case GH_RM_VM_STOP:
+			if(m->size!=8||m->request[2]!=1||gh_get_le32(m->request+4)!=3)m->violation=true;
+			m->running=false;
+			if(m->fault==FAULT_STOP)return 0;
+			notification(m,9);break;
+		case GH_RM_VM_RESET:
+			m->resets++;
+			if(m->running||m->extent_owned||(m->demand&&m->shared))m->violation=true;
+			m->configured=false;
+			if(m->fault==FAULT_RESET)return 0;
+			if(m->fault==FAULT_INIT_RESET)break;
+			m->init_failed=false;
+			notification(m,11);break;
+		case GH_RM_MEM_RECLAIM:
+			if((m->configured&&!m->demand)||m->extent_owned||m->running||!m->shared||m->size!=8||gh_get_le32(m->request)!=0x45678)m->violation=true;
+			m->shared=false;
+			if(m->fault==FAULT_RECLAIM)return 0;
+			break;
+		case GH_RM_VM_DEALLOC:
+			if(m->shared||m->extent_owned||m->running||m->configured||m->init_failed||gh_get_le16(m->request)!=0x123)m->violation=true;
+			m->active=false;
+			if(m->fault==FAULT_DEALLOC)return 0;
+			break;
+		default:m->violation=true;return ENOTSUP;
+	}
+	response(m,error,reply,bytes);
+	return 0;
+}
+
+static int receive(void*data,void*packet,size_t*length){
+	model*m=data;
+	uintn_t flags=spinlock_lock_irqsave(&m->queue_lock);
+	int result=EAGAIN;
+	if(m->head!=m->tail){
+		size_t bytes=m->lengths[m->head%16];
+		if(*length<bytes)result=EMSGSIZE;
+		else{memcpy(packet,m->packets[m->head++%16],bytes);*length=bytes;result=0;}
+	}
+	spinlock_unlock_irqrestore(&m->queue_lock,flags);
+	return result;
+}
+
+static uint64_t clock_ms(void*data){return ((model*)data)->clock;}
+static void yield(void*data){((model*)data)->clock+=100;task_yield();}
+static const gh_rm_io io={.send=send,.recv=receive,.now=clock_ms,.yield=yield};
+
+static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim){
+	model*m=data;
+	if(!address||!size||(address|size)&4095||guest!=0x123)m->violation=true;
+	if(reclaim){
+		if(m->shared||m->extent_owned||m->running||(!m->demand&&m->configured)||*owners==(UINT64_C(1)<<3))m->violation=true;
+		m->restored++;
+		*owners=UINT64_C(1)<<3;
+		return m->fault==FAULT_RESTORE?EIO:0;
+	}
+	if(*owners!=(UINT64_C(1)<<3))m->violation=true;
+	if(m->assigned>=64){m->violation=true;return EINVAL;}
+	m->physical[m->assigned]=address;
+	m->spans[m->assigned++]=size;
+	*owners=(UINT64_C(1)<<58)|(lend?0:UINT64_C(1)<<3);
+	return m->fault==FAULT_ASSIGN?EIO:0;
+}
+
+static int run(void*data,uint64_t cap,const uint64_t resume[3],gh_run_reply*reply){
+	model*m=data;
+	m->runs++;
+	if(cap!=0x111||!m->running){m->violation=true;return EPROTO;}
+	if(m->fault==FAULT_RUN){reply->state=0xdead;return 0;}
+	if(m->fault==FAULT_WIDTH){*reply=(gh_run_reply){.state=5,.data={0x9000000,3,0}};return 0;}
+	if(m->park){reply->state=1;complete(&m->entered);return 0;}
+	if(m->demo){
+		static const char text[]="GUNYAH_GUEST_HELLO\n";
+		if(m->phase<sizeof(text)-1)*reply=(gh_run_reply){.state=5,.data={0x9000000,1,text[m->phase++]}};
+		else if(m->phase++==sizeof(text)-1)*reply=(gh_run_reply){.state=5,.data={0x9000008,4,1}};
+		else{m->running=false;notification(m,9);reply->state=0x100;}
+		return 0;
+	}
+	if(m->phase==1&&!m->retry){m->retry=true;return EAGAIN;}
+	switch(m->phase++){
+		case 0:*reply=(gh_run_reply){.state=5,.data={0x9000000,1,UINT64_C(0xfeed000000000047)}};break;
+		case 1:
+			if(resume[0]||resume[1])m->violation=true;
+			*reply=(gh_run_reply){.state=4,.data={0x9000004,4,0}};break;
+		case 2:
+			if(resume[0]!=0x1234||resume[1])m->violation=true;
+			if(m->irq.active)m->irq.handler(m->irq.irq,m->irq.arg);
+			reply->state=1;break;
+		case 3:*reply=(gh_run_reply){.state=5,.data={0x9000008,4,1}};break;
+		default:m->running=false;notification(m,9);reply->state=0x100;break;
+	}
+	return 0;
+}
+
+static int bell(void*data,uint64_t cap,uint64_t flags){
+	model*m=data;
+	if(cap!=0x222||flags!=1||!m->running){m->violation=true;return EPROTO;}
+	m->bells++;
+	return 0;
+}
+
+static int irq_create(void*data,uint32_t virq,irq_handler handler,void*arg,unsigned*out){
+	model*m=data;
+	if(virq!=96||m->irq.active){m->violation=true;return EPROTO;}
+	*out=virq;
+	m->irq=(model_irq){.handler=handler,.arg=arg,.irq=virq,.active=true};
+	return m->fault==FAULT_IRQ_CLEANUP?EOWNERDEAD:0;
+}
+
+static int irq_release(void*data,unsigned irq,irq_handler handler,void*arg){
+	model*m=data;
+	if(m->configured||m->running||!m->irq.active||irq!=m->irq.irq||handler!=m->irq.handler||arg!=m->irq.arg){m->violation=true;return EPROTO;}
+	m->irq.active=false;
+	return 0;
+}
+
+static int unmap(void*data,uint64_t space,uint64_t extent,uint64_t address,uint32_t flags,uint64_t physical,size_t size){
+	model*m=data;
+	unsigned i=m->donated;
+	uint64_t expected=0x40000000;
+	for(unsigned n=0;n<i;n++)expected+=m->spans[n];
+	if(!m->demand||!m->extent_owned||m->running||!m->configured||i>=m->assigned||
+		m->unmapped!=i||space!=0x333||extent!=(m->lend?0x555:0x666)||address!=expected||
+		physical!=m->physical[i]||size!=m->spans[i]||flags!=(unsigned)(1|(m->lend?2:4)))m->violation=true;
+	m->unmapped++;
+	return m->fault==FAULT_UNMAP?EIO:0;
+}
+
+static int donate(void*data,uint32_t flags,uint64_t from,uint64_t to,uint64_t physical,size_t size){
+	model*m=data;
+	unsigned i=m->donated;
+	if(m->running||!m->extent_owned||i>=m->assigned||m->unmapped!=i+1||from!=(m->lend?0x555:0x666)||
+		to!=(m->lend?0x777:0x888)||flags!=(m->lend?4U:2U)||physical!=m->physical[i]||size!=m->spans[i])m->violation=true;
+	if(++m->donated==m->assigned)m->extent_owned=false;
+	return m->fault==FAULT_DONATE?EIO:0;
+}
+
+static const gh_host_ops host_ops={.assign=assign,.run=run,.bell=bell,.irq_create=irq_create,.irq_release=irq_release,.unmap=unmap,.donate=donate};
+
+static model*new_model(enum fault fault){
+	model*m=zalloc(sizeof(*m));
+	if(!m)return NULL;
+	spinlock_init(&m->queue_lock);
+	completion_init(&m->entered,"gunyah-model-run");
+	gh_rm_init(&m->rm,&io,m);
+	m->host=(gh_host){.rm=&m->rm,.ops=&host_ops,.data=m,.initial_owners=UINT64_C(1)<<3,.doorbells=true};
+	m->fault=fault;
+	return m;
+}
+
+static void retain(model*m){m->next=retained;retained=m;}
+
+static int prepare(model*m,void**vm,void**cpu,bool lend,size_t bytes){
+	int result=gh_vm_create_host(&m->host,40,vm);
+	if(result)return result;
+	result=gh_engine_ops.alloc_memory(*vm,bytes);
+	void*tree=malloc(16384);
+	if(!tree)return ENOMEM;
+	if(!result)result=aux_virt_guest_fdt(tree,16384,0x40000000,bytes,1);
+	if(!result)result=gh_engine_ops.copy_memory(*vm,0x10000,tree,16384,true);
+	free(tree);
+	if(!result)result=gh_engine_ops.create_vcpu(*vm,0,cpu);
+	virt_boot boot={.address=0x40000000,.entry=0x40000000,.dtb_offset=0x10000,.dtb_size=16384,.lend=lend};
+	if(!result)result=gh_engine_ops.boot(*vm,&boot);
+	return result;
+}
+
+static void success(bool lend,bool dynamic,bool fallback){
+	model*m=new_model(FAULT_NONE);
+	if(!check(!!m,"allocate isolated hypervisor model"))return;
+	m->host.extents=dynamic;
+	m->no_demand=fallback;
+	void*vm=NULL,*cpu=NULL;
+	int result=prepare(m,&vm,&cpu,lend,2*1024*1024+4096);
+	if(!check(!result,"configure/init/start with a dedicated multi-extent parcel"))goto done;
+	check(m->assigned==2&&(m->demand?m->extent_owned:m->shared)&&!m->violation,"SCM assignment precedes a correctly encoded lend/share parcel");
+	uint8_t byte=0;
+	check(gh_engine_ops.copy_memory(vm,0,&byte,1,false)==(lend?EACCES:0),"host access follows actual parcel ownership");
+	virt_exit exit={0};
+	check(!gh_engine_ops.run(cpu,0,&exit)&&exit.reason==VIRT_EXIT_MMIO_DATA&&exit.mmio.data=='G'&&exit.mmio.size==1,"MMIO reports data without a fictional register bank");
+	unsigned runs=m->runs;
+	check(gh_engine_ops.run(cpu,0,&exit)==EBUSY&&m->runs==runs,"uncompleted MMIO cannot reenter the guest");
+	check(!gh_engine_ops.complete_mmio(cpu,0,false)&&gh_engine_ops.complete_mmio(cpu,0,false)==EINVAL,"MMIO completion is consumed exactly once");
+	check(!gh_engine_ops.run(cpu,0,&exit)&&exit.reason==VIRT_EXIT_INTERRUPT,"a retry retains the pending resume payload");
+	check(!gh_engine_ops.run(cpu,0,&exit)&&exit.reason==VIRT_EXIT_MMIO_DATA&&!exit.mmio.write,"read MMIO returns a separate completion request");
+	check(gh_engine_ops.complete_mmio(cpu,UINT64_MAX,false)==EINVAL&&!gh_engine_ops.complete_mmio(cpu,0x1234,false),"read completion validates the access width");
+	check(!gh_engine_ops.run(cpu,0,&exit)&&exit.reason==VIRT_EXIT_WFI,"a wake IRQ arriving before sleep is retained");
+	check(!gh_engine_ops.run(cpu,0,&exit)&&exit.reason==VIRT_EXIT_MMIO_DATA,"guest doorbell notification exits with its own data");
+	m->host.doorbells=false;
+	check(gh_engine_ops.doorbell(vm,1,1)==ENOTSUP&&!m->bells,"a missing hypervisor doorbell feature remains unsupported");
+	m->host.doorbells=true;
+	check(gh_engine_ops.doorbell(vm,99,1)==ENOENT&&!gh_engine_ops.doorbell(vm,1,1)&&m->bells==1,"only the matching RM doorbell capability is used");
+	gh_engine_ops.complete_mmio(cpu,0,false);
+	check(!gh_engine_ops.run(cpu,0,&exit)&&exit.reason==VIRT_EXIT_SHUTDOWN,"a system-off exit terminates proxy execution");
+	check(!gh_engine_ops.halt_vm(vm)&&!gh_engine_ops.reset_vm(vm)&&!m->irq.active,"reset confirmation precedes wake IRQ retirement");
+	check(!gh_engine_ops.reclaim_memory(vm)&&!gh_vm_owned_memory(vm)&&m->restored==2,"RM reclaim precedes SCM restore and release of dedicated memory");
+	check(!gh_engine_ops.shutdown_vm(vm)&&!m->active&&!m->rm.vms,"VM deallocation requires a validated final acknowledgement");
+	check(gh_engine_ops.alloc_memory(vm,4096)==ESHUTDOWN,"an acknowledged VM deallocation cannot be resurrected");
+done:
+	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+	if(vm)gh_engine_ops.destroy_vm(vm);
+	check(!m->violation,"all hypervisor model ownership and RPC ordering constraints hold");
+	if(m->host.refs)retain(m);else free(m);
+}
+
+static void failures(void){
+	for(enum fault fault=FAULT_ASSIGN;fault<=FAULT_START_LOST;fault++){
+		model*m=new_model(fault);
+		if(!check(!!m,"allocate independent fault model"))return;
+		void*vm=NULL,*cpu=NULL;
+		int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+		if(fault==FAULT_RESOURCE)check(!m->irq.active,"malformed resource replies cannot publish host IRQs");
+		if(fault==FAULT_START){
+			check(result==EBUSY&&!m->rm.poisoned,"a known start refusal retains a usable RM channel");
+			check(!gh_engine_ops.shutdown_vm(vm)&&!m->active&&!gh_vm_owned_memory(vm),"a refused start can reset/reclaim/deallocate safely");
+		}else{
+			if(!result&&(fault==FAULT_RUN||fault==FAULT_WIDTH)){
+				virt_exit exit={0};
+				result=gh_engine_ops.run(cpu,0,&exit);
+			}else if(!result)result=gh_engine_ops.shutdown_vm(vm);
+			check(result!=0,"fault injection cannot report a successful lifecycle");
+			if(fault!=FAULT_DEALLOC)check(gh_vm_owned_memory(vm)==FAULT_BYTES,"ambiguous RM/SCM ownership retains all dedicated backing");
+			check(gh_engine_ops.alloc_memory(vm,4096)==EIO,"quarantined ownership cannot be reused");
+		}
+		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+		if(vm)gh_engine_ops.destroy_vm(vm);
+		if(fault==FAULT_IRQ_CLEANUP&&m->irq.handler)check(m->irq.handler(m->irq.irq,m->irq.arg),"quarantined IRQ callbacks retain a valid owner after vCPU close");
+		check(!m->violation,"faults never violate SCM/RM resource ordering");
+		if(m->host.refs)retain(m);else free(m);
+	}
+}
+
+static void extent_failures(void){
+	static const enum fault faults[]={FAULT_START,FAULT_UNMAP,FAULT_DONATE,FAULT_RESTORE,FAULT_RESET,FAULT_START_LOST};
+	for(unsigned i=0;i<ARRAY_SIZE(faults);i++){
+		model*m=new_model(faults[i]);
+		if(!check(!!m,"allocate isolated extent-return fault model"))return;
+		m->host.extents=true;
+		void*vm=NULL,*cpu=NULL;
+		int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+		if(faults[i]==FAULT_START){
+			check(result==EBUSY&&!gh_engine_ops.shutdown_vm(vm)&&!gh_vm_owned_memory(vm),
+				"a refused start reclaims the unconsumed RM parcel before resetting extent resources");
+		}else{
+			if(!result)result=gh_engine_ops.shutdown_vm(vm);
+			check(result!=0&&gh_vm_owned_memory(vm)==FAULT_BYTES,"ambiguous extent/RM/SCM transitions retain dedicated backing");
+			check(gh_engine_ops.alloc_memory(vm,4096)==EIO,"extent return faults cannot be retried as fresh allocations");
+		}
+		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+		if(vm)gh_engine_ops.destroy_vm(vm);
+		check(!m->violation,"extent unmap/donate/SCM restore precede RM reset and resource retirement");
+		if(m->host.refs)retain(m);else free(m);
+	}
+}
+
+static void legacy_ready(void){
+	model*m=new_model(FAULT_NONE);
+	if(!check(!!m,"allocate legacy RM scheduling model"))return;
+	m->host.legacy=true;
+	void*vm=NULL,*cpu=NULL;
+	int result=prepare(m,&vm,&cpu,false,2*1024*1024);
+	check(!result,"legacy VM init waits for a READY notification following the acknowledgement");
+	if(!result){
+		virt_exit exit={0};
+		check(gh_engine_ops.run(cpu,0,&exit)==ENOTSUP,"legacy run replies do not pretend to provide modern MMIO semantics");
+	}
+	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+	if(vm)gh_engine_ops.destroy_vm(vm);
+	check(!m->host.refs&&!m->violation,"legacy proxy resources tear down without modern memory calls");
+	if(m->host.refs)retain(m);else free(m);
+}
+
+static void init_failures(void){
+	for(unsigned mode=0;mode<4;mode++){
+		bool lost=mode&1;
+		model*m=new_model(lost?FAULT_INIT_RESET:FAULT_INIT);
+		if(!check(!!m,"allocate an initialization failure model"))return;
+		m->host.extents=mode&2;
+		void*vm=NULL,*cpu=NULL;
+		int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+		check(result==EPERM&&m->init_failed&&!m->rm.poisoned,"known INIT refusal preserves its failure state and RM channel");
+		result=vm?gh_engine_ops.shutdown_vm(vm):EINVAL;
+		if(lost){
+			check(result==ETIMEDOUT&&m->resets==1&&m->rm.poisoned,"failed initialization still requires a confirmed RESET");
+			check(gh_vm_owned_memory(vm)==FAULT_BYTES&&m->active,"missing RESET notification retains backing and VM ownership");
+		}else{
+			check(!result&&m->resets==1&&!m->init_failed,"failed initialization resets before VM deallocation");
+			check(!gh_vm_owned_memory(vm)&&!m->active&&m->restored==1,"confirmed initialization unwind reclaims dedicated backing");
+		}
+		check(!m->violation,"initialization unwind follows the negotiated memory contract");
+		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+		if(vm)gh_engine_ops.destroy_vm(vm);
+		if(m->host.refs)retain(m);else free(m);
+	}
+}
+
+static void reboot_vm(bool dynamic){
+	model*m=new_model(FAULT_NONE);
+	if(!check(!!m,"allocate a reusable VM lifecycle model"))return;
+	m->host.extents=dynamic;
+	void*vm=NULL,*cpu=NULL;
+	void*tree=malloc(16384);
+	int result=tree?prepare(m,&vm,&cpu,true,2*1024*1024):ENOMEM;
+	if(!check(!result,"start the first lifecycle with a retained vCPU"))goto done;
+	gh_engine_ops.stop(cpu);
+	virt_exit exit={0};
+	check(!gh_engine_ops.run(cpu,0,&exit)&&exit.reason==VIRT_EXIT_CANCELLED,"individual cancellation prevents proxy reentry");
+	result=gh_engine_ops.halt_vm(vm);
+	if(!result)result=gh_engine_ops.reset_vm(vm);
+	if(!result)result=gh_engine_ops.reclaim_memory(vm);
+	if(!check(!result&&m->resets==1&&m->active&&!m->irq.active,"reset and reclaim retain the allocated VM for another boot"))goto done;
+	m->assigned=m->restored=m->unmapped=m->donated=0;
+	result=gh_engine_ops.alloc_memory(vm,2*1024*1024);
+	if(!result)result=aux_virt_guest_fdt(tree,16384,0x40000000,2*1024*1024,1);
+	if(!result)result=gh_engine_ops.copy_memory(vm,0x10000,tree,16384,true);
+	virt_boot boot={.address=0x40000000,.entry=0x40000000,.dtb_offset=0x10000,.dtb_size=16384,.lend=true};
+	if(!result)result=gh_engine_ops.boot(vm,&boot);
+	check(!result,"an acknowledged RESET cannot reject the next INIT as a stale terminal state");
+	if(!result){
+		check(!gh_engine_ops.run(cpu,0,&exit)&&exit.reason==VIRT_EXIT_MMIO_DATA,"reset clears cancellation on the retained vCPU");
+		check(!gh_engine_ops.complete_mmio(cpu,0,false),"the second lifecycle completes MMIO using fresh resources");
+	}
+done:
+	free(tree);
+	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+	if(vm)gh_engine_ops.destroy_vm(vm);
+	check(!m->host.refs&&!m->violation,"both VM lifecycles release resources in ownership order");
+	if(m->host.refs)retain(m);else free(m);
+}
+
+static void listener(void*data){(*(unsigned*)data)++;}
+typedef struct reentrant_listener{
+	file*counter;
+	uint64_t value;
+	int result;
+}reentrant_listener;
+
+static void listener_reenter(void*data){
+	reentrant_listener*watch=data;
+	watch->result=eventfd_take(watch->counter,&watch->value);
+}
+
+typedef struct parked_cpu{
+	void*cpu;
+	virt_exit exit;
+}parked_cpu;
+
+static int parked_run(void*data){
+	parked_cpu*worker=data;
+	return gh_engine_ops.run(worker->cpu,0,&worker->exit);
+}
+
+static void cancellation(void){
+	model*m=new_model(FAULT_NONE);
+	if(!check(!!m,"allocate a proxy cancellation model"))return;
+	void*vm=NULL,*cpu=NULL;
+	int result=prepare(m,&vm,&cpu,false,2*1024*1024);
+	if(!check(!result,"prepare a proxy VM for concurrent cancellation"))goto done;
+	m->park=true;
+	parked_cpu worker={.cpu=cpu};
+	task*child=task_create_kernel_ex("gunyah-cancel",parked_run,&worker,TASK_PRIORITY_DEFAULT,false);
+	if(child&&task_start(child)){task_free(child);child=NULL;}
+	if(!check(!!child,"start a proxy run worker"))goto done;
+	check(!wait_for_completion_timeout(&m->entered,1000),"proxy run reaches its sleeping exit before cancellation");
+	gh_engine_ops.stop(cpu);
+	int code=-1;
+	while(task_join(child,&code))task_yield();
+	check(!code&&worker.exit.reason==VIRT_EXIT_WFI,"cancellation wakes and joins the outstanding proxy wait");
+	virt_exit exit={0};
+	check(!gh_engine_ops.run(cpu,0,&exit)&&exit.reason==VIRT_EXIT_CANCELLED&&m->runs==1,"cancellation prevents another hypervisor run after the worker joins");
+	gh_engine_ops.destroy_vcpu(cpu);
+	cpu=NULL;
+	check(m->irq.handler(m->irq.irq,m->irq.arg),"late wake IRQ remains valid after the cancelled vCPU closes");
+done:
+	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+	if(vm)gh_engine_ops.destroy_vm(vm);
+	check(!m->host.refs&&!m->violation,"cancelled lifecycle retires IRQs before releasing its owner");
+	if(m->host.refs)retain(m);else free(m);
+}
+
+static void boot_bounds(void){
+	model*m=new_model(FAULT_NONE);
+	if(!check(!!m,"allocate an independent boot validation model"))return;
+	void*vm=NULL;
+	void*tree=malloc(16384);
+	int result=tree?gh_vm_create_host(&m->host,40,&vm):ENOMEM;
+	if(!result)result=gh_engine_ops.alloc_memory(vm,2*1024*1024);
+	if(!check(!result,"prepare dedicated memory without transferring ownership"))goto done;
+	result=aux_virt_guest_fdt(tree,16384,UINT64_C(1)<<40,2*1024*1024,1);
+	if(!result)result=gh_engine_ops.copy_memory(vm,0x10000,tree,16384,true);
+	virt_boot boot={.address=UINT64_C(1)<<40,.entry=UINT64_C(1)<<40,.dtb_offset=0x10000,.dtb_size=16384};
+	check(!result&&gh_engine_ops.boot(vm,&boot)==EINVAL&&!m->assigned,"boot addresses must fit the VM's requested IPA width before SCM assignment");
+	result=aux_virt_guest_fdt(tree,16384,0x40000000,2*1024*1024,1);
+	int node=fdt_path_offset(tree,"/gunyah-vm-config/vcpus");
+	if(!result)result=fdt_setprop_string(tree,node,"affinity","self");
+	if(!result)result=gh_engine_ops.copy_memory(vm,0x10000,tree,16384,true);
+	boot.address=boot.entry=0x40000000;
+	check(!result&&gh_engine_ops.boot(vm,&boot)==ENOTSUP&&!m->assigned,"autonomous scheduling cannot be enabled through the proxy-run interface");
+done:
+	free(tree);
+	if(vm)gh_engine_ops.destroy_vm(vm);
+	if(m->host.refs)retain(m);else free(m);
+}
+
+static void fdt_padding(void){
+	uint8_t*tree=malloc(16384);
+	if(!check(!!tree,"allocate an expanded guest DTB buffer"))return;
+	memset(tree,0xa5,16384);
+	int result=aux_virt_guest_fdt(tree,16384,0x40000000,2*1024*1024,1);
+	check(!result&&!fdt_check_full(tree,16384),"build a complete proxy VM configuration DTB");
+	bool clear=!result;
+	if(!result)for(unsigned i=fdt_totalsize(tree);i<16384;i++)if(tree[i])clear=false;
+	check(clear,"unused DTB capacity cannot disclose host heap contents");
+	free(tree);
+}
+
+static void event_counters(void){
+	file*counter=eventfd_file_new(0);
+	if(!check(!!counter,"create a kernel-held event counter"))return;
+	unsigned wakes=0;
+	eventfd_listener watch={.notify=listener,.data=&wakes};
+	file*held=file_ref(counter);
+	check(!eventfd_subscribe(held,&watch),"subscribe with a retained file description");
+	file_unref(counter);
+	uint64_t value=0;
+	check(!eventfd_signal(held,3)&&wakes==1&&!eventfd_take(held,&value)&&value==3,"closing the original reference preserves delivery and counter consumption");
+	eventfd_unsubscribe(held,&watch);
+	check(!eventfd_signal(held,1)&&wakes==1,"deassignment prevents later listener callbacks");
+	check(!eventfd_subscribe(held,&watch)&&wakes==2,"reattachment wakes for an already pending counter");
+	check(eventfd_subscribe(held,&watch)==EBUSY&&wakes==2,"duplicate subscription cannot publish the same listener twice");
+	eventfd_unsubscribe(held,&watch);
+	eventfd_take(held,&value);
+	check(!eventfd_signal(held,UINT64_MAX-1)&&eventfd_signal(held,1)==EAGAIN,"counter overflow reports failure without consuming an event");
+	check(!eventfd_take(held,&value)&&value==UINT64_MAX-1,"overflow preserves the complete prior counter value");
+	reentrant_listener reentrant={.counter=held};
+	eventfd_listener nested={.notify=listener_reenter,.data=&reentrant};
+	reentrant.result=EBUSY;
+	check(!eventfd_subscribe(held,&nested)&&!eventfd_signal(held,7)&&!reentrant.result&&reentrant.value==7&&
+		eventfd_take(held,&value)==EAGAIN,"listener callbacks run outside the counter lock and cannot deadlock a reentrant take");
+	eventfd_unsubscribe(held,&nested);
+	file_unref(held);
+}
+
+static void teardown_quarantine(void){
+	if(!fdt_address||fdt_node_check_compatible(fdt_address,0,"linux,dummy-virt"))return;
+	model*m=new_model(FAULT_DEALLOC);
+	if(!check(!!m,"allocate a final teardown fault model"))return;
+	int result=gh_host_test_install(&m->host);
+	if(result){free(m);return;}
+	retain(m);
+	unsigned pending=virt_vm_quarantine_count();
+	virt_vm*vm=virt_vm_create(VIRT_ENGINE_GUNYAH_UPSTREAM,40);
+	result=vm?virt_vm_alloc_memory(vm,FAULT_BYTES):ENOMEM;
+	if(!check(!result,"create a core VM for close-after-failed-teardown")){
+		if(vm)virt_vm_unref(vm);
+		return;
+	}
+	virt_vm_unref(vm);
+	check(virt_vm_quarantine_count()==pending+1&&m->rm.vms,
+		"a failed final teardown retains one visible owner record");
+	m->fault=FAULT_NONE;
+	check(!virt_vm_retry_quarantine()&&virt_vm_quarantine_count()==pending&&!m->rm.vms,
+		"retrying teardown releases the quarantined owner after confirmation");
+	m->host.extents=model_requested;
+	if(model_requested){
+		m->demo=true;
+		log_info("QEMU Gunyah logic model enabled; no hypervisor guest executes");
+	}
+}
+
+static int selftest(void){
+	passed=failed=0;
+	check(gh_hyp_error(UINT64_MAX)==ENOTSUP&&gh_hyp_error(UINT32_MAX)==ENOTSUP&&
+		gh_hyp_error(UINT64_C(0x100000000))==EPROTO,"hypercall errors accept valid sign extension and reject unknown upper bits");
+	success(false,false,false);
+	success(true,false,false);
+	success(false,true,false);
+	success(true,true,false);
+	success(false,true,true);
+	failures();
+	extent_failures();
+	legacy_ready();
+	init_failures();
+	reboot_vm(false);
+	reboot_vm(true);
+	cancellation();
+	event_counters();
+	fdt_padding();
+	boot_bounds();
+	teardown_quarantine();
+	if(model_requested&&failed)return EIO;
+	log_info("Gunyah backend self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(gunyah_backend,"gunyah-backend","Gunyah lifecycle, MMIO and ownership fault injection",selftest,SELFTEST_DEFAULT);

@@ -47,6 +47,7 @@ include $(TOPDIR)/user/ktools/Makefile
 include $(TOPDIR)/user/kexec-test/Makefile
 include $(TOPDIR)/user/kvm-test/Makefile
 include $(TOPDIR)/user/kvm-linux-test/Makefile
+include $(TOPDIR)/user/virt-vmm/Makefile
 include $(TOPDIR)/user/efi/Makefile
 include $(TOPDIR)/user/perf/Makefile
 include $(TOPDIR)/user/nettools/Makefile

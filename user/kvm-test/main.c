@@ -147,6 +147,8 @@ int main(int argc,char**argv){
 	if(!check(vm>=0,"create actual VM"))goto done;
 	check((fcntl(vm,F_GETFD)&FD_CLOEXEC)!=0,"VM file description starts close-on-exec");
 	check(ioctl(vm,KVM_CHECK_EXTENSION,KVM_CAP_SYNC_MMU)==1,"MM invalidation capability");
+	int max_vcpus=ioctl(vm,KVM_CHECK_EXTENSION,KVM_CAP_MAX_VCPUS);
+	check(max_vcpus>0&&ioctl(vm,KVM_CREATE_VCPU,max_vcpus)<0&&errno==EINVAL,"reject vCPU IDs at the advertised limit");
 	struct kvm_vcpu_init init={0};
 	check(!ioctl(vm,KVM_ARM_PREFERRED_TARGET,&init)&&init.target==KVM_ARM_TARGET_GENERIC_V8,"preferred generic ARM64 target");
 	cpu=ioctl(vm,KVM_CREATE_VCPU,0);
@@ -176,6 +178,15 @@ int main(int argc,char**argv){
 	memcpy(ram,kvm_guest_start,kvm_guest_end-kvm_guest_start);
 	struct kvm_userspace_memory_region region={.slot=0,.guest_phys_addr=TEST_RAM,.memory_size=2*TEST_PAGE,.userspace_addr=(uintptr_t)ram};
 	check(!ioctl(vm,KVM_SET_USER_MEMORY_REGION,&region),"register normal RAM using the Linux region ABI");
+	struct kvm_userspace_memory_region overlap=region;
+	overlap.slot=2;
+	overlap.guest_phys_addr=TEST_RAM+TEST_PAGE;
+	check(ioctl(vm,KVM_SET_USER_MEMORY_REGION,&overlap)<0&&errno==EINVAL,"reject overlapping guest-physical memory slots");
+	overlap.guest_phys_addr=UINT64_MAX;
+	overlap.memory_size=TEST_PAGE;
+	check(ioctl(vm,KVM_SET_USER_MEMORY_REGION,&overlap)<0&&errno==EINVAL,"reject overflowing guest-physical memory ranges");
+	overlap.guest_phys_addr=UINT64_C(1)<<63;
+	check(ioctl(vm,KVM_SET_USER_MEMORY_REGION,&overlap)<0&&errno==EINVAL,"reject memory beyond the VM IPA width");
 	run=mmap(NULL,TEST_PAGE,PROT_READ|PROT_WRITE,MAP_SHARED,cpu,0);
 	if(!check(run!=MAP_FAILED,"map actual shared kvm_run page"))goto done;
 	check(!set_reg(cpu,ARM64_SYS_REG(3,0,1,0,2),3U<<20),"enable guest FPSIMD through architectural register state");
