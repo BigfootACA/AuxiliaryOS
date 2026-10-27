@@ -346,9 +346,12 @@ static int pmic_glink_probe(device*dev){
 		PMIC_GLINK_SOCCP_CHANNEL:PMIC_GLINK_ADSP_CHANNEL;
 	tree=of_node_get_fdt(&dev->of);
 	channel=tree?fdt_getprop(tree,dev->of.node,"qcom,pmic-glink-channel",&length):NULL;
-	if(channel&&length>1&&memchr(channel,0,(size_t)length))glink->channel_name=channel;
+	if(channel){
+		if(length<=1||strnlen(channel,(size_t)length)!=(size_t)length-1)return EINVAL;
+		glink->channel_name=channel;
+	}
 	/* Downstream lists its clients as children; its log channel carries none of these. */
-	downstream=of_is_compatible(&dev->of,"qcom,qti-pmic-glink");
+	downstream=channel||of_is_compatible(&dev->of,"qcom,qti-pmic-glink");
 	if(!downstream||pmic_glink_has_child(dev,"qcom,altmode-glink")){
 		glink->altmode=qcom_pmic_glink_altmode_register(glink,dev);
 		if(!glink->altmode)return errno?:EIO;
