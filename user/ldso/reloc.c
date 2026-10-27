@@ -431,13 +431,11 @@ static int lookup_for(
 	return 0;
 }
 
-static Elf_Addr ldso_find_module_sym(ldso_module*mod,uint32_t sym){
-	const char*name;
+static Elf_Addr ldso_find_module_sym(ldso_module*mod,uint32_t sym,const char*name){
 	ldso_module*owner=NULL;
 	Elf_Sym*symbol=NULL;
 	Elf_Addr value;
-	if(!mod||sym>=mod->sym_count)return 0;
-	if(ldso_module_string(mod,mod->symtab[sym].st_name,&name)!=0)return 0;
+	if(!mod||sym>=mod->sym_count||!name)return 0;
 	value=ldso_find_export(name);
 	if(!value&&lookup_for(mod,name,&owner,&symbol))
 		value=owner->base+(Elf_Addr)symbol->st_value;
@@ -507,7 +505,8 @@ static int apply_rela(ldso_module*mod,Elf_Rela*rela,size_t count){
 				);
 				return -1;
 			}
-			value=ldso_find_module_sym(mod,sym);
+			/* The relocation already named the symbol. */
+			value=ldso_find_module_sym(mod,sym,name);
 			if(!value&&ELF_ST_BIND(mod->symtab[sym].st_info)!=STB_WEAK){
 				ldso_error_set(LDSO_ERR_SYMBOL,
 					"undefined symbol: ",name,NULL
