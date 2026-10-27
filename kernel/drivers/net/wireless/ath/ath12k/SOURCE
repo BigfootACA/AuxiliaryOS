@@ -46,3 +46,7 @@ records and READY status/address before using them. Legacy MAC/scan counts
 may be zero; extended hardware capabilities supply the actual dimensions.
 WLFW capability TLV 0x1c retains the firmware's four device-memory ranges.
 Unknown mode IDs remain metadata until a supported hardware mode is selected.
+
+Firmware-managed SRNGs keep a coherent local HP/TP as described in hal.c.
+HTT publishes that address with the remote pointer; storage is retained
+until confirmed endpoint reset even when publication only partially succeeds.

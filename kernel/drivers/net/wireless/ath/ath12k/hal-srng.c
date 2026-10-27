@@ -41,7 +41,9 @@ int ath12k_ring_free(struct ath12k_ring*ring,bool dma_stopped){
 	if(ring->published&&!dma_stopped)return EBUSY;
 	if(!ring->ar)return 0;
 	dev=pci_dma_device(ring->ar->pdev);
-	first=ath12k_dma_free(dev,&ring->remote);
+	first=ath12k_dma_free(dev,&ring->local);
+	r=ath12k_dma_free(dev,&ring->remote);
+	if(!first)first=r;
 	r=ath12k_dma_free(dev,&ring->desc);
 	if(!first)first=r;
 	r=dma_cleanup_failed_coherent(dev);
@@ -55,17 +57,19 @@ int ath12k_ring_alloc(struct ath12k_pci*ar,struct ath12k_ring*ring,
 	device*dev;
 	int r,cleanup;
 	if(!ar||!ar->pdev||!ring||!layout)return EINVAL;
-	if(ring->ar||ring->desc.cpu||ring->remote.cpu)return EBUSY;
+	if(ring->ar||ring->desc.cpu||ring->remote.cpu||ring->local.cpu)return EBUSY;
 	if(count<2||(count&(count-1))||!layout->words||layout->words>255||
 		layout->id>255||!layout->max_words||layout->max_words>0xfffff||
-		count>layout->max_words/layout->words||(layout->config&3)||(layout->doorbell&3)||
+		count>layout->max_words/layout->words)return EINVAL;
+	if(!layout->firmware&&((layout->config&3)||(layout->doorbell&3)||
 		layout->config>0x2000000-0x54||layout->doorbell>0x2000000-(layout->destination?4:8)||
-		(layout->destination&&layout->doorbell<4))return EINVAL;
+		(layout->destination&&layout->doorbell<4)))return EINVAL;
 	*ring=(struct ath12k_ring){.ar=ar,.layout=*layout,.count=count,.total=count*layout->words};
 	dev=pci_dma_device(ar->pdev);
 	if((r=ath12k_dma_alloc(dev,&ring->desc,(size_t)ring->total*4)))goto fail;
 	if((r=ath12k_dma_alloc(dev,&ring->remote,4)))goto fail;
-	if((ring->desc.dma>>40)||(ring->remote.dma>>40)){r=ERANGE;goto fail;}
+	if(layout->firmware)if((r=ath12k_dma_alloc(dev,&ring->local,4)))goto fail;
+	if((ring->desc.dma>>40)||(ring->remote.dma>>40)||(ring->local.dma>>40)){r=ERANGE;goto fail;}
 	return 0;
 fail:
 	cleanup=ath12k_ring_free(ring,false);
@@ -76,7 +80,7 @@ int ath12k_ring_program(struct ath12k_ring*ring,uint64_t msi,unsigned message){
 	struct ath12k_pci*ar=ring?ring->ar:NULL;
 	uint32_t base,value,enable;
 	int r;
-	if(!ar||!ring->desc.cpu||!ring->remote.cpu||(msi>>40))return EINVAL;
+	if(!ar||ring->layout.firmware||!ring->desc.cpu||!ring->remote.cpu||(msi>>40))return EINVAL;
 	if(ring->published)return EALREADY;
 	base=ring->layout.config;
 	enable=BIT(6)|(ring->layout.destination?0:BIT(1));
@@ -113,9 +117,22 @@ int ath12k_ring_program(struct ath12k_ring*ring,uint64_t msi,unsigned message){
 	return 0;
 }
 
+int ath12k_ring_program_shared(struct ath12k_ring*ring){
+	if(!ring||!ring->ar||!ring->layout.firmware||!ring->desc.cpu||
+		!ring->remote.cpu||!ring->local.cpu)return EINVAL;
+	if(ring->published)return EALREADY;
+	ring->position=ring->reaped=0;
+	__atomic_store_n((uint32_t*)ring->remote.cpu,0,__ATOMIC_RELAXED);
+	__atomic_store_n((uint32_t*)ring->local.cpu,0,__ATOMIC_RELAXED);
+	mem_barrier();
+	ring->published=ring->ready=true;
+	return 0;
+}
+
 static int remote_position(struct ath12k_ring*ring,uint32_t*position){
 	uint32_t value;
 	if(!ring||!ring->ar||!ring->remote.cpu||!ring->desc.cpu)return EINVAL;
+	if(ring->layout.firmware&&!ring->local.cpu)return EINVAL;
 	if(!ring->ready)return ENOTCONN;
 	value=le32toh(__atomic_load_n((uint32_t*)ring->remote.cpu,__ATOMIC_ACQUIRE));
 	if(value>=ring->total||value%ring->layout.words)return EBADMSG;
@@ -149,6 +166,10 @@ int ath12k_ring_advance(struct ath12k_ring*ring){
 	if(r)return r;
 	ring->position=(ring->position+ring->layout.words)%ring->total;
 	mem_barrier();
+	if(ring->layout.firmware){
+		__atomic_store_n((uint32_t*)ring->local.cpu,htole32(ring->position),__ATOMIC_RELEASE);
+		return 0;
+	}
 	return ath12k_pci_write32(ring->ar,ring->layout.doorbell,ring->position);
 }
 

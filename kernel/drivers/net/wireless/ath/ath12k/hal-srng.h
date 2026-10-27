@@ -14,13 +14,13 @@ struct ath12k_dma_buf{
 struct ath12k_ring_layout{
 	uint32_t config,doorbell,max_words;
 	unsigned id,words;
-	bool destination;
+	bool destination,firmware;
 };
 
 struct ath12k_ring{
 	struct ath12k_pci*ar;
 	struct ath12k_ring_layout layout;
-	struct ath12k_dma_buf desc,remote;
+	struct ath12k_dma_buf desc,remote,local;
 	uint32_t count,total,position,reaped;
 	bool published,ready;
 };
@@ -30,6 +30,8 @@ extern int ath12k_dma_free(device*dev,struct ath12k_dma_buf*buf);
 extern int ath12k_ring_alloc(struct ath12k_pci*ar,struct ath12k_ring*ring,
 	const struct ath12k_ring_layout*layout,unsigned count);
 extern int ath12k_ring_program(struct ath12k_ring*ring,uint64_t msi,unsigned message);
+/* Prepare before publishing the shared pointer addresses through HTT. */
+extern int ath12k_ring_program_shared(struct ath12k_ring*ring);
 extern int ath12k_ring_free(struct ath12k_ring*ring,bool dma_stopped);
 /* The caller serializes access and fills/consumes get() before advance(). */
 extern int ath12k_ring_get(struct ath12k_ring*ring,void**desc,unsigned*index);

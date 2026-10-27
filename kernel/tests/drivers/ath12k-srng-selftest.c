@@ -29,6 +29,7 @@ static int srng_selftest(void){
 	check(!dma_set_mask_and_coherent(&dev,(1ULL<<36)-1));
 	check(ath12k_ring_alloc(&ar,&ring,&layout,3)==EINVAL&&!ring.desc.cpu);
 	check(!ath12k_ring_alloc(&ar,&ring,&layout,4));
+	check(ath12k_ring_program_shared(&ring)==EINVAL&&!ring.published);
 	check(ath12k_ring_alloc(&ar,&ring,&layout,4)==EBUSY&&ring.desc.cpu&&ring.remote.cpu);
 	check(ath12k_ring_get(&ring,&desc,&index)==ENOTCONN&&!desc);
 	check(!ath12k_ring_program(&ring,0x17a50040,7));
@@ -75,6 +76,34 @@ static int srng_selftest(void){
 	ar.bar_size=0x80000;
 	check(ath12k_ring_program(&ring,0,0)==ERANGE&&ring.published&&!ring.ready);
 	check(ath12k_ring_free(&ring,false)==EBUSY&&ring.desc.cpu);
+	check(!ath12k_ring_free(&ring,true));
+	ar.bar_size=0;
+	layout=(struct ath12k_ring_layout){.max_words=0xffff,.id=160,.words=2,.firmware=true};
+	check(!ath12k_ring_alloc(&ar,&ring,&layout,4)&&ring.local.cpu);
+	check(ath12k_ring_program(&ring,0,0)==EINVAL&&!ring.published);
+	check(!ath12k_ring_program_shared(&ring));
+	check(ath12k_ring_program_shared(&ring)==EALREADY);
+	for(unsigned i=0;i<3;i++){
+		check(!ath12k_ring_get(&ring,&desc,&index)&&index==i);
+		check(!ath12k_ring_advance(&ring));
+		check(le32toh(*(uint32_t*)ring.local.cpu)==(i+1)*2);
+	}
+	*(uint32_t*)ring.remote.cpu=htole32(2);
+	check(ath12k_ring_get(&ring,&desc,&index)==EAGAIN);
+	check(!ath12k_ring_reap(&ring,&index)&&index==0);
+	check(!ath12k_ring_get(&ring,&desc,&index)&&index==3&&!ath12k_ring_advance(&ring));
+	check(!le32toh(*(uint32_t*)ring.local.cpu));
+	check(ath12k_ring_free(&ring,false)==EBUSY&&ring.local.cpu);
+	check(!ath12k_ring_free(&ring,true)&&!ring.local.cpu);
+	layout.id=186,layout.words=4,layout.destination=true;
+	check(!ath12k_ring_alloc(&ar,&ring,&layout,4)&&!ath12k_ring_program_shared(&ring));
+	check(ath12k_ring_get(&ring,&desc,&index)==EAGAIN);
+	*(uint32_t*)ring.remote.cpu=htole32(4);
+	check(!ath12k_ring_get(&ring,&desc,&index)&&index==0&&!ath12k_ring_advance(&ring));
+	check(le32toh(*(uint32_t*)ring.local.cpu)==4);
+	*(uint32_t*)ring.remote.cpu=htole32(3);
+	check(ath12k_ring_get(&ring,&desc,&index)==EBADMSG);
+	check(ath12k_ring_free(&ring,false)==EBUSY&&ring.local.cpu);
 	check(!ath12k_ring_free(&ring,true));
 	log_info("ath12k SRNG self-test: %u checks passed",checks);
 	r=0;
