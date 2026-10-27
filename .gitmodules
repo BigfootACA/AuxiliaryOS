@@ -58,3 +58,9 @@
 [submodule "libs/jpeg-turbo/upstream"]
 	path = libs/jpeg-turbo/upstream
 	url = https://github.com/libjpeg-turbo/libjpeg-turbo.git
+[submodule "libs/bzip2/upstream"]
+	path = libs/bzip2/upstream
+	url = https://sourceware.org/git/bzip2.git
+[submodule "libs/lzma/upstream"]
+	path = libs/lzma/upstream
+	url = https://github.com/ip7z/7zip.git
