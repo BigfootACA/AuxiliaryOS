@@ -541,6 +541,22 @@ int pci_assign_resources(pci_host_bridge*host){
 	if(unlikely(!host))RET(EINVAL);
 	if (host->window_count > PCI_MAX_WINDOWS)
 		return EINVAL;
+	if(host->preserve_config){
+		if(!host->ops.map_resource)return ENOTSUP;
+		for(bus=host->domain.buses;bus;bus=bus->next)
+			for(dev=bus->devices;dev;dev=dev->next)
+				for(unsigned i=0;i<PCI_NUM_RESOURCES;i++){
+					struct pci_resource*res=&dev->resource[i];
+					uint64_t end;
+					if(!res->size)continue;
+					r=!res->assigned||res->bus_addr&(res->size-1)||
+						res->size-1>UINT64_MAX-res->bus_addr?EINVAL:0;
+					if(!r&&bars_conflict(host,res,res->bus_addr,&end))r=EBUSY;
+					if(!r)r=host->ops.map_resource(host,res);
+					if(r){res->assigned=false;if(!ret)ret=r;}
+				}
+		return ret;
+	}
 	r = prepare_resources(host);
 	if (r)
 		return r;

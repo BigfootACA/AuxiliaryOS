@@ -599,7 +599,7 @@ static int pci_register_host_bridge_impl(pci_host_bridge*host){
 	}
 	if((r=pci_assign_resources(host))!=0)
 		log_warn("domain %u has unassigned resources: %s",host->domain.number,strerror(r));
-	pci_program_bridges(host);
+	if(!host->preserve_config)pci_program_bridges(host);
 	spinlock_lock(&pci_lock);
 	host->registering = false;
 	spinlock_unlock(&pci_lock);

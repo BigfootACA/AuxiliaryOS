@@ -100,7 +100,10 @@ static int ns16550_control_begin(device*dev,struct ns16550_port**output,uart_con
 	if((r=mutex_lock(&port->configuration_lock)))return r;
 	const char*clock_name=port->kind==NS16550_KIND_INGENIC?"baud":"baudclk";
 	bool index_fallback=port->kind!=NS16550_KIND_INGENIC;
-	if(rate&&(r=uart_control_clock_rate(dev,clock_name,index_fallback,rate)))goto fail;
+	if(rate){
+		if(port->port_io)*rate=1843200;
+		else if((r=uart_control_clock_rate(dev,clock_name,index_fallback,rate)))goto fail;
+	}
 	if((r=uart_control_trylock(guard,dev,&port->tx_lock,&port->rx_lock,&port->control_lock)))goto fail;
 	*output=port;
 	return 0;

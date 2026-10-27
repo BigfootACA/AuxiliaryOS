@@ -16,6 +16,7 @@
 #include<stdio.h>
 #include<list.h>
 #include<kernel/core/log.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/core/driver.h>
 #include<kernel/tty/serial.h>
 #include<kernel/tty/serdev.h>
@@ -61,7 +62,7 @@ static tty_class*tty_find_class(
 
 static int tty_register_backend(
 	device*backend,tty_class*classes,size_t*class_count,size_t class_max,
-	unsigned*registered
+	unsigned*registered,const char*requested,device**selected
 ){
 	int r;
 	unsigned i;
@@ -98,6 +99,7 @@ static int tty_register_backend(
 		))!=0))RET(r);
 		class->count++;
 		(*registered)++;
+		if(!strcmp(name,requested))*selected=backend;
 	}
 	return 0;
 }
@@ -110,6 +112,12 @@ int tty_populate(void){
 	device*physical=NULL;
 	device*boot=NULL;
 	device*console;
+	device*selected=NULL;
+	char requested[64]={0};
+	if(cmdline_get_value(requested,sizeof(requested),"console")){
+		char*options=strchr(requested,',');
+		if(options)*options=0;
+	}
 	if((l=list_first_ext(drv_devices)))do{
 		LIST_DATA_DECLARE(dev,l,device*);
 		if(!serial_output(dev))continue;
@@ -117,14 +125,14 @@ int tty_populate(void){
 		if(!physical&&dev->features.console)physical=dev;
 		if(!boot&&dev->features.console&&dev->features.early)boot=dev;
 		if(unlikely((r=tty_register_backend(
-			dev,classes,&class_count,ARRAYLEN(classes),&registered
+			dev,classes,&class_count,ARRAYLEN(classes),&registered,requested,&selected
 		))!=0))RET(r);
 	}while((l=list_next_ext(l)));
 	if(tty_is_initialized()){
 		if(registered)log_info("registered %u additional tty devices",registered);
 		return 0;
 	}
-	console=boot?:physical?:first;
+	console=selected?:boot?:physical?:first;
 	if(unlikely(!console))RET(ENODEV);
 	if(unlikely((r=tty_register_port("console",5,1,console))!=0))RET(r);
 	if(unlikely((r=tty_register_port("tty0",4,0,console))!=0))RET(r);

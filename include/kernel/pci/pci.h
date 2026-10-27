@@ -32,6 +32,7 @@ typedef struct pci_driver pci_driver;
 extern int pci_modalias_snapshot(char*buffer,size_t stride,size_t capacity,size_t*count);
 #endif
 struct device;
+struct pci_resource;
 union of_node;
 
 #define PCI_ANY_ID                 0xffff
@@ -113,6 +114,8 @@ typedef int(*pci_cfg_write)(
 struct pci_ops{
 	pci_cfg_read read;
 	pci_cfg_write write;
+	int(*map_resource)(pci_host_bridge*host,struct pci_resource*resource);
+	int(*map_irq)(pci_dev*dev);
 };
 
 struct pci_resource{
@@ -248,6 +251,7 @@ struct pci_host_bridge{
 	uint8_t bus_end;
 	uint8_t next_bus;
 	uint16_t cfg_size;
+	bool preserve_config;
 	/* Physical standard ECAM base for bus_start, or 0 when configuration
 	 * space is reached some other way. */
 	uint64_t ecam;
@@ -354,6 +358,7 @@ extern int pci_msi_controller_register(
 	void*fdt,int node,const struct pci_msi_ops*ops,void*data
 );
 extern int pci_msi_controller_unregister(void*fdt,int node);
+extern int pci_msi_host_register(pci_host_bridge*host,const struct pci_msi_ops*ops,void*data);
 extern int pci_msi_controller_alloc(
 	void*fdt,int node,uint32_t devid,uint32_t event,unsigned*irq,
 	uint64_t*address,uint32_t*message

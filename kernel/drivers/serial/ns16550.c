@@ -15,6 +15,7 @@
 #include<limits.h>
 #include<stdbool.h>
 #include<stddef.h>
+#include<stdio.h>
 #include<libfdt.h>
 #include<list.h>
 #include<kernel/task/handoff.h>
@@ -58,7 +59,9 @@ static bool ns16550_irq_start(struct ns16550_port*port){
 	if(unlikely(!port->dev||!irq_is_ready()||!sched_is_enabled()))return false;
 	flags=spinlock_lock_irqsave(&port->control_lock);
 	if(!port->irq_claimed){
-		if(of_irq_get(&port->dev->of,0,&irq,&type)!=0||irq_register(irq,ns16550_irq_handler,port,"ns16550")!=0){
+		irq=port->irq,type=port->irq_type;
+		if((!port->port_io&&of_irq_get(&port->dev->of,0,&irq,&type)!=0)||
+			irq_register(irq,ns16550_irq_handler,port,"ns16550")!=0){
 			spinlock_unlock_irqrestore(&port->control_lock,flags);
 			return false;
 		}
@@ -314,10 +317,11 @@ static int ns16550_probe(device*dev){
 	uint32_t lcr;
 	struct ns16550_port*port;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
+	port->dev=dev;
+	if(port->port_io)goto ready;
 	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
 	if(unlikely(dev->res->next||dev->res->length<1))RET(ERANGE);
 	port->base=dev->res->base,port->length=dev->res->length;
-	port->dev=dev;
 	if(of_is_compatible(&dev->of,"snps,dw-apb-uart"))port->kind=NS16550_KIND_DW;
 	else if(of_is_compatible(&dev->of,"nvidia,tegra20-uart"))port->kind=NS16550_KIND_TEGRA;
 	else if(of_is_compatible(&dev->of,"ingenic,jz4780-uart"))port->kind=NS16550_KIND_INGENIC;
@@ -341,6 +345,7 @@ static int ns16550_probe(device*dev){
 	if(unlikely(port->shift>=sizeof(size_t)*CHAR_BIT-5))RET(ERANGE);
 	last=(size_t)NS16550_MSR<<port->shift;
 	if(unlikely(port->offset>port->length||last>port->length-port->offset||port->width>port->length-port->offset-last))RET(ERANGE);
+	ready:
 	spinlock_init(&port->control_lock);
 	spinlock_init(&port->rx_lock);
 	spinlock_init(&port->tx_lock);
@@ -349,11 +354,11 @@ static int ns16550_probe(device*dev){
 	lcr=ns16550_read(port,NS16550_LCR);
 	if(unlikely(lcr&NS16550_LCR_DLAB))
 		ns16550_write(port,NS16550_LCR,lcr&~NS16550_LCR_DLAB);
-	port->irq=IRQ_SPURIOUS;
+	if(!port->port_io)port->irq=IRQ_SPURIOUS;
 	dev_info(
 		dev,
 		"%s at 0x%"FMT_HN" with %d-bit mode%s",
-		*(const char**)dev->of.match->data,
+		port->port_io?uart_ns16550:*(const char**)dev->of.match->data,
 		port->base,port->width*8,
 		port->irq_claimed?" and interrupt support":""
 	);
@@ -406,3 +411,17 @@ static serial_driver ns16550={
 };
 
 REGISTER_DRIVER(ns16550);
+
+#if defined(__x86_64__)
+int ns16550_register_pio(uint16_t base,unsigned irq){
+	device*dev=device_create_by_driver(&ns16550.driver);
+	if(!dev)return ENOMEM;
+	struct ns16550_port*port=dev->data;
+	port->base=base,port->length=8,port->width=1,port->port_io=true;
+	port->kind=NS16550_KIND_FIFO,port->irq=irq,port->irq_type=IRQ_TYPE_EDGE_RISING;
+	snprintf(dev->id,sizeof(dev->id),"ns16550-%x",base);
+	int error=device_register(drv_system,dev);
+	if(!error)error=driver_call_probe(dev);
+	return error;
+}
+#endif

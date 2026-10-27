@@ -709,7 +709,8 @@ static pci_dev *setup_function(pci_bus *bus, uint8_t devfn, uint16_t vendor,
 	r = pci_probe_bars(dev);
 	if (r)
 		goto fail;
-	dev->legacy_irq=pci_of_map_irq(dev);
+	pci_host_bridge*host=bus->domain->host;
+	dev->legacy_irq=host->ops.map_irq?host->ops.map_irq(dev):pci_of_map_irq(dev);
 	dev->irq=dev->legacy_irq;
 	phase = PCI_ENUM_SETUP_ENDPOINT;
 	r = endpoint_device_init(dev);
@@ -923,6 +924,17 @@ static int scan_bridge(pci_dev*dev,uint8_t*highest){
 	if (r)
 		RET(EIO);
 	secondary=(value>>8)&0xff;
+	if(host->preserve_config){
+		unsigned subordinate=(value>>16)&0xff;
+		if(secondary<=dev->bus->number||secondary>host->bus_end||
+			subordinate<secondary||subordinate>host->bus_end||bus_used(host,secondary))return EINVAL;
+		pci_bus*child=new_bus(host,dev->bus,dev,secondary);
+		if(!child)return ENOMEM;
+		if(secondary>*highest)*highest=secondary;
+		r=scan_bus(child,highest);
+		child->subordinate=subordinate;
+		return *highest>subordinate?EINVAL:r;
+	}
 	if(secondary<=dev->bus->number||secondary>host->bus_end||bus_used(host,secondary)){
 		if((number=next_bus_number(host))<0)return errno?:ENOSPC;
 		secondary=number;

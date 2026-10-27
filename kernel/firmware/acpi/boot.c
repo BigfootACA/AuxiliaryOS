@@ -103,3 +103,31 @@ int acpi_capture_boot_root(uint64_t root){
 	acpi_snapshot_unref(snapshot);
 	return error;
 }
+
+struct find_table{const char*signature;uint64_t address;size_t size;};
+
+static int find_visit(void*context,acpi_region_kind kind,uint64_t address,size_t size){
+	struct find_table*find=context;
+	acpi_header header;
+	if(kind!=ACPI_REGION_RECLAIM||size<sizeof(header))return 0;
+	int error=early_read(NULL,address,&header,sizeof(header));
+	if(error)return error;
+	if(!memcmp(header.signature,find->signature,4))find->address=address,find->size=size;
+	return 0;
+}
+
+uint64_t acpi_boot_find_table(const char signature[4],size_t*size){
+	static const efi_guid guid={0x8868e871,0xe4f1,0x11d3,{0xbc,0x22,0,0x80,0xc7,0x3c,0x88,0x81}};
+	struct find_table find={.signature=signature};
+	if(size)*size=0;
+	if(!efi_rt.st||efi_rt.st->entries>256)return 0;
+	for(size_t i=0;i<efi_rt.st->entries;i++){
+		efi_configuration_table entry;
+		if(early_read(NULL,(uintn_t)efi_rt.st->cfg_table+i*sizeof(entry),&entry,sizeof(entry)))return 0;
+		if(memcmp(&entry.guid,&guid,sizeof(guid)))continue;
+		if(acpi_source_walk((uintn_t)entry.table,early_read,find_visit,&find))return 0;
+		if(size)*size=find.size;
+		return find.address;
+	}
+	return 0;
+}

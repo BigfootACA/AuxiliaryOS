@@ -9,6 +9,9 @@
 #include<kernel/mm/mmio.h>
 #include<kernel/task/sync.h>
 #include"ring.h"
+#if defined(__x86_64__)
+#include<platform.h>
+#endif
 
 #define NS16550_RBR      0x00
 #define NS16550_THR      0x00
@@ -95,6 +98,7 @@ struct ns16550_port{
 	uint32_t fifo_depth;
 	ns16550_kind kind;
 	bool dw_16550_compatible;
+	bool port_io;
 	bool irq_claimed;
 	bool irq_armed;
 	unsigned irq;
@@ -112,6 +116,9 @@ struct ns16550_port{
 static inline void ns16550_write(struct ns16550_port*port,size_t offset,uint32_t value){
 	if(unlikely(!port))return;
 	offset*=((size_t)1)<<port->shift;
+#if defined(__x86_64__)
+	if(port->port_io){x86_out8(port->base+offset+port->offset,value);return;}
+#endif
 	void*addr=(uint8_t*)port->base+offset+port->offset;
 	switch(port->width){
 		case sizeof(uint8_t):mmio_write8(addr,value);break;
@@ -122,6 +129,9 @@ static inline void ns16550_write(struct ns16550_port*port,size_t offset,uint32_t
 static inline uint32_t ns16550_read(struct ns16550_port*port,size_t offset){
 	if(unlikely(!port))return 0;
 	offset*=((size_t)1)<<port->shift;
+#if defined(__x86_64__)
+	if(port->port_io)return x86_in8(port->base+offset+port->offset);
+#endif
 	void*addr=(uint8_t*)port->base+offset+port->offset;
 	switch(port->width){
 		case sizeof(uint8_t):return mmio_read8(addr);
