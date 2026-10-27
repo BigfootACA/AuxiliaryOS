@@ -185,6 +185,9 @@ typedef struct {
  * GLOBAL PROTOTYPES
  **********************/
 
+void lv_draw_dispatch_suspend(lv_display_t * disp);
+void lv_draw_dispatch_resume(lv_display_t * disp);
+
 /**********************
  *      MACROS
  **********************/

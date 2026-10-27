@@ -100,16 +100,9 @@ lv_draw_task_t * lv_draw_add_task(lv_layer_t * layer, const lv_area_t * coords)
 #endif
     new_task->state = LV_DRAW_TASK_STATE_QUEUED;
 
-    /*Find the tail*/
-    if(layer->draw_task_head == NULL) {
-        layer->draw_task_head = new_task;
-    }
-    else {
-        lv_draw_task_t * tail = layer->draw_task_head;
-        while(tail->next) tail = tail->next;
-
-        tail->next = new_task;
-    }
+    if(layer->draw_task_tail) layer->draw_task_tail->next = new_task;
+    else layer->draw_task_head = new_task;
+    layer->draw_task_tail = new_task;
 
     LV_PROFILER_END;
     return new_task;
@@ -171,12 +164,29 @@ void lv_draw_wait_for_finish(void)
 #endif
 }
 
+void lv_draw_dispatch_suspend(lv_display_t * disp)
+{
+    if(disp) disp->draw_dispatch_suspended++;
+}
+
+void lv_draw_dispatch_resume(lv_display_t * disp)
+{
+    if(disp && disp->draw_dispatch_suspended) {
+        disp->draw_dispatch_suspended--;
+        if(!disp->draw_dispatch_suspended) lv_draw_dispatch_request();
+    }
+}
+
 void lv_draw_dispatch(void)
 {
     LV_PROFILER_BEGIN;
     bool task_dispatched = false;
     lv_display_t * disp = lv_display_get_next(NULL);
     while(disp) {
+        if(disp->draw_dispatch_suspended) {
+            disp = lv_display_get_next(disp);
+            continue;
+        }
         lv_layer_t * layer = disp->layer_head;
         while(layer) {
             if(lv_draw_dispatch_layer(disp, layer))
@@ -203,6 +213,7 @@ bool lv_draw_dispatch_layer(lv_display_t * disp, lv_layer_t * layer)
         if(t->state == LV_DRAW_TASK_STATE_READY) {
             if(t_prev) t_prev->next = t->next;      /*Remove it by assigning the next task to the previous*/
             else layer->draw_task_head = t_next;    /*If it was the head, set the next as head*/
+            if(layer->draw_task_tail == t) layer->draw_task_tail = t_prev;
 
             /*If it was layer drawing free the layer too*/
             if(t->type == LV_DRAW_TASK_TYPE_LAYER) {

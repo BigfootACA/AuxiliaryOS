@@ -101,6 +101,14 @@ void test_gfx2d_paint(void){
 	op.cmd=(struct gfx2d_cmd){.op=GFX2D_AFFINE,.flags=GFX2D_SRC_STRAIGHT,.alpha=255,
 		.from={0,0,8,8},.to={0,0,8,8},.paint={.matrix={FP,0,0,0,FP,0}}};
 	check(run(&op)&&value(dst,0,0)==0x80800000&&!value(dst,1,0),"gfx2d affine identity premultiplies straight texels before sampling");
+	op.cmd.flags|=GFX2D_DST_STRAIGHT,op.cmd.alpha=127;
+	clear(dst);
+	check(run(&op)&&value(dst,0,0)==0x40ff0000&&!value(dst,1,0),
+		"gfx2d translucent layers multiply image alpha and global opacity once");
+	op.cmd.alpha=0;
+	check(run(&op)&&value(dst,0,0)==0x40ff0000,
+		"gfx2d zero-opacity layers preserve straight destination pixels");
+	op.cmd.flags=GFX2D_SRC_STRAIGHT,op.cmd.alpha=255;
 	op.cmd.flags|=GFX2D_BILINEAR,op.cmd.paint.matrix[2]=-FP/2;
 	clear(dst);
 	check(run(&op)&&value(dst,0,0)==0x40400000&&value(dst,1,0)==0x40400000,

@@ -107,10 +107,25 @@ struct aux_lv_window{
 	aux_lv_accessibility*accessibility;
 	unsigned callers;
 	bool destroying;
+	uint64_t render_at;
 };
 
 static bool aux_lv_ready;
 static aux_lv_window*aux_lv_windows;
+
+static void aux_lv_render_stats(lv_event_t*event){
+	aux_lv_window*window=lv_event_get_user_data(event);
+	struct timespec ts;
+	if(clock_gettime(CLOCK_MONOTONIC,&ts)<0)return;
+	uint64_t now=(uint64_t)ts.tv_sec*1000000U+ts.tv_nsec/1000U;
+	if(lv_event_get_code(event)==LV_EVENT_RENDER_START){
+		if(!window->render_at)window->render_at=now;
+	}else if(window->render_at){
+		fprintf(stderr,"lvgl render: window=%u render_us=%llu\n",
+			window->window_id,(unsigned long long)(now-window->render_at));
+		window->render_at=0;
+	}
+}
 
 static int aux_lv_dispatch_input_event(
 	aux_lv_window*window,const struct window_event*event
@@ -672,6 +687,11 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->display=lv_display_create((int32_t)options->width,(int32_t)options->height);
 	if(!window->display){errno=ENOMEM;goto fail;}
 	lv_display_set_user_data(window->display,window);
+	const char*render_stats=getenv("AUX_LV_RENDER_STATS");
+	if(render_stats&&strcmp(render_stats,"0")){
+		lv_display_add_event_cb(window->display,aux_lv_render_stats,LV_EVENT_RENDER_START,window);
+		lv_display_add_event_cb(window->display,aux_lv_render_stats,LV_EVENT_RENDER_READY,window);
+	}
 	aux_lv_gfx2d_display_attach(window->display,&window->client);
 	lv_display_set_color_format(window->display,LV_COLOR_FORMAT_ARGB8888);
 	lv_display_set_dpi(
@@ -1414,6 +1434,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		aux_lv_continue_scroll(window);
 		aux_lv_continue_transients(window);
 		next_timer=aux_lv_timer_handler();
+		clock_gettime(CLOCK_MONOTONIC,&now);
 		flush=window->needs_present;
 		if(flush&&last_present_valid){
 			pace=16-aux_lv_ms_since(&last_present,&now);
@@ -1429,6 +1450,14 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(flush){
 			clock_gettime(CLOCK_MONOTONIC,&last_present);
 			last_present_valid=true;
+		}
+		clock_gettime(CLOCK_MONOTONIC,&now);
+		dt=aux_lv_ms_since(&tick_at,&now);
+		if(dt>0){
+			uint32_t elapsed=(uint32_t)dt;
+			aux_lv_tick(elapsed>AUX_LV_IDLE_WAIT_MS?AUX_LV_IDLE_WAIT_MS:elapsed);
+			tick_at=now;
+			next_timer=next_timer>elapsed?next_timer-elapsed:0;
 		}
 		if(!window->alive)return 0;
 		if(timeout_ms==0)return 0;

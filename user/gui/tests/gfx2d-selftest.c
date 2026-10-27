@@ -46,6 +46,30 @@ static void finish(lv_layer_t*layer){
 	}
 }
 
+static void test_task_queue(void){
+	lv_layer_t layer={0};
+	lv_area_t area={0,0,3,3};
+	lv_draw_task_t*a=lv_draw_add_task(&layer,&area),*b=lv_draw_add_task(&layer,&area);
+	lv_draw_task_t*c=lv_draw_add_task(&layer,&area);
+	a->state=c->state=LV_DRAW_TASK_STATE_READY,b->state=LV_DRAW_TASK_STATE_WAITING;
+	lv_draw_dispatch_layer(NULL,&layer);
+	check(layer.draw_task_head==b&&layer.draw_task_tail==b&&!b->next,
+		"out-of-order task retirement preserves the surviving queue");
+	a=lv_draw_add_task(&layer,&area);
+	a->state=LV_DRAW_TASK_STATE_WAITING,b->state=LV_DRAW_TASK_STATE_READY;
+	lv_draw_dispatch_layer(NULL,&layer);
+	check(layer.draw_task_head==a&&layer.draw_task_tail==a&&!a->next,
+		"appending after tail retirement retains the new task");
+	a->state=LV_DRAW_TASK_STATE_READY;
+	lv_draw_dispatch_layer(NULL,&layer);
+	check(!layer.draw_task_head&&!layer.draw_task_tail,"retiring the last task clears the queue");
+	a=lv_draw_add_task(&layer,&area);
+	check(layer.draw_task_head==a&&layer.draw_task_tail==a&&!a->next,
+		"a drained layer can record a new frame");
+	a->state=LV_DRAW_TASK_STATE_READY;
+	lv_draw_dispatch_layer(NULL,&layer);
+}
+
 static void reply_int(gui_window_answer*answer,const char*key,int64_t value){
 	ipcbus_writer*writer=gui_window_answer_begin(answer);
 	ipcbus_write_key(writer,key);
@@ -113,8 +137,9 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 			size_t stride=op->dst==state->bo?fake->info.stride:state->buffers[op->dst].stride;
 			size_t height=op->dst==state->bo?fake->info.height:state->buffers[op->dst].size/stride;
 			if(op->to.x+op->to.w>stride/4||op->to.y+op->to.h>height){errno=EINVAL;return -1;}
-			if(op->op==GFX2D_ROUND_RECT)for(uint32_t y=0;y<op->to.h;y++)for(uint32_t x=0;x<op->to.w;x++)
-				memcpy(destination+(op->to.y+y)*stride+(op->to.x+x)*4,&op->argb,4);
+			if(op->op==GFX2D_FILL||op->op==GFX2D_ROUND_RECT)
+				for(uint32_t y=0;y<op->to.h;y++)for(uint32_t x=0;x<op->to.w;x++)
+					memcpy(destination+(op->to.y+y)*stride+(op->to.x+x)*4,&op->argb,4);
 			if(op->op==GFX2D_AFFINE){
 				if(op->paint.matrix[0]!=65536||op->paint.matrix[4]!=65536||op->paint.matrix[1]||
 					op->paint.matrix[3]){errno=EINVAL;return -1;}
@@ -227,6 +252,17 @@ static void test_default_fill(void){
 	aux_lv_gfx2d_stats stats={0};
 	check(!aux_lv_gfx2d_get_stats(display,&stats)&&stats.cpu_tasks==3&&!stats.gpu_tasks&&!stats.software_tasks,
 		"CPU queue execution is counted separately from GPU and LVGL software tasks");
+	lv_draw_image_dsc_t opaque;
+	lv_draw_image_dsc_init(&opaque);
+	opaque.src=&image,image.header.cf=LV_COLOR_FORMAT_XRGB8888;
+	for(unsigned i=0;i<2;i++){
+		data[0]=(i?0x7f000000U:0)|0x345678U;
+		lv_draw_image(layer,&opaque,&area);
+		finish(layer);
+		check(gfx.creates==1&&!memcmp(fake->pixels,(uint32_t[]){0xff345678},4),
+			"retained XRGB sources ignore padding alpha and keep opaque output");
+	}
+	image.header.cf=LV_COLOR_FORMAT_ARGB8888,data[0]=0xff345678;
 	lv_draw_label_dsc_t label;
 	lv_draw_label_dsc_init(&label);
 	label.text="GPU glyphs",label.font=LV_FONT_DEFAULT;
@@ -384,6 +420,20 @@ static void test_nested_layers(bool failure){
 			(gfx.submits==rounds&&gfx.operations==rounds*5&&gfx.creates==2&&!stats.software_tasks)),
 		failure?"nested transport failure preserves every task for software replay":
 		"each nested frame uses one submission and reuses child BOs");
+	if(!failure){
+		unsigned submits=gfx.submits,creates=gfx.creates;
+		lv_layer_t*outer=lv_draw_layer_create(root,LV_COLOR_FORMAT_ARGB8888,&small);
+		lv_layer_t*inner=lv_draw_layer_create(outer,LV_COLOR_FORMAT_ARGB8888,&small);
+		lv_draw_image_dsc_init(&image);
+		image.opa=127,image.src=inner;
+		lv_draw_layer(outer,&image,&small);
+		image.src=outer;
+		lv_draw_layer(root,&image,&small);
+		finish(root);
+		check(!aux_lv_gfx2d_get_stats(display,&stats)&&!stats.software_tasks&&
+			gfx.submits==submits&&gfx.creates==creates&&!root->next&&empty_layer_tasks&&
+			released_layers==rounds*2+2,"empty translucent layers retire without buffers or software dispatch");
+	}
 	display->layer_deinit=previous_layer_deinit;
 	lv_refr_set_disp_refreshing(NULL);
 	aux_lv_window_destroy(window);
@@ -444,6 +494,63 @@ out:
 	}
 }
 
+static void test_suspended_displays(void){
+	window_fake*fakes=calloc(2,sizeof(*fakes));
+	gfx_fake gfx[2]={0};
+	aux_lv_window*windows[2]={0};
+	lv_display_t*displays[2]={0};
+	lv_area_t area={0,0,15,15};
+	lv_draw_rect_dsc_t solid;
+	if(!fakes){check(false,"allocates suspended display state");return;}
+	lv_draw_rect_dsc_init(&solid);
+	solid.bg_color=lv_color_hex(0x123456);
+	for(unsigned i=0;i<2;i++){
+		window_fake_init(&fakes[i],16,16);
+		fakes[i].caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
+		fakes[i].hook=gfx_hook,fakes[i].hook_opaque=&gfx[i];
+	}
+	for(unsigned i=0;i<2;i++){
+		struct aux_lv_window_create options={.width=16,.height=16,
+			.ops=&window_fake_ops,.ops_opaque=&fakes[i]};
+		if(!(windows[i]=aux_lv_window_create(&options))){
+			check(false,"creates suspended display windows");goto out;
+		}
+		displays[i]=aux_lv_window_display(windows[i]);
+		lv_layer_t*layer=displays[i]->layer_head;
+		layer->draw_buf=displays[i]->buf_act;
+		layer->buf_area=area,layer->_clip_area=area,layer->phy_clip_area=area;
+	}
+	lv_refr_set_disp_refreshing(displays[0]);
+	test_task_queue();
+	lv_draw_dispatch_suspend(displays[0]);
+	lv_draw_dispatch_suspend(displays[0]);
+	lv_refr_set_disp_refreshing(displays[0]);
+	lv_draw_rect(displays[0]->layer_head,&solid,&area);
+	lv_draw_task_t*task=displays[0]->layer_head->draw_task_head;
+	check(task&&task->state==LV_DRAW_TASK_STATE_QUEUED&&task->preferred_draw_unit_id,
+		"suspended generation evaluates tasks without dispatching them");
+	lv_refr_set_disp_refreshing(displays[1]);
+	lv_draw_rect(displays[1]->layer_head,&solid,&area);
+	finish(displays[1]->layer_head);
+	check(gfx[1].submits==1&&!gfx[0].submits,
+		"another display progresses while frame generation is suspended");
+	lv_draw_dispatch_resume(displays[0]);
+	lv_draw_dispatch();
+	check(!gfx[0].submits&&task->state==LV_DRAW_TASK_STATE_QUEUED,
+		"nested suspension keeps tasks queued until the final resume");
+	lv_draw_dispatch_resume(displays[0]);
+	finish(displays[0]->layer_head);
+	check(gfx[0].submits==1&&!memcmp(fakes[0].pixels,(uint32_t[]){0xff123456},4),
+		"resuming frame generation submits its retained tasks once");
+out:
+	lv_refr_set_disp_refreshing(NULL);
+	for(unsigned i=0;i<2;i++){
+		if(windows[i])aux_lv_window_destroy(windows[i]);
+		window_fake_fini(&fakes[i]);
+	}
+	free(fakes);
+}
+
 static void test_tiled_rgb(void){
 	window_fake*fake=calloc(1,sizeof(*fake));
 	gfx_fake gfx={0};
@@ -495,6 +602,7 @@ int main(void){
 	test_nested_layers(true);
 	test_refresh_frame(false);
 	test_refresh_frame(true);
+	test_suspended_displays();
 	test_tiled_rgb();
 	aux_lv_deinit();
 	printf("gui-gfx2d-selftest: %u passed, %u failed\n",passed,failed);

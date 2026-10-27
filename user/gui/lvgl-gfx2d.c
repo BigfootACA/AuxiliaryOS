@@ -56,6 +56,7 @@ typedef struct aux_gfx_target{
 	uint64_t generation,hardware,software;
 	uint64_t frame_submits;
 	uint64_t dispatch_us,record_us,submit_us,wait_us,scan_steps;
+	uint64_t layer_us,upload_us,copyback_us,upload_bytes,copyback_bytes;
 	bool profile;
 	aux_lv_gfx2d_stats stats;
 	gui_gfx2d_list pending;
@@ -130,13 +131,16 @@ fail:
 static int flush_target(aux_gfx_target*t){
 	if(!t->pending.count)return 0;
 	int r=submit(t,&t->pending,t->pending_tasks);
+	uint64_t start=t->profile?now_us():0;
 	for(aux_gfx_layer*entry=t->layers;entry;entry=entry->next)if(entry->layer&&entry->dirty){
 		lv_layer_t*layer=entry->layer;
 		if(!r)rows(layer->draw_buf->data,layer->draw_buf->header.stride,
 			entry->bo.cpu,entry->bo.stride,entry->bo.width*4,entry->bo.height);
 		entry->dirty=false;
 		if(r<0)entry->upload=true;
+		if(t->profile&&!r)t->copyback_bytes+=(uint64_t)entry->bo.width*4U*entry->bo.height;
 	}
+	if(t->profile)t->copyback_us+=now_us()-start;
 	for(unsigned i=0;i<t->pending_tasks;i++){
 		lv_draw_task_t*task=t->pending_task[i];
 		if(r<0){
@@ -278,18 +282,26 @@ static void layer_bind(aux_gfx_target*t,aux_gfx_layer*entry,lv_layer_t*layer){
 	}
 }
 
-static void layer_upload(aux_gfx_layer*entry){
+static void layer_upload(aux_gfx_target*t,aux_gfx_layer*entry){
 	lv_layer_t*layer=entry->layer;
+	uint64_t start=t->profile?now_us():0;
 	rows(entry->bo.cpu,entry->bo.stride,layer->draw_buf->data,
 		layer->draw_buf->header.stride,entry->bo.width*4,entry->bo.height);
 	if(layer->color_format==LV_COLOR_FORMAT_XRGB8888)
 		for(unsigned y=0;y<entry->bo.height;y++)for(unsigned x=0;x<entry->bo.width;x++)
 			((uint8_t*)entry->bo.cpu)[y*entry->bo.stride+x*4+3]=255;
 	entry->upload=false;
+	if(t->profile){
+		t->upload_us+=now_us()-start;
+		t->upload_bytes+=(uint64_t)entry->bo.width*4U*entry->bo.height;
+	}
 }
 
 static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
-	if(!lv_draw_layer_alloc_buf(layer))return NULL;
+	uint64_t start=t->profile?now_us():0;
+	void*data=lv_draw_layer_alloc_buf(layer);
+	if(t->profile)t->layer_us+=now_us()-start;
+	if(!data)return NULL;
 	gui_window_client*c=t->client;
 	if(layer->color_format==LV_COLOR_FORMAT_ARGB8888&&
 		layer->draw_buf->data==gui_window_client_pixels(c)&&c->info.format==WINDOW_FORMAT_BGRA8888){
@@ -328,7 +340,7 @@ static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
 		entry->upload=true;
 	}
 	if(entry->bo.shm.fd>=0){close(entry->bo.shm.fd);entry->bo.shm.fd=-1;}
-	if(entry->upload)layer_upload(entry);
+	if(entry->upload)layer_upload(t,entry);
 	return &entry->bo;
 }
 
@@ -371,6 +383,8 @@ static int fill(aux_gfx_unit*u,const lv_draw_fill_dsc_t*d,const lv_area_t*area){
 	if(!command(u,&c,area))return 0;
 	c.argb=argb(d->color),c.alpha=d->opa;
 	radius(&c,d->radius),gradient(&c,&d->grad);
+	if(!d->radius&&d->opa==255&&d->grad.dir==LV_GRAD_DIR_NONE)
+		c.op=GFX2D_FILL,c.flags=0;
 	return record(u,&c);
 }
 
@@ -403,22 +417,24 @@ static gui_gfx_bo*image_bo(aux_gfx_unit*u,const lv_image_dsc_t*img){
 		}
 		return &cache->bo;
 	}
-	bool changed=false;
-	for(unsigned y=0;y<img->header.h&&!changed;y++)for(unsigned x=0;x<img->header.w;x++){
-		uint32_t expected,actual;
-		memcpy(&expected,img->data+y*img->header.stride+x*4,4);
-		memcpy(&actual,(uint8_t*)cache->bo.cpu+y*cache->bo.stride+x*4,4);
-		if(img->header.cf==LV_COLOR_FORMAT_XRGB8888)expected|=0xff000000U;
-		if(expected!=actual){changed=true;break;}
-	}
-	if(changed&&pending_reads(t,&cache->bo,0,0,img->header.w,img->header.h)){
+	bool changed=fresh,opaque=img->header.cf==LV_COLOR_FORMAT_XRGB8888;
+	if(opaque){
+		for(unsigned y=0;y<img->header.h&&!changed;y++)for(unsigned x=0;x<img->header.w;x++){
+			uint32_t expected,actual;
+			memcpy(&expected,img->data+y*img->header.stride+x*4,4);
+			memcpy(&actual,(uint8_t*)cache->bo.cpu+y*cache->bo.stride+x*4,4);
+			if((expected|0xff000000U)!=actual){changed=true;break;}
+		}
+	}else for(unsigned y=0;y<img->header.h&&!changed;y++)changed=memcmp(
+		(uint8_t*)cache->bo.cpu+y*cache->bo.stride,img->data+y*img->header.stride,img->header.w*4)!=0;
+	if(!changed)return &cache->bo;
+	if(pending_reads(t,&cache->bo,0,0,img->header.w,img->header.h)){
 		if(flush_target(t)<0)return NULL;
 	}
 	for(unsigned y=0;y<img->header.h;y++){
 		uint8_t*row=(uint8_t*)cache->bo.cpu+y*cache->bo.stride;
-		if(memcmp(row,img->data+y*img->header.stride,img->header.w*4))
-			memcpy(row,img->data+y*img->header.stride,img->header.w*4);
-		if(img->header.cf==LV_COLOR_FORMAT_XRGB8888)for(unsigned x=0;x<img->header.w;x++)row[x*4+3]=255;
+		memcpy(row,img->data+y*img->header.stride,img->header.w*4);
+		if(opaque)for(unsigned x=0;x<img->header.w;x++)row[x*4+3]=255;
 	}
 	return &cache->bo;
 }
@@ -441,7 +457,7 @@ static int image_record(aux_gfx_unit*u,const lv_draw_image_dsc_t*d,const lv_imag
 	int64_t oy=origin->y1-u->layer->buf_area.y1+d->pivot.y;
 	int64_t tx=(int64_t)d->pivot.x*FP-a*ox-b*oy,ty=(int64_t)d->pivot.y*FP-e*ox-f*oy;
 	if(a<INT32_MIN||a>INT32_MAX||b<INT32_MIN||b>INT32_MAX||e<INT32_MIN||e>INT32_MAX||
-		f<INT32_MIN||f>INT32_MAX||tx<INT32_MIN||tx>INT32_MAX||ty<INT32_MIN||ty>INT32_MAX)return -1;
+		f<INT32_MIN||f>INT32_MAX||tx<INT32_MIN||tx>INT32_MAX||ty<INT32_MIN||ty>INT32_MAX){errno=ERANGE;return -1;}
 	c.paint.matrix[0]=a,c.paint.matrix[1]=b,c.paint.matrix[2]=tx;
 	c.paint.matrix[3]=e,c.paint.matrix[4]=f,c.paint.matrix[5]=ty;
 	return record(u,&c);
@@ -456,7 +472,7 @@ static int image(aux_gfx_unit*u,lv_draw_task_t*task){
 		img=layer?(const lv_image_dsc_t*)layer->draw_buf:NULL;
 		aux_gfx_layer*entry=layer?layer_find(u->active,layer):NULL;
 		if(entry){
-			if(entry->upload)layer_upload(entry);
+			if(entry->upload)layer_upload(u->active,entry);
 			source=&entry->bo;
 		}
 	}
@@ -521,11 +537,11 @@ static void glyph(lv_draw_unit_t*base,lv_draw_glyph_dsc_t*g,lv_draw_fill_dsc_t*d
 	for(unsigned y=0;y<h&&!changed;y++)changed=memcmp(
 		(uint8_t*)t->atlas.cpu+(cached->y+y)*t->atlas.stride+cached->x,
 		buf->data+y*buf->header.stride,w)!=0;
-	if(changed&&pending_reads(t,&t->atlas,cached->x,cached->y,w,h)){
-		if(flush_target(t)<0){u->error=errno;return;}
+	if(changed){
+		if(pending_reads(t,&t->atlas,cached->x,cached->y,w,h)&&flush_target(t)<0){u->error=errno;return;}
+		rows((uint8_t*)t->atlas.cpu+cached->y*t->atlas.stride+cached->x,t->atlas.stride,
+			buf->data,buf->header.stride,w,h);
 	}
-	rows((uint8_t*)t->atlas.cpu+cached->y*t->atlas.stride+cached->x,t->atlas.stride,
-		buf->data,buf->header.stride,w,h);
 	struct gfx2d_cmd c={.op=GFX2D_MASK};
 	if(!command(u,&c,g->letter_coords))return;
 	c.src=t->atlas.id,c.argb=argb(g->color),c.alpha=g->opa;
@@ -603,6 +619,10 @@ static int render_task(aux_gfx_unit*u,lv_layer_t*layer,lv_draw_task_t*task){
 	aux_gfx_target*t=target_find(u,layer);
 	int r;
 	u->active=t,u->layer=layer,u->task=task,u->error=0;
+	if(task->type==LV_DRAW_TASK_TYPE_LAYER){
+		lv_layer_t*source=(lv_layer_t*)((lv_draw_image_dsc_t*)task->draw_dsc)->src;
+		if(source&&source->all_tasks_added&&!source->draw_task_head&&!source->draw_buf)return 0;
+	}
 	for(unsigned i=0;i<u->software_count;i++){
 		lv_draw_unit_t*base=u->software[i].base;
 		if(base->wait_for_finish_cb)base->wait_for_finish_cb(base);
@@ -689,6 +709,7 @@ static int32_t wait(lv_draw_unit_t*base){
 
 static bool layer_recorded(aux_gfx_target*t,lv_layer_t*layer){
 	if(!layer||!layer->all_tasks_added)return false;
+	if(!layer->draw_buf)return !layer->draw_task_head;
 	for(lv_draw_task_t*task=layer->draw_task_head;task;task=task->next)
 		if(task->state!=LV_DRAW_TASK_STATE_READY&&!queued(t,task))return false;
 	return true;
@@ -763,9 +784,16 @@ static void layer_deinit(lv_display_t*display,lv_layer_t*layer){
 	}
 }
 
+static void generation_end(aux_gfx_target*t){
+	if(t->generating){
+		t->generating=false;
+		lv_draw_dispatch_resume(t->display);
+	}
+}
+
 static void generation_done(lv_event_t*event){
 	aux_gfx_target*t=lv_event_get_user_data(event);
-	if(lv_event_get_target(event)==lv_display_get_layer_sys(t->display))t->generating=false;
+	if(lv_event_get_target(event)==lv_display_get_layer_sys(t->display))generation_end(t);
 }
 
 static void render_begin(lv_event_t*event){
@@ -785,10 +813,12 @@ static void render_begin(lv_event_t*event){
 	if(!found)return;
 	for(unsigned i=0;i<display->inv_p;i++)display->inv_area_joined[i]=1;
 	display->inv_areas[last]=bounds,display->inv_area_joined[last]=0;
+	if(!t->generating)lv_draw_dispatch_suspend(display);
 	t->generating=true;
 }
 
 static void target_release(aux_gfx_target*t){
+	generation_end(t);
 	(void)lv_display_remove_event_cb_with_user_data(t->display,render_begin,t);
 	(void)lv_obj_remove_event_cb_with_user_data(lv_display_get_layer_sys(t->display),generation_done,t);
 	if(t->display->layer_deinit==layer_deinit)t->display->layer_deinit=t->layer_deinit;
@@ -810,7 +840,7 @@ static void target_release(aux_gfx_target*t){
 
 static void frame(lv_event_t*event){
 	aux_gfx_target*t=lv_event_get_user_data(event);
-	t->generating=false;
+	generation_end(t);
 	if(diagnostics())fprintf(stderr,
 		"gfx2d frame: gpu=%llu cpu=%llu software=%llu unknown=%llu gpu_ops=%llu cpu_ops=%llu submits=%llu\n",
 		(unsigned long long)t->stats.gpu_tasks,(unsigned long long)t->stats.cpu_tasks,
@@ -822,7 +852,13 @@ static void frame(lv_event_t*event){
 		(unsigned long long)t->dispatch_us,(unsigned long long)t->record_us,
 		(unsigned long long)t->submit_us,(unsigned long long)t->wait_us,
 		(unsigned long long)t->scan_steps);
+	if(t->profile)fprintf(stderr,
+		"gfx2d layers: alloc_us=%llu upload_us=%llu copyback_us=%llu upload_bytes=%llu copyback_bytes=%llu\n",
+		(unsigned long long)t->layer_us,(unsigned long long)t->upload_us,
+		(unsigned long long)t->copyback_us,(unsigned long long)t->upload_bytes,
+		(unsigned long long)t->copyback_bytes);
 	t->dispatch_us=t->record_us=t->submit_us=t->wait_us=t->scan_steps=0;
+	t->layer_us=t->upload_us=t->copyback_us=t->upload_bytes=t->copyback_bytes=0;
 	t->stats=(aux_lv_gfx2d_stats){0};
 	t->frame_submits=0;
 }

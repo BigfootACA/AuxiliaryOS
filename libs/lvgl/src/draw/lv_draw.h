@@ -100,6 +100,7 @@ struct lv_layer_t  {
 
     /** Linked list of draw tasks */
     lv_draw_task_t * draw_task_head;
+    lv_draw_task_t * draw_task_tail;
 
     lv_layer_t * parent;
     lv_layer_t * next;
