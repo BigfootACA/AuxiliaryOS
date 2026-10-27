@@ -5,6 +5,7 @@ target-user-nettools += $(O)/user/nettools/ifconfig.c.o
 target-user-nettools += $(O)/user/nettools/ping.c.o
 target-user-nettools += $(O)/user/nettools/route.c.o
 target-user-nettools += $(O)/user/nettools/arp.c.o
+target-user-nettools += $(O)/user/nettools/iw.c.o
 target-user-nettools += $(O)/user/nettools/arping.c.o
 target-user-nettools += $(O)/user/nettools/ftpgetput.c.o
 target-user-nettools += $(O)/user/nettools/netstat.c.o

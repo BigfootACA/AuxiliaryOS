@@ -74,6 +74,17 @@ const toolbox_help toolbox_help_e[]={
 		"                           is neither blank nor a comment\n",
 		"With NAME or -F, set the name, which only root may do; otherwise print it."
 	},{
+		"hwclock","[OPTION]...","Read or write the battery-backed realtime clock.",
+		"  -f, --rtc=FILE           use FILE for the realtime clock\n"
+		"  -r, --show               print the realtime clock (the default)\n"
+		"  -w, --systohc            store the system time in the realtime clock\n"
+		"  -s, --hctosys            read the realtime clock after boot\n"
+		"  -u, --utc                interpret the clock as UTC (the default)\n"
+		"  -l, --localtime          interpret the clock as local time\n"
+		"      --verbose            print the time while storing it\n"
+		"      --version            output version information and exit\n",
+		"The kernel keeps the system clock anchored to the hardware clock."
+	},{
 		"id","[OPTION]... [USER]...","Print user and group information.",
 		"  -g, --group              print only the group ID\n"
 		"  -G, --groups             print all group IDs\n"

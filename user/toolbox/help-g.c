@@ -12,6 +12,7 @@ const toolbox_help toolbox_help_g[]={
 		"  -C, --clear              clear the log without displaying it\n"
 		"  -l, --level=LIST         restrict output to comma-separated levels\n"
 		"  -t, --notime             omit the kernel timestamp\n"
+		"  -T, --ctime              print human-readable timestamps\n"
 		"  -w, --follow             wait for new messages after existing output\n"
 		"  -W, --follow-new         wait for new messages only\n"
 		"      --version            output version information and exit\n",

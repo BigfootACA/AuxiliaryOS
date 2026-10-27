@@ -117,6 +117,7 @@ int power_main(int argc,char**argv);
 int head_main(int argc,char**argv);
 int hostid_main(int argc,char**argv);
 int hostname_main(int argc,char**argv);
+int hwclock_main(int argc,char**argv);
 int id_main(int argc,char**argv);
 int join_main(int argc,char**argv);
 int kill_main(int argc,char**argv);

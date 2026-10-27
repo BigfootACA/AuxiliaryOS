@@ -69,5 +69,6 @@ int telnetd_main(int argc,char **argv);
 int tftp_main(int argc,char **argv);
 int wget_main(int argc,char **argv);
 int whois_main(int argc,char **argv);
+int iw_main(int argc,char **argv);
 
 #endif

@@ -23,6 +23,8 @@
 #include<sys/ioctl.h>
 #include<sys/stat.h>
 
+#define KTOOL_PATH_MAX 512
+
 typedef int(*ktool_fn)(int,char**);
 typedef struct ktool_applet{
 	const char*name;
@@ -70,6 +72,17 @@ extern int mtdinfo_main(int argc,char**argv);
 extern int mtdpart_main(int argc,char**argv);
 extern int pcilmr_main(int argc,char**argv);
 extern int setpci_main(int argc,char**argv);
+extern int sensors_main(int argc,char**argv);
+extern int thermal_main(int argc,char**argv);
+extern int rfkill_main(int argc,char**argv);
+extern int upower_main(int argc,char**argv);
+extern int brightnessctl_main(int argc,char**argv);
+extern int cpupower_main(int argc,char**argv);
+extern int devfreq_main(int argc,char**argv);
+extern int blkid_main(int argc,char**argv);
+extern int bluetoothctl_main(int argc,char**argv);
+extern int clk_main(int argc,char**argv);
+extern int regulator_main(int argc,char**argv);
 extern int usb_devices_main(int argc,char**argv);
 extern int usbhid_dump_main(int argc,char**argv);
 extern int usbreset_main(int argc,char**argv);

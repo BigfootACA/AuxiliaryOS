@@ -3,6 +3,9 @@ target-user-ktools += $(O)/user/ktools/common.c.o
 ifeq ($(CONFIG_MODULES),y)
 target-user-ktools += $(O)/user/ktools/modules.c.o
 endif
+target-user-ktools += $(O)/user/ktools/bluetoothctl.c.o
+target-user-ktools += $(O)/user/ktools/sysfs-common.c.o
+target-user-ktools += $(O)/user/ktools/ipcbus-common.c.o
 target-user-ktools += $(O)/user/ktools/kexec.c.o
 target-user-ktools += $(O)/user/ktools/kexec-buffer.c.o
 target-user-ktools += $(O)/user/ktools/kexec-raw.c.o
@@ -47,5 +50,15 @@ target-user-ktools += $(O)/user/ktools/usb-devices.c.o
 target-user-ktools += $(O)/user/ktools/usbhid-dump.c.o
 target-user-ktools += $(O)/user/ktools/usbhid-stream.c.o
 target-user-ktools += $(O)/user/ktools/usbreset.c.o
+target-user-ktools += $(O)/user/ktools/sensors.c.o
+target-user-ktools += $(O)/user/ktools/thermal.c.o
+target-user-ktools += $(O)/user/ktools/rfkill.c.o
+target-user-ktools += $(O)/user/ktools/upower.c.o
+target-user-ktools += $(O)/user/ktools/brightnessctl.c.o
+target-user-ktools += $(O)/user/ktools/cpupower.c.o
+target-user-ktools += $(O)/user/ktools/devfreq.c.o
+target-user-ktools += $(O)/user/ktools/blkid.c.o
+target-user-ktools += $(O)/user/ktools/clk.c.o
+target-user-ktools += $(O)/user/ktools/regulator.c.o
 $(O)/user/ktools.elf: $(target-user-ktools) $(O)/libs/boot-fdt/builtin.a $(O)/libs/libfdt/builtin.a
 target-user += $(O)/user/ktools.stripped.elf

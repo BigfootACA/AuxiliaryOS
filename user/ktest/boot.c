@@ -98,7 +98,7 @@ static void start_dhcp(void){
 static char*const network_argv[]={
 	"/bin/sh","-c",
 	"/bin/ktest --network || exit 9; "
-	"for cmd in arp arping ftpget ftpput ifconfig ip nc netcat netstat "
+	"for cmd in arp arping ftpget ftpput ifconfig ip iw nc netcat netstat "
 		"nslookup ntpd ping pscan route telnet telnetd tftp wget whois; do "
 		"$cmd --help >/tmp/network-help 2>&1 || exit 35; "
 		"grep -F 'Usage:' /tmp/network-help >/dev/null || exit 36; done; "

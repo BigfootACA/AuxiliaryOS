@@ -8,6 +8,7 @@
 #include<getopt.h>
 #include<limits.h>
 #include<sys/klog.h>
+#include"date_util.h"
 
 static int dmesg_level_bit(const char*name){
 	static const char*const names[]={
@@ -42,7 +43,7 @@ static unsigned dmesg_line_level(const char*line,size_t length){
 	return UINT_MAX;
 }
 
-static int dmesg_output(char*data,size_t length,unsigned levels,bool no_time){
+static int dmesg_output(char*data,size_t length,unsigned levels,bool no_time,bool ctime,int64_t boot_sec){
 	char*line=data,*end=data+length;
 	while(line<end){
 		char*next=memchr(line,'\n',(size_t)(end-line));
@@ -53,13 +54,32 @@ static int dmesg_output(char*data,size_t length,unsigned levels,bool no_time){
 			char*close=memchr(start,']',used);
 			if(close){start=close+1;while((size_t)(start-line)<used&&*start==' ')start++;}
 		}
+		if(ctime&&!no_time&&*start=='['){
+			char*close=memchr(start,']',used),*end=NULL;
+			if(close){
+				double stamp=strtod(start+1,&end);
+				if(end&&end<=close){
+					timespec at={0};
+					char text[64];
+					at.tv_sec=boot_sec+(time_t)stamp;
+					at.tv_nsec=(int64_t)((stamp-(double)(time_t)stamp)*1000000000.0);
+					if(date_format_time(text,sizeof(text),"%a %b %e %H:%M:%S %Y",&at,false)==0){
+						if(full_write(STDOUT_FILENO,"[",1)<0||
+						   full_write(STDOUT_FILENO,text,strlen(text))<0||
+						   full_write(STDOUT_FILENO,"]",1)<0)return -1;
+						start=close+1;
+						while((size_t)(start-line)<used&&*start==' ')start++;
+					}
+				}
+			}
+		}
 		if(full_write(STDOUT_FILENO,start,used-(size_t)(start-line))<0)return -1;
 		line+=used;
 	}
 	return 0;
 }
 
-static int dmesg_follow(bool only_new,unsigned levels,bool no_time){
+static int dmesg_follow(bool only_new,unsigned levels,bool no_time,bool ctime,int64_t boot_sec){
 	char buffer[2048];
 	int fd=open("/dev/kmsg",O_RDONLY|(only_new?O_NONBLOCK:0));
 	if(fd<0)return -1;
@@ -71,7 +91,7 @@ static int dmesg_follow(bool only_new,unsigned levels,bool no_time){
 		ssize_t got=read(fd,buffer,sizeof(buffer));
 		if(got<0&&errno==EINTR)continue;
 		if(got<0){close(fd);return -1;}
-		if(got&&dmesg_output(buffer,(size_t)got,levels,no_time)<0){close(fd);return -1;}
+		if(got&&dmesg_output(buffer,(size_t)got,levels,no_time,ctime,boot_sec)<0){close(fd);return -1;}
 	}
 }
 
@@ -83,33 +103,42 @@ int dmesg_main(int argc,char**argv){
 		{"help",no_argument,NULL,'h'},
 		{"level",required_argument,NULL,'l'},
 		{"notime",no_argument,NULL,'t'},
+		{"ctime",no_argument,NULL,'T'},
 		{"read-clear",no_argument,NULL,'c'},
 		{"version",no_argument,NULL,'V'},
 		{NULL,0,NULL,0},
 	};
-	bool clear=false,read_clear=false,follow=false,follow_new=false,no_time=false;
+	bool clear=false,read_clear=false,follow=false,follow_new=false,no_time=false,ctime=false;
 	unsigned levels=UINT_MAX;
 	int option,size,got,action=SYSLOG_ACTION_READ_ALL;
 	char*buffer;
+	timespec realtime={0},boottime={0};
+	int64_t boot_sec=0;
 	optind=0;
-	while((option=getopt_long(argc,argv,"cChl:tVWw",long_options,NULL))!=-1)switch(option){
+	while((option=getopt_long(argc,argv,"cChl:tTVWw",long_options,NULL))!=-1)switch(option){
 		case 'c':read_clear=true;break;case 'C':clear=true;break;
 		case 'h':return toolbox_print_help("dmesg")<0?1:0;
 		case 'l':if(dmesg_level_mask(optarg,&levels)<0){error_msg("unknown level list '%s'",optarg);return 1;}break;
 		case 't':no_time=true;break;case 'w':follow=true;break;case 'W':follow_new=true;break;
+		case 'T':ctime=true;break;
 		case 'V':return toolbox_print_version("dmesg")<0?1:0;
 		default:return 1;
 	}
 	if(optind<argc){error_msg("unexpected argument '%s'",argv[optind]);return 1;}
 	if(clear&&!read_clear&&!follow&&!follow_new)return klogctl(SYSLOG_ACTION_CLEAR,NULL,0)<0?(perror_msg(NULL),1):0;
-	if(follow||follow_new)return dmesg_follow(follow_new,levels,no_time)<0?(perror_msg("/dev/kmsg"),1):0;
+	if(ctime){
+		if(clock_gettime(CLOCK_REALTIME,&realtime)==0&&clock_gettime(CLOCK_BOOTTIME,&boottime)==0)
+			boot_sec=(int64_t)realtime.tv_sec-(int64_t)boottime.tv_sec;
+		else ctime=false;
+	}
+	if(follow||follow_new)return dmesg_follow(follow_new,levels,no_time,ctime,boot_sec)<0?(perror_msg("/dev/kmsg"),1):0;
 	if((size=klogctl(SYSLOG_ACTION_SIZE_BUFFER,NULL,0))<0){perror_msg(NULL);return 1;}
 	if(!(buffer=malloc((size_t)size+1))){perror_msg(NULL);return 1;}
 	if(read_clear||clear)action=SYSLOG_ACTION_READ_CLEAR;
 	got=klogctl(action,buffer,size);
 	if(got<0){perror_msg(NULL);free(buffer);return 1;}
 	buffer[got]=0;
-	if(dmesg_output(buffer,(size_t)got,levels,no_time)<0){perror_msg(NULL);free(buffer);return 1;}
+	if(dmesg_output(buffer,(size_t)got,levels,no_time,ctime,boot_sec)<0){perror_msg(NULL);free(buffer);return 1;}
 	free(buffer);return 0;
 }
 

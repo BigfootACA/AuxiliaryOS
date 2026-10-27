@@ -208,7 +208,7 @@ $(O)/%.lds: %.lds.S $(O)/include/config.h $(O)/utils/print-folder $(build-option
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 $(O)/%.a: $(KCONFIG_AUTOCONFIG)
-	@mkdir -p $$(dirname $@)
+	@mkdir -p $(dir $@)
 	@echo "  AR      $$(realpath --relative-to=$(O) $@)"
 	@rm -f $@
 	@$(AR) cDPrST $@ $(filter %.o %.a,$^)

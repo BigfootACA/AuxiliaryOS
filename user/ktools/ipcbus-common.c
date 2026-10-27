@@ -1,0 +1,154 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include"ipcbus-common.h"
+#include<limits.h>
+
+int ktool_ipcbus_open(void){
+	int bus=ipcbus_create();
+	if(bus<0)return -1;
+	ipcbus_set_timeout(bus,5000);
+	return bus;
+}
+
+void ktool_ipcbus_close(int bus){
+	if(bus>=0)ipcbus_destroy(bus);
+}
+
+int ktool_ipcbus_read_int(int bus,const char*path,const char*name,int64_t*value){
+	ipcbus_result result={0};
+	int r;
+	if(!value)return errno=EINVAL,-1;
+	if((r=ipcbus_read_property(bus,path,name,&result))<0)return -1;
+	if(!ipcbus_view_int(result.value,value))r=-1,errno=EPROTO;
+	ipcbus_result_release(bus,&result);
+	return r<0?-1:0;
+}
+
+char*ktool_ipcbus_read_string(int bus,const char*path,const char*name){
+	ipcbus_result result={0};
+	const char*value;
+	char*copy=NULL;
+	size_t length;
+	if(ipcbus_read_property(bus,path,name,&result)<0)return NULL;
+	if((value=ipcbus_view_string(result.value,&length)))
+		copy=strndup(value,length);
+	else errno=EPROTO;
+	{
+		int saved=errno;
+		ipcbus_result_release(bus,&result);
+		errno=saved;
+	}
+	return copy;
+}
+
+int ktool_ipcbus_write_int(int bus,const char*path,const char*name,int64_t value){
+	ipcbus_writer writer;
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_int(&writer,value);
+	r=ipcbus_write_property_writer(bus,path,name,&writer);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+int ktool_ipcbus_write_string(int bus,const char*path,const char*name,const char*value){
+	ipcbus_writer writer;
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_string(&writer,value);
+	r=ipcbus_write_property_writer(bus,path,name,&writer);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static int compare_paths(const void*a,const void*b){
+	return strcmp(*(const char*const*)a,*(const char*const*)b);
+}
+
+int ktool_ipcbus_paths(int bus,const char*prefix,char***paths,size_t*count){
+	ipcbus_result result={0};
+	char**list=NULL;
+	size_t used=0,capacity=0,length=strlen(prefix);
+	int r;
+	if(!paths||!count)return errno=EINVAL,-1;
+	*paths=NULL,*count=0;
+	if((r=ipcbus_list(bus,prefix,&result))<0)return -1;
+	for(size_t i=0;i<ipcbus_view_count(result.value);i++){
+		ipcbus_view entry=ipcbus_view_at(result.value,i);
+		const char*path=ipcbus_view_string(ipcbus_view_get(entry,"path"),NULL);
+		char*copy;
+		if(!path||strncmp(path,prefix,length))continue;
+		size_t j;
+		for(j=0;j<used;j++)if(!strcmp(list[j],path))break;
+		if(j<used)continue;
+		if(used==capacity){
+			char**next;
+			capacity=capacity?capacity*2:16;
+			if(!(next=realloc(list,capacity*sizeof(*list))))goto fail;
+			list=next;
+		}
+		if(!(copy=strdup(path)))goto fail;
+		list[used++]=copy;
+	}
+	ipcbus_result_release(bus,&result);
+	qsort(list,used,sizeof(*list),compare_paths);
+	*paths=list,*count=used;
+	return 0;
+fail:
+	{
+		int saved=errno;
+		ipcbus_result_release(bus,&result);
+		ktool_ipcbus_free_paths(list,used);
+		errno=saved;
+	}
+	return -1;
+}
+
+void ktool_ipcbus_free_paths(char**paths,size_t count){
+	for(size_t i=0;i<count;i++)free(paths[i]);
+	free(paths);
+}
+
+bool ktool_ipcbus_path_index(const char*path,const char*prefix,unsigned*index){
+	char*end;
+	unsigned long value;
+	if(!path||!prefix||strncmp(path,prefix,strlen(prefix)))return false;
+	path+=strlen(prefix);
+	if(!*path)return false;
+	errno=0;
+	value=strtoul(path,&end,10);
+	if(errno||end==path||*end||value>UINT_MAX)return false;
+	if(index)*index=(unsigned)value;
+	return true;
+}
+
+char*ktool_ipcbus_hz(char*out,size_t size,int64_t hz){
+	double value;
+	const char*unit;
+	if(hz<0)snprintf(out,size,"unknown");
+	else if(hz>=1000000000)value=(double)hz/1000000000.0,unit="GHz";
+	else if(hz>=1000000)value=(double)hz/1000000.0,unit="MHz";
+	else if(hz>=1000)value=(double)hz/1000.0,unit="kHz";
+	else value=(double)hz,unit="Hz";
+	if(hz>=0)snprintf(out,size,"%.3g %s",value,unit);
+	return out;
+}
+
+bool ktool_ipcbus_parse_hz(const char*text,int64_t*out){
+	char*end;
+	int64_t value,scale=1;
+	if(!text||!*text||!out||*text<'0'||*text>'9')return false;
+	errno=0;
+	value=strtoll(text,&end,10);
+	if(errno||end==text||value<0)return false;
+	if(!strcasecmp(end,"ghz"))scale=1000000000;
+	else if(!strcasecmp(end,"mhz"))scale=1000000;
+	else if(!strcasecmp(end,"khz"))scale=1000;
+	else if(*end&&strcasecmp(end,"hz"))return false;
+	if(value>INT64_MAX/scale)return false;
+	*out=value*scale;
+	return true;
+}

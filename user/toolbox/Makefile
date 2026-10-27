@@ -24,6 +24,7 @@ target-user-toolbox += $(O)/user/toolbox/system_more2.c.o
 target-user-toolbox += $(O)/user/toolbox/graph.c.o
 target-user-toolbox += $(O)/user/toolbox/terminal_more.c.o
 target-user-toolbox += $(O)/user/toolbox/date.c.o
+target-user-toolbox += $(O)/user/toolbox/hwclock.c.o
 target-user-toolbox += $(O)/user/toolbox/date_parse.c.o
 target-user-toolbox += $(O)/user/toolbox/date_format.c.o
 target-user-toolbox += $(O)/user/toolbox/compare.c.o

@@ -53,6 +53,7 @@ static const applet applets[]={
 	{"head",head_main},
 	{"hostid",hostid_main},
 	{"hostname",hostname_main},
+	{"hwclock",hwclock_main},
 	{"id",id_main},
 	{"join",join_main},
 	{"kill",kill_main},
