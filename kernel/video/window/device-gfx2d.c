@@ -3,6 +3,8 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/time/timer.h>
 #include<kernel/interaction/display/gfx2d.h>
 #include"device-private.h"
 
@@ -10,20 +12,23 @@ _Static_assert(offsetof(struct gfx2d_cmd,paint)==GFX2D_V1_SIZE,"gfx2d v1 layout"
 _Static_assert(sizeof(struct gfx2d_cmd)==GFX2D_V2_SIZE,"gfx2d v2 layout");
 
 typedef struct window_gfx_bo window_gfx_bo;
+#define WINDOW_GFX_BUCKETS 256U
 struct window_gfx_bo{
 	window_gfx_bo*next;
+	window_gfx_bo*hash_next;
 	gfx_bo*bo;
 	uint32_t id;
 };
 
 struct window_gfx2d{
 	window_gfx_bo*bos;
+	window_gfx_bo*buckets[WINDOW_GFX_BUCKETS];
 	uint32_t next_id,count;
 	size_t bytes;
 };
 
 static gfx_bo*window_gfx_bo_find(window_client*client,uint32_t id){
-	if(client->gfx)for(window_gfx_bo*b=client->gfx->bos;b;b=b->next)
+	if(id&&client->gfx)for(window_gfx_bo*b=client->gfx->buckets[id&(WINDOW_GFX_BUCKETS-1U)];b;b=b->hash_next)
 		if(b->id==id)return b->bo;
 	return NULL;
 }
@@ -60,6 +65,8 @@ static int window_gfx_bo_add(window_request*request,bool import){
 	if(r){free(b);return r;}
 	b->id=++g->next_id;
 	b->next=g->bos,g->bos=b,g->count++,g->bytes+=b->bo->size;
+	unsigned bucket=b->id&(WINDOW_GFX_BUCKETS-1U);
+	b->hash_next=g->buckets[bucket],g->buckets[bucket]=b;
 	window_reply_uint(request,"bo",b->id);
 	window_reply_uint(request,"stride",b->bo->stride);
 	if(!import)return window_reply_shm(request,"shm",b->bo->memfd,b->bo->size,true);
@@ -82,6 +89,9 @@ int window_method_bo_release(window_request*request){
 		window_gfx_bo*b=*p;
 		if(b->id!=id)continue;
 		*p=b->next,g->count--,g->bytes-=b->bo->size;
+		window_gfx_bo**link=&g->buckets[id&(WINDOW_GFX_BUCKETS-1U)];
+		while(*link&&*link!=b)link=&(*link)->hash_next;
+		if(*link)*link=b->hash_next;
 		gfx_bo_put(b->bo);
 		free(b);
 		return 0;
@@ -98,6 +108,7 @@ int window_method_gfx2d_submit(window_request*request){
 	size_t length,count,packet;
 	uint32_t id=0,version=1;
 	uint64_t release;
+	uint64_t start=cmdline_lookup("gfx2d_profile")>=0?timer_read_tick():0,copied=0,resolved=0;
 	int64_t seq=0;
 	int r;
 	r=window_arg_u32(request,"version",&version);
@@ -136,6 +147,7 @@ int window_method_gfx2d_submit(window_request*request){
 	for(size_t i=0;i<count;i++)memcpy(&ops[i].cmd,(const uint8_t*)blob+i*packet,packet);
 	window_arg_shm_release(mapping);
 	mapping=NULL;
+	if(start)copied=timer_read_tick();
 	for(size_t i=0;i<count;i++){
 		if(version==1&&ops[i].cmd.op>GFX2D_CONVERT){r=ENOTSUP;goto free_ops;}
 		ops[i].dst=window_gfx_bo_find(client,ops[i].cmd.dst);
@@ -144,12 +156,16 @@ int window_method_gfx2d_submit(window_request*request){
 			r=ENOENT;goto free_ops;
 		}
 	}
+	if(start)resolved=timer_read_tick();
 	queue=__atomic_load_n(&client->gfx_queue,__ATOMIC_ACQUIRE);
 	if(!queue){
 		if(!(queue=gfx2d_queue_create())){r=ENOMEM;goto free_ops;}
 		__atomic_store_n(&client->gfx_queue,queue,__ATOMIC_RELEASE);
 	}
 	r=gfx2d_submit(queue,ops,count,acquire,(uint64_t)seq,&release);
+	if(start)log_info("gfx2d IPC ops=%zu copy_us=%"FMT_U64" lookup_us=%"FMT_U64" queue_us=%"FMT_U64,
+		count,(copied-start)*1000000U/timer_read_freq(),(resolved-copied)*1000000U/timer_read_freq(),
+		(timer_read_tick()-resolved)*1000000U/timer_read_freq());
 	/* IPC integers carry all 64 sequence bits, including the sign bit. */
 	if(!r)window_reply_int(request,"seq",(int64_t)release);
 free_ops:

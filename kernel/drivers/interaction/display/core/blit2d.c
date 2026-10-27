@@ -8,6 +8,8 @@
 #include<string.h>
 #include<stdlib.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/time/timer.h>
 #include<kernel/interaction/display/display.h>
 
 static blit2d_engine*blit2d_engines;
@@ -209,10 +211,25 @@ int gfx2d_execute(const gfx2d_op*op){
 }
 
 typedef struct gfx2d_mapping{
+	struct gfx2d_mapping*hash_next;
 	gfx_bo*bo;
 	void*private;
 	bool write,mapped;
 }gfx2d_mapping;
+
+static void gfx2d_ops_get(const gfx2d_op*ops,size_t count){
+	for(size_t i=0;i<count;i++){
+		if(ops[i].src&&ops[i].src->memfd)gfx_bo_get(ops[i].src);
+		if(ops[i].dst&&ops[i].dst->memfd)gfx_bo_get(ops[i].dst);
+	}
+}
+
+static void gfx2d_ops_put(const gfx2d_op*ops,size_t count){
+	for(size_t i=0;i<count;i++){
+		if(ops[i].src&&ops[i].src->memfd)gfx_bo_put(ops[i].src);
+		if(ops[i].dst&&ops[i].dst->memfd)gfx_bo_put(ops[i].dst);
+	}
+}
 
 static bool gfx2d_engine_supports(gfx2d_engine*e,const gfx2d_op*op){
 	return (e->caps&GFX2D_CAP(op->cmd.op))&&
@@ -221,39 +238,53 @@ static bool gfx2d_engine_supports(gfx2d_engine*e,const gfx2d_op*op){
 }
 
 static int gfx2d_try_batch(gfx2d_engine*e,const gfx2d_op*ops,size_t count){
+	gfx2d_mapping*buckets[256]={0};
 	gfx2d_mapping*maps=calloc(count*2,sizeof(*maps));
 	gfx2d_binding*bindings=calloc(count,sizeof(*bindings));
 	size_t used=0;
+	bool profile=cmdline_lookup("gfx2d_profile")>=0;
+	uint64_t begin=profile?timer_read_tick():0,mapped=begin,executed=begin;
+	uint64_t read_bytes=0,write_bytes=0;
 	int r=ENOMEM;
 	if(!maps||!bindings)goto out;
 	for(size_t i=0;i<count;i++)for(unsigned side=0;side<2;side++){
 		gfx_bo*bo=side?ops[i].dst:ops[i].src;
 		if(!bo)continue;
-		size_t j;
-		for(j=0;j<used;j++){
-			if(maps[j].bo==bo)break;
-			if(gfx_bo_alias(maps[j].bo,bo)){r=ENOTSUP;goto out;}
+		unsigned bucket=(((uintptr_t)bo>>4)^((uintptr_t)bo>>12))&(ARRAY_SIZE(buckets)-1U);
+		gfx2d_mapping*mapping;
+		for(mapping=buckets[bucket];mapping;mapping=mapping->hash_next)if(mapping->bo==bo)break;
+		if(!mapping){
+			for(size_t j=0;j<used;j++)if(gfx_bo_alias(maps[j].bo,bo)){r=ENOTSUP;goto out;}
+			mapping=&maps[used++];
+			mapping->bo=bo,mapping->hash_next=buckets[bucket],buckets[bucket]=mapping;
 		}
-		if(j==used)maps[used++].bo=bo;
-		if(side)maps[j].write=true;
+		if(side)mapping->write=true,bindings[i].dst=mapping;
+		else bindings[i].src=mapping;
 	}
 	for(size_t i=0;i<used;i++)if(e->ops->map){
 		r=e->ops->map(e,maps[i].bo,maps[i].write,&maps[i].private);
 		if(r)goto unmap;
 		maps[i].mapped=true;
+		read_bytes+=maps[i].bo->size;
+		if(maps[i].write)write_bytes+=maps[i].bo->size;
 	}
 	for(size_t i=0;i<count;i++){
 		bindings[i].op=&ops[i];
-		for(size_t j=0;j<used;j++){
-			if(maps[j].bo==ops[i].src)bindings[i].src=maps[j].private;
-			if(maps[j].bo==ops[i].dst)bindings[i].dst=maps[j].private;
-		}
+		if(bindings[i].src)bindings[i].src=((gfx2d_mapping*)bindings[i].src)->private;
+		if(bindings[i].dst)bindings[i].dst=((gfx2d_mapping*)bindings[i].dst)->private;
 	}
+	if(profile)mapped=timer_read_tick();
 	r=e->ops->batch(e,bindings,count);
+	if(profile)executed=timer_read_tick();
 unmap:
 	for(size_t i=used;i>0;i--)if(maps[i-1].mapped)
 		e->ops->unmap(e,maps[i-1].bo,maps[i-1].write,maps[i-1].private);
 out:
+	if(profile&&mapped!=begin)log_info("gfx2d batch %s ops=%zu bos=%zu read=%"FMT_U64
+		" write=%"FMT_U64" map_us=%"FMT_U64" exec_us=%"FMT_U64" unmap_us=%"FMT_U64,
+		e->name,count,used,read_bytes,write_bytes,(mapped-begin)*1000000U/timer_read_freq(),
+		(executed-mapped)*1000000U/timer_read_freq(),
+		(timer_read_tick()-executed)*1000000U/timer_read_freq());
 	free(bindings);free(maps);
 	return r;
 }
@@ -264,8 +295,10 @@ int gfx2d_accelerate_batch(const gfx2d_op*ops,size_t count){
 	int r=ENOTSUP;
 	bool alias=false;
 	if(!ops||!count||count>GFX2D_MAX_OPS)return EINVAL;
+	gfx2d_ops_get(ops,count);
 	for(size_t i=0;i<count;i++){
-		CHKRET(gfx2d_validate(&ops[i]));
+		int err=gfx2d_validate(&ops[i]);
+		if(err){r=err;goto out;}
 		alias|=gfx_bo_alias(ops[i].src,ops[i].dst);
 	}
 	n=gfx2d_engines_get(engines);
@@ -276,23 +309,29 @@ int gfx2d_accelerate_batch(const gfx2d_op*ops,size_t count){
 		if((r==ENOTSUP||r==EBUSY)&&supported)r=gfx2d_try_batch(e,ops,count);
 		blit2d_engine_callback_put(e);
 	}
+	out:
+	gfx2d_ops_put(ops,count);
 	return r;
 }
 
 int gfx2d_execute_batch(const gfx2d_op*ops,size_t count,uint64_t*hardware,uint64_t*software){
 	int r;
 	if(!hardware||!software)return EINVAL;
+	if(!ops||!count||count>GFX2D_MAX_OPS)return EINVAL;
 	*hardware=*software=0;
+	gfx2d_ops_get(ops,count);
 	r=gfx2d_accelerate_batch(ops,count);
-	if(!r){*hardware=count;return 0;}
-	if(r!=ENOTSUP&&r!=EBUSY)return r;
+	if(!r){*hardware=count;goto out;}
+	if(r!=ENOTSUP&&r!=EBUSY)goto out;
 	for(size_t i=0;i<count;i++){
 		bool accelerated=false;
-		if((r=gfx2d_execute_counted(&ops[i],&accelerated)))return r;
+		if((r=gfx2d_execute_counted(&ops[i],&accelerated)))goto out;
 		if(accelerated)(*hardware)++;
 		else (*software)++;
 	}
-	return 0;
+	out:
+	gfx2d_ops_put(ops,count);
+	return r;
 }
 
 int gfx2d_legacy_exec(gfx2d_engine*engine,const gfx2d_op*op){
