@@ -3,6 +3,7 @@
 
 #define TAG "thermal"
 #include "thermal-core.h"
+#include <kernel/task/handoff.h>
 
 static mutex thermal_governor_lock=mutex_initiator("thermal-governor");
 static completion thermal_changed=completion_initiator("thermal-changed");
@@ -50,8 +51,8 @@ static void thermal_governor_poll(void){
 		if(r)log_warn("failed to set cooling device %s to state %u: %s",cooling->name,target,strerror(r));
 	}
 	mutex_unlock(&thermal_governor_lock);
-	if(delay==UINT_MAX)(void)wait_for_completion(&thermal_changed);
-	else (void)wait_for_completion_timeout(&thermal_changed,delay);
+	if(delay==UINT_MAX)(void)wait_for_completion_handoff(&thermal_changed);
+	else (void)wait_for_completion_handoff_timeout(&thermal_changed,delay);
 }
 
 static int thermal_governor_worker(void*arg){
