@@ -81,6 +81,10 @@ shutil.copyfile(fixture / ".ssh/authorized_keys", fixture / "home/tester/.ssh/au
     "Port 22\nHostKeyDirectory /var/lib/sshd\nPermitRootLogin yes\nRekeyLimit "
     + ("1073741824\n" if large_mode else "1048576\n"))
 (fixture / "sshd-test.conf").chmod(0o600)
+(fixture / "sshd-chroot.conf").write_text(
+    "Port 22\nHostKeyDirectory /var/lib/sshd\nPermitRootLogin yes\n"
+    "ChrootDirectory /srv/sshd-root\n")
+(fixture / "sshd-chroot.conf").chmod(0o600)
 shutil.copyfile(OUT / "user/sshd-session-test.stripped.elf", fixture / "sshd-session-test")
 (fixture / "sshd-session-test").chmod(0o755)
 shutil.copyfile(OUT / "user/ktest.stripped.elf", fixture / "ktest")
@@ -415,13 +419,58 @@ try:
     check(not c.get_transport().is_active(), "ipcbus Kill disconnects the worker")
     c.close()
     shell(f"kill {pid}; sleep 1")
-    shell("/bin/sshd -f /sshd-test.conf >> /sshd-test.log 2>&1 &")
+    text = shell("/bin/sshd -f /sshd-test.conf >> /sshd-test.log 2>&1 & echo SSHD_PID:$!")
+    pid = int(re.search(r"\nSSHD_PID:(\d+)\n", text)[1])
     shell("/bin/busctl --timeout 60000 wait /system/sshd Kill", timeout=75)
     c = connect("ssh-test-password")
     check(c.get_transport().get_remote_server_key().asbytes() == identity, "host identity persists across restart")
     c.close()
     from regressions import run as review_tests
     review_tests(globals())
+    shell(f"kill {pid}; sleep 1")
+    shell("mkdir -p /srv/sshd-root/inside; chown 1001:1001 /srv/sshd-root/inside")
+    shell("echo INSIDE > /srv/sshd-root/inside/file; chown 1001:1001 /srv/sshd-root/inside/file")
+    shell("echo OUTSIDE > /srv/outside; chmod 600 /srv/outside")
+    shell("ln -sfn /srv/outside /srv/sshd-root/escape")
+    text = shell("/bin/sshd -f /sshd-chroot.conf > /sshd-chroot.log 2>&1 & echo SSHD_PID:$!")
+    pid = int(re.search(r"\nSSHD_PID:(\d+)\n", text)[1])
+    for _ in range(60):
+        text = shell(f"sleep 1; cat /sshd-chroot.log; kill -0 {pid}")
+        if "sshd: listening on" in text:
+            break
+    else:
+        raise TimeoutError("chroot server startup: " + text)
+    confined = connect("ssh-test-password", user="tester")
+    try:
+        sf = confined.open_sftp()
+        with sf.open("/inside/new", "w") as f:
+            f.write("CONFINED\n")
+        check(shell("cat /srv/sshd-root/inside/new").find("CONFINED") >= 0,
+              "chroot keeps absolute SFTP paths inside its root")
+        sf.rename("/inside/new", "/inside/renamed")
+        check(sf.stat("/inside/renamed").st_size == 9, "chroot anchors both rename operands")
+        blocked = 0
+        for attempt in ("/../outside", "/../../srv/outside", "/srv/outside", "/escape"):
+            try:
+                sf.open(attempt).close()
+            except IOError:
+                blocked += 1
+        check(blocked == 4, "chroot rejects parent and absolute escapes and external symlinks")
+        shell("(i=0; while [ $i -lt 400 ]; do "
+              "ln -sfn /srv/outside /srv/sshd-root/swap; "
+              "ln -sfn /srv/sshd-root/inside /srv/sshd-root/swap; i=$((i+1)); done) &")
+        leaked = False
+        for _ in range(200):
+            try:
+                with sf.open("/swap/file") as f:
+                    if f.read() != b"INSIDE\n":
+                        leaked = True
+            except IOError:
+                pass
+        check(not leaked, "symlink replacement cannot move an SFTP lookup outside the root")
+        sf.close()
+    finally:
+        confined.close()
     shell("/bin/busctl call /system/secrets Lock")
     try:
         connect("ssh-test-password").close()

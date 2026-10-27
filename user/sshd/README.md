@@ -58,7 +58,13 @@ threshold per direction (default 1073741824); the inbound rekey queue has a
 separate bound covering all channel windows and protocol overhead.
 
 SFTP runs as the authenticated account, so absolute paths and links are allowed
-where the kernel's ownership and mode checks permit access.
+where the kernel's ownership and mode checks permit access. An absolute
+`ChrootDirectory` optionally confines the SFTP subsystem to that directory;
+absolute and relative paths then both start there. Confined lookups reject
+`..`, open every parent component relative to an `O_PATH` directory descriptor
+with `O_NOFOLLOW`, and require both rename operands to resolve under the same
+root. Symlinks are not followed in confined mode; the shell and exec session
+types are not chrooted.
 
 Run `sshd --selftest` inside the OS for protocol and cryptographic checks.
 On the build host, run the OpenSSH/QEMU integration test through aux-slot:

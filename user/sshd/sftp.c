@@ -22,11 +22,19 @@ typedef struct sftp_handle{
 	bool directory;
 }sftp_handle;
 
+typedef struct sftp_path{
+	int dir;
+	char name[2048];
+}sftp_path;
+
 typedef struct sftp{
 	unsigned version;
 	sftp_handle handles[64];
 	char path[2048],other[2048];
 	uint8_t data[32768];
+	sftp_path first,second;
+	int root;
+	bool secure;
 }sftp;
 
 typedef struct sftp_attrs{
@@ -71,6 +79,77 @@ static sftp_handle*handle(sftp*s,sshbuf*b){
 
 static bool path(sshbuf*b,char*out,size_t size){
 	return ssh_copy(ssh_getstring(b),out,size)&&out[0];
+}
+
+static void release(sftp_path*p){
+	if(p->dir>=0)close(p->dir);
+	p->dir=-1;
+}
+
+static int resolve(sftp*s,const char*name,sftp_path*p){
+	p->dir=-1;
+	if(!s->secure){
+		if(strlen(name)>=sizeof(p->name)){errno=ENAMETOOLONG;return -1;}
+		strcpy(p->name,name);p->dir=AT_FDCWD;return 0;
+	}
+	char text[2048];
+	size_t size=strlen(name);
+	if(size>=sizeof(text)){errno=ENAMETOOLONG;return -1;}
+	memcpy(text,name,size+1);
+	while(size>1&&text[size-1]=='/')text[--size]=0;
+	int fd=openat(s->root,".",O_PATH|O_DIRECTORY|O_CLOEXEC);
+	if(fd<0)return -1;
+	char*at=text;
+	while(*at=='/')at++;
+	if(!*at){p->dir=fd;strcpy(p->name,".");return 0;}
+	for(;;){
+		char*component=at,*slash=strchr(at,'/'),*next=slash;
+		while(next&&*next=='/')next++;
+		if(slash)*slash=0;
+		bool last=!next||!*next;
+		if(!strcmp(component,"..")){errno=EACCES;goto fail;}
+		if(strcmp(component,".")){
+			if(last){
+				if(strlen(component)>=sizeof(p->name)){errno=ENAMETOOLONG;goto fail;}
+				strcpy(p->name,component);
+				break;
+			}
+			int child=openat(fd,component,O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+			if(child<0)goto fail;
+			close(fd);fd=child;
+		}else if(last){
+			strcpy(p->name,".");
+			break;
+		}
+		at=next;
+	}
+	p->dir=fd;return 0;
+fail:
+	close(fd);return -1;
+}
+
+static int realpath_secure(const char*name,char*out,size_t size){
+	char text[2048];
+	size_t used=1;
+	if(strlen(name)>=sizeof(text)||size<2){errno=ENAMETOOLONG;return -1;}
+	strcpy(text,name);
+	out[0]='/';out[1]=0;
+	char*at=text;
+	while(*at){
+		while(*at=='/')at++;
+		if(!*at)break;
+		char*component=at,*slash=strchr(at,'/');
+		if(slash)*slash=0;
+		if(!strcmp(component,"..")){errno=EACCES;return -1;}
+		if(strcmp(component,".")){
+			if(used>1){if(used+1>=size){errno=ENAMETOOLONG;return -1;}out[used++]='/';}
+			size_t length=strlen(component);
+			if(length>=size-used){errno=ENAMETOOLONG;return -1;}
+			memcpy(out+used,component,length+1);used+=length;
+		}
+		at=slash?slash+1:at+strlen(at);
+	}
+	return 0;
 }
 
 static int canonical(const char*name,char*out,size_t size){
@@ -130,6 +209,7 @@ static int setattrs(int fd,const sftp_attrs*a){
 static int request(sftp*s,sshbuf*b,sshbuf*reply){
 	unsigned type=ssh_get8(b);
 	sftp_handle*h=NULL;
+	sftp_path*first=&s->first,*second=&s->second;
 	struct stat st;
 	int result=-1;
 	unsigned code=4;
@@ -158,17 +238,20 @@ static int request(sftp*s,sshbuf*b,sshbuf*reply){
 		unsigned index;
 		for(index=0;index<64;index++)if(s->handles[index].fd<0)break;
 		if(index==64)goto done;
+		if(resolve(s,s->path,first)){code=status_code();goto done;}
 		int flags=type==11?O_RDONLY|O_DIRECTORY:(pflags&2?(pflags&1?O_RDWR:O_WRONLY):O_RDONLY);
 		if(pflags&4)flags|=O_APPEND;
 		if(pflags&8)flags|=O_CREAT;
 		if(pflags&16)flags|=O_TRUNC;
 		if(pflags&32)flags|=O_EXCL;
-		int fd=open(s->path,flags|O_CLOEXEC|O_NONBLOCK,a.flags&4?a.mode&0777:0666);
+		int fd=openat(first->dir,first->name,flags|O_CLOEXEC|O_NONBLOCK|(s->secure?O_NOFOLLOW:0),
+			a.flags&4?a.mode&0777:0666);
 		if(fd<0){code=status_code();goto done;}
 		if(fstat(fd,&st)<0||!(type==11?S_ISDIR(st.st_mode):S_ISREG(st.st_mode))){close(fd);goto done;}
 		h=&s->handles[index];h->fd=fd;h->directory=type==11;
 		if(ssh_random(NULL,(void*)&h->cookie,4)){close(fd);h->fd=-1;goto done;}
-		ssh_u8(reply,102);ssh_u32(reply,id);ssh_u32(reply,8);ssh_u32(reply,index);ssh_u32(reply,h->cookie);return 0;
+		ssh_u8(reply,102);ssh_u32(reply,id);ssh_u32(reply,8);ssh_u32(reply,index);ssh_u32(reply,h->cookie);
+		goto reply_done;
 	}
 	if(type==4||type==5||type==6||type==8||type==10||type==12){
 		if(!(h=handle(s,b)))goto done;
@@ -184,7 +267,7 @@ static int request(sftp*s,sshbuf*b,sshbuf*reply){
 			ssize_t n=read(h->fd,s->data,size);
 			if(!n){code=1;goto done;}
 			if(n<0)goto done;
-			ssh_u8(reply,103);ssh_u32(reply,id);ssh_string(reply,s->data,n);return 0;
+			ssh_u8(reply,103);ssh_u32(reply,id);ssh_string(reply,s->data,n);goto reply_done;
 		}else if(type==6){
 			uint64_t off=ssh_get64(b);
 			sshbuf data=ssh_getstring(b);
@@ -194,7 +277,7 @@ static int request(sftp*s,sshbuf*b,sshbuf*reply){
 		}else if(type==8){
 			if(!ssh_done(b))return -1;
 			if(fstat(h->fd,&st)<0)goto done;
-			ssh_u8(reply,105);ssh_u32(reply,id);attrs(reply,&st);return 0;
+			ssh_u8(reply,105);ssh_u32(reply,id);attrs(reply,&st);goto reply_done;
 		}else if(type==10){
 			sftp_attrs a=getattrs(b);
 			if(!ssh_done(b))return -1;
@@ -213,8 +296,8 @@ static int request(sftp*s,sshbuf*b,sshbuf*reply){
 				if(fstatat(h->fd,d->name,&st,AT_SYMLINK_NOFOLLOW)<0)continue;
 				ssh_text(reply,d->name);ssh_text(reply,d->name);attrs(reply,&st);count++;
 			}
-			if(!count){status(s,reply,id,1);return 0;}
-			ssh_store32(reply->d+5,count);return 0;
+			if(!count){status(s,reply,id,1);goto reply_done;}
+			ssh_store32(reply->d+5,count);goto reply_done;
 		}
 	}else if(type==7||type==9||type==13||type==14||type==15||type==16||type==17||type==18||type==19||type==20){
 		if(!path(b,s->path,sizeof(s->path)))return -1;
@@ -222,45 +305,54 @@ static int request(sftp*s,sshbuf*b,sshbuf*reply){
 		if(type==9||type==14)a=getattrs(b);
 		if((type==18||type==20)&&!path(b,s->other,sizeof(s->other)))return -1;
 		if(!ssh_done(b))return -1;
+		if(resolve(s,s->path,first)){code=status_code();goto done;}
+		if((type==18||type==20)&&resolve(s,s->other,second)){code=status_code();goto done;}
 		switch(type){
 		case 7:case 17:
-			if((type==7?lstat(s->path,&st):stat(s->path,&st))<0){code=status_code();goto done;}
-			ssh_u8(reply,105);ssh_u32(reply,id);attrs(reply,&st);return 0;
+			if(fstatat(first->dir,first->name,&st,type==17&&!s->secure?0:AT_SYMLINK_NOFOLLOW)<0){
+				code=status_code();goto done;
+			}
+			ssh_u8(reply,105);ssh_u32(reply,id);attrs(reply,&st);goto reply_done;
 		case 9:{
 			if(a.flags&(2|8))goto done;
 			if(a.flags&1){
-				int fd=open(s->path,O_WRONLY|O_CLOEXEC|O_NONBLOCK);
+				int fd=openat(first->dir,first->name,O_WRONLY|O_CLOEXEC|O_NONBLOCK|(s->secure?O_NOFOLLOW:0));
 				if(fd<0)goto done;
 				sftp_attrs size=a;size.flags=1;
 				result=setattrs(fd,&size);close(fd);
 				if(result)goto done;
 			}
-			result=a.flags&4?chmod(s->path,a.mode&0777):0;break;
+			result=a.flags&4?fchmodat(first->dir,first->name,a.mode&0777,
+				s->secure?AT_SYMLINK_NOFOLLOW:0):0;break;
 		}
-		case 13:result=unlink(s->path);break;
-		case 14:result=mkdir(s->path,a.flags&4?a.mode&0777:0777);break;
-		case 15:result=rmdir(s->path);break;
+		case 13:result=unlinkat(first->dir,first->name,0);break;
+		case 14:result=mkdirat(first->dir,first->name,a.flags&4?a.mode&0777:0777);break;
+		case 15:result=unlinkat(first->dir,first->name,AT_REMOVEDIR);break;
 		case 16:
-			if(canonical(s->path,s->other,sizeof(s->other))<0){code=status_code();goto done;}
-			if(stat(s->other,&st)<0)goto done;
+			if(s->secure){if(realpath_secure(s->path,s->other,sizeof(s->other))){code=status_code();goto done;}}
+			else if(canonical(s->path,s->other,sizeof(s->other))<0){code=status_code();goto done;}
+			if(s->secure?resolve(s,s->other,second):0)goto done;
+			if(fstatat(s->secure?second->dir:AT_FDCWD,s->secure?second->name:s->other,&st,AT_SYMLINK_NOFOLLOW)<0)goto done;
 			ssh_u8(reply,104);ssh_u32(reply,id);ssh_u32(reply,1);
-			ssh_text(reply,s->other);ssh_text(reply,s->other);attrs(reply,&st);return 0;
+			ssh_text(reply,s->other);ssh_text(reply,s->other);attrs(reply,&st);goto reply_done;
 		case 18:
-			if(lstat(s->other,&st)==0){errno=EEXIST;break;}
-			result=rename(s->path,s->other);break;
+			if(fstatat(second->dir,second->name,&st,AT_SYMLINK_NOFOLLOW)==0){errno=EEXIST;break;}
+			if(errno!=ENOENT)break;
+			result=renameat(first->dir,first->name,second->dir,second->name);break;
 		case 19:{
-			ssize_t n=readlink(s->path,s->other,sizeof(s->other)-1);
+			ssize_t n=readlinkat(first->dir,first->name,s->other,sizeof(s->other)-1);
 			if(n<0)goto done;
 			ssh_u8(reply,104);ssh_u32(reply,id);ssh_u32(reply,1);
-			ssh_string(reply,s->other,n);ssh_string(reply,s->other,n);ssh_u32(reply,0);return 0;
+			ssh_string(reply,s->other,n);ssh_string(reply,s->other,n);ssh_u32(reply,0);goto reply_done;
 		}
-		case 20:result=symlink(s->path,s->other);break;
+		case 20:result=symlinkat(s->path,second->dir,second->name);break;
 		}
 	}else if(type==200){
 		sshbuf extension=ssh_getstring(b);
 		if(ssh_equal(extension,"posix-rename@openssh.com")){
 			if(!path(b,s->path,sizeof(s->path))||!path(b,s->other,sizeof(s->other))||!ssh_done(b))return -1;
-			result=rename(s->path,s->other);
+			if(resolve(s,s->path,first)||resolve(s,s->other,second)){code=status_code();goto done;}
+			result=renameat(first->dir,first->name,second->dir,second->name);
 		}else if(ssh_equal(extension,"fsync@openssh.com")){
 			h=handle(s,b);
 			if(!h||!ssh_done(b))return -1;
@@ -268,16 +360,21 @@ static int request(sftp*s,sshbuf*b,sshbuf*reply){
 		}else code=8;
 	}else code=8;
 done:
+	release(first);release(second);
 	status(s,reply,id,result==0?0:code);return 0;
+reply_done:
+	release(first);release(second);return 0;
 }
 
-int ssh_sftp(void){
+int ssh_sftp(int root){
 	sftp*s=calloc(1,sizeof(*s));
 	sshbuf packet={0},reply={0};
 	uint8_t head[4];
 	bool initialized=false;
 	int r=1;
 	if(!s)return 1;
+	s->root=root;s->secure=root>=0;
+	s->first.dir=s->second.dir=-1;
 	for(unsigned i=0;i<64;i++)s->handles[i].fd=-1;
 	while(!ssh_io(0,head,4,false)){
 		uint32_t size=ssh_load32(head);
@@ -294,5 +391,6 @@ int ssh_sftp(void){
 		r=0;
 	}
 	for(unsigned i=0;i<64;i++)if(s->handles[i].fd>=0)close(s->handles[i].fd);
+	if(root>=0)close(root);
 	ssh_free(&packet);ssh_free(&reply);free(s);return r;
 }

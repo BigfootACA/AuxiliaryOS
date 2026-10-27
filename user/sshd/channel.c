@@ -100,10 +100,13 @@ static int modes(channel*h,sshbuf b){
 static int spawn(sshconn*c,channel*h,const char*command,bool sftp){
 	int input[2]={-1,-1},output[2]={-1,-1},error[2]={-1,-1};
 	int ready[2]={-1,-1};
+	int root=-1;
 	pid_t child=-1;
 	if(ssh_group_create(&h->group))goto fail;
 	if(!h->pty&&(pipe2(input,O_CLOEXEC)<0||pipe2(output,O_CLOEXEC)<0||pipe2(error,O_CLOEXEC)<0))goto fail;
 	if(pipe2(ready,O_CLOEXEC)<0)goto fail;
+	if(sftp&&c->config->chroot[0]&&
+		(root=open(c->config->chroot,O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)goto fail;
 	child=fork();
 	if(child<0)goto fail;
 	if(!child){
@@ -117,7 +120,7 @@ static int spawn(sshconn*c,channel*h,const char*command,bool sftp){
 		close(ready[0]);
 		if(ssh_io(ready[1],"R",1,true))_exit(126);
 		close(ready[1]);
-		for(int fd=3;fd<1024;fd++)close(fd);
+		for(int fd=3;fd<1024;fd++)if(fd!=root)close(fd);
 		if(setgroups(c->user.group_count,c->user.groups)<0||
 			setresgid(c->user.gid,c->user.gid,c->user.gid)<0||
 			setresuid(c->user.uid,c->user.uid,c->user.uid)<0||chdir(c->user.home)<0)_exit(126);
@@ -133,7 +136,7 @@ static int spawn(sshconn*c,channel*h,const char*command,bool sftp){
 			*equal=0;
 			if(setenv(h->env[i],equal+1,1)<0)_exit(126);
 		}
-		if(sftp)_exit(ssh_sftp());
+		if(sftp)_exit(ssh_sftp(root));
 		if(command){char*args[]={c->user.shell,"-c",(char*)command,NULL};execv(args[0],args);}
 		else{
 			char login[258];
@@ -144,6 +147,7 @@ static int spawn(sshconn*c,channel*h,const char*command,bool sftp){
 		_exit(127);
 	}
 	close(ready[1]);ready[1]=-1;
+	if(root>=0){close(root);root=-1;}
 	struct pollfd wait={.fd=ready[0],.events=POLLIN};
 	uint8_t byte;
 	int available;
@@ -171,6 +175,7 @@ fail:
 		if(error[i]>=0)close(error[i]);
 		if(ready[i]>=0)close(ready[i]);
 	}
+	if(root>=0)close(root);
 	return -1;
 }
 

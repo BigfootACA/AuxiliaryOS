@@ -92,6 +92,9 @@ static int config(sshconfig*c,const char*file,bool required){
 		}else if(!strcmp(key,"HostKeyDirectory")){
 			if(value[0]!='/'||strlen(value)>=sizeof(c->keydir))goto done;
 			strcpy(c->keydir,value);
+		}else if(!strcmp(key,"ChrootDirectory")){
+			if(value[0]!='/'||strlen(value)>=sizeof(c->chroot))goto done;
+			strcpy(c->chroot,value);
 		}else if(strcmp(key,"AllowTcpForwarding")||strcmp(value,"no"))goto done;
 	}
 	if(ferror(f))goto done;

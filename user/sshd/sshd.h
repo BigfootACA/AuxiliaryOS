@@ -41,7 +41,7 @@ typedef struct sshkeys{
 typedef struct sshgroup{char path[768];}sshgroup;
 
 typedef struct sshconfig{
-	char address[64],keydir[512];
+	char address[64],keydir[512],chroot[512];
 	unsigned port,max_sessions,grace;
 	bool password;
 	unsigned root;
@@ -110,7 +110,7 @@ extern int ssh_verify(sshbuf key,const char*algorithm,sshbuf signature,const voi
 extern int ssh_auth(sshconn*c);
 extern int ssh_reserve(void);
 extern int ssh_channels(sshconn*c);
-extern int ssh_sftp(void);
+extern int ssh_sftp(int root);
 extern int ssh_selftest(void);
 extern int ssh_group_create(sshgroup*g);
 extern int ssh_group_join(sshgroup*g);
