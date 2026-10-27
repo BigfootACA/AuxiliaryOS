@@ -61,6 +61,7 @@ int ath12k_ring_alloc(struct ath12k_pci*ar,struct ath12k_ring*ring,
 	if(count<2||(count&(count-1))||!layout->words||layout->words>255||
 		layout->id>255||!layout->max_words||layout->max_words>0xfffff||
 		count>layout->max_words/layout->words)return EINVAL;
+	if(layout->idle&&(layout->destination||layout->firmware))return EINVAL;
 	if(!layout->firmware&&((layout->config&3)||(layout->doorbell&3)||
 		layout->config>0x2000000-0x54||layout->doorbell>0x2000000-(layout->destination?4:8)||
 		(layout->destination&&layout->doorbell<4)))return EINVAL;
@@ -78,12 +79,14 @@ fail:
 
 int ath12k_ring_program(struct ath12k_ring*ring,uint64_t msi,unsigned message){
 	struct ath12k_pci*ar=ring?ring->ar:NULL;
-	uint32_t base,value,enable;
+	uint32_t base,value,enable,mask;
 	int r;
 	if(!ar||ring->layout.firmware||!ring->desc.cpu||!ring->remote.cpu||(msi>>40))return EINVAL;
 	if(ring->published)return EALREADY;
 	base=ring->layout.config;
 	enable=BIT(6)|(ring->layout.destination?0:BIT(1));
+	if(ring->layout.idle)enable|=BIT(0);
+	mask=BIT(6)|BIT(1)|(ring->layout.idle?BIT(0):0);
 	ring->published=true;
 	#define write(_off,_value) do{if((r=ath12k_pci_write32(ar,base+(_off),(_value))))return r;}while(0)
 	write(0x10,0);
@@ -100,8 +103,10 @@ int ath12k_ring_program(struct ath12k_ring*ring,uint64_t msi,unsigned message){
 	}else{
 		write(0x30,(1000U<<16)|ring->layout.words);
 		write(0x34,0);
-		write(0x1c,(uint32_t)ring->remote.dma);
-		write(0x20,(uint32_t)(ring->remote.dma>>32));
+		if(!ring->layout.idle){
+			write(0x1c,(uint32_t)ring->remote.dma);
+			write(0x20,(uint32_t)(ring->remote.dma>>32));
+		}
 	}
 	ring->position=ring->reaped=0;
 	__atomic_store_n((uint32_t*)ring->remote.cpu,0,__ATOMIC_RELAXED);
@@ -112,7 +117,7 @@ int ath12k_ring_program(struct ath12k_ring*ring,uint64_t msi,unsigned message){
 	write(0x10,enable);
 	#undef write
 	if((r=ath12k_pci_read32(ar,base+0x10,&value)))return r;
-	if((value&(BIT(6)|BIT(1)))!=enable)return EIO;
+	if((value&mask)!=enable)return EIO;
 	ring->ready=true;
 	return 0;
 }
@@ -177,6 +182,7 @@ int ath12k_ring_reap(struct ath12k_ring*ring,unsigned*index){
 	uint32_t remote;
 	int r;
 	if(!ring||ring->layout.destination||!index)return EINVAL;
+	if(ring->layout.idle)return ENOTSUP;
 	if((r=remote_position(ring,&remote)))return r;
 	if(ring->reaped==remote)return EAGAIN;
 	*index=ring->reaped/ring->layout.words;

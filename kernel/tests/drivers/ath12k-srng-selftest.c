@@ -105,6 +105,21 @@ static int srng_selftest(void){
 	check(ath12k_ring_get(&ring,&desc,&index)==EBADMSG);
 	check(ath12k_ring_free(&ring,false)==EBUSY&&ring.local.cpu);
 	check(!ath12k_ring_free(&ring,true));
+	ar.bar_size=1U<<20;
+	layout=(struct ath12k_ring_layout){.config=0xa34d3c,.doorbell=0xa370b8,
+		.max_words=0xfffff,.id=120,.words=2,.idle=true};
+	check(!ath12k_ring_alloc(&ar,&ring,&layout,4));
+	check(!ath12k_pci_write32(&ar,layout.config+0x1c,0x5aa55aa5));
+	check(!ath12k_ring_program(&ring,0,0));
+	check(!ath12k_pci_read32(&ar,layout.config+0x1c,&value)&&value==0x5aa55aa5);
+	check(!ath12k_pci_read32(&ar,layout.config+0x10,&value)&&value==(BIT(6)|BIT(1)|BIT(0)));
+	check(ath12k_ring_reap(&ring,&index)==ENOTSUP);
+	check(ath12k_ring_free(&ring,false)==EBUSY&&ring.desc.cpu);
+	check(!ath12k_ring_free(&ring,true));
+	layout.firmware=true;
+	check(ath12k_ring_alloc(&ar,&ring,&layout,4)==EINVAL);
+	layout.firmware=false,layout.destination=true;
+	check(ath12k_ring_alloc(&ar,&ring,&layout,4)==EINVAL);
 	log_info("ath12k SRNG self-test: %u checks passed",checks);
 	r=0;
 out:

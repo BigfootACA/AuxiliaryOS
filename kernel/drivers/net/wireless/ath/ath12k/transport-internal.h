@@ -14,6 +14,7 @@
 #include"hal-srng.h"
 #include"transport.h"
 #include"wmi.h"
+#include"dp.h"
 
 #define ATH12K_CE_MAX 16U
 #define ATH12K_HTC_MAX_EP 32U
@@ -24,7 +25,7 @@
 enum ath12k_transport_state{
 	ATH12K_TRANSPORT_NEW,ATH12K_TRANSPORT_INI,ATH12K_TRANSPORT_CFG,
 	ATH12K_TRANSPORT_MODE,ATH12K_TRANSPORT_HTC_READY,ATH12K_TRANSPORT_HTT,
-	ATH12K_TRANSPORT_WMI,ATH12K_TRANSPORT_SERVICE,ATH12K_TRANSPORT_READY,
+	ATH12K_TRANSPORT_WMI,ATH12K_TRANSPORT_SERVICE,ATH12K_TRANSPORT_INIT,ATH12K_TRANSPORT_READY,
 	ATH12K_TRANSPORT_STOPPED,
 };
 
@@ -47,6 +48,7 @@ struct ath12k_transport{
 	struct ath12k_ce_pipe pipes[ATH12K_CE_MAX];
 	struct ath12k_htc_endpoint endpoint[ATH12K_HTC_MAX_EP];
 	struct ath12k_wmi_caps wmi;
+	struct ath12k_dp*dp;
 	struct sk_buff_head receive;
 	unsigned queued,credits,credit_size,max_endpoints,waiting;
 	uint64_t msi,deadline;

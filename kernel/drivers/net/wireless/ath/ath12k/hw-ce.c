@@ -26,6 +26,6 @@ static const struct ath12k_ce_host host[]={
 
 const struct ath12k_ce_config ath12k_ce_wcn7850={
 	.source_base=0x1b80000,.destination_base=0x1b81000,.stride=0x2000,
-	.num_host=ARRAY_SIZE(host),.num_target=ARRAY_SIZE(target),.num_services=ARRAY_SIZE(services),
+	.num_host=ARRAY_SIZE(host),.num_target=ARRAY_SIZE(target),.num_services=ARRAY_SIZE(services)-1,
 	.target=target,.services=services,.host=host,
 };

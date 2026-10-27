@@ -99,8 +99,24 @@ static int step(struct ath12k_transport*t,uint64_t now){
 			t->state=ATH12K_TRANSPORT_SERVICE;
 			break;
 		}
-		case ATH12K_TRANSPORT_SERVICE:
+		case ATH12K_TRANSPORT_SERVICE:{
+			uint8_t command[512];
+			size_t length;
+			unsigned base,count;
 			if(!ath12k_wmi_capabilities_ready(&t->wmi))return EAGAIN;
+			if(!t->dp)if((r=ath12k_dp_alloc(t->ar,&t->dp)))return r;
+			if((r=ath12k_pci_msi_user(t->ar->vectors,"DP",&base,&count)))return r;
+			if((r=ath12k_dp_program(t->dp,t->msi,t->msi_data,base,count)))return r;
+			if((r=ath12k_wmi_init_command(t->dp->config,&t->wmi,
+				command,sizeof(command),&length)))return r;
+			t->wmi.ready=false;
+			if((r=ath12k_htc_send(t,ATH12K_HTC_WMI,command,length)))return r;
+			t->state=ATH12K_TRANSPORT_INIT;
+			dev_info(qmi->dev,"ath12k datapath resources prepared; WMI INIT sent");
+			break;
+		}
+		case ATH12K_TRANSPORT_INIT:
+			if(!t->wmi.ready)return EAGAIN;
 			t->state=ATH12K_TRANSPORT_READY;
 			return 0;
 		case ATH12K_TRANSPORT_READY:return 0;
@@ -134,7 +150,8 @@ int ath12k_transport_quiesce(struct ath12k_pci*ar,bool dma_stopped){
 	if((r=mutex_lock_uninterruptible(&t->lock)))return r;
 	t->running=false,t->state=ATH12K_TRANSPORT_STOPPED;
 	skb_queue_purge(&t->receive),t->queued=0;
-	r=ath12k_ce_free(t,dma_stopped);
+	r=dma_stopped?ath12k_dp_free(&t->dp,true):EBUSY;
+	if(!r)r=ath12k_ce_free(t,dma_stopped);
 	mutex_unlock(&t->lock);
 	return r;
 }
@@ -142,7 +159,7 @@ int ath12k_transport_quiesce(struct ath12k_pci*ar,bool dma_stopped){
 int ath12k_transport_destroy(struct ath12k_pci*ar){
 	struct ath12k_transport*t=ar->transport;
 	if(!t)return 0;
-	if(t->published||t->state!=ATH12K_TRANSPORT_STOPPED)return EBUSY;
+	if(t->published||t->dp||t->state!=ATH12K_TRANSPORT_STOPPED)return EBUSY;
 	ar->transport=NULL;
 	free(t);
 	return 0;

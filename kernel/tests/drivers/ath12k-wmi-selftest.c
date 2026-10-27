@@ -8,6 +8,13 @@
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/net/wireless/ath/ath12k/wmi.h"
+#include"../../drivers/net/wireless/ath/ath12k/dp.h"
+
+static uint32_t word(const void*buffer,size_t offset){
+	uint32_t value;
+	memcpy(&value,buffer+offset,4);
+	return le32toh(value);
+}
 
 static size_t tlv(uint32_t*buffer,size_t offset,unsigned tag,const void*data,size_t length){
 	uint32_t word;
@@ -36,7 +43,8 @@ static int wmi_selftest(void){
 	struct ath12k_wmi_reg_phy reg={.phy=0,.low2g=2412,.high2g=2484,.low5g=5180,.high5g=7115};
 	static uint32_t packet[512],nested[256];
 	uint32_t bitmap[32]={0},available[]={128,0,0,BIT(28),0},soc[]={2,0},ready[15]={0};
-	size_t end,n;
+	uint8_t command[512];
+	size_t end,n,length;
 	unsigned checks=0;
 	int r=ENOMEM;
 	if(!caps)return r;
@@ -94,6 +102,27 @@ static int wmi_selftest(void){
 	check(!ath12k_wmi_event(caps,packet,end*4)&&caps->extended2);
 	check(caps->reg_db==0x1234&&caps->target_flags==1);
 	check(ath12k_wmi_capabilities_ready(caps));
+	check(!ath12k_wmi_init_command(&ath12k_dp_wcn7850,caps,command,sizeof(command),&length)&&length==332);
+	check(word(command,0)==1&&word(command,4)==((74U<<16)|28));
+	check(!word(command,8)&&!word(command,32));
+	check(word(command,36)==((75U<<16)|288)&&word(command,328)==(ATH12K_WMI_ARRAY_STRUCT<<16));
+	check(word(command,40)==4&&word(command,44)==16&&word(command,60)==32);
+	check(word(command,68)==3&&word(command,72)==3&&word(command,92)==1);
+	check(word(command,212)==(BIT(5)|BIT(18))&&word(command,264)==1);
+	check(word(command,308)==(BIT(9)|BIT(18)|BIT(4))&&!word(command,312));
+	memset(command,0xa5,sizeof(command));
+	check(ath12k_wmi_init_command(&ath12k_dp_wcn7850,caps,command,331,&length)==EMSGSIZE&&
+		!length&&command[0]==0xa5);
+	packet[0]=htole32(ATH12K_WMI_SERVICE_AVAILABLE);
+	available[0]=256,available[1]=BIT(25),available[2]=available[3]=0,available[4]=BIT(13);
+	end=tlv(packet,1,ATH12K_WMI_TAG_SERVICE_AVAILABLE,available,sizeof(available));
+	check(!ath12k_wmi_event(caps,packet,end*4));
+	caps->target_flags=2;
+	check(!ath12k_wmi_init_command(&ath12k_dp_wcn7860,caps,command,sizeof(command),&length));
+	check(word(command,308)==(BIT(9)|BIT(18)|BIT(4))&&word(command,312)==BIT(4));
+	caps->service.rf_chains=0;
+	check(ath12k_wmi_init_command(&ath12k_dp_wcn7850,caps,command,sizeof(command),&length)==EINVAL);
+	caps->service.rf_chains=2;
 	packet[0]=htole32(ATH12K_WMI_READY);
 	ready[6]=0x33221102,ready[7]=0x5544,ready[8]=1;
 	end=tlv(packet,1,ATH12K_WMI_TAG_READY,ready,sizeof(ready));

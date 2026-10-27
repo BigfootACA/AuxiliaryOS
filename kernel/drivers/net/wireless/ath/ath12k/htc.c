@@ -131,7 +131,7 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 	if(!bytes)return 0;
 	if(!endpoint)return control(t,payload,bytes);
 	if(t->endpoint[endpoint].service==ATH12K_HTC_WMI){
-		bool extended=t->wmi.extended,extended2=t->wmi.extended2;
+		bool extended=t->wmi.extended,extended2=t->wmi.extended2,ready=t->wmi.ready;
 		if((r=ath12k_wmi_event(&t->wmi,payload,bytes))){
 			dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI event 0x%x (%u bytes): %s; RF %u scan %u MACs %u memory %u",
 				bytes>=4?get32(payload)&0xffffff:0,bytes,strerror(r),t->wmi.service.rf_chains,
@@ -154,6 +154,10 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 		if(t->wmi.extended2&&!extended2)
 			dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI extended2 capabilities: regulatory DB 0x%x, flags 0x%x",
 				t->wmi.reg_db,t->wmi.target_flags);
+		if(t->wmi.ready&&!ready)
+			dev_info(pci_dma_device(t->ar->pdev),"ath12k WMI ready: %02x:%02x:%02x:%02x:%02x:%02x",
+				t->wmi.address[0],t->wmi.address[1],t->wmi.address[2],
+				t->wmi.address[3],t->wmi.address[4],t->wmi.address[5]);
 	}
 	if(t->queued>=32)return ENOSPC;
 	skb=alloc_skb(bytes,0);

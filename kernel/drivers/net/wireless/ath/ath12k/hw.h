@@ -3,6 +3,7 @@
 #define ATH12K_HW_H
 #include<kernel/bus/mhi.h>
 struct ath12k_ce_config;
+struct ath12k_dp_config;
 
 struct ath12k_hw_params{
 	const char*name,*fw_dir,*cnss_dir;
@@ -13,6 +14,7 @@ struct ath12k_hw_params{
 	bool download_aux_ucode;
 	const mhi_controller_config*mhi_config;
 	const struct ath12k_ce_config*ce;
+	const struct ath12k_dp_config*dp;
 };
 
 extern const struct ath12k_hw_params*ath12k_hw_params_find(uint16_t vendor,uint16_t device,unsigned major);

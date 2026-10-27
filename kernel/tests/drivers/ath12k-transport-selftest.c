@@ -32,6 +32,7 @@ static int transport_selftest(void){
 	ar.transport=t;
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
 	check(!dma_set_mask_and_coherent(&dev,(1ULL<<36)-1));
+	check(config.num_services==14);
 	check(!ath12k_service_pipe(&config,ATH12K_HTC_WMI,2,&pipe)&&pipe==3);
 	check(ath12k_service_pipe(&config,0x999,2,&pipe)==ENOENT);
 	check(ath12k_service_pipe(&config,1,3,&pipe)==EINVAL);
@@ -87,9 +88,15 @@ static int transport_selftest(void){
 	check(ath12k_htc_receive(t,packet,16)==ENOTSUP);
 	packet[0]=htole32(2|(1U<<16));
 	check(ath12k_htc_receive(t,packet,9)==EBADMSG);
+	t->dp=zalloc(sizeof(*t->dp));
+	check(t->dp);
+	t->dp->ar=&ar,t->dp->config=ar.hw->dp,t->dp->num_banks=1;
+	t->dp->banks=zalloc(sizeof(*t->dp->banks));
+	check(t->dp->banks&&!ath12k_dma_alloc(&dev,t->dp->banks,64));
 	check(ath12k_transport_quiesce(&ar,false)==EBUSY&&!t->running);
+	check(t->dp&&t->dp->banks[0].cpu);
 	check(ath12k_transport_send(&ar,ATH12K_HTC_WMI,payload,sizeof(payload))==ENOTCONN);
-	check(!ath12k_transport_quiesce(&ar,true)&&!t->published);
+	check(!ath12k_transport_quiesce(&ar,true)&&!t->published&&!t->dp);
 	check(!ath12k_transport_destroy(&ar)&&!ar.transport);
 	t=NULL;
 	log_info("ath12k transport self-test: %u checks passed",checks);

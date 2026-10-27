@@ -194,6 +194,7 @@ target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/a
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-srng-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-transport-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-wmi-selftest.c.o)
+target-kernel-tests-drivers += $(if $(CONFIG_ATH12K),$(O)/kernel/tests/drivers/ath12k-dp-selftest.c.o)
 target-kernel-tests-drivers += $(if $(CONFIG_PCI_QCOM),$(O)/kernel/tests/drivers/qcom-pcie-link-selftest.c.o)
 target-kernel-tests-drivers += $(if $(and $(CONFIG_QCOM_SOC),$(CONFIG_COMMON_CLK_QCOM),$(CONFIG_INTERCONNECT_QCOM),$(CONFIG_REGULATOR_QCOM)),$(O)/kernel/tests/drivers/qcom-crm-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-command-selftest.c.o

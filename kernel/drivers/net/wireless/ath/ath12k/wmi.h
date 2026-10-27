@@ -57,6 +57,27 @@ struct ath12k_wmi_reg_phy{
 
 struct ath12k_wmi_mode{uint32_t id,phys,config;};
 
+struct ath12k_wmi_resource{
+	uint32_t header,num_vdevs,num_peers,num_offload_peers,num_offload_reorder_buffs;
+	uint32_t num_peer_keys,num_tids,ast_skid_limit,tx_chain_mask,rx_chain_mask;
+	uint32_t rx_timeout_pri[4],rx_decap_mode,scan_max_pending_req,bmiss_offload_max_vdev;
+	uint32_t roam_offload_max_vdev,roam_offload_max_ap_profiles,num_mcast_groups;
+	uint32_t num_mcast_table_elems,mcast2ucast_mode,tx_dbg_log_size,num_wds_entries;
+	uint32_t dma_burst_size,mac_aggr_delim,rx_skip_defrag_timeout_dup_detection_check;
+	uint32_t vow_config,gtk_offload_max_vdev,num_msdu_desc,max_frag_entries;
+	uint32_t num_tdls_vdevs,num_tdls_conn_table_entries,beacon_tx_offload_max_vdev;
+	uint32_t num_multicast_filter_entries,num_wow_filters,num_keep_alive_pattern;
+	uint32_t keep_alive_pattern_size,max_tdls_concurrent_sleep_sta,max_tdls_concurrent_buffer_sta;
+	uint32_t wmi_send_separate,num_ocb_vdevs,num_ocb_channels,num_ocb_schedules,flag1;
+	uint32_t smart_ant_cap,bk_minfree,be_minfree,vi_minfree,vo_minfree,alloc_frag_desc_for_data_pkt;
+	uint32_t num_ns_ext_tuples_cfg,bpf_instruction_size,max_bssid_rx_filters,use_pdev_id;
+	uint32_t max_num_dbs_scan_duty_cycle,max_num_group_keys,peer_map_unmap_version;
+	uint32_t sched_params,twt_ap_pdev_count,twt_ap_sta_count,max_nlo_ssids,num_pkt_filters;
+	uint32_t num_max_sta_vdevs,max_bssid_indicator,ul_resp_config,msdu_flow_override_config0;
+	uint32_t msdu_flow_override_config1,flags2,host_service_flags,max_rnr_neighbours;
+	uint32_t ema_max_vap_cnt,ema_max_profile_period;
+};
+
 struct ath12k_wmi_caps{
 	struct ath12k_wmi_service service;
 	struct ath12k_wmi_mode modes[ATH12K_WMI_MAX_MODES];
@@ -74,4 +95,9 @@ extern int ath12k_wmi_tlvs(const void*data,size_t length,ath12k_wmi_tlv_fn visit
 extern int ath12k_wmi_event(struct ath12k_wmi_caps*caps,const void*data,size_t length);
 extern bool ath12k_wmi_service_supported(const struct ath12k_wmi_caps*caps,unsigned service);
 extern bool ath12k_wmi_capabilities_ready(const struct ath12k_wmi_caps*caps);
+struct ath12k_dp_config;
+extern void ath12k_wmi_resources_wcn7850(const struct ath12k_dp_config*config,
+	const struct ath12k_wmi_caps*caps,struct ath12k_wmi_resource*resource);
+extern int ath12k_wmi_init_command(const struct ath12k_dp_config*config,
+	const struct ath12k_wmi_caps*caps,void*data,size_t capacity,size_t*length);
 #endif

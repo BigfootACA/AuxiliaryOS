@@ -7,6 +7,7 @@
 #include<string.h>
 #include<endian.h>
 #include"wmi.h"
+#include"dp.h"
 
 static uint32_t get32(const void*data){
 	uint32_t value;
@@ -229,3 +230,31 @@ int ath12k_wmi_event(struct ath12k_wmi_caps*caps,const void*data,size_t length){
 }
 
 static_assert(sizeof(struct ath12k_wmi_service)==128);
+
+int ath12k_wmi_init_command(const struct ath12k_dp_config*config,
+	const struct ath12k_wmi_caps*caps,void*data,size_t capacity,size_t*length){
+	struct{
+		uint32_t command,header,abi[6],num_chunks;
+		struct ath12k_wmi_resource resource;
+		uint32_t chunks;
+	}packet={.command=1,.header=(74U<<16)|28,.chunks=ATH12K_WMI_ARRAY_STRUCT<<16};
+	if(!config||!caps||!data||!length)return EINVAL;
+	*length=0;
+	if(!ath12k_wmi_capabilities_ready(caps))return ENOTCONN;
+	if(!config->wmi_init||caps->service.mem_requests)return ENOTSUP;
+	if(!config->vdevs||!config->peers||!config->tids||
+		!caps->service.rf_chains||caps->service.rf_chains>8)return EINVAL;
+	if(capacity<sizeof(packet))return EMSGSIZE;
+	config->wmi_init(config,caps,&packet.resource);
+	packet.resource.header=(75U<<16)|(sizeof(packet.resource)-4);
+	for(size_t i=0;i<sizeof(packet);i+=4){
+		uint32_t value;
+		memcpy(&value,(uint8_t*)&packet+i,4);
+		value=htole32(value);
+		memcpy(data+i,&value,4);
+	}
+	*length=sizeof(packet);
+	return 0;
+}
+
+static_assert(sizeof(struct ath12k_wmi_resource)==292);

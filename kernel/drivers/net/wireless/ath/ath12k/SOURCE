@@ -50,3 +50,11 @@ Unknown mode IDs remain metadata until a supported hardware mode is selected.
 Firmware-managed SRNGs keep a coherent local HP/TP as described in hal.c.
 HTT publishes that address with the remote pointer; storage is retained
 until confirmed endpoint reset even when publication only partially succeeds.
+
+Datapath resource geometry follows wifi7/hal_wcn7850.c, hal_qcc2072.c and
+dp.c. Link descriptor banks use the configured firmware TID budget; idle
+rings omit TP DMA writeback and disable ring-ID insertion. Packet ownership
+uses software cookies, with REO/WBM pointer conversion disabled explicitly.
+The WMI INIT resource profile follows wifi7/wmi.c and wmi.h/wmi.c. Control
+startup waits for the real READY status and firmware MAC address. RX/TX
+packet processing and radio registration remain separate dependencies.

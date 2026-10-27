@@ -14,7 +14,7 @@ struct ath12k_dma_buf{
 struct ath12k_ring_layout{
 	uint32_t config,doorbell,max_words;
 	unsigned id,words;
-	bool destination,firmware;
+	bool destination,firmware,idle;
 };
 
 struct ath12k_ring{
