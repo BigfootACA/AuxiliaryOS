@@ -10,6 +10,7 @@
 DECL_ASM_FUNC(arm64_cache_wb_inv_range)
 .global arm64_cache_wb_inv_range_start,arm64_cache_wb_inv_range_end
 arm64_cache_wb_inv_range_start:
+	and x5, x3, #1
 	cmp x0, x1
 	b.hs .Lcache_range_complete
 	lsl x3, x2, #3
@@ -44,7 +45,9 @@ arm64_cache_wb_inv_range_start:
 	add x0, x0, x2
 	b .Lcache_range_tail
 .Lcache_range_complete:
+	cbz x5, .Lcache_range_return
 	dsb sy
+.Lcache_range_return:
 	ret
 arm64_cache_wb_inv_range_end:
 END_ASM_FUNC(arm64_cache_wb_inv_range)
