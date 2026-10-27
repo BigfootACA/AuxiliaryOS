@@ -24,6 +24,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/iommu.h>
 #include<kernel/power/power_domain.h>
@@ -46,6 +47,17 @@ typedef struct driver_match_index{
 static hashmap driver_matches=hashmap_initiator;
 static const driver unbound_driver={.id="unbound",.name="Unmatched device",.type=DRIVER_NONE,.features.describe_only=true};
 static bool driver_matches_tried=false;
+static char trace_probe_driver[64];
+
+REGISTER_CMDLINE(device_trace_probe){
+	.key="device.trace_probe=",.type=cmd_cb_str,
+	.target.ptr=trace_probe_driver,.val_len=sizeof(trace_probe_driver),
+};
+
+static bool trace_probe(device*dev){
+	return trace_probe_driver[0]&&dev->driver&&dev->driver->id[0]&&
+		strstr(dev->driver->id,trace_probe_driver);
+}
 
 void device_defer_supplier(device*dev,const of_node*node,const char*reason){
 	if(!dev)return;
@@ -61,6 +73,7 @@ static void probe_step(device*dev,const char*step){
 	spinlock_lock(&dev->lock);
 	dev->probe_step=step;
 	spinlock_unlock(&dev->lock);
+	if(trace_probe(dev))dev_info(dev,"probe stage: %s",step);
 }
 
 static void driver_match_index_clear(void){
@@ -384,6 +397,7 @@ int driver_call_probe(device*dev){
 	dev->defer_reason=NULL;
 	dev->defer_node=(of_node){0};
 	spinlock_unlock(&dev->lock);
+	if(trace_probe(dev))dev_info(dev,"probe begin: %s",dev->driver->id);
 	uint64_t start=timer_is_initialized()?timer_read_milliseconds():0;
 	bool admitted=false;
 	if(dependency){
@@ -399,7 +413,17 @@ int driver_call_probe(device*dev){
 		admitted&&error&&error!=EBUSY&&error!=EALREADY&&dev->status!=DEVICE_STARTED
 	)dev->status=DEVICE_FAILED;
 	dev->probe_running=false;
+	const char*step=dev->probe_step;
+	const char*reason=dev->defer_reason;
+	of_node supplier=dev->defer_node;
 	spinlock_unlock(&dev->lock);
+	if(trace_probe(dev)){
+		char path[160]="";
+		fdt tree=of_node_get_fdt(&supplier);
+		if(tree&&fdt_get_path(tree,supplier.node,path,sizeof(path)))path[0]=0;
+		dev_info(dev,"probe result %d at %s, supplier %s %s",
+			error,step?:"",reason?:"",path);
+	}
 	device_links_probe_end(dev);
 	device_bus_event(dev,!error?"bind":"change");
 	device_handoff_mutation_end();
