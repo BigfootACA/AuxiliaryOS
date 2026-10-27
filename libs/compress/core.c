@@ -24,6 +24,7 @@
 
 #define OPTIONS_MIN_SIZE offsetof(compressor_options,reserved)
 #define RAW_WINDOW 32768U
+#define PROBE_WINDOW 64U
 
 typedef enum stream_state{
 	ST_HEADER,
@@ -71,13 +72,28 @@ static const char*const zlib_mimes[]={"application/zlib","application/x-zlib",NU
 static const char*const deflate_names[]={"deflate","raw-deflate",NULL};
 static const char*const deflate_exts[]={"deflate",NULL};
 static const char*const deflate_mimes[]={"application/x-deflate",NULL};
+static const char*const xz_names[]={"xz",NULL};
+static const char*const xz_exts[]={"xz",NULL};
+static const char*const xz_mimes[]={"application/x-xz",NULL};
+static const char*const lzma_names[]={"lzma",NULL};
+static const char*const lzma_exts[]={"lzma",NULL};
+static const char*const lzma_mimes[]={"application/x-lzma",NULL};
+static const char*const bzip2_names[]={"bzip2","bz2",NULL};
+static const char*const bzip2_exts[]={"bz2","tbz","tbz2",NULL};
+static const char*const bzip2_mimes[]={"application/x-bzip2","application/bzip2",NULL};
 
 #ifdef KERNEL
 #define FAMILY_CAPS COMPRESSOR_CAP_DECOMPRESS
 #define ZLIB_CAPS COMPRESSOR_CAP_DECOMPRESS
+#define XZ_CAPS COMPRESSOR_CAP_DECOMPRESS
+#define LZMA_CAPS COMPRESSOR_CAP_DECOMPRESS
+#define BZIP2_CAPS COMPRESSOR_CAP_DECOMPRESS
 #else
 #define FAMILY_CAPS (COMPRESSOR_CAP_COMPRESS|COMPRESSOR_CAP_DECOMPRESS)
 #define ZLIB_CAPS (COMPRESSOR_CAP_COMPRESS|COMPRESSOR_CAP_DECOMPRESS|COMPRESSOR_CAP_DICTIONARY)
+#define XZ_CAPS COMPRESSOR_CAP_DECOMPRESS
+#define LZMA_CAPS COMPRESSOR_CAP_DECOMPRESS
+#define BZIP2_CAPS (COMPRESSOR_CAP_COMPRESS|COMPRESSOR_CAP_DECOMPRESS)
 #endif
 
 static compressor descriptors[]={
@@ -96,12 +112,31 @@ static compressor descriptors[]={
 		.codec="zlib",.format=COMPRESSOR_FORMAT_DEFLATE,
 		.capabilities=FAMILY_CAPS,
 		.level_min=0,.level_max=9,
+	},{
+		.name="xz",.names=xz_names,.exts=xz_exts,.mimes=xz_mimes,
+		.codec="xz",.format=COMPRESSOR_FORMAT_XZ,
+		.capabilities=XZ_CAPS|COMPRESSOR_CAP_MULTI,
+		.level_min=0,.level_max=9,
+	},{
+		.name="lzma",.names=lzma_names,.exts=lzma_exts,.mimes=lzma_mimes,
+		.codec="lzma",.format=COMPRESSOR_FORMAT_LZMA,
+		.capabilities=LZMA_CAPS,
+		.level_min=0,.level_max=9,
+	},{
+		.name="bzip2",.names=bzip2_names,.exts=bzip2_exts,.mimes=bzip2_mimes,
+		.codec="bzip2",.format=COMPRESSOR_FORMAT_BZIP2,
+		.capabilities=BZIP2_CAPS|COMPRESSOR_CAP_MULTI,
+		.level_min=1,.level_max=9,
 	},
 };
 
 static const compressor_codec*codecs[COMPRESSOR_CODECS_MAX];
 static size_t codec_count;
 static int start_state;
+
+#define START_IDLE 0
+#define START_BUSY 1
+#define START_DONE 2
 
 static void compressor_constructor(void);
 #ifdef KERNEL
@@ -133,6 +168,8 @@ struct compressor_stream{
 	uint8_t gzip_flags;
 	gzip_state gzip_state;
 	uint16_t gzip_skip,gzip_xlen,gzip_hcrc;
+	uint8_t probe[PROBE_WINDOW];
+	size_t boundary_pad;
 };
 
 int compressor_codec_register(const compressor_codec*codec){
@@ -161,13 +198,26 @@ const compressor_codec*compressor_codec_select(
 }
 
 static int compressor_start(void){
-	int r;
-	if(start_state==2)return 0;
-	if(start_state<0)return -start_state;
-	start_state=1;
+	int expected=START_IDLE,r,state;
+	state=__atomic_load_n(&start_state,__ATOMIC_ACQUIRE);
+	if(state==START_DONE)return 0;
+	if(state<0)return -state;
+	if(!__atomic_compare_exchange_n(&start_state,&expected,START_BUSY,false,
+		__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+		while((state=__atomic_load_n(&start_state,__ATOMIC_ACQUIRE))==START_BUSY);
+		return state==START_DONE?0:-state;
+	}
 	r=compressor_zlib_register();
-	start_state=r?-r:2;
+	if(!r)r=compressor_xz_register();
+	if(!r)r=compressor_lzma_register();
+	if(!r)r=compressor_bzip2_register();
+	__atomic_store_n(&start_state,r?-r:START_DONE,__ATOMIC_RELEASE);
 	return r;
+}
+
+void compressor_test_reset(void){
+	codec_count=0;
+	__atomic_store_n(&start_state,START_IDLE,__ATOMIC_RELEASE);
 }
 
 static void compressor_constructor(void){
@@ -303,6 +353,10 @@ compressor*compressor_get_by_format(const void*data,size_t len){
 	if(len>=3&&bytes[0]==0x1f&&bytes[1]==0x8b&&bytes[2]==0x08)return &descriptors[0];
 	if(len>=2&&(bytes[0]&0x0f)==8&&(bytes[0]>>4)<=7&&
 		(((unsigned)bytes[0]<<8|bytes[1])%31)==0)return &descriptors[1];
+	if(len>=6&&bytes[0]==0xfd&&bytes[1]=='7'&&bytes[2]=='z'&&
+		bytes[3]=='X'&&bytes[4]=='Z'&&bytes[5]==0)return &descriptors[3];
+	if(len>=4&&bytes[0]=='B'&&bytes[1]=='Z'&&bytes[2]=='h'&&
+		bytes[3]>='1'&&bytes[3]<='9')return &descriptors[5];
 	return lookup_failed();
 }
 
@@ -364,6 +418,16 @@ static int normalize_options(compressor*c,const compressor_options*in,
 		case COMPRESSOR_FORMAT_DEFLATE:
 			if(out->checksum!=COMPRESSOR_CHECKSUM_DEFAULT&&
 				out->checksum!=COMPRESSOR_CHECKSUM_NONE)return ENOTSUP;
+			break;
+		case COMPRESSOR_FORMAT_XZ:
+			if(out->checksum>COMPRESSOR_CHECKSUM_SHA256)return ENOTSUP;
+			break;
+		case COMPRESSOR_FORMAT_LZMA:
+			if(out->checksum!=COMPRESSOR_CHECKSUM_DEFAULT&&
+				out->checksum!=COMPRESSOR_CHECKSUM_NONE)return ENOTSUP;
+			break;
+		case COMPRESSOR_FORMAT_BZIP2:
+			if(out->checksum!=COMPRESSOR_CHECKSUM_DEFAULT)return ENOTSUP;
 			break;
 	}
 	return 0;
@@ -428,6 +492,18 @@ static uint32_t adler32_update(uint32_t adler,const uint8_t*data,size_t len){
 		s2%=65521;
 	}
 	return s2<<16|s1;
+}
+
+static bool format_has_trailer(compressor_format format){
+	return format==COMPRESSOR_FORMAT_GZIP||format==COMPRESSOR_FORMAT_ZLIB;
+}
+
+static uint32_t format_check_init(compressor_format format){
+	return format==COMPRESSOR_FORMAT_GZIP?0:1;
+}
+
+static bool format_checks_input(compressor_format format){
+	return format==COMPRESSOR_FORMAT_GZIP||format==COMPRESSOR_FORMAT_ZLIB;
 }
 
 static int gzip_next_field(compressor_stream*s){
@@ -516,14 +592,15 @@ static int gzip_header_byte(compressor_stream*s,uint8_t byte){
 
 static int codec_open(compressor_stream*s,unsigned window){
 	int r;
-	size_t memory;
+	size_t memory,budget;
 	if(window>s->opts.window_limit)return EFBIG;
 	memory=s->codec->memory(s->op);
 	if(s->opts.memory_limit<sizeof(*s))return EFBIG;
-	if(memory>s->opts.memory_limit-sizeof(*s))
-		return EFBIG;
+	budget=s->opts.memory_limit-sizeof(*s);
+	if(memory>budget)return EFBIG;
+	budget-=memory;
 	r=s->codec->ops->open(&s->codec_ctx,s->op,(int)window,
-		s->opts.level,
+		s->opts.level,s->opts.window_limit,budget,
 		s->use_dictionary?s->opts.dictionary:NULL,
 		s->use_dictionary?s->opts.dictionary_size:0);
 	if(r)s->codec_ctx=NULL;
@@ -534,7 +611,7 @@ static void reset_member(compressor_stream*s){
 	if(s->codec_ctx&&s->codec->ops->close)s->codec->ops->close(s->codec_ctx);
 	s->codec_ctx=NULL;
 	s->member_out=0;
-	s->check=s->desc->format==COMPRESSOR_FORMAT_GZIP?0:1;
+	s->check=format_check_init(s->desc->format);
 	s->use_dictionary=false;
 	s->codec_end=false;
 	s->hdr_len=0;
@@ -542,6 +619,7 @@ static void reset_member(compressor_stream*s){
 	s->header_crc=0;
 	s->gzip_flags=0;
 	s->gzip_state=GZ_MAGIC0;
+	s->boundary_pad=0;
 	s->stage_len=s->stage_used=0;
 	s->trailer_len=s->trailer_used=0;
 	s->state=ST_HEADER;
@@ -595,6 +673,9 @@ static int decode_header(compressor_stream*s,compressor_io*io,compressor_step*st
 		*step=COMPRESSOR_STEP_MORE;
 		return 0;
 	}
+	if(s->member_count>=s->opts.member_limit)return EFBIG;
+	s->member_count++;
+	if((r=codec_open(s,0)))return r;
 	s->state=ST_DATA;
 	*step=COMPRESSOR_STEP_MORE;
 	return 0;
@@ -610,10 +691,9 @@ static int run_codec(compressor_stream*s,compressor_io*io,compressor_step*step,b
 	if(s->total_out>s->opts.output_limit)return EFBIG;
 	if(s->total_out==s->opts.output_limit){
 		if(s->op==COMPRESSOR_OP_DECOMPRESS){
-			uint8_t byte;
 			probe=true;
-			io->output=&byte;
-			io->output_size=1;
+			io->output=s->probe;
+			io->output_size=sizeof(s->probe);
 			io->output_used=0;
 		}else io->output_size=io->output_used;
 	}else if(s->op==COMPRESSOR_OP_DECOMPRESS){
@@ -629,18 +709,21 @@ static int run_codec(compressor_stream*s,compressor_io*io,compressor_step*step,b
 	io->output_size=out_size;
 	io->output_used=probe?out_before:out_before+produced;
 	if(r)return r;
+	if(probe_produced>sizeof(s->probe))return EIO;
 	consumed=io->input_used-in_before;
 	s->total_in+=consumed;
 	if(produced){
 		const uint8_t*data=(const uint8_t*)io->output+out_before;
 		s->total_out+=produced;
-		if(s->op==COMPRESSOR_OP_DECOMPRESS)s->member_out+=produced;
-		if(s->op==COMPRESSOR_OP_DECOMPRESS)
+		if(s->op==COMPRESSOR_OP_DECOMPRESS){
+			s->member_out+=produced;
+		}
+		if(s->op==COMPRESSOR_OP_DECOMPRESS&&format_has_trailer(s->desc->format))
 			s->check=s->desc->format==COMPRESSOR_FORMAT_GZIP?
 				crc32_update(s->check,data,produced):
 				adler32_update(s->check,data,produced);
 	}
-	if(consumed&&s->op==COMPRESSOR_OP_COMPRESS){
+	if(consumed&&s->op==COMPRESSOR_OP_COMPRESS&&format_checks_input(s->desc->format)){
 		s->member_out+=consumed;
 		s->check=s->desc->format==COMPRESSOR_FORMAT_GZIP?
 			crc32_update(s->check,(const uint8_t*)io->input+in_before,consumed):
@@ -669,24 +752,52 @@ static int decode_trailer(compressor_stream*s,compressor_io*io,compressor_step*s
 	}else if(get_be32(s->trailer)!=s->check)return EBADMSG;
 	s->trailer_used=0;
 	s->trailer_len=0;
-	if(s->opts.flags&COMPRESSOR_F_NO_CONCAT){
-		s->state=ST_DONE;
-		*step=COMPRESSOR_STEP_DONE;
-		return 0;
-	}
 	s->state=ST_BOUNDARY;
 	*step=COMPRESSOR_STEP_MORE;
 	return 0;
 }
 
+static int no_concat_boundary(compressor_stream*s,compressor_io*io,compressor_step*step){
+	static const uint8_t gzip_magic[3]={0x1f,0x8b,8};
+	static const uint8_t xz_magic[6]={0xfd,'7','z','X','Z',0};
+	static const uint8_t bzip2_magic[4]={'B','Z','h',0};
+	size_t avail=io->input_size-io->input_used;
+	const uint8_t*bytes=(const uint8_t*)io->input+io->input_used;
+	if(!avail){*step=COMPRESSOR_STEP_INPUT;return 0;}
+	if(s->desc->format==COMPRESSOR_FORMAT_GZIP){
+		for(size_t i=0;i<avail&&i<sizeof(gzip_magic);i++)
+			if(bytes[i]!=gzip_magic[i])return EBADMSG;
+		if(avail<sizeof(gzip_magic)){*step=COMPRESSOR_STEP_INPUT;return 0;}
+	}else if(s->desc->format==COMPRESSOR_FORMAT_XZ){
+		uint8_t byte;
+		while(io->input_used<io->input_size&&
+			((const uint8_t*)io->input)[io->input_used]==0){
+			take_input(s,io,&byte);
+			s->boundary_pad++;
+		}
+		avail=io->input_size-io->input_used;
+		bytes=(const uint8_t*)io->input+io->input_used;
+		if(!avail){*step=COMPRESSOR_STEP_INPUT;return 0;}
+		if(s->boundary_pad&3)return EBADMSG;
+		for(size_t i=0;i<avail&&i<sizeof(xz_magic);i++)
+			if(bytes[i]!=xz_magic[i])return EBADMSG;
+		if(avail<sizeof(xz_magic)){*step=COMPRESSOR_STEP_INPUT;return 0;}
+	}else if(s->desc->format==COMPRESSOR_FORMAT_BZIP2){
+		for(size_t i=0;i<avail&&i<sizeof(bzip2_magic);i++){
+			bool match=i==3?bytes[i]>='1'&&bytes[i]<='9':bytes[i]==bzip2_magic[i];
+			if(!match)return EBADMSG;
+		}
+		if(avail<sizeof(bzip2_magic)){*step=COMPRESSOR_STEP_INPUT;return 0;}
+	}else return EBADMSG;
+	*step=COMPRESSOR_STEP_MEMBER;
+	return 0;
+}
+
 static int decode_boundary(compressor_stream*s,compressor_io*io,compressor_step*step){
+	static const uint8_t xz_magic[6]={0xfd,'7','z','X','Z',0};
 	size_t avail;
 	const uint8_t*bytes;
-	if(s->opts.flags&COMPRESSOR_F_NO_CONCAT){
-		s->state=ST_DONE;
-		*step=COMPRESSOR_STEP_DONE;
-		return 0;
-	}
+	if(s->opts.flags&COMPRESSOR_F_NO_CONCAT)return no_concat_boundary(s,io,step);
 	avail=io->input_size-io->input_used;
 	bytes=(const uint8_t*)io->input+io->input_used;
 	if(s->desc->format==COMPRESSOR_FORMAT_GZIP){
@@ -710,6 +821,58 @@ static int decode_boundary(compressor_stream*s,compressor_io*io,compressor_step*
 		*step=COMPRESSOR_STEP_INPUT;
 		return 0;
 	}
+	if(s->desc->format==COMPRESSOR_FORMAT_XZ){
+		uint8_t byte;
+		while(io->input_used<io->input_size&&
+			((const uint8_t*)io->input)[io->input_used]==0){
+			take_input(s,io,&byte);
+			s->boundary_pad++;
+		}
+		avail=io->input_size-io->input_used;
+		bytes=(const uint8_t*)io->input+io->input_used;
+		if(avail&&(s->boundary_pad&3))
+			return EBADMSG;
+		for(size_t i=0;i<avail&&i<sizeof(xz_magic);i++){
+			if(bytes[i]==xz_magic[i])continue;
+			if(s->opts.flags&COMPRESSOR_F_ALLOW_TRAILING){
+				s->state=ST_DONE;
+				*step=COMPRESSOR_STEP_DONE;
+				return 0;
+			}
+			return EBADMSG;
+		}
+		if(avail<sizeof(xz_magic)){
+			*step=COMPRESSOR_STEP_INPUT;
+			return 0;
+		}
+		if(s->member_count>=s->opts.member_limit)return EFBIG;
+		reset_member(s);
+		*step=COMPRESSOR_STEP_MORE;
+		return 0;
+	}
+	if(s->desc->format==COMPRESSOR_FORMAT_BZIP2){
+		avail=io->input_size-io->input_used;
+		bytes=(const uint8_t*)io->input+io->input_used;
+		for(size_t i=0;i<avail&&i<4;i++){
+			bool match=i==0?bytes[i]=='B':i==1?bytes[i]=='Z':
+				i==2?bytes[i]=='h':bytes[i]>='1'&&bytes[i]<='9';
+			if(match)continue;
+			if(s->opts.flags&COMPRESSOR_F_ALLOW_TRAILING){
+				s->state=ST_DONE;
+				*step=COMPRESSOR_STEP_DONE;
+				return 0;
+			}
+			return EBADMSG;
+		}
+		if(avail<4){
+			*step=COMPRESSOR_STEP_INPUT;
+			return 0;
+		}
+		if(s->member_count>=s->opts.member_limit)return EFBIG;
+		reset_member(s);
+		*step=COMPRESSOR_STEP_MORE;
+		return 0;
+	}
 	if(avail){
 		if(s->opts.flags&COMPRESSOR_F_ALLOW_TRAILING){
 			s->state=ST_DONE;
@@ -719,6 +882,21 @@ static int decode_boundary(compressor_stream*s,compressor_io*io,compressor_step*
 		return EBADMSG;
 	}
 	*step=COMPRESSOR_STEP_INPUT;
+	return 0;
+}
+
+static int boundary_finish(compressor_stream*s,compressor_io*io){
+	bool trailing=!!(s->opts.flags&COMPRESSOR_F_ALLOW_TRAILING);
+	if(s->codec_ctx){
+		compressor_step local=COMPRESSOR_STEP_MORE;
+		bool end=false;
+		int r=s->codec->ops->finish(s->codec_ctx,io,&local,&end);
+		if(r)return r;
+		if(!end)return EBADMSG;
+	}
+	if(s->desc->format==COMPRESSOR_FORMAT_XZ&&(s->boundary_pad&3))
+		return EBADMSG;
+	if(io&&io->input_used<io->input_size&&!trailing)return EBADMSG;
 	return 0;
 }
 
@@ -811,7 +989,8 @@ int compressor_stream_open(compressor*c,compressor_operation op,
 		errno=ENOTSUP;
 		return ENOTSUP;
 	}
-	if(c->format!=COMPRESSOR_FORMAT_ZLIB&&o.window_limit<RAW_WINDOW){
+	if((c->format==COMPRESSOR_FORMAT_GZIP||c->format==COMPRESSOR_FORMAT_DEFLATE)&&
+		o.window_limit<RAW_WINDOW){
 		errno=EFBIG;
 		return EFBIG;
 	}
@@ -821,7 +1000,7 @@ int compressor_stream_open(compressor*c,compressor_operation op,
 	s->codec=codec;
 	s->opts=o;
 	s->op=op;
-	s->check=c->format==COMPRESSOR_FORMAT_GZIP?0:1;
+	s->check=format_check_init(c->format);
 	if(op==COMPRESSOR_OP_COMPRESS){
 		if((r=build_header(s))){free(s);errno=r;return r;}
 		if((r=codec_open(s,15))){free(s);errno=r;return r;}
@@ -851,10 +1030,10 @@ int compressor_stream_process(compressor_stream*s,compressor_io*io,compressor_st
 			case ST_DATA:
 				r=run_codec(s,io,step,false);
 				if(!r&&s->codec_end){
-					if(s->op==COMPRESSOR_OP_COMPRESS||
-						s->desc->format==COMPRESSOR_FORMAT_DEFLATE)
-						s->state=ST_BOUNDARY;
-					else s->state=ST_TRAILER;
+					if(s->op==COMPRESSOR_OP_DECOMPRESS&&
+						format_has_trailer(s->desc->format))
+						s->state=ST_TRAILER;
+					else s->state=ST_BOUNDARY;
 					*step=COMPRESSOR_STEP_MORE;
 				}
 				break;
@@ -886,9 +1065,7 @@ int compressor_stream_finish(compressor_stream*s,compressor_io*io,compressor_ste
 	if(s->op==COMPRESSOR_OP_DECOMPRESS){
 		if(io&&(r=io_validate(io))){errno=r;return r;}
 		if(s->state!=ST_BOUNDARY)return stream_fail(s,EBADMSG);
-		if(io&&io->input_used<io->input_size&&
-			!(s->opts.flags&(COMPRESSOR_F_ALLOW_TRAILING|COMPRESSOR_F_NO_CONCAT)))
-			return stream_fail(s,EBADMSG);
+		if((r=boundary_finish(s,io)))return stream_fail(s,r);
 		s->state=ST_DONE;
 		*step=COMPRESSOR_STEP_DONE;
 		return 0;
@@ -942,7 +1119,7 @@ static int compressor_once(compressor*c,compressor_operation op,
 	if((r=compressor_stream_open(c,op,&o,&s)))return r;
 	for(;;){
 		if((r=compressor_stream_process(s,io,&step)))break;
-		if(step==COMPRESSOR_STEP_DONE){r=0;break;}
+		if(step==COMPRESSOR_STEP_DONE||step==COMPRESSOR_STEP_MEMBER){r=0;break;}
 		if(step==COMPRESSOR_STEP_OUTPUT){
 			if(op==COMPRESSOR_OP_DECOMPRESS&&o.output_limit!=SIZE_MAX&&
 				io->output_used>=o.output_limit)continue;

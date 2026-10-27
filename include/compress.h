@@ -22,6 +22,7 @@ typedef enum compressor_step{
 	COMPRESSOR_STEP_INPUT,
 	COMPRESSOR_STEP_OUTPUT,
 	COMPRESSOR_STEP_DONE,
+	COMPRESSOR_STEP_MEMBER,
 }compressor_step;
 
 typedef enum compressor_checksum{
@@ -50,9 +51,9 @@ typedef struct compressor_options{
 	size_t size;
 	int level;
 	size_t window_limit;
-	size_t memory_limit;
+	size_t memory_limit; /* context and payload; allocator headers excluded */
 	size_t output_limit; /* streaming decode must set this */
-	size_t member_limit;
+	size_t member_limit; /* member headers accepted; zero selects default */
 	size_t block_size;
 	compressor_checksum checksum;
 	uint32_t flags;
@@ -91,7 +92,8 @@ extern int compressor_options_init(const compressor*c,compressor_options*opts);
 extern int compressor_compress(compressor*c,const compressor_options*opts,compressor_io*io);
 extern int compressor_decompress(compressor*c,const compressor_options*opts,compressor_io*io);
 
-/* process() consumes and verifies trailers; finish() marks end of input. */
+/* process() consumes and verifies trailers; finish() marks end of input.
+ * MEMBER reports a valid next member when NO_CONCAT is set. */
 extern int compressor_stream_open(compressor*c,compressor_operation op,
 	const compressor_options*opts,compressor_stream**out);
 extern int compressor_stream_process(compressor_stream*s,compressor_io*io,

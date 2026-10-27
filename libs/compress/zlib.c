@@ -24,6 +24,7 @@
 typedef struct zlib_context{
 	z_stream stream;
 	compressor_operation op;
+	bool ended;
 #ifdef KERNEL
 	void*workspace;
 #endif
@@ -61,10 +62,13 @@ static int zlib_open_status(int result){
 #endif
 
 static int zlib_open(void**out,compressor_operation op,int window,int level,
+	size_t window_limit,size_t memory_limit,
 	const void*dictionary,size_t dictionary_size
 ){
 	zlib_context*context;
 	int r;
+	(void)window_limit;
+	(void)memory_limit;
 	if(!out)return EINVAL;
 	if((dictionary&&!dictionary_size)||(!dictionary&&dictionary_size))return EINVAL;
 	*out=NULL;
@@ -121,7 +125,12 @@ static int zlib_open(void**out,compressor_operation op,int window,int level,
 }
 
 static int zlib_status(zlib_context*context,int result,compressor_step*step,bool*end){
-	if(result==Z_STREAM_END){*end=true;*step=COMPRESSOR_STEP_INPUT;return 0;}
+	if(result==Z_STREAM_END){
+		context->ended=true;
+		*end=true;
+		*step=COMPRESSOR_STEP_INPUT;
+		return 0;
+	}
 	if(result==Z_OK){
 		if(!context->stream.avail_out)*step=COMPRESSOR_STEP_OUTPUT;
 		else if(!context->stream.avail_in)*step=COMPRESSOR_STEP_INPUT;
@@ -174,7 +183,12 @@ static int zlib_finish(void*data,compressor_io*io,compressor_step*step,bool*end)
 	int r;
 #endif
 	if(!context||!io||!step||!end)return EINVAL;
-	if(context->op!=COMPRESSOR_OP_COMPRESS)return EINVAL;
+	if(context->op!=COMPRESSOR_OP_COMPRESS){
+		if(!context->ended)return EBADMSG;
+		*end=true;
+		*step=COMPRESSOR_STEP_DONE;
+		return 0;
+	}
 #ifdef KERNEL
 	return ENOTSUP;
 #else
