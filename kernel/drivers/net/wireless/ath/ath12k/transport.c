@@ -59,6 +59,7 @@ static int step(struct ath12k_transport*t,uint64_t now){
 	if(t->state==ATH12K_TRANSPORT_STOPPED||t->failed)return ENOTCONN;
 	if(t->running){
 		if((r=ath12k_ce_poll(t)))return r;
+		if(t->dp&&t->dp->ready)if((r=ath12k_dp_tx_poll(t->dp)))return r;
 		if(t->dp&&t->dp->rx_active)if((r=ath12k_dp_rx_poll(t->dp,now))){
 			dev_info(qmi->dev,"ath12k RX poll failed: %s; %u posted, %llu received, %llu dropped",
 				strerror(r),t->dp->rx_posted,(unsigned long long)t->dp->rx_packets,
@@ -256,4 +257,28 @@ int ath12k_transport_receive(struct ath12k_pci*ar,unsigned*service,struct sk_buf
 	}
 	mutex_unlock(&t->lock);
 	return skb?0:EAGAIN;
+}
+
+static int tx(struct ath12k_pci*ar,unsigned bank,const struct ath12k_tx_request*request,
+	const void*data,size_t length){
+	struct ath12k_transport*t=__atomic_load_n(&ar->transport,__ATOMIC_ACQUIRE);
+	int r;
+	if(!t)return ENOTCONN;
+	if((r=mutex_lock(&t->lock)))return r;
+	if(!t->running||t->failed||t->state!=ATH12K_TRANSPORT_READY||!t->dp)r=ENOTCONN;
+	else r=request?ath12k_dp_tx(t->dp,request,data,length):ath12k_dp_tx_bank(t->dp,bank);
+	if(r&&r!=EAGAIN&&r!=EINVAL&&r!=EMSGSIZE&&r!=ENOTCONN)t->failed=true,t->running=false;
+	mutex_unlock(&t->lock);
+	return r;
+}
+
+int ath12k_transport_tx_bank(struct ath12k_pci*ar,unsigned bank){
+	if(!ar)return EINVAL;
+	return tx(ar,bank,NULL,NULL,0);
+}
+
+int ath12k_transport_tx(struct ath12k_pci*ar,const struct ath12k_tx_request*request,
+	const void*data,size_t length){
+	if(!ar||!request)return EINVAL;
+	return tx(ar,0,request,data,length);
 }

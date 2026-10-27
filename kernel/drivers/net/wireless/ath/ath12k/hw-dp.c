@@ -13,6 +13,7 @@
 	.num_tx=3,.num_mac=2,.num_error=1,.num_reo=8,.vdevs=4,.peers=16,.tids=32, \
 	.tx_complete_entries=32768,.rx_release_entries=16384,.rx_completion=3, \
 	.rx_buffers=512,.rx_buffer_size=2048, \
+	.tx_buffers=512,.tx_buffer_size=2176,.tx_banks=7,.tx_bank_base=0xa4408c, \
 	.status_words=28,.tx_completion={0,2,4},.tx_rbm={5,7,9},.rx_rbm=6,.idle_rbm=1, \
 	.wmi_init=ath12k_wmi_resources_wcn7850
 

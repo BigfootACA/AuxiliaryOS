@@ -61,7 +61,7 @@ static int dp_selftest(void){
 		put32(frame,l->msdu+100,(5180U<<16)|36);
 		check(!ath12k_rx_decode(l,frame,sizeof(frame),&info)&&info.length==64);
 		check(info.data==frame+l->size+1&&info.first&&info.last&&info.format==1);
-		check(info.frequency==5180&&!info.encrypted&&!info.decrypted);
+		check(info.frequency==5180&&!info.encrypted&&!info.decrypted&&info.cipher==7);
 		put32(frame,l->mpdu+l->info4,BIT(9)|BIT(18));
 		put32(frame,l->mpdu+l->info2,(6U<<2)|(7U<<15));
 		put32(frame,l->mpdu+l->info5,2);
@@ -72,6 +72,16 @@ static int dp_selftest(void){
 		check(!ath12k_rx_decode(l,frame,sizeof(frame),&info));
 		check(info.encrypted&&info.decrypted&&info.cipher==6&&info.tid==7&&info.key==2);
 		check(info.pn==0x060504030201ULL);
+		put32(frame,l->mpdu+l->info2,(7U<<2)|(7U<<15));
+		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG&&!info.data);
+		put32(frame,l->mpdu+l->info2,7U<<15);
+		check(!ath12k_rx_decode(l,frame,sizeof(frame),&info)&&info.decrypted&&!info.cipher);
+		put32(frame,l->mpdu+l->info2,(15U<<2)|(7U<<15));
+		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG);
+		put32(frame,l->mpdu+l->info2,(6U<<2)|(7U<<15));
+		put32(frame,l->mpdu+l->info4,BIT(18));
+		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG);
+		put32(frame,l->mpdu+l->info4,BIT(9)|BIT(18));
 		check(!ath12k_rx_decode(l,frame,l->size+65,&info));
 		check(ath12k_rx_decode(l,frame,l->size+64,&info)==EMSGSIZE);
 		put32(frame,l->msdu+124,BIT(31)|(3U<<10));

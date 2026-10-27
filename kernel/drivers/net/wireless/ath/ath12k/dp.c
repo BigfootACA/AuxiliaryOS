@@ -21,10 +21,12 @@ int ath12k_dp_free(struct ath12k_dp**owner,bool dma_stopped){
 	for(unsigned i=0;i<ATH12K_DP_RING_COUNT;i++)
 		if((r=ath12k_ring_free(&dp->ring[i],dma_stopped)))return r;
 	if((r=ath12k_packets_free(&dp->rx,dma_stopped)))return r;
+	if((r=ath12k_packets_free(&dp->tx,dma_stopped)))return r;
 	if(dp->banks)for(unsigned i=0;i<dp->num_banks;i++)
 		if((r=ath12k_dma_free(dev,&dp->banks[i])))return r;
 	if((r=dma_cleanup_failed_coherent(dev)))return r;
 	free(dp->banks);
+	free(dp->tx_owner);
 	*owner=NULL;
 	free(dp);
 	return 0;
@@ -64,6 +66,9 @@ int ath12k_dp_alloc(struct ath12k_pci*ar,struct ath12k_dp**owner){
 		left-=entries;
 	}
 	if((r=ath12k_packets_alloc(ar,c->rx_buffers,c->rx_buffer_size,&dp->rx)))goto fail;
+	if((r=ath12k_packets_alloc(ar,c->tx_buffers,c->tx_buffer_size,&dp->tx)))goto fail;
+	dp->tx_owner=zalloc(c->tx_buffers*sizeof(*dp->tx_owner));
+	if(!dp->tx_owner){r=ENOMEM;goto fail;}
 	for(unsigned i=0;i<ATH12K_DP_RING_COUNT;i++){
 		struct ath12k_ring_layout layout;
 		unsigned count;

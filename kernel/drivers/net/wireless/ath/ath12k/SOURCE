@@ -85,3 +85,11 @@ The68-byte HTT RX filter follows dp_htt.c/h and wifi7/dp_rx.c.
 Host RX publication follows filter setup. Polling validates buffer owners,
 bounds incomplete entries and preflights error chains and WBM capacity.
 Errors after ownership retirement require reset before another refill.
+
+TX follows wifi7/hal_tx.c and dp_tx.c. Coherent packet slots retain both
+MSDU extension and payload until a validated WBM completion; source TP
+alone cannot release storage. RAW/open frames carry the aligned HTT
+metadata used in Ethernet mode. The descriptor preserves40-bit addresses.
+TQM acknowledgments/removals and firmware completions have separate counts.
+RX uses the same HAL cipher enum: OPEN is7, WEP40 is0. A decrypted flag
+requires valid encryption metadata and a supported non-OPEN cipher.

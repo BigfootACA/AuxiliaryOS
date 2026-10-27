@@ -4,6 +4,7 @@
 #include"hal-srng.h"
 #include"packet.h"
 #include"rx.h"
+#include"tx.h"
 
 #define ATH12K_DP_MAX_TX 6U
 #define ATH12K_DP_MAX_PHY 3U
@@ -31,6 +32,8 @@ struct ath12k_dp_config{
 	unsigned num_tx,num_mac,num_error,num_reo,vdevs,peers,tids;
 	unsigned tx_complete_entries,rx_release_entries,rx_completion;
 	unsigned rx_buffers,rx_buffer_size;
+	unsigned tx_buffers,tx_buffer_size,tx_banks;
+	uint32_t tx_bank_base;
 	const struct ath12k_rx_layout*rx_layout;
 	unsigned command_words,command_header,status_words;
 	unsigned tx_completion[ATH12K_DP_MAX_TX],tx_rbm[ATH12K_DP_MAX_TX],rx_rbm,idle_rbm;
@@ -43,13 +46,16 @@ struct ath12k_dp{
 	const struct ath12k_dp_config*config;
 	struct ath12k_ring ring[ATH12K_DP_RING_COUNT];
 	struct ath12k_dma_buf*banks;
-	struct ath12k_packets*rx;
+	struct ath12k_packets*rx,*tx;
+	struct ath12k_tx_owner{unsigned ring,length;}*tx_owner;
 	unsigned num_banks,bank_entries,link_entries;
 	uint64_t msi;
 	unsigned msi_data,msi_base,msi_count;
 	unsigned htt_major,htt_minor;
 	unsigned rx_posted,rx_cursor;
 	uint64_t rx_pending[ATH12K_DP_RING_COUNT],rx_packets,rx_dropped;
+	uint64_t tx_banks,tx_queued,tx_completed,tx_acked,tx_failed,tx_fw_completed;
+	unsigned tx_posted,tx_cursor,tx_complete_cursor;
 	void(*receive)(void*context,const struct ath12k_rx_info*info);
 	void*receive_context;
 	bool htt_version;
@@ -73,4 +79,8 @@ extern int ath12k_htt_rx_filter(const struct ath12k_dp*dp,unsigned mac,
 /* RX callbacks run under the transport lock and copy data before returning. */
 extern int ath12k_dp_rx_start(struct ath12k_dp*dp);
 extern int ath12k_dp_rx_poll(struct ath12k_dp*dp,uint64_t now);
+extern int ath12k_dp_tx_bank(struct ath12k_dp*dp,unsigned bank);
+extern int ath12k_dp_tx(struct ath12k_dp*dp,const struct ath12k_tx_request*request,
+	const void*data,size_t length);
+extern int ath12k_dp_tx_poll(struct ath12k_dp*dp);
 #endif
