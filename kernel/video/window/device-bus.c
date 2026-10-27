@@ -32,8 +32,10 @@
 #include"device-private.h"
 
 #define WINDOW_BUS_ROOT "/kernel/window"
-/* The outputs' methods belong to root and its group. */
-#define WINDOW_BUS_MODE 0660U
+/* Per-client methods are for root's group too; events are only read and written. */
+#define WINDOW_BUS_MODE 0770U
+#define WINDOW_BUS_EVENT_MODE 0660U
+#define WINDOW_BUS_OWNER_MODE 0700U
 
 /* ------------------------------------------------------------ arguments */
 
@@ -204,10 +206,10 @@ static const window_method window_methods[]={
 	{"Present",window_method_present,0},
 	{"SetTitle",window_method_set_title,0},
 	{"SetDesktop",window_method_set_desktop,0},
-	{"DesktopCreate",window_method_desktop_create,0},
-	{"DesktopDestroy",window_method_desktop_destroy,0},
-	{"DesktopGet",window_method_desktop_get,0},
-	{"DesktopActivate",window_method_desktop_activate,0},
+	{"DesktopCreate",window_method_desktop_create,WINDOW_METHOD_OWNER},
+	{"DesktopDestroy",window_method_desktop_destroy,WINDOW_METHOD_OWNER},
+	{"DesktopGet",window_method_desktop_get,WINDOW_METHOD_OWNER},
+	{"DesktopActivate",window_method_desktop_activate,WINDOW_METHOD_OWNER},
 	{"Blit2dFill",window_method_blit2d_fill,0},
 	{"Blit2dStatus",window_method_blit2d_status,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
 	{"BoCreate",window_method_bo_create,0},
@@ -215,24 +217,25 @@ static const window_method window_methods[]={
 	{"BoRelease",window_method_bo_release,0},
 	{"Submit",window_method_gfx2d_submit,0},
 	{"Wait",window_method_gfx2d_wait,0},
-	{"BootLogo",window_method_boot_logo,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
-	{"ManagerClaim",window_method_manager_claim,0},
-	{"ManagerRelease",window_method_manager_release,0},
-	{"ManagerStatus",window_method_manager_status,0},
-	{"ManagerWindow",window_method_manager_window,0},
-	{"ManagerAction",window_method_manager_action,0},
-	{"ManagerSnapshot",window_method_manager_snapshot,0},
-	{"ManagerCapture",window_method_manager_capture,0},
+	{"BootLogo",window_method_boot_logo,
+		WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK|WINDOW_METHOD_OWNER},
+	{"ManagerClaim",window_method_manager_claim,WINDOW_METHOD_OWNER},
+	{"ManagerRelease",window_method_manager_release,WINDOW_METHOD_OWNER},
+	{"ManagerStatus",window_method_manager_status,WINDOW_METHOD_OWNER},
+	{"ManagerWindow",window_method_manager_window,WINDOW_METHOD_OWNER},
+	{"ManagerAction",window_method_manager_action,WINDOW_METHOD_OWNER},
+	{"ManagerSnapshot",window_method_manager_snapshot,WINDOW_METHOD_OWNER},
+	{"ManagerCapture",window_method_manager_capture,WINDOW_METHOD_OWNER},
 	{"ClipboardSet",window_method_clipboard_set,0},
 	{"ClipboardQuery",window_method_clipboard_query,0},
 	{"ClipboardRead",window_method_clipboard_read,0},
 	{"AccessibilitySet",window_method_accessibility_set,0},
-	{"AccessibilityClaim",window_method_accessibility_claim,0},
-	{"AccessibilityRelease",window_method_accessibility_release,0},
-	{"AccessibilityStatus",window_method_accessibility_status,0},
-	{"AccessibilityWindow",window_method_accessibility_window,0},
-	{"AccessibilityRead",window_method_accessibility_read,0},
-	{"AccessibilityAction",window_method_accessibility_action,0},
+	{"AccessibilityClaim",window_method_accessibility_claim,WINDOW_METHOD_OWNER},
+	{"AccessibilityRelease",window_method_accessibility_release,WINDOW_METHOD_OWNER},
+	{"AccessibilityStatus",window_method_accessibility_status,WINDOW_METHOD_OWNER},
+	{"AccessibilityWindow",window_method_accessibility_window,WINDOW_METHOD_OWNER},
+	{"AccessibilityRead",window_method_accessibility_read,WINDOW_METHOD_OWNER},
+	{"AccessibilityAction",window_method_accessibility_action,WINDOW_METHOD_OWNER},
 };
 _Static_assert(ARRAY_SIZE(window_methods)<=WINDOW_BUS_METHOD_MAX,"window method table");
 
@@ -321,13 +324,15 @@ int window_bus_register(window_device*windowdev){
 		window_bus_unregister(windowdev);
 		return r;
 	}
-	(void)ipcbus_kchannel_set_perm(windowdev->events,0,0,WINDOW_BUS_MODE,NULL,0);
+	(void)ipcbus_kchannel_set_perm(windowdev->events,0,0,WINDOW_BUS_EVENT_MODE,NULL,0);
 	for(size_t index=0;index<ARRAY_SIZE(window_methods);index++){
 		ipcbus_kmethod*method;
 		if((r=ipcbus_kmethod_create(
 			windowdev->path,window_methods[index].name,window_bus_call,&bindings[index],&method
 		))!=0)break;
-		(void)ipcbus_kmethod_set_perm(method,0,0,WINDOW_BUS_MODE,NULL,0);
+		(void)ipcbus_kmethod_set_perm(method,0,0,
+			window_methods[index].flags&WINDOW_METHOD_OWNER?
+			WINDOW_BUS_OWNER_MODE:WINDOW_BUS_MODE,NULL,0);
 		windowdev->methods[windowdev->method_count++]=method;
 	}
 	if(!r)r=window_gfx2d_register(windowdev);

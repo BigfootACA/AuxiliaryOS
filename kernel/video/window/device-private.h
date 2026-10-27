@@ -158,9 +158,13 @@ extern void window_gfx2d_close(window_client*client);
 extern int window_gfx2d_register(window_device*windowdev);
 extern void window_gfx2d_unregister(window_device*windowdev);
 
-/* NO_CLIENT: no client is named; NO_LOCK: the client's control lock is not taken. */
+/*
+ * NO_CLIENT: no client is named; NO_LOCK: the client's control lock is not
+ * taken; OWNER: only root may call it.
+ */
 #define WINDOW_METHOD_NO_CLIENT 0x1U
 #define WINDOW_METHOD_NO_LOCK   0x2U
+#define WINDOW_METHOD_OWNER     0x4U
 
 struct window_method{
 	const char*name;
