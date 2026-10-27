@@ -264,7 +264,7 @@ int gui_image_decode_raster(const void*data,size_t length,uint32_t size,gui_imag
 			if(error<0){errno=-error;return -1;}
 			return 0;
 		}
-		/* Keep the old fallback for progressive JPEG until its new decoder lands. */
+		/* Let stb handle formats the bounded backend does not support. */
 		if(error!=ENOTSUP){
 			errno=error;
 			return -1;

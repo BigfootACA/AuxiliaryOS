@@ -31,7 +31,8 @@ target-user-image-selftest += $(O)/libs/image/tests/selftest.c.o
 target-user-image-selftest += $(image-framework) $(image-user-codecs)
 target-user-image-selftest += $(image-user-libs)
 target-flags-libs-image-tests-selftest.c.o += -DUSER
-target-flags-user-image-selftest.elf += -Wl,--gc-sections
+target-flags-user-image-selftest.elf += -Wl,--gc-sections \
+	-Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free
 
 $(O)/user/image-selftest.elf: $(target-user-image-selftest)
 target-user += $(O)/user/image-selftest.stripped.elf

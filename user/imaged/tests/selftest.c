@@ -103,6 +103,21 @@ static const uint8_t fixture_gif[]={
 	0x08,0x10,0x40,0x20,0xc1,0x80,0x00,0x3b,
 };
 
+static const uint8_t fixture_qoi[]={
+	0x71,0x6f,0x69,0x66,0x00,0x00,0x00,0x04,0x00,0x00,0x00,0x02,0x04,0x01,
+	0xff,0xff,0x00,0x00,0xff,
+	0xff,0xff,0x00,0x00,0xff,
+	0xff,0xff,0x00,0x00,0xff,
+	0xff,0xff,0x00,0x00,0xff,
+	0xff,0x00,0x00,0xff,0xff,
+	0xff,0x00,0x00,0xff,0xff,
+	0xff,0x00,0x00,0xff,0xff,
+	0xff,0x00,0x00,0xff,0xff,
+	0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01,
+};
+
+static_assert(sizeof(fixture_qoi)==62,"QOI fixture extent mismatch");
+
 static const uint8_t fixture_tga[]={
 	0x00,0x00,0x02,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x04,0x00,0x02,0x00,0x18,0x00,0x00,0x00,
 	0xff,0x00,0x00,0xff,0xff,0x00,0x00,0xff,0x00,0x00,0x00,0x00,0xff,0x00,0x00,0xff,0xff,0x00,0x00,0xff,
@@ -303,6 +318,7 @@ static void test_formats(void){
 		{".jpg",fixture_jpeg,sizeof(fixture_jpeg)},
 		{".bmp",fixture_bmp,sizeof(fixture_bmp)},
 		{".gif",fixture_gif,sizeof(fixture_gif)},
+		{".qoi",fixture_qoi,sizeof(fixture_qoi)},
 		{".tga",fixture_tga,sizeof(fixture_tga)},
 		{".ppm",fixture_ppm,sizeof(fixture_ppm)},
 		{".svg",fixture_svg,sizeof(fixture_svg)-1U},
@@ -352,6 +368,15 @@ static void test_formats(void){
 	check(write_fixture(SELFTEST_FILE ".ppm",fixture_green_ppm,sizeof(fixture_green_ppm)-1U)==0&&
 		imaged_cache_lookup(&cache,&request,&reply)==0&&near(first_pixel(&reply),0xff00ff00U),
 		"an edited file is decoded again");
+	uint8_t bad_qoi[sizeof(fixture_qoi)];
+	memcpy(bad_qoi,fixture_qoi,sizeof(bad_qoi));
+	bad_qoi[sizeof(bad_qoi)-1]=0;
+	request=request_for(IMAGED_REQUEST_FILE,SELFTEST_FILE ".bad.qoi",0);
+	errno=0;
+	check(write_fixture(SELFTEST_FILE ".bad.qoi",bad_qoi,sizeof(bad_qoi))==0&&
+		imaged_cache_lookup(&cache,&request,&reply)<0&&errno==EINVAL,
+		"a QOI file without its end marker is refused");
+	(void)unlink(SELFTEST_FILE ".bad.qoi");
 	request=request_for(IMAGED_REQUEST_FILE,SELFTEST_FILE ".none",0);
 	errno=0;
 	check(imaged_cache_lookup(&cache,&request,&reply)<0&&errno==ENOENT,"a missing file reports ENOENT");
@@ -371,7 +396,7 @@ static void test_formats(void){
 	check(gui_image_animation_decode(
 		fixture_jpeg,sizeof(fixture_jpeg),NULL,0,false,&animation)==0&&
 		animation.frame_count==1,
-		"a progressive JPEG falls back to stb after the bounded backend declines");
+		"the GUI entry point decodes a progressive JPEG with libjpeg");
 	gui_image_animation_destroy(&animation);
 	errno=0;
 	check(gui_image_animation_decode(
