@@ -71,7 +71,7 @@ static int reserve_entries(busmgr_model*model,size_t required){
 	busmgr_entry*grown;
 	size_t capacity;
 	if(required<=model->capacity)return 0;
-	capacity=model->capacity?model->capacity:32U;
+	capacity=model->capacity?model->capacity:128U;
 	while(capacity<required)capacity*=2U;
 	if(!(grown=realloc(model->entries,capacity*sizeof(*grown))))return -1;
 	model->entries=grown,model->capacity=capacity;
@@ -217,6 +217,29 @@ static int compare_entries(const void*a,const void*b){
 	const busmgr_entry*x=a,*y=b;
 	int result=strcmp(x->path,y->path);
 	return result?result:strcmp(x->name,y->name);
+}
+
+static int compare_entry_order(const void*a,const void*b){
+	return compare_entries(*(busmgr_entry*const*)a,*(busmgr_entry*const*)b);
+}
+
+/* Sorting pointers moves each entry once instead of through every merge. */
+static void sort_entries(busmgr_model*model){
+	busmgr_entry*scratch,**order;
+	size_t count=model->count,index;
+	if(count<2)return;
+	scratch=malloc(count*sizeof(*scratch));
+	order=malloc(count*sizeof(*order));
+	if(!scratch||!order)goto out;
+	memcpy(scratch,model->entries,count*sizeof(*scratch));
+	for(index=0;index<count;index++)order[index]=&scratch[index];
+	qsort(order,count,sizeof(*order),compare_entry_order);
+	for(index=0;index<count;index++)model->entries[index]=*order[index];
+	free(order);free(scratch);
+	return;
+out:
+	free(order);free(scratch);
+	qsort(model->entries,count,sizeof(*model->entries),compare_entries);
 }
 
 static bool contains_ci(const char*haystack,const char*needle){
@@ -511,7 +534,7 @@ int busmgr_refresh(busmgr_model*model){
 	}
 	for(size_t i=0;i<old_count;i++)free(old_entries[i].description);
 	free(old_entries);
-	qsort(model->entries,model->count,sizeof(*model->entries),compare_entries);
+	sort_entries(model);
 	model->refresh_due=false;
 	model->error=BUSMGR_ERROR_NONE,model->error_code=0;
 	path=model->path[0]?model->path:default_path(model);
