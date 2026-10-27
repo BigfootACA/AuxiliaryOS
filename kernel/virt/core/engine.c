@@ -2,12 +2,12 @@
 
 #include"vm-objects.h"
 #include<errno.h>
+#include<kernel/mm/page.h>
 
 static bool valid_engine(const virt_engine*engine){
 	if(!engine||!engine->name||!engine->ops||engine->kind==VIRT_ENGINE_AUTO)return false;
 	const virt_engine_ops*ops=engine->ops;
-	return ops->probe&&ops->create_vm&&ops->destroy_vm&&ops->replace_memory&&ops->create_vcpu&&ops->destroy_vcpu&&
-		ops->get_state&&ops->set_state&&ops->run&&ops->stop;
+	return ops->probe&&ops->create_vm&&ops->destroy_vm&&ops->create_vcpu&&ops->destroy_vcpu&&ops->run&&ops->stop;
 }
 
 const virt_engine*virt_engine_select(virt_engine_kind kind,unsigned ipa_bits,virt_engine_info*info){
@@ -38,13 +38,32 @@ const virt_engine*virt_engine_select(virt_engine_kind kind,unsigned ipa_bits,vir
 			error=EPROTO;
 			continue;
 		}
-		unsigned required=VIRT_ENGINE_BOUNDED_RUN|VIRT_ENGINE_REPLACE_MEMORY;
-		if(!candidate.max_vcpus||!candidate.state_size||!candidate.max_budget_us||(candidate.features&required)!=required){
+		const virt_engine_ops*ops=engine->ops;
+		bool state=candidate.capabilities&VIRT_CAP_STATE;
+		bool memory=candidate.capabilities&VIRT_CAP_DEDICATED_MEMORY;
+		bool boot=candidate.capabilities&VIRT_CAP_IMAGE_BOOT;
+		if(!candidate.max_vcpus||
+			(state&&(!candidate.state_size||!ops->get_state||!ops->set_state))||
+			(!state&&candidate.state_size)||
+			(memory&&(!ops->alloc_memory||!ops->copy_memory||!ops->reclaim_memory))||
+			(boot&&(!memory||!ops->boot||!ops->halt_vm||!ops->reset_vm||!ops->shutdown_vm))||
+			((candidate.capabilities&VIRT_CAP_MMIO_COMPLETION)&&!ops->complete_mmio)||
+			((candidate.capabilities&VIRT_CAP_DOORBELL)&&!ops->doorbell)||
+			((candidate.features&VIRT_ENGINE_REPLACE_MEMORY)&&!ops->replace_memory)||
+			(candidate.run_model==VIRT_RUN_BOUNDED&&(!candidate.max_budget_us||!(candidate.features&VIRT_ENGINE_BOUNDED_RUN)))||
+			(candidate.run_model==VIRT_RUN_PROXY&&(!ops->halt_vm||candidate.max_budget_us||(candidate.features&VIRT_ENGINE_BOUNDED_RUN)))||
+			candidate.run_model>VIRT_RUN_PROXY){
 			error=EPROTO;
 			continue;
 		}
 		if(ipa_bits&&(ipa_bits<candidate.min_ipa_bits||ipa_bits>candidate.max_ipa_bits))continue;
 		if(selected&&selected->priority>=engine->priority)continue;
+		if(candidate.capabilities&VIRT_CAP_DOORBELL)candidate.capabilities|=VIRT_CAP_IRQFD;
+		if(candidate.capabilities&VIRT_CAP_MMIO_COMPLETION)candidate.capabilities|=VIRT_CAP_IOEVENTFD;
+		if(state&&(candidate.features&VIRT_ENGINE_REPLACE_MEMORY)){
+			candidate.capabilities|=VIRT_CAP_DEDICATED_MEMORY;
+			candidate.max_memory_size=VIRT_MEMORY_SLOT_COUNT*(PAGE_SIZE<<9);
+		}
 		candidate.name=engine->name;
 		candidate.kind=engine->kind;
 		selected=engine;

@@ -17,12 +17,14 @@ struct virt_vm{
 	unsigned active;
 	bool updating;
 	bool stopped;
+	bool destroyed;
 	bool revoked;
 	unsigned invalidating;
 	uint64_t invalidate_epoch;
 	int engine_error;
 	virt_memory_view*memory;
 	virt_vcpu*vcpus;
+	size_t owned_size;
 };
 
 struct virt_vcpu{
@@ -36,5 +38,6 @@ struct virt_vcpu{
 };
 
 extern const virt_engine*virt_engine_select(virt_engine_kind kind,unsigned ipa_bits,virt_engine_info*info);
+extern int virt_vm_install_memory_locked(virt_vm*vm,virt_memory_view*next);
 
 #endif

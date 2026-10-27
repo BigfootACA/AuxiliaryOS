@@ -59,7 +59,8 @@ virt_memory_view*virt_vm_memory(virt_vm*vm){
 }
 
 /* vm->control serializes publication; source invalidation never takes it. */
-static int install_memory_locked(virt_vm*vm,virt_memory_view*next){
+int virt_vm_install_memory_locked(virt_vm*vm,virt_memory_view*next){
+	if(!(vm->info.features&VIRT_ENGINE_REPLACE_MEMORY))return ENOTSUP;
 	virt_memory_view*old=vm->memory;
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 	int result=0;
@@ -92,9 +93,10 @@ int virt_vm_update_slot(virt_vm*vm,unsigned id,const virt_memory_slot*slot){
 	if(!vm)return EINVAL;
 	int result=mutex_lock(&vm->control);
 	if(result)return result;
+	if(vm->owned_size){mutex_unlock(&vm->control);return EBUSY;}
 	virt_memory_view*next=virt_memory_view_replace(vm->memory,id,slot);
 	if(!next)result=errno?:ENOMEM;
-	else result=install_memory_locked(vm,next);
+	else result=virt_vm_install_memory_locked(vm,next);
 	virt_memory_view_unref(next);
 	mutex_unlock(&vm->control);
 	return result;
@@ -105,8 +107,9 @@ int virt_vm_replace_memory(virt_vm*vm,virt_memory_view*expected,virt_memory_view
 	if(virt_memory_view_generation(next)<=virt_memory_view_generation(expected))return EINVAL;
 	int result=mutex_lock(&vm->control);
 	if(result)return result;
-	if(vm->memory!=expected)result=EAGAIN;
-	else result=install_memory_locked(vm,next);
+	if(vm->owned_size)result=EBUSY;
+	else if(vm->memory!=expected)result=EAGAIN;
+	else result=virt_vm_install_memory_locked(vm,next);
 	mutex_unlock(&vm->control);
 	return result;
 }
@@ -115,8 +118,9 @@ int virt_vm_rearm_memory(virt_vm*vm,virt_memory_view*expected){
 	if(!vm||!expected)return EINVAL;
 	int result=mutex_lock(&vm->control);
 	if(result)return result;
-	if(vm->memory!=expected)result=EAGAIN;
-	else result=install_memory_locked(vm,expected);
+	if(vm->owned_size)result=EBUSY;
+	else if(vm->memory!=expected)result=EAGAIN;
+	else result=virt_vm_install_memory_locked(vm,expected);
 	mutex_unlock(&vm->control);
 	return result;
 }
@@ -160,6 +164,13 @@ int virt_vm_stop(virt_vm*vm){
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 	vm->stopped=true;
 	for(virt_vcpu*vcpu=vm->vcpus;vcpu;vcpu=vcpu->next)virt_vcpu_stop(vcpu);
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	if(vm->engine->ops->halt_vm)result=vm->engine->ops->halt_vm(vm->backend);
+	if(result){
+		mutex_unlock(&vm->control);
+		return result;
+	}
+	flags=spinlock_lock_irqsave(&vm->lock);
 	/* Closing a memory source must finish active accesses before removing
 	 * its MM subscription. No source-MM lock is held at this boundary. */
 	while(vm->active){

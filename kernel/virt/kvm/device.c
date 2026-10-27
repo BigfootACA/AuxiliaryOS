@@ -53,7 +53,7 @@ static int device_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn
 		case KVM_CREATE_VM: return kvm_create_vm(mm,value,result);
 		case KVM_CHECK_EXTENSION:{
 			virt_engine_info info;
-			if(virt_engine_query(VIRT_ENGINE_AUTO,&info))return kvm_capability(NULL,value,result);
+			if(virt_engine_query(VIRT_ENGINE_ARM64_NVHE,&info))return kvm_capability(NULL,value,result);
 			return kvm_capability(&info,value,result);
 		}
 		default:return EINVAL;

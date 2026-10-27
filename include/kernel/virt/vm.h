@@ -30,6 +30,16 @@ extern int virt_vm_invalidate_start(virt_vm*vm);
 extern void virt_vm_invalidate_end(virt_vm*vm);
 extern bool virt_vm_memory_revoked(virt_vm*vm);
 extern int virt_vm_stop(virt_vm*vm);
+extern int virt_vm_capability(const virt_vm*vm,virt_capability capability);
+extern int virt_vm_alloc_memory(virt_vm*vm,size_t size);
+extern int virt_vm_copy_memory(virt_vm*vm,size_t offset,void*data,size_t size,bool write);
+extern int virt_vm_boot(virt_vm*vm,const virt_boot*boot);
+extern int virt_vm_reset(virt_vm*vm);
+extern int virt_vm_reclaim_memory(virt_vm*vm);
+/* Final teardown returns an error while remote ownership is still uncertain. */
+extern int virt_vm_shutdown(virt_vm*vm);
+extern int virt_vm_doorbell(virt_vm*vm,unsigned label,uint64_t flags);
+extern int virt_vcpu_complete_mmio(virt_vcpu*vcpu,uint64_t data,bool fault);
 
 extern virt_vcpu*virt_vcpu_create(virt_vm*vm,unsigned id);
 extern virt_vcpu*virt_vcpu_ref(virt_vcpu*vcpu);

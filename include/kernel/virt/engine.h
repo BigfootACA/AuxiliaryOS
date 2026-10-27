@@ -18,6 +18,31 @@ typedef enum virt_architecture{
 	VIRT_ARCH_ARM64=1,
 }virt_architecture;
 
+typedef enum virt_run_model{
+	VIRT_RUN_BOUNDED,
+	VIRT_RUN_PROXY,
+}virt_run_model;
+
+typedef enum virt_capability{
+	VIRT_CAP_STATE=1U<<0,
+	VIRT_CAP_IMAGE_BOOT=1U<<1,
+	VIRT_CAP_DEDICATED_MEMORY=1U<<2,
+	VIRT_CAP_MMIO_COMPLETION=1U<<3,
+	VIRT_CAP_DOORBELL=1U<<4,
+	VIRT_CAP_MEMORY_SHARE=1U<<5,
+	VIRT_CAP_MEMORY_LEND=1U<<6,
+	VIRT_CAP_IRQFD=1U<<7,
+	VIRT_CAP_IOEVENTFD=1U<<8,
+}virt_capability;
+
+typedef struct virt_boot{
+	uint64_t address;
+	uint64_t entry;
+	uint64_t dtb_offset;
+	uint64_t dtb_size;
+	bool lend;
+}virt_boot;
+
 typedef enum virt_engine_feature{
 	VIRT_ENGINE_BOUNDED_RUN=1U<<0,
 	VIRT_ENGINE_SHARED_TRANSLATION=1U<<1,
@@ -134,6 +159,8 @@ typedef enum virt_exit_reason{
 	VIRT_EXIT_CANCELLED,
 	VIRT_EXIT_INTERNAL,
 	VIRT_EXIT_ERET,
+	VIRT_EXIT_MMIO_DATA,
+	VIRT_EXIT_SHUTDOWN,
 }virt_exit_reason;
 
 typedef struct virt_exit{
@@ -141,6 +168,12 @@ typedef struct virt_exit{
 	uint64_t memory_generation;
 	bool memory_invalidated;
 	union{
+		struct{
+			uint64_t address;
+			uint64_t data;
+			unsigned size;
+			bool write;
+		}mmio;
 		struct{
 			uint64_t esr;
 			uint64_t far;
@@ -155,17 +188,20 @@ typedef struct virt_engine_info{
 	virt_engine_kind kind;
 	virt_architecture architecture;
 	unsigned features;
+	unsigned capabilities;
+	virt_run_model run_model;
 	unsigned max_vcpus;
 	unsigned min_ipa_bits;
 	unsigned max_ipa_bits;
 	unsigned max_budget_us;
 	size_t state_size;
+	size_t max_memory_size;
 }virt_engine_info;
 
-/* Providers have kernel-image lifetime. probe reports the actual current
- * environment. All providers of an architecture share its state-bank ABI.
- * run must preempt guest execution within its budget even with guest IRQs
- * masked; host preparation/cache work and scheduling are outside that budget.
+/* Providers have kernel-image lifetime. Register-capable providers share
+ * their architecture's state ABI. Bounded providers must preempt execution
+ * within the requested budget even with guest IRQs masked; proxy providers
+ * accept zero budget and return according to their hypervisor's run model.
  * stop only posts a cancellation request and must never block or allocate.
  * replace_memory is transactional: any error retains the previous root. */
 typedef struct virt_engine_ops{
@@ -188,6 +224,15 @@ typedef struct virt_engine_ops{
 	/* Nonblocking and concurrent with run; reflected by the next bounded
 	 * guest entry. The caller retains the vCPU for this operation. */
 	int(*set_interrupt)(void*backend,virt_cpu_line line,bool asserted);
+	int(*alloc_memory)(void*backend,size_t size);
+	int(*copy_memory)(void*backend,size_t offset,void*data,size_t size,bool write);
+	int(*boot)(void*backend,const virt_boot*boot);
+	int(*halt_vm)(void*backend);
+	int(*reset_vm)(void*backend);
+	int(*reclaim_memory)(void*backend);
+	int(*complete_mmio)(void*backend,uint64_t data,bool fault);
+	int(*doorbell)(void*backend,unsigned label,uint64_t flags);
+	int(*shutdown_vm)(void*backend);
 }virt_engine_ops;
 
 typedef struct virt_engine{

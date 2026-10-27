@@ -62,6 +62,7 @@ static bool take_cpu(virt_vcpu*vcpu){
 }
 
 int virt_vcpu_get_state(virt_vcpu*vcpu,void*state,size_t size){
+	if(vcpu&&!(vcpu->vm->info.capabilities&VIRT_CAP_STATE))return ENOTSUP;
 	if(!vcpu||!state||size!=vcpu->vm->info.state_size)return EINVAL;
 	if(!take_cpu(vcpu))return EBUSY;
 	int result=vcpu->vm->engine->ops->get_state(vcpu->backend,state);
@@ -70,6 +71,7 @@ int virt_vcpu_get_state(virt_vcpu*vcpu,void*state,size_t size){
 }
 
 int virt_vcpu_set_state(virt_vcpu*vcpu,const void*state,size_t size){
+	if(vcpu&&!(vcpu->vm->info.capabilities&VIRT_CAP_STATE))return ENOTSUP;
 	if(!vcpu||!state||size!=vcpu->vm->info.state_size)return EINVAL;
 	if(!take_cpu(vcpu))return EBUSY;
 	uintn_t flags=spinlock_lock_irqsave(&vcpu->vm->lock);
@@ -109,7 +111,10 @@ int virt_vcpu_run(virt_vcpu*vcpu,unsigned budget_us,virt_exit*exit){
 }
 
 int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned run_flags,virt_exit*exit){
-	if(!vcpu||!exit||!budget_us||budget_us>vcpu->vm->info.max_budget_us)return EINVAL;
+	if(!vcpu||!exit)return EINVAL;
+	if(vcpu->vm->info.run_model==VIRT_RUN_BOUNDED){
+		if(!budget_us||budget_us>vcpu->vm->info.max_budget_us)return EINVAL;
+	}else if(budget_us)return ENOTSUP;
 	unsigned known=VIRT_RUN_UNCHANGED_TRANSLATION_WRITES|VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_FAULT_TRAPS|
 		VIRT_RUN_ARM64_NV_AT|VIRT_RUN_ARM64_NV_REGISTERS|VIRT_RUN_ARM64_NV_SCTLR_WRITES|
 		VIRT_RUN_ARM64_NV_ZERO_VBAR|VIRT_RUN_ARM64_NV_RESTORE_VBAR|VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS|
@@ -167,6 +172,15 @@ int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned run_flags,vir
 	}
 	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
 	virt_vcpu_unref(vcpu);
+	return result;
+}
+
+int virt_vcpu_complete_mmio(virt_vcpu*vcpu,uint64_t data,bool fault){
+	if(!vcpu)return EINVAL;
+	if(virt_vm_capability(vcpu->vm,VIRT_CAP_MMIO_COMPLETION))return ENOTSUP;
+	if(!take_cpu(vcpu))return EBUSY;
+	int result=vcpu->vm->engine->ops->complete_mmio(vcpu->backend,data,fault);
+	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
 	return result;
 }
 

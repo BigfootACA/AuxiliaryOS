@@ -88,7 +88,7 @@ int kvm_create_vm(mm_struct*mm,uint64_t type,intn_t*result){
 	if(!mm||type&~KVM_VM_TYPE_ARM_IPA_SIZE_MASK)return EINVAL;
 	unsigned bits=type?type:40;
 	virt_engine_info info;
-	if(virt_engine_query(VIRT_ENGINE_AUTO,&info))return ENODEV;
+	if(virt_engine_query(VIRT_ENGINE_ARM64_NVHE,&info))return ENODEV;
 	if(info.architecture!=VIRT_ARCH_ARM64||info.state_size!=sizeof(arm64_native_state))return ENODEV;
 	if(bits<info.min_ipa_bits||bits>info.max_ipa_bits)return EINVAL;
 	int fd=fd_reserve(0);

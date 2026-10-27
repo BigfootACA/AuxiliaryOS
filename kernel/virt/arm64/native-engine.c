@@ -11,6 +11,7 @@ static int native_probe(virt_engine_info*info){
 	if(result)return result;
 	*info=(virt_engine_info){
 		.architecture=VIRT_ARCH_ARM64,
+		.capabilities=VIRT_CAP_STATE,
 		.features=VIRT_ENGINE_BOUNDED_RUN|VIRT_ENGINE_SHARED_TRANSLATION|VIRT_ENGINE_REPLACE_MEMORY|
 			VIRT_ENGINE_FP_STATE|VIRT_ENGINE_INVALIDATE_MEMORY|VIRT_ENGINE_CPU_IRQ_LINES|VIRT_ENGINE_UNCHANGED_TRANSLATION_WRITES,
 		.max_vcpus=ARM64_NATIVE_MAX_VCPUS,
