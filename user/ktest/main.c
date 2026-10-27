@@ -4847,6 +4847,262 @@ static int mount_retry(const char*source,const char*target,const char*type){
 	return r;
 }
 
+static bool rofs_at(const char*path,off_t offset,const void*want,size_t length,bool exact){
+	const uint8_t*expected=want;
+	char buffer[256];
+	int fd=open(path,O_RDONLY);
+	bool equal=true;
+	if(fd<0)return false;
+	if(lseek(fd,offset,SEEK_SET)!=offset){
+		close(fd);
+		return false;
+	}
+	while(length){
+		size_t part=length<sizeof(buffer)?length:sizeof(buffer);
+		if(read(fd,buffer,part)!=(ssize_t)part||memcmp(buffer,expected,part)){
+			equal=false;
+			break;
+		}
+		expected+=part;
+		length-=part;
+	}
+	if(equal&&exact){
+		uint8_t extra;
+		equal=read(fd,&extra,1)==0;
+	}
+	close(fd);
+	return equal;
+}
+
+static bool rofs_equal(const char*path,const void*want,size_t length){
+	return rofs_at(path,0,want,length,true);
+}
+
+static bool rofs_prefix(const char*path,off_t offset,const void*want,size_t length){
+	return rofs_at(path,offset,want,length,false);
+}
+
+static bool rofs_zeroes(const char*path,off_t offset,size_t length){
+	uint8_t buffer[64];
+	int fd=open(path,O_RDONLY);
+	bool zero=true;
+	if(fd<0||lseek(fd,offset,SEEK_SET)!=offset){
+		if(fd>=0)close(fd);
+		return false;
+	}
+	while(length){
+		size_t part=length<sizeof(buffer)?length:sizeof(buffer);
+		if(read(fd,buffer,part)!=(ssize_t)part){
+			zero=false;
+			break;
+		}
+		for(size_t i=0;i<part;i++)if(buffer[i])zero=false;
+		if(!zero)break;
+		length-=part;
+	}
+	close(fd);
+	return zero;
+}
+
+struct rofs_dirent{
+	uint64_t ino;
+	int64_t offset;
+	uint16_t length;
+	uint8_t type;
+	char name[];
+};
+
+static void test_rofs_encrypted(const char*target){
+	static const char directory[]="/encrypted";
+	char path[512],encoded[256],name[256],block[2];
+	struct rofs_dirent*entry;
+	int fd,n;
+	bool found=false,denied=false;
+	snprintf(path,sizeof(path),"%s%s",target,directory);
+	if((fd=open(path,O_RDONLY|O_DIRECTORY))<0){
+		check(false,"list an encrypted f2fs directory");
+		return;
+	}
+	while((n=syscall(SYS_GETDENTS64,fd,(uintn_t)name,sizeof(name),0,0,0))>0){
+		for(size_t offset=0;offset<(size_t)n;offset+=entry->length){
+			entry=(struct rofs_dirent*)(name+offset);
+			if(!entry->length)break;
+			if(strcmp(entry->name,".")&&strcmp(entry->name,"..")){
+				strlcpy(encoded,entry->name,sizeof(encoded));
+				found=true;
+				break;
+			}
+		}
+		if(found)break;
+	}
+	close(fd);
+	if(!found){
+		check(false,"read the encoded encrypted f2fs filename");
+		return;
+	}
+	bool safe=true;
+	for(size_t i=0;encoded[i];i++)if(!((encoded[i]>='A'&&encoded[i]<='Z')||
+		(encoded[i]>='a'&&encoded[i]<='z')||(encoded[i]>='0'&&encoded[i]<='9')||
+		encoded[i]=='-'||encoded[i]=='_'))safe=false;
+	check(safe,"encrypted filenames use a pathname-safe encoding");
+	snprintf(path,sizeof(path),"%s%s/%s",target,directory,encoded);
+	if((fd=open(path,O_RDONLY))>=0){
+		errno=0;
+		denied=read(fd,block,sizeof(block))<0&&errno==ENOKEY;
+		close(fd);
+	}else denied=errno==ENOKEY;
+	check(denied,"encrypted f2fs data is unavailable without a key");
+}
+
+static void test_readonly_filesystems(void){
+	static const char*const types[]={"exfat","ntfs","f2fs"};
+	static const bool enabled[]={
+#ifdef CONFIG_EXFAT_FS
+		true,
+#else
+		false,
+#endif
+#ifdef CONFIG_NTFS_FS
+		true,
+#else
+		false,
+#endif
+#ifdef CONFIG_F2FS_FS
+		true,
+#else
+		false,
+#endif
+	};
+	static const long magics[]={0x2011bab0L,0x5346544eL,0xf2f52010L};
+	static const char manifest[]="read-only filesystem fixture\n";
+	static const char deep[]="deep leaf fixture\n";
+	static const char unicode[]="unicode fixture\n";
+	static const char big_head[]="big-head\n";
+	static const char big_middle[]="big-middle\n";
+	static const char big_tail[]="big-tail\n";
+	static const char sparse_head[]="head\n";
+	static const char sparse_tail[]="tail\n";
+	static const char line[]="f2fs compression fixture line 0123456789\n";
+	static const char*const corrupt[]={"/dev/vdb4","/dev/vdb5","/dev/vdb6"};
+	struct stat device,st;
+	struct statfs fsinfo;
+	char source[32],target[64],path[128],link[128];
+	int before_passed=passed,before_failed=failed,fd;
+
+	if(stat("/dev/vdb1",&device)!=0){
+		printf("  skip: no read-only filesystem regression disk on this boot\n");
+		return;
+	}
+	for(size_t index=0;index<ARRAYLEN(types);index++){
+		if(!enabled[index])continue;
+		bool links=index!=0;
+		size_t compressed_size=(sizeof(line)-1U)*4096U;
+		char*compressed=malloc(compressed_size);
+		if(!compressed){
+			check(false,"allocate the compressed file reference");
+			continue;
+		}
+		snprintf(source,sizeof(source),"/dev/vdb%u",(unsigned)index+1);
+		snprintf(target,sizeof(target),"/tmp/ktest-rofs-%s",types[index]);
+		check(mkdir(target,0755)==0||errno==EEXIST,"create a read-only filesystem mount point");
+		errno=0;
+		fd=mount(source,target,types[index],0,"rw");
+		check(fd==-1&&errno==EROFS,
+			"a read-only filesystem refuses an rw mount");
+		errno=0;
+		if((fd=mount(source,target,types[index],0,NULL))!=0){
+			check(false,"mount a populated read-only filesystem");
+			free(compressed);
+			continue;
+		}
+		check(statfs(target,&fsinfo)==0&&fsinfo.f_type==magics[index]&&
+			fsinfo.f_bsize>0&&fsinfo.f_blocks>=fsinfo.f_bfree&&
+			(fsinfo.f_flags&ST_RDONLY),
+			"read-only statfs reports the format and free blocks");
+
+		snprintf(path,sizeof(path),"%s/manifest.txt",target);
+		check(rofs_equal(path,manifest,sizeof(manifest)-1),
+			"read the host-created manifest");
+		snprintf(path,sizeof(path),"%s/deep/one/two/three/four/leaf.txt",target);
+		check(rofs_equal(path,deep,sizeof(deep)-1),"walk a deep directory tree");
+		snprintf(path,sizeof(path),"%s/unicode-\344\270\226\347\225\214-\303\237.txt",target);
+		check(rofs_equal(path,unicode,sizeof(unicode)-1),"look up a UTF-8 filename");
+
+		snprintf(path,sizeof(path),"%s/big.bin",target);
+		check(stat(path,&st)==0&&st.st_size==2*1024*1024,"report the big file size");
+		check(rofs_prefix(path,0,big_head,sizeof(big_head)-1),"read the big file head");
+		check(rofs_zeroes(path,sizeof(big_head)-1,1048576-(sizeof(big_head)-1)),
+			"read the first big file hole");
+		check(rofs_prefix(path,1048576,big_middle,sizeof(big_middle)-1),
+			"read the big file middle");
+		check(rofs_prefix(path,2097143,big_tail,sizeof(big_tail)-1),
+			"read the big file tail");
+
+		snprintf(path,sizeof(path),"%s/sparse.bin",target);
+		check(stat(path,&st)==0&&st.st_size==128*1024,"report the sparse file size");
+		check(rofs_prefix(path,0,sparse_head,sizeof(sparse_head)-1),"read the sparse file head");
+		check(rofs_zeroes(path,sizeof(sparse_head)-1,131067-(sizeof(sparse_head)-1)),
+			"read a sparse hole as zeroes");
+		check(rofs_prefix(path,131067,sparse_tail,sizeof(sparse_tail)-1),
+			"read the sparse file tail");
+
+		if(links){
+			struct stat hard;
+			snprintf(path,sizeof(path),"%s/manifest.txt",target);
+			snprintf(link,sizeof(link),"%s/hardlink.txt",target);
+			check(stat(path,&st)==0&&stat(link,&hard)==0&&
+				st.st_ino==hard.st_ino&&rofs_equal(link,manifest,sizeof(manifest)-1),
+				"hard links share one inode");
+			snprintf(path,sizeof(path),"%s/symlink",target);
+			memzero(link,sizeof(link));
+			check(readlink(path,link,sizeof(link))==12&&
+				!memcmp(link,"manifest.txt",12),"read a reparse symbolic link");
+		}
+
+		snprintf(path,sizeof(path),"%s/%scompressed.txt",target,index==1?"compressed/":"");
+		memset(compressed,0,compressed_size);
+		for(size_t i=0;i<4096;i++)memcpy(compressed+i*(sizeof(line)-1),line,sizeof(line)-1);
+		check(rofs_equal(path,compressed,compressed_size),
+			"decompress the populated text file");
+		free(compressed);
+
+		if(index==2)test_rofs_encrypted(target);
+		snprintf(path,sizeof(path),"%s/manifest.txt",target);
+		errno=0;
+		fd=open(path,O_WRONLY);
+		check(fd<0&&errno==EROFS,"deny write access to an existing file");
+		if(fd>=0)close(fd);
+		snprintf(path,sizeof(path),"%s/new-file",target);
+		errno=0;
+		fd=open(path,O_WRONLY|O_CREAT,0644);
+		check(fd<0&&errno==EROFS,"deny file creation on a read-only mount");
+		if(fd>=0)close(fd);
+		snprintf(path,sizeof(path),"%s/manifest.txt",target);
+		errno=0;
+		check(unlink(path)<0&&errno==EROFS,"deny unlink on a read-only mount");
+		fd=open(path,O_RDONLY);
+		if(fd>=0){
+			errno=0;
+			check(umount(target)<0&&errno==EBUSY,"keep a mount alive while a file is open");
+			close(fd);
+		}else check(false,"open a file for the mount lifetime check");
+		check(umount(target)==0,"unmount the read-only filesystem");
+		check(mount(source,target,types[index],0,NULL)==0&&
+			rofs_equal(path,manifest,sizeof(manifest)-1)&&umount(target)==0,
+			"remount and release filesystem resources");
+	}
+	for(size_t index=0;index<ARRAYLEN(corrupt);index++){
+		if(!enabled[index])continue;
+		snprintf(target,sizeof(target),"/tmp/ktest-rofs-corrupt-%zu",index);
+		check(mkdir(target,0755)==0||errno==EEXIST,"create a corrupt image mount point");
+		errno=0;
+		check(mount(corrupt[index],target,types[index],0,NULL)<0&&errno!=0,
+			"a corrupt image is rejected without crashing");
+		umount(target);
+	}
+	printf("  rofs: %d passed, %d failed\n",passed-before_passed,failed-before_failed);
+}
+
 static void test_ext_filesystems(void){
 	static const char*const types[]={"ext2","ext3","ext4"};
 	static const char fixture[]="persistent ext filesystem fixture\n";
@@ -10833,6 +11089,7 @@ int main(int argc,char**argv){
 			{"ktools",test_ktools},{"toolbox-copy",test_toolbox_copy_safety},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
 			{"shell-cmdsubst",test_shell_cmdsubst},
+			{"rofs",test_readonly_filesystems},
 		};
 		char list[256],*save=NULL;
 		snprintf(list,sizeof(list),"%s",argv[2]);
@@ -10890,6 +11147,7 @@ int main(int argc,char**argv){
 	test_fd();
 	test_procfs();
 	test_mount_statfs();
+	test_readonly_filesystems();
 	test_ext_filesystems();
 	test_dup();
 	test_fcntl();

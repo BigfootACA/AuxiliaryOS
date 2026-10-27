@@ -98,6 +98,19 @@ gadget_cmdline(){
 	printf '%s\n' "$out"
 }
 
+check_cmdline(){
+	awk '
+		/Command line: /{
+			sub(/^.*Command line: /, "");gsub(/\r/, "");seen=1;count=0
+			for(i=1;i<=NF;i++)if($i~/^usb_gadget_functions=/){
+				count++;if($i!="usb_gadget_functions=adb")bad=1
+			}
+			if(count!=1)bad=1
+		}
+		END{exit !(seen&&!bad)}
+	' "$1"
+}
+
 cleanup(){
 	[ "$KEEP" = 1 ]&&{ echo "logs kept in $LOGDIR";return; }
 	rm -rf "$LOGDIR"
@@ -119,6 +132,7 @@ say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 
 EXT_DISK="$LOGDIR/ext-regression.img"
 DRIVER_INITRAMFS="$BUILD_DIR/test-initramfs.cpio"
+ROFS_DISK="$LOGDIR/rofs-regression.img"
 
 # ---------------------------------------------------------------- device tree
 #
@@ -157,10 +171,15 @@ run_case(){
 	case "$args" in
 		*driver_selftest=all*)extra="-m 512 -initrd $DRIVER_INITRAMFS";;
 	esac
-	if [ "$storage" = ext ];then
+	if [ "$storage" = rofs ]||[ "$storage" = ext-rofs ];then
+		extra="$extra -drive if=none,file=$ROFS_DISK,format=raw,id=rofsdisk"
+		extra="$extra -device virtio-blk-pci,drive=rofsdisk"
+	fi
+	if [ "$storage" = ext ]||[ "$storage" = ext-rofs ];then
 		extra="$extra -drive if=none,file=$EXT_DISK,format=raw,id=extdisk"
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
-	elif [ "$storage" = gpu ];then
+	fi
+	if [ "$storage" = gpu ];then
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
 	elif [ "$storage" = ramfb ];then
 		extra="$extra -device ramfb"
@@ -174,6 +193,11 @@ run_case(){
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
 		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1;then
 		echo "FAIL $name: qemu did not complete the boot"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	if ! check_cmdline "$log";then
+		echo "FAIL $name: running command line is not ADB-only"
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
@@ -245,7 +269,7 @@ run_backtrace_case(){
 		FAILURES=$((FAILURES+1))
 		return
 	fi
-	if ! awk '
+	if ! check_cmdline "$log"||! awk '
 		/Catch unhandled exception in kernel/{fatal=1}
 		fatal&&/Stack backtrace:/{trace=1}
 		trace&&/#0 ELR .*backtrace_test_fault/{if(order==0)order=1;next}
@@ -375,6 +399,11 @@ run_uefi_case(){
 		FAILURES=$((FAILURES+1))
 		return
 	fi
+	if ! check_cmdline "$log";then
+		echo "FAIL $name: running command line is not ADB-only"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
 
 	local problems bad_suites
 	problems=$(grep -acE \
@@ -435,6 +464,19 @@ if ! "$TOPDIR/utils/ext-test-image.sh" create "$EXT_DISK" \
 	>"$LOGDIR/ext-image.log" 2>&1;then
 	echo "FAIL: create ext regression disk"
 	tail -30 "$LOGDIR/ext-image.log"
+	exit 1
+fi
+if [ -n "${ROFS_TEST_DISK:-}" ];then
+	if ! (cd "$(dirname "$ROFS_TEST_DISK")"&&sha256sum -c "$(basename "$ROFS_TEST_DISK").sha256")||
+	! cp --reflink=auto "$ROFS_TEST_DISK" "$ROFS_DISK";then
+		echo "FAIL: copy verified read-only filesystem regression disk"
+		exit 1
+	fi
+	(cd "$LOGDIR"&&sha256sum rofs-regression.img >rofs-regression.img.sha256)
+elif ! "$TOPDIR/utils/rofs-test-image.sh" create "$ROFS_DISK" \
+	>"$LOGDIR/rofs-image.log" 2>&1;then
+	echo "FAIL: create read-only filesystem regression disk"
+	tail -30 "$LOGDIR/rofs-image.log"
 	exit 1
 fi
 
@@ -619,7 +661,7 @@ expect_in "boot-config" "$LOGDIR/boot-config.log" \
 # syscall tracing emits well over one hundred thousand serial lines and can
 # dominate the test runtime on a busy host. The short SMP kernel-only run
 # above still captures the verbose boot diagnostics.
-run_case "all-smp1"  1 yes "loglevel=7 $FULL" ext
+run_case "all-smp1"  1 yes "loglevel=7 $FULL" ext-rofs
 
 # Without an initrd, which is a different root filesystem entirely. One and
 # four CPUs cover both the uniprocessor and SMP scheduler paths; a two-CPU run
@@ -642,6 +684,16 @@ if "$TOPDIR/utils/ext-test-image.sh" verify "$EXT_DISK" \
 else
 	echo "FAIL ext: e2fsck found an inconsistent guest filesystem"
 	tail -30 "$LOGDIR/ext-fsck.log"
+	FAILURES=$((FAILURES+1))
+fi
+
+TESTS=$((TESTS+1))
+if "$TOPDIR/utils/rofs-test-image.sh" verify "$ROFS_DISK" \
+	>"$LOGDIR/rofs-fsck.log" 2>&1;then
+	say "  ok   read-only filesystem images are unchanged and pass fsck"
+else
+	echo "FAIL rofs: a guest mounted image changed or is inconsistent"
+	tail -30 "$LOGDIR/rofs-fsck.log"
 	FAILURES=$((FAILURES+1))
 fi
 

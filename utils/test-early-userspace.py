@@ -30,7 +30,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(['dtc', '-I', 'dtb', '-O', 'dtb', '-o', str(dtb), str(dtb)],
                    check=True, stderr=subprocess.DEVNULL)
-    args = 'loglevel=6'
+    args = 'loglevel=6 usb_gadget_functions=adb'
     if degraded:
         args += ' rdinit=/bin/sh init.core_wait=1 init.core_timeout_ms=100'
     if real_config:
@@ -64,6 +64,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             guest.stdin.flush()
 
         try:
+            receive(b'Command line: ' + args.encode())
             if not degraded:
                 receive(b'login: ')
                 send('root')
