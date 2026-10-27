@@ -945,10 +945,11 @@ int display_capture(
 	return r;
 }
 
-int display_device_init(
+static int display_device_init_common(
 	display_device*display,device*dev,
 	void*buffer,size_t buffer_length,
-	const display_mode*modes,size_t mode_count,size_t current_mode
+	const display_mode*modes,size_t mode_count,size_t current_mode,
+	bool announce
 ){
 	size_t i,j,required;
 	uint32_t width_mm,height_mm;
@@ -989,9 +990,27 @@ int display_device_init(
 		display->registered=false;
 		return errno?:ENOMEM;
 	}
-	display_clients_notify(dev);
+	if(announce)display_clients_notify(dev);
 	display_endpoint_publish(display);
 	RET(0);
+}
+
+int display_device_init(
+	display_device*display,device*dev,void*buffer,size_t buffer_length,
+	const display_mode*modes,size_t mode_count,size_t current_mode
+){
+	return display_device_init_common(
+		display,dev,buffer,buffer_length,modes,mode_count,current_mode,true
+	);
+}
+
+int display_device_init_private(
+	display_device*display,device*dev,void*buffer,size_t buffer_length,
+	const display_mode*modes,size_t mode_count,size_t current_mode
+){
+	return display_device_init_common(
+		display,dev,buffer,buffer_length,modes,mode_count,current_mode,false
+	);
 }
 
 int display_device_unregister(display_device*display){

@@ -199,6 +199,10 @@ extern int display_device_init(
 	display_device*display,device*dev,void*buffer,size_t buffer_length,
 	const display_mode*modes,size_t mode_count,size_t current_mode
 );
+extern int display_device_init_private(
+	display_device*display,device*dev,void*buffer,size_t buffer_length,
+	const display_mode*modes,size_t mode_count,size_t current_mode
+);
 extern int display_device_unregister(display_device*display);
 /*
  * Record the physical size, 0 marking an unknown dimension. Set it before

@@ -62,6 +62,7 @@ static int screen_vconsole_worker(void*arg){
 		/* Log producers may hold the scheduler lock, so only the worker sleeps. */
 		if(!count){task_msleep(10);continue;}
 		for(unsigned i=0;i<count;i++)con->putc_fail=vconsole_putchar(&con->con,bytes[i]);
+		(void)screen_flush(con->con.screen);
 		task_yield();
 	}
 }

@@ -51,7 +51,9 @@ static int screen_console_selftest(void){
 	f->mode=(display_mode){.width=320,.height=240,.stride=1280,
 		.buffer_length=sizeof(f->pixels),.format=FORMAT_RGBA8888};
 	completion_init(&f->flushed,"console-test-flush");
-	r=display_device_init(&f->display,&f->parent,f->pixels,sizeof(f->pixels),&f->mode,1,0);
+	r=display_device_init_private(
+		&f->display,&f->parent,f->pixels,sizeof(f->pixels),&f->mode,1,0
+	);
 	if(r)goto out;
 	initialized=true;
 	if(!(console=device_create_by_driver(drv))){r=ENOMEM;goto out;}
