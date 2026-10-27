@@ -9,6 +9,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #include<kernel/core/irq.h>
 #include<kernel/time/clocksource.h>
@@ -33,9 +34,12 @@ static uint32_t ioapic_base,ioapic_count;
 static uint32_t pending_vector[256];
 static uint64_t lapic_frequency;
 static uint8_t destination;
+static uint64_t lapic_phys;
 static uint32_t isa_gsi[16];
 static uint16_t isa_flags[16];
 static irq_domain*domain;
+static spinlock io_lock=spinlock_initiator;
+static spinlock msi_lock=spinlock_initiator;
 
 struct apic_info{
 	uint64_t lapic;
@@ -175,7 +179,7 @@ void x86_apic_delay(unsigned us){
 }
 
 void x86_apic_init_cpu(void){
-	x86_write_msr(0x1b,x86_read_msr(0x1b)|BIT(11));
+	x86_write_msr(0x1b,(x86_read_msr(0x1b)&0xfff)|lapic_phys|BIT(11));
 	lapic_write(0xf0,0x100|255);
 	lapic_write(0x80,0);
 	lapic_write(0x320,TIMER_VECTOR|BIT(16));
@@ -204,20 +208,26 @@ static int set_enabled(irq_data*data,bool enable){
 	if(vector>=MSI_FIRST&&vector<MSI_END){
 		unsigned index=vector-MSI_FIRST;
 		if(!msi_used[index])return EINVAL;
-		if(enable&&msi_pending[index]){
-			unsigned retries=100000;
-			while(lapic[0x300/4]&BIT(12))if(!--retries)return ETIMEDOUT;else cpu_relax();
-			msi_pending[index]=false;
-			lapic_write(0x300,BIT(18)|vector);
+		__atomic_store_n(&msi_enabled[index],enable,__ATOMIC_RELEASE);
+		if(enable&&__atomic_exchange_n(&msi_pending[index],false,__ATOMIC_ACQ_REL)){
+			uintn_t flags=arch_local_irq_save();
+			int error=x86_apic_send(destination,vector);
+			arch_local_irq_restore(flags);
+			if(error){
+				__atomic_store_n(&msi_pending[index],true,__ATOMIC_RELEASE);
+				__atomic_store_n(&msi_enabled[index],false,__ATOMIC_RELEASE);
+				return error;
+			}
 		}
-		msi_enabled[index]=enable;
 		return 0;
 	}
 	if(vector==TIMER_VECTOR){lapic_write(0x320,TIMER_VECTOR|(enable?0:BIT(16)));return 0;}
 	if(vector<0x40||vector-0x40>=ioapic_base+ioapic_count||vector-0x40<ioapic_base)return ENOTSUP;
 	unsigned reg=0x10+2*(vector-0x40-ioapic_base);
+	uintn_t flags=spinlock_lock_irqsave(&io_lock);
 	uint32_t value=io_read(reg);
 	io_write(reg,enable?value&~BIT(16):value|BIT(16));
+	spinlock_unlock_irqrestore(&io_lock,flags);
 	return 0;
 }
 
@@ -229,10 +239,12 @@ static int set_type(irq_data*data,irq_type type){
 	unsigned gsi=data->hwirq-0x40;
 	if(gsi<ioapic_base||gsi>=ioapic_base+ioapic_count)return EINVAL;
 	unsigned reg=0x10+2*(gsi-ioapic_base);
+	uintn_t flags=spinlock_lock_irqsave(&io_lock);
 	uint32_t value=io_read(reg)&~(BIT(13)|BIT(15));
 	if(type==IRQ_TYPE_LEVEL_HIGH||type==IRQ_TYPE_LEVEL_LOW)value|=BIT(15);
 	if(type==IRQ_TYPE_LEVEL_LOW||type==IRQ_TYPE_EDGE_FALLING)value|=BIT(13);
 	io_write(reg,value);
+	spinlock_unlock_irqrestore(&io_lock,flags);
 	return 0;
 }
 
@@ -255,10 +267,13 @@ static irq_chip chip={.name="xAPIC",.ack=ack,.eoi=eoi,.set_enabled_checked=set_e
 void x86_irq_vector(cpu_context*ctx){
 	if(ctx->x86_64.vector==255)return;
 	unsigned vector=ctx->x86_64.vector;
-	if(vector>=MSI_FIRST&&vector<MSI_END&&!msi_enabled[vector-MSI_FIRST]){
-		if(msi_used[vector-MSI_FIRST])msi_pending[vector-MSI_FIRST]=true;
-		lapic_write(0xb0,0);
-		return;
+	if(vector>=MSI_FIRST&&vector<MSI_END&&!__atomic_load_n(&msi_enabled[vector-MSI_FIRST],__ATOMIC_ACQUIRE)){
+		if(msi_used[vector-MSI_FIRST])__atomic_store_n(&msi_pending[vector-MSI_FIRST],true,__ATOMIC_RELEASE);
+		if(!__atomic_load_n(&msi_enabled[vector-MSI_FIRST],__ATOMIC_ACQUIRE)){
+			lapic_write(0xb0,0);
+			return;
+		}
+		__atomic_store_n(&msi_pending[vector-MSI_FIRST],false,__ATOMIC_RELEASE);
 	}
 	pending_vector[cpu_get_number()]=vector>=0xe8&&vector<0xf8?vector-0xe8:vector;
 	irq_handle(ctx);
@@ -266,7 +281,7 @@ void x86_irq_vector(cpu_context*ctx){
 
 static int msi_alloc(void*data,uint32_t devid,unsigned*irq,uint64_t*address,uint32_t*message){
 	(void)data;(void)devid;
-	uintn_t flags=arch_local_irq_save();
+	uintn_t flags=spinlock_lock_irqsave(&msi_lock);
 	int result=ENOSPC;
 	for(unsigned vector=MSI_FIRST;vector<MSI_END;vector++)if(!msi_used[vector-MSI_FIRST]){
 		msi_used[vector-MSI_FIRST]=true;
@@ -275,7 +290,7 @@ static int msi_alloc(void*data,uint32_t devid,unsigned*irq,uint64_t*address,uint
 		else *address=0xfee00000ULL|((uint64_t)destination<<12),*message=vector;
 		break;
 	}
-	arch_local_irq_restore(flags);
+	spinlock_unlock_irqrestore(&msi_lock,flags);
 	return result;
 }
 
@@ -287,10 +302,10 @@ static int msi_alloc_event(void*data,uint32_t devid,uint32_t event,unsigned*irq,
 static int msi_free_checked(void*data,unsigned irq){
 	(void)data;
 	if(irq<MSI_FIRST||irq>=MSI_END)return EINVAL;
-	uintn_t flags=arch_local_irq_save();
+	uintn_t flags=spinlock_lock_irqsave(&msi_lock);
 	int result=irq_domain_dispose_mapping(irq);
 	if(!result)msi_used[irq-MSI_FIRST]=msi_enabled[irq-MSI_FIRST]=msi_pending[irq-MSI_FIRST]=false;
-	arch_local_irq_restore(flags);
+	spinlock_unlock_irqrestore(&msi_lock,flags);
 	return result;
 }
 
@@ -344,6 +359,7 @@ int x86_platform_init(void){
 	uint8_t*table=map_table("HPET",&size);
 	if((error=parse_hpet(table,size,&hpet_phys)))return error;
 	ioapic_base=info.base;
+	lapic_phys=info.lapic;
 	memcpy(isa_gsi,info.gsi,sizeof(isa_gsi));
 	memcpy(isa_flags,info.flags,sizeof(isa_flags));
 	x86_out8(0x21,0xff),x86_out8(0xa1,0xff);
@@ -368,8 +384,10 @@ int x86_platform_init(void){
 	for(unsigned i=0;i<16;i++){
 		unsigned irq;
 		if((error=irq_domain_create_mapping(domain,i,IRQ_TYPE_EDGE_RISING,&irq)))return error;
+		irq_get_data(irq)->flags|=IRQ_DATA_PER_CPU;
 	}
 	if((error=irq_domain_create_mapping(domain,TIMER_VECTOR,IRQ_TYPE_EDGE_RISING,&event.irq)))return error;
+	irq_get_data(event.irq)->flags|=IRQ_DATA_PER_CPU;
 	hpet=(void*)mm_map_kernel_phy_mem(hpet_phys,0xf8,MEM_MMIO,flags);
 	if(!hpet)return ENOMEM;
 	uint64_t caps=hpet[0],period=caps>>32;

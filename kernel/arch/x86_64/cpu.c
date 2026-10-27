@@ -45,7 +45,8 @@ uintn_t cpu_get_number(void){
 uintn_t cpu_get_id(void){
 	uint32_t a,b,c,d;
 	x86_cpuid(1,0,&a,&b,&c,&d);
-	return a;
+	(void)a,(void)c,(void)d;
+	return b>>24;
 }
 
 void cpu_disable_interrupt(void){arch_local_irq_disable();}

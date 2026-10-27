@@ -94,7 +94,7 @@ void x86_trap_handler(cpu_context*ctx){
 	task*t=task_current();
 	PANIC_IF(ctx->arch!=ARCH_X86_64||ctx->size!=X86_CONTEXT_SIZE||
 		((uintn_t)r->fx&15),"invalid x86 trap frame");
-	if(r->vector==0xf1&&s->test_outer&&!user){
+	if(r->vector==0xf8&&s->test_outer&&!user){
 		PANIC_IF(!t||(uintn_t)ctx<(uintn_t)t->stack+PAGE_SIZE||
 			(uintn_t)ctx+X86_TRAP_SIZE>(uintn_t)s->test_outer,"nested x86 frame overlaps outer frame");
 		s->test_nested=true;
@@ -107,7 +107,7 @@ void x86_trap_handler(cpu_context*ctx){
 			uint8_t saved[X86_CONTEXT_FRAME_SIZE];
 			memcpy(saved,ctx,sizeof(saved));
 			s->test_outer=ctx;
-			asm volatile("int $0xf1":::"memory");
+			asm volatile("int $0xf8":::"memory");
 			s->test_outer=NULL;
 			PANIC_IF(!s->test_nested||memcmp(saved,ctx,sizeof(saved)),"nested x86 trap corrupted context");
 			log_info("x86 context selftest: nested trap preserved %u-byte user frame",X86_CONTEXT_FRAME_SIZE);

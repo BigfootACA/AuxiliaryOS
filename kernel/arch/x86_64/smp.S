@@ -12,7 +12,7 @@ x86_ap_start:
 	xorw %ax,%ax
 	movw %ax,%ss
 	movl %cr4,%eax
-	andl $~((1<<7)|(1<<12)|(1<<17)),%eax
+	andl $~((1<<7)|(1<<12)|(1<<16)|(1<<17)|(1<<18)),%eax
 	orl $((1<<5)|(1<<9)|(1<<10)),%eax
 	movl %eax,%cr4
 	movl (x86_ap_root-x86_ap_start),%eax
