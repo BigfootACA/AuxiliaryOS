@@ -10479,6 +10479,7 @@ int main(int argc,char**argv){
 			void(*run)(void);
 		}groups[]={
 			{"fuse",test_fuse},
+			{"ext",test_ext_filesystems},
 			{"procctl",test_procctl},{"console",test_console},{"links",test_links},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},

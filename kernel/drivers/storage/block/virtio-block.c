@@ -93,14 +93,14 @@ static int vblk_alloc_index(unsigned*index){
 
 static void vblk_disk_name(char*name,size_t size,unsigned index){
 	char suffix[sizeof(unsigned)*3U+1U];
-	size_t pos=sizeof(suffix);
+	size_t pos=sizeof(suffix)-1U;
 	if(unlikely(!name||!size))return;
+	suffix[pos]=0;
 	do{
 		suffix[--pos]=(char)('a'+index%26U);
-		if(!index)break;
+		if(index<26U)break;
 		index=index/26U-1U;
 	}while(pos);
-	suffix[sizeof(suffix)-1U]=0;
 	strlcpy(name,"vd",size);
 	strlcat(name,suffix+pos,size);
 }
