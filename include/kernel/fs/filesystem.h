@@ -196,6 +196,8 @@ struct fs_driver{
 	uint64_t sign;
 	/* Device-backed formats omit Linux's "nodev" /proc/filesystems prefix. */
 	bool requires_device;
+	/* fs_mount parses the filesystem-specific option string. */
+	bool accepts_options;
 	/* fs_open already matches names regardless of case. */
 	bool case_insensitive;
 	/* Shared writable mappings require file writeback support. */

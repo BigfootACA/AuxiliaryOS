@@ -97,6 +97,5 @@ header_func erofs_volume*erofs_volume_of(optical_super*super){
 extern int erofs_load(optical_super*super,uint64_t nid,optical_node**node);
 extern int erofs_next(optical_node*directory,uint64_t*cursor,optical_entry*entry);
 extern int erofs_compressed_init(optical_node*node,uint64_t inode_end,uint8_t layout);
-extern int erofs_lz4_decompress(const uint8_t*input,size_t input_size,uint8_t*output,size_t capacity,size_t*produced);
 
 #endif

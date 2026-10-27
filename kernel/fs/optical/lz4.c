@@ -6,7 +6,7 @@
  * bounds-checked against both buffers.
  */
 
-#include"erofs.h"
+#include"optical.h"
 
 #define LZ4_MIN_MATCH 4U
 
@@ -21,7 +21,7 @@ static int lz4_length(const uint8_t**input,const uint8_t*end,size_t*length){
 	return 0;
 }
 
-int erofs_lz4_decompress(const uint8_t*input,size_t input_size,uint8_t*output,size_t capacity,size_t*produced){
+int optical_lz4_decompress(const uint8_t*input,size_t input_size,uint8_t*output,size_t capacity,size_t*produced){
 	const uint8_t*end=input+input_size;
 	size_t out=0;
 	int r;

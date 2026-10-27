@@ -194,7 +194,7 @@ static int erofs_decode(optical_node*node,erofs_compressed*c,uint64_t la){
 			while(pad<block_size&&!c->input[pad])pad++;
 			if(pad==block_size)return EIO;
 		}
-		if((r=erofs_lz4_decompress(c->input+pad,block_size-pad,c->output,length,&produced)))return r;
+		if((r=optical_lz4_decompress(c->input+pad,block_size-pad,c->output,length,&produced)))return r;
 		if(produced!=length)return EIO;
 	}
 	c->output_start=start;

@@ -103,6 +103,72 @@ int optical_utf8(uint32_t codepoint,char*text,size_t capacity,size_t*length){
 	return 0;
 }
 
+int optical_utf16_to_utf8(const uint16_t*input,size_t units,char*text,size_t capacity,size_t*length){
+	if(!input||!text||!length)return EINVAL;
+	size_t used=0;
+	int r;
+	for(size_t i=0;i<units;i++){
+		uint32_t codepoint=input[i];
+		if(codepoint>=0xd800&&codepoint<=0xdbff){
+			if(++i>=units)return EILSEQ;
+			if(input[i]<0xdc00||input[i]>0xdfff)return EILSEQ;
+			codepoint=0x10000+((codepoint-0xd800)<<10)+(input[i]-0xdc00);
+		}else if(codepoint>=0xdc00&&codepoint<=0xdfff)return EILSEQ;
+		if(!codepoint)return EILSEQ;
+		if((r=optical_utf8(codepoint,text,capacity,&used)))return r;
+	}
+	if(used>=capacity)return ENAMETOOLONG;
+	text[used]=0;
+	*length=used;
+	return 0;
+}
+
+int optical_utf8_to_utf16(const char*text,uint16_t*output,size_t capacity,size_t*units){
+	if(!text||!output||!units)return EINVAL;
+	size_t used=0;
+	const uint8_t*p=(const uint8_t*)text;
+	while(*p){
+		uint32_t codepoint;
+		unsigned extra;
+		if(*p<0x80)codepoint=*p,extra=0;
+		else if((*p&0xe0)==0xc0)codepoint=*p&0x1f,extra=1;
+		else if((*p&0xf0)==0xe0)codepoint=*p&0x0f,extra=2;
+		else if((*p&0xf8)==0xf0)codepoint=*p&0x07,extra=3;
+		else return EILSEQ;
+		p++;
+		for(unsigned i=0;i<extra;i++){
+			if((*p&0xc0)!=0x80)return EILSEQ;
+			codepoint=(codepoint<<6)|(*p++&0x3f);
+		}
+		if((extra==1&&codepoint<0x80)||(extra==2&&codepoint<0x800)||
+			(extra==3&&codepoint<0x10000)||!codepoint||codepoint>0x10ffff||
+			(codepoint>=0xd800&&codepoint<=0xdfff))return EILSEQ;
+		if(codepoint>=0x10000){
+			if(capacity<2U||used>capacity-2U)return ENAMETOOLONG;
+			codepoint-=0x10000;
+			output[used++]=(uint16_t)(0xd800+(codepoint>>10));
+			output[used++]=(uint16_t)(0xdc00+(codepoint&0x3ff));
+		}else{
+			if(used>=capacity)return ENAMETOOLONG;
+			output[used++]=(uint16_t)codepoint;
+		}
+	}
+	*units=used;
+	return 0;
+}
+
+bool optical_option(const char*options,const char*name){
+	const char*option=options;
+	size_t length=name?strlen(name):0;
+	while(option&&*option&&length){
+		const char*end=strchr(option,',');
+		size_t current=end?(size_t)(end-option):strlen(option);
+		if(current==length&&!memcmp(option,name,length))return true;
+		option=end?end+1:NULL;
+	}
+	return false;
+}
+
 int64_t optical_time(unsigned year,unsigned month,unsigned day,unsigned hour,unsigned minute,unsigned second,int timezone){
 	static const unsigned days[]={31,28,31,30,31,30,31,31,30,31,30,31};
 	if(year<1||year>9999||!month||month>12||!day||hour>23||minute>59||second>60)return 0;

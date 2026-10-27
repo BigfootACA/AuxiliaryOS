@@ -247,7 +247,6 @@ static intn_t sys_mount(
 	if(data&&(r=mm_copy_str_from_user(mm,options,data,sizeof(options)))!=0)
 		return -r;
 	bool is_fuse=!strcmp(type_name,"fuse")||!strncmp(type_name,"fuse.",5);
-	if(options[0]&&!is_fuse)return -EOPNOTSUPP;
 	if(is_fuse)strlcpy(type_name,"fuse",sizeof(type_name));
 	is_9p=!strcmp(type_name,"9p");
 	is_virtio=!strcmp(type_name,"virtio-fs");
@@ -255,6 +254,7 @@ static intn_t sys_mount(
 		strlcpy(type_name,"fat",sizeof(type_name));
 	fs_driver*driver=fs_driver_lookup(type_name);
 	if(!driver)return -ENODEV;
+	if(options[0]&&!is_fuse&&!driver->accepts_options)return -EOPNOTSUPP;
 	block_backed=driver->requires_device;
 	if(strcmp(type_name,"tmpfs")&&!block_backed&&!is_9p&&!is_fuse&&!is_virtio)
 		return fs_driver_lookup(type_name)?-EOPNOTSUPP:-ENODEV;

@@ -35,6 +35,8 @@ typedef struct optical_format{
 	int(*probe)(optical_super*super);
 	int(*next)(optical_node*directory,uint64_t*cursor,optical_entry*entry);
 	int(*load)(optical_super*super,uint64_t location,optical_node**node);
+	int(*load_entry)(optical_node*directory,uint64_t location,optical_node**node);
+	bool(*name_equal)(optical_super*super,const char*left,const char*right);
 	void(*destroy)(optical_super*super);
 	bool case_insensitive;
 }optical_format;
@@ -42,8 +44,11 @@ typedef struct optical_format{
 struct optical_super{
 	gendisk*disk;
 	uint64_t generation;
+	const char*mount_options;
 	uint64_t bytes;
 	uint64_t blocks;
+	uint64_t free_blocks;
+	uint64_t free_files;
 	uint32_t block_size;
 	char label[FILE_NAME_MAX];
 	const optical_format*format;
@@ -107,6 +112,10 @@ extern int optical_node_extent(optical_node*node,uint64_t offset,uint64_t length
 extern int optical_node_read(optical_node*node,uint64_t offset,void*data,size_t length,size_t*done);
 extern int optical_cached_read(optical_node*node,uint64_t offset,void*data,size_t length,size_t*done);
 extern int optical_utf8(uint32_t codepoint,char*text,size_t capacity,size_t*length);
+extern int optical_lz4_decompress(const uint8_t*input,size_t input_size,uint8_t*output,size_t capacity,size_t*produced);
+extern int optical_utf16_to_utf8(const uint16_t*input,size_t units,char*text,size_t capacity,size_t*length);
+extern int optical_utf8_to_utf16(const char*text,uint16_t*output,size_t capacity,size_t*units);
+extern bool optical_option(const char*options,const char*name);
 extern int64_t optical_time(unsigned year,unsigned month,unsigned day,unsigned hour,unsigned minute,unsigned second,int timezone);
 extern int optical_mount(filesystem*fs,file*root,const optical_format*format);
 extern int optical_umount(filesystem*fs);
@@ -121,10 +130,14 @@ extern int optical_readlink(file*node,char*target,size_t capacity,size_t*used);
 extern int optical_statfs(filesystem*fs,struct statfs*stats);
 extern int optical_label(filesystem*fs,char*label,size_t capacity);
 
-#define OPTICAL_DRIVER(_name,_magic,_mount,_probe) { \
+#define OPTICAL_DRIVER(_name,_magic,_mount,_probe) \
+	OPTICAL_DRIVER_OPTIONS(_name,_magic,_mount,_probe,false)
+
+#define OPTICAL_DRIVER_OPTIONS(_name,_magic,_mount,_probe,_options) { \
 	.name=(_name), \
 	.sign=(_magic), \
 	.requires_device=true, \
+	.accepts_options=(_options), \
 	.fs_probe=(_probe), \
 	.fs_mount=(_mount), \
 	.fs_umount=optical_umount, \

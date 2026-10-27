@@ -25,6 +25,7 @@ int optical_mount(filesystem*fs,file*root,const optical_format*format){
 	super->disk=disk;
 	super->bytes=disk->capacity*BLOCK_SECTOR_SIZE;
 	super->generation=blk_disk_media_generation(disk);
+	super->mount_options=fs->mount_options;
 	super->format=format;
 	int error=blk_claim_shared(disk);
 	if(error){
@@ -78,10 +79,14 @@ int optical_open(file*parent,file**output,const char*name,file_flag flags){
 	optical_entry entry;
 	int error;
 	while(!(error=super->format->next(directory,&cursor,&entry))){
-		bool equal=super->format->case_insensitive?!strcasecmp(name,entry.name):!strcmp(name,entry.name);
+		bool equal;
+		if(super->format->name_equal)equal=super->format->name_equal(super,name,entry.name);
+		else equal=super->format->case_insensitive?!strcasecmp(name,entry.name):!strcmp(name,entry.name);
 		if(!equal)continue;
 		optical_node*node=NULL;
-		if((error=super->format->load(super,entry.location,&node)))return error;
+		if(super->format->load_entry)error=super->format->load_entry(directory,entry.location,&node);
+		else error=super->format->load(super,entry.location,&node);
+		if(error)return error;
 		file*handle=file_new_child(parent,entry.name,node->type);
 		if(!handle){
 			optical_node_put(node);
@@ -176,6 +181,9 @@ int optical_statfs(filesystem*fs,struct statfs*stats){
 	stats->f_bsize=super->block_size;
 	stats->f_frsize=super->block_size;
 	stats->f_blocks=super->blocks;
+	stats->f_bfree=super->free_blocks;
+	stats->f_bavail=super->free_blocks;
+	stats->f_ffree=super->free_files;
 	stats->f_namelen=FILE_NAME_MAX-1;
 	stats->f_flags=ST_RDONLY;
 	return 0;
