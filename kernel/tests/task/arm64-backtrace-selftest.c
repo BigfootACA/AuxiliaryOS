@@ -37,6 +37,14 @@ static __attribute__((noinline,noipa)) int backtrace_test_capture(uintn_t*bt,siz
 	return cnt;
 }
 
+static bool backtrace_test_symbol_matches(const char*name){
+	static const char symbol[]="backtrace_test_capture";
+	static const char lto_suffix[]=".lto_priv.";
+	size_t len=sizeof(symbol)-1;
+	if(strncmp(name,symbol,len))return false;
+	return !name[len]||!strncmp(name+len,lto_suffix,sizeof(lto_suffix)-1);
+}
+
 static int selftest(void){
 	stack_frame frames[STACK_BACKTRACE_MAX+4] __attribute__((aligned(16)));
 	uintn_t bt[STACK_BACKTRACE_MAX],sp;
@@ -44,7 +52,7 @@ static int selftest(void){
 	kern_symbol sym;
 	passed=failed=0;
 	int cnt=backtrace_test_capture(bt,sizeof(bt));
-	check(cnt>0&&lookup_symbol_mem(bt[0],&sym)&&!strcmp(sym.name,"backtrace_test_capture"),
+	check(cnt>0&&lookup_symbol_mem(bt[0],&sym)&&backtrace_test_symbol_matches(sym.name),
 		"ordinary backtrace starts at its caller");
 	asm volatile("mov %0, sp":"=r"(sp));
 	ctx.arm64.sp=sp;
