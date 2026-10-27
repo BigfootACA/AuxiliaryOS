@@ -11,6 +11,13 @@ static void image_context(cpu_context*ctx,const exec_image*image){
 #elif defined(HAVE_cpu_context_arm)
 	for(size_t i=0;i<4;i++)ctx->arm.gregs[i]=image->args[i];
 	ctx->arm.lr=image->return_address;
+#elif defined(HAVE_cpu_context_x86_64)
+	ctx->x86_64.rdi=image->args[0];
+	ctx->x86_64.rsi=image->args[1];
+	ctx->x86_64.rdx=image->args[2];
+	ctx->x86_64.rcx=image->args[3];
+	ctx->x86_64.r8=image->args[4];
+	ctx->x86_64.r9=image->args[5];
 #endif
 }
 

@@ -3,6 +3,8 @@
 #include"frame-aarch64.h"
 #elif defined(HAVE_cpu_context_arm)
 #include"frame-arm.h"
+#elif defined(HAVE_cpu_context_x86_64)
+#include"frame-x86_64.h"
 #endif
 
 /*
@@ -136,6 +138,15 @@ bool signal_deliver(cpu_context*ctx){
 	// the frame goes below the interrupted stack pointer, ABI aligned
 	sp=signal_context_sp(ctx);
 	frame_addr=round_down(sp-sizeof(struct rt_sigframe),SIGNAL_FRAME_ALIGNMENT);
+#if defined(HAVE_cpu_context_x86_64)
+	if(sp<VIRT_USER_START+128+sizeof(struct rt_sigframe)+16||sp>=VIRT_USER_END){
+		free(f);
+		signal_terminate(SIGSEGV);
+	}
+	frame_addr=round_down(sp-128-sizeof(struct rt_sigframe),16)-8;
+	f->pretcode=has_bit(flags,SA_RESTORER)&&restorer?restorer:SIGPAGE_ADDR;
+	f->uc.uc_mcontext.fpstate=frame_addr+offsetof(struct rt_sigframe,fpstate);
+#endif
 	if(unlikely(mm_copy_to_user(t->mm,frame_addr,f,sizeof(struct rt_sigframe))!=0)){
 		free(f);
 		/*
@@ -171,6 +182,10 @@ intn_t signal_sys_rt_sigreturn(void){
 	if(unlikely(!t||!t->mm||!(s=t->signals)||!t->trap_ctx))return -EFAULT;
 	if(unlikely(!signal_context_supported(t->trap_ctx)))return -EFAULT;
 	sp=signal_context_sp(t->trap_ctx);
+#if defined(HAVE_cpu_context_x86_64)
+	if(sp<8)signal_terminate(SIGSEGV);
+	sp-=8;
+#endif
 	// a stack pointer that violates the ABI alignment cannot name our frame
 	if(unlikely(sp%SIGNAL_FRAME_ALIGNMENT)){
 		log_warn("misaligned signal frame at 0x%"FMT_HN,sp);
@@ -183,6 +198,13 @@ intn_t signal_sys_rt_sigreturn(void){
 		log_warn("cannot read the signal frame at 0x%"FMT_HN,sp);
 		signal_terminate(SIGSEGV);
 	}
+#if defined(HAVE_cpu_context_x86_64)
+	if(!signal_frame_valid(f,sp)){
+		free(f);
+		signal_terminate(SIGSEGV);
+	}
+	f->uc.uc_mcontext.fpstate=sp+offsetof(struct rt_sigframe,fpstate);
+#endif
 	signal_frame_restore(f,t->trap_ctx);
 	spinlock_lock(&s->lock);
 	// SIGKILL and SIGSTOP cannot be blocked, whatever the frame says

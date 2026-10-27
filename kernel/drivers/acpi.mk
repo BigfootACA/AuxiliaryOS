@@ -146,8 +146,10 @@ driver-acpi-$(CONFIG_THERMAL_QCOM) += kernel/drivers/thermal/qcom-tsens-v2/acpi.
 driver-acpi-$(CONFIG_SERIAL_QCOM) += kernel/drivers/serial/msm-geni-acpi.c
 driver-acpi-$(CONFIG_UFS) += kernel/drivers/storage/ufs/ufs-qcom/acpi.c
 driver-acpi-$(CONFIG_USB_DWC3) += kernel/drivers/usb/dwc3/acpi.c
+ifneq ($(filter arm arm64,$(ARCH)),)
 driver-acpi-y += kernel/drivers/soc/timer/arm-arch-timer-acpi.c
 driver-acpi-y += kernel/drivers/soc/firmware/psci/acpi.c
+endif
 driver-acpi-sources := $(driver-acpi-y)
 target-kernel-drivers += $(addprefix $(O)/,$(addsuffix .o,$(driver-acpi-sources)))
 $(foreach src,$(driver-acpi-sources),$(eval target-flags-$(subst /,-,$(src)).o += -Wno-unused-parameter))

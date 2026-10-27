@@ -13,7 +13,9 @@
 #include<assert.h>
 #include<stdint.h>
 #include<stdbool.h>
+#if defined(__arm__)||defined(__aarch64__)
 #include<reference/esr.h>
+#endif
 #include<context.h>
 #include"../task.h"
 #undef LOG_PREFIX

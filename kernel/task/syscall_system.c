@@ -14,7 +14,6 @@
 #include<stdlib.h>
 #include<stdbool.h>
 #include<string.h>
-#include<reference/esr.h>
 #include<context.h>
 #include"task.h"
 #include<kernel/core/sections.h>
@@ -49,7 +48,7 @@
 
 static spinlock syslog_cursor_lock=spinlock_initiator;
 static uint64_t syslog_cursor;
-static bool ctrl_alt_del_reboots=true;
+static bool ctrl_alt_del_reboots cdecl_attr_unused=true;
 
 static mm_struct*system_mm(void){
 	task*current=task_current();

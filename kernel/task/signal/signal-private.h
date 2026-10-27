@@ -10,7 +10,9 @@
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
+#if defined(__arm__)||defined(__aarch64__)
 #include<reference/esr.h>
+#endif
 #include<context.h>
 #include"../task.h"
 #undef LOG_PREFIX

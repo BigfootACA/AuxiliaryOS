@@ -1,7 +1,7 @@
 include $(TOPDIR)/kernel/drivers/interaction/display/core/link/Makefile
 include $(TOPDIR)/kernel/drivers/interaction/display/core/fbdev/Makefile
 include $(TOPDIR)/kernel/drivers/interaction/display/core/display/Makefile
-target-flags-kernel-drivers-interaction-display-core-compositor.c.o += -fno-tree-loop-vectorize
+target-flags-kernel-drivers-interaction-display-core-compositor.c.o += $(no-loop-vectorize)
 target-flags-kernel-drivers-interaction-display-core-pixel-ops.c.o += -fno-tree-vectorize
 target-kernel-drivers-interaction-display-core += $(O)/kernel/drivers/interaction/display/core/pixel-ops.c.o
 ifeq ($(ARCH),arm64)

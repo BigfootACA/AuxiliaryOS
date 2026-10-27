@@ -13,6 +13,12 @@ void user_context_exec(cpu_context*ctx,uintn_t entry,uintn_t sp){
 	ctx->arm.pc=(uint32_t)entry;
 	ctx->arm.sp=(uint32_t)sp;
 	ctx->arm.cpsr=ARM_CPSR_MODE_USR;
+#elif defined(HAVE_cpu_context_x86_64)
+	arch_task_init_context(ctx);
+	ctx->x86_64.rip=entry;
+	ctx->x86_64.rsp=sp;
+	ctx->x86_64.cs=0x23;
+	ctx->x86_64.ss=0x1b;
 #endif
 }
 
@@ -21,6 +27,8 @@ void user_context_set_fork_result(cpu_context*ctx){
 	ctx->arm64.x0=0;
 #elif defined(HAVE_cpu_context_arm)
 	ctx->arm.r0=0;
+#elif defined(HAVE_cpu_context_x86_64)
+	ctx->x86_64.rax=0;
 #endif
 }
 
@@ -30,11 +38,20 @@ void user_context_set_stack(cpu_context*ctx,uintn_t stack){
 	ctx->arm64.sp=stack;
 #elif defined(HAVE_cpu_context_arm)
 	ctx->arm.sp=(uint32_t)stack;
+#elif defined(HAVE_cpu_context_x86_64)
+	ctx->x86_64.rsp=stack;
 #endif
 }
 
 void user_context_validate(task*t,cpu_context*ctx){
-#if defined(HAVE_cpu_context_aarch64)
+#if defined(HAVE_cpu_context_x86_64)
+	(void)t;
+	PANIC_IF(ctx->arch!=ARCH_X86_64||ctx->x86_64.cs!=0x23||ctx->x86_64.ss!=0x1b,
+		"invalid x86 child context");
+	if(ctx->x86_64.rip<VIRT_USER_START||ctx->x86_64.rip>=VIRT_USER_END||
+		ctx->x86_64.rsp<VIRT_USER_START||ctx->x86_64.rsp>=VIRT_USER_END)
+		task_exit_signal(SIGSEGV);
+#elif defined(HAVE_cpu_context_aarch64)
 	PANIC_IF(
 		ctx->arch!=ARCH_ARM64,
 		"forked child %"FMT_64" has a context for architecture %d",

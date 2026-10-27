@@ -27,7 +27,9 @@
 #include<platform.h>
 // esr.h has to come before context.h, it is what gives cpu_context its
 // decoded esr_data view
+#if defined(__arm__)||defined(__aarch64__)
 #include<reference/esr.h>
+#endif
 #include<context.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
@@ -48,6 +50,7 @@ uint64_t mm_fault_count(void){
 }
 
 // turn a fault status code into the class the handlers care about
+#if defined(__arm__)||defined(__aarch64__)
 static fault_kind fsc_to_kind(esr_iss_fsc fsc){
 	switch(fsc){
 		case ESR_ISS_FSC_TRANSLATE_L0:
@@ -69,6 +72,7 @@ static fault_kind fsc_to_kind(esr_iss_fsc fsc){
 			return FAULT_OTHER;
 	}
 }
+#endif
 
 #if defined(HAVE_cpu_context_arm)
 #define ARM_VECTOR_PREFETCH_ABORT 3
@@ -153,6 +157,19 @@ static bool classify(cpu_context*ctx,fault_info*fi){
 		#endif
 		#if defined(HAVE_cpu_context_aarch64)
 		case ARCH_ARM64:return classify_aarch64(ctx,fi);
+		#endif
+		#if defined(HAVE_cpu_context_x86_64)
+		case ARCH_X86_64:{
+			cpu_context_x86_64*cpu=&ctx->x86_64;
+			if(cpu->vector!=14)return false;
+			fi->addr=cpu->cr2,fi->pc=cpu->rip;
+			fi->write=(cpu->error&BIT(1))!=0;
+			fi->user=(cpu->cs&3)==3;
+			fi->exec=(cpu->error&BIT(4))!=0;
+			fi->kind=cpu->error&BIT(3)?FAULT_OTHER:
+				cpu->error&BIT(0)?FAULT_PERMISSION:FAULT_TRANSLATION;
+			return true;
+		}
 		#endif
 		default:return false;
 	}

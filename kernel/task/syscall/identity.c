@@ -112,6 +112,8 @@ static intn_t sys_uname(uintn_t name,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	static const char machine[]="aarch64";
 #elif defined(HAVE_cpu_context_arm)
 	static const char machine[]="armv7l";
+#elif defined(HAVE_cpu_context_x86_64)
+	static const char machine[]="x86_64";
 #else
 	static const char machine[]="unknown";
 #endif

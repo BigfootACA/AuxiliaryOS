@@ -36,6 +36,9 @@ struct cpu_context{
 		#if defined(HAVE_cpu_context_aarch64)
 		cpu_context_aarch64 arm64;
 		#endif
+		#if defined(HAVE_cpu_context_x86_64)
+		cpu_context_x86_64 x86_64;
+		#endif
 	};
 };
 _Static_assert(sizeof(cpu_context)==PAGE_SIZE/2,"cpu_context size mismatch");
@@ -50,12 +53,30 @@ _Static_assert(sizeof(cpu_context)==PAGE_SIZE/2,"cpu_context size mismatch");
 #define CPU_CONTEXT_FRAME_SIZE (16+sizeof(cpu_context_aarch64))
 #elif defined(HAVE_cpu_context_arm)
 #define CPU_CONTEXT_FRAME_SIZE (16+sizeof(cpu_context_arm))
+#elif defined(HAVE_cpu_context_x86_64)
+#define CPU_CONTEXT_FRAME_SIZE (16+sizeof(cpu_context_x86_64))
 #else
 #define CPU_CONTEXT_FRAME_SIZE sizeof(cpu_context)
 #endif
 #if defined(offsetof)&&defined(CTX_OFF_ARM64)&&defined(HAVE_cpu_context_aarch64)
 // assembly reaches the register save area through the CTX_OFF_* macros
 _Static_assert(offsetof(cpu_context,arm64)==CTX_OFF_ARM64,"cpu_context.arm64 offset mismatch");
+#endif
+#if defined(HAVE_cpu_context_x86_64)
+_Static_assert(CPU_CONTEXT_FRAME_SIZE==X86_CONTEXT_FRAME_SIZE,"x86 frame size mismatch");
+#define CHECK_X86_CONTEXT(_member,_offset) \
+	_Static_assert(offsetof(cpu_context,x86_64._member)==(_offset),"x86 context offset mismatch")
+CHECK_X86_CONTEXT(rbx,CTX_OFF_RBX);
+CHECK_X86_CONTEXT(rbp,CTX_OFF_RBP);
+CHECK_X86_CONTEXT(r12,CTX_OFF_R12);
+CHECK_X86_CONTEXT(r13,CTX_OFF_R13);
+CHECK_X86_CONTEXT(r14,CTX_OFF_R14);
+CHECK_X86_CONTEXT(r15,CTX_OFF_R15);
+CHECK_X86_CONTEXT(rsp,CTX_OFF_RSP);
+CHECK_X86_CONTEXT(rip,CTX_OFF_RIP);
+CHECK_X86_CONTEXT(rflags,CTX_OFF_RFLAGS);
+CHECK_X86_CONTEXT(fx,CTX_OFF_FX);
+#undef CHECK_X86_CONTEXT
 #endif
 #define HAVE_cpu_context
 #endif

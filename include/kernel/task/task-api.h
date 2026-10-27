@@ -145,6 +145,9 @@ extern uintn_t arch_task_irq_flags(const cpu_context*ctx);
 extern uintn_t arch_task_context_sp(const cpu_context*ctx);
 extern void arch_task_init_context(cpu_context*ctx);
 extern void arch_task_switch_user_tls(const task*t);
+#if defined(__x86_64__)
+extern bool arch_task_user_tls_valid(uintn_t address);
+#endif
 extern void arch_task_user_vector_enter(const task*t);
 extern void arch_task_user_vector_return(void);
 extern void arch_task_user_vector_exit(task*t);

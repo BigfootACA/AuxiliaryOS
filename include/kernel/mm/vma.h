@@ -41,6 +41,10 @@ struct mm_notifier;
 #define VIRT_USER_END        UL(0x80000000)
 #define VIRT_USER_STACK_TOP  VIRT_USER_END
 #define VIRT_USER_MMAP_BASE  UL(0x40000000)
+#elif defined(__x86_64__)
+#define VIRT_USER_END        UL(0x0000800000000000)
+#define VIRT_USER_STACK_TOP  VIRT_USER_END
+#define VIRT_USER_MMAP_BASE  UL(0x0000400000000000)
 #elif __SIZEOF_POINTER__ == 8
 #define VIRT_USER_END        (BITMASK(PHY_ADDR_BITS)+1)
 // the default stack sits just below the top of the user address space

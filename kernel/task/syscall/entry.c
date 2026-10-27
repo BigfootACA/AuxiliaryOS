@@ -3,7 +3,9 @@
 #include<defines.h>
 #include<stdint.h>
 #include<stdbool.h>
+#if defined(__arm__)||defined(__aarch64__)
 #include<reference/esr.h>
+#endif
 #include<context.h>
 #include"../task.h"
 #include<platform.h>
@@ -110,6 +112,9 @@ bool syscall_handle(cpu_context*ctx){
 	cpu_context_arm*cpu=&ctx->arm;
 	if(ctx->arch!=ARCH_ARM)return false;
 	if(cpu->vector!=2)return false;
+#elif defined(HAVE_cpu_context_x86_64)
+	cpu_context_x86_64*cpu=&ctx->x86_64;
+	if(ctx->arch!=ARCH_X86_64||cpu->vector!=0x80)return false;
 #else
 	return false;
 #endif
@@ -122,6 +127,8 @@ bool syscall_handle(cpu_context*ctx){
 	cpu->x0=(uint64_t)syscall_dispatch(cpu->x8,cpu->x0,cpu->x1,cpu->x2,cpu->x3,cpu->x4,cpu->x5);
 #elif defined(HAVE_cpu_context_arm)
 	cpu->r0=(uint32_t)syscall_dispatch(arm_eabi_syscall_number(cpu->r7),cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5);
+#elif defined(HAVE_cpu_context_x86_64)
+	cpu->rax=(uint64_t)syscall_dispatch(cpu->rax,cpu->rdi,cpu->rsi,cpu->rdx,cpu->r10,cpu->r8,cpu->r9);
 #endif
 	if(current)current->trap_ctx=NULL;
 	return true;

@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _X86_64_ELF_NATIVE_H
+#define _X86_64_ELF_NATIVE_H
+#define ELF_NATIVE_MACHINE EM_X86_64
+#define ELF_NATIVE_MACHINE_NAME "x86_64"
+#define LDSO_R_RELATIVE R_X86_64_RELATIVE
+#define LDSO_R_GLOB_DAT R_X86_64_GLOB_DAT
+#define LDSO_R_JUMP_SLOT R_X86_64_JUMP_SLOT
+#define LDSO_R_ABS R_X86_64_64
+#endif

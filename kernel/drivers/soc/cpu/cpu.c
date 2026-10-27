@@ -305,6 +305,11 @@ static void cpus_publish_startup_state(void){
 }
 
 static int cpu_start_one(cpu*c){
+#if defined(__x86_64__)
+	(void)c;
+	log_info("AP startup refused: x86 requires one CPU until TLB shootdown exists");
+	RET(ENOTSUP);
+#else
 	int r;
 	cpu_ops*ops;
 	size_t i;
@@ -330,6 +335,7 @@ static int cpu_start_one(cpu*c){
 		msleep(1);
 	}
 	RET(ETIMEDOUT);
+#endif
 }
 
 static int cpus_do_start_all(size_t count,size_t*started){

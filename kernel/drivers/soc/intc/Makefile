@@ -1,3 +1,4 @@
+ifneq ($(filter arm arm64,$(ARCH)),)
 include $(TOPDIR)/kernel/drivers/soc/intc/gic-v3/Makefile
 include $(TOPDIR)/kernel/drivers/soc/intc/gic-v3-its/Makefile
 
@@ -13,5 +14,6 @@ obj-$(CONFIG_IRQ_BCM2835) += brcmstb-l2.c.o bcm2836-local-intc.c.o bcm2836-armct
 obj-$(CONFIG_IRQ_QCOM_PDC) += qcom-pdc-intc.c.o
 obj-$(CONFIG_IRQ_SUNXI) += sun4i-intc.c.o sunxi-nmi.c.o sun6i-r.c.o
 target-kernel-drivers-soc-intc += $(addprefix $(O)/kernel/drivers/soc/intc/,$(obj-y))
+endif
 $(O)/kernel/drivers/soc/intc/builtin.a: $(target-kernel-drivers-soc-intc)
 target-kernel-drivers-soc += $(O)/kernel/drivers/soc/intc/builtin.a

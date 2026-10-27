@@ -79,6 +79,9 @@ intn_t task_clone(
 	)return -EINVAL;
 	if(unlikely((flags&CLONE_THREAD)&&(flags&CLONE_SIGNAL_MASK)))return -EINVAL;
 	if(unlikely((flags&CLONE_THREAD)&&!stack))return -EINVAL;
+#if defined(__x86_64__)
+	if((flags&CLONE_SETTLS)&&!arch_task_user_tls_valid(tls))return -EPERM;
+#endif
 	cmdline=malloc(parent->cmdline_len?:1);
 	if(unlikely(!cmdline))return -ENOMEM;
 	if(parent->cmdline_len)memcpy(cmdline,parent->cmdline,parent->cmdline_len);
