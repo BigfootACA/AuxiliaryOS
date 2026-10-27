@@ -10,6 +10,7 @@ typedef struct script script;
 typedef struct script_object script_object;
 typedef struct script_callback script_callback;
 typedef struct script_event script_event;
+typedef struct script_api script_api;
 typedef struct script_value{
 	ipcbus_value*value;
 	script_object*object;
@@ -31,12 +32,30 @@ struct script_object{
 	int64_t due;
 	script_callback*callback;
 	ipcbus_shm_ref memory;
+	void*native;
+	void(*native_release)(void*);
+};
+/* An application operation reachable through the same sys.call as the built-ins. */
+struct script_api{
+	const char*name;
+	/*
+	 * s string, i integer, b boolean, a array, o native object, c callback,
+	 * v any. A trailing ? makes the final argument optional.
+	 */
+	const char*args;
+	/* v value, o native object or - for no result. */
+	char result;
+	int(*call)(script*,script_value*,size_t,script_value*);
 };
 struct script{
 	int bus;
 	bool running,failed,interactive;
+	bool restricted;
 	script_object*objects;
 	script_event*head,*tail;
+	const script_api*app_apis;
+	size_t app_api_count;
+	void*app_data;
 	void*engine;
 #ifdef SCRIPT_TEST
 	bool fail_wrap,fail_alloc;
@@ -57,12 +76,21 @@ extern int script_print(const script_value*args,size_t n,FILE*out);
 extern void script_result_discard(script_value*v);
 extern void script_object_ref(script_object*o);
 extern void script_object_unref(script_object*o);
+extern script_object*script_object_native(script*s,void*data,void(*release)(void*));
+extern void*script_object_native_data(script_object*o);
+extern void script_set_app_apis(
+	script*s,const script_api*apis,size_t count,void*data
+);
+extern void script_set_restricted(script*s,bool restricted);
+extern void*script_app_data(script*s);
 #ifdef SCRIPT_TEST
 extern bool script_test_wrap(script*s);
 #endif
 extern void script_callback_ref(script_callback*c);
 extern void script_callback_unref(script_callback*c);
 extern int script_call(script*s,const char*name,size_t n,script_value*a,script_value*out);
+/* Runs one nonblocking turn: jobs, due timers, at most max_events queued events and one poll. */
+extern int script_step(script*s,const script_engine*engine,int timeout_ms,size_t max_events);
 extern int script_loop(script*s,const script_engine*engine);
 extern void script_shutdown(script*s);
 extern bool script_serializable(const ipcbus_value*v,unsigned depth);

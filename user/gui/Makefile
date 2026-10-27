@@ -127,6 +127,21 @@ target-flags-user-libgui.so += \
 $(O)/user/libgui.so: $(target-user-gui-lvgl) $(O)/user/liblvgl.so $(O)/user/libmxml.so $(O)/user/libconf.so $(O)/user/libc.so
 target-user += $(O)/user/libgui.stripped.so
 
+target-user-gui-script += $(O)/user/gui/lvgl-script-ui.c.o
+target-flags-user-gui-script += -fPIC
+target-flags-user-gui-lvgl-script-ui.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-libguiscript.so += \
+	-Wl,-soname,libguiscript.so \
+	-Wl,--hash-style=sysv
+$(O)/user/libguiscript.so: $(target-user-gui-script) \
+	$(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libmxml.so \
+	$(O)/user/libscript.so $(O)/user/libconf.so $(O)/user/libc.so
+target-user += $(O)/user/libguiscript.stripped.so
+
 target-user-gui-lvgl-selftest += $(O)/user/gui/tests/lvgl-selftest.c.o
 target-user-gui-lvgl-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-gui-lvgl-selftest += $(O)/user/libgui.so
