@@ -54,7 +54,7 @@ int ipv6_route_lookup(
 	uint8_t best_prefix=0;
 	uint32_t best_metric=UINT32_MAX;
 	uint64_t now=ipv6_now_ms();
-	net_device*bound=NULL;
+	net_device*bound=NULL,*loopback;
 	if(unlikely(!destination||!result||ipv6_address_unspecified(destination)))
 		RET(EDESTADDRREQ);
 	memzero(result,sizeof(*result));
@@ -67,18 +67,24 @@ int ipv6_route_lookup(
 		netdev_put(bound);
 		bound=NULL;
 	}
+	loopback=netdev_get_by_name("lo");
 	spinlock_lock(&ipv6_config_lock);
 	for(address=ipv6_addresses;address;address=address->next){
 		uint8_t prefix;
 		bool matches;
-		if(!ipv6_address_entry_usable(address,now)||(bound_ifindex&&address->dev->ifindex!=bound_ifindex))continue;
-		if(ipv6_address_equal(&address->address,destination)){
+		if(!ipv6_address_entry_usable(address,now))continue;
+		if(
+			ipv6_address_equal(&address->address,destination)&&
+			(!bound_ifindex||bound_ifindex==address->dev->ifindex||
+			(loopback&&bound_ifindex==loopback->ifindex))
+		){
 			selected_address=address;
 			selected_route=NULL;
 			best_prefix=128;
 			best_metric=0;
 			break;
 		}
+		if(bound_ifindex&&address->dev->ifindex!=bound_ifindex)continue;
 		if(ipv6_address_multicast(destination)){
 			if(ipv6_multicast_scope(destination)<=2&&!ipv6_address_linklocal(&address->address))continue;
 			prefix=0;
@@ -112,7 +118,17 @@ int ipv6_route_lookup(
 			best_metric=route->metric;
 		}
 	}
-	if(selected_address){
+	if(
+		selected_address&&ipv6_address_equal(&selected_address->address,destination)&&
+		loopback&&(!bound_ifindex||bound_ifindex==loopback->ifindex||
+		bound_ifindex==selected_address->dev->ifindex)
+	){
+		result->device=loopback;
+		loopback=NULL;
+		result->source=*destination;
+		result->next_hop=*destination;
+		result->flags=RTF_UP;
+	}else if(selected_address){
 		result->device=netdev_get(selected_address->dev);
 		result->source=selected_address->address;
 		result->next_hop=*destination;
@@ -120,6 +136,7 @@ int ipv6_route_lookup(
 	}else if(selected_route){
 		if(selected_route->flags&RTF_REJECT){
 			spinlock_unlock(&ipv6_config_lock);
+			if(loopback)netdev_put(loopback);
 			RET(EHOSTUNREACH);
 		}
 		result->device=netdev_get(selected_route->dev);
@@ -150,6 +167,7 @@ int ipv6_route_lookup(
 			result->mtu=pmtu->mtu;
 	}
 	spinlock_unlock(&ipv6_config_lock);
+	if(loopback)netdev_put(loopback);
 	if(!result->device)RET(ENETUNREACH);
 	if(ipv6_address_unspecified(&result->source)){
 		netdev_put(result->device);
@@ -157,6 +175,13 @@ int ipv6_route_lookup(
 		RET(EADDRNOTAVAIL);
 	}
 	return 0;
+}
+
+bool ipv6_source_on_device(net_device*dev,const struct in6_addr*source){
+	net_device_info info;
+	if(ipv6_address_on_device(dev,source))return true;
+	return dev&&netdev_get_info(dev,&info)==0&&info.type==ARPHRD_LOOPBACK&&
+		ipv6_address_is_local(source);
 }
 
 int ipv6_route_resolve(

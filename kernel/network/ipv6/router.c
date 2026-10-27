@@ -395,6 +395,9 @@ bool ipv6_destination_input_local(
 	if(ipv6_address_multicast(destination))
 		return ipv6_address_all_nodes(destination)||
 			ipv6_solicited_node_for_device(dev,destination);
+	if(dev&&ipv6_address_is_local(destination)&&
+		(__atomic_load_n(&dev->flags,__ATOMIC_ACQUIRE)&NETDEV_F_LOOPBACK))
+		return true;
 	if(ipv6_address_linklocal(destination))
 		return ipv6_address_on_device(dev,destination);
 	return ipv6_address_is_local(destination);

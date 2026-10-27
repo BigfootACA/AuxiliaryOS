@@ -226,6 +226,15 @@ bool inet_address_is_local(const inet_address*address,uint32_t ifindex){
 	return ops&&ops->is_local(address,ifindex);
 }
 
+bool inet_ifindex_loopback(uint32_t ifindex){
+	net_device*dev;
+	bool loopback;
+	if(!ifindex||!(dev=netdev_get_by_index(ifindex)))return false;
+	loopback=!!(__atomic_load_n(&dev->flags,__ATOMIC_ACQUIRE)&NETDEV_F_LOOPBACK);
+	netdev_put(dev);
+	return loopback;
+}
+
 bool inet_address_is_multicast(const inet_address*address){
 	const inet_network_ops*ops;
 	if(!address)return false;
@@ -301,7 +310,8 @@ int inet_flow_route(inet_flow*flow,inet_route*route,bool dont_route){
 		selected.remote.port!=remote.port||
 		selected.remote.flowinfo!=remote.flowinfo||
 		selected.remote.ifindex!=remote.ifindex||
-		(scoped_ifindex&&selected.local.ifindex!=scoped_ifindex))))RET(EIO);
+		(scoped_ifindex&&selected.local.ifindex!=scoped_ifindex&&
+		!inet_address_is_local(&selected.remote.address,0)))))RET(EIO);
 	if(unlikely(!r&&route&&(!route->path_mtu||!route->transport_mtu||
 		route->transport_mtu>route->path_mtu)))RET(EIO);
 	if(!r)*flow=selected;

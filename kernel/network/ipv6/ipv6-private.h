@@ -261,6 +261,7 @@ extern bool ipv6_deadline_expired(uint64_t deadline,uint64_t now);
 extern uint32_t ipv6_lifetime_remaining(uint64_t deadline,uint64_t now);
 extern bool ipv6_address_entry_usable(const ipv6_address_entry*entry,uint64_t now);
 extern bool ipv6_address_loopback(const struct in6_addr*address);
+extern bool ipv6_source_on_device(net_device*dev,const struct in6_addr*source);
 extern uint8_t ipv6_multicast_scope(const struct in6_addr*address);
 extern void ipv6_prefix_apply(struct in6_addr*out,const struct in6_addr*address,uint8_t prefix_length);
 extern bool ipv6_prefix_canonical(const struct in6_addr*address,uint8_t prefix_length);

@@ -39,7 +39,7 @@ static int ipv6_inet_route(inet_flow*flow,inet_route*out,bool dont_route){
 	CHKRET(ipv6_route_lookup(&destination,flow->local.ifindex,dont_route,&route));
 	memcpy(source.s6_addr,flow->local.address.addr.v6,16);
 	if(!ipv6_address_unspecified(&source)){
-		if(!ipv6_address_on_device(route.device,&source)){
+		if(!ipv6_source_on_device(route.device,&source)){
 			r=EADDRNOTAVAIL;
 			goto done;
 		}

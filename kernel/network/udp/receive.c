@@ -42,7 +42,11 @@ static int udp_match_score_locked(
 	}
 	if(udp_endpoint_ifindex_locked(endpoint,&bound_ifindex)!=0)return -1;
 	if(bound_ifindex){
-		if(bound_ifindex!=ifindex)return -1;
+		if(
+			bound_ifindex!=ifindex&&
+			!(inet_ifindex_loopback(ifindex)&&
+			inet_address_is_local(&flow->local.address,bound_ifindex))
+		)return -1;
 		score+=4;
 	}
 	if(endpoint->connected){

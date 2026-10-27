@@ -185,7 +185,7 @@ static int ipv4_inet_route(inet_flow*flow,inet_route*out,bool dont_route){
 		flow->remote.address.addr.v4,flow->local.ifindex,dont_route,&route
 	));
 	if(flow->local.address.addr.v4){
-		if(!ipv4_address_on_device(route.device,flow->local.address.addr.v4)){
+		if(!ipv4_source_on_device(route.device,flow->local.address.addr.v4)){
 			r=EADDRNOTAVAIL;
 			goto done;
 		}

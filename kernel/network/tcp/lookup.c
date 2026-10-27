@@ -11,7 +11,9 @@ bool tcp_exact_match_locked(const tcp_endpoint*endpoint,const inet_flow*flow,uin
 		(endpoint->flow.local.ifindex&&endpoint->flow.local.ifindex!=ifindex)
 	)return false;
 	if(tcp_endpoint_ifindex_locked(endpoint,&bound_ifindex)!=0)return false;
-	return !bound_ifindex||bound_ifindex==ifindex;
+	return !bound_ifindex||bound_ifindex==ifindex||
+		(inet_ifindex_loopback(ifindex)&&
+		inet_address_is_local(&flow->local.address,bound_ifindex));
 }
 
 /* tcp_table_lock is held; endpoint is protected by its state mutex. */
@@ -67,7 +69,11 @@ static int tcp_listener_score_locked(const tcp_endpoint*endpoint,const inet_flow
 	}
 	if(tcp_endpoint_ifindex_locked(endpoint,&bound_ifindex)!=0)return -1;
 	if(bound_ifindex){
-		if(bound_ifindex!=ifindex)return -1;
+		if(
+			bound_ifindex!=ifindex&&
+			!(inet_ifindex_loopback(ifindex)&&
+			inet_address_is_local(&flow->local.address,bound_ifindex))
+		)return -1;
 		score+=1;
 	}
 	return score;

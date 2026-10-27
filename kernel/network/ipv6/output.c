@@ -281,7 +281,7 @@ static int ipv6_output_parameters(
 	if(unlikely(ipv6_address_multicast(source)))RET(EADDRNOTAVAIL);
 	CHKRET(ipv6_route_lookup(destination,bound_ifindex,dont_route,&route));
 	selected_source=ipv6_address_unspecified(source)?route.source:*source;
-	if(!ipv6_address_on_device(route.device,&selected_source)){
+	if(!ipv6_source_on_device(route.device,&selected_source)){
 		r=EADDRNOTAVAIL;
 		goto done;
 	}

@@ -238,6 +238,7 @@ extern void inet_address_store(
 extern bool inet_address_is_local(
 	const inet_address*address,uint32_t ifindex
 );
+extern bool inet_ifindex_loopback(uint32_t ifindex);
 extern bool inet_address_is_multicast(const inet_address*address);
 extern bool inet_address_is_broadcast(
 	const inet_address*address,uint32_t ifindex

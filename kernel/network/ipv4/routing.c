@@ -212,13 +212,26 @@ int ipv4_route_lookup(
 ){
 	ipv4_address_entry*address,*selected_address=NULL;
 	ipv4_route_entry*route,*selected_route=NULL;
+	net_device*loopback;
 	uint8_t best_prefix=0,prefix;
 	uint32_t best_metric=UINT32_MAX;
 	bool limited_broadcast=destination==htonl(INADDR_BROADCAST);
 	if(unlikely(!result))RET(EINVAL);
 	memzero(result,sizeof(*result));
+	loopback=netdev_get_by_name("lo");
 	spinlock_lock(&ipv4_config_lock);
 	for(address=ipv4_addresses;address;address=address->next){
+		if(
+			address->address==destination&&
+			(!bound_ifindex||bound_ifindex==address->dev->ifindex||
+			(loopback&&bound_ifindex==loopback->ifindex))
+		){
+			selected_address=address;
+			selected_route=NULL;
+			best_prefix=32;
+			best_metric=0;
+			break;
+		}
 		if(bound_ifindex&&address->dev->ifindex!=bound_ifindex)continue;
 		if(limited_broadcast&&!bound_ifindex&&address->dev->type==ARPHRD_LOOPBACK)continue;
 		if(!limited_broadcast){
@@ -252,7 +265,17 @@ int ipv4_route_lookup(
 			best_metric=route->metric;
 		}
 	}
-	if(selected_address){
+	if(
+		selected_address&&selected_address->address==destination&&
+		loopback&&(!bound_ifindex||bound_ifindex==loopback->ifindex||
+		bound_ifindex==selected_address->dev->ifindex)
+	){
+		result->device=loopback;
+		loopback=NULL;
+		result->source=destination;
+		result->next_hop=destination;
+		result->flags=RTF_UP;
+	}else if(selected_address){
 		result->device=netdev_get(selected_address->dev);
 		result->source=selected_address->address;
 		result->next_hop=destination;
@@ -260,6 +283,7 @@ int ipv4_route_lookup(
 	}else if(selected_route){
 		if(selected_route->flags&RTF_REJECT){
 			spinlock_unlock(&ipv4_config_lock);
+			if(loopback)netdev_put(loopback);
 			RET(EHOSTUNREACH);
 		}
 		result->device=netdev_get(selected_route->dev);
@@ -278,6 +302,7 @@ int ipv4_route_lookup(
 		}
 	}
 	spinlock_unlock(&ipv4_config_lock);
+	if(loopback)netdev_put(loopback);
 	if(!result->device)RET(ENETUNREACH);
 	if(!result->source){
 		netdev_put(result->device);
@@ -285,6 +310,13 @@ int ipv4_route_lookup(
 		RET(EADDRNOTAVAIL);
 	}
 	return 0;
+}
+
+bool ipv4_source_on_device(net_device*dev,uint32_t source){
+	net_device_info info;
+	if(ipv4_address_on_device(dev,source))return true;
+	return dev&&netdev_get_info(dev,&info)==0&&info.type==ARPHRD_LOOPBACK&&
+		ipv4_address_is_local(source);
 }
 
 int ipv4_route_resolve(
@@ -434,7 +466,7 @@ static int ipv4_output_parameters(
 		goto done;
 	}
 	if(!source)source=route.source;
-	if(!ipv4_address_on_device(dev,source)){
+	if(!ipv4_source_on_device(dev,source)){
 		r=EADDRNOTAVAIL;
 		goto done;
 	}

@@ -159,6 +159,7 @@ extern bool ipv4_destination_unicast_local(uint32_t destination);
 extern bool ipv4_destination_broadcast(net_device*dev,uint32_t destination);
 extern uint32_t ipv4_device_primary_address(net_device*dev);
 extern bool ipv4_destination_input_local(net_device*dev,uint32_t destination);
+extern bool ipv4_source_on_device(net_device*dev,uint32_t source);
 extern int ipv4_output_ex(
 	uint8_t protocol,uint32_t source,uint32_t destination,
 	const void*payload,size_t length,uint8_t ttl,uint32_t bound_ifindex,
