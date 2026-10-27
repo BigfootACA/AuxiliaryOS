@@ -32,9 +32,9 @@ target-user-gui-lvgl += $(O)/user/gui/bus.c.o
 target-user-gui-lvgl += $(O)/user/gui/session.c.o
 target-user-gui-lvgl += $(O)/user/gui/geometry.c.o
 target-user-gui-lvgl += $(O)/user/gui/scroll-input.c.o
-target-user-gui-lvgl += $(O)/libs/image/builtin.a
-target-user-gui-lvgl += $(O)/libs/image/webp.c.o
-target-user-gui-lvgl += $(O)/libs/webp/builtin.a
+target-user-gui-lvgl += $(image-framework) $(image-user-codecs)
+target-user-gui-lvgl += $(image-user-libs)
+target-flags-user-libgui.so += -Wl,--gc-sections
 # The model of an edited line, for front ends that keep their state in it.
 target-user-gui-lvgl += $(O)/user/gui/text-edit.c.o
 target-user-gui-lvgl += $(O)/user/gui/fonts/liberation_mono_lat_ttf.c.o

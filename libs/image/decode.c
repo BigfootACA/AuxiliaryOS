@@ -295,7 +295,7 @@ abort:
 	return error<0?error:-EPROTO;
 }
 
-const image_backend image_backend_png={
+const image_backend image_backend_legacy_png={
 	.struct_size=sizeof(image_backend),
 	.abi_major=IMAGE_PLUGIN_ABI_MAJOR,
 	.abi_minor=IMAGE_PLUGIN_ABI_MINOR,
@@ -307,7 +307,7 @@ const image_backend image_backend_png={
 	.decode=png_decode_backend,
 };
 
-const image_backend image_backend_jpeg={
+const image_backend image_backend_legacy_jpeg={
 	.struct_size=sizeof(image_backend),
 	.abi_major=IMAGE_PLUGIN_ABI_MAJOR,
 	.abi_minor=IMAGE_PLUGIN_ABI_MINOR,
@@ -318,3 +318,8 @@ const image_backend image_backend_jpeg={
 	.info=jpeg_info,
 	.decode=jpeg_decode_backend,
 };
+
+__attribute__((constructor)) static void image_legacy_register(void){
+	(void)image_backend_register(&image_backend_legacy_png);
+	(void)image_backend_register(&image_backend_legacy_jpeg);
+}

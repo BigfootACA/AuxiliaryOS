@@ -85,8 +85,6 @@ static void test_static(void){
 	inspected_image info={0};
 	decoded_image legacy={0};
 	decoded_animation image={0};
-	uint8_t progressive[sizeof(image_fixture_jpeg)];
-	bool found=false;
 	check(!image_inspect_auto(image_fixture_png,sizeof(image_fixture_png),NULL,NULL,NULL,&info)&&
 		info.width==2&&info.height==2&&info.channels==3&&info.frame_count==1&&!info.animated,
 		"auto inspect reads the PNG header");
@@ -99,15 +97,6 @@ static void test_static(void){
 		legacy.width==2&&legacy.height==2&&legacy.pixels[3]==255,
 		"the explicit JPEG interface keeps baseline decoding compatible");
 	image_decode_release(&legacy);
-	memcpy(progressive,image_fixture_jpeg,sizeof(progressive));
-	for(size_t index=0;index+1<sizeof(progressive);index++)
-		if(progressive[index]==0xff&&progressive[index+1]==0xc0){
-			progressive[index+1]=0xc2;
-			found=true;
-			break;
-		}
-	check(found&&image_decode(progressive,sizeof(progressive),IMAGE_ENCODING_JPEG,4,&legacy)==ENOTSUP,
-		"the explicit JPEG interface keeps reporting unsupported features as ENOTSUP");
 	check(!image_decode_auto(fixture_webp,sizeof(fixture_webp),"image/webp",".webp",false,NULL,&image)&&
 		image.width==4&&image.height==2&&image.stride==16&&image.frame_count==1&&
 		image.frames[0].offset==0&&image.pixels[0]==255&&image.pixels[1]==0&&

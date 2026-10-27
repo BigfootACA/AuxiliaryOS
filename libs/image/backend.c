@@ -13,9 +13,6 @@
 #define IMAGE_LEGACY_INPUT_LIMIT (32U*1024U*1024U)
 #define IMAGE_LEGACY_PIXEL_LIMIT (4U*1024U*1024U)
 
-extern const image_backend image_backend_png;
-extern const image_backend image_backend_jpeg;
-
 typedef struct backend_output backend_output;
 
 struct backend_output{
@@ -36,8 +33,6 @@ struct backend_output{
 
 static const image_backend*backends[IMAGE_BACKEND_LIMIT];
 static size_t backend_count;
-static bool backends_ready;
-
 image_limits image_limits_default(void){
 	return(image_limits){
 		.max_width=IMAGE_WIDTH_LIMIT,
@@ -76,18 +71,7 @@ static int backend_add(const image_backend*backend){
 	return 0;
 }
 
-static int backends_init(void){
-	if(backends_ready)return 0;
-	int error=backend_add(&image_backend_png);
-	if(!error)error=backend_add(&image_backend_jpeg);
-	if(error)return error;
-	backends_ready=true;
-	return 0;
-}
-
 int image_backend_register(const image_backend*backend){
-	int error=backends_init();
-	if(error)return error;
 	return backend_add(backend);
 }
 
@@ -190,6 +174,8 @@ static image_encoding backend_encoding(const char*name){
 	if(!strcmp(name,"png"))return IMAGE_ENCODING_PNG;
 	if(!strcmp(name,"jpeg"))return IMAGE_ENCODING_JPEG;
 	if(!strcmp(name,"webp"))return IMAGE_ENCODING_WEBP;
+	if(!strcmp(name,"gif"))return IMAGE_ENCODING_GIF;
+	if(!strcmp(name,"qoi"))return IMAGE_ENCODING_QOI;
 	return IMAGE_ENCODING_UNKNOWN;
 }
 
@@ -229,8 +215,6 @@ int image_probe(
 	const void*bytes,size_t size,const char*mime,const char*extension,image_probe_result*result
 ){
 	if(!bytes||!size||!result||size>IMAGE_INPUT_LIMIT)return EINVAL;
-	int error=backends_init();
-	if(error)return error;
 	image_input input={bytes,size};
 	image_encoding encoding=IMAGE_ENCODING_UNKNOWN;
 	unsigned score=0;
@@ -249,13 +233,11 @@ int image_inspect_auto(
 	if(!limits)limits=&defaults;
 	if(!limits_valid(limits))return EINVAL;
 	if(size>limits->max_input)return EFBIG;
-	int error=backends_init();
-	if(error)return error;
 	image_input input={bytes,size};
 	const image_backend*backend=backend_probe(&input,mime,extension,true,NULL,NULL);
 	if(!backend)return ENOTSUP;
 	inspected_image found={0};
-	error=backend->info(&input,limits,&found);
+	int error=backend->info(&input,limits,&found);
 	if(error<0)error=-error;
 	if(error)return error;
 	error=image_info_check(&found,limits);
@@ -397,13 +379,11 @@ int image_decode_auto(
 	if(!limits)limits=&defaults;
 	if(!limits_valid(limits))return EINVAL;
 	if(size>limits->max_input)return EFBIG;
-	int error=backends_init();
-	if(error)return error;
 	image_input input={bytes,size};
 	const image_backend*backend=backend_probe(&input,mime,extension,true,NULL,NULL);
 	if(!backend)return ENOTSUP;
 	decoded_animation decoded={0};
-	error=backend_decode(backend,bytes,size,limits,animate,&decoded);
+	int error=backend_decode(backend,bytes,size,limits,animate,&decoded);
 	if(error)return error;
 	*animation=decoded;
 	return 0;
@@ -441,15 +421,14 @@ int image_decode(
 ){
 	if(!bytes||!size||size>IMAGE_LEGACY_INPUT_LIMIT||!image||!pixel_limit||
 		pixel_limit>IMAGE_LEGACY_PIXEL_LIMIT)return EINVAL;
-	int error=backends_init();
-	if(error)return error;
 	const image_backend*backend=backend_find(encoding);
 	if(!backend)return ENOTSUP;
 	image_limits limits=legacy_limits(pixel_limit);
 	decoded_animation decoded={0};
-	error=backend_decode(backend,bytes,size,&limits,false,&decoded);
+	int error=backend_decode(backend,bytes,size,&limits,false,&decoded);
 	if(error)return legacy_error(error);
 	*image=(decoded_image){decoded.pixels,decoded.width,decoded.height};
+	free(decoded.frames);
 	memzero(&decoded,sizeof(decoded));
 	return 0;
 }
@@ -459,14 +438,12 @@ int image_inspect(
 ){
 	if(!bytes||!size||size>IMAGE_LEGACY_INPUT_LIMIT||!out||!pixel_limit||
 		pixel_limit>IMAGE_LEGACY_PIXEL_LIMIT)return EINVAL;
-	int error=backends_init();
-	if(error)return error;
 	const image_backend*backend=backend_find(encoding);
 	if(!backend)return ENOTSUP;
 	image_limits limits=legacy_limits(pixel_limit);
 	image_input input={bytes,size};
 	inspected_image image={0};
-	error=backend->info(&input,&limits,&image);
+	int error=backend->info(&input,&limits,&image);
 	if(error<0)error=-error;
 	if(!error)error=image_info_check(&image,&limits);
 	if(error)return legacy_error(error);
