@@ -68,6 +68,7 @@ static uint32_t splash_interfaces(splash_fixture*f){
 static int splash_selftest(void){
 	splash_fixture*f=zalloc(sizeof(*f));
 	fdt32_t controllers[]={cpu_to_fdt32(3),cpu_to_fdt32(5)};
+	fdt32_t panels[]={cpu_to_fdt32(2),cpu_to_fdt32(3)};
 	int node,r=0;
 	if(!f)return ENOMEM;
 	passed=failed=0;
@@ -85,6 +86,29 @@ static int splash_selftest(void){
 	SET("/soc/display","qcom,dsi-default-panel",fdt_setprop_u32(f->tree,node,"qcom,dsi-default-panel",2));
 	SET("/soc/display","qcom,dsi-panel",fdt_delprop(f->tree,node,"qcom,dsi-panel"));
 	check(splash_interfaces(f)==(BIT(1)|BIT(2)),"accept the downstream default panel reference");
+	SET("/soc/display","qcom,dsi-default-panel",
+	    fdt_setprop(f->tree,node,"qcom,dsi-default-panel",panels,sizeof(panels)));
+	check(!splash_interfaces(f),"reject a multi-cell default panel reference");
+	RESET();
+	SET("/soc/display","qcom,dsi-panel",
+	    fdt_setprop(f->tree,node,"qcom,dsi-panel",panels,sizeof(panels)));
+	check(!splash_interfaces(f),"reject a multi-cell panel reference");
+	RESET();
+	controllers[1]=controllers[0];
+	SET("/soc/display","qcom,dsi-ctrl",fdt_setprop(f->tree,node,"qcom,dsi-ctrl",controllers,sizeof(controllers)));
+	check(!splash_interfaces(f),"reject repeated controller identities in a bonded panel");
+	RESET();
+	node=fdt_path_offset(f->tree,"/soc");
+	node=fdt_add_subnode(f->tree,node,"display@1");
+	if(node<0){r=EIO;goto out;}
+	SET("/soc/display@1","compatible",
+	    fdt_setprop_string(f->tree,node,"compatible","qcom,dsi-display"));
+	SET("/soc/display@1","qcom,dsi-display-active",
+	    fdt_setprop(f->tree,node,"qcom,dsi-display-active",NULL,0));
+	SET("/soc/display@1","qcom,mdp",fdt_setprop_u32(f->tree,node,"qcom,mdp",4));
+	SET("/soc/display@1","qcom,dsi-ctrl",fdt_setprop_u32(f->tree,node,"qcom,dsi-ctrl",3));
+	SET("/soc/display@1","qcom,dsi-panel",fdt_setprop_u32(f->tree,node,"qcom,dsi-panel",2));
+	check(!splash_interfaces(f),"reject a controller shared by two display nodes");
 	RESET();
 	SET("/soc/panel","type",fdt_setprop_string(f->tree,node,"qcom,mdss-dsi-panel-type","dsi_video_mode"));
 	check(!splash_interfaces(f),"leave video scanout detection to the timing engine");

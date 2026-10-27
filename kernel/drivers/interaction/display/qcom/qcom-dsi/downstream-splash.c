@@ -85,7 +85,8 @@ static int splash_default_panel(fdt tree){
 		if(!fdt_is_enabled(tree,display))continue;
 		if(!fdt_getprop(tree,display,"qcom,dsi-display-active",NULL))continue;
 		for(unsigned i=0;i<ARRAY_SIZE(properties);i++)
-			if((phandle=fdt_getprop(tree,display,properties[i],&length))&&length>=(int)sizeof(*phandle))
+			if((phandle=fdt_getprop(tree,display,properties[i],&length))&&
+			   length==(int)sizeof(*phandle))
 				return fdt_node_offset_by_phandle(tree,fdt32_to_cpu(*phandle));
 	}
 	return -FDT_ERR_NOTFOUND;
@@ -156,9 +157,11 @@ uint32_t qcom_dsi_firmware_scanout(device*dev){
 		for(unsigned i=0;i<(unsigned)length/sizeof(*references);i++){
 			int controller=fdt_node_offset_by_phandle(tree,fdt32_to_cpu(references[i]));
 			if(controller<0||!fdt_is_enabled(tree,controller)||
-			   !splash_u32(tree,controller,"cell-index",&cell)||cell>1U){interfaces=0;break;}
+			   !splash_u32(tree,controller,"cell-index",&cell)||cell>1U||
+			   (interfaces&BIT(cell+1U))){interfaces=0;break;}
 			interfaces|=BIT(cell+1U);
 		}
+		if(!interfaces||(mask&interfaces))return 0;
 		mask|=interfaces;
 	}
 	return mask;
