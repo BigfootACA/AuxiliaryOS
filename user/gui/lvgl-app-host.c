@@ -281,6 +281,11 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			client=aux_lv_window_client(window);
 			if(client->mapped_info.generation!=rendered_generation)
 				observer.redraw=true;
+			if(host->tick&&host->tick(host->opaque)<0){
+				errno=errno?errno:EIO;
+				result=-1;
+				break;
+			}
 			if(observer.error){errno=observer.error;result=-1;break;}
 			if(observer.quit){result=0;break;}
 			if(observer.back){

@@ -275,6 +275,20 @@ $(O)/user/gui-css-selftest.elf: $(O)/user/gui/tests/css-selftest.c.o \
 gui-css-selftest: $(O)/user/gui-css-selftest.elf
 .PHONY: gui-css-selftest
 
+target-flags-user-gui-tests-xml-script-selftest.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+$(O)/user/gui-xml-selftest.elf: \
+	$(O)/user/gui/tests/xml-script-selftest.c.o \
+	$(O)/user/libguiscript.so $(O)/user/libscript.so \
+	$(O)/user/libgui.so $(O)/user/liblvgl.so
+
+gui-xml-selftest: $(O)/user/gui-xml-selftest.elf
+.PHONY: gui-xml-selftest
+
 host-css-selftest := $(O)/user/gui/tests/css-host-selftest
 gui-css-host-selftest: $(host-css-selftest)
 	@cd $(O) && ./user/gui/tests/css-host-selftest

@@ -8,7 +8,8 @@ initramfs-locales := $(filter-out %/touch-test.mo %/screen-test.mo %/lvgl-benchm
 test-locales := $(filter-out $(initramfs-locales),$(user-mo-files))
 initramfs-deps := $(initramfs-icons) \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
-		$(TOPDIR)/user/lvgl-benchmark/%,$(wildcard $(TOPDIR)/user/*/*.xml)) \
+		$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/demo.xml,\
+		$(wildcard $(TOPDIR)/user/*/*.xml)) \
 	$(initramfs-locales) $(KCONFIG_AUTOCONFIG) $(libc-undefined-check)
 ifeq ($(CONFIG_MODULES),y)
 initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
@@ -16,11 +17,11 @@ endif
 test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest script-selftest script-check portal-selftest \
 	portal-overlay-test ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test gfx2d-scene gui-gfx2d-bench \
 	dlopen-selftest \
-	gui-simd-selftest gui-css-selftest gui-lvgl-selftest wifi-test crypto-test compress-test lvgl-benchmark settings-selftest \
+	gui-simd-selftest gui-css-selftest gui-lvgl-selftest gui-xml-selftest wifi-test crypto-test compress-test lvgl-benchmark settings-selftest \
 	btmgrd-selftest btmgrd-secret-selftest regedit-selftest \
 	bcdedit-selftest hive-parsing \
 	registry-editor-selftest boot-config-selftest sshd-session-test \
-	image-selftest imaged-selftest gui-image-animation-selftest
+	image-selftest imaged-selftest gui-image-animation-selftest xml-demo-selftest
 ifeq ($(CONFIG_FUSE_FS),y)
 test-programs += fuse-api-test
 endif

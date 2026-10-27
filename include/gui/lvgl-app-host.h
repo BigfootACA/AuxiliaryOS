@@ -30,6 +30,8 @@ enum aux_lv_app_back_result{
 	AUX_LV_APP_BACK_QUIT,
 };
 typedef enum aux_lv_app_back_result(*aux_lv_app_back_fn)(void*opaque);
+/* Called once per event-loop turn; a negative result ends the run. */
+typedef int(*aux_lv_app_tick_fn)(void*opaque);
 
 enum aux_lv_app_event_result{
 	AUX_LV_APP_EVENT_NONE,
@@ -62,6 +64,7 @@ struct aux_lv_app_host{
 	 */
 	aux_lv_app_back_fn back;
 	void*opaque;
+	aux_lv_app_tick_fn tick;
 };
 
 extern int aux_lv_app_run(const struct aux_lv_app_host*host);

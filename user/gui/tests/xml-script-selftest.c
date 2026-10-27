@@ -1,0 +1,605 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../../script/script.h"
+#include<gui/lvgl-script-ui.h>
+#include<errno.h>
+#include<lvgl.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+
+#define TEST_WIDTH 160
+#define TEST_HEIGHT 96
+#define TEST_EVENT_MAX 64U
+
+static uint32_t pixels[TEST_WIDTH*TEST_HEIGHT];
+static unsigned failures,checks;
+
+static void check(bool condition,const char*message){
+	checks++;
+	if(condition)return;
+	failures++;
+	printf("FAIL: %s\n",message);
+}
+
+static void flush_display(lv_display_t*display,const lv_area_t*area,uint8_t*map){
+	(void)area;(void)map;
+	lv_display_flush_ready(display);
+}
+
+static uint32_t pixel(unsigned x,unsigned y){
+	return pixels[y*TEST_WIDTH+x]&0xffffffU;
+}
+
+static bool color_is(lv_color_t color,uint8_t red,uint8_t green,uint8_t blue){
+	return color.red==red&&color.green==green&&color.blue==blue;
+}
+
+static void report_diag(const char*kind,const char*path,const char*message,
+	unsigned line,int error
+){
+	printf("%s: %s:%u: %s (%s)\n",kind,path,line,message,strerror(error));
+}
+
+static aux_lv_xml_doc*load_xml(
+	lv_obj_t*parent,const char*text,const char*path,
+	const struct aux_lv_xml_options*options,aux_lv_xml_diag*diag
+){
+	aux_lv_xml_doc*doc=aux_lv_xml_load(parent,text,strlen(text),path,options,diag);
+	if(!doc)report_diag("xml",diag->path,diag->message,diag->line,diag->error);
+	return doc;
+}
+
+static aux_lv_script_ui*load_bridge(
+	script*s,lv_obj_t*parent,const char*xml,const char*css,
+	aux_lv_script_ui_diag*diag
+){
+	aux_lv_script_ui*ui=aux_lv_script_ui_load(
+		s,parent,xml,strlen(xml),"<test.xml>",css,strlen(css),"<test.css>",diag
+	);
+	if(ui)return ui;
+	if(diag->css.error)
+		report_diag("css",diag->css.path,diag->css.message,diag->css.line,
+			diag->css.error);
+	if(diag->xml.error)
+		report_diag("xml",diag->xml.path,diag->xml.message,diag->xml.line,
+			diag->xml.error);
+	return NULL;
+}
+
+static bool eval_script(
+	script*s,const script_engine*engine,const char*source,const char*name,
+	const char*message
+){
+	if(engine->eval(s,source,strlen(source),name,false)<0){
+		check(false,message);
+		return false;
+	}
+	check(true,message);
+	return true;
+}
+
+static void test_errors(lv_obj_t*parent){
+	static const struct{
+		const char*xml;
+		int error;
+		const char*message;
+	}cases[]={
+		{"<component><view name=\"root\"></component>",EINVAL,
+			"malformed XML fails with its location"},
+		{"<view name=\"one\"/><view name=\"two\"/>",EINVAL,
+			"more than one document element is rejected"},
+		{"<tool/>",ENOTSUP,"an unknown root element is unsupported"},
+		{"<component><view name=\"root\" bogus=\"1\"/></component>",EINVAL,
+			"an unknown attribute is rejected"},
+		{"<component><view name=\"root\"><lv_image/></view></component>",ENOTSUP,
+			"an unsupported widget is rejected"},
+		{"<component><gradients/><view name=\"root\"/></component>",ENOTSUP,
+			"unsupported metadata is rejected"},
+		{"<component><view name=\"root\"><lv_label bind_x=\"value\"/></view></component>",
+			ENOTSUP,"an unsupported binding is rejected"},
+		{"<component><view name=\"root\"><lv_obj name=\"$value\"/></view></component>",
+			ENOTSUP,"component parameters are rejected"},
+		{"<component><consts><flt name=\"value\" value=\"1\"/>"
+			"</consts><view name=\"root\"/></component>",
+			ENOTSUP,"an unsupported constant type is rejected"},
+		{"<component><subjects><float name=\"value\" value=\"1\"/>"
+			"</subjects><view name=\"root\"/></component>",
+			ENOTSUP,"an unsupported subject type is rejected"},
+		{"<component><styles><style name=\"a\"/><style name=\"a\"/>"
+			"</styles><view name=\"root\"/></component>",
+			EINVAL,"duplicate style names are rejected"},
+		{"<component><view name=\"root\"><lv_obj name=\"same\"/>"
+			"<lv_obj name=\"same\"/></view></component>",
+			EINVAL,"duplicate object names are rejected"},
+		{"<component><view name=\"root\"><lv_event-click/></view></component>",
+			ENOTSUP,"an unsupported event element is rejected"},
+		{"<component><view name=\"root\"><lv_obj><lv_event-call_function "
+			"trigger=\"single_clicked\" callback=\"activate\"/></lv_obj>"
+			"</view></component>",
+			EINVAL,"an unavailable event trigger is rejected"},
+		{"<component><view name=\"root\"><lv_obj><lv_event-call_function "
+			"callback=\"activate\" extra=\"1\"/></lv_obj></view></component>",
+			EINVAL,"an event with unsupported attributes is rejected"},
+		{"<component><styles><style name=\"a\"/></styles>"
+			"<view name=\"root\" styles=\"a:\"/></component>",
+			EINVAL,"an empty style selector is rejected"},
+		{"<component><styles><style name=\"a\"/></styles>"
+			"<view name=\"root\" styles=\"a:unknown\"/></component>",
+			ENOTSUP,"an unknown style selector is unsupported"},
+		{"<component><view name=\"root\" width=\"$width\"/></component>",ENOTSUP,
+			"a parameter value is rejected instead of guessed"},
+		{"<view style_width=\"$width\"/>", ENOTSUP,
+			"local style parameters preserve ENOTSUP"},
+		{"<component><subjects><int name=\"n\" value=\"5\"/></subjects>"
+			"<view><lv_label bind_text=\"n '%d %d'\"/></view></component>",
+			EINVAL, "text bindings reject more than one conversion"},
+	};
+	static const char nul[]={'<','c','o','m','p','o','n','e','n','t','>',0,'<'};
+	aux_lv_xml_diag diag;
+	unsigned before;
+	for(size_t index=0;index<sizeof(cases)/sizeof(cases[0]);index++){
+		aux_lv_xml_doc*doc;
+		before=lv_obj_get_child_count(parent);
+		doc=load_xml(parent,cases[index].xml,"<invalid.xml>",NULL,&diag);
+		check(!doc&&diag.error==cases[index].error&&diag.path[0],
+			cases[index].message);
+		if(index==0)check(diag.line>0,"malformed XML reports its line");
+		check(lv_obj_get_child_count(parent)==before,
+			"a failed XML load removes every widget it created");
+		aux_lv_xml_close(doc);
+	}
+	before=lv_obj_get_child_count(parent);
+	check(!aux_lv_xml_load(parent,nul,sizeof(nul),"<nul.xml>",NULL,&diag)&&
+		diag.error==EINVAL,"embedded NUL bytes are rejected");
+	check(lv_obj_get_child_count(parent)==before,
+		"an embedded NUL leaves no partial view");
+}
+
+static void test_text_formats(lv_obj_t *parent)
+{
+	static const struct {
+		const char *type, *format, *text;
+	} cases[] = {
+		{"int", "%s", NULL},
+		{"string", "%d", NULL},
+		{"int", "%n", NULL},
+		{"int", "%ld", NULL},
+		{"int", "%f", NULL},
+		{"int", "%u", NULL},
+		{"int", "%*d", NULL},
+		{"string", "%.*s", NULL},
+		{"int", "%1$d", NULL},
+		{"int", "%", NULL},
+		{"int", "%0", NULL},
+		{"int", "%257d", NULL},
+		{"string", "%.257s", NULL},
+		{"int", "%999999999999999999999d", NULL},
+		{"string", "%s %s", NULL},
+		{"string", "%+s", NULL},
+		{"int", "%#d", NULL},
+		{"int", "", NULL},
+		{"int", "%d", "5"},
+		{"int", "%i", "5"},
+		{"int", "%+04d%%", "+005%"},
+		{"int", "%.3d", "005"},
+		{"int", "100%%", "100%"},
+		{"string", "%s", "ready"},
+		{"string", "%6.2s", "    re"},
+		{"string", "%-6.2s", "re    "},
+		{"string", "", "ready"},
+	};
+	char xml[1024];
+
+	for (size_t index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		aux_lv_xml_diag diag;
+		aux_lv_xml_doc *doc;
+		unsigned int before = lv_obj_get_child_count(parent);
+		const char *value = "ready";
+
+		if (!strcmp(cases[index].type, "int"))
+			value = "5";
+		snprintf(xml, sizeof(xml),
+			"<component><subjects><%s name=\"n\" value=\"%s\"/></subjects>"
+			"<view><lv_label name=\"label\" bind_text=\"n '%s'\"/>"
+			"</view></component>", cases[index].type, value, cases[index].format);
+		doc = aux_lv_xml_load(parent, xml, strlen(xml), "<format.xml>", NULL, &diag);
+		if (cases[index].text) {
+			lv_obj_t *label = doc ? aux_lv_xml_find(doc, "label") : NULL;
+
+			check(label && !strcmp(lv_label_get_text(label), cases[index].text),
+				"a text binding renders its safe subject format");
+		} else {
+			check(!doc && errno == EINVAL && diag.error == EINVAL,
+				"an unsafe text format fails with EINVAL");
+			check(lv_obj_get_child_count(parent) == before,
+				"an unsafe text format rolls back the view");
+		}
+		aux_lv_xml_close(doc);
+		check(lv_obj_get_child_count(parent) == before,
+			"text format tests leave no widgets behind");
+	}
+}
+
+static char*xml_with_objects(unsigned count){
+	size_t capacity=(size_t)count*16U+128U;
+	char*text=malloc(capacity);
+	size_t used=0;
+	if(!text)return NULL;
+	used+=(size_t)snprintf(text+used,capacity-used,
+		"<component><view name=\"root\">");
+	for(unsigned index=0;index<count;index++)
+		used+=(size_t)snprintf(text+used,capacity-used,"<lv_obj/>");
+	snprintf(text+used,capacity-used,"</view></component>");
+	return text;
+}
+
+static char*xml_with_depth(unsigned depth){
+	size_t capacity=(size_t)depth*24U+128U;
+	char*text=malloc(capacity);
+	size_t used=0;
+	if(!text)return NULL;
+	used+=(size_t)snprintf(text+used,capacity-used,
+		"<component><view name=\"root\">");
+	for(unsigned index=0;index<depth;index++)
+		used+=(size_t)snprintf(text+used,capacity-used,"<lv_obj>");
+	for(unsigned index=0;index<depth;index++)
+		used+=(size_t)snprintf(text+used,capacity-used,"</lv_obj>");
+	snprintf(text+used,capacity-used,"</view></component>");
+	return text;
+}
+
+static char*xml_with_events(unsigned count){
+	size_t capacity=(size_t)count*96U+128U;
+	char*text=malloc(capacity);
+	size_t used=0;
+	if(!text)return NULL;
+	used+=(size_t)snprintf(text+used,capacity-used,
+		"<component><view name=\"root\">");
+	for(unsigned index=0;index<count;index++)
+		used+=(size_t)snprintf(text+used,capacity-used,
+			"<lv_event-call_function trigger=\"clicked\" callback=\"activate\"/>");
+	snprintf(text+used,capacity-used,"</view></component>");
+	return text;
+}
+
+static void test_limits(lv_obj_t*parent){
+	aux_lv_xml_diag diag;
+	aux_lv_xml_doc*doc;
+	char*text;
+	char name[AUX_LV_XML_NAME_MAX+1];
+	text=xml_with_objects(AUX_LV_XML_OBJECT_MAX);
+	check(text!=NULL,"the object-limit fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<objects.xml>",NULL,&diag);
+		check(!doc&&diag.error==E2BIG,"the object limit returns E2BIG");
+		aux_lv_xml_close(doc);free(text);
+	}
+	text=xml_with_depth(AUX_LV_XML_DEPTH_MAX);
+	check(text!=NULL,"the depth-limit fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<depth.xml>",NULL,&diag);
+		check(!doc&&diag.error==E2BIG,"the depth limit returns E2BIG");
+		aux_lv_xml_close(doc);free(text);
+	}
+	text=xml_with_events(AUX_LV_XML_OBJECT_MAX*2U+1U);
+	check(text!=NULL,"the event-limit fixture allocates");
+	if(text){
+		doc=load_xml(parent,text,"<events.xml>",NULL,&diag);
+		check(!doc&&diag.error==E2BIG,"the event limit returns E2BIG");
+		aux_lv_xml_close(doc);free(text);
+	}
+	memset(name,'a',sizeof(name)-1);name[sizeof(name)-1]=0;
+	{
+		char xml[256];
+		snprintf(xml,sizeof(xml),
+			"<component><view name=\"root\"><lv_obj name=\"%s\"/></view></component>",
+			name);
+		doc=load_xml(parent,xml,"<name.xml>",NULL,&diag);
+		check(!doc&&diag.error==E2BIG,"an overlong object name returns E2BIG");
+		aux_lv_xml_close(doc);
+	}
+	check(lv_obj_get_child_count(parent)==0,"failed limit loads leave no widgets");
+}
+
+static const char main_xml[]=
+	"<?xml version=\"1.0\"?>\n"
+	"<!-- directives and comments are ignored -->\n"
+	"<component>\n"
+	" <consts>\n"
+	"  <px name=\"width\" value=\"160\"/>\n"
+	"  <px name=\"height\" value=\"96\"/>\n"
+	"  <string name=\"heading\" value=\"XML bridge\"/>\n"
+	"  <color name=\"accent\" value=\"#00aa00\"/>\n"
+	" </consts>\n"
+	" <styles>\n"
+	"  <style name=\"card_style\" bg_color=\"#accent\" radius=\"0\" border_width=\"0\"/>\n"
+	"  <style name=\"literal_style\" bg_color=\"#00aa00\" radius=\"0\" border_width=\"0\"/>\n"
+	" </styles>\n"
+	" <subjects>\n"
+	"  <int name=\"amount\" value=\"25\"/>\n"
+	"  <int name=\"checked_flag\" value=\"1\"/>\n"
+	"  <string name=\"message\" value=\"ready\"/>\n"
+	" </subjects>\n"
+	" <view extends=\"lv_obj\" name=\"root\" width=\"#width\""
+	" height=\"#height\" class=\"screen\">\n"
+	"  <lv_obj name=\"card\" styles=\"card_style:main\" x=\"8\" y=\"8\""
+	" width=\"80\" height=\"24\"/>\n"
+	"  <lv_label name=\"title\" text=\"#heading\"/>\n"
+	"  <lv_label name=\"message\" bind_text=\"message\"/>\n"
+	"  <lv_label name=\"amount_label\" bind_text=\"amount '%d'\"/>\n"
+	"  <lv_slider name=\"slider\" value=\"25\" bind_value=\"amount\">\n"
+	"   <lv_event-call_function trigger=\"value_changed\" callback=\"changed\"/>\n"
+	"  </lv_slider>\n"
+	"  <lv_checkbox name=\"check\" text=\"On\" bind_checked=\"checked_flag\"/>\n"
+	"  <lv_button name=\"button\">\n"
+	"   <lv_event-call_function trigger=\"clicked\" callback=\"activate\" user_data=\"#heading\"/>\n"
+	"  </lv_button>\n"
+	"  <lv_label name=\"status\" text=\"idle\"/>\n"
+	"  <lv_obj name=\"literal\" styles=\"literal_style:default\" x=\"8\" y=\"64\""
+	" width=\"20\" height=\"8\"/>\n"
+	" </view>\n"
+	"</component>\n";
+
+static const char main_css[]=
+	".screen{background-color:#123456;border-width:0;radius:0;}\n"
+	".hot{background-color:#ff8000;border-width:0;radius:0;}\n";
+
+static const char main_js[]=
+	"const root = sys.call('ui.find', 'root');\n"
+	"const title = sys.call('ui.find', 'title');\n"
+	"const amountLabel = sys.call('ui.find', 'amount_label');\n"
+	"const slider = sys.call('ui.find', 'slider');\n"
+	"const card = sys.call('ui.find', 'card');\n"
+	"const checkBox = sys.call('ui.find', 'check');\n"
+	"const status = sys.call('ui.find', 'status');\n"
+	"let clicks = 0, seen = null;\n"
+	"function activate(event) {\n"
+	"    clicks++;\n"
+	"    seen = event;\n"
+	"    sys.call('ui.text', status, 'clicked');\n"
+	"}\n"
+	"function changed(event) {\n"
+	"    sys.call('ui.text', status, String(sys.call('ui.value', slider)));\n"
+	"}\n"
+	"const activateListener = sys.call('ui.on', 'activate', activate);\n"
+	"const changedListener = sys.call('ui.on', 'changed', changed);\n"
+	"if (sys.call('ui.text', title) !== 'XML bridge') throw new Error('text');\n"
+	"if (sys.call('ui.text', amountLabel) !== '25') throw new Error('int binding');\n"
+	"if (sys.call('ui.value', slider) !== 25) throw new Error('value binding');\n"
+	"if (sys.call('ui.checked', checkBox) !== true) throw new Error('checked binding');\n";
+
+static void test_bridge(lv_display_t*display,lv_obj_t*parent){
+	script state={.bus=-1};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui*ui;
+	lv_obj_t*root;
+	lv_obj_t*card;
+	lv_obj_t*button;
+	lv_obj_t*slider;
+	lv_obj_t*literal;
+	check(script_js.init(&state)==0,"the JavaScript engine initializes");
+	ui=load_bridge(&state,parent,main_xml,main_css,&diag);
+	check(ui!=NULL,"a complete XML view and CSS sheet load");
+	if(!ui){
+		script_js.destroy(&state);
+		return;
+	}
+	root=aux_lv_script_ui_root(ui);
+	check(root!=NULL&&!aux_lv_script_ui_closed(ui),"the bridge exposes its live root");
+	check(!aux_lv_script_ui_take_redraw(ui),"loading alone does not request a second draw");
+	if(root){
+		card=lv_obj_get_child(root,0);
+		button=lv_obj_get_child(root,6);
+		slider=lv_obj_get_child(root,4);
+		literal=lv_obj_get_child(root,8);
+		check(color_is(lv_obj_get_style_prop(card,LV_PART_MAIN,
+			LV_STYLE_BG_COLOR).color,0,0xaa,0),
+			"a named color constant resolves in an XML style");
+		check(literal&&color_is(lv_obj_get_style_prop(literal,LV_PART_MAIN,
+			LV_STYLE_BG_COLOR).color,0,0xaa,0),
+			"a literal hex color is not mistaken for a constant");
+		check(color_is(lv_obj_get_style_prop(root,LV_PART_MAIN,
+			LV_STYLE_BG_COLOR).color,0x12,0x34,0x56),
+			"a CSS class applies to the XML view");
+	}else card=button=slider=literal=NULL;
+	(void)eval_script(&state,&script_js,main_js,"<main.js>",
+		"the shared UI API reads text, values and checked state");
+	lv_refr_now(display);
+	check(pixel(4,4)==0x123456U,"the XML view and CSS paint the display");
+	if(button){
+		(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+		check(aux_lv_script_ui_pending(ui)==1,"an XML event queues outside LVGL");
+		check(aux_lv_script_ui_dispatch(ui,1)==0&&
+			aux_lv_script_ui_pending(ui)==0,"the app dispatches one queued event");
+	}
+	(void)eval_script(&state,&script_js,
+		"if (clicks !== 1 || seen.trigger !== 'clicked' || "
+		"seen.target !== 'button' || seen.user_data !== 'XML bridge') "
+		"throw new Error('event payload');","<event.js>",
+		"a script callback receives trigger, target and resolved user data");
+	if(slider){
+		(void)eval_script(&state,&script_js,
+			"sys.call('ui.value', slider, 70);","<value.js>",
+			"a script updates the bound slider value");
+		check(aux_lv_script_ui_take_redraw(ui)&&
+			!aux_lv_script_ui_take_redraw(ui),
+			"a scripted value requests exactly one redraw");
+		(void)lv_obj_send_event(slider,LV_EVENT_VALUE_CHANGED,NULL);
+		check(aux_lv_script_ui_dispatch(ui,8)==0,
+			"the value event is dispatched");
+		check(aux_lv_script_ui_take_redraw(ui),
+			"a callback that changes status requests a redraw");
+	}
+	(void)eval_script(&state,&script_js,
+		"if (sys.call('ui.text', amountLabel) !== '70') "
+		"throw new Error('subject binding');"
+		"if (sys.call('ui.text', status) !== '70') throw new Error('changed event');",
+		"<binding.js>","value changes propagate back through the subject");
+	(void)eval_script(&state,&script_js,
+		"sys.call('ui.visible', title, false);"
+		"if (sys.call('ui.visible', title) !== false) throw new Error('visible');"
+		"sys.call('ui.enabled', title, false);"
+		"if (sys.call('ui.enabled', title) !== false) throw new Error('enabled');"
+		"sys.call('ui.class', root, 'hot');","<attributes.js>",
+		"scripts update visibility, enabled state and CSS classes");
+	lv_refr_now(display);
+	check(pixel(4,4)==0xff8000U,"a scripted CSS class changes rendered pixels");
+	if(card){
+		lv_obj_delete(card);
+		(void)eval_script(&state,&script_js,
+			"let invalid = false;"
+			"try { sys.call('ui.text', card, 'gone'); }"
+			"catch (error) { if (error.errno !== 2) throw error; invalid = true; }"
+			"if (!invalid) throw new Error('external deletion');","<deleted.js>",
+			"a handle is invalid after its widget is deleted externally");
+	}
+	(void)eval_script(&state,&script_js,
+		"let denied = 0;"
+		"try { sys.call('file.open', '/denied', 'r'); }"
+		"catch (error) { denied = error.errno; }"
+		"if (denied !== 1) throw new Error('restricted built-in');","<restricted.js>",
+		"the UI bridge denies built-in file and process operations");
+	(void)eval_script(&state,&script_js,
+		"let missing = 0;"
+		"try { sys.call('ui.missing'); }"
+		"catch (error) { missing = error.errno; }"
+		"if (missing !== 38) throw new Error('unknown API');","<unknown.js>",
+		"an unknown UI API keeps ENOSYS instead of reporting a policy denial");
+	if(button)
+		for(unsigned index=0;index<TEST_EVENT_MAX+1U;index++)
+			(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	check(aux_lv_script_ui_pending(ui)==64U&&
+		aux_lv_script_ui_overflows(ui)==1U,
+		"the queued-event bound drops excess events without growing");
+	check(aux_lv_script_ui_close(ui)==0&&aux_lv_script_ui_closed(ui)&&
+		aux_lv_script_ui_pending(ui)==0,
+		"closing the bridge clears its queue and invalidates the view");
+	errno=0;
+	check(aux_lv_script_ui_dispatch(ui,1)<0&&errno==ENOENT,
+		"dispatch after close reports ENOENT");
+	script_shutdown(&state);
+	for(script_object*object=state.objects;object;object=object->next){
+		errno=0;
+		check(script_object_native_data(object)==NULL,
+			"script shutdown releases every native UI handle");
+	}
+	aux_lv_script_ui_destroy(ui);
+	check(!state.restricted,"destroying the bridge restores the script policy");
+	script_js.destroy(&state);
+}
+
+static const char close_xml[]=
+	"<component><view name=\"root\">\n"
+	" <lv_button name=\"go\">\n"
+	"  <lv_event-call_function trigger=\"clicked\" callback=\"shutdown\"/>\n"
+	" </lv_button>\n"
+	" <lv_label name=\"status\" text=\"idle\"/>\n"
+	"</view></component>\n";
+
+static const char close_js[]=
+	"const status = sys.call('ui.find', 'status');\n"
+	"let calls = 0, access = 0;\n"
+	"function shutdown(event) {\n"
+	"    calls++;\n"
+	"    sys.call('ui.close');\n"
+	"    try { sys.call('ui.text', status, 'after'); }\n"
+	"    catch (error) { access = error.errno; }\n"
+	"}\n"
+	"const shutdownListener = sys.call('ui.on', 'shutdown', shutdown);\n";
+
+static void test_close_in_callback(lv_obj_t*parent){
+	script state={.bus=-1};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui*ui;
+	lv_obj_t*root;
+	lv_obj_t*button;
+	check(script_js.init(&state)==0,"the teardown JavaScript engine initializes");
+	(void)eval_script(&state,&script_js,
+		"const idleTimer = sys.call('timer', 60000, () => {});","<timer.js>",
+		"a long timer is queued before the UI bridge restricts the script");
+	ui=load_bridge(&state,parent,close_xml,"",&diag);
+	check(ui!=NULL,"the callback-teardown view loads");
+	if(!ui){
+		script_shutdown(&state);script_js.destroy(&state);return;
+	}
+	root=aux_lv_script_ui_root(ui);
+	button=root?lv_obj_get_child(root,0):NULL;
+	(void)eval_script(&state,&script_js,close_js,"<close.js>",
+		"a script subscribes its shutdown callback");
+	if(button)(void)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	check(aux_lv_script_ui_dispatch(ui,1)==0&&aux_lv_script_ui_closed(ui)&&
+		aux_lv_script_ui_pending(ui)==0,
+		"closing inside a callback ends dispatch without leaving queued events");
+	(void)eval_script(&state,&script_js,
+		"if (calls !== 1 || access !== 2) throw new Error('close callback');",
+		"<closed.js>","the current callback completes and later access is ENOENT");
+	script_shutdown(&state);
+	aux_lv_script_ui_destroy(ui);
+	script_js.destroy(&state);
+}
+
+static const char language_xml[]=
+	"<component><view name=\"root\">\n"
+	" <lv_label name=\"label\" text=\"before\"/>\n"
+	"</view></component>\n";
+
+static void test_engine_api(
+	lv_obj_t*parent,const script_engine*engine,const char*source,const char*expected,
+	const char*message
+){
+	script state={.bus=-1};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui*ui;
+	lv_obj_t*root;
+	lv_obj_t*label;
+	if(engine->init(&state)<0){check(false,message);return;}
+	ui=load_bridge(&state,parent,language_xml,"",&diag);
+	if(!ui){
+		check(false,message);
+		engine->destroy(&state);
+		return;
+	}
+	root=aux_lv_script_ui_root(ui);
+	label=root?lv_obj_get_child(root,0):NULL;
+	if(label)(void)eval_script(&state,engine,source,"<language>",message);
+	check(label&&!strcmp(lv_label_get_text(label),expected),
+		"every language reaches the same UI operation");
+	aux_lv_script_ui_destroy(ui);
+	script_shutdown(&state);
+	engine->destroy(&state);
+}
+
+int main(void){
+	lv_display_t*display;
+	lv_obj_t*screen;
+	int stack_top;
+	extern void mp_stack_set_top(void*);
+	mp_stack_set_top(&stack_top);
+	lv_init();
+	display=lv_display_create(TEST_WIDTH,TEST_HEIGHT);
+	check(display!=NULL,"a software display is created");
+	if(!display)return 1;
+	lv_display_set_color_format(display,LV_COLOR_FORMAT_ARGB8888);
+	lv_display_set_buffers(display,pixels,NULL,sizeof(pixels),
+		LV_DISPLAY_RENDER_MODE_DIRECT);
+	lv_display_set_flush_cb(display,flush_display);
+	screen=lv_display_get_screen_active(display);
+	lv_obj_set_style_bg_color(screen,lv_color_black(),0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	test_errors(screen);
+	test_text_formats(screen);
+	test_limits(screen);
+	test_bridge(display,screen);
+	test_close_in_callback(screen);
+	test_engine_api(screen,&script_python,
+		"import sys\nsys.call('ui.text', sys.call('ui.find', 'label'), 'py')",
+		"py","MicroPython binds the same native UI API");
+	test_engine_api(screen,&script_lua,
+		"sys.call('ui.text', sys.call('ui.find', 'label'), 'lua');",
+		"lua","Lua binds the same native UI API");
+	lv_display_delete(display);
+	lv_deinit();
+	printf("gui-xml-selftest: %u passed, %u failed\n",checks-failures,failures);
+	return failures?1:0;
+}

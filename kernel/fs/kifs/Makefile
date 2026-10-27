@@ -3,9 +3,9 @@ kifs-programs := esysmgr esysctl busctl busmgr devctl usbstorage confd sshd logd
 	desktop-shell window-manager screenshot desktop-session notificationd \
 	notify-send portald imaged assistive terminal settings bootmenu bootmgrd btmgrd \
 	system-monitor regedit bcdedit registry-editor boot-config sh toolbox \
-	ldso script
+	ldso script xml-demo
 kifs-libraries := libc libconf libcompress liblvgl libgui libmxml libtsm libyaml libcjson \
-	libhivex libbcdedit
+	libhivex libbcdedit libscript libguiscript
 kifs-units := confd sshd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp
 ifeq ($(CONFIG_FUSE_FS),y)
 kifs-programs += fusermount3 fuse-hello fuse-passthrough

@@ -1,0 +1,5 @@
+.demo-root{background-color:#0f172a;border-width:0;radius:0;padding:0px;}
+.title{color:#e2e8f0;font-size:20px;}
+.action{background-color:#2563eb;border-width:0;radius:8px;}
+.action:pressed{background-color:#3b82f6;}
+.hot{background-color:#ea580c;}

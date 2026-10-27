@@ -80,6 +80,8 @@ KIFS_LIB(libbcdedit)
 #ifdef CONFIG_FUSE_FS
 KIFS_LIB(libfuse3)
 #endif
+KIFS_LIB(libscript)
+KIFS_LIB(libguiscript)
 KIFS_UNIT(unit_confd,confd)
 KIFS_UNIT(unit_portald,portald)
 KIFS_UNIT(unit_sshd,sshd)
