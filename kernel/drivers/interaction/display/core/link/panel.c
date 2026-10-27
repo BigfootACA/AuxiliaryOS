@@ -15,26 +15,76 @@
 static spinlock panel_registry_lock=spinlock_initiator;
 static display_panel*panels;
 static display_panel_follower*panel_followers;
+static uint64_t panel_notify_epoch;
 
-static void display_panel_follower_unprepare(display_panel_follower *follower)
+static void display_panel_follower_unprepare_callback(display_panel_follower *follower)
 {
-	if (!follower->active)
+	if (!follower->prepared)
 		return;
 	follower->cleanup_error = follower->ops && follower->ops->panel_unpreparing ?
 		follower->ops->panel_unpreparing(follower) : 0;
 	if (!follower->cleanup_error)
-		follower->active = false;
+		follower->prepared = false;
+}
+
+static void display_panel_follower_prepare_callback(display_panel_follower *follower)
+{
+	if (follower->prepared && follower->cleanup_error)
+		display_panel_follower_unprepare_callback(follower);
+	if (follower->prepared)
+		return;
+	follower->prepared = true;
+	follower->prepare_error = follower->ops && follower->ops->panel_prepared ?
+		follower->ops->panel_prepared(follower) : 0;
+}
+
+static bool display_panel_follower_callback_hold_locked(display_panel_follower *follower)
+{
+	if (!follower->registered || follower->removing)
+		return false;
+	if (!follower->callbacks++)
+		completion_reinit(&follower->idle);
+	return true;
+}
+
+static bool display_panel_follower_callback_hold(display_panel_follower *follower)
+{
+	bool held;
+
+	spinlock_lock(&panel_registry_lock);
+	held = display_panel_follower_callback_hold_locked(follower);
+	spinlock_unlock(&panel_registry_lock);
+	return held;
+}
+
+static void display_panel_follower_callback_drop(display_panel_follower *follower)
+{
+	spinlock_lock(&panel_registry_lock);
+	if (follower->callbacks && !--follower->callbacks)
+		complete_all(&follower->idle);
+	spinlock_unlock(&panel_registry_lock);
 }
 
 static void display_panel_follower_prepare(display_panel_follower *follower)
 {
-	if (follower->active && follower->cleanup_error)
-		display_panel_follower_unprepare(follower);
-	if (follower->active)
+	if (!display_panel_follower_callback_hold(follower))
 		return;
-	follower->active = true;
-	follower->prepare_error = follower->ops && follower->ops->panel_prepared ?
-		follower->ops->panel_prepared(follower) : 0;
+	if (!mutex_lock_uninterruptible(&follower->callback_lock)) {
+		display_panel_follower_prepare_callback(follower);
+		mutex_unlock(&follower->callback_lock);
+	}
+	display_panel_follower_callback_drop(follower);
+}
+
+static void display_panel_follower_unprepare(display_panel_follower *follower)
+{
+	if (!display_panel_follower_callback_hold(follower))
+		return;
+	if (!mutex_lock_uninterruptible(&follower->callback_lock)) {
+		display_panel_follower_unprepare_callback(follower);
+		mutex_unlock(&follower->callback_lock);
+	}
+	display_panel_follower_callback_drop(follower);
 }
 
 display_panel*display_panel_find(of_node*node){
@@ -53,7 +103,7 @@ static int display_panel_follower_try_attach(display_panel_follower*follower){
 	if(!(panel=display_panel_find(&follower->panel_node)))return 0;
 	CHKRET(mutex_lock(&panel->lock));
 	spinlock_lock(&panel_registry_lock);
-	if(!follower->registered||follower->panel)r=0;
+	if(!follower->registered||follower->removing||follower->panel)r=0;
 	else if(!panel->registered)r=EPROBE_DEFER;
 	else{
 		follower->panel=panel,follower->next=panel->followers;
@@ -71,7 +121,8 @@ static void display_panel_attach_pending(display_panel*panel){
 	for(;;){
 		spinlock_lock(&panel_registry_lock);
 		for(follower=panel_followers;follower;follower=follower->registry_next)
-			if(!follower->panel&&follower->panel_node.fdt==panel->dev->of.fdt&&follower->panel_node.node==panel->dev->of.node)break;
+			if(follower->registered&&!follower->removing&&!follower->panel&&
+			   follower->panel_node.fdt==panel->dev->of.fdt&&follower->panel_node.node==panel->dev->of.node)break;
 		spinlock_unlock(&panel_registry_lock);
 		if(!follower)break;
 		if(display_panel_follower_try_attach(follower))break;
@@ -328,19 +379,29 @@ int display_panel_follower_register(display_panel_follower*follower){
 	if(r)return r;
 	spinlock_lock(&panel_registry_lock);
 	for(it=panel_followers;it&&it!=follower;it=it->registry_next);
-	if(it||follower->registered)r=EEXIST;
+	if(it||follower->registered||follower->removing)r=EEXIST;
 	else{
 		follower->panel_node=args.node;
 		follower->registry_next=panel_followers;
 		follower->prepare_error = follower->cleanup_error = 0;
-		follower->active = false;
+		follower->callbacks = 0;
+		follower->notify_epoch = 0;
+		follower->removing = false;
+		follower->prepared = false;
+		mutex_init(&follower->callback_lock, "display-panel-follower");
+		completion_init(&follower->idle, "display-panel-follower");
 		panel_followers=follower,follower->registered=true,r=0;
 	}
 	spinlock_unlock(&panel_registry_lock);
-	if(r)return r;
-	r=display_panel_follower_try_attach(follower);
+	if(!r)r=display_panel_follower_try_attach(follower);
 	if(r)(void)display_panel_follower_unregister(follower);
 	return r;
+}
+
+static void display_panel_follower_clear_removing(display_panel_follower*follower){
+	spinlock_lock(&panel_registry_lock);
+	follower->removing=false;
+	spinlock_unlock(&panel_registry_lock);
 }
 
 int display_panel_follower_unregister(display_panel_follower*follower){
@@ -348,20 +409,65 @@ int display_panel_follower_unregister(display_panel_follower*follower){
 	display_panel*panel;
 	int r=0;
 	if(unlikely(!follower||!follower->registered))return ENOENT;
+	spinlock_lock(&panel_registry_lock);
+	if(!follower->registered){
+		spinlock_unlock(&panel_registry_lock);
+		return ENOENT;
+	}
+	if(follower->removing){
+		spinlock_unlock(&panel_registry_lock);
+		return EBUSY;
+	}
+	follower->removing=true;
 	panel=follower->panel;
+	spinlock_unlock(&panel_registry_lock);
+	for(;;){
+		spinlock_lock(&panel_registry_lock);
+		r=!follower->callbacks;
+		spinlock_unlock(&panel_registry_lock);
+		if(r)break;
+		if((r=wait_for_completion(&follower->idle))){
+			display_panel_follower_clear_removing(follower);
+			return r;
+		}
+	}
 	if(!panel){
+		if((r=mutex_lock_uninterruptible(&follower->callback_lock))){
+			display_panel_follower_clear_removing(follower);
+			return r;
+		}
+		display_panel_follower_unprepare_callback(follower);
+		r=follower->cleanup_error;
+		if(r){
+			mutex_unlock(&follower->callback_lock);
+			display_panel_follower_clear_removing(follower);
+			return r;
+		}
 		spinlock_lock(&panel_registry_lock);
 		for(registry=&panel_followers;*registry&&*registry!=follower;registry=&(*registry)->registry_next);
 		if(!*registry)r=ENOENT;
-		else *registry=follower->registry_next,follower->registry_next=NULL,follower->registered=false;
+		else{
+			*registry=follower->registry_next;
+			follower->registry_next=NULL,follower->registered=false;
+		}
 		spinlock_unlock(&panel_registry_lock);
+		mutex_unlock(&follower->callback_lock);
+		display_panel_follower_clear_removing(follower);
 		return r;
 	}
-	CHKRET(mutex_lock(&panel->lock));
+	if((r=mutex_lock(&panel->lock))){
+		display_panel_follower_clear_removing(follower);
+		return r;
+	}
+	if((r=mutex_lock_uninterruptible(&follower->callback_lock))){
+		mutex_unlock(&panel->lock);
+		display_panel_follower_clear_removing(follower);
+		return r;
+	}
 	for(at=&panel->followers;*at&&*at!=follower;at=&(*at)->next);
 	if(!*at)r=ENOENT;
 	else{
-		display_panel_follower_unprepare(follower);
+		display_panel_follower_unprepare_callback(follower);
 		r = follower->cleanup_error;
 		if(!r){
 			spinlock_lock(&panel_registry_lock);
@@ -371,11 +477,53 @@ int display_panel_follower_unregister(display_panel_follower*follower){
 				*registry=follower->registry_next;
 				*at=follower->next,follower->next=NULL;
 				follower->registry_next=NULL,follower->panel=NULL;
-				follower->registered=false,follower->active=false;
+				follower->registered=false,follower->prepared=false;
 			}
 			spinlock_unlock(&panel_registry_lock);
 		}
 	}
+	mutex_unlock(&follower->callback_lock);
 	mutex_unlock(&panel->lock);
+	display_panel_follower_clear_removing(follower);
 	return r;
+}
+
+static int display_panel_follower_notify(of_node*panel_node,bool prepared){
+	display_panel_follower*follower,*it;
+	uint64_t epoch;
+	if(unlikely(!panel_node))return EINVAL;
+	spinlock_lock(&panel_registry_lock);
+	epoch=++panel_notify_epoch;
+	if(!epoch)epoch=++panel_notify_epoch;
+	spinlock_unlock(&panel_registry_lock);
+	for(;;){
+		follower=NULL;
+		spinlock_lock(&panel_registry_lock);
+		for(it=panel_followers;it;it=it->registry_next){
+			if(!it->registered||it->removing||it->panel)continue;
+			if(it->panel_node.fdt!=panel_node->fdt||it->panel_node.node!=panel_node->node)continue;
+			if(it->notify_epoch==epoch)continue;
+			if(!display_panel_follower_callback_hold_locked(it))continue;
+			it->notify_epoch=epoch;
+			follower=it;
+			break;
+		}
+		spinlock_unlock(&panel_registry_lock);
+		if(!follower)break;
+		if(!mutex_lock_uninterruptible(&follower->callback_lock)){
+			if(prepared)display_panel_follower_prepare_callback(follower);
+			else display_panel_follower_unprepare_callback(follower);
+			mutex_unlock(&follower->callback_lock);
+		}
+		display_panel_follower_callback_drop(follower);
+	}
+	return 0;
+}
+
+int display_panel_follower_notify_prepared(of_node*panel_node){
+	return display_panel_follower_notify(panel_node,true);
+}
+
+int display_panel_follower_notify_unpreparing(of_node*panel_node){
+	return display_panel_follower_notify(panel_node,false);
 }

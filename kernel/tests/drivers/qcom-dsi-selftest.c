@@ -5,6 +5,32 @@
 #include<kernel/power/regulator.h>
 #include<libfdt.h>
 
+struct qcom_dsi_follower_fixture {
+	unsigned int starts, stops;
+	int start_error;
+};
+
+static int qcom_dsi_follower_start(display_panel_follower *follower)
+{
+	struct qcom_dsi_follower_fixture *fixture = follower->private;
+
+	fixture->starts++;
+	return fixture->start_error;
+}
+
+static int qcom_dsi_follower_stop(display_panel_follower *follower)
+{
+	struct qcom_dsi_follower_fixture *fixture = follower->private;
+
+	fixture->stops++;
+	return 0;
+}
+
+static const display_panel_follower_ops qcom_dsi_follower_ops = {
+	.panel_prepared = qcom_dsi_follower_start,
+	.panel_unpreparing = qcom_dsi_follower_stop,
+};
+
 typedef struct qcom_dsi_test_transfer{
 	unsigned count;
 	uint8_t channel[16];
@@ -123,7 +149,7 @@ static int qcom_dsi_build_downstream_tree(fdt tree,size_t size,int*controller){
 		cpu_to_fdt32(0),cpu_to_fdt32(10),
 		cpu_to_fdt32(1),cpu_to_fdt32(10),
 	};
-	int root,soc,phy,panel,display,r;
+	int root,soc,phy,panel,display,node,r;
 	if((r=fdt_create_empty_tree(tree,(int)size))<0)return r;
 	root=fdt_path_offset(tree,"/");
 	if((soc=fdt_add_subnode(tree,root,"soc"))<0)return soc;
@@ -167,6 +193,8 @@ static int qcom_dsi_build_downstream_tree(fdt tree,size_t size,int*controller){
 		fdt_setprop(tree,display,"qcom,dsi-display-active",NULL,0)<0
 	)return EIO;
 	if((r=qcom_dsi_add_supply_config(tree))!=0)return r;
+	if((node=fdt_add_subnode(tree,soc,"follower"))<0||
+	   fdt_setprop(tree,node,"panel",&panel_ref,sizeof(panel_ref))<0)return EIO;
 	*controller=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 	return *controller<0?*controller:0;
 }
@@ -372,6 +400,25 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		transfer.first[4]==0x10&&transfer.second[3]==0&&transfer.second[4]==0&&!transfer.flags[3]&&!transfer.flags[4],
 		"send NT35597 display-off and sleep-in commands in HS mode"
 	);
+	{
+		struct qcom_dsi_follower_fixture fixture={.start_error=EIO};
+		device follower_dev={.id="dsi-follower-test"};
+		display_panel_follower follower={
+			.dev=&follower_dev,.ops=&qcom_dsi_follower_ops,.private=&fixture,
+		};
+
+		follower_dev.of=(of_node){.fdt=&holder,.node=fdt_path_offset(tree,"/soc/follower")};
+		check(!display_panel_follower_register(&follower),"register a downstream panel follower");
+		d->downstream_panel_prepared=false;
+		check(!dsi_downstream_panel_prepare(d)&&d->downstream_panel_prepared&&
+			fixture.starts==1&&follower.prepare_error==EIO,
+			"a follower error does not veto downstream panel preparation");
+		check(!dsi_downstream_panel_unprepare(d)&&!d->downstream_panel_prepared&&
+			fixture.stops==1&&!display_panel_follower_unregister(&follower)&&
+			fixture.stops==1,
+			"downstream unprepare pairs a failed prepare exactly once");
+		d->downstream_panel_prepared=true;
+	}
 	{
 		const uint8_t post[]={0x15,1,0,0,0,0,2,0x53,0x20};
 		int panel=d->downstream_panel.node;

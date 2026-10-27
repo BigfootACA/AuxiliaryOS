@@ -14,6 +14,14 @@
 
 static int dsi_downstream_reset(qcom_dsi*d);
 
+/* Followers observe panel power; their failure must not veto display sequencing. */
+static void dsi_downstream_notify(qcom_dsi*d,bool prepared){
+	int r=prepared?
+		display_panel_follower_notify_prepared(&d->downstream_panel):
+		display_panel_follower_notify_unpreparing(&d->downstream_panel);
+	if(r)dev_warn(d->dev,"downstream panel follower notify failed: %s",strerror(r));
+}
+
 static int dsi_downstream_send_pps(qcom_dsi *d)
 {
 	uint8_t pps[128];
@@ -199,6 +207,7 @@ int dsi_downstream_panel_prepare(qcom_dsi*d){
 	if((r=dsi_downstream_reset(d))!=0)goto fail;
 	if((r=dsi_downstream_set_mode(d))!=0)goto fail;
 	d->downstream_panel_prepared=true;
+	dsi_downstream_notify(d,true);
 	return 0;
 fail:
 	if(d->panel_mode_gpio)(void)gpiod_direction_output(d->panel_mode_gpio,false);
@@ -215,7 +224,9 @@ int dsi_downstream_panel_adopt(qcom_dsi*d){
 	r=pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_active");
 	if(r&&r!=ENOENT)return r;
 	d->downstream_panel_prepared=d->downstream_panel_enabled=true;
-	return dsi_downstream_backlight_enable(d);
+	r=dsi_downstream_backlight_enable(d);
+	if(!r)dsi_downstream_notify(d,true);
+	return r;
 }
 
 int dsi_downstream_panel_enable(qcom_dsi*d){
@@ -246,6 +257,7 @@ int dsi_downstream_panel_unprepare(qcom_dsi*d){
 	int r;
 	if(unlikely(!d))return EINVAL;
 	if(!d->downstream_panel_prepared)return 0;
+	dsi_downstream_notify(d,false);
 	if(d->panel_reset_gpio&&(r=gpiod_direction_output(d->panel_reset_gpio,false))!=0)first=r;
 	if(d->panel_mode_gpio&&(r=gpiod_direction_output(d->panel_mode_gpio,false))!=0&&!first)first=r;
 	r=pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_suspend");

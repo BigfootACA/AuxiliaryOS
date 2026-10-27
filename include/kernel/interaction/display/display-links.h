@@ -165,11 +165,18 @@ struct display_panel_follower{
 	display_panel_follower*next;
 	display_panel_follower*registry_next;
 	of_node panel_node;
-	/* Notification errors belong to the follower, not the panel supply. */
+	/* Serializes this follower's panel callbacks. */
+	mutex callback_lock;
+	completion idle;
 	int prepare_error;
 	int cleanup_error;
+	/* Protected by panel_registry_lock; notification errors do not veto a panel. */
+	unsigned int callbacks;
+	uint64_t notify_epoch;
+	bool removing;
 	bool registered;
-	bool active;
+	/* The prepare callback owns a matching unprepare callback. */
+	bool prepared;
 	void*private;
 };
 
@@ -244,6 +251,9 @@ extern int display_panel_get_timing(
 );
 extern int display_panel_follower_register(display_panel_follower*follower);
 extern int display_panel_follower_unregister(display_panel_follower*follower);
+/* Notify followers of a panel node managed outside the display_panel registry. */
+extern int display_panel_follower_notify_prepared(of_node*panel_node);
+extern int display_panel_follower_notify_unpreparing(of_node*panel_node);
 
 #define DISPLAY_DP_AUX_NATIVE_WRITE 0x8
 #define DISPLAY_DP_AUX_NATIVE_READ 0x9
