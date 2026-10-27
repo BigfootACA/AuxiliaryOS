@@ -95,6 +95,8 @@ union table_desc{
 	uint64_t value;
 };
 #define HAVE_table_desc
+header_func bool mmu_leaf_writable(const table_desc*d){return !d->block.unwritable;}
+header_func void mmu_leaf_wrprotect(table_desc*d){d->block.unwritable=true;}
 #if defined(static_assert)
 static_assert(sizeof(table_desc)==sizeof(uint64_t),"table_desc size mismatch");
 #endif

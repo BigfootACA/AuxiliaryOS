@@ -5,6 +5,9 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<context.h>
+#ifndef ARCH_TASK_STACK_ALIGN
+#define ARCH_TASK_STACK_ALIGN ((sizeof(uintn_t)==8)?16:8)
+#endif
 #ifdef __cplusplus
 extern "C"{
 #endif

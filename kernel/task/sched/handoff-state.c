@@ -121,7 +121,7 @@ void sched_handoff_idle_checkpoint(void){
 		uint64_t generation=__atomic_load_n(&sched_handoff_generation,__ATOMIC_RELAXED);
 		sched_lock_release();
 		if(stop){
-			arm_disable_exceptions();
+			arch_disable_exceptions();
 			(void)stop(c,stop_context);
 			/* A returned CPU_OFF call is irreversible failure; stay parked. */
 			cpu_freeze();
@@ -130,7 +130,7 @@ void sched_handoff_idle_checkpoint(void){
 		 * CPU back into sched_lock. The global generation outlives cancelled
 		 * tokens; rollback/CPU_OFF publish it before SEV, preserving wakeups
 		 * even when the token is freed before this CPU gets to run again. */
-		arm_enable_irq();
+		arch_local_irq_enable();
 		while(__atomic_load_n(&sched_handoff_generation,__ATOMIC_ACQUIRE)==generation)cpu_wait();
 	}
 }

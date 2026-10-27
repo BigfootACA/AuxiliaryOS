@@ -20,6 +20,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/soc/cpu.h>
 #include<platform.h>
+#include<irqflags.h>
 #include"irq-private.h"
 
 /* Polling paths may consume status first, so isolated misses are normal. */
@@ -260,7 +261,7 @@ void irq_handle(cpu_context*ctx){
 	cpu_context*outer;
 	if(unlikely(__atomic_load_n(&panic_stop,__ATOMIC_ACQUIRE)))cpu_freeze();
 	if(unlikely(!primary_chip||!primary_chip->ack)){
-		arm_disable_irq();
+		arch_local_irq_disable();
 		return;
 	}
 	token=primary_chip->ack(primary_chip);

@@ -31,6 +31,8 @@ extern cpu_ops*cpu_ops_lookup(const char*name);
 extern cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)];
 extern cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)];
 extern cpu*cpu_get_current(void);
+extern cpu*arch_get_cpu_pointer(void);
+extern void arch_set_cpu_pointer(cpu*c);
 extern void cpu_atomic_enter(void);
 extern void cpu_atomic_exit(void);
 #if defined(HAVE_uintn_t)

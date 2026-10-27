@@ -8,10 +8,8 @@
 
 #if __SIZEOF_POINTER__==8
 #define LDSO_EH_CLASS ELFCLASS64
-#define LDSO_EH_MACHINE EM_AARCH64
 #else
 #define LDSO_EH_CLASS ELFCLASS32
-#define LDSO_EH_MACHINE EM_ARM
 #endif
 
 int ldso_check_eh(const Elf_Ehdr*eh){
@@ -21,7 +19,7 @@ int ldso_check_eh(const Elf_Ehdr*eh){
 		eh->e_ident[EI_DATA]!=ELFDATA2LSB||
 		eh->e_ident[EI_VERSION]!=EV_CURRENT)return -1;
 	if(eh->e_type!=ET_DYN&&eh->e_type!=ET_EXEC)return -1;
-	if(eh->e_machine!=LDSO_EH_MACHINE||eh->e_version!=EV_CURRENT)return -1;
+	if(eh->e_machine!=ELF_NATIVE_MACHINE||eh->e_version!=EV_CURRENT)return -1;
 	if(eh->e_ehsize!=sizeof(Elf_Ehdr))return -1;
 	if(eh->e_phentsize!=sizeof(Elf_Phdr))return -1;
 	return 0;

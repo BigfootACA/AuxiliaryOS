@@ -57,7 +57,7 @@ int mm_map_pinned_cached_page(mm_struct*mm,uintn_t address,mm_pinned_region*regi
 	area->pinned=mm_pinned_ref(region);
 	if(fresh)insert_cache_area_locked(mm,area);
 	mm->mapped_pages++;
-	arm_inv_tlb_page_el1(address);
+	arch_flush_tlb_page(address);
 done:
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
@@ -113,7 +113,7 @@ int mm_invalidate_pinned_cache(mm_struct*mm){
 		if(mm->mapped_pages)mm->mapped_pages--;
 	}
 #if defined(HAVE_mmu_clear_page_leaf_deferred)
-	arm_inv_tlb_el1();
+	arch_flush_tlb_all();
 	mm_inventory_update_end();
 #endif
 done:

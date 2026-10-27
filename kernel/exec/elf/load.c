@@ -25,6 +25,7 @@
 #include<string.h>
 #include<list.h>
 #include<elf.h>
+#include<elf-native.h>
 #include<platform.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
@@ -42,18 +43,14 @@
 typedef Elf32_Ehdr elf_ehdr;
 typedef Elf32_Phdr elf_phdr;
 #define ELF_NATIVE_CLASS ELFCLASS32
-#define ELF_NATIVE_MACHINE EM_ARM
 #define ELF_NATIVE_BITS 32
-#define ELF_NATIVE_MACHINE_NAME "arm"
 #define ELF_MAIN_BIAS UL(0x00400000)
 #define ELF_INTERP_BIAS UL(0x20000000)
 #elif __SIZEOF_POINTER__==8
 typedef Elf64_Ehdr elf_ehdr;
 typedef Elf64_Phdr elf_phdr;
 #define ELF_NATIVE_CLASS ELFCLASS64
-#define ELF_NATIVE_MACHINE EM_AARCH64
 #define ELF_NATIVE_BITS 64
-#define ELF_NATIVE_MACHINE_NAME "aarch64"
 #define ELF_MAIN_BIAS ULL(0x0000000000400000)
 #define ELF_INTERP_BIAS ULL(0x0000000020000000)
 #else

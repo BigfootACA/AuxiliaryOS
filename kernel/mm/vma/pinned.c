@@ -122,7 +122,7 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	}
 	insert_area_locked(mm,a);
 	mm->mapped_pages+=size/PAGE_SIZE;
-	for(size_t off=0;off<size;off+=PAGE_SIZE)arm_inv_tlb_page_el1(address+off);
+	for(size_t off=0;off<size;off+=PAGE_SIZE)arch_flush_tlb_page(address+off);
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	return 0;

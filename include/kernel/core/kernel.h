@@ -54,6 +54,8 @@ extern void arch_early_setup(void);
 extern void arch_cpu_setup(void);
 extern void cpu_disable_interrupt(void);
 extern void cpu_enable_interrupt(void);
+extern void arch_enable_exceptions(void);
+extern void arch_disable_exceptions(void);
 #if defined(HAVE_cpu_context)
 extern cpu_context last_crash;
 #endif

@@ -97,7 +97,7 @@ void sched_check_context(const task*t){
 	hi=lo+t->stack_len;
 	sp=sched_context_sp(t);
 	PANIC_IF(
-		hi<lo||sp<lo||sp>hi||(sp&((sizeof(uintn_t)==8)?15:7)),
+		hi<lo||sp<lo||sp>hi||(sp&(ARCH_TASK_STACK_ALIGN-1)),
 		"task %"FMT_64" (%s) has context SP 0x%"FMT_HN
 		" outside stack [0x%"FMT_HN",0x%"FMT_HN"]",
 		(int64_t)t->pid,t->name?:"(unnamed)",sp,lo,hi

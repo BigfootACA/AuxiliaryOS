@@ -147,7 +147,7 @@ noreturn void sched_idle_loop(void){
 	PANIC_IF(sched_init_cpu()!=0,"cannot create the idle task: %s",strerr);
 	log_verb("cpu %"FMT_UN" entered the scheduler idle loop",c->index);
 	/* The interrupt controller, timer and idle context are ready here. */
-	arm_enable_exceptions();
+	arch_enable_exceptions();
 	while(kernel_running){
 		runnable_t*todo;
 		uintn_t flags;
@@ -162,7 +162,7 @@ noreturn void sched_idle_loop(void){
 		 * WFI with IRQs enabled, otherwise a pending clockevent can never
 		 * wake timed sleepers again.
 		 */
-		arm_enable_irq();
+		arch_local_irq_enable();
 		schedule();
 		flags=irq_save();
 		__atomic_add_fetch(&sched_idle_count,1,__ATOMIC_RELEASE);

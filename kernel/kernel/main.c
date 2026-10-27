@@ -8,7 +8,6 @@
  *
  */
 
-#include<asm.h>
 #include<errno.h>
 #include<defines.h>
 #include<kernel/task/handoff.h>
@@ -260,8 +259,7 @@ cdecl_attr_used
 void kernel_main(void){
 	int r;
 	task*runner;
-	/* TPIDR_EL1/TPIDRPRW has an unknown reset value. */
-	arm_write_tpidr_kernel(0);
+	arch_set_cpu_pointer(NULL);
 	mm_inventory_init();
 	spinlock_set_enabled(true);
 	kernel_running=true;

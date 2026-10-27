@@ -70,7 +70,7 @@ cpu*cpu_get_current(void){
 	/* Firmware owns the thread pointer until the kernel takes control. */
 	if (unlikely(!kernel_running))
 		return NULL;
-	cpu*c=(cpu*)arm_read_tpidr_kernel();
+	cpu*c=arch_get_cpu_pointer();
 	if(likely(c))return c;
 	return cpu_get_by_id(cpu_get_number(),cpus_virt_map);
 }
@@ -163,13 +163,13 @@ void cpus_init_boot(void){
 	uintn_t cpu_id=cpu_get_id();
 	uintn_t cpu_num=cpu_get_number();
 	/* The reset value is architecturally unknown; establish the fallback. */
-	arm_write_tpidr_kernel(0);
+	arch_set_cpu_pointer(NULL);
 	memzero(cpus_phys_map,sizeof(cpus_phys_map));
 	memzero(cpus_virt_map,sizeof(cpus_virt_map));
 	log_printf(LOG_INFO,"Booting kernel on CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",cpu_num,cpu_id);
 	c=cpus_alloc_cpu(cpu_num);
 	PANIC_IF(!c,"Allocate Boot CPU failed");
-	arm_write_tpidr_kernel((uintn_t)c);
+	arch_set_cpu_pointer(c);
 	cpu_set_stack(c,&setupstack_start,KERNEL_STACK_SIZE);
 	c->status=CPU_RUNNING;
 }
@@ -178,7 +178,7 @@ void cpus_init_secondary(cpu*cpu){
 	uintn_t cpu_id=cpu_get_id();
 	uintn_t cpu_num=cpu_get_number();
 	/* Do this before any helper asks which CPU is executing. */
-	arm_write_tpidr_kernel((uintn_t)cpu);
+	arch_set_cpu_pointer(cpu);
 	#if defined(__aarch64__)
 	/* Cache maintenance strides by the smallest line any CPU has, programs get what every CPU has. */
 	arm_cache_type_note();

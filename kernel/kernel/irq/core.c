@@ -22,9 +22,9 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/soc/cpu.h>
 #include<platform.h>
+#include<irqflags.h>
 #include"irq-private.h"
 
-#define DAIF_IRQ_BIT BIT(7)
 #define IRQ_ACTION_COUNT 512
 
 struct irq_desc irqs[IRQ_COUNT];
@@ -44,19 +44,18 @@ uint64_t irqs_spurious;
 bool spurious_reported;
 
 uintn_t irq_save(void){
-	uintn_t flags=arm_read_daif();
-	arm_disable_irq();
+	uintn_t flags=arch_local_irq_save();
 	cpu_atomic_enter();
 	return flags;
 }
 
 void irq_restore(uintn_t flags){
 	cpu_atomic_exit();
-	arm_write_daif(flags);
+	arch_local_irq_restore(flags);
 }
 
 bool irq_enabled(void){
-	return (arm_read_daif()&DAIF_IRQ_BIT)==0;
+	return !arch_irqs_disabled();
 }
 
 static unsigned revmap_bucket(uint64_t hwirq){

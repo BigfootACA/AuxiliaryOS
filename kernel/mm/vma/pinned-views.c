@@ -144,12 +144,12 @@ static int apply_maps(view_plan*plans,size_t count){
 					const mm_pinned_view*old=plans[j].view;
 					for(size_t offset=0;offset<plans[j].mapped;offset+=PAGE_SIZE){
 						(void)mmu_unmap_virt(old->mm->root,old->address+offset,PAGE_SIZE);
-						arm_inv_tlb_page_el1(old->address+offset);
+						arch_flush_tlb_page(old->address+offset);
 					}
 				}
 				return error;
 			}
-			arm_inv_tlb_page_el1(v->address+p->mapped);
+			arch_flush_tlb_page(v->address+p->mapped);
 		}
 	}
 	for(size_t i=0;i<count;i++){

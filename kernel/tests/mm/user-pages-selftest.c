@@ -99,7 +99,7 @@ static int probe_start(mm_notifier*subscription,const mm_invalidation*range){
 	probe->depth++;
 	uint8_t level=0;
 	table_desc*entry=mmu_lookup_map_in(range->mm->root,PIN_ADDRESS,&level);
-	probe->saw_writable=entry&&entry->valid&&!entry->block.unwritable;
+	probe->saw_writable=entry&&entry->valid&&mmu_leaf_writable(entry);
 	return 0;
 }
 
@@ -109,7 +109,7 @@ static void probe_end(mm_notifier*subscription,const mm_invalidation*range){
 	probe->depth--;
 	uint8_t level=0;
 	table_desc*entry=mmu_lookup_map_in(range->mm->root,PIN_ADDRESS,&level);
-	probe->saw_readonly=entry&&entry->valid&&entry->block.unwritable;
+	probe->saw_readonly=entry&&entry->valid&&!mmu_leaf_writable(entry);
 }
 
 static const mm_notifier_ops probe_ops={.start=probe_start,.end=probe_end};

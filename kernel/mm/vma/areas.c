@@ -309,7 +309,7 @@ void mm_unref(mm_struct*mm){
 	free(buckets);
 	mm_swap_drop_mm(mm);
 	// a full flush, the address space this ASID described is gone
-	arm_inv_tlb_el1();
+	arch_flush_tlb_all();
 	if(notified)log_warn("source MM release reported secondary translation error: %s",strerror(notified));
 	mm_object_put(mm);
 }
@@ -565,7 +565,7 @@ int populate_shared_file_page_locked(
 		if(p)page_ref_dec(p);
 		return r;
 	}
-	arm_inv_tlb_page_el1(va);
+	arch_flush_tlb_page(va);
 	/* A direct file page remains shared with its kernel/file owner. */
 	page_owner_set(p,NULL,0);
 	mm->mapped_pages++;
@@ -610,7 +610,7 @@ static size_t invalidate_file_mappings(
 			invalidated++,changed=true;
 		}while((l=list_next(l)));
 		spinlock_unlock(&mm->lock);
-		if(changed)arm_inv_tlb_el1();
+		if(changed)arch_flush_tlb_all();
 		mm_unref(mm);
 		mm=next;
 	}

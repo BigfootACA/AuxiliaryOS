@@ -32,8 +32,7 @@
 #include<kernel/mm/notifier.h>
 #include<kernel/task/signal.h>
 #include<kernel/mm/swap.h>
-
-extern void arm_inv_tlb_el1(void);
+#include<kernel/mm/tlb.h>
 
 /*
  * Walking a region a page at a time, where to look next once va found no

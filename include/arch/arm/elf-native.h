@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _ARM_ELF_NATIVE_H
+#define _ARM_ELF_NATIVE_H
+#define ELF_NATIVE_MACHINE EM_ARM
+#define ELF_NATIVE_MACHINE_NAME "arm"
+#define LDSO_R_RELATIVE R_ARM_RELATIVE
+#define LDSO_R_GLOB_DAT R_ARM_GLOB_DAT
+#define LDSO_R_JUMP_SLOT R_ARM_JUMP_SLOT
+#define LDSO_R_ABS R_ARM_ABS32
+#endif

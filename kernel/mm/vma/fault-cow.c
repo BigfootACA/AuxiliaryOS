@@ -79,7 +79,7 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		free_page(p);
 		RET(r);
 	}
-	arm_inv_tlb_page_el1(va);
+	arch_flush_tlb_page(va);
 	page_owner_set(p,mm,va);
 	mm->mapped_pages++;
 	if(swapped&&mm_swap_discard(mm,va)&&mm->swapped_pages>0)
@@ -137,7 +137,7 @@ void*user_page_kaddr_locked(
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==3){
 		// a shared page has to become private before it can be written
-		if(write&&a&&has_bit(a->flags,VM_COW)&&d->block.unwritable){
+		if(write&&a&&has_bit(a->flags,VM_COW)&&!mmu_leaf_writable(d)){
 			int error=break_cow_locked(mm,a,va);
 			if(error)EPRET(error);
 			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)
@@ -384,7 +384,7 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 			prot_to_type(a->prot),prot_to_flags(a->prot)
 		);
 		if(unlikely(r!=0))goto done;
-		arm_inv_tlb_page_el1(va);
+		arch_flush_tlb_page(va);
 		page_owner_set(old,mm,va);
 		goto done;
 	}
@@ -403,7 +403,7 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		free_page(new);
 		goto done;
 	}
-	arm_inv_tlb_page_el1(va);
+	arch_flush_tlb_page(va);
 	page_owner_set(new,mm,va);
 	page_owner_set(old,NULL,0);
 	// one fewer sharer of the original
@@ -536,9 +536,9 @@ mm_struct*mm_clone(mm_struct*src){
 				* physical inventory counts, so it is not remapped
 				* and counted out and in again.
 				*/
-				if(!d->block.unwritable){
+				if(mmu_leaf_writable(d)){
 					table_desc readonly=*d;
-					readonly.block.unwritable=1;
+					mmu_leaf_wrprotect(&readonly);
 					d->value=readonly.value;
 					// its TLB entries go all at once, when every page is done
 					protected=true;
@@ -573,7 +573,7 @@ mm_struct*mm_clone(mm_struct*src){
 	if(protected){
 		// the entries written before the walker may read them again
 		mem_barrier();
-		arm_inv_tlb_el1();
+		arch_flush_tlb_all();
 	}
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&src->lock);

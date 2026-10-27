@@ -9,6 +9,7 @@
 #include<kernel/tty/tty.h>
 #include<kernel/time/clockevent.h>
 #include<platform.h>
+#include<irqflags.h>
 
 #define SCHED_PRIORITY_COUNT (TASK_PRIORITY_IDLE+1)
 #define SCHED_WAKE_SGI 1U

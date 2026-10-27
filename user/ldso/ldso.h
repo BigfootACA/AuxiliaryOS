@@ -7,6 +7,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<elf.h>
+#include<elf-native.h>
 #include<kernel/task/syscall.h>
 
 #define LDSO_MAX_MODULES 32
@@ -44,10 +45,6 @@ typedef Elf64_Shdr Elf_Shdr;
 #define ELF_ST_BIND ELF64_ST_BIND
 #define ELF_ST_TYPE ELF64_ST_TYPE
 #define ELF_ST_VISIBILITY ELF64_ST_VISIBILITY
-#define LDSO_R_RELATIVE R_AARCH64_RELATIVE
-#define LDSO_R_GLOB_DAT R_AARCH64_GLOB_DAT
-#define LDSO_R_JUMP_SLOT R_AARCH64_JUMP_SLOT
-#define LDSO_R_ABS R_AARCH64_ABS64
 #else
 typedef Elf32_Ehdr Elf_Ehdr;
 typedef Elf32_Phdr Elf_Phdr;
@@ -61,10 +58,6 @@ typedef Elf32_Shdr Elf_Shdr;
 #define ELF_ST_BIND ELF32_ST_BIND
 #define ELF_ST_TYPE ELF32_ST_TYPE
 #define ELF_ST_VISIBILITY ELF32_ST_VISIBILITY
-#define LDSO_R_RELATIVE R_ARM_RELATIVE
-#define LDSO_R_GLOB_DAT R_ARM_GLOB_DAT
-#define LDSO_R_JUMP_SLOT R_ARM_JUMP_SLOT
-#define LDSO_R_ABS R_ARM_ABS32
 #endif
 
 typedef struct{

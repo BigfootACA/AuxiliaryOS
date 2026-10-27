@@ -34,6 +34,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/tlb.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #include<kernel/mm/page.h>
@@ -323,7 +324,7 @@ bool mm_vmalloc_fault(fault_info*fi){
 		free_page(p);
 		return false;
 	}
-	arm_inv_tlb_page_el1(va);
+	arch_flush_tlb_page(va);
 	a->populated+=PAGE_SIZE;
 	vmalloc_pages++;
 	spinlock_unlock(&vmalloc_lock);
@@ -352,7 +353,7 @@ static int unmap_area(vm_struct*a){
 			if(!status)status=r;
 			continue;
 		}
-		arm_inv_tlb_page_el1(va);
+		arch_flush_tlb_page(va);
 		if(likely(p)){
 			p->flags&=~PAGE_FLAG_VMALLOC;
 			free_page(p);
