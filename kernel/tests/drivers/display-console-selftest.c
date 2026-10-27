@@ -8,6 +8,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include"../../drivers/interaction/display/core/display/endpoint-private.h"
+#include"../../tty/core/tty-private.h"
 
 static const display_ops console_test_ops={0};
 static display_driver console_test_driver={
@@ -53,6 +54,34 @@ static bool console_tty_connected(const char*backend){
 			if(!strcmp(records[i].backend_name,backend)&&records[i].connected)connected=true;
 	free(records);
 	return connected;
+}
+
+static tty_port*console_tty_port(device*backend){
+	tty_port*port=NULL;
+	list*entry;
+	spinlock_lock(&tty_ports_lock);
+	for(entry=list_first(tty_ports);entry;entry=list_next(entry)){
+		tty_port*at=container_of(entry,tty_port,node);
+		if(at->backend==backend){
+			port=at;
+			break;
+		}
+	}
+	spinlock_unlock(&tty_ports_lock);
+	return port;
+}
+
+static bool console_tty_hold(device*backend){
+	device*held=NULL;
+	tty_port*port=console_tty_port(backend);
+	return port&&!tty_backend_enter(port,&held);
+}
+
+static bool console_tty_release(device*backend){
+	tty_port*port=console_tty_port(backend);
+	if(!port)return false;
+	tty_backend_exit(port);
+	return true;
 }
 
 static int display_console_selftest(void){
@@ -104,8 +133,19 @@ static int display_console_selftest(void){
 	check(strcmp(child_id,"console0"),"skip a colliding console device ID");
 	check(atomic_read(&display.screen_references)>0,"the console retains its screen while attached");
 	check(console_tty_connected(child_id),"publish tty endpoints for the attached console");
+	check(child&&console_tty_hold(child),
+		"hold an in-flight TTY reference on the console backend");
+	r=display_device_unregister(&display);
+	check(r==EBUSY&&display.registered&&display.dev==&dev&&!display.unregistering,
+		"return cleanup EBUSY and keep the output registered");
+	check(child&&console_children(&dev,NULL)==1&&device_find_by_id(child_id)==child&&
+		child->status==DEVICE_STARTED&&console_tty_port(child),
+		"retain the live console backend after cleanup refuses removal");
+	check(atomic_read(&display.screen_references)>0,
+		"retain the console's screen after cleanup refuses removal");
+	check(console_tty_release(child),"release the in-flight TTY reference");
 	check(!display_endpoint_suspend(display.endpoint),
-		"suspend the output endpoint before removal");
+		"suspend the output endpoint before retrying removal");
 	check(display_endpoint_refresh(display.endpoint,&dirty)==ENODEV,
 		"reject endpoint access while the output is suspended");
 	r=display_device_unregister(&display);
