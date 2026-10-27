@@ -6,7 +6,7 @@
 #include<kernel/tests/selftest.h>
 #include<stdio.h>
 
-static char test_dtb[128],test_node[128];
+static char test_dtb[128],test_node[128],test_consumer[128];
 REGISTER_CMDLINE(gcc_boot_test_dtb){
 	.key="gcc_boot_test_dtb=",.type=cmd_cb_str,
 	.target.ptr=test_dtb,.val_len=sizeof(test_dtb),
@@ -14,6 +14,10 @@ REGISTER_CMDLINE(gcc_boot_test_dtb){
 REGISTER_CMDLINE(gcc_boot_test_node){
 	.key="gcc_boot_test_node=",.type=cmd_cb_str,
 	.target.ptr=test_node,.val_len=sizeof(test_node),
+};
+REGISTER_CMDLINE(gcc_boot_test_consumer){
+	.key="gcc_boot_test_consumer=",.type=cmd_cb_str,
+	.target.ptr=test_consumer,.val_len=sizeof(test_consumer),
 };
 
 struct boot_input{
@@ -89,6 +93,53 @@ static int boot_fixture_free(struct boot_fixture*f){
 	return 0;
 }
 
+static int boot_camera_clocks(struct boot_fixture*f,unsigned*passed,unsigned*failed){
+	qcom_gcc_data*data=f->dev.data;
+	uint8_t*regs=(void*)(uintptr_t)f->resource.base;
+	uint32_t id=58;
+	clk_hw*hw=qcom_gcc_xlate(&data->clock_provider,&id,1);
+	clk clock={.hw=hw},*consumer_clock=NULL,*xo=NULL;
+	int r=0;
+#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	check(hw&&!strcmp(hw->name,"cam_cc_drv_ahb_clk"),"resolve RSC AHB clock");
+	if(!hw)return EINVAL;
+	mmio_write32(regs+0x10,62);
+	mmio_write32(regs+0x14,0x8000);
+	mmio_write32(regs+0x18,(1U<<10)|(2U<<14));
+	mmio_write32(regs+0x1014c,(2U<<8)|14U);
+	check(clk_get_rate(&clock)==80000000,"derive the 80MHz RSC clock");
+	mmio_write32(regs+0x1014c,1);
+	check(clk_get_rate(&clock)==19200000,"derive the 19.2MHz RSC clock");
+	xo=of_is_compatible(&f->dev.of,"qcom,sm8550-camcc")?
+		clk_get_index(&f->dev,1):clk_get(&f->dev,"bi_tcxo");
+	check(xo&&data->clocks[111].parent_hws[0]==xo->hw,
+		"keep interface and oscillator inputs distinct");
+	clk_put(xo);
+	mmio_write32(regs+0x142d8,BIT(8));
+	check(!hw->ops->enable(hw)&&
+		mmio_read32(regs+0x142d8)==(BIT(8)|BIT(0)),
+		"preserve unrelated RSC branch control bits");
+	id=0;
+	check(!qcom_gcc_xlate(&data->clock_provider,&id,1),
+		"reject unsupported camera clock IDs");
+	if(test_consumer[0]){
+		device consumer={.status=DEVICE_STARTED};
+		consumer.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,test_consumer)};
+		f->dev.status=DEVICE_STARTED;
+		data->clock_provider.of_fdt=f->tree;
+		data->clock_provider.of_node=f->dev.of.node;
+		data->clock_provider.of_node_valid=true;
+		if(consumer.of.node<0)return ENOENT;
+		consumer_clock=clk_get_index(&consumer,0);
+		if(!consumer_clock)r=errno?:ENODEV;
+		check(consumer_clock&&consumer_clock->hw==hw,
+			"resolve the camera RSC consumer");
+		clk_put(consumer_clock);
+	}
+#undef check
+	return r;
+}
+
 static int boot_exact_dt(unsigned*passed,unsigned*failed){
 	struct boot_fixture*f=zalloc(sizeof(*f));
 	qcom_gcc_data*data;
@@ -153,6 +204,10 @@ static int boot_exact_dt(unsigned*passed,unsigned*failed){
 		if(!clock->desc||!qcom_rcg_shared(clock))continue;
 		if(clock->parked||!clock->parked_valid)(*failed)++;
 		else (*passed)++;
+	}
+	if(!strcmp(profile->compatible,"qcom,sm8550-camcc")){
+		r=boot_camera_clocks(f,passed,failed);
+		goto out;
 	}
 	r=0;
 out:

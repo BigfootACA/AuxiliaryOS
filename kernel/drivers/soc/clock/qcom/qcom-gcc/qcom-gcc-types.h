@@ -306,6 +306,7 @@ extern const qcom_gcc_profile_group qcom_gcc_sc7280_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sc8280xp_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8250_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8550_profiles;
+extern const qcom_gcc_profile_group qcom_gcc_sm8550_camera_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8750_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_kaanapali_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8650_profiles;
