@@ -50,7 +50,14 @@ int kconf_get(const char*path,void*buf,size_t cap,size_t*len,int timeout_ms){
 	if((r=ipcbus_kconn_create(0,&conn)))goto out;
 	if((r=ipcbus_kconn_subscribe_ex(conn,KCONF_PATH,"Get",IPCBUS_REG_METHOD,0,&sub)))goto out;
 	for(;;){
-		r=ipcbus_kconn_call(conn,KCONF_PATH,"Get",data,size,buf,cap,len,&status,remaining(deadline));
+		int wait_ms=remaining(deadline);
+		if(!wait_ms){
+			r=ETIMEDOUT;
+			goto out;
+		}
+		r=ipcbus_kconn_call(
+			conn,KCONF_PATH,"Get",data,size,buf,cap,len,&status,wait_ms
+		);
 		if(r!=ENOENT){
 			if(!r&&status<0)r=status>=-4095?-status:EPROTO;
 			break;

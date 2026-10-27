@@ -53,6 +53,21 @@ static int appear(void*arg){
 	return ipcbus_kmethod_create(KCONF_PATH,"Get",get,s,&s->get);
 }
 
+static int withdraw(void*arg){
+	ipcbus_conn*server=arg;
+	struct ipcbus_recv_ent ent;
+	size_t count;
+	int r;
+	r=ipcbus_conn_recv(server,NULL,0,&ent,1,1000,0,&count);
+	if(!r&&count&&ent.type==IPCBUS_MSG_CALL)task_msleep(20);
+	else if(r!=EPIPE){
+		ipcbus_conn_shutdown(server);
+		return r?:EPROTO;
+	}
+	ipcbus_conn_shutdown(server);
+	return 0;
+}
+
 static int change(config_service*s,const char*path){
 	uint64_t buf[32];
 	ipcbus_writer w;
@@ -140,8 +155,24 @@ static int kconf_selftest(void){
 	server=ipcbus_conn_new(0,true,&r);
 	if(check(server!=NULL,"create a queued config service")){
 		r=ipcbus_method_create(server,NULL,KCONF_PATH,"Get",0,0,IPCBUS_MODE_DEFAULT,NULL,NULL,&silent);
-		if(check(!r,"publish a queued Get"))
+		if(check(!r,"publish a queued Get")){
 			check(kconf_get("/boot/delay",buf,sizeof(buf),&len,20)==ETIMEDOUT,"an unanswered Get times out");
+			worker=task_create_kernel_ex(
+				"kconf-withdraw",withdraw,server,TASK_PRIORITY_DEFAULT,false
+			);
+			if(!check(worker!=NULL,"create a queued service rescuer"))goto out;
+			r=task_start(worker);
+			if(r){
+				task_free(worker);
+				check(false,"start the queued service rescuer");
+				goto out;
+			}
+			r=kconf_get("/boot/delay",buf,sizeof(buf),&len,0);
+			ipcbus_conn_shutdown(server);
+			check(!task_join(worker,&code)&&!code&&r==ETIMEDOUT,
+				"zero budget never waits for an unanswered Get");
+			if(r!=ETIMEDOUT)log_error("zero-budget Get returned %d",r);
+		}
 	}
 	out:
 	if(silent)ipcbus_method_destroy(silent);
