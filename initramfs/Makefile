@@ -52,6 +52,11 @@ include $(TOPDIR)/libs/tinycc/sdk.mk
 initramfs-deps += $(script-sdk-headers) $(O)/libs/tinycc/libtcc1.a $(TOPDIR)/libs/tinycc/sdk.mk \
 	$(TOPDIR)/libs/tinycc/upstream/COPYING
 endif
+
+ifneq ($(script-wasm),)
+initramfs-deps += $(TOPDIR)/libs/wamr/upstream/LICENSE \
+	$(TOPDIR)/libs/wamr/upstream/ATTRIBUTIONS.md
+endif
 dlopen-plugins := libdlopen-plugin.so libdlopen-user.so libdlopen-tls.so
 dlopen-plugins += libdlopen-bad.so
 dlopen-support-plugins := libdlopen-dep.so libdlopen-scope-leaf.so
@@ -76,6 +81,11 @@ ifneq ($(tcc-target),)
 	@cp $(O)/libs/tinycc/libtcc1.a $(INITRAMFS_DIR)/usr/lib/script/
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/licenses/tinycc
 	@cp $(TOPDIR)/libs/tinycc/upstream/COPYING $(INITRAMFS_DIR)/usr/share/licenses/tinycc/
+endif
+ifneq ($(script-wasm),)
+	@mkdir -p $(INITRAMFS_DIR)/usr/share/licenses/wamr
+	@cp $(TOPDIR)/libs/wamr/upstream/LICENSE \
+		$(TOPDIR)/libs/wamr/upstream/ATTRIBUTIONS.md $(INITRAMFS_DIR)/usr/share/licenses/wamr/
 endif
 	@cp $(filter %.xml,$(initramfs-deps)) $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(initramfs-locales)) $(INITRAMFS_DIR)/usr/share/locale/)

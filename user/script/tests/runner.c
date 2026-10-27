@@ -8,4 +8,7 @@
 #ifdef SCRIPT_NATIVE
 #include"../c.c"
 #endif
+#ifdef SCRIPT_WASM
+#include"../wasm.c"
+#endif
 #include"../main.c"

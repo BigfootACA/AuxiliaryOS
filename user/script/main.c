@@ -25,6 +25,9 @@ static char*read_source(FILE*f,size_t*len){
 int main(int argc,char**argv){
 	const char*language=NULL,*file=NULL,*source=NULL;
 	const script_engine*engines[]={&script_js,&script_lua,&script_python,
+#ifdef SCRIPT_WASM
+		&script_wasm,
+#endif
 #ifdef SCRIPT_NATIVE
 		&script_c,
 #endif
@@ -33,7 +36,11 @@ int main(int argc,char**argv){
 	int status=0;
 	for(int i=1;i<argc;i++){
 		if(!strcmp(argv[i],"--help")){
-			puts("Usage: script [-l js|lua|py|c] [file | -e source]\nWithout a file, starts a line REPL (default js; C requires source).\nSystem APIs: sys.call; Python: import sys; C: #include <script-sys.h>");
+			puts("Usage: script [-l js|lua|py|c|wasm] [file | -e source]\n"
+			     "Without a file, starts a line REPL (default js).\n"
+			     "C requires source; WASM requires a binary file.\n"
+			     "JS/Lua/Python/C APIs: sys.call; Python: import sys; "
+			     "C: #include <script-sys.h>");
 			return 0;
 		}
 		if(!strcmp(argv[i],"-l")&&i+1<argc)language=argv[++i];
@@ -47,6 +54,7 @@ int main(int argc,char**argv){
 	for(size_t i=0;i<sizeof(engines)/sizeof(*engines);i++)if(!strcmp(language,engines[i]->name))engine=engines[i];
 	if(!engine){ fprintf(stderr,"script: unknown language %s\n",language);return 2; }
 	if(!strcmp(language,"c")&&!file&&!source){ fputs("script: C requires a file or -e\n",stderr);return 2; }
+	if(!strcmp(language,"wasm")&&(!file||source)){ fputs("script: WASM requires a binary file\n",stderr);return 2; }
 	/* The embed collector must include all interpreter frames. */
 	extern void mp_stack_set_top(void*);
 	mp_stack_set_top(&argc);
@@ -54,7 +62,7 @@ int main(int argc,char**argv){
 	if(source){
 		if(engine->eval(&state,source,strlen(source),"<command>",false)<0)status=1;
 	}else if(file){
-		FILE*f=fopen(file,"r");
+		FILE*f=fopen(file,"rb");
 		size_t len;
 		char*p=f?read_source(f,&len):NULL;
 		if(f)fclose(f);

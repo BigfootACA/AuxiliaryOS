@@ -6,7 +6,7 @@ evaluate text. With no file the command starts a line REPL; JavaScript is the
 default. Python scripts start with `import sys`. JavaScript and Lua have a
 global `sys`.
 
-All languages use `sys.call(name, ...)`. The single operation table in
+The JS, Lua, Python and native C adapters use `sys.call(name, ...)`. The single operation table in
 `backend.c` validates arguments and invokes native implementations. Adapters
 only convert values, resource references, callbacks and exceptions.
 
@@ -138,3 +138,34 @@ applications.
 
 Call the C API from the entry/callback thread; contexts and values are not
 shared between threads or engine instances.
+
+The provisional WASM slice accepts a binary file with `.wasm` or `-l wasm`.
+It requires an exported `script_main() -> i32`; zero succeeds and any other
+result or trap fails. Text expressions and the REPL are rejected. This entry,
+input syntax and the following limits are experimental design choices, not a
+stable or user-approved ABI. WASI and the shared `sys.call` import ABI have not
+been implemented. No imports are accepted, so guest code has no host system
+capabilities in this slice.
+
+WAMR's fast interpreter runs with software memory checks and a limit of
+1,000,000 interpreter dispatch units. Start sections and exports named
+`__post_instantiate`, `__wasm_call_ctors` or `_initialize` are rejected before
+instantiation. The budget covers the sole guest entry and its direct and
+indirect guest calls. It bounds dispatches, not elapsed time: one bulk memory
+operation can still process the bounded linear memory. Loader and instantiation
+work are outside that instruction budget. AOT, JIT, shared memory and threads
+are disabled.
+
+The provisional caps are 16 MiB per module, 32 MiB of linear memory and a
+256 KiB guest stack. A 64 MiB live allocation budget includes WAMR runtime
+metadata, linear memory, allocation headers and the retained module copy.
+The caller's input, libc allocation overhead and transient realloc copies are
+outside that accounting. There is one runtime owner on one thread per process;
+this is not a general concurrent embedding API. The writable module copy is
+unloaded before it is freed; it outlives the CLI's input buffer and survives
+until engine destruction after `script_shutdown`.
+
+`make wasm-selftest` runs focused host tests with ASan/UBSan (alignment checks
+are excluded for WAMR's unaligned operand decoding). The CLI host harness stubs
+the other engines and system backend. An ARM64 script build verifies linking;
+it does not verify target execution or kernel isolation.
