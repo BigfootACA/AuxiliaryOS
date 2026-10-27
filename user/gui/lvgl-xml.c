@@ -1,0 +1,1521 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"lvgl-xml-private.h"
+#include<ctype.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+
+#define XML_ATTRIBUTE_MAX 128U
+#define XML_CONST_MAX 128U
+#define XML_STYLE_MAX 128U
+#define XML_SUBJECT_MAX 64U
+#define XML_EVENT_MAX (AUX_LV_XML_OBJECT_MAX*2U)
+#define XML_BINDING_MAX (AUX_LV_XML_OBJECT_MAX*2U)
+#define XML_STRING_MAX 256U
+#define XML_TEXT_MAX 512U
+
+enum xml_widget_kind{
+	XML_WIDGET_OBJ,
+	XML_WIDGET_BUTTON,
+	XML_WIDGET_LABEL,
+	XML_WIDGET_SLIDER,
+	XML_WIDGET_BAR,
+	XML_WIDGET_ARC,
+	XML_WIDGET_CHECKBOX,
+};
+
+typedef struct xml_parser_state{
+	aux_lv_xml_doc*doc;
+	const char*path;
+	bool failed;
+}xml_parser_state;
+
+static char xml_mxml_error_text[AUX_LV_XML_MESSAGE_MAX];
+static bool xml_mxml_error_seen;
+
+static void xml_doc_finalize(aux_lv_xml_doc*doc);
+
+static void xml_mxml_error(const char*message){
+	if(xml_mxml_error_seen)return;
+	xml_mxml_error_seen=true;
+	snprintf(xml_mxml_error_text,sizeof(xml_mxml_error_text),"%s",
+		message?message:"XML parser error");
+}
+
+static unsigned xml_mxml_line(const char*message){
+	const char*line=message?strstr(message,"line "):NULL;
+	long value;
+	if(!line)return 0;
+	value=strtol(line+5,NULL,10);
+	return value>0&&value<=UINT_MAX?(unsigned)value:0;
+}
+
+static bool xml_name_char(char character){
+	unsigned char c=(unsigned char)character;
+	return isalnum(c)||c=='_'||c=='-'||c=='.';
+}
+
+static int xml_name_dup(const char*text,char**result){
+	char*copy;
+	if(!text||!result){ errno=EINVAL;return -1; }
+	*result=NULL;
+	if(!text[0]){ errno=EINVAL;return -1; }
+	size_t length=strlen(text);
+	if(length>=AUX_LV_XML_NAME_MAX){ errno=E2BIG;return -1; }
+	for(size_t index=0;index<length;index++)
+		if(!xml_name_char(text[index])){ errno=EINVAL;return -1; }
+	if(!(copy=strdup(text)))return -1;
+	*result=copy;
+	return 0;
+}
+
+static int xml_text_dup(const char*text,char**result,size_t maximum){
+	char*copy;
+	if(!text||!result){ errno=EINVAL;return -1; }
+	*result=NULL;
+	if(strlen(text)>=maximum){ errno=E2BIG;return -1; }
+	if(!(copy=strdup(text)))return -1;
+	*result=copy;
+	return 0;
+}
+
+static unsigned xml_object_count(const aux_lv_xml_doc*doc){
+	unsigned count=0;
+	for(const xml_object*item=doc->objects;item;item=item->next)count++;
+	return count;
+}
+
+static unsigned xml_const_count(const aux_lv_xml_doc*doc){
+	unsigned count=0;
+	for(const xml_const*item=doc->consts;item;item=item->next)count++;
+	return count;
+}
+
+static unsigned xml_style_count(const aux_lv_xml_doc*doc){
+	unsigned count=0;
+	for(const xml_style*item=doc->styles;item;item=item->next)count++;
+	return count;
+}
+
+static unsigned xml_subject_count(const aux_lv_xml_doc*doc){
+	unsigned count=0;
+	for(const xml_subject*item=doc->subjects;item;item=item->next)count++;
+	return count;
+}
+
+static unsigned xml_event_count(const aux_lv_xml_doc*doc){
+	unsigned count=0;
+	for(const xml_event*item=doc->events;item;item=item->next)count++;
+	return count;
+}
+
+static unsigned xml_binding_count(const aux_lv_xml_doc*doc){
+	unsigned count=0;
+	for(const xml_binding*item=doc->bindings;item;item=item->next)count++;
+	return count;
+}
+
+static xml_object*xml_object_find_name(const aux_lv_xml_doc*doc,const char*name){
+	for(xml_object*item=doc->objects;item;item=item->next)
+		if(item->obj&&item->name&&!strcmp(item->name,name))return item;
+	return NULL;
+}
+
+static bool xml_const_exists(const aux_lv_xml_doc*doc,const char*name){
+	for(xml_const*item=doc->consts;item;item=item->next)
+		if(!strcmp(item->name,name))return true;
+	return false;
+}
+
+static void xml_object_deleted(lv_event_t*event){
+	xml_object*item=lv_event_get_user_data(event);
+	if(!item)return;
+	if(item->doc&&item->doc->root_record==item)item->doc->root=NULL;
+	item->obj=NULL;
+}
+
+static void xml_doc_finalize(aux_lv_xml_doc*doc){
+	if(!doc)return;
+	doc->is_closing=true;
+	for(;;){
+		bool found=false;
+		for(xml_object*item=doc->objects;item;item=item->next){
+			if(!item->obj)continue;
+			lv_obj_delete(item->obj);
+			found=true;
+		}
+		if(!found)break;
+	}
+	doc->root=NULL;
+	doc->root_record=NULL;
+	while(doc->objects){
+		xml_object*item=doc->objects;
+		doc->objects=item->next;
+		free(item->name);free(item);
+	}
+	while(doc->consts){
+		xml_const*item=doc->consts;
+		doc->consts=item->next;
+		free(item->name);free(item->value);free(item);
+	}
+	while(doc->styles){
+		xml_style*item=doc->styles;
+		doc->styles=item->next;
+		if(item->initialized)lv_style_reset(&item->style);
+		free(item->name);free(item);
+	}
+	while(doc->subjects){
+		xml_subject*item=doc->subjects;
+		doc->subjects=item->next;
+		if(item->initialized)lv_subject_deinit(&item->subject);
+		free(item->buffer);free(item->previous);free(item->name);free(item);
+	}
+	while(doc->events){
+		xml_event*item=doc->events;
+		doc->events=item->next;
+		free(item->callback);free(item->trigger);free(item->user_data);free(item);
+	}
+	while(doc->bindings){
+		xml_binding*item=doc->bindings;
+		doc->bindings=item->next;
+		free(item->format);free(item);
+	}
+	free(doc);
+}
+
+static void xml_event_dispatch(lv_event_t*event){
+	xml_event*item=lv_event_get_user_data(event);
+	xml_object*target;
+	aux_lv_xml_doc*doc;
+	if(!item||item->busy||!(target=item->target)||!target->obj)return;
+	doc=target->doc;
+	if(!doc||doc->is_closing||!doc->event)return;
+	item->busy=true;
+	doc->callback_depth++;
+	(void)doc->event(doc->event_opaque,item->callback,target->obj,item->trigger,
+		item->user_data);
+	doc->callback_depth--;
+	item->busy=false;
+	if(doc->is_closing&&!doc->callback_depth)xml_doc_finalize(doc);
+}
+
+static int xml_parse_kind(const char*name,enum xml_widget_kind*kind){
+	if(!strcmp(name,"lv_obj"))*kind=XML_WIDGET_OBJ;
+	else if(!strcmp(name,"lv_button"))*kind=XML_WIDGET_BUTTON;
+	else if(!strcmp(name,"lv_label"))*kind=XML_WIDGET_LABEL;
+	else if(!strcmp(name,"lv_slider"))*kind=XML_WIDGET_SLIDER;
+	else if(!strcmp(name,"lv_bar"))*kind=XML_WIDGET_BAR;
+	else if(!strcmp(name,"lv_arc"))*kind=XML_WIDGET_ARC;
+	else if(!strcmp(name,"lv_checkbox"))*kind=XML_WIDGET_CHECKBOX;
+	else{ errno=ENOTSUP;return -1; }
+	return 0;
+}
+
+static lv_obj_t*xml_widget_create(enum xml_widget_kind kind,lv_obj_t*parent){
+	switch(kind){
+	case XML_WIDGET_OBJ:return lv_obj_create(parent);
+	case XML_WIDGET_BUTTON:return lv_button_create(parent);
+	case XML_WIDGET_LABEL:return lv_label_create(parent);
+	case XML_WIDGET_SLIDER:return lv_slider_create(parent);
+	case XML_WIDGET_BAR:return lv_bar_create(parent);
+	case XML_WIDGET_ARC:return lv_arc_create(parent);
+	case XML_WIDGET_CHECKBOX:return lv_checkbox_create(parent);
+	default:errno=EINVAL;return NULL;
+	}
+}
+
+static int xml_create_object(
+	xml_parser_state*state,lv_obj_t*parent,bool view,const char*name,
+	enum xml_widget_kind kind,xml_object**result
+){
+	aux_lv_xml_doc*doc=state->doc;
+	xml_object*item;
+	lv_obj_t*object;
+	char*copy=NULL;
+	if(result)*result=NULL;
+	if(xml_object_count(doc)>=AUX_LV_XML_OBJECT_MAX)
+		return xml_fail(doc,state->path,0,E2BIG,"too many XML objects");
+	if(name&&xml_object_find_name(doc,name))
+		return xml_fail(doc,state->path,0,EINVAL,"duplicate object name \"%s\"",name);
+	if(name&&xml_name_dup(name,&copy)<0)
+		return xml_fail(doc,state->path,0,errno,"invalid object name \"%s\"",name);
+	if(!(object=xml_widget_create(kind,parent))){
+		int error=errno?errno:ENOMEM;
+		free(copy);
+		return xml_fail(doc,state->path,0,error,"cannot create XML object");
+	}
+	if(!(item=calloc(1,sizeof(*item)))){
+		lv_obj_delete(object);free(copy);
+		return xml_fail(doc,state->path,0,ENOMEM,"cannot allocate an XML object");
+	}
+	*item=(xml_object){.doc=doc,.obj=object,.name=copy,.next=doc->objects};
+	doc->objects=item;
+	lv_obj_add_event_cb(object,xml_object_deleted,LV_EVENT_DELETE,item);
+	if(copy&&aux_css_set_name(object,copy)<0){
+		int error=errno;
+		return xml_fail(doc,state->path,0,error,"cannot set object name \"%s\"",copy);
+	}
+	if(view){
+		doc->root=object;
+		doc->root_record=item;
+	}
+	if(result)*result=item;
+	return 0;
+}
+
+static int xml_attr_count(mxml_node_t*node){
+	int count=mxmlElementGetAttrCount(node);
+	return count>0?count:0;
+}
+
+/* Accept exactly the listed names in any order. */
+static bool xml_attrs_are(mxml_node_t*node,const char*one,const char*two){
+	int count=xml_attr_count(node);
+	bool seen_one=false,seen_two=false;
+	for(int index=0;index<count;index++){
+		const char*name=NULL;
+		(void)mxmlElementGetAttrByIndex(node,index,&name);
+		if(name&&!strcmp(name,one))seen_one=true;
+		else if(name&&two&&!strcmp(name,two))seen_two=true;
+		else return false;
+	}
+	return seen_one&&(!two||seen_two)&&count==(two?2:1);
+}
+
+static bool xml_attr_is_common(const char*name){
+	static const char*const names[]={
+		"name","x","y","width","height","align","flex_flow","flex_grow",
+		"ext_click_area","hidden","clickable","click_focusable","checkable",
+		"scrollable","scroll_elastic","scroll_momentum","scroll_one",
+		"scroll_chain_hor","scroll_chain_ver","scroll_chain","scroll_on_focus",
+		"scroll_with_arrow","snappable","press_lock","event_bubble",
+		"gesture_bubble","adv_hittest","ignore_layout","floating",
+		"send_draw_task_events","overflow_visible","flex_in_new_track",
+		"checked","focused","focus_key","edited","hovered","pressed",
+		"scrolled","disabled","styles","bind_checked","class",
+	};
+	for(size_t index=0;index<sizeof(names)/sizeof(*names);index++)
+		if(!strcmp(name,names[index]))return true;
+	return false;
+}
+
+static bool xml_attr_is_widget(const char*name,enum xml_widget_kind kind){
+	switch(kind){
+	case XML_WIDGET_LABEL:
+		return !strcmp(name,"text")||!strcmp(name,"long_mode")||
+			!strcmp(name,"bind_text");
+	case XML_WIDGET_SLIDER:
+		return !strcmp(name,"value")||!strcmp(name,"bind_value")||
+			!strcmp(name,"start_value")||!strcmp(name,"orientation")||
+			!strcmp(name,"mode")||!strcmp(name,"range_min")||
+			!strcmp(name,"range_max")||!strcmp(name,"range");
+	case XML_WIDGET_BAR:
+		return !strcmp(name,"value")||!strcmp(name,"bind_value")||
+			!strcmp(name,"start_value")||!strcmp(name,"orientation")||
+			!strcmp(name,"mode")||!strcmp(name,"range");
+	case XML_WIDGET_ARC:
+		return !strcmp(name,"angles")||!strcmp(name,"bg_angles")||
+			!strcmp(name,"range")||!strcmp(name,"value")||
+			!strcmp(name,"mode")||!strcmp(name,"bind_value");
+	case XML_WIDGET_CHECKBOX:
+		return !strcmp(name,"text");
+	default:
+		return false;
+	}
+}
+
+static int xml_validate_attrs(
+	xml_parser_state*state,mxml_node_t*node,enum xml_widget_kind kind,bool view
+){
+	int count=xml_attr_count(node);
+	if((unsigned)count>XML_ATTRIBUTE_MAX)
+		return xml_fail(state->doc,state->path,0,E2BIG,"too many XML attributes");
+	for(int index=0;index<count;index++){
+		const char*name=NULL;
+		(void)mxmlElementGetAttrByIndex(node,index,&name);
+		if(!name||!name[0])
+			return xml_fail(state->doc,state->path,0,EINVAL,"empty XML attribute");
+		if(!strcmp(name,"extends")){
+			if(!view)
+				return xml_fail(state->doc,state->path,0,EINVAL,
+					"extends is only valid on a view");
+			continue;
+		}
+		if(xml_attr_is_common(name)||xml_attr_is_widget(name,kind))continue;
+		if(!strncmp(name,"style_",6))continue;
+		if(!strncmp(name,"bind_",5))
+			return xml_fail(state->doc,state->path,0,ENOTSUP,
+				"unsupported XML binding \"%s\"",name);
+		return xml_fail(state->doc,state->path,0,EINVAL,
+			"unknown XML attribute \"%s\"",name);
+	}
+	return 0;
+}
+
+static bool xml_text_is_space(const char*text){
+	if(!text)return true;
+	for(;*text;text++)if(!isspace((unsigned char)*text))return false;
+	return true;
+}
+
+/* Mini-XML represents comments and processing instructions as elements. */
+static bool xml_element_ignored(const char*tag){
+	return tag&&(tag[0]=='?'||!strncmp(tag,"!--",3));
+}
+
+static xml_binding*xml_add_binding(aux_lv_xml_doc*doc,const char*format){
+	xml_binding*item;
+	if(xml_binding_count(doc)>=XML_BINDING_MAX){
+		errno=E2BIG;
+		return NULL;
+	}
+	if(!(item=calloc(1,sizeof(*item))))return NULL;
+	if(format&&!(item->format=strdup(format))){
+		free(item);return NULL;
+	}
+	item->next=doc->bindings;
+	doc->bindings=item;
+	return item;
+}
+
+static int xml_parse_pair(const char*text,int32_t*first,int32_t*second){
+	char buffer[80],*save=NULL,*one,*two,*three;
+	if(!text||strlen(text)>=sizeof(buffer)){ errno=E2BIG;return -1; }
+	memcpy(buffer,text,strlen(text)+1);
+	one=strtok_r(buffer," \t\r\n",&save);
+	two=strtok_r(NULL," \t\r\n",&save);
+	three=strtok_r(NULL," \t\r\n",&save);
+	if(!one||!two||three){ errno=EINVAL;return -1; }
+	if(xml_parse_int(one,first)<0||xml_parse_int(two,second)<0)return -1;
+	return 0;
+}
+
+static int xml_parse_value_anim(const char*text,int32_t*value,lv_anim_enable_t*anim){
+	char buffer[80],*save=NULL,*one,*two,*three;
+	bool enabled=false;
+	if(!text||strlen(text)>=sizeof(buffer)){ errno=E2BIG;return -1; }
+	memcpy(buffer,text,strlen(text)+1);
+	one=strtok_r(buffer," \t\r\n",&save);
+	two=strtok_r(NULL," \t\r\n",&save);
+	three=strtok_r(NULL," \t\r\n",&save);
+	if(!one||three){ errno=EINVAL;return -1; }
+	if(xml_parse_int(one,value)<0)return -1;
+	if(two&&xml_parse_bool(two,&enabled)<0)return -1;
+	*anim=enabled?LV_ANIM_ON:LV_ANIM_OFF;
+	return 0;
+}
+
+static int xml_parse_long_mode(const char*text,lv_label_long_mode_t*value){
+	if(!strcmp(text,"wrap"))*value=LV_LABEL_LONG_WRAP;
+	else if(!strcmp(text,"dots"))*value=LV_LABEL_LONG_DOT;
+	else if(!strcmp(text,"scroll"))*value=LV_LABEL_LONG_SCROLL;
+	else if(!strcmp(text,"scroll_circular"))*value=LV_LABEL_LONG_SCROLL_CIRCULAR;
+	else if(!strcmp(text,"clip"))*value=LV_LABEL_LONG_CLIP;
+	else{ errno=EINVAL;return -1; }
+	return 0;
+}
+
+static int xml_parse_bar_mode(const char*text,lv_bar_mode_t*value){
+	if(!strcmp(text,"normal"))*value=LV_BAR_MODE_NORMAL;
+	else if(!strcmp(text,"symmetrical"))*value=LV_BAR_MODE_SYMMETRICAL;
+	else if(!strcmp(text,"range"))*value=LV_BAR_MODE_RANGE;
+	else{ errno=EINVAL;return -1; }
+	return 0;
+}
+
+static int xml_parse_slider_mode(const char*text,lv_slider_mode_t*value){
+	if(!strcmp(text,"normal"))*value=LV_SLIDER_MODE_NORMAL;
+	else if(!strcmp(text,"symmetrical"))*value=LV_SLIDER_MODE_SYMMETRICAL;
+	else if(!strcmp(text,"range"))*value=LV_SLIDER_MODE_RANGE;
+	else{ errno=EINVAL;return -1; }
+	return 0;
+}
+
+static int xml_parse_bar_orientation(const char*text,lv_bar_orientation_t*value){
+	if(!strcmp(text,"auto"))*value=LV_BAR_ORIENTATION_AUTO;
+	else if(!strcmp(text,"horizontal"))*value=LV_BAR_ORIENTATION_HORIZONTAL;
+	else if(!strcmp(text,"vertical"))*value=LV_BAR_ORIENTATION_VERTICAL;
+	else{ errno=EINVAL;return -1; }
+	return 0;
+}
+
+static int xml_parse_arc_mode(const char*text,lv_arc_mode_t*value){
+	if(!strcmp(text,"normal"))*value=LV_ARC_MODE_NORMAL;
+	else if(!strcmp(text,"symmetrical"))*value=LV_ARC_MODE_SYMMETRICAL;
+	else if(!strcmp(text,"reverse"))*value=LV_ARC_MODE_REVERSE;
+	else{ errno=EINVAL;return -1; }
+	return 0;
+}
+
+static int xml_apply_named_styles(
+	xml_parser_state*state,lv_obj_t*obj,const char*text
+){
+	aux_lv_xml_doc*doc=state->doc;
+	char buffer[XML_TEXT_MAX],*save=NULL;
+	const char*resolved=xml_value(doc,text);
+	if(!resolved)
+		return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+			"unresolved style list \"%s\"",text);
+	if(strlen(resolved)>=sizeof(buffer))
+		return xml_fail(doc,state->path,0,E2BIG,"XML style list is too long");
+	memcpy(buffer,resolved,strlen(resolved)+1);
+	for(char*token=strtok_r(buffer," \t\r\n",&save);token;
+		token=strtok_r(NULL," \t\r\n",&save)){
+		char*selector_text=strchr(token,':');
+		lv_style_selector_t selector=0;
+		xml_style*style;
+		if(selector_text)*selector_text++=0;
+		if(selector_text&&xml_style_selector(selector_text,&selector)<0)
+			return xml_fail(doc,state->path,0,errno?errno:EINVAL,
+				"invalid style selector in \"%s\"",token);
+		if(token[0]=='$')
+			return xml_fail(doc,state->path,0,ENOTSUP,
+				"component style parameters are unsupported");
+		if(!(style=xml_style_find(doc,token)))
+			return xml_fail(doc,state->path,0,ENOENT,
+				"unknown XML style \"%s\"",token);
+		lv_obj_add_style(obj,&style->style,selector);
+	}
+	return 0;
+}
+
+static int xml_apply_flag(
+	xml_parser_state*state,lv_obj_t*obj,const char*text,lv_obj_flag_t flag
+){
+	bool enabled;
+	const char*value=xml_value(state->doc,text);
+	if(!value)
+		return xml_fail(state->doc,state->path,0,errno?errno:ENOENT,
+			"unresolved flag value \"%s\"",text);
+	if(xml_parse_bool(value,&enabled)<0)
+		return xml_fail(state->doc,state->path,0,errno,
+			"invalid flag value \"%s\"",value);
+	if(enabled)lv_obj_add_flag(obj,flag);
+	else lv_obj_remove_flag(obj,flag);
+	return 0;
+}
+
+static int xml_apply_state(
+	xml_parser_state*parser,lv_obj_t*obj,const char*text,lv_state_t state_value
+){
+	bool enabled;
+	const char*value=xml_value(parser->doc,text);
+	if(!value)
+		return xml_fail(parser->doc,parser->path,0,errno?errno:ENOENT,
+			"unresolved state value \"%s\"",text);
+	if(xml_parse_bool(value,&enabled)<0)
+		return xml_fail(parser->doc,parser->path,0,errno,
+			"invalid state value \"%s\"",value);
+	if(enabled)lv_obj_add_state(obj,state_value);
+	else lv_obj_remove_state(obj,state_value);
+	return 0;
+}
+
+static int xml_bind_checked(
+	xml_parser_state*state,lv_obj_t*obj,const char*name
+){
+	xml_subject*subject=xml_subject_find(state->doc,name);
+	if(!subject)
+		return xml_fail(state->doc,state->path,0,ENOENT,
+			"unknown subject \"%s\"",name);
+	if(!lv_obj_bind_checked(obj,&subject->subject))
+		return xml_fail(state->doc,state->path,0,EINVAL,
+			"bind_checked needs an integer subject");
+	if(!xml_add_binding(state->doc,NULL))
+		return xml_fail(state->doc,state->path,0,errno?errno:ENOMEM,
+			"cannot record the checked binding");
+	return 0;
+}
+
+static int xml_bind_value(
+	xml_parser_state*state,lv_obj_t*obj,const char*name,bool slider
+){
+	xml_subject*subject=xml_subject_find(state->doc,name);
+	lv_observer_t*observer;
+	if(!subject)
+		return xml_fail(state->doc,state->path,0,ENOENT,
+			"unknown subject \"%s\"",name);
+	observer=slider?lv_slider_bind_value(obj,&subject->subject):
+		lv_arc_bind_value(obj,&subject->subject);
+	if(!observer)
+		return xml_fail(state->doc,state->path,0,EINVAL,
+			"bind_value needs an integer subject");
+	if(!xml_add_binding(state->doc,NULL))
+		return xml_fail(state->doc,state->path,0,errno?errno:ENOMEM,
+			"cannot record the value binding");
+	return 0;
+}
+
+static bool xml_text_format_valid(const xml_subject *subject, const char *format)
+{
+	unsigned int conversions = 0;
+
+	if (!format)
+		return subject->type == XML_SUBJECT_STRING;
+	/* LVGL supplies one argument, so reject extra or mismatched conversions. */
+	for (; *format; format++) {
+		unsigned int number = 0;
+
+		if (*format != '%')
+			continue;
+		format++;
+		if (*format == '%')
+			continue;
+		if (conversions++)
+			return false;
+		while (*format && strchr("-+ 0", *format)) {
+			if (subject->type == XML_SUBJECT_STRING && *format != '-')
+				return false;
+			format++;
+		}
+		while (*format >= '0' && *format <= '9') {
+			number = number * 10 + *format++ - '0';
+			if (number > XML_STRING_MAX)
+				return false;
+		}
+		if (*format == '.') {
+			format++;
+			number = 0;
+			while (*format >= '0' && *format <= '9') {
+				number = number * 10 + *format++ - '0';
+				if (number > XML_STRING_MAX)
+					return false;
+			}
+		}
+		if (subject->type == XML_SUBJECT_INT) {
+			if (*format != 'd' && *format != 'i')
+				return false;
+		} else if (*format != 's') {
+			return false;
+		}
+	}
+	return true;
+}
+
+static int xml_bind_text(
+	xml_parser_state*state,lv_obj_t*obj,const char*value
+){
+	char buffer[XML_TEXT_MAX],*space,*format=NULL;
+	xml_subject*subject;
+	xml_binding*binding;
+	size_t length;
+	if(strlen(value)>=sizeof(buffer))
+		return xml_fail(state->doc,state->path,0,E2BIG,
+			"bind_text value is too long");
+	memcpy(buffer,value,strlen(value)+1);
+	space=strpbrk(buffer," \t\r\n");
+	if(space){
+		*space++=0;
+		while(*space&&isspace((unsigned char)*space))space++;
+		format=space;
+	}
+	if(!(subject=xml_subject_find(state->doc,buffer)))
+		return xml_fail(state->doc,state->path,0,ENOENT,
+			"unknown bind_text subject \"%s\"",buffer);
+	if(format&&format[0]=='\''){
+		format++;
+		length=strlen(format);
+		if(length&&format[length-1]=='\'')format[length-1]=0;
+	}
+	if(format&&!format[0])format=NULL;
+	if (!xml_text_format_valid(subject, format))
+		return xml_fail(state->doc, state->path, 0, EINVAL,
+			"invalid text binding format");
+	if(!(binding=xml_add_binding(state->doc,format)))
+		return xml_fail(state->doc,state->path,0,errno?errno:ENOMEM,
+			"cannot record the text binding");
+	/* LVGL keeps the format pointer for later subject updates. */
+	if(!lv_label_bind_text(obj,&subject->subject,binding->format))
+		return xml_fail(state->doc,state->path,0,EINVAL,
+			"bind_text needs a string or integer subject");
+	return 0;
+}
+
+static int xml_apply_widget_attr(
+	xml_parser_state*state,lv_obj_t*obj,enum xml_widget_kind kind,
+	const char*name,const char*text
+){
+	aux_lv_xml_doc*doc=state->doc;
+	const char*value=xml_value(doc,text);
+	int32_t first,second;
+	lv_anim_enable_t anim;
+	if(!value)
+		return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+			"unresolved value for \"%s\"",name);
+	if(kind==XML_WIDGET_LABEL){
+		if(!strcmp(name,"text")){ lv_label_set_text(obj,value);return 0; }
+		if(!strcmp(name,"long_mode")){
+			lv_label_long_mode_t mode;
+			if(xml_parse_long_mode(value,&mode)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid label long_mode \"%s\"",value);
+			lv_label_set_long_mode(obj,mode);return 0;
+		}
+		if(!strcmp(name,"bind_text"))return xml_bind_text(state,obj,value);
+	}
+	if(kind==XML_WIDGET_CHECKBOX&&!strcmp(name,"text")){
+		lv_checkbox_set_text(obj,value);return 0;
+	}
+	if(kind==XML_WIDGET_SLIDER){
+		if(!strcmp(name,"value")){
+			if(xml_parse_value_anim(value,&first,&anim)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid slider value \"%s\"",value);
+			lv_slider_set_value(obj,first,anim);return 0;
+		}
+		if(!strcmp(name,"start_value")){
+			if(xml_parse_value_anim(value,&first,&anim)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid slider start_value \"%s\"",value);
+			lv_bar_set_start_value(obj,first,anim);return 0;
+		}
+		if(!strcmp(name,"mode")){
+			lv_slider_mode_t mode;
+			if(xml_parse_slider_mode(value,&mode)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid slider mode \"%s\"",value);
+			lv_slider_set_mode(obj,mode);return 0;
+		}
+		if(!strcmp(name,"range_min")||!strcmp(name,"range_max")){
+			int32_t minimum=lv_slider_get_min_value(obj);
+			int32_t maximum=lv_slider_get_max_value(obj);
+			if(xml_parse_int(value,&first)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid slider range value \"%s\"",value);
+			if(!strcmp(name,"range_min"))minimum=first;else maximum=first;
+			lv_slider_set_range(obj,minimum,maximum);return 0;
+		}
+		if(!strcmp(name,"range")){
+			if(xml_parse_pair(value,&first,&second)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid slider range \"%s\"",value);
+			lv_slider_set_range(obj,first,second);return 0;
+		}
+		if(!strcmp(name,"bind_value"))return xml_bind_value(state,obj,value,true);
+		if(!strcmp(name,"orientation"))
+			return xml_fail(doc,state->path,0,ENOTSUP,
+				"slider orientation is unsupported by this LVGL version");
+	}
+	if(kind==XML_WIDGET_BAR){
+		if(!strcmp(name,"value")){
+			if(xml_parse_value_anim(value,&first,&anim)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid bar value \"%s\"",value);
+			lv_bar_set_value(obj,first,anim);return 0;
+		}
+		if(!strcmp(name,"start_value")){
+			if(xml_parse_value_anim(value,&first,&anim)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid bar start_value \"%s\"",value);
+			lv_bar_set_start_value(obj,first,anim);return 0;
+		}
+		if(!strcmp(name,"orientation")){
+			lv_bar_orientation_t orientation;
+			if(xml_parse_bar_orientation(value,&orientation)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid bar orientation \"%s\"",value);
+			lv_bar_set_orientation(obj,orientation);return 0;
+		}
+		if(!strcmp(name,"mode")){
+			lv_bar_mode_t mode;
+			if(xml_parse_bar_mode(value,&mode)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid bar mode \"%s\"",value);
+			lv_bar_set_mode(obj,mode);return 0;
+		}
+		if(!strcmp(name,"range")){
+			if(xml_parse_pair(value,&first,&second)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid bar range \"%s\"",value);
+			lv_bar_set_range(obj,first,second);return 0;
+		}
+		if(!strcmp(name,"bind_value"))
+			return xml_fail(doc,state->path,0,ENOTSUP,
+				"bar bind_value is unsupported");
+	}
+	if(kind==XML_WIDGET_ARC){
+		if(!strcmp(name,"angles")||!strcmp(name,"bg_angles")){
+			if(xml_parse_pair(value,&first,&second)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid arc angles \"%s\"",value);
+			if(!strcmp(name,"angles"))lv_arc_set_angles(obj,first,second);
+			else lv_arc_set_bg_angles(obj,first,second);
+			return 0;
+		}
+		if(!strcmp(name,"range")){
+			if(xml_parse_pair(value,&first,&second)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid arc range \"%s\"",value);
+			lv_arc_set_range(obj,first,second);return 0;
+		}
+		if(!strcmp(name,"value")){
+			if(xml_parse_int(value,&first)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid arc value \"%s\"",value);
+			lv_arc_set_value(obj,first);return 0;
+		}
+		if(!strcmp(name,"mode")){
+			lv_arc_mode_t mode;
+			if(xml_parse_arc_mode(value,&mode)<0)
+				return xml_fail(doc,state->path,0,errno,
+					"invalid arc mode \"%s\"",value);
+			lv_arc_set_mode(obj,mode);return 0;
+		}
+		if(!strcmp(name,"bind_value"))return xml_bind_value(state,obj,value,false);
+	}
+	return 0;
+}
+
+static int xml_apply_common_attr(
+	xml_parser_state*state,lv_obj_t*obj,enum xml_widget_kind kind,
+	const char*name,const char*text
+){
+	aux_lv_xml_doc*doc=state->doc;
+	const char*value;
+	int32_t number;
+	if(!strcmp(name,"name")||!strcmp(name,"styles")||!strcmp(name,"class"))
+		return 0;
+	if(!strcmp(name,"x")||!strcmp(name,"y")||!strcmp(name,"width")||
+	   !strcmp(name,"height")){
+		if(!(value=xml_value(doc,text)))
+			return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+				"unresolved geometry value \"%s\"",text);
+		if(xml_parse_size(value,&number)<0)
+			return xml_fail(doc,state->path,0,errno,
+				"invalid geometry value \"%s\"",value);
+		if(!strcmp(name,"x"))lv_obj_set_x(obj,number);
+		else if(!strcmp(name,"y"))lv_obj_set_y(obj,number);
+		else if(!strcmp(name,"width"))lv_obj_set_width(obj,number);
+		else lv_obj_set_height(obj,number);
+		return 0;
+	}
+	if(!strcmp(name,"align")){
+		lv_align_t align;
+		if(!(value=xml_value(doc,text)))
+			return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+				"unresolved align value \"%s\"",text);
+		if(xml_parse_align(value,&align)<0)
+			return xml_fail(doc,state->path,0,errno,
+				"invalid align value \"%s\"",value);
+		lv_obj_set_align(obj,align);return 0;
+	}
+	if(!strcmp(name,"flex_flow")){
+		lv_flex_flow_t flow;
+		if(!(value=xml_value(doc,text)))
+			return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+				"unresolved flex_flow value \"%s\"",text);
+		if(xml_parse_flex_flow(value,&flow)<0)
+			return xml_fail(doc,state->path,0,errno,
+				"invalid flex_flow value \"%s\"",value);
+		lv_obj_set_flex_flow(obj,flow);return 0;
+	}
+	if(!strcmp(name,"flex_grow")){
+		int error;
+		if(!(value=xml_value(doc,text)))
+			return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+				"unresolved flex_grow value \"%s\"",text);
+		if(xml_parse_int(value,&number)<0){
+			error=errno;
+			return xml_fail(doc,state->path,0,error,
+				"invalid flex_grow value \"%s\"",value);
+		}
+		if(number<0||number>UINT8_MAX)
+			return xml_fail(doc,state->path,0,
+				EINVAL,
+				"invalid flex_grow value \"%s\"",value);
+		lv_obj_set_flex_grow(obj,(uint8_t)number);return 0;
+	}
+	if(!strcmp(name,"ext_click_area")){
+		if(!(value=xml_value(doc,text)))
+			return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+				"unresolved ext_click_area \"%s\"",text);
+		if(xml_parse_int(value,&number)<0)
+			return xml_fail(doc,state->path,0,errno,
+				"invalid ext_click_area \"%s\"",value);
+		lv_obj_set_ext_click_area(obj,number);return 0;
+	}
+	if(!strcmp(name,"bind_checked")){
+		if(!(value=xml_value(doc,text)))
+			return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+				"unresolved bind_checked subject \"%s\"",text);
+		return xml_bind_checked(state,obj,value);
+	}
+	if(!strncmp(name,"style_",6)){
+		if(xml_style_attr(doc,obj,name,text)<0)
+			return xml_fail(doc,state->path,0,errno?errno:ENOTSUP,
+				"invalid or unsupported style attribute \"%s\"",name);
+		return 0;
+	}
+#define XML_FLAG(attr,flag) if(!strcmp(name,attr))\
+	return xml_apply_flag(state,obj,text,flag)
+	XML_FLAG("hidden",LV_OBJ_FLAG_HIDDEN);
+	XML_FLAG("clickable",LV_OBJ_FLAG_CLICKABLE);
+	XML_FLAG("click_focusable",LV_OBJ_FLAG_CLICK_FOCUSABLE);
+	XML_FLAG("checkable",LV_OBJ_FLAG_CHECKABLE);
+	XML_FLAG("scrollable",LV_OBJ_FLAG_SCROLLABLE);
+	XML_FLAG("scroll_elastic",LV_OBJ_FLAG_SCROLL_ELASTIC);
+	XML_FLAG("scroll_momentum",LV_OBJ_FLAG_SCROLL_MOMENTUM);
+	XML_FLAG("scroll_one",LV_OBJ_FLAG_SCROLL_ONE);
+	XML_FLAG("scroll_chain_hor",LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
+	XML_FLAG("scroll_chain_ver",LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+	XML_FLAG("scroll_chain",LV_OBJ_FLAG_SCROLL_CHAIN);
+	XML_FLAG("scroll_on_focus",LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+	XML_FLAG("scroll_with_arrow",LV_OBJ_FLAG_SCROLL_WITH_ARROW);
+	XML_FLAG("snappable",LV_OBJ_FLAG_SNAPPABLE);
+	XML_FLAG("press_lock",LV_OBJ_FLAG_PRESS_LOCK);
+	XML_FLAG("event_bubble",LV_OBJ_FLAG_EVENT_BUBBLE);
+	XML_FLAG("gesture_bubble",LV_OBJ_FLAG_GESTURE_BUBBLE);
+	XML_FLAG("adv_hittest",LV_OBJ_FLAG_ADV_HITTEST);
+	XML_FLAG("ignore_layout",LV_OBJ_FLAG_IGNORE_LAYOUT);
+	XML_FLAG("floating",LV_OBJ_FLAG_FLOATING);
+	XML_FLAG("send_draw_task_events",LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
+	XML_FLAG("overflow_visible",LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+	XML_FLAG("flex_in_new_track",LV_OBJ_FLAG_FLEX_IN_NEW_TRACK);
+#undef XML_FLAG
+#define XML_STATE(attr,state_value) if(!strcmp(name,attr))\
+	return xml_apply_state(state,obj,text,state_value)
+	XML_STATE("checked",LV_STATE_CHECKED);
+	XML_STATE("focused",LV_STATE_FOCUSED);
+	XML_STATE("focus_key",LV_STATE_FOCUS_KEY);
+	XML_STATE("edited",LV_STATE_EDITED);
+	XML_STATE("hovered",LV_STATE_HOVERED);
+	XML_STATE("pressed",LV_STATE_PRESSED);
+	XML_STATE("scrolled",LV_STATE_SCROLLED);
+	XML_STATE("disabled",LV_STATE_DISABLED);
+#undef XML_STATE
+	return xml_apply_widget_attr(state,obj,kind,name,text);
+}
+
+static int xml_apply_attrs(
+	xml_parser_state*state,mxml_node_t*node,lv_obj_t*obj,enum xml_widget_kind kind
+){
+	int count=xml_attr_count(node);
+	const char*styles=mxmlElementGetAttr(node,"styles");
+	const char*classes=mxmlElementGetAttr(node,"class");
+	if(styles&&xml_apply_named_styles(state,obj,styles)<0)return -1;
+	if(classes){
+		const char*value=xml_value(state->doc,classes);
+		if(!value)
+			return xml_fail(state->doc,state->path,0,errno?errno:ENOENT,
+				"unresolved class value \"%s\"",classes);
+		if(aux_css_set_class(obj,value)<0)
+			return xml_fail(state->doc,state->path,0,errno,
+				"invalid CSS class list \"%s\"",value);
+	}
+	for(int index=0;index<count;index++){
+		const char*name=NULL;
+		const char*value=mxmlElementGetAttrByIndex(node,index,&name);
+		if(!name||!value||!strcmp(name,"extends"))continue;
+		if(xml_apply_common_attr(state,obj,kind,name,value)<0)return -1;
+	}
+	return 0;
+}
+
+static int xml_parse_const(
+	xml_parser_state*state,mxml_node_t*node,const char*tag
+){
+	aux_lv_xml_doc*doc=state->doc;
+	const char*name=mxmlElementGetAttr(node,"name");
+	const char*value=mxmlElementGetAttr(node,"value");
+	xml_const*item;
+	char*name_copy=NULL,*value_copy=NULL;
+	if(!name||!value)
+		return xml_fail(doc,state->path,0,EINVAL,
+			"constant is missing name or value");
+	if(!xml_attrs_are(node,"name","value"))
+		return xml_fail(doc,state->path,0,EINVAL,
+			"constant has unsupported attributes");
+	if(strcmp(tag,"px")&&strcmp(tag,"int")&&strcmp(tag,"color")&&
+	   strcmp(tag,"string"))
+		return xml_fail(doc,state->path,0,ENOTSUP,
+			"unsupported constant type \"%s\"",tag);
+	if(xml_const_count(doc)>=XML_CONST_MAX)
+		return xml_fail(doc,state->path,0,E2BIG,"too many XML constants");
+	if(xml_const_exists(doc,name))
+		return xml_fail(doc,state->path,0,EINVAL,
+			"duplicate constant \"%s\"",name);
+	if(xml_name_dup(name,&name_copy)<0)
+		return xml_fail(doc,state->path,0,errno,
+			"invalid constant name \"%s\"",name);
+	if(xml_text_dup(value,&value_copy,XML_STRING_MAX)<0){
+		int error=errno;free(name_copy);
+		return xml_fail(doc,state->path,0,error,
+			"constant value for \"%s\" is invalid",name);
+	}
+	if(!(item=calloc(1,sizeof(*item)))){
+		free(name_copy);free(value_copy);
+		return xml_fail(doc,state->path,0,ENOMEM,
+			"cannot allocate a constant");
+	}
+	*item=(xml_const){.name=name_copy,.value=value_copy,.next=doc->consts};
+	doc->consts=item;
+	return 0;
+}
+
+static int xml_parse_consts(xml_parser_state*state,mxml_node_t*node){
+	if(xml_attr_count(node))
+		return xml_fail(state->doc,state->path,0,EINVAL,
+			"consts has unsupported attributes");
+	for(mxml_node_t*child=mxmlGetFirstChild(node);child;
+		child=mxmlGetNextSibling(child)){
+		mxml_type_t type=mxmlGetType(child);
+		if(type==MXML_ELEMENT){
+			if(xml_element_ignored(mxmlGetElement(child)))continue;
+			if(xml_parse_const(state,child,mxmlGetElement(child))<0)return -1;
+		}else if(!xml_text_is_space(mxmlGetOpaque(child))){
+			return xml_fail(state->doc,state->path,0,EINVAL,
+				"unexpected text in consts");
+		}
+	}
+	return 0;
+}
+
+static int xml_parse_style(xml_parser_state*state,mxml_node_t*node){
+	aux_lv_xml_doc*doc=state->doc;
+	const char*name=mxmlElementGetAttr(node,"name");
+	xml_style*item;
+	char*copy=NULL;
+	int count=xml_attr_count(node);
+	if(!name)
+		return xml_fail(doc,state->path,0,EINVAL,"style is missing its name");
+	if((unsigned)count>XML_ATTRIBUTE_MAX)
+		return xml_fail(doc,state->path,0,E2BIG,"too many style attributes");
+	for(int index=0;index<count;index++){
+		const char*key=NULL;
+		(void)mxmlElementGetAttrByIndex(node,index,&key);
+		if(!key||!key[0])
+			return xml_fail(doc,state->path,0,EINVAL,
+				"style has an empty attribute name");
+	}
+	if(xml_style_find(doc,name))
+		return xml_fail(doc,state->path,0,EINVAL,
+			"duplicate style \"%s\"",name);
+	if(xml_style_count(doc)>=XML_STYLE_MAX)
+		return xml_fail(doc,state->path,0,E2BIG,"too many XML styles");
+	if(xml_name_dup(name,&copy)<0)
+		return xml_fail(doc,state->path,0,errno,
+			"invalid style name \"%s\"",name);
+	if(!(item=calloc(1,sizeof(*item)))){
+		free(copy);
+		return xml_fail(doc,state->path,0,ENOMEM,
+			"cannot allocate a style");
+	}
+	item->name=copy;
+	lv_style_init(&item->style);
+	item->initialized=true;
+	item->next=doc->styles;
+	doc->styles=item;
+	for(int index=0;index<count;index++){
+		const char*key=NULL;
+		const char*text=mxmlElementGetAttrByIndex(node,index,&key);
+		const char*value;
+		if(!key||!strcmp(key,"name"))continue;
+		if(!(value=xml_value(doc,text)))
+			return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+				"unresolved style value for \"%s\"",key);
+		if(xml_style_set(&item->style,key,value)<0)
+			return xml_fail(doc,state->path,0,errno?errno:ENOTSUP,
+				"unsupported style property \"%s\"",key);
+	}
+	return 0;
+}
+
+static int xml_parse_styles(xml_parser_state*state,mxml_node_t*node){
+	if(xml_attr_count(node))
+		return xml_fail(state->doc,state->path,0,EINVAL,
+			"styles has unsupported attributes");
+	for(mxml_node_t*child=mxmlGetFirstChild(node);child;
+		child=mxmlGetNextSibling(child)){
+		mxml_type_t type=mxmlGetType(child);
+		if(type==MXML_ELEMENT){
+			if(xml_element_ignored(mxmlGetElement(child)))continue;
+			if(strcmp(mxmlGetElement(child),"style"))
+				return xml_fail(state->doc,state->path,0,ENOTSUP,
+					"unsupported style entry \"%s\"",mxmlGetElement(child));
+			if(xml_parse_style(state,child)<0)return -1;
+		}else if(!xml_text_is_space(mxmlGetOpaque(child))){
+			return xml_fail(state->doc,state->path,0,EINVAL,
+				"unexpected text in styles");
+		}
+	}
+	return 0;
+}
+
+static int xml_parse_subject(xml_parser_state*state,mxml_node_t*node,const char*tag){
+	aux_lv_xml_doc*doc=state->doc;
+	const char*name=mxmlElementGetAttr(node,"name");
+	const char*value=mxmlElementGetAttr(node,"value");
+	xml_subject*item;
+	char*name_copy=NULL;
+	int32_t number;
+	size_t size;
+	if(!name||!value)
+		return xml_fail(doc,state->path,0,EINVAL,
+			"subject is missing name or value");
+	if(!xml_attrs_are(node,"name","value"))
+		return xml_fail(doc,state->path,0,EINVAL,
+			"subject has unsupported attributes");
+	if(strcmp(tag,"int")&&strcmp(tag,"string"))
+		return xml_fail(doc,state->path,0,ENOTSUP,
+			"unsupported subject type \"%s\"",tag);
+	if(xml_subject_count(doc)>=XML_SUBJECT_MAX)
+		return xml_fail(doc,state->path,0,E2BIG,"too many XML subjects");
+	if(xml_subject_find(doc,name))
+		return xml_fail(doc,state->path,0,EINVAL,
+			"duplicate subject \"%s\"",name);
+	if(xml_name_dup(name,&name_copy)<0)
+		return xml_fail(doc,state->path,0,errno,
+			"invalid subject name \"%s\"",name);
+	if(!(item=calloc(1,sizeof(*item)))){
+		free(name_copy);
+		return xml_fail(doc,state->path,0,ENOMEM,
+			"cannot allocate a subject");
+	}
+	item->name=name_copy;
+	if(!strcmp(tag,"int")){
+		if(xml_parse_int(value,&number)<0){
+			int error=errno;
+			free(item->name);free(item);
+			return xml_fail(doc,state->path,0,error,
+				"invalid integer subject \"%s\"",name);
+		}
+		lv_subject_init_int(&item->subject,number);
+		item->type=XML_SUBJECT_INT;
+	}else{
+		size=strlen(value)+1U;
+		if(size>XML_STRING_MAX){
+			free(item->name);free(item);
+			return xml_fail(doc,state->path,0,E2BIG,
+				"string subject \"%s\" is too long",name);
+		}
+		if(!(item->buffer=malloc(size))||!(item->previous=malloc(size))){
+			free(item->buffer);free(item->previous);
+			free(item->name);free(item);
+			return xml_fail(doc,state->path,0,ENOMEM,
+				"cannot allocate string subject \"%s\"",name);
+		}
+		item->size=size;
+		lv_subject_init_string(&item->subject,item->buffer,item->previous,
+			size,value);
+		item->type=XML_SUBJECT_STRING;
+	}
+	item->initialized=true;
+	item->next=doc->subjects;
+	doc->subjects=item;
+	return 0;
+}
+
+static int xml_parse_subjects(xml_parser_state*state,mxml_node_t*node){
+	if(xml_attr_count(node))
+		return xml_fail(state->doc,state->path,0,EINVAL,
+			"subjects has unsupported attributes");
+	for(mxml_node_t*child=mxmlGetFirstChild(node);child;
+		child=mxmlGetNextSibling(child)){
+		mxml_type_t type=mxmlGetType(child);
+		if(type==MXML_ELEMENT){
+			const char*tag=mxmlGetElement(child);
+			if(xml_element_ignored(tag))continue;
+			if(strcmp(tag,"int")&&strcmp(tag,"string"))
+				return xml_fail(state->doc,state->path,0,ENOTSUP,
+					"unsupported subject type \"%s\"",tag);
+			if(xml_parse_subject(state,child,tag)<0)return -1;
+		}else if(!xml_text_is_space(mxmlGetOpaque(child))){
+			return xml_fail(state->doc,state->path,0,EINVAL,
+				"unexpected text in subjects");
+		}
+	}
+	return 0;
+}
+
+static int xml_parse_event(
+	xml_parser_state*state,mxml_node_t*node,xml_object*target
+){
+	aux_lv_xml_doc*doc=state->doc;
+	const char*trigger=mxmlElementGetAttr(node,"trigger");
+	const char*callback=mxmlElementGetAttr(node,"callback");
+	const char*user_data=mxmlElementGetAttr(node,"user_data");
+	const char*value=NULL,*resolved_trigger="clicked";
+	lv_event_code_t code;
+	xml_event*item;
+	char*callback_copy=NULL,*trigger_copy=NULL,*user_data_copy=NULL;
+	int count=xml_attr_count(node);
+	if(count<2||count>3)
+		return xml_fail(doc,state->path,0,EINVAL,
+			"event has unsupported attributes");
+	for(int index=0;index<count;index++){
+		const char*name=NULL;
+		(void)mxmlElementGetAttrByIndex(node,index,&name);
+		if(!name||(strcmp(name,"trigger")&&strcmp(name,"callback")&&
+		   strcmp(name,"user_data")))
+			return xml_fail(doc,state->path,0,EINVAL,
+				"event has unsupported attributes");
+	}
+	if(!callback||!callback[0])
+		return xml_fail(doc,state->path,0,EINVAL,
+			"event is missing its callback");
+	if(xml_event_count(doc)>=XML_EVENT_MAX)
+		return xml_fail(doc,state->path,0,E2BIG,"too many XML events");
+	if(trigger&&trigger[0]){
+		if(!(value=xml_value(doc,trigger)))
+			return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+				"unresolved event trigger \"%s\"",trigger);
+		resolved_trigger=value;
+	}
+	code=xml_event_code(resolved_trigger);
+	if(code==LV_EVENT_LAST)
+		return xml_fail(doc,state->path,0,EINVAL,
+			"invalid event trigger \"%s\"",resolved_trigger);
+	if(user_data&&user_data[0]){
+		if(!(value=xml_value(doc,user_data)))
+			return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+				"unresolved event user_data \"%s\"",user_data);
+		if(xml_text_dup(value,&user_data_copy,XML_TEXT_MAX)<0)
+			return xml_fail(doc,state->path,0,errno,
+				"event user_data is too long");
+	}
+	if(xml_text_dup(callback,&callback_copy,XML_STRING_MAX)<0||
+	   xml_text_dup(resolved_trigger,&trigger_copy,XML_STRING_MAX)<0){
+		int error=errno;
+		free(user_data_copy);free(callback_copy);free(trigger_copy);
+		return xml_fail(doc,state->path,0,error,
+			"event callback or trigger is too long");
+	}
+	if(!(item=calloc(1,sizeof(*item)))){
+		free(user_data_copy);free(callback_copy);free(trigger_copy);
+		return xml_fail(doc,state->path,0,ENOMEM,
+			"cannot allocate an event");
+	}
+	*item=(xml_event){.target=target,.callback=callback_copy,
+		.trigger=trigger_copy,.user_data=user_data_copy,.code=code};
+	if(!lv_obj_add_event_cb(target->obj,xml_event_dispatch,code,item)){
+		free(item->callback);free(item->trigger);free(item->user_data);free(item);
+		return xml_fail(doc,state->path,0,ENOMEM,
+			"cannot attach an XML event");
+	}
+	item->next=doc->events;
+	doc->events=item;
+	return 0;
+}
+
+static int xml_parse_widget_node(
+	xml_parser_state*state,mxml_node_t*node,lv_obj_t*parent,unsigned depth,
+	bool is_view
+){
+	aux_lv_xml_doc*doc=state->doc;
+	const char*tag=mxmlGetElement(node);
+	const char*name=mxmlElementGetAttr(node,"name");
+	enum xml_widget_kind kind;
+	xml_object*record;
+	lv_obj_t*object;
+	if(depth>AUX_LV_XML_DEPTH_MAX)
+		return xml_fail(doc,state->path,0,E2BIG,"XML view is too deep");
+	if(is_view){
+		const char*extends=mxmlElementGetAttr(node,"extends");
+		if(!extends)extends="lv_obj";
+		else if(!(extends=xml_value(doc,extends)))
+			return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+				"unresolved view type");
+		if(xml_parse_kind(extends,&kind)<0)
+			return xml_fail(doc,state->path,0,ENOTSUP,
+				"unsupported view type \"%s\"",extends);
+	}else{
+		if(!strcmp(tag,"view"))
+			return xml_fail(doc,state->path,0,ENOTSUP,
+				"nested views are unsupported");
+		if(xml_parse_kind(tag,&kind)<0)
+			return xml_fail(doc,state->path,0,ENOTSUP,
+				"unsupported XML widget \"%s\"",tag);
+	}
+	if(name&&name[0]=='#'){
+		name=xml_value(doc,name);
+		if(!name)
+			return xml_fail(doc,state->path,0,errno?errno:ENOENT,
+				"unresolved object name");
+	}
+	if(name&&name[0]=='$')
+		return xml_fail(doc,state->path,0,ENOTSUP,
+			"component parameter object names are unsupported");
+	if(xml_validate_attrs(state,node,kind,is_view)<0)return -1;
+	if(xml_create_object(state,parent,is_view,name,kind,&record)<0)return -1;
+	object=record->obj;
+	if(xml_apply_attrs(state,node,object,kind)<0)return -1;
+	for(mxml_node_t*child=mxmlGetFirstChild(node);child;
+		child=mxmlGetNextSibling(child)){
+		mxml_type_t type=mxmlGetType(child);
+		if(type==MXML_ELEMENT){
+			const char*child_tag=mxmlGetElement(child);
+			if(xml_element_ignored(child_tag))continue;
+			if(!strncmp(child_tag,"lv_event-",9)){
+				if(strcmp(child_tag,"lv_event-call_function"))
+					return xml_fail(doc,state->path,0,ENOTSUP,
+						"unsupported event element \"%s\"",child_tag);
+				if(xml_parse_event(state,child,record)<0)return -1;
+			}else if(xml_parse_widget_node(state,child,object,depth+1,false)<0)
+				return -1;
+			}else if(!xml_text_is_space(mxmlGetOpaque(child))){
+				return xml_fail(doc,state->path,0,EINVAL,
+					"unexpected text in widget \"%s\"",tag);
+		}
+	}
+	return 0;
+}
+
+static int xml_parse_component(
+	xml_parser_state*state,lv_obj_t*parent,mxml_node_t*node,bool bare_view
+){
+	aux_lv_xml_doc*doc=state->doc;
+	bool view_seen=false,consts_seen=false,styles_seen=false,subjects_seen=false;
+	unsigned metadata_rank=0;
+	if(!bare_view&&xml_attr_count(node))
+		return xml_fail(doc,state->path,0,EINVAL,
+			"component has unsupported attributes");
+	if(bare_view)return xml_parse_widget_node(state,node,parent,1,true);
+	for(mxml_node_t*child=mxmlGetFirstChild(node);child;
+		child=mxmlGetNextSibling(child)){
+		mxml_type_t type=mxmlGetType(child);
+		const char*tag;
+		if(type!=MXML_ELEMENT){
+			if(!xml_text_is_space(mxmlGetOpaque(child)))
+				return xml_fail(doc,state->path,0,EINVAL,
+					"unexpected text in component");
+			continue;
+		}
+		tag=mxmlGetElement(child);
+		if(xml_element_ignored(tag))continue;
+		if(!strcmp(tag,"view")){
+			if(view_seen)
+				return xml_fail(doc,state->path,0,EINVAL,
+					"component has more than one view");
+			if(xml_parse_widget_node(state,child,parent,1,true)<0)return -1;
+			view_seen=true;
+			continue;
+		}
+		if(view_seen)
+			return xml_fail(doc,state->path,0,EINVAL,
+				"metadata must precede the view");
+		if(!strcmp(tag,"consts")||!strcmp(tag,"styles")||
+		   !strcmp(tag,"subjects")){
+			unsigned rank=!strcmp(tag,"consts")?1:!strcmp(tag,"styles")?2:3;
+			bool*seen=!strcmp(tag,"consts")?&consts_seen:
+				!strcmp(tag,"styles")?&styles_seen:&subjects_seen;
+			if(*seen)
+				return xml_fail(doc,state->path,0,EINVAL,
+					"duplicate metadata section \"%s\"",tag);
+			if(rank<metadata_rank)
+				return xml_fail(doc,state->path,0,EINVAL,
+					"metadata sections are out of order");
+			metadata_rank=rank;
+			*seen=true;
+			if(rank==1&&xml_parse_consts(state,child)<0)return -1;
+			if(rank==2&&xml_parse_styles(state,child)<0)return -1;
+			if(rank==3&&xml_parse_subjects(state,child)<0)return -1;
+			continue;
+		}
+		if(!strcmp(tag,"api")||!strcmp(tag,"gradients")||
+		   !strcmp(tag,"fonts")||!strcmp(tag,"images")||
+		   !strcmp(tag,"widget"))
+			return xml_fail(doc,state->path,0,ENOTSUP,
+				"unsupported component metadata \"%s\"",tag);
+		return xml_fail(doc,state->path,0,EINVAL,
+			"unknown component element \"%s\"",tag);
+	}
+	if(!view_seen)
+		return xml_fail(doc,state->path,0,EINVAL,
+			"component has no view");
+	return 0;
+}
+
+static void xml_document_scan(
+	mxml_node_t*tree,int*elements,mxml_node_t**found
+){
+	for(mxml_node_t*node=tree;node;node=mxmlGetNextSibling(node)){
+		const char*tag;
+		if(mxmlGetType(node)!=MXML_ELEMENT)continue;
+		tag=mxmlGetElement(node);
+		if(xml_element_ignored(tag)){
+			/* mxml nests the document below a leading <?xml ...?> node. */
+			if(tag&&!strncmp(tag,"?xml",4))
+				xml_document_scan(mxmlGetFirstChild(node),elements,found);
+			continue;
+		}
+		*found=node;
+		(*elements)++;
+	}
+}
+
+static mxml_node_t*xml_document_element(mxml_node_t*tree,int*elements){
+	mxml_node_t*found=NULL;
+	*elements=0;
+	xml_document_scan(tree,elements,&found);
+	return found;
+}
+
+aux_lv_xml_doc*aux_lv_xml_load(
+	lv_obj_t*parent,const char*text,size_t length,const char*path,
+	const struct aux_lv_xml_options*options,aux_lv_xml_diag*diag
+){
+	aux_lv_xml_doc*doc=NULL;
+	mxml_node_t*tree=NULL,*element,*node;
+	xml_parser_state state;
+	char*source=NULL;
+	const char*tag;
+	int elements=0,error=EINVAL;
+	if(diag)*diag=(aux_lv_xml_diag){0};
+	if(!parent||!text){ errno=EINVAL;goto fail; }
+	if(!length||length>AUX_LV_XML_SOURCE_MAX){ errno=E2BIG;goto fail; }
+	if(memchr(text,0,length)){ errno=EINVAL;goto fail; }
+	if(!(source=malloc(length+1))){ errno=ENOMEM;goto fail; }
+	memcpy(source,text,length);source[length]=0;
+	if(!(doc=calloc(1,sizeof(*doc)))){ errno=ENOMEM;goto fail; }
+	doc->parent=parent;
+	doc->diag=diag;
+	if(options){
+		doc->event=options->event;
+		doc->event_opaque=options->event_opaque;
+		doc->closing=options->closing;
+		doc->closing_opaque=options->closing_opaque;
+	}
+	state=(xml_parser_state){.doc=doc,.path=path?path:"<xml>"};
+	xml_mxml_error_seen=false;
+	xml_mxml_error_text[0]=0;
+	mxmlSetErrorCallback(xml_mxml_error);
+	tree=mxmlLoadString(NULL,source,MXML_OPAQUE_CALLBACK);
+	mxmlSetErrorCallback(NULL);
+	free(source);source=NULL;
+	if(!tree||xml_mxml_error_seen){
+		error=EINVAL;
+		if(doc->diag){
+			doc->diag->error=error;
+			doc->diag->line=xml_mxml_line(xml_mxml_error_text);
+			doc->diag->column=0;
+			snprintf(doc->diag->path,sizeof(doc->diag->path),"%s",state.path);
+			snprintf(doc->diag->message,sizeof(doc->diag->message),"%s",
+				xml_mxml_error_seen?xml_mxml_error_text:"empty XML document");
+		}
+		errno=error;
+		goto fail;
+	}
+	element=xml_document_element(tree,&elements);
+	if(!element||elements!=1){
+		error=EINVAL;
+		xml_fail(doc,state.path,0,error,
+			elements!=1?"XML document must have one root element":
+			"XML document has no element");
+		goto fail;
+	}
+	tag=mxmlGetElement(element);
+	if(!strcmp(tag,"component")){
+		if(xml_parse_component(&state,parent,element,false)<0)goto fail;
+	}else if(!strcmp(tag,"view")){
+		if(xml_parse_component(&state,parent,element,true)<0)goto fail;
+	}else{
+		error=ENOTSUP;
+		xml_fail(doc,state.path,0,error,
+			"unsupported XML root element \"%s\"",tag);
+		goto fail;
+	}
+	if(!doc->root||!doc->root_record||!doc->root_record->obj){
+		error=EINVAL;
+		xml_fail(doc,state.path,0,error,"XML document created no view");
+		goto fail;
+	}
+	if(options&&options->css&&aux_css_apply(options->css,doc->root)<0){
+		error=errno?errno:ENOMEM;
+		xml_fail(doc,state.path,0,error,"cannot apply CSS to the XML view");
+		goto fail;
+	}
+	/* Diagnostics are only written while the document is being built. */
+	doc->diag=NULL;
+	for(node=tree;node;){
+		mxml_node_t*next=mxmlGetNextSibling(node);
+		mxmlDelete(node);
+		node=next;
+	}
+	return doc;
+fail:
+	error=errno?errno:error;
+	free(source);
+	if(tree){
+		for(node=tree;node;){
+			mxml_node_t*next=mxmlGetNextSibling(node);
+			mxmlDelete(node);
+			node=next;
+		}
+	}
+	if(doc){
+		doc->is_closing=true;
+		doc->event=NULL;
+		xml_doc_finalize(doc);
+	}
+	if(diag&&!diag->error){
+		diag->error=error;
+		snprintf(diag->path,sizeof(diag->path),"%s",path?path:"<xml>");
+		snprintf(diag->message,sizeof(diag->message),"%s",strerror(error));
+	}
+	errno=error;
+	return NULL;
+}
+
+lv_obj_t*aux_lv_xml_find(const aux_lv_xml_doc*doc,const char*name){
+	xml_object*item;
+	if(!doc||!name){ errno=EINVAL;return NULL; }
+	if(doc->is_closing){ errno=ENOENT;return NULL; }
+	item=xml_object_find_name(doc,name);
+	if(!item){ errno=ENOENT;return NULL; }
+	return item->obj;
+}
+
+bool aux_lv_xml_contains(const aux_lv_xml_doc*doc,const lv_obj_t*obj){
+	if(!doc||!obj){ errno=EINVAL;return false; }
+	if(doc->is_closing){ errno=ENOENT;return false; }
+	for(xml_object*item=doc->objects;item;item=item->next)
+		if(item->obj==obj)return true;
+	errno=ENOENT;
+	return false;
+}
+
+const char*aux_lv_xml_name_of(const aux_lv_xml_doc*doc,const lv_obj_t*obj){
+	if(!doc||!obj){ errno=EINVAL;return NULL; }
+	if(doc->is_closing){ errno=ENOENT;return NULL; }
+	for(xml_object*item=doc->objects;item;item=item->next)
+		if(item->obj==obj)return item->name;
+	errno=ENOENT;
+	return NULL;
+}
+
+lv_obj_t*aux_lv_xml_root(const aux_lv_xml_doc*doc){
+	if(!doc){ errno=EINVAL;return NULL; }
+	if(doc->is_closing||!doc->root_record||!doc->root_record->obj){
+		errno=ENOENT;return NULL;
+	}
+	return doc->root_record->obj;
+}
+
+int aux_lv_xml_set_event(
+	aux_lv_xml_doc*doc,aux_lv_xml_event_fn event,void*opaque
+){
+	if(!doc||doc->is_closing){ errno=EINVAL;return -1; }
+	doc->event=event;
+	doc->event_opaque=opaque;
+	return 0;
+}
+
+int aux_lv_xml_set_closing(
+	aux_lv_xml_doc*doc,aux_lv_xml_closing_fn closing,void*opaque
+){
+	if(!doc||doc->is_closing){ errno=EINVAL;return -1; }
+	doc->closing=closing;
+	doc->closing_opaque=opaque;
+	return 0;
+}
+
+void aux_lv_xml_close(aux_lv_xml_doc*doc){
+	if(!doc||doc->is_closing)return;
+	doc->is_closing=true;
+	if(doc->closing)doc->closing(doc->closing_opaque);
+	if(!doc->callback_depth)xml_doc_finalize(doc);
+}

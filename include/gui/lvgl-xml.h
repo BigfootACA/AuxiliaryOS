@@ -1,0 +1,75 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * A bounded loader for LVGL Editor style XML UI descriptions.
+ */
+
+#ifndef AUXILIARYOS_GUI_LVGL_XML_H
+#define AUXILIARYOS_GUI_LVGL_XML_H
+
+#include<gui/css.h>
+#include<lvgl.h>
+#include<stdbool.h>
+#include<stddef.h>
+
+#define AUX_LV_XML_PATH_MAX 256U
+#define AUX_LV_XML_MESSAGE_MAX 192U
+#define AUX_LV_XML_SOURCE_MAX (1024U*1024U)
+#define AUX_LV_XML_OBJECT_MAX 256U
+#define AUX_LV_XML_DEPTH_MAX 32U
+#define AUX_LV_XML_NAME_MAX 64U
+
+typedef struct aux_lv_xml_doc aux_lv_xml_doc;
+typedef struct aux_lv_xml_diag{
+	char path[AUX_LV_XML_PATH_MAX];
+	char message[AUX_LV_XML_MESSAGE_MAX];
+	unsigned line,column;
+	int error;
+}aux_lv_xml_diag;
+
+/* Called for a supported XML event. The callback name comes from the document. */
+typedef int(*aux_lv_xml_event_fn)(
+	void*opaque,const char*callback,lv_obj_t*target,
+	const char*trigger,const char*user_data
+);
+/* Called before the document removes any widget. */
+typedef void(*aux_lv_xml_closing_fn)(void*opaque);
+
+struct aux_lv_xml_options{
+	/* Applied by name and class after the tree is built; may be NULL. */
+	const aux_css_sheet*css;
+	aux_lv_xml_event_fn event;
+	void*event_opaque;
+	aux_lv_xml_closing_fn closing;
+	void*closing_opaque;
+};
+
+/*
+ * Loads <component> with one <view> or a bare <view> below parent.
+ * XML is parsed by the existing mxml library. Unsupported upstream metadata,
+ * widgets, bindings and attributes fail with ENOTSUP instead of being guessed.
+ * On failure no widget from the document remains below parent.
+ * Text formats allow at most one %d/%i for integers or %s for strings, plus %%.
+ * Fixed width and precision are limited to 256; dynamic fields are rejected.
+ */
+extern aux_lv_xml_doc*aux_lv_xml_load(
+	lv_obj_t*parent,const char*text,size_t length,const char*path,
+	const struct aux_lv_xml_options*options,aux_lv_xml_diag*diag
+);
+/* The document still owns its root; deleting it elsewhere is safe for find/handles. */
+extern void aux_lv_xml_close(aux_lv_xml_doc*doc);
+/* A named object, or NULL and ENOENT after deletion or close. */
+extern lv_obj_t*aux_lv_xml_find(const aux_lv_xml_doc*doc,const char*name);
+/* True while obj is one of the document's live widgets. */
+extern bool aux_lv_xml_contains(const aux_lv_xml_doc*doc,const lv_obj_t*obj);
+/* The XML name of obj, or NULL when it has none or was removed. */
+extern const char*aux_lv_xml_name_of(const aux_lv_xml_doc*doc,const lv_obj_t*obj);
+extern lv_obj_t*aux_lv_xml_root(const aux_lv_xml_doc*doc);
+/* Replaces the event hook; the bridge uses this after loading its document. */
+extern int aux_lv_xml_set_event(
+	aux_lv_xml_doc*doc,aux_lv_xml_event_fn event,void*opaque
+);
+extern int aux_lv_xml_set_closing(
+	aux_lv_xml_doc*doc,aux_lv_xml_closing_fn closing,void*opaque
+);
+
+#endif

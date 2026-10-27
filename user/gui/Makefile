@@ -22,6 +22,9 @@ target-user-gui-lvgl += $(O)/user/gui/lvgl-material-widgets.c.o
 target-user-gui-lvgl += $(O)/user/gui/css-parse.c.o
 target-user-gui-lvgl += $(O)/user/gui/css-style.c.o
 target-user-gui-lvgl += $(O)/user/gui/theme-pack.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-xml-base.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-xml-style.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-xml.c.o
 target-user-gui-lvgl += $(O)/user/gui/utf8.c.o
 target-user-gui-lvgl += $(O)/user/gui/accessibility.c.o
 target-user-gui-lvgl += $(O)/user/gui/window-client.c.o
@@ -101,6 +104,14 @@ target-flags-user-gui-theme-pack.c.o += \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-lvgl-xml-base.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src \
+	-I$(TOPDIR)/libs/mxml
+target-flags-user-gui-lvgl-xml-style.c.o += $(target-flags-user-gui-lvgl-xml-base.c.o)
+target-flags-user-gui-lvgl-xml.c.o += $(target-flags-user-gui-lvgl-xml-base.c.o)
 target-flags-user-gui-lvgl-evdev.c.o += \
 	-I$(TOPDIR)/include
 target-flags-user-gui-lvgl-app-host.c.o += \
@@ -113,7 +124,7 @@ target-flags-user-libgui.so += \
 	-Wl,-soname,libgui.so \
 	-Wl,--hash-style=sysv
 
-$(O)/user/libgui.so: $(target-user-gui-lvgl) $(O)/user/liblvgl.so $(O)/user/libconf.so $(O)/user/libc.so
+$(O)/user/libgui.so: $(target-user-gui-lvgl) $(O)/user/liblvgl.so $(O)/user/libmxml.so $(O)/user/libconf.so $(O)/user/libc.so
 target-user += $(O)/user/libgui.stripped.so
 
 target-user-gui-lvgl-selftest += $(O)/user/gui/tests/lvgl-selftest.c.o
