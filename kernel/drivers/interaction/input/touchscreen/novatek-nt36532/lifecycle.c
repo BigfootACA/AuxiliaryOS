@@ -30,32 +30,46 @@ REGISTER_CMDLINE(nt36532_timing){
 
 static int nvt_start(nvt_ts*ts){
 	const char*step;
-	uint64_t begin=nvt_timing?timer_read_tick():0,locked,identified,loaded;
+	const char*name=ts->variant==NVT_VARIANT_NT36536?"NT36536":"NT36532";
+	uint64_t begin=nvt_timing?timer_read_tick():0,locked,requested,identified,loaded;
 	int r;
 	if(__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))return 0;
 	CHKRET(mutex_lock(&ts->lock));
+	if(__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE)){
+		mutex_unlock(&ts->lock);
+		return 0;
+	}
 	locked=begin?timer_read_tick():0;
-	step="chip id";
-	r=nvt_check_chip_id(ts);
+	/* The ODM partition is not available until after UFS enumeration. */
+	if(ts->variant==NVT_VARIANT_NT36536&&!ts->fw){
+		step="firmware request";
+		r=nvt_fw_request(ts);
+	}else r=0;
+	requested=begin?timer_read_tick():0;
 	if(!r){
-		step="cascade detection";
-		r=nvt_detect_cascade(ts);
+		step="chip identification";
+		if(ts->variant==NVT_VARIANT_NT36536)r=nvt36_identify(ts);
+		else{
+			r=nvt_check_chip_id(ts);
+			if(!r)r=nvt_detect_cascade(ts);
+		}
 	}
 	identified=begin?timer_read_tick():0;
 	if(!r){
 		step="firmware download";
-		r=nvt_fw_load(ts);
+		r=ts->variant==NVT_VARIANT_NT36536?nvt36_fw_load(ts):nvt_fw_load(ts);
 	}
 	loaded=begin?timer_read_tick():0;
-	if(!r){
+	if(!r&&ts->variant==NVT_VARIANT_NT36532){
 		step="firmware info";
 		r=nvt_get_fw_info(ts);
 	}
 	mutex_unlock(&ts->lock);
 	if(begin&&timer_read_freq())dev_info(&ts->dev,
-		"NT36532 start lock=%llu identify=%llu download=%llu info=%llu us r=%d",
+		"%s start lock=%llu request=%llu identify=%llu download=%llu info=%llu us r=%d",name,
 		(unsigned long long)((locked-begin)*1000000/timer_read_freq()),
-		(unsigned long long)((identified-locked)*1000000/timer_read_freq()),
+		(unsigned long long)((requested-locked)*1000000/timer_read_freq()),
+		(unsigned long long)((identified-requested)*1000000/timer_read_freq()),
 		(unsigned long long)((loaded-identified)*1000000/timer_read_freq()),
 		(unsigned long long)((timer_read_tick()-loaded)*1000000/timer_read_freq()),r);
 	/* The panel follower keeps the error to itself; say here why touch stays off. */
@@ -63,29 +77,37 @@ static int nvt_start(nvt_ts*ts){
 		dev_err(&ts->dev,"start failed at %s: %s",step,strerror(r));
 		return r;
 	}
-	ts->baseline_valid=false;
 	memzero(ts->contacts,sizeof(ts->contacts));
-	/* Freshly loaded firmware scans in the active mode. */
-	ts->op_idle=false;
-	ts->op_request=0;
-	ts->quiet_frames=0;
+	if(ts->variant==NVT_VARIANT_NT36532){
+		ts->baseline_valid=false;
+		/* Freshly loaded firmware scans in the active mode. */
+		ts->op_idle=false;
+		ts->op_request=0;
+		ts->quiet_frames=0;
+	}
 	__atomic_store_n(&ts->running,true,__ATOMIC_RELEASE);
 	if(ts->worker_started)irq_enable(ts->irq);
 	return 0;
 }
 
-static void nvt_stop(nvt_ts*ts){
+static int nvt_stop(nvt_ts*ts){
 	int r;
-	if(!__atomic_exchange_n(&ts->running,false,__ATOMIC_ACQ_REL))return;
-	irq_disable(ts->irq);
-	if(mutex_lock_uninterruptible(&ts->lock)==0){
-		r=nvt_write_addr(ts,ts->event_buf|NVT_EVENT_MAP_HOST_CMD,NVT_HOST_CMD_DEEP_SLEEP);
+	if(!ts)return EINVAL;
+	CHKRET(mutex_lock_uninterruptible(&ts->lock));
+	if(!__atomic_exchange_n(&ts->running,false,__ATOMIC_ACQ_REL)){
 		mutex_unlock(&ts->lock);
+		return 0;
+	}
+	irq_disable(ts->irq);
+	if(ts->variant==NVT_VARIANT_NT36532){
+		r=nvt_write_addr(ts,ts->event_buf|NVT_EVENT_MAP_HOST_CMD,NVT_HOST_CMD_DEEP_SLEEP);
 		if(r)dev_warn(&ts->dev,"deep sleep failed: %s",strerror(r));
 	}
 	input_mt_sync_frame(&ts->input);
 	input_sync(&ts->input);
 	memzero(ts->contacts,sizeof(ts->contacts));
+	mutex_unlock(&ts->lock);
+	return 0;
 }
 
 static int nvt_panel_prepared(display_panel_follower*follower){
@@ -97,8 +119,7 @@ static int nvt_panel_prepared(display_panel_follower*follower){
 static int nvt_panel_unpreparing(display_panel_follower*follower){
 	nvt_ts*ts=follower?follower->private:NULL;
 	if(!ts)return EINVAL;
-	nvt_stop(ts);
-	return 0;
+	return nvt_stop(ts);
 }
 
 static const display_panel_follower_ops nvt_follower_ops={
@@ -110,6 +131,9 @@ static bool nvt_irq_handler(unsigned irq,void*argument){
 	nvt_ts*ts=argument;
 	(void)irq;
 	if(!ts||__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE)||!__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))return false;
+	if(__atomic_add_fetch(&ts->irq_events,1U,__ATOMIC_RELAXED)==1U)
+		dev_info(&ts->dev,"%s first interrupt on IRQ %u",
+			ts->variant==NVT_VARIANT_NT36536?"NT36536":"NT36532",ts->irq);
 	irq_disable(ts->irq);
 	if(!__atomic_exchange_n(&ts->irq_pending,true,__ATOMIC_ACQ_REL))complete(&ts->irq_event);
 	return true;
@@ -126,8 +150,8 @@ static int nvt_irq_worker(void*argument){
 		if(__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE))break;
 		if(r)continue;
 		if(!__atomic_exchange_n(&ts->irq_pending,false,__ATOMIC_ACQ_REL))continue;
-		r=nvt_process_frame(ts);
-		if(r)dev_warn(&ts->dev,"frame read failed: %s",strerror(r));
+		r=ts->variant==NVT_VARIANT_NT36536?nvt36_process_event(ts):nvt_process_frame(ts);
+		if(r)dev_warn(&ts->dev,"input read failed: %s",strerror(r));
 		if(__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE))irq_enable(ts->irq);
 	}
 	return 0;
@@ -189,7 +213,14 @@ static void nvt_free_buffers(nvt_ts*ts){
 
 static int nvt_get_firmware_names(nvt_ts*ts){
 	int count=of_count_string(&ts->spi->of_node,"firmware-name");
-	if(count==-FDT_ERR_NOTFOUND)return ts->downstream?nvt_fw_downstream_names(ts):0;
+	if(count==-FDT_ERR_NOTFOUND){
+		if(ts->variant==NVT_VARIANT_NT36536){
+			if(!(ts->fw_names[0]=strdup(NVT36_DEFAULT_FW_NAME)))return ENOMEM;
+			ts->fw_count=1;
+			return 0;
+		}
+		return ts->downstream?nvt_fw_downstream_names(ts):0;
+	}
 	if(count<0)return EINVAL;
 	if(count>2)return E2BIG;
 	for(int i=0;i<count;i++){
@@ -260,6 +291,28 @@ static int nvt_cleanup(nvt_ts*ts){
 	return 0;
 }
 
+/* The vendor node has no size: keep the event protocol's full-resolution grid. */
+static int nvt36_properties(nvt_ts*ts){
+	uint32_t size_x,size_y;
+	int r;
+	ts->prop=(touchscreen_properties){.max_x=19040U,.max_y=30400U};
+	if(!(r=of_read_u32(&ts->dev.of,"touchscreen-size-x",&size_x)))ts->prop.max_x=size_x-1U;
+	else if(r!=-FDT_ERR_NOTFOUND)return r;
+	if(!(r=of_read_u32(&ts->dev.of,"touchscreen-size-y",&size_y)))ts->prop.max_y=size_y-1U;
+	else if(r!=-FDT_ERR_NOTFOUND)return r;
+	if(!ts->prop.max_x||!ts->prop.max_y||ts->prop.max_x>INT_MAX||ts->prop.max_y>INT_MAX)return ERANGE;
+	ts->prop.invert_x=of_count_u8(&ts->dev.of,"touchscreen-inverted-x")>=0;
+	ts->prop.invert_y=of_count_u8(&ts->dev.of,"touchscreen-inverted-y")>=0;
+	ts->prop.swap_x_y=of_count_u8(&ts->dev.of,"touchscreen-swapped-x-y")>=0;
+	if((r=input_set_abs_params(&ts->input,ABS_MT_POSITION_X,0,(int)ts->prop.max_x,0,0,0))!=0)return r;
+	if((r=input_set_abs_params(&ts->input,ABS_MT_POSITION_Y,0,(int)ts->prop.max_y,0,0,0))!=0)return r;
+	dev_info(&ts->dev,"NT36536 input range %ux%u%s%s%s",
+		ts->prop.max_x+1U,ts->prop.max_y+1U,
+		ts->prop.invert_x?" inverted-x":"",ts->prop.invert_y?" inverted-y":"",
+		ts->prop.swap_x_y?" swapped-x-y":"");
+	return 0;
+}
+
 /* The vendor binding gives no size: the touch area is that of the first panel it lies on. */
 static int nvt_downstream_properties(nvt_ts*ts){
 	of_phandle_args panel;
@@ -313,33 +366,40 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 		.status=DEVICE_STARTED,
 	};
 	ts->downstream=of_is_compatible(&spi->of_node,"novatek,NVT-ts-spi");
+	ts->variant=(of_is_compatible(&spi->of_node,"novatek,nt36536-ts")||ts->downstream)?
+		NVT_VARIANT_NT36536:NVT_VARIANT_NT36532;
+	ts->event_buf=NVT_EVENT_BUF_ADDR_SINGLE;
 	mutex_init(&ts->lock,"nt36532-touchscreen");
 	completion_init(&ts->irq_event,"nt36532-irq");
 	/* The vendor binding muxes the chip select with the touch node, not the SPI controller. */
-	if(ts->downstream&&(r=pinctrl_select_state(&ts->dev,"pmx_ts_active"))!=0&&r!=ENOENT)goto fail;
+	if(ts->downstream&&(r=pinctrl_select_state(&ts->dev,
+		ts->variant==NVT_VARIANT_NT36536?"cs_active":"pmx_ts_active"))!=0&&r!=ENOENT)goto fail;
 	if((r=nvt_alloc_buffers(ts))!=0)goto fail;
 	if((r=nvt_get_firmware_names(ts))!=0)goto fail;
 	at=begin?timer_read_tick():0;
-	r=nvt_fw_request(ts);
+	r=ts->variant==NVT_VARIANT_NT36536?0:nvt_fw_request(ts);
 	request=begin?timer_read_tick()-at:0;
 	if(r)goto fail;
 	if((r=nvt_enable_supplies(ts))!=0)goto fail;
 	ts->input=(input_dev){
-		.name="Novatek NT36532 Touchscreen",
+		.name=ts->variant==NVT_VARIANT_NT36536?"Novatek NT36536 Touchscreen":"Novatek NT36532 Touchscreen",
 		.phys="input/ts",
 		.dev=&ts->dev,
 		.id={.bustype=BUS_SPI},
 		.kind=INPUT_DEVICE_TOUCHSCREEN,
 	};
-	if((r=input_set_abs_params(&ts->input,ABS_MT_PRESSURE,0,NVT_PRESSURE_MAX,0,0,0))!=0)goto fail;
-	r=ts->downstream?nvt_downstream_properties(ts):touchscreen_parse_properties(&ts->input,true,&ts->prop);
+	if((r=input_set_abs_params(&ts->input,ABS_MT_PRESSURE,0,
+		ts->variant==NVT_VARIANT_NT36536?1:NVT_PRESSURE_MAX,0,0,0))!=0)goto fail;
+	if(ts->variant==NVT_VARIANT_NT36536)r=nvt36_properties(ts);
+	else r=ts->downstream?nvt_downstream_properties(ts):touchscreen_parse_properties(&ts->input,true,&ts->prop);
 	if(r)goto fail;
-	if((r=input_set_abs_params(&ts->input,ABS_MT_TOUCH_MAJOR,0,(int)MAX(ts->prop.max_x,ts->prop.max_y),0,0,0))!=0)goto fail;
+	if((r=input_set_abs_params(&ts->input,ABS_MT_TOUCH_MAJOR,0,
+		ts->variant==NVT_VARIANT_NT36536?255:(int)MAX(ts->prop.max_x,ts->prop.max_y),0,0,0))!=0)goto fail;
 	if((r=input_mt_init_slots(&ts->input,NVT_MAX_FINGERS,INPUT_MT_DIRECT|INPUT_MT_DROP_UNUSED))!=0)goto fail;
 	if((r=input_register_device(&ts->input))!=0)goto fail;
 	ts->input_registered=true;
 	if(ts->downstream){
-		/* The vendor binding names the interrupt line as a GPIO, rising like Linux requests it. */
+		/* The vendor line is active low; NT36536 wakes on its falling edge. */
 		errno=0;
 		if(!(ts->irq_gpio=gpiod_get(&ts->dev,"novatek,irq",0))){
 			r=errno?:EPROBE_DEFER;
@@ -351,7 +411,7 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 			goto fail;
 		}
 		if((r=gpiod_direction_input(ts->irq_gpio))!=0||(r=gpiod_to_irq(ts->irq_gpio,&ts->irq))!=0)goto fail;
-		type=IRQ_TYPE_EDGE_RISING;
+		type=ts->variant==NVT_VARIANT_NT36536?IRQ_TYPE_EDGE_FALLING:IRQ_TYPE_EDGE_RISING;
 	}else if((r=of_irq_get(&spi->of_node,0,&ts->irq,&type))!=0)goto fail;
 	if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(ts->irq,type))!=0&&r!=ENOTSUP)goto fail;
 	ts->irq_worker=task_create_kernel_ex("nt36532-irq",nvt_irq_worker,ts,TASK_PRIORITY_DEFAULT,false);
@@ -363,9 +423,8 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	ts->irq_registered=true;
 	irq_disable(ts->irq);
 	spi->data=ts;
-	/* Its panels are downstream display nodes, never followed: the firmware left the one in use on. */
 	at=begin?timer_read_tick():0;
-	r=ts->downstream?ENOENT:of_parse_phandle_with_fixed_args(&ts->dev.of,"panel",0,0,&panel);
+	r=of_parse_phandle_with_fixed_args(&ts->dev.of,"panel",0,0,&panel);
 	if(!r){
 		ts->follower=(display_panel_follower){
 			.dev=&ts->dev,
@@ -385,12 +444,15 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	ts->worker_started=true;
 	if(__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))irq_enable(ts->irq);
 	if(begin&&timer_read_freq())dev_info(&ts->dev,
-		"NT36532 probe request=%llu dependency=%llu total=%llu us panel=%u r=0",
+		"%s probe request=%llu dependency=%llu total=%llu us panel=%u r=0",
+		ts->variant==NVT_VARIANT_NT36536?"NT36536":"NT36532",
 		(unsigned long long)(request*1000000/timer_read_freq()),
 		(unsigned long long)(dependency*1000000/timer_read_freq()),
 		(unsigned long long)((timer_read_tick()-begin)*1000000/timer_read_freq()),
 		ts->follower_registered);
-	dev_info(&ts->dev,"NT36532 SPI touchscreen, %u firmware image%s",ts->fw_count,ts->fw_count==1?"":"s");
+	dev_info(&ts->dev,"%s SPI touchscreen registered, %u firmware image%s%s",
+		ts->variant==NVT_VARIANT_NT36536?"NT36536":"NT36532",ts->fw_count,ts->fw_count==1?"":"s",
+		ts->variant==NVT_VARIANT_NT36536&&ts->follower_registered?" pending panel":"");
 	return 0;
 fail_data:
 	spi->data=NULL;
@@ -424,10 +486,12 @@ static int nvt_remove(spi_device*spi){
 	return 0;
 }
 
-static const spi_device_id nvt_ids[]={{.name="nt36532"},{}};
+static const spi_device_id nvt_ids[]={{.name="nt36532"},{.name="nt36536-ts"},{}};
 /* The vendor compatible names any Novatek TDDI; the chip ID check rejects other parts on start. */
 #endif
-static const of_match nvt_matches[]={{.compatible="novatek,nt36532"},{.compatible="novatek,NVT-ts-spi"},{}};
+static const of_match nvt_matches[]={
+	{.compatible="novatek,nt36532"},{.compatible="novatek,nt36536-ts"},{.compatible="novatek,NVT-ts-spi"},{}
+};
 #ifdef ACPI_DT_HOST
 ACPI_DRIVER_HOST(novatek_acpi,nvt_matches,false);
 #else

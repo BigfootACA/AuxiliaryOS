@@ -33,7 +33,7 @@ int nvt_spi_write(nvt_ts*ts,uint8_t offset,const uint8_t*data,size_t count){
 	return nvt_spi_write_raw(ts,ts->tx_buf,count+1U);
 }
 
-static int nvt_spi_read(nvt_ts*ts,uint8_t offset,uint8_t*data,size_t count){
+int nvt_spi_read(nvt_ts*ts,uint8_t offset,uint8_t*data,size_t count){
 	spi_transfer transfer;
 	size_t length=count+1U+NVT_DUMMY_BYTES;
 	int r;

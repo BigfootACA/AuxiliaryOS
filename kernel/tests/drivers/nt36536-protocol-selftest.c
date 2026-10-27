@@ -1,0 +1,266 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#define TAG "nt36536-protocol-test"
+#include<defines.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
+#include<kernel/tests/selftest.h>
+#include "../../drivers/interaction/input/touchscreen/novatek-nt36532/novatek-nt36532.h"
+
+#define FW_SIZE 8192U
+#define PACKET_SIZE (NVT36_POINT_DATA_LEN+1U)
+
+static unsigned int passed,failed;
+
+static void check(bool good,const char*message){
+	if(good)passed++;
+	else{
+		failed++;
+		log_error("FAIL: %s",message);
+	}
+}
+
+static void put_le32(uint8_t*data,uint32_t value){
+	data[0]=(uint8_t)value;
+	data[1]=(uint8_t)(value>>8);
+	data[2]=(uint8_t)(value>>16);
+	data[3]=(uint8_t)(value>>24);
+}
+
+static void packet_checksum(uint8_t*data){
+	uint8_t checksum=0;
+	for(unsigned int i=1;i<=64;i++)checksum+=data[i];
+	data[65]=~checksum+1U;
+}
+
+static void packet_contact(
+	uint8_t*data,unsigned int record,unsigned int slot,
+	unsigned int status,unsigned int x,unsigned int y,unsigned int width
+){
+	unsigned int offset=1U+NVT36_TOUCH_RECORD_LEN*record;
+	data[offset]=(uint8_t)(((slot+1U)<<3)|status);
+	data[offset+1U]=(uint8_t)(x>>8);
+	data[offset+2U]=(uint8_t)x;
+	data[offset+3U]=(uint8_t)(y>>8);
+	data[offset+4U]=(uint8_t)y;
+	data[offset+5U]=(uint8_t)width;
+}
+
+static void firmware_image(uint8_t*data){
+	memzero(data,FW_SIZE);
+	put_le32(data+0,0x40);
+	put_le32(data+4,0);
+	put_le32(data+8,0x10);
+	put_le32(data+12,0x120);
+	put_le32(data+16,0x100);
+	put_le32(data+20,0x10);
+	put_le32(data+0x18,0x11111111);
+	put_le32(data+0x1c,0x22222222);
+	data[FW_SIZE-4096U]=0;
+	data[FW_SIZE-4095U]=0xff;
+	memcpy(data+FW_SIZE-3U,"NVT",3);
+}
+
+static void firmware_message(const char*message){
+	log_info("%s",message);
+}
+
+static void test_trim(void){
+	static const uint8_t good[6]={0x15,0x00,0xff,0x23,0x65,0x03};
+	static const uint8_t bad_first[6]={0x14,0x00,0xff,0x23,0x65,0x03};
+	static const uint8_t bad_fourth[6]={0x15,0x00,0xff,0x22,0x65,0x03};
+	static const uint8_t bad_fifth[6]={0x15,0x00,0xff,0x23,0x64,0x03};
+	static const uint8_t bad_last[6]={0x15,0x00,0xff,0x23,0x65,0x02};
+
+	check(nvt36_trim_matches(good),"accept the exact NT36536 trim signature");
+	check(!nvt36_trim_matches(bad_first)&&!nvt36_trim_matches(bad_fourth)&&
+		!nvt36_trim_matches(bad_fifth)&&!nvt36_trim_matches(bad_last),
+		"reject each mismatched NT36536 trim field");
+}
+
+static void test_firmware(void){
+	uint8_t*data=zalloc(FW_SIZE);
+	nvt36_partition parts[NVT36_FW_MAX_PARTITIONS];
+	firmware fw={.data=data,.size=FW_SIZE};
+	unsigned int count=0;
+	bool cascade=false;
+	int r;
+
+	if(!data){
+		check(false,"allocate the NT36536 firmware parser fixture");
+		return;
+	}
+	firmware_image(data);
+	r=nvt36_parse_firmware(&fw,parts,&count,&cascade);
+	check(!r&&count==2&&!cascade&&parts[0].size==0x10&&parts[1].size==0x10,
+		"parse the two primary NT36536 firmware partitions");
+
+	data[8]=data[9]=data[10]=data[11]=0;
+	put_le32(data+0x30,0x140);
+	put_le32(data+0x34,0x10);
+	put_le32(data+0x38,0x140);
+	put_le32(data+0x3c,0x33333333);
+	check(nvt36_parse_firmware(&fw,parts,&count,&cascade)==EINVAL,
+		"reject a zero-size primary ILM partition instead of masking it with a later descriptor");
+
+	firmware_image(data);
+	data[0]=0x44;
+	check(nvt36_parse_firmware(&fw,parts,&count,&cascade)==EINVAL,
+		"reject a firmware header end that is not descriptor aligned");
+
+	firmware_image(data);
+	data[0x28]|=BIT(4);
+	check(nvt36_parse_firmware(&fw,parts,&count,&cascade)==EOPNOTSUPP,
+		"reject an overlay firmware header the loader does not implement");
+
+	firmware_image(data);
+	data[FW_SIZE-3U]='X';
+	check(nvt36_parse_firmware(&fw,parts,&count,&cascade)==EINVAL,
+		"reject firmware without the terminal NVT marker");
+
+	firmware_image(data);
+	data[FW_SIZE-4095U]=0;
+	check(nvt36_parse_firmware(&fw,parts,&count,&cascade)==EINVAL,
+		"reject firmware with a malformed final-sector marker");
+
+	firmware_image(data);
+	put_le32(data+0,0x80);
+	data[0x20]=BIT(1);
+	put_le32(data+0x30,0x200);
+	put_le32(data+0x34,0x10);
+	put_le32(data+0x38,0);
+	put_le32(data+0x3c,0x44444444);
+	put_le32(data+0x70,0x300);
+	put_le32(data+0x74,0x10);
+	put_le32(data+0x78,0x40);
+	put_le32(data+0x7c,0x55555555);
+	r=nvt36_parse_firmware(&fw,parts,&count,&cascade);
+	check(!r&&cascade&&count==4,
+		"parse a cascade image with its secondary descriptor and copied tail");
+	put_le32(data+0x78,0x50);
+	check(nvt36_parse_firmware(&fw,parts,&count,&cascade)==EINVAL,
+		"reject a cascade tail whose binary address misses the primary boundary");
+
+	free(data);
+	firmware_message("firmware parser cases complete");
+}
+
+static void test_firmware_info(void){
+	uint8_t info[38]={0};
+	uint16_t pid=0;
+
+	info[0]=0x00;
+	info[1]=0xff;
+	info[34]=0x97;
+	info[35]=0x60;
+	check(!nvt36_validate_firmware_info(info,&pid)&&pid==NVT36_EXPECTED_PID,
+		"accept the exact NT36536 firmware PID and protocol checksum");
+	info[35]=0x61;
+	check(nvt36_validate_firmware_info(info,&pid)==ENODEV,
+		"reject a firmware image for another NT36536 panel PID");
+	info[1]=0xfe;
+	check(nvt36_validate_firmware_info(info,&pid)==EIO,
+		"reject firmware info whose protocol checksum is incomplete");
+}
+
+static int input_fixture_init(nvt_ts*ts){
+	int r;
+	memzero(ts,sizeof(*ts));
+	ts->dev=(device){.id="nt36536-protocol-test"};
+	ts->prop=(touchscreen_properties){.max_x=19040,.max_y=30400};
+	ts->input=(input_dev){
+		.name="NT36536 protocol test",
+		.phys="input/test",
+		.dev=&ts->dev,
+		.id={.bustype=BUS_SPI},
+		.kind=INPUT_DEVICE_TOUCHSCREEN,
+	};
+	if((r=input_set_abs_params(&ts->input,ABS_MT_POSITION_X,0,(int)ts->prop.max_x,0,0,0)))return r;
+	if((r=input_set_abs_params(&ts->input,ABS_MT_POSITION_Y,0,(int)ts->prop.max_y,0,0,0)))return r;
+	if((r=input_set_abs_params(&ts->input,ABS_MT_TOUCH_MAJOR,0,255,0,0,0)))return r;
+	if((r=input_set_abs_params(&ts->input,ABS_MT_PRESSURE,0,1,0,0,0)))return r;
+	if((r=input_mt_init_slots(&ts->input,NVT_MAX_FINGERS,INPUT_MT_DIRECT|INPUT_MT_DROP_UNUSED)))return r;
+	return input_register_device(&ts->input);
+}
+
+static void test_packet(void){
+	nvt_ts*ts;
+	uint8_t packet[PACKET_SIZE];
+	int positions[NVT_MAX_FINGERS]={0},tracking[NVT_MAX_FINGERS]={0};
+	unsigned int copied=0;
+	int r;
+
+	if(!(ts=malloc(sizeof(*ts)))){
+		check(false,"allocate the NT36536 packet input fixture");
+		return;
+	}
+	if((r=input_fixture_init(ts))){
+		check(false,"register the NT36536 packet input fixture");
+		log_error("packet fixture setup returned %s",strerror(r));
+		free(ts);
+		return;
+	}
+	memzero(packet,sizeof(packet));
+	packet_contact(packet,0,0,NVT36_TOUCH_ENTER,100,200,7);
+	packet_contact(packet,1,2,NVT36_TOUCH_MOVING,300,400,0);
+	packet_checksum(packet);
+	check(nvt36_process_packet(ts,packet),"accept a valid two-contact NT36536 packet");
+	check(input_mt_get_slots(&ts->input,ABS_MT_POSITION_X,positions,ARRAY_SIZE(positions),&copied)==0&&
+		positions[0]==100&&positions[2]==300,
+		"decode both contact positions from the six-byte records");
+	check(input_mt_get_slots(&ts->input,ABS_MT_TRACKING_ID,tracking,ARRAY_SIZE(tracking),&copied)==0&&
+		tracking[0]>=0&&tracking[2]>=0,
+		"assign tracking IDs to the reported contacts");
+
+	packet[10]^=0x01;
+	check(!nvt36_process_packet(ts,packet)&&ts->event_errors==1,
+		"reject a packet whose covered checksum byte changed");
+	check(input_mt_get_slots(&ts->input,ABS_MT_TRACKING_ID,tracking,ARRAY_SIZE(tracking),&copied)==0&&
+		tracking[0]>=0&&tracking[2]>=0,
+		"retain the prior contact state after a malformed packet");
+
+	memzero(packet,sizeof(packet));
+	packet[100]=0x5a;
+	packet_checksum(packet);
+	check(nvt36_valid_checksum(packet),"validate the reference 64-byte checksum span exactly");
+	check(nvt36_process_packet(ts,packet),"accept an empty valid frame that releases all contacts");
+	check(input_mt_get_slots(&ts->input,ABS_MT_TRACKING_ID,tracking,ARRAY_SIZE(tracking),&copied)==0&&
+		tracking[0]==-1&&tracking[2]==-1,
+		"DROP_UNUSED releases contacts absent from the next valid frame");
+
+	memzero(packet,sizeof(packet));
+	packet_contact(packet,0,0,NVT36_TOUCH_ENTER,19100,100,5);
+	packet_checksum(packet);
+	tracking[0]=-2;
+	check(nvt36_process_packet(ts,packet)&&ts->events==2&&
+		input_mt_get_slots(&ts->input,ABS_MT_TRACKING_ID,tracking,ARRAY_SIZE(tracking),&copied)==0&&
+		tracking[0]==-1,
+		"ignore a contact outside the configured panel range");
+	memzero(packet,sizeof(packet));
+	packet_contact(packet,0,0,NVT36_TOUCH_ENTER,100,200,7);
+	packet_contact(packet,1,0,NVT36_TOUCH_MOVING,500,600,7);
+	packet_checksum(packet);
+	check(nvt36_process_packet(ts,packet)&&
+		input_mt_get_slots(&ts->input,ABS_MT_POSITION_X,positions,ARRAY_SIZE(positions),&copied)==0&&
+		positions[0]==100,
+		"ignore a duplicate slot record in the same frame");
+
+	check(!input_unregister_device(&ts->input),"unregister the NT36536 packet input fixture");
+	free(ts);
+}
+
+static int nt36536_protocol_selftest(void){
+	passed=failed=0;
+	test_trim();
+	test_firmware();
+	test_firmware_info();
+	test_packet();
+	log_info("NT36536 protocol self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(nt36536_protocol,"nt36536-protocol",
+	"NT36536 wire, firmware and multitouch protocol",nt36536_protocol_selftest,
+	SELFTEST_DEFAULT);

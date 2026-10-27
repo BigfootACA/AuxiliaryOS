@@ -346,13 +346,19 @@ int nvt_fw_request(nvt_ts*ts){
 	if(firmware_missing(r)){
 		nvt_fw_android_name(name,android,sizeof(android));
 		r=request_firmware_in(&ts->fw,NVT_FW_PARTITION_DIR,android,&ts->dev);
+		if(firmware_missing(r)&&ts->variant==NVT_VARIANT_NT36536)
+			r=request_firmware_in(&ts->fw,"erofs://[block:partlabel:vendor]/firmware",android,&ts->dev);
 	}
-	if(firmware_missing(r))return EPROBE_DEFER;
+	if(firmware_missing(r)){
+		dev_warn(&ts->dev,"firmware %s not available yet: %s",name,strerror(r));
+		return EPROBE_DEFER;
+	}
 	if(r){
 		dev_err(&ts->dev,"failed to request %s: %s",name,strerror(r));
 		return r;
 	}
 	ts->fw_name=name;
+	dev_info(&ts->dev,"loaded firmware %s (%zu bytes)",ts->fw->name?:name,ts->fw->size);
 	return 0;
 }
 

@@ -29,12 +29,7 @@
 #define NVT_EVENT_MAP_RESET_COMPLETE 0x60U
 #define NVT_EVENT_MAP_FWINFO         0x78U
 #define NVT_HOST_CMD_DEEP_SLEEP      0x11U
-/*
- * Firmware commands sent through the host command byte. In the idle scan
- * mode the firmware stops raising a frame interrupt every scan and raises one
- * only once a finger lands; the driver drops to it after NVT_IDLE_FRAMES
- * frames without contact and returns to the active mode on the next touch.
- */
+/* The host command byte selects active or low-rate idle scanning. */
 #define NVT_CMD_PREFIX               0xbfU
 #define NVT_CMD_OP_MODE              0x01U
 #define NVT_OP_ACTIVE                1U
@@ -64,6 +59,27 @@
 #define NVT_PRESSURE_MAX             4095
 #define NVT_XFER_LEN                 128U
 #define NVT_FW_XFER_LEN              4096U
+#define NVT36_EVENT_BUF_ADDR         0x130900U
+#define NVT36_POINT_DATA_LEN         108U
+#define NVT36_TOUCH_RECORD_LEN       6U
+#define NVT36_TOUCH_ENTER            1U
+#define NVT36_TOUCH_MOVING           2U
+#define NVT36_FW_XFER_LEN            15360U
+#define NVT36_FW_MAX_PARTITIONS      32U
+#define NVT36_EXPECTED_PID           0x6097U
+#define NVT36_DEFAULT_FW_NAME        "novatek_ts_csot_3k_fw.bin"
+
+typedef enum nvt_variant{
+	NVT_VARIANT_NT36532,
+	NVT_VARIANT_NT36536,
+}nvt_variant;
+
+typedef struct nvt36_partition{
+	uint32_t bin_addr;
+	uint32_t sram_addr;
+	uint32_t size;
+	uint32_t crc;
+}nvt36_partition;
 
 typedef struct nvt_contact{
 	bool active;
@@ -84,11 +100,17 @@ typedef struct nvt_ts{
 	const firmware*fw;
 	const char*fw_name;
 	unsigned supplies_enabled;
+	nvt_variant variant;
 	uint32_t event_buf;
 	unsigned cols;
 	unsigned rows;
 	bool cascade;
 	bool baseline_valid;
+	bool chip_identified;
+	bool firmware_loaded;
+	unsigned irq_events;
+	unsigned events;
+	unsigned event_errors;
 	bool input_registered;
 	bool follower_registered;
 	/* Bound through the vendor's novatek,NVT-ts-spi node. */
@@ -122,6 +144,7 @@ extern uint32_t nvt_get_le32(const uint8_t*data);
 extern uint16_t nvt_get_le16(const uint8_t*data);
 extern int nvt_spi_write_raw(nvt_ts*ts,uint8_t*buffer,size_t length);
 extern int nvt_spi_write(nvt_ts*ts,uint8_t offset,const uint8_t*data,size_t count);
+extern int nvt_spi_read(nvt_ts*ts,uint8_t offset,uint8_t*data,size_t count);
 extern int nvt_set_page(nvt_ts*ts,uint32_t address);
 extern int nvt_write_addr(nvt_ts*ts,uint32_t address,uint8_t value);
 extern int nvt_read_addr(nvt_ts*ts,uint32_t address,uint8_t*data,size_t count);
@@ -135,5 +158,15 @@ extern int nvt_fw_downstream_names(nvt_ts*ts);
 extern int nvt_fw_request(nvt_ts*ts);
 extern int nvt_fw_load(nvt_ts*ts);
 extern int nvt_process_frame(nvt_ts*ts);
+extern bool nvt36_trim_matches(const uint8_t id[6]);
+extern int nvt36_parse_firmware(
+	const firmware*fw,nvt36_partition*parts,unsigned*count,bool*cascade
+);
+extern bool nvt36_valid_checksum(const uint8_t*data);
+extern bool nvt36_process_packet(nvt_ts*ts,const uint8_t*data);
+extern int nvt36_validate_firmware_info(const uint8_t info[38],uint16_t*pid);
+extern int nvt36_identify(nvt_ts*ts);
+extern int nvt36_fw_load(nvt_ts*ts);
+extern int nvt36_process_event(nvt_ts*ts);
 
 #endif
