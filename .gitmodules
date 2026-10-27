@@ -64,3 +64,6 @@
 [submodule "libs/lzma/upstream"]
 	path = libs/lzma/upstream
 	url = https://github.com/ip7z/7zip.git
+[submodule "libs/wamr/upstream"]
+	path = libs/wamr/upstream
+	url = https://github.com/bytecodealliance/wasm-micro-runtime.git
