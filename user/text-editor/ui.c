@@ -2,6 +2,7 @@
 
 #include"text-editor-private.h"
 #include<gui/lvgl-app-host.h>
+#include<gui/lvgl-dialog.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
@@ -35,8 +36,7 @@ typedef struct editor_ctx{
 	lv_obj_t*extent;
 	lv_obj_t*status;
 	lv_obj_t*position;
-	lv_obj_t*dialog;
-	lv_obj_t*dialog_input;
+	aux_lv_dialog*dialog;
 	gui_text_editor_mode dialog_mode;
 	const lv_font_t*font;
 	int32_t line_height;
@@ -432,31 +432,19 @@ static void editor_action_clicked(lv_event_t*event){
 	editor_dispatch((gui_text_editor_action)(uintptr_t)lv_event_get_user_data(event));
 }
 
-static void editor_dialog_input(void){
-	const char*text;
-	if(!editor_main.dialog_input)return;
-	text=lv_textarea_get_text(editor_main.dialog_input);
-	(void)text_editor_prompt_set(&editor_main.editor,text,strlen(text));
-}
-
-static void editor_dialog_clicked(lv_event_t*event){
-	text_editor_dialog_control control=(text_editor_dialog_control)(uintptr_t)lv_event_get_user_data(event);
-	if(control!=TEXT_EDITOR_DIALOG_CANCEL)editor_dialog_input();
+static void editor_dialog_done(
+	void*opaque,aux_lv_dialog_response response,const char*text
+){
+	text_editor_dialog_control control=TEXT_EDITOR_DIALOG_CANCEL;
+	(void)opaque;
+	if(response==AUX_LV_DIALOG_ACCEPT){
+		control=TEXT_EDITOR_DIALOG_PRIMARY;
+		if(editor_main.editor.mode!=GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD&&text)
+			(void)text_editor_prompt_set(&editor_main.editor,text,strlen(text));
+	}else if(response==AUX_LV_DIALOG_SECONDARY)control=TEXT_EDITOR_DIALOG_SECONDARY;
+	editor_main.dialog=NULL;
 	(void)text_editor_activate_control(&editor_main.editor,control);
 	editor_schedule(true);
-}
-
-static void editor_dialog_ready(lv_event_t*event){
-	(void)event;
-	editor_dialog_input();
-	(void)text_editor_activate_control(&editor_main.editor,TEXT_EDITOR_DIALOG_PRIMARY);
-	editor_schedule(true);
-}
-
-static lv_obj_t*editor_dialog_action(const char*label,text_editor_dialog_control control){
-	lv_obj_t*button=aux_m3_dialog_action(editor_main.dialog,_(label));
-	lv_obj_add_event_cb(button,editor_dialog_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)control);
-	return button;
 }
 
 static const char*editor_name(void){
@@ -469,12 +457,11 @@ static const char*editor_name(void){
 /* Prompts are the model's mode; the dialog follows it. */
 static void editor_draw_dialog(void){
 	gui_text_editor*editor=&editor_main.editor;
-	const char*secondary;
+	const char*secondary=text_editor_dialog_secondary_label(editor->mode);
 	if(editor->mode==editor_main.dialog_mode)return;
 	if(editor_main.dialog){
-		aux_m3_dialog_close(editor_main.dialog);
+		aux_lv_dialog_close(editor_main.dialog);
 		editor_main.dialog=NULL;
-		editor_main.dialog_input=NULL;
 	}
 	editor_main.dialog_mode=editor->mode;
 	if(editor->mode==GUI_TEXT_EDITOR_MODE_EDIT){
@@ -482,20 +469,28 @@ static void editor_draw_dialog(void){
 		return;
 	}
 	if(editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD)
-		editor_main.dialog=aux_m3_dialog(NULL,_("Save changes?"),editor_name());
+		editor_main.dialog=aux_lv_dialog_show(
+		aux_lv_window_for_display(lv_obj_get_display(editor_main.screen)),
+		&(struct aux_lv_dialog_options){
+			.kind=AUX_LV_DIALOG_CONFIRM,.title=_("Save changes?"),
+			.message=editor_name(),
+			.cancel_label=_("Cancel"),.accept_label=_("Save"),
+			.secondary_label=_("Discard"),
+		},editor_dialog_done,NULL
+		);
 	else{
-		editor_main.dialog=aux_m3_dialog(NULL,_(text_editor_prompt_label(editor->mode)),NULL);
-		editor_main.dialog_input=lv_textarea_create(lv_msgbox_get_content(editor_main.dialog));
-		lv_textarea_set_one_line(editor_main.dialog_input,true);
-		lv_obj_set_width(editor_main.dialog_input,LV_PCT(100));
-		if(editor->prompt.text)lv_textarea_set_text(editor_main.dialog_input,editor->prompt.text);
-		lv_obj_add_event_cb(editor_main.dialog_input,editor_dialog_ready,LV_EVENT_READY,NULL);
-		lv_group_focus_obj(editor_main.dialog_input);
+		editor_main.dialog=aux_lv_dialog_show(
+			aux_lv_window_for_display(lv_obj_get_display(editor_main.screen)),
+			&(struct aux_lv_dialog_options){
+				.kind=AUX_LV_DIALOG_INPUT,
+				.title=_(text_editor_prompt_label(editor->mode)),
+				.cancel_label=_("Cancel"),
+				.accept_label=_(text_editor_dialog_primary_label(editor->mode)),
+				.secondary_label=secondary[0]?_(secondary):NULL,
+				.initial_text=editor->prompt.text,
+			},editor_dialog_done,NULL
+		);
 	}
-	(void)editor_dialog_action(N_("Cancel"),TEXT_EDITOR_DIALOG_CANCEL);
-	secondary=text_editor_dialog_secondary_label(editor->mode);
-	if(secondary[0])(void)editor_dialog_action(secondary,TEXT_EDITOR_DIALOG_SECONDARY);
-	(void)editor_dialog_action(text_editor_dialog_primary_label(editor->mode),TEXT_EDITOR_DIALOG_PRIMARY);
 }
 
 static void editor_sync_ime(void){
@@ -574,9 +569,8 @@ void editor_build(lv_obj_t*screen,void*opaque){
 	(void)opaque;
 	editor_main.screen=screen;
 	/* A rebuild cleans the screen, but a dialog lives on the top layer. */
-	if(editor_main.dialog)aux_m3_dialog_close(editor_main.dialog);
+	if(editor_main.dialog)aux_lv_dialog_close(editor_main.dialog);
 	editor_main.dialog=NULL;
-	editor_main.dialog_input=NULL;
 	editor_main.dialog_mode=GUI_TEXT_EDITOR_MODE_EDIT;
 	editor_main.font=aux_lv_font_mono_px(EDITOR_FONT_PX);
 	editor_main.line_height=lv_font_get_line_height(editor_main.font)+aux_m3_dp(4);
@@ -741,7 +735,8 @@ void editor_ui_destroy(void){
 	editor_main.ime_visible=false;
 	if(editor_main.sync_pending)(void)lv_async_call_cancel(editor_sync,NULL);
 	editor_main.sync_pending=false;
-	editor_main.screen=editor_main.dialog=editor_main.dialog_input=NULL;
+	editor_main.screen=NULL;
+	editor_main.dialog=NULL;
 	(void)gui_text_editor_destroy(&editor_main.editor);
 }
 
