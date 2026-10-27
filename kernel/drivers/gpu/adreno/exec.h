@@ -111,6 +111,7 @@ extern int adreno_exec_wait(adreno_exec*exec,uint32_t fence,unsigned timeout);
 extern int adreno_exec_indirect_wait(adreno_exec*exec,const adreno_mem*commands,unsigned words,unsigned timeout);
 extern int adreno_exec_indirects_wait(adreno_exec*exec,const adreno_mem*commands,
 	const unsigned*ends,unsigned buffers,unsigned timeout);
+extern int adreno_gmu_active(adreno_exec*exec,bool active);
 extern int adreno_2d_emit(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count);
 extern int adreno_exec_blit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*fence);
 extern int adreno_exec_blit_wait(adreno_exec*exec,const adreno_2d_op*op,unsigned timeout);

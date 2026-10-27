@@ -359,8 +359,13 @@ int adreno_exec_indirects_wait(adreno_exec*exec,const adreno_mem*commands,
 	}
 	adreno_barrier();
 	mutex_lock_uninterruptible(&exec->lock);
-	error=submit(exec,words,buffers*4U,&fence);
+	error=adreno_gmu_active(exec,true);
+	if(!error)error=submit(exec,words,buffers*4U,&fence);
 	if(!error)error=wait(exec,fence,timeout);
+	if(exec->state==ADRENO_EXEC_RUNNING&&!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
+		int idle=adreno_gmu_active(exec,false);
+		if(!error)error=idle;
+	}
 	if(error&&__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
 		if(exec->power_on&&exec->config->ops->report_faults)exec->config->ops->report_faults(exec->config->context);
 		(void)shutdown(exec,true);

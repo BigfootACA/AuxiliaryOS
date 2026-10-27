@@ -2,6 +2,7 @@
 
 #define TAG "adreno-exec-test"
 #include"../../drivers/gpu/adreno/exec.h"
+#include"../../drivers/gpu/adreno/paint.h"
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -87,7 +88,7 @@ static void hfi(model*m){
 	if(id==30U)m->regs[AD_GMU_PWR_STATUS]=0U;
 	if(id==33U)m->regs[AD_GMU_PWR_STATUS]=3U;
 }
-static uint8_t*pixel(model*m,uint64_t base,unsigned x,unsigned y,unsigned pitch,unsigned bpp){
+static uint8_t*model_pixel(model*m,uint64_t base,unsigned x,unsigned y,unsigned pitch,unsigned bpp){
 	uint64_t offset=(uint64_t)y*pitch+(uint64_t)x*bpp;
 	if(offset>sizeof(m->source)-bpp){m->bad++;return NULL;}
 	if(base==0x70000000U)return m->source+offset;
@@ -110,7 +111,7 @@ static void a2d(model*m){
 		if(r[0x8c00U]&BIT(7)){
 			red=r[0x8c2cU],green=r[0x8c2dU],blue=r[0x8c2eU],alpha=r[0x8c2fU];
 		}else{
-			uint8_t*p=pixel(m,src,sx+x*sw/dw,sy+y*sh/dh,r[0xb2c4U]>>3,sb);
+			uint8_t*p=model_pixel(m,src,sx+x*sw/dw,sy+y*sh/dh,r[0xb2c4U]>>3,sb);
 			if(!p)return;
 			if(sb==4U)red=p[0],green=p[1],blue=p[2],alpha=p[3];
 			else{
@@ -120,7 +121,7 @@ static void a2d(model*m){
 				blue=((v>>11)*255U+15U)/31U,alpha=255U;
 			}
 		}
-		uint8_t*p=pixel(m,dst,dx+x,dy+y,r[0x8c1aU]<<6,db);
+		uint8_t*p=model_pixel(m,dst,dx+x,dy+y,r[0x8c1aU]<<6,db);
 		if(!p)return;
 		if(db==4U)p[0]=red,p[1]=green,p[2]=blue,p[3]=alpha;
 		else{
@@ -312,6 +313,62 @@ static void pixels(model*m){
 		m->exec.submitted==before+2U,"reject empty indirect segments before publication");
 	m->indirect=(adreno_mem){0};
 }
+static void paint_commands(void){
+	uint32_t pixel=0;
+	uint32_t*words=malloc((ADRENO_PAINT_WORDS*2U+2U)*sizeof(*words));
+	if(!check(words!=NULL,"allocate paint command fixtures"))return;
+	uint32_t*reference=words+ADRENO_PAINT_WORDS+2U;
+	gfx_bo bo={.cpu=&pixel,.width=16,.height=16,.stride=64,.size=1024,
+		.format=FORMAT_BGRA8888,.writable=true};
+	gfx2d_op op={.dst=&bo,.cmd={.op=GFX2D_ROUND_RECT,.to={0,0,16,16},
+		.argb=0xff123456,.alpha=255,.paint={.box={0,0,16*65536,16*65536}}}};
+	adreno_paint_addresses addresses={.destination=0x71000000U,
+		.command=0x72000000U,.temporary=0x73000000U};
+	adreno_compute_state state={0};
+	unsigned count=0,cold=0;
+	for(unsigned pass=0;pass<2;pass++){
+		adreno_compute_state saved=state;
+		if(pass)op.cmd.op=GFX2D_SHADOW,op.cmd.paint.blur=2*65536;
+		memset(words,0xa5,(ADRENO_PAINT_WORDS+2U)*sizeof(*words));
+		int error=adreno_paint_emit_cached(&op,0x70000000U,&addresses,
+			words+1,1,&count,&state);
+		bool untouched=true;
+		for(unsigned i=0;i<ADRENO_PAINT_WORDS+2U;i++)untouched&=words[i]==0xa5a5a5a5U;
+		check(error==ENOSPC&&!count&&untouched&&state.shader==saved.shader&&state.address==saved.address,
+			"a short paint buffer preserves output and the previously emitted pipeline state");
+		error=adreno_paint_emit_cached(&op,0x70000000U,&addresses,
+			words+1,ADRENO_PAINT_WORDS,&count,&state);
+		adreno_compute_state fresh=saved;
+		int retry=adreno_paint_emit_cached(&op,0x70000000U,&addresses,
+			reference,ADRENO_PAINT_WORDS,&cold,&fresh);
+		check(!error&&!retry&&count==cold&&!memcmp(words+1,reference,count*4U)&&
+			words[0]==0xa5a5a5a5U&&words[ADRENO_PAINT_WORDS+1U]==0xa5a5a5a5U,
+			"retrying a rejected paint emits the full original command stream within its bounds");
+		if(pass)break;
+		error=adreno_paint_emit_cached(&op,0x70000000U,&addresses,
+			words,ADRENO_PAINT_WORDS+2U,&count,&state);
+		check(!error&&count<cold&&count>=4U&&words[0]==adreno_pkt7(AD_CP_EVENT,1U)&&
+			words[1]==0x33U&&words[2]==adreno_pkt7(AD_CP_WAIT_IDLE,0U)&&
+			words[count-4U]==adreno_pkt7(AD_CP_WAIT_IDLE,0U)&&
+			words[count-3U]==adreno_pkt7(AD_CP_EVENT,1U)&&words[count-2U]==0x32U&&
+			words[count-1U]==adreno_pkt7(AD_CP_WAIT_IDLE,0U),
+			"cached paint omits pipeline reloads and retains dependency barriers");
+	}
+	adreno_shader invalid=*state.shader;
+	adreno_compute_state saved=state;
+	uint32_t params[16]={0};
+	invalid.local_x=0;
+	check(adreno_compute_emit_cached(&invalid,0x70000000U,params,1,1,words,
+		ADRENO_PAINT_WORDS,&count,&state)==EINVAL&&!count&&
+		state.shader==saved.shader&&state.address==saved.address,
+		"reject missing local dimensions without changing cached pipeline state");
+	check(adreno_compute_emit_grid_cached(state.shader,state.address,params,1,1,0,words,
+		ADRENO_PAINT_WORDS,&count,&state)==EINVAL&&!count&&
+		state.shader==saved.shader&&state.address==saved.address,
+		"an empty third grid dimension preserves the emitted pipeline state");
+	free(words);
+}
+
 static int adreno_exec_selftest(void){
 	static const uint8_t fw[]={0U,0U,0U,0U,4U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0U,0x42U,0U,0U,0U};
 	static const uint32_t bw[160]={0U,1U,1U,3U,1U,7U};
@@ -375,6 +432,7 @@ static int adreno_exec_selftest(void){
 	REQUIRE(!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U)&&fence==1U,
 		"complete NOP only from the GPU-written memstore fence");
 	pixels(m);
+	paint_commands();
 	for(unsigned i=0;i<1200U;i++){
 		if(adreno_exec_nop(&m->exec,&fence)||adreno_exec_wait(&m->exec,fence,10U)){m->bad++;break;}
 	}
@@ -401,6 +459,18 @@ static int adreno_exec_selftest(void){
 		"release translation only after hardware stop");
 	REQUIRE(!adreno_exec_start(&m->exec)&&!adreno_exec_stop(&m->exec)&&m->bus_clears==3U,
 		"repeat the full boot-to-stop sequence after a retained bus halt");
+	REQUIRE(!adreno_exec_start(&m->exec),"restart the command processor for timeout retirement");
+	uint32_t timeout_words[]={adreno_pkt7(AD_CP_NOP,1U),0U};
+	unsigned timeout_ends[]={ARRAY_SIZE(timeout_words)};
+	m->indirect=(adreno_mem){.cpu=timeout_words,.iova=0x62040000U,.size=sizeof(timeout_words)};
+	m->drop_fence=true;
+	int timeout=adreno_exec_indirects_wait(&m->exec,&m->indirect,timeout_ends,1U,5U);
+	m->drop_fence=false,m->indirect=(adreno_mem){0};
+	REQUIRE(timeout==ETIMEDOUT&&!m->exec.power_on&&!m->power_votes&&
+		m->exec.state==ADRENO_EXEC_STOPPED,
+		"force a missing batch fence and prove the command processor is powered off");
+	REQUIRE(m->fault_reports==1U,"report the failed batch before retiring its buffers");
+	m->fault_reports=0;
 	m->reject_secure=true;
 	REQUIRE(adreno_exec_start(&m->exec)==EACCES&&!m->power_votes&&!m->exec.power_on,
 		"unwind a secure initialization failure without restarting the GPU");

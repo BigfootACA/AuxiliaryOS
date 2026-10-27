@@ -36,9 +36,20 @@ static int feature(adreno_exec*exec,unsigned id,bool enable){
 	uint32_t msg[]={0U,id,enable?1U:0U,0U};
 	return adreno_hfi_command(exec,11U,msg,ARRAY_SIZE(msg));
 }
+
+int adreno_gmu_active(adreno_exec*exec,bool active){
+	uint32_t vote[]={0U,1U,1U,0U};
+	if(!exec||!exec->config||exec->config->gx_count<2U)return EINVAL;
+	const adreno_exec_config*cfg=exec->config;
+	if(active){
+		vote[2]=cfg->gx_count-1U;
+		if(cfg->bw_table&&cfg->bw_words>1U&&cfg->bw_table[1])vote[3]=cfg->bw_table[1]-1U;
+	}
+	return adreno_hfi_command(exec,30U,vote,ARRAY_SIZE(vote));
+}
 static int hfi_start(adreno_exec*exec){
 	const adreno_exec_config*cfg=exec->config;
-	uint32_t table[64]={0U,0U,1U},start[]={0U},core[]={0U,0U},vote[]={0U,1U,1U,0U};
+	uint32_t table[64]={0U,0U,1U},start[]={0U},core[]={0U,0U};
 	unsigned n=3U;
 	int error;
 	table[n++]=cfg->gx_count,table[n++]=3U;
@@ -55,7 +66,7 @@ static int hfi_start(adreno_exec*exec){
 	if((error=feature(exec,9U,false))!=0)return error;
 	if((error=adreno_hfi_command(exec,14U,core,ARRAY_SIZE(core)))!=0)return error;
 	if((error=adreno_hfi_command(exec,10U,start,ARRAY_SIZE(start)))!=0)return error;
-	return adreno_hfi_command(exec,30U,vote,ARRAY_SIZE(vote));
+	return adreno_gmu_active(exec,false);
 }
 
 static int fw_write(void*context,unsigned region,size_t offset,const void*data,size_t size){

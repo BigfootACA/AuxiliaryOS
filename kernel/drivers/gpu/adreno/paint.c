@@ -45,7 +45,7 @@ void adreno_paint_library_copy(void*cpu,uint32_t offsets[GFX2D_OP_COUNT]){
 size_t adreno_paint_temporary_size(const gfx2d_op*op){
 	if(op->cmd.op!=GFX2D_SHADOW)return 0;
 	unsigned radius=((uint32_t)op->cmd.paint.blur+65535U)/65536U;
-	return (size_t)op->cmd.to.w*(op->cmd.to.h+2U*radius)*4U;
+	return ((size_t)op->cmd.to.w*2U+2U*radius)*(op->cmd.to.h+2U*radius)*4U;
 }
 
 static int format(color_format value,bool mask,uint32_t*out){
@@ -56,13 +56,17 @@ static int format(color_format value,bool mask,uint32_t*out){
 	return 0;
 }
 
-int adreno_paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addresses*addresses,
-	uint32_t*words,unsigned capacity,unsigned*count){
-	uint32_t params[16]={0},output[512];
-	unsigned first=0,second=0;
+static int paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addresses*addresses,
+	unsigned width,unsigned height,unsigned masks,
+	uint32_t*words,unsigned capacity,unsigned*count,adreno_compute_state*state){
+	uint32_t params[16]={0},output[ADRENO_PAINT_WORDS];
+	adreno_compute_state pending=state?*state:(adreno_compute_state){0};
+	adreno_compute_state*cache=state?&pending:NULL;
+	unsigned first=0,second=0,third=0;
 	int error;
 	if(!op||!addresses||!words||!count)return EINVAL;
 	*count=0;
+	if(!masks||masks>64U||(masks>1U&&op->cmd.op!=GFX2D_MASK))return EINVAL;
 	if((error=gfx2d_validate(op)))return error;
 	if(gfx_bo_alias(op->src,op->dst)||op->dst->width>16384||op->dst->height>16384||
 		(op->dst->stride&3U)||(op->src&&(op->src->stride&3U)&&op->cmd.op!=GFX2D_MASK))return ENOTSUP;
@@ -85,19 +89,48 @@ int adreno_paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addre
 		gfx2d_arc_cap(&op->cmd.paint,end,point);
 		params[12+end*2]=point[0],params[13+end*2]=point[1];
 	}
-	unsigned w=(op->cmd.to.w+7U)/8U,h=(op->cmd.to.h+7U)/8U;
 	const adreno_shader*program=programs[op->cmd.op];
+	unsigned x=program->local_x,y=program->local_y;
+	if(!x||!y)return EINVAL;
+	unsigned w=(width+x-1U)/x,h=(height+y-1U)/y;
 	if(op->cmd.op==GFX2D_SHADOW){
 		unsigned radius=((uint32_t)op->cmd.paint.blur+65535U)/65536U;
-		error=adreno_compute_emit(program,shader,params,w,(op->cmd.to.h+radius*2U+7U)/8U,
-			output,ARRAY_SIZE(output),&first);
+		error=adreno_compute_emit_cached(program,shader,params,(op->cmd.to.w+radius*2U+x-1U)/x,
+			(op->cmd.to.h+radius*2U+y-1U)/y,output,ARRAY_SIZE(output),&first,cache);
 		if(error)return error;
 		params[12]=1;
-		error=adreno_compute_emit(program,shader,params,w,h,output+first,ARRAY_SIZE(output)-first,&second);
-	}else error=adreno_compute_emit(program,shader,params,w,h,output,ARRAY_SIZE(output),&first);
+		error=adreno_compute_emit_cached(program,shader,params,w,(op->cmd.to.h+radius*2U+y-1U)/y,
+			output+first,ARRAY_SIZE(output)-first,&second,cache);
+		if(error)return error;
+		params[12]=2;
+		error=adreno_compute_emit_cached(program,shader,params,w,h,
+			output+first+second,ARRAY_SIZE(output)-first-second,&third,cache);
+	}else error=adreno_compute_emit_grid_cached(program,shader,params,w,h,masks,
+		output,ARRAY_SIZE(output),&first,cache);
 	if(error)return error;
-	if(first+second>capacity)return ENOSPC;
-	memcpy(words,output,(first+second)*4U);
-	*count=first+second;
+	if(first+second+third>capacity)return ENOSPC;
+	memcpy(words,output,(first+second+third)*4U);
+	*count=first+second+third;
+	if(state)*state=pending;
 	return 0;
+}
+
+int adreno_paint_emit_cached(const gfx2d_op*op,uint64_t shader,const adreno_paint_addresses*addresses,
+	uint32_t*words,unsigned capacity,unsigned*count,adreno_compute_state*state){
+	if(!op)return EINVAL;
+	return paint_emit(op,shader,addresses,op->cmd.to.w,op->cmd.to.h,1,words,capacity,count,state);
+}
+
+int adreno_paint_emit_masks(const gfx2d_op*op,uint64_t shader,const adreno_paint_addresses*addresses,
+	unsigned width,unsigned height,unsigned masks,
+	uint32_t*words,unsigned capacity,unsigned*count,adreno_compute_state*state){
+	_Static_assert(offsetof(struct gfx2d_cmd,paint)==16U*4U,"mask shader command stride");
+	if(!op||op->cmd.op!=GFX2D_MASK||width<op->cmd.to.w||height<op->cmd.to.h||
+		width>16384U||height>16384U)return EINVAL;
+	return paint_emit(op,shader,addresses,width,height,masks,words,capacity,count,state);
+}
+
+int adreno_paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addresses*addresses,
+	uint32_t*words,unsigned capacity,unsigned*count){
+	return adreno_paint_emit_cached(op,shader,addresses,words,capacity,count,NULL);
 }

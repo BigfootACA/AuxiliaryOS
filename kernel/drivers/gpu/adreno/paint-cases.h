@@ -41,6 +41,8 @@ static const paint_case paint_cases[]={
 	{"affine-bilinear",GFX2D_AFFINE,0,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"affine-nearest",GFX2D_AFFINE,1,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"affine-premultiplied",GFX2D_AFFINE,2,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"layer-opacity",GFX2D_AFFINE,3,FORMAT_BGRA8888,FORMAT_BGRA8888},
+	{"layer-zero-opacity",GFX2D_AFFINE,4,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"triangle",GFX2D_TRIANGLE,0,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"line-caps",GFX2D_LINE,0,FORMAT_BGRA8888,FORMAT_BGRA8888},
 	{"line-point",GFX2D_LINE,1,FORMAT_BGRA8888,FORMAT_BGRA8888},
@@ -109,6 +111,11 @@ static void paint_case_init(const paint_case*test,struct gfx2d_cmd*c){
 		c->paint.recolor=0xe02040,c->paint.recolor_alpha=93;
 		if(test->variant!=1)c->flags|=GFX2D_BILINEAR;
 		if(test->variant!=2)c->flags|=GFX2D_SRC_STRAIGHT;
+		if(test->variant>=3){
+			c->paint.matrix[0]=fp,c->paint.matrix[1]=0,c->paint.matrix[2]=-fp;
+			c->paint.matrix[3]=0,c->paint.matrix[4]=fp,c->paint.matrix[5]=2*fp;
+			c->paint.recolor_alpha=0,c->alpha=test->variant==3?127:0;
+		}
 	}
 	if(c->op==GFX2D_TRIANGLE){
 		c->paint.point[0]=fp+fp/4,c->paint.point[1]=2*fp+fp/4;

@@ -128,15 +128,116 @@ out:
 	return error;
 }
 
+static int imported_paint(adreno_platform*gpu){
+	gfx_bo*bo=NULL,*mask=NULL,reference;
+	gfx2d_op*ops=NULL;
+	uint64_t hw=0,sw=0;
+	uint64_t occupied=0;
+	size_t alias_size=0;
+	uint32_t before=gpu->exec.submitted;
+	const int32_t fp=65536;
+	int error=gfx_bo_create(3200,2136,12864,FORMAT_BGRA8888,&bo);
+	if(error)return error;
+	reference=*bo;
+	if(!(reference.cpu=malloc(bo->size))){error=ENOMEM;goto out;}
+	memset(bo->cpu,0x3c,bo->size),memset(reference.cpu,0x3c,reference.size);
+	for(unsigned y=0;y<bo->height;y++)for(unsigned x=0;x<bo->width;x++){
+		((uint32_t*)((uint8_t*)bo->cpu+y*bo->stride))[x]=0xff3c3c3c;
+		((uint32_t*)((uint8_t*)reference.cpu+y*reference.stride))[x]=0xff3c3c3c;
+	}
+	gfx2d_op op={.dst=&reference,.cmd={.op=GFX2D_FILL,.to={0,0,3200,2136},.argb=0x7a1234bc}};
+	error=gfx2d_cpu_exec(&op);
+	op.dst=bo;
+	uint64_t start=adreno_now(&gpu->exec);
+	if(!error)error=gfx2d_execute_batch(&op,1,&hw,&sw);
+	if(!error&&(hw!=1||sw||gpu->exec.submitted!=before+1U||memcmp(bo->cpu,reference.cpu,bo->size)))
+		error=EIO;
+	if(error)goto out;
+	dev_info(gpu->dev,"Adreno 3200x2136 BGRA fill matches CPU and padding in %"FMT_U64" ms",
+		adreno_now(&gpu->exec)-start);
+	before=gpu->exec.submitted,hw=0,sw=0;
+	op=(gfx2d_op){.dst=&reference,.cmd={.op=GFX2D_ROUND_RECT,.to={3180,2116,17,17},
+		.argb=0x80402010,.alpha=177,.flags=GFX2D_DST_STRAIGHT,
+		.paint={.box={3180*fp+fp/4,2116*fp+fp/2,18*fp,18*fp},
+			.radius={6*fp,6*fp,6*fp,6*fp}}}};
+	error=gfx2d_cpu_exec(&op);
+	op.dst=bo;
+	if(!error)error=gfx2d_execute_batch(&op,1,&hw,&sw);
+	if(!error&&(hw!=1||sw||gpu->exec.submitted!=before+1||memcmp(bo->cpu,reference.cpu,bo->size)))
+		error=EIO;
+	if(!error)error=gfx_bo_create(33,32,40,FORMAT_A8,&mask);
+	if(!error&&!(ops=calloc(5,sizeof(*ops))))error=ENOMEM;
+	if(!error){
+		const struct gfx2d_rect to[]={{100,2100,13,25},{120,2100,9,17},
+			{140,2110,21,19},{125,2108,16,20},{170,2101,13,25}};
+		for(unsigned y=0;y<mask->height;y++)for(unsigned x=0;x<mask->stride;x++)
+			((uint8_t*)mask->cpu)[y*mask->stride+x]=(x*13+y*29)&255U;
+		for(unsigned i=0;i<ARRAY_SIZE(to);i++){
+			ops[i]=(gfx2d_op){.src=mask,.dst=&reference,.cmd={.op=GFX2D_MASK,
+				.from={i,i,to[i].w,to[i].h},.to=to[i],.alpha=113+i*27,
+				.argb=0xff804020,.flags=GFX2D_DST_STRAIGHT}};
+			if((error=gfx2d_cpu_exec(&ops[i])))break;
+			ops[i].dst=bo;
+		}
+		before=gpu->exec.submitted,hw=0,sw=0;
+		if(!error)error=gfx2d_execute_batch(ops,ARRAY_SIZE(to),&hw,&sw);
+		if(!error&&(hw!=ARRAY_SIZE(to)||sw||gpu->exec.submitted!=before+1U||
+			memcmp(bo->cpu,reference.cpu,bo->size)))error=EIO;
+		if(!error){
+			uint64_t hint;
+			size_t size;
+			error=adreno_gfx2d_test_aperture(&gpu->exec,&hint,&size);
+			if(!error&&size<4U*PAGE_SIZE)error=EIO;
+			if(!error){
+				dma_sg sg={.addr=page_to_phys(mask->pages[0]),.len=PAGE_SIZE};
+				occupied=hint+3U*PAGE_SIZE;
+				error=iommu_map_sg_device(gpu->dev,occupied,&sg,1,IOMMU_READ|IOMMU_NOEXEC,
+					&alias_size,NULL);
+			}
+			for(unsigned i=0;!error&&i<ARRAY_SIZE(to);i++){
+				ops[i].dst=&reference;
+				error=gfx2d_cpu_exec(&ops[i]);
+				ops[i].dst=bo;
+			}
+			before=gpu->exec.submitted,hw=0,sw=0;
+			if(!error)error=gfx2d_execute_batch(ops,ARRAY_SIZE(to),&hw,&sw);
+			if(!error&&(hw!=ARRAY_SIZE(to)||sw||gpu->exec.submitted!=before+1U||
+				memcmp(bo->cpu,reference.cpu,bo->size)||
+				iommu_iova_to_phys_device(gpu->dev,occupied)!=page_to_phys(mask->pages[0])))error=EIO;
+			if(!error)dev_info(gpu->dev,"Adreno occupied aperture preserves the unrelated mapping and pixels");
+		}
+	}
+out:
+	if(alias_size&&iommu_unmap_device(gpu->dev,occupied,alias_size)!=alias_size){
+		gfx_bo_get(mask);
+		error=EIO;
+	}
+	free(ops);
+	free(reference.cpu);
+	gfx_bo_put(mask);
+	gfx_bo_put(bo);
+	if(!error)dev_info(gpu->dev,"Adreno imported multi-page BO matches CPU and padding");
+	else dev_err(gpu->dev,"Adreno imported paint: %s",strerror(error));
+	return error;
+}
+
 int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
 	gfx_bo*bo[5]={0};
-	gfx2d_op ops[5],reference;
+	gfx_bo*storage=NULL;
+	gfx2d_op ops[8],reference;
 	uint64_t hw=0,sw=0;
 	uint32_t before=gpu->exec.submitted;
 	int error;
 	for(unsigned i=0;i<ARRAY_SIZE(bo);i++){
 		color_format format=i==4?FORMAT_BGR565:i%2?FORMAT_BGRA8888:FORMAT_RGBA8888;
-		if((error=gfx_bo_create(16,16,128,format,&bo[i]))){
+		if(i==1){
+			error=gfx_bo_create(16,17,128,format,&storage);
+			if(error)goto out;
+			memset(storage->cpu,0x6d,storage->size);
+			ipcbus_kshm shm={.file=storage->memfd,.offset=4,.size=2048,.writable=true};
+			error=gfx_bo_import(&shm,16,16,128,format,&bo[i]);
+		}else error=gfx_bo_create(16,16,128,format,&bo[i]);
+		if(error){
 			dev_err(gpu->dev,"gfx2d batch BO %u create: %s",i,strerror(error));goto out;
 		}
 		memset(bo[i]->cpu,i%2?0xa5:0x3c,bo[i]->size);
@@ -150,6 +251,9 @@ int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
 		.from={1,2,4,3},.to={3,3,4,3},.alpha=139,.flags=GFX2D_DST_OPAQUE}};
 	ops[4]=(gfx2d_op){.src=bo[4],.dst=bo[1],.cmd={.op=GFX2D_CONVERT,
 		.from={2,3,5,3},.to={8,8,5,3}}};
+	ops[5]=ops[2],ops[5].cmd.argb=0x80402010,ops[5].cmd.alpha=139;
+	ops[6]=ops[5],ops[6].cmd.argb=0x90301405,ops[6].cmd.alpha=171;
+	ops[7]=(gfx2d_op){.dst=bo[1],.cmd={.op=GFX2D_FILL,.to={1,1,2,2},.argb=0x6e7ac42d}};
 	for(unsigned i=0;i<ARRAY_SIZE(ops);i++){
 		reference=ops[i],reference.dst=ops[i].dst==bo[0]?bo[2]:bo[3];
 		if(reference.src==bo[0])reference.src=bo[2];
@@ -171,9 +275,17 @@ int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
 		dev_err(gpu->dev,"gfx2d batch BO %u byte %zu read %#x expected %#x",i,byte,actual,expected);
 		error=EIO;break;
 	}
+	for(size_t byte=0;byte<storage->size;byte++){
+		if(byte>=4U&&byte<4U+bo[1]->size)continue;
+		if(((uint8_t*)storage->cpu)[byte]==0x6d)continue;
+		dev_err(gpu->dev,"gfx2d batch changed import guard byte %zu",byte);
+		error=EIO;break;
+	}
 	if(!error)dev_info(gpu->dev,"Adreno gfx2d native/shader batch matches CPU with one fence");
+	if(!error)error=imported_paint(gpu);
 out:
 	for(unsigned i=0;i<ARRAY_SIZE(bo);i++)gfx_bo_put(bo[i]);
+	gfx_bo_put(storage);
 	return error;
 }
 #endif

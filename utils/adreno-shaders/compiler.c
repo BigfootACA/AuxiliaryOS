@@ -108,6 +108,7 @@ int main(int argc,char**argv){
 		fprintf(out,"\t.instrlen=%u,.preload=%u,.constlen=%u,.fullregs=%u,.halfregs=%u,\n",
 			v->instrlen,v->instrlen<c->info->props.instr_cache_size?v->instrlen:c->info->props.instr_cache_size,
 			v->constlen,v->info.max_reg+1,v->info.max_half_reg+1);
+		fprintf(out,"\t.local_x=%u,.local_y=%u,\n",n->info.workgroup_size[0],n->info.workgroup_size[1]);
 		fprintf(out,"\t.branchstack=%u,.workgroup=%u,.localid=%u,.merged=%u,.early=%u,\n};\n",
 			ir3_shader_branchstack_hw(v),ir3_find_sysval_regid(v,SYSTEM_VALUE_WORKGROUP_ID),
 			ir3_find_sysval_regid(v,SYSTEM_VALUE_LOCAL_INVOCATION_ID),v->mergedregs,v->early_preamble);

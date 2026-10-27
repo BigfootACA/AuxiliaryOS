@@ -82,6 +82,7 @@ extern int adreno_aliases_restore(adreno_platform*gpu);
 extern int adreno_gfx2d_register(adreno_exec*exec,device*dev);
 extern void adreno_gfx2d_unregister(adreno_exec*exec);
 extern bool adreno_gfx2d_registered(adreno_exec*exec);
+extern int adreno_gfx2d_test_aperture(adreno_exec*exec,uint64_t*iova,size_t*size);
 extern void adreno_handoff_setup(adreno_platform*gpu);
 extern const char*adreno_zap_override(void);
 extern int adreno_hardware_pixels(adreno_platform*gpu);
