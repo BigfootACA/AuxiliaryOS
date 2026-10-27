@@ -534,7 +534,9 @@ static void kernel_method_fds(int bus){
 		check(false,"make a pipe for a kernel method");
 		return;
 	}
-	before=files_in_flight(bus);
+	// PID 1 can still be passing service log descriptors at startup.
+	for(uint64_t end=ms()+1000;(before=files_in_flight(bus))>0&&ms()<end;)usleep(1000);
+	check(before==0,"initial descriptor transfers drain before kernel method accounting");
 	v=ipcbus_value_fd(p[0]);
 	fd=-1;
 	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&!res.status&&!res.handle&&
