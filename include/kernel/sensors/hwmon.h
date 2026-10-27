@@ -45,6 +45,9 @@ struct hwmon_device{
 	const hwmon_channel_info*channel_info;
 	void*private;
 	size_t channel_count;
+	unsigned id;
+	struct sysfs_attribute**sysfs_files;
+	size_t sysfs_count;
 	mutex lock;
 	hwmon_device*next;
 	unsigned users;

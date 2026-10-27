@@ -9,15 +9,64 @@
 #include<string.h>
 #include<errno.h>
 #include<limits.h>
+#include<kernel/task/sync.h>
 
 struct sysfs_attribute_entry{
 	const sysfs_attribute*attribute;
 	struct sysfs_attribute_entry*next;
 	size_t pins;
+	size_t active;
+	completion idle;
+	bool retired;
+	bool reclaiming;
 };
 
 static spinlock attributes_lock=spinlock_initiator;
 static sysfs_attribute_entry*attributes;
+
+static int sysfs_parse_number(
+	const void*buffer,size_t size,uint64_t limit,bool signed_number,
+	uint64_t*value,bool*negative
+){
+	const uint8_t*text=buffer;
+	bool sign=false;
+	uint64_t parsed=0;
+	if(!buffer||!size||!value||!negative)return EINVAL;
+	if(text[size-1]=='\n')size--;
+	if(!size)return EINVAL;
+	if(signed_number&&text[0]=='-'){
+		sign=true;
+		text++,size--;
+		if(!size)return EINVAL;
+	}
+	for(size_t i=0;i<size;i++){
+		uint64_t digit;
+		if(text[i]<'0'||text[i]>'9')return EINVAL;
+		digit=text[i]-'0';
+		if(parsed>(limit-digit)/10)return EOVERFLOW;
+		parsed=parsed*10+digit;
+	}
+	*value=parsed,*negative=sign;
+	return 0;
+}
+
+int sysfs_parse_u64(const void*buffer,size_t size,uint64_t*value){
+	bool negative;
+	return sysfs_parse_number(buffer,size,UINT64_MAX,false,value,&negative);
+}
+
+int sysfs_parse_i64(const void*buffer,size_t size,int64_t*value){
+	uint64_t parsed,limit=INT64_MAX;
+	bool negative;
+	int r;
+	if(!value||!buffer||!size)return EINVAL;
+	if(size&&((const uint8_t*)buffer)[0]=='-')limit=1ULL<<63;
+	if((r=sysfs_parse_number(buffer,size,limit,true,&parsed,&negative)))return r;
+	if(!negative)*value=(int64_t)parsed;
+	else if(parsed==1ULL<<63)*value=INT64_MIN;
+	else *value=-(int64_t)parsed;
+	return 0;
+}
 
 /* True when @path names a directory that contains @child somewhere below it. */
 static bool sysfs_path_below(const char *path, const char *child)
@@ -33,6 +82,7 @@ int sysfs_attribute_publish(const sysfs_attribute*attribute){
 	sysfs_attribute_entry*entry=zalloc(sizeof(*entry));
 	if(!entry)return ENOMEM;
 	entry->attribute=attribute;
+	completion_init(&entry->idle,"sysfs-attribute");
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	int error=0;
 	for(sysfs_attribute_entry*at=attributes;at;at=at->next){
@@ -59,20 +109,94 @@ int sysfs_attribute_publish(const sysfs_attribute*attribute){
 }
 
 int sysfs_unregister_attribute(const sysfs_attribute*attribute){
+	sysfs_attribute_entry*removed=NULL;
+	bool free_now=false,wait=false;
 	if(!attribute)return EINVAL;
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
-	sysfs_attribute_entry**at=&attributes,*removed=NULL;
+	sysfs_attribute_entry**at=&attributes;
 	while(*at&&(*at)->attribute!=attribute)at=&(*at)->next;
 	int error=0;
 	if(!*at)error=ENOENT;
-	else if((*at)->pins)error=EBUSY;
 	else{
 		removed=*at;
 		*at=removed->next;
+		removed->retired=true;
+		if(removed->active){
+			removed->reclaiming=true;
+			wait=true;
+		}else if(!removed->active&&!removed->pins)free_now=true;
 	}
 	spinlock_unlock_irqrestore(&attributes_lock,flags);
-	free(removed);
+	if(wait){
+		(void)wait_for_completion_uninterruptible(&removed->idle);
+		flags=spinlock_lock_irqsave(&attributes_lock);
+		removed->reclaiming=false;
+		free_now=!removed->active&&!removed->pins;
+		spinlock_unlock_irqrestore(&attributes_lock,flags);
+	}
+	if(free_now)free(removed);
 	return error;
+}
+
+int sysfs_attribute_hold(sysfs_attribute_entry*entry,const sysfs_attribute**attribute){
+	int error;
+	if(!entry||!attribute)return EINVAL;
+	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
+	if(entry->retired)error=ENODEV;
+	else if(entry->active==SIZE_MAX)error=EOVERFLOW;
+	else{
+		entry->active++;
+		*attribute=entry->attribute;
+		error=0;
+	}
+	spinlock_unlock_irqrestore(&attributes_lock,flags);
+	return error;
+}
+
+void sysfs_attribute_drop(sysfs_attribute_entry*entry){
+	bool complete_idle=false,free_now=false;
+	if(!entry)return;
+	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
+	PANIC_IF(!entry->active,"unbalanced sysfs attribute operation");
+	entry->active--;
+	complete_idle=entry->retired&&!entry->active;
+	free_now=complete_idle&&!entry->pins&&!entry->reclaiming;
+	spinlock_unlock_irqrestore(&attributes_lock,flags);
+	if(complete_idle)complete(&entry->idle);
+	if(free_now)free(entry);
+}
+
+int sysfs_register_attributes(
+	const sysfs_attribute*const*attributes,size_t count
+){
+	int error;
+	size_t index;
+	if(count&&!attributes)return EINVAL;
+	for(index=0;index<count;index++){
+		if(!attributes[index])error=EINVAL;
+		else error=sysfs_register_attribute(attributes[index]);
+		if(!error)continue;
+		while(index)(void)sysfs_unregister_attribute(attributes[--index]);
+		return error;
+	}
+	return 0;
+}
+
+int sysfs_unregister_attributes(
+	const sysfs_attribute*const*attributes,size_t count
+){
+	size_t index, restore;
+	int error;
+	if(count&&!attributes)return EINVAL;
+	for(index=0;index<count;index++){
+		if(!attributes[index])error=EINVAL;
+		else error=sysfs_unregister_attribute(attributes[index]);
+		if(!error)continue;
+		for(restore=0;restore<index;restore++)
+			(void)sysfs_register_attribute(attributes[restore]);
+		return error;
+	}
+	return 0;
 }
 
 int sysfs_attribute_acquire(const char*path,sysfs_attribute_entry**out){
@@ -95,11 +219,14 @@ int sysfs_attribute_acquire(const char*path,sysfs_attribute_entry**out){
 }
 
 void sysfs_attribute_release(sysfs_attribute_entry*entry){
+	bool free_now=false;
 	if(!entry)return;
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	PANIC_IF(!entry->pins,"unbalanced sysfs attribute reference");
 	entry->pins--;
+	free_now=entry->retired&&!entry->reclaiming&&!entry->active&&!entry->pins;
 	spinlock_unlock_irqrestore(&attributes_lock,flags);
+	if(free_now)free(entry);
 }
 
 const sysfs_attribute*sysfs_attribute_value(const sysfs_attribute_entry*entry){

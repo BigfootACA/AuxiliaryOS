@@ -4,6 +4,7 @@
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
+#include<limits.h>
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
@@ -49,6 +50,7 @@ static rfkill**rfkill_find_slot_locked(rfkill*rfk){
 
 int rfkill_register(rfkill*rfk){
 	rfkill*it;
+	rfkill**at;
 	bool invalid;
 	int r;
 	invalid=!rfk||!rfk->name||!rfk->name[0]||!rfk->dev;
@@ -62,7 +64,7 @@ int rfkill_register(rfkill*rfk){
 		spinlock_unlock(&rfkill_devices_lock);
 		return EEXIST;
 	}
-	rfk->registering=true,rfk->unregistering=false;
+	rfk->registering=true,rfk->unregistering=false,rfk->users=0;
 	rfk->next=rfkill_devices,rfkill_devices=rfk;
 	spinlock_unlock(&rfkill_devices_lock);
 	r=mutex_lock(&rfk->lock);
@@ -70,9 +72,17 @@ int rfkill_register(rfkill*rfk){
 		r=rfk->ops->set_block(rfk,rfk->blocked);
 		mutex_unlock(&rfk->lock);
 	}
+	if(!r&&(r=rfkill_sysfs_add(rfk))!=0){
+		spinlock_lock(&rfkill_devices_lock);
+		at=rfkill_find_slot_locked(rfk);
+		if(*at)*at=rfk->next;
+		rfk->next=NULL,rfk->registering=false;
+		spinlock_unlock(&rfkill_devices_lock);
+		return r;
+	}
 	spinlock_lock(&rfkill_devices_lock);
 	if(r){
-		rfkill**at=rfkill_find_slot_locked(rfk);
+		at=rfkill_find_slot_locked(rfk);
 		if(*at)*at=rfk->next;
 		rfk->next=NULL,rfk->registering=false;
 	}else{
@@ -97,8 +107,18 @@ int rfkill_unregister(rfkill*rfk){
 		spinlock_unlock(&rfkill_devices_lock);
 		return EBUSY;
 	}
+	if(rfk->users){
+		spinlock_unlock(&rfkill_devices_lock);
+		return EBUSY;
+	}
 	rfk->unregistering=true;
 	spinlock_unlock(&rfkill_devices_lock);
+	if((r=rfkill_sysfs_remove(rfk))!=0){
+		spinlock_lock(&rfkill_devices_lock);
+		rfk->unregistering=false;
+		spinlock_unlock(&rfkill_devices_lock);
+		return r;
+	}
 	if((r=mutex_lock(&rfk->lock))!=0)goto retry;
 	if(rfk->blocked)r=0;
 	else r=rfk->ops->set_block(rfk,true);
@@ -113,6 +133,7 @@ int rfkill_unregister(rfkill*rfk){
 	spinlock_unlock(&rfkill_devices_lock);
 	return 0;
 retry:
+	(void)rfkill_sysfs_add(rfk);
 	spinlock_lock(&rfkill_devices_lock);
 	rfk->unregistering=false;
 	spinlock_unlock(&rfkill_devices_lock);
@@ -151,6 +172,24 @@ rfkill*rfkill_find_by_name(const char*name){
 	spinlock_lock(&rfkill_devices_lock);
 	for(rfk=rfkill_devices;rfk;rfk=rfk->next)
 		if(rfk->registered&&!rfk->unregistering&&!strcmp(rfk->name,name))break;
+	if(rfk){
+		if(rfk->users==UINT_MAX){
+			rfk=NULL;
+			errno=EOVERFLOW;
+		}else rfk->users++;
+	}
 	spinlock_unlock(&rfkill_devices_lock);
 	return rfk;
+}
+
+int rfkill_put(rfkill*rfk){
+	if(unlikely(!rfk))return EINVAL;
+	spinlock_lock(&rfkill_devices_lock);
+	if(!rfk->registered||!rfk->users){
+		spinlock_unlock(&rfkill_devices_lock);
+		return ENOENT;
+	}
+	rfk->users--;
+	spinlock_unlock(&rfkill_devices_lock);
+	return 0;
 }

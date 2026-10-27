@@ -10,6 +10,9 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<stdlib.h>
+#include<stdio.h>
+#include<string.h>
 #include<time.h>
 #include<list.h>
 #include<libfdt.h>
@@ -19,11 +22,14 @@
 #include<kernel/time/timer.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
+#include<kernel/fs/sysfs.h>
 #include<kernel/time/rtc.h>
 
 typedef struct rtc_state{
 	device*dev;
 	rtc_ops ops;
+	sysfs_attribute**sysfs_files;
+	size_t sysfs_count;
 	timespec base;
 	uint64_t tick;
 	uint64_t freq;
@@ -33,6 +39,125 @@ typedef struct rtc_state{
 
 static spinlock rtc_lock=spinlock_initiator;
 static rtc_state rtc;
+
+enum rtc_sysfs_kind{RTC_SYSFS_NAME,RTC_SYSFS_SINCE_EPOCH};
+
+typedef struct rtc_sysfs_file{
+	sysfs_attribute attribute;
+	device*dev;
+	enum rtc_sysfs_kind kind;
+	char path[];
+}rtc_sysfs_file;
+
+static int rtc_sysfs_render(const rtc_sysfs_file*file,char**out,size_t*length){
+	const char*name;
+	char*buffer;
+	timespec time;
+	int r,used;
+	if(file->kind==RTC_SYSFS_NAME){
+		name=file->dev->id;
+		if(!(buffer=malloc(strlen(name)+2)))return ENOMEM;
+		used=snprintf(buffer,strlen(name)+2,"%s\n",name);
+	}else{
+		if((r=rtc_read_time(&time))!=0)return r;
+		if(!(buffer=malloc(32)))return ENOMEM;
+		used=snprintf(buffer,32,"%lld\n",(long long)time.tv_sec);
+	}
+	if(used<0){free(buffer);return EIO;}
+	*out=buffer,*length=(size_t)used;
+	return 0;
+}
+
+static int rtc_sysfs_size(void*context,size_t*size){
+	char*buffer;
+	int r=rtc_sysfs_render(context,&buffer,size);
+	if(!r)free(buffer);
+	return r;
+}
+
+static int rtc_sysfs_read(
+	void*context,uint64_t offset,void*out,size_t size,size_t*done
+){
+	char*buffer;
+	size_t length;
+	int r=rtc_sysfs_render(context,&buffer,&length);
+	if(r)return r;
+	*done=offset<length?MIN(size,length-(size_t)offset):0;
+	if(*done)memcpy(out,buffer+(size_t)offset,*done);
+	free(buffer);
+	return 0;
+}
+
+static int rtc_sysfs_write(void*context,const void*buffer,size_t size){
+	const rtc_sysfs_file*file=context;
+	int64_t epoch;
+	timespec time;
+	int r;
+	if(file->kind!=RTC_SYSFS_SINCE_EPOCH)return EACCES;
+	if((r=sysfs_parse_i64(buffer,size,&epoch)))return r;
+	time.tv_sec=(time_t)epoch,time.tv_nsec=0;
+	if((int64_t)time.tv_sec!=epoch)return EOVERFLOW;
+	return rtc_set_time(&time);
+}
+
+static rtc_sysfs_file*rtc_sysfs_create(
+	device*dev,enum rtc_sysfs_kind kind,const char*name,bool writeable
+){
+	char path[128];
+	int used=snprintf(path,sizeof(path),"/class/rtc/rtc0/%s",name);
+	rtc_sysfs_file*file;
+	if(used<0||(size_t)used>=sizeof(path))return NULL;
+	if(!(file=zalloc(sizeof(*file)+(size_t)used+1)))return NULL;
+	memcpy(file->path,path,(size_t)used+1);
+	file->dev=dev,file->kind=kind;
+	file->attribute=(sysfs_attribute){
+		.path=file->path,.mode=writeable?0644:0444,.context=file,
+		.read=rtc_sysfs_read,.get_size=rtc_sysfs_size,
+		.write=writeable?rtc_sysfs_write:NULL,
+	};
+	return file;
+}
+
+static int rtc_sysfs_add(device*dev){
+	static const char*const names[]={"name","since_epoch"};
+	static const enum rtc_sysfs_kind kinds[]={RTC_SYSFS_NAME,RTC_SYSFS_SINCE_EPOCH};
+	rtc_sysfs_file**files;
+	size_t count=ARRAY_SIZE(names);
+	int r;
+	if(!(files=calloc(count,sizeof(*files))))return ENOMEM;
+	for(size_t i=0;i<count;i++)
+		if(!(files[i]=rtc_sysfs_create(
+			dev,kinds[i],names[i],kinds[i]==RTC_SYSFS_SINCE_EPOCH
+		))){
+			r=ENOMEM;
+			goto fail;
+		}
+	if((r=sysfs_register_attributes((const sysfs_attribute*const*)files,count))!=0)
+		goto fail;
+	rtc.sysfs_files=(sysfs_attribute**)files;
+	rtc.sysfs_count=count;
+	return 0;
+fail:
+	for(size_t i=0;i<count;i++)free(files[i]);
+	free(files);
+	return r;
+}
+
+static int rtc_sysfs_remove_state(rtc_state*state){
+	int r;
+	if(!state->sysfs_files)return 0;
+	if((r=sysfs_unregister_attributes(
+		(const sysfs_attribute*const*)state->sysfs_files,state->sysfs_count
+	))!=0)return r;
+	for(size_t i=0;i<state->sysfs_count;i++)free(state->sysfs_files[i]);
+	free(state->sysfs_files);
+	state->sysfs_files=NULL,state->sysfs_count=0;
+	return 0;
+}
+
+static int rtc_sysfs_remove(void){
+	return rtc_sysfs_remove_state(&rtc);
+}
 
 int rtc_register_ops(device*dev,const rtc_ops*ops){
 	int r;
@@ -47,9 +172,11 @@ int rtc_register_ops(device*dev,const rtc_ops*ops){
 	if(unlikely(!r&&(base.tv_nsec<0||base.tv_nsec>=1000000000L)))RET(EINVAL);
 	freq=timer_read_freq();
 	if(!r&&freq>0&&after>=before)anchored=true;
+	if((r=rtc_sysfs_add(dev))!=0)return r;
 	spinlock_lock(&rtc_lock);
 	if(rtc.ops.read_time){
 		spinlock_unlock(&rtc_lock);
+		(void)rtc_sysfs_remove();
 		RET(EEXIST);
 	}
 	rtc.dev=dev;
@@ -69,14 +196,23 @@ int rtc_register(device*dev,rtc_read_fn read){
 }
 
 int rtc_unregister(device*dev){
+	rtc_state state;
+	int r;
 	if(unlikely(!dev))RET(EINVAL);
 	spinlock_lock(&rtc_lock);
 	if(rtc.dev!=dev){
 		spinlock_unlock(&rtc_lock);
 		RET(ENOENT);
 	}
+	state=rtc;
 	memzero(&rtc,sizeof(rtc));
 	spinlock_unlock(&rtc_lock);
+	if((r=rtc_sysfs_remove_state(&state))!=0){
+		spinlock_lock(&rtc_lock);
+		if(!rtc.dev)rtc=state;
+		spinlock_unlock(&rtc_lock);
+		return r;
+	}
 	return 0;
 }
 

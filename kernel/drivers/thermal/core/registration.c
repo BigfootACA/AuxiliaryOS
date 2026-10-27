@@ -182,6 +182,11 @@ int thermal_cooling_device_register(thermal_cooling_device*cooling){
 		mutex_unlock(&thermal_registry_lock);
 		return SETERR(r?:ERANGE);
 	}
+	if((r=thermal_cooling_sysfs_add(cooling))!=0){
+		cooling->registered=false;
+		mutex_unlock(&thermal_registry_lock);
+		return SETERR(r);
+	}
 	cooling->next=thermal_cooling_devices;
 	thermal_cooling_devices=cooling;
 	thermal_registry_changed_locked();
@@ -191,6 +196,7 @@ int thermal_cooling_device_register(thermal_cooling_device*cooling){
 
 int thermal_cooling_device_unregister(thermal_cooling_device*cooling){
 	thermal_cooling_device**at;
+	int r=0;
 	if(unlikely(!cooling))RET(EINVAL);
 	mutex_lock_uninterruptible(&thermal_governor_lock);
 	mutex_lock_uninterruptible(&thermal_registry_lock);
@@ -217,10 +223,28 @@ int thermal_cooling_device_unregister(thermal_cooling_device*cooling){
 	cooling->next=NULL;
 	mutex_lock_uninterruptible(&cooling->lock);
 	cooling->registered=false;
-	cooling->unregistering=false;
 	mutex_unlock(&cooling->lock);
 	mutex_unlock(&thermal_registry_lock);
 	mutex_unlock(&thermal_governor_lock);
+	/* The entry is invisible now; a callback holding the old file may finish. */
+	r=thermal_cooling_sysfs_remove(cooling);
+	if(r){
+		mutex_lock_uninterruptible(&thermal_governor_lock);
+		mutex_lock_uninterruptible(&thermal_registry_lock);
+		mutex_lock_uninterruptible(&cooling->lock);
+		cooling->registered=true;
+		cooling->unregistering=false;
+		mutex_unlock(&cooling->lock);
+		cooling->next=thermal_cooling_devices;
+		thermal_cooling_devices=cooling;
+		thermal_rebind_locked();
+		mutex_unlock(&thermal_registry_lock);
+		mutex_unlock(&thermal_governor_lock);
+		return SETERR(r);
+	}
+	mutex_lock_uninterruptible(&cooling->lock);
+	cooling->unregistering=false;
+	mutex_unlock(&cooling->lock);
 	return 0;
 }
 

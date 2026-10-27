@@ -8,19 +8,194 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<limits.h>
+#include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/fs/sysfs.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/core/driver.h>
 #include<kernel/interaction/display/backlight.h>
 
 static spinlock backlight_devices_lock=spinlock_initiator;
 static backlight_device*backlight_devices;
+
+enum backlight_sysfs_kind{
+	BACKLIGHT_SYSFS_MAX,BACKLIGHT_SYSFS_BRIGHTNESS,
+	BACKLIGHT_SYSFS_ACTUAL,BACKLIGHT_SYSFS_TYPE,
+};
+
+typedef struct backlight_sysfs_file{
+	sysfs_attribute attribute;
+	backlight_device*backlight;
+	enum backlight_sysfs_kind kind;
+	char path[];
+}backlight_sysfs_file;
+
+static int backlight_sysfs_hold(backlight_device*backlight){
+	int r=0;
+	spinlock_lock(&backlight_devices_lock);
+	if(!backlight->registered||backlight->unregistering)r=ENODEV;
+	else if(__atomic_load_n(&backlight->sysfs_callbacks,__ATOMIC_RELAXED)==UINT_MAX)
+		r=EOVERFLOW;
+	else __atomic_add_fetch(&backlight->sysfs_callbacks,1,__ATOMIC_RELAXED);
+	spinlock_unlock(&backlight_devices_lock);
+	return r;
+}
+
+static void backlight_sysfs_put(backlight_device*backlight){
+	if(__atomic_sub_fetch(&backlight->sysfs_callbacks,1,__ATOMIC_ACQ_REL))
+		return;
+	wait_queue_wake_all(&backlight->sysfs_wait);
+}
+
+static int backlight_sysfs_render_held(
+	const backlight_sysfs_file*file,char**out,size_t*length
+){
+	unsigned value=0;
+	char*buffer;
+	int r,used;
+	if(file->kind==BACKLIGHT_SYSFS_TYPE){
+		if(!(buffer=malloc(4)))return ENOMEM;
+		memcpy(buffer,"raw\n",4),used=4;
+		goto done;
+	}
+	if(file->kind==BACKLIGHT_SYSFS_MAX)value=file->backlight->max_brightness;
+	else if((r=backlight_get_brightness(file->backlight,&value))!=0)return r;
+	if(!(buffer=malloc(32)))return ENOMEM;
+	used=snprintf(buffer,32,"%u\n",value);
+done:
+	if(used<0){free(buffer);return EIO;}
+	*out=buffer,*length=(size_t)used;
+	return 0;
+}
+
+static int backlight_sysfs_render(
+	const backlight_sysfs_file*file,char**out,size_t*length
+){
+	int r=backlight_sysfs_hold(file->backlight);
+	if(!r){
+		r=backlight_sysfs_render_held(file,out,length);
+		backlight_sysfs_put(file->backlight);
+	}
+	return r;
+}
+
+static int backlight_sysfs_size(void*context,size_t*size){
+	char*buffer;
+	int r=backlight_sysfs_render(context,&buffer,size);
+	if(!r)free(buffer);
+	return r;
+}
+
+static int backlight_sysfs_read(
+	void*context,uint64_t offset,void*out,size_t size,size_t*done
+){
+	char*buffer;
+	size_t length;
+	int r=backlight_sysfs_render(context,&buffer,&length);
+	if(r)return r;
+	*done=offset<length?MIN(size,length-(size_t)offset):0;
+	if(*done)memcpy(out,buffer+(size_t)offset,*done);
+	free(buffer);
+	return 0;
+}
+
+static int backlight_sysfs_write_held(void*context,const void*buffer,size_t size){
+	const backlight_sysfs_file*file=context;
+	uint64_t value;
+	int r;
+	if(file->kind!=BACKLIGHT_SYSFS_BRIGHTNESS)return EACCES;
+	if((r=sysfs_parse_u64(buffer,size,&value)))return r;
+	if(value>UINT_MAX)return EINVAL;
+	return backlight_set_brightness(file->backlight,(unsigned)value);
+}
+
+static int backlight_sysfs_write(void*context,const void*buffer,size_t size){
+	const backlight_sysfs_file*file=context;
+	backlight_device*backlight=file->backlight;
+	int r=backlight_sysfs_hold(backlight);
+	if(!r){
+		r=backlight_sysfs_write_held(context,buffer,size);
+		backlight_sysfs_put(backlight);
+	}
+	return r;
+}
+
+static backlight_sysfs_file*backlight_sysfs_create(
+	backlight_device*backlight,enum backlight_sysfs_kind kind,
+	const char*name,bool writeable
+){
+	char path[128];
+	int used=snprintf(
+		path,sizeof(path),"/class/backlight/%s/%s",backlight->name,name
+	);
+	backlight_sysfs_file*file;
+	if(used<0||(size_t)used>=sizeof(path))return NULL;
+	if(!(file=zalloc(sizeof(*file)+(size_t)used+1)))return NULL;
+	memcpy(file->path,path,(size_t)used+1);
+	file->backlight=backlight,file->kind=kind;
+	file->attribute=(sysfs_attribute){
+		.path=file->path,.mode=writeable?0644:0444,.context=file,
+		.read=backlight_sysfs_read,.get_size=backlight_sysfs_size,
+		.write=writeable?backlight_sysfs_write:NULL,
+	};
+	return file;
+}
+
+static void backlight_sysfs_free(backlight_device*backlight){
+	if(backlight->sysfs_files)for(size_t i=0;i<backlight->sysfs_count;i++)
+		free(backlight->sysfs_files[i]);
+	free(backlight->sysfs_files);
+	backlight->sysfs_files=NULL,backlight->sysfs_count=0;
+}
+
+static int backlight_sysfs_add(backlight_device*backlight){
+	static const char*const names[]={
+		"max_brightness","brightness","actual_brightness","type",
+	};
+	static const enum backlight_sysfs_kind kinds[]={
+		BACKLIGHT_SYSFS_MAX,BACKLIGHT_SYSFS_BRIGHTNESS,
+		BACKLIGHT_SYSFS_ACTUAL,BACKLIGHT_SYSFS_TYPE,
+	};
+	backlight_sysfs_file**files;
+	size_t count=ARRAY_SIZE(names);
+	int r;
+	if(!(files=calloc(count,sizeof(*files))))return ENOMEM;
+	for(size_t i=0;i<count;i++)
+		if(!(files[i]=backlight_sysfs_create(
+			backlight,kinds[i],names[i],kinds[i]==BACKLIGHT_SYSFS_BRIGHTNESS
+		))){
+			r=ENOMEM;
+			goto fail;
+		}
+	if((r=sysfs_register_attributes((const sysfs_attribute*const*)files,count))!=0)
+		goto fail;
+	backlight->sysfs_files=(struct sysfs_attribute**)files;
+	backlight->sysfs_count=count;
+	return 0;
+fail:
+	for(size_t i=0;i<count;i++)free(files[i]);
+	free(files);
+	return r;
+}
+
+static int backlight_sysfs_remove(backlight_device*backlight){
+	int r;
+	if(!backlight->sysfs_files)return 0;
+	if((r=sysfs_unregister_attributes(
+		(const sysfs_attribute*const*)backlight->sysfs_files,
+		backlight->sysfs_count
+	))!=0)return r;
+	backlight_sysfs_free(backlight);
+	return 0;
+}
 
 static bool backlight_node_equal(const of_node*a,const of_node*b){
 	return a&&b&&a->fdt==b->fdt&&a->node==b->node;
@@ -28,15 +203,22 @@ static bool backlight_node_equal(const of_node*a,const of_node*b){
 
 int backlight_device_register(backlight_device*backlight){
 	backlight_device*iter;
+	int r;
 	bool invalid=!backlight||!backlight->name||!*backlight->name||!backlight->dev||!backlight->ops;
 	if(!invalid)invalid=!backlight->ops->set_brightness||!backlight->max_brightness||backlight->brightness>backlight->max_brightness;
+	if(!invalid)invalid=strchr(backlight->name,'/');
 	if(unlikely(invalid))return EINVAL;
 	mutex_init(&backlight->lock,backlight->name);
+	backlight->sysfs_wait=wait_queue_initiator("backlight-sysfs");
+	__atomic_store_n(&backlight->sysfs_callbacks,0,__ATOMIC_RELAXED);
+	backlight->sysfs_files=NULL,backlight->sysfs_count=0;
+	if((r=backlight_sysfs_add(backlight))!=0)return r;
 	spinlock_lock(&backlight_devices_lock);
 	for(iter=backlight_devices;iter;iter=iter->next)
 		if(iter==backlight||iter->dev==backlight->dev||!strcmp(iter->name,backlight->name))break;
 	if(iter||backlight->registered){
 		spinlock_unlock(&backlight_devices_lock);
+		(void)backlight_sysfs_remove(backlight);
 		return EEXIST;
 	}
 	backlight->next=backlight_devices;
@@ -64,7 +246,18 @@ int backlight_device_unregister(backlight_device*backlight){
 	}
 	backlight->unregistering=true;
 	spinlock_unlock(&backlight_devices_lock);
+	if((r=backlight_sysfs_remove(backlight))!=0){
+		spinlock_lock(&backlight_devices_lock);
+		backlight->unregistering=false;
+		spinlock_unlock(&backlight_devices_lock);
+		return r;
+	}
+	(void)wait_event(
+		&backlight->sysfs_wait,
+		!__atomic_load_n(&backlight->sysfs_callbacks,__ATOMIC_ACQUIRE)
+	);
 	if((r=backlight_disable(backlight))!=0&&r!=ENODEV){
+		(void)backlight_sysfs_add(backlight);
 		spinlock_lock(&backlight_devices_lock);
 		backlight->unregistering=false;
 		spinlock_unlock(&backlight_devices_lock);

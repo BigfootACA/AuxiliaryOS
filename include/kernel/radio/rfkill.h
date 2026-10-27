@@ -40,6 +40,10 @@ struct rfkill{
 	const rfkill_ops*ops;
 	void*private;
 	mutex lock;
+	unsigned id;
+	unsigned users;
+	struct sysfs_attribute**sysfs_files;
+	size_t sysfs_count;
 	rfkill*next;
 	bool blocked;
 	bool registered;
@@ -54,5 +58,8 @@ extern int rfkill_unregister(rfkill*rfk);
 extern int rfkill_set_block(rfkill*rfk,bool blocked);
 extern int rfkill_get_blocked(rfkill*rfk,bool*blocked);
 extern rfkill*rfkill_find_by_name(const char*name);
+extern int rfkill_put(rfkill*rfk);
+extern int rfkill_sysfs_add(rfkill*rfk);
+extern int rfkill_sysfs_remove(rfkill*rfk);
 
 #endif

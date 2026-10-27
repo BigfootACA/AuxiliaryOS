@@ -10,6 +10,11 @@ thermal_cooling_device*thermal_cooling_devices;
 thermal_zone*thermal_zones;
 thermal_tree*thermal_trees;
 task*thermal_worker;
+static int(*thermal_parse_test_hook)(thermal_zone*);
+
+void thermal_parse_test_set_hook(int(*hook)(thermal_zone*)){
+	thermal_parse_test_hook=hook;
+}
 
 int thermal_lock(mutex*lock){
 	int r=mutex_lock(lock);
@@ -47,10 +52,11 @@ static void thermal_zone_free(thermal_zone*zone){
 	free(zone);
 }
 
-static void thermal_zone_list_free(thermal_zone*zones){
+static void thermal_zone_list_discard(thermal_zone*zones){
 	while(zones){
 		thermal_zone*next=zones->next;
-		thermal_zone_free(zones);
+		/* Retirement drains callbacks before the zone storage is released. */
+		if(!thermal_zone_sysfs_remove(zones))thermal_zone_free(zones);
 		zones=next;
 	}
 }
@@ -200,15 +206,16 @@ int thermal_parse_tree_locked(device*dev){
 		if(!fdt_is_enabled(tree,node))continue;
 		r=thermal_zone_parse(tree,holder,node,&zone);
 		if(r==ENOENT||r==EINVAL||r==ENODEV)continue;
-		if(r){
-			thermal_zone_list_free(local);
-			free(parsed);
-			return r;
-		}
+		if(r)goto discard;
 		if(!local)local=zone;
 		else tail->next=zone;
 		tail=zone;
 	}
+	r=0;
+	for(zone=local;zone;zone=zone->next)
+		if((r=thermal_zone_sysfs_add(zone))!=0)break;
+		else if(thermal_parse_test_hook&&(r=thermal_parse_test_hook(zone))!=0)break;
+	if(r)goto discard;
 	if(tail){
 		tail->next=thermal_zones;
 		thermal_zones=local;
@@ -216,6 +223,13 @@ int thermal_parse_tree_locked(device*dev){
 	parsed->next=thermal_trees;
 	thermal_trees=parsed;
 	return 0;
+discard:
+	/* Zone reads take the registry lock, so drain them without it. */
+	mutex_unlock(&thermal_registry_lock);
+	thermal_zone_list_discard(local);
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	free(parsed);
+	return r;
 }
 
 int thermal_device_get_temp_locked(thermal_device*thermal,unsigned channel,int*millidegrees){

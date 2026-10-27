@@ -10,8 +10,10 @@
 
 #define TAG "clock"
 #include"clock-core.h"
+#include<kernel/task/sync.h>
 
 spinlock clock_lock=spinlock_initiator;
+static mutex clock_registration_lock=mutex_initiator("clock-registration");
 static clk_provider*providers;
 static clk_hw*clocks;
 static clk*handles;
@@ -41,16 +43,26 @@ clk_hw*hw_parent(clk_hw*hw){
 
 int clk_hw_register(clk_hw*hw){
 	clk_hw*it;
+	int r;
 	if(unlikely(!hw||!hw->name||!hw->ops))RET(EINVAL);
+	(void)mutex_lock_uninterruptible(&clock_registration_lock);
 	spinlock_lock(&clock_lock);
 	for(it=clocks;it;it=it->next)if(it==hw||strcmp(it->name,hw->name)==0)break;
 	if(it){
 		spinlock_unlock(&clock_lock);
+		mutex_unlock(&clock_registration_lock);
 		RET(EEXIST);
 	}
+	spinlock_unlock(&clock_lock);
+	if((r=clk_sysfs_add(hw))!=0){
+		mutex_unlock(&clock_registration_lock);
+		return r;
+	}
+	spinlock_lock(&clock_lock);
 	hw->next=clocks;
 	clocks=hw;
 	spinlock_unlock(&clock_lock);
+	mutex_unlock(&clock_registration_lock);
 	return 0;
 }
 
@@ -66,6 +78,7 @@ int clk_hw_bulk_unregister(clk_hw*const*hws,size_t count){
 	unsigned parent;
 	int r=0;
 	if(unlikely(count&&!hws))RET(EINVAL);
+	(void)mutex_lock_uninterruptible(&clock_registration_lock);
 	spinlock_lock(&clock_lock);
 	for(i=0;i<count&&!r;i++){
 		if(!(hw=hws[i]))continue;
@@ -101,9 +114,25 @@ int clk_hw_bulk_unregister(clk_hw*const*hws,size_t count){
 		for(at=&clocks;*at&&*at!=hw;at=&(*at)->next);
 		*at=hw->next;
 		hw->next=NULL;
-		hw->provider=NULL;
 	}
 	spinlock_unlock(&clock_lock);
+	for(i=0;i<count&&!r;i++)
+		if(hws[i]&&(r=clk_sysfs_withdraw(hws[i]))!=0){
+			size_t failed=i;
+			while(i<failed)(void)clk_sysfs_restore(hws[i++]);
+			spinlock_lock(&clock_lock);
+			while(i){
+				if((hw=hws[--i])){
+					hw->next=clocks;
+					clocks=hw;
+				}
+			}
+			spinlock_unlock(&clock_lock);
+			break;
+		}
+	for(i=0;i<count&&!r;i++)if(hws[i])hws[i]->provider=NULL;
+	if(!r)for(i=0;i<count;i++)if(hws[i])clk_sysfs_discard(hws[i]);
+	mutex_unlock(&clock_registration_lock);
 	return r;
 }
 

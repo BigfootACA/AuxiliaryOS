@@ -254,6 +254,10 @@ static uint64_t hw_get_rate(clk_hw*hw){
 	return parent_rate;
 }
 
+uint64_t clk_hw_get_rate(clk_hw*hw){
+	return hw_get_rate(hw);
+}
+
 uint64_t clk_get_rate(clk*clock){
 	if(unlikely(!clock||!clock->hw)){
 		SETERR(EINVAL);

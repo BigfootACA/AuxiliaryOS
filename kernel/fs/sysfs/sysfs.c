@@ -166,9 +166,11 @@ static int sysfs_open_dynamic(file *parent, file **out, const char *name, const 
 
 static int sysfs_open(file*parent,file**out,const char*name,file_flag flag){
 	const sysfs_node*parent_node,*node;
+	const sysfs_attribute*value=NULL;
 	sysfs_attribute_entry*attribute=NULL;
 	char path[FILE_PATH_MAX];
 	file*fo;
+	int error;
 	if(unlikely(!parent||!out||!name))RET(EINVAL);
 	if(unlikely(flag&FILE_CREATE))RET(EROFS);
 	if(unlikely(!(parent_node=parent->userdata)))RET(EBADF);
@@ -176,30 +178,36 @@ static int sysfs_open(file*parent,file**out,const char*name,file_flag flag){
 	CHKRET(sysfs_build_path(parent_node,name,path,sizeof(path)));
 	node=sysfs_node_by_path(path);
 	if (!node) {
-		int error = sysfs_attribute_acquire(path, &attribute);
+		error = sysfs_attribute_acquire(path, &attribute);
 
 		if (error == ENOENT && sysfs_attribute_directory(path))
 			return sysfs_open_dynamic(parent, out, name, path);
 		if (error)
 			return error;
+		if ((error=sysfs_attribute_hold(attribute,&value))!=0) {
+			sysfs_attribute_release(attribute);
+			return error;
+		}
 	}
-	if ((flag & FILE_WRITE) && (!attribute || !sysfs_attribute_value(attribute)->write)) {
+	if ((flag & FILE_WRITE) && (!attribute || !value->write)) {
+		if(attribute)sysfs_attribute_drop(attribute);
 		sysfs_attribute_release(attribute);
 		return EACCES;
 	}
 	fo=file_new_child(parent,name,node?node->type:FILE_NORMAL);
 	if(!fo){
+		if(attribute)sysfs_attribute_drop(attribute);
 		sysfs_attribute_release(attribute);
 		RET(ENOMEM);
 	}
 	if(node)sysfs_attach(fo,node);
 	else{
-		const sysfs_attribute*value=sysfs_attribute_value(attribute);
 		fo->private=attribute;
 		fo->userdata=NULL;
 		fo->type=FILE_NORMAL;
 		fo->mode=value->mode?:0444;
 		fo->ino=(uint64_t)(uintptr_t)value;
+		sysfs_attribute_drop(attribute);
 	}
 	*out=fo;
 	return 0;
@@ -234,12 +242,16 @@ static int sysfs_readdir(file*fo,size_t index,char*name,size_t len){
 }
 
 static int sysfs_get_size(file*fo,size_t*size){
+	const sysfs_attribute*attribute;
+	int r;
 	if(unlikely(!fo||!size))RET(EINVAL);
 	if(fo->private){
-		const sysfs_attribute*attribute=sysfs_attribute_value(fo->private);
+		if((r=sysfs_attribute_hold(fo->private,&attribute)))return r;
 		*size=0;
-		if(attribute->get_size)return attribute->get_size(attribute->context,size);
-		return 0;
+		if(attribute->get_size)r=attribute->get_size(attribute->context,size);
+		else r=0;
+		sysfs_attribute_drop(fo->private);
+		return r;
 	}
 	if(unlikely(!fo->userdata))RET(EBADF);
 	*size=0;
@@ -247,14 +259,19 @@ static int sysfs_get_size(file*fo,size_t*size){
 }
 
 static int sysfs_read(file*fo,void*buffer,size_t length,size_t*done){
+	const sysfs_attribute*attribute;
+	size_t copied=0;
+	int error;
 	if(!fo||(!buffer&&length)||!done)return EINVAL;
 	*done=0;
 	if(fo->type==FILE_FOLDER)return EISDIR;
 	if(!fo->private)return EBADF;
 	if(fo->pos<0)return EINVAL;
-	const sysfs_attribute*attribute=sysfs_attribute_value(fo->private);
-	size_t copied=0;
-	int error=attribute->read(attribute->context,(uint64_t)fo->pos,buffer,length,&copied);
+	if(!length)return 0;
+	if((error=sysfs_attribute_hold(fo->private,&attribute)))return error;
+	error=attribute->read(attribute->context,(uint64_t)fo->pos,buffer,length,&copied);
+	sysfs_attribute_drop(fo->private);
+	if(error)return copied?EIO:error;
 	if(copied>length||copied>(uint64_t)INT64_MAX-(uint64_t)fo->pos)return EOVERFLOW;
 	if(!error){
 		fo->pos+=(off_t)copied;
@@ -266,23 +283,30 @@ static int sysfs_read(file*fo,void*buffer,size_t length,size_t*done){
 static int sysfs_write(file*fo,const void*buffer,size_t length,size_t*done){
 	const sysfs_attribute*attribute;
 	int error;
-	if(!fo||(!buffer&&length)||!done)return EINVAL;
+	if(!fo||!buffer||!length||!done)return EINVAL;
 	*done=0;
 	if(fo->type==FILE_FOLDER)return EISDIR;
 	if(!fo->private)return EBADF;
-	attribute=sysfs_attribute_value(fo->private);
-	if(!attribute->write)return EACCES;
-	if((error=attribute->write(attribute->context,buffer,length))==0)*done=length;
+	if((error=sysfs_attribute_hold(fo->private,&attribute)))return error;
+	if(!attribute->write)error=EACCES;
+	else error=attribute->write(attribute->context,buffer,length);
+	sysfs_attribute_drop(fo->private);
+	if(!error)*done=length;
 	return error;
 }
 
 /* Shell redirection opens with O_TRUNC; as on Linux, an attribute has no length to cut. */
 static int sysfs_truncate(file*fo,size_t size){
+	const sysfs_attribute*attribute;
+	int error;
 	(void)size;
 	if(!fo)return EINVAL;
 	if(fo->type==FILE_FOLDER)return EISDIR;
-	if(!fo->private||!sysfs_attribute_value(fo->private)->write)return EACCES;
-	return 0;
+	if(!fo->private)return EACCES;
+	if((error=sysfs_attribute_hold(fo->private,&attribute)))return error;
+	error=attribute->write?0:EACCES;
+	sysfs_attribute_drop(fo->private);
+	return error;
 }
 
 static int sysfs_statfs(filesystem*fs,struct statfs*st){

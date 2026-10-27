@@ -56,6 +56,11 @@ typedef struct thermal_zone{
 	const char*name;
 	int node;
 	int sensor_node;
+	unsigned id;
+	struct sysfs_attribute**sysfs_files;
+	size_t sysfs_count;
+	unsigned sysfs_callbacks;
+	wait_queue sysfs_wait;
 	uint32_t sensor_channel;
 	unsigned polling_delay_ms;
 	unsigned passive_delay_ms;
@@ -90,9 +95,14 @@ extern void thermal_ref_get(unsigned*users);
 extern void thermal_ref_put(unsigned*users);
 extern bool thermal_same_provider(device*dev,fdt tree,int node);
 extern int thermal_parse_tree_locked(device*dev);
+extern void thermal_parse_test_set_hook(int(*hook)(thermal_zone*));
 extern int thermal_device_get_temp_locked(thermal_device*thermal,unsigned channel,int*millidegrees);
 extern int thermal_device_set_trip_locked(thermal_device*thermal,unsigned channel,int millidegrees);
 extern void thermal_rebind_locked(void);
 extern unsigned thermal_update_zone(thermal_zone*zone);
+extern int thermal_zone_sysfs_add(thermal_zone*zone);
+extern int thermal_zone_sysfs_remove(thermal_zone*zone);
+extern int thermal_cooling_sysfs_add(thermal_cooling_device*cooling);
+extern int thermal_cooling_sysfs_remove(thermal_cooling_device*cooling);
 
 #endif

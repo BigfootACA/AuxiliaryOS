@@ -35,6 +35,9 @@ struct regulator_dev{
 	regulator_dev*supply;
 	regulator_notifier*notifiers;
 	mutex lock;
+	unsigned id;
+	struct sysfs_attribute**sysfs_files;
+	size_t sysfs_count;
 	unsigned use_count;
 	unsigned open_count;
 	int load_uA;
@@ -55,5 +58,9 @@ struct regulator{
 
 extern int regulator_voltage_at(regulator_dev*rdev,unsigned selector);
 extern bool regulator_voltage_allowed(regulator_dev*rdev,int uv);
+extern int regulator_sysfs_add(regulator_dev*rdev);
+extern int regulator_sysfs_withdraw(regulator_dev*rdev);
+extern int regulator_sysfs_restore(regulator_dev*rdev);
+extern void regulator_sysfs_discard(regulator_dev*rdev);
 
 #endif

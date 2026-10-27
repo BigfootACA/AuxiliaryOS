@@ -307,6 +307,10 @@ regulator_dev*regulator_register(const regulator_desc*desc,const regulator_confi
 		rdev->dev,"%s: cannot apply %u-%u uV: %s",rdev->name,
 		rdev->constraints.min_uV,rdev->constraints.max_uV,strerror(r)
 	);
+	if((r=regulator_sysfs_add(rdev))!=0){
+		(void)regulator_unregister(rdev);
+		EPRET(r);
+	}
 	if(rdev->constraints.boot_on||rdev->constraints.always_on){
 		memzero(stack,sizeof(stack));
 		if((r=enable_rdev(rdev,stack,0))){
@@ -377,14 +381,27 @@ int regulator_bulk_unregister(regulator_dev*const*rdevs,size_t count){
 			break;
 		}
 	}while((l=list_next_ext(l)));
-	if(!r)for(i=0;i<count;i++){
-		rdev=rdevs[i];
-		list_obj_del_data(&regulators,rdev,NULL);
-		rdev->registered=false;
-	}
+	/* Consumer lookup skips these rails while their files drain below. */
+	if(!r)for(i=0;i<count;i++)rdevs[i]->registered=false;
 	spinlock_unlock(&regulator_lock);
 	if(r)return r;
-	for(i=0;i<count;i++)free(rdevs[i]);
+	for(i=0;i<count;i++){
+		if((r=regulator_sysfs_withdraw(rdevs[i]))!=0){
+			size_t failed=i;
+			while(i<failed)(void)regulator_sysfs_restore(rdevs[i++]);
+			spinlock_lock(&regulator_lock);
+			for(j=0;j<count;j++)rdevs[j]->registered=true;
+			spinlock_unlock(&regulator_lock);
+			return r;
+		}
+	}
+	spinlock_lock(&regulator_lock);
+	for(i=0;i<count;i++)list_obj_del_data(&regulators,rdevs[i],NULL);
+	spinlock_unlock(&regulator_lock);
+	for(i=0;i<count;i++){
+		regulator_sysfs_discard(rdevs[i]);
+		free(rdevs[i]);
+	}
 	return 0;
 }
 

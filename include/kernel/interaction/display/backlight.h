@@ -29,7 +29,11 @@ struct backlight_device{
 	unsigned brightness;
 	unsigned max_brightness;
 	unsigned users;
+	unsigned sysfs_callbacks;
 	mutex lock;
+	wait_queue sysfs_wait;
+	struct sysfs_attribute**sysfs_files;
+	size_t sysfs_count;
 	backlight_device*next;
 	bool registered;
 	bool enabled;

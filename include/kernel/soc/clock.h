@@ -75,6 +75,8 @@ struct clk_hw{
 	unsigned int enable_count;
 	unsigned int boot_handoff_count;
 	clk_provider*provider;
+	struct sysfs_attribute**sysfs_files;
+	size_t sysfs_count;
 	clk_hw*next;
 	clk_hw*parent_storage;
 	void*private;
@@ -131,6 +133,7 @@ struct clk_mux{
 };
 
 extern int clk_hw_register(clk_hw*hw);
+extern uint64_t clk_hw_get_rate(clk_hw*hw);
 extern int clk_boot_handoff_register(device *consumer);
 extern int clk_boot_handoff_complete(device *consumer);
 extern void clk_boot_handoff_cancel(device *consumer);

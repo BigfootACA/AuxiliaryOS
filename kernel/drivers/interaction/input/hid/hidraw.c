@@ -518,13 +518,10 @@ static void hidraw_publish_descriptor(hidraw_device *device, hid_device *hid)
 static void hidraw_retire_descriptor(hidraw_device *device)
 {
 	for (unsigned int i = 0; i < ARRAY_SIZE(device->descriptor_files); i++) {
-		int r;
-
 		if (!device->descriptor_published[i])
 			continue;
-		/* Open sysfs readers pin the attribute; wait for them like devfs. */
-		while ((r = sysfs_unregister_attribute(&device->descriptor_files[i])) == EBUSY)
-			task_yield();
+		/* Retirement fences open readers and waits for active callbacks. */
+		(void)sysfs_unregister_attribute(&device->descriptor_files[i]);
 		device->descriptor_published[i] = false;
 	}
 	free(device->descriptor);

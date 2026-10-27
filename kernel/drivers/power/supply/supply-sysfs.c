@@ -335,7 +335,7 @@ static struct power_supply_sysfs_file*power_supply_sysfs_file_create(
 	return file;
 }
 
-/* Withdraws the first count files, putting back any it took if one is still open. */
+/* Withdraws the first count files, putting back any it took on failure. */
 static int power_supply_sysfs_withdraw(struct power_supply_sysfs_file**files,size_t count){
 	for(size_t index=0;index<count;index++){
 		int r=sysfs_unregister_attribute(&files[index]->attribute);

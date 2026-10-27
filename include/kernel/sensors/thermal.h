@@ -61,6 +61,11 @@ struct thermal_cooling_device{
 	const thermal_cooling_device_ops*ops;
 	void*private;
 	mutex lock;
+	unsigned id;
+	struct sysfs_attribute**sysfs_files;
+	size_t sysfs_count;
+	unsigned sysfs_callbacks;
+	wait_queue sysfs_wait;
 	thermal_cooling_device*next;
 	unsigned users;
 	unsigned governor_current;

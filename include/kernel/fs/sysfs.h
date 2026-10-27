@@ -16,12 +16,22 @@ typedef struct sysfs_attribute{
 	int(*write)(void*context,const void*buffer,size_t size);
 }sysfs_attribute;
 
-/* Attributes beneath existing sysfs directories. Descriptor/path
- * stay immutable and context stays alive until unregister succeeds. Open files
- * pin the owner; unregister returns EBUSY while any remain. Callbacks run outside
+/* Attributes beneath existing sysfs directories. Descriptor/path and context
+ * stay alive until unregister returns; retirement then fences open files and
+ * waits for callbacks already running before the context may be released.
+ * Later reads and writes on those files fail with ENODEV. Callbacks run outside
  * registry locks and synchronize their own state. */
 extern int sysfs_register_attribute(const sysfs_attribute*attribute);
 extern int sysfs_unregister_attribute(const sysfs_attribute*attribute);
+extern int sysfs_register_attributes(
+	const sysfs_attribute*const*attributes,size_t count
+);
+extern int sysfs_unregister_attributes(
+	const sysfs_attribute*const*attributes,size_t count
+);
+/* Whole store input: decimal digits plus at most one trailing newline. */
+extern int sysfs_parse_u64(const void*buffer,size_t size,uint64_t*value);
+extern int sysfs_parse_i64(const void*buffer,size_t size,int64_t*value);
 extern int sysfs_init(void);
 
 #endif
