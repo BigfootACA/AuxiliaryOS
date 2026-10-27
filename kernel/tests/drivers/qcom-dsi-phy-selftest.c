@@ -114,7 +114,8 @@ static int qcom_dsi_phy_clock_selftest(void){
 	      "propagate byte rates and round pixel output to a real PHY postdivider");
 	check(qcom_dsi_phy_test_adopt(1,false,true,189210000,0x21),"adopt D-PHY from the divided bit-clock mux");
 	check(qcom_dsi_phy_test_adopt(3,true,true,108120000,0x21),"adopt C-PHY from the VCO two-sevenths mux");
-	check(qcom_dsi_phy_test_adopt(0,false,false,0,0x21),"reject the undefined D-PHY pixel mux");
+	check(qcom_dsi_phy_test_adopt(0,false,true,378420000,0x21),"adopt D-PHY from the direct bit-clock mux");
+	check(qcom_dsi_phy_test_adopt(0,true,true,378420000,0x21),"adopt C-PHY from the direct bit-clock mux");
 	check(qcom_dsi_phy_test_adopt(2,false,false,0,0x21),"reject an unsupported pixel mux");
 	check(qcom_dsi_phy_test_adopt(1,true,false,0,0x21),"reject the D-PHY pixel mux on C-PHY");
 	check(qcom_dsi_phy_test_adopt(2,true,false,0,0x21),"reject an unsupported C-PHY pixel mux");

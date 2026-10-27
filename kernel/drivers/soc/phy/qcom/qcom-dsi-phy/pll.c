@@ -614,9 +614,9 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 	lock = pll_read(d, v7 ? 0x1b0 : 0x1a0);
 	dev_dbg(d->dev, "firmware PLL: lock %#x multiplier %#x dividers %#x mux %u, wanted %#x bit divider %u at %llu Hz",
 		 lock, running_dec, running_dividers, running_mux, dec, bit_div, (unsigned long long)d->vco_rate);
-	/* Downstream CLK_CFG1 selects D-PHY with 1 and C-PHY with 3. */
+	/* Both PHY modes can use the bit clock; C-PHY also has VCO * 2/7. */
 	if (!(lock & BIT(0)) || running_dec != dec || (running_dividers & 0xfU) != bit_div || !running_pixel_div ||
-	    running_mux != (d->cphy ? 3U : 1U))
+	    (d->cphy ? (running_mux != 0U && running_mux != 3U) : running_mux > 1U))
 		return ENXIO;
 	input = running_mux == 3U ? d->vco_rate * 2 / 7 : d->bit_rate;
 	d->pixel_rate = input / (running_pixel_div * (running_mux == 1 ? 2U : 1U));
