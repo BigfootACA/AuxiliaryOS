@@ -2,6 +2,7 @@
 
 #include"ui.h"
 #include<gui/lvgl-fonts.h>
+#include<gui/lvgl-dialog.h>
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
 #include<errno.h>
@@ -37,7 +38,7 @@ struct busmgr_target{
 };
 
 struct busmgr_call_dialog{
-	lv_obj_t*dialog;
+	aux_lv_dialog*dialog;
 	lv_obj_t*input_field;
 	lv_obj_t*input;
 	lv_obj_t*result_box;
@@ -71,7 +72,7 @@ struct busmgr_ui{
 	lv_obj_t*tabs;
 	lv_obj_t*pages[BUSMGR_TAB_COUNT];
 	lv_obj_t*events_text;
-	lv_obj_t*value_dialog;
+	aux_lv_dialog*value_dialog;
 	busmgr_call_dialog*call;
 	uint32_t stale_tabs;
 	bool tree_empty;
@@ -141,11 +142,6 @@ static const char*property_text(
 		case BUSMGR_VALUE_UNAVAILABLE:return _("(unavailable)");
 		default:return _("(unreadable)");
 	}
-}
-
-static void size_dialog(lv_obj_t*dialog){
-	lv_obj_set_width(dialog,LV_PCT(92));
-	lv_obj_set_style_max_width(dialog,aux_m3_dp(BUSMGR_DIALOG_WIDTH),0);
 }
 
 static void trace_dialog_geometry(const char*kind,lv_obj_t*dialog){
@@ -342,31 +338,42 @@ static void add_empty(lv_obj_t*parent,const char*text){
 	lv_obj_set_style_pad_ver(label,aux_m3_dp(24),0);
 }
 
-static void close_dialog(lv_event_t*event){
-	lv_obj_t*dialog=lv_event_get_user_data(event);
-	if(dialog==busmgr_main.value_dialog)busmgr_main.value_dialog=NULL;
-	if(dialog)aux_m3_dialog_close(dialog);
-}
+typedef struct busmgr_value_build{const char*value;}busmgr_value_build;
 
-static void value_dialog(const char*path,const char*name,const char*value){
-	lv_obj_t*dialog=aux_m3_dialog(NULL,name,path);
-	lv_obj_t*content=lv_msgbox_get_content(dialog);
+static void build_value_dialog(lv_obj_t*content,void*opaque){
+	busmgr_value_build*build=opaque;
 	lv_obj_t*box=lv_obj_create(content);
 	lv_obj_t*text=lv_label_create(box);
-	lv_obj_t*button;
-	busmgr_main.value_dialog=dialog;
-	trace("value path=%s name=%s",path,name);
-	size_dialog(dialog);
 	lv_obj_set_size(box,LV_PCT(100),aux_m3_dp(180));
 	lv_obj_set_scroll_dir(box,LV_DIR_VER);
-	lv_label_set_text(text,value?value:"");
+	lv_label_set_text(text,build->value?build->value:"");
 	lv_label_set_long_mode(text,LV_LABEL_LONG_WRAP);
 	lv_obj_set_width(text,LV_PCT(100));
 	lv_obj_set_style_text_font(text,aux_lv_font_px(14),0);
-	button=aux_m3_dialog_action(dialog,_("Close"));
-	lv_obj_add_event_cb(button,close_dialog,LV_EVENT_CLICKED,dialog);
-	trace_dialog_geometry("value",dialog);
-	trace_body("value-body",0,value?value:"");
+}
+
+static void value_dialog_done(
+	void*opaque,aux_lv_dialog_response response,const char*text
+){
+	(void)opaque,(void)response,(void)text;
+	busmgr_main.value_dialog=NULL;
+}
+
+static void value_dialog(const char*path,const char*name,const char*value){
+	busmgr_value_build build={value};
+	busmgr_main.value_dialog=aux_lv_dialog_show(
+		aux_lv_window_for_display(lv_obj_get_display(busmgr_main.screen)),
+		&(struct aux_lv_dialog_options){
+			.kind=AUX_LV_DIALOG_CUSTOM,.title=name,.message=path,
+			.width=BUSMGR_DIALOG_WIDTH,.build=build_value_dialog,.build_opaque=&build,
+			.accept_label=_("Close"),
+		},value_dialog_done,NULL
+	);
+	if(busmgr_main.value_dialog){
+		trace_body("value-body",0,value?value:"");
+		trace_dialog_geometry("value",aux_lv_dialog_content(busmgr_main.value_dialog));
+	}
+	trace("value path=%s name=%s",path,name);
 }
 
 static void property_clicked(lv_event_t*event){
@@ -404,12 +411,6 @@ static void refresh_properties_page(lv_obj_t*page){
 		count++;
 	}
 	if(!count)add_empty(page,_("No properties at this path"));
-}
-
-static void call_dialog_delete(lv_event_t*event){
-	busmgr_call_dialog*context=lv_event_get_user_data(event);
-	if(busmgr_main.call==context)busmgr_main.call=NULL;
-	free(context);
 }
 
 static void call_type_changed(lv_event_t*event){
@@ -458,22 +459,12 @@ static void call_dialog_call(lv_event_t*event){
 	else update_call_dialog();
 }
 
-static void method_clicked(lv_event_t*event){
-	busmgr_target*target=lv_event_get_user_data(event);
-	busmgr_call_dialog*context;
-	lv_obj_t*content,*row,*button;
+static void build_call_dialog(lv_obj_t*content,void*opaque){
+	busmgr_call_dialog*context=opaque;
+	lv_obj_t*row;
 	static const char*const labels[]={
 		N_("None"),N_("String"),N_("Integer"),N_("Boolean"),N_("JSON"),
 	};
-	if(!target||busmgr_main.call)return;
-	if(!(context=calloc(1,sizeof(*context))))return;
-	context->type=BUSMGR_ARGUMENT_JSON;
-	snprintf(context->path,sizeof(context->path),"%s",target->path);
-	snprintf(context->name,sizeof(context->name),"%s",target->name);
-	context->dialog=aux_m3_dialog(NULL,target->name,target->path);
-	trace("method path=%s name=%s",context->path,context->name);
-	size_dialog(context->dialog);
-	content=lv_msgbox_get_content(context->dialog);
 	lv_obj_set_flex_flow(content,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(content,aux_m3_dp(10),0);
 	row=lv_obj_create(content);
@@ -497,13 +488,45 @@ static void method_clicked(lv_event_t*event){
 	context->result=aux_m3_text(context->result_box,AUX_M3_TEXT_BODY_SMALL,"");
 	lv_obj_set_width(context->result,LV_PCT(100));
 	lv_label_set_long_mode(context->result,LV_LABEL_LONG_WRAP);
-	button=aux_m3_dialog_action(context->dialog,_("Cancel"));
-	lv_obj_add_event_cb(button,close_dialog,LV_EVENT_CLICKED,context->dialog);
-	button=aux_m3_dialog_action(context->dialog,_("Call"));
+}
+
+static void call_dialog_done(
+	void*opaque,aux_lv_dialog_response response,const char*text
+){
+	(void)opaque,(void)response,(void)text;
+}
+
+static void call_dialog_destroy(void*opaque){
+	busmgr_call_dialog*context=opaque;
+	if(busmgr_main.call==context)busmgr_main.call=NULL;
+	free(context);
+}
+
+static void method_clicked(lv_event_t*event){
+	busmgr_target*target=lv_event_get_user_data(event);
+	busmgr_call_dialog*context;
+	lv_obj_t*button;
+	if(!target||busmgr_main.call)return;
+	if(!(context=calloc(1,sizeof(*context))))return;
+	context->type=BUSMGR_ARGUMENT_JSON;
+	snprintf(context->path,sizeof(context->path),"%s",target->path);
+	snprintf(context->name,sizeof(context->name),"%s",target->name);
+	context->dialog=aux_lv_dialog_show(
+		aux_lv_window_for_display(lv_obj_get_display(busmgr_main.screen)),
+		&(struct aux_lv_dialog_options){
+			.kind=AUX_LV_DIALOG_CUSTOM,.title=target->name,.message=target->path,
+				.width=BUSMGR_DIALOG_WIDTH,.cancel_label=_("Cancel"),
+				.build=build_call_dialog,.build_opaque=context,
+				.destroy=call_dialog_destroy,.destroy_opaque=context,
+			},call_dialog_done,context
+	);
+	if(!context->dialog){free(context);return;}
+	trace("method path=%s name=%s",context->path,context->name);
+	button=aux_lv_dialog_action(context->dialog,_("Call"),true);
 	lv_obj_add_event_cb(button,call_dialog_call,LV_EVENT_CLICKED,context);
-	lv_obj_add_event_cb(context->dialog,call_dialog_delete,LV_EVENT_DELETE,context);
+	lv_group_focus_obj(context->input);
 	busmgr_main.call=context;
-	trace_dialog_geometry("call",context->dialog);
+	trace_dialog_geometry("call",aux_lv_dialog_content(context->dialog));
 }
 
 static void refresh_methods_page(lv_obj_t*page){
@@ -851,8 +874,8 @@ void busmgr_ui_build(lv_obj_t*screen,void*opaque){
 	busmgr_main.tree_row_count=busmgr_main.tree_row_capacity=0;
 	busmgr_main.screen=screen;
 	/* A rebuild cleans the screen, but dialogs live on the top layer. */
-	if(busmgr_main.call&&busmgr_main.call->dialog)aux_m3_dialog_close(busmgr_main.call->dialog);
-	if(busmgr_main.value_dialog)aux_m3_dialog_close(busmgr_main.value_dialog);
+	if(busmgr_main.call&&busmgr_main.call->dialog)aux_lv_dialog_close(busmgr_main.call->dialog);
+	if(busmgr_main.value_dialog)aux_lv_dialog_close(busmgr_main.value_dialog);
 	busmgr_main.events_text=NULL;
 	busmgr_main.value_dialog=NULL;
 	busmgr_main.call=NULL;
