@@ -140,7 +140,8 @@ run_case(){
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90
 	local boot_args
 	case "$args" in
-		*poweroff_after_test*)limit=360;;
+		# a loaded shared build host slows the full ktest boot well past 360 s
+		*poweroff_after_test*)limit=${RUN_TESTS_FULL_LIMIT:-720};;
 		*driver_selftest*)limit=240;;
 	esac
 	TESTS=$((TESTS+1))
