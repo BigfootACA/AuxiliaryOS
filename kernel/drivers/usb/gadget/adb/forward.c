@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "usb-adb"
+#include "adb.h"
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <kernel/fs/filesystem.h>
+#include <kernel/net/socket.h>
+#include <kernel/task/handoff.h>
+#include <netinet/in.h>
+
+struct adb_forward {
+	adb_session *session;
+	file *stream;
+	task *reader;
+	uint8_t adb_buffer[ADB_MAX_PAYLOAD];
+	uint8_t net_buffer[ADB_MAX_PAYLOAD];
+	bool done;
+};
+
+static int adb_forward_transfer(file *stream, const void *data, size_t length)
+{
+	const uint8_t *at = data;
+
+	while (length) {
+		size_t done = 0;
+		int r = file_write(stream, at, length, &done);
+
+		if (r)
+			return r;
+		if (!done)
+			return ECONNRESET;
+		at += done;
+		length -= done;
+	}
+	return 0;
+}
+
+static void adb_forward_set_done(struct adb_forward *fwd)
+{
+	__atomic_store_n(&fwd->done, true, __ATOMIC_RELEASE);
+	wait_queue_wake_all(&fwd->session->state->changed);
+}
+
+static int adb_forward_reader(void *argument)
+{
+	struct adb_forward *fwd = argument;
+	adb_session *s = fwd->session;
+
+	while (!adb_session_stopped(s) &&
+	       !__atomic_load_n(&fwd->done, __ATOMIC_ACQUIRE)) {
+		size_t got = 0;
+		int r = file_read(fwd->stream, fwd->net_buffer,
+				  sizeof(fwd->net_buffer), &got);
+
+		if (r) {
+			if (r == EAGAIN || r == EINTR) {
+				task_msleep(2);
+				continue;
+			}
+			break;
+		}
+		if (!got)
+			break;
+		r = adb_stream_write(s, fwd->net_buffer, got);
+		if (r)
+			break;
+	}
+	adb_forward_set_done(fwd);
+	return 0;
+}
+
+static int adb_forward_parse_address(const char *spec, struct sockaddr_in *addr)
+{
+	const char *colon = strrchr(spec, ':');
+	const char *port_text;
+	char *end;
+	unsigned long port;
+
+	memzero(addr, sizeof(*addr));
+	addr->sin_family = AF_INET;
+	if (colon) {
+		char host[64];
+		size_t length = colon - spec;
+
+		if (length >= sizeof(host))
+			return EINVAL;
+		memcpy(host, spec, length);
+		host[length] = 0;
+		if (*host && strcmp(host, "localhost"))
+			return EACCES;
+		addr->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		port_text = colon + 1;
+	} else {
+		addr->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		port_text = spec;
+	}
+	if (!*port_text)
+		return EINVAL;
+	port = strtoul(port_text, &end, 10);
+	if (*end || !port || port > 65535)
+		return EINVAL;
+	addr->sin_port = htons((uint16_t)port);
+	return 0;
+}
+
+int adb_forward_service(adb_session *s)
+{
+	struct sockaddr_in addr;
+	socket_address sa = { .length = sizeof(addr) };
+	struct adb_forward *fwd;
+	file *stream = NULL;
+	socket *sock;
+	int r;
+
+	if (strncmp(s->destination, "tcp:", 4))
+		return ENOTSUP;
+	r = adb_forward_parse_address(s->destination + 4, &addr);
+	if (r)
+		return r;
+	fwd = zalloc(sizeof(*fwd));
+	if (!fwd)
+		return ENOMEM;
+	fwd->session = s;
+	r = socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP, &stream);
+	if (r)
+		goto fail;
+	fwd->stream = stream;
+	sock = socket_from_file(stream);
+	memcpy(sa.data, &addr, sizeof(addr));
+	r = socket_connect(sock, &sa, 0);
+	if (r)
+		goto fail;
+	fwd->reader = task_create_kernel_ex("adbd-fwd-rx", adb_forward_reader,
+					    fwd, TASK_PRIORITY_DEFAULT, false);
+	if (!fwd->reader) {
+		r = ENOMEM;
+		goto fail;
+	}
+	r = task_start(fwd->reader);
+	if (r) {
+		task_free(fwd->reader);
+		fwd->reader = NULL;
+		goto fail;
+	}
+	while (!adb_session_stopped(s) &&
+	       !__atomic_load_n(&fwd->done, __ATOMIC_ACQUIRE)) {
+		size_t got = 0;
+
+		r = adb_stream_read(s, fwd->adb_buffer,
+				    sizeof(fwd->adb_buffer), &got, false);
+		if (r) {
+			if (r == EAGAIN) {
+				task_msleep(2);
+				continue;
+			}
+			break;
+		}
+		if (!got)
+			continue;
+		r = adb_forward_transfer(stream, fwd->adb_buffer, got);
+		if (r)
+			break;
+	}
+	adb_forward_set_done(fwd);
+	(void)socket_shutdown(sock, SHUT_RDWR);
+	(void)task_join(fwd->reader, NULL);
+fail:
+	file_unref(stream);
+	free(fwd);
+	return r;
+}

@@ -330,7 +330,9 @@ int adb_service_worker(void *argument)
 	uintn_t flags;
 	int r;
 
-	if (!strcmp(s->destination, "sync:"))
+	if (!strncmp(s->destination, "tcp:", 4))
+		r = adb_forward_service(s);
+	else if (!strcmp(s->destination, "sync:"))
 		r = adb_sync_service(s);
 	else
 		r = adb_shell_service(s);

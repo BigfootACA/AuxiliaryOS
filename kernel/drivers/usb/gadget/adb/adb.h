@@ -141,6 +141,7 @@ int adb_stream_write(adb_session *session, const void *data, size_t length);
 int adb_service_worker(void *argument);
 int adb_shell_service(adb_session *session);
 int adb_sync_service(adb_session *session);
+int adb_forward_service(adb_session *session);
 int adb_auth_challenge(adb_state *state);
 int adb_auth_init(adb_state *state);
 void adb_auth_destroy(adb_state *state);
