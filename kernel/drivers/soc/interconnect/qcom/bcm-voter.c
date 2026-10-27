@@ -317,7 +317,10 @@ bcm_voter*qcom_icc_bcm_voter_get(device*dev,const char*name){
 	}
 	else if(voter)voter->users++;
 	spinlock_unlock(&voter_registry_lock);
-	if(!voter)EPRET(overflow?EOVERFLOW:EPROBE_DEFER);
+	if(!voter){
+		if(!overflow)device_defer_supplier(dev,&args.node,"qcom,bcm-voters");
+		EPRET(overflow?EOVERFLOW:EPROBE_DEFER);
+	}
 	errno=0;
 	return voter;
 }

@@ -172,6 +172,7 @@ static icc_path*icc_get_internal(device*consumer,const char*name,unsigned reques
 	of_phandle_args source;
 	of_phandle_args destination;
 	icc_path*path;
+	of_node*deferred;
 	fdt tree;
 	int index=(int)requested_index,r;
 	if(unlikely(!consumer||(tree=of_node_get_fdt(&consumer->of))==NULL))
@@ -206,8 +207,12 @@ static icc_path*icc_get_internal(device*consumer,const char*name,unsigned reques
 	if(unlikely(!(path=zalloc(sizeof(*path)))))EPRET(ENOMEM);
 	path->consumer=consumer;
 	mutex_init(&path->lock,"icc-path");
+	deferred=&source.node;
 	r=icc_resolve_endpoint(&source,&path->source);
-	if(!r)r=icc_resolve_endpoint(&destination,&path->destination);
+	if(!r){
+		deferred=&destination.node;
+		r=icc_resolve_endpoint(&destination,&path->destination);
+	}
 	if(!r){
 		path->active=true;
 		return path;
@@ -225,6 +230,7 @@ static icc_path*icc_get_internal(device*consumer,const char*name,unsigned reques
 	}
 	icc_put_provider(path->source.provider);
 	free(path);
+	if(r==EPROBE_DEFER)device_defer_supplier(consumer,deferred,"interconnects");
 	EPRET(r);
 }
 

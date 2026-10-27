@@ -66,6 +66,7 @@ int qcom_icc_xlate(icc_provider*provider,const uint32_t*args,unsigned count,icc_
 int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 	qcom_icc_provider*qp;
 	size_t acquired=0;
+	const char*stage="bcm-voters";
 	int r;
 	if(unlikely(!dev||(qp=dev->data)==NULL))return EINVAL;
 	if(unlikely(!desc||!desc->nodes||!desc->num_nodes))return EINVAL;
@@ -78,11 +79,14 @@ int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 		const char*name=desc->num_voters?desc->voters[i]:NULL;
 		if(!(qp->voters[i]=qcom_icc_bcm_voter_get(dev,name))){
 			r=errno?:EPROBE_DEFER;
+			dev_info(dev,"BCM voter %s unavailable: %s",name?:"default",strerror(r));
 			goto fail_voter;
 		}
 	}
 	qp->voter=qp->voters[0];
+	stage="command-db";
 	if((r=qcom_cmd_db_ready())!=0)goto fail_voter;
+	stage="bcm-init";
 	if((r=mutex_lock(&qcom_icc_lock))!=0)goto fail_voter;
 	for(size_t i=0;i<desc->num_bcms;i++){
 		qcom_icc_bcm*bcm=desc->bcms[i];
@@ -102,6 +106,7 @@ int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 			bcm->aux_data.unit,bcm->aux_data.width,bcm->aux_data.vcd);
 		if((r=qcom_rpmh_trace_bcm(dev,bcm->name,bcm->addr))!=0)goto fail_voter;
 	}
+	stage="qos";
 	if((r=qcom_qos_configure(qp))!=0)goto fail_voter;
 	qp->provider=(icc_provider){
 		.dev=dev,
@@ -118,13 +123,16 @@ int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 	qp->registered=true;
 	for(size_t i=0;i<desc->num_nodes;i++)
 		if(desc->nodes[i])desc->nodes[i]->boot_hold=true;
+	stage="register";
 	r=icc_provider_register(&qp->provider);
 	if(r){
 		qcom_providers=qp->next;
 		qp->next=NULL;
 		qp->registered=false;
+	}else{
+		stage="initial-vote";
+		r=qcom_initial_commit(qp);
 	}
-	else r=qcom_initial_commit(qp);
 	if(r&&!icc_provider_unregister(&qp->provider)){
 		qcom_providers=qp->next;
 		qp->next=NULL;
@@ -139,6 +147,7 @@ int qcom_icc_rpmh_probe_desc(device*dev,const qcom_icc_desc*desc){
 	fail_qos:
 	qcom_qos_release(qp);
 	fail_voter:
+	dev_info(dev,"interconnect provider %s: %s",stage,strerror(r));
 	if(acquired){
 		(void)mutex_lock_uninterruptible(&qcom_icc_lock);
 		for(size_t i=0;i<acquired;i++)qcom_bcm_put(desc->bcms[i]);
