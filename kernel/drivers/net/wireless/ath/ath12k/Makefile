@@ -17,3 +17,7 @@ target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/hw-dp.c
 target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/dp.c.o
 target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/hw-wmi.c.o
 target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/dp-htt.c.o
+target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/packet.c.o
+target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/hw-rx.c.o
+target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/rx.c.o
+target-kernel-drivers-net += $(O)/kernel/drivers/net/wireless/ath/ath12k/dp-rx.c.o

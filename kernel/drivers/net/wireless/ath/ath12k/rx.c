@@ -1,0 +1,68 @@
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
+/* Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries. */
+#include<defines.h>
+#include<errno.h>
+#include<string.h>
+#include<endian.h>
+#include"rx.h"
+
+static uint32_t get32(const void*data){
+	uint32_t value;
+	memcpy(&value,data,4);
+	return le32toh(value);
+}
+
+static uint16_t get16(const void*data){
+	uint16_t value;
+	memcpy(&value,data,2);
+	return le16toh(value);
+}
+
+int ath12k_rx_decode(const struct ath12k_rx_layout*l,
+	const void*data,size_t capacity,struct ath12k_rx_info*info){
+	struct ath12k_rx_info decoded={0};
+	uint32_t end,flags,mpdu2,mpdu4,phy;
+	unsigned pad,channel,decrypt;
+	const void*msdu,*mpdu;
+	if(!l||!data||!info)return EINVAL;
+	*info=(struct ath12k_rx_info){0};
+	if((l->tag_bytes!=4&&l->tag_bytes!=8)||l->msdu<l->tag_bytes||l->mpdu<l->tag_bytes)
+		return EINVAL;
+	if(l->size>capacity||l->msdu>l->size||l->size-l->msdu<128||
+		l->mpdu>l->size||l->size-l->mpdu<120||l->pn>112||
+		l->info2>116||l->info4>116||l->info5>116)return EMSGSIZE;
+	msdu=data+l->msdu,mpdu=data+l->mpdu;
+	end=get32(msdu+124);
+	if(!(end&BIT(31)))return EAGAIN;
+	if(((get32(msdu-l->tag_bytes)>>1)&511)!=197||
+		((get32(mpdu-l->tag_bytes)>>1)&511)!=194)return EBADMSG;
+	flags=get32(msdu+120);
+	if(flags&(BIT(12)|BIT(15)|BIT(16)|BIT(17)|BIT(22)|BIT(26)|
+		BIT(27)|BIT(28)|BIT(29)|BIT(30)|BIT(31)))return EBADMSG;
+	decrypt=(end>>10)&7;
+	if(decrypt>1)return EBADMSG;
+	unsigned msdu5=get16(msdu+42);
+	pad=(msdu5>>10)&3;
+	decoded.length=get32(msdu+72)&0x3fff;
+	if(!decoded.length||pad>capacity-l->size||decoded.length>capacity-l->size-pad)return EMSGSIZE;
+	decoded.data=data+l->size+pad;
+	decoded.first=msdu5&BIT(12),decoded.last=msdu5&BIT(13);
+	decoded.format=(get32(msdu+76)>>8)&3;
+	mpdu2=get32(mpdu+l->info2),mpdu4=get32(mpdu+l->info4);
+	decoded.cipher=mpdu4&BIT(9)?(mpdu2>>2)&15:0;
+	decoded.tid=flags&BIT(6)?16:(mpdu2>>15)&15;
+	decoded.encrypted=mpdu4&BIT(18);
+	decoded.decrypted=decoded.encrypted&&decoded.cipher!=0&&!decrypt;
+	if(decoded.encrypted&&!decoded.decrypted)return EBADMSG;
+	decoded.key=get32(mpdu+l->info5)&255;
+	decoded.pn=(uint64_t)get16(mpdu+l->pn+4)<<32|get32(mpdu+l->pn);
+	decoded.rssi=get32(msdu+88)&255;
+	phy=get32(msdu+100),channel=phy&255;
+	unsigned center=phy>>16;
+	if(center>=5955&&center<=7115)decoded.frequency=center;
+	else if(channel>=1&&channel<=13)decoded.frequency=2407+channel*5;
+	else if(channel==14)decoded.frequency=2484;
+	else if(channel>=36&&channel<=177)decoded.frequency=5000+channel*5;
+	*info=decoded;
+	return 0;
+}

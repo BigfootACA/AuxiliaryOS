@@ -16,6 +16,11 @@ static uint32_t word(const void*buffer,size_t offset){
 	return le32toh(value);
 }
 
+static void put32(void*buffer,size_t offset,uint32_t value){
+	value=htole32(value);
+	memcpy(buffer+offset,&value,4);
+}
+
 static int dp_selftest(void){
 	device dev={0};
 	pci_dev pdev={.dev=&dev};
@@ -25,7 +30,9 @@ static int dp_selftest(void){
 	struct ath12k_hw_params params;
 	struct ath12k_ring_layout layout;
 	uint32_t value;
-	uint8_t packet[64];
+	uint8_t packet[80];
+	static uint8_t frame[2048];
+	struct ath12k_rx_info info;
 	size_t length;
 	unsigned count,checks=0;
 	int r=ENOMEM;
@@ -39,6 +46,45 @@ static int dp_selftest(void){
 		ar.hw=ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
 		check(ar.hw&&ar.hw->dp);
 		const struct ath12k_dp_config*c=ar.hw->dp;
+		const struct ath12k_rx_layout*l=c->rx_layout;
+		check(l&&l->size==(chip?392U:400U)&&l->msdu==(chip?4U:8U));
+		check(l->mpdu==(chip?144U:152U)&&l->header==(chip?264U:272U));
+		memset(frame,0,sizeof(frame));
+		check(ath12k_rx_decode(l,frame,l->size-1,&info)==EMSGSIZE&&!info.data);
+		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EAGAIN&&!info.data);
+		put32(frame,0,197U<<1);
+		put32(frame,chip?140:144,194U<<1);
+		put32(frame,l->msdu+124,BIT(31)|BIT(10));
+		put32(frame,l->msdu+40,(BIT(12)|BIT(13)|BIT(10))<<16);
+		put32(frame,l->msdu+72,64);
+		put32(frame,l->msdu+76,1U<<8);
+		put32(frame,l->msdu+100,(5180U<<16)|36);
+		check(!ath12k_rx_decode(l,frame,sizeof(frame),&info)&&info.length==64);
+		check(info.data==frame+l->size+1&&info.first&&info.last&&info.format==1);
+		check(info.frequency==5180&&!info.encrypted&&!info.decrypted);
+		put32(frame,l->mpdu+l->info4,BIT(9)|BIT(18));
+		put32(frame,l->mpdu+l->info2,(6U<<2)|(7U<<15));
+		put32(frame,l->mpdu+l->info5,2);
+		put32(frame,l->mpdu+l->pn,0x04030201);
+		put32(frame,l->mpdu+l->pn+4,0x0605);
+		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG);
+		put32(frame,l->msdu+124,BIT(31));
+		check(!ath12k_rx_decode(l,frame,sizeof(frame),&info));
+		check(info.encrypted&&info.decrypted&&info.cipher==6&&info.tid==7&&info.key==2);
+		check(info.pn==0x060504030201ULL);
+		check(!ath12k_rx_decode(l,frame,l->size+65,&info));
+		check(ath12k_rx_decode(l,frame,l->size+64,&info)==EMSGSIZE);
+		put32(frame,l->msdu+124,BIT(31)|(3U<<10));
+		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG);
+		put32(frame,l->msdu+124,BIT(31));
+		put32(frame,l->msdu+120,BIT(31));
+		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG);
+		put32(frame,l->msdu+120,0);
+		put32(frame,l->msdu+72,2048);
+		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EMSGSIZE);
+		put32(frame,l->msdu+72,64);
+		put32(frame,chip?140:144,0);
+		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG);
 		check(!ath12k_dp_link_entries(c,&count)&&count==8192);
 		check(!ath12k_dp_layout(c,ATH12K_DP_REO,&layout,&count)&&layout.destination&&count==2048);
 		check(layout.config==(chip?0xa38500U:0xa384e4U)&&layout.doorbell==0xa3b04c);
@@ -50,6 +96,7 @@ static int dp_selftest(void){
 		check(!ath12k_dp_alloc(&ar,&dp));
 		check(ath12k_dp_alloc(&ar,&dp)==EBUSY);
 		check(dp->link_entries==8192&&dp->num_banks&&dp->banks[0].cpu);
+		check(dp->rx&&dp->rx->ready&&dp->rx->count==512&&dp->rx->bytes==2048);
 		check(!ath12k_pci_write32(&ar,c->reo_base+c->reo_cookie,BIT(19)|BIT(20)|BIT(7)));
 		check(!ath12k_pci_write32(&ar,c->wbm_base+0x94,BIT(8)|BIT(1)));
 		check(!ath12k_pci_write32(&ar,c->wbm_base+0x90,BIT(0)|BIT(1)|BIT(3)|BIT(16)));
@@ -79,6 +126,16 @@ static int dp_selftest(void){
 		check(ath12k_htt_event(dp,&value,3)==EBADMSG&&!dp->htt_version);
 		check(!ath12k_htt_event(dp,&value,4)&&dp->htt_major==3&&dp->htt_minor==1);
 		check(ath12k_htt_event(dp,&value,4)==EPROTO);
+		check(!ath12k_htt_rx_filter(dp,0,packet,sizeof(packet),&length)&&length==68);
+		check(word(packet,0)==0x1400010c&&word(packet,4)==2048);
+		check(!word(packet,8)&&!word(packet,12)&&word(packet,16)==BIT(24));
+		check(word(packet,20)==(BIT(18)|BIT(21)|BIT(24))&&word(packet,24)==13);
+		check(word(packet,28)==((chip?392U:400U)|((chip?264U:272U)<<16)));
+		check(word(packet,32)==((chip?140U:144U)<<16)&&!word(packet,36));
+		check(!word(packet,44)&&!word(packet,48)&&!word(packet,52)&&!word(packet,64));
+		check(!ath12k_htt_rx_filter(dp,1,packet,sizeof(packet),&length)&&word(packet,0)==0x1400020c);
+		check(ath12k_htt_rx_filter(dp,2,packet,sizeof(packet),&length)==EINVAL&&!length);
+		check(ath12k_htt_rx_filter(dp,0,packet,67,&length)==EMSGSIZE&&!length);
 		check(ath12k_htt_ring_command(dp,ATH12K_DP_REO,packet,sizeof(packet),&length)==EINVAL);
 		for(unsigned type=ATH12K_DP_REFILL;type<ATH12K_DP_RING_COUNT;type++){
 			struct ath12k_ring*ring=&dp->ring[type];

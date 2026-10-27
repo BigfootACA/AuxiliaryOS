@@ -26,7 +26,8 @@ enum ath12k_transport_state{
 	ATH12K_TRANSPORT_NEW,ATH12K_TRANSPORT_INI,ATH12K_TRANSPORT_CFG,
 	ATH12K_TRANSPORT_MODE,ATH12K_TRANSPORT_HTC_READY,ATH12K_TRANSPORT_HTT,
 	ATH12K_TRANSPORT_WMI,ATH12K_TRANSPORT_SERVICE,ATH12K_TRANSPORT_INIT,
-	ATH12K_TRANSPORT_VERSION,ATH12K_TRANSPORT_RX_RINGS,ATH12K_TRANSPORT_READY,
+	ATH12K_TRANSPORT_VERSION,ATH12K_TRANSPORT_RX_RINGS,ATH12K_TRANSPORT_RX_FILTER,
+	ATH12K_TRANSPORT_READY,
 	ATH12K_TRANSPORT_STOPPED,
 };
 
@@ -52,7 +53,7 @@ struct ath12k_transport{
 	struct ath12k_dp*dp;
 	struct sk_buff_head receive;
 	unsigned queued,credits,credit_size,max_endpoints,waiting;
-	unsigned next_ring;
+	unsigned next_ring,next_mac;
 	unsigned dropped;
 	uint64_t msi,deadline;
 	unsigned msi_data,msi_base,msi_count;

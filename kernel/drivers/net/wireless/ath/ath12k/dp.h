@@ -2,6 +2,8 @@
 #ifndef ATH12K_DP_H
 #define ATH12K_DP_H
 #include"hal-srng.h"
+#include"packet.h"
+#include"rx.h"
 
 #define ATH12K_DP_MAX_TX 6U
 #define ATH12K_DP_MAX_PHY 3U
@@ -28,6 +30,8 @@ struct ath12k_dp_config{
 	uint32_t reo_misc,reo_aging,reo_cookie,tcl,wbm_idle,wbm_release,wbm_complete;
 	unsigned num_tx,num_mac,num_error,num_reo,vdevs,peers,tids;
 	unsigned tx_complete_entries,rx_release_entries,rx_completion;
+	unsigned rx_buffers,rx_buffer_size;
+	const struct ath12k_rx_layout*rx_layout;
 	unsigned command_words,command_header,status_words;
 	unsigned tx_completion[ATH12K_DP_MAX_TX],tx_rbm[ATH12K_DP_MAX_TX],rx_rbm,idle_rbm;
 	void(*wmi_init)(const struct ath12k_dp_config*config,const struct ath12k_wmi_caps*caps,
@@ -39,12 +43,17 @@ struct ath12k_dp{
 	const struct ath12k_dp_config*config;
 	struct ath12k_ring ring[ATH12K_DP_RING_COUNT];
 	struct ath12k_dma_buf*banks;
+	struct ath12k_packets*rx;
 	unsigned num_banks,bank_entries,link_entries;
 	uint64_t msi;
 	unsigned msi_data,msi_base,msi_count;
 	unsigned htt_major,htt_minor;
+	unsigned rx_posted,rx_cursor;
+	uint64_t rx_pending[ATH12K_DP_RING_COUNT],rx_packets,rx_dropped;
+	void(*receive)(void*context,const struct ath12k_rx_info*info);
+	void*receive_context;
 	bool htt_version;
-	bool published,ready;
+	bool published,ready,rx_active;
 };
 
 extern const struct ath12k_dp_config ath12k_dp_wcn7850,ath12k_dp_wcn7860;
@@ -59,4 +68,9 @@ extern int ath12k_htt_version_request(void*data,size_t capacity,size_t*length);
 extern int ath12k_htt_event(struct ath12k_dp*dp,const void*data,size_t length);
 extern int ath12k_htt_ring_command(const struct ath12k_dp*dp,unsigned type,
 	void*data,size_t capacity,size_t*length);
+extern int ath12k_htt_rx_filter(const struct ath12k_dp*dp,unsigned mac,
+	void*data,size_t capacity,size_t*length);
+/* RX callbacks run under the transport lock and copy data before returning. */
+extern int ath12k_dp_rx_start(struct ath12k_dp*dp);
+extern int ath12k_dp_rx_poll(struct ath12k_dp*dp,uint64_t now);
 #endif

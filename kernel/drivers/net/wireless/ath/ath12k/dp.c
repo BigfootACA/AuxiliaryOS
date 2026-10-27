@@ -20,6 +20,7 @@ int ath12k_dp_free(struct ath12k_dp**owner,bool dma_stopped){
 	dev=pci_dma_device(dp->ar->pdev);
 	for(unsigned i=0;i<ATH12K_DP_RING_COUNT;i++)
 		if((r=ath12k_ring_free(&dp->ring[i],dma_stopped)))return r;
+	if((r=ath12k_packets_free(&dp->rx,dma_stopped)))return r;
 	if(dp->banks)for(unsigned i=0;i<dp->num_banks;i++)
 		if((r=ath12k_dma_free(dev,&dp->banks[i])))return r;
 	if((r=dma_cleanup_failed_coherent(dev)))return r;
@@ -62,6 +63,7 @@ int ath12k_dp_alloc(struct ath12k_pci*ar,struct ath12k_dp**owner){
 		if((b->dma>>40)||(b->dma&127)||((uintptr_t)b->cpu&127)){r=ERANGE;goto fail;}
 		left-=entries;
 	}
+	if((r=ath12k_packets_alloc(ar,c->rx_buffers,c->rx_buffer_size,&dp->rx)))goto fail;
 	for(unsigned i=0;i<ATH12K_DP_RING_COUNT;i++){
 		struct ath12k_ring_layout layout;
 		unsigned count;

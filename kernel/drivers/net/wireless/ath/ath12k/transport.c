@@ -57,7 +57,15 @@ static int step(struct ath12k_transport*t,uint64_t now){
 	struct ath12k_qmi*qmi=&t->ar->qmi;
 	int r;
 	if(t->state==ATH12K_TRANSPORT_STOPPED||t->failed)return ENOTCONN;
-	if(t->running)if((r=ath12k_ce_poll(t)))return r;
+	if(t->running){
+		if((r=ath12k_ce_poll(t)))return r;
+		if(t->dp&&t->dp->rx_active)if((r=ath12k_dp_rx_poll(t->dp,now))){
+			dev_info(qmi->dev,"ath12k RX poll failed: %s; %u posted, %llu received, %llu dropped",
+				strerror(r),t->dp->rx_posted,(unsigned long long)t->dp->rx_packets,
+				(unsigned long long)t->dp->rx_dropped);
+			return r;
+		}
+	}
 	if(t->state!=ATH12K_TRANSPORT_NEW&&t->state!=ATH12K_TRANSPORT_READY&&now>=t->deadline)
 		return ETIMEDOUT;
 	switch(t->state){
@@ -145,9 +153,21 @@ static int step(struct ath12k_transport*t,uint64_t now){
 				if((r=ath12k_htc_send(t,ATH12K_HTC_HTT,command,length)))return r;
 				t->next_ring++;
 			}
+			t->state=ATH12K_TRANSPORT_RX_FILTER,t->next_mac=0;
+			break;
+		}
+		case ATH12K_TRANSPORT_RX_FILTER:{
+			uint8_t command[68];
+			size_t length;
+			while(t->next_mac<t->dp->config->num_mac){
+				if((r=ath12k_htt_rx_filter(t->dp,t->next_mac,command,sizeof(command),&length)))return r;
+				if((r=ath12k_htc_send(t,ATH12K_HTC_HTT,command,length)))return r;
+				t->next_mac++;
+			}
+			if((r=ath12k_dp_rx_start(t->dp)))return r;
 			t->state=ATH12K_TRANSPORT_READY;
-			dev_info(qmi->dev,"ath12k HTT %u.%u; firmware RX rings exported",
-				t->dp->htt_major,t->dp->htt_minor);
+			dev_info(qmi->dev,"ath12k HTT %u.%u; %u RX buffers posted",
+				t->dp->htt_major,t->dp->htt_minor,t->dp->rx_posted);
 			return 0;
 		}
 		case ATH12K_TRANSPORT_READY:return 0;

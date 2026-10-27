@@ -67,3 +67,29 @@ int ath12k_htt_ring_command(const struct ath12k_dp*dp,unsigned type,
 	*length=sizeof(packet);
 	return 0;
 }
+
+int ath12k_htt_rx_filter(const struct ath12k_dp*dp,unsigned mac,
+	void*data,size_t capacity,size_t*length){
+	uint32_t packet[17]={0};
+	const struct ath12k_rx_layout*l;
+	if(!dp||!dp->config||!data||!length)return EINVAL;
+	*length=0;
+	if(!dp->ready||!dp->htt_version)return ENOTCONN;
+	if(mac>=dp->config->num_mac||!dp->config->rx_layout)return EINVAL;
+	l=dp->config->rx_layout;
+	if(!l->size||l->size>=dp->config->rx_buffer_size||dp->config->rx_buffer_size>65535||
+		l->header>65535||l->mpdu<l->tag_bytes||l->mpdu-l->tag_bytes>65535||
+		l->msdu<l->tag_bytes||l->msdu-l->tag_bytes>65535)return ERANGE;
+	if(capacity<sizeof(packet))return EMSGSIZE;
+	packet[0]=0xc|((mac+1)<<8)|BIT(26)|BIT(28);
+	packet[1]=dp->config->rx_buffer_size;
+	packet[4]=BIT(24),packet[5]=BIT(18)|BIT(21)|BIT(24);
+	packet[6]=BIT(0)|BIT(2)|BIT(3);
+	packet[7]=l->size|(l->header<<16);
+	packet[8]=(l->mpdu-l->tag_bytes)<<16;
+	packet[9]=l->msdu-l->tag_bytes;
+	for(unsigned i=0;i<ARRAY_SIZE(packet);i++)packet[i]=htole32(packet[i]);
+	memcpy(data,packet,sizeof(packet));
+	*length=sizeof(packet);
+	return 0;
+}

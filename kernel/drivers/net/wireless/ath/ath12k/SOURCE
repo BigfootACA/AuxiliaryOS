@@ -69,3 +69,19 @@ The bounded event queue reports loss to its consumer through EOVERFLOW;
 an undrained queue does not reset an otherwise working firmware transport.
 Firmware diagnostic events only feed tracing in the reference driver and
 are discarded before this queue.
+
+Packet storage uses coherent banks and20-bit descriptor cookies containing
+a slot index and generation. Lookup checks the exact live cookie and DMA
+address; reserved/published/completed states prevent premature reuse. Reused
+storage is cleared, and publication retains the pool until endpoint reset.
+The matching profile reserves512 RX buffers of2048 bytes; posting and
+packet processing remain separate dependencies.
+
+RX descriptor geometry follows wifi7/hal_rx_desc.h and the matching HAL
+accessors. The decoder checks completion, tags, errors, lengths and padding
+before exposing bytes and cipher/PN metadata. Decrypted status alone does
+not establish replay protection; key/reorder processing must validate it.
+The68-byte HTT RX filter follows dp_htt.c/h and wifi7/dp_rx.c.
+Host RX publication follows filter setup. Polling validates buffer owners,
+bounds incomplete entries and preflights error chains and WBM capacity.
+Errors after ownership retirement require reset before another refill.

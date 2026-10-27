@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
+#ifndef ATH12K_RX_H
+#define ATH12K_RX_H
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+
+struct ath12k_rx_layout{
+	unsigned size,tag_bytes,msdu,mpdu,header,pn,info2,info4,info5;
+};
+
+struct ath12k_rx_info{
+	const uint8_t*data;
+	unsigned length,format,cipher,tid,key,frequency,rssi;
+	uint64_t pn;
+	bool encrypted,decrypted,first,last;
+};
+
+extern const struct ath12k_rx_layout ath12k_rx_wcn7850,ath12k_rx_wcn7860;
+extern int ath12k_rx_decode(const struct ath12k_rx_layout*layout,
+	const void*data,size_t capacity,struct ath12k_rx_info*info);
+#endif
