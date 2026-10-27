@@ -137,6 +137,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-link-selftest.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-sync-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-width-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/nt36532-cleanup-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/nt36536-protocol-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-cleanup-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ktz8866-cleanup-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-display-descriptor-selftest.c.o

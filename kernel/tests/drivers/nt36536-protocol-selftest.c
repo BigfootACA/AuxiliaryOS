@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 #define TAG "nt36536-protocol-test"
 #include<defines.h>
 #include<errno.h>
