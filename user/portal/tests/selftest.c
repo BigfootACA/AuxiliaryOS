@@ -24,10 +24,25 @@ static const portal_request question={.kind="permission",.title="Test permission
 	.body="Approve a test operation",.requester="selftest",.count=2,.timeout=10000,
 	.remember=true,.choices={"Deny","Allow"}};
 typedef struct answer{bool done,remember;int64_t choice;int error;}answer;
+typedef struct chooser_answer{bool done;int error,fd;char path[GUI_FILE_CHOOSER_PATH_MAX];}chooser_answer;
+static chooser_answer chooser_result;
+static char chooser_directory[GUI_FILE_CHOOSER_PATH_MAX];
+static char chooser_path[GUI_FILE_CHOOSER_PATH_MAX];
+static char chooser_private_path[GUI_FILE_CHOOSER_PATH_MAX];
+static portal_user_credential denied_credential={.uid=1001,.gid=1001,.groups={1001},.group_count=1};
+static const char*const chooser_filters[]={"*.txt"};
 
 static void check(bool ok,const char*message){
 	checks++;if(ok)return;
 	failures++;printf("FAIL: %s\n",message);
+}
+
+static void chooser_done(void*opaque,int error,const gui_file_chooser_result*result){
+	chooser_answer*a=opaque;
+	a->done=true,a->error=error,a->fd=-1;
+	if(error||!result||!result->count)return;
+	strlcpy(a->path,result->files[0].path,sizeof(a->path));
+	a->fd=result->files[0].fd;
 }
 
 static void answered(int bus,int handle,const ipcbus_message*msg,void*opaque){
@@ -202,6 +217,54 @@ static void ui(void){
 	ipcbus_destroy(bus);
 }
 
+static void file_chooser(void){
+	int fd,bus;
+	int call;
+	static char other_path[GUI_FILE_CHOOSER_PATH_MAX];
+	memset(&chooser_result,0,sizeof(chooser_result));
+	if(snprintf(chooser_directory,sizeof(chooser_directory),"/tmp/portal-chooser-%d",getpid())<0||
+		mkdir(chooser_directory,0700)<0){check(false,"create chooser fixture directory");return;}
+	snprintf(chooser_path,sizeof(chooser_path),"%s/example.txt",chooser_directory);
+	fd=open(chooser_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	check(fd>=0&&write(fd,"chooser",7)==7,"create chooser fixture file");
+	if(fd>=0)close(fd);
+	snprintf(other_path,sizeof(other_path),"%s/image.png",chooser_directory);
+	fd=open(other_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	if(fd>=0)close(fd);
+	bus=ipcbus_create();
+	call=gui_file_chooser_request(bus,&(struct gui_file_chooser_options){
+		.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",
+		.current_folder=chooser_directory,.filters=chooser_filters,.filter_count=1,
+	},chooser_done,&chooser_result);
+	check(call>=0,"queue a file chooser request");
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	pump(bus);
+	const struct window_accessibility_node*file=window_fake_accessibility_find(
+		&display,"example.txt",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	check(file!=NULL,"chooser lists files through accessibility");
+	if(file)window_fake_accessibility_action(&display,file->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	pump(bus);
+	const struct window_accessibility_node*open=window_fake_accessibility_find(
+		&display,"Open",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	check(open!=NULL,"chooser exposes an Open action");
+	if(open)window_fake_accessibility_action(&display,open->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	for(unsigned i=0;i<8&&!chooser_result.done;i++)pump(bus);
+	check(chooser_result.done&&!chooser_result.error&&chooser_result.fd>=0&&
+		!strcmp(chooser_result.path,chooser_path),"chooser returns the selected path and descriptor");
+	if(chooser_result.fd>=0){char data[8]={0};check(read(chooser_result.fd,data,7)==7&&!strcmp(data,"chooser"),
+		"chooser descriptor opens the selected file");close(chooser_result.fd);}
+	snprintf(chooser_private_path,sizeof(chooser_private_path),"%s/private",chooser_directory);
+	check(mkdir(chooser_private_path,0700)==0,"create a caller-private directory");
+	fd=portal_credential_open(&denied_credential,chooser_private_path,O_RDONLY|O_DIRECTORY,0);
+	check(fd<0&&errno==EACCES,"chooser directory opens respect caller permissions");
+	if(fd>=0)close(fd);
+	if(call>=0)ipcbus_close(call);
+	ipcbus_destroy(bus);unlink(chooser_path);unlink(other_path);
+	rmdir(chooser_private_path);rmdir(chooser_directory);
+}
+
 static void storage(void){
 	unsigned char decoded[524]={64};
 	char key[704],fingerprint[48],directory[96],path[128],data[704];
@@ -290,9 +353,10 @@ static void notification(void){
 
 int main(void){
 	window_fake_init(&display,1024,768);
+	display.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	service.ops=&window_fake_ops;service.ops_opaque=&display;
-	if(portal_open(&service,"/test/portal")<0){perror("portal open");return 1;}
-	operator_access();protocol();requester_exit();ui();storage();secret_storage();notification();
+	if(portal_open(&service,PORTAL_PATH)<0){perror("portal open");return 1;}
+	operator_access();protocol();requester_exit();ui();file_chooser();storage();secret_storage();notification();
 	portal_close(&service);window_fake_fini(&display);
 	printf("portal selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;

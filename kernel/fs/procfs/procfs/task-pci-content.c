@@ -178,18 +178,23 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			break;
 		case PROC_PID_STATUS:
 			r=text_printf(
-				b,
-				"Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\n"
+				b,"Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\n"
 				"Pid:\t%d\nPPid:\t%d\nTracerPid:\t0\n"
-				"Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n"
-				"FDSize:\t64\nGroups:\t0\nVmRSS:\t%"FMT_U64" kB\n"
-				"NStgid:\t%d\nNSpid:\t%d\n"
+				"Uid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\n"
+				"FDSize:\t64\nGroups:",name,state,
+				task_state_to_str(info.state,"unknown"),(int)info.pid,
+				(int)info.pid,(int)info.ppid,(unsigned)info.uid,
+				(unsigned)info.euid,(unsigned)info.suid,(unsigned)info.euid,
+				(unsigned)info.gid,(unsigned)info.egid,(unsigned)info.sgid,
+				(unsigned)info.egid
+			);
+			for(uint32_t i=0;!r&&i<info.ngroups;i++)
+				r=text_printf(b,"%s%u",i?"\t":"\t",(unsigned)info.groups[i]);
+			if(!r)r=text_printf(
+				b,"\nVmRSS:\t%"FMT_U64" kB\nNStgid:\t%d\nNSpid:\t%d\n"
 				"NSpgid:\t%d\nNSsid:\t%d\nThreads:\t1\n",
-				name,state,task_state_to_str(info.state,"unknown"),(int)info.pid,
-				(int)info.pid,(int)info.ppid,
 				(unsigned long long)(info.rss_pages*(PAGE_SIZE/1024U)),
-				(int)info.pid,(int)info.pid,
-				(int)info.pgid,(int)info.sid
+				(int)info.pid,(int)info.pid,(int)info.pgid,(int)info.sid
 			);
 			break;
 		case PROC_PID_REGS:r=build_task_registers(b,n->pid);break;

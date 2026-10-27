@@ -77,6 +77,7 @@ struct window_fake{
 	void*hook_opaque;
 	/* The accessibility tree the window last published, as the output keeps it. */
 	uint32_t accessibility_client;
+	bool restrict_accessibility_client;
 	struct window_accessibility_node accessibility_nodes[WINDOW_FAKE_ACCESSIBILITY_NODES];
 	char accessibility_text[WINDOW_FAKE_ACCESSIBILITY_TEXT];
 	size_t accessibility_count;

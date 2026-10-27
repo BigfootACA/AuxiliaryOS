@@ -24,6 +24,15 @@ void portal_finish(portal*s,size_t index,unsigned choice,bool remember,const cha
 	portal_item*item=&s->items[index];
 	ipcbus_writer w;
 	if(choice&&portal_now()>=item->deadline){choice=0;reason="timeout";}
+	if(item->file_chooser){
+		if(portal_chooser_reply(s,item,choice!=0)<0)
+			(void)ipcbus_reply_error(item->call,-errno,"org.auxiliaryos.Error.FileChooser",strerror(errno));
+		if(!index)portal_ui_close(s);
+		portal_announce(s,item,"closed");
+		if(index+1<s->count)memmove(item,item+1,(s->count-index-1)*sizeof(*item));
+		memset(&s->items[--s->count],0,sizeof(*item));
+		return;
+	}
 	if(choice>=item->request.count)choice=0;
 	remember=choice&&remember&&item->request.remember;
 	if(item->origin[0]){
@@ -62,6 +71,64 @@ static int32_t request(int bus,ipcbus_call*call,const ipcbus_message*msg,void*op
 	if(!(item->call=ipcbus_defer(call)))return -errno;
 	item->id=++s->next_id,item->bus=msg->bus,item->uid=msg->uid,item->pid=msg->tgid;
 	item->deadline=portal_now()+item->request.timeout;
+	s->count++;
+	portal_announce(s,item,"new");
+	return 0;
+}
+
+static int32_t file_chooser(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal*s=opaque;
+	portal_item*item;
+	ipcbus_view field;
+	const char*text;
+	size_t length;
+	bool multiple=false;
+	ipcbus_view filters;
+	(void)bus;
+	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
+	if(s->count==PORTAL_QUEUE_MAX)return -EBUSY;
+	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	field=ipcbus_view_get(msg->value,"mode");
+	text=ipcbus_view_string(field,&length);
+	if(!text)return -EINVAL;
+	item=&s->items[s->count];
+	memset(item,0,sizeof(*item));
+	if(length==4&&!memcmp(text,"open",4))item->chooser_mode=GUI_FILE_CHOOSER_OPEN;
+	else if(length==4&&!memcmp(text,"save",4))item->chooser_mode=GUI_FILE_CHOOSER_SAVE;
+	else if(length==6&&!memcmp(text,"folder",6))item->chooser_mode=GUI_FILE_CHOOSER_FOLDER;
+	else return -EINVAL;
+	field=ipcbus_view_get(msg->value,"title");
+	text=ipcbus_view_string(field,&length);
+	if(!text||!length||length>=sizeof(item->request.title)||memchr(text,0,length))return -EINVAL;
+	memcpy(item->request.title,text,length);item->request.title[length]=0;
+	field=ipcbus_view_get(msg->value,"currentFolder");
+	text=ipcbus_view_string(field,&length);
+	if(!text||length>=sizeof(item->current_folder)||memchr(text,0,length))return -EINVAL;
+	memcpy(item->current_folder,text,length);item->current_folder[length]=0;
+	field=ipcbus_view_get(msg->value,"currentName");
+	text=ipcbus_view_string(field,&length);
+	if(!text||length>=sizeof(item->current_name)||memchr(text,0,length))return -EINVAL;
+	memcpy(item->current_name,text,length);item->current_name[length]=0;
+	field=ipcbus_view_get(msg->value,"multiple");
+	if(field.at&&!ipcbus_view_bool(field,&multiple))return -EINVAL;
+	item->multiple=multiple&&item->chooser_mode==GUI_FILE_CHOOSER_OPEN;
+	filters=ipcbus_view_get(msg->value,"filters");
+	if(filters.at){
+		if(ipcbus_view_type(filters)!=IPCBUS_TYPE_ARRAY||
+			ipcbus_view_count(filters)>GUI_FILE_CHOOSER_FILTERS_MAX)return -EINVAL;
+		item->filter_count=ipcbus_view_count(filters);
+		for(size_t i=0;i<item->filter_count;i++){
+			text=ipcbus_view_string(ipcbus_view_at(filters,i),&length);
+			if(!text||!length||length>=GUI_FILE_CHOOSER_FILTER_NAME_MAX||memchr(text,0,length))
+				return -EINVAL;
+			memcpy(item->filters[i],text,length);
+			item->filters[i][length]=0;
+		}
+	}
+	if(portal_credential_resolve(msg->uid,msg->gid,msg->tgid,&item->credential)<0)return -errno;
+	if(!(item->call=ipcbus_defer(call)))return -errno;
+	item->id=++s->next_id,item->bus=msg->bus,item->uid=msg->uid,item->pid=msg->tgid;
+	item->file_chooser=true,item->deadline=portal_now()+PORTAL_TIMEOUT_MAX;
 	s->count++;
 	portal_announce(s,item,"new");
 	return 0;
@@ -178,6 +245,8 @@ int portal_open(portal*s,const char*path){
 	if(ipcbus_set_policy(s->bus,s->path,geteuid(),-1)<0)goto fail;
 	if((s->events=ipcbus_create_channel(s->bus,s->path,"Requests"))<0)goto fail;
 	if((method=ipcbus_create_method_ex(s->bus,s->path,"Request",IPCBUS_REG_CANCEL,request,s))<0||
+		ipcbus_method_on_cancel(method,canceled)<0||
+		(method=ipcbus_create_method_ex(s->bus,s->path,"FileChooser",IPCBUS_REG_CANCEL,file_chooser,s))<0||
 		ipcbus_method_on_cancel(method,canceled)<0||
 		ipcbus_create_method(s->bus,s->path,"Cancel",cancel,s)<0||
 		ipcbus_create_method(s->bus,s->path,"List",list,s)<0)goto fail;

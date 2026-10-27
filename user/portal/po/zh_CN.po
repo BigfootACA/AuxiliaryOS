@@ -1,0 +1,84 @@
+# Simplified Chinese messages for portal.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: portal\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-28 12:00+0800\n"
+"PO-Revision-Date: 2026-10-28 12:00+0800\n"
+"Last-Translator: AuxiliaryOS\n"
+"Language-Team: none\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: user/portal/chooser.c
+msgid "Up"
+msgstr "上一级"
+
+#: user/portal/chooser.c
+msgid "Hidden files"
+msgstr "隐藏文件"
+
+#: user/portal/chooser.c
+msgid "List"
+msgstr "列表"
+
+#: user/portal/chooser.c
+msgid "Grid"
+msgstr "网格"
+
+#: user/portal/chooser.c
+msgid "Name A-Z"
+msgstr "名称 A-Z"
+
+#: user/portal/chooser.c
+msgid "Name Z-A"
+msgstr "名称 Z-A"
+
+#: user/portal/chooser.c
+msgid "Home"
+msgstr "主目录"
+
+#: user/portal/chooser.c
+msgid "Volumes"
+msgstr "卷"
+
+#: user/portal/chooser.c
+msgid "Recent"
+msgstr "最近"
+
+#: user/portal/chooser.c
+msgid "Root"
+msgstr "根目录"
+
+#: user/portal/chooser.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/portal/chooser.c
+msgid "Open"
+msgstr "打开"
+
+#: user/portal/chooser.c
+msgid "Save"
+msgstr "保存"
+
+#: user/portal/chooser.c
+msgid "Select folder"
+msgstr "选择文件夹"
+
+#: user/portal/chooser.c
+#, c-format
+msgid "%zu selected"
+msgstr "已选择 %zu 项"
+
+#: user/portal/chooser.c
+msgid "Replace existing file?"
+msgstr "替换现有文件？"
+
+#: user/portal/chooser.c
+msgid "Replace"
+msgstr "替换"

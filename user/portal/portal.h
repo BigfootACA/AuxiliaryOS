@@ -2,12 +2,22 @@
 #ifndef AUXILIARYOS_PORTAL_H
 #define AUXILIARYOS_PORTAL_H
 #include<ipcbus.h>
+#include<gui/file-chooser.h>
+#include<gui/file-manager.h>
 #include<gui/lvgl-window.h>
 
 #define PORTAL_PATH "/system/portal"
 #define PORTAL_QUEUE_MAX 16
 #define PORTAL_CHOICES_MAX 4
 #define PORTAL_TIMEOUT_MAX 120000
+#define PORTAL_USER_GROUPS_MAX 32
+
+typedef struct portal_user_credential{
+	uid_t uid;
+	gid_t gid,groups[PORTAL_USER_GROUPS_MAX];
+	size_t group_count;
+	char name[65],home[GUI_FILE_CHOOSER_PATH_MAX];
+}portal_user_credential;
 
 typedef struct portal_request{
 	char kind[32],title[129],body[1025],icon[97],requester[65];
@@ -22,6 +32,12 @@ typedef struct portal_item{
 	uint64_t id,bus,deadline,adb_id;
 	uid_t uid;
 	pid_t pid;
+	bool file_chooser,multiple;
+	unsigned chooser_mode;
+	char filters[GUI_FILE_CHOOSER_FILTERS_MAX][GUI_FILE_CHOOSER_FILTER_NAME_MAX];
+	size_t filter_count;
+	portal_user_credential credential;
+	char current_folder[GUI_FILE_CHOOSER_PATH_MAX],current_name[256];
 	char origin[IPCBUS_PATH_MAX],key[1025];
 }portal_item;
 
@@ -31,6 +47,7 @@ typedef struct portal{
 	portal_item items[PORTAL_QUEUE_MAX];
 	size_t count;
 	aux_lv_window*window;
+	void*chooser;
 	void*remember;
 	bool raise,adb_dirty,answer,remember_choice;
 	unsigned choice;
@@ -54,4 +71,13 @@ extern int portal_adb_answer(portal*service,const portal_item*item,unsigned choi
 extern int portal_adb_fingerprint(const char*key,char*text,size_t size);
 extern int portal_adb_remember(const char*directory,const char*key);
 extern int portal_adb_trust(int bus,const char*key,bool save);
+extern int portal_credential_resolve(uid_t uid,gid_t gid,pid_t pid,
+	portal_user_credential*credential);
+extern int portal_credential_open(const portal_user_credential*credential,
+	const char*path,int flags,mode_t mode);
+extern int portal_credential_openat(const portal_user_credential*credential,
+	int dirfd,const char*name,int flags,mode_t mode);
+extern int portal_chooser_show(portal*s);
+extern void portal_chooser_close(portal*s);
+extern int portal_chooser_reply(portal*s,portal_item*item,bool accepted);
 #endif

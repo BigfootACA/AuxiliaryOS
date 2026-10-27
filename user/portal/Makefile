@@ -2,6 +2,8 @@ target-flags-user-portal += -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE 
 	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src $(mbedtls-user-flags)
 target-user-portal-core += $(O)/user/portal/protocol.c.o $(O)/user/portal/server.c.o
 target-user-portal-core += $(O)/user/portal/window.c.o $(O)/user/portal/adb.c.o
+target-user-portal-core += $(O)/user/portal/credentials.c.o $(O)/user/portal/chooser.c.o
+target-user-portal-core += $(O)/user/file-manager/path.c.o
 target-user-portal-core += $(O)/user/desktop-shell/icons.c.o
 target-user-portal-core += $(O)/user/libgui.so $(O)/user/liblvgl.so
 target-user-portal-core += $(O)/libs/mbedtls/builtin.a

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"portal.h"
 #include<errno.h>
+#include<gui/i18n.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -14,6 +15,7 @@ static void stop(int signal){(void)signal;stopping=1;}
 int main(void){
 	int result=0;
 	signal(SIGTERM,stop);signal(SIGINT,stop);signal(SIGPIPE,SIG_IGN);
+	gui_i18n_init("portal");
 	if(portal_open(&service,NULL)<0){perror("portald");return 1;}
 	const char*pipe=getenv("ESYSMGR_STARTUP_FD");
 	if(pipe){int fd=atoi(pipe);(void)write(fd,"OK\n",3);close(fd);}

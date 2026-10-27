@@ -1,0 +1,62 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_GUI_FILE_CHOOSER_H
+#define AUXILIARYOS_GUI_FILE_CHOOSER_H
+
+#include<ipcbus.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+
+#define GUI_FILE_CHOOSER_PATH_MAX 4096U
+#define GUI_FILE_CHOOSER_FILES_MAX 32U
+#define GUI_FILE_CHOOSER_FILTERS_MAX 16U
+#define GUI_FILE_CHOOSER_FILTER_NAME_MAX 64U
+
+typedef enum gui_file_chooser_mode{
+	GUI_FILE_CHOOSER_OPEN,
+	GUI_FILE_CHOOSER_SAVE,
+	GUI_FILE_CHOOSER_FOLDER,
+}gui_file_chooser_mode;
+
+typedef struct gui_file_chooser_file{
+	char path[GUI_FILE_CHOOSER_PATH_MAX];
+	int fd;
+}gui_file_chooser_file;
+
+typedef struct gui_file_chooser_result{
+	gui_file_chooser_file*files;
+	size_t count;
+}gui_file_chooser_result;
+
+typedef void(*gui_file_chooser_done_fn)(
+	void*opaque,int error,const gui_file_chooser_result*result
+);
+
+struct gui_file_chooser_options{
+	gui_file_chooser_mode mode;
+	const char*title;
+	const char*current_folder;
+	const char*current_name;
+	bool multiple;
+	/*
+	 * Filters are case-sensitive exact names, "*", or a case-insensitive
+	 * "*.suffix" glob such as "*.txt". MIME types are not supported.
+	 */
+	const char*const*filters;
+	size_t filter_count;
+};
+
+/* Returns the async ipcbus call handle; cancel it with gui_file_chooser_cancel. */
+extern int gui_file_chooser_request(
+	int bus,const struct gui_file_chooser_options*options,
+	gui_file_chooser_done_fn done,void*opaque
+);
+/*
+ * Cancels the pending request and releases its context. done is called once
+ * with ECANCELED before this returns. The handle is invalid afterwards.
+ */
+extern int gui_file_chooser_cancel(int handle);
+/* The callback owns each returned fd and must close it. */
+
+#endif

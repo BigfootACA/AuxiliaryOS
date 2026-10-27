@@ -68,6 +68,8 @@ enum task_queue_kind{
 	TASK_QUEUE_WAIT,
 };
 
+#define TASK_NGROUPS 32
+
 #if defined(HAVE_pid_t)
 struct task_info_snapshot{
 	pid_t pid;
@@ -80,6 +82,10 @@ struct task_info_snapshot{
 	uint64_t runtime_ms;
 	/* Resident pages of the user address space, zero for kernel tasks. */
 	uint64_t rss_pages;
+	uid_t uid,euid,suid;
+	gid_t gid,egid,sgid;
+	uint32_t ngroups;
+	gid_t groups[TASK_NGROUPS];
 	char name[64];
 };
 #define HAVE_task_info_snapshot
@@ -94,7 +100,6 @@ struct task_info_snapshot{
 // how many scheduler ticks a task may run before being preempted
 #define TASK_SLICE_DEFAULT 10
 // supplementary groups a task can be in, as setgroups takes them
-#define TASK_NGROUPS 32
 // the umask every task starts with, as Linux's first process has
 #define TASK_UMASK_DEFAULT 0022
 // resource limits, numbered as Linux's RLIMIT_*

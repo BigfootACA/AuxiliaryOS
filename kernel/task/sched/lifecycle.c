@@ -613,6 +613,10 @@ int task_info_get(pid_t pid,task_info_snapshot*out){
 		started=__atomic_load_n(&t->run_started_ms,__ATOMIC_RELAXED);
 		if(t->oncpu&&started&&now>=started)out->runtime_ms+=now-started;
 		out->rss_pages=t->mm?(uint64_t)mm_mapped_pages(t->mm):0;
+		out->uid=t->uid,out->euid=t->euid,out->suid=t->suid;
+		out->gid=t->gid,out->egid=t->egid,out->sgid=t->sgid;
+		out->ngroups=MIN(t->ngroups,TASK_NGROUPS);
+		memcpy(out->groups,t->groups,out->ngroups*sizeof(out->groups[0]));
 		strlcpy(out->name,t->name?:"",sizeof(out->name));
 		sched_lock_release();
 		return 0;
