@@ -147,6 +147,20 @@ int gui_wm_client_show_fullscreen(const char*path,uint32_t window_id){
 	return wm_call_window(path,"ShowFullscreen",window_id,NULL);
 }
 
+int gui_wm_client_set_transient(
+	const char*path,uint32_t window_id,uint32_t parent_id,bool modal
+){
+	ipcbus_writer writer;
+	if(!window_id||(parent_id==window_id)){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"parent");ipcbus_write_int(&writer,parent_id);
+	ipcbus_write_key(&writer,"modal");ipcbus_write_bool(&writer,modal);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"SetTransient",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
 int gui_wm_client_show_modal(const char*path,uint32_t window_id){
 	return wm_call_window(path,"ShowModal",window_id,NULL);
 }

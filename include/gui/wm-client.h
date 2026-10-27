@@ -29,6 +29,10 @@ extern int gui_wm_client_close(const char*path,uint32_t window_id);
 extern int gui_wm_client_show(const char*path,uint32_t window_id);
 /* Shows a window over the whole output with no frame, above the panels. */
 extern int gui_wm_client_show_fullscreen(const char*path,uint32_t window_id);
+/* Makes id a transient child of parent_id; zero parent clears the relation. */
+extern int gui_wm_client_set_transient(
+	const char*path,uint32_t window_id,uint32_t parent_id,bool modal
+);
 extern int gui_wm_client_show_modal(const char*path,uint32_t window_id);
 extern int gui_wm_client_hide_modal(const char*path,uint32_t window_id);
 extern int gui_wm_client_minimize(const char*path,uint32_t window_id);

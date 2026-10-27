@@ -1,5 +1,6 @@
 # Everything an application draws, it draws with LVGL; libgui.so is its window, models and services.
 target-user-gui-lvgl += $(O)/user/gui/lvgl-window.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-dialog.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-gfx2d.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-accessibility.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-evdev.c.o
@@ -61,6 +62,11 @@ target-flags-user-gui += -mno-strict-align
 target-flags-libs-nanosvg += -mno-strict-align
 endif
 target-flags-user-gui-lvgl-window.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-lvgl-dialog.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \

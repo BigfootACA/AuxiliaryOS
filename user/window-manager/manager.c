@@ -415,11 +415,171 @@ void wm_state_apply_layout(wm_state*state){
 	wm_recompute_layout(state);
 }
 
+static int wm_manager_restack(wm_state*state,uint32_t id);
+static int wm_sync_all(wm_state*state);
+
+static int wm_transient_index(const wm_state*state,uint32_t id){
+	for(size_t index=0;state&&index<state->transient_count;index++)
+		if(state->transients[index].id==id)return (int)index;
+	return -1;
+}
+
+static uint32_t wm_transient_immediate_modal_child(const wm_state*state,uint32_t parent_id){
+	for(size_t index=state?state->transient_count:0;index>0;index--){
+		const struct wm_transient*entry=&state->transients[index-1U];
+		if(entry->parent_id==parent_id&&entry->modal)return entry->id;
+	}
+	return 0;
+}
+
+uint32_t wm_state_transient_modal_leaf(const wm_state*state,uint32_t parent_id){
+	uint32_t child;
+	bool found=false;
+	for(unsigned depth=0;depth<WM_TRANSIENT_MAX;depth++){
+		child=wm_transient_immediate_modal_child(state,parent_id);
+		if(!child)return found?parent_id:0;
+		found=true;
+		parent_id=child;
+	}
+	return 0;
+}
+
+void wm_state_transient_position(
+	int64_t parent_x,int64_t parent_y,uint32_t parent_width,uint32_t parent_height,
+	uint32_t child_width,uint32_t child_height,int64_t*x,int64_t*y
+){
+	if(x)*x=parent_x+((int64_t)parent_width-child_width)/2;
+	if(y)*y=parent_y+((int64_t)parent_height-child_height)/2;
+}
+
+static int wm_transient_restack_chain(wm_state*state,uint32_t parent_id){
+	for(unsigned depth=0;depth<WM_TRANSIENT_MAX;depth++){
+		uint32_t child=wm_transient_immediate_modal_child(state,parent_id);
+		if(!child)return 0;
+		if(wm_manager_restack(state,child)<0&&errno!=ENOENT&&errno!=EBUSY&&errno!=EAGAIN)return -1;
+		parent_id=child;
+	}
+	errno=ELOOP;return -1;
+}
+
+void wm_state_transient_remove(wm_state*state,uint32_t id){
+	uint32_t removed[WM_TRANSIENT_MAX+1U];
+	size_t removed_count=1;
+	if(!state)return;
+	removed[0]=id;
+	for(size_t pass=0;pass<state->transient_count;pass++){
+		bool changed=false;
+		for(size_t i=0;i<state->transient_count;i++){
+			const struct wm_transient*entry=&state->transients[i];
+			bool known=false;
+			for(size_t j=0;j<removed_count;j++)if(removed[j]==entry->id)known=true;
+			if(known)continue;
+			for(size_t j=0;j<removed_count;j++)if(removed[j]==entry->parent_id){
+				if(removed_count<WM_TRANSIENT_MAX+1U)removed[removed_count++]=entry->id;
+				changed=true;break;
+			}
+		}
+		if(!changed)break;
+	}
+	for(size_t i=0;i<state->transient_count;){
+		bool remove=false;
+		for(size_t j=0;j<removed_count;j++)if(removed[j]==state->transients[i].id)remove=true;
+		if(!remove){i++;continue;}
+		state->transients[i]=state->transients[--state->transient_count];
+	}
+}
+
+static int wm_transient_recenter_depth(wm_state*state,uint32_t parent_id,unsigned depth){
+	gui_window_manager_window parent;
+	if(depth>=WM_TRANSIENT_MAX){errno=ELOOP;return -1;}
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,parent_id,0,&parent
+	)<0)return errno==ENOENT?0:-1;
+	for(size_t index=0;index<state->transient_count;index++){
+		const struct wm_transient*entry=&state->transients[index];
+		gui_window_manager_window child;
+		int64_t x,y;
+		if(entry->parent_id!=parent_id)continue;
+		if(gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,entry->id,0,&child
+		)<0){if(errno==ENOENT)continue;return -1;}
+		if(entry->fill_parent&&(child.width!=parent.width||child.height!=parent.height)){
+			if(wm_manager_resize(state,child.id,parent.width,parent.height)<0)return -1;
+			child.width=parent.width,child.height=parent.height;
+		}
+		wm_state_transient_position(
+			parent.x,parent.y,parent.width,parent.height,child.width,child.height,&x,&y
+		);
+		if((child.x!=x||child.y!=y)&&wm_manager_move(state,child.id,x,y)<0&&
+			errno!=ENOENT&&errno!=EBUSY&&errno!=EAGAIN)return -1;
+		if(child.z<=parent.z&&wm_manager_restack(state,child.id)<0&&
+			errno!=ENOENT&&errno!=EBUSY&&errno!=EAGAIN)return -1;
+		if(wm_transient_recenter_depth(state,child.id,depth+1U)<0)return -1;
+	}
+	return 0;
+}
+
+static int wm_transient_recenter(wm_state*state,uint32_t parent_id){
+	return wm_transient_recenter_depth(state,parent_id,0);
+}
+
+static int wm_transient_recenter_all(wm_state*state){
+	for(size_t i=0;i<state->transient_count;i++){
+		uint32_t parent=state->transients[i].parent_id;
+		if(wm_transient_index(state,parent)>=0)continue;
+		if(wm_transient_recenter(state,parent)<0&&errno!=ENOENT)return -1;
+	}
+	return 0;
+}
+
+static int wm_refresh_output(wm_state*state){
+	gui_window_caps caps;
+	uint64_t now=wm_now_ms();
+	if(now<state->output_check_ms)return 0;
+	state->output_check_ms=now+250U;
+	if(gui_window_client_get_caps(&state->manager,&caps)<0)return -1;
+	if(caps.output_generation==state->output_generation&&
+		caps.width==state->output_width&&caps.height==state->output_height)return 0;
+	state->output_generation=caps.output_generation;
+	state->output_width=caps.width,state->output_height=caps.height;
+	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
+	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
+	shell_prefs_set_ui_dpi(state->prefs.dpi);
+	wm_recompute_layout(state);
+	state->changes|=WM_CHANGE_WINDOWS;
+	if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
+	return wm_transient_recenter_all(state);
+}
+
+static int wm_transient_follow_parent(wm_state*state,uint32_t parent_id,unsigned depth){
+	gui_window_manager_window parent;
+	if(depth>=WM_TRANSIENT_MAX){errno=ELOOP;return -1;}
+	if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,parent_id,0,&parent)<0)
+		return errno==ENOENT?0:-1;
+	for(size_t i=0;i<state->transient_count;i++){
+		uint32_t child_id=state->transients[i].id;
+		if(state->transients[i].parent_id!=parent_id)continue;
+		gui_window_manager_window child;
+		if(gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,child_id,0,&child)<0){
+			if(errno==ENOENT)continue;
+			return -1;
+		}
+		if(child.desktop_id!=parent.desktop_id&&wm_manager_set_desktop(
+			state,child_id,parent.desktop_id
+		)<0)return -1;
+		if(((child.flags&WINDOW_STATE_VISIBLE)!=0)!=((parent.flags&WINDOW_STATE_VISIBLE)!=0)&&
+			wm_manager_set_visible(state,child_id,(parent.flags&WINDOW_STATE_VISIBLE)!=0)<0)return -1;
+		if(wm_transient_follow_parent(state,child_id,depth+1U)<0)return -1;
+	}
+	return 0;
+}
+
 static bool wm_should_decorate(
 	const wm_state*state,const gui_window_manager_window*window
 ){
 	gui_window_manager_window minimum;
 	if(!window||(window->flags&WINDOW_STATE_MANAGER))return false;
+	if(wm_transient_index(state,window->id)>=0)return false;
 	if(wm_is_frame_window(state,window->id))return false;
 	if(wm_is_shell_chrome(window)||wm_is_fullscreen(state,window->id))return false;
 	if(state->mobile_layout)return false;
@@ -440,7 +600,9 @@ static int wm_apply_mobile_inset(
 	uint32_t bottom,width,height,max_h;
 	int64_t x,y;
 	bool moved=false,resized=false;
-	if(!state->mobile_layout||!window||wm_is_shell_chrome(window)||wm_is_fullscreen(state,window->id))return 0;
+	if(!state->mobile_layout||!window||wm_is_shell_chrome(window)||
+		wm_is_fullscreen(state,window->id)||
+		wm_transient_index(state,window->id)>=0)return 0;
 	if(window->flags&WINDOW_STATE_MANAGER)return 0;
 	bottom=state->nav_h+state->ime_h;
 	if(state->output_height<=state->status_h+bottom)return 0;
@@ -1165,7 +1327,12 @@ int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible){
 int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop){
 	unsigned spins=0;
 	int r;
-	if(state->modal_id&&id!=state->modal_id){id=state->modal_id;activate_desktop=false;}
+	if(state->modal_id&&id!=state->modal_id){
+		id=state->modal_id,activate_desktop=false;
+	}else{
+		uint32_t child=wm_state_transient_modal_leaf(state,id);
+		if(child)id=child;
+	}
 	for(;;){
 		r=gui_window_client_manager_activate(
 			&state->manager,id,activate_desktop,++state->cookie
@@ -1303,8 +1470,13 @@ static void wm_raise_if_focus_changed(wm_state*state){
 	gui_window_manager_status status;
 	wm_frame*focused=NULL;
 	uint32_t focus_id=0;
+	uint32_t transient_child=0;
 	bool transferred=false;
 	if(!state||gui_window_client_manager_status(&state->manager,&status)<0)return;
+	if(!state->modal_id&&status.focused_id)transient_child=
+		wm_state_transient_modal_leaf(state,status.focused_id);
+	if(transient_child&&wm_manager_activate(state,transient_child,false)==0)
+		status.focused_id=transient_child;
 	if(
 		(!status.focused_id||status.focused_id==WINDOW_UAPI_ID_AUTO)&&
 		state->raised_focus_id&&!state->locked
@@ -1351,8 +1523,11 @@ static void wm_raise_if_focus_changed(wm_state*state){
 		state->raised_focus_id=focus_id;
 		return;
 	}
-	if(wm_restack_frame(state,focused)==0)
-		state->raised_focus_id=focus_id;
+	if(wm_restack_frame(state,focused)==0){
+		if(transient_child&&wm_transient_restack_chain(state,focus_id)==0)
+			state->raised_focus_id=transient_child;
+		else state->raised_focus_id=focus_id;
+	}
 }
 
 static void wm_destroy_frame(wm_state*state,wm_frame*frame){
@@ -1686,8 +1861,25 @@ static int wm_sync_all(wm_state*state){
 			free(windows);
 			return -1;
 		}
-		state->manager_generation=after.generation;
+		for(size_t index=0;index<state->transient_count;){
+			bool child=false,parent=false;
+			struct wm_transient entry=state->transients[index];
+			for(uint32_t i=0;i<count;i++){
+				if(windows[i].id==entry.id)child=true;
+				if(windows[i].id==entry.parent_id)parent=true;
+			}
+			if(child&&parent){index++;continue;}
+			wm_state_transient_remove(state,entry.id);
+		}
 		free(windows);
+		for(size_t index=0;index<state->transient_count;index++){
+			uint32_t parent=state->transients[index].parent_id;
+			if(wm_transient_index(state,parent)>=0)continue;
+			if(wm_transient_follow_parent(state,parent,0)<0)return -1;
+		}
+		if(wm_transient_recenter_all(state)<0)return -1;
+		if(gui_window_client_manager_status(&state->manager,&after)<0)return -1;
+		state->manager_generation=after.generation;
 		return 0;
 	}
 	errno=EAGAIN;
@@ -1708,7 +1900,13 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		event->window_id==WINDOW_UAPI_ID_AUTO)
 		return wm_sync_all(state);
 	if(event->type==WINDOW_EVENT_MANAGER_REMOVED){
+		uint32_t restore=0;
+		int transient=wm_transient_index(state,event->window_id);
+		if(transient>=0&&state->transients[transient].modal)
+			restore=state->transients[transient].parent_id;
 		(void)wm_remove_client(state,event->window_id);
+		wm_state_transient_remove(state,event->window_id);
+		if(restore)(void)wm_manager_activate(state,restore,false);
 		if(event->window_id==state->modal_id)wm_modal_restore(state);
 		if(event->window_id==state->apps_launcher_id){
 			state->apps_launcher_id=0;
@@ -1751,6 +1949,8 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		if(wm_apply_mobile_inset(state,&window)<0)return -1;
 	}
 	state->manager_generation=event->manager.generation;
+	if(wm_transient_follow_parent(state,window.id,0)<0&&errno!=ENOENT)return -1;
+	if(wm_transient_recenter(state,window.id)<0)return -1;
 	return 0;
 }
 
@@ -1857,6 +2057,7 @@ static int32_t wm_on_list(int bus,ipcbus_call*call,const ipcbus_message*message,
 			}
 			continue;
 		}
+		if(!system&&wm_transient_index(state,window.id)>=0)continue;
 		if(!wm_should_decorate(state,&window)&&
 			(window.flags&WINDOW_STATE_MANAGER))continue;
 		if(wm_is_frame_window(state,window.id))continue;
@@ -1872,6 +2073,7 @@ static int32_t wm_on_list(int bus,ipcbus_call*call,const ipcbus_message*message,
 		wm_bus_int(&writer,"pid",window.owner_pid);
 		wm_bus_int(&writer,"x",window.x);
 		wm_bus_int(&writer,"y",window.y);
+		wm_bus_int(&writer,"z",window.z);
 		wm_bus_int(&writer,"width",window.width);
 		wm_bus_int(&writer,"height",window.height);
 		wm_bus_int(&writer,"frame",(int64_t)window.frame);
@@ -1910,7 +2112,11 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 	 * timeout while it is busy.
 	 */
 	if(ipcbus_reply(call,0,NULL)<0)return -errno;
-	if(frame&&wm_restack_frame(state,frame)==0)state->raised_focus_id=frame->client_id;
+	if(frame&&wm_restack_frame(state,frame)==0){
+		uint32_t child=wm_state_transient_modal_leaf(state,frame->client_id);
+		if(child&&wm_transient_restack_chain(state,frame->client_id)==0)state->raised_focus_id=child;
+		else state->raised_focus_id=frame->client_id;
+	}
 	return 0;
 }
 
@@ -1956,7 +2162,11 @@ static int32_t wm_on_show(int bus,ipcbus_call*call,const ipcbus_message*message,
 	}else if(wm_manager_set_visible(state,id,true)<0)return wm_bus_error(call,errno);
 	/* A new window takes the focus, which the kernel gives only a visible one. */
 	if(wm_manager_activate(state,id,true)<0)return wm_bus_error(call,errno);
-	if(frame&&wm_restack_frame(state,frame)==0)state->raised_focus_id=frame->client_id;
+	if(frame&&wm_restack_frame(state,frame)==0){
+		uint32_t child=wm_state_transient_modal_leaf(state,frame->client_id);
+		if(child&&wm_transient_restack_chain(state,frame->client_id)==0)state->raised_focus_id=child;
+		else state->raised_focus_id=frame->client_id;
+	}
 	return 0;
 }
 
@@ -1990,6 +2200,70 @@ static int32_t wm_on_show_fullscreen(int bus,ipcbus_call*call,const ipcbus_messa
 	uint32_t id;
 	(void)bus;
 	if(wm_bus_window(message,&id)<0||wm_show_fullscreen_window(userdata,id)<0)return wm_bus_error(call,errno);
+	return 0;
+}
+
+static int32_t wm_on_set_transient(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	wm_state*state=userdata;
+	gui_window_manager_window child,parent;
+	uint32_t id,parent_id;
+	bool modal;
+	int index;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||
+		wm_bus_number(message,"parent",UINT32_MAX,&parent_id)<0||
+		!ipcbus_view_bool(ipcbus_view_get(message->value,"modal"),&modal))
+		return wm_bus_error(call,EINVAL);
+	if(gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&child
+	)<0)return wm_bus_error(call,errno);
+	if(child.owner_pid!=message->tgid)return wm_bus_error(call,EPERM);
+	if(!parent_id){
+		index=wm_transient_index(state,id);
+		if(index>=0&&state->transients[index].modal){
+			uint32_t restore=state->transients[index].parent_id;
+			wm_state_transient_remove(state,id);
+			(void)wm_manager_activate(state,restore,false);
+		}else wm_state_transient_remove(state,id);
+		state->changes|=WM_CHANGE_WINDOWS;
+		return 0;
+	}
+	if(parent_id==id||gui_window_client_manager_window(
+		&state->manager,WINDOW_QUERY_BY_ID,0,parent_id,0,&parent
+	)<0)return wm_bus_error(call,parent_id==id?EINVAL:errno);
+	if(parent.owner_pid!=message->tgid||parent.desktop_id!=child.desktop_id)
+		return wm_bus_error(call,EPERM);
+	if(!(parent.flags&WINDOW_STATE_VISIBLE))return wm_bus_error(call,EBUSY);
+	for(uint32_t ancestor=parent_id;ancestor;){
+		int parent_index;
+		if(ancestor==id)return wm_bus_error(call,ELOOP);
+		parent_index=wm_transient_index(state,ancestor);
+		if(parent_index<0)break;
+		ancestor=state->transients[parent_index].parent_id;
+	}
+	index=wm_transient_index(state,id);
+	if(index<0){
+		if(state->transient_count>=WM_TRANSIENT_MAX)return wm_bus_error(call,ENOSPC);
+		index=(int)state->transient_count++;
+	}
+	state->transients[index]=(struct wm_transient){
+		.id=id,.parent_id=parent_id,.modal=modal,
+		.fill_parent=modal&&
+			child.width==parent.width&&child.height==parent.height,
+	};
+	wm_remove_client(state,id);
+	if(wm_manager_set_border(state,id,0,0)<0||
+		wm_transient_recenter(state,parent_id)<0||
+		wm_manager_set_visible(state,id,true)<0||
+		wm_manager_activate(state,id,true)<0){
+		int saved=errno;
+		wm_state_transient_remove(state,id);
+		(void)wm_sync_all(state);
+		return wm_bus_error(call,saved);
+	}
+	state->changes|=WM_CHANGE_WINDOWS;
 	return 0;
 }
 
@@ -2270,6 +2544,7 @@ static int wm_bus_open(wm_state*state){
 		{"Close",wm_on_close},
 		{"Show",wm_on_show},
 		{"ShowFullscreen",wm_on_show_fullscreen},
+		{"SetTransient",wm_on_set_transient},
 		{"ShowModal",wm_on_show_modal},
 		{"HideModal",wm_on_hide_modal},
 		{"Minimize",wm_on_minimize},
@@ -2521,6 +2796,8 @@ int wm_state_open(
 	if(!(caps.features&WINDOW_FEATURE_MANAGER)){errno=ENOTSUP;goto fail;}
 	state->output_width=caps.width;
 	state->output_height=caps.height;
+	state->output_generation=caps.output_generation;
+	state->output_check_ms=wm_now_ms()+250U;
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
 	state->last_activity_ms=wm_now_ms();
 	shell_prefs_init(&state->prefs);
@@ -2562,13 +2839,21 @@ void wm_state_close(wm_state*state){
 }
 
 int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
-	if(timeout_ms>=0||!state)return timeout_ms;
-	if(state->cursor_restack_pending||state->launcher_restack_pending)return 16;
+	int limit=timeout_ms;
+	if(!state)return timeout_ms;
+	if(state->cursor_restack_pending||state->launcher_restack_pending)
+		if(limit<0||limit>16)limit=16;
 	for(size_t index=0;index<state->frame_count;index++){
 		const wm_frame*frame=state->frames[index];
-		if(frame&&frame->alive&&frame->window&&frame->chrome_pending)return 16;
+		if(frame&&frame->alive&&frame->window&&frame->chrome_pending&&
+			(limit<0||limit>16))limit=16;
 	}
-	return -1;
+	if(state->output_check_ms){
+		uint64_t now=wm_now_ms();
+		int output_due=state->output_check_ms>now?(int)(state->output_check_ms-now):0;
+		if(limit<0||output_due<limit)limit=output_due;
+	}
+	return limit;
 }
 
 int wm_state_step(wm_state*state,int timeout_ms){
@@ -2581,6 +2866,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	struct window_event manager_event={0};
 	bool bus_readable=false,pending;
 	if(!state||!state->running){errno=EINVAL;return -1;}
+	if(wm_refresh_output(state)<0&&errno!=EAGAIN)return -1;
 	started=wm_now_ms();
 	/* Every window's events come on the process's bus; the calls the manager serves, on its own. */
 	fds[count++]=(struct pollfd){.fd=gui_window_client_poll_fd(&state->manager),.events=POLLIN};

@@ -3,6 +3,7 @@
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/shell-prefs.h>
+#include<gui/wm-client.h>
 #include<gui/wm-protocol.h>
 #include"lvgl-accessibility.h"
 #include"lvgl-gfx2d.h"
@@ -48,7 +49,12 @@ typedef enum aux_lv_modifier{
 #define AUX_LV_MOD_SHIFT (AUX_LV_MOD_LEFT_SHIFT|AUX_LV_MOD_RIGHT_SHIFT)
 
 struct aux_lv_window{
+	struct aux_lv_window*next;
 	gui_window_client client;
+	struct aux_lv_window*transient_parent;
+	unsigned modal_children;
+	bool transient_modal;
+	bool transient_wm_managed;
 	lv_display_t*display;
 	lv_indev_t*pointer;
 	lv_indev_t*keypad;
@@ -89,17 +95,21 @@ struct aux_lv_window{
 	void*event_opaque;
 	aux_lv_window_present_observer present_observer;
 	void*present_opaque;
+	aux_lv_window_destroy_observer destroy_observer;
+	void*destroy_opaque;
 	aux_lv_accessibility*accessibility;
 	unsigned callers;
 	bool destroying;
 };
 
 static bool aux_lv_ready;
+static aux_lv_window*aux_lv_windows;
 
 static int aux_lv_dispatch_input_event(
 	aux_lv_window*window,const struct window_event*event
 );
 static int aux_lv_dispatch_queued(aux_lv_window*window,bool skip_frames);
+static int aux_lv_dispatch_transient_events(aux_lv_window*parent);
 static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed);
 static void aux_lv_sync_keypad(aux_lv_window*window);
 
@@ -607,6 +617,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->event_opaque=options->event_opaque;
 	window->present_observer=options->present_observer;
 	window->present_opaque=options->present_opaque;
+	window->transient_wm_managed=options->ops==NULL;
 	window->transparent=options->transparent;
 	window->alive=true;
 	aux_lv_pointer_park(window);
@@ -675,6 +686,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 			if(timer)lv_timer_pause(timer);
 		}
 	}else lv_group_set_default(NULL);
+	window->next=aux_lv_windows;
+	aux_lv_windows=window;
 	return window;
 
 fail:
@@ -689,10 +702,26 @@ fail:
 }
 
 void aux_lv_window_destroy(aux_lv_window*window){
+	aux_lv_window**entry;
+	aux_lv_window*child;
+	aux_lv_window_destroy_observer destroy_observer;
+	void*destroy_opaque;
 	if(!window||window->destroying)return;
 	/* Mark the object dead before LVGL deletion can dispatch callbacks. */
 	window->destroying=true;
 	window->alive=false;
+	for(entry=&aux_lv_windows;*entry&&*entry!=window;entry=&(*entry)->next);
+	if(*entry)*entry=window->next;
+	for(;;){
+		for(child=aux_lv_windows;child&&child->transient_parent!=window;child=child->next);
+		if(!child)break;
+		aux_lv_window_destroy(child);
+	}
+	if(window->transient_parent&&window->transient_parent->modal_children)
+		window->transient_parent->modal_children--;
+	destroy_observer=window->destroy_observer;
+	destroy_opaque=window->destroy_opaque;
+	window->destroy_observer=NULL,window->destroy_opaque=NULL;
 	if(window->pointer){
 		lv_indev_delete(window->pointer);
 		window->pointer=NULL;
@@ -713,12 +742,53 @@ void aux_lv_window_destroy(aux_lv_window*window){
 	gui_window_client_close(&window->client);
 	aux_lv_accessibility_destroy(window->accessibility);
 	free(window->partial);
+	if(destroy_observer)destroy_observer(destroy_opaque);
 	/* A present observer may destroy the window while present still holds it. */
 	if(!window->callers)free(window);
 }
 
 gui_window_client*aux_lv_window_client(aux_lv_window*window){
 	return window?&window->client:NULL;
+}
+
+aux_lv_window*aux_lv_window_for_display(void*display){
+	for(aux_lv_window*window=aux_lv_windows;window;window=window->next)
+		if(window->display==display&&window->alive)return window;
+	return NULL;
+}
+
+int aux_lv_window_set_transient(aux_lv_window*window,aux_lv_window*parent,bool modal){
+	char path[GUI_WINDOW_PATH_MAX];
+	unsigned depth=0;
+	if(!window||!window->alive||(!parent&&modal)||
+		(parent&&(!parent->alive||parent==window))){errno=EINVAL;return -1;}
+	for(aux_lv_window*ancestor=parent;ancestor;ancestor=ancestor->transient_parent){
+		if(ancestor==window){errno=ELOOP;return -1;}
+		if(++depth>=64U){errno=ELOOP;return -1;}
+	}
+	if(window->transient_parent==parent&&window->transient_modal==modal)return 0;
+	if(window->transient_wm_managed){
+		if(gui_wm_client_path(
+			window->client.caps.output_index,path,sizeof(path)
+		)<0)return -1;
+		if(gui_wm_client_set_transient(
+			path,window->window_id,parent?parent->window_id:0,modal
+		)<0)return -1;
+	}
+	if(window->transient_parent&&window->transient_parent->modal_children)
+		window->transient_parent->modal_children--;
+	window->transient_parent=parent;
+	window->transient_modal=parent&&modal;
+	if(parent&&modal)parent->modal_children++;
+	return 0;
+}
+
+int aux_lv_window_set_destroy_observer(
+	aux_lv_window*window,aux_lv_window_destroy_observer observer,void*opaque
+){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	window->destroy_observer=observer,window->destroy_opaque=opaque;
+	return 0;
 }
 
 void*aux_lv_window_display(aux_lv_window*window){
@@ -981,7 +1051,9 @@ int aux_lv_window_resize(aux_lv_window*window,uint32_t width,uint32_t height,uin
 int aux_lv_window_dispatch(aux_lv_window*window){
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
-	return aux_lv_dispatch_queued(window,false);
+	if(aux_lv_dispatch_queued(window,false)<0)return -1;
+	if(!window->alive)return 0;
+	return aux_lv_dispatch_transient_events(window);
 }
 
 static int aux_lv_ms_since(const struct timespec*then,const struct timespec*now){
@@ -1044,6 +1116,16 @@ static bool aux_lv_event_is_motion(uint32_t type){
 	return type==WINDOW_EVENT_POINTER_MOTION||type==WINDOW_EVENT_TOUCH_MOTION;
 }
 
+static bool aux_lv_event_is_input(uint32_t type){
+	return type==WINDOW_EVENT_KEYBOARD_KEY||type==WINDOW_EVENT_KEYBOARD_RESET||
+		type==WINDOW_EVENT_ACCESSIBILITY_ACTION||
+		type==WINDOW_EVENT_POINTER_ENTER||type==WINDOW_EVENT_POINTER_LEAVE||
+		type==WINDOW_EVENT_POINTER_MOTION||type==WINDOW_EVENT_POINTER_BUTTON||
+		type==WINDOW_EVENT_POINTER_AXIS||type==WINDOW_EVENT_POINTER_CANCEL||
+		type==WINDOW_EVENT_TOUCH_DOWN||type==WINDOW_EVENT_TOUCH_MOTION||
+		type==WINDOW_EVENT_TOUCH_UP||type==WINDOW_EVENT_TOUCH_CANCEL;
+}
+
 /*
  * Moving a window queues it a configure; when a drag handler moves its own
  * window, one lands between every pair of motions. Only a new buffer has to
@@ -1069,6 +1151,7 @@ static int aux_lv_dispatch_input_event(
 	bool down,cancel;
 	int handled;
 	if(!window||!event){errno=EINVAL;return -1;}
+	if(window->modal_children&&aux_lv_event_is_input(event->type))return 0;
 	/* A held-back motion reaches LVGL before anything queued after it. */
 	if(!aux_lv_event_keeps_motion(window,event))aux_lv_flush_motion(window);
 	if(window->event_observer)
@@ -1184,10 +1267,56 @@ static int aux_lv_drain_window_events(aux_lv_window*window){
 	return 0;
 }
 
+static int aux_lv_dispatch_transient_events_depth(aux_lv_window*parent,unsigned depth){
+	aux_lv_window*window=aux_lv_windows,*next;
+	if(depth>=64U){errno=ELOOP;return -1;}
+	while(window){
+		next=window->next;
+		if(!window->alive||window->transient_parent!=parent){
+			window=next;
+			continue;
+		}
+		if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
+		if(aux_lv_dispatch_queued(window,true)<0)return -1;
+		if(window->alive&&aux_lv_dispatch_transient_events_depth(window,depth+1U)<0)return -1;
+		window=next;
+	}
+	return 0;
+}
+
+static int aux_lv_dispatch_transient_events(aux_lv_window*parent){
+	return aux_lv_dispatch_transient_events_depth(parent,0);
+}
+
+static int aux_lv_present_transients(aux_lv_window*parent,unsigned depth){
+	if(depth>=64U){errno=ELOOP;return -1;}
+	for(aux_lv_window*entry=aux_lv_windows;entry;entry=entry->next)
+		if(entry->alive&&entry->transient_parent==parent){
+			if(aux_lv_window_present(entry)<0||
+				aux_lv_present_transients(entry,depth+1U)<0)return -1;
+		}
+	return 0;
+}
+
+static void aux_lv_continue_transients(aux_lv_window*parent){
+	for(aux_lv_window*entry=aux_lv_windows;entry;entry=entry->next)
+		if(entry->alive&&entry->transient_parent==parent){
+			aux_lv_continue_scroll(entry);
+			aux_lv_continue_transients(entry);
+		}
+}
+
+int aux_lv_window_dispatch_transients(aux_lv_window*window){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	return aux_lv_dispatch_transient_events(window);
+}
+
 int aux_lv_window_dispatch_input(aux_lv_window*window){
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
-	return aux_lv_dispatch_queued(window,true);
+	if(aux_lv_dispatch_queued(window,true)<0)return -1;
+	if(!window->alive)return 0;
+	return aux_lv_dispatch_transient_events(window);
 }
 
 /*
@@ -1223,6 +1352,8 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
 		if(aux_lv_drain_window_events(window)<0)return -1;
 		if(!window->alive)return 0;
+		if(aux_lv_dispatch_transient_events(window)<0)return -1;
+		if(!window->alive)return 0;
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		dt=aux_lv_ms_since(&tick_at,&now);
 		if(dt<1)dt=1;
@@ -1231,6 +1362,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		tick_at=now;
 		aux_lv_tick((uint32_t)dt);
 		aux_lv_continue_scroll(window);
+		aux_lv_continue_transients(window);
 		next_timer=aux_lv_timer_handler();
 		flush=window->needs_present;
 		if(flush&&last_present_valid){
@@ -1242,6 +1374,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		}
 		if((ready=aux_lv_window_present(window))<0)return -1;
 		if(ready==AUX_LV_WINDOW_DESTROYED)return AUX_LV_WINDOW_DESTROYED;
+		if(aux_lv_present_transients(window,0)<0)return -1;
 		if(window->client.mapping_stale)continue;
 		if(flush){
 			clock_gettime(CLOCK_MONOTONIC,&last_present);
@@ -1265,6 +1398,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 				aux_lv_dispatch_window_event(window,&event)<0)return -1;
 			if(!window->alive)return 0;
 			if(aux_lv_drain_window_events(window)<0)return -1;
+			if(aux_lv_dispatch_transient_events(window)<0)return -1;
 			if(!window->alive)return 0;
 		}else if(ready<0&&errno!=EAGAIN&&errno!=ETIMEDOUT)return -1;
 		if(timeout_ms!=0){

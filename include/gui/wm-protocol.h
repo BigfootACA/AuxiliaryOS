@@ -11,8 +11,10 @@
  * The window manager of display N, on IPCBUS at WM_BUS_PREFIX "N":
  *
  *   List {system?}             [{id, desktop, flags, pid, x, y, width,
- *                              height, frame, title}, ...]
+ *                              height, z, frame, title}, ...]
+ *                              system includes transient windows (root only)
  *   Activate, Close, Minimize, ToggleMaximize, SnapLeft, SnapRight {id}
+ *   SetTransient {id, parent, modal}
  *   RestoreOrMinimize {id}     {minimized}
  *   ShowDesktop, ImeHide
  *   ShowModal, HideModal {id}   root-owned system dialog, above the lock

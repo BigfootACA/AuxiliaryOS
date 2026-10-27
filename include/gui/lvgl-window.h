@@ -26,6 +26,7 @@ typedef void(*aux_lv_window_present_observer)(
 
 /* A present observer destroyed the window; the caller must not use it again. */
 #define AUX_LV_WINDOW_DESTROYED 1
+typedef void(*aux_lv_window_destroy_observer)(void*opaque);
 
 struct aux_lv_window_create{
 	unsigned output;
@@ -66,6 +67,13 @@ extern uint32_t aux_lv_timer_handler(void);
 extern aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options);
 extern void aux_lv_window_destroy(aux_lv_window*window);
 extern gui_window_client*aux_lv_window_client(aux_lv_window*window);
+extern aux_lv_window*aux_lv_window_for_display(void*display);
+extern int aux_lv_window_set_transient(
+	aux_lv_window*window,aux_lv_window*parent,bool modal
+);
+extern int aux_lv_window_set_destroy_observer(
+	aux_lv_window*window,aux_lv_window_destroy_observer observer,void*opaque
+);
 /* The display and client an LVGL window owns. */
 extern void*aux_lv_window_display(aux_lv_window*window);
 extern uint32_t aux_lv_window_id(const aux_lv_window*window);
@@ -81,6 +89,7 @@ extern int aux_lv_window_idle(aux_lv_window*window,int timeout_ms);
 extern int aux_lv_window_dispatch(aux_lv_window*window);
 extern int aux_lv_window_dispatch_input(aux_lv_window*window);
 /* The same destroyed result as aux_lv_window_poll() is returned here. */
+extern int aux_lv_window_dispatch_transients(aux_lv_window*window);
 extern int aux_lv_window_present(aux_lv_window*window);
 extern int aux_lv_window_present_full(aux_lv_window*window);
 extern int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect);

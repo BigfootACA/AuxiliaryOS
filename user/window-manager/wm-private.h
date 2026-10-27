@@ -43,6 +43,7 @@ enum wm_frame_request{
 #define WM_GESTURE_BACK shell_prefs_px(64U)
 #define WM_DESKTOP_LIST_MAX 16U
 #define WM_FULLSCREEN_MAX 8U
+#define WM_TRANSIENT_MAX 64U
 #define WM_ICON_POOL_ENTRIES 24U
 #define WM_ICON_DEFAULT_SIZE shell_prefs_px(16U)
 #define WM_ICON_MAX_SIZE 128U
@@ -68,6 +69,13 @@ typedef struct wm_icon_pool wm_icon_pool;
 typedef struct wm_frame_geometry wm_frame_geometry;
 typedef struct wm_border_drag wm_border_drag;
 typedef struct wm_snapshot wm_snapshot;
+
+struct wm_transient{
+	uint32_t id;
+	uint32_t parent_id;
+	bool modal;
+	bool fill_parent;
+};
 
 typedef enum wm_frame_snap{
 	WM_FRAME_SNAP_NONE,
@@ -184,6 +192,8 @@ struct wm_state{
 	uint64_t last_activity_ms;
 	uint32_t output_width;
 	uint32_t output_height;
+	uint64_t output_generation;
+	uint64_t output_check_ms;
 	/* Density the output reports, 0 when unknown; resolves an automatic prefs.dpi. */
 	uint32_t output_dpi;
 	shell_prefs prefs;
@@ -224,6 +234,8 @@ struct wm_state{
 	/* Clients that asked for the whole output: no frame, no inset, over the chrome. */
 	uint32_t fullscreen_ids[WM_FULLSCREEN_MAX];
 	size_t fullscreen_count;
+	struct wm_transient transients[WM_TRANSIENT_MAX];
+	size_t transient_count;
 	/* The manager's own bus, which serves its methods; -1 until open. */
 	int bus;
 	int changed_channel;
@@ -266,6 +278,12 @@ extern void wm_state_note_activity(
 	wm_state*state,const struct window_event*event
 );
 extern void wm_state_apply_layout(wm_state*state);
+extern uint32_t wm_state_transient_modal_leaf(const wm_state*state,uint32_t parent_id);
+extern void wm_state_transient_remove(wm_state*state,uint32_t id);
+extern void wm_state_transient_position(
+	int64_t parent_x,int64_t parent_y,uint32_t parent_width,uint32_t parent_height,
+	uint32_t child_width,uint32_t child_height,int64_t*x,int64_t*y
+);
 extern int wm_state_set_workarea(
 	wm_state*state,uint32_t top,uint32_t bottom
 );
