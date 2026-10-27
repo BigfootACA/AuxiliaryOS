@@ -13,7 +13,7 @@ export KCONFIG_AUTOCONFIG := $(O)/include/config/auto.conf
 export KCONFIG_AUTOHEADER := $(O)/include/generated/autoconf.h
 export KCONFIG_RUSTCCFG := $(O)/include/generated/rustc_cfg
 
-config-goals := defconfig full_defconfig qemu_defconfig minimal_defconfig modules_defconfig \
+config-goals := defconfig full_defconfig qemu_defconfig x86_64_defconfig minimal_defconfig modules_defconfig \
 	module-selftest_defconfig menuconfig olddefconfig oldconfig savedefconfig allnoconfig \
 	allyesconfig clean
 ifneq ($(filter $(config-goals),$(MAKECMDGOALS)),)
@@ -59,7 +59,7 @@ $(kconfig-out)/mconf: $(kconfig-menu) $(kconfig-objects) $(kconfig-out)/mconf-li
 defconfig full_defconfig: $(kconfig-out)/conf
 	$< --defconfig=$(TOPDIR)/configs/full_defconfig $(TOPDIR)/Kconfig
 
-qemu_defconfig minimal_defconfig modules_defconfig module-selftest_defconfig: $(kconfig-out)/conf
+qemu_defconfig x86_64_defconfig minimal_defconfig modules_defconfig module-selftest_defconfig: $(kconfig-out)/conf
 	$< --defconfig=$(TOPDIR)/configs/$@ $(TOPDIR)/Kconfig
 
 olddefconfig oldconfig allnoconfig allyesconfig: $(kconfig-out)/conf

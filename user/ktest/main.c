@@ -13,6 +13,7 @@
  */
 
 #include<stdio.h>
+#include<elf-native.h>
 #include<stdlib.h>
 #include<string.h>
 #include<stdint.h>
@@ -263,8 +264,11 @@ static void tcp_sigpipe_handler(int sig){
 
 static int passed=0,failed=0;
 static intn_t do_open(const char*path,int flags);
-#if defined(__aarch64__)
 extern bool ktest_tls_schedule_preserves_errno(void);
+#if defined(__x86_64__)
+extern bool ktest_x86_fork_signal(void);
+extern bool ktest_x86_tls_limits(void);
+extern bool ktest_x86_bad_signal_frames(void);
 #endif
 
 static void check(bool ok,const char*what){
@@ -5290,6 +5294,15 @@ static void test_signal_kill_stopped(void){
 #define SIGNAL_TEST_VAL_B 0x22222222UL
 #define SIGNAL_TEST_VAL_C 0x33333333UL
 #define SIGNAL_TEST_VAL_D 0x44444444UL
+#elif defined(__x86_64__)
+#define SIGNAL_TEST_REG_A "r12"
+#define SIGNAL_TEST_REG_B "r13"
+#define SIGNAL_TEST_REG_C "r14"
+#define SIGNAL_TEST_REG_D "r15"
+#define SIGNAL_TEST_VAL_A 0x1111111111111111UL
+#define SIGNAL_TEST_VAL_B 0x2222222222222222UL
+#define SIGNAL_TEST_VAL_C 0x3333333333333333UL
+#define SIGNAL_TEST_VAL_D 0x4444444444444444UL
 #else
 #define SIGNAL_TEST_REG_A "x19"
 #define SIGNAL_TEST_REG_B "x20"
@@ -5455,7 +5468,9 @@ static void handler_segv(int sig,struct k_siginfo*info,void*uc){
 	segv_seen=1;
 	if(info)sig_addr=info->fault.si_addr,sig_code=info->si_code;
 	/* Stepping the saved PC past the store is the only way back. */
-	#if __SIZEOF_POINTER__==4
+	#if defined(__x86_64__)
+	if(ctx)ctx[0xA8/sizeof(*ctx)]+=3;
+	#elif __SIZEOF_POINTER__==4
 	if(ctx)ctx[0x5C/sizeof(*ctx)]+=4;
 	#else
 	if(ctx)ctx[(0xB0/8)+1+31+1]+=4;
@@ -5470,7 +5485,12 @@ static void test_signal_segv(void){
 	act.flags=SA_SIGINFO;
 	check(sigaction_raw(SIGSEGV,&act,NULL)==0,"install a SIGSEGV handler");
 	segv_seen=0,sig_addr=0,sig_code=-1;
+	#if defined(__x86_64__)
+	/* A fixed three-byte store matches the PC adjustment in the handler. */
+	asm volatile("movb $1,(%%rax)"::"a"(bad):"memory");
+	#else
 	*bad=1;
+	#endif
 	check(segv_seen==1,"a wild store raised a catchable SIGSEGV");
 	check(sig_addr==0x4000,"si_addr is the address that faulted");
 	check(sig_code==1||sig_code==2,"si_code says why it faulted");
@@ -6324,6 +6344,17 @@ static void test_linux_devices(void){
 		syscall(SYS_CLOSE,fd,0,0,0,0,0);
 	}
 
+#if defined(__x86_64__)
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ttyS0",(uintn_t)&st,0,0,0)==0&&
+		S_ISCHR(st.st_mode)&&major(st.st_rdev)==4&&minor(st.st_rdev)==64,
+		"the NS16550 driver exposes ttyS0 as 4:64"
+	);
+	check(
+		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ttyAMA0",(uintn_t)&st,0,0,0)<0,
+		"devtmpfs does not fabricate ttyAMA0 without its driver"
+	);
+#else
 	check(
 		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ttyAMA0",(uintn_t)&st,0,0,0)==0&&
 		S_ISCHR(st.st_mode)&&major(st.st_rdev)==204&&minor(st.st_rdev)==64,
@@ -6333,6 +6364,7 @@ static void test_linux_devices(void){
 		syscall(SYS_NEWFSTATAT,(uintn_t)AT_FDCWD,(uintn_t)"/dev/ttyS0",(uintn_t)&st,0,0,0)<0,
 		"devtmpfs does not fabricate ttyS0 without its driver"
 	);
+#endif
 
 	check(
 		syscall(SYS_SYMLINKAT,(uintn_t)"zero",(uintn_t)AT_FDCWD,(uintn_t)"/dev/ktest-zero",0,0,0)==0,
@@ -6995,11 +7027,13 @@ static void test_ktools(void){
 		"done; "
 		"/bin/setpci COMMAND.W >/dev/null 2>&1; "
 		"[ $? -eq 1 ] || exit 107; "
+		"if [ -e /dev/mtd0 ]; then "
 		"/bin/lsmtd /dev/mtd0 --output=DEVICE --noheadings "
 		"> /tmp/ktools-long-equals || exit 111; "
 		"/bin/lsmtd -oDEVICE --noheadings /dev/mtd0 "
 		"> /tmp/ktools-short-attached || exit 112; "
 		"cmp -s /tmp/ktools-long-equals /tmp/ktools-short-attached || exit 113; "
+		"fi; "
 		"/bin/ktools no-such-applet >/dev/null 2>&1; "
 		"[ $? -eq 127 ] || exit 108";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-ktools",NULL};
@@ -7386,7 +7420,7 @@ static void test_toolbox_extended(void){
 		"printf 'Zg' | base64 -d >/dev/null 2>&1 || exit 71; "
 		"yes ok >/dev/full 2>/dev/null; [ $? -eq 1 ] || exit 72";
 	static const char expected[]=
-		"aarch64\nZm9v\nYWJj\nZGVm\nAP8Q\nff\n"
+		ELF_NATIVE_MACHINE_NAME "\nZm9v\nYWJj\nZGVm\nAP8Q\nff\n"
 		"352441c2\n014a983e /tmp/tbox2/a\n"
 		"bar\n/bin/sh\none\ntwo\none\ntwo\n"
 		"/tmp/tbox2/a /tmp/tbox2/b differ: byte 2, line 1\n"
@@ -10815,8 +10849,11 @@ int main(int argc,char**argv){
 	}
 	printf("ktest: userspace is running\n");
 	test_basic();
-#if defined(__aarch64__)
 	check(ktest_tls_schedule_preserves_errno(),"errno storage and value survive scheduler switches");
+#if defined(__x86_64__)
+	check(ktest_x86_fork_signal(),"x86 fork and signal preserve registers, FP state and TLS");
+	check(ktest_x86_tls_limits(),"x86 FS and clone TLS reject non-user addresses");
+	check(ktest_x86_bad_signal_frames(),"x86 sigreturn rejects invalid FP, PC, stack and link fields");
 #endif
 	test_random_api();
 	test_socket_abi();

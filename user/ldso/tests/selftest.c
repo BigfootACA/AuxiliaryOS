@@ -2,6 +2,7 @@
 
 #include<dlfcn.h>
 #include<elf.h>
+#include<elf-native.h>
 #include<link.h>
 #include<pthread.h>
 #include<stdbool.h>
@@ -151,6 +152,7 @@ static void test_global_lifecycle(void){
 		"dladdr returns the nearest preceding symbol and its address");
 	check(!dladdr((const char*)info.dli_fbase+1,&nearest)&&!dlerror(),
 		"dladdr reports an address below every symbol without an error");
+	local=0;
 	check(!dladdr(&local,&nearest)&&!dlerror(),
 		"dladdr reports an unmapped address without an error");
 	check(dl_iterate_phdr(visit_phdr,&headers)==0&&headers.found==1&&
@@ -321,13 +323,13 @@ typedef Elf64_Ehdr Test_Ehdr;
 typedef Elf64_Phdr Test_Phdr;
 typedef Elf64_Dyn Test_Dyn;
 #define TEST_EH_CLASS ELFCLASS64
-#define TEST_EH_MACHINE EM_AARCH64
+#define TEST_EH_MACHINE ELF_NATIVE_MACHINE
 #else
 typedef Elf32_Ehdr Test_Ehdr;
 typedef Elf32_Phdr Test_Phdr;
 typedef Elf32_Dyn Test_Dyn;
 #define TEST_EH_CLASS ELFCLASS32
-#define TEST_EH_MACHINE EM_ARM
+#define TEST_EH_MACHINE ELF_NATIVE_MACHINE
 #endif
 
 static void init_test_eh(Test_Ehdr*eh){

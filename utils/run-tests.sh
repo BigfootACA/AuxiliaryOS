@@ -54,6 +54,9 @@ while getopts "qkbj:" opt;do
 		*)echo "usage: $0 [-q] [-k] [-b] [-j JOBS]";exit 2;;
 	esac
 done
+if [ "${ARCH:-arm64}" = x86_64 ];then
+	exec bash "$TOPDIR/utils/run-tests-x86_64.sh" "$@"
+fi
 case "$JOBS" in
 	''|*[!0-9]*)echo "invalid job count: $JOBS" >&2;exit 2;;
 esac
