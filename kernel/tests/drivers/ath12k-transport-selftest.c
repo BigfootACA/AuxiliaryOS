@@ -14,10 +14,12 @@ static int transport_selftest(void){
 	uint32_t packet[8]={0},payload[2]={htole32(0x1234),0};
 	uint32_t service[69]={0};
 	unsigned checks=0,pipe;
+	void*mapping=NULL;
 	int r=ENOMEM;
 	ar=(struct ath12k_pci){.pdev=&pdev,.hw=ath12k_hw_params_find(0x17cb,0x1107,2),.bar_size=1U<<20};
 	ar.bar=zalloc(ar.bar_size);
 	if(!ar.bar)return r;
+	mapping=ar.bar;
 	spinlock_init(&ar.window_lock);
 	t=zalloc(sizeof(*t));
 	if(!t)goto out;
@@ -28,6 +30,8 @@ static int transport_selftest(void){
 	}
 	t->ar=&ar,t->config=&config,t->msi=0x17a50040,t->msi_count=1;
 	mutex_init(&t->lock,"ath12k-transport-test");
+	mutex_init(&t->command_lock,"ath12k-command-test");
+	completion_init(&t->command_done,"ath12k-command-test");
 	skb_queue_head_init(&t->receive);
 	ar.transport=t;
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
@@ -114,15 +118,51 @@ static int transport_selftest(void){
 	check(!ath12k_htc_receive(t,packet,12)&&t->queued==1);
 	check(!ath12k_transport_receive(&ar,&pipe,&skb)&&skb->len==4);
 	kfree_skb(skb);
+	t->state=ATH12K_TRANSPORT_READY;
+	bool handled;
+	uint32_t response[7]={htole32(0x5001),htole32((40U<<16)|16),htole32(4),0,0,htole32(1)};
+	t->reply=(struct ath12k_wmi_expect){.event=0x5001,.tag=40,.id=3,.status_offset=12,.minimum=16};
+	t->command_pending=true;
+	check(!ath12k_control_event(t,response,24,&handled)&&!handled&&t->command_pending);
+	response[2]=htole32(3);
+	check(!ath12k_control_event(t,response,24,&handled)&&handled&&!t->command_pending);
+	check(t->command_result==EREMOTEIO&&!wait_for_completion_timeout(&t->command_done,10));
+	t->command_pending=true;
+	response[1]=htole32((40U<<16)|12);
+	check(ath12k_control_event(t,response,20,&handled)==EBADMSG&&t->command_pending);
+	response[1]=htole32((40U<<16)|16),response[5]=0;
+	check(!ath12k_control_event(t,response,24,&handled)&&handled&&!t->command_result);
+	check(!wait_for_completion_timeout(&t->command_done,10));
+	check(!ath12k_control_event(t,response,24,&handled)&&!handled);
+	uint8_t management[64]={0xb0};
+	t->endpoint[2].credits=0;
+	check(ath12k_transport_mgmt(&ar,0,5180,management,sizeof(management))==EAGAIN&&!t->mgmt_queued);
+	t->endpoint[2].credits=12;
+	check(!ath12k_transport_mgmt(&ar,0,5180,management,sizeof(management))&&t->mgmt_queued==1);
+	struct ath12k_packet*owner=&t->management->packet[1];
+	struct ath12k_packet*found;
+	check(!ath12k_packet_lookup(t->management,owner->cookie,owner->dma,&found));
+	response[0]=htole32(0x7006),response[1]=htole32((423U<<16)|20);
+	response[2]=htole32(owner->cookie),response[3]=htole32(1),response[4]=0,response[5]=0,response[6]=0;
+	check(!ath12k_control_event(t,response,sizeof(response),&handled)&&handled);
+	check(t->mgmt_completed==1&&t->mgmt_failed==1);
+	check(ath12k_control_event(t,response,sizeof(response),&handled)==EBADMSG);
+	check(t->mgmt_completed==1&&t->mgmt_queued==1);
+	ar.bar=NULL;
+	check(ath12k_transport_mgmt(&ar,0,5180,management,sizeof(management))==EIO&&t->failed);
+	ar.bar=mapping;
+	owner=&t->management->packet[2];
+	check(!ath12k_packet_lookup(t->management,owner->cookie,owner->dma,&found));
 	check(ath12k_transport_quiesce(&ar,false)==EBUSY&&!t->running);
 	check(t->dp&&t->dp->banks[0].cpu);
 	check(ath12k_transport_send(&ar,ATH12K_HTC_WMI,payload,sizeof(payload))==ENOTCONN);
-	check(!ath12k_transport_quiesce(&ar,true)&&!t->published&&!t->dp);
+	check(!ath12k_transport_quiesce(&ar,true)&&!t->published&&!t->dp&&!t->management);
 	check(!ath12k_transport_destroy(&ar)&&!ar.transport);
 	t=NULL;
 	log_info("ath12k transport self-test: %u checks passed",checks);
 	r=0;
 out:
+	ar.bar=mapping;
 	if(t){
 		int cleanup=ath12k_transport_quiesce(&ar,true);
 		if(cleanup)return cleanup;

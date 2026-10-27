@@ -26,6 +26,8 @@ static int create(struct ath12k_pci*ar){
 	if(!t)return ENOMEM;
 	t->ar=ar,t->config=ar->hw->ce;
 	mutex_init(&t->lock,"ath12k-transport");
+	mutex_init(&t->command_lock,"ath12k-command");
+	completion_init(&t->command_done,"ath12k-command");
 	skb_queue_head_init(&t->receive);
 	/* Publish ownership before allocations that may need reset-time retirement. */
 	__atomic_store_n(&ar->transport,t,__ATOMIC_RELEASE);
@@ -201,8 +203,13 @@ int ath12k_transport_quiesce(struct ath12k_pci*ar,bool dma_stopped){
 	if(!t)return 0;
 	if((r=mutex_lock_uninterruptible(&t->lock)))return r;
 	t->running=false,t->state=ATH12K_TRANSPORT_STOPPED;
+	if(t->command_pending){
+		t->command_result=ENOTCONN,t->command_pending=false;
+		complete(&t->command_done);
+	}
 	skb_queue_purge(&t->receive),t->queued=0;
 	r=dma_stopped?ath12k_dp_free(&t->dp,true):EBUSY;
+	if(!r)r=ath12k_packets_free(&t->management,dma_stopped);
 	if(!r)r=ath12k_ce_free(t,dma_stopped);
 	mutex_unlock(&t->lock);
 	return r;
@@ -211,7 +218,7 @@ int ath12k_transport_quiesce(struct ath12k_pci*ar,bool dma_stopped){
 int ath12k_transport_destroy(struct ath12k_pci*ar){
 	struct ath12k_transport*t=ar->transport;
 	if(!t)return 0;
-	if(t->published||t->dp||t->state!=ATH12K_TRANSPORT_STOPPED)return EBUSY;
+	if(t->published||t->dp||t->management||t->state!=ATH12K_TRANSPORT_STOPPED)return EBUSY;
 	ar->transport=NULL;
 	free(t);
 	return 0;

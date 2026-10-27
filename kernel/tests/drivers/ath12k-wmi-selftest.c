@@ -8,6 +8,7 @@
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/net/wireless/ath/ath12k/wmi.h"
+#include"../../drivers/net/wireless/ath/ath12k/wmi-control.h"
 #include"../../drivers/net/wireless/ath/ath12k/dp.h"
 
 static uint32_t word(const void*buffer,size_t offset){
@@ -160,6 +161,71 @@ static int wmi_selftest(void){
 	service.mem_requests=1;
 	end=tlv(packet,1,ATH12K_WMI_TAG_SERVICE,&service,sizeof(service));
 	check(ath12k_wmi_event(caps,packet,end*4)==ENOTSUP&&!caps->service_seen);
+	static struct ath12k_wmi_command control;
+	static const uint8_t address[]={2,1,2,3,4,5};
+	struct ath12k_wmi_channel channel={.frequency=5180,.power=20};
+	struct ath12k_wmi_mgmt_rx frame;
+	uint32_t freqs[]={2412,5180},header[17]={36,42,6000,0,28};
+	uint32_t body[7]={0x80,0,0,0,0,0,0};
+	const void*value;
+	check(!ath12k_wmi_vdev_create(&control,3,1,2,address)&&control.length==88);
+	check(word(control.data,0)==0x5001&&word(control.data,4)==((86U<<16)|44));
+	check(word(control.data,8)==3&&word(control.data,12)==2);
+	check(!memcmp(control.data+20,address,6)&&!word(control.data,28+16));
+	check(word(control.data,28)==2&&word(control.data,32)==1&&word(control.data,48)==255);
+	check(word(control.data,52)==((18U<<16)|32)&&word(control.data,56)==((411U<<16)|12));
+	check(!word(control.data,60)&&word(control.data,64)==2&&word(control.data,76)==1);
+	check(ath12k_wmi_vdev_create(&control,3,1,0,address)==EINVAL);
+	check(ath12k_wmi_vdev_create(&control,3,1,2,(uint8_t[6]){1})==EINVAL);
+	check(!ath12k_wmi_vdev_start(&control,3,&channel,2,false)&&control.length==152);
+	check(word(control.data,0)==0x5003&&word(control.data,4)==((88U<<16)|112));
+	check(word(control.data,16)==100&&word(control.data,20)==1);
+	check(word(control.data,80)==2&&word(control.data,84)==2&&word(control.data,104)==1);
+	check(word(control.data,120)==((80U<<16)|24)&&word(control.data,124)==5180);
+	check(word(control.data,128)==5180&&!word(control.data,136));
+	check(word(control.data,140)==0x141400&&word(control.data,144)==0x1400);
+	check(word(control.data,148)==(18U<<16));
+	check(!ath12k_wmi_vdev_start(&control,3,&channel,2,true)&&word(control.data,0)==0x5004);
+	channel.frequency=1234;
+	check(ath12k_wmi_vdev_start(&control,3,&channel,2,false)==EINVAL);
+	channel.frequency=5180,channel.passive=true;
+	check(!ath12k_wmi_scan_channels(&control,1,&channel,1)&&control.length==52);
+	check(word(control.data,4)==((79U<<16)|12)&&word(control.data,16)==1);
+	check(word(control.data,20)==((18U<<16)|28)&&word(control.data,40)==BIT(7));
+	check(!ath12k_wmi_scan_start(&control,3,0xa002,freqs,2,NULL,0,true)&&control.length==196);
+	check(word(control.data,4)==((77U<<16)|156)&&word(control.data,8)==0xa002);
+	check(word(control.data,12)==0xa001&&word(control.data,72)==2);
+	check(word(control.data,164)==((16U<<16)|8)&&word(control.data,172)==5180);
+	check(word(control.data,176)==(19U<<16)&&word(control.data,180)==((19U<<16)|8));
+	check(!memcmp(control.data+184,(uint8_t[6]){255,255,255,255,255,255},6));
+	check(!ath12k_wmi_scan_start(&control,3,0xa002,freqs,2,"example",7,false)&&control.length==232);
+	check(word(control.data,64)&1);
+	check(word(control.data,176)==((19U<<16)|36)&&word(control.data,180)==7);
+	check(!memcmp(control.data+184,"example",7));
+	check(ath12k_wmi_scan_start(&control,3,0xa002,freqs,65,NULL,0,true)==EINVAL);
+	check(ath12k_wmi_scan_start(&control,3,0xa002,freqs,2,"",33,true)==EINVAL);
+	check(!ath12k_wmi_mgmt_send(&control,3,0xabcde,5180,0x1234567800ULL,packet,100));
+	check(control.length==108&&word(control.data,0)==0x7008);
+	check(word(control.data,4)==((422U<<16)|32)&&word(control.data,12)==0xabcde);
+	check(word(control.data,20)==0x34567800&&word(control.data,24)==0x12);
+	check(word(control.data,28)==100&&word(control.data,32)==64);
+	check(word(control.data,40)==((17U<<16)|64)&&!memcmp(control.data+44,packet,64));
+	check(ath12k_wmi_mgmt_send(&control,3,1,5180,1ULL<<40,packet,100)==EINVAL);
+	packet[0]=htole32(0x7001);
+	end=tlv(packet,1,ATH12K_WMI_TAG_MGMT_RX,header,sizeof(header));
+	end=tlv(packet,end,ATH12K_WMI_ARRAY_BYTES,body,sizeof(body));
+	check(!ath12k_wmi_mgmt_decode(packet,end*4,&frame));
+	check(frame.length==28&&frame.frequency==5180&&frame.signal==-53&&!frame.pdev);
+	check(!memcmp(frame.data,body,sizeof(body)));
+	check(ath12k_wmi_mgmt_decode(packet,end*4-1,&frame)==EBADMSG&&!frame.data);
+	packet[6]=htole32(29);
+	check(ath12k_wmi_mgmt_decode(packet,end*4,&frame)==EBADMSG);
+	packet[6]=htole32(28),packet[7]=htole32(1);
+	check(ath12k_wmi_mgmt_decode(packet,end*4,&frame)==EBADMSG);
+	packet[7]=0;
+	end=tlv(packet,end,ATH12K_WMI_TAG_MGMT_RX,header,sizeof(header));
+	check(ath12k_wmi_find(packet,end*4,ATH12K_WMI_TAG_MGMT_RX,&value,&length)==EBADMSG&&!value);
+	check(ath12k_wmi_command(&control,1,32,header,1000)==EMSGSIZE&&!control.length);
 	log_info("ath12k WMI self-test: %u checks passed",checks);
 	r=0;
 out:

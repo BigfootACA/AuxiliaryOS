@@ -164,6 +164,9 @@ int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length){
 				t->wmi.address[0],t->wmi.address[1],t->wmi.address[2],
 				t->wmi.address[3],t->wmi.address[4],t->wmi.address[5]);
 		if((get32(payload)&0xffffff)==ATH12K_WMI_DIAGNOSTIC)return 0;
+		bool handled;
+		if((r=ath12k_control_event(t,payload,bytes,&handled)))return r;
+		if(handled)return 0;
 	}
 	if(t->queued>=32){
 		if(!t->dropped)

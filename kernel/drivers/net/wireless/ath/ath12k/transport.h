@@ -8,6 +8,13 @@
 struct ath12k_pci;
 struct sk_buff;
 struct ath12k_tx_request;
+struct ath12k_wmi_command;
+struct ath12k_wmi_caps;
+
+struct ath12k_wmi_expect{
+	unsigned event,tag,id,id_offset,status_offset;
+	size_t minimum;
+};
 
 struct ath12k_ce_target{
 	uint32_t pipe,direction,entries,bytes,flags;
@@ -40,5 +47,11 @@ extern int ath12k_transport_send(struct ath12k_pci*ar,unsigned service,const voi
 extern int ath12k_transport_receive(struct ath12k_pci*ar,unsigned*service,struct sk_buff**packet);
 extern int ath12k_transport_tx_bank(struct ath12k_pci*ar,unsigned bank);
 extern int ath12k_transport_tx(struct ath12k_pci*ar,const struct ath12k_tx_request*request,
+	const void*data,size_t length);
+/* Command waits must run outside the CE worker. UINT_MAX means no status field. */
+extern int ath12k_transport_command(struct ath12k_pci*ar,const struct ath12k_wmi_command*command,
+	const struct ath12k_wmi_expect*reply);
+extern int ath12k_transport_caps(struct ath12k_pci*ar,struct ath12k_wmi_caps*caps);
+extern int ath12k_transport_mgmt(struct ath12k_pci*ar,unsigned vdev,unsigned frequency,
 	const void*data,size_t length);
 #endif

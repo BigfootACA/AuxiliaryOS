@@ -14,6 +14,7 @@
 #include"hal-srng.h"
 #include"transport.h"
 #include"wmi.h"
+#include"wmi-control.h"
 #include"dp.h"
 
 #define ATH12K_CE_MAX 16U
@@ -46,6 +47,13 @@ struct ath12k_transport{
 	struct ath12k_pci*ar;
 	const struct ath12k_ce_config*config;
 	mutex lock;
+	mutex command_lock;
+	completion command_done;
+	struct ath12k_wmi_expect reply;
+	struct ath12k_packets*management;
+	int command_result;
+	bool command_pending;
+	uint64_t mgmt_queued,mgmt_completed,mgmt_failed;
 	enum ath12k_transport_state state;
 	struct ath12k_ce_pipe pipes[ATH12K_CE_MAX];
 	struct ath12k_htc_endpoint endpoint[ATH12K_HTC_MAX_EP];
@@ -74,6 +82,7 @@ extern int ath12k_ce_alloc(struct ath12k_transport*t);
 extern int ath12k_ce_start(struct ath12k_transport*t);
 extern int ath12k_ce_poll(struct ath12k_transport*t);
 extern int ath12k_ce_free(struct ath12k_transport*t,bool dma_stopped);
+extern int ath12k_control_event(struct ath12k_transport*t,const void*data,size_t length,bool*handled);
 extern int ath12k_qmi_wlan_ini(struct ath12k_qmi*qmi);
 extern int ath12k_qmi_wlan_config(struct ath12k_qmi*qmi,const struct ath12k_ce_config*config);
 extern int ath12k_qmi_wlan_mode(struct ath12k_qmi*qmi);

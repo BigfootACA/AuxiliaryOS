@@ -93,3 +93,8 @@ metadata used in Ethernet mode. The descriptor preserves40-bit addresses.
 TQM acknowledgments/removals and firmware completions have separate counts.
 RX uses the same HAL cipher enum: OPEN is7, WEP40 is0. A decrypted flag
 requires valid encryption metadata and a supported non-OPEN cipher.
+
+Management command/TLV layouts follow wmi.h and wmi.c: VDEV creation/start,
+legacy channel descriptions, scan requests/lists and management DMA TX/RX.
+All serializers bound the output, and event extraction validates every TLV
+and rejects duplicate fixed records or out-of-range frame lengths.
