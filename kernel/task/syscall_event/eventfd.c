@@ -5,16 +5,35 @@
  * EFD_SEMAPHORE, blocking while it is 0.
  */
 #include"event-private.h"
+#include<kernel/task/eventfd.h>
+#include<kernel/task/task-api.h>
 
 #define EFD_SEMAPHORE 1
 #define EVENTFD_MAX UINT64_C(0xfffffffffffffffe)
+#define EVENTFD_MAX_LISTENERS 64U
 
 typedef struct eventfd{
 	spinlock lock;
 	uint64_t count;
 	bool semaphore;
 	wait_queue wq;
+	eventfd_listener*listeners;
 }eventfd;
+
+static void notify_listeners(eventfd*e){
+	eventfd_listener*callbacks[EVENTFD_MAX_LISTENERS];
+	unsigned count=0;
+	uintn_t flags=spinlock_lock_irqsave(&e->lock);
+	for(eventfd_listener*l=e->listeners;l;l=l->next){
+		__atomic_add_fetch(&l->users,1,__ATOMIC_RELAXED);
+		callbacks[count++]=l;
+	}
+	spinlock_unlock_irqrestore(&e->lock,flags);
+	for(unsigned i=0;i<count;i++){
+		callbacks[i]->notify(callbacks[i]->data);
+		__atomic_sub_fetch(&callbacks[i]->users,1,__ATOMIC_RELEASE);
+	}
+}
 
 static int eventfd_close(file*fo){
 	free(fo->private);
@@ -59,8 +78,11 @@ static int eventfd_write(file*fo,const void*buff,size_t len,size_t*writes){
 		else r=wait_queue_wait_guarded(&e->wq,&e->lock);
 		if(r)break;
 	}
-	if(!r)e->count+=value;
-	spinlock_unlock(&e->lock);
+	if(!r){
+		e->count+=value;
+		spinlock_unlock(&e->lock);
+		if(value)notify_listeners(e);
+	}else spinlock_unlock(&e->lock);
 	if(r)return r;
 	wait_queue_wake_all(&e->wq);
 	*writes=sizeof(value);
@@ -84,6 +106,87 @@ static const file_operations eventfd_ops={
 	.write=eventfd_write,
 	.poll=eventfd_poll,
 };
+
+bool eventfd_is_file(const file*fo){return fo&&fo->ops==&eventfd_ops;}
+
+file*eventfd_file_new(uint64_t initial){
+	if(initial>EVENTFD_MAX)EPRET(EINVAL);
+	eventfd*e=zalloc(sizeof(*e));
+	file*fo=file_new();
+	if(!e||!fo){free(e);file_unref(fo);EPRET(ENOMEM);}
+	e->lock=(spinlock)spinlock_initiator;
+	e->wq=wait_queue_initiator("eventfd");
+	e->count=initial;
+	fo->private=e;
+	fo->ops=&eventfd_ops;
+	fo->flags=FILE_RW;
+	strlcpy(fo->name,"anon_inode:[eventfd]",sizeof(fo->name));
+	return fo;
+}
+
+int eventfd_subscribe(file*fo,eventfd_listener*listener){
+	if(!eventfd_is_file(fo)||!listener||!listener->notify)return EINVAL;
+	eventfd*e=fo->private;
+	uintn_t flags=spinlock_lock_irqsave(&e->lock);
+	int result=0;
+	unsigned count=0;
+	bool wake=false;
+	for(eventfd_listener*l=e->listeners;l;l=l->next)count++;
+	if(listener->attached)result=EBUSY;
+	else if(count>=EVENTFD_MAX_LISTENERS)result=ENOSPC;
+	else{
+		listener->users=0;
+		listener->next=e->listeners;
+		e->listeners=listener;
+		listener->attached=true;
+		if(e->count){
+			__atomic_add_fetch(&listener->users,1,__ATOMIC_RELAXED);
+			wake=true;
+		}
+	}
+	spinlock_unlock_irqrestore(&e->lock,flags);
+	if(wake){
+		listener->notify(listener->data);
+		__atomic_sub_fetch(&listener->users,1,__ATOMIC_RELEASE);
+	}
+	return result;
+}
+
+void eventfd_unsubscribe(file*fo,eventfd_listener*listener){
+	if(!eventfd_is_file(fo)||!listener)return;
+	eventfd*e=fo->private;
+	uintn_t flags=spinlock_lock_irqsave(&e->lock);
+	eventfd_listener**link=&e->listeners;
+	while(*link&&*link!=listener)link=&(*link)->next;
+	if(*link){*link=listener->next;listener->attached=false;listener->next=NULL;}
+	spinlock_unlock_irqrestore(&e->lock,flags);
+	while(__atomic_load_n(&listener->users,__ATOMIC_ACQUIRE))task_yield();
+}
+
+int eventfd_take(file*fo,uint64_t*value){
+	if(!eventfd_is_file(fo)||!value)return EINVAL;
+	eventfd*e=fo->private;
+	uintn_t flags=spinlock_lock_irqsave(&e->lock);
+	int result=e->count?0:EAGAIN;
+	if(!result){*value=e->count;e->count=0;}
+	spinlock_unlock_irqrestore(&e->lock,flags);
+	if(!result)wait_queue_wake_all(&e->wq);
+	return result;
+}
+
+int eventfd_signal(file*fo,uint64_t value){
+	if(!eventfd_is_file(fo)||value==UINT64_MAX)return EINVAL;
+	eventfd*e=fo->private;
+	uintn_t flags=spinlock_lock_irqsave(&e->lock);
+	int result=EVENTFD_MAX-e->count<value?EAGAIN:0;
+	if(!result){
+		e->count+=value;
+		spinlock_unlock_irqrestore(&e->lock,flags);
+		if(value)notify_listeners(e);
+	}else spinlock_unlock_irqrestore(&e->lock,flags);
+	if(!result)wait_queue_wake_all(&e->wq);
+	return result;
+}
 
 static intn_t sys_eventfd2(uintn_t initval,uintn_t flags,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	eventfd*e;
