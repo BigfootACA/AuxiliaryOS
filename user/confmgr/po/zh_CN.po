@@ -1,0 +1,229 @@
+# Simplified Chinese messages for confmgr.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: confmgr\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"PO-Revision-Date: 2026-10-26 00:00+0800\n"
+"Last-Translator: AuxiliaryOS contributors\n"
+"Language-Team: AuxiliaryOS contributors\n"
+
+msgid "Config Manager"
+msgstr "配置管理器"
+
+msgid "Configuration"
+msgstr "配置"
+
+msgid "Search"
+msgstr "搜索"
+
+msgid "Path or value, then Enter"
+msgstr "路径或值，然后按回车"
+
+msgid "Search failed"
+msgstr "搜索失败"
+
+msgid "Refresh failed"
+msgstr "刷新失败"
+
+msgid "Secret list unavailable"
+msgstr "机密列表不可用"
+
+msgid "Configuration service unavailable"
+msgstr "配置服务不可用"
+
+msgid "Unavailable"
+msgstr "不可用"
+
+msgid "Directory"
+msgstr "目录"
+
+msgid "Secret"
+msgstr "机密"
+
+msgid "Masked"
+msgstr "已遮蔽"
+
+msgid "No matching keys"
+msgstr "没有匹配的键"
+
+msgid "No configuration keys"
+msgstr "没有配置键"
+
+msgid "Expand failed"
+msgstr "展开失败"
+
+msgid "Secrets are read-only"
+msgstr "机密项为只读"
+
+msgid "Save failed"
+msgstr "保存失败"
+
+msgid "Invalid value"
+msgstr "值无效"
+
+msgid "Edit"
+msgstr "编辑"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "In"
+msgstr "位于"
+
+msgid "Boolean"
+msgstr "布尔值"
+
+msgid "Integer"
+msgstr "整数"
+
+msgid "Number"
+msgstr "数字"
+
+msgid "String"
+msgstr "字符串"
+
+msgid "List"
+msgstr "列表"
+
+msgid "Map"
+msgstr "映射"
+
+msgid "Null"
+msgstr "空值"
+
+msgid "Blob"
+msgstr "二进制"
+
+msgid "Type"
+msgstr "类型"
+
+msgid "Add key"
+msgstr "添加键"
+
+msgid "Key"
+msgstr "键"
+
+msgid "lowercase.name"
+msgstr "小写.名称"
+
+msgid "Value"
+msgstr "值"
+
+msgid "Add failed"
+msgstr "添加失败"
+
+msgid "Add"
+msgstr "添加"
+
+msgid "Select a key first"
+msgstr "请先选择一个键"
+
+msgid "This key cannot be deleted"
+msgstr "此键无法删除"
+
+msgid "The root cannot be deleted"
+msgstr "根节点无法删除"
+
+msgid "Delete key"
+msgstr "删除键"
+
+msgid "This cannot be undone."
+msgstr "此操作无法撤销。"
+
+msgid "Delete failed"
+msgstr "删除失败"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "More actions"
+msgstr "更多操作"
+
+msgid "Secrets are masked and never exported."
+msgstr "机密项会遮蔽且永不导出。"
+
+msgid "Import"
+msgstr "导入"
+
+msgid "Export"
+msgstr "导出"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Export failed"
+msgstr "导出失败"
+
+msgid "Export configuration"
+msgstr "导出配置"
+
+msgid "Secrets are never exported."
+msgstr "机密项永不导出。"
+
+msgid "Import failed"
+msgstr "导入失败"
+
+msgid "Import configuration"
+msgstr "导入配置"
+
+msgid "Paste JSON. The configuration tree is replaced."
+msgstr "粘贴 JSON。配置树将被替换。"
+
+msgid "Load failed"
+msgstr "加载失败"
+
+msgid "Live updates unavailable"
+msgstr "实时更新不可用"
+
+msgid "Load file"
+msgstr "加载文件"
+
+msgid "Flush"
+msgstr "写入存储"
+
+msgid "Load"
+msgstr "加载"
+
+msgid "Load configuration file"
+msgstr "加载配置文件"
+
+msgid "Flush configuration"
+msgstr "写入配置存储"
+
+msgid "Load merges a configuration file."
+msgstr "加载会合并配置文件。"
+
+msgid "Write the persistent store."
+msgstr "写入持久配置存储。"
+
+msgid "File path"
+msgstr "文件路径"
+
+msgid "File actions require administrator access."
+msgstr "文件操作需要管理员权限。"
+
+msgid "Load file failed"
+msgstr "加载文件失败"
+
+msgid "Flush failed"
+msgstr "写入存储失败"
+
+msgid "Configuration loaded"
+msgstr "配置已加载"
+
+msgid "Configuration flushed"
+msgstr "配置已写入存储"
+
+msgid "This key is read-only"
+msgstr "此键为只读"
+
+msgid "This key is unavailable"
+msgstr "此键不可用"

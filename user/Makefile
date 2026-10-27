@@ -16,6 +16,7 @@ include $(TOPDIR)/user/screen-test/Makefile
 include $(TOPDIR)/user/gfx2d-scene/Makefile
 include $(TOPDIR)/user/terminal/Makefile
 include $(TOPDIR)/user/settings/Makefile
+include $(TOPDIR)/user/confmgr/Makefile
 include $(TOPDIR)/user/bootmenu/Makefile
 include $(TOPDIR)/user/bootmgrd/Makefile
 include $(TOPDIR)/user/btmgrd/Makefile

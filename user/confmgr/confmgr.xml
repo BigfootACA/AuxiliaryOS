@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<application id="confmgr" domain="confmgr">
+	<name>Config Manager</name>
+	<exec>/bin/confmgr</exec>
+	<icon>confmgr</icon>
+</application>

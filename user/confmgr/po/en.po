@@ -1,0 +1,229 @@
+# English messages for confmgr.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: confmgr\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"PO-Revision-Date: 2026-10-26 00:00+0800\n"
+"Last-Translator: AuxiliaryOS contributors\n"
+"Language-Team: AuxiliaryOS contributors\n"
+
+msgid "Config Manager"
+msgstr "Config Manager"
+
+msgid "Configuration"
+msgstr "Configuration"
+
+msgid "Search"
+msgstr "Search"
+
+msgid "Path or value, then Enter"
+msgstr "Path or value, then Enter"
+
+msgid "Search failed"
+msgstr "Search failed"
+
+msgid "Refresh failed"
+msgstr "Refresh failed"
+
+msgid "Secret list unavailable"
+msgstr "Secret list unavailable"
+
+msgid "Configuration service unavailable"
+msgstr "Configuration service unavailable"
+
+msgid "Unavailable"
+msgstr "Unavailable"
+
+msgid "Directory"
+msgstr "Directory"
+
+msgid "Secret"
+msgstr "Secret"
+
+msgid "Masked"
+msgstr "Masked"
+
+msgid "No matching keys"
+msgstr "No matching keys"
+
+msgid "No configuration keys"
+msgstr "No configuration keys"
+
+msgid "Expand failed"
+msgstr "Expand failed"
+
+msgid "Secrets are read-only"
+msgstr "Secrets are read-only"
+
+msgid "Save failed"
+msgstr "Save failed"
+
+msgid "Invalid value"
+msgstr "Invalid value"
+
+msgid "Edit"
+msgstr "Edit"
+
+msgid "Cancel"
+msgstr "Cancel"
+
+msgid "Save"
+msgstr "Save"
+
+msgid "In"
+msgstr "In"
+
+msgid "Boolean"
+msgstr "Boolean"
+
+msgid "Integer"
+msgstr "Integer"
+
+msgid "Number"
+msgstr "Number"
+
+msgid "String"
+msgstr "String"
+
+msgid "List"
+msgstr "List"
+
+msgid "Map"
+msgstr "Map"
+
+msgid "Null"
+msgstr "Null"
+
+msgid "Blob"
+msgstr "Blob"
+
+msgid "Type"
+msgstr "Type"
+
+msgid "Add key"
+msgstr "Add key"
+
+msgid "Key"
+msgstr "Key"
+
+msgid "lowercase.name"
+msgstr "lowercase.name"
+
+msgid "Value"
+msgstr "Value"
+
+msgid "Add failed"
+msgstr "Add failed"
+
+msgid "Add"
+msgstr "Add"
+
+msgid "Select a key first"
+msgstr "Select a key first"
+
+msgid "This key cannot be deleted"
+msgstr "This key cannot be deleted"
+
+msgid "The root cannot be deleted"
+msgstr "The root cannot be deleted"
+
+msgid "Delete key"
+msgstr "Delete key"
+
+msgid "This cannot be undone."
+msgstr "This cannot be undone."
+
+msgid "Delete failed"
+msgstr "Delete failed"
+
+msgid "Delete"
+msgstr "Delete"
+
+msgid "More actions"
+msgstr "More actions"
+
+msgid "Secrets are masked and never exported."
+msgstr "Secrets are masked and never exported."
+
+msgid "Import"
+msgstr "Import"
+
+msgid "Export"
+msgstr "Export"
+
+msgid "Close"
+msgstr "Close"
+
+msgid "Export failed"
+msgstr "Export failed"
+
+msgid "Export configuration"
+msgstr "Export configuration"
+
+msgid "Secrets are never exported."
+msgstr "Secrets are never exported."
+
+msgid "Import failed"
+msgstr "Import failed"
+
+msgid "Import configuration"
+msgstr "Import configuration"
+
+msgid "Paste JSON. The configuration tree is replaced."
+msgstr "Paste JSON. The configuration tree is replaced."
+
+msgid "Load failed"
+msgstr "Load failed"
+
+msgid "Live updates unavailable"
+msgstr "Live updates unavailable"
+
+msgid "Load file"
+msgstr "Load file"
+
+msgid "Flush"
+msgstr "Flush"
+
+msgid "Load"
+msgstr "Load"
+
+msgid "Load configuration file"
+msgstr "Load configuration file"
+
+msgid "Flush configuration"
+msgstr "Flush configuration"
+
+msgid "Load merges a configuration file."
+msgstr "Load merges a configuration file."
+
+msgid "Write the persistent store."
+msgstr "Write the persistent store."
+
+msgid "File path"
+msgstr "File path"
+
+msgid "File actions require administrator access."
+msgstr "File actions require administrator access."
+
+msgid "Load file failed"
+msgstr "Load file failed"
+
+msgid "Flush failed"
+msgstr "Flush failed"
+
+msgid "Configuration loaded"
+msgstr "Configuration loaded"
+
+msgid "Configuration flushed"
+msgstr "Configuration flushed"
+
+msgid "This key is read-only"
+msgstr "This key is read-only"
+
+msgid "This key is unavailable"
+msgstr "This key is unavailable"
