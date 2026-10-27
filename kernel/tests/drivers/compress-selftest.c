@@ -12,6 +12,7 @@
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include"../fixtures/compress-vectors.h"
+#include"../../../libs/compress/internal.h"
 
 static unsigned passed,failed;
 
@@ -31,6 +32,15 @@ static int decode_raw(compressor*c,const void*in,size_t in_len,void*out,size_t o
 	int r=compressor_decompress(c,opts,&io);
 	if(used)*used=io.output_used;
 	return r;
+}
+
+static void decode_expect(compressor*c,const void*in,size_t in_len,
+	const void*expected,size_t expected_len,const compressor_options*opts,const char*name
+){
+	uint8_t out[256];
+	size_t used=0;
+	int r=decode_raw(c,in,in_len,out,sizeof(out),&used,opts);
+	check(!r&&used==expected_len&&!memcmp(out,expected,expected_len),name);
 }
 
 static int stream_decode(compressor*c,const void*in,size_t in_len,void*out,size_t out_len,
@@ -73,7 +83,7 @@ static int stream_decode(compressor*c,const void*in,size_t in_len,void*out,size_
 			io.input_used=0;
 		}
 		if(r)break;
-		if(step==COMPRESSOR_STEP_DONE)break;
+		if(step==COMPRESSOR_STEP_DONE||step==COMPRESSOR_STEP_MEMBER)break;
 		if(step==COMPRESSOR_STEP_OUTPUT)continue;
 		if(step!=COMPRESSOR_STEP_INPUT){r=EIO;break;}
 		if(finishing){r=EIO;break;}
@@ -116,6 +126,272 @@ static void vector_tests(void){
 		&used,NULL)&&!used,"empty deflate");
 	check(!decode_raw(gzip,compress_gzip_two,sizeof(compress_gzip_two),out,sizeof(out),
 		&used,NULL)&&used==8&&!memcmp(out,"one\ntwo\n",8),"concatenated gzip members");
+}
+
+static void next_options(compressor*c,compressor_options*opts){
+	compressor_options_init(c,opts);
+	opts->memory_limit=16U<<20;
+	opts->window_limit=16U<<20;
+}
+
+static void xz_padding_tests(compressor*xz){
+	uint8_t input[sizeof(compress_xz_hello)+11],out[64];
+	compressor_options opts;
+	size_t used;
+	int r;
+	next_options(xz,&opts);
+	opts.flags=COMPRESSOR_F_ALLOW_TRAILING;
+	memcpy(input,compress_xz_hello,sizeof(compress_xz_hello));
+	for(size_t pad=0;pad<8;pad++){
+		size_t len=sizeof(compress_xz_hello)+pad;
+		int expected=(pad&3)?EBADMSG:0;
+		memset(input+sizeof(compress_xz_hello),0,pad);
+		r=decode_raw(xz,input,len,out,sizeof(out),&used,&opts);
+		check(r==expected&&used==strlen(compress_text)&&
+			!memcmp(out,compress_text,used),"xz final padding alignment");
+		r=stream_decode(xz,input,len,out,sizeof(out),&used,&opts);
+		check(r==expected&&used==strlen(compress_text)&&
+			!memcmp(out,compress_text,used),"streamed xz final padding alignment");
+		memcpy(input+len,"junk",4);
+		r=decode_raw(xz,input,len+4,out,sizeof(out),&used,&opts);
+		check(r==expected&&used==strlen(compress_text)&&
+			!memcmp(out,compress_text,used),"xz trailing padding alignment");
+		r=stream_decode(xz,input,len+4,out,sizeof(out),&used,&opts);
+		check(r==expected&&used==strlen(compress_text)&&
+			!memcmp(out,compress_text,used),"streamed xz trailing padding alignment");
+	}
+}
+
+static void lzma_finish_tests(compressor*lzma){
+	compressor_options opts;
+	uint8_t out[256];
+	size_t used;
+	bool prefixes=true;
+	next_options(lzma,&opts);
+	decode_expect(lzma,compress_lzma_known_hello,sizeof(compress_lzma_known_hello),
+		compress_text,strlen(compress_text),&opts,"lzma known-size stream without marker");
+	decode_expect(lzma,compress_lzma_known_empty,sizeof(compress_lzma_known_empty),"",0,&opts,
+		"lzma empty known-size stream");
+	decode_expect(lzma,compress_lzma_known_marker,sizeof(compress_lzma_known_marker),
+		compress_text,strlen(compress_text),&opts,"lzma known-size stream with marker");
+	decode_expect(lzma,compress_lzma_known_empty_marker,
+		sizeof(compress_lzma_known_empty_marker),"",0,&opts,
+		"lzma empty known-size stream with marker");
+	check(decode_raw(lzma,compress_lzma_known_empty,13,out,sizeof(out),
+		&used,&opts)==EBADMSG,"lzma empty known-size missing range-coder tail");
+	opts.output_limit=strlen(compress_text);
+	decode_expect(lzma,compress_lzma_known_hello,sizeof(compress_lzma_known_hello),
+		compress_text,strlen(compress_text),&opts,"lzma known-size exact output limit");
+	opts.output_limit=strlen(compress_text)-1;
+	check(decode_raw(lzma,compress_lzma_known_hello,
+		sizeof(compress_lzma_known_hello),out,sizeof(out),&used,&opts)==EFBIG,
+		"lzma known-size output limit probe");
+	next_options(lzma,&opts);
+	check(decode_raw(lzma,compress_lzma_known_hello,sizeof(compress_lzma_known_hello),
+		out,strlen(compress_text)-1,&used,&opts)==ENOSPC,
+		"lzma known-size output backpressure");
+	check(decode_raw(lzma,compress_lzma_known_short,sizeof(compress_lzma_known_short),
+		out,sizeof(out),&used,&opts)==EBADMSG,"lzma declared size too small");
+	check(decode_raw(lzma,compress_lzma_known_long,sizeof(compress_lzma_known_long),
+		out,sizeof(out),&used,&opts)==EBADMSG,"lzma declared size too large");
+	check(decode_raw(lzma,compress_lzma_known_hello,
+		sizeof(compress_lzma_known_hello)-1,out,sizeof(out),&used,&opts)==EBADMSG,
+		"lzma known-size residual range-coder tail");
+	for(size_t len=0;len<sizeof(compress_lzma_known_hello);len++){
+		if(decode_raw(lzma,compress_lzma_known_hello,len,out,sizeof(out),&used,
+			&opts)!=EBADMSG)prefixes=false;
+	}
+	check(prefixes,"lzma known-size truncation at every boundary");
+	prefixes=true;
+	for(size_t len=0;len<sizeof(compress_lzma_known_empty);len++){
+		if(decode_raw(lzma,compress_lzma_known_empty,len,out,sizeof(out),&used,
+			&opts)!=EBADMSG)prefixes=false;
+	}
+	check(prefixes,"lzma empty known-size truncation at every boundary");
+	next_options(lzma,&opts);
+	check(!stream_decode(lzma,compress_lzma_known_hello,
+		sizeof(compress_lzma_known_hello),out,sizeof(out),&used,&opts)&&
+		used==strlen(compress_text),"streamed lzma known-size without marker");
+	check(stream_decode(lzma,compress_lzma_known_hello,
+		sizeof(compress_lzma_known_hello)-1,out,sizeof(out),&used,&opts)==EBADMSG,
+		"streamed lzma truncated range-coder tail");
+	check(stream_decode(lzma,compress_lzma_known_short,
+		sizeof(compress_lzma_known_short),out,sizeof(out),&used,&opts)==EBADMSG,
+		"streamed lzma declared size too small");
+	check(stream_decode(lzma,compress_lzma_known_long,
+		sizeof(compress_lzma_known_long),out,sizeof(out),&used,&opts)==EBADMSG,
+		"streamed lzma declared size too large");
+	check(stream_decode(lzma,compress_lzma_known_empty,13,out,
+		sizeof(out),&used,&opts)==EBADMSG,
+		"streamed lzma empty known-size missing range-coder tail");
+}
+
+static void next_codec_tests(void){
+	compressor*xz=compressor_get_by_name("xz");
+	compressor*lzma=compressor_get_by_name("lzma");
+	compressor*bzip2=compressor_get_by_name("bzip2");
+	compressor_options opts;
+	compressor_stream*stream=NULL;
+	compressor_io io={0};
+	compressor_step step;
+	uint8_t input[256],out[256];
+	size_t used;
+	if(!check(xz&&lzma&&bzip2,"register xz, lzma and bzip2"))return;
+	next_options(xz,&opts);
+	decode_expect(xz,compress_xz_hello,sizeof(compress_xz_hello),
+		compress_text,strlen(compress_text),&opts,"xz known answer");
+	decode_expect(xz,compress_xz_empty,sizeof(compress_xz_empty),"",0,&opts,
+		"empty xz stream");
+	decode_expect(xz,compress_xz_two,sizeof(compress_xz_two),"one\ntwo\n",8,&opts,
+		"concatenated xz streams");
+	xz_padding_tests(xz);
+	next_options(lzma,&opts);
+	decode_expect(lzma,compress_lzma_hello,sizeof(compress_lzma_hello),
+		compress_text,strlen(compress_text),&opts,"lzma known answer");
+	decode_expect(lzma,compress_lzma_empty,sizeof(compress_lzma_empty),"",0,&opts,
+		"empty lzma stream");
+	lzma_finish_tests(lzma);
+	next_options(lzma,&opts);
+	next_options(bzip2,&opts);
+	decode_expect(bzip2,compress_bzip2_hello,sizeof(compress_bzip2_hello),
+		compress_text,strlen(compress_text),&opts,"bzip2 known answer");
+	decode_expect(bzip2,compress_bzip2_empty,sizeof(compress_bzip2_empty),"",0,&opts,
+		"empty bzip2 stream");
+	decode_expect(bzip2,compress_bzip2_two,sizeof(compress_bzip2_two),"one\ntwo\n",8,&opts,
+		"concatenated bzip2 streams");
+
+	next_options(xz,&opts);
+	opts.output_limit=strlen(compress_text);
+	decode_expect(xz,compress_xz_hello,sizeof(compress_xz_hello),
+		compress_text,strlen(compress_text),&opts,"xz exact output limit");
+	opts.output_limit=strlen(compress_text)-1;
+	check(decode_raw(xz,compress_xz_hello,sizeof(compress_xz_hello),out,sizeof(out),
+		&used,&opts)==EFBIG,"xz output limit probe");
+	next_options(bzip2,&opts);
+	opts.output_limit=strlen(compress_text);
+	decode_expect(bzip2,compress_bzip2_hello,sizeof(compress_bzip2_hello),
+		compress_text,strlen(compress_text),&opts,"bzip2 exact output limit");
+	opts.output_limit=strlen(compress_text)-1;
+	check(decode_raw(bzip2,compress_bzip2_hello,sizeof(compress_bzip2_hello),out,sizeof(out),
+		&used,&opts)==EFBIG,"bzip2 output limit probe");
+
+	next_options(xz,&opts);
+	opts.member_limit=1;
+	check(decode_raw(xz,compress_xz_two,sizeof(compress_xz_two),out,sizeof(out),
+		&used,&opts)==EFBIG,"xz member limit");
+	next_options(bzip2,&opts);
+	opts.member_limit=1;
+	check(decode_raw(bzip2,compress_bzip2_two,sizeof(compress_bzip2_two),out,sizeof(out),
+		&used,&opts)==EFBIG,"bzip2 member limit");
+
+	next_options(xz,&opts);
+	opts.flags=COMPRESSOR_F_NO_CONCAT;
+	check(!decode_raw(xz,compress_xz_two,sizeof(compress_xz_two),out,sizeof(out),
+		&used,&opts)&&used==4&&!memcmp(out,"one\n",4),"xz no concatenation");
+	next_options(bzip2,&opts);
+	opts.flags=COMPRESSOR_F_NO_CONCAT;
+	check(!decode_raw(bzip2,compress_bzip2_two,sizeof(compress_bzip2_two),out,sizeof(out),
+		&used,&opts)&&used==4&&!memcmp(out,"one\n",4),"bzip2 no concatenation");
+
+	memcpy(input,compress_xz_hello,sizeof(compress_xz_hello));
+	memcpy(input+sizeof(compress_xz_hello),"junk",4);
+	next_options(xz,&opts);
+	opts.flags=COMPRESSOR_F_ALLOW_TRAILING;
+	check(!decode_raw(xz,input,sizeof(compress_xz_hello)+4,out,sizeof(out),&used,&opts)&&
+		used==strlen(compress_text),"xz trailing data");
+	next_options(xz,&opts);
+	check(decode_raw(xz,input,sizeof(compress_xz_hello)+4,out,sizeof(out),&used,&opts)==EBADMSG,
+		"xz trailing data rejected");
+
+	memcpy(input,compress_bzip2_hello,sizeof(compress_bzip2_hello));
+	memcpy(input+sizeof(compress_bzip2_hello),"junk",4);
+	next_options(bzip2,&opts);
+	opts.flags=COMPRESSOR_F_ALLOW_TRAILING;
+	check(!decode_raw(bzip2,input,sizeof(compress_bzip2_hello)+4,out,sizeof(out),&used,&opts)&&
+		used==strlen(compress_text),"bzip2 trailing data");
+	next_options(bzip2,&opts);
+	check(decode_raw(bzip2,input,sizeof(compress_bzip2_hello)+4,out,sizeof(out),&used,&opts)==
+		EBADMSG,"bzip2 trailing data rejected");
+
+	memcpy(input,compress_xz_hello,sizeof(compress_xz_hello));
+	input[40]^=1;
+	next_options(xz,&opts);
+	check(decode_raw(xz,input,sizeof(compress_xz_hello),out,sizeof(out),&used,&opts)==EBADMSG,
+		"corrupt xz payload");
+	memcpy(input,compress_lzma_hello,sizeof(compress_lzma_hello));
+	input[20]^=1;
+	next_options(lzma,&opts);
+	check(decode_raw(lzma,input,sizeof(compress_lzma_hello),out,sizeof(out),
+		&used,&opts)==EBADMSG,"corrupt lzma payload");
+	memcpy(input,compress_bzip2_hello,sizeof(compress_bzip2_hello));
+	input[20]^=1;
+	next_options(bzip2,&opts);
+	check(decode_raw(bzip2,input,sizeof(compress_bzip2_hello),out,sizeof(out),
+		&used,&opts)==EBADMSG,"corrupt bzip2 payload");
+	next_options(xz,&opts);
+	check(decode_raw(xz,compress_xz_hello,sizeof(compress_xz_hello)-1,out,sizeof(out),
+		&used,&opts)==EBADMSG,"truncated xz stream");
+	next_options(lzma,&opts);
+	check(decode_raw(lzma,compress_lzma_hello,sizeof(compress_lzma_hello)-1,out,sizeof(out),
+		&used,&opts)==EBADMSG,"truncated lzma stream");
+	next_options(bzip2,&opts);
+	check(decode_raw(bzip2,compress_bzip2_hello,sizeof(compress_bzip2_hello)-1,out,sizeof(out),
+		&used,&opts)==EBADMSG,"truncated bzip2 stream");
+
+	next_options(xz,&opts);
+	opts.window_limit=1U<<20;
+	check(decode_raw(xz,compress_xz_hello,sizeof(compress_xz_hello),out,sizeof(out),
+		&used,&opts)==EFBIG,"xz dictionary limit");
+	next_options(lzma,&opts);
+	opts.window_limit=1U<<20;
+	check(decode_raw(lzma,compress_lzma_hello,sizeof(compress_lzma_hello),out,sizeof(out),
+		&used,&opts)==EFBIG,"lzma dictionary limit");
+	next_options(bzip2,&opts);
+	opts.window_limit=100000;
+	check(decode_raw(bzip2,compress_bzip2_hello,sizeof(compress_bzip2_hello),out,sizeof(out),
+		&used,&opts)==EFBIG,"bzip2 block limit");
+	next_options(xz,&opts);
+	opts.memory_limit=64U<<10;
+	check(decode_raw(xz,compress_xz_hello,sizeof(compress_xz_hello),out,sizeof(out),
+		&used,&opts)==EFBIG,"xz memory limit");
+	next_options(bzip2,&opts);
+	opts.memory_limit=512U<<10;
+	check(decode_raw(bzip2,compress_bzip2_hello,sizeof(compress_bzip2_hello),out,sizeof(out),
+		&used,&opts)==EFBIG,"bzip2 memory limit");
+
+	next_options(xz,&opts);
+	check(!stream_decode(xz,compress_xz_two,sizeof(compress_xz_two),out,sizeof(out),
+		&used,&opts)&&used==8&&!memcmp(out,"one\ntwo\n",8),
+		"streamed xz with one-byte buffers");
+	next_options(lzma,&opts);
+	check(!stream_decode(lzma,compress_lzma_hello,sizeof(compress_lzma_hello),out,sizeof(out),
+		&used,&opts)&&used==strlen(compress_text),"streamed lzma with one-byte buffers");
+	next_options(bzip2,&opts);
+	check(!stream_decode(bzip2,compress_bzip2_two,sizeof(compress_bzip2_two),out,sizeof(out),
+		&used,&opts)&&used==8&&!memcmp(out,"one\ntwo\n",8),
+		"streamed bzip2 with one-byte buffers");
+
+	next_options(xz,&opts);
+	opts.output_limit=sizeof(out);
+	if(!check(!compressor_stream_open(xz,COMPRESSOR_OP_DECOMPRESS,&opts,&stream)&&stream,
+		"open xz stream for cancellation"))return;
+	io.input=compress_xz_hello;
+	io.input_size=12;
+	io.output=out;
+	io.output_size=sizeof(out);
+	compressor_stream_process(stream,&io,&step);
+	compressor_stream_close(stream);
+	check(true,"cancel xz stream after header");
+
+	io.input=compress_text;
+	io.input_size=strlen(compress_text);
+	io.input_used=0;
+	io.output=out;
+	io.output_size=sizeof(out);
+	io.output_used=0;
+	check(compressor_compress(xz,NULL,&io)==ENOTSUP,"xz has no encoder");
+	check(compressor_compress(lzma,NULL,&io)==ENOTSUP,"lzma has no encoder");
+	check(compressor_compress(bzip2,NULL,&io)==ENOTSUP,"kernel bzip2 has no encoder");
 }
 
 static size_t optional_gzip(uint8_t*out,size_t size,size_t*header_len){
@@ -235,6 +511,128 @@ static void error_tests(void){
 		"streaming decoder requires an output limit");
 }
 
+static void allocator_tests(void){
+	size_t bytes=0;
+	check(compressor_memory_fits(0,0,0),"allocator accepts empty request");
+	check(!compressor_memory_fits(9,8,0),"allocator rejects used above limit");
+	check(!compressor_memory_fits(7,8,2),"allocator rejects request above budget");
+	check(compressor_memory_fits(7,8,1),"allocator accepts request at budget");
+	check(compressor_mul_overflow(SIZE_MAX,2,&bytes),"allocator rejects size overflow");
+	check(!compressor_mul_overflow(10,20,&bytes)&&bytes==200,
+		"allocator multiplies small allocation");
+}
+
+static size_t member_offset(compressor*c,const void*in,size_t len){
+	const uint8_t*bytes=in;
+	size_t need=c->format==COMPRESSOR_FORMAT_XZ?6:
+		c->format==COMPRESSOR_FORMAT_BZIP2?4:3;
+	for(size_t i=1;i+need<=len;i++){
+		if(c->format==COMPRESSOR_FORMAT_GZIP)
+			if(!memcmp(bytes+i,compress_gzip_hello,3))return i;
+		if(c->format==COMPRESSOR_FORMAT_XZ)
+			if(!memcmp(bytes+i,compress_xz_hello,6))return i;
+		if(c->format==COMPRESSOR_FORMAT_BZIP2&&bytes[i]=='B'&&bytes[i+1]=='Z'&&
+			bytes[i+2]=='h'&&bytes[i+3]>='1'&&bytes[i+3]<='9')return i;
+	}
+	return 0;
+}
+
+static void no_concat_boundary_tests(compressor*c,const void*in,size_t len,
+	size_t first_len,const char*name
+){
+	compressor_options opts;
+	compressor_stream*stream=NULL;
+	compressor_io io={0};
+	compressor_step step;
+	uint8_t out[64];
+	size_t next=member_offset(c,in,len);
+	int r;
+	next_options(c,&opts);
+	opts.flags=COMPRESSOR_F_NO_CONCAT;
+	opts.output_limit=sizeof(out);
+	if(compressor_stream_open(c,COMPRESSOR_OP_DECOMPRESS,&opts,&stream)){
+		check(false,name);
+		return;
+	}
+	io.input=in;
+	io.input_size=len;
+	io.output=out;
+	io.output_size=sizeof(out);
+	r=compressor_stream_process(stream,&io,&step);
+	check(!r,name);
+	check(step==COMPRESSOR_STEP_MEMBER,"no concat reports a member step");
+	check(io.output_used==first_len,"no concat stops output at the first member");
+	check(next,"member boundary fixture contains a second member");
+	check(io.input_used==next,"no concat leaves input at the next member");
+	io.input_used=next;
+	io.output_size=sizeof(out);
+	io.output_used=0;
+	check(compressor_stream_finish(stream,&io,&step)==EBADMSG,
+		"finish rejects a member left by no concat");
+	compressor_stream_close(stream);
+}
+
+static void boundary_tests(void){
+	compressor*gzip=compressor_get_by_name("gzip");
+	compressor*xz=compressor_get_by_name("xz");
+	compressor*lzma=compressor_get_by_name("lzma");
+	compressor*bzip2=compressor_get_by_name("bzip2");
+	compressor_options opts;
+	uint8_t input[256],out[256];
+	size_t used,next;
+	memcpy(input,compress_gzip_two,sizeof(compress_gzip_two));
+	next_options(gzip,&opts);
+	opts.flags=COMPRESSOR_F_NO_CONCAT;
+	check(!decode_raw(gzip,input,sizeof(compress_gzip_two),out,sizeof(out),&used,&opts)&&
+		used==4,"gzip no concat keeps the next member");
+	memcpy(input,compress_lzma_hello,sizeof(compress_lzma_hello));
+	memcpy(input+sizeof(compress_lzma_hello),"junk",4);
+	next_options(lzma,&opts);
+	check(decode_raw(lzma,input,sizeof(compress_lzma_hello)+4,out,sizeof(out),&used,&opts)==
+		EBADMSG,"lzma trailing data is rejected");
+	opts.flags=COMPRESSOR_F_ALLOW_TRAILING;
+	check(!decode_raw(lzma,input,sizeof(compress_lzma_hello)+4,out,sizeof(out),&used,&opts)&&
+		used==strlen(compress_text),"lzma allowed trailing data");
+	opts.flags=COMPRESSOR_F_NO_CONCAT;
+	check(decode_raw(lzma,input,sizeof(compress_lzma_hello)+4,out,sizeof(out),&used,&opts)==
+		EBADMSG,"lzma no concat rejects trailing data");
+	no_concat_boundary_tests(gzip,compress_gzip_two,sizeof(compress_gzip_two),4,
+		"gzip no concat reports next member");
+	no_concat_boundary_tests(xz,compress_xz_two,sizeof(compress_xz_two),4,
+		"xz no concat reports next member");
+	no_concat_boundary_tests(bzip2,compress_bzip2_two,sizeof(compress_bzip2_two),4,
+		"bzip2 no concat reports next member");
+	memcpy(input,compress_gzip_hello,sizeof(compress_gzip_hello));
+	memcpy(input+sizeof(compress_gzip_hello),"junk",4);
+	next_options(gzip,&opts);
+	opts.flags=COMPRESSOR_F_NO_CONCAT;
+	check(decode_raw(gzip,input,sizeof(compress_gzip_hello)+4,out,sizeof(out),&used,&opts)==
+		EBADMSG,"gzip no concat rejects trailing data");
+	next=member_offset(xz,compress_xz_two,sizeof(compress_xz_two));
+	next_options(xz,&opts);
+	opts.member_limit=1;
+	memcpy(input,compress_xz_two,next+6);
+	check(decode_raw(xz,input,next+6,out,sizeof(out),&used,&opts)==EFBIG,
+		"member limit counts a recognized next header");
+	next_options(xz,&opts);
+	opts.member_limit=2;
+	check(decode_raw(xz,input,next+6,out,sizeof(out),&used,&opts)==EBADMSG,
+		"truncated next member is rejected after the limit check");
+	next=member_offset(bzip2,compress_bzip2_two,sizeof(compress_bzip2_two));
+	next_options(bzip2,&opts);
+	opts.member_limit=1;
+	memcpy(input,compress_bzip2_two,next+4);
+	check(decode_raw(bzip2,input,next+4,out,sizeof(out),&used,&opts)==EFBIG,
+		"bzip2 member limit counts a recognized next header");
+	next_options(bzip2,&opts);
+	opts.member_limit=2;
+	check(decode_raw(bzip2,input,next+4,out,sizeof(out),&used,&opts)==EBADMSG,
+		"truncated bzip2 next member is rejected");
+	for(size_t len=0;len<8;len++)
+		check(decode_raw(bzip2,compress_bzip2_hello,len,out,sizeof(out),&used,&opts)==EBADMSG,
+			"truncated bzip2 header and magic");
+}
+
 static void stream_test(void){
 	compressor*gzip=compressor_get_by_name("gzip");
 	compressor_options opts;
@@ -271,6 +669,9 @@ static void stream_test(void){
 static int compress_selftest(void){
 	passed=failed=0;
 	vector_tests();
+	allocator_tests();
+	next_codec_tests();
+	boundary_tests();
 	header_tests();
 	error_tests();
 	stream_test();
@@ -280,4 +681,4 @@ static int compress_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(compress,"compress",
-	"zlib, gzip and raw deflate streaming decoders",compress_selftest,SELFTEST_DEFAULT);
+	"zlib, xz, lzma and bzip2 streaming decoders",compress_selftest,SELFTEST_DEFAULT);
