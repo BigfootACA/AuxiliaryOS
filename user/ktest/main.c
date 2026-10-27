@@ -3069,6 +3069,7 @@ static void test_libc_time(void){
 
 static void test_system_control_abi(void){
 	static const char marker[]="<6>ktest-syslog-abi-marker\n";
+	const size_t log_size=128U*1024U;
 	const uintn_t magic1=UINT32_C(0xfee1dead),magic2=UINT32_C(672274793);
 	const uintn_t restart2=UINT32_C(0xa1b2c3d4);
 	char*buffer;
@@ -3092,7 +3093,7 @@ static void test_system_control_abi(void){
 		"restart2 validates its userspace command string"
 	);
 	check(
-		syscall(SYS_SYSLOG,10,0,0,0,0,0)==65536,
+		syscall(SYS_SYSLOG,10,0,0,0,0,0)==(intn_t)log_size,
 		"syslog reports the Linux-compatible log buffer size"
 	);
 	check(
@@ -3109,10 +3110,10 @@ static void test_system_control_abi(void){
 		);
 		syscall(SYS_CLOSE,fd,0,0,0,0,0);
 	}
-	buffer=malloc(65537);
+	buffer=malloc(log_size+1);
 	check(buffer!=NULL,"allocate the syslog read-all buffer");
 	if(buffer){
-		got=syscall(SYS_SYSLOG,3,(uintn_t)buffer,65536,0,0,0);
+		got=syscall(SYS_SYSLOG,3,(uintn_t)buffer,log_size,0,0,0);
 		if(got>=0)buffer[got]=0;
 		check(
 			got>=0&&strstr(buffer,"ktest-syslog-abi-marker")!=NULL,
