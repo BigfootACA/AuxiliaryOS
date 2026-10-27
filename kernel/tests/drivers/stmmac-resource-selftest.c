@@ -747,6 +747,16 @@ static int stmmac_test_run(struct stmmac_test *test)
 		bool encoded = false;
 		uintn_t flags;
 
+		mac_require(priv->netdev->speed == 1000 &&
+			    priv->netdev->duplex == NETDEV_DUPLEX_FULL,
+			    "validated PHY link publishes speed and duplex");
+		priv->phydev->link = false;
+		stmmac_adjust_link(priv->netdev, priv->phydev);
+		mac_require(priv->netdev->speed == NETDEV_SPEED_UNKNOWN &&
+			    priv->netdev->duplex == NETDEV_DUPLEX_UNKNOWN,
+			    "link down clears the published speed and duplex");
+		priv->phydev->link = true;
+		stmmac_adjust_link(priv->netdev, priv->phydev);
 		for (unsigned int i = 0; i < sizeof(packet); i++)
 			packet[i] = i ^ 0xa7;
 		mac_require(

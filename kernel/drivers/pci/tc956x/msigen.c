@@ -131,9 +131,19 @@ static bool tc956x_msigen_handler(unsigned int irq, void *context)
 	pending = mmio_read32(msigen->base + MSI_INT_STS) &
 		mmio_read32(msigen->base + MSI_OUT_EN) & MSI_SOURCES;
 	spinlock_unlock_irqrestore(&msigen->lock, flags);
-	for (unsigned int source = 0; source < TC956X_IRQ_COUNT; source++)
-		if (pending & BIT(source))
-			(void)irq_dispatch_domain(msigen->domain, source, 0);
+	for (unsigned int source = 0; source < TC956X_IRQ_COUNT; source++) {
+		if (!(pending & BIT(source)))
+			continue;
+		if (!irq_dispatch_domain(msigen->domain, source, 0)) {
+			r = irq_set_enabled_checked(msigen->irq[source], false);
+			if (r)
+				break;
+		}
+	}
+	if (r) {
+		__atomic_store_n(&msigen->error, r, __ATOMIC_RELEASE);
+		return true;
+	}
 	flags = spinlock_lock_irqsave(&msigen->lock);
 	r = tc956x_msigen_wait(msigen, MSI_IRQ_POLLS);
 	if (!r && !msigen->closing) {

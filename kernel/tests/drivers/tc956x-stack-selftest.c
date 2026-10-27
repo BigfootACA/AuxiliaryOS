@@ -16,6 +16,7 @@
 #include "../../drivers/pci/pci-internal.h"
 #include "../../drivers/connections/gpio/gpio-internal.h"
 #include "../../drivers/connections/gpio/gpio-cdev.h"
+#include "../../drivers/net/ethernet/stmmac/tc956x/tc956x.h"
 
 /* Firmware trees, BARs and generic/PCI tombstones have persistent backing. */
 static struct tc_stack_test *tc_stack_tests;
@@ -32,7 +33,7 @@ static const char *const tc_stack_modes[] = {
 	"generic-probe-fail", "generic-quiesce",
 	"multi-instance",
 	"msigen-dispatch", "msigen-retain", "msigen-subdomain", "msigen-anonymous",
-	"msigen-wait",
+	"msigen-wait", "msigen-mask-fail",
 };
 
 bool tc_stack_check(struct tc_stack_test *test, bool passed, const char *message)
@@ -771,6 +772,196 @@ out:
 	return cleanup ? cleanup : r;
 }
 
+struct tc_reset_fixture {
+	struct tc956x_mac mac;
+	device dev;
+	const gpio_ops *original;
+	gpio_ops ops;
+	unsigned int requests, frees, writes;
+	bool request_error, direction_error, stop;
+};
+
+static struct tc_reset_fixture *tc_reset_active;
+
+static int tc_reset_request(gpio_chip *chip, unsigned int offset)
+{
+	struct tc_reset_fixture *f = tc_reset_active;
+
+	f->requests++;
+	return f->request_error ? EIO : f->original->request(chip, offset);
+}
+
+static void tc_reset_free(gpio_chip *chip, unsigned int offset)
+{
+	struct tc_reset_fixture *f = tc_reset_active;
+
+	f->frees++;
+	if (f->original->free)
+		f->original->free(chip, offset);
+}
+
+static int tc_reset_output(gpio_chip *chip, unsigned int offset, bool value)
+{
+	struct tc_reset_fixture *f = tc_reset_active;
+
+	f->writes++;
+	return f->direction_error ? EIO : f->original->direction_output(chip, offset, value);
+}
+
+static int tc_reset_set(gpio_chip *chip, unsigned int offset, bool value)
+{
+	struct tc_reset_fixture *f = tc_reset_active;
+
+	f->writes++;
+	return f->original->set(chip, offset, value);
+}
+
+static int tc_reset_model(void *context)
+{
+	struct tc_reset_fixture *f = context;
+	uint8_t *pcs = f->mac.port + TC956X_XPCS;
+
+	while (!__atomic_load_n(&f->stop, __ATOMIC_ACQUIRE)) {
+		uint32_t value = mmio_read32(pcs);
+
+		if (value & BIT(15))
+			mmio_write32(pcs, value & ~BIT(15));
+		task_yield();
+	}
+	return 0;
+}
+
+static int tc_stack_mac_reset_one(struct tc_stack_test *test, gpio_chip *chip,
+				  of_node firmware)
+{
+	struct tc_reset_fixture *f = zalloc(sizeof(*f));
+	device_snapshot *snapshot = NULL;
+	tc956x_function *function = NULL;
+	gpio_desc *peer = NULL;
+	task *model = NULL;
+	void *window = NULL;
+	unsigned int before, maximum;
+	int r = EIO, cleanup, code;
+
+	if (!f)
+		return ENOMEM;
+	f->mac.priv.plat = &f->mac.plat;
+	f->mac.plat.private = &f->mac;
+	f->mac.priv.dev = &f->dev;
+	f->dev.status = DEVICE_STARTED;
+	f->mac.firmware = firmware;
+	f->mac.interface = PHY_INTERFACE_MODE_SGMII;
+	f->mac.sgmii_plus = true;
+	snapshot = device_snapshot_take();
+	tc_require(test, snapshot && !tc956x_function_get_ready(test->owner[0], &function),
+		   "reset setup test pins the real RAM common owner");
+	f->mac.lease.function = function;
+	f->mac.res = tc956x_function_resources(function);
+	r = tc956x_sfr_window(function, f->mac.res->emac_offset,
+			      TC956X_PORT_SIZE, &window);
+	tc_require(test, !r, "bound the real setup MMIO window");
+	f->mac.port = window;
+	mmio_write32(f->mac.port + TC956X_PMA + 0x168, BIT(0));
+	f->original = chip->ops;
+	f->ops = *chip->ops;
+	f->ops.request = tc_reset_request;
+	f->ops.free = tc_reset_free;
+	f->ops.direction_output = tc_reset_output;
+	f->ops.set = tc_reset_set;
+	tc_reset_active = f;
+	chip->ops = &f->ops;
+	model = task_create_kernel_ex("tc956x-reset-model", tc_reset_model, f,
+				      TASK_PRIORITY_DEFAULT, false);
+	tc_require(test, model, "create RAM PCS reset-completion model");
+	cleanup = task_start(model);
+	if (cleanup) {
+		task_free(model);
+		model = NULL;
+		r = cleanup;
+		goto out;
+	}
+	peer = gpiod_get(&test->consumer, "reset", 0);
+	tc_require(test, peer && !gpiod_request(peer, "reset-owner"), "preclaim PHY reset line");
+	before = f->requests;
+	tc_require(test, tc956x_setup(&f->mac.priv) == EBUSY && !f->writes &&
+		   f->requests == before, "real MAC setup cannot drive a preclaimed reset line");
+	tc_require(test, !tc956x_teardown(&f->mac.priv) &&
+		   gpiod_request(peer, "reset-owner") == EALREADY,
+		   "failed setup cleanup preserves the original GPIO owner's request");
+	gpiod_free(peer);
+	f->request_error = true;
+	before = f->requests;
+	tc_require(test, tc956x_setup(&f->mac.priv) == EIO && !f->writes &&
+		   f->requests == before + 1, "provider request failure precedes every GPIO write");
+	tc_require(test, !tc956x_teardown(&f->mac.priv), "clean a failed GPIO request setup");
+	f->request_error = false;
+	tc_require(test, !gpiod_request(peer, "reset-owner"),
+		   "request failure leaves no line reservation");
+	gpiod_free(peer);
+	tc_require(test, !tc956x_setup(&f->mac.priv) && f->writes == 2 &&
+		   gpiod_request(peer, "reset-owner") == EBUSY,
+		   "real MAC setup completes PCS setup and exclusively pulses PHY reset");
+	maximum = f->mac.res->sfr->config.max_register;
+	f->mac.res->sfr->config.max_register = 0;
+	cleanup = tc956x_teardown(&f->mac.priv);
+	f->mac.res->sfr->config.max_register = maximum;
+	tc_require(test, cleanup && !f->mac.phy_reset &&
+		   !gpiod_request(peer, "reset-owner"),
+		   "failed port teardown reports the error and releases the reset line");
+	gpiod_free(peer);
+	before = f->frees;
+	tc_require(test, !tc956x_teardown(&f->mac.priv) && f->frees == before &&
+		   !gpiod_request(peer, "reset-owner"),
+		   "successful teardown retry leaves no stale reset request");
+	gpiod_free(peer);
+	f->direction_error = true;
+	tc_require(test, tc956x_setup(&f->mac.priv) == EIO &&
+		   gpiod_request(peer, "reset-owner") == EBUSY,
+		   "late setup failure retains its acquired GPIO until teardown");
+	tc_require(test, !tc956x_teardown(&f->mac.priv) && !gpiod_request(peer, "reset-owner"),
+		   "failed setup cleanup releases its successful GPIO request");
+	r = 0;
+out:
+	if (model) {
+		__atomic_store_n(&f->stop, true, __ATOMIC_RELEASE);
+		cleanup = task_join(model, &code);
+		model = NULL;
+		if (!r)
+			r = cleanup;
+		if (!r && code)
+			r = code;
+	}
+	cleanup = tc956x_teardown(&f->mac.priv);
+	if (!r)
+		r = cleanup;
+	gpiod_put(peer);
+	if (f->original)
+		chip->ops = f->original;
+	tc_reset_active = NULL;
+	tc956x_function_put(function);
+	if (snapshot)
+		device_snapshot_release(snapshot);
+	free(f);
+	return r;
+}
+
+static int tc_stack_mac_reset(struct tc_stack_test *test, gpio_chip *chip)
+{
+	of_node firmware[2] = {
+		test->consumer.of,
+		{.fdt = &test->tree,
+		 .node = fdt_path_offset(test->tree, "/consumer-legacy")},
+	};
+
+	for (unsigned int i = 0; i < ARRAYLEN(firmware); i++) {
+		int r = tc_stack_mac_reset_one(test, chip, firmware[i]);
+
+		if (r)
+			return r;
+	}
+	return 0;
+}
+
 static int tc_stack_run(struct tc_stack_test *test)
 {
 	struct tc956x_resources resources[2];
@@ -933,6 +1124,9 @@ static int tc_stack_run(struct tc_stack_test *test)
 			   test->frees == initial_frees && test->attached[0] && test->attached[1],
 			   "detach failure retains PCI bindings and domains for retry");
 	}
+	if (test->mode == TC_STACK_ALIAS)
+		tc_require(test, !tc_stack_mac_reset(test, chip),
+			   "actual MAC setup GPIO ownership and unwind");
 	r = 0;
 out:
 	gpiod_put(pin);

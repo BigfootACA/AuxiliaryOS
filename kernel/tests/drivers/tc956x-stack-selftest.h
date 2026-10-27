@@ -57,13 +57,14 @@ enum tc_stack_mode {
 	TC_STACK_MSIGEN_SUBDOMAIN,
 	TC_STACK_MSIGEN_ANONYMOUS,
 	TC_STACK_MSIGEN_WAIT,
+	TC_STACK_MSIGEN_MASK_FAIL,
 	TC_STACK_MODES,
 };
 
 struct tc_stack_msigen_irq {
 	struct tc_stack_test *test;
 	unsigned int irq, function, source, hits;
-	bool registered, handled, sticky;
+	bool registered, handled, sticky, stall, stalled;
 };
 
 struct tc_stack_config {
@@ -93,7 +94,7 @@ struct tc_stack_test {
 	iommu_provider provider;
 	irq_domain *msi_domain;
 	irq_chip msi_chip;
-	unsigned int msi_irq[2], msi_allocs, msi_frees, msi_free_attempts;
+	unsigned int msi_irq[2], msi_allocs, msi_frees, msi_free_attempts, msi_disables;
 	uint32_t msi_devid[2];
 	unsigned int allocs, frees, attaches, detaches, maps, unmaps, flushes;
 	unsigned int attached[2];

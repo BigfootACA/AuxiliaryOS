@@ -11,6 +11,7 @@
 #define MSIGEN_CLEAR 0x0cU
 #define MSIGEN_STATUS 0x10U
 #define MSIGEN_ROUTE 0x20U
+#define MSIGEN_EVENT 0x68U
 #define MSIGEN_ALL TC956X_IRQ_VALID_MASK
 
 static bool tc_stack_msigen_irq(unsigned int irq, void *context)
@@ -25,6 +26,11 @@ static bool tc_stack_msigen_irq(unsigned int irq, void *context)
 	if (!source->sticky)
 		tc_stack_write(test, source->function, 1, offset,
 			       tc_stack_read(test, source->function, 1, offset) & ~BIT(source->source));
+	if (!source->handled && source->stall) {
+		source->stalled = true;
+		tc_stack_write(test, source->function, 1,
+			       0xf000 + source->function * 0x100 + MSIGEN_EVENT, 1);
+	}
 	return source->handled;
 }
 
@@ -130,16 +136,9 @@ static int tc_stack_msigen_fanin(struct tc_stack_test *test)
 	test->msigen_source[0][TC956X_IRQ_XPCS].handled = false;
 	tc_stack_write(test, 0, 1, base + MSIGEN_STATUS, BIT(TC956X_IRQ_XPCS));
 	tc_require(test, tc_stack_msigen_dispatch(test, 0) &&
-		   tc_stack_read(test, 0, 1, base + MSIGEN_OUT) == MSIGEN_ALL,
-		   "an isolated unhandled child preserves its source and the parent MSI");
-	for (unsigned int i = 0; i < IRQ_UNHANDLED_WINDOW * 2U &&
-	     (tc_stack_read(test, 0, 1, base + MSIGEN_OUT) & BIT(TC956X_IRQ_XPCS)); i++) {
-		tc_stack_write(test, 0, 1, base + MSIGEN_STATUS, BIT(TC956X_IRQ_XPCS));
-		(void)tc_stack_msigen_dispatch(test, 0);
-	}
-	tc_require(test, tc_stack_msigen_dispatch(test, 0) &&
+		   !test->msigen_domain[0]->closing &&
 		   tc_stack_read(test, 0, 1, base + MSIGEN_OUT) == (MSIGEN_ALL & ~BIT(TC956X_IRQ_XPCS)),
-		   "an unhandled child masks only its source");
+		   "an unhandled child masks only its source and preserves the parent");
 	tc_stack_write(test, 0, 1, base + MSIGEN_STATUS, BIT(TC956X_IRQ_MSIREQ));
 	tc_require(test, tc_stack_msigen_dispatch(test, 0) &&
 		   test->msigen_source[0][TC956X_IRQ_MSIREQ].hits == before[TC956X_IRQ_MSIREQ] + 3,
@@ -224,13 +223,58 @@ static int tc_stack_msigen_wait_test(struct tc_stack_test *test)
 	device_snapshot_release(snapshot);
 	snapshot = NULL;
 	tc_require(test, driver_call_remove(test->owner[0]) == ETIMEDOUT &&
-			   domain->registered && domain->map_count == TC956X_IRQ_SOURCES &&
-			   test->pci[0]->msi_irqs && test->attached[0] &&
-			   tc_stack_read(test, 0, 0, 0x800) == 0x47,
+		   domain->registered && domain->map_count == TC956X_IRQ_SOURCES &&
+		   test->pci[0]->msi_irqs && test->attached[0] &&
+		   tc_stack_read(test, 0, 0, 0x800) == 0x47,
 			   "stuck PCIe ACK retains MSI, translations, clocked BARs and all pending mappings");
 	r = 0;
 out:
 	tc_stack_write(test, 0, 1, 0xf068, 0);
+	tc956x_function_put(function);
+	device_snapshot_release(snapshot);
+	return r;
+}
+
+static int tc_stack_msigen_mask_fail(struct tc_stack_test *test)
+{
+	device_snapshot *snapshot = device_snapshot_take();
+	tc956x_function *function = NULL;
+	irq_domain *domain = test->msigen_domain[0];
+	struct tc_stack_msigen_irq *source = &test->msigen_source[0][TC956X_IRQ_XPCS];
+	unsigned int disables, hits;
+	uint32_t base = 0xf000, enabled;
+	int r = EIO;
+
+	tc_require(test, snapshot && !tc956x_function_get_ready(test->owner[0], &function) &&
+		   !tc_stack_msigen_claim(test, 0, TC956X_IRQ_XPCS),
+		   "hold the real function and subscribe to a source whose mask will fail");
+	source->handled = false;
+	source->stall = true;
+	hits = source->hits;
+	disables = test->msi_disables;
+	enabled = tc_stack_read(test, 0, 1, base + MSIGEN_OUT);
+	tc_stack_write(test, 0, 1, base + MSIGEN_STATUS, BIT(TC956X_IRQ_XPCS));
+	tc_require(test, tc_stack_msigen_dispatch(test, 0) && source->hits == hits + 1 &&
+		   source->stalled && tc956x_irq_status(function) == ETIMEDOUT &&
+		   domain->closing && test->msi_disables == disables + 1 &&
+		   domain->map_count == TC956X_IRQ_SOURCES &&
+		   tc_stack_read(test, 0, 1, base + MSIGEN_OUT) == enabled,
+		   "child mask timeout closes and disables the parent exactly once");
+	tc_require(test, !tc_stack_msigen_dispatch(test, 0) && source->hits == hits + 1 &&
+		   domain->closing && domain->map_count == TC956X_IRQ_SOURCES,
+		   "closed source domain retains mappings and refuses further dispatch");
+	tc956x_function_put(function);
+	function = NULL;
+	device_snapshot_release(snapshot);
+	snapshot = NULL;
+	tc_require(test, driver_call_remove(test->owner[0]) == ETIMEDOUT &&
+		   domain->registered && domain->map_count == TC956X_IRQ_SOURCES &&
+		   test->pci[0]->msi_irqs && test->attached[0] &&
+		   tc_stack_read(test, 0, 0, 0x800) == 0x47,
+		   "failed child mask retains MSI, translations and all source mappings");
+	r = 0;
+out:
+	tc_stack_write(test, 0, 1, base + MSIGEN_EVENT, 0);
 	tc956x_function_put(function);
 	device_snapshot_release(snapshot);
 	return r;
@@ -274,7 +318,7 @@ int tc_stack_msigen_test(struct tc_stack_test *test, struct tc956x_resources res
 			   !of_node_get_fdt(&test->owner[1]->of),
 			   "hardware-discovered functions need no fabricated endpoint firmware nodes");
 	if (test->mode == TC_STACK_MSIGEN_RETAIN || test->mode == TC_STACK_MSIGEN_SUBDOMAIN ||
-	    test->mode == TC_STACK_MSIGEN_WAIT) {
+	    test->mode == TC_STACK_MSIGEN_WAIT || test->mode == TC_STACK_MSIGEN_MASK_FAIL) {
 		if (test->child_dev)
 			tc_require(test, !device_unregister(test->child_dev),
 				   "drain GPIO before testing primary MSIGEN retirement");
@@ -284,6 +328,10 @@ int tc_stack_msigen_test(struct tc_stack_test *test, struct tc956x_resources res
 	}
 	if (test->mode == TC_STACK_MSIGEN_WAIT) {
 		r = tc_stack_msigen_wait_test(test);
+		goto out;
+	}
+	if (test->mode == TC_STACK_MSIGEN_MASK_FAIL) {
+		r = tc_stack_msigen_mask_fail(test);
 		goto out;
 	}
 	r = test->mode == TC_STACK_MSIGEN_RETAIN || test->mode == TC_STACK_MSIGEN_SUBDOMAIN ?

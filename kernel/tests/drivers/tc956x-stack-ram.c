@@ -326,6 +326,13 @@ static void tc_stack_msi_eoi(irq_data *data, uint64_t token)
 		test->msi_eois[data->hwirq]++;
 }
 
+static void tc_stack_msi_disable(irq_data *data)
+{
+	struct tc_stack_test *test = data->chip_data;
+
+	test->msi_disables++;
+}
+
 static int tc_stack_provider_probe(device *dev)
 {
 	struct tc_stack_private *private = dev->data;
@@ -342,6 +349,7 @@ static int tc_stack_provider_probe(device *dev)
 	test->provider_registered = true;
 	test->msi_chip.name = "tc956x-stack-ram-msi";
 	test->msi_chip.eoi = tc_stack_msi_eoi;
+	test->msi_chip.disable = tc_stack_msi_disable;
 	test->msi_domain = irq_domain_create("tc956x-stack-ram-msi", test->tree,
 					    test->provider_node, 4, &test->msi_chip,
 					    NULL, test, NULL, IRQ_DOMAIN_MSI);
@@ -528,6 +536,23 @@ static int tc_stack_tree(struct tc_stack_test *test)
 	node = fdt_add_subnode(test->tree, 0, "consumer");
 	if (node < 0 || fdt_setprop(test->tree, node, "reset-gpios", gpio, sizeof(gpio)))
 		return EIO;
+	if (test->mode == TC_STACK_ALIAS) {
+		int legacy, phy;
+
+		if (fdt_setprop_u32(test->tree, node, "phy-handle", 0x7f001002))
+			return EIO;
+		phy = fdt_add_subnode(test->tree, node, "ethernet-phy");
+		if (phy < 0 || fdt_setprop_u32(test->tree, phy, "phandle", 0x7f001002) ||
+		    fdt_setprop(test->tree, phy, "reset-gpios", gpio, sizeof(gpio)))
+			return EIO;
+		legacy = fdt_add_subnode(test->tree, 0, "consumer-legacy");
+		if (legacy < 0 || fdt_setprop_u32(test->tree, legacy, "phy", 0x7f001003))
+			return EIO;
+		phy = fdt_add_subnode(test->tree, 0, "ethernet-phy-legacy");
+		if (phy < 0 || fdt_setprop_u32(test->tree, phy, "phandle", 0x7f001003) ||
+		    fdt_setprop(test->tree, phy, "reset-gpios", gpio, sizeof(gpio)))
+			return EIO;
+	}
 	host = fdt_add_subnode(test->tree, 0, "host");
 	if (host < 0 || fdt_setprop_u32(test->tree, host, "#address-cells", 3) ||
 	    fdt_setprop_u32(test->tree, host, "#size-cells", 2) ||

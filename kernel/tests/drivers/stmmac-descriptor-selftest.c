@@ -411,8 +411,11 @@ static int descriptor_packets(struct stmmac_test *test)
 	if (test->mode == 16)
 		mac_require(
 			descriptor_rx(test, BIT(14) | 64, true, true, false,
-				      false, true),
-			"XGMAC length uses fourteen bits without a synthetic FIRST requirement");
+				      false, true) &&
+				descriptor_rx(test, BIT(29) | 64, true, true, false,
+					      false, true) &&
+				!(test->decoded.flags & STMMAC_RX_CONTEXT),
+			"XGMAC length uses fourteen bits and bit 29 is not RX context");
 	r = 0;
 out:
 	return r;
