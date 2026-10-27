@@ -87,7 +87,10 @@ struct aux_lv_window{
 	uint32_t partial_bytes;
 	aux_lv_window_event_observer event_observer;
 	void*event_opaque;
+	aux_lv_window_present_observer present_observer;
+	void*present_opaque;
 	aux_lv_accessibility*accessibility;
+	unsigned callers;
 	bool destroying;
 };
 
@@ -602,6 +605,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->height=options->height;
 	window->event_observer=options->event_observer;
 	window->event_opaque=options->event_opaque;
+	window->present_observer=options->present_observer;
+	window->present_opaque=options->present_opaque;
 	window->transparent=options->transparent;
 	window->alive=true;
 	aux_lv_pointer_park(window);
@@ -708,7 +713,8 @@ void aux_lv_window_destroy(aux_lv_window*window){
 	gui_window_client_close(&window->client);
 	aux_lv_accessibility_destroy(window->accessibility);
 	free(window->partial);
-	free(window);
+	/* A present observer may destroy the window while present still holds it. */
+	if(!window->callers)free(window);
 }
 
 gui_window_client*aux_lv_window_client(aux_lv_window*window){
@@ -770,6 +776,7 @@ static void aux_lv_window_sync_accessibility(aux_lv_window*window){
 
 int aux_lv_window_present(aux_lv_window*window){
 	uint64_t frame=0;
+	int result=0;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(!window->needs_present){
 		aux_lv_window_sync_accessibility(window);
@@ -780,20 +787,36 @@ int aux_lv_window_present(aux_lv_window*window){
 		return -1;
 	}
 	window->needs_present=false;
+	/* Publish this frame first, so the callback sees a current accessible tree. */
 	aux_lv_accessibility_invalidate(window->accessibility);
 	aux_lv_window_sync_accessibility(window);
-	return 0;
+	if(window->present_observer){
+		window->callers++;
+		window->present_observer(window->present_opaque,window,frame);
+		result=window->destroying?AUX_LV_WINDOW_DESTROYED:0;
+		if(!--window->callers&&window->destroying)free(window);
+	}
+	return result;
 }
 
 int aux_lv_window_present_full(aux_lv_window*window){
 	uint64_t frame=0;
+	int result=0;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(gui_window_client_present(&window->client,true,0,&frame)<0){
 		if(errno==EAGAIN)return 0;
 		return -1;
 	}
 	window->needs_present=false;
-	return 0;
+	aux_lv_accessibility_invalidate(window->accessibility);
+	aux_lv_window_sync_accessibility(window);
+	if(window->present_observer){
+		window->callers++;
+		window->present_observer(window->present_opaque,window,frame);
+		result=window->destroying?AUX_LV_WINDOW_DESTROYED:0;
+		if(!--window->callers&&window->destroying)free(window);
+	}
+	return result;
 }
 
 void aux_lv_window_inject_pointer(
@@ -1217,7 +1240,8 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 				clock_gettime(CLOCK_MONOTONIC,&now);
 			}
 		}
-		if(aux_lv_window_present(window)<0)return -1;
+		if((ready=aux_lv_window_present(window))<0)return -1;
+		if(ready==AUX_LV_WINDOW_DESTROYED)return AUX_LV_WINDOW_DESTROYED;
 		if(window->client.mapping_stale)continue;
 		if(flush){
 			clock_gettime(CLOCK_MONOTONIC,&last_present);

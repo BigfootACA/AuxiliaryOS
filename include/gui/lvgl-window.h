@@ -15,6 +15,17 @@ typedef struct aux_lv_window aux_lv_window;
 typedef void(*aux_lv_window_event_observer)(
 	void*opaque,aux_lv_window*window,const struct window_event*event
 );
+/*
+ * Runs synchronously after a successful present, once that frame's
+ * accessibility has been published. The callback may destroy the window;
+ * it must then return without using the pointer again.
+ */
+typedef void(*aux_lv_window_present_observer)(
+	void*opaque,aux_lv_window*window,uint64_t frame
+);
+
+/* A present observer destroyed the window; the caller must not use it again. */
+#define AUX_LV_WINDOW_DESTROYED 1
 
 struct aux_lv_window_create{
 	unsigned output;
@@ -42,6 +53,8 @@ struct aux_lv_window_create{
 	void*ops_opaque;
 	aux_lv_window_event_observer event_observer;
 	void*event_opaque;
+	aux_lv_window_present_observer present_observer;
+	void*present_opaque;
 };
 
 extern int aux_lv_init(void);
@@ -59,10 +72,15 @@ extern uint32_t aux_lv_window_id(const aux_lv_window*window);
 /* False once the manager has destroyed the window. */
 extern bool aux_lv_window_alive(const aux_lv_window*window);
 extern void*aux_lv_window_screen(aux_lv_window*window);
+/*
+ * Returns AUX_LV_WINDOW_DESTROYED when a callback destroyed the window, or a
+ * negative errno on failure. Otherwise zero.
+ */
 extern int aux_lv_window_poll(aux_lv_window*window,int timeout_ms);
 extern int aux_lv_window_idle(aux_lv_window*window,int timeout_ms);
 extern int aux_lv_window_dispatch(aux_lv_window*window);
 extern int aux_lv_window_dispatch_input(aux_lv_window*window);
+/* The same destroyed result as aux_lv_window_poll() is returned here. */
 extern int aux_lv_window_present(aux_lv_window*window);
 extern int aux_lv_window_present_full(aux_lv_window*window);
 extern int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect);

@@ -308,6 +308,75 @@ static void mock_reset(void){
 	mock.stride_pad=16;
 }
 
+typedef struct present_observer_test{
+	unsigned calls;
+	uint64_t frame;
+	bool destroy;
+}present_observer_test;
+
+static void present_observer(void*opaque,aux_lv_window*window,uint64_t frame){
+	present_observer_test*state=opaque;
+	state->calls++;
+	state->frame=frame;
+	if(state->destroy)aux_lv_window_destroy(window);
+}
+
+static aux_lv_window*present_observer_window(present_observer_test*state,bool full){
+	struct aux_lv_window_create options={
+		.width=320,
+		.height=240,
+		.title="present-observer",
+		.start_hidden=true,
+		.ops=&window_fake_ops,
+		.ops_opaque=&mock,
+		.present_observer=present_observer,
+		.present_opaque=state,
+	};
+	aux_lv_window*window;
+	lv_obj_t*screen;
+	if(full)mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	else mock.caps.features&=~(unsigned)WINDOW_FEATURE_ACCESSIBILITY;
+	window=aux_lv_window_create(&options);
+	if(!window)return NULL;
+	screen=aux_lv_window_screen(window);
+	lv_label_set_text(lv_label_create(screen),"Frame");
+	lv_obj_update_layout(screen);
+	if(full){
+		lv_obj_invalidate(screen);
+		lv_refr_now(lv_obj_get_display(screen));
+	}else{
+		aux_lv_tick(33);
+		aux_lv_timer_handler();
+	}
+	return window;
+}
+
+static void test_present_observer_lifetime(void){
+	present_observer_test incremental={.destroy=true},full={.destroy=true},poll={.destroy=true};
+	aux_lv_window*window;
+
+	mock_reset();
+	window=present_observer_window(&incremental,false);
+	check(window!=NULL,"a window for the incremental present observer is created");
+	if(window)check(aux_lv_window_present(window)==AUX_LV_WINDOW_DESTROYED&&
+		incremental.calls==1&&incremental.frame&&mock.closes==1,
+		"an incremental present observer can destroy its window without later use");
+
+	mock_reset();
+	window=present_observer_window(&full,true);
+	check(window!=NULL,"a window for the full present observer is created");
+	if(window)check(aux_lv_window_present_full(window)==AUX_LV_WINDOW_DESTROYED&&
+		full.calls==1&&full.frame&&mock.closes==1&&mock.accessibility_sets==1,
+		"a full present publishes accessibility before its observer destroys the window");
+
+	mock_reset();
+	window=present_observer_window(&poll,false);
+	check(window!=NULL,"a window for the polling present observer is created");
+	if(window)check(aux_lv_window_poll(window,100)==AUX_LV_WINDOW_DESTROYED&&
+		poll.calls==1&&poll.frame&&mock.closes==1,
+		"poll stops without using a window destroyed by its present observer");
+}
+
 static void dispatch_window_key(aux_lv_window*window,uint16_t code,int32_t value){
 	/* As the kernel seat does: Caps Lock presses toggle the lock state every key carries. */
 	static uint32_t locks;
@@ -785,6 +854,7 @@ int main(void){
 	test_configure_lifecycle(window,screen,&options);
 	test_transparent_window();
 	test_accessibility_bridge();
+	test_present_observer_lifetime();
 	if(failures){
 		printf("%u lvgl selftest failure(s)\n",failures);
 		return 1;

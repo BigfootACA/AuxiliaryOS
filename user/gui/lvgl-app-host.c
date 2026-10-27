@@ -56,6 +56,15 @@ static void aux_lv_app_observe(
 	else if(result==AUX_LV_APP_EVENT_QUIT)state->quit=true;
 }
 
+static void aux_lv_app_presented(
+	void*opaque,aux_lv_window*window,uint64_t frame
+){
+	aux_lv_app_observer_state*state=opaque;
+	(void)window;
+	if(state&&state->host&&state->host->present)
+		state->host->present(frame,state->host->opaque);
+}
+
 /*
  * Back the app had no step for: on a phone the window goes to the background
  * and stays in recents. True when the app asked to quit instead.
@@ -193,9 +202,10 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	gui_window_client*client;
 	lv_obj_t*screen;
 	aux_theme_pack*pack;
-	uint64_t rendered_generation;
+	uint64_t rendered_generation=0;
 	uint32_t dpi,output_dpi=0;
 	int result=1;
+	bool window_live=false;
 	if(!host||!host->title||!host->width||!host->height||!host->build){
 		errno=EINVAL;
 		return -1;
@@ -230,12 +240,15 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		.start_hidden=true,
 		.event_observer=aux_lv_app_observe,
 		.event_opaque=&observer,
+		.present_observer=aux_lv_app_presented,
+		.present_opaque=&observer,
 	};
 	window=aux_lv_window_create(&create);
 	if(!window){
 		aux_lv_app_cleanup(host);
 		return -1;
 	}
+	window_live=true;
 	setvbuf(stderr,NULL,_IONBF,0);
 	fprintf(stderr,"lvgl-app: created %s id=%u\n",host->title,aux_lv_window_id(window));
 	screen=(lv_obj_t*)aux_lv_window_screen(window);
@@ -251,12 +264,22 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	aux_lv_app_apply_theme(screen,pack,prefs.theme);
 	aux_lv_app_build(host,screen,pack);
 	fprintf(stderr,"lvgl-app: built %s\n",host->title);
-	if(aux_lv_app_present_now(window,screen)<0){
-		int saved=errno;
-		aux_lv_app_cleanup(host);
-		aux_lv_window_destroy(window);
-		errno=saved;
-		return -1;
+	{
+		int present=aux_lv_app_present_now(window,screen);
+		if(present<0){
+			int saved=errno;
+			aux_lv_app_cleanup(host);
+			aux_css_clear(screen);
+			aux_theme_pack_release(pack);
+			aux_lv_window_destroy(window);
+			errno=saved;
+			return -1;
+		}
+		if(present==AUX_LV_WINDOW_DESTROYED){
+			window_live=false;
+			result=0;
+			goto done;
+		}
 	}
 	client=aux_lv_window_client(window);
 	rendered_generation=client->mapped_info.generation;
@@ -271,10 +294,18 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		int prefs_watch=shell_prefs_watch(gui_bus(),aux_lv_app_prefs_saved,&prefs_due);
 		while(!aux_lv_app_stopping){
 			/* The window renders and runs its timers while it waits. */
-			if(aux_lv_window_poll(window,50)<0){
-				/* Closing the window from its frame answers ENODEV until the destroyed event is read. */
-				result=errno==ENODEV?0:-1;
-				break;
+			{
+				int poll=aux_lv_window_poll(window,50);
+				if(poll<0){
+					/* Closing from its frame answers ENODEV until the destroyed event is read. */
+					result=errno==ENODEV?0:-1;
+					break;
+				}
+				if(poll==AUX_LV_WINDOW_DESTROYED){
+					window_live=false;
+					result=0;
+					break;
+				}
 			}
 			/* Closing the window from its frame ends the app as quitting does. */
 			if(!aux_lv_window_alive(window)){result=0;break;}
@@ -295,7 +326,15 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(observer.redraw){
 				observer.redraw=false;
 				/* The window may go before its destroyed event is read. */
-				if(aux_lv_app_present_now(window,screen)<0){result=errno==ENODEV?0:-1;break;}
+				{
+					int present=aux_lv_app_present_now(window,screen);
+					if(present<0){result=errno==ENODEV?0:-1;break;}
+					if(present==AUX_LV_WINDOW_DESTROYED){
+						window_live=false;
+						result=0;
+						break;
+					}
+				}
 				rendered_generation=client->mapped_info.generation;
 			}
 			if(prefs_watch<0||prefs_due){
@@ -314,12 +353,13 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		}
 		if(prefs_watch>=0)(void)ipcbus_close(prefs_watch);
 	}
+done:
 	{
 		int saved=errno;
 		aux_lv_app_cleanup(host);
-		aux_css_clear(screen);
+		if(window_live)aux_css_clear(screen);
 		aux_theme_pack_release(pack);
-		aux_lv_window_destroy(window);
+		if(window_live)aux_lv_window_destroy(window);
 		if(result<0)errno=saved;
 	}
 	return result;
