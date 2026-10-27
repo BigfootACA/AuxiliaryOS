@@ -9,6 +9,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<poll.h>
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdio.h>
@@ -1241,7 +1242,7 @@ static int activator(void){
 
 #define ACT2 "/ktest/act2"
 
-static int deaf_ready[2],act2_method=-1;
+static int deaf_ready[2],deaf_hold[2],act2_method=-1;
 
 static void on_deaf(int bus,int sub,const ipcbus_message*msg,void*ud){
 	(void)bus;(void)sub;(void)msg;(void)ud;
@@ -1253,7 +1254,7 @@ static int deaf_activator(void){
 	char c;
 	if(bus<0||ipcbus_activator(bus,ACT2,on_deaf,NULL)<0)return 1;
 	if(write(deaf_ready[1],"r",1)!=1)return 2;
-	return read(deaf_ready[0],&c,1)<0?3:0;
+	return read(deaf_hold[0],&c,1)<0?3:0;
 }
 
 // a caller of ACT2's Svc with time to wait: 0 when it is answered well before its time is up
@@ -1284,8 +1285,22 @@ static void test_activator_replaced(int bus){
 	int act=-1,status=0,r=-1;
 	char c;
 	if(pipe(deaf_ready))return;
-	if(!(deaf=fork()))_exit(deaf_activator());
-	if(deaf<0||read(deaf_ready[0],&c,1)!=1){
+	if(pipe(deaf_hold)){
+		close(deaf_ready[0]);
+		close(deaf_ready[1]);
+		check(false,"create independent activator readiness and hold pipes");
+		return;
+	}
+	deaf=fork();
+	if(!deaf){
+		close(deaf_ready[0]);
+		close(deaf_hold[1]);
+		_exit(deaf_activator());
+	}
+	close(deaf_ready[1]);
+	close(deaf_hold[0]);
+	struct pollfd prepared={.fd=deaf_ready[0],.events=POLLIN};
+	if(deaf<0||poll(&prepared,1,5000)<=0||read(deaf_ready[0],&c,1)!=1){
 		check(false,"an activator that never answers comes up");
 		goto out;
 	}
@@ -1317,7 +1332,7 @@ static void test_activator_replaced(int bus){
 	if(act>=0)ipcbus_close(act);
 	if(act2_method>=0)ipcbus_close(act2_method);
 	close(deaf_ready[0]);
-	close(deaf_ready[1]);
+	close(deaf_hold[1]);
 }
 
 // a caller with time to wait for Late: 0 when it is answered well before its time is up
