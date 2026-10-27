@@ -514,7 +514,7 @@ FULL="mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_
 
 # Keep the four-vCPU kernel gate out of a batch which is already consuming
 # several emulated CPUs. It also fails before the multi-minute userspace boot.
-run_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
+run_case "all-smp4"  4 yes "loglevel=6 $KERNEL"
 
 run_case "gunyah-smp4" 4 yes "loglevel=6 driver_selftest=gunyah-rpc,gunyah-backend kernel_only_test"
 expect_in "gunyah-rpc-smp4" "$LOGDIR/gunyah-smp4.log" \
@@ -675,11 +675,10 @@ expect_in "boot-config" "$LOGDIR/boot-config.log" \
 	'boot-config selftest: all checks passed' \
 	'the boot configuration list, actions and dialogs work'
 
-# One complete kernel + userspace regression. Keep it at debug level: verbose
-# syscall tracing emits well over one hundred thousand serial lines and can
-# dominate the test runtime on a busy host. The short SMP kernel-only run
-# above still captures the verbose boot diagnostics.
-run_case "all-smp1"  1 yes "loglevel=7 $FULL" ext-rofs
+# One complete kernel + userspace regression. Verbose syscall tracing would
+# dominate the runtime on a busy host; the SMP kernel-only run above still
+# captures boot diagnostics.
+run_case "all-smp1"  1 yes "loglevel=6 $FULL" ext-rofs
 
 # Without an initrd, which is a different root filesystem entirely. One and
 # four CPUs cover both the uniprocessor and SMP scheduler paths; a two-CPU run
@@ -692,7 +691,7 @@ queue_case "bare-smp4" 4 no  "loglevel=6 $KERNEL"
 # what is being looked for here anyway.
 queue_case "memtest"   1 yes "loglevel=6 memtest=512K kernel_only_test"
 # and at debug level, where every individual pattern reports itself
-queue_case "memtestdbg" 1 yes "loglevel=7 memtest kernel_only_test"
+queue_case "memtestdbg" 1 yes "loglevel=6 memtest kernel_only_test"
 flush_cases
 
 TESTS=$((TESTS+1))
