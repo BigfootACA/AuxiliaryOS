@@ -75,6 +75,8 @@ typedef struct qmi_txn{
 	struct qmi_txn*next;
 	const qmi_elem_info*ei;
 	void*response;
+	void*request;
+	size_t request_len;
 	uint64_t deadline;
 	uint16_t id,msg_id;
 	int result;
@@ -90,6 +92,7 @@ extern void qmi_handle_release(qmi_handle*qmi);
 /* node == QRTR_NODE_BCAST accepts a unique service on any node. */
 extern int qmi_connect_service(qmi_handle*qmi,uint32_t service,uint32_t version,uint32_t instance,uint32_t node);
 extern int qmi_txn_init(qmi_handle*qmi,qmi_txn*txn,const qmi_elem_info*ei,void*response);
+/* QRTR backpressure queues the request for poll, bounded by timeout_ms. */
 extern int qmi_send_request(qmi_handle*qmi,qmi_txn*txn,unsigned msg_id,size_t max_len,
 	const qmi_elem_info*ei,const void*request,unsigned timeout_ms);
 extern void qmi_txn_cancel(qmi_txn*txn);

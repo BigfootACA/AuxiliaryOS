@@ -64,6 +64,8 @@ struct ieee80211_ops{
 	int(*tx)(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_buff*skb);
 	void(*bss_info_changed)(struct ieee80211_hw*hw,struct ieee80211_vif*vif);
 	int(*set_key)(struct ieee80211_hw*hw,enum set_key_cmd cmd,struct ieee80211_vif*vif,struct ieee80211_key_conf*key);
+	int(*hw_scan)(struct ieee80211_hw*hw,struct cfg80211_scan_request*request);
+	void(*cancel_hw_scan)(struct ieee80211_hw*hw);
 };
 
 struct ieee80211_hw{
@@ -80,4 +82,6 @@ extern void ieee80211_free_hw(struct ieee80211_hw*hw);
 extern struct ieee80211_hw*wiphy_to_ieee80211_hw(struct wiphy*wiphy);
 extern void ieee80211_rx_irqsafe(struct ieee80211_hw*hw,struct sk_buff*skb);
 extern void ieee80211_flush_queues(struct ieee80211_hw*hw);
+/* Queues completion in mac80211 task context; cookie rejects stale events. */
+extern void ieee80211_scan_completed(struct ieee80211_hw*hw,uint64_t cookie,bool aborted);
 #endif

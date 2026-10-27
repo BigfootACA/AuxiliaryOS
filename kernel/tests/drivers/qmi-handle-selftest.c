@@ -11,6 +11,7 @@ typedef struct qmi_peer{
 	qrtr_endpoint ep;
 	uint32_t port;
 	unsigned indications;
+	bool blocked;
 }qmi_peer;
 
 static const qmi_elem_info response_ei[]={
@@ -28,8 +29,16 @@ static int qmi_peer_xmit(qrtr_endpoint*ep,struct sk_buff*skb){
 	qmi_peer*p=ep->priv;
 	uint32_t header[8];
 	memcpy(header,skb->data,sizeof(header));
-	if(le32toh(header[1])==QRTR_TYPE_DATA)p->port=le32toh(header[3]);
+	bool data=le32toh(header[1])==QRTR_TYPE_DATA,ack=data&&le32toh(header[4]);
+	if(data)p->port=le32toh(header[3]);
 	kfree_skb(skb);
+	if(data&&p->blocked)return EAGAIN;
+	if(ack){
+		uint32_t resume[]={1,QRTR_TYPE_RESUME_TX,17,QRTR_PORT_CTRL,0,20,
+			QRTR_LOCAL_NODE,QRTR_PORT_CTRL,QRTR_TYPE_RESUME_TX,17,42,0,0};
+		for(unsigned i=0;i<ARRAY_SIZE(resume);i++)resume[i]=htole32(resume[i]);
+		return qrtr_endpoint_post(ep,resume,sizeof(resume));
+	}
 	return 0;
 }
 
@@ -71,6 +80,22 @@ static int qmi_handle_selftest(void){
 	CHECK(!qmi_peer_control(&p,QRTR_TYPE_NEW_SERVER));
 	CHECK(qmi_connect_service(qmi,0x45,1,1,18)==ENOENT);
 	CHECK(!qmi_connect_service(qmi,0x45,1,1,17));
+	p.blocked=true;
+	CHECK(!qmi_txn_init(qmi,&first,response_ei,&a));
+	CHECK(!qmi_send_request(qmi,&first,0x24,0,NULL,NULL,1000));
+	CHECK(!first.sent&&first.request&&qmi_txn_result(&first)==EAGAIN);
+	CHECK(qmi_send_request(qmi,&first,0x24,0,NULL,NULL,1000)==EINVAL);
+	CHECK(!qmi_handle_poll(qmi,timer_read_milliseconds())&&!first.sent);
+	p.blocked=false;
+	CHECK(!qmi_handle_poll(qmi,timer_read_milliseconds())&&first.sent&&!first.request);
+	CHECK(!qmi_peer_reply(&p,42,QMI_RESPONSE,first.id,0x24,true));
+	CHECK(!qmi_handle_poll(qmi,timer_read_milliseconds())&&!qmi_txn_result(&first));
+	p.blocked=true;
+	CHECK(!qmi_txn_init(qmi,&first,response_ei,&a));
+	CHECK(!qmi_send_request(qmi,&first,0x24,0,NULL,NULL,1000));
+	CHECK(!qmi_handle_poll(qmi,first.deadline)&&qmi_txn_result(&first)==ETIMEDOUT&&!first.request);
+	p.blocked=false;
+	a=b=(qmi_response_type_v01){1,1};
 	CHECK(!qmi_txn_init(qmi,&first,response_ei,&a));
 	CHECK(qmi_txn_init(qmi,&first,response_ei,&a)==EBUSY);
 	CHECK(!qmi_txn_init(qmi,&second,response_ei,&b));

@@ -54,6 +54,7 @@ struct ieee80211_hw*ieee80211_alloc_hw(size_t priv_size,const struct ieee80211_o
 	l->hw.wiphy->auth_types=(1U<<0)|(1U<<3);
 	l->vif.wdev=&l->wdev;
 	skb_queue_head_init(&l->rx_queue);
+	spinlock_init(&l->scan_lock);
 	INIT_WORK(&l->rx_work,ieee80211_rx_work);
 	INIT_DELAYED_WORK(&l->scan_work,ieee80211_scan_work);
 	INIT_DELAYED_WORK(&l->mlme_work,ieee80211_mlme_work);

@@ -35,6 +35,13 @@ void firmware_root_ready(void){
 	complete_all(&firmware_root);
 }
 
+bool firmware_root_available(void){
+	uintn_t flags=spinlock_lock_irqsave(&firmware_root.lock);
+	bool ready=firmware_root.all||firmware_root.done!=0;
+	spinlock_unlock_irqrestore(&firmware_root.lock,flags);
+	return ready;
+}
+
 int firmware_root_wait(void){
 	return wait_for_completion(&firmware_root);
 }

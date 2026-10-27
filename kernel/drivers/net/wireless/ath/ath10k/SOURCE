@@ -1,7 +1,42 @@
 Linux reference: 2b03881f374e95d7e868c24bfc9dbba90608da4c,
 drivers/net/wireless/ath/ath10k/snoc.c and qcom,wcn3990-wifi binding.
 
-The SNOC path uses QRTR/QMI as a transport state machine and keeps WMI
-startup after WLFW service discovery. It accepts both the mainline WCN3990
-compatible and the downstream ath10k SNOC compatible. SNOC resource and
-remoteproc power sequencing remain hardware-only verification items.
+The native SNOC client follows qmi.c service discovery, indication
+registration, host capability, MSA_INFO, permission assignment, MSA_READY,
+target capability, BDF download and calibration report sequencing.
+The firmware-ready indication is 0x21; 0x38 is not WCN3990 readiness.
+The SDM845 MSA permission delay and firmware quirks follow upstream.
+
+WLFW transaction handling, target capability decoding, segmented firmware
+download and board container parsing live in ../common. Firmware loading
+uses the kernel firmware loader, including filesystem URL directories.
+
+Native CE rings, IRQ/poll handling, HTC endpoint/credit negotiation, WMI
+service-ready/INIT/READY and HTT version/fragment/RX rings follow upstream
+ce.c, htc.c, wmi-tlv.c, htt_tx.c, htt_rx.c and rx_desc.h.
+The mac80211 station initially uses legacy rates, RAW frames and software
+CCMP/PMF. Its channel list is restricted to firmware-advertised 2.4 GHz
+channels 1-11 and non-DFS 5 GHz channels 36-48, filtered by DT limits.
+SCAN_CHAN_LIST and the world PDEV_SET_REGDOMAIN precede registration.
+The initial world policy keeps 5 GHz channels passive; country-specific
+regulatory updates are not implemented. Peer deletion waits for its HTT
+peer ID to unmap before replacing the peer or deleting the vdev.
+
+The downstream qcom,icnss binding accepts fixed or allocated MSA, direct
+regulator configuration and legacy IRQ flags. Only membase is mapped;
+the downstream IOVA resources are not MMIO regions. An allocated MSA is
+advertised to the modem by CPU physical address, independently of its
+host DMA mapping, and retained until firmware stops and permissions return.
+
+Binary BDF naming follows LineageOS SDM845 aa8adfe9bf212c6e93238a86980b4024da4f819a
+drivers/net/wireless/cnss2/qmi.c. The modem partition is tried first;
+Linux board-2 and board.bin are fallbacks. No host WLAN image is loaded.
+
+QEMU covers mocked QMI, CE/HTC/WMI/HTT and DMA retirement. A firmware peer
+checks channel/scan wire bytes and executes native registration, WMI scan
+events, open authentication/association and stop/reopen callbacks. Separate
+tests cover RAW RX into hwsim and mac80211 completion-cookie handling.
+Modem firmware, power sequencing, physical scan/association,
+WPA2/WPA3 and throughput are not verified by these tests. Hardware RAW
+mode and PMF transmit behavior must be checked against the installed modem
+firmware. Firmware recovery, suspend, aggregation and DFS are not implemented.

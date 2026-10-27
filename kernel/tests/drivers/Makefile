@@ -168,3 +168,5 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-storage-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-composition-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mfd-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-icc-legacy-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ath-wlfw-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ath10k-transport-selftest.c.o

@@ -166,7 +166,47 @@ out:
 	return result;
 }
 
+static int scan_results(void){
+	int bus=-1,result=1;
+	ipcbus_result res={0};
+	ipcbus_shm_ref shared={.fd=-1};
+	void*map=NULL;
+	bool have_res=false;
+	CHECK((bus=ipcbus_create())>=0);
+	CHECK(!ipcbus_call_method(bus,path,"ScanResults",NULL,&res));
+	have_res=true;
+	CHECK(!res.status);
+	CHECK(ipcbus_view_take_shm(ipcbus_view_get(res.value,"results"),&shared)>=0&&!shared.writable);
+	ipcbus_result_release(bus,&res);have_res=false;
+	CHECK(!ipcbus_shm_map(&shared,false,&map)&&!ipcbus_value_check(map,shared.size,NULL));
+	ipcbus_view list=ipcbus_view_root(map,shared.size,NULL);
+	CHECK(ipcbus_view_type(list)==IPCBUS_TYPE_ARRAY&&ipcbus_view_count(list)<=64);
+	printf("%zu BSS results\n",ipcbus_view_count(list));
+	for(size_t i=0;i<ipcbus_view_count(list);i++){
+		ipcbus_view bss=ipcbus_view_at(list,i),name=ipcbus_view_get(bss,"ssid");
+		size_t n_addr=0,n_ssid=0;
+		const uint8_t*addr=ipcbus_view_blob(ipcbus_view_get(bss,"bssid"),&n_addr);
+		const uint8_t*ssid=ipcbus_view_blob(name,&n_ssid);
+		int64_t frequency,signal;
+		CHECK(addr&&n_addr==6&&ipcbus_view_type(name)==IPCBUS_TYPE_BLOB&&n_ssid<=32);
+		CHECK(ipcbus_view_int(ipcbus_view_get(bss,"frequency"),&frequency));
+		CHECK(ipcbus_view_int(ipcbus_view_get(bss,"signal_mbm"),&signal));
+		printf("BSS %02x:%02x:%02x:%02x:%02x:%02x frequency=%lld signal=%lld ssid-hex=",
+			addr[0],addr[1],addr[2],addr[3],addr[4],addr[5],(long long)frequency,(long long)signal);
+		for(size_t j=0;j<n_ssid;j++)printf("%02x",ssid[j]);
+		putchar('\n');
+	}
+	result=0;
+out:
+	if(have_res)ipcbus_result_release(bus,&res);
+	if(map)ipcbus_shm_unmap(&shared,map);
+	if(shared.fd>=0)close(shared.fd);
+	if(bus>=0)ipcbus_destroy(bus);
+	return result;
+}
+
 int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--scan-results"))return scan_results();
 	if(argc>1)return connect_test(argc,argv);
 	int bus=-1,other=-1,result=1;
 	ipcbus_value*args=NULL,*dhcp=NULL;

@@ -15,9 +15,8 @@
 #define RESPONSE(_struct) \
 	{QMI_STRUCT,1,sizeof(qmi_response_type_v01),NO_ARRAY,2,offsetof(struct _struct,resp),qmi_response_type_v01_ei}
 
-static const qmi_elem_info response_ei[]={
-	{QMI_STRUCT,1,sizeof(qmi_response_type_v01),NO_ARRAY,2,0,qmi_response_type_v01_ei},END,
-};
+#define response_ei ath_wlfw_response_ei
+#define target_ei ath_wlfw_target_ei
 
 static const qmi_elem_info phy_ei[]={
 	RESPONSE(ath12k_qmi_phy_cap),
@@ -38,58 +37,12 @@ static const qmi_elem_info host_ei[]={
 	U8(0x1c,ath12k_qmi_host_cap,mem_mode),U64(0x27,ath12k_qmi_host_cap,features),END,
 };
 
-static const qmi_elem_info mem_cfg_ei[]={
-	U64(0,ath12k_qmi_mem_cfg,offset),U32(0,ath12k_qmi_mem_cfg,size),U8(0,ath12k_qmi_mem_cfg,secure),END,
-};
-
-static const qmi_elem_info mem_seg_ei[]={
-	U32(0,ath12k_qmi_mem_seg,size),U32(0,ath12k_qmi_mem_seg,type),
-	EI(QMI_DATA_LEN,1,0,ath12k_qmi_mem_seg,n_cfg),
-	{QMI_STRUCT,2,sizeof(struct ath12k_qmi_mem_cfg),VAR_LEN_ARRAY,0,
-	 offsetof(struct ath12k_qmi_mem_seg,cfg),mem_cfg_ei},END,
-};
-
-static const qmi_elem_info request_mem_ei[]={
-	EI(QMI_DATA_LEN,1,1,ath12k_qmi_request_mem,n_seg),
-	{QMI_STRUCT,ATH12K_QMI_MAX_MEM_SEG,sizeof(struct ath12k_qmi_mem_seg),VAR_LEN_ARRAY,1,
-	 offsetof(struct ath12k_qmi_request_mem,seg),mem_seg_ei},END,
-};
-
-static const qmi_elem_info mem_response_ei[]={
-	U64(0,ath12k_qmi_mem_response,addr),U32(0,ath12k_qmi_mem_response,size),
-	U32(0,ath12k_qmi_mem_response,type),U8(0,ath12k_qmi_mem_response,restore),END,
-};
-
-static const qmi_elem_info respond_mem_ei[]={
-	EI(QMI_DATA_LEN,1,1,ath12k_qmi_respond_mem,n_seg),
-	{QMI_STRUCT,ATH12K_QMI_MAX_MEM_SEG,sizeof(struct ath12k_qmi_mem_response),VAR_LEN_ARRAY,1,
-	 offsetof(struct ath12k_qmi_respond_mem,seg),mem_response_ei},END,
-};
-
-static const qmi_elem_info version_ei[]={
-	U32(0,ath12k_qmi_target_cap,version.number),
-	{QMI_STRING,33,1,NO_ARRAY,0,offsetof(struct ath12k_qmi_target_cap,version.timestamp),NULL},END,
-};
-
-static const qmi_elem_info target_ei[]={
-	RESPONSE(ath12k_qmi_target_cap),
-	OPT(0x10,ath12k_qmi_target_cap,chip_valid),
-	U32(0x10,ath12k_qmi_target_cap,chip.id),U32(0x10,ath12k_qmi_target_cap,chip.family),
-	OPT(0x11,ath12k_qmi_target_cap,board_valid),U32(0x11,ath12k_qmi_target_cap,board),
-	OPT(0x12,ath12k_qmi_target_cap,soc_valid),U32(0x12,ath12k_qmi_target_cap,soc),
-	OPT(0x13,ath12k_qmi_target_cap,version_valid),
-	{QMI_STRUCT,1,sizeof(((struct ath12k_qmi_target_cap*)0)->version),NO_ARRAY,0x13,
-	 offsetof(struct ath12k_qmi_target_cap,version),version_ei},
-	OPT(0x14,ath12k_qmi_target_cap,build_id_valid),
-	{QMI_STRING,129,1,NO_ARRAY,0x14,offsetof(struct ath12k_qmi_target_cap,build_id),NULL},END,
-};
-
 static void ath12k_qmi_indication(void*priv,unsigned id,const void*data,size_t len){
 	struct ath12k_qmi*qmi=priv;
 	if(qmi->error)return;
 	if(id==0x35){
 		if(qmi->mem_requested){qmi->error=EPROTO;return;}
-		qmi->error=qmi_decode_message(data,len,request_mem_ei,&qmi->request);
+		qmi->error=qmi_decode_message(data,len,ath_wlfw_request_mem_ei,&qmi->request);
 		if(!qmi->error)qmi->mem_requested=true;
 	}else if(id==0x37){
 		if(len!=sizeof(qmi_header)||!qmi->mem_requested)qmi->error=EPROTO;
@@ -107,58 +60,21 @@ int ath12k_qmi_init(struct ath12k_qmi*qmi,device*dev,const struct ath12k_hw_para
 }
 
 int ath12k_qmi_deinit(struct ath12k_qmi*qmi,bool dma_stopped){
-	int r;
 	if(!qmi)return EINVAL;
 	for(unsigned i=0;i<ATH12K_QMI_MAX_MEM_SEG;i++)
 		if(qmi->mem[i].vaddr&&!dma_stopped)return EBUSY;
 	qmi_handle_release(qmi->handle);
 	qmi->handle=NULL;
-	for(unsigned i=0;i<ATH12K_QMI_MAX_MEM_SEG;i++){
-		struct ath12k_mem_chunk*m=&qmi->mem[i];
-		if(!m->vaddr)continue;
-		if((r=dma_free_coherent_checked(qmi->dev,m->size,m->vaddr,m->paddr)))return r;
-		*m=(struct ath12k_mem_chunk){0};
-	}
-	return dma_cleanup_failed_coherent(qmi->dev);
+	return ath_wlfw_mem_free(qmi->dev,qmi->mem,ATH12K_QMI_MAX_MEM_SEG,dma_stopped);
 }
 
 static int ath12k_qmi_send(struct ath12k_qmi*qmi,unsigned id,size_t len,const qmi_elem_info*ei,
 	const void*req,const qmi_elem_info*resp_ei,void*resp){
-	int r=qmi_txn_init(qmi->handle,&qmi->txn,resp_ei,resp);
-	if(!r)r=qmi_send_request(qmi->handle,&qmi->txn,id,len,ei,req,ATH12K_QMI_TIMEOUT_MS);
-	return r;
+	return ath_wlfw_send(qmi->handle,&qmi->txn,id,len,ei,req,resp_ei,resp);
 }
 
 static int ath12k_qmi_respond_mem(struct ath12k_qmi*qmi){
-	struct ath12k_qmi_respond_mem*resp;
-	size_t total=0;
-	int r=0;
-	if(!qmi->request.n_seg)return EBADMSG;
-	for(unsigned i=0;i<qmi->request.n_seg;i++){
-		struct ath12k_qmi_mem_seg*s=&qmi->request.seg[i];
-		if(!s->size||s->size>dma_max_coherent_size(qmi->dev)||s->size>64U*1024*1024-total)return E2BIG;
-		if(s->type!=1&&s->type!=2&&s->type!=3&&s->type!=4&&s->type!=9)return ENOTSUP;
-		for(unsigned j=0;j<s->n_cfg;j++){
-			struct ath12k_qmi_mem_cfg*c=&s->cfg[j];
-			if(c->secure)return ENOTSUP;
-			if(c->offset>s->size||c->size>s->size-c->offset)return EBADMSG;
-		}
-		total+=s->size;
-	}
-	if(!(resp=zalloc(sizeof(*resp))))return ENOMEM;
-	resp->n_seg=qmi->request.n_seg;
-	for(unsigned i=0;i<resp->n_seg;i++){
-		struct ath12k_qmi_mem_seg*s=&qmi->request.seg[i];
-		struct ath12k_mem_chunk*m=&qmi->mem[i];
-		m->size=s->size,m->type=s->type;
-		if(!(m->vaddr=dma_alloc_coherent(qmi->dev,m->size,&m->paddr))){r=ENOMEM;goto out;}
-		memset(m->vaddr,0,m->size);
-		resp->seg[i]=(struct ath12k_qmi_mem_response){.addr=m->paddr,.size=m->size,.type=m->type};
-	}
-	r=ath12k_qmi_send(qmi,0x36,888,respond_mem_ei,resp,response_ei,&qmi->response);
-out:
-	free(resp);
-	return r;
+	return ath_wlfw_mem_respond(qmi->dev,qmi->handle,&qmi->txn,&qmi->response,&qmi->request,qmi->mem);
 }
 
 int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now){

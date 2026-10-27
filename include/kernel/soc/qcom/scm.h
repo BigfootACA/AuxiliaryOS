@@ -78,6 +78,8 @@ typedef struct qcom_scm_pas_context{
 
 #define QCOM_SCM_VMID_HLOS                    0x03U
 #define QCOM_SCM_VMID_MSS_MSA                 0x0fU
+#define QCOM_SCM_VMID_WLAN                    0x18U
+#define QCOM_SCM_VMID_WLAN_CE                 0x19U
 #define QCOM_SCM_VMID_CDSP                    0x1eU
 #define QCOM_SCM_VMID_SELF_OWNER              UINT32_MAX
 

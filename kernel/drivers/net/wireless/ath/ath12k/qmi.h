@@ -2,9 +2,11 @@
 #ifndef ATH12K_QMI_H
 #define ATH12K_QMI_H
 #include<kernel/soc/qcom/qmi.h>
+#include"../common/wlfw.h"
+#include"../common/memory.h"
 #include"hw.h"
 
-#define ATH12K_QMI_MAX_MEM_SEG 52U
+#define ATH12K_QMI_MAX_MEM_SEG ATH_WLFW_MAX_MEM
 #define ATH12K_QMI_TIMEOUT_MS 10000U
 
 enum ath12k_qmi_state{
@@ -31,54 +33,6 @@ struct ath12k_qmi_host_cap{
 	uint64_t features;
 };
 
-struct ath12k_qmi_mem_cfg{
-	uint64_t offset;
-	uint32_t size;
-	uint8_t secure;
-};
-
-struct ath12k_qmi_mem_seg{
-	uint32_t size,type,n_cfg;
-	struct ath12k_qmi_mem_cfg cfg[2];
-};
-
-struct ath12k_qmi_request_mem{
-	uint32_t n_seg;
-	struct ath12k_qmi_mem_seg seg[ATH12K_QMI_MAX_MEM_SEG];
-};
-
-struct ath12k_qmi_mem_response{
-	uint64_t addr;
-	uint32_t size,type;
-	uint8_t restore;
-};
-
-struct ath12k_qmi_respond_mem{
-	uint32_t n_seg;
-	struct ath12k_qmi_mem_response seg[ATH12K_QMI_MAX_MEM_SEG];
-};
-
-struct ath12k_qmi_target_cap{
-	qmi_response_type_v01 resp;
-	uint8_t chip_valid;
-	struct{uint32_t id,family;}chip;
-	uint8_t board_valid;
-	uint32_t board;
-	uint8_t soc_valid;
-	uint32_t soc;
-	uint8_t version_valid;
-	struct{uint32_t number;char timestamp[33];}version;
-	uint8_t build_id_valid;
-	char build_id[129];
-};
-
-struct ath12k_mem_chunk{
-	void*vaddr;
-	dma_addr_t paddr;
-	size_t size;
-	uint32_t type;
-};
-
 struct ath12k_qmi{
 	device*dev;
 	const struct ath12k_hw_params*hw;
@@ -91,9 +45,9 @@ struct ath12k_qmi{
 	bool mem_requested,mem_ready;
 	struct ath12k_qmi_phy_cap phy;
 	qmi_response_type_v01 response;
-	struct ath12k_qmi_target_cap target;
-	struct ath12k_qmi_request_mem request;
-	struct ath12k_mem_chunk mem[ATH12K_QMI_MAX_MEM_SEG];
+	struct ath_wlfw_target target;
+	struct ath_wlfw_mem_request request;
+	struct ath_wlfw_mem_chunk mem[ATH12K_QMI_MAX_MEM_SEG];
 };
 
 extern int ath12k_qmi_init(struct ath12k_qmi*qmi,device*dev,const struct ath12k_hw_params*hw,uint32_t node);

@@ -1,7 +1,18 @@
 Linux reference: 2b03881f374e95d7e868c24bfc9dbba90608da4c,
 drivers/net/wireless/ath/ath11k/{pci.c,mhi.c,qmi.c}.
 
-This native PCI front end keeps the shared MHI controller contract and the
-17cb:1101/17cb:1103 matching data. Probe owns BAR, MSI and MHI resources and
-quiesce stops DMA before remove. Firmware and radio/MAC operations are the
-next stage; no hardware or firmware path is claimed by the QEMU hwsim tests.
+The PCI front end drives the existing MHI and QRTR implementations. MHI
+reset completion and bus-master disable precede freeing firmware DMA.
+The QMI client uses the common WLFW memory, capability and file helpers.
+WCN6750 AHB skips REQUEST_MEM because WPSS owns fixed reserved memory.
+Both firmware-ready (0x21) and init-done (0x38) indicate readiness for
+the supported profiles. WCN6855 requests M3 and regulatory data.
+
+QEMU uses a synthetic peer and guest firmware files to execute the PCI
+REQUEST_MEM/RESPOND_MEM, capability, regdb/BDF/M3 and READY exchange,
+and the fixed-memory AHB capability/regdb/BDF/READY path. Optional CAP
+defaults, malformed responses and memory ownership are also tested.
+These tests do not execute PCI/MHI or AHB probe/resource setup.
+Hardware firmware loading, WPSS/modem integration,
+CE/DP rings, radio registration and scan/association/data transfer have
+not been verified. CE/DP and radio operations remain unimplemented.

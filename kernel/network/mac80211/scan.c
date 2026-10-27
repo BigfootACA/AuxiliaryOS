@@ -22,6 +22,18 @@ int ieee80211_scan(struct wiphy*p,struct cfg80211_scan_request*req){
 	l->scan_channel=0;
 	l->scan_due=0;
 	l->scan_cookie=req->cookie;
+	if(l->ops->hw_scan){
+		uintn_t flags=spinlock_lock_irqsave(&l->scan_lock);
+		l->hw_scanning=true,l->scan_complete=l->scan_aborted=false;
+		spinlock_unlock_irqrestore(&l->scan_lock,flags);
+		int r=l->ops->hw_scan(&l->hw,req);
+		if(r){
+			flags=spinlock_lock_irqsave(&l->scan_lock);
+			l->hw_scanning=false;
+			spinlock_unlock_irqrestore(&l->scan_lock,flags);
+		}
+		return r;
+	}
 	mod_delayed_work(l->workqueue,&l->scan_work,0);
 	return 0;
 }
@@ -29,7 +41,22 @@ int ieee80211_scan(struct wiphy*p,struct cfg80211_scan_request*req){
 void ieee80211_abort_scan(struct wiphy*p){
 	struct ieee80211_local*l=p->priv;
 	cancel_delayed_work(&l->scan_work);
+	uintn_t flags=spinlock_lock_irqsave(&l->scan_lock);
+	bool hardware=l->hw_scanning;
+	l->hw_scanning=l->scan_complete=false;
+	spinlock_unlock_irqrestore(&l->scan_lock,flags);
+	if(hardware&&l->ops->cancel_hw_scan)l->ops->cancel_hw_scan(&l->hw);
 	if(p->scanning)cfg80211_scan_done(p,l->scan_cookie,true);
+}
+
+void ieee80211_scan_completed(struct ieee80211_hw*hw,uint64_t cookie,bool aborted){
+	struct ieee80211_local*l=hw_to_local(hw);
+	uintn_t flags=spinlock_lock_irqsave(&l->scan_lock);
+	if(l->hw_scanning&&l->scan_cookie==cookie&&!l->scan_complete){
+		l->scan_complete=true,l->scan_aborted=aborted;
+		mod_delayed_work(l->workqueue,&l->scan_work,0);
+	}
+	spinlock_unlock_irqrestore(&l->scan_lock,flags);
 }
 
 void ieee80211_scan_work(work_struct*work){
@@ -39,6 +66,11 @@ void ieee80211_scan_work(work_struct*work){
 	bool aborted=false;
 	mutex_lock_uninterruptible(&p->lock);
 	if(!p->scanning||p->closing||!l->started)goto out;
+	uintn_t flags=spinlock_lock_irqsave(&l->scan_lock);
+	bool hardware=l->hw_scanning,complete=l->scan_complete;
+	if(hardware&&complete)l->hw_scanning=false,aborted=l->scan_aborted;
+	spinlock_unlock_irqrestore(&l->scan_lock,flags);
+	if(hardware){if(complete)goto done;goto out;}
 	if(now<l->scan_due){
 		mod_delayed_work(l->workqueue,&l->scan_work,l->scan_due-now);
 		goto out;

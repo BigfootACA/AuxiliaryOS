@@ -64,6 +64,7 @@ static void qmi_txn_complete(qmi_txn*txn,int result){
 	if(!qmi)return;
 	for(at=&qmi->pending;*at&&*at!=txn;at=&(*at)->next){}
 	if(*at){*at=txn->next;qmi->count--;}
+	free(txn->request),txn->request=NULL,txn->request_len=0;
 	txn->handle=NULL;
 	txn->next=NULL;
 	txn->result=result;
@@ -129,15 +130,16 @@ int qmi_send_request(qmi_handle*qmi,qmi_txn*txn,unsigned msg_id,size_t max_len,
 	void*msg=NULL;
 	size_t len=max_len;
 	int r;
-	if(!qmi||!txn||txn->handle!=qmi||txn->sent||!timeout_ms)return EINVAL;
+	if(!qmi||!txn||txn->handle!=qmi||txn->sent||txn->request||!timeout_ms)return EINVAL;
 	if(max_len>qmi->max_msg_len-sizeof(qmi_header))return EMSGSIZE;
 	if((r=qmi_encode_message(&msg,QMI_REQUEST,msg_id,&len,txn->id,ei,request)))return r;
 	txn->msg_id=msg_id;
 	txn->deadline=timer_read_milliseconds()+timeout_ms;
-	txn->sent=true;
 	r=qrtr_send(qmi->client,&qmi->service.address,msg,len);
+	if(r==EAGAIN){txn->request=msg,txn->request_len=len;return 0;}
 	free(msg);
 	if(r)qmi_txn_complete(txn,r);
+	else txn->sent=true;
 	return r;
 }
 
@@ -180,7 +182,13 @@ int qmi_handle_poll(qmi_handle*qmi,uint64_t now){
 	}
 	for(qmi_txn*t=qmi->pending,*next;t;t=next){
 		next=t->next;
-		if(t->sent&&now>=t->deadline)qmi_txn_complete(t,ETIMEDOUT);
+		if((t->sent||t->request)&&now>=t->deadline){qmi_txn_complete(t,ETIMEDOUT);continue;}
+		if(t->request){
+			r=qrtr_send(qmi->client,&qmi->service.address,t->request,t->request_len);
+			if(r==EAGAIN)continue;
+			if(r){qmi_txn_complete(t,r);continue;}
+			free(t->request),t->request=NULL,t->request_len=0,t->sent=true;
+		}
 	}
 	return 0;
 }

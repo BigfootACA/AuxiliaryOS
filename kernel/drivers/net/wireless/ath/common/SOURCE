@@ -1,0 +1,18 @@
+Protocol reference: Linux 2b03881f374e95d7e868c24bfc9dbba90608da4c,
+drivers/net/wireless/ath/{ath10k,ath11k,ath12k}/{qmi.c,htc.h,core.c}.
+The existing native ath12k QMI implementation supplied the initial memory
+and target-capability descriptors, now shared here rather than duplicated.
+The ath12k board parser was reviewed before adding a generation-neutral
+board container parser with caller-supplied magic and selection name.
+
+WCN3990 BDF uses a constant total file size and no type TLV. Newer WLFW
+firmware uses remaining file size and a type TLV. These are explicit
+arguments to the shared download helper.
+
+HTC framing, credit trailers, READY and CONNECT_SERVICE wire formats
+match across these generations. Their helpers do not implement CE, WMI
+command sets, or HTT/DP descriptors, which require separate transports.
+
+The common TLV cursor/builder is used by the ath10k WMI client and can
+be reused by newer WMI implementations without copying the codec.
+The binary/ELF BDF name helper follows the shared CNSS board-ID convention.
