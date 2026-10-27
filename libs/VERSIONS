@@ -21,4 +21,4 @@ libs/quickjs/upstream 3c9afc9943323ee9c7dbd123c0cd991448f4b6c2 v0.10.1
 libs/tinycc/upstream e23dabed154a8495f3ac1ff3cc9d04fa1c207893 e23dabed
 libs/webp/upstream 4fa21912338357f89e4fd51cf2368325b59e9bd9 v1.6.0
 libs/zlib/upstream 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf v1.3.1
-libs/wamr/upstream f5324c182fae0a6eaa14aa23ec886f0ba40d40e1 f5324c1
+libs/wamr/upstream f5324c182fae0a6eaa14aa23ec886f0ba40d40e1 WAMR-2.4.1-380-gf5324c18
