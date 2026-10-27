@@ -79,6 +79,22 @@ FAILURES=0
 
 say(){ [ "$QUIET" = 1 ]||echo "$@"; }
 
+# Every boot may select only the adb gadget function. Drop older
+# selections so a case list cannot add a second or stale one.
+gadget_cmdline(){
+	local out="" token count
+	for token in $1;do
+		case "$token" in
+			usb_gadget_functions=*)continue;;
+		esac
+		out="${out:+$out }$token"
+	done
+	out="${out:+$out }usb_gadget_functions=adb"
+	count=$(printf '%s\n' "$out"|tr ' ' '\n'|grep -c '^usb_gadget_functions=adb$')
+	[ "$count" = 1 ]||return 1
+	printf '%s\n' "$out"
+}
+
 cleanup(){
 	[ "$KEEP" = 1 ]&&{ echo "logs kept in $LOGDIR";return; }
 	rm -rf "$LOGDIR"
@@ -122,6 +138,7 @@ make_dtb(){
 run_case(){
 	local name="$1" cpus="$2" initrd="$3" args="$4" storage="${5:-}"
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90
+	local boot_args
 	case "$args" in
 		*poweroff_after_test*)limit=360;;
 		*driver_selftest*)limit=240;;
@@ -144,9 +161,14 @@ run_case(){
 	elif [ "$storage" = ramfb ];then
 		extra="$extra -device ramfb"
 	fi
+	boot_args=$(gadget_cmdline "$args")||{
+		echo "FAIL $name: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return 1
+	}
 	if ! timeout "$limit" "$QEMU" "${MACHINE[@]}" -smp "$cpus" \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
-		-append "$args" -serial "file:$log" >/dev/null 2>&1;then
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1;then
 		echo "FAIL $name: qemu did not complete the boot"
 		FAILURES=$((FAILURES+1))
 		return 1
@@ -202,12 +224,18 @@ run_case(){
 run_backtrace_case(){
 	local log="$LOGDIR/backtrace.log" dtb="$LOGDIR/dtb-backtrace.dtb" reason
 	local args="loglevel=6 driver_selftest=backtrace exception_backtrace_test"
+	local boot_args
 	args="$args kernel_only_test panic=-1"
+	boot_args=$(gadget_cmdline "$args")||{
+		echo "FAIL backtrace: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return
+	}
 	TESTS=$((TESTS+1))
 	if ! make_dtb 1 "$dtb"||
 	! timeout 45 "$QEMU" "${MACHINE[@]}" -smp 1 \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
-		-append "$args" \
+		-append "$boot_args" \
 		-serial "file:$log" >"$LOGDIR/backtrace-qemu.log" 2>&1;then
 		echo "FAIL backtrace: qemu did not complete the deliberate abort"
 		FAILURES=$((FAILURES+1))
@@ -319,7 +347,11 @@ run_uefi_case(){
 	mkdir -p "$esp/EFI/BOOT"
 	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
 	cp "$BUILD_DIR/test-initramfs.cpio" "$esp/initramfs.cpio"
-	echo "$args" > "$esp/cmdline.txt"
+	if ! gadget_cmdline "$args" > "$esp/cmdline.txt";then
+		echo "FAIL $name: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
 	cp "$UEFI_VARS" "$LOGDIR/vars-$name.fd"
 	# The firmware boots without a device tree, so ship the machine's own.
 	# Generate it with the same pflash setup as the real boot: QEMU omits
