@@ -79,6 +79,7 @@ struct color_convertor_arg{
 
 extern int color_gen_pixel(color_format fmt,color color,void*buffer);
 extern void color_convertor_init(void);
+extern void color_convertor_reset(void);
 extern int color_convertor_register(color_convertor*conv);
 extern color_convertor*color_convertor_get(color_format from_fmt,color_format to_fmt);
 extern color_convertor*color_convertor_create_middle_by(

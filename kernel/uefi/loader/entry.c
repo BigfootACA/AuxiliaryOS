@@ -11,6 +11,7 @@
 #define TAG "uefi"
 #include"uefi_loader.h"
 #include<libfdt.h>
+#include<kernel/video/color.h>
 #include <kernel/core/boot-trace.h>
 
 static size_t map_calc_mem(efi_boot_mem_map*map){
@@ -122,6 +123,7 @@ static int invoke_kernel(efi_handle ih,efi_system_table*st){
 	mm_phy_map_reset();
 	free(map);
 	// the kernel re-initializes its own heap, do not inherit ours
+	color_convertor_reset();
 	mm_early_reset();
 	size_t kl=(void*)&kernel_end-(void*)&kernel_start;
 	/* No C code may dirty image state after this cache handoff. */

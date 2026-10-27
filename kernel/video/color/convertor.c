@@ -22,6 +22,10 @@ static color_format mid_fmts[]={
 
 static list_ext*color_convertors=NULL;
 
+void color_convertor_reset(void){
+	color_convertors=NULL;
+}
+
 struct packed_layout{
 	uint8_t bytes;
 	uint8_t a_shift;
