@@ -2,6 +2,7 @@
 menu "SoC controllers"
 config QCOM_SOC
 	bool "Qualcomm shared services and firmware"
+	depends on ARM || ARM64
 	default y if FULL
 	help
 	  Command DB, GENI, RPMh, shared memory, GLINK, SCM and PMIC services
@@ -48,6 +49,7 @@ config DMA_QCOM
 	default y if FULL
 config ARM_SCMI
 	bool "ARM SCMI SMC firmware"
+	depends on ARM || ARM64
 	default y if FULL
 config HWSPINLOCK_QCOM
 	bool "Qualcomm hardware spinlocks"
@@ -57,6 +59,7 @@ config HWSPINLOCK_SUN6I
 	default y if FULL
 config ARM_GIC_V5
 	bool "ARM GICv5"
+	depends on ARM || ARM64
 	default y if FULL
 config IRQ_BCM2835
 	bool "Broadcom interrupt controllers"
@@ -73,10 +76,12 @@ config INTERCONNECT_QCOM
 	default y if FULL
 config ARM_SMMU
 	bool "ARM SMMU v1/v2 and Qualcomm TBU"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 config ARM_SMMU_V3
 	bool "ARM SMMU v3"
+	depends on ARM || ARM64
 	default y if FULL || QEMU
 config IOMMU_ROCKCHIP
 	bool "Rockchip IOMMU"

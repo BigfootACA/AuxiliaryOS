@@ -1,5 +1,6 @@
 # CRT entry lives in each dynamic executable, not in libc.so.
-target-user-libc-so += $(O)/user/libc/$(ARCH).S.o
+LIBC_ARCH_DIR = $(if $(filter riscv64 riscv32,$(ARCH)),riscv,$(ARCH))
+target-user-libc-so += $(O)/user/libc/$(LIBC_ARCH_DIR).S.o
 target-user-libc-so += $(O)/user/libc/start.c.o
 target-user-libc-so += $(O)/user/libc/linux.c.o
 target-user-libc-so += $(O)/user/libc/exit.c.o

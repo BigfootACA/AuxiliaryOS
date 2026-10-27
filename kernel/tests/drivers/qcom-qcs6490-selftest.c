@@ -153,7 +153,7 @@ static int qcs6490_binding_selftest(unsigned*passed,unsigned*failed){
 			t->fallback,(int)strlen(t->fallback),&fallback_match
 		);
 		check(
-			driver&&driver->id&&!strcmp(driver->id,t->driver),
+			driver&&driver->id[0]&&!strcmp(driver->id,t->driver),
 			t->fallback
 		);
 		check(
@@ -249,7 +249,7 @@ static int qcom_qcs6490_selftest(void){
 		const qcs6490_match_test*t=&qcs6490_boot_matches[i];
 		of_match*match=NULL;
 		const driver*driver=driver_find_by_compatible(t->compatible,(int)strlen(t->compatible),&match);
-		check(driver&&driver->id&&strcmp(driver->id,t->driver)==0,t->compatible);
+		check(driver&&driver->id[0]&&strcmp(driver->id,t->driver)==0,t->compatible);
 		check(match&&(!t->data||match->data),t->compatible);
 	}
 	r=qcs6490_binding_selftest(&passed,&failed);

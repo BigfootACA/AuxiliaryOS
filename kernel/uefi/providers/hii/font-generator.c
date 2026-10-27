@@ -161,7 +161,7 @@ efi_status efi_hii_font_generator_begin(efi_provider_call*call,efi_hii_database*
 		operation->charge+=external->size;
 		external->raw=malloc(external->size);
 		if(!external->raw)return EFI_OUT_OF_RESOURCES;
-		efi_hii_gibt_variability_block header={{EFI_HII_GIBT_GLYPH_VARIABILITY},glyph->cell,glyph->bits};
+		efi_hii_gibt_variability_block header={{EFI_HII_GIBT_GLYPH_VARIABILITY},glyph->cell,glyph->bits,{}};
 		memcpy(external->raw,&header,sizeof(header));
 		memcpy(external->raw+sizeof(header),glyph->bitmap,glyph->size);
 		operation->layout.items[operation->index].glyph.cell=glyph->cell;

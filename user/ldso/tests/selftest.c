@@ -130,7 +130,7 @@ static void test_global_lifecycle(void){
 	Dl_info info={0};
 	Dl_info nearest={0};
 	unsigned calls=0;
-	int local;
+	int local=0;
 	struct phdr_check headers={0};
 	event_count=0;
 	h=dlopen(PLUGIN,RTLD_NOW|RTLD_GLOBAL);

@@ -1,5 +1,8 @@
 include $(TOPDIR)/kernel/firmware/acpi/aml/Makefile
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+else
 include $(TOPDIR)/kernel/firmware/acpi/arm/Makefile
+endif
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/source.c.o
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/snapshot.c.o
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/materialize.c.o

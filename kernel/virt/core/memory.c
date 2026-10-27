@@ -112,7 +112,7 @@ static int validate_slot(const virt_memory_view*view,unsigned id,const virt_memo
 
 static virt_memory_view*copy_view(const virt_memory_view*old,unsigned id,const virt_memory_slot*slot,unsigned slots){
 	if(!old||!slots)EPRET(EINVAL);
-	if(slots>(SIZE_MAX-sizeof(*old))/sizeof(virt_memory_slot))EPRET(EOVERFLOW);
+	if((size_t)slots>(SIZE_MAX-sizeof(*old))/sizeof(virt_memory_slot))EPRET(EOVERFLOW);
 	if(old->generation==UINT64_MAX)EPRET(EOVERFLOW);
 	virt_memory_view*next=zalloc(sizeof(*next)+(size_t)slots*sizeof(virt_memory_slot));
 	if(!next)return NULL;

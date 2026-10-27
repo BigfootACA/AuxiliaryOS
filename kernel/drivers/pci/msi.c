@@ -243,7 +243,8 @@ static int msix_info(
 	*count=(control&PCI_MSIX_FLAGS_QSIZE)+1U;
 	if(*bar>=PCI_NUM_BARS||!*count)RET(EINVAL);
 	length=pci_resource_len(dev,*bar);
-	if(*offset>length||*count>SIZE_MAX/16U||(bytes=(uint64_t)*count*16U)>length-*offset)RET(EFAULT);
+	if(*offset>length||(size_t)*count>SIZE_MAX/16U||
+	   (bytes=(uint64_t)*count*16U)>length-*offset)RET(EFAULT);
 	if(!pci_iomap(dev,*bar))RET(EFAULT);
 	return 0;
 }

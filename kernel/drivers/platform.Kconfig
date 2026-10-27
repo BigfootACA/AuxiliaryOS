@@ -2,6 +2,7 @@
 menu "Additional hardware drivers"
 config CRYPTO_QCOM_QCE
 	bool "Qualcomm crypto engine"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 config CRYPTO_SUN8I_CE
@@ -21,6 +22,7 @@ config PCI_BRCMSTB
 	default y if FULL
 config PCI_QCOM
 	bool "Qualcomm PCI host"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	select PHY_QCOM
 	default y if FULL
@@ -32,6 +34,7 @@ config PCI_TC956X
 	default y if FULL
 config PCI_PWRCTRL_QCOM
 	bool "Qualcomm wireless PCI power control"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 config MHI_BUS
@@ -39,6 +42,7 @@ config MHI_BUS
 	default y if FULL
 config USB_DWC3
 	bool "Synopsys DWC3 and platform glue"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	select USB_HCD_PLATFORM
 	default y if FULL
@@ -65,10 +69,12 @@ config SERIAL_BCM2835
 	default y if FULL
 config SERIAL_QCOM
 	bool "Qualcomm UARTs"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 config ADC_QCOM
 	bool "Qualcomm PMIC ADCs"
+	depends on ARM || ARM64
 	default y if FULL
 config ADC_ROCKCHIP
 	bool "Rockchip ADC"
@@ -87,6 +93,7 @@ config IIO_ST_MAGN
 	default y if FULL
 config THERMAL_QCOM
 	bool "Qualcomm thermal sensors"
+	depends on ARM || ARM64
 	select ADC_QCOM
 	select QCOM_SOC
 	default y if FULL
@@ -146,6 +153,7 @@ config BLIT_RGA
 	default y if FULL
 config BLIT_QCOM_ROT
 	bool "Qualcomm rotator"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 config VIDEO_SNPS_HDMIRX

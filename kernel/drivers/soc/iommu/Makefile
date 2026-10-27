@@ -1,7 +1,9 @@
 include $(if $(CONFIG_IOMMU_ROCKCHIP),$(TOPDIR)/kernel/drivers/soc/iommu/rockchip-iommu/Makefile)
 include $(if $(CONFIG_IOMMU_SUN50I),$(TOPDIR)/kernel/drivers/soc/iommu/sun50i/Makefile)
+ifneq ($(filter arm arm64,$(ARCH)),)
 include $(if $(CONFIG_ARM_SMMU),$(TOPDIR)/kernel/drivers/soc/iommu/arm-smmu/Makefile)
 include $(if $(CONFIG_ARM_SMMU_V3),$(TOPDIR)/kernel/drivers/soc/iommu/arm-smmu-v3/Makefile)
+endif
 target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/core.c.o
 target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/mapping.c.o
 target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/arm-smmu-pgtable.c.o

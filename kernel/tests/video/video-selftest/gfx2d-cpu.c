@@ -59,7 +59,7 @@ static void test_pixel_rows(void){
 static void test_bootlogo_mask(void){
 	bootlogo_masks masks={0};
 	bootlogo_art art;
-	uint32_t*frame,*reference,*mask;
+	uint32_t*frame=NULL,*reference=NULL,*mask=NULL;
 	bool same=true,covered=false;
 	int r;
 	if(!(frame=malloc(64U*64U*sizeof(*frame)))||!(reference=malloc(64U*64U*sizeof(*reference)))||

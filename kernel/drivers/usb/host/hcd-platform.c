@@ -252,7 +252,7 @@ int usb_hcd_resources_set_mode_ext(usb_hcd_resources*r,phy_mode mode,unsigned su
 	if (r->releasing)
 		return EBUSY;
 	if(r->mode_set&&r->mode==mode&&r->submode==submode)return 0;
-	if(r->phy_count>SIZE_MAX/sizeof(*old))RET(EOVERFLOW);
+	if((size_t)r->phy_count>SIZE_MAX/sizeof(*old))RET(EOVERFLOW);
 	if(r->phy_count&&unlikely(!(old=malloc(r->phy_count*sizeof(*old)))))RET(ENOMEM);
 	for(unsigned i=0;i<r->phy_count;i++){
 		old[i]=(usb_phy_mode_state){
@@ -314,7 +314,8 @@ int usb_hcd_resources_prepare_mode_ext(
 		}
 	}
 	stage = "array-size";
-	if((size_t)clock_slots>SIZE_MAX/sizeof(*r->clocks)||phy_name_count>SIZE_MAX/sizeof(*r->phys)){
+	if((size_t)clock_slots>SIZE_MAX/sizeof(*r->clocks)||
+	   (size_t)phy_name_count>SIZE_MAX/sizeof(*r->phys)){
 		err=EOVERFLOW;
 		goto fail;
 	}

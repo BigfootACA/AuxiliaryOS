@@ -249,7 +249,7 @@ void bootlogo_compose(
 	uint32_t*scratch=NULL;
 	if(!pixels||(count&&!arts))return;
 	if(count>4)count=4;
-	if(width<=(size_t)-1/4U)scratch=malloc((size_t)width*4U);
+	if((size_t)width<=SIZE_MAX/4U)scratch=malloc((size_t)width*4U);
 	if(!scratch){
 		bootlogo_compose_c(pixels,stride,left,top,width,height,arts,count,background);
 		return;

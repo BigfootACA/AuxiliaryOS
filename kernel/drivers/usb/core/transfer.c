@@ -45,7 +45,7 @@ usb_urb*usb_alloc_iso_urb(unsigned packets){
 	size_t size;
 	if(unlikely(!packets||packets>USB_MAX_ISO_PACKETS))
 		return PSETERR(EINVAL);
-	if(packets>(SIZE_MAX-sizeof(*urb))/sizeof(usb_iso_packet_descriptor))
+	if((size_t)packets>(SIZE_MAX-sizeof(*urb))/sizeof(usb_iso_packet_descriptor))
 		return PSETERR(EOVERFLOW);
 	size=sizeof(*urb)+packets*sizeof(usb_iso_packet_descriptor);
 	if(unlikely(!(urb=zalloc(size))))return PSETERR(ENOMEM);

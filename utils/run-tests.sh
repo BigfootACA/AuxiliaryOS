@@ -125,7 +125,13 @@ need(){
 }
 
 need "$QEMU"
-need aarch64-linux-gnu-gcc
+if [ "$QEMU" = qemu-system-riscv64 ]||[ "$QEMU" = qemu-system-riscv32 ];then
+	need clang
+	need ld.lld
+	need llvm-ar
+else
+	need aarch64-linux-gnu-gcc
+fi
 need dtc
 need cpio
 say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"

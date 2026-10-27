@@ -32,7 +32,7 @@ int wm_snapshot_capture(
 		errno=E2BIG;
 		return -1;
 	}
-	if(width>SIZE_MAX/4U||(size_t)width*4U>SIZE_MAX/height){
+	if((size_t)width>SIZE_MAX/4U||(size_t)width*4U>SIZE_MAX/height){
 		errno=EOVERFLOW;
 		return -1;
 	}

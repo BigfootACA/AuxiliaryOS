@@ -1,0 +1,14 @@
+#ifndef _RISCV_ELF_NATIVE_H
+#define _RISCV_ELF_NATIVE_H
+#include<elf.h>
+#define ELF_NATIVE_MACHINE EM_RISCV
+#define ELF_NATIVE_MACHINE_NAME "riscv"
+#define LDSO_R_RELATIVE R_RISCV_RELATIVE
+#define LDSO_R_GLOB_DAT R_RISCV_GLOB_DAT
+#define LDSO_R_JUMP_SLOT R_RISCV_JUMP_SLOT
+#if __SIZEOF_POINTER__==8
+#define LDSO_R_ABS R_RISCV_64
+#else
+#define LDSO_R_ABS R_RISCV_32
+#endif
+#endif

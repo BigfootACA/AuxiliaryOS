@@ -194,13 +194,15 @@ void blk_crypto_update_capabilities(blk_crypto_profile*dst,const blk_crypto_prof
 
 int blk_crypto_profile_init(blk_crypto_profile*profile,unsigned num_slots){
 	blk_crypto_keyslot*slots=NULL;
+	size_t slot_count;
 	if(unlikely(!profile))RET(EINVAL);
 	memzero(profile,sizeof(*profile));
 	mutex_init(&profile->lock,"blk-crypto-profile");
 	completion_init(&profile->idle_slots,"blk-crypto-idle-slot");
 	if(num_slots){
-		if(unlikely(num_slots>SIZE_MAX/sizeof(*slots)))RET(EOVERFLOW);
-		if(unlikely(!(slots=zalloc((size_t)num_slots*sizeof(*slots)))))RET(ENOMEM);
+		slot_count=(size_t)num_slots;
+		if(unlikely(slot_count>SIZE_MAX/sizeof(*slots)))RET(EOVERFLOW);
+		if(unlikely(!(slots=zalloc(slot_count*sizeof(*slots)))))RET(ENOMEM);
 		for(unsigned i=0;i<num_slots;i++)
 			slots[i].profile=profile,slots[i].index=i;
 	}

@@ -385,7 +385,7 @@ static int splash_plane_resize(bootlogo_plane*plane,uint32_t width,uint32_t heig
 	size_t stride,size;
 	uint8_t*pixels;
 	int r;
-	if(!plane||!width||!height||width>SIZE_MAX/4U)RET(EOVERFLOW);
+	if(!plane||!width||!height||(size_t)width>SIZE_MAX/4U)RET(EOVERFLOW);
 	stride=(size_t)width*4U;
 	if(height>SIZE_MAX/stride)RET(EOVERFLOW);
 	size=stride*height;
@@ -435,7 +435,7 @@ static int splash_plane_mask_locked(unsigned art,unsigned mask,const area*box){
 	bool created=!plane->layer;
 	int r;
 
-	if(!width||!height||width>SIZE_MAX/4U)return EOVERFLOW;
+	if(!width||!height||(size_t)width>SIZE_MAX/4U)return EOVERFLOW;
 	stride=(size_t)width*4U;
 	if(height>SIZE_MAX/stride)return EOVERFLOW;
 	size=stride*height;

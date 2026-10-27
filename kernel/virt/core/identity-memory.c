@@ -151,7 +151,7 @@ int virt_identity_memory_refresh(virt_identity_memory*source){
 		goto done;
 	}
 	for(;;){
-		if(!capacity||capacity>SIZE_MAX/sizeof(*ranges)){
+		if(!capacity||(size_t)capacity>SIZE_MAX/sizeof(*ranges)){
 			result=EOVERFLOW;
 			goto done;
 		}

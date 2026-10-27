@@ -148,7 +148,7 @@ static int bochs_display_probe(device*dev){
 	id=bochs_dispi_read(bochs,BOCHS_DISPI_ID);
 	if(unlikely((id&BOCHS_DISPI_ID_MASK)!=BOCHS_DISPI_ID_BASE))RET(ENODEV);
 	memory_64k=bochs_dispi_read(bochs,BOCHS_DISPI_VIDEO_MEMORY_64K);
-	if(unlikely(!memory_64k||memory_64k>UINT64_MAX/65536U))RET(ERANGE);
+	if(unlikely(!memory_64k||(uint64_t)memory_64k>SIZE_MAX/65536U))RET(ERANGE);
 	expected_size=(uint64_t)memory_64k*65536U;
 	if(expected_size<bochs->framebuffer_size)bochs->framebuffer_size=(size_t)expected_size;
 	if(unlikely(expected_size>SIZE_MAX&&bochs->framebuffer_size==0))RET(EOVERFLOW);

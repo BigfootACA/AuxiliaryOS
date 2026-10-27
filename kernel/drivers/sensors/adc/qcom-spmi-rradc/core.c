@@ -30,7 +30,7 @@ static int rradc_address(qcom_rradc*chip,unsigned offset,size_t length,uint16_t*
 
 static int rradc_read_once(qcom_rradc*chip,unsigned offset,void*buffer,size_t length){
 	uint16_t address;
-	int r;
+	int r=0;
 	if(unlikely(!buffer)||(r=rradc_address(chip,offset,length,&address))!=0)
 		return r?:EINVAL;
 	return spmi_read(&chip->spmi,address,buffer,length);

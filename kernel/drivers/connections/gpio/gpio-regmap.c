@@ -203,9 +203,15 @@ static const gpio_ops gpio_regmap_ops = {
 
 static int gpio_regmap_config_valid(const struct gpio_regmap_config *config)
 {
+	size_t line_states;
+
 	if (!config || !config->dev || !config->map || !config->map->registered ||
-	    !config->ngpio || config->ngpio > INT_MAX ||
-	    config->ngpio > SIZE_MAX / sizeof(struct gpio_line_state) ||
+	    !config->ngpio || config->ngpio > INT_MAX)
+		return EINVAL;
+	line_states = (size_t)config->ngpio;
+	if (line_states > SIZE_MAX / sizeof(struct gpio_line_state))
+		return EINVAL;
+	if (
 	    (!config->reg_dat_base && !config->reg_set_base) ||
 	    (config->reg_clr_base && !config->reg_set_base) ||
 	    (config->reg_dir_in_base && config->reg_dir_out_base) ||

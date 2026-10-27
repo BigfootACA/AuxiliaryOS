@@ -19,6 +19,7 @@ config GPIO_VIRTIO
 	default y if FULL || QEMU
 config PINCTRL_QCOM
 	bool "Qualcomm pin controllers"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 config PINCTRL_ROCKCHIP
@@ -44,6 +45,7 @@ config I2C_MV64XXX
 	default y if FULL
 config I2C_QCOM_GENI
 	bool "Qualcomm GENI I2C"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 config I2C_VIRTIO
@@ -63,6 +65,7 @@ config SPI_ROCKCHIP
 	default y if FULL
 config SPI_QCOM_GENI
 	bool "Qualcomm GENI SPI"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 config SPI_QCOM_QSPI

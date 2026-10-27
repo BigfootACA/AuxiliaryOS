@@ -491,7 +491,7 @@ static int evdev_ff_upload(
 	}
 	memcpy(&effect,&wire,sizeof(effect));
 	if(effect.type==FF_PERIODIC&&effect.u.periodic.waveform==FF_CUSTOM&&effect.u.periodic.custom_len){
-		if(effect.u.periodic.custom_len>SIZE_MAX/sizeof(*samples)){
+		if((size_t)effect.u.periodic.custom_len>SIZE_MAX/sizeof(*samples)){
 			input_device_put(input);
 			return EOVERFLOW;
 		}

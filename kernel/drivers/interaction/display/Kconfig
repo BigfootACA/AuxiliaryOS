@@ -3,6 +3,7 @@ menu "Display controllers"
 
 config DRM_MSM
 	bool "Qualcomm display controllers"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	select PHY_QCOM
 	select DRM_PANEL_HARDWARE

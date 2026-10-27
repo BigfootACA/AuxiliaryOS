@@ -55,6 +55,8 @@ _Static_assert(sizeof(cpu_context)==PAGE_SIZE/2,"cpu_context size mismatch");
 #define CPU_CONTEXT_FRAME_SIZE (16+sizeof(cpu_context_arm))
 #elif defined(HAVE_cpu_context_x86_64)
 #define CPU_CONTEXT_FRAME_SIZE (16+sizeof(cpu_context_x86_64))
+#elif defined(HAVE_cpu_context_riscv)
+#define CPU_CONTEXT_FRAME_SIZE (16+sizeof(cpu_context_riscv))
 #else
 #define CPU_CONTEXT_FRAME_SIZE sizeof(cpu_context)
 #endif
@@ -77,6 +79,9 @@ CHECK_X86_CONTEXT(rip,CTX_OFF_RIP);
 CHECK_X86_CONTEXT(rflags,CTX_OFF_RFLAGS);
 CHECK_X86_CONTEXT(fx,CTX_OFF_FX);
 #undef CHECK_X86_CONTEXT
+#endif
+#if defined(HAVE_cpu_context_riscv)
+_Static_assert(CPU_CONTEXT_FRAME_SIZE==RISCV_TRAP_FRAME_SIZE,"riscv frame size mismatch");
 #endif
 #define HAVE_cpu_context
 #endif

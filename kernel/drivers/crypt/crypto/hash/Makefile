@@ -1,6 +1,6 @@
 crypto-hash-library-flags := $(mbedtls-upstream-includes) \
 	-I$(TOPDIR)/kernel/drivers/crypt/crypto/hash -DMBEDTLS_CONFIG_FILE='"hash-config.h"' \
-	-U__ARM_NEON -U__ARM_NEON__
+	-U__ARM_NEON -U__ARM_NEON__ -Wno-error=unused-function
 ifeq ($(ARCH),arm64)
 crypto-hash-library-flags += -mgeneral-regs-only
 endif

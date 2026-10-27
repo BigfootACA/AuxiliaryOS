@@ -498,7 +498,7 @@ int vgpu_register_output(
 	device*dev;
 	size_t stride,required;
 	int r;
-	if(unlikely(!gpu||!width||!height||width>SIZE_MAX/VGPU_BYTES_PER_PIXEL))
+	if(unlikely(!gpu||!width||!height||(size_t)width>SIZE_MAX/VGPU_BYTES_PER_PIXEL))
 		RET(EINVAL);
 	stride=(size_t)width*VGPU_BYTES_PER_PIXEL;
 	if(unlikely(!(dev=device_create_by_driver(&vgpu_display_driver.driver))))

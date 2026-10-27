@@ -88,6 +88,7 @@ static void mutation_advance(efi_execution*image,task*owner,cpu_context*context,
 	mutation_finish(context,mutation);
 }
 
+static void mutation_complete(efi_execution*image,task*owner,cpu_context*context,void*data,efi_status status) __attribute__((unused));
 static void mutation_complete(efi_execution*image,task*owner,cpu_context*context,void*data,efi_status status){
 	efi_protocol_mutation*mutation=data;
 	if(mutation->phase==EFI_MUTATION_CONNECT_RETURN){
@@ -104,10 +105,12 @@ static void mutation_complete(efi_execution*image,task*owner,cpu_context*context
 	mutation_advance(image,owner,context,mutation);
 }
 
+#if defined(HAVE_cpu_context_aarch64)
 static const efi_guest_call_ops mutation_ops={
 	.complete=mutation_complete,
 	.release=mutation_release,
 };
+#endif
 
 bool efi_service_protocol_mutation(efi_execution*image,task*owner,efi_service_id service,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)

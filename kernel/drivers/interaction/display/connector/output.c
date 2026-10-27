@@ -1066,7 +1066,7 @@ initialize:
 		if((r=display_output_timing_check(&owned_timings[i]))!=0)goto fail_uninitialized;
 		if (display_link_mode_valid(output, &owned_timings[i]))
 			continue;
-		if(unlikely(owned_timings[i].hdisplay>SIZE_MAX/4U)){
+		if(unlikely((size_t)owned_timings[i].hdisplay>SIZE_MAX/4U)){
 			r=EOVERFLOW;
 			goto fail_uninitialized;
 		}

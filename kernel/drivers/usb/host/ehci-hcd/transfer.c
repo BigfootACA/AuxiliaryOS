@@ -56,7 +56,7 @@ int ehci_alloc_transfer(ehci_controller*ehci,usb_urb*urb,ehci_bounce*bounce,ehci
 		(urb->transfer_flags&USB_ZERO_PACKET)&&remaining%max_packet==0;
 	if(zero_packet)data_count++;
 	total=control?data_count+2U:MAX(data_count,1U);
-	if(total>UINT16_MAX||total>SIZE_MAX/sizeof(ehci_qtd))RET(EOVERFLOW);
+	if(total>UINT16_MAX||(size_t)total>SIZE_MAX/sizeof(ehci_qtd))RET(EOVERFLOW);
 	block_size=qh_size+(size_t)total*sizeof(ehci_qtd)+(control?8U:0U);
 	transfer->block=dma_alloc_coherent(ehci->dev,block_size,&transfer->dma);
 	if(!transfer->block)RET(ENOMEM);
@@ -336,7 +336,8 @@ int ehci_iso_alloc_transfer(ehci_controller*ehci,usb_urb*urb,ehci_iso_transfer*t
 	size_t size=high_speed?128U:64U;
 	memzero(transfer,sizeof(*transfer));
 	if(object_size>size)RET(EOVERFLOW);
-	if(urb->number_of_packets>SIZE_MAX/size||urb->number_of_packets>SIZE_MAX/sizeof(*transfer->due))RET(EOVERFLOW);
+	if((size_t)urb->number_of_packets>SIZE_MAX/size||
+	   (size_t)urb->number_of_packets>SIZE_MAX/sizeof(*transfer->due))RET(EOVERFLOW);
 	transfer->block_size=size*urb->number_of_packets;
 	transfer->block=dma_alloc_coherent(ehci->dev,transfer->block_size,&transfer->dma);
 	if(!transfer->block)RET(ENOMEM);

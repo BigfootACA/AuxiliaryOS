@@ -80,6 +80,7 @@ endif
 
 config QCOM_IPA
 	bool "Qualcomm IP accelerator"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 

@@ -43,7 +43,7 @@ int ext_read_groups(ext_super*sb){
 	uint64_t total_free_blocks=0,total_free_inodes=0;
 	uint32_t g,valid_inodes,table_first_group,table_last_group;
 	int r=0;
-	if(unlikely(sb->group_count>SIZE_MAX/sizeof(*sb->groups)))RET(EOVERFLOW);
+	if(unlikely((size_t)sb->group_count>SIZE_MAX/sizeof(*sb->groups)))RET(EOVERFLOW);
 	if(unlikely(!(sb->groups=zalloc((size_t)sb->group_count*sizeof(*sb->groups)))))RET(ENOMEM);
 	if(unlikely(!(raw=malloc(sb->desc_size))))RET(ENOMEM);
 	table_blocks=((uint64_t)sb->inodes_per_group*sb->inode_size+sb->block_size-1)/sb->block_size;

@@ -48,7 +48,7 @@ static void variable_bounds(void){
 		"the maximum accepted pixel count has an exact bounded32-bit payload"
 	);
 	uint8_t bytes[sizeof(efi_hii_gibt_variability_block)+2];
-	efi_hii_gibt_variability_block header={{EFI_HII_GIBT_GLYPH_VARIABILITY},{3,5,-2,-1,4},GIBT_VARIABILITY_BLOCK_1_BIT};
+	efi_hii_gibt_variability_block header={{EFI_HII_GIBT_GLYPH_VARIABILITY},{3,5,-2,-1,4},GIBT_VARIABILITY_BLOCK_1_BIT,{}};
 	memcpy(bytes,&header,sizeof(header));
 	bytes[sizeof(header)]=0xa6;
 	bytes[sizeof(header)+1]=0x5b;
@@ -78,7 +78,7 @@ static void package_snapshot(void){
 	static const efi_guid guid={0xa2719031,0xb2b6,0x4d23,{0x8e,0xdd,0x6f,0x76,0x4e,0x54,0x0b,0x39}};
 	struct{efi_hii_font_style style;uint16_t size;char16 name[16];}info={EFI_HII_FONT_STYLE_BOLD,5,L"Generator"};
 	uint8_t bytes[sizeof(efi_hii_gibt_variability_block)+2];
-	efi_hii_gibt_variability_block block={{EFI_HII_GIBT_GLYPH_VARIABILITY},{3,5,-2,-1,4},GIBT_VARIABILITY_BLOCK_1_BIT};
+	efi_hii_gibt_variability_block block={{EFI_HII_GIBT_GLYPH_VARIABILITY},{3,5,-2,-1,4},GIBT_VARIABILITY_BLOCK_1_BIT,{}};
 	memcpy(bytes,&block,sizeof(block));
 	bytes[sizeof(block)]=0xa6;
 	bytes[sizeof(block)+1]=0x5b;

@@ -55,7 +55,7 @@ static int display_layer_create_owned_int(
 	display_layer*layer,*notify=NULL,*primary_layer=NULL;
 	display_device*display=display_from_device(dev);
 	if(result)*result=NULL;
-	if(unlikely(!display||!result||!buffer||!buffer_length||!state||width>INT64_MAX||height>INT64_MAX))RET(EINVAL);
+	if(unlikely(!display||!result||!buffer||!buffer_length||!state||(uint64_t)width>SIZE_MAX||(uint64_t)height>SIZE_MAX))RET(EINVAL);
 	/* INT32_MIN is the reserved, single-owner background plane. */
 	if(unlikely(state->z==INT32_MIN&&!owner))RET(EPERM);
 	if(unlikely(primary&&(state->z!=INT32_MIN||!owner||display_hardware_layers(display))))RET(EINVAL);
@@ -502,7 +502,7 @@ int display_layer_set_owned_surface(
 	uintptr_t old_start,old_end,new_start,new_end;
 	uintn_t overlay_flags,flags,layer_flags,screen_flags;
 	display_device*display;
-	if(unlikely(!buffer||!buffer_length||width>INT64_MAX||height>INT64_MAX||!display_layer_valid(layer)))RET(EINVAL);
+	if(unlikely(!buffer||!buffer_length||(uint64_t)width>SIZE_MAX||(uint64_t)height>SIZE_MAX||!display_layer_valid(layer)))RET(EINVAL);
 	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
 	if(unlikely(layer->primary))RET(ENOTSUP);
 	CHKRET(screen_required_size(width,height,stride,format,&required));

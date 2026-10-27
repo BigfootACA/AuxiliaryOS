@@ -212,7 +212,7 @@ static void limits_test(void){
 	efi_hii_fonts_free(&fonts);
 	start_list(&fixture);
 	start=begin(&fixture,(efi_hii_glyph_info){1,1,0,0,1});
-	efi_hii_gibt_variability_block variable={{EFI_HII_GIBT_GLYPH_VARIABILITY},{1,1,-1,2,1},4};
+	efi_hii_gibt_variability_block variable={{EFI_HII_GIBT_GLYPH_VARIABILITY},{1,1,-1,2,1},4,{}};
 	append(&fixture,&variable,sizeof(variable));
 	uint8_t bitmap=0x80;
 	append(&fixture,&bitmap,sizeof(bitmap));

@@ -7,6 +7,10 @@ target-kernel-drivers-power-regulator += $(if $(CONFIG_REGULATOR_FAN53555),$(O)/
 target-kernel-drivers-power-regulator += $(if $(CONFIG_REGULATOR_SY8106A),$(O)/kernel/drivers/power/regulator/sy8106a.c.o)
 target-kernel-drivers-power-regulator += $(if $(CONFIG_REGULATOR_RK8XX),$(O)/kernel/drivers/power/regulator/rk8xx/builtin.a)
 target-kernel-drivers-power-regulator += $(O)/kernel/drivers/power/regulator/fixed-regulator.c.o
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+else
+target-kernel-drivers-power-regulator += $(O)/kernel/drivers/power/regulator/fixed-regulator-acpi.c.o
+endif
 target-kernel-drivers-power-regulator += $(O)/kernel/drivers/power/regulator/virtual-regulator.c.o
 target-kernel-drivers-power-regulator += $(if $(CONFIG_REGULATOR_QCOM),$(O)/kernel/drivers/power/regulator/qcom/builtin.a)
 $(O)/kernel/drivers/power/regulator/builtin.a: $(target-kernel-drivers-power-regulator)

@@ -5,6 +5,31 @@
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
+#if defined(__riscv)
+static void libc_unsupported_ld(void){__builtin_trap();}
+void __addtf3(void){libc_unsupported_ld();}
+void __divtf3(void){libc_unsupported_ld();}
+void __eqtf2(void){libc_unsupported_ld();}
+void __extenddftf2(void){libc_unsupported_ld();}
+void __extendsftf2(void){libc_unsupported_ld();}
+void __fixtfdi(void){libc_unsupported_ld();}
+void __floatditf(void){libc_unsupported_ld();}
+void __floatsitf(void){libc_unsupported_ld();}
+void __getf2(void){libc_unsupported_ld();}
+void __gttf2(void){libc_unsupported_ld();}
+void __letf2(void){libc_unsupported_ld();}
+void __lttf2(void){libc_unsupported_ld();}
+void __multf3(void){libc_unsupported_ld();}
+void __netf2(void){libc_unsupported_ld();}
+void __subtf3(void){libc_unsupported_ld();}
+void __trunctfdf2(void){libc_unsupported_ld();}
+void __trunctfsf2(void){libc_unsupported_ld();}
+void __unordtf2(void){libc_unsupported_ld();}
+void __fixunstfdi(void){libc_unsupported_ld();}
+void __extendhfsf2(void){libc_unsupported_ld();}
+void __truncsfhf2(void){libc_unsupported_ld();}
+void __floatunditf(void){libc_unsupported_ld();}
+#endif
 
 long double floorl(long double value){
 	long long integer;

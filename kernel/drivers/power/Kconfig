@@ -8,6 +8,7 @@ config REGULATOR_RK8XX
 	default y if FULL
 config REGULATOR_QCOM
 	bool "Qualcomm regulators"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 config REGULATOR_FAN53555
@@ -21,6 +22,7 @@ config RESET_QCOM
 	default y if FULL
 config REBOOT_QCOM
 	bool "Qualcomm restart and power off"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 config NVMEM_REBOOT_MODE
@@ -28,6 +30,7 @@ config NVMEM_REBOOT_MODE
 	default y if FULL
 config QCOM_RPMHPD
 	bool "Qualcomm RPMh power domains"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 config ROCKCHIP_PM_DOMAINS

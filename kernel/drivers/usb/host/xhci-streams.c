@@ -60,7 +60,7 @@ static xhci_stream_info*xhci_alloc_stream_info(xhci_controller*xhci,unsigned con
 	size_t offset;
 	int r;
 	if(unlikely(!xhci||context_count<2U||stream_count<2U||stream_count>context_count))return PSETERR(EINVAL);
-	if(context_count>SIZE_MAX/sizeof(*info->contexts))return PSETERR(EOVERFLOW);
+	if((size_t)context_count>SIZE_MAX/sizeof(*info->contexts))return PSETERR(EOVERFLOW);
 	if(unlikely(!(info=zalloc(sizeof(*info)))))return PSETERR(ENOMEM);
 	info->context_count=context_count,info->stream_count=stream_count;
 	info->rings=zalloc((size_t)stream_count*sizeof(*info->rings));

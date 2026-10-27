@@ -46,7 +46,7 @@ static uint32_t uhci_td_status_base(usb_device*udev){
 static int uhci_alloc_block(uhci_controller*uhci,uhci_transfer*transfer,unsigned td_count,size_t extra){
 	size_t td_offset=round_up(sizeof(uhci_qh),16U);
 	size_t block_size;
-	if(!td_count||td_count>SIZE_MAX/sizeof(uhci_td))RET(EOVERFLOW);
+	if(!td_count||(size_t)td_count>SIZE_MAX/sizeof(uhci_td))RET(EOVERFLOW);
 	block_size=td_offset+(size_t)td_count*sizeof(uhci_td);
 	if(block_size<td_offset||extra>SIZE_MAX-block_size)RET(EOVERFLOW);
 	block_size+=extra;

@@ -622,7 +622,7 @@ static int test_surface_commits(void){
 	};
 	size_t commits;
 	bool initialized=false;
-	int owner;
+	int owner=0;
 	int r=0,cleanup;
 	if((r=display_device_init(
 		&test_output[1].display,&output_dev[1],scanout,sizeof(scanout),

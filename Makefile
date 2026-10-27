@@ -8,6 +8,10 @@ CROSS_COMPILE ?= arm-none-eabi-
 QEMU          ?= qemu-system-arm
 else ifeq ($(ARCH),x86_64)
 QEMU          ?= qemu-system-x86_64
+else ifeq ($(ARCH),riscv64)
+QEMU          ?= qemu-system-riscv64
+else ifeq ($(ARCH),riscv32)
+QEMU          ?= qemu-system-riscv32
 else
 CROSS_COMPILE ?= aarch64-linux-gnu-
 QEMU          ?= qemu-system-aarch64
@@ -37,6 +41,18 @@ OBJCOPY        = llvm-objcopy
 RANLIB         = llvm-ranlib
 STRIP          = llvm-strip
 LD             = ld.lld
+else ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+AS             = clang --target=$(ARCH)
+AR             = llvm-ar
+CC             = clang --target=$(ARCH)
+CXX            = clang++ --target=$(ARCH) -fuse-ld=lld
+CPP            = $(CC) -E
+CCLD           = $(CXX) -fuse-ld=lld
+NM             = llvm-nm
+OBJCOPY        = llvm-objcopy
+RANLIB         = llvm-ranlib
+STRIP          = llvm-strip
+LD             = ld.lld
 endif
 LINK          ?= linux
 LTO           ?= 1
@@ -56,13 +72,17 @@ default-cxxflags := $(CXXFLAGS) \
 	-Wno-unused-label \
 	-fno-exceptions -fno-rtti \
 	-fshort-wchar
+include-arch-dir := $(ARCH)
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+include-arch-dir := riscv
+endif
 default-incs := $(INCS) \
 	-include $(O)/include/generated/autoconf.h \
 	-I$(O)/include \
 	-I$(TOPDIR)/include \
 	-I$(TOPDIR)/include/stdc \
 	-I$(TOPDIR)/include/arch \
-	-I$(TOPDIR)/include/arch/$(ARCH) \
+	-I$(TOPDIR)/include/arch/$(include-arch-dir) \
 	-I$(TOPDIR)/libs
 default-ccflags := $(CCFLAGS) \
 	-g -fno-plt -fno-pie -fno-pic \
@@ -88,6 +108,13 @@ gcc-only = $(1)
 no-loop-vectorize = -fno-tree-loop-vectorize
 stack-unlimited = -Wno-stack-usage
 default-ccflags += -Werror=stack-usage=4096 -Wno-lto-type-mismatch
+endif
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+default-ccflags += -Wno-error=atomic-alignment \
+	-Wno-error=unused-command-line-argument \
+	-Wno-error=unknown-attributes \
+	-Wno-error=empty-body \
+	-Wno-error=implicit-const-int-float-conversion
 endif
 default-ldflags := $(LDFLAGS) \
 	-Wl,--no-undefined \

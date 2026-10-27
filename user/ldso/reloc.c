@@ -456,6 +456,12 @@ static int is_tls_reloc(uint32_t type){
 #elif defined(__aarch64__)
 	return type==R_AARCH64_TLS_DTPMOD||type==R_AARCH64_TLS_DTPREL||
 		type==R_AARCH64_TLS_TPREL||type==R_AARCH64_TLSDESC;
+#elif defined(__riscv__)
+	return type==R_RISCV_TLS_DTPMOD32||type==R_RISCV_TLS_DTPMOD64||
+		type==R_RISCV_TLS_DTPREL32||type==R_RISCV_TLS_DTPREL64||
+		type==R_RISCV_TLS_TPREL32||type==R_RISCV_TLS_TPREL64||
+		type==R_RISCV_TPREL_HI20||type==R_RISCV_TPREL_LO12_I||
+		type==R_RISCV_TPREL_LO12_S||type==R_RISCV_TPREL_ADD;
 #else
 	return type==R_ARM_TLS_DTPMOD32||type==R_ARM_TLS_DTPOFF32||
 		type==R_ARM_TLS_TPOFF32;

@@ -3,6 +3,7 @@ menu "GPU drivers"
 
 config DRM_ADRENO
 	bool "Qualcomm Adreno GPU"
+	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
 	help

@@ -85,7 +85,7 @@ int wm_frame_clamp_position(
 	uint64_t border_span,bottom,bottom_inset,minimum_y,maximum_x,maximum_y;
 	if(!state||!frame||!x||!y){errno=EINVAL;return -1;}
 	if(!state->output_width||!state->output_height){errno=ENOSPC;return -1;}
-	if(frame->client_border_width>UINT64_MAX/2U){errno=EOVERFLOW;return -1;}
+	if((uint64_t)frame->client_border_width>UINT64_MAX/2U){errno=EOVERFLOW;return -1;}
 	border_span=(uint64_t)frame->client_border_width*2U;
 	if((uint64_t)frame->client_height>UINT64_MAX-border_span){errno=EOVERFLOW;return -1;}
 	outer_width=wm_frame_outer_width(frame);

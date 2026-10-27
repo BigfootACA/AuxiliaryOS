@@ -8,7 +8,7 @@ int ohci_alloc_iso_transfer(ohci_controller*ohci,usb_urb*urb,ohci_bounce*bounce,
 	memzero(transfer,sizeof(*transfer));
 	if(urb->dev->speed!=USB_SPEED_FULL)RET(ENOTSUP);
 	if(!count||!max_packet||max_packet>1023U)RET(EINVAL);
-	if(count>SIZE_MAX/sizeof(ohci_td)-1U)RET(EOVERFLOW);
+	if((size_t)count>SIZE_MAX/sizeof(ohci_td)-1U)RET(EOVERFLOW);
 	block_size=td_offset+(size_t)(count+1U)*sizeof(ohci_td);
 	if(block_size<td_offset)RET(EOVERFLOW);
 	CHKRET(ohci_prepare_iso_schedule(ohci,urb,transfer));
@@ -67,7 +67,7 @@ int ohci_alloc_transfer(ohci_controller*ohci,usb_urb*urb,ohci_bounce*bounce,ohci
 		(urb->transfer_flags&USB_ZERO_PACKET)&&remaining%max_packet==0;
 	if(zero_packet)data_count++;
 	actual_count=control?data_count+2U:MAX(data_count,1U);
-	if(actual_count>=UINT16_MAX||actual_count>SIZE_MAX/sizeof(ohci_td))
+	if(actual_count>=UINT16_MAX||(size_t)actual_count>SIZE_MAX/sizeof(ohci_td))
 		RET(EOVERFLOW);
 	block_size=td_offset+(size_t)(actual_count+1U)*sizeof(ohci_td)+
 		(control?8U:0U);

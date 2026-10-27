@@ -305,7 +305,7 @@ void test_display_owned_layer(void){
 		}},
 	};
 	device dev={.driver=&display_test_driver.driver,.data=&test};
-	int owner;
+	int owner=0;
 	screen*owned_screen;
 	bool owned_screen_valid;
 	check(

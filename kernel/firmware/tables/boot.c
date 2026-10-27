@@ -147,7 +147,11 @@ int firmware_tables_init(void){
 	}
 	firmware_table_unref(existing),firmware_table_unref(legacy);
 	if((r=smbios_description_start()))goto done;
+	#if defined(__riscv)
+	r=0;
+	#else
 	r=acpi_generate_boot_source();
+	#endif
 	if(r==EBUSY||r==EAGAIN)goto done;
 	if(r){
 		log_warn("cannot generate a complete ACPI source: %s",strerror(r));

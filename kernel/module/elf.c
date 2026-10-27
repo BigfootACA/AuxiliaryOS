@@ -40,7 +40,9 @@ static int elf_check(module_elf*elf){
 		h->e_shentsize!=sizeof(Elf64_Shdr)||!h->e_shnum||h->e_shnum>4096||
 		(h->e_shoff&7)||!span(elf->size,h->e_shoff,(uint64_t)h->e_shnum*sizeof(Elf64_Shdr))||
 		h->e_shstrndx>=h->e_shnum)return ENOEXEC;
-#if defined(__aarch64__)
+#if defined(__riscv__)
+	if(h->e_machine!=EM_RISCV)return ENOEXEC;
+#elif defined(__aarch64__)
 	if(h->e_machine!=EM_AARCH64)return ENOEXEC;
 #elif defined(__x86_64__)
 	if(h->e_machine!=EM_X86_64)return ENOEXEC;

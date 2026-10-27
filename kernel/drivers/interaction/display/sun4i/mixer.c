@@ -73,7 +73,7 @@ struct sun8i_mixer{
 
 static sun8i_mixer*active_mixer;
 
-static inline uint32_t mixer_read(sun8i_mixer*m,unsigned offset){
+static inline __attribute__((unused)) uint32_t mixer_read(sun8i_mixer*m,unsigned offset){
 	return mmio_read32(m->base+offset);
 }
 

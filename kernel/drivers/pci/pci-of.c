@@ -230,7 +230,8 @@ int pci_of_map_irq(pci_dev*dev){
 		imap+=cells,len-=cells*4;
 	}
 	fallback:
-	if(pci_read_config_byte(dev,PCI_INTERRUPT_LINE,&line)==0&&line<IRQ_COUNT)
+	if(pci_read_config_byte(dev,PCI_INTERRUPT_LINE,&line)==0&&
+	   (unsigned)line<IRQ_COUNT)
 		return line;
 	return -1;
 }

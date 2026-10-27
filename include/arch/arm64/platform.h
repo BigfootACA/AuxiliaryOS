@@ -10,6 +10,7 @@
 
 #ifndef _AARCH64_PLATFORM_H
 #define _AARCH64_PLATFORM_H
+#define ARCH_ELF_MACHINE 183
 extern void secondary_cpu_entry(void);
 extern void arm_enable_async_abort(void);
 extern void arm_disable_async_abort(void);

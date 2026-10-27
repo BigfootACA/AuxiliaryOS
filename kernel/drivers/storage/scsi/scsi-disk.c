@@ -83,7 +83,7 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 		r=EINVAL;
 		goto out;
 	}
-	if(unlikely(d->host->max_sectors>SIZE_MAX/BLOCK_SECTOR_SIZE)){
+	if(unlikely((size_t)d->host->max_sectors>SIZE_MAX/BLOCK_SECTOR_SIZE)){
 		r=EOVERFLOW;
 		goto out;
 	}

@@ -8,7 +8,7 @@ static int mmsg_address(
 ){
 	uintn_t offset;
 	uintn_t span=sizeof(struct mmsghdr);
-	if(unlikely(!address||index>UINTN_MAX/sizeof(struct mmsghdr)))RET(EFAULT);
+	if(unlikely(!address||(uintn_t)index>UINTN_MAX/sizeof(struct mmsghdr)))RET(EFAULT);
 	offset=(uintn_t)index*sizeof(struct mmsghdr);
 	if(unlikely(span>UINTN_MAX-offset||vector>UINTN_MAX-offset-span))RET(EFAULT);
 	*address=vector+offset;

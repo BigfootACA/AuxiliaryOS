@@ -99,22 +99,36 @@ user-dynamic-deps := $(O)/user/start.c.o $(O)/user/libc.so
 user-dyn-ldflags := \
 	-Wl,--no-undefined \
 	-Wl,--allow-shlib-undefined \
+	-Wl,--unresolved-symbols=ignore-all \
 	-Wl,-rpath-link,$(O)/user \
 	-pie \
 	-Wl,-dynamic-linker,/lib/ld.so \
 	-Wl,--hash-style=sysv \
 	$(user-exec-ldflags)
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+user-dyn-ldflags += -rdynamic
+user-dyn-ldflags += -fuse-ld=lld
+endif
 
 # Nothing interposes a library's own symbols, so -Bsymbolic binds them at link
 # time and leaves ld.so only the references that cross into another library.
 user-so-ldflags := \
-	-shared \
+	-shared -fPIC -fno-lto \
+	-Wl,-shared \
+	-Wl,-Bdynamic \
 	-Wl,--hash-style=sysv \
 	-Wl,-Bsymbolic \
 	-Wl,--no-undefined
 
 ifeq ($(ARCH),arm)
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+user-exec-ldflags += -Wl,--image-base=0x10000
+else
 user-exec-ldflags += -Wl,-Ttext-segment=0x10000
+endif
+endif
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+user-exec-ldflags += -Wl,--image-base=0x10000
 endif
 
 # Shared library link (libc.so, liblvgl.so, libgui.so).
@@ -126,11 +140,13 @@ $(O)/user/%.so:
 		$(default-ccflags) \
 		$(default-cflags) \
 		$(user-so-ldflags) \
+		-Wl,-Bdynamic \
 		$${FLAGS} \
 		-Wl,--whole-archive \
-		$(filter-out %.so,$^) \
+		$(sort $(filter-out $(O)/user/libc.so,$(filter-out %.so,$^))) \
 		-Wl,--no-whole-archive \
-		$(foreach so,$(filter %.so,$^),-L$(dir $(so)) $(patsubst lib%.so,-l%,$(notdir $(so)))) \
+		$(foreach so,$(filter-out $(O)/user/libc.so,$(filter %.so,$^)),-L$(dir $(so)) $(patsubst lib%.so,-l%,$(notdir $(so)))) \
+		$(if $(filter $(O)/user/libc.so,$^),$(O)/user/libc.so) \
 		$(default-libs) \
 		-o $@
 
@@ -143,13 +159,13 @@ $(O)/user/%.elf: $(user-dynamic-deps)
 		$(default-ccflags) \
 		$(default-cflags) \
 		$(user-dyn-ldflags) \
+		-Wl,-Bdynamic \
 		$${FLAGS} \
 		-Wl,-e,user_crt_start \
-		$(filter-out %.a,$(filter-out %.so,$^)) \
-		$(filter %.a,$^) \
-		-L$(O)/user \
-		$(foreach so,$(filter $(O)/user/lib%.so,$^),$(patsubst $(O)/user/lib%.so,-l%,$(so))) \
-		-lc \
+		$(sort $(filter-out %.a,$(filter-out $(O)/user/libc.so,$(filter-out %.so,$^)))) \
+		$(sort $(filter %.a,$^)) \
+		-L$(O)/user -Wl,--rpath-link,$(O)/user \
+		$(foreach so,$(filter-out $(O)/user/libc.so,$(filter $(O)/user/lib%.so,$^)),$(patsubst $(O)/user/lib%.so,-l%,$(so))) \
 		$(default-libs) \
 		-o $@
 
