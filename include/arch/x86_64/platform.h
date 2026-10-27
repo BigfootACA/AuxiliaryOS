@@ -2,6 +2,7 @@
 #ifndef _X86_64_PLATFORM_H
 #define _X86_64_PLATFORM_H
 #include<defines.h>
+#include<stdbool.h>
 #include<stdint.h>
 header_func void x86_cpuid(uint32_t leaf,uint32_t sub,uint32_t*a,uint32_t*b,uint32_t*c,uint32_t*d){
 	asm volatile("cpuid":"=a"(*a),"=b"(*b),"=c"(*c),"=d"(*d):"a"(leaf),"c"(sub):"memory");
@@ -27,4 +28,7 @@ header_func uint64_t x86_read_msr(uint32_t reg){
 header_func void x86_write_msr(uint32_t reg,uint64_t value){
 	asm volatile("wrmsr"::"c"(reg),"a"((uint32_t)value),"d"((uint32_t)(value>>32)):"memory");
 }
+extern uint64_t x86_apic_ticks(void);
+extern bool x86_apic_timeout(uint64_t start,unsigned us);
+extern void x86_apic_delay(unsigned us);
 #endif

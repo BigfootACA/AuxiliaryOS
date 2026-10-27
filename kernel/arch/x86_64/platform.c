@@ -18,6 +18,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/tty/ns16550.h>
 #include<kernel/pci/pci.h>
+#include<kernel/soc/cpu.h>
 #include<irqflags.h>
 #include"acpi.h"
 
@@ -29,7 +30,7 @@ static volatile uint32_t*lapic;
 static volatile uint64_t*hpet;
 static volatile uint32_t*ioapic;
 static uint32_t ioapic_base,ioapic_count;
-static uint32_t pending_vector;
+static uint32_t pending_vector[256];
 static uint64_t lapic_frequency;
 static uint8_t destination;
 static uint32_t isa_gsi[16];
@@ -40,6 +41,7 @@ struct apic_info{
 	uint64_t lapic;
 	uint32_t io,base,gsi[16];
 	uint16_t flags[16];
+	bool cpus[256];
 };
 
 static bool mmio_range(uint64_t base,size_t size,uint64_t alignment){
@@ -59,7 +61,10 @@ static int parse_madt(const uint8_t*table,size_t size,struct apic_info*out){
 		unsigned length=p[1];
 		if(length<2||length>size-off)return EINVAL;
 		switch(p[0]){
-		case 0:if(length<8)return EINVAL;break;
+		case 0:
+			if(length<8)return EINVAL;
+			if(acpi_le32(p+4)&1)out->cpus[p[3]]=true;
+			break;
 		case 1:
 			if(length<12)return EINVAL;
 			if(io_seen)return ENOTSUP;
@@ -77,7 +82,14 @@ static int parse_madt(const uint8_t*table,size_t size,struct apic_info*out){
 			if(length<12||override)return EINVAL;
 			override=true,out->lapic=acpi_le64(p+4);
 			break;
-		case 9:if(length<16)return EINVAL;break;
+		case 9:
+			if(length<16)return EINVAL;
+			if(acpi_le32(p+8)&1){
+				uint32_t id=acpi_le32(p+4);
+				if(id>=ARRAYLEN(out->cpus))log_warn("skip unsupported MADT APIC ID %u",id);
+				else out->cpus[id]=true;
+			}
+			break;
 		default:break;
 		}
 		off+=length;
@@ -97,7 +109,7 @@ static int parse_hpet(const uint8_t*table,size_t size,uint64_t*base){
 }
 
 static void firmware_selftest(void){
-	uint8_t madt[72]={0},hpet_table[56]={0};
+	uint8_t madt[80]={0},hpet_table[56]={0};
 	struct apic_info info;
 	uint64_t base;
 	uint32_t lapic_base=0xfee00000,io_base=0xfec00000;
@@ -105,6 +117,8 @@ static void firmware_selftest(void){
 	madt[44]=127,madt[45]=3,madt[47]=1,madt[48]=12;
 	memcpy(madt+51,&io_base,4);
 	PANIC_IF(parse_madt(madt,59,&info)||info.io!=io_base,"unaligned MADT selftest failed");
+	madt[59]=9,madt[60]=16,madt[64]=1,madt[67]=1;
+	PANIC_IF(parse_madt(madt,75,&info)||info.cpus[0],"unsupported APIC ID was not skipped");
 	PANIC_IF(!parse_madt(madt,43,&info)||!parse_madt(madt,60,&info),"MADT bounds selftest failed");
 	madt[48]=1;
 	PANIC_IF(!parse_madt(madt,59,&info),"short MADT subtable accepted");
@@ -130,6 +144,47 @@ static void lapic_write(unsigned reg,uint32_t value){
 	(void)lapic[0x20/4];
 }
 
+int x86_apic_send(unsigned id,uint32_t command){
+	if(!lapic||id>255)return EINVAL;
+	uint64_t start=x86_apic_ticks();
+	unsigned retries=1000000;
+	while(lapic[0x300/4]&BIT(12)){
+		if(x86_apic_timeout(start,100000)||!--retries)return ETIMEDOUT;
+		cpu_relax();
+	}
+	lapic_write(0x310,id<<24);
+	lapic_write(0x300,command);
+	retries=1000000;
+	while(lapic[0x300/4]&BIT(12)){
+		if(x86_apic_timeout(start,100000)||!--retries)return ETIMEDOUT;
+		cpu_relax();
+	}
+	return 0;
+}
+
+uint64_t x86_apic_ticks(void){return hpet?hpet[0xf0/8]:0;}
+
+bool x86_apic_timeout(uint64_t start,unsigned us){
+	return hpet&&hpet[0xf0/8]-start>=(uint64_t)us*1000000000/(hpet[0]>>32);
+}
+
+void x86_apic_delay(unsigned us){
+	uint64_t start=hpet[0xf0/8],period=hpet[0]>>32;
+	uint64_t ticks=(uint64_t)us*1000000000/period;
+	while(hpet[0xf0/8]-start<ticks)cpu_relax();
+}
+
+void x86_apic_init_cpu(void){
+	x86_write_msr(0x1b,x86_read_msr(0x1b)|BIT(11));
+	lapic_write(0xf0,0x100|255);
+	lapic_write(0x80,0);
+	lapic_write(0x320,TIMER_VECTOR|BIT(16));
+	lapic_write(0x350,BIT(16)),lapic_write(0x360,BIT(16));
+	lapic_write(0x340,BIT(16)),lapic_write(0x370,BIT(16));
+	lapic_write(0x3e0,3);
+	lapic_write(0x380,0);
+}
+
 static uint32_t io_read(unsigned reg){ioapic[0]=reg;return ioapic[4];}
 static void io_write(unsigned reg,uint32_t value){ioapic[0]=reg;ioapic[4]=value;}
 
@@ -140,11 +195,12 @@ static void*map_table(const char*signature,size_t*size){
 	return (void*)mm_map_kernel_phy_mem(phys,*size,MEM_FIRMWARE,(memory_map_flags){.num=MEM_FLAG_READABLE});
 }
 
-static uint64_t ack(irq_chip*chip){(void)chip;return pending_vector;}
+static uint64_t ack(irq_chip*chip){(void)chip;return pending_vector[cpu_get_number()];}
 static void eoi(irq_data*data,uint64_t token){(void)data;(void)token;lapic_write(0xb0,0);}
 
 static int set_enabled(irq_data*data,bool enable){
 	unsigned vector=data->hwirq;
+	if(vector<16)return 0;
 	if(vector>=MSI_FIRST&&vector<MSI_END){
 		unsigned index=vector-MSI_FIRST;
 		if(!msi_used[index])return EINVAL;
@@ -166,6 +222,7 @@ static int set_enabled(irq_data*data,bool enable){
 }
 
 static int set_type(irq_data*data,irq_type type){
+	if(data->hwirq<16)return 0;
 	if(data->hwirq==TIMER_VECTOR)return 0;
 	if(data->hwirq>=MSI_FIRST&&data->hwirq<MSI_END)
 		return type==IRQ_TYPE_EDGE_RISING?0:EINVAL;
@@ -179,7 +236,21 @@ static int set_type(irq_data*data,irq_type type){
 	return 0;
 }
 
-static irq_chip chip={.name="xAPIC",.ack=ack,.eoi=eoi,.set_enabled_checked=set_enabled,.set_type=set_type};
+static int send_ipi(irq_chip*chip,unsigned sgi,uint64_t mask){
+	(void)chip;
+	uintn_t flags=arch_local_irq_save();
+	int error=0;
+	for(unsigned i=0;i<64;i++)if(mask&ULL(1)<<i){
+		cpu*c=cpus_virt_map[i];
+		if(!c||__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)!=CPU_RUNNING)continue;
+		if((error=x86_apic_send(c->cpu_id,0xe8+sgi)))break;
+	}
+	arch_local_irq_restore(flags);
+	return error;
+}
+
+static irq_chip chip={.name="xAPIC",.ack=ack,.eoi=eoi,.set_enabled_checked=set_enabled,
+	.set_type=set_type,.send_ipi=send_ipi};
 
 void x86_irq_vector(cpu_context*ctx){
 	if(ctx->x86_64.vector==255)return;
@@ -189,7 +260,7 @@ void x86_irq_vector(cpu_context*ctx){
 		lapic_write(0xb0,0);
 		return;
 	}
-	pending_vector=ctx->x86_64.vector;
+	pending_vector[cpu_get_number()]=vector>=0xe8&&vector<0xf8?vector-0xe8:vector;
 	irq_handle(ctx);
 }
 
@@ -284,11 +355,7 @@ int x86_platform_init(void){
 	ioapic=(void*)mm_map_kernel_phy_mem(info.io,0x14,MEM_MMIO,flags);
 	if(!lapic||!ioapic)return ENOMEM;
 	destination=lapic[0x20/4]>>24;
-	lapic_write(0xf0,0x100|255);
-	lapic_write(0x80,0);
-	lapic_write(0x320,TIMER_VECTOR|BIT(16));
-	lapic_write(0x350,BIT(16)),lapic_write(0x360,BIT(16));
-	lapic_write(0x340,BIT(16)),lapic_write(0x370,BIT(16));
+	x86_apic_init_cpu();
 	ioapic_count=((io_read(1)>>16)&255)+1;
 	if(ioapic_base>=0x40||ioapic_count>0x40-ioapic_base)return ENOTSUP;
 	for(unsigned i=0;i<ioapic_count;i++){
@@ -298,6 +365,10 @@ int x86_platform_init(void){
 	domain=irq_domain_create("xapic",NULL,-1,256,&chip,NULL,NULL,NULL,IRQ_DOMAIN_PRIMARY|IRQ_DOMAIN_IDENTITY);
 	if(!domain)return ENOMEM;
 	if((error=irq_set_primary_domain(domain)))return error;
+	for(unsigned i=0;i<16;i++){
+		unsigned irq;
+		if((error=irq_domain_create_mapping(domain,i,IRQ_TYPE_EDGE_RISING,&irq)))return error;
+	}
 	if((error=irq_domain_create_mapping(domain,TIMER_VECTOR,IRQ_TYPE_EDGE_RISING,&event.irq)))return error;
 	hpet=(void*)mm_map_kernel_phy_mem(hpet_phys,0xf8,MEM_MMIO,flags);
 	if(!hpet)return ENOMEM;
@@ -328,5 +399,16 @@ int x86_platform_init(void){
 	x86_rtc_init();
 	unsigned irq;
 	PANIC_IF(x86_isa_irq(4,&irq)||ns16550_register_pio(0x3f8,irq),"serial initialization failed");
+	unsigned count=1;
+	for(unsigned id=0;id<256;id++)if(info.cpus[id]&&id!=destination){
+		if(count>=64)return ENOSPC;
+		cpu*c=cpus_alloc_cpu(id);
+		if(!c)return ENOMEM;
+		strcpy(c->ops,"xapic");
+		count++;
+	}
+	extern bool x86_tlb_online(void);
+	PANIC_IF(!x86_tlb_online(),"x86 BSP cannot join TLB online mask");
+	log_info("x86 discovered %u CPUs",count);
 	return 0;
 }

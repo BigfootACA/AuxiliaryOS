@@ -139,6 +139,9 @@ efi_status efi_main(efi_handle ih,efi_system_table*st){
 	efi_status status;
 	if(unlikely(!ih))return efi_invalid_parameter;
 	if((status=efi_validate_boot_tables(st))!=EFI_SUCCESS)return status;
+	#if defined(__x86_64__)
+	if(x86_smp_prepare(st))return efi_out_of_resources;
+	#endif
 	mm_heap_init();
 	log_info("Booting kernel via UEFI Loader");
 	log_info("kernel load at 0x%"FMT_HN,(uintn_t)&kernel_start);

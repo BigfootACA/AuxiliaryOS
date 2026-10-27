@@ -28,12 +28,6 @@ static bool virtual_mode(void){return image_virt_start==(void*)VIRT_KERNEL_START
 static uintn_t read_cr3(void){uintn_t v;asm volatile("mov %%cr3,%0":"=r"(v));return v;}
 static void write_cr3(uintn_t v){asm volatile("mov %0,%%cr3"::"r"(v):"memory");}
 
-/* Only the boot CPU is brought up until the IPI shootdown path is available. */
-void arch_flush_tlb_all(void){write_cr3(read_cr3());}
-void arch_flush_tlb_page(uintn_t address){
-	asm volatile("invlpg (%0)"::"r"(address):"memory");
-}
-
 uintn_t mm_phys_to_virt(uintn_t phys){
 	if(!virtual_mode())return phys;
 	uintn_t base=(uintn_t)image_phy_start;
@@ -116,13 +110,25 @@ void mmu_clear_page_leaf_deferred(table_desc*d){
 	__atomic_store_n(&d->value,0,__ATOMIC_RELEASE);
 }
 
+static void free_detached(mmu_table*table,uint8_t level){
+	for(size_t i=0;i<512;i++){
+		table_desc d=table->entry[i];
+		if(!d.valid)continue;
+		if(level<3&&!d.huge)
+			free_detached((void*)mm_phys_to_virt(ADDR_FROM_PAGE(d.page)),level+1);
+		else inventory(d,level,false);
+	}
+	mmu_free_tbl(table);
+}
+
 void mmu_free_item_rec(table_desc*d,uint8_t level){
 	if(!d||!d->valid)return;
 	table_desc old=*d;
 	__atomic_store_n(&d->value,0,__ATOMIC_RELEASE);
 	arch_flush_tlb_all();
+	/* The detached subtree cannot be refilled after this synchronous flush. */
 	if(level<3&&!old.huge)
-		mmu_free_tbl_rec((void*)mm_phys_to_virt(ADDR_FROM_PAGE(old.page)),level+1);
+		free_detached((void*)mm_phys_to_virt(ADDR_FROM_PAGE(old.page)),level+1);
 	else inventory(old,level,false);
 }
 

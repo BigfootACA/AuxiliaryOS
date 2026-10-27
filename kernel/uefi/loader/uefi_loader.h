@@ -53,6 +53,9 @@ extern efi_status uefi_loader_open_file(efi_system_table *st, char16 *path,
 // load the initramfs and point the device tree at it
 extern bool uefi_loader_load_initrd(efi_system_table*st,fdt fdt);
 extern void efi_jump_kernel(void);
+#if defined(__x86_64__)
+extern int x86_smp_prepare(efi_system_table*st);
+#endif
 extern bool uefi_loader_parse_image(efi_handle hand,efi_system_table*st);
 extern bool uefi_loader_boot_partition(blk_boot_partition*out);
 extern bool uefi_loader_parse_boot_path(const efi_device_path_protocol*path,blk_boot_partition*out);

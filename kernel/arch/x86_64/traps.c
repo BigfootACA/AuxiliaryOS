@@ -16,6 +16,7 @@
 #include<kernel/task/exec.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/vma.h>
+#include<kernel/soc/cpu.h>
 
 struct descriptor_pointer{uint16_t limit;uint64_t base;}cdecl_attr_packed;
 struct idt_gate{
@@ -29,37 +30,54 @@ struct tss64{
 	uint64_t rsp[3],reserved1,ist[7],reserved2;
 	uint16_t reserved3,iomap;
 }cdecl_attr_packed;
-static struct tss64 tss;
-static uint64_t gdt[7] cdecl_attr(aligned(16));
-static struct idt_gate idt[256] cdecl_attr(aligned(16));
-static char emergency_stack[16384] cdecl_attr(aligned(16));
-static struct{uintn_t kernel_rsp,user_rsp;}entry_data;
-static cpu_context*test_outer;
-static bool test_nested,context_tested;
+static struct trap_cpu{
+	struct tss64 tss;
+	uint64_t gdt[7] cdecl_attr(aligned(16));
+	struct idt_gate idt[256] cdecl_attr(aligned(16));
+	char emergency_stack[16384] cdecl_attr(aligned(16));
+	char nmi_stack[16384] cdecl_attr(aligned(16));
+	struct{uintn_t kernel_rsp,user_rsp;}entry;
+	cpu_context*test_outer;
+	bool test_nested,context_tested;
+}trap_cpus[64];
 extern const uintn_t x86_vectors[256];
 extern void x86_syscall_entry(void);
 extern void x86_load_gdt(struct descriptor_pointer*pointer);
 extern void x86_irq_vector(cpu_context*ctx);
+extern void x86_tlb_interrupt(void);
 
-void x86_set_kernel_stack(uintn_t top){tss.rsp[0]=entry_data.kernel_rsp=top;}
+static struct trap_cpu*current_traps(void){
+	cpu*c=arch_get_cpu_pointer();
+	return &trap_cpus[c?c->index:0];
+}
+
+void x86_set_kernel_stack(uintn_t top){
+	struct trap_cpu*s=current_traps();
+	s->tss.rsp[0]=s->entry.kernel_rsp=top;
+}
 
 void x86_traps_init(void){
-	uintn_t base=(uintn_t)&tss;
+	struct trap_cpu*s=current_traps();
+	struct tss64*tss=&s->tss;
+	uint64_t*gdt=s->gdt;
+	struct idt_gate*idt=s->idt;
+	uintn_t base=(uintn_t)tss;
 	gdt[1]=0x00af9a000000ffff;
 	gdt[2]=0x00cf92000000ffff;
 	gdt[3]=0x00cff2000000ffff;
 	gdt[4]=0x00affa000000ffff;
-	gdt[5]=(sizeof(tss)-1)|((base&0xffffff)<<16)|((uint64_t)0x89<<40)|((base>>24&0xff)<<56);
+	gdt[5]=(sizeof(*tss)-1)|((base&0xffffff)<<16)|((uint64_t)0x89<<40)|((base>>24&0xff)<<56);
 	gdt[6]=base>>32;
-	tss.iomap=sizeof(tss);
-	tss.ist[0]=(uintn_t)emergency_stack+sizeof(emergency_stack);
-	x86_load_gdt(&(struct descriptor_pointer){sizeof(gdt)-1,(uintn_t)gdt});
+	tss->iomap=sizeof(*tss);
+	tss->ist[0]=(uintn_t)s->emergency_stack+sizeof(s->emergency_stack);
+	tss->ist[1]=(uintn_t)s->nmi_stack+sizeof(s->nmi_stack);
+	x86_load_gdt(&(struct descriptor_pointer){sizeof(s->gdt)-1,(uintn_t)gdt});
 	for(unsigned i=0;i<256;i++){
 		uintn_t addr=x86_vectors[i];
-		idt[i]=(struct idt_gate){addr,8,i==8?1:0,i==0x80?0xee:0x8e,addr>>16,addr>>32,0};
+		idt[i]=(struct idt_gate){addr,8,i==8?1:i==2?2:0,i==0x80?0xee:0x8e,addr>>16,addr>>32,0};
 	}
-	asm volatile("lidt %0"::"m"((struct descriptor_pointer){sizeof(idt)-1,(uintn_t)idt}):"memory");
-	x86_write_msr(0xc0000101,(uintn_t)&entry_data);
+	asm volatile("lidt %0"::"m"((struct descriptor_pointer){sizeof(s->idt)-1,(uintn_t)idt}):"memory");
+	x86_write_msr(0xc0000101,(uintn_t)&s->entry);
 	x86_write_msr(0xc0000102,0);
 	x86_write_msr(0xc0000080,x86_read_msr(0xc0000080)|1);
 	x86_write_msr(0xc0000081,((uint64_t)0x13<<48)|((uint64_t)8<<32));
@@ -69,26 +87,29 @@ void x86_traps_init(void){
 
 void x86_trap_handler(cpu_context*ctx){
 	cpu_context_x86_64*r=&ctx->x86_64;
+	/* Shootdowns must also complete while a target holds an irqsave lock. */
+	if(r->vector==2){x86_tlb_interrupt();return;}
+	struct trap_cpu*s=current_traps();
 	bool user=(r->cs&3)==3;
 	task*t=task_current();
 	PANIC_IF(ctx->arch!=ARCH_X86_64||ctx->size!=X86_CONTEXT_SIZE||
 		((uintn_t)r->fx&15),"invalid x86 trap frame");
-	if(r->vector==0xf1&&test_outer&&!user){
+	if(r->vector==0xf1&&s->test_outer&&!user){
 		PANIC_IF(!t||(uintn_t)ctx<(uintn_t)t->stack+PAGE_SIZE||
-			(uintn_t)ctx+X86_TRAP_SIZE>(uintn_t)test_outer,"nested x86 frame overlaps outer frame");
-		test_nested=true;
+			(uintn_t)ctx+X86_TRAP_SIZE>(uintn_t)s->test_outer,"nested x86 frame overlaps outer frame");
+		s->test_nested=true;
 		return;
 	}
 	if(user&&t)t->user_frame=ctx;
-	if(user&&r->vector==0x80&&!context_tested){
-		context_tested=true;
+	if(user&&r->vector==0x80&&!s->context_tested){
+		s->context_tested=true;
 		if(cmdline_lookup("x86_context_selftest")>=0){
 			uint8_t saved[X86_CONTEXT_FRAME_SIZE];
 			memcpy(saved,ctx,sizeof(saved));
-			test_outer=ctx;
+			s->test_outer=ctx;
 			asm volatile("int $0xf1":::"memory");
-			test_outer=NULL;
-			PANIC_IF(!test_nested||memcmp(saved,ctx,sizeof(saved)),"nested x86 trap corrupted context");
+			s->test_outer=NULL;
+			PANIC_IF(!s->test_nested||memcmp(saved,ctx,sizeof(saved)),"nested x86 trap corrupted context");
 			log_info("x86 context selftest: nested trap preserved %u-byte user frame",X86_CONTEXT_FRAME_SIZE);
 		}
 	}

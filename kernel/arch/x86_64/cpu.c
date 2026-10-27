@@ -20,15 +20,15 @@
 #include<kernel/mm/memory.h>
 
 cpu_architecture cpu_arch=ARCH_X86_64;
-static cpu*boot_cpu;
+static cpu*cpu_pointers[256];
 extern uintn_t boot_status;
 extern void x86_traps_init(void);
 extern int x86_platform_init(void);
 
-cpu*arch_get_cpu_pointer(void){return boot_cpu;}
+cpu*arch_get_cpu_pointer(void){return cpu_pointers[cpu_get_number()];}
 void arch_set_cpu_pointer(cpu*c){
-	PANIC_IF(c&&c->index,"x86 AP startup is unsupported");
-	boot_cpu=c;
+	PANIC_IF(c&&c->index>=64,"too many x86 CPUs");
+	cpu_pointers[cpu_get_number()]=c;
 }
 
 cpu*cpu_get_by_id(uintn_t id,cpu**map){
@@ -95,7 +95,7 @@ void x86_cpu_bootstrap(void){
 	asm volatile("mov %%cr0,%0":"=r"(cr0));
 	asm volatile("mov %%cr4,%0":"=r"(cr4));
 	cr0=(cr0|BIT(1)|BIT(5)|BIT(16))&~(BIT(2)|BIT(3));
-	cr4=(cr4|BIT(9)|BIT(10))&~(BIT(12)|BIT(16)|BIT(17)|BIT(18));
+	cr4=(cr4|BIT(9)|BIT(10))&~(BIT(7)|BIT(12)|BIT(16)|BIT(17)|BIT(18));
 	asm volatile("mov %0,%%cr0; mov %1,%%cr4; fninit"::"r"(cr0),"r"(cr4):"memory");
 	x86_out8(0x3f9,0);
 	x86_out8(0x3fb,0x80);
@@ -111,7 +111,6 @@ void x86_cpu_bootstrap(void){
 }
 
 void arch_early_setup(void){
-	log_info("x86 limited to one CPU; AP startup disabled until TLB shootdown exists");
 	int error=x86_platform_init();
 	PANIC_IF(error,"unsupported x86 interrupt/timer platform: %d",error);
 }

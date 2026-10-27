@@ -2,6 +2,9 @@
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/task.c.o
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/switch.S.o
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/mmu.c.o
+target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/tlb.c.o
+target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/smp.c.o
+target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/smp.S.o
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/header.S.o
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/start.S.o
 target-kernel-arch-x86_64 += $(O)/kernel/arch/x86_64/cpu.c.o
