@@ -101,8 +101,9 @@ int ssh_queue(sshconn*c,sshbuf*b){
 		memmove(c->queued.d,c->queued.d+c->queued.pos,c->queued.len-c->queued.pos);
 		c->queued.len-=c->queued.pos;c->queued.pos=0;
 	}
-	if(b->bad||!b->len||b->len>SSH_QUEUE_MAX-8||
-		c->queued_count>=SSH_QUEUE_PACKETS||c->queued.len>SSH_QUEUE_MAX-8-b->len)return -1;
+	if(b->bad||!b->len||b->len>SSH_QUEUE_MAX-SSH_QUEUE_OVERHEAD||
+		c->queued_count>=SSH_QUEUE_PACKETS||
+		c->queued.len>SSH_QUEUE_MAX-SSH_QUEUE_OVERHEAD-b->len)return -1;
 	c->queued.limit=SSH_QUEUE_MAX;
 	ssh_u32(&c->queued,c->received);ssh_u32(&c->queued,c->epoch);
 	ssh_string(&c->queued,b->d,b->len);

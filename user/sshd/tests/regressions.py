@@ -246,7 +246,7 @@ def run(s):
         ch.shutdown_write()
         output = ch.makefile("rb").read().strip()
         check(output == str(40 * 32768).encode() and server_rekey,
-              "large non-DATA packets queue during server-initiated rekey")
+              "large ignored messages do not disturb server-initiated rekey")
     finally:
         c.close()
 

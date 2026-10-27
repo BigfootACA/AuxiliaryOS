@@ -16,6 +16,7 @@
 #define SSH_WORKERS (SSH_SESSIONS+SSH_STARTUPS)
 #define SSH_QUEUE_PACKETS 256U
 #define SSH_QUEUE_MAX (SSH_CHANNELS*SSH_WINDOW+SSH_MAX)
+#define SSH_QUEUE_OVERHEAD (3U*sizeof(uint32_t))
 #define SSH_BUS "/system/sshd"
 
 typedef struct sshbuf{

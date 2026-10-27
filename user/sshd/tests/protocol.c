@@ -116,8 +116,8 @@ int ssh_selftest(void){
 	checks=failures=0;
 	buffers();hashes();ed25519();packets(0);packets(1);packets(2);
 	sshconn*c=calloc(1,sizeof(*c));sshbuf data={0},received={0};
-	uint8_t*bytes=calloc(1,32768);
-	bool queued=c&&bytes;
+	uint8_t*bytes=calloc(1,32768),*large=calloc(1,200000),*huge=calloc(1,SSH_MAX);
+	bool queued=c&&bytes&&large&&huge;
 	if(c)c->fd=-1;
 	if(queued){
 		ssh_u8(&data,94);ssh_u32(&data,0);ssh_string(&data,bytes,32768);
@@ -133,6 +133,41 @@ int ssh_selftest(void){
 		check(replayed&&!c->queued.len&&!c->queued_count&&c->received==c->in.seq,
 			"queued packets preserve old sequence numbers");
 		queued=replayed;
+		ssh_reset(&data);ssh_u8(&data,80);ssh_string(&data,large,200000);
+		size_t large_len=data.len;
+		c->received=100;bool large_first=queued&&!ssh_queue(c,&data);
+		c->received++;bool second=large_first&&!ssh_queue(c,&data);
+		ssh_reset(&data);ssh_u8(&data,94);ssh_string(&data,bytes,32768);
+		for(unsigned i=0;i<(SSH_CHANNELS-1)*8&&second;i++){
+			c->received=200+i;second=!ssh_queue(c,&data);
+		}
+		check(second&&c->queued.len>SSH_CHANNELS*SSH_WINDOW,
+			"rekey queue holds two 200 KiB non-DATA packets beyond channel windows");
+		bool mixed=second;
+		for(unsigned i=0;i<2+(SSH_CHANNELS-1)*8&&mixed;i++){
+			mixed=!ssh_next(c,&received)&&received.len==(i<2?large_len:data.len);
+		}
+		check(mixed&&!c->queued.len&&!c->queued_count,
+			"large non-DATA rekey records replay in order");
+		queued=mixed;
+		ssh_free(&c->queued);c->queued_count=0;
+		ssh_reset(&data);ssh_u8(&data,94);ssh_string(&data,huge,SSH_MAX-37);
+		for(unsigned i=0;i<SSH_CHANNELS+1&&queued;i++){
+			c->received=300+i;queued=!ssh_queue(c,&data);
+		}
+		check(queued&&c->queued.len==(SSH_CHANNELS+1)*(SSH_MAX-32+SSH_QUEUE_OVERHEAD),
+			"rekey queue fills with maximum-size transport records");
+		ssh_reset(&data);ssh_u8(&data,94);ssh_string(&data,bytes,167);
+		bool bounded=queued&&ssh_queue(c,&data)!=0&&!c->queued.bad&&
+			c->queued_count==SSH_CHANNELS+1&&c->queued.len<=SSH_QUEUE_MAX;
+		check(bounded,"rekey queue framing counts against the byte limit");
+		for(unsigned i=0;i<SSH_CHANNELS+1&&bounded;i++){
+			bounded=!ssh_next(c,&received)&&received.len==SSH_MAX-32;
+		}
+		check(bounded&&!c->queued.len&&!c->queued_count,
+			"maximum-size rekey records replay in order");
+		queued=bounded;
+		ssh_free(&c->queued);c->queued_count=0;
 		ssh_reset(&data);ssh_u8(&data,94);
 		for(unsigned i=0;i<SSH_QUEUE_PACKETS&&queued;i++)queued=!ssh_queue(c,&data);
 		check(queued&&ssh_queue(c,&data)!=0,"rekey queue bounds in-flight packet count");
@@ -148,7 +183,7 @@ int ssh_selftest(void){
 			"queued packet retains its pre-NEWKEYS strict-KEX epoch");
 		ssh_free(&c->queued);
 	}else check(false,"rekey queue allocation");
-	ssh_free(&data);ssh_free(&received);free(bytes);free(c);
+	ssh_free(&data);ssh_free(&received);free(bytes);free(large);free(huge);free(c);
 	printf("sshd selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
 }
