@@ -46,6 +46,9 @@
 #define SIGCANCEL 32
 
 struct __pthread{
+#if defined(__x86_64__)
+	struct __pthread*self;
+#endif
 	volatile int tid;
 	int tgid;
 	volatile int lifecycle;
@@ -242,6 +245,9 @@ void __pthread_initialize(void){
 		while(__atomic_load_n(&pthread_initialized,__ATOMIC_ACQUIRE)!=2);
 		return;
 	}
+#if defined(__x86_64__)
+	main_thread.self=&main_thread;
+#endif
 	main_thread.tid=current_tid();
 	main_thread.tgid=(int)syscall(SYS_getpid,0,0,0,0,0,0);
 	main_thread.cancel_state=PTHREAD_CANCEL_ENABLE;
@@ -321,6 +327,9 @@ int pthread_create(
 	}
 	if(unlikely(attr->stack_size<PTHREAD_STACK_MIN))return EINVAL;
 	if(unlikely(!(thread=calloc(1,sizeof(*thread)))))return ENOMEM;
+#if defined(__x86_64__)
+	thread->self=thread;
+#endif
 	thread->stack_size=attr->stack_size;
 	if(unlikely(!(thread->stack=malloc(thread->stack_size)))){
 		free(thread);

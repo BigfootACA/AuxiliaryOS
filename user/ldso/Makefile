@@ -15,6 +15,11 @@ ldso-text-segment := 0x20000000
 else
 ldso-text-segment := 0x20000000
 endif
+ifeq ($(ARCH),x86_64)
+ldso-address-flags := -Wl,--image-base=$(ldso-text-segment)
+else
+ldso-address-flags := -Wl,-Ttext-segment=$(ldso-text-segment)
+endif
 
 $(O)/user/ldso.elf: $(target-user-ldso)
 	@mkdir -p $$(dirname $@)
@@ -30,7 +35,7 @@ $(O)/user/ldso.elf: $(target-user-ldso)
 		-Wl,--no-dynamic-linker \
 		-Wl,-z,max-page-size=4096 \
 		-Wl,-z,common-page-size=4096 \
-		-Wl,-Ttext-segment=$(ldso-text-segment) \
+		$(ldso-address-flags) \
 		-Wl,-e,ldso_start \
 		$^ \
 		$(default-libs) \
@@ -99,6 +104,7 @@ $(O)/user/libdlopen-user.so: $(target-user-dlopen-user)
 
 target-user-dlopen-tls += $(O)/user/ldso/tests/tls-plugin.c.o
 target-flags-user-libdlopen-tls.so += -Wl,-soname,libdlopen-tls.so
+target-flags-user-libdlopen-tls.so += -Wl,--unresolved-symbols=ignore-all
 $(O)/user/libdlopen-tls.so: $(target-user-dlopen-tls)
 
 target-user-dlopen-bad += $(O)/user/ldso/tests/bad-plugin.c.o

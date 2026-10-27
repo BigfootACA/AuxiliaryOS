@@ -118,7 +118,10 @@ int ldso_main(void*sp_arg){
 	}
 	ldso_load_context_init(&context);
 	if(ldso_load_dependencies(main_mod,&context)!=0){
-		ldso_write_err("ld.so: cannot load main dependencies\n");
+		(void)ldso_error_copy(message,sizeof(message));
+		ldso_write_err("ld.so: cannot load main dependencies: ");
+		ldso_write_err(message);
+		ldso_write_err("\n");
 		ldso_load_rollback(&context);
 		ldso_exit(127);
 	}
@@ -151,6 +154,9 @@ int ldso_main(void*sp_arg){
 	return 0;
 }
 
+#if defined(__x86_64__)
+__attribute__((force_align_arg_pointer))
+#endif
 void ldso_start(void*sp){
 	ldso_main(sp);
 }

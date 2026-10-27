@@ -443,7 +443,10 @@ static Elf_Addr ldso_find_module_sym(ldso_module*mod,uint32_t sym,const char*nam
 }
 
 static int is_tls_reloc(uint32_t type){
-#if __SIZEOF_POINTER__==8
+#if defined(__x86_64__)
+	return type==R_X86_64_DTPMOD64||type==R_X86_64_DTPOFF64||
+		type==R_X86_64_TPOFF64||type==R_X86_64_TLSDESC;
+#elif defined(__aarch64__)
 	return type==R_AARCH64_TLS_DTPMOD||type==R_AARCH64_TLS_DTPREL||
 		type==R_AARCH64_TLS_TPREL||type==R_AARCH64_TLSDESC;
 #else

@@ -4,6 +4,9 @@
 #include<stddef.h>
 #include"libc/libc.h"
 
+#if defined(__x86_64__)
+__attribute__((force_align_arg_pointer))
+#endif
 int user_crt_start(void*arg){
 	int ret;
 	uintn_t*stack=arg;
