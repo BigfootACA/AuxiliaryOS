@@ -5,6 +5,7 @@
 #include"../../gui/tests/window-fake.h"
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/lvgl-dialog.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
 #include<stdio.h>
@@ -83,9 +84,12 @@ static lv_obj_t*value_row(size_t index){
 }
 
 static void save_dialog(aux_lv_window*window){
-	lv_obj_t*footer=app.dialog?lv_msgbox_get_footer(app.dialog):NULL;
-	lv_obj_t*button=footer?lv_obj_get_child(footer,0):NULL;
+	lv_obj_t*content=aux_lv_dialog_content(app.dialog);
+	lv_obj_t*panel=content?lv_obj_get_parent(content):NULL;
+	lv_obj_t*footer=panel?lv_obj_get_child(panel,-1):NULL;
+	lv_obj_t*button=footer?lv_obj_get_child(footer,-1):NULL;
 	if(button)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
+	if(app.input)lv_obj_send_event(app.input,LV_EVENT_READY,NULL);
 	check(aux_lv_window_poll(window,250)==0,"dialog changes finish rendering");
 }
 
@@ -108,6 +112,7 @@ static void test_window(void){
 		window_fake_fini(&window_mock);
 		return;
 	}
+	window_mock.accessibility_client=aux_lv_window_client(window)->id;
 	screen=aux_lv_window_screen(window);
 	(void)aux_m3_theme_init(lv_obj_get_display(screen),SHELL_PREFS_THEME_DARK);
 	aux_lv_fonts_apply(lv_obj_get_display(screen));
@@ -281,6 +286,9 @@ static void test_window(void){
 		save_dialog(window);
 	}
 	check(app.status[0]&&!app.hive.dirty,"failed import reports an error and leaves a clean model");
+	check(app.dialog&&aux_lv_dialog_complete(app.dialog,AUX_LV_DIALOG_CANCEL)==0&&
+		aux_lv_window_poll(window,250)==0&&!app.dialog,
+		"cancel the failed import before using its modal parent");
 	check(activate(window,"New value"),"perform a successful edit after failed import");
 	if(app.dialog&&app.input&&app.second_input){
 		lv_textarea_set_text(app.input,"Unrelated");
@@ -299,8 +307,26 @@ static void test_window(void){
 	check(regedit_get_value(&reopened,"Foo\\Nested","Unrelated",&value)==0,
 		"the unrelated GUI edit is committed");
 	regedit_data_free(&value),regedit_close(&reopened);
-	registry_editor_destroy(&app);
+	check(activate(window,"New key"),"open a form before cancel-versus-ready");
+	if(app.dialog&&app.input){
+		lv_textarea_set_text(app.input,"CanceledForm");
+		(void)aux_lv_dialog_complete(app.dialog,AUX_LV_DIALOG_CANCEL);
+		lv_obj_send_event(app.input,LV_EVENT_READY,NULL);
+		check(aux_lv_window_poll(window,250)==0&&!app.dialog&&
+			!regedit_node(&app.hive,"CanceledForm",false),
+			"queued cancel wins over ready without mutating the hive");
+	}
+	check(activate(window,"New key"),"open a form before owner teardown");
+	if(app.dialog&&app.input){
+		lv_textarea_set_text(app.input,"DestroyedForm");
+		lv_obj_send_event(app.input,LV_EVENT_READY,NULL);
+	}
 	aux_lv_window_destroy(window);
+	(void)lv_timer_handler();
+	check(!app.dialog&&!app.input&&!app.second_input&&
+		!regedit_node(&app.hive,"DestroyedForm",false),
+		"owner teardown cancels submission and clears form handles");
+	registry_editor_destroy(&app);
 	window_fake_fini(&window_mock);
 }
 

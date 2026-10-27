@@ -6,6 +6,7 @@
 #include"../regedit/regedit.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/lvgl-material.h>
+#include<gui/lvgl-dialog.h>
 #include<lvgl.h>
 
 #define REGISTRY_PATH_MAX 1024U
@@ -54,7 +55,7 @@ typedef struct registry_editor_app{
 	lv_obj_t*value_list;
 	lv_obj_t*status_label;
 	aux_m3_vlist*value_vlist;
-	lv_obj_t*dialog;
+	aux_lv_dialog*dialog;
 	lv_obj_t*input;
 	lv_obj_t*second_input;
 	registry_dialog_kind dialog_kind;

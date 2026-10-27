@@ -196,6 +196,13 @@ static int window_fake_accessibility_set(window_fake*fake,ipcbus_view args,gui_w
 	const void*nodes,*text;
 	size_t nodes_length=0,text_length=0;
 	ipcbus_writer*writer;
+	int64_t client=0;
+	(void)window_fake_arg_int(args,"client",&client);
+	if(fake->accessibility_client&&client!=fake->accessibility_client){
+		writer=gui_window_answer_begin(answer);
+		window_fake_put_int(writer,"generation",fake->accessibility_sets+1U);
+		return gui_window_answer_finish(answer);
+	}
 	nodes=ipcbus_view_blob(ipcbus_view_get(args,"nodes"),&nodes_length);
 	text=ipcbus_view_blob(ipcbus_view_get(args,"text"),&text_length);
 	if(nodes_length%sizeof(fake->accessibility_nodes[0])||nodes_length>sizeof(fake->accessibility_nodes)||

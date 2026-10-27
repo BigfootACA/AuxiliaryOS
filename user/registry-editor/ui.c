@@ -47,6 +47,7 @@ int registry_editor_init(registry_editor_app*app,const char*path){
 
 void registry_editor_destroy(registry_editor_app*app){
 	if(!app)return;
+	if(app->dialog)aux_lv_dialog_close(app->dialog);
 	if(app->pending)(void)lv_async_call_cancel(registry_render_async,app);
 	if(app->lists_pending)(void)lv_async_call_cancel(registry_lists_async,app);
 	aux_m3_vlist_destroy(app->value_vlist);
@@ -253,10 +254,34 @@ static void registry_select_value(lv_event_t*event){
 }
 
 static void registry_edit_value(lv_event_t*event);
-static void registry_new_key_save(lv_event_t*event);
-static void registry_new_value_save(lv_event_t*event);
-static void registry_io_save(lv_event_t*event);
-static void registry_edit_save(lv_event_t*event);
+static bool registry_new_key_save(registry_editor_app*app);
+static bool registry_new_value_save(registry_editor_app*app);
+static bool registry_io_save(registry_editor_app*app);
+static bool registry_edit_save(registry_editor_app*app);
+
+typedef struct registry_dialog_build{
+	registry_editor_app*app;
+	const char*label;
+	const char*initial;
+	bool second;
+	registry_dialog_kind kind;
+}registry_dialog_build;
+
+static void registry_dialog_build_content(lv_obj_t*content,void*opaque){
+	registry_dialog_build*build=opaque;
+	registry_editor_app*app=build->app;
+	app->input=aux_m3_text_field_input(aux_m3_text_field(content,build->label,NULL));
+	if(build->initial)lv_textarea_set_text(app->input,build->initial);
+	app->second_input=NULL;
+	if(build->second){
+		app->second_input=aux_m3_text_field_input(aux_m3_text_field(content,
+			build->kind==REGISTRY_DIALOG_IMPORT||build->kind==REGISTRY_DIALOG_EXPORT?
+			_("Registry prefix"):_("Value"),NULL));
+		lv_textarea_set_max_length(app->second_input,65535);
+		if(build->kind==REGISTRY_DIALOG_IMPORT||build->kind==REGISTRY_DIALOG_EXPORT)
+			lv_textarea_set_text(app->second_input,app->hive.prefix?:"");
+	}
+}
 
 static int32_t registry_value_height(size_t index,void*opaque){
 	(void)index,(void)opaque;
@@ -342,45 +367,52 @@ int registry_editor_reload(registry_editor_app*app){
 	return 0;
 }
 
-static void registry_dialog_cancel(lv_event_t*event){
-	registry_editor_app*app=lv_event_get_user_data(event);
-	if(app->dialog)aux_m3_dialog_close(app->dialog);
+static void registry_dialog_done(
+	void*opaque,aux_lv_dialog_response response,const char*text
+){
+	registry_editor_app*app=opaque;
+	(void)text,(void)response;
 	app->dialog=NULL,app->input=app->second_input=NULL;
 	free(app->edit_name),app->edit_name=NULL;
 	app->dialog_kind=REGISTRY_DIALOG_NONE;
+}
+
+static bool registry_dialog_submit(void*opaque){
+	registry_editor_app*app=opaque;
+	if(app->dialog_kind==REGISTRY_DIALOG_NEW_KEY)return registry_new_key_save(app);
+	if(app->dialog_kind==REGISTRY_DIALOG_NEW_VALUE)return registry_new_value_save(app);
+	if(app->dialog_kind==REGISTRY_DIALOG_EDIT_VALUE)return registry_edit_save(app);
+	return registry_io_save(app);
+}
+
+static void registry_dialog_ready(lv_event_t*event){
+	registry_editor_app*app=lv_event_get_user_data(event);
+	(void)aux_lv_dialog_complete(app->dialog,AUX_LV_DIALOG_ACCEPT);
 }
 
 static void open_input_dialog(
 	registry_editor_app*app,registry_dialog_kind kind,
 	const char*title,const char*label,const char*initial,bool second
 ){
-	lv_event_cb_t save_callback=registry_io_save;
+	registry_dialog_build build={app,label,initial,second,kind};
 	app->dialog_kind=kind;
-	app->dialog=aux_m3_dialog(app->screen,title,NULL);
-	app->input=aux_m3_text_field_input(aux_m3_text_field(app->dialog,label,NULL));
+	app->dialog=aux_lv_dialog_show(
+		aux_lv_window_for_display(lv_obj_get_display(app->screen)),
+		&(struct aux_lv_dialog_options){
+			.kind=AUX_LV_DIALOG_CUSTOM,.title=title,
+			.cancel_label=_("Cancel"),
+			.accept_label=_("Save"),.submit=registry_dialog_submit,
+			.build=registry_dialog_build_content,.build_opaque=&build,
+		},registry_dialog_done,app
+	);
+	if(!app->dialog)return;
 	if(kind==REGISTRY_DIALOG_EDIT_VALUE&&app->edit_type==hive_t_REG_MULTI_SZ)
 		lv_textarea_set_one_line(app->input,false);
-	if(initial)lv_textarea_set_text(app->input,initial);
 	lv_textarea_set_max_length(app->input,65535);
-	app->second_input=NULL;
-	if(second){
-		app->second_input=aux_m3_text_field_input(
-			aux_m3_text_field(app->dialog,
-				kind==REGISTRY_DIALOG_IMPORT||kind==REGISTRY_DIALOG_EXPORT?
-				_("Registry prefix"):_("Value"),NULL)
-		);
-		lv_textarea_set_max_length(app->second_input,65535);
-		if(kind==REGISTRY_DIALOG_IMPORT||kind==REGISTRY_DIALOG_EXPORT){
-			lv_textarea_set_text(app->second_input,app->hive.prefix?:"");
-		}
-	}
-	if(kind==REGISTRY_DIALOG_NEW_KEY)save_callback=registry_new_key_save;
-	else if(kind==REGISTRY_DIALOG_NEW_VALUE)save_callback=registry_new_value_save;
-	else if(kind==REGISTRY_DIALOG_EDIT_VALUE)save_callback=registry_edit_save;
-	lv_obj_add_event_cb(aux_m3_dialog_action(app->dialog,_("Save")),
-		save_callback,LV_EVENT_CLICKED,app);
-	lv_obj_add_event_cb(aux_m3_dialog_action(app->dialog,_("Cancel")),
-		registry_dialog_cancel,LV_EVENT_CLICKED,app);
+	lv_obj_add_event_cb(app->input,registry_dialog_ready,LV_EVENT_READY,app);
+	if(app->second_input)
+		lv_obj_add_event_cb(app->second_input,registry_dialog_ready,LV_EVENT_READY,app);
+	lv_group_focus_obj(app->input);
 }
 
 static int registry_commit(registry_editor_app*app){
@@ -421,50 +453,57 @@ static void registry_edit_value(lv_event_t*event){
 	free(text);
 }
 
-static void registry_edit_save(lv_event_t*event){
-	registry_editor_app*app=lv_event_get_user_data(event);
+static bool registry_edit_save(registry_editor_app*app){
 	const char*text=lv_textarea_get_text(app->input);
 	if(regedit_set_text(&app->hive,app->selected,app->edit_name,
 		app->edit_type,text)<0){
 		snprintf(app->status,sizeof(app->status),"%s: %s",
 			_("Invalid value"),strerror(errno));
-	}else (void)registry_commit(app);
-	aux_m3_dialog_close(app->dialog);
-	app->dialog=NULL,app->dialog_kind=REGISTRY_DIALOG_NONE;
-	free(app->edit_name),app->edit_name=NULL;
+		registry_schedule(app);
+		return false;
+	}else if(registry_commit(app)<0){
+		registry_schedule(app);
+		return false;
+	}
 	registry_schedule(app);
+	return true;
 }
 
-static void registry_new_key_save(lv_event_t*event){
-	registry_editor_app*app=lv_event_get_user_data(event);
+static bool registry_new_key_save(registry_editor_app*app){
 	const char*path=lv_textarea_get_text(app->input);
 	char*selected=strdup(path);
-	if(!selected)return;
-	if(regedit_mkdir(&app->hive,path)<0||registry_commit(app)<0)
+	int result;
+	if(!selected)return false;
+	result=regedit_mkdir(&app->hive,path);
+	if(!result)result=registry_commit(app);
+	if(result<0){
 		snprintf(app->status,sizeof(app->status),"%s: %s",
 			_("Cannot create key"),strerror(errno));
-	else free(app->selected),app->selected=selected,selected=NULL;
+		free(selected);
+		registry_schedule(app);
+		return false;
+	}
+	free(app->selected),app->selected=selected,selected=NULL;
 	free(selected),app->child_page=0;
-	aux_m3_dialog_close(app->dialog);
-	app->dialog=NULL,app->dialog_kind=REGISTRY_DIALOG_NONE;
 	registry_schedule(app);
+	return true;
 }
 
-static void registry_new_value_save(lv_event_t*event){
-	registry_editor_app*app=lv_event_get_user_data(event);
+static bool registry_new_value_save(registry_editor_app*app){
 	const char*name=lv_textarea_get_text(app->input);
 	const char*value=lv_textarea_get_text(app->second_input);
 	if(regedit_set_text(&app->hive,app->selected,name,hive_t_REG_SZ,value)<0||
-		registry_commit(app)<0)
+		registry_commit(app)<0){
 		snprintf(app->status,sizeof(app->status),"%s: %s",
 			_("Cannot create value"),strerror(errno));
-	aux_m3_dialog_close(app->dialog);
-	app->dialog=NULL,app->dialog_kind=REGISTRY_DIALOG_NONE;
+		registry_schedule(app);
+		return false;
+	}
 	registry_schedule(app);
+	return true;
 }
 
-static void registry_io_save(lv_event_t*event){
-	registry_editor_app*app=lv_event_get_user_data(event);
+static bool registry_io_save(registry_editor_app*app){
 	const char*path=lv_textarea_get_text(app->input);
 	registry_dialog_kind kind=app->dialog_kind;
 	int result;
@@ -472,19 +511,21 @@ static void registry_io_save(lv_event_t*event){
 		(!lv_textarea_get_text(app->second_input)[0]||
 		regedit_set_prefix(&app->hive,lv_textarea_get_text(app->second_input))<0)){
 		snprintf(app->status,sizeof(app->status),"%s",_("Invalid registry prefix"));
-		return;
+		return false;
 	}
 	if(kind==REGISTRY_DIALOG_IMPORT)
 		result=regedit_import(&app->hive,path,"");
 	else if(kind==REGISTRY_DIALOG_EXPORT)
 		result=regedit_export(&app->hive,app->selected,path);
 	else result=registry_editor_open(app,path);
-	if(result<0||(kind==REGISTRY_DIALOG_IMPORT&&registry_commit(app)<0))
+	if(result<0||(kind==REGISTRY_DIALOG_IMPORT&&registry_commit(app)<0)){
 		snprintf(app->status,sizeof(app->status),"%s: %s",
 			_("File operation failed"),strerror(errno));
-	aux_m3_dialog_close(app->dialog);
-	app->dialog=NULL,app->dialog_kind=REGISTRY_DIALOG_NONE;
+		registry_schedule(app);
+		return false;
+	}
 	registry_schedule(app);
+	return true;
 }
 
 static void registry_open_clicked(lv_event_t*event){
