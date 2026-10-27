@@ -2,6 +2,7 @@
 
 #include"system-monitor-private.h"
 #include<gui/lvgl-app-host.h>
+#include<gui/lvgl-dialog.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
@@ -52,7 +53,7 @@ typedef struct sysmon_ctx{
 	lv_obj_t*details;
 	lv_obj_t*details_text;
 	lv_obj_t*snackbar;
-	lv_obj_t*dialog;
+	aux_lv_dialog*dialog;
 	lv_obj_t*card_extras[SYSMON_CARD_COUNT];
 	unsigned card_count;
 	bool cards_collapsed;
@@ -145,6 +146,14 @@ static void sysmon_dialog_confirm(lv_event_t*event){
 		snprintf(sysmon_main.model.error,sizeof(sysmon_main.model.error),"signal: %s",strerror(errno));
 	(void)system_monitor_model_refresh(&sysmon_main.model,true);
 	sysmon_schedule();
+}
+
+static void sysmon_dialog_done(
+	void*opaque,aux_lv_dialog_response response,const char*text
+){
+	(void)opaque,(void)text;
+	if(response==AUX_LV_DIALOG_CANCEL)sysmon_dialog_cancel(NULL);
+	else if(response==AUX_LV_DIALOG_ACCEPT)sysmon_dialog_confirm(NULL);
 }
 
 static void sysmon_dismiss_error(lv_event_t*event){
@@ -514,26 +523,28 @@ static void sysmon_draw_snackbar(void){
 static void sysmon_draw_dialog(void){
 	const system_monitor_model*model=&sysmon_main.model;
 	const system_monitor_identity*identity=&model->confirmation_identity;
-	lv_obj_t*button;
 	char text[SYSTEM_MONITOR_NAME_MAX+32];
 	if(model->confirmation==sysmon_main.dialog_kind)return;
 	if(sysmon_main.dialog){
-		aux_m3_dialog_close(sysmon_main.dialog);
+		aux_lv_dialog_close(sysmon_main.dialog);
 		sysmon_main.dialog=NULL;
 	}
 	sysmon_main.dialog_kind=model->confirmation;
 	if(model->confirmation==SYSTEM_MONITOR_CONFIRM_NONE)return;
 	snprintf(text,sizeof(text),"%s (%d)",identity->name,(int)identity->pid);
-	sysmon_main.dialog=aux_m3_dialog(
-		NULL,model->confirmation==SYSTEM_MONITOR_CONFIRM_KILL?_("Kill"):_("Terminate"),text
+	sysmon_main.dialog=aux_lv_dialog_show(
+		aux_lv_window_for_display(lv_obj_get_display(sysmon_main.screen)),
+		&(struct aux_lv_dialog_options){
+			.kind=AUX_LV_DIALOG_CONFIRM,
+			.title=model->confirmation==SYSTEM_MONITOR_CONFIRM_KILL?
+				_("Kill"):_("Terminate"),
+			.message=text,
+			.cancel_label=_("Cancel"),
+			.accept_label=model->confirmation==SYSTEM_MONITOR_CONFIRM_KILL?
+				_("Kill"):_("Terminate"),
+		},sysmon_dialog_done,NULL
 	);
-	button=aux_m3_dialog_action(sysmon_main.dialog,_("Cancel"));
-	lv_obj_add_event_cb(button,sysmon_dialog_cancel,LV_EVENT_CLICKED,NULL);
-	button=aux_m3_dialog_action(
-		sysmon_main.dialog,model->confirmation==SYSTEM_MONITOR_CONFIRM_KILL?_("Kill"):_("Terminate")
-	);
-	lv_obj_set_style_text_color(button,aux_m3_scheme_current()->error,0);
-	lv_obj_add_event_cb(button,sysmon_dialog_confirm,LV_EVENT_CLICKED,NULL);
+	if(!sysmon_main.dialog)return;
 }
 
 static int32_t sysmon_row_height(void){
@@ -660,7 +671,7 @@ void sysmon_build(lv_obj_t*screen,void*opaque){
 	sysmon_main.drawn_generation=0;
 	sysmon_main.drawn_selected=SYSTEM_MONITOR_NO_INDEX;
 	/* A rebuild cleans the screen, but a dialog lives on the top layer. */
-	if(sysmon_main.dialog)aux_m3_dialog_close(sysmon_main.dialog);
+	if(sysmon_main.dialog)aux_lv_dialog_close(sysmon_main.dialog);
 	sysmon_main.dialog=NULL;
 	sysmon_main.dialog_kind=SYSTEM_MONITOR_CONFIRM_NONE;
 	if(!sysmon_ticker)sysmon_ticker=lv_timer_create(sysmon_tick,SYSMON_TICK_MS,NULL);
