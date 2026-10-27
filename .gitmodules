@@ -10,6 +10,15 @@
 [submodule "libs/webp/upstream"]
 	path = libs/webp/upstream
 	url = https://chromium.googlesource.com/webm/libwebp
+[submodule "libs/giflib/upstream"]
+	path = libs/giflib/upstream
+	url = https://git.code.sf.net/p/giflib/code
+[submodule "libs/libpng/upstream"]
+	path = libs/libpng/upstream
+	url = https://github.com/pnggroup/libpng.git
+[submodule "libs/qoi/upstream"]
+	path = libs/qoi/upstream
+	url = https://github.com/phoboslab/qoi.git
 [submodule "libs/libzip/upstream"]
 	path = libs/libzip/upstream
 	url = https://github.com/nih-at/libzip.git
@@ -46,3 +55,6 @@
 [submodule "libs/micropython/upstream"]
 	path = libs/micropython/upstream
 	url = https://github.com/micropython/micropython.git
+[submodule "libs/jpeg-turbo/upstream"]
+	path = libs/jpeg-turbo/upstream
+	url = https://github.com/libjpeg-turbo/libjpeg-turbo.git

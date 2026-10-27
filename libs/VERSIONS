@@ -7,11 +7,16 @@ libs/libcxx/upstream 948bffa951cf143da5f4caa461b25ce76fa137d0 948bffa
 libs/libfdt/upstream 039a99414e778332d8f9c04cbd3072e1dcc62798 v1.7.0
 libs/libyaml/upstream 2c891fc7a770e8ba2fec34fc6b545c672beb37e6 0.2.5
 libs/libzip/upstream 6f8a0cdd24a0dc6cce9dac4a7679da784ab124ea v1.11.4
+libs/jpeg-turbo/upstream c85e6b905bf237038faa936dab160ebfc5da0344 3.2.0
+libs/giflib/upstream edff4aed17f857442ab0cac31566572ba08f93d3 6.1.3
+libs/libpng/upstream cd952f49f95bb27154ae77dbb103032d95f6e580 v1.6.59
 libs/lua/upstream 6e22fedb74cf0c9b6656e9fce8b7331db847c605 v5.4.8
 libs/mbedtls/upstream 068ff080b369adfac81509f9b57b2afabaf82dc5 mbedtls-3.6.7
 libs/micropython/upstream 647c8b96cae7e202c7a020395b7cfe65e5b8ce04 v1.26.1
 libs/monocypher/upstream 0d85f98c9d9b0227e42cf795cb527dff372b40a4 4.0.2
 libs/nanosvg/upstream 419782d3d16e88cfa0695aa0b86c956352846712 419782d
+# QOI has no release tag; pin its master commit.
+libs/qoi/upstream ffb2d2cb74a1de60819b21b939f7209aa53e91c1 master-ffb2d2c
 libs/quickjs/upstream 3c9afc9943323ee9c7dbd123c0cd991448f4b6c2 v0.10.1
 libs/tinycc/upstream e23dabed154a8495f3ac1ff3cc9d04fa1c207893 e23dabed
 libs/webp/upstream 4fa21912338357f89e4fd51cf2368325b59e9bd9 v1.6.0

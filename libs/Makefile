@@ -5,6 +5,11 @@ include $(TOPDIR)/libs/boot-fdt/Makefile
 include $(TOPDIR)/libs/stb/Makefile
 include $(TOPDIR)/libs/image/Makefile
 include $(TOPDIR)/libs/webp/Makefile
+include $(TOPDIR)/libs/jpeg-turbo/Makefile
+include $(TOPDIR)/libs/giflib/Makefile
+include $(TOPDIR)/libs/libpng/Makefile
+include $(TOPDIR)/libs/zlib/Makefile
+include $(TOPDIR)/libs/qoi/Makefile
 include $(TOPDIR)/libs/uefi-decompress/Makefile
 include $(TOPDIR)/libs/mbedtls/Makefile
 include $(TOPDIR)/libs/monocypher/Makefile
