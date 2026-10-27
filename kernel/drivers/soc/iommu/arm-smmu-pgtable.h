@@ -11,6 +11,7 @@
 #include<stddef.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/soc/dma.h>
+#include<kernel/task/wait-event.h>
 
 #define ARM_LPAE_PAGE_SHIFT 12U
 #define ARM_LPAE_PAGE_SIZE  BIT(ARM_LPAE_PAGE_SHIFT)
@@ -44,10 +45,14 @@ struct arm_lpae_pgtable{
 	device*dev;
 	arm_lpae_page*pages;
 	arm_lpae_page*root;
+	arm_lpae_page*last_leaf;
+	uint64_t last_base;
 	uint64_t pa_mask;
 	uint8_t iova_bits;
 	uint8_t start_level;
+	uint32_t lifecycle;
 	spinlock lock;
+	wait_queue idle;
 };
 
 extern int arm_lpae_pgtable_init(arm_lpae_pgtable *table,device *dev,unsigned iova_bits,uint64_t pa_mask);

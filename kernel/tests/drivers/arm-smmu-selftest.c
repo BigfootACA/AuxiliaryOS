@@ -116,7 +116,7 @@ destroy:
 }
 
 
-static int arm_smmu_block_selftest(void)
+static __attribute__((noinline)) int arm_smmu_block_selftest(void)
 {
 	arm_lpae_pgtable table;
 	device dev = { 0 };
@@ -181,8 +181,47 @@ static int arm_smmu_block_selftest(void)
 		if (r)
 			goto destroy;
 	}
+	r = arm_lpae_map(&table, block - PAGE_SIZE, 0x40000000,
+			 2 * PAGE_SIZE, prot | IOMMU_PAGE_ONLY);
+	if (r)
+		goto destroy;
+	if (arm_lpae_iova_to_phys(&table, block - 1) != 0x40000000 + PAGE_SIZE - 1 ||
+	    arm_lpae_iova_to_phys(&table, block + 17) != 0x40000000 + PAGE_SIZE + 17 ||
+	    arm_lpae_unmap(&table, block - PAGE_SIZE, PAGE_SIZE) != PAGE_SIZE ||
+	    arm_lpae_iova_to_phys(&table, block - PAGE_SIZE) != UINT64_MAX ||
+	    arm_lpae_iova_to_phys(&table, block) != 0x40000000 + PAGE_SIZE ||
+	    arm_lpae_map(&table, block - PAGE_SIZE, 0x50000000, PAGE_SIZE, prot) ||
+	    arm_lpae_iova_to_phys(&table, block - PAGE_SIZE) != 0x50000000 ||
+	    arm_lpae_unmap(&table, block - PAGE_SIZE, 2 * PAGE_SIZE) != 2 * PAGE_SIZE)
+		r = EIO;
 destroy:
 	arm_lpae_pgtable_destroy(&table);
+	return r;
+}
+
+static __attribute__((noinline)) int arm_smmu_lifecycle_selftest(void)
+{
+	arm_lpae_pgtable table;
+	device dev = { 0 };
+	const uint64_t iova = 0x200000, page = ARM_LPAE_PAGE_SIZE, block = BIT(21);
+	const unsigned int prot = IOMMU_READ | IOMMU_WRITE | IOMMU_NOEXEC;
+	int r = arm_lpae_pgtable_init(&table, &dev, 32, UINT64_C(0x0000ffffffffffff));
+
+	if (r)
+		return r;
+	r = arm_lpae_map(&table, iova, 0x10000000, page, prot | IOMMU_PAGE_ONLY);
+	if (!r && arm_lpae_iova_to_phys(&table, iova) != 0x10000000)
+		r = EIO;
+	if (!r && arm_lpae_unmap(&table, iova, page) != page)
+		r = EIO;
+	if (!r)
+		r = arm_lpae_map(&table, iova, 0x40000000, block, prot);
+	if (!r && arm_lpae_iova_to_phys(&table, iova + 1234) != 0x40000000 + 1234)
+		r = EIO;
+	arm_lpae_pgtable_destroy(&table);
+	if (!r && (table.root || table.pages || table.last_leaf ||
+		arm_lpae_iova_to_phys(&table, iova) != UINT64_MAX))
+		r = EIO;
 	return r;
 }
 
@@ -782,6 +821,7 @@ static int arm_smmu_selftest(void){
 	}
 	check(arm_smmu_pgtable_selftest()==0,"stage-1 DMA permissions and nonidentity RAM translations");
 	check(arm_smmu_block_selftest()==0,"large leaves, rollback and page-table reuse");
+	check(arm_smmu_lifecycle_selftest()==0,"page-table cache invalidation and destroy lifecycle");
 	check(arm_smmu_iova_selftest()==0,"free IOVA search skips scattered and long mapped runs");
 	check(smmu_fault_selftest()==0,"bounded fault storm reporting and queued teardown");
 	log_info("=== ARM SMMU self test: %u passed, %u failed ===",passed,failed);
