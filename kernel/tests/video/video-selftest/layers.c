@@ -342,6 +342,7 @@ void test_display_owned_layer(void){
 
 void test_window_compositor(void){
 	uint8_t output[64];
+	unsigned flush_calls;
 	screen*bottom_screen,*top_screen,*resized_screen;
 	window_compositor*compositor=NULL,*duplicate=NULL;
 	window*bottom=NULL,*top=NULL,*duplicate_window=NULL;
@@ -440,6 +441,12 @@ void test_window_compositor(void){
 		window_compositor_hit_test(compositor,1,1,&info)==0&&info.config.id==1,
 		"hidden windows neither render nor receive hit tests"
 	);
+	flush_calls=test.flush_calls;
+	check(
+		window_lower(top)==0&&window_raise(top)==0&&test.flush_calls==flush_calls&&
+		window_compositor_hit_test(compositor,1,1,&info)==0&&info.config.id==1,
+		"hidden restacks preserve ordering without composing the output"
+	);
 	check(
 		window_set_visible(top,true)==0&&window_set_opacity(top,255)==0&&window_move(top,1,1)==0&&window_resize(top,3,1)==0&&
 			window_get_info(top,&info)==0&&info.config.width==3&&
@@ -497,6 +504,7 @@ void test_window_borders(void){
 	void*frame_storage,*content_storage,*layer_storage;
 	size_t content_buffer_size,content_stride;
 	uint64_t content_generation;
+	unsigned flush_calls;
 	window_compositor*compositor=NULL;
 	window_desktop*first_desktop=NULL,*second_desktop=NULL;
 	window*first=NULL,*second=NULL,*rounded=NULL;
@@ -648,6 +656,18 @@ void test_window_borders(void){
 	);
 	display_put_screen(layer_screen);
 	layer_screen=NULL;
+	flush_calls=test.flush_calls;
+	check(
+		window_set_border(first,1,color_white)==0&&window_resize(first,3,2)==0&&
+		test.flush_calls==flush_calls&&
+		content->generation==content_generation&&first->buffer==frame_storage,
+		"unchanged border and geometry do not compose or flush the display"
+	);
+	check(
+		window_raise(first)==0&&window_lower(first)==0&&
+		test.flush_calls==flush_calls,
+		"restacking the existing ordering extreme does not flush the display"
+	);
 	check(
 		window_set_border(first,2,color_purple)==0&&
 		window_get_screen(first)==content&&window_get_info(first,&info)==0&&

@@ -948,6 +948,11 @@ static int window_restack(window*win,bool raise){
 		r=window_begin_update(win,&compositor);
 		if(!r){
 			r=window_read_layer_state(win,&state);
+			if(!r&&!win->system_cursor&&win!=compositor->modal&&
+				state.z==(raise?compositor->next_top_z-1:compositor->next_bottom_z+1)){
+				window_end_update(compositor);
+				return 0;
+			}
 			if(!r)r=window_layer_mapped_area(win,&mapped);
 			if(!r)r=window_order_reserve(compositor,raise,false,&z,&sequence);
 			if(!r){
@@ -968,7 +973,7 @@ static int window_restack(window*win,bool raise){
 		task_msleep(1);
 		spins++;
 	}
-	if(r||win->system_cursor)return r;
+	if(r||win->system_cursor||!state.visible)return r;
 	if(!compositor)RET(ENODEV);
 	/*
 	 * Hit testing already uses the new z. Scanout stays stale until this

@@ -589,6 +589,11 @@ static int window_surface_replace_retry(
 	for(;;){
 		r=window_begin_update(win,&compositor);
 		if(!r){
+			if(width==win->content.width&&height==win->content.height&&
+				border==win->border_width&&border_color.value==win->border_color.value){
+				window_end_update(compositor);
+				return 0;
+			}
 			have_old=false;
 			r=window_layer_mapped_area(win,&old_area);
 			if(r==ERANGE)r=0;

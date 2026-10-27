@@ -258,6 +258,10 @@ static void test_idle_poll_policy(void){
 	check(wm_state_poll_timeout(&state,0)==0&&
 		wm_state_poll_timeout(&state,250)==250,
 		"explicit window manager poll timeouts are preserved");
+	state.show_count=1;
+	check(wm_state_poll_timeout(&state,-1)==0&&wm_state_poll_timeout(&state,250)==0,
+		"queued shows progress without waiting for another input event");
+	state.show_count=0;
 	state.cursor_restack_pending=true;
 	check(wm_state_poll_timeout(&state,-1)==16,
 		"a deferred cursor raise retains bounded retry polling");

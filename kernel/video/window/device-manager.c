@@ -15,7 +15,7 @@
  *                              frame, title, visible, focused, manager}
  *   ManagerAction {action, id, cookie?, ...}: activate {desktop?}, move {x,
  *                              y, defer?}, resize {width, height}, setDesktop
- *                              {desktop}, raise, lower, setVisible {visible},
+ *                              {desktop}, focus {desktop}, raise, lower, setVisible {visible},
  *                              close, injectKey {code, pressed}, setBorder
  *                              {width, argb}
  *   ManagerSnapshot {id, width, height, format, generation?, pixels}
@@ -321,7 +321,7 @@ out:
 	return r;
 }
 
-static int window_manager_activate(window_client*target,bool desktop_too){
+static int window_manager_activate(window_client*target,bool desktop_too,bool raise){
 	window_desktop*desktop;
 	int r=0;
 	if(desktop_too){
@@ -329,7 +329,7 @@ static int window_manager_activate(window_client*target,bool desktop_too){
 		r=window_desktop_activate(desktop);
 		window_desktop_put(desktop);
 	}
-	if(!r)r=window_raise(target->win);
+	if(!r&&raise)r=window_raise(target->win);
 	if(!r)r=window_seat_set_keyboard_focus(target->device->seat,target->win);
 	return r;
 }
@@ -357,9 +357,9 @@ static int window_manager_perform(window_request*request,window_client*target,co
 	int64_t x,y;
 	bool flag;
 	int r;
-	if(!strcmp(action,"activate")){
+	if(!strcmp(action,"activate")||!strcmp(action,"focus")){
 		if((r=window_manager_flag(request,"desktop",&flag)))return r;
-		return window_manager_activate(target,flag);
+		return window_manager_activate(target,flag,!strcmp(action,"activate"));
 	}
 	if(!strcmp(action,"setModal")){
 		if((r=window_arg_require(window_arg_bool(request,"modal",&flag))))return r;

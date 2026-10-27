@@ -1642,6 +1642,15 @@ int gui_window_client_manager_activate(
 	return gui_window_manager_act(client,&args);
 }
 
+int gui_window_client_manager_focus(
+	gui_window_client*client,uint32_t id,bool activate_desktop,uint64_t cookie
+){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"focus",id,cookie)<0)return -1;
+	gui_window_arg_bool(&args,"desktop",activate_desktop);
+	return gui_window_manager_act(client,&args);
+}
+
 int gui_window_client_manager_move(
 	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint64_t cookie
 ){

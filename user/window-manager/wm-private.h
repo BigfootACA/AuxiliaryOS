@@ -47,6 +47,7 @@ enum wm_frame_request{
 #define WM_ICON_POOL_ENTRIES 24U
 #define WM_ICON_DEFAULT_SIZE shell_prefs_px(16U)
 #define WM_ICON_MAX_SIZE 128U
+#define WM_SHOW_QUEUE_MAX 32U
 #define WM_TITLEBAR_RADIUS shell_prefs_px(12U)
 /* A chrome length given at SHELL_PREFS_DPI_DEFAULT, as an LVGL coordinate. */
 #define WM_PX(value) ((int32_t)shell_prefs_px(value))
@@ -76,6 +77,10 @@ struct wm_transient{
 	bool modal;
 	bool fill_parent;
 };
+typedef struct wm_show_request{
+	ipcbus_call*call;
+	uint32_t id;
+}wm_show_request;
 
 typedef enum wm_frame_snap{
 	WM_FRAME_SNAP_NONE,
@@ -254,6 +259,8 @@ struct wm_state{
 	bool launcher_restack_pending;
 	uint64_t cursor_restack_ms;
 	uint32_t raised_focus_id;
+	wm_show_request shows[WM_SHOW_QUEUE_MAX];
+	size_t show_count;
 	/* WM_CHANGE_* bits seen this step, sent to every subscriber when it ends. */
 	uint32_t changes;
 	/* The kernel focus subscribers were last told about. */

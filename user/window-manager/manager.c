@@ -898,7 +898,7 @@ static void wm_restyle_all_chrome(wm_state*state){
 		(void)wm_manager_set_border(
 			state,frame->client_id,frame->client_border_width,wm_border_argb(frame->focused)
 		);
-		(void)wm_present_frame_chrome(frame);
+		frame->chrome_pending=true;
 	}
 }
 
@@ -1324,7 +1324,7 @@ int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible){
 	}
 }
 
-int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop){
+static int wm_manager_focus(wm_state*state,uint32_t id,bool activate_desktop,bool raise){
 	unsigned spins=0;
 	int r;
 	if(state->modal_id&&id!=state->modal_id){
@@ -1334,13 +1334,16 @@ int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop){
 		if(child)id=child;
 	}
 	for(;;){
-		r=gui_window_client_manager_activate(
-			&state->manager,id,activate_desktop,++state->cookie
-		);
+		r=(raise?gui_window_client_manager_activate:gui_window_client_manager_focus)(
+			&state->manager,id,activate_desktop,++state->cookie);
 		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)return r;
 		wm_sleep_ms(1);
 		spins++;
 	}
+}
+
+int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop){
+	return wm_manager_focus(state,id,activate_desktop,true);
 }
 
 static int wm_manager_restack(wm_state*state,uint32_t id){
@@ -1515,8 +1518,6 @@ static void wm_raise_if_focus_changed(wm_state*state){
 			continue;
 		}
 		frame->chrome_pending=true;
-		if(wm_present_frame_chrome(frame)==0)
-			frame->chrome_pending=false;
 	}
 	if(focus_id==state->raised_focus_id&&!transferred)return;
 	if(!focused){
@@ -1722,8 +1723,7 @@ static int wm_update_frame(
 	}
 	if(resized||title_changed||maximized_changed){
 		if(!resized)wm_update_chrome_layout(frame);
-		if(wm_present_frame_chrome(frame)<0)return -1;
-		frame->chrome_pending=false;
+		frame->chrome_pending=true;
 	}
 	if(frame->activate_on_show&&frame->visible){
 		frame->activate_on_show=false;
@@ -2106,17 +2106,8 @@ static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*mess
 		if(wm_manager_set_visible(state,id,true)<0)return wm_bus_error(call,errno);
 		if(wm_manager_activate(state,id,true)<0)return wm_bus_error(call,errno);
 	}
-	/*
-	 * Answer once the window is active: raising the frame and what stays
-	 * over it waits out the compositor each time, longer than the caller's
-	 * timeout while it is busy.
-	 */
-	if(ipcbus_reply(call,0,NULL)<0)return -errno;
-	if(frame&&wm_restack_frame(state,frame)==0){
-		uint32_t child=wm_state_transient_modal_leaf(state,frame->client_id);
-		if(child&&wm_transient_restack_chain(state,frame->client_id)==0)state->raised_focus_id=child;
-		else state->raised_focus_id=frame->client_id;
-	}
+	/* The event loop raises the focused pair after pending calls are answered. */
+	state->raised_focus_id=0;
 	return 0;
 }
 
@@ -2148,26 +2139,64 @@ static int32_t wm_frame_call(ipcbus_call*call,const ipcbus_message*message,wm_st
  * made first if the manager has not seen the window yet, and the two then
  * show together instead of the client showing alone until the manager hears.
  */
-static int32_t wm_on_show(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
-	wm_state*state=userdata;
+static int wm_show_window(wm_state*state,uint32_t id){
 	wm_frame*frame;
-	uint32_t id;
-	(void)bus;
-	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
-	if(!(frame=wm_find_frame(state,id))&&wm_sync_all(state)<0&&errno!=EAGAIN)return wm_bus_error(call,errno);
+	gui_window_manager_window window;
+	if(!wm_find_frame(state,id)){
+		if(gui_window_client_manager_window(
+			&state->manager,WINDOW_QUERY_BY_ID,0,id,0,&window
+		)<0)return -1;
+		if((wm_should_decorate(state,&window)?wm_update_frame(state,&window):
+			wm_apply_mobile_inset(state,&window))<0)return -1;
+	}
 	if((frame=wm_find_frame(state,id))){
 		/* Raise the pair first, so the window appears over the others rather than rising after it shows. */
-		(void)wm_restack_frame(state,frame);
-		if(wm_frame_set_visible(state,frame,true)<0)return wm_bus_error(call,errno);
-	}else if(wm_manager_set_visible(state,id,true)<0)return wm_bus_error(call,errno);
+		if(wm_restack_frame(state,frame)<0)return -1;
+		if(wm_frame_set_visible(state,frame,true)<0)return -1;
+	}else if(wm_manager_set_visible(state,id,true)<0)return -1;
 	/* A new window takes the focus, which the kernel gives only a visible one. */
-	if(wm_manager_activate(state,id,true)<0)return wm_bus_error(call,errno);
-	if(frame&&wm_restack_frame(state,frame)==0){
-		uint32_t child=wm_state_transient_modal_leaf(state,frame->client_id);
-		if(child&&wm_transient_restack_chain(state,frame->client_id)==0)state->raised_focus_id=child;
-		else state->raised_focus_id=frame->client_id;
-	}
+	if(wm_manager_focus(state,id,true,!frame)<0)return -1;
+	state->raised_focus_id=0;
 	return 0;
+}
+
+static int32_t wm_on_show(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	wm_show_request request;
+	(void)bus;
+	if(wm_bus_window(message,&request.id)<0)return wm_bus_error(call,errno);
+	if(state->show_count==WM_SHOW_QUEUE_MAX)return wm_bus_error(call,EBUSY);
+	if(!(request.call=ipcbus_defer(call)))return wm_bus_error(call,errno);
+	state->shows[state->show_count++]=request;
+	return 0;
+}
+
+static void wm_show_remove(wm_state*state,size_t index){
+	state->show_count--;
+	memmove(state->shows+index,state->shows+index+1,
+		(state->show_count-index)*sizeof(state->shows[0]));
+}
+
+static void wm_show_canceled(int bus,int handle,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	(void)bus;(void)handle;
+	for(size_t index=0;index<state->show_count;index++)
+		if(ipcbus_call_id(state->shows[index].call)==message->call_id){
+			(void)ipcbus_reply(state->shows[index].call,-ECANCELED,NULL);
+			wm_show_remove(state,index);
+			break;
+		}
+}
+
+static void wm_show_next(wm_state*state){
+	wm_show_request request;
+	int error;
+	if(!state->show_count)return;
+	request=state->shows[0];
+	wm_show_remove(state,0);
+	error=wm_show_window(state,request.id)<0?errno:0;
+	if(error)(void)wm_bus_error(request.call,error);
+	else (void)ipcbus_reply(request.call,0,NULL);
 }
 
 /*
@@ -2578,9 +2607,12 @@ static int wm_bus_open(wm_state*state){
 		ipcbus_writer_fini(&writer);
 		if(state->workarea_property<0)return -1;
 	}
-	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++)
-		if(ipcbus_create_method(state->bus,state->bus_path,methods[index].name,methods[index].callback,state)<0)
-			return -1;
+	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
+		bool show=methods[index].callback==wm_on_show;
+		int method=ipcbus_create_method_ex(state->bus,state->bus_path,methods[index].name,
+			show?IPCBUS_REG_CANCEL:0,methods[index].callback,state);
+		if(method<0||(show&&ipcbus_method_on_cancel(method,wm_show_canceled)<0))return -1;
+	}
 	if(shell_prefs_watch(state->bus,wm_prefs_saved,state)<0)
 		aux_log(AUX_LOG_WARN,"window-manager","watch prefs: %s",strerror(errno));
 	return 0;
@@ -2823,6 +2855,9 @@ fail:
 
 void wm_state_close(wm_state*state){
 	if(!state)return;
+	for(size_t index=0;index<state->show_count;index++)
+		(void)ipcbus_reply(state->shows[index].call,-ECANCELED,NULL);
+	state->show_count=0;
 	wm_cursor_close(state);
 	wm_resize_preview_close(state);
 	for(size_t index=0;index<state->frame_count;index++)
@@ -2841,6 +2876,7 @@ void wm_state_close(wm_state*state){
 int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 	int limit=timeout_ms;
 	if(!state)return timeout_ms;
+	if(state->show_count)return 0;
 	if(state->cursor_restack_pending||state->launcher_restack_pending)
 		if(limit<0||limit>16)limit=16;
 	for(size_t index=0;index<state->frame_count;index++){
@@ -2864,7 +2900,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	uint64_t started;
 	unsigned manager_events=0;
 	struct window_event manager_event={0};
-	bool bus_readable=false,pending;
+	bool pending;
 	if(!state||!state->running){errno=EINVAL;return -1;}
 	if(wm_refresh_output(state)<0&&errno!=EAGAIN)return -1;
 	started=wm_now_ms();
@@ -2881,8 +2917,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	}
 	ready=poll(fds,count,pending?0:wm_state_poll_timeout(state,timeout_ms));
 	if(ready<0)return -1;
-	if(state->bus>=0&&(fds[1].revents&POLLIN))bus_readable=true;
 	if(fds[0].fd>=0&&fds[0].revents&POLLIN&&gui_bus_dispatch()<0&&errno!=EINTR)return -1;
+	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	/*
 	 * Preserve readiness before manager events can destroy or replace a
 	 * frame.  The frame object is only read again through the live array
@@ -2921,20 +2957,28 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	}else if(manager_events>1){
 		if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
 	}
-	/* Calls come after the window events, so they see the windows as they are now. */
-	if(bus_readable&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
+	/* Include calls that arrived while window events were being handled. */
+	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
+	/* One show between RPC polls keeps queued readers ahead of the next redraw. */
+	wm_show_next(state);
+	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	if(state->launcher_restack_pending)(void)wm_restack_launcher(state);
 	wm_cursor_sync(state);
+	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	wm_raise_if_focus_changed(state);
+	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	if(state->cursor_window)(void)aux_lv_window_dispatch(state->cursor_window);
 	if(state->resize_preview_window)
 		(void)aux_lv_window_dispatch(state->resize_preview_window);
 	for(size_t index=0;index<state->frame_count;index++){
+		/* Callbacks may replace frames; acquire the live pointer afterwards. */
+		if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 		wm_frame*frame=state->frames[index];
 		if(!frame||!frame->alive||!frame->window)continue;
 		if(frame->input_ready)(void)aux_lv_window_dispatch_input(frame->window);
 		if(frame->chrome_pending)(void)wm_flush_frame_chrome(frame);
 	}
+	if(state->bus>=0&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	wm_bus_notify(state);
 	if(timeout_ms!=0){
 		uint64_t elapsed=wm_now_ms()-started;
