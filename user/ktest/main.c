@@ -2250,6 +2250,309 @@ static void test_external_inet_transport(void){
 	if(tcp>=0)close(tcp);
 }
 
+static bool test_bind_interface(int fd,unsigned ifindex){
+	int value=(int)ifindex;
+	return ifindex&&setsockopt(
+		fd,SOL_SOCKET,SO_BINDTOIFINDEX,&value,sizeof(value)
+	)==0;
+}
+
+static void test_self_address_udp4(unsigned ifindex){
+	static const char request[]="self-address UDP request";
+	static const char response[]="self-address UDP response";
+	struct sockaddr_in address={
+		.sin_family=AF_INET,
+		.sin_addr={.s_addr=htonl(UINT32_C(0x0a00020f))},
+	},peer={0};
+	ssize_t sent;
+	socklen_t length=sizeof(address);
+	char buffer[sizeof(request)];
+	bool ok;
+	int receiver=-1,sender=-1;
+	receiver=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	sender=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	ok=receiver>=0&&sender>=0&&bind(
+		receiver,(const struct sockaddr*)&address,sizeof(address)
+	)==0&&getsockname(
+		receiver,(struct sockaddr*)&address,&length
+	)==0&&address.sin_port&&test_bind_interface(sender,ifindex)&&
+		connect(sender,(const struct sockaddr*)&address,sizeof(address))==0;
+	check(ok,"bind a UDP endpoint to the interface address");
+	if(!ok)goto done;
+	ok=send(sender,request,sizeof(request),0)==(ssize_t)sizeof(request);
+	if(ok)length=sizeof(peer),memzero(&peer,sizeof(peer));
+	ok=ok&&test_socket_wait_ready(
+		receiver,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+	)&&recvfrom(
+		receiver,buffer,sizeof(buffer),0,
+		(struct sockaddr*)&peer,&length
+	)==(ssize_t)sizeof(request)&&!memcmp(buffer,request,sizeof(request));
+	check(ok,"receive a UDP datagram sent to the interface address");
+	check(ok&&peer.sin_family==AF_INET&&
+		peer.sin_addr.s_addr==address.sin_addr.s_addr,
+		"preserve the interface address as the local UDP source");
+	check(ok&&peer.sin_port,"preserve the local UDP source port");
+	if(ok){
+		sent=sendto(
+			receiver,response,sizeof(response),0,
+			(struct sockaddr*)&peer,sizeof(peer)
+		);
+		if(sent!=(ssize_t)sizeof(response)){
+			printf("ktest: UDP self-reply: %s\n",strerror(errno));
+			ok=false;
+		}
+	}
+	if(ok){
+		bool ready;
+		ssize_t got;
+		memzero(buffer,sizeof(buffer));
+		ready=test_socket_wait_ready(
+			sender,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		);
+		got=ready?recv(sender,buffer,sizeof(response),0):-1;
+		if(got!=(ssize_t)sizeof(response)||
+			memcmp(buffer,response,sizeof(response))){
+			printf(
+				"ktest: UDP self-reply ready=%d got=%zd errno=%d %s\n",
+				ready,got,errno,strerror(errno)
+			);
+			ok=false;
+		}
+	}
+	check(ok,"reply to a UDP peer through the interface address");
+	done:
+	if(sender>=0)close(sender);
+	if(receiver>=0)close(receiver);
+}
+
+static void test_self_address_tcp4(unsigned ifindex){
+	static const char request[]="self-address TCP request";
+	static const char response[]="self-address TCP response";
+	struct sockaddr_in address={
+		.sin_family=AF_INET,
+		.sin_addr={.s_addr=htonl(UINT32_C(0x0a00020f))},
+	},peer={0};
+	struct pollfd ready={.fd=-1,.events=POLLOUT};
+	socklen_t length=sizeof(address);
+	char buffer[sizeof(response)];
+	bool ok;
+	int accepted=-1,client=-1,listener=-1,error=0,connect_error=0,r;
+	listener=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	ok=listener>=0&&client>=0&&bind(
+		listener,(const struct sockaddr*)&address,sizeof(address)
+	)==0&&listen(listener,1)==0&&getsockname(
+		listener,(struct sockaddr*)&address,&length
+	)==0&&address.sin_port&&test_bind_interface(client,ifindex);
+	check(ok,"listen on the interface address");
+	if(!ok)goto done;
+	errno=0;
+	r=connect(client,(const struct sockaddr*)&address,sizeof(address));
+	connect_error=errno;
+	ok=r==0||errno==EINPROGRESS;
+	if(!ok)printf("ktest: TCP self-connect: %s\n",strerror(connect_error));
+	if(ok&&r<0){
+		ready.fd=client;
+		ok=poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+			(ready.revents&POLLOUT)&&
+			!(ready.revents&(POLLERR|POLLHUP|POLLNVAL));
+		if(ok){
+			length=sizeof(error);
+			ok=getsockopt(
+				client,SOL_SOCKET,SO_ERROR,&error,&length
+			)==0&&!error;
+		}
+	}
+	check(ok,"connect a TCP client to the interface address");
+	if(ok)ok=test_socket_wait_ready(
+		listener,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+	)&&(accepted=accept4(
+		listener,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC
+	))>=0;
+	check(ok,"accept a connection on the interface address");
+	if(ok)length=sizeof(peer),ok=getpeername(
+		accepted,(struct sockaddr*)&peer,&length
+	)==0&&peer.sin_family==AF_INET&&
+		peer.sin_addr.s_addr==address.sin_addr.s_addr;
+	check(ok,"preserve the interface address as the TCP peer");
+	if(ok)ok=test_socket_send_all(
+		client,request,sizeof(request)
+	)&&test_socket_recv_exact(accepted,buffer,sizeof(request))&&
+		!memcmp(buffer,request,sizeof(request));
+	if(!ok)printf("ktest: TCP self-request: %s\n",strerror(errno));
+	if(ok){
+		bool sent=test_socket_send_all(
+			accepted,response,sizeof(response)
+		),got=sent&&test_socket_recv_exact(
+			client,buffer,sizeof(response)
+		);
+		if(!got||memcmp(buffer,response,sizeof(response))){
+			printf(
+				"ktest: TCP self-response sent=%d got=%d errno=%d %s\n",
+				sent,got,errno,strerror(errno)
+			);
+			ok=false;
+		}
+	}
+	check(ok,"exchange a TCP stream over the interface address");
+	done:
+	if(accepted>=0)close(accepted);
+	if(client>=0)close(client);
+	if(listener>=0)close(listener);
+}
+
+static void test_self_address_udp6(unsigned ifindex){
+	static const char request[]="self-address UDPv6 request";
+	static const char response[]="self-address UDPv6 response";
+	struct sockaddr_in6 address={.sin6_family=AF_INET6},peer={0};
+	ssize_t sent;
+	socklen_t length=sizeof(address);
+	char buffer[sizeof(response)];
+	bool ok;
+	int receiver=-1,sender=-1;
+	receiver=socket(AF_INET6,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	sender=socket(AF_INET6,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	ok=receiver>=0&&sender>=0&&
+		inet_pton(AF_INET6,"fd00::15",&address.sin6_addr)==1&&bind(
+		receiver,(const struct sockaddr*)&address,sizeof(address)
+	)==0&&getsockname(
+		receiver,(struct sockaddr*)&address,&length
+	)==0&&address.sin6_port&&test_bind_interface(sender,ifindex)&&
+		connect(sender,(const struct sockaddr*)&address,sizeof(address))==0;
+	check(ok,"bind a UDPv6 endpoint to the interface address");
+	if(!ok)goto done;
+	ok=send(sender,request,sizeof(request),0)==(ssize_t)sizeof(request);
+	if(ok)length=sizeof(peer),memzero(&peer,sizeof(peer));
+	ok=ok&&test_socket_wait_ready(
+		receiver,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+	)&&recvfrom(
+		receiver,buffer,sizeof(buffer),0,
+		(struct sockaddr*)&peer,&length
+	)==(ssize_t)sizeof(request)&&!memcmp(buffer,request,sizeof(request));
+	check(ok,"receive a UDPv6 datagram sent to the interface address");
+	check(ok&&peer.sin6_family==AF_INET6&&
+		!memcmp(&peer.sin6_addr,&address.sin6_addr,sizeof(address.sin6_addr)),
+		"preserve the interface address as the local UDPv6 source");
+	check(ok&&peer.sin6_port,"preserve the local UDPv6 source port");
+	if(ok){
+		sent=sendto(
+			receiver,response,sizeof(response),0,
+			(struct sockaddr*)&peer,sizeof(peer)
+		);
+		if(sent!=(ssize_t)sizeof(response)){
+			printf("ktest: UDPv6 self-reply: %s\n",strerror(errno));
+			ok=false;
+		}
+	}
+	if(ok){
+		bool ready;
+		ssize_t got;
+		memzero(buffer,sizeof(buffer));
+		ready=test_socket_wait_ready(
+			sender,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		);
+		got=ready?recv(sender,buffer,sizeof(response),0):-1;
+		if(got!=(ssize_t)sizeof(response)||
+			memcmp(buffer,response,sizeof(response))){
+			printf(
+				"ktest: UDPv6 self-reply ready=%d got=%zd errno=%d %s\n",
+				ready,got,errno,strerror(errno)
+			);
+			ok=false;
+		}
+	}
+	check(ok,"reply to a UDPv6 peer through the interface address");
+	done:
+	if(sender>=0)close(sender);
+	if(receiver>=0)close(receiver);
+}
+
+static void test_self_address_tcp6(unsigned ifindex){
+	static const char request[]="self-address TCPv6 request";
+	static const char response[]="self-address TCPv6 response";
+	struct sockaddr_in6 address={.sin6_family=AF_INET6},peer={0};
+	struct pollfd ready={.fd=-1,.events=POLLOUT};
+	socklen_t length=sizeof(address);
+	char buffer[sizeof(response)];
+	bool ok;
+	int accepted=-1,client=-1,listener=-1,error=0,connect_error=0,r;
+	listener=socket(AF_INET6,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	client=socket(AF_INET6,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	ok=listener>=0&&client>=0&&
+		inet_pton(AF_INET6,"fd00::15",&address.sin6_addr)==1&&bind(
+		listener,(const struct sockaddr*)&address,sizeof(address)
+	)==0&&listen(listener,1)==0&&getsockname(
+		listener,(struct sockaddr*)&address,&length
+	)==0&&address.sin6_port&&test_bind_interface(client,ifindex);
+	check(ok,"listen on the IPv6 interface address");
+	if(!ok)goto done;
+	errno=0;
+	r=connect(client,(const struct sockaddr*)&address,sizeof(address));
+	connect_error=errno;
+	ok=r==0||errno==EINPROGRESS;
+	if(!ok)printf("ktest: TCPv6 self-connect: %s\n",strerror(connect_error));
+	if(ok&&r<0){
+		ready.fd=client;
+		ok=poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+			(ready.revents&POLLOUT)&&
+			!(ready.revents&(POLLERR|POLLHUP|POLLNVAL));
+		if(ok){
+			length=sizeof(error);
+			ok=getsockopt(
+				client,SOL_SOCKET,SO_ERROR,&error,&length
+			)==0&&!error;
+		}
+	}
+	check(ok,"connect a TCPv6 client to the interface address");
+	if(ok)ok=test_socket_wait_ready(
+		listener,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+	)&&(accepted=accept4(
+		listener,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC
+	))>=0;
+	check(ok,"accept a connection on the IPv6 interface address");
+	if(ok)length=sizeof(peer),ok=getpeername(
+		accepted,(struct sockaddr*)&peer,&length
+	)==0&&peer.sin6_family==AF_INET6&&
+		!memcmp(&peer.sin6_addr,&address.sin6_addr,sizeof(address.sin6_addr));
+	check(ok,"preserve the interface address as the TCPv6 peer");
+	if(ok)ok=test_socket_send_all(
+		client,request,sizeof(request)
+	)&&test_socket_recv_exact(accepted,buffer,sizeof(request))&&
+		!memcmp(buffer,request,sizeof(request));
+	if(!ok)printf("ktest: TCPv6 self-request: %s\n",strerror(errno));
+	if(ok){
+		bool sent=test_socket_send_all(
+			accepted,response,sizeof(response)
+		),got=sent&&test_socket_recv_exact(
+			client,buffer,sizeof(response)
+		);
+		if(!got||memcmp(buffer,response,sizeof(response))){
+			printf(
+				"ktest: TCPv6 self-response sent=%d got=%d errno=%d %s\n",
+				sent,got,errno,strerror(errno)
+			);
+			ok=false;
+		}
+	}
+	check(ok,"exchange a TCPv6 stream over the interface address");
+	done:
+	if(accepted>=0)close(accepted);
+	if(client>=0)close(client);
+	if(listener>=0)close(listener);
+}
+
+static void test_self_address_transport(void){
+	unsigned ifindex=if_nametoindex("eth0");
+	if(!ifindex){
+		check(false,"find the interface for self-address transport checks");
+		return;
+	}
+	test_self_address_udp4(ifindex);
+	test_self_address_tcp4(ifindex);
+	test_self_address_udp6(ifindex);
+	test_self_address_tcp6(ifindex);
+}
+
 static void test_pair_publication_rollback(void){
 	int base,expected,actual;
 	base=open("/dev/null",O_RDONLY);
@@ -10476,6 +10779,7 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--network-external")){
 		printf("ktest: external network transport regression is running\n");
 		test_external_inet_transport();
+		test_self_address_transport();
 		printf("ktest external network: %d passed, %d failed\n",passed,failed);
 		return failed==0?0:1;
 	}
