@@ -43,7 +43,7 @@ struct ath12k_wmi_command{
 
 struct ath12k_wmi_channel{
 	unsigned frequency,power;
-	bool passive;
+	bool passive,radar;
 };
 
 struct ath12k_wmi_mgmt_rx{

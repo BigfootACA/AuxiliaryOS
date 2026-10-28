@@ -109,6 +109,7 @@ static int config(struct ieee80211_hw*hw,uint32_t frequency){
 	if(!r->created||!c||c->flags&IEEE80211_CHAN_DISABLED)return EINVAL;
 	if(r->started&&r->frequency==frequency)return 0;
 	channel.power=c->max_power,channel.passive=c->flags&IEEE80211_CHAN_NO_IR;
+	channel.radar=c->flags&IEEE80211_CHAN_RADAR;
 	if((error=ath12k_wmi_vdev_start(&command,0,&channel,r->chains,r->started)))return error;
 	if((error=ath12k_transport_command(r->ar,&command,&reply)))return error;
 	r->started=true,r->frequency=frequency;
@@ -320,6 +321,7 @@ static int register_radio(struct ath12k_radio*r){
 	for(unsigned i=0;i<r->num_channels;i++)channels[i]=(struct ath12k_wmi_channel){
 		.frequency=r->channels[i].center_freq,.power=r->channels[i].max_power,
 		.passive=r->channels[i].flags&IEEE80211_CHAN_NO_IR,
+		.radar=r->channels[i].flags&IEEE80211_CHAN_RADAR,
 	};
 	if((error=ath12k_wmi_scan_channels(command,r->pdev,channels,r->num_channels)))goto out;
 	r->stage="scan channel list";
@@ -380,6 +382,7 @@ static int update_regulatory(struct ath12k_radio*r){
 	for(unsigned i=0;i<count;i++)list[i]=(struct ath12k_wmi_channel){
 		.frequency=channels[i].center_freq,.power=channels[i].max_power,
 		.passive=channels[i].flags&IEEE80211_CHAN_NO_IR,
+		.radar=channels[i].flags&IEEE80211_CHAN_RADAR,
 	};
 	if((error=ath12k_wmi_scan_channels(command,r->pdev,list,count)))goto out;
 	if((error=ath12k_transport_command(r->ar,command,NULL)))goto out;

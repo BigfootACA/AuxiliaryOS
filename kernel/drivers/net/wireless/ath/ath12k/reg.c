@@ -21,6 +21,7 @@ static void channel_add(const struct ath12k_wmi_radio_caps*mac,
 		/* DFS and firmware NO_IR remain passive indoors. */
 		if((rule->flags&(BIT(1)|BIT(3)))||(!indoor&&(rule->flags&BIT(9))))
 			flags|=IEEE80211_CHAN_NO_IR;
+		if(rule->flags&BIT(3))flags|=IEEE80211_CHAN_RADAR;
 	}
 	if(!found||flags&IEEE80211_CHAN_DISABLED)return;
 	channels[(*count)++]=(struct ieee80211_channel){

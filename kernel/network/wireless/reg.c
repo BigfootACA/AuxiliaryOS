@@ -68,7 +68,7 @@ int cfg80211_regulatory_update(struct wiphy*p,const struct ieee80211_channel*cha
 	if(p->scanning||p->wdev->state!=CFG80211_IDLE)return EBUSY;
 	for(size_t i=0;i<count;i++){
 		if(!channels[i].center_freq||channels[i].max_power<0||channels[i].max_power>255||
-			channels[i].flags&~(IEEE80211_CHAN_DISABLED|IEEE80211_CHAN_NO_IR))return EINVAL;
+			channels[i].flags&~(IEEE80211_CHAN_DISABLED|IEEE80211_CHAN_NO_IR|IEEE80211_CHAN_RADAR))return EINVAL;
 		for(size_t j=0;j<i;j++)if(channels[j].center_freq==channels[i].center_freq)return EINVAL;
 	}
 	ipcbus_writer_init(&w,NULL,0);

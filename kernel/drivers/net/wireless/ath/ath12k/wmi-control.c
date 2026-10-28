@@ -122,7 +122,7 @@ static int channel_words(const struct ath12k_wmi_channel*c,uint32_t words[7]){
 		(f>=5180&&f<=5885&&!(f%5))))return EINVAL;
 	words[0]=(ATH12K_WMI_TAG_CHANNEL<<16)|24;
 	words[1]=words[2]=f,words[3]=0;
-	words[4]=(f<2500?1:0)|(c->passive?BIT(7):0);
+	words[4]=(f<2500?1:0)|((c->passive||c->radar)?BIT(7):0)|(c->radar?BIT(10):0);
 	words[5]=(c->power<<8)|(c->power<<16),words[6]=c->power<<8;
 	for(unsigned i=0;i<7;i++)words[i]=htole32(words[i]);
 	return 0;

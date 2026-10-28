@@ -244,6 +244,9 @@ static int wmi_selftest(void){
 	check(word(control.data,4)==((79U<<16)|12)&&word(control.data,16)==1);
 	check(word(control.data,20)==((18U<<16)|24)&&word(control.data,40)==BIT(7));
 	check(word(control.data,48)==0x1400&&control.length==52);
+	channel.frequency=5260,channel.passive=false,channel.radar=true;
+	check(!ath12k_wmi_scan_channels(&control,1,&channel,1)&&
+		word(control.data,40)==(BIT(7)|BIT(10)));
 	check(!ath12k_wmi_scan_start(&control,3,0xa002,freqs,2,NULL,0,true)&&control.length==232);
 	check(word(control.data,4)==((77U<<16)|156)&&word(control.data,8)==0xa002);
 	check(word(control.data,12)==0xa001&&word(control.data,72)==2);
@@ -349,10 +352,10 @@ static int wmi_selftest(void){
 		reg_channels[13].flags==IEEE80211_CHAN_NO_IR);
 	domain.rules[2].flags=BIT(9)|BIT(3);
 	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,true)&&
-		reg_channels[13].flags==IEEE80211_CHAN_NO_IR);
+		reg_channels[13].flags==(IEEE80211_CHAN_NO_IR|IEEE80211_CHAN_RADAR));
 	domain.rules[2].flags=BIT(3);
 	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,true)&&
-		reg_channels[13].flags==IEEE80211_CHAN_NO_IR);
+		reg_channels[13].flags==(IEEE80211_CHAN_NO_IR|IEEE80211_CHAN_RADAR));
 	domain.rules[2].flags=BIT(11);
 	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,true)&&reg_count==33);
 	merged.low5g=5500;
