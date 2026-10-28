@@ -22,24 +22,26 @@ int qcom_qtee_rpmb_init(qcom_qtee_rpmb*rpmb,rpmb_device*device){
 }
 
 static int read_validate(qcom_qtee_rpmb*rpmb,const uint8_t*p,size_t size,unsigned*frames){
-	unsigned total=qcom_qtee_read32(p+4),offset=qcom_qtee_read32(p+12),sum=0;
-	unsigned count,kind=0;
+	unsigned total=qcom_qtee_read32(p+4),offset=qcom_qtee_read32(p+12);
+	unsigned address,blocks;
+	const uint8_t*f;
 	int r=0;
-	if(!total||total>RPMB_MAX_FRAMES||total>(size-20)/RPMB_FRAME_SIZE||offset<20||offset>size)return EINVAL;
-	count=(total-1U)/rpmb->info.reliable_write_count+1U;
-	if(count>(size-offset)/RPMB_FRAME_SIZE)return EINVAL;
-	for(unsigned i=0;i<count;i++){
-		const uint8_t*f=p+offset+i*RPMB_FRAME_SIZE;
-		unsigned type=frame16(f+510),blocks=type==RPMB_REQ_COUNTER?1U:frame16(f+506);
-		int error=rpmb_readonly_validate(f,RPMB_FRAME_SIZE,(size_t)blocks*RPMB_FRAME_SIZE);
-		log_info("frame=%u type=%#x allowed=%u",i,type,!error);
-		if(error&&!r)r=error;
-		if(i&&kind!=type&&!r)r=EINVAL;
-		kind=type;
-		if(blocks>rpmb->info.reliable_write_count||blocks>total-sum){if(!r)r=EINVAL;}else sum+=blocks;
+	if(!total||total>RPMB_MAX_FRAMES||total>(size-20)/RPMB_FRAME_SIZE||
+		offset<20||offset>size||(offset&3U)||total>(size-offset)/RPMB_FRAME_SIZE)return EINVAL;
+	f=p+offset;
+	address=frame16(f+504),blocks=frame16(f+506);
+	if(frame16(f+510)!=RPMB_REQ_READ)r=EROFS;
+	else r=rpmb_readonly_validate(f,RPMB_FRAME_SIZE,(size_t)total*RPMB_FRAME_SIZE);
+	if((uint64_t)address+blocks>(uint64_t)rpmb->info.blocks_512*2U&&!r)r=ERANGE;
+	log_info("frame=0 type=%#x allowed=%u",frame16(f+510),!r);
+	for(unsigned i=1;i<total;i++){
+		bool empty=true;
+		f=p+offset+i*RPMB_FRAME_SIZE;
+		for(unsigned j=0;j<RPMB_FRAME_SIZE;j++)if(f[j]){empty=false;break;}
+		log_info("frame=%u type=%#x empty=%u allowed=%u",i,frame16(f+510),empty,empty);
+		if(!empty&&!r)r=EROFS;
 	}
-	if(sum!=total&&!r)r=EINVAL;
-	*frames=count;
+	*frames=total;
 	return r;
 }
 
@@ -57,7 +59,7 @@ int qcom_qtee_rpmb_dispatch(qcom_qtee_rpmb*rpmb,void*buffer,size_t size){
 	size_t used=20;
 	int r=0;
 	if(!rpmb||!rpmb->device||!buffer||size<40||size>QCOM_QTEE_RPMB_SIZE)return EINVAL;
-	if(!rpmb->info.reliable_write_count){rpmb->stopped=true;return EINVAL;}
+	if(!rpmb->info.blocks_512){rpmb->stopped=true;return EINVAL;}
 	p=malloc(size*2U);
 	if(!p){memset(buffer,0,size);rpmb->stopped=true;return ENOMEM;}
 	out=p+size;
@@ -68,32 +70,26 @@ int qcom_qtee_rpmb_dispatch(qcom_qtee_rpmb*rpmb,void*buffer,size_t size){
 	memset(out,0,size);
 	qcom_qtee_write32(out,command);
 	if(rpmb->stopped)r=EROFS;
-	else if(command==0x101){
-		if(version!=1&&version!=2)r=ENOTSUP;
-		else{
-			qcom_qtee_write32(out+4,version);
-			qcom_qtee_write32(out+12,rpmb->info.blocks_512);
-			qcom_qtee_write32(out+16,rpmb->info.reliable_write_count);
-			if(version==2)qcom_qtee_write32(out+20,9);
-		}
-	}else if(command==0x103){
+	else if(command==0x102){
 		r=read_validate(rpmb,p,size,&frames);
-		/* Validate the complete private batch before the first transfer. */
-		for(unsigned i=0;!r&&i<frames;i++){
-			const uint8_t*f=p+qcom_qtee_read32(p+12)+i*RPMB_FRAME_SIZE;
-			unsigned blocks=frame16(f+510)==RPMB_REQ_COUNTER?1U:frame16(f+506);
-			size_t bytes=(size_t)blocks*RPMB_FRAME_SIZE;
+		/* Only the first frame reaches storage, after checking the whole tail. */
+		if(!r){
+			const uint8_t*f=p+qcom_qtee_read32(p+12);
+			unsigned address=frame16(f+504);
+			size_t bytes=(size_t)frames*RPMB_FRAME_SIZE;
+			log_info("read start=%u blocks=%u end=%u",address,frames,address+frames);
 			r=rpmb_readonly_route(&rpmb->device->reader,f,RPMB_FRAME_SIZE,out+used,bytes);
-			if(!r){used+=bytes;rpmb->reads++;}
+			if(!r){
+				used+=bytes,rpmb->reads++;
+				log_info("read response_bytes=%zu data_bytes=%u MAC_logged=0",bytes,frames*256U);
+			}
 		}
 	}else r=EROFS;
-	if(command!=0x101){
-		if(command!=0x103||rpmb->stopped)log_refused_frames(p,size);
-		if(r){memset(out+20,0,size-20);used=20;}
-		qcom_qtee_write32(out+4,(uint32_t)-r);
-		qcom_qtee_write32(out+8,(uint32_t)(used-20));
-		qcom_qtee_write32(out+12,20);
-	}else if(r)qcom_qtee_write32(out+8,(uint32_t)-r);
+	if(command!=0x102||rpmb->stopped)log_refused_frames(p,size);
+	if(r){memset(out+20,0,size-20);used=20;}
+	qcom_qtee_write32(out+4,(uint32_t)-r);
+	qcom_qtee_write32(out+8,(uint32_t)(used-20));
+	qcom_qtee_write32(out+12,20);
 	if(r){rpmb->stopped=true;log_warn("refused command=%#x error=%d; session stopped",command,r);}
 	memcpy(buffer,out,size);
 	memset(p,0,size*2U);
