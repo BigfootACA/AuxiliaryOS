@@ -26,6 +26,30 @@ static device*qcom_pcie_node_consumer(qcom_pcie*pcie,int node){
 	return consumer;
 }
 
+/*
+	Downstream keeps the legacy singular property for an active-low reset;
+	the plural binding and bridge resets are active high.
+*/
+int qcom_pcie_perst_binding(fdt tree,int node,bool bridge,const char**name,bool*legacy_active_low){
+	if(bridge){
+		if(!fdt_getprop(tree,node,"reset-gpios",NULL))return 0;
+		*name="reset";
+		*legacy_active_low=false;
+		return 1;
+	}
+	if(fdt_getprop(tree,node,"perst-gpios",NULL)){
+		*name="perst";
+		*legacy_active_low=false;
+		return 1;
+	}
+	if(fdt_getprop(tree,node,"perst-gpio",NULL)){
+		*name="perst";
+		*legacy_active_low=true;
+		return 1;
+	}
+	return 0;
+}
+
 static int qcom_pcie_add_perst(qcom_pcie*pcie,device*consumer,const char*name,bool legacy_active_low){
 	gpio_desc*desc;
 	int r;
@@ -54,11 +78,13 @@ static int qcom_pcie_parse_bridge_perst(qcom_pcie*pcie,fdt tree,int node,unsigne
 	device*consumer;
 	int child;
 	int r;
+	const char*name;
+	bool legacy;
 	if(depth>16U)return ELOOP;
-	if(fdt_getprop(tree,node,"reset-gpios",NULL)){
+	if(qcom_pcie_perst_binding(tree,node,true,&name,&legacy)){
 		consumer=qcom_pcie_node_consumer(pcie,node);
 		if(!consumer)return errno?:ENOMEM;
-		if((r=qcom_pcie_add_perst(pcie,consumer,"reset",false))!=0)return r;
+		if((r=qcom_pcie_add_perst(pcie,consumer,name,legacy))!=0)return r;
 	}
 	fdt_for_each_subnode(child,tree,node){
 		if(!fdt_is_enabled(tree,child)||!qcom_pcie_node_is_bridge(tree,child))continue;
@@ -92,6 +118,8 @@ static int qcom_pcie_add_port(qcom_pcie*pcie,device*consumer,const char*name){
 
 int qcom_pcie_parse_ports(qcom_pcie*pcie){
 	fdt tree=of_node_get_fdt(&pcie->dev->of);
+	const char*name;
+	bool legacy;
 	int node;
 	int r;
 	fdt_for_each_subnode(node,tree,pcie->dev->of.node){
@@ -106,10 +134,8 @@ int qcom_pcie_parse_ports(qcom_pcie*pcie){
 	}
 	if(!pcie->port_count&&qcom_pcie_property_present(pcie,"phys"))
 		if((r=qcom_pcie_add_port(pcie,pcie->dev,"pciephy"))!=0)return r;
-	if(qcom_pcie_property_present(pcie,"perst-gpios")){
-		if((r=qcom_pcie_add_perst(pcie,pcie->dev,"perst",false))!=0)return r;
-	}else if(qcom_pcie_property_present(pcie,"perst-gpio")){
-		if((r=qcom_pcie_add_perst(pcie,pcie->dev,"perst",true))!=0)return r;
+	if(qcom_pcie_perst_binding(of_node_get_fdt(&pcie->dev->of),pcie->dev->of.node,false,&name,&legacy)){
+		if((r=qcom_pcie_add_perst(pcie,pcie->dev,name,legacy))!=0)return r;
 	}else if(pcie->cfg->downstream_binding)return ENODEV;
 	return 0;
 }

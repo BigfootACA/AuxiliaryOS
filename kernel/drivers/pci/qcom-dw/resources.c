@@ -62,6 +62,21 @@ static int qcom_pcie_place_ecam(qcom_pcie*pcie,uint64_t ecam_size){
 	return 0;
 }
 
+/* Downstream names describe the same regions; only the parser maps them. */
+const char*qcom_pcie_resource_name(const qcom_pcie_cfg*cfg,qcom_pcie_resource_id id){
+	bool downstream=cfg&&cfg->downstream_binding;
+	switch(id){
+		case QCOM_PCIE_RES_PARF:return "parf";
+		case QCOM_PCIE_RES_PHY:return "phy";
+		case QCOM_PCIE_RES_DBI:return downstream?"dm_core":"dbi";
+		case QCOM_PCIE_RES_ELBI:return "elbi";
+		case QCOM_PCIE_RES_ATU:return downstream?"iatu":"atu";
+		case QCOM_PCIE_RES_CONFIG:return downstream?"conf":"config";
+		case QCOM_PCIE_RES_MHI:return "mhi";
+	}
+	return NULL;
+}
+
 int qcom_pcie_map_resources(qcom_pcie*pcie){
 	uint64_t bus_count;
 	uint64_t required;
@@ -73,13 +88,15 @@ int qcom_pcie_map_resources(qcom_pcie*pcie){
 		pcie->dbi=pcie->config;
 		pcie->dbi_size=pcie->config_size;
 	}else{
-		pcie->parf_res=qcom_pcie_named_resource(pcie->dev,"parf");
-		pcie->phy_res=qcom_pcie_named_resource(pcie->dev,"phy");
-		pcie->dbi_res=qcom_pcie_named_resource(pcie->dev,pcie->cfg->downstream_binding?"dm_core":"dbi");
-		pcie->elbi_res=qcom_pcie_named_resource(pcie->dev,"elbi");
-		pcie->atu_res=qcom_pcie_named_resource(pcie->dev,pcie->cfg->downstream_binding?"iatu":"atu");
-		pcie->config_res=qcom_pcie_named_resource(pcie->dev,pcie->cfg->downstream_binding?"conf":"config");
-		pcie->mhi_res=qcom_pcie_named_resource(pcie->dev,"mhi");
+		#define RES(_id) qcom_pcie_named_resource(pcie->dev,qcom_pcie_resource_name(pcie->cfg,_id))
+		pcie->parf_res=RES(QCOM_PCIE_RES_PARF);
+		pcie->phy_res=RES(QCOM_PCIE_RES_PHY);
+		pcie->dbi_res=RES(QCOM_PCIE_RES_DBI);
+		pcie->elbi_res=RES(QCOM_PCIE_RES_ELBI);
+		pcie->atu_res=RES(QCOM_PCIE_RES_ATU);
+		pcie->config_res=RES(QCOM_PCIE_RES_CONFIG);
+		pcie->mhi_res=RES(QCOM_PCIE_RES_MHI);
+		#undef RES
 		if(!pcie->parf_res||!pcie->dbi_res||!pcie->config_res)return ENODEV;
 		if(!pcie->parf_res->base||!pcie->dbi_res->base||!pcie->config_res->base)return ENODEV;
 		if(pcie->parf_res->length>SIZE_MAX||pcie->dbi_res->length>SIZE_MAX||pcie->config_res->length>SIZE_MAX)return ENODEV;

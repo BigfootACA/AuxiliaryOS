@@ -55,14 +55,14 @@ int qcom_pcie_parse_downstream_resources(qcom_pcie*pcie){
 	int length;
 	property=fdt_getprop(tree,pcie->dev->of.node,"qcom,phy-sequence",&length);
 	if(!property||length<=0||length%12)return EINVAL;
-	pcie->phy_sequence=property;
-	pcie->phy_sequence_count=(unsigned)length/12U;
-	for(unsigned i=0;i<pcie->phy_sequence_count;i++){
+	for(unsigned i=0;i<(unsigned)length/12U;i++){
 		unsigned offset=fdt32_to_cpu(property[i*3U]);
 		unsigned delay=fdt32_to_cpu(property[i*3U+2U]);
 		if((offset&3U)||offset>pcie->phy_size||4U>pcie->phy_size-offset)return EFAULT;
 		if(delay>1000000U)return ERANGE;
 	}
+	pcie->phy_sequence=property;
+	pcie->phy_sequence_count=(unsigned)length/12U;
 	property=fdt_getprop(tree,pcie->dev->of.node,"qcom,phy-status-offset",&length);
 	if(!property||length!=4)return EINVAL;
 	pcie->phy_status_offset=fdt32_to_cpu(*property);

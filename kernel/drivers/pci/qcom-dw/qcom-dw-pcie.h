@@ -388,6 +388,12 @@ struct qcom_pcie{
 };
 
 extern bool qcom_pcie_property_present(qcom_pcie*pcie,const char*name);
+typedef enum qcom_pcie_resource_id{
+	QCOM_PCIE_RES_PARF, QCOM_PCIE_RES_PHY, QCOM_PCIE_RES_DBI,
+	QCOM_PCIE_RES_ELBI, QCOM_PCIE_RES_ATU, QCOM_PCIE_RES_CONFIG,
+	QCOM_PCIE_RES_MHI,
+}qcom_pcie_resource_id;
+extern const char*qcom_pcie_resource_name(const qcom_pcie_cfg*cfg,qcom_pcie_resource_id id);
 extern device_mem*qcom_pcie_nth_resource(device*dev,unsigned index);
 extern device_mem*qcom_pcie_named_resource(device*dev,const char*name);
 extern int qcom_pcie_parse_host(qcom_pcie*pcie,fdt tree,int node);
@@ -420,6 +426,9 @@ extern int qcom_pcie_probe_failed(qcom_pcie*pcie,const char*stage,int error,bool
 extern int qcom_pcie_release(qcom_pcie*pcie);
 extern int qcom_pcie_config_read(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsigned where,unsigned size,uint32_t*value);
 extern int qcom_pcie_config_write(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsigned where,unsigned size,uint32_t value);
+extern int qcom_pcie_perst_binding(
+	fdt tree,int node,bool bridge,const char**name,bool*legacy_active_low
+);
 extern int qcom_pcie_parse_ports(qcom_pcie*pcie);
 extern int qcom_pcie_map_resources(qcom_pcie*pcie);
 extern int qcom_pcie_get_resources(qcom_pcie*pcie);
