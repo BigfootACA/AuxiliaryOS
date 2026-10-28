@@ -18,6 +18,7 @@
 #define MMC_EXT_CSD_CARD_TYPE 196U
 #define MMC_EXT_CSD_BUS_WIDTH 183U
 #define MMC_EXT_CSD_HS_TIMING 185U
+#define MMC_EXT_CSD_STROBE_SUPPORT 184U
 #define MMC_EXT_CSD_GENERIC_CMD6_TIME 248U
 #define MMC_EXT_CSD_SEC_CNT 212U
 #define MMC_BLOCK_SIZE 512U
@@ -26,12 +27,17 @@
 #define MMC_EXT_CSD_BUS_WIDTH_1 0U
 #define MMC_EXT_CSD_DDR_BUS_WIDTH_8 6U
 #define MMC_EXT_CSD_DDR_BUS_WIDTH_4 5U
+#define MMC_EXT_CSD_BUS_WIDTH_STROBE BIT(7)
 #define MMC_EXT_CSD_TIMING_HS 1U
+#define MMC_EXT_CSD_TIMING_HS200 2U
+#define MMC_EXT_CSD_TIMING_HS400 3U
 #define MMC_CARD_TYPE_HS_26 BIT(0)
 #define MMC_CARD_TYPE_HS_52 BIT(1)
 #define MMC_CARD_TYPE_DDR_1_8V BIT(2)
 #define MMC_CARD_TYPE_DDR_1_2V BIT(3)
 #define MMC_CARD_TYPE_HS200_1_8V BIT(4)
+#define MMC_CARD_TYPE_HS400_1_8V BIT(6)
+#define MMC_CARD_TYPE_HS400_1_2V BIT(7)
 
 static uint32_t mmc_csd_bits(const uint32_t*response,unsigned start,unsigned count){
 	unsigned word=3-start/32,shift=start%32;
@@ -59,6 +65,7 @@ static void mmc_decode_ext_csd(mmc_card*card,const uint8_t*ext){
 	uint32_t sectors;
 	card->ext_csd_rev=ext[MMC_EXT_CSD_REV];
 	card->card_type_bits=ext[MMC_EXT_CSD_CARD_TYPE];
+	card->strobe_support=!!ext[MMC_EXT_CSD_STROBE_SUPPORT];
 	sectors=(uint32_t)ext[MMC_EXT_CSD_SEC_CNT]|
 		((uint32_t)ext[MMC_EXT_CSD_SEC_CNT+1]<<8)|
 		((uint32_t)ext[MMC_EXT_CSD_SEC_CNT+2]<<16)|
@@ -141,11 +148,19 @@ static int mmc_select_bus_width(mmc_card*card,unsigned*selected){
 
 static void mmc_fallback_speed(mmc_card*card){
 	mmc_host*host=card->host;
+	host->enhanced_strobe=false;
 	(void)mmc_switch(card,MMC_EXT_CSD_HS_TIMING,0,
 			 mmc_cmd6_timeout(card),false);
 	(void)mmc_set_timing(host,MMC_TIMING_LEGACY);
 	(void)mmc_set_ios(host,MIN(host->f_max,26000000U),
 			  host->ios_bus_width?:1,true);
+}
+
+static int mmc_check_status(mmc_card*card){
+	uint32_t status;
+	int r;
+	if((r=mmc_send_status(card,&status)))return r;
+	return status&MMC_STATUS_SWITCH_ERROR?EBADMSG:0;
 }
 
 static void mmc_select_hs(mmc_card*card){
@@ -205,7 +220,7 @@ static int mmc_select_hs200(mmc_card*card){
 		(void)mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_330);
 		return 0;
 	}
-	r=mmc_switch(card,MMC_EXT_CSD_HS_TIMING,2,
+	r=mmc_switch(card,MMC_EXT_CSD_HS_TIMING,MMC_EXT_CSD_TIMING_HS200,
 		     mmc_cmd6_timeout(card),true);
 	if(!r)r=mmc_set_timing(host,MMC_TIMING_MMC_HS200);
 	if(!r)r=mmc_set_ios(host,MIN(host->f_max,200000000U),width,true);
@@ -217,11 +232,115 @@ static int mmc_select_hs200(mmc_card*card){
 	return 1;
 }
 
+/* Returns 0 when active, a negative error after a failed switch. */
+static int mmc_select_hs400(mmc_card*card){
+	mmc_host*host=card->host;
+	unsigned width=host->ios_bus_width?:1;
+	uint32_t timeout=mmc_cmd6_timeout(card);
+	int r;
+	if(!(host->caps&MMC_CAP_MMC_HS400))return 0;
+	if(!(card->card_type_bits&MMC_CARD_TYPE_HS400_1_8V))return 0;
+	if(width!=8||!mmc_host_supports_timing(host,MMC_TIMING_MMC_HS400))
+		return 0;
+	host->enhanced_strobe=false;
+	r=mmc_switch(card,MMC_EXT_CSD_HS_TIMING,MMC_EXT_CSD_TIMING_HS,
+		     timeout,true);
+	if(!r&&host->ops->hs400_downgrade)
+		r=host->ops->hs400_downgrade(host);
+	if(!r)r=mmc_set_timing(host,MMC_TIMING_MMC_HS);
+	if(!r)r=mmc_set_ios(host,MIN(host->f_max,52000000U),width,true);
+	if(!r)r=mmc_check_status(card);
+	if(!r&&host->ops->hs400_prepare)r=host->ops->hs400_prepare(host);
+	if(!r)r=mmc_switch(card,MMC_EXT_CSD_BUS_WIDTH,
+			   MMC_EXT_CSD_DDR_BUS_WIDTH_8,timeout,false);
+	if(!r)r=mmc_switch(card,MMC_EXT_CSD_HS_TIMING,
+			   MMC_EXT_CSD_TIMING_HS400,timeout,true);
+	if(!r)r=mmc_set_timing(host,MMC_TIMING_MMC_HS400);
+	if(!r)r=mmc_set_ios(host,MIN(host->f_max,200000000U),width,true);
+	if(!r&&host->ops->hs400_complete)
+		r=host->ops->hs400_complete(host);
+	if(!r)r=mmc_check_status(card);
+	return r?-EIO:1;
+}
+
+/* Returns 0 when active, a negative error after a failed switch. */
+static int mmc_select_hs400es(mmc_card*card){
+	mmc_host*host=card->host;
+	unsigned width=host->ios_bus_width?:1;
+	uint32_t timeout=mmc_cmd6_timeout(card);
+	int r;
+	if(!(host->caps&MMC_CAP_MMC_HS400ES))return 0;
+	if(!(card->card_type_bits&MMC_CARD_TYPE_HS400_1_8V)||
+	   !card->strobe_support)return 0;
+	if(width!=8||!mmc_host_supports_timing(host,MMC_TIMING_MMC_HS400))
+		return 0;
+	if(mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_180)){
+		(void)mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_330);
+		return -EIO;
+	}
+	r=mmc_switch(card,MMC_EXT_CSD_BUS_WIDTH,MMC_EXT_CSD_BUS_WIDTH_8,
+		     timeout,false);
+	if(!r)r=mmc_switch(card,MMC_EXT_CSD_HS_TIMING,MMC_EXT_CSD_TIMING_HS,
+			   timeout,true);
+	if(!r)r=mmc_set_timing(host,MMC_TIMING_MMC_HS);
+	if(!r)r=mmc_set_ios(host,MIN(host->f_max,52000000U),width,true);
+	if(!r)r=mmc_check_status(card);
+	if(!r)r=mmc_switch(card,MMC_EXT_CSD_BUS_WIDTH,
+			   MMC_EXT_CSD_DDR_BUS_WIDTH_8|
+			   MMC_EXT_CSD_BUS_WIDTH_STROBE,timeout,false);
+	if(!r){
+		host->enhanced_strobe=true;
+		if(host->ops->set_enhanced_strobe)
+			r=host->ops->set_enhanced_strobe(host,true);
+	}
+	if(!r)r=mmc_switch(card,MMC_EXT_CSD_HS_TIMING,
+			   MMC_EXT_CSD_TIMING_HS400,timeout,true);
+	if(!r)r=mmc_set_timing(host,MMC_TIMING_MMC_HS400);
+	if(!r)r=mmc_set_ios(host,MIN(host->f_max,200000000U),width,true);
+	if(!r&&host->ops->hs400_complete)
+		r=host->ops->hs400_complete(host);
+	if(!r)r=mmc_check_status(card);
+	if(r)host->enhanced_strobe=false;
+	return r?-EIO:1;
+}
+
+/* Bring a failed HS400 card back to a validated HS200 or legacy mode. */
+static void mmc_recover_hs200(mmc_card*card){
+	mmc_host*host=card->host;
+	unsigned width=host->ios_bus_width?:1;
+	uint32_t timeout=mmc_cmd6_timeout(card);
+	int r;
+	host->enhanced_strobe=false;
+	if((r=mmc_set_ios(host,MIN(host->f_max,52000000U),width,true)))
+		goto legacy;
+	if((r=mmc_switch(card,MMC_EXT_CSD_HS_TIMING,MMC_EXT_CSD_TIMING_HS,
+			 timeout,true)))goto legacy;
+	if(host->ops->hs400_downgrade)
+		(void)host->ops->hs400_downgrade(host);
+	if((host->caps&MMC_CAP_MMC_DDR52)&&
+	   (r=mmc_set_timing(host,MMC_TIMING_MMC_DDR52)))goto legacy;
+	if((r=mmc_check_status(card)))goto legacy;
+	if((r=mmc_switch(card,MMC_EXT_CSD_BUS_WIDTH,MMC_EXT_CSD_BUS_WIDTH_8,
+			 timeout,true)))goto legacy;
+	if((r=mmc_set_timing(host,MMC_TIMING_MMC_HS)))goto legacy;
+	if((r=mmc_check_status(card)))goto legacy;
+	if((r=mmc_switch(card,MMC_EXT_CSD_HS_TIMING,
+			 MMC_EXT_CSD_TIMING_HS200,timeout,true)))goto legacy;
+	if((r=mmc_set_timing(host,MMC_TIMING_MMC_HS200)))goto legacy;
+	if((r=mmc_check_status(card)))goto legacy;
+	if((r=mmc_set_ios(host,MIN(host->f_max,200000000U),width,true)))
+		goto legacy;
+	if(!mmc_execute_tuning(host,21))return;
+legacy:
+	mmc_fallback_speed(card);
+}
+
 int mmc_mmc_identify(mmc_card*card){
 	mmc_host*host;
 	uint8_t*ext_csd;
 	uint32_t cid[4],csd[4],ocr=0;
 	unsigned width;
+	int hs400;
 	int r;
 	if(unlikely(!card||!(host=card->host)))return EINVAL;
 	ext_csd=malloc(MMC_EXT_CSD_SIZE);
@@ -254,7 +373,12 @@ int mmc_mmc_identify(mmc_card*card){
 	card->ext_csd=ext_csd;
 	if((r=mmc_select_bus_width(card,&width)))goto power_off;
 	mmc_select_hs(card);
-	if(!mmc_select_hs200(card))mmc_select_hs_ddr(card);
+	r=mmc_select_hs200(card);
+	if(r==1){
+		hs400=mmc_select_hs400es(card);
+		if(!hs400)hs400=mmc_select_hs400(card);
+		if(hs400<0)mmc_recover_hs200(card);
+	}else if(r==0)mmc_select_hs_ddr(card);
 	return 0;
 	power_off:
 	(void)mmc_set_ios(host,0,1,false);

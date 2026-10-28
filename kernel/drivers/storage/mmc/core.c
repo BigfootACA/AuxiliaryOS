@@ -336,7 +336,7 @@ static unsigned mmc_timing_capability(mmc_timing timing){
 	case MMC_TIMING_UHS_DDR50:return MMC_CAP_UHS_DDR50;
 	case MMC_TIMING_MMC_DDR52:return MMC_CAP_MMC_DDR52;
 	case MMC_TIMING_MMC_HS200:return MMC_CAP_MMC_HS200;
-	case MMC_TIMING_MMC_HS400:return MMC_CAP_MMC_HS400;
+	case MMC_TIMING_MMC_HS400:return MMC_CAP_MMC_HS400|MMC_CAP_MMC_HS400ES;
 	default:return 0;
 	}
 }

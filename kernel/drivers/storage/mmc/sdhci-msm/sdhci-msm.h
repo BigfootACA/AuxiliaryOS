@@ -147,6 +147,12 @@
 #define CORE_DLL_CLOCK_DISABLE BIT(21)
 #define CORE_CLK_PWRSAVE BIT(1)
 #define CORE_FLL_CYCLE_CNT BIT(18)
+#define CORE_HC_MCLK_SEL_DFLT 0U
+#define CORE_HC_MCLK_SEL_HS400 (3U<<8)
+#define CORE_HC_MCLK_SEL_MASK (3U<<8)
+#define CORE_HC_SELECT_IN_EN BIT(18)
+#define CORE_HC_SELECT_IN_HS400 (6U<<19)
+#define CORE_HC_SELECT_IN_MASK (7U<<19)
 #define CDR_SELEXT_SHIFT 20U
 #define CDR_SELEXT_MASK (0xfU<<CDR_SELEXT_SHIFT)
 #define CMUX_SHIFT_PHASE_SHIFT 24U
@@ -157,6 +163,36 @@
 #define BIAS_OK_SIGNAL BIT(29)
 #define DLL_CONFIG_3_LOW_FREQ_VAL 0x08U
 #define DLL_CONFIG_3_HIGH_FREQ_VAL 0x10U
+#define CORE_CMD_DAT_TRACK_SEL BIT(0)
+#define CORE_DDR_CAL_EN BIT(0)
+#define CORE_DDR_DLL_LOCK BIT(11)
+#define CORE_CMDIN_RCLK_EN BIT(1)
+#define CORE_START_CDC_TRAFFIC BIT(6)
+#define CORE_PWRSAVE_DLL BIT(3)
+#define CORE_CDC_T4_DLY_SEL BIT(0)
+#define DDR_CONFIG_POR_VAL 0x80040873U
+
+#define CORE_CSR_CDC_CTLR_CFG0 0x130U
+#define CORE_SW_TRIG_FULL_CALIB BIT(16)
+#define CORE_HW_AUTOCAL_ENA BIT(17)
+#define CORE_CSR_CDC_CTLR_CFG1 0x134U
+#define CORE_CSR_CDC_CAL_TIMER_CFG0 0x138U
+#define CORE_TIMER_ENA BIT(16)
+#define CORE_CSR_CDC_CAL_TIMER_CFG1 0x13cU
+#define CORE_CSR_CDC_REFCOUNT_CFG 0x140U
+#define CORE_CSR_CDC_COARSE_CAL_CFG 0x144U
+#define CORE_CDC_OFFSET_CFG 0x14cU
+#define CORE_CSR_CDC_DELAY_CFG 0x150U
+#define CORE_CDC_SLAVE_DDA_CFG 0x160U
+#define CORE_CSR_CDC_STATUS0 0x164U
+#define CORE_CALIBRATION_DONE BIT(0)
+#define CORE_CDC_ERROR_CODE_MASK 0x7000000U
+#define CORE_CSR_CDC_GEN_CFG 0x178U
+#define CORE_CDC_SWITCH_BYPASS_OFF BIT(0)
+#define CORE_CDC_SWITCH_RC_EN BIT(1)
+
+#define QCOM_SDCC_DDR_CAL_TIMEOUT_US 1000U
+#define QCOM_SDCC_CDC_CAL_TIMEOUT_US 50U
 
 #define CORE_VERSION_MAJOR_SHIFT 28U
 #define CORE_VERSION_MAJOR_MASK (0xfU<<CORE_VERSION_MAJOR_SHIFT)
@@ -307,6 +343,9 @@ struct qcom_sdhci{
 	bool restore_after_cx;
 	bool sdr50_needs_tuning;
 	bool tuning_done;
+	bool calibration_done;
+	bool has_dll_hsr;
+	bool use_cdclp533;
 	bool use_cdr;
 	spinlock lock;
 	spinlock pwr_lock;
@@ -376,6 +415,9 @@ extern int qcom_sdhci_execute_tuning(mmc_host *host,uint32_t opcode);
 extern bool qcom_sdhci_tuning_needed(qcom_sdhci *sdhci);
 extern int qcom_sdhci_dll_init(qcom_sdhci *sdhci);
 extern int qcom_sdhci_set_dll_phase(qcom_sdhci *sdhci,unsigned phase);
+extern int qcom_sdhci_hs400_calibrate(qcom_sdhci *sdhci);
+extern void qcom_sdhci_select_hc_mode(qcom_sdhci *sdhci);
+extern void qcom_sdhci_invalidate_tuning(qcom_sdhci *sdhci);
 extern int qcom_sdhci_find_phase(const uint8_t *phase_table,unsigned total,unsigned *selected);
 extern bool qcom_sdhci_pwr_irq(unsigned irq,void *arg);
 extern int qcom_sdhci_reset_controller(qcom_sdhci *sdhci,uint8_t mask);

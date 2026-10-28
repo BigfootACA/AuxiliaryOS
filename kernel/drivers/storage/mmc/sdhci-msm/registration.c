@@ -222,6 +222,7 @@ static int qcom_probe(device *dev)
 	sdhci->use_14lpp_dll_reset=sdhci->core_major==1U&&sdhci->core_minor>=0x42U;
 	sdhci->updated_ddr_cfg=sdhci->core_major==1U&&sdhci->core_minor>=0x49U;
 	sdhci->uses_tassadar_dll=sdhci->core_major==1U&&sdhci->core_minor>=0x71U;
+	sdhci->use_cdclp533=sdhci->core_major==1U&&sdhci->core_minor<0x34U;
 	if(of_read_u32(&dev->of,"qcom,ddr-config",&sdhci->ddr_config))sdhci->ddr_config=0x80040873U;
 	(void)of_read_u32(&dev->of,"qcom,dll-config",&sdhci->dll_config);
 	if((r=qcom_sdhci_parse_dll_hsr(dev,sdhci)))goto fail;

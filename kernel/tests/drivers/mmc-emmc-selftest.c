@@ -41,6 +41,9 @@ typedef struct emmc_test{
 	uint8_t switch_index,switch_value;
 	uint32_t tuning_opcode;
 	unsigned tuning_calls;
+	unsigned tuning_fail_at;
+	unsigned hs400_prepares,hs400_downgrades,hs400_completes;
+	unsigned strobe_calls;
 	uint32_t read_arg;
 	unsigned read_blocks;
 	bool stop_seen;
@@ -49,6 +52,8 @@ typedef struct emmc_test{
 	bool cond_timeout,switch_error;
 	bool bad_wide_readback;
 	bool tuning_fail;
+	bool fail_hs400;
+	bool strobe;
 }emmc_test;
 
 static size_t passed,failed;
@@ -119,6 +124,10 @@ static int emmc_test_request(mmc_host*host,mmc_request*request){
 		if(t->switch_index==183)t->ext_csd[183]=t->switch_value;
 		if(t->switch_index==185)t->ext_csd[185]=t->switch_value;
 		cmd->resp[0]=MMC_STATUS_READY_FOR_DATA;
+		if(t->fail_hs400&&t->switch_index==185&&t->switch_value==3){
+			t->fail_hs400=false;
+			cmd->resp[0]|=MMC_STATUS_SWITCH_ERROR;
+		}
 		break;
 	case 17:case 18:
 		t->read_arg=cmd->arg,t->read_blocks=request->data?request->data->blocks:0;
@@ -169,13 +178,40 @@ static int emmc_test_voltage(mmc_host*host,mmc_signal_voltage voltage){
 static int emmc_test_tuning(mmc_host*host,uint32_t opcode){
 	emmc_test*t=container_of(host,emmc_test,host);
 	t->tuning_calls++,t->tuning_opcode=opcode;
-	return t->tuning_fail?EIO:0;
+	if(t->tuning_fail)return EIO;
+	if(t->tuning_fail_at&&t->tuning_calls>=t->tuning_fail_at)return EIO;
+	return 0;
+}
+
+static int emmc_test_hs400_prepare(mmc_host*host){
+	container_of(host,emmc_test,host)->hs400_prepares++;
+	return 0;
+}
+
+static int emmc_test_hs400_downgrade(mmc_host*host){
+	container_of(host,emmc_test,host)->hs400_downgrades++;
+	return 0;
+}
+
+static int emmc_test_hs400_complete(mmc_host*host){
+	container_of(host,emmc_test,host)->hs400_completes++;
+	return 0;
+}
+
+static int emmc_test_strobe(mmc_host*host,bool enable){
+	emmc_test*t=container_of(host,emmc_test,host);
+	t->strobe_calls++,t->strobe=enable;
+	return 0;
 }
 
 static const mmc_host_ops emmc_test_ops={
 	.request=emmc_test_request,.set_ios=emmc_test_ios,
 	.set_timing=emmc_test_timing,.set_signal_voltage=emmc_test_voltage,
 	.execute_tuning=emmc_test_tuning,
+	.hs400_prepare=emmc_test_hs400_prepare,
+	.hs400_downgrade=emmc_test_hs400_downgrade,
+	.hs400_complete=emmc_test_hs400_complete,
+	.set_enhanced_strobe=emmc_test_strobe,
 };
 
 static bool emmc_test_has_opcode(emmc_test*t,unsigned opcode){
@@ -522,6 +558,80 @@ static void emmc_test_speed(void){
 	check(t->timing==MMC_TIMING_LEGACY&&t->clock==26000000&&
 		t->tuning_opcode==21,
 		"failed HS200 tuning returns to legacy timing at 26 MHz");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_8_BIT_DATA|
+		MMC_CAP_MMC_HIGHSPEED|MMC_CAP_MMC_HS200|MMC_CAP_MMC_HS400;
+	t->host.f_max=200000000;
+	t->ext_csd[EMMC_TEST_CARD_TYPE]|=BIT(4)|BIT(6);
+	check(!mmc_add_host(&t->host),"register the HS400 host");
+	check(!mmc_mmc_init(&t->host),"identify an HS400 eMMC");
+	check(t->width==8&&t->timing==MMC_TIMING_MMC_HS400&&
+		t->clock==200000000&&t->voltage==MMC_SIGNAL_VOLTAGE_180&&
+		t->tuning_calls==1&&t->hs400_prepares==1&&
+		t->hs400_completes==1&&!t->strobe&&
+		t->ext_csd[183]==6&&t->ext_csd[185]==3,
+		"HS400 follows HS200 with DDR width, HS400 timing and no strobe");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_8_BIT_DATA|
+		MMC_CAP_MMC_HIGHSPEED|MMC_CAP_MMC_HS200|MMC_CAP_MMC_HS400ES;
+	t->host.f_max=200000000;
+	t->ext_csd[EMMC_TEST_CARD_TYPE]|=BIT(4)|BIT(6);
+	t->ext_csd[184]=1;
+	check(!mmc_add_host(&t->host),"register the HS400ES host");
+	check(!mmc_mmc_init(&t->host),"identify an HS400ES eMMC");
+	check(t->width==8&&t->timing==MMC_TIMING_MMC_HS400&&
+		t->clock==200000000&&t->strobe&&t->strobe_calls==1&&
+		t->tuning_calls==1&&t->hs400_completes==1&&
+		t->ext_csd[183]==0x86&&t->ext_csd[185]==3,
+		"HS400ES enables the strobe bit after the HS200 handshake");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_8_BIT_DATA|
+		MMC_CAP_MMC_HIGHSPEED|MMC_CAP_MMC_HS200|MMC_CAP_MMC_HS400;
+	t->host.f_max=200000000;
+	t->ext_csd[EMMC_TEST_CARD_TYPE]|=BIT(4)|BIT(6);
+	t->fail_hs400=true;
+	check(!mmc_add_host(&t->host),"register the failing HS400 host");
+	check(!mmc_mmc_init(&t->host),"HS400 failure keeps the card available");
+	check(t->width==8&&t->timing==MMC_TIMING_MMC_HS200&&
+		t->clock==200000000&&t->tuning_calls==2&&
+		t->ext_csd[183]==2&&t->ext_csd[185]==2,
+		"a failed HS400 switch recovers to a re-tuned HS200 mode");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_8_BIT_DATA|
+		MMC_CAP_MMC_HIGHSPEED|MMC_CAP_MMC_HS200|MMC_CAP_MMC_HS400;
+	t->host.f_max=200000000;
+	t->ext_csd[EMMC_TEST_CARD_TYPE]|=BIT(4)|BIT(6);
+	t->fail_hs400=true;
+	t->tuning_fail_at=2;
+	check(!mmc_add_host(&t->host),"register the HS200 recovery failure host");
+	check(!mmc_mmc_init(&t->host),"failed HS200 recovery keeps the card");
+	check(t->timing==MMC_TIMING_LEGACY&&t->clock==26000000&&
+		t->ext_csd[185]==0,
+		"failed HS400 recovery falls back to legacy timing at 26 MHz");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_MMC_HS200|MMC_CAP_MMC_HS400;
+	t->host.f_max=200000000;
+	t->ext_csd[EMMC_TEST_CARD_TYPE]|=BIT(4)|BIT(6);
+	check(!mmc_add_host(&t->host),"register the 4-bit HS400-capable host");
+	check(!mmc_mmc_init(&t->host),"identify a 4-bit HS200 eMMC");
+	check(t->width==4&&t->timing==MMC_TIMING_MMC_HS200&&
+		t->clock==200000000&&t->hs400_prepares==0,
+		"HS400 is rejected unless the bus is eight bits wide");
 	mmc_free_card(t->host.card);
 	(void)mmc_remove_host(&t->host);
 	free(t);

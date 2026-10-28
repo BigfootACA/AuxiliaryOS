@@ -119,16 +119,30 @@ int qcom_sdhci_dll_init(qcom_sdhci *sdhci)
 				config & ~CORE_DLL_CLOCK_DISABLE);
 	}
 
+	if (sdhci->has_dll_hsr) {
+		config = qcom_core_read(sdhci, sdhci->offsets->dll_config);
+		qcom_core_write(sdhci, sdhci->offsets->dll_config,
+				config | (sdhci->dll_hsr[0] & 0xffffU));
+	}
+
 	if (sdhci->uses_tassadar_dll) {
-		qcom_core_write(sdhci, sdhci->offsets->dll_usr_ctl,
-				DLL_USR_CTL_POR_VAL | FINE_TUNE_MODE_EN |
-				ENABLE_DLL_LOCK_STATUS | BIAS_OK_SIGNAL);
+		uint32_t usr_ctl = DLL_USR_CTL_POR_VAL | FINE_TUNE_MODE_EN |
+			ENABLE_DLL_LOCK_STATUS | BIAS_OK_SIGNAL;
+
+		if (sdhci->has_dll_hsr) {
+			usr_ctl = sdhci->dll_hsr[3];
+			qcom_core_write(sdhci, sdhci->offsets->dll_config_3,
+					sdhci->dll_hsr[2]);
+		}
+		qcom_core_write(sdhci, sdhci->offsets->dll_usr_ctl, usr_ctl);
 		config = qcom_core_read(sdhci, sdhci->offsets->dll_config_3);
-		config &= ~0xffU;
-		if (sdhci->current_clock < 150000000U)
-			config |= DLL_CONFIG_3_LOW_FREQ_VAL;
-		else
-			config |= DLL_CONFIG_3_HIGH_FREQ_VAL;
+		if (!sdhci->has_dll_hsr) {
+			config &= ~0xffU;
+			if (sdhci->current_clock < 150000000U)
+				config |= DLL_CONFIG_3_LOW_FREQ_VAL;
+			else
+				config |= DLL_CONFIG_3_HIGH_FREQ_VAL;
+		}
 		qcom_core_write(sdhci, sdhci->offsets->dll_config_3, config);
 	}
 
@@ -174,6 +188,171 @@ int qcom_sdhci_set_dll_phase(qcom_sdhci *sdhci, unsigned phase)
 
 	qcom_sdhci_set_cdr(sdhci, true);
 	return 0;
+}
+
+void qcom_sdhci_invalidate_tuning(qcom_sdhci *sdhci)
+{
+	sdhci->tuning_done = false;
+	sdhci->saved_tuning_phase = 0;
+	sdhci->calibration_done = false;
+}
+
+static int qcom_sdhci_poll_ddr_lock(qcom_sdhci *sdhci)
+{
+	unsigned spins = QCOM_SDCC_DDR_CAL_TIMEOUT_US;
+
+	while (!(qcom_core_read(sdhci, sdhci->offsets->dll_status) &
+		 CORE_DDR_DLL_LOCK)) {
+		if (!--spins)
+			return ETIMEDOUT;
+		usleep(1);
+	}
+	return 0;
+}
+
+static int qcom_sdhci_cm_dll_sdc4_calibration(qcom_sdhci *sdhci)
+{
+	uint32_t ddr_cfg = DDR_CONFIG_POR_VAL;
+	uint32_t offset, config;
+	int r;
+
+	if (sdhci->has_dll_hsr && sdhci->dll_hsr[4])
+		ddr_cfg = sdhci->dll_hsr[4];
+	else if (sdhci->ddr_config)
+		ddr_cfg = sdhci->ddr_config;
+	offset = sdhci->updated_ddr_cfg ? sdhci->offsets->ddr_config :
+		sdhci->offsets->ddr_config_old;
+	qcom_core_write(sdhci, offset, ddr_cfg);
+
+	if (sdhci->host.enhanced_strobe) {
+		config = qcom_core_read(sdhci, sdhci->offsets->ddr_200_cfg);
+		qcom_core_write(sdhci, sdhci->offsets->ddr_200_cfg,
+				config | CORE_CMDIN_RCLK_EN);
+	}
+
+	config = qcom_core_read(sdhci, sdhci->offsets->dll_config_2);
+	qcom_core_write(sdhci, sdhci->offsets->dll_config_2,
+			config | CORE_DDR_CAL_EN);
+	if ((r = qcom_sdhci_poll_ddr_lock(sdhci)))
+		return r;
+
+	if (!sdhci->use_14lpp_dll_reset) {
+		config = qcom_core_read(sdhci, sdhci->offsets->vendor_spec3);
+		qcom_core_write(sdhci, sdhci->offsets->vendor_spec3,
+				config | CORE_PWRSAVE_DLL);
+	}
+	mem_barrier();
+	return 0;
+}
+
+static int qcom_sdhci_cdclp533_calibration(qcom_sdhci *sdhci)
+{
+	unsigned spins = QCOM_SDCC_CDC_CAL_TIMEOUT_US;
+	uint32_t config;
+	int r;
+
+	if ((r = qcom_sdhci_dll_init(sdhci)))
+		return r;
+	if ((r = qcom_sdhci_set_dll_phase(sdhci, sdhci->saved_tuning_phase)))
+		return r;
+
+	config = qcom_core_read(sdhci, sdhci->offsets->dll_config);
+	qcom_core_write(sdhci, sdhci->offsets->dll_config,
+			config | CORE_CMD_DAT_TRACK_SEL);
+	config = qcom_core_read(sdhci, sdhci->offsets->ddr_200_cfg);
+	qcom_core_write(sdhci, sdhci->offsets->ddr_200_cfg,
+			config & ~CORE_CDC_T4_DLY_SEL);
+	config = qcom_core_read(sdhci, CORE_CSR_CDC_GEN_CFG);
+	qcom_core_write(sdhci, CORE_CSR_CDC_GEN_CFG,
+			config & ~CORE_CDC_SWITCH_BYPASS_OFF);
+	config = qcom_core_read(sdhci, CORE_CSR_CDC_GEN_CFG);
+	qcom_core_write(sdhci, CORE_CSR_CDC_GEN_CFG,
+			config | CORE_CDC_SWITCH_RC_EN);
+	config = qcom_core_read(sdhci, sdhci->offsets->ddr_200_cfg);
+	qcom_core_write(sdhci, sdhci->offsets->ddr_200_cfg,
+			config & ~CORE_START_CDC_TRAFFIC);
+
+	qcom_core_write(sdhci, CORE_CSR_CDC_CTLR_CFG0, 0x11800ecU);
+	qcom_core_write(sdhci, CORE_CSR_CDC_CTLR_CFG1, 0x3011111U);
+	qcom_core_write(sdhci, CORE_CSR_CDC_CAL_TIMER_CFG0, 0x1201000U);
+	qcom_core_write(sdhci, CORE_CSR_CDC_CAL_TIMER_CFG1, 0x4U);
+	qcom_core_write(sdhci, CORE_CSR_CDC_REFCOUNT_CFG, 0xcb732020U);
+	qcom_core_write(sdhci, CORE_CSR_CDC_COARSE_CAL_CFG, 0xb19U);
+	qcom_core_write(sdhci, CORE_CSR_CDC_DELAY_CFG, 0x4e2U);
+	qcom_core_write(sdhci, CORE_CDC_OFFSET_CFG, 0U);
+	qcom_core_write(sdhci, CORE_CDC_SLAVE_DDA_CFG, 0x16334U);
+
+	config = qcom_core_read(sdhci, CORE_CSR_CDC_CTLR_CFG0);
+	qcom_core_write(sdhci, CORE_CSR_CDC_CTLR_CFG0,
+			config | CORE_SW_TRIG_FULL_CALIB);
+	config = qcom_core_read(sdhci, CORE_CSR_CDC_CTLR_CFG0);
+	qcom_core_write(sdhci, CORE_CSR_CDC_CTLR_CFG0,
+			config & ~CORE_SW_TRIG_FULL_CALIB);
+	config = qcom_core_read(sdhci, CORE_CSR_CDC_CTLR_CFG0);
+	qcom_core_write(sdhci, CORE_CSR_CDC_CTLR_CFG0,
+			config | CORE_HW_AUTOCAL_ENA);
+	config = qcom_core_read(sdhci, CORE_CSR_CDC_CAL_TIMER_CFG0);
+	qcom_core_write(sdhci, CORE_CSR_CDC_CAL_TIMER_CFG0,
+			config | CORE_TIMER_ENA);
+
+	while (!(qcom_core_read(sdhci, CORE_CSR_CDC_STATUS0) &
+		 CORE_CALIBRATION_DONE)) {
+		if (!--spins)
+			return ETIMEDOUT;
+		usleep(1);
+	}
+	if (qcom_core_read(sdhci, CORE_CSR_CDC_STATUS0) &
+	    CORE_CDC_ERROR_CODE_MASK)
+		return EINVAL;
+
+	config = qcom_core_read(sdhci, sdhci->offsets->ddr_200_cfg);
+	qcom_core_write(sdhci, sdhci->offsets->ddr_200_cfg,
+			config | CORE_START_CDC_TRAFFIC);
+	return 0;
+}
+
+int qcom_sdhci_hs400_calibrate(qcom_sdhci *sdhci)
+{
+	uint32_t config;
+	int r;
+
+	if (sdhci->host.timing != MMC_TIMING_MMC_HS400)
+		return EINVAL;
+	if (!sdhci->host.enhanced_strobe && !sdhci->tuning_done)
+		return EINVAL;
+	if (sdhci->use_cdclp533)
+		return qcom_sdhci_cdclp533_calibration(sdhci);
+
+	if ((r = qcom_sdhci_dll_init(sdhci)))
+		return r;
+	if (!sdhci->host.enhanced_strobe) {
+		if ((r = qcom_sdhci_set_dll_phase(sdhci,
+						  sdhci->saved_tuning_phase)))
+			return r;
+		config = qcom_core_read(sdhci, sdhci->offsets->dll_config);
+		qcom_core_write(sdhci, sdhci->offsets->dll_config,
+				config | CORE_CMD_DAT_TRACK_SEL);
+	}
+	return qcom_sdhci_cm_dll_sdc4_calibration(sdhci);
+}
+
+void qcom_sdhci_select_hc_mode(qcom_sdhci *sdhci)
+{
+	uint32_t config;
+
+	config = qcom_core_read(sdhci, sdhci->offsets->vendor_spec);
+	config &= ~(CORE_HC_MCLK_SEL_MASK | CORE_HC_SELECT_IN_MASK);
+	config &= ~CORE_HC_SELECT_IN_EN;
+	if (sdhci->host.timing == MMC_TIMING_MMC_HS400) {
+		config |= CORE_HC_MCLK_SEL_HS400;
+		if (sdhci->tuning_done || sdhci->host.enhanced_strobe)
+			config |= CORE_HC_SELECT_IN_HS400 |
+				CORE_HC_SELECT_IN_EN;
+	} else {
+		config |= CORE_HC_MCLK_SEL_DFLT;
+	}
+	qcom_core_write(sdhci, sdhci->offsets->vendor_spec, config);
+	mem_barrier();
 }
 
 /*
@@ -258,7 +437,8 @@ bool qcom_sdhci_tuning_needed(qcom_sdhci *sdhci)
 		return true;
 	if (sdhci->current_clock <= QCOM_SDCC_TUNING_CLOCK)
 		return false;
-	return host->timing == MMC_TIMING_UHS_SDR104;
+	return host->timing == MMC_TIMING_UHS_SDR104 ||
+		host->timing == MMC_TIMING_MMC_HS200;
 }
 
 int qcom_sdhci_execute_tuning(mmc_host *host, uint32_t opcode)
@@ -324,6 +504,13 @@ void qcom_sdhci_timing_init(qcom_sdhci *sdhci)
 	if (sdhci->supports_1v8 && sdhci->dev &&
 	    qcom_sdhci_dt_bool(sdhci->dev, "mmc-hs200-1_8v"))
 		caps |= MMC_CAP_MMC_HS200;
+	if ((caps & MMC_CAP_MMC_HS200) && sdhci->dev &&
+	    qcom_sdhci_dt_bool(sdhci->dev, "mmc-hs400-1_8v"))
+		caps |= MMC_CAP_MMC_HS400;
+	if ((caps & MMC_CAP_MMC_HS400) && !sdhci->use_cdclp533 &&
+	    sdhci->dev &&
+	    qcom_sdhci_dt_bool(sdhci->dev, "mmc-hs400-enhanced-strobe"))
+		caps |= MMC_CAP_MMC_HS400ES;
 	if (sdhci->supports_1v8) {
 		if (caps1 & SDHCI_SUPPORT_SDR104)
 			caps |= MMC_CAP_UHS_SDR104 | MMC_CAP_UHS_SDR50;
@@ -342,6 +529,7 @@ void qcom_sdhci_timing_init(qcom_sdhci *sdhci)
 int qcom_sdhci_set_timing(mmc_host *host, mmc_timing timing)
 {
 	qcom_sdhci *sdhci = container_of(host, qcom_sdhci, host);
+	bool keep_tuning;
 	uint16_t ctrl;
 	uint32_t config;
 
@@ -373,7 +561,13 @@ int qcom_sdhci_set_timing(mmc_host *host, mmc_timing timing)
 	}
 	qcom_write16(sdhci, SDHCI_HOST_CONTROL2, ctrl);
 
-	sdhci->tuning_done = false;
+	keep_tuning = timing == MMC_TIMING_MMC_HS200 ||
+		timing == MMC_TIMING_MMC_HS400;
+	sdhci->calibration_done = false;
+	if (!keep_tuning) {
+		sdhci->tuning_done = false;
+		sdhci->saved_tuning_phase = 0;
+	}
 	if (!qcom_sdhci_tuning_needed(sdhci)) {
 		sdhci->use_cdr = false;
 		qcom_sdhci_set_cdr(sdhci, false);

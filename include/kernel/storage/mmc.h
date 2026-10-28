@@ -59,6 +59,7 @@ typedef enum mmc_timing{
 #define MMC_CAP_UHS_SDR50 BIT(9)
 #define MMC_CAP_UHS_SDR104 BIT(10)
 #define MMC_CAP_UHS_DDR50 BIT(11)
+#define MMC_CAP_MMC_HS400ES BIT(12)
 #define MMC_CAP_UHS (MMC_CAP_UHS_SDR12|MMC_CAP_UHS_SDR25| \
 	MMC_CAP_UHS_SDR50|MMC_CAP_UHS_SDR104|MMC_CAP_UHS_DDR50)
 
@@ -122,6 +123,10 @@ struct mmc_host_ops{
 	int(*set_signal_voltage)(mmc_host*host,mmc_signal_voltage voltage);
 	int(*set_timing)(mmc_host*host,mmc_timing timing);
 	int(*execute_tuning)(mmc_host*host,uint32_t opcode);
+	int(*hs400_prepare)(mmc_host*host);
+	int(*hs400_downgrade)(mmc_host*host);
+	int(*hs400_complete)(mmc_host*host);
+	int(*set_enhanced_strobe)(mmc_host*host,bool enable);
 };
 struct mmc_pwrseq_ops{
 	int(*pre_power_on)(mmc_pwrseq*pwrseq,mmc_host*host);
@@ -156,6 +161,7 @@ struct mmc_host{
 	unsigned ios_bus_width;
 	mmc_signal_voltage signal_voltage;
 	mmc_timing timing;
+	bool enhanced_strobe;
 	unsigned active_requests;
 	unsigned sdio_irq_readers;
 	bool registered;
@@ -180,6 +186,7 @@ struct mmc_card{
 	unsigned csd_structure;
 	unsigned ext_csd_rev;
 	unsigned card_type_bits;
+	bool strobe_support;
 	mmc_card_type type;
 	bool read_only;
 	bool byte_addressed;

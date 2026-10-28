@@ -211,7 +211,7 @@ int qcom_sdhci_reset_controller(qcom_sdhci *sdhci,uint8_t mask)
 	}
 	if(qcom_read8(sdhci,SDHCI_SOFTWARE_RESET)&mask)return ETIMEDOUT;
 	if(mask&SDHCI_RESET_CMD)qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_RESPONSE);
-	if(mask&SDHCI_RESET_ALL)sdhci->tuning_done=false,sdhci->saved_tuning_phase=0;
+	if(mask&SDHCI_RESET_ALL)qcom_sdhci_invalidate_tuning(sdhci);
 	return 0;
 }
 
@@ -286,7 +286,8 @@ static int qcom_set_clock_rate(qcom_sdhci *sdhci,uint64_t rate,uint64_t *actual)
 static unsigned qcom_sdhci_clock_multiplier(const qcom_sdhci *sdhci)
 {
 	if (sdhci->host.timing == MMC_TIMING_UHS_DDR50 ||
-	    sdhci->host.timing == MMC_TIMING_MMC_DDR52)
+	    sdhci->host.timing == MMC_TIMING_MMC_DDR52 ||
+	    sdhci->host.timing == MMC_TIMING_MMC_HS400)
 		return 2;
 	return 1;
 }
@@ -319,7 +320,7 @@ int qcom_sdhci_set_ios(mmc_host *host,unsigned clock,unsigned width,bool power)
 	int r;
 	if(width!=1&&width!=4&&width!=8)return EINVAL;
 	if(!power){
-		sdhci->tuning_done=false,sdhci->saved_tuning_phase=0;
+		qcom_sdhci_invalidate_tuning(sdhci);
 		if((r=qcom_set_clock(sdhci,0)))return r;
 		return qcom_set_power(sdhci,false);
 	}
@@ -331,7 +332,20 @@ int qcom_sdhci_set_ios(mmc_host *host,unsigned clock,unsigned width,bool power)
 	if(width==8)control|=SDHCI_CTRL_8BITBUS;
 	else if(width==4)control|=SDHCI_CTRL_4BITBUS;
 	qcom_write8(sdhci,SDHCI_HOST_CONTROL,control);
-	return qcom_set_clock(sdhci,clock);
+	qcom_sdhci_select_hc_mode(sdhci);
+	if((r=qcom_set_clock(sdhci,clock)))return r;
+	if(host->timing==MMC_TIMING_MMC_HS400&&
+	   sdhci->current_clock>QCOM_SDCC_TUNING_CLOCK&&
+	   (sdhci->tuning_done||host->enhanced_strobe)&&
+	   !sdhci->calibration_done){
+		if((r=qcom_sdhci_hs400_calibrate(sdhci))){
+			dev_warn(sdhci->dev,"HS400 DLL calibration failed: %s",
+				 strerror(r));
+			return r;
+		}
+		sdhci->calibration_done=true;
+	}
+	return 0;
 }
 
 int qcom_sdhci_get_cd(mmc_host *host)

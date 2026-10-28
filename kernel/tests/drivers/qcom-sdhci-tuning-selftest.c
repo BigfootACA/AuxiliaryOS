@@ -10,9 +10,13 @@ static const qcom_sdhci_offsets tuning_test_offsets={
 	.dll_config=0x20,
 	.dll_status=0x24,
 	.vendor_spec=0x30,
+	.vendor_spec3=0x2c,
 	.dll_config_2=0x34,
 	.dll_config_3=0x38,
 	.dll_usr_ctl=0x3c,
+	.ddr_config_old=0x44,
+	.ddr_config=0x40,
+	.ddr_200_cfg=0x48,
 };
 
 static const uint8_t tuning_pattern[64]={
@@ -208,6 +212,16 @@ static void tuning_test_capabilities(void)
 	qcom_sdhci_timing_init(test->sdhci);
 	check(test->sdhci->host.caps&MMC_CAP_MMC_HS200,
 		"a 1.8 V HS200 device-tree property publishes HS200");
+	fdt_setprop(test->tree,test->dev.of.node,"mmc-hs400-1_8v",NULL,0);
+	qcom_sdhci_timing_init(test->sdhci);
+	check((test->sdhci->host.caps&(MMC_CAP_MMC_HS400|
+		MMC_CAP_MMC_HS400ES))==MMC_CAP_MMC_HS400,
+		"HS400 needs its own property and stays without strobe");
+	fdt_setprop(test->tree,test->dev.of.node,
+		"mmc-hs400-enhanced-strobe",NULL,0);
+	qcom_sdhci_timing_init(test->sdhci);
+	check(test->sdhci->host.caps&MMC_CAP_MMC_HS400ES,
+		"the enhanced-strobe property publishes HS400ES");
 	tuning_test_free(test);
 }
 
@@ -270,7 +284,8 @@ static void tuning_test_execute(void)
 	if(!test){check(false,"allocate tuning execution test");return;}
 	host=&test->sdhci->host;
 	host->caps=MMC_CAP_UHS_SDR104|MMC_CAP_UHS_SDR50|
-		MMC_CAP_UHS_SDR12|MMC_CAP_UHS_SDR25;
+		MMC_CAP_UHS_SDR12|MMC_CAP_UHS_SDR25|
+		MMC_CAP_MMC_HS200|MMC_CAP_MMC_HS400|MMC_CAP_MMC_DDR52;
 	test->sdhci->current_clock=200000000;
 	mmio_write32(test->regs+tuning_test_offsets.dll_status,CORE_DLL_LOCK);
 	if(mmc_add_host(host)){check(false,"register the tuning execution host");tuning_test_free(test);return;}
@@ -282,6 +297,21 @@ static void tuning_test_execute(void)
 	check(mmc_execute_tuning(host,19)==0,"tuning succeeds inside one phase window");
 	check(test->sdhci->saved_tuning_phase==9&&test->sdhci->tuning_done,
 		"the three-quarter phase is selected and saved");
+	check(!qcom_sdhci_set_timing(host,MMC_TIMING_MMC_HS400)&&
+		test->sdhci->tuning_done&&test->sdhci->saved_tuning_phase==9,
+		"HS400 keeps the HS200 phase for its own calibration");
+	check(!qcom_sdhci_set_timing(host,MMC_TIMING_MMC_DDR52)&&
+		!test->sdhci->tuning_done&&test->sdhci->saved_tuning_phase==0,
+		"leaving the tuning modes invalidates the saved phase");
+	check(!qcom_sdhci_set_timing(host,MMC_TIMING_UHS_SDR104)&&
+		!qcom_sdhci_execute_tuning(host,19)&&
+		test->sdhci->tuning_done&&test->sdhci->saved_tuning_phase==9,
+		"SDR104 can be re-tuned after leaving HS400");
+	test->sdhci->calibration_done=true;
+	qcom_sdhci_invalidate_tuning(test->sdhci);
+	check(!test->sdhci->tuning_done&&!test->sdhci->calibration_done&&
+		!test->sdhci->saved_tuning_phase,
+		"a reset or power-off drops tuning and calibration state");
 
 	test->sdhci->tuning_done=false;
 	test->window_count=0;
@@ -297,6 +327,70 @@ static void tuning_test_execute(void)
 	tuning_test_free(test);
 }
 
+static void tuning_test_hs400(void)
+{
+	tuning_test *test=tuning_test_alloc(true);
+
+	if(!test){check(false,"allocate HS400 calibration test");return;}
+	test->sdhci->host.timing=MMC_TIMING_MMC_HS400;
+	test->sdhci->current_clock=400000000;
+	test->sdhci->tuning_done=true;
+	test->sdhci->saved_tuning_phase=9;
+	test->sdhci->use_14lpp_dll_reset=true;
+	check(qcom_sdhci_hs400_calibrate(test->sdhci)==ETIMEDOUT,
+		"HS400 calibration reports a DDR DLL lock timeout");
+	mmio_write32(test->regs+tuning_test_offsets.dll_status,
+		     CORE_DLL_LOCK|CORE_DDR_DLL_LOCK);
+	check(!qcom_sdhci_hs400_calibrate(test->sdhci),
+		"HS400 calibration uses the saved HS200 phase");
+	check(mmio_read32(test->regs+tuning_test_offsets.dll_config)&
+		CORE_CMD_DAT_TRACK_SEL,
+		"HS400 selects command/data tracking after the phase restore");
+	check((mmio_read32(test->regs+tuning_test_offsets.dll_config)&
+		CDR_SELEXT_MASK)==(0xdU<<CDR_SELEXT_SHIFT),
+		"HS400 restores the saved grey-coded tuning phase");
+
+	test->sdhci->host.enhanced_strobe=true;
+	check(!qcom_sdhci_hs400_calibrate(test->sdhci),
+		"HS400ES calibrates without replaying the HS200 phase");
+
+	test->sdhci->host.enhanced_strobe=false;
+	test->sdhci->tuning_done=false;
+	check(qcom_sdhci_hs400_calibrate(test->sdhci)==EINVAL,
+		"HS400 without tuning or strobe is rejected");
+
+	test->sdhci->has_dll_hsr=true;
+	test->sdhci->uses_tassadar_dll=true;
+	test->sdhci->dll_hsr[0]=0x0007442c;
+	test->sdhci->dll_hsr[2]=0x10;
+	test->sdhci->dll_hsr[3]=0x22000000;
+	test->sdhci->dll_hsr[4]=0x80040868;
+	check(!qcom_sdhci_dll_init(test->sdhci),
+		"DLL init accepts the stored HSR settings");
+	check((mmio_read32(test->regs+tuning_test_offsets.dll_config)&
+		0xffffU)==(0x442cU|CORE_CMD_DAT_TRACK_SEL),
+		"HSR restores the static DLL_CONFIG low half");
+	check(mmio_read32(test->regs+tuning_test_offsets.dll_config_3)==0x10&&
+		mmio_read32(test->regs+tuning_test_offsets.dll_usr_ctl)==
+		0x22000000,
+		"HSR restores Tassadar DLL_CONFIG_3 and USER_CTL");
+	test->sdhci->tuning_done=true;
+	test->sdhci->host.enhanced_strobe=false;
+	test->sdhci->updated_ddr_cfg=true;
+	check(!qcom_sdhci_hs400_calibrate(test->sdhci)&&
+		mmio_read32(test->regs+tuning_test_offsets.ddr_config)==
+		0x80040868,
+		"CM DLL calibration honors the HSR DDR_CONFIG");
+
+	test->sdhci->use_cdclp533=true;
+	check(qcom_sdhci_hs400_calibrate(test->sdhci)==ETIMEDOUT,
+		"CDC calibration reports a calibration timeout");
+	mmio_write32(test->regs+CORE_CSR_CDC_STATUS0,CORE_CALIBRATION_DONE);
+	check(!qcom_sdhci_hs400_calibrate(test->sdhci),
+		"CDC calibration completes when the status reports done");
+	tuning_test_free(test);
+}
+
 static int mmc_tuning_selftest(void)
 {
 	passed=failed=0;
@@ -306,6 +400,7 @@ static int mmc_tuning_selftest(void)
 	tuning_test_legacy_timing();
 	tuning_test_send_errors();
 	tuning_test_execute();
+	tuning_test_hs400();
 	log_info("=== SDCC tuning self test: %u passed, %u failed ===",passed,failed);
 	return failed?EIO:0;
 }

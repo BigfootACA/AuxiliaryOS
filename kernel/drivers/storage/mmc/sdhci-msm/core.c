@@ -103,6 +103,7 @@ int qcom_sdhci_parse_dll_hsr(device *dev,qcom_sdhci *sdhci)
 	if(!cells)return 0;
 	if(length!=QCOM_SDCC_HSR_CELLS*sizeof(fdt32_t))return EINVAL;
 	for(unsigned i=0;i<QCOM_SDCC_HSR_CELLS;i++)sdhci->dll_hsr[i]=fdt32_to_cpu(cells[i]);
+	sdhci->has_dll_hsr=true;
 	return 0;
 }
 
