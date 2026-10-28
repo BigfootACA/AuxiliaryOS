@@ -5,4 +5,6 @@
 /* Complete invalidation on every CPU before returning backing to allocators. */
 extern void arch_flush_tlb_all(void);
 extern void arch_flush_tlb_page(uintn_t address);
+/* Complete any invalidation the architecture still needs after mapping. */
+extern void arch_flush_tlb_after_map(uintn_t address);
 #endif

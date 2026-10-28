@@ -565,7 +565,7 @@ int populate_shared_file_page_locked(
 		if(p)page_ref_dec(p);
 		return r;
 	}
-	arch_flush_tlb_page(va);
+	arch_flush_tlb_after_map(va);
 	/* A direct file page remains shared with its kernel/file owner. */
 	page_owner_set(p,NULL,0);
 	mm->mapped_pages++;

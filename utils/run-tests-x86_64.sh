@@ -99,6 +99,7 @@ run_case(){
 		return 0
 	fi
 	if [ "$name" = kernel ];then
+		grep -aq 'x86 map scope test: fresh/non-present maps 0 shootdowns; replace/protect/unmap/detach passed' "$log"||return 1
 		grep -aq 'x86 firmware selftest: bounds and unaligned table reads passed' "$log"||return 1
 		grep -aq 'x86 delayed NMI test: waited for completion' "$log"||return 1
 		grep -aq 'x86 subtree reuse test: 64 detach/free/reuse rounds with remote walkers passed' "$log"||return 1

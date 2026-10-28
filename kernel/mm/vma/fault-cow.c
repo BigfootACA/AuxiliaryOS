@@ -79,7 +79,7 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		free_page(p);
 		RET(r);
 	}
-	arch_flush_tlb_page(va);
+	arch_flush_tlb_after_map(va);
 	page_owner_set(p,mm,va);
 	mm->mapped_pages++;
 	if(swapped&&mm_swap_discard(mm,va)&&mm->swapped_pages>0)
@@ -384,7 +384,7 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 			prot_to_type(a->prot),prot_to_flags(a->prot)
 		);
 		if(unlikely(r!=0))goto done;
-		arch_flush_tlb_page(va);
+		arch_flush_tlb_after_map(va);
 		page_owner_set(old,mm,va);
 		goto done;
 	}
@@ -403,7 +403,7 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		free_page(new);
 		goto done;
 	}
-	arch_flush_tlb_page(va);
+	arch_flush_tlb_after_map(va);
 	page_owner_set(new,mm,va);
 	page_owner_set(old,NULL,0);
 	// one fewer sharer of the original

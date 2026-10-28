@@ -21,6 +21,7 @@ static unsigned test_drop=256;
 static unsigned test_delay_id=256,test_delay_us;
 static bool test_nmi_entered;
 static uintn_t generation;
+static uintn_t test_count[256];
 extern int x86_apic_send(unsigned id,uint32_t command);
 
 static noreturn void shoot_fail(const char*reason,const uint64_t*pending){
@@ -101,6 +102,10 @@ void x86_tlb_test_drop(unsigned id){
 	__atomic_store_n(&test_drop,id,__ATOMIC_RELAXED);
 }
 
+uintn_t x86_tlb_test_count(void){
+	return __atomic_load_n(&test_count[cpu_get_number()],__ATOMIC_RELAXED);
+}
+
 void x86_tlb_test_delay(unsigned id,unsigned us){
 	__atomic_store_n(&test_nmi_entered,false,__ATOMIC_RELAXED);
 	__atomic_store_n(&test_delay_us,us,__ATOMIC_RELAXED);
@@ -116,6 +121,7 @@ void x86_tlb_test_delay(unsigned id,unsigned us){
 static void shootdown(uintn_t address){
 	uintn_t flags=lock_shoot();
 	unsigned self=cpu_get_number();
+	__atomic_add_fetch(&test_count[self],1,__ATOMIC_RELAXED);
 	uint64_t pending[4];
 	for(unsigned i=0;i<4;i++)pending[i]=online[i];
 	pending[self/64]&=~(ULL(1)<<(self%64));
@@ -141,3 +147,5 @@ static void shootdown(uintn_t address){
 
 void arch_flush_tlb_all(void){shootdown(UINTN_MAX);}
 void arch_flush_tlb_page(uintn_t address){shootdown(address);}
+/* mmu_map_virt_to_phy already completes any flush for a replaced mapping. */
+void arch_flush_tlb_after_map(uintn_t address){(void)address;}

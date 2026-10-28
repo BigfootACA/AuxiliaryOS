@@ -18,7 +18,7 @@ int mm_pinned_remap_locked(mm_struct*mm,vm_area*area,uintn_t end,uint32_t prot){
 		uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;
 		int error=mmu_map_virt_to_phy(mm->root,address,physical,PAGE_SIZE,prot_to_type(prot),prot_to_flags(prot));
 		if(error)return error;
-		arch_flush_tlb_page(address);
+		arch_flush_tlb_after_map(address);
 	}
 	return 0;
 }

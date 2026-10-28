@@ -85,7 +85,7 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 					prot_to_ro_flags(prot):
 					direct_file_map_flags(a,prot)
 			);
-			arch_flush_tlb_page(va);
+			arch_flush_tlb_after_map(va);
 		}
 	}while((l=n));
 finish:
@@ -133,7 +133,7 @@ static int copy_page_mappings(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,siz
 			return error;
 		}
 		mm->mapped_pages++;
-		arch_flush_tlb_page(to+off);
+		arch_flush_tlb_after_map(to+off);
 	}
 	return 0;
 }
@@ -363,7 +363,7 @@ int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
 	page_owner_clear(old,mm,va);
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
-	arch_flush_tlb_page(va);
+	arch_flush_tlb_after_map(va);
 	if(page_ref_dec(old)==0)free_page(old);
 	return 0;
 }

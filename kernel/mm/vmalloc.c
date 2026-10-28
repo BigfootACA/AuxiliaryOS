@@ -324,7 +324,7 @@ bool mm_vmalloc_fault(fault_info*fi){
 		free_page(p);
 		return false;
 	}
-	arch_flush_tlb_page(va);
+	arch_flush_tlb_after_map(va);
 	a->populated+=PAGE_SIZE;
 	vmalloc_pages++;
 	spinlock_unlock(&vmalloc_lock);

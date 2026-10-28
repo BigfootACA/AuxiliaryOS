@@ -23,6 +23,7 @@
 #define ROUNDS 2048
 extern void x86_tlb_test_drop(unsigned id);
 extern void x86_tlb_test_delay(unsigned id,unsigned us);
+extern uintn_t x86_tlb_test_count(void);
 extern uint64_t x86_tlb_probe(uintn_t address);
 extern char x86_tlb_probe_load[],x86_tlb_probe_return[];
 
@@ -37,6 +38,48 @@ static struct{
 	mmu_table*root;
 	unsigned ready[64],done[64],phase,stop,errors;
 }subtree;
+
+static void map_scope_test(void){
+	mmu_table*root=mmu_alloc_tbl();
+	page*backing=alloc_pages(1);
+	PANIC_IF(!root||!backing,"map scope allocation failed");
+	uintn_t address=SIZE_1GB,physical=page_to_phys(backing);
+	uint64_t*data=page_to_virt(backing);
+	data[0]=0x12345678,data[PAGE_SIZE/sizeof(*data)]=0x87654321;
+	memory_map_flags rw={.num=MEM_FLAG_RW},ro={.num=MEM_FLAG_RO},none={.num=0};
+	uintn_t flags=arch_local_irq_save();
+	arch_mmu_activate(root);
+	PANIC_IF(x86_tlb_probe(address)!=UINT64_MAX,"fresh address already mapped");
+	uintn_t count=x86_tlb_test_count();
+	PANIC_IF(mmu_map_virt_to_phy(root,address,physical,PAGE_SIZE,MEM_USER,rw),"fresh map failed");
+	arch_flush_tlb_after_map(address);
+	PANIC_IF(x86_tlb_test_count()!=count,"fresh map issued a shootdown");
+	PANIC_IF(x86_tlb_probe(address)!=data[0],"fresh map did not resolve a prior fault");
+	PANIC_IF(mmu_map_virt_to_phy(root,address,physical+PAGE_SIZE,PAGE_SIZE,MEM_USER,rw),"replacement map failed");
+	arch_flush_tlb_after_map(address);
+	PANIC_IF(x86_tlb_test_count()!=++count||x86_tlb_probe(address)!=data[PAGE_SIZE/sizeof(*data)],
+		"replacement did not flush exactly once");
+	PANIC_IF(mmu_map_virt_to_phy(root,address,physical+PAGE_SIZE,PAGE_SIZE,MEM_USER,ro),"permission downgrade failed");
+	PANIC_IF(x86_tlb_test_count()!=++count,"permission downgrade did not flush");
+	PANIC_IF(mmu_map_virt_to_phy(root,address,physical,PAGE_SIZE,MEM_USER,none),"non-present map failed");
+	PANIC_IF(x86_tlb_test_count()!=++count||x86_tlb_probe(address)!=UINT64_MAX,
+		"present-to-non-present map did not flush");
+	PANIC_IF(mmu_map_virt_to_phy(root,address,physical,PAGE_SIZE,MEM_USER,rw),"non-present restore failed");
+	arch_flush_tlb_after_map(address);
+	PANIC_IF(x86_tlb_test_count()!=count||x86_tlb_probe(address)!=data[0],
+		"non-present-to-present map issued a shootdown");
+	PANIC_IF(mmu_map_virt_to_phy(root,address,physical,2*PAGE_SIZE,MEM_USER,ro),"mixed range map failed");
+	PANIC_IF(x86_tlb_test_count()!=++count,"mixed range did not flush exactly once");
+	PANIC_IF(mmu_unmap_virt(root,address,2*PAGE_SIZE),"map scope unmap failed");
+	PANIC_IF(x86_tlb_test_count()!=++count||x86_tlb_probe(address)!=UINT64_MAX,"unmap did not flush");
+	mmu_free_item_rec(&root->entry[0],0);
+	PANIC_IF(x86_tlb_test_count()!=++count,"subtree detach did not flush");
+	arch_mmu_deactivate();
+	arch_local_irq_restore(flags);
+	mmu_free_tbl(root);
+	free_pages(backing,1);
+	log_info("x86 map scope test: fresh/non-present maps 0 shootdowns; replace/protect/unmap/detach passed");
+}
 
 static int subtree_reader(void*arg){
 	unsigned index=(uintn_t)arg,last=0;
@@ -155,6 +198,7 @@ static int shootdown_test(void){
 	PANIC_IF(task_get_cpu_binding(task_current(),&binding)||task_bind_cpu(task_current(),0),
 		"cannot bind shootdown writer");
 	while(cpu_get_current()->index)task_yield();
+	map_scope_test();
 	if(cmdline_lookup("x86_tlb_timeout_test")>=0){
 		PANIC_IF(!cpus_virt_map[1],"timeout test requires an AP");
 		x86_tlb_test_drop(cpus_virt_map[1]->cpu_id);

@@ -196,6 +196,7 @@ int mmu_map_virt_to_phy(mmu_table*root,uint64_t virt,uint64_t phys,size_t len,me
 	if(!root||!len||(virt|phys|len)&(PAGE_SIZE-1))return EINVAL;
 	if(phys>PHY_ADDR_MAX||len-1>PHY_ADDR_MAX-phys||len-1>UINTN_MAX-virt)return ERANGE;
 	bool kernel=virt>=VIRT_MEMORY_START;
+	bool flush=false;
 	uintn_t irq_flags=kernel?spinlock_lock_irqsave(&mapping_lock):0;
 	table_desc template=protection(type,flags);
 	int result=0;
@@ -208,13 +209,15 @@ int mmu_map_virt_to_phy(mmu_table*root,uint64_t virt,uint64_t phys,size_t len,me
 		/* Preserve an existing finer tree when remapping a large span. */
 		if(level==2&&d->valid&&!d->huge){level=3;d=walk(root,virt,level,true,&result);}
 		if(!d){result=ENOMEM;break;}
+		flush|=d->present;
 		inventory(*d,level,false);
 		mmu_item_set_block(d,level,phys,&template);
 		inventory(*d,level,true);
 		size_t size=MMU_BLOCK_SIZE(level);
 		virt+=size,phys+=size,len-=size;
 	}
-	arch_flush_tlb_all();
+	/* Non-present entries cannot have cached translations on x86. */
+	if(flush)arch_flush_tlb_all();
 	mm_inventory_update_end();
 	if(kernel)spinlock_unlock_irqrestore(&mapping_lock,irq_flags);
 	return result;

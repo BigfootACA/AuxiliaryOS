@@ -149,7 +149,7 @@ static int apply_maps(view_plan*plans,size_t count){
 				}
 				return error;
 			}
-			arch_flush_tlb_page(v->address+p->mapped);
+			arch_flush_tlb_after_map(v->address+p->mapped);
 		}
 	}
 	for(size_t i=0;i<count;i++){
