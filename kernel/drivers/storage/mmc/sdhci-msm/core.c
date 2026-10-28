@@ -92,6 +92,20 @@ int qcom_sdhci_optional_regulator(device *dev,const char *name,regulator **out)
 	return 0;
 }
 
+/* The downstream binding passes exactly five DLL HSR cells. */
+int qcom_sdhci_parse_dll_hsr(device *dev,qcom_sdhci *sdhci)
+{
+	fdt tree=of_node_get_fdt(&dev->of);
+	const fdt32_t *cells;
+	int length;
+	if(!tree)return 0;
+	cells=fdt_getprop(tree,dev->of.node,"qcom,dll-hsr-list",&length);
+	if(!cells)return 0;
+	if(length!=QCOM_SDCC_HSR_CELLS*sizeof(fdt32_t))return EINVAL;
+	for(unsigned i=0;i<QCOM_SDCC_HSR_CELLS;i++)sdhci->dll_hsr[i]=fdt32_to_cpu(cells[i]);
+	return 0;
+}
+
 int qcom_sdhci_get_clocks(qcom_sdhci *sdhci)
 {
 	static const unsigned enable_order[QCOM_SDCC_CLOCKS]={
@@ -161,6 +175,7 @@ void qcom_sdhci_detect_regulator_caps(qcom_sdhci *sdhci)
 void qcom_sdhci_release(qcom_sdhci *sdhci)
 {
 	if(!sdhci)return;
+	qcom_sdhci_power_release(sdhci);
 	if(sdhci->hc_irq_registered){
 		irq_disable(sdhci->hc_irq);
 		(void)irq_unregister_handler(sdhci->hc_irq,qcom_sdhci_hc_irq,sdhci);

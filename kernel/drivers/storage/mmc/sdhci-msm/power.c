@@ -227,17 +227,73 @@ static int qcom_enable_card_clock(qcom_sdhci *sdhci)
 	return 0;
 }
 
+static int qcom_sdhci_icc_vote(qcom_sdhci *sdhci,uint64_t rate);
+
+/* OPP requires a quiesced clock for its first vote. */
+static int qcom_sdhci_opp_rate(qcom_sdhci *sdhci,uint64_t rate)
+{
+	bool enabled=!!(sdhci->clocks_enabled&BIT(QCOM_CLK_CORE));
+	int r;
+	if(enabled)clk_disable_unprepare(sdhci->clocks[QCOM_CLK_CORE]);
+	r=device_opp_set_rate(sdhci->opp,rate);
+	if(enabled){
+		int re=clk_prepare_enable(sdhci->clocks[QCOM_CLK_CORE]);
+		if(re)return r?r:re;
+	}
+	return r;
+}
+
+static int qcom_set_clock_rate(qcom_sdhci *sdhci,uint64_t rate,uint64_t *actual)
+{
+	uint64_t previous=sdhci->current_clock;
+	bool increasing=rate>previous;
+	int r;
+	if(!rate){
+		r=qcom_sdhci_icc_vote(sdhci,0);
+		if(r)return r;
+		if(sdhci->opp){
+			r=qcom_sdhci_opp_rate(sdhci,0);
+			if(r){
+				dev_warn(sdhci->dev,"cannot clear the OPP rate: %s",strerror(r));
+				r=clk_set_rate(sdhci->clocks[QCOM_CLK_CORE],0);
+			}
+		}else r=clk_set_rate(sdhci->clocks[QCOM_CLK_CORE],0);
+		if(!r)*actual=0;
+		return r;
+	}
+	if(sdhci->opp){
+		r=device_opp_find_ceil(sdhci->opp,rate,&rate);
+		if(r)return r;
+	}
+	if(increasing&&(r=qcom_sdhci_icc_vote(sdhci,rate)))return r;
+	if(sdhci->opp)r=qcom_sdhci_opp_rate(sdhci,rate);
+	else r=clk_set_rate(sdhci->clocks[QCOM_CLK_CORE],(unsigned)rate);
+	if(r){
+		if(increasing)(void)qcom_sdhci_icc_vote(sdhci,previous);
+		return r;
+	}
+	if(!increasing&&(r=qcom_sdhci_icc_vote(sdhci,rate))){
+		int rollback=sdhci->opp?qcom_sdhci_opp_rate(sdhci,previous):
+			clk_set_rate(sdhci->clocks[QCOM_CLK_CORE],(unsigned)previous);
+		if(rollback)dev_warn(sdhci->dev,"cannot restore the previous rate: %s",strerror(rollback));
+		return r;
+	}
+	*actual=rate;
+	return 0;
+}
+
 static int qcom_set_clock(qcom_sdhci *sdhci,unsigned clock)
 {
 	uint64_t actual;
 	int r;
 	qcom_write16(sdhci,SDHCI_CLOCK_CONTROL,0);
-	sdhci->current_clock=0;
-	if(!clock)return 0;
+	if(!clock){
+		(void)qcom_set_clock_rate(sdhci,0,&actual);
+		sdhci->current_clock=0;
+		return 0;
+	}
 	if(clock<QCOM_SDCC_MIN_CLOCK)clock=QCOM_SDCC_MIN_CLOCK;
-	if((r=clk_set_rate(sdhci->clocks[QCOM_CLK_CORE],clock)))return r;
-	actual=clk_get_rate(sdhci->clocks[QCOM_CLK_CORE]);
-	if(!actual)return ERANGE;
+	if((r=qcom_set_clock_rate(sdhci,clock,&actual)))return r;
 	if(actual>clock)dev_warn(sdhci->dev,"card clock over target: %" FMT_U64 " Hz requested %u Hz",actual,clock);
 	if((r=qcom_enable_card_clock(sdhci)))return r;
 	sdhci->current_clock=actual;
@@ -286,4 +342,106 @@ int qcom_sdhci_get_ro(mmc_host *host)
 	else read_only=!(qcom_read32(sdhci,SDHCI_PRESENT_STATE)&SDHCI_WRITE_PROTECT);
 	if(read_only>1)return read_only;
 	return !!read_only^sdhci->wp_inverted;
+}
+
+static const char *const qcom_icc_names[2]={
+	"sdhc-ddr",
+	"cpu-sdhc",
+};
+
+int qcom_sdhci_get_icc_votes(device *dev,uint64_t rate,uint32_t *avg,uint32_t *peak,unsigned count)
+{
+	of_phandle_args args={0};
+	of_node node;
+	fdt tree;
+	int child;
+	int r;
+	if(!dev||!avg||!peak||!count||count>2U)
+		return EINVAL;
+	r=of_parse_phandle_with_fixed_args(&dev->of,"operating-points-v2",0,0,&args);
+	if(r)return r==ENOENT?ENOENT:r;
+	if(!(tree=of_node_get_fdt(&args.node)))return EINVAL;
+	for(child=fdt_first_subnode(tree,args.node.node);child>=0;
+	    child=fdt_next_subnode(tree,child)){
+		int peak_count,avg_count;
+		uint64_t hz;
+		node=args.node,node.node=child;
+		if(of_read_u64(&node,"opp-hz",&hz)||hz!=rate)continue;
+		peak_count=of_count_u32(&node,"opp-peak-kBps");
+		avg_count=of_count_u32(&node,"opp-avg-kBps");
+		if(peak_count<0&&peak_count!=-FDT_ERR_NOTFOUND)return EINVAL;
+		if(avg_count<0&&avg_count!=-FDT_ERR_NOTFOUND)return EINVAL;
+		if(peak_count>0&&(unsigned)peak_count!=count)return EINVAL;
+		if(avg_count>0&&(unsigned)avg_count!=count)return EINVAL;
+		for(unsigned i=0;i<count;i++){
+			peak[i]=0;
+			avg[i]=0;
+			if(peak_count>0&&of_read_u32_index(&node,"opp-peak-kBps",i,&peak[i]))
+				return EINVAL;
+			if(avg_count>0&&of_read_u32_index(&node,"opp-avg-kBps",i,&avg[i]))
+				return EINVAL;
+		}
+		return 0;
+	}
+	return ERANGE;
+}
+
+static int qcom_sdhci_icc_vote(qcom_sdhci *sdhci,uint64_t rate)
+{
+	uint32_t avg[2],peak[2];
+	int r;
+	if(!sdhci->icc[0]&&!sdhci->icc[1])return 0;
+	if(rate){
+		r=qcom_sdhci_get_icc_votes(sdhci->dev,rate,avg,peak,ARRAY_SIZE(sdhci->icc));
+		if(r)return r;
+	}else memset(avg,0,sizeof(avg)),memset(peak,0,sizeof(peak));
+	for(unsigned i=0;i<ARRAY_SIZE(sdhci->icc);i++){
+		if(!sdhci->icc[i])continue;
+		r=icc_set_bw(sdhci->icc[i],avg[i],peak[i]);
+		if(r){
+			while(i--){
+				(void)icc_set_bw(sdhci->icc[i],sdhci->icc_avg[i],sdhci->icc_peak[i]);
+			}
+			return r;
+		}
+	}
+	memcpy(sdhci->icc_avg,avg,sizeof(avg));
+	memcpy(sdhci->icc_peak,peak,sizeof(peak));
+	return 0;
+}
+
+int qcom_sdhci_power_init(qcom_sdhci *sdhci)
+{
+	bool has_icc;
+	int r;
+	if(!sdhci||!sdhci->dev)return EINVAL;
+	has_icc=qcom_sdhci_dt_bool(sdhci->dev,"interconnects");
+	errno=0;
+	r=device_opp_get(sdhci->dev,"core",&sdhci->opp);
+	if(r==ENOENT)sdhci->opp=NULL;
+	else if(r)return r;
+	if(!has_icc)return 0;
+	if(!sdhci->opp)return EINVAL;
+	for(unsigned i=0;i<ARRAY_SIZE(sdhci->icc);i++){
+		errno=0;
+		sdhci->icc[i]=icc_get(sdhci->dev,qcom_icc_names[i]);
+		if(!sdhci->icc[i])return errno?:ENOENT;
+	}
+	return 0;
+}
+
+void qcom_sdhci_power_release(qcom_sdhci *sdhci)
+{
+	int r;
+	if(!sdhci)return;
+	if(sdhci->icc[0]||sdhci->icc[1]){
+		for(unsigned i=0;i<ARRAY_SIZE(sdhci->icc);i++){
+			if(!sdhci->icc[i])continue;
+			(void)icc_set_bw(sdhci->icc[i],0,0);
+			icc_put(sdhci->icc[i]);
+			sdhci->icc[i]=NULL;
+		}
+	}
+	if(sdhci->opp&&(r=device_opp_put(&sdhci->opp)))
+		dev_warn(sdhci->dev,"unable to release OPP: %s",strerror(r));
 }

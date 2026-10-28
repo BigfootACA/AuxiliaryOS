@@ -32,6 +32,8 @@
 #include <kernel/connections/gpio.h>
 #include <kernel/connections/pinctrl.h>
 #include <kernel/power/regulator.h>
+#include <kernel/power/opp.h>
+#include <kernel/soc/interconnect.h>
 #include <kernel/soc/reset.h>
 #include <kernel/soc/clock.h>
 #include <platform.h>
@@ -151,6 +153,7 @@
 #define QCOM_SDCC_ADMA_MAX 65536U
 #define QCOM_SDCC_ADMA_BOUNDARY (128U*1024U*1024U)
 #define QCOM_SDCC_CLOCKS 5U
+#define QCOM_SDCC_HSR_CELLS 5U
 
 typedef struct qcom_sdhci qcom_sdhci;
 typedef struct qcom_sdhci_variant qcom_sdhci_variant;
@@ -206,6 +209,10 @@ struct qcom_sdhci{
 	const qcom_sdhci_variant *variant;
 	const qcom_sdhci_offsets *offsets;
 	clk *clocks[QCOM_SDCC_CLOCKS];
+	device_opp *opp;
+	icc_path *icc[2];
+	uint32_t icc_avg[2];
+	uint32_t icc_peak[2];
 	clk *xo_clk;
 	reset_control *reset;
 	regulator *vmmc;
@@ -229,6 +236,7 @@ struct qcom_sdhci{
 	uint32_t curr_io_level;
 	uint32_t dll_config;
 	uint32_t ddr_config;
+	uint32_t dll_hsr[QCOM_SDCC_HSR_CELLS];
 	unsigned clocks_enabled;
 	unsigned descriptor_size;
 	unsigned descriptor_count;
@@ -258,6 +266,7 @@ struct qcom_sdhci{
 	bool use_14lpp_dll_reset;
 	bool updated_ddr_cfg;
 	bool uses_tassadar_dll;
+	bool restore_after_cx;
 	spinlock lock;
 	spinlock pwr_lock;
 	device_dma_handoff handoff;
@@ -311,6 +320,10 @@ extern bool qcom_sdhci_use_adma64(const qcom_sdhci *sdhci);
 extern int qcom_sdhci_optional_gpio(device *dev,const char *name,gpio_desc **out);
 extern int qcom_sdhci_optional_regulator(device *dev,const char *name,regulator **out);
 extern int qcom_sdhci_get_clocks(qcom_sdhci *sdhci);
+extern int qcom_sdhci_parse_dll_hsr(device *dev,qcom_sdhci *sdhci);
+extern int qcom_sdhci_power_init(qcom_sdhci *sdhci);
+void qcom_sdhci_power_release(qcom_sdhci *sdhci);
+extern int qcom_sdhci_get_icc_votes(device *dev,uint64_t rate,uint32_t *avg,uint32_t *peak,unsigned count);
 extern int qcom_sdhci_get_reset(qcom_sdhci *sdhci);
 extern void qcom_sdhci_detect_regulator_caps(qcom_sdhci *sdhci);
 extern void qcom_sdhci_release(qcom_sdhci *sdhci);
