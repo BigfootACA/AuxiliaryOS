@@ -16,7 +16,11 @@ static int map(adreno_platform*gpu,device*dev,const adreno_dt_region*region,unsi
 	void*base=adreno_region_map(dev,region);
 	uint64_t start=gpu->binding.gpu_regs.address;
 	if(!base||region->address<start||region->address-start>UINT32_MAX||
-		((region->address-start)&3U))return ERANGE;
+		((region->address-start)&3U)){
+		dev_info(dev,"Adreno resource %u at %#"FMT_H64" size %#"FMT_H64" cannot be mapped",
+			index,region->address,region->size);
+		return ERANGE;
+	}
 	gpu->config.mmio[index]=(adreno_mmio){.base=base,.offset=region->address-start,.size=region->size};
 	return 0;
 }
@@ -70,8 +74,8 @@ static int resources(adreno_platform*gpu){
 			(error=adreno_dt_legacy_levels(&gmu->of,false,cfg->info->legacy_cx,cx,ARRAY_SIZE(cx),&nc)))return error;
 	}else if((error=adreno_dt_levels(&gpu->dev->of,true,0U,0U,gx,ARRAY_SIZE(gx),&ng))||
 		(error=adreno_dt_levels(&gmu->of,false,0U,0U,cx,ARRAY_SIZE(cx),&nc)))return error;
-	if((error=adreno_levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,gx,ng))||
-		(error=adreno_levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,cx,nc)))return error;
+	if((error=adreno_levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,false,gx,ng))||
+		(error=adreno_levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,false,cx,nc)))return error;
 	gpu->boot_gmu_khz=200000U;
 	for(unsigned i=0;i<ng;i++)gpu->boot_bw=MAX(gpu->boot_bw,gx[i].bandwidth);
 	bandwidth(gpu);

@@ -5,6 +5,53 @@
 #include<libfdt.h>
 #include<stdio.h>
 
+extern const void*qcom_cmd_db_test_snapshot(size_t*size);
+extern bool qcom_cmd_db_test_restore(const void*owned,const void*database,size_t size);
+
+static int arc_levels(void){
+	static struct{
+		uint8_t header[144],entries[3][24],aux[3][32];
+	}db={.header={[0]=1U,[4]=0xdbU,[5]=0x30U,[6]=3U,[7]=0x0cU,
+		[8]=1U,[12]=72U,[14]=3U,[16]=1U}};
+	static const char*const names[]={"gfx.lvl","mx.lvl","cx.lvl"};
+	static const uint16_t levels[3][16]={
+		{0U,16U,48U,64U,128U,192U,256U,320U,384U,416U},
+		{0U,16U,16U,256U,384U},
+		{0U,16U,48U,64U,128U,192U,256U,384U},
+	};
+	adreno_dt_level table={.level=416U,.khz=710000U};
+	adreno_level output[2];
+	unsigned count;
+	if(qcom_cmd_db_test_snapshot(NULL))return 0;
+	const driver*drv=driver_find_by_id("qcom-cmd-db");
+	if(!drv)return ENODEV;
+	device*dev=device_create_by_driver(drv);
+	if(!dev)return ENOMEM;
+	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
+		uint8_t*entry=db.entries[i];
+		memcpy(entry,names[i],strlen(names[i]));
+		entry[16]=i*16U;entry[18]=3U;entry[20]=32U;entry[22]=i*32U;
+		for(unsigned j=0;j<ARRAY_SIZE(levels[i]);j++){
+			db.aux[i][j*2U]=levels[i][j];db.aux[i][j*2U+1U]=levels[i][j]>>8;
+		}
+	}
+	device_mem res={.base=(uintptr_t)&db,.real=(uintptr_t)&db,.length=sizeof(db)};
+	dev->res=&res;
+	int error=driver_call_probe(dev);
+	if(error){free(dev->data);free(dev);return error;}
+	error=adreno_levels(output,ARRAY_SIZE(output),&count,true,false,&table,1U);
+	if(!error&&(count!=2U||output[1].vote!=0x01a00409U||output[1].dependency!=UINT32_MAX))error=EPROTO;
+	if(!error&&adreno_levels(output,ARRAY_SIZE(output),&count,true,true,&table,1U)!=ERANGE)error=EPROTO;
+	table.level=384U;
+	if(!error)error=adreno_levels(output,ARRAY_SIZE(output),&count,true,true,&table,1U);
+	if(!error&&(count!=2U||output[1].vote!=0x01800408U||output[1].dependency!=0x0fffc4ffU))error=EPROTO;
+	if(!qcom_cmd_db_test_restore(&db,NULL,0U))return EBUSY;
+	int remove=driver_call_remove(dev);
+	if(!remove){free(dev->data);free(dev);}
+	if(!error&&!remove)log_info("Adreno ARC model: legacy GX416/MX384 accepted; Gen8 dependency preserved");
+	return error?:remove;
+}
+
 static int cells(fdt tree,int node,const char*name,const uint32_t*values,unsigned count){
 	fdt32_t data[16];
 	if(count>ARRAY_SIZE(data))return -FDT_ERR_NOSPACE;
@@ -106,7 +153,7 @@ static int adreno_legacy_selftest(void){
 		nodes[0].node==fdt_path_offset(tree,"/gmu/gmu_kernel"),"select the GMU kernel context child");
 	of_phandle_args args;
 	check(!of_parse_phandle_with_fixed_args(&nodes[0],"iommus",1U,0,&args)&&args.args[0]==5U,
-		"retain the context bank ID from the GMU child binding");
+		"retain the stream ID from the GMU child binding");
 	const adreno_info*info=adreno_info_lookup(0x06030001U);
 	check(!adreno_dt_legacy_levels(&gpu,true,info->legacy_gx,levels,ARRAY_SIZE(levels),&count)&&
 		count==3U&&levels[0].khz==257000U&&levels[0].level==64U&&levels[1].level==256U&&
@@ -137,6 +184,7 @@ static int adreno_legacy_selftest(void){
 	cells(tree,gmu.of.node,"reg",short_reg,ARRAY_SIZE(short_reg));
 	check(adreno_dt_parse(&gpu,&binding)==ERANGE,"reject a truncated combined PDC window");
 	check(!external(),"parse the supplied original downstream DT when present");
+	check(!arc_levels(),"legacy ARC votes accept GX levels above the MX ceiling without changing Gen8 dependencies");
 out:
 	free(tree);
 	log_info("Adreno legacy binding self test: %u passed, %u failed",passed,failed);

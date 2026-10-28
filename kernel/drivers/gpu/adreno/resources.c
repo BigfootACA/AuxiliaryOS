@@ -19,7 +19,10 @@ static int arc_vote(const char*primary,const char*secondary,uint32_t level,uint3
 	if((error=qcom_cmd_db_read_aux_data(secondary,&s,&ns))!=0)return error;
 	if(!np||!ns||(np&1U)||(ns&1U)||np>512U||ns>512U)return EPROTO;
 	for(pi=0;pi<np/2U;pi++)if(le16((const uint8_t*)p+pi*2U)>=level)break;
-	if(pi==np/2U)return ERANGE;
+	if(pi==np/2U){
+		log_info("Adreno ARC %s level %u unavailable in %zu entries",primary,level,np/2U);
+		return ERANGE;
+	}
 	for(unsigned i=0;i<ns/2U;i++){
 		uint16_t current=le16((const uint8_t*)s+i*2U);
 		if(current)si=i;
@@ -28,7 +31,7 @@ static int arc_vote(const char*primary,const char*secondary,uint32_t level,uint3
 	*vote=((uint32_t)le16((const uint8_t*)p+pi*2U)<<16)|(si<<8)|pi;
 	return 0;
 }
-int adreno_levels(adreno_level*out,unsigned capacity,unsigned*count,bool gx,
+int adreno_levels(adreno_level*out,unsigned capacity,unsigned*count,bool gx,bool dependencies,
 	const adreno_dt_level*table,unsigned entries){
 	int error;
 	const void*unused;
@@ -38,11 +41,12 @@ int adreno_levels(adreno_level*out,unsigned capacity,unsigned*count,bool gx,
 	out[0]=(adreno_level){.dependency=UINT32_MAX};
 	if(gx&&!qcom_cmd_db_read_aux_data("gmxc.lvl",&unused,&length))secondary="gmxc.lvl";
 	for(unsigned i=0;i<entries;i++){
-		uint32_t level=table[i].level,vote,dependency;
+		uint32_t level=table[i].level,vote,dependency=0U;
 		if(*count>=capacity)return E2BIG;
 		if((error=arc_vote(gx?"gfx.lvl":"cx.lvl",gx?secondary:"mx.lvl",level,&vote))!=0)return error;
-		if((error=arc_vote("mx.lvl","mx.lvl",level,&dependency))!=0)return error;
-		out[(*count)++]=(adreno_level){.vote=vote,.dependency=0x0fffc0ffU|((dependency&255U)<<8),.khz=table[i].khz};
+		if(dependencies&&(error=arc_vote("mx.lvl","mx.lvl",level,&dependency))!=0)return error;
+		out[(*count)++]=(adreno_level){.vote=vote,.dependency=dependencies?
+			0x0fffc0ffU|((dependency&255U)<<8):UINT32_MAX,.khz=table[i].khz};
 	}
 	for(unsigned i=1U;i<*count;i++)for(unsigned j=i+1U;j<*count;j++)if(out[j].khz<out[i].khz){
 		adreno_level swap=out[i];out[i]=out[j],out[j]=swap;
