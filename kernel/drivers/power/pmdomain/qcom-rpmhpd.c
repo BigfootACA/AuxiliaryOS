@@ -154,7 +154,7 @@ static int rpmhpd_update_level_mapping(struct rpmhpd*pd){
 	bytes=aux;
 	for(size_t i=0;i<count;i++){
 		uint16_t level=rpmhpd_read_le16(bytes+i*2U);
-		if(pd->skip_retention_level&&level==RPMH_REGULATOR_LEVEL_RETENTION)
+		if(level==RPMH_REGULATOR_LEVEL_RETENTION)
 			continue;
 		pd->level[i]=level;
 		if(!pd->enable_corner&&level)pd->enable_corner=(unsigned)i;
@@ -303,6 +303,17 @@ static void rpmhpd_sync_state(void){
 }
 REGISTER_PROBE_INIT(rpmhpd_sync_state);
 
+/* Test-only lifecycle controls; production devices use the driver hooks. */
+void qcom_rpmhpd_test_boot_sync(bool synced){
+	spinlock_lock(&rpmhpd_lock);
+	rpmhpd_boot_synced=synced;
+	spinlock_unlock(&rpmhpd_lock);
+}
+
+void qcom_rpmhpd_test_sync_state(void){
+	rpmhpd_sync_state();
+}
+
 static int rpmhpd_remove(device*dev){
 	rpmhpd_provider_data*data=dev?dev->data:NULL;
 	if(data)return rpmhpd_release(data);
@@ -315,6 +326,7 @@ static const of_match rpmhpd_of_match[]={
 	{"qcom,hawi-rpmhpd",&hawi_desc},
 	{"qcom,kaanapali-rpmhpd",&kaanapali_desc},
 	{"qcom,milos-rpmhpd",&milos_desc},
+	{"qcom,nord-rpmhpd",&nord_desc},
 	{"qcom,qcs615-rpmhpd",&qcs615_desc},
 	{"qcom,qcs8300-rpmhpd",&qcs8300_desc},
 	{"qcom,qdu1000-rpmhpd",&qdu1000_desc},
@@ -347,7 +359,7 @@ static const of_match rpmhpd_of_match[]={
 
 extern const struct driver_acpi_ops qcom_rpmhpd_acpi;
 
-static driver rpmhpd_driver={
+driver rpmhpd_driver={
 	.acpi=&qcom_rpmhpd_acpi,
 	.id="qcom-rpmhpd",
 	.name="Qualcomm RPMh power domains",

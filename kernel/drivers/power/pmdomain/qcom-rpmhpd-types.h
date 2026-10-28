@@ -40,7 +40,6 @@ struct rpmhpd{
 	const char*res_name;
 	uint32_t addr;
 	bool state_synced;
-	bool skip_retention_level;
 };
 
 struct rpmhpd_desc{

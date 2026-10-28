@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	rpmhpd_sm8750: power-controller-sm8750 {
+		compatible = "qcom,sm8750-rpmhpd";
+		#power-domain-cells = <1>;
+	};
+
+	rpmhpd_sm8650: power-controller-sm8650 {
+		compatible = "qcom,sm8650-rpmhpd";
+		#power-domain-cells = <1>;
+	};
+
+	rpmhpd_sc8280xp: power-controller-sc8280xp {
+		compatible = "qcom,sc8280xp-rpmhpd";
+		#power-domain-cells = <1>;
+	};
+
+	rpmhpd_nord: power-controller-nord {
+		compatible = "qcom,nord-rpmhpd";
+		#power-domain-cells = <1>;
+	};
+
+	consumer-gpu {
+		/* RPMHPD_GFX */
+		power-domains = <&rpmhpd_sm8750 3>;
+	};
+
+	consumer-mm {
+		/* RPMHPD_MMCX */
+		power-domains = <&rpmhpd_sm8750 6>;
+	};
+
+	consumer-nsp {
+		/* RPMHPD_NSP2 */
+		power-domains = <&rpmhpd_sm8750 19>;
+	};
+
+	consumer-gfx1 {
+		/* RPMHPD_GFX1 */
+		power-domains = <&rpmhpd_nord 24>;
+	};
+
+	consumer-nsp3 {
+		/* RPMHPD_NSP3 */
+		power-domains = <&rpmhpd_nord 23>;
+	};
+};

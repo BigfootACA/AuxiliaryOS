@@ -350,6 +350,50 @@ static int check_regulator_fixtures(unsigned *passed, unsigned *failed)
 #undef check
 }
 
+static int check_rpmhpd_fixture(unsigned *passed, unsigned *failed)
+{
+#define check(c, w)                                                                                \
+	do {                                                                                       \
+		if (c)                                                                             \
+			(*passed)++;                                                               \
+		else {                                                                             \
+			(*failed)++;                                                               \
+			log_error("FAIL: %s", w);                                                  \
+		}                                                                                  \
+	} while (0)
+	struct fixture pd = {0};
+	int r = fixture_load(&pd, "rpmhpd");
+	check(!r, "load the RPMh power-domain fixture");
+	if (!r) {
+		int sm8750 = fdt_node_offset_by_compatible(pd.tree, -1,
+							   "qcom,sm8750-rpmhpd");
+		int sm8650 = fdt_node_offset_by_compatible(pd.tree, -1,
+							   "qcom,sm8650-rpmhpd");
+		int sc8280xp = fdt_node_offset_by_compatible(pd.tree, -1,
+							     "qcom,sc8280xp-rpmhpd");
+		int nord = fdt_node_offset_by_compatible(pd.tree, -1,
+							 "qcom,nord-rpmhpd");
+		int gpu = fdt_path_offset(pd.tree, "/consumer-gpu");
+		int mm = fdt_path_offset(pd.tree, "/consumer-mm");
+		int nsp = fdt_path_offset(pd.tree, "/consumer-nsp");
+		int gfx1 = fdt_path_offset(pd.tree, "/consumer-gfx1");
+		int nsp3 = fdt_path_offset(pd.tree, "/consumer-nsp3");
+
+		check(sm8750 >= 0 && sm8650 >= 0 && sc8280xp >= 0 && nord >= 0,
+		      "parse the RPMh power-domain platform compatibles");
+		check(!validate_power_domain_consumer(pd.tree, gpu, sm8750, 3) &&
+		      !validate_power_domain_consumer(pd.tree, mm, sm8750, 6) &&
+		      !validate_power_domain_consumer(pd.tree, nsp, sm8750, 19),
+		      "resolve SM8750 domain indexes");
+		check(!validate_power_domain_consumer(pd.tree, gfx1, nord, 24) &&
+		      !validate_power_domain_consumer(pd.tree, nsp3, nord, 23),
+		      "resolve the Nord GFX1 and NSP3 indexes");
+		fixture_free(&pd);
+	}
+	return *failed ? EIO : 0;
+#undef check
+}
+
 static int qcom_power_binding_selftest(void)
 {
 	unsigned passed = 0, failed = 0;
@@ -368,6 +412,8 @@ static int qcom_power_binding_selftest(void)
 		r = check_rpmh_fixtures(&passed, &failed);
 	if (!r)
 		r = check_regulator_fixtures(&passed, &failed);
+	if (!r)
+		r = check_rpmhpd_fixture(&passed, &failed);
 	int malformed = malformed_tree();
 	check(!malformed, "reject a missing cell count, bad phandle and orphan RPM node");
 	if (malformed)
