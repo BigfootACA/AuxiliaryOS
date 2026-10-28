@@ -43,6 +43,10 @@ int qcom_rcg_set_parent(clk_hw*hw,unsigned index){
 		r=0;
 	}else r=qcom_rcg_commit_cfg(clock,cfg,shared);
 	if(r)return r;
+	if(shared){
+		clock->parked_cfg=cfg;
+		clock->parked_valid=true;
+	}
 	clock->cached_rate=0;
 	(void)qcom_parent_resolve(clock,index);
 	return 0;
@@ -189,6 +193,7 @@ int qcom_rcg_configure(qcom_gcc_clock*clock,bool change_parent,uint8_t source,ui
 	const qcom_gcc_clock_desc*desc;
 	qcom_gcc_data*data;
 	uint32_t cfg,mask,mnd_mask,d,n_minus_m;
+	clk parent={0};
 	bool forced=false,parked,shared;
 	int clear,r;
 	if(unlikely(!clock||!(data=clock->owner)||(desc=clock->desc)==NULL))
@@ -198,8 +203,13 @@ int qcom_rcg_configure(qcom_gcc_clock*clock,bool change_parent,uint8_t source,ui
 	if(qcom_gcc_check_reg(data,desc->bank,desc->reg+QCOM_RCG_D_REG)!=0)return ERANGE;
 	shared=qcom_rcg_shared(clock);
 	parked=shared&&clock->parked;
+	if(!parked){
+		if((r=qcom_gcc_read(data,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&cfg)))return r;
+		if(!change_parent)source=(cfg&QCOM_RCG_CFG_SRC_SEL_MASK)>>8;
+		if((r=qcom_rcg_hold_parent(clock,source,&parent)))return r;
+	}
 	if(shared&&!parked){
-		if((r=qcom_rcg_force_enable(clock))!=0)return r;
+		if((r=qcom_rcg_force_enable(clock))!=0)goto out;
 		forced=true;
 	}
 	spinlock_lock(&data->lock);
@@ -252,7 +262,15 @@ int qcom_rcg_configure(qcom_gcc_clock*clock,bool change_parent,uint8_t source,ui
 		clear=qcom_rcg_clear_force_enable(clock);
 		if(!r)r=clear;
 	}
-	if(!r)clock->cached_rate=(uint32_t)MIN(cached_rate,UINT32_MAX);
+	if(!r){
+		clock->cached_rate=(uint32_t)MIN(cached_rate,UINT32_MAX);
+		if(shared){
+			clock->parked_cfg=cfg;
+			clock->parked_valid=true;
+		}
+	}
+out:
+	if(!parked)clk_disable_unprepare(&parent);
 	return r;
 }
 
@@ -298,7 +316,7 @@ static int qcom_rcg_parent_target(const qcom_gcc_rate*rate,uint64_t*target){
 int qcom_rcg_set_rate(clk_hw*hw,uint64_t wanted,uint64_t parent_rate){
 	qcom_gcc_clock*clock=qcom_clock(hw);
 	const qcom_gcc_rate*rate;
-	clk target_handle;
+	clk target_handle,handle={.hw=hw};
 	clk_hw*target_parent;
 	uint64_t desired=0,old_rate=0;
 	unsigned target_index,old_index;
@@ -335,13 +353,15 @@ int qcom_rcg_set_rate(clk_hw*hw,uint64_t wanted,uint64_t parent_rate){
 		}
 	}
 	if(target_index!=old_index){
-		if((r=qcom_rcg_set_parent(hw,target_index))!=0)goto restore_rate;
+		if((r=clk_set_parent(&handle,target_parent))!=0)goto restore_rate;
 		parent_changed=true;
 	}
 	r=qcom_rcg_configure(clock,true,rate->source,rate->hid,rate->m,rate->n,rate->rate);
 	if(!r)return 0;
 	if(parent_changed){
-		rollback=qcom_rcg_set_parent(hw,old_index);
+		clk_hw*old_parent;
+		rollback=qcom_parent_get(clock,old_index,&old_parent);
+		if(!rollback)rollback=clk_set_parent(&handle,old_parent);
 		if(rollback)r=rollback;
 	}
 restore_rate:

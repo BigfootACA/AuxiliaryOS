@@ -31,6 +31,8 @@
 typedef struct qcom_gcc_bank {
 	uint8_t *base;
 	size_t size;
+	int(*read)(void*context,uint32_t reg,uint32_t*value);
+	void*context;
 } qcom_gcc_bank;
 
 typedef struct qcom_gcc_data qcom_gcc_data;
@@ -64,6 +66,11 @@ typedef struct qcom_gcc_domain {
 	bool configured;
 } qcom_gcc_domain;
 
+typedef struct qcom_gcc_regulator{
+	regulator*reg;
+	bool enabled;
+}qcom_gcc_regulator;
+
 struct qcom_gcc_data {
 	device *dev;
 	const qcom_gcc_profile *profile;
@@ -82,6 +89,8 @@ struct qcom_gcc_data {
 	power_domain **domain_slots;
 	power_domain_provider domain_provider;
 	power_domain_handle *parent_domain;
+	qcom_gcc_regulator*supplies;
+	unsigned num_supplies;
 	bool probe_cleanup_pending;
 };
 
@@ -129,6 +138,7 @@ extern int qcom_rcg_is_enabled(clk_hw *hw);
 extern int qcom_rcg_wait_update(qcom_gcc_clock *clock);
 extern int qcom_rcg_force_enable(qcom_gcc_clock *clock);
 extern int qcom_rcg_clear_force_enable(qcom_gcc_clock *clock);
+extern int qcom_rcg_hold_parent(qcom_gcc_clock*clock,uint8_t source,clk*parent);
 extern int qcom_rcg_commit_cfg(qcom_gcc_clock *clock, uint32_t cfg, bool force);
 extern int qcom_rcg_initialize(qcom_gcc_clock *clock);
 extern int qcom_rcg_enable(clk_hw *hw);

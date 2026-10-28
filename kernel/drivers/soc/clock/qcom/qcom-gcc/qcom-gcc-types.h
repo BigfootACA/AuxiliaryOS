@@ -291,6 +291,11 @@ struct qcom_gcc_gdsc_observation {
 	int16_t cache_clock;
 };
 
+typedef struct qcom_gcc_supply{
+	const char*name;
+	unsigned min_uV;
+}qcom_gcc_supply;
+
 typedef struct qcom_gcc_profile_group{
 	const qcom_gcc_profile*const*profiles;
 	unsigned count;
@@ -298,6 +303,8 @@ typedef struct qcom_gcc_profile_group{
 	unsigned int num_observations;
 	const qcom_gcc_binding*bindings;
 	unsigned num_bindings;
+	const qcom_gcc_supply*supplies;
+	unsigned num_supplies;
 }qcom_gcc_profile_group;
 
 extern const qcom_gcc_profile_group qcom_gcc_sdm670_profiles;

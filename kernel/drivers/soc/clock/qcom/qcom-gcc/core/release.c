@@ -69,6 +69,15 @@ int qcom_gcc_release(qcom_gcc_data*data,bool provider_registered,bool reset_regi
 		qcom_gcc_restore_owned_supplies(data,disabled);
 		return r;
 	}
+	while(data->num_supplies){
+		qcom_gcc_regulator*supply=&data->supplies[data->num_supplies-1U];
+		if(supply->enabled){
+			if((r=regulator_disable(supply->reg)))return r;
+			supply->enabled=false;
+		}
+		if((r=regulator_put_checked(supply->reg)))return r;
+		data->num_supplies--;
+	}
 	if(data->domains&&data->profile)
 		for(unsigned id=0;id<data->profile->num_gdscs;id++)
 			if(data->domains[id].supply)regulator_put(data->domains[id].supply);
@@ -86,6 +95,7 @@ int qcom_gcc_release(qcom_gcc_data*data,bool provider_registered,bool reset_regi
 	free(data->hws);
 	free(data->clocks);
 	free(data->banks);
+	free(data->supplies);
 	data->domain_slots=NULL;
 	data->domains=NULL;
 	data->registered_hws=NULL;
@@ -93,6 +103,7 @@ int qcom_gcc_release(qcom_gcc_data*data,bool provider_registered,bool reset_regi
 	data->clocks=NULL;
 	data->banks=NULL;
 	data->parent_domain=NULL;
+	data->supplies=NULL;
 	data->num_banks=0;
 	return 0;
 }

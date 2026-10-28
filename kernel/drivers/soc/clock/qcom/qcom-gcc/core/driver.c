@@ -59,6 +59,25 @@ static int qcom_gcc_probe(device*dev){
 		resource=resource->next;
 	}
 	if((r=qcom_gcc_validate(data))!=0)goto fail;
+	if(group->num_supplies){
+		data->supplies=zalloc(sizeof(*data->supplies)*group->num_supplies);
+		if(!data->supplies)goto no_memory;
+		for(unsigned i=0;i<group->num_supplies;i++){
+			const qcom_gcc_supply*desc=&group->supplies[i];
+			regulator*supply=regulator_get_optional(dev,desc->name);
+			if(!supply){
+				r=errno;
+				if(!r||r==ENODEV||r==ENOENT)continue;
+				goto fail;
+			}
+			qcom_gcc_regulator*handle=&data->supplies[data->num_supplies++];
+			handle->reg=supply;
+			int voltage=regulator_get_voltage(supply);
+			r=regulator_set_voltage(supply,MAX(voltage,(int)desc->min_uV),INT_MAX);
+			if(r||(r=regulator_enable(supply)))goto fail;
+			handle->enabled=true;
+		}
+	}
 	if(profile->num_clocks){
 		data->clocks=zalloc(sizeof(*data->clocks)*profile->num_clocks);
 		data->hws=zalloc(sizeof(*data->hws)*profile->num_clocks);

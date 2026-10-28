@@ -30,7 +30,14 @@ static const qcom_gcc_profile*const profiles[]={
 	&sun_gpu_profile,
 };
 
+/* ARC levels are exposed as level + 1; cover the highest GMU table rate. */
+static const qcom_gcc_supply supplies[]={
+	{"vdd_cx",193U},{"vdd_mx",193U},
+};
+
 const qcom_gcc_profile_group qcom_gcc_sm8750_gpu_profiles={
 	.profiles=profiles,
 	.count=ARRAY_SIZE(profiles),
+	.supplies=supplies,
+	.num_supplies=ARRAY_SIZE(supplies),
 };

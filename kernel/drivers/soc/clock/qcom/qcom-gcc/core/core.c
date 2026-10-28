@@ -101,6 +101,8 @@ int qcom_gcc_read(qcom_gcc_data*data,uint8_t bank,uint32_t reg,uint32_t*value){
 	int r;
 	if(unlikely(!value))return EINVAL;
 	if((r=qcom_gcc_check_reg(data,bank,reg))!=0)return r;
+	if(data->banks[bank].read)
+		return data->banks[bank].read(data->banks[bank].context,reg,value);
 	*value=mmio_read32(data->banks[bank].base+reg);
 	return 0;
 }
@@ -508,15 +510,31 @@ int qcom_rcg_clear_force_enable(qcom_gcc_clock*clock){
 	return qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,QCOM_RCG_CMD_ROOT_EN,0);
 }
 
+int qcom_rcg_hold_parent(qcom_gcc_clock*clock,uint8_t source,clk*parent){
+	const qcom_gcc_parent_desc*desc;
+	int r;
+	*parent=(clk){0};
+	for(unsigned index=0;index<clock->desc->parent_count;index++){
+		desc=qcom_parent_desc(clock,index);
+		if(!desc||desc->config!=source)continue;
+		if((r=qcom_parent_get(clock,index,&parent->hw)))return r;
+		/* CFG update needs edges from the newly selected source. */
+		return clk_prepare_enable(parent);
+	}
+	return ENOENT;
+}
+
 int qcom_rcg_commit_cfg(qcom_gcc_clock*clock,uint32_t cfg,bool force){
 	const qcom_gcc_clock_desc*desc;
 	qcom_gcc_data*data;
+	clk parent;
 	int clear,r;
 	if(unlikely(!clock||(data=clock->owner)==NULL||(desc=clock->desc)==NULL))
 		return EINVAL;
 	if(qcom_gcc_check_reg(data,desc->bank,desc->reg+QCOM_RCG_CFG_REG)!=0)
 		return ERANGE;
-	if(force&&(r=qcom_rcg_force_enable(clock))!=0)return r;
+	if((r=qcom_rcg_hold_parent(clock,(cfg&QCOM_RCG_CFG_SRC_SEL_MASK)>>8,&parent)))return r;
+	if(force&&(r=qcom_rcg_force_enable(clock))!=0)goto out;
 	spinlock_lock(&data->lock);
 	mmio_write32(data->banks[desc->bank].base+desc->reg+QCOM_RCG_CFG_REG,cfg);
 	mmio_write32(data->banks[desc->bank].base+desc->reg,mmio_read32(data->banks[desc->bank].base+desc->reg)|QCOM_RCG_CMD_UPDATE);
@@ -526,6 +544,8 @@ int qcom_rcg_commit_cfg(qcom_gcc_clock*clock,uint32_t cfg,bool force){
 		clear=qcom_rcg_clear_force_enable(clock);
 		if(!r)r=clear;
 	}
+out:
+	clk_disable_unprepare(&parent);
 	return r;
 }
 
