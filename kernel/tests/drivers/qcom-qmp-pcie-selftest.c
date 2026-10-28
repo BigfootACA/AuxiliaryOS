@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include"../../drivers/soc/phy/qcom/qcom-qmp-pcie/qcom-qmp-pcie.h"
+#undef TAG
+#define TAG "qcom-qmp-pcie-test"
+#include<kernel/tests/selftest.h>
+
+#define QMP_TEST_SIZE 0x10000U
+
+typedef struct qmp_test_fixture{
+	qcom_qmp_pcie qmp;
+	struct qmp_phy_cfg cfg;
+	struct qmp_pcie_offsets offsets;
+	uint8_t*mem;
+}qmp_test_fixture;
+
+static qmp_test_fixture qmp_test_state;
+
+static const struct qmp_phy_init_tbl qmp_test_serdes[]={
+	QMP_PHY_INIT_CFG(0x04,0x11111111),
+};
+
+static const struct qmp_phy_init_tbl qmp_test_tx[]={
+	QMP_PHY_INIT_CFG_LANE(0x08,0x22222222,1),
+	QMP_PHY_INIT_CFG_LANE(0x0c,0x33333333,2),
+	QMP_PHY_INIT_CFG(0x10,0x44444444),
+};
+
+static const struct qmp_phy_init_tbl qmp_test_rx[]={
+	QMP_PHY_INIT_CFG_LANE(0x14,0x55555555,1),
+	QMP_PHY_INIT_CFG_LANE(0x18,0x66666666,2),
+};
+
+static const struct qmp_phy_init_tbl qmp_test_txz[]={
+	QMP_PHY_INIT_CFG(0x1c,0x77777777),
+};
+
+static const struct qmp_phy_init_tbl qmp_test_rxz[]={
+	QMP_PHY_INIT_CFG(0x20,0x88888888),
+};
+
+static const struct qmp_phy_init_tbl qmp_test_pcs[]={
+	QMP_PHY_INIT_CFG(0x24,0x99999999),
+};
+
+static const struct qmp_phy_init_tbl qmp_test_misc[]={
+	QMP_PHY_INIT_CFG(0x28,0xaaaaaaaa),
+};
+
+static const struct qmp_phy_init_tbl qmp_test_shared[]={
+	QMP_PHY_INIT_CFG(0x2c,0xbbbbbbbb),
+};
+
+static const struct qmp_phy_init_tbl qmp_test_4ln[]={
+	QMP_PHY_INIT_CFG(0x30,0xcccccccc),
+};
+
+static const unsigned int qmp_test_regs[QPHY_LAYOUT_SIZE]={
+	[QPHY_SW_RESET]=0x00,
+	[QPHY_START_CTRL]=0x04,
+	[QPHY_PCS_STATUS]=0x08,
+	[QPHY_PCS_POWER_DOWN_CONTROL]=0x0c,
+};
+
+static const struct qmp_phy_cfg_tbls qmp_test_tbls={
+	.serdes=qmp_test_serdes,.serdes_num=ARRAY_SIZE(qmp_test_serdes),
+	.tx=qmp_test_tx,.tx_num=ARRAY_SIZE(qmp_test_tx),
+	.rx=qmp_test_rx,.rx_num=ARRAY_SIZE(qmp_test_rx),
+	.txz=qmp_test_txz,.txz_num=ARRAY_SIZE(qmp_test_txz),
+	.rxz=qmp_test_rxz,.rxz_num=ARRAY_SIZE(qmp_test_rxz),
+	.pcs=qmp_test_pcs,.pcs_num=ARRAY_SIZE(qmp_test_pcs),
+	.pcs_misc=qmp_test_misc,.pcs_misc_num=ARRAY_SIZE(qmp_test_misc),
+	.ln_shrd=qmp_test_shared,.ln_shrd_num=ARRAY_SIZE(qmp_test_shared),
+};
+
+static int qmp_test_region(unsigned offset,qmp_pcie_region*out){
+	qmp_pcie_region parent={.base=qmp_test_state.mem,.length=QMP_TEST_SIZE};
+	return qmp_pcie_subregion(&parent,offset,out);
+}
+
+static const struct qmp_phy_cfg qmp_test_template={
+	.lanes=4,.offsets=&qmp_test_state.offsets,.tbls=qmp_test_tbls,
+	.serdes_4ln_tbl=qmp_test_4ln,.serdes_4ln_num=ARRAY_SIZE(qmp_test_4ln),
+	.regs=qmp_test_regs,.pwrdn_ctrl=1,.phy_status=1,
+};
+
+static int qmp_test_build(unsigned lanes,bool port_b){
+	qcom_qmp_pcie*qmp=&qmp_test_state.qmp;
+	struct qmp_phy_cfg*cfg=&qmp_test_state.cfg;
+	struct qmp_pcie_offsets*offs=&qmp_test_state.offsets;
+	int r;
+	memzero(&qmp_test_state,sizeof(qmp_test_state));
+	if(!(qmp_test_state.mem=zalloc(QMP_TEST_SIZE)))return ENOMEM;
+	*offs=(struct qmp_pcie_offsets){
+		.serdes=0x0000,.pcs=0x1000,.tx=0x2000,.rx=0x3000,.tx2=0x4000,.rx2=0x5000,
+		.pcs_misc=0x6000,.txz=0x7000,.rxz=0x8000,.ln_shrd=0x9000,
+	};
+	memcpy(cfg,&qmp_test_template,sizeof(*cfg));
+	cfg->lanes=(int)lanes;
+	qmp->cfg=cfg;
+	if((r=qmp_test_region(offs->serdes,&qmp->serdes))||
+	   (r=qmp_test_region(offs->pcs,&qmp->pcs))||
+	   (r=qmp_test_region(offs->tx,&qmp->tx))||
+	   (r=qmp_test_region(offs->rx,&qmp->rx))||
+	   (r=qmp_test_region(offs->tx2,&qmp->tx2))||
+	   (r=qmp_test_region(offs->rx2,&qmp->rx2))||
+	   (r=qmp_test_region(offs->pcs_misc,&qmp->pcs_misc))||
+	   (r=qmp_test_region(offs->txz,&qmp->txz))||
+	   (r=qmp_test_region(offs->rxz,&qmp->rxz))||
+	   (r=qmp_test_region(offs->ln_shrd,&qmp->ln_shrd)))return r;
+	if(port_b){
+		qmp->port_b=(qmp_pcie_region){.base=qmp_test_state.mem,.length=QMP_TEST_SIZE};
+		cfg->lanes=4;
+	}
+	return 0;
+}
+
+static void qmp_test_free(void){
+	free(qmp_test_state.mem);
+	memzero(&qmp_test_state,sizeof(qmp_test_state));
+}
+
+static void qmp_lanes_widths(unsigned*passed,unsigned*failed){
+	qcom_qmp_pcie*qmp=&qmp_test_state.qmp;
+	static const unsigned valid[]={1,2,4,8};
+	static const unsigned invalid[]={0,3,5,6,7,9,16};
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: lanes: %s",what);}}while(0)
+	for(unsigned i=0;i<ARRAY_SIZE(valid);i++){
+		if(qmp_test_build(valid[i],false)){check(false,"builds the lane fixture");qmp_test_free();return;}
+		check(qmp_pcie_validate(qmp)==0,"accepts an upstream lane width");
+		qmp_test_free();
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(invalid);i++){
+		if(qmp_test_build(invalid[i],false)){check(false,"builds the invalid lane fixture");qmp_test_free();return;}
+		check(qmp_pcie_validate(qmp)==EINVAL,"rejects an unsupported lane width");
+		qmp_test_free();
+	}
+	#undef check
+}
+
+static void qmp_lanes_regions(unsigned*passed,unsigned*failed){
+	qcom_qmp_pcie*qmp=&qmp_test_state.qmp;
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: regions: %s",what);}}while(0)
+	if(qmp_test_build(8,false)){check(false,"builds the x8 fixture");qmp_test_free();return;}
+	check(qmp_pcie_validate(qmp)==0,"accepts a complete x8 topology");
+	qmp->txz.length=2;
+	check(qmp_pcie_validate(qmp)==ERANGE,"rejects a short TX zero table region");
+	qmp->txz.length=QMP_TEST_SIZE-0x7000;
+	qmp->rxz.length=2;
+	check(qmp_pcie_validate(qmp)==ERANGE,"rejects a short RX zero table region");
+	qmp->rxz.length=QMP_TEST_SIZE-0x8000;
+	qmp->ln_shrd.length=2;
+	check(qmp_pcie_validate(qmp)==ERANGE,"rejects a short shared lane region");
+	qmp->ln_shrd.length=QMP_TEST_SIZE-0x9000;
+	check(qmp_pcie_validate(qmp)==0,"accepts the restored x8 topology");
+	qmp_test_free();
+	#undef check
+}
+
+static void qmp_lanes_writes(unsigned*passed,unsigned*failed){
+	qcom_qmp_pcie*qmp=&qmp_test_state.qmp;
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: writes: %s",what);}}while(0)
+	if(qmp_test_build(8,false)){check(false,"builds the write fixture");qmp_test_free();return;}
+	check(qmp_pcie_write_table(&qmp->tx,qmp_test_tx,
+		ARRAY_SIZE(qmp_test_tx),1)==0,"writes the lane 1 tables");
+	check(mmio_read32(qmp->tx.base+0x08)==0x22222222,"writes a lane 1 entry");
+	check(mmio_read32(qmp->tx.base+0x0c)==0,"skips a lane 2 entry for lane 1");
+	check(mmio_read32(qmp->tx.base+0x10)==0x44444444,"writes an all-lane entry for lane 1");
+	check(qmp_pcie_write_table(&qmp->tx2,qmp_test_tx,
+		ARRAY_SIZE(qmp_test_tx),2)==0,"writes the lane 2 tables");
+	check(mmio_read32(qmp->tx2.base+0x08)==0,"skips a lane 1 entry for lane 2");
+	check(mmio_read32(qmp->tx2.base+0x0c)==0x33333333,"writes a lane 2 entry");
+	check(mmio_read32(qmp->tx2.base+0x10)==0x44444444,"writes an all-lane entry for lane 2");
+	check(qmp_pcie_write_table(&qmp->rxz,qmp_test_rxz,
+		ARRAY_SIZE(qmp_test_rxz),0xff)==0,"writes the RX zero override");
+	check(mmio_read32(qmp->rxz.base+0x20)==0x88888888,"stores the x8 RX override");
+	qmp->rxz.length=2;
+	check(qmp_pcie_write_table(&qmp->rxz,qmp_test_rxz,
+		ARRAY_SIZE(qmp_test_rxz),0xff)==ERANGE,"rejects a write outside the RX region");
+	check(mmio_read32(qmp->rxz.base+0x20)==0x88888888,"does not clobber unrelated registers");
+	qmp_test_free();
+	#undef check
+}
+
+static void qmp_lanes_port_b(unsigned*passed,unsigned*failed){
+	qcom_qmp_pcie*qmp=&qmp_test_state.qmp;
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: port B: %s",what);}}while(0)
+	if(qmp_test_build(4,true)){check(false,"builds the port B fixture");qmp_test_free();return;}
+	check(qmp_pcie_validate(qmp)==0,"accepts a 4-lane port B topology");
+	check(qmp_pcie_validate_port_b(qmp,&qmp_test_tbls)==0,"validates the second port tables");
+	qmp->port_b.length=0x1000;
+	check(qmp_pcie_validate_port_b(qmp,&qmp_test_tbls)==ERANGE,"rejects a short port B region");
+	qmp_test_free();
+	if(qmp_test_build(1,false)){check(false,"builds the single port fixture");qmp_test_free();return;}
+	check(qmp_pcie_validate(qmp)==0,"accepts a single lane without port B");
+	check(qmp_pcie_validate_port_b(qmp,&qmp_test_tbls)==0,"skips port B when it is absent");
+	qmp_test_free();
+	#undef check
+}
+
+static int qcom_qmp_pcie_selftest(void){
+	unsigned passed=0,failed=0;
+	qmp_lanes_widths(&passed,&failed);
+	qmp_lanes_regions(&passed,&failed);
+	qmp_lanes_writes(&passed,&failed);
+	qmp_lanes_port_b(&passed,&failed);
+	log_info("qcom-pcie-phy self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+REGISTER_DRIVER_SELFTEST(qcom_qmp_pcie,"qcom-pcie-phy","Qualcomm QMP PCIe lane topology",qcom_qmp_pcie_selftest,SELFTEST_ALLOW_ENODEV);

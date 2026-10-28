@@ -198,6 +198,7 @@ extern int qmp_pcie_parse_legacy(qcom_qmp_pcie*qmp);
 extern int qmp_pcie_parse_modern(qcom_qmp_pcie*qmp);
 extern int qmp_pcie_validate_tbls(qcom_qmp_pcie*qmp,const struct qmp_phy_cfg_tbls*tbls);
 extern int qmp_pcie_validate_port_b(qcom_qmp_pcie*qmp,const struct qmp_phy_cfg_tbls*tbls);
+extern int qmp_pcie_validate(qcom_qmp_pcie*qmp);
 extern int qmp_pcie_probe(device*dev);
 
 #endif

@@ -3,12 +3,17 @@
 #include"qcom-qmp-pcie.h"
 #include"hardware-data.h"
 
-static int qmp_pcie_validate(qcom_qmp_pcie*qmp){
+/* Upstream describes x1, x2, x4 and x8 PHYs; other widths are not wired. */
+static bool qmp_pcie_lanes_valid(int lanes){
+	return lanes==1||lanes==2||lanes==4||lanes==8;
+}
+
+int qmp_pcie_validate(qcom_qmp_pcie*qmp){
 	const struct qmp_phy_cfg*cfg=qmp->cfg;
 	int r;
 	if(
 		unlikely(
-			!cfg||!cfg->offsets||!cfg->regs||cfg->lanes<1||cfg->lanes>4||cfg->num_resets<0||
+			!cfg||!cfg->offsets||!cfg->regs||!qmp_pcie_lanes_valid(cfg->lanes)||cfg->num_resets<0||
 			(unsigned)cfg->num_resets>QMP_PCIE_MAX_RESETS||cfg->num_vregs<0||(unsigned)cfg->num_vregs>QMP_PCIE_MAX_VREGS||
 			(cfg->num_resets&&!cfg->reset_list)||(cfg->num_vregs&&!cfg->vreg_list)||!cfg->pwrdn_ctrl||!cfg->phy_status||!qmp->pcs.base
 		)
