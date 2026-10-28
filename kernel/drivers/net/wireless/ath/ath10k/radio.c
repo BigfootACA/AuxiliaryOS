@@ -158,7 +158,7 @@ fail:
 	return r;
 }
 
-static void bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
+static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	struct ath10k_core*ar=core(hw);
 	int r=0;
 	mutex_lock_uninterruptible(&ar->io);
@@ -210,6 +210,7 @@ static void bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 out:
 	if(r)ar->wmi.error=r;
 	mutex_unlock(&ar->io);
+	return r;
 }
 
 static int hardware_scan(struct ieee80211_hw*hw,struct cfg80211_scan_request*scan){
