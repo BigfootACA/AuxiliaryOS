@@ -1,0 +1,21 @@
+# fixture	source_commit	source_path	role	compatible_order	profile	lanes	reg_names	irq	sid	supplier	provenance
+msm8916	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/msm8916.dtsi	soc			none	none	none	none	none	mainline-full
+msm8998	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/msm8998.dtsi	soc	qcom,pcie-msm8998>qcom,pcie-msm8996	2.3.2	1	parf,dbi,elbi,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+sdm660	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/sdm660.dtsi	soc			none	none	none	none	none	mainline-full
+sdm845	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/sdm845.dtsi	soc	qcom,pcie-sdm845	2.7.0	1+1	parf,dbi,elbi,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+sm8150	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/sm8150.dtsi	soc	qcom,pcie-sm8150	1.9.0	1+2	parf,dbi,elbi,atu,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+sm8250	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/sm8250.dtsi	soc	qcom,pcie-sm8250	1.9.0	1+2+2	parf,dbi,elbi,atu,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+sm8350	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/sm8350.dtsi	soc	qcom,pcie-sm8350	1.9.0	1+2	parf,dbi,elbi,atu,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+sm8450	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/sm8450.dtsi	soc	qcom,pcie-sm8450-pcie0>qcom,pcie-sm8450-pcie1	1.9.0	1+2	parf,dbi,elbi,atu,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+sm8550	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/sm8550.dtsi	soc	qcom,pcie-sm8550	1.9.0	2+2	parf,dbi,elbi,atu,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+sm8650	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/sm8650.dtsi	soc	qcom,pcie-sm8650>qcom,pcie-sm8550	1.9.0	2+2	parf,dbi,elbi,atu,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+sm8750	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/sm8750.dtsi	soc	qcom,pcie-sm8750>qcom,pcie-sm8550	1.9.0-ecam	2	parf,dbi,elbi,atu,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+kaanapali	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/kaanapali.dtsi	soc	qcom,kaanapali-pcie>qcom,pcie-sm8550	1.9.0	2	parf,dbi,elbi,atu,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+sc8180x	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/sc8180x.dtsi	soc	qcom,pcie-sc8180x	1.9.0	2+2+2+2	parf,dbi,elbi,atu,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+sc8280xp	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/sc8280xp.dtsi	soc	qcom,pcie-sc8280xp	1.21.0	1+2+4+2+4	parf,dbi,elbi,atu,config,mhi	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+hamoa	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/hamoa.dtsi	soc	qcom,pcie-x1e80100	1.21.0	8+4+2+2	parf,dbi,elbi,atu,config,mhi	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+glymur	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/glymur.dtsi	soc	qcom,glymur-pcie>qcom,pcie-x1e80100	1.21.0	2+4+2	parf,dbi,elbi,atu,config,mhi	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+kodiak	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/kodiak.dtsi	soc	qcom,pcie-sc7280	1.9.0	1+2	parf,dbi,elbi,atu,config	msi0..7,global	iommu-map	regulator-fixed	mainline-full
+milos	2b03881f374e95d7e868c24bfc9dbba90608da4c	arch/arm64/boot/dts/qcom/milos.dtsi	soc			none	none	none	none	none	mainline-full
+maili	87f52ce022d04198695a44d061ba2cec3b984260	arch/arm64/boot/dts/qcom/maili.dtsi	posted	qcom,maili-pcie>qcom,hawi-pcie	qcom,hawi-pcie	2+1	parf,dbi,elbi,atu,config,mhi	msi0..7,global	msi-map	regulator-fixed	posted-extracted-node
+hawi	18a4ac4158ea2886b0558eec5c29877146e100bd	arch/arm64/boot/dts/qcom/hawi.dtsi	posted	qcom,hawi-pcie	qcom,hawi-pcie	2+1	parf,dbi,elbi,atu,config,mhi	msi0..7,global	msi-map	regulator-fixed	posted-extracted-node

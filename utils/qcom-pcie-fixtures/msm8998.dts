@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0
+/dts-v1/;
+#include "msm8998.dtsi"
+
+/ {
+	vreg_l1a_0p875: regulator-l1a {
+		compatible = "regulator-fixed";
+		regulator-name = "fixture-l1a";
+		regulator-min-microvolt = <875000>;
+		regulator-max-microvolt = <875000>;
+	};
+
+	vreg_l2a_1p2: regulator-l2a {
+		compatible = "regulator-fixed";
+		regulator-name = "fixture-l2a";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+	};
+
+	vreg_lvs2a_1p8: regulator-lvs2a {
+		compatible = "regulator-fixed";
+		regulator-name = "fixture-lvs2a";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+	};
+};
