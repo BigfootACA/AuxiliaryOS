@@ -77,6 +77,7 @@ static int qcom_pcie_ep_get_resources(qcom_pcie_ep*ep){
 	for(unsigned i=0;i<ep->clock_count;i++){
 		ep->clocks[i]=clk_get_index(ep->dev,i);
 		if(!ep->clocks[i])return EPROBE_DEFER;
+		ep->clocks_resolved=i+1U;
 	}
 	ep->core_reset=reset_control_get(ep->dev,"core");
 	if(!ep->core_reset)return EPROBE_DEFER;
@@ -95,6 +96,35 @@ static int qcom_pcie_ep_get_resources(qcom_pcie_ep*ep){
 		ep->irqs[i]=irq;
 	}
 	return 0;
+}
+
+void qcom_pcie_ep_release_resources(qcom_pcie_ep*ep){
+	if(!ep)return;
+	if(ep->registered&&!pci_epc_unregister(&ep->dwc.epc))
+		ep->registered=false;
+	for(unsigned i=0;i<QCOM_PCIE_EP_MAX_IRQS;i++)
+		if(ep->irqs[i]){
+			irq_unregister(ep->irqs[i]);
+			ep->irqs[i]=0;
+		}
+	if(ep->lane){
+		if(ep->lane_initialized||phy_cleanup_pending(ep->lane,PHY_CLEANUP_INIT))
+			phy_exit(ep->lane);
+		phy_put(ep->lane);
+		ep->lane=NULL;
+	}
+	ep->lane_initialized=false;
+	if(ep->core_reset){
+		reset_control_put(ep->core_reset);
+		ep->core_reset=NULL;
+	}
+	for(unsigned i=0;i<ep->clocks_resolved;i++){
+		clk_put(ep->clocks[i]);
+		ep->clocks[i]=NULL;
+	}
+	ep->clocks_resolved=0;
+	if(!ep->registered)memzero(&ep->dwc,sizeof(ep->dwc));
+	ep->link_up=false;
 }
 
 int qcom_pcie_ep_probe(device*dev){
@@ -119,36 +149,38 @@ int qcom_pcie_ep_probe(device*dev){
 	}
 	if((r=qcom_pcie_ep_get_resources(ep))!=0){
 		dev_dbg(dev,"PCIe endpoint resources not ready: %s (%d)",strerror(r),r);
+		qcom_pcie_ep_release_resources(ep);
 		return r;
 	}
+	if((r=phy_init(ep->lane))!=0){
+		dev_err(dev,"PCIe endpoint PHY initialization: %s (%d)",strerror(r),r);
+		qcom_pcie_ep_release_resources(ep);
+		return r;
+	}
+	ep->lane_initialized=true;
 	if((r=dwc_ep_init(&ep->dwc,dev,"qcom-sm8450-pcie-ep",
 		ep->regs[QCOM_PCIE_EP_DBI],ep->sizes[QCOM_PCIE_EP_DBI],
 		ep->regs[QCOM_PCIE_EP_DBI],ep->sizes[QCOM_PCIE_EP_DBI],
-		ep->regs[QCOM_PCIE_EP_ATU],ep->sizes[QCOM_PCIE_EP_ATU],1,4))!=0)
+		ep->regs[QCOM_PCIE_EP_ATU],ep->sizes[QCOM_PCIE_EP_ATU],1,4))!=0){
+		qcom_pcie_ep_release_resources(ep);
 		return r;
-	if((r=pci_epc_register(&ep->dwc.epc))!=0)return r;
+	}
+	if((r=pci_epc_register(&ep->dwc.epc))!=0){
+		qcom_pcie_ep_release_resources(ep);
+		return r;
+	}
 	ep->registered=true;
 	dev_info(dev,"Qualcomm SM8450 PCIe endpoint, x%u",ep->num_lanes);
 	return 0;
 }
 
 int qcom_pcie_ep_remove(qcom_pcie_ep*ep){
-	int r=0;
+	int r=0,first=0;
 	if(!ep)return EINVAL;
-	if(ep->registered)r=pci_epc_unregister(&ep->dwc.epc);
-	if(r)return r;
-	ep->registered=false;
-	for(unsigned i=0;i<QCOM_PCIE_EP_MAX_IRQS;i++)
-		if(ep->irqs[i]){
-			irq_unregister(ep->irqs[i]);
-			ep->irqs[i]=0;
-		}
-	if(ep->lane)phy_put(ep->lane);
-	if(ep->core_reset)reset_control_put(ep->core_reset);
-	memzero(&ep->dwc,sizeof(ep->dwc));
-	ep->lane=NULL;
-	ep->core_reset=NULL;
-	return 0;
+	if(ep->registered&&(r=pci_epc_unregister(&ep->dwc.epc))!=0)first=r;
+	else if(ep->registered)ep->registered=false;
+	qcom_pcie_ep_release_resources(ep);
+	return first;
 }
 
 #ifndef ACPI_DT_HOST

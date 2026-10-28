@@ -37,8 +37,10 @@ typedef struct qcom_pcie_ep{
 	size_t sizes[QCOM_PCIE_EP_REGS];
 	clk*clocks[QCOM_PCIE_EP_MAX_CLOCKS];
 	unsigned clock_count;
+	unsigned clocks_resolved;
 	reset_control*core_reset;
 	phy*lane;
+	bool lane_initialized;
 	gpio_desc*perst;
 	unsigned irqs[QCOM_PCIE_EP_MAX_IRQS];
 	bool irq_present[QCOM_PCIE_EP_MAX_IRQS];
@@ -57,6 +59,9 @@ extern int qcom_pcie_ep_describe(const void*fdt,int node,qcom_pcie_ep*ep);
 extern int qcom_pcie_ep_roles(qcom_pcie_ep*ep);
 extern int qcom_pcie_ep_probe(device*dev);
 extern int qcom_pcie_ep_remove(qcom_pcie_ep*ep);
+/* Release everything a probe acquired; safe to call on a partial or empty
+ * endpoint and idempotent, so every failure path can share it. */
+extern void qcom_pcie_ep_release_resources(qcom_pcie_ep*ep);
 extern void qcom_pcie_ep_perst(qcom_pcie_ep*ep,bool asserted);
 
 #endif
