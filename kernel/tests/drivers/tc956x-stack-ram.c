@@ -92,7 +92,7 @@ static void tc_stack_domain_free(iommu_domain *domain)
 
 	tc_stack_check(ram->test, !ram->attached, "domain free follows checked detach");
 	for (unsigned int i = 0; i < TC_STACK_MAPS; i++)
-		tc_stack_check(ram->test, !ram->maps[i].size,
+		tc_stack_check(ram->test, !ram->maps[i].size || ram->maps[i].prot & IOMMU_MMIO,
 			       "domain free has no remaining RAM translations");
 	ram->test->frees++;
 	free(ram);
@@ -129,7 +129,7 @@ static int tc_stack_detach(iommu_domain *domain, device *consumer)
 	if (test->detach_error)
 		return test->detach_error;
 	for (unsigned int i = 0; i < TC_STACK_MAPS; i++)
-		if (ram->maps[i].size)
+		if (ram->maps[i].size && !(ram->maps[i].prot & IOMMU_MMIO))
 			return EBUSY;
 	if (ram->attached) {
 		test->attached[ram->function]--;
@@ -149,7 +149,7 @@ static int tc_stack_map(iommu_domain *domain, uint64_t iova, uint64_t phys,
 	if (!ram->attached || !size || (iova | phys | size) & (PAGE_SIZE - 1) ||
 	    size - 1 > UINT64_MAX - iova || size - 1 > UINT64_MAX - phys)
 		return EINVAL;
-	if (ram->test->map_error)
+	if (ram->test->map_error && !(prot & IOMMU_MMIO))
 		return ram->test->map_error;
 	for (unsigned int i = 0; i < TC_STACK_MAPS; i++) {
 		struct tc_stack_map *map = &ram->maps[i];

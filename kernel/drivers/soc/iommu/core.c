@@ -14,10 +14,82 @@ struct parsed_iommu{
 	bool used;
 };
 
+typedef struct iommu_msi_page{
+	iommu_domain*domain;
+	uint64_t physical,iova;
+	struct iommu_msi_page*next;
+}iommu_msi_page;
+
 static spinlock iommu_lock=spinlock_initiator;
 static mutex iommu_lifecycle_lock=mutex_initiator("iommu-lifecycle");
 static iommu_provider*iommu_providers;
 static iommu_attachment*iommu_attachments;
+static iommu_msi_page*iommu_msi_pages;
+
+int iommu_map_msi(device*consumer,uint64_t physical,uint64_t mask,uint64_t*address){
+	iommu_attachment**items=NULL;
+	iommu_msi_page*page;
+	iommu_domain*domain;
+	size_t count=0;
+	uint64_t base=round_down(physical,PAGE_SIZE),offset=physical-base,iova,minimum=PAGE_SIZE;
+	int r;
+	if(!address)return EINVAL;
+	*address=UINT64_MAX;
+	if(!consumer){if(physical>mask)return ERANGE;*address=physical;return 0;}
+	if((r=mutex_lock(&iommu_lifecycle_lock)))return r;
+	if(__atomic_load_n(&consumer->dma_stopped,__ATOMIC_ACQUIRE)){r=ESHUTDOWN;goto out;}
+	if(consumer->dma_mask)mask=MIN(mask,consumer->dma_mask);
+	if((r=iommu_attachment_snapshot_get(consumer,&items,&count)))goto out;
+	if(!count||(count==1&&items[0]->domain->dma_direct)){
+		r=physical>mask?ERANGE:0;
+		if(!r)*address=physical;
+		goto put;
+	}
+	if(count!=1){r=ENOTSUP;goto put;}
+	domain=items[0]->domain;
+	for(page=iommu_msi_pages;page;page=page->next)
+		if(page->domain==domain&&page->physical==base&&page->iova<=mask&&offset<=mask-page->iova){
+			*address=page->iova+offset;
+			r=0;
+			goto put;
+		}
+	if(!(page=zalloc(sizeof(*page)))){r=ENOMEM;goto put;}
+	for(;;){
+		r=iommu_find_iova_domain(domain,minimum,mask,PAGE_SIZE,&iova);
+		if(r)break;
+		r=items[0]->provider->ops->map(domain,iova,base,PAGE_SIZE,IOMMU_WRITE|IOMMU_NOEXEC|IOMMU_MMIO);
+		if(r!=EBUSY&&r!=EEXIST)break;
+		if(iova>UINT64_MAX-PAGE_SIZE){r=ENOSPC;break;}
+		minimum=iova+PAGE_SIZE;
+	}
+	if(r){free(page);goto put;}
+	if(items[0]->provider->ops->flush_all)items[0]->provider->ops->flush_all(domain);
+	page->domain=domain,page->physical=base,page->iova=iova;
+	page->next=iommu_msi_pages,iommu_msi_pages=page;
+	*address=iova+offset;
+put:
+	iommu_attachment_snapshot_put(items,count);
+out:
+	mutex_unlock(&iommu_lifecycle_lock);
+	return r;
+}
+
+static void release_msi_pages(iommu_domain*domain){
+	iommu_msi_page**at;
+	uintn_t flags=spinlock_lock_irqsave(&iommu_lock);
+	bool shared=false;
+	for(iommu_attachment*a=iommu_attachments;a;a=a->next)
+		if(a->domain==domain){shared=true;break;}
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	if(shared)return;
+	/* The provider drops the page table after its streams have detached. */
+	for(at=&iommu_msi_pages;*at;){
+		iommu_msi_page*page=*at;
+		if(page->domain!=domain){at=&page->next;continue;}
+		*at=page->next;
+		free(page);
+	}
+}
 
 static void publish_attachments(iommu_attachment*attachments){
 	iommu_attachment*tail;
@@ -616,6 +688,7 @@ static int release_attachment(iommu_attachment*attachment){
 		attachment->domain,attachment->consumer
 	);
 	if(r)return r;
+	release_msi_pages(attachment->domain);
 	attachment->provider->ops->domain_free(attachment->domain);
 	free(attachment->specs);
 	free(attachment);

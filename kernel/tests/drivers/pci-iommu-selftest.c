@@ -60,6 +60,7 @@ struct pci_iommu_test {
 	unsigned int serial, checks, failed;
 	unsigned int allocs, frees, attaches, detaches, maps, unmaps, flushes;
 	unsigned int pci_probes, pci_removes;
+	unsigned int msi_frees;
 	uint32_t sid;
 	int provider_node, function_node;
 	int attach_error, detach_error, map_error;
@@ -125,8 +126,12 @@ static void pci_iommu_domain_free(iommu_domain *domain)
 	struct pci_iommu_domain *ram = domain->private;
 
 	pci_iommu_check(ram->test, !ram->attached, "free follows successful detach");
-	for (unsigned int i = 0; i < PCI_IOMMU_MAPS; i++)
-		pci_iommu_check(ram->test, !ram->maps[i].size, "free retains no RAM translation");
+	for (unsigned int i = 0; i < PCI_IOMMU_MAPS; i++) {
+		if (ram->maps[i].size && ram->maps[i].prot & IOMMU_MMIO)
+			ram->test->msi_frees++;
+		else
+			pci_iommu_check(ram->test, !ram->maps[i].size, "free retains no RAM translation");
+	}
 	ram->test->frees++;
 	free(ram);
 }
@@ -164,7 +169,7 @@ static int pci_iommu_detach(iommu_domain *domain, device *consumer)
 	if (test->detach_error)
 		return test->detach_error;
 	for (unsigned int i = 0; i < PCI_IOMMU_MAPS; i++)
-		if (ram->maps[i].size)
+		if (ram->maps[i].size && !(ram->maps[i].prot & IOMMU_MMIO))
 			return EBUSY;
 	ram->attached = false;
 	return 0;
@@ -184,6 +189,10 @@ static int pci_iommu_map(iommu_domain *domain, uint64_t iova, uint64_t phys,
 		return EINVAL;
 	if (test->map_error)
 		return test->map_error;
+	if (prot & IOMMU_MMIO &&
+	    !pci_iommu_check(test, prot == (IOMMU_WRITE | IOMMU_NOEXEC | IOMMU_MMIO),
+			     "MSI translation is write-only uncached MMIO"))
+		return EINVAL;
 	for (unsigned int i = 0; i < PCI_IOMMU_MAPS; i++) {
 		struct pci_iommu_map *map = &ram->maps[i];
 
@@ -577,6 +586,7 @@ static int pci_iommu_run(const struct pci_iommu_input *input, bool retain_attach
 	device *dma;
 	unsigned int writes, allocs, frees;
 	uint64_t iova = geometry ? 0x18000000 : 0x200000;
+	uint64_t msi, reused, physical = (1ULL << 36) | 0x40;
 	int r = 0, cleanup;
 
 	if (!test)
@@ -654,11 +664,23 @@ static int pci_iommu_run(const struct pci_iommu_input *input, bool retain_attach
 		"native map translate and full unmap use the RAM domain");
 	require(test, !dma_set_mask_and_coherent(dma, UINT64_MAX), "set real endpoint DMA masks");
 	test->map_error = EIO;
+	require(test, iommu_map_msi(dma, physical, UINT32_MAX, &msi) == EIO &&
+		msi == UINT64_MAX, "failed MSI map publishes no IOVA");
 	test->coherent = dma_alloc_coherent(dma, PAGE_SIZE, &test->coherent_dma);
 	require(test, !test->coherent && test->coherent_dma == UINT64_MAX &&
 		!dma_device_has_mappings(dma),
 		"failed native DMA map leaves no tracked allocation");
 	test->map_error = 0;
+	require(test, iommu_map_msi(dma, physical, PAGE_SIZE - 1, &msi) == ENOSPC &&
+		msi == UINT64_MAX, "MSI cannot exceed the message address mask");
+	require(test, !iommu_map_msi(dma, physical, UINT32_MAX, &msi) &&
+		msi <= UINT32_MAX && (msi & (PAGE_SIZE - 1)) == 0x40 &&
+		iommu_iova_to_phys_device(dma, msi) == physical,
+		"MSI maps a high physical doorbell into the endpoint aperture");
+	writes = test->maps;
+	require(test, !iommu_map_msi(dma, physical + 0x20, UINT32_MAX, &reused) &&
+		reused == msi + 0x20 && test->maps == writes,
+		"MSI messages on the same page reuse their translation");
 	test->coherent = dma_alloc_coherent(dma, PAGE_SIZE + 37, &test->coherent_dma);
 	require(test, test->coherent && dma_device_has_mappings(dma) &&
 		dma_is_coherent_allocation(dma, test->coherent_dma, PAGE_SIZE + 37) &&
@@ -713,13 +735,15 @@ static int pci_iommu_run(const struct pci_iommu_input *input, bool retain_attach
 		!host->endpoint->removed && host->writes == writes &&
 		test->allocs == allocs && test->frees == frees,
 		"native detach error republishes the domain and preserves PCI ownership");
+	require(test, iommu_iova_to_phys_device(dma, msi) == physical && !test->msi_frees,
+		"failed detach retains the MSI translation");
 	test->detach_error = 0;
 	require(test, !pci_unregister_host_bridge(&host->host),
 		"checked detach retry completes host cleanup");
 	host->registered = false;
 	require(test, !iommu_device_is_attached(dma) && host->endpoint->removed &&
 		!host->endpoint->driver && test->pci_removes == 1 && test->allocs == test->frees &&
-		test->maps && test->unmaps && test->flushes,
+		test->maps && test->unmaps && test->flushes && test->msi_frees == 1,
 		"all real domains are detached and freed exactly after DMA retirement");
 out:
 	cleanup = pci_iommu_cleanup(test);

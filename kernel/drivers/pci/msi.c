@@ -19,6 +19,8 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/pci/pci.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/iommu.h>
 #include<platform.h>
 
 struct msi_controller{
@@ -239,6 +241,7 @@ static int program_msi(
 	uint16_t control;
 	unsigned data_reg;
 	CHKRET(pci_read_config_word(dev,cap+2,&control));
+	CHKRET(iommu_map_msi(dev->dev,address,control&BIT(7)?UINT64_MAX:UINT32_MAX,&address));
 	pci_write_config_word(dev,cap+2,control&~1U);
 	if(address>UINT32_MAX&&!(control&BIT(7)))RET(ENOTSUP);
 	CHKRET(pci_write_config_dword(dev,cap+4,(uint32_t)address));
@@ -288,6 +291,7 @@ static int program_msix(
 	int r;
 	if((r=msix_info(dev,cap,&bar,&offset,&count))!=0)return r;
 	if(vector>=count)return ERANGE;
+	if((r=iommu_map_msi(dev->dev,address,UINT64_MAX,&address)))return r;
 	length=pci_resource_len(dev,bar);
 	if(offset>length||16>length-offset)return EFAULT;
 	table=(uint8_t*)pci_iomap(dev,bar)+offset+(size_t)vector*16U;
@@ -407,12 +411,13 @@ static int program_msi_checked(pci_dev *dev, uint64_t address, uint32_t message)
 	r = pci_read_config_word(dev, cap + 2, &control);
 	if (r)
 		return msi_error(r);
-	if (address > UINT32_MAX && !(control & BIT(7)))
-		return ENOTSUP;
 	if (message > UINT16_MAX)
 		return ERANGE;
 	if (control & 1U)
 		return EBUSY;
+	r = iommu_map_msi(dev->dev, address, control & BIT(7) ? UINT64_MAX : UINT32_MAX, &address);
+	if (r)
+		return r;
 	r = pci_write_config_dword(dev, cap + 4, (uint32_t)address);
 	if (!r)
 		r = pci_read_config_dword(dev, cap + 4, &value);

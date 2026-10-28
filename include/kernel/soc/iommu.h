@@ -93,6 +93,8 @@ extern bool iommu_device_is_attached(device*consumer);
 extern device*iommu_device_provider(device*consumer);
 extern const iommu_domain*iommu_device_domain(device*consumer);
 extern bool iommu_device_dma_direct(device*consumer);
+/* MSI pages remain mapped until the domain's last consumer detaches. */
+extern int iommu_map_msi(device*consumer,uint64_t physical,uint64_t mask,uint64_t*address);
 extern int iommu_map_device(
 	device*consumer,uint64_t iova,uint64_t paddr,size_t size,unsigned prot
 );
