@@ -3,6 +3,7 @@ include $(if $(CONFIG_IOMMU_SUN50I),$(TOPDIR)/kernel/drivers/soc/iommu/sun50i/Ma
 ifneq ($(filter arm arm64,$(ARCH)),)
 include $(if $(CONFIG_ARM_SMMU),$(TOPDIR)/kernel/drivers/soc/iommu/arm-smmu/Makefile)
 include $(if $(CONFIG_ARM_SMMU_V3),$(TOPDIR)/kernel/drivers/soc/iommu/arm-smmu-v3/Makefile)
+include $(if $(CONFIG_QCOM_IOMMU),$(TOPDIR)/kernel/drivers/soc/iommu/qcom-iommu/Makefile)
 endif
 target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/core.c.o
 target-kernel-drivers-soc-iommu += $(O)/kernel/drivers/soc/iommu/mapping.c.o
@@ -11,6 +12,7 @@ target-kernel-drivers-soc-iommu += $(target-kernel-drivers-soc-iommu-rockchip-io
 target-kernel-drivers-soc-iommu += $(target-kernel-drivers-soc-iommu-sun50i)
 target-kernel-drivers-soc-iommu += $(target-kernel-drivers-soc-iommu-arm-smmu)
 target-kernel-drivers-soc-iommu += $(target-kernel-drivers-soc-iommu-arm-smmu-v3)
+target-kernel-drivers-soc-iommu += $(target-kernel-drivers-soc-iommu-qcom-iommu)
 obj-y :=
 obj-$(CONFIG_ARM_SMMU) += qcom-tbu.c.o
 obj-$(CONFIG_ARM_SMMU) += qcom-qtb500.c.o
