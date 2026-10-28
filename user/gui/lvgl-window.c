@@ -93,6 +93,7 @@ struct aux_lv_window{
 	uint64_t present_timeout_log_at;
 	bool skip_flush_damage;
 	bool partial_flush;
+	lv_display_rotation_t rotation;
 	bool transparent;
 	uint8_t*partial;
 	uint32_t partial_bytes;
@@ -130,6 +131,36 @@ static int aux_lv_buffer_size(uint32_t width,uint32_t height,size_t*size){
 	return 0;
 }
 
+static int aux_lv_buffers(aux_lv_window*window){
+	lv_display_t*display=window->display;
+	uint32_t width=(uint32_t)lv_display_get_horizontal_resolution(display);
+	uint32_t height=(uint32_t)lv_display_get_vertical_resolution(display);
+	uint8_t*old=window->partial,*next=NULL;
+	size_t bytes;
+	bool partial=window->partial_flush||
+		window->client.info.stride!=(uint64_t)window->width*4U||
+		lv_display_get_rotation(display)!=LV_DISPLAY_ROTATION_0;
+	if(aux_lv_buffer_size(width,partial&&height>32U?32U:height,&bytes)<0)return -1;
+	if(partial){
+		next=malloc(bytes);
+		if(!next)return -1;
+	}
+	window->partial=next;
+	window->partial_bytes=partial?(uint32_t)bytes:0;
+	lv_display_set_buffers(display,partial?next:gui_window_client_pixels(&window->client),
+		NULL,(uint32_t)bytes,
+		partial?LV_DISPLAY_RENDER_MODE_PARTIAL:LV_DISPLAY_RENDER_MODE_DIRECT);
+	window->rotation=lv_display_get_rotation(display);
+	free(old);
+	return 0;
+}
+
+static void aux_lv_resolution_changed(lv_event_t*event){
+	aux_lv_window*window=lv_event_get_user_data(event);
+	if(window->alive&&window->rotation!=lv_display_get_rotation(window->display)&&
+		aux_lv_buffers(window)<0)window->alive=false;
+}
+
 int aux_lv_init(void){
 	if(aux_lv_ready)return 0;
 	lv_init();
@@ -157,15 +188,19 @@ static void aux_lv_flush(
 ){
 	aux_lv_window*window=lv_display_get_user_data(display);
 	gui_rect damage;
+	lv_area_t physical;
 	if(!window||!window->alive||!area){
 		lv_display_flush_ready(display);
 		return;
 	}
 	if(area->x1<0||area->y1<0||area->x2<area->x1||area->y2<area->y1||
-		(uint32_t)area->x2>=window->width||(uint32_t)area->y2>=window->height){
+		area->x2>=lv_display_get_horizontal_resolution(display)||
+		area->y2>=lv_display_get_vertical_resolution(display)){
 		lv_display_flush_ready(display);
 		return;
 	}
+	physical=*area;
+	lv_display_rotate_area(display,&physical);
 	if(window->partial&&px_map&&area){
 		uint8_t*dst_base=(uint8_t*)gui_window_client_pixels(&window->client);
 		const uint8_t*src=px_map;
@@ -180,27 +215,38 @@ static void aux_lv_flush(
 			goto flush_complete;
 		stride=(size_t)info->stride/sizeof(uint32_t);
 		pixel_count=(size_t)window->height*stride;
-		if(area->x1<0||area->y1<0||area->x2<area->x1||area->y2<area->y1||
-			(uint32_t)area->x2>=window->width||(uint32_t)area->y2>=window->height)
-			goto flush_complete;
 		row_bytes=(size_t)(area->x2-area->x1+1)*sizeof(uint32_t);
 		if(row_bytes>SIZE_MAX/(size_t)(area->y2-area->y1+1))goto flush_complete;
 		if((size_t)(area->y2-area->y1+1)*row_bytes>
 				(size_t)window->partial_bytes)goto flush_complete;
 		for(int32_t y=area->y1;y<=area->y2;y++){
-			size_t offset=(size_t)y*stride+(size_t)area->x1;
-			if(offset>pixel_count||row_bytes/sizeof(uint32_t)>pixel_count-offset)
-				break;
-			memcpy(dst_base+offset*sizeof(uint32_t),src,row_bytes);
+			lv_display_rotation_t rotation=lv_display_get_rotation(display);
+			if(rotation==LV_DISPLAY_ROTATION_0){
+				size_t offset=(size_t)y*stride+(size_t)area->x1;
+				if(offset>pixel_count||
+					row_bytes/sizeof(uint32_t)>pixel_count-offset)
+					break;
+				memcpy(dst_base+offset*sizeof(uint32_t),src,row_bytes);
+			}else for(int32_t x=area->x1;x<=area->x2;x++){
+				uint32_t dx,dy;
+				if(rotation==LV_DISPLAY_ROTATION_90){
+					dx=(uint32_t)y;dy=window->height-(uint32_t)x-1U;
+				}else if(rotation==LV_DISPLAY_ROTATION_180){
+					dx=window->width-(uint32_t)x-1U;
+					dy=window->height-(uint32_t)y-1U;
+				}else{dx=window->width-(uint32_t)y-1U;dy=(uint32_t)x;}
+				((uint32_t*)dst_base)[(size_t)dy*stride+dx]=
+					((const uint32_t*)src)[x-area->x1];
+			}
 			src+=row_bytes;
 		}
 	}
 flush_complete:
 	damage=(gui_rect){
-		.x=area->x1,
-		.y=area->y1,
-		.width=(uint32_t)(area->x2-area->x1+1),
-		.height=(uint32_t)(area->y2-area->y1+1),
+		.x=physical.x1,
+		.y=physical.y1,
+		.width=(uint32_t)(physical.x2-physical.x1+1),
+		.height=(uint32_t)(physical.y2-physical.y1+1),
 	};
 	/*
 	 * DIRECT single-buffer waits with `while(flushing)` unless a wait cb
@@ -375,9 +421,7 @@ static void aux_lv_keyboard_reset(aux_lv_window*window){
 static int aux_lv_reconfigure(aux_lv_window*window){
 	for(unsigned attempt=0;attempt<AUX_LV_CONFIGURE_RETRIES;attempt++){
 		gui_window_info planned;
-		uint8_t*next_partial=NULL;
-		size_t need,stride,rows,bytes=0,pixel_count;
-		bool partial_flush;
+		size_t need,stride,pixel_count;
 		if(gui_window_client_get_info(&window->client,&planned)<0)goto fail;
 		if(aux_lv_buffer_size(planned.width,planned.height,&need)<0)goto fail;
 		if(planned.stride>SIZE_MAX||planned.stride%sizeof(uint32_t)){
@@ -387,25 +431,16 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 		stride=(size_t)planned.stride/sizeof(uint32_t);
 		if(stride<planned.width||planned.height>SIZE_MAX/stride){errno=EPROTO;goto fail;}
 		pixel_count=(size_t)planned.height*stride;
-		partial_flush=window->partial_flush||stride!=planned.width;
-		if(partial_flush){
-			rows=planned.height<32U?planned.height:32U;
-			if(aux_lv_buffer_size(planned.width,rows,&bytes)<0)goto fail;
-			if(!(next_partial=malloc(bytes)))goto fail;
-		}
 		if(gui_window_client_remap(&window->client)<0){
-			free(next_partial);
 			goto fail;
 		}
 		if(window->client.info.width!=planned.width||
 			window->client.info.height!=planned.height||
 			window->client.info.stride!=planned.stride||
 			window->client.info.map_size!=planned.map_size){
-			free(next_partial);
 			continue;
 		}
 		if(pixel_count>gui_window_client_mapping_size(&window->client)/sizeof(uint32_t)){
-			free(next_partial);
 			errno=EPROTO;
 			goto fail;
 		}
@@ -416,20 +451,7 @@ static int aux_lv_reconfigure(aux_lv_window*window){
 		lv_display_set_resolution(
 			window->display,(int32_t)window->width,(int32_t)window->height
 		);
-		if(partial_flush){
-			uint8_t*old_partial=window->partial;
-			window->partial=next_partial;
-			window->partial_bytes=(uint32_t)bytes;
-			window->partial_flush=true;
-			lv_display_set_buffers(
-				window->display,window->partial,NULL,
-				window->partial_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL
-			);
-			free(old_partial);
-		}else lv_display_set_buffers(
-			window->display,gui_window_client_pixels(&window->client),NULL,
-			(uint32_t)need,LV_DISPLAY_RENDER_MODE_DIRECT
-		);
+		if(!window->alive||aux_lv_buffers(window)<0)goto fail;
 		lv_obj_invalidate((lv_obj_t*)lv_display_get_screen_active(window->display));
 		aux_lv_tick(16);
 		lv_refr_now(window->display);
@@ -639,24 +661,10 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	);
 	lv_display_set_flush_cb(window->display,aux_lv_flush);
 	lv_display_set_flush_wait_cb(window->display,aux_lv_flush_wait);
-	window->partial_flush=options->partial_flush||client_stride!=options->width;
-	if(window->partial_flush){
-		uint32_t rows=options->height<32U?options->height:32U;
-		size_t partial_bytes;
-		if(aux_lv_buffer_size(options->width,rows,&partial_bytes)<0)goto fail;
-		window->partial_bytes=(uint32_t)partial_bytes;
-		window->partial=malloc(window->partial_bytes);
-		if(!window->partial){errno=ENOMEM;goto fail;}
-		lv_display_set_buffers(
-			window->display,window->partial,NULL,
-			window->partial_bytes,LV_DISPLAY_RENDER_MODE_PARTIAL
-		);
-	}else{
-		lv_display_set_buffers(
-			window->display,gui_window_client_pixels(&window->client),NULL,
-			(uint32_t)buffer_bytes,LV_DISPLAY_RENDER_MODE_DIRECT
-		);
-	}
+	window->partial_flush=options->partial_flush;
+	if(aux_lv_buffers(window)<0)goto fail;
+	lv_display_add_event_cb(window->display,aux_lv_resolution_changed,
+		LV_EVENT_RESOLUTION_CHANGED,window);
 	if(options->start_hidden)aux_lv_window_set_refresh(window,false);
 	aux_lv_fonts_apply(window->display);
 

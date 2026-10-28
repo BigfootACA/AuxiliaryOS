@@ -404,6 +404,96 @@ static void test_direct_frame(void){
 	aux_lv_window_destroy(window);
 }
 
+static __attribute__((noinline)) void test_render_paths(void){
+	for(unsigned partial=0;partial<2;partial++){
+		struct aux_lv_window_create options={
+			.width=64,.height=96,.title="Render paths",.ops=&window_fake_ops,
+			.ops_opaque=&mock,.start_hidden=true,.no_input=true,.disable_cursor=true,
+			.transparent=true,.partial_flush=partial!=0,
+		};
+		aux_lv_window*window;
+		lv_obj_t*screen,*tile;
+		lv_display_t*display;
+		mock_reset();
+		mock.stride_pad=0;
+		window=aux_lv_window_create(&options);
+		check(window!=NULL,"create each direct/partial render path");
+		if(!window)continue;
+		screen=aux_lv_window_screen(window);
+		display=lv_obj_get_display(screen);
+		lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
+		tile=lv_obj_create(screen);
+		lv_obj_remove_style_all(tile);
+		lv_obj_set_pos(tile,4,6);
+		lv_obj_set_size(tile,8,10);
+		lv_obj_set_style_bg_color(tile,lv_color_hex(0xff0000),0);
+		lv_obj_set_style_bg_opa(tile,128,0);
+		lv_refr_now(display);
+		{
+			uint32_t pixel=((uint32_t*)mock.pixels)[8*64+6];
+			check((pixel>>24)>=127&&(pixel>>24)<=129&&(pixel&0xffffffU)==0xff0000U&&
+				!((uint32_t*)mock.pixels)[0],
+				"alpha pixels and transparent surroundings survive both paths");
+		}
+		lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+		lv_obj_set_style_bg_color(screen,lv_color_hex(0x0000ff),0);
+		lv_refr_now(display);
+		{
+			uint32_t pixel=((uint32_t*)mock.pixels)[8*64+6];
+			check((pixel>>24)==255&&((pixel>>16)&255)>=127&&
+				((pixel>>16)&255)<=129&&(pixel&255)>=126&&(pixel&255)<=128,
+				"half-transparent red composes over opaque blue in both paths");
+		}
+		lv_obj_set_style_bg_color(screen,lv_color_hex(0x123456),0);
+		lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);
+		lv_refr_now(display);
+		for(unsigned rotation=0;rotation<4;rotation++){
+			unsigned before;
+			uint32_t dx=6,dy=8;
+			lv_display_set_rotation(display,(lv_display_rotation_t)rotation);
+			lv_refr_now(display);
+			before=mock.damages;
+			lv_obj_set_style_bg_color(tile,
+				lv_color_hex(rotation%2?0x00ff00:0x0000ff),0);
+			lv_refr_now(display);
+			if(rotation==1){dx=8;dy=96-6-1;
+			}else if(rotation==2){dx=64-6-1;dy=96-8-1;
+			}else if(rotation==3){dx=64-8-1;dy=6;}
+			check(((uint32_t*)mock.pixels)[dy*64+dx]==
+				(rotation%2?0xff00ff00U:0xff0000ffU)&&
+				((uint32_t*)mock.pixels)[48*64+32]==0xff123456U,
+				"rotated dirty pixels use physical coordinates and preserve unchanged pixels");
+			check(mock.damages>before&&mock.last_damage.x<=dx&&mock.last_damage.y<=dy&&
+				mock.last_damage.x+mock.last_damage.width>dx&&
+				mock.last_damage.y+mock.last_damage.height>dy&&
+				mock.last_damage.width<64&&mock.last_damage.height<96,
+				"partial invalidation reports bounded rotated damage");
+		}
+		lv_display_set_rotation(display,LV_DISPLAY_ROTATION_0);
+		for(unsigned step=0;step<4;step++){
+			uint32_t width=68+step*4,height=100+step*4;
+			mock.stride_pad=step%2?0:16;
+			check(aux_lv_window_resize(window,width,height,step+1)==0,
+				"resize switches between padded and packed window mappings");
+			check((lv_display_get_buf_active(display)->data==
+				gui_window_client_pixels(aux_lv_window_client(window)))==
+				(!partial&&!mock.stride_pad),
+				"packed resizes restore direct buffers unless partial was requested");
+			check(((uint32_t*)mock.pixels)[
+				(height/2)*(width+mock.stride_pad/4)+width/2]==0xff123456U,
+				"resized buffers retain the correct stride and rendered pixels");
+		}
+		lv_display_set_rotation(display,LV_DISPLAY_ROTATION_90);
+		check(aux_lv_window_resize(window,92,124,9)==0&&
+			lv_display_get_horizontal_resolution(display)==124&&
+			lv_display_get_vertical_resolution(display)==92&&
+			lv_display_get_buf_active(display)->data!=
+			gui_window_client_pixels(aux_lv_window_client(window)),
+			"rotated resize updates logical dimensions and keeps a separate draw buffer");
+		aux_lv_window_destroy(window);
+	}
+}
+
 static void test_present_observer_lifetime(void){
 	present_observer_test incremental={.destroy=true},full={.destroy=true},poll={.destroy=true};
 	aux_lv_window*window;
@@ -1265,6 +1355,7 @@ int main(int argc,char**argv){
 	test_present_observer_lifetime();
 	test_present_timeouts();
 	test_direct_frame();
+	test_render_paths();
 	if(failures){
 		printf("%u lvgl selftest failure(s)\n",failures);
 		return 1;
