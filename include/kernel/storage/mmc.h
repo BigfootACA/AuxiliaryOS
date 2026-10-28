@@ -12,6 +12,27 @@ typedef struct device device;
 typedef struct mmc_host mmc_host;
 typedef struct mmc_card mmc_card;
 typedef struct mmc_request mmc_request;
+typedef struct blk_crypto_key blk_crypto_key;
+typedef struct blk_crypto_keyslot blk_crypto_keyslot;
+typedef struct blk_crypto_profile blk_crypto_profile;
+typedef struct mmc_crypto_ctx mmc_crypto_ctx;
+
+/* One data request carries at most a 128-bit data unit number. */
+#define MMC_CRYPTO_DUN_WORDS 2U
+
+/*
+ * Inline encryption state for a single MMC data request. The keyslot is
+ * owned by the block layer for the whole BIO and stays referenced while
+ * any split request is in flight.
+ */
+struct mmc_crypto_ctx{
+	const blk_crypto_key*key;
+	blk_crypto_keyslot*slot;
+	uint64_t dun[MMC_CRYPTO_DUN_WORDS];
+	unsigned data_unit_size;
+	unsigned dun_bytes;
+	bool valid;
+};
 typedef struct mmc_command mmc_command;
 typedef struct mmc_data mmc_data;
 typedef struct mmc_host_ops mmc_host_ops;
@@ -95,6 +116,7 @@ struct mmc_command{
 	int error;
 };
 struct mmc_data{
+	mmc_crypto_ctx*crypto;
 	void*buf;
 	size_t blocks;
 	size_t blksz;
@@ -130,6 +152,9 @@ struct mmc_host_ops{
 	int(*set_enhanced_strobe)(mmc_host*host,bool enable);
 	int(*cmdq_enable)(mmc_host*host);
 	void(*cmdq_disable)(mmc_host*host,bool recovery);
+	int(*crypto_prepare)(mmc_host*host,mmc_request*mrq);
+	void(*crypto_finish)(mmc_host*host,mmc_request*mrq,bool success);
+	blk_crypto_profile*(*crypto_profile)(mmc_host*host);
 };
 struct mmc_pwrseq_ops{
 	int(*pre_power_on)(mmc_pwrseq*pwrseq,mmc_host*host);
@@ -240,6 +265,9 @@ extern int mmc_card_block_detach(mmc_card*card);
 extern int mmc_attach(mmc_host*host);
 extern int mmc_detach(mmc_host*host);
 extern int mmc_read_blocks(mmc_card*card,uint64_t start,unsigned blocks,void*buf);
+extern int mmc_read_blocks_crypto(mmc_card*card,uint64_t start,unsigned blocks,
+				  void*buf,mmc_crypto_ctx*crypto);
+extern void mmc_crypto_ctx_advance(mmc_crypto_ctx*ctx,size_t bytes);
 extern int mmc_write_blocks(mmc_card*card,uint64_t start,unsigned blocks,const void*buf);
 extern int mmc_sd_attach(mmc_host*host);
 extern int mmc_sd_detach(mmc_host*host);

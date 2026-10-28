@@ -48,6 +48,11 @@ typedef struct emmc_test{
 	unsigned strobe_calls;
 	unsigned cmdq_host_calls;
 	bool cmdq_host_fail;
+	blk_crypto_profile crypto;
+	unsigned crypto_prepares,crypto_finishes,crypto_failures;
+	uint64_t crypto_dun[8];
+	bool crypto_fail;
+	bool crypto_finish_fail;
 	uint32_t read_arg;
 	unsigned read_blocks;
 	bool stop_seen;
@@ -205,6 +210,27 @@ static int emmc_test_hs400_complete(mmc_host*host){
 	return 0;
 }
 
+static int emmc_test_crypto_prepare(mmc_host*host,mmc_request*mrq){
+	emmc_test*t=container_of(host,emmc_test,host);
+	mmc_crypto_ctx*ctx=mrq&&mrq->data?mrq->data->crypto:NULL;
+	if(!ctx||!ctx->valid)return EINVAL;
+	if(t->crypto_prepares<8)
+		t->crypto_dun[t->crypto_prepares]=ctx->dun[0];
+	t->crypto_prepares++;
+	return t->crypto_fail?EIO:0;
+}
+
+static void emmc_test_crypto_finish(mmc_host*host,mmc_request*mrq,bool success){
+	emmc_test*t=container_of(host,emmc_test,host);
+	(void)mrq;
+	t->crypto_finishes++;
+	if(!success)t->crypto_failures++;
+}
+
+static blk_crypto_profile*emmc_test_crypto_profile(mmc_host*host){
+	return &container_of(host,emmc_test,host)->crypto;
+}
+
 static int emmc_test_cmdq_enable(mmc_host*host){
 	emmc_test*t=container_of(host,emmc_test,host);
 	t->cmdq_host_calls++;
@@ -226,6 +252,9 @@ static const mmc_host_ops emmc_test_ops={
 	.hs400_complete=emmc_test_hs400_complete,
 	.set_enhanced_strobe=emmc_test_strobe,
 	.cmdq_enable=emmc_test_cmdq_enable,
+	.crypto_prepare=emmc_test_crypto_prepare,
+	.crypto_finish=emmc_test_crypto_finish,
+	.crypto_profile=emmc_test_crypto_profile,
 };
 
 static bool emmc_test_has_index(emmc_test*t,unsigned index){
@@ -716,6 +745,138 @@ static void emmc_test_cmdq(emmc_test*t){
 	(void)mmc_remove_host(&t->host);
 }
 
+static int emmc_test_keyslot_program(blk_crypto_profile*p,
+				    const blk_crypto_key*k,unsigned slot){
+	(void)p;(void)k;(void)slot;
+	return 0;
+}
+
+static int emmc_test_keyslot_evict(blk_crypto_profile*p,
+				  const blk_crypto_key*k,unsigned slot){
+	(void)p;(void)k;(void)slot;
+	return 0;
+}
+
+static void emmc_test_crypto(emmc_test*t){
+	uint8_t key_bytes[BLK_CRYPTO_MAX_RAW_KEY_SIZE];
+	uint8_t*buffer;
+	blk_crypto_key key;
+	blk_crypto_keyslot*slot;
+	mmc_crypto_ctx crypto;
+	mmc_host_ops plain_ops;
+	int r;
+
+	memzero(key_bytes,sizeof(key_bytes));
+	key_bytes[0]=0x5a;
+	if(!(buffer=malloc(32*512))){
+		check(false,"allocate the crypto test buffer");
+		return;
+	}
+	emmc_test_setup(t);
+	emmc_test_dt_flag(t,"no-sd",true);
+	check(!blk_crypto_init_key(&key,key_bytes,sizeof(key_bytes),
+				   BLK_CRYPTO_KEY_TYPE_RAW,
+				   BLK_ENCRYPTION_MODE_AES_256_XTS,8,4096),
+	      "initialise an AES-256-XTS data-unit key");
+	check(!mmc_add_host(&t->host),"register the crypto card host");
+	check(!mmc_mmc_init(&t->host)&&t->host.card,
+	      "identify the card used for crypto requests");
+
+	crypto=(mmc_crypto_ctx){
+		.key=&key,.data_unit_size=4096,.dun_bytes=8,
+		.dun={5U,0U},.valid=true,
+	};
+	t->count=t->crypto_prepares=t->crypto_finishes=0;
+	r=mmc_read_blocks_crypto(t->host.card,0,8,buffer,&crypto);
+	check(!r&&t->crypto_prepares==1&&t->crypto_finishes==1&&
+	      t->crypto_failures==0&&t->crypto_dun[0]==5U,
+	      "an encrypted read programs the keyslot and DUN once");
+	check(crypto.dun[0]==5U,
+	      "the caller keeps its own DUN after a successful split");
+
+	crypto.dun[0]=9U;
+	t->fail_opcode=18;
+	t->count=t->crypto_prepares=t->crypto_finishes=0;
+	t->crypto_failures=0;
+	r=mmc_read_blocks_crypto(t->host.card,0,8,buffer,&crypto);
+	check(r==EIO&&t->crypto_finishes==1&&t->crypto_failures==1&&
+	      crypto.dun[0]==9U,
+	      "a failed encrypted read is finished as unsuccessful");
+	t->fail_opcode=0;
+
+	t->crypto_fail=true;
+	t->count=t->crypto_prepares=t->crypto_finishes=0;
+	r=mmc_read_blocks_crypto(t->host.card,0,8,buffer,&crypto);
+	check(r==EIO&&t->crypto_prepares==1&&t->crypto_finishes==0&&
+	      t->count==0,
+	      "a keyslot program failure issues no card command");
+	t->crypto_fail=false;
+
+	plain_ops=emmc_test_ops;
+	plain_ops.crypto_prepare=NULL;
+	plain_ops.crypto_finish=NULL;
+	plain_ops.crypto_profile=NULL;
+	t->host.ops=&plain_ops;
+	t->count=0;
+	r=mmc_read_blocks_crypto(t->host.card,0,8,buffer,&crypto);
+	check(r==ENOTSUP&&t->count==0,
+	      "an encrypted request without a crypto consumer is refused");
+	t->host.ops=&emmc_test_ops;
+
+	mmc_crypto_ctx_advance(&crypto,8192);
+	check(crypto.dun[0]==11U,"the split advances the DUN by two units");
+	mmc_crypto_ctx_advance(&crypto,1000);
+	check(crypto.dun[0]==11U,
+	      "a partial data unit never advances the DUN");
+
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+	emmc_test_setup(t);
+	emmc_test_dt_flag(t,"no-sd",true);
+	check(!blk_crypto_profile_init(&t->crypto,2),
+	      "reinitialise the block crypto profile");
+	t->crypto.ll_ops.keyslot_program=emmc_test_keyslot_program;
+	t->crypto.ll_ops.keyslot_evict=emmc_test_keyslot_evict;
+	t->crypto.max_dun_bytes_supported=8;
+	t->crypto.key_types_supported=BLK_CRYPTO_KEY_TYPE_RAW;
+	t->crypto.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=4096;
+	check(!mmc_add_host(&t->host),"register the crypto block host");
+	check(!mmc_attach(&t->host)&&t->host.card,
+	      "publish the crypto card as a block device");
+	gendisk*disk=emmc_test_disk(t);
+	check(disk!=NULL,"the crypto disk appears in the block registry");
+	if(disk){
+		bio_vec vec={buffer,32*512};
+		bio request={.disk=disk,.op=BIO_READ,.sector=0,.bytes=32*512,
+			.vecs=&vec,.vec_count=1};
+		uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]={0};
+		t->host.max_req_size=4096;
+		t->crypto_prepares=t->crypto_finishes=0;
+		check(!bio_crypt_set_ctx(&request,&key,dun),
+		      "attach an encryption context to the BIO");
+		check(!(r=blk_crypto_get_keyslot(&t->crypto,&key,&slot)),
+		      "acquire the keyslot for the submitted BIO");
+		if(!r){
+			request.crypt_keyslot=slot;
+			check(!submit_bio(&request)&&!request.status,
+			      "an encrypted BIO is read through the split path");
+			check(t->crypto_prepares==4&&t->crypto_finishes==4&&
+			      t->crypto_dun[0]==0U&&t->crypto_dun[1]==1U&&
+			      t->crypto_dun[2]==2U&&t->crypto_dun[3]==3U,
+			      "a 16 KiB BIO splits into one request per data unit");
+			blk_crypto_put_keyslot(slot);
+		}
+		bio_crypt_free_ctx(&request);
+		t->host.max_req_size=0;
+		blk_disk_put(disk);
+	}
+	check(!mmc_detach(&t->host),"detach the crypto card block device");
+	(void)mmc_remove_host(&t->host);
+	check(!blk_crypto_profile_destroy(&t->crypto),
+	      "the crypto profile has no keyslot references left");
+	free(buffer);
+}
+
 static int mmc_emmc_selftest(void){
 	emmc_test*test=zalloc(sizeof(*test));
 	if(!test)return ENOMEM;
@@ -734,6 +895,7 @@ static int mmc_emmc_selftest(void){
 	emmc_test_block(test);
 	emmc_test_speed();
 	emmc_test_cmdq(test);
+	emmc_test_crypto(test);
 	log_info("=== eMMC self test done: %zu passed, %zu failed ===",passed,failed);
 	free(test);
 	return failed?EIO:0;

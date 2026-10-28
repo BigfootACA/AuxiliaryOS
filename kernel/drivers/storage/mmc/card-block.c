@@ -41,8 +41,28 @@ static unsigned mmc_block_max_sectors(mmc_host*host){
 	return sectors;
 }
 
+static int mmc_block_crypto_setup(mmc_card_block*block,bio*request,
+				  mmc_crypto_ctx*crypto){
+	const bio_crypt_ctx*ctx=request->crypt_ctx;
+	const blk_crypto_key*key;
+	if(!ctx)return 0;
+	if(!block->card->host->ops->crypto_prepare)return ENOTSUP;
+	key=ctx->bc_key;
+	if(!key||!key->crypto_cfg.data_unit_size)return EINVAL;
+	if(key->crypto_cfg.dun_bytes>sizeof(crypto->dun))return EINVAL;
+	memzero(crypto,sizeof(*crypto));
+	crypto->key=key;
+	crypto->slot=request->crypt_keyslot;
+	crypto->data_unit_size=key->crypto_cfg.data_unit_size;
+	crypto->dun_bytes=key->crypto_cfg.dun_bytes;
+	memcpy(crypto->dun,ctx->bc_dun,sizeof(crypto->dun));
+	crypto->valid=true;
+	return 0;
+}
+
 static int mmc_block_submit(gendisk*disk,bio*request){
 	mmc_card_block*block=disk?disk->private:NULL;
+	mmc_crypto_ctx crypto;
 	size_t position=0;
 	unsigned limit;
 	int r=0;
@@ -52,6 +72,15 @@ static int mmc_block_submit(gendisk*disk,bio*request){
 		return 0;
 	}
 	if(!(limit=mmc_block_max_sectors(block->card->host))){bio_endio(request,EINVAL);return 0;}
+	if((r=mmc_block_crypto_setup(block,request,&crypto))){
+		bio_endio(request,r);
+		return 0;
+	}
+	if(request->crypt_ctx&&(!crypto.data_unit_size||
+	   request->bytes%crypto.data_unit_size)){
+		bio_endio(request,EINVAL);
+		return 0;
+	}
 	if(request->sector>block->disk.capacity||
 	   request->bytes/512>block->disk.capacity-request->sector){
 		bio_endio(request,EIO);
@@ -61,8 +90,21 @@ static int mmc_block_submit(gendisk*disk,bio*request){
 	while(position<request->bytes){
 		unsigned sectors=MIN((request->bytes-position)/512,limit);
 		size_t bytes=sectors*512U,offset=0,copied=0;
-		if((r=mmc_read_blocks(block->card,request->sector+position/512,
-				      sectors,block->buffer)))break;
+		if(request->crypt_ctx){
+			/* Split on data-unit boundaries so each DUN stays exact. */
+			size_t unit=crypto.data_unit_size;
+			if(bytes%unit)bytes-=bytes%unit;
+			if(!bytes){r=EINVAL;break;}
+			sectors=(unsigned)(bytes/512U);
+			crypto.dun[0]=request->crypt_ctx->bc_dun[0];
+			crypto.dun[1]=request->crypt_ctx->bc_dun[1];
+			mmc_crypto_ctx_advance(&crypto,position);
+		}
+		if((r=request->crypt_ctx?
+		     mmc_read_blocks_crypto(block->card,request->sector+position/512,
+					    sectors,block->buffer,&crypto):
+		     mmc_read_blocks(block->card,request->sector+position/512,
+				     sectors,block->buffer)))break;
 		for(size_t i=0;i<request->vec_count&&copied<bytes;i++){
 			bio_vec*vec=&request->vecs[i];
 			if(position+copied>=offset+vec->len){offset+=vec->len;continue;}
@@ -97,6 +139,8 @@ int mmc_card_block_attach(mmc_card*card){
 	block->card=card;
 	mutex_init(&block->lock,"mmc-disk");
 	blk_queue_init(&block->queue);
+	if(host->ops->crypto_profile)
+		block->queue.crypto_profile=host->ops->crypto_profile(host);
 	index=__atomic_fetch_add(&mmc_block_index,1,__ATOMIC_RELAXED);
 	if(index>=MMC_BLOCK_MAX_DISKS){
 		free(block->buffer);
