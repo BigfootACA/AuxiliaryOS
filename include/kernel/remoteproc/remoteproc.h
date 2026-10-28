@@ -58,6 +58,8 @@ struct remoteproc_subdev{
 };
 
 struct remoteproc{
+	remoteproc*registry_next;
+	unsigned users;
 	device*dev;
 	const remoteproc_ops*ops;
 	const char*name;
@@ -94,6 +96,8 @@ extern int remoteproc_init(
 	const char*firmware_name,void*private,bool auto_boot
 );
 extern int remoteproc_register(remoteproc*rproc);
+extern remoteproc*remoteproc_get_by_device(device*dev);
+extern void remoteproc_put(remoteproc*rproc);
 /*
  * request_firmware() of name through the default paths, then, for a missing
  * image, fallback_name (name when NULL) by base name in firmware_fallback,

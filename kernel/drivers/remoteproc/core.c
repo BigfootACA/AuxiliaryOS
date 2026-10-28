@@ -21,6 +21,48 @@
 #include<kernel/remoteproc/remoteproc.h>
 #include<kernel/task/task.h>
 
+static spinlock registry_lock;
+static remoteproc*processors;
+
+static void publish(remoteproc*rproc){
+	spinlock_lock(&registry_lock);
+	rproc->registry_next=processors,processors=rproc;
+	spinlock_unlock(&registry_lock);
+}
+static int unpublish(remoteproc*rproc){
+	remoteproc**at;
+	int error=ENOENT;
+	spinlock_lock(&registry_lock);
+	for(at=&processors;*at;at=&(*at)->registry_next)if(*at==rproc){
+		if(rproc->users)error=EBUSY;
+		else{*at=rproc->registry_next;rproc->registry_next=NULL;error=0;}
+		break;
+	}
+	spinlock_unlock(&registry_lock);
+	return error;
+}
+remoteproc*remoteproc_get_by_device(device*dev){
+	remoteproc*found=NULL;
+	int error=ENOENT;
+	if(!dev)EPRET(EINVAL);
+	spinlock_lock(&registry_lock);
+	for(remoteproc*rproc=processors;rproc;rproc=rproc->registry_next)if(rproc->dev==dev){
+		if(rproc->users==UINT_MAX)error=EOVERFLOW;
+		else{rproc->users++;found=rproc;}
+		break;
+	}
+	spinlock_unlock(&registry_lock);
+	if(!found)SETERR(error);
+	return found;
+}
+void remoteproc_put(remoteproc*rproc){
+	if(!rproc)return;
+	spinlock_lock(&registry_lock);
+	assert(rproc->users);
+	rproc->users--;
+	spinlock_unlock(&registry_lock);
+}
+
 static const char*remoteproc_crash_name(remoteproc_crash_type type){
 	switch(type){
 		case REMOTEPROC_MMU_FAULT:return "MMU fault";
@@ -303,7 +345,7 @@ int remoteproc_register(remoteproc*rproc){
 	};
 	if((r=device_handoff_offline_register(&rproc->handoff))!=0)return r;
 	rproc->registered=true,rproc->removing=false;
-	if(!rproc->auto_boot)return 0;
+	if(!rproc->auto_boot){publish(rproc);return 0;}
 	completion_init(&rproc->autoboot_done,"remoteproc-autoboot");
 	/* Detached, so a finished boot leaves no zombie behind. */
 	worker=task_create_kernel_ex(rproc->name,remoteproc_autoboot,rproc,TASK_PRIORITY_DEFAULT,true);
@@ -316,6 +358,7 @@ int remoteproc_register(remoteproc*rproc){
 		rproc->autoboot_pending=false;
 		goto fail;
 	}
+	publish(rproc);
 	return 0;
 fail:
 	if(worker)task_free(worker);
@@ -328,6 +371,7 @@ int remoteproc_unregister(remoteproc*rproc){
 	int r=0,join_result;
 	if(unlikely(!rproc))return EINVAL;
 	if(!rproc->registered)return ENOENT;
+	if((r=unpublish(rproc)))return r;
 	rproc->removing=true,rproc->registered=false;
 	if(rproc->autoboot_pending){
 		rproc->autoboot_pending=false;
@@ -347,6 +391,7 @@ int remoteproc_unregister(remoteproc*rproc){
 	/* A failed subdevice stop leaves the remote processor published. */
 	if(r)rproc->registered=true;
 	rproc->removing=false;
+	if(r)publish(rproc);
 	return r;
 }
 
