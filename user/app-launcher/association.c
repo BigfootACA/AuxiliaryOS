@@ -6,57 +6,30 @@
 #include<string.h>
 #include<sys/stat.h>
 
-static const char*const launcher_bmp_extensions[]={"bmp","dib"};
-static const char*const launcher_png_extensions[]={"png"};
-static const char*const launcher_jpeg_extensions[]={"jpg","jpeg","jpe"};
-static const char*const launcher_pnm_extensions[]={"pbm","pgm","ppm","pnm"};
-static const char*const launcher_text_extensions[]={
-	"txt","text","md","markdown","log","c","h","cc","cpp","cxx","hh",
-	"hpp","ini","conf","cfg","csv","json","xml","html","htm","css","js",
-	"sh","mk",
-};
+static gui_mime_database launcher_mime_database;
+static int launcher_mime_database_status;
 
-static const gui_app_association launcher_default_associations[]={
-	{
-		.media_type="image/bmp",
-		.extensions=launcher_bmp_extensions,
-		.extension_count=sizeof(launcher_bmp_extensions)/sizeof(launcher_bmp_extensions[0]),
-		.handler="/bin/image-viewer",
-		.graphical=true,
-	},
-	{
-		.media_type="image/x-portable-anymap",
-		.extensions=launcher_pnm_extensions,
-		.extension_count=sizeof(launcher_pnm_extensions)/sizeof(launcher_pnm_extensions[0]),
-		.handler="/bin/image-viewer",
-		.graphical=true,
-	},
-	{
-		.media_type="image/png",
-		.extensions=launcher_png_extensions,
-		.extension_count=sizeof(launcher_png_extensions)/sizeof(launcher_png_extensions[0]),
-		.handler="/bin/image-viewer",
-		.graphical=true,
-	},
-	{
-		.media_type="image/jpeg",
-		.extensions=launcher_jpeg_extensions,
-		.extension_count=sizeof(launcher_jpeg_extensions)/sizeof(launcher_jpeg_extensions[0]),
-		.handler="/bin/image-viewer",
-		.graphical=true,
-	},
-	{
-		.media_type="text/plain",
-		.extensions=launcher_text_extensions,
-		.extension_count=sizeof(launcher_text_extensions)/sizeof(launcher_text_extensions[0]),
-		.handler="/bin/text-editor",
-		.graphical=true,
-	},
-};
+static const gui_mime_database*launcher_mime_database_get(void){
+	if(!launcher_mime_database_status)
+		launcher_mime_database_status=gui_mime_database_load(
+			&launcher_mime_database,GUI_MIME_DATABASE_PATH
+		)<0?-errno:1;
+	if(launcher_mime_database_status<0){errno=-launcher_mime_database_status;return NULL;}
+	return &launcher_mime_database;
+}
 
-const gui_app_association*gui_app_launcher_default_associations(size_t*count){
-	if(count)*count=sizeof(launcher_default_associations)/sizeof(launcher_default_associations[0]);
-	return launcher_default_associations;
+const char*gui_app_launcher_detect_type(
+	const char*path,const gui_app_launcher_file_info*info
+){
+	const gui_mime_database*database;
+	const char*canonical;
+	if(!path||!info||info->sample_size>GUI_APP_LAUNCHER_SAMPLE_MAX){errno=EINVAL;return NULL;}
+	if(!(database=launcher_mime_database_get()))return NULL;
+	if(info->media_type&&info->media_type[0]){
+		canonical=gui_mime_canonical_type(database,info->media_type);
+		return canonical?:info->media_type;
+	}
+	return gui_mime_detect(database,path,info->sample,info->sample_size);
 }
 
 static unsigned char launcher_fold(unsigned char value){
@@ -80,28 +53,6 @@ static bool launcher_extension_matches(const char*path,const char*extension){
 		if(launcher_fold((unsigned char)dot[index])!=
 			launcher_fold((unsigned char)extension[index]))return false;
 	return true;
-}
-
-static bool launcher_sample_is_text(const gui_app_launcher_file_info*info){
-	for(size_t index=0;index<info->sample_size;index++){
-		uint8_t value=info->sample[index];
-		if(!value||value==0x7f)return false;
-		if(value<0x20&&value!='\n'&&value!='\r'&&value!='\t'&&value!='\f'&&value!='\b')return false;
-	}
-	return true;
-}
-
-static const char*launcher_detect_media_type(const gui_app_launcher_file_info*info){
-	static const uint8_t png_signature[]={0x89,'P','N','G','\r','\n',0x1a,'\n'};
-	if(info->media_type&&info->media_type[0])return info->media_type;
-	if(info->sample_size>=2&&info->sample[0]=='B'&&info->sample[1]=='M')return "image/bmp";
-	if(info->sample_size>=2&&info->sample[0]=='P'&&info->sample[1]>='1'&&info->sample[1]<='6')
-		return "image/x-portable-anymap";
-	if(info->sample_size>=sizeof(png_signature)&&
-		!memcmp(info->sample,png_signature,sizeof(png_signature)))return "image/png";
-	if(info->sample_size>=2&&info->sample[0]==0xff&&info->sample[1]==0xd8)return "image/jpeg";
-	if(launcher_sample_is_text(info))return "text/plain";
-	return "application/octet-stream";
 }
 
 static bool launcher_association_valid(const gui_app_association*association){
@@ -137,12 +88,14 @@ static const gui_app_association*launcher_find_association(
 }
 
 static int launcher_build_request(
-	const char*path,const char*program,const char*media_type,bool graphical,
+	const char*path,const char*app_id,const char*program,
+	const char*media_type,bool graphical,
 	const gui_app_launcher_options*options,gui_app_launcher_request*request
 ){
 	size_t count=0;
 	int length;
 	*request=(gui_app_launcher_request){
+		.app_id=app_id,
 		.program=program,
 		.media_type=media_type,
 		.graphical=graphical,
@@ -172,7 +125,7 @@ int gui_app_launcher_resolve(
 		strnlen(path,GUI_APP_LAUNCHER_PATH_MAX)>=GUI_APP_LAUNCHER_PATH_MAX||
 		info->sample_size>GUI_APP_LAUNCHER_SAMPLE_MAX){errno=EINVAL;return -1;}
 	if(S_ISDIR(info->mode))return launcher_build_request(
-		path,"/bin/file-manager","inode/directory",true,options,request
+		path,"file-manager","/bin/file-manager","inode/directory",true,options,request
 	);
 	if(!S_ISREG(info->mode)){errno=EOPNOTSUPP;return -1;}
 	if(info->mode&(S_IXUSR|S_IXGRP|S_IXOTH)){
@@ -185,14 +138,24 @@ int gui_app_launcher_resolve(
 		request->arguments[0]=(char*)path;
 		return 0;
 	}
-	media_type=launcher_detect_media_type(info);
+	media_type=gui_app_launcher_detect_type(path,info);
+	if(!media_type)return -1;
 	if(strnlen(media_type,GUI_APP_LAUNCHER_MEDIA_TYPE_MAX)>=
 		GUI_APP_LAUNCHER_MEDIA_TYPE_MAX){errno=EINVAL;return -1;}
+	if(options&&options->registry){
+		const gui_app_registry_entry*app;
+		if(!gui_app_registry_id_valid(options->default_app_id)||
+			!(app=gui_app_registry_find(options->registry,options->default_app_id))||
+			!gui_app_registry_handles(app,media_type)){errno=ENOENT;return -1;}
+		return launcher_build_request(
+			path,app->id,app->program,media_type,true,options,request
+		);
+	}
 	if(options&&options->associations){
 		associations=options->associations,count=options->association_count;
 	}else{
 		if(options&&options->association_count){errno=EINVAL;return -1;}
-		associations=gui_app_launcher_default_associations(&count);
+		errno=EOPNOTSUPP;return -1;
 	}
 	if(!associations&&count){
 		errno=EINVAL;
@@ -205,7 +168,7 @@ int gui_app_launcher_resolve(
 	association=launcher_find_association(path,media_type,associations,count);
 	if(!association){errno=EOPNOTSUPP;return -1;}
 	return launcher_build_request(
-		path,association->handler,association->media_type?:media_type,
+		path,NULL,association->handler,association->media_type?:media_type,
 		association->graphical,options,request
 	);
 }

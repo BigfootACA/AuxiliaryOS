@@ -3,13 +3,13 @@ kifs-programs := esysmgr esysctl busctl busmgr devctl usbstorage confd sshd logd
 	desktop-shell window-manager screenshot desktop-session notificationd \
 	notify-send portald imaged assistive terminal settings confmgr bootmenu bootmgrd btmgrd \
 	system-monitor regedit bcdedit registry-editor boot-config sh toolbox \
-	ldso script xml-demo
+	ldso script xml-demo app-registry
 ifeq ($(ARCH),arm64)
 kifs-programs += virt-vmm
 endif
 kifs-libraries := libc libconf libcompress liblvgl libgui libmxml libtsm libyaml libcjson \
 	libhivex libbcdedit libscript libguiscript
-kifs-units := confd sshd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp
+kifs-units := confd sshd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp app-registry
 ifeq ($(CONFIG_FUSE_FS),y)
 kifs-programs += fusermount3 fuse-hello fuse-passthrough
 kifs-libraries += libfuse3

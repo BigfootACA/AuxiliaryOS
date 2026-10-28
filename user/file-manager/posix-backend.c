@@ -212,33 +212,33 @@ static int file_manager_posix_open_path(
 	void*opaque,const char*path,gui_file_manager_entry_type type
 ){
 	const file_manager_posix_context*context=opaque;
-	gui_app_launcher_options defaults={0};
-	int report[2],child_error=0,saved;
-	ssize_t length;
-	pid_t child;
 	(void)type;
-	if(pipe2(report,O_CLOEXEC)<0)return -1;
-	child=fork();
-	if(child<0){saved=errno;close(report[0]),close(report[1]);errno=saved;return -1;}
-	if(!child){
-		const gui_app_launcher_options*options=context?&context->launcher:&defaults;
-		close(report[0]);
-		if(gui_app_launcher_open(path,options)<0){
-			child_error=errno?:EIO;
-			do length=write(report[1],&child_error,sizeof(child_error));
-			while(length<0&&errno==EINTR);
-		}
-		_exit(127);
+	return file_manager_posix_launch_open(context,path,false);
+}
+
+int file_manager_posix_launch_open(
+	const file_manager_posix_context*context,const char*path,bool choose
+){
+	char display[16];
+	char*arguments[7];
+	size_t count=0;
+	int length;
+	pid_t child;
+	if(!path||!path[0]){errno=EINVAL;return -1;}
+	arguments[count++]="/bin/open";
+	if(context&&context->launcher.pass_display){
+		length=snprintf(display,sizeof(display),"%u",context->launcher.display);
+		if(length<0||(size_t)length>=sizeof(display)){errno=EOVERFLOW;return -1;}
+		arguments[count++]="--display",arguments[count++]=display;
 	}
-	close(report[1]);
-	do length=read(report[0],&child_error,sizeof(child_error));while(length<0&&errno==EINTR);
-	saved=errno;
-	(void)close(report[0]);
-	if(!length)return 0;
-	do child=waitpid(child,NULL,0);while(child<0&&errno==EINTR);
-	if(length==(ssize_t)sizeof(child_error)){errno=child_error?:EIO;return -1;}
-	errno=length<0?saved:EIO;
-	return -1;
+	if(choose)arguments[count++]="--choose";
+	arguments[count++]="--";
+	arguments[count++]=(char*)path;
+	arguments[count]=NULL;
+	child=fork();
+	if(child<0)return -1;
+	if(!child){execv(arguments[0],arguments);_exit(127);}
+	return 0;
 }
 
 void file_manager_posix_context_init(

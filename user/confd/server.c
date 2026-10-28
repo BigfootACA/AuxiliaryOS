@@ -53,6 +53,25 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	(void)bus;
 	store->uid=m->uid;store->gid=m->gid;
 	if(field.at&&!ipcbus_view_bool(field,&tree))return -EINVAL;
+	if(!strcmp(name,"GetMimeDefault")||!strcmp(name,"SetMimeDefault")||
+		!strcmp(name,"DeleteMimeDefault")){
+		const char*media_type=string_arg(m->value,"mediaType");
+		char default_path[CONF_PATH_MAX];
+		ipcbus_value*value;
+		if(!media_type||!confd_mime_type_valid(media_type))return -EINVAL;
+		if(!strcmp(name,"GetMimeDefault"))
+			return answer(call,confd_mime_default_get(store,media_type));
+		if(!strcmp(name,"SetMimeDefault")){
+			const char*app_id=string_arg(m->value,"appId");
+			if(!app_id||!confd_app_id_valid(app_id))return -EINVAL;
+			r=confd_mime_default_set(store,media_type,app_id);
+		}else r=confd_mime_default_delete(store,media_type);
+		if(r<0)return -errno;
+		if(confd_mime_default_path(m->uid,media_type,default_path,sizeof(default_path))==0)
+			changed(s,default_path,!strcmp(name,"DeleteMimeDefault"));
+		value=ipcbus_value_null();
+		return answer(call,value);
+	}
 	if(!path)return -EINVAL;
 	if(!strcmp(name,"Load")||!strcmp(name,"Include")||!strcmp(name,"Save")||!strcmp(name,"Flush")){
 		bool defaults=false;
@@ -132,6 +151,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 	static const char*const names[]={
 		"Get","Set","Delete","List","Count","Rename","SetDefault",
+		"GetMimeDefault","SetMimeDefault","DeleteMimeDefault",
 		"GetOwner","SetOwner","GetGroup","SetGroup","GetMode","SetMode","GetSave","SetSave",
 		"Load","Include","Save","Flush","Export","Import",
 	};

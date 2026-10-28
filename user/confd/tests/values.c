@@ -97,6 +97,8 @@ static bool write_file(const char*path,const char*text){
 	return fclose(file)==0&&ok;
 }
 
+static void mime_defaults(void(*check)(bool,const char*));
+
 void confd_test_values(int bus,void(*check)(bool,const char*)){
 	ipcbus_value*value,*map,*copy=NULL;
 	confd_store store={0},loaded={0};
@@ -192,8 +194,36 @@ void confd_test_values(int bus,void(*check)(bool,const char*)){
 	ipcbus_value_free(copy);
 	check(confd_save(&store,VALUE_STORE,NULL)==0&&write_file("/tmp/confd-defaults/30.json","{\"defaults\":{\"i\":false}}")&&
 		confd_load(&store,"/tmp/confd-defaults",NULL,true,false)<0&&errno==EINVAL,"conflicting default declarations fail clearly");
+	mime_defaults(check);
 	confd_clear(&store);confd_clear(&loaded);
 	unlink("/tmp/confd-defaults/10.json");unlink("/tmp/confd-defaults/20.yaml");
 	unlink("/tmp/confd-defaults/30.json");
 	rmdir("/tmp/confd-defaults");unlink(VALUE_STORE);
+}
+
+static void mime_defaults(void(*check)(bool,const char*)){
+	confd_store store={0};
+	ipcbus_value*value=NULL;
+	const char*app_id;
+	char path[CONF_PATH_MAX];
+	size_t length;
+	store.uid=1001;store.gid=1001;
+	check(confd_mime_default_set(&store,"image/jpeg","image-viewer")==0&&
+		(value=confd_mime_default_get(&store,"image/jpeg"))&&
+		(app_id=ipcbus_value_as_string(value,&length))&&length==12&&
+		!memcmp(app_id,"image-viewer",length),
+		"MIME defaults store an app ID in the caller UID namespace");
+	ipcbus_value_free(value);
+	store.uid=1002;store.gid=1002;
+	value=confd_mime_default_get(&store,"image/jpeg");
+	check(!value&&errno==ENOENT,
+		"another UID has no default at the same media type");
+	check(confd_mime_default_path(1001,"image/jpeg",path,sizeof(path))==0&&
+		!confd_get(&store,path,false)&&errno==EACCES,
+		"default paths stay private to their owning UID");
+	store.uid=1001;store.gid=1001;
+	check(confd_mime_default_set(&store,"image/jpeg","../image-viewer")<0&&
+		errno==EINVAL&&confd_mime_default_delete(&store,"image/jpeg")==0,
+		"app IDs reject path syntax and defaults can be removed");
+	confd_clear(&store);
 }

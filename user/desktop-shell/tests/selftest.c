@@ -141,12 +141,16 @@ static void test_launcher_entries(void){
 		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 		"<application id=\"file-manager\" domain=\"file-manager\">\n"
 		"\t<name>Files</name>\n\t<exec>/bin/file-manager</exec>\n\t<icon>folder</icon>\n"
+		"\t<mimetype>application/json</mimetype>\n"
 		"</application>\n";
 	desktop_shell_launcher_apps apps={0};
 	FILE*file=fopen("/tmp/shell-entry.xml","w");
 	check(file&&fputs(entry,file)>=0&&fclose(file)==0,"write an application entry");
 	check(desktop_shell_launcher_apps_load(&apps,"/tmp/shell-entry.xml")==0&&apps.count==1&&
+		!strcmp(apps.items[0].id,"file-manager")&&
 		!strcmp(apps.items[0].name,"Files")&&!strcmp(apps.items[0].program,"/bin/file-manager")&&
+		apps.items[0].media_type_count==1&&
+		!strcmp(apps.items[0].media_types[0],"application/json")&&
 		!strcmp(apps.items[0].domain,"file-manager")&&!strcmp(apps.items[0].icon,"folder"),
 		"an XML entry gives the name, program, domain and icon");
 	(void)setlocale(LC_MESSAGES,"zh_CN");

@@ -6,6 +6,7 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<gui/app-registry.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -41,11 +42,14 @@ struct gui_app_association{
 struct gui_app_launcher_options{
 	const gui_app_association*associations;
 	size_t association_count;
+	const gui_app_registry*registry;
+	const char*default_app_id;
 	unsigned display;
 	bool pass_display;
 };
 
 struct gui_app_launcher_request{
+	const char*app_id;
 	const char*program;
 	char*arguments[GUI_APP_LAUNCHER_ARGUMENT_MAX];
 	size_t argument_count;
@@ -59,8 +63,10 @@ struct gui_app_launcher_backend{
 	int(*execute)(void*opaque,const gui_app_launcher_request*request);
 };
 
-extern const gui_app_association*gui_app_launcher_default_associations(size_t*count);
 extern const gui_app_launcher_backend*gui_app_launcher_posix_backend(void);
+extern const char*gui_app_launcher_detect_type(
+	const char*path,const gui_app_launcher_file_info*info
+);
 extern int gui_app_launcher_resolve(
 	const char*path,const gui_app_launcher_file_info*info,
 	const gui_app_launcher_options*options,gui_app_launcher_request*request

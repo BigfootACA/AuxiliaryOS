@@ -130,6 +130,19 @@ static void files_open_clicked(lv_event_t*event){
 	}
 }
 
+static void files_open_with_clicked(lv_event_t*event){
+	const gui_file_manager_model*model=&files_main.manager->model;
+	char*path;
+	(void)event;
+	for(size_t index=0;index<model->count;index++)if(model->entries[index].selected){
+		if(!(path=malloc(GUI_FILE_MANAGER_PATH_MAX)))return;
+		if(gui_file_manager_path_join(files_main.manager->current_path,model->entries[index].name,
+			path,GUI_FILE_MANAGER_PATH_MAX)==0)
+			(void)file_manager_posix_launch_open(&files_main.backend,path,true);
+		free(path);return;
+	}
+}
+
 static void files_dismiss_error(lv_event_t*event){
 	(void)event;
 	gui_file_manager_clear_error(files_main.manager);
@@ -434,6 +447,7 @@ static void files_draw_bar(void){
 	if(!model->selected_count)return;
 	if(model->selected_count==1U){
 		(void)files_bar_button(LV_SYMBOL_RIGHT,_("Open"),files_open_clicked,NULL,narrow);
+		(void)files_bar_button(LV_SYMBOL_LIST,_("Open with"),files_open_with_clicked,NULL,narrow);
 		(void)files_bar_button(
 			LV_SYMBOL_EDIT,_("Rename"),files_prompt_clicked,
 			(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_RENAME,narrow

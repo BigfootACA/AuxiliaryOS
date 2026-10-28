@@ -3,4 +3,12 @@
 	<name>Text Editor</name>
 	<exec>/bin/text-editor</exec>
 	<icon>text-editor</icon>
+	<mimetype>application/json</mimetype>
+	<mimetype>application/xml</mimetype>
+	<mimetype>text/css</mimetype>
+	<mimetype>text/html</mimetype>
+	<mimetype>text/markdown</mimetype>
+	<mimetype>text/plain</mimetype>
+	<mimetype>text/x-csrc</mimetype>
+	<mimetype>text/x-c++src</mimetype>
 </application>

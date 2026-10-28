@@ -1,0 +1,25 @@
+name: app-registry
+type: service
+description: Installed application capabilities
+wanted-by:
+  - user
+after:
+  - system
+before:
+  - desktop-session
+conditions:
+  path-exists: /usr/share/auxiliaryos/apps/bootmenu.xml
+  retry: 1
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/applications
+  actions:
+    start:
+      command: /bin/app-registry

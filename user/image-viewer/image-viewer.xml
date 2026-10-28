@@ -3,4 +3,9 @@
 	<name>Image Viewer</name>
 	<exec>/bin/image-viewer</exec>
 	<icon>image-viewer</icon>
+	<mimetype>image/bmp</mimetype>
+	<mimetype>image/gif</mimetype>
+	<mimetype>image/jpeg</mimetype>
+	<mimetype>image/png</mimetype>
+	<mimetype>image/x-portable-anymap</mimetype>
 </application>

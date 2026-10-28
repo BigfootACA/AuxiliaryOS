@@ -31,6 +31,9 @@ extern bool gui_file_manager_confirmation_contains(
 extern void file_manager_posix_context_init(
 	file_manager_posix_context*context,unsigned output
 );
+extern int file_manager_posix_launch_open(
+	const file_manager_posix_context*context,const char*path,bool choose
+);
 
 /* The window over one file manager, for main and the selftest. */
 extern gui_file_manager*files_model(void);

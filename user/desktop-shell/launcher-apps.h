@@ -3,6 +3,8 @@
 #ifndef AUXILIARYOS_USER_DESKTOP_SHELL_LAUNCHER_APPS_H
 #define AUXILIARYOS_USER_DESKTOP_SHELL_LAUNCHER_APPS_H
 
+#include<gui/app-registry.h>
+#include<stddef.h>
 #include<stdint.h>
 
 /* Where each application describes itself, one XML file apiece. */
@@ -12,6 +14,7 @@ typedef struct desktop_shell_launcher_app desktop_shell_launcher_app;
 typedef struct desktop_shell_launcher_apps desktop_shell_launcher_apps;
 
 struct desktop_shell_launcher_app{
+	char*id;
 	/* The name as the application's entry writes it: in its domain, the msgid of the name it shows. */
 	char*name;
 	char*program;

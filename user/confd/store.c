@@ -2,6 +2,7 @@
 
 #include"confd.h"
 #include"secret.h"
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 
@@ -309,6 +310,104 @@ ipcbus_value*confd_get(confd_store*s,const char*path,bool list){
 	if(!n)return NULL;
 	if(n->directory&&!confd_access(s,n,1)){errno=EACCES;return NULL;}
 	return read_node(s,n,list);
+}
+
+bool confd_mime_type_valid(const char*type){
+	const char*slash;
+	if(!type||!type[0]||strnlen(type,64U)>=64U||!(slash=strchr(type,'/'))||
+		slash==type||!slash[1]||strchr(slash+1,'/'))return false;
+	for(const char*p=type;*p;p++)if(!((*p>='a'&&*p<='z')||
+		(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='/'||*p=='+'||
+		*p=='-'||*p=='.'))return false;
+	return true;
+}
+
+bool confd_app_id_valid(const char*id){
+	if(!id||!id[0]||strnlen(id,96U)>=96U||
+		!((*id>='a'&&*id<='z')||(*id>='0'&&*id<='9')))return false;
+	for(const char*p=id+1;*p;p++)if(!((*p>='a'&&*p<='z')||
+		(*p>='0'&&*p<='9')||*p=='.'||*p=='_'||*p=='-'))return false;
+	return true;
+}
+
+int confd_mime_default_path(uid_t uid,const char*type,char*path,size_t capacity){
+	static const char hex[]="0123456789abcdef";
+	char key[192];
+	size_t used=0;
+	int length;
+	if(!path||!capacity||!confd_mime_type_valid(type)){errno=EINVAL;return -1;}
+	for(const unsigned char*p=(const unsigned char*)type;*p;p++){
+		unsigned char value=*p>='A'&&*p<='Z'?(unsigned char)(*p-'A'+'a'):*p;
+		if((value>='a'&&value<='z')||(value>='0'&&value<='9'))key[used++]=value;
+		else key[used++]='_',key[used++]=hex[value>>4],key[used++]=hex[value&15U];
+	}
+	key[used]=0;
+	length=snprintf(path,capacity,"/users/%u/mime-defaults/%s",(unsigned)uid,key);
+	if(length<0||(size_t)length>=capacity){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static confd_node*user_directory(confd_node*parent,const char*name,
+	uid_t uid,gid_t gid,mode_t mode,bool create
+){
+	confd_node*node=confd_child(parent,name);
+	if(node){
+		if(!node->directory||node->deleted||node->uid!=uid){errno=EACCES;return NULL;}
+		return node;
+	}
+	if(!create){errno=ENOENT;return NULL;}
+	if(!(node=confd_node_new(name,true)))return NULL;
+	node->uid=uid;node->gid=gid;node->mode=mode;
+	if(confd_insert(parent,node)<0){confd_node_free(node);return NULL;}
+	return node;
+}
+
+static int user_mime_path(confd_store*store,const char*type,char*path,
+	size_t capacity,bool create
+){
+	confd_node*root=store->root,*users,*uid_node;
+	char uid_name[16];
+	if(!confd_mime_type_valid(type)||
+		confd_mime_default_path(store->uid,type,path,capacity)<0)return -1;
+	if(!root&&create){
+		if(!(root=confd_node_new("",true)))return -1;
+		root->uid=0;root->gid=0;root->mode=0755;store->root=root;
+	}
+	if(!root){errno=ENOENT;return -1;}
+	if(!root->directory){errno=ENOTDIR;return -1;}
+	if(!(users=user_directory(root,"users",0,0,0755,create)))return -1;
+	snprintf(uid_name,sizeof(uid_name),"%u",(unsigned)store->uid);
+	if(!(uid_node=user_directory(users,uid_name,store->uid,store->gid,0700,create)))return -1;
+	if(!user_directory(uid_node,"mime-defaults",store->uid,store->gid,0700,create))return -1;
+	return 0;
+}
+
+ipcbus_value*confd_mime_default_get(confd_store*store,const char*type){
+	char path[CONF_PATH_MAX];
+	if(!store||user_mime_path(store,type,path,sizeof(path),false)<0)return NULL;
+	return confd_get(store,path,false);
+}
+
+int confd_mime_default_set(confd_store*store,const char*type,const char*app_id){
+	char path[CONF_PATH_MAX];
+	ipcbus_writer writer;
+	int result,saved;
+	if(!store||!confd_app_id_valid(app_id)){errno=EINVAL;return -1;}
+	if(user_mime_path(store,type,path,sizeof(path),true)<0)return -1;
+	ipcbus_writer_init(&writer,NULL,0);
+	result=ipcbus_write_string(&writer,app_id);
+	if(!result)result=confd_set(
+		store,path,ipcbus_view_root(writer.buf,writer.len,NULL),false
+	);
+	if(result&&writer.error)errno=writer.error;
+	saved=errno;ipcbus_writer_fini(&writer);errno=saved;
+	return result;
+}
+
+int confd_mime_default_delete(confd_store*store,const char*type){
+	char path[CONF_PATH_MAX];
+	if(!store||user_mime_path(store,type,path,sizeof(path),false)<0)return -1;
+	return confd_delete(store,path);
 }
 
 int confd_meta(confd_store*s,const char*path,const char*field,ipcbus_view value){

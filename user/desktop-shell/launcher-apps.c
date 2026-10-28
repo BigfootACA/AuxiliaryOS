@@ -3,7 +3,6 @@
 #include"launcher-apps.h"
 #include<ipcbus.h>
 #include<libintl.h>
-#include<mxml.h>
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdio.h>
@@ -57,6 +56,7 @@ static int desktop_shell_launcher_apps_reserve(
 }
 
 static void desktop_shell_launcher_app_free(desktop_shell_launcher_app*app){
+	free(app->id);
 	free(app->name);
 	free(app->program);
 	free(app->domain);
@@ -70,7 +70,8 @@ static void desktop_shell_launcher_app_free(desktop_shell_launcher_app*app){
 /* A copy of entry with strings of its own; false and errno on failure. */
 static bool desktop_shell_launcher_app_copy(desktop_shell_launcher_app*copy,const desktop_shell_launcher_app*entry){
 	*copy=(desktop_shell_launcher_app){0};
-	if(!(copy->name=strdup(entry->name))||!(copy->program=strdup(entry->program))||
+	if((entry->id&&!(copy->id=strdup(entry->id)))||
+		!(copy->name=strdup(entry->name))||!(copy->program=strdup(entry->program))||
 		(entry->domain&&!(copy->domain=strdup(entry->domain)))||
 	(entry->icon&&!(copy->icon=strdup(entry->icon)))||
 	(entry->program_args&&!(copy->program_args=strdup(entry->program_args)))){
@@ -79,6 +80,9 @@ static bool desktop_shell_launcher_app_copy(desktop_shell_launcher_app*copy,cons
 		return false;
 	}
 	if(entry->mime_type_count){
+		if(entry->mime_type_count>SIZE_MAX/sizeof(*copy->mime_types)){
+			desktop_shell_launcher_app_free(copy);errno=EOVERFLOW;return false;
+		}
 		if(!(copy->mime_types=calloc(entry->mime_type_count,sizeof(*copy->mime_types))))goto fail;
 		for(copy->mime_type_count=0;copy->mime_type_count<entry->mime_type_count;copy->mime_type_count++)
 			if(!(copy->mime_types[copy->mime_type_count]=strdup(entry->mime_types[copy->mime_type_count])))goto fail;
@@ -150,57 +154,19 @@ int desktop_shell_launcher_apps_add_spec(
 	return result;
 }
 
-/* The text of the first <tag> under element, or NULL. */
-static const char*desktop_shell_launcher_xml_text(mxml_node_t*element,const char*tag){
-	mxml_node_t*node=mxmlFindElement(element,element,tag,NULL,NULL,MXML_DESCEND_FIRST);
-	const char*text=node?mxmlGetOpaque(node):NULL;
-	return text&&text[0]?text:NULL;
-}
-
 int desktop_shell_launcher_apps_load(desktop_shell_launcher_apps*apps,const char*path){
+	gui_app_registry_entry parsed={0};
 	desktop_shell_launcher_app entry;
-	mxml_node_t*tree,*root,*node;
-	int fd,status,result=-1;
+	int result=-1;
 	if(!apps||!path){errno=EINVAL;return -1;}
-	fd=open(path,O_RDONLY|O_CLOEXEC);
-	if(fd<0)return -1;
-	tree=mxmlLoadFdStatus(NULL,fd,MXML_OPAQUE_CALLBACK,&status);
-	close(fd);
-	if(!tree||status!=1){
-		if(tree)mxmlDelete(tree);
-		errno=EINVAL;
-		return -1;
-	}
-	root=mxmlGetElement(tree)&&!strcmp(mxmlGetElement(tree),"application")?tree:
-		mxmlFindElement(tree,tree,"application",NULL,NULL,MXML_DESCEND_FIRST);
+	if(gui_app_registry_entry_load(&parsed,path)<0)return -1;
 	entry=(desktop_shell_launcher_app){
-		.name=root?(char*)desktop_shell_launcher_xml_text(root,"name"):NULL,
-		.program=root?(char*)desktop_shell_launcher_xml_text(root,"exec"):NULL,
-		.domain=root?(char*)mxmlElementGetAttr(root,"domain"):NULL,
-		.icon=root?(char*)desktop_shell_launcher_xml_text(root,"icon"):NULL,
+		.id=parsed.id,.name=parsed.name,.program=parsed.program,
+		.domain=parsed.domain,.icon=parsed.icon,
+		.mime_types=parsed.media_types,.mime_type_count=parsed.media_type_count,
 	};
-	if(root&&entry.program&&!strncmp(entry.program,"pkgd:",5)){
-		char command[DESKTOP_SHELL_LAUNCHER_PATH_MAX];int length;
-		length=snprintf(command,sizeof(command),"%s",entry.program);
-		if(length<0||(size_t)length>=sizeof(command)){errno=EOVERFLOW;result=-1;goto free_entry;}
-		entry.program=command;
-	}
-	if(root)for(node=mxmlFindElement(root,root,"mimetype",NULL,NULL,MXML_DESCEND_FIRST);node;
-		node=mxmlFindElement(node,root,"mimetype",NULL,NULL,MXML_NO_DESCEND)){
-		const char*type=mxmlGetOpaque(node);char**grown;
-		if(!type||!type[0])continue;
-		grown=realloc(entry.mime_types,(entry.mime_type_count+1U)*sizeof(*entry.mime_types));
-		if(!grown){errno=ENOMEM;result=-1;break;}
-		entry.mime_types=grown;
-		if(!(entry.mime_types[entry.mime_type_count++]=strdup(type))){errno=ENOMEM;result=-1;break;}
-	}
-free_entry:
-	/* Only a program named by its whole path is run. */
-	if(!entry.name||!entry.program||entry.program[0]!='/')errno=EINVAL;
-	else result=desktop_shell_launcher_apps_add_entry(apps,&entry);
-	for(size_t index=0;index<entry.mime_type_count;index++)free(entry.mime_types[index]);
-	free(entry.mime_types);
-	mxmlDelete(tree);
+	result=desktop_shell_launcher_apps_add_entry(apps,&entry);
+	gui_app_registry_entry_clear(&parsed);
 	return result;
 }
 

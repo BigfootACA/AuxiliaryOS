@@ -84,44 +84,79 @@ static void launch(
 		"launch inspects and executes exactly once");
 }
 
-static void test_builtin_associations(void){
-	gui_app_launcher_options options={.display=WINDOW_OUTPUT_INDEX_MAX,.pass_display=true};
+static void test_mime_database(void){
+	gui_mime_database database={0};
+	static const uint8_t png[]={0x89,'P','N','G','\r','\n',0x1a,'\n'};
+	static const uint8_t jpeg[]={0xff,0xd8,0xff,0xe0};
+	static const uint8_t bmp[]={'B','M',0x34,0x12};
+	static const uint8_t zip[]={'P','K',0x03,0x04};
+	static const uint8_t pdf[]={'%','P','D','F','-',0};
+	check(gui_mime_database_load(&database,GUI_MIME_DATABASE_PATH)==0,
+		"shared MIME subset parses from its installed XML data file");
+	if(!database.count)return;
+	check(!strcmp(gui_mime_canonical_type(&database,"application/x-pdf"),"application/pdf"),
+		"MIME aliases resolve to their canonical type");
+	check(!strcmp(gui_mime_detect(&database,"/tmp/image.bin",png,sizeof(png)),"image/png")&&
+		!strcmp(gui_mime_detect(&database,"/tmp/file.pdf",jpeg,sizeof(jpeg)),"image/jpeg"),
+		"magic signatures take precedence over filename globs");
+	check(!strcmp(gui_mime_detect(&database,"/tmp/capture.BMP",bmp,sizeof(bmp)),"image/bmp")&&
+		!strcmp(gui_mime_detect(&database,"/tmp/archive.bin",zip,sizeof(zip)),"application/zip"),
+		"escaped byte values and optional masks match bounded samples");
+	check(!strcmp(gui_mime_detect(&database,"/tmp/report.pdf",pdf,sizeof(pdf)),"application/pdf")&&
+		!strcmp(gui_mime_detect(&database,"/tmp/readme.TXT","text",4),"text/plain"),
+		"offset-range magic and case-insensitive weighted globs resolve types");
+	check(!strcmp(gui_mime_detect(&database,"/tmp/unknown",NULL,0),"application/octet-stream"),
+		"unmatched files fall back to application/octet-stream");
+	gui_mime_database_clear(&database);
+}
+
+static void test_registered_associations(void){
+	static const char*const image_types[]={"image/bmp","image/gif","image/jpeg","image/png","image/x-portable-anymap"};
+	static const char*const text_types[]={"text/plain","text/html","text/markdown","text/css","application/json","application/xml"};
+	gui_app_registry registry={0};
+	gui_app_registry_entry image={
+		.id="image-viewer",.name="Image Viewer",.program="/bin/image-viewer",
+		.media_types=(char**)image_types,.media_type_count=5,
+	};
+	gui_app_registry_entry text={
+		.id="text-editor",.name="Text Editor",.program="/bin/text-editor",
+		.media_types=(char**)text_types,.media_type_count=6,
+	};
+	gui_app_launcher_options options={
+		.registry=&registry,.default_app_id="image-viewer",
+		.display=WINDOW_OUTPUT_INDEX_MAX,.pass_display=true,
+	};
 	launcher_mock mock;
-	static const uint8_t bmp[]={0x42,0x4d,0,0};
+	static const uint8_t bmp[]={'B','M',0,0};
 	static const uint8_t png[]={0x89,'P','N','G','\r','\n',0x1a,'\n',0,0};
 	static const uint8_t binary[]={0,1,2,3};
+	check(gui_app_registry_add(&registry,&image)==0&&gui_app_registry_add(&registry,&text)==0,
+		"application registry owns validated capability records");
 	launch(&mock,"/pictures/-cover.unknown",S_IFREG|0644,bmp,sizeof(bmp),NULL,&options);
-	check(!strcmp(mock.request.program,"/bin/image-viewer")&&
-		!strcmp(mock.request.media_type,"image/bmp"),"BMP magic selects image viewer");
+	check(!strcmp(mock.request.app_id,"image-viewer")&&
+		!strcmp(mock.request.program,"/bin/image-viewer")&&
+		!strcmp(mock.request.media_type,"image/bmp"),"BMP magic selects a capable registered app");
 	check(mock.request.argument_count==5&&!strcmp(mock.arguments[1],"--display")&&
 		!strcmp(mock.arguments[2],"4294967294")&&!strcmp(mock.arguments[3],"--")&&
 		!strcmp(mock.arguments[4],"/pictures/-cover.unknown"),
-		"graphical request preserves display and path as separate argv entries");
-	launch(&mock,"/pictures/PHOTO.PPM",S_IFREG|0644,binary,sizeof(binary),NULL,NULL);
-	check(!strcmp(mock.request.program,"/bin/image-viewer")&&
-		!strcmp(mock.request.media_type,"image/x-portable-anymap"),
-		"case-insensitive PNM extension selects image viewer");
+		"graphical requests preserve output and file as separate arguments");
 	launch(&mock,"/pictures/-capture.unknown",S_IFREG|0644,png,sizeof(png),NULL,&options);
-	check(!strcmp(mock.request.program,"/bin/image-viewer")&&
-		!strcmp(mock.request.media_type,"image/png")&&
-		!strcmp(mock.arguments[2],"4294967294")&&
-		!strcmp(mock.arguments[4],"/pictures/-capture.unknown"),
-		"PNG magic selects the output-bound image viewer");
-	launch(&mock,"/pictures/PORTRAIT.JPEG",S_IFREG|0644,binary,sizeof(binary),NULL,NULL);
-	check(!strcmp(mock.request.program,"/bin/image-viewer")&&
-		!strcmp(mock.request.media_type,"image/jpeg"),
-		"case-insensitive JPEG extension selects image viewer");
-	launch(&mock,"/pictures/photo.bin",S_IFREG|0644,(uint8_t[]){0xff,0xd8,0xff},3,NULL,NULL);
-	check(!strcmp(mock.request.program,"/bin/image-viewer")&&
-		!strcmp(mock.request.media_type,"image/jpeg"),
-		"JPEG magic selects image viewer without a filename extension");
-	launch(&mock,"/notes/README",S_IFREG|0644,"hello\n",6,NULL,NULL);
-	check(!strcmp(mock.request.program,"/bin/text-editor")&&
+	check(!strcmp(mock.request.media_type,"image/png")&&
+		!strcmp(mock.arguments[2],"4294967294"),"PNG bytes resolve through the MIME database");
+	options.default_app_id="text-editor";
+	launch(&mock,"/notes/data.TXT",S_IFREG|0644,binary,sizeof(binary),NULL,&options);
+	check(!strcmp(mock.request.app_id,"text-editor")&&
 		!strcmp(mock.request.media_type,"text/plain"),
-		"bounded content sniffing selects text editor without an extension");
-	launch(&mock,"/notes/data.TXT",S_IFREG|0644,binary,sizeof(binary),NULL,NULL);
-	check(!strcmp(mock.request.program,"/bin/text-editor"),
-		"text extension provides a deterministic binary-content fallback");
+		"a registered app handles a weighted filename glob");
+	options.default_app_id="image-viewer";
+	check(gui_app_launcher_resolve("/notes/data.txt",
+		&(gui_app_launcher_file_info){.mode=S_IFREG|0644},&options,&mock.request)<0&&errno==ENOENT,
+		"an app without the detected capability cannot be used as its default");
+	options.default_app_id=NULL;
+	check(gui_app_launcher_resolve("/pictures/cover.png",
+		&(gui_app_launcher_file_info){.mode=S_IFREG|0644},&options,&mock.request)<0&&errno==ENOENT,
+		"missing defaults request an interactive app choice");
+	gui_app_registry_clear(&registry);
 }
 
 static void test_special_file_types(void){
@@ -129,6 +164,7 @@ static void test_special_file_types(void){
 	launcher_mock mock;
 	launch(&mock,"/home/root",S_IFDIR|0755,NULL,0,NULL,&options);
 	check(!strcmp(mock.request.program,"/bin/file-manager")&&
+		!strcmp(mock.request.app_id,"file-manager")&&
 		!strcmp(mock.request.media_type,"inode/directory")&&
 		!strcmp(mock.arguments[4],"/home/root"),"directories open through file-manager");
 	launch(&mock,"/bin/task;touch-bad",S_IFREG|0755,"text",4,"text/plain",&options);
@@ -186,9 +222,13 @@ static void test_custom_associations(void){
 }
 
 static void test_validation_and_errors(void){
+	static const gui_app_association association={
+		.media_type="application/octet-stream",.handler="/bin/handler",
+	};
 	gui_app_launcher_file_info info={.mode=S_IFREG|0644};
 	gui_app_launcher_request request;
 	gui_app_launcher_options options={.association_count=1};
+	gui_app_launcher_options launch_options={.associations=&association,.association_count=1};
 	launcher_mock mock={.info={.mode=S_IFREG|0644},.inspect_error=EACCES};
 	errno=0;
 	check(gui_app_launcher_resolve(
@@ -214,15 +254,42 @@ static void test_validation_and_errors(void){
 	};
 	errno=0;
 	check(gui_app_launcher_open_with_backend(
-		"/file",NULL,&mock_backend,&mock
+		"/file",&launch_options,&mock_backend,&mock
 	)<0&&errno==ENOMEM&&mock.execute_count==1,"execution errors propagate unchanged");
 }
 
+static void test_registry_ipc(void){
+	static char*types[]={"application/json"};
+	static const char id[]="app-launcher-selftest";
+	gui_app_registry_entry entry={
+		.id=(char*)id,.name="Launcher test",.program="/bin/app-launcher-selftest",
+		.media_types=types,.media_type_count=1,
+	};
+	gui_app_registry registry={0};
+	char saved[GUI_APP_REGISTRY_ID_MAX];
+	(void)gui_app_registry_unregister(id);
+	check(gui_app_registry_query(&registry)==0,"application registry property is readable");
+	check(gui_app_registry_register(&entry)==0&&
+		gui_app_registry_query(&registry)==0&&
+		gui_app_registry_handles(gui_app_registry_find(&registry,id),"application/json"),
+		"privileged registration publishes an installed MIME capability");
+	check(gui_app_registry_set_default(&registry,"application/json",id)==0&&
+		gui_app_registry_get_default(&registry,"application/json",saved,sizeof(saved))==0&&
+		!strcmp(saved,id),"confd stores and validates a per-user default app ID");
+	check(gui_app_registry_delete_default("application/json")==0&&
+		gui_app_registry_unregister(id)==0&&gui_app_registry_query(&registry)==0&&
+		!gui_app_registry_find(&registry,id),
+		"default removal and app unregistration update their registries");
+	gui_app_registry_clear(&registry);
+}
+
 int main(void){
-	test_builtin_associations();
+	test_mime_database();
+	test_registered_associations();
 	test_special_file_types();
 	test_custom_associations();
 	test_validation_and_errors();
+	test_registry_ipc();
 	if(failures){printf("Application launcher selftest: %u failure(s)\n",failures);return 1;}
 	puts("Application launcher selftest: all checks passed");
 	return 0;

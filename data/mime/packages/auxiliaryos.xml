@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+	<mime-type type="application/json">
+		<comment>JSON document</comment>
+		<glob pattern="*.json" weight="80"/>
+	</mime-type>
+	<mime-type type="inode/directory">
+		<comment>Directory</comment>
+	</mime-type>
+	<mime-type type="application/octet-stream">
+		<comment>Unknown binary file</comment>
+	</mime-type>
+	<mime-type type="application/pdf">
+		<comment>PDF document</comment>
+		<magic priority="80">
+			<match type="string" value="%PDF-" offset="0:1024"/>
+		</magic>
+		<glob pattern="*.pdf" weight="80"/>
+		<alias type="application/x-pdf"/>
+	</mime-type>
+	<mime-type type="application/zip">
+		<comment>Zip archive</comment>
+		<magic priority="70">
+			<match type="string" value="PK\x03\x04" offset="0"/>
+		</magic>
+		<glob pattern="*.zip" weight="80"/>
+		<alias type="application/x-zip"/>
+	</mime-type>
+	<mime-type type="image/bmp">
+		<comment>Windows BMP image</comment>
+		<magic priority="60">
+			<match type="string" value="BMxx" mask="\xff\xff\x00\x00" offset="0"/>
+		</magic>
+		<glob pattern="*.bmp" weight="80"/>
+		<glob pattern="*.dib" weight="50"/>
+	</mime-type>
+	<mime-type type="image/gif">
+		<comment>GIF image</comment>
+		<magic priority="70">
+			<match type="string" value="GIF8" offset="0"/>
+		</magic>
+		<glob pattern="*.gif" weight="80"/>
+	</mime-type>
+	<mime-type type="image/jpeg">
+		<comment>JPEG image</comment>
+		<magic priority="70">
+			<match type="string" value="\xff\xd8\xff" offset="0"/>
+		</magic>
+		<glob pattern="*.jpg" weight="80"/>
+		<glob pattern="*.jpeg" weight="80"/>
+		<glob pattern="*.jpe" weight="50"/>
+		<alias type="image/pjpeg"/>
+	</mime-type>
+	<mime-type type="image/png">
+		<comment>PNG image</comment>
+		<magic priority="80">
+			<match type="string" value="\x89PNG\r\n\x1a\n" offset="0"/>
+		</magic>
+		<glob pattern="*.png" weight="80"/>
+	</mime-type>
+	<mime-type type="image/x-portable-anymap">
+		<comment>Portable anymap image</comment>
+		<magic priority="50">
+			<match type="string" value="P1" offset="0"/>
+			<match type="string" value="P2" offset="0"/>
+			<match type="string" value="P3" offset="0"/>
+			<match type="string" value="P4" offset="0"/>
+			<match type="string" value="P5" offset="0"/>
+			<match type="string" value="P6" offset="0"/>
+		</magic>
+		<glob pattern="*.pbm" weight="80"/>
+		<glob pattern="*.pgm" weight="80"/>
+		<glob pattern="*.ppm" weight="80"/>
+		<glob pattern="*.pnm" weight="50"/>
+		<alias type="image/x-portable-bitmap"/>
+		<alias type="image/x-portable-graymap"/>
+		<alias type="image/x-portable-pixmap"/>
+	</mime-type>
+	<mime-type type="text/css">
+		<comment>CSS stylesheet</comment>
+		<glob pattern="*.css" weight="80"/>
+	</mime-type>
+	<mime-type type="text/html">
+		<comment>HTML document</comment>
+		<glob pattern="*.html" weight="80"/>
+		<glob pattern="*.htm" weight="80"/>
+	</mime-type>
+	<mime-type type="text/markdown">
+		<comment>Markdown document</comment>
+		<glob pattern="*.md" weight="80"/>
+		<glob pattern="*.markdown" weight="80"/>
+		<alias type="text/x-markdown"/>
+	</mime-type>
+	<mime-type type="text/plain">
+		<comment>Plain text document</comment>
+		<glob pattern="*.txt" weight="80"/>
+		<glob pattern="*.text" weight="50"/>
+		<glob pattern="*.log" weight="50"/>
+		<glob pattern="*.ini" weight="50"/>
+		<glob pattern="*.conf" weight="50"/>
+		<glob pattern="*.cfg" weight="50"/>
+		<glob pattern="*.csv" weight="50"/>
+	</mime-type>
+	<mime-type type="text/x-csrc">
+		<comment>C source code</comment>
+		<glob pattern="*.c" weight="80"/>
+		<glob pattern="*.h" weight="80"/>
+		<alias type="text/x-c"/>
+	</mime-type>
+	<mime-type type="text/x-c++src">
+		<comment>C++ source code</comment>
+		<glob pattern="*.cc" weight="80"/>
+		<glob pattern="*.cpp" weight="80"/>
+		<glob pattern="*.cxx" weight="80"/>
+		<glob pattern="*.hpp" weight="80"/>
+	</mime-type>
+	<mime-type type="application/xml">
+		<comment>XML document</comment>
+		<glob pattern="*.xml" weight="80"/>
+		<glob pattern="*.xsl" weight="50"/>
+		<alias type="text/xml"/>
+	</mime-type>
+</mime-info>

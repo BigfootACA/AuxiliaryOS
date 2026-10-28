@@ -7,6 +7,7 @@ initramfs-locales := $(filter-out %/touch-test.mo %/screen-test.mo %/lvgl-benchm
 	$(user-mo-files))
 test-locales := $(filter-out $(initramfs-locales),$(user-mo-files))
 initramfs-deps := $(initramfs-icons) \
+	$(wildcard $(TOPDIR)/data/mime/packages/*.xml) \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
 		$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/demo.xml,\
 		$(wildcard $(TOPDIR)/user/*/*.xml)) \
@@ -16,7 +17,7 @@ initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
 test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest script-selftest script-check portal-selftest \
 	portal-overlay-test ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test gfx2d-scene gui-gfx2d-bench \
-	dlopen-selftest \
+	dlopen-selftest app-launcher-selftest desktop-shell-selftest \
 	gui-simd-selftest gui-css-selftest gui-lvgl-selftest gui-xml-selftest wifi-test crypto-test compress-test lvgl-benchmark settings-selftest \
 	btmgrd-selftest btmgrd-secret-selftest regedit-selftest \
 	bcdedit-selftest hive-parsing \
@@ -75,7 +76,9 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@rm -rf $(INITRAMFS_DIR)
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps $(INITRAMFS_DIR)/usr/share/locale
+	@mkdir -p $(INITRAMFS_DIR)/usr/share/mime/packages
 	@cp $(initramfs-icons) $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos/
+	@cp $(wildcard $(TOPDIR)/data/mime/packages/*.xml) $(INITRAMFS_DIR)/usr/share/mime/packages/
 ifneq ($(tcc-target),)
 	@mkdir -p $(INITRAMFS_DIR)/usr/lib/script/include/sys
 	@cp $(filter-out %/sys/types.h,$(script-sdk-headers)) $(INITRAMFS_DIR)/usr/lib/script/include/
@@ -89,7 +92,8 @@ ifneq ($(script-wasm),)
 	@cp $(TOPDIR)/libs/wamr/upstream/LICENSE \
 		$(TOPDIR)/libs/wamr/upstream/ATTRIBUTIONS.md $(INITRAMFS_DIR)/usr/share/licenses/wamr/
 endif
-	@cp $(filter %.xml,$(initramfs-deps)) $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
+	@cp $(filter $(TOPDIR)/user/%,$(filter %.xml,$(initramfs-deps))) \
+		$(INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(initramfs-locales)) $(INITRAMFS_DIR)/usr/share/locale/)
 ifeq ($(CONFIG_MODULES),y)
 	@mkdir -p $(INITRAMFS_DIR)/lib/modules
@@ -117,7 +121,8 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@cp $(O)/user/libdlopen-user.so $(TEST_INITRAMFS_DIR)/.local/lib/
 	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/share/script-tests
 	@cp $(script-test-sources) $(TEST_INITRAMFS_DIR)/usr/share/script-tests/
-	@cp $(filter %.xml,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
+	@cp $(filter $(TOPDIR)/user/%,$(filter %.xml,$(test-initramfs-deps))) \
+		$(TEST_INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 	@cp $(filter $(TOPDIR)/data/icons/%,$(test-initramfs-deps)) \
 		$(TEST_INITRAMFS_DIR)/usr/share/icons/auxiliaryos/
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(test-locales)) $(TEST_INITRAMFS_DIR)/usr/share/locale/)
