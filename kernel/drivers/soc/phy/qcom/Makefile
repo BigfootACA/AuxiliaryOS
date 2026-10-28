@@ -7,6 +7,7 @@ ifneq ($(filter arm arm64,$(ARCH)),)
 include $(TOPDIR)/kernel/drivers/soc/phy/qcom/qcom-dsi-phy/Makefile
 include $(TOPDIR)/kernel/drivers/soc/phy/qcom/qcom-edp/Makefile
 include $(TOPDIR)/kernel/drivers/soc/phy/qcom/qcom-qmp-usb/Makefile
+include $(TOPDIR)/kernel/drivers/soc/phy/qcom/qcom-qmp-usbc/Makefile
 include $(TOPDIR)/kernel/drivers/soc/phy/qcom/qcom-qmp-combo/Makefile
 include $(TOPDIR)/kernel/drivers/soc/phy/qcom/qcom-qmp-pcie/Makefile
 include $(TOPDIR)/kernel/drivers/soc/phy/qcom/qcom-qmp-ufs/Makefile
