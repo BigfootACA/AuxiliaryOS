@@ -182,6 +182,7 @@ include $(TOPDIR)/kernel/tests/drivers/qcom-serial-fixtures/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-touch-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/goodix-berlin-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/downstream-dt-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pm-dt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/smb1355-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/smb2-parallel-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/bcl-lmh-selftest.c.o

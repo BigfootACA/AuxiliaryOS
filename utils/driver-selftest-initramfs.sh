@@ -84,6 +84,17 @@ if [ "${QCOM_SERIAL_DT_FIXTURES:-0}" = 1 ];then
 	}
 	(cd "$root" && cpio -idmu --quiet <"$serial_fixtures")
 fi
+if [ -n "${QCOM_PM_FIXTURE_DIR:-}" ];then
+	fixture_dir="${QCOM_PM_FIXTURE_DIR%/}"
+	if [ ! -r "$fixture_dir/expected.tsv" ]||
+		! compgen -G "$fixture_dir/*.dtb" >/dev/null;then
+		echo "missing Qualcomm PM fixtures in $fixture_dir" >&2
+		exit 1
+	fi
+	mkdir -p "$root/fixtures/qcom-pm"
+	cp "$fixture_dir"/*.dtb "$fixture_dir/expected.tsv" \
+		"$fixture_dir/manifest.tsv" "$root/fixtures/qcom-pm/"
+fi
 pack(){
 	(cd "$root" && find . -mindepth 1 | sort | cpio --create --quiet --owner=0:0 --format=newc) >"$1"
 }
