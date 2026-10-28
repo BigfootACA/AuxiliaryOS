@@ -1,11 +1,41 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "wireless-test"
 #include"wireless-peer.h"
+#include"../../network/wireless/core.h"
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
+#include<stdio.h>
 
 static unsigned checks,failures;
+static unsigned prepared,detached;
+static bool fail_prepare,fail_assoc;
+static unsigned country_requests,indoor_requests;
+
+static int indoor_request(struct ieee80211_hw*hw,bool indoor){
+	(void)hw;(void)indoor;
+	indoor_requests++;
+	return 0;
+}
+
+static int country_request(struct ieee80211_hw*hw,const uint8_t alpha2[2]){
+	(void)hw;
+	if(memcmp(alpha2,"US",2))return EOPNOTSUPP;
+	country_requests++;
+	return 0;
+}
+
+static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
+	(void)hw;(void)vif;
+	prepared++;
+	return fail_prepare?EIO:0;
+}
+
+static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
+	(void)hw;
+	if(!vif->assoc)detached++;
+	return vif->assoc&&fail_assoc?EIO:0;
+}
 #define CHECK(_expr) do{checks++;if(!(_expr)){log_error("wireless check line %u: %s",__LINE__,#_expr);failures++;goto out;}}while(0)
 
 static int wireless_call(ipcbus_kconn*bus,const char*path,const char*method,ipcbus_writer*w){
@@ -58,10 +88,128 @@ static int wireless_receive(net_device*dev,uint16_t protocol,const void*data,siz
 	return 0;
 }
 
+static __attribute__((noinline)) int regulatory_test(struct ieee80211_hw*hw,ipcbus_kconn*bus,ipcbus_kconn*other){
+	struct wiphy*p=hw->wiphy;
+	struct wireless_dev*d=p->wdev;
+	struct ieee80211_channel original[4],changed[4];
+	ipcbus_writer w;
+	bool locked=false;
+	int result=EIO;
+	uint8_t value[2048];
+	size_t len;
+	ipcbus_writer_init(&w,NULL,0);
+	CHECK(p->n_channels==4);
+	memcpy(original,p->channels,sizeof(original));
+	memcpy(changed,original,sizeof(changed));
+	country_requests=0;
+	const char*invalid[]={"","U","USA","us","na","0A","12","U\n"};
+	for(unsigned i=0;i<ARRAY_SIZE(invalid);i++){
+		ipcbus_writer_reset(&w);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"alpha2");ipcbus_write_string(&w,invalid[i]);
+		ipcbus_write_map_end(&w);
+		CHECK(wireless_call(bus,d->path,"SetCountry",&w)==EINVAL);
+	}
+	ipcbus_writer_reset(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"alpha2");ipcbus_write_string(&w,"US");
+	ipcbus_write_map_end(&w);
+	CHECK(wireless_call(other,d->path,"SetCountry",&w)==EACCES&&!country_requests);
+	CHECK(!wireless_call(bus,d->path,"SetCountry",&w)&&country_requests==1);
+	CHECK(p->reg_pending&&p->reg_status==EINPROGRESS&&!memcmp(p->country,"00",2));
+	CHECK(!memcmp(p->requested_country,"US",2));
+	CHECK(wireless_call(bus,d->path,"SetCountry",&w)==EBUSY&&country_requests==1);
+	CHECK(wireless_call(bus,d->path,"Scan",NULL)==EBUSY);
+	mutex_lock_uninterruptible(&p->lock);locked=true;
+	struct cfg80211_auth_request auth={0};
+	CHECK(cfg80211_authenticate(d,&auth)==EBUSY);
+	cfg80211_regulatory_timeout(p);
+	CHECK(p->reg_pending&&p->reg_status==ETIMEDOUT&&!memcmp(p->country,"00",2));
+	mutex_unlock(&p->lock);locked=false;
+	CHECK(wireless_call(bus,d->path,"Scan",NULL)==EBUSY);
+	mutex_lock_uninterruptible(&p->lock);locked=true;
+	cfg80211_regulatory_done(p,EREMOTEIO);
+	CHECK(!p->reg_pending&&p->reg_status==EREMOTEIO&&!memcmp(p->channels,original,sizeof(original)));
+	mutex_unlock(&p->lock);locked=false;
+	CHECK(!wireless_call(bus,d->path,"SetCountry",&w)&&country_requests==2);
+	changed[0].flags=IEEE80211_CHAN_NO_IR,changed[0].max_power=7;
+	mutex_lock_uninterruptible(&p->lock);locked=true;
+	cfg80211_regulatory_block(p);
+	CHECK(!cfg80211_regulatory_update(p,changed,4,(const uint8_t*)"00"));
+	CHECK(p->reg_pending&&p->reg_requested&&p->reg_status==EINPROGRESS);
+	CHECK(!cfg80211_regulatory_update(p,changed,4,(const uint8_t*)"US"));
+	CHECK(!p->reg_pending&&!p->reg_requested&&!p->reg_status&&p->reg_generation==2&&!memcmp(p->country,"US",2));
+	changed[0].flags=0,changed[0].max_power=20;
+	CHECK(p->channels[0].flags==IEEE80211_CHAN_NO_IR&&p->channels[0].max_power==7);
+	changed[1].center_freq=changed[0].center_freq;
+	CHECK(cfg80211_regulatory_update(p,changed,4,(const uint8_t*)"US")==EINVAL&&p->reg_generation==2);
+	mutex_unlock(&p->lock);locked=false;
+	char path[64];
+	snprintf(path,sizeof(path),"/kernel/wireless/%s",p->name);
+	CHECK(!ipcbus_kproperty_get(path,"Regulatory",value,sizeof(value),&len,NULL));
+	ipcbus_view v=ipcbus_view_root(value,len,NULL);
+	int64_t power,flags;
+	CHECK(ipcbus_view_count(v)==4&&
+		ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(v,0),"max_power_dbm"),&power)&&power==7&&
+		ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(v,0),"flags"),&flags)&&flags==IEEE80211_CHAN_NO_IR);
+	CHECK(!wireless_call(bus,d->path,"SetCountry",&w)&&country_requests==2);
+	ipcbus_writer_reset(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"frequencies");ipcbus_write_array_begin(&w);
+	ipcbus_write_int(&w,2412);ipcbus_write_array_end(&w);
+	ipcbus_write_map_end(&w);
+	CHECK(wireless_call(bus,d->path,"Scan",&w)==EACCES);
+	mutex_lock_uninterruptible(&p->lock);locked=true;
+	cfg80211_regulatory_block(p);
+	CHECK(!cfg80211_regulatory_update(p,NULL,0,(const uint8_t*)"00")&&!p->n_channels);
+	mutex_unlock(&p->lock);locked=false;
+	CHECK(wireless_call(bus,d->path,"Scan",NULL)==EINVAL);
+	mutex_lock_uninterruptible(&p->lock);locked=true;
+	cfg80211_regulatory_block(p);
+	CHECK(!cfg80211_regulatory_update(p,original,4,(const uint8_t*)"00"));
+	mutex_unlock(&p->lock);locked=false;
+	CHECK(!p->indoor);
+	indoor_requests=0;
+	CHECK(wireless_call(bus,d->path,"SetIndoor",NULL)==EINVAL);
+	ipcbus_writer_reset(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"indoor");ipcbus_write_bool(&w,true);
+	ipcbus_write_map_end(&w);
+	CHECK(wireless_call(other,d->path,"SetIndoor",&w)==EACCES&&!indoor_requests&&!p->indoor);
+	p->scanning=true;
+	int busy=wireless_call(bus,d->path,"SetIndoor",&w);
+	p->scanning=false;
+	CHECK(busy==EBUSY&&!p->indoor&&!indoor_requests);
+	CHECK(!wireless_call(bus,d->path,"SetIndoor",&w)&&p->indoor&&p->reg_pending&&indoor_requests==1);
+	CHECK(wireless_call(bus,d->path,"Scan",NULL)==EBUSY);
+	mutex_lock_uninterruptible(&p->lock);locked=true;
+	CHECK(!cfg80211_regulatory_update(p,original,4,(const uint8_t*)"00"));
+	mutex_unlock(&p->lock);locked=false;
+	CHECK(!wireless_call(bus,d->path,"SetIndoor",&w)&&indoor_requests==1&&!p->reg_pending);
+	CHECK(!ipcbus_kproperty_get(d->path,"State",value,sizeof(value),&len,NULL));
+	bool indoor=false;
+	CHECK(ipcbus_view_bool(ipcbus_view_get(ipcbus_view_root(value,len,NULL),"indoor"),&indoor)&&indoor);
+	ipcbus_writer_reset(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"indoor");ipcbus_write_bool(&w,false);
+	ipcbus_write_map_end(&w);
+	CHECK(!wireless_call(bus,d->path,"SetIndoor",&w)&&!p->indoor&&p->reg_pending&&indoor_requests==2);
+	mutex_lock_uninterruptible(&p->lock);locked=true;
+	CHECK(!cfg80211_regulatory_update(p,original,4,(const uint8_t*)"00"));
+	CHECK(!memcmp(p->channels,original,sizeof(original)));
+	mutex_unlock(&p->lock);locked=false;
+	result=0;
+out:
+	if(locked)mutex_unlock(&p->lock);
+	ipcbus_writer_fini(&w);
+	return result;
+}
+
 static int wireless_selftest(void){
 	static const uint8_t addr[]={2,0,0,0,0,2};
 	struct wireless_peer*peer=NULL;
 	struct ieee80211_hw*hw=NULL;
+	struct ieee80211_ops ops;
 	ipcbus_kconn*bus=NULL,*other=NULL;
 	ipcbus_ksub*sub=NULL;
 	ipcbus_writer w;
@@ -74,6 +222,13 @@ static int wireless_selftest(void){
 	completion_init(&rx.done,"wireless-rx");
 	CHECK((peer=wireless_peer_create()));
 	CHECK((hw=mac80211_hwsim_create(addr)));
+	struct ieee80211_local*local=hw_to_local(hw);
+	ops=*local->ops,ops.prepare_peer=prepare_peer,ops.bss_info_changed=bss_changed,ops.set_country=country_request;
+	ops.set_indoor=indoor_request;
+	mutex_lock_uninterruptible(&hw->wiphy->lock);
+	local->ops=&ops;
+	mutex_unlock(&hw->wiphy->lock);
+	prepared=detached=0,fail_prepare=fail_assoc=false;
 	struct wireless_dev*d=hw->wiphy->wdev;
 	CHECK(!ipcbus_kconn_create(65536,&bus));
 	CHECK(!ipcbus_kconn_create(65536,&other));
@@ -81,6 +236,7 @@ static int wireless_selftest(void){
 	CHECK(!wireless_call(bus,d->path,"Claim",NULL));
 	CHECK(wireless_call(other,d->path,"Claim",NULL)==EBUSY);
 	CHECK(wireless_call(other,d->path,"Scan",NULL)==EACCES);
+	CHECK(!regulatory_test(hw,bus,other));
 	CHECK(!wireless_call(bus,d->path,"Scan",NULL));
 	CHECK(wireless_call(bus,d->path,"Scan",NULL)==EBUSY);
 	CHECK(!wireless_event(bus,"ScanDone",0));
@@ -96,6 +252,10 @@ static int wireless_selftest(void){
 	ipcbus_write_map_end(&w);
 	CHECK(wireless_call(bus,d->path,"Scan",&w)==EACCES);
 	wireless_bss_args(&w,peer->addr);
+	fail_prepare=true;
+	CHECK(wireless_call(bus,d->path,"Connect",&w)==EIO);
+	CHECK(prepared==1&&!peer->auths&&d->state==CFG80211_IDLE);
+	fail_prepare=false;
 	CHECK(!wireless_call(bus,d->path,"Connect",&w));
 	CHECK(!wireless_event(bus,"Authenticate",0));
 	CHECK(!wireless_event(bus,"Associate",0));
@@ -149,6 +309,11 @@ static int wireless_selftest(void){
 	}};
 	CHECK((hw=mac80211_hwsim_create(addr)));
 	d=hw->wiphy->wdev;
+	local=hw_to_local(hw);
+	ops=*local->ops,ops.prepare_peer=prepare_peer,ops.bss_info_changed=bss_changed;
+	mutex_lock_uninterruptible(&hw->wiphy->lock);
+	local->ops=&ops;
+	mutex_unlock(&hw->wiphy->lock);
 	CHECK(!wireless_call(other,d->path,"Claim",NULL));
 	CHECK(!ipcbus_kconn_subscribe(other,d->path,"Events",2,&sub));
 	CHECK(!wireless_call(other,d->path,"Scan",NULL));
@@ -226,6 +391,32 @@ static int wireless_selftest(void){
 	wireless_bss_args(&w,peer->addr);
 	CHECK(!wireless_call(other,d->path,"Connect",&w));
 	CHECK(!wireless_event(other,"Associate",0));
+	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));
+	CHECK(!wireless_event(other,"Disconnected",3));
+	fail_assoc=true;
+	unsigned before=detached;
+	CHECK(!wireless_call(other,d->path,"Connect",&w));
+	CHECK(!wireless_event(other,"Timeout",ETIMEDOUT));
+	CHECK(!local->vif.assoc&&d->state!=CFG80211_ASSOCIATED&&detached>before);
+	CHECK(netdev_xmit(d->netdev,packet,sizeof(packet))!=0);
+	fail_assoc=false;
+	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));
+	const int64_t frequencies[]={0,UINT64_C(0x100000000),2484,5180,2412};
+	for(unsigned i=0;i<ARRAY_SIZE(frequencies);i++){
+		ipcbus_writer_reset(&w);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"ssid");ipcbus_write_string(&w,"aux-hwsim");
+		ipcbus_write_key(&w,"security");ipcbus_write_string(&w,"open");
+		ipcbus_write_key(&w,"reconnect");ipcbus_write_bool(&w,false);
+		ipcbus_write_key(&w,"frequency");ipcbus_write_int(&w,frequencies[i]);
+		ipcbus_write_map_end(&w);
+		int expected=i<2?EINVAL:i<4?EACCES:0;
+		CHECK(wireless_call(other,d->path,"Connect",&w)==expected);
+	}
+	CHECK(!wireless_event(other,"Connected",0));
+	CHECK(hw->wiphy->scan_req.n_channels==1&&hw->wiphy->scan_req.freqs[0]==2412&&
+		d->authorized&&d->bss.freq==2412);
+	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));
 	result=0;
 out:
 	if(handler.registered)net_packet_handler_unregister(&handler);

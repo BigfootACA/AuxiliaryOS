@@ -335,6 +335,7 @@ static void peer_ethernet(struct wireless_peer*p,struct sk_buff*skb){
 	uint16_t proto=peer_be16(frame+12);
 	if(p->privacy&&proto!=0x888e&&(!protected||(p->secure&&(!p->handshake||p->group_stage!=2))))return;
 	if(proto==0x888e){
+		if(p->secure&&!p->handshake&&protected)return;
 		peer_eapol(p,frame, len);
 		if(!p->secure){
 			memcpy(frame,p->station,6);memcpy(frame+6,p->addr,6);
