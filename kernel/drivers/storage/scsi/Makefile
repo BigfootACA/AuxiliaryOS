@@ -10,6 +10,7 @@ include $(if $(CONFIG_SCSI_DC390),$(TOPDIR)/kernel/drivers/storage/scsi/dc390/Ma
 
 target-kernel-drivers-storage-scsi += $(O)/kernel/drivers/storage/scsi/core.c.o
 target-kernel-drivers-storage-scsi += $(O)/kernel/drivers/storage/scsi/command.c.o
+target-kernel-drivers-storage-scsi += $(O)/kernel/drivers/storage/scsi/readonly.c.o
 target-kernel-drivers-storage-scsi += $(O)/kernel/drivers/storage/scsi/scan.c.o
 target-kernel-drivers-storage-scsi += $(O)/kernel/drivers/storage/scsi/scsi-disk.c.o
 obj-y :=

@@ -1,0 +1,230 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include<kernel/storage/scsi-readonly.h>
+#include<kernel/storage/crypto-readonly.h>
+#include<kernel/tests/selftest.h>
+#include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
+
+typedef struct readonly_fake{
+	gendisk parent,part;
+	request_queue queue;
+	blk_crypto_profile profile;
+	blk_readonly_policy policy;
+	blk_crypto_readonly view;
+	unsigned programs,clears,reads,bad;
+	int program_error,clear_error;
+	uint64_t expected_sector,expected_dun;
+	uint8_t key[100],buffer[8192];
+}readonly_fake;
+
+static int program(blk_crypto_profile*p,const blk_crypto_key*key,unsigned slot){
+	readonly_fake*f=p->private;f->programs++;
+	if(slot||key!=&f->view.key||key->size!=100||memcmp(key->bytes,f->key,100))f->bad++;
+	return f->program_error;
+}
+
+static int evict(blk_crypto_profile*p,const blk_crypto_key*key,unsigned slot){
+	readonly_fake*f=p->private;f->clears++;
+	if(slot||key!=&f->view.key||memcmp(key->bytes,f->key,100))f->bad++;
+	return f->clear_error;
+}
+
+static int submit(gendisk*d,bio*b){
+	readonly_fake*f=d->private;f->reads++;
+	if(b->op!=BIO_READ||!b->crypt_ctx||b->crypt_ctx->bc_key!=&f->view.key||
+		!b->crypt_keyslot||blk_crypto_keyslot_index(b->crypt_keyslot)||
+		b->sector!=f->expected_sector||b->crypt_ctx->bc_dun[0]!=f->expected_dun)f->bad++;
+	for(size_t i=0;i<b->vec_count;i++)memset(b->vecs[i].data,0x35,b->vecs[i].len);
+	bio_endio(b,0);
+	return 0;
+}
+
+static const block_device_operations block_ops={.submit=submit};
+
+static int init(readonly_fake*f){
+	int r;
+	memzero(f,sizeof(*f));memset(f->key,0x59,sizeof(f->key));
+	blk_readonly_init(&f->policy);
+	blk_queue_init(&f->queue);
+	if((r=blk_crypto_profile_init(&f->profile,4)))return r;
+	f->profile.private=f;
+	f->profile.ll_ops=(blk_crypto_ll_ops){.keyslot_program=program,.keyslot_evict=evict};
+	f->profile.key_types_supported=BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;
+	f->profile.max_dun_bytes_supported=8;
+	f->profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=4096;
+	f->queue.crypto_profile=&f->profile;
+	f->parent=(gendisk){.capacity=1024,.logical_block_size=4096,.readonly_policy=&f->policy};
+	f->part=(gendisk){.parent=&f->parent,.start_sector=128,.capacity=129,.logical_block_size=4096,
+		.queue=&f->queue,.ops=&block_ops,.private=f,.registered=true};
+	spinlock_init(&f->parent.claim_lock);spinlock_init(&f->part.lifetime_lock);
+	return blk_crypto_readonly_init(&f->view,&f->part,f->key,sizeof(f->key));
+}
+
+static int storage_readonly_selftest(void){
+	readonly_fake*f=zalloc(sizeof(*f));
+	qcom_ufs*q=zalloc(sizeof(*q));
+	uint8_t*descriptors=zalloc(QCOM_UFS_DESC_SIZE);
+	uint8_t cdb[16]={0};
+	uint64_t lba;
+	uint32_t blocks;
+	unsigned passed=0,failed=0;
+	int r;
+	if(!f||!q||!descriptors){free(f);free(q);free(descriptors);return ENOMEM;}
+	#define check(c,w) do{if(c)passed++;else{failed++;log_error("FAIL: %s",w);}}while(0)
+	static const struct{uint8_t op,size;unsigned bytes;} cases[]={
+		{0,6,0},{3,6,18},{0x12,6,36},{0x25,10,8},{0x9e,16,32},{0xa0,12,(SCSI_MAX_LUNS+1)*8},
+		{0x28,10,8192},{0x88,16,8192},
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
+		memzero(cdb,sizeof(cdb));cdb[0]=cases[i].op;
+		if(cdb[0]==3)cdb[4]=18;
+		if(cdb[0]==0x12)cdb[4]=36;
+		if(cdb[0]==0x9e)cdb[1]=0x10,cdb[13]=32;
+		if(cdb[0]==0xa0){unsigned n=cases[i].bytes;cdb[6]=n>>24;cdb[7]=n>>16;cdb[8]=n>>8;cdb[9]=n;}
+		if(cdb[0]==0x28)cdb[5]=9,cdb[8]=2;
+		if(cdb[0]==0x88)cdb[9]=9,cdb[13]=2;
+		unsigned direction=cases[i].bytes?SCSI_DATA_FROM_DEVICE:SCSI_DATA_NONE;
+		check(!scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes,4096,&lba,&blocks),"exact discovery and read CDB shape");
+		check(scsi_readonly_validate(cdb,cases[i].size,SCSI_DATA_TO_DEVICE,cases[i].bytes,4096,&lba,&blocks)==EROFS,"every TO_DEVICE direction refused");
+		check(scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes+1,4096,&lba,&blocks)==EROFS,"allocation mismatch refused");
+		cdb[cases[i].size-1]=1;
+		check(scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes,4096,&lba,&blocks)==EROFS,"CDB control bytes refused");
+	}
+	for(unsigned op=0;op<256;op++){
+		bool allowed=false;
+		for(unsigned i=0;i<ARRAY_SIZE(cases);i++)allowed|=op==cases[i].op;
+		if(allowed)continue;
+		memzero(cdb,sizeof(cdb));cdb[0]=op;
+		for(unsigned dir=0;dir<3;dir++)check(scsi_readonly_validate(cdb,10,dir,0,4096,&lba,&blocks)==EROFS,
+			"all other opcodes refused even with false direction and zero data");
+	}
+	for(unsigned op=BIO_WRITE;op<=BIO_RESET;op++){
+		check(!init(f),"initialize isolated RO crypto view");
+		check(!blk_crypto_readonly_start(&f->view)&&f->programs==1,"fresh slot zero installed once");
+		f->expected_sector=128,f->expected_dun=0;
+		check(!blk_read(&f->view.disk,0,f->buffer,4096)&&!f->bad&&f->programs==1&&f->buffer[0]==0x35,"partition offset applies once and first DUN is zero");
+		f->expected_sector=136,f->expected_dun=1;
+		check(!blk_read(&f->view.disk,8,f->buffer,sizeof(f->buffer))&&!f->bad&&f->programs==1,"relative DUN and multi-unit read reuse held slot");
+		check(blk_read(&f->view.disk,1,f->buffer,4096)==EROFS&&f->reads==2,"misaligned sector reaches no lower command");
+		/* An alignment refusal is terminal; use a fresh fixture below. */
+		check(!blk_crypto_readonly_destroy(&f->view)&&f->clears==1&&!f->bad,"evict owned slot once after synchronous children drain");
+		check(!blk_crypto_profile_destroy(&f->profile),"destroy emptied profile");
+		check(!init(f)&&!blk_crypto_readonly_start(&f->view),"new fixture for mutation refusal");
+		bio b={.disk=&f->view.disk,.op=op};
+		check(submit_bio(&b)==EROFS&&blk_readonly_stopped(&f->policy)&&!f->reads,"WRITE FLUSH and RESET fail before dispatch");
+		check(blk_read(&f->view.disk,0,f->buffer,4096)==EROFS&&!f->reads,"refusal makes subsequent reads terminal");
+		check(!blk_crypto_readonly_destroy(&f->view)&&!blk_crypto_profile_destroy(&f->profile),"cleanup never synthesizes a flush");
+	}
+	check(!init(f),"new fixture for bounds and lifetime");
+	check(f->view.disk.capacity==128,"round capacity down to complete data units");
+	bio_crypt_ctx advance={.bc_key=&f->view.key};
+	check(!bio_crypt_ctx_advance(&advance,65536)&&advance.bc_dun[0]==16&&
+		!bio_crypt_ctx_advance(&advance,4096)&&advance.bc_dun[0]==17,
+		"SCSI split helper advances DUN by complete 4096-byte units");
+	check(bio_crypt_ctx_advance(&advance,512)==EINVAL,"reject sub-unit crypto advancement");
+	advance.bc_dun[0]=UINT64_MAX;
+	check(bio_crypt_ctx_advance(&advance,4096)==EOVERFLOW,"eight-byte DUN overflow never wraps into a valid descriptor");
+	check(!blk_crypto_readonly_start(&f->view),"hold owned slot");
+	blk_crypto_keyslot*other=NULL;
+	check(blk_crypto_get_fresh_keyslot(&f->profile,&f->view.key,&other)==EBUSY&&!other&&f->programs==1,
+		"occupied profile refuses fresh allocation without evicting or trying another slot");
+	check(blk_crypto_keyslot_matches(f->view.slot,&f->profile,&f->view.key)&&
+		!blk_crypto_keyslot_matches(f->view.slot,&q->crypto_profile,&f->view.key),"held slot belongs only to its owning profile/key");
+	check(blk_read(&f->view.disk,128,f->buffer,4096)==EIO&&!f->reads,"reject beyond mapping range");
+	check(blk_read(&f->view.disk,UINT64_MAX-7,f->buffer,8192)==EIO&&!f->reads,"reject sector overflow before a descriptor");
+	f->view.disk.in_flight=1;
+	check(blk_crypto_readonly_destroy(&f->view)==EBUSY&&!f->clears&&f->view.key.bytes[0]==0x59,"active IO pins slot and key lifetime");
+	f->view.disk.in_flight=0;f->clear_error=EIO;
+	check(blk_crypto_readonly_destroy(&f->view)==EIO&&f->clears==1&&f->view.key.bytes[0]==0x59,"clear failure retains profile key bytes");
+	/* The fake owns no hardware; permit fixture destruction after the assertion. */
+	f->clear_error=0;
+	check(!blk_crypto_readonly_destroy(&f->view)&&!blk_crypto_profile_destroy(&f->profile),"release synthetic retained state");
+	check(!init(f),"new fixture for failed installation");f->program_error=EIO;
+	check(blk_crypto_readonly_start(&f->view)==EIO&&!f->view.started&&!f->view.disk.registered,"failed program publishes no usable view");
+	check(!blk_crypto_readonly_destroy(&f->view)&&f->programs==1&&f->clears==1&&!f->bad&&
+		!blk_crypto_profile_destroy(&f->profile),"partial install has only one scoped clear");
+	q->descriptors=descriptors,q->descriptors_dma=0x100000;
+	q->utrd=(void*)descriptors,q->request=descriptors+QCOM_UFS_UCD_OFFSET;
+	q->prd=(void*)(q->request+QCOM_UFS_PRDT_OFFSET);
+	q->bounce=f->buffer,q->bounce_dma=0x200000,q->hci_version=0x400;
+	scsi_device device={.lun=0,.sector_size=4096};
+	scsi_command c={.device=&device,.cdb_len=10,.direction=SCSI_DATA_FROM_DEVICE,.data=f->buffer,.data_len=4096};
+	c.cdb[0]=0x28,c.cdb[8]=1;
+	for(unsigned mcq=0;mcq<2;mcq++)for(unsigned mutation=0;mutation<10;mutation++){
+		blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_queued=q->readonly_issued=0;q->mcq_enabled=mcq;
+		q->readonly_log_start=log_stored_bytes();
+		check(!qcom_ufs_readonly_queue(q,&c),"upper read accepted before encoded snapshot");
+		memzero(q->request,QCOM_UFS_UPIU_SIZE);
+		q->request[0]=UFS_UPIU_COMMAND,q->request[1]=UFS_UPIU_FLAG_READ;
+		uint32_t n=ufs_be32(4096);memcpy(q->request+12,&n,4);memcpy(q->request+16,c.cdb,10);
+		check(!qcom_ufs_prepare_utrd(q,UFS_UTP_CMD_SCSI,UFS_UTP_DIR_DEVICE_TO_HOST,4096,NULL,NULL),"encode a read descriptor");
+		if(mutation==1)q->request[16]=0x2a;
+		if(mutation==2)q->request[1]=UFS_UPIU_FLAG_WRITE;
+		if(mutation==3)q->request[2]=1;
+		if(mutation==4)q->utrd->header[2]=UFS_UTRD_CRYPTO_ENABLE;
+		if(mutation==5)q->request[40]=1;
+		if(mutation==6)q->utrd->header[3]^=6;
+		if(mutation==7)q->prd->address^=1;
+		if(mutation==8)q->prd->size^=1;
+		if(mutation==9)q->utrd->prdt_length=0;
+		r=qcom_ufs_readonly_issue(q,UFS_UTP_CMD_SCSI,UFS_UTP_DIR_DEVICE_TO_HOST,4096,NULL,NULL);
+		check(mutation?r==EROFS&&!q->readonly_issued:!r&&q->readonly_issued==1,"common pre-doorbell guard stops substitution for both MCQ and legacy");
+	}
+	blk_readonly_init(&q->readonly);q->readonly_pending=false;
+	check(qcom_ufs_readonly_issue(q,UFS_UTP_CMD_SCSI,UFS_UTP_DIR_DEVICE_TO_HOST,4096,NULL,NULL)==EROFS,"raw encoded command cannot bypass queue policy");
+	check(!init(f),"new owned crypto descriptor fixture");
+	check(!blk_crypto_profile_init(&q->crypto_profile,4),"initialize isolated UFS crypto profile");
+	q->crypto_profile.private=f;q->crypto_profile.ll_ops=(blk_crypto_ll_ops){.keyslot_program=program,.keyslot_evict=evict};
+	q->crypto_profile.key_types_supported=BLK_CRYPTO_KEY_TYPE_HW_WRAPPED;q->crypto_profile.max_dun_bytes_supported=8;
+	q->crypto_profile.modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]=4096;q->crypto_initialized=true;
+	check(!blk_crypto_get_fresh_keyslot(&q->crypto_profile,&f->view.key,&other),"reserve isolated owned slot zero");
+	c.crypt_key=&f->view.key;c.crypt_keyslot=other;c.cdb[5]=16;
+	q->readonly_bound=true;q->readonly_start=128;q->readonly_sectors=129;q->readonly_lun=0;q->readonly_key=&f->view.key;
+	for(unsigned mutation=0;mutation<5;mutation++){
+		blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_log_start=log_stored_bytes();
+		c.crypt_dun[0]=0;c.crypt_dun[1]=0;c.cdb[5]=16;c.crypt_key=&f->view.key;
+		if(mutation==1)c.crypt_dun[0]=16;
+		if(mutation==2)c.crypt_dun[1]=1;
+		if(mutation==3)c.cdb[5]=32;
+		if(mutation==4)c.crypt_key=NULL;
+		r=qcom_ufs_readonly_queue(q,&c);
+		check(mutation?r==EROFS:!r,"only correct key, slot, range and partition-relative DUN pass");
+	}
+	blk_crypto_put_keyslot(other);
+	check(!blk_crypto_evict_key(&q->crypto_profile,&f->view.key)&&!blk_crypto_profile_destroy(&q->crypto_profile)&&
+		!blk_crypto_readonly_destroy(&f->view)&&!blk_crypto_profile_destroy(&f->profile),"release owned descriptor fixture");
+	q->readonly_bound=false;
+	device.lun=0xc4;c.crypt_key=NULL;c.crypt_keyslot=NULL;
+	for(unsigned type=0;type<7;type++){
+		blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_log_start=log_stored_bytes();
+		q->readonly_rpmb_size=256;q->readonly_rpmb_sense=true;q->readonly_rpmb_count=0;
+		memzero(f->buffer,512);f->buffer[505]=48;f->buffer[507]=34;f->buffer[511]=type;
+		memzero(c.cdb,sizeof(c.cdb));c.cdb_len=12;c.cdb[0]=0xb5;c.cdb[1]=0xec;c.cdb[3]=1;c.cdb[8]=2;
+		c.direction=SCSI_DATA_TO_DEVICE;c.data_len=512;
+		r=qcom_ufs_readonly_queue(q,&c);
+		check(type==4?!r:r!=0,"RPMB firewall allows only authenticated READ requests, never counter key write or result-read");
+	}
+	blk_readonly_init(&q->readonly);q->readonly_pending=false;
+	memzero(f->buffer,512);f->buffer[504]=1;f->buffer[505]=44;f->buffer[506]=0;f->buffer[507]=34;f->buffer[511]=4;
+	check(!qcom_ufs_readonly_queue(q,&c),"RPMB read address uses 256-byte units in both halves of the device");
+	for(unsigned mutation=0;mutation<4;mutation++){
+		blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_log_start=log_stored_bytes();
+		memzero(f->buffer,512);f->buffer[505]=48;f->buffer[507]=34;f->buffer[511]=4;
+		if(mutation==0)f->buffer[0]=1;
+		if(mutation==1)f->buffer[507]=0;
+		if(mutation==2){f->buffer[504]=1;f->buffer[505]=240;}
+		if(mutation==3)q->readonly_rpmb_size=0;
+		check(qcom_ufs_readonly_queue(q,&c)==EROFS,"RPMB unexpected bytes zero count range overflow or unknown size stop");
+		q->readonly_rpmb_size=256;
+	}
+	blk_readonly_init(&q->readonly);q->readonly_pending=false;q->readonly_log_start=log_stored_bytes();
+	c.cdb[0]=0xa2;c.data_len=34U*512U;c.cdb[8]=0x44;c.direction=SCSI_DATA_FROM_DEVICE;
+	check(qcom_ufs_readonly_queue(q,&c)==EROFS,"RPMB IN cannot run without a preceding accepted OUT");
+	q->readonly_finished=true;
+	check(qcom_ufs_readonly_queue(q,&c)==EROFS,"finished audit freezes physical submissions");
+	free(descriptors);free(q);free(f);
+	log_info("=== Storage read-only self test: %u passed, %u failed ===",passed,failed);
+	#undef check
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(storage_readonly,"storage-readonly","Read-only crypto mapping and UFS firewall",storage_readonly_selftest,SELFTEST_DEFAULT);

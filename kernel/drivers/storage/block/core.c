@@ -69,6 +69,8 @@ static int bio_validate(bio*b){
 	if(unlikely(!b||!b->disk||!b->disk->queue||!b->disk->ops))RET(EINVAL);
 	if(unlikely(b->op!=BIO_READ&&b->op!=BIO_WRITE&&b->op!=BIO_FLUSH&&b->op!=BIO_RESET))RET(EINVAL);
 	if(unlikely(b->extended_verify&&b->op!=BIO_RESET))RET(EINVAL);
+	for(gendisk*d=b->disk;d;d=d->parent)
+		if(d->readonly_policy&&(r=blk_readonly_check(d->readonly_policy,b->op)))return r;
 	if(unlikely(b->op==BIO_WRITE&&blk_disk_read_only(b->disk)))RET(EROFS);
 	if(b->op==BIO_READ||b->op==BIO_WRITE){
 		if(!blk_disk_media_present(b->disk))RET(ENOMEDIUM);

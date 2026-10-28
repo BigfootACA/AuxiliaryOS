@@ -49,6 +49,11 @@ extern "C"{
 #define BLK_CRYPTO_DUN_ARRAY_SIZE (BLK_CRYPTO_MAX_IV_SIZE/sizeof(uint64_t))
 
 typedef uint64_t sector_t;
+typedef struct blk_readonly_policy{
+	spinlock lock;
+	uint64_t refused;
+	bool enabled,stopped;
+}blk_readonly_policy;
 typedef struct bio_vec bio_vec;
 typedef struct bio bio;
 typedef struct request request;
@@ -233,6 +238,7 @@ struct gendisk{
 	unsigned optimal_io_size;
 	unsigned alignment_offset;
 	bool read_only;
+	blk_readonly_policy*readonly_policy;
 	bool hardware_read_only;
 	bool removable;
 	bool no_media;
@@ -274,6 +280,10 @@ struct gendisk{
 };
 
 extern void blk_queue_init(request_queue*queue);
+extern void blk_readonly_init(blk_readonly_policy*policy);
+extern int blk_readonly_check(blk_readonly_policy*policy,bio_op op);
+extern int blk_readonly_refuse(blk_readonly_policy*policy);
+extern bool blk_readonly_stopped(blk_readonly_policy*policy);
 /* Allocation belongs to the block core; partitions share their parent's. */
 extern blk_disk_identity*blk_disk_identity_get(gendisk*disk);
 extern void blk_disk_identity_put(gendisk*disk);
@@ -316,8 +326,12 @@ extern int blk_crypto_profile_destroy(blk_crypto_profile*profile);
 extern int blk_crypto_get_keyslot(
 	blk_crypto_profile*profile,const blk_crypto_key*key,blk_crypto_keyslot**slot
 );
+extern int blk_crypto_get_fresh_keyslot(
+	blk_crypto_profile*profile,const blk_crypto_key*key,blk_crypto_keyslot**slot
+);
 extern void blk_crypto_put_keyslot(blk_crypto_keyslot*slot);
 extern unsigned blk_crypto_keyslot_index(const blk_crypto_keyslot*slot);
+extern bool blk_crypto_keyslot_matches(const blk_crypto_keyslot*slot,const blk_crypto_profile*profile,const blk_crypto_key*key);
 extern int blk_crypto_evict_key(
 	blk_crypto_profile*profile,const blk_crypto_key*key
 );

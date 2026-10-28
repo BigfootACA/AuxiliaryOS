@@ -189,6 +189,7 @@ int qcom_ufs_start(qcom_ufs*q){
 	q->host=scsi_host_alloc(&qcom_ufs_scsi_template,0);
 	if(!q->host)return errno?:ENOMEM;
 	q->host->hostdata=q;
+	q->host->readonly_policy=q->readonly.enabled?&q->readonly:NULL;
 	q->host->max_id=1;
 	q->host->max_lun=SCSI_MAX_LUNS;
 	q->host->max_sectors=QCOM_UFS_BOUNCE_SIZE/512U;
@@ -213,6 +214,7 @@ int qcom_ufs_handoff_stop(device*dev){
 	qcom_ufs*q=dev->data;
 	int r;
 	if(unlikely(!q))return EINVAL;
+	if(q->readonly_key)return EBUSY;
 	if(!q->mmio_active)return rpmb_device_unregister(&q->rpmb);
 	if(q->mcq_inflight)return EBUSY;
 	if(!(qcom_ufs_read(q,UFS_REG_CAPABILITIES)&UFS_CAP_LEGACY_REMOVED)&&
@@ -232,6 +234,7 @@ static int qcom_ufs_probe(device*dev){
 	q=dev->data;
 	q->cfg=dev->of.match->data;
 	q->dev = dev;
+	qcom_ufs_readonly_init(q);
 	r = qcom_ufs_init_resources(q);
 	if (r)
 		return r;

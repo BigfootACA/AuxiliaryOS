@@ -9,6 +9,19 @@ static int qcom_ufs_crypto_program(
 	blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot
 ){
 	qcom_ufs*q=profile?profile->private:NULL;
+	int r;
+	if(q&&q->readonly.enabled){
+		if((r=mutex_lock(&q->host->lock)))return r;
+		if(!q->readonly_bound||q->readonly_finished||key!=q->readonly_key||slot||
+			q->readonly_programs||blk_readonly_stopped(&q->readonly)){
+			mutex_unlock(&q->host->lock);
+			return blk_readonly_refuse(&q->readonly);
+		}
+		q->readonly_programs++;
+		r=q->ice?qcom_ice_program_key(q->ice,slot,key):ENODEV;
+		mutex_unlock(&q->host->lock);
+		return r;
+	}
 	if(q&&q->ice)
 		return qcom_ice_program_key(q->ice,slot,key);
 	return ENODEV;
@@ -18,7 +31,19 @@ static int qcom_ufs_crypto_evict(
 	blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot
 ){
 	qcom_ufs*q=profile?profile->private:NULL;
-	(void)key;
+	int r;
+	if(q&&q->readonly.enabled){
+		if((r=mutex_lock(&q->host->lock)))return r;
+		if(!q->readonly_bound||key!=q->readonly_key||slot||q->readonly_programs!=1||
+			q->readonly_clears||q->mcq_inflight||q->readonly_pending||
+			(!(q->capabilities&UFS_CAP_LEGACY_REMOVED)&&qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))){
+			mutex_unlock(&q->host->lock);return EBUSY;
+		}
+		q->readonly_clears++;
+		r=q->ice?qcom_ice_evict_key(q->ice,slot):ENODEV;
+		mutex_unlock(&q->host->lock);
+		return r;
+	}
 	if(q&&q->ice)
 		return qcom_ice_evict_key(q->ice,slot);
 	return ENODEV;
@@ -69,6 +94,10 @@ static const blk_crypto_ll_ops qcom_ufs_crypto_ops={
 	.prepare_key=qcom_ufs_crypto_prepare,
 };
 
+qcom_ufs*qcom_ufs_crypto_owner(blk_crypto_profile*profile){
+	return profile&&profile->ll_ops.keyslot_program==qcom_ufs_crypto_program?profile->private:NULL;
+}
+
 int qcom_ufs_crypto_init(qcom_ufs*q){
 	uint32_t capabilities;
 	uint32_t entry;
@@ -113,6 +142,11 @@ int qcom_ufs_crypto_init(qcom_ufs*q){
 	if((r=blk_crypto_profile_init(&q->crypto_profile,slots))!=0)goto fail_ice;
 	q->crypto_initialized=true;
 	q->crypto_profile.ll_ops=qcom_ufs_crypto_ops;
+	if(q->readonly.enabled){
+		q->crypto_profile.ll_ops=(blk_crypto_ll_ops){
+			.keyslot_program=qcom_ufs_crypto_program,.keyslot_evict=qcom_ufs_crypto_evict,
+		};
+	}
 	q->crypto_profile.private=q;
 	q->crypto_profile.max_dun_bytes_supported=8;
 	q->crypto_profile.key_types_supported=key_types;

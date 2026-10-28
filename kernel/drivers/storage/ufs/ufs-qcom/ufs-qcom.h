@@ -365,6 +365,20 @@ typedef struct qcom_ufs{
 	uint8_t*response;
 	qcom_ufs_prd*prd;
 	scsi_host*host;
+	blk_readonly_policy readonly;
+	const blk_crypto_key*readonly_key;
+	uint64_t readonly_start,readonly_sectors;
+	unsigned readonly_lun,readonly_block_size;
+	unsigned readonly_programs,readonly_clears;
+	uint32_t readonly_rpmb_size,readonly_rpmb_count;
+	bool readonly_rpmb_sense;
+	uint64_t readonly_queued,readonly_issued,readonly_completed;
+	uint64_t readonly_log_start;
+	uint64_t readonly_lun_count[SCSI_MAX_LUNS];
+	uint64_t readonly_mutations[SCSI_MAX_LUNS][4];
+	scsi_command readonly_command;
+	scsi_device readonly_device;
+	bool readonly_pending,readonly_bound,readonly_finished;
 	rpmb_device rpmb;
 	bool rpmb_sense_done;
 	int rpmb_sense_error;
@@ -398,6 +412,13 @@ typedef struct qcom_ufs{
 	bool crypto_initialized;
 	spinlock mcq_lock;
 }qcom_ufs;
+
+extern void qcom_ufs_readonly_init(qcom_ufs*q);
+extern qcom_ufs*qcom_ufs_crypto_owner(blk_crypto_profile*profile);
+extern int qcom_ufs_readonly_queue(qcom_ufs*q,const scsi_command*cmd);
+extern int qcom_ufs_readonly_issue(qcom_ufs*q,unsigned type,unsigned direction,size_t bytes,
+	blk_crypto_keyslot*slot,const uint64_t*dun);
+extern void qcom_ufs_readonly_complete(qcom_ufs*q,const scsi_command*cmd,int result);
 
 static inline uint16_t ufs_le16(uint16_t value){
 #if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__

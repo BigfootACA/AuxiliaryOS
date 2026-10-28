@@ -72,7 +72,7 @@ static int ufs_qcom_protocol_selftest(void){
 	};
 	static bool ran;
 	static int result;
-	qcom_ufs q={0};
+	static qcom_ufs q;
 	qcom_ufs_utrd saved_utrd;
 	blk_crypto_keyslot *keyslot;
 	uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE] = { 0x1122334455667788ULL };

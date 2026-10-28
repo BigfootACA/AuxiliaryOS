@@ -108,6 +108,7 @@ struct scsi_host{
 	char usb_product[64];
 	uint8_t usb_revision;
 	blk_crypto_profile*crypto_profile;
+	blk_readonly_policy*readonly_policy;
 	unsigned device_count;
 	mutex lock;
 	mutex scan_lock;

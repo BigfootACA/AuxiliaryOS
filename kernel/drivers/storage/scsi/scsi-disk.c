@@ -127,6 +127,7 @@ static int scsi_disk_submit(gendisk*disk,bio*b){
 		offset+=chunk;
 	}
 out:
+	if(bounce&&b->crypt_ctx)explicit_bzero(bounce,MIN(b->bytes,max_bytes));
 	free(bounce);
 	bio_endio(b,r);
 	return 0;
@@ -440,6 +441,9 @@ int scsi_disk_add(scsi_device*d){
 	d->disk.capacity=d->logical_blocks*ratio;
 	d->disk.logical_block_size=d->sector_size;
 	d->disk.read_only=d->type==SCSI_TYPE_ROM||d->write_protected;
+	d->disk.readonly_policy=d->host?d->host->readonly_policy:NULL;
+	if(d->disk.readonly_policy&&d->disk.readonly_policy->enabled)
+		d->disk.read_only=d->disk.hardware_read_only=true;
 	d->disk.queue=&d->queue,d->disk.ops=&scsi_disk_ops,d->disk.private=d;
 	scsi_disk_identity(d);
 	if((r=add_disk(&d->disk))!=0)blk_disk_identity_put(&d->disk);

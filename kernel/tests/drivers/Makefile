@@ -178,6 +178,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-publication-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/spi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/block-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/storage-readonly-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ata-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/at24-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/w25q-selftest.c.o
