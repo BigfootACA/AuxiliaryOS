@@ -14,6 +14,113 @@ static int adb_test_queue(usb_ep *ep, usb_request *request)
 
 static const usb_ep_ops adb_test_ep_ops = { .queue = adb_test_queue };
 
+struct adb_large_test {
+	adb_state state;
+	const uint8_t *data;
+	size_t sent;
+	unsigned int frames;
+	bool valid;
+};
+
+static void adb_large_notify(adb_state *state)
+{
+	struct adb_large_test *test = container_of(state, struct adb_large_test, state);
+	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+	adb_tx_frame *frame = &state->tx_frames[state->tx_head];
+	adb_message message = frame->message;
+	bool write = usb_get_le32(&message.command) == ADB_COMMAND_WRTE;
+
+	if (write) {
+		test->valid &= frame->payload_length <= state->peer_payload &&
+			      frame->payload_length <= ADB_TX_BUFFER_SIZE &&
+			      !memcmp(frame->payload, test->data + test->sent,
+				      frame->payload_length);
+		test->sent += frame->payload_length;
+		test->frames++;
+	}
+	state->tx_head = (state->tx_head + 1) % ADB_TX_QUEUE_DEPTH;
+	state->tx_count--;
+	state->tx_active = false;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	if (write) {
+		uint32_t local = message.arg0;
+
+		message.command = usb_cpu_to_le32(ADB_COMMAND_OKAY);
+		message.arg0 = message.arg1;
+		message.arg1 = local;
+		(void)adb_protocol_receive(state, &message, NULL, 0);
+	}
+}
+
+static void adb_test_large_payload(void)
+{
+	struct adb_large_test *test = zalloc(sizeof(*test));
+	uint8_t *data = malloc(ADB_MAX_PAYLOAD);
+	uint8_t *output = malloc(ADB_MAX_PAYLOAD);
+	adb_state *state = test ? &test->state : NULL;
+	size_t used = 0;
+
+	check(test && data && output, "allocate large ADB protocol buffers");
+	if (!test || !data || !output)
+		goto done;
+	spinlock_init(&state->tx_lock);
+	state->changed = (wait_queue)wait_queue_initiator("adbd-large-test");
+	state->configured = state->no_auth = true;
+	state->tx_notify = adb_large_notify;
+	adb_message message = {
+		.command = usb_cpu_to_le32(ADB_COMMAND_CNXN),
+		.arg0 = usb_cpu_to_le32(ADB_PROTOCOL_VERSION),
+		.arg1 = usb_cpu_to_le32(8192),
+	};
+	check(!adb_protocol_receive(state, &message, NULL, 0) &&
+	      usb_get_le32(&state->tx_frames[0].message.arg1) == 1024U * 1024U,
+	      "advertise the Android one MiB receive payload limit");
+	memset(data, 'x', 8192);
+	memcpy(data, "unsupported:", 12);
+	data[8191] = 0;
+	message.command = usb_cpu_to_le32(ADB_COMMAND_OPEN);
+	message.arg0 = usb_cpu_to_le32(19);
+	check(!adb_protocol_receive(state, &message, data, 8192) &&
+	      state->sessions[0].destination &&
+	      !memcmp(state->sessions[0].destination, data, 8192),
+	      "accept and preserve an OPEN destination larger than four KiB");
+	adb_sessions_stop(state);
+	adb_session *s = &state->sessions[1];
+
+	s->state = state;
+	s->active = true;
+	s->stopped = false;
+	s->local_id = 3;
+	s->remote_id = 7;
+	for (size_t i = 0; i < ADB_MAX_PAYLOAD; i++)
+		data[i] = i ^ (i >> 8);
+	message = (adb_message){
+		.command = usb_cpu_to_le32(ADB_COMMAND_WRTE),
+		.arg0 = usb_cpu_to_le32(7),
+		.arg1 = usb_cpu_to_le32(3),
+	};
+	check(!adb_protocol_receive(state, &message, data, ADB_MAX_PAYLOAD) &&
+	      !adb_stream_read(s, output, ADB_MAX_PAYLOAD, &used, false) &&
+	      used == ADB_MAX_PAYLOAD && !memcmp(output, data, used),
+	      "receive and acknowledge a full one MiB WRTE without truncation");
+	test->data = data;
+	test->valid = true;
+	check(!adb_stream_write(s, data, 65553) && test->valid &&
+	      test->sent == 65553 && test->frames == 9,
+	      "send large WRTE frames while honoring the peer payload and acknowledgements");
+	state->peer_payload = 1024;
+	test->sent = test->frames = 0;
+	check(!adb_stream_write(s, data, 4097) && test->valid &&
+	      test->sent == 4097 && test->frames == 5,
+	      "retain small legacy host payload limits when sending a large stream");
+done:
+	if (state)
+		adb_sessions_stop(state);
+	free(output);
+	free(data);
+	free(test);
+}
+
 struct adb_cancel_test {
 	adb_session *session;
 	completion entered;
@@ -144,6 +251,7 @@ static void adb_test_portal(adb_state *state)
 
 void test_usb_adb_protocol(void)
 {
+	adb_test_large_payload();
 	usb_request request = { .allocated = true };
 	usb_ep endpoint = { .name = "adb-test-in",
 			    .ops = &adb_test_ep_ops,
@@ -295,5 +403,6 @@ void test_usb_adb_protocol(void)
 	check(!adb_rsa_verify(adb_test_key, adb_test_signature, signature),
 	      "bind Android host authorization to the current random challenge");
 	adb_test_portal(state);
+	adb_sessions_stop(state);
 	free(state);
 }

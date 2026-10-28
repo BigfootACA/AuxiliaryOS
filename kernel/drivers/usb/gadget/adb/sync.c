@@ -130,7 +130,7 @@ static int sync_recv(adb_session *s, const char *path, uint8_t *data)
 		goto done;
 	}
 	for (;;) {
-		r = file_read(fo, data + 8, ADB_MAX_PAYLOAD - 8, &used);
+		r = file_read(fo, data + 8, ADB_TX_BUFFER_SIZE - 8, &used);
 		if (r || !used)
 			break;
 		uint32_t words[] = { usb_cpu_to_le32(SYNC_DATA),
@@ -227,7 +227,7 @@ static int sync_send(adb_session *s, char *path, uint8_t *data)
 			break;
 		}
 		while (length && !r) {
-			chunk = MIN((size_t)length, (size_t)ADB_MAX_PAYLOAD);
+			chunk = MIN((size_t)length, (size_t)ADB_TX_BUFFER_SIZE);
 			r = sync_read(s, data, chunk);
 			length -= chunk;
 			for (size_t at = 0; !r && at < chunk; at += used) {
@@ -245,7 +245,7 @@ done:
 
 int adb_sync_service(adb_session *s)
 {
-	uint8_t *data = malloc(ADB_MAX_PAYLOAD);
+	uint8_t *data = malloc(ADB_TX_BUFFER_SIZE);
 	char path[FILE_PATH_MAX];
 	uint32_t header[2], id, length;
 	int r = 0;

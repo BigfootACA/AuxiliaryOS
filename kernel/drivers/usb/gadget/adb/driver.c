@@ -147,7 +147,7 @@ int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 	unsigned index;
 	bool start;
 	uintn_t flags;
-	if (unlikely(!state || payload_length > ADB_MAX_PAYLOAD ||
+	if (unlikely(!state || payload_length > ADB_TX_BUFFER_SIZE ||
 		     (!payload && payload_length)))
 		return EINVAL;
 	uint64_t waited = 0;
@@ -236,7 +236,7 @@ static int adb_queue_out(adb_state *state)
 	if (state->rx_received >= ADB_RX_BUFFER_SIZE)
 		return EOVERFLOW;
 	state->out_request->buf = state->rx_buffer + state->rx_received;
-	length = ADB_RX_BUFFER_SIZE - state->rx_received;
+	length = MIN(8192U, ADB_RX_BUFFER_SIZE - state->rx_received);
 	state->out_request->length = length;
 	state->out_request->zero = false;
 	state->out_request->short_not_ok = false;
@@ -568,7 +568,7 @@ static int adb_bind(usb_function *function)
 			 !strcmp(auth, "off");
 	function->private = state;
 	/* RX cache invalidation must not cover CPU-owned protocol state. */
-	state->rx_buffer = memalign(PAGE_SIZE, 2 * PAGE_SIZE);
+	state->rx_buffer = memalign(PAGE_SIZE, ADB_MAX_PAYLOAD + PAGE_SIZE);
 	if (!state->rx_buffer)
 		goto fail;
 	state->out_request = usb_ep_alloc_request(function->endpoints[0]);

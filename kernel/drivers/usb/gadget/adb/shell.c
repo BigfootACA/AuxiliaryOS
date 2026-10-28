@@ -87,7 +87,7 @@ int adb_shell_service(adb_session *s)
 		argv[2] = command;
 	else
 		argv[1] = NULL;
-	in = malloc(ADB_MAX_PAYLOAD);
+	in = malloc(ADB_TX_BUFFER_SIZE);
 	out = malloc(2053);
 	if (!in || !out) {
 		r = ENOMEM;
@@ -178,9 +178,9 @@ int adb_shell_service(adb_session *s)
 			if (!pending && input && (!v2 || remaining)) {
 				r = adb_stream_read(
 					s, in,
-					v2 ? MIN((size_t)ADB_MAX_PAYLOAD,
+					v2 ? MIN((size_t)ADB_TX_BUFFER_SIZE,
 						 remaining) :
-					     ADB_MAX_PAYLOAD,
+					     ADB_TX_BUFFER_SIZE,
 					&got, false);
 				if (!r) {
 					pending = got;

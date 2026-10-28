@@ -32,10 +32,13 @@ static int run_reboot_request(bool stopped)
 	state->configured = true;
 	session->state = state;
 	session->stopped = stopped;
-	memcpy(session->destination, "reboot:--wtmp-only",
-	       sizeof("reboot:--wtmp-only"));
+	session->destination = strdup("reboot:--wtmp-only");
+	if (!session->destination)
+		goto done;
 	r = adb_shell_service(session);
 done:
+	if (session)
+		free(session->destination);
 	free(session);
 	free(state);
 	return r;

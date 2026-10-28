@@ -11,11 +11,12 @@
 #include <kernel/ipc/ipcbus.h>
 #include <kernel/usb/usb-composite.h>
 
-#define ADB_MAX_PAYLOAD 4096U
-#define ADB_RX_BUFFER_SIZE 8192U
+#define ADB_MAX_PAYLOAD (1024U * 1024U)
+#define ADB_RX_BUFFER_SIZE (ADB_MAX_PAYLOAD + sizeof(adb_message))
+#define ADB_TX_BUFFER_SIZE 65536U
 #define ADB_TX_QUEUE_DEPTH 16U
 #define ADB_MAX_SESSIONS 4U
-#define ADB_DESTINATION_SIZE 1024U
+#define ADB_DESTINATION_SIZE ADB_MAX_PAYLOAD
 #define ADB_AUTH_TOKEN_SIZE 20U
 #define ADB_RSA_KEY_SIZE 524U
 #define ADB_RSA_SIGNATURE_SIZE 256U
@@ -44,7 +45,7 @@ typedef struct adb_message adb_message;
 struct adb_tx_frame {
 	adb_message message;
 	size_t payload_length;
-	uint8_t payload[ADB_MAX_PAYLOAD];
+	uint8_t payload[ADB_TX_BUFFER_SIZE];
 };
 typedef struct adb_tx_frame adb_tx_frame;
 
@@ -56,8 +57,8 @@ struct adb_session {
 	uint32_t remote_id;
 	size_t received;
 	size_t consumed;
-	uint8_t input[ADB_MAX_PAYLOAD];
-	char destination[ADB_DESTINATION_SIZE];
+	uint8_t *input;
+	char *destination;
 	bool active;
 	bool stopped;
 	bool finished;

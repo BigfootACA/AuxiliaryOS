@@ -102,7 +102,8 @@ int adb_stream_write(adb_session *s, const void *buffer, size_t length)
 	int r;
 
 	while (length) {
-		chunk = MIN(length, (size_t)state->peer_payload);
+		chunk = MIN(length, MIN((size_t)state->peer_payload,
+				       (size_t)ADB_TX_BUFFER_SIZE));
 		flags = spinlock_lock_irqsave(&state->tx_lock);
 		if (s->stopped || !state->configured ||
 		    state->transport_error) {
@@ -156,6 +157,10 @@ static void adb_session_stop(adb_session *s)
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	s->active = false;
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	free(s->input);
+	s->input = NULL;
+	free(s->destination);
+	s->destination = NULL;
 }
 
 void adb_sessions_stop(adb_state *state)
@@ -192,10 +197,13 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 	adb_session *s = NULL;
 	int r;
 
-	if (!remote || !length || length > ADB_DESTINATION_SIZE ||
+	if (!remote || !length || !payload)
+		return EPROTO;
+	if (length > ADB_DESTINATION_SIZE ||
 	    ((const char *)payload)[length - 1] ||
 	    memchr(payload, 0, length - 1))
-		return EPROTO;
+		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
+					 NULL, 0);
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
 		adb_session *candidate = &state->sessions[i];
 		uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
@@ -211,6 +219,12 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 	if (!s)
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
+	char *destination = malloc(length);
+
+	if (!destination)
+		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
+					 NULL, 0);
+	memcpy(destination, payload, length);
 	memzero(s, sizeof(*s));
 	s->state = state;
 	s->remote_id = remote;
@@ -218,11 +232,13 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 	if (!state->next_local_id)
 		state->next_local_id = 1;
 	s->active = true;
-	memcpy(s->destination, payload, length);
+	s->destination = destination;
 	s->worker = task_create_kernel_ex("adbd-service", adb_service_worker, s,
 					  TASK_PRIORITY_DEFAULT, false);
 	if (!s->worker) {
 		s->active = false;
+		free(s->destination);
+		s->destination = NULL;
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
 	}
@@ -234,6 +250,8 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 		task_free(s->worker);
 		s->worker = NULL;
 		s->active = false;
+		free(s->destination);
+		s->destination = NULL;
 	}
 	return r;
 }
@@ -245,6 +263,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	uint32_t remote = usb_get_le32(&message->arg0);
 	uint32_t local = usb_get_le32(&message->arg1);
 	adb_session *s;
+	uint8_t *input = NULL;
 	uintn_t flags;
 	int r = 0;
 
@@ -281,10 +300,19 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		return EACCES;
 	if (command == ADB_COMMAND_OPEN)
 		return adb_handle_open(state, remote, payload, length);
+	if (command == ADB_COMMAND_WRTE && length) {
+		if (!payload || length > ADB_MAX_PAYLOAD)
+			return EPROTO;
+		input = malloc(length);
+		if (!input)
+			return ENOMEM;
+		memcpy(input, payload, length);
+	}
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	s = adb_find_session(state, local, remote);
 	if (!s) {
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		free(input);
 		return command == ADB_COMMAND_CLSE ?
 			       0 :
 			       adb_queue_message(state, ADB_COMMAND_CLSE, local,
@@ -298,12 +326,15 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		s->stopped = true;
 		break;
 	case ADB_COMMAND_WRTE:
-		if (s->received || length > sizeof(s->input)) {
+		if (s->received) {
 			r = EPROTO;
 			break;
 		}
 		if (length) {
-			memcpy(s->input, payload, length);
+			uint8_t *previous = s->input;
+
+			s->input = input;
+			input = previous;
 			s->received = length;
 			s->consumed = 0;
 		}
@@ -313,6 +344,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		break;
 	}
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	free(input);
 	wait_queue_wake_all(&state->changed);
 	if (!r && command == ADB_COMMAND_CLSE)
 		return adb_queue_message(state, ADB_COMMAND_CLSE, local, remote,

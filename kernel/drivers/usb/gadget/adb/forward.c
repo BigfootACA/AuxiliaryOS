@@ -13,8 +13,8 @@ struct adb_forward {
 	adb_session *session;
 	file *stream;
 	task *reader;
-	uint8_t adb_buffer[ADB_MAX_PAYLOAD];
-	uint8_t net_buffer[ADB_MAX_PAYLOAD];
+	uint8_t adb_buffer[ADB_TX_BUFFER_SIZE];
+	uint8_t net_buffer[ADB_TX_BUFFER_SIZE];
 	bool done;
 };
 
