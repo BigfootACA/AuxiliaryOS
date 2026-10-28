@@ -41,9 +41,14 @@ static int f2fs_entry_add(f2fs_inode*inode,uint32_t ino,const uint8_t*name,size_
 	if(!ino||!length||length>F2FS_NAME_MAX||length>=FILE_NAME_MAX)return EIO;
 	if((length==1U&&name[0]=='.')||(length==2U&&name[0]=='.'&&name[1]=='.'))return 0;
 	if(!inode->encrypted&&(memchr(name,0,length)||memchr(name,'/',length)))return EIO;
+	if(optical_option(inode->super->mount_options,"clean_checkpoint")&&inode->entry_count>=64U){
+		inode->truncated=true;
+		return ENOSPC;
+	}
 	if(inode->entry_count>=F2FS_DIRECTORY_ENTRIES_MAX)return EFBIG;
 	if(inode->entry_count==inode->entry_capacity){
 		size_t capacity=inode->entry_capacity?inode->entry_capacity*2U:32U;
+		if(optical_option(inode->super->mount_options,"clean_checkpoint"))capacity=64U;
 		f2fs_dirent*entries;
 		if(capacity>F2FS_DIRECTORY_ENTRIES_MAX)capacity=F2FS_DIRECTORY_ENTRIES_MAX;
 		if(capacity<=inode->entry_capacity||capacity>SIZE_MAX/sizeof(*entries))return EFBIG;
@@ -53,6 +58,7 @@ static int f2fs_entry_add(f2fs_inode*inode,uint32_t ino,const uint8_t*name,size_
 	}
 	entry=&inode->entries[inode->entry_count];
 	entry->ino=ino;
+	entry->type=hash[10];
 	if(inode->encrypted){
 		int r=f2fs_nokey_name(name,length,hash,entry->name);
 		if(r)return r;
@@ -118,14 +124,14 @@ static int f2fs_block_directory(f2fs_inode*inode){
 		if((r=f2fs_plain_read(inode,i*F2FS_BLOCK_SIZE,block,F2FS_BLOCK_SIZE)))break;
 		if((r=f2fs_dentry_block(inode,block,F2FS_DENTRY_BITMAP_SIZE,F2FS_DENTRY_RESERVED_SIZE,F2FS_DENTRY_PER_BLOCK)))break;
 	}
-	free(block);
+	f2fs_free(block,F2FS_BLOCK_SIZE);
 	return r;
 }
 
 int f2fs_directory_load(optical_node*node,f2fs_inode*inode){
 	(void)node;
-	if(inode->inline_flags&F2FS_INLINE_DENTRY)return f2fs_inline_directory(inode);
-	return f2fs_block_directory(inode);
+	int r=inode->inline_flags&F2FS_INLINE_DENTRY?f2fs_inline_directory(inode):f2fs_block_directory(inode);
+	return r==ENOSPC&&inode->truncated?0:r;
 }
 
 int f2fs_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){

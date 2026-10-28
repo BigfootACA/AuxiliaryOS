@@ -14,7 +14,7 @@ static int f2fs_cluster_read(f2fs_inode*inode,uint32_t cluster,uint8_t*output){
 	if((r=f2fs_map_block(inode,cluster*count,&first)))return r;
 	if(!(compressed=malloc((size_t)(count-1U)*F2FS_BLOCK_SIZE)))return ENOMEM;
 	if(!(plain=malloc(cluster_bytes))){
-		free(compressed);
+		f2fs_free(compressed,(size_t)(count-1U)*F2FS_BLOCK_SIZE);
 		return ENOMEM;
 	}
 	for(uint32_t i=1;i<count;i++){
@@ -46,8 +46,8 @@ static int f2fs_cluster_read(f2fs_inode*inode,uint32_t cluster,uint8_t*output){
 	if(!r&&produced!=cluster_bytes)r=EIO;
 	if(!r)memcpy(output,plain,cluster_bytes);
 out:
-	free(compressed);
-	free(plain);
+	f2fs_free(compressed,(size_t)(count-1U)*F2FS_BLOCK_SIZE);
+	f2fs_free(plain,cluster_bytes);
 	return r;
 }
 
@@ -77,6 +77,6 @@ int f2fs_compressed_read(optical_node*node,uint64_t offset,void*data,size_t leng
 		offset+=part;
 		length-=part;
 	}
-	free(cluster);
+	f2fs_free(cluster,cluster_bytes);
 	return r;
 }

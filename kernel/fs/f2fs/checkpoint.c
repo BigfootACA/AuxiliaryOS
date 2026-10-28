@@ -52,6 +52,10 @@ static int f2fs_checkpoint_copy(optical_super*super,uint32_t start,uint8_t**outp
 		r=EINVAL;
 		goto out;
 	}
+	if(optical_option(super->mount_options,"clean_checkpoint")&&memcmp(first,last,F2FS_BLOCK_SIZE)){
+		r=EINVAL;
+		goto out;
+	}
 	if(payload>UINT32_MAX/2U-1U){
 		r=EOVERFLOW;
 		goto out;
@@ -67,9 +71,9 @@ static int f2fs_checkpoint_copy(optical_super*super,uint32_t start,uint8_t**outp
 	*output=copy;
 	copy=NULL;
 out:
-	free(first);
-	free(last);
-	free(copy);
+	f2fs_free(first,F2FS_BLOCK_SIZE);
+	f2fs_free(last,F2FS_BLOCK_SIZE);
+	f2fs_free(copy,(size_t)(payload+1U)*F2FS_BLOCK_SIZE);
 	return r;
 }
 
@@ -80,7 +84,7 @@ static int f2fs_journal_nat(f2fs_volume*volume,const uint8_t*data,size_t size){
 	count=optical_le16(data);
 	maximum=(size-2U)/F2FS_NAT_JOURNAL_ENTRY_SIZE;
 	if(count>maximum||count>volume->max_nid)return EINVAL;
-	free(volume->nat_journal);
+	f2fs_free(volume->nat_journal,volume->nat_journal_count*sizeof(*volume->nat_journal));
 	volume->nat_journal=NULL;
 	volume->nat_journal_count=0;
 	if(!count)return 0;
@@ -97,7 +101,7 @@ static int f2fs_journal_nat(f2fs_volume*volume,const uint8_t*data,size_t size){
 	volume->nat_journal_count=count;
 	return 0;
 fail:
-	free(volume->nat_journal);
+	f2fs_free(volume->nat_journal,count*sizeof(*volume->nat_journal));
 	volume->nat_journal=NULL;
 	return EINVAL;
 }
@@ -116,7 +120,7 @@ static int f2fs_journal_sit(f2fs_volume*volume,const uint8_t*data,size_t size){
 	count=optical_le16(data);
 	maximum=(size-2U)/F2FS_SIT_JOURNAL_ENTRY_SIZE;
 	if(count>maximum)return EINVAL;
-	free(volume->sit_journal);
+	f2fs_free(volume->sit_journal,volume->sit_journal_count*sizeof(*volume->sit_journal));
 	volume->sit_journal=NULL;
 	volume->sit_journal_count=0;
 	if(!count)return 0;
@@ -134,7 +138,7 @@ static int f2fs_journal_sit(f2fs_volume*volume,const uint8_t*data,size_t size){
 	volume->sit_journal_count=count;
 	return 0;
 fail:
-	free(volume->sit_journal);
+	f2fs_free(volume->sit_journal,count*sizeof(*volume->sit_journal));
 	volume->sit_journal=NULL;
 	return EINVAL;
 }
@@ -165,7 +169,7 @@ static int f2fs_load_journals(optical_super*super){
 		r=f2fs_journal_sit(volume,block+F2FS_ENTRIES_IN_SUM*F2FS_SUMMARY_SIZE,F2FS_SUM_JOURNAL_SIZE);
 	}
 out:
-	free(block);
+	f2fs_free(block,F2FS_BLOCK_SIZE);
 	return r;
 }
 
@@ -175,18 +179,27 @@ int f2fs_load_checkpoint(optical_super*super){
 	uint64_t v1=0,v2=0;
 	uint32_t sit_size,nat_size,needed_sit,needed_nat;
 	uint8_t*tmp;
-	size_t remain;
+	size_t cp_size,remain;
 	int r1,r2,r=0;
 	r1=f2fs_checkpoint_copy(super,volume->cp_blkaddr,&cp1,&v1);
+	if(r1&&optical_option(super->mount_options,"clean_checkpoint"))return r1;
 	r2=f2fs_checkpoint_copy(super,volume->cp_blkaddr+F2FS_BLOCKS_PER_SEG,&cp2,&v2);
 	if(!r1&&!r2)chosen=(int64_t)(v2-v1)>0?cp2:cp1;
 	else if(!r1)chosen=cp1;
 	else if(!r2)chosen=cp2;
 	else return r1;
-	if(chosen==cp1)free(cp2);
-	else free(cp1);
+	cp_size=(size_t)(volume->cp_payload+1U)*F2FS_BLOCK_SIZE;
+	if(optical_option(super->mount_options,"clean_checkpoint")){
+		uint32_t flags=optical_le32(chosen+132);
+		if(r1||r2||!(flags&F2FS_CP_UMOUNT)||(flags&0x301aU)){
+			f2fs_free(cp1,cp_size);f2fs_free(cp2,cp_size);
+			return EUCLEAN;
+		}
+	}
+	if(chosen==cp1)f2fs_free(cp2,cp_size);
+	else f2fs_free(cp1,cp_size);
 	volume->cp=chosen;
-	volume->cp_size=(size_t)(volume->cp_payload+1U)*F2FS_BLOCK_SIZE;
+	volume->cp_size=cp_size;
 	volume->cp_start=chosen==cp2?volume->cp_blkaddr+F2FS_BLOCKS_PER_SEG:volume->cp_blkaddr;
 	volume->cp_flags=optical_le32(chosen+132);
 	volume->cp_pack_total=optical_le32(chosen+136);
@@ -226,7 +239,7 @@ int f2fs_load_checkpoint(optical_super*super){
 invalid:
 	r=EINVAL;
 fail:
-	free(volume->cp);
+	f2fs_free(volume->cp,volume->cp_size);
 	volume->cp=NULL;
 	return r;
 }
@@ -250,14 +263,14 @@ int f2fs_nat_lookup(optical_super*super,uint32_t nid,f2fs_nat_entry*entry){
 	if(address<volume->nat_blkaddr||address>=volume->nat_blkaddr+(uint64_t)volume->segment_count_nat*F2FS_BLOCKS_PER_SEG)return EIO;
 	if(!(block=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
 	if((r=optical_read(super,address*F2FS_BLOCK_SIZE,block,F2FS_BLOCK_SIZE))){
-		free(block);
+		f2fs_free(block,F2FS_BLOCK_SIZE);
 		return r;
 	}
 	offset=(nid%F2FS_NAT_ENTRY_PER_BLOCK)*F2FS_NAT_ENTRY_SIZE;
 	entry->version=block[offset];
 	entry->ino=optical_le32(block+offset+1);
 	entry->block=optical_le32(block+offset+5);
-	free(block);
+	f2fs_free(block,F2FS_BLOCK_SIZE);
 	return 0;
 }
 
@@ -281,14 +294,14 @@ int f2fs_sit_lookup(optical_super*super,uint32_t segno,f2fs_sit_entry*entry){
 	if(address<volume->sit_blkaddr||address>=volume->sit_blkaddr+(uint64_t)volume->segment_count_sit*F2FS_BLOCKS_PER_SEG)return EIO;
 	if(!(block=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
 	if((r=optical_read(super,address*F2FS_BLOCK_SIZE,block,F2FS_BLOCK_SIZE))){
-		free(block);
+		f2fs_free(block,F2FS_BLOCK_SIZE);
 		return r;
 	}
 	offset=(segno%F2FS_SIT_ENTRY_PER_BLOCK)*F2FS_SIT_ENTRY_SIZE;
 	entry->vblocks=optical_le16(block+offset);
 	memcpy(entry->valid,block+offset+2,sizeof(entry->valid));
 	entry->mtime=optical_le64(block+offset+66);
-	free(block);
+	f2fs_free(block,F2FS_BLOCK_SIZE);
 	return f2fs_sit_check(entry);
 }
 

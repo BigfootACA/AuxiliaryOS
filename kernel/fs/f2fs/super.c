@@ -3,6 +3,8 @@
 #define TAG "f2fs"
 #include"f2fs.h"
 #include<kernel/core/log.h>
+#include<kernel/fs/f2fs.h>
+#include<kernel/crypt/crypto.h>
 
 #define F2FS_FEATURE_SB_CHKSUM 0x00000800U
 
@@ -67,14 +69,22 @@ static int f2fs_parse_super(optical_super*super,const uint8_t*raw,f2fs_volume*vo
 }
 
 static int f2fs_probe(optical_super*super){
-	uint8_t*raw=NULL;
+	uint8_t*raw=NULL,*second=NULL;
 	f2fs_volume*volume;
 	uint32_t units;
 	size_t used=0;
 	int r;
 	if(!(raw=malloc(F2FS_SUPER_SIZE)))return ENOMEM;
 	r=f2fs_read_super(super,F2FS_SUPER_OFFSET,raw);
-	if(r&&(r=f2fs_read_super(super,F2FS_BLOCK_SIZE+F2FS_SUPER_OFFSET,raw)))goto out;
+	if(optical_option(super->mount_options,"clean_checkpoint")){
+		if(r)goto out;
+		if(!(second=malloc(F2FS_SUPER_SIZE))){r=ENOMEM;goto out;}
+		r=f2fs_read_super(super,F2FS_BLOCK_SIZE+F2FS_SUPER_OFFSET,second);
+		if(!r&&memcmp(raw,second,F2FS_SUPER_SIZE))r=EBADMSG;
+		/* The strict probe supports a single device only. */
+		for(size_t i=2201;i<2745&&!r;i++)if(raw[i])r=ENOTSUP;
+		if(r)goto out;
+	}else if(r&&(r=f2fs_read_super(super,F2FS_BLOCK_SIZE+F2FS_SUPER_OFFSET,raw)))goto out;
 	if(!(volume=zalloc(sizeof(*volume)))){
 		r=ENOMEM;
 		goto out;
@@ -92,27 +102,28 @@ static int f2fs_probe(optical_super*super){
 	super->free_blocks=volume->user_block_count>volume->valid_block_count?volume->user_block_count-volume->valid_block_count:0;
 	super->free_files=volume->max_nid>volume->valid_node_count?volume->max_nid-volume->valid_node_count:0;
 out:
+	if(second){crypto_memzero(second,F2FS_SUPER_SIZE);free(second);}
+	crypto_memzero(raw,F2FS_SUPER_SIZE);
 	free(raw);
 	return r;
 fail:
 	optical_node_put(super->root);
 	super->root=NULL;
-	free(volume->cp);
-	free(volume->nat_journal);
-	free(volume->sit_journal);
-	free(volume);
+	f2fs_free(volume->cp,volume->cp_size);
+	f2fs_free(volume->nat_journal,volume->nat_journal_count*sizeof(*volume->nat_journal));
+	f2fs_free(volume->sit_journal,volume->sit_journal_count*sizeof(*volume->sit_journal));
+	f2fs_free(volume,sizeof(*volume));
 	super->private=NULL;
-	free(raw);
-	return r;
+	goto out;
 }
 
 static void f2fs_destroy(optical_super*super){
 	f2fs_volume*volume=f2fs_volume_of(super);
 	if(!volume)return;
-	free(volume->cp);
-	free(volume->nat_journal);
-	free(volume->sit_journal);
-	free(volume);
+	f2fs_free(volume->cp,volume->cp_size);
+	f2fs_free(volume->nat_journal,volume->nat_journal_count*sizeof(*volume->nat_journal));
+	f2fs_free(volume->sit_journal,volume->sit_journal_count*sizeof(*volume->sit_journal));
+	f2fs_free(volume,sizeof(*volume));
 	super->private=NULL;
 }
 
@@ -142,3 +153,48 @@ static int f2fs_mount(filesystem*fs,file*root){
 
 static fs_driver f2fs_driver=OPTICAL_DRIVER_OPTIONS("f2fs",F2FS_MAGIC,f2fs_mount,f2fs_identify,true);
 REGISTER_FILESYSTEM_DRIVER(f2fs_driver);
+
+int f2fs_readonly_probe(gendisk*disk){
+	filesystem*fs=zalloc(sizeof(*fs));
+	file*root=zalloc(sizeof(*root));
+	size_t bytes=0;
+	int r=ENOMEM,cleanup;
+	if(!fs||!root)goto out;
+	fs->source=disk,fs->drv=&f2fs_driver,fs->anonymous=true,fs->mount_flags=MS_RDONLY;
+	memcpy(fs->mount_options,"ro,clean_checkpoint",sizeof("ro,clean_checkpoint"));
+	r=f2fs_mount(fs,root);
+	log_info("strict metadata mount r=%d",r);
+	if(!r){
+		optical_node*node=root->userdata;
+		f2fs_inode*inode=node->private;
+		if(inode->encrypted)r=ENOKEY;
+		for(size_t i=0;!r&&i<MIN(inode->entry_count,64U);i++){
+			f2fs_dirent*e=&inode->entries[i];
+			size_t n=strlen(e->name);
+			if(n>16384U-bytes){r=EFBIG;break;}
+			bytes+=n;
+			/* Escape controls so disk names cannot forge audit records. */
+			char name[FILE_NAME_MAX*4U];
+			size_t at=0;
+			static const char hex[]="0123456789abcdef";
+			for(size_t j=0;j<n;j++){
+				unsigned char c=e->name[j];
+				if(c<32U||c>=127U||c=='\\'){
+					name[at++]='\\';name[at++]='x';name[at++]=hex[c>>4];name[at++]=hex[c&15U];
+				}else name[at++]=c;
+			}
+			name[at]=0;
+			log_info("metadata root entry=%zu ino=%u type=%u name=%s",i,e->ino,e->type,name);
+			crypto_memzero(name,sizeof(name));
+		}
+		if(!r)log_info("metadata root listed=%zu truncated=%u",MIN(inode->entry_count,64U),inode->truncated);
+		optical_close(root);
+		cleanup=optical_umount(fs);
+		if(!r)r=cleanup;
+	}
+out:
+	if(root)crypto_memzero(root,sizeof(*root));
+	if(fs)crypto_memzero(fs,sizeof(*fs));
+	free(root);free(fs);
+	return r;
+}

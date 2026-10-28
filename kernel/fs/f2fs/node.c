@@ -37,8 +37,34 @@ static bool f2fs_inode_encrypted(optical_super*super,const uint8_t*raw,uint16_t 
 	if(!(block=malloc(F2FS_BLOCK_SIZE)))return false;
 	if(!f2fs_node_read(super,optical_le32(raw+76),block))
 		encrypted=f2fs_xattr_encryption(block,F2FS_BLOCK_SIZE);
-	free(block);
+	f2fs_free(block,F2FS_BLOCK_SIZE);
 	return encrypted;
+}
+
+static int f2fs_strict_root(optical_super*super,const uint8_t*raw,uint32_t nid,uint32_t xattr){
+	size_t offset=F2FS_INODE_ADDR_OFFSET+(F2FS_DEF_ADDRS_PER_INODE-xattr)*4U;
+	size_t size=(size_t)xattr*4U,at=24U;
+	const uint8_t*p=raw+offset;
+	if(!optical_option(super->mount_options,"clean_checkpoint"))return 0;
+	if(nid!=f2fs_volume_of(super)->root_ino||!S_ISDIR(optical_le16(raw)))return EPERM;
+	if(raw[2]&4U)return ENOKEY;
+	/* An external attribute node is outside this bounded root probe. */
+	if(optical_le32(raw+76))return ENOTSUP;
+	if(!xattr)return 0;
+	if(offset>F2FS_INODE_NID_OFFSET||size>F2FS_INODE_NID_OFFSET-offset||size<28U)return EINVAL;
+	if(!optical_le32(p)){
+		for(size_t i=0;i<size;i++)if(p[i])return EINVAL;
+		return 0;
+	}
+	if(optical_le32(p)!=F2FS_XATTR_MAGIC)return EINVAL;
+	while(at+4U<=size){
+		if(!optical_le32(p+at))return 0;
+		size_t length=4U+p[at+1]+optical_le16(p+at+2);
+		if(length>size-at)return EINVAL;
+		if(p[at]==F2FS_XATTR_INDEX_ENCRYPTION&&p[at+1]==1U&&p[at+4]=='c')return ENOKEY;
+		at+=(length+3U)&~3U;
+	}
+	return EINVAL;
 }
 
 static int f2fs_inode_checksum(optical_super*super,const uint8_t*raw){
@@ -88,6 +114,8 @@ static int f2fs_inode_parse(optical_super*super,uint32_t nid,const uint8_t*raw,f
 		if(extra_words)xattr=optical_le16(raw+362);
 	}else if(inline_flags&(F2FS_INLINE_XATTR|F2FS_INLINE_DENTRY))xattr=F2FS_DEFAULT_INLINE_XATTR_ADDRS;
 	if(extra_words+xattr>=F2FS_DEF_ADDRS_PER_INODE)return EINVAL;
+	int r=f2fs_strict_root(super,raw,nid,xattr);
+	if(r)return r;
 	inode->encrypted=(raw[2]&0x04U)||f2fs_inode_encrypted(super,raw,xattr);
 	direct=F2FS_DEF_ADDRS_PER_INODE-extra_words-xattr;
 	if(compressed)direct&=~(1U<<inode->log_cluster_size)-1U;
@@ -117,10 +145,15 @@ static int f2fs_inline_copy(optical_node*node,f2fs_inode*inode){
 
 static void f2fs_release(optical_node*node){
 	f2fs_inode*inode=node?node->private:NULL;
+	size_t inline_size,link_size;
 	if(!inode)return;
-	free(inode->entries);
-	free(inode->raw);
-	free(inode);
+	inline_size=node->inline_data?(node->inline_size?:1U):0;
+	link_size=node->link?inode->size+1U:0;
+	f2fs_wipe(node->inline_data,inline_size);
+	f2fs_wipe(node->link,link_size);
+	f2fs_free(inode->entries,inode->entry_capacity*sizeof(*inode->entries));
+	f2fs_free(inode->raw,F2FS_BLOCK_SIZE);
+	f2fs_free(inode,sizeof(*inode));
 	node->private=NULL;
 }
 
@@ -130,7 +163,7 @@ static int f2fs_symlink_load(optical_node*node){
 	if(inode->encrypted||!inode->size||inode->size>F2FS_SYMLINK_MAX)return 0;
 	if(!(node->link=malloc(inode->size+1U)))return ENOMEM;
 	if((r=f2fs_read(node,0,node->link,inode->size))){
-		free(node->link);
+		f2fs_free(node->link,inode->size+1U);
 		node->link=NULL;
 		return r;
 	}
@@ -168,6 +201,11 @@ int f2fs_load(optical_super*super,uint64_t nid,optical_node**output){
 	node->times.modify_nsec=optical_le32(raw+64);
 	node->times.change=(int64_t)optical_le64(raw+40);
 	node->times.change_nsec=optical_le32(raw+60);
+	if(optical_option(super->mount_options,"clean_checkpoint")&&
+		(nid!=f2fs_volume_of(super)->root_ino||node->type!=FILE_FOLDER||inode->encrypted||inode->compressed)){
+		r=inode->encrypted?ENOKEY:EPERM;
+		goto node_fail;
+	}
 	if((f2fs_volume_of(super)->feature&F2FS_FEATURE_INODE_CRTIME)&&inode->extra_bytes>=20U)
 		node->birth=(int64_t)optical_le64(raw+372);
 	if(node->type==FILE_FOLDER){
@@ -190,9 +228,9 @@ node_fail:
 	optical_node_put(node);
 	return r;
 inode_fail:
-	free(inode);
+	f2fs_free(inode,sizeof(*inode));
 fail:
-	free(raw);
+	f2fs_free(raw,F2FS_BLOCK_SIZE);
 	return r;
 }
 
@@ -223,15 +261,15 @@ static int f2fs_node_value(f2fs_inode*inode,uint32_t nid,unsigned index,bool ind
 	}
 	if(!(block=malloc(F2FS_BLOCK_SIZE)))return ENOMEM;
 	if((r=f2fs_node_read(inode->super,nid,block))){
-		free(block);
+		f2fs_free(block,F2FS_BLOCK_SIZE);
 		return r;
 	}
 	if(optical_le32(block+F2FS_NODE_FOOTER_OFFSET+4U)!=inode->ino){
-		free(block);
+		f2fs_free(block,F2FS_BLOCK_SIZE);
 		return EIO;
 	}
 	*value=optical_le32(block+index*sizeof(uint32_t));
-	free(block);
+	f2fs_free(block,F2FS_BLOCK_SIZE);
 	return 0;
 }
 

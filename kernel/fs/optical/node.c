@@ -28,6 +28,7 @@ void optical_node_put(optical_node*node){
 	free(node->inline_data);
 	free(node->link);
 	mm_slab_free(node->read_cache);
+	explicit_bzero(node,sizeof(*node));
 	free(node);
 }
 

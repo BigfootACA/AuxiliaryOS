@@ -57,6 +57,7 @@ int optical_umount(filesystem*fs){
 	optical_node_put(super->root);
 	if(super->format->destroy)super->format->destroy(super);
 	blk_release_shared(super->disk);
+	explicit_bzero(super,sizeof(*super));
 	free(super);
 	return 0;
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"optical.h"
+#include<kernel/crypt/crypto.h>
 
 int optical_probe_read(void*source,uint64_t offset,void*data,size_t length){
 	gendisk*disk=source;
@@ -53,6 +54,7 @@ int optical_read(optical_super*super,uint64_t offset,void*data,size_t length){
 		if(error)break;
 		done+=part;
 	}
+	if(bounce)crypto_memzero(bounce,block);
 	free(bounce);
 	if(!error)error=optical_check_media(super);
 	return error;

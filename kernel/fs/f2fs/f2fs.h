@@ -4,6 +4,16 @@
 #define KERNEL_FS_F2FS_F2FS_H
 
 #include"../optical/optical.h"
+#include<kernel/crypt/crypto.h>
+
+header_func void f2fs_wipe(void*data,size_t size){
+	if(data&&size)crypto_memzero(data,size);
+}
+
+header_func void f2fs_free(void*data,size_t size){
+	f2fs_wipe(data,size);
+	free(data);
+}
 
 #define F2FS_MAGIC 0xf2f52010U
 #define F2FS_BLOCK_SIZE 4096U
@@ -138,6 +148,7 @@ typedef struct f2fs_volume{
 
 typedef struct f2fs_dirent{
 	uint32_t ino;
+	uint8_t type;
 	char name[FILE_NAME_MAX];
 }f2fs_dirent;
 
@@ -160,6 +171,7 @@ typedef struct f2fs_inode{
 	uint8_t log_cluster_size;
 	uint16_t compress_flag;
 	bool encrypted;
+	bool truncated;
 	bool compressed;
 }f2fs_inode;
 
