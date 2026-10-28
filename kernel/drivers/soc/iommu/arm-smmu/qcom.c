@@ -21,14 +21,12 @@ int smmu_qcom_limit_context_banks(arm_smmu_hw*hw){
 }
 
 static uint32_t client_actlr(arm_smmu_hw*hw,device*consumer){
-	static const char*const clients[]={
-		"qcom,adreno","qcom,adreno-gmu","qcom,adreno-smmu",
-		"qcom,kgsl-3d0","qcom,gen8-gmu","qcom,adreno-gmu-830.1",
-	};
+	const arm_smmu_qcom_config*config;
 	if(!consumer||!hw->profile||!hw->profile->qcom||!hw->profile->mmu500||
-		hw->profile->sdm845)return 0;
-	for(unsigned i=0;i<ARRAY_SIZE(clients);i++)if(of_is_compatible(&consumer->of,clients[i]))
-		return SMMU_QCOM_ACTLR_PREFETCH_DEEP|SMMU_MMU500_ACTLR_CPRE|SMMU_MMU500_ACTLR_CMTLB;
+		hw->profile->sdm845||!(config=hw->profile->config)||!config->client_actlrs)return 0;
+	for(unsigned i=0;i<config->client_actlr_count;i++)
+		if(of_is_compatible(&consumer->of,config->client_actlrs[i].compatible))
+			return config->client_actlrs[i].value;
 	return 0;
 }
 

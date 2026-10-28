@@ -161,9 +161,16 @@
 
 enum arm_smmu_version{ARM_SMMU_V1,ARM_SMMU_V1_64K,ARM_SMMU_V2};
 
+typedef struct arm_smmu_client_actlr{
+	const char*compatible;
+	uint32_t value;
+}arm_smmu_client_actlr;
+
 typedef struct arm_smmu_qcom_config{
 	const struct arm_smmu_context_count*context_counts;
 	unsigned context_count_count;
+	const arm_smmu_client_actlr*client_actlrs;
+	unsigned client_actlr_count;
 	uint32_t flags;
 }arm_smmu_qcom_config;
 

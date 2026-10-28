@@ -189,6 +189,10 @@ static int qcom_iommu_dt_selftest(void){
 	static const char*const downstream_gpu_compatibles[]={
 		"qcom,qsmmu-v500","qcom,adreno-smmu",
 	};
+	static const char*const sm8250_display[]={"qcom,sm8250-mdss"};
+	static const char*const sm8450_display[]={"qcom,sm8450-mdss"};
+	static const char*const kodiak_display[]={"qcom,sc7280-mdss"};
+	static const char*const kodiak_video[]={"qcom,sc7280-venus"};
 	const qcom_iommu_fixture msm8916=FIXTURE(msm8916_mainline);
 	const qcom_iommu_fixture msm8998=FIXTURE(msm8998_mainline);
 	const qcom_iommu_fixture sdm660=FIXTURE(sdm660_mainline);
@@ -224,6 +228,11 @@ static int qcom_iommu_dt_selftest(void){
 	CHECK(!fixture_profile(&kodiak,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
 		!fixture_profile(&kodiak,"/adreno-smmu",&arm_smmu_profile_qcom_500),
 		"Kodiak apps and Adreno nodes select the sourced SC7280 profile");
+	CHECK(!fixture_compatibles(&sm8250,"/display",sm8250_display,ARRAY_SIZE(sm8250_display))&&
+		!fixture_compatibles(&sm8450,"/display",sm8450_display,ARRAY_SIZE(sm8450_display))&&
+		!fixture_compatibles(&kodiak,"/display",kodiak_display,ARRAY_SIZE(kodiak_display))&&
+		!fixture_compatibles(&kodiak,"/video",kodiak_video,ARRAY_SIZE(kodiak_video)),
+		"display and video clients match their sourced ACTLR table entries");
 	CHECK(!fixture_profile(&sm8750,"/adreno-smmu",&arm_smmu_profile_qcom_500)&&
 		!fixture_profile(&sm8750,"/apps-smmu",&arm_smmu_profile_qcom_500),
 		"mainline SM8750 nodes select the Qualcomm MMU-500 profile");

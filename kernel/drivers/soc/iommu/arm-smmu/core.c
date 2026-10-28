@@ -388,7 +388,7 @@ int smmu_program_context(arm_smmu_domain*domain){
 	smmu_write(hw,cb+SMMU_CB_SCTLR,0);
 	if(domain->has_actlr&&!domain->core.dma_direct)smmu_write(hw,cb+SMMU_CB_ACTLR,domain->actlr);
 	if(hw->profile->mmu500){
-		/* Disable next-page prefetch for the MMU-500 CPRE errata. */
+		/* Keep the CPRE erratum workaround after client-specific ACTLR writes. */
 		actlr=smmu_read(hw,cb+SMMU_CB_ACTLR);
 		smmu_write(hw,cb+SMMU_CB_ACTLR,actlr&~SMMU_MMU500_ACTLR_CPRE);
 		if(smmu_read(hw,cb+SMMU_CB_ACTLR)&SMMU_MMU500_ACTLR_CPRE)

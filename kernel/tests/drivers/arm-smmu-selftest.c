@@ -517,9 +517,36 @@ static void actlr_nodes(smmu_actlr_fixture*test,fdt*tree){
 	test->consumer.of=(of_node){.fdt=tree,.node=fdt_path_offset(*tree,"/consumer")};
 }
 
-static int qcom_context_policy(void){
-	static const char*const clients[]={"qcom,adreno","qcom,adreno-gmu","qcom,kgsl-3d0","qcom,gen8-gmu"};
-	arm_smmu_profile profile={.version=ARM_SMMU_V2,.qcom=true,.mmu500=true};
+static __attribute__((noinline)) int qcom_context_policy(void){
+	static const arm_smmu_client_actlr clients[]={
+		{"qcom,adreno",0x303U},
+		{"qcom,adreno-gmu",0x303U},
+		{"qcom,adreno-gmu-830.1",0x303U},
+		{"qcom,adreno-smmu",0x303U},
+		{"qcom,fastrpc-compute-cb",0x303U},
+		{"qcom,glymur-mdss",0x1U},
+		{"qcom,qcm2290-mdss",0x103U},
+		{"qcom,sa8775p-mdss",0x1U},
+		{"qcom,sc7280-mdss",0x103U},
+		{"qcom,sc7280-venus",0x103U},
+		{"qcom,sc8180x-mdss",0x103U},
+		{"qcom,sc8280xp-iris",0x103U},
+		{"qcom,sc8280xp-mdss",0x103U},
+		{"qcom,sm6115-mdss",0x103U},
+		{"qcom,sm6125-mdss",0x103U},
+		{"qcom,sm6350-mdss",0x103U},
+		{"qcom,sm8150-mdss",0x103U},
+		{"qcom,sm8250-mdss",0x103U},
+		{"qcom,sm8350-mdss",0x103U},
+		{"qcom,sm8450-mdss",0x1U},
+		{"qcom,sm8550-mdss",0x1U},
+		{"qcom,sm8650-mdss",0x1U},
+		{"qcom,sm8750-mdss",0x1U},
+		{"qcom,x1e80100-mdss",0x1U},
+		{"qcom,kgsl-3d0",0x303U},
+		{"qcom,gen8-gmu",0x303U},
+	};
+	arm_smmu_profile profile=arm_smmu_profile_qcom_500;
 	driver private_driver={.features={.private_iommu=true}};
 	smmu_actlr_fixture*test=zalloc(sizeof(*test));
 	iommu_domain*core=NULL,*other=NULL;
@@ -544,21 +571,23 @@ static int qcom_context_policy(void){
 	test->consumer.driver=&private_driver;
 	for(unsigned i=0;i<ARRAY_SIZE(clients);i++){
 		spec.args[0]=(i&1U)?5U:0U;
-		if(fdt_setprop_string(tree,test->consumer.of.node,"compatible",clients[i]))goto out;
+		if(fdt_setprop_string(tree,test->consumer.of.node,"compatible",clients[i].compatible))goto out;
 		actlr_nodes(test,&tree);
+		if(!smmu_qcom_private_context(hw,&test->consumer))goto out;
 		if(!(core=smmu_domain_alloc(&provider,&test->consumer)))goto out;
 		domain=core->private;
 		uint32_t cb=smmu_context_base(hw,domain->context_bank);
 		unsigned other_bank=domain->context_bank^1U;
 		smmu_write(hw,smmu_context_base(hw,other_bank)+SMMU_CB_ACTLR,0xabcdefU);
-		if(smmu_qcom_select_actlr(domain,&test->consumer,&spec,1U)||smmu_program_context(domain)||
-			smmu_read(hw,cb+SMMU_CB_ACTLR)!=0x301U||
+		if(smmu_qcom_select_actlr(domain,&test->consumer,&spec,1U)||!domain->has_actlr||
+			domain->actlr!=clients[i].value||smmu_program_context(domain)||
+			smmu_read(hw,cb+SMMU_CB_ACTLR)!=(clients[i].value&~SMMU_MMU500_ACTLR_CPRE)||
 			smmu_read(hw,smmu_context_base(hw,other_bank)+SMMU_CB_ACTLR)!=0xabcdefU)goto out;
 		smmu_domain_free(core),core=NULL;
 	}
 	if(fdt_setprop_string(tree,test->owner.of.node,"compatible","qcom,smmu-500")||
 		fdt_setprop(tree,fdt_path_offset(tree,"/smmu"),"qcom,actlr",rules,3U*sizeof(*rules))||
-		fdt_setprop_string(tree,fdt_path_offset(tree,"/consumer"),"compatible","test,unconfigured"))goto out;
+		fdt_setprop_string(tree,fdt_path_offset(tree,"/consumer"),"compatible","qcom,adreno-gmu"))goto out;
 	actlr_nodes(test,&tree);
 	test->consumer.driver=NULL;
 	if(smmu_qcom_parse_actlr(hw))goto out;
@@ -568,7 +597,8 @@ static int qcom_context_policy(void){
 	domain=core->private;
 	if(domain->shared||((arm_smmu_domain*)other->private)->shared)goto out;
 	uint32_t cb=smmu_context_base(hw,domain->context_bank);
-	if(smmu_qcom_select_actlr(domain,&test->consumer,&spec,1U)||smmu_program_context(domain)||
+	if(smmu_qcom_select_actlr(domain,&test->consumer,&spec,1U)||!domain->has_actlr||
+		domain->actlr!=0x32bU||smmu_program_context(domain)||
 		smmu_read(hw,cb+SMMU_CB_ACTLR)!=0x329U)goto out;
 	domain->attach_refs=1U;
 	uint32_t saved=domain->actlr;
@@ -834,8 +864,10 @@ static int arm_smmu_selftest(void){
 	unsigned passed=0,failed=0;
 	const arm_smmu_profile qcom = {.qcom = true};
 	const arm_smmu_profile legacy = {.s2cr_shcfg = true};
-	arm_smmu_hw hw = {.profile = &qcom};
+	arm_smmu_hw*hw=zalloc(sizeof(*hw));
 	uint8_t *registers = zalloc(3 * PAGE_SIZE);
+	if(!hw)return ENOMEM;
+	*hw=(arm_smmu_hw){.profile=&qcom};
 	#define check(c,w) do{ \
 		if(c){ \
 			passed++; \
@@ -882,8 +914,13 @@ static int arm_smmu_selftest(void){
 	);
 	check(registers != NULL, "allocate isolated SMMU register storage");
 	fdt binding=zalloc(512);
-	if(!binding)return ENOMEM;
-	if(fdt_create_empty_tree(binding,512)){free(binding);return EIO;}
+	if(!binding){free(registers);free(hw);return ENOMEM;}
+	if(fdt_create_empty_tree(binding,512)){
+		free(binding);
+		free(registers);
+		free(hw);
+		return EIO;
+	}
 	device consumer={.of={.fdt=&binding,.node=0}};
 	check(!smmu_consumer_dma_direct(&consumer),"ordinary consumers use translated domains");
 	check(!fdt_setprop(binding,0,"qcom,iommu-s1-bypass",NULL,0)&&smmu_consumer_dma_direct(&consumer),
@@ -893,59 +930,60 @@ static int arm_smmu_selftest(void){
 		"preserve the existing stage-1 bypass binding");
 	free(binding);
 	if (registers) {
-		hw.base = registers;
-		smmu_write_bypass(&hw, 0);
-		check(smmu_read(&hw, SMMU_GR0_S2CR(0)) == 0x10000U,
+		hw->base = registers;
+		smmu_write_bypass(hw, 0);
+		check(smmu_read(hw, SMMU_GR0_S2CR(0)) == 0x10000U,
 		      "Qualcomm bypass excludes the legacy shareability field");
-		hw.qcom_bypass_quirk = true;
-		hw.bypass_context_bank = 82;
-		smmu_write_bypass(&hw, 0);
-		check(smmu_read(&hw, SMMU_GR0_S2CR(0)) == 82U,
+		hw->qcom_bypass_quirk = true;
+		hw->bypass_context_bank = 82;
+		smmu_write_bypass(hw, 0);
+		check(smmu_read(hw, SMMU_GR0_S2CR(0)) == 82U,
 		      "Qualcomm emulated bypass selects only its reserved context");
-		hw.profile = &legacy;
-		hw.qcom_bypass_quirk = false;
-		smmu_write_bypass(&hw, 0);
-		check(smmu_read(&hw, SMMU_GR0_S2CR(0)) == 0x10300U,
+		hw->profile = &legacy;
+		hw->qcom_bypass_quirk = false;
+		smmu_write_bypass(hw, 0);
+		check(smmu_read(hw, SMMU_GR0_S2CR(0)) == 0x10300U,
 		      "legacy stream mappings retain non-shareable configuration");
 		const arm_smmu_profile profile = {.version = ARM_SMMU_V2};
 		arm_lpae_page root = {.dma = 0x12345000U};
-		arm_smmu_domain domain = {.hw = &hw, .asid = 1,
+		arm_smmu_domain domain = {.hw = hw, .asid = 1,
 			.table = {.root = &root, .iova_bits = 36}};
-		hw.profile = &profile;
-		hw.size = 3 * PAGE_SIZE;
-		hw.pgshift = 12;
-		hw.numpage = 2;
-		hw.num_context_banks = 1;
-		uint32_t cb = smmu_context_base(&hw, 0);
-		smmu_write(&hw, cb + SMMU_CB_SCTLR, SMMU_SCTLR_CFCFG);
+		hw->profile = &profile;
+		hw->size = 3 * PAGE_SIZE;
+		hw->pgshift = 12;
+		hw->numpage = 2;
+		hw->num_context_banks = 1;
+		uint32_t cb = smmu_context_base(hw, 0);
+		smmu_write(hw, cb + SMMU_CB_SCTLR, SMMU_SCTLR_CFCFG);
 		check(!smmu_program_context(&domain) &&
-		      (smmu_read(&hw, cb + SMMU_CB_SCTLR) &
+		      (smmu_read(hw, cb + SMMU_CB_SCTLR) &
 		       (SMMU_SCTLR_HUPCF | SMMU_SCTLR_CFCFG | SMMU_SCTLR_CFIE | SMMU_SCTLR_CFRE | SMMU_SCTLR_M)) ==
 		      (SMMU_SCTLR_HUPCF | SMMU_SCTLR_CFIE | SMMU_SCTLR_CFRE | SMMU_SCTLR_M),
 		      "ordinary DMA terminates faults while retaining translation and fault IRQs");
 		check(smmu_context_mode_valid(SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS,
 			SMMU_SCTLR_M|SMMU_SCTLR_CFCFG,false),"accept firmware stall mode independently of translation mode");
 		domain.handoff_context=true;
-		smmu_write(&hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_M|SMMU_SCTLR_CFCFG);
-		check(!smmu_program_context(&domain)&&(smmu_read(&hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFCFG),
+		smmu_write(hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_M|SMMU_SCTLR_CFCFG);
+		check(!smmu_program_context(&domain)&&(smmu_read(hw,cb+SMMU_CB_SCTLR)&SMMU_SCTLR_CFCFG),
 			"retain the fault policy of a reused firmware context");
 		domain.handoff_context=false;
 		domain.core.dma_direct=true;
 		check(!smmu_program_context(&domain)&&
-			!(smmu_read(&hw,cb+SMMU_CB_SCTLR)&(SMMU_SCTLR_M|SMMU_SCTLR_CFCFG)),
+			!(smmu_read(hw,cb+SMMU_CB_SCTLR)&(SMMU_SCTLR_M|SMMU_SCTLR_CFCFG)),
 			"stage-1 bypass contexts also terminate faults");
-		smmu_write(&hw,cb+SMMU_CB_RESUME,0);
-		check(smmu_complete_fault(&hw,0,SMMU_FSR_SS|SMMU_FSR_TF,ENOSYS)==ENOSYS&&
-			smmu_read(&hw,cb+SMMU_CB_RESUME)==SMMU_RESUME_TERMINATE,
+		smmu_write(hw,cb+SMMU_CB_RESUME,0);
+		check(smmu_complete_fault(hw,0,SMMU_FSR_SS|SMMU_FSR_TF,ENOSYS)==ENOSYS&&
+			smmu_read(hw,cb+SMMU_CB_RESUME)==SMMU_RESUME_TERMINATE,
 			"terminate a stalled request after acknowledging its fault");
-		check(smmu_complete_fault(&hw,0,SMMU_FSR_SS|SMMU_FSR_TF,EAGAIN)==EAGAIN&&
-			!smmu_read(&hw,cb+SMMU_CB_RESUME),"retry only an explicitly repaired fault");
-		check(smmu_complete_fault(&hw,1,SMMU_FSR_TF,ENOSYS)==EINVAL,"reject an unowned context index");
-		smmu_write(&hw,cb+SMMU_CB_RESUME,0);
-		(void)smmu_complete_fault(&hw,0,SMMU_FSR_TF,ENOSYS);
-		check(!smmu_read(&hw,cb+SMMU_CB_RESUME),"do not resume a request that never stalled");
+		check(smmu_complete_fault(hw,0,SMMU_FSR_SS|SMMU_FSR_TF,EAGAIN)==EAGAIN&&
+			!smmu_read(hw,cb+SMMU_CB_RESUME),"retry only an explicitly repaired fault");
+		check(smmu_complete_fault(hw,1,SMMU_FSR_TF,ENOSYS)==EINVAL,"reject an unowned context index");
+		smmu_write(hw,cb+SMMU_CB_RESUME,0);
+		(void)smmu_complete_fault(hw,0,SMMU_FSR_TF,ENOSYS);
+		check(!smmu_read(hw,cb+SMMU_CB_RESUME),"do not resume a request that never stalled");
 		free(registers);
 	}
+	free(hw);
 	check(arm_smmu_pgtable_selftest()==0,"stage-1 DMA permissions and nonidentity RAM translations");
 	check(arm_smmu_arm32_pgtable_selftest()==0,"ARM32 LPAE keeps 4 KiB leaves and a 32-bit IOVA aperture");
 	check(arm_smmu_block_selftest()==0,"large leaves, rollback and page-table reuse");

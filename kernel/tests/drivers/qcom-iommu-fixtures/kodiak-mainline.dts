@@ -17,4 +17,12 @@
 		reg = <0 0x15000000 0 0x100000>;
 		#iommu-cells = <2>;
 	};
+
+	display {
+		compatible = "qcom,sc7280-mdss";
+	};
+
+	video {
+		compatible = "qcom,sc7280-venus";
+	};
 };
