@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"btmgrd.h"
+#include<aux-log.h>
+#include<conf.h>
 #include<errno.h>
 #include<signal.h>
 #include<stdio.h>
@@ -16,6 +18,7 @@ struct proxy_method{struct manager*manager;const char*name;};
 struct manager{
 	int bus,client,state,events;
 	int storage_error;
+	time_t storage_retry;
 	bool persistence_warned;
 	struct bt_store store;
 	struct adapter adapters[BTMGR_ADAPTERS];unsigned adapters_count;
@@ -28,7 +31,9 @@ static void stop(int signal){(void)signal;stopping=1;}
 static void memory_only(struct manager*m,int error){
 	m->store.secret=false;m->storage_error=error?:ENOKEY;
 	if(!m->persistence_warned){
-		fprintf(stderr,"btmgrd: secret store unavailable; bonds stay in memory and will not persist\n");
+		if(m->storage_error==ENOKEY)
+			aux_log(AUX_LOG_WARN,"btmgrd","secret backend is not open; bonds stay in memory until persistence is available");
+		else aux_log(AUX_LOG_ERR,"btmgrd","secret store unavailable: %s; bonds stay in memory",strerror(m->storage_error));
 		m->persistence_warned=true;
 	}
 }
@@ -363,6 +368,19 @@ static void reconnect(struct manager*m){
 	}
 }
 
+static void retry_store(struct manager*m){
+	int error;
+	time_t now=time(NULL);
+	if(m->store.secret||now<m->storage_retry)return;
+	m->storage_retry=now+5;
+	if(conf_secret_status(m->client,&error)<0||error)return;
+	if(bt_store_reopen_secret(&m->store,m->client)<0){memory_only(m,errno);return;}
+	m->storage_error=0;m->persistence_warned=false;
+	for(unsigned i=0;i<m->adapters_count;i++)load_keys(m,m->adapters[i].path);
+	publish(m);
+	aux_log(AUX_LOG_INFO,"btmgrd","secret backend is open; bond persistence restored");
+}
+
 int btmgr_run(void){
 	struct manager*m=calloc(1,sizeof(*m));
 	int result=1;
@@ -392,7 +410,7 @@ int btmgr_run(void){
 	const char*ready=getenv("ESYSMGR_STARTUP_FD");
 	if(ready){int fd=atoi(ready);if(fd>=0){write(fd,"OK\n",3);close(fd);}}
 	signal(SIGTERM,stop);signal(SIGINT,stop);
-	while(!stopping){if(ipcbus_poll(m->bus,1000)<0&&errno!=EINTR)goto done;reconnect(m);}
+	while(!stopping){if(ipcbus_poll(m->bus,1000)<0&&errno!=EINTR)goto done;retry_store(m);reconnect(m);}
 	result=0;
 done:
 	if(result)fprintf(stderr,"btmgrd: %s\n",strerror(errno));

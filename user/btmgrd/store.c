@@ -127,6 +127,28 @@ int bt_store_open_secret(struct bt_store*s,int bus){
 	s->secret=true;return 0;
 }
 
+int bt_store_reopen_secret(struct bt_store*s,int bus){
+	struct bt_store next={0};
+	int saved;
+	if(s->secret)return 0;
+	if(bt_store_open_secret(&next,bus)<0)return -1;
+	/* Bonds made in memory take precedence over older persisted copies. */
+	for(unsigned i=0;i<s->count;i++){
+		ipcbus_writer w;const void*data=NULL;size_t size=0;
+		ipcbus_writer_init(&w,NULL,0);
+		int r=ipcbus_value_write(s->keys[i],&w)||ipcbus_writer_finish(&w,&data,&size);
+		if(!r)r=bt_store_add(&next,ipcbus_view_root(data,size,NULL));
+		saved=errno;
+		if(data)explicit_bzero((void*)data,size);
+		ipcbus_writer_fini(&w);errno=saved;
+		if(r)goto fail;
+	}
+	if(bt_store_save(&next)<0)goto fail;
+	bt_store_close(s);*s=next;return 0;
+fail:
+	saved=errno;bt_store_close(&next);errno=saved;return -1;
+}
+
 int bt_store_save(struct bt_store*s){
 	if(!s->secret)return 0;
 	for(unsigned i=0;i<s->count;i++){

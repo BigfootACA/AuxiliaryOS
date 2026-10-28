@@ -96,8 +96,21 @@ int main(void){
 	check(bt_store_open_secret(&a,0)<0&&!a.secret&&!a.count,"missing endpoint leaves an empty memory store");
 	ipcbus_view key=make_key(&w,0x55,0);
 	check(bt_key_valid(key)&&!bt_store_add(&a,key)&&a.count==1&&!bt_store_save(&a),"bonds remain usable without persistence");
-	ipcbus_writer_fini(&w);bt_store_close(&a);
+	ipcbus_writer_fini(&w);
+	check(bt_store_reopen_secret(&a,0)<0&&!a.secret&&a.count==1&&contains(&a,0,0x55),
+		"failed backend retry preserves bonds created in memory");
+	available=true;
+	check(!seed("/bluetooth/020000123456/010203040506/ltk-public",0x44,0)&&
+		!seed("/bluetooth/020000123456/010203040506/ltk-random",0x66,1),
+		"prepare older persisted bonds before the backend becomes available");
+	check(!bt_store_reopen_secret(&a,0)&&a.secret&&a.count==2&&
+		contains(&a,0,0x55)&&contains(&a,1,0x66),
+		"late backend attachment merges stored bonds with newer memory bonds");
+	check(!bt_store_open_secret(&b,0)&&b.count==2&&contains(&b,0,0x55)&&contains(&b,1,0x66),
+		"bonds retained during startup become persistent after attachment");
+	bt_store_close(&b);bt_store_close(&a);
 	check(!a.count&&!a.secret,"closing the store erases memory bonds");
+	ipcbus_value_free(entries);entries=ipcbus_value_map();
 	available=true;
 	check(!bt_store_open_secret(&a,0)&&a.secret&&!a.count,"enumerate an empty owner subtree");
 	key=make_key(&w,0x55,0);check(!bt_store_add(&a,key)&&!bt_store_save(&a),"save the public LE identity");ipcbus_writer_fini(&w);
