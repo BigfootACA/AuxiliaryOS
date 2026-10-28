@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <application id="text-editor" domain="text-editor">
 	<name>Text Editor</name>
-	<exec>/bin/text-editor</exec>
+	<exec>/kifs/bin/text-editor</exec>
 	<icon>text-editor</icon>
 	<mimetype>application/json</mimetype>
 	<mimetype>application/xml</mimetype>

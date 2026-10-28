@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <application id="system-monitor" domain="system-monitor">
 	<name>System Monitor</name>
-	<exec>/bin/system-monitor</exec>
+	<exec>/kifs/bin/system-monitor</exec>
 	<icon>system-monitor</icon>
 </application>

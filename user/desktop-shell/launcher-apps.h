@@ -52,7 +52,7 @@ extern int desktop_shell_launcher_apps_add_spec(
  *   </application>
  */
 extern int desktop_shell_launcher_apps_load(desktop_shell_launcher_apps*apps,const char*path);
-/* Every *.xml in dir, by file name; an entry that cannot be read is reported and skipped. */
+/* Unknown XML files are ignored; malformed application entries fail. */
 extern int desktop_shell_launcher_apps_load_dir(desktop_shell_launcher_apps*apps,const char*dir);
 /* Adds the applications pkgd has committed to its /system/apps registry. */
 extern int desktop_shell_launcher_apps_load_registry(desktop_shell_launcher_apps*apps);

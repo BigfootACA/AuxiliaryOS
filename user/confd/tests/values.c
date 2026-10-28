@@ -179,6 +179,12 @@ void confd_test_values(int bus,void(*check)(bool,const char*)){
 		write_file("/tmp/confd-defaults/10.json","{\"defaults\":{\"i\":9223372036854775807,\"null\":null}}")&&
 		write_file("/tmp/confd-defaults/20.yaml","defaults:\n  a: [true, 'text']\n  empty: {}\n")&&
 		confd_load(&store,"/tmp/confd-defaults",NULL,true,false)==0,"JSON and YAML defaults load in sorted order");
+	check(symlink("/tmp/confd-defaults/10.json","/tmp/confd-follow.json")==0&&
+		confd_load(&store,"/tmp/confd-follow.json",NULL,true,false)<0&&errno==ELOOP,
+		"configuration files are opened without following symlinks");
+	check(symlink("/tmp/confd-defaults","/tmp/confd-follow-dir")==0&&
+		confd_load(&store,"/tmp/confd-follow-dir",NULL,true,false)<0,
+		"configuration directories are opened without following symlinks");
 	value=ipcbus_value_string("wrong");
 	check(test_put(&store,"/defaults/i",value)<0&&errno==EINVAL,"JSON defaults declare types");
 	check(test_put(&store,"/defaults/a",value)<0&&errno==EINVAL,"YAML defaults declare types");
@@ -198,11 +204,13 @@ void confd_test_values(int bus,void(*check)(bool,const char*)){
 	confd_clear(&store);confd_clear(&loaded);
 	unlink("/tmp/confd-defaults/10.json");unlink("/tmp/confd-defaults/20.yaml");
 	unlink("/tmp/confd-defaults/30.json");
-	rmdir("/tmp/confd-defaults");unlink(VALUE_STORE);
+	rmdir("/tmp/confd-defaults");unlink("/tmp/confd-follow.json");
+	unlink("/tmp/confd-follow-dir");unlink(VALUE_STORE);
 }
 
 static void mime_defaults(void(*check)(bool,const char*)){
 	confd_store store={0};
+	confd_node*users,*user,*mime,*leaf;
 	ipcbus_value*value=NULL;
 	const char*app_id;
 	char path[CONF_PATH_MAX];
@@ -214,6 +222,16 @@ static void mime_defaults(void(*check)(bool,const char*)){
 		!memcmp(app_id,"image-viewer",length),
 		"MIME defaults store an app ID in the caller UID namespace");
 	ipcbus_value_free(value);
+	(void)confd_mime_default_path(store.uid,"image/jpeg",path,sizeof(path));
+	users=confd_child(store.root,"users");
+	user=confd_child(users,"1001");
+	mime=confd_child(user,"mime-defaults");
+	leaf=confd_child(mime,strrchr(path,'/')+1);
+	check(users&&users->uid==0&&users->gid==0&&users->mode==0755&&
+		user&&user->uid==1001&&user->gid==1001&&user->mode==0700&&
+		mime&&mime->uid==1001&&mime->gid==1001&&mime->mode==0700&&
+		leaf&&!leaf->directory&&leaf->uid==1001&&leaf->gid==1001&&leaf->mode==0600,
+		"MIME default nodes have private directory and value permissions");
 	store.uid=1002;store.gid=1002;
 	value=confd_mime_default_get(&store,"image/jpeg");
 	check(!value&&errno==ENOENT,
@@ -222,6 +240,24 @@ static void mime_defaults(void(*check)(bool,const char*)){
 		!confd_get(&store,path,false)&&errno==EACCES,
 		"default paths stay private to their owning UID");
 	store.uid=1001;store.gid=1001;
+	if(mime){
+		mime->mode=0770;errno=0;
+		check(confd_mime_default_set(&store,"image/png","image-viewer")<0&&errno==EACCES,
+			"group-writable MIME directories are rejected");
+		mime->mode=0700;
+	}
+	if(user){
+		user->gid=1002;errno=0;
+		check(confd_mime_default_set(&store,"image/png","image-viewer")<0&&errno==EACCES,
+			"MIME directories with a mismatched owner group are rejected");
+		user->gid=1001;
+	}
+	if(leaf){
+		leaf->mode=0660;errno=0;
+		check(!confd_mime_default_get(&store,"image/jpeg")&&errno==EACCES,
+			"non-private MIME default values are rejected");
+		leaf->mode=0600;
+	}
 	check(confd_mime_default_set(&store,"image/jpeg","../image-viewer")<0&&
 		errno==EINVAL&&confd_mime_default_delete(&store,"image/jpeg")==0,
 		"app IDs reject path syntax and defaults can be removed");

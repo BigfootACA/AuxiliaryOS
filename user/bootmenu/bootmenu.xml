@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <application id="bootmenu" domain="bootmenu">
 	<name>Boot Manager</name>
-	<exec>/bin/bootmenu</exec>
+	<exec>/kifs/bin/bootmenu</exec>
 	<icon>bootmenu</icon>
 </application>

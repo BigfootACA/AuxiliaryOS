@@ -351,8 +351,10 @@ static confd_node*user_directory(confd_node*parent,const char*name,
 	uid_t uid,gid_t gid,mode_t mode,bool create
 ){
 	confd_node*node=confd_child(parent,name);
-	if(node){
-		if(!node->directory||node->deleted||node->uid!=uid){errno=EACCES;return NULL;}
+	if(node&&!node->deleted){
+		if(!node->directory||node->uid!=uid||node->gid!=gid||node->mode!=mode){
+			errno=EACCES;return NULL;
+		}
 		return node;
 	}
 	if(!create){errno=ENOENT;return NULL;}
@@ -365,20 +367,33 @@ static confd_node*user_directory(confd_node*parent,const char*name,
 static int user_mime_path(confd_store*store,const char*type,char*path,
 	size_t capacity,bool create
 ){
-	confd_node*root=store->root,*users,*uid_node;
+	confd_node*root,*users,*uid_node,*mime_node,*leaf;
 	char uid_name[16];
+	if(!store){errno=EINVAL;return -1;}
 	if(!confd_mime_type_valid(type)||
 		confd_mime_default_path(store->uid,type,path,capacity)<0)return -1;
+	root=store->root;
 	if(!root&&create){
 		if(!(root=confd_node_new("",true)))return -1;
 		root->uid=0;root->gid=0;root->mode=0755;store->root=root;
 	}
 	if(!root){errno=ENOENT;return -1;}
-	if(!root->directory){errno=ENOTDIR;return -1;}
+	if(!root->directory||root->deleted||root->uid||root->gid||root->mode!=0755){
+		errno=EACCES;return -1;
+	}
+	if(!confd_access(store,root,1)){errno=EACCES;return -1;}
 	if(!(users=user_directory(root,"users",0,0,0755,create)))return -1;
+	if(!confd_access(store,users,1)){errno=EACCES;return -1;}
 	snprintf(uid_name,sizeof(uid_name),"%u",(unsigned)store->uid);
 	if(!(uid_node=user_directory(users,uid_name,store->uid,store->gid,0700,create)))return -1;
-	if(!user_directory(uid_node,"mime-defaults",store->uid,store->gid,0700,create))return -1;
+	if(!confd_access(store,uid_node,3)){errno=EACCES;return -1;}
+	if(!(mime_node=user_directory(uid_node,"mime-defaults",store->uid,store->gid,0700,create)))return -1;
+	if(!confd_access(store,mime_node,3)){errno=EACCES;return -1;}
+	leaf=confd_child(mime_node,strrchr(path,'/')+1);
+	if(leaf&&!leaf->deleted&&
+		(leaf->directory||leaf->uid!=store->uid||leaf->gid!=store->gid||leaf->mode!=0600)){
+		errno=EACCES;return -1;
+	}
 	return 0;
 }
 
@@ -399,6 +414,12 @@ int confd_mime_default_set(confd_store*store,const char*type,const char*app_id){
 	if(!result)result=confd_set(
 		store,path,ipcbus_view_root(writer.buf,writer.len,NULL),false
 	);
+	if(!result){
+		confd_node*leaf=confd_lookup(store,path,2);
+		if(!leaf)result=-1;
+		else if(leaf->directory){errno=EISDIR;result=-1;}
+		else leaf->uid=store->uid,leaf->gid=store->gid,leaf->mode=0600,leaf->attributes=true;
+	}
 	if(result&&writer.error)errno=writer.error;
 	saved=errno;ipcbus_writer_fini(&writer);errno=saved;
 	return result;

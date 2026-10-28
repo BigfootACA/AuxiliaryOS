@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <application id="log-viewer" domain="log-viewer">
 	<name>Log Viewer</name>
-	<exec>/bin/log-viewer</exec>
+	<exec>/kifs/bin/log-viewer</exec>
 	<icon>log-viewer</icon>
 </application>

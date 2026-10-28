@@ -2,10 +2,13 @@
 
 #include<gui/app-launcher.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
 #include<sys/window.h>
+#include<unistd.h>
 
 #define LAUNCHER_TEST_ARGUMENT_MAX 128U
 #define LAUNCHER_MANY_ASSOCIATIONS 80U
@@ -86,6 +89,7 @@ static void launch(
 
 static void test_mime_database(void){
 	gui_mime_database database={0};
+	gui_mime_database invalid={0};
 	static const uint8_t png[]={0x89,'P','N','G','\r','\n',0x1a,'\n'};
 	static const uint8_t jpeg[]={0xff,0xd8,0xff,0xe0};
 	static const uint8_t bmp[]={'B','M',0x34,0x12};
@@ -107,6 +111,18 @@ static void test_mime_database(void){
 		"offset-range magic and case-insensitive weighted globs resolve types");
 	check(!strcmp(gui_mime_detect(&database,"/tmp/unknown",NULL,0),"application/octet-stream"),
 		"unmatched files fall back to application/octet-stream");
+	errno=0;
+	check(!gui_mime_detect(&invalid,"/tmp/unknown",NULL,0)&&errno==EINVAL,
+		"an invalid MIME database is reported instead of appearing unknown");
+	errno=0;
+	check(!gui_mime_detect(&database,"",NULL,0)&&errno==EINVAL,
+		"an empty path is rejected as malformed input");
+	errno=0;
+	check(!gui_mime_detect(&database,"/tmp/unknown",NULL,1)&&errno==EINVAL,
+		"a nonzero sample size requires sample data");
+	errno=0;
+	check(!gui_mime_detect(&database,"/tmp/unknown",png,GUI_MIME_SAMPLE_MAX+1U)&&errno==E2BIG,
+		"oversized samples preserve the size error");
 	gui_mime_database_clear(&database);
 }
 
@@ -115,11 +131,11 @@ static void test_registered_associations(void){
 	static const char*const text_types[]={"text/plain","text/html","text/markdown","text/css","application/json","application/xml"};
 	gui_app_registry registry={0};
 	gui_app_registry_entry image={
-		.id="image-viewer",.name="Image Viewer",.program="/bin/image-viewer",
+		.id="image-viewer",.name="Image Viewer",.program="/kifs/bin/open",
 		.media_types=(char**)image_types,.media_type_count=5,
 	};
 	gui_app_registry_entry text={
-		.id="text-editor",.name="Text Editor",.program="/bin/text-editor",
+		.id="text-editor",.name="Text Editor",.program="/kifs/bin/open",
 		.media_types=(char**)text_types,.media_type_count=6,
 	};
 	gui_app_launcher_options options={
@@ -130,11 +146,14 @@ static void test_registered_associations(void){
 	static const uint8_t bmp[]={'B','M',0,0};
 	static const uint8_t png[]={0x89,'P','N','G','\r','\n',0x1a,'\n',0,0};
 	static const uint8_t binary[]={0,1,2,3};
-	check(gui_app_registry_add(&registry,&image)==0&&gui_app_registry_add(&registry,&text)==0,
-		"application registry owns validated capability records");
+	if(gui_app_registry_add(&registry,&image)<0||gui_app_registry_add(&registry,&text)<0){
+		check(false,"application registry owns validated capability records");
+		gui_app_registry_clear(&registry);return;
+	}
+	check(true,"application registry owns validated capability records");
 	launch(&mock,"/pictures/-cover.unknown",S_IFREG|0644,bmp,sizeof(bmp),NULL,&options);
 	check(!strcmp(mock.request.app_id,"image-viewer")&&
-		!strcmp(mock.request.program,"/bin/image-viewer")&&
+		!strcmp(mock.request.program,"/kifs/bin/open")&&
 		!strcmp(mock.request.media_type,"image/bmp"),"BMP magic selects a capable registered app");
 	check(mock.request.argument_count==5&&!strcmp(mock.arguments[1],"--display")&&
 		!strcmp(mock.arguments[2],"4294967294")&&!strcmp(mock.arguments[3],"--")&&
@@ -258,11 +277,93 @@ static void test_validation_and_errors(void){
 	)<0&&errno==ENOMEM&&mock.execute_count==1,"execution errors propagate unchanged");
 }
 
+static void test_registry_validation(void){
+	static char*types[]={"application/json"};
+	static char*duplicates[]={"application/json","application/json"};
+	gui_app_registry_entry entry={
+		.id="path-validation",.name="Path validation",
+		.program="/kifs/bin/open",
+		.media_types=types,.media_type_count=1,
+	};
+	gui_app_registry_entry copy={0};
+	char untrusted[]="/tmp/app-registry-path-XXXXXX";
+	int fd;
+	check(gui_app_registry_entry_copy(&copy,&entry)==0,
+		"root-owned canonical executable paths pass registry validation");
+	gui_app_registry_entry_clear(&copy);
+	entry.program="kifs/bin/open";errno=0;
+	check(gui_app_registry_entry_copy(&copy,&entry)<0&&errno==EINVAL,
+		"relative executable paths are rejected");
+	entry.program="/kifs/bin/../bin/open";errno=0;
+	check(gui_app_registry_entry_copy(&copy,&entry)<0&&errno==EINVAL,
+		"noncanonical executable paths are rejected");
+	entry.program="/kifs/bin/no-such-registered-program";errno=0;
+	check(gui_app_registry_entry_copy(&copy,&entry)<0&&errno==ENOENT,
+		"missing executable paths are rejected");
+	entry.program="/kifs/bin/open";entry.icon="";errno=0;
+	check(gui_app_registry_entry_copy(&copy,&entry)<0&&errno==EINVAL,
+		"empty optional display metadata is rejected");
+	entry.icon=NULL;
+	entry.media_types=duplicates;entry.media_type_count=2;errno=0;
+	check(gui_app_registry_entry_copy(&copy,&entry)<0&&errno==EEXIST,
+		"duplicate MIME declarations are rejected consistently");
+	entry.media_types=types;entry.media_type_count=1;
+	if((fd=mkstemp(untrusted))>=0){
+		int owned=fchmod(fd,0700)==0&&fchown(fd,1001,1001)==0;
+		close(fd);entry.program=untrusted;errno=0;
+		check(owned&&gui_app_registry_entry_copy(&copy,&entry)<0&&errno==EACCES,
+			"non-root-owned executable paths are rejected");
+		unlink(untrusted);
+	}else check(false,"create a non-root-owned executable-path fixture");
+}
+
+static bool write_entry_file(const char*path,const char*contents){
+	FILE*file=fopen(path,"w");
+	if(!file)return false;
+	bool ok=fputs(contents,file)>=0;
+	if(fclose(file)<0)ok=false;
+	return ok;
+}
+
+static void test_registry_xml_filter(void){
+	static const char valid[]=
+		"<?xml version=\"1.0\"?><application id=\"registry-test\"><name>Registry test</name>"
+		"<exec>/kifs/bin/open</exec></application>";
+	static const char unknown[]=
+		"<mime-info><application id=\"nested\"><name>Nested</name>"
+		"<exec>/kifs/bin/open</exec></application></mime-info>";
+	static const char malformed[]="<application id=\"broken\"><name>Broken</application>";
+	const char*directory="/tmp/app-registry-selftest";
+	gui_app_registry registry={0};
+	gui_app_registry_entry entry={0};
+	char valid_path[128],unknown_path[128],bad_path[128],link_path[128];
+	check(mkdir(directory,0700)==0,"create an application registry fixture directory");
+	snprintf(valid_path,sizeof(valid_path),"%s/10-valid.xml",directory);
+	snprintf(unknown_path,sizeof(unknown_path),"%s/20-unknown.xml",directory);
+	snprintf(bad_path,sizeof(bad_path),"%s/30-malformed.xml",directory);
+	snprintf(link_path,sizeof(link_path),"%s/15-symlink.xml",directory);
+	check(write_entry_file(valid_path,valid)&&write_entry_file(unknown_path,unknown),
+		"write application and unrelated XML fixtures");
+	errno=0;
+	check(symlink(valid_path,link_path)==0&&
+		gui_app_registry_entry_load(&entry,link_path)<0&&errno==ELOOP,
+		"application registry descriptors are not followed through symlinks");
+	gui_app_registry_entry_clear(&entry);unlink(link_path);
+	check(gui_app_registry_load_dir(&registry,directory)==0&&registry.count==1&&
+		!strcmp(registry.items[0].id,"registry-test"),
+		"the registry filters unrelated XML documents");
+	check(write_entry_file(bad_path,malformed)&&
+		gui_app_registry_load_dir(&registry,directory)<0&&errno==EINVAL,
+		"malformed application XML fails registry loading");
+	gui_app_registry_clear(&registry);
+	unlink(valid_path);unlink(unknown_path);unlink(bad_path);unlink(link_path);rmdir(directory);
+}
+
 static void test_registry_ipc(void){
 	static char*types[]={"application/json"};
 	static const char id[]="app-launcher-selftest";
 	gui_app_registry_entry entry={
-		.id=(char*)id,.name="Launcher test",.program="/bin/app-launcher-selftest",
+		.id=(char*)id,.name="Launcher test",.program="/kifs/bin/open",
 		.media_types=types,.media_type_count=1,
 	};
 	gui_app_registry registry={0};
@@ -276,6 +377,20 @@ static void test_registry_ipc(void){
 	check(gui_app_registry_set_default(&registry,"application/json",id)==0&&
 		gui_app_registry_get_default(&registry,"application/json",saved,sizeof(saved))==0&&
 		!strcmp(saved,id),"confd stores and validates a per-user default app ID");
+	if(geteuid()==0){
+		bool private_default,denied;
+		if(seteuid(1001)<0)check(false,"drop credentials for the IPCBus caller test");
+		else{
+			errno=0;
+			private_default=gui_app_registry_get_default(
+				&registry,"application/json",saved,sizeof(saved)
+			)<0&&errno==ENOENT;
+			errno=0;denied=gui_app_registry_register(&entry)<0&&errno==EACCES;
+			if(seteuid(0)<0)_exit(1);
+			check(private_default,"MIME defaults are scoped to the IPCBus caller UID");
+			check(denied,"unprivileged IPCBus peers cannot mutate the global registry");
+		}
+	}
 	check(gui_app_registry_delete_default("application/json")==0&&
 		gui_app_registry_unregister(id)==0&&gui_app_registry_query(&registry)==0&&
 		!gui_app_registry_find(&registry,id),
@@ -289,6 +404,8 @@ int main(void){
 	test_special_file_types();
 	test_custom_associations();
 	test_validation_and_errors();
+	test_registry_validation();
+	test_registry_xml_filter();
 	test_registry_ipc();
 	if(failures){printf("Application launcher selftest: %u failure(s)\n",failures);return 1;}
 	puts("Application launcher selftest: all checks passed");

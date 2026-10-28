@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <application id="file-manager" domain="file-manager">
 	<name>Files</name>
-	<exec>/bin/file-manager</exec>
+	<exec>/kifs/bin/file-manager</exec>
 	<icon>file-manager</icon>
 	<mimetype>inode/directory</mimetype>
 </application>

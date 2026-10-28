@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <application id="screen-test" domain="screen-test">
 	<name>Screen Test</name>
-	<exec>/bin/screen-test</exec>
+	<exec>/usr/bin/screen-test</exec>
 	<icon>screen-test</icon>
 </application>

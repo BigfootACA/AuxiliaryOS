@@ -12,6 +12,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
 #include<unistd.h>
 
 typedef struct registry_server registry_server;
@@ -96,16 +97,51 @@ static int registry_entry_add_type(gui_app_registry_entry*entry,const char*type)
 	return 0;
 }
 
+static int registry_program_validate(const char*program){
+	char*component;
+	const char*part;
+	struct stat status;
+	size_t length,used=1;
+	int result=-1,saved;
+	if(!program||program[0]!='/'||
+		(length=strnlen(program,GUI_APP_LAUNCHER_PATH_MAX))==0||
+		length>=GUI_APP_LAUNCHER_PATH_MAX){errno=EINVAL;return -1;}
+	if(!(component=malloc(GUI_APP_LAUNCHER_PATH_MAX)))return -1;
+	component[0]='/';component[1]=0;part=program+1;
+	for(const char*end=part;;end++)if(*end=='/'||!*end){
+		size_t count=(size_t)(end-part);
+		if(!count||(count==1&&part[0]=='.')||
+			(count==2&&part[0]=='.'&&part[1]=='.')){errno=EINVAL;break;}
+		if(used>1){
+			if(used+1U+count>=GUI_APP_LAUNCHER_PATH_MAX){errno=ENAMETOOLONG;break;}
+			component[used++]='/';
+		}else if(used+count>=GUI_APP_LAUNCHER_PATH_MAX){errno=ENAMETOOLONG;break;}
+		memcpy(component+used,part,count);used+=count;component[used]=0;
+		if(lstat(component,&status)<0)break;
+		if(!*end){
+			if(!S_ISREG(status.st_mode)||status.st_uid!=0||
+				!(status.st_mode&(S_IXUSR|S_IXGRP|S_IXOTH))){errno=EACCES;break;}
+			result=0;break;
+		}
+		if(!S_ISDIR(status.st_mode)){errno=EACCES;break;}
+		part=end+1;
+		if(!*part){errno=EINVAL;break;}
+	}
+	saved=errno;free(component);errno=saved;return result;
+}
+
 int gui_app_registry_entry_copy(
 	gui_app_registry_entry*copy,const gui_app_registry_entry*entry
 ){
-	if(!copy||!entry||!gui_app_registry_id_valid(entry->id)||!entry->name||
-		!entry->name[0]||!entry->program||entry->program[0]!='/'||
-		strnlen(entry->program,GUI_APP_LAUNCHER_PATH_MAX)>=GUI_APP_LAUNCHER_PATH_MAX||
-		(entry->domain&&strnlen(entry->domain,GUI_APP_REGISTRY_ID_MAX)>=GUI_APP_REGISTRY_ID_MAX)||
-		(entry->icon&&strnlen(entry->icon,GUI_APP_REGISTRY_ID_MAX)>=GUI_APP_REGISTRY_ID_MAX)||
+	if(!copy||!entry){errno=EINVAL;return -1;}
+	if(!gui_app_registry_id_valid(entry->id)||!entry->name||!entry->name[0]||
+		(entry->domain&&(!entry->domain[0]||
+			strnlen(entry->domain,GUI_APP_REGISTRY_ID_MAX)>=GUI_APP_REGISTRY_ID_MAX))||
+		(entry->icon&&(!entry->icon[0]||
+			strnlen(entry->icon,GUI_APP_REGISTRY_ID_MAX)>=GUI_APP_REGISTRY_ID_MAX))||
 		entry->media_type_count>64U||
 		(entry->media_type_count&&!entry->media_types)){errno=EINVAL;return -1;}
+	if(registry_program_validate(entry->program)<0)return -1;
 	*copy=(gui_app_registry_entry){0};
 	if(!(copy->id=strdup(entry->id))||!(copy->name=strdup(entry->name))||
 		!(copy->program=strdup(entry->program))||
@@ -164,29 +200,42 @@ bool gui_app_registry_handles(
 	return false;
 }
 
-static const char*registry_xml_text(mxml_node_t*element,const char*tag){
-	mxml_node_t*node=mxmlFindElement(element,element,tag,NULL,NULL,MXML_DESCEND_FIRST);
-	const char*text=node?mxmlGetOpaque(node):NULL;
-	return text&&text[0]?text:NULL;
-}
-
 static const char*registry_element_text(mxml_node_t*element){
 	for(mxml_node_t*child=mxmlGetFirstChild(element);child;child=mxmlGetNextSibling(child))
 		if(mxmlGetType(child)==MXML_OPAQUE)return mxmlGetOpaque(child);
 	return NULL;
 }
 
+static const char*registry_xml_text(mxml_node_t*element,const char*tag){
+	for(mxml_node_t*child=mxmlGetFirstChild(element);child;child=mxmlGetNextSibling(child))
+		if(mxmlGetType(child)==MXML_ELEMENT&&
+			!strcmp(mxmlGetElement(child),tag))return registry_element_text(child);
+	return NULL;
+}
+
+static mxml_node_t*registry_document_element(mxml_node_t*tree){
+	const char*name=mxmlGetElement(tree);
+	mxml_node_t*root=tree;
+	if(name&&name[0]=='?'){
+		root=mxmlGetFirstChild(tree);
+		while(root&&mxmlGetType(root)!=MXML_ELEMENT)root=mxmlGetNextSibling(root);
+	}
+	return root;
+}
+
 int gui_app_registry_entry_load(gui_app_registry_entry*entry,const char*path){
 	mxml_node_t*tree,*root;
-	FILE*file;
 	const char*id,*name,*program,*domain,*icon;
 	gui_app_registry_entry parsed={0};
-	int saved;
+	int fd,status,saved;
 	if(!entry||!path){errno=EINVAL;return -1;}
-	if(!(file=fopen(path,"r")))return -1;
-	tree=mxmlLoadFile(NULL,file,MXML_OPAQUE_CALLBACK);fclose(file);
-	if(!tree){errno=EINVAL;return -1;}
-	root=mxmlFindElement(tree,tree,"application",NULL,NULL,MXML_DESCEND_FIRST);
+	if((fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0)return -1;
+	tree=mxmlLoadFdStatus(NULL,fd,MXML_OPAQUE_CALLBACK,&status);close(fd);
+	if(!tree||status!=1){if(tree)mxmlDelete(tree);errno=EINVAL;return -1;}
+	root=registry_document_element(tree);
+	if(!root||strcmp(mxmlGetElement(root),"application")){
+		errno=ENOMSG;goto fail;
+	}
 	id=root?mxmlElementGetAttr(root,"id"):NULL;
 	domain=root?mxmlElementGetAttr(root,"domain"):NULL;
 	name=root?registry_xml_text(root,"name"):NULL;
@@ -248,8 +297,10 @@ int gui_app_registry_load_dir(gui_app_registry*registry,const char*path){
 			if(snprintf(filename,GUI_APP_LAUNCHER_PATH_MAX,"%s/%s",path,item->name)>=
 				(int)GUI_APP_LAUNCHER_PATH_MAX){result=-1,errno=ENAMETOOLONG;break;}
 			if(gui_app_registry_entry_load(&entry,filename)<0){
-				fprintf(stderr,"app-registry: %s: %s\n",filename,strerror(errno));
-				continue;
+				saved=errno;
+				if(saved==ENOMSG)continue;
+				fprintf(stderr,"app-registry: %s: %s\n",filename,strerror(saved));
+				errno=saved;result=-1;break;
 			}
 			if(gui_app_registry_add(registry,&entry)<0){
 				gui_app_registry_entry_clear(&entry);result=-1;break;
@@ -459,6 +510,10 @@ static int32_t registry_reply(ipcbus_call*call,int32_t status){
 	return 0;
 }
 
+static bool registry_peer_is_system(const ipcbus_message*message){
+	return message&&message->uid==0;
+}
+
 static void registry_changed(registry_server*server,const char*operation,const char*id){
 	ipcbus_writer writer;
 	ipcbus_writer_init(&writer,NULL,0);
@@ -492,7 +547,7 @@ static int32_t registry_dispatch(
 	registry_server*server=method->server;
 	int result=-1,saved;
 	(void)bus;
-	if(message->uid)return registry_reply(call,-EACCES);
+	if(!registry_peer_is_system(message))return registry_reply(call,-EACCES);
 	if(!strcmp(method->name,"Register")){
 		gui_app_registry_entry entry={0};
 		char id[GUI_APP_REGISTRY_ID_MAX];

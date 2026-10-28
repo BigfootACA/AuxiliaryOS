@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <application id="xml-demo" domain="xml-demo">
 	<name>XML UI Demo</name>
-	<exec>/bin/xml-demo</exec>
+	<exec>/usr/bin/xml-demo</exec>
 	<icon>application</icon>
 </application>

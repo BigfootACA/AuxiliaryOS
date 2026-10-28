@@ -333,11 +333,20 @@ const char*gui_mime_detect(
 	const void*sample_data,size_t sample_size
 ){
 	const uint8_t*sample=sample_data;
-	gui_mime_type*types=database?database->types:NULL;
-	const char*base,*magic_type=NULL,*glob_type=NULL;
+	const gui_mime_type*types;
+	const char*base,*magic_type=NULL,*glob_type=NULL,*fallback=NULL;
 	unsigned magic_priority=0,glob_weight=0;
-	if(!database||!path||sample_size>GUI_MIME_SAMPLE_MAX||
-		(sample_size&&!sample_data))return "application/octet-stream";
+	if(!database||!path||!path[0]){errno=EINVAL;return NULL;}
+	if(sample_size>GUI_MIME_SAMPLE_MAX){errno=E2BIG;return NULL;}
+	if(sample_size&&!sample_data){errno=EINVAL;return NULL;}
+	if(!database->types||!database->count){errno=EINVAL;return NULL;}
+	types=database->types;
+	for(size_t index=0;index<database->count;index++){
+		if(!gui_mime_type_valid(types[index].name)){errno=EINVAL;return NULL;}
+		if(types[index].name&&!strcmp(types[index].name,"application/octet-stream"))
+			fallback=types[index].name;
+	}
+	if(!fallback){errno=EINVAL;return NULL;}
 	base=strrchr(path,'/');base=base?base+1:path;
 	for(size_t index=0;index<database->count;index++){
 		for(size_t match=0;match<types[index].magic_count;match++)
@@ -355,5 +364,5 @@ const char*gui_mime_detect(
 				glob_weight=types[index].globs[glob].weight;
 				glob_type=types[index].name;
 			}
-	return glob_type?:"application/octet-stream";
+	return glob_type?:fallback;
 }

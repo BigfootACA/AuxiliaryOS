@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <application id="lvgl-benchmark" domain="lvgl-benchmark">
 	<name>LVGL Benchmark</name>
-	<exec>/bin/lvgl-benchmark</exec>
+	<exec>/usr/bin/lvgl-benchmark</exec>
 	<icon>lvgl-benchmark</icon>
 </application>

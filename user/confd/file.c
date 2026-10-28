@@ -228,15 +228,14 @@ static int compare(const void*a,const void*b){
 	return strcmp(*(char*const*)a,*(char*const*)b);
 }
 
-static __attribute__((noinline)) int load_directory(confd_store*s,const char*path,
-	bool defaults,bool include,unsigned depth,size_t*bytes){
+static __attribute__((noinline)) int load_directory_fd(confd_store*s,const char*path,
+	int fd,bool defaults,bool include,unsigned depth,size_t*bytes){
 	struct entry{uint64_t ino;int64_t off;uint16_t reclen;uint8_t type;char name[];};
 	union{uint64_t align;char bytes[1024];}buf;
 	char**names=NULL;
 	size_t count=0;
 	ssize_t n;
-	int fd,r=-1,saved;
-	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return -1;
+	int r=-1,saved;
 	while((n=getdents64(fd,buf.bytes,sizeof(buf.bytes)))>0){
 		for(ssize_t off=0;off<n;){
 			struct entry*d=(void*)(buf.bytes+off);
@@ -266,18 +265,22 @@ done:
 
 static int load_path(confd_store*s,const char*path,const char*format,bool defaults,bool include,unsigned depth,size_t*bytes){
 	struct stat st;
-	FILE*file;
-	char*text;
+	FILE*file=NULL;
+	char*text=NULL;
 	size_t n;
-	int r=-1,saved;
+	int fd=-1,r=-1,saved;
 	if(depth>=8){errno=ELOOP;return -1;}
-	if(stat(path,&st)<0)return -1;
-	if(S_ISDIR(st.st_mode))return load_directory(s,path,defaults,include,depth,bytes);
-	if(!S_ISREG(st.st_mode)){errno=EINVAL;return -1;}
-	if(!(format=file_format(path,format)))return -1;
-	if(st.st_size<0||(uint64_t)st.st_size>CONFD_MAX_TEXT-*bytes){errno=E2BIG;return -1;}
-	if(!(file=fopen(path,"r")))return -1;
-	if(!(text=malloc((size_t)st.st_size+2))){fclose(file);return -1;}
+	if((fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW))<0)return -1;
+	if(fstat(fd,&st)<0)goto done;
+	if(S_ISDIR(st.st_mode)){
+		r=load_directory_fd(s,path,fd,defaults,include,depth,bytes);fd=-1;goto done;
+	}
+	if(!S_ISREG(st.st_mode)){errno=EINVAL;goto done;}
+	if(!(format=file_format(path,format)))goto done;
+	if(st.st_size<0||(uint64_t)st.st_size>CONFD_MAX_TEXT-*bytes){errno=E2BIG;goto done;}
+	if(!(file=fdopen(fd,"r")))goto done;
+	fd=-1;
+	if(!(text=malloc((size_t)st.st_size+2)))goto done;
 	n=fread(text,1,(size_t)st.st_size+1,file);
 	if(ferror(file)){errno=EIO;goto done;}
 	if(n!=(size_t)st.st_size||memchr(text,0,n)){errno=EINVAL;goto done;}
@@ -285,7 +288,11 @@ static int load_path(confd_store*s,const char*path,const char*format,bool defaul
 	r=!strcmp(format,"conf")?conf_text(s,text,path,defaults,include,depth,bytes):
 		document(s,text,n,format,defaults,include);
 done:
-	saved=errno;explicit_bzero(text,(size_t)st.st_size+2);free(text);fclose(file);errno=saved;return r;
+	saved=errno;
+	if(text){explicit_bzero(text,(size_t)st.st_size+2);free(text);}
+	if(file)fclose(file);
+	if(fd>=0)close(fd);
+	errno=saved;return r;
 }
 
 int confd_load(confd_store*s,const char*path,const char*format,bool defaults,bool include){

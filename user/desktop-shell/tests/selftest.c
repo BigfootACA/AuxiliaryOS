@@ -140,7 +140,7 @@ static void test_launcher_entries(void){
 	static const char entry[]=
 		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 		"<application id=\"file-manager\" domain=\"file-manager\">\n"
-		"\t<name>Files</name>\n\t<exec>/bin/file-manager</exec>\n\t<icon>folder</icon>\n"
+		"\t<name>Files</name>\n\t<exec>/kifs/bin/file-manager</exec>\n\t<icon>folder</icon>\n"
 		"\t<mimetype>application/json</mimetype>\n"
 		"</application>\n";
 	desktop_shell_launcher_apps apps={0};
@@ -148,9 +148,9 @@ static void test_launcher_entries(void){
 	check(file&&fputs(entry,file)>=0&&fclose(file)==0,"write an application entry");
 	check(desktop_shell_launcher_apps_load(&apps,"/tmp/shell-entry.xml")==0&&apps.count==1&&
 		!strcmp(apps.items[0].id,"file-manager")&&
-		!strcmp(apps.items[0].name,"Files")&&!strcmp(apps.items[0].program,"/bin/file-manager")&&
-		apps.items[0].media_type_count==1&&
-		!strcmp(apps.items[0].media_types[0],"application/json")&&
+		!strcmp(apps.items[0].name,"Files")&&!strcmp(apps.items[0].program,"/kifs/bin/file-manager")&&
+		apps.items[0].mime_type_count==1&&
+		!strcmp(apps.items[0].mime_types[0],"application/json")&&
 		!strcmp(apps.items[0].domain,"file-manager")&&!strcmp(apps.items[0].icon,"folder"),
 		"an XML entry gives the name, program, domain and icon");
 	(void)setlocale(LC_MESSAGES,"zh_CN");
@@ -166,7 +166,7 @@ static void test_launcher_entries(void){
 		"a missing entry adds nothing");
 	{
 		static char padding[4096];
-		const char*prefix="<?xml version=\"1.0\"?><application><!--";
+		const char*prefix="<?xml version=\"1.0\"?><application id=\"text-editor\"><!--";
 		const char*suffix="--><name>";
 		size_t length=4095U-strlen(prefix)-strlen(suffix);
 		memset(padding,'x',length);
@@ -174,14 +174,15 @@ static void test_launcher_entries(void){
 		if(file){
 			check(fputs(prefix,file)>=0&&fwrite(padding,1,length,file)==length&&
 				fputs(suffix,file)>=0&&
-				fputs("文件</name><exec>/bin/text-editor</exec>"
+				fputs("文件</name><exec>/kifs/bin/text-editor</exec>"
 					"</application>",file)>=0,
 				"write an entry with a split UTF-8 character");
 			fclose(file);
 		}
 		check(file&&desktop_shell_launcher_apps_load(&apps,"/tmp/shell-entry.xml")==0&&
-			apps.count==2&&!strcmp(apps.items[1].name,"文件")&&
-			!strcmp(apps.items[1].program,"/bin/text-editor"),
+			apps.count==2&&apps.items[1].name&&
+			!strcmp(apps.items[1].name,"文件")&&apps.items[1].program&&
+			!strcmp(apps.items[1].program,"/kifs/bin/text-editor"),
 			"application entries preserve UTF-8 across a buffered read boundary");
 	}
 	unlink("/tmp/shell-entry.xml");

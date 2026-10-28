@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <application id="boot-config" domain="boot-config">
 	<name>Boot Configuration</name>
-	<exec>/bin/boot-config</exec>
+	<exec>/kifs/bin/boot-config</exec>
 	<icon>bootmenu</icon>
 </application>

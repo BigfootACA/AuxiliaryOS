@@ -4,6 +4,7 @@
 
 import argparse
 from importlib.util import module_from_spec, spec_from_file_location
+import json
 from pathlib import Path
 import time
 
@@ -20,6 +21,9 @@ def wait_dialog(guest):
 	while time.monotonic() < deadline:
 		try:
 			last = guest.call(WM, "List", {"system": True})
+		except json.JSONDecodeError:
+			time.sleep(0.1)
+			continue
 		except RuntimeError as error:
 			if "TryAgain" not in str(error):
 				raise
@@ -57,12 +61,19 @@ def run(build, output):
 		print(f"PASS: focused Open with dialog captured at {path}", flush=True)
 		guest.call(WM, "InjectKey", {"code": 1, "pressed": True})
 		guest.call(WM, "InjectKey", {"code": 1, "pressed": False})
+		closed = False
 		for _ in range(100):
-			windows = guest.call(WM, "List", {"system": True})
+			try:
+				windows = guest.call(WM, "List", {"system": True})
+			except json.JSONDecodeError:
+				time.sleep(0.1)
+				continue
 			if not any(window["title"] == "Open with" for window in windows):
+				closed = True
 				break
 			time.sleep(0.1)
-		guest.poweroff()
+		if not closed:
+			raise AssertionError("Open with stayed open after Escape")
 	finally:
 		guest.close()
 

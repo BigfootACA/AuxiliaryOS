@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <application id="registry-editor" domain="registry-editor">
 	<name>Registry Editor</name>
-	<exec>/bin/registry-editor</exec>
+	<exec>/kifs/bin/registry-editor</exec>
 	<icon>settings</icon>
 </application>

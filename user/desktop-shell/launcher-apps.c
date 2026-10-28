@@ -211,8 +211,11 @@ int desktop_shell_launcher_apps_load_dir(desktop_shell_launcher_apps*apps,const 
 		qsort(names,count,sizeof(*names),desktop_shell_launcher_name_order);
 		for(size_t index=0;index<count;index++){
 			if(snprintf(path,sizeof(path),"%s/%s",dir,names[index])>=(int)sizeof(path))continue;
-			if(desktop_shell_launcher_apps_load(apps,path)<0)
+			if(desktop_shell_launcher_apps_load(apps,path)<0){
+				if(errno==ENOMSG)continue;
 				fprintf(stderr,"desktop-shell: %s: %s\n",path,strerror(errno));
+				result=-1;break;
+			}
 		}
 	}
 	done:

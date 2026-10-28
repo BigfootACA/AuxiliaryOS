@@ -9,7 +9,7 @@ test-locales := $(filter-out $(initramfs-locales),$(user-mo-files))
 initramfs-deps := $(initramfs-icons) \
 	$(wildcard $(TOPDIR)/data/mime/packages/*.xml) \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
-		$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/demo.xml,\
+		$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/%,\
 		$(wildcard $(TOPDIR)/user/*/*.xml)) \
 	$(initramfs-locales) $(KCONFIG_AUTOCONFIG) $(libc-undefined-check)
 ifeq ($(CONFIG_MODULES),y)
@@ -37,8 +37,7 @@ test-units := $(filter-out $(TOPDIR)/user/esysmgr/units/modules.yaml,$(test-unit
 endif
 test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-programs))) \
 	$(O)/kernel/tests/task/smbios-external.dtb \
-	$(test-units) $(test-locales) $(wildcard $(TOPDIR)/user/touch-test/*.xml \
-		$(TOPDIR)/user/screen-test/*.xml $(TOPDIR)/user/lvgl-benchmark/*.xml) \
+	$(test-units) $(test-locales) \
 	$(TOPDIR)/data/icons/lvgl-benchmark.svg
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
 test-initramfs-deps += $(addprefix $(O)/user/,$(addsuffix .stripped.elf,pkgd pkg pkgd-launch))
@@ -121,8 +120,6 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@cp $(O)/user/libdlopen-user.so $(TEST_INITRAMFS_DIR)/.local/lib/
 	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/share/script-tests
 	@cp $(script-test-sources) $(TEST_INITRAMFS_DIR)/usr/share/script-tests/
-	@cp $(filter $(TOPDIR)/user/%,$(filter %.xml,$(test-initramfs-deps))) \
-		$(TEST_INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
 	@cp $(filter $(TOPDIR)/data/icons/%,$(test-initramfs-deps)) \
 		$(TEST_INITRAMFS_DIR)/usr/share/icons/auxiliaryos/
 	@(cd $(O)/locale && cp --parents $(patsubst $(O)/locale/%,%,$(test-locales)) $(TEST_INITRAMFS_DIR)/usr/share/locale/)

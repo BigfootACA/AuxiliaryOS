@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <application id="image-viewer" domain="image-viewer">
 	<name>Image Viewer</name>
-	<exec>/bin/image-viewer</exec>
+	<exec>/kifs/bin/image-viewer</exec>
 	<icon>image-viewer</icon>
 	<mimetype>image/bmp</mimetype>
 	<mimetype>image/gif</mimetype>
