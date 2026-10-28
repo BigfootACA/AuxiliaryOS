@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/ {
+	regulators {
+		vreg_l1a_0p875: regulator-l1a {
+			compatible = "regulator-fixed";
+			regulator-name = "test-l1a";
+		};
+
+		vreg_l2a_1p2: regulator-l2a {
+			compatible = "regulator-fixed";
+			regulator-name = "test-l2a";
+		};
+
+		vreg_lvs2a_1p8: regulator-lvs2a {
+			compatible = "regulator-fixed";
+			regulator-name = "test-lvs2a";
+		};
+	};
+};

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+#include <dt-bindings/gpio/gpio.h>
+#include "clocks-provider.dtsi"
+#include "sm8750.dtsi"
