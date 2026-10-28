@@ -39,7 +39,8 @@ static const net_device_ops ieee80211_netdev_ops={
 
 struct ieee80211_hw*ieee80211_alloc_hw(size_t priv_size,const struct ieee80211_ops*ops){
 	struct ieee80211_local*l;
-	if(!ops||!ops->start||!ops->stop||!ops->tx||!ops->config||priv_size>SIZE_MAX-sizeof(*l))return NULL;
+	if(!ops||!ops->start||!ops->stop||!ops->tx||!ops->config||
+		(!!ops->hw_scan!=!!ops->cancel_hw_scan)||priv_size>SIZE_MAX-sizeof(*l))return NULL;
 	if(!(l=zalloc(sizeof(*l)+priv_size)))return NULL;
 	l->hw.priv=l+1;
 	l->ops=ops;

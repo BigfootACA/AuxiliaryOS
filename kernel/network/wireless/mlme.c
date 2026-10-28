@@ -5,7 +5,7 @@ int cfg80211_authenticate(struct wireless_dev*d,struct cfg80211_auth_request*req
 	struct wiphy*p=d->wiphy;
 	int r;
 	bool continuation=d->state==CFG80211_AUTHENTICATING&&d->auth_type==3&&req->auth_type==3;
-	if(p->scanning||(d->state!=CFG80211_IDLE&&!continuation))return EBUSY;
+	if(p->reg_pending||p->scanning||(d->state!=CFG80211_IDLE&&!continuation))return EBUSY;
 	if(!req->bss||!p->ops->auth)return EINVAL;
 	if(req->auth_type>=32||!(p->auth_types&(1U<<req->auth_type)))return EOPNOTSUPP;
 	const struct ieee80211_channel*c=ieee80211_get_channel(p,req->bss->freq);
@@ -30,6 +30,7 @@ int cfg80211_authenticate(struct wireless_dev*d,struct cfg80211_auth_request*req
 
 int cfg80211_associate(struct wireless_dev*d,struct cfg80211_assoc_request*req){
 	int r;
+	if(d->wiphy->reg_pending)return EBUSY;
 	if(d->state!=CFG80211_AUTHENTICATED)return ENOTCONN;
 	if(!d->wiphy->ops->assoc)return EOPNOTSUPP;
 	if(!req->bss||memcmp(req->bss->bssid,d->bss.bssid,6)||req->bss->freq!=d->bss.freq||

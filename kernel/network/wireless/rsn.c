@@ -15,6 +15,7 @@ struct cfg80211_rsn{
 	int error;
 	uint8_t ssid[32],credential[255],pmk[32],pmkid[16],ptk[48];
 	size_t ssid_len,credential_len;
+	uint32_t frequency;
 	uint8_t anonce[32],snonce[32],replay[8],m1_replay[8],m3_replay[8];
 	uint8_t ie[64],ap_ie[257],token[256];
 	size_t ie_len,ap_ie_len,token_len;
@@ -82,7 +83,8 @@ static int rsn_scan(struct wireless_dev*d){
 	memcpy(req.ssid,s->ssid,s->ssid_len);
 	for(size_t i=0;i<d->wiphy->n_channels;i++){
 		const struct ieee80211_channel*c=&d->wiphy->channels[i];
-		if(!(c->flags&(IEEE80211_CHAN_DISABLED|IEEE80211_CHAN_NO_IR)))req.freqs[req.n_channels++]=c->center_freq;
+		if((!s->frequency||s->frequency==c->center_freq)&&
+			!(c->flags&(IEEE80211_CHAN_DISABLED|IEEE80211_CHAN_NO_IR)))req.freqs[req.n_channels++]=c->center_freq;
 	}
 	s->phase=RSN_SCAN;s->attempts++;
 	int r=cfg80211_start_scan(d->wiphy,&req);
@@ -139,11 +141,19 @@ int cfg80211_rsn_connect(struct wireless_dev*d,ipcbus_view req){
 	if(h2e&&mode!=RSN_SAE)return EINVAL;
 	v=ipcbus_view_get(req,"reconnect");
 	if(v.at&&!ipcbus_view_bool(v,&reconnect))return EINVAL;
+	int64_t frequency=0;
+	v=ipcbus_view_get(req,"frequency");
+	if(v.at){
+		if(!ipcbus_view_int(v,&frequency)||frequency<=0||frequency>UINT32_MAX)return EINVAL;
+		const struct ieee80211_channel*c=ieee80211_get_channel(d->wiphy,frequency);
+		if(!c||(c->flags&(IEEE80211_CHAN_DISABLED|IEEE80211_CHAN_NO_IR)))return EACCES;
+	}
 	if(d->state!=CFG80211_IDLE||d->wiphy->scanning)return EBUSY;
 	if(!d->rsn&&!(d->rsn=zalloc(sizeof(*d->rsn))))return ENOMEM;
 	cfg80211_rsn_stop(d);
 	struct cfg80211_rsn*s=d->rsn;
 	s->security=mode;s->enabled=true;s->reconnect=reconnect;s->h2e=h2e;s->raw_pmk=raw;
+	s->frequency=frequency;
 	memcpy(s->ssid,ssid,s->ssid_len=len);
 	if(key)memcpy(s->credential,key,s->credential_len=key_len);
 	int r=rsn_scan(d);
@@ -229,7 +239,7 @@ void cfg80211_rsn_scan_done(struct wireless_dev*d,bool aborted){
 	for(size_t i=0;i<d->wiphy->n_bss;i++){
 		struct cfg80211_bss*b=&d->wiphy->bss[i];
 		bool pmf=false;
-		if(b->ssid_len!=s->ssid_len||memcmp(b->ssid,s->ssid,s->ssid_len)||
+		if((s->frequency&&s->frequency!=b->freq)||b->ssid_len!=s->ssid_len||memcmp(b->ssid,s->ssid,s->ssid_len)||
 			timer_read_milliseconds()-b->seen>=30000||!rsn_profile(s,b,&pmf))continue;
 		const struct ieee80211_channel*c=ieee80211_get_channel(d->wiphy,b->freq);
 		if(!c||(c->flags&(IEEE80211_CHAN_DISABLED|IEEE80211_CHAN_NO_IR))||(pmf&&!d->wiphy->mfp))continue;

@@ -5,6 +5,7 @@ int ieee80211_tx_ethernet(struct ieee80211_local*l,const uint8_t*data,size_t len
 	static const uint8_t snap[]={0xaa,0xaa,3,0,0,0};
 	struct sk_buff*skb;
 	struct wireless_dev*d=&l->wdev;
+	if(l->hw.wiphy->reg_pending)return EBUSY;
 	if(len<14||len>1514||memcmp(data+6,l->vif.addr,6))return EINVAL;
 	bool eapol=data[12]==0x88&&data[13]==0x8e;
 	if(control!=eapol)return EACCES;
@@ -19,7 +20,7 @@ int ieee80211_tx_ethernet(struct ieee80211_local*l,const uint8_t*data,size_t len
 		if(!(skb=ieee80211_mgmt_frame(l,IEEE80211_FTYPE_DATA|IEEE80211_FCTL_TODS,l->vif.bssid,data,len-14+8)))return ENOMEM;
 		memcpy(skb->data+24,snap,6);
 		memcpy(skb->data+30,data+12,len-12);
-		if(d->privacy&&l->keys[0].valid){
+		if(d->privacy&&!control&&l->keys[0].valid){
 			int r=ieee80211_ccmp_encrypt(&l->keys[0],skb);
 			if(r){kfree_skb(skb);return r;}
 		}

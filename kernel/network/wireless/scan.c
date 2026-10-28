@@ -59,7 +59,7 @@ struct cfg80211_bss*cfg80211_get_bss(struct wiphy*p,const uint8_t*bssid,uint32_t
 int cfg80211_start_scan(struct wiphy*p,const struct cfg80211_scan_request*req){
 	int r;
 	if(!p->ops->scan)return EOPNOTSUPP;
-	if(p->scanning||p->wdev->state!=CFG80211_IDLE)return EBUSY;
+	if(p->reg_pending||p->scanning||p->wdev->state!=CFG80211_IDLE)return EBUSY;
 	if(!req->n_channels||req->n_channels>CFG80211_MAX_CHANNELS||
 		req->ssid_len>IEEE80211_MAX_SSID_LEN)return EINVAL;
 	for(size_t i=0;i<req->n_channels;i++){

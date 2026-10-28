@@ -73,6 +73,8 @@ enum cfg80211_sta_state{
 
 /* Callbacks and notifications run in task context with wiphy->lock held. */
 struct cfg80211_ops{
+	int(*set_country)(struct wiphy*wiphy,const uint8_t alpha2[2]);
+	int(*set_indoor)(struct wiphy*wiphy,bool indoor);
 	int(*scan)(struct wiphy*wiphy,struct cfg80211_scan_request*request);
 	void(*abort_scan)(struct wiphy*wiphy);
 	int(*auth)(struct wiphy*wiphy,struct wireless_dev*wdev,struct cfg80211_auth_request*req);
@@ -113,6 +115,11 @@ struct wiphy{
 	struct wiphy*next;
 	unsigned index;
 	bool registered,closing,scanning;
+	bool reg_pending,reg_requested,indoor;
+	uint8_t country[2],requested_country[2];
+	int reg_status;
+	uint64_t reg_generation;
+	struct ieee80211_channel reg_channels[CFG80211_MAX_CHANNELS];
 	char name[16];
 	uint8_t perm_addr[6];
 	const struct ieee80211_channel*channels;
@@ -145,4 +152,12 @@ extern void cfg80211_mgmt_timeout(struct wireless_dev*wdev);
 extern void cfg80211_rx_control_port(struct wireless_dev*wdev,const uint8_t*frame,size_t len);
 extern void cfg80211_rx_mgmt(struct wireless_dev*wdev,const uint8_t*frame,size_t len);
 extern void cfg80211_update_state(struct wireless_dev*wdev);
+extern bool cfg80211_valid_country(const uint8_t alpha2[2]);
+extern int cfg80211_set_country(struct wiphy*wiphy,const uint8_t alpha2[2]);
+extern int cfg80211_set_indoor(struct wiphy*wiphy,bool indoor);
+extern void cfg80211_regulatory_block(struct wiphy*wiphy);
+extern int cfg80211_regulatory_update(struct wiphy*wiphy,const struct ieee80211_channel*channels,
+	size_t count,const uint8_t alpha2[2]);
+extern void cfg80211_regulatory_done(struct wiphy*wiphy,int status);
+extern void cfg80211_regulatory_timeout(struct wiphy*wiphy);
 #endif

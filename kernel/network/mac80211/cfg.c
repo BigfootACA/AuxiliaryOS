@@ -1,6 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"ieee80211_i.h"
 
+static int ieee80211_set_country(struct wiphy*p,const uint8_t alpha2[2]){
+	struct ieee80211_local*l=p->priv;
+	return l->ops->set_country?l->ops->set_country(&l->hw,alpha2):EOPNOTSUPP;
+}
+
+static int ieee80211_set_indoor(struct wiphy*p,bool indoor){
+	struct ieee80211_local*l=p->priv;
+	return l->ops->set_indoor?l->ops->set_indoor(&l->hw,indoor):EOPNOTSUPP;
+}
+
 static int ieee80211_del_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,bool pairwise){
 	struct ieee80211_local*l=p->priv;
 	if(index>=8||(pairwise&&index))return EINVAL;
@@ -61,6 +71,8 @@ static int ieee80211_control_port_tx(struct wiphy*p,struct wireless_dev*d,const 
 }
 
 const struct cfg80211_ops mac80211_config_ops={
+	.set_country=ieee80211_set_country,
+	.set_indoor=ieee80211_set_indoor,
 	.scan=ieee80211_scan,.abort_scan=ieee80211_abort_scan,
 	.auth=ieee80211_mgd_auth,.assoc=ieee80211_mgd_assoc,.disconnect=ieee80211_mgd_deauth,
 	.add_key=ieee80211_add_key,.del_key=ieee80211_del_key,.set_station=ieee80211_set_station,

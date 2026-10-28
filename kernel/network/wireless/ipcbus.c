@@ -24,6 +24,12 @@ static void cfg80211_state_value(struct wireless_dev*d,ipcbus_writer*w){
 	ipcbus_write_key(w,"scanning");ipcbus_write_bool(w,d->wiphy->scanning);
 	ipcbus_write_key(w,"scan_cookie");ipcbus_write_int(w,d->wiphy->scan_cookie);
 	ipcbus_write_key(w,"scan_generation");ipcbus_write_int(w,d->wiphy->scan_generation);
+	ipcbus_write_key(w,"country");ipcbus_write_stringn(w,(const char*)d->wiphy->country,2);
+	ipcbus_write_key(w,"indoor");ipcbus_write_bool(w,d->wiphy->indoor);
+	ipcbus_write_key(w,"requested_country");ipcbus_write_stringn(w,(const char*)d->wiphy->requested_country,2);
+	ipcbus_write_key(w,"regulatory_pending");ipcbus_write_bool(w,d->wiphy->reg_pending);
+	ipcbus_write_key(w,"regulatory_status");ipcbus_write_int(w,d->wiphy->reg_status);
+	ipcbus_write_key(w,"regulatory_generation");ipcbus_write_int(w,d->wiphy->reg_generation);
 	ipcbus_write_key(w,"ifname");ipcbus_write_string(w,d->netdev->name);
 	ipcbus_write_key(w,"address");ipcbus_write_blob(w,d->netdev->dev_addr,6);
 	ipcbus_write_key(w,"bssid");ipcbus_write_blob(w,d->bss.bssid,6);
@@ -157,7 +163,7 @@ out:
 enum cfg80211_bus_op{
 	BUS_CLAIM,BUS_RELEASE,BUS_SCAN,BUS_RESULTS,BUS_AUTH,BUS_ASSOC,BUS_CONNECT,
 	BUS_DISCONNECT,BUS_NEW_KEY,BUS_DEL_KEY,BUS_STATION,BUS_CONTROL,BUS_FRAME,
-	BUS_STATUS,
+	BUS_STATUS,BUS_COUNTRY,BUS_INDOOR,
 };
 
 static int cfg80211_bus_mlme(struct wireless_dev*d,ipcbus_view req,enum cfg80211_bus_op op){
@@ -241,6 +247,19 @@ static int cfg80211_bus_call(ipcbus_kcall*call,void*priv,enum cfg80211_bus_op op
 		ipcbus_writer_init(&w,NULL,0);cfg80211_state_value(d,&w);
 		r=cfg80211_reply(call,&w);ipcbus_writer_fini(&w);goto out;
 	}
+	if(op==BUS_INDOOR){
+		bool indoor;
+		if(d->owner&&d->owner!=bus)r=EACCES;
+		else r=ipcbus_view_bool(ipcbus_view_get(req,"indoor"),&indoor)?cfg80211_set_indoor(p,indoor):EINVAL;
+		goto out;
+	}
+	if(op==BUS_COUNTRY){
+		size_t len;
+		const char*alpha2=ipcbus_view_string(ipcbus_view_get(req,"alpha2"),&len);
+		if(d->owner&&d->owner!=bus)r=EACCES;
+		else r=alpha2&&len==2?cfg80211_set_country(p,(const uint8_t*)alpha2):EINVAL;
+		goto out;
+	}
 	if((d->owner&&d->owner!=bus)||(!d->owner&&op!=BUS_SCAN&&op!=BUS_CONNECT&&op!=BUS_DISCONNECT)){r=EACCES;goto out;}
 	if(op==BUS_CONNECT&&!d->owner&&!ipcbus_view_get(req,"ssid").at){r=EACCES;goto out;}
 	if(op==BUS_RELEASE){
@@ -313,6 +332,8 @@ BUS_HANDLER(del_key,BUS_DEL_KEY)
 BUS_HANDLER(station,BUS_STATION)
 BUS_HANDLER(control,BUS_CONTROL)
 BUS_HANDLER(frame,BUS_FRAME)
+BUS_HANDLER(country,BUS_COUNTRY)
+BUS_HANDLER(indoor,BUS_INDOOR)
 
 static int cfg80211_property(const char*path,const char*name,ipcbus_writer*w,ipcbus_kproperty**prop){
 	const void*data;
@@ -331,6 +352,8 @@ int cfg80211_bus_register(struct wiphy*p){
 		{"Connect",bus_connect,IPCBUS_REG_SECRET},{"Disconnect",bus_disconnect,0},
 		{"NewKey",bus_new_key,0},{"DelKey",bus_del_key,0},{"SetStation",bus_station,0},
 		{"ControlPortTx",bus_control,0},{"TxFrame",bus_frame,0},
+		{"SetCountry",bus_country,0},
+		{"SetIndoor",bus_indoor,0},
 	};
 	struct wireless_dev*d=p->wdev;
 	ipcbus_writer w;

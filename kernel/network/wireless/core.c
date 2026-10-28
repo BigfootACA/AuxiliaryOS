@@ -50,6 +50,8 @@ struct wiphy*wiphy_new(const struct cfg80211_ops*ops,size_t priv_size){
 	mutex_init(&p->lock,"wiphy");
 	p->ops=ops;
 	p->auth_types=1;
+	memcpy(p->country,"00",2);
+	memcpy(p->requested_country,"00",2);
 	p->priv=p+1;
 	return p;
 }

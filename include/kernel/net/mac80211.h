@@ -55,6 +55,8 @@ struct ieee80211_key_conf{
 enum set_key_cmd{SET_KEY,DISABLE_KEY};
 
 struct ieee80211_ops{
+	int(*set_country)(struct ieee80211_hw*hw,const uint8_t alpha2[2]);
+	int(*set_indoor)(struct ieee80211_hw*hw,bool indoor);
 	int(*start)(struct ieee80211_hw*hw);
 	void(*stop)(struct ieee80211_hw*hw);
 	int(*add_interface)(struct ieee80211_hw*hw,struct ieee80211_vif*vif);
@@ -62,7 +64,8 @@ struct ieee80211_ops{
 	int(*config)(struct ieee80211_hw*hw,uint32_t freq);
 	/* tx consumes skb, including on failure; RX is queued through rx_irqsafe. */
 	int(*tx)(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_buff*skb);
-	void(*bss_info_changed)(struct ieee80211_hw*hw,struct ieee80211_vif*vif);
+	int(*prepare_peer)(struct ieee80211_hw*hw,struct ieee80211_vif*vif);
+	int(*bss_info_changed)(struct ieee80211_hw*hw,struct ieee80211_vif*vif);
 	int(*set_key)(struct ieee80211_hw*hw,enum set_key_cmd cmd,struct ieee80211_vif*vif,struct ieee80211_key_conf*key);
 	int(*hw_scan)(struct ieee80211_hw*hw,struct cfg80211_scan_request*request);
 	void(*cancel_hw_scan)(struct ieee80211_hw*hw);
