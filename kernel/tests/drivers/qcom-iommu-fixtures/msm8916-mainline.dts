@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	apps_smmu: apps-smmu@1ef0000 {
+		compatible = "qcom,msm8916-iommu", "qcom,msm-iommu-v1";
+		reg = <0x01ef0000 0x3000>;
+		#iommu-cells = <1>;
+	#address-cells = <1>;
+	#size-cells = <1>;
+		ranges = <0 0x01e20000 0x20000>;
+		qcom,iommu-secure-id = <17>;
+
+		context@3000 {
+			compatible = "qcom,msm-iommu-v1-sec";
+			reg = <0x3000 0x1000>;
+		};
+		context@4000 {
+			compatible = "qcom,msm-iommu-v1-ns";
+			reg = <0x4000 0x1000>;
+		};
+		context@5000 {
+			compatible = "qcom,msm-iommu-v1-sec";
+			reg = <0x5000 0x1000>;
+		};
+	};
+
+	consumer {
+		iommus = <&apps_smmu 4>;
+	};
+};

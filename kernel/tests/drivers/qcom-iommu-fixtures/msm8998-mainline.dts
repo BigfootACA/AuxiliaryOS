@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	apps-smmu@1680000 {
+		compatible = "qcom,msm8998-smmu-v2", "qcom,smmu-v2";
+		reg = <0x01680000 0x10000>;
+		#iommu-cells = <1>;
+	};
+
+	consumer {
+		iommus = <&{/apps-smmu@1680000} 0x100>;
+	};
+};

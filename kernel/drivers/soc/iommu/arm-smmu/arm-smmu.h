@@ -161,8 +161,13 @@
 
 enum arm_smmu_version{ARM_SMMU_V1,ARM_SMMU_V1_64K,ARM_SMMU_V2};
 
+typedef struct arm_smmu_qcom_config{
+	uint32_t flags;
+}arm_smmu_qcom_config;
+
 typedef struct arm_smmu_profile{
 	enum arm_smmu_version version;
+	const arm_smmu_qcom_config*config;
 	bool qcom;
 	bool mmu500;
 	bool sdm845;
@@ -170,6 +175,11 @@ typedef struct arm_smmu_profile{
 	bool s2cr_shcfg;
 	bool preserve_boot_streams;
 }arm_smmu_profile;
+
+extern const arm_smmu_profile arm_smmu_profile_qcom_v2;
+extern const arm_smmu_profile arm_smmu_profile_qcom_500;
+extern const arm_smmu_profile arm_smmu_profile_sdm845_500;
+extern const arm_smmu_profile arm_smmu_profile_qsmmuv500;
 
 typedef struct arm_smmu_stream{
 	uint16_t id;

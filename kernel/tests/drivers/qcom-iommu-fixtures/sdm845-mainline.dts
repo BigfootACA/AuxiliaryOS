@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	adreno-smmu@5040000 {
+		compatible = "qcom,sdm845-smmu-v2", "qcom,adreno-smmu", "qcom,smmu-v2";
+	reg = <0 0x05040000 0 0x10000>;
+		#iommu-cells = <1>;
+	};
+
+	apps-smmu@15000000 {
+		compatible = "qcom,sdm845-smmu-500", "arm,mmu-500";
+		reg = <0 0x15000000 0 0x80000>;
+		#iommu-cells = <2>;
+	};
+
+	apps-consumer {
+		iommus = <&{/apps-smmu@15000000} 0x4e0 0>;
+	};
+	gpu-consumer {
+		iommus = <&{/adreno-smmu@5040000} 0>;
+	};
+};

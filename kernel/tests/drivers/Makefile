@@ -119,6 +119,19 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hcd-phy-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-ice-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qpnp-pdphy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm-smmu-selftest.c.o
+qcom_iommu_dt_fixtures := msm8916-mainline msm8998-mainline sdm660-mainline \
+	sdm845-mainline sm8750-mainline sm8750-downstream sc8280xp-mainline glymur-mainline
+qcom_iommu_dt_fixture_objects := \
+	$(addprefix $(O)/kernel/tests/drivers/qcom-iommu-fixtures/,$(addsuffix .dtb.o,\
+	$(qcom_iommu_dt_fixtures)))
+qcom_iommu_dt_rules := $(lastword $(MAKEFILE_LIST))
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-iommu-dt-selftest.c.o
+target-kernel-tests-drivers += $(qcom_iommu_dt_fixture_objects)
+$(O)/kernel/tests/drivers/qcom-iommu-fixtures/%.dtb.o: \
+		$(O)/kernel/tests/drivers/qcom-iommu-fixtures/%.dtb $(qcom_iommu_dt_rules)
+	@cd $(@D) && $(LD) -r -b binary $(notdir $<) -o $(notdir $@).raw && \
+		$(OBJCOPY) --set-section-alignment .data=8 $(notdir $@).raw $(notdir $@) && \
+		rm -f $(notdir $@).raw
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tbu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-pci-selftest.c.o
