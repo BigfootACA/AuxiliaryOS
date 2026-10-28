@@ -38,6 +38,20 @@ static const qmi_elem_info host_ei[]={
 	U8(0x1c,ath12k_qmi_host_cap,mem_mode),U64(0x27,ath12k_qmi_host_cap,features),END,
 };
 
+struct ath12k_qmi_init_done{
+	uint8_t offset_valid,length_valid,features_valid;
+	uint32_t offset;
+	uint16_t length;
+	uint64_t features;
+};
+
+static const qmi_elem_info init_done_ei[]={
+	OPT(0x10,ath12k_qmi_init_done,offset_valid),U32(0x10,ath12k_qmi_init_done,offset),
+	OPT(0x11,ath12k_qmi_init_done,length_valid),
+	EI(QMI_UNSIGNED_2_BYTE,2,0x11,ath12k_qmi_init_done,length),
+	OPT(0x12,ath12k_qmi_init_done,features_valid),U64(0x12,ath12k_qmi_init_done,features),END,
+};
+
 static void ath12k_qmi_indication(void*priv,unsigned id,const void*data,size_t len){
 	struct ath12k_qmi*qmi=priv;
 	if(qmi->error)return;
@@ -49,8 +63,9 @@ static void ath12k_qmi_indication(void*priv,unsigned id,const void*data,size_t l
 		if(len!=sizeof(qmi_header)||!qmi->mem_requested)qmi->error=EPROTO;
 		else qmi->mem_ready=true;
 	}else if(id==0x38){
-		if(len!=sizeof(qmi_header))qmi->error=EPROTO;
-		else qmi->fw_ready=true;
+		struct ath12k_qmi_init_done ready={0};
+		qmi->error=qmi_decode_message(data,len,init_done_ei,&ready);
+		if(!qmi->error)qmi->fw_ready=true;
 	}
 }
 

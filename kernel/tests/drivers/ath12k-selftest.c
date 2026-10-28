@@ -41,7 +41,7 @@ struct ath12k_peer{
 	size_t size;
 	unsigned id,txn,bdf_chunks,regdb_chunks,images,traces,retries;
 	unsigned reject;
-	bool pending,suppress_ready,board_missing;
+	bool pending,suppress_ready,board_missing,extended_ready;
 };
 
 static void put32(uint8_t*p,uint32_t v){v=htole32(v);memcpy(p,&v,4);}
@@ -216,7 +216,18 @@ static int peer_reply(struct ath12k_peer*p){
 		return peer_message(p,QMI_INDICATION,0x35,body,size);
 	}
 	if(id==0x36)return peer_message(p,QMI_INDICATION,0x37,NULL,0);
-	if(id==0x44&&!p->suppress_ready)return peer_message(p,QMI_INDICATION,0x38,NULL,0);
+	if(id==0x44&&!p->suppress_ready){
+		uint32_t offset=htole32(0x1800);
+		uint16_t length=htole16(32);
+		uint64_t features=htole64(BIT(3));
+		size=0;
+		if(p->extended_ready){
+			size+=add_tlv(body+size,0x10,&offset,sizeof(offset));
+			size+=add_tlv(body+size,0x11,&length,sizeof(length));
+			size+=add_tlv(body+size,0x12,&features,sizeof(features));
+		}
+		return peer_message(p,QMI_INDICATION,0x38,body,size);
+	}
 	return 0;
 }
 
@@ -234,6 +245,7 @@ static int negotiation(unsigned reject,bool timeout,bool cnss,bool board_missing
 	p->ep=(qrtr_endpoint){.xmit=peer_xmit,.priv=p};
 	p->reject=reject,p->suppress_ready=timeout;
 	p->board_missing=board_missing;
+	p->extended_ready=cnss;
 	hw.fw_dir="/ath12k-selftest";
 	CHECK(!qrtr_endpoint_register(&p->ep,0xffed));
 	registered=true;
@@ -269,6 +281,11 @@ static int negotiation(unsigned reject,bool timeout,bool cnss,bool board_missing
 	CHECK(q->target.board==(board_missing?0xffU:2U));
 	CHECK(q->target.dev_mem_valid&&q->target.dev_mem[0].start==0x1000000&&
 		q->target.dev_mem[0].size==0x100000&&!q->target.dev_mem[3].size);
+	if(cnss&&board_missing){
+		uint8_t malformed[]={0x12,8,0,1};
+		CHECK(!peer_message(p,QMI_INDICATION,0x38,malformed,sizeof(malformed)));
+		CHECK(ath12k_qmi_poll(q,timer_read_milliseconds())==EMSGSIZE&&q->state==ATH12K_QMI_FAILED);
+	}
 	CHECK(q->mem[0].vaddr&&ath12k_qmi_deinit(q,false)==EBUSY&&q->handle);
 	CHECK(!ath12k_qmi_deinit(q,true)&&!q->mem[0].vaddr&&!q->m3.vaddr&&!q->aux.vaddr);
 	r=0;
