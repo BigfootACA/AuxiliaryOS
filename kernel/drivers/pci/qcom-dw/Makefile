@@ -6,5 +6,6 @@ target-kernel-drivers-pci-qcom-dw += $(O)/kernel/drivers/pci/qcom-dw/resources.c
 target-kernel-drivers-pci-qcom-dw += $(O)/kernel/drivers/pci/qcom-dw/interrupts.c.o
 target-kernel-drivers-pci-qcom-dw += $(O)/kernel/drivers/pci/qcom-dw/lifecycle.c.o
 target-kernel-drivers-pci-qcom-dw += $(O)/kernel/drivers/pci/qcom-dw/deferred.c.o
+target-kernel-drivers-pci-qcom-dw += $(O)/kernel/drivers/pci/qcom-dw/recovery.c.o
 $(O)/kernel/drivers/pci/qcom-dw/builtin.a: $(target-kernel-drivers-pci-qcom-dw)
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/qcom-dw/builtin.a
