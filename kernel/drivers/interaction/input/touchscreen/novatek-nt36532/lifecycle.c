@@ -28,6 +28,17 @@ REGISTER_CMDLINE(nt36532_timing){
 	.target.uint32=&nvt_timing,.val_len=sizeof(nvt_timing),.max.uint32=1,
 };
 
+nvt_variant nvt_dt_variant(of_node*node){
+	if(of_is_compatible(node,"novatek,nt36536-ts"))return NVT_VARIANT_NT36536;
+	if(of_is_compatible(node,"novatek,nt36532"))return NVT_VARIANT_NT36532;
+	fdt tree=of_node_get_fdt(node);
+	/* The shared vendor compatible uses different pin states for these chips. */
+	if(tree&&of_is_compatible(node,"novatek,NVT-ts-spi")&&
+		fdt_stringlist_search(tree,node->node,"pinctrl-names","cs_active")>=0)
+		return NVT_VARIANT_NT36536;
+	return NVT_VARIANT_NT36532;
+}
+
 static int nvt_start(nvt_ts*ts){
 	const char*step;
 	const char*name=ts->variant==NVT_VARIANT_NT36536?"NT36536":"NT36532";
@@ -366,8 +377,7 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 		.status=DEVICE_STARTED,
 	};
 	ts->downstream=of_is_compatible(&spi->of_node,"novatek,NVT-ts-spi");
-	ts->variant=(of_is_compatible(&spi->of_node,"novatek,nt36536-ts")||ts->downstream)?
-		NVT_VARIANT_NT36536:NVT_VARIANT_NT36532;
+	ts->variant=nvt_dt_variant(&spi->of_node);
 	ts->event_buf=NVT_EVENT_BUF_ADDR_SINGLE;
 	mutex_init(&ts->lock,"nt36532-touchscreen");
 	completion_init(&ts->irq_event,"nt36532-irq");
@@ -377,7 +387,8 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	if((r=nvt_alloc_buffers(ts))!=0)goto fail;
 	if((r=nvt_get_firmware_names(ts))!=0)goto fail;
 	at=begin?timer_read_tick():0;
-	r=ts->variant==NVT_VARIANT_NT36536?0:nvt_fw_request(ts);
+	/* Let the SPI bus retry missing storage before installing panel callbacks. */
+	r=nvt_fw_request(ts);
 	request=begin?timer_read_tick()-at:0;
 	if(r)goto fail;
 	if((r=nvt_enable_supplies(ts))!=0)goto fail;

@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<libfdt.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
@@ -20,6 +21,31 @@ static void check(bool good,const char*message){
 		failed++;
 		log_error("FAIL: %s",message);
 	}
+}
+
+static void device_tree(void){
+	uint8_t tree[768] __attribute__((aligned(8)));
+	if(fdt_create_empty_tree(tree,sizeof(tree))){
+		check(false,"create Novatek binding fixture");
+		return;
+	}
+	int child=fdt_add_subnode(tree,0,"touchscreen");
+	fdt ptr=tree;
+	of_node node={.fdt=&ptr,.node=child};
+	fdt_setprop_string(tree,child,"compatible","novatek,NVT-ts-spi");
+	fdt_setprop_string(tree,child,"pinctrl-names","pmx_ts_active");
+	check(nvt_dt_variant(&node)==NVT_VARIANT_NT36532,
+		"the NT36532 vendor binding keeps its firmware and raw-frame protocol");
+	fdt_setprop_string(tree,child,"pinctrl-names","cs_active");
+	check(nvt_dt_variant(&node)==NVT_VARIANT_NT36536,
+		"the NT36536 vendor binding selects the point-packet protocol");
+	fdt_setprop_string(tree,child,"compatible","novatek,nt36532");
+	check(nvt_dt_variant(&node)==NVT_VARIANT_NT36532,
+		"the explicit NT36532 binding takes precedence over pin state names");
+	fdt_setprop_string(tree,child,"compatible","novatek,nt36536-ts");
+	fdt_delprop(tree,child,"pinctrl-names");
+	check(nvt_dt_variant(&node)==NVT_VARIANT_NT36536,
+		"the explicit NT36536 binding needs no vendor pin state");
 }
 
 static void put_le32(uint8_t*data,uint32_t value){
@@ -256,6 +282,7 @@ static void test_packet(void){
 
 static int nt36536_protocol_selftest(void){
 	passed=failed=0;
+	device_tree();
 	test_trim();
 	test_firmware();
 	test_firmware_info();

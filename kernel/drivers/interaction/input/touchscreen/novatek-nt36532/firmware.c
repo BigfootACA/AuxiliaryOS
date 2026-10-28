@@ -9,6 +9,7 @@
 #include<kernel/connections/gpio.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
+#include<kernel/core/board-serial.h>
 #include<kernel/firmware/firmware.h>
 #include<kernel/fs/filesystem.h>
 #include "novatek-nt36532.h"
@@ -270,8 +271,21 @@ static int nvt_fw_strap_index(nvt_ts*ts,unsigned*index){
 	return r;
 }
 
-/* Android keeps the images in the odm partition's firmware directory. */
-#define NVT_FW_PARTITION_DIR "erofs://[block:partlabel:odm]/firmware"
+static void nvt_fw_partition_dir(const char*partition,const char*suffix,char path[FILE_PATH_MAX]){
+	snprintf(path,FILE_PATH_MAX,"erofs://[block:partlabel:%s%s]/firmware",partition,suffix);
+}
+
+static int nvt_fw_partition_request(nvt_ts*ts,const char*partition,const char*name){
+	char path[FILE_PATH_MAX];
+	const char*suffix=board_slot_suffix();
+	nvt_fw_partition_dir(partition,suffix,path);
+	int r=request_firmware_in(&ts->fw,path,name,&ts->dev);
+	if(firmware_missing(r)&&suffix[0]){
+		nvt_fw_partition_dir(partition,"",path);
+		r=request_firmware_in(&ts->fw,path,name,&ts->dev);
+	}
+	return r;
+}
 
 /*
  * Novatek's Android driver names an image novatek_<chip>_<project>_fw_<panel>.bin
@@ -301,10 +315,17 @@ int nvt_fw_downstream_names(nvt_ts*ts){
 	static const char*const panels[]={"_fw_csot.bin","_fw_boe.bin"};
 	static const char prefix[]="novatek_nt36532_";
 	char name[FILE_NAME_MAX];
+	char path[FILE_PATH_MAX];
+	const char*suffix=board_slot_suffix();
 	file*folder=NULL;
 	size_t length;
 	int r;
-	r=file_open(NULL,&folder,NVT_FW_PARTITION_DIR,FILE_READ);
+	nvt_fw_partition_dir("odm",suffix,path);
+	r=file_open(NULL,&folder,path,FILE_READ);
+	if(firmware_missing(r)&&suffix[0]){
+		nvt_fw_partition_dir("odm","",path);
+		r=file_open(NULL,&folder,path,FILE_READ);
+	}
 	if(firmware_missing(r))return EPROBE_DEFER;
 	if(r)return r;
 	for(size_t index=0;!(r=file_readdir(folder,index,name,sizeof(name)));index++){
@@ -345,12 +366,12 @@ int nvt_fw_request(nvt_ts*ts){
 	r=request_firmware(&ts->fw,name,&ts->dev);
 	if(firmware_missing(r)){
 		nvt_fw_android_name(name,android,sizeof(android));
-		r=request_firmware_in(&ts->fw,NVT_FW_PARTITION_DIR,android,&ts->dev);
+		r=nvt_fw_partition_request(ts,"odm",android);
 		if(firmware_missing(r)&&ts->variant==NVT_VARIANT_NT36536)
-			r=request_firmware_in(&ts->fw,"erofs://[block:partlabel:vendor]/firmware",android,&ts->dev);
+			r=nvt_fw_partition_request(ts,"vendor",android);
 	}
 	if(firmware_missing(r)){
-		dev_warn(&ts->dev,"firmware %s not available yet: %s",name,strerror(r));
+		dev_dbg(&ts->dev,"firmware %s not available yet: %s",name,strerror(r));
 		return EPROBE_DEFER;
 	}
 	if(r){

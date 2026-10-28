@@ -73,6 +73,8 @@ typedef enum nvt_variant{
 	NVT_VARIANT_NT36536,
 }nvt_variant;
 
+extern nvt_variant nvt_dt_variant(of_node*node);
+
 typedef struct nvt36_partition{
 	uint32_t bin_addr;
 	uint32_t sram_addr;
