@@ -179,6 +179,10 @@ static int qcom_pinctrl_selftest(void){
 	check(qcom_sm8450_pinctrl.npins==214&&qcom_sm8450_pinctrl.ngpios==211,"describe SM8450 TLMM pins");
 	check(qcom_sm8450_pinctrl.wakeirq_map[0].gpio==2&&qcom_sm8450_pinctrl.wakeirq_map[0].wakeirq==70,"map SM8450 GPIO wake IRQ");
 	check(qcom_sm8450_pinctrl.egpio_func==9&&strcmp(qcom_sm8450_pinctrl.pins[213].name,"SDC2_DATA")==0,"describe SM8450 EGPIO and SDC2 data pin");
+	check(qcom_sc8180x_pinctrl.npins==194&&qcom_sc8180x_pinctrl.ngpios==191,"describe SC8180X TLMM pins");
+	check(qcom_sc8180x_pinctrl.ntiles==3&&strcmp(qcom_sc8180x_pinctrl.tiles[2],"west")==0,"describe SC8180X named TLMM tiles");
+	check(qcom_sc8180x_pinctrl.wakeirq_map[0].gpio==3&&qcom_sc8180x_pinctrl.wakeirq_map[0].wakeirq==31,"map SC8180X GPIO wake IRQ");
+	check(strcmp(qcom_sc8180x_pinctrl.pins[190].name,"UFS_RESET")==0,"name SC8180X UFS reset pin");
 	check(gpio_layout_valid(&qcom_sm8550_pinctrl,5),"describe SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl,5),"describe downstream SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl_v2,5),"describe v2 downstream SM8550 GPIO output and IRQ fields");

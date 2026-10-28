@@ -20,11 +20,15 @@ printf '%s\n' "$cmdline" >"$work/cmdline"
 [ "$(printf '%s\n' "$cmdline" | tr ' ' '\n' | grep -c '^usb_gadget_functions=')" = 1 ]
 for soc in "$@";do
 	case "$soc" in *[!a-z0-9-]*|'')exit 2;;esac
-	printf '/dts-v1/;\n/plugin/;\n#include <dt-bindings/gpio/gpio.h>\n#include "%s.dtsi"\n' "$soc" >"$work/$soc.dts"
+	source="$reference/arch/arm64/boot/dts/qcom/$soc.dts"
+	if [ ! -f "$source" ];then
+		source="$work/$soc.dts"
+		printf '/dts-v1/;\n/plugin/;\n#include <dt-bindings/gpio/gpio.h>\n#include "%s.dtsi"\n' "$soc" >"$source"
+	fi
 	cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
 		-I "$reference/include" -I "$reference/arch/arm64/boot/dts/qcom" \
 		-I "$top/kernel/drivers/connections/pinctrl/qcom/tests" \
-		"$work/$soc.dts" >"$work/$soc.pp.dts"
+		"$source" >"$work/$soc.pp.dts"
 	dtc -@ -I dts -O dtb -o "$root/tests/tlmm.dtb" \
 		"$work/$soc.pp.dts" 2>"$work/$soc.dtc.log"
 	# Board-only references remain external fixups in these SoC fixtures.

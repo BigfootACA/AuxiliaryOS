@@ -6,6 +6,7 @@ target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connection
 target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-sm8150.c.o
 target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-sm8350.c.o
 target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-sm8450.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-sc8180x.c.o
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sdm845-data/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sc7280-data/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sc8280xp-data/Makefile
