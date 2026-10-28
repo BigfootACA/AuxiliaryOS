@@ -1,0 +1,184 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"pkgd.h"
+#include<mbedtls/upstream/include/mbedtls/sha256.h>
+#include<zipfs-name.h>
+#include<zip.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<unistd.h>
+
+typedef struct archive_entries{
+	char (*path)[ZIPFS_NAME_MAX];
+	bool*directory;
+	size_t count;
+}archive_entries;
+
+static unsigned char fold(unsigned char c){
+	return c>='A'&&c<='Z'?(unsigned char)(c-'A'+'a'):c;
+}
+
+static bool same_component(const char*left,const char*right,size_t length){
+	for(size_t i=0;i<length;i++)if(fold((unsigned char)left[i])!=fold((unsigned char)right[i]))return false;
+	return true;
+}
+
+static size_t component_length(const char*path,size_t at){
+	const char*slash=strchr(path+at,'/');
+	return slash?(size_t)(slash-(path+at)):strlen(path+at)-at;
+}
+
+static bool path_collides(const char*left,const char*right){
+	size_t a=0,b=0;
+	for(;;){
+		size_t al=component_length(left,a),bl=component_length(right,b);
+		if(al!=bl||!same_component(left+a,right+b,al))return false;
+		if(memcmp(left+a,right+b,al))return true;
+		bool ae=left[a+al]==0,be=right[b+bl]==0;
+		if(ae||be)return ae==be;
+		a+=al+1,b+=bl+1;
+	}
+}
+
+static bool path_depth_ok(const char*path){
+	unsigned depth=1;
+	for(const char*p=path;*p;p++)if(*p=='/'&&++depth>PKGD_PATH_DEPTH_MAX)return false;
+	return true;
+}
+
+static int hash_data(const void*data,size_t length,char hash[65]){
+	unsigned char digest[32];
+	if(mbedtls_sha256((const unsigned char*)data,length,digest,0)<0)return -1;
+	for(size_t i=0;i<sizeof(digest);i++)snprintf(hash+i*2,3,"%02x",digest[i]);
+	hash[64]=0;return 0;
+}
+
+static int read_all(int fd,void*buffer,size_t length){
+	size_t used=0;
+	while(used<length){
+		ssize_t got=pread(fd,(char*)buffer+used,length-used,(off_t)used);
+		if(got<=0)return -1;
+		used+=(size_t)got;
+	}
+	return 0;
+}
+
+static int read_file(const char*path,void**data,size_t*length){
+	struct stat st;int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);void*buffer;
+	if(fd<0)return -1;
+	if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_size<22||
+	   (uint64_t)st.st_size>PKGD_ARCHIVE_MAX){close(fd);errno=EFBIG;return -1;}
+	if(!(buffer=malloc((size_t)st.st_size))){close(fd);return -1;}
+	if(read_all(fd,buffer,(size_t)st.st_size)<0){free(buffer);close(fd);errno=EIO;return -1;}
+	close(fd);*data=buffer;*length=(size_t)st.st_size;return 0;
+}
+
+static int manifest_read(zip_t*archive,const char*name,char**data,size_t*length){
+	zip_stat_t status;zip_file_t*file;
+	if(zip_stat(archive,name,0,&status)<0||
+	   !(status.valid&ZIP_STAT_SIZE)||status.size>PKGD_MANIFEST_MAX)return -1;
+	if(!(file=zip_fopen(archive,name,0)))return -1;
+	char*buffer=malloc((size_t)status.size+1U);
+	if(!buffer){zip_fclose(file);return -1;}
+	zip_int64_t got=zip_fread(file,buffer,(zip_uint64_t)status.size);
+	int close_result=zip_fclose(file);
+	if(got<(zip_int64_t)status.size||close_result!=0){free(buffer);errno=EIO;return -1;}
+	buffer[status.size]=0;*data=buffer;*length=(size_t)status.size;return 0;
+}
+
+static int entry_find(const archive_entries*entries,const char*path,bool regular){
+	const char*name=path[0]=='/'?path+1:path;
+	for(size_t i=0;i<entries->count;i++)
+		if(!strcmp(entries->path[i],name))return regular&&entries->directory[i]?-1:0;
+	return -1;
+}
+
+static int check_type(zip_uint8_t opsys,zip_uint32_t attributes,bool directory){
+	zip_uint32_t mode=attributes>>16;
+	if(opsys!=ZIP_OPSYS_UNIX)return -1;
+	if(S_ISDIR(mode))return directory?0:-1;
+	if(S_ISREG(mode))return directory?-1:0;
+	return -1;
+}
+
+static int manifest_check(const pkgd_manifest*manifest,const archive_entries*entries){
+	if(entry_find(entries,manifest->icon,true)<0)return -1;
+	for(size_t i=0;i<manifest->config_count;i++){
+		const pkgd_config*config=manifest->configs+i;
+		if(config->entry[0]&&entry_find(entries,config->entry,true)<0)return -1;
+		if(config->type==PKGD_CONFIG_APP)
+			for(size_t j=0;j<config->activity_count;j++)
+				if(entry_find(entries,config->activities[j],true)<0)return -1;
+	}
+	return 0;
+}
+
+static bool linked_entry(zip_t*archive,zip_uint64_t index){
+	zip_uint16_t length=0;
+	const zip_uint8_t*extra=zip_file_extra_field_get_by_id(
+		archive,index,0x000d,0,&length,ZIP_FL_CENTRAL|ZIP_FL_UNCHANGED
+	);
+	return extra&&length>12;
+}
+
+int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,char hash[65]){
+	archive_entries entries={0};
+	zip_source_t*source=NULL;zip_t*archive=NULL;zip_error_t error;
+	char*manifest_data=NULL;size_t manifest_length=0;
+	uint64_t total=0;int result=-1;
+	if(!data||!manifest||!hash||length<22||length>PKGD_ARCHIVE_MAX){errno=EINVAL;return -1;}
+	zip_error_init(&error);
+	if(!(source=zip_source_buffer_create(data,(zip_uint64_t)length,0,&error)))goto done;
+	if(!(archive=zip_open_from_source(source,ZIP_RDONLY|ZIP_CHECKCONS,&error))){errno=EINVAL;goto done;}
+	zip_int64_t count=zip_get_num_entries(archive,0);
+	if(count<=0||count>PKGD_ENTRY_COUNT_MAX){errno=EFBIG;goto done;}
+	entries.count=(size_t)count;
+	entries.path=calloc(entries.count,sizeof(*entries.path));
+	entries.directory=calloc(entries.count,sizeof(*entries.directory));
+	if(!entries.path||!entries.directory){errno=ENOMEM;goto done;}
+	for(zip_uint64_t i=0;i<(zip_uint64_t)count;i++){
+		zip_stat_t status;zip_uint8_t opsys=0;zip_uint32_t attributes=0;
+		const char*name=zip_get_name(archive,i,ZIP_FL_ENC_GUESS);
+		bool directory;
+		if(!name||zip_stat_index(archive,i,ZIP_FL_UNCHANGED,&status)<0||
+		   !(status.valid&ZIP_STAT_SIZE)||status.size>PKGD_ENTRY_MAX){errno=EFBIG;goto done;}
+		if(zipfs_name_normalize(name,strlen(name),entries.path[i],sizeof(entries.path[i]),&directory)!=0){errno=EINVAL;goto done;}
+		if(!path_depth_ok(entries.path[i])){errno=EINVAL;goto done;}
+		if(zip_file_get_external_attributes(archive,i,ZIP_FL_UNCHANGED,&opsys,&attributes)<0){errno=EINVAL;goto done;}
+		if(linked_entry(archive,i)){errno=EINVAL;goto done;}
+		if(check_type(opsys,attributes,directory)<0){errno=EINVAL;goto done;}
+		entries.directory[i]=directory;
+		if(entries.directory[i]&&status.size){errno=EINVAL;goto done;}
+		if((status.valid&ZIP_STAT_ENCRYPTION_METHOD)&&status.encryption_method!=ZIP_EM_NONE){errno=EINVAL;goto done;}
+		if((status.valid&ZIP_STAT_COMP_METHOD)&&status.comp_method!=ZIP_CM_STORE&&status.comp_method!=ZIP_CM_DEFLATE){errno=EINVAL;goto done;}
+		if(status.size>PKGD_EXPANDED_MAX-total||(total+=status.size)>PKGD_EXPANDED_MAX){errno=EFBIG;goto done;}
+		for(size_t j=0;j<i;j++)if(path_collides(entries.path[j],entries.path[i])){errno=EEXIST;goto done;}
+	}
+	if(entry_find(&entries,"manifest.json",true)==0){
+		if(manifest_read(archive,"manifest.json",&manifest_data,&manifest_length)<0){errno=EINVAL;goto done;}
+		if(pkgd_manifest_parse(manifest,manifest_data,manifest_length)<0)goto done;
+	}else{
+		if(entry_find(&entries,"icon-theme.xml",true)<0){errno=EINVAL;goto done;}
+		if(manifest_read(archive,"icon-theme.xml",&manifest_data,&manifest_length)<0){errno=EINVAL;goto done;}
+		if(pkgd_manifest_legacy_icon(manifest,manifest_data,manifest_length,"archive.zip")<0)goto done;
+	}
+	if(manifest_check(manifest,&entries)<0){errno=EINVAL;goto done;}
+	if(hash_data(data,length,hash)<0)goto done;
+	result=0;
+done:
+	free(manifest_data);free(entries.directory);free(entries.path);
+	if(archive){zip_discard(archive);source=NULL;}
+	if(source)zip_source_free(source);
+	zip_error_fini(&error);
+	return result;
+}
+
+int pkgd_read_archive(const char*path,pkgd_manifest*manifest,char hash[65]){
+	void*data=NULL;size_t length=0;int result;
+	if(read_file(path,&data,&length)<0)return -1;
+	result=pkgd_archive_validate(data,length,manifest,hash);
+	free(data);return result;
+}

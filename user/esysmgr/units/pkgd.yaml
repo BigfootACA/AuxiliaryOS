@@ -1,0 +1,17 @@
+name: pkgd
+type: service
+description: Untrusted extension package management
+require-by: [core]
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/pkgd
+  actions:
+    start:
+      command: /bin/pkgd service
