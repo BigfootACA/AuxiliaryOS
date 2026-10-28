@@ -378,8 +378,9 @@ static int check_regulator_fixtures(unsigned *passed, unsigned *failed)
 			      property_equals(smd.tree, resource, "qcom,resource-name", "rwcx") &&
 			      fdt_getprop(smd.tree, resource, "qcom,resource-id", NULL) &&
 			      fdt_getprop(smd.tree, resource, "qcom,regulator-type", NULL) &&
-			      fdt_getprop(smd.tree, resource, "qcom,set", NULL) && voter >= 0 &&
-			      fdt_getprop(smd.tree, voter, "qcom,set", NULL),
+			      !fdt_getprop(smd.tree, resource, "qcom,set", NULL) && voter >= 0 &&
+			      fdt_getprop(smd.tree, voter, "qcom,set", NULL) &&
+			      fdt_getprop(smd.tree, voter, "qcom,init-voltage", NULL),
 		      "separate a downstream resource from its logical voters");
 		fixture_free(&smd);
 	}

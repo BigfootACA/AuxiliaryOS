@@ -25,24 +25,46 @@
 		compatible = "qcom,rpm-smd-regulator-resource";
 		qcom,resource-name = "rwcx";
 		qcom,resource-id = <0>;
-		qcom,regulator-type = <0>;
-		qcom,set = <3>;
+		qcom,regulator-type = <1>;
+		qcom,hpm-min-load = <100000>;
 
 		voter_a: voter-a {
 			compatible = "qcom,rpm-smd-regulator";
 			regulator-name = "voter-a";
-			qcom,set = <1>;
+			qcom,set = <3>;
+			qcom,init-enable;
+			qcom,init-voltage = <1050000>;
+			qcom,init-current = <50>;
 		};
 
 		voter-b {
 			compatible = "qcom,rpm-smd-regulator";
 			regulator-name = "voter-b";
 			qcom,set = <2>;
+			qcom,init-voltage = <1000000>;
+		};
+	};
+
+	downstream_bob: downstream-bob {
+		compatible = "qcom,rpm-smd-regulator-resource";
+		qcom,resource-name = "boba";
+		qcom,resource-id = <1>;
+		qcom,regulator-type = <4>;
+		qcom,regulator-hw-type = "pmic5-bob";
+		qcom,send-defaults;
+
+		voter-bob {
+			compatible = "qcom,rpm-smd-regulator";
+			regulator-name = "voter-bob";
+			qcom,set = <3>;
+			qcom,init-voltage = <1900000>;
+			qcom,init-bob-mode = <3>;
 		};
 	};
 
 	consumer {
 		vdd-cx-supply = <&s1>;
 		rwcx-supply = <&downstream>;
+		boba-supply = <&downstream_bob>;
 	};
 };

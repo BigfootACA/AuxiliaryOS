@@ -21,6 +21,7 @@
 #include<libfdt.h>
 #include<kernel/power/regulator.h>
 #include<kernel/soc/qcom/smd-rpm.h>
+#include"../../../../soc/qcom/smd-rpm/smd-rpm.h"
 #include"smd-regulator.h"
 
 typedef struct smd_regulator_request{
@@ -212,6 +213,25 @@ static void smd_regulator_destroy(struct qcom_smd_regulator*vreg){
 	free(vreg);
 }
 
+/*
+ * Refuse to publish a second provider for the same RPM parameter: an
+ * independent voter would overwrite this rail without coordination.
+ */
+static int smd_regulator_claim(struct qcom_smd_regulator*vreg){
+	uint32_t keys[3];
+	size_t count=0;
+	int r;
+
+	keys[count++]=SMD_REG_KEY_SWEN;
+	if(vreg->hw->kind!=SMD_REG_KIND_SWITCH)keys[count++]=SMD_REG_KEY_UV;
+	if(vreg->hw->kind==SMD_REG_KIND_VOLTAGE)keys[count++]=SMD_REG_KEY_MA;
+	for(size_t i=0;i<count;i++)
+		if((r=qcom_smd_rpm_claim_key(vreg->rpm,
+		   vreg->hw->resource_type,vreg->hw->resource_id,keys[i],vreg)))
+			return r;
+	return 0;
+}
+
 static void smd_regulator_rollback(smd_regulator_data*data){
 	while(data->count){
 		struct qcom_smd_regulator*vreg=data->rails[data->count-1];
@@ -224,6 +244,7 @@ static void smd_regulator_rollback(smd_regulator_data*data){
 			}
 			vreg->rdev=NULL;
 		}
+		if(data->rpm&&vreg)qcom_smd_rpm_release_owner(data->rpm,vreg);
 		data->rails[--data->count]=NULL;
 		smd_regulator_destroy(vreg);
 	}
@@ -328,8 +349,13 @@ int qcom_smd_regulator_core_probe(device*dev){
 		config.of_node=&child;
 		config.supply_of_node=&dev->of;
 		config.driver_data=vreg;
+		if((r=smd_regulator_claim(vreg))){
+			smd_regulator_destroy(vreg);
+			goto fail;
+		}
 		if(!(vreg->rdev=regulator_register(&vreg->desc,&config))){
 			r=errno?:EIO;
+			qcom_smd_rpm_release_owner(rpm,vreg);
 			smd_regulator_destroy(vreg);
 			goto fail;
 		}
@@ -358,6 +384,7 @@ int qcom_smd_regulator_core_remove(device*dev){
 			if((r=regulator_unregister(vreg->rdev)))return r;
 			vreg->rdev=NULL;
 		}
+		if(vreg)qcom_smd_rpm_release_owner(data->rpm,vreg);
 		data->rails[--data->count]=NULL;
 		smd_regulator_destroy(vreg);
 	}

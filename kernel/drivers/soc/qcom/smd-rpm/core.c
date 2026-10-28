@@ -64,6 +64,19 @@ static spinlock rpm_lock=spinlock_initiator;
 static struct qcom_smd_rpm*rpms;
 static uint32_t rpm_next_msg_id=1;
 
+#define RPM_MAX_CLAIMS 64U
+
+typedef struct rpm_claim{
+	struct qcom_smd_rpm*rpm;
+	uint32_t type;
+	uint32_t id;
+	uint32_t key;
+	void*owner;
+}rpm_claim;
+
+static spinlock rpm_claim_lock=spinlock_initiator;
+static rpm_claim rpm_claims[RPM_MAX_CLAIMS];
+
 static uint32_t rpm_le32(uint32_t value){
 #if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
 	return __builtin_bswap32(value);
@@ -108,6 +121,11 @@ void qcom_smd_rpm_destroy(struct qcom_smd_rpm*rpm){
 	for(at=&rpms;*at&&*at!=rpm;at=&(*at)->next);
 	if(*at)*at=rpm->next;
 	spinlock_unlock(&rpm_lock);
+	/* A destroyed transport must not leave claims behind for a reused handle. */
+	spinlock_lock(&rpm_claim_lock);
+	for(size_t i=0;i<RPM_MAX_CLAIMS;i++)
+		if(rpm_claims[i].rpm==rpm)memzero(&rpm_claims[i],sizeof(rpm_claims[i]));
+	spinlock_unlock(&rpm_claim_lock);
 	spinlock_lock(&rpm->ack.lock);
 	rpm->online=false;
 	rpm->ack_status=ENODEV;
@@ -286,4 +304,62 @@ void qcom_smd_rpm_put(struct qcom_smd_rpm*rpm){
 	spinlock_lock(&rpm_lock);
 	if(rpm->refs)rpm->refs--;
 	spinlock_unlock(&rpm_lock);
+}
+
+int qcom_smd_rpm_claim_key(
+	struct qcom_smd_rpm*rpm,uint32_t type,uint32_t id,uint32_t key,void*owner
+){
+	int r=0;
+
+	if(unlikely(!rpm||!owner))RET(EINVAL);
+	spinlock_lock(&rpm_claim_lock);
+	for(size_t i=0;i<RPM_MAX_CLAIMS;i++){
+		rpm_claim*claim=&rpm_claims[i];
+		if(!claim->owner)continue;
+		if(claim->rpm!=rpm||claim->type!=type||claim->id!=id||
+		   claim->key!=key)continue;
+		/* A provider registering two voters on its own key is fine. */
+		r=claim->owner==owner?0:EEXIST;
+		goto out;
+	}
+	for(size_t i=0;i<RPM_MAX_CLAIMS;i++){
+		rpm_claim*claim=&rpm_claims[i];
+		if(claim->owner)continue;
+		*claim=(rpm_claim){
+			.rpm=rpm,.type=type,.id=id,.key=key,.owner=owner,
+		};
+		goto out;
+	}
+	r=ENOSPC;
+out:
+	spinlock_unlock(&rpm_claim_lock);
+	if(r==EEXIST)log_error(
+		"RPM resource %08x/%u key %08x is already owned",
+		type,id,key
+	);
+	return r;
+}
+
+void qcom_smd_rpm_release_key(
+	struct qcom_smd_rpm*rpm,uint32_t type,uint32_t id,uint32_t key,void*owner
+){
+	if(unlikely(!rpm||!owner))return;
+	spinlock_lock(&rpm_claim_lock);
+	for(size_t i=0;i<RPM_MAX_CLAIMS;i++){
+		rpm_claim*claim=&rpm_claims[i];
+		if(claim->owner!=owner||claim->rpm!=rpm||claim->type!=type||
+		   claim->id!=id||claim->key!=key)continue;
+		memzero(claim,sizeof(*claim));
+		break;
+	}
+	spinlock_unlock(&rpm_claim_lock);
+}
+
+void qcom_smd_rpm_release_owner(struct qcom_smd_rpm*rpm,void*owner){
+	if(unlikely(!rpm||!owner))return;
+	spinlock_lock(&rpm_claim_lock);
+	for(size_t i=0;i<RPM_MAX_CLAIMS;i++)
+		if(rpm_claims[i].owner==owner&&rpm_claims[i].rpm==rpm)
+			memzero(&rpm_claims[i],sizeof(rpm_claims[i]));
+	spinlock_unlock(&rpm_claim_lock);
 }

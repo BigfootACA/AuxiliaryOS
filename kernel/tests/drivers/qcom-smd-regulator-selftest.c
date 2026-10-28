@@ -17,6 +17,7 @@
 #include<kernel/power/regulator.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/power/regulator/qcom/qcom-smd-regulator/smd-regulator.h"
+#include"../../drivers/power/regulator/qcom/qcom-smd-regulator/downstream.h"
 #include"../../drivers/power/regulator/core/regulator-private.h"
 #include"../../drivers/soc/qcom/smd-rpm/smd-rpm.h"
 #include"qcom-smd-rpm-fake.h"
@@ -976,6 +977,365 @@ out:
 	smd_test_cleanup(pm660,0);
 }
 
+
+extern driver smd_ds_resource_driver;
+extern driver smd_ds_voter_driver;
+
+typedef struct smd_ds_fixture{
+	uint8_t storage[SMD_TEST_TREE_SIZE];
+	fdt tree;
+	device resource_dev;
+	device voter_dev[SMD_DS_MAX_VOTERS];
+	device consumer_dev;
+	unsigned int probed_voters;
+	unsigned int rpm_index;
+	bool resource_probed;
+}smd_ds_fixture;
+
+static int smd_ds_tree_init(smd_ds_fixture*fixture){
+	int root;
+
+	memzero(fixture,sizeof(*fixture));
+	if(fdt_create_empty_tree(fixture->storage,sizeof(fixture->storage))!=0)
+		return ENOMEM;
+	fixture->tree=fixture->storage;
+	root=fdt_path_offset(fixture->tree,"/");
+	if(root<0||fdt_setprop_u32(fixture->tree,root,"#address-cells",1)||
+	   fdt_setprop_u32(fixture->tree,root,"#size-cells",1))return EINVAL;
+	if(qcom_smd_rpm_fake_init(&smd_test_rpm[0],"smd-ds-rpm"))
+		return EIO;
+	qcom_smd_rpm_test_set_timeout(smd_test_rpm[0].rpm,SMD_TEST_TIMEOUT_MS);
+	fixture->rpm_index=0;
+	fixture->resource_dev.parent=&smd_test_rpm[0].provider;
+	return 0;
+}
+
+static int smd_ds_set_u32(smd_ds_fixture*fixture,int node,
+	const char*name,uint32_t value){
+	return fdt_setprop_u32(fixture->tree,node,name,value);
+}
+
+static int smd_ds_set_bool(smd_ds_fixture*fixture,int node,const char*name){
+	uint32_t value=0;
+	return fdt_setprop(fixture->tree,node,name,&value,sizeof(value));
+}
+
+static int smd_ds_add_resource(smd_ds_fixture*fixture,const char*path,
+	const char*name,uint32_t id,uint32_t type){
+	int root=fdt_path_offset(fixture->tree,"/");
+	int node;
+
+	if(root<0)return -root;
+	node=fdt_add_subnode(fixture->tree,root,path);
+	if(node<0)return -node;
+	if(fdt_setprop_string(fixture->tree,node,"compatible",
+	   "qcom,rpm-smd-regulator-resource"))return EINVAL;
+	if(fdt_setprop_string(fixture->tree,node,"qcom,resource-name",name))
+		return EINVAL;
+	if(smd_ds_set_u32(fixture,node,"qcom,resource-id",id))return EINVAL;
+	if(smd_ds_set_u32(fixture,node,"qcom,regulator-type",type))return EINVAL;
+	if(type==SMD_DS_TYPE_LDO&&fdt_setprop_string(fixture->tree,node,
+	   "qcom,regulator-hw-type","pmic5-ldo"))return EINVAL;
+	if(type==SMD_DS_TYPE_BOB&&fdt_setprop_string(fixture->tree,node,
+	   "qcom,regulator-hw-type","pmic5-bob"))return EINVAL;
+	fixture->resource_dev.of.match=&smd_ds_resource_driver.of[0];
+	fixture->resource_dev.of.fdt=&fixture->tree;
+	fixture->resource_dev.of.node=node;
+	if(!fixture->resource_dev.data)
+		fixture->resource_dev.data=zalloc(smd_ds_resource_driver.data_size);
+	if(!fixture->resource_dev.data)return ENOMEM;
+	return 0;
+}
+
+static int smd_ds_add_voter(smd_ds_fixture*fixture,const char*name,uint32_t set){
+	int parent=fixture->resource_dev.of.node;
+	int node;
+
+	if(parent<0)return EINVAL;
+	node=fdt_add_subnode(fixture->tree,parent,name);
+	if(node<0)return -node;
+	if(fdt_setprop_string(fixture->tree,node,"compatible",
+	   "qcom,rpm-smd-regulator"))return EINVAL;
+	if(fdt_setprop_string(fixture->tree,node,"regulator-name",name))
+		return EINVAL;
+	if(smd_ds_set_u32(fixture,node,"qcom,set",set))return EINVAL;
+	return node;
+}
+
+static int smd_ds_probe_resource(smd_ds_fixture*fixture){
+	int r=smd_ds_resource_probe(&fixture->resource_dev);
+	if(!r)fixture->resource_probed=true;
+	return r;
+}
+
+static int smd_ds_probe_voter(smd_ds_fixture*fixture,int node){
+	device*dev=&fixture->voter_dev[fixture->probed_voters];
+	int r;
+
+	dev->of.match=&smd_ds_voter_driver.of[0];
+	dev->of.fdt=&fixture->tree;
+	dev->of.node=node;
+	dev->parent=&fixture->resource_dev;
+	if(!dev->data)dev->data=zalloc(smd_ds_voter_driver.data_size);
+	if(!dev->data)return ENOMEM;
+	r=smd_ds_voter_probe(dev);
+	if(!r)fixture->probed_voters++;
+	return r;
+}
+
+static void smd_ds_cleanup(smd_ds_fixture*fixture){
+	while(fixture->probed_voters){
+		device*dev=&fixture->voter_dev[--fixture->probed_voters];
+		if(dev->data)smd_ds_voter_remove(dev);
+		free(dev->data);
+		dev->data=NULL;
+	}
+	if(fixture->resource_probed)
+		(void)smd_ds_resource_remove(&fixture->resource_dev);
+	free(fixture->resource_dev.data);
+	fixture->resource_dev.data=NULL;
+	qcom_smd_rpm_fake_cleanup(&smd_test_rpm[fixture->rpm_index]);
+	memzero(fixture,sizeof(*fixture));
+}
+
+static const qcom_smd_rpm_fake_transfer*smd_ds_transfer(
+	smd_ds_fixture*fixture,unsigned int index
+){
+	return qcom_smd_rpm_fake_get(&smd_test_rpm[fixture->rpm_index],index);
+}
+
+static bool smd_ds_kvp(const qcom_smd_rpm_fake_transfer*transfer,
+	unsigned int index,const char*name,uint32_t value){
+	uint32_t key=0;
+	size_t length=strlen(name);
+	if(length>sizeof(key))length=sizeof(key);
+	for(size_t i=0;i<length;i++)key|=(uint32_t)(uint8_t)name[i]<<(i*8U);
+	return smd_test_kvp(transfer,index,key,value);
+}
+
+static uint32_t smd_ds_key(const char*name){
+	uint32_t key=0;
+	size_t length=strlen(name);
+	if(length>sizeof(key))length=sizeof(key);
+	for(size_t i=0;i<length;i++)key|=(uint32_t)(uint8_t)name[i]<<(i*8U);
+	return key;
+}
+
+static void smd_test_downstream(void){
+	static smd_ds_fixture fixture;
+	regulator *a=NULL,*b=NULL;
+	const qcom_smd_rpm_fake_transfer*transfer;
+	int node_a,node_b,node_c,r;
+
+	r=smd_ds_tree_init(&fixture);
+	check(r==0,"build the downstream regulator fixture");
+	if(r)return;
+	r=smd_ds_add_resource(&fixture,"regs","rwcx",0,SMD_DS_TYPE_SMPS);
+	check(r==0,"add a downstream SMPS resource");
+	if(!r)r=smd_ds_set_u32(&fixture,fixture.resource_dev.of.node,
+		"qcom,hpm-min-load",100000);
+	check(r==0,"set the resource HPM load threshold");
+	if(!r)r=(node_a=smd_ds_add_voter(&fixture,"voter-a",1))<0?-node_a:0;
+	if(!r)r=smd_ds_set_u32(&fixture,node_a,"qcom,init-enable",1);
+	if(!r)r=smd_ds_set_u32(&fixture,node_a,"qcom,init-voltage",1050000);
+	if(!r)r=(node_b=smd_ds_add_voter(&fixture,"voter-b",2))<0?-node_b:0;
+	if(!r)r=smd_ds_set_u32(&fixture,node_b,"qcom,init-voltage",1000000);
+	if(!r)r=smd_ds_set_bool(&fixture,node_b,"qcom,always-send-voltage");
+	if(!r)r=(node_c=smd_ds_add_voter(&fixture,"voter-c",1))<0?-node_c:0;
+	if(!r)r=smd_ds_set_u32(&fixture,node_c,"qcom,init-frequency",7);
+	/* Later subnode insertions move earlier offsets. */
+	node_a=fdt_path_offset(fixture.tree,"/regs/voter-a");
+	node_b=fdt_path_offset(fixture.tree,"/regs/voter-b");
+	node_c=fdt_path_offset(fixture.tree,"/regs/voter-c");
+	if(!r&&(node_a<0||node_b<0||node_c<0))r=EINVAL;
+	check(r==0,"add active, sleep and active-only voters");
+	if(r)goto out;
+	r=smd_ds_probe_resource(&fixture);
+	check(r==0,"probe the downstream resource");
+	if(r)goto out;
+	check(qcom_smd_rpm_fake_count(&smd_test_rpm[0])==0&&
+	      fixture.resource_dev.data!=NULL,
+		"probing a resource sends no RPM request");
+	r=smd_ds_probe_voter(&fixture,node_a);
+	if(!r)r=smd_ds_probe_voter(&fixture,node_b);
+	if(!r)r=smd_ds_probe_voter(&fixture,node_c);
+	check(r==0,"probe the downstream voters");
+	check(qcom_smd_rpm_fake_count(&smd_test_rpm[0])==0,
+		"voter probing without defaults sends nothing");
+	if(r)goto out;
+	a=regulator_get(&fixture.consumer_dev,"voter-a");
+	b=regulator_get(&fixture.consumer_dev,"voter-b");
+	check(a&&b,"resolve active and sleep voters by rail name");
+	if(!a||!b)goto out;
+	check(regulator_is_enabled(a)==1&&
+	      regulator_get_voltage(a)==1050000&&
+	      regulator_get_voltage(b)==1000000,
+		"voters publish their initial enable and voltage state");
+	check(regulator_enable(a)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==2,
+		"enabling the active voter sends active and sleep sets");
+	transfer=smd_ds_transfer(&fixture,0);
+	check(transfer&&transfer->state==QCOM_SMD_RPM_ACTIVE_STATE&&
+	      transfer->resource_type==smd_ds_key("rwcx")&&
+	      transfer->resource_id==0&&transfer->count==36&&
+	      smd_ds_kvp(transfer,0,"swen",1)&&
+	      smd_ds_kvp(transfer,1,"uv",1050000)&&
+	      smd_ds_kvp(transfer,2,"freq",7),
+		"the active set carries enable, voltage and frequency");
+	transfer=smd_ds_transfer(&fixture,1);
+	check(transfer&&transfer->state==QCOM_SMD_RPM_SLEEP_STATE&&
+	      transfer->count==12&&smd_ds_kvp(transfer,0,"uv",1000000),
+		"the sleep set carries only the differing sleep vote");
+	check(regulator_enable(b)==0,
+		"enable the sleep-only voter");
+	transfer=smd_ds_transfer(&fixture,2);
+	check(transfer&&transfer->state==QCOM_SMD_RPM_SLEEP_STATE&&
+	      transfer->count==12&&smd_ds_kvp(transfer,0,"swen",1),
+		"the sleep set gains the sleep voter enable");
+	check(qcom_smd_rpm_fake_count(&smd_test_rpm[0])==3,
+		"an active-only rail is not rewritten for a sleep change");
+	check(regulator_set_load(a,200000)==0,
+		"set an active load vote");
+	transfer=smd_ds_transfer(&fixture,3);
+	check(transfer&&transfer->state==QCOM_SMD_RPM_ACTIVE_STATE&&
+	      smd_ds_kvp(transfer,0,"ma",200),
+		"the load vote becomes a milliampere KVP");
+	check(regulator_set_mode(a,REGULATOR_MODE_IDLE)==0,
+		"set the SMPS to its low-power mode");
+	transfer=smd_ds_transfer(&fixture,4);
+	check(transfer&&smd_ds_kvp(transfer,0,"ma",99)&&
+	      regulator_get_mode(a)==REGULATOR_MODE_IDLE,
+		"an idle SMPS votes just under the HPM threshold");
+	check(regulator_disable(a)==0,
+		"disable the active voter");
+	transfer=smd_ds_transfer(&fixture,5);
+	check(transfer&&transfer->state==QCOM_SMD_RPM_ACTIVE_STATE&&
+	      transfer->count==12&&smd_ds_kvp(transfer,0,"swen",0),
+		"disabling sends the enable key without voltage or load");
+
+out:
+	if(a)regulator_put(a);
+	if(b)regulator_put(b);
+	smd_ds_cleanup(&fixture);
+}
+
+static void smd_test_downstream_defaults(void){
+	static smd_ds_fixture fixture;
+	const qcom_smd_rpm_fake_transfer*transfer;
+	int node,r;
+
+	r=smd_ds_tree_init(&fixture);
+	check(r==0,"build the downstream defaults fixture");
+	if(r)return;
+	r=smd_ds_add_resource(&fixture,"bobs","boba",1,SMD_DS_TYPE_BOB);
+	check(r==0,"add a downstream BOB resource");
+	if(!r)r=smd_ds_set_bool(&fixture,fixture.resource_dev.of.node,
+		"qcom,send-defaults");
+	if(!r)r=(node=smd_ds_add_voter(&fixture,"voter-bob",3))<0?-node:0;
+	if(!r)r=smd_ds_set_u32(&fixture,node,"qcom,init-enable",1);
+	if(!r)r=smd_ds_set_u32(&fixture,node,"qcom,init-voltage",1900000);
+	if(!r)r=smd_ds_set_u32(&fixture,node,"qcom,init-bob-mode",
+		SMD_DS_MODE_AUTO);
+	check(r==0,"add a BOB voter asking for defaults");
+	if(!r)r=smd_ds_probe_resource(&fixture);
+	check(r==0,"probe the downstream BOB resource");
+	if(!r)r=smd_ds_probe_voter(&fixture,node);
+	check(r==0,"probe the downstream BOB voter");
+	check(qcom_smd_rpm_fake_count(&smd_test_rpm[0])==1,
+		"send-defaults emits exactly one request");
+	transfer=smd_ds_transfer(&fixture,0);
+	check(transfer&&transfer->state==QCOM_SMD_RPM_ACTIVE_STATE&&
+	      transfer->resource_type==smd_ds_key("boba")&&
+	      transfer->resource_id==1&&transfer->count==36&&
+	      smd_ds_kvp(transfer,0,"swen",1)&&
+	      smd_ds_kvp(transfer,1,"uv",1900000)&&
+	      smd_ds_kvp(transfer,2,"bobm",6),
+		"the BOB defaults carry enable, voltage and PMIC5 auto mode");
+	smd_ds_cleanup(&fixture);
+}
+
+static int smd_ds_try_voter(smd_ds_fixture*fixture,int node){
+	device dev;
+	int r;
+
+	memzero(&dev,sizeof(dev));
+	dev.of.match=&smd_ds_voter_driver.of[0];
+	dev.of.fdt=&fixture->tree;
+	dev.of.node=node;
+	dev.parent=&fixture->resource_dev;
+	dev.data=zalloc(smd_ds_voter_driver.data_size);
+	if(!dev.data)return ENOMEM;
+	r=smd_ds_voter_probe(&dev);
+	if(!r)r=smd_ds_voter_remove(&dev);
+	free(dev.data);
+	return r;
+}
+
+static void smd_test_downstream_errors(void){
+	static smd_ds_fixture fixture;
+	device duplicate;
+	int node,r;
+
+	r=smd_ds_tree_init(&fixture);
+	check(r==0,"build the downstream rejection fixture");
+	if(r)return;
+	r=smd_ds_add_resource(&fixture,"regs","smpa",2,7);
+	check(r==0,"describe a resource with an unknown type");
+	check(smd_ds_probe_resource(&fixture)==EINVAL,
+		"reject an unknown regulator type");
+	smd_ds_cleanup(&fixture);
+
+	r=smd_ds_tree_init(&fixture);
+	check(r==0,"rebuild the rejection fixture");
+	if(r)return;
+	r=smd_ds_add_resource(&fixture,"regs","rwcx",0,SMD_DS_TYPE_SMPS);
+	if(!r)r=smd_ds_probe_resource(&fixture);
+	check(r==0,"probe a valid downstream resource");
+	smd_ds_add_resource(&fixture,"regs2","rwcx",0,SMD_DS_TYPE_SMPS);
+	duplicate=(device){
+		.of={
+			.match=&smd_ds_resource_driver.of[0],
+			.fdt=&fixture.tree,
+			.node=fixture.resource_dev.of.node,
+		},
+		.parent=&smd_test_rpm[0].provider,
+		.data=zalloc(smd_ds_resource_driver.data_size),
+	};
+	check(duplicate.data&&smd_ds_resource_probe(&duplicate)==EEXIST,
+		"reject a second provider for the same RPM parameter");
+	free(duplicate.data);
+	smd_ds_cleanup(&fixture);
+
+	r=smd_ds_tree_init(&fixture);
+	check(r==0,"rebuild the voter rejection fixture");
+	if(r)return;
+	r=smd_ds_add_resource(&fixture,"regs","rwcx",0,SMD_DS_TYPE_SMPS);
+	if(!r)r=smd_ds_probe_resource(&fixture);
+	check(r==0,"probe the resource for bad voters");
+	if(r)goto voters_out;
+	node=smd_ds_add_voter(&fixture,"bad-set-zero",0);
+	check(node>=0&&smd_ds_try_voter(&fixture,node)==EINVAL,
+		"reject qcom,set without an active or sleep bit");
+	node=smd_ds_add_voter(&fixture,"bad-set-extra",4);
+	check(node>=0&&smd_ds_try_voter(&fixture,node)==EINVAL,
+		"reject unknown qcom,set bits");
+	node=smd_ds_add_voter(&fixture,"bad-key",1);
+	if(node>=0&&!smd_ds_set_u32(&fixture,node,"qcom,init-bogus",1))
+		check(smd_ds_try_voter(&fixture,node)==EINVAL,
+			"reject an unknown qcom,init key");
+	node=smd_ds_add_voter(&fixture,"bad-voltage",1);
+	if(node>=0&&!smd_ds_set_u32(&fixture,node,"qcom,init-voltage-level",3)&&
+	   !qcom_smd_rpm_claim_key(smd_test_rpm[0].rpm,smd_ds_key("rwcx"),0,
+	   smd_ds_key("vlvl"),&duplicate))
+		check(smd_ds_try_voter(&fixture,node)==EEXIST,
+			"reject a voter whose RPM key another provider owns");
+	else check(false,"claim the conflicting RPM key");
+	qcom_smd_rpm_release_key(smd_test_rpm[0].rpm,smd_ds_key("rwcx"),0,
+		smd_ds_key("vlvl"),&duplicate);
+	(void)r;
+voters_out:
+	smd_ds_cleanup(&fixture);
+}
 static int qcom_smd_regulator_selftest(void){
 	smd_test_tables();
 	smd_test_behavior();
@@ -983,6 +1343,9 @@ static int qcom_smd_regulator_selftest(void){
 	smd_test_failures();
 	smd_test_pm8998();
 	smd_test_pm660();
+	smd_test_downstream();
+	smd_test_downstream_defaults();
+	smd_test_downstream_errors();
 	log_info("Qualcomm RPM-SMD regulator self test: %u passed, %u failed",
 		smd_test_passed,smd_test_failed);
 	return smd_test_failed?EIO:0;

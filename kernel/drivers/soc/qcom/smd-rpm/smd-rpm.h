@@ -20,4 +20,17 @@ void qcom_smd_rpm_test_receive(struct qcom_smd_rpm*rpm,const void*data,size_t le
 void qcom_smd_rpm_test_set_timeout(struct qcom_smd_rpm*rpm,uint64_t timeout_ms);
 uint32_t qcom_smd_rpm_test_pending(struct qcom_smd_rpm*rpm);
 
+/*
+ * One RPM parameter (resource type, id and KVP key) has a single owner.
+ * Independent voters on the same parameter would overwrite each other, so a
+ * provider must claim every parameter it writes and fail on a conflict.
+ */
+int qcom_smd_rpm_claim_key(
+	struct qcom_smd_rpm*rpm,uint32_t type,uint32_t id,uint32_t key,void*owner
+);
+void qcom_smd_rpm_release_key(
+	struct qcom_smd_rpm*rpm,uint32_t type,uint32_t id,uint32_t key,void*owner
+);
+void qcom_smd_rpm_release_owner(struct qcom_smd_rpm*rpm,void*owner);
+
 #endif

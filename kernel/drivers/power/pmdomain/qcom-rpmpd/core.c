@@ -18,6 +18,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/sync.h>
 #include<kernel/power/power_domain.h>
+#include"../../../soc/qcom/smd-rpm/smd-rpm.h"
 #include"rpmpd.h"
 
 typedef struct __attribute__((packed)) rpmpd_req{
@@ -149,7 +150,10 @@ static bool rpmpd_desc_valid(const struct rpmpd_desc*desc){
 
 static void rpmpd_reset(rpmpd_provider_data*data){
 	if(unlikely(!data))return;
-	if(data->rpm)qcom_smd_rpm_put(data->rpm);
+	if(data->rpm){
+		qcom_smd_rpm_release_owner(data->rpm,data);
+		qcom_smd_rpm_put(data->rpm);
+	}
 	memzero(data,sizeof(*data));
 }
 
@@ -169,6 +173,11 @@ int rpmpd_core_probe(device*dev){
 	if(!data->rpm){
 		r=errno;
 		return r==ENODEV?EPROBE_DEFER:r;
+	}
+	for(size_t i=0;i<desc->num_domains;i++){
+		const struct rpmpd_hw*hw=&desc->hw[i];
+		if((r=qcom_smd_rpm_claim_key(data->rpm,hw->res_type,
+		   hw->res_id,hw->key,data)))goto fail;
 	}
 	for(size_t i=0;i<desc->num_domains;i++){
 		const struct rpmpd_hw*hw=&desc->hw[i];
