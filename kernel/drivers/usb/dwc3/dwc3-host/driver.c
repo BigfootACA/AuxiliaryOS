@@ -76,14 +76,6 @@ put_switch:
 	return r;
 }
 
-static bool dwc3_is_qcom_controller(device*dev){
-	if(!dev)return false;
-	return of_is_compatible(&dev->of,"qcom,snps-dwc3")||
-		of_is_compatible(&dev->of,"qcom,dwc3")||
-		of_is_compatible(&dev->of,"qcom,sdm845-dwc3")||
-		of_is_compatible(&dev->of,"qcom,dwc-usb3-msm");
-}
-
 static device*dwc3_legacy_extcon_source(device*dev){
 	if(!dev)return NULL;
 	if(dwc3_of_bool(dev,"extcon"))return dev;
@@ -202,7 +194,7 @@ static int dwc3_host_probe(device*dev){
 	if(unlikely(!dev||!(memory=dev->res)||!(host=dev->data)))RET(EINVAL);
 	log_verbose("dwc3 host probe state ready");
 	dev_verbose(dev,"host probe: resource length 0x%zx",(size_t)memory->length);
-	if(memory->next||!memory->length||memory->length>SIZE_MAX||memory->base>UINTN_MAX)return ERANGE;
+	if(!memory->length||memory->length>SIZE_MAX||memory->base>UINTN_MAX)return ERANGE;
 	if(memory->base>(uint64_t)UINTN_MAX-memory->length)return EOVERFLOW;
 	if (dev->remove_pending)
 		return EBUSY;
@@ -210,6 +202,14 @@ static int dwc3_host_probe(device*dev){
 	host->dev=dev;
 	host->base=(uint8_t*)(uintn_t)memory->base;
 	host->length=(size_t)memory->length;
+	r=qcom_dwc3_binding_parse(dev,&host->qcom_binding);
+	if(r&&r!=ENODEV)return r;
+	host->qcom=!r;
+	if(host->qcom){
+		if(!host->qcom_binding.core.base)return ENODEV;
+		host->base=host->qcom_binding.core.base;
+		host->length=host->qcom_binding.core.length;
+	}else if(memory->next)return ERANGE;
 	host->current_orientation=-1;
 	mutex_init(&host->role_lock,dev->id);
 	host->role_wait=(wait_queue)wait_queue_initiator("dwc3-typec-role");
@@ -244,10 +244,9 @@ static int dwc3_host_probe(device*dev){
 		return r;
 	}
 	host->resources_ready=true;
-	host->qcom=dwc3_is_qcom_controller(dev);
 	if(host->qcom){
 		dev_verbose(dev,"host probe: prepare Qualcomm core");
-		r=dwc3_qcom_prepare(dev,&host->resources,host->base,host->length);
+		r=dwc3_qcom_prepare(dev,&host->resources,&host->qcom_binding);
 		if(r)goto fail;
 		r=qcom_dwc3_interconnect_prepare(dev,&host->interconnect);
 		if(r)goto fail;
@@ -367,6 +366,17 @@ static int dwc3_host_remove(device*dev){
 }
 
 #endif
+static bool dwc3_host_of_check(fdt tree,int node,const of_match*match){
+	qcom_dwc3_node_kind kind;
+	int r;
+	(void)match;
+	if((r=qcom_dwc3_node_classify(tree,node,&kind))==0)
+		return kind==QCOM_DWC3_NODE_FLAT||kind==QCOM_DWC3_NODE_CHILD;
+	if(r!=ENODEV)return false;
+	return fdt_node_check_compatible(tree,node,"snps,dwc3")==0||
+		fdt_node_check_compatible(tree,node,"synopsys,dwc3")==0;
+}
+
 static of_match dwc3_host_of_match[]={
 	{"qcom,sm8650-dwc3",NULL},
 	{"qcom,snps-dwc3",NULL},
@@ -389,6 +399,7 @@ static driver dwc3_host_driver={
 	.remove=dwc3_host_remove,
 	.data_size=sizeof(dwc3_host),
 	.of=dwc3_host_of_match,
+	.of_check=dwc3_host_of_check,
 	.features={
 		.mmio=true,
 		.translatable=true,

@@ -22,29 +22,10 @@ bool dwc3_of_bool(device*dev,const char*name){
 	return tree&&fdt_getprop(tree,dev->of.node,name,&length)!=NULL;
 }
 
-static int dwc3_qcom_update_bits(uint8_t*base,uint32_t offset,uint32_t set,uint32_t clear){
-	uint32_t mask=set|clear;
-	uint32_t value=mmio_read32(base+offset);
-	value=(value&~clear)|set;
-	mmio_write32(base+offset,value);
-	if((mmio_read32(base+offset)&mask)!=(set&mask))return EIO;
-	return 0;
-}
-
-static int dwc3_qcom_select_utmi_clk(uint8_t*base){
-	int r;
-	if((r=dwc3_qcom_update_bits(base,QSCRATCH_GENERAL_CFG,PIPE_UTMI_CLK_DIS,0))!=0)return r;
-	usleep(100);
-	if((r=dwc3_qcom_update_bits(base,QSCRATCH_GENERAL_CFG,PIPE_UTMI_CLK_SEL|PIPE3_PHYSTATUS_SW,0))!=0)return r;
-	usleep(100);
-	return dwc3_qcom_update_bits(base,QSCRATCH_GENERAL_CFG,0,PIPE_UTMI_CLK_DIS);
-}
-
-int dwc3_qcom_prepare(device*dev,usb_hcd_resources*resources,uint8_t*base,size_t length){
+int dwc3_qcom_prepare(device*dev,usb_hcd_resources*resources,qcom_dwc3_binding*binding){
 	reset_control*reset;
 	int r;
-	if(unlikely(!dev||!resources||!base))return EINVAL;
-	if(length<QCOM_QSCRATCH_BASE_OFFSET||length-QCOM_QSCRATCH_BASE_OFFSET<QCOM_QSCRATCH_SIZE)return ERANGE;
+	if(unlikely(!dev||!resources||!binding||!binding->qscratch.base))return EINVAL;
 	reset=resources->reset;
 	if(reset){
 		if((r=reset_control_assert(reset))!=0)return r;
@@ -54,7 +35,7 @@ int dwc3_qcom_prepare(device*dev,usb_hcd_resources*resources,uint8_t*base,size_t
 		resources->reset_deasserted=true;
 	}
 	if(!dwc3_of_bool(dev,"qcom,select-utmi-as-pipe-clk"))return 0;
-	return dwc3_qcom_select_utmi_clk(base+QCOM_QSCRATCH_BASE_OFFSET);
+	return qcom_dwc3_select_utmi_clk(binding);
 }
 
 static int dwc3_get_num_ports(uint8_t*base,size_t length,unsigned*usb2_ports,unsigned*usb3_ports){
@@ -320,38 +301,18 @@ static int dwc3_set_vbus(dwc3_host*host,bool enabled){
 }
 
 static int dwc3_qcom_set_vbus_override(dwc3_host*host,bool enabled){
-	uint8_t*base;
-	uint32_t hs_mask=UTMI_OTG_VBUS_VALID|SW_SESSVLD_SEL;
-	uint32_t ss_mask=LANE0_PWR_PRESENT;
-	uint32_t hs_set,hs_clear,ss_set,ss_clear;
-	uint32_t hs_old,ss_old;
-	int original,rollback_hs,rollback_ss,r;
+	qcom_dwc3_node_kind kind;
 	if(unlikely(!host||!host->base))return EINVAL;
 	if(!host->qcom){
-		if(host->dev&&host->dev->parent&&(
-			of_is_compatible(&host->dev->parent->of,"qcom,dwc3")||
-			of_is_compatible(&host->dev->parent->of,"qcom,sdm845-dwc3")||
-			of_is_compatible(&host->dev->parent->of,"qcom,dwc-usb3-msm")
-		))return qcom_dwc3_legacy_set_vbus_override(host->dev,enabled);
+		if(host->dev&&host->dev->parent){
+			fdt tree=of_node_get_fdt(&host->dev->parent->of);
+			if(tree&&qcom_dwc3_node_classify(tree,host->dev->parent->of.node,&kind)==0&&
+			   kind==QCOM_DWC3_NODE_WRAPPER)
+				return qcom_dwc3_legacy_set_vbus_override(host->dev,enabled);
+		}
 		return 0;
 	}
-	if(host->length<QCOM_QSCRATCH_BASE_OFFSET||host->length-QCOM_QSCRATCH_BASE_OFFSET<QCOM_QSCRATCH_SIZE)return ERANGE;
-	base=host->base+QCOM_QSCRATCH_BASE_OFFSET;
-	hs_set=enabled?UTMI_OTG_VBUS_VALID|SW_SESSVLD_SEL:0;
-	hs_clear=enabled?0:UTMI_OTG_VBUS_VALID|SW_SESSVLD_SEL;
-	ss_set=enabled?LANE0_PWR_PRESENT:0;
-	ss_clear=enabled?0:LANE0_PWR_PRESENT;
-	hs_old=mmio_read32(base+QSCRATCH_HS_PHY_CTRL);
-	ss_old=mmio_read32(base+QSCRATCH_SS_PHY_CTRL);
-	if((r=dwc3_qcom_update_bits(base,QSCRATCH_SS_PHY_CTRL,ss_set,ss_clear))!=0){
-		rollback_ss=dwc3_qcom_update_bits(base,QSCRATCH_SS_PHY_CTRL,ss_old&ss_mask,(~ss_old)&ss_mask);
-		return rollback_ss?:r;
-	}
-	if((r=dwc3_qcom_update_bits(base,QSCRATCH_HS_PHY_CTRL,hs_set,hs_clear))==0)return 0;
-	original=r;
-	rollback_hs=dwc3_qcom_update_bits(base,QSCRATCH_HS_PHY_CTRL,hs_old&hs_mask,(~hs_old)&hs_mask);
-	rollback_ss=dwc3_qcom_update_bits(base,QSCRATCH_SS_PHY_CTRL,ss_old&ss_mask,(~ss_old)&ss_mask);
-	return rollback_hs?:rollback_ss?:original;
+	return qcom_dwc3_set_vbus_override(&host->qcom_binding,enabled);
 }
 
 phy_mode dwc3_role_phy_mode(usb_role role){

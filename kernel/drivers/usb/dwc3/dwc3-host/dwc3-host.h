@@ -69,23 +69,12 @@
 #define DWC3_USB3_MAX_PORTS             4
 #define DWC3_PHY_NAME_COUNT             21
 #define XHCI_EXT_CAP_PROTOCOL           2
-#define QCOM_QSCRATCH_BASE_OFFSET       0xf8800
-#define QCOM_QSCRATCH_SIZE              0x400
-#define QSCRATCH_GENERAL_CFG            0x08
-#define QSCRATCH_HS_PHY_CTRL            0x10
-#define QSCRATCH_SS_PHY_CTRL            0x30
-#define PIPE_UTMI_CLK_SEL               BIT(0)
-#define PIPE3_PHYSTATUS_SW              BIT(3)
-#define PIPE_UTMI_CLK_DIS               BIT(8)
-#define UTMI_OTG_VBUS_VALID             BIT(20)
-#define LANE0_PWR_PRESENT               BIT(24)
-#define SW_SESSVLD_SEL                  BIT(28)
-
 typedef struct dwc3_host{
 	xhci_controller xhci;
 	device_dma_handoff handoff;
 	usb_hcd_resources resources;
 	qcom_dwc3_interconnect interconnect;
+	qcom_dwc3_binding qcom_binding;
 	usb_role_switch*role_switch;
 	usb_role_switch*connector_switch;
 	dwc3_gadget*gadget;
@@ -111,7 +100,7 @@ typedef struct dwc3_host{
 
 extern const char*const dwc3_phy_names[DWC3_PHY_NAME_COUNT];
 extern bool dwc3_of_bool(device*dev,const char*name);
-extern int dwc3_qcom_prepare(device*dev,usb_hcd_resources*resources,uint8_t*base,size_t length);
+extern int dwc3_qcom_prepare(device*dev,usb_hcd_resources*resources,qcom_dwc3_binding*binding);
 extern int dwc3_prepare_core(device*dev,uint8_t*base,size_t length,usb_role initial_role);
 extern int dwc3_get_initial_role(device*dev,usb_role*role,bool*dynamic,bool*legacy_extcon);
 extern phy_mode dwc3_role_phy_mode(usb_role role);

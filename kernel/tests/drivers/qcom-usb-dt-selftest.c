@@ -2,6 +2,7 @@
 
 /* Manifest entries come from complete upstream Qualcomm DT roots. */
 #define TAG "qcom-usb-dt-test"
+#include"../../drivers/usb/dwc3/dwc3-qcom.h"
 #include<libfdt.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -443,6 +444,22 @@ static int test_group(fdt tree,unsigned first,unsigned last){
 			else
 				check(owner&&!strcmp(owner->id,row->owner),
 					"expected binding owner");
+			if(owner&&(!strcmp(owner->id,"qcom-dwc3")||
+			   !strcmp(owner->id,"dwc3-host"))){
+				qcom_dwc3_node_kind kind=QCOM_DWC3_NODE_NONE;
+				qcom_dwc3_node_kind expected_kind=QCOM_DWC3_NODE_WRAPPER;
+				int classify=qcom_dwc3_node_classify(tree,node,&kind);
+				if(!strcmp(owner->id,"dwc3-host")){
+					bool child=fdt_node_check_compatible(tree,node,
+						"snps,dwc3")==0;
+					child=child||fdt_node_check_compatible(tree,node,
+						"synopsys,dwc3")==0;
+					if(child)expected_kind=QCOM_DWC3_NODE_CHILD;
+					else expected_kind=QCOM_DWC3_NODE_FLAT;
+				}
+				check(!classify&&kind==expected_kind,
+					"binding topology matches its owner");
+			}
 			if(row->enabled&&strcmp(row->owner,"-")){
 				of_match*match=NULL;
 				const driver*node_driver=driver_find_by_node(tree,node,&match);

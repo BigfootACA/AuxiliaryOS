@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "dwc3-qcom-test"
+#include"../../drivers/usb/dwc3/dwc3-qcom.h"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<libfdt.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/log.h>
+#include<kernel/tests/selftest.h>
+
+#define TEST_QSCRATCH_WORDS (QCOM_DWC3_QSCRATCH_SIZE/4U)
+#define TEST_HS_PHY_CTRL    0x10U
+#define TEST_SS_PHY_CTRL    0x30U
+#define TEST_GENERAL_CFG    0x08U
+#define TEST_UTMI_CLK_SEL   BIT(0)
+#define TEST_PHYSTATUS_SW   BIT(3)
+#define TEST_UTMI_CLK_DIS   BIT(8)
+#define TEST_VBUS_VALID     BIT(20)
+#define TEST_LANE_POWER     BIT(24)
+#define TEST_SESSION_SEL    BIT(28)
+
+typedef struct dwc3_qcom_test{
+	fdt tree;
+	uint8_t blob[4096];
+	irq_chip chip;
+	irq_domain*domain;
+	device_mem mem[14];
+	device flat,legacy,legacy_child,vendor,vendor_child;
+	device truncated,overflow,twice,twice_child_a,twice_child_b;
+	device no_irq,duplicate,deferred,generic,generic_child;
+	device vendor_min,vendor_min_child;
+	unsigned passed,failed;
+}dwc3_qcom_test;
+
+typedef struct dwc3_qcom_vbus_test{
+	uint32_t words[TEST_QSCRATCH_WORDS];
+	unsigned hs_writes,ss_writes;
+	bool fail_hs, fail_ss;
+}dwc3_qcom_vbus_test;
+
+static void check(dwc3_qcom_test*test,bool ok,const char*message){
+	if(ok)test->passed++;
+	else{
+		test->failed++;
+		log_error("FAIL: %s",message);
+	}
+}
+
+static uint32_t vbus_read(void*context,uint32_t offset){
+	dwc3_qcom_vbus_test*vbus=context;
+	if(offset>=sizeof(vbus->words))return 0;
+	return vbus->words[offset/sizeof(uint32_t)];
+}
+
+static void vbus_write(void*context,uint32_t offset,uint32_t value){
+	dwc3_qcom_vbus_test*vbus=context;
+	if(offset>=sizeof(vbus->words))return;
+	if(offset==TEST_HS_PHY_CTRL){
+		vbus->hs_writes++;
+		if(vbus->fail_hs){
+			vbus->fail_hs=false;
+			return;
+		}
+	}else if(offset==TEST_SS_PHY_CTRL){
+		vbus->ss_writes++;
+		if(vbus->fail_ss){
+			vbus->fail_ss=false;
+			return;
+		}
+	}
+	vbus->words[offset/sizeof(uint32_t)]=value;
+}
+
+static int test_node(dwc3_qcom_test*test,const char*name,const char*compatible,uint32_t irq){
+	int node=fdt_add_subnode(test->tree,0,name);
+	fdt32_t cells[]={cpu_to_fdt32(1),cpu_to_fdt32(irq)};
+	size_t length=strlen(compatible)+1U;
+	size_t total=length+strlen(compatible+length)+1U;
+	if(node<0||fdt_setprop(test->tree,node,"compatible",compatible,(int)total))return EIO;
+	if(irq!=UINT32_MAX&&fdt_setprop(test->tree,node,"interrupts-extended",cells,sizeof(cells)))
+		return EIO;
+	return node;
+}
+
+static int test_child(dwc3_qcom_test*test,int parent,const char*name,uint32_t irq){
+	int node=fdt_add_subnode(test->tree,parent,name);
+	fdt32_t cells[]={cpu_to_fdt32(1),cpu_to_fdt32(irq)};
+	if(node<0||fdt_setprop_string(test->tree,node,"compatible","snps,dwc3"))return EIO;
+	if(fdt_setprop(test->tree,node,"interrupts-extended",cells,sizeof(cells)))return EIO;
+	return node;
+}
+
+static void test_bind(device*dev,dwc3_qcom_test*test,int node,device_mem*mem){
+	*dev=(device){0};
+	dev->of=(of_node){.fdt=&test->tree,.node=node};
+	dev->res=mem;
+}
+
+static int test_fixture(dwc3_qcom_test*test){
+	static const char legacy_names[]="core_base\0tcsr_dyn_en_dis";
+	int intc,late,legacy,vendor,twice,generic,vendor_min,node;
+	test->tree=test->blob;
+	if(fdt_create_empty_tree(test->blob,sizeof(test->blob)))return EIO;
+	intc=fdt_add_subnode(test->tree,0,"intc");
+	if(intc<0||fdt_setprop_u32(test->tree,intc,"#interrupt-cells",1)||
+	   fdt_setprop_u32(test->tree,intc,"phandle",1))return EIO;
+	late=fdt_add_subnode(test->tree,0,"intc-late");
+	if(late<0||fdt_setprop_u32(test->tree,late,"#interrupt-cells",1)||
+	   fdt_setprop_u32(test->tree,late,"phandle",2))return EIO;
+	if((node=test_node(test,"flat","qcom,test-flat-dwc3\0qcom,snps-dwc3",3))<0)return node;
+	if((node=test_node(test,"truncated","qcom,test-flat-dwc3\0qcom,snps-dwc3",4))<0)return node;
+	if((node=test_node(test,"overflow","qcom,test-flat-dwc3\0qcom,snps-dwc3",5))<0)return node;
+	if((node=test_node(test,"no-irq","qcom,test-flat-dwc3\0qcom,snps-dwc3",
+		UINT32_MAX))<0)return node;
+	if((node=test_node(test,"duplicate","qcom,dwc3\0qcom,snps-dwc3",6))<0)return node;
+	if((node=test_node(test,"deferred","qcom,test-flat-dwc3\0qcom,snps-dwc3",7))<0)return node;
+	{
+		fdt32_t cells[]={cpu_to_fdt32(2),cpu_to_fdt32(7)};
+	if(fdt_setprop(test->tree,node,"interrupts-extended",cells,sizeof(cells)))return EIO;
+	}
+	generic=fdt_add_subnode(test->tree,0,"generic");
+	if(generic<0||test_child(test,generic,"usb@600000",13)<0)return EIO;
+	legacy=test_node(test,"legacy","qcom,sdm845-dwc3\0qcom,dwc3",UINT32_MAX);
+	if(legacy<0||test_child(test,legacy,"usb@21000000",8)<0)return EIO;
+	vendor=test_node(test,"vendor","qcom,dwc-usb3-msm",UINT32_MAX);
+	if(vendor<0||fdt_setprop(test->tree,vendor,"reg-names",legacy_names,
+		sizeof(legacy_names)))return EIO;
+	if(test_child(test,vendor,"usb@31000000",9)<0)return EIO;
+	twice=test_node(test,"twice","qcom,dwc3",UINT32_MAX);
+	if(twice<0||test_child(test,twice,"usb@41000000",10)<0||
+	   test_child(test,twice,"usb@42000000",11)<0)return EIO;
+	vendor_min=test_node(test,"vendor-min","qcom,dwc-usb3-msm",UINT32_MAX);
+	if(vendor_min<0||fdt_setprop_string(test->tree,vendor_min,"reg-names",
+		"core_base"))return EIO;
+	if(test_child(test,vendor_min,"usb@51000000",12)<0)return EIO;
+	intc=fdt_path_offset(test->tree,"/intc");
+	if(intc<0)return intc;
+	test->chip=(irq_chip){.name="dwc3-qcom-test"};
+	test->domain=irq_domain_create("dwc3-qcom-test",test->tree,intc,64,
+		&test->chip,NULL,test,NULL,0);
+	if(!test->domain)return errno?:ENOMEM;
+	test_bind(&test->flat,test,fdt_path_offset(test->tree,"/flat"),&test->mem[0]);
+	test_bind(&test->truncated,test,fdt_path_offset(test->tree,"/truncated"),&test->mem[1]);
+	test_bind(&test->overflow,test,fdt_path_offset(test->tree,"/overflow"),&test->mem[2]);
+	test_bind(&test->no_irq,test,fdt_path_offset(test->tree,"/no-irq"),&test->mem[3]);
+	test_bind(&test->duplicate,test,fdt_path_offset(test->tree,"/duplicate"),&test->mem[4]);
+	test_bind(&test->deferred,test,fdt_path_offset(test->tree,"/deferred"),&test->mem[5]);
+	test_bind(&test->generic,test,fdt_path_offset(test->tree,"/generic"),NULL);
+	test_bind(&test->generic_child,test,fdt_path_offset(test->tree,"/generic/usb@600000"),NULL);
+	test->generic_child.parent=&test->generic;
+	test_bind(&test->legacy,test,fdt_path_offset(test->tree,"/legacy"),&test->mem[6]);
+	test_bind(&test->legacy_child,test,
+		fdt_path_offset(test->tree,"/legacy/usb@21000000"),&test->mem[7]);
+	test->legacy_child.parent=&test->legacy;
+	test_bind(&test->vendor,test,fdt_path_offset(test->tree,"/vendor"),&test->mem[8]);
+	test_bind(&test->vendor_child,test,
+		fdt_path_offset(test->tree,"/vendor/usb@31000000"),&test->mem[10]);
+	test->vendor_child.parent=&test->vendor;
+	test_bind(&test->twice,test,fdt_path_offset(test->tree,"/twice"),&test->mem[11]);
+	test_bind(&test->twice_child_a,test,fdt_path_offset(test->tree,"/twice/usb@41000000"),NULL);
+	test_bind(&test->twice_child_b,test,fdt_path_offset(test->tree,"/twice/usb@42000000"),NULL);
+	test_bind(&test->vendor_min,test,fdt_path_offset(test->tree,"/vendor-min"),&test->mem[12]);
+	test_bind(&test->vendor_min_child,test,
+		fdt_path_offset(test->tree,"/vendor-min/usb@51000000"),NULL);
+	test->vendor_min_child.parent=&test->vendor_min;
+	return 0;
+}
+
+static void test_parse_cases(dwc3_qcom_test*test){
+	qcom_dwc3_binding binding;
+	qcom_dwc3_node_kind kind;
+	unsigned irq;
+	check(test,test->flat.of.node>=0&&
+		!qcom_dwc3_node_classify(test->tree,test->flat.of.node,&kind)&&
+		kind==QCOM_DWC3_NODE_FLAT,"classify a flat root by its complete compatible list");
+	check(test,!qcom_dwc3_binding_parse(&test->flat,&binding)&&
+		binding.layout==QCOM_DWC3_LAYOUT_FLAT&&
+		binding.core.length==0xfc100U&&
+		binding.qscratch.base==binding.core.base+QCOM_DWC3_QSCRATCH_OFFSET&&
+		binding.controller_irq==irq_find_mapping(test->domain,3),
+		"derive QSCRATCH and the named controller IRQ on a flat root");
+	check(test,qcom_dwc3_binding_parse(&test->truncated,&binding)==ERANGE,
+		"reject a truncated flat QSCRATCH window");
+	check(test,qcom_dwc3_binding_parse(&test->overflow,&binding)==EOVERFLOW,
+		"reject an overflowing flat window");
+	check(test,qcom_dwc3_binding_parse(&test->no_irq,&binding)==ENOENT,
+		"reject a controller without its mandatory IRQ");
+	check(test,qcom_dwc3_binding_parse(&test->deferred,&binding)==EPROBE_DEFER,
+		"return probe deferral for an unregistered interrupt domain");
+	check(test,qcom_dwc3_binding_parse(&test->generic_child,&binding)==ENODEV,
+		"leave a non-Qualcomm controller independent of its parent driver");
+	check(test,qcom_dwc3_node_classify(test->tree,test->duplicate.of.node,&kind)==EEXIST,
+		"reject a node claimed by both flat and wrapper bindings");
+	check(test,qcom_dwc3_node_classify(test->tree,test->twice.of.node,&kind)==EINVAL,
+		"reject a wrapper with duplicate core children");
+	check(test,!qcom_dwc3_binding_parse(&test->legacy,&binding)&&
+		binding.layout==QCOM_DWC3_LAYOUT_LEGACY&&
+		binding.qscratch.base==(uint8_t*)(uintn_t)test->legacy.res->base&&
+		binding.qscratch.length==QCOM_DWC3_QSCRATCH_SIZE,
+		"bind a legacy wrapper to its standalone QSCRATCH range");
+		check(test,!qcom_dwc3_binding_parse(&test->legacy_child,&binding)&&
+			binding.layout==QCOM_DWC3_LAYOUT_LEGACY&&
+			binding.core.base==(uint8_t*)(uintn_t)test->legacy_child.res->base&&
+			binding.core.length==test->legacy_child.res->length&&
+		binding.qscratch.base==(uint8_t*)(uintn_t)test->legacy.res->base&&
+		binding.controller_irq==irq_find_mapping(test->domain,8),
+		"combine a legacy child core with the parent QSCRATCH and child IRQ");
+	check(test,!qcom_dwc3_binding_parse(&test->vendor,&binding)&&
+		binding.layout==QCOM_DWC3_LAYOUT_VENDOR&&
+		binding.qscratch.base==(uint8_t*)(uintn_t)test->vendor.res->base+
+			QCOM_DWC3_QSCRATCH_OFFSET&&
+		binding.auxiliary.base==(uint8_t*)(uintn_t)test->mem[9].base,
+		"derive vendor QSCRATCH from core_base and retain tcsr as auxiliary");
+	check(test,!qcom_dwc3_binding_parse(&test->vendor_child,&binding)&&
+		binding.core.base==(uint8_t*)(uintn_t)test->vendor_child.res->base&&
+		binding.qscratch.base==(uint8_t*)(uintn_t)test->vendor.res->base+
+			QCOM_DWC3_QSCRATCH_OFFSET&&
+		binding.controller_irq==irq_find_mapping(test->domain,9),
+		"combine a vendor child core with the parent QSCRATCH");
+	check(test,!qcom_dwc3_binding_parse(&test->vendor_min,&binding)&&
+		!binding.auxiliary.base,"allow a missing optional vendor auxiliary range");
+	irq=binding.controller_irq;
+	check(test,irq==irq_find_mapping(test->domain,12),
+		"resolve a mandatory vendor child IRQ when the optional range is absent");
+}
+
+static void test_qscratch_cases(dwc3_qcom_test*test){
+	static const qcom_dwc3_mmio_ops ops={.read=vbus_read,.write=vbus_write};
+	uint32_t hs=0xa5000011U,ss=0x50000022U;
+	qcom_dwc3_binding binding={0};
+	dwc3_qcom_vbus_test vbus={0};
+	binding.qscratch=(qcom_dwc3_window){.base=(uint8_t*)vbus.words,.length=sizeof(vbus.words)};
+	binding.mmio=&ops;
+	binding.mmio_context=&vbus;
+	vbus.words[TEST_HS_PHY_CTRL/4]=hs;
+	vbus.words[TEST_SS_PHY_CTRL/4]=ss;
+	check(test,!qcom_dwc3_set_vbus_override(&binding,true)&&
+		(vbus.words[TEST_HS_PHY_CTRL/4]&(TEST_VBUS_VALID|TEST_SESSION_SEL))==
+			(TEST_VBUS_VALID|TEST_SESSION_SEL)&&
+		(vbus.words[TEST_SS_PHY_CTRL/4]&TEST_LANE_POWER),
+		"set both VBUS override fields while preserving unrelated bits");
+	check(test,!qcom_dwc3_set_vbus_override(&binding,false)&&
+		!(vbus.words[TEST_HS_PHY_CTRL/4]&(TEST_VBUS_VALID|TEST_SESSION_SEL))&&
+		!(vbus.words[TEST_SS_PHY_CTRL/4]&TEST_LANE_POWER),
+		"clear both VBUS override fields on the same binding");
+	memzero(&vbus,sizeof(vbus));
+	binding.vbus_override=false;
+	binding.vbus_override_valid=false;
+	vbus.words[TEST_HS_PHY_CTRL/4]=hs;
+	vbus.words[TEST_SS_PHY_CTRL/4]=ss;
+	vbus.fail_hs=true;
+	check(test,qcom_dwc3_set_vbus_override(&binding,true)==EIO&&
+		vbus.words[TEST_HS_PHY_CTRL/4]==hs&&
+		vbus.words[TEST_SS_PHY_CTRL/4]==ss&&
+		!binding.vbus_override_valid&&vbus.hs_writes==2&&vbus.ss_writes==2,
+		"restore both old VBUS registers when the second write fails");
+	memzero(&vbus,sizeof(vbus));
+	binding.vbus_override=false;
+	binding.vbus_override_valid=false;
+	vbus.words[TEST_HS_PHY_CTRL/4]=hs;
+	vbus.words[TEST_SS_PHY_CTRL/4]=ss;
+	vbus.fail_ss=true;
+	check(test,qcom_dwc3_set_vbus_override(&binding,true)==EIO&&
+		vbus.words[TEST_HS_PHY_CTRL/4]==hs&&
+		vbus.words[TEST_SS_PHY_CTRL/4]==ss&&vbus.hs_writes==0&&vbus.ss_writes==2,
+		"restore the first VBUS register when its own write fails");
+	memzero(&vbus,sizeof(vbus));
+	vbus.words[TEST_GENERAL_CFG/4]=TEST_UTMI_CLK_DIS;
+	check(test,!qcom_dwc3_select_utmi_clk(&binding)&&
+		(vbus.words[TEST_GENERAL_CFG/4]&(TEST_UTMI_CLK_SEL|TEST_PHYSTATUS_SW))==
+			(TEST_UTMI_CLK_SEL|TEST_PHYSTATUS_SW)&&
+		!(vbus.words[TEST_GENERAL_CFG/4]&TEST_UTMI_CLK_DIS),
+		"select the UTMI pipe clock through the shared QSCRATCH accessors");
+}
+
+static int dwc3_qcom_selftest(void){
+	static bool ran;
+	static int result;
+	dwc3_qcom_test*test;
+	int cleanup;
+	if(ran)return result;
+	ran=true;
+	if(!(test=zalloc(sizeof(*test)))){
+		result=ENOMEM;
+		return result;
+	}
+	if((result=test_fixture(test))!=0)goto out;
+	test->mem[0]=(device_mem){.base=0x10000000,.length=0xfc100};
+	test->mem[1]=(device_mem){.base=0x11000000,.length=0x400};
+	test->mem[2]=(device_mem){.base=UINTN_MAX-0x100,.length=0x1000};
+	test->mem[3]=(device_mem){.base=0x12000000,.length=0xfc100};
+	test->mem[4]=(device_mem){.base=0x13000000,.length=0xfc100};
+	test->mem[5]=(device_mem){.base=0x14000000,.length=0xfc100};
+	test->mem[6]=(device_mem){.base=0x20000000,.length=0x400};
+	test->mem[7]=(device_mem){.base=0x21000000,.length=0xd93c};
+	test->mem[8]=(device_mem){.base=0x30000000,.length=0x100000};
+	test->mem[9]=(device_mem){.base=0x34000000,.length=4};
+	test->mem[10]=(device_mem){.base=0x31000000,.length=0xd93c};
+	test->mem[11]=(device_mem){.base=0x40000000,.length=0x400};
+	test->mem[12]=(device_mem){.base=0x50000000,.length=0x100000};
+	test->mem[8].next=&test->mem[9];
+	test_parse_cases(test);
+	test_qscratch_cases(test);
+	log_info("=== Qualcomm DWC3 resource self test: %u passed, %u failed ===",
+		test->passed,test->failed);
+	result=test->failed?EIO:0;
+out:
+	if(test->domain){
+		cleanup=irq_domain_dispose_mappings(test->domain);
+		if(!cleanup)cleanup=irq_domain_remove(test->domain);
+		if(!result&&cleanup)result=cleanup;
+	}
+	free(test);
+	return result;
+}
+
+REGISTER_DRIVER_SELFTEST(dwc3_qcom,"dwc3-qcom","Qualcomm DWC3 resource and QSCRATCH self test",
+	dwc3_qcom_selftest,SELFTEST_DEFAULT);
