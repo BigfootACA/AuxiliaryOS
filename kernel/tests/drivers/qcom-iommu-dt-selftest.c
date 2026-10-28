@@ -10,6 +10,9 @@ DECLARE_FIXTURE(msm8916_mainline);
 DECLARE_FIXTURE(msm8998_mainline);
 DECLARE_FIXTURE(sdm660_mainline);
 DECLARE_FIXTURE(sdm845_mainline);
+DECLARE_FIXTURE(sm8250_mainline);
+DECLARE_FIXTURE(sm8450_mainline);
+DECLARE_FIXTURE(kodiak_mainline);
 DECLARE_FIXTURE(sm8750_mainline);
 DECLARE_FIXTURE(sm8750_downstream);
 DECLARE_FIXTURE(sc8280xp_mainline);
@@ -190,6 +193,9 @@ static int qcom_iommu_dt_selftest(void){
 	const qcom_iommu_fixture msm8998=FIXTURE(msm8998_mainline);
 	const qcom_iommu_fixture sdm660=FIXTURE(sdm660_mainline);
 	const qcom_iommu_fixture sdm845=FIXTURE(sdm845_mainline);
+	const qcom_iommu_fixture sm8250=FIXTURE(sm8250_mainline);
+	const qcom_iommu_fixture sm8450=FIXTURE(sm8450_mainline);
+	const qcom_iommu_fixture kodiak=FIXTURE(kodiak_mainline);
 	const qcom_iommu_fixture sm8750=FIXTURE(sm8750_mainline);
 	const qcom_iommu_fixture downstream=FIXTURE(sm8750_downstream);
 	const qcom_iommu_fixture sc8280xp=FIXTURE(sc8280xp_mainline);
@@ -202,13 +208,22 @@ static int qcom_iommu_dt_selftest(void){
 }while(0)
 	CHECK(!fixture_not_v2(&msm8916,"/apps-smmu"),
 		"legacy provider does not bind to the architected v1/v2 driver");
-	CHECK(!fixture_profile(&msm8998,"/apps-smmu",&arm_smmu_profile_qcom_v2),
-		"MSM8998 selects the Qualcomm v2 profile");
-	CHECK(!fixture_profile(&sdm660,"/apps-smmu",&arm_smmu_profile_qcom_v2),
-		"SDM660 selects its sourced SDM630 v2 compatible");
+	CHECK(!fixture_profile(&msm8998,"/apps-smmu",&arm_smmu_profile_msm8998_v2),
+		"MSM8998 selects its protected-count profile");
+	CHECK(!fixture_profile(&sdm660,"/apps-smmu",&arm_smmu_profile_sdm630_v2),
+		"SDM660 selects its sourced SDM630 protected-count profile");
 	CHECK(!fixture_profile(&sdm845,"/apps-smmu",&arm_smmu_profile_sdm845_500)&&
 		!fixture_profile(&sdm845,"/adreno-smmu",&arm_smmu_profile_qcom_v2),
 		"SDM845 keeps apps MMU-500 and Adreno v2 profiles separate");
+	CHECK(!fixture_profile(&sm8250,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&sm8250,"/adreno-smmu",&arm_smmu_profile_qcom_500),
+		"SM8250 apps and Adreno nodes select the sourced MMU-500 profile");
+	CHECK(!fixture_profile(&sm8450,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&sm8450,"/adreno-smmu",&arm_smmu_profile_qcom_500),
+		"SM8450 apps and Adreno nodes select the sourced MMU-500 profile");
+	CHECK(!fixture_profile(&kodiak,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&kodiak,"/adreno-smmu",&arm_smmu_profile_qcom_500),
+		"Kodiak apps and Adreno nodes select the sourced SC7280 profile");
 	CHECK(!fixture_profile(&sm8750,"/adreno-smmu",&arm_smmu_profile_qcom_500)&&
 		!fixture_profile(&sm8750,"/apps-smmu",&arm_smmu_profile_qcom_500),
 		"mainline SM8750 nodes select the Qualcomm MMU-500 profile");

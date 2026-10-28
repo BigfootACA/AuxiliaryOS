@@ -514,6 +514,7 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	hw->numpage=BIT(((id1&SMMU_ID1_NUMPAGENDXB)>>28)+1U);
 	hw->num_context_banks=id1&SMMU_ID1_NUMCB;
 	hw->num_s2_context_banks=(id1&SMMU_ID1_NUMS2CB)>>16;
+	if((r=smmu_qcom_limit_context_banks(hw))!=0)return r;
 	if(!hw->num_context_banks||hw->num_s2_context_banks>=hw->num_context_banks)return ENODEV;
 	id2=smmu_read(hw,SMMU_GR0_ID2);
 	if(hw->profile->version==ARM_SMMU_V2&&!(id2&SMMU_ID2_PTFS_4K))return ENOTSUP;
@@ -744,7 +745,7 @@ static const of_match arm_smmu_of_match[]={
 	OF_MATCH("qcom,smmu-v2",&arm_smmu_profile_qcom_v2),
 	OF_MATCH("qcom,adreno-smmu",&arm_smmu_profile_qcom_v2),
 	OF_MATCH("qcom,msm8996-smmu-v2",&arm_smmu_profile_qcom_v2),
-	OF_MATCH("qcom,msm8998-smmu-v2",&arm_smmu_profile_qcom_v2),
+	OF_MATCH("qcom,msm8998-smmu-v2",&arm_smmu_profile_msm8998_v2),
 	OF_MATCH("qcom,eliza-smmu-500",&arm_smmu_profile_qcom_500),
 	OF_MATCH("qcom,glymur-smmu-500",&arm_smmu_profile_qcom_500),
 	OF_MATCH("qcom,hawi-smmu-500",&arm_smmu_profile_qcom_500),
@@ -762,7 +763,7 @@ static const of_match arm_smmu_of_match[]={
 	OF_MATCH("qcom,sc7280-smmu-500",&arm_smmu_profile_qcom_500),
 	OF_MATCH("qcom,sc8180x-smmu-500",&arm_smmu_profile_qcom_500),
 	OF_MATCH("qcom,sc8280xp-smmu-500",&arm_smmu_profile_qcom_500),
-	OF_MATCH("qcom,sdm630-smmu-v2",&arm_smmu_profile_qcom_v2),
+	OF_MATCH("qcom,sdm630-smmu-v2",&arm_smmu_profile_sdm630_v2),
 	OF_MATCH("qcom,sdm670-smmu-v2",&arm_smmu_profile_qcom_v2),
 	OF_MATCH("qcom,sdm670-smmu-500",&arm_smmu_profile_qcom_500),
 	OF_MATCH("qcom,sdm845-smmu-v2",&arm_smmu_profile_qcom_v2),

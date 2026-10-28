@@ -95,67 +95,80 @@ static bool smmu_is_adreno(arm_smmu_hw*hw){
 		fdt_getprop(tree,hw->dev->of.node,"attach-impl-defs",NULL);
 }
 
-int smmu_qcom_configure_bypass(arm_smmu_hw *hw)
-{
-	uint32_t index = UINT32_MAX, value, saved_s2cr = 0, gr1, cb;
-	unsigned int groups, bypass_context;
-	bool extended;
-	int r = 0;
-
-	if (!hw->profile->qcom || !hw->stream_match || smmu_is_adreno(hw))
+int smmu_qcom_bypass_probe_result(
+	arm_smmu_hw*hw,unsigned index,uint32_t saved_s2cr,uint32_t value
+){
+	unsigned bypass_context;
+	uint32_t gr1,cb;
+	int r=0;
+	if(!hw||!hw->profile||!hw->profile->qcom||
+		index>=MIN(hw->num_mapping_groups,128U))return EINVAL;
+	if(smmu_check(hw,SMMU_GR0_S2CR(index),sizeof(uint32_t)))return ERANGE;
+	if((value&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS){
+		smmu_write(hw,SMMU_GR0_S2CR(index),saved_s2cr);
 		return 0;
-	groups = MIN(hw->num_mapping_groups, 128U);
-	extended = hw->extended_ids &&
-		   (smmu_read(hw, SMMU_GR0_SCR0) & SMMU_SCR0_EXIDENABLE);
-	/* Firmware may turn the probe into FAULT; never use a live match. */
-	for (unsigned int candidate = groups; candidate; candidate--) {
-		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(candidate - 1U));
-		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(candidate - 1U));
-		bool valid = extended ? (s2cr & SMMU_S2CR_EXIDVALID) != 0 :
-				       (smr & SMMU_SMR_VALID) != 0;
-
-		if (valid)
-			continue;
-		index = candidate - 1U;
-		saved_s2cr = s2cr;
-		break;
 	}
-	if (index == UINT32_MAX) {
-		dev_warn(hw->dev, "no unused stream group for firmware bypass probe");
-		return EBUSY;
-	}
-	smmu_write(hw, SMMU_GR0_S2CR(index), SMMU_S2CR_TYPE_BYPASS |
-		   smmu_s2cr_shareability(hw) | SMMU_S2CR_CBNDX_MASK);
-	value = smmu_read(hw, SMMU_GR0_S2CR(index));
-	if ((value & SMMU_S2CR_TYPE_MASK) == SMMU_S2CR_TYPE_BYPASS)
-		goto restore;
-	if (hw->num_context_banks - hw->num_s2_context_banks < 2U) {
-		r = ENOSPC;
+	if(hw->num_context_banks<=hw->num_s2_context_banks+1U){
+		r=ENOSPC;
 		goto restore;
 	}
-	bypass_context = hw->num_context_banks - 1U;
-	gr1 = smmu_gr1_base(hw);
-	cb = smmu_context_base(hw, bypass_context);
-	if (smmu_check(hw, cb + SMMU_CB_SCTLR, sizeof(uint32_t)) != 0 ||
-	    smmu_check(hw, gr1 + SMMU_GR1_CBAR(bypass_context), sizeof(uint32_t)) != 0) {
-		r = ERANGE;
+	bypass_context=hw->num_context_banks-1U;
+	gr1=smmu_gr1_base(hw);
+	cb=smmu_context_base(hw,bypass_context);
+	if(smmu_check(hw,cb+SMMU_CB_SCTLR,sizeof(uint32_t))||
+		smmu_check(hw,gr1+SMMU_GR1_CBAR(bypass_context),sizeof(uint32_t))){
+		r=ERANGE;
 		goto restore;
 	}
-	hw->qcom_bypass_quirk = true;
-	hw->bypass_context_bank = (uint8_t)bypass_context;
-	if (hw->num_mapping_groups > 128U)
-		hw->num_mapping_groups = 128U;
-	smmu_write(hw, cb + SMMU_CB_SCTLR, 0);
-	smmu_write(hw, gr1 + SMMU_GR1_CBAR(bypass_context),
-		   SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
-	hw->context_owned[hw->bypass_context_bank] = true;
-	smmu_write_default_s2cr(hw, index, false);
-	dev_info(hw->dev,"firmware S2CR bypass quirk enabled on context bank %u",hw->bypass_context_bank);
+	hw->qcom_bypass_quirk=true;
+	hw->bypass_context_bank=(uint8_t)bypass_context;
+	if(hw->num_mapping_groups>128U)hw->num_mapping_groups=128U;
+	smmu_write(hw,cb+SMMU_CB_SCTLR,0);
+	smmu_write(hw,gr1+SMMU_GR1_CBAR(bypass_context),
+		SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+	hw->context_owned[hw->bypass_context_bank]=true;
+	smmu_write_default_s2cr(hw,index,false);
+	dev_info(hw->dev,"firmware S2CR bypass quirk enabled on context bank %u",
+		hw->bypass_context_bank);
 	return 0;
 
-restore:
-	smmu_write(hw, SMMU_GR0_S2CR(index), saved_s2cr);
+	restore:
+	smmu_write(hw,SMMU_GR0_S2CR(index),saved_s2cr);
 	return r;
+}
+
+int smmu_qcom_configure_bypass(arm_smmu_hw*hw){
+	uint32_t index=UINT32_MAX,value,saved_s2cr=0;
+	unsigned groups;
+	bool extended;
+	if(!hw||!hw->profile)return EINVAL;
+	if(!hw->profile->qcom||!hw->stream_match||smmu_is_adreno(hw))return 0;
+	groups=MIN(hw->num_mapping_groups,128U);
+	extended=hw->extended_ids&&
+		(smmu_read(hw,SMMU_GR0_SCR0)&SMMU_SCR0_EXIDENABLE);
+	/* Firmware may turn the probe into FAULT; never use a live match. */
+	for(unsigned candidate=groups;candidate;candidate--){
+		uint32_t slot=candidate-1U;
+		uint32_t smr,s2cr;
+		bool valid;
+		if(smmu_check(hw,SMMU_GR0_SMR(slot),sizeof(uint32_t))||
+			smmu_check(hw,SMMU_GR0_S2CR(slot),sizeof(uint32_t)))return ERANGE;
+		smr=smmu_read(hw,SMMU_GR0_SMR(slot));
+		s2cr=smmu_read(hw,SMMU_GR0_S2CR(slot));
+		valid=extended?(s2cr&SMMU_S2CR_EXIDVALID)!=0:(smr&SMMU_SMR_VALID)!=0;
+		if(valid)continue;
+		index=slot;
+		saved_s2cr=s2cr;
+		break;
+	}
+	if(index==UINT32_MAX){
+		dev_warn(hw->dev,"no unused stream group for firmware bypass probe");
+		return EBUSY;
+	}
+	smmu_write(hw,SMMU_GR0_S2CR(index),SMMU_S2CR_TYPE_BYPASS|
+		smmu_s2cr_shareability(hw)|SMMU_S2CR_CBNDX_MASK);
+	value=smmu_read(hw,SMMU_GR0_S2CR(index));
+	return smmu_qcom_bypass_probe_result(hw,index,saved_s2cr,value);
 }
 
 int smmu_apply_impl_reset(arm_smmu_hw*hw){

@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	adreno-smmu@3da0000 {
+		compatible = "qcom,sm8250-smmu-500", "qcom,adreno-smmu",
+			"qcom,smmu-500", "arm,mmu-500";
+		reg = <0 0x03da0000 0 0x10000>;
+		#iommu-cells = <2>;
+	};
+
+	apps-smmu@15000000 {
+		compatible = "qcom,sm8250-smmu-500", "qcom,smmu-500", "arm,mmu-500";
+		reg = <0 0x15000000 0 0x100000>;
+		#iommu-cells = <2>;
+	};
+};

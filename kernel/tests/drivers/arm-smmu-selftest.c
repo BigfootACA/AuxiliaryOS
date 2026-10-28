@@ -735,6 +735,101 @@ static int smmu_fault_selftest(void){
 	return failed?EIO:0;
 }
 
+static __attribute__((noinline)) int arm_smmu_qcom_count_selftest(void){
+	device dev={0};
+	arm_smmu_hw hw={.dev=&dev,.profile=&arm_smmu_profile_msm8998_v2};
+	strlcpy(dev.id,"smmu-count-test",sizeof(dev.id));
+	hw.num_context_banks=13U;
+	hw.num_s2_context_banks=3U;
+	if(smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=12U||
+		hw.num_s2_context_banks!=3U)return EIO;
+	hw.profile=&arm_smmu_profile_sdm630_v2;
+	hw.num_context_banks=21U;
+	if(smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=7U)return EIO;
+	hw.num_context_banks=14U;
+	if(smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=13U)return EIO;
+	hw.num_context_banks=5U;
+	if(smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=2U)return EIO;
+	hw.num_context_banks=20U;
+	if(smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=20U)return EIO;
+	hw.profile=&arm_smmu_profile_qcom_v2;
+	hw.num_context_banks=13U;
+	return smmu_qcom_limit_context_banks(&hw)||hw.num_context_banks!=13U?EIO:0;
+}
+
+typedef struct arm_smmu_bypass_fixture{
+	device dev;
+	arm_smmu_hw hw;
+	uint8_t registers[0x10000];
+}arm_smmu_bypass_fixture;
+
+static void arm_smmu_bypass_fixture_init(
+	arm_smmu_bypass_fixture*test,unsigned contexts,unsigned stage2,unsigned groups
+){
+	memzero(&test->dev,sizeof(test->dev));
+	memzero(&test->hw,sizeof(test->hw));
+	memzero(test->registers,sizeof(test->registers));
+	strlcpy(test->dev.id,"smmu-bypass-test",sizeof(test->dev.id));
+	test->hw=(arm_smmu_hw){
+		.dev=&test->dev,.profile=&arm_smmu_profile_qcom_v2,
+		.base=test->registers,.size=sizeof(test->registers),
+		.pgshift=12U,.numpage=2U,.num_context_banks=contexts,
+		.num_s2_context_banks=stage2,.num_mapping_groups=groups,
+		.stream_match=true,
+	};
+}
+
+static __attribute__((noinline)) int arm_smmu_qcom_bypass_selftest(void){
+	arm_smmu_bypass_fixture*test=zalloc(sizeof(*test));
+	uint32_t saved;
+	int r=0;
+	if(!test)return ENOMEM;
+	arm_smmu_bypass_fixture_init(test,8U,2U,4U);
+	smmu_write(&test->hw,SMMU_GR0_SMR(3),SMMU_SMR_VALID);
+	smmu_write(&test->hw,SMMU_GR0_SMR(2),SMMU_SMR_VALID);
+	saved=0x12345678U;
+	smmu_write(&test->hw,SMMU_GR0_S2CR(1),saved);
+	if(smmu_qcom_configure_bypass(&test->hw)||test->hw.qcom_bypass_quirk||
+		smmu_read(&test->hw,SMMU_GR0_S2CR(1))!=saved){
+		r=EIO;
+		goto out;
+	}
+	arm_smmu_bypass_fixture_init(test,8U,2U,140U);
+	for(unsigned i=0;i<128U;i++){
+		smmu_write(&test->hw,SMMU_GR0_SMR(i),SMMU_SMR_VALID);
+		smmu_write(&test->hw,SMMU_GR0_S2CR(i),0x1000U+i);
+	}
+	if(smmu_qcom_configure_bypass(&test->hw)!=EBUSY||
+		test->hw.num_mapping_groups!=140U||
+		smmu_read(&test->hw,SMMU_GR0_S2CR(127))!=0x107fU){
+		r=EIO;
+		goto out;
+	}
+	arm_smmu_bypass_fixture_init(test,8U,2U,140U);
+	saved=0xdeadbeefU;
+	smmu_write(&test->hw,SMMU_GR0_S2CR(127),saved);
+	if(smmu_qcom_bypass_probe_result(
+		&test->hw,127U,saved,SMMU_S2CR_TYPE_FAULT)||
+		!test->hw.qcom_bypass_quirk||test->hw.bypass_context_bank!=7U||
+		test->hw.num_mapping_groups!=128U||!test->hw.context_owned[7U]||
+		smmu_read(&test->hw,SMMU_GR1_CBAR(7U)+smmu_gr1_base(&test->hw))!=
+		SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS||
+		smmu_read(&test->hw,SMMU_GR0_S2CR(127))!=7U){
+		r=EIO;
+		goto out;
+	}
+	arm_smmu_bypass_fixture_init(test,3U,2U,4U);
+	saved=0x87654321U;
+	smmu_write(&test->hw,SMMU_GR0_S2CR(0),saved);
+	if(smmu_qcom_bypass_probe_result(
+		&test->hw,0U,saved,SMMU_S2CR_TYPE_FAULT)!=ENOSPC||
+		test->hw.qcom_bypass_quirk||
+		smmu_read(&test->hw,SMMU_GR0_S2CR(0))!=saved)r=EIO;
+	out:
+	free(test);
+	return r;
+}
+
 static int arm_smmu_selftest(void){
 	unsigned passed=0,failed=0;
 	const arm_smmu_profile qcom = {.qcom = true};
@@ -775,6 +870,10 @@ static int arm_smmu_selftest(void){
 	check(!adreno_context_banks(),"reserve GPU context bank zero and leave later banks to other consumers");
 	check(!display_domains(),"secure and unsecure display contexts retain isolated translations");
 	check(!qcom_context_policy(),"Qualcomm client and stream policies select isolated contexts and reject conflicts");
+	check(!arm_smmu_qcom_count_selftest(),
+		"Qualcomm profiles cap only sourced context-bank counts");
+	check(!arm_smmu_qcom_bypass_selftest(),
+		"Qualcomm bypass probing preserves streams and reserves only a reliable bank");
 	check(!attach_before_tbu(),"attach and map a DMA consumer before its optional TBU debug device probes");
 	check(smmu_fault_status(0x400U)==0,"ignore implementation-defined non-fault FSR bits");
 	check(

@@ -162,8 +162,14 @@
 enum arm_smmu_version{ARM_SMMU_V1,ARM_SMMU_V1_64K,ARM_SMMU_V2};
 
 typedef struct arm_smmu_qcom_config{
+	const struct arm_smmu_context_count*context_counts;
+	unsigned context_count_count;
 	uint32_t flags;
 }arm_smmu_qcom_config;
+
+typedef struct arm_smmu_context_count{
+	unsigned reported,usable;
+}arm_smmu_context_count;
 
 typedef struct arm_smmu_profile{
 	enum arm_smmu_version version;
@@ -177,6 +183,8 @@ typedef struct arm_smmu_profile{
 }arm_smmu_profile;
 
 extern const arm_smmu_profile arm_smmu_profile_qcom_v2;
+extern const arm_smmu_profile arm_smmu_profile_msm8998_v2;
+extern const arm_smmu_profile arm_smmu_profile_sdm630_v2;
 extern const arm_smmu_profile arm_smmu_profile_qcom_500;
 extern const arm_smmu_profile arm_smmu_profile_sdm845_500;
 extern const arm_smmu_profile arm_smmu_profile_qsmmuv500;
@@ -314,6 +322,10 @@ extern void smmu_write_default_s2cr(arm_smmu_hw *hw, unsigned int index, bool va
 extern void smmu_write_smr(arm_smmu_hw *hw, unsigned int index,
 			   uint16_t sid, uint16_t mask, bool valid);
 extern int smmu_qcom_configure_bypass(arm_smmu_hw*hw);
+extern int smmu_qcom_bypass_probe_result(
+	arm_smmu_hw*hw,unsigned index,uint32_t saved_s2cr,uint32_t value
+);
+extern int smmu_qcom_limit_context_banks(arm_smmu_hw*hw);
 extern int smmu_apply_impl_reset(arm_smmu_hw*hw);
 extern int smmu_parse_impl_defs(arm_smmu_hw*hw);
 extern int smmu_apply_impl_defs(arm_smmu_hw*hw);

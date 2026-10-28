@@ -121,7 +121,8 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qpnp-pdphy-selftes
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm-smmu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-iommu-selftest.c.o
 qcom_iommu_dt_fixtures := msm8916-mainline msm8998-mainline sdm660-mainline \
-	sdm845-mainline sm8750-mainline sm8750-downstream sc8280xp-mainline glymur-mainline
+	sdm845-mainline sm8250-mainline sm8450-mainline kodiak-mainline \
+	sm8750-mainline sm8750-downstream sc8280xp-mainline glymur-mainline
 qcom_iommu_dt_fixture_objects := \
 	$(addprefix $(O)/kernel/tests/drivers/qcom-iommu-fixtures/,$(addsuffix .dtb.o,\
 	$(qcom_iommu_dt_fixtures)))

@@ -2,6 +2,24 @@
 
 #include"arm-smmu.h"
 
+int smmu_qcom_limit_context_banks(arm_smmu_hw*hw){
+	const arm_smmu_qcom_config*config;
+	unsigned i;
+	if(!hw)return EINVAL;
+	if(!hw->profile||!hw->profile->qcom||!(config=hw->profile->config))return 0;
+	if(config->context_count_count&&!config->context_counts)return EINVAL;
+	for(i=0;i<config->context_count_count;i++){
+		const arm_smmu_context_count*entry=&config->context_counts[i];
+		if(hw->num_context_banks!=entry->reported)continue;
+		if(!entry->usable||entry->usable>entry->reported)return EINVAL;
+		hw->num_context_banks=entry->usable;
+		if(hw->dev)dev_info(hw->dev,"using %u of %u reported context banks",
+			entry->usable,entry->reported);
+		break;
+	}
+	return 0;
+}
+
 static uint32_t client_actlr(arm_smmu_hw*hw,device*consumer){
 	static const char*const clients[]={
 		"qcom,adreno","qcom,adreno-gmu","qcom,adreno-smmu",
