@@ -282,9 +282,18 @@ static int qcom_set_clock_rate(qcom_sdhci *sdhci,uint64_t rate,uint64_t *actual)
 	return 0;
 }
 
+static unsigned qcom_sdhci_clock_multiplier(const qcom_sdhci *sdhci)
+{
+	if (sdhci->host.timing == MMC_TIMING_UHS_DDR50 ||
+	    sdhci->host.timing == MMC_TIMING_MMC_DDR52)
+		return 2;
+	return 1;
+}
+
 static int qcom_set_clock(qcom_sdhci *sdhci,unsigned clock)
 {
-	uint64_t actual;
+	uint64_t actual,rate;
+	unsigned mult=qcom_sdhci_clock_multiplier(sdhci);
 	int r;
 	qcom_write16(sdhci,SDHCI_CLOCK_CONTROL,0);
 	if(!clock){
@@ -293,8 +302,9 @@ static int qcom_set_clock(qcom_sdhci *sdhci,unsigned clock)
 		return 0;
 	}
 	if(clock<QCOM_SDCC_MIN_CLOCK)clock=QCOM_SDCC_MIN_CLOCK;
-	if((r=qcom_set_clock_rate(sdhci,clock,&actual)))return r;
-	if(actual>clock)dev_warn(sdhci->dev,"card clock over target: %" FMT_U64 " Hz requested %u Hz",actual,clock);
+	rate=(uint64_t)clock*mult;
+	if((r=qcom_set_clock_rate(sdhci,rate,&actual)))return r;
+	if(actual>rate)dev_warn(sdhci->dev,"card clock over target: %" FMT_U64 " Hz requested %" FMT_U64 " Hz",actual,rate);
 	if((r=qcom_enable_card_clock(sdhci)))return r;
 	sdhci->current_clock=actual;
 	return 0;

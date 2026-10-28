@@ -54,6 +54,7 @@
 #define SDHCI_SIGNAL_ENABLE 0x38U
 #define SDHCI_HOST_CONTROL2 0x3eU
 #define SDHCI_CAPABILITIES 0x40U
+#define SDHCI_CAPABILITIES_1 0x44U
 #define SDHCI_ADMA_ADDRESS 0x58U
 #define SDHCI_ADMA_ADDRESS_HI 0x5cU
 #define SDHCI_HOST_VERSION 0xfeU
@@ -119,9 +120,43 @@
 #define SDHCI_CTRL_VDD_180 BIT(3)
 #define SDHCI_CAN_DO_8BIT BIT(18)
 #define SDHCI_CAN_DO_ADMA2 BIT(19)
+#define SDHCI_CAN_DO_HISPD BIT(21)
 #define SDHCI_CAN_VDD_300 BIT(25)
 #define SDHCI_CAN_VDD_180 BIT(26)
 #define SDHCI_CAN_64BIT BIT(28)
+
+#define SDHCI_CTRL_UHS_MASK 0x0007U
+#define SDHCI_CTRL_UHS_SDR12 0x0000U
+#define SDHCI_CTRL_UHS_SDR25 0x0001U
+#define SDHCI_CTRL_UHS_SDR50 0x0002U
+#define SDHCI_CTRL_UHS_SDR104 0x0003U
+#define SDHCI_CTRL_UHS_DDR50 0x0004U
+
+#define SDHCI_SUPPORT_SDR50 BIT(0)
+#define SDHCI_SUPPORT_SDR104 BIT(1)
+#define SDHCI_SUPPORT_DDR50 BIT(2)
+#define SDHCI_USE_SDR50_TUNING BIT(13)
+
+#define CORE_DLL_EN BIT(16)
+#define CORE_CDR_EN BIT(17)
+#define CORE_CK_OUT_EN BIT(18)
+#define CORE_CDR_EXT_EN BIT(19)
+#define CORE_DLL_PDN BIT(29)
+#define CORE_DLL_RST BIT(30)
+#define CORE_DLL_LOCK BIT(7)
+#define CORE_DLL_CLOCK_DISABLE BIT(21)
+#define CORE_CLK_PWRSAVE BIT(1)
+#define CORE_FLL_CYCLE_CNT BIT(18)
+#define CDR_SELEXT_SHIFT 20U
+#define CDR_SELEXT_MASK (0xfU<<CDR_SELEXT_SHIFT)
+#define CMUX_SHIFT_PHASE_SHIFT 24U
+#define CMUX_SHIFT_PHASE_MASK (7U<<CMUX_SHIFT_PHASE_SHIFT)
+#define DLL_USR_CTL_POR_VAL 0x10800U
+#define ENABLE_DLL_LOCK_STATUS BIT(26)
+#define FINE_TUNE_MODE_EN BIT(27)
+#define BIAS_OK_SIGNAL BIT(29)
+#define DLL_CONFIG_3_LOW_FREQ_VAL 0x08U
+#define DLL_CONFIG_3_HIGH_FREQ_VAL 0x10U
 
 #define CORE_VERSION_MAJOR_SHIFT 28U
 #define CORE_VERSION_MAJOR_MASK (0xfU<<CORE_VERSION_MAJOR_SHIFT)
@@ -154,6 +189,8 @@
 #define QCOM_SDCC_ADMA_BOUNDARY (128U*1024U*1024U)
 #define QCOM_SDCC_CLOCKS 5U
 #define QCOM_SDCC_HSR_CELLS 5U
+#define QCOM_SDCC_TUNING_PHASES 16U
+#define QCOM_SDCC_TUNING_CLOCK 100000000U
 
 typedef struct qcom_sdhci qcom_sdhci;
 typedef struct qcom_sdhci_variant qcom_sdhci_variant;
@@ -237,6 +274,7 @@ struct qcom_sdhci{
 	uint32_t dll_config;
 	uint32_t ddr_config;
 	uint32_t dll_hsr[QCOM_SDCC_HSR_CELLS];
+	uint32_t saved_tuning_phase;
 	unsigned clocks_enabled;
 	unsigned descriptor_size;
 	unsigned descriptor_count;
@@ -267,6 +305,9 @@ struct qcom_sdhci{
 	bool updated_ddr_cfg;
 	bool uses_tassadar_dll;
 	bool restore_after_cx;
+	bool sdr50_needs_tuning;
+	bool tuning_done;
+	bool use_cdr;
 	spinlock lock;
 	spinlock pwr_lock;
 	device_dma_handoff handoff;
@@ -329,6 +370,13 @@ extern void qcom_sdhci_detect_regulator_caps(qcom_sdhci *sdhci);
 extern void qcom_sdhci_release(qcom_sdhci *sdhci);
 extern bool qcom_sdhci_handle_power_irq(qcom_sdhci *sdhci);
 extern void qcom_sdhci_update_pad_voltage(qcom_sdhci *sdhci,uint32_t io_level);
+extern void qcom_sdhci_timing_init(qcom_sdhci *sdhci);
+extern int qcom_sdhci_set_timing(mmc_host *host,mmc_timing timing);
+extern int qcom_sdhci_execute_tuning(mmc_host *host,uint32_t opcode);
+extern bool qcom_sdhci_tuning_needed(qcom_sdhci *sdhci);
+extern int qcom_sdhci_dll_init(qcom_sdhci *sdhci);
+extern int qcom_sdhci_set_dll_phase(qcom_sdhci *sdhci,unsigned phase);
+extern int qcom_sdhci_find_phase(const uint8_t *phase_table,unsigned total,unsigned *selected);
 extern bool qcom_sdhci_pwr_irq(unsigned irq,void *arg);
 extern int qcom_sdhci_reset_controller(qcom_sdhci *sdhci,uint8_t mask);
 extern int qcom_sdhci_set_ios(mmc_host *host,unsigned clock,unsigned width,bool power);

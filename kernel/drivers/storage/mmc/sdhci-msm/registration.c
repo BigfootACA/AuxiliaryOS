@@ -250,6 +250,7 @@ static int qcom_probe(device *dev)
 		.bus_width=bus_width,
 		.non_removable=sdhci->non_removable,
 	};
+	qcom_sdhci_timing_init(sdhci);
 	pending=qcom_sdhci_handle_power_irq(sdhci);
 	if(!pending){
 		sdhci->curr_pwr_state=qcom_read8(sdhci,SDHCI_POWER_CONTROL)&SDHCI_POWER_ON?REQ_BUS_ON:REQ_BUS_OFF;

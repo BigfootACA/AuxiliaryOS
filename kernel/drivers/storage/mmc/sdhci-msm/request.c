@@ -346,6 +346,8 @@ const mmc_host_ops qcom_sdhci_mmc_ops={
 	.card_busy=qcom_sdhci_card_busy,
 	.enable_sdio_irq=qcom_sdhci_enable_sdio_irq,
 	.set_signal_voltage=qcom_sdhci_set_signal_voltage,
+	.set_timing=qcom_sdhci_set_timing,
+	.execute_tuning=qcom_sdhci_execute_tuning,
 };
 
 int qcom_sdhci_setup_adma(qcom_sdhci *sdhci)
