@@ -24,3 +24,12 @@ $(O)/user/touch-test-selftest.elf: $(target-user-touch-test-selftest)
 
 touch-test-selftest: $(O)/user/touch-test-selftest.elf
 .PHONY: touch-test-selftest
+
+target-user-touch-test-benchmark += $(O)/user/touch-test/tests/benchmark.c.o
+target-user-touch-test-benchmark += $(O)/user/gui/tests/window-fake.c.o
+target-user-touch-test-benchmark += $(target-user-touch-test-core)
+target-user-touch-test-benchmark += $(O)/user/libgui.so $(O)/user/liblvgl.so
+
+$(O)/user/touch-test-benchmark.elf: $(target-user-touch-test-benchmark)
+touch-test-benchmark: $(O)/user/touch-test-benchmark.elf
+.PHONY: touch-test-benchmark

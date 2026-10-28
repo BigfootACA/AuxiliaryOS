@@ -13,7 +13,7 @@
 #define TOUCH_TEST_SLOTS 10U
 #define TOUCH_TEST_MOUSE TOUCH_TEST_SLOTS
 #define TOUCH_TEST_CONTACTS (TOUCH_TEST_SLOTS+1U)
-/* The trail kept; the oldest points go first once it is full. */
+/* Recent input records; visible strokes live in the raster until cleared. */
 #define TOUCH_TEST_POINTS 16384U
 #define TOUCH_TEST_TEXT_MAX 128U
 
@@ -40,6 +40,7 @@ struct touch_test_ui{
 	lv_obj_t*screen;
 	lv_obj_t*area;
 	lv_obj_t*status;
+	lv_draw_buf_t*trail;
 	touch_test_point*points;
 	size_t first;
 	size_t count;

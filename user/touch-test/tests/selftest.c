@@ -39,6 +39,82 @@ static int mouse(uint32_t type,int64_t x,int64_t y,int32_t value){
 	return touch_test_ui_event(&event,&ui);
 }
 
+static uint32_t pixel(unsigned x,unsigned y){
+	uint32_t value;
+	memcpy(&value,window_mock.pixels+y*window_mock.info.stride+x*4U,sizeof(value));
+	return value;
+}
+
+static size_t objects(lv_obj_t*root){
+	size_t count=1;
+	for(uint32_t index=0;index<lv_obj_get_child_count(root);index++)
+		count+=objects(lv_obj_get_child(root,index));
+	return count;
+}
+
+static void render(aux_lv_window*window,lv_obj_t*screen){
+	lv_refr_now(lv_obj_get_display(screen));
+	check(aux_lv_window_present(window)==0,"the changed pixels present");
+}
+
+static uint64_t damage;
+
+static int record_damage(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	int64_t width,height;
+	(void)fake,(void)answer;
+	if(!strcmp(method,"Damage")&&window_fake_arg_int(args,"width",&width)&&
+		window_fake_arg_int(args,"height",&height)&&width>0&&height>0)damage+=(uint64_t)width*height;
+	return WINDOW_FAKE_UNHANDLED;
+}
+
+static void test_trails(aux_lv_window*window,lv_obj_t*screen){
+	lv_draw_buf_t*buffer=ui.trail;
+	size_t count=objects(screen);
+	lv_color32_t first,second;
+	uint32_t background,marker;
+	check(buffer&&buffer->header.w==800&&buffer->header.h==600,"the trail fits the window");
+	if(!buffer)return;
+	touch_test_ui_clear(&ui);
+	touch(WINDOW_EVENT_TOUCH_UP,2,0,0);
+	render(window,screen);
+	background=pixel(626,460);
+	touch(WINDOW_EVENT_TOUCH_DOWN,0,100,250),touch(WINDOW_EVENT_TOUCH_MOTION,0,200,250);
+	touch(WINDOW_EVENT_TOUCH_UP,0,200,250);
+	touch(WINDOW_EVENT_TOUCH_DOWN,3,100,350),touch(WINDOW_EVENT_TOUCH_MOTION,3,200,350);
+	touch(WINDOW_EVENT_TOUCH_UP,3,200,350);
+	first=lv_canvas_get_px(ui.area,150,250),second=lv_canvas_get_px(ui.area,150,350);
+	check(first.alpha==255&&second.alpha==255&&memcmp(&first,&second,sizeof(first))&&
+		!lv_canvas_get_px(ui.area,150,300).alpha,"contacts rasterize separate coloured strokes");
+	for(unsigned index=0;index<TOUCH_TEST_POINTS+64U;index++)
+		touch(index?WINDOW_EVENT_TOUCH_MOTION:WINDOW_EVENT_TOUCH_DOWN,1,600+(index&1U)*8U,450);
+	render(window,screen);
+	check(ui.trail==buffer&&objects(screen)==count&&ui.count==TOUCH_TEST_POINTS&&
+		touch_test_ui_point(&ui,0)->contact==1&&lv_canvas_get_px(ui.area,150,250).alpha==255,
+		"old strokes survive history eviction with fixed raster storage and object count");
+	damage=0,window_mock.hook=record_damage;
+	touch(WINDOW_EVENT_TOUCH_MOTION,1,616,450);
+	render(window,screen);
+	check(damage>0&&damage<800U*600U/2U,"one new segment damages only part of the window");
+	window_mock.hook=NULL;
+	marker=pixel(626,460);
+	touch(WINDOW_EVENT_TOUCH_UP,1,616,450);
+	render(window,screen);
+	check(marker!=background&&pixel(626,460)==background,"lifting erases the marker without leaving a ghost");
+	lv_obj_set_size(ui.area,640,480);
+	lv_obj_update_layout(screen);
+	check(ui.trail&&ui.trail->header.w==640&&ui.trail->header.h==480&&
+		lv_canvas_get_px(ui.area,150,250).alpha==255,"shrinking preserves the visible strokes");
+	lv_obj_set_size(ui.area,LV_PCT(100),LV_PCT(100));
+	lv_obj_update_layout(screen);
+	check(ui.trail&&ui.trail->header.w==800&&ui.trail->header.h==600&&
+		lv_canvas_get_px(ui.area,150,350).alpha==255&&!lv_canvas_get_px(ui.area,700,500).alpha,
+		"growing preserves strokes and clears newly exposed pixels");
+	touch_test_ui_clear(&ui);
+	render(window,screen);
+	check(!lv_canvas_get_px(ui.area,150,250).alpha&&!lv_canvas_get_px(ui.area,150,350).alpha&&
+		pixel(150,250)==background,"clear removes the rasterized strokes from the window");
+}
+
 /* Two fingers, a mouse drag, overflow, and the trail kept once it is full. */
 static void test_contacts(void){
 	const touch_test_point*point;
@@ -110,6 +186,8 @@ static void test_window(void){
 		(clear=window_fake_accessibility_find(&window_mock,"Clear",WINDOW_ACCESSIBILITY_ROLE_BUTTON))&&
 		window_fake_accessibility_find(&window_mock,"Close",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"clear and close are read by name");
+	test_trails(window,screen);
+	touch(WINDOW_EVENT_TOUCH_DOWN,0,300,300);
 	if(clear){
 		window_fake_accessibility_action(&window_mock,clear->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 		check(aux_lv_window_dispatch_input(window)==0&&!ui.count,"the clear button empties the trail");
