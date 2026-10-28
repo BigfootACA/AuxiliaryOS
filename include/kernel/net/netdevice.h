@@ -273,6 +273,7 @@ extern int netdev_register_unregister_notifier(
 extern int netdev_unregister_unregister_notifier(
 	netdev_unregister_notifier*notifier
 );
+extern net_device*netdev_get_loopback(void);
 extern net_device*netdev_get_by_name(const char*name);
 extern net_device*netdev_get_by_index(uint32_t ifindex);
 extern int netdev_snapshot(

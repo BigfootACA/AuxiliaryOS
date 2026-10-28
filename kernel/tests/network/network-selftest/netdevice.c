@@ -448,6 +448,34 @@ int network_selftest_netdevice(void){
 		found=netdev_get_by_name("ntest0");
 		check(found==dev,"lookup an interface by name");
 		if(found)netdev_put(found),found=NULL;
+		{
+			net_device*loopback=netdev_get_loopback();
+			net_device_info loopback_info;
+			net_device*route_device=NULL;
+			char loopback_name[NETDEV_NAME_LEN];
+			uint32_t source=0,next_hop=0;
+			if(loopback&&netdev_get_info(loopback,&loopback_info)==0){
+				strlcpy(loopback_name,loopback_info.name,sizeof(loopback_name));
+				if(netdev_set_name(loopback,"lo-cache")==0){
+					net_device*again=netdev_get_loopback();
+					check(
+						again==loopback&&
+						ipv4_route_resolve(
+							test_primary,0,&route_device,
+							&source,&next_hop
+						)==0&&route_device==loopback&&source==test_primary,
+						"cache loopback routing independently of its name"
+					);
+					if(route_device)netdev_put(route_device);
+					if(again)netdev_put(again);
+					check(
+						netdev_set_name(loopback,loopback_name)==0,
+						"restore the loopback interface name"
+					);
+				}
+				netdev_put(loopback);
+			}
+		}
 		check(
 			netdev_snapshot(&info,1,&count,NULL)==0&&count==1&&
 			info.ifindex==dev->ifindex&&info.stats.rx_packets==3&&

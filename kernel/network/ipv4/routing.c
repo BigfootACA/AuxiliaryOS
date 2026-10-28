@@ -212,25 +212,24 @@ int ipv4_route_lookup(
 ){
 	ipv4_address_entry*address,*selected_address=NULL;
 	ipv4_route_entry*route,*selected_route=NULL;
-	net_device*loopback;
+	net_device*loopback=NULL;
 	uint8_t best_prefix=0,prefix;
 	uint32_t best_metric=UINT32_MAX;
 	bool limited_broadcast=destination==htonl(INADDR_BROADCAST);
 	if(unlikely(!result))RET(EINVAL);
 	memzero(result,sizeof(*result));
-	loopback=netdev_get_by_name("lo");
 	spinlock_lock(&ipv4_config_lock);
 	for(address=ipv4_addresses;address;address=address->next){
-		if(
-			address->address==destination&&
-			(!bound_ifindex||bound_ifindex==address->dev->ifindex||
-			(loopback&&bound_ifindex==loopback->ifindex))
-		){
-			selected_address=address;
-			selected_route=NULL;
-			best_prefix=32;
-			best_metric=0;
-			break;
+		if(address->address==destination){
+			bool match=!bound_ifindex||bound_ifindex==address->dev->ifindex;
+			if(!match&&!loopback)loopback=netdev_get_loopback();
+			if(match||(loopback&&bound_ifindex==loopback->ifindex)){
+				selected_address=address;
+				selected_route=NULL;
+				best_prefix=32;
+				best_metric=0;
+				break;
+			}
 		}
 		if(bound_ifindex&&address->dev->ifindex!=bound_ifindex)continue;
 		if(limited_broadcast&&!bound_ifindex&&address->dev->type==ARPHRD_LOOPBACK)continue;
@@ -265,6 +264,8 @@ int ipv4_route_lookup(
 			best_metric=route->metric;
 		}
 	}
+	if(selected_address&&selected_address->address==destination&&!loopback)
+		loopback=netdev_get_loopback();
 	if(
 		selected_address&&selected_address->address==destination&&
 		loopback&&(!bound_ifindex||bound_ifindex==loopback->ifindex||
@@ -395,7 +396,7 @@ static int ipv4_link_output(
 			!multicast_loop
 		)return 0;
 		net_device*loopback=info.type==ARPHRD_LOOPBACK?
-			netdev_get(dev):netdev_get_by_name("lo");
+			netdev_get(dev):netdev_get_loopback();
 		if(!loopback)return errno?:ENODEV;
 		r=netdev_xmit(loopback,packet,length);
 		netdev_put(loopback);

@@ -162,7 +162,7 @@ static void ipv6_init(void){
 	if(r&&r!=EEXIST)log_warn("register IPv6 netdevice notifier failed: %s",strerror(r));
 	r=net_packet_handler_register(&ipv6_packet_handler);
 	if(r&&r!=EEXIST)log_warn("register IPv6 packet handler failed: %s",strerror(r));
-	if((lo=netdev_get_by_name("lo"))){
+	if((lo=netdev_get_loopback())){
 		r=ipv6_address_add(lo,&loopback,128,IPV6_ADDRESS_F_PERMANENT|IPV6_ADDRESS_F_AUTOCONF);
 		if(r&&r!=EEXIST)log_warn("configure IPv6 loopback failed: %s",strerror(r));
 		netdev_put(lo);

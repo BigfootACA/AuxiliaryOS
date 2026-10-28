@@ -466,6 +466,6 @@ net_device*ipv4_route_infer_device(uint32_t target,bool reject){
 	address=ipv4_address_for_target_locked(NULL,target);
 	if(address)dev=netdev_get(address->dev);
 	spinlock_unlock(&ipv4_config_lock);
-	if(!dev&&reject)dev=netdev_get_by_name("lo");
+	if(!dev&&reject)dev=netdev_get_loopback();
 	return dev;
 }

@@ -17,6 +17,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
+#include<net/if_arp.h>
 #include<kernel/core/kernel.h>
 #include<kernel/net/netdevice.h>
 #include "tx-queue.h"
@@ -24,9 +25,15 @@
 /* TX completion IRQs can acquire device references. */
 static spinlock netdev_lock=spinlock_initiator;
 static net_device*netdev_list;
+static net_device*loopback_dev;
 static netdev_unregister_notifier*unregister_notifiers;
 static uint32_t next_ifindex=1;
 static size_t unregister_notifier_count;
+
+static bool is_loopback(net_device*dev){
+	return (__atomic_load_n(&dev->flags,__ATOMIC_ACQUIRE)&NETDEV_F_LOOPBACK)||
+		dev->type==ARPHRD_LOOPBACK;
+}
 
 static net_device*find_name_locked(const char*name){
 	net_device*dev;
@@ -220,6 +227,10 @@ int netdev_register(net_device*dev){
 	dev->registered=true;
 	spinlock_unlock_irqrestore(&dev->lock,flags);
 	dev->refcnt++; /* registry reference */
+	if(!loopback_dev&&is_loopback(dev)){
+		loopback_dev=dev;
+		dev->refcnt++;
+	}
 	r=0;
 	done:
 	spinlock_unlock_irqrestore(&netdev_lock,registry_flags);
@@ -231,7 +242,7 @@ int netdev_register(net_device*dev){
 
 int netdev_unregister(net_device*dev){
 	net_device**at;
-	bool stop;
+	bool stop,drop_loopback=false;
 	uintn_t dev_flags,tx_flags,registry_flags;
 	int r=0;
 	if(unlikely(!dev))RET(EINVAL);
@@ -290,6 +301,16 @@ int netdev_unregister(net_device*dev){
 	}
 	*at=dev->next;
 	dev->next=NULL;
+	if(loopback_dev==dev){
+		loopback_dev=NULL;
+		drop_loopback=true;
+		for(at=&netdev_list;*at;at=&(*at)->next)
+			if(is_loopback(*at)){
+				loopback_dev=*at;
+				loopback_dev->refcnt++;
+				break;
+			}
+	}
 	dev_flags=spinlock_lock_irqsave(&dev->lock);
 	dev->registered=false;
 	dev->stop_pending=false;
@@ -306,6 +327,7 @@ int netdev_unregister(net_device*dev){
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	mutex_unlock(&dev->lifecycle_lock);
 	netdev_put(dev);
+	if(drop_loopback)netdev_put(dev);
 	if(r)return SETERR(r);
 	return 0;
 }
@@ -360,6 +382,17 @@ net_device*netdev_get_by_name(const char*name){
 	if(unlikely(!name||!name[0]))EPRET(EINVAL);
 	flags=spinlock_lock_irqsave(&netdev_lock);
 	dev=find_name_locked(name);
+	if(dev)dev->refcnt++;
+	spinlock_unlock_irqrestore(&netdev_lock,flags);
+	if(!dev)SETERR(ENODEV);
+	return dev;
+}
+
+net_device*netdev_get_loopback(void){
+	net_device*dev;
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&netdev_lock);
+	dev=loopback_dev;
 	if(dev)dev->refcnt++;
 	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	if(!dev)SETERR(ENODEV);

@@ -54,7 +54,7 @@ int ipv6_route_lookup(
 	uint8_t best_prefix=0;
 	uint32_t best_metric=UINT32_MAX;
 	uint64_t now=ipv6_now_ms();
-	net_device*bound=NULL,*loopback;
+	net_device*bound=NULL,*loopback=NULL;
 	if(unlikely(!destination||!result||ipv6_address_unspecified(destination)))
 		RET(EDESTADDRREQ);
 	memzero(result,sizeof(*result));
@@ -67,22 +67,21 @@ int ipv6_route_lookup(
 		netdev_put(bound);
 		bound=NULL;
 	}
-	loopback=netdev_get_by_name("lo");
 	spinlock_lock(&ipv6_config_lock);
 	for(address=ipv6_addresses;address;address=address->next){
 		uint8_t prefix;
 		bool matches;
 		if(!ipv6_address_entry_usable(address,now))continue;
-		if(
-			ipv6_address_equal(&address->address,destination)&&
-			(!bound_ifindex||bound_ifindex==address->dev->ifindex||
-			(loopback&&bound_ifindex==loopback->ifindex))
-		){
-			selected_address=address;
-			selected_route=NULL;
-			best_prefix=128;
-			best_metric=0;
-			break;
+		if(ipv6_address_equal(&address->address,destination)){
+			bool match=!bound_ifindex||bound_ifindex==address->dev->ifindex;
+			if(!match&&!loopback)loopback=netdev_get_loopback();
+			if(match||(loopback&&bound_ifindex==loopback->ifindex)){
+				selected_address=address;
+				selected_route=NULL;
+				best_prefix=128;
+				best_metric=0;
+				break;
+			}
 		}
 		if(bound_ifindex&&address->dev->ifindex!=bound_ifindex)continue;
 		if(ipv6_address_multicast(destination)){
@@ -118,6 +117,8 @@ int ipv6_route_lookup(
 			best_metric=route->metric;
 		}
 	}
+	if(selected_address&&ipv6_address_equal(&selected_address->address,destination)&&!loopback)
+		loopback=netdev_get_loopback();
 	if(
 		selected_address&&ipv6_address_equal(&selected_address->address,destination)&&
 		loopback&&(!bound_ifindex||bound_ifindex==loopback->ifindex||
