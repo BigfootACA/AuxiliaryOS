@@ -287,12 +287,6 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 			if ((status & DWC3_DEPEVT_STATUS_BUSERR) &&
 			    dwc3_finite_transfer(ep->type, ep->stream_capable))
 				ep->transfer_fault = true;
-			/* Only the terminal event retires a finite transfer resource. */
-			if (event == DWC3_DEPEVT_XFERINPROGRESS &&
-			    dwc3_finite_transfer(ep->type, ep->stream_capable) &&
-			    !ep->transfer_fault)
-				break;
-			/* XFERINPROGRESS does not retire the transfer resource. */
 			/* An OUT short event may arrive while later chained TRBs are still owned by hardware. */
 			/* This backend starts one request per resource, so stop it before giving the request back. */
 			if(event==DWC3_DEPEVT_XFERINPROGRESS&&ep->transfer_started&&(r=dwc3_end_transfer_locked(ep,true))!=0)break;

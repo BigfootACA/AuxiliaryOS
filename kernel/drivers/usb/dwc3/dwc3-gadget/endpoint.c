@@ -198,7 +198,7 @@ int dwc3_hw_enable_ep_locked(
 	if(ep->direction_in)parameter0|=DWC3_DEPCFG_FIFO_NUMBER(ep->physical>>1);
 	if(comp_desc)parameter0|=DWC3_DEPCFG_BURST_SIZE(comp_desc->bMaxBurst);
 	parameter1=DWC3_DEPCFG_EP_NUMBER(ep->physical);
-	if (ep->physical <= 1U || dwc3_finite_transfer(type, stream_bits != 0))
+	if (ep->physical <= 1U || stream_bits)
 		parameter1 |= DWC3_DEPCFG_XFER_COMPLETE_EN;
 	if (ep->physical > 1U)
 		parameter1 |= DWC3_DEPCFG_XFER_IN_PROGRESS_EN;
@@ -258,7 +258,6 @@ int dwc3_prepare_request_trbs_locked(dwc3_ep*ep,dwc3_request*request,unsigned fr
 	unsigned data_count,total,index=0;
 	bool needs_in_zlp,needs_out_short;
 	bool extra=false;
-	bool finite = dwc3_finite_transfer(ep->type, ep->stream_capable);
 	if(!remaining&&!request->direction_in){
 		data_count=0;
 		extra=true;
@@ -296,21 +295,14 @@ int dwc3_prepare_request_trbs_locked(dwc3_ep*ep,dwc3_request*request,unsigned fr
 		if(ep->stream_capable)control|=
 			DWC3_TRB_CTRL_SID_SOFN(request->request.stream_id);
 		if(!request->direction_in){
-			if (!ep->stream_capable && !finite)
-				control |= DWC3_TRB_CTRL_CSP;
-			if (request->request.short_not_ok && !finite)
-				control |= DWC3_TRB_CTRL_ISP_IMI;
+			if(!ep->stream_capable)control|=DWC3_TRB_CTRL_CSP;
+			if(request->request.short_not_ok)control|=DWC3_TRB_CTRL_ISP_IMI;
 		}
 		if(ep->stream_capable&&g->mst_capable)control|=DWC3_TRB_CTRL_CSP;
 		if(i+1U<data_count||extra)control|=DWC3_TRB_CTRL_CHN;
 		else{
 			control|=DWC3_TRB_CTRL_IOC;
 			if(ep->stream_capable&&!g->mst_capable)control|=DWC3_TRB_CTRL_LST;
-			if (finite) {
-				/* Each request owns a complete transfer resource. */
-				control |= DWC3_TRB_CTRL_LST;
-				control &= ~DWC3_TRB_CTRL_CSP;
-			}
 		}
 		trb->bpl=dwc3_dma_low(dma);
 		trb->bph=dwc3_dma_high(dma);
@@ -333,11 +325,9 @@ int dwc3_prepare_request_trbs_locked(dwc3_ep*ep,dwc3_request*request,unsigned fr
 		trb->ctrl=DWC3_TRBCTL_NORMAL|DWC3_TRB_CTRL_IOC;
 		if(ep->stream_capable&&!g->mst_capable)trb->ctrl|=DWC3_TRB_CTRL_LST;
 		if(!request->direction_in&&!ep->stream_capable)trb->ctrl|=DWC3_TRB_CTRL_CSP;
+		if(!request->direction_in&&request->request.short_not_ok)
+			trb->ctrl|=DWC3_TRB_CTRL_ISP_IMI;
 		if(ep->stream_capable&&g->mst_capable)trb->ctrl|=DWC3_TRB_CTRL_CSP;
-		if (finite) {
-			trb->ctrl |= DWC3_TRB_CTRL_LST;
-			trb->ctrl &= ~DWC3_TRB_CTRL_CSP;
-		}
 		mem_barrier();
 		trb->ctrl|=DWC3_TRB_CTRL_HWO;
 	}

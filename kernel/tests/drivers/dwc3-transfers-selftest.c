@@ -121,14 +121,19 @@ static void finite_layout(struct transfer_fixture *fixture, unsigned int type,
 		size_t amount = MIN(length - offset, (size_t)DWC3_TRB_SIZE_MASK);
 		uint32_t control = DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_HWO;
 
+		if (!in) {
+			control |= DWC3_TRB_CTRL_CSP;
+			if (short_not_ok)
+				control |= DWC3_TRB_CTRL_ISP_IMI;
+		}
 		check(trb->bpl == (uint32_t)dma && trb->bph == (uint32_t)(dma >> 32) &&
 		      trb->size == amount, "encode each bounded payload span including DMA carry");
 		if (i + 1 < total)
 			control |= DWC3_TRB_CTRL_CHN;
 		else
-			control |= DWC3_TRB_CTRL_IOC | DWC3_TRB_CTRL_LST;
+			control |= DWC3_TRB_CTRL_IOC;
 		check(trb->ctrl == control,
-		      "chain payload TRBs and terminate only the finite request tail");
+		      "chain payload TRBs with Linux OUT continuation and interrupt flags");
 		offset += amount;
 	}
 	if (extra) {
@@ -139,8 +144,9 @@ static void finite_layout(struct transfer_fixture *fixture, unsigned int type,
 		      trb->size == (in ? 0 : 512 - length % 512),
 		      "use bounce storage for OUT padding or the IN zero packet");
 		check(trb->ctrl == (DWC3_TRBCTL_NORMAL | DWC3_TRB_CTRL_HWO |
-				    DWC3_TRB_CTRL_IOC | DWC3_TRB_CTRL_LST),
-		      "the extra terminal TRB has IOC and LST with CSP clear");
+				    DWC3_TRB_CTRL_IOC | (!in ? DWC3_TRB_CTRL_CSP : 0) |
+				    (!in && short_not_ok ? DWC3_TRB_CTRL_ISP_IMI : 0)),
+		      "the extra terminal TRB keeps the Linux OUT continuation flags");
 	}
 	check_link(ep, total);
 	check_actual(ep, request);
@@ -223,7 +229,7 @@ static void config_events(struct transfer_fixture *fixture, unsigned int type,
 	g->mst_capable = mst;
 	if (type == USB_ENDPOINT_XFER_ISOC)
 		events |= DWC3_DEPCFG_XFER_NOT_READY_EN;
-	else
+	if (streams)
 		events |= DWC3_DEPCFG_XFER_COMPLETE_EN;
 	if (streams)
 		events |= DWC3_DEPCFG_STREAM_CAPABLE | DWC3_DEPCFG_STREAM_EVENT_EN;
@@ -233,7 +239,7 @@ static void config_events(struct transfer_fixture *fixture, unsigned int type,
 	      "RAM configuration does not invent hardware command completion");
 	parameter = dwc3_readl(g, DWC3_DEPCMDPAR1(ep->physical));
 	check(parameter == (events | DWC3_DEPCFG_EP_NUMBER(ep->physical)),
-	      "enable completion for finite/stream requests and preserve ISO progress policy");
+	      "enable Linux progress events and completion only for stream requests");
 	g->command_failure.valid = false;
 	g->mst_capable = false;
 }
@@ -290,15 +296,14 @@ static bool inject_event(struct transfer_fixture *fixture, unsigned int event,
 }
 
 static bool retirement_event(struct transfer_fixture *fixture, unsigned int type,
-			     bool in, bool streams, bool progress, bool short_not_ok)
+			     bool in, bool streams, bool short_not_ok)
 {
 	dwc3_gadget *g = &fixture->gadget;
 	dwc3_ep *ep = prepare(fixture, type, in, in ? 512 : 24, in, short_not_ok);
 	dwc3_request *request = &fixture->request;
-	bool finite = type != USB_ENDPOINT_XFER_ISOC && !streams;
 	uint32_t command = DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_PARAM(9) |
 			   DWC3_DEPCMD_HIPRI_FORCERM | DWC3_DEPCMD_CMDACT;
-	unsigned int status = !in && (!finite || progress) ? DWC3_DEPEVT_STATUS_SHORT : 0;
+	unsigned int status = !in ? DWC3_DEPEVT_STATUS_SHORT : 0;
 	size_t actual = in ? 512 : 17;
 	int r;
 
@@ -319,19 +324,7 @@ static bool retirement_event(struct transfer_fixture *fixture, unsigned int type
 	dwc3_writel(g, DWC3_DEPCMD(ep->physical), TEST_COMMAND_SENTINEL);
 	dwc3_writel(g, DWC3_GUSB2PHYCFG(0), DWC3_GUSB2PHYCFG_SUSPHY |
 		    DWC3_GUSB2PHYCFG_ENBLSLPM);
-	if (finite && progress) {
-		if (!inject_event(fixture, DWC3_DEPEVT_XFERINPROGRESS, status))
-			return false;
-		check(ep->active == request && ep->transfer_started && ep->resource_index == 9 &&
-		      request->started && request->request.queued &&
-		      request->request.status == EINPROGRESS && !request->request.actual,
-		      "an early finite progress event keeps the same active request and resource");
-		check(dwc3_readl(g, DWC3_DEPCMD(ep->physical)) == TEST_COMMAND_SENTINEL &&
-		      (ep->trbs[0].ctrl & DWC3_TRB_CTRL_HWO),
-		      "finite progress neither sends EndTransfer nor returns owned descriptors");
-	}
-	if (!inject_event(fixture, finite ? DWC3_DEPEVT_XFERCOMPLETE :
-			  DWC3_DEPEVT_XFERINPROGRESS, status))
+	if (!inject_event(fixture, DWC3_DEPEVT_XFERINPROGRESS, status))
 		return false;
 	check(!ep->active && !ep->transfer_started && !ep->resource_index &&
 	      !request->started && !request->request.queued && request->request.allocated,
@@ -340,8 +333,7 @@ static bool retirement_event(struct transfer_fixture *fixture, unsigned int type
 	      request->request.status == (!in && short_not_ok ? EREMOTEIO : 0),
 	      "report actual payload and OUT short-not-ok status through native giveback");
 	check(dwc3_readl(g, DWC3_DEPCMD(ep->physical)) ==
-	      (finite ? TEST_COMMAND_SENTINEL : command),
-	      "completion skips EndTransfer while progress explicitly stops its resource");
+	      command, "progress retires the finite transfer resource with EndTransfer");
 	check(dwc3_readl(g, DWC3_GUSB2PHYCFG(0)) ==
 	      (DWC3_GUSB2PHYCFG_SUSPHY | DWC3_GUSB2PHYCFG_ENBLSLPM),
 	      "preserve PHY sleep policy after retirement");
@@ -692,19 +684,18 @@ static int dwc3_transfers_selftest(void)
 	end_settling(fixture, false);
 	for (unsigned int t = 0; t < ARRAY_SIZE(types); t++)
 		for (unsigned int in = 0; in < 2; in++)
-			for (unsigned int progress = 0; progress < 2; progress++)
-				for (unsigned int short_not_ok = 0; short_not_ok < 2;
-				     short_not_ok++)
-					if (!retirement_event(fixture, types[t], in, false,
-							      progress, short_not_ok)) {
-						r = EIO;
-						goto out;
-					}
+			for (unsigned int short_not_ok = 0; short_not_ok < 2;
+			     short_not_ok++)
+				if (!retirement_event(fixture, types[t], in, false,
+						      short_not_ok)) {
+					r = EIO;
+					goto out;
+				}
 	for (unsigned int streams = 0; streams < 2; streams++)
 		for (unsigned int in = 0; in < 2; in++)
 			for (unsigned int short_not_ok = 0; short_not_ok < 2; short_not_ok++)
 				if (!retirement_event(fixture, streams ? USB_ENDPOINT_XFER_BULK :
-						      USB_ENDPOINT_XFER_ISOC, in, streams, true,
+						      USB_ENDPOINT_XFER_ISOC, in, streams,
 						      short_not_ok)) {
 					r = EIO;
 					goto out;
