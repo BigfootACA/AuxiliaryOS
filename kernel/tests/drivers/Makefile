@@ -31,6 +31,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-eusb2-selftest.c.o
 ifeq ($(CONFIG_QCOM_EUD),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-eud-selftest.c.o
 endif
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-eusb2-chain-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qusb2-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-femto-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pinctrl-selftest.c.o
