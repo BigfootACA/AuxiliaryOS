@@ -21,9 +21,12 @@ target-libs-libzip += $(O)/libs/libzip/zipfs-time.c.o
 target-libs-libzip += $(O)/libs/libzip/zip_err_str.c.o
 target-flags-libs-libzip += -fPIC -iquote $(TOPDIR)/libs/libzip \
 	-I$(TOPDIR)/libs/libzip -I$(TOPDIR)/libs/libzip/include -I$(libzip-upstream-dir) \
-	-include $(TOPDIR)/libs/libzip/zipfs-kernel.h -Wno-unused-parameter
+	-I$(TOPDIR)/libs/zlib/kernel/include \
+	-include $(TOPDIR)/libs/libzip/zipfs-kernel.h -Wno-unused-parameter \
+	-fno-lto $(stack-warning-only) $(call gcc-only,-Wno-error=maybe-uninitialized)
 # Nonseekable sources use an 8 KiB skip buffer; URL sources are seekable.
 target-flags-libs-libzip-upstream-lib-zip_source_window.c.o += -fno-lto $(stack-warning-only)
+target-flags-libs-libzip-upstream-lib-zip_close.c.o += -fno-lto $(stack-warning-only)
 
 $(O)/libs/libzip/zip_err_str.c: $(TOPDIR)/libs/libzip/upstream/cmake/GenerateZipErrorStrings.cmake \
 	$(libzip-upstream-dir)/zip.h $(libzip-upstream-dir)/zipint.h

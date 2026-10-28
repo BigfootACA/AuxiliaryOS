@@ -1,62 +1,120 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<errno.h>
+#include<compress.h>
+#include<limits.h>
+#include<stdlib.h>
 #include<string.h>
+#include<time.h>
 #include<kernel/time/timer.h>
 #include"zipint.h"
 #include"zipfs-adapter.h"
 #include"zipfs-time.h"
+extern time_t timer_read_second(void) __attribute__((weak));
 
-/* STORE-only phase: DEFLATE waits for the shared compression framework. */
-static void*deflate_allocate(zip_uint16_t method,zip_uint32_t flags,zip_error_t*error){
-	(void)method,(void)flags;
-	zip_error_set(error,ZIP_ER_OPNOTSUPP,0);
-	return NULL;
-}
+#define ZIPFS_ENTRY_LIMIT (32U*1024U*1024U)
 
-static void deflate_deallocate(void*context){
-	(void)context;
-}
+typedef struct deflate_context{
+	zip_error_t*error;
+	bool compress;
+	bool eof;
+	compressor*codec;
+	compressor_options options;
+	unsigned char*input;
+	size_t input_size,input_used;
+	unsigned char*output;
+	size_t output_size,output_used;
+}deflate_context;
 
 static zip_uint64_t deflate_maximum(zip_uint64_t size){
-	return size;
+	zip_uint64_t extra=(size+16383U)/16384U*5U+6U;
+	return size>ZIP_UINT64_MAX-extra?ZIP_UINT64_MAX:size+extra;
 }
 
-static zip_uint16_t deflate_flags(void*context){
-	(void)context;
+static void*deflate_allocate(zip_uint16_t method,zip_uint32_t flags,zip_error_t*error){
+	deflate_context*context;
+	(void)method;
+	if(!(context=calloc(1,sizeof(*context))))return NULL;
+	context->error=error;
+	context->compress=flags==UINT32_MAX?false:true;
+	return context;
+}
+
+static void*inflate_allocate(zip_uint16_t method,zip_uint32_t flags,zip_error_t*error){
+	deflate_context*context;
+	(void)flags;
+	context=deflate_allocate(method,UINT32_MAX,error);
+	if(context)context->compress=false;
+	return context;
+}
+
+static void deflate_deallocate(void*data){
+	deflate_context*context=data;
+	free(context);
+}
+
+static zip_uint16_t deflate_flags(void*data){
+	(void)data;
 	return 0;
 }
 
-static bool deflate_start(void*context,zip_stat_t*stat,zip_file_attributes_t*attributes){
-	(void)context,(void)stat,(void)attributes;
-	return false;
+static bool deflate_start(void*data,zip_stat_t*stat,zip_file_attributes_t*attributes){
+	deflate_context*context=data;
+	(void)stat,(void)attributes;
+	context->codec=compressor_get_by_name("deflate");
+	if(!context->codec)context->codec=compressor_get_by_name("raw-deflate");
+	if(!context->codec)return false;
+	if(compressor_options_init(context->codec,&context->options)<0)return false;
+	context->options.output_limit=ZIPFS_ENTRY_LIMIT;
+	return true;
 }
 
-static bool deflate_end(void*context){
-	(void)context;
-	return false;
+static bool deflate_end(void*data){
+	deflate_context*context=data;
+	free(context->input);free(context->output);
+	return true;
 }
 
-static bool deflate_input(void*context,zip_uint8_t*data,zip_uint64_t length){
-	(void)context,(void)data,(void)length;
-	return false;
+static bool deflate_input(void*data,zip_uint8_t*input,zip_uint64_t length){
+	deflate_context*context=data;
+	unsigned char*grown;
+	if(length>ZIPFS_ENTRY_LIMIT-context->input_used){zip_error_set(context->error,ZIP_ER_MEMORY,0);return false;}
+	grown=realloc(context->input,context->input_used+(size_t)length);
+	if(!grown){zip_error_set(context->error,ZIP_ER_MEMORY,0);return false;}
+	context->input=grown;memcpy(context->input+context->input_used,input,(size_t)length);
+	context->input_used+=(size_t)length;
+	return true;
 }
 
-static bool deflate_eof(void*context){
-	(void)context;
-	return false;
+static bool deflate_eof(void*data){
+	deflate_context*context=data;
+	context->eof=true;
+	return !context->compress||context->input_used==0;
 }
 
-static zip_compression_status_t deflate_process(void*context,zip_uint8_t*data,zip_uint64_t*length){
-	(void)context,(void)data,(void)length;
-	return ZIP_COMPRESSION_ERROR;
+static zip_compression_status_t deflate_process(void*data,zip_uint8_t*output,zip_uint64_t*length){
+	deflate_context*context=data;
+	compressor_io io;
+	int result;
+	if(context->compress)return ZIP_COMPRESSION_NEED_DATA;
+	if(!context->input_used){*length=0;return ZIP_COMPRESSION_NEED_DATA;}
+	io.input=context->input;io.input_size=context->input_used;io.input_used=0;
+	io.output=output;io.output_size=(size_t)*length;io.output_used=0;
+	result=compressor_decompress(context->codec,&context->options,&io);
+	context->input_used-=io.input_used;
+	memmove(context->input,context->input+io.input_used,context->input_used);
+	*length=io.output_used;
+	if(result<0){zip_error_set(context->error,ZIP_ER_ZLIB,result);return ZIP_COMPRESSION_ERROR;}
+	return result?ZIP_COMPRESSION_END:ZIP_COMPRESSION_OK;
 }
 
-#define DEFLATE_ALGORITHM \
-	deflate_maximum,deflate_allocate,deflate_deallocate,deflate_flags,20, \
+zip_compression_algorithm_t zip_algorithm_deflate_compress={
+	deflate_maximum,deflate_allocate,deflate_deallocate,deflate_flags,20,
 	deflate_start,deflate_end,deflate_input,deflate_eof,deflate_process
-
-zip_compression_algorithm_t zip_algorithm_deflate_compress={DEFLATE_ALGORITHM};
-zip_compression_algorithm_t zip_algorithm_deflate_decompress={DEFLATE_ALGORITHM};
+};
+zip_compression_algorithm_t zip_algorithm_deflate_decompress={
+	deflate_maximum,inflate_allocate,deflate_deallocate,deflate_flags,20,
+	deflate_start,deflate_end,deflate_input,deflate_eof,deflate_process
+};
 
 /* zip_open_from_source shares an object with the stdio convenience entry point. */
 zip_source_t*zip_source_file_create(const char*name,zip_uint64_t start,zip_int64_t length,zip_error_t*error){
@@ -86,7 +144,7 @@ zip_source_t*zip_source_pkware_encode(
 }
 
 time_t zipfs_time(time_t*result){
-	time_t value=timer_read_second();
+	time_t value=timer_read_second?timer_read_second():0;
 	if(result)*result=value;
 	return value;
 }

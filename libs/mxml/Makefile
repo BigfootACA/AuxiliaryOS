@@ -2,6 +2,7 @@
 # construct.h, as a shared library for userspace.
 
 target-libs-mxml := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/libs/mxml/mxml-*.c)))
+$(O)/libs/mxml/builtin.a: $(target-libs-mxml)
 
 target-flags-libs-mxml += \
 	-fPIC \
