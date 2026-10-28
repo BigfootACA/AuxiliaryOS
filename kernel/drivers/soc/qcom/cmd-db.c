@@ -239,8 +239,8 @@ int qcom_cmd_db_read_slave_id(
 
 bool qcom_cmd_db_match_resource_addr(uint32_t first,uint32_t second){
 	if(first==second)return true;
-	return ((first>>16)&0xfU)==QCOM_CMD_DB_HW_VRM&&
-		((first>>4)&0xffffU)==((second>>4)&0xffffU);
+	return ((first >> 16) & 7U) == QCOM_CMD_DB_HW_VRM &&
+		((first >> 4) & 0xffffU) == ((second >> 4) & 0xffffU);
 }
 
 /* Test-only state ownership; production probes must not call these. */
@@ -258,7 +258,7 @@ bool qcom_cmd_db_test_restore(
 ){
 	bool restored=false;
 	spinlock_lock(&cmd_db_lock);
-	if(owned&&command_db==owned){
+	if (!owned || command_db == owned) {
 		command_db=database;
 		command_db_size=size;
 		restored=true;
@@ -272,7 +272,8 @@ static int cmd_db_probe(device*dev){
 	void*mapping=NULL;
 	size_t database_size;
 	int r;
-	if(unlikely(!dev||!dev->res))RET(ENODEV);
+	if (unlikely(!dev || !dev->res))
+		RET(ENOENT);
 	if(dev->res->length<CMD_DB_FIXED_SIZE){
 		if((r=cmd_db_map_legacy(dev->res,&header,&mapping,&database_size))!=0)return r;
 	}else{
