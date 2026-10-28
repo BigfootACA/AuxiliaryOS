@@ -2,6 +2,7 @@ ifneq ($(filter arm arm64,$(ARCH)),)
 include $(TOPDIR)/kernel/drivers/soc/firmware/psci/Makefile
 endif
 include $(if $(CONFIG_QCOM_SOC),$(TOPDIR)/kernel/drivers/soc/firmware/qcom-scm/Makefile)
+include $(if $(CONFIG_QCOM_SOC),$(TOPDIR)/kernel/drivers/soc/firmware/qcom-qtee/Makefile)
 include $(if $(CONFIG_ARM_SCMI),$(TOPDIR)/kernel/drivers/soc/firmware/scmi-smc/Makefile)
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/loader.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qemu-fwcfg.c.o

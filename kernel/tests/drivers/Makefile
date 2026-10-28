@@ -69,6 +69,9 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mdt-selftest.c.o
 ifeq ($(CONFIG_QCOM_FASTRPC),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-fastrpc-selftest.c.o
 endif
+ifeq ($(CONFIG_QCOM_SOC),y)
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qtee-selftest.c.o
+endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qmi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mhi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mss-selftest.c.o
