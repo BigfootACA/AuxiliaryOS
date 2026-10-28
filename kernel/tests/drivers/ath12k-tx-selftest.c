@@ -100,7 +100,7 @@ static int tx_selftest(void){
 		check(ath12k_dp_tx_bank(dp,7)==EINVAL);
 		check(!ath12k_dp_tx_bank(dp,0)&&dp->tx_banks==1);
 		uint32_t value;
-		check(!ath12k_pci_read32(&ar,0xa4408c,&value)&&value==0xa04);
+		check(!ath12k_pci_read32(&ar,0xa4408c,&value)&&value==0x4a38);
 		if(phase==6)ar.bar=NULL;
 		r=ath12k_dp_tx(dp,&q,payload,sizeof(payload));
 		ar.bar=mapping;

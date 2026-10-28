@@ -14,14 +14,15 @@ static int reap(struct ath12k_ring*ring){
 
 int ath12k_dp_tx_bank(struct ath12k_dp*dp,unsigned bank){
 	uint32_t value,address;
+	uint32_t config=(7U<<3)|BIT(9)|BIT(11)|BIT(14);
 	int r;
 	if(!dp||!dp->config||bank>=dp->config->tx_banks||bank>=64)return EINVAL;
 	if(!dp->ready)return ENOTCONN;
 	if(dp->tx_banks&(1ULL<<bank))return 0;
 	address=dp->config->tx_bank_base+bank*4;
-	if((r=ath12k_pci_write32(dp->ar,address,0xa04)))return r;
+	if((r=ath12k_pci_write32(dp->ar,address,config)))return r;
 	if((r=ath12k_pci_read32(dp->ar,address,&value)))return r;
-	if(value!=0xa04)return EIO;
+	if(value!=config)return EIO;
 	dp->tx_banks|=1ULL<<bank;
 	return 0;
 }
