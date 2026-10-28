@@ -68,6 +68,9 @@
 #define QCOM_UFS_CFG1                    0xdcU
 #define QCOM_UFS_CFG2                    0xe0U
 #define QCOM_UFS_HW_VERSION              0xe4U
+#define QCOM_UFS_DEBUG_SPARE_CFG         0x284cU
+#define QCOM_UFS_DEV_VER_MAJOR_MASK      0xf0U
+#define QCOM_UFS_DEV_VER_MAJOR_SHIFT     4U
 
 #define UFS_CAP_64_ADDRESSING            BIT(24)
 #define UFS_CAP_MCQ                      BIT(30)
@@ -114,6 +117,15 @@
 
 #define UFS_HCI_VERSION_10               0x00010000U
 #define UFS_HCI_VERSION_11               0x00010100U
+#define UFS_HCI_VERSION_20               0x00020000U
+
+#define UFS_MPHY_TX_FSM_STATE            0x41U
+#define UFS_TX_FSM_HIBERN8               0x1U
+#define QCOM_UFS_HBRN8_POLL_US           100000U
+
+#define QCOM_UFS_QUIRK_BROKEN_HCI_VERSION  BIT(0)
+#define QCOM_UFS_QUIRK_REINIT_MAX_GEAR     BIT(1)
+#define QCOM_UFS_QUIRK_TX_EQ_EXTENDED      BIT(2)
 
 #define UFS_PA_LOCAL_TX_LCC_ENABLE       0x155eU
 #define UFS_PA_ACTIVE_TX_LANES           0x1560U
@@ -353,10 +365,18 @@ typedef struct qcom_ufs{
 	blk_crypto_profile crypto_profile;
 	device_dma_handoff handoff;
 	uint32_t capabilities;
+	uint32_t quirks;
+	uint32_t boot_spare;
 	uint32_t hci_version;
 	uint32_t hw_version;
+	uint32_t irq_status;
+	unsigned irq;
+	unsigned irq_esi;
+	unsigned irq_completions;
+	unsigned irq_errors;
 	unsigned lanes;
 	unsigned gear;
+	unsigned phy_gear;
 	unsigned rate;
 	uint32_t enabled_supply_mask;
 	bool reset_registered;
@@ -367,6 +387,7 @@ typedef struct qcom_ufs{
 	bool online;
 	bool mcq_enabled;
 	bool mcq_inflight;
+	bool irq_registered;
 	bool crypto_initialized;
 }qcom_ufs;
 
@@ -415,6 +436,13 @@ extern uint32_t qcom_ufs_read(qcom_ufs*q,unsigned offset);
 extern void qcom_ufs_write(qcom_ufs*q,unsigned offset,uint32_t value);
 extern int qcom_ufs_update(qcom_ufs*q,unsigned offset,uint32_t mask,uint32_t value);
 extern int qcom_ufs_crypto_init(qcom_ufs*q);
+extern int qcom_ufs_detect_hardware(qcom_ufs*q);
+extern unsigned qcom_ufs_hs_gear(qcom_ufs*q);
+extern int qcom_ufs_set_gear_limits(qcom_ufs*q);
+extern unsigned qcom_ufs_phy_gear(qcom_ufs*q);
+extern int qcom_ufs_hibern8_result(int result,uint32_t fsm);
+extern int qcom_ufs_check_hibern8(qcom_ufs*q);
+extern bool qcom_ufs_dev_init_retry(unsigned attempts_left,int result);
 extern int qcom_ufs_crypto_release(qcom_ufs*q);
 extern int qcom_ufs_wait(qcom_ufs*q,unsigned offset,uint32_t mask,uint32_t expected,unsigned timeout_ms);
 extern int qcom_ufs_check_errors(qcom_ufs*q,uint32_t status,bool line_reset_expected);
@@ -446,6 +474,9 @@ extern int qcom_ufs_unipro_clock_values(
 extern int qcom_ufs_init_resources(qcom_ufs *q);
 extern void qcom_ufs_release_mcq(qcom_ufs *q);
 extern int qcom_ufs_setup_mcq(qcom_ufs *q);
+extern int qcom_ufs_irq_register(qcom_ufs *q, unsigned int irq);
+extern void qcom_ufs_irq_release(qcom_ufs *q);
+extern int qcom_ufs_irq_init(qcom_ufs *q);
 extern uint32_t qcom_ufs_mcq_read(qcom_ufs *q, unsigned int region, unsigned int offset);
 extern void qcom_ufs_mcq_write(qcom_ufs *q, unsigned int region, unsigned int offset,
 			       uint32_t value);

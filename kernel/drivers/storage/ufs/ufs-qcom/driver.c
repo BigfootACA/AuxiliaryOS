@@ -19,6 +19,7 @@ int qcom_ufs_release(qcom_ufs*q){
 	int r;
 	if(!q)return 0;
 	q->online=false;
+	qcom_ufs_irq_release(q);
 	if(q->host&&q->host->registered&&(r=scsi_remove_host(q->host))!=0)return r;
 	if((r=qcom_ufs_quiesce(q))!=0)return r;
 	qcom_ufs_release_mcq(q);
@@ -112,6 +113,7 @@ int qcom_ufs_start(qcom_ufs*q){
 	int r;
 	if(unlikely(!q||!q->dev||!q->cfg||!q->base))return EINVAL;
 	if((r=qcom_ufs_hw_init(q))!=0)return r;
+	if((r=qcom_ufs_irq_init(q))!=0)return r;
 	/* The device answers queries once fDeviceInit completes; the serial is optional. */
 	if(qcom_ufs_board_serial(q,serial,sizeof(serial))==0)board_serial_propose(q->dev->id,serial);
 	q->host=scsi_host_alloc(&qcom_ufs_scsi_template,0);
