@@ -37,7 +37,7 @@ static int feature(adreno_exec*exec,unsigned id,bool enable){
 	return adreno_hfi_command(exec,11U,msg,ARRAY_SIZE(msg));
 }
 
-int adreno_gmu_active(adreno_exec*exec,bool active){
+int adreno_gen8_active(adreno_exec*exec,bool active){
 	uint32_t vote[]={0U,1U,1U,0U};
 	if(!exec||!exec->config||exec->config->gx_count<2U)return EINVAL;
 	const adreno_exec_config*cfg=exec->config;
@@ -120,7 +120,7 @@ static void boot_state(adreno_exec*exec){
 		((volatile uint32_t*)exec->config->log.cpu)[0],((volatile uint32_t*)exec->config->log.cpu)[1]);
 }
 
-int adreno_oob(adreno_exec*exec,bool on){
+int adreno_gen8_oob(adreno_exec*exec,bool on){
 	int error;
 	if((error=adreno_write(exec,AD_GMU_INTR_SET,on?BIT(30):BIT(31)))!=0)return error;
 	if(on){
@@ -131,7 +131,7 @@ int adreno_oob(adreno_exec*exec,bool on){
 	return 0;
 }
 
-int adreno_gmu_start(adreno_exec*exec){
+int adreno_gen8_gmu_start(adreno_exec*exec){
 	const adreno_exec_config*cfg=exec->config;
 	adreno_gmu_fw_region regions[]={
 		{0U,16384U},{0x10004000U,16384U},
@@ -197,7 +197,7 @@ static int halt_bus(adreno_exec*exec){
 	}
 	return adreno_write(exec,AD_GBIF_HALT,0U);
 }
-int adreno_gmu_stop(adreno_exec*exec,bool force){
+int adreno_gen8_gmu_stop(adreno_exec*exec,bool force){
 	uint32_t slumber[]={0U,0U,0U},power=3U;
 	int error=0,first=0;
 	if(!exec->power_on)return 0;

@@ -18,6 +18,7 @@
 
 typedef struct adreno_exec adreno_exec;
 typedef struct adreno_mem{void*cpu;uint64_t iova;size_t size;}adreno_mem;
+#include"backend.h"
 typedef struct adreno_mmio{volatile uint8_t*base;uint32_t offset;size_t size;}adreno_mmio;
 typedef struct adreno_exec_ops{
 	int(*power)(void*context,bool on);
@@ -33,6 +34,7 @@ typedef struct adreno_exec_ops{
 typedef struct adreno_level{uint32_t vote,dependency,khz;}adreno_level;
 typedef struct adreno_reg{uint32_t reg,value;}adreno_reg;
 typedef struct adreno_exec_config{
+	const adreno_info*info;
 	const adreno_exec_ops*ops;
 	void*context;
 	adreno_mmio mmio[3];
@@ -92,12 +94,7 @@ extern void adreno_progress(adreno_exec*exec);
 extern int adreno_hfi_command(adreno_exec*exec,unsigned id,const uint32_t*message,unsigned words);
 extern int adreno_gmu_start(adreno_exec*exec);
 extern int adreno_gmu_stop(adreno_exec*exec,bool force);
-extern int adreno_a830_init(adreno_exec*exec);
 extern const adreno_reg adreno_a830_gbif[6];
-extern int adreno_a830_pwrup(adreno_exec*exec);
-extern int adreno_a830_hwcg(adreno_exec*exec);
-extern int adreno_a830_nonsecure(adreno_exec*exec);
-extern void adreno_a830_fault_state(adreno_exec*exec);
 extern int adreno_oob(adreno_exec*exec,bool on);
 extern int adreno_exec_init(adreno_exec*exec,const adreno_exec_config*config);
 extern int adreno_exec_start(adreno_exec*exec);

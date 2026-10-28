@@ -70,13 +70,10 @@ typedef struct adreno_platform{
 	bool initialized,was_running,was_registered;
 }adreno_platform;
 
-extern int adreno_resources(adreno_platform*gpu);
 extern int adreno_gmu_boot_rate(const adreno_level*table,unsigned count,uint32_t*khz);
+extern int adreno_firmware_get(adreno_platform*gpu,unsigned index,const char*name);
+extern int adreno_allocate(adreno_platform*gpu,device*dev,adreno_mem*mem,size_t size,uint64_t fixed,unsigned prot);
 extern int adreno_resources_put(adreno_platform*gpu);
-extern int adreno_native_power(void*context,bool on);
-extern int adreno_native_secure(void*context);
-extern int adreno_native_zap(void*context,bool on);
-extern int adreno_native_reset(void*context);
 extern int adreno_native_release(void*context);
 extern int adreno_aliases_retire(adreno_platform*gpu);
 extern int adreno_aliases_restore(adreno_platform*gpu);

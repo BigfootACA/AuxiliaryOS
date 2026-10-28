@@ -4,12 +4,14 @@
 
 #include<assert.h>
 #include<kernel/core/driver.h>
+struct adreno_info;
 
 typedef struct adreno_dt_region{
 	uint64_t address,size;
 }adreno_dt_region;
 
 typedef struct adreno_dt_binding{
+	const struct adreno_info*info;
 	of_node gmu;
 	adreno_dt_region gpu_regs,gmu_regs,rscc;
 	bool downstream;

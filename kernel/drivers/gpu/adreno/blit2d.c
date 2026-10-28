@@ -90,9 +90,3 @@ int adreno_2d_emit(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsign
 	*count=out.count;
 	return 0;
 }
-int adreno_exec_blit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*fence){
-	uint32_t words[128];
-	unsigned count;
-	int error=adreno_2d_emit(op,words,ARRAY_SIZE(words),&count);
-	return error?:adreno_exec_submit(exec,words,count,fence);
-}

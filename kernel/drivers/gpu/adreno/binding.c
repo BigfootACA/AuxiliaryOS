@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"binding.h"
+#include"exec.h"
 #include<errno.h>
 #include<string.h>
 #include<libfdt.h>
@@ -36,8 +37,10 @@ int adreno_dt_parse(of_node*node,adreno_dt_binding*out){
 	binding.downstream=of_is_compatible(node,"qcom,kgsl-3d0")||
 		of_is_compatible(node,"qcom,adreno-gpu-gen8-0-1");
 	if(binding.downstream){
-		if(of_read_u32(node,"qcom,chipid",&chipid)||chipid!=0x44050001U)return ENODEV;
-	}else if(!of_is_compatible(node,"qcom,adreno-44050001"))return ENODEV;
+		if(of_read_u32(node,"qcom,chipid",&chipid))return ENODEV;
+	}else if(of_is_compatible(node,"qcom,adreno-44050001"))chipid=0x44050001U;
+	else return ENODEV;
+	if(!(binding.info=adreno_info_lookup(chipid))||!binding.info->backend)return ENODEV;
 	if(of_read_bool(node,"qcom,gmu")){
 		if((error=of_parse_phandle_with_fixed_args(node,"qcom,gmu",0,0,&args)))return error;
 		binding.gmu=args.node;

@@ -384,7 +384,7 @@ static int adreno_exec_selftest(void){
 	m->regs[AD_GMU_DTCM+0xff8U]=0x20010005U;
 	m->regs[AD_GBIF_HALT]=m->regs[AD_GBIF_ACK]=3U;
 	m->bus_halted=true;
-	m->cfg=(adreno_exec_config){.ops=&ops,.context=m,.mmio_count=1U,
+	m->cfg=(adreno_exec_config){.info=adreno_info_lookup(0x44050001U),.ops=&ops,.context=m,.mmio_count=1U,
 		.mmio={{.base=(void*)m->regs,.size=0xa0000U}},.firmware=fw,.firmware_size=sizeof(fw),
 		.gx_count=2U,.cx_count=2U,.gx={{0U,UINT32_MAX,0U},{1U,1U,160000U}},
 		.cx={{0U,0U,0U},{1U,0U,500000U}},.bw_table=bw,.bw_words=ARRAY_SIZE(bw),

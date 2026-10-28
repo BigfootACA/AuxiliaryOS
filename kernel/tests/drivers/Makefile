@@ -171,6 +171,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/btusb-selftest.c.o
 ifeq ($(CONFIG_DRM_ADRENO),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-exec-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-backend-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-platform-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gxclkctl-selftest.c.o
 endif

@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef KERNEL_DRIVERS_GPU_ADRENO_BACKEND_H
+#define KERNEL_DRIVERS_GPU_ADRENO_BACKEND_H
+
+#include<defines.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+
+typedef struct adreno_exec adreno_exec;
+typedef struct adreno_exec_config adreno_exec_config;
+typedef struct adreno_platform adreno_platform;
+typedef struct adreno_mem adreno_mem;
+typedef struct adreno_2d_op adreno_2d_op;
+typedef struct device device;
+typedef struct adreno_gfx2d_ops{
+	int(*register_engine)(adreno_exec*exec,device*dev);
+	void(*unregister_engine)(adreno_exec*exec);
+	bool(*registered)(adreno_exec*exec);
+	int(*test_aperture)(adreno_exec*exec,uint64_t*iova,size_t*size);
+}adreno_gfx2d_ops;
+typedef struct adreno_platform_ops{
+	int(*resources)(adreno_platform*gpu);
+	int(*power)(void*context,bool on);
+	int(*secure_init)(void*context);
+	int(*zap)(void*context,bool on);
+	int(*reset)(void*context);
+}adreno_platform_ops;
+
+enum adreno_family{
+	ADRENO_3XX,ADRENO_5XX,
+	ADRENO_6XX_GEN1,ADRENO_6XX_GEN2,ADRENO_6XX_GEN3,ADRENO_6XX_GEN4,
+	ADRENO_7XX_GEN1,ADRENO_7XX_GEN2,ADRENO_7XX_GEN3,
+	ADRENO_8XX_GEN1,ADRENO_8XX_GEN2,
+};
+enum adreno_gmu_mode{ADRENO_GMU_NONE,ADRENO_GMU_LEGACY,ADRENO_GMU_BLOCK};
+enum adreno_fw_type{ADRENO_FW_GMU,ADRENO_FW_SQE,ADRENO_FW_AQE,ADRENO_FW_ZAP,
+	ADRENO_FW_PM4,ADRENO_FW_PFP,ADRENO_FW_COUNT};
+
+typedef struct adreno_backend{
+	const adreno_platform_ops*platform;
+	const adreno_gfx2d_ops*gfx2d;
+	int(*emit_2d)(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count);
+	const uint32_t*required;
+	unsigned required_count;
+	uint32_t rptr,wptr,int_status,int_clear;
+	uint32_t irq_fence,irq_fault;
+	uint32_t(*packet)(unsigned opcode,unsigned words);
+	int(*validate)(const adreno_exec_config*cfg);
+	int(*cp_start)(adreno_exec*exec);
+	int(*idle)(adreno_exec*exec);
+	int(*hwcg)(adreno_exec*exec);
+	unsigned(*fence)(adreno_exec*exec,uint32_t*words,uint32_t sequence);
+	int(*gmu_start)(adreno_exec*exec);
+	int(*gmu_stop)(adreno_exec*exec,bool force);
+	int(*oob)(adreno_exec*exec,bool on);
+	int(*active)(adreno_exec*exec,bool active);
+	bool(*gmu_irq)(adreno_exec*exec,bool hfi);
+	void(*fault_state)(adreno_exec*exec);
+}adreno_backend;
+
+typedef struct adreno_info{
+	uint32_t chipid,gmu_chipid;
+	enum adreno_family family;
+	enum adreno_gmu_mode gmu;
+	unsigned hfi_version;
+	const char*firmware[ADRENO_FW_COUNT];
+	const adreno_backend*backend;
+}adreno_info;
+
+extern const adreno_info*adreno_info_lookup(uint32_t chipid);
+extern const adreno_backend adreno_gen8_backend;
+extern const adreno_platform_ops adreno_gen8_platform_ops;
+extern const adreno_gfx2d_ops adreno_gen8_gfx2d_ops;
+extern bool adreno_memory_valid(const adreno_mem*mem,size_t minimum,unsigned alignment,bool address32);
+extern int adreno_ring_idle(adreno_exec*exec);
+extern int adreno_ring_publish(adreno_exec*exec,const uint32_t*words,unsigned count);
+extern int adreno_gen8_gmu_start(adreno_exec*exec);
+extern int adreno_gen8_gmu_stop(adreno_exec*exec,bool force);
+extern int adreno_gen8_oob(adreno_exec*exec,bool on);
+extern int adreno_gen8_active(adreno_exec*exec,bool active);
+
+#endif
