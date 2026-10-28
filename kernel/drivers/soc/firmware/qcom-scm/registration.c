@@ -129,9 +129,11 @@ static int qcom_scm_cleanup(qcom_scm_state*scm,bool preserve_on_error){
 	int first_error=0,r;
 	(void)preserve_on_error;
 	qcom_scm_state_quiesce(scm);
-	r=qcom_scm_release_tzmem_pool(scm);
+	r=qcom_tzmem_scm_can_release(scm,scm->ext_pool?1U:0U);
 	if(r)return r;
 	r=qcom_scm_release_ext_pool(scm);
+	if(r)return r;
+	r=qcom_scm_release_tzmem_pool(scm);
 	if(r)return r;
 	if(scm->reboot_registered){
 		r=kern_reboot_notify_unregister(REBOOT_PRIO_PRE,qcom_scm_reboot,scm);
@@ -186,8 +188,8 @@ static int qcom_scm_probe(device*dev){
 	if((r=qcom_scm_get_clocks(scm))!=0)goto fail;
 	if(scm->clocks[0]&&(r=clk_set_rate(scm->clocks[0],INT_MAX))!=0)goto fail;
 	if((r=qcom_scm_probe_convention(scm))!=0)goto fail;
-	if((r=qcom_scm_setup_ext_pool(scm))!=0)goto fail;
 	if((r=qcom_scm_setup_tzmem_pool(scm))!=0)goto fail;
+	if((r=qcom_scm_setup_ext_pool(scm))!=0)goto fail;
 	if((r=qcom_scm_find_dload_address(scm))!=0)goto fail;
 	if((r=qcom_scm_setup_waitq(scm))!=0)goto fail;
 	if(!fallback){

@@ -72,12 +72,21 @@ extern void qcom_tzmem_state_unregister(
 	qcom_scm_state*scm,qcom_tzmem_pool*pool,bool internal
 );
 extern unsigned qcom_tzmem_state_external_count(qcom_scm_state*scm);
+extern int qcom_tzmem_scm_alloc(
+	qcom_scm_state*scm,size_t size,bool can_sleep,void**address
+);
+extern int qcom_tzmem_scm_free(qcom_scm_state*scm,void*address);
+extern int qcom_tzmem_scm_to_phys(
+	qcom_scm_state*scm,const void*address,uint64_t*physical
+);
+extern int qcom_tzmem_scm_can_release(qcom_scm_state*scm,unsigned active_allowed);
 
 extern int qcom_tzmem_test_pool_create(
 	device*dev,const qcom_tzmem_pool_config*config,const qcom_tzmem_ops*ops,
 	void*context,qcom_tzmem_pool**out
 );
 extern int qcom_tzmem_test_pool_destroy(qcom_tzmem_pool*pool);
+extern qcom_scm_state*qcom_tzmem_test_pool_state(qcom_tzmem_pool*pool);
 extern void*qcom_tzmem_test_alloc(qcom_tzmem_pool*pool,size_t size,bool can_sleep);
 extern int qcom_tzmem_test_free(qcom_tzmem_pool*pool,void*address);
 extern int qcom_tzmem_test_to_phys(

@@ -4,6 +4,7 @@
  */
 
 #include"../../drivers/soc/firmware/qcom-scm/tzmem.h"
+#include"../../drivers/soc/firmware/qcom-scm/scm-state.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/genalloc.h>
@@ -349,6 +350,48 @@ static int qcom_tzmem_test_concurrent(void){
 	return r;
 }
 
+static int qcom_tzmem_test_state_owned(void){
+	qcom_tzmem_test_fixture test;
+	qcom_tzmem_pool_config config={
+		.initial_size=PAGE_SIZE,
+		.policy=QCOM_TZMEM_POLICY_STATIC,
+	};
+	qcom_tzmem_pool*pool=NULL;
+	qcom_scm_state*scm;
+	void*address=NULL;
+	uint64_t physical=UINT64_MAX;
+	int r;
+	qcom_tzmem_test_fixture_init(&test);
+	r=qcom_tzmem_test_pool_create(&test.dev,&config,&qcom_tzmem_test_ops,&test,&pool);
+	if(r||!pool)return EIO;
+	scm=qcom_tzmem_test_pool_state(pool);
+	if(!scm){
+		(void)qcom_tzmem_test_pool_destroy(pool);
+		return EIO;
+	}
+	spinlock_init(&scm->tzmem_lock);
+	scm->tzmem_pool=pool;
+	r=qcom_tzmem_scm_alloc(scm,64U,true,&address);
+	qcom_tzmem_test_check(!r&&address,"SCM state allocates from its internal TZ pool");
+	if(!r&&address)r=qcom_tzmem_scm_to_phys(scm,(uint8_t*)address+17U,&physical);
+	qcom_tzmem_test_check(!r&&physical==test.next_dma-PAGE_SIZE+17U,
+		"SCM state resolves interior DMA addresses");
+	qcom_tzmem_test_check(!qcom_tzmem_scm_can_release(scm,1U)&&
+		qcom_tzmem_scm_can_release(scm,0U)==EBUSY,
+		"teardown permits only the retained extended-argument slot");
+	if(address){
+		int cleanup=qcom_tzmem_scm_free(scm,address);
+		if(!r)r=cleanup;
+	}
+	qcom_tzmem_test_check(!r&&!qcom_tzmem_scm_can_release(scm,0U),
+		"returning the slot releases internal pool ownership");
+	r=qcom_tzmem_test_pool_destroy(pool);
+	qcom_tzmem_test_check(!r&&test.allocs==test.frees&&
+		test.bridge_creates==1U&&test.bridge_deletes==1U,
+		"internal pool drops its single shared-area bridge after slot release");
+	return r;
+}
+
 static int qcom_tzmem_selftest(void){
 	qcom_tzmem_test_passed=qcom_tzmem_test_failed=0;
 	qcom_tzmem_test_check(!qcom_tzmem_test_static_lifetime(),"static lifetime test completes");
@@ -356,6 +399,9 @@ static int qcom_tzmem_selftest(void){
 	qcom_tzmem_test_check(!qcom_tzmem_test_growth(),"growth policy test completes");
 	qcom_tzmem_test_check(!qcom_tzmem_test_bridge_lifetime(),"bridge lifetime test completes");
 	qcom_tzmem_test_check(!qcom_tzmem_test_concurrent(),"concurrent allocator test completes");
+	qcom_tzmem_test_check(!qcom_tzmem_test_state_owned(),
+		"SCM-owned slot and teardown accounting completes"
+	);
 	log_info(
 		"=== Qualcomm TZ memory self test: %u passed, %u failed ===",
 		qcom_tzmem_test_passed,qcom_tzmem_test_failed

@@ -51,7 +51,6 @@ typedef struct qcom_scm_state{
 	device_dma_handoff handoff;
 	qcom_tzmem_pool*tzmem_pool;
 	uint64_t ext_slots;
-	uint64_t shm_handle;
 	unsigned waitq_count;
 	unsigned waitq_irq;
 	unsigned active_calls;
@@ -65,7 +64,6 @@ typedef struct qcom_scm_state{
 	bool irq_registered;
 	bool irq_mapping_owned;
 	bool shm_bridge_enabled;
-	bool ext_pool_shared;
 	bool reset_registered;
 	bool reboot_registered;
 	bool dload_service_available;
@@ -109,15 +107,51 @@ extern int qcom_scm_deassert_ps_hold(void);
 extern void qcom_scm_reboot(kern_reboot_notify_data*data);
 
 extern int qcom_scm_pas_auth_and_reset_state(qcom_scm_state*scm,uint32_t pas_id);
+extern int qcom_scm_assign_mem_state_with_transport(
+	qcom_scm_state*scm,uint64_t address,size_t size,uint64_t*source,
+	const qcom_scm_vmperm*destination,unsigned destination_count,
+	const qcom_scm_test_transport*transport
+);
+extern int qcom_scm_ice_set_key_state_with_transport(
+	qcom_scm_state*scm,uint32_t index,const uint8_t*key,size_t key_size,
+	qcom_scm_ice_cipher cipher,uint32_t data_unit_size,
+	const qcom_scm_test_transport*transport
+);
+extern int qcom_scm_ice_transform_state_with_transport(
+	qcom_scm_state*scm,uint32_t command,qcom_scm_arg_type input_type,
+	const uint8_t*input,size_t input_size,uint8_t*output,size_t output_size,
+	const qcom_scm_test_transport*transport
+);
+extern int qcom_scm_pas_init_image_state_with_transport(
+	qcom_scm_state*scm,uint32_t pas_id,const void*metadata,size_t size,
+	qcom_scm_pas_context*context,const qcom_scm_test_transport*transport
+);
+extern int qcom_scm_pas_metadata_release_state_with_transport(
+	qcom_scm_pas_context*context,qcom_scm_state*scm,
+	const qcom_scm_test_transport*transport
+);
+extern int qcom_scm_pas_prepare_and_auth_reset_state_with_transport(
+	qcom_scm_state*scm,qcom_scm_pas_context*context,
+	const qcom_scm_test_transport*transport
+);
 extern int qcom_scm_shm_bridge_create_state(
 	qcom_scm_state*scm,uint64_t pfn_and_ns_perm,uint64_t ipfn_and_s_perm,
 	uint64_t size_and_flags,uint64_t ns_vmids,uint64_t*handle
+);
+extern int qcom_scm_shm_bridge_create_state_with_transport(
+	qcom_scm_state*scm,uint64_t pfn_and_ns_perm,uint64_t ipfn_and_s_perm,
+	uint64_t size_and_flags,uint64_t ns_vmids,uint64_t*handle,
+	const qcom_scm_test_transport*transport
 );
 extern int qcom_scm_shm_bridge_create_region_state(
 	qcom_scm_state*scm,uint64_t address,size_t size,uint64_t*handle,
 	bool*shared
 );
 extern int qcom_scm_shm_bridge_delete_state(qcom_scm_state*scm,uint64_t handle);
+extern int qcom_scm_shm_bridge_delete_state_with_transport(
+	qcom_scm_state*scm,uint64_t handle,
+	const qcom_scm_test_transport*transport
+);
 extern int qcom_scm_shm_bridge_encode(
 	uint64_t address,size_t size,uint32_t vmid,uint64_t*pfn_and_ns_perm,
 	uint64_t*ipfn_and_s_perm,uint64_t*size_and_flags,uint64_t*ns_vmids

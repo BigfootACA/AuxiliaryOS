@@ -14,6 +14,8 @@
 #include<stdbool.h>
 #include<kernel/core/driver.h>
 
+typedef struct qcom_tzmem_pool qcom_tzmem_pool;
+
 #define QCOM_SCM_MAX_ARGS 10U
 #define QCOM_SCM_MAX_RETS 3U
 
@@ -65,6 +67,7 @@ typedef enum qcom_scm_ice_cipher{
 typedef struct qcom_scm_pas_context{
 	device*dev;
 	device*metadata_dev;
+	qcom_tzmem_pool*metadata_pool;
 	uint32_t pas_id;
 	uint64_t mem_phys;
 	size_t mem_size;
@@ -72,7 +75,12 @@ typedef struct qcom_scm_pas_context{
 	uint64_t metadata_dma;
 	size_t metadata_size;
 	uint64_t metadata_bridge;
+	uint64_t firmware_bridge;
+	int firmware_bridge_result;
 	bool metadata_bridged;
+	bool metadata_tzmem;
+	bool firmware_bridged;
+	bool use_tzmem;
 	bool use_shm_bridge;
 }qcom_scm_pas_context;
 

@@ -462,6 +462,54 @@ static int qcom_tzmem_to_phys_state(
 	return ENOENT;
 }
 
+static qcom_tzmem_pool*qcom_tzmem_internal_pool(qcom_scm_state*scm){
+	qcom_tzmem_pool*pool;
+	uintn_t flags=spinlock_lock_irqsave(&scm->tzmem_lock);
+	pool=scm->tzmem_pool;
+	spinlock_unlock_irqrestore(&scm->tzmem_lock,flags);
+	return pool;
+}
+
+int qcom_tzmem_scm_alloc(
+	qcom_scm_state*scm,size_t size,bool can_sleep,void**address
+){
+	qcom_tzmem_pool*pool;
+	if(unlikely(!scm||!address))return EINVAL;
+	if(!(pool=qcom_tzmem_internal_pool(scm)))return ENODEV;
+	return qcom_tzmem_alloc_state(pool,size,can_sleep,address);
+}
+
+int qcom_tzmem_scm_free(qcom_scm_state*scm,void*address){
+	qcom_tzmem_pool*pool;
+	if(unlikely(!scm||!address))return EINVAL;
+	if(!(pool=qcom_tzmem_internal_pool(scm)))return ENODEV;
+	return qcom_tzmem_free_state(pool,address);
+}
+
+int qcom_tzmem_scm_to_phys(
+	qcom_scm_state*scm,const void*address,uint64_t*physical
+){
+	qcom_tzmem_pool*pool;
+	if(unlikely(!scm||!address||!physical))return EINVAL;
+	if(!(pool=qcom_tzmem_internal_pool(scm)))return ENODEV;
+	return qcom_tzmem_to_phys_state(pool,address,physical);
+}
+
+int qcom_tzmem_scm_can_release(qcom_scm_state*scm,unsigned active_allowed){
+	qcom_tzmem_pool*pool;
+	uintn_t flags;
+	if(unlikely(!scm))return EINVAL;
+	if(qcom_tzmem_state_external_count(scm))return EBUSY;
+	if(!(pool=qcom_tzmem_internal_pool(scm)))return 0;
+	flags=spinlock_lock_irqsave(&pool->lock);
+	if(pool->active_count!=active_allowed){
+		spinlock_unlock_irqrestore(&pool->lock,flags);
+		return EBUSY;
+	}
+	spinlock_unlock_irqrestore(&pool->lock,flags);
+	return 0;
+}
+
 static qcom_scm_state*qcom_tzmem_pool_acquire(qcom_tzmem_pool*pool){
 	qcom_scm_state*scm=qcom_scm_state_acquire(true);
 	if(!scm)return NULL;
@@ -586,6 +634,10 @@ int qcom_tzmem_test_pool_destroy(qcom_tzmem_pool*pool){
 	r=qcom_tzmem_pool_destroy_state(pool);
 	if(!r)free(scm);
 	return r;
+}
+
+qcom_scm_state*qcom_tzmem_test_pool_state(qcom_tzmem_pool*pool){
+	return pool?pool->scm:NULL;
 }
 
 void*qcom_tzmem_test_alloc(qcom_tzmem_pool*pool,size_t size,bool can_sleep){

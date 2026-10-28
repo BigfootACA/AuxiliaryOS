@@ -5,9 +5,11 @@
 
 #define TAG "qcom-scm"
 #include"scm-state.h"
+#include"tzmem.h"
 #include"scm-endian.h"
 #include<errno.h>
 #include<limits.h>
+#include<string.h>
 #include<kernel/core/kernel.h>
 #include<smccc.h>
 
@@ -36,7 +38,11 @@ static unsigned qcom_scm_weight64(uint64_t value){
 	return count;
 }
 
-int qcom_scm_assign_mem(uint64_t address,size_t size,uint64_t*source,const qcom_scm_vmperm*destination,unsigned destination_count){
+int qcom_scm_assign_mem_state_with_transport(
+	qcom_scm_state*scm,uint64_t address,size_t size,uint64_t*source,
+	const qcom_scm_vmperm*destination,unsigned destination_count,
+	const qcom_scm_test_transport*transport
+){
 	qcom_scm_desc desc={
 		.svc=QCOM_SCM_SVC_MP,
 		.cmd=QCOM_SCM_MP_ASSIGN,
@@ -44,15 +50,15 @@ int qcom_scm_assign_mem(uint64_t address,size_t size,uint64_t*source,const qcom_
 		.owner=ARM_SMCCC_OWNER_SIP,
 	};
 	qcom_scm_res result={0};
-	qcom_scm_state*scm;
 	qcom_scm_current_perm*dest;
 	qcom_scm_mem_map*region;
 	dma_addr_t dma=UINT64_MAX;
 	uint32_t*src;
 	uint64_t owners,next=0;
-	uint8_t*buffer;
+	uint8_t*buffer=NULL;
 	size_t source_size,source_span,map_span,dest_size,dest_span,total;
 	unsigned source_count,index=0;
+	bool acquired=false;
 	int r;
 	if(unlikely(!size||address>UINT64_MAX-(size-1U)||!source||!destination||!destination_count||destination_count>64U))return EINVAL;
 	owners=*source;
@@ -74,12 +80,13 @@ int qcom_scm_assign_mem(uint64_t address,size_t size,uint64_t*source,const qcom_
 	dest_span=round_up(dest_size,64U);
 	if(unlikely(source_span>SIZE_MAX-map_span||source_span+map_span>SIZE_MAX-dest_span))return EOVERFLOW;
 	total=source_span+map_span+dest_span;
-	if(unlikely(!(scm=qcom_scm_state_acquire(true))))return EPROBE_DEFER;
-	buffer=dma_alloc_coherent(scm->dev,total,&dma);
-	if(unlikely(!buffer)){
-		r=errno?:ENOMEM;
-		goto release;
+	if(!scm){
+		if(unlikely(!(scm=qcom_scm_state_acquire(true))))return EPROBE_DEFER;
+		acquired=true;
 	}
+	if((r=qcom_tzmem_scm_alloc(scm,total,true,(void**)&buffer))!=0)goto release;
+	if((r=qcom_tzmem_scm_to_phys(scm,buffer,&dma))!=0)goto free_buffer;
+	memzero(buffer,total);
 	src=(uint32_t*)buffer;
 	for(unsigned bit=0;bit<64U;bit++)if(owners&(UINT64_C(1)<<bit))src[index++]=qcom_scm_cpu_to_le32(bit);
 	region=(qcom_scm_mem_map*)(buffer+source_span);
@@ -114,14 +121,32 @@ int qcom_scm_assign_mem(uint64_t address,size_t size,uint64_t*source,const qcom_
 	desc.args[4]=dma+source_span+map_span;
 	desc.args[5]=dest_size;
 	desc.args[6]=0;
-	r=qcom_scm_call_state(scm,&desc,&result,false,true);
+	r=qcom_scm_call_state_with_transport(scm,&desc,&result,false,true,transport);
 	if(!r)r=qcom_scm_result_status(result.result[0]);
 	if(!r)*source=next;
 free_buffer:
-	dma_free_coherent(scm->dev,total,buffer,dma);
+	{
+		int cleanup=qcom_tzmem_scm_free(scm,buffer);
+		if(cleanup){
+			dev_error(
+				scm->dev,"failed to release assign_mem descriptors: %s",
+				strerror(cleanup)
+			);
+			if(!r)r=cleanup;
+		}
+	}
 release:
-	qcom_scm_state_release(scm);
+	if(acquired)qcom_scm_state_release(scm);
 	return r;
+}
+
+int qcom_scm_assign_mem(
+	uint64_t address,size_t size,uint64_t*source,
+	const qcom_scm_vmperm*destination,unsigned destination_count
+){
+	return qcom_scm_assign_mem_state_with_transport(
+		NULL,address,size,source,destination,destination_count,NULL
+	);
 }
 
 bool qcom_scm_restore_sec_cfg_available(void){

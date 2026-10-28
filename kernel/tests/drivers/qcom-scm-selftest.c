@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include"../../drivers/soc/firmware/qcom-scm/scm-state.h"
+#include"../../drivers/soc/firmware/qcom-scm/tzmem.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/mm/memory.h>
 #include<errno.h>
+#include<limits.h>
 #include<string.h>
 #include<smccc.h>
 
@@ -10,12 +13,17 @@ typedef struct qcom_scm_test_fixture{
 	qcom_scm_test_transport transport;
 	uint8_t ext[QCOM_SCM_EXT_SLOT_SIZE];
 	uint8_t legacy[256];
+	uint8_t observed[256];
+	uint8_t write_data[64];
+	void*tz_area;
 	uint64_t calls[16][8];
 	uint64_t replies[16][4];
-	dma_addr_t ext_dma,legacy_dma,freed_dma;
-	size_t legacy_size,freed_size;
+	dma_addr_t ext_dma,legacy_dma,freed_dma,tz_dma;
+	size_t legacy_size,freed_size,tz_size,observed_size,observed_fixed_size,write_size;
 	unsigned smc_count,reply_count,wait_count,sleep_count;
 	unsigned ext_acquires,ext_releases,dma_allocs,dma_frees;
+	unsigned tz_allocs,tz_frees,tz_bridge_creates,tz_bridge_deletes;
+	unsigned observed_dma_arg,observed_size_arg,write_dma_arg,write_size_arg;
 	unsigned sync_device,sync_cpu;
 	uint32_t waited_context;
 	unsigned slept_ms;
@@ -55,6 +63,14 @@ static void qcom_scm_test_legacy_reply(qcom_scm_test_fixture*test){
 	qcom_scm_test_put_le32((uint8_t*)response+ret_offset+8U,0x99aabbccU);
 }
 
+static void*qcom_scm_test_dma_cpu(qcom_scm_test_fixture*test,dma_addr_t dma,size_t size){
+	if(test->tz_area&&dma>=test->tz_dma&&dma-test->tz_dma<=test->tz_size&&
+		size<=test->tz_size-(size_t)(dma-test->tz_dma))
+		return (uint8_t*)test->tz_area+(size_t)(dma-test->tz_dma);
+	if(dma==test->legacy_dma&&size<=test->legacy_size)return test->legacy;
+	return NULL;
+}
+
 static void qcom_scm_test_smc(void*context,const uint64_t args[8],uint64_t result[4]){
 	qcom_scm_test_fixture*test=context;
 	unsigned index=test->smc_count++;
@@ -62,6 +78,19 @@ static void qcom_scm_test_smc(void*context,const uint64_t args[8],uint64_t resul
 	if(index<ARRAY_SIZE(test->calls))memcpy(test->calls[index],args,sizeof(test->calls[index]));
 	if(index<test->reply_count)memcpy(result,test->replies[index],sizeof(test->replies[index]));
 	else result[1]=0x1111U,result[2]=0x2222U,result[3]=0x3333U;
+	if(test->observed_dma_arg<8U){
+		dma_addr_t dma=args[test->observed_dma_arg];
+		size_t size=test->observed_fixed_size?:args[test->observed_size_arg];
+		void*data=qcom_scm_test_dma_cpu(test,dma,size);
+		if(data&&size<=sizeof(test->observed))
+			memcpy(test->observed,data,size),test->observed_size=size;
+	}
+	if(test->write_size&&test->write_dma_arg<8U){
+		dma_addr_t dma=args[test->write_dma_arg];
+		size_t size=test->write_size_arg<8U?args[test->write_size_arg]:test->write_size;
+		void*data=qcom_scm_test_dma_cpu(test,dma,size);
+		if(data&&size<=test->write_size)memcpy(data,test->write_data,size);
+	}
 	if(test->legacy_reply&&args[0]==1U&&args[2]==test->legacy_dma&&!result[0])
 		qcom_scm_test_legacy_reply(test);
 }
@@ -130,11 +159,65 @@ static void qcom_scm_test_dma_sync(
 	else if(!for_cpu&&direction==DMA_TO_DEVICE)test->sync_device++;
 }
 
+static int qcom_scm_test_tz_alloc(
+	void*context,device*dev,size_t size,void**cpu,dma_addr_t*dma
+){
+	qcom_scm_test_fixture*test=context;
+	(void)dev;
+	if(test->tz_area)return EBUSY;
+	test->tz_area=mm_mem_alloc_align(PAGE_SIZE,size);
+	if(!test->tz_area)return errno?:ENOMEM;
+	test->tz_size=size,test->tz_dma=0x34567000U;
+	test->tz_allocs++;
+	*cpu=test->tz_area,*dma=test->tz_dma;
+	return 0;
+}
+
+static int qcom_scm_test_tz_free(
+	void*context,device*dev,size_t size,void*cpu,dma_addr_t dma
+){
+	qcom_scm_test_fixture*test=context;
+	(void)dev;
+	if(!test->tz_area||cpu!=test->tz_area||dma!=test->tz_dma||size!=test->tz_size)return EINVAL;
+	mm_mem_free(test->tz_area);
+	test->tz_area=NULL,test->tz_size=0;
+	test->tz_frees++;
+	return 0;
+}
+
+static int qcom_scm_test_tz_bridge_create(
+	void*context,qcom_scm_state*scm,uint64_t address,size_t size,
+	uint64_t*handle,bool*shared
+){
+	qcom_scm_test_fixture*test=context;
+	(void)scm,(void)address,(void)size;
+	test->tz_bridge_creates++;
+	*handle=0x7000U+test->tz_bridge_creates,*shared=true;
+	return 0;
+}
+
+static int qcom_scm_test_tz_bridge_delete(
+	void*context,qcom_scm_state*scm,uint64_t handle
+){
+	qcom_scm_test_fixture*test=context;
+	(void)scm,(void)handle;
+	test->tz_bridge_deletes++;
+	return 0;
+}
+
+static const qcom_tzmem_ops qcom_scm_test_tzmem_ops={
+	.alloc=qcom_scm_test_tz_alloc,.free=qcom_scm_test_tz_free,
+	.bridge_create=qcom_scm_test_tz_bridge_create,
+	.bridge_delete=qcom_scm_test_tz_bridge_delete,
+};
+
 static qcom_scm_test_fixture*qcom_scm_test_fixture_new(void){
 	qcom_scm_test_fixture*test=zalloc(sizeof(*test));
 	if(!test)return NULL;
 	test->ext_dma=0x12345000U;
 	test->legacy_dma=0x23456000U;
+	test->observed_dma_arg=UINT_MAX,test->observed_size_arg=UINT_MAX;
+	test->write_dma_arg=UINT_MAX,test->write_size_arg=UINT_MAX;
 	test->legacy_return_offset=sizeof(qcom_scm_legacy_response);
 	test->transport=(qcom_scm_test_transport){
 		.context=test,.smc=qcom_scm_test_smc,.wait=qcom_scm_test_wait,
@@ -459,6 +542,204 @@ static __attribute__((noinline)) int qcom_scm_test_bridge_policy(void){
 	return 0;
 }
 
+static int qcom_scm_test_tzmem_setup(
+	qcom_scm_test_fixture*test,qcom_tzmem_pool**pool,qcom_scm_state**scm
+){
+	static const qcom_tzmem_pool_config config={
+		.initial_size=4U*PAGE_SIZE,
+		.policy=QCOM_TZMEM_POLICY_STATIC,
+	};
+	int r=qcom_tzmem_test_pool_create(
+		&test->dev,&config,&qcom_scm_test_tzmem_ops,test,pool
+	);
+	if(r||!*pool)return r?:ENOMEM;
+	*scm=qcom_tzmem_test_pool_state(*pool);
+	if(!*scm)return EIO;
+	spinlock_init(&(*scm)->tzmem_lock);
+	(*scm)->convention=QCOM_SCM_CONVENTION_ARM_64;
+	(*scm)->tzmem_pool=*pool;
+	(*scm)->shm_bridge_enabled=true;
+	(*scm)->shm_bridge_vmid=QCOM_SCM_VMID_HLOS;
+	return 0;
+}
+
+static bool qcom_scm_test_tzmem_zero(const qcom_scm_test_fixture*test){
+	const uint8_t*area=test->tz_area;
+	if(!area||test->tz_size<PAGE_SIZE)return false;
+	for(size_t index=0;index<PAGE_SIZE;index++)if(area[index])return false;
+	return true;
+}
+
+static bool qcom_scm_test_tzmem_page_zero(
+	const qcom_scm_test_fixture*test,dma_addr_t dma
+){
+	const uint8_t*page=qcom_scm_test_dma_cpu((qcom_scm_test_fixture*)test,dma,PAGE_SIZE);
+	if(!page)return false;
+	for(size_t index=0;index<PAGE_SIZE;index++)if(page[index])return false;
+	return true;
+}
+
+static __attribute__((noinline)) int qcom_scm_test_shared_payloads(void){
+	qcom_scm_test_fixture*test=qcom_scm_test_fixture_new();
+	qcom_tzmem_pool*pool=NULL;
+	qcom_scm_state*scm=NULL;
+	qcom_scm_vmperm destination={QCOM_SCM_VMID_WLAN,QCOM_SCM_PERM_RW};
+	uint64_t owners=BIT(QCOM_SCM_VMID_HLOS);
+	uint8_t key[32],input[16],output[16];
+	const char*failure="TZ pool setup";
+	int call_r;
+	int r=EIO;
+	if(!test)return ENOMEM;
+	if(qcom_scm_test_tzmem_setup(test,&pool,&scm))goto out;
+	test->reply_count=ARRAY_SIZE(test->replies);
+	for(unsigned index=0;index<test->reply_count;index++){
+		memzero(test->replies[index],sizeof(test->replies[index]));
+	}
+	test->observed_dma_arg=4U,test->observed_fixed_size=192U;
+	call_r=qcom_scm_assign_mem_state_with_transport(
+		scm,0x89000000U,PAGE_SIZE,&owners,&destination,1U,&test->transport
+	);
+	failure="assign_mem call";
+	if(call_r)goto out;
+	failure="assign_mem descriptor and pool reuse";
+	if(owners!=BIT(QCOM_SCM_VMID_WLAN)||test->smc_count!=1U||
+		test->calls[0][2]!=test->calls[0][4]+64U||test->calls[0][3]!=sizeof(uint64_t)*2U||
+		test->calls[0][5]!=test->ext_dma||
+		qcom_scm_test_get_le64(test->ext)!=sizeof(uint32_t)||
+		qcom_scm_test_get_le64(test->ext+8U)!=test->calls[0][4]+128U||
+		qcom_scm_test_get_le64(test->ext+16U)!=sizeof(uint64_t)*3U||
+		test->observed_size!=192U||
+		test->tz_bridge_creates!=1U||test->ext_acquires!=1U||test->ext_releases!=1U||
+		qcom_scm_test_get_le32(test->observed)!=QCOM_SCM_VMID_HLOS||
+		qcom_scm_test_get_le64(test->observed+64U)!=0x89000000U||
+		qcom_scm_test_get_le32(test->observed+128U)!=QCOM_SCM_VMID_WLAN||
+		!qcom_scm_test_tzmem_page_zero(test,test->calls[0][4])){
+		log_error("assign_mem descriptor check failed");
+		goto out;
+	}
+	for(unsigned index=0;index<sizeof(key);index++)key[index]=(uint8_t)(index+0x40U);
+	test->smc_count=0,test->observed_dma_arg=3U,test->observed_size_arg=4U;
+	test->observed_fixed_size=sizeof(key),test->observed_size=0;
+	call_r=qcom_scm_ice_set_key_state_with_transport(
+		scm,7U,key,sizeof(key),QCOM_SCM_ICE_CIPHER_AES_256_XTS,4096U,
+		&test->transport
+	);
+	failure="ICE key call";
+	if(call_r)goto out;
+	failure="ICE key clear and pool reuse";
+	if(test->smc_count!=1U||test->observed_size!=sizeof(key)||
+		memcmp(test->observed,key,sizeof(key))||test->tz_bridge_creates!=1U||
+		!qcom_scm_test_tzmem_page_zero(test,test->calls[0][3]))goto out;
+	for(unsigned index=0;index<sizeof(input);index++){
+		input[index]=(uint8_t)(0x20U+index);
+		test->write_data[index]=(uint8_t)(0xa0U+index);
+	}
+	memzero(output,sizeof(output));
+	test->smc_count=0,test->observed_dma_arg=UINT_MAX;
+	test->write_dma_arg=4U,test->write_size_arg=5U,test->write_size=sizeof(output);
+	call_r=qcom_scm_ice_transform_state_with_transport(
+		scm,QCOM_SCM_ES_DERIVE_SW_SECRET,QCOM_SCM_RW,input,sizeof(input),
+		output,sizeof(output),&test->transport
+	);
+	failure="ICE transform call";
+	if(call_r)goto out;
+	failure="ICE transform output and clear";
+	if(test->smc_count!=1U||memcmp(output,test->write_data,sizeof(output))||
+		test->tz_bridge_creates!=1U||
+		!qcom_scm_test_tzmem_page_zero(test,test->calls[0][2]))goto out;
+	r=0;
+failure=NULL;
+out:
+	if(failure)log_error("SCM shared payload test failed at %s",failure);
+	if(pool){
+		int cleanup=qcom_tzmem_test_pool_destroy(pool);
+		if(cleanup&&!r){
+			r=cleanup;
+			log_error("SCM shared payload pool cleanup failed: %s",strerror(cleanup));
+		}
+	}
+	if(test->tz_bridge_creates!=1U||test->tz_bridge_deletes!=1U||
+		test->tz_allocs!=1U||test->tz_frees!=1U){
+		log_error("SCM shared payload pool counters: areas=%u/%u bridges=%u/%u",
+			test->tz_allocs,test->tz_frees,test->tz_bridge_creates,
+			test->tz_bridge_deletes);
+		r=EIO;
+	}
+	free(test);
+	return r;
+}
+
+static __attribute__((noinline)) int qcom_scm_test_pas_ownership(void){
+	static const uint8_t metadata[]={0x51U,0x32U,0x91U,0x7aU,0x6cU,0x19U,0x40U,0xe3U};
+	qcom_scm_test_fixture*test=qcom_scm_test_fixture_new();
+	qcom_tzmem_pool*pool=NULL;
+	qcom_scm_state*scm=NULL;
+	qcom_scm_pas_context context={0};
+	unsigned bridge_creates;
+	int r=EIO;
+	if(!test)return ENOMEM;
+	if(qcom_scm_test_tzmem_setup(test,&pool,&scm))goto out;
+	test->reply_count=ARRAY_SIZE(test->replies);
+	for(unsigned index=0;index<test->reply_count;index++){
+		memzero(test->replies[index],sizeof(test->replies[index]));
+	}
+	bridge_creates=test->tz_bridge_creates;
+	test->observed_dma_arg=3U,test->observed_fixed_size=sizeof(metadata);
+	if(qcom_scm_pas_init_image_state_with_transport(
+		scm,13U,metadata,sizeof(metadata),NULL,&test->transport
+	)||test->smc_count!=1U||test->calls[0][3]!=test->legacy_dma||
+		test->dma_allocs!=1U||test->dma_frees!=1U||
+		test->tz_bridge_creates!=bridge_creates)goto out;
+	if(qcom_scm_pas_context_init(&context,&test->dev,13U,0x89000000U,PAGE_SIZE))goto out;
+	context.use_tzmem=true;
+	test->smc_count=0,test->observed_size=0;
+	if(qcom_scm_pas_init_image_state_with_transport(
+		scm,13U,metadata,sizeof(metadata),&context,&test->transport
+	)||test->smc_count!=1U||!context.metadata_tzmem||
+		context.metadata_pool!=pool||context.metadata_dma!=test->tz_dma||
+		test->observed_size!=sizeof(metadata)||
+		memcmp(test->observed,metadata,sizeof(metadata))||
+		test->tz_bridge_creates!=bridge_creates)goto out;
+	if(qcom_scm_pas_metadata_release_state_with_transport(
+		&context,scm,&test->transport
+	)||context.metadata||!qcom_scm_test_tzmem_zero(test))goto out;
+	context.use_shm_bridge=true;
+	test->smc_count=0,test->reply_count=3U;
+	memzero(test->replies,sizeof(test->replies));
+	test->replies[0][2]=0x9876U;
+	test->replies[2][0]=QCOM_SCM_ERROR;
+	if(qcom_scm_pas_prepare_and_auth_reset_state_with_transport(
+		scm,&context,&test->transport
+	)!=EIO||test->smc_count!=3U||!context.firmware_bridged||
+		context.firmware_bridge!=0x9876U||context.firmware_bridge_result)goto out;
+	test->smc_count=0,test->reply_count=1U;
+	memzero(test->replies,sizeof(test->replies));
+	if(qcom_scm_pas_prepare_and_auth_reset_state_with_transport(
+		scm,&context,&test->transport
+	)||test->smc_count!=1U||context.firmware_bridged||
+		test->calls[0][0]!=qcom_scm_test_smc_id(false,QCOM_SCM_CONVENTION_ARM_64,
+		ARM_SMCCC_OWNER_SIP,QCOM_SCM_SVC_MP,QCOM_SCM_MP_SHM_BRIDGE_DELETE))goto out;
+	qcom_scm_pas_context_cleanup(&context);
+	r=0;
+	out:
+	if(context.metadata)
+		(void)qcom_scm_pas_metadata_release_state_with_transport(
+			&context,scm,&test->transport
+		);
+	if(context.firmware_bridged)
+		(void)qcom_scm_pas_prepare_and_auth_reset_state_with_transport(
+			scm,&context,&test->transport
+		);
+	if(pool){
+		int cleanup=qcom_tzmem_test_pool_destroy(pool);
+		if(cleanup&&!r)r=cleanup;
+	}
+	if(test->tz_bridge_creates!=1U||test->tz_bridge_deletes!=1U||
+		test->tz_allocs!=1U||test->tz_frees!=1U)r=EIO;
+	free(test);
+	return r;
+}
+
 static __attribute__((noinline)) int qcom_scm_test_waitq_completion(void){
 	qcom_scm_state scm={0};
 	completion queue[2];
@@ -487,6 +768,8 @@ static int qcom_scm_selftest(void){
 	CHECK(!qcom_scm_test_legacy_transport(),"legacy descriptors, responses, and atomic argument bounds");
 	CHECK(!qcom_scm_test_convention(),"ARM64, ARM32, legacy discovery and call dispatch");
 	CHECK(!qcom_scm_test_bridge_policy(),"bridge blocklist, VMID encoding, and result policy");
+	CHECK(!qcom_scm_test_shared_payloads(),"assign_mem and ICE use shared pooled buffers");
+	CHECK(!qcom_scm_test_pas_ownership(),"PAS metadata modes and retained bridge cleanup");
 	CHECK(!qcom_scm_test_waitq_completion(),"waitq completion context validation and wakeup");
 	CHECK(!qcom_scm_test_no_provider(),"public calls defer when no SCM provider is ready");
 	CHECK(qcom_scm_remap_error(QCOM_SCM_EOPNOTSUPP)==ENOTSUP&&
