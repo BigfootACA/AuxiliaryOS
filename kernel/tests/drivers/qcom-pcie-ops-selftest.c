@@ -132,6 +132,8 @@ typedef struct qcom_ops_fixture{
 	regulator_desc descs[QCOM_OPS_RAILS];
 	regulator_dev*rdev[QCOM_OPS_RAILS];
 	regulator*rails[QCOM_OPS_RAILS];
+	bool clocks_owned[2];
+	bool rails_owned[QCOM_OPS_RAILS];
 	qcom_ops_fake_reg regs[QCOM_OPS_RAILS];
 }qcom_ops_fixture;
 
@@ -163,6 +165,7 @@ static int qcom_ops_fixture_init(qcom_ops_fixture*f,qcom_pcie_ip ip){
 		f->clocks[i].handle=zalloc(sizeof(*f->clocks[i].handle));
 		if(!f->clocks[i].handle)return ENOMEM;
 		f->clocks[i].handle->hw=&f->clocks[i].hw;
+		f->clocks_owned[i]=true;
 	}
 	for(unsigned i=0;i<QCOM_OPS_RAILS;i++){
 		f->descs[i]=(regulator_desc){.name=rail_names[i],.ops=&qcom_ops_reg_ops};
@@ -171,32 +174,40 @@ static int qcom_ops_fixture_init(qcom_ops_fixture*f,qcom_pcie_ip ip){
 		if(!f->rdev[i])return ENODEV;
 		f->rails[i]=regulator_get(NULL,rail_names[i]);
 		if(!f->rails[i])return ENODEV;
+		f->rails_owned[i]=true;
 	}
 	return f->pcie->parf&&f->pcie->dbi&&f->pcie->elbi?0:ENOMEM;
 }
 
 static void qcom_ops_fixture_release(qcom_ops_fixture*f){
 	for(unsigned i=0;i<QCOM_OPS_RAILS;i++){
-		if(f->rails[i])regulator_put(f->rails[i]);
+		if(f->rails_owned[i])regulator_put(f->rails[i]);
 		if(f->rdev[i])regulator_unregister(f->rdev[i]);
 	}
-	for(unsigned i=0;i<ARRAY_SIZE(f->clocks);i++)free(f->clocks[i].handle);
-	free(f->pcie->parf);
-	free(f->pcie->dbi);
-	free(f->pcie->elbi);
+	for(unsigned i=0;i<ARRAY_SIZE(f->clocks);i++)
+		if(f->clocks_owned[i])free(f->clocks[i].handle);
+	if(f->pcie){
+		free(f->pcie->parf);
+		free(f->pcie->dbi);
+		free(f->pcie->elbi);
+	}
 	free(f->pcie);
 	memzero(f,sizeof(*f));
 }
 
 static int qcom_ops_attach(qcom_ops_fixture*f,const qcom_ops_case*c){
 	f->pcie->clock_count=c->clocks;
-	for(unsigned i=0;i<c->clocks;i++)f->pcie->clocks[i]=f->clocks[i].handle;
+	for(unsigned i=0;i<c->clocks;i++){
+		f->pcie->clocks[i]=f->clocks[i].handle;
+		f->clocks_owned[i]=false;
+	}
 	f->pcie->reset_count=c->resets;
 	if(c->resets)f->pcie->resets[0]=&f->reset_control;
 	f->pcie->supply_count=c->supplies;
 	for(unsigned i=0;i<c->supplies;i++){
 		f->pcie->supplies[i]=f->rails[i];
 		f->pcie->supply_names[i]="test-rail";
+		f->rails_owned[i]=false;
 	}
 	return 0;
 }
