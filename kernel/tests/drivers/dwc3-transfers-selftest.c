@@ -70,6 +70,54 @@ static dwc3_ep *prepare(struct transfer_fixture *fixture, unsigned int type,
 	return ep;
 }
 
+static void allocation_requests(struct transfer_fixture *fixture)
+{
+	static const size_t sizes[] = {
+		DWC3_EVENT_BUFFER_SIZE, 2 * sizeof(dwc3_trb), DWC3_SETUP_BUFFER_SIZE,
+		DWC3_BOUNCE_SIZE, 30 * sizeof(dwc3_trb) * DWC3_TRB_COUNT,
+		256, PAGE_SIZE + 37, 65536,
+	};
+	dwc3_gadget *g = &fixture->gadget;
+
+	g->dma_dev = &fixture->dev;
+	g->address_width = 64;
+	for (unsigned int i = 0; i < ARRAY_SIZE(sizes); i++) {
+		dma_addr_t dma;
+		size_t alignment = PAGE_SIZE;
+		void *cpu = dma_alloc_coherent(g->dma_dev, sizes[i], &dma);
+
+		case_number++;
+		while (alignment < sizes[i])
+			alignment *= 2;
+		check(cpu && !(dma & (alignment - 1)),
+		      "USB event, TRB and request allocations preserve coherent order alignment");
+		if (!cpu)
+			continue;
+		for (unsigned int in = 0; in < 2; in++) {
+			dwc3_ep *ep = prepare(fixture, USB_ENDPOINT_XFER_BULK, in,
+					      sizes[i], false, false);
+			dwc3_request *request = &fixture->request;
+			int r;
+
+			request->request.buf = cpu;
+			r = dwc3_map_request(ep, request, in);
+			check(!r && request->request.dma == dma && request->mapped_owned,
+			      "USB request aliases the complete coherent buffer in either direction");
+			if (!r) {
+				if (in)
+					check(dma_free_coherent_checked(g->dma_dev, sizes[i], cpu, dma) == EBUSY,
+					      "a mapped USB request pins its coherent backing");
+				dwc3_unmap_request(g, request);
+				check(!request->request.dma_mapped && !request->mapped_owned,
+				      "USB completion releases its DMA alias");
+			}
+		}
+		check(!dma_free_coherent_checked(g->dma_dev, sizes[i], cpu, dma) &&
+		      !dma_device_has_mappings(g->dma_dev),
+		      "USB buffer retirement leaves no allocation or request mapping");
+	}
+}
+
 static void check_link(dwc3_ep *ep, unsigned int used)
 {
 	dwc3_trb *link = &ep->trbs[DWC3_TRB_USABLE];
@@ -714,6 +762,7 @@ static int dwc3_transfers_selftest(void)
 	spinlock_init(&g->lock);
 	spinlock_init(&g->event_lock);
 	g->event_ready = (completion)completion_initiator("dwc3-transfer-test");
+	allocation_requests(fixture);
 	for (unsigned int t = 0; t < ARRAY_SIZE(types); t++) {
 		for (unsigned int in = 0; in < 2; in++) {
 			for (unsigned int i = 0; i < ARRAY_SIZE(lengths); i++) {

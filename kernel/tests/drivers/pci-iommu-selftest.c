@@ -682,6 +682,8 @@ static int pci_iommu_run(const struct pci_iommu_input *input, bool retain_attach
 		reused == msi + 0x20 && test->maps == writes,
 		"MSI messages on the same page reuse their translation");
 	test->coherent = dma_alloc_coherent(dma, PAGE_SIZE + 37, &test->coherent_dma);
+	require(test, test->coherent && !(test->coherent_dma & (2U * PAGE_SIZE - 1)),
+		"coherent DMA addresses preserve allocation-order alignment");
 	require(test, test->coherent && dma_device_has_mappings(dma) &&
 		dma_is_coherent_allocation(dma, test->coherent_dma, PAGE_SIZE + 37) &&
 		iommu_iova_to_phys_device(dma, test->coherent_dma + 53) ==

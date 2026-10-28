@@ -554,10 +554,15 @@ static int noncontiguous_case(struct coherent_test *test)
 
 	test->size = 3 * PAGE_SIZE;
 	require(test, !dma_set_mask_and_coherent(dev, 0xfffff), "accept a small IOVA aperture");
+	test->domain->core.aperture_start = 0x61000;
+	test->domain->core.aperture_end = 0x63fff;
+	test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
+	require(test, !test->cpu && test->dma == UINT64_MAX && !dma_device_has_mappings(dev),
+		"coherent allocation cannot relax its order to fit an unaligned aperture");
 	test->cpu = dma_alloc_noncontiguous(dev, test->size, &test->dma);
-	require(test, test->cpu && test->dma >= 0x60000 &&
+	require(test, test->cpu && test->dma == 0x61000 &&
 		      test->dma + test->size - 1 <= 0xfffff,
-		"scattered backing uses a contiguous IOVA beyond the reserved firmware window");
+		"explicit scattered buffers fit a page-aligned aperture without order padding");
 	for (size_t i = 0; i < test->size; i += PAGE_SIZE)
 		require(test, iommu_iova_to_phys_device(dev, test->dma + i) ==
 			      mm_virt_to_phys((uintn_t)test->cpu + i) &&
@@ -587,6 +592,8 @@ static int noncontiguous_case(struct coherent_test *test)
 	require(test, test->unmap_trace[before] == test->dma + PAGE_SIZE &&
 		      !dma_device_has_mappings(dev),
 		"retirement resumes after the confirmed prefix and releases all reservations");
+	test->domain->core.aperture_start = 0;
+	test->domain->core.aperture_end = UINT64_MAX;
 	r = test->race ? noncontiguous_race(test) : 0;
 out:
 	return r;
