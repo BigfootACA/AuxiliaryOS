@@ -18,6 +18,8 @@ POSTED_COMMITS="$POSTED_COMMITS 591cc634e981b26b8ae734628da1d76eb0433eb6"
 usage(){
 	echo "usage: $0 dt --linux DIR --out DIR [--soc LIST]" >&2
 	echo "          [--posted-dir DIR] [--posted-repo DIR]" >&2
+	echo "       $0 qemu --build DIR --dt-dir DIR [--out DIR]" >&2
+	echo "          [--timeout SECONDS]" >&2
 	exit 2
 }
 
@@ -208,7 +210,166 @@ run_dt(){
 	echo "device-tree compilation passed for $socs"
 }
 
+qemu_append(){
+	local out="" token count
+	for token in $1;do
+		case "$token" in
+			usb_gadget_functions=*)continue;;
+		esac
+		out="${out:+$out }$token"
+	done
+	out="${out:+$out }usb_gadget_functions=adb"
+	count=$(printf '%s\n' "$out"|tr ' ' '\n'|
+		grep -c '^usb_gadget_functions=adb$')
+	[ "$count" = 1 ]||return 1
+	printf '%s\n' "$out"
+}
+
+qemu_cmdline_ok(){
+	awk '
+		/Command line: /{
+			sub(/^.*Command line: /, "");gsub(/\r/, "");seen=1;count=0
+			for(i=1;i<=NF;i++)if($i~/^usb_gadget_functions=/){
+				count++;if($i!="usb_gadget_functions=adb")bad=1
+			}
+			if(count!=1)bad=1
+		}
+		END{exit !(seen&&!bad)}
+	' "$1"
+}
+
+qemu_boot(){
+	local name="$1" args="$2" positive="$3" limit="$4"
+	local qemu="$5" machine="$6" accel="$7" cpu="$8"
+	local kernel="$9" initrd="${10}" dtb="${11}" log="${12}"
+	local boot_args
+	boot_args=$(qemu_append "$args")||{
+		echo "cannot assemble $name boot command line" >&2
+		return 1
+	}
+	if ! timeout "$limit" "$qemu" -machine "$machine" -accel "$accel" \
+		-cpu "$cpu" -smp 1 -display none -no-reboot -m 512 \
+		-dtb "$dtb" -kernel "$kernel" -initrd "$initrd" \
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1;then
+		echo "QEMU $name boot did not complete" >&2
+		return 1
+	fi
+	if ! qemu_cmdline_ok "$log";then
+		echo "QEMU $name command line is not ADB-only" >&2
+		return 1
+	fi
+	if [ "$positive" = 1 ];then
+		if ! grep -aqE \
+			'qcom storage DT self test done: [1-9][0-9]* passed, 0 failed' \
+			"$log"||
+			grep -aq 'FAIL:' "$log"||! grep -aq 'Powering off' "$log";then
+			echo "QEMU $name strict device-tree test failed" >&2
+			return 1
+		fi
+	else
+		if ! grep -aq \
+			'FAIL: strict device tree /tests/qcom-storage-missing/' \
+			"$log"||
+			! grep -aqE \
+			'qcom storage DT self test done: [0-9]+ passed, [1-9][0-9]* failed' \
+			"$log"||
+			! grep -aq 'Powering off' "$log";then
+			echo "QEMU $name missing-input test did not fail as expected" >&2
+			return 1
+		fi
+	fi
+}
+
+run_qemu(){
+	local build="" dt_dir="" out="" limit=300
+	local qemu machine="virt,virtualization=off" accel cpu root initrd dtb log soc
+	local kernel base_initrd positive negative
+	while [ "$#" -gt 0 ];do
+		case "$1" in
+			--build)build="${2:-}";shift 2;;
+			--dt-dir)dt_dir="${2:-}";shift 2;;
+			--out)out="${2:-}";shift 2;;
+			--timeout)limit="${2:-}";shift 2;;
+			*)usage;;
+		esac
+	done
+	[ -n "$build" ]&&[ -n "$dt_dir" ]||usage
+	case "$limit" in
+		''|*[!0-9]*)echo "invalid timeout: $limit" >&2;exit 2;;
+	esac
+	build="$(realpath "$build")"||exit 2
+	dt_dir="$(realpath "$dt_dir")"||exit 2
+	out="${out:-$build/qcom-storage-qemu}"
+	out="$(realpath -m "$out")"||exit 2
+	kernel="$build/kernel.kern"
+	base_initrd="$build/test-initramfs.cpio"
+	for file in "$kernel" "$base_initrd";do
+		[ -s "$file" ]||{
+			echo "missing QEMU input: $file" >&2
+			exit 2
+		}
+	done
+	for soc in $ALL_SOCS;do
+		[ -s "$dt_dir/$soc.dtb" ]||{
+			echo "missing compiled device tree: $dt_dir/$soc.dtb" >&2
+			exit 2
+		}
+	done
+	mkdir -p "$out"||exit 2
+	root="$out/initramfs.dir"
+	initrd="$out/qcom-storage-initramfs.cpio"
+	rm -rf "$root"||exit 2
+	mkdir -p "$root/tests/qcom-storage"||exit 2
+	if ! (cd "$root"&&cpio -idmu --quiet <"$base_initrd");then
+		echo "cannot unpack $base_initrd" >&2
+		exit 2
+	fi
+	for soc in $ALL_SOCS;do
+		cp "$dt_dir/$soc.dtb" "$root/tests/qcom-storage/$soc.dtb"||exit 2
+	done
+	if ! (cd "$root"&&find . -mindepth 1|sort|
+		cpio --create --quiet --format=newc) >"$initrd";then
+		echo "cannot create $initrd" >&2
+		exit 2
+	fi
+	rm -rf "$root"||exit 2
+	qemu="${QEMU:-qemu-system-aarch64}"
+	accel="${QEMU_ACCEL:-$("$TOPDIR/utils/qemu-accel.sh" "$qemu")}"
+	if [ -n "${QEMU_CPU+x}" ];then
+		cpu="$QEMU_CPU"
+	elif [ "$accel" = kvm ];then
+		cpu=host
+	else
+		cpu=cortex-a710
+	fi
+	dtb="$out/qemu-virt.dtb"
+	rm -f "$dtb"
+	"$qemu" -machine "$machine" -accel "$accel" -cpu "$cpu" -smp 1 \
+		-display none -no-reboot -machine "dumpdtb=$dtb" >/dev/null 2>&1||{
+		echo "cannot generate QEMU device tree" >&2
+		exit 2
+	}
+	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>/dev/null||{
+		echo "cannot normalize QEMU device tree" >&2
+		exit 2
+	}
+	log="$out/qemu-strict.log"
+	positive="loglevel=6 kernel_only_test poweroff_after_test"
+	positive="$positive driver_selftest=qcom-storage-dt"
+	positive="$positive qcom_storage_dt=/tests/qcom-storage"
+	qemu_boot strict "$positive" 1 "$limit" "$qemu" "$machine" "$accel" \
+		"$cpu" "$kernel" "$initrd" "$dtb" "$log"||exit 1
+	log="$out/qemu-missing.log"
+	negative="loglevel=6 kernel_only_test poweroff_after_test"
+	negative="$negative driver_selftest=qcom-storage-dt"
+	negative="$negative qcom_storage_dt=/tests/qcom-storage-missing"
+	qemu_boot missing "$negative" 0 "$limit" "$qemu" "$machine" "$accel" \
+		"$cpu" "$kernel" "$initrd" "$dtb" "$log"||exit 1
+	echo "qcom storage DT QEMU checks passed"
+}
+
 case "${1:-}" in
 	dt)shift;run_dt "$@";;
+	qemu)shift;run_qemu "$@";;
 	*)usage;;
 esac

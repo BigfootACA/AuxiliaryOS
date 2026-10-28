@@ -59,14 +59,18 @@ static int qcom_ufs_resource_address(qcom_ufs *q, device_mem *resource,
 int qcom_ufs_init_resources(qcom_ufs *q)
 {
 	device_mem *resource;
+	fdt tree;
 	int r;
 
 	if (!q || !q->dev)
 		return EINVAL;
+	tree = of_node_get_fdt(&q->dev->of);
+	if (!tree)
+		return ENODEV;
 	r = qcom_ufs_named_resource(q, "std", &resource);
 	if (r == ENOENT)
 		r = qcom_ufs_named_resource(q, "ufs_mem", &resource);
-	if (r == ENOENT)
+	if (r == ENOENT && !fdt_getprop(tree, q->dev->of.node, "reg-names", NULL))
 		resource = q->dev->res;
 	else if (r)
 		return r;
