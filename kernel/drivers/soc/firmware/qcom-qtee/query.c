@@ -8,12 +8,14 @@
 #include<kernel/core/cmdline.h>
 #include<stdlib.h>
 #include<kernel/crypt/crypto.h>
+#include<kernel/storage/ufs-readonly.h>
 
 typedef struct qcom_qtee_native{
 	qcom_scm_state*scm;
 	qcom_qtee_session session;
 	qcom_qtee_rpmb rpmb;
 	qcom_keymint_input keymint;
+	qcom_keymint_metadata metadata;
 }qcom_qtee_native;
 
 static char query[24];
@@ -99,13 +101,24 @@ static int native_call(void*data,const qcom_scm_desc*desc,qcom_scm_res*result){
 static const qcom_qtee_ops native_ops={.alloc=native_alloc,.free=native_free,.call=native_call};
 static const qcom_qtee_ram_ops ram_ops={.alloc=native_alloc_size,.free=native_free};
 
+bool qcom_qtee_is_app_query(const char*query){
+	return query&&(!strcmp(query,"keymint-ro-open")||!strcmp(query,"keymint-ro-chars")||
+		!strcmp(query,"keymint-ro-decrypt")||!strcmp(query,"keymint-ro-convert")||
+		!strcmp(query,"keymint-ro-metadata"));
+}
+
+bool qcom_qtee_app_query_ready(const char*query,struct gendisk*disk){
+	return qcom_qtee_is_app_query(query)&&disk&&qcom_ufs_readonly_ready(disk);
+}
+
 static void qcom_qtee_query_init(void){
 	qcom_qtee_native*native;
 	uint32_t qtee_version,app_id;
-	bool convert=!strcmp(query,"keymint-ro-convert");
+	bool metadata=!strcmp(query,"keymint-ro-metadata");
+	bool convert=metadata||!strcmp(query,"keymint-ro-convert");
 	bool decrypt=convert||!strcmp(query,"keymint-ro-decrypt");
 	bool gate=decrypt||!strcmp(query,"keymint-ro-chars");
-	bool app_query=gate||!strcmp(query,"keymint-ro-open");
+	bool app_query=qcom_qtee_is_app_query(query);
 	int r,cleanup;
 	if(!query[0])return;
 	if(strcmp(query,"qtee")&&strcmp(query,"keymint-lookup")&&strcmp(query,"transport")&&!app_query){
@@ -114,14 +127,28 @@ static void qcom_qtee_query_init(void){
 	}
 	native=zalloc(sizeof(*native));
 	if(!native){log_error("query allocation failed");return;}
+	if(app_query){
+		native->metadata.disk=blk_disk_get_by_partlabel("userdata");
+		if(!qcom_qtee_app_query_ready(query,native->metadata.disk)){
+			log_error("app-query firewall not ready; no TEE call issued");
+			if(native->metadata.disk)blk_disk_put(native->metadata.disk);
+			free(native);return;
+		}
+	}
 	if(gate&&(r=qcom_keymint_read_input(&native->keymint,decrypt))!=0){
 		log_error("metadata input stopped: %s; no TEE query issued",strerror(r));
+		if(native->metadata.disk)blk_disk_put(native->metadata.disk);
 		free(native);
 		return;
 	}
 	native->keymint.convert=convert;
+	if(metadata){native->keymint.metadata=qcom_keymint_metadata_probe;native->keymint.metadata_data=&native->metadata;}
 	native->scm=qcom_scm_state_acquire(true);
-	if(!native->scm){crypto_memzero(&native->keymint,sizeof(native->keymint));free(native);log_error("SCM is unavailable");return;}
+	if(!native->scm){
+		crypto_memzero(&native->keymint,sizeof(native->keymint));
+		if(native->metadata.disk)blk_disk_put(native->metadata.disk);
+		free(native);log_error("SCM is unavailable");return;
+	}
 	log_info("mode=%s identity=kernel qtee_root_credentials=null convention=%u bridge_enabled=%u vmid=%u",
 		query,native->scm->convention,native->scm->shm_bridge_enabled,native->scm->shm_bridge_vmid);
 	r=qcom_qtee_session_open(&native->session,&native_ops,native);
@@ -163,6 +190,7 @@ out:
 		return;
 	}
 	qcom_scm_state_release(native->scm);
+	if(native->metadata.disk&&!native->metadata.retained)blk_disk_put(native->metadata.disk);
 	free(native);
 }
 

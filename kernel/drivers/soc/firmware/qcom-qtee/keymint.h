@@ -22,7 +22,16 @@ typedef struct qcom_keymint_input{
 	uint8_t encrypted[QCOM_KEYMINT_ENCRYPTED_SIZE];
 	size_t blob_size,encrypted_size;
 	bool decrypt,convert;
+	int(*metadata)(void*data,const uint8_t*wrapped,size_t size);
+	void*metadata_data;
 }qcom_keymint_input;
+
+typedef struct qcom_keymint_metadata{
+	struct gendisk*disk;
+	bool retained;
+}qcom_keymint_metadata;
+
+extern int qcom_keymint_metadata_probe(void*data,const uint8_t*wrapped,size_t size);
 
 typedef struct qcom_keymint_policy{
 	uint32_t tags[2][QCOM_KEYMINT_TAG_LIMIT];

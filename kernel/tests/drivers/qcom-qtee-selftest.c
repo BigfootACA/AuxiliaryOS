@@ -3,6 +3,7 @@
 #include"../../drivers/soc/firmware/qcom-qtee/qcom-qtee-ram.h"
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
+#include<kernel/storage/block.h>
 #include<kernel/tests/selftest.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -116,11 +117,21 @@ static int qcom_qtee_selftest(void){
 	uint8_t wire[128],input[3]={1,2,3},output[8];
 	qcom_qtee_arg args[4]={{.data=input,.size=3},{.data=output,.size=8},{.object=7},{0}};
 	qcom_qtee_session session;
+	gendisk unarmed={0};
 	qtee_mock mock={.session=&session};
 	uint32_t number=0;
 	int32_t result;
 	unsigned passed=0,failed=0;
 	#define check(c,w) do{if(c){passed++;}else{failed++;log_error("FAIL: %s",w);}}while(0)
+	static const char*const app_queries[]={"keymint-ro-open","keymint-ro-chars","keymint-ro-decrypt",
+		"keymint-ro-convert","keymint-ro-metadata"};
+	for(unsigned i=0;i<ARRAY_SIZE(app_queries);i++)
+		check(qcom_qtee_is_app_query(app_queries[i])&&
+			!qcom_qtee_app_query_ready(app_queries[i],&unarmed),
+			"every application query requires an armed UFS read-only view");
+	check(!qcom_qtee_is_app_query("transport")&&!qcom_qtee_is_app_query("qtee")&&
+		!qcom_qtee_app_query_ready("keymint-lookup",&unarmed),
+		"non-application diagnostics retain their own policy");
 	memset(output,0xa5,sizeof(output));
 	check(!qcom_qtee_encode(wire,sizeof(wire),9,4,args,0x1111),"encode mixed arguments");
 	check(qcom_qtee_read32(wire+12)==48&&qcom_qtee_read32(wire+20)==56&&wire[48]==1&&!wire[51]&&!wire[56],"wire alignment and zero padding");

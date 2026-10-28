@@ -4,6 +4,8 @@
 
 #include<kernel/soc/qcom/scm.h>
 
+struct gendisk;
+
 #define QCOM_QTEE_BUFFER_SIZE 4096U
 #define QCOM_QTEE_ROOT 1U
 #define QCOM_QTEE_NS_BIT (1U<<31)
@@ -59,5 +61,7 @@ extern int qcom_qtee_session_close(qcom_qtee_session*session);
 extern int qcom_qtee_invoke(qcom_qtee_session*session,uint32_t object,uint32_t op,qcom_qtee_arg*args,uint32_t counts,int32_t*result);
 extern int qcom_qtee_version_query(qcom_qtee_session*session,uint32_t*version);
 extern int qcom_qtee_keymint_lookup(qcom_qtee_session*session,uint32_t*app_id);
+extern bool qcom_qtee_is_app_query(const char*query);
+extern bool qcom_qtee_app_query_ready(const char*query,struct gendisk*disk);
 
 #endif

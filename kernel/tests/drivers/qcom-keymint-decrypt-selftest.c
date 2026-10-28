@@ -22,7 +22,7 @@ enum failure{
 	EXTRA_FINISH,SHORT_OUTPUT,WRITE_REQUEST,BAD_HANDLE,UNKNOWN_UPDATE,IO_FAIL,
 	CUT_UPDATE,TRAIL_FINISH,INVALID_BLOB,
 	CONVERT_WRITE,CONVERT_RESULT,CONVERT_MORE,CONVERT_UPGRADE,CONVERT_BAD,
-	CONVERT_EMPTY,CONVERT_LONG,CONVERT_TRAIL,
+	CONVERT_EMPTY,CONVERT_LONG,CONVERT_TRAIL,CONVERT_SHORT,
 };
 
 typedef struct decrypt_mock{
@@ -33,6 +33,8 @@ typedef struct decrypt_mock{
 	uint32_t commands[8],memory,listener;
 	unsigned sends,releases,replies,physical,pending;
 	bool bad,quarantined,abort_wiped,converted_private;
+	unsigned continuations;
+	int continuation_error;
 	uint8_t*shared;
 	rpmb_device device;
 	qcom_qtee_rpmb rpmb;
@@ -289,7 +291,7 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 		static const uint8_t wrapped[100]={0x7e};
 		number(&body,5,1);number(&body,0,m->failure==CONVERT_BAD?35:36);
 		if(m->failure==CONVERT_LONG)number(&body,2,4096);
-		else blob(&body,wrapped,m->failure==CONVERT_EMPTY?0:sizeof(wrapped));
+		else blob(&body,wrapped,m->failure==CONVERT_EMPTY?0:m->failure==CONVERT_SHORT?99:sizeof(wrapped));
 		if(m->failure==CONVERT_TRAIL)number(&body,0,0);
 	}else if(command==QCOM_KEYMINT_ABORT&&m->operation)
 		m->abort_wiped=empty(m->operation->plaintext,sizeof(m->operation->plaintext));
@@ -302,6 +304,16 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 
 static const qcom_qtee_ops ops={.alloc=alloc,.free=release,.call=call};
 static const qcom_qtee_ram_ops ram_ops={.alloc=ram_alloc,.free=release};
+
+static int metadata(void*data,const uint8_t*wrapped,size_t size){
+	decrypt_mock*m=data;
+	m->continuations++;
+	if(size!=100||wrapped[0]!=0x7e||!empty(wrapped+1,99)||!m->operation||
+		m->operation->handle||!empty(m->operation->plaintext,sizeof(m->operation->plaintext))||
+		!empty(m->operation->request,sizeof(m->operation->request))||
+		m->sends!=4||m->commands[2]!=QCOM_KEYMINT_FINISH||m->commands[3]!=QCOM_KEYMINT_CONVERT)m->bad=true;
+	return m->continuation_error;
+}
 
 static int qcom_keymint_decrypt_selftest(void){
 	static qcom_keymint_input in;
@@ -460,6 +472,23 @@ static int qcom_keymint_decrypt_selftest(void){
 			session.pool=NULL;
 		}
 		check(!qcom_qtee_session_close(&session),"close conversion probe mock");
+	}
+	static const unsigned metadata_cases[]={SUCCESS,AUTH_FAIL,UPGRADE_FINISH,EXTRA_FINISH,TRAIL_FINISH,SHORT_OUTPUT,
+		CONVERT_UPGRADE,CONVERT_BAD,CONVERT_EMPTY,CONVERT_LONG,CONVERT_TRAIL,CONVERT_SHORT};
+	for(unsigned i=0;i<ARRAY_SIZE(metadata_cases);i++)for(unsigned fail=0;fail<2;fail++){
+		input(&in,0);in.convert=true;in.metadata=metadata;in.metadata_data=&mock;
+		mock=(decrypt_mock){.session=&session,.input=&in,.operation=&operation,
+			.failure=metadata_cases[i],.continuation_error=fail?EIO:0};
+		check(!qcom_qtee_session_open(&session,&ops,&mock),"open private metadata continuation mock");
+		int r=qcom_keymint_unwrap(&session,9,&in,&operation);
+		check((r!=0)==(metadata_cases[i]!=SUCCESS||fail)&&!mock.bad&&empty(&operation,sizeof(operation)),
+			"metadata continuation receives exactly 100 bytes only after authenticated conversion and wipes all scratch");
+		check(mock.continuations==(metadata_cases[i]==SUCCESS?1U:0U),"no continuation for malformed output or failed GCM");
+		for(unsigned j=0;j<mock.sends;j++)check(mock.commands[j]!=QCOM_KEYMINT_ABORT,
+			"metadata FINISH retires the handle even on authentication or reply failure; no ABORT follows");
+		if(metadata_cases[i]==SUCCESS)check(mock.sends==4&&mock.commands[3]==QCOM_KEYMINT_CONVERT,
+			"metadata install failure has no ABORT, extra KeyMint call or retry");
+		check(!qcom_qtee_session_close(&session),"close metadata continuation mock");
 	}
 	input(&in,0);in.convert=true;in.decrypt=false;
 	mock=(decrypt_mock){.session=&session,.input=&in};

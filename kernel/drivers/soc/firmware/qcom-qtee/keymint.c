@@ -299,7 +299,7 @@ static int operation_reply(uint32_t command,qcom_keymint_operation*op,size_t siz
 	return 0;
 }
 
-static int convert_probe(qcom_qtee_session*s,uint32_t hal,qcom_keymint_operation*op){
+static int convert_probe(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){
 	cbor c={.data=op->request,.size=sizeof(op->request),.at=4};
 	const uint8_t*p;
 	uint64_t count,label;
@@ -312,10 +312,16 @@ static int convert_probe(qcom_qtee_session*s,uint32_t hal,qcom_keymint_operation
 	crypto_memzero(op->plaintext,sizeof(op->plaintext));
 	op->plaintext_size=0;
 	if(!r)r=send_request(s,hal,QCOM_KEYMINT_CONVERT,op->request,c.at,op->response,&size);
+	crypto_memzero(op->request,sizeof(op->request));
 	if(r)return r;
 	c=(cbor){.data=op->response+8,.size=size};
 	if(expect(&c,5,&count)||count!=1||expect(&c,0,&label)||label!=36||
 		read_bytes(&c,&p,&n)||!n||c.at!=c.size)return EPROTO;
+	if(input->metadata){
+		if(n!=100U)return EPROTO;
+		log_info("storage conversion returned bytes=%zu; private metadata continuation",n);
+		return input->metadata(input->metadata_data,p,n);
+	}
 	log_info("storage conversion returned bytes=%zu; output discarded",n);
 	return 0;
 }
@@ -335,7 +341,10 @@ int qcom_keymint_unwrap(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inpu
 		uint32_t command=commands[i];
 		crypto_memzero(op->request,sizeof(op->request));
 		r=qcom_keymint_encode_operation(command,input,op->handle,op->request,sizeof(op->request),&used);
-		if(!r)r=send_request(s,hal,command,op->request,used,op->response,&body_size);
+		if(!r){
+			r=send_request(s,hal,command,op->request,used,op->response,&body_size);
+			if(command==QCOM_KEYMINT_FINISH&&input->metadata)op->handle=0;
+		}
 		if(!r)r=operation_reply(command,op,body_size);
 		crypto_memzero(op->response,sizeof(op->response));
 		if(r)break;
@@ -346,7 +355,7 @@ int qcom_keymint_unwrap(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inpu
 	}
 	if(!r&&input->convert){
 		log_info("metadata decrypt authenticated bytes=%u; conversion probe",QCOM_KEYMINT_PLAIN_SIZE);
-		r=convert_probe(s,hal,op);
+		r=convert_probe(s,hal,input,op);
 	}
 	crypto_memzero(op->plaintext,sizeof(op->plaintext));
 	op->plaintext_size=0;
@@ -371,6 +380,7 @@ int qcom_keymint_gate(qcom_qtee_session*s,uint32_t app,const qcom_keymint_input*
 	int r,cleanup;
 	if(!s||!input||!app)return EINVAL;
 	if(input->convert&&!input->decrypt)return EINVAL;
+	if(input->metadata&&!input->convert)return EINVAL;
 	if(input->decrypt&&input->encrypted_size!=QCOM_KEYMINT_ENCRYPTED_SIZE)return EINVAL;
 	/* Parse privately; tags become reportable only after TA authentication. */
 	if((r=qcom_keymint_parse_policy(input->blob,input->blob_size,&policy)))return r;
