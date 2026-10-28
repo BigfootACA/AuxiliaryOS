@@ -138,6 +138,60 @@ static __attribute__((noinline)) void qcom_eusb2_lookup_test(unsigned*passed,uns
 	free(storage);
 }
 
+struct eusb_repeater_fixture{
+	unsigned calls;
+	phy_mode mode;
+	int error;
+};
+
+static int eusb_repeater_set_mode(phy*lane,phy_mode mode,unsigned submode){
+	struct eusb_repeater_fixture*f=lane?lane->private:NULL;
+	(void)submode;
+	if(!f)return EINVAL;
+	f->calls++;
+	f->mode=mode;
+	return f->error;
+}
+
+static const phy_ops eusb_repeater_ops={
+	.set_mode=eusb_repeater_set_mode,
+};
+
+static __attribute__((noinline)) void qcom_eusb2_mode_test(unsigned*passed,unsigned*failed){
+	struct eusb_repeater_fixture rptr_fixture={0};
+	device rptr_dev={.status=DEVICE_STARTED};
+	phy rptr_lane={.dev=&rptr_dev,.ops=&eusb_repeater_ops,.private=&rptr_fixture};
+	phy*rptr_lanes[1]={&rptr_lane};
+	phy_provider rptr_provider={.dev=&rptr_dev,.phys=rptr_lanes,.count=1};
+	qcom_snps_eusb2 phy={0};
+	phy.lane.private=&phy;
+	phy.repeater=NULL;
+	phy.repeater_initialized=false;
+	phy.mode=PHY_MODE_INVALID;
+	lookup_check(passed,failed,phy_provider_register(&rptr_provider)==0,
+		"register a RAM-only eUSB2 repeater");
+	phy.repeater=&rptr_lane;
+	lookup_check(passed,failed,qcom_snps_eusb2_set_mode(&phy.lane,PHY_MODE_USB_HOST,0)==0&&
+		rptr_fixture.calls==1&&rptr_fixture.mode==PHY_MODE_USB_HOST&&
+		phy.mode==PHY_MODE_USB_HOST,
+		"propagate the eUSB2 mode to the repeater before initialization");
+	rptr_fixture.error=EIO;
+	lookup_check(passed,failed,qcom_snps_eusb2_set_mode(&phy.lane,PHY_MODE_USB_DEVICE,0)==EIO&&
+		rptr_fixture.calls==2&&rptr_fixture.mode==PHY_MODE_USB_DEVICE&&
+		phy.mode==PHY_MODE_USB_HOST,
+		"keep the eUSB2 mode when the repeater rejects a change");
+	rptr_fixture.error=0;
+	lookup_check(passed,failed,qcom_snps_eusb2_set_mode(&phy.lane,PHY_MODE_INVALID,0)==ENOTSUP&&
+		rptr_fixture.calls==2,
+		"reject an invalid eUSB2 mode before reaching the repeater");
+	phy.repeater=NULL;
+	lookup_check(passed,failed,qcom_snps_eusb2_set_mode(&phy.lane,PHY_MODE_USB_DEVICE,0)==0&&
+		phy.mode==PHY_MODE_USB_DEVICE,
+		"set the eUSB2 mode without a repeater");
+	lookup_check(passed,failed,phy_provider_unregister(&rptr_provider)==0,
+		"unregister the RAM-only eUSB2 repeater");
+}
+
 static int qcom_eusb2_selftest(void){
 	uint32_t registers[0x140/sizeof(uint32_t)]={0};
 	uint32_t eud=0;
@@ -229,6 +283,7 @@ static int qcom_eusb2_selftest(void){
 	};
 	check(qcom_snps_eusb2_hw_init(&short_phy)==EFAULT,
 		"reject an eUSB2 register window shorter than the layout");
+	qcom_eusb2_mode_test(&passed,&failed);
 	for(unsigned i=0;i<2;i++){
 		if(regs[i])regulator_put(regs[i]);
 		if(rdevs[i])regulator_unregister(rdevs[i]);
