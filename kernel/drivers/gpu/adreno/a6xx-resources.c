@@ -1,0 +1,123 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include"a6xx.h"
+#include<kernel/core/kernel.h>
+
+static int map(adreno_platform*gpu,device*dev,const adreno_dt_region*region,unsigned index){
+	void*base=adreno_region_map(dev,region);
+	uint64_t start=gpu->binding.gpu_regs.address;
+	if(!base||region->address<start||region->address-start>UINT32_MAX||
+		((region->address-start)&3U))return ERANGE;
+	gpu->config.mmio[index]=(adreno_mmio){.base=base,.offset=region->address-start,.size=region->size};
+	return 0;
+}
+static void bandwidth(adreno_platform*gpu){
+	uint32_t*table=gpu->bw_table;
+	memzero(table,sizeof(gpu->bw_table));
+	table[1]=1U,table[2]=3U,table[3]=3U,table[4]=5U,table[5]=7U;
+	table[6]=0x50034U,table[7]=0x5007cU,table[8]=0x5004cU;
+	table[12]=0x40000000U,table[14]=0x40000000U;
+	table[18]=0x60000001U,table[19]=0x20000001U,table[20]=0x60000001U;
+	table[24]=0x50000U,table[25]=0x5005cU,table[26]=0x5000cU;
+	table[32]=table[33]=table[34]=0x40000000U;
+	gpu->config.bw_table=table,gpu->config.bw_words=ARRAY_SIZE(gpu->bw_table);
+}
+static int resources(adreno_platform*gpu){
+	adreno_exec_config*cfg=&gpu->config;
+	adreno_dt_binding*b=&gpu->binding;
+	device*gmu=gpu->gmu->dev;
+	const char*names[]={"gmu","cxo","axi","memnoc"};
+	const char*downstream[]={"gmu_clk","cxo_clk","axi_clk","memnoc_clk"};
+	adreno_dt_level gx[15],cx[3];
+	unsigned ng,nc;
+	int error;
+	if((error=map(gpu,gpu->dev,&b->gpu_regs,0U))||
+		(error=map(gpu,gmu,&b->gmu_regs,1U))||
+		(error=map(gpu,gmu,&b->rscc,2U))||
+		(error=map(gpu,gmu,&b->pdc,3U))||
+		(error=map(gpu,gmu,&b->pdc_seq,4U)))return error;
+	cfg->mmio_count=5U,cfg->chipid=cfg->info->gmu_chipid;
+	cfg->rscc=cfg->mmio[2].offset/4U,cfg->pdc=cfg->mmio[3].offset/4U;
+	cfg->pdc_seq=cfg->mmio[4].offset/4U;
+	gpu->clock_count=ARRAY_SIZE(names);
+	for(unsigned i=0;i<gpu->clock_count;i++){
+		gpu->clocks[i]=clk_get(gmu,b->downstream?downstream[i]:names[i]);
+		if(!gpu->clocks[i])return errno?:EPROBE_DEFER;
+	}
+	gpu->cx=power_domain_get(gmu,"cx"),gpu->gx=power_domain_get(gmu,"gx");
+	if(!gpu->cx||!gpu->gx)return errno?:EPROBE_DEFER;
+	gpu->bus=icc_get(gpu->dev,b->downstream?"gpu_icc_path":"gfx-mem");
+	if(!gpu->bus)return errno?:EPROBE_DEFER;
+	if((error=adreno_dt_levels(&gpu->dev->of,true,0U,0U,gx,ARRAY_SIZE(gx),&ng))||
+		(error=adreno_dt_levels(&gmu->of,false,0U,0U,cx,ARRAY_SIZE(cx),&nc))||
+		(error=adreno_levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,gx,ng))||
+		(error=adreno_levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,cx,nc)))return error;
+	gpu->boot_gmu_khz=200000U;
+	for(unsigned i=0;i<ng;i++)gpu->boot_bw=MAX(gpu->boot_bw,gx[i].bandwidth);
+	bandwidth(gpu);
+	if((error=adreno_firmware_get(gpu,0U,cfg->info->firmware[ADRENO_FW_GMU]))||
+		(error=adreno_firmware_get(gpu,1U,cfg->info->firmware[ADRENO_FW_SQE]))||
+		(error=adreno_zap_resources(gpu)))return error;
+	cfg->zap=gpu->zap_name!=NULL;
+	if(!gpu->fw[0]->size||gpu->fw[0]->size>32768U||(gpu->fw[0]->size&3U)||
+		gpu->fw[1]->size<=4U||(gpu->fw[1]->size&3U)||gpu->fw[1]->size>SIZE_MAX-4096U)return EBADMSG;
+	if((error=dma_set_mask_and_coherent(gpu->dev,UINT32_MAX))||
+		(error=dma_set_mask_and_coherent(gmu,UINT32_MAX)))return error;
+	#define ALLOC(d,m,n,f,p) do{if((error=adreno_allocate(gpu,d,&cfg->m,n,f,p)))return error;}while(0)
+	ALLOC(gmu,hfi,16384U,0x60010000U,IOMMU_READ|IOMMU_WRITE);
+	ALLOC(gmu,debug,16384U,0x60020000U,IOMMU_READ|IOMMU_WRITE);
+	ALLOC(gmu,log,16384U,0x60030000U,IOMMU_READ|IOMMU_WRITE);
+	ALLOC(gpu->dev,ring,32768U,0U,0U);
+	ALLOC(gpu->dev,memstore,4096U,0U,0U);
+	ALLOC(gpu->dev,sqe,round_up(gpu->fw[1]->size-4U,4096U),0x1000000U,IOMMU_READ);
+	#undef ALLOC
+	memcpy(cfg->sqe.cpu,gpu->fw[1]->data+4U,gpu->fw[1]->size-4U);
+	cfg->firmware=gpu->fw[0]->data,cfg->firmware_size=gpu->fw[0]->size;
+	adreno_barrier();
+	return 0;
+}
+static int power(void*context,bool on){
+	adreno_platform*gpu=context;
+	int error,first=0;
+	if(on){
+		if((error=power_domain_power_on(gpu->cx)))return error;
+		gpu->cx_on=true;
+		if((error=power_domain_power_on(gpu->gx)))goto unwind;
+		gpu->gx_on=true;
+		if((error=clk_set_rate(gpu->clocks[0],(uint64_t)gpu->boot_gmu_khz*1000U)))goto unwind;
+		while(gpu->clocks_enabled<gpu->clock_count){
+			if((error=clk_prepare_enable(gpu->clocks[gpu->clocks_enabled])))goto unwind;
+			gpu->clocks_enabled++;
+		}
+		if(!(error=icc_set_bw(gpu->bus,0U,gpu->boot_bw)))return 0;
+unwind:
+		(void)icc_set_bw(gpu->bus,0U,0U);
+		while(gpu->clocks_enabled)clk_disable_unprepare(gpu->clocks[--gpu->clocks_enabled]);
+		if(gpu->gx_on&&!power_domain_power_off(gpu->gx))gpu->gx_on=false;
+		if(gpu->cx_on&&!power_domain_power_off(gpu->cx))gpu->cx_on=false;
+		return error;
+	}
+	if(gpu->gx_on){
+		if((error=power_domain_power_off(gpu->gx)))first=error;
+		else gpu->gx_on=false;
+	}
+	if((error=icc_set_bw(gpu->bus,0U,0U))&&!first)first=error;
+	while(gpu->clocks_enabled)clk_disable_unprepare(gpu->clocks[--gpu->clocks_enabled]);
+	if(gpu->cx_on){
+		error=power_domain_power_off(gpu->cx);
+		if(error&&!first)first=error;
+		if(!error)gpu->cx_on=false;
+	}
+	return first;
+}
+static int reset(void*context){
+	adreno_platform*gpu=context;
+	uint32_t value;
+	int error=adreno_read(&gpu->exec,A6_GMU_POWER,&value);
+	if(error||value&BIT(6))return error;
+	if((error=adreno_write(&gpu->exec,0x43U,1U)))return error;
+	usleep(100U);
+	return adreno_write(&gpu->exec,0x43U,0U);
+}
+const adreno_platform_ops adreno_gen6_platform_ops={
+	.resources=resources,.power=power,.secure_init=adreno_native_aperture,.zap=adreno_native_zap,.reset=reset,
+};

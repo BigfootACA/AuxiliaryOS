@@ -4,8 +4,100 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<libfdt.h>
+#include<kernel/soc/qcom/rpmh.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/memory.h>
+
+static uint16_t le16(const uint8_t*bytes){return bytes[0]|((uint16_t)bytes[1]<<8);}
+static int arc_vote(const char*primary,const char*secondary,uint32_t level,uint32_t*vote){
+	const void*p,*s;
+	size_t np,ns;
+	unsigned pi,si=0;
+	int error;
+	if((error=qcom_cmd_db_read_aux_data(primary,&p,&np))!=0)return error;
+	if((error=qcom_cmd_db_read_aux_data(secondary,&s,&ns))!=0)return error;
+	if(!np||!ns||(np&1U)||(ns&1U)||np>512U||ns>512U)return EPROTO;
+	for(pi=0;pi<np/2U;pi++)if(le16((const uint8_t*)p+pi*2U)>=level)break;
+	if(pi==np/2U)return ERANGE;
+	for(unsigned i=0;i<ns/2U;i++){
+		uint16_t current=le16((const uint8_t*)s+i*2U);
+		if(current)si=i;
+		if(current>=level){si=i;break;}
+	}
+	*vote=((uint32_t)le16((const uint8_t*)p+pi*2U)<<16)|(si<<8)|pi;
+	return 0;
+}
+int adreno_levels(adreno_level*out,unsigned capacity,unsigned*count,bool gx,
+	const adreno_dt_level*table,unsigned entries){
+	int error;
+	const void*unused;
+	size_t length;
+	const char*secondary="mx.lvl";
+	*count=1U;
+	out[0]=(adreno_level){.dependency=UINT32_MAX};
+	if(gx&&!qcom_cmd_db_read_aux_data("gmxc.lvl",&unused,&length))secondary="gmxc.lvl";
+	for(unsigned i=0;i<entries;i++){
+		uint32_t level=table[i].level,vote,dependency;
+		if(*count>=capacity)return E2BIG;
+		if((error=arc_vote(gx?"gfx.lvl":"cx.lvl",gx?secondary:"mx.lvl",level,&vote))!=0)return error;
+		if((error=arc_vote("mx.lvl","mx.lvl",level,&dependency))!=0)return error;
+		out[(*count)++]=(adreno_level){.vote=vote,.dependency=0x0fffc0ffU|((dependency&255U)<<8),.khz=table[i].khz};
+	}
+	for(unsigned i=1U;i<*count;i++)for(unsigned j=i+1U;j<*count;j++)if(out[j].khz<out[i].khz){
+		adreno_level swap=out[i];out[i]=out[j],out[j]=swap;
+	}
+	return *count>1U?0:EINVAL;
+}
+void*adreno_region_map(device*dev,const adreno_dt_region*region){
+	for(device_mem*res=dev->res;res;res=res->next){
+		if(region->address<res->real||region->address-res->real>res->length)continue;
+		uint64_t offset=region->address-res->real;
+		if(region->size<=res->length-offset)return (void*)(uintptr_t)(res->base+offset);
+	}
+	return NULL;
+}
+int adreno_zap_resources(adreno_platform*gpu){
+	fdt tree=of_node_get_fdt(&gpu->dev->of);
+	of_node node;
+	of_phandle_args args;
+	uint64_t physical,size;
+	int child=fdt_subnode_offset(tree,gpu->dev->of.node,"zap-shader"),error;
+	if(child<0)return adreno_zap_override()[0]?ENOENT:0;
+	node=(of_node){.fdt=&tree,.node=child};
+	gpu->zap_name=of_read_string(&node,"firmware-name",NULL);
+	if(!gpu->zap_name&&adreno_zap_override()[0])gpu->zap_name=strdup(adreno_zap_override());
+	if(!gpu->zap_name&&gpu->config.info->firmware[ADRENO_FW_ZAP])
+		gpu->zap_name=strdup(gpu->config.info->firmware[ADRENO_FW_ZAP]);
+	if(!gpu->zap_name)return 0;
+	if((error=of_parse_phandle_with_fixed_args(&node,"memory-region",0,0,&args))!=0)return error;
+	if(!of_get_reg(&args.node,0,&physical,&size)||!size||size>SIZE_MAX||physical>UINTN_MAX)return ERANGE;
+	gpu->zap_memory=vmap_phys((uintn_t)physical,(size_t)size,MEM_RESERVED,(memory_map_flags){.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED});
+	if(!gpu->zap_memory)return errno?:ENOMEM;
+	if((error=qcom_scm_pas_context_init(&gpu->zap,gpu->dev,13U,physical,(size_t)size))!=0)return error;
+	return adreno_firmware_get(gpu,3U,gpu->zap_name);
+}
+int adreno_native_aperture(void*context){
+	adreno_platform*gpu=context;
+	unsigned bank,gmu_bank;
+	int error=iommu_device_context_bank(gpu->dev,&bank);
+	if(error)return error;
+	if((error=iommu_device_context_bank(gpu->gmu->dev,&gmu_bank)))return error;
+	dev_info(gpu->dev,"GPU context %u; GMU context %u",bank,gmu_bank);
+	return qcom_scm_set_gpu_smmu_aperture(bank);
+}
+int adreno_native_secure(void*context){
+	int error=adreno_native_aperture(context);
+	if(error)return error;
+	return qcom_scm_gpu_init_regs(QCOM_SCM_GPU_ALWAYS_EN_REQ|QCOM_SCM_GPU_TSENSE_EN_REQ);
+}
+int adreno_native_zap(void*context,bool on){
+	adreno_platform*gpu=context;
+	int error;
+	if(!on)return qcom_scm_pas_shutdown(13U);
+	error=qcom_mdt_pas_load(&gpu->zap,gpu->fw[3],gpu->zap_name,gpu->zap_memory,&gpu->zap_relocation);
+	return error?:qcom_scm_pas_prepare_and_auth_reset(&gpu->zap);
+}
 
 int adreno_firmware_get(adreno_platform*gpu,unsigned index,const char*name){
 	char path[160];

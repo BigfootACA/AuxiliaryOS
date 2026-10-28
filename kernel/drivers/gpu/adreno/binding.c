@@ -39,26 +39,32 @@ int adreno_dt_parse(of_node*node,adreno_dt_binding*out){
 	if(binding.downstream){
 		if(of_read_u32(node,"qcom,chipid",&chipid))return ENODEV;
 	}else if(of_is_compatible(node,"qcom,adreno-44050001"))chipid=0x44050001U;
+	else if(of_is_compatible(node,"qcom,adreno-630.1"))chipid=0x06030001U;
+	else if(of_is_compatible(node,"qcom,adreno-630.2"))chipid=0x06030002U;
 	else return ENODEV;
 	if(!(binding.info=adreno_info_lookup(chipid))||!binding.info->backend)return ENODEV;
+	const adreno_binding_info*layout=binding.info->binding;
+	if(!layout)return ENODEV;
 	if(of_read_bool(node,"qcom,gmu")){
 		if((error=of_parse_phandle_with_fixed_args(node,"qcom,gmu",0,0,&args)))return error;
 		binding.gmu=args.node;
 	}else{
 		if(!binding.downstream)return ENOENT;
-		if((error=unique(node,"qcom,gen8-gmu",&binding.gmu)))return error;
+		if((error=unique(node,layout->downstream_gmu,&binding.gmu)))return error;
 	}
 	if(!of_is_enabled(&binding.gmu)||
-		(!of_is_compatible(&binding.gmu,"qcom,gen8-gmu")&&
-		!of_is_compatible(&binding.gmu,"qcom,adreno-gmu-830.1")))return ENODEV;
+		(!of_is_compatible(&binding.gmu,layout->downstream_gmu)&&
+		!of_is_compatible(&binding.gmu,layout->gmu)))return ENODEV;
 	if((error=region(node,"kgsl_3d0_reg_memory",&binding.gpu_regs))||
 		(error=region(&binding.gmu,"gmu",&binding.gmu_regs)))return error;
-	if(binding.gpu_regs.size<0x40000U||binding.gmu_regs.size<0x68000U)return ERANGE;
-	if(binding.downstream){
+	if(binding.gpu_regs.size<layout->gpu_size||binding.gmu_regs.size<layout->gmu_size)return ERANGE;
+	if(binding.downstream&&layout->downstream_rscc){
 		if((error=region(node,"rscc",&binding.rscc)))return error;
 	}else{
-		binding.rscc=(adreno_dt_region){binding.gmu_regs.address+0x19000U,0x1000U};
+		binding.rscc=(adreno_dt_region){binding.gmu_regs.address+layout->rscc_offset,0x1000U};
 	}
+	if(layout->pdc&&((error=region(&binding.gmu,"gmu_pdc",&binding.pdc))||
+		(error=region(&binding.gmu,"gmu_pdc_seq",&binding.pdc_seq))))return error;
 	if(binding.rscc.size<0x1000U||binding.rscc.address<binding.gpu_regs.address||
 		binding.rscc.address-binding.gpu_regs.address>UINT32_MAX||
 		binding.gmu_regs.address<binding.gpu_regs.address||
@@ -146,6 +152,7 @@ int adreno_dt_levels(of_node*node,bool gx,uint32_t speed_bin,uint32_t soc_code,
 	bool downstream;
 	if(!node||!levels||!count||!capacity)return EINVAL;
 	downstream=of_is_compatible(node,gx?"qcom,kgsl-3d0":"qcom,gen8-gmu")||
+		(!gx&&of_is_compatible(node,"qcom,gmu"))||
 		(gx&&of_is_compatible(node,"qcom,adreno-gpu-gen8-0-1"));
 	*count=0;
 	if(!downstream){

@@ -13,7 +13,7 @@ typedef struct adreno_dt_region{
 typedef struct adreno_dt_binding{
 	const struct adreno_info*info;
 	of_node gmu;
-	adreno_dt_region gpu_regs,gmu_regs,rscc;
+	adreno_dt_region gpu_regs,gmu_regs,rscc,pdc,pdc_seq;
 	bool downstream;
 }adreno_dt_binding;
 

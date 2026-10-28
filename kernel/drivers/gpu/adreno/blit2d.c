@@ -33,13 +33,9 @@ static void reg(emitter*out,uint32_t address,uint32_t value){
 static void reg64(emitter*out,uint32_t address,uint64_t value){
 	emit(out,adreno_pkt4(address,2U));emit(out,(uint32_t)value);emit(out,(uint32_t)(value>>32));
 }
-int adreno_2d_emit(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count){
-	emitter out={0};
-	uint32_t format,control,src_format;
-	bool fill;
-	if(!op||!words||!count)return EINVAL;
-	*count=0;
-	fill=op->opcode==ADRENO_2D_FILL;
+int adreno_2d_validate(const adreno_2d_op*op){
+	if(!op)return EINVAL;
+	bool fill=op->opcode==ADRENO_2D_FILL;
 	if((unsigned)op->opcode>ADRENO_2D_CONVERT||!surface_valid(&op->dst,op->dx,op->dy,op->dw,op->dh,false))return EINVAL;
 	if(!fill){
 		if(!surface_valid(&op->src,op->sx,op->sy,op->sw,op->sh,true))return EINVAL;
@@ -47,6 +43,16 @@ int adreno_2d_emit(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsign
 		if(op->opcode==ADRENO_2D_COPY&&op->src.format!=op->dst.format)return ENOTSUP;
 		if(op->src.iova<op->dst.iova+op->dst.size&&op->dst.iova<op->src.iova+op->src.size)return ENOTSUP;
 	}
+	return 0;
+}
+int adreno_2d_emit(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count){
+	emitter out={0};
+	uint32_t format,control,src_format;
+	if(!op||!words||!count)return EINVAL;
+	*count=0;
+	int error=adreno_2d_validate(op);
+	if(error)return error;
+	bool fill=op->opcode==ADRENO_2D_FILL;
 	format=op->dst.format==ADRENO_2D_RGBA8888?0x30U:0xeU;
 	control=(format<<8)|(15U<<20)|(fill?BIT(7):0U);
 	emit(&out,adreno_pkt7(AD_CP_THREAD,1U));emit(&out,BIT(27)|1U);

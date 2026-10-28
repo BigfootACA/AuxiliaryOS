@@ -74,6 +74,13 @@ extern int adreno_gmu_boot_rate(const adreno_level*table,unsigned count,uint32_t
 extern int adreno_firmware_get(adreno_platform*gpu,unsigned index,const char*name);
 extern int adreno_allocate(adreno_platform*gpu,device*dev,adreno_mem*mem,size_t size,uint64_t fixed,unsigned prot);
 extern int adreno_resources_put(adreno_platform*gpu);
+extern int adreno_levels(adreno_level*out,unsigned capacity,unsigned*count,bool gx,
+	const adreno_dt_level*table,unsigned entries);
+extern void*adreno_region_map(device*dev,const adreno_dt_region*region);
+extern int adreno_zap_resources(adreno_platform*gpu);
+extern int adreno_native_secure(void*context);
+extern int adreno_native_aperture(void*context);
+extern int adreno_native_zap(void*context,bool on);
 extern int adreno_native_release(void*context);
 extern int adreno_aliases_retire(adreno_platform*gpu);
 extern int adreno_aliases_restore(adreno_platform*gpu);

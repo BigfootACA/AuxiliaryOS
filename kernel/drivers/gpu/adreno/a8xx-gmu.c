@@ -5,33 +5,6 @@
 #include<string.h>
 #include<crc.h>
 
-int adreno_hfi_command(adreno_exec*exec,unsigned id,const uint32_t*message,unsigned words){
-	uint32_t sequence,response[32],request;
-	uint64_t start;
-	unsigned count;
-	int error;
-	if((error=adreno_hfi_queue_write(&exec->hfi.queues[0],id,message,words,&sequence))!=0)return error;
-	request=(sequence<<20)|(words<<8)|id;
-	if((error=adreno_write(exec,AD_GMU_INTR_SET,1U))!=0)return error;
-	start=adreno_now(exec);
-	do{
-		error=adreno_hfi_queue_read(&exec->hfi.queues[1],response,ARRAY_SIZE(response),&count);
-		if(error==EAGAIN){adreno_progress(exec);continue;}
-		if(error)return error;
-		if(count<3U||((response[0]>>16)&15U)!=1U){
-			log_error("HFI command %u response count %u words %#x %#x %#x",id,count,
-				count?response[0]:0U,count>1U?response[1]:0U,count>2U?response[2]:0U);
-			return EPROTO;
-		}
-		if(((response[1]>>20)&0xfffU)!=sequence)continue;
-		if((response[1]&~BIT(19))!=request)return EPROTO;
-		if((error=adreno_write(exec,AD_GMU_INTR_CLR,1U))!=0)return error;
-		if(response[2])log_error("HFI command %u failed: %#x",id,response[2]);
-		return response[2]?EIO:0;
-	}while(adreno_now(exec)-start<1000U);
-	return ETIMEDOUT;
-}
-
 static int feature(adreno_exec*exec,unsigned id,bool enable){
 	uint32_t msg[]={0U,id,enable?1U:0U,0U};
 	return adreno_hfi_command(exec,11U,msg,ARRAY_SIZE(msg));

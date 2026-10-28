@@ -32,12 +32,11 @@ typedef struct adreno_exec_ops{
 	void(*written)(void*context,uint32_t reg,uint32_t value);
 }adreno_exec_ops;
 typedef struct adreno_level{uint32_t vote,dependency,khz;}adreno_level;
-typedef struct adreno_reg{uint32_t reg,value;}adreno_reg;
 typedef struct adreno_exec_config{
 	const adreno_info*info;
 	const adreno_exec_ops*ops;
 	void*context;
-	adreno_mmio mmio[3];
+	adreno_mmio mmio[5];
 	unsigned mmio_count;
 	const void*firmware;
 	size_t firmware_size;
@@ -47,6 +46,7 @@ typedef struct adreno_exec_config{
 	const uint32_t*bw_table;
 	unsigned bw_words;
 	uint32_t chipid,gbif_halt_clear;
+	uint32_t rscc,pdc,pdc_seq;
 	const adreno_reg*gbif;
 	unsigned gbif_count;
 	bool emulated,zap;
@@ -92,6 +92,8 @@ extern int adreno_poll(adreno_exec*exec,uint32_t reg,uint32_t mask,uint32_t want
 extern uint64_t adreno_now(adreno_exec*exec);
 extern void adreno_progress(adreno_exec*exec);
 extern int adreno_hfi_command(adreno_exec*exec,unsigned id,const uint32_t*message,unsigned words);
+extern int adreno_hfi_command_reply(adreno_exec*exec,unsigned id,const uint32_t*message,unsigned words,
+	uint32_t*reply,unsigned capacity,unsigned*reply_words);
 extern int adreno_gmu_start(adreno_exec*exec);
 extern int adreno_gmu_stop(adreno_exec*exec,bool force);
 extern const adreno_reg adreno_a830_gbif[6];
@@ -111,6 +113,7 @@ extern int adreno_exec_indirects_wait(adreno_exec*exec,const adreno_mem*commands
 	const unsigned*ends,unsigned buffers,unsigned timeout);
 extern int adreno_gmu_active(adreno_exec*exec,bool active);
 extern int adreno_2d_emit(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count);
+extern int adreno_2d_validate(const adreno_2d_op*op);
 extern int adreno_exec_blit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*fence);
 extern int adreno_exec_blit_wait(adreno_exec*exec,const adreno_2d_op*op,unsigned timeout);
 

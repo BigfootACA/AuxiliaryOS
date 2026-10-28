@@ -9,6 +9,11 @@ static uint32_t adreno_fw_word(const uint8_t*data){
 	return (uint32_t)data[0]|((uint32_t)data[1]<<8)|
 		((uint32_t)data[2]<<16)|((uint32_t)data[3]<<24);
 }
+int adreno_gmu_fw_load_legacy(const void*image,size_t size,adreno_gmu_fw_write_fn write,void*context){
+	if(!image||!write||!size)return EINVAL;
+	if(size>32768U||(size&3U))return EBADMSG;
+	return write(context,0U,0U,image,size);
+}
 
 static int adreno_fw_block(
 	const uint8_t*image,size_t image_size,size_t*cursor,

@@ -163,7 +163,8 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 		if(!unbind(batch)){error=EIO;goto out;}
 	}
 	/* Keep shared buffers outside the low firmware and GMEM apertures. */
-	error=iommu_find_iova_device(backend.dev,UINT64_C(0x100000000),UINT64_MAX,batch->span,&batch->iova);
+	const adreno_info*info=backend.exec->config->info;
+	error=iommu_find_iova_device(backend.dev,info->iova_min,info->iova_max,batch->span,&batch->iova);
 	if(error)goto out;
 	error=iommu_map_sg_device(backend.dev,batch->iova,sg,n,
 		IOMMU_READ|IOMMU_WRITE|IOMMU_NOEXEC|(dma_is_coherent(backend.dev)?IOMMU_CACHE:0),&batch->mapped,NULL);
@@ -230,7 +231,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	adreno_compute_state state={0};
 	unsigned used=0,ends[16],buffers=0,start=0;
 	size_t packed=0;
-	bool profile=cmdline_lookup("adreno_profile")>=0;
+	bool profile=backend.exec->config->info->backend->profile&&cmdline_lookup("adreno_profile")>=0;
 	uint64_t begin=microseconds(),prepared,allocated=0,bound=0,finished=0,retired=0;
 	int error=ENOTSUP;
 	(void)engine;
@@ -281,9 +282,9 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 		error=build(ops[i].op,ops[i].src,ops[i].dst,&command);
 		if(!error){
 			state=(adreno_compute_state){0};
-			error=adreno_2d_emit(&command,words,ARRAY_SIZE(words),&emitted);
+			error=backend.exec->config->info->backend->emit_2d(backend.exec,&command,words,ARRAY_SIZE(words),&emitted);
 		}
-		if(error&&backend.gpu->paint_validated){
+		if(error&&backend.exec->config->info->backend->paint&&backend.gpu->paint_validated){
 			adreno_gfx_mapping*source=ops[i].src,*destination=ops[i].dst;
 			adreno_paint_addresses addresses={.source=source?source->iova:0,
 				.destination=destination->iova,.command=memory[1].iova+packed,
@@ -425,7 +426,7 @@ static int register_engine(adreno_exec*exec,device*dev){
 	backend.engine=(gfx2d_engine){.name="adreno-2d",.ops=&ops,
 		.caps=GFX2D_CAP(GFX2D_FILL)|GFX2D_CAP(GFX2D_COPY)|GFX2D_CAP(GFX2D_SCALE)|GFX2D_CAP(GFX2D_CONVERT),
 		.formats=GFX2D_FORMAT(FORMAT_RGBA8888)|GFX2D_FORMAT(FORMAT_RGB565)};
-	if(backend.gpu->paint_validated){
+	if(exec->config->info->backend->paint&&backend.gpu->paint_validated){
 		backend.engine.caps=GFX2D_CAP_ALL;
 		backend.engine.formats|=GFX2D_FORMAT(FORMAT_BGRA8888)|GFX2D_FORMAT(FORMAT_A8)|
 			GFX2D_FORMAT(FORMAT_BGR565);
@@ -546,7 +547,7 @@ static void unregister_engine(adreno_exec*exec){
 #endif
 
 static bool registered(adreno_exec*exec){return exec&&backend.exec==exec;}
-const adreno_gfx2d_ops adreno_gen8_gfx2d_ops={
+const adreno_gfx2d_ops adreno_shared_gfx2d_ops={
 	.register_engine=register_engine,.unregister_engine=unregister_engine,.registered=registered,
 	#if __has_include(<kernel/interaction/display/gfx2d.h>)
 	.test_aperture=test_aperture,

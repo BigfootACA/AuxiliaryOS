@@ -1,0 +1,78 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#include"a6xx.h"
+
+static int validate(const adreno_exec_config*cfg){
+	if(cfg->info->highest_bank_bit<13U||cfg->info->highest_bank_bit>16U||
+		!cfg->info->gmem||!cfg->info->init||!cfg->info->init_count||
+		!cfg->info->protect||!cfg->info->protect_count||cfg->info->protect_count>32U||
+		!cfg->firmware_size||cfg->firmware_size>32768U||(cfg->firmware_size&3U)||
+		cfg->gx_count<2U||cfg->gx_count>16U||cfg->cx_count<2U||cfg->cx_count>4U||
+		!cfg->bw_table||cfg->bw_words!=160U)return EINVAL;
+	if(!adreno_memory_valid(&cfg->hfi,16384U,4096U,true)||
+		!adreno_memory_valid(&cfg->debug,16384U,4096U,true)||
+		!adreno_memory_valid(&cfg->log,16384U,4096U,true)||
+		!adreno_memory_valid(&cfg->sqe,4U,4096U,true)||
+		!adreno_memory_valid(&cfg->ring,32768U,4096U,true)||
+		!adreno_memory_valid(&cfg->memstore,4096U,4096U,true))return ERANGE;
+	return 0;
+}
+static int idle(adreno_exec*exec){
+	int error=adreno_poll(exec,AD_CP_RPTR,UINT32_MAX,exec->wptr,100U);
+	if(!error)error=adreno_poll(exec,AD_GMU_BUSY,BIT(23),0U,100U);
+	return error?:adreno_poll(exec,A6_RBBM_STATUS,UINT32_MAX&~BIT(0),0U,100U);
+}
+
+static int cp_start(adreno_exec*exec){
+	const adreno_exec_config*cfg=exec->config;
+	uint32_t boot[]={adreno_pkt7(AD_CP_ME_INIT,8U),0x2fU,3U,0x20000000U,0U,0U,0U,0U,0U};
+	uint32_t secure[]={adreno_pkt7(AD_CP_SECURE_MODE,1U),0U};
+	int error;
+	for(unsigned i=0;i<cfg->info->init_count;i++)
+		if((error=adreno_write(exec,cfg->info->init[i].reg,cfg->info->init[i].value)))return error;
+	if((error=adreno_write64(exec,0xf800U,0U))||
+		(error=adreno_write(exec,0xf802U,0U))||
+		(error=adreno_write64(exec,0xe05U,UINT64_C(0x1fffffffff000)+0xfc0U))||
+		(error=adreno_write64(exec,0xe07U,UINT64_C(0x1fffffffff000)))||
+		(error=adreno_write64(exec,0xe09U,UINT64_C(0x1fffffffff000)))||
+		(error=adreno_write64(exec,0xe0bU,0x100000U))||
+		(error=adreno_write64(exec,0xe0dU,0x100000U+cfg->info->gmem-1U)))return error;
+	uint32_t hbb=cfg->info->highest_bank_bit-13U,ubwc=(hbb&3U)<<1;
+	if((error=adreno_write(exec,0x8e08U,ubwc))||
+		(error=adreno_write(exec,0xb604U,ubwc))||
+		(error=adreno_write(exec,0xae02U,ubwc))||
+		(error=adreno_write(exec,0xe01U,(hbb&3U)<<21))||
+		(error=adreno_write(exec,0x534U,0U)))return error;
+	for(unsigned i=0;i<cfg->info->protect_count;i++)
+		if((error=adreno_write(exec,0x850U+i,cfg->info->protect[i])))return error;
+	if((error=adreno_write64(exec,0x830U,cfg->sqe.iova))||
+		(error=adreno_write64(exec,AD_CP_RB_BASE,cfg->ring.iova))||
+		(error=adreno_write(exec,AD_CP_RB_CNTL,12U|(2U<<8)|BIT(27)))||
+		(error=adreno_write(exec,0x37U,UINT32_MAX))||
+		(error=adreno_write(exec,A6_RBBM_INT_MASK,AD_IRQ_FENCE|BIT(23)|BIT(1)|BIT(9)|BIT(24)|BIT(25)))||
+		(error=adreno_write(exec,A6_CP_SQE_CNTL,1U)))return error;
+	if((error=adreno_ring_publish(exec,boot,ARRAY_SIZE(boot)))||
+		(error=adreno_ring_idle(exec)))return error;
+	if(!cfg->zap)return adreno_write(exec,AD_RBBM_SECVID_TRUST_CNTL,0U);
+	if((error=cfg->ops->zap(cfg->context,true)))return error;
+	exec->zap_on=true;
+	if((error=adreno_ring_publish(exec,secure,ARRAY_SIZE(secure))))return error;
+	return adreno_ring_idle(exec);
+}
+static unsigned fence(adreno_exec*exec,uint32_t*words,uint32_t sequence){
+	words[0]=adreno_pkt7(AD_CP_EVENT,4U),words[1]=4U|BIT(31);
+	words[2]=(uint32_t)exec->config->memstore.iova;
+	words[3]=(uint32_t)(exec->config->memstore.iova>>32),words[4]=sequence;
+	return 5U;
+}
+static const uint32_t required[]={A6_CP_SQE_CNTL,A6_GMU_POWER,AD_GMU_AO_STATUS};
+const adreno_backend adreno_gen6_backend={
+	.platform=&adreno_gen6_platform_ops,
+	.gfx2d=&adreno_shared_gfx2d_ops,
+	.required=required,.required_count=ARRAY_SIZE(required),
+	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,.int_status=0x201U,.int_clear=0x37U,
+	.irq_fence=AD_IRQ_FENCE,.irq_fault=BIT(23)|BIT(1)|BIT(9)|BIT(24)|BIT(25),
+	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.fence=fence,
+	.gmu_start=adreno_gen6_gmu_start,.gmu_stop=adreno_gen6_gmu_stop,
+	.oob=adreno_gen6_oob,.active=adreno_gen6_active,.gmu_irq=adreno_gen6_gmu_irq,
+	.fault_state=adreno_gen6_fault_state,.emit_2d=adreno_gen6_2d_emit,
+};

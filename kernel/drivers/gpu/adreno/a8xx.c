@@ -81,9 +81,13 @@ static bool gmu_irq(adreno_exec*exec,bool hfi){
 }
 
 static const uint32_t required[]={AD_CP_SQE_CNTL,AD_GMU_AO_STATUS,AD_RSCC_BUSY};
+static int emit_2d(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count){
+	(void)exec;
+	return adreno_2d_emit(op,words,capacity,count);
+}
 const adreno_backend adreno_gen8_backend={
 	.platform=&adreno_gen8_platform_ops,
-	.gfx2d=&adreno_gen8_gfx2d_ops,.emit_2d=adreno_2d_emit,
+	.gfx2d=&adreno_shared_gfx2d_ops,.emit_2d=emit_2d,.paint=true,.profile=true,
 	.required=required,.required_count=ARRAY_SIZE(required),
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,
 	.int_status=AD_RBBM_INT_STATUS,.int_clear=AD_RBBM_INT_CLEAR,

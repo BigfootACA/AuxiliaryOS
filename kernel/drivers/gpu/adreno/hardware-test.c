@@ -221,7 +221,41 @@ out:
 	return error;
 }
 
+static int native_batch(adreno_platform*gpu){
+	gfx_bo*bo[6]={0};
+	gfx2d_op ops[4],reference;
+	uint64_t hw=0,sw=0;
+	uint32_t before=gpu->exec.submitted;
+	int error=0;
+	for(unsigned i=0;i<ARRAY_SIZE(bo);i++){
+		error=gfx_bo_create(16,16,128,i%3U==2U?FORMAT_RGB565:FORMAT_RGBA8888,&bo[i]);
+		if(error)goto out;
+		memset(bo[i]->cpu,0x3c,bo[i]->size);
+	}
+	ops[0]=(gfx2d_op){.dst=bo[0],.cmd={.op=GFX2D_FILL,.to={1,2,4,3},.argb=0xff123456}};
+	ops[1]=(gfx2d_op){.src=bo[0],.dst=bo[1],.cmd={.op=GFX2D_COPY,.from={1,2,4,3},.to={5,4,4,3}}};
+	ops[2]=(gfx2d_op){.src=bo[0],.dst=bo[1],.cmd={.op=GFX2D_SCALE,.from={1,2,4,3},.to={0,8,8,6}}};
+	ops[3]=(gfx2d_op){.src=bo[1],.dst=bo[2],.cmd={.op=GFX2D_CONVERT,.from={0,8,8,6},.to={2,1,8,6}}};
+	for(unsigned i=0;i<ARRAY_SIZE(ops);i++){
+		reference=ops[i];
+		for(unsigned j=0;j<3U;j++){
+			if(ops[i].src==bo[j])reference.src=bo[j+3U];
+			if(ops[i].dst==bo[j])reference.dst=bo[j+3U];
+		}
+		if((error=gfx2d_cpu_exec(&reference)))goto out;
+	}
+	if((error=gfx2d_execute_batch(ops,ARRAY_SIZE(ops),&hw,&sw)))goto out;
+	if(hw!=ARRAY_SIZE(ops)||sw||gpu->exec.submitted!=before+1U){error=EIO;goto out;}
+	for(unsigned i=0;i<3U;i++)if(memcmp(bo[i]->cpu,bo[i+3U]->cpu,bo[i]->size)){
+		dev_err(gpu->dev,"native batch BO %u differs from CPU",i);error=EIO;break;
+	}
+	if(!error)dev_info(gpu->dev,"Adreno native gfx2d batch matches CPU with one fence");
+out:
+	for(unsigned i=0;i<ARRAY_SIZE(bo);i++)gfx_bo_put(bo[i]);
+	return error;
+}
 int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
+	if(!gpu->config.info->backend->paint)return native_batch(gpu);
 	gfx_bo*bo[5]={0};
 	gfx_bo*storage=NULL;
 	gfx2d_op ops[8],reference;

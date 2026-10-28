@@ -305,7 +305,7 @@ int adreno_exec_blit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*fence){
 	unsigned count;
 	if(!exec||!exec->config)return EINVAL;
 	if(!exec->config->info->backend->emit_2d)return ENOTSUP;
-	int error=exec->config->info->backend->emit_2d(op,words,ARRAY_SIZE(words),&count);
+	int error=exec->config->info->backend->emit_2d(exec,op,words,ARRAY_SIZE(words),&count);
 	return error?:adreno_exec_submit(exec,words,count,fence);
 }
 int adreno_exec_blit_wait(adreno_exec*exec,const adreno_2d_op*op,unsigned timeout){
@@ -314,7 +314,7 @@ int adreno_exec_blit_wait(adreno_exec*exec,const adreno_2d_op*op,unsigned timeou
 	int error;
 	if(!exec||!exec->config)return EINVAL;
 	if(!exec->config->info->backend->emit_2d)return ENOTSUP;
-	if((error=exec->config->info->backend->emit_2d(op,words,ARRAY_SIZE(words),&count)))return error;
+	if((error=exec->config->info->backend->emit_2d(exec,op,words,ARRAY_SIZE(words),&count)))return error;
 	mutex_lock_uninterruptible(&exec->lock);
 	error=submit(exec,words,count,&fence);
 	if(!error)error=wait(exec,fence,timeout);

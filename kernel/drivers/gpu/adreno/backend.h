@@ -13,6 +13,7 @@ typedef struct adreno_platform adreno_platform;
 typedef struct adreno_mem adreno_mem;
 typedef struct adreno_2d_op adreno_2d_op;
 typedef struct device device;
+typedef struct adreno_reg{uint32_t reg,value;}adreno_reg;
 typedef struct adreno_gfx2d_ops{
 	int(*register_engine)(adreno_exec*exec,device*dev);
 	void(*unregister_engine)(adreno_exec*exec);
@@ -26,6 +27,11 @@ typedef struct adreno_platform_ops{
 	int(*zap)(void*context,bool on);
 	int(*reset)(void*context);
 }adreno_platform_ops;
+typedef struct adreno_binding_info{
+	const char*gmu,*downstream_gmu;
+	uint32_t gpu_size,gmu_size,rscc_offset;
+	bool downstream_rscc,pdc;
+}adreno_binding_info;
 
 enum adreno_family{
 	ADRENO_3XX,ADRENO_5XX,
@@ -40,7 +46,8 @@ enum adreno_fw_type{ADRENO_FW_GMU,ADRENO_FW_SQE,ADRENO_FW_AQE,ADRENO_FW_ZAP,
 typedef struct adreno_backend{
 	const adreno_platform_ops*platform;
 	const adreno_gfx2d_ops*gfx2d;
-	int(*emit_2d)(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count);
+	int(*emit_2d)(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count);
+	bool paint,profile;
 	const uint32_t*required;
 	unsigned required_count;
 	uint32_t rptr,wptr,int_status,int_clear;
@@ -64,14 +71,22 @@ typedef struct adreno_info{
 	enum adreno_family family;
 	enum adreno_gmu_mode gmu;
 	unsigned hfi_version;
+	uint32_t gmem,highest_bank_bit;
+	const adreno_reg*init;
+	unsigned init_count;
+	const uint32_t*protect;
+	unsigned protect_count;
+	uint32_t ccu_cntl,blit_eco;
+	uint64_t iova_min,iova_max;
 	const char*firmware[ADRENO_FW_COUNT];
 	const adreno_backend*backend;
+	const adreno_binding_info*binding;
 }adreno_info;
 
 extern const adreno_info*adreno_info_lookup(uint32_t chipid);
 extern const adreno_backend adreno_gen8_backend;
 extern const adreno_platform_ops adreno_gen8_platform_ops;
-extern const adreno_gfx2d_ops adreno_gen8_gfx2d_ops;
+extern const adreno_gfx2d_ops adreno_shared_gfx2d_ops;
 extern bool adreno_memory_valid(const adreno_mem*mem,size_t minimum,unsigned alignment,bool address32);
 extern int adreno_ring_idle(adreno_exec*exec);
 extern int adreno_ring_publish(adreno_exec*exec,const uint32_t*words,unsigned count);

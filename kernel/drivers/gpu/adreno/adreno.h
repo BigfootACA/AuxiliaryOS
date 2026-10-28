@@ -66,6 +66,7 @@ extern int adreno_gmu_fw_load(
 	const void*image,size_t image_size,const adreno_gmu_fw_region*regions,
 	unsigned region_count,adreno_gmu_fw_write_fn write,void*context
 );
+extern int adreno_gmu_fw_load_legacy(const void*image,size_t size,adreno_gmu_fw_write_fn write,void*context);
 /* Memory must be coherent and initialization requires a stopped GMU. */
 extern int adreno_hfi_init(
 	adreno_hfi*hfi,void*buffer,size_t buffer_size,uint64_t dma_address,

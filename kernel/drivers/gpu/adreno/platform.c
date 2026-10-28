@@ -21,8 +21,10 @@ static int probe_check(device*dev){
 	if(cmdline_lookup("adreno_enable")<0)return ENODEV;
 	if(of_is_compatible(&dev->of,"qcom,kgsl-3d0")||
 		of_is_compatible(&dev->of,"qcom,adreno-gpu-gen8-0-1")||
+		of_is_compatible(&dev->of,"qcom,adreno-630.1")||of_is_compatible(&dev->of,"qcom,adreno-630.2")||
 		of_is_compatible(&dev->of,"qcom,adreno-44050001"))return adreno_dt_parse(&dev->of,&binding);
-	if(of_is_compatible(&dev->of,"qcom,gen8-gmu"))return adreno_dt_gmu_check(&dev->of);
+	if(of_is_compatible(&dev->of,"qcom,gen8-gmu")||of_is_compatible(&dev->of,"qcom,gmu"))
+		return adreno_dt_gmu_check(&dev->of);
 	return 0;
 }
 static void report_faults(void*context){
@@ -218,7 +220,7 @@ static int gpu_probe(device*dev){
 	if((error=device_handoff_register(&gpu->handoff)))goto fail_handoff;
 	active_gpu=gpu;
 	(void)adreno_gfx2d_register(&gpu->exec,dev);
-	dev_info(dev,"Adreno 830 GMU and CP started; hardware pixel validation pending");
+	dev_info(dev,"Adreno %#x GMU and CP started; hardware pixel validation pending",binding.info->chipid);
 	return 0;
 	fail_resources: dev_err(dev,"resources: %s",strerror(error));goto fail;
 	fail_exec: dev_err(dev,"exec init: %s",strerror(error));goto fail;
@@ -246,10 +248,12 @@ static int gmu_remove(device*dev){
 	return 0;
 }
 static const of_match gpu_match[]={
+	{"qcom,adreno-630.1",NULL},{"qcom,adreno-630.2",NULL},
 	{"qcom,adreno-44050001",NULL},{"qcom,adreno-gpu-gen8-0-1",NULL},
 	{"qcom,kgsl-3d0",NULL},{NULL,NULL},
 };
 static const of_match gmu_match[]={
+	{"qcom,adreno-gmu",NULL},{"qcom,gmu",NULL},
 	{"qcom,adreno-gmu-830.1",NULL},{"qcom,gen8-gmu",NULL},{NULL,NULL},
 };
 static driver gpu_driver={
