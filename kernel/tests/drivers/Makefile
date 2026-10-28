@@ -14,6 +14,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-deferred-self
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-dt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-ops-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-sid-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qmp-pcie-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-boot-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/sm8550-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmh-clock-selftest.c.o
