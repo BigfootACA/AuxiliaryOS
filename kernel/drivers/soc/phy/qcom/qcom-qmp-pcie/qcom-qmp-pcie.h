@@ -123,7 +123,7 @@ struct qmp_phy_cfg_tbls{
 struct qmp_phy_cfg{
 	int lanes;
 	const struct qmp_pcie_offsets*offsets;
-	const struct qmp_phy_cfg_tbls tbls;
+	struct qmp_phy_cfg_tbls tbls;
 	const struct qmp_phy_cfg_tbls*tbls_rc;
 	const struct qmp_phy_cfg_tbls*tbls_ep;
 	const struct qmp_phy_init_tbl*serdes_4ln_tbl;
@@ -207,6 +207,7 @@ extern int qmp_pcie_validate_port_b(qcom_qmp_pcie*qmp,const struct qmp_phy_cfg_t
 extern int qmp_pcie_validate(qcom_qmp_pcie*qmp);
 typedef int(*qmp_pcie_io_write_fn)(uint64_t address,uint32_t value);
 extern int qmp_pcie_configure_4ln_io(qcom_qmp_pcie*qmp,unsigned lanes,qmp_pcie_io_write_fn write);
+extern const phy_ops qmp_pcie_phy_ops;
 extern int qmp_pcie_probe(device*dev);
 
 #endif

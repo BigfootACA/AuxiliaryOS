@@ -145,18 +145,22 @@ static int qmp_pcie_nocsr_reset(qcom_qmp_pcie*qmp,bool asserted){
 static int qmp_pcie_init(phy*lane){
 	qcom_qmp_pcie*qmp=lane?lane->private:NULL;
 	const struct qmp_phy_cfg*cfg;
+	bool skip_reset;
 	int r;
 	if(unlikely(!qmp||!(cfg=qmp->cfg)))return EINVAL;
 	qmp->skip_init=qmp->nocsr_reset&&qmp_pcie_check_bits(&qmp->pcs,cfg->regs[QPHY_START_CTRL],SERDES_START|PCS_START)&&
 		qmp_pcie_check_bits(&qmp->pcs,cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL],cfg->pwrdn_ctrl);
+	skip_reset=qmp->skip_init&&!qmp_pcie_check_bits(&qmp->pcs,cfg->regs[QPHY_PCS_STATUS],cfg->phy_status);
 	if(!qmp->skip_init&&!cfg->tbls.serdes_num){
 		dev_err(qmp->dev,"initialization sequence is unavailable");
 		return ENODATA;
 	}
 	if((r=qmp_pcie_enable_vregs(qmp))!=0)return r;
 	if(!qmp->skip_init&&(r=qmp_pcie_set_resets(qmp,true))!=0)goto fail_vregs;
-	if((r=qmp_pcie_nocsr_reset(qmp,true))!=0)goto fail_resets;
-	usleep(200);
+	if(!skip_reset){
+		if((r=qmp_pcie_nocsr_reset(qmp,true))!=0)goto fail_resets;
+		usleep(200);
+	}
 	if(!qmp->skip_init&&(r=qmp_pcie_set_resets(qmp,false))!=0)goto fail_resets;
 	if((r=qmp_pcie_enable_clocks(qmp->clks,QMP_PCIE_MAX_CLOCKS))!=0)
 		goto fail_resets;
@@ -256,7 +260,7 @@ static int qmp_pcie_configure(phy*lane,const void*options){
 	return r;
 }
 
-static const phy_ops qmp_pcie_phy_ops={
+const phy_ops qmp_pcie_phy_ops={
 	.init=qmp_pcie_init,
 	.exit=qmp_pcie_exit,
 	.power_on=qmp_pcie_power_on,
