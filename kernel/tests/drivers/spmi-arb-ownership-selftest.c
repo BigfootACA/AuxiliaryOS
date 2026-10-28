@@ -51,7 +51,7 @@ static bool arb_all_bytes(const void*buffer,size_t length,uint8_t value){
 
 static int arb_fixture_init(enum pmic_arb_revision revision){
 	arb_fixture*f=&fixture;
-	uint32_t irq_owner=revision==PMIC_ARB_V8?PMIC_ARB_IRQ_OWNER_V8:PMIC_ARB_IRQ_OWNER_V5;
+	uint32_t irq_owner=pmic_arb_is_v8(revision)?PMIC_ARB_IRQ_OWNER_V8:PMIC_ARB_IRQ_OWNER_V5;
 	memzero(f,sizeof(*f));
 	snprintf(f->dev.id,sizeof(f->dev.id),"spmi-arb-test");
 	f->arb=(pmic_arb){
@@ -87,10 +87,10 @@ static int arb_fixture_init(enum pmic_arb_revision revision){
 	f->core[PMIC_ARB_FEATURES/4]=4;
 	for(uint16_t apid=0;apid<2;apid++){
 		uint16_t ppid=apid;
-		uint8_t*map=(uint8_t*)(revision==PMIC_ARB_V8?f->apid_map:f->core);
-		uint16_t shift=revision==PMIC_ARB_V8?0:8;
+		uint8_t*map=(uint8_t*)(pmic_arb_is_v8(revision)?f->apid_map:f->core);
+		uint16_t shift=pmic_arb_is_v8(revision)?0:8;
 		arb_write(map,arb_map_offset(revision,apid),(uint32_t)ppid<<shift|irq_owner);
-		if(revision==PMIC_ARB_V8)
+		if(pmic_arb_is_v8(revision))
 			arb_write((uint8_t*)f->apid_owner,4U*apid,apid);
 		else if(revision==PMIC_ARB_V7)
 			arb_write((uint8_t*)f->cnfg,4U*apid,apid);
@@ -100,7 +100,7 @@ static int arb_fixture_init(enum pmic_arb_revision revision){
 }
 
 static int arb_ownership_test(void){
-	static const enum pmic_arb_revision revisions[]={PMIC_ARB_V5,PMIC_ARB_V7,PMIC_ARB_V8};
+	static const enum pmic_arb_revision revisions[]={PMIC_ARB_V5,PMIC_ARB_V7,PMIC_ARB_V8,PMIC_ARB_V8P5};
 	unsigned int passed=0,failed=0;
 	int r;
 	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
