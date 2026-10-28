@@ -3,6 +3,7 @@
 #include"qcom-qtee.h"
 #include"qcom-qtee-rpmb.h"
 #include<kernel/core/log.h>
+#include<kernel/crypt/crypto.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -49,8 +50,12 @@ static void log_refused_frames(const uint8_t*p,size_t size){
 	unsigned offset=qcom_qtee_read32(p+12),count=qcom_qtee_read32(p+4);
 	if(offset<20||offset>size)return;
 	if(count>(size-offset)/RPMB_FRAME_SIZE)count=(size-offset)/RPMB_FRAME_SIZE;
-	for(unsigned i=0;i<count;i++)
-		log_warn("frame=%u type=%#x allowed=0",i,frame16(p+offset+i*RPMB_FRAME_SIZE+510));
+	for(unsigned i=0;i<count;i++){
+		const uint8_t*f=p+offset+i*RPMB_FRAME_SIZE;
+		uint32_t counter=(uint32_t)frame16(f+500)<<16|frame16(f+502);
+		log_warn("frame=%u type=%#x address=%u block_count=%u counter=%u allowed=0",
+			i,frame16(f+510),frame16(f+504),frame16(f+506),counter);
+	}
 }
 
 int qcom_qtee_rpmb_dispatch(qcom_qtee_rpmb*rpmb,void*buffer,size_t size){
@@ -67,6 +72,12 @@ int qcom_qtee_rpmb_dispatch(qcom_qtee_rpmb*rpmb,void*buffer,size_t size){
 	command=qcom_qtee_read32(p),version=qcom_qtee_read32(p+4);
 	log_info("request=%u command=%#x count_or_version=%u offset=%u bytes=%zu stopped=%u",
 		++rpmb->requests,command,version,qcom_qtee_read32(p+12),size,rpmb->stopped);
+	if(command==0x103){
+		unsigned offset=qcom_qtee_read32(p+12);
+		bool valid=offset>=24&&offset<=size;
+		log_info("wrapper word8=%u word16=%u write_size_valid=%u write_size=%u",
+			qcom_qtee_read32(p+8),qcom_qtee_read32(p+16),valid,valid?qcom_qtee_read32(p+20):0);
+	}
 	memset(out,0,size);
 	qcom_qtee_write32(out,command);
 	if(rpmb->stopped)r=EROFS;
@@ -85,14 +96,14 @@ int qcom_qtee_rpmb_dispatch(qcom_qtee_rpmb*rpmb,void*buffer,size_t size){
 			}
 		}
 	}else r=EROFS;
-	if(command!=0x102||rpmb->stopped)log_refused_frames(p,size);
+	if(r)log_refused_frames(p,size);
 	if(r){memset(out+20,0,size-20);used=20;}
 	qcom_qtee_write32(out+4,(uint32_t)-r);
 	qcom_qtee_write32(out+8,(uint32_t)(used-20));
 	qcom_qtee_write32(out+12,20);
 	if(r){rpmb->stopped=true;log_warn("refused command=%#x error=%d; session stopped",command,r);}
 	memcpy(buffer,out,size);
-	memset(p,0,size*2U);
+	crypto_memzero(p,size*2U);
 	free(p);
 	return r;
 }

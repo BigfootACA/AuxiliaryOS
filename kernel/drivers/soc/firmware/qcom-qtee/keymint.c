@@ -231,6 +231,7 @@ static const char*phase(uint32_t command){
 		case QCOM_KEYMINT_BEGIN:return "keymint-begin";
 		case QCOM_KEYMINT_UPDATE:return "keymint-update";
 		case QCOM_KEYMINT_FINISH:return "keymint-finish";
+		case QCOM_KEYMINT_CONVERT:return "keymint-convert";
 		default:return "keymint-abort";
 	}
 }
@@ -244,13 +245,15 @@ static int send_request(qcom_qtee_session*s,uint32_t hal,uint32_t command,void*r
 	s->phase=phase(command);
 	log_info("sendCmd id=%#x request_bytes=%zu",command,used);
 	r=qcom_qtee_invoke(s,hal,0,args,0x11,&object);
-	if(!r&&(s->stopped||s->poisoned))r=ECANCELED;
+	bool completed=!r;
+	if(!r&&s->poisoned)r=ECANCELED;
 	if(!r&&object)r=EREMOTEIO;
 	if(!r)r=qcom_keymint_status(response,args[1].size,&status);
+	if(!r&&(s->stopped||s->poisoned))r=ECANCELED;
 	log_info("sendCmd id=%#x transport_r=%d object_result=%d status=%d status_valid=%u",command,r,object,status,status!=INT32_MIN);
 	if(!r)*body_size=qcom_qtee_read32((uint8_t*)response+4);
 	if(!r&&status)r=EREMOTEIO;
-	if(!s->poisoned&&!s->stopped){
+	if(!s->poisoned&&(!s->stopped||completed)){
 		crypto_memzero(s->in.data,s->in.size);
 		crypto_memzero(s->out.data,s->out.size);
 	}
@@ -296,6 +299,27 @@ static int operation_reply(uint32_t command,qcom_keymint_operation*op,size_t siz
 	return 0;
 }
 
+static int convert_probe(qcom_qtee_session*s,uint32_t hal,qcom_keymint_operation*op){
+	cbor c={.data=op->request,.size=sizeof(op->request),.at=4};
+	const uint8_t*p;
+	uint64_t count,label;
+	size_t size,n;
+	int r;
+	crypto_memzero(op->request,sizeof(op->request));
+	qcom_qtee_write32(op->request,QCOM_KEYMINT_CONVERT);
+	r=put(&c,5,1);
+	if(!r)r=bytes(&c,23,op->plaintext,op->plaintext_size);
+	crypto_memzero(op->plaintext,sizeof(op->plaintext));
+	op->plaintext_size=0;
+	if(!r)r=send_request(s,hal,QCOM_KEYMINT_CONVERT,op->request,c.at,op->response,&size);
+	if(r)return r;
+	c=(cbor){.data=op->response+8,.size=size};
+	if(expect(&c,5,&count)||count!=1||expect(&c,0,&label)||label!=36||
+		read_bytes(&c,&p,&n)||!n||c.at!=c.size)return EPROTO;
+	log_info("storage conversion returned bytes=%zu; output discarded",n);
+	return 0;
+}
+
 int qcom_keymint_unwrap(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_input*input,qcom_keymint_operation*op){
 	static const uint32_t commands[]={QCOM_KEYMINT_BEGIN,QCOM_KEYMINT_UPDATE,QCOM_KEYMINT_FINISH};
 	qcom_keymint_policy policy={0};
@@ -320,9 +344,13 @@ int qcom_keymint_unwrap(qcom_qtee_session*s,uint32_t hal,const qcom_keymint_inpu
 		if(op->plaintext_size!=QCOM_KEYMINT_PLAIN_SIZE)r=EPROTO;
 		else op->handle=0;
 	}
+	if(!r&&input->convert){
+		log_info("metadata decrypt authenticated bytes=%u; conversion probe",QCOM_KEYMINT_PLAIN_SIZE);
+		r=convert_probe(s,hal,op);
+	}
 	crypto_memzero(op->plaintext,sizeof(op->plaintext));
 	op->plaintext_size=0;
-	if(!r)log_info("metadata decrypt authenticated bytes=%u; output discarded",QCOM_KEYMINT_PLAIN_SIZE);
+	if(!r&&!input->convert)log_info("metadata decrypt authenticated bytes=%u; output discarded",QCOM_KEYMINT_PLAIN_SIZE);
 	if(r&&op->handle&&!s->poisoned&&!s->stopped){
 		int cleanup=qcom_keymint_encode_operation(QCOM_KEYMINT_ABORT,input,op->handle,op->request,sizeof(op->request),&used);
 		if(!cleanup)cleanup=send_request(s,hal,QCOM_KEYMINT_ABORT,op->request,used,op->response,&body_size);
@@ -342,6 +370,7 @@ int qcom_keymint_gate(qcom_qtee_session*s,uint32_t app,const qcom_keymint_input*
 	uint32_t hal=0;
 	int r,cleanup;
 	if(!s||!input||!app)return EINVAL;
+	if(input->convert&&!input->decrypt)return EINVAL;
 	if(input->decrypt&&input->encrypted_size!=QCOM_KEYMINT_ENCRYPTED_SIZE)return EINVAL;
 	/* Parse privately; tags become reportable only after TA authentication. */
 	if((r=qcom_keymint_parse_policy(input->blob,input->blob_size,&policy)))return r;

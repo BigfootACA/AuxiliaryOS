@@ -11,6 +11,7 @@
 #define QCOM_KEYMINT_UPDATE 0x3111U
 #define QCOM_KEYMINT_FINISH 0x3112U
 #define QCOM_KEYMINT_ABORT 0x2113U
+#define QCOM_KEYMINT_CONVERT 0x311dU
 #define QCOM_KEYMINT_ENCRYPTED_SIZE 282U
 #define QCOM_KEYMINT_PLAIN_SIZE 254U
 #define QCOM_KEYMINT_TAG_LIMIT 64U
@@ -20,7 +21,7 @@ typedef struct qcom_keymint_input{
 	uint8_t blob[QCOM_KEYMINT_LIMIT],appid[64];
 	uint8_t encrypted[QCOM_KEYMINT_ENCRYPTED_SIZE];
 	size_t blob_size,encrypted_size;
-	bool decrypt;
+	bool decrypt,convert;
 }qcom_keymint_input;
 
 typedef struct qcom_keymint_policy{

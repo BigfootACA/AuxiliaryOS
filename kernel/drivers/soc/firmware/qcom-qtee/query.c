@@ -102,7 +102,8 @@ static const qcom_qtee_ram_ops ram_ops={.alloc=native_alloc_size,.free=native_fr
 static void qcom_qtee_query_init(void){
 	qcom_qtee_native*native;
 	uint32_t qtee_version,app_id;
-	bool decrypt=!strcmp(query,"keymint-ro-decrypt");
+	bool convert=!strcmp(query,"keymint-ro-convert");
+	bool decrypt=convert||!strcmp(query,"keymint-ro-decrypt");
 	bool gate=decrypt||!strcmp(query,"keymint-ro-chars");
 	bool app_query=gate||!strcmp(query,"keymint-ro-open");
 	int r,cleanup;
@@ -118,6 +119,7 @@ static void qcom_qtee_query_init(void){
 		free(native);
 		return;
 	}
+	native->keymint.convert=convert;
 	native->scm=qcom_scm_state_acquire(true);
 	if(!native->scm){crypto_memzero(&native->keymint,sizeof(native->keymint));free(native);log_error("SCM is unavailable");return;}
 	log_info("mode=%s identity=kernel qtee_root_credentials=null convention=%u bridge_enabled=%u vmid=%u",
