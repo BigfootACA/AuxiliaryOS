@@ -28,6 +28,6 @@ target-flags-libs-jpeg-turbo += -DUSER -I$(TOPDIR)/libs/jpeg-turbo/config \
 	-isystem $(shell $(CC) -print-file-name=include) -fPIC -fno-lto \
 	-ffunction-sections -fdata-sections \
 	-DNO_GETENV -Wno-unused-function -Wno-unused-parameter \
-	-Wno-sign-compare -Wno-missing-field-initializers -Wno-stack-usage
+	-Wno-sign-compare -Wno-missing-field-initializers $(stack-unlimited)
 
 $(O)/libs/jpeg-turbo/builtin.a: $(jpeg-turbo-objects)

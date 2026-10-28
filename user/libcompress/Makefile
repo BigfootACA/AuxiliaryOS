@@ -47,7 +47,7 @@ $(O)/user/libcompress/bzip2/%.c.o: $(TOPDIR)/libs/bzip2/upstream/%.c $(O)/includ
 	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
 	@CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) -DUSER -fPIC \
 		-DBZ_NO_STDIO -Wno-unused-parameter -Wno-unused-but-set-variable \
-		-Wno-implicit-fallthrough -Wno-error=stack-usage=4096 -fno-lto \
+		-Wno-implicit-fallthrough $(stack-warning-only) -fno-lto \
 		-I$(TOPDIR)/libs/bzip2/upstream \
 		-c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst

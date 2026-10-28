@@ -7,7 +7,7 @@ target-libs-wamr := $(addprefix $(O)/libs/wamr/,$(addsuffix .o,$(wamr-sources)))
 wamr-native-arch := $(if $(filter arm64,$(ARCH)),aarch64,em64)
 target-libs-wamr += $(O)/libs/wamr/upstream/core/iwasm/common/arch/invokeNative_$(wamr-native-arch).s.o
 target-flags-libs-wamr += -DUSER -fPIC -fno-lto -ffunction-sections -fdata-sections \
-	-std=gnu11 -Wno-error -Wno-unused-parameter -Wno-error=stack-usage=4096 \
+	-std=gnu11 -Wno-error -Wno-unused-parameter $(stack-warning-only) \
 	$(addprefix -I$(TOPDIR)/libs/wamr/,$(wamr-includes)) \
 	-I$(TOPDIR)/libs/script-math/include \
 	-include $(TOPDIR)/libs/script-math/include/math-extra.h \
