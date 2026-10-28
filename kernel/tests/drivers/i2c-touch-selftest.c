@@ -19,6 +19,7 @@ typedef struct touch_fixture{
 	int info_error;
 	unsigned system_info,info_requests;
 	unsigned bound_x,bound_y;
+	unsigned firmware,config,project,protocol;
 	unsigned x,y;
 	uint8_t fifo[4][8],scans[8];
 	unsigned fifo_count,fifo_pos,fifo_reads,scan_count;
@@ -63,6 +64,10 @@ static int touch_fake_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 			if(msgs[0].len!=3||msgs[0].buf[1]||msgs[0].buf[2]||msgs[1].len!=84)return EINVAL;
 			msgs[1].buf[0]=f->bad_info?0:0xa5,msgs[1].buf[1]=f->bad_type?2:1;
 			msgs[1].buf[7]=2,msgs[1].buf[10]=f->bad_chip?0:0x39,msgs[1].buf[11]=0x36;
+			msgs[1].buf[16]=f->firmware,msgs[1].buf[17]=f->firmware>>8;
+			msgs[1].buf[20]=f->config,msgs[1].buf[21]=f->config>>8;
+			msgs[1].buf[22]=f->project,msgs[1].buf[23]=f->project>>8;
+			msgs[1].buf[31]=f->protocol;
 			msgs[1].buf[80]=f->bound_x,msgs[1].buf[81]=f->bound_x>>8;
 			msgs[1].buf[82]=f->bound_y,msgs[1].buf[83]=f->bound_y>>8;
 		}else if(f->ftm5&&msgs[0].buf[0]==0x86&&f->events++==0){
@@ -276,6 +281,25 @@ static int touch_test(void){
 			f->x=f->y=4095,f->events=0,f->release=false;
 			check(!protocols[i]->read(&f->ts)&&f->ts.contacts[2].x==4095&&f->ts.contacts[2].y==4095);
 			check(!f->info_requests);
+			f->bound_x=2247,f->bound_y=1079;
+			for(unsigned variant=0;variant<5;variant++){
+				f->firmware=variant==1?0x55:0x54;
+				f->config=variant==2?0x25:0x24;
+				f->project=variant==3?1:0;
+				f->protocol=variant==4?1:0;
+				check(!touch_detect(&f->ts)&&!touch_geometry(&f->ts));
+				check(f->ts.prop.max_x==(variant?2247:1079)&&f->ts.prop.max_y==(variant?1079:2247));
+				if(variant)continue;
+				for(unsigned corner=0;corner<4;corner++){
+					f->x=corner&1?1079:0,f->y=corner&2?2247:0;
+					f->events=0,f->release=false;
+					check(!protocols[i]->read(&f->ts)&&f->ts.contacts[2].x==f->x&&f->ts.contacts[2].y==f->y);
+				}
+				check(!fdt_setprop_u32(tree,0,"touchscreen-size-x",800)&&!fdt_setprop_u32(tree,0,"touchscreen-size-y",1280));
+				check(!touch_geometry(&f->ts)&&f->ts.prop.max_x==799&&f->ts.prop.max_y==1279);
+				check(!fdt_delprop(tree,0,"touchscreen-size-x")&&!fdt_delprop(tree,0,"touchscreen-size-y"));
+			}
+			f->firmware=f->config=f->project=f->protocol=0;
 			free(tree);
 			f->dev.of=(of_node){0};
 			f->ftm5=false;

@@ -16,6 +16,16 @@ typedef struct st_touch{
 
 static uint16_t st_le16(const uint8_t*data){return data[0]|((uint16_t)data[1]<<8);}
 
+static bool st_ftm5_swapped_bounds(const uint8_t*info){
+	static const struct{uint16_t firmware,config,project;uint8_t protocol;}quirks[]={
+		{0x0054,0x0024,0x0000,0x00},
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(quirks);i++)
+		if(st_le16(info+16)==quirks[i].firmware&&st_le16(info+20)==quirks[i].config&&
+			st_le16(info+22)==quirks[i].project&&info[31]==quirks[i].protocol)return true;
+	return false;
+}
+
 static int st_ftm5_range(i2c_touch*ts){
 	const uint8_t command[]={0xa6,0,0};
 	uint8_t info[84]={0};
@@ -25,8 +35,12 @@ static int st_ftm5_range(i2c_touch*ts){
 	/* FTM5 0x3639 system info places the native axis bounds at 80/82. */
 	unsigned x=st_le16(info+80),y=st_le16(info+82);
 	if(!x||!y||x>0xfffU||y>0xfffU)return ERANGE;
+	dev_info(ts->dev,"system-info bounds X=%u Y=%u, firmware %#x config %#x protocol %#x",
+		x,y,st_le16(info+16),st_le16(info+20),info[31]);
+	/* Some firmware reports sensor bounds in the opposite order to its touch events. */
+	if(st_ftm5_swapped_bounds(info)){unsigned value=x;x=y;y=value;}
 	ts->prop.max_x=x,ts->prop.max_y=y;
-	dev_info(ts->dev,"system-info coordinate bounds X=%u Y=%u",x,y);
+	dev_info(ts->dev,"event coordinate bounds X=%u Y=%u",x,y);
 	return 0;
 }
 

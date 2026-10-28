@@ -155,6 +155,21 @@ void test_window_seat_routing(void){
 	touch->kind=INPUT_DEVICE_TOUCHSCREEN;
 	touch->properties=INPUT_PROP_DIRECT;
 	check(
+		input_set_abs_params(touch,ABS_MT_POSITION_X,0,1079,0,0,0)==0&&
+		input_set_abs_params(touch,ABS_MT_POSITION_Y,0,2247,0,0,0)==0,
+		"portrait touch axes retain their event coordinate ranges"
+	);
+	for(unsigned corner=0;corner<4;corner++){
+		int x=corner&1?1079:0,y=corner&2?2247:0;
+		check(
+			window_seat_map_axis(touch,ABS_MT_POSITION_X,x,1080)==x&&
+			window_seat_map_axis(touch,ABS_MT_POSITION_Y,y,2248)==y&&
+			window_seat_map_axis(touch,ABS_MT_POSITION_X,x,720)==(corner&1?719:0)&&
+			window_seat_map_axis(touch,ABS_MT_POSITION_Y,y,1440)==(corner&2?1439:0),
+			"all touch corners reach the matching display edges at native and scaled sizes"
+		);
+	}
+	check(
 		input_set_capability(mouse,EV_REL,REL_X)==0&&
 		input_set_capability(mouse,EV_REL,REL_Y)==0&&
 		input_set_capability(mouse,EV_REL,REL_WHEEL)==0&&
