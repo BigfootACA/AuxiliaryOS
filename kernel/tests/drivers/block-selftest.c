@@ -412,13 +412,6 @@ out:
 	free(test);
 }
 
-static bool block_test_exists(const char*path){
-	file*fo=NULL;
-	int r=file_open(NULL,&fo,path,FILE_READ|FILE_PATH|FILE_NOFOLLOW);
-	if(fo)file_unref(fo);
-	return r==0;
-}
-
 static bool block_test_folder(const char*path){
 	file*fo=NULL;
 	int r=file_open(NULL,&fo,path,FILE_READ|FILE_DIR);
@@ -984,6 +977,7 @@ static __attribute__((noinline)) void block_test_links(void){
 	gendisk*gpt=NULL,*dup_a=NULL,*dup_b=NULL,*dup_c=NULL;
 	file*diskseq_pin=NULL;
 	uint64_t seq=0;
+	size_t copied=0;
 	uint8_t verify[BLOCK_SECTOR_SIZE];
 	char path[FILE_PATH_MAX];
 	int r;
@@ -1149,11 +1143,13 @@ static __attribute__((noinline)) void block_test_links(void){
 		"remove udev PARTLABEL links on unplug");
 	check(block_test_wait_missing("disk/by-label/systemfs"),
 		"remove filesystem links on unplug");
-	check(diskseq_pin&&block_test_exists("/sys/block/link-gpt/diskseq"),
-		"keep a pinned diskseq attribute alive without blocking link removal");
+	check(diskseq_pin&&block_test_wait_missing("/sys/block/link-gpt/diskseq"),
+		"retire a pinned diskseq attribute without blocking link removal");
+	check(file_read(diskseq_pin,verify,1,&copied)==ENODEV&&!copied,
+		"fence the retired diskseq attribute on its retained file");
 	if(diskseq_pin)file_unref(diskseq_pin),diskseq_pin=NULL;
 	check(block_test_wait_missing("/sys/block/link-gpt/diskseq"),
-		"remove the sysfs diskseq attribute after its last reader closes");
+		"keep the retired diskseq path absent after its last reader closes");
 	out:
 	if(diskseq_pin)file_unref(diskseq_pin);
 	if(dup_b)del_disk(dup_b);
