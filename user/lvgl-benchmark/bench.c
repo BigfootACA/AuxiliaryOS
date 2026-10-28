@@ -42,7 +42,7 @@ static unsigned first_scene,scene_count,cursor,repeats,round;
 static bool active,skip_sample,render_active,flush_active,flush_in_render;
 
 static bool backend_off(const char*value){
-	return value&&(!strcmp(value,"0")||!strcmp(value,"off"));
+	return !value||!*value||!strcmp(value,"0")||!strcmp(value,"off");
 }
 
 unsigned lvgl_bench_scene_count(void){
