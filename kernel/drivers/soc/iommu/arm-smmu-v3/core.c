@@ -2,15 +2,96 @@
 #include"arm-smmu-v3.h"
 
 uint32_t smmuv3_read(smmuv3_hw*hw,uint32_t reg){
+	if(hw->test_ops&&hw->test_ops->read32)
+		return hw->test_ops->read32(hw->test_context,reg);
 	return mmio_read32(hw->base+reg);
 }
 
 void smmuv3_write(smmuv3_hw*hw,uint32_t reg,uint32_t value){
+	if(hw->test_ops&&hw->test_ops->write32){
+		hw->test_ops->write32(hw->test_context,reg,value);
+		return;
+	}
 	mmio_write32(hw->base+reg,value);
 }
 
 void smmuv3_writeq(smmuv3_hw*hw,uint32_t reg,uint64_t value){
+	if(hw->test_ops&&hw->test_ops->write64){
+		hw->test_ops->write64(hw->test_context,reg,value);
+		return;
+	}
 	mmio_write64(hw->base+reg,value);
+}
+
+uint32_t smmuv3_page1_read(smmuv3_hw*hw,uint32_t reg){
+	if(hw->test_ops&&hw->test_ops->read32)
+		return hw->test_ops->read32(
+			hw->test_context,(uint32_t)hw->page1_offset+reg
+		);
+	return mmio_read32(hw->page1+reg);
+}
+
+void smmuv3_page1_write(smmuv3_hw*hw,uint32_t reg,uint32_t value){
+	if(hw->test_ops&&hw->test_ops->write32){
+		hw->test_ops->write32(
+			hw->test_context,(uint32_t)hw->page1_offset+reg,value
+		);
+		return;
+	}
+	mmio_write32(hw->page1+reg,value);
+}
+
+void*smmuv3_dma_alloc(smmuv3_hw*hw,size_t size,dma_addr_t*dma){
+	void*cpu=NULL;
+	if(hw->test_ops&&hw->test_ops->dma_alloc){
+		if(hw->test_ops->dma_alloc(hw->test_context,size,&cpu,dma))return NULL;
+		return cpu;
+	}
+	return dma_alloc_coherent(hw->dev,size,dma);
+}
+
+void smmuv3_dma_free(smmuv3_hw*hw,size_t size,void*cpu,dma_addr_t dma){
+	if(hw->test_ops&&hw->test_ops->dma_free){
+		hw->test_ops->dma_free(hw->test_context,size,cpu,dma);
+		return;
+	}
+	dma_free_coherent(hw->dev,size,cpu,dma);
+}
+
+void smmuv3_dma_sync(
+	smmuv3_hw*hw,dma_addr_t dma,size_t size,dma_direction direction,
+	bool for_cpu
+){
+	if(hw->test_ops&&hw->test_ops->dma_sync){
+		hw->test_ops->dma_sync(
+			hw->test_context,dma,size,direction,for_cpu
+		);
+		return;
+	}
+	if(for_cpu)dma_sync_single_for_cpu(hw->dev,dma,size,direction);
+	else dma_sync_single_for_device(hw->dev,dma,size,direction);
+}
+
+int smmuv3_page1_layout(uint64_t size,bool broken,size_t*offset){
+	if(unlikely(!offset))return EINVAL;
+	if(size<SMMUV3_REG_SIZE)return ERANGE;
+	if(broken){
+		*offset=0;
+		return 0;
+	}
+	if(size<0x10000U+SMMUV3_REG_SIZE)return ERANGE;
+	*offset=0x10000U;
+	return 0;
+}
+
+bool smmuv3_sid_bits_valid(unsigned bits){
+	return bits>0U&&bits<=25U;
+}
+
+uint32_t smmuv3_cr1_config(void){
+	return SMMUV3_CR1_TABLE_SH_ISH|SMMUV3_CR1_TABLE_OC_WB|
+		SMMUV3_CR1_TABLE_IC_WB|SMMUV3_CR1_QUEUE_SH_ISH|
+		SMMUV3_CR1_QUEUE_OC_WB|SMMUV3_CR1_QUEUE_IC_WB;
 }
 
 int smmuv3_write_sync(smmuv3_hw*hw,uint32_t reg,uint32_t ack,uint32_t value){
@@ -48,6 +129,24 @@ uint32_t smmuv3_queue_entries(const smmuv3_queue*queue){
 	return BIT(queue->log2_entries);
 }
 
+uint32_t smmuv3_queue_advance(const smmuv3_queue*queue,uint32_t pointer){
+	return (pointer+1U)&smmuv3_queue_mask(queue);
+}
+
+bool smmuv3_queue_full(
+	const smmuv3_queue*queue,uint32_t producer,uint32_t consumer
+){
+	return (producer^consumer)==smmuv3_queue_entries(queue);
+}
+
+bool smmuv3_queue_empty(uint32_t producer,uint32_t consumer){
+	return producer==consumer;
+}
+
+bool smmuv3_queue_overflowed(uint32_t previous,uint32_t producer){
+	return !!((previous^producer)&SMMUV3_Q_OVERFLOW);
+}
+
 int smmuv3_queue_alloc(smmuv3_hw*hw,smmuv3_queue*queue,unsigned log2_entries,unsigned dwords){
 	size_t entry_size;
 	if(!hw||!queue||log2_entries<1U||!dwords)return EINVAL;
@@ -58,10 +157,10 @@ int smmuv3_queue_alloc(smmuv3_hw*hw,smmuv3_queue*queue,unsigned log2_entries,uns
 	queue->log2_entries=(uint8_t)log2_entries;
 	queue->entry_dwords=(uint8_t)dwords;
 	queue->bytes=(size_t)smmuv3_queue_entries(queue)*entry_size;
-	queue->base=dma_alloc_coherent(hw->dev,queue->bytes,&queue->dma);
+	queue->base=smmuv3_dma_alloc(hw,queue->bytes,&queue->dma);
 	if(!queue->base)return ENOMEM;
 	if(queue->dma&((dma_addr_t)queue->bytes-1U)){
-		dma_free_coherent(hw->dev,queue->bytes,queue->base,queue->dma);
+		smmuv3_dma_free(hw,queue->bytes,queue->base,queue->dma);
 		memset(queue,0,sizeof(*queue));
 		return EINVAL;
 	}
@@ -69,7 +168,7 @@ int smmuv3_queue_alloc(smmuv3_hw*hw,smmuv3_queue*queue,unsigned log2_entries,uns
 }
 
 void smmuv3_queue_free(smmuv3_hw*hw,smmuv3_queue*queue){
-	if(queue->base)dma_free_coherent(hw->dev,queue->bytes,queue->base,queue->dma);
+	if(queue->base)smmuv3_dma_free(hw,queue->bytes,queue->base,queue->dma);
 	memset(queue,0,sizeof(*queue));
 }
 
@@ -87,16 +186,16 @@ bool smmuv3_cmdq_recover_locked(smmuv3_hw*hw,uint32_t raw_cons){
 	if(error==SMMUV3_CMDQ_ERR_ABORT)dev_warn(hw->dev,"command queue fetch aborted; retrying");
 	else if(error==SMMUV3_CMDQ_ERR_ATC_TIMEOUT)dev_warn(hw->dev,"command queue ATC invalidation timed out; retrying");
 	else{
-		dma_sync_single_for_cpu(
-			hw->dev,queue->dma+(dma_addr_t)(entry-queue->base)*sizeof(uint64_t),
-			queue->entry_dwords*sizeof(uint64_t),DMA_BIDIRECTIONAL
+		smmuv3_dma_sync(
+			hw,queue->dma+(dma_addr_t)(entry-queue->base)*sizeof(uint64_t),
+			queue->entry_dwords*sizeof(uint64_t),DMA_BIDIRECTIONAL,true
 		);
 		dev_error(hw->dev,"command queue error %u at %#llx/%#llx; skipping",error,(unsigned long long)entry[0],(unsigned long long)entry[1]);
 		entry[0]=smmuv3_sync_command();
 		entry[1]=0;
-		dma_sync_single_for_device(
-			hw->dev,queue->dma+(dma_addr_t)(entry-queue->base)*sizeof(uint64_t),
-			queue->entry_dwords*sizeof(uint64_t),DMA_TO_DEVICE
+		smmuv3_dma_sync(
+			hw,queue->dma+(dma_addr_t)(entry-queue->base)*sizeof(uint64_t),
+			queue->entry_dwords*sizeof(uint64_t),DMA_TO_DEVICE,false
 		);
 	}
 	gerror=smmuv3_read(hw,SMMUV3_GERROR);
@@ -113,20 +212,21 @@ static int smmuv3_cmd_insert(smmuv3_hw*hw,uint64_t word0,uint64_t word1){
 	uint64_t*entry;
 	for(unsigned timeout=0;timeout<1000000U;timeout++){
 		raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
-		(void)smmuv3_cmdq_recover_locked(hw,raw_cons);
+		if(smmuv3_cmdq_recover_locked(hw,raw_cons))
+			raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
 		queue->consumer=raw_cons&mask;
-		if((queue->producer^queue->consumer)!=entries)break;
+		if(!smmuv3_queue_full(queue,queue->producer,queue->consumer))break;
 		if(timeout==999999U)return ETIMEDOUT;
 		cpu_relax();
 	}
 	entry=queue->base+(queue->producer&(entries-1U))*queue->entry_dwords;
 	entry[0]=word0;
 	entry[1]=word1;
-	dma_sync_single_for_device(
-		hw->dev,queue->dma+(dma_addr_t)(entry-queue->base)*sizeof(uint64_t),
-		queue->entry_dwords*sizeof(uint64_t),DMA_TO_DEVICE
+	smmuv3_dma_sync(
+		hw,queue->dma+(dma_addr_t)(entry-queue->base)*sizeof(uint64_t),
+		queue->entry_dwords*sizeof(uint64_t),DMA_TO_DEVICE,false
 	);
-	queue->producer=(queue->producer+1U)&mask;
+	queue->producer=smmuv3_queue_advance(queue,queue->producer);
 	smmuv3_write(hw,SMMUV3_CMDQ_PROD,queue->producer);
 	return 0;
 }
@@ -142,9 +242,10 @@ int smmuv3_command(smmuv3_hw*hw,uint64_t word0,uint64_t word1,bool sync){
 	if(sync&&(r=smmuv3_cmd_insert(hw,smmuv3_sync_command(),0))==0)
 		for(unsigned timeout=0;timeout<1000000U;timeout++){
 			raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
-			(void)smmuv3_cmdq_recover_locked(hw,raw_cons);
+			if(smmuv3_cmdq_recover_locked(hw,raw_cons))
+				raw_cons=smmuv3_read(hw,SMMUV3_CMDQ_CONS);
 			queue->consumer=raw_cons&mask;
-			if(queue->consumer==queue->producer)break;
+			if(smmuv3_queue_empty(queue->consumer,queue->producer))break;
 			if(timeout==999999U)r=ETIMEDOUT;
 			cpu_relax();
 		}
@@ -181,38 +282,39 @@ void smmuv3_init_abort_stes(uint64_t*stes,unsigned count){
 }
 
 int smmuv3_alloc_stream_table(smmuv3_hw*hw){
-	if(hw->sid_bits>25U)return E2BIG;
+	if(!smmuv3_sid_bits_valid(hw->sid_bits))return E2BIG;
 	hw->two_level=hw->two_level_supported&&hw->sid_bits>SMMUV3_STRTAB_SPLIT;
 	if(hw->two_level){
 		hw->l1_count=BIT(hw->sid_bits-SMMUV3_STRTAB_SPLIT);
 		hw->stream_bytes=(size_t)hw->l1_count*sizeof(uint64_t);
-		hw->stream_table=dma_alloc_coherent(hw->dev,hw->stream_bytes,&hw->stream_dma);
+		hw->stream_table=smmuv3_dma_alloc(hw,hw->stream_bytes,&hw->stream_dma);
 		if(!hw->stream_table)return ENOMEM;
 		if(hw->stream_dma&0x3fU){
-			dma_free_coherent(hw->dev,hw->stream_bytes,hw->stream_table,hw->stream_dma);
+			smmuv3_dma_free(hw,hw->stream_bytes,hw->stream_table,hw->stream_dma);
 			hw->stream_table=NULL;
 			return EINVAL;
 		}
 		hw->l2_tables=zalloc((size_t)hw->l1_count*sizeof(*hw->l2_tables));
 		if(!hw->l2_tables){
-			dma_free_coherent(hw->dev,hw->stream_bytes,hw->stream_table,hw->stream_dma);
+			smmuv3_dma_free(hw,hw->stream_bytes,hw->stream_table,hw->stream_dma);
 			hw->stream_table=NULL;
 			return ENOMEM;
 		}
+		memset(hw->stream_table,0,hw->stream_bytes);
 	}else{
 		unsigned entries=BIT(hw->sid_bits);
 		if((size_t)entries>SIZE_MAX/SMMUV3_STE_SIZE)return EOVERFLOW;
 		hw->stream_bytes=(size_t)BIT(hw->sid_bits)*SMMUV3_STE_SIZE;
-		hw->stream_table=dma_alloc_coherent(hw->dev,hw->stream_bytes,&hw->stream_dma);
+		hw->stream_table=smmuv3_dma_alloc(hw,hw->stream_bytes,&hw->stream_dma);
 		if(!hw->stream_table)return ENOMEM;
 		if(hw->stream_dma&0x3fU){
-			dma_free_coherent(hw->dev,hw->stream_bytes,hw->stream_table,hw->stream_dma);
+			smmuv3_dma_free(hw,hw->stream_bytes,hw->stream_table,hw->stream_dma);
 			hw->stream_table=NULL;
 			return EINVAL;
 		}
 		smmuv3_init_abort_stes(hw->stream_table,entries);
 	}
-	dma_sync_single_for_device(hw->dev,hw->stream_dma,hw->stream_bytes,DMA_TO_DEVICE);
+	smmuv3_dma_sync(hw,hw->stream_dma,hw->stream_bytes,DMA_TO_DEVICE,false);
 	return 0;
 }
 
@@ -220,12 +322,12 @@ void smmuv3_free_stream_table(smmuv3_hw*hw){
 	if(hw->l2_tables)for(unsigned index=0;index<hw->l1_count;index++){
 		smmuv3_l2*l2=hw->l2_tables[index];
 		if(!l2)continue;
-		dma_free_coherent(hw->dev,(size_t)SMMUV3_L2_ENTRIES*SMMUV3_STE_SIZE,l2->stes,l2->dma);
+		smmuv3_dma_free(hw,(size_t)SMMUV3_L2_ENTRIES*SMMUV3_STE_SIZE,l2->stes,l2->dma);
 		free(l2);
 	}
 	free(hw->l2_tables);
 	hw->l2_tables=NULL;
-	if(hw->stream_table)dma_free_coherent(hw->dev,hw->stream_bytes,hw->stream_table,hw->stream_dma);
+	if(hw->stream_table)smmuv3_dma_free(hw,hw->stream_bytes,hw->stream_table,hw->stream_dma);
 	hw->stream_table=NULL;
 	hw->stream_bytes=0;
 	hw->l1_count=0;

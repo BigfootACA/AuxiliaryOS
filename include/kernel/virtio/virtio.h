@@ -30,6 +30,7 @@ typedef struct virtio_sg virtio_sg;
 #define VIRTIO_F_VERSION_1 32
 #define VIRTIO_F_RING_INDIRECT_DESC 28
 #define VIRTIO_F_RING_EVENT_IDX 29
+#define VIRTIO_F_ACCESS_PLATFORM 33
 
 #define VIRTIO_STATUS_ACKNOWLEDGE 0x01
 #define VIRTIO_STATUS_DRIVER      0x02

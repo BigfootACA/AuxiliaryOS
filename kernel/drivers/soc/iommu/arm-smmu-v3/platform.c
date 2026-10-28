@@ -1,6 +1,44 @@
 #define TAG "arm-smmu-v3-platform"
 #include"arm-smmu-v3.h"
 
+int smmuv3_irq_layout(
+	fdt tree,int node,unsigned indices[2],unsigned*count,bool*combined
+){
+	static const char*const names[]={
+		"combined","eventq","gerror","cmdq-sync","priq",
+	};
+	bool present[ARRAY_SIZE(names)]={0};
+	int names_count;
+	if(unlikely(!tree||node<0||!indices||!count||!combined))return EINVAL;
+	names_count=fdt_stringlist_count(tree,node,"interrupt-names");
+	if(names_count==-FDT_ERR_NOTFOUND)return ENOENT;
+	if(names_count<=0||names_count>4)return EINVAL;
+	for(int index=0;index<names_count;index++){
+		const char*name=fdt_stringlist_get(
+			tree,node,"interrupt-names",index,NULL
+		);
+		int name_index;
+		if(!name)return EINVAL;
+		for(name_index=0;name_index<(int)ARRAY_SIZE(names);name_index++)
+			if(!strcmp(name,names[name_index]))break;
+		if(name_index==(int)ARRAY_SIZE(names)||present[name_index])return EINVAL;
+		present[name_index]=true;
+	}
+	if(present[0]){
+		if(names_count!=1)return EINVAL;
+		indices[0]=0;
+		*count=1;
+		*combined=true;
+		return 0;
+	}
+	if(!present[1]||!present[2])return EINVAL;
+	indices[0]=(unsigned)fdt_stringlist_search(tree,node,"interrupt-names","eventq");
+	indices[1]=(unsigned)fdt_stringlist_search(tree,node,"interrupt-names","gerror");
+	*count=2;
+	*combined=false;
+	return 0;
+}
+
 static int smmuv3_hw_init(smmuv3_hw*hw){
 	uint32_t idr0,idr1,idr5,cr0,cr1,strcfg,stall_model,ttendian;
 	uint64_t qbase;
@@ -18,7 +56,7 @@ static int smmuv3_hw_init(smmuv3_hw*hw){
 	idr1=smmuv3_read(hw,SMMUV3_IDR1);
 	if(idr1&(SMMUV3_IDR1_TABLES_PRESET|SMMUV3_IDR1_QUEUES_PRESET|SMMUV3_IDR1_REL))return ENOTSUP;
 	hw->sid_bits=(uint8_t)(idr1&SMMUV3_IDR1_SIDSIZE);
-	if(!hw->sid_bits||hw->sid_bits>25U)return E2BIG;
+	if(!smmuv3_sid_bits_valid(hw->sid_bits))return E2BIG;
 	cmd_log=(idr1&SMMUV3_IDR1_CMDQS)>>21;
 	evt_log=(idr1&SMMUV3_IDR1_EVTQS)>>16;
 	idr5=smmuv3_read(hw,SMMUV3_IDR5);
@@ -38,8 +76,7 @@ static int smmuv3_hw_init(smmuv3_hw*hw){
 	if((r=smmuv3_alloc_stream_table(hw))!=0)return r;
 	if((r=smmuv3_queue_alloc(hw,&hw->cmdq,cmd_log,SMMUV3_CMDQ_ENT_DWORDS))!=0)return r;
 	if((r=smmuv3_queue_alloc(hw,&hw->evtq,evt_log,SMMUV3_EVTQ_ENT_DWORDS))!=0)return r;
-	cr1=SMMUV3_CR1_TABLE_SH_ISH|SMMUV3_CR1_TABLE_OC_WB|SMMUV3_CR1_TABLE_IC_WB|SMMUV3_CR1_QUEUE_SH_ISH|
-		SMMUV3_CR1_QUEUE_OC_WB|SMMUV3_CR1_QUEUE_IC_WB;
+	cr1=smmuv3_cr1_config();
 	smmuv3_write(hw,SMMUV3_CR1,cr1);
 	smmuv3_write(hw,SMMUV3_CR2,SMMUV3_CR2_PTM|SMMUV3_CR2_RECINVSID);
 	smmuv3_writeq(hw,SMMUV3_STRTAB_BASE,(hw->stream_dma&SMMUV3_STRTAB_ADDR_MASK)|SMMUV3_STRTAB_BASE_RA);
@@ -56,8 +93,8 @@ static int smmuv3_hw_init(smmuv3_hw*hw){
 	if((r=smmuv3_command(hw,SMMUV3_CMDQ_OP_TLBI_NSNH_ALL,0,true))!=0)return r;
 	qbase=SMMUV3_Q_BASE_RWA|(hw->evtq.dma&SMMUV3_Q_BASE_ADDR_MASK)|hw->evtq.log2_entries;
 	smmuv3_writeq(hw,SMMUV3_EVTQ_BASE,qbase);
-	mmio_write32(hw->page1+SMMUV3_EVTQ_PROD,0);
-	mmio_write32(hw->page1+SMMUV3_EVTQ_CONS,0);
+	smmuv3_page1_write(hw,SMMUV3_EVTQ_PROD,0);
+	smmuv3_page1_write(hw,SMMUV3_EVTQ_CONS,0);
 	if((r=smmuv3_setup_irqs(hw))!=0)return r;
 	smmuv3_write(hw,SMMUV3_IRQ_CTRL,SMMUV3_IRQ_EVTQ|SMMUV3_IRQ_GERROR);
 	if((r=smmuv3_write_sync(hw,SMMUV3_IRQ_CTRL,SMMUV3_IRQ_CTRLACK,SMMUV3_IRQ_EVTQ|SMMUV3_IRQ_GERROR))!=0)return r;
@@ -70,7 +107,7 @@ static void smmuv3_hw_release(smmuv3_hw*hw){
 	smmuv3_free_stream_table(hw);
 }
 
-static int smmuv3_hw_disable(smmuv3_hw*hw){
+int smmuv3_hw_disable(smmuv3_hw*hw){
 	int abort_r=0,irq_r,cr0_r;
 	if(!hw||!hw->base||!hw->page1)return 0;
 	/* Stop queue DMA before freeing queue or stream-table allocations; always attempt CR0 after IRQ control. */
@@ -103,8 +140,8 @@ static int smmuv3_probe(device*dev){
 	hw->base=(uint8_t*)(uintptr_t)dev->res->base;
 	hw->size=(size_t)dev->res->length;
 	broken_page1=of_count_u8(&dev->of,"cavium,cn9900-broken-page1-regspace")>=0;
-	if(hw->size<SMMUV3_REG_SIZE||(!broken_page1&&hw->size<0x10000U+SMMUV3_REG_SIZE))return ERANGE;
-	hw->page1=broken_page1?hw->base:hw->base+0x10000U;
+	if((r=smmuv3_page1_layout(hw->size,broken_page1,&hw->page1_offset))!=0)return r;
+	hw->page1=hw->base+hw->page1_offset;
 	mutex_init(&hw->lock,"arm-smmu-v3");
 	spinlock_init(&hw->cmd_lock);
 	spinlock_init(&hw->evt_lock);

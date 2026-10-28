@@ -180,16 +180,32 @@ typedef struct smmuv3_domain{
 	arm_lpae_pgtable table;
 	uint64_t*context;
 	dma_addr_t context_dma;
+	uint64_t unmap_iova;
+	size_t unmap_size;
+	size_t unmap_done;
 	unsigned allocation_refs;
 	unsigned attach_refs;
 	uint16_t asid;
 }smmuv3_domain;
+
+typedef struct smmuv3_test_ops{
+	uint32_t(*read32)(void*context,uint32_t reg);
+	void(*write32)(void*context,uint32_t reg,uint32_t value);
+	void(*write64)(void*context,uint32_t reg,uint64_t value);
+	int(*dma_alloc)(void*context,size_t size,void**cpu,dma_addr_t*dma);
+	void(*dma_free)(void*context,size_t size,void*cpu,dma_addr_t dma);
+	void(*dma_sync)(
+		void*context,dma_addr_t dma,size_t size,dma_direction direction,
+		bool for_cpu
+	);
+}smmuv3_test_ops;
 
 struct smmuv3_hw{
 	device*dev;
 	uint8_t*base;
 	uint8_t*page1;
 	size_t size;
+	size_t page1_offset;
 	uint8_t sid_bits;
 	uint8_t oas_encoding;
 	uint64_t pa_mask;
@@ -216,15 +232,37 @@ struct smmuv3_hw{
 	unsigned irqs[SMMUV3_MAX_IRQS];
 	unsigned irq_count;
 	iommu_provider provider;
+	const smmuv3_test_ops*test_ops;
+	void*test_context;
 };
 
 extern uint32_t smmuv3_read(smmuv3_hw *hw,uint32_t reg);
 extern void smmuv3_write(smmuv3_hw *hw,uint32_t reg,uint32_t value);
 extern void smmuv3_writeq(smmuv3_hw *hw,uint32_t reg,uint64_t value);
+extern uint32_t smmuv3_page1_read(smmuv3_hw *hw,uint32_t reg);
+extern void smmuv3_page1_write(smmuv3_hw *hw,uint32_t reg,uint32_t value);
+extern void*smmuv3_dma_alloc(smmuv3_hw *hw,size_t size,dma_addr_t *dma);
+extern void smmuv3_dma_free(smmuv3_hw *hw,size_t size,void *cpu,dma_addr_t dma);
+extern void smmuv3_dma_sync(
+	smmuv3_hw *hw,dma_addr_t dma,size_t size,dma_direction direction,
+	bool for_cpu
+);
+extern int smmuv3_page1_layout(uint64_t size,bool broken,size_t *offset);
+extern int smmuv3_irq_layout(
+	fdt tree,int node,unsigned indices[2],unsigned *count,bool *combined
+);
+extern bool smmuv3_sid_bits_valid(unsigned bits);
+extern uint32_t smmuv3_cr1_config(void);
 extern int smmuv3_write_sync(smmuv3_hw *hw,uint32_t reg,uint32_t ack,uint32_t value);
 extern int smmuv3_update_gbpa(smmuv3_hw *hw,uint32_t set,uint32_t clear);
 extern uint32_t smmuv3_queue_mask(const smmuv3_queue *queue);
 extern uint32_t smmuv3_queue_entries(const smmuv3_queue *queue);
+extern uint32_t smmuv3_queue_advance(const smmuv3_queue *queue,uint32_t pointer);
+extern bool smmuv3_queue_full(
+	const smmuv3_queue *queue,uint32_t producer,uint32_t consumer
+);
+extern bool smmuv3_queue_empty(uint32_t producer,uint32_t consumer);
+extern bool smmuv3_queue_overflowed(uint32_t previous,uint32_t producer);
 extern int smmuv3_queue_alloc(smmuv3_hw *hw,smmuv3_queue *queue,unsigned log2_entries,unsigned dwords);
 extern void smmuv3_queue_free(smmuv3_hw *hw,smmuv3_queue *queue);
 extern bool smmuv3_cmdq_recover_locked(smmuv3_hw *hw,uint32_t raw_cons);
@@ -236,6 +274,14 @@ extern int smmuv3_lock(smmuv3_hw *hw);
 extern void smmuv3_init_abort_stes(uint64_t *stes,unsigned count);
 extern int smmuv3_alloc_stream_table(smmuv3_hw *hw);
 extern void smmuv3_free_stream_table(smmuv3_hw *hw);
+extern uint64_t*smmuv3_test_get_ste(smmuv3_hw *hw,uint32_t sid);
+extern int smmuv3_test_set_stream(smmuv3_domain *domain,uint32_t sid);
+extern int smmuv3_test_put_stream(smmuv3_hw *hw,uint32_t sid);
+extern int smmuv3_unmap_pending_begin(
+	smmuv3_domain *domain,uint64_t iova,size_t size,size_t done
+);
+extern size_t smmuv3_unmap_pending_finish(smmuv3_domain *domain,int flush_error);
+extern int smmuv3_hw_disable(smmuv3_hw *hw);
 extern void smmuv3_release_irqs(smmuv3_hw *hw);
 extern int smmuv3_setup_irqs(smmuv3_hw *hw);
 extern void smmuv3_release_clocks(smmuv3_hw *hw);

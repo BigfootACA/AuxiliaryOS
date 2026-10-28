@@ -16,6 +16,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/sync.h>
 #include<kernel/virtio/virtio.h>
+#include<kernel/soc/iommu.h>
 #include<platform.h>
 #include<kernel/virtio/virtio-internal.h>
 #include<kernel/core/device-handoff.h>
@@ -116,6 +117,13 @@ int virtio_negotiate_features(virtio_device*vdev,uint64_t wanted){
 	if(unlikely(!vdev->legacy&&!(features&BIT(VIRTIO_F_VERSION_1)))){
 		log_warn("virtio: device %u lacks VERSION_1 in negotiate (offered=0x%"FMT_H64")",vdev->device_id,vdev->device_features);
 		RET(ENOTSUP);
+	}
+	if(vdev->dev&&iommu_device_is_attached(vdev->dev)){
+		if(vdev->legacy||!(vdev->device_features&BIT(VIRTIO_F_ACCESS_PLATFORM))){
+			log_warn("virtio: device %u requires ACCESS_PLATFORM",vdev->device_id);
+			RET(ENOTSUP);
+		}
+		features|=BIT(VIRTIO_F_ACCESS_PLATFORM);
 	}
 	CHKRET(vdev->ops->set_features(vdev,features));
 	vdev->features=features;

@@ -5,6 +5,11 @@
 	#address-cells = <2>;
 	#size-cells = <2>;
 
+	test_intc: interrupt-controller {
+		#interrupt-cells = <1>;
+		interrupt-controller;
+	};
+
 	adreno-smmu@3da0000 {
 		compatible = "qcom,glymur-smmu-500", "qcom,adreno-smmu",
 			"qcom,smmu-500", "arm,mmu-500";
@@ -21,6 +26,10 @@
 	pcie-smmu@15480000 {
 		compatible = "arm,smmu-v3";
 		reg = <0 0x15480000 0 0x20000>;
+		interrupt-parent = <&test_intc>;
+		interrupts = <4>, <2>, <0>;
+		interrupt-names = "eventq", "cmdq-sync", "gerror";
+		dma-coherent;
 		#iommu-cells = <1>;
 	};
 
