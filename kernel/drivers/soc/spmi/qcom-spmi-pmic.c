@@ -87,8 +87,8 @@ static int pmic_load_revision(qcom_spmi_pmic_dev*pmic){
 	qcom_spmi_pmic*revision=&pmic->revision;
 	fdt tree=of_node_get_fdt(&pmic->dev->of);
 	int r;
-	/* No slave answering the first read at this SID: a PMIC the shared DT lists but this board does not fit. */
-	if((r=pmic_read_byte(pmic,PMIC_TYPE,&revision->type))!=0)return r==EIO?ENODEV:r;
+	/* A NACK on the first read means the shared DT lists a PMIC this board does not fit. */
+	if((r=pmic_read_byte(pmic,PMIC_TYPE,&revision->type))!=0)return r==ENXIO?ENODEV:r;
 	if(revision->type!=PMIC_TYPE_VALUE)return 0;
 	if((r=pmic_read_byte(pmic,PMIC_SUBTYPE,&revision->subtype))!=0)return r;
 	if((r=pmic_read_byte(pmic,PMIC_REV2,&revision->rev2))!=0)return r;
