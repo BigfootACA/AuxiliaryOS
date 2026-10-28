@@ -181,6 +181,7 @@ struct qcom_sdhci_variant{
 	const qcom_sdhci_offsets *offsets;
 	bool mci_removed;
 	bool restore_dll_config;
+	bool broken_64bit_dma;
 };
 
 typedef struct qcom_adma_desc{
@@ -305,6 +306,8 @@ static inline void qcom_core_write(qcom_sdhci *sdhci,unsigned reg,uint32_t value
 
 extern bool qcom_sdhci_dt_bool(device *dev,const char *name);
 extern device_mem *qcom_sdhci_resource_by_name(device *dev,const char *name,unsigned fallback);
+extern int qcom_sdhci_map_resources(device *dev,qcom_sdhci *sdhci);
+extern bool qcom_sdhci_use_adma64(const qcom_sdhci *sdhci);
 extern int qcom_sdhci_optional_gpio(device *dev,const char *name,gpio_desc **out);
 extern int qcom_sdhci_optional_regulator(device *dev,const char *name,regulator **out);
 extern int qcom_sdhci_get_clocks(qcom_sdhci *sdhci);

@@ -125,6 +125,8 @@ static int qcom_sdhci_work_selftest(void){
 	#define check(ok,what) do{if(ok)passed++;else{failed++;log_error("FAIL: %s",what);}}while(0)
 	if(!sdhci||!regs||!dma||!buffer){free(sdhci),free(regs),free(dma);if(buffer)mm_mem_free(buffer);return ENOMEM;}
 	sdhci->base=regs;
+	sdhci->host.name="sdhci-work-test";
+	sdhci->host.ops=&qcom_sdhci_mmc_ops;
 	spinlock_init(&sdhci->lock);
 	if((r=qcom_sdhci_init_work(sdhci))!=0){free(sdhci),free(regs),free(dma);mm_mem_free(buffer);return r;}
 	flags=spinlock_lock_irqsave(&interrupt_lock);
@@ -157,6 +159,7 @@ static int qcom_sdhci_work_selftest(void){
 		check(!sdhci_test_dma_init(dma),"attach a recording IOMMU to the DMA test device");
 		if(iommu_device_is_attached(&dma->consumer)){
 			sdhci->dev=&dma->consumer;
+			sdhci->host.dev=sdhci->dev;
 			sdhci->host.max_blk_size=512,sdhci->host.max_blk_count=64,sdhci->host.max_req_size=32768;
 			sdhci->adma=zalloc(QCOM_SDCC_ADMA_DESCS*sizeof(*sdhci->adma));
 			check(sdhci->adma!=NULL,"allocate ADMA descriptors for a valid transfer");
@@ -194,6 +197,82 @@ static int qcom_sdhci_work_selftest(void){
 					"late data IRQs neither complete nor unmap twice");
 			}
 			free(sdhci->adma);
+			sdhci->adma=NULL;
+			{
+				mmc_data data={.buf=buffer,.blocks=1,.blksz=512,.flags=MMC_DATA_READ};
+				unsigned calls=done.calls,maps=dma->maps,unmaps=dma->unmaps;
+				request.data=&data,command.opcode=17;
+				sdhci->adma64=true;
+				flags=spinlock_lock_irqsave(&interrupt_lock);
+				r=qcom_sdhci_request(&sdhci->host,&request);
+				spinlock_unlock_irqrestore(&interrupt_lock,flags);
+				check(!r,"accept a request without an ADMA descriptor ring");
+				if(!r){
+					flush_workqueue(sdhci->request_wq);
+					check(!sdhci->using_dma&&!sdhci->mapped&&
+					      dma->maps==maps&&sdhci->request==&request,
+						"a host without ADMA uses PIO without mapping data");
+					qcom_write32(sdhci,SDHCI_PRESENT_STATE,SDHCI_DATA_AVAILABLE);
+					qcom_write32(sdhci,SDHCI_INT_STATUS,
+						     SDHCI_INT_RESPONSE|SDHCI_INT_DATA_END);
+					flags=spinlock_lock_irqsave(&interrupt_lock);
+					(void)qcom_sdhci_hc_irq(0,sdhci);
+					spinlock_unlock_irqrestore(&interrupt_lock,flags);
+					flush_workqueue(sdhci->request_wq);
+					check(done.calls==calls+1&&!done.atomic&&!sdhci->request&&
+					      !sdhci->mapped&&dma->unmaps==unmaps,
+						"PIO completion releases the request without DMA");
+				}
+			}
+			request.data=NULL,command.opcode=13;
+			{
+				unsigned calls=done.calls;
+				r=qcom_sdhci_request(&sdhci->host,&request);
+				flush_workqueue(sdhci->request_wq);
+				qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_CRC);
+				flags=spinlock_lock_irqsave(&interrupt_lock);
+				(void)qcom_sdhci_hc_irq(0,sdhci);
+				spinlock_unlock_irqrestore(&interrupt_lock,flags);
+				flush_workqueue(sdhci->request_wq);
+				check(!r&&done.calls==calls+1&&!done.atomic&&
+				      command.error==EILSEQ&&!sdhci->request,
+					"a command CRC error completes exactly once");
+			}
+			{
+				mmc_data data={.buf=buffer,.blocks=1,.blksz=512,.flags=MMC_DATA_READ};
+				unsigned calls=done.calls;
+				request.data=&data,command.opcode=17;
+				data.error=0,command.error=0;
+				r=qcom_sdhci_request(&sdhci->host,&request);
+				flush_workqueue(sdhci->request_wq);
+				qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_DATA_TIMEOUT);
+				flags=spinlock_lock_irqsave(&interrupt_lock);
+				(void)qcom_sdhci_hc_irq(0,sdhci);
+				spinlock_unlock_irqrestore(&interrupt_lock,flags);
+				flush_workqueue(sdhci->request_wq);
+				check(!r&&done.calls==calls+1&&!done.atomic&&
+				      data.error==ETIMEDOUT&&!sdhci->request,
+					"a data timeout completes exactly once");
+			}
+			request.data=NULL,command.opcode=8;
+			mmc_request core_request={.cmd=&command};
+			check(!mmc_add_host(&sdhci->host),"register the SDCC test host");
+			r=mmc_submit_request(&sdhci->host,&core_request);
+			check(!r,"submit a core-owned request");
+			if(!r){
+				check(mmc_remove_host(&sdhci->host)==EBUSY,
+					"host removal rejects an in-flight request");
+				flush_workqueue(sdhci->request_wq);
+				qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_RESPONSE);
+				flags=spinlock_lock_irqsave(&interrupt_lock);
+				(void)qcom_sdhci_hc_irq(0,sdhci);
+				spinlock_unlock_irqrestore(&interrupt_lock,flags);
+				flush_workqueue(sdhci->request_wq);
+				check(!core_request.core_active,
+					"core request ownership ends at completion");
+				check(!mmc_remove_host(&sdhci->host),
+					"host removal succeeds after the request retires");
+			}
 			check(!iommu_detach_device(&dma->consumer),"detach the DMA device after all mappings retire");
 		}
 		if(dma->provider.registered)check(!device_unregister(dma->provider_dev),"remove the recording IOMMU provider");

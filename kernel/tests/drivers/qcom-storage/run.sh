@@ -19,7 +19,7 @@ usage(){
 	echo "usage: $0 dt --linux DIR --out DIR [--soc LIST]" >&2
 	echo "          [--posted-dir DIR] [--posted-repo DIR]" >&2
 	echo "       $0 qemu --build DIR --dt-dir DIR [--out DIR]" >&2
-	echo "          [--timeout SECONDS]" >&2
+	echo "          [--timeout SECONDS] [--selectors LIST]" >&2
 	exit 2
 }
 
@@ -266,6 +266,14 @@ qemu_boot(){
 			echo "QEMU $name strict device-tree test failed" >&2
 			return 1
 		fi
+	elif [ "$positive" = 2 ];then
+		if grep -aq "FAIL:" "$log"||
+			grep -aq "unknown driver self test:" "$log"||
+			! grep -aq " passed" "$log"||
+			! grep -aq "Powering off" "$log";then
+			echo "QEMU $name selector test failed" >&2
+			return 1
+		fi
 	else
 		if ! grep -aq \
 			'FAIL: strict device tree /tests/qcom-storage-missing/' \
@@ -281,7 +289,7 @@ qemu_boot(){
 }
 
 run_qemu(){
-	local build="" dt_dir="" out="" limit=300
+	local build="" dt_dir="" out="" limit=300 selectors=""
 	local qemu machine="virt,virtualization=off" accel cpu root initrd dtb log soc
 	local kernel base_initrd positive negative
 	while [ "$#" -gt 0 ];do
@@ -290,6 +298,7 @@ run_qemu(){
 			--dt-dir)dt_dir="${2:-}";shift 2;;
 			--out)out="${2:-}";shift 2;;
 			--timeout)limit="${2:-}";shift 2;;
+			--selectors)selectors="${2:-}";shift 2;;
 			*)usage;;
 		esac
 	done
@@ -359,6 +368,13 @@ run_qemu(){
 	positive="$positive qcom_storage_dt=/tests/qcom-storage"
 	qemu_boot strict "$positive" 1 "$limit" "$qemu" "$machine" "$accel" \
 		"$cpu" "$kernel" "$initrd" "$dtb" "$log"||exit 1
+	if [ -n "$selectors" ];then
+		log="$out/qemu-selectors.log"
+		positive="loglevel=6 kernel_only_test poweroff_after_test"
+		positive="$positive driver_selftest=$selectors"
+		qemu_boot selectors "$positive" 2 "$limit" "$qemu" "$machine" \
+			"$accel" "$cpu" "$kernel" "$initrd" "$dtb" "$log"||exit 1
+	fi
 	log="$out/qemu-missing.log"
 	negative="loglevel=6 kernel_only_test poweroff_after_test"
 	negative="$negative driver_selftest=qcom-storage-dt"

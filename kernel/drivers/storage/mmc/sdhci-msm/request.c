@@ -352,8 +352,7 @@ int qcom_sdhci_setup_adma(qcom_sdhci *sdhci)
 {
 	uint8_t control;
 	if(!(sdhci->caps&SDHCI_CAN_DO_ADMA2))return 0;
-	sdhci->adma64=!!(sdhci->caps&SDHCI_CAN_64BIT);
-	if(of_is_compatible(&sdhci->dev->of,"qcom,msm8916-sdhci"))sdhci->adma64=false;
+	sdhci->adma64=qcom_sdhci_use_adma64(sdhci);
 	sdhci->descriptor_size=sdhci->adma64?12U:8U;
 	sdhci->adma=dma_alloc_coherent(sdhci->dev,QCOM_SDCC_ADMA_DESCS*sizeof(*sdhci->adma),&sdhci->adma_dma);
 	if(!sdhci->adma){
@@ -365,4 +364,10 @@ int qcom_sdhci_setup_adma(qcom_sdhci *sdhci)
 	control|=sdhci->adma64?SDHCI_CTRL_ADMA64:SDHCI_CTRL_ADMA32;
 	qcom_write8(sdhci,SDHCI_HOST_CONTROL,control);
 	return 0;
+}
+
+bool qcom_sdhci_use_adma64(const qcom_sdhci *sdhci)
+{
+	if(!sdhci||!sdhci->variant||sdhci->variant->broken_64bit_dma)return false;
+	return !!(sdhci->caps&SDHCI_CAN_64BIT);
 }

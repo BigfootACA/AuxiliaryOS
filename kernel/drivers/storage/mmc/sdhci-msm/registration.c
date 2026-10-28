@@ -48,6 +48,11 @@ static const qcom_sdhci_variant qcom_v4_variant={
 	.offsets=&qcom_v4_offsets,
 };
 
+static const qcom_sdhci_variant qcom_v4_msm8916_variant={
+	.offsets=&qcom_v4_offsets,
+	.broken_64bit_dma=true,
+};
+
 static const qcom_sdhci_variant qcom_v5_variant={
 	.offsets=&qcom_v5_offsets,
 	.mci_removed=true,
@@ -100,6 +105,28 @@ static int qcom_read_max_frequency(device *dev, uint32_t *frequency)
 
 static int qcom_remove(device *dev);
 
+int qcom_sdhci_map_resources(device *dev,qcom_sdhci *sdhci)
+{
+	device_mem *host_resource;
+	device_mem *core_resource;
+	if(!dev||!sdhci||!sdhci->variant||!sdhci->variant->offsets)return EINVAL;
+	sdhci->offsets=sdhci->variant->offsets;
+	host_resource=qcom_sdhci_resource_by_name(dev,"hc",0);
+	if(!host_resource)return ENOENT;
+	if(host_resource->length<SDHCI_HOST_VERSION+2U)return ERANGE;
+	sdhci->base=(uint8_t *)(uintptr_t)host_resource->base;
+	if(sdhci->variant->mci_removed){
+		if(host_resource->length<sdhci->offsets->dll_usr_ctl+4U)return ERANGE;
+		sdhci->core_base=sdhci->base;
+	}else{
+		core_resource=qcom_sdhci_resource_by_name(dev,"core",1);
+		if(!core_resource)return ENOENT;
+		if(core_resource->length<sdhci->offsets->ddr_config+4U)return ERANGE;
+		sdhci->core_base=(uint8_t *)(uintptr_t)core_resource->base;
+	}
+	return 0;
+}
+
 /* Stops ADMA with the CMD and DATA line resets; a pending request is unsafe. */
 static int qcom_handoff_stop(device *dev)
 {
@@ -130,7 +157,6 @@ static int qcom_probe(device *dev)
 {
 	qcom_sdhci *sdhci;
 	device_mem *host_resource;
-	device_mem *core_resource;
 	irq_type hc_type=IRQ_TYPE_NONE;
 	irq_type pwr_type=IRQ_TYPE_NONE;
 	uint32_t bus_width=4U;
@@ -147,18 +173,8 @@ static int qcom_probe(device *dev)
 	sdhci->host.dev=dev;
 	sdhci->variant=dev->of.match->data;
 	if(!sdhci->variant||!sdhci->variant->offsets)return ENODEV;
-	sdhci->offsets=sdhci->variant->offsets;
 	host_resource=qcom_sdhci_resource_by_name(dev,"hc",0);
-	if(!host_resource||host_resource->length<SDHCI_HOST_VERSION+2U)return ERANGE;
-	sdhci->base=(uint8_t *)(uintptr_t)host_resource->base;
-	if(sdhci->variant->mci_removed){
-		if(host_resource->length<sdhci->offsets->dll_usr_ctl+4U)return ERANGE;
-		sdhci->core_base=sdhci->base;
-	}else{
-		core_resource=qcom_sdhci_resource_by_name(dev,"core",1);
-		if(!core_resource||core_resource->length<sdhci->offsets->ddr_config+4U)return ERANGE;
-		sdhci->core_base=(uint8_t *)(uintptr_t)core_resource->base;
-	}
+	if((r=qcom_sdhci_map_resources(dev,sdhci)))goto fail;
 	spinlock_init(&sdhci->lock);
 	spinlock_init(&sdhci->pwr_lock);
 	if((r=qcom_sdhci_get_reset(sdhci)))goto fail;
@@ -299,7 +315,7 @@ static of_match qcom_sdhci_of_match[]={
 	OF_MATCH("qcom,ipq4019-sdhci",&qcom_v4_variant),
 	OF_MATCH("qcom,ipq8074-sdhci",&qcom_v4_variant),
 	OF_MATCH("qcom,msm8226-sdhci",&qcom_v4_variant),
-	OF_MATCH("qcom,msm8916-sdhci",&qcom_v4_variant),
+	OF_MATCH("qcom,msm8916-sdhci",&qcom_v4_msm8916_variant),
 	OF_MATCH("qcom,msm8953-sdhci",&qcom_v4_variant),
 	OF_MATCH("qcom,msm8974-sdhci",&qcom_v4_variant),
 	OF_MATCH("qcom,msm8976-sdhci",&qcom_v4_variant),
