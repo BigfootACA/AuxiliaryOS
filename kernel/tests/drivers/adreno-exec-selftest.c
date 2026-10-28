@@ -16,6 +16,8 @@ typedef struct model{
 	uint32_t*regs;
 	uint64_t time;
 	unsigned commands,power_votes,secure_calls,zap_calls,zap_stops,resets,releases,bad,rscc_wakes,fault_reports,bus_clears;
+	unsigned zap_resumes;
+	bool allow_zap_stop;
 	bool drop_ack,drop_fence,reject_power,reject_secure,reject_ack,hold_ring,rscc_sleep,bus_halted;
 	unsigned ack_mode;
 	bool dirty_2d;
@@ -47,8 +49,10 @@ static int secure(void*context){
 }
 static int zap(void*context,bool on){
 	model*m=context;
-	if(on)m->zap_calls++;
-	else m->zap_stops++;
+	if(on){if(m->exec.zap_on)m->zap_resumes++;else m->zap_calls++;}else{
+		m->zap_stops++;
+		if(!m->allow_zap_stop){m->bad++;return EPERM;}
+	}
 	return 0;
 }
 static int reset(void*context){model*m=context;m->regs[AD_GMU_PWR_STATUS]=3U;m->resets++;return 0;}
@@ -455,13 +459,17 @@ static int adreno_exec_selftest(void){
 	REQUIRE(!adreno_exec_recover(&m->exec)&&m->resets&&m->exec.recoveries==1U&&m->bus_clears==2U,
 		"collapse and reboot the GMU during task-context recovery");
 	REQUIRE(m->rscc_wakes==1U,"wake the RSC after an acknowledged sleep during recovery");
+	REQUIRE(m->zap_calls==1U&&m->zap_resumes==1U&&!m->zap_stops,
+		"resume the authenticated zap PAS across forced recovery without shutdown");
 	REQUIRE(adreno_exec_wait(&m->exec,other,1U)==EIO,"keep the failed fence failed after recovery");
 	REQUIRE(!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U)&&fence>other,
 		"use a new sequence after recovery");
 	REQUIRE(!adreno_exec_stop(&m->exec)&&!m->power_votes&&m->regs[AD_GMU_RESET]==1U,
 		"halt CP and CM3 and observe GX collapse before dropping power");
+	m->allow_zap_stop=true;
 	REQUIRE(!adreno_exec_handoff(&m->exec)&&m->releases==1U,
 		"release translation only after hardware stop");
+	m->allow_zap_stop=false;
 	REQUIRE(!adreno_exec_start(&m->exec)&&!adreno_exec_stop(&m->exec)&&m->bus_clears==3U,
 		"repeat the full boot-to-stop sequence after a retained bus halt");
 	REQUIRE(!adreno_exec_start(&m->exec),"restart the command processor for timeout retirement");
@@ -493,6 +501,10 @@ static int adreno_exec_selftest(void){
 	m->regs[AD_GMU_BUSY]=0U;
 	REQUIRE(!adreno_exec_start(&m->exec)&&!adreno_exec_stop(&m->exec),
 		"boot again after each failed-start cleanup");
+	m->allow_zap_stop=true;
+	REQUIRE(!adreno_exec_zap_release(&m->exec),
+		"release PAS before constructing a device without zap firmware");
+	m->allow_zap_stop=false;
 	m->cfg.zap=false;
 	m->regs[AD_RBBM_SECVID_TRUST_CNTL]=UINT32_MAX;
 	unsigned zap_calls=m->zap_calls,zap_stops=m->zap_stops;

@@ -96,7 +96,9 @@ int adreno_native_aperture(void*context){
 	if(error)return error;
 	if((error=iommu_device_context_bank(gpu->gmu->dev,&gmu_bank)))return error;
 	dev_info(gpu->dev,"GPU context %u; GMU context %u",bank,gmu_bank);
-	return qcom_scm_set_gpu_smmu_aperture(bank);
+	error=qcom_scm_set_gpu_smmu_aperture(bank);
+	if(!error)dev_info(gpu->dev,"GPU SMMU aperture configured");
+	return error;
 }
 int adreno_native_secure(void*context){
 	int error=adreno_native_aperture(context);
@@ -106,10 +108,22 @@ int adreno_native_secure(void*context){
 int adreno_native_zap(void*context,bool on){
 	adreno_platform*gpu=context;
 	int error;
-	if(gpu->zap_remote)return on?remoteproc_boot(gpu->zap_remote):remoteproc_shutdown(gpu->zap_remote);
-	if(!on)return qcom_scm_pas_shutdown(13U);
-	error=qcom_mdt_pas_load(&gpu->zap,gpu->fw[3],gpu->zap_name,gpu->zap_memory,&gpu->zap_relocation);
-	return error?:qcom_scm_pas_prepare_and_auth_reset(&gpu->zap);
+	if(!on)return gpu->zap_remote?
+		remoteproc_shutdown(gpu->zap_remote):qcom_scm_pas_shutdown(13U);
+	if(gpu->exec.zap_on){
+		if(!gpu->config.info->zap_resume)return 0;
+		error=qcom_scm_set_remote_state(0U,13U);
+		if(!error)dev_info(gpu->dev,"GPU zap PAS resumed");
+		return error;
+	}
+	if(gpu->zap_remote)error=remoteproc_boot(gpu->zap_remote);
+	else{
+		error=qcom_mdt_pas_load(&gpu->zap,gpu->fw[3],gpu->zap_name,
+			gpu->zap_memory,&gpu->zap_relocation);
+		if(!error)error=qcom_scm_pas_prepare_and_auth_reset(&gpu->zap);
+	}
+	if(!error)dev_info(gpu->dev,"GPU zap PAS loaded");
+	return error;
 }
 
 int adreno_firmware_get(adreno_platform*gpu,unsigned index,const char*name){

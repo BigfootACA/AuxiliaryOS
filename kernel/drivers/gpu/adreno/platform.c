@@ -108,8 +108,10 @@ static bool handoff_owns(device_handoff_participant*participant,void*prepared,de
 }
 static int handoff_stop(device_handoff_participant*participant,void*prepared){
 	adreno_platform*gpu=prepared;
+	int error;
 	(void)participant;
 	if(gpu->drain_stage!=ADRENO_DRAIN_DONE||gpu->exec.power_on)return EBUSY;
+	if(gpu->exec.zap_on&&(error=adreno_exec_zap_release(&gpu->exec)))return error;
 	__atomic_store_n(&gpu->dev->dma_stopped,true,__ATOMIC_RELEASE);
 	__atomic_store_n(&gpu->gmu->dev->dma_stopped,true,__ATOMIC_RELEASE);
 	return adreno_native_release(gpu);
@@ -188,6 +190,7 @@ static int gpu_remove(device*dev){
 		error=adreno_exec_stop(&gpu->exec);
 		if(error&&gpu->exec.power_on)error=adreno_exec_abort(&gpu->exec);
 		if(error)return error;
+		if((error=adreno_exec_zap_release(&gpu->exec)))return error;
 	}
 	if((error=stop_irqs(gpu)))return error;
 	if((error=adreno_resources_put(gpu)))return error;

@@ -103,6 +103,7 @@ extern int adreno_exec_start(adreno_exec*exec);
 extern int adreno_exec_stop(adreno_exec*exec);
 extern int adreno_exec_abort(adreno_exec*exec);
 extern int adreno_exec_handoff(adreno_exec*exec);
+extern int adreno_exec_zap_release(adreno_exec*exec);
 extern int adreno_exec_recover(adreno_exec*exec);
 extern bool adreno_exec_irq(adreno_exec*exec);
 extern int adreno_exec_nop(adreno_exec*exec,uint32_t*fence);

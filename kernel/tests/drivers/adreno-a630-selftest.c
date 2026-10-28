@@ -9,7 +9,8 @@ typedef struct model{
 	adreno_exec_config cfg;
 	uint32_t*regs,pdc[0x1600],seq[1024];
 	unsigned power,commands,bad,blits,ack_mode,secure_calls,cp_starts;
-	bool reject_secure;
+	unsigned zap_loads,zap_resumes,zap_stops;
+	bool reject_secure,reject_resume,allow_zap_stop;
 	uint64_t time;
 }model;
 static unsigned passed,failed;
@@ -33,7 +34,17 @@ static int secure(void*context){
 	m->secure_calls++;
 	return m->reject_secure?EACCES:0;
 }
-static int zap(void*context,bool on){(void)context;(void)on;return 0;}
+static int zap(void*context,bool on){
+	model*m=context;
+	if(!on){
+		m->zap_stops++;
+		if(!m->allow_zap_stop){m->bad++;return EPERM;}
+		return 0;
+	}
+	if(m->exec.zap_on){m->zap_resumes++;return m->reject_resume?EIO:0;}
+	m->zap_loads++;
+	return 0;
+}
 static uint64_t now(void*context){return ((model*)context)->time;}
 static void progress(void*context){((model*)context)->time++;}
 static void hfi(model*m){
@@ -201,9 +212,10 @@ static int adreno_a630_selftest(void){
 			{.base=(void*)m->seq,.offset=0x440000U,.size=sizeof(m->seq)}},
 		.rscc=0x23400U,.pdc=0x100000U,.pdc_seq=0x110000U,.emulated=true,
 		.gx_count=2U,.cx_count=2U,.gx={{0},{1U,1U,200000U}},.cx={{0},{1U,1U,200000U}},
-		.bw_table=bw,.bw_words=ARRAY_SIZE(bw),.chipid=0x06030200U};
+		.bw_table=bw,.bw_words=ARRAY_SIZE(bw),.chipid=0x06030200U,.zap=true};
 	REQUIRE(m->cfg.info&&m->cfg.info->hfi_version==1U&&
-		m->cfg.info->backend==&adreno_gen6_backend&&adreno_info_lookup(0x06030001U),
+		m->cfg.info->zap_resume&&m->cfg.info->backend==&adreno_gen6_backend&&
+		adreno_info_lookup(0x06030001U),
 		"select A630 revisions and legacy firmware protocol from the catalog");
 	REQUIRE(!memory(&m->cfg.hfi,16384U,0x60010000U)&&!memory(&m->cfg.debug,16384U,0x60020000U)&&
 		!memory(&m->cfg.log,16384U,0x60030000U)&&!memory(&m->cfg.sqe,4096U,0x1000000U)&&
@@ -212,7 +224,7 @@ static int adreno_a630_selftest(void){
 	REQUIRE(!adreno_exec_init(&m->exec,&m->cfg),"validate the legacy backend configuration");
 	error=adreno_exec_start(&m->exec);
 	REQUIRE(!error&&!m->bad&&m->commands==5U&&m->power&&m->secure_calls==1U&&m->cp_starts==1U&&
-		m->regs[A6_CP_SQE_CNTL]==1U&&
+		m->regs[A6_CP_SQE_CNTL]==1U&&m->zap_loads==1U&&!m->zap_resumes&&!m->zap_stops&&
 		!m->regs[AD_CP_SQE_CNTL]&&m->seq[0]==0xfebea1e1U&&m->regs[0xb604U]==4U,
 		"start GMU and CP with legacy ACKs omitting returned size/type");
 	REQUIRE(!adreno_exec_nop(&m->exec,&sequence)&&!adreno_exec_wait(&m->exec,sequence,10U)&&
@@ -239,15 +251,33 @@ static int adreno_a630_selftest(void){
 	m->ack_mode=0U;
 	REQUIRE(!adreno_exec_stop(&m->exec)&&!m->power&&m->exec.sleeping,
 		"drain A630 and put its RSC into sleep before dropping power");
+	check(m->exec.zap_on&&m->zap_loads==1U&&!m->zap_stops,
+		"retain authenticated PAS across normal GPU collapse");
 	m->regs[AD_GMU_DTCM+0xff8U]=0x20010005U;
 	REQUIRE(!adreno_exec_start(&m->exec)&&!m->bad&&m->commands==15U&&
-		m->secure_calls==2U&&m->cp_starts==2U,
+		m->secure_calls==2U&&m->cp_starts==2U&&m->zap_loads==1U&&m->zap_resumes==1U,
 		"wake RSC and GX before secure aperture programming on restart");
 	check(!adreno_exec_stop(&m->exec)&&!m->power,"stop a restarted legacy backend");
 	m->reject_secure=true;
 	check(adreno_exec_start(&m->exec)==EACCES&&!m->bad&&!m->power&&
-		!m->exec.power_on&&m->secure_calls==3U&&m->cp_starts==2U,
+		!m->exec.power_on&&m->secure_calls==3U&&m->cp_starts==2U&&
+		m->exec.zap_on&&!m->zap_stops,
 		"unwind a secure aperture failure after wake without starting CP");
+	m->reject_secure=false;
+	m->reject_resume=true;
+	check(adreno_exec_start(&m->exec)==EIO&&!m->bad&&!m->power&&m->exec.zap_on&&
+		m->zap_loads==1U&&m->zap_resumes==2U&&!m->zap_stops,
+		"preserve loaded PAS after a failed resume without reloading or shutting it down");
+	m->reject_resume=false;
+	REQUIRE(!adreno_exec_start(&m->exec)&&!m->bad&&m->zap_loads==1U&&m->zap_resumes==3U&&
+		adreno_exec_zap_release(&m->exec)==EBUSY&&!m->zap_stops,
+		"resume the retained PAS and refuse teardown while GPU is powered");
+	REQUIRE(!adreno_exec_stop(&m->exec)&&m->exec.zap_on&&!m->zap_stops,
+		"keep PAS loaded through repeated runtime stop");
+	m->allow_zap_stop=true;
+	check(!adreno_exec_zap_release(&m->exec)&&!m->exec.zap_on&&m->zap_stops==1U&&
+		!adreno_exec_zap_release(&m->exec)&&m->zap_stops==1U,
+		"release PAS only at explicit final teardown and make release idempotent");
 out:
 	if(m->exec.power_on)(void)adreno_exec_abort(&m->exec);
 	adreno_mem*mem[]={&m->cfg.hfi,&m->cfg.debug,&m->cfg.log,&m->cfg.sqe,&m->cfg.ring,&m->cfg.memstore};

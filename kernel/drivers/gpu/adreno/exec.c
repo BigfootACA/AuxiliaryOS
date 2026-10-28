@@ -241,10 +241,6 @@ static int shutdown(adreno_exec*exec,bool force){
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
 	int gmu_error=adreno_gmu_stop(exec,force);
 	if(gmu_error&&!force)return gmu_error;
-	if(exec->zap_on){
-		if((error=exec->config->ops->zap(exec->config->context,false))!=0)return gmu_error?:error;
-		exec->zap_on=false;
-	}
 	if((error=exec->config->ops->power(exec->config->context,false))!=0)return gmu_error?:error;
 	exec->power_on=false,exec->state=ADRENO_EXEC_STOPPED;
 	return gmu_error;
@@ -256,11 +252,28 @@ static int recover(adreno_exec*exec){
 	exec->recoveries++;
 	return start(exec);
 }
+static int zap_release(adreno_exec*exec){
+	int error;
+	if(exec->power_on)return EBUSY;
+	if(!exec->zap_on)return 0;
+	error=exec->config->ops->zap(exec->config->context,false);
+	if(!error)exec->zap_on=false;
+	return error;
+}
+int adreno_exec_zap_release(adreno_exec*exec){
+	int error;
+	if(!exec||!exec->config)return EINVAL;
+	mutex_lock_uninterruptible(&exec->lock);
+	error=zap_release(exec);
+	mutex_unlock(&exec->lock);
+	return error;
+}
 int adreno_exec_handoff(adreno_exec*exec){
 	int error;
 	if(!exec||!exec->config)return EINVAL;
 	mutex_lock_uninterruptible(&exec->lock);
 	error=shutdown(exec,false);
+	if(!error)error=zap_release(exec);
 	if(!error)error=exec->config->ops->release(exec->config->context);
 	mutex_unlock(&exec->lock);
 	return error;
