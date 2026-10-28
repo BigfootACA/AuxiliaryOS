@@ -13,6 +13,9 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<kernel/core/driver.h>
+#include<kernel/power/regulator.h>
+#include<kernel/soc/spmi.h>
 
 #define SPMI_REG_REV_INF 0xffffffffU
 
@@ -127,6 +130,8 @@ enum spmi_regulator_ops_id{
 	SPMI_REGULATOR_OPS_HFS430,
 	SPMI_REGULATOR_OPS_HFSMPS,
 	SPMI_REGULATOR_OPS_ULT_LDO,
+	SPMI_REGULATOR_OPS_ULT_LO_SMPS,
+	SPMI_REGULATOR_OPS_ULT_HO_SMPS,
 };
 
 enum spmi_common_regulator_registers{
@@ -282,6 +287,10 @@ struct spmi_regulator{
 	const char*name;
 	uint16_t base;
 	struct spmi_regulator_io io;
+	device*dev;
+	spmi_device spmi;
+	regulator_desc desc;
+	regulator_dev*rdev;
 	const struct spmi_voltage_set_points*set_points;
 	enum spmi_regulator_logical_type logical_type;
 	enum spmi_regulator_ops_id ops;
@@ -289,6 +298,28 @@ struct spmi_regulator{
 	unsigned n_voltages;
 	int slew_rate;
 };
+
+#define SPMI_REG_MAX_RAILS 32U
+
+struct spmi_regulator_rail{
+	const char*name;
+	uint16_t base;
+	const char*supply;
+	uint16_t force_type;
+};
+
+struct spmi_regulator_table{
+	const struct spmi_regulator_rail*rails;
+	size_t num_rails;
+};
+
+typedef struct spmi_regulator_data{
+	device*dev;
+	spmi_device spmi;
+	const struct spmi_regulator_table*table;
+	size_t count;
+	struct spmi_regulator*rails[SPMI_REG_MAX_RAILS];
+}spmi_regulator_data;
 
 extern const struct spmi_regulator_mapping*spmi_regulator_mappings;
 extern const size_t spmi_regulator_mapping_count;
@@ -321,5 +352,7 @@ extern int spmi_regulator_map_voltage(
 	struct spmi_regulator*vreg,int min_uV,int max_uV
 );
 extern int spmi_regulator_slew_rate(struct spmi_regulator*vreg);
+extern int qcom_spmi_regulator_core_probe(device*dev);
+extern int qcom_spmi_regulator_core_remove(device*dev);
 
 #endif

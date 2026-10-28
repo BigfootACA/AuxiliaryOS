@@ -6,9 +6,14 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<stdio.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/driver.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/soc/spmi.h>
 #include"../../drivers/power/regulator/qcom/qcom-spmi-regulator/spmi-regulator.h"
 
 #define SPMI_TEST_PAGE_SIZE 0x100U
@@ -463,12 +468,535 @@ static void spmi_test_slew(void){
 		"unsupported type leaves the slew rate untouched");
 }
 
+#define SPMI_TEST_MAX_SIDS 16U
+#define SPMI_TEST_MAX_REGS 192U
+#define SPMI_TEST_TREE_SIZE 8192U
+
+struct spmi_test_reg{
+	uint16_t addr;
+	uint8_t value;
+};
+
+struct spmi_test_sid{
+	struct spmi_test_reg regs[SPMI_TEST_MAX_REGS];
+	unsigned count;
+};
+
+struct spmi_test_ctrl{
+	spmi_controller controller;
+	struct spmi_test_sid sids[SPMI_TEST_MAX_SIDS];
+	bool fail_read;
+	bool fail_write;
+	int fail_sid;
+	unsigned reads;
+	unsigned writes;
+};
+
+static int spmi_test_ctrl_fail(struct spmi_test_ctrl*fake,uint8_t sid){
+	if(sid>=SPMI_TEST_MAX_SIDS)return EINVAL;
+	if(fake->fail_sid>=0&&fake->fail_sid==sid)return EIO;
+	return 0;
+}
+
+static struct spmi_test_reg*spmi_test_ctrl_lookup(
+	struct spmi_test_ctrl*fake,uint8_t sid,uint16_t addr,bool create
+){
+	struct spmi_test_sid*state;
+	if(sid>=SPMI_TEST_MAX_SIDS)return NULL;
+	state=&fake->sids[sid];
+	for(unsigned i=0;i<state->count;i++)
+		if(state->regs[i].addr==addr)return &state->regs[i];
+	if(!create||state->count>=SPMI_TEST_MAX_REGS)return NULL;
+	state->regs[state->count].addr=addr;
+	state->regs[state->count].value=0;
+	return &state->regs[state->count++];
+}
+
+static int spmi_test_ctrl_read(
+	spmi_controller*controller,uint8_t opcode,uint8_t sid,
+	uint16_t address,uint8_t*buffer,size_t length
+){
+	struct spmi_test_ctrl*fake=(struct spmi_test_ctrl*)controller;
+	int r;
+	(void)opcode;
+	if(fake->fail_read)return EIO;
+	if((r=spmi_test_ctrl_fail(fake,sid)))return r;
+	for(size_t i=0;i<length;i++){
+		struct spmi_test_reg*reg=spmi_test_ctrl_lookup(fake,sid,
+			(uint16_t)(address+i),false);
+		buffer[i]=reg?reg->value:0;
+	}
+	fake->reads++;
+	return 0;
+}
+
+static int spmi_test_ctrl_write(
+	spmi_controller*controller,uint8_t opcode,uint8_t sid,
+	uint16_t address,const uint8_t*buffer,size_t length
+){
+	struct spmi_test_ctrl*fake=(struct spmi_test_ctrl*)controller;
+	int r;
+	(void)opcode;
+	if(fake->fail_write)return EIO;
+	if((r=spmi_test_ctrl_fail(fake,sid)))return r;
+	for(size_t i=0;i<length;i++){
+		struct spmi_test_reg*reg=spmi_test_ctrl_lookup(fake,sid,
+			(uint16_t)(address+i),true);
+		if(!reg)return ENOSPC;
+		reg->value=buffer[i];
+	}
+	fake->writes++;
+	return 0;
+}
+
+static const spmi_controller_ops spmi_test_ctrl_ops={
+	.read=spmi_test_ctrl_read,
+	.write=spmi_test_ctrl_write,
+};
+
+static void spmi_test_ctrl_set(
+	struct spmi_test_ctrl*fake,uint8_t sid,uint16_t addr,uint8_t value
+){
+	struct spmi_test_reg*reg=spmi_test_ctrl_lookup(fake,sid,addr,true);
+	if(reg)reg->value=value;
+}
+
+static uint8_t spmi_test_ctrl_get(
+	struct spmi_test_ctrl*fake,uint8_t sid,uint16_t addr
+){
+	struct spmi_test_reg*reg=spmi_test_ctrl_lookup(fake,sid,addr,false);
+	return reg?reg->value:0;
+}
+
+static void spmi_test_ctrl_version(
+	struct spmi_test_ctrl*fake,uint8_t sid,uint16_t base,
+	uint8_t revision,uint8_t type,uint8_t subtype
+){
+	spmi_test_ctrl_set(fake,sid,(uint16_t)(base+
+		SPMI_COMMON_REG_DIG_MAJOR_REV),revision);
+	spmi_test_ctrl_set(fake,sid,(uint16_t)(base+SPMI_COMMON_REG_TYPE),type);
+	spmi_test_ctrl_set(fake,sid,(uint16_t)(base+SPMI_COMMON_REG_SUBTYPE),
+		subtype);
+}
+
+typedef struct spmi_test_fixture{
+	uint8_t storage[SPMI_TEST_TREE_SIZE];
+	fdt tree;
+	int controller_node;
+	struct spmi_test_ctrl*fake;
+	bool controller_registered;
+	device*devices[4];
+	unsigned device_count;
+}spmi_test_fixture;
+
+extern driver qcom_spmi_regulator_driver;
+
+static const of_match*spmi_test_driver_match(const char*compatible){
+	for(const of_match*match=qcom_spmi_regulator_driver.of;
+	    match&&match->compatible;match++)
+		if(!strcmp(match->compatible,compatible))return match;
+	return NULL;
+}
+
+static int spmi_test_fixture_init(spmi_test_fixture*fixture){
+	int root;
+	memset(fixture,0,sizeof(*fixture));
+	if(fdt_create_empty_tree(fixture->storage,
+	   sizeof(fixture->storage))!=0)return ENOMEM;
+	fixture->tree=fixture->storage;
+	if((root=fdt_path_offset(fixture->tree,"/"))<0)return EINVAL;
+	fixture->controller_node=fdt_add_subnode(fixture->tree,root,"spmi");
+	if(fixture->controller_node<0)return -fixture->controller_node;
+	if(fdt_setprop_string(fixture->tree,fixture->controller_node,
+	   "compatible","qcom,spmi-pmic-arb"))return EINVAL;
+	if(fdt_setprop_u32(fixture->tree,fixture->controller_node,
+	   "#address-cells",1))return EINVAL;
+	return fdt_setprop_u32(fixture->tree,fixture->controller_node,
+		"#size-cells",0)?EINVAL:0;
+}
+
+static int spmi_test_fixture_controller(
+	spmi_test_fixture*fixture,struct spmi_test_ctrl*fake
+){
+	memset(fake,0,sizeof(*fake));
+	fake->fail_sid=-1;
+	fake->controller.dev=fixture->device_count?
+		fixture->devices[0]:NULL;
+	fake->controller.node=(of_node){
+		.fdt=&fixture->tree,
+		.node=fixture->controller_node,
+	};
+	fake->controller.ops=&spmi_test_ctrl_ops;
+	fake->controller.max_transfer=8;
+	fixture->fake=fake;
+	if(spmi_controller_register(&fake->controller))return EIO;
+	fixture->controller_registered=true;
+	return 0;
+}
+
+static int spmi_test_fixture_add_pmic(
+	spmi_test_fixture*fixture,uint32_t sid,const char*compatible,
+	device*dev,int*node_out
+){
+	char name[16];
+	int pmic,regs;
+	snprintf(name,sizeof(name),"pmic@%u",sid);
+	if((pmic=fdt_add_subnode(fixture->tree,fixture->controller_node,
+	   name))<0)return -pmic;
+	if(fdt_setprop_u32(fixture->tree,pmic,"reg",sid))return EINVAL;
+	if(fdt_setprop_u32(fixture->tree,pmic,"#address-cells",1))
+		return EINVAL;
+	if(fdt_setprop_u32(fixture->tree,pmic,"#size-cells",0))return EINVAL;
+	if((regs=fdt_add_subnode(fixture->tree,pmic,"regulators"))<0)
+		return -regs;
+	if(fdt_setprop_string(fixture->tree,regs,"compatible",compatible))
+		return EINVAL;
+	memset(dev,0,sizeof(*dev));
+	dev->of=(of_node){
+		.match=(of_match*)spmi_test_driver_match(compatible),
+		.fdt=&fixture->tree,
+		.node=regs,
+	};
+	dev->data=zalloc(qcom_spmi_regulator_driver.data_size);
+	if(!dev->data)return ENOMEM;
+	fixture->devices[fixture->device_count++]=dev;
+	if(node_out)*node_out=regs;
+	return 0;
+}
+
+static int spmi_test_fixture_add_rail(
+	spmi_test_fixture*fixture,int regs,const char*name,
+	const char*regulator_name,bool enabled
+){
+	int node=fdt_add_subnode(fixture->tree,regs,name);
+	if(node<0)return -node;
+	if(fdt_setprop_string(fixture->tree,node,"regulator-name",
+	   regulator_name))return EINVAL;
+	if(!enabled&&fdt_setprop_string(fixture->tree,node,"status",
+	   "disabled"))return EINVAL;
+	return 0;
+}
+
+static void spmi_test_fixture_destroy(spmi_test_fixture*fixture){
+	if(fixture->controller_registered){
+		spmi_controller_unregister(&fixture->fake->controller);
+		fixture->controller_registered=false;
+	}
+	for(unsigned i=0;i<fixture->device_count;i++){
+		free(fixture->devices[i]->data);
+		fixture->devices[i]->data=NULL;
+	}
+	fixture->device_count=0;
+}
+
+static struct spmi_regulator*spmi_test_rail(
+	spmi_regulator_data*data,const char*name
+){
+	for(size_t i=0;i<data->count;i++)
+		if(!strcmp(data->rails[i]->name,name))return data->rails[i];
+	return NULL;
+}
+
+static void spmi_test_fixture_refresh(
+	spmi_test_fixture*fixture,device*dev,const char*path
+){
+	int node=fdt_path_offset(fixture->tree,path);
+	if(node>=0)dev->of.node=node;
+}
+
+static void spmi_test_driver_tables(void){
+	const of_match*match=spmi_test_driver_match("qcom,pm8916-regulators");
+	const struct spmi_regulator_table*table=match?match->data:NULL;
+	check(match&&table,"match the PM8916 SPMI regulator table");
+	check(table&&table->num_rails==22,
+		"PM8916 exposes 22 SPMI regulator entries");
+	if(table&&table->num_rails==22){
+		check(!strcmp(table->rails[0].name,"s1")&&
+		      table->rails[0].base==0x1400&&
+		      !strcmp(table->rails[0].supply,"vdd_s1"),
+			"PM8916 s1 base and supply");
+		check(!strcmp(table->rails[21].name,"l18")&&
+		      table->rails[21].base==0x5100&&
+		      !strcmp(table->rails[21].supply,
+			"vdd_l9_l10_l12_l13_l17_l18"),
+			"PM8916 l18 base and shared supply");
+	}
+	match=spmi_test_driver_match("qcom,pm8005-regulators");
+	table=match?match->data:NULL;
+	check(match&&table&&table->num_rails==4,
+		"PM8005 exposes four SPMI regulator entries");
+	if(table&&table->num_rails==4)
+		check(!strcmp(table->rails[3].name,"s4")&&
+		      table->rails[3].base==0x1d00,
+			"PM8005 s4 base");
+	check(!spmi_test_driver_match("qcom,rpm-pm8916-regulators")&&
+	      !spmi_test_driver_match("qcom,pm660-regulators"),
+		"do not claim RPM-SMD or unrelated PMIC bindings");
+}
+
+static void spmi_test_probe_ops(void){
+	static spmi_test_fixture fixture;
+	static struct spmi_test_ctrl fake;
+	device dev,dev5;
+	spmi_regulator_data*data;
+	struct spmi_regulator*vreg,*vreg5;
+	int regs,regs5,r;
+	uint8_t value;
+	bool bypass;
+	memset(&dev,0,sizeof(dev));
+	memset(&dev5,0,sizeof(dev5));
+
+	if(spmi_test_fixture_init(&fixture)){
+		check(false,"build the SPMI probe fixture");
+		return;
+	}
+	r=spmi_test_fixture_add_pmic(&fixture,4,"qcom,pm8916-regulators",
+		&dev,&regs);
+	check(r==0,"add the PM8916 SPMI PMIC node");
+	if(r)return;
+	r=spmi_test_fixture_add_rail(&fixture,regs,"s1","pm4-s1",true);
+	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"l1","pm4-l1",true);
+	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"l3","pm4-l3",true);
+	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"l2","pm4-l2",false);
+	check(r==0,"add enabled and disabled SPMI rails");
+	check(qcom_spmi_regulator_core_probe(&dev)==EPROBE_DEFER,
+		"probe defers while the SPMI controller is absent");
+	if(spmi_test_fixture_controller(&fixture,&fake)){
+		check(false,"register the fake SPMI controller");
+		goto out;
+	}
+	spmi_test_ctrl_version(&fake,4,0x1400,0,SPMI_REGULATOR_TYPE_BUCK,
+		SPMI_REGULATOR_SUBTYPE_GP_CTL);
+	spmi_test_ctrl_version(&fake,4,0x4000,0,SPMI_REGULATOR_TYPE_LDO,
+		SPMI_REGULATOR_SUBTYPE_P150);
+	spmi_test_ctrl_version(&fake,4,0x4200,0,SPMI_REGULATOR_TYPE_LDO,
+		SPMI_REGULATOR_SUBTYPE_N600);
+	r=qcom_spmi_regulator_core_probe(&dev);
+	check(r==0,"probe the PM8916 SPMI regulators");
+	if(r)goto out;
+	data=dev.data;
+	check(data->count==3,"register only enabled and supported rails");
+	check(data->spmi.sid==4,"the SPMI device uses the PMIC slave id");
+	vreg=spmi_test_rail(data,"s1");
+	check(vreg&&vreg->base==0x1400&&
+	      vreg->logical_type==SPMI_REGULATOR_LOGICAL_TYPE_SMPS&&
+	      vreg->n_voltages==159&&vreg->desc.ops,
+		"PM8916 s1 is a SMPS rail");
+	check(!spmi_test_rail(data,"l2"),"a disabled rail is skipped");
+	check(!spmi_test_rail(data,"s2"),"an absent rail is skipped");
+	if(!vreg)goto out;
+
+	spmi_test_ctrl_set(&fake,4,0x1400+SPMI_COMMON_REG_ENABLE,0x01);
+	check(vreg->desc.ops->enable(vreg->rdev)==0,
+		"enable a SPMI regulator");
+	value=spmi_test_ctrl_get(&fake,4,0x1400+SPMI_COMMON_REG_ENABLE);
+	check(value==0x81,"enable sets the mask and preserves other bits");
+	check(vreg->desc.ops->is_enabled(vreg->rdev)==1,
+		"read back the enabled state");
+	check(vreg->desc.ops->disable(vreg->rdev)==0,
+		"disable a SPMI regulator");
+	value=spmi_test_ctrl_get(&fake,4,0x1400+SPMI_COMMON_REG_ENABLE);
+	check(value==0x01,"disable clears the mask and preserves other bits");
+	check(vreg->desc.ops->is_enabled(vreg->rdev)==0,
+		"read back the disabled state");
+
+	spmi_test_ctrl_set(&fake,4,0x1400+SPMI_COMMON_REG_MODE,0x10);
+	check(vreg->desc.ops->set_mode(vreg->rdev,REGULATOR_MODE_NORMAL)==0,
+		"set the SMPS high power mode");
+	value=spmi_test_ctrl_get(&fake,4,0x1400+SPMI_COMMON_REG_MODE);
+	check(value==0x90,"mode update preserves unrelated control bits");
+	check(vreg->desc.ops->get_mode(vreg->rdev)==REGULATOR_MODE_NORMAL,
+		"read back the SMPS mode");
+	check(vreg->desc.ops->set_mode(vreg->rdev,REGULATOR_MODE_FAST)==0&&
+	      vreg->desc.ops->get_mode(vreg->rdev)==REGULATOR_MODE_FAST,
+		"set and read the SMPS auto mode");
+	check(vreg->desc.ops->set_load(vreg->rdev,50000)==0&&
+	      vreg->desc.ops->get_mode(vreg->rdev)==REGULATOR_MODE_IDLE,
+		"a low load vote selects idle mode");
+	check(vreg->desc.ops->set_load(vreg->rdev,150000)==0&&
+	      vreg->desc.ops->get_mode(vreg->rdev)==REGULATOR_MODE_NORMAL,
+		"a high load vote selects normal mode");
+
+	check(vreg->desc.ops->set_voltage_sel(vreg->rdev,0)==0&&
+	      spmi_test_ctrl_get(&fake,4,0x1440)==0&&
+	      spmi_test_ctrl_get(&fake,4,0x1441)==0,
+		"write the first SMPS voltage selector");
+	check(vreg->desc.ops->set_voltage_sel(vreg->rdev,96)==0&&
+	      spmi_test_ctrl_get(&fake,4,0x1440)==1&&
+	      spmi_test_ctrl_get(&fake,4,0x1441)==1,
+		"write the second SMPS range and skip its hardware hole");
+	check(vreg->desc.ops->get_voltage_sel(vreg->rdev)==96,
+		"read back the SMPS selector");
+	check(vreg->desc.ops->list_voltage(vreg->rdev,96)==1575000,
+		"list the SMPS voltage");
+
+	vreg=spmi_test_rail(data,"l1");
+	check(vreg&&vreg->n_voltages==163,"PM8916 l1 uses the PLDO table");
+	if(vreg){
+		check(vreg->desc.ops->set_voltage_sel(vreg->rdev,0)==0&&
+		      spmi_test_ctrl_get(&fake,4,0x4040)==2&&
+		      spmi_test_ctrl_get(&fake,4,0x4041)==0,
+			"write the first PLDO voltage selector");
+		check(vreg->desc.ops->get_voltage_sel(vreg->rdev)==0&&
+		      vreg->desc.ops->list_voltage(vreg->rdev,0)==750000,
+			"read back the PLDO selector and voltage");
+		check(vreg->desc.ops->set_bypass(vreg->rdev,true)==0&&
+		      vreg->desc.ops->get_bypass(vreg->rdev,&bypass)==0&&bypass,
+			"enable and read PLDO bypass");
+		check(vreg->desc.ops->set_bypass(vreg->rdev,false)==0&&
+		      vreg->desc.ops->get_bypass(vreg->rdev,&bypass)==0&&!bypass,
+			"disable and read PLDO bypass");
+	}
+	vreg=spmi_test_rail(data,"l3");
+	check(vreg&&vreg->n_voltages==126,"PM8916 l3 uses the NLDO2 table");
+	if(vreg){
+		check(vreg->desc.ops->set_voltage_sel(vreg->rdev,64)==0&&
+		      spmi_test_ctrl_get(&fake,4,0x4240)==2&&
+		      spmi_test_ctrl_get(&fake,4,0x4241)==2,
+			"write the NLDO2 range 2 selector");
+		check(vreg->desc.ops->get_voltage_sel(vreg->rdev)==64&&
+		      vreg->desc.ops->list_voltage(vreg->rdev,64)==775000,
+			"read back the NLDO2 selector and voltage");
+	}
+
+	r=spmi_test_fixture_add_pmic(&fixture,5,"qcom,pm8916-regulators",
+		&dev5,&regs5);
+	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs5,"s1","pm5-s1",true);
+	check(r==0,"add a second PMIC at another SPMI slave id");
+	if(r)goto out;
+	spmi_test_ctrl_version(&fake,5,0x1400,0,SPMI_REGULATOR_TYPE_BUCK,
+		SPMI_REGULATOR_SUBTYPE_GP_CTL);
+	check(qcom_spmi_regulator_core_probe(&dev5)==0&&
+	      ((spmi_regulator_data*)dev5.data)->count==1,
+		"probe the second PMIC");
+	spmi_test_fixture_refresh(&fixture,&dev,"/spmi/pmic@4/regulators");
+	vreg5=spmi_test_rail(dev5.data,"s1");
+	check(vreg5&&vreg5->spmi.sid==5,"the second PMIC keeps its own slave id");
+	vreg=spmi_test_rail(data,"s1");
+	if(vreg5&&vreg){
+		check(vreg->desc.ops->disable(vreg->rdev)==0,
+			"leave the first PMIC rail disabled");
+		check(vreg->desc.ops->set_voltage_sel(vreg->rdev,0)==0,
+			"reset the first PMIC voltage selector");
+		check(vreg5->desc.ops->enable(vreg5->rdev)==0,
+			"enable the same rail name on the second PMIC");
+		check(spmi_test_ctrl_get(&fake,5,
+			0x1400+SPMI_COMMON_REG_ENABLE)==0x80&&
+		      spmi_test_ctrl_get(&fake,4,
+			0x1400+SPMI_COMMON_REG_ENABLE)==0x01,
+			"the same register offset does not leak across slave ids");
+		check(vreg5->desc.ops->set_voltage_sel(vreg5->rdev,96)==0&&
+		      spmi_test_ctrl_get(&fake,5,0x1440)==1&&
+		      spmi_test_ctrl_get(&fake,4,0x1440)==0,
+			"voltage writes stay within one slave id");
+		fake.fail_sid=4;
+		check(vreg->desc.ops->enable(vreg->rdev)==-EIO&&
+		      vreg->desc.ops->is_enabled(vreg->rdev)==-EIO,
+			"bus write and read failures are propagated");
+		fake.fail_sid=-1;
+	}
+	check(qcom_spmi_regulator_core_remove(&dev5)==0&&
+	      ((spmi_regulator_data*)dev5.data)->count==0,
+		"remove the second PMIC rails");
+	check(qcom_spmi_regulator_core_remove(&dev)==0&&
+	      data->count==0,"remove the first PMIC rails");
+	r=qcom_spmi_regulator_core_probe(&dev);
+	check(r==0&&data->count==3,
+		"re-probe after unregistering all rails");
+	check(qcom_spmi_regulator_core_remove(&dev)==0,
+		"remove the re-probed rails");
+	check(qcom_spmi_regulator_core_remove(&dev)==0,
+		"removing an empty regulator set is harmless");
+out:
+	if(dev5.data&&((spmi_regulator_data*)dev5.data)->count)
+		qcom_spmi_regulator_core_remove(&dev5);
+	if(dev.data&&((spmi_regulator_data*)dev.data)->count)
+		qcom_spmi_regulator_core_remove(&dev);
+	spmi_test_fixture_destroy(&fixture);
+}
+
+static void spmi_test_probe_policies(void){
+	static spmi_test_fixture fixture;
+	static struct spmi_test_ctrl fake;
+	device dev;
+	spmi_regulator_data*data;
+	int regs,r;
+	memset(&dev,0,sizeof(dev));
+
+	if(spmi_test_fixture_init(&fixture)){
+		check(false,"build the SPMI policy fixture");
+		return;
+	}
+	r=spmi_test_fixture_add_pmic(&fixture,6,"qcom,pm8916-regulators",
+		&dev,&regs);
+	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"s1","pm6-s1",true);
+	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"bogus",
+		"pm6-bogus",true);
+	check(r==0,"add a valid rail followed by an unknown rail");
+	if(!r&&!spmi_test_fixture_controller(&fixture,&fake)){
+		spmi_test_ctrl_version(&fake,6,0x1400,0,
+			SPMI_REGULATOR_TYPE_BUCK,SPMI_REGULATOR_SUBTYPE_GP_CTL);
+		r=qcom_spmi_regulator_core_probe(&dev);
+		data=dev.data;
+		check(r==EINVAL,"an unknown SPMI rail rejects the probe");
+		check(data->count==0&&!data->rails[0],
+			"a failed probe rolls back already registered rails");
+	}else check(false,"register the policy fixture controller");
+	spmi_test_fixture_destroy(&fixture);
+	memset(&dev,0,sizeof(dev));
+
+	if(spmi_test_fixture_init(&fixture)){
+		check(false,"rebuild the SPMI policy fixture");
+		return;
+	}
+	r=spmi_test_fixture_add_pmic(&fixture,7,"qcom,pm8916-regulators",
+		&dev,&regs);
+	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"s1","pm7-s1",false);
+	check(r==0,"add only a disabled rail");
+	if(!r&&!spmi_test_fixture_controller(&fixture,&fake)){
+		spmi_test_ctrl_version(&fake,7,0x1400,0,
+			SPMI_REGULATOR_TYPE_BUCK,SPMI_REGULATOR_SUBTYPE_GP_CTL);
+		check(qcom_spmi_regulator_core_probe(&dev)==ENODEV,
+			"a provider with no enabled rails does not probe");
+	}else check(false,"register the disabled-rail controller");
+	spmi_test_fixture_destroy(&fixture);
+	memset(&dev,0,sizeof(dev));
+
+	if(spmi_test_fixture_init(&fixture)){
+		check(false,"rebuild the SPMI policy fixture");
+		return;
+	}
+	r=spmi_test_fixture_add_pmic(&fixture,8,"qcom,pm8916-regulators",
+		&dev,&regs);
+	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"s1","pm8-s1",true);
+	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"l3","pm8-l3",true);
+	check(r==0,"add a supported and an unsupported rail");
+	if(!r&&!spmi_test_fixture_controller(&fixture,&fake)){
+		spmi_test_ctrl_version(&fake,8,0x1400,0,
+			SPMI_REGULATOR_TYPE_BUCK,SPMI_REGULATOR_SUBTYPE_GP_CTL);
+		spmi_test_ctrl_version(&fake,8,0x4200,0,
+			SPMI_REGULATOR_TYPE_LDO,0x7e);
+		r=qcom_spmi_regulator_core_probe(&dev);
+		data=dev.data;
+		check(r==0&&data->count==1,
+			"an unsupported hardware type is not bound as a regulator");
+		check(!spmi_test_rail(data,"l3"),
+			"the unsupported rail is absent from the registry");
+		check(qcom_spmi_regulator_core_remove(&dev)==0,
+			"remove the partially supported provider");
+	}else check(false,"register the unsupported-rail controller");
+	spmi_test_fixture_destroy(&fixture);
+}
+
 static int qcom_spmi_regulator_selftest(void){
 	spmi_test_tables();
 	spmi_test_match();
 	spmi_test_ranges();
 	spmi_test_map();
 	spmi_test_slew();
+	spmi_test_driver_tables();
+	spmi_test_probe_ops();
+	spmi_test_probe_policies();
 	log_info("Qualcomm SPMI regulator self test: %u passed, %u failed",
 		spmi_test_passed,spmi_test_failed);
 	return spmi_test_failed?EIO:0;
