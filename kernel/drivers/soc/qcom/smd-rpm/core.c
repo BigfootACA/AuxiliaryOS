@@ -1,0 +1,289 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Qualcomm RPM-SMD client, adapted from Linux drivers/soc/qcom/smd-rpm.c.
+ */
+
+#define TAG "qcom-smd-rpm"
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
+#include<kernel/soc/qcom/smd-rpm.h>
+#include"smd-rpm.h"
+
+#define RPM_REQUEST_TIMEOUT_MS 5000U
+#define RPM_MAX_PACKET 256U
+#define RPM_SERVICE_TYPE_REQUEST 0x00716572U
+#define RPM_MSG_TYPE_ERR 0x00727265U
+#define RPM_MSG_TYPE_MSG_ID 0x2367736dU
+#define RPM_ALIGN(value) (((size_t)(value)+3U)&~(size_t)3U)
+
+typedef struct __attribute__((packed)) qcom_rpm_header{
+	uint32_t service_type;
+	uint32_t length;
+}qcom_rpm_header;
+
+typedef struct __attribute__((packed)) qcom_rpm_request{
+	uint32_t msg_id;
+	uint32_t flags;
+	uint32_t type;
+	uint32_t id;
+	uint32_t data_len;
+}qcom_rpm_request;
+
+typedef struct __attribute__((packed)) qcom_rpm_message{
+	uint32_t msg_type;
+	uint32_t length;
+	uint32_t msg_id;
+}qcom_rpm_message;
+
+struct qcom_smd_rpm{
+	device*owner;
+	const qcom_smd_rpm_transport_ops*ops;
+	void*private;
+	mutex lock;
+	completion ack;
+	uint32_t pending_msg_id;
+	int ack_status;
+	uint64_t timeout_ms;
+	unsigned refs;
+	bool online;
+	struct qcom_smd_rpm*next;
+};
+
+static spinlock rpm_lock=spinlock_initiator;
+static struct qcom_smd_rpm*rpms;
+static uint32_t rpm_next_msg_id=1;
+
+static uint32_t rpm_le32(uint32_t value){
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	return __builtin_bswap32(value);
+#else
+	return value;
+#endif
+}
+
+static bool rpm_owner_match(device*child,device*owner){
+	for(device*dev=child;dev;dev=dev->parent)
+		if(dev==owner)return true;
+	return false;
+}
+
+struct qcom_smd_rpm *qcom_smd_rpm_create(
+	device*owner,const qcom_smd_rpm_transport_ops*ops,void*private
+){
+	struct qcom_smd_rpm*rpm;
+
+	if(unlikely(!owner||!ops||!ops->send))return NULL;
+	if(!(rpm=zalloc(sizeof(*rpm))))return NULL;
+	rpm->owner=owner;
+	rpm->ops=ops;
+	rpm->private=private;
+	rpm->timeout_ms=RPM_REQUEST_TIMEOUT_MS;
+	rpm->online=true;
+	mutex_init(&rpm->lock,"qcom-smd-rpm");
+	completion_init(&rpm->ack,"qcom-smd-rpm-ack");
+	spinlock_lock(&rpm_lock);
+	rpm->next=rpms;
+	rpms=rpm;
+	spinlock_unlock(&rpm_lock);
+	return rpm;
+}
+
+void qcom_smd_rpm_destroy(struct qcom_smd_rpm*rpm){
+	struct qcom_smd_rpm**at;
+	unsigned int refs;
+
+	if(unlikely(!rpm))return;
+	spinlock_lock(&rpm_lock);
+	for(at=&rpms;*at&&*at!=rpm;at=&(*at)->next);
+	if(*at)*at=rpm->next;
+	spinlock_unlock(&rpm_lock);
+	spinlock_lock(&rpm->ack.lock);
+	rpm->online=false;
+	rpm->ack_status=ENODEV;
+	spinlock_unlock(&rpm->ack.lock);
+	complete_all(&rpm->ack);
+	for(unsigned int i=0;i<1000;i++){
+		spinlock_lock(&rpm_lock);
+		refs=rpm->refs;
+		spinlock_unlock(&rpm_lock);
+		if(!refs)break;
+		task_msleep(1);
+	}
+	/* A leaked consumer keeps the handle alive rather than touching freed
+	 * completion state from its pending wait. */
+	if(refs)return;
+	free(rpm);
+}
+
+void *qcom_smd_rpm_private(struct qcom_smd_rpm*rpm){
+	return rpm?rpm->private:NULL;
+}
+
+void qcom_smd_rpm_test_set_timeout(struct qcom_smd_rpm*rpm,uint64_t timeout_ms){
+	if(rpm&&timeout_ms)rpm->timeout_ms=timeout_ms;
+}
+
+uint32_t qcom_smd_rpm_test_pending(struct qcom_smd_rpm*rpm){
+	return rpm?rpm->pending_msg_id:0;
+}
+
+/* Returns the on-wire message size, or 0 when the message does not fit. */
+static size_t rpm_message_size(const uint8_t*buf,const uint8_t*end){
+	const qcom_rpm_message*msg=(const qcom_rpm_message*)buf;
+	size_t available=(size_t)(end-buf);
+	size_t size;
+
+	if(available<sizeof(*msg))return 0;
+	size=sizeof(uint32_t)*2U+(size_t)rpm_le32(msg->length);
+	if(size>available)return 0;
+	return RPM_ALIGN(size);
+}
+
+static int rpm_message_status(const qcom_rpm_message*msg,size_t size,uint32_t*pending){
+	uint32_t length=rpm_le32(msg->length);
+	char text[32];
+
+	if(rpm_le32(msg->msg_type)==RPM_MSG_TYPE_MSG_ID){
+		if(length<sizeof(uint32_t)||size<sizeof(*msg))return -1;
+		if(rpm_le32(msg->msg_id)!=*pending)return -1;
+		return 0;
+	}
+	if(rpm_le32(msg->msg_type)!=RPM_MSG_TYPE_ERR)return -1;
+	memzero(text,sizeof(text));
+	memcpy(text,(const uint8_t*)msg+sizeof(uint32_t)*2U,
+	       MIN((size_t)length,sizeof(text)-1U));
+	return !strcmp(text,"resource does not exist")?ENXIO:EINVAL;
+}
+
+void qcom_smd_rpm_test_receive(struct qcom_smd_rpm*rpm,const void*data,size_t length){
+	const qcom_rpm_header*hdr=data;
+	const uint8_t*buf,*end;
+	size_t header_length,message_size;
+	uint32_t pending;
+	int status;
+
+	if(unlikely(!rpm||!data||length<sizeof(*hdr)))return;
+	if(rpm_le32(hdr->service_type)!=RPM_SERVICE_TYPE_REQUEST)return;
+	header_length=rpm_le32(hdr->length);
+	if(header_length<sizeof(qcom_rpm_message)||
+	   length<sizeof(*hdr)+header_length)return;
+	buf=(const uint8_t*)data+sizeof(*hdr);
+	end=buf+header_length;
+	spinlock_lock(&rpm->ack.lock);
+	pending=rpm->pending_msg_id;
+	spinlock_unlock(&rpm->ack.lock);
+	if(!pending)return;
+	while(buf<end){
+		const qcom_rpm_message*msg=(const qcom_rpm_message*)buf;
+		if(!(message_size=rpm_message_size(buf,end)))return;
+		status=rpm_message_status(msg,message_size,&pending);
+		if(status>=0){
+			spinlock_lock(&rpm->ack.lock);
+			if(rpm->online&&rpm->pending_msg_id==pending){
+				rpm->ack_status=status;
+				spinlock_unlock(&rpm->ack.lock);
+				complete(&rpm->ack);
+				return;
+			}
+			spinlock_unlock(&rpm->ack.lock);
+			return;
+		}
+		buf+=message_size;
+	}
+}
+
+int qcom_rpm_smd_write(
+	struct qcom_smd_rpm*rpm,int state,
+	uint32_t resource_type,uint32_t resource_id,
+	const void*buf,size_t count
+){
+	qcom_rpm_header*hdr;
+	qcom_rpm_request*req;
+	uint8_t packet[RPM_MAX_PACKET];
+	size_t size=sizeof(*hdr)+sizeof(*req)+count;
+	uint32_t msg_id;
+	int r;
+
+	if(unlikely(!rpm||(!buf&&count)))return EINVAL;
+	if(state!=QCOM_SMD_RPM_ACTIVE_STATE&&state!=QCOM_SMD_RPM_SLEEP_STATE)
+		return EINVAL;
+	/* SMD packets to the RPM may not exceed 256 bytes. */
+	if(size>=RPM_MAX_PACKET)return EMSGSIZE;
+	if((r=mutex_lock(&rpm->lock))!=0)return r;
+	spinlock_lock(&rpm_lock);
+	rpm->refs++;
+	spinlock_unlock(&rpm_lock);
+	if(!rpm->online){
+		r=ENODEV;
+		goto out;
+	}
+	msg_id=__atomic_fetch_add(&rpm_next_msg_id,1,__ATOMIC_RELAXED);
+	if(!msg_id)msg_id=__atomic_fetch_add(&rpm_next_msg_id,1,__ATOMIC_RELAXED);
+	spinlock_lock(&rpm->ack.lock);
+	rpm->pending_msg_id=msg_id;
+	rpm->ack_status=0;
+	rpm->ack.done=0;
+	rpm->ack.all=false;
+	spinlock_unlock(&rpm->ack.lock);
+	hdr=(qcom_rpm_header*)packet;
+	req=(qcom_rpm_request*)(packet+sizeof(*hdr));
+	hdr->service_type=rpm_le32(RPM_SERVICE_TYPE_REQUEST);
+	hdr->length=rpm_le32((uint32_t)sizeof(*req)+count);
+	req->msg_id=rpm_le32(msg_id);
+	req->flags=rpm_le32((uint32_t)state);
+	req->type=rpm_le32(resource_type);
+	req->id=rpm_le32(resource_id);
+	req->data_len=rpm_le32((uint32_t)count);
+	if(count)memcpy(packet+sizeof(*hdr)+sizeof(*req),buf,count);
+	if((r=rpm->ops->send(rpm,packet,size))==0){
+		r=wait_for_completion_timeout(&rpm->ack,rpm->timeout_ms);
+		if(!r){
+			spinlock_lock(&rpm->ack.lock);
+			r=rpm->ack_status;
+			spinlock_unlock(&rpm->ack.lock);
+		}
+	}
+	spinlock_lock(&rpm->ack.lock);
+	rpm->pending_msg_id=0;
+	spinlock_unlock(&rpm->ack.lock);
+out:
+	mutex_unlock(&rpm->lock);
+	spinlock_lock(&rpm_lock);
+	if(rpm->refs)rpm->refs--;
+	spinlock_unlock(&rpm_lock);
+	return r;
+}
+
+struct qcom_smd_rpm *qcom_smd_rpm_get(device*child){
+	struct qcom_smd_rpm*rpm;
+
+	if(unlikely(!child)){
+		errno=EINVAL;
+		return NULL;
+	}
+	spinlock_lock(&rpm_lock);
+	for(rpm=rpms;rpm;rpm=rpm->next)
+		if(rpm->online&&rpm_owner_match(child,rpm->owner))break;
+	if(rpm)rpm->refs++;
+	spinlock_unlock(&rpm_lock);
+	if(!rpm)errno=ENODEV;
+	return rpm;
+}
+
+void qcom_smd_rpm_put(struct qcom_smd_rpm*rpm){
+	if(unlikely(!rpm))return;
+	spinlock_lock(&rpm_lock);
+	if(rpm->refs)rpm->refs--;
+	spinlock_unlock(&rpm_lock);
+}

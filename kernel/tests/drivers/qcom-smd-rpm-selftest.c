@@ -1,0 +1,582 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "qcom-smd-rpm-test"
+
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/driver.h>
+#include<kernel/task/task-api.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/soc/qcom/smd-rpm.h>
+#include"../../drivers/soc/qcom/smd-rpm/smd-rpm.h"
+#include"qcom-smd-rpm-fake.h"
+
+#define RPM_TEST_SERVICE_TYPE 0x00716572U
+#define RPM_TEST_MSG_TYPE_ERR 0x00727265U
+#define RPM_TEST_MSG_TYPE_MSG_ID 0x2367736dU
+#define RPM_TEST_ALIGN(v) (((size_t)(v)+3U)&~(size_t)3U)
+#define RPM_TEST_MAX 256U
+#define RPM_TEST_TIMEOUT_MS 30U
+#define RPM_TEST_MAX_PAYLOAD (RPM_TEST_MAX-sizeof(uint32_t)*7U-1U)
+
+static unsigned int rpm_test_passed;
+static unsigned int rpm_test_failed;
+
+#define check(condition,what) do{ \
+	if(condition)rpm_test_passed++; \
+	else{ \
+		rpm_test_failed++; \
+		log_error("FAIL: %s",what); \
+	} \
+}while(0)
+
+typedef enum rpm_test_ack{
+	RPM_TEST_ACK_NONE,
+	RPM_TEST_ACK_SUCCESS,
+	RPM_TEST_ACK_STALE_FIRST,
+}rpm_test_ack;
+
+typedef struct rpm_test_fixture{
+	device provider;
+	device child;
+	device unrelated;
+	struct qcom_smd_rpm *rpm;
+	uint8_t packet[RPM_TEST_MAX];
+	size_t length;
+	unsigned int sends;
+	int send_error;
+	rpm_test_ack ack;
+	uint32_t stale_id;
+	uint32_t last_id;
+}rpm_test_fixture;
+
+typedef struct rpm_test_call{
+	struct qcom_smd_rpm *rpm;
+	int state;
+	uint32_t type;
+	uint32_t id;
+	const void *buf;
+	size_t count;
+	int result;
+	bool done;
+}rpm_test_call;
+
+static uint32_t rpm_test_le32(const uint8_t *p){
+	uint32_t v;
+	memcpy(&v,p,sizeof(v));
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	v=__builtin_bswap32(v);
+#endif
+	return v;
+}
+
+static void rpm_test_put32(uint8_t *p,uint32_t v){
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	v=__builtin_bswap32(v);
+#endif
+	memcpy(p,&v,sizeof(v));
+}
+
+static size_t rpm_test_reply(
+	uint8_t *buf,size_t capacity,uint32_t msg_type,
+	uint32_t msg_id,const char *text
+){
+	size_t length=text?strlen(text):0;
+	size_t message=text?RPM_TEST_ALIGN(sizeof(uint32_t)*2U+length):
+		sizeof(uint32_t)*3U;
+	size_t total=sizeof(uint32_t)*2U+message;
+
+	if(!buf||total>capacity)return 0;
+	memset(buf,0,total);
+	rpm_test_put32(buf+0,RPM_TEST_SERVICE_TYPE);
+	rpm_test_put32(buf+4,(uint32_t)message);
+	rpm_test_put32(buf+8,msg_type);
+	if(text){
+		rpm_test_put32(buf+12,(uint32_t)length);
+		memcpy(buf+16,text,length);
+	}else{
+		rpm_test_put32(buf+12,sizeof(uint32_t));
+		rpm_test_put32(buf+16,msg_id);
+	}
+	return total;
+}
+
+static void rpm_test_feed_error(
+	struct qcom_smd_rpm *rpm,uint32_t msg_id,const char *text
+){
+	uint8_t reply[RPM_TEST_MAX];
+	size_t length=rpm_test_reply(reply,sizeof(reply),
+		RPM_TEST_MSG_TYPE_ERR,msg_id,text);
+	if(length)qcom_smd_rpm_test_receive(rpm,reply,length);
+}
+
+static int rpm_test_send(struct qcom_smd_rpm *rpm,const void *data,size_t length){
+	rpm_test_fixture *fixture=qcom_smd_rpm_private(rpm);
+	uint8_t reply[32];
+	size_t reply_length;
+	uint32_t msg_id=0;
+
+	__atomic_add_fetch(&fixture->sends,1,__ATOMIC_RELAXED);
+	if(length<=sizeof(fixture->packet)){
+		fixture->length=length;
+		memcpy(fixture->packet,data,length);
+	}else fixture->length=0;
+	if(length>=sizeof(uint32_t)*3U)
+		msg_id=rpm_test_le32(fixture->packet+sizeof(uint32_t)*2U);
+	fixture->last_id=msg_id;
+	if(fixture->send_error)return fixture->send_error;
+	if(fixture->ack==RPM_TEST_ACK_STALE_FIRST&&fixture->stale_id)
+		rpm_test_feed_error(rpm,fixture->stale_id,"stale error");
+	if(fixture->ack==RPM_TEST_ACK_SUCCESS||
+	   fixture->ack==RPM_TEST_ACK_STALE_FIRST){
+		reply_length=rpm_test_reply(reply,sizeof(reply),
+			RPM_TEST_MSG_TYPE_MSG_ID,msg_id,NULL);
+		if(reply_length)qcom_smd_rpm_test_receive(rpm,reply,reply_length);
+	}
+	return 0;
+}
+
+static const qcom_smd_rpm_transport_ops rpm_test_transport_ops={
+	.send=rpm_test_send,
+};
+
+static int rpm_test_create(rpm_test_fixture *fixture,const char *name){
+	memset(fixture,0,sizeof(*fixture));
+	strncpy(fixture->provider.id,name,sizeof(fixture->provider.id)-1);
+	strncpy(fixture->child.id,"rpm-test-child",sizeof(fixture->child.id)-1);
+	strncpy(fixture->unrelated.id,"rpm-test-unrelated",
+		sizeof(fixture->unrelated.id)-1);
+	fixture->child.parent=&fixture->provider;
+	fixture->rpm=qcom_smd_rpm_create(
+		&fixture->provider,&rpm_test_transport_ops,fixture);
+	return fixture->rpm?0:ENOMEM;
+}
+
+static int rpm_test_call_worker(void *data){
+	rpm_test_call *call=data;
+	call->result=qcom_rpm_smd_write(call->rpm,call->state,
+		call->type,call->id,call->buf,call->count);
+	__atomic_store_n(&call->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static task *rpm_test_launch(rpm_test_fixture *fixture,rpm_test_call *call){
+	task *worker;
+	unsigned int before=__atomic_load_n(&fixture->sends,__ATOMIC_RELAXED);
+
+	call->done=false;
+	call->result=INT_MIN;
+	worker=task_create_kernel_ex("smd-rpm-write",rpm_test_call_worker,
+		call,TASK_PRIORITY_DEFAULT,false);
+	if(!worker)return NULL;
+	if(task_start(worker)){
+		task_free(worker);
+		return NULL;
+	}
+	for(unsigned int i=0;i<2000;i++){
+		if(__atomic_load_n(&fixture->sends,__ATOMIC_RELAXED)!=before)break;
+		if(__atomic_load_n(&call->done,__ATOMIC_ACQUIRE))break;
+		task_msleep(1);
+	}
+	return worker;
+}
+
+static int rpm_test_join(task *worker,rpm_test_call *call,int *result){
+	int code=-1;
+
+	if(!worker)return -1;
+	if(task_join(worker,&code))return -1;
+	if(result)*result=call->result;
+	return code;
+}
+
+static size_t rpm_test_kvp_count(const uint8_t *data,size_t length){
+	size_t offset=0;
+	unsigned int count=0;
+
+	while(offset+sizeof(uint32_t)*2U<=length){
+		uint32_t value_length=rpm_test_le32(data+offset+sizeof(uint32_t));
+		if(offset+sizeof(uint32_t)*2U+value_length>length)return 0;
+		offset+=sizeof(uint32_t)*2U+value_length;
+		count++;
+	}
+	return offset==length?count:0;
+}
+
+static void rpm_test_addressing(void){
+	rpm_test_fixture first,second;
+	struct qcom_smd_rpm *rpm;
+
+	memset(&first,0,sizeof(first));
+	memset(&second,0,sizeof(second));
+	strncpy(first.provider.id,"rpm-test-a",sizeof(first.provider.id)-1);
+	strncpy(first.child.id,"rpm-test-a-child",sizeof(first.child.id)-1);
+	first.child.parent=&first.provider;
+	strncpy(second.provider.id,"rpm-test-b",sizeof(second.provider.id)-1);
+	strncpy(second.child.id,"rpm-test-b-child",sizeof(second.child.id)-1);
+	second.child.parent=&second.provider;
+	errno=0;
+	check(!qcom_smd_rpm_get(&first.child)&&errno==ENODEV,
+		"a child defers until its RPM provider exists");
+	check(!qcom_smd_rpm_get(NULL)&&errno==EINVAL,
+		"a missing child is rejected");
+	check(rpm_test_create(&first,"rpm-test-a")==0&&
+	      rpm_test_create(&second,"rpm-test-b")==0,
+		"create two independent RPM instances");
+	rpm=qcom_smd_rpm_get(&first.child);
+	check(rpm==first.rpm,"a descendant resolves its provider");
+	if(rpm)qcom_smd_rpm_put(rpm);
+	rpm=qcom_smd_rpm_get(&second.child);
+	check(rpm==second.rpm&&rpm!=first.rpm,
+		"a second endpoint has a distinct handle");
+	if(rpm)qcom_smd_rpm_put(rpm);
+	errno=0;
+	check(!qcom_smd_rpm_get(&first.unrelated)&&errno==ENODEV,
+		"an unrelated device does not resolve a provider");
+	qcom_smd_rpm_destroy(second.rpm);
+	second.rpm=NULL;
+	qcom_smd_rpm_destroy(first.rpm);
+	first.rpm=NULL;
+	errno=0;
+	check(!qcom_smd_rpm_get(&first.child)&&errno==ENODEV,
+		"a destroyed provider stops resolving its children");
+}
+
+static void rpm_test_wire(void){
+	static const uint8_t clock_payload[12]={
+		0x63,0x6c,0x6b,0x00,0x04,0x00,0x00,0x00,0x06,0x00,0x00,0x00,
+	};
+	static const uint8_t empty[1]={0};
+	rpm_test_fixture fixture;
+	uint32_t first_id;
+	int r;
+
+	check(rpm_test_create(&fixture,"rpm-test-wire")==0,
+		"create the protocol fixture");
+	if(!fixture.rpm)return;
+	qcom_smd_rpm_test_set_timeout(fixture.rpm,RPM_TEST_TIMEOUT_MS);
+	fixture.ack=RPM_TEST_ACK_SUCCESS;
+	check(qcom_rpm_smd_write(NULL,QCOM_SMD_RPM_ACTIVE_STATE,0,0,
+	      empty,0)==EINVAL,
+		"a missing handle is rejected");
+	check(qcom_rpm_smd_write(fixture.rpm,2,0,0,empty,0)==EINVAL,
+		"an invalid state is rejected");
+	check(qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,0,0,
+	      NULL,1)==EINVAL,
+		"a missing payload is rejected");
+	check(qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+	      0x636c6b00U,0,clock_payload,sizeof(clock_payload))==0,
+		"an active clock vote is acknowledged");
+	check(fixture.length==sizeof(uint32_t)*7U+sizeof(clock_payload),
+		"the request carries an eight-byte header and twenty-byte body");
+	check(rpm_test_le32(fixture.packet+0)==RPM_TEST_SERVICE_TYPE&&
+	      rpm_test_le32(fixture.packet+4)==
+		sizeof(uint32_t)*5U+sizeof(clock_payload),
+		"the request header describes one clock KVP");
+	check(fixture.last_id!=0&&
+	      rpm_test_le32(fixture.packet+8)==fixture.last_id,
+		"the request carries a message id");
+	check(rpm_test_le32(fixture.packet+12)==QCOM_SMD_RPM_ACTIVE_STATE&&
+	      rpm_test_le32(fixture.packet+16)==0x636c6b00U&&
+	      rpm_test_le32(fixture.packet+20)==0&&
+	      rpm_test_le32(fixture.packet+24)==sizeof(clock_payload),
+		"the request carries state, type, id and length");
+	check(!memcmp(fixture.packet+28,clock_payload,sizeof(clock_payload)),
+		"the clock payload is copied byte for byte");
+	check(rpm_test_kvp_count(fixture.packet+28,sizeof(clock_payload))==1,
+		"a twelve-byte clock payload is one KVP, not twelve commands");
+	first_id=fixture.last_id;
+	r=qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_SLEEP_STATE,
+		0x636c6b00U,1,clock_payload,sizeof(clock_payload));
+	check(r==0&&rpm_test_le32(fixture.packet+12)==QCOM_SMD_RPM_SLEEP_STATE,
+		"a sleep vote uses state one");
+	check(fixture.last_id!=first_id,
+		"each request takes a new message id");
+	r=qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+		0x636c6b00U,0,NULL,0);
+	check(r==0&&rpm_test_le32(fixture.packet+24)==0,
+		"an empty payload is allowed");
+	r=qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+		0x636c6b00U,0,clock_payload,RPM_TEST_MAX_PAYLOAD);
+	check(r==0&&fixture.length==RPM_TEST_MAX-1U,
+		"a 227-byte payload fits below the 256-byte limit");
+	r=qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+		0x636c6b00U,0,clock_payload,RPM_TEST_MAX_PAYLOAD+1U);
+	check(r==EMSGSIZE,"a 256-byte packet is rejected");
+	fixture.send_error=EIO;
+	r=qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+		0x636c6b00U,0,clock_payload,sizeof(clock_payload));
+	check(r==EIO,"a transport send error is returned");
+	fixture.send_error=0;
+	qcom_smd_rpm_destroy(fixture.rpm);
+}
+
+static void rpm_test_timeouts(void){
+	rpm_test_fixture fixture;
+	rpm_test_call call={
+		.state=QCOM_SMD_RPM_ACTIVE_STATE,.type=0x636c6b00U,
+		.buf="x",.count=1,
+	};
+	uint8_t packet[32];
+	task *worker;
+	uint32_t stale_id;
+	int r,code;
+
+	check(rpm_test_create(&fixture,"rpm-test-timeout")==0,
+		"create the timeout fixture");
+	if(!fixture.rpm)return;
+	qcom_smd_rpm_test_set_timeout(fixture.rpm,RPM_TEST_TIMEOUT_MS);
+	fixture.ack=RPM_TEST_ACK_NONE;
+	call.rpm=fixture.rpm;
+	r=qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+		0x636c6b00U,0,"x",1);
+	check(r==ETIMEDOUT&&qcom_smd_rpm_test_pending(fixture.rpm)==0,
+		"an unanswered request times out and clears its id");
+	stale_id=fixture.last_id;
+	fixture.ack=RPM_TEST_ACK_STALE_FIRST;
+	fixture.stale_id=stale_id;
+	r=qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+		0x636c6b00U,0,"x",1);
+	check(r==0,"an acknowledgement older than the request is ignored");
+	fixture.ack=RPM_TEST_ACK_NONE;
+	fixture.stale_id=0;
+	rpm_test_feed_error(fixture.rpm,stale_id,"stale error");
+	check(qcom_smd_rpm_test_pending(fixture.rpm)==0,
+		"an acknowledgement with no request is ignored");
+	fixture.ack=RPM_TEST_ACK_SUCCESS;
+	r=qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+		0x636c6b00U,0,"x",1);
+	check(r==0,"a request after duplicate acknowledgements still completes");
+	fixture.ack=RPM_TEST_ACK_NONE;
+
+	/* Header shorter than the fixed message header. */
+	memset(packet,0,sizeof(packet));
+	rpm_test_put32(packet+0,RPM_TEST_SERVICE_TYPE);
+	rpm_test_put32(packet+4,8);
+	worker=rpm_test_launch(&fixture,&call);
+	qcom_smd_rpm_test_receive(fixture.rpm,packet,8);
+	code=rpm_test_join(worker,&call,&r);
+	check(code==0&&r==ETIMEDOUT,
+		"a short message header is ignored");
+
+	/* Header length exceeding the received buffer. */
+	memset(packet,0,sizeof(packet));
+	rpm_test_put32(packet+0,RPM_TEST_SERVICE_TYPE);
+	rpm_test_put32(packet+4,64);
+	worker=rpm_test_launch(&fixture,&call);
+	qcom_smd_rpm_test_receive(fixture.rpm,packet,20);
+	code=rpm_test_join(worker,&call,&r);
+	check(code==0&&r==ETIMEDOUT,
+		"an oversized header length is ignored");
+
+	/* Unknown service type. */
+	memset(packet,0,sizeof(packet));
+	rpm_test_put32(packet+0,0xdeadbeef);
+	rpm_test_put32(packet+4,12);
+	rpm_test_put32(packet+8,RPM_TEST_MSG_TYPE_MSG_ID);
+	rpm_test_put32(packet+12,4);
+	worker=rpm_test_launch(&fixture,&call);
+	qcom_smd_rpm_test_receive(fixture.rpm,packet,20);
+	code=rpm_test_join(worker,&call,&r);
+	check(code==0&&r==ETIMEDOUT,
+		"a message for another service is ignored");
+
+	/* Message length overflowing the received buffer. */
+	memset(packet,0,sizeof(packet));
+	rpm_test_put32(packet+0,RPM_TEST_SERVICE_TYPE);
+	rpm_test_put32(packet+4,12);
+	rpm_test_put32(packet+8,RPM_TEST_MSG_TYPE_MSG_ID);
+	rpm_test_put32(packet+12,0xffffffffU);
+	worker=rpm_test_launch(&fixture,&call);
+	qcom_smd_rpm_test_receive(fixture.rpm,packet,20);
+	code=rpm_test_join(worker,&call,&r);
+	check(code==0&&r==ETIMEDOUT,
+		"an overflowing message length is ignored");
+
+	/* Message length below the message-id payload. */
+	memset(packet,0,sizeof(packet));
+	rpm_test_put32(packet+0,RPM_TEST_SERVICE_TYPE);
+	rpm_test_put32(packet+4,12);
+	rpm_test_put32(packet+8,RPM_TEST_MSG_TYPE_MSG_ID);
+	rpm_test_put32(packet+12,0);
+	worker=rpm_test_launch(&fixture,&call);
+	qcom_smd_rpm_test_receive(fixture.rpm,packet,20);
+	code=rpm_test_join(worker,&call,&r);
+	check(code==0&&r==ETIMEDOUT,
+		"a zero-length message id is ignored");
+
+	/* Truncated receive buffer. */
+	worker=rpm_test_launch(&fixture,&call);
+	qcom_smd_rpm_test_receive(fixture.rpm,packet,3);
+	code=rpm_test_join(worker,&call,&r);
+	check(code==0&&r==ETIMEDOUT,
+		"a truncated receive buffer is ignored");
+
+	qcom_smd_rpm_destroy(fixture.rpm);
+}
+
+static void rpm_test_errors(void){
+	rpm_test_fixture fixture;
+	rpm_test_call call={
+		.state=QCOM_SMD_RPM_ACTIVE_STATE,.type=0x636c6b00U,
+		.buf="x",.count=1,
+	};
+	uint8_t reply[RPM_TEST_MAX];
+	size_t length;
+	unsigned int before;
+	task *worker;
+	int r,code;
+
+	check(rpm_test_create(&fixture,"rpm-test-errors")==0,
+		"create the acknowledgement fixture");
+	if(!fixture.rpm)return;
+	qcom_smd_rpm_test_set_timeout(fixture.rpm,RPM_TEST_TIMEOUT_MS);
+	call.rpm=fixture.rpm;
+	fixture.ack=RPM_TEST_ACK_NONE;
+
+	worker=rpm_test_launch(&fixture,&call);
+	rpm_test_feed_error(fixture.rpm,fixture.last_id,
+		"resource does not exist");
+	code=rpm_test_join(worker,&call,&r);
+	check(code==0&&r==ENXIO,
+		"an absent resource maps to ENXIO");
+
+	worker=rpm_test_launch(&fixture,&call);
+	rpm_test_feed_error(fixture.rpm,fixture.last_id,"invalid resource");
+	code=rpm_test_join(worker,&call,&r);
+	check(code==0&&r==EINVAL,
+		"another RPM error maps to EINVAL");
+
+	/* The error text is not NUL-terminated inside its declared length. */
+	memset(reply,0,sizeof(reply));
+	length=RPM_TEST_ALIGN(sizeof(uint32_t)*2U+40U);
+	rpm_test_put32(reply+0,RPM_TEST_SERVICE_TYPE);
+	rpm_test_put32(reply+4,(uint32_t)length);
+	rpm_test_put32(reply+8,RPM_TEST_MSG_TYPE_ERR);
+	rpm_test_put32(reply+12,40);
+	memset(reply+16,'x',40);
+	worker=rpm_test_launch(&fixture,&call);
+	qcom_smd_rpm_test_receive(fixture.rpm,reply,8+length);
+	code=rpm_test_join(worker,&call,&r);
+	check(code==0&&r==EINVAL,
+		"an unterminated error string cannot read past its message");
+
+	/* A short error string is bounded by its declared length. */
+	memset(reply,0,sizeof(reply));
+	length=RPM_TEST_ALIGN(sizeof(uint32_t)*2U+3U);
+	rpm_test_put32(reply+0,RPM_TEST_SERVICE_TYPE);
+	rpm_test_put32(reply+4,(uint32_t)length);
+	rpm_test_put32(reply+8,RPM_TEST_MSG_TYPE_ERR);
+	rpm_test_put32(reply+12,3);
+	memcpy(reply+16,"abc",3);
+	worker=rpm_test_launch(&fixture,&call);
+	qcom_smd_rpm_test_receive(fixture.rpm,reply,8+length);
+	code=rpm_test_join(worker,&call,&r);
+	check(code==0&&r==EINVAL,
+		"a truncated error string cannot overrun its message");
+
+	before=fixture.sends;
+	check(qcom_rpm_smd_write(fixture.rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+	      0x636c6b00U,0,"x",1)==ETIMEDOUT&&
+	      fixture.sends==before+1,
+		"an error-free request without an acknowledgement still times out");
+	qcom_smd_rpm_destroy(fixture.rpm);
+}
+
+static void rpm_test_isolation(void){
+	rpm_test_fixture first,second;
+	rpm_test_call call={
+		.state=QCOM_SMD_RPM_ACTIVE_STATE,.type=0x636c6b00U,
+		.buf="x",.count=1,
+	};
+	uint8_t reply[32];
+	size_t length;
+	task *worker;
+	int r,code;
+
+	check(rpm_test_create(&first,"rpm-test-iso-a")==0&&
+	      rpm_test_create(&second,"rpm-test-iso-b")==0,
+		"create two endpoints for isolation");
+	if(!first.rpm||!second.rpm)return;
+	qcom_smd_rpm_test_set_timeout(first.rpm,RPM_TEST_TIMEOUT_MS);
+	qcom_smd_rpm_test_set_timeout(second.rpm,RPM_TEST_TIMEOUT_MS);
+	first.ack=RPM_TEST_ACK_NONE;
+	second.ack=RPM_TEST_ACK_NONE;
+	call.rpm=second.rpm;
+	worker=rpm_test_launch(&second,&call);
+	length=rpm_test_reply(reply,sizeof(reply),
+		RPM_TEST_MSG_TYPE_MSG_ID,second.last_id,NULL);
+	if(length)qcom_smd_rpm_test_receive(first.rpm,reply,length);
+	task_msleep(5);
+	check(!__atomic_load_n(&call.done,__ATOMIC_ACQUIRE),
+		"an acknowledgement delivered to another endpoint does nothing");
+	if(length)qcom_smd_rpm_test_receive(second.rpm,reply,length);
+	code=rpm_test_join(worker,&call,&r);
+	check(code==0&&r==0,
+		"the owning endpoint completes from its own acknowledgement");
+	qcom_smd_rpm_destroy(second.rpm);
+	qcom_smd_rpm_destroy(first.rpm);
+}
+
+static void rpm_test_fake(void){
+	static qcom_smd_rpm_fake fake;
+	struct qcom_smd_rpm *rpm;
+	static const uint8_t payload[12]={
+		0x63,0x6c,0x6b,0x00,0x04,0x00,0x00,0x00,0x06,0x00,0x00,0x00,
+	};
+	const qcom_smd_rpm_fake_transfer *transfer;
+	device child={.parent=&fake.provider};
+
+	check(qcom_smd_rpm_fake_init(&fake,"rpm-test-fake")==0,
+		"register the shared test transport");
+	if(!fake.rpm)return;
+	qcom_smd_rpm_test_set_timeout(fake.rpm,RPM_TEST_TIMEOUT_MS);
+	child.parent=&fake.provider;
+	rpm=qcom_smd_rpm_get(&child);
+	check(rpm==qcom_smd_rpm_fake_handle(&fake),
+		"the shared transport uses the real RPM handle");
+	if(rpm){
+		check(qcom_rpm_smd_write(rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+		      0x636c6b00U,3,payload,sizeof(payload))==0&&
+		      qcom_smd_rpm_fake_count(&fake)==1,
+			"the shared transport acknowledges a twelve-byte request");
+		transfer=qcom_smd_rpm_fake_get(&fake,0);
+		check(transfer&&transfer->state==QCOM_SMD_RPM_ACTIVE_STATE&&
+		      transfer->resource_type==0x636c6b00U&&
+		      transfer->resource_id==3&&
+		      transfer->count==sizeof(payload)&&
+		      !memcmp(transfer->data,payload,sizeof(payload)),
+			"the shared transport exposes the decoded request");
+		qcom_smd_rpm_fake_set_error(&fake,EBUSY);
+		check(qcom_rpm_smd_write(rpm,QCOM_SMD_RPM_ACTIVE_STATE,
+		      0x636c6b00U,3,payload,sizeof(payload))==EBUSY&&
+		      qcom_smd_rpm_fake_count(&fake)==1,
+			"the shared transport injects a send error");
+		qcom_smd_rpm_put(rpm);
+	}
+	qcom_smd_rpm_fake_cleanup(&fake);
+	errno=0;
+	check(!qcom_smd_rpm_get(&child)&&errno==ENODEV,
+		"the shared transport unregisters its provider");
+}
+
+static int qcom_smd_rpm_selftest(void){
+	rpm_test_addressing();
+	rpm_test_wire();
+	rpm_test_timeouts();
+	rpm_test_errors();
+	rpm_test_isolation();
+	rpm_test_fake();
+	log_info("Qualcomm RPM-SMD self test: %u passed, %u failed",
+		rpm_test_passed,rpm_test_failed);
+	return rpm_test_failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_smd_rpm,"qcom-smd-rpm",
+	"Qualcomm RPM-SMD request encoding and acknowledgement handling",
+	qcom_smd_rpm_selftest,SELFTEST_DEFAULT);

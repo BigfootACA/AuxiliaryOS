@@ -2,37 +2,83 @@
 #define TAG "qcom-smd-rpm-fake"
 
 #include<errno.h>
-#include<stdlib.h>
 #include<string.h>
+#include"../../drivers/soc/qcom/smd-rpm/smd-rpm.h"
 #include"qcom-smd-rpm-fake.h"
 
-#define FAKE_MAGIC 0x52504d46U
 #define FAKE_REGISTRY 8U
-
-struct qcom_smd_rpm{
-	uint32_t magic;
-	qcom_smd_rpm_fake *fake;
-	unsigned int refs;
-};
+#define FAKE_HEADER_SIZE 8U
+#define FAKE_REQUEST_SIZE 20U
+#define FAKE_PAYLOAD_OFFSET (FAKE_HEADER_SIZE+FAKE_REQUEST_SIZE)
+#define FAKE_SERVICE_TYPE 0x00716572U
+#define FAKE_MSG_TYPE_MSG_ID 0x2367736dU
 
 static qcom_smd_rpm_fake *registry[FAKE_REGISTRY];
 
-static qcom_smd_rpm_fake *fake_lookup(struct qcom_smd_rpm *rpm)
+static uint32_t fake_le32(const uint8_t *p)
 {
-	if(!rpm||rpm->magic!=FAKE_MAGIC||!rpm->fake)return NULL;
-	return rpm->fake;
+	uint32_t v;
+
+	memcpy(&v,p,sizeof(v));
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	v=__builtin_bswap32(v);
+#endif
+	return v;
 }
 
-static qcom_smd_rpm_fake *fake_from_device(device *child)
+static void fake_put32(uint8_t *p,uint32_t v)
 {
-	device *dev=child;
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	v=__builtin_bswap32(v);
+#endif
+	memcpy(p,&v,sizeof(v));
+}
 
-	for(;dev;dev=dev->parent)
-		for(unsigned int i=0;i<FAKE_REGISTRY;i++)
-			if(registry[i]&&&registry[i]->provider==dev)
-				return registry[i];
+static qcom_smd_rpm_fake *fake_from_rpm(struct qcom_smd_rpm *rpm)
+{
+	for(unsigned int i=0;i<FAKE_REGISTRY;i++)
+		if(registry[i]&&registry[i]->rpm==rpm)
+			return registry[i];
 	return NULL;
 }
+
+static int fake_send(struct qcom_smd_rpm *rpm,const void *data,size_t length)
+{
+	qcom_smd_rpm_fake *fake=fake_from_rpm(rpm);
+	qcom_smd_rpm_fake_transfer *transfer;
+	uint8_t reply[FAKE_HEADER_SIZE+sizeof(uint32_t)*3];
+	const uint8_t *packet=data;
+	size_t count;
+
+	if(!fake||!packet)return EINVAL;
+	if(fake->error)return fake->error;
+	if(length<FAKE_PAYLOAD_OFFSET)return EINVAL;
+	count=fake_le32(packet+FAKE_HEADER_SIZE+16);
+	if(count>QCOM_SMD_RPM_FAKE_MAX_BYTES)return EMSGSIZE;
+	if(FAKE_PAYLOAD_OFFSET+count>length)return EINVAL;
+	if(fake->count>=QCOM_SMD_RPM_FAKE_MAX_TRANSFERS)return ENOSPC;
+	transfer=&fake->transfers[fake->count];
+	if(count)memcpy(fake->data[fake->count],
+		packet+FAKE_PAYLOAD_OFFSET,count);
+	transfer->state=(int)fake_le32(packet+FAKE_HEADER_SIZE+4);
+	transfer->resource_type=fake_le32(packet+FAKE_HEADER_SIZE+8);
+	transfer->resource_id=fake_le32(packet+FAKE_HEADER_SIZE+12);
+	transfer->count=count;
+	transfer->data=fake->data[fake->count];
+	fake->count++;
+	/* The RPM replies with a single MSG_ID acknowledgement. */
+	fake_put32(reply+0,FAKE_SERVICE_TYPE);
+	fake_put32(reply+4,sizeof(uint32_t)*3);
+	fake_put32(reply+8,FAKE_MSG_TYPE_MSG_ID);
+	fake_put32(reply+12,sizeof(uint32_t));
+	fake_put32(reply+16,fake_le32(packet+FAKE_HEADER_SIZE));
+	qcom_smd_rpm_test_receive(rpm,reply,sizeof(reply));
+	return 0;
+}
+
+static const qcom_smd_rpm_transport_ops fake_transport_ops={
+	.send=fake_send,
+};
 
 int qcom_smd_rpm_fake_init(qcom_smd_rpm_fake *fake,const char *name)
 {
@@ -47,10 +93,8 @@ int qcom_smd_rpm_fake_init(qcom_smd_rpm_fake *fake,const char *name)
 	if(slot==FAKE_REGISTRY)return ENOSPC;
 	memset(fake,0,sizeof(*fake));
 	strncpy(fake->provider.id,name,sizeof(fake->provider.id)-1);
-	fake->rpm=zalloc(sizeof(*fake->rpm));
+	fake->rpm=qcom_smd_rpm_create(&fake->provider,&fake_transport_ops,fake);
 	if(!fake->rpm)return ENOMEM;
-	fake->rpm->magic=FAKE_MAGIC;
-	fake->rpm->fake=fake;
 	registry[slot]=fake;
 	return 0;
 }
@@ -60,7 +104,7 @@ void qcom_smd_rpm_fake_cleanup(qcom_smd_rpm_fake *fake)
 	if(!fake)return;
 	for(unsigned int i=0;i<FAKE_REGISTRY;i++)
 		if(registry[i]==fake)registry[i]=NULL;
-	free(fake->rpm);
+	qcom_smd_rpm_destroy(fake->rpm);
 	fake->rpm=NULL;
 }
 
@@ -92,45 +136,4 @@ const qcom_smd_rpm_fake_transfer *qcom_smd_rpm_fake_get(
 {
 	if(!fake||index>=fake->count)return NULL;
 	return &fake->transfers[index];
-}
-
-int qcom_rpm_smd_write(struct qcom_smd_rpm *rpm,int state,
-	uint32_t resource_type,uint32_t resource_id,const void *buf,size_t count)
-{
-	qcom_smd_rpm_fake *fake=fake_lookup(rpm);
-	qcom_smd_rpm_fake_transfer *transfer=NULL;
-
-	if(!fake||!buf)return EINVAL;
-	if(state!=QCOM_SMD_RPM_ACTIVE_STATE&&state!=QCOM_SMD_RPM_SLEEP_STATE)
-		return EINVAL;
-	if(count>QCOM_SMD_RPM_FAKE_MAX_BYTES)return EMSGSIZE;
-	if(fake->error)return fake->error;
-	if(fake->count>=QCOM_SMD_RPM_FAKE_MAX_TRANSFERS)return ENOSPC;
-	transfer=&fake->transfers[fake->count];
-	memcpy(fake->data[fake->count],buf,count);
-	transfer->state=state;
-	transfer->resource_type=resource_type;
-	transfer->resource_id=resource_id;
-	transfer->count=count;
-	transfer->data=fake->data[fake->count];
-	fake->count++;
-	return 0;
-}
-
-struct qcom_smd_rpm *qcom_smd_rpm_get(device *child)
-{
-	qcom_smd_rpm_fake *fake=fake_from_device(child);
-
-	if(!fake){
-		errno=child?ENODEV:EINVAL;
-		return NULL;
-	}
-	fake->rpm->refs++;
-	return fake->rpm;
-}
-
-void qcom_smd_rpm_put(struct qcom_smd_rpm *rpm)
-{
-	if(!fake_lookup(rpm)||!rpm->refs)return;
-	rpm->refs--;
 }
