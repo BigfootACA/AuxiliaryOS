@@ -163,7 +163,7 @@ int ath12k_wmi_scan_channels(struct ath12k_wmi_command*c,unsigned pdev,
 
 int ath12k_wmi_scan_start(struct ath12k_wmi_command*c,unsigned vdev,unsigned scan,
 	const uint32_t*frequencies,unsigned count,const void*ssid,size_t ssid_length,bool active){
-	uint32_t fields[39]={scan,0xa001,vdev,1,0x7ff,40,120,50,500,20,0,50,20000,5};
+	uint32_t fields[39]={scan,0xa001,vdev,1,0x1f,50,150,50,500,0,0,0,20000,5};
 	uint32_t channels[64],name[9]={htole32(ssid_length)};
 	uint8_t bssid[8]={255,255,255,255,255,255};
 	int r;
@@ -175,14 +175,14 @@ int ath12k_wmi_scan_start(struct ath12k_wmi_command*c,unsigned vdev,unsigned sca
 		if((r=channel_words(&channel,words)))return r;
 		channels[i]=htole32(frequencies[i]);
 	}
-	fields[14]=0x2|0x4|0x8|0x80|(active?0:1);
-	fields[16]=count,fields[17]=1,fields[18]=ssid_length?1:0,fields[20]=3;
-	fields[35]=40,fields[36]=40,fields[37]=120;
+	fields[14]=BIT(4)|(active?0:1);
+	fields[16]=count,fields[17]=1,fields[18]=active||ssid_length?1:0;
+	fields[36]=70,fields[37]=70;
 	if(ssid_length)memcpy(name+1,ssid,ssid_length);
 	if((r=ath12k_wmi_command(c,ATH12K_WMI_SCAN,
 		ATH12K_WMI_TAG_SCAN_START,fields,ARRAY_SIZE(fields))))return r;
 	if((r=append(c,ATH12K_WMI_ARRAY_U32,channels,count*4)))return r;
-	if((r=append(c,19,name,ssid_length?sizeof(name):0)))return r;
+	if((r=append(c,19,name,fields[18]?sizeof(name):0)))return r;
 	if((r=append(c,19,bssid,sizeof(bssid))))return r;
 	return append(c,ATH12K_WMI_ARRAY_BYTES,NULL,0);
 }
