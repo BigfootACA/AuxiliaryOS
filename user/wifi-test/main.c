@@ -147,6 +147,91 @@ out:
 	return result;
 }
 
+static unsigned get_le16(const uint8_t*p){return p[0]|(unsigned)p[1]<<8;}
+
+static void print_suite(const uint8_t*p,bool akm){
+	static const char*const ciphers[]={
+		[1]="WEP40",[2]="TKIP",[4]="CCMP128",[5]="WEP104",[6]="BIP-CMAC128",
+		[8]="GCMP128",[9]="GCMP256",[10]="CCMP256",[11]="BIP-GMAC128",
+		[12]="BIP-GMAC256",[13]="BIP-CMAC256",
+	};
+	static const char*const akms[]={
+		[1]="802.1X",[2]="PSK",[3]="FT-802.1X",[4]="FT-PSK",[5]="802.1X-SHA256",
+		[6]="PSK-SHA256",[8]="SAE",[9]="FT-SAE",[11]="SuiteB",[12]="SuiteB192",[18]="OWE",
+	};
+	const char*name=NULL;
+	if(!memcmp(p,"\x00\x0f\xac",3)||!memcmp(p,"\x00\x50\xf2",3)){
+		if(akm&&p[3]<sizeof(akms)/sizeof(*akms))name=akms[p[3]];
+		if(!akm&&p[3]<sizeof(ciphers)/sizeof(*ciphers))name=ciphers[p[3]];
+	}
+	if(name)fputs(name,stdout);
+	else printf("%02x:%02x:%02x:%u",p[0],p[1],p[2],p[3]);
+}
+
+static void print_security(const uint8_t*ies,size_t length,bool privacy){
+	bool found=false;
+	while(length>=2&&ies[1]<=length-2){
+		size_t n=ies[1],step=n+2;
+		const uint8_t*p=ies+2;
+		bool rsn=ies[0]==48,wpa=ies[0]==221&&n>=4&&!memcmp(p,"\x00\x50\xf2\x01",4);
+		if(!rsn&&!wpa)goto next;
+		if(found)putchar('+');
+		found=true;
+		printf("%s[",rsn?"RSN":"WPA");
+		if(wpa)p+=4,n-=4;
+		if(n<8||get_le16(p)!=1)goto malformed;
+		fputs("group=",stdout);print_suite(p+2,false);
+		p+=6,n-=6;
+		for(unsigned kind=0;kind<2;kind++){
+			if(n<2)goto malformed;
+			unsigned count=get_le16(p);
+			p+=2,n-=2;
+			if(!count||count>n/4)goto malformed;
+			fputs(kind?";AKM=":";pairwise=",stdout);
+			for(unsigned i=0;i<count;i++,p+=4,n-=4){
+				if(i)putchar(',');
+				print_suite(p,kind!=0);
+			}
+		}
+		if(rsn&&n>=2)printf(";MFPC=%u;MFPR=%u",!!(get_le16(p)&128),!!(get_le16(p)&64));
+		putchar(']');
+		goto next;
+malformed:
+		fputs("malformed]",stdout);
+next:
+		ies+=step,length-=step;
+	}
+	if(!found)fputs(privacy?"WEP/privacy":"open",stdout);
+}
+
+static bool print_bss(ipcbus_view bss){
+	size_t address_len=0,ssid_len=0,ie_len=0;
+	const uint8_t*address=ipcbus_view_blob(ipcbus_view_get(bss,"bssid"),&address_len);
+	const uint8_t*ssid=ipcbus_view_blob(ipcbus_view_get(bss,"ssid"),&ssid_len);
+	const uint8_t*ies=ipcbus_view_blob(ipcbus_view_get(bss,"ies"),&ie_len);
+	int64_t freq,signal,capability;
+	if(!address||address_len!=6||!ssid||ssid_len>32||(!ies&&ie_len))return false;
+	if(!ipcbus_view_int(ipcbus_view_get(bss,"frequency"),&freq)||
+		!ipcbus_view_int(ipcbus_view_get(bss,"signal_mbm"),&signal)||
+		!ipcbus_view_int(ipcbus_view_get(bss,"capability"),&capability))return false;
+	unsigned channel=freq==2484?14:freq>=2412&&freq<=2472?(freq-2407)/5:
+		freq>=4910&&freq<=4980?(freq-4000)/5:freq>=5000&&freq<5935?(freq-5000)/5:
+		freq==5935?2:freq>=5955&&freq<=7115?(freq-5950)/5:0;
+	int64_t power=signal<0?-signal:signal;
+	printf("%02x:%02x:%02x:%02x:%02x:%02x channel=%u %lld MHz %s%lld.%02lld dBm SSID=\"",
+		address[0],address[1],address[2],address[3],address[4],address[5],channel,
+		(long long)freq,signal<0?"-":"",(long long)(power/100),(long long)(power%100));
+	for(size_t n=0;n<ssid_len;n++){
+		unsigned c=ssid[n];
+		if(c>=32&&c<=126&&c!='\\'&&c!='"')putchar(c);
+		else printf("\\x%02x",c);
+	}
+	fputs("\" security=",stdout);
+	print_security(ies,ie_len,capability&16);
+	putchar('\n');
+	return true;
+}
+
 static int scan_results(void){
 	int bus=-1,result=1;
 	ipcbus_result res={0};
@@ -163,20 +248,7 @@ static int scan_results(void){
 	ipcbus_view list=ipcbus_view_root(map,shared.size,NULL);
 	CHECK(ipcbus_view_type(list)==IPCBUS_TYPE_ARRAY&&ipcbus_view_count(list)<=64);
 	printf("%zu BSS results\n",ipcbus_view_count(list));
-	for(size_t i=0;i<ipcbus_view_count(list);i++){
-		ipcbus_view bss=ipcbus_view_at(list,i),name=ipcbus_view_get(bss,"ssid");
-		size_t n_addr=0,n_ssid=0;
-		const uint8_t*addr=ipcbus_view_blob(ipcbus_view_get(bss,"bssid"),&n_addr);
-		const uint8_t*ssid=ipcbus_view_blob(name,&n_ssid);
-		int64_t frequency,signal;
-		CHECK(addr&&n_addr==6&&ipcbus_view_type(name)==IPCBUS_TYPE_BLOB&&n_ssid<=32);
-		CHECK(ipcbus_view_int(ipcbus_view_get(bss,"frequency"),&frequency));
-		CHECK(ipcbus_view_int(ipcbus_view_get(bss,"signal_mbm"),&signal));
-		printf("BSS %02x:%02x:%02x:%02x:%02x:%02x frequency=%lld signal=%lld ssid-hex=",
-			addr[0],addr[1],addr[2],addr[3],addr[4],addr[5],(long long)frequency,(long long)signal);
-		for(size_t j=0;j<n_ssid;j++)printf("%02x",ssid[j]);
-		putchar('\n');
-	}
+	for(size_t i=0;i<ipcbus_view_count(list);i++)CHECK(print_bss(ipcbus_view_at(list,i)));
 	result=0;
 out:
 	if(have_res)ipcbus_result_release(bus,&res);
@@ -188,31 +260,16 @@ out:
 
 static int scan_test(int argc,char**argv){
 	int bus=-1,result=1;
-	ipcbus_value*args=NULL,*frequencies=NULL;
 	ipcbus_result reply={0};
 	ipcbus_shm_ref shared={.fd=-1};
 	void*map=NULL;
 	bool have_reply=false;
-	unsigned long frequency=0;
-	if(argc>3)return 2;
-	if(argc==3){
-		char*end;
-		frequency=strtoul(argv[2],&end,10);
-		if(!*argv[2]||*end||frequency<2412||frequency>5885)return 2;
-	}
+	(void)argv;
+	if(argc!=2)return 2;
 	CHECK((bus=ipcbus_create())>=0);
 	CHECK(ipcbus_subscribe(bus,path,"Events",on_event,NULL)>=0);
 	CHECK(!call(bus,"Claim",NULL));
-	CHECK((args=ipcbus_value_map()));
-	ipcbus_value_set(args,"active",ipcbus_value_bool(false));
-	if(frequency){
-		CHECK((frequencies=ipcbus_value_array()));
-		CHECK(!ipcbus_value_append(frequencies,ipcbus_value_int(frequency)));
-		int error=ipcbus_value_set(args,"frequencies",frequencies);
-		frequencies=NULL;
-		CHECK(!error);
-	}
-	CHECK(!call(bus,"Scan",args));
+	CHECK(!call(bus,"Scan",NULL));
 	uint64_t deadline=now_ms()+30000;
 	while(!scanned&&!bad&&now_ms()<deadline)CHECK(ipcbus_poll(bus,100)>=0);
 	CHECK(scanned&&!bad);
@@ -226,32 +283,12 @@ static int scan_test(int argc,char**argv){
 	ipcbus_view list=ipcbus_view_root(map,shared.size,NULL);
 	CHECK(ipcbus_view_type(list)==IPCBUS_TYPE_ARRAY);
 	printf("wireless scan: %zu BSS records\n",ipcbus_view_count(list));
-	for(size_t i=0;i<ipcbus_view_count(list);i++){
-		ipcbus_view bss=ipcbus_view_at(list,i);
-		size_t address_len=0,ssid_len=0;
-		const uint8_t*address=ipcbus_view_blob(ipcbus_view_get(bss,"bssid"),&address_len);
-		const uint8_t*ssid=ipcbus_view_blob(ipcbus_view_get(bss,"ssid"),&ssid_len);
-		int64_t freq,signal;
-		CHECK(address&&address_len==6&&ssid&&ssid_len<=32);
-		CHECK(ipcbus_view_int(ipcbus_view_get(bss,"frequency"),&freq));
-		CHECK(ipcbus_view_int(ipcbus_view_get(bss,"signal_mbm"),&signal));
-		printf("%02x:%02x:%02x:%02x:%02x:%02x %lld MHz %lld mBm SSID=\"",
-			address[0],address[1],address[2],address[3],address[4],address[5],
-			(long long)freq,(long long)signal);
-		for(size_t n=0;n<ssid_len;n++){
-			unsigned c=ssid[n];
-			if(c>=32&&c<=126&&c!='\\'&&c!='"')putchar(c);
-			else printf("\\x%02x",c);
-		}
-		puts("\"");
-	}
+	for(size_t i=0;i<ipcbus_view_count(list);i++)CHECK(print_bss(ipcbus_view_at(list,i)));
 	result=0;
 out:
 	if(have_reply)ipcbus_result_release(bus,&reply);
 	if(map)ipcbus_shm_unmap(&shared,map);
 	if(shared.fd>=0)close(shared.fd);
-	ipcbus_value_free(frequencies);
-	ipcbus_value_free(args);
 	if(bus>=0)ipcbus_destroy(bus);
 	return result;
 }
