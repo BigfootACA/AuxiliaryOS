@@ -1,0 +1,124 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#define TAG "qcom-qtee"
+#include"qcom-qtee.h"
+#include"../qcom-scm/scm-state.h"
+#include<kernel/core/cmdline.h>
+#include<stdlib.h>
+
+typedef struct qcom_qtee_native{
+	qcom_scm_state*scm;
+	qcom_qtee_session session;
+}qcom_qtee_native;
+
+static char query[24];
+REGISTER_CMDLINE(qcom_qtee_query){
+	.key="qcom_qtee.query=",
+	.type=cmd_cb_str,
+	.target.ptr=query,
+	.val_len=sizeof(query),
+};
+
+static int native_alloc(void*data,qcom_qtee_buffer*buffer){
+	qcom_qtee_native*native=data;
+	const char*phase=buffer==&native->session.in?"in-alloc":"out-alloc";
+	const char*step="dma-range";
+	int r;
+	if(native->scm->convention!=QCOM_SCM_CONVENTION_ARM_32&&native->scm->convention!=QCOM_SCM_CONVENTION_ARM_64)return ENOTSUP;
+	*buffer=(qcom_qtee_buffer){.size=round_up(QCOM_QTEE_BUFFER_SIZE,PAGE_SIZE)};
+	buffer->data=dma_alloc_coherent(native->scm->dev,buffer->size,&buffer->address);
+	if(!buffer->data){
+		r=errno?:ENOMEM;
+		log_error("phase=%s dma_r=%d",phase,r);
+		return r;
+	}
+	memset(buffer->data,0,buffer->size);
+	if((buffer->address&(PAGE_SIZE-1U))||buffer->address>UINT64_MAX-(buffer->size-1U))r=ERANGE;
+	else if(native->scm->convention!=QCOM_SCM_CONVENTION_ARM_64&&
+		buffer->address>UINT32_MAX-(buffer->size-1U))r=ERANGE;
+	else{
+		step="bridge";
+		r=qcom_scm_shm_bridge_create_region(buffer->address,buffer->size,&buffer->bridge);
+	}
+	log_info("phase=%s step=%s r=%d bridge_enabled=%u bytes=%zu",phase,step,r,native->scm->shm_bridge_enabled,buffer->size);
+	if(r){
+		dma_free_coherent(native->scm->dev,buffer->size,buffer->data,buffer->address);
+		*buffer=(qcom_qtee_buffer){0};
+		return r;
+	}
+	buffer->shared=native->scm->shm_bridge_enabled;
+	return 0;
+}
+
+static int native_free(void*data,qcom_qtee_buffer*buffer){
+	qcom_qtee_native*native=data;
+	int r;
+	if(buffer->shared){
+		r=qcom_scm_shm_bridge_delete(buffer->bridge);
+		log_info("phase=%s unshare_r=%d",buffer==&native->session.in?"in-free":"out-free",r);
+		if(r)return r;
+	}
+	memset(buffer->data,0,buffer->size);
+	dma_free_coherent(native->scm->dev,buffer->size,buffer->data,buffer->address);
+	*buffer=(qcom_qtee_buffer){0};
+	return 0;
+}
+
+static int native_call(void*data,const qcom_scm_desc*desc,qcom_scm_res*result){
+	qcom_qtee_native*native=data;
+	qcom_qtee_session*s=&native->session;
+	int r;
+	dma_sync_single_for_device(native->scm->dev,s->in.address,s->in.size,DMA_BIDIRECTIONAL);
+	dma_sync_single_for_device(native->scm->dev,s->out.address,s->out.size,DMA_BIDIRECTIONAL);
+	r=qcom_scm_call_state(native->scm,desc,result,false,true);
+	dma_sync_single_for_cpu(native->scm->dev,s->in.address,s->in.size,DMA_BIDIRECTIONAL);
+	dma_sync_single_for_cpu(native->scm->dev,s->out.address,s->out.size,DMA_BIDIRECTIONAL);
+	log_info("phase=%s owner=%u svc=%u cmd=%u scm_r=%d reply_valid=%u ret0=%#llx ret1=%#llx ret2=%#llx",
+		s->phase?:"unknown",desc->owner,desc->svc,desc->cmd,r,!r,
+		(unsigned long long)result->result[0],(unsigned long long)result->result[1],(unsigned long long)result->result[2]);
+	return r;
+}
+
+static const qcom_qtee_ops native_ops={.alloc=native_alloc,.free=native_free,.call=native_call};
+
+static void qcom_qtee_query_init(void){
+	qcom_qtee_native*native;
+	uint32_t qtee_version,app_id;
+	int r,cleanup;
+	if(!query[0])return;
+	if(strcmp(query,"qtee")&&strcmp(query,"keymint-lookup")&&strcmp(query,"transport")){
+		log_error("unknown query mode; no TEE call issued");
+		return;
+	}
+	native=zalloc(sizeof(*native));
+	if(!native){log_error("query allocation failed");return;}
+	native->scm=qcom_scm_state_acquire(true);
+	if(!native->scm){free(native);log_error("SCM is unavailable");return;}
+	log_info("mode=%s identity=kernel qtee_root_credentials=null convention=%u bridge_enabled=%u vmid=%u",
+		query,native->scm->convention,native->scm->shm_bridge_enabled,native->scm->shm_bridge_vmid);
+	r=qcom_qtee_session_open(&native->session,&native_ops,native);
+	if(r)goto out;
+	if(strcmp(query,"keymint-lookup")){
+		r=qcom_qtee_version_query(&native->session,&qtee_version);
+		if(!r)log_info("QTEE version %u.%u.%u",(qtee_version>>22)&255U,(qtee_version>>12)&255U,qtee_version&4095U);
+		else log_error("version query stopped: %s",strerror(r));
+	}
+	if(strcmp(query,"qtee")&&!native->session.poisoned){
+		log_info("lookup name=%s bytes=%zu image_source=none",QCOM_QTEE_KEYMINT_NAME,sizeof(QCOM_QTEE_KEYMINT_NAME)-1U);
+		r=qcom_qtee_keymint_lookup(&native->session,&app_id);
+		if(!r)log_info("loaded keymint TA id=%u; no TA command issued",app_id);
+		else if(r==ENOENT)log_warn("keymint TA is not loaded; stopping");
+	}
+out:
+	if(r)log_error("query stopped: %s",strerror(r));
+	cleanup=qcom_qtee_session_close(&native->session);
+	if(cleanup)log_error("shared-memory cleanup stopped: %s",strerror(cleanup));
+	if(native->session.in.data||native->session.out.data){
+		/* QTEE may still own a suspended invocation or a shared region. */
+		log_error("retaining query context; do not continue with TEE calls or firmware handoff");
+		return;
+	}
+	qcom_scm_state_release(native->scm);
+	free(native);
+}
+
+REGISTER_PROBE_INIT(qcom_qtee_query_init);
