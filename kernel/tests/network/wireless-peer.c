@@ -244,6 +244,7 @@ static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,boo
 		p->handshake=true;
 		p->msg4_protected=protected;
 		p->handshake_stage=3;
+		complete(&p->handshake_done);
 		log_info("hwsim %s authenticator completed four-way",p->sae_mode?"WPA3":"WPA2");
 		p->group_stage=1;p->replay[7]=3;
 		if(hwrng_read_random(p->gtk,sizeof(p->gtk),false))return;
@@ -451,6 +452,7 @@ struct wireless_peer*wireless_peer_create(void){
 	static const uint8_t addr[]={2,0,0,0,0,1};
 	struct wireless_peer*p=zalloc(sizeof(*p));
 	if(!p)return NULL;
+	completion_init(&p->handshake_done,"hwsim-handshake");
 	memcpy(p->addr,addr,6);
 	if(!(p->radio=mac80211_hwsim_peer(2412,peer_receive,p))){free(p);return NULL;}
 	return p;

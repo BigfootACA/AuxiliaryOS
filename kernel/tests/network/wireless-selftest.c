@@ -446,8 +446,14 @@ static int wireless_selftest(void){
 	ipcbus_write_key(&w,"type");ipcbus_write_string(&w,"passphrase");
 	ipcbus_write_key(&w,"value");ipcbus_write_blob(&w,"password",8);
 	ipcbus_write_map_end(&w);ipcbus_write_map_end(&w);
+	fail_prepare=true;
+	CHECK(!wireless_call(other,d->path,"Connect",&w));
+	CHECK(!wireless_event(other,"ConnectFailed",EIO));
+	CHECK(d->state==CFG80211_IDLE&&!d->authorized);
+	fail_prepare=false;
 	CHECK(!wireless_call(other,d->path,"Connect",&w));
 	CHECK(!wireless_event(other,"Connected",0));
+	CHECK(!wait_for_completion_timeout(&peer->handshake_done,1000));
 	CHECK(peer->handshake&&peer->msg4_protected&&d->authorized);
 	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));
 	CHECK(!wireless_event(other,"Disconnected",3));

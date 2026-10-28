@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#define TAG "cfg80211-rsn"
 #include"core.h"
+#include<kernel/core/log.h>
 #include<kernel/crypt/rsn.h>
 #include<kernel/crypt/hwrng.h>
 #include<kernel/time/timer.h>
@@ -12,7 +14,7 @@ struct cfg80211_rsn{
 	enum rsn_security security;
 	bool enabled,raw_pmk,h2e,mfp,reconnect,have_replay,have_m1;
 	unsigned attempts,tokens;
-	int error;
+	int error,disconnect_error;
 	uint8_t ssid[32],credential[255],pmk[32],pmkid[16],ptk[48];
 	size_t ssid_len,credential_len;
 	uint32_t frequency;
@@ -63,6 +65,8 @@ void cfg80211_rsn_status(struct wireless_dev*d,ipcbus_writer*w){
 void cfg80211_rsn_lost(struct wireless_dev*d,int error){
 	struct cfg80211_rsn*s=d->rsn;
 	if(!s||!s->enabled)return;
+	error=s->disconnect_error?:error;s->disconnect_error=0;
+	log_info("RSN phase %u failed: %s (%d)",s->phase,strerror(error),error);
 	rsn_secret_clear(d);s->error=error;
 	cancel_delayed_work(&d->rsn_work);
 	if(s->reconnect&&s->attempts<3){s->phase=RSN_RETRY;rsn_arm(d,1000);}
@@ -71,6 +75,7 @@ void cfg80211_rsn_lost(struct wireless_dev*d,int error){
 }
 
 static void rsn_fail(struct wireless_dev*d,int error){
+	if(d->rsn)d->rsn->disconnect_error=error;
 	if(!d->wiphy->ops->disconnect||d->wiphy->ops->disconnect(d->wiphy,d,15))cfg80211_disconnected(d,15);
 	if(d->rsn){d->rsn->error=error;cfg80211_update_state(d);}
 }
@@ -247,6 +252,7 @@ void cfg80211_rsn_scan_done(struct wireless_dev*d,bool aborted){
 	}
 	if(!best){cfg80211_rsn_lost(d,ENOENT);return;}
 	s->mfp=mfp;
+	log_info("RSN selected frequency %u AKM %u CCMP PMF %u",best->freq,rsn_akm(s),mfp);
 	int r=0;
 	if(s->security==RSN_SAE){
 		const uint8_t*xe=rsn_ie(best->ies,best->ie_len,244);
@@ -300,6 +306,7 @@ static int rsn_associate(struct wireless_dev*d){
 bool cfg80211_rsn_auth(struct wireless_dev*d,const uint8_t*frame,size_t len,uint16_t status){
 	struct cfg80211_rsn*s=d->rsn;
 	if(!s||!s->enabled||s->phase!=RSN_AUTH)return false;
+	log_info("RSN authentication algorithm %u status %u",d->auth_type,status);
 	int r=0;
 	if(s->security==RSN_SAE){
 		if(len<30)return true;
@@ -335,6 +342,7 @@ bool cfg80211_rsn_auth(struct wireless_dev*d,const uint8_t*frame,size_t len,uint
 void cfg80211_rsn_assoc(struct wireless_dev*d,uint16_t status){
 	struct cfg80211_rsn*s=d->rsn;
 	if(!s||!s->enabled||s->phase!=RSN_ASSOC)return;
+	log_info("RSN association status %u PMF %u",status,s->mfp);
 	if(status){rsn_fail(d,EKEYREJECTED);return;}
 	s->phase=s->security==RSN_OPEN?RSN_READY:RSN_M1;
 	if(s->phase==RSN_READY){cancel_delayed_work(&d->rsn_work);s->attempts=0;cfg80211_event(d,"Connected",0,NULL,0,false);}
