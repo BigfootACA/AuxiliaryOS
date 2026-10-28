@@ -134,6 +134,7 @@ extern const struct msm_pinctrl_soc_data qcom_glymur_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_mahua_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_milos_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_maili_pinctrl;
+extern const struct msm_pinctrl_soc_data qcom_hawi_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sm8250_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sm8150_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sm8350_pinctrl;
