@@ -140,6 +140,35 @@ out:
 	return r;
 }
 
+static int mhi_test_rddm(mhi_test*t){
+	static const char path[]="/tmp/mhi-rddm-selftest.bin";
+	uint8_t image[20],readback[20];
+	mhi_host*h;
+	file*fo=NULL;
+	size_t got=0;
+	int r;
+	if((r=mhi_test_boot(t)))return r;
+	h=t->cntrl.host;
+	if(h->rddm_entries!=5||h->rddm[0].len!=5||h->rddm[3].len!=5||
+		h->rddm[4].len!=4*sizeof(bhi_vec_entry)||!h->rddm_ready)return EIO;
+	for(unsigned i=0;i<4;i++){
+		bhi_vec_entry*v=h->rddm[4].buf;
+		if(le64toh(v[i].dma_addr)!=h->rddm[i].dma||le64toh(v[i].size)!=5)return EIO;
+		memset(h->rddm[i].buf,i+1,5);
+	}
+	for(unsigned i=0;i<20;i++)image[i]=i/5+1;
+	t->regs[(0x100+BHI_EXECENV)/4]=MHI_EE_RDDM;
+	t->regs[(0x200+BHIE_RXVECSTATUS)/4]=(2U<<30)|h->rddm_sequence;
+	if(mhi_process_events(&t->cntrl)!=EIO||!h->rddm_done)return EIO;
+	if((r=file_open(NULL,&fo,path,FILE_READ)))return r;
+	if((r=file_read(fo,readback,sizeof(readback),&got)))goto out;
+	if(got!=sizeof(readback)||memcmp(readback,image,sizeof(image)))r=EIO;
+out:
+	if(fo){file_remove(fo);file_unref(fo);}
+	if(r)return r;
+	return mhi_power_down(&t->cntrl);
+}
+
 static int mhi_selftest(void){
 	static const mhi_channel_config channels[]={
 		{.num=0,.name="IPCR",.num_elements=8,.event_ring=1,.dir=DMA_TO_DEVICE,.ee_mask=BIT(MHI_EE_AMSS)},
@@ -160,7 +189,8 @@ static int mhi_selftest(void){
 	if(!t)return r;
 	t->cntrl=(mhi_controller){
 		.cntrl_dev=&t->dev,.reg_len=sizeof(t->regs),.iova_stop=UINT64_MAX,
-		.sbl_size=4,.seg_len=5,.fw_image=path,.priv=t,
+		.sbl_size=4,.seg_len=5,.rddm_size=20,.rddm_path="/tmp/mhi-rddm-selftest.bin",
+		.fw_image=path,.priv=t,
 		.read_reg=mhi_test_read,.write_reg=mhi_test_write,.reset=mhi_test_reset,
 	};
 	if((r=file_open(NULL,&fo,path,FILE_CREATE|FILE_RW)))goto out;
@@ -213,6 +243,7 @@ static int mhi_selftest(void){
 	if(mhi_process_events(&t->cntrl)!=ETIMEDOUT){r=EIO;goto out;}
 	if((r=mhi_power_down(&t->cntrl)))goto out;
 	if((r=mhi_test_qrtr(t)))goto out;
+	if((r=mhi_test_rddm(t)))goto out;
 	t->regs[BHIOFF/4]=sizeof(t->regs)-4;
 	if((r=mhi_prepare_for_power_up(&t->cntrl)))goto out;
 	if(mhi_async_power_up(&t->cntrl)!=ERANGE){r=EIO;goto out;}

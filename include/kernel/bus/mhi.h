@@ -68,6 +68,9 @@ struct mhi_controller{
 	uint64_t iova_start,iova_stop;
 	unsigned timeout_ms;
 	size_t sbl_size,seg_len;
+	/* Optional firmware RAM dump size and destination; zero disables it. */
+	size_t rddm_size;
+	const char*rddm_path;
 	const char*fw_image;
 	/* Optional image owned by the caller until mhi_async_power_up returns. */
 	const uint8_t*fw_data;

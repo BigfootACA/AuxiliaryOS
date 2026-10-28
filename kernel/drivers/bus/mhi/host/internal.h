@@ -36,6 +36,10 @@
 #define BHIE_TXVECSIZE 0x34
 #define BHIE_TXVECDB 0x3c
 #define BHIE_TXVECSTATUS 0x44
+#define BHIE_RXVECADDR 0x60
+#define BHIE_RXVECSIZE 0x68
+#define BHIE_RXVECDB 0x70
+#define BHIE_RXVECSTATUS 0x78
 #define MHI_DEV_WAKE_DB 127
 #define MHI_CMD_START_CHAN 18
 #define MHI_PKT_TYPE_STATE_CHANGE_EVENT 0x20
@@ -98,6 +102,7 @@ typedef enum mhi_boot_phase{
 	MHI_BOOT_BHIE,
 	MHI_BOOT_MISSION,
 	MHI_BOOT_RUNNING,
+	MHI_BOOT_RDDM,
 	MHI_BOOT_ERROR,
 }mhi_boot_phase;
 
@@ -111,13 +116,16 @@ struct mhi_host{
 	mhi_buf sbl,vectors;
 	mhi_buf*segments;
 	unsigned num_segments;
+	mhi_buf*rddm;
+	unsigned rddm_entries;
+	uint32_t rddm_sequence;
 	uint32_t bhi,bhie,chdb,erdb,sequence;
 	mhi_boot_phase phase;
 	mhi_ee_type ee;
 	mhi_state state;
 	uint64_t deadline;
 	int error;
-	bool prepared,mmio,started;
+	bool prepared,mmio,started,rddm_ready,rddm_done;
 };
 
 extern int mhi_read_reg(mhi_controller*c,uint32_t off,uint32_t*value);
@@ -133,6 +141,9 @@ extern int mhi_init_mmio(mhi_controller*c);
 extern int mhi_fw_load_handler(mhi_controller*c);
 extern int mhi_boot_step(mhi_controller*c,uint64_t now);
 extern int mhi_free_firmware(mhi_controller*c);
+extern int mhi_rddm_alloc(mhi_controller*c);
+extern int mhi_rddm_program(mhi_controller*c);
+extern void mhi_rddm_free(mhi_controller*c);
 
 static inline unsigned mhi_next(const mhi_ring*ring,unsigned index){
 	return (index+1)%ring->elements;

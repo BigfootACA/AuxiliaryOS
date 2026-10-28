@@ -104,6 +104,7 @@ int mhi_prepare_for_power_up(mhi_controller*c){
 	if((r=mhi_alloc_buf(c,&h->event_ctxt,h->num_events*sizeof(mhi_context))))goto fail;
 	if((r=mhi_alloc_buf(c,&h->cmd_ctxt,sizeof(mhi_context))))goto fail;
 	if((r=mhi_alloc_ring(c,&h->command,32)))goto fail;
+	if(c->rddm_size&&(r=mhi_rddm_alloc(c)))goto fail;
 	mhi_set_context(h->cmd_ctxt.buf,&h->command);
 	ctx=h->chan_ctxt.buf;
 	for(unsigned i=0;i<h->max_chan;i++){
@@ -201,6 +202,7 @@ int mhi_power_down(mhi_controller*c){
 		if((r=mhi_free_ring(c,&h->events[i].ring))&&!first)first=r;
 	if((r=mhi_free_ring(c,&h->command))&&!first)first=r;
 	if((r=mhi_free_firmware(c))&&!first)first=r;
+	mhi_rddm_free(c);
 	if((r=mhi_free_buf(c,&h->chan_ctxt))&&!first)first=r;
 	if((r=mhi_free_buf(c,&h->event_ctxt))&&!first)first=r;
 	if((r=mhi_free_buf(c,&h->cmd_ctxt))&&!first)first=r;
