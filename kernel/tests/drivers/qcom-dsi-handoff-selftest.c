@@ -320,6 +320,118 @@ static int preflight_tests(struct handoff_fixture *f)
 	return 0;
 }
 
+static int video_compat_tests(void)
+{
+	static const qcom_dsi_phy_variant variant = {
+		.generation = QCOM_DSI_PHY_7NM, .supports_cphy = true,
+		.min_pll_rate = 600000000, .max_pll_rate = 5000000000ULL,
+	};
+	static const display_timing timing = {
+		.clock_khz = 915552,
+		.hdisplay = 1904, .hsync_start = 2180, .hsync_end = 2212, .htotal = 2244,
+		.vdisplay = 3040, .vsync_start = 3066, .vsync_end = 3070, .vtotal = 3400,
+	};
+	display_dsc_config dsc = {
+		.dsc_version_major = 1, .dsc_version_minor = 2,
+		.bits_per_component = 10, .slice_width = 476, .slice_height = 20,
+		.slice_count = 2, .slice_chunk_size = 476,
+	};
+	struct handoff_fixture *f = zalloc(2 * sizeof(*f));
+	struct handoff_fixture *saved = zalloc(2 * sizeof(*saved));
+	device_mem resources[2] = {{.real = 0xae94000}, {.real = 0xae96000}};
+	int r;
+
+	if (!f || !saved) {
+		free(f);
+		free(saved);
+		return ENOMEM;
+	}
+	for (unsigned int i = 0; i < 2; i++) {
+		qcom_dsi *d = &f[i].host;
+		qcom_dsi_phy *p = &f[i].phy;
+
+		d->dev = &f[i].dev;
+		d->dev->res = &resources[i];
+		d->base = (uint8_t *)f[i].controller;
+		d->length = sizeof(f[i].controller);
+		d->mode_flags = MIPI_DSI_MODE_VIDEO;
+		d->format = MIPI_DSI_FMT_RGB101010;
+		d->hw_version = 0x20090000;
+		d->is_6g = d->bonded = d->cphy = true;
+		d->lanes = 3;
+		d->dsc = &dsc;
+		d->downstream_slices_per_packet = 2;
+		d->dsi_phy = &p->lane;
+		p->variant = &variant;
+		p->dev = d->dev;
+		p->id = i;
+		p->base = (uint8_t *)f[i].common;
+		p->base_length = sizeof(f[i].common);
+		p->pll_base = (uint8_t *)f[i].pll;
+		p->pll_length = sizeof(f[i].pll);
+		p->lane = (phy) { .ops = &qcom_dsi_phy_ops, .private = p };
+		dsi_write(d, DSI_CTRL, 0x77);
+		dsi_write(d, DSI_VID_CFG0, 0x22009240);
+		dsi_write(d, DSI_CMD_CFG0, 0x6100009);
+		dsi_write(d, DSI_CMD_CFG1, 0x13c2c);
+		dsi_write(d, DSI_CMD_MODE_MDP_CTRL2, 0x110006);
+		dsi_write(d, DSI_ACTIVE_H, 0x11e0020);
+		dsi_write(d, DSI_ACTIVE_V, 0xd2e014e);
+		dsi_write(d, DSI_TOTAL, 0xd4701a7);
+		dsi_write(d, DSI_ACTIVE_HSYNC, 0x100000);
+		dsi_write(d, DSI_VIDEO_COMPRESSION_CTRL, 0x3b80b11);
+		dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, 0x39003900);
+		dsi_write(d, DSI_CLK_STATUS, 0x8067c3);
+		dsi_write(d, DSI_RESET, 0xa5);
+		dsi_write(d, DSI_PHY_RESET, 0x5a);
+		phy_write(p, 0x10, 0x21);
+		phy_write(p, 0x14, i ? 0x34 : 0x30);
+		phy_write(p, 0x24, 0x7f);
+		phy_write(p, 0x3c, 1);
+		phy_write(p, 0x140, 0x1f);
+		pll_write(p, 0xe0, 0x13);
+		pll_write(p, 0xe4, 0x0f);
+		pll_write(p, 0xe8, 0xd7);
+		pll_write(p, 0xec, 2);
+		pll_write(p, 0x1b0, 0x51);
+		check(dsi_firmware_mode_valid(d, &timing), "captured bonded video DSC register image matches timing");
+	}
+	f[0].dpu.dev = &f[0].dev;
+	f[0].dpu.variant = &dpu_v12_0_sm8750;
+	qcom_dpu_pipe *pipe = &f[0].dpu.pipes[0];
+	pipe->dpu = &f[0].dpu;
+	pipe->bound = pipe->video_mode = true;
+	pipe->intf_id = 1;
+	pipe->crtc.private = pipe;
+	pipe->crtc.ops = &dpu_crtc_ops;
+	pipe->split_peer = &f[0].dpu.pipes[1];
+	pipe->split_peer->dpu = &f[0].dpu;
+	pipe->split_peer->bound = pipe->split_peer->video_mode = true;
+	pipe->split_peer->intf_id = 2;
+	pipe->split_peer->split_owner = pipe;
+	f[0].host.crtc = &pipe->crtc;
+	f[0].host.dpu_bound = true;
+	memcpy(saved, f, 2 * sizeof(*f));
+	r = dsi_preflight_adoption(&f[0].host, &f[1].host, &timing);
+	check(!r && pipe->firmware_adopted && pipe->firmware_video_compat &&
+	      same_registers(&f[0], &saved[0]) && same_registers(&f[1], &saved[1]),
+	      "captured 7nm bonded video selects adoption without any cold reset despite a stricter DPU audit");
+	phy_write(&f[1].phy, 0x140, 0);
+	memcpy(saved, f, 2 * sizeof(*f));
+	r = dsi_preflight_adoption(&f[0].host, &f[1].host, &timing);
+	check(!r && pipe->firmware_video_compat && same_registers(&f[0], &saved[0]) &&
+	      same_registers(&f[1], &saved[1]),
+	      "read-only slave readiness audit cannot destructively restart established video");
+	f[0].host.mode_flags = 0;
+	pipe->firmware_adopted = pipe->firmware_video_compat = false;
+	r = dsi_preflight_adoption(&f[0].host, &f[1].host, &timing);
+	check(r == ENXIO && !pipe->firmware_adopted,
+	      "command mode keeps the strict shared adoption decision");
+	free(saved);
+	free(f);
+	return 0;
+}
+
 static int handoff_selftest(void)
 {
 	struct handoff_fixture *f = zalloc(sizeof(*f));
@@ -334,6 +446,8 @@ static int handoff_selftest(void)
 		r = route_tests(f);
 	if (!r)
 		r = preflight_tests(f);
+	if (!r)
+		r = video_compat_tests();
 	int retire = qcom_mdss_firmware_retire_selftest();
 	check(!retire, "retry firmware retirement after a forced first failure");
 	retire = qcom_mdss_firmware_retire_teardown_selftest();

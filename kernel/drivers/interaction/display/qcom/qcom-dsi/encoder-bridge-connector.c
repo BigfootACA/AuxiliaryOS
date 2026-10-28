@@ -100,7 +100,7 @@ static int dsi_bridge_pre_enable(display_bridge*bridge,const display_timing*mode
 	}
 	return 0;
 fail_power:
-	if(d->adopted&&d->dpu_bound){
+	if(d->adopted&&d->dpu_bound&&!dsi_preserve_video(d)){
 		cleanup=qcom_dpu_prepare_firmware(d->crtc,mode,false);
 		if(cleanup)return cleanup;
 	}

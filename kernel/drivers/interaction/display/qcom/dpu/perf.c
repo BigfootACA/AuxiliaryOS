@@ -217,7 +217,12 @@ int dpu_perf_check_firmware(qcom_dpu_pipe *pipe, const display_timing *mode)
 			       mode->vdisplay, 4, &demand);
 	if (r)
 		return r;
-	return demand.core_hz <= dpu->perf->firmware_rate ? 0 : ENXIO;
+	if (demand.core_hz > dpu->perf->firmware_rate) {
+		dev_info(dpu->dev, "firmware core clock: actual %llu expected at least %llu",
+			 (unsigned long long)dpu->perf->firmware_rate, (unsigned long long)demand.core_hz);
+		return ENXIO;
+	}
+	return 0;
 }
 
 int dpu_perf_check_layers(qcom_dpu_pipe *pipe, const display_timing *mode,

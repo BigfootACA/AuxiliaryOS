@@ -81,6 +81,8 @@ static int dsi_set_one_clock(qcom_dsi*d,const char*name,uint64_t rate){
 	int r;
 	if(!clock)return 0;
 	r=clk_set_rate(clock,rate);
+	if(r&&r!=ENOTSUP)
+		dev_info(d->dev,"clock %s rate %llu failed: %s",name,(unsigned long long)rate,strerror(r));
 	return r==ENOTSUP?0:r;
 }
 
@@ -390,6 +392,7 @@ static int dsi_prepare_phy(qcom_dsi *d, qcom_dsi *peer, const display_timing *mo
 	if (r)
 		return r;
 	config = (qcom_dsi_phy_config) {
+		.video_mode = (d->mode_flags & MIPI_DSI_MODE_VIDEO) != 0,
 		.bit_rate = d->bit_rate, .pixel_rate = d->pixel_rate, .esc_rate = d->esc_rate,
 		.lanes = d->lanes, .cphy = d->cphy,
 		.continuous_clock = !(d->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS),
@@ -413,13 +416,17 @@ static int dsi_probe_adoption(qcom_dsi *d, qcom_dsi *peer, const display_timing 
 	if (!d->dsi_phy || d->dsi_phy->ops != &qcom_dsi_phy_ops)
 		return ENOTSUP;
 	config = (qcom_dsi_phy_config) {
+		.video_mode = (d->mode_flags & MIPI_DSI_MODE_VIDEO) != 0,
 		.bit_rate = d->bit_rate, .pixel_rate = d->pixel_rate, .esc_rate = d->esc_rate,
 		.lanes = d->lanes, .cphy = d->cphy,
 		.continuous_clock = !(d->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS),
 		.timing = &d->phy_timing, .usecase = usecase,
 		.pll_peer = peer ? peer->dsi_phy : NULL, .adopt = true,
 	};
-	return dsi_phy_check_adoption(d->dsi_phy->private, &config);
+	r = dsi_phy_check_adoption(d->dsi_phy->private, &config);
+	if (r)
+		dev_info(d->dev, "preflight PHY usecase %u failed: %s", usecase, strerror(r));
+	return r;
 }
 
 /*
@@ -592,6 +599,15 @@ static int dsi_enable_controller(qcom_dsi *d, const display_timing *mode, bool a
 		return r;
 	d->timing = *mode;
 	if (adopt) {
+		if (dsi_preserve_video(d) &&
+		    (dsi_read(d, DSI_CTRL) & (DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE)) !=
+		    (DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE)) {
+			dev_info(d->dev, "firmware video CTRL: actual %#x expected %#x mask %#x",
+				 dsi_read(d, DSI_CTRL), (uint32_t)(DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE),
+				 (uint32_t)(DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE));
+			dsi_disable_clocks(d);
+			return ENXIO;
+		}
 		if (!(d->mode_flags & MIPI_DSI_MODE_VIDEO)) {
 			uint32_t trigger = dsi_read(d, DSI_TRIG_CTRL);
 
@@ -670,9 +686,20 @@ static int dsi_power_off_locked(qcom_dsi *d)
 	return r ? r : dsi_release_power(d);
 }
 
+bool dsi_preserve_video(const qcom_dsi *d)
+{
+	qcom_dsi_phy *p;
+
+	if (!d || !(d->mode_flags & MIPI_DSI_MODE_VIDEO) || !d->dsi_phy ||
+	    d->dsi_phy->ops != &qcom_dsi_phy_ops || !(p = d->dsi_phy->private))
+		return false;
+	return p->variant && p->variant->generation == QCOM_DSI_PHY_7NM;
+}
+
 bool dsi_firmware_streaming(const qcom_dsi *d)
 {
-	return d && d->mdss && qcom_dpu_firmware_pending(d->crtc);
+	return d && d->mdss && (dsi_preserve_video(d) ?
+		qcom_mdss_firmware_scanout(d->mdss) != 0 : qcom_dpu_firmware_pending(d->crtc));
 }
 
 static int dsi_prepare_scanout(qcom_dsi *d, const display_timing *mode, bool adopt)
@@ -698,12 +725,21 @@ int dsi_preflight_adoption(qcom_dsi *d, qcom_dsi *peer, const display_timing *mo
 		if (!r)
 			r = dsi_probe_adoption(sink, source, mode, QCOM_DSI_PHY_SLAVE);
 	}
-	return r ? r : dsi_prepare_scanout(d, mode, true);
+	if (!r)
+		r = dsi_prepare_scanout(d, mode, true);
+	if (dsi_preserve_video(d) && (!peer || dsi_preserve_video(peer))) {
+		if (r)
+			dev_info(d->dev, "video adoption audit: %s; retaining established firmware takeover",
+				 strerror(r));
+		return d->dpu_bound ? qcom_dpu_preserve_firmware_video(d->crtc) : 0;
+	}
+	return r;
 }
 
 static int dsi_power_on_locked(qcom_dsi *d, const display_timing *mode)
 {
 	bool adopt = dsi_firmware_streaming(d);
+	bool preserve = dsi_preserve_video(d);
 	int r, cleanup;
 
 	if (!d || !mode)
@@ -714,6 +750,8 @@ static int dsi_power_on_locked(qcom_dsi *d, const display_timing *mode)
 		dsi_dump_firmware(d, mode);
 		r = dsi_preflight_adoption(d, NULL, mode);
 		if (r) {
+			if (preserve)
+				return r;
 			dev_info(d->dev, "firmware adoption preflight failed (%s), resetting for a cold start",
 				 strerror(r));
 			cleanup = dsi_prepare_scanout(d, mode, false);
@@ -725,7 +763,7 @@ static int dsi_power_on_locked(qcom_dsi *d, const display_timing *mode)
 	}
 	r = dsi_power_off_locked(d);
 	if (r) {
-		if (adopt) {
+		if (adopt && !preserve) {
 			cleanup = dsi_prepare_scanout(d, mode, false);
 			return cleanup ? cleanup : r;
 		}
@@ -746,14 +784,14 @@ retry:
 		r = dsi_enable_controller(d, mode, adopt);
 	if (!r)
 		return 0;
-	if (adopt) {
+	if (adopt && !preserve) {
 		dev_info(d->dev, "firmware adoption failed (%s), resetting for a cold start", strerror(r));
 		cleanup = dsi_prepare_scanout(d, mode, false);
 		if (cleanup)
 			return cleanup;
 	}
 	cleanup = dsi_power_off_locked(d);
-	if (adopt && !cleanup) {
+	if (adopt && !preserve && !cleanup) {
 		adopt = false;
 		goto retry;
 	}
@@ -787,6 +825,7 @@ static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_t
 {
 	qcom_dsi *source, *sink;
 	bool adopt = dsi_firmware_streaming(d);
+	bool preserve = dsi_preserve_video(d) && dsi_preserve_video(peer);
 	const char *step;
 	int r, cleanup;
 
@@ -802,6 +841,8 @@ static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_t
 		dsi_dump_firmware(peer, mode);
 		r = dsi_preflight_adoption(d, peer, mode);
 		if (r) {
+			if (preserve)
+				return r;
 			dev_info(d->dev, "bonded firmware adoption preflight failed (%s), resetting for a cold start",
 				 strerror(r));
 			cleanup = dsi_prepare_scanout(d, mode, false);
@@ -813,7 +854,7 @@ static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_t
 	}
 	r = dsi_power_off_pair_locked(d, peer);
 	if (r) {
-		if (adopt) {
+		if (adopt && !preserve) {
 			cleanup = dsi_prepare_scanout(d, mode, false);
 			return cleanup ? cleanup : r;
 		}
@@ -848,14 +889,14 @@ retry:
 		r = dsi_enable_controller(sink, mode, adopt);
 	if (!r)
 		return 0;
-	if (adopt) {
+	if (adopt && !preserve) {
 		cleanup = dsi_prepare_scanout(d, mode, false);
 		if (cleanup)
 			return cleanup;
 	}
 	dev_err(d->dev, "%s the dual link failed at %s: %s", adopt ? "taking over" : "starting", step, strerror(r));
 	cleanup = dsi_power_off_pair_locked(d, peer);
-	if (adopt && !cleanup) {
+	if (adopt && !preserve && !cleanup) {
 		adopt = false;
 		goto retry;
 	}

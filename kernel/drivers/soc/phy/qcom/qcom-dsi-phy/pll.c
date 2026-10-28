@@ -84,16 +84,17 @@ int dsi_phy_pixel_dividers(qcom_dsi_phy *d, uint64_t wanted, unsigned int *divid
 			break;
 	if (bit_div > 15 || d->bit_rate * bit_div > d->variant->max_pll_rate)
 		return ERANGE;
-	input = d->cphy ? d->bit_rate * bit_div * 2 / 7 : d->bit_rate;
-	for (unsigned int select = 0; select < (d->cphy ? 1U : 2U); select++) {
+	for (unsigned int select = 0; select < (d->cphy &&
+	     d->variant->generation != QCOM_DSI_PHY_7NM ? 1U : 2U); select++) {
+		input = d->cphy && !select ? d->bit_rate * bit_div * 2 / 7 : d->bit_rate;
 		for (unsigned int div = 1; div <= 15; div++) {
-			uint64_t actual = input / (div * (select ? 2U : 1U));
+			uint64_t actual = input / (div * (!d->cphy && select ? 2U : 1U));
 			uint64_t error = actual > wanted ? actual - wanted : wanted - actual;
 
 			if (error < best_error) {
 				best_error = error;
 				*divider = div;
-				*mux = d->cphy ? 3 : select;
+				*mux = d->cphy ? (select ? 0 : 3) : select;
 				*rate = actual;
 			}
 		}
@@ -600,6 +601,17 @@ static bool dsi_phy_rate_matches(uint64_t actual, uint64_t wanted, int64_t *ppm)
 	return (uint64_t)(delta < 0 ? -delta : delta) <= wanted / 200;
 }
 
+static bool dsi_phy_firmware_value(qcom_dsi_phy *d, const char *field,
+				   uint32_t actual, uint32_t mask, uint32_t expected)
+{
+	if ((actual & mask) == expected)
+		return true;
+	if (d->dev)
+		dev_info(d->dev, "firmware %s: actual %#x expected %#x mask %#x", field,
+			 actual & mask, expected, mask);
+	return false;
+}
+
 static bool dsi_phy_pixel_matches(qcom_dsi_phy *d, uint64_t parent, uint64_t wanted,
 				 uint64_t *host, int64_t *ppm)
 {
@@ -650,18 +662,42 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 	running_pixel_div = (running_dividers >> 4) & 0xfU;
 	running_mux = phy_read(d, 0x14) & 3U;
 	lock = pll_read(d, v7 ? 0x1b0 : 0x1a0);
+	/* Keep the established 7nm video acceptance and clock publication. */
+	if (v7 && d->config.video_mode) {
+		if (!dsi_phy_firmware_value(d, "video PLL lock", lock, BIT(0), BIT(0)) ||
+		    !dsi_phy_firmware_value(d, "video PLL multiplier", running_dec, UINT32_MAX, dec) ||
+		    !dsi_phy_firmware_value(d, "video bit divider", running_dividers, 0xf, bit_div))
+			return ENXIO;
+		if (!running_pixel_div || (d->cphy ? (running_mux != 0U && running_mux != 3U) : running_mux > 1U)) {
+			dev_info(d->dev, "firmware video pixel divider actual %u expected 1..15, mux actual %u expected %s",
+				 running_pixel_div, running_mux, d->cphy ? "0 or 3" : "0 or 1");
+			return ENXIO;
+		}
+		input = running_mux == 3U ? d->vco_rate * 2 / 7 : d->bit_rate;
+		d->pixel_rate = input / (running_pixel_div * (running_mux == 1 ? 2U : 1U));
+		if (peer)
+			peer->pixel_rate = d->pixel_rate;
+		d->pll_on = true;
+		return 0;
+	}
 	dev_info(d->dev, "firmware PLL: power %#x enable %#x ready %#x lock %#x mux %u",
 		 phy_read(d, 0x24), phy_read(d, v7 ? 0x3c : 0x38),
 		 phy_read(d, v7 ? 0x140 : 0xec), lock, running_mux);
 	dev_info(d->dev, "firmware PLL: multiplier %#x/%#x fractional %#x/%#x dividers %#x bit divider %u",
 		 running_dec, dec, running_frac, frac, running_dividers, bit_div);
 	/* Both PHY modes can use the bit clock; C-PHY also has VCO * 2/7. */
-	if (!(phy_read(d, v7 ? 0x3c : 0x38) & BIT(0)) || !(phy_read(d, 0x24) & BIT(5)) ||
-	    !(phy_read(d, v7 ? 0x140 : 0xec) & BIT(0)) ||
-	    !(lock & BIT(0)) || running_dec != dec ||
-	    (running_dividers & 0xfU) != bit_div || !running_pixel_div ||
-	    (d->cphy ? (running_mux != 0U && running_mux != 3U) : running_mux > 1U))
+	if (!dsi_phy_firmware_value(d, "PLL enable", phy_read(d, v7 ? 0x3c : 0x38), BIT(0), BIT(0)) ||
+	    !dsi_phy_firmware_value(d, "PHY power", phy_read(d, 0x24), BIT(5), BIT(5)) ||
+	    !dsi_phy_firmware_value(d, "PHY ready", phy_read(d, v7 ? 0x140 : 0xec), BIT(0), BIT(0)) ||
+	    !dsi_phy_firmware_value(d, "PLL lock", lock, BIT(0), BIT(0)) ||
+	    !dsi_phy_firmware_value(d, "PLL multiplier", running_dec, UINT32_MAX, dec) ||
+	    !dsi_phy_firmware_value(d, "bit divider", running_dividers, 0xf, bit_div))
 		return ENXIO;
+	if (!running_pixel_div || (d->cphy ? (running_mux != 0U && running_mux != 3U) : running_mux > 1U)) {
+		dev_info(d->dev, "firmware pixel divider actual %u expected 1..15, mux actual %u expected %s",
+			 running_pixel_div, running_mux, d->cphy ? "0 or 3" : "0 or 1");
+		return ENXIO;
+	}
 	vco = (((uint64_t)running_dec << 18) | running_frac) * (DSI_PHY_REF_RATE * 2U) / BIT(18);
 	bit = vco / bit_div;
 	byte = bit / (d->cphy ? 7U : 8U);
@@ -674,8 +710,13 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 		 (unsigned long long)vco, (long long)vco_ppm, (unsigned long long)byte,
 		 (long long)byte_ppm, (unsigned long long)pixel, (unsigned long long)host_pixel,
 		 (long long)pixel_ppm);
-	if (!rates_valid || vco < d->variant->min_pll_rate || vco > d->variant->max_pll_rate)
+	if (!rates_valid || vco < d->variant->min_pll_rate || vco > d->variant->max_pll_rate) {
+		dev_info(d->dev, "firmware rate rejection: VCO actual %llu expected %llu, byte actual %llu expected %llu, host pixel actual %llu expected %llu (0.5%%)",
+			 (unsigned long long)vco, (unsigned long long)d->vco_rate,
+			 (unsigned long long)byte, (unsigned long long)(d->bit_rate / (d->cphy ? 7U : 8U)),
+			 (unsigned long long)host_pixel, (unsigned long long)wanted_pixel);
 		return ENXIO;
+	}
 	d->vco_rate = vco;
 	d->bit_rate = bit;
 	d->byte_rate = byte;
@@ -708,16 +749,17 @@ int dsi_phy_check_adoption(qcom_dsi_phy *d, const qcom_dsi_phy_config *config)
 	    d->base_length < (v7 ? 0x144U : 0xf0U) ||
 	    d->pll_length < (v7 ? 0x1b4U : 0x1a4U))
 		return ENOTSUP;
-	if (!(phy_read(d, 0x24) & BIT(5)) ||
-	    !(phy_read(d, v7 ? 0x140 : 0xec) & BIT(0)) ||
+	if (!dsi_phy_firmware_value(d, "preflight PHY power", phy_read(d, 0x24), BIT(5), BIT(5)) ||
+	    !dsi_phy_firmware_value(d, "preflight PHY ready", phy_read(d, v7 ? 0x140 : 0xec), BIT(0), BIT(0)) ||
 	    (config->usecase == QCOM_DSI_PHY_SLAVE &&
-	     (phy_read(d, 0x14) & (3U << 2)) != BIT(2)))
+	     !dsi_phy_firmware_value(d, "preflight slave PLL source", phy_read(d, 0x14), 3U << 2, BIT(2))))
 		return ENXIO;
 	r = dsi_phy_validate_usecase(d, config);
 	if (r)
 		return r;
 	probe = *d;
 	probe.config = *config;
+	probe.config.video_mode = false;
 	probe.config.pll_peer = NULL;
 	probe.bit_rate = config->bit_rate;
 	probe.pixel_rate = config->pixel_rate;

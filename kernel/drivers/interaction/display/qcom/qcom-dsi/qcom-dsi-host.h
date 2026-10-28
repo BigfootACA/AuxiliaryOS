@@ -422,6 +422,7 @@ extern bool dsi_firmware_streaming(const qcom_dsi *d);
 extern bool dsi_firmware_mode_valid(const qcom_dsi *d, const display_timing *mode);
 extern void dsi_log_ready_state(qcom_dsi *d);
 extern int dsi_preflight_adoption(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode);
+extern bool dsi_preserve_video(const qcom_dsi *d);
 extern int dsi_bridge_stop(qcom_dsi *d);
 extern int dsi_bridge_cleanup(qcom_dsi *d);
 extern void dsi_soft_reset(qcom_dsi*d);

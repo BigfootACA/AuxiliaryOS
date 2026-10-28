@@ -41,6 +41,7 @@ enum qcom_dsi_phy_usecase {
 
 /* Private configure payload shared by the Qualcomm DSI host and PHY. */
 typedef struct qcom_dsi_phy_config{
+	bool video_mode;
 	uint64_t bit_rate;
 	uint64_t pixel_rate;
 	uint64_t esc_rate;
@@ -80,6 +81,7 @@ extern void qcom_mdss_unregister_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 extern qcom_dpu*qcom_dpu_from_mdss(qcom_mdss*mdss);
 extern bool qcom_dpu_firmware_pending(display_crtc *crtc);
 extern int qcom_dpu_prepare_firmware(display_crtc *crtc, const display_timing *mode, bool adopt);
+extern int qcom_dpu_preserve_firmware_video(display_crtc *crtc);
 extern int qcom_dpu_reset_firmware(qcom_dpu *dpu);
 extern uint32_t qcom_dpu_firmware_scanout(device *mdss_dev);
 extern int qcom_dpu_create_embedded(

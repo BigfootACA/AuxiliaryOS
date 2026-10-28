@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../drivers/soc/phy/qcom/qcom-dsi-phy/qcom-dsi-phy.h"
+#include"../../drivers/soc/clock/qcom/qcom-gcc/core/qcom-gcc-private.h"
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
 
@@ -76,7 +77,7 @@ static bool qcom_dsi_phy_test_adopt(unsigned mux,bool cphy,bool valid,uint64_t p
 	return qcom_dsi_phy_test_adopt_state(mux,cphy,valid,pixel,dividers,true,0,0);
 }
 
-static bool qcom_dsi_phy_test_bonded_pixel(void){
+static bool qcom_dsi_phy_test_bonded_pixel(bool video){
 	const qcom_dsi_phy_variant variant={
 		.generation=QCOM_DSI_PHY_7NM,.supports_cphy=true,.quirks=DSI_PHY_QUIRK_V7_2,
 		.min_pll_rate=600000000ULL,.max_pll_rate=5000000000ULL,
@@ -102,8 +103,10 @@ static bool qcom_dsi_phy_test_bonded_pixel(void){
 		d->lane.private=d;
 		d->cphy=true;
 		d->bit_rate=756840000;
+		d->byte_rate=108120000;
 		d->pixel_rate=172992000;
 		d->config=(qcom_dsi_phy_config){
+			.video_mode=video,
 			.bit_rate=d->bit_rate,.pixel_rate=d->pixel_rate,.lanes=3,.cphy=true,
 			.usecase=i?QCOM_DSI_PHY_SLAVE:QCOM_DSI_PHY_MASTER,
 			.pll_peer=&f->phy[1-i].lane,.adopt=true,
@@ -123,11 +126,59 @@ static bool qcom_dsi_phy_test_bonded_pixel(void){
 	if(dsi_phy_check_adoption(&f->phy[0],&f->phy[0].config)||
 	   dsi_phy_check_adoption(&f->phy[1],&f->phy[1].config)||
 	   dsi_phy_adopt_pll(&f->phy[0]))goto out;
-	valid=f->phy[0].vco_rate==756864697&&f->phy[0].byte_rate==108123528&&
-		f->phy[0].pixel_rate==378432348&&f->phy[1].pixel_rate==378432348&&
+	valid=f->phy[0].vco_rate==(video?756840000U:756864697U)&&
+		f->phy[0].byte_rate==(video?108120000U:108123528U)&&
+		f->phy[0].pixel_rate==(video?378420000U:378432348U)&&
+		f->phy[1].pixel_rate==f->phy[0].pixel_rate&&
 		!memcmp(f->saved,f->registers,sizeof(f->saved));
+	if(valid&&video){
+		pll_write(&f->phy[0],0xe4,0xff);
+		pll_write(&f->phy[0],0xe8,0xff);
+		pll_write(&f->phy[0],0xec,3);
+		memcpy(f->saved,f->registers,sizeof(f->saved));
+		valid=!dsi_phy_adopt_pll(&f->phy[0])&&
+			dsi_phy_check_adoption(&f->phy[0],&f->phy[0].config)==ENXIO&&
+			!memcmp(f->saved,f->registers,sizeof(f->saved));
+	}
 out:
 	free(f);
+	return valid;
+}
+
+static bool qcom_dsi_phy_test_cold_pixel(void){
+	qcom_dsi_phy_variant variant={
+		.generation=QCOM_DSI_PHY_7NM,.supports_cphy=true,
+		.min_pll_rate=600000000ULL,.max_pll_rate=5000000000ULL,
+	};
+	qcom_gcc_parent_desc parent={.name="pixel-parent-test",.internal=-1,.input=-1,.config=0};
+	qcom_gcc_profile profile={.parents=&parent,.num_parents=1};
+	qcom_gcc_clock_desc desc={.type=QCOM_CLK_RCG2_PIXEL,.parent_count=1,.width=5,.shift=8};
+	uint32_t registers[8]={0,1};
+	qcom_gcc_bank bank={.base=(uint8_t*)registers,.size=sizeof(registers)};
+	qcom_gcc_data data={.profile=&profile,.banks=&bank,.num_banks=1};
+	qcom_dsi_phy*d=zalloc(sizeof(*d));
+	qcom_gcc_clock rcg={.owner=&data,.desc=&desc};
+	clk*handles[1]={0};
+	device dev={.id="dsi-phy-cold-clock-test",.status=DEVICE_STARTED};
+	uint64_t parent_rate=0;
+	bool valid=false;
+	if(!d)return false;
+	d->variant=&variant;
+	d->dev=&dev;
+	d->cphy=true;
+	d->bit_rate=756840000;
+	d->pixel_rate=172992000;
+	if(dsi_phy_register_clocks(d))goto out;
+	rcg.hw.private=&rcg;
+	rcg.parent_hws=&d->clock_hws[DSI_PHY_PIXEL_PLL_CLK];
+	rcg.parent_handles=handles;
+	valid=qcom_pixel_round_rate(&rcg.hw,172992000,&parent_rate)==172992000&&
+		parent_rate==378420000;
+	variant.generation=QCOM_DSI_PHY_10NM;
+	valid=valid&&qcom_pixel_round_rate(&rcg.hw,172992000,&parent_rate)==-EINVAL;
+out:
+	if(d->clock_provider_registered&&dsi_phy_unregister_clocks(d))valid=false;
+	free(d);
 	return valid;
 }
 
@@ -198,7 +249,9 @@ static int qcom_dsi_phy_clock_selftest(void){
 	check(qcom_dsi_phy_test_adopt(0,false,true,378420000,0x21),"adopt D-PHY from the direct bit-clock mux");
 	check(qcom_dsi_phy_test_adopt(0,true,true,378420000,0x21),"adopt C-PHY from the direct bit-clock mux");
 	check(qcom_dsi_phy_test_adopt_state(0,true,true,172992000,0x21,true,169,0),"adopt a 7nm pixel parent through the 16/35 RCG ratio");
-	check(qcom_dsi_phy_test_bonded_pixel(),"preserve captured 4nm bonded C-PHY PLL rates without writes");
+	check(qcom_dsi_phy_test_bonded_pixel(false),"preserve captured 4nm bonded C-PHY PLL rates without writes");
+	check(qcom_dsi_phy_test_bonded_pixel(true),"keep established 7nm video PLL acceptance and nominal clock publication");
+	check(qcom_dsi_phy_test_cold_pixel(),"cold 7nm C-PHY pixel RCG selects the direct parent without changing 10nm");
 	check(qcom_dsi_phy_test_adopt_state(0,true,false,180000000,0x21,true,169,0),"reject an unsupported 7nm pixel parent to host ratio");
 	check(qcom_dsi_phy_test_adopt_state(0,true,false,172992000,0x21,true,30000,0),"reject fractional pixel adoption with an incompatible VCO");
 	check(qcom_dsi_phy_test_adopt_state(0,true,false,172992000,0x21,false,169,0),"keep the 10nm pixel-rate comparison unchanged");

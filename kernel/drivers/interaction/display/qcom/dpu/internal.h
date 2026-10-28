@@ -274,6 +274,8 @@ typedef struct qcom_dpu_pipe{
 	bool bound;
 	bool mode_on;
 	bool firmware_adopted;
+	bool firmware_video_compat;
+	bool firmware_reject_logged;
 	bool firmware_completed;
 	/* Video timing is programmed but starts after the first flush. */
 	bool timing_engine_pending;
@@ -372,6 +374,8 @@ extern uint32_t dpu_ctl_top_config(unsigned intf_id,bool video);
 extern int dpu_command_tearcheck_values(const display_timing*mode,uint64_t vsync_rate,qcom_dpu_tearcheck*values);
 extern void dpu_dsc_enable(qcom_dpu_pipe*pipe);
 extern bool dpu_dsc_firmware_valid(qcom_dpu_pipe*pipe);
+extern bool dpu_firmware_value_valid(qcom_dpu_pipe *pipe, const char *field,
+	uint32_t offset, uint32_t mask, uint32_t expected);
 extern void dpu_dsc_disable(qcom_dpu_pipe*pipe);
 extern unsigned dpu_ctl_layer_offset(unsigned lm_id);
 extern void dpu_lm_v12_route(qcom_dpu_pipe*pipe,bool enable);

@@ -65,6 +65,21 @@ bool qcom_dpu_firmware_pending(display_crtc *crtc)
 	return (qcom_mdss_firmware_scanout(pipe->dpu->mdss) & interfaces) == interfaces;
 }
 
+bool dpu_firmware_value_valid(qcom_dpu_pipe *pipe, const char *field,
+			      uint32_t offset, uint32_t mask, uint32_t expected)
+{
+	uint32_t actual = dpu_read(pipe->dpu, offset) & mask;
+
+	if (actual == expected)
+		return true;
+	if (!pipe->firmware_reject_logged && pipe->dpu->dev) {
+		dev_info(pipe->dpu->dev, "firmware INTF_%u %s at %#x: actual %#x expected %#x mask %#x",
+			 pipe->intf_id, field, offset, actual, expected, mask);
+		pipe->firmware_reject_logged = true;
+	}
+	return false;
+}
+
 bool dpu_firmware_route_valid(qcom_dpu_pipe *pipe)
 {
 	qcom_dpu *dpu = pipe->dpu;
@@ -72,26 +87,29 @@ bool dpu_firmware_route_valid(qcom_dpu_pipe *pipe)
 	qcom_dpu_pipe *part = pipe;
 	bool dsc_merge = pipe->single_intf_split && pipe->dsc_configured;
 
-	if ((!pipe->split_peer || dsc_merge) && (dpu_read(dpu, DPU_TOP_SPLIT_ENABLE) & 1U))
+	if ((!pipe->split_peer || dsc_merge) &&
+	    !dpu_firmware_value_valid(pipe, "split enable", DPU_TOP_SPLIT_ENABLE, 1, 0))
 		return false;
-	if (dsc_merge && ((dpu_read(dpu, DPU_TOP_PPB0_CONFIG) |
-			   dpu_read(dpu, DPU_TOP_PPB1_CONFIG)) & DPU_TOP_PPB_SPLIT_ENABLE))
+	if (dsc_merge &&
+	    (!dpu_firmware_value_valid(pipe, "PPB0 split", DPU_TOP_PPB0_CONFIG, DPU_TOP_PPB_SPLIT_ENABLE, 0) ||
+	     !dpu_firmware_value_valid(pipe, "PPB1 split", DPU_TOP_PPB1_CONFIG, DPU_TOP_PPB_SPLIT_ENABLE, 0)))
 		return false;
 	if (dsc_merge && pipe->split_peer && !dpu_dsc_firmware_valid(pipe->split_peer))
 		return false;
 	for (unsigned int i = 0; part; i++) {
 		unsigned int ctl = dpu_pipe_ctl_index(part);
-		uint32_t top = dpu_read(dpu, variant->ctl[ctl] + CTL_TOP);
-
-		if (!!(top & BIT(17)) == part->video_mode || !dpu_dsc_firmware_valid(part))
+		if (!dpu_firmware_value_valid(part, "CTL mode", variant->ctl[ctl] + CTL_TOP,
+			BIT(17), part->video_mode ? 0 : BIT(17)) || !dpu_dsc_firmware_valid(part))
 			return false;
 		for (unsigned int j = 0; j < variant->pipe_count; j++) {
 			uint32_t base = variant->ctl[j];
-			bool routed = variant->core_major >= 5 ?
-				(dpu_read(dpu, base + CTL_INTF_ACTIVE) & BIT(part->intf_id)) != 0 :
-				((dpu_read(dpu, base + CTL_TOP) >> 4) & 0xfU) == part->intf_id + 1;
+			uint32_t offset = base + (variant->core_major >= 5 ? CTL_INTF_ACTIVE : CTL_TOP);
+			uint32_t mask = variant->core_major >= 5 ? BIT(part->intf_id) : 0xfU << 4;
+			uint32_t selected = variant->core_major >= 5 ? BIT(part->intf_id) : (part->intf_id + 1U) << 4;
+			uint32_t actual = dpu_read(dpu, offset) & mask;
 
-			if (routed != (j == ctl))
+			if ((j == ctl || actual == selected) &&
+			    !dpu_firmware_value_valid(part, "CTL interface", offset, mask, j == ctl ? selected : 0))
 				return false;
 		}
 		part = !i && !pipe->single_intf_split ? pipe->split_peer : NULL;
@@ -154,6 +172,17 @@ int qcom_dpu_reset_firmware(qcom_dpu *dpu)
 	return 0;
 }
 
+int qcom_dpu_preserve_firmware_video(display_crtc *crtc)
+{
+	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
+
+	if (!pipe || crtc->ops != &dpu_crtc_ops || !pipe->bound || pipe->split_owner || !pipe->video_mode)
+		return EINVAL;
+	pipe->firmware_adopted = pipe->firmware_video_compat = true;
+	pipe->firmware_completed = false;
+	return 0;
+}
+
 int qcom_dpu_prepare_firmware(display_crtc *crtc, const display_timing *mode, bool adopt)
 {
 	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
@@ -166,7 +195,19 @@ int qcom_dpu_prepare_firmware(display_crtc *crtc, const display_timing *mode, bo
 	if (pipe->mode_on || pipe->frame_pending)
 		return EBUSY;
 	if (adopt) {
-		if (!qcom_dpu_firmware_pending(crtc) || !dpu_firmware_route_valid(pipe))
+		pipe->firmware_reject_logged = false;
+		if (pipe->split_peer)
+			pipe->split_peer->firmware_reject_logged = false;
+		if (!qcom_dpu_firmware_pending(crtc)) {
+			uint32_t expected = BIT(pipe->intf_id) |
+				(pipe->split_peer ? BIT(pipe->split_peer->intf_id) : 0);
+
+			if (dpu->dev)
+				dev_info(dpu->dev, "firmware interface ownership: actual %#x expected %#x completed %u",
+					 qcom_mdss_firmware_scanout(dpu->mdss), expected, pipe->firmware_completed);
+			return ENXIO;
+		}
+		if (!dpu_firmware_route_valid(pipe))
 			return ENXIO;
 		r = dpu_crtc_ops.mode_valid(crtc, mode);
 		if (!r)
@@ -174,11 +215,13 @@ int qcom_dpu_prepare_firmware(display_crtc *crtc, const display_timing *mode, bo
 		if (r)
 			return r;
 		pipe->firmware_adopted = true;
+		pipe->firmware_video_compat = false;
 		pipe->firmware_completed = false;
 		return 0;
 	}
 	if (!qcom_mdss_firmware_owned(dpu->mdss)) {
 		pipe->firmware_adopted = false;
+		pipe->firmware_video_compat = false;
 		pipe->firmware_completed = false;
 		return 0;
 	}
@@ -192,6 +235,7 @@ int qcom_dpu_prepare_firmware(display_crtc *crtc, const display_timing *mode, bo
 	if (!r)
 		for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
 			dpu->pipes[i].firmware_adopted = false;
+			dpu->pipes[i].firmware_video_compat = false;
 			dpu->pipes[i].firmware_completed = false;
 		}
 	return r;
@@ -306,7 +350,8 @@ static int dpu_complete_firmware(qcom_dpu_pipe *pipe)
 	if ((!pipe->firmware_adopted && (!pipe->firmware_completed ||
 	     !qcom_mdss_firmware_owned(dpu->mdss))) || pipe->frame_pending || !pipe->active_slot)
 		return 0;
-	if (!dpu_native_source_valid(pipe) || !dpu_firmware_route_valid(pipe))
+	if (!dpu_native_source_valid(pipe) ||
+	    (!pipe->firmware_video_compat && !dpu_firmware_route_valid(pipe)))
 		return EIO;
 	if (!pipe->firmware_completed) {
 		unsigned int index = (unsigned int)(pipe - dpu->pipes);
@@ -1239,6 +1284,11 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 	adopt = pipe->firmware_adopted ||
 		(pipe->intf_type == QCOM_DPU_INTF_DP && qcom_dpu_firmware_pending(crtc));
 	pipe->firmware_adopted = adopt;
+	if (adopt && pipe->firmware_video_compat) {
+		r = dpu_perf_retire_firmware(dpu);
+		if (r)
+			return r;
+	}
 	if (adopt) {
 		/*
 		 * The firmware may have flagged a mixer as the right half of a

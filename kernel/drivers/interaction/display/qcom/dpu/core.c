@@ -82,7 +82,8 @@ bool dpu_dsc_firmware_valid(qcom_dpu_pipe*pipe){
 	const display_dsc_config*c=&pipe->dsc;
 	unsigned index=(unsigned)(pipe-dpu->pipes);
 	uint32_t base,format,config,mode=pipe->dsc_video?DSC_MODE_VIDEO:0;
-	if(!!(dpu_read(dpu,dpu->variant->pingpong[index]+PP_DSC_MODE)&1U)!=pipe->dsc_configured)
+	if(!dpu_firmware_value_valid(pipe,"PP DSC mode",dpu->variant->pingpong[index]+PP_DSC_MODE,
+		1,pipe->dsc_configured?1:0))
 		return false;
 	if(!pipe->dsc_configured)return true;
 	if(pipe->split_peer||pipe->split_owner)mode|=DSC_MODE_SPLIT_PANEL;
@@ -92,11 +93,11 @@ bool dpu_dsc_firmware_valid(qcom_dpu_pipe*pipe){
 		format=((uint32_t)c->bits_per_pixel<<8)|((uint32_t)c->block_pred_enable<<7)|
 			((uint32_t)c->line_buf_depth<<3)|((uint32_t)c->simple_422<<2)|
 			((uint32_t)c->convert_rgb<<1)|(c->bits_per_component==10U);
-		return (dpu_read(dpu,base+DSC_LEGACY_COMMON_MODE)&7U)==mode&&
-			(dpu_read(dpu,base+DSC_LEGACY_ENC)&0x3ffffU)==format&&
-			dpu_read(dpu,base+DSC_LEGACY_PICTURE)==(((uint32_t)c->pic_width<<16)|c->pic_height)&&
-			dpu_read(dpu,base+DSC_LEGACY_SLICE)==(((uint32_t)c->slice_width<<16)|c->slice_height)&&
-			dpu_read(dpu,base+DSC_LEGACY_CHUNK_SIZE)==((uint32_t)c->slice_chunk_size<<16);
+		return dpu_firmware_value_valid(pipe,"DSC common mode",base+DSC_LEGACY_COMMON_MODE,7,mode)&&
+			dpu_firmware_value_valid(pipe,"DSC format",base+DSC_LEGACY_ENC,0x3ffff,format)&&
+			dpu_firmware_value_valid(pipe,"DSC picture",base+DSC_LEGACY_PICTURE,UINT32_MAX,((uint32_t)c->pic_width<<16)|c->pic_height)&&
+			dpu_firmware_value_valid(pipe,"DSC slice",base+DSC_LEGACY_SLICE,UINT32_MAX,((uint32_t)c->slice_width<<16)|c->slice_height)&&
+			dpu_firmware_value_valid(pipe,"DSC chunk",base+DSC_LEGACY_CHUNK_SIZE,UINT32_MAX,(uint32_t)c->slice_chunk_size<<16);
 	}
 	base=dpu_dsc_encoder(pipe);
 	format=((uint32_t)c->dsc_version_minor&0xfU)<<28;
@@ -113,11 +114,11 @@ bool dpu_dsc_firmware_valid(qcom_dpu_pipe*pipe){
 	if(!pipe->dsc_video)config|=BIT(17);
 	if(mode&DSC_MODE_SPLIT_PANEL)config|=BIT(12);
 	if(mode&DSC_MODE_MULTIPLEX)config|=BIT(13);
-	return dpu_read(dpu,base+DSC_MAIN_CONF)==format&&
-		(dpu_read(dpu,dpu_dsc_control(pipe)+DSC_CFG)&(BIT(0)|BIT(12)|BIT(13)|BIT(17)))==config&&
-		dpu_read(dpu,base+DSC_PICTURE_SIZE)==(((uint32_t)c->pic_height<<16)|c->pic_width)&&
-		dpu_read(dpu,base+DSC_SLICE_SIZE)==(((uint32_t)c->slice_height<<16)|c->slice_width)&&
-		dpu_read(dpu,base+DSC_MISC_SIZE)==c->slice_chunk_size;
+	return dpu_firmware_value_valid(pipe,"DSC format",base+DSC_MAIN_CONF,UINT32_MAX,format)&&
+		dpu_firmware_value_valid(pipe,"DSC control",dpu_dsc_control(pipe)+DSC_CFG,BIT(0)|BIT(12)|BIT(13)|BIT(17),config)&&
+		dpu_firmware_value_valid(pipe,"DSC picture",base+DSC_PICTURE_SIZE,UINT32_MAX,((uint32_t)c->pic_height<<16)|c->pic_width)&&
+		dpu_firmware_value_valid(pipe,"DSC slice",base+DSC_SLICE_SIZE,UINT32_MAX,((uint32_t)c->slice_height<<16)|c->slice_width)&&
+		dpu_firmware_value_valid(pipe,"DSC chunk",base+DSC_MISC_SIZE,UINT32_MAX,c->slice_chunk_size);
 }
 
 static uint32_t dpu_dsc_pack_ranges(const display_dsc_config*c,unsigned first,unsigned member){
