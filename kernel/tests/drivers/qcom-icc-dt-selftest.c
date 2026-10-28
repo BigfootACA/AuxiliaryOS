@@ -38,6 +38,7 @@ typedef struct qcom_icc_fixture_result{
 #include"qcom-icc-fixtures/sdm845-expected.h"
 #include"qcom-icc-fixtures/sc8180x-expected.h"
 #include"qcom-icc-fixtures/sm8150-expected.h"
+#include"qcom-icc-fixtures/sm8350-expected.h"
 #include"qcom-icc-fixtures/sm8750-expected.h"
 
 static bool fixture_explicit(void){
@@ -293,6 +294,7 @@ static int fixture_mutations(fdt tree,const qcom_icc_expected_fabric*expected,si
 	fdt mutant=copy;
 	for(int node=fdt_next_node(tree,0,&depth);node>=0;node=fdt_next_node(tree,node,&depth)){
 		int length;
+		if(!fdt_is_enabled(tree,node))continue;
 		const struct fdt_property*property=fdt_get_property(tree,node,"interconnects",&length);
 		if(!property||length<2*(int)sizeof(fdt32_t))continue;
 		fdt32_t*values=(fdt32_t*)(uintptr_t)property->data;
@@ -363,6 +365,8 @@ static int qcom_icc_dt_selftest(void){
 		sc8180x_expected_routes,ARRAY_SIZE(sc8180x_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("sm8150",sm8150_expected_fabrics,ARRAY_SIZE(sm8150_expected_fabrics),
 		sm8150_expected_routes,ARRAY_SIZE(sm8150_expected_routes),&passed,&failed);
+	if(!r)r=fixture_soc("sm8350",sm8350_expected_fabrics,ARRAY_SIZE(sm8350_expected_fabrics),
+		sm8350_expected_routes,ARRAY_SIZE(sm8350_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("sm8750",sm8750_expected_fabrics,ARRAY_SIZE(sm8750_expected_fabrics),
 		sm8750_expected_routes,ARRAY_SIZE(sm8750_expected_routes),&passed,&failed);
 	log_info("=== Qualcomm interconnect DT self test: %u passed, %u failed ===",passed,failed);
