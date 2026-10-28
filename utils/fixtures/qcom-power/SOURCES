@@ -1,0 +1,26 @@
+All fixtures are hand-maintained minimum excerpts. The kernel command line,
+IRQ flags, phandles and consumers were selected by the test, not copied from a
+product device tree.
+
+linux-mainline 2b03881f374e95d7e868c24bfc9dbba90608da4c
+  drivers/soc/qcom/smd-rpm.c
+  include/linux/soc/qcom/smd-rpm.h
+  drivers/soc/qcom/cmd-db.c
+  drivers/soc/qcom/rpmh.c
+  drivers/soc/qcom/rpmh-rsc.c
+  drivers/pmdomain/qcom/rpmhpd.c
+  drivers/pmdomain/qcom/rpmpd.c
+  drivers/regulator/qcom-rpmh-regulator.c
+  drivers/regulator/qcom_smd-regulator.c
+  drivers/regulator/qcom_spmi-regulator.c
+  arch/arm64/boot/dts/qcom/msm8916.dtsi:307-334
+  arch/arm64/boot/dts/qcom/msm8998.dtsi:345-374
+  arch/arm64/boot/dts/qcom/sdm630.dtsi:365-392
+
+q87-kernel-platform 7a3fb759a934256ffa266c0499cade2c91adeddb
+  kernel_platform/msm-kernel/drivers/regulator/rpmh-regulator.c:1996-2209
+  kernel_platform/msm-kernel/drivers/regulator/rpm-smd-regulator.c:32-220
+
+Old-RPM product DT excerpts from the downstream tree are not yet available.
+They remain explicitly uncollected; these fixtures do not substitute a modern
+platform device tree for a product DT.

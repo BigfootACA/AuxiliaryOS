@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	rpm {
+		compatible = "qcom,rpm-proc";
+
+		smd-edge {
+			compatible = "qcom,smd-edge";
+			qcom,smd-edge = <15>;
+
+			rpm-requests {
+				compatible = "qcom,rpm-msm8916", "qcom,smd-rpm";
+				qcom,smd-channels = "rpm_requests";
+
+				rpm_pd: power-controller {
+					compatible = "qcom,msm8916-rpmpd";
+					#power-domain-cells = <1>;
+				};
+
+				regulators {
+					compatible = "qcom,rpm-pm8916-regulators";
+
+					s1 {
+						regulator-name = "vdd-cx";
+					};
+
+					l1 {
+						regulator-name = "vdd-l1";
+					};
+				};
+			};
+		};
+	};
+
+	consumer {
+		compatible = "qcom,power-domain-consumer";
+		power-domains = <&rpm_pd 0>;
+	};
+
+	broken-rpm-requests {
+		compatible = "qcom,rpm-msm8916", "qcom,smd-rpm";
+	};
+};

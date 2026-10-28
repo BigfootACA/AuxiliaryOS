@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	pmic: pmic {
+		compatible = "qcom,pm8550-rpmh-regulators";
+		qcom,pmic-id = "a";
+
+		vdd-l1-supply = <&pmic>;
+
+		ldo1 {
+			regulator-name = "vdd-l1";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			qcom,set = <3>;
+		};
+
+		ldo2 {
+			status = "disabled";
+			regulator-name = "vdd-l2";
+		};
+
+		bob1 {
+			regulator-name = "vdd-bob1";
+			qcom,set = <3>;
+			qcom,always-wait-for-ack;
+		};
+	};
+
+	consumer {
+		vdd-l1-supply = <&pmic>;
+		vdd-bob1-supply = <&pmic>;
+	};
+};

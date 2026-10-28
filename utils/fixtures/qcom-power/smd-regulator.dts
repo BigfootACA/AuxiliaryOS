@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	mainline: mainline {
+		compatible = "qcom,rpm-pm8916-regulators";
+
+		s1: s1 {
+			regulator-name = "vdd-cx";
+			regulator-min-microvolt = <1050000>;
+			regulator-max-microvolt = <1400000>;
+			regulator-boot-on;
+		};
+
+		l1 {
+			status = "disabled";
+			regulator-name = "vdd-l1";
+		};
+	};
+
+	downstream: downstream {
+		compatible = "qcom,rpm-smd-regulator-resource";
+		qcom,resource-name = "rwcx";
+		qcom,resource-id = <0>;
+		qcom,regulator-type = <0>;
+		qcom,set = <3>;
+
+		voter_a: voter-a {
+			compatible = "qcom,rpm-smd-regulator";
+			regulator-name = "voter-a";
+			qcom,set = <1>;
+		};
+
+		voter-b {
+			compatible = "qcom,rpm-smd-regulator";
+			regulator-name = "voter-b";
+			qcom,set = <2>;
+		};
+	};
+
+	consumer {
+		vdd-cx-supply = <&s1>;
+		rwcx-supply = <&downstream>;
+	};
+};

@@ -190,5 +190,6 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ath-wlfw-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ath-common-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ath10k-transport-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pmic-glink-binding-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-power-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-splash-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-handoff-selftest.c.o

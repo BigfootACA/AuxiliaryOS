@@ -27,5 +27,10 @@ mkdir -p "$root/efi"
 cp "${targets[@]}" "$root/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$root/efi/"
 chmod 755 "$root/efi/"*.efi
+mkdir -p "$root/qcom-power"
+for source in "$TOPDIR"/utils/fixtures/qcom-power/*.dts;do
+	name="${source##*/}"
+	dtc -I dts -O dtb -o "$root/qcom-power/${name%.dts}.dtb" "$source"
+done
 (cd "$root" && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) >"$output"
 rm -rf "$root"

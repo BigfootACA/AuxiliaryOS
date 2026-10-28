@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	intc: interrupt-controller {
+		#interrupt-cells = <3>;
+		interrupt-controller;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		cmd_db: cmd-db@86200000 {
+			compatible = "qcom,cmd-db";
+			reg = <0x0 0x86200000 0x0 0x1000>;
+		};
+	};
+
+	soc {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		rpmh_rsc: rsc@179c0000 {
+			compatible = "qcom,rpmh-rsc";
+			reg = <0x0 0x179c0000 0x0 0x1000>,
+			      <0x0 0x179d0000 0x0 0x1000>,
+			      <0x0 0x179e0000 0x0 0x1000>;
+			reg-names = "drv-0", "drv-1", "drv-2";
+			interrupts = <0 3 4>;
+			interrupt-parent = <&intc>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			qcom,tcs-offset = <0xd00>;
+			qcom,drv-id = <2>;
+			qcom,tcs-config = <2 3 0 1>;
+			bcm@0 {
+				compatible = "qcom,rpmh-bcm";
+				reg = <0 0>;
+				qcom,bcm-voter-name = "apps";
+			};
+
+			rpmh_pd: power-controller {
+				compatible = "qcom,sm8550-rpmhpd";
+				#power-domain-cells = <1>;
+			};
+		};
+	};
+
+	consumer {
+		power-domains = <&rpmh_pd 0>;
+	};
+};
