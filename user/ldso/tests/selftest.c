@@ -322,12 +322,18 @@ static void test_failed_load_rollback(void){
 typedef Elf64_Ehdr Test_Ehdr;
 typedef Elf64_Phdr Test_Phdr;
 typedef Elf64_Dyn Test_Dyn;
+typedef Elf64_Rela Test_Reloc;
+#define TEST_DT_RELOC DT_RELA
+#define TEST_DT_RELOCSZ DT_RELASZ
 #define TEST_EH_CLASS ELFCLASS64
 #define TEST_EH_MACHINE ELF_NATIVE_MACHINE
 #else
 typedef Elf32_Ehdr Test_Ehdr;
 typedef Elf32_Phdr Test_Phdr;
 typedef Elf32_Dyn Test_Dyn;
+typedef Elf32_Rel Test_Reloc;
+#define TEST_DT_RELOC DT_REL
+#define TEST_DT_RELOCSZ DT_RELSZ
 #define TEST_EH_CLASS ELFCLASS32
 #define TEST_EH_MACHINE ELF_NATIVE_MACHINE
 #endif
@@ -487,6 +493,65 @@ static void test_bad_hash(void){
 	(void)dlerror();
 }
 
+static void test_relocation_ranges(void){
+	static const char path[]="/tmp/libdlopen-relocation-ranges.so";
+	unsigned char image[0x800]={0};
+	Test_Ehdr*eh=(Test_Ehdr*)(void*)image;
+	Test_Phdr*ph=(Test_Phdr*)(void*)(image+sizeof(*eh));
+	Test_Dyn*dyn=(Test_Dyn*)(void*)(image+0x200);
+	Test_Reloc*rel=(Test_Reloc*)(void*)(image+0x400);
+	uint32_t*hash=(uint32_t*)(void*)(image+0x3b0);
+	static const size_t offsets[]={0x700,0x708,0x2000,0x800-sizeof(uintptr_t)};
+	static const size_t invalid[]={0x800-sizeof(uintptr_t)+1,0x800,0x1000,0x2100};
+	void*handle;
+	init_test_eh(eh);
+	eh->e_phoff=sizeof(*eh);
+	eh->e_phnum=3;
+	ph[0]=(Test_Phdr){.p_type=PT_LOAD,.p_filesz=sizeof(image),
+		.p_memsz=sizeof(image),.p_flags=PF_R|PF_W,.p_align=0x1000};
+	ph[1]=(Test_Phdr){.p_type=PT_LOAD,.p_vaddr=0x2000,
+		.p_memsz=0x100,.p_flags=PF_R|PF_W,.p_align=0x1000};
+	ph[2]=(Test_Phdr){.p_type=PT_DYNAMIC,.p_offset=0x200,.p_vaddr=0x200,
+		.p_filesz=6*sizeof(*dyn),.p_memsz=6*sizeof(*dyn),.p_flags=PF_R};
+	dyn[0]=(Test_Dyn){.d_tag=DT_SYMTAB,.d_un.d_ptr=0x380};
+	dyn[1]=(Test_Dyn){.d_tag=DT_STRTAB,.d_un.d_ptr=0x3a0};
+	dyn[2]=(Test_Dyn){.d_tag=DT_HASH,.d_un.d_ptr=0x3b0};
+	dyn[3]=(Test_Dyn){.d_tag=TEST_DT_RELOC,.d_un.d_ptr=0x400};
+	dyn[4]=(Test_Dyn){.d_tag=TEST_DT_RELOCSZ,.d_un.d_val=4*sizeof(*rel)};
+	hash[0]=hash[1]=1;
+	for(unsigned i=0;i<4;i++){
+		rel[i].r_offset=offsets[i];
+#if defined(__x86_64__)
+		rel[i].r_info=R_X86_64_RELATIVE;
+#elif defined(__aarch64__)
+		rel[i].r_info=R_AARCH64_RELATIVE;
+#else
+		rel[i].r_info=R_ARM_RELATIVE;
+#endif
+	}
+	check(write_image(path,image,sizeof(image)),"write a relocation range fixture");
+	handle=dlopen(path,RTLD_NOW|RTLD_LOCAL);
+	check(handle!=NULL,"relocations cross writable segments and end at their boundary");
+	if(handle)dlclose(handle);
+	for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){
+		rel[3].r_offset=invalid[i];
+		check(write_image(path,image,sizeof(image)),"write an invalid relocation target");
+		handle=dlopen(path,RTLD_NOW|RTLD_LOCAL);
+		check(!handle,"relocation targets in holes or beyond segment bounds are rejected");
+		if(handle)dlclose(handle);
+		expect_error("a relocation range failure reports its cause",
+			"outside writable segment");
+	}
+	rel[3].r_offset=0x2008;
+	ph[1].p_flags=PF_R;
+	check(write_image(path,image,sizeof(image)),"write a read-only relocation target");
+	handle=dlopen(path,RTLD_NOW|RTLD_LOCAL);
+	check(!handle,"a cached writable range does not admit a read-only segment");
+	if(handle)dlclose(handle);
+	expect_error("a read-only relocation target reports its cause","outside writable segment");
+	unlink(path);
+}
+
 static void test_main_handle(void){
 	void*h=dlopen(NULL,RTLD_NOW);
 	check(h!=NULL,"dlopen(NULL) returns the main program handle");
@@ -563,6 +628,7 @@ int main(int argc,char**argv){
 	test_malformed_elf();
 	test_many_dependencies();
 	test_bad_hash();
+	test_relocation_ranges();
 	test_main_handle();
 	test_threads();
 	test_bare_argv0();

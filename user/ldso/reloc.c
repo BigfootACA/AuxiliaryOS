@@ -24,8 +24,8 @@ int ldso_module_readable(
 	return 0;
 }
 
-int ldso_module_writable(
-	const ldso_module*mod,uintn_t address,size_t size
+static int writable_range(
+	const ldso_module*mod,uintn_t address,size_t size,uintn_t*begin,uintn_t*end
 ){
 	if(!mod||!mod->used)return 0;
 	for(size_t i=0;i<mod->segment_count;i++){
@@ -37,9 +37,16 @@ int ldso_module_writable(
 		if(segment->memsz>~(uintn_t)0-start)continue;
 		end_address=start+segment->memsz;
 		if(address<start||address>end_address)continue;
-		if(size<=end_address-address)return 1;
+		if(size>end_address-address)continue;
+		if(begin)*begin=start;
+		if(end)*end=end_address;
+		return 1;
 	}
 	return 0;
+}
+
+int ldso_module_writable(const ldso_module*mod,uintn_t address,size_t size){
+	return writable_range(mod,address,size,NULL,NULL);
 }
 
 static int dynamic_address(ldso_module*mod,Elf_Addr offset,uintn_t*address){
@@ -457,6 +464,7 @@ static int is_tls_reloc(uint32_t type){
 
 static int apply_rela(ldso_module*mod,Elf_Rela*rela,size_t count){
 	size_t i;
+	uintn_t writable_start=0,writable_end=0;
 	for(i=0;i<count;i++){
 		uint32_t type=ELF_R_TYPE(rela[i].r_info);
 		uint32_t sym=ELF_R_SYM(rela[i].r_info);
@@ -485,7 +493,10 @@ static int apply_rela(ldso_module*mod,Elf_Rela*rela,size_t count){
 			return -1;
 		}
 		where_address=mod->base+(uintn_t)rela[i].r_offset;
-		if(!ldso_module_writable(mod,where_address,sizeof(Elf_Addr))){
+		if((where_address<writable_start||where_address>writable_end||
+			sizeof(Elf_Addr)>writable_end-where_address)&&
+			!writable_range(mod,where_address,sizeof(Elf_Addr),
+				&writable_start,&writable_end)){
 			ldso_error_set(
 				LDSO_ERR_RELOC,"relocation outside writable segment in ",
 				mod->name,NULL
