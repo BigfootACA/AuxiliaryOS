@@ -19,8 +19,8 @@ struct pcie_resource_test{
 };
 
 static struct pcie_resource_test fixture;
-static const qcom_pcie_cfg native_cfg={.ip=QCOM_PCIE_1_9_0};
-static const qcom_pcie_cfg downstream_cfg={.ip=QCOM_PCIE_2_7_0,.downstream_binding=true};
+static const qcom_pcie_cfg native_cfg={.ip=QCOM_PCIE_1_9_0,.config_sid=true};
+static const qcom_pcie_cfg downstream_cfg={.ip=QCOM_PCIE_2_7_0,.downstream_binding=true,.config_sid=true};
 
 static void check(bool ok,const char*message){
 	fixture.checks++;
@@ -230,6 +230,27 @@ static int test_training_config(void){
 	return reset_controller_unregister(&controller);
 }
 
+static int test_sid(void){
+	struct pcie_resource_test*test=&fixture;
+	qcom_pcie*pcie=&test->pcie;
+	fdt32_t map[]={cpu_to_fdt32(0x100),cpu_to_fdt32(1),cpu_to_fdt32(0x1401),cpu_to_fdt32(1)};
+	int node=fdt_path_offset(test->tree,"/host");
+	if(fdt_setprop(test->tree,node,"iommu-map",map,sizeof(map)))return EIO;
+	for(unsigned downstream=0;downstream<2;downstream++){
+		pcie->cfg=downstream?&downstream_cfg:&native_cfg;
+		test->parf[PARF_BDF_TO_SID_CFG/4]=0xa5;
+		test->parf[0x250/4]=0x55;
+		check(!qcom_pcie_config_sid(pcie)&&test->parf[0x2054/4]==0x01000000&&
+			test->parf[PARF_BDF_TO_SID_CFG/4]==0xa4&&test->parf[0x250/4]==0x55,
+			"both bindings use CRC SID routing without an explicit SID base");
+		if(fdt_setprop_u32(test->tree,node,"qcom,smmu-sid-base",0x1400))return EIO;
+		check(!qcom_pcie_config_sid(pcie)&&test->parf[0x2054/4]==0x01000100,
+			"explicit SID base retains the endpoint offset when the root is absent");
+		if(fdt_delprop(test->tree,node,"qcom,smmu-sid-base"))return EIO;
+	}
+	return 0;
+}
+
 static int qcom_pcie_selftest(void){
 	int r;
 	if((r=test_vote(true,false,0)))return r;
@@ -239,6 +260,7 @@ static int qcom_pcie_selftest(void){
 	if((r=test_vote(true,false,ENOENT)))return r;
 	if((r=test_bindings()))return r;
 	if((r=test_training_config()))return r;
+	if((r=test_sid()))return r;
 	log_info("PCIe resource self-test: %u checks, %u failures",fixture.checks,fixture.failed);
 	return fixture.failed?EIO:0;
 }

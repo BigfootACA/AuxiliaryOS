@@ -50,7 +50,6 @@
 #define QCOM_PCIE_MSI_PER_BANK 32U
 #define QCOM_PCIE_MAX_GICM_MSI 32U
 #define QCOM_PCIE_MAX_ATU_REGIONS 256U
-#define QCOM_PCIE_DOWNSTREAM_SID_ENTRIES 16U
 #define QCOM_PCIE_NO_PROBE_ENUMERATION BIT(0)
 #define QCOM_PCIE_NO_WAKE_ENUMERATION BIT(1)
 #define QCOM_PCIE_BOOT_OPTION_MASK (QCOM_PCIE_NO_PROBE_ENUMERATION|QCOM_PCIE_NO_WAKE_ENUMERATION)
@@ -71,9 +70,6 @@
 #define PARF_AXI_MSTR_WR_ADDR_HALT_V2 0x1a8U
 #define PARF_Q2A_FLUSH 0x1acU
 #define PARF_LTSSM 0x1b0U
-#define PARF_SID_OFFSET 0x234U
-#define PARF_BDF_TRANSLATE_CFG 0x24cU
-#define PARF_BDF_TRANSLATE_N 0x250U
 #define PARF_BDF_TO_SID_TABLE_N 0x2000U
 #define PARF_BDF_TO_SID_CFG 0x2c00U
 #define PARF_DBI_BASE_ADDR_V2 0x350U
@@ -462,7 +458,6 @@ extern bool qcom_pcie_recovery_active(const qcom_pcie*pcie);
 extern int qcom_pcie_power_phys(qcom_pcie*pcie);
 extern int qcom_pcie_post_init(qcom_pcie*pcie);
 extern int qcom_pcie_post_init_downstream(qcom_pcie*pcie);
-extern int qcom_pcie_config_downstream_sid(qcom_pcie*pcie);
 extern int qcom_pcie_config_sid(qcom_pcie*pcie);
 extern int qcom_pcie_cleanup_msi(qcom_pcie*pcie);
 extern int qcom_pcie_setup_msi(qcom_pcie*pcie);

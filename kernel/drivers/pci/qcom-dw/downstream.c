@@ -214,39 +214,6 @@ int qcom_pcie_enable_downstream_resources(qcom_pcie*pcie){
 	return qcom_pcie_start_downstream_phy(pcie);
 }
 
-int qcom_pcie_config_downstream_sid(qcom_pcie*pcie){
-	fdt tree=of_node_get_fdt(&pcie->dev->of);
-	const fdt32_t*map;
-	const fdt32_t*property;
-	uint32_t sid_base;
-	uint16_t used=0;
-	int length;
-	int r;
-	property=fdt_getprop(tree,pcie->dev->of.node,"qcom,smmu-sid-base",&length);
-	if(!property||length!=4)return EINVAL;
-	sid_base=fdt32_to_cpu(*property);
-	map=fdt_getprop(tree,pcie->dev->of.node,"iommu-map",&length);
-	if(!map||length<=0||length%16)return EINVAL;
-	if((r=qcom_pcie_parf_write(pcie,PARF_BDF_TRANSLATE_CFG,0))!=0)return r;
-	if((r=qcom_pcie_parf_write(pcie,PARF_SID_OFFSET,0))!=0)return r;
-	for(unsigned index=0;index<QCOM_PCIE_DOWNSTREAM_SID_ENTRIES;index++)
-		if((r=qcom_pcie_parf_write(pcie,PARF_BDF_TRANSLATE_N+index*4U,0))!=0)return r;
-	for(int offset=0;offset<length;offset+=16,map+=4){
-		uint32_t rid=fdt32_to_cpu(map[0]);
-		uint32_t sid=fdt32_to_cpu(map[2]);
-		uint32_t count=fdt32_to_cpu(map[3]);
-		if(!count||rid>UINT16_MAX||count>UINT16_MAX-rid+1U||sid<sid_base)return ERANGE;
-		if(sid-sid_base>=QCOM_PCIE_DOWNSTREAM_SID_ENTRIES||count>QCOM_PCIE_DOWNSTREAM_SID_ENTRIES-(sid-sid_base))return ERANGE;
-		for(uint32_t entry=0;entry<count;entry++){
-			unsigned table=(unsigned)(sid-sid_base+entry);
-			if(used&BIT(table))return EEXIST;
-			used|=(uint16_t)BIT(table);
-			if((r=qcom_pcie_parf_write(pcie,PARF_BDF_TRANSLATE_N+table*4U,rid+entry))!=0)return r;
-		}
-	}
-	return 0;
-}
-
 static unsigned downstream_ext_cap(qcom_pcie*pcie,unsigned id){
 	unsigned offset=0x100;
 	for(unsigned ttl=0;ttl<960;ttl++){

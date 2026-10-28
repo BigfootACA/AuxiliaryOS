@@ -411,7 +411,7 @@ static const qcom_pcie_cfg qcom_cfg_2_3_2={.ip=QCOM_PCIE_2_3_2,.no_l0s=true};
 static const qcom_pcie_cfg qcom_cfg_2_3_3={.ip=QCOM_PCIE_2_3_3};
 static const qcom_pcie_cfg qcom_cfg_2_4_0={.ip=QCOM_PCIE_2_4_0};
 static const qcom_pcie_cfg qcom_cfg_2_7_0={.ip=QCOM_PCIE_2_7_0};
-static const qcom_pcie_cfg qcom_cfg_downstream={.ip=QCOM_PCIE_2_7_0,.downstream_binding=true};
+static const qcom_pcie_cfg qcom_cfg_downstream={.ip=QCOM_PCIE_2_7_0,.downstream_binding=true,.config_sid=true};
 static const qcom_pcie_cfg qcom_cfg_2_9_0={.ip=QCOM_PCIE_2_9_0};
 static const qcom_pcie_cfg qcom_cfg_firmware={.ip=QCOM_PCIE_FIRMWARE,.firmware_managed=true};
 

@@ -504,20 +504,24 @@ static uint8_t qcom_pcie_crc8_bdf(uint16_t bdf){
 }
 
 int qcom_pcie_config_sid(qcom_pcie*pcie){
-	const fdt32_t*map;
+	const fdt32_t*map,*base;
 	uint32_t sid_base;
 	uint32_t config;
-	int length;
+	int length,base_length;
 	int r;
-	if(pcie->cfg->downstream_binding)return qcom_pcie_config_downstream_sid(pcie);
 	if(!pcie->cfg->config_sid)return 0;
 	map=fdt_getprop(of_node_get_fdt(&pcie->dev->of),pcie->dev->of.node,"iommu-map",&length);
 	if(!map)return length==-FDT_ERR_NOTFOUND?0:EINVAL;
 	if(length<=0||length%16)return EINVAL;
+	sid_base=fdt32_to_cpu(map[2]);
+	base=fdt_getprop(of_node_get_fdt(&pcie->dev->of),pcie->dev->of.node,"qcom,smmu-sid-base",&base_length);
+	if(base){
+		if(base_length!=4)return EINVAL;
+		sid_base=fdt32_to_cpu(*base);
+	}else if(base_length!=-FDT_ERR_NOTFOUND)return EINVAL;
 	if((r=qcom_pcie_parf_update(pcie,PARF_BDF_TO_SID_CFG,BDF_TO_SID_BYPASS,0))!=0)return r;
 	for(unsigned i=0;i<256;i++)
 		if((r=qcom_pcie_parf_write(pcie,PARF_BDF_TO_SID_TABLE_N+i*4U,0))!=0)return r;
-	sid_base=fdt32_to_cpu(map[2]);
 	for(int offset=0;offset<length;offset+=16,map+=4){
 		uint32_t bdf=fdt32_to_cpu(map[0]);
 		uint32_t sid=fdt32_to_cpu(map[2]);
