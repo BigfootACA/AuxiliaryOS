@@ -424,9 +424,13 @@ void test_large_alloc(void){
 
 void test_memtest(void){
 	memtest_report report;
+	bool detected;
 	void*p;
 	// the checker has to notice a corrupted word, or a pass means nothing
-	check(memtest_verify_detection(),"the memory tester detects a bad word");
+	detected=memtest_verify_detection();
+	check(detected,"the memory tester detects a bad word");
+	if(detected)
+		log_info("the memory tester rejects a corrupted word");
 	memzero(&report,sizeof(report));
 	// too small to split in half: refused rather than read out of bounds
 	check(!memtest_region(NULL,PAGE_SIZE,&report),"a NULL region is refused");

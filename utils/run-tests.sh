@@ -514,7 +514,7 @@ FULL="mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_
 
 # Keep the four-vCPU kernel gate out of a batch which is already consuming
 # several emulated CPUs. It also fails before the multi-minute userspace boot.
-run_case "all-smp4"  4 yes "loglevel=6 $KERNEL"
+run_case "all-smp4"  4 yes "loglevel=6 driver_selftest=irq $KERNEL"
 
 run_case "gunyah-smp4" 4 yes "loglevel=6 driver_selftest=gunyah-rpc,gunyah-backend kernel_only_test"
 expect_in "gunyah-rpc-smp4" "$LOGDIR/gunyah-smp4.log" \
@@ -690,7 +690,7 @@ queue_case "bare-smp4" 4 no  "loglevel=6 $KERNEL"
 # cost a few seconds a megabyte, and a fault in the emulator's memory is not
 # what is being looked for here anyway.
 queue_case "memtest"   1 yes "loglevel=6 memtest=512K kernel_only_test"
-# and at debug level, where every individual pattern reports itself
+# and at the default size used when memtest has no argument
 queue_case "memtestdbg" 1 yes "loglevel=6 memtest kernel_only_test"
 flush_cases
 
@@ -777,7 +777,7 @@ expect_in "sched" "$LOGDIR/all-smp4.log" \
 	'self test done: [0-9]+ passed, 0 failed' \
 	"every suite passes on four cpus"
 expect_count "serial" "$LOGDIR/verbose.log" 1 \
-	'^\[[[:space:]0-9.]+\][[:space:]]+VERB: switching CPU [0-9]+ to scheduler[[:space:]]*$' \
+	'^\[[[:space:]0-9.]+\][[:space:]]+INFO: switching CPU [0-9]+ to scheduler[[:space:]]*$' \
 	"scheduler handoff logging is emitted exactly once"
 expect_count "logger" "$LOGDIR/all-smp1.log" 1 \
 	'INFO: pl011@9000000: ARM PrimeCell PL01[01] UART at ' \
@@ -865,7 +865,7 @@ expect_in "irq" "$LOGDIR/all-smp1.log" \
 	'scheduling tick at [0-9]+ Hz' \
 	"the generic timer drives a scheduling tick"
 expect_in "irq" "$LOGDIR/all-smp4.log" \
-	'irq 27(/hw [0-9]+)? arch_sys_timer: [1-9][0-9]* handled / [1-9][0-9]* total \(enabled\)' \
+	'irq-selftest: irq 27/hw [0-9]+ arch_sys_timer: [1-9][0-9]* interrupts \(enabled\)' \
 	"timer interrupts actually arrive"
 expect_in "irq" "$LOGDIR/all-smp4.log" \
 	'[0-9]+ interrupts serviced, 0 spurious' \
@@ -951,7 +951,7 @@ for pattern in "stuck address" "walking ones" "walking zeroes" \
 		"the $pattern pattern runs"
 done
 expect_in "memtest" "$LOGDIR/debug.log" \
-	'the memory tester detects a bad word' \
+	'the memory tester rejects a corrupted word' \
 	"the memtester's own fault detection is verified"
 
 if [ -f "$LOGDIR/uefi.log" ];then

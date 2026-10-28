@@ -251,7 +251,7 @@ static int kernel_init_task(void*arg){
 void kernel_runner(cpu*c){
 	static bool handoff_logged;
 	if(!__atomic_exchange_n(&handoff_logged,true,__ATOMIC_RELAXED))
-		log_verb("switching CPU %"FMT_UN" to scheduler",c->index);
+		log_info("switching CPU %"FMT_UN" to scheduler",c->index);
 	sched_idle_loop();
 }
 

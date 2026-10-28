@@ -9,6 +9,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/irq.h>
 
@@ -60,6 +61,20 @@ static void irq_test_unmap(irq_domain*domain,irq_data*data){
 	irq_test_state*state=domain->host_data;
 	(void)data;
 	state->unmaps++;
+}
+
+static void irq_test_dump_timer(void){
+	irq_stat stat;
+	unsigned cursor=0;
+	while(irq_stat_next(&cursor,&stat))
+		if(stat.name&&!strcmp(stat.name,"arch_sys_timer")){
+			log_info(
+				"irq %u/hw %"FMT_U64" %s: %"FMT_U64" interrupts (%s)",
+				stat.irq,stat.hwirq,stat.name,stat.count,
+				stat.enabled?"enabled":"disabled"
+			);
+			return;
+		}
 }
 
 static int irq_selftest(void){
@@ -167,6 +182,7 @@ static int irq_selftest(void){
 		goto fail;
 	}
 	if((r=irq_domain_remove(domain))!=0)return r;
+	irq_test_dump_timer();
 	return 0;
 
 fail_conflict:

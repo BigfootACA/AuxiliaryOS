@@ -337,7 +337,7 @@ static bool run_one(memtest_run*run,const char*name,void(*fn)(memtest_run*)){
 		log_error("%s: %"FMT_S" errors",name,run->err);
 		return false;
 	}
-	log_debug("%s: ok",name);
+	log_info("%s: ok",name);
 	return true;
 }
 

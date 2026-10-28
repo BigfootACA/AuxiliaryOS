@@ -301,7 +301,7 @@ bool irq_stat_next(unsigned int *cursor, irq_stat *out)
 }
 
 void irq_dump(void){
-	log_verb("%"FMT_U64" interrupts serviced, %"FMT_U64" spurious",irqs_total,irqs_spurious);
+	log_info("%"FMT_U64" interrupts serviced, %"FMT_U64" spurious",irqs_total,irqs_spurious);
 	for(unsigned i=0;i<IRQ_COUNT;i++){
 		struct irq_action*a;
 		if(!(a=__atomic_load_n(&irqs[i].actions,__ATOMIC_ACQUIRE)))continue;

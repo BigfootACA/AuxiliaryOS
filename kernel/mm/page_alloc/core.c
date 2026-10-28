@@ -316,7 +316,7 @@ void mm_page_init(void){
 	memzero(mem_map,bytes);
 	for(uintn_t pfn=mem_map_start_pfn;pfn<mem_map_end_pfn;pfn++)
 		mem_map[pfn-mem_map_start_pfn].pfn=pfn;
-	log_debug(
+	log_info(
 		"mem_map covers pfn 0x%"FMT_HN" - 0x%"FMT_HN" (%"FMT_S" bytes)",
 		mem_map_start_pfn,mem_map_end_pfn,bytes
 	);
