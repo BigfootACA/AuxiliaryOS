@@ -186,6 +186,10 @@ static int qcom_pinctrl_selftest(void){
 	check(qcom_x1e80100_pinctrl.npins==242&&qcom_x1e80100_pinctrl.ngpios==239,"describe X1E80100 TLMM pins");
 	check(qcom_x1e80100_pinctrl.wakeirq_map[0].gpio==0&&qcom_x1e80100_pinctrl.wakeirq_map[0].wakeirq==72,"map X1E80100 GPIO wake IRQ");
 	check(qcom_x1e80100_pinctrl.egpio_func==9&&strcmp(qcom_x1e80100_pinctrl.pins[241].name,"SDC2_DATA")==0,"describe X1E80100 EGPIO and SDC2 data pin");
+	check(qcom_glymur_pinctrl.npins==254&&qcom_glymur_pinctrl.ngpios==251,"describe Glymur TLMM pins");
+	check(qcom_mahua_pinctrl.pins==qcom_glymur_pinctrl.pins&&qcom_mahua_pinctrl.groups==qcom_glymur_pinctrl.groups,"share Mahua TLMM pin data");
+	check(wake_map(&qcom_glymur_pinctrl,143)&&!wake_map(&qcom_mahua_pinctrl,143)&&wake_map(&qcom_mahua_pinctrl,155),"separate Glymur and Mahua wake maps");
+	check(strcmp(qcom_glymur_pinctrl.pins[250].name,"UFS_RESET")==0&&strcmp(qcom_glymur_pinctrl.pins[253].name,"SDC2_DATA")==0,"name Glymur special pins");
 	check(gpio_layout_valid(&qcom_sm8550_pinctrl,5),"describe SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl,5),"describe downstream SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl_v2,5),"describe v2 downstream SM8550 GPIO output and IRQ fields");
