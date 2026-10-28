@@ -72,14 +72,18 @@ static uint64_t ticks(void){
 
 static void benchmark(void){
 	static const size_t sizes[]={64,512,4096,65536};
+	static const unsigned offsets[][2]={{0,0},{8,8},{0,8},{3,3},{1,2}};
 	unsigned char*src=malloc(65536+32),*dst=malloc(65536+32);
 	if(!src||!dst)exit(2);
 	memset(src,0x81,65536+32);
+	for(unsigned align=0;align<sizeof(offsets)/sizeof(offsets[0]);align++)
 	for(unsigned i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++){
 		size_t size=sizes[i],count=64U*1024U*1024U/size;
 		uint64_t start=ticks();
-		for(size_t n=0;n<count;n++)__memcpy_fallback(dst+8,src,size);
-		printf("memcpy aligned8 %zu bytes: %.2f ns/op\n",size,
+		for(size_t n=0;n<count;n++)
+			__memcpy_fallback(dst+offsets[align][1],src+offsets[align][0],size);
+		printf("memcpy offsets %u/%u %zu bytes: %.2f ns/op\n",
+			offsets[align][0],offsets[align][1],size,
 			(double)(ticks()-start)/(double)count);
 	}
 	free(src);
