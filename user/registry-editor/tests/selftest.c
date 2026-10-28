@@ -113,6 +113,7 @@ static void test_window(void){
 		return;
 	}
 	window_mock.accessibility_client=aux_lv_window_client(window)->id;
+	window_mock.restrict_accessibility_client=true;
 	screen=aux_lv_window_screen(window);
 	(void)aux_m3_theme_init(lv_obj_get_display(screen),SHELL_PREFS_THEME_DARK);
 	aux_lv_fonts_apply(lv_obj_get_display(screen));

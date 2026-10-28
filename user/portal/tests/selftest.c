@@ -6,7 +6,9 @@
 #include<conf.h>
 #include<fcntl.h>
 #include<linux/input-event-codes.h>
+#include<lvgl.h>
 #include<mbedtls/base64.h>
+#include<poll.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -43,6 +45,310 @@ static void chooser_done(void*opaque,int error,const gui_file_chooser_result*res
 	if(error||!result||!result->count)return;
 	strlcpy(a->path,result->files[0].path,sizeof(a->path));
 	a->fd=result->files[0].fd;
+}
+
+static void pump(int bus);
+
+static void chooser_run(
+	int bus,gui_file_chooser_mode mode,const char*name,const char*action,
+	const char*expected,bool directory
+){
+	struct gui_file_chooser_options options={
+		.mode=mode,.title="Choose fixture",.current_folder=chooser_directory,
+		.current_name=name,
+	};
+	const struct window_accessibility_node*button;
+	int call;
+	memset(&chooser_result,0,sizeof(chooser_result));
+	chooser_result.fd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	check(call>=0,"queue a file chooser request");
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	pump(bus);
+	button=window_fake_accessibility_find(
+		&display,action,WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	check(button!=NULL,"chooser exposes the requested action");
+	if(button)window_fake_accessibility_action(&display,button->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	for(unsigned i=0;i<8&&!chooser_result.done;i++)pump(bus);
+	check(chooser_result.done&&!chooser_result.error&&chooser_result.fd>=0&&
+		!strcmp(chooser_result.path,expected),"chooser returns the requested path and descriptor");
+	if(chooser_result.fd>=0){
+		struct stat status;
+		check(fstat(chooser_result.fd,&status)==0&&
+			(directory?S_ISDIR(status.st_mode):S_ISREG(status.st_mode)),
+			"chooser descriptor has the selected file type");
+		close(chooser_result.fd);
+	}
+	if(call>=0)ipcbus_close(call);
+	if(service.count)portal_finish(&service,0,0,false,"selftest");
+	pump(bus);
+}
+
+static void chooser_cancel(int bus){
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",
+		.current_folder=chooser_directory,
+	};
+	int call;
+	memset(&chooser_result,0,sizeof(chooser_result));
+	chooser_result.fd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	check(call>=0&&gui_file_chooser_cancel(call)==0&&chooser_result.done&&
+		chooser_result.error==ECANCELED&&chooser_result.fd<0,
+		"cancel before the server dispatches releases the client context");
+	for(unsigned i=0;i<20;i++)pump(bus);
+	check(!service.count&&!service.window,"cancel before dispatch leaves no request or window");
+	memset(&chooser_result,0,sizeof(chooser_result));
+	chooser_result.fd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	check(call>=0&&service.window,"open a chooser before cancellation");
+	if(call>=0){
+		check(gui_file_chooser_cancel(call)==0&&chooser_result.done&&
+			chooser_result.error==ECANCELED&&chooser_result.fd<0,
+			"cancel completes the client context without returning a descriptor");
+		check(gui_file_chooser_cancel(call)<0,"cancel rejects a released handle");
+	}
+	for(unsigned i=0;i<20&&service.count;i++)pump(bus);
+	check(!service.count&&!service.window,"cancelled chooser closes its window and descriptors");
+}
+
+static void chooser_symlink_swap(int bus){
+	static char race[GUI_FILE_CHOOSER_PATH_MAX],saved[GUI_FILE_CHOOSER_PATH_MAX];
+	static char outside[GUI_FILE_CHOOSER_PATH_MAX],safe[GUI_FILE_CHOOSER_PATH_MAX];
+	static char secret[GUI_FILE_CHOOSER_PATH_MAX],saved_file[GUI_FILE_CHOOSER_PATH_MAX];
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",.current_folder=race,
+	};
+	const struct window_accessibility_node*button;
+	char data[8]={0};
+	int fd,call;
+	snprintf(race,sizeof(race),"%s/race",chooser_directory);
+	snprintf(saved,sizeof(saved),"%s/race-saved",chooser_directory);
+	snprintf(outside,sizeof(outside),"%s/outside",chooser_directory);
+	snprintf(safe,sizeof(safe),"%s/victim.txt",race);
+	snprintf(secret,sizeof(secret),"%s/victim.txt",outside);
+	snprintf(saved_file,sizeof(saved_file),"%s/victim.txt",saved);
+	check(mkdir(race,0700)==0&&mkdir(outside,0700)==0,"create symlink race directories");
+	fd=open(safe,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	check(fd>=0&&write(fd,"safe",4)==4,"create the selected fixture");
+	if(fd>=0)close(fd);
+	fd=open(secret,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	check(fd>=0&&write(fd,"secret",6)==6,"create the outside fixture");
+	if(fd>=0)close(fd);
+	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	button=window_fake_accessibility_find(&display,"victim.txt",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	if(button)window_fake_accessibility_action(&display,button->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	pump(bus);
+	button=window_fake_accessibility_find(&display,"Open",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	if(button)window_fake_accessibility_action(&display,button->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	check(rename(race,saved)==0&&symlink(outside,race)==0,
+		"replace a browsed parent with a symlink before the result open");
+	for(unsigned i=0;i<12&&!chooser_result.done;i++)pump(bus);
+	check(chooser_result.done&&!chooser_result.error&&chooser_result.fd>=0&&
+		read(chooser_result.fd,data,4)==4&&!memcmp(data,"safe",4),
+		"result opens from the browsed directory descriptor after a symlink swap");
+	if(chooser_result.fd>=0)close(chooser_result.fd);
+	if(call>=0)ipcbus_close(call);
+	if(service.count)portal_finish(&service,0,0,false,"selftest");
+	pump(bus);
+	unlink(race);unlink(saved_file);unlink(secret);
+	rmdir(saved);rmdir(outside);
+}
+
+static void chooser_overwrite(int bus){
+	static char path[GUI_FILE_CHOOSER_PATH_MAX];
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_SAVE,.title="Choose fixture",
+		.current_folder=chooser_directory,.current_name="overwrite.txt",
+	};
+	const struct window_accessibility_node*button;
+	struct stat status;
+	char data[16]={0};
+	int fd,call;
+	snprintf(path,sizeof(path),"%s/overwrite.txt",chooser_directory);
+	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	check(fd>=0&&write(fd,"original",8)==8,"create the overwrite fixture");
+	if(fd>=0)close(fd);
+	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	check(call>=0&&service.window,"queue an overwrite cancellation request");
+	unsigned sets=display.accessibility_sets;
+	button=window_fake_accessibility_find(&display,"Save",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	if(button)window_fake_accessibility_action(&display,button->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	for(unsigned i=0;i<40&&display.accessibility_sets==sets;i++){aux_lv_tick(20);pump(bus);}
+	check(service.count==1&&window_fake_accessibility_find(&display,"Replace",
+		WINDOW_ACCESSIBILITY_ROLE_BUTTON),"overwrite confirmation is a nested modal");
+	unlink(path);
+	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	check(fd>=0&&write(fd,"replacement",11)==11,"replace the Save target while confirmation is open");
+	if(fd>=0)close(fd);
+	/* The fake has one window record, so stand in for the chooser once its modal closes. */
+	display.info.flags|=WINDOW_CREATE_VISIBLE;
+	display.info.opacity=UINT8_MAX;display.info.focused=true;
+	button=window_fake_accessibility_find(&display,"Replace",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	if(button)window_fake_accessibility_action(&display,button->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	for(unsigned i=0;i<12&&!chooser_result.done;i++){aux_lv_tick(20);pump(bus);}
+	check(chooser_result.done&&!chooser_result.error&&chooser_result.fd>=0&&
+		!strcmp(chooser_result.path,path)&&fstat(chooser_result.fd,&status)==0&&
+		!status.st_size,
+		"confirmed Save truncates the inode the user confirmed");
+	if(chooser_result.fd>=0)close(chooser_result.fd);
+	fd=open(path,O_RDONLY);
+	check(fd>=0&&read(fd,data,11)==11&&!memcmp(data,"replacement",11),
+		"a replacement at the Save path is not truncated");
+	if(fd>=0)close(fd);
+	if(call>=0)ipcbus_close(call);
+	if(service.count)portal_finish(&service,0,0,false,"selftest");
+	pump(bus);unlink(path);
+}
+
+static void chooser_overwrite_escape(int bus){
+	static char path[GUI_FILE_CHOOSER_PATH_MAX];
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_SAVE,.title="Choose fixture",
+		.current_folder=chooser_directory,.current_name="overwrite-cancel.txt",
+	};
+	const struct window_accessibility_node*button;
+	struct window_event escape={
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.input={.input_code=KEY_ESC,.input_value=1},
+	};
+	int fd,call;
+	snprintf(path,sizeof(path),"%s/overwrite-cancel.txt",chooser_directory);
+	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	check(fd>=0,"create the overwrite cancellation fixture");
+	if(fd>=0)close(fd);
+	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	unsigned sets=display.accessibility_sets;
+	button=window_fake_accessibility_find(&display,"Save",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	if(button)window_fake_accessibility_action(&display,button->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	for(unsigned i=0;i<40&&display.accessibility_sets==sets;i++){aux_lv_tick(20);pump(bus);}
+	check(service.count==1&&window_fake_accessibility_find(&display,"Replace",
+		WINDOW_ACCESSIBILITY_ROLE_BUTTON),"overwrite cancellation opens a nested modal");
+	window_fake_events(&display,&escape,1);aux_lv_tick(20);pump(bus);
+	check(service.count==1&&service.window&&!chooser_result.done&&
+		lv_display_get_default()==aux_lv_window_display(service.window),
+		"cancelling overwrite keeps the chooser and returns focus to it");
+	if(call>=0)check(gui_file_chooser_cancel(call)==0&&chooser_result.done&&
+		chooser_result.error==ECANCELED&&chooser_result.fd<0,
+		"cancel after overwrite cancellation closes the chooser cleanly");
+	for(unsigned i=0;i<20&&service.count;i++)pump(bus);
+	check(!service.count&&!service.window,"overwrite cancellation leaves no chooser window");
+	unlink(path);
+}
+
+static void chooser_confirm_cancel(int bus){
+	static char path[GUI_FILE_CHOOSER_PATH_MAX];
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_SAVE,.title="Choose fixture",
+		.current_folder=chooser_directory,.current_name="overwrite-request-cancel.txt",
+	};
+	const struct window_accessibility_node*button;
+	int fd,call;
+	snprintf(path,sizeof(path),"%s/overwrite-request-cancel.txt",chooser_directory);
+	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	check(fd>=0,"create the overwrite request cancellation fixture");
+	if(fd>=0)close(fd);
+	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	check(call>=0&&service.window,"queue a chooser for overwrite request cancellation");
+	unsigned sets=display.accessibility_sets;
+	button=window_fake_accessibility_find(&display,"Save",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	if(button)window_fake_accessibility_action(&display,button->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	for(unsigned i=0;i<40&&display.accessibility_sets==sets;i++){aux_lv_tick(20);pump(bus);}
+	check(service.count==1&&window_fake_accessibility_find(&display,"Replace",
+		WINDOW_ACCESSIBILITY_ROLE_BUTTON),"open the overwrite modal before request cancellation");
+	if(call>=0)check(gui_file_chooser_cancel(call)==0&&chooser_result.done&&
+		chooser_result.error==ECANCELED&&chooser_result.fd<0,
+		"cancelling the request closes its overwrite confirmation");
+	for(unsigned i=0;i<20&&service.count;i++)pump(bus);
+	check(!service.count&&!service.window,"request cancellation closes the chooser and its descriptors");
+	unlink(path);
+}
+
+static void chooser_escape(int bus){
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",
+		.current_folder=chooser_directory,
+	};
+	struct window_event escape={
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.input={.input_code=KEY_ESC,.input_value=1},
+	};
+	int call;
+	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	check(call>=0&&service.window,"open a chooser before Escape cancellation");
+	window_fake_events(&display,&escape,1);
+	for(unsigned i=0;i<12&&!chooser_result.done;i++){aux_lv_tick(20);pump(bus);}
+	check(chooser_result.done&&chooser_result.error==ECANCELED&&chooser_result.fd<0,
+		"Escape cancels the chooser without returning a descriptor");
+	for(unsigned i=0;i<20&&service.count;i++)pump(bus);
+	check(!service.count&&!service.window,"Escape closes the chooser and its descriptors");
+	if(call>=0)ipcbus_close(call);
+}
+
+typedef struct chooser_peer_result{int error,fd;}chooser_peer_result;
+
+static void chooser_peer_denied(int bus){
+	int pipefd[2],status;
+	chooser_peer_result result={.fd=-1};
+	pid_t child;
+	struct pollfd ready;
+	if(pipe(pipefd)<0){check(false,"create chooser peer pipe");return;}
+	if((child=fork())<0){close(pipefd[0]);close(pipefd[1]);check(false,"fork chooser peer");return;}
+	if(!child){
+		int client,call;
+		close(pipefd[0]);
+		if(setgroups(0,NULL)<0||setgid(1001)<0||setuid(1001)<0){
+			result.error=errno;
+			(void)write(pipefd[1],&result,sizeof(result));_exit(1);
+		}
+		client=ipcbus_create();
+		if(client<0){
+			result.error=errno;
+			(void)write(pipefd[1],&result,sizeof(result));_exit(2);
+		}
+		ipcbus_set_timeout(client,1000);
+		struct gui_file_chooser_options options={
+			.mode=GUI_FILE_CHOOSER_FOLDER,.title="Choose fixture",
+			.current_folder=chooser_private_path,
+		};
+		memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+		call=gui_file_chooser_request(client,&options,chooser_done,&chooser_result);
+		if(call<0)result.error=errno;
+		for(unsigned i=0;i<40&&!chooser_result.done;i++)ipcbus_poll(client,20);
+		result.error=chooser_result.error,result.fd=chooser_result.fd;
+		if(call>=0)ipcbus_destroy(client);
+		(void)write(pipefd[1],&result,sizeof(result));
+		_exit(0);
+	}
+	close(pipefd[1]);
+	ready=(struct pollfd){.fd=pipefd[0],.events=POLLIN};
+	for(unsigned i=0;i<80&&!ready.revents;i++){
+		pump(bus);
+		if(poll(&ready,1,0)<0)break;
+	}
+	check(ready.revents&&read(pipefd[0],&result,sizeof(result))==(ssize_t)sizeof(result)&&
+		result.error&&result.fd<0,"unprivileged FileChooser peer is denied without a descriptor");
+	check(!service.count,"denied FileChooser request never opens a chooser window");
+	close(pipefd[0]);
+	while(waitpid(child,&status,0)<0&&errno==EINTR);
 }
 
 static void answered(int bus,int handle,const ipcbus_message*msg,void*opaque){
@@ -221,6 +527,7 @@ static void file_chooser(void){
 	int fd,bus;
 	int call;
 	static char other_path[GUI_FILE_CHOOSER_PATH_MAX];
+	static char save_path[GUI_FILE_CHOOSER_PATH_MAX];
 	memset(&chooser_result,0,sizeof(chooser_result));
 	if(snprintf(chooser_directory,sizeof(chooser_directory),"/tmp/portal-chooser-%d",getpid())<0||
 		mkdir(chooser_directory,0700)<0){check(false,"create chooser fixture directory");return;}
@@ -232,10 +539,12 @@ static void file_chooser(void){
 	fd=open(other_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
 	if(fd>=0)close(fd);
 	bus=ipcbus_create();
-	call=gui_file_chooser_request(bus,&(struct gui_file_chooser_options){
+	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+	struct gui_file_chooser_options options={
 		.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",
 		.current_folder=chooser_directory,.filters=chooser_filters,.filter_count=1,
-	},chooser_done,&chooser_result);
+	};
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
 	check(call>=0,"queue a file chooser request");
 	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
 	pump(bus);
@@ -255,13 +564,26 @@ static void file_chooser(void){
 		!strcmp(chooser_result.path,chooser_path),"chooser returns the selected path and descriptor");
 	if(chooser_result.fd>=0){char data[8]={0};check(read(chooser_result.fd,data,7)==7&&!strcmp(data,"chooser"),
 		"chooser descriptor opens the selected file");close(chooser_result.fd);}
+	if(call>=0)ipcbus_close(call);
+	if(service.count)portal_finish(&service,0,0,false,"selftest");
+	pump(bus);
+	snprintf(save_path,sizeof(save_path),"%s/saved.txt",chooser_directory);
+	chooser_run(bus,GUI_FILE_CHOOSER_SAVE,"saved.txt","Save",save_path,false);
+	check(access(save_path,F_OK)==0,"save chooser creates the selected file");
+	chooser_run(bus,GUI_FILE_CHOOSER_FOLDER,NULL,"Select folder",chooser_directory,true);
 	snprintf(chooser_private_path,sizeof(chooser_private_path),"%s/private",chooser_directory);
 	check(mkdir(chooser_private_path,0700)==0,"create a caller-private directory");
 	fd=portal_credential_open(&denied_credential,chooser_private_path,O_RDONLY|O_DIRECTORY,0);
 	check(fd<0&&errno==EACCES,"chooser directory opens respect caller permissions");
 	if(fd>=0)close(fd);
-	if(call>=0)ipcbus_close(call);
-	ipcbus_destroy(bus);unlink(chooser_path);unlink(other_path);
+	chooser_symlink_swap(bus);
+	chooser_overwrite(bus);
+	chooser_overwrite_escape(bus);
+	chooser_confirm_cancel(bus);
+	chooser_escape(bus);
+	chooser_cancel(bus);
+	chooser_peer_denied(bus);
+	ipcbus_destroy(bus);unlink(chooser_path);unlink(other_path);unlink(save_path);
 	rmdir(chooser_private_path);rmdir(chooser_directory);
 }
 
