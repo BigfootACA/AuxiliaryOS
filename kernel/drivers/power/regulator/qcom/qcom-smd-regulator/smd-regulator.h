@@ -1,0 +1,75 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Qualcomm RPM-SMD regulator definitions, adapted from Linux
+ * drivers/regulator/qcom_smd-regulator.c.
+ */
+
+#ifndef KERNEL_DRIVERS_POWER_REGULATOR_QCOM_SMD_REGULATOR_H
+#define KERNEL_DRIVERS_POWER_REGULATOR_QCOM_SMD_REGULATOR_H
+
+#include<defines.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<kernel/core/driver.h>
+#include<kernel/power/regulator.h>
+#include<kernel/soc/qcom/smd-rpm.h>
+
+#define SMD_REG_MAX_RAILS 32U
+#define SMD_REG_MAX_REQUESTS 2U
+
+#define SMD_REG_KEY_SWEN 0x6e657773U /* "swen" */
+#define SMD_REG_KEY_UV 0x00007675U /* "uv" */
+
+#define SMD_REG_RESOURCE_SMPA 0x61706d73U
+#define SMD_REG_RESOURCE_LDOA 0x616f646cU
+
+struct smd_regulator_range{
+	uint32_t min_uV;
+	uint32_t step_uV;
+	uint16_t min_sel;
+	uint16_t max_sel;
+};
+
+struct smd_regulator_hw{
+	const char*name;
+	uint32_t resource_type;
+	uint32_t resource_id;
+	const struct smd_regulator_range*ranges;
+	uint8_t num_ranges;
+	uint16_t n_voltages;
+	const char*supply;
+};
+
+struct smd_regulator_table{
+	const struct smd_regulator_hw*rails;
+	size_t num_rails;
+};
+
+struct qcom_smd_regulator{
+	device*dev;
+	struct qcom_smd_rpm*rpm;
+	const struct smd_regulator_hw*hw;
+	regulator_desc desc;
+	regulator_dev*rdev;
+	int selector;
+	int uV;
+	bool enabled;
+	bool enabled_updated;
+	bool uv_updated;
+};
+
+typedef struct smd_regulator_data{
+	struct qcom_smd_rpm*rpm;
+	const struct smd_regulator_table*table;
+	size_t count;
+	struct qcom_smd_regulator*rails[SMD_REG_MAX_RAILS];
+}smd_regulator_data;
+
+extern const regulator_ops smd_regulator_voltage_ops;
+extern int qcom_smd_regulator_core_probe(device*dev);
+extern int qcom_smd_regulator_core_remove(device*dev);
+
+#endif

@@ -1,0 +1,583 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "qcom-smd-regulator-test"
+
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
+#include<kernel/power/regulator.h>
+#include<kernel/tests/selftest.h>
+#include"../../drivers/power/regulator/qcom/qcom-smd-regulator/smd-regulator.h"
+#include"../../drivers/power/regulator/core/regulator-private.h"
+#include"../../drivers/soc/qcom/smd-rpm/smd-rpm.h"
+#include"qcom-smd-rpm-fake.h"
+
+#define SMD_TEST_TREE_SIZE 8192U
+#define SMD_TEST_TIMEOUT_MS 100U
+#define SMD_TEST_RPM_COUNT 2U
+
+typedef struct smd_test_fixture{
+	uint8_t storage[SMD_TEST_TREE_SIZE];
+	fdt tree;
+	int provider_node;
+	device provider_dev;
+	device consumer_dev;
+	device supply_dev;
+	const of_match*match;
+	regulator_desc supply_desc;
+	regulator_dev*supply_rdev;
+	unsigned int rpm_index;
+	bool probed;
+}smd_test_fixture;
+
+typedef struct smd_test_supply_state{
+	bool enabled;
+}smd_test_supply_state;
+
+static unsigned int smd_test_passed;
+static unsigned int smd_test_failed;
+static qcom_smd_rpm_fake smd_test_rpm[SMD_TEST_RPM_COUNT];
+static smd_test_fixture smd_test_fixture_a;
+static smd_test_fixture smd_test_fixture_b;
+static smd_test_supply_state smd_test_supply;
+
+#define check(condition,what) do{ \
+	if(condition)smd_test_passed++; \
+	else{ \
+		smd_test_failed++; \
+		log_error("FAIL: %s",what); \
+	} \
+}while(0)
+
+extern driver qcom_smd_regulator_driver;
+
+static uint32_t smd_test_le32(const uint8_t*data){
+	uint32_t value;
+	memcpy(&value,data,sizeof(value));
+#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+	value=__builtin_bswap32(value);
+#endif
+	return value;
+}
+
+static const of_match*smd_test_match(const char*compatible){
+	for(const of_match*match=qcom_smd_regulator_driver.of;
+	    match&&match->compatible;match++)
+		if(!strcmp(match->compatible,compatible))return match;
+	return NULL;
+}
+
+static const struct smd_regulator_hw*smd_test_hw(
+	const struct smd_regulator_table*table,const char*name
+){
+	for(size_t i=0;table&&i<table->num_rails;i++)
+		if(!strcmp(table->rails[i].name,name))return &table->rails[i];
+	return NULL;
+}
+
+static bool smd_test_range(const struct smd_regulator_hw*hw,unsigned index,
+	uint32_t min_uV,uint16_t first,uint16_t last,uint32_t step_uV
+){
+	const struct smd_regulator_range*range;
+	if(!hw||index>=hw->num_ranges)return false;
+	range=&hw->ranges[index];
+	return range->min_uV==min_uV&&range->min_sel==first&&
+		range->max_sel==last&&range->step_uV==step_uV;
+}
+
+static void smd_test_tables(void){
+	static const char*const names[]={
+		"s1","s2","s3","s4","l1","l2","l3","l4","l5","l6","l7",
+		"l8","l9","l10","l11","l12","l13","l14","l15","l16","l17","l18",
+	};
+	const of_match*match=smd_test_match("qcom,rpm-pm8916-regulators");
+	const struct smd_regulator_table*table=match?match->data:NULL;
+	const struct smd_regulator_hw*hw;
+
+	check(match&&table,"match the PM8916 RPM-SMD regulator table");
+	check(table&&table->num_rails==ARRAY_SIZE(names),
+		"PM8916 exposes 22 RPM-SMD regulator entries");
+	if(!table||table->num_rails!=ARRAY_SIZE(names))return;
+	for(size_t i=0;i<ARRAY_SIZE(names);i++)
+		check(!strcmp(table->rails[i].name,names[i]),
+			"PM8916 table keeps the expected rail order");
+	hw=smd_test_hw(table,"s1");
+	check(hw&&hw->resource_type==SMD_REG_RESOURCE_SMPA&&
+	      hw->resource_id==1&&hw->n_voltages==128&&
+	      !strcmp(hw->supply,"vdd_s1"),
+		"s1 is SMPA 1 with 128 buck selectors");
+	check(hw&&smd_test_range(hw,0,375000,0,95,12500)&&
+	      smd_test_range(hw,1,750000,96,127,25000),
+		"s1 keeps both buck voltage ranges");
+	hw=smd_test_hw(table,"s4");
+	check(hw&&hw->resource_type==SMD_REG_RESOURCE_SMPA&&
+	      hw->resource_id==4&&hw->n_voltages==32&&
+	      smd_test_range(hw,0,1550000,0,31,25000),
+		"s4 is the high-voltage SMPS range");
+	hw=smd_test_hw(table,"l1");
+	check(hw&&hw->resource_type==SMD_REG_RESOURCE_LDOA&&
+	      hw->resource_id==1&&hw->n_voltages==94&&
+	      !strcmp(hw->supply,"vdd_l1_l2_l3")&&
+	      smd_test_range(hw,0,375000,0,93,12500),
+		"l1 is the low-voltage NLDO range");
+	hw=smd_test_hw(table,"l18");
+	check(hw&&hw->resource_type==SMD_REG_RESOURCE_LDOA&&
+	      hw->resource_id==18&&hw->n_voltages==128&&
+	      !strcmp(hw->supply,
+		"vdd_l8_l9_l10_l11_l12_l13_l14_l15_l16_l17_l18")&&
+	      smd_test_range(hw,0,1750000,0,127,12500),
+		"l18 is the PLDO range with its shared supply");
+	check(!smd_test_match("qcom,pm8998-rpmh-regulators")&&
+	      !smd_test_match("qcom,rpm-pm8998-regulators"),
+		"do not claim unrelated PMIC regulator bindings");
+}
+
+static int smd_test_add_size_cells(smd_test_fixture*fixture,int node){
+	if(fdt_setprop_u32(fixture->tree,node,"#address-cells",1))return EINVAL;
+	if(fdt_setprop_u32(fixture->tree,node,"#size-cells",1))return EINVAL;
+	return 0;
+}
+
+static int smd_test_init(smd_test_fixture*fixture){
+	int root;
+	memset(fixture,0,sizeof(*fixture));
+	fixture->match=smd_test_match("qcom,rpm-pm8916-regulators");
+	if(!fixture->match||!fixture->match->data)return ENOENT;
+	if(fdt_create_empty_tree(fixture->storage,
+	   sizeof(fixture->storage))!=0)return ENOMEM;
+	fixture->tree=fixture->storage;
+	root=fdt_path_offset(fixture->tree,"/");
+	if(root<0||smd_test_add_size_cells(fixture,root))return EINVAL;
+	fixture->provider_node=fdt_add_subnode(fixture->tree,root,"regulators");
+	if(fixture->provider_node<0)return -fixture->provider_node;
+	if(fdt_setprop_string(fixture->tree,fixture->provider_node,"compatible",
+	   fixture->match->compatible))return EINVAL;
+	fixture->provider_dev=(device){
+		.of={
+			.match=(of_match*)fixture->match,
+			.fdt=&fixture->tree,
+			.node=fixture->provider_node,
+		},
+		.data=zalloc(qcom_smd_regulator_driver.data_size),
+	};
+	if(!fixture->provider_dev.data)return ENOMEM;
+	return 0;
+}
+
+static int smd_test_add_rail(
+	smd_test_fixture*fixture,const char*name,const char*regulator_name
+){
+	int parent=fdt_path_offset(fixture->tree,"/regulators");
+	int node;
+
+	if(parent<0)return -parent;
+	fixture->provider_node=parent;
+	node=fdt_add_subnode(fixture->tree,parent,name);
+	if(node<0)return -node;
+	if(regulator_name&&fdt_setprop_string(fixture->tree,node,
+	   "regulator-name",regulator_name))return EINVAL;
+	return 0;
+}
+
+static int smd_test_set_node_prop(smd_test_fixture*fixture,
+	const char*path,const char*name,int value,bool empty
+){
+	int node=fdt_path_offset(fixture->tree,path);
+	if(node<0)return -node;
+	if(empty)return fdt_setprop(fixture->tree,node,name,NULL,0)?EINVAL:0;
+	return fdt_setprop_u32(fixture->tree,node,name,(uint32_t)value)?EINVAL:0;
+}
+
+static int smd_test_supply_enable(regulator_dev*rdev){
+	smd_test_supply_state*data=regulator_get_drvdata(rdev);
+	if(!data)return EINVAL;
+	data->enabled=true;
+	return 0;
+}
+
+static int smd_test_supply_disable(regulator_dev*rdev){
+	smd_test_supply_state*data=regulator_get_drvdata(rdev);
+	if(!data)return EINVAL;
+	data->enabled=false;
+	return 0;
+}
+
+static int smd_test_supply_is_enabled(regulator_dev*rdev){
+	smd_test_supply_state*data=regulator_get_drvdata(rdev);
+	return data?data->enabled:EINVAL;
+}
+
+static const regulator_ops smd_test_supply_ops={
+	.enable=smd_test_supply_enable,
+	.disable=smd_test_supply_disable,
+	.is_enabled=smd_test_supply_is_enabled,
+};
+
+static int smd_test_register_supply(smd_test_fixture*fixture){
+	regulator_config config;
+	int node=fdt_path_offset(fixture->tree,"/supply");
+
+	if(node<0)return -node;
+	smd_test_supply.enabled=false;
+	fixture->supply_dev.of=(of_node){
+		.fdt=&fixture->tree,
+		.node=node,
+	};
+	fixture->supply_desc=(regulator_desc){
+		.name="test-supply",
+		.ops=&smd_test_supply_ops,
+		.n_voltages=1,
+		.fixed_uV=1800000,
+	};
+	memset(&config,0,sizeof(config));
+	config.dev=&fixture->supply_dev;
+	config.of_node=&fixture->supply_dev.of;
+	config.driver_data=&smd_test_supply;
+	if(!(fixture->supply_rdev=regulator_register(
+	   &fixture->supply_desc,&config)))
+		return errno?:EIO;
+	return 0;
+}
+
+static int smd_test_add_supply(smd_test_fixture*fixture,bool register_supply){
+	int root=fdt_path_offset(fixture->tree,"/");
+	int supply;
+
+	if(root<0)return -root;
+	supply=fdt_add_subnode(fixture->tree,root,"supply");
+	if(supply<0)return -supply;
+	if(fdt_setprop_string(fixture->tree,supply,"regulator-name",
+	   "test-supply"))return EINVAL;
+	supply=fdt_path_offset(fixture->tree,"/supply");
+	if(supply<0||fdt_setprop_u32(fixture->tree,supply,"phandle",10))
+		return EINVAL;
+	fixture->provider_node=fdt_path_offset(fixture->tree,"/regulators");
+	if(fixture->provider_node<0)return -fixture->provider_node;
+	if(fdt_setprop_u32(fixture->tree,fixture->provider_node,
+	   "vdd_l1_l2_l3-supply",10))return EINVAL;
+	return register_supply?smd_test_register_supply(fixture):0;
+}
+
+static int smd_test_attach_rpm(smd_test_fixture*fixture,unsigned int index){
+	int r;
+	if(index>=SMD_TEST_RPM_COUNT)return EINVAL;
+	if((r=qcom_smd_rpm_fake_init(&smd_test_rpm[index],"smd-reg-rpm")))
+		return r;
+	qcom_smd_rpm_test_set_timeout(smd_test_rpm[index].rpm,
+		SMD_TEST_TIMEOUT_MS);
+	fixture->rpm_index=index;
+	fixture->provider_dev.parent=&smd_test_rpm[index].provider;
+	return 0;
+}
+
+static int smd_test_probe(smd_test_fixture*fixture){
+	fixture->provider_node=fdt_path_offset(fixture->tree,"/regulators");
+	if(fixture->provider_node<0)return -fixture->provider_node;
+	fixture->provider_dev.of.node=fixture->provider_node;
+	int r=qcom_smd_regulator_core_probe(&fixture->provider_dev);
+	if(!r)fixture->probed=true;
+	return r;
+}
+
+static void smd_test_cleanup(smd_test_fixture*fixture,unsigned int index){
+	if(fixture->probed){
+		int r=qcom_smd_regulator_core_remove(&fixture->provider_dev);
+		if(r)log_error("remove RPM-SMD regulator provider failed: %s",
+			strerror(r));
+		fixture->probed=false;
+	}
+	if(fixture->supply_rdev){
+		(void)regulator_unregister(fixture->supply_rdev);
+		fixture->supply_rdev=NULL;
+	}
+	free(fixture->provider_dev.data);
+	fixture->provider_dev.data=NULL;
+	if(index<SMD_TEST_RPM_COUNT)
+		qcom_smd_rpm_fake_cleanup(&smd_test_rpm[index]);
+	memset(fixture,0,sizeof(*fixture));
+}
+
+static const qcom_smd_rpm_fake_transfer*smd_test_transfer(
+	smd_test_fixture*fixture,unsigned int index
+){
+	return qcom_smd_rpm_fake_get(&smd_test_rpm[fixture->rpm_index],index);
+}
+
+static bool smd_test_kvp(const qcom_smd_rpm_fake_transfer*transfer,
+	unsigned int index,uint32_t key,uint32_t value){
+	const uint8_t*data;
+	if(!transfer||(index+1U)*12U>transfer->count)return false;
+	data=transfer->data+index*12U;
+	return smd_test_le32(data)==key&&smd_test_le32(data+4)==4&&
+		smd_test_le32(data+8)==value;
+}
+
+static bool smd_test_switch(const qcom_smd_rpm_fake_transfer*transfer,
+	uint32_t type,uint32_t id,bool enabled){
+	return transfer&&transfer->state==QCOM_SMD_RPM_ACTIVE_STATE&&
+		transfer->resource_type==type&&transfer->resource_id==id&&
+		smd_test_kvp(transfer,0,SMD_REG_KEY_SWEN,
+		enabled?1:0);
+}
+
+static void smd_test_behavior(void){
+	smd_test_fixture*fixture=&smd_test_fixture_a;
+	regulator *s1=NULL,*l1=NULL,*l4=NULL;
+	const qcom_smd_rpm_fake_transfer*transfer;
+	bool supply_was;
+	int enable_l1,r;
+
+	r=smd_test_init(fixture);
+	check(r==0,"build the PM8916 regulator fixture");
+	if(r)return;
+	r=smd_test_add_supply(fixture,false);
+	check(r==0,"describe the parent supply rail");
+	if(!r)r=smd_test_add_rail(fixture,"s1","vdd-s1");
+	if(!r)r=smd_test_add_rail(fixture,"l1","vdd-l1");
+	if(!r)r=smd_test_add_rail(fixture,"l4","vdd-l4");
+	check(r==0,"add enabled S1, L1 and L4 rails");
+	if(!r)r=smd_test_add_rail(fixture,"l2","vdd-l2");
+	if(!r){
+		int node=fdt_path_offset(fixture->tree,"/regulators/l2");
+		if(node<0||fdt_setprop_string(fixture->tree,node,"status",
+		   "disabled"))r=EINVAL;
+	}
+	check(r==0,"add a disabled L2 child");
+	if(!r)r=smd_test_register_supply(fixture);
+	check(r==0,"register the parent supply rail");
+	if(r){
+		smd_test_cleanup(fixture,0);
+		return;
+	}
+	r=smd_test_probe(fixture);
+	check(r==EPROBE_DEFER,"defer the provider until RPM is available");
+	r=smd_test_attach_rpm(fixture,0);
+	check(r==0,"attach the RPM test transport");
+	if(!r)r=smd_test_probe(fixture);
+	check(r==0,"probe the PM8916 regulator provider");
+	if(r){
+		smd_test_cleanup(fixture,0);
+		return;
+	}
+	s1=regulator_get(&fixture->consumer_dev,"vdd-s1");
+	l1=regulator_get(&fixture->consumer_dev,"vdd-l1");
+	l4=regulator_get(&fixture->consumer_dev,"vdd-l4");
+	check(s1&&l1&&l4,"resolve the enabled regulator children");
+	check(!regulator_get_optional(&fixture->consumer_dev,"vdd-l2"),
+		"skip a disabled regulator child");
+	if(!s1||!l1||!l4)goto out;
+
+	check(regulator_count_voltages(s1)==128&&
+	      regulator_list_voltage(s1,0)==375000&&
+	      regulator_list_voltage(s1,95)==1562500&&
+	      regulator_list_voltage(s1,96)==750000&&
+	      regulator_list_voltage(s1,127)==1525000,
+		"map both buck selector ranges to microvolts");
+	check(regulator_list_voltage(l1,0)==375000&&
+	      regulator_list_voltage(l1,93)==1537500&&
+	      regulator_list_voltage(l4,0)==1750000&&
+	      regulator_list_voltage(l4,127)==3337500,
+		"map NLDO and PLDO selectors to microvolts");
+	check(regulator_list_voltage(s1,128)==EINVAL&&
+	      regulator_list_voltage(l1,94)==EINVAL,
+		"reject selectors outside each rail range");
+
+	check(qcom_smd_rpm_fake_count(&smd_test_rpm[0])==0&&
+	      regulator_set_voltage(s1,1100000,1100000)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==0&&
+	      regulator_get_voltage(s1)==1100000,
+		"cache a disabled voltage without an RPM write");
+	check(regulator_enable(s1)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==1,
+		"enable sends the dirty switch and voltage keys");
+	transfer=smd_test_transfer(fixture,0);
+	check(smd_test_switch(transfer,SMD_REG_RESOURCE_SMPA,1,true)&&
+	      transfer->count==24&&
+	      smd_test_kvp(transfer,1,SMD_REG_KEY_UV,1100000),
+		"pack the switch and voltage requests as little-endian KPIs");
+	check(regulator_is_enabled(s1)==1,
+		"report the enabled state cached by the driver");
+
+	check(regulator_disable(s1)==0&&
+	      smd_test_switch(smd_test_transfer(fixture,1),
+		SMD_REG_RESOURCE_SMPA,1,false)&&
+	      smd_test_transfer(fixture,1)->count==12,
+		"disable sends only the dirty switch key");
+	check(regulator_enable(s1)==0&&
+	      smd_test_switch(smd_test_transfer(fixture,2),
+		SMD_REG_RESOURCE_SMPA,1,true),
+		"a successful ACK clears the dirty flags");
+
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],EIO);
+	check(regulator_set_voltage(s1,1200000,1200000)==EIO&&
+	      regulator_get_voltage(s1)==1100000&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==3,
+		"a failed voltage write keeps the old visible voltage");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],0);
+	check(regulator_set_voltage(s1,1200000,1200000)==0,
+		"retry a failed voltage request");
+	transfer=smd_test_transfer(fixture,3);
+	check(transfer&&transfer->count==12&&
+	      smd_test_kvp(transfer,0,SMD_REG_KEY_UV,1200000),
+		"retry sends only the voltage key");
+
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],ENODEV);
+	check(regulator_disable(s1)==ENODEV&&regulator_is_enabled(s1)==1,
+		"a failed disable keeps the rail enabled");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],0);
+	check(regulator_disable(s1)==0&&regulator_is_enabled(s1)==0,
+		"a retried disable reaches the RPM");
+
+	check(regulator_set_voltage(s1,1050000,1050000)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==5&&
+	      regulator_get_voltage(s1)==1050000,
+		"cache a new voltage while the rail is disabled");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],EIO);
+	check(regulator_enable(s1)==EIO&&regulator_is_enabled(s1)==0,
+		"a failed enable leaves the rail disabled");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],0);
+	check(regulator_enable(s1)==0&&regulator_is_enabled(s1)==1,
+		"retry the enable with the cached voltage");
+	transfer=smd_test_transfer(fixture,5);
+	check(transfer&&transfer->count==24&&
+	      smd_test_kvp(transfer,0,SMD_REG_KEY_SWEN,1)&&
+	      smd_test_kvp(transfer,1,SMD_REG_KEY_UV,1050000),
+		"the retried enable flushes both dirty keys");
+
+	qcom_smd_rpm_fake_reset(&smd_test_rpm[0]);
+	supply_was=smd_test_supply.enabled;
+	enable_l1=regulator_enable(l1);
+	check(!supply_was&&enable_l1==0&&
+	      smd_test_supply.enabled&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==1,
+		"enabling a rail enables its supply first");
+	check(regulator_disable(l1)==0&&!smd_test_supply.enabled,
+		"disabling a rail releases its supply");
+	check(regulator_disable(s1)==0,
+		"return the last enabled rail to a disabled state");
+
+out:
+	if(s1)regulator_put(s1);
+	if(l1)regulator_put(l1);
+	if(l4)regulator_put(l4);
+	smd_test_cleanup(fixture,0);
+}
+
+static void smd_test_autostart(void){
+	smd_test_fixture*fixture=&smd_test_fixture_b;
+	regulator *s1=NULL,*l4=NULL;
+	int r;
+
+	r=smd_test_init(fixture);
+	check(r==0,"build the boot-on regulator fixture");
+	if(!r)r=smd_test_add_rail(fixture,"s1","vdd-s1");
+	if(!r)r=smd_test_add_rail(fixture,"l4","vdd-l4");
+	if(!r)r=smd_test_set_node_prop(fixture,"/regulators/s1",
+		"regulator-boot-on",0,true);
+	if(!r)r=smd_test_set_node_prop(fixture,"/regulators/l4",
+		"regulator-always-on",0,true);
+	check(r==0,"describe boot-on and always-on constraints");
+	if(!r)r=smd_test_attach_rpm(fixture,0);
+	if(!r)r=smd_test_probe(fixture);
+	check(r==0,"probe rails with boot-time constraints");
+	if(r)goto out;
+	check(qcom_smd_rpm_fake_count(&smd_test_rpm[0])==2,
+		"boot-on and always-on rails enable at registration");
+	check(smd_test_switch(smd_test_transfer(fixture,0),
+		SMD_REG_RESOURCE_SMPA,1,true)||
+	      smd_test_switch(smd_test_transfer(fixture,1),
+		SMD_REG_RESOURCE_SMPA,1,true),
+		"the boot-on rail enables S1");
+	check(smd_test_switch(smd_test_transfer(fixture,0),
+		SMD_REG_RESOURCE_LDOA,4,true)||
+	      smd_test_switch(smd_test_transfer(fixture,1),
+		SMD_REG_RESOURCE_LDOA,4,true),
+		"the always-on rail enables L4");
+	s1=regulator_get(&fixture->consumer_dev,"vdd-s1");
+	l4=regulator_get(&fixture->consumer_dev,"vdd-l4");
+	check(s1&&l4&&regulator_is_enabled(s1)==1&&
+	      regulator_is_enabled(l4)==1,
+		"both boot-time rails start enabled");
+	if(!s1||!l4)goto out;
+	check(regulator_disable(s1)==0,
+		"a boot-on rail can still be disabled later");
+	check(regulator_disable(l4)==EPERM&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==3,
+		"an always-on rail refuses to disable");
+	/* Release the test reference held by boot-time registration. */
+	l4->rdev->use_count=0;
+
+out:
+	if(s1)regulator_put(s1);
+	if(l4)regulator_put(l4);
+	smd_test_cleanup(fixture,0);
+}
+
+static void smd_test_failures(void){
+	smd_test_fixture*fixture=&smd_test_fixture_b;
+	regulator *l1=NULL;
+	bool supply_was;
+	int retry,r;
+
+	r=smd_test_init(fixture);
+	check(r==0,"build the unknown-rail fixture");
+	if(!r)r=smd_test_attach_rpm(fixture,0);
+	if(!r)r=smd_test_add_rail(fixture,"s1","vdd-s1");
+	if(!r)r=smd_test_add_rail(fixture,"l4","vdd-l4");
+	if(!r)r=smd_test_add_rail(fixture,"bogus","vdd-bogus");
+	check(r==0,"add two valid rails followed by an unknown rail");
+	if(!r)r=smd_test_probe(fixture);
+	check(r==EINVAL,"reject an unknown regulator child");
+	check(!regulator_get_optional(&fixture->consumer_dev,"vdd-s1"),
+		"unregister earlier rails in reverse order on failure");
+	check(!regulator_get_optional(&fixture->consumer_dev,"vdd-l4"),
+		"unregister every earlier rail when a later child is unknown");
+	smd_test_cleanup(fixture,0);
+
+	r=smd_test_init(fixture);
+	check(r==0,"build the missing-supply fixture");
+	if(!r)r=smd_test_attach_rpm(fixture,0);
+	if(!r)r=smd_test_add_rail(fixture,"s1","vdd-s1");
+	if(!r)r=smd_test_add_rail(fixture,"l1","vdd-l1");
+	if(!r)r=smd_test_add_supply(fixture,false);
+	check(r==0,"point L1 at an unregistered parent supply");
+	if(!r)r=smd_test_probe(fixture);
+	check(r==0,"publish rails whose parent supply is still missing");
+	if(!r)l1=regulator_get(&fixture->consumer_dev,"vdd-l1");
+	check(l1&&regulator_enable(l1)==EPROBE_DEFER,
+		"defer enabling a rail until its supply registers");
+	if(!r)r=smd_test_register_supply(fixture);
+	check(r==0,"register the missing parent supply");
+	supply_was=smd_test_supply.enabled;
+	retry=l1?regulator_enable(l1):-1;
+	check(l1&&!supply_was&&retry==0&&
+	      smd_test_supply.enabled,
+		"retry the rail enable after its supply appears");
+	check(l1&&regulator_disable(l1)==0&&!smd_test_supply.enabled,
+		"release the retried rail and its supply");
+	if(l1)regulator_put(l1);
+	smd_test_cleanup(fixture,0);
+}
+
+static int qcom_smd_regulator_selftest(void){
+	smd_test_tables();
+	smd_test_behavior();
+	smd_test_autostart();
+	smd_test_failures();
+	log_info("Qualcomm RPM-SMD regulator self test: %u passed, %u failed",
+		smd_test_passed,smd_test_failed);
+	return smd_test_failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_smd_regulator,"qcom-smd-regulator",
+	"Qualcomm RPM-SMD regulator ranges, dirty requests and lifecycle",
+	qcom_smd_regulator_selftest,SELFTEST_DEFAULT);
