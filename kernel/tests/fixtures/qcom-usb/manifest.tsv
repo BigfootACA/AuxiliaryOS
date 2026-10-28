@@ -36,7 +36,7 @@ hamoa	/soc@0/usb@a600000	qcom,x1e80100-dwc3|qcom,snps-dwc3	1	1	disabled	dwc3-hos
 hamoa	/soc@0/usb@a800000	qcom,x1e80100-dwc3|qcom,snps-dwc3	1	1	disabled	dwc3-host	reg	dwc_usb3|pwr_event|dp_hs_phy_irq|dm_hs_phy_irq|ss_phy_irq	cfg_noc|core|iface|sleep|mock_utmi|noc_aggr|noc_aggr_north|noc_aggr_south|noc_sys	unnamed	-	2/2/1	-	mainline
 hawi	/soc@0/arbiter@c400000/spmi@c437000/pmic@7/phy@fd00	qcom,pm8550b-eusb2-repeater	0	0	enabled	qcom-eusb2-repeater	reg	-	-	-	vdd18-supply|vdd3-supply	0/0/0	-	posted
 hawi	/soc@0/phy@fe3000	qcom,hawi-m31-eusb2-phy|qcom,sm8750-m31-eusb2-phy	0	0	enabled	qcom-m31-eusb2	reg	-	ref	unnamed	vdd-supply|vdda12-supply	0/0/0	-	posted
-hawi	/soc@0/phy@fe8000	qcom,hawi-qmp-usb3-dp-phy	0	0	enabled	-	reg	-	aux|ref|com_aux|usb3_pipe	phy|common	vdda-phy-supply|vdda-pll-supply	3/3/2	orientation-switch	posted
+hawi	/soc@0/phy@fe8000	qcom,hawi-qmp-usb3-dp-phy	0	0	enabled	qcom-qmp-combo-phy	reg	-	aux|ref|com_aux|usb3_pipe	phy|common	vdda-phy-supply|vdda-pll-supply	3/3/2	orientation-switch	posted
 hawi	/soc@0/usb@a600000	qcom,hawi-dwc3|qcom,snps-dwc3	1	1	enabled	dwc3-host	reg	dwc_usb3|pwr_event|hs_phy_irq|dp_hs_phy_irq|dm_hs_phy_irq|ss_phy_irq	cfg_noc|core|iface|sleep|mock_utmi	unnamed	-	2/2/2	usb-role-switch	posted
 kaanapali	/soc@0/arbiter@c400000/spmi@c437000/pmic@7/phy@fd00	qcom,pm8550b-eusb2-repeater	0	0	enabled	qcom-eusb2-repeater	reg	-	-	-	vdd18-supply|vdd3-supply	0/0/0	-	mainline
 kaanapali	/soc@0/phy@88e3000	qcom,kaanapali-m31-eusb2-phy|qcom,sm8750-m31-eusb2-phy	0	0	enabled	qcom-m31-eusb2	reg	-	ref	unnamed	vdd-supply|vdda12-supply	0/0/0	-	mainline
@@ -49,7 +49,7 @@ kodiak	/soc@0/usb@8c00000	qcom,sc7280-dwc3|qcom,snps-dwc3	1	0	disabled	dwc3-host
 kodiak	/soc@0/usb@a600000	qcom,sc7280-dwc3|qcom,snps-dwc3	1	1	disabled	dwc3-host	reg	dwc_usb3|pwr_event|hs_phy_irq|dp_hs_phy_irq|dm_hs_phy_irq|ss_phy_irq	cfg_noc|core|iface|sleep|mock_utmi	unnamed	-	2/2/1	usb-role-switch	mainline
 maili	/soc@0/arbiter@c400000/spmi@c437000/pmic@7/phy@fd00	qcom,pm8550b-eusb2-repeater	0	0	enabled	qcom-eusb2-repeater	reg	-	-	-	vdd18-supply|vdd3-supply	0/0/0	-	posted
 maili	/soc@0/phy@fe3000	qcom,maili-m31-eusb2-phy|qcom,sm8750-m31-eusb2-phy	0	0	enabled	qcom-m31-eusb2	reg	-	ref	unnamed	vdd-supply|vdda12-supply	0/0/0	-	posted
-maili	/soc@0/phy@fe8000	qcom,maili-qmp-usb3-dp-phy|qcom,hawi-qmp-usb3-dp-phy	0	0	enabled	-	reg	-	aux|ref|com_aux|usb3_pipe	phy|common	vdda-phy-supply|vdda-pll-supply	3/3/2	orientation-switch	posted
+maili	/soc@0/phy@fe8000	qcom,maili-qmp-usb3-dp-phy|qcom,hawi-qmp-usb3-dp-phy	0	0	enabled	qcom-qmp-combo-phy	reg	-	aux|ref|com_aux|usb3_pipe	phy|common	vdda-phy-supply|vdda-pll-supply	3/3/2	orientation-switch	posted
 maili	/soc@0/usb@a600000	qcom,maili-dwc3|qcom,snps-dwc3	1	1	enabled	dwc3-host	reg	dwc_usb3|pwr_event|hs_phy_irq|dp_hs_phy_irq|dm_hs_phy_irq|ss_phy_irq	cfg_noc|core|iface|sleep|mock_utmi	unnamed	-	2/2/2	usb-role-switch	posted
 milos	/soc@0/phy@88e3000	qcom,milos-snps-eusb2-phy|qcom,sm8550-snps-eusb2-phy	0	0	disabled	qcom-snps-eusb2	reg	-	ref	unnamed	-	0/0/0	-	mainline
 milos	/soc@0/usb@a600000	qcom,milos-dwc3|qcom,snps-dwc3	1	0	disabled	dwc3-host	reg	dwc_usb3|pwr_event|dp_hs_phy_irq|dm_hs_phy_irq|ss_phy_irq	cfg_noc|core|iface|sleep|mock_utmi|xo	unnamed	-	1/1/0	usb-role-switch	mainline

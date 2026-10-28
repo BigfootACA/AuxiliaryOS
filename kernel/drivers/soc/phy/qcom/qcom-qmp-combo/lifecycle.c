@@ -180,9 +180,12 @@ static int qmp_combo_common_get(struct qmp_combo*qmp){
 		SW_DPPHY_RESET_MUX|SW_DPPHY_RESET|SW_USB3PHY_RESET_MUX|SW_USB3PHY_RESET
 	);
 	if(r)goto fail_pipe;
-	if(qmp->pcs_aon.base&&cfg->regs[QPHY_AON_TOGGLE_ENABLE]){
-		(void)qmp_update(&qmp->pcs_aon,cfg->regs[QPHY_AON_TOGGLE_ENABLE],1,0);
-		(void)qmp_update(&qmp->pcs_aon,cfg->regs[QPHY_DP_AON_TOGGLE_ENABLE],1,0);
+	if(cfg->regs[QPHY_AON_TOGGLE_ENABLE]){
+		const qmp_region*aon=qmp_combo_aon_toggle_region(qmp);
+		if(aon&&aon->base){
+			(void)qmp_update(aon,cfg->regs[QPHY_AON_TOGGLE_ENABLE],1,0);
+			(void)qmp_update(aon,cfg->regs[QPHY_DP_AON_TOGGLE_ENABLE],1,0);
+		}
 	}
 	if(qmp->reverse)value|=SW_PORTSELECT_VAL;
 	if(cfg->invert_cc_polarity)value|=INVERT_CC_POLARITY;
@@ -363,10 +366,11 @@ static int qmp_combo_dp_power_on_locked(struct qmp_combo*qmp){
 	if (!qmp->dp_opts.lanes || qmp->dp_opts.lanes > qmp->dp_lane_limit)
 		return EINVAL;
 	cfg=qmp->cfg;
+	if(!cfg->dp_serdes_tbl||!cfg->dp_tx_tbl||!cfg->configure_dp_tx||
+		!cfg->configure_dp_phy)return ENOTSUP;
 	if((r=qmp_combo_dp_serdes_init(qmp))!=0)return r;
 	if((r=qmp_write_table(&qmp->dp_tx,cfg->dp_tx_tbl,(unsigned)cfg->dp_tx_tbl_num,1))!=0)return r;
 	if((r=qmp_write_table(&qmp->dp_tx2,cfg->dp_tx_tbl,(unsigned)cfg->dp_tx_tbl_num,2))!=0)return r;
-	if(!cfg->configure_dp_tx||!cfg->configure_dp_phy)return ENOTSUP;
 	cfg->configure_dp_tx(qmp);
 	r=cfg->configure_dp_phy(qmp);
 	if(!r)qmp->dp_powered=true;

@@ -70,6 +70,11 @@ int qmp_write_table(
 	return 0;
 }
 
+const qmp_region*qmp_combo_aon_toggle_region(const struct qmp_combo*qmp){
+	if(!qmp)return NULL;
+	return qmp->aon_toggle.base?&qmp->aon_toggle:&qmp->pcs_aon;
+}
+
 static int qmp_validate_table(
 	const qmp_region*region,
 	const struct qmp_phy_init_tbl*table,unsigned count
@@ -102,6 +107,13 @@ int qmp_combo_validate(struct qmp_combo*qmp){
 		VALIDATE(dp_tx2,dp_tx_tbl,dp_tx_tbl_num);
 	}
 #undef VALIDATE
+	{
+		const qmp_region*aon=qmp_combo_aon_toggle_region(qmp);
+		unsigned usb=cfg->regs[QPHY_AON_TOGGLE_ENABLE];
+		unsigned dp=cfg->regs[QPHY_DP_AON_TOGGLE_ENABLE];
+		if((usb||dp)&&(!qmp_region_valid(aon,usb)||!qmp_region_valid(aon,dp)))
+			return ERANGE;
+	}
 	if(
 		!qmp_region_valid(&qmp->com,QPHY_V3_DP_COM_RESET_OVRD_CTRL)||!qmp_region_valid(&qmp->com,QPHY_V3_DP_COM_TYPEC_CTRL)||
 		!qmp_region_valid(&qmp->pcs,cfg->regs[QPHY_SW_RESET])||!qmp_region_valid(&qmp->pcs,cfg->regs[QPHY_START_CTRL])||

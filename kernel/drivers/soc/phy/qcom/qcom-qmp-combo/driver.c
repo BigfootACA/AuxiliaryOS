@@ -7,6 +7,7 @@
 	&(const qmp_combo_match){.cfg=_cfg,.downstream=_downstream}
 
 static const of_match qmp_combo_of_match_table[]={
+	{"qcom,hawi-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&hawi_usb3dpphy_cfg,false)},
 	{"qcom,glymur-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&glymur_usb3dpphy_cfg,false)},
 	{"qcom,kaanapali-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8750_usb3dpphy_cfg,false)},
 	{"qcom,canoe-qmp-usb3-dp-phy",QMP_COMBO_MATCH(&sm8750_usb3dpphy_cfg,true)},

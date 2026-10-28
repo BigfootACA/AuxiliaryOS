@@ -133,6 +133,7 @@ struct qmp_combo;
 
 struct qmp_combo_offsets{
 	u16 com;
+	u16 aon_toggle;
 	u16 txa;
 	u16 rxa;
 	u16 txb;
@@ -207,6 +208,7 @@ struct qmp_combo{
 	device*dev;
 	const struct qmp_phy_cfg*cfg;
 	qmp_region com;
+	qmp_region aon_toggle;
 	qmp_region serdes;
 	qmp_region tx;
 	qmp_region rx;
@@ -267,6 +269,7 @@ extern int qmp_poll_set(const qmp_region*region,unsigned offset,uint32_t mask);
 extern int qmp_poll_clear(const qmp_region*region,unsigned offset,uint32_t mask);
 extern int qmp_write_table(const qmp_region*region,const struct qmp_phy_init_tbl*table,unsigned count,uint8_t lane_mask);
 extern int qmp_combo_validate(struct qmp_combo*qmp);
+extern const qmp_region*qmp_combo_aon_toggle_region(const struct qmp_combo*qmp);
 extern const struct qmp_phy_cfg*qmp_combo_downstream_cfg(device*dev,const struct qmp_phy_cfg*fallback);
 extern int qmp_combo_dp_serdes_init(struct qmp_combo*qmp);
 extern bool qmp_combo_configure_dp_mode(struct qmp_combo*qmp);

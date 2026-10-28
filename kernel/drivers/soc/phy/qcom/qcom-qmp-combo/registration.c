@@ -65,6 +65,7 @@ static int qmp_combo_parse_modern(struct qmp_combo*qmp){
 	if((r=qmp_combo_region_at(qmp,o->_offset,&qmp->_field))!=0)return r; \
 }while(0)
 	REGION(com,com);REGION(serdes,usb3_serdes);
+	if(o->aon_toggle)REGION(aon_toggle,aon_toggle);
 	REGION(tx,txa);REGION(rx,rxa);REGION(tx2,txb);REGION(rx2,rxb);
 	REGION(pcs,usb3_pcs);REGION(pcs_misc,usb3_pcs_misc);
 	REGION(pcs_usb,usb3_pcs_usb);
