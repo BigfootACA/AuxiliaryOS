@@ -256,6 +256,11 @@ static int fixture_consumer_probe(struct device *dev)
 	repeater = phy_get_fixed(dev, "usb-repeater", 0, 0);
 	if (!repeater)
 		return errno ? errno : EPROBE_DEFER;
+	r = phy_set_mode(repeater, PHY_MODE_USB_DEVICE, 0);
+	if (r) {
+		(void)phy_put_checked(repeater);
+		return r;
+	}
 	r = phy_init(repeater);
 	if (r) {
 		(void)phy_put_checked(repeater);
@@ -558,6 +563,12 @@ static int fixture_run_case(bool legacy)
 	check(!fixture->ordering_error && fixture->reset &&
 	      fixture->enabled[0] == 1 && fixture->enabled[1] == 1,
 	      "keep reset asserted until both supplies are enabled");
+	check(fixture->repeater->lane.mode == PHY_MODE_USB_DEVICE,
+	      "store the consumer role before repeater init");
+	check(!phy_set_mode(consumer->repeater, PHY_MODE_USB_HOST, 0) &&
+	      fixture->repeater->lane.mode == PHY_MODE_USB_HOST &&
+	      fixture->events_count == 9,
+	      "role changes do not rewrite I2C repeater tuning");
 
 	check(!phy_exit_checked(consumer->repeater) &&
 	      !fixture->reset && !fixture->enabled[0] &&

@@ -44,5 +44,9 @@ typedef struct qcom_snps_eusb2{
 extern int qcom_snps_eusb2_power(qcom_snps_eusb2*phy,bool on);
 extern int qcom_snps_eusb2_hw_init(qcom_snps_eusb2*phy);
 extern int qcom_snps_eusb2_cleanup(qcom_snps_eusb2*phy);
+extern int qcom_snps_eusb2_get_repeater(qcom_snps_eusb2*phy);
+extern int qcom_snps_eusb2_init(phy*lane);
+extern int qcom_snps_eusb2_exit(phy*lane);
+extern int qcom_snps_eusb2_set_mode(phy*lane,phy_mode mode,unsigned submode);
 
 #endif

@@ -2,6 +2,10 @@
 
 #include"../../drivers/soc/phy/qcom/qcom-snps-eusb2.h"
 #include<errno.h>
+#include<string.h>
+#include<stdlib.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
 #include<kernel/core/driver.h>
 #include<kernel/tests/selftest.h>
 
@@ -47,6 +51,93 @@ static const regulator_ops eusb_reg_ops={
 	.set_voltage_sel=eusb_reg_set_voltage,
 };
 
+static void lookup_check(unsigned*passed,unsigned*failed,bool ok,const char*what){
+	if(ok)(*passed)++;
+	else{
+		(*failed)++;
+		log_error("FAIL: %s",what);
+	}
+}
+
+static void qcom_eusb2_lookup_test(unsigned*passed,unsigned*failed){
+	uint64_t*storage=zalloc(4096);
+	fdt tree=storage;
+	device rep_dev={.status=DEVICE_STARTED};
+	device main_dev={.status=DEVICE_STARTED};
+	device vendor_dev={.status=DEVICE_STARTED};
+	device none_dev={.status=DEVICE_STARTED};
+	device deferred_dev={.status=DEVICE_STARTED};
+	phy lane={0};
+	phy*lanes[1]={&lane};
+	phy_provider provider;
+	qcom_snps_eusb2 hsphy;
+	int rep,main,vendor,none,deferred,r;
+	bool ok;
+	if(!storage){
+		lookup_check(passed,failed,false,"allocate the lookup fixture");
+		return;
+	}
+	if(fdt_create_empty_tree(tree,4096)){
+		lookup_check(passed,failed,false,"create the repeater lookup fixture");
+		free(storage);
+		return;
+	}
+	rep=fdt_add_subnode(tree,0,"repeater");
+	main=fdt_add_subnode(tree,0,"main-consumer");
+	vendor=fdt_add_subnode(tree,0,"vendor-consumer");
+	none=fdt_add_subnode(tree,0,"no-consumer");
+	deferred=fdt_add_subnode(tree,0,"deferred-consumer");
+	rep=fdt_path_offset(tree,"/repeater");
+	ok=rep>=0&&fdt_setprop_u32(tree,rep,"phandle",0x14)==0&&
+		fdt_setprop_u32(tree,rep,"#phy-cells",0)==0;
+	main=fdt_path_offset(tree,"/main-consumer");
+	ok=ok&&main>=0&&fdt_setprop_u32(tree,main,"phys",0x14)==0;
+	vendor=fdt_path_offset(tree,"/vendor-consumer");
+	ok=ok&&vendor>=0&&fdt_setprop_u32(tree,vendor,"usb-repeater",0x14)==0;
+	deferred=fdt_path_offset(tree,"/deferred-consumer");
+	ok=ok&&deferred>=0&&fdt_setprop_u32(tree,deferred,"phys",0x99)==0;
+	rep=fdt_path_offset(tree,"/repeater");
+	main=fdt_path_offset(tree,"/main-consumer");
+	vendor=fdt_path_offset(tree,"/vendor-consumer");
+	none=fdt_path_offset(tree,"/no-consumer");
+	deferred=fdt_path_offset(tree,"/deferred-consumer");
+	ok=ok&&rep>=0&&main>=0&&vendor>=0&&none>=0&&deferred>=0;
+	lookup_check(passed,failed,ok,
+		"describe mainline and vendor repeater references");
+	if(!ok){
+		free(storage);
+		return;
+	}
+	strlcpy(rep_dev.id,"lookup-repeater",sizeof(rep_dev.id));
+	rep_dev.of=(of_node){.fdt=&tree,.node=rep};
+	lane=(phy){.dev=&rep_dev,.of_node_valid=true,.of_node=rep};
+	provider=(phy_provider){.dev=&rep_dev,.phys=lanes,.count=1};
+	lookup_check(passed,failed,!phy_provider_register(&provider),
+		"register the lookup repeater provider");
+	main_dev.of=(of_node){.fdt=&tree,.node=main};
+	vendor_dev.of=(of_node){.fdt=&tree,.node=vendor};
+	none_dev.of=(of_node){.fdt=&tree,.node=none};
+	deferred_dev.of=(of_node){.fdt=&tree,.node=deferred};
+	hsphy=(qcom_snps_eusb2){.dev=&main_dev};
+	ok=qcom_snps_eusb2_get_repeater(&hsphy)==0&&hsphy.repeater==&lane;
+	lookup_check(passed,failed,ok,"resolve the mainline phys property");
+	if(hsphy.repeater)(void)phy_put_checked(hsphy.repeater);
+	hsphy=(qcom_snps_eusb2){.dev=&vendor_dev};
+	ok=qcom_snps_eusb2_get_repeater(&hsphy)==0&&hsphy.repeater==&lane;
+	lookup_check(passed,failed,ok,"normalize the vendor usb-repeater property");
+	if(hsphy.repeater)(void)phy_put_checked(hsphy.repeater);
+	hsphy=(qcom_snps_eusb2){.dev=&none_dev};
+	lookup_check(passed,failed,
+		qcom_snps_eusb2_get_repeater(&hsphy)==0&&!hsphy.repeater,
+		"leave an absent repeater unset");
+	hsphy=(qcom_snps_eusb2){.dev=&deferred_dev};
+	r=qcom_snps_eusb2_get_repeater(&hsphy);
+	lookup_check(passed,failed,r==EPROBE_DEFER&&!hsphy.repeater,
+		"distinguish a deferred repeater from an absent one");
+	if(provider.registered)(void)phy_provider_unregister(&provider);
+	free(storage);
+}
+
 static int qcom_eusb2_selftest(void){
 	uint32_t registers[0x140/sizeof(uint32_t)]={0};
 	uint32_t eud=0;
@@ -75,6 +166,7 @@ static int qcom_eusb2_selftest(void){
 		} \
 	}while(0)
 	driver=driver_find_by_compatible("qcom,sm8650-snps-eusb2-phy",sizeof("qcom,sm8650-snps-eusb2-phy")-1,&v1_match);
+	qcom_eusb2_lookup_test(&passed,&failed);
 	check(driver&&driver_find_by_compatible(
 		"qcom,usb-snps-eusb2-phy",sizeof("qcom,usb-snps-eusb2-phy")-1,&legacy_match
 	)==driver&&v1_match&&legacy_match&&v1_match->data!=legacy_match->data,

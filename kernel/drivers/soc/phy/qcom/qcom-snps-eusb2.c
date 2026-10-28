@@ -229,14 +229,14 @@ int qcom_snps_eusb2_cleanup(qcom_snps_eusb2*phy){
 	return cleanup;
 }
 
-static int qcom_snps_eusb2_set_mode(phy*lane,phy_mode mode,unsigned submode){
+int qcom_snps_eusb2_set_mode(phy*lane,phy_mode mode,unsigned submode){
 	qcom_snps_eusb2*phy=lane?lane->private:NULL;
 	bool valid_mode;
 	if(unlikely(!phy))return EINVAL;
 	valid_mode=(mode>=PHY_MODE_USB_HOST&&mode<=PHY_MODE_USB_HOST_SS)||
 		(mode>=PHY_MODE_USB_DEVICE&&mode<=PHY_MODE_USB_DEVICE_SS)||mode==PHY_MODE_USB_OTG;
 	if(!valid_mode)return ENOTSUP;
-	if(phy->repeater&&phy->repeater_initialized){
+	if(phy->repeater){
 		int r=phy_set_mode(phy->repeater,mode,submode);
 		if(r)return r;
 	}
@@ -244,7 +244,7 @@ static int qcom_snps_eusb2_set_mode(phy*lane,phy_mode mode,unsigned submode){
 	return 0;
 }
 
-static int qcom_snps_eusb2_init(phy*lane){
+int qcom_snps_eusb2_init(phy*lane){
 	qcom_snps_eusb2*phy=lane?lane->private:NULL;
 	int cleanup,r;
 	if(unlikely(!phy))return EINVAL;
@@ -282,7 +282,7 @@ fail:
 	return r;
 }
 
-static int qcom_snps_eusb2_exit(phy*lane){
+int qcom_snps_eusb2_exit(phy*lane){
 	qcom_snps_eusb2*phy=lane?lane->private:NULL;
 	return phy?qcom_snps_eusb2_cleanup(phy):EINVAL;
 }
@@ -325,6 +325,32 @@ static bool qcom_snps_eusb2_mmio_valid(const device_mem*resource,size_t length){
 	return resource&&resource->base&&resource->length>=length;
 }
 
+static bool qcom_snps_eusb2_has(device*dev,const char*property){
+	fdt tree=of_node_get_fdt(&dev->of);
+	int length;
+	if(unlikely(!tree||dev->of.node<0||!property))return false;
+	return fdt_getprop(tree,dev->of.node,property,&length)!=NULL;
+}
+
+int qcom_snps_eusb2_get_repeater(qcom_snps_eusb2*phy){
+	struct phy*repeater;
+	if(unlikely(!phy||!phy->dev))return EINVAL;
+	if(qcom_snps_eusb2_has(phy->dev,"phys")){
+		errno=0;
+		if(!(repeater=phy_get_optional(phy->dev,NULL)))
+			return errno?:EPROBE_DEFER;
+		phy->repeater=repeater;
+		return 0;
+	}
+	/* Vendor trees name the same child with a fixed-argument property. */
+	if(!qcom_snps_eusb2_has(phy->dev,"usb-repeater"))return 0;
+	errno=0;
+	if(!(repeater=phy_get_fixed(phy->dev,"usb-repeater",0,0)))
+		return errno?:EPROBE_DEFER;
+	phy->repeater=repeater;
+	return 0;
+}
+
 static int qcom_snps_eusb2_probe(device*dev){
 	qcom_snps_eusb2*phy;
 	const qcom_snps_eusb2_variant*data;
@@ -363,8 +389,7 @@ static int qcom_snps_eusb2_probe(device*dev){
 	}else if(!(phy->ref_clk=clk_get(dev,"ref"))){r=errno?:EPROBE_DEFER;goto fail;}
 	for(unsigned i=0;i<ARRAY_SIZE(phy->vregs);i++)
 		if(!(phy->vregs[i]=regulator_get(dev,qcom_snps_eusb2_supplies[i]))){r=errno?:EPROBE_DEFER;goto fail;}
-	phy->repeater=data->legacy?phy_get_fixed(dev,"usb-repeater",0,0):phy_get_optional(dev,NULL);
-	if(!phy->repeater&&errno){r=errno;goto fail;}
+	if((r=qcom_snps_eusb2_get_repeater(phy))!=0)goto fail;
 	phy->lane=(struct phy){.dev=dev,.ops=&qcom_snps_eusb2_ops,.private=phy};
 	phy->lanes[0]=&phy->lane;
 	phy->provider=(phy_provider){.dev=dev,.phys=phy->lanes,.count=1,.cells=0};

@@ -28,6 +28,7 @@
 #include<kernel/power/regulator.h>
 #include<kernel/soc/reset.h>
 #include<platform.h>
+#include"qcom-m31-eusb2.h"
 
 #define M31_UTMI_CTRL0                 0x03cU
 #define M31_UTMI_SLEEP                 BIT(0)
@@ -58,56 +59,6 @@
 #define M31_XCFGI_159_152 0x1a8U
 #define M31_SE0_TIMEOUT BIT(7)
 #define M31_LAST_REGISTER M31_XCFGI_159_152
-
-typedef struct qcom_m31_entry{
-	uint16_t offset;
-	uint32_t mask;
-	uint32_t value;
-}qcom_m31_entry;
-
-typedef struct qcom_m31_data{
-	const qcom_m31_entry*setup;
-	unsigned setup_count;
-	const qcom_m31_entry*override;
-	unsigned override_count;
-	const qcom_m31_entry*reset;
-	unsigned reset_count;
-	unsigned fsel;
-	unsigned int supply_count;
-	const char *supply_names[3];
-	bool legacy;
-}qcom_m31_data;
-
-typedef struct qcom_m31_eusb2{
-	device*dev;
-	uint8_t*base;
-	size_t length;
-	const qcom_m31_data*data;
-	clk*ref_clk;
-	reset_control*reset;
-	struct regulator *vregs[3];
-	clk *ref_clk_src;
-	device_mem *eud_enable;
-	device_mem *eud_detect;
-	qcom_m31_entry *param_override;
-	unsigned int param_override_count;
-	unsigned int loaded_vregs;
-	int voltage_min;
-	int voltage_max;
-	bool source_clock_enabled;
-	bool eud_detect_owned;
-	phy*repeater;
-	phy lane;
-	phy*lanes[1];
-	phy_provider provider;
-	phy_mode mode;
-	unsigned enabled_vregs;
-	bool initialized;
-	bool repeater_initialized;
-	bool clock_enabled;
-	bool reset_assert_needed;
-}qcom_m31_eusb2;
-
 
 static const qcom_m31_entry qcom_m31_setup[]={
 	{M31_CFG0,M31_UTMI_OVERRIDE,1},
@@ -259,7 +210,7 @@ static int qcom_m31_enable_vregs(qcom_m31_eusb2 *m31)
 	return 0;
 }
 
-static int qcom_m31_cleanup(qcom_m31_eusb2 *m31)
+int qcom_m31_eusb2_cleanup(qcom_m31_eusb2 *m31)
 {
 	int r;
 
@@ -296,14 +247,14 @@ static int qcom_m31_cleanup(qcom_m31_eusb2 *m31)
 	return 0;
 }
 
-static int qcom_m31_set_mode(phy*lane,phy_mode mode,unsigned submode){
+int qcom_m31_eusb2_set_mode(phy*lane,phy_mode mode,unsigned submode){
 	qcom_m31_eusb2*m31=lane?lane->private:NULL;
 	bool valid_mode;
 	if(unlikely(!m31))return EINVAL;
 	valid_mode=(mode>=PHY_MODE_USB_HOST&&mode<=PHY_MODE_USB_HOST_SS)||
 		(mode>=PHY_MODE_USB_DEVICE&&mode<=PHY_MODE_USB_DEVICE_SS)||mode==PHY_MODE_USB_OTG;
 	if(!valid_mode)return ENOTSUP;
-	if(m31->initialized){
+	if(m31->repeater){
 		int r=phy_set_mode(m31->repeater,mode,submode);
 		if(r)return r;
 	}
@@ -311,7 +262,7 @@ static int qcom_m31_set_mode(phy*lane,phy_mode mode,unsigned submode){
 	return 0;
 }
 
-static int qcom_m31_init_phy(phy*lane){
+int qcom_m31_eusb2_init(phy*lane){
 	qcom_m31_eusb2*m31=lane?lane->private:NULL;
 	qcom_m31_entry fsel={M31_HS_PHY_CTRL_COMMON0,M31_FSEL_MASK,0};
 	int cleanup, r;
@@ -323,11 +274,16 @@ static int qcom_m31_init_phy(phy*lane){
 	r = qcom_m31_enable_vregs(m31);
 	if (r)
 		goto fail;
-	r = phy_init(m31->repeater);
-	m31->repeater_initialized = !r || phy_cleanup_pending(m31->repeater, PHY_CLEANUP_INIT);
-	if (r)
-		goto fail;
-	if(m31->mode!=PHY_MODE_INVALID&&(r=phy_set_mode(m31->repeater,m31->mode,0))!=0)goto fail;
+	if (m31->repeater) {
+		r = phy_init(m31->repeater);
+		m31->repeater_initialized = !r ||
+			phy_cleanup_pending(m31->repeater, PHY_CLEANUP_INIT);
+		if (r)
+			goto fail;
+		if (m31->mode != PHY_MODE_INVALID &&
+		    (r = phy_set_mode(m31->repeater, m31->mode, 0)) != 0)
+			goto fail;
+	}
 	if (m31->ref_clk_src) {
 		r = clk_prepare_enable(m31->ref_clk_src);
 		if (r)
@@ -343,7 +299,10 @@ static int qcom_m31_init_phy(phy*lane){
 	if (m31->data->legacy)
 		usleep(1500);
 	m31->reset_assert_needed = true;
-	if((r=reset_control_assert(m31->reset))!=0)goto fail;
+	if((r=reset_control_assert(m31->reset))!=0){
+		m31->reset_assert_needed=false;
+		goto fail;
+	}
 	usleep(m31->data->legacy ? 100 : 5);
 	if((r=reset_control_deassert(m31->reset))!=0)goto fail;
 	if((r=qcom_m31_write_sequence(m31,m31->data->setup,m31->data->setup_count))!=0)goto fail;
@@ -357,7 +316,7 @@ static int qcom_m31_init_phy(phy*lane){
 	m31->initialized=true;
 	return 0;
 fail:
-	cleanup = qcom_m31_cleanup(m31);
+	cleanup = qcom_m31_eusb2_cleanup(m31);
 	if (cleanup) {
 		dev_warn(m31->dev, "PHY init failed %d; cleanup failed %d", r, cleanup);
 		(void)phy_mark_cleanup_pending(lane, PHY_CLEANUP_INIT);
@@ -366,17 +325,17 @@ fail:
 	return r;
 }
 
-static int qcom_m31_exit_phy(phy *lane)
+int qcom_m31_eusb2_exit(phy *lane)
 {
 	qcom_m31_eusb2 *m31 = lane ? lane->private : NULL;
 
-	return m31 ? qcom_m31_cleanup(m31) : EINVAL;
+	return m31 ? qcom_m31_eusb2_cleanup(m31) : EINVAL;
 }
 
 static const phy_ops qcom_m31_ops = {
-    .init = qcom_m31_init_phy,
-    .exit_checked = qcom_m31_exit_phy,
-    .set_mode = qcom_m31_set_mode,
+    .init = qcom_m31_eusb2_init,
+    .exit_checked = qcom_m31_eusb2_exit,
+    .set_mode = qcom_m31_eusb2_set_mode,
 };
 
 static int qcom_m31_put_resources(qcom_m31_eusb2 *m31)
@@ -421,6 +380,32 @@ static device_mem *qcom_m31_named_resource(device *dev, const char *name)
 	while (resource && index--)
 		resource = resource->next;
 	return resource;
+}
+
+static bool qcom_m31_eusb2_has(device*dev,const char*property){
+	fdt tree=of_node_get_fdt(&dev->of);
+	int length;
+	if(unlikely(!tree||dev->of.node<0||!property))return false;
+	return fdt_getprop(tree,dev->of.node,property,&length)!=NULL;
+}
+
+int qcom_m31_eusb2_get_repeater(qcom_m31_eusb2*m31){
+	phy*repeater;
+	if(unlikely(!m31||!m31->dev))return EINVAL;
+	if(qcom_m31_eusb2_has(m31->dev,"phys")){
+		errno=0;
+		if(!(repeater=phy_get_optional(m31->dev,NULL)))
+			return errno?:EPROBE_DEFER;
+		m31->repeater=repeater;
+		return 0;
+	}
+	/* Vendor trees name the same child with a fixed-argument property. */
+	if(!qcom_m31_eusb2_has(m31->dev,"usb-repeater"))return 0;
+	errno=0;
+	if(!(repeater=phy_get_fixed(m31->dev,"usb-repeater",0,0)))
+		return errno?:EPROBE_DEFER;
+	m31->repeater=repeater;
+	return 0;
 }
 
 static int qcom_m31_parse_legacy(qcom_m31_eusb2 *m31)
@@ -514,12 +499,7 @@ static int qcom_m31_probe(device*dev){
 			goto fail;
 		}
 	}
-	m31->repeater =
-		m31->data->legacy ? phy_get_fixed(dev, "usb-repeater", 0, 0) : phy_get(dev, NULL);
-	if(!m31->repeater){
-		r=errno?:EPROBE_DEFER;
-		goto fail;
-	}
+	if((r=qcom_m31_eusb2_get_repeater(m31))!=0)goto fail;
 	m31->lane=(phy){.dev=dev,.ops=&qcom_m31_ops,.private=m31};
 	m31->lanes[0]=&m31->lane;
 	m31->provider=(phy_provider){

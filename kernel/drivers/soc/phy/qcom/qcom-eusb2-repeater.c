@@ -26,6 +26,7 @@
 #include<kernel/soc/spmi.h>
 #include<kernel/power/regulator.h>
 #include<platform.h>
+#include"qcom-eusb2-repeater.h"
 
 #define EUSB2_RPTR_STATUS             0x08U
 #define EUSB2_RPTR_OK                 BIT(7)
@@ -40,32 +41,6 @@
 #define EUSB2_TUNE_SQUELCH            0x54U
 #define EUSB2_TUNE_USB2_SLEW          0x55U
 #define EUSB2_TUNE_USB2_PREEM         0x57U
-
-typedef struct qcom_eusb2_init{
-	uint8_t reg;
-	uint8_t value;
-}qcom_eusb2_init;
-
-typedef struct qcom_eusb2_cfg{
-	const qcom_eusb2_init*init;
-	unsigned init_count;
-	const char*const*supplies;
-	unsigned supply_count;
-}qcom_eusb2_cfg;
-
-typedef struct qcom_eusb2_repeater{
-	device*dev;
-	spmi_device spmi;
-	const qcom_eusb2_cfg*cfg;
-	regulator*supplies[2];
-	uint32_t base;
-	phy lane;
-	phy*lanes[1];
-	phy_provider provider;
-	phy_mode mode;
-	unsigned enabled_supplies;
-	bool initialized;
-}qcom_eusb2_repeater;
 
 static const char*const qcom_eusb2_supplies[]={"vdd18","vdd3"};
 
@@ -155,26 +130,37 @@ static int qcom_eusb2_read(
 	return 0;
 }
 
-static int qcom_eusb2_read_tuning(qcom_eusb2_repeater*rptr){
+static int qcom_eusb2_tuning_u8(
+	qcom_eusb2_repeater*rptr,const char*name,uint32_t reg
+){
+	uint8_t value;
+	int r=of_read_u8(&rptr->dev->of,name,&value);
+	if(r==-FDT_ERR_NOTFOUND)return 0;
+	if(r)return EINVAL;
+	return qcom_eusb2_write(rptr,reg,value);
+}
+
+int qcom_eusb2_read_tuning(qcom_eusb2_repeater*rptr){
 	static const int32_t squelch_values[]={
 		-6000,-5000,-4000,-3000,-2000,-1000,0,1000,
 	};
 	uint32_t raw;
-	uint8_t value;
 	int r;
-	if(!of_read_u8(&rptr->dev->of,"qcom,tune-usb2-preem",&value)&&(r=qcom_eusb2_write(rptr,EUSB2_TUNE_USB2_PREEM,value))!=0)return r;
-	if(!of_read_u8(&rptr->dev->of,"qcom,tune-usb2-disc-thres",&value)&&(r=qcom_eusb2_write(rptr,EUSB2_TUNE_HSDISC,value))!=0)return r;
-	if(!of_read_u8(&rptr->dev->of,"qcom,tune-usb2-amplitude",&value)&&(r=qcom_eusb2_write(rptr,EUSB2_TUNE_IUSB2,value))!=0)return r;
-	if(!of_read_u8(&rptr->dev->of,"qcom,tune-res-fsdif",&value)&&(r=qcom_eusb2_write(rptr,EUSB2_TUNE_RES_FSDIF,value))!=0)return r;
-	if(!of_read_u32(&rptr->dev->of,"qcom,squelch-detector-bp",&raw))
-		for(unsigned i=0;i<ARRAY_SIZE(squelch_values);i++)
-			if((int32_t)raw==squelch_values[i])
-				return qcom_eusb2_write(rptr,EUSB2_TUNE_SQUELCH,(uint8_t)i);
-	return 0;
+	if((r=qcom_eusb2_tuning_u8(rptr,"qcom,tune-usb2-preem",EUSB2_TUNE_USB2_PREEM))!=0)return r;
+	if((r=qcom_eusb2_tuning_u8(rptr,"qcom,tune-usb2-disc-thres",EUSB2_TUNE_HSDISC))!=0)return r;
+	if((r=qcom_eusb2_tuning_u8(rptr,"qcom,tune-usb2-amplitude",EUSB2_TUNE_IUSB2))!=0)return r;
+	if((r=qcom_eusb2_tuning_u8(rptr,"qcom,tune-res-fsdif",EUSB2_TUNE_RES_FSDIF))!=0)return r;
+	r=of_read_u32(&rptr->dev->of,"qcom,squelch-detector-bp",&raw);
+	if(r==-FDT_ERR_NOTFOUND)return 0;
+	if(r)return EINVAL;
+	for(unsigned i=0;i<ARRAY_SIZE(squelch_values);i++)
+		if((int32_t)raw==squelch_values[i])
+			return qcom_eusb2_write(rptr,EUSB2_TUNE_SQUELCH,(uint8_t)i);
+	return EINVAL;
 }
 
 /* Downstream bindings carry per-mode tuning as <value register> pairs. */
-static int qcom_eusb2_write_override(qcom_eusb2_repeater*rptr,bool host){
+int qcom_eusb2_write_override(qcom_eusb2_repeater*rptr,bool host){
 	const char*name=host?"qcom,host-param-override-seq":"qcom,param-override-seq";
 	uint32_t value,reg;
 	int count=of_count_u32(&rptr->dev->of,name),r;
