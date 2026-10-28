@@ -16,6 +16,7 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
 #include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/power/regulator.h>
@@ -59,7 +60,7 @@ static void spmi_regulator_io_init(struct spmi_regulator*vreg){
 	vreg->io.update_bits=spmi_regulator_update_bus;
 }
 
-static int spmi_regulator_write_reg(
+int spmi_regulator_write_reg(
 	struct spmi_regulator*vreg,uint16_t addr,const uint8_t*buf,size_t len
 ){
 	uint32_t absolute;
@@ -72,7 +73,7 @@ static int spmi_regulator_write_reg(
 	return r<0?r:-r;
 }
 
-static int spmi_regulator_update_reg(
+int spmi_regulator_update_reg(
 	struct spmi_regulator*vreg,uint16_t addr,uint8_t mask,uint8_t val
 ){
 	uint32_t absolute;
@@ -82,6 +83,23 @@ static int spmi_regulator_update_reg(
 	if(absolute>UINT16_MAX)return -ERANGE;
 	r=vreg->io.update_bits(vreg->io.ctx,(uint16_t)absolute,mask,val);
 	return r<0?r:-r;
+}
+
+static int spmi_regulator_common_get_voltage_sel(regulator_dev*rdev);
+static int spmi_regulator_single_get_voltage_sel(regulator_dev*rdev);
+static int spmi_regulator_ftsmps426_get_voltage_sel(regulator_dev*rdev);
+static int spmi_regulator_ult_lo_get_voltage_sel(regulator_dev*rdev);
+
+static int spmi_regulator_ramp_wait(
+	struct spmi_regulator*vreg,unsigned old_selector,unsigned new_selector
+){
+	uint64_t delay_us;
+	int r;
+	r=spmi_regulator_ramp_time_us(vreg,(int)old_selector,
+		(int)new_selector,&delay_us);
+	if(r)return r;
+	if(delay_us)usleep(delay_us);
+	return 0;
 }
 
 static int spmi_regulator_enable(regulator_dev*rdev){
@@ -131,15 +149,17 @@ static int spmi_regulator_common_set_voltage_sel(
 ){
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t range_sel,voltage_sel,buf[2];
-	int r;
+	int old,r;
 	if(unlikely(!vreg))return -EINVAL;
+	if((old=spmi_regulator_common_get_voltage_sel(rdev))<0)return old;
 	r=spmi_regulator_sw_selector_to_hw(vreg,selector,&range_sel,
 		&voltage_sel);
 	if(r)return r;
 	buf[0]=range_sel;
 	buf[1]=voltage_sel;
-	return spmi_regulator_write_reg(vreg,SPMI_COMMON_REG_VOLTAGE_RANGE,
-		buf,sizeof(buf));
+	if((r=spmi_regulator_write_reg(vreg,SPMI_COMMON_REG_VOLTAGE_RANGE,
+	   buf,sizeof(buf))))return r;
+	return spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
 }
 
 static int spmi_regulator_common_get_voltage_sel(regulator_dev*rdev){
@@ -164,11 +184,14 @@ static int spmi_regulator_single_set_voltage_sel(
 ){
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t sel;
+	int old,r;
 	if(unlikely(!vreg))return -EINVAL;
 	if(selector>UINT8_MAX)return -EINVAL;
+	if((old=spmi_regulator_single_get_voltage_sel(rdev))<0)return old;
 	sel=(uint8_t)selector;
-	return spmi_regulator_write_reg(vreg,SPMI_COMMON_REG_VOLTAGE_SET,
-		&sel,1);
+	if((r=spmi_regulator_write_reg(vreg,SPMI_COMMON_REG_VOLTAGE_SET,
+	   &sel,1)))return r;
+	return spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
 }
 
 static int spmi_regulator_single_get_voltage_sel(regulator_dev*rdev){
@@ -188,14 +211,16 @@ static int spmi_regulator_ftsmps426_set_voltage_sel(
 ){
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t buf[2];
-	int mV;
+	int old,mV,r;
 	if(unlikely(!vreg))return -EINVAL;
+	if((old=spmi_regulator_ftsmps426_get_voltage_sel(rdev))<0)return old;
 	if((mV=spmi_regulator_list_voltage(vreg,selector))<0)return mV;
 	mV/=1000;
 	buf[0]=(uint8_t)(mV&0xff);
 	buf[1]=(uint8_t)(mV>>8);
-	return spmi_regulator_write_reg(vreg,SPMI_FTSMPS426_REG_VOLTAGE_LSB,
-		buf,sizeof(buf));
+	if((r=spmi_regulator_write_reg(vreg,SPMI_FTSMPS426_REG_VOLTAGE_LSB,
+	   buf,sizeof(buf))))return r;
+	return spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
 }
 
 static int spmi_regulator_ftsmps426_get_voltage_sel(regulator_dev*rdev){
@@ -220,14 +245,16 @@ static int spmi_regulator_ult_lo_set_voltage_sel(
 ){
 	struct spmi_regulator*vreg=regulator_get_drvdata(rdev);
 	uint8_t range_sel,voltage_sel;
-	int r;
+	int old,r;
 	if(unlikely(!vreg))return -EINVAL;
+	if((old=spmi_regulator_ult_lo_get_voltage_sel(rdev))<0)return old;
 	r=spmi_regulator_sw_selector_to_hw(vreg,selector,&range_sel,
 		&voltage_sel);
 	if(r)return r;
 	if(range_sel==1)voltage_sel|=ULT_SMPS_RANGE_SPLIT;
-	return spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_VOLTAGE_SET,
-		0xff,voltage_sel);
+	if((r=spmi_regulator_update_reg(vreg,SPMI_COMMON_REG_VOLTAGE_SET,
+	   0xff,voltage_sel)))return r;
+	return spmi_regulator_ramp_wait(vreg,(unsigned)old,selector);
 }
 
 static int spmi_regulator_ult_lo_get_voltage_sel(regulator_dev*rdev){
@@ -622,6 +649,16 @@ int qcom_spmi_regulator_core_probe(device*dev){
 		vreg->desc.n_voltages=vreg->n_voltages;
 		if(vreg->set_points&&vreg->set_points->count==1)
 			vreg->desc.uV_step=vreg->set_points->range[0].step_uV;
+		if((r=spmi_regulator_config_init(vreg,&child))){
+			spmi_regulator_destroy(vreg);
+			r=-r;
+			goto fail;
+		}
+		if((r=spmi_regulator_slew_rate(vreg))){
+			spmi_regulator_destroy(vreg);
+			r=-r;
+			goto fail;
+		}
 		memzero(&config,sizeof(config));
 		config.dev=dev;
 		config.of_node=&child;

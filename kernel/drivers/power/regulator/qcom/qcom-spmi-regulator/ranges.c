@@ -554,3 +554,20 @@ int spmi_regulator_slew_rate(struct spmi_regulator*vreg){
 	vreg->slew_rate=slew>0?slew:1;
 	return 0;
 }
+
+int spmi_regulator_ramp_time_us(
+	const struct spmi_regulator*vreg,int old_selector,int new_selector,
+	uint64_t*delay_us
+){
+	int old_uV,new_uV;
+	if(unlikely(!vreg||!delay_us))return -EINVAL;
+	*delay_us=0;
+	if((old_uV=spmi_regulator_list_voltage(vreg,old_selector))<0)
+		return old_uV;
+	if((new_uV=spmi_regulator_list_voltage(vreg,new_selector))<0)
+		return new_uV;
+	if(new_uV<=old_uV||vreg->slew_rate<=0)return 0;
+	*delay_us=((uint64_t)(new_uV-old_uV)+
+		(uint64_t)vreg->slew_rate-1)/(uint64_t)vreg->slew_rate;
+	return 0;
+}

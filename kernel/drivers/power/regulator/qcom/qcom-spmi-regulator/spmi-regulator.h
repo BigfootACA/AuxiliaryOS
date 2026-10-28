@@ -198,6 +198,30 @@ enum spmi_common_control_register_index{
 #define SPMI_COMMON_MODE_FOLLOW_HW_EN0_MASK	0x01
 #define SPMI_COMMON_MODE_FOLLOW_ALL_MASK	0x1f
 
+#define SPMI_REGULATOR_PIN_CTRL_ENABLE_NONE		0x00
+#define SPMI_REGULATOR_PIN_CTRL_ENABLE_EN0		0x01
+#define SPMI_REGULATOR_PIN_CTRL_ENABLE_EN1		0x02
+#define SPMI_REGULATOR_PIN_CTRL_ENABLE_EN2		0x04
+#define SPMI_REGULATOR_PIN_CTRL_ENABLE_EN3		0x08
+#define SPMI_REGULATOR_PIN_CTRL_ENABLE_HW_DEFAULT	0x10
+
+#define SPMI_REGULATOR_PIN_CTRL_HPM_NONE		0x00
+#define SPMI_REGULATOR_PIN_CTRL_HPM_EN0			0x01
+#define SPMI_REGULATOR_PIN_CTRL_HPM_EN1			0x02
+#define SPMI_REGULATOR_PIN_CTRL_HPM_EN2			0x04
+#define SPMI_REGULATOR_PIN_CTRL_HPM_EN3			0x08
+#define SPMI_REGULATOR_PIN_CTRL_HPM_SLEEP_B		0x10
+#define SPMI_REGULATOR_PIN_CTRL_HPM_HW_DEFAULT		0x20
+
+#define SPMI_REGULATOR_PIN_CTRL_ENABLE_MASK		0x1f
+#define SPMI_REGULATOR_PIN_CTRL_HPM_MASK		0x3f
+
+#define SPMI_VS_SOFT_START_STR_0P05_UA			0
+#define SPMI_VS_SOFT_START_STR_0P25_UA			1
+#define SPMI_VS_SOFT_START_STR_0P55_UA			2
+#define SPMI_VS_SOFT_START_STR_0P75_UA			3
+#define SPMI_VS_SOFT_START_STR_HW_DEFAULT		4
+
 #define SPMI_FTSMPS426_MODE_BYPASS_MASK		3
 #define SPMI_FTSMPS426_MODE_RETENTION_MASK	4
 #define SPMI_FTSMPS426_MODE_LPM_MASK		5
@@ -245,6 +269,15 @@ enum spmi_common_control_register_index{
 #define SPMI_HFSMPS_SLEW_RATE_38p4		38400
 
 #define ULT_SMPS_RANGE_SPLIT			0x60
+
+struct spmi_regulator_init_data{
+	uint32_t pin_ctrl_enable;
+	uint32_t pin_ctrl_hpm;
+	uint32_t vs_soft_start_strength;
+	bool have_pin_ctrl_enable;
+	bool have_pin_ctrl_hpm;
+	bool have_vs_soft_start;
+};
 
 struct spmi_voltage_range{
 	int min_uV;
@@ -334,6 +367,12 @@ extern int spmi_regulator_match(struct spmi_regulator*vreg,uint16_t force_type);
 extern int spmi_regulator_read_reg(
 	struct spmi_regulator*vreg,uint16_t addr,uint8_t*buf,size_t len
 );
+extern int spmi_regulator_write_reg(
+	struct spmi_regulator*vreg,uint16_t addr,const uint8_t*buf,size_t len
+);
+extern int spmi_regulator_update_reg(
+	struct spmi_regulator*vreg,uint16_t addr,uint8_t mask,uint8_t val
+);
 extern int spmi_regulator_find_range(
 	struct spmi_regulator*vreg,const struct spmi_voltage_range**range
 );
@@ -352,6 +391,13 @@ extern int spmi_regulator_map_voltage(
 	struct spmi_regulator*vreg,int min_uV,int max_uV
 );
 extern int spmi_regulator_slew_rate(struct spmi_regulator*vreg);
+extern int spmi_regulator_ramp_time_us(
+	const struct spmi_regulator*vreg,int old_selector,int new_selector,
+	uint64_t*delay_us
+);
+extern int spmi_regulator_config_init(
+	struct spmi_regulator*vreg,of_node*node
+);
 extern int qcom_spmi_regulator_core_probe(device*dev);
 extern int qcom_spmi_regulator_core_remove(device*dev);
 

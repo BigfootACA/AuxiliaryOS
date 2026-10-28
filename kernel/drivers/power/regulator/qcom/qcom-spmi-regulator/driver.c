@@ -11,6 +11,7 @@
 #include"spmi-regulator.h"
 #include"pm8916.h"
 #include"pm8005.h"
+#include"pm660.h"
 
 static int spmi_regulator_probe(device*dev){
 	return qcom_spmi_regulator_core_probe(dev);
@@ -23,6 +24,8 @@ static int spmi_regulator_remove(device*dev){
 static of_match spmi_regulator_of_match[]={
 	{"qcom,pm8916-regulators",(void*)&pm8916_regulator_table},
 	{"qcom,pm8005-regulators",(void*)&pm8005_regulator_table},
+	{"qcom,pm660-regulators",(void*)&pm660_regulator_table},
+	{"qcom,pm660l-regulators",(void*)&pm660l_regulator_table},
 	{NULL,NULL},
 };
 
