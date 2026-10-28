@@ -169,6 +169,10 @@ static int qcom_pinctrl_selftest(void){
 	check(qcom_msm8998_pinctrl.npins==154&&qcom_msm8998_pinctrl.ngpios==150,"describe MSM8998 GPIO and fixed pins");
 	check(qcom_msm8998_pinctrl.groups[0].ctl_reg==0x900000,"describe MSM8998 east register window");
 	check(qcom_sdm660_pinctrl.ngpios==114&&qcom_sdm660_pinctrl.ntiles==3,"describe SDM660 named TLMM tiles");
+	check(qcom_sm8150_pinctrl.npins==179&&qcom_sm8150_pinctrl.ngpios==176,"describe SM8150 TLMM pins");
+	check(qcom_sm8150_pinctrl.ntiles==4&&strcmp(qcom_sm8150_pinctrl.tiles[0],"north")==0,"describe SM8150 named TLMM tiles");
+	check(qcom_sm8150_pinctrl.wakeirq_map[0].gpio==3&&qcom_sm8150_pinctrl.wakeirq_map[0].wakeirq==31,"map SM8150 GPIO wake IRQ");
+	check(strcmp(qcom_sm8150_pinctrl.pins[178].name,"SDC2_DATA")==0,"name SM8150 SDC2 data pin");
 	check(gpio_layout_valid(&qcom_sm8550_pinctrl,5),"describe SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl,5),"describe downstream SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl_v2,5),"describe v2 downstream SM8550 GPIO output and IRQ fields");
