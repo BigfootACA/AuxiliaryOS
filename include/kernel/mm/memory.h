@@ -60,13 +60,13 @@ struct memory_map_bits{
 	bool writable:1;
 	bool executable:1;
 	bool uncached:1;
-	bool exported:1;
-	bool persistable:1;
-	bool combinable:1;
 	bool unbuffered:1;
 	bool nonsecure:1;
 	bool nonshare:1;
 	bool write_through:1;
+	bool exported:1;
+	bool persistable:1;
+	bool combinable:1;
 };
 #define HAVE_memory_map_bits
 #endif

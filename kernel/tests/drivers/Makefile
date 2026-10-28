@@ -93,6 +93,9 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/crypto-hash-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/compress-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-vsock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-console-selftest.c.o
+ifeq ($(ARCH),arm64)
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ramoops-selftest.c.o
+endif
 include $(TOPDIR)/kernel/tests/drivers/usb-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-publication-selftest.c.o

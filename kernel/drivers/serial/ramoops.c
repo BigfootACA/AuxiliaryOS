@@ -27,18 +27,10 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/irq.h>
 #include<kernel/mm/memory.h>
-#include<kernel/mm/cache.h>
 #include<kernel/mm/fault.h>
 #include<kernel/tty/serial.h>
 #include<platform.h>
-
-#define RAMOOPS_SIG UINT32_C(0x43474244)
-struct ramoops_buffer{
-	uint32_t sig;
-	volatile uint32_t start;
-	volatile uint32_t size;
-	uint8_t data[];
-};
+#include"ramoops-internal.h"
 
 struct ramoops_port{
 	struct ramoops_buffer*buf;
@@ -119,7 +111,6 @@ static void ramoops_reset_buffer(struct ramoops_port*port){
 	port->buf->sig=RAMOOPS_SIG;
 	__atomic_store_n(&port->buf->size,0,__ATOMIC_RELEASE);
 	__atomic_store_n(&port->buf->start,0,__ATOMIC_RELEASE);
-	if(port->mem_type==2U)cache_wb_data(port->buf,sizeof(*port->buf));
 }
 
 static bool ramoops_buffer_valid(struct ramoops_port*port){
@@ -172,13 +163,10 @@ static int ramoops_putc(device*dev,bool nonblock,uint8_t c){
 	start=__atomic_load_n(&port->buf->start,__ATOMIC_RELAXED);
 	size=__atomic_load_n(&port->buf->size,__ATOMIC_RELAXED);
 	port->buf->data[start]=c;
-	/* Persist the byte before publishing its ring position. */
-	if(port->mem_type==2U)cache_wb_data(&port->buf->data[start],1);
 	if(++start==port->capacity)start=0;
 	if(size<port->capacity)size++;
 	__atomic_store_n(&port->buf->size,size,__ATOMIC_RELEASE);
 	__atomic_store_n(&port->buf->start,start,__ATOMIC_RELEASE);
-	if(port->mem_type==2U)cache_wb_data(port->buf,sizeof(*port->buf));
 	spinlock_unlock_irqrestore(&port->lock,irq_flags);
 	errno=0;
 	return 1;
@@ -186,8 +174,8 @@ static int ramoops_putc(device*dev,bool nonblock,uint8_t c){
 
 static int ramoops_probe(device*dev){
 	struct ramoops_port*port;
+	struct ramoops_mapping mapping;
 	of_phandle_args region;
-	memory_map_flags map_flags={.num=MEM_FLAG_RW};
 	uint64_t physical,total;
 	uintn_t aligned;
 	size_t memory_offset,mapping_size,span,offset=0,zone_size=0;
@@ -209,16 +197,15 @@ static int ramoops_probe(device*dev){
 	port->mem_type=downstream?2U:fdt_getprop(of_node_get_fdt(&dev->of),dev->of.node,"unbuffered",NULL)?1U:0U;
 	if((r=of_read_u32(&dev->of,"mem-type",&value))==0)port->mem_type=value;
 	else if(r!=-FDT_ERR_NOTFOUND)return EINVAL;
-	if(port->mem_type>2U)return EINVAL;
 	if((r=of_read_u32(&dev->of,"flags",&port->flags))!=0&&r!=-FDT_ERR_NOTFOUND)return EINVAL;
+	CHKRET(ramoops_mapping_for_type(port->mem_type,&mapping));
 	aligned=round_down((uintn_t)physical,PAGE_SIZE);
 	memory_offset=(size_t)((uintn_t)physical-aligned);
 	if(unlikely((size_t)total>SIZE_MAX-memory_offset))return EOVERFLOW;
 	span=memory_offset+(size_t)total;
 	if(unlikely(span>SIZE_MAX-(PAGE_SIZE-1U)))return EOVERFLOW;
 	mapping_size=round_up(span,PAGE_SIZE);
-	if(port->mem_type==1U)map_flags.num|=MEM_FLAG_UNBUFFERED;
-	port->mapping=vmap_phys(aligned,mapping_size,port->mem_type==2U?MEM_KERNEL:MEM_RESERVED,map_flags);
+	port->mapping=vmap_phys(aligned,mapping_size,mapping.type,mapping.flags);
 	if(!port->mapping)return errno?:ENOMEM;
 	port->mapping_size=mapping_size;
 	port->buf=(void*)((uintptr_t)port->mapping+memory_offset+offset);
