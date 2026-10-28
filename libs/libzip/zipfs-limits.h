@@ -9,4 +9,10 @@
 #define ZIPFS_MAX_TOTAL_SIZE         (64ULL<<30)
 #define ZIPFS_EOCD_WINDOW            (128U<<10)
 
+#define ZIPFS_PACKAGE_ARCHIVE_SIZE   (32ULL<<20)
+#define ZIPFS_PACKAGE_ENTRY_SIZE     (8ULL<<20)
+#define ZIPFS_PACKAGE_TOTAL_SIZE     (64ULL<<20)
+#define ZIPFS_PACKAGE_ENTRIES        4096U
+#define ZIPFS_MAX_DEPTH              8U
+
 #endif

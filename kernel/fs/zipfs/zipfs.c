@@ -140,6 +140,26 @@ zipfs_node*zipfs_child(zipfs_node*parent,const char*name){
 	return NULL;
 }
 
+static unsigned char name_fold(unsigned char value){
+	return value>='A'&&value<='Z'?(unsigned char)(value-'A'+'a'):value;
+}
+
+static zipfs_node*child_case(zipfs_node*parent,const char*name){
+	for(zipfs_node*child=parent->children;child;child=child->next){
+		const char*left=child->name,*right=name;
+		while(*left&&*right&&name_fold((unsigned char)*left)==name_fold((unsigned char)*right))left++,right++;
+		if(!*left&&!*right)return child;
+	}
+	return NULL;
+}
+
+static bool path_depth_ok(const char*path){
+	unsigned depth=1;
+	if(!path[0])return false;
+	for(const char*p=path;*p;p++)if(*p=='/'&&++depth>ZIPFS_MAX_DEPTH)return false;
+	return true;
+}
+
 static int child_insert(zipfs_node*parent,zipfs_node*child){
 	zipfs_node**slot=&parent->children;
 	for(;*slot;slot=&(*slot)->next){
@@ -166,6 +186,7 @@ static int index_parents(zipfs_state*state,const char*path,zipfs_node**out){
 			char component[FILE_PATH_MAX];
 			size_t prefix=(size_t)(slash-path);
 			if(unlikely(prefix>=sizeof(component)))RET(ENAMETOOLONG);
+			if(state->strict&&child_case(parent,name))RET(EINVAL);
 			memcpy(component,path,prefix),component[prefix]=0;
 			if(unlikely(!(child=node_new(state,parent,component,FILE_FOLDER))))RET(ENOMEM);
 			child->mode=0555,child->mtime=0;
@@ -192,16 +213,33 @@ static int index_entry(
 	const char*base;
 	bool directory;
 	int r;
-	if(zipfs_name_normalize(name,length,path,sizeof(path),&directory)!=0)return ZIPFS_SKIP;
+	int name_result=zipfs_name_normalize(name,length,path,sizeof(path),&directory);
+	if(name_result!=0)return state->strict?EINVAL:ZIPFS_SKIP;
+	if(state->strict&&!path_depth_ok(path))return ENAMETOOLONG;
 	if(!(stat->valid&ZIP_STAT_SIZE))return EINVAL;
-	if(stat->size>ZIPFS_MAX_ENTRY_SIZE)return EFBIG;
-	(void)zip_file_get_external_attributes(state->archive,entry,0,&opsys,&attributes);
-	if(opsys==ZIP_OPSYS_UNIX)unix_mode=attributes>>16;
+	if(stat->size>(state->strict?ZIPFS_PACKAGE_ENTRY_SIZE:ZIPFS_MAX_ENTRY_SIZE))return EFBIG;
+	int attributes_result=zip_file_get_external_attributes(
+		state->archive,entry,ZIP_FL_UNCHANGED,&opsys,&attributes
+	);
+	if(attributes_result==0&&opsys==ZIP_OPSYS_UNIX)unix_mode=attributes>>16;
+	if(state->strict){
+		zip_uint16_t extra_length=0;
+		const zip_uint8_t*extra=zip_file_extra_field_get_by_id(
+			state->archive,entry,0x000d,0,&extra_length,ZIP_FL_CENTRAL|ZIP_FL_UNCHANGED
+		);
+		if(extra&&extra_length>12)return EINVAL;
+	}
+	if(state->strict&&(attributes_result!=0||opsys!=ZIP_OPSYS_UNIX))return EINVAL;
+	if(state->strict&&!S_ISREG(unix_mode)&&!S_ISDIR(unix_mode))return EINVAL;
+	if(state->strict&&S_ISDIR(unix_mode)!=directory)return EINVAL;
 	if(S_ISLNK(unix_mode))type=FILE_SYMLINK;
 	else if(S_ISDIR(unix_mode)||directory)type=FILE_FOLDER;
 	else if(S_ISREG(unix_mode)||!unix_mode)type=FILE_NORMAL;
 	else return ZIPFS_SKIP;
-	if(type==FILE_FOLDER){
+	if(state->strict){
+		if(type!=FILE_NORMAL&&type!=FILE_FOLDER)return EINVAL;
+		mode=type==FILE_FOLDER?0555:0444;
+	}else if(type==FILE_FOLDER){
 		mode=unix_mode?unix_mode&0777:0555;
 		mode&=~(mode_t)0222;
 	}else if(type==FILE_SYMLINK){
@@ -214,6 +252,7 @@ static int index_entry(
 	base=strrchr(path,'/');
 	base=base?base+1:path;
 	slot=&parent->children;
+	if(state->strict&&(node=child_case(parent,base))&&strcmp(node->name,base))return EINVAL;
 	while(*slot&&strcmp((*slot)->name,base))slot=&(*slot)->next;
 	node=*slot;
 	if(node){
@@ -256,6 +295,7 @@ static int build_index(zipfs_state*state,zip_uint64_t total_entries,zip_uint64_t
 	zip_uint64_t total=0,entry;
 	size_t ignored=0;
 	int r;
+	if(state->strict&&total_entries>ZIPFS_PACKAGE_ENTRIES)return EFBIG;
 	state->root=node_new(state,NULL,"",FILE_FOLDER);
 	if(!state->root)return ENOMEM;
 	state->root->mode=0555;
@@ -276,7 +316,8 @@ static int build_index(zipfs_state*state,zip_uint64_t total_entries,zip_uint64_t
 			if(r==ZIPFS_SKIP){ignored++;continue;}
 			return r;
 		}
-		if(stat.size>ZIPFS_MAX_TOTAL_SIZE-total)return EFBIG;
+		uint64_t max_total=state->strict?ZIPFS_PACKAGE_TOTAL_SIZE:ZIPFS_MAX_TOTAL_SIZE;
+		if(stat.size>max_total-total)return EFBIG;
 		total+=stat.size;
 	}
 	state->central_offset=central_offset;
@@ -364,7 +405,7 @@ static int zipfs_source_name(char*out,size_t capacity,const char*description,siz
 	return 0;
 }
 
-int zipfs_mount_url(filesystem*fs,file*root,const char*description,size_t length){
+int zipfs_mount_url_mode(filesystem*fs,file*root,const char*description,size_t length,bool strict){
 	zipfs_state*state;
 	zipfs_source*source_data;
 	zip_source_t*source;
@@ -387,7 +428,7 @@ int zipfs_mount_url(filesystem*fs,file*root,const char*description,size_t length
 		file_unref(backing);
 		return r;
 	}
-	if(size>ZIPFS_MAX_ARCHIVE_SIZE){
+	if(size>(strict?ZIPFS_PACKAGE_ARCHIVE_SIZE:ZIPFS_MAX_ARCHIVE_SIZE)){
 		file_unref(backing);
 		RET(EFBIG);
 	}
@@ -396,7 +437,7 @@ int zipfs_mount_url(filesystem*fs,file*root,const char*description,size_t length
 		RET(ENOMEM);
 	}
 	mutex_init(&state->lock,"zipfs");
-	state->fs=fs,state->backing=backing,state->archive_size=size,state->next_ino=1;
+	state->fs=fs,state->backing=backing,state->archive_size=size,state->next_ino=1,state->strict=strict;
 	if((r=backing_metadata(state))!=0)goto fail;
 	if((r=zipfs_preflight(zipfs_backing_read,backing,size,&layout))!=0){
 		log_warn("%s: invalid archive: %s",description,strerror(r));
@@ -439,6 +480,10 @@ fail:
 	zipfs_state_free(state);
 	file_unref(backing);
 	return r;
+}
+
+int zipfs_mount_url(filesystem*fs,file*root,const char*description,size_t length){
+	return zipfs_mount_url_mode(fs,root,description,length,false);
 }
 
 int zipfs_umount(filesystem*fs){

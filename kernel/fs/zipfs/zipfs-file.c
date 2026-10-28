@@ -15,11 +15,11 @@ int zipfs_open_entry(zipfs_state*state,zipfs_node*node,zip_file_t**out){
 	if(unlikely(node->type==FILE_FOLDER))RET(EISDIR);
 	if(unlikely(node->index==UINT64_MAX))RET(EIO);
 	if(unlikely(node->encryption!=ZIP_EM_NONE))RET(ENOKEY);
-	if(unlikely(node->method!=ZIP_CM_STORE))RET(ENOTSUP);
+	if(unlikely(node->method!=ZIP_CM_STORE&&(!state->strict||node->method!=ZIP_CM_DEFLATE)))RET(ENOTSUP);
 	if(!(file=zip_fopen_index(state->archive,node->index,0)))
 		return zipfs_error(NULL,zip_error_code_zip(zip_get_error(state->archive)),
 			zip_error_code_system(zip_get_error(state->archive)));
-	if(zip_file_is_seekable(file)<=0){
+	if(zip_file_is_seekable(file)<=0&&node->method!=ZIP_CM_DEFLATE){
 		error=zip_file_get_error(file);
 		int r=zipfs_error(file,zip_error_code_zip(error),zip_error_code_system(error));
 		zip_fclose(file);
@@ -32,6 +32,28 @@ int zipfs_open_entry(zipfs_state*state,zipfs_node*node,zip_file_t**out){
 static int zipfs_file_error(zip_file_t*file){
 	zip_error_t*error=zip_file_get_error(file);
 	return zipfs_error(file,zip_error_code_zip(error),zip_error_code_system(error));
+}
+
+static int zipfs_cache_entry(zipfs_handle*handle){
+	zipfs_node*node=handle->node;
+	size_t used=0;
+	if(unlikely(node->size>SIZE_MAX))RET(EFBIG);
+	if(!(handle->cache=malloc(node->size?node->size:1U)))RET(ENOMEM);
+	while(used<(size_t)node->size){
+		zip_int64_t count=zip_fread(handle->file,handle->cache+used,node->size-used);
+		if(count<=0){free(handle->cache);handle->cache=NULL;RET(EIO);}
+		used+=(size_t)count;
+	}
+	char extra;
+	if(zip_fread(handle->file,&extra,1)!=0){
+		free(handle->cache);handle->cache=NULL;RET(EIO);
+	}
+	int r=zip_fclose(handle->file);
+	handle->file=NULL;
+	if(r)RET(EIO);
+	handle->cache_size=(size_t)node->size;
+	handle->seekable=true;
+	return 0;
 }
 
 static int zipfs_open(file*parent,file**out,const char*name,file_flag flag){
@@ -66,6 +88,13 @@ static int zipfs_open(file*parent,file**out,const char*name,file_flag flag){
 			goto fail;
 		}
 		handle->node=node,handle->seekable=true;
+		if(zip_file_is_seekable(handle->file)<=0){
+			if((r=zipfs_cache_entry(handle))!=0){
+				if(handle->file)zip_fclose(handle->file);
+				free(handle);
+				goto fail;
+			}
+		}
 		child->private=handle;
 	}
 	mutex_unlock(&state->lock);
@@ -95,6 +124,7 @@ static int zipfs_close(file*fo){
 		r=zip_fclose(handle->file);
 	}
 	mutex_unlock(&state->lock);
+	free(handle->cache);
 	free(handle);
 	fo->private=NULL;
 	return r?zipfs_error(NULL,zip_error,system_error):0;
@@ -107,9 +137,18 @@ static int zipfs_read(file*fo,void*buffer,size_t length,size_t*reads){
 	int r;
 	if(unlikely(!fo||!buffer))RET(EINVAL);
 	if(reads)*reads=0;
-	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||!handle->file))RET(EBADF);
+	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||(!handle->file&&!handle->cache)))RET(EBADF);
 	if(unlikely((r=mutex_lock(&state->lock))!=0))return r;
 	if((r=zipfs_state_check(state))!=0)goto done;
+	if(handle->cache){
+		size_t left=handle->cache_pos<(off_t)handle->cache_size?
+			handle->cache_size-(size_t)handle->cache_pos:0;
+		if(length>left)length=left;
+		memcpy(buffer,handle->cache+handle->cache_pos,length);
+		handle->cache_pos+=(off_t)length;
+		if(reads)*reads=length;
+		goto done;
+	}
 	if(unlikely(length>ZIP_INT64_MAX))length=ZIP_INT64_MAX;
 	if((count=zip_fread(handle->file,buffer,length))<0){
 		r=zipfs_file_error(handle->file);
@@ -127,10 +166,11 @@ static int zipfs_set_pos(file*fo,off_t pos){
 	zipfs_handle*handle;
 	int r;
 	if(unlikely(!fo||pos<0))RET(EINVAL);
-	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||!handle->file))RET(EBADF);
+	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||(!handle->file&&!handle->cache)))RET(EBADF);
 	if(unlikely((r=mutex_lock(&state->lock))!=0))return r;
 	if((r=zipfs_state_check(state))!=0)goto done;
-	if(!handle->seekable)r=ENOTSUP;
+	if(handle->cache)handle->cache_pos=pos;
+	else if(!handle->seekable)r=ENOTSUP;
 	else if(zip_fseek(handle->file,pos,SEEK_SET)!=0)r=zipfs_file_error(handle->file);
 done:
 	mutex_unlock(&state->lock);
@@ -143,10 +183,11 @@ static int zipfs_get_pos(file*fo,off_t*pos){
 	zip_int64_t offset;
 	int r;
 	if(unlikely(!fo||!pos))RET(EINVAL);
-	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||!handle->file))RET(EBADF);
+	if(unlikely(!(state=zipfs_state_of(fo))||!(handle=fo->private)||(!handle->file&&!handle->cache)))RET(EBADF);
 	if(unlikely((r=mutex_lock(&state->lock))!=0))return r;
 	if((r=zipfs_state_check(state))!=0)goto done;
-	if(!handle->seekable)r=ENOTSUP;
+	if(handle->cache)*pos=handle->cache_pos;
+	else if(!handle->seekable)r=ENOTSUP;
 	else if((offset=zip_ftell(handle->file))<0)r=zipfs_file_error(handle->file);
 	else *pos=(off_t)offset;
 done:
@@ -172,6 +213,31 @@ static int zipfs_get_times(file*fo,file_times*times){
 	times->modify=node->mtime;
 	times->change=node->mtime;
 	return 0;
+}
+
+static int zipfs_mount(filesystem*fs,file*root){
+	const char*source=fs->source_name,*start=source,*end;
+	char path[FILE_PATH_MAX];
+	size_t length;
+	bool strict=!strcmp(fs->drv->name,"pkgzip");
+	if(!strncmp(source,"zip://[",7)){
+		start=source+7;
+		end=strchr(start,']');
+		if(!end)return EINVAL;
+		length=(size_t)(end-start);
+	}else if(!strncmp(source,"pkgzip://[",10)){
+		start=source+10;
+		end=strchr(start,']');
+		if(!end)return EINVAL;
+		length=(size_t)(end-start);
+	}else length=strlen(source);
+	if(!length||length>=sizeof(path))return ENAMETOOLONG;
+	memcpy(path,start,length);path[length]=0;
+	return zipfs_mount_url_mode(fs,root,path,length,strict);
+}
+
+static int zipfs_mount_url_strict(filesystem*fs,file*root,const char*description,size_t length){
+	return zipfs_mount_url_mode(fs,root,description,length,true);
 }
 
 static int zipfs_readdir(file*fo,size_t index,char*name,size_t length){
@@ -241,6 +307,23 @@ done:
 static fs_driver zipfs_driver={
 	.name="zip",
 	.fs_url_mount=zipfs_mount_url,
+	.fs_mount=zipfs_mount,
+	.fs_umount=zipfs_umount,
+	.fs_open=zipfs_open,
+	.fs_close=zipfs_close,
+	.fs_read=zipfs_read,
+	.fs_readdir=zipfs_readdir,
+	.fs_readlink=zipfs_readlink,
+	.fs_set_pos=zipfs_set_pos,
+	.fs_get_pos=zipfs_get_pos,
+	.fs_get_size=zipfs_get_size,
+	.fs_get_times=zipfs_get_times,
+};
+
+static fs_driver pkgzip_driver={
+	.name="pkgzip",
+	.fs_url_mount=zipfs_mount_url_strict,
+	.fs_mount=zipfs_mount,
 	.fs_umount=zipfs_umount,
 	.fs_open=zipfs_open,
 	.fs_close=zipfs_close,
@@ -254,3 +337,4 @@ static fs_driver zipfs_driver={
 };
 
 REGISTER_FILESYSTEM_DRIVER(zipfs_driver);
+REGISTER_FILESYSTEM_DRIVER(pkgzip_driver);

@@ -256,7 +256,8 @@ static intn_t sys_mount(
 	if(!driver)return -ENODEV;
 	if(options[0]&&!is_fuse&&!driver->accepts_options)return -EOPNOTSUPP;
 	block_backed=driver->requires_device;
-	if(strcmp(type_name,"tmpfs")&&!block_backed&&!is_9p&&!is_fuse&&!is_virtio)
+	bool is_url_driver=driver->fs_url_mount&&file_path_is_url(source_name);
+	if(strcmp(type_name,"tmpfs")&&!block_backed&&!is_9p&&!is_fuse&&!is_virtio&&!is_url_driver)
 		return fs_driver_lookup(type_name)?-EOPNOTSUPP:-ENODEV;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;
 	r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
@@ -281,6 +282,9 @@ static intn_t sys_mount(
 	}else if(is_virtio)r=source_name[0]?filesystem_mount_ex(
 		at,"virtio-fs",source_name,NULL,flags,NULL,NULL
 	):EINVAL;
+	else if(is_url_driver)r=filesystem_mount_ex(
+		at,type_name,source_name,NULL,flags,NULL,NULL
+	);
 	else if(is_fuse)r=filesystem_mount_ex(
 		at,"fuse",source_name[0]?source_name:"fuse",NULL,flags,options,NULL
 	);else if(is_9p)r=filesystem_mount_ex(
