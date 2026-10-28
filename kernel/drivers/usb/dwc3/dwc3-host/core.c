@@ -9,6 +9,60 @@ const char*const dwc3_phy_names[DWC3_PHY_NAME_COUNT]={
 	"usb2-9","usb2-10","usb2-11","usb2-12","usb2-13","usb2-14",
 };
 
+static const uint32_t dwc3_qcom_pwr_event_offset[QCOM_DWC3_MAX_PORTS]={
+	0x58U,0x1dcU,0x228U,0x238U,
+};
+
+#define XHCI_PORT_PLS(value)       (((value)>>5)&0xfU)
+#define XHCI_PLS_U3                3U
+
+int dwc3_qcom_port_l2_status(
+	qcom_dwc3_binding*binding,unsigned port,bool*in_l2,bool*out_l2
+){
+	uint32_t offset,value;
+	if(unlikely(!binding||!in_l2||!out_l2||port>=QCOM_DWC3_MAX_PORTS))RET(EINVAL);
+	if(unlikely(!binding->qscratch.base))return ENODEV;
+	offset=dwc3_qcom_pwr_event_offset[port];
+	if(offset>binding->qscratch.length||binding->qscratch.length-offset<4U)RET(ERANGE);
+	if(binding->mmio&&binding->mmio->read)
+		value=binding->mmio->read(binding->mmio_context,offset);
+	else value=mmio_read32(binding->qscratch.base+offset);
+	*in_l2=!!(value&QCOM_DWC3_PWR_EVENT_L2_IN);
+	*out_l2=!!(value&QCOM_DWC3_PWR_EVENT_L2_OUT);
+	return 0;
+}
+
+void dwc3_qcom_update_ports(dwc3_host*host){
+	qcom_dwc3_binding*binding;
+	unsigned count;
+	if(unlikely(!host))return;
+	binding=&host->qcom_binding;
+	count=MIN(binding->port_count,QCOM_DWC3_MAX_PORTS);
+	for(unsigned i=0;i<count;i++){
+		qcom_dwc3_port*port=&binding->ports[i];
+		usb_device*udev=NULL;
+		bool in_l2=false,out_l2=false;
+		port->speed=USB_SPEED_UNKNOWN;
+		port->state=host->xhci_active?QCOM_DWC3_PORT_DISCONNECTED:
+			QCOM_DWC3_PORT_UNKNOWN;
+		if(!host->xhci_active||!host->xhci.running||i>=host->xhci.max_ports)
+			continue;
+		udev=usb_find_port_device(&host->xhci.hcd.bus,NULL,i+1U);
+		if(!udev)continue;
+		port->speed=udev->speed;
+		port->state=QCOM_DWC3_PORT_CONNECTED;
+		usb_put_device(udev);
+		if(!dwc3_qcom_port_l2_status(binding,i,&in_l2,&out_l2)&&in_l2&&!out_l2)
+			port->state=QCOM_DWC3_PORT_SUSPENDED;
+		else{
+			uint8_t*reg=host->xhci.op+0x400+i*0x10U;
+			uint32_t value=mmio_read32(reg);
+			if(value!=UINT32_MAX&&XHCI_PORT_PLS(value)==XHCI_PLS_U3)
+				port->state=QCOM_DWC3_PORT_SUSPENDED;
+		}
+	}
+}
+
 static bool dwc3_valid_id(uint32_t id){
 	unsigned ip=id>>16;
 	return ip==0x5533||ip==0x3331||ip==0x3332||ip==0x3430;
@@ -400,6 +454,7 @@ static int dwc3_apply_role_locked(dwc3_host*host,usb_role requested){
 		host->current_orientation=orientation;
 		host->role_dirty=false;
 		host->role_initialized=true;
+		if(host->qcom)dwc3_qcom_update_ports(host);
 		dev_info(host->dev,"DWC3 role changed to %s",usb_role_string(requested));
 		return 0;
 	}

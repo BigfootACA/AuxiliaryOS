@@ -11,6 +11,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/of.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
@@ -27,6 +28,7 @@
 #define QCOM_USB_ROLE_MAX 40U
 #define QCOM_USB_GRAPH_MAX 12U
 #define QCOM_USB_FIXTURE_MAX 16U
+#define QCOM_USB_DOMAIN_MAX  96U
 
 typedef struct qcom_usb_dt_row{
 	char soc[16];
@@ -372,6 +374,170 @@ static void field_check(bool ok,const char*path,const char*field,
 	log_error("%s: %s mismatch: want %s got %s",path,field,expected,actual);
 }
 
+static irq_chip qcom_usb_dt_irq_chip={
+	.name="qcom-usb-dt-fixture",
+};
+
+static int qcom_usb_dt_translate(
+	irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
+){
+	uint64_t value;
+	if(!domain||!spec||!hwirq||!type||!spec->param_count)return EINVAL;
+	value=spec->param_count>=3?spec->param[1]:spec->param[0];
+	if(value>=domain->hwirq_max)return ERANGE;
+	*hwirq=value;
+	*type=spec->param_count>=2?
+		(irq_type)(spec->param[spec->param_count-1]&0xfU):IRQ_TYPE_NONE;
+	return 0;
+}
+
+static const irq_domain_ops qcom_usb_dt_domain_ops={
+	.translate=qcom_usb_dt_translate,
+};
+
+static int qcom_usb_dt_publish_domains(
+	fdt tree,irq_domain**domains,unsigned*count
+){
+	int depth=0;
+	if(!tree||!domains||!count)return EINVAL;
+	*count=0;
+	for(int node=fdt_next_node(tree,-1,&depth);node>=0;
+	    node=fdt_next_node(tree,node,&depth)){
+		int length;
+		irq_domain*domain;
+		if(!fdt_getprop(tree,node,"#interrupt-cells",&length))continue;
+		if(length!=(int)sizeof(fdt32_t))
+			return EINVAL;
+		if(*count>=QCOM_USB_DOMAIN_MAX)
+			return E2BIG;
+		errno=0;
+		domain=irq_domain_create("qcom-usb-dt-fixture",tree,node,4096,
+			&qcom_usb_dt_irq_chip,&qcom_usb_dt_domain_ops,NULL,NULL,0);
+		if(!domain)return errno?:ENOMEM;
+		domains[(*count)++]=domain;
+	}
+	return 0;
+}
+
+static void qcom_usb_dt_release_domains(irq_domain**domains,unsigned count){
+	for(unsigned i=0;i<count;i++){
+		int r=irq_domain_dispose_mappings(domains[i]);
+		if(!r)r=irq_domain_remove(domains[i]);
+		if(r)check(false,"release the fixture interrupt domains");
+		domains[i]=NULL;
+	}
+}
+
+static bool qcom_usb_dt_phy_name(
+	fdt tree,int node,unsigned index,const char*prefix,unsigned port
+){
+	char expected[16];
+	int length;
+	const char*name=fdt_stringlist_get(tree,node,"phy-names",(int)index,&length);
+	if(!name||length<=0)return false;
+	if(!port){
+		if(!strcmp(prefix,"usb2-")&&!strcmp(name,"usb2-phy"))return true;
+		if(!strcmp(prefix,"usb3-")&&!strcmp(name,"usb3-phy"))return true;
+	}
+	if(snprintf(expected,sizeof(expected),"%s%u",prefix,port)>=
+	   (int)sizeof(expected))return false;
+	return !strcmp(name,expected);
+}
+
+static bool qcom_usb_dt_wake_name(const char*name){
+	static const char*const exact[]={
+		"dp_hs_phy_irq","dm_hs_phy_irq","ss_phy_irq","qusb2_phy",
+	};
+	static const char*const prefix[]={
+		"dp_hs_phy_","dm_hs_phy_","ss_phy_",
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(exact);i++)
+		if(!strcmp(name,exact[i]))return true;
+	for(unsigned i=0;i<ARRAY_SIZE(prefix);i++)
+		if(!strncmp(name,prefix[i],strlen(prefix[i])))return true;
+	return false;
+}
+
+static bool qcom_usb_dt_expects_wake(fdt tree,int node){
+	int count=fdt_stringlist_count(tree,node,"interrupt-names");
+	for(int i=0;i<count;i++){
+		int length;
+		const char*name=fdt_stringlist_get(tree,node,"interrupt-names",i,&length);
+		if(!name||length<=0)continue;
+		if(qcom_usb_dt_wake_name(name))return true;
+	}
+	return false;
+}
+
+static int qcom_usb_dt_check_ports(fdt tree,const qcom_usb_dt_row*row,int node){
+	char expected[32],actual[32];
+	qcom_dwc3_node_kind kind;
+	qcom_dwc3_binding binding;
+	int metadata=node,phys=node;
+	int r;
+	if((r=qcom_dwc3_node_classify(tree,node,&kind))!=0){
+		log_error("%s cannot be classified: %s",row->path,strerror(r));
+		check(false,"classify a host controller for port parsing");
+		return r;
+	}
+	if(kind==QCOM_DWC3_NODE_CHILD){
+		metadata=fdt_parent_offset(tree,node);
+		if(metadata<0){
+			log_error("%s has no wrapper parent",row->path);
+			check(false,"find the wrapper metadata node");
+			return ENOENT;
+		}
+	}else if(kind!=QCOM_DWC3_NODE_FLAT){
+		log_error("%s has an unexpected host topology",row->path);
+		check(false,"host controller is flat or a wrapper child");
+		return EINVAL;
+	}
+	if((r=qcom_dwc3_ports_parse(tree,metadata,phys,&binding))!=0){
+		log_error("%s port metadata parse failed: %s",row->path,strerror(r));
+		check(false,"parse the real device-tree port metadata");
+		return r;
+	}
+	snprintf(expected,sizeof(expected),"%u",row->usb2);
+	snprintf(actual,sizeof(actual),"%u",binding.port_count);
+	field_check(binding.port_count==row->usb2,row->path,"port count",
+		expected,actual);
+	snprintf(expected,sizeof(expected),"%u",row->usb2);
+	snprintf(actual,sizeof(actual),"%u",binding.usb2_count);
+	field_check(binding.usb2_count==row->usb2,row->path,"USB2 PHY count",
+		expected,actual);
+	snprintf(expected,sizeof(expected),"%u",row->usb3);
+	snprintf(actual,sizeof(actual),"%u",binding.usb3_count);
+	field_check(binding.usb3_count==row->usb3,row->path,"USB3 PHY count",
+		expected,actual);
+	for(unsigned i=0;i<binding.port_count;i++){
+		const qcom_dwc3_port*port=&binding.ports[i];
+		bool usb3= i<binding.usb3_count;
+		if(!port->have_usb2||port->usb2_phy<0||
+		   !qcom_usb_dt_phy_name(tree,phys,(unsigned)port->usb2_phy,
+			"usb2-",i))
+			field_check(false,row->path,"USB2 PHY association","valid","invalid");
+		else passed++;
+		if(usb3!=port->have_usb3||
+		   (usb3&&(port->usb3_phy<0||
+			!qcom_usb_dt_phy_name(tree,phys,(unsigned)port->usb3_phy,
+				"usb3-",i))))
+			field_check(false,row->path,"USB3 PHY association","valid","invalid");
+		else passed++;
+		if(qcom_usb_dt_expects_wake(tree,metadata)){
+			if(!port->have_wake_irqs||(port->dp_hs_irq<0&&
+			   port->dm_hs_irq<0&&port->ss_irq<0&&port->qusb2_irq<0))
+				field_check(false,row->path,"wake IRQ association",
+					"valid","invalid");
+			else passed++;
+		}else if(port->have_wake_irqs||port->dp_hs_irq>=0||
+			 port->dm_hs_irq>=0||port->ss_irq>=0||port->qusb2_irq>=0)
+			field_check(false,row->path,"wake IRQ association",
+				"absent","present");
+		else passed++;
+	}
+	return 0;
+}
+
 static bool usb_node(fdt tree,int node){
 	static const char*const keys[]={
 		"dwc3","dwc-usb3","ci-hdrc","qusb","qmp-usb","usb-hs-phy",
@@ -477,6 +643,8 @@ static int test_group(fdt tree,unsigned first,unsigned last){
 				strerror(resource_error));
 			check(!resource_error,"resource and PHY references");
 		}
+		if(!strcmp(row->owner,"dwc3-host"))
+			(void)qcom_usb_dt_check_ports(tree,row,node);
 	}
 	{
 		int depth=0;
@@ -549,7 +717,19 @@ static int qcom_usb_dt_test(void){
 			continue;
 		}
 		tree=storage;
-		test_group(tree,first,last);
+		{
+			irq_domain*domains[QCOM_USB_DOMAIN_MAX];
+			unsigned domain_count=0;
+			r=qcom_usb_dt_publish_domains(tree,domains,&domain_count);
+			if(r){
+				log_error("cannot publish interrupts for %s: %s",
+					rows[first].soc,strerror(r));
+				check(false,"publish fixture interrupt providers");
+			}else{
+				test_group(tree,first,last);
+				qcom_usb_dt_release_domains(domains,domain_count);
+			}
+		}
 		for(unsigned i=first;i<last;i++)
 			if(!rows[i].seen){
 				log_error("manifest node absent for %s: %s",

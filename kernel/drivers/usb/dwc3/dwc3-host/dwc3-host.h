@@ -101,6 +101,10 @@ typedef struct dwc3_host{
 extern const char*const dwc3_phy_names[DWC3_PHY_NAME_COUNT];
 extern bool dwc3_of_bool(device*dev,const char*name);
 extern int dwc3_qcom_prepare(device*dev,usb_hcd_resources*resources,qcom_dwc3_binding*binding);
+extern int dwc3_qcom_port_l2_status(
+	qcom_dwc3_binding*binding,unsigned port,bool*in_l2,bool*out_l2
+);
+extern void dwc3_qcom_update_ports(dwc3_host*host);
 extern int dwc3_prepare_core(device*dev,uint8_t*base,size_t length,usb_role initial_role);
 extern int dwc3_get_initial_role(device*dev,usb_role*role,bool*dynamic,bool*legacy_extcon);
 extern phy_mode dwc3_role_phy_mode(usb_role role);

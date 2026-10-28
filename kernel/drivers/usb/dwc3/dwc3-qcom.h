@@ -5,10 +5,13 @@
 #include<stdbool.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/interconnect.h>
+#include<kernel/usb/usb-common.h>
 
 #define QCOM_DWC3_QSCRATCH_OFFSET 0xf8800U
 #define QCOM_DWC3_QSCRATCH_SIZE   0x400U
 #define QCOM_DWC3_MAX_PORTS       4U
+#define QCOM_DWC3_PWR_EVENT_L2_IN  (1U<<4)
+#define QCOM_DWC3_PWR_EVENT_L2_OUT (1U<<5)
 
 typedef enum qcom_dwc3_layout{
 	QCOM_DWC3_LAYOUT_NONE,
@@ -30,12 +33,22 @@ typedef struct qcom_dwc3_window{
 	size_t length;
 }qcom_dwc3_window;
 
+typedef enum qcom_dwc3_port_state{
+	QCOM_DWC3_PORT_UNKNOWN,
+	QCOM_DWC3_PORT_DISCONNECTED,
+	QCOM_DWC3_PORT_CONNECTED,
+	QCOM_DWC3_PORT_SUSPENDED,
+}qcom_dwc3_port_state;
+
 typedef struct qcom_dwc3_port{
-	unsigned usb2_phy;
-	unsigned usb3_phy;
-	unsigned dp_hs_irq;
-	unsigned dm_hs_irq;
-	unsigned ss_irq;
+	int usb2_phy;
+	int usb3_phy;
+	int qusb2_irq;
+	int dp_hs_irq;
+	int dm_hs_irq;
+	int ss_irq;
+	usb_speed speed;
+	qcom_dwc3_port_state state;
 	bool have_usb2;
 	bool have_usb3;
 	bool have_wake_irqs;
@@ -57,8 +70,12 @@ typedef struct qcom_dwc3_binding{
 	fdt tree;
 	int node;
 	int child;
+	int metadata_node;
 	unsigned controller_irq;
 	unsigned port_count;
+	unsigned usb2_count;
+	unsigned usb3_count;
+	bool multiport;
 	bool vbus_override;
 	bool vbus_override_valid;
 }qcom_dwc3_binding;
@@ -70,6 +87,12 @@ typedef struct qcom_dwc3_interconnect{
 
 extern int qcom_dwc3_node_classify(fdt tree,int node,qcom_dwc3_node_kind*kind);
 extern int qcom_dwc3_binding_parse(device*dev,qcom_dwc3_binding*binding);
+extern int qcom_dwc3_ports_parse(
+	fdt tree,int node,int phy_node,qcom_dwc3_binding*binding
+);
+extern int qcom_dwc3_port_wake_irqs(
+	const qcom_dwc3_port*port,unsigned*irqs,irq_type*types,unsigned*count
+);
 extern int qcom_dwc3_select_utmi_clk(qcom_dwc3_binding*binding);
 extern int qcom_dwc3_set_vbus_override(qcom_dwc3_binding*binding,bool enabled);
 extern int qcom_dwc3_interconnect_prepare(device*dev,qcom_dwc3_interconnect*interconnect);
