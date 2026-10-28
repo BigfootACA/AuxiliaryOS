@@ -196,7 +196,7 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		*xgmac_register(test, XGMAC_DMA_MODE) = 0;
 		require(!ops->quiesce(priv), "simulated reset completion permits idle stop");
 	} else if (mode == 4) {
-		for (unsigned int i = 0; i < 17; i++) {
+		for (unsigned int i = 0; i < 21; i++) {
 			xgmac_seed(test);
 			if (i == 0)
 				test->config.pbl = 0;
@@ -232,6 +232,14 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 				test->config.rx_coal_frames = STMMAC_RX_RING_SIZE + 1;
 			if (i == 16)
 				test->config.rx_coal_frames = 32;
+			if (i == 17)
+				test->config.axi_read_requests = 65;
+			if (i == 18)
+				test->config.axi_write_requests = 65;
+			if (i == 19)
+				test->config.axi_burst_mask = 1;
+			if (i == 20)
+				test->config.axi_burst_mask = 0x100;
 			*xgmac_register(test, XGMAC_DMA_INT_ENABLE) = 0x11223344;
 			require(ops->init(priv) != 0 &&
 				*xgmac_register(test, XGMAC_DMA_INT_ENABLE) == 0x11223344 &&
@@ -498,6 +506,18 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		require(bounded && drained, "bounded polling wraps and publishes one refill tail per batch");
 		require(raced && recovered, "completion during rearm schedules another poll without a lost wake");
 		require(stopped, "closed receive admission cannot publish another tail");
+	} else if (mode == 12) {
+		test->config.axi_read_requests = 32;
+		test->config.axi_write_requests = 32;
+		test->config.axi_burst_mask = XGMAC_DMA_BLEN_MASK;
+		require(!ops->init(priv) &&
+			*xgmac_register(test, XGMAC_DMA_SYSBUS) == 0x1f1f18fe,
+			"AXI enables 4 through 256 beat bursts and 32 outstanding requests");
+		test->config.axi_read_requests = 64;
+		test->config.axi_write_requests = 1;
+		require(!ops->init(priv) &&
+			*xgmac_register(test, XGMAC_DMA_SYSBUS) == 0x003f18fe,
+			"AXI outstanding limits use independent six-bit fields");
 	}
 	require(test->words[0] == 0xbadcafe1 &&
 		test->words[ARRAY_SIZE(test->words) - 1] == 0xbadcafe2,
@@ -513,7 +533,7 @@ static int stmmac_xgmac_selftest(void)
 {
 	unsigned int total = 0;
 
-	for (unsigned int mode = 0; mode < 12; mode++) {
+	for (unsigned int mode = 0; mode < 13; mode++) {
 		unsigned int checks = 0;
 		int r = xgmac_run(mode, &checks);
 
@@ -523,7 +543,7 @@ static int stmmac_xgmac_selftest(void)
 		if (r)
 			return r;
 	}
-	log_info("XGMAC backend RAM self test done: 12 modes, %u checks, 0 failures",
+	log_info("XGMAC backend RAM self test done: 13 modes, %u checks, 0 failures",
 		 total);
 	return 0;
 }

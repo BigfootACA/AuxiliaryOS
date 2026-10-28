@@ -121,6 +121,8 @@ struct stmmac_dma_config {
 	uint32_t tx_fifo_size, rx_fifo_size;
 	unsigned int pbl, rx_write_requests;
 	unsigned int rx_watchdog, rx_coal_frames;
+	unsigned int axi_read_requests, axi_write_requests;
+	uint32_t axi_burst_mask;
 	bool pblx8;
 };
 

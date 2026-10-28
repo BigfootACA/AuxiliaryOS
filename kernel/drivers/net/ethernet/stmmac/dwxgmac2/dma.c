@@ -60,6 +60,7 @@ int dwxgmac_dma_init(stmmac_priv *priv)
 	uint32_t tx_fifo, rx_fifo, pbl = config ? config->pbl : 32;
 	uint32_t requests = config ? config->rx_write_requests : 0;
 	uint32_t covered = 0;
+	uint32_t sysbus = XGMAC_DMA_AAL | XGMAC_DMA_EAME;
 	unsigned int width = (feature >> 14) & 3U;
 	bool shared_errors = false;
 	uint64_t mask;
@@ -73,8 +74,17 @@ int dwxgmac_dma_init(stmmac_priv *priv)
 	if (!pbl || pbl > 32 || (pbl & (pbl - 1)) || requests > 3 ||
 	    (config && (config->rx_watchdog > XGMAC_DMA_RX_WATCHDOG_MASK ||
 			config->rx_coal_frames > STMMAC_RX_RING_SIZE ||
-			(config->rx_coal_frames && !config->rx_watchdog))))
+			(config->rx_coal_frames && !config->rx_watchdog) ||
+			config->axi_read_requests > 64 || config->axi_write_requests > 64 ||
+			(config->axi_burst_mask & ~XGMAC_DMA_BLEN_MASK))))
 		return EINVAL;
+	if (config) {
+		if (config->axi_read_requests)
+			sysbus |= (config->axi_read_requests - 1U) << 16;
+		if (config->axi_write_requests)
+			sysbus |= (config->axi_write_requests - 1U) << 24;
+		sysbus |= config->axi_burst_mask;
+	}
 	if (!priv->irq_count || priv->irq_count > STMMAC_MAX_IRQS)
 		return EINVAL;
 	for (unsigned int i = 0; i < priv->irq_count; i++) {
@@ -109,7 +119,7 @@ int dwxgmac_dma_init(stmmac_priv *priv)
 			return ERANGE;
 
 	stmmac_write(priv, XGMAC_DMA_INT_ENABLE, 0);
-	stmmac_write(priv, XGMAC_DMA_SYSBUS, XGMAC_DMA_AAL | XGMAC_DMA_EAME);
+	stmmac_write(priv, XGMAC_DMA_SYSBUS, sysbus);
 	/* Separate completion sources stay asserted until their status is cleared. */
 	stmmac_write(priv, XGMAC_DMA_MODE, priv->irq_count > 1 ? BIT(12) : 0);
 	stmmac_write(priv, XGMAC_DMA_CHANNEL,
