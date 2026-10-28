@@ -36,6 +36,7 @@ typedef struct qcom_icc_fixture_result{
 }qcom_icc_fixture_result;
 
 #include"qcom-icc-fixtures/sdm845-expected.h"
+#include"qcom-icc-fixtures/sc8180x-expected.h"
 #include"qcom-icc-fixtures/sm8150-expected.h"
 #include"qcom-icc-fixtures/sm8750-expected.h"
 
@@ -86,6 +87,21 @@ static void fixture_add_node(qcom_icc_fixture_result*r,qcom_icc_node*node,unsign
 static bool fixture_has_node(qcom_icc_fixture_result*r,qcom_icc_node*node){
 	for(size_t i=0;i<r->num_nodes;i++)if(r->nodes[i]==node)return true;
 	return false;
+}
+
+static void fixture_add_driver_nodes(const driver*drv,qcom_icc_fixture_result*r,
+	unsigned*good,unsigned*bad){
+	for(of_match*match=drv?drv->of:NULL;match&&match->compatible;match++){
+		const qcom_icc_desc*desc=match->data;
+		if(!desc)continue;
+		for(size_t i=0;i<desc->num_nodes;i++)
+			fixture_add_node(r,desc->nodes[i],good,bad);
+		for(size_t i=0;i<desc->num_bcms;i++){
+			qcom_icc_bcm*bcm=desc->bcms[i];
+			for(size_t j=0;bcm&&j<bcm->num_nodes;j++)
+				fixture_add_node(r,bcm->nodes[j],good,bad);
+		}
+	}
 }
 
 static bool fixture_route(qcom_icc_fixture_result*r,qcom_icc_node*source,qcom_icc_node*destination){
@@ -145,13 +161,12 @@ static int fixture_validate(fdt tree,const qcom_icc_expected_fabric*expected,siz
 			result->providers[result->num_providers++]=(qcom_icc_provider_view){
 				.expected=e,.desc=desc,.node=node,
 			};
+		fixture_add_driver_nodes(drv,result,&good,&bad);
 	}
 	for(size_t i=0;i<result->num_providers;i++){
 		const qcom_icc_provider_view*p=&result->providers[i];
 		fixture_check(p->desc->num_nodes<=QCOM_ICC_FIXTURE_MAX_NODES,
 			"fabric %s exceeds node fixture limit",p->expected->compatible);
-		for(size_t j=0;j<p->desc->num_nodes;j++)
-			fixture_add_node(result,p->desc->nodes[j],&good,&bad);
 	}
 	for(size_t i=0;i<result->num_providers;i++){
 		const qcom_icc_provider_view*p=&result->providers[i];
@@ -344,6 +359,8 @@ static int qcom_icc_dt_selftest(void){
 	unsigned passed=0,failed=0;
 	int r=fixture_soc("sdm845",sdm845_expected_fabrics,ARRAY_SIZE(sdm845_expected_fabrics),
 		sdm845_expected_routes,ARRAY_SIZE(sdm845_expected_routes),&passed,&failed);
+	if(!r)r=fixture_soc("sc8180x",sc8180x_expected_fabrics,ARRAY_SIZE(sc8180x_expected_fabrics),
+		sc8180x_expected_routes,ARRAY_SIZE(sc8180x_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("sm8150",sm8150_expected_fabrics,ARRAY_SIZE(sm8150_expected_fabrics),
 		sm8150_expected_routes,ARRAY_SIZE(sm8150_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("sm8750",sm8750_expected_fabrics,ARRAY_SIZE(sm8750_expected_fabrics),
