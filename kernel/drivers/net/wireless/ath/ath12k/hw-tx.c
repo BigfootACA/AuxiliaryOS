@@ -21,12 +21,12 @@ int ath12k_tx_descriptor(struct ath12k_packet*p,unsigned capacity,
 	cipher=q->raw?q->cipher:7;
 	payload=p->dma+ATH12K_TX_PREFIX;
 	extension[6]=htole32(payload);
-	extension[7]=htole32((payload>>32)|BIT(8)|((q->raw?0U:2U)<<9)|(cipher<<11)|((unsigned)length<<16));
+	extension[7]=htole32((payload>>32)|BIT(8)|((q->raw?0U:1U)<<9)|(cipher<<11)|((unsigned)length<<16));
 	flags=1|(q->vdev<<3)|(q->pdev<<11);
 	command[0]=p->dma,command[1]=(p->dma>>32)|(rbm<<8)|(p->cookie<<12);
 	command[2]=BIT(1)|(q->bank<<2),command[3]=flags<<16;
 	command[4]=sizeof(extension);
-	command[5]=BIT(0)|(q->tid<<4)|(q->lmac<<9)|(q->vdev<<24);
+	command[5]=BIT(0)|((q->tid&15U)<<4)|(q->lmac<<9)|(q->vdev<<24);
 	command[6]=q->ast|(q->hash<<20)|(q->lookup_override?BIT(24):0);
 	for(unsigned i=0;i<ARRAY_SIZE(command);i++)command[i]=htole32(command[i]);
 	memset(p->cpu,0,ATH12K_TX_PREFIX);

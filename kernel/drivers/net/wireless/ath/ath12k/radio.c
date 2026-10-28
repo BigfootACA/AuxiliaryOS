@@ -183,7 +183,7 @@ static int transmit(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_bu
 		error=ath12k_transport_mgmt(r->ar,0,r->frequency,skb->data,skb->len);
 	else if(skb->len>=24&&(get32(skb->data)&0xfc)==8&&vif->assoc&&r->up&&r->peer.mapped){
 		struct ath12k_tx_request request={.raw=true,
-			.cipher=(get32(skb->data)&IEEE80211_FCTL_PROTECTED)?7:0,
+			.cipher=(get32(skb->data)&IEEE80211_FCTL_PROTECTED)?6:7,
 			.pdev=r->pdev,.lmac=r->lmac,.tid=16,
 			.ast=r->peer.ast,.hash=r->peer.hash&15};
 		error=ath12k_transport_tx(r->ar,&request,skb->data,skb->len);
