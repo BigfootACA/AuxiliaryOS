@@ -46,6 +46,7 @@ typedef struct qcom_scm_desc{
 	uint32_t arginfo;
 	uint64_t args[QCOM_SCM_MAX_ARGS];
 	uint32_t owner;
+	bool no_retry;
 }qcom_scm_desc;
 
 typedef struct qcom_scm_res{
@@ -150,6 +151,8 @@ typedef struct qcom_scm_pas_context{
 #define QCOM_SCM_SVC_ES                      0x10U
 #define QCOM_SCM_ES_INVALIDATE_ICE_KEY       0x03U
 #define QCOM_SCM_ES_CONFIG_SET_ICE_KEY       0x04U
+#define QCOM_SCM_ES_CONFIG_SET_ICE_KEY_V2    0x05U
+#define QCOM_SCM_ES_CLEAR_ICE_KEY            0x06U
 #define QCOM_SCM_ES_DERIVE_SW_SECRET         0x07U
 #define QCOM_SCM_ES_GENERATE_ICE_KEY         0x08U
 #define QCOM_SCM_ES_PREPARE_ICE_KEY          0x09U
@@ -236,6 +239,9 @@ extern int qcom_scm_iommu_set_pt_format(
 );
 extern int qcom_scm_qsmmu500_wait_safe_toggle(bool enable);
 extern bool qcom_scm_ice_available(void);
+extern bool qcom_scm_ice_wrapped_available(void);
+extern int qcom_scm_ice_set_wrapped_key(uint32_t index,const uint8_t*key,size_t size,bool*retained);
+extern int qcom_scm_ice_clear_wrapped_key(uint32_t index);
 extern int qcom_scm_ice_invalidate_key(uint32_t index);
 extern int qcom_scm_ice_set_key(
 	uint32_t index,const uint8_t*key,size_t key_size,

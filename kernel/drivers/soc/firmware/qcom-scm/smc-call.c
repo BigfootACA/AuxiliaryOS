@@ -103,7 +103,7 @@ static void qcom_scm_fill_resume(qcom_scm_smccc_args*resume,uint32_t call_contex
 
 static int qcom_scm_smccc_do(
 	qcom_scm_smccc_args*call,arm_smccc_res*result,bool atomic,
-	const qcom_scm_test_transport*transport
+	bool no_retry,const qcom_scm_test_transport*transport
 ){
 	qcom_scm_smccc_args resume;
 	qcom_scm_smccc_args*current=call;
@@ -131,7 +131,7 @@ static int qcom_scm_smccc_do(
 		mutex_unlock(&qcom_scm_call_lock);
 		if(r)return r;
 		if((int64_t)result->a0!=QCOM_SCM_V2_EBUSY)break;
-		if(retry++>=QCOM_SCM_EBUSY_MAX_RETRIES)break;
+		if(no_retry||retry++>=QCOM_SCM_EBUSY_MAX_RETRIES)break;
 		if(transport){
 			if(!transport->sleep)return ENOTSUP;
 			transport->sleep(transport->context,QCOM_SCM_EBUSY_WAIT_MS);
@@ -189,7 +189,7 @@ int qcom_scm_smc_call_with_transport(
 		else dma_sync_single_for_device(dev,extended_dma,extended_size,DMA_TO_DEVICE);
 		call.args[5]=extended_dma;
 	}
-	r=qcom_scm_smccc_do(&call,&smc_result,atomic,transport);
+	r=qcom_scm_smccc_do(&call,&smc_result,atomic,desc->no_retry,transport);
 	if(r)goto out;
 	if(res){
 		res->result[0]=smc_result.a1;

@@ -142,7 +142,8 @@ int qcom_ice_check_supported(qcom_ice*ice){
 		return ENOTSUP;
 	}
 	/* HWKM and legacy key programming are mutually exclusive. */
-	ice->use_hwkm=qcom_ice_use_wrapped_keys&&ice->hwkm_version&&qcom_scm_has_wrapped_key_support();
+	ice->use_hwkm=qcom_ice_use_wrapped_keys&&ice->hwkm_version==QCOM_ICE_HWKM_V2&&
+		qcom_scm_has_wrapped_key_support()&&qcom_scm_ice_wrapped_available();
 	if(ice->use_hwkm&&!qcom_ice_range_valid(ice,0,QCOM_ICE_HWKM_MIN_LENGTH)){
 		dev_warn(ice->dev,"ICE register resource is too small for HWKM");
 		return ERANGE;
@@ -171,15 +172,23 @@ static int qcom_ice_wait_bist(qcom_ice*ice){
 	expected=QCOM_ICE_HWKM_KT_CLEAR_DONE|QCOM_ICE_HWKM_BOOT_LIST0_DONE|QCOM_ICE_HWKM_BOOT_LIST1_DONE|
 		QCOM_ICE_HWKM_CRYPTO_BIST_DONE(ice->hwkm_version)|QCOM_ICE_HWKM_BIST_DONE(ice->hwkm_version);
 	status=qcom_ice_read(ice,QCOM_ICE_REG_HWKM_TZ_KM_STATUS);
-	if(status!=expected)
-		dev_warn(ice->dev,"HWKM BIST status is 0x%08x, expected 0x%08x",status,expected);
+	if(status!=expected){
+		dev_warn(ice->dev,"HWKM self-test status is 0x%08x, expected 0x%08x",status,expected);
+		return EIO;
+	}
 	return 0;
 }
 
 static int qcom_ice_hwkm_init(qcom_ice*ice){
 	uint32_t value;
 	if(!ice->use_hwkm)return 0;
+	ice->hwkm_initialized=false;
+	if(ice->wrapped_retained)return EBUSY;
 	if(!qcom_ice_range_valid(ice,0,QCOM_ICE_HWKM_MIN_LENGTH))return ERANGE;
+	ice->hwkm_ip_version=qcom_ice_read(ice,QCOM_ICE_REG_HWKM_VERSION);
+	if(ice->hwkm_version!=QCOM_ICE_HWKM_V2||ice->hwkm_ip_version>>24!=2U)return ENOTSUP;
+	dev_info(ice->dev,"HWKM IPCAT_VERSION=%#x translation_offset=%u",ice->hwkm_ip_version,
+		ice->hwkm_ip_version>>16==0x0200U?10U:0U);
 	if(ice->hwkm_version==QCOM_ICE_HWKM_V2){
 		value=qcom_ice_read(ice,QCOM_ICE_REG_CONTROL)&~QCOM_ICE_LEGACY_MODE_ENABLED;
 		qcom_ice_write(ice,QCOM_ICE_REG_CONTROL,value);
@@ -192,7 +201,6 @@ static int qcom_ice_hwkm_init(qcom_ice*ice){
 		qcom_ice_write(ice,QCOM_ICE_REG_HWKM_BBAC0+i*sizeof(uint32_t),UINT32_MAX);
 	qcom_ice_write(ice,QCOM_ICE_REG_HWKM_IRQ_STATUS,QCOM_ICE_HWKM_CLEAR_RESPONSE_FIFO);
 	mem_barrier();
-	ice->hwkm_initialized=true;
 	return 0;
 }
 
@@ -212,6 +220,7 @@ int qcom_ice_enable(qcom_ice*ice){
 	(void)qcom_ice_read(ice,QCOM_ICE_REG_ADVANCED_CONTROL);
 	usleep(5);
 	if((r=qcom_ice_hwkm_init(ice))==0)r=qcom_ice_wait_bist(ice);
+	if(!r&&ice->use_hwkm)ice->hwkm_initialized=true;
 	if(r&&!was_enabled){
 		qcom_ice_disable_clocks(ice);
 		ice->hwkm_initialized=false;
@@ -227,6 +236,7 @@ int qcom_ice_resume(qcom_ice*ice){
 	was_enabled=ice->clocks_enabled;
 	if((r=qcom_ice_enable_clocks(ice))!=0)return r;
 	if((r=qcom_ice_hwkm_init(ice))==0)r=qcom_ice_wait_bist(ice);
+	if(!r&&ice->use_hwkm)ice->hwkm_initialized=true;
 	if(r&&!was_enabled){
 		qcom_ice_disable_clocks(ice);
 		ice->hwkm_initialized=false;
@@ -242,14 +252,25 @@ int qcom_ice_suspend(qcom_ice*ice){
 }
 
 int qcom_ice_translate_slot(const qcom_ice*ice,unsigned slot,uint32_t*translated){
+	unsigned offset;
 	if(unlikely(!ice||!translated))return EINVAL;
 	if(ice->hwkm_version==QCOM_ICE_HWKM_V1){
 		*translated=slot;
 		return 0;
 	}
 	if(ice->hwkm_version!=QCOM_ICE_HWKM_V2)return ENOTSUP;
-	if(unlikely(slot>UINT32_MAX/2U))return EOVERFLOW;
-	*translated=(uint32_t)slot*2U;
+	if(!ice->hwkm_initialized||ice->hwkm_ip_version>>24!=2U)return EAGAIN;
+	offset=ice->hwkm_ip_version>>16==0x0200U?10U:0U;
+	if(unlikely(slot>(UINT32_MAX-offset)/2U))return EOVERFLOW;
+	*translated=(uint32_t)slot*2U+offset;
+	return 0;
+}
+
+int qcom_ice_disable_slot(qcom_ice*ice,unsigned slot){
+	if(!ice||slot>(SIZE_MAX-QCOM_ICE_REG_CRYPTOCFG_BASE)/QCOM_ICE_REG_CRYPTOCFG_SIZE||
+		!qcom_ice_range_valid(ice,QCOM_ICE_REG_CRYPTOCFG(slot),sizeof(uint32_t)))return ERANGE;
+	qcom_ice_write(ice,QCOM_ICE_REG_CRYPTOCFG(slot),0);
+	mem_barrier();
 	return 0;
 }
 
@@ -260,6 +281,8 @@ static int qcom_ice_program_wrapped(qcom_ice*ice,unsigned slot,const blk_crypto_
 	int r;
 	if(!ice->use_hwkm)return ENOTSUP;
 	if(!ice->hwkm_initialized)return EAGAIN;
+	if(ice->wrapped_retained)return EBUSY;
+	if(key->size!=QCOM_ICE_HWKM_WRAPPED_KEY_SIZE_V2||!ice->wrapped_ops||!ice->wrapped_ops->set)return EINVAL;
 	if(unlikely(key->crypto_cfg.data_unit_size<512U||key->crypto_cfg.data_unit_size%512U))return EINVAL;
 	data_units=key->crypto_cfg.data_unit_size/512U;
 	if(unlikely(data_units>UINT8_MAX))return ERANGE;
@@ -267,14 +290,15 @@ static int qcom_ice_program_wrapped(qcom_ice*ice,unsigned slot,const blk_crypto_
 	if(!qcom_ice_range_valid(ice,QCOM_ICE_REG_CRYPTOCFG(slot),sizeof(uint32_t)))return ERANGE;
 	if((r=qcom_ice_translate_slot(ice,slot,&translated))!=0)return r;
 	qcom_ice_write(ice,QCOM_ICE_REG_CRYPTOCFG(slot),0);
-	r=qcom_scm_ice_set_key(
-		translated,key->bytes,key->size,QCOM_SCM_ICE_CIPHER_AES_256_XTS,data_units
-	);
-	if(r)return r;
+	mem_barrier();
+	r=ice->wrapped_ops->set(ice->wrapped_data,translated,key->bytes,key->size,&ice->wrapped_retained);
+	dev_info(ice->dev,"wrapped program slot=%u HWKM_slot=%u bytes=%u unit=%u r=%d retained=%u",
+		slot,translated,key->size,key->crypto_cfg.data_unit_size,r,ice->wrapped_retained);
+	if(r||ice->wrapped_retained)return r?:EBUSY;
 	config=QCOM_ICE_HWKM_CFG_ENABLE|(QCOM_SCM_ICE_CIPHER_AES_256_XTS<<8)|data_units;
 	qcom_ice_write(ice,QCOM_ICE_REG_CRYPTOCFG(slot),config);
-	(void)qcom_ice_read(ice,QCOM_ICE_REG_CRYPTOCFG(slot));
-	return 0;
+	mem_barrier();
+	return qcom_ice_read(ice,QCOM_ICE_REG_CRYPTOCFG(slot))==config?0:EIO;
 }
 
 int qcom_ice_program_key(qcom_ice*ice,unsigned slot,const blk_crypto_key*key){

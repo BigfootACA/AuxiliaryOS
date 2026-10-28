@@ -58,6 +58,7 @@
 #define QCOM_ICE_HWKM_CFG_ENABLE            BIT(31)
 
 #define QCOM_ICE_HWKM_OFFSET                0x8000U
+#define QCOM_ICE_REG_HWKM_VERSION           QCOM_ICE_HWKM_OFFSET
 #define QCOM_ICE_REG_HWKM_TZ_KM_CTL         (QCOM_ICE_HWKM_OFFSET+0x1000U)
 #define QCOM_ICE_HWKM_DISABLE_CRC_CHECKS    (BIT(1)|BIT(2))
 #define QCOM_ICE_HWKM_V1_LEGACY_MODE        BIT(5)
@@ -75,6 +76,11 @@
 #define QCOM_ICE_BIST_TIMEOUT_US            5000U
 #define QCOM_ICE_BIST_POLL_US               50U
 
+typedef struct qcom_ice_wrapped_ops{
+	int(*set)(void*data,uint32_t index,const uint8_t*key,size_t size,bool*retained);
+	int(*clear)(void*data,uint32_t index);
+}qcom_ice_wrapped_ops;
+
 struct qcom_ice{
 	device*dev;
 	uint8_t*base;
@@ -84,6 +90,9 @@ struct qcom_ice{
 	spinlock lock;
 	unsigned users;
 	uint8_t hwkm_version;
+	uint32_t hwkm_ip_version;
+	const qcom_ice_wrapped_ops*wrapped_ops;
+	void*wrapped_data;
 	bool provider;
 	bool ready;
 	bool removing;
@@ -92,7 +101,10 @@ struct qcom_ice{
 	bool key_programming_available;
 	bool use_hwkm;
 	bool hwkm_initialized;
+	bool wrapped_retained;
 };
+
+extern const qcom_ice_wrapped_ops qcom_ice_wrapped_native_ops;
 
 extern void qcom_ice_secure_clear(void*buffer,size_t size);
 extern device_mem*qcom_ice_named_resource(device*dev,const char*name);
@@ -101,5 +113,6 @@ extern void qcom_ice_put_clocks(qcom_ice*ice);
 extern int qcom_ice_check_supported(qcom_ice*ice);
 extern int qcom_ice_get_reference(qcom_ice*ice);
 extern int qcom_ice_translate_slot(const qcom_ice*ice,unsigned slot,uint32_t*translated);
+extern int qcom_ice_disable_slot(qcom_ice*ice,unsigned slot);
 
 #endif

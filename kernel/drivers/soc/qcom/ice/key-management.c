@@ -4,6 +4,18 @@
 #define TAG "qcom-ice"
 #include"qcom-ice.h"
 
+static int native_set(void*data,uint32_t index,const uint8_t*key,size_t size,bool*retained){
+	(void)data;
+	return qcom_scm_ice_set_wrapped_key(index,key,size,retained);
+}
+
+static int native_clear(void*data,uint32_t index){
+	(void)data;
+	return qcom_scm_ice_clear_wrapped_key(index);
+}
+
+const qcom_ice_wrapped_ops qcom_ice_wrapped_native_ops={.set=native_set,.clear=native_clear};
+
 int qcom_ice_evict_key(qcom_ice*ice,unsigned slot){
 	uint32_t translated=slot;
 	int r;
@@ -11,8 +23,14 @@ int qcom_ice_evict_key(qcom_ice*ice,unsigned slot){
 	if(unlikely(!ice->key_programming_available))return ENOTSUP;
 	if(unlikely(!ice->clocks_enabled))return EAGAIN;
 	if(ice->use_hwkm){
+		if(ice->wrapped_retained)return EBUSY;
 		if(!ice->hwkm_initialized)return EAGAIN;
+		if(!ice->wrapped_ops||!ice->wrapped_ops->clear)return ENOTSUP;
 		if((r=qcom_ice_translate_slot(ice,slot,&translated))!=0)return r;
+		if((r=qcom_ice_disable_slot(ice,slot)))return r;
+		r=ice->wrapped_ops->clear(ice->wrapped_data,translated);
+		dev_info(ice->dev,"wrapped clear slot=%u HWKM_slot=%u r=%d",slot,translated,r);
+		return r;
 	}
 	return qcom_scm_ice_invalidate_key(translated);
 }
@@ -102,6 +120,7 @@ static int qcom_ice_initialize(qcom_ice*ice,device*dev,device_mem*resource,bool 
 	memzero(ice,sizeof(*ice));
 	spinlock_init(&ice->lock);
 	ice->dev=dev;
+	ice->wrapped_ops=&qcom_ice_wrapped_native_ops;
 	ice->base=(uint8_t*)(uintn_t)resource->base;
 	ice->length=(size_t)resource->length;
 	ice->provider=provider;
@@ -116,7 +135,7 @@ static int qcom_ice_initialize(qcom_ice*ice,device*dev,device_mem*resource,bool 
 		return r;
 	}
 	ice->hardware_supported=true;
-	ice->key_programming_available=qcom_scm_ice_available();
+	ice->key_programming_available=ice->use_hwkm||qcom_scm_ice_available();
 	ice->ready=true;
 	return qcom_ice_suspend(ice);
 }
