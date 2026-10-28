@@ -193,10 +193,6 @@ int regulator_set_load(regulator *reg, int load_uA)
 	if (r)
 		return r;
 	ops = reg->rdev->desc->ops;
-	if (!ops || !ops->get_optimum_mode || !ops->set_mode) {
-		r = ENOTSUP;
-		goto out;
-	}
 	if (reg->load_uA > reg->rdev->load_uA) {
 		r = EIO;
 		goto out;
@@ -207,6 +203,14 @@ int regulator_set_load(regulator *reg, int load_uA)
 		goto out;
 	}
 	total += load_uA;
+	if (ops && ops->set_load) {
+		r = ops->set_load(reg->rdev, total);
+		goto done;
+	}
+	if (!ops || !ops->get_optimum_mode || !ops->set_mode) {
+		r = ENOTSUP;
+		goto out;
+	}
 	output_uV = reg->rdev->desc->fixed_uV ? (int)reg->rdev->desc->fixed_uV : 0;
 	if (ops->get_voltage_sel) {
 		int selector = ops->get_voltage_sel(reg->rdev);
@@ -228,6 +232,7 @@ int regulator_set_load(regulator *reg, int load_uA)
 	}
 	mode = ops->get_optimum_mode(reg->rdev, input_uV, output_uV, total);
 	r = mode ? ops->set_mode(reg->rdev, mode) : EINVAL;
+done:
 	if (!r) {
 		reg->rdev->load_uA = total;
 		reg->load_uA = load_uA;

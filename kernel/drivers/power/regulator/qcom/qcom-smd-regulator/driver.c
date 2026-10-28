@@ -10,6 +10,7 @@
 #include<kernel/core/driver.h>
 #include"smd-regulator.h"
 #include"pm8916.h"
+#include"pm8998.h"
 
 static int smd_regulator_probe(device*dev){
 	return qcom_smd_regulator_core_probe(dev);
@@ -21,6 +22,8 @@ static int smd_regulator_remove(device*dev){
 
 static of_match smd_regulator_of_match[]={
 	{"qcom,rpm-pm8916-regulators",(void*)&pm8916_regulator_table},
+	{"qcom,rpm-pm8998-regulators",(void*)&pm8998_regulator_table},
+	{"qcom,rpm-pmi8998-regulators",(void*)&pmi8998_regulator_table},
 	{NULL,NULL},
 };
 

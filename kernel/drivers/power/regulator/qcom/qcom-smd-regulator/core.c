@@ -66,6 +66,11 @@ static int smd_regulator_write_active(struct qcom_smd_regulator*vreg){
 		req[count].nbytes=sizeof(uint32_t);
 		req[count++].value=(uint32_t)vreg->uV;
 	}
+	if(vreg->load_updated&&vreg->enabled){
+		req[count].key=SMD_REG_KEY_MA;
+		req[count].nbytes=sizeof(uint32_t);
+		req[count++].value=vreg->load/1000U;
+	}
 	if(!count)return 0;
 	for(size_t i=0;i<count;i++){
 		smd_regulator_put32((uint8_t*)&req[i].key,req[i].key);
@@ -78,6 +83,7 @@ static int smd_regulator_write_active(struct qcom_smd_regulator*vreg){
 	if(!r){
 		vreg->enabled_updated=false;
 		vreg->uv_updated=false;
+		vreg->load_updated=false;
 	}
 	return r;
 }
@@ -135,6 +141,18 @@ static int smd_regulator_set_voltage_sel(regulator_dev*rdev,unsigned selector){
 	return r;
 }
 
+static int smd_regulator_set_load(regulator_dev*rdev,int load_uA){
+	struct qcom_smd_regulator*vreg=regulator_get_drvdata(rdev);
+	uint32_t old_load;
+	int r;
+	if(unlikely(!vreg)||load_uA<0)return EINVAL;
+	old_load=vreg->load;
+	vreg->load=(uint32_t)load_uA;
+	vreg->load_updated=true;
+	if((r=smd_regulator_write_active(vreg)))vreg->load=old_load;
+	return r;
+}
+
 const regulator_ops smd_regulator_voltage_ops={
 	.enable=smd_regulator_enable,
 	.disable=smd_regulator_disable,
@@ -142,6 +160,22 @@ const regulator_ops smd_regulator_voltage_ops={
 	.list_voltage=smd_regulator_list_voltage,
 	.get_voltage_sel=smd_regulator_get_voltage_sel,
 	.set_voltage_sel=smd_regulator_set_voltage_sel,
+	.set_load=smd_regulator_set_load,
+};
+
+const regulator_ops smd_regulator_bob_ops={
+	.enable=smd_regulator_enable,
+	.disable=smd_regulator_disable,
+	.is_enabled=smd_regulator_is_enabled,
+	.list_voltage=smd_regulator_list_voltage,
+	.get_voltage_sel=smd_regulator_get_voltage_sel,
+	.set_voltage_sel=smd_regulator_set_voltage_sel,
+};
+
+const regulator_ops smd_regulator_switch_ops={
+	.enable=smd_regulator_enable,
+	.disable=smd_regulator_disable,
+	.is_enabled=smd_regulator_is_enabled,
 };
 
 static const struct smd_regulator_hw*smd_regulator_find(
@@ -158,8 +192,12 @@ static const struct smd_regulator_hw*smd_regulator_find(
 }
 
 static bool smd_regulator_hw_valid(const struct smd_regulator_hw*hw){
-	if(!hw||!hw->name||!*hw->name||!hw->ranges||!hw->num_ranges||
-	   !hw->n_voltages)return false;
+	if(!hw||!hw->name||!*hw->name)return false;
+	if(hw->kind==SMD_REG_KIND_SWITCH)
+		return !hw->ranges&&!hw->num_ranges&&!hw->n_voltages;
+	if(hw->kind!=SMD_REG_KIND_VOLTAGE&&hw->kind!=SMD_REG_KIND_BOB)
+		return false;
+	if(!hw->ranges||!hw->num_ranges||!hw->n_voltages)return false;
 	for(size_t i=0;i<hw->num_ranges;i++){
 		const struct smd_regulator_range*range=&hw->ranges[i];
 		if(range->min_sel>range->max_sel||range->max_sel>=hw->n_voltages)
@@ -248,24 +286,43 @@ int qcom_smd_regulator_core_probe(device*dev){
 		vreg->dev=dev;
 		vreg->rpm=rpm;
 		vreg->hw=hw;
-		/*
-		 * The framework asks for the current selector before every write.
-		 * Publish the first selector as the cached state until a request
-		 * replaces it; nothing is sent until the rail is enabled.
-		 */
-		vreg->selector=0;
-		vreg->uV=smd_regulator_lookup_voltage(hw,0);
-		if(vreg->uV<0){
-			r=vreg->uV;
-			smd_regulator_destroy(vreg);
-			goto fail;
+		vreg->desc.supply_name=hw->supply;
+		vreg->desc.name=hw->name;
+		switch(hw->kind){
+			case SMD_REG_KIND_SWITCH:
+				vreg->desc.ops=&smd_regulator_switch_ops;
+				vreg->selector=-1;
+				break;
+			case SMD_REG_KIND_BOB:
+				vreg->desc.ops=&smd_regulator_bob_ops;
+				vreg->desc.n_voltages=hw->n_voltages;
+				vreg->selector=0;
+				vreg->uV=smd_regulator_lookup_voltage(hw,0);
+				if(vreg->uV<0){
+					r=vreg->uV;
+					smd_regulator_destroy(vreg);
+					goto fail;
+				}
+				break;
+			default:
+				vreg->desc.ops=&smd_regulator_voltage_ops;
+				vreg->desc.n_voltages=hw->n_voltages;
+				/*
+				 * The framework asks for the current selector
+				 * before every write. Publish the first
+				 * selector as the cached state until a request
+				 * replaces it; nothing is sent until the rail
+				 * is enabled.
+				 */
+				vreg->selector=0;
+				vreg->uV=smd_regulator_lookup_voltage(hw,0);
+				if(vreg->uV<0){
+					r=vreg->uV;
+					smd_regulator_destroy(vreg);
+					goto fail;
+				}
+				break;
 		}
-		vreg->desc=(regulator_desc){
-			.name=hw->name,
-			.supply_name=hw->supply,
-			.ops=&smd_regulator_voltage_ops,
-			.n_voltages=hw->n_voltages,
-		};
 		memzero(&config,sizeof(config));
 		config.dev=dev;
 		config.of_node=&child;

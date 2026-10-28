@@ -137,8 +137,64 @@ static void smd_test_tables(void){
 	      smd_test_range(hw,0,1750000,0,127,12500),
 		"l18 is the PLDO range with its shared supply");
 	check(!smd_test_match("qcom,pm8998-rpmh-regulators")&&
-	      !smd_test_match("qcom,rpm-pm8998-regulators"),
-		"do not claim unrelated PMIC regulator bindings");
+	      !smd_test_match("qcom,rpm-pm8005-regulators"),
+		"do not claim RPMh or unrelated PMIC regulator bindings");
+
+	match=smd_test_match("qcom,rpm-pm8998-regulators");
+	table=match?match->data:NULL;
+	check(match&&table&&table->num_rails==43,
+		"PM8998 exposes 13 SMPS, 28 LDO and two switch rails");
+	if(table&&table->num_rails==43){
+		check(!strcmp(table->rails[0].name,"s1")&&
+		      !strcmp(table->rails[12].name,"s13")&&
+		      !strcmp(table->rails[13].name,"l1")&&
+		      !strcmp(table->rails[40].name,"l28")&&
+		      !strcmp(table->rails[41].name,"lvs1")&&
+		      !strcmp(table->rails[42].name,"lvs2"),
+			"PM8998 keeps the mainline rail order");
+		hw=smd_test_hw(table,"s1");
+		check(hw&&hw->kind==SMD_REG_KIND_VOLTAGE&&
+		      hw->resource_type==SMD_REG_RESOURCE_SMPA&&
+		      hw->resource_id==1&&hw->n_voltages==259&&
+		      smd_test_range(hw,0,320000,0,258,4000),
+			"s1 is the PM8998 fast SMPS range");
+		hw=smd_test_hw(table,"s3");
+		check(hw&&hw->n_voltages==216&&
+		      smd_test_range(hw,0,320000,0,215,8000),
+			"s3 is the PM8998 high-current SMPS range");
+		hw=smd_test_hw(table,"l1");
+		check(hw&&hw->resource_type==SMD_REG_RESOURCE_LDOA&&
+		      hw->resource_id==1&&hw->n_voltages==128&&
+		      !strcmp(hw->supply,"vdd_l1_l27")&&
+		      smd_test_range(hw,0,312000,0,127,8000),
+			"l1 is the PM8998 NLDO range");
+		hw=smd_test_hw(table,"l6");
+		check(hw&&hw->n_voltages==256&&
+		      smd_test_range(hw,0,1664000,0,255,8000),
+			"l6 is the PM8998 PLDO range");
+		hw=smd_test_hw(table,"l7");
+		check(hw&&hw->n_voltages==128&&
+		      smd_test_range(hw,0,1256000,0,127,8000),
+			"l7 is the PM8998 low-voltage PLDO range");
+		hw=smd_test_hw(table,"lvs1");
+		check(hw&&hw->kind==SMD_REG_KIND_SWITCH&&
+		      hw->resource_type==SMD_REG_RESOURCE_VSA&&
+		      hw->resource_id==1&&!hw->n_voltages&&
+		      !strcmp(hw->supply,"vdd_lvs1_lvs2"),
+			"lvs1 is a VSA switch with no voltage selector");
+	}
+
+	match=smd_test_match("qcom,rpm-pmi8998-regulators");
+	table=match?match->data:NULL;
+	check(match&&table&&table->num_rails==1,
+		"PMI8998 exposes its single BOB rail");
+	hw=table&&table->num_rails==1?&table->rails[0]:NULL;
+	check(hw&&hw->kind==SMD_REG_KIND_BOB&&
+	      hw->resource_type==SMD_REG_RESOURCE_BOBB&&
+	      hw->resource_id==1&&hw->n_voltages==84&&
+	      !strcmp(hw->supply,"vdd_bob")&&
+	      smd_test_range(hw,0,1824000,0,83,32000),
+		"the PMI8998 BOB keeps its BOBB range");
 }
 
 static int smd_test_add_size_cells(smd_test_fixture*fixture,int node){
@@ -147,10 +203,18 @@ static int smd_test_add_size_cells(smd_test_fixture*fixture,int node){
 	return 0;
 }
 
+static int smd_test_init_compatible(smd_test_fixture*,const char*);
+
 static int smd_test_init(smd_test_fixture*fixture){
+	return smd_test_init_compatible(fixture,"qcom,rpm-pm8916-regulators");
+}
+
+static int smd_test_init_compatible(
+	smd_test_fixture*fixture,const char*compatible
+){
 	int root;
 	memset(fixture,0,sizeof(*fixture));
-	fixture->match=smd_test_match("qcom,rpm-pm8916-regulators");
+	fixture->match=smd_test_match(compatible);
 	if(!fixture->match||!fixture->match->data)return ENOENT;
 	if(fdt_create_empty_tree(fixture->storage,
 	   sizeof(fixture->storage))!=0)return ENOMEM;
@@ -568,11 +632,139 @@ static void smd_test_failures(void){
 	smd_test_cleanup(fixture,0);
 }
 
+static void smd_test_pm8998(void){
+	smd_test_fixture*fixture=&smd_test_fixture_b;
+	regulator *s1a=NULL,*s1b=NULL,*lvs1=NULL,*bob=NULL;
+	const qcom_smd_rpm_fake_transfer*transfer;
+	int r;
+
+	r=smd_test_init_compatible(fixture,"qcom,rpm-pm8998-regulators");
+	check(r==0,"build the PM8998 regulator fixture");
+	if(!r)r=smd_test_add_rail(fixture,"s1","vdd-s1");
+	if(!r)r=smd_test_add_rail(fixture,"lvs1","vdd-lvs1");
+	check(r==0,"add PM8998 SMPS and switch rails");
+	if(!r)r=smd_test_attach_rpm(fixture,0);
+	if(!r)r=smd_test_probe(fixture);
+	check(r==0,"probe the PM8998 regulator provider");
+	if(r)goto out;
+
+	s1a=regulator_get(&fixture->consumer_dev,"vdd-s1");
+	s1b=regulator_get(&fixture->consumer_dev,"vdd-s1");
+	lvs1=regulator_get(&fixture->consumer_dev,"vdd-lvs1");
+	check(s1a&&s1b&&lvs1,"resolve two S1 consumers and the LVS switch");
+	if(!s1a||!s1b||!lvs1)goto out;
+	check(regulator_count_voltages(lvs1)==0&&
+	      regulator_list_voltage(lvs1,0)==EINVAL&&
+	      regulator_set_voltage(lvs1,1800000,1800000)==EINVAL,
+		"a switch rail exposes no voltage selectors");
+	check(regulator_set_load(lvs1,1000)==ENOTSUP,
+		"a switch rail reports load unsupported");
+	check(regulator_enable(lvs1)==0&&
+	      smd_test_switch(smd_test_transfer(fixture,0),
+		SMD_REG_RESOURCE_VSA,1,true),
+		"the PM8998 switch enables its VSA resource");
+	check(regulator_disable(lvs1)==0,
+		"disable the PM8998 switch");
+
+	qcom_smd_rpm_fake_reset(&smd_test_rpm[0]);
+	check(regulator_enable(s1a)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==1,
+		"enable S1 with one consumer");
+	check(regulator_enable(s1b)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==1,
+		"a second consumer shares the enabled rail");
+	check(regulator_set_load(s1a,100000)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==2,
+		"the first consumer sends a milliampere request");
+	transfer=smd_test_transfer(fixture,1);
+	check(transfer&&transfer->count==12&&
+	      transfer->resource_type==SMD_REG_RESOURCE_SMPA&&
+	      transfer->resource_id==1&&
+	      smd_test_kvp(transfer,0,SMD_REG_KEY_MA,100),
+		"100000 uA becomes a 100 mA KVP");
+	check(regulator_set_load(s1b,200000)==0,
+		"the second consumer adds its own load");
+	transfer=smd_test_transfer(fixture,2);
+	check(transfer&&smd_test_kvp(transfer,0,SMD_REG_KEY_MA,300),
+		"two consumers aggregate to 300 mA");
+	check(regulator_set_load(s1a,0)==0,
+		"the first consumer drops its load");
+	transfer=smd_test_transfer(fixture,3);
+	check(transfer&&smd_test_kvp(transfer,0,SMD_REG_KEY_MA,200),
+		"dropping one load leaves the other consumer's 200 mA");
+
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],EIO);
+	check(regulator_set_load(s1b,50000)==EIO&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==4,
+		"a failed load write is reported");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],0);
+	check(regulator_set_load(s1b,50000)==0,
+		"retry the failed load write");
+	transfer=smd_test_transfer(fixture,4);
+	check(transfer&&smd_test_kvp(transfer,0,SMD_REG_KEY_MA,50),
+		"the retry keeps the aggregate consistent at 50 mA");
+
+	check(regulator_disable(s1a)==0&&regulator_disable(s1b)==0,
+		"disable both S1 consumers");
+	qcom_smd_rpm_fake_reset(&smd_test_rpm[0]);
+	check(regulator_set_load(s1a,400000)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==0,
+		"cache a disabled load without an RPM write");
+	check(regulator_enable(s1a)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==1,
+		"enable flushes the cached load");
+	transfer=smd_test_transfer(fixture,0);
+	check(transfer&&transfer->count==24&&
+	      smd_test_kvp(transfer,0,SMD_REG_KEY_SWEN,1)&&
+	      smd_test_kvp(transfer,1,SMD_REG_KEY_MA,450),
+		"the enable carries swen and the 450 mA aggregate");
+	check(regulator_disable(s1a)==0,
+		"disable the reloaded S1 rail");
+
+out:
+	if(s1a)regulator_put(s1a);
+	if(s1b)regulator_put(s1b);
+	if(lvs1)regulator_put(lvs1);
+	smd_test_cleanup(fixture,0);
+
+	r=smd_test_init_compatible(fixture,"qcom,rpm-pmi8998-regulators");
+	check(r==0,"build the PMI8998 BOB fixture");
+	if(!r)r=smd_test_add_rail(fixture,"bob","vdd-bob");
+	if(!r)r=smd_test_attach_rpm(fixture,0);
+	if(!r)r=smd_test_probe(fixture);
+	check(r==0,"probe the PMI8998 regulator provider");
+	if(r)goto bob_out;
+	bob=regulator_get(&fixture->consumer_dev,"vdd-bob");
+	check(bob&&regulator_count_voltages(bob)==84&&
+	      regulator_list_voltage(bob,0)==1824000&&
+	      regulator_list_voltage(bob,83)==4480000,
+		"the PMI8998 BOB maps its full selector range");
+	check(bob&&regulator_set_load(bob,1000)==ENOTSUP,
+		"the BOB reports load unsupported");
+	check(bob&&regulator_enable(bob)==0&&
+	      smd_test_switch(smd_test_transfer(fixture,0),
+		SMD_REG_RESOURCE_BOBB,1,true),
+		"the BOB enables the BOBB resource");
+	check(bob&&regulator_set_voltage(bob,1952000,1952000)==0,
+		"the BOB accepts a new voltage");
+	transfer=smd_test_transfer(fixture,1);
+	check(transfer&&smd_test_kvp(transfer,0,SMD_REG_KEY_UV,1952000)&&
+	      regulator_get_voltage(bob)==1952000,
+		"the BOB sends its voltage as a uv KVP");
+	check(bob&&regulator_disable(bob)==0,
+		"disable the PMI8998 BOB");
+
+bob_out:
+	if(bob)regulator_put(bob);
+	smd_test_cleanup(fixture,0);
+}
+
 static int qcom_smd_regulator_selftest(void){
 	smd_test_tables();
 	smd_test_behavior();
 	smd_test_autostart();
 	smd_test_failures();
+	smd_test_pm8998();
 	log_info("Qualcomm RPM-SMD regulator self test: %u passed, %u failed",
 		smd_test_passed,smd_test_failed);
 	return smd_test_failed?EIO:0;

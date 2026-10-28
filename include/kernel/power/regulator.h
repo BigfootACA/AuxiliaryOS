@@ -58,6 +58,8 @@ struct regulator_ops{
 	int(*set_voltage_sel)(regulator_dev*rdev,unsigned selector);
 	int(*get_current_limit)(regulator_dev*rdev);
 	int(*set_current_limit)(regulator_dev*rdev,int min_uA,int max_uA);
+	/* Optional: apply the aggregated load of all consumers directly. */
+	int(*set_load)(regulator_dev*rdev,int load_uA);
 	int(*set_mode)(regulator_dev*rdev,unsigned mode);
 	unsigned(*get_mode)(regulator_dev*rdev);
 	unsigned(*get_optimum_mode)(
