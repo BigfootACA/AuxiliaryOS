@@ -24,15 +24,15 @@ static void dwc3_ep0_handle_setup_event(dwc3_gadget*g){
 		return;
 	}
 	mem_barrier();
-	memcpy(&control,g->ep0_trbs,sizeof(control));
+	memcpy(&control,g->control,sizeof(control));
 	if(g->setup_trace_count<12U){
 		dev_info(
 			g->dev,
-			"DWC3 EP0 setup %u: type %#x request %#x value %#x index %#x length %u",
+			"DWC3 EP0 setup %u: type %#x request %#x value %#x index %#x length %u TRB size %#x control %#x",
 			g->setup_trace_count,
 			control.bRequestType,control.bRequest,
 			usb_get_le16(&control.wValue),usb_get_le16(&control.wIndex),
-			usb_get_le16(&control.wLength)
+			usb_get_le16(&control.wLength),g->ep0_trbs[0].size,g->ep0_trbs[0].ctrl
 		);
 		g->setup_trace_count++;
 	}

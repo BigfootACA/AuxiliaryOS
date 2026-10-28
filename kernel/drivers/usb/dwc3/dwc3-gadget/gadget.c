@@ -583,6 +583,10 @@ void dwc3_free_resources(dwc3_gadget*g){
 		dma_free_coherent(g->dma_dev,sizeof(*g->ep0_trbs)*2U,g->ep0_trbs,g->ep0_trbs_dma);
 		g->ep0_trbs=NULL;
 	}
+	if(g->control){
+		dma_free_coherent(g->dma_dev,PAGE_SIZE,g->control,g->control_dma);
+		g->control=NULL;
+	}
 	if(g->event_buffer){
 		dma_free_coherent(g->dma_dev,DWC3_EVENT_BUFFER_SIZE,g->event_buffer,g->event_dma);
 		g->event_buffer=NULL;
@@ -680,11 +684,19 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 		r=ENOMEM;
 		goto fail;
 	}
+	g->control=dma_alloc_coherent(g->dma_dev,PAGE_SIZE,&g->control_dma);
+	if(!g->control){
+		r=ENOMEM;
+		goto fail;
+	}
 	g->setup_buffer=dma_alloc_coherent(g->dma_dev,DWC3_SETUP_BUFFER_SIZE,&g->setup_dma);
 	if(!g->setup_buffer){
 		r=ENOMEM;
 		goto fail;
 	}
+	dev_info(dev,"DWC3 EP0 DMA: coherent %u TRB %#llx SETUP %#llx data %#llx",
+		dma_is_coherent(g->dma_dev),(unsigned long long)g->ep0_trbs_dma,
+		(unsigned long long)g->control_dma,(unsigned long long)g->setup_dma);
 	g->bounce=dma_alloc_coherent(g->dma_dev,DWC3_BOUNCE_SIZE,&g->bounce_dma);
 	if(!g->bounce){
 		r=ENOMEM;

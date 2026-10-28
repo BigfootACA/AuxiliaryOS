@@ -189,7 +189,7 @@ int dwc3_ep0_arm_setup_locked(dwc3_gadget*g){
 	for(unsigned i=0;i<2U;i++)if(g->eps[i].transfer_started)
 		if((r=dwc3_end_transfer_locked(&g->eps[i],true))!=0)return r;
 	dwc3_ep0_clear_trbs_locked(g);
-	dwc3_ep0_prepare_trb_locked(g,0,g->ep0_trbs_dma,sizeof(usb_ctrlrequest),DWC3_TRBCTL_CONTROL_SETUP,false);
+	dwc3_ep0_prepare_trb_locked(g,0,g->control_dma,sizeof(*g->control),DWC3_TRBCTL_CONTROL_SETUP,false);
 	g->ep0_state=DWC3_EP0_SETUP;
 	g->ep0_delayed_status=false;
 	g->ep0_completing_delayed=false;

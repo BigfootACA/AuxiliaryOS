@@ -39,6 +39,7 @@ typedef struct composition_model{
 	uint32_t registers[(DWC3_DEPCMD(MODEL_EPS)+4)/4];
 	uint32_t events[DWC3_EVENT_BUFFER_SIZE/4],cache[DWC3_EVENT_BUFFER_SIZE/4];
 	dwc3_trb ep0[2],rings[MODEL_EPS][DWC3_TRB_COUNT];
+	usb_ctrlrequest control;
 	uint8_t setup[DWC3_SETUP_BUFFER_SIZE],bounce[DWC3_BOUNCE_SIZE];
 	completion event_done,request_returned;
 	completion transfer_ready[MODEL_EPS];
@@ -149,6 +150,7 @@ static void model_init(composition_model*m){
 	g->write_reg=model_write;g->active=true;g->needs_restart=true;g->num_eps=MODEL_EPS;
 	g->snpsid=0x3331190a;g->revision=0x190a;g->hardware_max_speed=USB_SPEED_SUPER;
 	g->address_width=64;g->ep0_trbs=m->ep0;g->ep0_trbs_dma=0x100000;
+	g->control=&m->control;g->control_dma=0x500000;
 	g->setup_buffer=m->setup;g->setup_dma=0x200000;g->bounce=m->bounce;g->bounce_dma=0x300000;
 	g->event_buffer=(uint8_t*)m->events;g->event_cache=(uint8_t*)m->cache;g->event_dma=0x400000;
 	completion_init(&g->event_ready,"usb-model-worker");
@@ -199,7 +201,9 @@ static bool model_event(composition_model*m,uint32_t raw){
 static bool model_control(composition_model*m,usb_ctrlrequest request,uint8_t*data,size_t capacity,size_t*length){
 	dwc3_gadget*g=&m->controller;
 	if(g->ep0_state!=DWC3_EP0_SETUP)return false;
-	memcpy(g->ep0_trbs,&request,sizeof(request));
+	memcpy(g->control,&request,sizeof(request));
+	g->ep0_trbs[0].ctrl&=~DWC3_TRB_CTRL_HWO;
+	g->ep0_trbs[0].size=0;
 	if(!model_event(m,DWC3_DEPEVT_XFERCOMPLETE<<6))return false;
 	if(usb_get_le16(&request.wLength)){
 		if(!g->ep0_request)return false;

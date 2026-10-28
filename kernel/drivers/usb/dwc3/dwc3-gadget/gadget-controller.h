@@ -376,6 +376,8 @@ struct dwc3_gadget{
 	unsigned setup_trace_count;
 	dwc3_trb*ep0_trbs;
 	dma_addr_t ep0_trbs_dma;
+	usb_ctrlrequest*control;
+	dma_addr_t control_dma;
 	dwc3_trb*endpoint_trb_pool;
 	dma_addr_t endpoint_trb_pool_dma;
 	size_t endpoint_trb_pool_size;

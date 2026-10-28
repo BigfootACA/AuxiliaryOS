@@ -3,6 +3,7 @@
 #define TAG "dwc3-events-test"
 #include "../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
 #include <kernel/tests/selftest.h>
+#include <kernel/mm/memory.h>
 #include <kernel/time/timer.h>
 
 struct event_fixture {
@@ -11,6 +12,8 @@ struct event_fixture {
 	uint32_t registers[(DWC3_DCFG1 + 4) / 4];
 	uint32_t buffer[DWC3_EVENT_BUFFER_SIZE / 4];
 	uint32_t cache[DWC3_EVENT_BUFFER_SIZE / 4];
+	fdt tree;
+	uint8_t tree_data[1024];
 };
 
 static struct event_fixture *retained;
@@ -38,6 +41,92 @@ static bool wait_for_position(dwc3_gadget *g, unsigned int position)
 		task_msleep(1);
 	} while (timer_read_milliseconds() < deadline);
 	return false;
+}
+
+static void setup_write(dwc3_gadget *g, unsigned int offset, uint32_t value)
+{
+	if (offset == DWC3_GEVNTCOUNT(0))
+		value = 0;
+	if (offset == DWC3_DEPCMD(0) || offset == DWC3_DEPCMD(1))
+		value = (value & ~DWC3_DEPCMD_CMDACT) | DWC3_DEPCMD_PARAM(1);
+	mmio_write32(g->base + offset, value);
+}
+
+static int setup_payload(struct event_fixture *fixture)
+{
+	dwc3_gadget *g = &fixture->gadget;
+	int r = ENOMEM;
+
+	fixture->tree = fixture->tree_data;
+	r = fdt_create_empty_tree(fixture->tree, sizeof(fixture->tree_data));
+	if (r)
+		return EINVAL;
+	g->dev->of.node = fdt_add_subnode(fixture->tree, 0, "usb");
+	if (g->dev->of.node < 0)
+		return EINVAL;
+	g->dev->of.fdt = &fixture->tree;
+	g->dma_dev = &fixture->dev;
+	check(!dma_is_coherent(g->dma_dev), "exercise noncoherent DT allocation policy");
+	r = ENOMEM;
+	g->ep0_trbs = dma_alloc_coherent(g->dma_dev, 2 * sizeof(dwc3_trb), &g->ep0_trbs_dma);
+	g->control = dma_alloc_coherent(g->dma_dev, PAGE_SIZE, &g->control_dma);
+	g->setup_buffer = dma_alloc_coherent(g->dma_dev, DWC3_SETUP_BUFFER_SIZE, &g->setup_dma);
+	if (!g->ep0_trbs || !g->control || !g->setup_buffer)
+		goto out;
+	check((uintn_t)g->control != mm_phys_to_virt(mm_virt_to_phys((uintn_t)g->control)),
+	      "noncoherent SETUP uses the allocator's uncached CPU alias");
+	check(g->control_dma / PAGE_SIZE != g->ep0_trbs_dma / PAGE_SIZE &&
+	      g->control_dma / PAGE_SIZE != g->setup_dma / PAGE_SIZE &&
+	      !(g->control_dma % PAGE_SIZE), "SETUP payload has a separate aligned coherent page");
+	g->write_reg = setup_write;
+	g->num_eps = 2;
+	g->active = g->running = g->connected = g->bound = true;
+	g->gadget.speed = USB_SPEED_SUPER;
+	g->gadget.state = USB_STATE_DEFAULT;
+	spinlock_init(&g->gadget.state_lock);
+	for (unsigned int i = 0; i < 2; i++) {
+		g->eps[i].gadget = g;
+		g->eps[i].physical = i;
+		g->eps[i].direction_in = i;
+	}
+	r = dwc3_ep0_arm_setup_locked(g);
+	check(!r && g->ep0_trbs[0].bpl == dwc3_dma_low(g->control_dma) &&
+	      g->ep0_trbs[0].bph == dwc3_dma_high(g->control_dma),
+	      "SETUP TRB targets the payload rather than its own descriptor");
+	if (r)
+		goto out;
+	*g->control = (usb_ctrlrequest){ .bRequest = USB_REQ_SET_ADDRESS,
+		.wValue = usb_cpu_to_le16(23) };
+	memset(g->setup_buffer, 0xa5, DWC3_SETUP_BUFFER_SIZE);
+	g->ep0_trbs[0].ctrl &= ~DWC3_TRB_CTRL_HWO;
+	g->ep0_trbs[0].size = 0;
+	g->event_pos = 0;
+	fixture->buffer[0] = 0xc040;
+	r = dwc3_start_event_worker(g);
+	if (r)
+		goto out;
+	mmio_write32(g->base + DWC3_GEVNTCOUNT(0), 4);
+	check(dwc3_irq_handler(0, g) && wait_for_position(g, 4), "process SETUP through the event worker");
+	check((dwc3_readl(g, DWC3_DCFG) & DWC3_DCFG_DEVADDR_MASK) == DWC3_DCFG_DEVADDR(23) &&
+	      g->ep0_state == DWC3_EP0_STATUS,
+	      "SETUP dispatch reads device payload despite unrelated descriptor and IN data bytes");
+	r = dwc3_stop_event_worker(g);
+	if (r)
+		return r;
+	dwc3_device_event(g, DWC3_DEVICE_EVENT_RESET, 0);
+	check(g->ep0_state == DWC3_EP0_SETUP && g->eps[0].transfer_started &&
+	      g->ep0_trbs[0].bpl == dwc3_dma_low(g->control_dma) &&
+	      g->ep0_trbs[0].bph == dwc3_dma_high(g->control_dma) &&
+	      g->control->bRequest == USB_REQ_SET_ADDRESS,
+	      "reset rearm preserves SETUP payload storage and restores its DMA pointer");
+out:
+	if (g->ep0_trbs)
+		dma_free_coherent(g->dma_dev, 2 * sizeof(dwc3_trb), g->ep0_trbs, g->ep0_trbs_dma);
+	if (g->control)
+		dma_free_coherent(g->dma_dev, PAGE_SIZE, g->control, g->control_dma);
+	if (g->setup_buffer)
+		dma_free_coherent(g->dma_dev, DWC3_SETUP_BUFFER_SIZE, g->setup_buffer, g->setup_dma);
+	return r;
 }
 
 static int dwc3_events_selftest(void)
@@ -78,6 +167,8 @@ static int dwc3_events_selftest(void)
 	check(!r && !g->event_worker, "stop and join the waiting native worker");
 	check(g->event_pos == 8 && !g->event_count && !g->event_pending,
 	      "two captured events retire once without an uncaptured cache pass");
+	if (!r)
+		r = setup_payload(fixture);
 out:
 	if (g->event_worker) {
 		int cleanup = dwc3_stop_event_worker(g);
