@@ -22,6 +22,7 @@ struct tc_mac_test{
 	spinlock event_lock;
 	wait_queue events;
 	stmmac_priv priv;
+	struct tc956x_mac mac;
 	stmmac_platform_data plat;
 	device dev;
 };
@@ -277,21 +278,22 @@ static void tc_codec_test(struct tc_mac_test*t){
 }
 
 static void tc_pcs_test(struct tc_mac_test*t,mii_bus*bus){
-	struct tc956x_mac mac={.pcs=bus,.sgmii_plus=true};
-	tc_check(t,!tc956x_pcs_config(&mac,PHY_INTERFACE_MODE_SGMII)&&
+	struct tc956x_mac*mac=&t->mac;
+	memzero(mac,sizeof(*mac));mac->pcs=bus;mac->sgmii_plus=true;
+	tc_check(t,!tc956x_pcs_config(mac,PHY_INTERFACE_MODE_SGMII)&&
 		(t->pcs[0][0]&15)==1&&(t->pcs[1][0]&BMCR_ANENABLE)&&
 		(t->pcs[1][1]&BIT(9)),"SGMII starts MAC-side Clause 37 negotiation");
-	tc_check(t,!tc956x_pcs_config(&mac,PHY_INTERFACE_MODE_2500BASEX)&&
+	tc_check(t,!tc956x_pcs_config(mac,PHY_INTERFACE_MODE_2500BASEX)&&
 		(t->pcs[0][0]&15)==1&&!(t->pcs[1][0]&BMCR_ANENABLE)&&
 		(t->pcs[1][1]&BIT(2))&&!(t->pcs[1][1]&BIT(9)),
 		"2.5G SGMII-plus transition disables 1G autoneg and selects 2.5G");
-	tc_check(t,!tc956x_pcs_config(&mac,PHY_INTERFACE_MODE_USXGMII)&&
+	tc_check(t,!tc956x_pcs_config(mac,PHY_INTERFACE_MODE_USXGMII)&&
 		!(t->pcs[0][0]&15)&&(t->pcs[0][1]&BIT(9)),"USXGMII selects 10GBASE-R PCS");
-	tc_check(t,!tc956x_pcs_config(&mac,PHY_INTERFACE_MODE_SGMII)&&
+	tc_check(t,!tc956x_pcs_config(mac,PHY_INTERFACE_MODE_SGMII)&&
 		!(t->pcs[0][1]&BIT(9))&&(t->pcs[1][0]&BMCR_ANENABLE),
 		"switching back clears USXGMII and restarts SGMII negotiation");
 	t->fault=true;
-	tc_check(t,tc956x_pcs_config(&mac,PHY_INTERFACE_MODE_SGMII)==EIO,
+	tc_check(t,tc956x_pcs_config(mac,PHY_INTERFACE_MODE_SGMII)==EIO,
 		"PCS transport failures reach the caller");
 	t->fault=false;
 }
@@ -411,24 +413,25 @@ static int tc_worker_test(struct tc_mac_test*t,phy_device*phy,net_device*netdev)
 }
 
 static int tc_teardown_test(struct tc_mac_test*t){
-	struct tc956x_mac mac={0};
+	struct tc956x_mac*mac=&t->mac;
 	const regmap_config config={.reg_bits=32,.val_bits=32,.reg_stride=4,.max_register=0x3fc};
 	uint32_t*registers=zalloc(0x400);
 	int r;
 	if(!registers)return ENOMEM;
-	mac.priv.plat=&mac.plat;
-	mac.plat.private=&mac;
-	mac.pcs_map=regmap_init_mmio(&t->dev,registers,0x400,&config);
-	if(!mac.pcs_map){free(registers);return errno;}
-	mac.pcs=xpcs_regmap_mdiobus_create(&t->dev,mac.pcs_map,true);
-	if(!mac.pcs){regmap_exit(mac.pcs_map);free(registers);return errno;}
-	r=mutex_lock(&mac.pcs->lock);
+	memzero(mac,sizeof(*mac));
+	mac->priv.plat=&mac->plat;
+	mac->plat.private=mac;
+	mac->pcs_map=regmap_init_mmio(&t->dev,registers,0x400,&config);
+	if(!mac->pcs_map){free(registers);return errno;}
+	mac->pcs=xpcs_regmap_mdiobus_create(&t->dev,mac->pcs_map,true);
+	if(!mac->pcs){regmap_exit(mac->pcs_map);free(registers);return errno;}
+	r=mutex_lock(&mac->pcs->lock);
 	if(r)return r;
-	tc_check(t,tc956x_teardown(&mac.priv)==EBUSY&&mac.pcs&&mac.pcs_map,
+	tc_check(t,tc956x_teardown(&mac->priv)==EBUSY&&mac->pcs&&mac->pcs_map,
 		"busy PCS teardown retains the live bus, regmap and provider ownership for retry");
-	mutex_unlock(&mac.pcs->lock);
-	r=tc956x_teardown(&mac.priv);
-	tc_check(t,!r&&!mac.pcs&&!mac.pcs_map&&!mac.phy_reset,
+	mutex_unlock(&mac->pcs->lock);
+	r=tc956x_teardown(&mac->priv);
+	tc_check(t,!r&&!mac->pcs&&!mac->pcs_map&&!mac->phy_reset,
 		"quiescent retry releases PCS transport and dependent resources exactly once");
 	if(!r)free(registers);
 	return r;
@@ -450,21 +453,23 @@ static int tc_teardown_error_test(struct tc_mac_test*t){
 	gpio_chip chip={.label="tc956x-reset-test",.dev=&t->dev,.ops=&ops,.ngpio=1,.base=-1};
 	const struct tc956x_resources resources={0};
 	regmap unregistered={0};
-	struct tc956x_mac mac={.pcs_map=&unregistered,.res=&resources,.dirty=true};
+	struct tc956x_mac*mac=&t->mac;
 	int r=gpiochip_add(&chip);
 	if(r)return r;
-	mac.priv.plat=&mac.plat;mac.plat.private=&mac;
-	mac.phy_reset=gpio_to_desc(&chip,0,0);
-	if(!mac.phy_reset){r=errno;gpiochip_remove(&chip);return r;}
+	memzero(mac,sizeof(*mac));
+	mac->pcs_map=&unregistered;mac->res=&resources;mac->dirty=true;
+	mac->priv.plat=&mac->plat;mac->plat.private=mac;
+	mac->phy_reset=gpio_to_desc(&chip,0,0);
+	if(!mac->phy_reset){r=errno;gpiochip_remove(&chip);return r;}
 	tc_check(t,gpiochip_remove(&chip)==EBUSY,"PHY reset descriptor owns its GPIO provider");
-	r=tc956x_teardown(&mac.priv);
-	tc_check(t,r==ENOENT&&mac.pcs_map==&unregistered&&!mac.pcs&&!mac.phy_reset,
+	r=tc956x_teardown(&mac->priv);
+	tc_check(t,r==ENOENT&&mac->pcs_map==&unregistered&&!mac->pcs&&!mac->phy_reset,
 		"regmap failure retains its handle and first error while releasing the independent GPIO");
-	if(mac.phy_reset){gpiod_put(mac.phy_reset);mac.phy_reset=NULL;}
+	if(mac->phy_reset){gpiod_put(mac->phy_reset);mac->phy_reset=NULL;}
 	r=gpiochip_remove(&chip);
 	tc_check(t,!r,"regmap failure does not leave the GPIO provider pinned");
-	mac.pcs_map=NULL;
-	tc_check(t,tc956x_teardown(&mac.priv)==EINVAL&&mac.dirty,
+	mac->pcs_map=NULL;
+	tc_check(t,tc956x_teardown(&mac->priv)==EINVAL&&mac->dirty,
 		"port disable failure remains retryable after independent resources are gone");
 	return r;
 }

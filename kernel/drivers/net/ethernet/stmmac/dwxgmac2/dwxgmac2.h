@@ -48,7 +48,7 @@
 #define XGMAC_MTL_TXQ_OPMODE 0x1100U
 #define XGMAC_MTL_TXQ_WEIGHT 0x1118U
 #define XGMAC_MTL_RXQ_OPMODE 0x1140U
-#define XGMAC_MTL_RXQ_FLOW 0x1150U
+#define XGMAC_MTL_RXQ_RSF BIT(5)
 #define XGMAC_MTL_INT_ENABLE 0x1170U
 #define XGMAC_DMA_MODE 0x3000U
 #define XGMAC_DMA_SWR BIT(0)
@@ -73,6 +73,8 @@
 #define XGMAC_DMA_TX_RING_LEN 0x3130U
 #define XGMAC_DMA_RX_RING_LEN 0x3134U
 #define XGMAC_DMA_INT_ENABLE 0x3138U
+#define XGMAC_DMA_RX_WATCHDOG 0x313cU
+#define XGMAC_DMA_RX_WATCHDOG_MASK UINT32_C(0xff)
 #define XGMAC_DMA_STATUS 0x3160U
 #define XGMAC_DMA_NIS BIT(15)
 #define XGMAC_DMA_AIS BIT(14)
@@ -115,6 +117,7 @@ int dwxgmac_quiesce(stmmac_priv *priv);
 void dwxgmac_kick_tx(stmmac_priv *priv, dma_addr_t tail);
 void dwxgmac_kick_rx(stmmac_priv *priv, dma_addr_t tail);
 uint32_t dwxgmac_irq(stmmac_priv *priv, uint32_t causes);
+void dwxgmac_rx_irq_enable(stmmac_priv *priv, bool enable);
 int dwxgmac_mdio_read(stmmac_priv *priv, int addr, int reg);
 int dwxgmac_mdio_write(stmmac_priv *priv, int addr, int reg, uint16_t value);
 int dwxgmac_mdio_read_c45(stmmac_priv *priv, int addr, int devad, uint16_t reg);

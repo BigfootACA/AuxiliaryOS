@@ -3,14 +3,14 @@
 /* Adapted from Linux dwxgmac2_descs.c for native single-buffer frames. */
 #include "descriptors.h"
 
-static void xgmac_init_rx(stmmac_desc *desc, dma_addr_t address, bool last)
+static void xgmac_init_rx(stmmac_desc *desc, dma_addr_t address, bool last,
+			  bool interrupt)
 {
 	(void)last;
 	memzero(desc, sizeof(*desc));
 	desc->des0 = htole32((uint32_t)address);
 	desc->des1 = htole32((uint32_t)(address >> 32));
-	/* RX init IOC and write-back CTXT share bit 30. */
-	stmmac_desc_publish(&desc->des3, BIT(31) | BIT(30));
+	stmmac_desc_publish(&desc->des3, BIT(31) | (interrupt ? BIT(30) : 0));
 }
 
 static void xgmac_init_tx(stmmac_desc *desc, dma_addr_t address, bool last)

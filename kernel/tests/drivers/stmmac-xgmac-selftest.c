@@ -9,9 +9,31 @@ struct xgmac_test {
 	struct stmmac_dma_config config;
 	phy_device phy;
 	stmmac_desc rings[2];
+	unsigned int kicks;
+	dma_addr_t tail;
+	bool inject;
 	uint32_t words[XGMAC_MMIO_SIZE / 4 + 2];
 	unsigned int checks;
 };
+
+static void xgmac_poll_tail(stmmac_priv *priv, dma_addr_t tail)
+{
+	struct xgmac_test *test = priv->glue;
+
+	test->kicks++;
+	test->tail = tail;
+}
+
+static void xgmac_poll_irq(stmmac_priv *priv, bool enable)
+{
+	struct xgmac_test *test = priv->glue;
+
+	dwxgmac_rx_irq_enable(priv, enable);
+	if (enable && test->inject) {
+		test->inject = false;
+		priv->rx_desc[priv->rx_cur].des3 = htole32(BIT(30));
+	}
+}
 
 static uint32_t *xgmac_register(struct xgmac_test *test, unsigned int reg)
 {
@@ -111,7 +133,7 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		};
 		const uint32_t expected[] = {
 			0x10, 0x10001000, 0x10, 0x10000000,
-			0x10001000, 0x10000400, 63, 0x0300003f,
+			0x10001000, 0x10002000, 63, 0x030001ff,
 			0x1800, 0x1000, 0x10000, 0x200010, 0x201000,
 			0x1f000a, 0x7f0020, 0, 0, 2, 0x8000, 0xff,
 		};
@@ -174,7 +196,7 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		*xgmac_register(test, XGMAC_DMA_MODE) = 0;
 		require(!ops->quiesce(priv), "simulated reset completion permits idle stop");
 	} else if (mode == 4) {
-		for (unsigned int i = 0; i < 14; i++) {
+		for (unsigned int i = 0; i < 17; i++) {
 			xgmac_seed(test);
 			if (i == 0)
 				test->config.pbl = 0;
@@ -204,6 +226,12 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 				test->config.pbl = 3;
 			if (i == 13)
 				priv->irq_count = 2;
+			if (i == 14)
+				test->config.rx_watchdog = 256;
+			if (i == 15)
+				test->config.rx_coal_frames = STMMAC_RX_RING_SIZE + 1;
+			if (i == 16)
+				test->config.rx_coal_frames = 32;
 			*xgmac_register(test, XGMAC_DMA_INT_ENABLE) = 0x11223344;
 			require(ops->init(priv) != 0 &&
 				*xgmac_register(test, XGMAC_DMA_INT_ENABLE) == 0x11223344 &&
@@ -327,8 +355,8 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		priv->irqs[0].priv = priv;
 		priv->irqs[2].priv = priv;
 		require(stmmac_irq(0, &priv->irqs[2]) &&
-			!stmmac_irq(0, &priv->irqs[0]),
-			"an already-cleared split summary keeps the shared event IRQ enabled");
+			stmmac_irq(0, &priv->irqs[0]),
+			"already-drained RX and split summaries keep their IRQs enabled");
 	} else if (mode == 7) {
 		const uint8_t mac[] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
 		const int speeds[] = { 10, 100, 1000, 2500, 5000, 10000 };
@@ -412,6 +440,64 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		priv->mmio_size = XGMAC_DMA_MODE;
 		require(ops->reset(priv) == EFAULT,
 			"reset polling reports MMIO bounds failure rather than completion");
+	} else if (mode == 10) {
+		test->config.rx_watchdog = 0xa0;
+		test->config.rx_coal_frames = 32;
+		require(!ops->init(priv) && !ops->start_checked(priv) &&
+			*xgmac_register(test, XGMAC_DMA_RX_WATCHDOG) == 0xa0,
+			"watchdog bounds latency for frames without IOC");
+		for (unsigned int i = 0; i < STMMAC_RX_RING_SIZE; i++) {
+			stmmac_desc desc;
+			bool interrupt = stmmac_rx_coalesce_interrupt(i, 32);
+
+			priv->descs->init_rx(&desc, priv->rx_buf[i].hw, false, interrupt);
+			require(priv->descs->owned(&desc) &&
+				!!(le32toh(desc.des3) & BIT(30)) == (i % 32 == 31),
+				"only each frame threshold requests an immediate interrupt");
+		}
+		ops->rx_irq_enable(priv, false);
+		require(*xgmac_register(test, XGMAC_DMA_INT_ENABLE) ==
+			(XGMAC_DMA_IRQ_MASK & ~(XGMAC_DMA_RI | XGMAC_DMA_RBU)),
+			"RX polling preserves TX and fatal interrupt enables");
+		ops->rx_irq_enable(priv, true);
+		require(*xgmac_register(test, XGMAC_DMA_INT_ENABLE) == XGMAC_DMA_IRQ_MASK,
+			"RX completion rearm restores both receive sources");
+	} else if (mode == 11) {
+		stmmac_hw_ops hw = *ops;
+		stmmac_desc *ring = zalloc(STMMAC_RX_RING_SIZE * sizeof(*ring));
+
+		require(ring, "poll fixture allocates a complete receive ring");
+		priv->rx_desc = ring;
+		priv->rx_desc_dma = UINT64_MAX;
+		priv->glue = test;
+		hw.kick_rx = xgmac_poll_tail;
+		hw.rx_irq_enable = xgmac_poll_irq;
+		priv->hw = &hw;
+		priv->opened = true;
+		priv->rx_cur = STMMAC_RX_RING_SIZE - 8;
+		for (unsigned int i = 0; i < STMMAC_RX_RING_SIZE; i++) {
+			priv->descs->init_rx(&ring[i], 0, false, true);
+			priv->rx_buf[i].dma = UINT64_MAX;
+		}
+		for (unsigned int i = 0; i < STMMAC_RX_POLL_BUDGET + 3; i++)
+			ring[(priv->rx_cur + i) % STMMAC_RX_RING_SIZE].des3 = htole32(BIT(30));
+		bool bounded = stmmac_rx_poll(priv) == STMMAC_RX_POLL_BUDGET &&
+			priv->rx_cur == STMMAC_RX_POLL_BUDGET - 8 &&
+			priv->rx_pending && priv->rx_irq_masked && !priv->rx_active &&
+			test->kicks == 1 && test->tail == priv->rx_desc_hw +
+			priv->rx_cur * sizeof(*ring);
+		bool drained = stmmac_rx_poll(priv) == 3 && !priv->rx_pending &&
+			!priv->rx_irq_masked && test->kicks == 2;
+		test->inject = true;
+		bool raced = !stmmac_rx_poll(priv) && priv->rx_pending && priv->rx_irq_masked;
+		bool recovered = stmmac_rx_poll(priv) == 1 && !priv->rx_pending &&
+			!priv->rx_irq_masked && test->kicks == 3;
+		priv->opened = false;
+		bool stopped = !stmmac_rx_poll(priv) && test->kicks == 3;
+		free(ring);
+		require(bounded && drained, "bounded polling wraps and publishes one refill tail per batch");
+		require(raced && recovered, "completion during rearm schedules another poll without a lost wake");
+		require(stopped, "closed receive admission cannot publish another tail");
 	}
 	require(test->words[0] == 0xbadcafe1 &&
 		test->words[ARRAY_SIZE(test->words) - 1] == 0xbadcafe2,
@@ -427,7 +513,7 @@ static int stmmac_xgmac_selftest(void)
 {
 	unsigned int total = 0;
 
-	for (unsigned int mode = 0; mode < 10; mode++) {
+	for (unsigned int mode = 0; mode < 12; mode++) {
 		unsigned int checks = 0;
 		int r = xgmac_run(mode, &checks);
 
@@ -437,7 +523,7 @@ static int stmmac_xgmac_selftest(void)
 		if (r)
 			return r;
 	}
-	log_info("XGMAC backend RAM self test done: 10 modes, %u checks, 0 failures",
+	log_info("XGMAC backend RAM self test done: 12 modes, %u checks, 0 failures",
 		 total);
 	return 0;
 }

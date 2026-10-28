@@ -6,7 +6,7 @@
 #include <kernel/soc/iommu.h>
 #include <kernel/mm/memory.h>
 
-#define TEST_PAGES 256U
+#define TEST_PAGES (STMMAC_RX_RING_SIZE + STMMAC_TX_RING_SIZE + 8U)
 #define TEST_MODES 21U
 #define TEST_MASK ((UINT64_C(1) << 36) - 1)
 

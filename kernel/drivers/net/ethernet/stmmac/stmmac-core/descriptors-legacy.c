@@ -5,8 +5,10 @@
 #define LEGACY_RX_SIZE (STMMAC_BUFFER_SIZE - 1)
 #define LEGACY_END BIT(25)
 
-static void legacy_init_rx(stmmac_desc *desc, dma_addr_t address, bool last)
+static void legacy_init_rx(stmmac_desc *desc, dma_addr_t address, bool last,
+			   bool interrupt)
 {
+	(void)interrupt;
 	memzero(desc, sizeof(*desc));
 	desc->des1 = htole32(LEGACY_RX_SIZE | (last ? LEGACY_END : 0));
 	desc->des2 = htole32((uint32_t)address);

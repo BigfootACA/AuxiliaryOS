@@ -76,19 +76,26 @@ static int stmmac_test_map(iommu_domain *domain, uint64_t iova, uint64_t phys,
 			   size_t size, unsigned int prot)
 {
 	struct stmmac_test *test = domain->private;
-	unsigned int slot;
+	size_t pages = size / PAGE_SIZE, available = 0;
 
 	(void)prot;
-	if (!test->attached || size != PAGE_SIZE)
+	if (!test->attached || !size || size % PAGE_SIZE)
 		return EINVAL;
-	for (slot = 0; slot < TEST_PAGES; slot++)
+	for (unsigned int slot = 0; slot < TEST_PAGES; slot++)
 		if (!test->iova[slot])
-			break;
-	if (slot == TEST_PAGES)
+			available++;
+	if (pages > available)
 		return ENOSPC;
-	test->iova[slot] = iova;
-	test->phys[slot] = phys;
-	test->maps++;
+	for (unsigned int slot = 0; pages && slot < TEST_PAGES; slot++) {
+		if (test->iova[slot])
+			continue;
+		test->iova[slot] = iova;
+		test->phys[slot] = phys;
+		test->maps++;
+		iova += PAGE_SIZE;
+		phys += PAGE_SIZE;
+		pages--;
+	}
 	return 0;
 }
 
@@ -97,18 +104,21 @@ static size_t stmmac_test_unmap(iommu_domain *domain, uint64_t iova,
 {
 	struct stmmac_test *test = domain->private;
 
-	test->attempts++;
-	if (size != PAGE_SIZE ||
-	    (test->fail_unmap && test->attempts >= test->fail_unmap))
+	if (!size || size % PAGE_SIZE)
 		return 0;
+	test->attempts += size / PAGE_SIZE;
+	if (test->fail_unmap && test->attempts >= test->fail_unmap)
+		return 0;
+	size_t unmapped = 0;
+
 	for (unsigned int i = 0; i < TEST_PAGES; i++) {
-		if (test->iova[i] == iova) {
+		if (test->iova[i] >= iova && test->iova[i] - iova < size) {
 			test->iova[i] = test->phys[i] = 0;
 			test->unmaps++;
-			return PAGE_SIZE;
+			unmapped += PAGE_SIZE;
 		}
 	}
-	return 0;
+	return unmapped;
 }
 
 static uint64_t stmmac_test_translate(iommu_domain *domain, uint64_t iova)
@@ -731,7 +741,9 @@ static int stmmac_test_run(struct stmmac_test *test)
 			priv->dma_dev == test->dma_dev &&
 			priv->dma_dev != priv->dev && priv->phydev &&
 			priv->phydev->fixed && priv->hw_active &&
-			priv->opened && test->maps == 130 && test->attached &&
+			priv->opened && test->maps ==
+				STMMAC_RX_RING_SIZE + STMMAC_TX_RING_SIZE + 3U &&
+			test->attached &&
 			iommu_iova_to_phys_device(
 				test->dma_dev, priv->rx_desc_dma) != UINT64_MAX,
 		"original DMA identity and separate fixed-link consumer drive real native lifecycles");

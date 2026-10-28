@@ -2,9 +2,11 @@
 /* DWMAC4 read and write-back formats. */
 #include "descriptors.h"
 
-static void v4_init_rx(stmmac_desc *desc, dma_addr_t address, bool last)
+static void v4_init_rx(stmmac_desc *desc, dma_addr_t address, bool last,
+		       bool interrupt)
 {
 	(void)last;
+	(void)interrupt;
 	memzero(desc, sizeof(*desc));
 	desc->des0 = htole32((uint32_t)address);
 	desc->des1 = htole32((uint32_t)(address >> 32));

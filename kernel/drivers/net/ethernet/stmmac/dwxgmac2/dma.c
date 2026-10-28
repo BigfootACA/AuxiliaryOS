@@ -70,7 +70,10 @@ int dwxgmac_dma_init(stmmac_priv *priv)
 	if (width == 3)
 		return ENODEV;
 	mask = (UINT64_C(1) << (width == 0 ? 32 : width == 1 ? 40 : 48)) - 1;
-	if (!pbl || pbl > 32 || (pbl & (pbl - 1)) || requests > 3)
+	if (!pbl || pbl > 32 || (pbl & (pbl - 1)) || requests > 3 ||
+	    (config && (config->rx_watchdog > XGMAC_DMA_RX_WATCHDOG_MASK ||
+			config->rx_coal_frames > STMMAC_RX_RING_SIZE ||
+			(config->rx_coal_frames && !config->rx_watchdog))))
 		return EINVAL;
 	if (!priv->irq_count || priv->irq_count > STMMAC_MAX_IRQS)
 		return EINVAL;
@@ -118,6 +121,8 @@ int dwxgmac_dma_init(stmmac_priv *priv)
 	stmmac_write(priv, XGMAC_DMA_TX_RING_LEN, STMMAC_TX_RING_SIZE - 1);
 	stmmac_write(priv, XGMAC_DMA_RX_RING_LEN,
 		     (STMMAC_RX_RING_SIZE - 1) | (requests << 24));
+	stmmac_write(priv, XGMAC_DMA_RX_WATCHDOG,
+		     config ? config->rx_watchdog : 0);
 	stmmac_write(priv, XGMAC_DMA_TX_CONTROL, (pbl << 16) | BIT(4));
 	stmmac_write(priv, XGMAC_DMA_RX_CONTROL,
 		     (pbl << 16) | (STMMAC_BUFFER_SIZE << 1));
@@ -126,8 +131,7 @@ int dwxgmac_dma_init(stmmac_priv *priv)
 		     ((tx_fifo / 256 - 1) << 16) | (2U << 2) | BIT(1));
 	stmmac_write(priv, XGMAC_MTL_TXQ_WEIGHT, 12);
 	stmmac_write(priv, XGMAC_MTL_RXQ_OPMODE,
-		     ((rx_fifo / 256 - 1) << 16) | BIT(5));
-	stmmac_write(priv, XGMAC_MTL_RXQ_FLOW, 0);
+		     ((rx_fifo / 256 - 1) << 16) | XGMAC_MTL_RXQ_RSF);
 	stmmac_write(priv, XGMAC_MTL_RXQ_DMA_MAP0, 0);
 	stmmac_write(priv, XGMAC_MTL_INT_ENABLE, 0);
 	stmmac_write(priv, XGMAC_DMA_STATUS, XGMAC_DMA_STATUS_MASK);
@@ -214,6 +218,15 @@ void dwxgmac_kick_tx(stmmac_priv *priv, dma_addr_t tail)
 void dwxgmac_kick_rx(stmmac_priv *priv, dma_addr_t tail)
 {
 	stmmac_write(priv, XGMAC_DMA_RX_TAIL, (uint32_t)tail);
+}
+
+void dwxgmac_rx_irq_enable(stmmac_priv *priv, bool enable)
+{
+	uint32_t value = stmmac_read(priv, XGMAC_DMA_INT_ENABLE);
+	uint32_t mask = XGMAC_DMA_RI | XGMAC_DMA_RBU;
+
+	stmmac_write(priv, XGMAC_DMA_INT_ENABLE,
+		     enable ? value | mask : value & ~mask);
 }
 
 uint32_t dwxgmac_irq(stmmac_priv *priv, uint32_t causes)

@@ -93,6 +93,7 @@ unsupported:
 }
 
 const stmmac_hw_ops stmmac_dwxgmac2_ops = {
+	.rx_tail_next = true,
 	.name = "Synopsys XGMAC",
 	.descs = &stmmac_xgmac_desc_ops,
 	.dma_64bit = true,
@@ -105,6 +106,7 @@ const stmmac_hw_ops stmmac_dwxgmac2_ops = {
 	.kick_tx = dwxgmac_kick_tx,
 	.kick_rx = dwxgmac_kick_rx,
 	.irq_status_masked = dwxgmac_irq,
+	.rx_irq_enable = dwxgmac_rx_irq_enable,
 	.set_mac = dwxgmac_set_mac,
 	.set_filter = dwxgmac_set_filter,
 	.set_link_checked = dwxgmac_set_link,

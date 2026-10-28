@@ -34,6 +34,7 @@ extern int stmmac_irq_enable_all(stmmac_priv *priv, bool enable);
 extern void stmmac_read_mac(stmmac_priv*priv,uint8_t mac[ETH_ALEN]);
 extern void stmmac_wait_rx_idle(stmmac_priv*priv);
 extern int stmmac_rx_worker(void*arg);
+extern unsigned int stmmac_rx_poll(stmmac_priv*priv);
 extern bool stmmac_irq(unsigned irq,void*arg);
 extern void stmmac_adjust_link(net_device*dev,phy_device*phydev);
 extern const net_device_ops stmmac_netdev_ops;

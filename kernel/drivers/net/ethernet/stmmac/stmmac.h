@@ -27,9 +27,10 @@
 #include<kernel/net/netdevice.h>
 #include<kernel/soc/reset.h>
 
-#define STMMAC_RX_RING_SIZE 64U
+#define STMMAC_RX_RING_SIZE 512U
 #define STMMAC_TX_RING_SIZE 64U
 #define STMMAC_BUFFER_SIZE  2048U
+#define STMMAC_RX_POLL_BUDGET 64U
 #define STMMAC_MDIO_TIMEOUT 100000U
 
 #define STMMAC_IRQ_RX    BIT(0)
@@ -49,6 +50,12 @@ typedef struct stmmac_desc{
 
 static_assert(sizeof(stmmac_desc) == 16, "invalid stmmac descriptor size");
 
+static inline bool stmmac_rx_coalesce_interrupt(unsigned int index,
+						unsigned int frames)
+{
+	return !frames || (index + 1U) % frames == 0;
+}
+
 #define STMMAC_RX_LAST BIT(0)
 #define STMMAC_RX_ERROR BIT(1)
 #define STMMAC_RX_CONTEXT BIT(2)
@@ -62,7 +69,8 @@ struct stmmac_desc_ops {
 	/* Tables outlive probe/remove; DMA spans and TX lengths are prechecked. */
 	unsigned int address_bits;
 	size_t rx_buffer_size, tx_max_size;
-	void (*init_rx)(stmmac_desc *desc, dma_addr_t address, bool last);
+	void (*init_rx)(stmmac_desc *desc, dma_addr_t address, bool last,
+			bool interrupt);
 	void (*init_tx)(stmmac_desc *desc, dma_addr_t address, bool last);
 	void (*prepare_tx)(stmmac_desc *desc, dma_addr_t address, size_t length,
 			   bool last);
@@ -112,6 +120,7 @@ struct stmmac_irq_context {
 struct stmmac_dma_config {
 	uint32_t tx_fifo_size, rx_fifo_size;
 	unsigned int pbl, rx_write_requests;
+	unsigned int rx_watchdog, rx_coal_frames;
 	bool pblx8;
 };
 
@@ -121,6 +130,7 @@ struct stmmac_hw_ops{
 	const struct stmmac_desc_ops *descs;
 	bool dma_64bit;
 	bool tail_32bit;
+	bool rx_tail_next;
 	size_t min_mmio_size;
 	int(*reset)(stmmac_priv*priv);
 	int(*init)(stmmac_priv*priv);
@@ -132,6 +142,7 @@ struct stmmac_hw_ops{
 	void(*kick_rx)(stmmac_priv*priv,dma_addr_t tail);
 	uint32_t(*irq_status)(stmmac_priv*priv);
 	uint32_t (*irq_status_masked)(stmmac_priv *priv, uint32_t causes);
+	void (*rx_irq_enable)(stmmac_priv *priv, bool enable);
 	void(*set_mac)(stmmac_priv*priv,const uint8_t mac[6]);
 	void(*set_filter)(stmmac_priv*priv,uint32_t flags);
 	void(*set_link)(stmmac_priv*priv,int speed,int duplex);
@@ -200,6 +211,7 @@ struct stmmac_priv{
 	bool clock_enabled;
 	bool opened;
 	bool rx_pending;
+	bool rx_irq_masked;
 	bool rx_active;
 	bool rx_discarding;
 	bool stopping;

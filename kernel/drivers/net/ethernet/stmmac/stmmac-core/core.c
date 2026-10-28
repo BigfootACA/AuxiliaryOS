@@ -48,8 +48,12 @@ static void stmmac_desc_sync_device(stmmac_priv*priv,bool rx){
 
 static void stmmac_init_rx_desc(stmmac_priv *priv, unsigned int index)
 {
+	const struct stmmac_dma_config *config = priv->plat->dma_config;
+	unsigned int frames = config ? config->rx_coal_frames : 0;
+
 	priv->descs->init_rx(&priv->rx_desc[index], priv->rx_buf[index].hw,
-			     index == STMMAC_RX_RING_SIZE - 1);
+			     index == STMMAC_RX_RING_SIZE - 1,
+			     stmmac_rx_coalesce_interrupt(index, frames));
 }
 
 static void stmmac_init_tx_desc(stmmac_priv *priv, unsigned int index)
@@ -87,6 +91,13 @@ static bool stmmac_rx_ready(stmmac_priv*priv){
 	return ready;
 }
 
+static void stmmac_mask_rx(stmmac_priv*priv){
+	if(!priv->rx_irq_masked&&priv->hw->rx_irq_enable){
+		priv->hw->rx_irq_enable(priv,false);
+		priv->rx_irq_masked=true;
+	}
+}
+
 void stmmac_wait_rx_idle(stmmac_priv*priv){
 	uintn_t flags=spinlock_lock_irqsave(&priv->state_lock);
 	while(priv->rx_active){
@@ -101,6 +112,93 @@ void stmmac_wait_rx_idle(stmmac_priv*priv){
 		}
 	}
 	spinlock_unlock_irqrestore(&priv->state_lock,flags);
+}
+
+unsigned int stmmac_rx_poll(stmmac_priv*priv){
+	unsigned int work=0,last_index=0;
+	uintn_t flags=spinlock_lock_irqsave(&priv->state_lock);
+	if(!priv->opened){
+		spinlock_unlock_irqrestore(&priv->state_lock,flags);
+		return 0;
+	}
+	priv->rx_active=true;
+	priv->rx_pending=false;
+	stmmac_mask_rx(priv);
+	stmmac_desc_sync_cpu(priv,true);
+	spinlock_unlock_irqrestore(&priv->state_lock,flags);
+	for(;work<STMMAC_RX_POLL_BUDGET;){
+		stmmac_desc*desc;
+		stmmac_buffer*buffer;
+		size_t length;
+		bool valid,context;
+		struct stmmac_rx_status status;
+		unsigned int index;
+		flags=spinlock_lock_irqsave(&priv->state_lock);
+		if(!priv->opened){
+			spinlock_unlock_irqrestore(&priv->state_lock,flags);
+			break;
+		}
+		index=priv->rx_cur;
+		desc=&priv->rx_desc[index];
+		if(priv->descs->owned(desc)){
+			spinlock_unlock_irqrestore(&priv->state_lock,flags);
+			break;
+		}
+		buffer=&priv->rx_buf[index];
+		priv->descs->rx_status(desc,&status);
+		length=status.length;
+		context=!!(status.flags&STMMAC_RX_CONTEXT);
+		valid=!context&&(status.flags&STMMAC_RX_LAST)&&
+			!(status.flags&STMMAC_RX_ERROR)&&!priv->rx_discarding&&
+			length>=ETH_HLEN+ETH_FCS_LEN&&length<=priv->descs->rx_buffer_size;
+		if(!context)priv->rx_discarding=!(status.flags&STMMAC_RX_LAST);
+		spinlock_unlock_irqrestore(&priv->state_lock,flags);
+
+		dma_sync_single_for_cpu(priv->dma_dev,buffer->dma,
+			STMMAC_BUFFER_SIZE,DMA_FROM_DEVICE);
+		if(valid&&length-ETH_FCS_LEN<=priv->netdev->mtu+ETH_HLEN)
+			(void)ethernet_receive(priv->netdev,buffer->cpu,length-ETH_FCS_LEN);
+		else if(!context){
+			uintn_t stat_flags=spinlock_lock_irqsave(&priv->netdev->lock);
+			priv->netdev->stats.rx_errors++;
+			priv->netdev->stats.rx_dropped++;
+			spinlock_unlock_irqrestore(&priv->netdev->lock,stat_flags);
+		}
+		dma_sync_single_for_device(priv->dma_dev,buffer->dma,
+			STMMAC_BUFFER_SIZE,DMA_FROM_DEVICE);
+		flags=spinlock_lock_irqsave(&priv->state_lock);
+		if(priv->opened){
+			stmmac_init_rx_desc(priv,index);
+			priv->rx_cur=(index+1)%STMMAC_RX_RING_SIZE;
+			last_index=index;
+		}
+		spinlock_unlock_irqrestore(&priv->state_lock,flags);
+		work++;
+	}
+	flags=spinlock_lock_irqsave(&priv->state_lock);
+	if(priv->opened){
+		if(work){
+			stmmac_desc_sync_device(priv,true);
+			if(priv->hw->kick_rx){
+				unsigned int tail=priv->hw->rx_tail_next?
+					priv->rx_cur:last_index;
+				priv->hw->kick_rx(priv,priv->rx_desc_hw+tail*sizeof(stmmac_desc));
+			}
+		}
+		priv->rx_pending=work==STMMAC_RX_POLL_BUDGET||stmmac_rx_ready(priv);
+		if(!priv->rx_pending&&priv->rx_irq_masked){
+			priv->hw->rx_irq_enable(priv,true);
+			priv->rx_irq_masked=false;
+			if(stmmac_rx_ready(priv)){
+				stmmac_mask_rx(priv);
+				priv->rx_pending=true;
+			}
+		}
+	}
+	priv->rx_active=false;
+	wait_queue_wake_all(&priv->rx_wait);
+	spinlock_unlock_irqrestore(&priv->state_lock,flags);
+	return work;
 }
 
 int stmmac_rx_worker(void*arg){
@@ -120,77 +218,9 @@ int stmmac_rx_worker(void*arg){
 			spinlock_unlock_irqrestore(&priv->state_lock,flags);
 			break;
 		}
-		priv->rx_pending=false;
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
-
-		for(;;){
-			stmmac_desc*desc;
-			stmmac_buffer*buffer;
-			size_t length;
-			bool valid, context;
-			struct stmmac_rx_status status;
-			unsigned index;
-			flags=spinlock_lock_irqsave(&priv->state_lock);
-			if(!priv->opened){
-				spinlock_unlock_irqrestore(&priv->state_lock,flags);
-				break;
-				}
-				stmmac_desc_sync_cpu(priv,true);
-				index=priv->rx_cur;
-				desc=&priv->rx_desc[index];
-				if (priv->descs->owned(desc)) {
-					spinlock_unlock_irqrestore(
-						&priv->state_lock, flags);
-					break;
-				}
-			buffer=&priv->rx_buf[index];
-			priv->descs->rx_status(desc, &status);
-			length = status.length;
-			context = !!(status.flags & STMMAC_RX_CONTEXT);
-			valid = !context && (status.flags & STMMAC_RX_LAST) &&
-				!(status.flags & STMMAC_RX_ERROR) &&
-				!priv->rx_discarding &&
-				length >= ETH_HLEN + ETH_FCS_LEN &&
-				length <= priv->descs->rx_buffer_size;
-			if (!context)
-				priv->rx_discarding =
-					!(status.flags & STMMAC_RX_LAST);
-			priv->rx_active=true;
-			spinlock_unlock_irqrestore(&priv->state_lock,flags);
-
-			dma_sync_single_for_cpu(priv->dma_dev, buffer->dma,
-						STMMAC_BUFFER_SIZE,
-						DMA_FROM_DEVICE);
-			if (valid && length - ETH_FCS_LEN <=
-					     priv->netdev->mtu + ETH_HLEN)
-				(void)ethernet_receive(priv->netdev,
-						       buffer->cpu,
-						       length - ETH_FCS_LEN);
-			else if (!context) {
-				uintn_t stat_flags=spinlock_lock_irqsave(&priv->netdev->lock);
-				priv->netdev->stats.rx_errors++;
-				priv->netdev->stats.rx_dropped++;
-				spinlock_unlock_irqrestore(&priv->netdev->lock,stat_flags);
-			}
-
-			dma_sync_single_for_device(priv->dma_dev, buffer->dma,
-						   STMMAC_BUFFER_SIZE,
-						   DMA_FROM_DEVICE);
-			flags=spinlock_lock_irqsave(&priv->state_lock);
-			if(priv->opened){
-				stmmac_init_rx_desc(priv,index);
-				priv->rx_cur=(index+1)%STMMAC_RX_RING_SIZE;
-				stmmac_desc_sync_device(priv,true);
-				if (priv->hw->kick_rx)
-					priv->hw->kick_rx(
-						priv,
-						priv->rx_desc_hw +
-							index * sizeof(stmmac_desc));
-			}
-			priv->rx_active=false;
-			wait_queue_wake_all(&priv->rx_wait);
-			spinlock_unlock_irqrestore(&priv->state_lock,flags);
-		}
+		if(stmmac_rx_poll(priv)==STMMAC_RX_POLL_BUDGET)
+			task_yield_if_safe();
 	}
 	return 0;
 }
@@ -213,11 +243,13 @@ bool stmmac_irq(unsigned irq,void*arg){
 			 priv->hw->irq_status(priv);
 	if(!status){
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
-		/* A split summary can outlive the queue status already handled. */
-		return !!(context->resource.causes & STMMAC_IRQ_EVENT);
+		/* A queued MSI can outlive status drained by the receive poll. */
+		return !!(context->resource.causes&STMMAC_IRQ_EVENT)||
+			(priv->hw->rx_irq_enable&&(context->resource.causes&STMMAC_IRQ_RX));
 	}
 	if(status&STMMAC_IRQ_TX)stmmac_tx_reclaim_locked(priv);
 	if(status&STMMAC_IRQ_RX){
+		stmmac_mask_rx(priv);
 		priv->rx_pending=true;
 		wait_queue_wake_all(&priv->rx_wait);
 	}
@@ -374,6 +406,7 @@ static int stmmac_open(net_device *dev)
 	}
 	priv->rx_cur = priv->tx_head = priv->tx_tail = priv->tx_used = 0;
 	priv->rx_discarding = false;
+	priv->rx_irq_masked = false;
 	for (unsigned int i = 0; i < STMMAC_RX_RING_SIZE; i++)
 		stmmac_init_rx_desc(priv, i);
 	for (unsigned int i = 0; i < STMMAC_TX_RING_SIZE; i++)
