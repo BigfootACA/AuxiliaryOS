@@ -119,6 +119,28 @@ static int setup_payload(struct event_fixture *fixture)
 	      g->ep0_trbs[0].bph == dwc3_dma_high(g->control_dma) &&
 	      g->control->bRequest == USB_REQ_SET_ADDRESS,
 	      "reset rearm preserves SETUP payload storage and restores its DMA pointer");
+	fixture->buffer[1] = 0xc040;
+	r = dwc3_start_event_worker(g);
+	if (r)
+		goto out;
+	mmio_write32(g->base + DWC3_GEVNTCOUNT(0), 4);
+	check(dwc3_irq_handler(0, g) && wait_for_position(g, 8), "deliver an old completion after reset rearm");
+	check(g->ep0_state == DWC3_EP0_SETUP && g->eps[0].transfer_started &&
+	      g->stale_setup_count == 1 &&
+	      !(dwc3_readl(g, DWC3_DCFG) & DWC3_DCFG_DEVADDR_MASK),
+	      "an old completion cannot consume a hardware-owned replacement SETUP transfer");
+	g->control->wValue = usb_cpu_to_le16(29);
+	g->ep0_trbs[0].ctrl &= ~DWC3_TRB_CTRL_HWO;
+	g->ep0_trbs[0].size = 0;
+	fixture->buffer[2] = 0xc040;
+	mmio_write32(g->base + DWC3_GEVNTCOUNT(0), 4);
+	check(dwc3_irq_handler(0, g) && wait_for_position(g, 12), "complete the replacement SETUP DMA");
+	check(g->ep0_state == DWC3_EP0_STATUS &&
+	      (dwc3_readl(g, DWC3_DCFG) & DWC3_DCFG_DEVADDR_MASK) == DWC3_DCFG_DEVADDR(29),
+	      "the real replacement completion dispatches its new SETUP packet once");
+	r = dwc3_stop_event_worker(g);
+	if (r)
+		return r;
 out:
 	if (g->ep0_trbs)
 		dma_free_coherent(g->dma_dev, 2 * sizeof(dwc3_trb), g->ep0_trbs, g->ep0_trbs_dma);

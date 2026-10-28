@@ -138,6 +138,16 @@ static void dwc3_ep0_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned eve
 	}
 	switch(event){
 		case DWC3_DEPEVT_XFERCOMPLETE:
+			if(!g->eps[physical].transfer_started)break;
+			if(g->ep0_state==DWC3_EP0_SETUP&&!(status&DWC3_DEPEVT_STATUS_BUSERR)&&
+				(__atomic_load_n(&g->ep0_trbs[0].ctrl,__ATOMIC_ACQUIRE)&DWC3_TRB_CTRL_HWO)){
+				if(g->stale_setup_count<8U){
+					dev_info(g->dev,"DWC3 ignored completion for owned SETUP TRB: ep %u status %#x",
+						physical,status);
+					g->stale_setup_count++;
+				}
+				break;
+			}
 			g->eps[physical].transfer_started=false;
 			g->eps[physical].resource_index=0;
 			if(g->ep0_state==DWC3_EP0_SETUP){

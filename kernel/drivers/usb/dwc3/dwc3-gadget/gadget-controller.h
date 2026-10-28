@@ -374,6 +374,7 @@ struct dwc3_gadget{
 	unsigned expected_event_overflow;
 	unsigned event_trace_count;
 	unsigned setup_trace_count;
+	unsigned stale_setup_count;
 	dwc3_trb*ep0_trbs;
 	dma_addr_t ep0_trbs_dma;
 	usb_ctrlrequest*control;
