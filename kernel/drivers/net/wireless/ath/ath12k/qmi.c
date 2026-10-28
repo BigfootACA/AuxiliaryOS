@@ -97,7 +97,16 @@ int ath12k_qmi_response_result(struct ath12k_qmi*qmi,const qmi_response_type_v01
 }
 
 static int ath12k_qmi_respond_mem(struct ath12k_qmi*qmi){
-	return ath_wlfw_mem_respond(qmi->dev,qmi->handle,&qmi->txn,&qmi->response,&qmi->request,qmi->mem);
+	int r=ath_wlfw_mem_respond(qmi->dev,qmi->handle,&qmi->txn,&qmi->response,&qmi->request,qmi->mem);
+	if(r)for(unsigned i=0;i<MIN(qmi->request.n_seg,8U);i++){
+		const struct ath_wlfw_mem_seg*s=&qmi->request.seg[i];
+		dev_info(qmi->dev,"ath12k WLFW memory %u type %u size %#x configurations %u",
+			i,s->type,s->size,s->n_cfg);
+		for(unsigned j=0;j<MIN(s->n_cfg,2U);j++)
+			dev_info(qmi->dev,"ath12k WLFW memory %u configuration %u offset %#llx size %#x secure %u",
+				i,j,(unsigned long long)s->cfg[j].offset,s->cfg[j].size,s->cfg[j].secure);
+	}
+	return r;
 }
 
 int ath12k_qmi_poll(struct ath12k_qmi*qmi,uint64_t now){
