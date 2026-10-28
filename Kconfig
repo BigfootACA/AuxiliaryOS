@@ -12,6 +12,12 @@ config QEMU
 	bool "Default virtual machine drivers"
 	default y
 
+config ARM
+	def_bool "$(ARCH)" = "arm"
+
+config ARM64
+	def_bool "$(ARCH)" = "arm64"
+
 source "kernel/module/Kconfig"
 source "kernel/fs/Kconfig"
 source "kernel/drivers/Kconfig"
