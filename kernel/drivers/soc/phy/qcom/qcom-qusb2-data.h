@@ -242,6 +242,9 @@ struct qusb2_phy_cfg {
 
 	/* true if PHY default clk scheme is single-ended */
 	bool se_clk_scheme_default;
+
+	/* Vendor binding requires an explicit initialization sequence. */
+	bool vendor_binding;
 };
 
 static const struct qusb2_phy_cfg msm8996_phy_cfg = {
@@ -315,6 +318,19 @@ static const struct qusb2_phy_cfg sdm660_phy_cfg = {
 	.disable_ctrl = (CLAMP_N_EN | FREEZIO_N | POWER_DOWN),
 	.mask_core_ready = PLL_LOCKED,
 	.autoresume_en = BIT(3),
+};
+
+static const struct qusb2_phy_cfg qusb2_vendor_phy_cfg = {
+	.tbl  = msm8996_init_tbl,
+	.tbl_num = ARRAY_SIZE(msm8996_init_tbl),
+	.regs  = msm8996_regs_layout,
+
+	.has_pll_test = true,
+	.se_clk_scheme_default = true,
+	.disable_ctrl = (CLAMP_N_EN | FREEZIO_N | POWER_DOWN),
+	.mask_core_ready = PLL_LOCKED,
+	.autoresume_en = BIT(3),
+	.vendor_binding = true,
 };
 
 static const struct qusb2_phy_cfg sm6115_phy_cfg = {

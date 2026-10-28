@@ -27,7 +27,10 @@
 #include<kernel/core/regmap.h>
 #include<kernel/power/regulator.h>
 #include<kernel/soc/reset.h>
+#include<kernel/storage/eeprom.h>
 #include<platform.h>
+
+#include"qcom-qusb2.h"
 
 #define CLK_REF_SEL                     BIT(7)
 #define PHY_CLK_SCHEME_SEL              BIT(0)
@@ -42,50 +45,6 @@
 #define PREEMPHASIS_EN_MASK             QUSB2_MASK(1,0)
 #define HSDISC_TRIM_MASK                QUSB2_MASK(1,0)
 #define QUSB2_V2_PREEMPHASIS_WIDTH_HALF_BIT 1
-
-#include"qcom-qusb2-data.h"
-
-typedef struct qusb2_override{
-	uint8_t value;
-	bool present;
-}qusb2_override;
-
-typedef struct qusb2_overrides{
-	qusb2_override imp_res_offset;
-	qusb2_override hstx_trim;
-	qusb2_override preemphasis;
-	qusb2_override preemphasis_width;
-	qusb2_override bias_ctrl;
-	qusb2_override charge_ctrl;
-	qusb2_override hsdisc_trim;
-}qusb2_overrides;
-
-typedef struct qcom_qusb2_phy{
-	device*dev;
-	uint8_t*base;
-	size_t length;
-	const struct qusb2_phy_cfg*cfg;
-	uint32_t regs[QUSB2PHY_INTR_CTRL+1];
-	struct qusb2_phy_init_tbl*downstream_tbl;
-	unsigned downstream_tbl_num;
-	clk*cfg_ahb_clk;
-	clk*ref_clk;
-	clk*ref_clk_src;
-	clk*iface_clk;
-	reset_control*reset;
-	regulator*vregs[3];
-	regmap*tcsr;
-	qusb2_overrides overrides;
-	phy lane;
-	phy*lanes[1];
-	phy_provider provider;
-	phy_mode mode;
-	bool initialized;
-	bool has_se_clk_scheme;
-	bool downstream;
-	bool ref_clk_enabled;
-	bool ref_clk_src_enabled;
-}qcom_qusb2_phy;
 
 static const char*const qusb2_vreg_names[]={
 	"vdd","vdda-pll","vdda-phy-dpdm",
@@ -168,7 +127,7 @@ static void qusb2_disable_optional_clock(clk*clock){
 	if(clock)clk_disable_unprepare(clock);
 }
 
-static int qcom_qusb2_init(phy*lane){
+int qcom_qusb2_init(phy*lane){
 	qcom_qusb2_phy*qphy=lane?lane->private:NULL;
 	const struct qusb2_phy_cfg*cfg;
 	uint32_t clk_scheme,value=0;
@@ -197,6 +156,7 @@ static int qcom_qusb2_init(phy*lane){
 	dev_verbose(qphy->dev,"QUSB2 init: register sequence begin");
 	qusb2_configure(qphy);
 	qusb2_apply_overrides(qphy);
+	if((r=qusb2_apply_trim(qphy))!=0)goto fail_reset;
 	qusb2_update(qphy,qphy->regs[QUSB2PHY_PORT_POWERDOWN],POWER_DOWN,0);
 	dev_verbose(qphy->dev,"QUSB2 init: register sequence complete");
 	usleep(155);
@@ -247,10 +207,11 @@ fail_regulators:
 	return r;
 }
 
-static void qcom_qusb2_exit(phy*lane){
+void qcom_qusb2_exit(phy*lane){
 	qcom_qusb2_phy*qphy=lane?lane->private:NULL;
 	if(!qphy||!qphy->initialized)return;
-	qusb2_update(qphy,qphy->regs[QUSB2PHY_PORT_POWERDOWN],qphy->cfg->disable_ctrl,qphy->cfg->disable_ctrl);
+	qusb2_update(qphy,qphy->regs[QUSB2PHY_PORT_POWERDOWN],
+		qphy->cfg->disable_ctrl,qphy->cfg->disable_ctrl);
 	if(qphy->ref_clk_enabled){
 		clk_disable_unprepare(qphy->ref_clk);
 		qphy->ref_clk_enabled=false;
@@ -281,7 +242,7 @@ static const phy_ops qcom_qusb2_ops={
 	.set_mode=qcom_qusb2_set_mode,
 };
 
-static int qusb2_validate_layout(qcom_qusb2_phy*qphy){
+int qusb2_validate_layout(qcom_qusb2_phy*qphy){
 	const struct qusb2_phy_cfg*cfg=qphy->cfg;
 	const struct qusb2_phy_init_tbl*table=qphy->downstream_tbl?:cfg->tbl;
 	unsigned count=qphy->downstream_tbl?qphy->downstream_tbl_num:cfg->tbl_num;
@@ -298,7 +259,7 @@ static int qusb2_validate_layout(qcom_qusb2_phy*qphy){
 	return 0;
 }
 
-static int qusb2_read_downstream_layout(qcom_qusb2_phy*qphy){
+int qusb2_read_downstream_layout(qcom_qusb2_phy*qphy){
 	static const unsigned layout_map[]={
 		QUSB2PHY_PORT_TUNE1,
 		QUSB2PHY_PLL_STATUS,
@@ -320,7 +281,7 @@ static int qusb2_read_downstream_layout(qcom_qusb2_phy*qphy){
 	return 0;
 }
 
-static int qusb2_read_downstream_sequence(qcom_qusb2_phy*qphy){
+int qusb2_read_downstream_sequence(qcom_qusb2_phy*qphy){
 	struct qusb2_phy_init_tbl*table;
 	int cells=of_count_u32(&qphy->dev->of,"qcom,qusb-phy-init-seq");
 	unsigned count;
@@ -361,7 +322,7 @@ static void qusb2_read_override(
 	override->value=(uint8_t)value,override->present=true;
 }
 
-static void qusb2_read_overrides(qcom_qusb2_phy*qphy){
+void qusb2_read_overrides(qcom_qusb2_phy*qphy){
 	qusb2_overrides*o=&qphy->overrides;
 	qusb2_read_override(qphy,"qcom,imp-res-offset-value",&o->imp_res_offset);
 	qusb2_read_override(qphy,"qcom,bias-ctrl-value",&o->bias_ctrl);
@@ -370,6 +331,58 @@ static void qusb2_read_overrides(qcom_qusb2_phy*qphy){
 	qusb2_read_override(qphy,"qcom,preemphasis-level",&o->preemphasis);
 	qusb2_read_override(qphy,"qcom,preemphasis-width",&o->preemphasis_width);
 	qusb2_read_override(qphy,"qcom,hsdisc-trim-value",&o->hsdisc_trim);
+}
+
+int qusb2_get_trim_cell(qcom_qusb2_phy*qphy){
+	nvmem_cell*cell;
+	size_t size;
+	int r;
+	if(unlikely(!qphy||!qphy->dev))return EINVAL;
+	if(qphy->trim_cell){
+		nvmem_cell_put(qphy->trim_cell);
+		qphy->trim_cell=NULL;
+	}
+	errno=0;
+	cell=nvmem_cell_get(qphy->dev,NULL);
+	if(!cell){
+		r=errno;
+		if(r==ENOENT||r==ENODEV)return 0;
+		return r?:EPROBE_DEFER;
+	}
+	size=nvmem_cell_size(cell);
+	if(size!=1){
+		nvmem_cell_put(cell);
+		return EINVAL;
+	}
+	qphy->trim_cell=cell;
+	return 0;
+}
+
+int qusb2_apply_trim(qcom_qusb2_phy*qphy){
+	uint8_t*data,trim;
+	size_t length;
+	uint32_t reg;
+	int r;
+	if(unlikely(!qphy||!qphy->cfg))return EINVAL;
+	if(!qphy->trim_cell)return 0;
+	errno=0;
+	data=nvmem_cell_read(qphy->trim_cell,&length);
+	if(!data)return errno?:EIO;
+	r=0;
+	if(length!=1){
+		r=EINVAL;
+		goto out;
+	}
+	trim=data[0];
+	if(trim){
+		reg=qphy->cfg->update_tune1_with_efuse?
+			QUSB2PHY_PORT_TUNE1:QUSB2PHY_PORT_TUNE2;
+		qusb2_update(qphy,qphy->regs[reg],
+			HSTX_TRIM_MASK,(uint32_t)trim<<4);
+	}
+out:
+	free(data);
+	return r;
 }
 
 static void qusb2_put_resources(qcom_qusb2_phy*qphy){
@@ -384,6 +397,7 @@ static void qusb2_put_resources(qcom_qusb2_phy*qphy){
 	clk_put(qphy->cfg_ahb_clk),qphy->cfg_ahb_clk=NULL;
 	free(qphy->downstream_tbl),qphy->downstream_tbl=NULL;
 	qphy->downstream_tbl_num=0;
+	nvmem_cell_put(qphy->trim_cell),qphy->trim_cell=NULL;
 }
 
 static clk*qusb2_get_clock_alias(device*dev,const char*name,const char*alias){
@@ -415,14 +429,20 @@ static regulator*qusb2_get_regulator_alias(device*dev,const char*name,const char
 
 static int qcom_qusb2_probe(device*dev){
 	qcom_qusb2_phy*qphy;
+	const struct qusb2_phy_cfg*cfg;
 	int r;
-	if(unlikely(!dev||!(qphy=dev->data)||!dev->of.match||!(qphy->cfg=dev->of.match->data)||!dev->res))return EINVAL;
+	if(unlikely(!dev||!(qphy=dev->data)||!dev->of.match||
+	   !(cfg=qphy->cfg=dev->of.match->data)||!dev->res))return EINVAL;
 	if(unlikely(dev->res->length>SIZE_MAX))return EINVAL;
 	qphy->dev=dev,qphy->base=(uint8_t*)(uintptr_t)dev->res->base;
 	qphy->length=(size_t)dev->res->length;
 	memcpy(qphy->regs,qphy->cfg->regs,sizeof(qphy->regs));
 	if((r=qusb2_read_downstream_layout(qphy))!=0)goto fail;
 	if((r=qusb2_read_downstream_sequence(qphy))!=0)goto fail;
+	if(cfg->vendor_binding&&!qphy->downstream_tbl){
+		r=EINVAL;
+		goto fail;
+	}
 	if((r=qusb2_validate_layout(qphy))!=0)goto fail;
 	qphy->cfg_ahb_clk=qusb2_get_clock_alias(dev,"cfg_ahb","cfg_ahb_clk");
 	if(!qphy->cfg_ahb_clk){
@@ -443,12 +463,16 @@ static int qcom_qusb2_probe(device*dev){
 		r=ENOENT;
 		goto fail;
 	}
-	qphy->iface_clk=clk_get_optional(dev,"iface");
+	qphy->iface_clk=qusb2_get_optional_clock_alias(dev,"iface","iface_clk");
 	if(!qphy->iface_clk&&errno){
 		r=errno;
 		goto fail;
 	}
 	qphy->reset=reset_control_get(dev,NULL);
+	if(!qphy->reset&&(errno==ENOENT||errno==ENODEV)){
+		errno=0;
+		qphy->reset=reset_control_get(dev,"phy_reset");
+	}
 	if(!qphy->reset){
 		r=errno?:EPROBE_DEFER;
 		goto fail;
@@ -470,6 +494,7 @@ static int qcom_qusb2_probe(device*dev){
 		errno=0;
 	}
 	qusb2_read_overrides(qphy);
+	if((r=qusb2_get_trim_cell(qphy))!=0)goto fail;
 	qphy->lane=(phy){.dev=dev,.ops=&qcom_qusb2_ops,.private=qphy};
 	qphy->lanes[0]=&qphy->lane;
 	qphy->provider=(phy_provider){
@@ -500,6 +525,7 @@ static const of_match qcom_qusb2_of_match[]={
 	{"qcom,sm4250-qusb2-phy",&sm6115_phy_cfg},
 	{"qcom,sm6115-qusb2-phy",&sm6115_phy_cfg},
 	{"qcom,sdm845-qusb2-phy",&qusb2_v2_phy_cfg},
+	{"qcom,qusb2phy",&qusb2_vendor_phy_cfg},
 	{"qcom,qusb2phy-v2",&qusb2_v2_phy_cfg},
 	{"qcom,qusb2-v2-phy",&qusb2_v2_phy_cfg},
 	{NULL,NULL},
