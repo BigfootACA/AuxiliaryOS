@@ -35,7 +35,7 @@ for soc in "$@";do
 		"$source" >"$work/$soc.pp.dts"
 	dtc -@ -I dts -O dtb -o "$root/tests/tlmm.dtb" \
 		"$work/$soc.pp.dts" 2>"$work/$soc.dtc.log"
-	# Board-only references remain external fixups in these SoC fixtures.
+	# External references remain fixups in these SoC fixtures.
 	cp "$root/tests/tlmm.dtb" "$work/$soc.dtb"
 	(cd "$root" && find . -mindepth 1 | sort | cpio -o -H newc --quiet) >"$work/$soc-initramfs.cpio"
 	status=0
