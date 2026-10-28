@@ -101,6 +101,26 @@ static int validate_power_domain_consumer(fdt tree, int consumer, int provider, 
 	return cells == 1 ? 0 : EINVAL;
 }
 
+struct extra_consumer {
+	const char *path;
+	uint32_t domain;
+};
+
+static int validate_extra_consumers(fdt tree, int provider,
+				    const struct extra_consumer *items, size_t count)
+{
+	for (size_t i = 0; i < count; i++) {
+		int consumer = fdt_path_offset(tree, items[i].path);
+		int r;
+		if (consumer < 0)
+			return ENOENT;
+		r = validate_power_domain_consumer(tree, consumer, provider, items[i].domain);
+		if (r)
+			return r;
+	}
+	return 0;
+}
+
 static int validate_legacy(fdt tree, const char *soc, const char *channel_property,
 			   const char *channel, const char *parent_compatible,
 			   const char *pd_compatible, uint32_t domain)
@@ -200,6 +220,33 @@ static int check_legacy_fixtures(unsigned *passed, unsigned *failed)
 		int rpmpd = fdt_node_offset_by_compatible(f.tree, -1, cases[i].pd);
 		check(rpmpd >= 0 && fdt_getprop(f.tree, rpmpd, "#power-domain-cells", NULL),
 		      "require the RPM power-domain cell count");
+		if (!strcmp(cases[i].name, "msm8916")) {
+			static const struct extra_consumer extras[] = {
+				{"/consumer-ao", 1}, {"/consumer-vfc", 2},
+				{"/consumer-mx", 3},
+			};
+			check(!validate_extra_consumers(f.tree, rpmpd, extras,
+							ARRAY_SIZE(extras)),
+			      "parse msm8916 active, floor and mx consumers");
+		} else if (!strcmp(cases[i].name, "msm8998")) {
+			static const struct extra_consumer extras[] = {
+				{"/consumer-ao", 1}, {"/consumer-vfl", 2},
+				{"/consumer-mx", 3}, {"/consumer-ssc", 6},
+				{"/consumer-ssc-mx", 8},
+			};
+			check(!validate_extra_consumers(f.tree, rpmpd, extras,
+							ARRAY_SIZE(extras)),
+			      "parse msm8998 rwsc/rwsm and floor consumers");
+		} else {
+			static const struct extra_consumer extras[] = {
+				{"/consumer-ao", 1}, {"/consumer-vfl", 2},
+				{"/consumer-mx", 3}, {"/consumer-ssc", 6},
+				{"/consumer-ssc-mx", 8},
+			};
+			check(!validate_extra_consumers(f.tree, rpmpd, extras,
+							ARRAY_SIZE(extras)),
+			      "parse sdm660 rwlc/rwlm and floor consumers");
+		}
 		if (!strcmp(cases[i].name, "msm8916")) {
 			int requests = fdt_node_offset_by_compatible(f.tree, -1, cases[i].soc);
 			int rails =

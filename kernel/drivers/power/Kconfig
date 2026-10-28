@@ -33,6 +33,10 @@ config QCOM_RPMHPD
 	depends on ARM || ARM64
 	select QCOM_SOC
 	default y if FULL
+config QCOM_RPMPD
+	bool "Qualcomm RPM power domains"
+	select QCOM_SOC
+	default y if FULL
 config ROCKCHIP_PM_DOMAINS
 	bool "Rockchip power domains"
 	default y if FULL

@@ -41,6 +41,18 @@
 		power-domains = <&rpm_pd 0>;
 	};
 
+	consumer-ao {
+		power-domains = <&rpm_pd 1>;
+	};
+
+	consumer-vfc {
+		power-domains = <&rpm_pd 2>;
+	};
+
+	consumer-mx {
+		power-domains = <&rpm_pd 3>;
+	};
+
 	broken-rpm-requests {
 		compatible = "qcom,rpm-msm8916", "qcom,smd-rpm";
 	};

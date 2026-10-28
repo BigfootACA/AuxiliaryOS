@@ -38,4 +38,24 @@
 	consumer {
 		power-domains = <&rpm_pd 1>;
 	};
+
+	consumer-ao {
+		power-domains = <&rpm_pd 1>;
+	};
+
+	consumer-vfl {
+		power-domains = <&rpm_pd 2>;
+	};
+
+	consumer-mx {
+		power-domains = <&rpm_pd 3>;
+	};
+
+	consumer-ssc {
+		power-domains = <&rpm_pd 6>;
+	};
+
+	consumer-ssc-mx {
+		power-domains = <&rpm_pd 8>;
+	};
 };
