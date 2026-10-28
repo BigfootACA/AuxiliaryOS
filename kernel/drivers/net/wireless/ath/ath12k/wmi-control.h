@@ -72,7 +72,7 @@ extern int ath12k_wmi_vdev_start(struct ath12k_wmi_command*command,unsigned vdev
 	const struct ath12k_wmi_channel*channel,unsigned chains,bool restart);
 extern int ath12k_wmi_peer_create(struct ath12k_wmi_command*command,unsigned vdev,const uint8_t address[6]);
 extern int ath12k_wmi_peer_assoc(struct ath12k_wmi_command*command,unsigned vdev,
-	const uint8_t address[6],unsigned aid,unsigned caps,unsigned frequency,const void*ies,size_t length);
+	const uint8_t address[6],unsigned aid,unsigned caps,unsigned frequency,const void*ies,size_t length,bool pmf);
 extern int ath12k_wmi_scan_channels(struct ath12k_wmi_command*command,unsigned pdev,
 	const struct ath12k_wmi_channel*channels,unsigned count);
 extern int ath12k_wmi_scan_start(struct ath12k_wmi_command*command,unsigned vdev,

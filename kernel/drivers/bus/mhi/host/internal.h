@@ -144,6 +144,7 @@ extern int mhi_free_firmware(mhi_controller*c);
 extern int mhi_rddm_alloc(mhi_controller*c);
 extern int mhi_rddm_program(mhi_controller*c);
 extern void mhi_rddm_free(mhi_controller*c);
+extern int mhi_rddm_sfr(mhi_host*h,char*text,size_t capacity);
 
 static inline unsigned mhi_next(const mhi_ring*ring,unsigned index){
 	return (index+1)%ring->elements;

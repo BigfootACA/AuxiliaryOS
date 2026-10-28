@@ -140,6 +140,31 @@ out:
 	return r;
 }
 
+static int mhi_test_sfr(void){
+	static const char reason[]="cmnos_assert_patched.c:604:Asserted in:core.c, line#1671";
+	uint8_t image[160]={0};
+	uint32_t header[]={htole32(1),htole32(72)};
+	uint64_t length=htole64(sizeof(reason));
+	char text[128],small[12];
+	mhi_buf segments[5]={0};
+	mhi_host host={.rddm=segments,.rddm_entries=5};
+	memcpy(image,header,sizeof(header));
+	memcpy(image+24,&length,sizeof(length));
+	memcpy(image+32,"Q6-SFR",7);
+	memcpy(image+72,reason,sizeof(reason));
+	for(unsigned i=0;i<4;i++)segments[i]=(mhi_buf){.buf=image+i*40,.len=40};
+	if(mhi_rddm_sfr(&host,text,sizeof(text))||strcmp(text,reason))return EIO;
+	if(mhi_rddm_sfr(&host,small,sizeof(small))||small[sizeof(small)-1]||
+		memcmp(small,reason,sizeof(small)-1))return EIO;
+	image[4]=73;
+	if(mhi_rddm_sfr(&host,text,sizeof(text))!=EBADMSG)return EIO;
+	image[4]=72,image[32]='X';
+	if(mhi_rddm_sfr(&host,text,sizeof(text))!=ENOENT)return EIO;
+	image[32]='Q';memset(image+24,255,8);
+	if(mhi_rddm_sfr(&host,text,sizeof(text))!=EBADMSG)return EIO;
+	return 0;
+}
+
 static int mhi_test_rddm(mhi_test*t){
 	static const char path[]="/tmp/mhi-rddm-selftest.bin";
 	uint8_t image[20],readback[20];
@@ -147,7 +172,7 @@ static int mhi_test_rddm(mhi_test*t){
 	file*fo=NULL;
 	size_t got=0;
 	int r;
-	if((r=mhi_test_boot(t)))return r;
+	if((r=mhi_test_sfr())||(r=mhi_test_boot(t)))return r;
 	h=t->cntrl.host;
 	if(h->rddm_entries!=5||h->rddm[0].len!=5||h->rddm[3].len!=5||
 		h->rddm[4].len!=4*sizeof(bhi_vec_entry)||!h->rddm_ready)return EIO;

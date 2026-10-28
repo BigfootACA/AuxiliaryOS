@@ -242,11 +242,17 @@ static int wmi_selftest(void){
 	channel.frequency=5180,channel.passive=true;
 	check(!ath12k_wmi_scan_channels(&control,1,&channel,1)&&control.length==52);
 	check(word(control.data,4)==((79U<<16)|12)&&word(control.data,16)==1);
-	check(word(control.data,20)==((18U<<16)|24)&&word(control.data,40)==BIT(7));
-	check(word(control.data,48)==0x1400&&control.length==52);
+	check(word(control.data,20)==((18U<<16)|24)&&word(control.data,40)==(BIT(7)|BIT(17)));
+	check(word(control.data,44)==0x282800&&word(control.data,48)==0x2800&&control.length==52);
 	channel.frequency=5260,channel.passive=false,channel.radar=true;
 	check(!ath12k_wmi_scan_channels(&control,1,&channel,1)&&
-		word(control.data,40)==(BIT(7)|BIT(10)));
+		word(control.data,40)==(BIT(7)|BIT(10)|BIT(17)));
+	channel.frequency=2437,channel.power=30,channel.radar=false;
+	check(!ath12k_wmi_scan_channels(&control,1,&channel,1)&&
+		word(control.data,40)==(1|BIT(17))&&word(control.data,44)==0x3c3c00&&
+		word(control.data,48)==0x3c00);
+	check(!ath12k_wmi_vdev_start(&control,3,&channel,2,false)&&
+		word(control.data,140)==0x1e1e00&&word(control.data,144)==0x1e00);
 	check(!ath12k_wmi_scan_start(&control,3,0xa002,freqs,2,NULL,0,true)&&control.length==232);
 	check(word(control.data,4)==((77U<<16)|156)&&word(control.data,8)==0xa002);
 	check(word(control.data,12)==0xa001&&word(control.data,72)==2);
@@ -402,22 +408,24 @@ static int wmi_selftest(void){
 	check(word(control.data,0)==0x6001&&word(control.data,4)==((97U<<16)|16));
 	check(word(control.data,8)==3&&!memcmp(control.data+12,peer_addr,6));
 	check(word(control.data,24)==((18U<<16)|8)&&word(control.data,28)==((0x3d5U<<16)|4));
-	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,peer_ies,sizeof(peer_ies)));
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,peer_ies,sizeof(peer_ies),false));
 	check(word(control.data,4)==((101U<<16)|244)&&word(control.data,16)==3);
 	check(word(control.data,24)==42&&word(control.data,28)==1&&word(control.data,56)==1);
 	check(word(control.data,76)==8&&word(control.data,252)==((17U<<16)|8));
 	check(!memcmp(control.data+256,(uint8_t[]){12,18,24,36,48,72,96,108},8));
 	check(control.length==304&&word(control.data,268)==((102U<<16)|16));
 	uint8_t secure_ies[]={1,1,0x8c,48,2,1,0};
-	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,secure_ies,sizeof(secure_ies)));
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,secure_ies,sizeof(secure_ies),false));
 	check(word(control.data,28)==5&&word(control.data,32)==0x11);
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,secure_ies,sizeof(secure_ies),true));
+	check(word(control.data,28)==(5|BIT(27))&&!word(control.data,80));
 	uint8_t wpa_ies[]={1,1,0x8c,221,4,0,0x50,0xf2,1};
-	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,wpa_ies,sizeof(wpa_ies)));
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,wpa_ies,sizeof(wpa_ies),false));
 	check(word(control.data,28)==21);
-	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,0,0,5180,peer_ies,sizeof(peer_ies))==EINVAL);
+	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,0,0,5180,peer_ies,sizeof(peer_ies),false)==EINVAL);
 	peer_ies[2]=0x82;
-	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,5180,peer_ies,sizeof(peer_ies))==ENOTSUP);
-	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,2412,peer_ies,3)==EBADMSG);
+	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,5180,peer_ies,sizeof(peer_ies),false)==ENOTSUP);
+	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,2412,peer_ies,3,false)==EBADMSG);
 	check(!ath12k_wmi_command(&control,ATH12K_WMI_ECHO,ATH12K_WMI_TAG_ECHO,&echo_cookie,1)&&control.length==12);
 	check(word(control.data,0)==0x1d001&&word(control.data,4)==0x00950004&&word(control.data,8)==0x210400);
 	log_info("ath12k WMI self-test: %u checks passed",checks);

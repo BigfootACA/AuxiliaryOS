@@ -78,7 +78,7 @@ int ath12k_wmi_peer_create(struct ath12k_wmi_command*c,unsigned vdev,const uint8
 }
 
 int ath12k_wmi_peer_assoc(struct ath12k_wmi_command*c,unsigned vdev,
-	const uint8_t address[6],unsigned aid,unsigned caps,unsigned frequency,const void*ies,size_t length){
+	const uint8_t address[6],unsigned aid,unsigned caps,unsigned frequency,const void*ies,size_t length,bool pmf){
 	static const uint8_t supported[]={2,4,11,22,12,18,24,36,48,72,96,108};
 	uint32_t words[61]={0},vht[4]={0};
 	uint8_t rates[12]={0};
@@ -102,6 +102,7 @@ int ath12k_wmi_peer_assoc(struct ath12k_wmi_command*c,unsigned vdev,
 		offset+=2+ie[1];
 	}
 	if(!count)return ENOTSUP;
+	if(pmf)flags|=BIT(27);
 	words[2]=vdev,words[3]=1,words[4]=aid,words[5]=flags;
 	words[6]=caps,words[7]=10,words[12]=1,words[14]=frequency<2500?1:0,words[17]=count;
 	if((r=ath12k_wmi_command(c,ATH12K_WMI_PEER_ASSOC,ATH12K_WMI_TAG_PEER_ASSOC,words,ARRAY_SIZE(words))))return r;
@@ -114,16 +115,17 @@ int ath12k_wmi_peer_assoc(struct ath12k_wmi_command*c,unsigned vdev,
 	return 0;
 }
 
-static int channel_words(const struct ath12k_wmi_channel*c,uint32_t words[7]){
-	unsigned f;
+static int channel_words(const struct ath12k_wmi_channel*c,uint32_t words[7],bool scan){
+	unsigned f,power;
 	if(!c||c->power>30)return EINVAL;
 	f=c->frequency;
 	if(!((f>=2412&&f<=2472&&!((f-2412)%5))||f==2484||
 		(f>=5180&&f<=5885&&!(f%5))))return EINVAL;
 	words[0]=(ATH12K_WMI_TAG_CHANNEL<<16)|24;
 	words[1]=words[2]=f,words[3]=0;
-	words[4]=(f<2500?1:0)|((c->passive||c->radar)?BIT(7):0)|(c->radar?BIT(10):0);
-	words[5]=(c->power<<8)|(c->power<<16),words[6]=c->power<<8;
+	words[4]=(f<2500?1:0)|((c->passive||c->radar)?BIT(7):0)|(c->radar?BIT(10):0)|(scan?BIT(17):0);
+	power=c->power*(scan?2:1);
+	words[5]=(power<<8)|(power<<16),words[6]=power<<8;
 	for(unsigned i=0;i<7;i++)words[i]=htole32(words[i]);
 	return 0;
 }
@@ -133,7 +135,7 @@ int ath12k_wmi_vdev_start(struct ath12k_wmi_command*c,unsigned vdev,
 	uint32_t fields[28]={vdev,0,100,1},words[7];
 	int r;
 	if(!c||vdev>255||!chains||chains>8)return EINVAL;
-	if((r=channel_words(channel,words)))return r;
+	if((r=channel_words(channel,words,false)))return r;
 	fields[18]=fields[19]=chains;
 	fields[24]=1;
 	if((r=ath12k_wmi_command(c,restart?ATH12K_WMI_VDEV_RESTART:ATH12K_WMI_VDEV_START,
@@ -150,7 +152,7 @@ int ath12k_wmi_scan_channels(struct ath12k_wmi_command*c,unsigned pdev,
 	size_t offset;
 	int r;
 	if(!c||!channels||!count||count>64||pdev>3)return EINVAL;
-	for(unsigned i=0;i<count;i++)if((r=channel_words(&channels[i],words+i*7)))return r;
+	for(unsigned i=0;i<count;i++)if((r=channel_words(&channels[i],words+i*7,true)))return r;
 	if((r=ath12k_wmi_command(c,ATH12K_WMI_SCAN_CHANNELS,
 		ATH12K_WMI_TAG_SCAN_CHANNELS,fields,ARRAY_SIZE(fields))))return r;
 	offset=c->length;
@@ -172,7 +174,7 @@ int ath12k_wmi_scan_start(struct ath12k_wmi_command*c,unsigned vdev,unsigned sca
 	for(unsigned i=0;i<count;i++){
 		uint32_t words[7];
 		struct ath12k_wmi_channel channel={.frequency=frequencies[i]};
-		if((r=channel_words(&channel,words)))return r;
+		if((r=channel_words(&channel,words,false)))return r;
 		channels[i]=htole32(frequencies[i]);
 	}
 	fields[14]=BIT(4)|(active?0:1);

@@ -60,6 +60,48 @@ int mhi_rddm_program(mhi_controller*c){
 	return 0;
 }
 
+static int mhi_rddm_read(mhi_host*h,uint64_t offset,void*data,size_t length){
+	if(!h||!h->rddm||h->rddm_entries<2)return EINVAL;
+	for(unsigned i=0;i<h->rddm_entries-1&&length;i++){
+		mhi_buf*b=&h->rddm[i];
+		if(offset>=b->len){offset-=b->len;continue;}
+		size_t chunk=MIN(length,b->len-(size_t)offset);
+		if(!b->buf)return EBADMSG;
+		memcpy(data,(uint8_t*)b->buf+offset,chunk);
+		data=(uint8_t*)data+chunk,length-=chunk,offset=0;
+	}
+	return length?EBADMSG:0;
+}
+
+int mhi_rddm_sfr(mhi_host*h,char*text,size_t capacity){
+	uint32_t header[2];
+	uint8_t entry[64];
+	uint64_t payload;
+	int r;
+	if(!text||capacity<2)return EINVAL;
+	text[0]=0;
+	if((r=mhi_rddm_read(h,0,header,sizeof(header))))return r;
+	unsigned size=le32toh(header[1]);
+	if(le32toh(header[0])!=1||size<72||size>4096||(size-8)%64)return EBADMSG;
+	payload=size;
+	for(unsigned offset=8;offset<size;offset+=64){
+		uint64_t length;
+		if((r=mhi_rddm_read(h,offset,entry,sizeof(entry))))return r;
+		memcpy(&length,entry+16,sizeof(length));length=le64toh(length);
+		if(length>UINT64_MAX-payload)return EBADMSG;
+		if(!memcmp(entry+24,"Q6-SFR\0",7)){
+			size_t count=MIN(length,capacity-1);
+			if(!count)return EBADMSG;
+			if((r=mhi_rddm_read(h,payload,text,count)))return r;
+			text[count]=0;
+			for(size_t i=0;text[i];i++)if((uint8_t)text[i]<32||(uint8_t)text[i]>126)text[i]=' ';
+			return 0;
+		}
+		payload+=length;
+	}
+	return ENOENT;
+}
+
 /* A bounded identity and CRC are useful even if no filesystem is writable. */
 static void mhi_rddm_report(mhi_controller*c,uint32_t status,const char*name){
 	mhi_host*h=c->host;
@@ -68,6 +110,8 @@ static void mhi_rddm_report(mhi_controller*c,uint32_t status,const char*name){
 	size_t total=0,written;
 	int open_error=0;
 	const char*path=c->rddm_path?:"/var/log/ath12k-rddm.bin";
+	char reason[512];
+	if(!mhi_rddm_sfr(h,reason,sizeof(reason)))dev_info(c->cntrl_dev,"MHI RDDM SFR: %s",reason);
 	for(unsigned i=0;i<h->rddm_entries-1;i++){
 		checksum=crc32_update(checksum,h->rddm[i].buf,h->rddm[i].len);
 		total+=h->rddm[i].len;

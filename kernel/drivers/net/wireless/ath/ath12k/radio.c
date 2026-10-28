@@ -5,6 +5,7 @@
 #include<string.h>
 #include<endian.h>
 #include<kernel/core/log.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/net/mac80211.h>
 #include<kernel/time/timer.h>
 #include"pci.h"
@@ -22,6 +23,7 @@ struct ath12k_radio{
 	struct ieee80211_channel channels[64];
 	struct ath12k_wmi_radio_caps radio;
 	unsigned pdev,phy,lmac,chains,frequency,num_channels,scan_id;
+	unsigned trace_commands;
 	uint64_t deadline,scan_cookie,scan_deadline,management_rx,data_rx;
 	uint64_t reg_generation,reg_deadline;
 	struct ath12k_peer_map peer;
@@ -29,10 +31,31 @@ struct ath12k_radio{
 	bool created,started,registered,stopping,failed,described,checked;
 };
 
+static bool scan_trace;
+REGISTER_CMDLINE(ath12k_scan_trace){
+	.key="ath12k_scan_trace=",.type=cmd_cb_bool,
+	.target.boolean=&scan_trace,.val_len=sizeof(scan_trace),
+};
+
 static uint32_t get32(const void*data){
 	uint32_t value;
 	memcpy(&value,data,4);
 	return le32toh(value);
+}
+
+static void trace_scan(struct ath12k_radio*r,const struct ath12k_wmi_command*c,
+	const char*name,const uint8_t country[2]){
+	if(!scan_trace||r->trace_commands>=8)return;
+	unsigned sequence=++r->trace_commands;
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k scan wire %u %s country %c%c bytes %u",
+		sequence,name,country[0],country[1],(unsigned)c->length);
+	for(unsigned offset=0;offset<c->length;offset+=32){
+		uint32_t words[8]={0};
+		for(unsigned i=0;i<8&&offset+i*4+4<=c->length;i++)words[i]=get32(c->data+offset+i*4);
+		dev_info(r->ar->mhi.cntrl_dev,
+			"ath12k scan wire %u offset %u: %08x %08x %08x %08x %08x %08x %08x %08x",
+			sequence,offset,words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7]);
+	}
 }
 
 static __attribute__((noinline)) int fixed(struct ath12k_radio*r,unsigned id,unsigned tag,
@@ -164,7 +187,7 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	const struct cfg80211_bss*bss=&vif->wdev->bss;
 	if((error=parameter(r,0x8002,0)))goto fail;
 	if((error=ath12k_wmi_peer_assoc(&command,0,vif->bssid,vif->aid,1|(vif->wdev->privacy?0x10:0),
-		bss->freq,bss->ies,bss->ie_len)))goto fail;
+		bss->freq,bss->ies,bss->ie_len,vif->wdev->mfp)))goto fail;
 	if((error=ath12k_transport_command(r->ar,&command,r->assoc_confirm?&reply:NULL)))goto fail;
 	words[1]=vif->aid;
 	memcpy(words+2,vif->bssid,6);
@@ -212,6 +235,7 @@ static int scan(struct ieee80211_hw*hw,struct cfg80211_scan_request*request){
 	if(r->scan_cookie)return EBUSY;
 	if((error=ath12k_wmi_scan_start(&command,0,id,request->freqs,request->n_channels,
 		request->ssid,request->ssid_len,request->active)))return error;
+	trace_scan(r,&command,"start",hw->wiphy->country);
 	r->scan_id=id,r->scan_cookie=request->cookie,r->scan_deadline=timer_read_milliseconds()+25000;
 	error=ath12k_transport_command(r->ar,&command,NULL);
 	if(error)r->scan_cookie=0;
@@ -334,6 +358,7 @@ static int register_radio(struct ath12k_radio*r){
 		.radar=r->channels[i].flags&IEEE80211_CHAN_RADAR,
 	};
 	if((error=ath12k_wmi_scan_channels(command,r->pdev,channels,r->num_channels)))goto out;
+	trace_scan(r,command,"channels",domain.country);
 	r->stage="scan channel list";
 	if((error=ath12k_transport_command(r->ar,command,NULL)))goto out;
 	if((error=ath12k_transport_reg_applied(r->ar,r->phy,domain.generation)))goto out;
@@ -394,6 +419,7 @@ static int update_regulatory(struct ath12k_radio*r){
 		.radar=channels[i].flags&IEEE80211_CHAN_RADAR,
 	};
 	if((error=ath12k_wmi_scan_channels(command,r->pdev,list,count)))goto out;
+	trace_scan(r,command,"channels",domain.country);
 	if((error=ath12k_transport_command(r->ar,command,NULL)))goto out;
 	if((error=ath12k_transport_regulatory(r->ar,r->phy,latest)))goto out;
 	if(latest->generation!=domain.generation)goto out;
