@@ -35,4 +35,63 @@
 		vdd-l1-supply = <&pmic>;
 		vdd-bob1-supply = <&pmic>;
 	};
+
+	vrm1: regulator-vrm1 {
+		compatible = "qcom,rpmh-vrm-regulator";
+		qcom,resource-name = "vrm1";
+		qcom,regulator-type = "pmic5-hfsmps";
+		qcom,always-wait-for-ack;
+		qcom,send-defaults;
+		qcom,supported-modes = <1 2 3 4>;
+		qcom,mode-threshold-currents = <1000 10000 100000 500000>;
+
+		smps1 {
+			regulator-name = "vdd-s1";
+			regulator-min-microvolt = <900000>;
+			regulator-max-microvolt = <1200000>;
+			qcom,set = <3>;
+			qcom,init-enable = <1>;
+			qcom,init-mode = <3>;
+			qcom,init-voltage = <1000000>;
+		};
+
+		smps2 {
+			regulator-name = "vdd-s2";
+			qcom,set = <1>;
+			qcom,init-voltage = <900000>;
+		};
+	};
+
+	regulator-arc1 {
+		compatible = "qcom,rpmh-arc-regulator";
+		qcom,resource-name = "arc1";
+
+		cx {
+			regulator-name = "vdd-cx";
+			qcom,set = <3>;
+			qcom,init-voltage-level = <2>;
+		};
+	};
+
+	regulator-xob1 {
+		compatible = "qcom,rpmh-xob-regulator";
+		qcom,resource-name = "xob1";
+
+		lvs1 {
+			regulator-name = "vdd-lvs1";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			qcom,set = <3>;
+		};
+	};
+
+	regulator-pbs1 {
+		compatible = "qcom,rpmh-pbs-regulator";
+		qcom,resource-name = "pbs1";
+
+		trigger {
+			regulator-name = "pbs-trigger";
+			qcom,set = <3>;
+		};
+	};
 };

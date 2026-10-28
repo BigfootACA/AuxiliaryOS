@@ -24,17 +24,19 @@
 #include"../../drivers/power/regulator/qcom/qcom-rpmh-regulator/qcom-rpmh-regulator-pmx.h"
 #include"../../drivers/power/regulator/qcom/qcom-rpmh-regulator/qcom-rpmh-regulator-pm7.h"
 #include"../../drivers/power/regulator/qcom/qcom-rpmh-regulator/qcom-rpmh-regulator-pm660.h"
+#include"../../drivers/power/regulator/qcom/qcom-rpmh-regulator/downstream-regulator.h"
 #include"../../drivers/power/regulator/core/regulator-private.h"
 #include"../../drivers/soc/qcom/rpmh-rsc/rpmh-rsc.h"
 #include"qcom-cmd-db-fake.h"
 
 #define REG_TEST_STORAGE 4096U
-#define REG_TEST_TREE 2048U
+#define REG_TEST_TREE 8192U
 #define REG_TEST_REGS 16384U
 #define REG_TEST_STRIDE 336U
 #define REG_TEST_ARC_BASE 0x40000U
 
 extern driver rpmh_regulator_driver;
+extern driver rpmh_downstream_driver;
 extern bool qcom_rpmh_regulator_test_last_wait(void);
 extern unsigned qcom_rpmh_regulator_test_writes(void);
 extern void qcom_rpmh_regulator_test_reset(void);
@@ -407,6 +409,375 @@ static const struct rpmh_vreg_init_data *reg_find_table(const char *compatible)
 	return NULL;
 }
 
+static bool reg_platform_covered(const char *const pmics[], size_t count)
+{
+	for (size_t i = 0; i < count; i++)
+		if (!reg_find_table(pmics[i]))
+			return false;
+	return true;
+}
+
+typedef struct down_test_fixture {
+	uint8_t db[REG_TEST_STORAGE];
+	uint8_t tree_storage[REG_TEST_TREE];
+	uint8_t regs[REG_TEST_REGS];
+	rpmh_rsc rsc;
+	device dev;
+	fdt tree;
+	const void *owned;
+	size_t owned_size;
+	bool probed;
+} down_test_fixture;
+
+static bool down_vote(down_test_fixture *fixture, unsigned int state,
+		      uint32_t address, uint32_t data)
+{
+	rpmh_tcs_group *group = &fixture->rsc.groups[state];
+
+	for (unsigned int i = 0; i < group->count * group->commands_per_tcs; i++) {
+		unsigned int tcs = group->offset + i / group->commands_per_tcs;
+		unsigned int command = i % group->commands_per_tcs;
+		uint8_t *slot = fixture->regs + fixture->rsc.tcs_stride * tcs +
+			fixture->rsc.registers->command_stride * command;
+
+		if (mmio_read32(slot + fixture->rsc.registers->command_address) == address &&
+		    mmio_read32(slot + fixture->rsc.registers->command_data) == data)
+			return true;
+	}
+	return false;
+}
+
+static int down_init_rsc(down_test_fixture *fixture)
+{
+	fixture->rsc = (rpmh_rsc){
+		.dev = &fixture->dev,
+		.base = fixture->regs,
+		.tcs_base = fixture->regs,
+		.size = REG_TEST_REGS,
+		.tcs_size = REG_TEST_REGS,
+		.registers = &rpmh_layout_v3,
+		.tcs_stride = REG_TEST_STRIDE,
+		.groups[RPMH_ACTIVE_TCS] = {
+			.type = RPMH_ACTIVE_TCS, .offset = 0, .count = 2,
+			.commands_per_tcs = RPMH_MAX_COMMANDS,
+		},
+		.groups[RPMH_SLEEP_TCS] = {
+			.type = RPMH_SLEEP_TCS, .offset = 2, .count = 1,
+			.commands_per_tcs = RPMH_MAX_COMMANDS,
+		},
+		.groups[RPMH_WAKE_TCS] = {
+			.type = RPMH_WAKE_TCS, .offset = 3, .count = 1,
+			.commands_per_tcs = RPMH_MAX_COMMANDS,
+		},
+	};
+	spinlock_init(&fixture->rsc.lock);
+	for (unsigned int tcs = 0; tcs < fixture->rsc.groups[RPMH_ACTIVE_TCS].count; tcs++)
+		for (unsigned int command = 0;
+		     command < fixture->rsc.groups[RPMH_ACTIVE_TCS].commands_per_tcs;
+		     command++) {
+			size_t offset = fixture->rsc.tcs_stride * tcs +
+				fixture->rsc.registers->command_stride * command +
+				fixture->rsc.registers->command_status;
+
+			mmio_write32(fixture->regs + offset, RPMH_CMD_STATUS_COMPLETE);
+		}
+	return rpmh_register_controller(&fixture->rsc);
+}
+
+static int down_probe(down_test_fixture *fixture, int node)
+{
+	const of_match *match;
+	int r;
+
+	for (match = rpmh_downstream_driver.of; match && match->compatible;
+	     match++)
+		if (!fdt_node_check_compatible(fixture->tree, node,
+					       match->compatible))
+			break;
+	if (!match || !match->compatible)
+		return ENOENT;
+	fixture->dev.status = DEVICE_STOPPED;
+	fixture->dev.driver = &rpmh_downstream_driver;
+	fixture->dev.data = zalloc(rpmh_downstream_driver.data_size);
+	if (!fixture->dev.data)
+		return ENOMEM;
+	fixture->dev.of = (of_node){.fdt = &fixture->tree, .node = node};
+	fixture->dev.of.match = (of_match *)match;
+	if ((r = device_register(drv_system, &fixture->dev)) != 0)
+		goto fail;
+	if ((r = driver_call_probe(&fixture->dev)) != 0) {
+		(void)device_unregister(&fixture->dev);
+		goto fail;
+	}
+	fixture->probed = true;
+	return 0;
+fail:
+	free(fixture->dev.data);
+	fixture->dev.data = NULL;
+	return r;
+}
+
+static int down_remove(down_test_fixture *fixture)
+{
+	int r = 0;
+
+	if (!fixture->probed)
+		return 0;
+	if (!(r = driver_call_remove(&fixture->dev)))
+		r = device_unregister(&fixture->dev);
+	free(fixture->dev.data);
+	fixture->dev.data = NULL;
+	fixture->probed = false;
+	return r;
+}
+
+static int down_child(fdt tree, int parent, const char *name, const char *rail,
+		      uint32_t set, int voltage)
+{
+	int node = fdt_add_subnode(tree, parent, name);
+
+	if (node < 0 || fdt_setprop_string(tree, node, "regulator-name", rail) < 0 ||
+	    fdt_setprop_u32(tree, node, "qcom,set", set) < 0)
+		return -1;
+	if (voltage >= 0 &&
+	    fdt_setprop_u32(tree, node, "qcom,init-voltage", (uint32_t)voltage) < 0)
+		return -1;
+	return node;
+}
+
+static int down_parent(fdt tree, const char *name, const char *compatible,
+		       const char *resource, const char *hw_type)
+{
+	int node = fdt_add_subnode(tree, 0, name);
+
+	if (node < 0 || fdt_setprop_string(tree, node, "compatible", compatible) < 0 ||
+	    fdt_setprop_string(tree, node, "qcom,resource-name", resource) < 0)
+		return -1;
+	if (hw_type && fdt_setprop_string(tree, node, "qcom,regulator-type", hw_type) < 0)
+		return -1;
+	return node;
+}
+
+static int down_build_tree(down_test_fixture *fixture)
+{
+	fdt32_t modes[] = {
+		cpu_to_fdt32(1), cpu_to_fdt32(2), cpu_to_fdt32(3), cpu_to_fdt32(4),
+	};
+	fdt32_t thresholds[] = {
+		cpu_to_fdt32(1000), cpu_to_fdt32(10000),
+		cpu_to_fdt32(100000), cpu_to_fdt32(500000),
+	};
+	int node, vrm, arc, xob, pbs;
+
+	fixture->tree = fixture->tree_storage;
+	if (fdt_create_empty_tree(fixture->tree, REG_TEST_TREE) < 0)
+		return ENOMEM;
+	vrm = down_parent(fixture->tree, "vrm", "qcom,rpmh-vrm-regulator",
+			  "vrm1", "pmic5-hfsmps");
+	if (vrm < 0 ||
+	    fdt_setprop(fixture->tree, vrm, "qcom,always-wait-for-ack", NULL, 0) < 0 ||
+	    fdt_setprop(fixture->tree, vrm, "qcom,send-defaults", NULL, 0) < 0 ||
+	    fdt_setprop(fixture->tree, vrm, "qcom,supported-modes", modes,
+			sizeof(modes)) < 0 ||
+	    fdt_setprop(fixture->tree, vrm, "qcom,mode-threshold-currents", thresholds,
+			sizeof(thresholds)) < 0 ||
+	    down_child(fixture->tree, vrm, "rail1", "vdd1", 3, 1000000) < 0 ||
+	    down_child(fixture->tree, vrm, "rail2", "vdd2", 1, 900000) < 0 ||
+	    fdt_setprop_u32(fixture->tree,
+			    fdt_path_offset(fixture->tree, "/vrm/rail1"),
+			    "qcom,init-enable", 1) < 0 ||
+	    fdt_setprop_u32(fixture->tree,
+			    fdt_path_offset(fixture->tree, "/vrm/rail1"),
+			    "qcom,init-mode", 3) < 0)
+		return EINVAL;
+	arc = down_parent(fixture->tree, "arc", "qcom,rpmh-arc-regulator",
+			  "arc1", "pmic5-ldo");
+	if (arc < 0 || down_child(fixture->tree, arc, "cx", "vddcx", 3, -1) < 0 ||
+	    fdt_setprop_u32(fixture->tree, fdt_path_offset(fixture->tree, "/arc/cx"),
+			    "qcom,init-voltage-level", 2) < 0)
+		return EINVAL;
+	node = down_parent(fixture->tree, "bad-arc", "qcom,rpmh-arc-regulator",
+			   "arc1", "pmic5-ldo");
+	if (node < 0 || down_child(fixture->tree, node, "cx", "vddbad", 3, -1) < 0 ||
+	    fdt_setprop_u32(fixture->tree,
+			    fdt_path_offset(fixture->tree, "/bad-arc/cx"),
+			    "qcom,init-voltage-level", 99) < 0)
+		return EINVAL;
+	xob = down_parent(fixture->tree, "xob", "qcom,rpmh-xob-regulator",
+			  "xob1", "pmic5-bob");
+	node = xob < 0 ? -1 : down_child(fixture->tree, xob, "lvs1", "lvs1", 3, -1);
+	if (node < 0 ||
+	    fdt_setprop_u32(fixture->tree, node, "regulator-min-microvolt", 1800000) < 0 ||
+	    fdt_setprop_u32(fixture->tree, node, "regulator-max-microvolt", 1800000) < 0)
+		return EINVAL;
+	pbs = down_parent(fixture->tree, "pbs", "qcom,rpmh-pbs-regulator",
+			  "pbs1", "pmic5-ldo");
+	if (pbs < 0 || down_child(fixture->tree, pbs, "trigger", "pbs-trigger", 3, -1) < 0)
+		return EINVAL;
+	node = down_parent(fixture->tree, "bad-type", "qcom,rpmh-vrm-regulator",
+			   "vrm1", "bogus");
+	if (node < 0 || down_child(fixture->tree, node, "rail", "vddbad", 3, 1000000) < 0)
+		return EINVAL;
+	node = down_parent(fixture->tree, "bad-set", "qcom,rpmh-vrm-regulator",
+			   "vrm1", "pmic5-hfsmps");
+	if (node < 0 || down_child(fixture->tree, node, "rail", "vddbad", 0, 1000000) < 0)
+		return EINVAL;
+	node = down_parent(fixture->tree, "bad-modes", "qcom,rpmh-vrm-regulator",
+			   "vrm1", "pmic5-hfsmps");
+	if (node < 0 ||
+	    fdt_setprop(fixture->tree, node, "qcom,supported-modes", modes, 8) < 0 ||
+	    fdt_setprop(fixture->tree, node, "qcom,mode-threshold-currents",
+			(fdt32_t[]){cpu_to_fdt32(10000), cpu_to_fdt32(1000)}, 8) < 0 ||
+	    down_child(fixture->tree, node, "rail", "vddbad", 3, 1000000) < 0)
+		return EINVAL;
+	node = down_parent(fixture->tree, "wrong-type", "qcom,rpmh-arc-regulator",
+			   "vrm1", "pmic5-ldo");
+	if (node < 0 || down_child(fixture->tree, node, "cx", "vddbad", 3, -1) < 0)
+		return EINVAL;
+	return 0;
+}
+
+static int down_fixture_init(down_test_fixture *fixture)
+{
+	static const uint8_t arc_aux[] = {0, 0, 1, 0, 2, 0};
+	static const qcom_cmd_db_fake_entry entries[] = {
+		{.name = "vrm1", .address = 0x41000},
+		{.name = "pbs1", .address = 0x42000},
+		{.name = "arc1", .address = 0x31000, .data = arc_aux,
+		 .length = sizeof(arc_aux)},
+		{.name = "xob1", .address = 0x03000},
+	};
+	int r;
+
+	memzero(fixture, sizeof(*fixture));
+	strlcpy(fixture->dev.id, "rpmh-downstream-selftest",
+		sizeof(fixture->dev.id));
+	r = qcom_cmd_db_fake_build(fixture->db, sizeof(fixture->db), entries,
+				   ARRAY_SIZE(entries));
+	if (r)
+		return r;
+	fixture->owned = qcom_cmd_db_test_snapshot(&fixture->owned_size);
+	if (!qcom_cmd_db_test_restore(NULL, fixture->db, sizeof(fixture->db)))
+		return EINVAL;
+	return down_build_tree(fixture);
+}
+
+static int reg_downstream_test(unsigned int *passed, unsigned int *failed)
+{
+	static down_test_fixture fixture;
+	rpmh_downstream_data *data;
+	rpmh_downstream_rail *rail_all, *rail_active;
+	int r;
+
+#define check(condition, what) do { \
+	if (condition) \
+		(*passed)++; \
+	else { \
+		(*failed)++; \
+		log_error("FAIL: %s", what); \
+	} \
+} while (0)
+
+	check(!down_fixture_init(&fixture) && !down_init_rsc(&fixture) &&
+	      !down_probe(&fixture, fdt_path_offset(fixture.tree, "/vrm")),
+	      "probe a downstream VRM with two voters");
+	data = fixture.dev.data;
+	rail_all = NULL;
+	rail_active = NULL;
+	for (unsigned int i = 0; data && i < data->count; i++) {
+		if (!strcmp(data->rails[i].name, "vdd1"))
+			rail_all = &data->rails[i];
+		else if (!strcmp(data->rails[i].name, "vdd2"))
+			rail_active = &data->rails[i];
+	}
+	check(data && data->count == 2, "parse two downstream rails");
+	check(data && data->mode_count == 4, "parse four downstream modes");
+	check(data && data->always_wait_for_ack, "parse downstream always-wait");
+	check(rail_all && rail_all->set == 3, "parse the sleep/active set bits");
+	check(rail_active && rail_active->set == 1, "parse the active-only set bit");
+	check(down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41000, 1000),
+	      "send the initial voltage default");
+	check(down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41004, 1),
+	      "send the initial enable default");
+	check(down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41008, 6),
+	      "send the initial mode default");
+	check(rail_all && rail_all->mode == REGULATOR_MODE_NORMAL,
+	      "translate the initial mode to the framework value");
+	if (!rail_all || !rail_active)
+		goto done;
+	check(!rail_all->rdev->desc->ops->set_voltage_sel(rail_active->rdev, 1400),
+	      "set an active-only rail voltage");
+	check(down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41000, 1400) &&
+	      down_vote(&fixture, RPMH_WAKE_TCS, 0x41000, 1400),
+	      "aggregate the active-only rail in the active set");
+	check(down_vote(&fixture, RPMH_SLEEP_TCS, 0x41000, 1000),
+	      "keep an active-only voter out of the sleep set");
+	check(!rail_all->rdev->desc->ops->set_voltage_sel(rail_all->rdev, 1300),
+	      "set a rail present in both voter sets");
+	check(down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41000, 1400),
+	      "keep the active aggregate above the sleep vote");
+	check(down_vote(&fixture, RPMH_SLEEP_TCS, 0x41000, 1300),
+	      "update the sleep vote independently");
+	check(!rail_all->rdev->desc->ops->set_mode(rail_all->rdev,
+						   REGULATOR_MODE_FAST) &&
+	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x41008, 7),
+	      "set a downstream mode through the parsed map");
+	check(rail_all->rdev->desc->ops->set_mode(rail_all->rdev, 6) == EINVAL &&
+	      rail_active->rdev->desc->ops->set_voltage_sel(rail_active->rdev, 9000) ==
+		      EINVAL,
+	      "reject unknown mode and selector values");
+	check(down_remove(&fixture) == 0,
+	      "remove the downstream VRM provider");
+
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/arc")) == 0,
+	      "probe an ARC level regulator");
+	data = fixture.dev.data;
+	check(data && data->count == 1 && data->level_count == 3 &&
+	      data->levels[2] == 3 && data->rails[0].selector == 1,
+	      "parse ARC levels and select the requested level");
+	check(data && !data->rails[0].rdev->desc->ops->enable(data->rails[0].rdev) &&
+	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x31000, 1),
+	      "enable an ARC level with the selector vote");
+	check(down_remove(&fixture) == 0, "remove the ARC provider");
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/bad-arc")) == EINVAL,
+	      "reject an ARC level outside the parsed table");
+
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/xob")) == 0,
+	      "probe a fixed XOB regulator");
+	data = fixture.dev.data;
+	check(data && data->count == 1 && data->rails[0].desc.fixed_uV == 1800000 &&
+	      !data->rails[0].rdev->desc->ops->enable(data->rails[0].rdev) &&
+	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x03004, 1),
+	      "enable an XOB in the enable register");
+	check(down_remove(&fixture) == 0, "remove the XOB provider");
+
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/pbs")) == 0,
+	      "probe a PBS trigger");
+	data = fixture.dev.data;
+	check(data && data->count == 1 &&
+	      !data->rails[0].rdev->desc->ops->enable(data->rails[0].rdev) &&
+	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x42000, 1),
+	      "trigger a PBS sequence in register zero");
+	check(down_remove(&fixture) == 0, "remove the PBS provider");
+
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/bad-type")) == EINVAL,
+	      "reject an unknown downstream regulator type");
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/bad-set")) == EINVAL,
+	      "reject an empty downstream voter set");
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/bad-modes")) == EINVAL,
+	      "reject non-increasing mode thresholds");
+	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/wrong-type")) == EINVAL,
+	      "reject a mismatched Command DB resource type");
+done:
+	r = down_remove(&fixture);
+	(void)rpmh_unregister_controller(&fixture.rsc);
+	(void)qcom_cmd_db_test_restore(fixture.owned, NULL, 0);
+	if (r)
+		(*failed)++;
+#undef check
+	return r;
+}
+
 static int qcom_rpmh_regulator_selftest(void)
 {
 	static reg_test_fixture fixture;
@@ -428,6 +799,48 @@ static int qcom_rpmh_regulator_selftest(void)
 	check(matches == 0 && reg_check_tables(&matches, &distinct) &&
 	      matches == ARRAY_SIZE(reg_expected) && distinct == 35,
 	      "match 37 PMIC compatibles through 35 complete data tables");
+	{
+		static const char *const sm8850[] = {
+			"qcom,pmh0101-rpmh-regulators",
+			"qcom,pmh0110-rpmh-regulators",
+			"qcom,pmh0104-rpmh-regulators",
+			"qcom,pmr735d-rpmh-regulators",
+			"qcom,pm8010-rpmh-regulators",
+		};
+		static const char *const glymur[] = {
+			"qcom,pmh0101-rpmh-regulators",
+			"qcom,pmcx0102-rpmh-regulators",
+			"qcom,pmh0110-rpmh-regulators",
+		};
+		static const char *const hamoa[] = {
+			"qcom,pm8550-rpmh-regulators",
+			"qcom,pm8550ve-rpmh-regulators",
+			"qcom,pmc8380-rpmh-regulators",
+		};
+		static const char *const kodiak[] = {
+			"qcom,pm7325-rpmh-regulators",
+			"qcom,pm8350c-rpmh-regulators",
+		};
+		static const char *const milos[] = {
+			"qcom,pm7550-rpmh-regulators",
+			"qcom,pm8550vs-rpmh-regulators",
+			"qcom,pmr735b-rpmh-regulators",
+		};
+		static const char *const sm8750[] = {
+			"qcom,pm8550-rpmh-regulators",
+			"qcom,pm8550vs-rpmh-regulators",
+			"qcom,pm8550ve-rpmh-regulators",
+			"qcom,pm8010-rpmh-regulators",
+		};
+
+		check(reg_platform_covered(sm8850, ARRAY_SIZE(sm8850)) &&
+		      reg_platform_covered(glymur, ARRAY_SIZE(glymur)) &&
+		      reg_platform_covered(hamoa, ARRAY_SIZE(hamoa)) &&
+		      reg_platform_covered(kodiak, ARRAY_SIZE(kodiak)) &&
+		      reg_platform_covered(milos, ARRAY_SIZE(milos)) &&
+		      reg_platform_covered(sm8750, ARRAY_SIZE(sm8750)),
+		      "cover SM8850, Glymur, Hamoa, Kodiak, Milos and SM8750 PMICs");
+	}
 
 	table = reg_find_table("qcom,pm8998-rpmh-regulators");
 	for (unsigned int i = 0; table && table[i].name; i++) {
@@ -572,6 +985,7 @@ done:
 	      "reject a PMIC with no enabled rails");
 	r = reg_fixture_cleanup(&fixture);
 	check(r == 0, "restore Command DB and unregister the RSC");
+	r = reg_downstream_test(&passed, &failed);
 	log_info("Qualcomm RPMh regulator self test: %u passed, %u failed",
 		 passed, failed);
 #undef check

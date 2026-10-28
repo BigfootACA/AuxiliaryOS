@@ -280,6 +280,21 @@ static int check_rpmh_fixtures(unsigned *passed, unsigned *failed)
 								&args) &&
 			      args.node.node == pmic,
 		      "resolve a rail supply from the PMIC parent node");
+		int vrm = fdt_path_offset(reg.tree, "/regulator-vrm1");
+		int smps2 = fdt_path_offset(reg.tree, "/regulator-vrm1/smps2");
+		check(vrm >= 0 && smps2 >= 0 &&
+			      !fdt_node_check_compatible(reg.tree, vrm,
+							 "qcom,rpmh-vrm-regulator") &&
+			      fdt_getprop(reg.tree, vrm, "qcom,resource-name", NULL) &&
+			      fdt_getprop(reg.tree, vrm, "qcom,always-wait-for-ack", NULL) &&
+			      fdt_getprop(reg.tree, vrm, "qcom,send-defaults", NULL) &&
+			      fdt_stringlist_count(reg.tree, vrm, "compatible") == 1 &&
+			      fdt_getprop(reg.tree, smps2, "qcom,set", NULL),
+		      "parse the downstream VRM resource, defaults and voters");
+		check(fdt_path_offset(reg.tree, "/regulator-arc1") >= 0 &&
+			      fdt_path_offset(reg.tree, "/regulator-xob1") >= 0 &&
+			      fdt_path_offset(reg.tree, "/regulator-pbs1") >= 0,
+		      "parse the downstream ARC, XOB and PBS entry bindings");
 		fixture_free(&reg);
 	}
 	return *failed ? EIO : 0;

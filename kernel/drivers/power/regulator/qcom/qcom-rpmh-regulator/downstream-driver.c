@@ -59,6 +59,11 @@ static rpmh_downstream_hw_type rpmh_downstream_parse_hw_type(of_node*node){
 	return type;
 }
 
+static int rpmh_downstream_validate_type(rpmh_downstream_data*data){
+	if(of_count_u8(&data->dev->of,"qcom,regulator-type")<0)return 0;
+	return rpmh_downstream_parse_hw_type(&data->dev->of)==RPMH_DOWNSTREAM_HW_UNKNOWN?EINVAL:0;
+}
+
 static int rpmh_downstream_parse_modes(rpmh_downstream_data*data){
 	rpmh_downstream_hw_type type=rpmh_downstream_parse_hw_type(&data->dev->of);
 	int count=of_count_u32(&data->dev->of,"qcom,supported-modes");
@@ -223,6 +228,7 @@ static int rpmh_downstream_probe(device*dev){
 	}
 	mutex_init(&data->lock,"qcom-rpmh-regulator-downstream");
 	data->always_wait_for_ack=of_count_u8(&dev->of,"qcom,always-wait-for-ack")>=0;
+	if((r=rpmh_downstream_validate_type(data))!=0)goto fail;
 	if(data->type==RPMH_DOWNSTREAM_VRM&&(r=rpmh_downstream_parse_modes(data))!=0)goto fail;
 	if(data->type==RPMH_DOWNSTREAM_ARC&&(r=rpmh_downstream_parse_levels(data))!=0)goto fail;
 	if(unlikely(!(tree=of_node_get_fdt(&dev->of)))){
@@ -270,7 +276,7 @@ static const of_match rpmh_downstream_matches[]={
 	{NULL,NULL},
 };
 
-static driver rpmh_downstream_driver={
+driver rpmh_downstream_driver={
 	.id="qcom-rpmh-regulator-downstream",
 	.name="Qualcomm downstream RPMh regulators",
 	.type=DRIVER_REG,
