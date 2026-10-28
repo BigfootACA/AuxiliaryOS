@@ -267,6 +267,11 @@ out:
 			r=dwc3_run_stop_locked(g,true);
 			spinlock_unlock_irqrestore(&g->lock,flags);
 		}
+		uint32_t dsts=dwc3_readl(g,DWC3_DSTS);
+		dev_info(g->dev,"DWC3 pullup status %d DSTS %#x link %u USB%u speed %u events %#x",
+			r,dsts,DWC3_DSTS_USBLNKST(dsts),
+			DWC3_DSTS_CONNECTSPD(dsts)>=DWC3_DSTS_SUPERSPEED?3U:2U,
+			DWC3_DSTS_CONNECTSPD(dsts),dwc3_readl(g,DWC3_GEVNTCOUNT(0)));
 	}
 	return r;
 }
