@@ -20,7 +20,7 @@ extern void*__real_realloc(void*ptr,size_t size);
 static int feed=-1,watched=-1,opens,closes,read_error,close_error,callback_errno,eof_errno;
 static size_t chunk,position,cut=SIZE_MAX,allocation_limit=SIZE_MAX;
 static unsigned failures,interrupts,reads;
-static unsigned error_callbacks;
+static unsigned allocation_failures,error_callbacks;
 
 static void clobber_errno(const char*message){
 	(void)message;
@@ -75,12 +75,12 @@ ssize_t __wrap_read(int fd,void*buf,size_t size){
 }
 
 void*__wrap_malloc(size_t size){
-	if(size>=allocation_limit){errno=ENOMEM;return NULL;}
+	if(size>=allocation_limit){allocation_failures++;errno=ENOMEM;return NULL;}
 	return __real_malloc(size);
 }
 
 void*__wrap_realloc(void*ptr,size_t size){
-	if(size>=allocation_limit){errno=ENOMEM;return NULL;}
+	if(size>=allocation_limit){allocation_failures++;errno=ENOMEM;return NULL;}
 	return __real_realloc(ptr,size);
 }
 
@@ -95,7 +95,7 @@ static void prepare(const char*text,bool pipe_input){
 		if(feed<0||write(feed,text,strlen(text))!=(ssize_t)strlen(text)||
 			lseek(feed,0,SEEK_SET))exit(2);
 	}
-	chunk=position=reads=interrupts=0;
+	chunk=position=reads=interrupts=allocation_failures=0;
 	cut=allocation_limit=SIZE_MAX;
 	read_error=close_error=eof_errno=0;
 }
@@ -174,16 +174,23 @@ int main(void){
 		errno==EINVAL&&!apps.count,"close errors do not hide a malformed XML result");
 	finish(&apps);
 	{
-		char*large=malloc(262144);
+		static const char prefix[]="<application><name>";
+		static const char suffix[]="</name><exec>/bin/large</exec></application>";
+		size_t size=262144;
+		char*large=malloc(size);
 		if(!large)exit(2);
-		memset(large,'x',262143);
-		memcpy(large,"<application><name>",19);
-		large[262143]=0;
+		memset(large,'x',size);
+		memcpy(large,prefix,sizeof(prefix)-1);
+		memcpy(large+size-sizeof(suffix),suffix,sizeof(suffix));
+		prepare(large,false);
+		check(desktop_shell_launcher_apps_load(&apps,"/test/entry.xml")==0&&apps.count==1,
+			"the oversized manifest is valid without allocation injection");
+		finish(&apps);
 		prepare(large,false);
 		free(large);
 		allocation_limit=4096;
 		check(desktop_shell_launcher_apps_load(&apps,"/test/entry.xml")<0&&
-			errno==EINVAL&&!apps.count,
+			errno==EINVAL&&!apps.count&&allocation_failures>0,
 			"oversized XML allocation failure adds no partial entry");
 		finish(&apps);
 	}
