@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_USB_CHIPIDEA_CI_H
+#define KERNEL_DRIVERS_USB_CHIPIDEA_CI_H
+
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/reset.h>
+#include<kernel/usb/ulpi.h>
+
+#define CI_CAP_OFFSET 0x100U
+#define CI_CAP_HCCPARAMS 0x08U
+#define CI_OP_ULPI_VIEWPORT 0x30U
+#define CI_OP_PORTSC 0x44U
+#define CI_OP_DEVLC 0x84U
+#define CI_OP_MIN_LENGTH (CI_OP_ULPI_VIEWPORT+4U)
+#define CI_HCCPARAMS_LEN (1U<<17)
+#define CI_PORTSC_PTS_ULPI 0x80000000U
+#define CI_PORTSC_PTS_MASK 0xc0000000U
+#define CI_DEVLC_PTS_ULPI 0x40000000U
+#define CI_DEVLC_PTS_MASK 0xe0000000U
+
+#define CI_ULPI_WAKEUP (1U<<31)
+#define CI_ULPI_RUN (1U<<30)
+#define CI_ULPI_WRITE (1U<<29)
+#define CI_ULPI_ADDR(address) ((uint32_t)(address)<<16)
+#define CI_ULPI_DATA(value) ((uint32_t)(value))
+#define CI_ULPI_DATA_MASK (0xffU<<8)
+#define CI_ULPI_POLL_COUNT 10000U
+
+#define CI_MSM_HS_PHY_CTRL 0x0040U
+#define CI_MSM_HS_PHY_SEC_CTRL 0x0078U
+#define CI_MSM_HS_PHY_AHB_MODE 0x0098U
+#define CI_MSM_HS_PHY_GENCONFIG 0x009cU
+#define CI_MSM_HS_PHY_GENCONFIG_2 0x00a0U
+#define CI_MSM_HS_PHY_POR_ASSERT (1U<<0)
+#define CI_MSM_HS_PHY_TXFIFO_IDLE_FORCE_DIS (1U<<4)
+#define CI_MSM_HS_PHY_ULPI_TX_PKT_EN_CLR_FIX (1U<<19)
+#define CI_MSM_HS_PHY_MIN_LENGTH 0x00a4U
+
+typedef uint32_t(*ci_read32_fn)(void*context,volatile void*address);
+typedef void(*ci_write32_fn)(void*context,volatile void*address,uint32_t value);
+
+typedef struct ci_hdrc{
+	device*dev;
+	volatile uint8_t*base;
+	size_t base_length;
+	volatile uint8_t*vendor;
+	size_t vendor_length;
+	volatile uint8_t*op;
+	size_t op_length;
+	ci_read32_fn read32;
+	ci_write32_fn write32;
+	void*io_context;
+	clk*core_clk;
+	clk*iface_clk;
+	clk*fs_clk;
+	reset_control*core_reset;
+	reset_controller por_reset;
+	ulpi*ulpi;
+	bool lpm;
+	bool core_enabled;
+	bool iface_enabled;
+	bool fs_enabled;
+	bool por_registered;
+	bool active;
+}ci_hdrc;
+
+extern uint32_t ci_hdrc_mmio_read32(void*context,volatile void*address);
+extern void ci_hdrc_mmio_write32(void*context,volatile void*address,uint32_t value);
+extern int ci_hdrc_msm_parse_resources(device*dev,ci_hdrc*ci);
+extern int ci_hdrc_map(ci_hdrc*ci);
+extern int ci_ulpi_register(ci_hdrc*ci);
+extern int ci_ulpi_read(ci_hdrc*ci,uint8_t address);
+extern int ci_ulpi_write(ci_hdrc*ci,uint8_t address,uint8_t value);
+extern int ci_ulpi_wait(ci_hdrc*ci,uint32_t mask);
+extern int ci_hw_phymode_ulpi(ci_hdrc*ci);
+extern int ci_hdrc_msm_por_reset(reset_controller*controller,uint32_t id);
+extern int ci_hdrc_msm_ahb_config(ci_hdrc*ci);
+
+#endif
