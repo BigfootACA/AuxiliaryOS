@@ -184,6 +184,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/goodix-berlin-selftest.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/downstream-dt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pm-dt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-socinfo-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-cpufreq-hw-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-llcc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/sbsa-gwdt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/smb1355-selftest.c.o

@@ -141,6 +141,7 @@ int qcom_cpufreq_read_lut(qcom_cpufreq_domain*domain){
 	const qcom_cpufreq_soc_data*soc=owner->soc;
 	uint64_t previous=0;
 	size_t end=QCOM_CPUFREQ_LUT_MAX_ENTRIES;
+	domain->lut_count=domain->selectable_count=0;
 	for(size_t i=0;i<QCOM_CPUFREQ_LUT_MAX_ENTRIES;i++){
 		qcom_cpufreq_lut_entry*entry=&domain->lut[i];
 		entry->raw_frequency=mmio_read32(domain->base+soc->reg_freq_lut+(uint32_t)i*soc->lut_row_size);
