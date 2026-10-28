@@ -321,6 +321,8 @@ static void geni_spi_reset_dma(geni_spi*d,bool read){
 }
 
 device*geni_spi_dma_device(geni_spi*d){
+	if(d->gpi_mode)
+		return d->tx_channel&&d->tx_channel->device?d->tx_channel->device->dev:NULL;
 	return geni_se_dma_device(&d->se);
 }
 

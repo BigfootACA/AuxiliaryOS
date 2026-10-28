@@ -83,6 +83,7 @@ typedef struct geni_spi{
 	unsigned tx_fifo_depth;
 	unsigned fifo_width_bits;
 	unsigned bytes_per_fifo_word;
+	unsigned dma_traces;
 	unsigned bits_per_word;
 	unsigned oversampling;
 	unsigned clock_index;

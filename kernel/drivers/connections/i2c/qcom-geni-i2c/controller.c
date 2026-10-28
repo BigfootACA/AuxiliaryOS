@@ -86,11 +86,14 @@ static void geni_i2c_gpi_free_buffer(geni_i2c*d){
 
 int geni_i2c_gpi_alloc_buffer(geni_i2c*d,size_t length,bool read){
 	device*owner=geni_i2c_dma_device(d);
+	if(!owner)return ENODEV;
 	uint64_t mask=owner->dma_mask?:UINT64_MAX;
 	bool translated=iommu_device_is_attached(owner)&&!iommu_device_dma_direct(owner);
 	int r=0;
 	if(!length||length>SIZE_MAX-(PAGE_SIZE-1U))return EINVAL;
-	if(!(d->gpi_buffer=mm_mem_alloc_align_below(PAGE_SIZE,round_up(length,PAGE_SIZE),(uintn_t)mask)))return ENOMEM;
+	d->gpi_buffer=translated?mm_mem_alloc_align(PAGE_SIZE,round_up(length,PAGE_SIZE)):
+		mm_mem_alloc_align_below(PAGE_SIZE,round_up(length,PAGE_SIZE),(uintn_t)mask);
+	if(!d->gpi_buffer)return ENOMEM;
 	d->gpi_length=length,d->gpi_read=read;
 	d->gpi_address=dma_map_single(owner,d->gpi_buffer,length,
 		read?DMA_FROM_DEVICE:DMA_TO_DEVICE);
@@ -168,6 +171,7 @@ static int geni_i2c_gpi_one(geni_i2c*d,i2c_msg*msg,bool first,bool last){
 	bool retain=false;
 	bool trace=d->gpi_diag&&!d->gpi_trace;
 	int r;
+	if(!dma_dev)return ENODEV;
 	if(!msg->len)return ENOTSUP;
 	if(trace){
 		char line[160];
@@ -362,6 +366,8 @@ static int geni_i2c_setup_gpi(geni_i2c*d){
 		d->tx_channel=NULL;
 		return EPROBE_DEFER;
 	}
+	if(!d->tx_channel->device||!d->tx_channel->device->dev||!d->rx_channel->device||
+		d->rx_channel->device->dev!=d->tx_channel->device->dev)return EINVAL;
 	d->gpi_mode=true;
 	return 0;
 }

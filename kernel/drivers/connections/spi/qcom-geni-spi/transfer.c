@@ -1,5 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"geni-spi.h"
+#include<kernel/core/cmdline.h>
+#include<kernel/mm/memory.h>
+
+static bool geni_spi_dma_trace;
+REGISTER_CMDLINE(geni_spi_dma_trace){
+	.key="geni_spi_dma_trace=",.type=cmd_cb_bool,
+	.target.boolean=&geni_spi_dma_trace,.val_len=sizeof(geni_spi_dma_trace),
+};
 
 static void geni_spi_map_failed(geni_spi*d,size_t size,dma_direction direction){
 	static unsigned reports;
@@ -130,6 +138,7 @@ static int geni_spi_transfer_gpi(
 	const char*stage="clock configuration";
 	int r;
 	if(!sched_can_block())return EAGAIN;
+	if(!dma_dev)return ENODEV;
 	if(!words||words>GENI_SPI_LENGTH_MASK)return ERANGE;
 	r=geni_spi_clock_config(d,speed,&index,&divider);
 	if(r)goto out;
@@ -187,6 +196,12 @@ static int geni_spi_transfer_gpi(
 		r=EIO;
 		goto out;
 	}
+	if(geni_spi_dma_trace&&d->dma_traces++<8U)
+		dev_info(d->dev,"GPI DMA %s TX PA %#llx IOVA %#llx RX PA %#llx IOVA %#llx bytes %zu",
+			dma_dev->id,(unsigned long long)mm_virt_to_phys((uintn_t)dummy),
+			(unsigned long long)tx_dma,
+			(unsigned long long)(transfer->rx_buf?mm_virt_to_phys((uintn_t)transfer->rx_buf):UINTN_MAX),
+			(unsigned long long)rx_dma,transfer->len);
 	config.direction=DMA_MEM_TO_DEV;
 	stage="TX configuration";
 	if((r=dmaengine_slave_config(d->tx_channel,&config))!=0)goto out;

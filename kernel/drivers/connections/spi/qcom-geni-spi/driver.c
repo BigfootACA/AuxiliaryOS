@@ -13,6 +13,8 @@ static int geni_spi_setup_gpi(geni_spi*d){
 		d->tx_channel=NULL;
 		return EPROBE_DEFER;
 	}
+	if(!d->tx_channel->device||!d->tx_channel->device->dev||!d->rx_channel->device||
+		d->rx_channel->device->dev!=d->tx_channel->device->dev)return EINVAL;
 	d->gpi_mode=true;
 	return 0;
 }
