@@ -294,6 +294,90 @@ static bool qcom_gcc_gdsc_handoff_test(void){
 	log_debug("pass: successful GDSC power-on clears the boot handoff hold");
 	return true;
 }
+static uint64_t qcom_gcc_audit_parent_rate(clk_hw*hw,uint64_t parent_rate){
+	(void)parent_rate;
+	return (uintptr_t)hw->private;
+}
+
+static int qcom_gcc_rcg_audit_test(void){
+	static const clk_ops parent_ops={.recalc_rate=qcom_gcc_audit_parent_rate};
+	static const qcom_gcc_rate rates[]={
+		{.rate=900},{.rate=1000},{.rate=1100},
+	};
+	static const qcom_gcc_parent_desc parents[]={{.config=0},{.config=1}};
+	static const qcom_gcc_clock_desc clock_desc={
+		.name="rcg-audit",.type=QCOM_CLK_RCG2,.width=8,.shift=8,
+		.rate_count=ARRAY_SIZE(rates),.parent_count=ARRAY_SIZE(parents),
+	};
+	static const qcom_gcc_clock_desc floor_desc={
+		.name="rcg-audit-floor",.type=QCOM_CLK_RCG2,
+		.flags=QCOM_CLK_RCG_FLOOR,.rate_count=ARRAY_SIZE(rates),
+	};
+	static const qcom_gcc_clock_desc divider_desc={
+		.name="divider-audit",.type=QCOM_CLK_FIXED_DIV,.mask=2,
+	};
+	static const qcom_gcc_profile profile={
+		.rates=rates,.num_rates=ARRAY_SIZE(rates),
+		.parents=parents,.num_parents=ARRAY_SIZE(parents),
+	};
+	clk_hw parent_storage[]={
+		{.name="parent-slow",.ops=&parent_ops,.private=(void*)(uintptr_t)100000000ULL},
+		{.name="parent-fast",.ops=&parent_ops,.private=(void*)(uintptr_t)200000000ULL},
+	};
+	clk_hw*parent_hws[]={&parent_storage[0],&parent_storage[1]};
+	clk*parent_handles[2]={0};
+	uint32_t regs[16]={0};
+	qcom_gcc_bank bank={.base=(uint8_t*)regs,.size=sizeof(regs)};
+	qcom_gcc_data data={.profile=&profile,.banks=&bank,.num_banks=1};
+	qcom_gcc_clock clock={
+		.owner=&data,.desc=&clock_desc,.parent_hws=parent_hws,
+		.parent_handles=parent_handles,
+	};
+	uint64_t parent_rate=0;
+	unsigned passed=0,failed=0;
+	clock.hw.private=&clock;
+	#define check(c,w) do{ \
+		if(c){ \
+			passed++; \
+			log_debug("pass: %s",w); \
+		}else{ \
+			failed++; \
+			log_error("FAIL: %s",w); \
+		} \
+	}while(0)
+	clock.desc=&clock_desc;
+	check(qcom_rcg_find_rate(&clock,1050)==&rates[2],
+		"select the first rate not below the request");
+	clock.desc=&floor_desc;
+	check(qcom_rcg_find_rate(&clock,1050)==&rates[1],
+		"select the highest floor rate not above the request");
+	check(qcom_rcg_find_rate(&clock,1)==NULL,
+		"keep floor selection empty below the first rate");
+	clock.desc=&clock_desc;
+	check(qcom_mux_round_rate(&clock.hw,180000000,&parent_rate)==200000000&&
+		parent_rate==200000000,"select the nearest mux parent");
+	check(qcom_mux_round_rate(&clock.hw,90000000,&parent_rate)==100000000&&
+		parent_rate==100000000,"select the slower mux parent when nearer");
+	clock.desc=&clock_desc;
+	spinlock_init(&data.lock);
+	regs[(clock_desc.reg+QCOM_RCG_CFG_REG)/sizeof(uint32_t)]=1U<<8;
+	check(qcom_dp_round_rate(&clock.hw,100000000,&parent_rate)==100000000&&
+		parent_rate==200000000,"bound the dual-edge divider ratio");
+	{
+		int64_t over=qcom_dp_round_rate(&clock.hw,300000000,&parent_rate);
+		if(over>=0)log_error("dual-edge overflow returned %lld",(long long)over);
+		check(over<0,"reject a dual-edge request above its parent");
+	}
+	check(qcom_gp_round_rate(&clock.hw,100000000,&parent_rate)==100000000,
+		"derive a general-purpose divider without overflow");
+	clock.desc=&divider_desc;
+	check(qcom_fixed_div_round_rate(&clock.hw,UINT64_MAX,&parent_rate)==-ERANGE,
+		"reject a fixed divider parent above the signed range");
+	#undef check
+	log_info("=== Qualcomm GCC RCG audit: %u passed, %u failed ===",
+		passed,failed);
+	return failed?EIO:0;
+}
 
 static int qcom_gcc_sdm845_dispcc_selftest(void){
 	static const unsigned expected[41]={
@@ -1990,11 +2074,12 @@ static int qcom_gcc_selftest(void){
 	int sm8650=qcom_gcc_sm8650_selftest();
 	int park=qcom_gcc_shared_park_selftest();
 	int handoff=qcom_gcc_handoff_selftest();
+	int rcg=qcom_gcc_rcg_audit_test();
 	if(park)
 		return park;
 	if(handoff)
 		return handoff;
-	return sdm660?sdm660:dispcc?dispcc:sm8650;
+	return sdm660?sdm660:dispcc?dispcc:sm8650?sm8650:rcg;
 }
 
 REGISTER_DRIVER_SELFTEST(qcom_gcc,"qcom-gcc","Qualcomm GCC binding self test",qcom_gcc_selftest,SELFTEST_DEFAULT);
