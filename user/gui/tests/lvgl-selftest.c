@@ -379,6 +379,31 @@ static aux_lv_window*present_observer_window(present_observer_test*state,bool fu
 	return window;
 }
 
+static void test_direct_frame(void){
+	struct aux_lv_window_create options={
+		.width=64,.height=96,.title="Direct frame",
+		.ops=&window_fake_ops,.ops_opaque=&mock,
+		.start_hidden=true,.no_input=true,.disable_cursor=true,
+	};
+	aux_lv_window*window;
+	lv_obj_t*screen;
+	bool painted=true;
+	mock_reset();
+	mock.stride_pad=0;
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"a tightly packed hidden window is created");
+	if(!window)return;
+	screen=aux_lv_window_screen(window);
+	lv_obj_set_style_bg_color(screen,lv_color_hex(0x123456),0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	lv_refr_now(lv_obj_get_display(screen));
+	for(size_t index=0;index<(size_t)options.width*options.height;index++)
+		if(((const uint32_t*)mock.pixels)[index]!=0xff123456U)painted=false;
+	check(painted&&mock.damages==1,
+		"a direct first frame paints the whole window with one damage call");
+	aux_lv_window_destroy(window);
+}
+
 static void test_present_observer_lifetime(void){
 	present_observer_test incremental={.destroy=true},full={.destroy=true},poll={.destroy=true};
 	aux_lv_window*window;
@@ -1239,6 +1264,7 @@ int main(int argc,char**argv){
 	test_accessibility_bridge();
 	test_present_observer_lifetime();
 	test_present_timeouts();
+	test_direct_frame();
 	if(failures){
 		printf("%u lvgl selftest failure(s)\n",failures);
 		return 1;
