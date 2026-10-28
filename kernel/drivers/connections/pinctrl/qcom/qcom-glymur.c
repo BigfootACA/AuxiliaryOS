@@ -347,6 +347,11 @@ static const struct pinctrl_pin_desc glymur_pins[] = {
 	PINCTRL_PIN(247, "GPIO_247"),
 	PINCTRL_PIN(248, "GPIO_248"),
 	PINCTRL_PIN(249, "GPIO_249"),
+	/*
+	 * Mainline leaves these four pads group-only, but its groups still
+	 * use pin selectors 250-253. The common controller validates every
+	 * group selector against npins, so they need descriptors here.
+	 */
 	PINCTRL_PIN(250, "UFS_RESET"),
 	PINCTRL_PIN(251, "SDC2_CLK"),
 	PINCTRL_PIN(252, "SDC2_CMD"),

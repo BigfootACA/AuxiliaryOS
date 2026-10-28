@@ -50,6 +50,23 @@ static const struct msm_gpio_wakeirq_map*wake_map(const struct msm_pinctrl_soc_d
 	return NULL;
 }
 
+/*
+ * Mainline's special-pad groups address selectors past ngpios, so the
+ * descriptors must cover them for the common controller to accept them.
+ */
+static bool special_pads_addressable(const struct msm_pinctrl_soc_data *soc,
+				     unsigned int first, unsigned int last)
+{
+	unsigned int pin;
+
+	for (pin = first; pin <= last; pin++)
+		if (pin >= soc->npins || soc->pins[pin].number != pin ||
+		    !soc->groups[pin].grp.npins ||
+		    soc->groups[pin].grp.pins[0] != pin)
+			return false;
+	return true;
+}
+
 static bool fixture_known_upstream_state(const struct msm_pinctrl_soc_data*soc,of_node*node){
 	const char*name=fdt_get_name(of_node_get_fdt(node),node->node,NULL);
 	/*
@@ -219,6 +236,8 @@ static int qcom_pinctrl_selftest(void){
 	check(qcom_mahua_pinctrl.pins==qcom_glymur_pinctrl.pins&&qcom_mahua_pinctrl.groups==qcom_glymur_pinctrl.groups,"share Mahua TLMM pin data");
 	check(wake_map(&qcom_glymur_pinctrl,143)&&!wake_map(&qcom_mahua_pinctrl,143)&&wake_map(&qcom_mahua_pinctrl,155),"separate Glymur and Mahua wake maps");
 	check(strcmp(qcom_glymur_pinctrl.pins[250].name,"UFS_RESET")==0&&strcmp(qcom_glymur_pinctrl.pins[253].name,"SDC2_DATA")==0,"name Glymur special pins");
+	check(special_pads_addressable(&qcom_glymur_pinctrl, 250, 253),
+		"keep Glymur special-pad groups addressable past ngpios");
 	check(qcom_lpass_lpi_milos_variant.num_pins==23&&qcom_lpass_lpi_milos_variant.num_groups==23,"describe Milos LPI pins and groups");
 	check(qcom_lpass_lpi_milos_variant.num_functions>0&&qcom_lpass_lpi_milos_variant.functions[0].name,"describe Milos LPI functions");
 	check(sc7280_variant.num_pins==15&&sc7280_variant.num_groups==15,"describe SC7280 LPI pins and groups");
