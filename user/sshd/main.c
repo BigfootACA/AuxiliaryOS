@@ -283,7 +283,7 @@ int main(int argc,char**argv){
 		unsigned fd;
 		if(count(ready,3,1023,&fd)||ssh_io(fd,"OK\n",3,true)||close(fd)<0)goto done;
 	}
-	fprintf(stderr,"sshd: listening on %s:%u\n",cfg.address,cfg.port);r=0;
+	printf("sshd: listening on %s:%u\n",cfg.address,cfg.port);fflush(stdout);r=0;
 	while(!stopping){
 		pid_t pid;
 		if(reap(s)&&publish(s)<0){r=1;break;}
