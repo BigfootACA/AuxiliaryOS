@@ -1,6 +1,7 @@
 include $(if $(CONFIG_PCI_BRCMSTB),$(TOPDIR)/kernel/drivers/pci/brcmstb/Makefile)
 include $(if $(CONFIG_PCI_QCOM),$(TOPDIR)/kernel/drivers/pci/qcom-dw/Makefile)
 include $(if $(CONFIG_PCI_ENDPOINT),$(TOPDIR)/kernel/drivers/pci/endpoint/Makefile)
+include $(if $(CONFIG_PCI_ENDPOINT),$(TOPDIR)/kernel/drivers/pci/dwc-ep/Makefile)
 include $(TOPDIR)/kernel/drivers/pci/qemu/Makefile
 include $(if $(CONFIG_PCI_ROCKCHIP),$(TOPDIR)/kernel/drivers/pci/rockchip-axi/Makefile)
 include $(if $(CONFIG_PCI_ROCKCHIP),$(TOPDIR)/kernel/drivers/pci/rockchip-dw/Makefile)
