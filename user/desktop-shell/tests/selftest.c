@@ -160,6 +160,26 @@ static void test_launcher_entries(void){
 	check(!strcmp(desktop_shell_launcher_app_title(&apps.items[0]),"Files"),"without a translation the entry's name shows");
 	check(desktop_shell_launcher_apps_load(&apps,"/no-such-entry.xml")<0&&apps.count==1,
 		"a missing entry adds nothing");
+	{
+		static char padding[4096];
+		const char*prefix="<?xml version=\"1.0\"?><application><!--";
+		const char*suffix="--><name>";
+		size_t length=4095U-strlen(prefix)-strlen(suffix);
+		memset(padding,'x',length);
+		file=fopen("/tmp/shell-entry.xml","w");
+		if(file){
+			check(fputs(prefix,file)>=0&&fwrite(padding,1,length,file)==length&&
+				fputs(suffix,file)>=0&&
+				fputs("文件</name><exec>/bin/text-editor</exec>"
+					"</application>",file)>=0,
+				"write an entry with a split UTF-8 character");
+			fclose(file);
+		}
+		check(file&&desktop_shell_launcher_apps_load(&apps,"/tmp/shell-entry.xml")==0&&
+			apps.count==2&&!strcmp(apps.items[1].name,"文件")&&
+			!strcmp(apps.items[1].program,"/bin/text-editor"),
+			"application entries preserve UTF-8 across a buffered read boundary");
+	}
 	unlink("/tmp/shell-entry.xml");
 	desktop_shell_launcher_apps_clear(&apps);
 }
