@@ -62,91 +62,104 @@ int qcom_pcie_start_link(qcom_pcie*pcie){
 
 int qcom_pcie_release(qcom_pcie *pcie)
 {
-	int r;
+	int r, first = 0;
 
 	if (!pcie)
 		return 0;
+	/* Keep unwinding after a failure: a half released controller keeps
+	 * PHY, reset, clock and supply ownership across the next probe.  The
+	 * caller still sees the first error. */
 	qcom_pcie_recovery_stop(pcie);
 	if (pcie->host_registered || pcie->host.registering || pcie->host.root_bus) {
 		r = pci_unregister_host_bridge(&pcie->host);
 		if (r)
-			return r;
-		pcie->host_registered = false;
+			first = r;
+		else
+			pcie->host_registered = false;
 	}
 	if (pcie->dbi) {
 		r = qcom_pcie_cleanup_msi(pcie);
-		if (r)
-			return r;
+		if (r && !first)
+			first = r;
 	}
 	if (pcie->ltssm_enabled) {
 		r = qcom_pcie_set_ltssm(pcie, false);
-		if (r)
-			return r;
-		pcie->ltssm_enabled = false;
+		if (r && !first)
+			first = r;
+		if (!r)
+			pcie->ltssm_enabled = false;
 	}
 	r = qcom_pcie_set_perst(pcie, true);
-	if (r)
-		return r;
+	if (r && !first)
+		first = r;
 	if (pcie->atu_cleanup_needed)
 		qcom_pcie_disable_iatu(pcie);
 	if (pcie->power_group) {
 		r = pci_pwrctrl_power_off(pcie->power_group);
-		if (r)
-			return r;
+		if (r && !first)
+			first = r;
 		r = pci_pwrctrl_destroy(pcie->power_group);
-		if (r)
-			return r;
-		pcie->power_group = NULL;
+		if (r && !first)
+			first = r;
+		if (!r)
+			pcie->power_group = NULL;
 	}
 	for (unsigned int i = pcie->port_count; i; i--) {
 		qcom_pcie_port *port = &pcie->ports[i - 1U];
 
 		if (port->powered || phy_cleanup_pending(port->lane, PHY_CLEANUP_POWER)) {
 			r = phy_power_off_checked(port->lane);
-			if (r)
-				return r;
-			port->powered = false;
+			if (r && !first)
+				first = r;
+			if (!r)
+				port->powered = false;
 		}
 		if (port->initialized || phy_cleanup_pending(port->lane, PHY_CLEANUP_INIT)) {
 			r = phy_exit_checked(port->lane);
-			if (r)
-				return r;
-			port->initialized = false;
+			if (r && !first)
+				first = r;
+			if (!r)
+				port->initialized = false;
 		}
 		r = phy_put_checked(port->lane);
-		if (r)
-			return r;
-		port->lane = NULL;
-		pcie->port_count--;
+		if (r && !first)
+			first = r;
+		if (!r) {
+			port->lane = NULL;
+			pcie->port_count--;
+		}
 	}
 	for (unsigned int i = pcie->reset_count; i; i--) {
 		if (!pcie->reset_touched[i - 1U] || pcie->reset_asserted[i - 1U] ||
 		    !pcie->resets[i - 1U])
 			continue;
 		r = reset_control_assert(pcie->resets[i - 1U]);
-		if (r)
-			return r;
-		pcie->reset_asserted[i - 1U] = true;
+		if (r && !first)
+			first = r;
+		if (!r)
+			pcie->reset_asserted[i - 1U] = true;
 	}
 	if (pcie->resources_enabled && pcie->cfg->ip == QCOM_PCIE_2_1_0) {
 		r = qcom_pcie_parf_write(pcie, PARF_PHY_CTRL, PHY_TEST_PWR_DOWN);
-		if (r)
-			return r;
+		if (r && !first)
+			first = r;
 	}
 	pcie->resources_enabled = false;
 	for (unsigned int i = pcie->clock_count; i; i--)
 		if (pcie->clocks[i - 1U]) {
 			r = clk_disable_unprepare_checked(pcie->clocks[i - 1U]);
-			if (r)
-				return r;
-			pcie->clock_enabled[i - 1U] = false;
+			if (r && !first)
+				first = r;
+			if (!r)
+				pcie->clock_enabled[i - 1U] = false;
 		}
 	for (unsigned int i = pcie->supply_count; i; i--)
 		if (pcie->supply_enabled[i - 1U]) {
 			r = regulator_disable(pcie->supplies[i - 1U]);
-			if (r)
-				return r;
-			pcie->supply_enabled[i - 1U] = false;
+			if (r && !first)
+				first = r;
+			if (!r)
+				pcie->supply_enabled[i - 1U] = false;
 		}
 	while (pcie->perst_count) {
 		gpiod_put(pcie->perst[--pcie->perst_count]);
@@ -168,19 +181,23 @@ int qcom_pcie_release(qcom_pcie *pcie)
 	qcom_pcie_interconnect_release(pcie);
 	if (pcie->atu_mapping) {
 		r = mm_unmap_virt(pcie->atu_mapping, pcie->atu_size);
-		if (r)
-			return r;
-		pcie->atu_mapping = 0;
-		pcie->atu = NULL;
+		if (r && !first)
+			first = r;
+		if (!r) {
+			pcie->atu_mapping = 0;
+			pcie->atu = NULL;
+		}
 	}
 	if (pcie->ecam_mapping) {
 		r = mm_unmap_virt(pcie->ecam_mapping, pcie->config_size);
-		if (r)
-			return r;
-		pcie->ecam_mapping = 0;
-		pcie->config = pcie->dbi = pcie->elbi = NULL;
+		if (r && !first)
+			first = r;
+		if (!r) {
+			pcie->ecam_mapping = 0;
+			pcie->config = pcie->dbi = pcie->elbi = NULL;
+		}
 	}
-	return 0;
+	return first;
 }
 
 int qcom_pcie_probe_failed(qcom_pcie*pcie,const char*stage,int error,bool retain){

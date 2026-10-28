@@ -25,6 +25,7 @@ typedef struct qcom_ops_fake_reg{
 	bool enabled;
 	unsigned enables,disables;
 	int fail_enable;
+	int fail_disable;
 }qcom_ops_fake_reg;
 
 typedef struct qcom_ops_case{
@@ -111,8 +112,9 @@ static int qcom_ops_reg_enable(regulator_dev*rdev){
 
 static int qcom_ops_reg_disable(regulator_dev*rdev){
 	qcom_ops_fake_reg*fake=regulator_get_drvdata(rdev);
-	fake->enabled=false;
 	fake->disables++;
+	if(fake->fail_disable)return EIO;
+	fake->enabled=false;
 	return 0;
 }
 
@@ -286,12 +288,147 @@ static void qcom_pcie_ops_failure(unsigned*passed,unsigned*failed){
 	#undef check
 }
 
+static void qcom_pcie_ops_release_error(unsigned*passed,unsigned*failed){
+	qcom_ops_fixture f={0};
+	const qcom_ops_case*supply=&qcom_ops_cases[5];
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: release error: %s",what);}}while(0)
+	if(qcom_ops_fixture_init(&f,QCOM_PCIE_2_7_0)){check(false,"builds the release error fixture");qcom_ops_fixture_release(&f);return;}
+	qcom_ops_attach(&f,supply);
+	check(qcom_pcie_enable_resources(f.pcie)==0,"enables resources before the release error");
+	f.regs[1].fail_disable=1;
+	check(qcom_pcie_release(f.pcie)==EIO,"reports the first release error");
+	check(f.regs[0].disables==1&&!f.regs[0].enabled,
+		"keeps unwinding after a regulator disable failure");
+	check(!f.clocks[0].hw.enable_count&&!f.clocks[0].hw.prepare_count,
+		"still releases clocks after a regulator failure");
+	check(f.reset.asserted,"still returns resets to the asserted state");
+	check(f.pcie->clock_count==0&&f.pcie->supply_count==0,
+		"releases every resource reference after the failure");
+	qcom_ops_fixture_release(&f);
+	#undef check
+}
+
+typedef struct qcom_ops_fake_phy{
+	phy lane;
+	phy_configure_opts_pcie config;
+	unsigned inits,exits;
+	int fail_configure;
+	int fail_init;
+}qcom_ops_fake_phy;
+
+static int qcom_ops_phy_configure(phy*lane,const void*options){
+	qcom_ops_fake_phy*fake=lane->private;
+	if(fake->fail_configure)return EIO;
+	fake->config=*(const phy_configure_opts_pcie*)options;
+	return 0;
+}
+
+static int qcom_ops_phy_init(phy*lane){
+	qcom_ops_fake_phy*fake=lane->private;
+	fake->inits++;
+	return fake->fail_init;
+}
+
+static int qcom_ops_phy_exit(phy*lane){
+	qcom_ops_fake_phy*fake=lane->private;
+	fake->exits++;
+	return 0;
+}
+
+static const phy_ops qcom_ops_phy_ops={
+	.configure=qcom_ops_phy_configure,.init=qcom_ops_phy_init,
+	.exit_checked=qcom_ops_phy_exit,
+};
+
+typedef struct qcom_ops_topology{
+	fdt tree;
+	uint32_t storage[2048];
+	device dev;
+	qcom_pcie_cfg cfg;
+	qcom_pcie*pcie;
+	device phy_dev;
+	qcom_ops_fake_phy phy;
+	phy*lanes[1];
+	phy_provider provider;
+}qcom_ops_topology;
+
+static int qcom_ops_topology_init(qcom_ops_topology*t){
+	int root,controller,phy_node,node;
+	fdt32_t phys=cpu_to_fdt32(1);
+	t->tree=t->storage;
+	if(fdt_create_empty_tree(t->tree,sizeof(t->storage)))return EIO;
+	root=fdt_path_offset(t->tree,"/");
+	if(root<0||fdt_setprop_u32(t->tree,root,"#address-cells",2)||
+	   fdt_setprop_u32(t->tree,root,"#size-cells",2))return EIO;
+	controller=fdt_add_subnode(t->tree,root,"pcie@0");
+	if(controller<0)return EIO;
+	if(fdt_setprop_u32(t->tree,controller,"#address-cells",3)||
+	   fdt_setprop_u32(t->tree,controller,"#size-cells",2))return EIO;
+	phy_node=fdt_add_subnode(t->tree,root,"phy@0");
+	if(phy_node<0||
+	   fdt_setprop_u32(t->tree,phy_node,"phandle",1)||
+	   fdt_setprop_u32(t->tree,phy_node,"#phy-cells",0))return EIO;
+	controller=fdt_path_offset(t->tree,"/pcie@0");
+	phy_node=fdt_path_offset(t->tree,"/phy@0");
+	if(controller<0||phy_node<0)return EIO;
+	node=fdt_add_subnode(t->tree,controller,"pcie@0");
+	if(node<0||fdt_setprop_string(t->tree,node,"device_type","pci")||
+	   fdt_setprop(t->tree,node,"phys",&phys,sizeof(phys)))return EIO;
+	t->dev=(device){.status=DEVICE_STARTED};
+	strlcpy(t->dev.id,"qcom-pcie-topology-test",sizeof(t->dev.id));
+	t->dev.of=(of_node){.fdt=&t->tree,.node=controller};
+	t->cfg=(qcom_pcie_cfg){.ip=QCOM_PCIE_1_9_0};
+	t->pcie=zalloc(sizeof(*t->pcie));
+	if(!t->pcie)return ENOMEM;
+	t->pcie->dev=&t->dev;
+	t->pcie->cfg=&t->cfg;
+	t->pcie->num_lanes=2;
+	t->phy_dev=(device){.status=DEVICE_STARTED};
+	strlcpy(t->phy_dev.id,"qcom-pcie-topology-phy",sizeof(t->phy_dev.id));
+	t->phy_dev.of=(of_node){.fdt=&t->tree,.node=phy_node};
+	t->phy.lane=(phy){.ops=&qcom_ops_phy_ops,.private=&t->phy,
+		.of_node_valid=true,.of_node=phy_node};
+	t->lanes[0]=&t->phy.lane;
+	t->provider=(phy_provider){.dev=&t->phy_dev,.phys=t->lanes,.count=1};
+	return phy_provider_register(&t->provider);
+}
+
+static void qcom_ops_topology_release(qcom_ops_topology*t){
+	(void)phy_provider_unregister(&t->provider);
+	free(t->pcie);
+	memzero(t,sizeof(*t));
+}
+
+static void qcom_pcie_ops_port_rollback(unsigned*passed,unsigned*failed){
+	qcom_ops_topology*t=zalloc(sizeof(*t));
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: port rollback: %s",what);}}while(0)
+	if(!t){check(false,"allocates the topology fixture");return;}
+	if(qcom_ops_topology_init(t)){check(false,"builds the topology fixture");qcom_ops_topology_release(t);free(t);return;}
+	t->phy.fail_configure=1;
+	check(qcom_pcie_parse_ports(t->pcie)!=0,"reports a PHY configure failure");
+	check(t->pcie->port_count==0,"does not publish a half configured port");
+	check(t->phy.lane.get_count==0,"puts the PHY after a configure failure");
+	check(t->provider.active_ops==0,"drops the PHY provider reference");
+	t->phy.fail_configure=0;
+	t->phy.fail_init=1;
+	check(qcom_pcie_parse_ports(t->pcie)!=0,"reports a PHY init failure");
+	check(t->pcie->port_count==0,"does not publish a half initialized port");
+	check(t->phy.lane.get_count==0&&t->phy.lane.init_count==0,
+		"puts the uninitialized PHY after an init failure");
+	check(t->provider.active_ops==0,"drops the provider reference after an init failure");
+	qcom_ops_topology_release(t);
+	free(t);
+	#undef check
+}
+
 static int qcom_pcie_ops_selftest(void){
 	unsigned passed=0,failed=0;
 	for(unsigned i=0;i<ARRAY_SIZE(qcom_ops_cases);i++)
 		qcom_pcie_ops_case(&qcom_ops_cases[i],&passed,&failed);
 	qcom_pcie_ops_ltssm(&passed,&failed);
 	qcom_pcie_ops_failure(&passed,&failed);
+	qcom_pcie_ops_release_error(&passed,&failed);
+	qcom_pcie_ops_port_rollback(&passed,&failed);
 	log_info("qcom-pcie-ops self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
