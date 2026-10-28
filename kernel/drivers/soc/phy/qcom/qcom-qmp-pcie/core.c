@@ -114,15 +114,22 @@ static bool qmp_pcie_tbls_need_rxz(const struct qmp_phy_cfg_tbls*tbls){
 static int qmp_pcie_get_4ln_config(qcom_qmp_pcie*qmp){
 	of_phandle_args args;
 	regmap*map;
+	uint64_t base,size;
 	uint32_t value;
 	int r;
 	r=of_parse_phandle_with_fixed_args(&qmp->dev->of,"qcom,4ln-config-sel",2,0,&args);
 	if(r==ENOENT)return 0;
 	if(r)return r;
 	if(args.args_count!=2||args.args[1]>=32)return EINVAL;
+	if(!of_get_reg(&args.node,0,&base,&size)||size<sizeof(uint32_t)||
+		args.args[0]>size-sizeof(uint32_t)||base>UINT64_MAX-args.args[0])return ERANGE;
 	map=syscon_node_to_regmap(&args.node);
 	if(!map)return errno?:EPROBE_DEFER;
 	if((r=regmap_read(map,args.args[0],&value))!=0)return r;
+	qmp->tcsr_4ln_map=map;
+	qmp->tcsr_4ln_addr=base+args.args[0];
+	qmp->tcsr_4ln_offset=args.args[0];
+	qmp->tcsr_4ln_bit=args.args[1];
 	qmp->tcsr_4ln_config=(value&(uint32_t)BIT(args.args[1]))!=0;
 	return 0;
 }
@@ -254,7 +261,7 @@ int qmp_pcie_parse_modern(qcom_qmp_pcie*qmp){
 	if((offs->txz||need_txz)&&(r=qmp_pcie_resource_region(mem,offs->txz,&qmp->txz))!=0)return r;
 	if((offs->rxz||need_rxz)&&(r=qmp_pcie_resource_region(mem,offs->rxz,&qmp->rxz))!=0)return r;
 	if((offs->ln_shrd||need_shared)&&(r=qmp_pcie_resource_region(mem,offs->ln_shrd,&qmp->ln_shrd))!=0)return r;
-	if(cfg->lanes>=4&&qmp->tcsr_4ln_config){
+	if(cfg->lanes>=4&&qmp->tcsr_4ln_map){
 		if(!(mem=mem->next)||mem->length>SIZE_MAX)return EINVAL;
 		qmp->port_b=(qmp_pcie_region){
 			.base=(uint8_t*)(uintptr_t)mem->base,
@@ -262,6 +269,33 @@ int qmp_pcie_parse_modern(qcom_qmp_pcie*qmp){
 		};
 	}
 	return 0;
+}
+
+static mutex qmp_pcie_tcsr_lock=mutex_initiator("qmp-pcie-tcsr");
+
+int qmp_pcie_configure_4ln_io(
+	qcom_qmp_pcie*qmp,unsigned lanes,
+	qmp_pcie_io_write_fn write
+){
+	uint32_t mask,old,new;
+	int r;
+	if(unlikely(!qmp||!qmp->tcsr_4ln_map))return 0;
+	if(lanes!=2&&lanes!=4)return EINVAL;
+	mask=(uint32_t)BIT(qmp->tcsr_4ln_bit);
+	mutex_lock(&qmp_pcie_tcsr_lock);
+	if((r=regmap_read(qmp->tcsr_4ln_map,qmp->tcsr_4ln_offset,&old))!=0)goto out;
+	new=lanes==4?old|mask:old&~mask;
+	if(new!=old){
+		if(!write){
+			r=EPROBE_DEFER;
+			goto out;
+		}
+		if((r=write(qmp->tcsr_4ln_addr,new))!=0)goto out;
+	}
+	qmp->tcsr_4ln_config=lanes==4;
+out:
+	mutex_unlock(&qmp_pcie_tcsr_lock);
+	return r;
 }
 
 int qmp_pcie_validate_tbls(

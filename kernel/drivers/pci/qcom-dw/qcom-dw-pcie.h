@@ -273,6 +273,7 @@ struct qcom_pcie_deferred{
 
 typedef struct qcom_pcie_port{
 	phy*lane;
+	unsigned lanes;
 	bool initialized;
 	bool powered;
 }qcom_pcie_port;

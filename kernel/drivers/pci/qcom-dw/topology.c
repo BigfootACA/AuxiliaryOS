@@ -69,6 +69,7 @@ static int qcom_pcie_parse_bridge_perst(qcom_pcie*pcie,fdt tree,int node,unsigne
 
 static int qcom_pcie_add_port(qcom_pcie*pcie,device*consumer,const char*name){
 	qcom_pcie_port*port;
+	phy_configure_opts_pcie opts;
 	phy*lane;
 	int r;
 	if(pcie->port_count>=QCOM_PCIE_MAX_PORTS)return E2BIG;
@@ -77,6 +78,11 @@ static int qcom_pcie_add_port(qcom_pcie*pcie,device*consumer,const char*name){
 	if(!lane)return qcom_pcie_resource_error(pcie,"PHY lookup",name?:"phys",errno?:EPROBE_DEFER);
 	port = &pcie->ports[pcie->port_count++];
 	port->lane=lane;
+	port->lanes=pcie->num_lanes;
+	opts=(phy_configure_opts_pcie){.lanes=port->lanes};
+	r=phy_configure(lane,&opts);
+	if(r)
+		return qcom_pcie_resource_error(pcie,"PHY configure",name?:"phys",r);
 	r = phy_init(lane);
 	if (r)
 		return qcom_pcie_resource_error(pcie,"PHY init",name?:"phys",r);

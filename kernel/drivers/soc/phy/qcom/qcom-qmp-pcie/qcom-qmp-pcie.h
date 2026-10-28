@@ -28,6 +28,7 @@
 #include<kernel/core/regmap.h>
 #include<kernel/power/regulator.h>
 #include<kernel/soc/reset.h>
+#include<kernel/soc/qcom/scm.h>
 #include<platform.h>
 
 #include"../headers/phy-qcom-qmp.h"
@@ -178,6 +179,11 @@ typedef struct qcom_qmp_pcie{
 	phy*lanes[1];
 	phy_provider provider;
 	unsigned mode;
+	unsigned num_lanes;
+	regmap*tcsr_4ln_map;
+	uint64_t tcsr_4ln_addr;
+	uint32_t tcsr_4ln_offset;
+	unsigned tcsr_4ln_bit;
 	bool tcsr_4ln_config;
 	bool skip_init;
 	bool clock_provider_registered;
@@ -199,6 +205,8 @@ extern int qmp_pcie_parse_modern(qcom_qmp_pcie*qmp);
 extern int qmp_pcie_validate_tbls(qcom_qmp_pcie*qmp,const struct qmp_phy_cfg_tbls*tbls);
 extern int qmp_pcie_validate_port_b(qcom_qmp_pcie*qmp,const struct qmp_phy_cfg_tbls*tbls);
 extern int qmp_pcie_validate(qcom_qmp_pcie*qmp);
+typedef int(*qmp_pcie_io_write_fn)(uint64_t address,uint32_t value);
+extern int qmp_pcie_configure_4ln_io(qcom_qmp_pcie*qmp,unsigned lanes,qmp_pcie_io_write_fn write);
 extern int qmp_pcie_probe(device*dev);
 
 #endif

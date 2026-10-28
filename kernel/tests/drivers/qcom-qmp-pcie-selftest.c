@@ -8,12 +8,22 @@
 
 typedef struct qmp_test_fixture{
 	qcom_qmp_pcie qmp;
+	device dev;
 	struct qmp_phy_cfg cfg;
 	struct qmp_pcie_offsets offsets;
 	uint8_t*mem;
+	uint8_t tcsr[0x1000];
 }qmp_test_fixture;
 
 static qmp_test_fixture qmp_test_state;
+static unsigned qmp_test_tcsr_writes;
+
+static int qmp_test_tcsr_write(uint64_t address,uint32_t value){
+	(void)address;
+	qmp_test_tcsr_writes++;
+	mmio_write32(qmp_test_state.tcsr+0x40,value);
+	return 0;
+}
 
 static const struct qmp_phy_init_tbl qmp_test_serdes[]={
 	QMP_PHY_INIT_CFG(0x04,0x11111111),
@@ -197,12 +207,67 @@ static void qmp_lanes_port_b(unsigned*passed,unsigned*failed){
 	#undef check
 }
 
+static void qmp_lanes_selector(unsigned*passed,unsigned*failed){
+	static qcom_qmp_pcie second;
+	static const regmap_config config={
+		.reg_bits=32,.val_bits=32,.reg_stride=4,.max_register=0xffc,
+	};
+	qcom_qmp_pcie*qmp=&qmp_test_state.qmp;
+	regmap*map;
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: selector: %s",what);}}while(0)
+	if(qmp_test_build(4,false)){check(false,"builds the selector fixture");qmp_test_free();return;}
+	qmp->dev=&qmp_test_state.dev;
+	if(!(map=regmap_init_mmio(qmp->dev,qmp_test_state.tcsr,
+		sizeof(qmp_test_state.tcsr),&config))){
+		check(false,"creates the TCSR mapping");qmp_test_free();return;
+	}
+	qmp_test_tcsr_writes=0;
+	qmp->tcsr_4ln_map=map;
+	qmp->tcsr_4ln_addr=(uint64_t)(uintptr_t)qmp_test_state.tcsr+0x40;
+	qmp->tcsr_4ln_offset=0x40;
+	qmp->tcsr_4ln_bit=1;
+	check(qmp_pcie_configure_4ln_io(qmp,2,qmp_test_tcsr_write)==0&&
+		!qmp_test_tcsr_writes,"does not write an unchanged selector");
+	check(qmp_pcie_configure_4ln_io(qmp,4,qmp_test_tcsr_write)==0&&
+		qmp_test_tcsr_writes==1&&mmio_read32(qmp_test_state.tcsr+0x40)==2,
+		"sets a four-lane selector");
+	check(qmp_pcie_configure_4ln_io(qmp,4,qmp_test_tcsr_write)==0&&
+		qmp_test_tcsr_writes==1,"skips a repeated four-lane request");
+	check(qmp_pcie_configure_4ln_io(qmp,1,qmp_test_tcsr_write)==EINVAL&&
+		qmp_test_tcsr_writes==1,"rejects a width unsupported by the selector");
+	memzero(&second,sizeof(second));
+	second.cfg=&qmp_test_state.cfg;
+	second.tcsr_4ln_map=map;
+	second.tcsr_4ln_addr=qmp->tcsr_4ln_addr;
+	second.tcsr_4ln_offset=0x40;
+	second.tcsr_4ln_bit=0;
+	check(qmp_pcie_configure_4ln_io(&second,4,qmp_test_tcsr_write)==0&&
+		mmio_read32(qmp_test_state.tcsr+0x40)==3,
+		"sets a second controller selector bit");
+	check(qmp_pcie_configure_4ln_io(qmp,2,qmp_test_tcsr_write)==0&&
+		mmio_read32(qmp_test_state.tcsr+0x40)==1,
+		"preserves the other controller selector bit");
+	mmio_write32(qmp_test_state.tcsr+0x40,0);
+	check(qmp_pcie_configure_4ln_io(qmp,4,NULL)==EPROBE_DEFER,
+		"defers a selector update until SCM is ready");
+	mmio_write32(qmp_test_state.tcsr+0x40,2);
+	check(qmp_pcie_configure_4ln_io(qmp,4,NULL)==0,
+		"accepts an already matching selector without SCM");
+	qmp->tcsr_4ln_map=NULL;
+	check(qmp_pcie_configure_4ln_io(qmp,4,NULL)==0,
+		"ignores selector handling for a PHY without one");
+	regmap_exit(map);
+	qmp_test_free();
+	#undef check
+}
+
 static int qcom_qmp_pcie_selftest(void){
 	unsigned passed=0,failed=0;
 	qmp_lanes_widths(&passed,&failed);
 	qmp_lanes_regions(&passed,&failed);
 	qmp_lanes_writes(&passed,&failed);
 	qmp_lanes_port_b(&passed,&failed);
+	qmp_lanes_selector(&passed,&failed);
 	log_info("qcom-pcie-phy self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

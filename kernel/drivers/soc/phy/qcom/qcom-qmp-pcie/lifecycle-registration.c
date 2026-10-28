@@ -242,12 +242,27 @@ static int qmp_pcie_set_mode(phy*lane,phy_mode mode,unsigned submode){
 	}
 }
 
+static int qmp_pcie_configure(phy*lane,const void*options){
+	qcom_qmp_pcie*qmp=lane?lane->private:NULL;
+	const phy_configure_opts_pcie*opts=options;
+	int r;
+	if(unlikely(!qmp||!qmp->cfg||!opts||!opts->lanes))return EINVAL;
+	if((opts->lanes!=1&&opts->lanes!=2&&opts->lanes!=4&&opts->lanes!=8)||
+		opts->lanes>(unsigned)qmp->cfg->lanes)return EINVAL;
+	qmp->num_lanes=opts->lanes;
+	if(!qmp->tcsr_4ln_map)return 0;
+	r=qmp_pcie_configure_4ln_io(qmp,opts->lanes,
+		qcom_scm_is_available()?qcom_scm_io_writel:NULL);
+	return r;
+}
+
 static const phy_ops qmp_pcie_phy_ops={
 	.init=qmp_pcie_init,
 	.exit=qmp_pcie_exit,
 	.power_on=qmp_pcie_power_on,
 	.power_off=qmp_pcie_power_off,
 	.set_mode=qmp_pcie_set_mode,
+	.configure=qmp_pcie_configure,
 };
 
 static void qmp_pcie_put_resources(qcom_qmp_pcie*qmp){
