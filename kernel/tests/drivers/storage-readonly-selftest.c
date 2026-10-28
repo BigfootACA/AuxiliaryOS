@@ -2,6 +2,7 @@
 #include<kernel/storage/scsi-readonly.h>
 #include<kernel/storage/crypto-readonly.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/soc/cpu.h>
 #include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
 
 typedef struct readonly_fake{
@@ -57,6 +58,134 @@ static int init(readonly_fake*f){
 		.queue=&f->queue,.ops=&block_ops,.private=f,.registered=true};
 	spinlock_init(&f->parent.claim_lock);spinlock_init(&f->part.lifetime_lock);
 	return blk_crypto_readonly_init(&f->view,&f->part,f->key,sizeof(f->key));
+}
+
+typedef struct mcq_fake{
+	qcom_ufs q;
+	device controller;
+	scsi_device device;
+	fdt tree;
+	uint8_t tree_buffer[512];
+	uint8_t registers[0x1000];
+	unsigned submitted,bad;
+	bool stop;
+}mcq_fake;
+
+static int mcq_controller(void*data){
+	mcq_fake*f=data;
+	qcom_ufs*q=&f->q;
+	unsigned head=0,tail=0;
+	while(!__atomic_load_n(&f->stop,__ATOMIC_ACQUIRE)){
+		uint32_t next=qcom_ufs_mcq_read(q,QCOM_UFS_MCQ_SQD,4);
+		if(next==head*sizeof(*q->mcq_sq)){task_yield();continue;}
+		mem_barrier();
+		if(next>=q->mcq_depth*sizeof(*q->mcq_sq)||next%sizeof(*q->mcq_sq))return EPROTO;
+		qcom_ufs_utrd*sq=&q->mcq_sq[head];
+		if(!q->mcq_inflight||memcmp(sq,q->utrd,sizeof(*sq))||
+			sq->command_desc_base!=ufs_le64(q->descriptors_dma+QCOM_UFS_UCD_OFFSET))f->bad++;
+		if(q->request[0]==UFS_UPIU_COMMAND){
+			if(q->readonly.enabled&&(q->readonly_pending||q->readonly_issued!=q->readonly_queued))f->bad++;
+			q->response[0]=UFS_UPIU_RESPONSE;
+			memset(q->bounce,0x35,4096);
+		}else if(q->request[0]==UFS_UPIU_QUERY_REQ&&q->request[12]==UFS_QUERY_READ_DESC){
+			q->response[0]=UFS_UPIU_QUERY_RSP;
+			if(q->request[13]==UFS_DESC_IDN_DEVICE){
+				q->response[11]=32;q->response[32]=32;
+				q->response[32+UFS_DEVICE_DESC_SERIAL_INDEX]=1;
+			}else{
+				q->response[11]=4;q->response[32]=4;q->response[33]=UFS_DESC_IDN_STRING;q->response[35]='A';
+			}
+		}else f->bad++;
+		q->mcq_cq[tail].command_desc_base=sq->command_desc_base;
+		q->mcq_cq[tail].overall_status=UFS_OCS_SUCCESS;
+		qcom_ufs_write(q,UFS_REG_INTERRUPT_STATUS,0);
+		head=next/sizeof(*q->mcq_sq);tail=(tail+1U)%q->mcq_depth;
+		f->submitted++;
+		/* Publish the fake device's writes before its CQ tail. */
+		dma_sync_single_for_device(q->dev,q->descriptors_dma,QCOM_UFS_DESC_SIZE,DMA_TO_DEVICE);
+		dma_sync_single_for_device(q->dev,q->mcq_cq_dma,2*sizeof(*q->mcq_cq),DMA_TO_DEVICE);
+		dma_sync_single_for_device(q->dev,q->bounce_dma,4096,DMA_TO_DEVICE);
+		mem_barrier();
+		qcom_ufs_mcq_write(q,QCOM_UFS_MCQ_CQD,4,tail*sizeof(*q->mcq_cq));
+	}
+	return 0;
+}
+
+static int mcq_submission_test(bool coherent){
+	mcq_fake*f=zalloc(sizeof(*f));
+	qcom_ufs*q=f?&f->q:NULL;
+	task*worker=NULL;
+	scsi_device*d=f?&f->device:NULL;
+	uint8_t*buffer=malloc(4096),cdb[10]={SCSI_OP_WRITE_10};
+	char serial[16];
+	unsigned passed=0,failed=0;
+	int result=0;
+	bool started=false;
+	#define check(c,w) do{if(c)passed++;else{failed++;log_error("FAIL: MCQ %s",w);}}while(0)
+	if(!f||!buffer){free(f);free(buffer);return ENOMEM;}
+	q->dev=&f->controller;memcpy(q->dev->id,"ufs-mcq-model",sizeof("ufs-mcq-model"));
+	f->tree=f->tree_buffer;
+	if(fdt_create_empty_tree(f->tree_buffer,sizeof(f->tree_buffer))||
+		(coherent&&fdt_setprop(f->tree_buffer,0,"dma-coherent",NULL,0))){result=EINVAL;goto out;}
+	q->dev->of.fdt=&f->tree;
+	q->base=f->registers;q->length=sizeof(f->registers);q->hci_version=0x400;
+	q->capabilities=UFS_CAP_MCQ|UFS_CAP_LEGACY_REMOVED;q->mcq_depth=2;
+	q->descriptors=dma_alloc_coherent(q->dev,QCOM_UFS_DESC_SIZE,&q->descriptors_dma);
+	q->bounce=dma_alloc_coherent(q->dev,4096,&q->bounce_dma);
+	q->mcq_sq=dma_alloc_coherent(q->dev,2*sizeof(*q->mcq_sq),&q->mcq_sq_dma);
+	q->mcq_cq=dma_alloc_coherent(q->dev,2*sizeof(*q->mcq_cq),&q->mcq_cq_dma);
+	q->host=scsi_host_alloc(&qcom_ufs_scsi_template,0);
+	if(!q->descriptors||!q->bounce||!q->mcq_sq||!q->mcq_cq||!q->host){result=ENOMEM;goto out;}
+	check(dma_is_coherent(q->dev)==coherent,"use the requested coherent or uncached DMA mapping");
+	q->utrd=q->descriptors;q->request=(uint8_t*)q->descriptors+QCOM_UFS_UCD_OFFSET;
+	q->response=q->request+QCOM_UFS_RESPONSE_OFFSET;q->prd=(void*)(q->request+QCOM_UFS_PRDT_OFFSET);
+	for(unsigned i=0;i<QCOM_UFS_MCQ_REGIONS;i++)
+		q->mcq_regions[i]=(struct qcom_ufs_mcq_region){.base=f->registers+0x100+i*16,.length=16};
+	q->host->hostdata=q;
+	if((result=scsi_add_host(q->host,NULL)))goto out;
+	d->host=q->host;d->sector_size=4096;d->logical_blocks=1024;d->online=true;
+	q->online=true;q->mcq_enabled=true;
+	worker=task_create_kernel_ex("ufs-mcq-model",mcq_controller,f,TASK_PRIORITY_DEFAULT,false);
+	if(!worker){result=ENOMEM;goto out;}
+	if((result=task_start(worker)))goto out;
+	started=true;
+	check(!cpu_get_current()->atomic_depth&&!cpu_get_current()->irq_frame,"submission begins outside spinlocks and IRQ context");
+	check(!scsi_read_blocks(d,0,1,buffer)&&!q->mcq_inflight,"unguarded real queue and completion return");
+	blk_readonly_init(&q->readonly);q->readonly_log_start=log_stored_bytes();
+	check(!qcom_ufs_board_serial(q,serial,sizeof(serial)),"guarded descriptor queries use the real MCQ path");
+	for(unsigned i=0;i<3;i++){
+		memzero(buffer,4096);
+		check(!scsi_read_blocks(d,i,1,buffer)&&buffer[0]==0x35&&buffer[4095]==0x35&&
+			!q->mcq_inflight&&!q->readonly_pending&&!cpu_get_current()->atomic_depth,
+			"host mutex queue guard SQ wrap and CQ completion return");
+	}
+	check(f->submitted==6&&!f->bad&&q->readonly_queued==3&&q->readonly_issued==3&&
+		q->readonly_completed==3,"only guarded submitted reads reach and complete the fake controller");
+	cdb[8]=1;
+	check(scsi_execute(d,cdb,sizeof(cdb),SCSI_DATA_TO_DEVICE,buffer,4096,NULL)==EROFS&&
+		blk_readonly_stopped(&q->readonly)&&!q->mcq_inflight&&!q->readonly_pending,
+		"refused write returns without a pending SQ or completion wait");
+	check(scsi_read_blocks(d,0,1,buffer)==EROFS&&f->submitted==6,
+		"stopped session refuses a later read before any SQ doorbell");
+	result=mutex_trylock(&q->host->lock);
+	check(!result,"refusal releases the real SCSI host mutex");
+	if(!result)mutex_unlock(&q->host->lock);
+	result=0;
+out:
+	__atomic_store_n(&f->stop,true,__ATOMIC_RELEASE);
+	if(started){int status=0;check(!task_join(worker,&status)&&!status,"controller task joins without a lock cycle");}
+	if(q->host){
+		if(q->host->registered)scsi_remove_host(q->host);
+		scsi_host_free(q->host);
+	}
+	if(q->mcq_cq)dma_free_coherent(q->dev,2*sizeof(*q->mcq_cq),q->mcq_cq,q->mcq_cq_dma);
+	if(q->mcq_sq)dma_free_coherent(q->dev,2*sizeof(*q->mcq_sq),q->mcq_sq,q->mcq_sq_dma);
+	if(q->bounce)dma_free_coherent(q->dev,4096,q->bounce,q->bounce_dma);
+	if(q->descriptors)dma_free_coherent(q->dev,QCOM_UFS_DESC_SIZE,q->descriptors,q->descriptors_dma);
+	free(buffer);free(f);
+	log_info("=== UFS MCQ submission model: %u passed, %u failed ===",passed,failed);
+	#undef check
+	return result?:failed?EIO:0;
 }
 
 static int storage_readonly_selftest(void){
@@ -257,6 +386,13 @@ static int storage_readonly_selftest(void){
 	check(qcom_ufs_readonly_queue(q,&c)==EROFS,"RPMB IN cannot run without a preceding accepted OUT");
 	q->readonly_finished=true;
 	check(qcom_ufs_readonly_queue(q,&c)==EROFS,"finished audit freezes physical submissions");
+	bool parallel=false;
+	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map);i++)
+		if(cpus_virt_map[i]&&cpus_virt_map[i]!=cpu_get_current()&&cpus_virt_map[i]->status==CPU_RUNNING)parallel=true;
+	if(parallel){
+		check(!mcq_submission_test(true),"real MCQ submission with coherent DMA");
+		check(!mcq_submission_test(false),"real MCQ submission with uncached DMA");
+	}else log_info("UFS MCQ submission model skipped: needs a second CPU");
 	free(descriptors);free(q);free(f);
 	log_info("=== Storage read-only self test: %u passed, %u failed ===",passed,failed);
 	#undef check
