@@ -30,7 +30,12 @@
 #define CQHCI_IS_TCC			BIT(1)
 #define CQHCI_IS_RED			BIT(2)
 #define CQHCI_IS_TCL			BIT(3)
-#define CQHCI_IS_MASK			(CQHCI_IS_TCC|CQHCI_IS_RED)
+#define CQHCI_IS_GCE			BIT(4)
+#define CQHCI_IS_ICCE			BIT(5)
+#define CQHCI_IS_MASK			(CQHCI_IS_TCC|CQHCI_IS_RED| \
+					 CQHCI_IS_GCE|CQHCI_IS_ICCE)
+#define CQHCI_VENDOR_CFG1		0xa00U
+#define CQHCI_VENDOR_DIS_RST_ON_CQ_EN	(BIT(13)|BIT(14))
 
 /* task descriptor attribute fields */
 #define CQHCI_VALID(x)			(((x)&1U)<<0)
@@ -77,6 +82,8 @@ struct cqhci_ops{
 	void(*free)(cqhci_host*,size_t,void*,dma_addr_t);
 	void(*write)(cqhci_host*,unsigned,uint32_t);
 	uint32_t(*read)(cqhci_host*,unsigned);
+	int(*host_enable)(cqhci_host*);
+	void(*host_disable)(cqhci_host*,bool recovery);
 };
 
 struct cqhci_slot{
@@ -121,6 +128,8 @@ extern int cqhci_init(cqhci_host*,device*,uint8_t*,size_t,
 extern void cqhci_release(cqhci_host*);
 extern int cqhci_enable(cqhci_host*,bool dcmd);
 extern void cqhci_disable(cqhci_host*);
+extern uint32_t cqhci_readl(cqhci_host*,unsigned);
+extern void cqhci_writel(cqhci_host*,uint32_t,unsigned);
 extern int cqhci_tag_alloc(cqhci_host*,void*,unsigned*);
 extern void cqhci_tag_free(cqhci_host*,unsigned);
 extern int cqhci_prepare_transfer(cqhci_host*,unsigned,
@@ -130,6 +139,14 @@ extern int cqhci_prepare_transfer(cqhci_host*,unsigned,
 extern int cqhci_submit(cqhci_host*,unsigned);
 extern int cqhci_complete(cqhci_host*,unsigned);
 extern void cqhci_set_busy(cqhci_host*,bool);
+extern int cqhci_irq(cqhci_host*,bool cmd_error,bool data_error);
+extern bool cqhci_halted(cqhci_host*);
+extern int cqhci_halt(cqhci_host*,unsigned timeout_ms);
+extern int cqhci_unhalt(cqhci_host*);
+extern int cqhci_clear_tasks(cqhci_host*,unsigned timeout_ms);
+extern int cqhci_recover(cqhci_host*,unsigned halt_timeout_ms,
+			 unsigned clear_timeout_ms);
+extern unsigned cqhci_legacy_desc_len(const cqhci_host*);
 extern uint8_t*cqhci_task_desc(cqhci_host*,unsigned);
 extern uint8_t*cqhci_trans_desc(cqhci_host*,unsigned);
 extern dma_addr_t cqhci_trans_dma(cqhci_host*,unsigned);

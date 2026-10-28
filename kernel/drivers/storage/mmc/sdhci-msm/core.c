@@ -176,6 +176,7 @@ void qcom_sdhci_detect_regulator_caps(qcom_sdhci *sdhci)
 void qcom_sdhci_release(qcom_sdhci *sdhci)
 {
 	if(!sdhci)return;
+	qcom_sdhci_cqe_free(sdhci);
 	qcom_sdhci_power_release(sdhci);
 	if(sdhci->hc_irq_registered){
 		irq_disable(sdhci->hc_irq);

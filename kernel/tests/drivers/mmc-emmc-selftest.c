@@ -39,11 +39,15 @@ typedef struct emmc_test{
 	mmc_timing timing;
 	mmc_signal_voltage voltage;
 	uint8_t switch_index,switch_value;
+	uint8_t switch_indices[EMMC_TEST_OPCODES];
+	unsigned switch_count;
 	uint32_t tuning_opcode;
 	unsigned tuning_calls;
 	unsigned tuning_fail_at;
 	unsigned hs400_prepares,hs400_downgrades,hs400_completes;
 	unsigned strobe_calls;
+	unsigned cmdq_host_calls;
+	bool cmdq_host_fail;
 	uint32_t read_arg;
 	unsigned read_blocks;
 	bool stop_seen;
@@ -121,6 +125,9 @@ static int emmc_test_request(mmc_host*host,mmc_request*request){
 	case 6:
 		t->switch_index=(cmd->arg>>16)&0xffU;
 		t->switch_value=(cmd->arg>>8)&0xffU;
+		if(t->switch_count<EMMC_TEST_OPCODES)
+			t->switch_indices[t->switch_count++]=t->switch_index;
+		if(t->switch_index==15)t->ext_csd[15]=t->switch_value;
 		if(t->switch_index==183)t->ext_csd[183]=t->switch_value;
 		if(t->switch_index==185)t->ext_csd[185]=t->switch_value;
 		cmd->resp[0]=MMC_STATUS_READY_FOR_DATA;
@@ -198,6 +205,12 @@ static int emmc_test_hs400_complete(mmc_host*host){
 	return 0;
 }
 
+static int emmc_test_cmdq_enable(mmc_host*host){
+	emmc_test*t=container_of(host,emmc_test,host);
+	t->cmdq_host_calls++;
+	return t->cmdq_host_fail?EIO:0;
+}
+
 static int emmc_test_strobe(mmc_host*host,bool enable){
 	emmc_test*t=container_of(host,emmc_test,host);
 	t->strobe_calls++,t->strobe=enable;
@@ -212,7 +225,14 @@ static const mmc_host_ops emmc_test_ops={
 	.hs400_downgrade=emmc_test_hs400_downgrade,
 	.hs400_complete=emmc_test_hs400_complete,
 	.set_enhanced_strobe=emmc_test_strobe,
+	.cmdq_enable=emmc_test_cmdq_enable,
 };
+
+static bool emmc_test_has_index(emmc_test*t,unsigned index){
+	for(unsigned i=0;i<t->switch_count;i++)
+		if(t->switch_indices[i]==index)return true;
+	return false;
+}
 
 static bool emmc_test_has_opcode(emmc_test*t,unsigned opcode){
 	for(unsigned i=0;i<t->count;i++)
@@ -637,6 +657,65 @@ static void emmc_test_speed(void){
 	free(t);
 }
 
+static void emmc_test_cmdq(emmc_test*t){
+	emmc_test_setup(t);
+	t->ext_csd[EMMC_TEST_EXT_CSD_REV]=8;
+	t->ext_csd[307]=7;
+	t->ext_csd[308]=BIT(0);
+	check(!mmc_add_host(&t->host),"register a host without CQE support");
+	check(!mmc_mmc_init(&t->host),"identify a CMDQ card without a host path");
+	check(t->host.card&&t->host.card->cmdq_support&&
+	      !t->host.card->cmdq_enabled&&t->ext_csd[15]==0,
+	      "a card with CMDQ support stays in legacy mode without a host");
+	check(!emmc_test_has_index(t,15),
+	      "no CMDQ mode switch is issued without host support");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps|=MMC_CAP_MMC_CMDQ;
+	t->ext_csd[EMMC_TEST_EXT_CSD_REV]=8;
+	t->ext_csd[307]=7;
+	t->ext_csd[308]=0;
+	check(!mmc_add_host(&t->host),"register a CQE host for a legacy card");
+	check(!mmc_mmc_init(&t->host)&&t->host.card&&
+	      !t->host.card->cmdq_support&&!t->host.card->cmdq_enabled,
+	      "a card without CMDQ support stays legacy");
+	check(!emmc_test_has_index(t,15),
+	      "the host never probes CMDQ on an unsupported card");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps|=MMC_CAP_MMC_CMDQ;
+	t->ext_csd[EMMC_TEST_EXT_CSD_REV]=8;
+	t->ext_csd[307]=7;
+	t->ext_csd[308]=BIT(0);
+	t->cmdq_host_fail=true;
+	check(!mmc_add_host(&t->host),"register a failing CQE host");
+	check(!mmc_mmc_init(&t->host)&&t->host.card&&
+	      !t->host.card->cmdq_enabled&&!t->host.card->cmdq_support&&
+	      t->ext_csd[15]==0,
+	      "a host enable failure reverts the card to legacy mode");
+	check(t->cmdq_host_calls==1,"the host enable hook is attempted once");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps|=MMC_CAP_MMC_CMDQ;
+	t->ext_csd[EMMC_TEST_EXT_CSD_REV]=8;
+	t->ext_csd[307]=7;
+	t->ext_csd[308]=BIT(0);
+	check(!mmc_add_host(&t->host),"register an enabled CQE host");
+	check(!mmc_mmc_init(&t->host)&&t->host.card&&
+	      t->host.card->cmdq_enabled&&t->host.card->cmdq_support&&
+	      t->ext_csd[15]==1,
+	      "a capable card enters command queue mode");
+	check(t->cmdq_host_calls==1,"the host is enabled after the card switch");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+}
+
 static int mmc_emmc_selftest(void){
 	emmc_test*test=zalloc(sizeof(*test));
 	if(!test)return ENOMEM;
@@ -654,6 +733,7 @@ static int mmc_emmc_selftest(void){
 	emmc_test_switch(test);
 	emmc_test_block(test);
 	emmc_test_speed();
+	emmc_test_cmdq(test);
 	log_info("=== eMMC self test done: %zu passed, %zu failed ===",passed,failed);
 	free(test);
 	return failed?EIO:0;

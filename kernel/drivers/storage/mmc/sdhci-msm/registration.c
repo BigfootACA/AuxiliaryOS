@@ -109,6 +109,7 @@ int qcom_sdhci_map_resources(device *dev,qcom_sdhci *sdhci)
 {
 	device_mem *host_resource;
 	device_mem *core_resource;
+	device_mem *cqe_resource;
 	if(!dev||!sdhci||!sdhci->variant||!sdhci->variant->offsets)return EINVAL;
 	sdhci->offsets=sdhci->variant->offsets;
 	host_resource=qcom_sdhci_resource_by_name(dev,"hc",0);
@@ -124,6 +125,12 @@ int qcom_sdhci_map_resources(device *dev,qcom_sdhci *sdhci)
 		if(core_resource->length<sdhci->offsets->ddr_config+4U)return ERANGE;
 		sdhci->core_base=(uint8_t *)(uintptr_t)core_resource->base;
 	}
+	cqe_resource=qcom_sdhci_resource_by_name(dev,"cqhci",UINT_MAX);
+	if(cqe_resource){
+		if(cqe_resource->length<CQHCI_VENDOR_CFG1+4U)return ERANGE;
+		sdhci->cqe_base=(uint8_t *)(uintptr_t)cqe_resource->base;
+		sdhci->cqe_length=cqe_resource->length;
+	}
 	return 0;
 }
 
@@ -136,7 +143,9 @@ static int qcom_handoff_stop(device *dev)
 	uintn_t flags;
 	if(!sdhci||!sdhci->base)return EINVAL;
 	flags=spinlock_lock_irqsave(&sdhci->lock);
-	if(sdhci->request){
+	if(sdhci->request||
+	   (sdhci->cqe_initialized&&
+	    (sdhci->cqe.qcnt||(sdhci->cqe.enabled&&!sdhci->cqe.halted)))){
 		spinlock_unlock_irqrestore(&sdhci->lock,flags);
 		return EBUSY;
 	}
@@ -252,6 +261,9 @@ static int qcom_probe(device *dev)
 		.non_removable=sdhci->non_removable,
 	};
 	qcom_sdhci_timing_init(sdhci);
+	r=qcom_sdhci_cqe_probe(dev,sdhci);
+	if(r&&r!=ENOTSUP)
+		dev_warn(dev,"CQE init failed: %s; using legacy mode",strerror(r));
 	pending=qcom_sdhci_handle_power_irq(sdhci);
 	if(!pending){
 		sdhci->curr_pwr_state=qcom_read8(sdhci,SDHCI_POWER_CONTROL)&SDHCI_POWER_ON?REQ_BUS_ON:REQ_BUS_OFF;
@@ -302,6 +314,7 @@ static int qcom_remove(device *dev)
 	int r;
 	if(!dev||!(sdhci=dev->data))return EINVAL;
 	if((r=mmc_detach(&sdhci->host)))return r;
+	if((r=qcom_sdhci_cqe_release(sdhci)))return r;
 	if(sdhci->handoff.dev&&(r=device_dma_handoff_unregister(&sdhci->handoff)))return r;
 	if((r=mmc_remove_host(&sdhci->host)))return r;
 	qcom_write32(sdhci,SDHCI_SIGNAL_ENABLE,0);

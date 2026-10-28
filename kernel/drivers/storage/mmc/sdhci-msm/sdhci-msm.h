@@ -27,6 +27,7 @@
 #include <kernel/core/initdata.h>
 #include <kernel/core/driver.h>
 #include <kernel/storage/mmc.h>
+#include "../cqhci/cqhci.h"
 #include <kernel/soc/dma.h>
 #include <kernel/soc/dma-handoff.h>
 #include <kernel/connections/gpio.h>
@@ -103,6 +104,7 @@
 #define SDHCI_INT_SPACE_AVAIL BIT(4)
 #define SDHCI_INT_DATA_AVAIL BIT(5)
 #define SDHCI_INT_CARD_INT BIT(8)
+#define SDHCI_INT_CQE BIT(14)
 #define SDHCI_INT_TIMEOUT BIT(16)
 #define SDHCI_INT_CRC BIT(17)
 #define SDHCI_INT_END_BIT BIT(18)
@@ -115,7 +117,8 @@
 #define SDHCI_INT_ADMA_ERROR BIT(25)
 #define SDHCI_INT_ERROR_MASK 0xffff8000U
 #define SDHCI_INT_REQUEST_MASK (SDHCI_INT_RESPONSE|SDHCI_INT_DATA_END|SDHCI_INT_DMA_END|SDHCI_INT_SPACE_AVAIL|SDHCI_INT_DATA_AVAIL|SDHCI_INT_ERROR_MASK)
-#define SDHCI_INT_HANDLED_MASK (SDHCI_INT_REQUEST_MASK|SDHCI_INT_CARD_INT)
+#define SDHCI_CQE_INT_ERR_MASK (SDHCI_INT_ADMA_ERROR|SDHCI_INT_BUS_POWER|SDHCI_INT_DATA_END_BIT|SDHCI_INT_DATA_CRC|SDHCI_INT_DATA_TIMEOUT|SDHCI_INT_INDEX|SDHCI_INT_END_BIT|SDHCI_INT_CRC|SDHCI_INT_TIMEOUT)
+#define SDHCI_INT_HANDLED_MASK (SDHCI_INT_REQUEST_MASK|SDHCI_INT_CARD_INT|SDHCI_INT_CQE)
 
 #define SDHCI_CTRL_VDD_180 BIT(3)
 #define SDHCI_CAN_DO_8BIT BIT(18)
@@ -293,6 +296,10 @@ struct qcom_sdhci{
 	gpio_desc *cd_gpio;
 	gpio_desc *wp_gpio;
 	qcom_adma_desc *adma;
+	uint8_t *cqe_base;
+	size_t cqe_length;
+	cqhci_host cqe;
+	cqhci_ops cqe_ops;
 	dma_addr_t adma_dma;
 	dma_addr_t data_dma;
 	mmc_request *request;
@@ -321,6 +328,8 @@ struct qcom_sdhci{
 	bool hc_irq_registered;
 	bool pwr_irq_registered;
 	bool adma64;
+	bool cqe_initialized;
+	bool cqe_halted;
 	bool using_dma;
 	bool mapped;
 	bool preparing;
@@ -431,6 +440,14 @@ extern bool qcom_sdhci_hc_irq(unsigned irq,void *arg);
 extern int qcom_sdhci_request(mmc_host *host,mmc_request *request);
 extern int qcom_sdhci_init_work(qcom_sdhci *sdhci);
 extern int qcom_sdhci_setup_adma(qcom_sdhci *sdhci);
+extern int qcom_sdhci_cqe_probe(device *dev,qcom_sdhci *sdhci);
+extern int qcom_sdhci_cqe_init(qcom_sdhci *sdhci);
+extern int qcom_sdhci_cqe_enable(qcom_sdhci *sdhci);
+extern int qcom_sdhci_cqe_irq(qcom_sdhci *sdhci,uint32_t status);
+extern void qcom_sdhci_cqe_halt(qcom_sdhci *sdhci);
+extern int qcom_sdhci_cqe_recover(qcom_sdhci *sdhci);
+extern int qcom_sdhci_cqe_release(qcom_sdhci *sdhci);
+extern void qcom_sdhci_cqe_free(qcom_sdhci *sdhci);
 extern const mmc_host_ops qcom_sdhci_mmc_ops;
 
 #endif

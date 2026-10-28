@@ -4,6 +4,7 @@
 #include<string.h>
 #include<stdlib.h>
 #include"../../drivers/storage/mmc/cqhci/cqhci.h"
+#include<kernel/mm/mmio.h>
 #include<kernel/tests/selftest.h>
 
 #define CQHCI_TEST_REGS 0x1000U
@@ -35,8 +36,15 @@ static void*cqhci_test_alloc(cqhci_host*h,size_t size,dma_addr_t*dma){
 	return index==1U?t->desc_storage:t->trans_storage;
 }
 
+/* Model the controller clearing CLEAR_ALL_TASKS by itself. */
+static void cqhci_test_write(cqhci_host*h,unsigned offset,uint32_t value){
+	if(offset==CQHCI_CTL)value&=~CQHCI_CTL_CLEAR_ALL_TASKS;
+	mmio_write32(h->base+offset,value);
+}
+
 static const cqhci_ops cqhci_test_ops={
 	.alloc=cqhci_test_alloc,.free=cqhci_test_free,
+	.write=cqhci_test_write,
 };
 
 static void cqhci_check(cqhci_test*t,bool ok,const char*what){
@@ -226,6 +234,73 @@ static void cqhci_test_allocation_failure(cqhci_test*t){
 	t->alloc_fail=0;
 }
 
+static void cqhci_test_completion(cqhci_test*t){
+	cqhci_config cfg={.slots=4,.depth=4,.max_segs=1,.dma64=true};
+	const cqhci_segment seg={0x80000000ULL,0x200U};
+	unsigned first,second;
+
+	cqhci_check(t,!cqhci_test_start(t,&cfg,0)&&
+		    !cqhci_enable(&t->host,true),
+		    "enable a 64-bit command queue");
+	second=t->host.num_slots-1U;
+	cqhci_check(t,!cqhci_tag_alloc(&t->host,NULL,&first),
+		    "allocate a completion tag");
+	cqhci_check(t,!cqhci_prepare_transfer(&t->host,first,&seg,1,
+					      1U,0U,false,true)&&
+		    !cqhci_submit(&t->host,first),
+		    "submit the queued transfer");
+	cqhci_writel(&t->host,CQHCI_IS_TCC,CQHCI_IS);
+	cqhci_writel(&t->host,BIT(first)|BIT(second),CQHCI_TCN);
+	cqhci_check(t,cqhci_irq(&t->host,false,false)==1&&
+		    (t->host.slot[first].flags&CQHCI_SLOT_COMPLETED)&&
+		    !(t->host.slot[second].flags&CQHCI_SLOT_ALLOCATED),
+		    "complete the owned tag and ignore an unowned TCN bit");
+	cqhci_writel(&t->host,CQHCI_IS_TCC,CQHCI_IS);
+	cqhci_writel(&t->host,BIT(first),CQHCI_TCN);
+	cqhci_check(t,cqhci_irq(&t->host,false,false)==0,
+		    "a duplicate completion is not delivered twice");
+	cqhci_check(t,cqhci_legacy_desc_len(&t->host)==16U,
+		    "64-bit hosts need 16-byte legacy descriptors after a halt");
+	cqhci_tag_free(&t->host,first);
+}
+
+static void cqhci_test_recovery(cqhci_test*t){
+	cqhci_config cfg={.slots=4,.depth=2,.max_segs=1};
+	unsigned first,second;
+
+	cqhci_check(t,!cqhci_test_start(t,&cfg,0)&&
+		    !cqhci_enable(&t->host,true)&&
+		    !cqhci_tag_alloc(&t->host,NULL,&first)&&
+		    !cqhci_tag_alloc(&t->host,NULL,&second),
+		    "prepare two tags before an error");
+	cqhci_check(t,cqhci_legacy_desc_len(&t->host)==8U,
+		    "32-bit hosts keep 8-byte legacy descriptors");
+	cqhci_writel(&t->host,CQHCI_IS_RED,CQHCI_IS);
+	cqhci_check(t,cqhci_irq(&t->host,false,false)==-EIO&&
+		    t->host.recovery_halt,
+		    "a RED interrupt starts recovery");
+	cqhci_check(t,cqhci_submit(&t->host,first)==EBUSY,
+		    "a recovering queue refuses new doorbells");
+	cqhci_check(t,cqhci_halt(&t->host,1U)==ETIMEDOUT&&
+		    t->host.desc&&t->host.trans&&
+		    t->host.slot[first].flags&CQHCI_SLOT_ALLOCATED,
+		    "a halt timeout keeps the DMA resources");
+	cqhci_writel(&t->host,CQHCI_IS_HAC,CQHCI_IS);
+	cqhci_check(t,!cqhci_recover(&t->host,1U,1U)&&!t->host.qcnt&&
+		    !t->host.recovery_halt&&
+		    (t->host.slot[first].flags&CQHCI_SLOT_COMPLETED)&&
+		    (t->host.slot[second].flags&CQHCI_SLOT_COMPLETED),
+		    "recovery drops the queue but leaves tags for the caller");
+	cqhci_tag_free(&t->host,first);
+	cqhci_tag_free(&t->host,second);
+	cqhci_check(t,!cqhci_unhalt(&t->host)&&!t->host.halted,
+		    "the recovered queue restarts after buffers retire");
+	cqhci_check(t,!cqhci_tag_alloc(&t->host,NULL,&first)&&
+		    !cqhci_submit(&t->host,first),
+		    "submission works again after recovery");
+	cqhci_tag_free(&t->host,first);
+}
+
 static int cqhci_selftest(void){
 	cqhci_test*t=zalloc(sizeof(*t));
 	unsigned failed;
@@ -237,6 +312,11 @@ static int cqhci_selftest(void){
 	cqhci_test_bounds(t);
 	cqhci_release(&t->host);
 	cqhci_test_allocation_failure(t);
+	cqhci_release(&t->host);
+	cqhci_test_completion(t);
+	cqhci_release(&t->host);
+	cqhci_test_recovery(t);
+	cqhci_release(&t->host);
 	log_info("=== Qualcomm CQHCI self test: %u passed, %u failed ===",
 		 t->passed,t->failed);
 	failed=t->failed;

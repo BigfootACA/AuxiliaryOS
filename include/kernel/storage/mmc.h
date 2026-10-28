@@ -60,6 +60,7 @@ typedef enum mmc_timing{
 #define MMC_CAP_UHS_SDR104 BIT(10)
 #define MMC_CAP_UHS_DDR50 BIT(11)
 #define MMC_CAP_MMC_HS400ES BIT(12)
+#define MMC_CAP_MMC_CMDQ BIT(13)
 #define MMC_CAP_UHS (MMC_CAP_UHS_SDR12|MMC_CAP_UHS_SDR25| \
 	MMC_CAP_UHS_SDR50|MMC_CAP_UHS_SDR104|MMC_CAP_UHS_DDR50)
 
@@ -127,6 +128,8 @@ struct mmc_host_ops{
 	int(*hs400_downgrade)(mmc_host*host);
 	int(*hs400_complete)(mmc_host*host);
 	int(*set_enhanced_strobe)(mmc_host*host,bool enable);
+	int(*cmdq_enable)(mmc_host*host);
+	void(*cmdq_disable)(mmc_host*host,bool recovery);
 };
 struct mmc_pwrseq_ops{
 	int(*pre_power_on)(mmc_pwrseq*pwrseq,mmc_host*host);
@@ -186,7 +189,10 @@ struct mmc_card{
 	unsigned csd_structure;
 	unsigned ext_csd_rev;
 	unsigned card_type_bits;
+	unsigned cmdq_depth;
 	bool strobe_support;
+	bool cmdq_support;
+	bool cmdq_enabled;
 	mmc_card_type type;
 	bool read_only;
 	bool byte_addressed;

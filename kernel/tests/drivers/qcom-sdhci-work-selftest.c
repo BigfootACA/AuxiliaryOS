@@ -109,6 +109,50 @@ static void sdhci_test_complete(mmc_request *request){
 	done->atomic=current&&current->atomic_depth;
 }
 
+static uint8_t sdhci_cqe_desc[4096];
+static uint8_t sdhci_cqe_trans[4096];
+static unsigned sdhci_cqe_allocs;
+
+static void*sdhci_cqe_test_alloc(cqhci_host*h,size_t size,dma_addr_t*dma){
+	unsigned index=sdhci_cqe_allocs++;
+	(void)h;(void)size;
+	if(index==0U){
+		*dma=0x73000000ULL;
+		return sdhci_cqe_desc;
+	}
+	*dma=0x73001000ULL;
+	return sdhci_cqe_trans;
+}
+
+static void sdhci_cqe_test_free(cqhci_host*h,size_t size,void*ptr,
+				dma_addr_t dma){
+	(void)h;(void)size;(void)ptr;(void)dma;
+}
+
+/*
+ * Model CLEAR_ALL_TASKS self-clearing, write-one-to-clear interrupt status
+ * and HAC becoming set once HALT is requested.
+ */
+static void sdhci_cqe_test_write(cqhci_host*h,unsigned offset,uint32_t value){
+	uint32_t current;
+	if(offset==CQHCI_IS){
+		current=mmio_read32(h->base+offset);
+		mmio_write32(h->base+offset,current&~value);
+		return;
+	}
+	if(offset==CQHCI_CTL){
+		value&=~CQHCI_CTL_CLEAR_ALL_TASKS;
+		mmio_write32(h->base+offset,value);
+		if(value&CQHCI_CTL_HALT){
+			current=mmio_read32(h->base+CQHCI_IS);
+			mmio_write32(h->base+CQHCI_IS,
+				     current|CQHCI_IS_HAC);
+		}
+		return;
+	}
+	mmio_write32(h->base+offset,value);
+}
+
 static int qcom_sdhci_work_selftest(void){
 	qcom_sdhci *sdhci=zalloc(sizeof(*sdhci));
 	uint8_t *regs=zalloc(0x1000);
@@ -276,6 +320,61 @@ static int qcom_sdhci_work_selftest(void){
 			check(!iommu_detach_device(&dma->consumer),"detach the DMA device after all mappings retire");
 		}
 		if(dma->provider.registered)check(!device_unregister(dma->provider_dev),"remove the recording IOMMU provider");
+	}
+	{
+		qcom_sdhci *cqe=zalloc(sizeof(*cqe));
+		uint8_t *cqeregs=zalloc(0x1000);
+		device cqe_dev={0};
+		mmc_command cqe_cmd={.opcode=17};
+		mmc_data cqe_data={.buf=buffer,.blocks=1,.blksz=512,
+				   .flags=MMC_DATA_READ};
+		mmc_request cqe_request={.cmd=&cqe_cmd,.data=&cqe_data};
+		cqhci_segment cqe_seg={.addr=0x74000000ULL,.length=0x200U};
+		unsigned tag;
+		sdhci_cqe_allocs=0;
+		if(cqe&&cqeregs){
+			cqe->dev=&cqe_dev;
+			cqe->cqe_base=cqeregs;
+			cqe->cqe_length=0x1000;
+			cqe->adma64=true;
+			cqe->descriptor_size=8;
+			cqe->cqe_ops=(cqhci_ops){
+				.alloc=sdhci_cqe_test_alloc,
+				.free=sdhci_cqe_test_free,
+				.write=sdhci_cqe_test_write,
+			};
+			check(!qcom_sdhci_cqe_init(cqe),
+			      "initialise the Qualcomm CQE register block");
+			check(cqe->descriptor_size==12U&&
+			      (cqe->host.caps&MMC_CAP_MMC_CMDQ),
+			      "CQE init uses 12-byte entries for card setup");
+			check(!qcom_sdhci_cqe_enable(cqe)&&
+			      (cqhci_readl(&cqe->cqe,CQHCI_CFG)&
+			       (CQHCI_CFG_ENABLE|CQHCI_CFG_DCMD))==
+			      (CQHCI_CFG_ENABLE|CQHCI_CFG_DCMD),
+			      "CQE enable sets ENABLE and direct-command mode");
+			check(!cqhci_tag_alloc(&cqe->cqe,&cqe_request,&tag)&&
+			      !cqhci_prepare_transfer(&cqe->cqe,tag,&cqe_seg,1,
+						      1U,0U,false,true)&&
+			      !cqhci_submit(&cqe->cqe,tag),
+			      "queue a CQE transfer");
+			check(qcom_sdhci_cqe_release(cqe)==EBUSY&&
+			      cqe->cqe_initialized,
+			      "teardown refuses to free an active CQE transfer");
+			cqhci_writel(&cqe->cqe,CQHCI_IS_RED,CQHCI_IS);
+			check(qcom_sdhci_cqe_irq(cqe,SDHCI_INT_TIMEOUT)==-EIO&&
+			      cqe->cqe_halted&&cqe->descriptor_size==16U,
+			      "an error IRQ halts DMA and uses 16-byte entries");
+			check(!qcom_sdhci_cqe_recover(cqe)&&!cqe->cqe.qcnt&&
+			      (cqe->cqe.slot[tag].flags&CQHCI_SLOT_COMPLETED),
+			      "CQE recovery clears the queue and keeps the tag");
+			cqhci_tag_free(&cqe->cqe,tag);
+			check(!qcom_sdhci_cqe_release(cqe)&&
+			      !cqe->cqe_initialized&&
+			      !(cqe->host.caps&MMC_CAP_MMC_CMDQ),
+			      "teardown frees the queue once DMA is idle");
+		}else check(false,"allocate the CQE test blocks");
+		free(cqeregs),free(cqe);
 	}
 	destroy_workqueue(sdhci->request_wq);
 	mm_mem_free(buffer);

@@ -19,6 +19,10 @@
 #define MMC_EXT_CSD_BUS_WIDTH 183U
 #define MMC_EXT_CSD_HS_TIMING 185U
 #define MMC_EXT_CSD_STROBE_SUPPORT 184U
+#define MMC_EXT_CSD_CMDQ_MODE_EN 15U
+#define MMC_EXT_CSD_CMDQ_DEPTH 307U
+#define MMC_EXT_CSD_CMDQ_SUPPORT 308U
+#define MMC_EXT_CSD_CMDQ_SUPPORTED BIT(0)
 #define MMC_EXT_CSD_GENERIC_CMD6_TIME 248U
 #define MMC_EXT_CSD_SEC_CNT 212U
 #define MMC_BLOCK_SIZE 512U
@@ -66,6 +70,14 @@ static void mmc_decode_ext_csd(mmc_card*card,const uint8_t*ext){
 	card->ext_csd_rev=ext[MMC_EXT_CSD_REV];
 	card->card_type_bits=ext[MMC_EXT_CSD_CARD_TYPE];
 	card->strobe_support=!!ext[MMC_EXT_CSD_STROBE_SUPPORT];
+	card->cmdq_support=false;
+	card->cmdq_depth=0;
+	if(card->ext_csd_rev>=8U){
+		card->cmdq_support=!!(ext[MMC_EXT_CSD_CMDQ_SUPPORT]&
+				      MMC_EXT_CSD_CMDQ_SUPPORTED);
+		card->cmdq_depth=(ext[MMC_EXT_CSD_CMDQ_DEPTH]&0x1fU)+1U;
+		if(card->cmdq_depth<=2U)card->cmdq_support=false;
+	}
 	sectors=(uint32_t)ext[MMC_EXT_CSD_SEC_CNT]|
 		((uint32_t)ext[MMC_EXT_CSD_SEC_CNT+1]<<8)|
 		((uint32_t)ext[MMC_EXT_CSD_SEC_CNT+2]<<16)|
@@ -335,6 +347,37 @@ legacy:
 	mmc_fallback_speed(card);
 }
 
+/*
+ * Command queueing changes the command path for every later request, so it is
+ * only enabled when the host provides a complete CQE request path. A failed
+ * switch leaves the card in its already validated legacy mode.
+ */
+static void mmc_enable_cmdq(mmc_card*card){
+	mmc_host*host=card->host;
+	uint32_t timeout;
+	int r;
+	card->cmdq_enabled=false;
+	if(!card->cmdq_support)return;
+	if(!(host->caps&MMC_CAP_MMC_CMDQ)||!host->ops->cmdq_enable){
+		log_info("eMMC CMDQ present but the host path is unavailable");
+		return;
+	}
+	timeout=mmc_cmd6_timeout(card);
+	if((r=mmc_switch(card,MMC_EXT_CSD_CMDQ_MODE_EN,1,timeout,false))){
+		log_warn("CMDQ enable failed: %s; staying in legacy mode",
+			 strerror(r));
+		goto disable;
+	}
+	card->cmdq_enabled=true;
+	if(!(r=host->ops->cmdq_enable(host)))return;
+	log_warn("CMDQ host enable failed: %s; reverting",strerror(r));
+	(void)mmc_switch(card,MMC_EXT_CSD_CMDQ_MODE_EN,0,timeout,false);
+disable:
+	card->cmdq_enabled=false;
+	card->cmdq_support=false;
+	card->cmdq_depth=0;
+}
+
 int mmc_mmc_identify(mmc_card*card){
 	mmc_host*host;
 	uint8_t*ext_csd;
@@ -379,6 +422,7 @@ int mmc_mmc_identify(mmc_card*card){
 		if(!hs400)hs400=mmc_select_hs400(card);
 		if(hs400<0)mmc_recover_hs200(card);
 	}else if(r==0)mmc_select_hs_ddr(card);
+	mmc_enable_cmdq(card);
 	return 0;
 	power_off:
 	(void)mmc_set_ios(host,0,1,false);

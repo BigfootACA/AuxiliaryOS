@@ -137,6 +137,12 @@ bool qcom_sdhci_hc_irq(unsigned irq,void *arg)
 		return false;
 	}
 	qcom_write32(sdhci,SDHCI_INT_STATUS,status&SDHCI_INT_HANDLED_MASK);
+	if(sdhci->cqe_initialized&&sdhci->cqe.enabled&&
+	   (status&(SDHCI_INT_CQE|SDHCI_CQE_INT_ERR_MASK))){
+		(void)qcom_sdhci_cqe_irq(sdhci,status);
+		qcom_write32(sdhci,SDHCI_INT_STATUS,
+			     SDHCI_INT_CQE|SDHCI_CQE_INT_ERR_MASK);
+	}
 	sdio_irq=sdhci->sdio_irq_enabled&&!!(status&SDHCI_INT_CARD_INT);
 	request=sdhci->request;
 	if(!request||sdhci->preparing||sdhci->finishing){
