@@ -16,16 +16,27 @@ static int notify_voltage_locked(regulator*reg,unsigned event,const regulator_vo
 	return 0;
 }
 
-static int regulator_set_voltage_sel_range(
-	regulator*reg,unsigned selector,int min_uV,int max_uV
+static int regulator_set_voltage_range(
+	regulator*reg,int min_uV,int max_uV
 ){
 	const regulator_ops*ops;
 	regulator_voltage_change change;
-	int r,uv,old_selector,old_uV;
-	if(unlikely(!reg||!reg->rdev))return EINVAL;
-	if((uv=regulator_voltage_at(reg->rdev,selector))<0)return uv;
-	if(!regulator_voltage_allowed(reg->rdev,uv))return EINVAL;
+	int r,uv=INT_MAX,old_selector,old_uV,minimum=min_uV,maximum=max_uV,best=-1;
+	if(unlikely(!reg||!reg->rdev||min_uV<0||max_uV<min_uV))return EINVAL;
 	mutex_lock(&reg->rdev->lock);
+	for(regulator*peer=reg->rdev->consumers;peer;peer=peer->next){
+		if(peer==reg||!peer->voltage_set)continue;
+		minimum=MAX(minimum,peer->min_uV);
+		maximum=MIN(maximum,peer->max_uV);
+	}
+	if(minimum>maximum){r=EINVAL;goto out;}
+	for(unsigned i=0;i<reg->rdev->desc->n_voltages;i++){
+		int candidate=regulator_voltage_at(reg->rdev,i);
+		if(candidate<=0||candidate<minimum||candidate>maximum||
+			!regulator_voltage_allowed(reg->rdev,candidate))continue;
+		if(best<0||candidate<uv)best=(int)i,uv=candidate;
+	}
+	if(best<0){r=EINVAL;goto out;}
 	ops=reg->rdev->desc->ops;
 	if(ops&&ops->get_voltage_sel)
 		old_selector=ops->get_voltage_sel(reg->rdev);
@@ -46,12 +57,15 @@ static int regulator_set_voltage_sel_range(
 	);
 	if(r)goto out;
 	if(ops&&ops->set_voltage_sel)
-		r=ops->set_voltage_sel(reg->rdev,selector);
-	else r=selector==0&&reg->rdev->desc->n_voltages==1?0:ENOTSUP;
+		r=ops->set_voltage_sel(reg->rdev,(unsigned)best);
+	else r=best==0&&reg->rdev->desc->n_voltages==1?0:ENOTSUP;
 	if(r)notify_voltage_locked(
 		reg,REGULATOR_EVENT_ABORT_VOLTAGE_CHANGE,&change
 	);
-	else notify_voltage_locked(reg,REGULATOR_EVENT_VOLTAGE_CHANGE,&change);
+	else{
+		reg->min_uV=min_uV,reg->max_uV=max_uV,reg->voltage_set=true;
+		notify_voltage_locked(reg,REGULATOR_EVENT_VOLTAGE_CHANGE,&change);
+	}
 out:
 	mutex_unlock(&reg->rdev->lock);
 	return r;
@@ -59,9 +73,10 @@ out:
 
 int regulator_set_voltage_sel(regulator*reg,unsigned selector){
 	int uv;
-	if(unlikely(!reg||!reg->rdev))return EINVAL;
+	if(unlikely(!reg||!reg->rdev||selector>=reg->rdev->desc->n_voltages))return EINVAL;
 	if((uv=regulator_voltage_at(reg->rdev,selector))<0)return uv;
-	return regulator_set_voltage_sel_range(reg,selector,uv,uv);
+	if(uv<=0||!regulator_voltage_allowed(reg->rdev,uv))return EINVAL;
+	return regulator_set_voltage_range(reg,uv,uv);
 }
 
 int regulator_get_voltage(regulator*reg){
@@ -71,16 +86,7 @@ int regulator_get_voltage(regulator*reg){
 }
 
 int regulator_set_voltage(regulator*reg,int min_uV,int max_uV){
-	unsigned i;
-	int uv,best=-1;
-	if(unlikely(!reg||!reg->rdev||min_uV<0||max_uV<min_uV))return EINVAL;
-	for(i=0;i<reg->rdev->desc->n_voltages;i++){
-		uv=regulator_voltage_at(reg->rdev,i);
-		if(uv<0||uv<min_uV||uv>max_uV||!regulator_voltage_allowed(reg->rdev,uv))continue;
-		if(best<0||uv<regulator_voltage_at(reg->rdev,(unsigned)best))best=(int)i;
-	}
-	if(best<0)return EINVAL;
-	return regulator_set_voltage_sel_range(reg,(unsigned)best,min_uV,max_uV);
+	return regulator_set_voltage_range(reg,min_uV,max_uV);
 }
 
 int regulator_get_current_limit(regulator*reg){

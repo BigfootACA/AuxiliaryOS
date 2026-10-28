@@ -468,6 +468,10 @@ static regulator*get_common(device*consumer,const of_node*node,const char*id,boo
 		EPRET(ENOMEM);
 	}
 	reg->rdev=rdev,reg->consumer=consumer;
+	mutex_lock(&rdev->lock);
+	reg->next=rdev->consumers;
+	rdev->consumers=reg;
+	mutex_unlock(&rdev->lock);
 	errno=0;
 	return reg;
 }
@@ -503,6 +507,12 @@ int regulator_put_checked(regulator *reg)
 		if (r)
 			return r;
 	}
+	if(reg->voltage_set&&(r=regulator_set_voltage(reg,0,INT_MAX)))return r;
+	mutex_lock(&reg->rdev->lock);
+	regulator**link=&reg->rdev->consumers;
+	while(*link&&*link!=reg)link=&(*link)->next;
+	if(*link)*link=reg->next;
+	mutex_unlock(&reg->rdev->lock);
 	spinlock_lock(&regulator_lock);
 	if (!reg->rdev->open_count) {
 		spinlock_unlock(&regulator_lock);

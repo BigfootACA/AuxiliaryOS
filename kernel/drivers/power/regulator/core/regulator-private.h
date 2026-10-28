@@ -34,6 +34,7 @@ struct regulator_dev{
 	regulation_constraints constraints;
 	regulator_dev*supply;
 	regulator_notifier*notifiers;
+	regulator*consumers;
 	mutex lock;
 	unsigned id;
 	struct sysfs_attribute**sysfs_files;
@@ -54,6 +55,9 @@ struct regulator{
 	regulator_dev*rdev;
 	device*consumer;
 	int load_uA;
+	regulator*next;
+	int min_uV,max_uV;
+	bool voltage_set;
 };
 
 extern int regulator_voltage_at(regulator_dev*rdev,unsigned selector);
