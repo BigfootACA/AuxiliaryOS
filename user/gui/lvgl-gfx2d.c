@@ -38,7 +38,7 @@ typedef struct aux_gfx_layer{
 	lv_draw_task_t*completed;
 	lv_draw_task_t*cursor;
 	gui_gfx_bo bo;
-	bool dirty,upload;
+	bool dirty,upload,stale;
 }aux_gfx_layer;
 
 typedef struct aux_gfx_target{
@@ -86,6 +86,7 @@ typedef struct aux_gfx_unit{
 static aux_gfx_unit*unit;
 static void rows(void*to,unsigned stride,const void*from,unsigned row,unsigned w,unsigned h);
 static aux_gfx_layer*layer_find(aux_gfx_target*t,lv_layer_t*layer);
+static void layer_copyback(aux_gfx_target*t,aux_gfx_layer*entry);
 
 static uint64_t now_us(void){
 	struct timespec ts={0};
@@ -131,16 +132,11 @@ fail:
 static int flush_target(aux_gfx_target*t){
 	if(!t->pending.count)return 0;
 	int r=submit(t,&t->pending,t->pending_tasks);
-	uint64_t start=t->profile?now_us():0;
 	for(aux_gfx_layer*entry=t->layers;entry;entry=entry->next)if(entry->layer&&entry->dirty){
-		lv_layer_t*layer=entry->layer;
-		if(!r)rows(layer->draw_buf->data,layer->draw_buf->header.stride,
-			entry->bo.cpu,entry->bo.stride,entry->bo.width*4,entry->bo.height);
+		if(!r)entry->stale=true;
 		entry->dirty=false;
 		if(r<0)entry->upload=true;
-		if(t->profile&&!r)t->copyback_bytes+=(uint64_t)entry->bo.width*4U*entry->bo.height;
 	}
-	if(t->profile)t->copyback_us+=now_us()-start;
 	for(unsigned i=0;i<t->pending_tasks;i++){
 		lv_draw_task_t*task=t->pending_task[i];
 		if(r<0){
@@ -257,6 +253,19 @@ static void rows(void*to,unsigned stride,const void*from,unsigned row,unsigned w
 	for(unsigned y=0;y<h;y++)memcpy((uint8_t*)to+y*stride,(const uint8_t*)from+y*row,w);
 }
 
+static void layer_copyback(aux_gfx_target*t,aux_gfx_layer*entry){
+	if(!entry||!entry->layer||!entry->stale)return;
+	lv_layer_t*layer=entry->layer;
+	uint64_t start=t->profile?now_us():0;
+	rows(layer->draw_buf->data,layer->draw_buf->header.stride,
+		entry->bo.cpu,entry->bo.stride,entry->bo.width*4,entry->bo.height);
+	entry->stale=false;
+	if(t->profile){
+		t->copyback_us+=now_us()-start;
+		t->copyback_bytes+=(uint64_t)entry->bo.width*4U*entry->bo.height;
+	}
+}
+
 static unsigned layer_bucket(lv_layer_t*layer){
 	uintptr_t key=(uintptr_t)layer;
 	return ((key>>4)^(key>>12))&(LAYER_BUCKETS-1U);
@@ -340,6 +349,8 @@ static gui_gfx_bo*destination(aux_gfx_target*t,lv_layer_t*layer){
 		entry->upload=true;
 	}
 	if(entry->bo.shm.fd>=0){close(entry->bo.shm.fd);entry->bo.shm.fd=-1;}
+	/* Retain the last completed image if a later batch needs software replay. */
+	layer_copyback(t,entry);
 	if(entry->upload)layer_upload(t,entry);
 	return &entry->bo;
 }
@@ -669,6 +680,9 @@ static int32_t software_dispatch(lv_draw_unit_t*base,lv_layer_t*layer){
 	for(unsigned i=0;i<unit->software_count;i++)if(unit->software[i].base==base){
 		if(pending){
 			(void)flush_all(unit);
+			for(aux_gfx_target*target=unit->targets;target;target=target->next)
+				for(aux_gfx_layer*entry=target->layers;entry;entry=entry->next)
+					layer_copyback(target,entry);
 		}
 		if(task&&task->type==LV_DRAW_TASK_TYPE_LAYER){
 			lv_layer_t*source=(lv_layer_t*)((lv_draw_image_dsc_t*)task->draw_dsc)->src;
@@ -777,7 +791,8 @@ static void layer_deinit(lv_display_t*display,lv_layer_t*layer){
 		aux_gfx_layer*entry=layer_find(t,layer);
 		if(entry){
 			layer_bind(t,entry,NULL);
-			entry->completed=NULL,entry->cursor=NULL,entry->dirty=false,entry->upload=false;
+			entry->completed=NULL,entry->cursor=NULL;
+			entry->dirty=false,entry->upload=false,entry->stale=false;
 		}
 		if(t->layer_deinit)t->layer_deinit(display,layer);
 		break;
@@ -875,7 +890,7 @@ int aux_lv_gfx2d_flush(void*display){
 	if(unit)for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display){
 		int r=flush_target(t);
 		aux_gfx_layer*entry=layer_find(t,t->display->layer_head);
-		if(entry)entry->upload=true;
+		if(entry){layer_copyback(t,entry);entry->upload=true;}
 		return r;
 	}
 	return 0;
@@ -918,7 +933,7 @@ void aux_lv_gfx2d_display_attach(void*display,void*client){
 
 lv_draw_unit_t*aux_lv_gfx2d_init(void){
 	const char*enabled=getenv("AUX_LV_GFX2D");
-	if(enabled&&(!strcmp(enabled,"0")||!strcmp(enabled,"off")))return NULL;
+	if(!enabled||!*enabled||!strcmp(enabled,"0")||!strcmp(enabled,"off"))return NULL;
 	if(unit)return &unit->base;
 	if(!(unit=lv_draw_create_unit(sizeof(*unit))))return NULL;
 	unit->base.evaluate_cb=evaluate,unit->base.dispatch_cb=dispatch,unit->base.delete_cb=destroy;
