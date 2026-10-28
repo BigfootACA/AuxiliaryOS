@@ -451,6 +451,8 @@ static desktop_shell_launcher_apps shell_entries;
 static int shell_seed_apps(shell_state*state){
 	if(desktop_shell_launcher_apps_load_dir(&shell_entries,DESKTOP_SHELL_APPLICATIONS_DIR)<0)
 		fprintf(stderr,"desktop-shell: %s: %s\n",DESKTOP_SHELL_APPLICATIONS_DIR,strerror(errno));
+	if(desktop_shell_launcher_apps_load_registry(&shell_entries)<0)
+		fprintf(stderr,"desktop-shell: package registry: %s\n",strerror(errno));
 	for(size_t pin=0;pin<ARRAY_SIZE(shell_dock_programs);pin++)
 		for(size_t index=0;index<shell_entries.count;index++)
 			if(!strcmp(shell_entries.items[index].program,shell_dock_programs[pin])&&
@@ -2111,6 +2113,17 @@ static void shell_start_app(const char*program){
 		};
 		length=snprintf(output,sizeof(output),"%u",shell_main.output);
 		if(length<0||(size_t)length>=sizeof(output))_exit(127);
+		if(!strncmp(program,"/bin/pkg ",9)){
+			char*line=strdup(program),*word,*save,*args[8];
+			size_t count=0;
+			if(!line)_exit(127);
+			for(word=strtok_r(line," \t",&save);word&&count<7;
+				word=strtok_r(NULL," \t",&save))args[count++]=word;
+			args[count]=NULL;
+			if(count)execv(args[0],args);
+			free(line);
+			_exit(127);
+		}
 		if(!strcmp(program,"/bin/settings")){
 			arguments[3]="--socket";
 			arguments[4]=(char*)shell_main.wm_path;

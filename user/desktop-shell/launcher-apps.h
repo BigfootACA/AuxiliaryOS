@@ -19,6 +19,9 @@ struct desktop_shell_launcher_app{
 	char*domain;
 	/* The icon theme's name for it; NULL takes the program's. */
 	char*icon;
+	char*program_args;
+	char**mime_types;
+	size_t mime_type_count;
 };
 
 struct desktop_shell_launcher_apps{
@@ -48,6 +51,8 @@ extern int desktop_shell_launcher_apps_add_spec(
 extern int desktop_shell_launcher_apps_load(desktop_shell_launcher_apps*apps,const char*path);
 /* Every *.xml in dir, by file name; an entry that cannot be read is reported and skipped. */
 extern int desktop_shell_launcher_apps_load_dir(desktop_shell_launcher_apps*apps,const char*dir);
+/* Adds the applications pkgd has committed to its /system/apps registry. */
+extern int desktop_shell_launcher_apps_load_registry(desktop_shell_launcher_apps*apps);
 /* The name to show, in the application's own translation for the current locale. */
 extern const char*desktop_shell_launcher_app_title(const desktop_shell_launcher_app*app);
 extern void desktop_shell_launcher_apps_filter(

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"launcher-apps.h"
+#include<ipcbus.h>
 #include<libintl.h>
 #include<mxml.h>
 #include<stdbool.h>
@@ -60,6 +61,9 @@ static void desktop_shell_launcher_app_free(desktop_shell_launcher_app*app){
 	free(app->program);
 	free(app->domain);
 	free(app->icon);
+	free(app->program_args);
+	for(size_t index=0;index<app->mime_type_count;index++)free(app->mime_types[index]);
+	free(app->mime_types);
 	*app=(desktop_shell_launcher_app){0};
 }
 
@@ -68,12 +72,22 @@ static bool desktop_shell_launcher_app_copy(desktop_shell_launcher_app*copy,cons
 	*copy=(desktop_shell_launcher_app){0};
 	if(!(copy->name=strdup(entry->name))||!(copy->program=strdup(entry->program))||
 		(entry->domain&&!(copy->domain=strdup(entry->domain)))||
-		(entry->icon&&!(copy->icon=strdup(entry->icon)))){
+	(entry->icon&&!(copy->icon=strdup(entry->icon)))||
+	(entry->program_args&&!(copy->program_args=strdup(entry->program_args)))){
 		desktop_shell_launcher_app_free(copy);
 		errno=ENOMEM;
 		return false;
 	}
+	if(entry->mime_type_count){
+		if(!(copy->mime_types=calloc(entry->mime_type_count,sizeof(*copy->mime_types))))goto fail;
+		for(copy->mime_type_count=0;copy->mime_type_count<entry->mime_type_count;copy->mime_type_count++)
+			if(!(copy->mime_types[copy->mime_type_count]=strdup(entry->mime_types[copy->mime_type_count])))goto fail;
+	}
 	return true;
+fail:
+	desktop_shell_launcher_app_free(copy);
+	errno=ENOMEM;
+	return false;
 }
 
 int desktop_shell_launcher_apps_add_entry(
@@ -145,7 +159,7 @@ static const char*desktop_shell_launcher_xml_text(mxml_node_t*element,const char
 
 int desktop_shell_launcher_apps_load(desktop_shell_launcher_apps*apps,const char*path){
 	desktop_shell_launcher_app entry;
-	mxml_node_t*tree,*root;
+	mxml_node_t*tree,*root,*node;
 	FILE*file;
 	int result=-1;
 	if(!apps||!path){errno=EINVAL;return -1;}
@@ -160,9 +174,27 @@ int desktop_shell_launcher_apps_load(desktop_shell_launcher_apps*apps,const char
 		.domain=root?(char*)mxmlElementGetAttr(root,"domain"):NULL,
 		.icon=root?(char*)desktop_shell_launcher_xml_text(root,"icon"):NULL,
 	};
+	if(root&&entry.program&&!strncmp(entry.program,"pkgd:",5)){
+		char command[DESKTOP_SHELL_LAUNCHER_PATH_MAX];int length;
+		length=snprintf(command,sizeof(command),"%s",entry.program);
+		if(length<0||(size_t)length>=sizeof(command)){errno=EOVERFLOW;result=-1;goto free_entry;}
+		entry.program=command;
+	}
+	if(root)for(node=mxmlFindElement(root,root,"mimetype",NULL,NULL,MXML_DESCEND_FIRST);node;
+		node=mxmlFindElement(node,root,"mimetype",NULL,NULL,MXML_NO_DESCEND)){
+		const char*type=mxmlGetOpaque(node);char**grown;
+		if(!type||!type[0])continue;
+		grown=realloc(entry.mime_types,(entry.mime_type_count+1U)*sizeof(*entry.mime_types));
+		if(!grown){errno=ENOMEM;result=-1;break;}
+		entry.mime_types=grown;
+		if(!(entry.mime_types[entry.mime_type_count++]=strdup(type))){errno=ENOMEM;result=-1;break;}
+	}
+free_entry:
 	/* Only a program named by its whole path is run. */
 	if(!entry.name||!entry.program||entry.program[0]!='/')errno=EINVAL;
 	else result=desktop_shell_launcher_apps_add_entry(apps,&entry);
+	for(size_t index=0;index<entry.mime_type_count;index++)free(entry.mime_types[index]);
+	free(entry.mime_types);
 	mxmlDelete(tree);
 	return result;
 }
@@ -218,6 +250,33 @@ int desktop_shell_launcher_apps_load_dir(desktop_shell_launcher_apps*apps,const 
 	free(buffer);
 	close(fd);
 	return result;
+}
+
+static int registry_add(desktop_shell_launcher_apps*apps,ipcbus_view item){
+	char*name_copy=NULL,*exec_copy=NULL,*icon_copy=NULL;int result=-1;
+	size_t name_length,exec_length,icon_length;
+	const char*name=ipcbus_view_string(ipcbus_view_get(item,"name"),&name_length);
+	const char*exec=ipcbus_view_string(ipcbus_view_get(item,"exec"),&exec_length);
+	const char*icon=ipcbus_view_string(ipcbus_view_get(item,"icon"),&icon_length);
+	if(!name||!exec||strncmp(exec,"/bin/pkg ",9)){errno=EINVAL;return -1;}
+	if(!(name_copy=strndup(name,name_length))||!(exec_copy=strndup(exec,exec_length)))goto done;
+	if(icon&&!(icon_copy=strndup(icon,icon_length)))goto done;
+	desktop_shell_launcher_app entry={.name=name_copy,.program=exec_copy,.icon=icon_copy};
+	result=desktop_shell_launcher_apps_add_entry(apps,&entry);
+done:
+	free(name_copy);free(exec_copy);free(icon_copy);return result;
+}
+
+int desktop_shell_launcher_apps_load_registry(desktop_shell_launcher_apps*apps){
+	int bus;ipcbus_result reply={0};int result=-1;
+	if(!apps){errno=EINVAL;return -1;}
+	if((bus=ipcbus_create())<0)return -1;
+	if(ipcbus_call_method(bus,"/system/apps","Enumerate",NULL,&reply)<0||reply.status<0)goto done;
+	for(size_t i=0;i<ipcbus_view_count(reply.value);i++)
+		if(registry_add(apps,ipcbus_view_at(reply.value,i))<0)goto done;
+	result=0;
+done:
+	ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return result;
 }
 
 const char*desktop_shell_launcher_app_title(const desktop_shell_launcher_app*app){
