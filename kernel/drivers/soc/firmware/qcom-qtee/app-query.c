@@ -2,6 +2,7 @@
 #define TAG "qcom-qtee"
 #include"qcom-qtee-ram.h"
 #include"qcom-qtee-rpmb.h"
+#include"keymint.h"
 #include<kernel/core/log.h>
 #include<errno.h>
 #include<string.h>
@@ -29,7 +30,7 @@ static int rpmb_dispatch(void*data,void*buffer,size_t size){
 	return qcom_qtee_rpmb_dispatch(data,buffer,size);
 }
 
-int qcom_qtee_readonly_app_query(qcom_qtee_session*s,qcom_qtee_rpmb*rpmb){
+int qcom_qtee_readonly_app_query(qcom_qtee_session*s,qcom_qtee_rpmb*rpmb,const qcom_keymint_input*input){
 	static const char name[]="keymaster64";
 	qcom_qtee_arg args[3]={{0}};
 	uint32_t env=0,registrar=0,client=0,app=0,memory=0,listener=0;
@@ -65,6 +66,7 @@ int qcom_qtee_readonly_app_query(qcom_qtee_session*s,qcom_qtee_rpmb*rpmb){
 		if(!app)r=EPROTO;
 		else log_info("getAppObject succeeded; RPMB requests=%u reads=%u stopped=%u",rpmb->requests,rpmb->reads,rpmb->stopped);
 	}
+	if(!r&&input&&!s->stopped&&!rpmb->stopped)r=qcom_keymint_gate(s,app,input);
 out:
 	if(rpmb->stopped||s->stopped)r=EROFS;
 	uint32_t objects[]={app,client,registrar,env};

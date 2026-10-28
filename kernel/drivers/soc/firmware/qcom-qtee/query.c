@@ -3,14 +3,17 @@
 #include"qcom-qtee.h"
 #include"qcom-qtee-ram.h"
 #include"qcom-qtee-rpmb.h"
+#include"keymint.h"
 #include"../qcom-scm/scm-state.h"
 #include<kernel/core/cmdline.h>
 #include<stdlib.h>
+#include<kernel/crypt/crypto.h>
 
 typedef struct qcom_qtee_native{
 	qcom_scm_state*scm;
 	qcom_qtee_session session;
 	qcom_qtee_rpmb rpmb;
+	qcom_keymint_input keymint;
 }qcom_qtee_native;
 
 static char query[24];
@@ -99,7 +102,8 @@ static const qcom_qtee_ram_ops ram_ops={.alloc=native_alloc_size,.free=native_fr
 static void qcom_qtee_query_init(void){
 	qcom_qtee_native*native;
 	uint32_t qtee_version,app_id;
-	bool app_query=!strcmp(query,"keymint-ro-open");
+	bool gate=!strcmp(query,"keymint-ro-chars");
+	bool app_query=gate||!strcmp(query,"keymint-ro-open");
 	int r,cleanup;
 	if(!query[0])return;
 	if(strcmp(query,"qtee")&&strcmp(query,"keymint-lookup")&&strcmp(query,"transport")&&!app_query){
@@ -108,8 +112,13 @@ static void qcom_qtee_query_init(void){
 	}
 	native=zalloc(sizeof(*native));
 	if(!native){log_error("query allocation failed");return;}
+	if(gate&&(r=qcom_keymint_read_input(&native->keymint))!=0){
+		log_error("metadata input stopped: %s; no TEE query issued",strerror(r));
+		free(native);
+		return;
+	}
 	native->scm=qcom_scm_state_acquire(true);
-	if(!native->scm){free(native);log_error("SCM is unavailable");return;}
+	if(!native->scm){crypto_memzero(&native->keymint,sizeof(native->keymint));free(native);log_error("SCM is unavailable");return;}
 	log_info("mode=%s identity=kernel qtee_root_credentials=null convention=%u bridge_enabled=%u vmid=%u",
 		query,native->scm->convention,native->scm->shm_bridge_enabled,native->scm->shm_bridge_vmid);
 	r=qcom_qtee_session_open(&native->session,&native_ops,native);
@@ -120,7 +129,7 @@ static void qcom_qtee_query_init(void){
 		r=qcom_qtee_rpmb_init(&native->rpmb,native->rpmb.device);
 		if(r)goto out;
 		r=qcom_qtee_pool_create(&native->session.pool,&ram_ops,native);
-		if(!r)r=qcom_qtee_readonly_app_query(&native->session,&native->rpmb);
+		if(!r)r=qcom_qtee_readonly_app_query(&native->session,&native->rpmb,gate?&native->keymint:NULL);
 		goto out;
 	}
 	if(strcmp(query,"keymint-lookup")){
@@ -135,6 +144,7 @@ static void qcom_qtee_query_init(void){
 		else if(r==ENOENT)log_warn("keymint TA is not loaded; stopping");
 	}
 out:
+	crypto_memzero(&native->keymint,sizeof(native->keymint));
 	if(r)log_error("query stopped: %s",strerror(r));
 	cleanup=qcom_qtee_session_close(&native->session);
 	if(cleanup)log_error("shared-memory cleanup stopped: %s",strerror(cleanup));

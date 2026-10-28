@@ -4,3 +4,5 @@ target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/rpmb.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/ram.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/app-query.c.o
+target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/keymint.c.o
+target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/keymint-input.c.o
