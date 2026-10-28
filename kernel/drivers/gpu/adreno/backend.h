@@ -54,7 +54,7 @@ typedef struct adreno_backend{
 	const adreno_platform_ops*platform;
 	const adreno_gfx2d_ops*gfx2d;
 	int(*emit_2d)(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count);
-	bool paint,profile;
+	bool paint,profile,secure_after_oob;
 	const uint32_t*required;
 	unsigned required_count;
 	uint32_t rptr,wptr,int_status,int_clear;

@@ -39,7 +39,12 @@ static int power(void*context,bool on){
 	else if(m->power_votes)m->power_votes--;
 	return 0;
 }
-static int secure(void*context){model*m=context;m->secure_calls++;return m->reject_secure?EACCES:0;}
+static int secure(void*context){
+	model*m=context;
+	if(m->exec.firmware_started||m->exec.oob)m->bad++;
+	m->secure_calls++;
+	return m->reject_secure?EACCES:0;
+}
 static int zap(void*context,bool on){
 	model*m=context;
 	if(on)m->zap_calls++;

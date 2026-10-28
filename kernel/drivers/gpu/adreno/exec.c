@@ -131,19 +131,26 @@ int adreno_gmu_active(adreno_exec*exec,bool active){
 static int shutdown(adreno_exec*exec,bool force);
 static int start(adreno_exec*exec){
 	const adreno_exec_config*cfg;
+	const adreno_backend*backend;
 	const char*stage="power";
 	int error;
 	if(!exec||!(cfg=exec->config))return EINVAL;
+	backend=cfg->info->backend;
 	if(exec->state!=ADRENO_EXEC_OFF&&exec->state!=ADRENO_EXEC_STOPPED)return EBUSY;
 	if((error=cfg->ops->power(cfg->context,true))!=0){
 		exec->state=ADRENO_EXEC_STOPPED;
 		return error;
 	}
 	exec->power_on=true;
-	if((error=cfg->ops->secure_init(cfg->context))!=0){stage="secure init";goto fail;}
+	if(!backend->secure_after_oob&&(error=cfg->ops->secure_init(cfg->context))!=0){
+		stage="secure init";goto fail;
+	}
 	if((error=adreno_gmu_start(exec))!=0){stage="gmu start";goto fail;}
 	exec->state=ADRENO_EXEC_GMU;
 	if((error=adreno_oob(exec,true))!=0){stage="oob";goto fail;}
+	if(backend->secure_after_oob&&(error=cfg->ops->secure_init(cfg->context))!=0){
+		stage="secure init";goto fail;
+	}
 	exec->wptr=0;
 	memzero(cfg->memstore.cpu,cfg->memstore.size);
 	if((error=cfg->info->backend->cp_start(exec))!=0){stage="cp start";goto fail;}

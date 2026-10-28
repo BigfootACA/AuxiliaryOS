@@ -8,7 +8,8 @@ typedef struct model{
 	adreno_exec exec;
 	adreno_exec_config cfg;
 	uint32_t*regs,pdc[0x1600],seq[1024];
-	unsigned power,commands,bad,blits,ack_mode;
+	unsigned power,commands,bad,blits,ack_mode,secure_calls,cp_starts;
+	bool reject_secure;
 	uint64_t time;
 }model;
 static unsigned passed,failed;
@@ -24,6 +25,14 @@ static int power(void*context,bool on){
 	return 0;
 }
 static int noop(void*context){(void)context;return 0;}
+static int secure(void*context){
+	model*m=context;
+	if(!m->power||!m->exec.firmware_started||!m->exec.oob||m->regs[A6_GMU_POWER]!=0x28U){
+		m->bad++;return EHOSTDOWN;
+	}
+	m->secure_calls++;
+	return m->reject_secure?EACCES:0;
+}
 static int zap(void*context,bool on){(void)context;(void)on;return 0;}
 static uint64_t now(void*context){return ((model*)context)->time;}
 static void progress(void*context){((model*)context)->time++;}
@@ -89,6 +98,7 @@ static void ring(model*m,uint32_t target){
 }
 static void written(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
+	if(reg==A6_CP_SQE_CNTL&&value==1U)m->cp_starts++;
 	if(reg==AD_GMU_RESET&&!value){
 		if(m->regs[AD_GMU_ITCM]!=0x11223344U||m->regs[AD_GMU_ITCM+1U]!=0x55667788U)m->bad++;
 		m->regs[AD_GMU_INIT_RESULT]=m->regs[AD_GMU_DTCM+0xff8U]?0x100U:0xbabefaceU;
@@ -111,7 +121,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 	if(reg==0x37U)m->regs[0x201U]&=~value;
 	if(reg==AD_CP_WPTR)ring(m,value);
 }
-static const adreno_exec_ops ops={.power=power,.secure_init=noop,.zap=zap,.reset=noop,
+static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.reset=noop,
 	.release=noop,.now=now,.progress=progress,.written=written};
 static int memory(adreno_mem*mem,size_t size,uint64_t iova){
 	*mem=(adreno_mem){.cpu=zalloc(size),.size=size,.iova=iova};
@@ -201,7 +211,8 @@ static int adreno_a630_selftest(void){
 		"allocate legacy memory without Gen8 cache or AQE buffers");
 	REQUIRE(!adreno_exec_init(&m->exec,&m->cfg),"validate the legacy backend configuration");
 	error=adreno_exec_start(&m->exec);
-	REQUIRE(!error&&!m->bad&&m->commands==5U&&m->power&&m->regs[A6_CP_SQE_CNTL]==1U&&
+	REQUIRE(!error&&!m->bad&&m->commands==5U&&m->power&&m->secure_calls==1U&&m->cp_starts==1U&&
+		m->regs[A6_CP_SQE_CNTL]==1U&&
 		!m->regs[AD_CP_SQE_CNTL]&&m->seq[0]==0xfebea1e1U&&m->regs[0xb604U]==4U,
 		"start GMU and CP with legacy ACKs omitting returned size/type");
 	REQUIRE(!adreno_exec_nop(&m->exec,&sequence)&&!adreno_exec_wait(&m->exec,sequence,10U)&&
@@ -229,9 +240,14 @@ static int adreno_a630_selftest(void){
 	REQUIRE(!adreno_exec_stop(&m->exec)&&!m->power&&m->exec.sleeping,
 		"drain A630 and put its RSC into sleep before dropping power");
 	m->regs[AD_GMU_DTCM+0xff8U]=0x20010005U;
-	REQUIRE(!adreno_exec_start(&m->exec)&&!m->bad&&m->commands==15U,
-		"wake RSC and accept the newer legacy firmware boot signature");
+	REQUIRE(!adreno_exec_start(&m->exec)&&!m->bad&&m->commands==15U&&
+		m->secure_calls==2U&&m->cp_starts==2U,
+		"wake RSC and GX before secure aperture programming on restart");
 	check(!adreno_exec_stop(&m->exec)&&!m->power,"stop a restarted legacy backend");
+	m->reject_secure=true;
+	check(adreno_exec_start(&m->exec)==EACCES&&!m->bad&&!m->power&&
+		!m->exec.power_on&&m->secure_calls==3U&&m->cp_starts==2U,
+		"unwind a secure aperture failure after wake without starting CP");
 out:
 	if(m->exec.power_on)(void)adreno_exec_abort(&m->exec);
 	adreno_mem*mem[]={&m->cfg.hfi,&m->cfg.debug,&m->cfg.log,&m->cfg.sqe,&m->cfg.ring,&m->cfg.memstore};
