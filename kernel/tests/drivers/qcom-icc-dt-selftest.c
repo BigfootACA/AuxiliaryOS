@@ -43,6 +43,7 @@ typedef struct qcom_icc_fixture_result{
 #include"qcom-icc-fixtures/x1e80100-expected.h"
 #include"qcom-icc-fixtures/glymur-expected.h"
 #include"qcom-icc-fixtures/milos-expected.h"
+#include"qcom-icc-fixtures/maili-expected.h"
 #include"qcom-icc-fixtures/sm8750-expected.h"
 
 static bool fixture_explicit(void){
@@ -380,6 +381,8 @@ static int qcom_icc_dt_selftest(void){
 		glymur_expected_routes,ARRAY_SIZE(glymur_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("milos",milos_expected_fabrics,ARRAY_SIZE(milos_expected_fabrics),
 		milos_expected_routes,ARRAY_SIZE(milos_expected_routes),&passed,&failed);
+	if(!r)r=fixture_soc("maili",maili_expected_fabrics,ARRAY_SIZE(maili_expected_fabrics),
+		maili_expected_routes,ARRAY_SIZE(maili_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("sm8750",sm8750_expected_fabrics,ARRAY_SIZE(sm8750_expected_fabrics),
 		sm8750_expected_routes,ARRAY_SIZE(sm8750_expected_routes),&passed,&failed);
 	log_info("=== Qualcomm interconnect DT self test: %u passed, %u failed ===",passed,failed);
