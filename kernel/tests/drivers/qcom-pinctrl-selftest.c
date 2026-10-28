@@ -218,6 +218,10 @@ static int qcom_pinctrl_selftest(void){
 	check(qcom_lpass_lpi_milos_variant.num_functions>0&&qcom_lpass_lpi_milos_variant.functions[0].name,"describe Milos LPI functions");
 	check(sc7280_variant.num_pins==15&&sc7280_variant.num_groups==15,"describe SC7280 LPI pins and groups");
 	check(sc8280xp_variant.num_pins==19&&sc8280xp_variant.num_groups==19,"describe SC8280XP LPI pins and groups");
+	check(qcom_milos_pinctrl.npins==171&&qcom_milos_pinctrl.ngpios==168&&qcom_milos_pinctrl.ngroups==171,"describe Milos TLMM pins and groups");
+	check(qcom_milos_pinctrl.nfunctions==113,"describe Milos TLMM functions");
+	check(qcom_milos_pinctrl.wakeirq_map[0].gpio==0&&qcom_milos_pinctrl.wakeirq_map[0].wakeirq==122,"map Milos GPIO wake IRQ");
+	check(qcom_milos_pinctrl.egpio_func==11&&strcmp(qcom_milos_pinctrl.pins[170].name,"SDC2_DATA")==0,"describe Milos EGPIO and SDC2 data pin");
 	check(gpio_layout_valid(&qcom_sm8550_pinctrl,5),"describe SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl,5),"describe downstream SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl_v2,5),"describe v2 downstream SM8550 GPIO output and IRQ fields");
