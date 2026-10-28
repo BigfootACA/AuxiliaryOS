@@ -15,7 +15,7 @@ static int qcom_pcie_set_perst(qcom_pcie*pcie,bool asserted){
 	return 0;
 }
 
-static int qcom_pcie_set_ltssm(qcom_pcie*pcie,bool enable){
+int qcom_pcie_set_ltssm(qcom_pcie*pcie,bool enable){
 	uint32_t value;
 	if(pcie->cfg->ip==QCOM_PCIE_1_0_0||pcie->cfg->ip==QCOM_PCIE_2_1_0){
 		if(!pcie->elbi||pcie->elbi_size<ELBI_SYS_CTRL+4U)return EFAULT;
@@ -60,7 +60,7 @@ static int qcom_pcie_start_link(qcom_pcie*pcie){
 	return ETIMEDOUT;
 }
 
-static int qcom_pcie_release(qcom_pcie *pcie)
+int qcom_pcie_release(qcom_pcie *pcie)
 {
 	int r;
 

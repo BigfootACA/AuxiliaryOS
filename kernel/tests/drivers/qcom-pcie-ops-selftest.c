@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include"../../drivers/pci/qcom-dw/qcom-dw-pcie.h"
+#undef TAG
+#define TAG "qcom-pcie-ops-test"
+#include<kernel/tests/selftest.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/reset.h>
+#include<kernel/power/regulator.h>
+
+typedef struct qcom_ops_fake_clk{
+	clk_hw hw;
+	clk*handle;
+	unsigned prepared,unprepared,enabled,disabled;
+	int fail_enable;
+}qcom_ops_fake_clk;
+
+typedef struct qcom_ops_fake_reset{
+	reset_controller controller;
+	bool asserted;
+	unsigned asserts,deasserts;
+	int fail_assert;
+}qcom_ops_fake_reset;
+
+typedef struct qcom_ops_fake_reg{
+	bool enabled;
+	unsigned enables,disables;
+	int fail_enable;
+}qcom_ops_fake_reg;
+
+typedef struct qcom_ops_case{
+	const char*name;
+	qcom_pcie_ip ip;
+	unsigned clocks;
+	unsigned resets;
+	unsigned supplies;
+	unsigned expect_asserts;
+	unsigned expect_deasserts;
+	unsigned expect_supplies;
+	bool clocks_after_post;
+}qcom_ops_case;
+
+static const qcom_ops_case qcom_ops_cases[]={
+	{"1.0.0",QCOM_PCIE_1_0_0,2,1,1,0,1,1,false},
+	{"2.1.0",QCOM_PCIE_2_1_0,2,1,3,1,1,3,true},
+	{"2.3.2",QCOM_PCIE_2_3_2,2,1,2,0,0,2,false},
+	{"2.4.0",QCOM_PCIE_2_4_0,2,1,0,1,1,0,false},
+	{"2.3.3",QCOM_PCIE_2_3_3,2,1,0,1,1,0,false},
+	{"2.7.0",QCOM_PCIE_2_7_0,2,1,2,1,1,2,false},
+	{"2.9.0",QCOM_PCIE_2_9_0,2,1,0,1,1,0,false},
+	{"1.9.0",QCOM_PCIE_1_9_0,2,1,2,1,1,2,false},
+	{"1.21.0",QCOM_PCIE_1_21_0,2,1,2,1,1,2,false},
+	{"1.34.0",QCOM_PCIE_1_34_0,2,1,2,1,1,2,false},
+};
+
+static int qcom_ops_clk_prepare(clk_hw*hw){
+	qcom_ops_fake_clk*fake=hw->private;
+	fake->prepared++;
+	return 0;
+}
+
+static void qcom_ops_clk_unprepare(clk_hw*hw){
+	qcom_ops_fake_clk*fake=hw->private;
+	fake->unprepared++;
+}
+
+static int qcom_ops_clk_enable(clk_hw*hw){
+	qcom_ops_fake_clk*fake=hw->private;
+	if(fake->fail_enable)return EIO;
+	fake->enabled++;
+	return 0;
+}
+
+static void qcom_ops_clk_disable(clk_hw*hw){
+	qcom_ops_fake_clk*fake=hw->private;
+	fake->disabled++;
+}
+
+static const clk_ops qcom_ops_clk_ops={
+	.prepare=qcom_ops_clk_prepare,.unprepare=qcom_ops_clk_unprepare,
+	.enable=qcom_ops_clk_enable,.disable=qcom_ops_clk_disable,
+};
+
+static int qcom_ops_reset_assert(reset_controller*controller,uint32_t id){
+	qcom_ops_fake_reset*fake=controller->private;
+	(void)id;
+	if(fake->fail_assert)return EIO;
+	fake->asserts++;
+	fake->asserted=true;
+	return 0;
+}
+
+static int qcom_ops_reset_deassert(reset_controller*controller,uint32_t id){
+	qcom_ops_fake_reset*fake=controller->private;
+	(void)id;
+	fake->deasserts++;
+	fake->asserted=false;
+	return 0;
+}
+
+static const reset_controller_ops qcom_ops_reset_ops={
+	.assert_reset=qcom_ops_reset_assert,.deassert_reset=qcom_ops_reset_deassert,
+};
+
+static int qcom_ops_reg_enable(regulator_dev*rdev){
+	qcom_ops_fake_reg*fake=regulator_get_drvdata(rdev);
+	if(fake->fail_enable)return EIO;
+	fake->enabled=true;
+	fake->enables++;
+	return 0;
+}
+
+static int qcom_ops_reg_disable(regulator_dev*rdev){
+	qcom_ops_fake_reg*fake=regulator_get_drvdata(rdev);
+	fake->enabled=false;
+	fake->disables++;
+	return 0;
+}
+
+static const regulator_ops qcom_ops_reg_ops={
+	.enable=qcom_ops_reg_enable,.disable=qcom_ops_reg_disable,
+};
+
+#define QCOM_OPS_RAILS 3U
+
+typedef struct qcom_ops_fixture{
+	device dev;
+	qcom_pcie_cfg cfg;
+	qcom_pcie*pcie;
+	qcom_ops_fake_clk clocks[2];
+	qcom_ops_fake_reset reset;
+	reset_control reset_control;
+	regulator_desc descs[QCOM_OPS_RAILS];
+	regulator_dev*rdev[QCOM_OPS_RAILS];
+	regulator*rails[QCOM_OPS_RAILS];
+	qcom_ops_fake_reg regs[QCOM_OPS_RAILS];
+}qcom_ops_fixture;
+
+static int qcom_ops_fixture_init(qcom_ops_fixture*f,qcom_pcie_ip ip){
+	static const char*const rail_names[QCOM_OPS_RAILS]={
+		"qcom-pcie-test-vdda","qcom-pcie-test-vddpe","qcom-pcie-test-vddref",
+	};
+	f->cfg=(qcom_pcie_cfg){.ip=ip};
+	f->pcie=zalloc(sizeof(*f->pcie));
+	if(!f->pcie)return ENOMEM;
+	strlcpy(f->dev.id,"qcom-pcie-ops-test",sizeof(f->dev.id));
+	f->pcie->dev=&f->dev;
+	f->pcie->cfg=&f->cfg;
+	f->pcie->parf=zalloc(0x3000);
+	f->pcie->parf_size=0x3000;
+	f->pcie->dbi=zalloc(0x1000);
+	f->pcie->dbi_size=0x1000;
+	f->pcie->elbi=zalloc(0x100);
+	f->pcie->elbi_size=0x100;
+	f->reset.controller=(reset_controller){
+		.ops=&qcom_ops_reset_ops,.private=&f->reset,.registered=true,
+	};
+	f->reset_control=(reset_control){.controller=&f->reset.controller,.id=0};
+	for(unsigned i=0;i<ARRAY_SIZE(f->clocks);i++){
+		f->clocks[i].hw=(clk_hw){
+			.name=i?"qcom-pcie-test-clk1":"qcom-pcie-test-clk0",
+			.ops=&qcom_ops_clk_ops,.private=&f->clocks[i],
+		};
+		f->clocks[i].handle=zalloc(sizeof(*f->clocks[i].handle));
+		if(!f->clocks[i].handle)return ENOMEM;
+		f->clocks[i].handle->hw=&f->clocks[i].hw;
+	}
+	for(unsigned i=0;i<QCOM_OPS_RAILS;i++){
+		f->descs[i]=(regulator_desc){.name=rail_names[i],.ops=&qcom_ops_reg_ops};
+		regulator_config config={.dev=&f->dev,.driver_data=&f->regs[i]};
+		f->rdev[i]=regulator_register(&f->descs[i],&config);
+		if(!f->rdev[i])return ENODEV;
+		f->rails[i]=regulator_get(NULL,rail_names[i]);
+		if(!f->rails[i])return ENODEV;
+	}
+	return f->pcie->parf&&f->pcie->dbi&&f->pcie->elbi?0:ENOMEM;
+}
+
+static void qcom_ops_fixture_release(qcom_ops_fixture*f){
+	for(unsigned i=0;i<QCOM_OPS_RAILS;i++){
+		if(f->rails[i])regulator_put(f->rails[i]);
+		if(f->rdev[i])regulator_unregister(f->rdev[i]);
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(f->clocks);i++)free(f->clocks[i].handle);
+	free(f->pcie->parf);
+	free(f->pcie->dbi);
+	free(f->pcie->elbi);
+	free(f->pcie);
+	memzero(f,sizeof(*f));
+}
+
+static int qcom_ops_attach(qcom_ops_fixture*f,const qcom_ops_case*c){
+	f->pcie->clock_count=c->clocks;
+	for(unsigned i=0;i<c->clocks;i++)f->pcie->clocks[i]=f->clocks[i].handle;
+	f->pcie->reset_count=c->resets;
+	if(c->resets)f->pcie->resets[0]=&f->reset_control;
+	f->pcie->supply_count=c->supplies;
+	for(unsigned i=0;i<c->supplies;i++){
+		f->pcie->supplies[i]=f->rails[i];
+		f->pcie->supply_names[i]="test-rail";
+	}
+	return 0;
+}
+
+static void qcom_pcie_ops_case(const qcom_ops_case*c,unsigned*passed,unsigned*failed){
+	qcom_ops_fixture f={0};
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: %s: %s",c->name,what);}}while(0)
+	if(qcom_ops_fixture_init(&f,c->ip)){check(false,"builds the resource fixture");qcom_ops_fixture_release(&f);return;}
+	qcom_ops_attach(&f,c);
+	check(qcom_pcie_enable_resources(f.pcie)==0,"enable_resources succeeds");
+	check(f.pcie->resources_enabled,"records enabled resources");
+	check(f.reset.asserts==c->expect_asserts,"reset assertion order matches the profile");
+	check(f.reset.deasserts==c->expect_deasserts,"reset deassertion order matches the profile");
+	check(f.clocks[0].enabled==(c->clocks_after_post?0U:1U),"clock enable point matches the profile");
+	for(unsigned i=0;i<c->supplies;i++)
+		check(f.regs[i].enabled,"enables the described supply");
+	if(c->clocks_after_post){
+		check(qcom_pcie_post_init(f.pcie)==0,"post init succeeds");
+		check(f.clocks[0].enabled==1,"post init enables the deferred clocks");
+	}
+	check(qcom_pcie_release(f.pcie)==0,"release unwinds the resources");
+	check(!f.pcie->resources_enabled,"clears the enabled resources state");
+	check(!f.clocks[0].hw.enable_count&&!f.clocks[0].hw.prepare_count,"unwinds every clock reference");
+	if(c->expect_deasserts)check(f.reset.asserted,"returns resets to the asserted state");
+	for(unsigned i=0;i<c->supplies;i++)check(!f.regs[i].enabled,"disables the described supply");
+	qcom_ops_fixture_release(&f);
+	#undef check
+}
+
+static void qcom_pcie_ops_ltssm(unsigned*passed,unsigned*failed){
+	qcom_ops_fixture f={0};
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: ltssm: %s",what);}}while(0)
+	for(unsigned i=0;i<2;i++){
+		qcom_pcie_ip ip=i?QCOM_PCIE_2_3_2:QCOM_PCIE_2_1_0;
+		const char*what=i?"PARF":"ELBI";
+		if(qcom_ops_fixture_init(&f,ip)){check(false,"builds the LTSSM fixture");qcom_ops_fixture_release(&f);return;}
+		check(qcom_pcie_set_ltssm(f.pcie,true)==0,"enables LTSSM");
+		if(i){
+			check(mmio_read32(f.pcie->parf+PARF_LTSSM)&PARF_LTSSM_EN,"sets the PARF LTSSM enable");
+			check(!mmio_read32(f.pcie->elbi+ELBI_SYS_CTRL),"leaves ELBI unchanged");
+		}else{
+			check(mmio_read32(f.pcie->elbi+ELBI_SYS_CTRL)&ELBI_SYS_CTRL_LT_ENABLE,"sets the ELBI LTSSM enable");
+			check(!mmio_read32(f.pcie->parf+PARF_LTSSM),"leaves PARF unchanged");
+		}
+		check(qcom_pcie_set_ltssm(f.pcie,false)==0,"disables LTSSM");
+		if(i)check(!(mmio_read32(f.pcie->parf+PARF_LTSSM)&PARF_LTSSM_EN),"clears the PARF LTSSM enable");
+		else check(!(mmio_read32(f.pcie->elbi+ELBI_SYS_CTRL)&ELBI_SYS_CTRL_LT_ENABLE),"clears the ELBI LTSSM enable");
+		qcom_ops_fixture_release(&f);
+		(void)what;
+	}
+	#undef check
+}
+
+static void qcom_pcie_ops_failure(unsigned*passed,unsigned*failed){
+	qcom_ops_fixture f={0};
+	const qcom_ops_case*clocks=&qcom_ops_cases[2];
+	const qcom_ops_case*supply=&qcom_ops_cases[5];
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: failure: %s",what);}}while(0)
+	if(qcom_ops_fixture_init(&f,QCOM_PCIE_2_3_2)){check(false,"builds the clock failure fixture");qcom_ops_fixture_release(&f);return;}
+	qcom_ops_attach(&f,clocks);
+	f.clocks[1].fail_enable=1;
+	check(qcom_pcie_enable_resources(f.pcie)==EIO,"reports a clock enable failure");
+	check(!f.pcie->resources_enabled,"does not claim partially enabled resources");
+	check(qcom_pcie_release(f.pcie)==0,"unwinds after a clock enable failure");
+	check(!f.clocks[0].hw.enable_count&&!f.clocks[0].hw.prepare_count,"clears the clock references after failure");
+	check(!f.regs[0].enabled,"disables supplies after a clock enable failure");
+	qcom_ops_fixture_release(&f);
+	if(qcom_ops_fixture_init(&f,QCOM_PCIE_2_7_0)){check(false,"builds the supply failure fixture");qcom_ops_fixture_release(&f);return;}
+	qcom_ops_attach(&f,supply);
+	f.regs[1].fail_enable=1;
+	check(qcom_pcie_enable_resources(f.pcie)==EIO,"reports a supply enable failure");
+	check(qcom_pcie_release(f.pcie)==0,"unwinds after a supply enable failure");
+	check(!f.regs[0].enabled,"disables the supplies enabled before the failure");
+	check(!f.clocks[0].hw.enable_count,"leaves no clock references after a supply failure");
+	qcom_ops_fixture_release(&f);
+	#undef check
+}
+
+static int qcom_pcie_ops_selftest(void){
+	unsigned passed=0,failed=0;
+	for(unsigned i=0;i<ARRAY_SIZE(qcom_ops_cases);i++)
+		qcom_pcie_ops_case(&qcom_ops_cases[i],&passed,&failed);
+	qcom_pcie_ops_ltssm(&passed,&failed);
+	qcom_pcie_ops_failure(&passed,&failed);
+	log_info("qcom-pcie-ops self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+REGISTER_DRIVER_SELFTEST(qcom_pcie_ops,"qcom-pcie-ops","Qualcomm PCIe legacy controller operations",qcom_pcie_ops_selftest,SELFTEST_ALLOW_ENODEV);
