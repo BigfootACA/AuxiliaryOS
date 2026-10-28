@@ -65,7 +65,6 @@ int cfg80211_start_scan(struct wiphy*p,const struct cfg80211_scan_request*req){
 	for(size_t i=0;i<req->n_channels;i++){
 		const struct ieee80211_channel*ch=ieee80211_get_channel(p,req->freqs[i]);
 		if(!ch||(ch->flags&IEEE80211_CHAN_DISABLED))return EINVAL;
-		if(req->active&&(ch->flags&IEEE80211_CHAN_NO_IR))return EACCES;
 	}
 	p->scan_req=*req;
 	p->scan_req.cookie=++p->scan_cookie;

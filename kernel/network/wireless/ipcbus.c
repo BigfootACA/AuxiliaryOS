@@ -119,8 +119,8 @@ static int cfg80211_bus_scan(struct wiphy*p,ipcbus_view req){
 			scan.freqs[i]=freq;
 		}
 	}else for(size_t i=0;i<p->n_channels;i++){
-		uint32_t flags=IEEE80211_CHAN_DISABLED|(scan.active?IEEE80211_CHAN_NO_IR:0);
-		if(!(p->channels[i].flags&flags))scan.freqs[scan.n_channels++]=p->channels[i].center_freq;
+		if(!(p->channels[i].flags&IEEE80211_CHAN_DISABLED))
+			scan.freqs[scan.n_channels++]=p->channels[i].center_freq;
 	}
 	return cfg80211_start_scan(p,&scan);
 }

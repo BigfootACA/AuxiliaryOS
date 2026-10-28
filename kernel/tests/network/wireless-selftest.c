@@ -158,7 +158,9 @@ static __attribute__((noinline)) int regulatory_test(struct ieee80211_hw*hw,ipcb
 	ipcbus_write_key(&w,"frequencies");ipcbus_write_array_begin(&w);
 	ipcbus_write_int(&w,2412);ipcbus_write_array_end(&w);
 	ipcbus_write_map_end(&w);
-	CHECK(wireless_call(bus,d->path,"Scan",&w)==EACCES);
+	CHECK(!wireless_call(bus,d->path,"Scan",&w));
+	CHECK(p->scan_req.active&&p->scan_req.n_channels==1&&p->scan_req.freqs[0]==2412);
+	CHECK(!wireless_event(bus,"ScanDone",0));
 	mutex_lock_uninterruptible(&p->lock);locked=true;
 	cfg80211_regulatory_block(p);
 	CHECK(!cfg80211_regulatory_update(p,NULL,0,(const uint8_t*)"00")&&!p->n_channels);
@@ -238,6 +240,7 @@ static int wireless_selftest(void){
 	CHECK(wireless_call(other,d->path,"Scan",NULL)==EACCES);
 	CHECK(!regulatory_test(hw,bus,other));
 	CHECK(!wireless_call(bus,d->path,"Scan",NULL));
+	CHECK(hw->wiphy->scan_req.active&&hw->wiphy->scan_req.n_channels==4);
 	CHECK(wireless_call(bus,d->path,"Scan",NULL)==EBUSY);
 	CHECK(!wireless_event(bus,"ScanDone",0));
 	CHECK(__atomic_load_n(&peer->probes,__ATOMIC_RELAXED)>0);
@@ -250,7 +253,10 @@ static int wireless_selftest(void){
 	ipcbus_write_key(&w,"frequencies");ipcbus_write_array_begin(&w);
 	ipcbus_write_int(&w,2484);ipcbus_write_array_end(&w);
 	ipcbus_write_map_end(&w);
-	CHECK(wireless_call(bus,d->path,"Scan",&w)==EACCES);
+	unsigned probes=__atomic_load_n(&peer->probes,__ATOMIC_RELAXED);
+	CHECK(!wireless_call(bus,d->path,"Scan",&w));
+	CHECK(!wireless_event(bus,"ScanDone",0));
+	CHECK(__atomic_load_n(&peer->probes,__ATOMIC_RELAXED)==probes);
 	wireless_bss_args(&w,peer->addr);
 	fail_prepare=true;
 	CHECK(wireless_call(bus,d->path,"Connect",&w)==EIO);

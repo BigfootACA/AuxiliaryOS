@@ -77,8 +77,10 @@ void ieee80211_scan_work(work_struct*work){
 	}
 	if(l->scan_channel==p->scan_req.n_channels)goto done;
 	if(ieee80211_config_channel(l,p->scan_req.freqs[l->scan_channel++])){aborted=true;goto done;}
-	if(p->scan_req.active&&ieee80211_probe(l)){aborted=true;goto done;}
-	unsigned dwell=p->scan_req.active?30:120;
+	const struct ieee80211_channel*ch=ieee80211_get_channel(p,p->scan_req.freqs[l->scan_channel-1]);
+	bool active=p->scan_req.active&&ch&&!(ch->flags&IEEE80211_CHAN_NO_IR);
+	if(active&&ieee80211_probe(l)){aborted=true;goto done;}
+	unsigned dwell=active?30:120;
 	l->scan_due=now+dwell;
 	mod_delayed_work(l->workqueue,&l->scan_work,dwell);
 	goto out;
