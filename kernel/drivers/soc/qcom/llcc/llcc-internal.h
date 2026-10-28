@@ -67,6 +67,7 @@ typedef struct qcom_llcc_config{
 	/* Total system cache in KiB, zero when unknown. */
 	u32 cache_kb;
 	int size;
+	bool firmware_sct;
 	bool skip_llcc_cfg;
 	bool no_edac;
 	bool irq_configured;
@@ -98,10 +99,17 @@ enum llcc_reg_offset{
 	LLCC_TRP_WRS_CACHEABLE_EN,
 };
 
+typedef struct llcc_firmware_slices{
+	llcc_slice_config *slices;
+	bool *active_on_boot;
+	size_t count;
+} llcc_firmware_slices;
+
 typedef struct qcom_llcc{
 	device*dev;
 	const qcom_llcc_config*config;
 	const llcc_slice_config*slices;
+	llcc_slice_config *firmware_slices;
 	llcc_slice_desc*descs;
 	size_t num_slices;
 	size_t num_banks;
@@ -117,5 +125,9 @@ typedef struct qcom_llcc{
 
 extern int llcc_probe(device*dev);
 extern int llcc_remove(device*dev);
+extern int llcc_sct_import(device *dev, const void *buffer, size_t length,
+			   llcc_firmware_slices *result);
+extern int llcc_firmware_sct_load(device *dev, llcc_firmware_slices *result);
+extern void llcc_firmware_slices_free(llcc_firmware_slices *slices);
 
 #endif

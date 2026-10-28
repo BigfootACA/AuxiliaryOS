@@ -5,6 +5,7 @@
 
 #include"../llcc/llcc-internal.h"
 #include"glymur.h"
+#include"hawi.h"
 #include"ipq5424-kaanapali.h"
 #include"qcs615-qdu1000-x1e80100.h"
 #include"register-layouts.h"

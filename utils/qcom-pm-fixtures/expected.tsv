@@ -23,7 +23,7 @@ hawi cpufreq-hw absent 0
 hawi cpufreq-dt absent 0
 hawi scmi-perf present 1
 hawi tsens present 7
-hawi llcc unsupported 1
+hawi llcc present 1
 hawi watchdog present 1
 hawi sbsa-watchdog absent 0
 hawi rng present 1
@@ -53,7 +53,7 @@ maili cpufreq-hw absent 0
 maili cpufreq-dt absent 0
 maili scmi-perf present 1
 maili tsens present 7
-maili llcc unsupported 1
+maili llcc present 1
 maili watchdog present 1
 maili sbsa-watchdog absent 0
 maili rng present 1

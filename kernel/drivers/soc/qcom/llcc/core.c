@@ -480,91 +480,148 @@ static int llcc_init_direct_regions(qcom_llcc*llcc,device*dev,u32*result){
 	return 0;
 }
 
-int llcc_probe(device*dev){
-	qcom_llcc*llcc=dev?dev->data:NULL;
-	const qcom_sct_config*configs;
-	device_mem*resource;
+int llcc_probe(device *dev)
+{
+	qcom_llcc *llcc = dev ? dev->data : NULL;
+	llcc_firmware_slices firmware = { 0 };
+	const qcom_sct_config *configs;
+	device_mem *resource;
 	size_t desc_bytes;
 	u32 banks;
+	bool loaded = false;
 	int r;
-	if(unlikely(!dev||!llcc||!dev->of.match))return EINVAL;
-	memzero(llcc->banks,sizeof(llcc->banks));
-	llcc->broadcast=(llcc_mmio_region){0};
-	llcc->broadcast_and=(llcc_mmio_region){0};
-	llcc->edac=NULL;
-	llcc->registered=false;
-	llcc->removing=false;
-	configs=dev->of.match->data;
-	if((r=llcc_select_config(dev,configs,&llcc->config))!=0)return r;
-	if(!llcc->config||!llcc->config->reg_offset||!llcc->config->sct_data||llcc->config->size<=0)return EINVAL;
-	r=llcc_init_downstream_regions(llcc,dev,&banks);
-	if(r==ENOENT)r=llcc_init_direct_regions(llcc,dev,&banks);
-	if(r)return r;
-	llcc->dev=dev;
-	llcc->num_banks=banks;
-	llcc->removing=false;
-	if((r=llcc_read(llcc,llcc->config->reg_offset[LLCC_COMMON_HW_INFO],&llcc->version))!=0)return r;
-	resource=NULL;
-	if(llcc->version>=LLCC_VERSION_4_1&&!llcc->config->no_broadcast_register)resource=llcc_resource(dev,banks+1U);
-	if(resource){
-		if(unlikely(!resource->base||resource->length<4))return ENODEV;
-		llcc->broadcast_and=(llcc_mmio_region){
-			.base=(uint8_t*)(uintptr_t)resource->base,
-			.size=resource->length,
-		};
-	}
-	llcc->slices=llcc->config->sct_data;
-	llcc->num_slices=(size_t)llcc->config->size;
-	if(!llcc->slices||!llcc->num_slices)return EINVAL;
-	if(llcc->num_slices>SIZE_MAX/sizeof(*llcc->descs))return EOVERFLOW;
-	desc_bytes=llcc->num_slices*sizeof(*llcc->descs);
-	llcc->descs=zalloc(desc_bytes);
-	if(unlikely(!llcc->descs))return ENOMEM;
-	for(size_t i=0;i<llcc->num_slices;i++){
-		llcc->descs[i].slice_id=llcc->slices[i].slice_id;
-		llcc->descs[i].slice_size=llcc->slices[i].max_cap;
-	}
-	mutex_init(&llcc->lock,"qcom-llcc");
-	spinlock_lock(&llcc_registry_lock);
-	if(llcc_active){
-		spinlock_unlock(&llcc_registry_lock);
-		free(llcc->descs);
-		llcc->descs=NULL;
-		return EBUSY;
-	}
-	llcc_active=llcc;
-	spinlock_unlock(&llcc_registry_lock);
-	if((r=llcc_program(llcc))!=0){
-		spinlock_lock(&llcc_registry_lock);
-		if(llcc_active==llcc)llcc_active=NULL;
-		spinlock_unlock(&llcc_registry_lock);
-		free(llcc->descs);
-		llcc->descs=NULL;
+
+	if (unlikely(!dev || !llcc || !dev->of.match))
+		return EINVAL;
+	memzero(llcc->banks, sizeof(llcc->banks));
+	memzero(&llcc->broadcast, sizeof(llcc->broadcast));
+	memzero(&llcc->broadcast_and, sizeof(llcc->broadcast_and));
+	llcc->edac = NULL;
+	llcc->registered = false;
+	llcc->removing = false;
+	llcc->firmware_slices = NULL;
+	configs = dev->of.match->data;
+	r = llcc_select_config(dev, configs, &llcc->config);
+	if (r)
 		return r;
+	if (!llcc->config || !llcc->config->reg_offset)
+		return EINVAL;
+	if (!llcc->config->firmware_sct &&
+	    (!llcc->config->sct_data || llcc->config->size <= 0))
+		return EINVAL;
+	r = llcc_init_downstream_regions(llcc, dev, &banks);
+	if (r == ENOENT)
+		r = llcc_init_direct_regions(llcc, dev, &banks);
+	if (r)
+		return r;
+	llcc->dev = dev;
+	llcc->num_banks = banks;
+	r = llcc_read(llcc, llcc->config->reg_offset[LLCC_COMMON_HW_INFO], &llcc->version);
+	if (r)
+		return r;
+	resource = NULL;
+	if (llcc->version >= LLCC_VERSION_4_1 && !llcc->config->no_broadcast_register)
+		resource = llcc_resource(dev, banks + 1U);
+	if (resource) {
+		if (unlikely(!resource->base || resource->length < 4))
+			return ENODEV;
+		llcc->broadcast_and.base = (uint8_t *)(uintptr_t)resource->base;
+		llcc->broadcast_and.size = resource->length;
+	}
+	if (llcc->config->firmware_sct) {
+		r = llcc_firmware_sct_load(dev, &firmware);
+		if (r)
+			return r;
+		llcc->slices = firmware.slices;
+		llcc->num_slices = firmware.count;
+		llcc->firmware_slices = firmware.slices;
+		loaded = true;
+	} else {
+		llcc->slices = llcc->config->sct_data;
+		llcc->num_slices = (size_t)llcc->config->size;
+	}
+	if (!llcc->slices && llcc->num_slices) {
+		r = EINVAL;
+		goto fail;
+	}
+	if (llcc->num_slices > SIZE_MAX / sizeof(*llcc->descs)) {
+		r = EOVERFLOW;
+		goto fail;
+	}
+	desc_bytes = llcc->num_slices * sizeof(*llcc->descs);
+	if (desc_bytes) {
+		llcc->descs = zalloc(desc_bytes);
+		if (unlikely(!llcc->descs)) {
+			r = ENOMEM;
+			goto fail;
+		}
+	}
+	for (size_t i = 0; i < llcc->num_slices; i++) {
+		llcc->descs[i].slice_id = llcc->slices[i].slice_id;
+		llcc->descs[i].slice_size = llcc->slices[i].max_cap;
+		if (loaded && firmware.active_on_boot && firmware.active_on_boot[i])
+			llcc->descs[i].refcount = 1;
+	}
+	free(firmware.active_on_boot);
+	firmware.active_on_boot = NULL;
+	mutex_init(&llcc->lock, "qcom-llcc");
+	spinlock_lock(&llcc_registry_lock);
+	if (llcc_active) {
+		spinlock_unlock(&llcc_registry_lock);
+		free(llcc->descs);
+		llcc->descs = NULL;
+		r = EBUSY;
+		goto fail;
+	}
+	llcc_active = llcc;
+	spinlock_unlock(&llcc_registry_lock);
+	if (!llcc->config->firmware_sct) {
+		r = llcc_program(llcc);
+		if (r) {
+			spinlock_lock(&llcc_registry_lock);
+			if (llcc_active == llcc)
+				llcc_active = NULL;
+			spinlock_unlock(&llcc_registry_lock);
+			free(llcc->descs);
+			llcc->descs = NULL;
+			goto fail;
+		}
 	}
 	spinlock_lock(&llcc_registry_lock);
-	llcc->registered=true;
+	llcc->registered = true;
 	spinlock_unlock(&llcc_registry_lock);
-	if(!llcc->config->no_edac){
-		r=qcom_llcc_edac_register(
-			dev,llcc->banks,llcc->num_banks,
-			&llcc->broadcast,llcc->config->edac_reg_offset,
-			llcc->config->irq_configured,&llcc->edac
-		);
-		if(r)dev_warn(dev,"LLCC EDAC is unavailable: %s",strerror(r));
+	if (!llcc->config->no_edac) {
+		r = qcom_llcc_edac_register(dev, llcc->banks, llcc->num_banks,
+					    &llcc->broadcast, llcc->config->edac_reg_offset,
+					    llcc->config->irq_configured, &llcc->edac);
+		if (r)
+			dev_warn(dev, "LLCC EDAC is unavailable: %s", strerror(r));
 	}
-	dev_info(
-		dev,"LLCC v%u.%u with %u banks and %zu slices",
-		llcc->version>>24,(llcc->version>>16)&0xff,banks,llcc->num_slices
-	);
+	dev_info(dev, "LLCC v%u.%u with %u banks and %zu slices",
+		 llcc->version >> 24, (llcc->version >> 16) & 0xff, banks, llcc->num_slices);
 	return 0;
+
+fail:
+	free(firmware.active_on_boot);
+	if (llcc->config && llcc->config->firmware_sct) {
+		free(llcc->firmware_slices);
+		llcc->firmware_slices = NULL;
+		llcc->slices = NULL;
+		llcc->num_slices = 0;
+	}
+	return r;
 }
 
-int llcc_remove(device*dev){
-	qcom_llcc*llcc=dev?dev->data:NULL;
+int llcc_remove(device *dev)
+{
+	qcom_llcc *llcc = dev ? dev->data : NULL;
 	int r;
-	if(unlikely(!llcc))return EINVAL;
-	if((r=mutex_lock(&llcc->lock))!=0)return r;
+
+	if (unlikely(!llcc))
+		return EINVAL;
+	r = mutex_lock(&llcc->lock);
+	if (r)
+		return r;
 	spinlock_lock(&llcc_registry_lock);
 	llcc->removing=true;
 	if(llcc_active==llcc)llcc_active=NULL;
@@ -573,6 +630,8 @@ int llcc_remove(device*dev){
 	mutex_unlock(&llcc->lock);
 	qcom_llcc_edac_unregister(llcc->edac);
 	llcc->edac=NULL;
+	free(llcc->firmware_slices);
+	llcc->firmware_slices = NULL;
 	/* Descriptors remain valid for clients that still hold a handle. */
 	return 0;
 }
