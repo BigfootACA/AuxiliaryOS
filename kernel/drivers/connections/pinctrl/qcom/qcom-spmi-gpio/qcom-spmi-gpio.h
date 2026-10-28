@@ -167,6 +167,8 @@ extern int pmic_gpio_populate(pmic_gpio_state*state,pmic_gpio_pad*pad);
 extern int pmic_gpio_function_encode(const pmic_gpio_pad*pad,unsigned selector,uint8_t*encoded);
 extern int pmic_gpio_update_function(pmic_gpio_state*state,unsigned pin,unsigned selector);
 extern int pmic_gpio_configure(pmic_gpio_state*state,unsigned pin,enum pin_config_param param,uint32_t argument);
+extern int pmic_gpio_set_direction(pmic_gpio_state*state,unsigned pin,bool input,bool value);
+extern int pmic_gpio_of_xlate(gpio_chip*chip,const uint32_t*args,unsigned count,unsigned*offset,unsigned*flags);
 extern int pmic_gpio_get_groups_count(pinctrl_dev*pctldev);
 extern const char*pmic_gpio_get_group_name(pinctrl_dev*pctldev,unsigned group);
 extern int pmic_gpio_get_group_pins(pinctrl_dev*pctldev,unsigned group,const unsigned**pins,unsigned*num_pins);

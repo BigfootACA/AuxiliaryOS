@@ -212,7 +212,7 @@ static int pmic_gpio_get_direction(gpio_chip*chip,unsigned pin){
 	return direction;
 }
 
-static int pmic_gpio_set_direction(pmic_gpio_state*state,unsigned pin,bool input,bool value){
+int pmic_gpio_set_direction(pmic_gpio_state*state,unsigned pin,bool input,bool value){
 	pmic_gpio_pad next;
 	uintn_t flags;
 	int r;
@@ -220,6 +220,8 @@ static int pmic_gpio_set_direction(pmic_gpio_state*state,unsigned pin,bool input
 	flags=spinlock_lock_irqsave(&state->lock);
 	next=state->pads[pin],next.enabled=true,next.analog_pass=false;
 	next.input_enabled=input,next.output_enabled=!input;
+	/* An open-drain or open-source output still samples the line. */
+	if(!input)next.input_enabled=next.buffer_type!=PMIC_GPIO_OUT_BUF_CMOS;
 	if(!input)next.out_value=value;
 	if((r=pmic_gpio_commit(state,&next))==0)state->pads[pin]=next;
 	spinlock_unlock_irqrestore(&state->lock,flags);
@@ -276,7 +278,7 @@ static int pmic_gpio_set_config(gpio_chip*chip,unsigned pin,unsigned flags){
 	return 0;
 }
 
-static int pmic_gpio_of_xlate(gpio_chip*chip,const uint32_t*args,unsigned count,unsigned*offset,unsigned*flags){
+int pmic_gpio_of_xlate(gpio_chip*chip,const uint32_t*args,unsigned count,unsigned*offset,unsigned*flags){
 	pmic_gpio_state*state=gpiochip_get_data(chip);
 	if(unlikely(!state||!args||!offset||count<2||args[0]<1||args[0]>state->npins))return EINVAL;
 	*offset=args[0]-PMIC_GPIO_PHYSICAL_OFFSET;
