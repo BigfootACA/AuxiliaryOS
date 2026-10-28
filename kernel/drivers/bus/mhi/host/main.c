@@ -200,6 +200,7 @@ int mhi_process_events(mhi_controller*c){
 	if(!h||!h->prepared)return EINVAL;
 	if((r=mutex_lock(&h->lock)))return r;
 	if((r=mhi_boot_step(c,now)))goto out;
+	if(h->phase==MHI_BOOT_RDDM)goto out;
 	if(!h->mmio)goto out;
 	ctx=h->event_ctxt.buf;
 	for(unsigned i=0;i<h->num_events;i++){

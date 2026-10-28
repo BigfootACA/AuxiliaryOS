@@ -160,6 +160,10 @@ static int mhi_test_rddm(mhi_test*t){
 	if(mhi_test_post(t,0,0,MHI_PKT_TYPE_EE_EVENT,0,MHI_EE_RDDM,0))return EIO;
 	if(h->ee!=MHI_EE_RDDM||h->rddm_done)return EIO;
 	t->regs[(0x100+BHI_EXECENV)/4]=MHI_EE_RDDM;
+	t->regs[MHISTATUS/4]=(MHI_STATE_SYS_ERR<<8)|5;
+	if(mhi_test_post(t,0,0,MHI_PKT_TYPE_STATE_CHANGE_EVENT,0,MHI_STATE_SYS_ERR,0))return EIO;
+	if(h->phase!=MHI_BOOT_RDDM||h->rddm_done||mhi_is_ready(&t->cntrl))return EIO;
+	if(mhi_process_events(&t->cntrl)||h->rddm_done)return EIO;
 	t->regs[(0x200+BHIE_RXVECSTATUS)/4]=(2U<<30)|h->rddm_sequence;
 	if(mhi_process_events(&t->cntrl)!=EIO||!h->rddm_done)return EIO;
 	if((r=file_open(NULL,&fo,path,FILE_READ)))return r;
