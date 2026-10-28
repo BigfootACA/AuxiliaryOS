@@ -21,13 +21,17 @@ printf '%s\n' "$cmdline" >"$work/cmdline"
 for soc in "$@";do
 	case "$soc" in *[!a-z0-9-]*|'')exit 2;;esac
 	source="$reference/arch/arm64/boot/dts/qcom/$soc.dts"
-	if [ ! -f "$source" ];then
+	if [ -f "$top/kernel/drivers/connections/pinctrl/qcom/tests/$soc.dts" ];then
+		source="$top/kernel/drivers/connections/pinctrl/qcom/tests/$soc.dts"
+	elif [ ! -f "$source" ];then
 		source="$work/$soc.dts"
 		printf '/dts-v1/;\n/plugin/;\n#include <dt-bindings/gpio/gpio.h>\n#include "%s.dtsi"\n' "$soc" >"$source"
 	fi
+	includes=(-I "$reference/include" -I "$reference/arch/arm64/boot/dts/qcom"
+		-I "$top/kernel/drivers/connections/pinctrl/qcom/tests")
+	[ -z "${DOWNSTREAM_DT:-}" ]||includes+=(-I "$DOWNSTREAM_DT")
 	cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
-		-I "$reference/include" -I "$reference/arch/arm64/boot/dts/qcom" \
-		-I "$top/kernel/drivers/connections/pinctrl/qcom/tests" \
+		"${includes[@]}" \
 		"$source" >"$work/$soc.pp.dts"
 	dtc -@ -I dts -O dtb -o "$root/tests/tlmm.dtb" \
 		"$work/$soc.pp.dts" 2>"$work/$soc.dtc.log"

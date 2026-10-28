@@ -55,17 +55,22 @@ static bool fixture_known_upstream_state(const struct msm_pinctrl_soc_data*soc,o
 	/*
 	 * Mainline maps qup2_se0_l2_mira only on gpio58, but applies it to
 	 * gpio56-58 in this state. Linux cannot mux that state either.
+	 * MSM8998 names gpio45-48 blsp1-spi3 but selects blsp_spi2 there.
+	 * SDM845 selects qup0 for gpio51 in uart12, where only qup12 exists.
 	 */
-	return soc==&qcom_sm8550_pinctrl&&name&&!strcmp(name,"qup-spi8-data-clk-state");
+	return name&&((soc==&qcom_sm8550_pinctrl&&!strcmp(name,"qup-spi8-data-clk-state"))||
+		(soc==&qcom_msm8998_pinctrl&&!strcmp(name,"blsp1-spi3-default-state"))||
+		(soc==&qcom_sdm845_pinctrl&&!strcmp(name,"qup-uart12-default-state")));
 }
 
 static int fixture_states(msm_pinctrl*p,of_node*node,unsigned*states){
 	fdt tree=of_node_get_fdt(node);
+	if(fixture_known_upstream_state(p->soc,node)){
+		log_info("TLMM fixture skips inconsistent upstream state %s",
+			fdt_get_name(tree,node->node,NULL));
+		return 0;
+	}
 	if(fdt_getprop(tree,node->node,"pins",NULL)||fdt_getprop(tree,node->node,"groups",NULL)){
-		if(fixture_known_upstream_state(p->soc,node)){
-			log_info("TLMM fixture skips inconsistent upstream state %s",fdt_get_name(tree,node->node,NULL));
-			return 0;
-		}
 		int r=msm_apply_dt_leaf(p,node);
 		if(r){
 			log_error("TLMM fixture %s: %s: %d",p->dev->id,fdt_get_name(tree,node->node,NULL),r);
