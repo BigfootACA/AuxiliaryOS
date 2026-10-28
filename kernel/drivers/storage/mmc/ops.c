@@ -215,6 +215,47 @@ int mmc_send_tuning(mmc_host*host,uint32_t opcode){
 	return r;
 }
 
+int mmc_app_send_scr(mmc_card*card,uint8_t*scr){
+	mmc_command cmd;
+	mmc_data data;
+	int r;
+	if(unlikely(!card||!card->host||!scr))return EINVAL;
+	memzero(&cmd,sizeof(cmd));
+	cmd.opcode=55,cmd.arg=card->rca<<16;
+	cmd.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE;
+	if((r=mmc_send_cmd(card->host,&cmd,NULL)))return r;
+	memzero(&cmd,sizeof(cmd));
+	cmd.opcode=51,cmd.arg=0;
+	cmd.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE;
+	data=(mmc_data){
+		.buf=scr,
+		.blocks=1,
+		.blksz=8,
+		.flags=MMC_DATA_READ,
+	};
+	return mmc_send_cmd(card->host,&cmd,&data);
+}
+
+int mmc_sd_switch(mmc_card*card,bool set,unsigned group,uint8_t value,uint8_t*status){
+	mmc_command cmd;
+	mmc_data data;
+	if(unlikely(!card||!card->host||!status||group>5))return EINVAL;
+	value&=0xfU;
+	memzero(&cmd,sizeof(cmd));
+	cmd.opcode=6;
+	cmd.arg=(set?BIT(31):0)|0x00ffffffU;
+	cmd.arg&=~(0xfU<<(group*4));
+	cmd.arg|=(uint32_t)value<<(group*4);
+	cmd.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE;
+	data=(mmc_data){
+		.buf=status,
+		.blocks=1,
+		.blksz=64,
+		.flags=MMC_DATA_READ,
+	};
+	return mmc_send_cmd(card->host,&cmd,&data);
+}
+
 int mmc_poll_for_busy(mmc_card*card,uint32_t timeout_ms){
 	uint64_t deadline=timer_is_initialized()?
 		timer_read_milliseconds()+timeout_ms:0;

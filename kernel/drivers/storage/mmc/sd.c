@@ -46,6 +46,77 @@ static uint32_t sd_bits(const uint32_t*response,unsigned start,unsigned count){
 	return value&((UINT64_C(1)<<count)-1);
 }
 
+static int sd_set_bus_mode(mmc_card*card,uint8_t mode,mmc_timing timing,unsigned clock){
+	uint8_t status[64];
+	int r;
+	if((r=mmc_sd_switch(card,true,0,mode,status)))return r;
+	if((status[16]&0xfU)!=mode)return EIO;
+	if((r=mmc_set_timing(card->host,timing)))return r;
+	return mmc_set_ios(card->host,MIN(card->host->f_max,clock),4,true);
+}
+
+static void sd_default_speed(mmc_card*card){
+	mmc_host*host=card->host;
+	(void)mmc_set_timing(host,MMC_TIMING_LEGACY);
+	(void)mmc_set_ios(host,MIN(host->f_max,25000000U),4,true);
+	(void)mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_330);
+}
+
+static bool sd_select_uhs_mode(mmc_card*card,uint32_t bus_mode,uint8_t*mode,
+	mmc_timing*timing,unsigned*clock)
+{
+	static const struct{
+		unsigned cap;
+		uint32_t bit;
+		uint8_t mode;
+		mmc_timing timing;
+		unsigned clock;
+	}modes[]={
+		{MMC_CAP_UHS_SDR104,BIT(3),3,MMC_TIMING_UHS_SDR104,208000000U},
+		{MMC_CAP_UHS_DDR50,BIT(4),4,MMC_TIMING_UHS_DDR50,50000000U},
+		{MMC_CAP_UHS_SDR50,BIT(2),2,MMC_TIMING_UHS_SDR50,100000000U},
+		{MMC_CAP_UHS_SDR25,BIT(1),1,MMC_TIMING_UHS_SDR25,50000000U},
+		{MMC_CAP_UHS_SDR12,BIT(0),0,MMC_TIMING_UHS_SDR12,25000000U},
+	};
+	mmc_host*host=card->host;
+	for(unsigned i=0;i<sizeof(modes)/sizeof(modes[0]);i++){
+		if(!(host->caps&modes[i].cap)||!(bus_mode&modes[i].bit))continue;
+		if(!mmc_host_supports_timing(host,modes[i].timing))continue;
+		*mode=modes[i].mode,*timing=modes[i].timing,*clock=modes[i].clock;
+		return true;
+	}
+	return false;
+}
+
+/* Best-effort HS/UHS negotiation; unsupported or failing modes keep working. */
+static void sd_negotiate_modes(mmc_card*card){
+	mmc_host*host=card->host;
+	uint8_t scr[8],status[64],mode;
+	uint32_t bus_mode=0;
+	mmc_timing timing;
+	unsigned clock;
+	bool spec3=false;
+
+	if(!mmc_app_send_scr(card,scr))
+		spec3=(scr[0]&0xfU)>=2U&&(scr[2]&BIT(7));
+	if(mmc_sd_switch(card,false,0,0,status))return;
+	bus_mode=status[13];
+	if((host->caps&MMC_CAP_SD_HIGHSPEED)&&(bus_mode&BIT(1)))
+		(void)sd_set_bus_mode(card,1,MMC_TIMING_SD_HS,50000000U);
+	if(!spec3||!(host->caps&MMC_CAP_UHS)||!host->ops->set_signal_voltage)return;
+	if(!sd_select_uhs_mode(card,bus_mode,&mode,&timing,&clock))return;
+	if(mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_180)){
+		sd_default_speed(card);
+		return;
+	}
+	if(sd_set_bus_mode(card,mode,timing,clock)){
+		sd_default_speed(card);
+		return;
+	}
+	if((timing==MMC_TIMING_UHS_SDR104||timing==MMC_TIMING_UHS_SDR50)&&
+	   mmc_execute_tuning(host,19))sd_default_speed(card);
+}
+
 int mmc_sd_identify(mmc_card*card){
 	mmc_host*host=card->host;
 	uint32_t response[4],csd[4],ocr;
@@ -92,7 +163,9 @@ int mmc_sd_identify(mmc_card*card){
 		if((r=sd_command(host,6,2,SD_R1,NULL))!=0)return r;
 		width=4;
 	}
-	return mmc_set_ios(host,MIN(host->f_max,25000000U),width,true);
+	if((r=mmc_set_ios(host,MIN(host->f_max,25000000U),width,true)))return r;
+	sd_negotiate_modes(card);
+	return 0;
 }
 
 int mmc_sd_attach(mmc_host*host){

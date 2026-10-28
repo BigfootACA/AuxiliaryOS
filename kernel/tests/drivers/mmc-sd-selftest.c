@@ -21,8 +21,13 @@ typedef struct sd_test{
 	device dev;
 	bool high_capacity,present;
 	uint32_t last_arg;
-	unsigned width,block_length,reads,largest;
+	uint32_t bus_modes;
+	mmc_timing timing;
+	mmc_signal_voltage voltage;
+	unsigned width,block_length,reads,largest,clock;
+	unsigned switch_mode,voltage_switches,tuning_calls;
 	unsigned fail_opcode;
+	bool spec3,tuning_fail,fail_voltage;
 }sd_test;
 
 static size_t passed,failed;
@@ -51,6 +56,24 @@ static int sd_test_request(mmc_host*host,mmc_request*request){
 		else command->resp[1]=(9U<<16)|63U,command->resp[2]=3U<<30;
 		break;
 	case 16:test->block_length=command->arg;break;
+	case 51:
+		if(request->data){
+			uint8_t*scr=request->data->buf;
+			memset(scr,0,request->data->blksz);
+			scr[0]=test->spec3?0x02:0x01;
+			if(test->spec3)scr[2]=0x80;
+		}
+		break;
+	case 6:
+		if(request->data){
+			uint8_t*status=request->data->buf;
+			memset(status,0,request->data->blksz);
+			if(command->arg&BIT(31)){
+				test->switch_mode=command->arg&0xfU;
+				status[16]=test->switch_mode;
+			}else status[13]=test->bus_modes;
+		}
+		break;
 	case 17:case 18:
 		test->last_arg=command->arg;
 		if(request->data){
@@ -69,7 +92,27 @@ static int sd_test_request(mmc_host*host,mmc_request*request){
 static int sd_test_ios(mmc_host*host,unsigned clock,unsigned width,bool power){
 	sd_test*test=container_of(host,sd_test,host);
 	(void)clock,(void)power;
-	test->width=width;
+	test->width=width,test->clock=clock;
+	return 0;
+}
+
+static int sd_test_timing(mmc_host*host,mmc_timing timing){
+	container_of(host,sd_test,host)->timing=timing;
+	return 0;
+}
+
+static int sd_test_tuning(mmc_host*host,uint32_t opcode){
+	sd_test*test=container_of(host,sd_test,host);
+	(void)opcode;
+	test->tuning_calls++;
+	return test->tuning_fail?EIO:0;
+}
+
+static int sd_test_voltage(mmc_host*host,mmc_signal_voltage voltage){
+	sd_test*test=container_of(host,sd_test,host);
+	test->voltage_switches++;
+	if(voltage==MMC_SIGNAL_VOLTAGE_180&&test->fail_voltage)return EINVAL;
+	test->voltage=voltage;
 	return 0;
 }
 
@@ -79,6 +122,8 @@ static int sd_test_cd(mmc_host*host){
 
 static const mmc_host_ops sd_test_ops={
 	.request=sd_test_request,.set_ios=sd_test_ios,.get_cd=sd_test_cd,
+	.set_timing=sd_test_timing,.execute_tuning=sd_test_tuning,
+	.set_signal_voltage=sd_test_voltage,
 };
 
 static void sd_test_chunks(sd_test*test,unsigned limit,unsigned expected){
@@ -157,6 +202,52 @@ static int mmc_sd_selftest(void){
 			"SDSC reads convert sectors to byte addresses");
 		check(!mmc_sd_detach(&test.host),"remove SDSC storage");
 	}
+	test.host.f_max=208000000;
+	test.host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_SD_HIGHSPEED|
+		MMC_CAP_UHS_SDR104|MMC_CAP_UHS_SDR50|
+		MMC_CAP_UHS_SDR12|MMC_CAP_UHS_SDR25;
+	test.bus_modes=BIT(1);
+	test.switch_mode=0xff,test.timing=MMC_TIMING_LEGACY;
+	test.voltage=MMC_SIGNAL_VOLTAGE_330,test.clock=0;
+	check(!(r=mmc_sd_attach(&test.host)),"attach a high-speed capable card");
+	if(!r){
+		check(test.switch_mode==1&&test.timing==MMC_TIMING_SD_HS&&
+			test.clock==50000000&&test.voltage==MMC_SIGNAL_VOLTAGE_330,
+			"CMD6 selects 50 MHz high-speed timing without a voltage switch");
+		check(!mmc_sd_detach(&test.host),"remove the high-speed card");
+	}
+	test.bus_modes=BIT(1)|BIT(3),test.spec3=true;
+	test.switch_mode=0xff,test.timing=MMC_TIMING_LEGACY;
+	test.voltage=MMC_SIGNAL_VOLTAGE_330,test.tuning_calls=0;
+	check(!(r=mmc_sd_attach(&test.host)),"attach a UHS SDR104 card");
+	if(!r){
+		check(test.switch_mode==3&&test.timing==MMC_TIMING_UHS_SDR104&&
+			test.clock==208000000&&test.voltage==MMC_SIGNAL_VOLTAGE_180&&
+			test.tuning_calls==1,
+			"UHS negotiation switches to 1.8 V, SDR104 and tunes once");
+		check(!mmc_sd_detach(&test.host),"remove the SDR104 card");
+	}
+	test.tuning_fail=true,test.switch_mode=0xff;
+	test.timing=MMC_TIMING_UHS_SDR104,test.tuning_calls=0;
+	check(!(r=mmc_sd_attach(&test.host)),"attach when tuning will fail");
+	if(!r){
+		check(test.timing==MMC_TIMING_LEGACY&&test.clock==25000000&&
+			test.voltage==MMC_SIGNAL_VOLTAGE_330,
+			"tuning failure returns the card to 25 MHz default speed");
+		check(!mmc_read_blocks(test.host.card,2,1,buffer),
+			"the fallback card remains readable");
+		check(!mmc_sd_detach(&test.host),"remove the fallback card");
+	}
+	test.tuning_fail=false,test.fail_voltage=true,test.switch_mode=0xff;
+	test.timing=MMC_TIMING_UHS_SDR104,test.tuning_calls=0;
+	check(!(r=mmc_sd_attach(&test.host)),"attach when the 1.8 V switch fails");
+	if(!r){
+		check(test.timing==MMC_TIMING_LEGACY&&test.clock==25000000&&
+			test.tuning_calls==0,
+			"a failed voltage switch keeps the card at 25 MHz");
+		check(!mmc_sd_detach(&test.host),"remove the voltage-fallback card");
+	}
+	test.fail_voltage=false;
 	check(!mmc_remove_host(&test.host),"release the native SD host");
 done:
 	log_info("=== mmc SD self test done: %zu passed, %zu failed ===",passed,failed);

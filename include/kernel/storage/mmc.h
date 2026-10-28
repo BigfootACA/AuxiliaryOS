@@ -216,6 +216,8 @@ extern int mmc_send_status(mmc_card*card,uint32_t*status);
 extern int mmc_send_ext_csd(mmc_card*card,uint8_t*ext_csd);
 extern int mmc_switch(mmc_card*card,uint8_t index,uint8_t value,uint32_t timeout_ms,bool r1b);
 extern int mmc_send_tuning(mmc_host*host,uint32_t opcode);
+extern int mmc_app_send_scr(mmc_card*card,uint8_t*scr);
+extern int mmc_sd_switch(mmc_card*card,bool set,unsigned group,uint8_t value,uint8_t*status);
 extern int mmc_poll_for_busy(mmc_card*card,uint32_t timeout_ms);
 extern int mmc_mmc_identify(mmc_card*card);
 extern int mmc_mmc_init(mmc_host*host);
