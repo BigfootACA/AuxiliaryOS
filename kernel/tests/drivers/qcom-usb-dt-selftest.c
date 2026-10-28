@@ -3,6 +3,7 @@
 /* Manifest entries come from complete upstream Qualcomm DT roots. */
 #define TAG "qcom-usb-dt-test"
 #include"../../drivers/usb/dwc3/dwc3-qcom.h"
+#include"../../drivers/soc/phy/qcom/qcom-qmp-usbc/qcom-qmp-usbc.h"
 #include<libfdt.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -610,6 +611,14 @@ static int test_group(fdt tree,unsigned first,unsigned last){
 			else
 				check(owner&&!strcmp(owner->id,row->owner),
 					"expected binding owner");
+			if(!strcmp(row->compatible,"qcom,msm8998-qmp-usb3-phy"))
+				check(qmp_usbc_cfg_for_node(tree,node)==
+					&qmp_usbc_msm8998_cfg,
+					"MSM8998 QMP USB-C selects its own config");
+			if(!strcmp(row->compatible,"qcom,sdm660-qmp-usb3-phy"))
+				check(qmp_usbc_cfg_for_node(tree,node)==
+					&qmp_usbc_sdm660_cfg,
+					"SDM660 QMP USB-C selects its own config");
 			if(owner&&(!strcmp(owner->id,"qcom-dwc3")||
 			   !strcmp(owner->id,"dwc3-host"))){
 				qcom_dwc3_node_kind kind=QCOM_DWC3_NODE_NONE;
