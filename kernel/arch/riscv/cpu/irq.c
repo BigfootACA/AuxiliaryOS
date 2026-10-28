@@ -52,5 +52,5 @@ void arch_irq_init(void){
 		IRQ_DOMAIN_PRIMARY
 	);
 	if(plic_domain)irq_set_primary_domain(plic_domain);
-	asm volatile("csrs sie,%0"::"r"((uintn_t)RISCV_SIE_SEIE));
+	asm volatile("csrs sie,%0"::"r"((uintn_t)(RISCV_SIE_SEIE|RISCV_SIE_SSIE)));
 }

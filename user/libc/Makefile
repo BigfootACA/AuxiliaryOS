@@ -62,6 +62,10 @@ endif
 target-user-libc := $(O)/user/start.c.o $(target-user-libc-so)
 
 target-flags-user-libc += -fPIC
+# Static libgcc helpers stay hidden behind an LTO shared-library link.
+ifneq ($(filter arm arm64,$(ARCH)),)
+target-flags-user-libc += -fno-lto
+endif
 # CRT must be non-LTO so -fno-lto apps (e.g. iperf3) can resolve -e user_crt_start.
 target-flags-user-start.c.o += -fPIC -fno-lto
 

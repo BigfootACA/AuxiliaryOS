@@ -76,6 +76,7 @@ static bool nanosic_add_interrupt(aml_bytes*resources,acpi_dt_context*context,in
 }
 
 /* If ((PREG (sid, status) & expect) != expect) Return (0), for one PMIC LDO supply. */
+#if defined(CONFIG_REGULATOR_QCOM)
 static bool nanosic_add_supply_check(aml_bytes*body,const void*fdt,int node,const char*property){
 	aml_bytes call,masked,mask,predicate,value,statement,target;
 	const uint32_t*phandle;
@@ -119,6 +120,12 @@ static bool nanosic_add_supply_check(aml_bytes*body,const void*fdt,int node,cons
 	acpi_dt_info("%s is SID %u 0x%04x, expecting 0x%02x",property,(unsigned)sid,(unsigned)address,(unsigned)expect);
 	return true;
 }
+#else
+static bool nanosic_add_supply_check(aml_bytes*body,const void*fdt,int node,const char*property){
+	(void)body;(void)fdt;(void)node;(void)property;
+	return false;
+}
+#endif
 
 /* PWRD returns 1 once every listed PMIC LDO supply reports ready. */
 bool dsdt_add_supply_ready(aml_bytes*device,const void*fdt,int node,const char*const*supplies,size_t count){

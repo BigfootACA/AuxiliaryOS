@@ -221,7 +221,9 @@ static void ucsi_add(aml_bytes*scope,acpi_dt_context*context){
 	pmic_glink_add_link_gated_status(&device,UCSI_LOADED_PATH);
 	aml_bytes_init(&connector);
 	aml_gen_name_integer(&connector,"_ADR",0);
+#if defined(CONFIG_USB_DWC3)
 	usb_add_port_capabilities(&connector);
+#endif
 	aml_gen_device(&device,UCSI_CONNECTOR_NAME,&connector);
 	aml_bytes_free(&connector);
 	aml_bytes_init(&resources);

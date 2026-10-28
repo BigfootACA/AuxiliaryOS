@@ -22,9 +22,3 @@ arm_inv_tlb_el1:
 arm_inv_tlb_page_el1:
 	sfence.vma
 	ret
-.globl arch_flush_tlb_all
-.globl arch_flush_tlb_page
-arch_flush_tlb_all:
-arch_flush_tlb_page:
-	sfence.vma
-	ret

@@ -135,7 +135,7 @@ void*user_page_kaddr_locked(
 	uint8_t lvl;
 	table_desc*d;
 	uintn_t va=round_down(addr,PAGE_SIZE);
-	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==3&&d->user){
+	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==3&&mmu_leaf_user(d)){
 		// a shared page has to become private before it can be written
 		if(write&&a&&has_bit(a->flags,VM_COW)&&!mmu_leaf_writable(d)){
 			int error=break_cow_locked(mm,a,va);

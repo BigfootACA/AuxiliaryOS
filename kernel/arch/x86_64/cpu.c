@@ -31,11 +31,6 @@ void arch_set_cpu_pointer(cpu*c){
 	cpu_pointers[cpu_get_number()]=c;
 }
 
-cpu*cpu_get_by_id(uintn_t id,cpu**map){
-	for(size_t i=0;i<PAGE_SIZE/sizeof(cpu*);i++)if(map[i]&&map[i]->cpu_id==id)return map[i];
-	return NULL;
-}
-
 uintn_t cpu_get_number(void){
 	uint32_t a,b,c,d;
 	x86_cpuid(1,0,&a,&b,&c,&d);

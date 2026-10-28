@@ -43,7 +43,6 @@ void arch_disable_exceptions(void){arm_disable_exceptions();}
 uintn_t cpu_get_number(void){return 0;}
 uintn_t cpu_get_id(void){return 0;}
 noreturn void cpu_freeze(void){for(;;)cpu_wait();}
-void*__udivti3(void){return 0;}
 #if defined(__riscv)
 bool acpi_dt_is_compatible(const void*fdt,int node,const char*compatible){(void)fdt;(void)node;(void)compatible;return false;}
 int acpi_dt_node_by_phandle(const void*fdt,uint32_t phandle){(void)fdt;(void)phandle;return -1;}

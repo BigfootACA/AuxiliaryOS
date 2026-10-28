@@ -13,6 +13,7 @@
 #include<kernel/task/task-api.h>
 #include<exception.h>
 #include<platform.h>
+#include<tlb.h>
 
 static void fatal_trap(cpu_context*ctx,uintn_t cause,uintn_t value){
 	/* Printing goes through code compiled for the F/D ABI. */
@@ -49,6 +50,8 @@ void arch_trap_handler(cpu_context*ctx,uintn_t cause){
 	}
 	if((cause&RISCV_SCAUSE_MASK)==5)
 		clockevent_handle_irq();
+	else if((cause&RISCV_SCAUSE_MASK)==1)
+		riscv_tlb_ipi();
 	else if((cause&RISCV_SCAUSE_INTR)!=0)
 		irq_handle(ctx);
 }

@@ -9,7 +9,9 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 #include<kernel/task/sync.h>
+#if defined(__riscv)
 acpi_snapshot*acpi_generate_physical(size_t*objects){(void)objects;return NULL;}
+#endif
 
 /*
  * Tables are laid out as if loaded at ACPI_EXPORT_BASE, NVS right after the

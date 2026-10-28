@@ -45,6 +45,7 @@ cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
 cpu*cpus_phys_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
 static int cpu_errno[PAGE_SIZE/sizeof(cpu*)];
 
+#if !defined(__aarch64__)
 cpu*cpu_get_by_id(uintn_t cpu_id,cpu**map){
 	size_t i;
 	cpu*c;
@@ -56,6 +57,7 @@ cpu*cpu_get_by_id(uintn_t cpu_id,cpu**map){
 	}
 	return NULL;
 }
+#endif
 
 int*__errno_location(void){
 	cpu*c=cpu_get_current();

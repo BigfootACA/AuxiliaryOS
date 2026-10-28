@@ -113,12 +113,15 @@ endif
 # Nothing interposes a library's own symbols, so -Bsymbolic binds them at link
 # time and leaves ld.so only the references that cross into another library.
 user-so-ldflags := \
-	-shared -fPIC -fno-lto \
+	-shared -fPIC \
 	-Wl,-shared \
 	-Wl,-Bdynamic \
 	-Wl,--hash-style=sysv \
 	-Wl,-Bsymbolic \
 	-Wl,--no-undefined
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+user-so-ldflags += -fno-lto
+endif
 
 ifeq ($(ARCH),arm)
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)

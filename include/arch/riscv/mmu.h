@@ -48,11 +48,13 @@ header_func bool table_desc_valid(table_desc*d){return d&&d->valid;}
 header_func bool table_desc_table(table_desc*d){return d&&d->valid&&!d->read&&!d->write&&!d->exec;}
 header_func bool mmu_leaf_writable(const table_desc*d){return d&&d->valid&&(d->value&(1UL<<2));}
 header_func void mmu_leaf_wrprotect(table_desc*d){if(d)d->value&=~(1UL<<2);}
+header_func bool mmu_leaf_user(const table_desc*d){return d&&d->valid&&d->user;}
 extern mmu_table*mmu_alloc_tbl(void);
 extern void mmu_free_tbl(mmu_table*);
 extern void mmu_free_item_rec(table_desc*,uint8_t);
 extern void mmu_free_tbl_rec(mmu_table*,uint8_t);
 extern void mmu_clear_page_leaf_deferred(table_desc*);
+#define HAVE_mmu_clear_page_leaf_deferred
 extern table_desc*mmu_lookup_map(uintn_t,uint8_t*);
 extern table_desc*mmu_lookup_map_in(mmu_table*,uintn_t,uint8_t*);
 extern void mmu_item_set_next_tbl(table_desc*,uint8_t,mmu_table*);
