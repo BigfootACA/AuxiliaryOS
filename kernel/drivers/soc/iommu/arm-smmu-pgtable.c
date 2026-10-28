@@ -76,18 +76,34 @@ static void arm_lpae_put(arm_lpae_pgtable*table){
 	if(!(state&ARM_LPAE_USERS))(void)wait_queue_wake_all(&table->idle);
 }
 
-int arm_lpae_pgtable_init(arm_lpae_pgtable*table,device*dev,unsigned iova_bits,uint64_t pa_mask){
+int arm_lpae_pgtable_init_format(
+	arm_lpae_pgtable*table,device*dev,unsigned iova_bits,uint64_t pa_mask,
+	arm_lpae_format format
+){
 	if(unlikely(!table||!dev||iova_bits<32U||iova_bits>48U||pa_mask<UINT32_MAX))return EINVAL;
+	if(format==ARM_LPAE_FORMAT_ARM_32_LPAE_S1&&
+		(iova_bits!=32U||pa_mask>UINT64_C(0xffffffffff)))return EINVAL;
+	if(format!=ARM_LPAE_FORMAT_ARM_32_LPAE_S1&&
+		format!=ARM_LPAE_FORMAT_AARCH64_S1)return EINVAL;
 	memset(table,0,sizeof(*table));
 	table->dev=dev;
 	table->iova_bits=(uint8_t)iova_bits;
 	table->pa_mask=pa_mask;
+	table->format=format;
 	table->start_level=(uint8_t)(iova_bits>39U?0U:1U);
 	spinlock_init(&table->lock);
 	table->idle=wait_queue_initiator("arm-lpae-users");
 	if(!(table->root=arm_lpae_alloc_page(table)))return ENOMEM;
 	arm_lpae_link_page(table,table->root);
 	return 0;
+}
+
+int arm_lpae_pgtable_init(
+	arm_lpae_pgtable*table,device*dev,unsigned iova_bits,uint64_t pa_mask
+){
+	return arm_lpae_pgtable_init_format(
+		table,dev,iova_bits,pa_mask,ARM_LPAE_FORMAT_AARCH64_S1
+	);
 }
 
 void arm_lpae_pgtable_destroy(arm_lpae_pgtable*table){
@@ -194,13 +210,17 @@ static int arm_lpae_lookup(
 	return EFAULT;
 }
 
-static uint64_t arm_lpae_pte(uint64_t paddr,unsigned prot,unsigned level){
+static uint64_t arm_lpae_pte(
+	const arm_lpae_pgtable*table,uint64_t paddr,unsigned prot,unsigned level
+){
 	uint64_t pte=(paddr&ARM_LPAE_ADDR_MASK)|ARM_LPAE_VALID|ARM_LPAE_AF|ARM_LPAE_NG;
 
 	if(level==3U)pte|=ARM_LPAE_TABLE;
 	pte|=(prot&IOMMU_CACHE)?ARM_LPAE_SH_ISH:ARM_LPAE_SH_OSH;
 	if(!(prot&IOMMU_PRIV))pte|=ARM_LPAE_AP_UNPRIV;
-	pte|=(prot&IOMMU_MMIO)?ARM_LPAE_ATTR_DEVICE:
+	if(table->format==ARM_LPAE_FORMAT_ARM_32_LPAE_S1)
+		pte|=((prot&IOMMU_MMIO)?2U:(prot&IOMMU_CACHE)?1U:0U)<<2;
+	else pte|=(prot&IOMMU_MMIO)?ARM_LPAE_ATTR_DEVICE:
 		(prot&IOMMU_CACHE)?ARM_LPAE_ATTR_NORMAL:ARM_LPAE_ATTR_NC;
 	if(!(prot&IOMMU_WRITE))pte|=ARM_LPAE_AP_RO;
 	if(prot&IOMMU_NOEXEC)pte|=ARM_LPAE_PXN|ARM_LPAE_UXN;
@@ -254,7 +274,9 @@ int arm_lpae_map(arm_lpae_pgtable*table,uint64_t iova,uint64_t paddr,size_t size
 	spinlock_lock(&table->lock);
 	if(!table->root){r=EINVAL;goto unlock;}
 	while(done<size){
-		for(level=(prot&IOMMU_PAGE_ONLY)?3U:MAX(1U,table->start_level);level<3U;level++){
+		for(level=(prot&IOMMU_PAGE_ONLY)||
+			table->format==ARM_LPAE_FORMAT_ARM_32_LPAE_S1?
+			3U:MAX(1U,table->start_level);level<3U;level++){
 			block=arm_lpae_size(level);
 			if(size-done>=block&&!((iova+done)%block)&&!((paddr+done)%block))break;
 		}
@@ -277,7 +299,9 @@ retry_level:
 		limit=MIN((size-done)/block,ARM_LPAE_ENTRIES-index);
 		for(n=0;n<limit;n++){
 			if(leaf->entries[index+n]&ARM_LPAE_VALID)break;
-			leaf->entries[index+n]=arm_lpae_pte(paddr+done+n*block,prot,level);
+			leaf->entries[index+n]=arm_lpae_pte(
+				table,paddr+done+n*block,prot,level
+			);
 		}
 		if(n){
 			table->last_leaf=NULL,table->last_base=UINT64_MAX;

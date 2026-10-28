@@ -2,6 +2,7 @@
 #ifndef KERNEL_DRIVERS_SOC_IOMMU_QCOM_IOMMU_H
 #define KERNEL_DRIVERS_SOC_IOMMU_QCOM_IOMMU_H
 
+#include<defines.h>
 #include<errno.h>
 #include<stddef.h>
 #include<stdint.h>
@@ -11,13 +12,58 @@
 #include<kernel/soc/clock.h>
 #include<kernel/soc/iommu.h>
 #include<kernel/task/sync.h>
+#include"../arm-smmu-pgtable.h"
 
 #define QCOM_IOMMU_MAX_ASID 256U
 #define QCOM_IOMMU_CTX_STRIDE 0x1000U
+#define QCOM_IOMMU_CTX_SCTLR 0x000U
+#define QCOM_IOMMU_CTX_RESUME 0x008U
+#define QCOM_IOMMU_CTX_TCR2 0x010U
+#define QCOM_IOMMU_CTX_TTBR0 0x020U
+#define QCOM_IOMMU_CTX_TTBR1 0x028U
+#define QCOM_IOMMU_CTX_TCR 0x030U
+#define QCOM_IOMMU_CTX_MAIR0 0x038U
+#define QCOM_IOMMU_CTX_MAIR1 0x03cU
 #define QCOM_IOMMU_CTX_FSR 0x058U
+#define QCOM_IOMMU_CTX_FAR 0x060U
+#define QCOM_IOMMU_CTX_FSYNR0 0x068U
+#define QCOM_IOMMU_CTX_TLBIVA 0x600U
+#define QCOM_IOMMU_CTX_TLBIASID 0x610U
+#define QCOM_IOMMU_CTX_TLBIVAL 0x620U
+#define QCOM_IOMMU_CTX_TLBSYNC 0x7f0U
+#define QCOM_IOMMU_CTX_TLBSTATUS 0x7f4U
+#define QCOM_IOMMU_TLB_ACTIVE BIT(0)
+#define QCOM_IOMMU_RESUME_TERMINATE BIT(0)
+#define QCOM_IOMMU_FSR_SS BIT(30)
+#define QCOM_IOMMU_FSR_FAULT (BIT(31)|BIT(30)|BIT(8)|BIT(7)|BIT(6)|\
+	BIT(5)|BIT(4)|BIT(3)|BIT(2)|BIT(1))
+#define QCOM_IOMMU_TCR_EAE BIT(31)
+#define QCOM_IOMMU_TCR_EPD1 BIT(23)
+#define QCOM_IOMMU_TCR_SH_OUTER (2U<<12)
+#define QCOM_IOMMU_TCR2_SEP_UPSTREAM (7U<<15)
+#define QCOM_IOMMU_TCR2_PASIZE_40 2U
+#define QCOM_IOMMU_SCTLR_S1_ASIDPNE BIT(12)
+#define QCOM_IOMMU_SCTLR_CFCFG BIT(7)
+#define QCOM_IOMMU_SCTLR_CFIE BIT(6)
+#define QCOM_IOMMU_SCTLR_CFRE BIT(5)
+#define QCOM_IOMMU_SCTLR_AFE BIT(2)
+#define QCOM_IOMMU_SCTLR_TRE BIT(1)
+#define QCOM_IOMMU_SCTLR_M BIT(0)
+#define QCOM_IOMMU_TLB_SYNC_POLLS 100000U
 
 typedef struct qcom_iommu_hw qcom_iommu_hw;
 typedef struct qcom_iommu_ctx qcom_iommu_ctx;
+typedef struct qcom_iommu_domain qcom_iommu_domain;
+typedef struct qcom_iommu_attachment qcom_iommu_attachment;
+typedef int(*qcom_iommu_restore_sec_cfg_fn)(void*arg,uint32_t secure_id,uint32_t asid);
+
+typedef struct qcom_iommu_s1_regs{
+	uint64_t ttbr0;
+	uint64_t mair;
+	uint32_t tcr;
+	uint32_t tcr2;
+	uint32_t sctlr;
+}qcom_iommu_s1_regs;
 
 struct qcom_iommu_ctx{
 	qcom_iommu_hw*hw;
@@ -31,6 +77,7 @@ struct qcom_iommu_ctx{
 	iommu_domain*domain;
 	unsigned references;
 	bool needs_secure_setup;
+	bool secure_init;
 	bool secured_context;
 	bool irq_registered;
 };
@@ -47,9 +94,29 @@ struct qcom_iommu_hw{
 	unsigned context_count;
 	iommu_provider provider;
 	mutex lock;
+	qcom_iommu_restore_sec_cfg_fn restore_sec_cfg;
+	void*restore_sec_cfg_arg;
 	bool has_secure_context;
 	bool secure_ready;
 	bool contexts_ready;
+};
+
+struct qcom_iommu_attachment{
+	device*consumer;
+	qcom_iommu_ctx**contexts;
+	unsigned count;
+	qcom_iommu_attachment*next;
+};
+
+struct qcom_iommu_domain{
+	iommu_domain core;
+	qcom_iommu_hw*hw;
+	arm_lpae_pgtable table;
+	qcom_iommu_attachment*attachments;
+	uint64_t unmap_iova;
+	size_t unmap_size;
+	size_t unmap_done;
+	bool table_ready;
 };
 
 typedef struct qcom_iommu_clock_ops{
@@ -101,5 +168,15 @@ extern int qcom_iommu_secure_table_setup(
 );
 extern int qcom_iommu_secure_init(device*dev);
 extern int qcom_iommu_publish_provider(qcom_iommu_hw*hw);
+extern int qcom_iommu_context_registers(
+	const arm_lpae_pgtable*table,unsigned asid,qcom_iommu_s1_regs*regs
+);
+extern int qcom_iommu_context_program(
+	qcom_iommu_ctx*ctx,const arm_lpae_pgtable*table
+);
+extern int qcom_iommu_tlb_sync_context(qcom_iommu_ctx*ctx);
+extern int qcom_iommu_complete_fault(qcom_iommu_ctx*ctx,uint32_t status,int result);
+extern bool qcom_iommu_fault_irq(unsigned irq,void*arg);
+extern const iommu_ops qcom_iommu_ops;
 
 #endif

@@ -8,6 +8,7 @@
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
 #include<kernel/tests/selftest.h>
 
 extern const unsigned char _binary_msm8916_mainline_dtb_start[];
@@ -223,59 +224,6 @@ static const qcom_iommu_secure_ops qcom_iommu_test_secure_ops={
 	.release=qcom_iommu_test_secure_release,
 };
 
-static iommu_domain*qcom_iommu_test_domain_alloc(
-	iommu_provider*provider,device*consumer
-){
-	(void)provider;
-	(void)consumer;
-	return NULL;
-}
-
-static void qcom_iommu_test_domain_free(iommu_domain*domain){(void)domain;}
-
-static int qcom_iommu_test_attach(
-	iommu_domain*domain,device*consumer,const iommu_fwspec*specs,unsigned count
-){
-	(void)domain;
-	(void)consumer;
-	(void)specs;
-	(void)count;
-	return ENOTSUP;
-}
-
-static int qcom_iommu_test_detach(iommu_domain*domain,device*consumer){
-	(void)domain;
-	(void)consumer;
-	return ENOTSUP;
-}
-
-static int qcom_iommu_test_map(
-	iommu_domain*domain,uint64_t iova,uint64_t physical,size_t size,unsigned prot
-){
-	(void)domain;
-	(void)iova;
-	(void)physical;
-	(void)size;
-	(void)prot;
-	return ENOTSUP;
-}
-
-static size_t qcom_iommu_test_unmap(iommu_domain*domain,uint64_t iova,size_t size){
-	(void)domain;
-	(void)iova;
-	(void)size;
-	return 0;
-}
-
-static const iommu_ops qcom_iommu_test_provider_ops={
-	.domain_alloc=qcom_iommu_test_domain_alloc,
-	.domain_free=qcom_iommu_test_domain_free,
-	.attach_dev=qcom_iommu_test_attach,
-	.detach_dev=qcom_iommu_test_detach,
-	.map=qcom_iommu_test_map,
-	.unmap=qcom_iommu_test_unmap,
-};
-
 static int qcom_iommu_test_secure_publish(void){
 	qcom_iommu_test_secure_state*mock=&qcom_iommu_secure_mock;
 	qcom_iommu_secure_table*table=&qcom_iommu_secure_test_table;
@@ -298,7 +246,7 @@ static int qcom_iommu_test_secure_publish(void){
 	hw->contexts_ready=true;
 	hw->has_secure_context=true;
 	hw->provider=(iommu_provider){
-		.dev=dev,.ops=&qcom_iommu_test_provider_ops,.iommu_cells=1,.private=hw,
+		.dev=dev,.ops=&qcom_iommu_ops,.iommu_cells=1,.private=hw,
 	};
 	if(qcom_iommu_publish_provider(hw)!=EPROBE_DEFER||hw->provider.registered)
 		return EINVAL;
@@ -316,6 +264,212 @@ static int qcom_iommu_test_secure_publish(void){
 	return 0;
 }
 
+typedef struct qcom_iommu_test_restore_state{
+	unsigned calls;
+	uint32_t fail_asid;
+	int error;
+}qcom_iommu_test_restore_state;
+
+_Alignas(8) static uint32_t qcom_iommu_context_registers_test[2][0x800U/sizeof(uint32_t)];
+
+static int qcom_iommu_test_restore(void*arg,uint32_t secure_id,uint32_t asid){
+	qcom_iommu_test_restore_state*state=arg;
+	(void)secure_id;
+	state->calls++;
+	return asid==state->fail_asid?state->error:0;
+}
+
+static int qcom_iommu_test_leaf(
+	arm_lpae_pgtable*table,uint64_t iova,uint64_t*pte
+){
+	arm_lpae_page*page=table->root;
+	for(unsigned level=table->start_level;level<=3U;level++){
+		unsigned index=(unsigned)((iova>>(ARM_LPAE_PAGE_SHIFT+9U*(3U-level)))&0x1ffU);
+		uint64_t descriptor=page->entries[index];
+		if(!(descriptor&ARM_LPAE_VALID))return ENOENT;
+		if(level==3U){*pte=descriptor;return 0;}
+		if((descriptor&(ARM_LPAE_VALID|ARM_LPAE_TABLE))!=
+			(ARM_LPAE_VALID|ARM_LPAE_TABLE))return EINVAL;
+		for(page=table->pages;page;page=page->next)
+			if((page->dma&ARM_LPAE_ADDR_MASK)==
+				(descriptor&ARM_LPAE_ADDR_MASK))break;
+		if(!page)return EFAULT;
+	}
+	return EFAULT;
+}
+
+static int qcom_iommu_test_domain(void){
+	static device dev;
+	static qcom_iommu_hw hw;
+	static qcom_iommu_ctx apps,gpu;
+	static qcom_iommu_test_restore_state restore;
+	static device consumer,shared,collision;
+	static iommu_fwspec specs[2]={
+		{.args_count=1,.args={3}},
+		{.args_count=1,.args={4}},
+	};
+	static iommu_fwspec app_spec={.args_count=1,.args={3}};
+	iommu_domain*core=NULL,*other=NULL;
+	qcom_iommu_domain*domain=NULL;
+	static qcom_iommu_s1_regs regs;
+	uint64_t physical,pte;
+	size_t page=PAGE_SIZE;
+	bool attached=false,shared_attached=false;
+	unsigned stage=0;
+	int r=EIO;
+	memzero(qcom_iommu_context_registers_test,sizeof(qcom_iommu_context_registers_test));
+	memzero(&dev,sizeof(dev));
+	memzero(&hw,sizeof(hw));
+	memzero(&apps,sizeof(apps));
+	memzero(&gpu,sizeof(gpu));
+	memzero(&consumer,sizeof(consumer));
+	memzero(&shared,sizeof(shared));
+	memzero(&collision,sizeof(collision));
+	restore=(qcom_iommu_test_restore_state){.fail_asid=UINT32_MAX};
+	strcpy(dev.id,"qcom-iommu-test");
+	hw.dev=&dev;
+	hw.secure_id=17;
+	hw.contexts_ready=true;
+	hw.restore_sec_cfg=qcom_iommu_test_restore;
+	hw.restore_sec_cfg_arg=&restore;
+	mutex_init(&hw.lock,"qcom-iommu-test-domain");
+	hw.provider=(iommu_provider){
+		.dev=&dev,.ops=&qcom_iommu_ops,.iommu_cells=1,.private=&hw,
+	};
+	apps=(qcom_iommu_ctx){
+		.hw=&hw,.base=(uint8_t*)qcom_iommu_context_registers_test[0],
+		.size=sizeof(qcom_iommu_context_registers_test[0]),.asid=3,
+		.irq=70,.needs_secure_setup=true,
+	};
+	gpu=(qcom_iommu_ctx){
+		.hw=&hw,.base=(uint8_t*)qcom_iommu_context_registers_test[1],
+		.size=sizeof(qcom_iommu_context_registers_test[1]),.asid=4,
+		.irq=70,.needs_secure_setup=true,
+	};
+	stage=1;
+	if(qcom_iommu_context_slot_add(&hw,&apps)||
+		qcom_iommu_context_slot_add(&hw,&gpu))goto out;
+	stage=2;
+	core=qcom_iommu_ops.domain_alloc(&hw.provider,&consumer);
+	if(!core)goto out;
+	core->provider=&hw.provider;
+	domain=core->private;
+	stage=3;
+	if(qcom_iommu_context_registers(&domain->table,3,&regs)||
+		(regs.ttbr0>>48)!=3U||
+		(regs.ttbr0&ARM_LPAE_ADDR_MASK)!=domain->table.root->dma||
+		regs.tcr2!=(QCOM_IOMMU_TCR2_SEP_UPSTREAM|QCOM_IOMMU_TCR2_PASIZE_40)||
+		(regs.tcr&0x3fU)!=32U||
+		(regs.tcr&((3U<<12)|(3U<<10)|(3U<<8)))!=QCOM_IOMMU_TCR_SH_OUTER||
+		regs.mair!=ARM_LPAE_MAIR_ARM32)goto out;
+	stage=4;
+	attached=true;
+	if(qcom_iommu_ops.attach_dev(core,&consumer,specs,ARRAY_SIZE(specs)))goto out;
+	stage=5;
+	if(restore.calls!=2U||apps.references!=1U||gpu.references!=1U||
+		apps.domain!=core||gpu.domain!=core||
+		(mmio_read32(apps.base+QCOM_IOMMU_CTX_SCTLR)&QCOM_IOMMU_SCTLR_M)==0||
+		(mmio_read32(gpu.base+QCOM_IOMMU_CTX_SCTLR)&QCOM_IOMMU_SCTLR_M)==0)goto out;
+	stage=6;
+	if(qcom_iommu_ops.map(core,0xfffff000U,(UINT64_C(1)<<40)-page,page,IOMMU_READ))goto out;
+	stage=7;
+	physical=qcom_iommu_ops.iova_to_phys(core,0xfffff000U);
+	if(physical!=(UINT64_C(1)<<40)-page||
+		qcom_iommu_test_leaf(&domain->table,0xfffff000U,&pte)||!(pte&BIT(7))||
+		((pte>>2)&7U)!=0U)goto out;
+	if(qcom_iommu_ops.map(core,0x4000U,0x8000U,page,IOMMU_READ|IOMMU_CACHE)||
+		qcom_iommu_test_leaf(&domain->table,0x4000U,&pte)||((pte>>2)&7U)!=1U||
+		qcom_iommu_ops.unmap(core,0x4000U,page)!=page)goto out;
+	if(qcom_iommu_ops.map(core,0x5000U,0x9000U,page,IOMMU_READ|IOMMU_MMIO)||
+		qcom_iommu_test_leaf(&domain->table,0x5000U,&pte)||((pte>>2)&7U)!=2U||
+		qcom_iommu_ops.unmap(core,0x5000U,page)!=page)goto out;
+	stage=8;
+	if(qcom_iommu_ops.map(core,UINT64_C(0x100000000),0x10000000U,page,IOMMU_READ)!=ERANGE||
+		qcom_iommu_ops.map(core,0x1000U,UINT64_C(1)<<40,page,IOMMU_READ)!=ERANGE)goto out;
+	stage=9;
+	if(qcom_iommu_ops.map(core,0x200000U,0x400000U,0x200000U,
+		IOMMU_READ|IOMMU_WRITE))goto out;
+	stage=10;
+	if(qcom_iommu_test_leaf(&domain->table,0x3ff000U,&pte)||
+		qcom_iommu_ops.iova_to_phys(core,0x3ff000U)!=0x5ff000U)goto out;
+	stage=11;
+	if(qcom_iommu_ops.unmap(core,0x200000U,0x200000U)!=0x200000U||
+		qcom_iommu_ops.unmap(core,0x200000U,0x200000U)!=0)goto out;
+	stage=12;
+	if(qcom_iommu_ops.unmap(core,0xfffff000U,page)!=page)goto out;
+	stage=13;
+	mmio_write32(apps.base+QCOM_IOMMU_CTX_TLBSTATUS,QCOM_IOMMU_TLB_ACTIVE);
+	if(qcom_iommu_tlb_sync_context(&apps)!=ETIMEDOUT)goto out;
+	stage=14;
+	mmio_write32(apps.base+QCOM_IOMMU_CTX_TLBSTATUS,0);
+	if(qcom_iommu_ops.map(core,0xfffff000U,(UINT64_C(1)<<40)-page,page,
+		IOMMU_READ))goto out;
+	stage=15;
+	mmio_write32(apps.base+QCOM_IOMMU_CTX_TLBSTATUS,QCOM_IOMMU_TLB_ACTIVE);
+	if(qcom_iommu_ops.unmap(core,0xfffff000U,page)!=0||
+		domain->unmap_done!=page||
+		qcom_iommu_ops.map(core,0xfffff000U,(UINT64_C(1)<<40)-page,page,
+			IOMMU_READ)!=EBUSY||
+		qcom_iommu_ops.unmap(core,0xffffe000U,page)!=0)goto out;
+	stage=16;
+	mmio_write32(apps.base+QCOM_IOMMU_CTX_TLBSTATUS,0);
+	if(qcom_iommu_ops.unmap(core,0xfffff000U,page)!=page||domain->unmap_done||
+		qcom_iommu_ops.iova_to_phys(core,0xfffff000U)!=UINT64_MAX)goto out;
+	stage=17;
+	if(qcom_iommu_ops.map(core,0x1000U,0x2000U,page,IOMMU_READ))goto out;
+	stage=18;
+	qcom_iommu_ops.flush_all(core);
+	if(qcom_iommu_ops.iova_to_phys(core,0x1000U)!=0x2000U)goto out;
+	stage=19;
+	if(qcom_iommu_complete_fault(&apps,QCOM_IOMMU_FSR_SS|BIT(1),EAGAIN)!=EAGAIN||
+		mmio_read32(apps.base+QCOM_IOMMU_CTX_RESUME)!=0||
+		qcom_iommu_ops.unmap(core,0x1000U,page)!=page)goto out;
+	stage=20;
+	if(qcom_iommu_ops.attach_dev(core,&shared,&app_spec,1U))goto out;
+	shared_attached=true;
+	stage=21;
+	if(apps.references!=2U||qcom_iommu_ops.detach_dev(core,&shared)||
+		apps.references!=1U)goto out;
+	shared_attached=false;
+	stage=22;
+	other=qcom_iommu_ops.domain_alloc(&hw.provider,&collision);
+	if(!other)goto out;
+	other->provider=&hw.provider;
+	stage=23;
+	if(qcom_iommu_ops.attach_dev(other,&collision,&app_spec,1U)!=EBUSY)goto out;
+	qcom_iommu_ops.domain_free(other);
+	other=NULL;
+	stage=24;
+	mmio_write32(apps.base+QCOM_IOMMU_CTX_FSR,QCOM_IOMMU_FSR_SS|BIT(1));
+	if(!qcom_iommu_fault_irq(apps.irq,&apps)||
+		mmio_read32(apps.base+QCOM_IOMMU_CTX_RESUME)!=QCOM_IOMMU_RESUME_TERMINATE)
+		goto out;
+	stage=25;
+	mmio_write32(apps.base+QCOM_IOMMU_CTX_FSR,0);
+	mmio_write32(gpu.base+QCOM_IOMMU_CTX_FSR,0);
+	if(qcom_iommu_fault_irq(gpu.irq,&gpu))goto out;
+	stage=26;
+	mmio_write32(apps.base+QCOM_IOMMU_CTX_TLBSTATUS,QCOM_IOMMU_TLB_ACTIVE);
+	if(qcom_iommu_ops.detach_dev(core,&consumer)!=ETIMEDOUT||
+		apps.references!=1U||!domain->attachments)goto out;
+	stage=27;
+	mmio_write32(apps.base+QCOM_IOMMU_CTX_TLBSTATUS,0);
+	if(qcom_iommu_ops.detach_dev(core,&consumer))goto out;
+	attached=false;
+	stage=28;
+	if(apps.references||gpu.references||apps.domain||gpu.domain)goto out;
+	r=0;
+	out:
+	mmio_write32(apps.base+QCOM_IOMMU_CTX_TLBSTATUS,0);
+	mmio_write32(gpu.base+QCOM_IOMMU_CTX_TLBSTATUS,0);
+	if(shared_attached)(void)qcom_iommu_ops.detach_dev(core,&shared);
+	if(attached)(void)qcom_iommu_ops.detach_dev(core,&consumer);
+	if(other)qcom_iommu_ops.domain_free(other);
+	if(core)qcom_iommu_ops.domain_free(core);
+	if(r)log_error("legacy IOMMU domain test stopped at stage %u",stage);
+	return r;
+}
+
 static int qcom_iommu_selftest(void){
 	unsigned passed=0,failed=0;
 #define CHECK(expression,message) do{ \
@@ -328,6 +482,8 @@ static int qcom_iommu_selftest(void){
 	CHECK(qcom_iommu_test_clocks(),"missing required clocks defer without leaked votes");
 	CHECK(qcom_iommu_test_secure_publish(),
 		"SCM setup failure releases untransferred memory and blocks publication");
+	CHECK(qcom_iommu_test_domain(),
+		"legacy ARM32 domains share ASIDs, sync TLBs and complete faults safely");
 	log_info("=== Qualcomm legacy IOMMU self test: %u passed, %u failed ===",
 		passed,failed);
 #undef CHECK

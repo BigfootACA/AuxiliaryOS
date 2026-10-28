@@ -14,58 +14,6 @@
 
 #define QCOM_IOMMU_INTR_SEL_NS 0x2000U
 
-static iommu_domain*qcom_iommu_domain_alloc(iommu_provider*provider,device*consumer){
-	(void)provider;
-	(void)consumer;
-	errno=ENOTSUP;
-	return NULL;
-}
-
-static void qcom_iommu_domain_free(iommu_domain*domain){(void)domain;}
-
-static int qcom_iommu_attach(
-	iommu_domain*domain,device*consumer,const iommu_fwspec*specs,unsigned count
-){
-	(void)domain;
-	(void)consumer;
-	(void)specs;
-	(void)count;
-	return ENOTSUP;
-}
-
-static int qcom_iommu_detach(iommu_domain*domain,device*consumer){
-	(void)domain;
-	(void)consumer;
-	return ENOTSUP;
-}
-
-static int qcom_iommu_map(
-	iommu_domain*domain,uint64_t iova,uint64_t physical,size_t size,unsigned prot
-){
-	(void)domain;
-	(void)iova;
-	(void)physical;
-	(void)size;
-	(void)prot;
-	return ENOTSUP;
-}
-
-static size_t qcom_iommu_unmap(iommu_domain*domain,uint64_t iova,size_t size){
-	(void)domain;
-	(void)iova;
-	(void)size;
-	return 0;
-}
-
-static const iommu_ops qcom_iommu_ops={
-	.domain_alloc=qcom_iommu_domain_alloc,
-	.domain_free=qcom_iommu_domain_free,
-	.attach_dev=qcom_iommu_attach,
-	.detach_dev=qcom_iommu_detach,
-	.map=qcom_iommu_map,
-	.unmap=qcom_iommu_unmap,
-};
-
 int qcom_iommu_asid_from_reg(
 	uint32_t offset,bool has_override,uint32_t override,uint32_t*asid
 ){
@@ -274,7 +222,7 @@ static int qcom_iommu_context_add(qcom_iommu_hw*hw,of_node*node){
 	if((r=device_fill_of_node_physical(&ctx->resource,node))!=0)goto fail;
 	if(!ctx->resource.res||ctx->resource.res->real!=physical||
 		ctx->resource.res->length!=size||size>SIZE_MAX||
-		size<QCOM_IOMMU_CTX_FSR+sizeof(uint32_t)){
+		size<QCOM_IOMMU_CTX_TLBSTATUS+sizeof(uint32_t)){
 		r=EINVAL;
 		goto fail;
 	}
@@ -310,18 +258,6 @@ static int qcom_iommu_discover_contexts(qcom_iommu_hw*hw){
 	}
 	if(!hw->context_count)return ENODEV;
 	return 0;
-}
-
-static bool qcom_iommu_fault_irq(unsigned irq,void*arg){
-	qcom_iommu_ctx*ctx=arg;
-	uint32_t status;
-	(void)irq;
-	if(!ctx||!ctx->base||ctx->secured_context)return false;
-	status=mmio_read32(ctx->base+QCOM_IOMMU_CTX_FSR);
-	if(!status)return false;
-	mmio_write32(ctx->base+QCOM_IOMMU_CTX_FSR,status);
-	dev_err(ctx->hw->dev,"context %u fault status %#x",ctx->asid,status);
-	return true;
 }
 
 static void qcom_iommu_release_irqs(qcom_iommu_hw*hw){

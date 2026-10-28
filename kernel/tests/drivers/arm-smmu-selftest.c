@@ -225,6 +225,34 @@ static __attribute__((noinline)) int arm_smmu_lifecycle_selftest(void)
 	return r;
 }
 
+static __attribute__((noinline)) int arm_smmu_arm32_pgtable_selftest(void)
+{
+	arm_lpae_pgtable table;
+	device dev = { 0 };
+	uint64_t pa;
+	int r;
+
+	r = arm_lpae_pgtable_init_format(&table, &dev, 32U,
+		UINT64_C(0xffffffffff), ARM_LPAE_FORMAT_ARM_32_LPAE_S1);
+	if (r)
+		return r;
+	if (table.format != ARM_LPAE_FORMAT_ARM_32_LPAE_S1 ||
+	    table.iova_bits != 32U || table.pa_mask != UINT64_C(0xffffffffff)) {
+		r = EINVAL;
+		goto out;
+	}
+	r = arm_lpae_map(&table, 0x200000U, 0x400000U, 0x200000U,
+		IOMMU_READ | IOMMU_WRITE | IOMMU_PAGE_ONLY);
+	if (r)
+		goto out;
+	pa = arm_lpae_iova_to_phys(&table, 0x3ff000U);
+	if (pa != 0x5ff000U)
+		r = EINVAL;
+out:
+	arm_lpae_pgtable_destroy(&table);
+	return r;
+}
+
 static uint64_t arm_smmu_iova_test_translate(iommu_domain*core,uint64_t iova)
 {
 	arm_smmu_domain *domain = core->private;
@@ -820,6 +848,7 @@ static int arm_smmu_selftest(void){
 		free(registers);
 	}
 	check(arm_smmu_pgtable_selftest()==0,"stage-1 DMA permissions and nonidentity RAM translations");
+	check(arm_smmu_arm32_pgtable_selftest()==0,"ARM32 LPAE keeps 4 KiB leaves and a 32-bit IOVA aperture");
 	check(arm_smmu_block_selftest()==0,"large leaves, rollback and page-table reuse");
 	check(arm_smmu_lifecycle_selftest()==0,"page-table cache invalidation and destroy lifecycle");
 	check(arm_smmu_iova_selftest()==0,"free IOVA search skips scattered and long mapped runs");

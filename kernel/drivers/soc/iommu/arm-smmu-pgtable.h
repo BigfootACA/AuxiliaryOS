@@ -29,11 +29,16 @@
 #define ARM_LPAE_ATTR_NORMAL (1ULL<<2)
 #define ARM_LPAE_ATTR_NC     (2ULL<<2)
 #define ARM_LPAE_MAIR        0x000000000044ff04ULL
+#define ARM_LPAE_MAIR_ARM32  UINT64_C(0xf404ff44)
 #define ARM_LPAE_PXN        BIT(53)
 #define ARM_LPAE_UXN        BIT(54)
 
 typedef struct arm_lpae_page arm_lpae_page;
 typedef struct arm_lpae_pgtable arm_lpae_pgtable;
+typedef enum arm_lpae_format{
+	ARM_LPAE_FORMAT_AARCH64_S1,
+	ARM_LPAE_FORMAT_ARM_32_LPAE_S1,
+}arm_lpae_format;
 
 struct arm_lpae_page{
 	uint64_t*entries;
@@ -51,11 +56,16 @@ struct arm_lpae_pgtable{
 	uint8_t iova_bits;
 	uint8_t start_level;
 	uint32_t lifecycle;
+	arm_lpae_format format;
 	spinlock lock;
 	wait_queue idle;
 };
 
 extern int arm_lpae_pgtable_init(arm_lpae_pgtable *table,device *dev,unsigned iova_bits,uint64_t pa_mask);
+extern int arm_lpae_pgtable_init_format(
+	arm_lpae_pgtable*table,device*dev,unsigned iova_bits,uint64_t pa_mask,
+	arm_lpae_format format
+);
 extern void arm_lpae_pgtable_destroy(arm_lpae_pgtable *table);
 extern int arm_lpae_map(arm_lpae_pgtable *table,uint64_t iova,uint64_t paddr,size_t size,unsigned prot);
 /* The returned prefix ends before an absent mapping or a partial block. */
