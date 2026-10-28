@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include"../../drivers/soc/phy/qcom/qcom-qmp-pcie/qcom-qmp-pcie.h"
+#include"../../drivers/soc/phy/qcom/qcom-qmp-pcie/hardware-data.h"
 #undef TAG
 #define TAG "qcom-qmp-pcie-test"
 #include<kernel/tests/selftest.h>
@@ -388,6 +389,31 @@ static void qmp_handoff_states(unsigned*passed,unsigned*failed){
 	#undef check
 }
 
+static void qmp_hawi_profile(unsigned*passed,unsigned*failed){
+	qcom_qmp_pcie*qmp=&qmp_test_state.qmp;
+	const struct qmp_phy_cfg*cfg=&hawi_qmp_gen3x2_pciephy_cfg;
+	const struct qmp_pcie_offsets*offs=cfg->offsets;
+	qmp_pcie_region parent;
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: Hawi: %s",what);}}while(0)
+	if(qmp_test_build(2,false)){check(false,"builds the Hawi fixture");qmp_test_free();return;}
+	parent=(qmp_pcie_region){.base=qmp_test_state.mem,.length=0x2000};
+	qmp->cfg=cfg;
+	check(qmp_pcie_subregion(&parent,offs->serdes,&qmp->serdes)==0&&
+		qmp_pcie_subregion(&parent,offs->pcs,&qmp->pcs)==0&&
+		qmp_pcie_subregion(&parent,offs->pcs_misc,&qmp->pcs_misc)==0&&
+		qmp_pcie_subregion(&parent,offs->tx,&qmp->tx)==0&&
+		qmp_pcie_subregion(&parent,offs->rx,&qmp->rx)==0&&
+		qmp_pcie_subregion(&parent,offs->tx2,&qmp->tx2)==0&&
+		qmp_pcie_subregion(&parent,offs->rx2,&qmp->rx2)==0,
+		"decodes all Gen3x2 regions in 0x2000");
+	check(qmp_pcie_validate(qmp)==0,"validates all Gen3x2 tables");
+	check(cfg->lanes==2&&offs->serdes==0&&offs->pcs==0x400&&
+		offs->tx==0x1000&&offs->rx==0x1200&&offs->tx2==0x1800,
+		"matches the upstream Gen3x2 layout");
+	qmp_test_free();
+	#undef check
+}
+
 static int qcom_qmp_pcie_selftest(void){
 	unsigned passed=0,failed=0;
 	qmp_lanes_widths(&passed,&failed);
@@ -396,6 +422,7 @@ static int qcom_qmp_pcie_selftest(void){
 	qmp_lanes_port_b(&passed,&failed);
 	qmp_lanes_selector(&passed,&failed);
 	qmp_handoff_states(&passed,&failed);
+	qmp_hawi_profile(&passed,&failed);
 	log_info("qcom-pcie-phy self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

@@ -409,6 +409,7 @@ static const qcom_pcie_cfg qcom_cfg_firmware={.ip=QCOM_PCIE_FIRMWARE,.firmware_m
 static const of_match qcom_dw_pcie_of_match[]={
 	OF_MATCH("qcom,pcie-apq8064",&qcom_cfg_2_1_0),
 	OF_MATCH("qcom,pcie-apq8084",&qcom_cfg_1_0_0),
+	OF_MATCH("qcom,hawi-pcie",&qcom_cfg_1_9_0),
 	OF_MATCH("qcom,pcie-ipq4019",&qcom_cfg_2_4_0),
 	OF_MATCH("qcom,pcie-ipq5018",&qcom_cfg_2_9_0),
 	OF_MATCH("qcom,pcie-ipq6018",&qcom_cfg_2_9_0),

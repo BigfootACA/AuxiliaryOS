@@ -37,8 +37,8 @@ static const qcom_dt_expect qcom_dt_expectations[]={
 	{"sm8650",2,2,QCOM_PCIE_1_9_0,4,"qcom,pcie-sm8650",false},
 	{"sm8750",1,1,QCOM_PCIE_1_9_0,2,"qcom,pcie-sm8750",false},
 	{"kaanapali",1,1,QCOM_PCIE_1_9_0,2,"qcom,pcie-sm8550",false},
-	{"maili",0,0,QCOM_PCIE_1_0_0,0,NULL,true},
-	{"hawi",0,0,QCOM_PCIE_1_0_0,0,NULL,true},
+	{"maili",2,1,QCOM_PCIE_1_9_0,2,"qcom,hawi-pcie",true},
+	{"hawi",2,1,QCOM_PCIE_1_9_0,2,"qcom,hawi-pcie",true},
 	{"sc8180x",4,4,QCOM_PCIE_1_9_0,8,"qcom,pcie-sc8180x",false},
 	{"sc8280xp",5,5,QCOM_PCIE_1_21_0,13,"qcom,pcie-sc8280xp",false},
 	{"hamoa",4,4,QCOM_PCIE_1_21_0,16,"qcom,pcie-x1e80100",false},
@@ -98,6 +98,19 @@ static int qcom_dt_phy_resources(fdt tree,int node){
 	return 0;
 }
 
+static int qcom_dt_phy_binding(fdt tree,int node){
+	static const char*const names[]={"aux","cfg_ahb","ref","rchng","pipe","pipediv2"};
+	int length;
+	const void*prop;
+	if(fdt_stringlist_search(tree,node,"reset-names","phy_nocsr")<0)return ENODEV;
+	if(!fdt_getprop(tree,node,"clock-output-names",&length)||length<=0)return ENODEV;
+	prop=fdt_getprop(tree,node,"#clock-cells",&length);
+	if(!prop||length!=sizeof(fdt32_t)||fdt32_to_cpu(*(const fdt32_t*)prop))return EINVAL;
+	for(unsigned i=0;i<ARRAY_SIZE(names);i++)
+		if(fdt_stringlist_search(tree,node,"clock-names",names[i])<0)return ENODEV;
+	return 0;
+}
+
 static void qcom_dt_fixture(const qcom_dt_expect*expect,unsigned*passed,unsigned*failed){
 	void*blob;
 	size_t size;
@@ -132,6 +145,8 @@ static void qcom_dt_fixture(const qcom_dt_expect*expect,unsigned*passed,unsigned
 			phy++;
 			lanes+=(unsigned)cfg->lanes;
 			check(qcom_dt_phy_resources(blob,node)==0,"PHY reg tuple is invalid");
+			if(expect->posted)check(qcom_dt_phy_binding(blob,node)==0,
+				"PHY clock or reset names differ from the driver");
 		}
 	}
 	check(rc==expect->rc_count,"controller count differs from the manifest");
@@ -140,7 +155,6 @@ static void qcom_dt_fixture(const qcom_dt_expect*expect,unsigned*passed,unsigned
 		check(ip==expect->ip,"controller profile differs from the manifest");
 		check(lanes==expect->lanes,"PHY lane sum differs from the manifest");
 	}
-	if(expect->posted)check(!rc&&!phy,"posted baseline remains unmatched until Hawi support lands");
 	free(blob);
 	#undef check
 }
