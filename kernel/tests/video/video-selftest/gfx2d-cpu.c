@@ -6,6 +6,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/cache.h>
 #include<kernel/mm/page.h>
 #include"../../../video/bootlogo/bootlogo-private.h"
 
@@ -98,19 +99,23 @@ static bool device_bytes_equal(
 }
 
 static void test_pixel_device_mapping(void){
-	page*p=alloc_page();
+	page*device_page=alloc_page(),*normal_page=alloc_page();
 	uint8_t source[512],reference[512];
 	memory_map_flags device={.num=MEM_FLAG_RW};
 	memory_map_flags framebuffer={.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED};
 	uint8_t*mapped=NULL,*normal=NULL;
 	bool copied=false,moved=false,filled32=true,filled16=true;
 	bool blended=true,normal_ok=false;
-	if(!p){
-		check(false,"pixel device test allocates a page");
+	if(!device_page||!normal_page){
+		if(device_page)free_page(device_page);
+		if(normal_page)free_page(normal_page);
+		check(false,"pixel device test allocates its alias pages");
 		return;
 	}
 	for(size_t i=0;i<sizeof(source);i++)source[i]=(uint8_t)(i*37U+11U);
-	if((mapped=vmap_phys(page_to_phys(p),PAGE_SIZE,MEM_MMIO,device))){
+	/* Drop any cacheable lines left by earlier use before the aliases exist. */
+	cache_wb_inv_data(page_to_virt(device_page),PAGE_SIZE);
+	if((mapped=vmap_phys(page_to_phys(device_page),PAGE_SIZE,MEM_MMIO,device))){
 		check(
 			!mm_virt_is_normal(mapped,PAGE_SIZE),
 			"an MMIO alias is not Normal memory"
@@ -138,14 +143,18 @@ static void test_pixel_device_mapping(void){
 		blended=device_bytes_equal(mapped+601,reference+1,160);
 		vfree(mapped);
 	}
-	if((normal=vmap_phys(page_to_phys(p),PAGE_SIZE,MEM_RESERVED,framebuffer))){
+	cache_wb_inv_data(page_to_virt(normal_page),PAGE_SIZE);
+	if((normal=vmap_phys(
+		page_to_phys(normal_page),PAGE_SIZE,MEM_RESERVED,framebuffer
+	))){
 		memset(reference,0,sizeof(reference));
 		pixel_copy(normal+1,source+3,257);
 		normal_ok=mm_virt_is_normal(normal,PAGE_SIZE)&&
 			device_bytes_equal(normal+1,source+3,257);
 		vfree(normal);
 	}
-	free_page(p);
+	free_page(device_page);
+	free_page(normal_page);
 	check(copied,"unaligned copy through an MMIO alias uses safe accesses");
 	check(moved,"overlapping moves through an MMIO alias use safe accesses");
 	check(
