@@ -20,6 +20,7 @@ typedef struct phy_configure_opts_hdmi phy_configure_opts_hdmi;
 typedef struct phy_configure_opts_dp phy_configure_opts_dp;
 typedef struct phy_configure_opts_mipi_dphy phy_configure_opts_mipi_dphy;
 typedef struct phy_configure_opts_ufs phy_configure_opts_ufs;
+typedef struct phy_configure_opts_pcie phy_configure_opts_pcie;
 typedef struct phy_hdmi_controller_ops phy_hdmi_controller_ops;
 
 #define PHY_HDMI_MODE_TMDS 0U
@@ -123,6 +124,10 @@ struct phy_configure_opts_mipi_dphy{
 struct phy_configure_opts_ufs{
 	bool set_rx_linecfg;
 	bool rx_linecfg_enabled;
+};
+
+struct phy_configure_opts_pcie{
+	unsigned lanes;
 };
 
 extern int phy_mipi_dphy_get_default_config(uint64_t pixel_clock,unsigned bpp,unsigned lanes,phy_configure_opts_mipi_dphy*config);
