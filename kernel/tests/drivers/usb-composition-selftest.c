@@ -454,7 +454,7 @@ static void test_uas_reset_stop(composition_model*m,usb_function*f,storage_comma
 	dma_addr_t dma=request->request.dma;
 	unsigned resource=ep->resource_index;
 	uintn_t flags=spinlock_lock_irqsave(&m->controller.lock);
-	ep->resource_index=0;
+	ep->resource_index=UINT_MAX;
 	spinlock_unlock_irqrestore(&m->controller.lock,flags);
 	m->require_end=true;
 	int r=usb_composite_set_functions("adb");

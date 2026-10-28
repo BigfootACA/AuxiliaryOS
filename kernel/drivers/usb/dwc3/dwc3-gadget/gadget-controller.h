@@ -56,6 +56,7 @@
 #define DWC3_DGCMD                        0xc714U
 #define DWC3_DALEPENA                     0xc720U
 #define DWC3_DCFG1                        0xc740U
+#define DWC3_GTXFIFOSIZ(n)                (0xc300U+(n)*4U)
 #define DWC3_DEP_BASE(n)                  (0xc800U+(n)*0x10U)
 #define DWC3_DEPCMDPAR2(n)                (DWC3_DEP_BASE(n)+0x00U)
 #define DWC3_DEPCMDPAR1(n)                (DWC3_DEP_BASE(n)+0x04U)
@@ -76,8 +77,13 @@
 #define DWC3_GHWPARAMS3_NUM_EPS(v)        (((v)>>12)&0x3fU)
 #define DWC3_GHWPARAMS3_NUM_IN_EPS(v)     (((v)>>18)&0x1fU)
 #define DWC3_GHWPARAMS6_MDWIDTH(v)        ((v)&(3U<<8))
+#define DWC3_GHWPARAMS1_SPRAM(v)          (((v)>>23)&1U)
+#define DWC3_GHWPARAMS6_RAM0_DEPTH(v)     (((v)>>16)&0xffffU)
 #define DWC3_GHWPARAMS7_RAM2_DEPTH(v)     (((v)>>16)&0xffffU)
+#define DWC3_GHWPARAMS7_RAM1_DEPTH(v)     ((v)&0xffffU)
 #define DWC3_GHWPARAMS9_DEV_MST           BIT(1)
+#define DWC3_GTXFIFOSIZ_TXFDEP(v)         ((v)&0xffffU)
+#define DWC3_GTXFIFOSIZ_TXFSTADDR(v)      ((v)&0xffff0000U)
 
 #define DWC3_GEVNTSIZ_INTMASK             BIT(31)
 #define DWC3_GEVNTSIZ_SIZE(v)             ((v)&0xffffU)
@@ -327,6 +333,7 @@ struct dwc3_ep{
 	bool resource_allocated;
 	bool stream_capable;
 	bool not_ready;
+	bool fifo_resized;
 };
 
 struct dwc3_gadget{
@@ -352,7 +359,10 @@ struct dwc3_gadget{
 	unsigned num_eps;
 	unsigned num_in_eps;
 	unsigned address_width;
+	unsigned last_fifo_depth;
+	unsigned fifo_resized;
 	bool event_fault;
+	bool tx_fifo_resize;
 	usb_speed hardware_max_speed;
 
 	uint8_t*event_buffer;
@@ -436,6 +446,9 @@ extern bool dwc3_valid_id(uint32_t id);
 extern bool dwc3_classic(const dwc3_gadget*g);
 extern bool dwc3_revision_at_least(const dwc3_gadget*g,uint32_t revision);
 extern bool dwc3_gadget_of_bool(device*dev,const char*name);
+extern void dwc3_clear_tx_fifos_locked(dwc3_gadget*g);
+extern int dwc3_resize_tx_fifo_locked(dwc3_ep*ep,const usb_endpoint_descriptor*desc);
+extern void dwc3_state_trace(dwc3_gadget*g,const char*why);
 extern bool dwc3_dma_fits(const dwc3_gadget*g,dma_addr_t dma,size_t size);
 extern uint32_t dwc3_dma_low(dma_addr_t dma);
 extern uint32_t dwc3_dma_high(dma_addr_t dma);

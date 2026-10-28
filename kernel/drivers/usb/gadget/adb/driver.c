@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <kernel/core/log.h>
@@ -15,7 +16,33 @@
 #include <kernel/usb/usb-composite.h>
 #include <kernel/time/timer.h>
 #include <kernel/task/handoff.h>
+#include <kernel/tty/serial.h>
 #include "adb.h"
+
+static void adb_trace(adb_state*state,const char*why,int status,size_t actual){
+	char line[256];
+	int length;
+	if(!state)return;
+		length=snprintf(
+		line,sizeof(line),
+		"adb-state %s cfg=%u spd=%u out=%#x/%u in=%#x/%u pend=%u tx=%u/%u "
+		"rx=%zu/%zu st=%d act=%zu",
+		why,state->configured?1U:0U,(unsigned)state->function->gadget->speed,
+		state->out_descriptor.bEndpointAddress,
+		(unsigned)usb_get_le16(&state->out_descriptor.wMaxPacketSize),
+		state->in_descriptor.bEndpointAddress,
+		(unsigned)usb_get_le16(&state->in_descriptor.wMaxPacketSize),
+		state->out_pending?1U:0U,state->tx_active?1U:0U,state->tx_count,
+		state->rx_received,state->rx_expected,status,actual
+	);
+	if(length<=0)return;
+	log_info("%s",line);
+	if(length<(int)sizeof(line)-1){
+		line[length++]='\n';
+		line[length]=0;
+	}
+	(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
+}
 
 static uint32_t adb_checksum(const void *payload, size_t length)
 {
@@ -224,6 +251,10 @@ static void adb_out_complete(usb_ep *ep, usb_request *request)
 	(void)ep;
 	state->out_completed_ms = timer_read_milliseconds();
 	state->out_pending = false;
+	if(!state->out_reported){
+		state->out_reported = true;
+		adb_trace(state, "out", request->status, request->actual);
+	}
 	complete(&state->rx_ready);
 }
 
@@ -431,22 +462,28 @@ static int adb_set_configuration(usb_function *function, uint8_t configuration)
 	if (unlikely(!state || configuration > 1U))
 		return EINVAL;
 	r = adb_disable(state);
+	if (!configuration) {
+		adb_trace(state, "deconfig", r, 0);
+		return r;
+	}
 	if (r)
 		return r;
-	if (!configuration)
-		return 0;
 	adb_prepare_endpoints(state, function->gadget->speed);
 	r = usb_ep_enable(function->endpoints[0], &state->out_descriptor, NULL);
-	if (r)
+	if (r) {
+		adb_trace(state, "config-fail", r, 0);
 		return r;
+	}
 	r = usb_ep_enable(function->endpoints[1], &state->in_descriptor, NULL);
 	if (r) {
 		(void)usb_ep_disable(function->endpoints[0]);
+		adb_trace(state, "config-fail", r, 0);
 		return r;
 	}
 	completion_reinit(&state->rx_ready);
 	state->resync = false;
 	state->out_pending = false;
+	state->out_reported = false;
 	state->out_completed_ms = 0;
 	state->configured = true;
 	state->daemon = task_create_kernel_ex("adbd", adb_daemon, state,
@@ -464,9 +501,11 @@ static int adb_set_configuration(usb_function *function, uint8_t configuration)
 	r = adb_queue_out(state);
 	if (r) {
 fail_start:
+		adb_trace(state, "config-fail", r, 0);
 		(void)adb_disable(state);
 		return r;
 	}
+	adb_trace(state, "config", 0, 0);
 	return 0;
 }
 

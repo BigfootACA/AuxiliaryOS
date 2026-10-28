@@ -47,6 +47,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			g->setup_generation++;
 			g->pending_test_mode_valid=false;
 			callbacks|=DWC3_CALLBACK_DISCONNECT;
+			dwc3_state_trace(g,"disconnect");
 			break;
 		}
 		case DWC3_DEVICE_EVENT_RESET:{
@@ -84,6 +85,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 				callbacks|=DWC3_CALLBACK_RESET;
 				g->connected=true;
 			}
+			dwc3_state_trace(g,r?"reset-fail":"reset");
 			break;
 		}
 		case DWC3_DEVICE_EVENT_CONNECT_DONE:{
@@ -109,6 +111,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 				g->eps[0].ep.maxpacket=g->eps[1].ep.maxpacket=packet;
 				g->connected=true;
 			}else g->connected=false;
+			dwc3_state_trace(g,r?"conndone-fail":"conndone");
 			break;
 		}
 		case DWC3_DEVICE_EVENT_LINK_STATUS:{

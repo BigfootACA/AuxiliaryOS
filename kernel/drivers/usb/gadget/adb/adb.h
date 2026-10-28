@@ -116,6 +116,7 @@ struct adb_state {
 	bool resync;
 	/* The OUT request is owned by the controller until it completes. */
 	bool out_pending;
+	bool out_reported;
 	uint64_t out_completed_ms;
 };
 

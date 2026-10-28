@@ -49,6 +49,7 @@ int dwc3_gadget_activate(dwc3_gadget*g){
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	dev_verbose(g->dev,"DWC3 gadget activation: DCFG programmed, configure endpoints");
 	flags=spinlock_lock_irqsave(&g->lock);
+	dwc3_clear_tx_fifos_locked(g);
 	r=dwc3_configure_endpoints_locked(g);
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	if(r)goto fail;

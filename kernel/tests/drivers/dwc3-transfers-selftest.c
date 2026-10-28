@@ -251,6 +251,65 @@ static void config_events(struct transfer_fixture *fixture, unsigned int type,
 	g->mst_capable = false;
 }
 
+static void fifo_resize(struct transfer_fixture *fixture)
+{
+	dwc3_gadget *g = &fixture->gadget;
+	dwc3_ep *ep = prepare(fixture, USB_ENDPOINT_XFER_BULK, true, 24, false, false);
+	usb_endpoint_descriptor descriptor = {
+		.bmAttributes = USB_ENDPOINT_XFER_BULK,
+		.wMaxPacketSize = 512,
+	};
+	uint32_t fifo;
+
+	g->tx_fifo_resize = true;
+	g->num_in_eps = 1;
+	g->hwparams0 = 64U << 8;
+	g->hwparams7 = 4096U;
+	dwc3_writel(g, DWC3_GTXFIFOSIZ(0), 32U);
+	dwc3_clear_tx_fifos_locked(g);
+	check(g->last_fifo_depth == 32U && !g->fifo_resized && !ep->fifo_resized,
+	      "reset TX FIFO allocation from the EP0 depth");
+	check(!dwc3_resize_tx_fifo_locked(ep, &descriptor),
+	      "allocate a bulk IN FIFO when the device tree requests resizing");
+	fifo = dwc3_readl(g, DWC3_GTXFIFOSIZ(1));
+	check((fifo & 0xffffU) > 130U && (fifo >> 16) == 32U &&
+	      ep->fifo_resized && g->fifo_resized,
+	      "program a two-packet FIFO after the EP0 allocation");
+	dwc3_writel(g, DWC3_GTXFIFOSIZ(1), TEST_COMMAND_SENTINEL);
+	check(!dwc3_resize_tx_fifo_locked(ep, &descriptor) &&
+	      dwc3_readl(g, DWC3_GTXFIFOSIZ(1)) == TEST_COMMAND_SENTINEL,
+	      "do not resize an endpoint FIFO twice");
+	dwc3_clear_tx_fifos_locked(g);
+	check(!dwc3_readl(g, DWC3_GTXFIFOSIZ(1)) && !ep->fifo_resized,
+	      "clear endpoint FIFOs and their resize state on controller reset");
+	g->tx_fifo_resize = false;
+}
+
+static void command_completion(dwc3_gadget *g, unsigned int offset, uint32_t value)
+{
+	if ((offset == DWC3_DEPCMD(2) || offset == DWC3_DEPCMD(3)) &&
+	    (value & DWC3_DEPCMD_CMDACT))
+		value &= ~DWC3_DEPCMD_CMDACT;
+	mmio_write32(g->base + offset, value);
+}
+
+static void zero_resource(struct transfer_fixture *fixture)
+{
+	dwc3_gadget *g = &fixture->gadget;
+	dwc3_ep *ep = prepare(fixture, USB_ENDPOINT_XFER_BULK, false, 24, false, false);
+	int r;
+
+	ep->hw_enabled = true;
+	g->write_reg = command_completion;
+	r = dwc3_start_request_locked(ep, &fixture->request);
+	check(!r && ep->active == &fixture->request && ep->transfer_started &&
+	      !ep->resource_index,
+	      "accept a completed StartTransfer whose first resource index is zero");
+	check(!dwc3_end_transfer_locked(ep, true) && !ep->transfer_started,
+	      "use resource index zero for the matching EndTransfer");
+	g->write_reg = NULL;
+}
+
 static bool wait_for_position(dwc3_gadget *g, unsigned int position)
 {
 	uint64_t deadline = timer_read_milliseconds() + 1000;
@@ -650,6 +709,8 @@ static int dwc3_transfers_selftest(void)
 	g->num_eps = 4;
 	g->eps[0].gadget = g;
 	g->gadget.speed = USB_SPEED_HIGH;
+	fifo_resize(fixture);
+	zero_resource(fixture);
 	spinlock_init(&g->lock);
 	spinlock_init(&g->event_lock);
 	g->event_ready = (completion)completion_initiator("dwc3-transfer-test");

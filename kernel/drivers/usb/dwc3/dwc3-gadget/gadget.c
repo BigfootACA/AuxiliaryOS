@@ -1,5 +1,6 @@
 #define TAG "dwc3-gadget"
 #include"gadget-controller.h"
+#include<kernel/tty/serial.h>
 
 static uint32_t dwc3_set_run_stop_locked(dwc3_gadget*g,bool run){
 	uint32_t dctl;
@@ -157,6 +158,7 @@ static int dwc3_restart_locked(dwc3_gadget*g){
 	spinlock_unlock(&g->event_lock);
 	for(unsigned i=0;i<g->num_eps;i++)g->eps[i].hw_enabled=false;
 	dwc3_program_dcfg_locked(g);
+	dwc3_clear_tx_fifos_locked(g);
 	r=dwc3_configure_endpoints_locked(g);
 	if(!r)g->needs_restart=false;
 	return r;
@@ -367,6 +369,103 @@ void dwc3_program_dcfg_locked(dwc3_gadget*g){
 		dwc3_writel(g,DWC3_DCFG1,dwc3_readl(g,DWC3_DCFG1)&~DWC3_DCFG1_DIS_MST_ENH);
 }
 
+static unsigned dwc3_fifo_depth(const dwc3_gadget*g,uint32_t value){
+	return dwc3_classic(g)?DWC3_GTXFIFOSIZ_TXFDEP(value):
+		(value&0x7fffU);
+}
+
+void dwc3_clear_tx_fifos_locked(dwc3_gadget*g){
+	if(!g->tx_fifo_resize)return;
+	g->last_fifo_depth=dwc3_fifo_depth(g,dwc3_readl(g,DWC3_GTXFIFOSIZ(0)));
+	g->fifo_resized=0;
+	for(unsigned physical=3;physical<g->num_eps;physical+=2){
+		if(!dwc3_offset_valid(g,DWC3_GTXFIFOSIZ(physical>>1)))continue;
+		dwc3_writel(g,DWC3_GTXFIFOSIZ(physical>>1),0);
+		g->eps[physical].fifo_resized=false;
+	}
+}
+
+static unsigned dwc3_tx_fifo_size(const dwc3_gadget*g,unsigned mdwidth,unsigned mult){
+	if(dwc3_classic(g)&&g->revision<0x290aU)return mult*(1024U/mdwidth)+1U;
+	return mult*((1024U+mdwidth)/mdwidth+1U)+1U;
+}
+
+int dwc3_resize_tx_fifo_locked(dwc3_ep*ep,const usb_endpoint_descriptor*desc){
+	dwc3_gadget*g=ep->gadget;
+	unsigned mdwidth,fifo,start,ram_depth,min_depth,remaining,fifo_size,depth;
+	unsigned num_fifos=1,num_in_ep,type;
+	uint32_t value;
+	if(!g->tx_fifo_resize||!ep->direction_in||ep->physical<=1U||ep->fifo_resized)return 0;
+	type=desc->bmAttributes&USB_ENDPOINT_XFERTYPE_MASK;
+	if(type!=USB_ENDPOINT_XFER_BULK&&type!=USB_ENDPOINT_XFER_ISOC)return 0;
+	mdwidth=DWC3_GHWPARAMS0_MDWIDTH(g->hwparams0);
+	if(((g->snpsid&DWC3_GSNPSID_MASK)>>16)==0x3332U)
+		mdwidth+=DWC3_GHWPARAMS6_MDWIDTH(g->hwparams6);
+	mdwidth>>=3;
+	if(!mdwidth)return 0;
+	ram_depth=DWC3_GHWPARAMS1_SPRAM(g->hwparams1)?
+		DWC3_GHWPARAMS6_RAM0_DEPTH(g->hwparams6):
+		DWC3_GHWPARAMS7_RAM1_DEPTH(g->hwparams7);
+	start=DWC3_GTXFIFOSIZ_TXFSTADDR(dwc3_readl(g,DWC3_GTXFIFOSIZ(0)));
+	if(DWC3_GHWPARAMS1_SPRAM(g->hwparams1))ram_depth-=start>>16;
+	if(g->gadget.speed>=USB_SPEED_SUPER&&(type==USB_ENDPOINT_XFER_BULK||type==USB_ENDPOINT_XFER_ISOC))
+		num_fifos=MIN((unsigned)ep->desired_burst,6U);
+	else if(g->gadget.speed>=USB_SPEED_HIGH&&type==USB_ENDPOINT_XFER_ISOC)
+		num_fifos=MIN(ep->desired_mult,6U);
+	else if(type==USB_ENDPOINT_XFER_BULK)num_fifos=2;
+	if(!num_fifos)num_fifos=1;
+	fifo=dwc3_tx_fifo_size(g,mdwidth,1);
+	num_in_ep=g->num_in_eps>g->fifo_resized?g->num_in_eps-g->fifo_resized:1U;
+	min_depth=num_in_ep*(fifo+1U);
+	remaining=ram_depth>min_depth+g->last_fifo_depth?
+		ram_depth-min_depth-g->last_fifo_depth:0;
+	fifo_size=(num_fifos-1U)*fifo;
+	if(remaining<fifo_size)fifo_size=remaining;
+	fifo_size+=fifo+1U;
+	value=fifo_size|(start+(g->last_fifo_depth<<16));
+	depth=dwc3_fifo_depth(g,value);
+	if(!depth||g->last_fifo_depth+depth>=ram_depth)RET(ENOSPC);
+	dwc3_writel(g,DWC3_GTXFIFOSIZ(ep->physical>>1),value);
+	g->last_fifo_depth+=depth;
+	g->fifo_resized++;
+	ep->fifo_resized=true;
+	return 0;
+}
+
+void dwc3_state_trace(dwc3_gadget*g,const char*why){
+	char line[288];
+	uint32_t dctl,dsts,phy,gtx0,gtx1;
+	unsigned e1,e2,cmd1,cmd2;
+	int length;
+	if(!g)return;
+	dctl=dwc3_readl(g,DWC3_DCTL);
+	dsts=dwc3_readl(g,DWC3_DSTS);
+	phy=dwc3_readl(g,DWC3_GUSB2PHYCFG(0));
+	gtx0=dwc3_readl(g,DWC3_GTXFIFOSIZ(0));
+	gtx1=dwc3_readl(g,DWC3_GTXFIFOSIZ(1));
+	cmd1=g->num_eps>2U?dwc3_readl(g,DWC3_DEPCMD(2)):0;
+	cmd2=g->num_eps>3U?dwc3_readl(g,DWC3_DEPCMD(3)):0;
+	e1=g->eps[2].configured?1U:0U;
+	e1=(e1<<1)|(g->eps[2].hw_enabled?1U:0U);
+	e1=(e1<<1)|(g->eps[2].transfer_started?1U:0U);
+	e2=g->eps[3].configured?1U:0U;
+	e2=(e2<<1)|(g->eps[3].hw_enabled?1U:0U);
+	e2=(e2<<1)|(g->eps[3].transfer_started?1U:0U);
+	length=snprintf(line,sizeof(line),
+		"usb-state %s run=%u conn=%u sus=%u spd=%u dctl=%08x dsts=%08x phy=%08x "
+		"e2=%u/r%u e3=%u/r%u d2=%08x d3=%08x gtx=%08x,%08x",
+		why,g->running?1U:0U,g->connected?1U:0U,g->suspended?1U:0U,
+		(unsigned)g->gadget.speed,dctl,dsts,phy,e1,
+		g->eps[2].resource_index,cmd1,e2,g->eps[3].resource_index,cmd2,gtx0,gtx1);
+	if(length<=0)return;
+	dev_info(g->dev,"%s",line);
+	if(length<(int)sizeof(line)-1){
+		line[length++]='\n';
+		line[length]=0;
+	}
+	(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
+}
+
 int dwc3_configure_endpoints_locked(dwc3_gadget*g){
 	usb_endpoint_descriptor descriptor={
 		.bLength=sizeof(descriptor),
@@ -555,6 +654,7 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 	g->usb2_lpm_disabled=dwc3_gadget_of_bool(dev,"snps,usb2-gadget-lpm-disable");
 	g->dis_metastability=dwc3_gadget_of_bool(dev,"snps,dis-metastability-quirk")||
 		dwc3_gadget_of_bool(dev,"snps,dis_metastability_quirk");
+	g->tx_fifo_resize=dwc3_gadget_of_bool(dev,"tx-fifo-resize");
 	g->mst_capable=((g->snpsid&DWC3_GSNPSID_MASK)>>16)==0x3332U&&
 		dwc3_offset_valid(g,DWC3_GHWPARAMS9)&&
 		(dwc3_readl(g,DWC3_GHWPARAMS9)&DWC3_GHWPARAMS9_DEV_MST);

@@ -167,10 +167,6 @@ complete:
 	if(r)dwc3_record_command_failure_locked(g,ep,command,parameter0,parameter1,parameter2,value,r);
 	if(!r&&opcode==DWC3_DEPCMD_STARTTRANSFER){
 		ep->resource_index=DWC3_DEPCMD_GET_RSC_IDX(value);
-		if(!ep->resource_index&&ep->physical!=0U){
-			r=EIO;
-			dwc3_record_command_failure_locked(g,ep,command,parameter0,parameter1,parameter2,value,r);
-		}
 	}
 out:
 	if (opcode == DWC3_DEPCMD_ENDTRANSFER)
@@ -294,6 +290,8 @@ int dwc3_hw_enable_ep_locked(
 	}
 	if(stream_bits)parameter1|=DWC3_DEPCFG_STREAM_CAPABLE|
 		DWC3_DEPCFG_XFER_COMPLETE_EN|DWC3_DEPCFG_STREAM_EVENT_EN;
+	if(comp_desc)ep->desired_burst=comp_desc->bMaxBurst;
+	if((r=dwc3_resize_tx_fifo_locked(ep,desc))!=0)return r;
 	if((r=dwc3_dep_command_locked(ep,DWC3_DEPCMD_SETEPCONFIG,parameter0,parameter1,0))!=0)return r;
 	if((r=dwc3_set_transfer_resource_locked(ep))!=0)return r;
 	dwc3_writel(g,DWC3_DALEPENA,dwc3_readl(g,DWC3_DALEPENA)|DWC3_DALEPENA_EP(ep->physical));
@@ -318,7 +316,7 @@ int dwc3_end_transfer_locked(dwc3_ep*ep,bool force){
 	uint32_t command;
 	int r;
 	if(!ep->transfer_started)return 0;
-	if(!ep->resource_index&&ep->physical!=0U)RET(EIO);
+	if(ep->resource_index==UINT_MAX)RET(EIO);
 	/* Finish synchronously before callbacks can reuse the transfer resource. */
 	command = DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_PARAM(ep->resource_index);
 	if(force)command|=DWC3_DEPCMD_HIPRI_FORCERM;
