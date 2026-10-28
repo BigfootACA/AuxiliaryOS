@@ -146,6 +146,42 @@ static int storage_readonly_selftest(void){
 	q->utrd=(void*)descriptors,q->request=descriptors+QCOM_UFS_UCD_OFFSET;
 	q->prd=(void*)(q->request+QCOM_UFS_PRDT_OFFSET);
 	q->bounce=f->buffer,q->bounce_dma=0x200000,q->hci_version=0x400;
+	static const struct{uint8_t op,idn,index;} queries[]={
+		{UFS_QUERY_SET_FLAG,UFS_QUERY_FDEVICEINIT,0},
+		{UFS_QUERY_READ_FLAG,UFS_QUERY_FDEVICEINIT,0},
+		{UFS_QUERY_READ_DESC,UFS_DESC_IDN_DEVICE,0},
+		{UFS_QUERY_READ_DESC,UFS_DESC_IDN_STRING,1},
+	};
+	for(unsigned mcq=0;mcq<2;mcq++)for(unsigned i=0;i<=ARRAY_SIZE(queries);i++){
+		blk_readonly_init(&q->readonly);q->readonly_log_start=log_stored_bytes();q->mcq_enabled=mcq;
+		memzero(q->request,QCOM_UFS_UPIU_SIZE);
+		if(i<ARRAY_SIZE(queries)){
+			if(queries[i].op==UFS_QUERY_READ_DESC){
+				q->request[0]=UFS_UPIU_QUERY_REQ,q->request[5]=UFS_QUERY_FUNC_READ;
+				q->request[12]=queries[i].op,q->request[13]=queries[i].idn,q->request[14]=queries[i].index;
+				q->request[19]=UFS_DESC_MAX_SIZE;
+			}else check(!qcom_ufs_prepare_query_flag(q->request,queries[i].op),"build actual fDeviceInit startup query");
+		}
+		check(!qcom_ufs_prepare_utrd(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL),
+			"encode baseline management descriptor");
+		check(!qcom_ufs_readonly_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)&&
+			!blk_readonly_stopped(&q->readonly),"NOP and startup queries pass both guarded submission paths");
+	}
+	for(unsigned op=0;op<256;op++){
+		if(op==UFS_QUERY_READ_DESC||op==UFS_QUERY_READ_FLAG||op==UFS_QUERY_SET_FLAG)continue;
+		blk_readonly_init(&q->readonly);q->readonly_log_start=log_stored_bytes();
+		check(!qcom_ufs_prepare_query_flag(q->request,UFS_QUERY_SET_FLAG),"prepare disallowed query fixture");
+		q->request[12]=op;
+		check(qcom_ufs_readonly_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)==EROFS&&
+			blk_readonly_stopped(&q->readonly),"attribute descriptor and other unsupported query operations stop");
+	}
+	for(unsigned idn=0;idn<256;idn++)if(idn!=UFS_QUERY_FDEVICEINIT){
+		blk_readonly_init(&q->readonly);q->readonly_log_start=log_stored_bytes();
+		check(!qcom_ufs_prepare_query_flag(q->request,UFS_QUERY_SET_FLAG),"prepare disallowed flag fixture");
+		q->request[13]=idn;
+		check(qcom_ufs_readonly_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)==EROFS,
+			"startup permission does not allow setting another flag");
+	}
 	scsi_device device={.lun=0,.sector_size=4096};
 	scsi_command c={.device=&device,.cdb_len=10,.direction=SCSI_DATA_FROM_DEVICE,.data=f->buffer,.data_len=4096};
 	c.cdb[0]=0x28,c.cdb[8]=1;
