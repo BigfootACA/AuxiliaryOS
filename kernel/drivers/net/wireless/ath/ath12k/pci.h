@@ -42,7 +42,7 @@ extern int ath12k_pci_start(struct ath12k_pci*ar);
 extern int ath12k_pci_mhi_reset(mhi_controller*c);
 
 struct ath12k_pci_snapshot{
-	uint32_t mhi[9],command,link,window;
+	uint32_t mhi[12],command,link,window;
 	uint16_t msi;
 	unsigned mapped;
 	int command_error,link_error,msi_error;

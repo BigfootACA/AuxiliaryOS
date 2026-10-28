@@ -32,6 +32,9 @@ void ath12k_pci_snapshot(struct ath12k_pci*ar,struct ath12k_pci_snapshot*s){
 		raw_mhi(ar,s,6,bhi+0x28);
 		raw_mhi(ar,s,7,bhi+0x2c);
 		raw_mhi(ar,s,8,bhi+0x30);
+		raw_mhi(ar,s,9,bhi+0x34);
+		raw_mhi(ar,s,10,bhi+0x38);
+		raw_mhi(ar,s,11,bhi+0x3c);
 	}
 	if(ar->bar&&ar->hw&&ar->bar_size>=4&&ar->hw->window_reg<=ar->bar_size-4)
 		s->window=mmio_read32(ar->bar+ar->hw->window_reg);
@@ -46,6 +49,6 @@ void ath12k_pci_diagnose(struct ath12k_pci*ar){
 		s.command,s.command_error,s.link,s.link_error,s.msi,s.msi_error,s.window);
 	dev_info(ar->mhi.cntrl_dev,"ath12k MHI raw: MHIREGLEN 0x%08x MHIVER 0x%08x MHICTRL 0x%08x MHISTATUS 0x%08x",
 		s.mhi[0],s.mhi[1],s.mhi[2],s.mhi[3]);
-	dev_info(ar->mhi.cntrl_dev,"ath12k BHI raw: BHIOFF 0x%08x BHIEOFF 0x%08x BHI_EXECENV 0x%08x BHI_STATUS 0x%08x BHI_ERRCODE 0x%08x, mapped 0x%03x",
-		s.mhi[4],s.mhi[5],s.mhi[6],s.mhi[7],s.mhi[8],s.mapped);
+	dev_info(ar->mhi.cntrl_dev,"ath12k BHI raw: BHIOFF 0x%08x BHIEOFF 0x%08x BHI_EXECENV 0x%08x BHI_STATUS 0x%08x BHI_ERRCODE 0x%08x ERRDBG %08x/%08x/%08x, mapped 0x%03x",
+		s.mhi[4],s.mhi[5],s.mhi[6],s.mhi[7],s.mhi[8],s.mhi[9],s.mhi[10],s.mhi[11],s.mapped);
 }
