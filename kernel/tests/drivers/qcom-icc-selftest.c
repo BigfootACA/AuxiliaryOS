@@ -2,9 +2,12 @@
 
 #include"../../drivers/soc/interconnect/qcom/icc-rpmh/icc-rpmh.h"
 #include"../../drivers/soc/interconnect/qcom/kaanapali-data.h"
+#include"../../drivers/soc/qcom/rpmh-rsc/rpmh-rsc.h"
 #include<errno.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
+
+#define ICC_TEST_RSC_SIZE 4096U
 
 static bool qcom_icc_has_id(const qcom_icc_id_map*map,size_t count,uint16_t id,uint16_t node){
 	size_t low=0,high=count;
@@ -162,6 +165,399 @@ static void qcom_icc_voter_fixture(unsigned*passed,unsigned*failed){
 	#undef check
 }
 
+static void qcom_icc_test_check(
+	unsigned*passed,unsigned*failed,bool success,const char*what
+){
+	if(success){
+		(*passed)++;
+		log_debug("pass: %s",what);
+	}else{
+		(*failed)++;
+		log_error("FAIL: %s",what);
+	}
+}
+
+static qcom_icc_node*qcom_icc_test_node(const char*name,size_t links){
+	qcom_icc_node*node=zalloc(sizeof(*node)+links*sizeof(*node->link_nodes));
+	if(!node)return NULL;
+	node->name=name;
+	node->channels=1;
+	node->buswidth=1;
+	node->num_links=links;
+	return node;
+}
+
+static qcom_icc_bcm*qcom_icc_test_bcm(const char*name,size_t nodes){
+	qcom_icc_bcm*bcm=zalloc(sizeof(*bcm)+nodes*sizeof(*bcm->nodes));
+	if(!bcm)return NULL;
+	bcm->name=name;
+	bcm->num_nodes=nodes;
+	bcm->aux_data=(bcm_db){.unit=1000,.width=1};
+	bcm->vote_scale=1000;
+	bcm->initialized=true;
+	return bcm;
+}
+
+static void qcom_icc_aggregate_test(unsigned*passed,unsigned*failed){
+	qcom_icc_node*first=qcom_icc_test_node("first",0);
+	qcom_icc_node*second=qcom_icc_test_node("second",0);
+	qcom_icc_node*nodes[]={first,second};
+	qcom_icc_node*desc_nodes[]={nodes[0],nodes[1]};
+	qcom_icc_desc desc={.nodes=desc_nodes,.num_nodes=ARRAY_SIZE(desc_nodes)};
+	qcom_icc_provider provider={.desc=&desc};
+	qcom_icc_node*request_nodes[]={first};
+	qcom_icc_request one={
+		.nodes=request_nodes,.num_nodes=1,
+		.average=100,.peak=500,.tag=QCOM_ICC_TAG_ALWAYS,
+	};
+	qcom_icc_request two={
+		.nodes=request_nodes,.num_nodes=1,
+		.average=200,.peak=400,.tag=QCOM_ICC_TAG_ALWAYS,
+	};
+	if(!first||!second){
+		qcom_icc_test_check(passed,failed,false,"allocate aggregation nodes");
+		free(first);
+		free(second);
+		return;
+	}
+	one.next=&two;
+	qcom_aggregate(&provider,&one);
+	qcom_icc_test_check(passed,failed,
+		first->sum_avg[QCOM_ICC_BUCKET_AMC]==300&&
+		first->max_peak[QCOM_ICC_BUCKET_AMC]==500&&
+		first->sum_avg[QCOM_ICC_BUCKET_WAKE]==300&&
+		first->sum_avg[QCOM_ICC_BUCKET_SLEEP]==300,
+		"aggregate average bandwidth and preserve peak bandwidth");
+	one.next=NULL;
+	qcom_aggregate(&provider,&two);
+	qcom_icc_test_check(passed,failed,
+		first->sum_avg[QCOM_ICC_BUCKET_AMC]==200&&
+		first->max_peak[QCOM_ICC_BUCKET_AMC]==400,
+		"drop a released request from the aggregate");
+	two.tag=QCOM_ICC_TAG_WAKE;
+	qcom_aggregate(&provider,&two);
+	qcom_icc_test_check(passed,failed,
+		first->sum_avg[QCOM_ICC_BUCKET_AMC]==0&&
+		first->sum_avg[QCOM_ICC_BUCKET_WAKE]==200&&
+		first->sum_avg[QCOM_ICC_BUCKET_SLEEP]==0,
+		"route each tag to only its requested buckets");
+	two.tag=QCOM_ICC_TAG_AMC|QCOM_ICC_TAG_PERF_MODE;
+	qcom_aggregate(&provider,&two);
+	qcom_icc_test_check(passed,failed,
+		first->perf_mode[QCOM_ICC_BUCKET_AMC]&&
+		!first->perf_mode[QCOM_ICC_BUCKET_WAKE]&&
+		!first->perf_mode[QCOM_ICC_BUCKET_SLEEP],
+		"aggregate the performance-mode flag by bucket");
+	first->boot_hold=true;
+	qcom_aggregate(&provider,NULL);
+	qcom_icc_test_check(passed,failed,
+		first->sum_avg[QCOM_ICC_BUCKET_SLEEP]==QCOM_ICC_BOOT_BW&&
+		second->sum_avg[QCOM_ICC_BUCKET_SLEEP]==0,
+		"hold only boot-held nodes at the firmware bandwidth");
+	free(first);
+	free(second);
+}
+
+static void qcom_icc_bcm_test(unsigned*passed,unsigned*failed){
+	qcom_icc_node*first=qcom_icc_test_node("first",0);
+	qcom_icc_node*second=qcom_icc_test_node("second",0);
+	qcom_icc_bcm*bcm=qcom_icc_test_bcm("bcm",2);
+	if(!first||!second||!bcm){
+		qcom_icc_test_check(passed,failed,false,"allocate BCM fixture");
+		goto done;
+	}
+	first->sum_avg[QCOM_ICC_BUCKET_AMC]=300;
+	first->max_peak[QCOM_ICC_BUCKET_AMC]=500;
+	second->sum_avg[QCOM_ICC_BUCKET_AMC]=200;
+	second->max_peak[QCOM_ICC_BUCKET_AMC]=400;
+	bcm->nodes[0]=first;
+	bcm->nodes[1]=second;
+	qcom_icc_test_check(passed,failed,
+		qcom_bcm_calculate(bcm)==0&&
+		bcm->vote_x[QCOM_ICC_BUCKET_AMC]==300&&
+		bcm->vote_y[QCOM_ICC_BUCKET_AMC]==500,
+		"calculate BCM votes from the largest node aggregate");
+	qcom_icc_test_check(passed,failed,
+		qcom_bcm_command_data(bcm,QCOM_ICC_BUCKET_AMC,true)==
+		(0x60000000U|(300U<<14)|500U),
+		"encode BCM state, commit, average and peak in TCS data");
+	first->perf_mode[QCOM_ICC_BUCKET_AMC]=true;
+	bcm->enable_mask=0x40;
+	bcm->perf_mode_mask=0x8;
+	qcom_icc_test_check(passed,failed,
+		qcom_bcm_calculate(bcm)==0&&
+		bcm->vote_x[QCOM_ICC_BUCKET_AMC]==0&&
+		bcm->vote_y[QCOM_ICC_BUCKET_AMC]==0x48,
+		"apply the enable and performance masks to BCM votes");
+	bcm->enable_mask=0;
+	bcm->keepalive=true;
+	memzero(first->sum_avg,sizeof(first->sum_avg));
+	memzero(second->sum_avg,sizeof(second->sum_avg));
+	memzero(first->max_peak,sizeof(first->max_peak));
+	memzero(second->max_peak,sizeof(second->max_peak));
+	first->perf_mode[QCOM_ICC_BUCKET_AMC]=false;
+	qcom_icc_test_check(passed,failed,
+		qcom_bcm_calculate(bcm)==0&&
+		bcm->vote_x[QCOM_ICC_BUCKET_AMC]==1&&
+		bcm->vote_y[QCOM_ICC_BUCKET_AMC]==1&&
+		bcm->vote_x[QCOM_ICC_BUCKET_WAKE]==1&&
+		bcm->vote_y[QCOM_ICC_BUCKET_WAKE]==1,
+		"keep an idle BCM alive in the active and wake buckets");
+	done:
+	free(bcm);
+	free(first);
+	free(second);
+}
+
+static void qcom_icc_qos_test(unsigned*passed,unsigned*failed){
+	static const uint32_t offsets[]={0};
+	qcom_icc_qosbox qos={
+		.prio=5,.urg_fwd=true,.prio_fwd_disable=true,
+		.num_ports=1,.port_offsets={0},
+	};
+	qcom_icc_node node={.name="qos",.qosbox=&qos};
+	qcom_icc_node*node_list[]={&node};
+	const regmap_config config={
+		.reg_bits=32,.val_bits=32,.reg_stride=4,.max_register=0x40,
+	};
+	qcom_icc_desc desc={
+		.nodes=node_list,.num_nodes=1,.config=&config,
+	};
+	uint32_t registers[16]={0};
+	fdt tree=zalloc(1024);
+	device_mem resource={
+		.base=(uintptr_t)registers,.real=(uintptr_t)registers,
+		.length=sizeof(registers),
+	};
+	device dev={.res=&resource};
+	qcom_icc_provider provider={.dev=&dev,.desc=&desc};
+	int r;
+	(void)offsets;
+	if(!tree||fdt_create_empty_tree(tree,1024)){
+		qcom_icc_test_check(passed,failed,false,"build the QoS fixture DT");
+		goto done;
+	}
+	dev.of=(of_node){.fdt=&tree,.node=0};
+	r=qcom_qos_configure(&provider);
+	qcom_icc_test_check(passed,failed,
+		r==0&&provider.regmap_owned&&
+		(registers[2]&0x1000000U)&&
+		(registers[2]&0x70U)==0x50U&&
+		(registers[2]&0x8U),
+		"program priority, urgency and forwarding into QoS registers");
+	qcom_qos_release(&provider);
+	qcom_icc_test_check(passed,failed,
+		!provider.regmap&&!provider.regmap_owned,
+		"release the provider-owned QoS register map");
+	desc.qos_requires_clocks=true;
+	qcom_icc_test_check(passed,failed,
+		qcom_qos_configure(&provider)==EINVAL&&!provider.regmap,
+		"reject required QoS clocks that are absent");
+	done:
+	qcom_qos_release(&provider);
+	free(tree);
+}
+
+static void qcom_icc_test_rsc_init(
+	rpmh_rsc*rsc,device*dev,uint8_t*registers
+){
+	*rsc=(rpmh_rsc){
+		.dev=dev,.base=registers,.tcs_base=registers,
+		.size=ICC_TEST_RSC_SIZE,.tcs_size=ICC_TEST_RSC_SIZE,
+		.registers=&rpmh_layout_v3,.tcs_stride=rpmh_layout_v3.tcs_stride,
+		.groups[RPMH_SLEEP_TCS]={
+			.type=RPMH_SLEEP_TCS,.offset=0,.count=1,
+			.commands_per_tcs=RPMH_MAX_COMMANDS,
+		},
+		.groups[RPMH_WAKE_TCS]={
+			.type=RPMH_WAKE_TCS,.offset=1,.count=1,
+			.commands_per_tcs=RPMH_MAX_COMMANDS,
+		},
+		.groups[RPMH_ACTIVE_TCS]={
+			.type=RPMH_ACTIVE_TCS,.offset=2,.count=1,
+			.commands_per_tcs=RPMH_MAX_COMMANDS,
+		},
+	};
+	spinlock_init(&rsc->lock);
+}
+
+static bool qcom_icc_test_vote(
+	rpmh_rsc*rsc,unsigned state,uint32_t address,uint32_t data
+){
+	rpmh_tcs_group*group=&rsc->groups[state];
+	for(unsigned i=0;i<group->count*group->commands_per_tcs;i++){
+		unsigned tcs=group->offset+i/group->commands_per_tcs;
+		unsigned command=i%group->commands_per_tcs;
+		uint8_t*slot=rsc->base+rsc->tcs_stride*tcs+
+			rpmh_layout_v3.command_stride*command;
+		if(mmio_read32(slot+rpmh_layout_v3.command_address)==address&&
+			mmio_read32(slot+rpmh_layout_v3.command_data)==data)
+			return true;
+	}
+	return false;
+}
+
+static void qcom_icc_provider_test(unsigned*passed,unsigned*failed){
+	fdt tree=zalloc(4096);
+	uint8_t*registers=zalloc(ICC_TEST_RSC_SIZE);
+	qcom_icc_node*source=qcom_icc_test_node("source",1);
+	qcom_icc_node*destination=qcom_icc_test_node("destination",0);
+	qcom_icc_bcm*bcm=qcom_icc_test_bcm("bcm",1);
+	qcom_icc_node*desc_nodes[]={source,destination};
+	qcom_icc_bcm*desc_bcms[]={bcm};
+	qcom_icc_desc desc={
+		.nodes=desc_nodes,.num_nodes=ARRAY_SIZE(desc_nodes),
+		.bcms=desc_bcms,.num_bcms=ARRAY_SIZE(desc_bcms),
+	};
+	qcom_icc_provider provider={.desc=&desc};
+	qcom_icc_provider*saved_providers=qcom_providers;
+	qcom_icc_request*saved_requests=qcom_requests;
+	device controller={0},voter_dev={0},provider_dev={0};
+	rpmh_rsc rsc={0};
+	bcm_voter*voter=NULL;
+	icc_endpoint source_endpoint={0},destination_endpoint={0};
+	qcom_icc_request*request;
+	uint64_t paths[2]={0};
+	int r;
+	if(!tree||!registers||!source||!destination||!bcm){
+		qcom_icc_test_check(passed,failed,false,"allocate provider fixture");
+		goto done;
+	}
+	if(fdt_create_empty_tree(tree,4096)||
+		fdt_setprop_string(tree,0,"compatible","qcom,msm-bus-device")||
+		fdt_setprop_u32(tree,0,"#interconnect-cells",2)){
+		qcom_icc_test_check(passed,failed,false,"build provider fixture DT");
+		goto done;
+	}
+	controller.of=(of_node){.fdt=&tree,.node=0};
+	controller.status=DEVICE_STARTED;
+	voter_dev.of=controller.of;
+	voter_dev.parent=&controller;
+	voter_dev.status=DEVICE_STARTED;
+	provider_dev.of=controller.of;
+	provider_dev.status=DEVICE_STARTED;
+	provider_dev.data=&provider;
+	source->link_nodes[0]=destination;
+	bcm->nodes[0]=source;
+	source->bcms[0]=bcm;
+	source->num_bcms=1;
+	provider.dev=&provider_dev;
+	provider.registered=true;
+	provider.provider=(icc_provider){
+		.dev=&provider_dev,.cells=2,.xlate=qcom_icc_xlate,
+		.set=qcom_provider_set,.nodes=(void**)desc_nodes,
+		.num_nodes=ARRAY_SIZE(desc_nodes),.data=&provider,
+	};
+	if((r=mutex_lock(&qcom_icc_lock))!=0){
+		qcom_icc_test_check(passed,failed,false,"lock the provider registry");
+		goto done;
+	}
+	qcom_providers=&provider;
+	provider.next=NULL;
+	qcom_requests=NULL;
+	mutex_unlock(&qcom_icc_lock);
+	if((r=icc_provider_register(&provider.provider))!=0){
+		qcom_icc_test_check(passed,failed,false,"register the provider fixture");
+		goto restore;
+	}
+	voter=qcom_icc_bcm_voter_get(&voter_dev,NULL);
+	if(!voter){
+		qcom_icc_test_check(passed,failed,false,"create the test BCM voter");
+		goto unregister;
+	}
+	bcm->voter=voter;
+	bcm->users=1;
+	bcm->addr=0x2000;
+	source_endpoint=(icc_endpoint){
+		.provider=&provider.provider,.node=source,.tag=QCOM_ICC_TAG_ALWAYS,
+	};
+	destination_endpoint=(icc_endpoint){
+		.provider=&provider.provider,.node=destination,.tag=QCOM_ICC_TAG_ALWAYS,
+	};
+	r=qcom_provider_set(
+		&provider.provider,(icc_path*)&paths[0],&source_endpoint,
+		&destination_endpoint,100,500,false
+	);
+	qcom_icc_test_check(passed,failed,
+		r==EPROBE_DEFER&&!qcom_requests&&bcm->dirty,
+		"retain a dirty BCM and drop a request when RPMh is absent");
+	qcom_icc_test_rsc_init(&rsc,&controller,registers);
+	if((r=rpmh_register_controller(&rsc))!=0){
+		qcom_icc_test_check(passed,failed,false,"register the fake RPMh controller");
+		goto unregister;
+	}
+	mmio_write32(registers+rpmh_layout_v3.irq_status,BIT(RPMH_ACTIVE_TCS));
+	r=qcom_provider_set(
+		&provider.provider,(icc_path*)&paths[0],&source_endpoint,
+		&destination_endpoint,100,500,false
+	);
+	qcom_icc_test_check(passed,failed,
+		r==0&&qcom_requests&&bcm->vote_x[QCOM_ICC_BUCKET_AMC]==100&&
+		bcm->vote_y[QCOM_ICC_BUCKET_AMC]==500&&
+		qcom_icc_test_vote(&rsc,RPMH_ACTIVE_TCS,bcm->addr,
+			qcom_bcm_command_data(bcm,QCOM_ICC_BUCKET_AMC,true)),
+		"retry a failed vote and stage its TCS command after recovery");
+	mmio_write32(registers+rpmh_layout_v3.irq_status,BIT(RPMH_ACTIVE_TCS));
+	r=qcom_provider_set(
+		&provider.provider,(icc_path*)&paths[1],&source_endpoint,
+		&destination_endpoint,200,400,false
+	);
+	qcom_icc_test_check(passed,failed,
+		r==0&&bcm->vote_x[QCOM_ICC_BUCKET_AMC]==300&&
+		bcm->vote_y[QCOM_ICC_BUCKET_AMC]==500,
+		"sum active requests in the production provider path");
+	qcom_icc_test_check(passed,failed,
+		qcom_icc_rpmh_remove(&provider_dev)==EBUSY&&provider.registered,
+		"refuse to remove a provider with a live request");
+	mmio_write32(registers+rpmh_layout_v3.irq_status,BIT(RPMH_ACTIVE_TCS));
+	qcom_icc_test_check(passed,failed,
+		qcom_provider_set(
+			&provider.provider,(icc_path*)&paths[0],&source_endpoint,
+			&destination_endpoint,0,0,true
+		)==0&&bcm->vote_x[QCOM_ICC_BUCKET_AMC]==200&&
+		bcm->vote_y[QCOM_ICC_BUCKET_AMC]==400,
+		"release one request without disturbing the other");
+	request=qcom_requests;
+	qcom_icc_test_check(passed,failed,
+		request&&request->average==200&&request->peak==400,
+		"keep exactly the remaining request in the provider table");
+	mmio_write32(registers+rpmh_layout_v3.irq_status,BIT(RPMH_ACTIVE_TCS));
+	qcom_icc_test_check(passed,failed,
+		qcom_provider_set(
+			&provider.provider,(icc_path*)&paths[1],&source_endpoint,
+			&destination_endpoint,0,0,true
+		)==0&&!qcom_requests&&
+		qcom_icc_rpmh_remove(&provider_dev)==0&&!provider.registered,
+		"remove an idle provider and its request state");
+	(void)rpmh_unregister_controller(&rsc);
+	unregister:
+	if(provider.provider.registered)(void)icc_provider_unregister(&provider.provider);
+	if(voter){
+		bcm->voter=NULL;
+		bcm->users=0;
+		qcom_icc_bcm_voter_put(voter);
+	}
+	restore:
+	if((r=mutex_lock(&qcom_icc_lock))==0){
+		qcom_providers=saved_providers;
+		qcom_requests=saved_requests;
+		mutex_unlock(&qcom_icc_lock);
+	}
+	done:
+	free(tree);
+	free(registers);
+	free(source);
+	free(destination);
+	free(bcm);
+}
+
+static void qcom_icc_rpmh_test(unsigned*passed,unsigned*failed){
+	qcom_icc_aggregate_test(passed,failed);
+	qcom_icc_bcm_test(passed,failed);
+	qcom_icc_qos_test(passed,failed);
+	qcom_icc_provider_test(passed,failed);
+}
+
 static int qcom_icc_kaanapali_selftest(void){
 	static const struct{
 		const qcom_icc_id_map*map;
@@ -295,6 +691,7 @@ static int qcom_icc_kaanapali_selftest(void){
 	      "reject every unsupported CRM and voter ID in the translator");
 	check(qcom_icc_has_id(kaanapali_system_noc_downstream_ids,ARRAY_SIZE(kaanapali_system_noc_downstream_ids),553,SLAVE_SNOC_GEM_NOC_SF),"map downstream system NOC slave");
 	qcom_icc_voter_fixture(&passed,&failed);
+	qcom_icc_rpmh_test(&passed,&failed);
 	log_info("=== Qualcomm interconnect self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;
