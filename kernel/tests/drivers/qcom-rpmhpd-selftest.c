@@ -17,14 +17,12 @@
 #include<kernel/tests/selftest.h>
 #include"../../drivers/power/pmdomain/qcom-rpmhpd-types.h"
 #include"../../drivers/soc/qcom/rpmh-rsc/rpmh-rsc.h"
+#include"qcom-cmd-db-fake.h"
 
 #define PD_TEST_STORAGE 2048U
 #define PD_TEST_REGS 16384U
 #define PD_TEST_STRIDE 336U
 #define PD_TEST_ARC_BASE 0x30000U
-#define PD_TEST_ENTRIES 8U
-#define PD_TEST_FIXED (8U+8U*16U+8U)
-#define PD_TEST_ENTRY 24U
 
 extern driver rpmhpd_driver;
 extern void qcom_rpmhpd_test_boot_sync(bool synced);
@@ -33,32 +31,6 @@ extern const void *qcom_cmd_db_test_snapshot(size_t *size);
 extern bool qcom_cmd_db_test_restore(
 	const void *owned, const void *database, size_t size
 );
-
-typedef struct __attribute__((packed)) pd_resource_header {
-	uint8_t slave_id[2];
-	uint8_t header_offset[2];
-	uint8_t data_offset[2];
-	uint8_t count[2];
-	uint8_t version[2];
-	uint8_t reserved[6];
-} pd_resource_header;
-
-typedef struct __attribute__((packed)) pd_entry {
-	uint8_t id[8];
-	uint8_t priority[8];
-	uint8_t address[4];
-	uint8_t length[2];
-	uint8_t offset[2];
-} pd_entry;
-
-typedef struct __attribute__((packed)) pd_header {
-	uint8_t version[4];
-	uint8_t magic[4];
-	pd_resource_header resources[8];
-	uint8_t checksum[4];
-	uint8_t reserved[4];
-	uint8_t data[];
-} pd_header;
 
 typedef struct pd_test_entry {
 	const char *name;
@@ -133,58 +105,23 @@ static const uint8_t aux_mx[] = {0, 0, 16, 0, 48, 0, 64, 0, 128, 0};
 static const uint8_t aux_odd[] = {1, 0, 2};
 static const uint8_t aux_empty[] = {0};
 
-static void pd_put16(uint8_t value[2], uint16_t number)
-{
-	value[0] = (uint8_t)number;
-	value[1] = (uint8_t)(number >> 8);
-}
-
-static void pd_put32(uint8_t value[4], uint32_t number)
-{
-	value[0] = (uint8_t)number;
-	value[1] = (uint8_t)(number >> 8);
-	value[2] = (uint8_t)(number >> 16);
-	value[3] = (uint8_t)(number >> 24);
-}
-
 static int pd_build_db(pd_test_fixture *fixture, const pd_test_entry *entries,
 		       size_t count)
 {
-	static const uint8_t magic[4] = {0xdb, 0x30, 0x03, 0x0c};
-	pd_header *header = (pd_header *)fixture->db;
-	pd_resource_header *resource = &header->resources[0];
-	pd_entry *table = (pd_entry *)(header->data + PD_TEST_ENTRY * 0);
-	size_t data_offset = PD_TEST_ENTRY * count;
-	size_t used = 0;
+	qcom_cmd_db_fake_entry built[QCOM_CMD_DB_FAKE_MAX_ENTRIES];
 
-	if (!count || count > PD_TEST_ENTRIES)
+	if (!count || count > ARRAY_SIZE(built))
 		return EINVAL;
-	memset(fixture->db, 0, sizeof(fixture->db));
-	memcpy(header->magic, magic, sizeof(magic));
-	pd_put32(header->version, 1);
-	memset(resource, 0, sizeof(*resource));
-	pd_put16(resource->slave_id, 3);
-	pd_put16(resource->header_offset, 0);
-	pd_put16(resource->data_offset, (uint16_t)data_offset);
-	pd_put16(resource->count, (uint16_t)count);
-	pd_put16(resource->version, 1);
-	for (size_t i = 0; i < count; i++) {
-		pd_entry *entry = &table[i];
-
-		if (strlen(entries[i].name) > 8 ||
-		    data_offset + used + entries[i].length >
-		    sizeof(fixture->db) - PD_TEST_FIXED)
-			return EOVERFLOW;
-		memcpy(entry->id, entries[i].name, strlen(entries[i].name));
-		pd_put32(entry->address,
-			 (entries[i].type << 16) | (PD_TEST_ARC_BASE + i));
-		pd_put16(entry->length, (uint16_t)entries[i].length);
-		pd_put16(entry->offset, (uint16_t)used);
-		memcpy(header->data + data_offset + used, entries[i].aux,
-		       entries[i].length);
-		used += entries[i].length;
-	}
-	return 0;
+	for (size_t i = 0; i < count; i++)
+		built[i] = (qcom_cmd_db_fake_entry){
+			.name = entries[i].name,
+			.address = (entries[i].type << 16) |
+				(PD_TEST_ARC_BASE + i),
+			.data = entries[i].aux,
+			.length = entries[i].length,
+		};
+	return qcom_cmd_db_fake_build(fixture->db, sizeof(fixture->db),
+				      built, count);
 }
 
 static bool pd_test_vote(pd_test_fixture *fixture, rpmh_tcs_group *group,

@@ -7,13 +7,32 @@
 #define TAG "qcom-rpmh-regulator"
 #include"qcom-rpmh-regulator.h"
 
+static bool test_last_wait;
+static unsigned test_writes;
+
+bool qcom_rpmh_regulator_test_last_wait(void){
+	return test_last_wait;
+}
+
+unsigned qcom_rpmh_regulator_test_writes(void){
+	return test_writes;
+}
+
+void qcom_rpmh_regulator_test_reset(void){
+	test_last_wait=false;
+	test_writes=0;
+}
+
 static int rpmh_regulator_send(rpmh_vreg*vreg,uint32_t offset,uint32_t value,bool wait){
 	qcom_rpmh_command command={
 		.address=vreg->address+offset,
 		.data=value,
 		.wait=wait||vreg->always_wait_for_ack,
 	};
-	if(wait||vreg->always_wait_for_ack)
+	bool ack=wait||vreg->always_wait_for_ack;
+	test_last_wait=ack;
+	test_writes++;
+	if(ack)
 		return qcom_rpmh_write(vreg->dev,QCOM_RPMH_ACTIVE_ONLY_STATE,&command,1);
 	return qcom_rpmh_write_async(vreg->dev,QCOM_RPMH_ACTIVE_ONLY_STATE,&command,1);
 }

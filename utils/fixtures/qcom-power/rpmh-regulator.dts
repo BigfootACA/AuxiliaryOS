@@ -10,6 +10,7 @@
 		qcom,pmic-id = "a";
 
 		vdd-l1-supply = <&pmic>;
+		vdd-bob1-supply = <&pmic>;
 
 		ldo1 {
 			regulator-name = "vdd-l1";

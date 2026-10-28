@@ -197,7 +197,7 @@ static const of_match rpmh_regulator_of_match[]={
 	{NULL,NULL},
 };
 
-static driver rpmh_regulator_driver={
+driver rpmh_regulator_driver={
 	.id="qcom-rpmh-regulator",
 	.name="Qualcomm RPMh regulators",
 	.type=DRIVER_REG,

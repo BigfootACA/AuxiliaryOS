@@ -195,6 +195,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmh-cache-selftes
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smd-rpm-fake.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmh-rsc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmhpd-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmh-regulator-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-power-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-splash-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-handoff-selftest.c.o

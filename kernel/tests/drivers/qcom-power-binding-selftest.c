@@ -275,6 +275,9 @@ static int check_rpmh_fixtures(unsigned *passed, unsigned *failed)
 			      !fdt_getprop(reg.tree, ldo2, "qcom,set", NULL),
 		      "leave a disabled rail out of registration");
 		check(!of_parse_phandle_with_fixed_args(&node, "vdd-l1-supply", 0, 0, &args) &&
+			      args.node.node == pmic &&
+			      !of_parse_phandle_with_fixed_args(&node, "vdd-bob1-supply", 0, 0,
+								&args) &&
 			      args.node.node == pmic,
 		      "resolve a rail supply from the PMIC parent node");
 		fixture_free(&reg);
