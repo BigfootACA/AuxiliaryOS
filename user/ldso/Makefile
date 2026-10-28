@@ -127,5 +127,6 @@ target-user += $(O)/user/libdlopen-shared-a.so
 target-user += $(O)/user/libdlopen-shared-b.so
 
 target-user-dlopen-selftest += $(O)/user/ldso/tests/selftest.c.o
+target-user-dlopen-selftest += $(O)/user/ldso/tests/reloc-selftest.c.o
 $(O)/user/dlopen-selftest.elf: $(target-user-dlopen-selftest)
 target-user += $(O)/user/dlopen-selftest.stripped.elf

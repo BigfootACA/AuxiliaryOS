@@ -10,9 +10,13 @@
 #include<stdint.h>
 #include<stdio.h>
 #include<string.h>
+#include<syscall.h>
+#include<kernel/task/syscall.h>
 #include<sys/reboot.h>
 #include<sys/wait.h>
 #include<unistd.h>
+
+extern void test_reloc_cache(void(*check)(bool,const char*));
 
 #define PLUGIN "/usr/lib/libdlopen-plugin.so"
 #define DEPENDENCY "/usr/lib/dlopen/libdlopen-dep.so"
@@ -512,12 +516,14 @@ static void test_relocation_ranges(void){
 	ph[1]=(Test_Phdr){.p_type=PT_LOAD,.p_vaddr=0x2000,
 		.p_memsz=0x100,.p_flags=PF_R|PF_W,.p_align=0x1000};
 	ph[2]=(Test_Phdr){.p_type=PT_DYNAMIC,.p_offset=0x200,.p_vaddr=0x200,
-		.p_filesz=6*sizeof(*dyn),.p_memsz=6*sizeof(*dyn),.p_flags=PF_R};
+		.p_filesz=7*sizeof(*dyn),.p_memsz=7*sizeof(*dyn),.p_flags=PF_R};
 	dyn[0]=(Test_Dyn){.d_tag=DT_SYMTAB,.d_un.d_ptr=0x380};
-	dyn[1]=(Test_Dyn){.d_tag=DT_STRTAB,.d_un.d_ptr=0x3a0};
+	dyn[1]=(Test_Dyn){.d_tag=DT_STRTAB,.d_un.d_ptr=0x500};
 	dyn[2]=(Test_Dyn){.d_tag=DT_HASH,.d_un.d_ptr=0x3b0};
 	dyn[3]=(Test_Dyn){.d_tag=TEST_DT_RELOC,.d_un.d_ptr=0x400};
 	dyn[4]=(Test_Dyn){.d_tag=TEST_DT_RELOCSZ,.d_un.d_val=4*sizeof(*rel)};
+	dyn[5]=(Test_Dyn){.d_tag=DT_NEEDED,.d_un.d_val=1};
+	strcpy((char*)image+0x501,DEPENDENCY);
 	hash[0]=hash[1]=1;
 	for(unsigned i=0;i<4;i++){
 		rel[i].r_offset=offsets[i];
@@ -541,6 +547,13 @@ static void test_relocation_ranges(void){
 		if(handle)dlclose(handle);
 		expect_error("a relocation range failure reports its cause",
 			"outside writable segment");
+		handle=dlopen(path,RTLD_NOW|RTLD_NOLOAD);
+		check(!handle,"rollback removes the partially relocated object");
+		if(handle)dlclose(handle);
+		handle=dlopen(DEPENDENCY,RTLD_NOW|RTLD_NOLOAD);
+		check(!handle,"relocation rollback releases a freshly loaded dependency");
+		if(handle)dlclose(handle);
+		(void)dlerror();
 	}
 	rel[3].r_offset=0x2008;
 	ph[1].p_flags=PF_R;
@@ -549,6 +562,11 @@ static void test_relocation_ranges(void){
 	check(!handle,"a cached writable range does not admit a read-only segment");
 	if(handle)dlclose(handle);
 	expect_error("a read-only relocation target reports its cause","outside writable segment");
+	ph[1].p_flags=PF_R|PF_W;
+	check(write_image(path,image,sizeof(image)),"restore the relocation fixture after rollback");
+	handle=dlopen(path,RTLD_NOW|RTLD_LOCAL);
+	check(handle!=NULL,"the real loader lock and module slots remain usable after rollback");
+	if(handle)dlclose(handle);
 	unlink(path);
 }
 
@@ -591,6 +609,94 @@ static void test_threads(void){
 	(void)dlerror();
 }
 
+typedef struct lookup_race{
+	void*handle;
+	pthread_t thread;
+	int started,closed,result;
+	bool created,valid;
+}lookup_race;
+
+static void*unload_thread(void*argument){
+	lookup_race*race=argument;
+	__atomic_store_n(&race->started,1,__ATOMIC_RELEASE);
+	race->result=dlclose(race->handle);
+	__atomic_store_n(&race->closed,1,__ATOMIC_RELEASE);
+	return NULL;
+}
+
+static int lookup_while_locked(struct dl_phdr_info*info,size_t size,void*argument){
+	lookup_race*race=argument;
+	(void)size;
+	if(!info->dlpi_name||strcmp(info->dlpi_name,PLUGIN))return 0;
+	/* dl_iterate_phdr holds the real loader lock across this callback. */
+	race->created=pthread_create(&race->thread,NULL,unload_thread,race)==0;
+	if(!race->created)return 1;
+	while(!__atomic_load_n(&race->started,__ATOMIC_ACQUIRE))
+		syscall(SYS_sched_yield,0,0,0,0,0,0);
+	for(unsigned i=0;i<256;i++){
+		int(*value)(void)=dlsym(race->handle,"plugin_value");
+		if(!value||value()!=42||!info->dlpi_phnum||
+			info->dlpi_phdr[0].p_type==PT_NULL)race->valid=false;
+		syscall(SYS_sched_yield,0,0,0,0,0,0);
+	}
+	if(__atomic_load_n(&race->closed,__ATOMIC_ACQUIRE))race->valid=false;
+	return 1;
+}
+
+static void test_lookup_unload(void){
+	lookup_race race={.valid=true};
+	bool valid=true;
+	race.handle=dlopen(PLUGIN,RTLD_NOW|RTLD_LOCAL);
+	check(race.handle!=NULL,"load an object for lookup versus final unload");
+	if(!race.handle)return;
+	dl_iterate_phdr(lookup_while_locked,&race);
+	if(race.created)pthread_join(race.thread,NULL);
+	else dlclose(race.handle);
+	check(race.created&&race.valid&&race.closed&&!race.result,
+		"real loader lock keeps symbols and program headers alive during pending unload");
+	check(!dlsym(race.handle,"plugin_value"),"lookup after the final unload fails cleanly");
+	expect_error("unloaded handle lookup reports its lifetime error","invalid library handle");
+	for(unsigned i=0;i<32;i++){
+		uintptr_t expected;
+		race=(lookup_race){.handle=dlopen(PLUGIN,RTLD_NOW|RTLD_LOCAL)};
+		if(!race.handle){valid=false;break;}
+		expected=(uintptr_t)dlsym(race.handle,"plugin_value");
+		if(!expected||pthread_create(&race.thread,NULL,unload_thread,&race)){
+			dlclose(race.handle);
+			valid=false;
+			break;
+		}
+		while(!__atomic_load_n(&race.started,__ATOMIC_ACQUIRE))
+			syscall(SYS_sched_yield,0,0,0,0,0,0);
+		for(unsigned j=0;j<256;j++){
+			void*symbol=dlsym(race.handle,"plugin_value");
+			char*error=dlerror();
+			/* A returned address is not pinned after dlsym releases its lock. */
+			if(symbol?((uintptr_t)symbol!=expected||error):
+				(!error||!strstr(error,"invalid library handle")))valid=false;
+			syscall(SYS_sched_yield,0,0,0,0,0,0);
+		}
+		pthread_join(race.thread,NULL);
+		if(race.result||dlsym(race.handle,"plugin_value"))valid=false;
+		(void)dlerror();
+	}
+	check(valid,"lookup racing final unload returns a symbol or a clean handle error");
+}
+
+static void test_address_reuse(void){
+	uintptr_t previous=0;
+	bool reused=false,valid=true;
+	for(unsigned i=0;i<32;i++){
+		void*handle=dlopen(PLUGIN,RTLD_NOW|RTLD_LOCAL);
+		int(*value)(void)=handle?dlsym(handle,"plugin_value"):NULL;
+		if(!value||value()!=42){valid=false;if(handle)dlclose(handle);break;}
+		if(previous==(uintptr_t)value)reused=true;
+		previous=(uintptr_t)value;
+		if(dlclose(handle)){valid=false;break;}
+	}
+	check(valid&&reused,"dlopen and dlclose relocate objects reusing the same virtual address");
+}
+
 static int child_probe(void){
 	void*h=dlopen(PLUGIN,RTLD_NOW|RTLD_LOCAL);
 	int(*value)(void);
@@ -629,8 +735,11 @@ int main(int argc,char**argv){
 	test_many_dependencies();
 	test_bad_hash();
 	test_relocation_ranges();
+	test_reloc_cache(check);
+	test_address_reuse();
 	test_main_handle();
 	test_threads();
+	test_lookup_unload();
 	test_bare_argv0();
 	printf("dlopen selftest: %u passed, %u failed\n",passed,failed);
 	fflush(stdout);
