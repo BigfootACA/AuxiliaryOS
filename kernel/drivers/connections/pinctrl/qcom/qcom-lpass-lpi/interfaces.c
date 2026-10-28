@@ -177,7 +177,7 @@ static int lpi_validate_dt_pin(lpi_pinctrl*p,unsigned group,int function,const l
 	if(unlikely(!p||!config||group>=p->variant->num_groups))return EINVAL;
 	if(function>=0&&lpi_mux_position(&p->variant->groups[group],p->variant->functions[function].selector,&position)!=0)return EINVAL;
 	if(config->drive>=0&&(config->drive<2||config->drive>16||(config->drive&1)))return EINVAL;
-	if(config->slew>LPI_SLEW_RATE_MAX)return EINVAL;
+	if(config->slew>=0&&config->slew>LPI_SLEW_RATE_MAX)return EINVAL;
 	return 0;
 }
 
