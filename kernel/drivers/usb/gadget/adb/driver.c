@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <kernel/core/log.h>
 #include <kernel/core/cmdline.h>
+#include <kernel/core/kernel.h>
 #include <kernel/core/spinlock.h>
 #include <kernel/mm/memory.h>
 #include <kernel/usb/usb-composite.h>
@@ -226,15 +227,17 @@ static void adb_in_complete(usb_ep *ep, usb_request *request)
 static int adb_queue_out(adb_state *state)
 {
 	int r;
+	size_t length;
 
 	if (!state->configured)
 		return ESHUTDOWN;
 	if (state->out_pending)
 		return 0;
+	if (state->rx_received >= ADB_RX_BUFFER_SIZE)
+		return EOVERFLOW;
 	state->out_request->buf = state->rx_buffer + state->rx_received;
-	state->out_request->length =
-		(state->rx_expected ?: sizeof(adb_message)) -
-		state->rx_received;
+	length = ADB_RX_BUFFER_SIZE - state->rx_received;
+	state->out_request->length = length;
 	state->out_request->zero = false;
 	state->out_request->short_not_ok = false;
 	state->out_pending = true;
@@ -251,11 +254,22 @@ static void adb_out_complete(usb_ep *ep, usb_request *request)
 	(void)ep;
 	state->out_completed_ms = timer_read_milliseconds();
 	state->out_pending = false;
-	if(!state->out_reported){
-		state->out_reported = true;
+	if (state->out_traced < 4U || request->status) {
+		state->out_traced++;
 		adb_trace(state, "out", request->status, request->actual);
 	}
 	complete(&state->rx_ready);
+}
+
+static void adb_rx_drop(adb_state *state, size_t length)
+{
+	if (length >= state->rx_received) {
+		state->rx_received = 0;
+		return;
+	}
+	memmove(state->rx_buffer, state->rx_buffer + length,
+		state->rx_received - length);
+	state->rx_received -= length;
 }
 
 /*
@@ -300,7 +314,7 @@ static bool adb_accept_header(adb_state *state)
 		return false;
 	}
 	if (state->resync && command != ADB_COMMAND_CNXN) {
-		state->rx_received = 0;
+		adb_rx_drop(state, sizeof(adb_message));
 		return false;
 	}
 	state->rx_expected = sizeof(adb_message) + length;
@@ -309,7 +323,8 @@ static bool adb_accept_header(adb_state *state)
 
 static void adb_handle_message(adb_state *state)
 {
-	size_t length = state->rx_expected - sizeof(adb_message);
+	size_t consumed = state->rx_expected;
+	size_t length = consumed - sizeof(adb_message);
 	uint32_t command = usb_get_le32(&state->rx_message.command);
 	uint32_t version = command == ADB_COMMAND_CNXN ?
 				   usb_get_le32(&state->rx_message.arg0) :
@@ -317,7 +332,6 @@ static void adb_handle_message(adb_state *state)
 	uint64_t start;
 	int r;
 
-	state->rx_received = state->rx_expected = 0;
 	if (version < ADB_PROTOCOL_VERSION &&
 	    usb_get_le32(&state->rx_message.data_checksum) !=
 		    adb_checksum(state->rx_buffer + sizeof(adb_message), length)) {
@@ -332,9 +346,35 @@ static void adb_handle_message(adb_state *state)
 	if (timer_read_milliseconds() - start >= ADB_STALL_MS)
 		log_warn("ADB command %#x took %llu ms", command,
 			 (unsigned long long)(timer_read_milliseconds() - start));
+	if (state->rx_received >= consumed) {
+		adb_rx_drop(state, consumed);
+		state->rx_expected = 0;
+	}
+	if (r == EAGAIN && command == ADB_COMMAND_CNXN) {
+		/* No entropy source yet: keep the host waiting for AUTH. */
+		if (!state->resync)
+			log_warn("ADB authentication unavailable: %s", strerror(r));
+		state->resync = true;
+		return;
+	}
 	if (r && r != EACCES && r != ENOTSUP) {
 		log_warn("ADB command %#x failed: %s", command, strerror(r));
 		adb_connection_reset(state, "command failed");
+	}
+}
+
+static void adb_process_rx(adb_state *state)
+{
+	while (state->configured && state->rx_received) {
+		if (!state->rx_expected) {
+			if (state->rx_received < sizeof(adb_message))
+				break;
+			if (!adb_accept_header(state))
+				continue;
+		}
+		if (state->rx_received < state->rx_expected)
+			break;
+		adb_handle_message(state);
 	}
 }
 
@@ -366,21 +406,14 @@ static int adb_daemon(void *argument)
 		} else if (!state->out_pending &&
 			   state->out_request->actual) {
 			size_t actual = state->out_request->actual;
-			/* A short packet ends the host's transfer. Each header
-			 * and each payload is one transfer, so ending short of
-			 * the expected size means the message was cut off. */
-			bool cut = actual < state->out_request->length;
 
-			state->rx_received += actual;
 			state->out_request->actual = 0;
-			if (!state->rx_expected &&
-			    state->rx_received == sizeof(adb_message))
-				(void)adb_accept_header(state);
-			else if (cut)
-				adb_connection_reset(state, "truncated message");
-			if (state->rx_expected &&
-			    state->rx_received == state->rx_expected)
-				adb_handle_message(state);
+			if (actual > ADB_RX_BUFFER_SIZE - state->rx_received) {
+				adb_connection_reset(state, "receive overflow");
+			} else {
+				state->rx_received += actual;
+				adb_process_rx(state);
+			}
 		}
 		if (adb_auth_take(state)) {
 			state->challenge_pending = false;
@@ -389,13 +422,17 @@ static int adb_daemon(void *argument)
 		}
 		r = adb_queue_out(state);
 		if (r) {
-			if (state->configured)
+			if (!state->configured)
+				break;
+			if (!state->queue_error) {
+				state->queue_error = true;
 				log_warn(
 					"ADB receive queue failed: %s (queued %u allocated %u)",
 					strerror(r), state->out_request->queued,
 					state->out_request->allocated);
-			break;
-		}
+			}
+			usleep(10000);
+		} else state->queue_error = false;
 	}
 	adb_protocol_reset(state);
 	return 0;
@@ -483,8 +520,9 @@ static int adb_set_configuration(usb_function *function, uint8_t configuration)
 	completion_reinit(&state->rx_ready);
 	state->resync = false;
 	state->out_pending = false;
-	state->out_reported = false;
+	state->out_traced = 0;
 	state->out_completed_ms = 0;
+	state->queue_error = false;
 	state->configured = true;
 	state->daemon = task_create_kernel_ex("adbd", adb_daemon, state,
 					      TASK_PRIORITY_DEFAULT, false);

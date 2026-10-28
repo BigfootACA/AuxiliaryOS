@@ -11,6 +11,7 @@
 #include<kernel/usb/usb-composite.h>
 #include<kernel/time/timer.h>
 #include"../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
+#include"../../drivers/usb/gadget/adb/adb.h"
 #include"../../drivers/usb/gadget/composite/composite.h"
 #include"../../drivers/usb/gadget/storage/storage.h"
 
@@ -361,6 +362,54 @@ static bool finish_transfer(composition_model*m,dwc3_ep*ep,const void*data,size_
 		remaining-=done;
 	}
 	return !remaining&&model_event(m,(ep->physical<<1)|(DWC3_DEPEVT_XFERCOMPLETE<<6)|(status<<12));
+}
+
+static void test_adb_cnxn(composition_model*m){
+	static const char banner[]="host::features=shell_v2,cmd";
+	usb_function*f=model_function(m,"adb");
+	adb_state*state=f?f->private:NULL;
+	dwc3_request*request;
+	uint32_t checksum=0,reply_length;
+	adb_message message;
+	size_t length=sizeof(banner)-1;
+	if(!f||!state){check(false,"prepare the ADB CNXN fixture");return;}
+	state->no_auth=true;
+	request=wait_transfer(m,dwc3_ep_from_usb(f->endpoints[0]));
+	check(request&&request->request.length==ADB_RX_BUFFER_SIZE,
+		"ADB keeps one large OUT request in flight");
+	if(!request)return;
+	for(size_t i=0;i<length;i++)checksum+=(uint8_t)banner[i];
+	message=(adb_message){
+		.command=usb_cpu_to_le32(ADB_COMMAND_CNXN),
+		.arg0=usb_cpu_to_le32(ADB_PROTOCOL_VERSION),
+		.arg1=usb_cpu_to_le32(ADB_MAX_PAYLOAD),
+		.data_length=usb_cpu_to_le32((uint32_t)length),
+		.data_checksum=usb_cpu_to_le32(checksum),
+		.magic=usb_cpu_to_le32(ADB_COMMAND_CNXN^UINT32_MAX),
+	};
+	check(finish_transfer(m,dwc3_ep_from_usb(f->endpoints[0]),&message,sizeof(message)),
+		"the CNXN header completes as its own OUT transfer");
+	request=wait_transfer(m,dwc3_ep_from_usb(f->endpoints[0]));
+	check(request&&request->request.buf==state->rx_buffer+sizeof(adb_message)&&
+		request->request.length==ADB_RX_BUFFER_SIZE-sizeof(adb_message),
+		"the ADB receive path immediately requeues the CNXN payload");
+	if(!request)return;
+	check(finish_transfer(m,dwc3_ep_from_usb(f->endpoints[0]),banner,length),
+		"the CNXN payload completes as a second OUT transfer");
+	request=wait_transfer(m,dwc3_ep_from_usb(f->endpoints[1]));
+	check(request&&request->request.length==sizeof(adb_message)&&
+		usb_get_le32(request->request.buf)==ADB_COMMAND_CNXN,
+		"the host receives a CNXN reply after header and payload");
+	if(!request)return;
+	reply_length=usb_get_le32((uint8_t*)request->request.buf+12);
+	check(finish_transfer(m,dwc3_ep_from_usb(f->endpoints[1]),NULL,sizeof(adb_message)),
+		"the CNXN reply header completes");
+	request=wait_transfer(m,dwc3_ep_from_usb(f->endpoints[1]));
+	check(request&&reply_length&&request->request.length==reply_length&&
+		memmem(request->request.buf,request->request.length,"device::",8),
+		"the CNXN reply payload follows its header");
+	if(request)(void)finish_transfer(m,dwc3_ep_from_usb(f->endpoints[1]),NULL,
+		request->request.length);
 }
 
 static bool bot_submit(composition_model*m,usb_function*f,const uint8_t*cdb,unsigned cdb_length,uint32_t host){
@@ -857,6 +906,7 @@ static int composition_selftest(void){
 	check(!r&&m->controller.running,"bind and connect the real composite with DWC3 operations");
 	if(r)goto done;
 	check(enumerate(m,1),"enumerate ADB through native DWC3 SETUP and status events");
+	test_adb_cnxn(m);
 	usb_ctrlrequest feature={.bRequest=USB_REQ_SET_FEATURE,.wValue=usb_cpu_to_le16(USB_DEVICE_U1_ENABLE)};
 	check(model_control(m,feature,NULL,0,NULL),"enable SuperSpeed U1 before switching");
 	feature.wValue=usb_cpu_to_le16(USB_DEVICE_U2_ENABLE);

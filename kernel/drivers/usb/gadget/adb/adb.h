@@ -12,6 +12,7 @@
 #include <kernel/usb/usb-composite.h>
 
 #define ADB_MAX_PAYLOAD 4096U
+#define ADB_RX_BUFFER_SIZE 8192U
 #define ADB_TX_QUEUE_DEPTH 16U
 #define ADB_MAX_SESSIONS 4U
 #define ADB_DESTINATION_SIZE 1024U
@@ -116,8 +117,9 @@ struct adb_state {
 	bool resync;
 	/* The OUT request is owned by the controller until it completes. */
 	bool out_pending;
-	bool out_reported;
+	unsigned int out_traced;
 	uint64_t out_completed_ms;
+	bool queue_error;
 };
 
 /* Receive-path stalls longer than this are logged with their cause. */
