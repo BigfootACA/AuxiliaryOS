@@ -107,23 +107,27 @@ run_case(){
 		grep -aq 'console policy: first value, comma options and 16 fallback combinations passed' "$log"||return 1
 		grep -aqE 'memory management self test done: [1-9][0-9]* passed, 0 failed' "$log"||return 1
 		grep -aqE 'scheduler self test done: [1-9][0-9]* passed, 0 failed' "$log"||return 1
-	elif [ "$name" = desktop ];then
+	elif [ "$name" = desktop ]||[ "$name" = bootlogo-off ];then
 		local component
 		for component in window-manager 'window-manager mobile' shell 'shell mobile' \
 			'shell mobile gestures' settings text-editor calculator assistive log-viewer;do
 			grep -aqF "desktop smoke $component once passed" "$log"||return 1
 		done
+		if [ "$name" = bootlogo-off ]&&grep -aq 'bootlogo:' "$log";then
+			return 1
+		fi
 	else
 		grep -aq 'x86 context selftest: nested trap preserved 720-byte user frame' "$log"||return 1
 		grep -aqE 'ktest: [1-9][0-9]* passed, 0 failed' "$log"||return 1
 	fi
 	[ "$QUIET" = 1 ]||tail -n 10 "$log"
 }
-for test_case in ${X86_TEST_CASES:-kernel user desktop tlb-timeout late-ap};do
+for test_case in ${X86_TEST_CASES:-kernel user desktop bootlogo-off tlb-timeout late-ap};do
 	case "$test_case" in
 		kernel)run_case kernel "loglevel=6 bootlogo=1 console=ttyS0,115200 console=ttyS1,9600 x86_platform_selftest driver_selftest=tty-console-policy mm_selftest sched_selftest kernel_only_test";;
 		user)run_case user "loglevel=6 bootlogo=1 console=ttyS0,115200 x86_context_selftest poweroff_after_test ${X86_KTEST_ONLY:+ktest_only=$X86_KTEST_ONLY}";;
 		desktop)run_case desktop "loglevel=6 bootlogo=0 console=ttyS0,115200 desktop_smoke_test";;
+		bootlogo-off)run_case bootlogo-off "loglevel=6 bootlogo=0 console=ttyS0,115200 desktop_smoke_test";;
 		tlb-timeout)run_case tlb-timeout "loglevel=6 panic=0 console=ttyS0 x86_tlb_timeout_test mm_selftest kernel_only_test";;
 		late-ap)run_case late-ap "loglevel=6 panic=0 console=ttyS0 x86_smp_late_test kernel_only_test";;
 		scheduler)run_case scheduler "loglevel=6 bootlogo=0 console=ttyS0 sched_selftest kernel_only_test";;

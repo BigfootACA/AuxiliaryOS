@@ -51,6 +51,7 @@ if [ -z "${QEMU_CPU+x}" ];then
 	fi
 fi
 SMP="${QEMU_SMP:-1}"
+BOOTLOGO="${BOOTLOGO:-1}"
 MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
 if [ "$PRESSURE" = 1 ];then
@@ -90,7 +91,7 @@ if [ "$PRESSURE" = 1 ];then
 	CMDLINE="loglevel=6 desktop_pressure_test"
 	say "booting desktop pressure test (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 else
-	CMDLINE="loglevel=6 desktop_smoke_test"
+	CMDLINE="loglevel=6 bootlogo=$BOOTLOGO desktop_smoke_test"
 	say "booting desktop smoke (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 fi
 timeout 180 "$QEMU" "${MACHINE[@]}" -smp "$SMP" \
@@ -139,6 +140,9 @@ grep -aq 'desktop smoke log-viewer once passed' "$LOG"||
 	fail "log-viewer --once did not pass"
 grep -aq 'Powering off\|tests finished, powering off' "$LOG"||
 	fail "guest did not power off cleanly"
+if [ "$BOOTLOGO" = 0 ]&&grep -aq 'bootlogo:' "$LOG";then
+	fail "bootlogo=0 still ran the logo handover"
+fi
 
 say "PASS desktop smoke"
 exit 0

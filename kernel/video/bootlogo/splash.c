@@ -725,6 +725,7 @@ static int bootlogo_thread(void*unused){
 }
 
 int bootlogo_reveal(void){
+	if(!bootlogo_enabled)return 0;
 	splash_lock_take();
 	if(splash.state==BOOTLOGO_TURNING)log_info("logo reveals its wordmark");
 	splash_settle_locked(splash_now());
@@ -734,6 +735,7 @@ int bootlogo_reveal(void){
 
 int bootlogo_exit(int64_t x,int64_t y,uint32_t side){
 	uint64_t start,limit;
+	if(!bootlogo_enabled)return 0;
 	splash_lock_take();
 	if(splash.state>=BOOTLOGO_LEFT){
 		splash_lock_drop();
@@ -766,6 +768,7 @@ int bootlogo_exit(int64_t x,int64_t y,uint32_t side){
 }
 
 void bootlogo_done(void){
+	if(!bootlogo_enabled)return;
 	splash_lock_take();
 	/* The interface draws over the console from here on; it stays at warnings. */
 	splash_finish_locked(false);
