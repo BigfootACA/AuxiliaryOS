@@ -16,6 +16,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-downstream-se
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-recovery-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-epc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc-pcie-ep-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-ep-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-ops-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pcie-sid-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qmp-pcie-selftest.c.o

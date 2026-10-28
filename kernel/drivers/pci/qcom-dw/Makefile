@@ -9,3 +9,4 @@ target-kernel-drivers-pci-qcom-dw += $(O)/kernel/drivers/pci/qcom-dw/deferred.c.
 target-kernel-drivers-pci-qcom-dw += $(O)/kernel/drivers/pci/qcom-dw/recovery.c.o
 $(O)/kernel/drivers/pci/qcom-dw/builtin.a: $(target-kernel-drivers-pci-qcom-dw)
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/qcom-dw/builtin.a
+include $(TOPDIR)/kernel/drivers/pci/qcom-dw/endpoint/Makefile

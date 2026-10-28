@@ -8,7 +8,7 @@
 #include<kernel/fs/filesystem.h>
 #include<libfdt.h>
 
-static char qcom_pcie_fixture_dir[160];
+char qcom_pcie_fixture_dir[160];
 REGISTER_CMDLINE(qcom_pcie_fixtures){
 	.key="qcom_pcie_fixtures=",.type=cmd_cb_str,
 	.target.ptr=qcom_pcie_fixture_dir,.val_len=sizeof(qcom_pcie_fixture_dir),
