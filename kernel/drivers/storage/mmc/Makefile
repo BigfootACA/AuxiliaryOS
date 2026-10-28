@@ -6,6 +6,7 @@ include $(TOPDIR)/kernel/drivers/storage/mmc/sdhci-msm/Makefile
 target-kernel-drivers-storage-mmc += $(O)/kernel/drivers/storage/mmc/core.c.o
 target-kernel-drivers-storage-mmc += $(O)/kernel/drivers/storage/mmc/block-io.c.o
 target-kernel-drivers-storage-mmc += $(O)/kernel/drivers/storage/mmc/sd.c.o
+target-kernel-drivers-storage-mmc += $(O)/kernel/drivers/storage/mmc/card-block.c.o
 target-kernel-drivers-storage-mmc += $(O)/kernel/drivers/storage/mmc/ops.c.o
 target-kernel-drivers-storage-mmc += $(O)/kernel/drivers/storage/mmc/mmc.c.o
 target-kernel-drivers-storage-mmc += $(O)/kernel/drivers/storage/mmc/spi-sd.c.o

@@ -18,24 +18,6 @@
 
 #define SD_R1 (MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE)
 #define SD_R2 (MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_136)
-#define SD_BUFFER_BLOCKS 64U
-
-typedef struct mmc_sd_disk{
-	mmc_card*card;
-	gendisk disk;
-	request_queue queue;
-	mutex lock;
-	uint8_t*buffer;
-}mmc_sd_disk;
-
-static unsigned sd_next_disk;
-
-static unsigned sd_max_blocks(mmc_host*host){
-	unsigned blocks=MIN(SD_BUFFER_BLOCKS,host->max_blk_count);
-	/* A zero request-size limit leaves only the block-count limit. */
-	if(host->max_req_size)blocks=MIN(blocks,host->max_req_size/512U);
-	return blocks;
-}
 
 static void sd_command_done(mmc_request*request){
 	complete(request->private);
@@ -64,7 +46,7 @@ static uint32_t sd_bits(const uint32_t*response,unsigned start,unsigned count){
 	return value&((UINT64_C(1)<<count)-1);
 }
 
-static int sd_identify(mmc_card*card){
+int mmc_sd_identify(mmc_card*card){
 	mmc_host*host=card->host;
 	uint32_t response[4],csd[4],ocr;
 	unsigned width=1,read_len;
@@ -113,87 +95,34 @@ static int sd_identify(mmc_card*card){
 	return mmc_set_ios(host,MIN(host->f_max,25000000U),width,true);
 }
 
-static int sd_submit(gendisk*disk,bio*request){
-	mmc_sd_disk*sd=disk?disk->private:NULL;
-	size_t position=0;
-	unsigned limit;
-	int r=0;
-	if(!sd||!request||request->bytes%512)return EINVAL;
-	if(request->op!=BIO_READ){
-		bio_endio(request,request->op==BIO_FLUSH?0:EROFS);
-		return 0;
-	}
-	if(!(limit=sd_max_blocks(sd->card->host))){bio_endio(request,EINVAL);return 0;}
-	if((r=mutex_lock_uninterruptible(&sd->lock))!=0)return r;
-	while(position<request->bytes){
-		unsigned blocks=MIN((request->bytes-position)/512,limit);
-		size_t bytes=blocks*512U,offset=0,copied=0;
-		if((r=mmc_read_blocks(sd->card,request->sector+position/512,blocks,sd->buffer))!=0)break;
-		for(size_t i=0;i<request->vec_count&&copied<bytes;i++){
-			bio_vec*vec=&request->vecs[i];
-			if(position+copied>=offset+vec->len){offset+=vec->len;continue;}
-			size_t skip=position+copied-offset,part=MIN(bytes-copied,vec->len-skip);
-			memcpy((uint8_t*)vec->data+skip,sd->buffer+copied,part);
-			copied+=part,offset+=vec->len;
-		}
-		if(copied!=bytes){r=EIO;break;}
-		position+=bytes;
-	}
-	mutex_unlock(&sd->lock);
-	bio_endio(request,r);
-	return 0;
-}
-
-static const block_device_operations sd_disk_ops={.submit=sd_submit};
-
 int mmc_sd_attach(mmc_host*host){
-	mmc_sd_disk*sd;
 	mmc_card*card;
-	unsigned index;
 	int r,present;
 	if(!host||host->card)return EINVAL;
-	if(!sd_max_blocks(host))return EINVAL;
-	present=mmc_get_cd(host);
-	if(!present)return ENOMEDIUM;
-	if(present!=1)return present;
+	if(!host->max_blk_count)return EINVAL;
+	if(!host->non_removable){
+		if(!(present=mmc_get_cd(host)))return ENOMEDIUM;
+		if(present!=1)return present;
+	}
 	if(!(card=mmc_alloc_card(host)))return errno?:ENOMEM;
-	card->type=MMC_CARD_TYPE_SD;
-	if(!(sd=zalloc(sizeof(*sd)))){mmc_free_card(card);return ENOMEM;}
-	sd->card=card,card->priv=sd;
-	if((r=sd_identify(card))!=0)goto fail;
-	if(!(sd->buffer=malloc(SD_BUFFER_BLOCKS*512U))){r=ENOMEM;goto fail;}
-	index=__atomic_fetch_add(&sd_next_disk,1,__ATOMIC_RELAXED);
-	if(index>255){r=ENOSPC;goto fail;}
-	mutex_init(&sd->lock,"sd-disk");
-	blk_queue_init(&sd->queue);
-	snprintf(sd->disk.name,sizeof(sd->disk.name),"mmcblk%u",index);
-	sd->disk.dev=makedev(179,index*16);
-	sd->disk.capacity=card->capacity;
-	sd->disk.logical_block_size=512;
-	sd->disk.removable=true;
-	/* Firmware volumes need reads; native SD writes are not exposed yet. */
-	sd->disk.read_only=true,card->read_only=true;
-	sd->disk.queue=&sd->queue;
-	sd->disk.ops=&sd_disk_ops;
-	sd->disk.private=sd;
-	if((r=add_disk(&sd->disk))!=0)goto fail;
-	dev_info(host->dev,"%s: SD card, %"FMT_U64" sectors (read-only)",sd->disk.name,card->capacity);
+	if((r=mmc_sd_identify(card))){
+		mmc_free_card(card);
+		(void)mmc_set_ios(host,0,1,false);
+		return r;
+	}
+	if((r=mmc_card_block_attach(card))){
+		mmc_free_card(card);
+		(void)mmc_set_ios(host,0,1,false);
+		return r;
+	}
 	return 0;
-fail:
-	free(sd->buffer),free(sd);
-	mmc_free_card(card);
-	(void)mmc_set_ios(host,0,1,false);
-	return r;
 }
 
 int mmc_sd_detach(mmc_host*host){
-	mmc_sd_disk*sd;
+	mmc_card*card;
 	int r;
-	if(!host||!host->card)return 0;
-	sd=host->card->priv;
-	if(!sd)return EINVAL;
-	if((r=del_disk(&sd->disk))!=0)return r;
-	mmc_free_card(sd->card);
-	free(sd->buffer),free(sd);
+	if(!host||!(card=host->card))return 0;
+	if((r=mmc_card_block_detach(card)))return r;
+	mmc_free_card(card);
 	return 0;
 }

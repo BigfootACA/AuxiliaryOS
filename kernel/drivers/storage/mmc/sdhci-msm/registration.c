@@ -248,6 +248,7 @@ static int qcom_probe(device *dev)
 		.max_blk_size=max_block_size,
 		.max_blk_count=0xffffU,
 		.bus_width=bus_width,
+		.non_removable=sdhci->non_removable,
 	};
 	pending=qcom_sdhci_handle_power_irq(sdhci);
 	if(!pending){
@@ -284,11 +285,9 @@ static int qcom_probe(device *dev)
 		sdhci->adma?(sdhci->adma64?"64-bit ADMA2":"32-bit ADMA2"):"PIO",
 		bus_width
 	);
-	if(!sdhci->non_removable&&!qcom_sdhci_dt_bool(dev,"no-sd")){
-		r=mmc_sd_attach(&sdhci->host);
-		if(r&&r!=ENOMEDIUM)
-			dev_warn(dev,"SD card discovery failed: %s",strerror(r));
-	}
+	r=mmc_attach(&sdhci->host);
+	if(r&&r!=ENOMEDIUM&&r!=ENOTSUP)
+		dev_warn(dev,"card discovery failed: %s",strerror(r));
 	return 0;
 	fail:
 	qcom_sdhci_release(sdhci);
@@ -300,7 +299,7 @@ static int qcom_remove(device *dev)
 	qcom_sdhci *sdhci;
 	int r;
 	if(!dev||!(sdhci=dev->data))return EINVAL;
-	if((r=mmc_sd_detach(&sdhci->host)))return r;
+	if((r=mmc_detach(&sdhci->host)))return r;
 	if(sdhci->handoff.dev&&(r=device_dma_handoff_unregister(&sdhci->handoff)))return r;
 	if((r=mmc_remove_host(&sdhci->host)))return r;
 	qcom_write32(sdhci,SDHCI_SIGNAL_ENABLE,0);

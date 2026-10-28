@@ -6,6 +6,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
@@ -14,11 +15,13 @@
 #include<kernel/core/driver.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/storage/mmc.h>
+#include<kernel/storage/block.h>
 
 #define EMMC_TEST_OPCODES 32U
 #define EMMC_TEST_EXT_CSD_REV 192U
 #define EMMC_TEST_SEC_CNT 212U
 #define EMMC_TEST_CARD_TYPE 196U
+#define MMC_BLOCK_MAX_DISKS_TEST 256U
 
 typedef struct emmc_test{
 	mmc_host host;
@@ -33,6 +36,9 @@ typedef struct emmc_test{
 	unsigned status_calls,status_busy_calls;
 	uint32_t status;
 	unsigned clock,width;
+	uint32_t read_arg;
+	unsigned read_blocks;
+	bool stop_seen;
 	bool powered,power_off_seen;
 	int fail_opcode;
 	bool cond_timeout,switch_error;
@@ -88,10 +94,28 @@ static int emmc_test_request(mmc_host*host,mmc_request*request){
 	case 9:memcpy(cmd->resp,t->csd,sizeof(t->csd));break;
 	case 7:cmd->resp[0]=MMC_STATUS_READY_FOR_DATA|(MMC_STATUS_READY_STATE<<9);break;
 	case 8:
-		if(!request->data||request->data->blksz!=MMC_EXT_CSD_SIZE||
-		   request->data->blocks!=1||!(request->data->flags&MMC_DATA_READ))
+		/* SD CMD8 asks for the R7 voltage answer; eMMC CMD8 reads EXT_CSD. */
+		if(!request->data)cmd->resp[0]=0x1aa;
+		else if(request->data->blksz!=MMC_EXT_CSD_SIZE||
+			request->data->blocks!=1||
+			!(request->data->flags&MMC_DATA_READ))
 			request->data->error=EINVAL;
 		else memcpy(request->data->buf,t->ext_csd,MMC_EXT_CSD_SIZE);
+		break;
+	case 17:case 18:
+		t->read_arg=cmd->arg,t->read_blocks=request->data?request->data->blocks:0;
+		/* The host driver owns CMD12; the core must supply it in the request. */
+		t->stop_seen=request->stop&&request->stop->opcode==12;
+		if(request->data){
+			if(host->max_req_size&&
+			   request->data->blocks*request->data->blksz>host->max_req_size){
+				request->data->error=E2BIG;
+				break;
+			}
+			for(unsigned i=0;i<request->data->blocks;i++)
+				memset((uint8_t*)request->data->buf+i*512,
+				       (uint8_t)(cmd->arg+i),512);
+		}
 		break;
 	case 13:
 		t->status_calls++;
@@ -264,6 +288,121 @@ static void emmc_test_switch(emmc_test*t){
 	(void)mmc_remove_host(&t->host);
 }
 
+
+static gendisk *emmc_test_disk(emmc_test*t){
+	char name[32];
+	for(unsigned i=0;i<MMC_BLOCK_MAX_DISKS_TEST;i++){
+		gendisk*disk;
+		snprintf(name,sizeof(name),"mmcblk%u",i);
+		if((disk=blk_disk_get_by_name(name))){
+			if(disk->private==t->host.card->priv)return disk;
+			blk_disk_put(disk);
+		}
+	}
+	return NULL;
+}
+
+static void emmc_test_dt_flag(emmc_test*t,const char*name,bool set){
+	int node=t->dev.of.node;
+	if(set)fdt_setprop(t->tree,node,name,NULL,0);
+	else fdt_delprop(t->tree,node,name);
+}
+
+static void emmc_test_block(emmc_test*t){
+	uint8_t*buffer;
+	gendisk*disk;
+	bio_vec vec;
+	bio request;
+	int r;
+
+	emmc_test_setup(t);
+	emmc_test_dt_flag(t,"no-sd",true);
+	check(!mmc_add_host(&t->host),"register the eMMC block host");
+	check(!mmc_attach(&t->host)&&t->host.card,
+	      "the unified attach publishes an eMMC without an SD probe");
+	disk=t->host.card?emmc_test_disk(t):NULL;
+	check(disk!=NULL,"the eMMC disk appears in the block registry");
+	if(!disk){
+		(void)mmc_detach(&t->host);
+		(void)mmc_remove_host(&t->host);
+		return;
+	}
+	check(disk->capacity==0x1000000&&disk->logical_block_size==512&&
+	      disk->read_only,
+	      "the eMMC disk reports sector capacity and is read-only");
+	buffer=malloc(8*512);
+	if(!buffer){
+		(check(false,"allocate the eMMC block buffer"));
+		blk_disk_put(disk);
+		(void)mmc_detach(&t->host);
+		(void)mmc_remove_host(&t->host);
+		return;
+	}
+	vec=(bio_vec){buffer,8*512};
+	request=(bio){.disk=disk,.op=BIO_READ,.sector=100,.bytes=8*512,
+		.vecs=&vec,.vec_count=1};
+	t->count=t->read_blocks=0,t->stop_seen=false;
+	r=submit_bio(&request);
+	check(!r&&!request.status&&t->read_arg==100&&t->read_blocks==8,
+	      "an eMMC read uses sector addressing and multiple blocks");
+	check(!r&&t->count>=1&&t->opcodes[t->count-1]==18&&t->stop_seen,
+	      "a multi-block eMMC read issues CMD18 with a CMD12 stop");
+	bool pattern=true;
+	for(unsigned i=0;i<8*512;i++)
+		if(buffer[i]!=(uint8_t)(100+i/512)){pattern=false;break;}
+	check(pattern,"the eMMC read copies the card payload into the bio");
+
+	memset(buffer,0,512);
+	vec=(bio_vec){buffer,512};
+	request=(bio){.disk=disk,.op=BIO_READ,.sector=7,.bytes=512,
+		.vecs=&vec,.vec_count=1};
+	t->count=0,t->stop_seen=false;
+	r=submit_bio(&request);
+	check(!r&&!request.status&&t->read_blocks==1&&t->count>=1&&
+	      t->opcodes[t->count-1]==17&&!t->stop_seen,
+	      "a single-sector eMMC read uses CMD17 without CMD12");
+
+	vec=(bio_vec){buffer,2*512};
+	request=(bio){.disk=disk,.op=BIO_READ,
+		.sector=disk->capacity-1,.bytes=2*512,
+		.vecs=&vec,.vec_count=1};
+	t->count=0;
+	check(submit_bio(&request)==EIO,
+	      "a read past the end of the eMMC is failed without I/O");
+
+	t->host.max_req_size=4096;
+	vec=(bio_vec){buffer,512};
+	request=(bio){.disk=disk,.op=BIO_READ,.sector=0,.bytes=512,
+		.vecs=&vec,.vec_count=1};
+	t->read_blocks=0;
+	check(!submit_bio(&request)&&t->read_blocks==1,
+	      "a request-size limit still allows one sector");
+
+	check(mmc_detach(&t->host)==EBUSY&&t->host.card,
+	      "detaching an eMMC with a pinned disk reports EBUSY");
+	blk_disk_put(disk);
+	check(!mmc_detach(&t->host)&&!t->host.card,
+	      "detaching after the last disk reference releases the card");
+	free(buffer);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	emmc_test_dt_flag(t,"no-sd",true);
+	emmc_test_dt_flag(t,"no-mmc",true);
+	check(!mmc_add_host(&t->host),"register the disabled-card host");
+	check(mmc_attach(&t->host)==ENOTSUP&&!t->host.card,
+	      "no-sd and no-mmc together disable card discovery");
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	emmc_test_dt_flag(t,"no-sd",true);
+	check(!mmc_add_host(&t->host),"register the zero-limit host");
+	t->host.max_blk_count=0;
+	check(mmc_attach(&t->host)==EINVAL&&!t->host.card,
+	      "a host without block capacity publishes no eMMC disk");
+	(void)mmc_remove_host(&t->host);
+}
+
 static int mmc_emmc_selftest(void){
 	emmc_test*test=zalloc(sizeof(*test));
 	if(!test)return ENOMEM;
@@ -279,6 +418,7 @@ static int mmc_emmc_selftest(void){
 	emmc_test_cond_timeout(test);
 	emmc_test_ext_csd_errors(test);
 	emmc_test_switch(test);
+	emmc_test_block(test);
 	log_info("=== eMMC self test done: %zu passed, %zu failed ===",passed,failed);
 	free(test);
 	return failed?EIO:0;

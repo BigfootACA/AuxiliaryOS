@@ -125,6 +125,7 @@ struct mmc_host{
 	unsigned sdio_irq_readers;
 	bool registered;
 	bool powered;
+	bool non_removable;
 	bool removing;
 	bool ios_busy;
 	bool resetting;
@@ -178,6 +179,11 @@ extern int mmc_switch(mmc_card*card,uint8_t index,uint8_t value,uint32_t timeout
 extern int mmc_poll_for_busy(mmc_card*card,uint32_t timeout_ms);
 extern int mmc_mmc_identify(mmc_card*card);
 extern int mmc_mmc_init(mmc_host*host);
+extern int mmc_sd_identify(mmc_card*card);
+extern int mmc_card_block_attach(mmc_card*card);
+extern int mmc_card_block_detach(mmc_card*card);
+extern int mmc_attach(mmc_host*host);
+extern int mmc_detach(mmc_host*host);
 extern int mmc_read_blocks(mmc_card*card,uint64_t start,unsigned blocks,void*buf);
 extern int mmc_write_blocks(mmc_card*card,uint64_t start,unsigned blocks,const void*buf);
 extern int mmc_sd_attach(mmc_host*host);
