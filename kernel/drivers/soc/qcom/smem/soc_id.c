@@ -732,6 +732,7 @@ static const char*const soc_names[]={
 	[730]="QCM_KAANAPALI",
 	[731]="CQ7790M",
 	[732]="CQ7790S",
+	[735] = "SM_MAILI",
 };
 
 static const struct{
