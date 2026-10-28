@@ -176,6 +176,9 @@ static int qcom_pinctrl_selftest(void){
 	check(qcom_sm8350_pinctrl.npins==207&&qcom_sm8350_pinctrl.ngpios==204,"describe SM8350 TLMM pins");
 	check(qcom_sm8350_pinctrl.wakeirq_map[0].gpio==2&&qcom_sm8350_pinctrl.wakeirq_map[0].wakeirq==117,"map SM8350 GPIO wake IRQ");
 	check(strcmp(qcom_sm8350_pinctrl.pins[206].name,"SDC2_DATA")==0,"name SM8350 SDC2 data pin");
+	check(qcom_sm8450_pinctrl.npins==214&&qcom_sm8450_pinctrl.ngpios==211,"describe SM8450 TLMM pins");
+	check(qcom_sm8450_pinctrl.wakeirq_map[0].gpio==2&&qcom_sm8450_pinctrl.wakeirq_map[0].wakeirq==70,"map SM8450 GPIO wake IRQ");
+	check(qcom_sm8450_pinctrl.egpio_func==9&&strcmp(qcom_sm8450_pinctrl.pins[213].name,"SDC2_DATA")==0,"describe SM8450 EGPIO and SDC2 data pin");
 	check(gpio_layout_valid(&qcom_sm8550_pinctrl,5),"describe SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl,5),"describe downstream SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl_v2,5),"describe v2 downstream SM8550 GPIO output and IRQ fields");
