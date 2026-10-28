@@ -91,6 +91,7 @@ static const of_match pmic_gpio_matches[]={
 	{"qcom,pmcx0102-gpio",(void*)(uintptr_t)14},
 	{"qcom,pmd8028-gpio",(void*)(uintptr_t)4},
 	{"qcom,pmd802x-gpio",(void*)(uintptr_t)4},
+	{"qcom,pmg1110-gpio",(void*)(uintptr_t)4},
 	{"qcom,pmh0101-gpio",(void*)(uintptr_t)18},
 	{"qcom,pmh0104-gpio",(void*)(uintptr_t)8},
 	{"qcom,pmh0110-gpio",(void*)(uintptr_t)14},
