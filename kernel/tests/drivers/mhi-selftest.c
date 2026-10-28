@@ -175,6 +175,26 @@ out:
 	return mhi_power_down(&t->cntrl);
 }
 
+static int mhi_test_combined_image(mhi_test*t){
+	static const uint8_t image[]={1,2,3,4,0x7f,'E','L','F',5,6,7,8};
+	mhi_host*h=t->cntrl.host;
+	int r,close_r;
+	t->cntrl.fw_data=image,t->cntrl.fw_size=sizeof(image);
+	if((r=mhi_test_boot(t)))goto out;
+	if(h->sbl.len!=4||memcmp(h->sbl.buf,image,4)||h->num_segments!=2||
+		h->segments[0].len!=5||memcmp(h->segments[0].buf,image+4,5)||
+		h->segments[1].len!=3||memcmp(h->segments[1].buf,image+9,3)){r=EIO;goto out;}
+	if((r=mhi_power_down(&t->cntrl)))goto out;
+	t->cntrl.fw_size=7;
+	if((r=mhi_test_boot(t)))goto out;
+	if(h->num_segments!=2||h->segments[0].len!=5||memcmp(h->segments[0].buf,image,5)||
+		h->segments[1].len!=2||memcmp(h->segments[1].buf,image+5,2))r=EIO;
+out:
+	close_r=mhi_power_down(&t->cntrl);
+	t->cntrl.fw_data=NULL,t->cntrl.fw_size=0;
+	return r?:close_r;
+}
+
 static int mhi_selftest(void){
 	static const mhi_channel_config channels[]={
 		{.num=0,.name="IPCR",.num_elements=8,.event_ring=1,.dir=DMA_TO_DEVICE,.ee_mask=BIT(MHI_EE_AMSS)},
@@ -250,6 +270,7 @@ static int mhi_selftest(void){
 	if((r=mhi_power_down(&t->cntrl)))goto out;
 	if((r=mhi_test_qrtr(t)))goto out;
 	if((r=mhi_test_rddm(t)))goto out;
+	if((r=mhi_test_combined_image(t)))goto out;
 	t->regs[BHIOFF/4]=sizeof(t->regs)-4;
 	if((r=mhi_prepare_for_power_up(&t->cntrl)))goto out;
 	if(mhi_async_power_up(&t->cntrl)!=ERANGE){r=EIO;goto out;}

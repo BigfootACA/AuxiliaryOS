@@ -4,6 +4,7 @@
 #include<kernel/fs/filesystem.h>
 #include<stdio.h>
 #include<stdc/crc.h>
+#include<elf.h>
 
 void mhi_rddm_free(mhi_controller*c){
 	mhi_host*h=c->host;
@@ -142,6 +143,9 @@ int mhi_fw_load_handler(mhi_controller*c){
 	if((r=mhi_alloc_buf(c,&h->sbl,sbl)))goto out;
 	memcpy(h->sbl.buf,data,sbl);
 	if(h->bhie){
+		/* Combined images keep the WLAN ELF after the SBL prefix. */
+		if(size-sbl>=SELFMAG&&!memcmp(data+sbl,ELFMAG,SELFMAG))
+			data+=sbl,size-=sbl;
 		segments=(size-1)/c->seg_len+1;
 		if(segments>UINT32_MAX/sizeof(*vectors)){r=EFBIG;goto out;}
 		h->segments=calloc(segments,sizeof(*h->segments));
