@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/dts-v1/;
+#ifndef USB_DT_ROOT
+#error USB_DT_ROOT is not defined
+#endif
+#include USB_DT_ROOT
