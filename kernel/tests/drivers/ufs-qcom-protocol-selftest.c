@@ -9,6 +9,8 @@ static uint8_t ufs_test_bounce[64];
 static uint8_t ufs_test_data[64];
 static uint8_t ufs_test_report_luns[QCOM_UFS_REPORT_LUNS_SIZE];
 static uint8_t ufs_test_registers[0x1000];
+static uint8_t ufs_test_tree_storage[512];
+static fdt ufs_test_tree;
 
 static void ufs_test_put_be16(uint8_t*destination,uint16_t value){
 	value=ufs_be16(value);
@@ -332,6 +334,116 @@ static int ufs_qcom_protocol_selftest(void){
 	command.cdb[0]=SCSI_OP_INQUIRY;
 	ufs_test_put_be16(q.response+10,0);
 	check(qcom_ufs_scsi_complete(&q,&command)==ENODEV,"map absent-LUN inquiry response to ENODEV");
+
+	/* Generation policy: version reads, quirks, gear and PHY gear. */
+	{
+		device dev={0};
+		of_node node;
+		qcom_ufs hw={0};
+		uint32_t limit;
+
+		ufs_test_tree=ufs_test_tree_storage;
+		fdt_create_empty_tree(ufs_test_tree,sizeof(ufs_test_tree_storage));
+		node=(of_node){.fdt=&ufs_test_tree,.node=0};
+		strlcpy(dev.id,"ufs-hw-test",sizeof(dev.id));
+		dev.of=node;
+		memzero(ufs_test_registers,sizeof(ufs_test_registers));
+		hw.base=ufs_test_registers;
+		hw.length=sizeof(ufs_test_registers);
+		hw.dev=&dev;
+
+		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x20000000U);
+		mmio_write32(hw.base+UFS_REG_VERSION,0xdeadbeefU);
+		check(!qcom_ufs_detect_hardware(&hw)&&
+		      hw.hci_version==UFS_HCI_VERSION_20&&
+		      (hw.quirks&QCOM_UFS_QUIRK_BROKEN_HCI_VERSION)&&
+		      !(hw.quirks&QCOM_UFS_QUIRK_REINIT_MAX_GEAR),
+		      "a v2 controller overrides its unusable UFSHCI version");
+		check(qcom_ufs_hs_gear(&hw)==3,
+		      "pre-v4 controllers are limited to the fixed HS-G3 gear");
+
+		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x30000000U);
+		mmio_write32(hw.base+UFS_REG_VERSION,UFS_HCI_VERSION_20);
+		check(!qcom_ufs_detect_hardware(&hw)&&
+		      hw.hci_version==UFS_HCI_VERSION_20&&!hw.quirks,
+		      "a v3 controller keeps its reported UFSHCI version");
+
+		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x40000000U);
+		mmio_write32(hw.base+QCOM_UFS_PARAM0,4U<<4);
+		check(!qcom_ufs_detect_hardware(&hw)&&
+		      (hw.quirks&QCOM_UFS_QUIRK_REINIT_MAX_GEAR)&&
+		      qcom_ufs_hs_gear(&hw)==4,
+		      "a v4 controller reads its HS gear from PARAM0");
+		check(!qcom_ufs_set_gear_limits(&hw)&&hw.gear==4&&hw.rate==2&&
+		      qcom_ufs_phy_gear(&hw)==4,
+		      "without a DT limit the controller gear is used for the PHY");
+
+		mmio_write32(hw.base+QCOM_UFS_PARAM0,5U<<4);
+		check(!qcom_ufs_set_gear_limits(&hw)&&hw.gear==5&&hw.rate==2,
+		      "a v4 controller may negotiate HS-G5 at Rate-B");
+		limit=3;
+		fdt_setprop_u32(ufs_test_tree,0,"limit-hs-gear",limit);
+		check(!qcom_ufs_set_gear_limits(&hw)&&hw.gear==3,
+		      "limit-hs-gear lowers the negotiated gear");
+		limit=5;
+		fdt_setprop_u32(ufs_test_tree,0,"limit-hs-gear",limit);
+		check(!qcom_ufs_set_gear_limits(&hw)&&hw.gear==5,
+		      "a DT limit cannot raise the controller gear");
+		fdt_delprop(ufs_test_tree,0,"limit-hs-gear");
+		fdt_setprop_string(ufs_test_tree,0,"limit-gear-rate","rate-a");
+		check(!qcom_ufs_set_gear_limits(&hw)&&hw.rate==1,
+		      "limit-gear-rate selects Rate-A");
+		fdt_setprop_string(ufs_test_tree,0,"limit-gear-rate","rate-b");
+		check(!qcom_ufs_set_gear_limits(&hw)&&hw.rate==2,
+		      "limit-gear-rate selects Rate-B");
+		fdt_delprop(ufs_test_tree,0,"limit-gear-rate");
+
+		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x50000000U);
+		mmio_write32(hw.base+QCOM_UFS_PARAM0,5U<<4);
+		check(!qcom_ufs_detect_hardware(&hw)&&
+		      !qcom_ufs_set_gear_limits(&hw)&&hw.gear==5&&hw.rate==1,
+		      "a v5 HS-G5 link is restricted to Rate-A");
+		fdt_setprop_string(ufs_test_tree,0,"limit-gear-rate","rate-b");
+		check(!qcom_ufs_set_gear_limits(&hw)&&hw.rate==1,
+		      "limit-gear-rate cannot lift the v5 HS-G5 Rate-A limit");
+		fdt_delprop(ufs_test_tree,0,"limit-gear-rate");
+
+		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x20000000U);
+		check(qcom_ufs_detect_hardware(&hw)==0&&qcom_ufs_phy_gear(&hw)==2,
+		      "a pre-v4 PHY is always initialised at HS-G2");
+
+		mmio_write32(hw.base+QCOM_UFS_HW_VERSION,0x50000000U);
+		mmio_write32(hw.base+QCOM_UFS_PARAM0,5U<<4);
+		mmio_write32(hw.base+QCOM_UFS_DEBUG_SPARE_CFG,3U<<4);
+		check(!qcom_ufs_detect_hardware(&hw)&&
+		      !(hw.quirks&QCOM_UFS_QUIRK_REINIT_MAX_GEAR)&&
+		      !qcom_ufs_set_gear_limits(&hw)&&hw.gear==5&&
+		      qcom_ufs_phy_gear(&hw)==4,
+		      "a v5 host with a UFS 3.1 device powers the PHY at HS-G4");
+		mmio_write32(hw.base+QCOM_UFS_DEBUG_SPARE_CFG,4U<<4);
+		check(!qcom_ufs_detect_hardware(&hw)&&
+		      qcom_ufs_phy_gear(&hw)==5,
+		      "a UFS 4.0 device lets the v5 PHY run at HS-G5");
+		mmio_write32(hw.base+QCOM_UFS_DEBUG_SPARE_CFG,0U);
+		check(!qcom_ufs_detect_hardware(&hw)&&
+		      (hw.quirks&QCOM_UFS_QUIRK_REINIT_MAX_GEAR),
+		      "an unknown device version keeps the reinit quirk");
+
+		check(qcom_ufs_hibern8_result(0,UFS_TX_FSM_HIBERN8)==0,
+		      "a HIBERN8 MPHY state passes the post-enable check");
+		check(qcom_ufs_hibern8_result(0,0)==EIO&&
+		      qcom_ufs_hibern8_result(0,5)==5,
+		      "an invalid MPHY state is reported with its value");
+		check(qcom_ufs_hibern8_result(ETIMEDOUT,UFS_TX_FSM_HIBERN8)==ETIMEDOUT,
+		      "a DME failure is propagated unchanged");
+		check(QCOM_UFS_HBRN8_POLL_US<=100000U,
+		      "the HIBERN8 poll is bounded to 100 ms");
+		check(!qcom_ufs_dev_init_retry(3,0)&&
+		      !qcom_ufs_dev_init_retry(3,ETIMEDOUT)&&
+		      qcom_ufs_dev_init_retry(3,EIO)&&
+		      !qcom_ufs_dev_init_retry(1,EIO),
+		      "device init retries transport errors but not timeouts");
+	}
 	result=failed?EIO:0;
 	log_info("=== Qualcomm UFS protocol self test: %u passed, %u failed ===",passed,failed);
 	#undef check

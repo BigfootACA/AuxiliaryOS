@@ -41,6 +41,24 @@ static int qcom_ufs_disable_local_lcc(qcom_ufs*q){
 	return qcom_ufs_uic(q,UFS_UIC_DME_SET,ufs_uic_mib(UFS_PA_LOCAL_TX_LCC_ENABLE),0,0,NULL);
 }
 
+int qcom_ufs_check_hibern8(qcom_ufs*q){
+	uint32_t fsm=0;
+	unsigned spins=QCOM_UFS_HBRN8_POLL_US;
+	int r;
+	for(;;){
+		r=qcom_ufs_dme_get(q,UFS_MPHY_TX_FSM_STATE,false,&fsm);
+		if(r||fsm==UFS_TX_FSM_HIBERN8)break;
+		if(!q->base)break;
+		if(!--spins)break;
+		usleep(1);
+	}
+	r=qcom_ufs_hibern8_result(r,fsm);
+	if(r)
+		dev_error(q->dev,"UFS MPHY TX FSM is not in HIBERN8: %s (state %#x)",
+			  strerror(r),fsm);
+	return r;
+}
+
 int qcom_ufs_setup_lists(qcom_ufs*q){
 	dma_addr_t utrd,utmrd;
 	uint32_t ready=UFS_HCS_UTRL_READY|UFS_HCS_UTMRL_READY|UFS_HCS_UIC_READY;
@@ -353,8 +371,12 @@ int qcom_ufs_board_serial(qcom_ufs*q,char*serial,size_t capacity){
 
 static int qcom_ufs_device_init(qcom_ufs*q){
 	bool active=true;
+	unsigned retries=3U;
 	int r;
-	if((r=qcom_ufs_nop(q))!=0||(r=qcom_ufs_query_flag(q,UFS_QUERY_SET_FLAG,NULL))!=0)return r;
+	do{
+		r=qcom_ufs_nop(q);
+	}while(qcom_ufs_dev_init_retry(retries--,r));
+	if(r||(r=qcom_ufs_query_flag(q,UFS_QUERY_SET_FLAG,NULL))!=0)return r;
 	for(unsigned elapsed=0;elapsed<1500;elapsed++){
 		if((r=qcom_ufs_query_flag(q,UFS_QUERY_READ_FLAG,&active))!=0)return r;
 		if(!active)return 0;
@@ -419,6 +441,7 @@ static int qcom_ufs_prepare_link_startup(qcom_ufs*q){
 	int r;
 	if((r=qcom_ufs_hce_start(q))!=0)return r;
 	if(q->cfg->firmware_managed)return 0;
+	if((r=qcom_ufs_check_hibern8(q))!=0)return r;
 	if((r=qcom_ufs_enable_rx_linecfg(q))!=0)return r;
 	if((r=qcom_ufs_configure_unipro_clock(q))!=0)
 		dev_warn(q->dev,"cannot configure UniPro clock: %s",strerror(r));
@@ -531,9 +554,7 @@ int qcom_ufs_quiesce(qcom_ufs*q){
 
 int qcom_ufs_hw_init(qcom_ufs*q){
 	qcom_ufs_bw max=qcom_ufs_bw_table[QCOM_UFS_BW_MAX][0][0];
-	uint32_t limit;
 	bool was_online=q->online;
-	char*rate;
 	int r;
 	q->online=false,q->hs_mode=false;
 	if(q->icc_ddr&&(r=qcom_ufs_icc_set_bw(q,max.mem,max.cfg))!=0)
@@ -553,27 +574,21 @@ int qcom_ufs_hw_init(qcom_ufs*q){
 		usleep(1000);
 	}
 	if((r=qcom_ufs_device_reset(q))!=0)return r;
-	q->hw_version=qcom_ufs_read(q,QCOM_UFS_HW_VERSION);
-	q->hci_version=qcom_ufs_read(q,UFS_REG_VERSION);
-	q->capabilities=qcom_ufs_read(q,UFS_REG_CAPABILITIES);
+	if((r=qcom_ufs_detect_hardware(q))!=0)return r;
 	if((r=qcom_ufs_crypto_init(q))!=0)return r;
 	if((r=qcom_ufs_validate_dma(q))!=0)return r;
 	// a missing property reads as 0, so the default comes after
 	if(of_read_u32(&q->dev->of,"lanes-per-direction",&q->lanes))q->lanes=2;
 	if(!q->lanes||q->lanes>2)return EINVAL;
-	q->gear=(q->hw_version>>28)>=4?
-		(qcom_ufs_read(q,QCOM_UFS_PARAM0)>>4)&7U:3U;
-	if(q->gear<2||q->gear>5)q->gear=3;
-	if(of_read_u32(&q->dev->of,"limit-hs-gear",&limit)==0&&limit)
-		q->gear=MIN(q->gear,limit);
-	q->rate=((q->hw_version>>28)==5&&q->gear==5)?1U:2U;
-	rate=of_read_string(&q->dev->of,"limit-gear-rate",NULL);
-	if(rate&&!strcmp(rate,"rate-a"))q->rate=1;
-	free(rate);
+	if((r=qcom_ufs_set_gear_limits(q))!=0)return r;
+	q->phy_gear=qcom_ufs_phy_gear(q);
 	if(!q->cfg->firmware_managed){
 		if((r=phy_init(q->generic_phy))!=0)return r;
 		q->phy_initialized=true;
-		if((r=phy_set_mode(q->generic_phy,q->rate==1?PHY_MODE_UFS_HS_A:PHY_MODE_UFS_HS_B,q->gear))!=0)return r;
+		if((r=phy_set_mode(
+			q->generic_phy,q->rate==1?PHY_MODE_UFS_HS_A:PHY_MODE_UFS_HS_B,
+			q->phy_gear
+		))!=0)return r;
 		if((r=phy_power_on(q->generic_phy))!=0)return r;
 		q->phy_powered=true;
 		if((r=qcom_ufs_enable_lane_clocks(q))!=0)return r;
