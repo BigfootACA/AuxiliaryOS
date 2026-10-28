@@ -37,49 +37,6 @@ struct ath12k_qmi_host_cap{
 	uint64_t features;
 };
 
-struct ath12k_qmi_mem_cfg{
-	uint64_t offset;
-	uint32_t size;
-	uint8_t secure;
-};
-
-struct ath12k_qmi_mem_seg{
-	uint32_t size,type,n_cfg;
-	struct ath12k_qmi_mem_cfg cfg[2];
-};
-
-struct ath12k_qmi_request_mem{
-	uint32_t n_seg;
-	struct ath12k_qmi_mem_seg seg[ATH12K_QMI_MAX_MEM_SEG];
-};
-
-struct ath12k_qmi_mem_response{
-	uint64_t addr;
-	uint32_t size,type;
-	uint8_t restore;
-};
-
-struct ath12k_qmi_respond_mem{
-	uint32_t n_seg;
-	struct ath12k_qmi_mem_response seg[ATH12K_QMI_MAX_MEM_SEG];
-};
-
-struct ath12k_qmi_target_cap{
-	qmi_response_type_v01 resp;
-	uint8_t chip_valid;
-	struct{uint32_t id,family;}chip;
-	uint8_t board_valid;
-	uint32_t board;
-	uint8_t soc_valid;
-	uint32_t soc;
-	uint8_t version_valid;
-	struct{uint32_t number;char timestamp[33];}version;
-	uint8_t build_id_valid;
-	char build_id[129];
-	uint8_t dev_mem_valid;
-	struct{uint64_t start,size;}dev_mem[4];
-};
-
 struct ath12k_mem_chunk{
 	void*vaddr;
 	dma_addr_t paddr;

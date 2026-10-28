@@ -38,58 +38,6 @@ static const qmi_elem_info host_ei[]={
 	U8(0x1c,ath12k_qmi_host_cap,mem_mode),U64(0x27,ath12k_qmi_host_cap,features),END,
 };
 
-static const qmi_elem_info mem_cfg_ei[]={
-	U64(0,ath12k_qmi_mem_cfg,offset),U32(0,ath12k_qmi_mem_cfg,size),U8(0,ath12k_qmi_mem_cfg,secure),END,
-};
-
-static const qmi_elem_info mem_seg_ei[]={
-	U32(0,ath12k_qmi_mem_seg,size),U32(0,ath12k_qmi_mem_seg,type),
-	EI(QMI_DATA_LEN,1,0,ath12k_qmi_mem_seg,n_cfg),
-	{QMI_STRUCT,2,sizeof(struct ath12k_qmi_mem_cfg),VAR_LEN_ARRAY,0,
-	 offsetof(struct ath12k_qmi_mem_seg,cfg),mem_cfg_ei},END,
-};
-
-static const qmi_elem_info request_mem_ei[]={
-	EI(QMI_DATA_LEN,1,1,ath12k_qmi_request_mem,n_seg),
-	{QMI_STRUCT,ATH12K_QMI_MAX_MEM_SEG,sizeof(struct ath12k_qmi_mem_seg),VAR_LEN_ARRAY,1,
-	 offsetof(struct ath12k_qmi_request_mem,seg),mem_seg_ei},END,
-};
-
-static const qmi_elem_info mem_response_ei[]={
-	U64(0,ath12k_qmi_mem_response,addr),U32(0,ath12k_qmi_mem_response,size),
-	U32(0,ath12k_qmi_mem_response,type),U8(0,ath12k_qmi_mem_response,restore),END,
-};
-
-static const qmi_elem_info respond_mem_ei[]={
-	EI(QMI_DATA_LEN,1,1,ath12k_qmi_respond_mem,n_seg),
-	{QMI_STRUCT,ATH12K_QMI_MAX_MEM_SEG,sizeof(struct ath12k_qmi_mem_response),VAR_LEN_ARRAY,1,
-	 offsetof(struct ath12k_qmi_respond_mem,seg),mem_response_ei},END,
-};
-
-static const qmi_elem_info version_ei[]={
-	U32(0,ath12k_qmi_target_cap,version.number),
-	{QMI_STRING,33,1,NO_ARRAY,0,offsetof(struct ath12k_qmi_target_cap,version.timestamp),NULL},END,
-};
-
-static const qmi_elem_info target_ei[]={
-	RESPONSE(ath12k_qmi_target_cap),
-	OPT(0x10,ath12k_qmi_target_cap,chip_valid),
-	U32(0x10,ath12k_qmi_target_cap,chip.id),U32(0x10,ath12k_qmi_target_cap,chip.family),
-	OPT(0x11,ath12k_qmi_target_cap,board_valid),U32(0x11,ath12k_qmi_target_cap,board),
-	OPT(0x12,ath12k_qmi_target_cap,soc_valid),U32(0x12,ath12k_qmi_target_cap,soc),
-	OPT(0x13,ath12k_qmi_target_cap,version_valid),
-	{QMI_STRUCT,1,sizeof(((struct ath12k_qmi_target_cap*)0)->version),NO_ARRAY,0x13,
-	 offsetof(struct ath12k_qmi_target_cap,version),version_ei},
-	OPT(0x14,ath12k_qmi_target_cap,build_id_valid),
-	{QMI_STRING,129,1,NO_ARRAY,0x14,offsetof(struct ath12k_qmi_target_cap,build_id),NULL},
-	OPT(0x1c,ath12k_qmi_target_cap,dev_mem_valid),
-	{QMI_STRUCT,4,sizeof(((struct ath12k_qmi_target_cap*)0)->dev_mem[0]),STATIC_ARRAY,0x1c,
-	 offsetof(struct ath12k_qmi_target_cap,dev_mem),(const qmi_elem_info[]){
-		{QMI_UNSIGNED_8_BYTE,1,8,NO_ARRAY,0,0,NULL},
-		{QMI_UNSIGNED_8_BYTE,1,8,NO_ARRAY,0,8,NULL},END,
-	 }},END,
-};
-
 static void ath12k_qmi_indication(void*priv,unsigned id,const void*data,size_t len){
 	struct ath12k_qmi*qmi=priv;
 	if(qmi->error)return;

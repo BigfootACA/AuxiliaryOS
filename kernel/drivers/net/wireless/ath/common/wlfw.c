@@ -31,7 +31,13 @@ const qmi_elem_info ath_wlfw_target_ei[]={
 	{QMI_STRUCT,1,sizeof(((struct ath_wlfw_target*)0)->version),NO_ARRAY,0x13,
 	 offsetof(struct ath_wlfw_target,version),version_ei},
 	OPT(0x14,ath_wlfw_target,build_id_valid),
-	E(QMI_STRING,129,1,NO_ARRAY,0x14,ath_wlfw_target,build_id),END,
+	E(QMI_STRING,129,1,NO_ARRAY,0x14,ath_wlfw_target,build_id),
+	OPT(0x1c,ath_wlfw_target,dev_mem_valid),
+	{QMI_STRUCT,4,sizeof(((struct ath_wlfw_target*)0)->dev_mem[0]),STATIC_ARRAY,0x1c,
+	 offsetof(struct ath_wlfw_target,dev_mem),(const qmi_elem_info[]){
+		{QMI_UNSIGNED_8_BYTE,1,8,NO_ARRAY,0,0,NULL},
+		{QMI_UNSIGNED_8_BYTE,1,8,NO_ARRAY,0,8,NULL},END,
+	 }},END,
 };
 
 static const qmi_elem_info bdf_ei[]={

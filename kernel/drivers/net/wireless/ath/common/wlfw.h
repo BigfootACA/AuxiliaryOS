@@ -18,6 +18,8 @@ struct ath_wlfw_target{
 	struct{uint32_t number;char timestamp[33];}version;
 	uint8_t build_id_valid;
 	char build_id[129];
+	uint8_t dev_mem_valid;
+	struct{uint64_t start,size;}dev_mem[4];
 };
 
 struct ath_wlfw_bdf{
