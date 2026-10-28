@@ -30,10 +30,16 @@ mkdir -p "$output"
 output="$(cd "$output"&&pwd)"
 dts="$linux/arch/arm64/boot/dts/qcom"
 include="$linux/include"
-socdtsi="$dts/$soc.dtsi"
 input="$TOPDIR/kernel/tests/drivers/qcom-icc-fixtures/$soc.dts"
 [ -f "$input" ]||{ echo "missing fixture wrapper: $input" >&2;exit 1; }
-[ -f "$socdtsi" ]||{ echo "missing SoC DTSI: $socdtsi" >&2;exit 1; }
+socdtsi="$(sed -n 's/^#include "\([^"]*\.dtsi\)"/\1/p' "$input"|head -1)"
+[ -n "$socdtsi" ]||socdtsi="$soc.dtsi"
+socdtsi="$dts/$socdtsi"
+posted_dtsi=
+[ -z "$posted" ]||posted_dtsi="$posted/$(basename "$socdtsi")"
+[ -f "$socdtsi" ]||[ -n "$posted_dtsi" -a -f "$posted_dtsi" ]||{
+	echo "missing SoC DTSI: $socdtsi" >&2;exit 1;
+}
 
 build(){
 	local name="$1" source="$2" extra="${3:-}" pp dtb cpplog dtclog
@@ -50,20 +56,32 @@ build(){
 
 # The wrapper is authoritative. A complete reference board supplies only the
 # real external labels a standalone SoC DTSI expects, never synthetic clocks.
+used_posted=
+used_dtsi=
 if cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp -I "$include" -I "$dts" \
 	-P "$input" -o "$output/$soc-mainline.probe.pp.dts" >/dev/null 2>&1&&
 	dtc -I dts -O dtb -o "$output/$soc-mainline.probe.dtb" \
 	"$output/$soc-mainline.probe.pp.dts" >/dev/null 2>&1;then
 	build mainline "$input"
+	used_dtsi="$socdtsi"
 else
 	top="$(find "$dts" -maxdepth 1 -name "$soc*.dts" -printf '%f\n'|LC_ALL=C sort|head -1)"
-	[ -n "$top" ]||{ echo "no complete reference DTS for $soc" >&2;exit 1; }
-	echo "fixture dependency: $top" >"$output/$soc-mainline.source"
-	build mainline "$dts/$top"
+	if [ -n "$top" ];then
+		echo "fixture dependency: $top" >"$output/$soc-mainline.source"
+		build mainline "$dts/$top"
+		used_dtsi="$dts/$top"
+	elif [ -n "$posted" ];then
+		build mainline "$input" "-I $posted"
+		used_posted=1
+		used_dtsi="$posted_dtsi"
+	else
+		echo "no complete reference DTS for $soc" >&2;exit 1
+	fi
 fi
-if [ -n "$posted" ];then
-	[ -f "$posted/$soc.dtsi" ]||{ echo "missing posted DTSI: $posted/$soc.dtsi" >&2;exit 1; }
+if [ -n "$posted" ]&&[ -z "$used_posted" ];then
+	[ -f "$posted_dtsi" ]||{ echo "missing posted DTSI: $posted_dtsi" >&2;exit 1; }
 	build mainline "$input" "-I $posted"
+	used_dtsi="$posted_dtsi"
 fi
 if [ -n "$downstream" ];then
 	[ -s "$downstream" ]||{ echo "missing downstream DTB: $downstream" >&2;exit 1; }
@@ -72,7 +90,8 @@ if [ -n "$downstream" ];then
 fi
 
 {
-	sha256sum "$input" "$socdtsi"
+	sha256sum "$input"
+	sha256sum "${used_dtsi:-$socdtsi}"
 	[ ! -f "$output/$soc-mainline.source" ]||sha256sum "$dts/$(cut -d' ' -f3- "$output/$soc-mainline.source")"
 	sha256sum "$output/$soc-"*.dtb
 } >"$output/$soc-sha256.txt"
