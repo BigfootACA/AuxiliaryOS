@@ -314,11 +314,55 @@ static void device_tree(void){
 	check(gh_rm_dt_caps(&node,&tx,&rx)==EINVAL,"reject MMIO-shaped reg tuples for capability IDs");
 }
 
+static void duplicate_nodes(void){
+	static uint64_t storage[512];
+	fdt tree=storage;
+	static const char*const names[]={"qcom,resource-manager-rpc@2a3608d14d065fa0",
+		"qcom,resource-manager-rpc@c987ce9f1370af7d"};
+	static const uint64_t caps[][2]={{UINT64_C(0x2a3608d14d065fa0),UINT64_C(0x2a3608d14d06abf8)},
+		{UINT64_C(0xc987ce9f1370af7d),UINT64_C(0xc987ce9f13701b59)}};
+	fdt32_t irqs[]={0,cpu_to_fdt32(960),cpu_to_fdt32(1),0,cpu_to_fdt32(961),cpu_to_fdt32(1)};
+	int parent,node;
+	if(!check(!fdt_create_empty_tree(tree,sizeof(storage)),"create runtime RM duplicate fixture"))return;
+	node=fdt_add_subnode(tree,0,"intc");
+	if(node<0||fdt_setprop_u32(tree,node,"phandle",1)||
+		fdt_setprop_u32(tree,node,"#interrupt-cells",3))goto bad;
+	parent=fdt_add_subnode(tree,0,"hypervisor");
+	if(parent<0||fdt_setprop_string(tree,parent,"compatible","qcom,gunyah-hypervisor")||
+		fdt_setprop_u32(tree,parent,"#address-cells",2)||fdt_setprop_u32(tree,parent,"#size-cells",0)||
+		fdt_setprop_u32(tree,parent,"interrupt-parent",1))goto bad;
+	for(unsigned i=0;i<2;i++){
+		node=fdt_add_subnode(tree,parent,names[i]);
+		fdt64_t reg[]={cpu_to_fdt64(caps[i][0]),cpu_to_fdt64(caps[i][1])};
+		static const char compatible[]="gunyah-resource-manager\0qcom,resource-manager-1-0\0qcom,resource-manager";
+		if(node<0||fdt_setprop(tree,node,"compatible",compatible,sizeof(compatible))||
+			fdt_setprop(tree,node,"reg",reg,sizeof(reg))||fdt_setprop(tree,node,"interrupts",irqs,sizeof(irqs)))goto bad;
+	}
+	of_node first={.fdt=&tree,.node=fdt_subnode_offset(tree,parent,names[0])};
+	of_node second={.fdt=&tree,.node=fdt_subnode_offset(tree,parent,names[1])};
+	uint64_t tx,rx;
+	check(!gh_rm_dt_caps(&first,&tx,&rx)&&tx==caps[0][0]&&rx==caps[0][1],"preserve original RM capability pair");
+	check(!gh_rm_dt_caps(&second,&tx,&rx)&&tx==caps[1][0]&&rx==caps[1][1],"parse boot-added RM capability pair");
+	check(gh_rm_dt_same_irqs(&second,&first),"skip second runtime RM sharing bound TX/RX IRQs");
+	check(!gh_rm_dt_same_irqs(&first,&first),"the bound node is not its own duplicate");
+	irqs[4]=cpu_to_fdt32(962);
+	fdt_setprop(tree,second.node,"interrupts",irqs,sizeof(irqs));
+	check(!gh_rm_dt_same_irqs(&second,&first),"distinct RM IRQ pairs keep their probe behaviour");
+	irqs[4]=cpu_to_fdt32(961);
+	fdt_setprop(tree,second.node,"interrupts",irqs,sizeof(irqs));
+	fdt_setprop_string(tree,second.node,"status","disabled");
+	check(!gh_rm_dt_same_irqs(&second,&first),"disabled RM nodes are not duplicate candidates");
+	return;
+bad:
+	check(false,"populate real runtime RM nodes");
+}
+
 static int rpc_selftest(void){
 	passed=failed=0;
 	codec();
 	transactions();
 	device_tree();
+	duplicate_nodes();
 	log_info("Gunyah RM RPC self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

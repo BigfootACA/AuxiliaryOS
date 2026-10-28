@@ -97,6 +97,7 @@ extern size_t gh_vm_owned_memory(void*backend);
 extern const virt_engine_ops gh_engine_ops;
 extern int gh_guest_diagnostic(void);
 extern int gh_rm_dt_caps(of_node*node,uint64_t*tx,uint64_t*rx);
+extern bool gh_rm_dt_same_irqs(of_node*node,of_node*bound);
 extern int gh_rm_diagnostic(void);
 extern void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data);
 /* Caller holds rm->lock. Ambiguous transactions permanently close the channel. */

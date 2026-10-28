@@ -43,6 +43,36 @@ int gh_rm_dt_caps(of_node*node,uint64_t*tx,uint64_t*rx){
 	return 0;
 }
 
+bool gh_rm_dt_same_irqs(of_node*node,of_node*bound){
+	of_node parent,other_parent;
+	uint64_t tx,rx;
+	uint32_t cells;
+	int length,other_length;
+	fdt tree=of_node_get_fdt(node);
+	const void*irqs,*other;
+	if(!tree||tree!=of_node_get_fdt(bound)||node->node==bound->node||
+		gh_rm_dt_caps(node,&tx,&rx)||gh_rm_dt_caps(bound,&tx,&rx)||
+		of_irq_get_parent(node,&parent)||of_irq_get_parent(bound,&other_parent)||
+		parent.node!=other_parent.node||of_read_u32(&parent,"#interrupt-cells",&cells)||
+		!cells||cells>OF_MAX_PHANDLE_ARGS)return false;
+	irqs=fdt_getprop(tree,node->node,"interrupts",&length);
+	other=fdt_getprop(tree,bound->node,"interrupts",&other_length);
+	return irqs&&other&&length==(int)(2U*cells*sizeof(fdt32_t))&&
+		length==other_length&&!memcmp(irqs,other,(size_t)length);
+}
+
+static int probe_check(device*dev){
+	int result=mutex_lock(&primary_lock);
+	if(result)return result;
+	if(primary&&gh_rm_dt_same_irqs(&dev->of,&primary->node)){
+		dev_info(dev,"duplicate RM IRQ pair already bound to %s; skipping %s",
+			fdt_get_name(of_node_get_fdt(&primary->node),primary->node.node,NULL),dev->id);
+		result=ENODEV;
+	}
+	mutex_unlock(&primary_lock);
+	return result;
+}
+
 static int send_packet(void*data,const void*packet,size_t length,bool push){
 	gh_device*dev=data;
 	return gh_hyp_send(&dev->hyp,dev->tx,packet,length,push);
@@ -275,6 +305,7 @@ static driver rm_driver={
 	.type=DRIVER_GENERIC,
 	.features={.irq=true},
 	.data_size=sizeof(gh_device),
+	.probe_check=probe_check,
 	.probe=probe,
 	.remove=remove_device,
 	.of=matches,
