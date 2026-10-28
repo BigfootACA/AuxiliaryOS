@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../drivers/soc/interconnect/qcom/icc-rpmh/icc-rpmh.h"
+#include"../../drivers/soc/interconnect/qcom/osm-l3.h"
 #include<kernel/core/cmdline.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/memory.h>
@@ -19,6 +20,13 @@ typedef struct qcom_icc_expected_route{
 	const char*source;
 	const char*destination;
 }qcom_icc_expected_route;
+
+typedef struct qcom_l3_expected_fixture{
+	const char*soc;
+	const char*compatible;
+	const char*match;
+	uint32_t row_size,reg_freq_lut,reg_perf_state;
+}qcom_l3_expected_fixture;
 
 #define QCOM_ICC_FIXTURE_MAX_PROVIDERS 32U
 #define QCOM_ICC_FIXTURE_MAX_NODES 2048U
@@ -369,6 +377,83 @@ static int fixture_soc(const char*soc,const qcom_icc_expected_fabric*expected,si
 	return errors?EIO:0;
 }
 
+static int fixture_l3_soc(const qcom_l3_expected_fixture*expected,
+	unsigned*passed,unsigned*failed){
+	char path[64];
+	fdt tree=NULL;
+	size_t size=0,required=0;
+	uint64_t base=0,length=0;
+	uint32_t cells=0;
+	const driver*drv;
+	of_match*match=NULL;
+	unsigned good=0,bad=0;
+	int errors=0,r;
+	snprintf(path,sizeof(path),"/tests/icc/%s-mainline.dtb",expected->soc);
+	if((r=fixture_read(path,&tree,&size))!=0){
+		if(r==ENOENT&&!fixture_explicit()){
+			log_info("ICC L3 DT: %s external DT not tested",expected->soc);
+			return 0;
+		}
+		log_error("ICC L3 DT: cannot load %s: %s",path,strerror(r));
+		return 1;
+	}
+	#define l3_check(c,...) do{ \
+		if(c)good++; \
+		else{bad++;log_error("ICC L3 DT: " __VA_ARGS__);} \
+	}while(0)
+	int node=fdt_node_offset_by_compatible(tree,-1,expected->compatible);
+	l3_check(node>=0,"missing L3 node %s",expected->compatible);
+	if(node>=0){
+		of_node l3_node={.fdt=&tree,.node=node};
+		drv=driver_find_by_node(tree,node,&match);
+		l3_check(drv&&!strcmp(drv->id,"qcom-osm-l3"),
+			"wrong driver for %s",expected->compatible);
+		l3_check(match&&match->compatible&&!strcmp(match->compatible,expected->match),
+			"%s matched %s, expected %s",expected->compatible,
+			match&&match->compatible?match->compatible:"nothing",expected->match);
+		l3_check(of_get_reg(&l3_node,0,&base,&length)&&length>0,
+			"invalid L3 reg on %s",expected->soc);
+		l3_check(!of_read_u32(&l3_node,"#interconnect-cells",&cells)&&cells==1,
+			"wrong L3 cell count on %s",expected->soc);
+		l3_check(!qcom_l3_layout_range(expected->reg_freq_lut,expected->row_size,
+			expected->reg_perf_state,&required),"invalid L3 layout on %s",expected->soc);
+		l3_check(length>=required,"L3 reg too small on %s: %llu < %zu",
+			expected->soc,(unsigned long long)length,required);
+	}
+	#undef l3_check
+	if(bad){
+		(*failed)++;
+		log_error("ICC L3 DT: %s has %u errors",expected->soc,bad);
+		errors=1;
+	}else{
+		(*passed)++;
+		log_info("ICC L3 DT: %s matched %s with %llu-byte reg",expected->soc,
+			expected->match,(unsigned long long)length);
+	}
+	mm_mem_free(tree);
+	(void)good;
+	return errors?EIO:0;
+}
+
+static const qcom_l3_expected_fixture qcom_l3_expected[]={
+	{"sdm845","qcom,sdm845-osm-l3","qcom,sdm845-osm-l3",
+		QCOM_OSM_LUT_ROW_SIZE,QCOM_OSM_REG_FREQ_LUT,QCOM_OSM_REG_PERF_STATE},
+	{"sm8150","qcom,sm8150-osm-l3","qcom,sm8150-osm-l3",
+		QCOM_OSM_LUT_ROW_SIZE,QCOM_OSM_REG_FREQ_LUT,QCOM_OSM_REG_PERF_STATE},
+	{"sc8180x","qcom,sc8180x-osm-l3","qcom,sc8180x-osm-l3",
+		QCOM_OSM_LUT_ROW_SIZE,QCOM_OSM_REG_FREQ_LUT,QCOM_OSM_REG_PERF_STATE},
+	{"sm8250","qcom,sm8250-epss-l3","qcom,sm8250-epss-l3",
+		QCOM_EPSS_LUT_ROW_SIZE,QCOM_EPSS_REG_FREQ_LUT,QCOM_EPSS_REG_PERF_STATE},
+	{"sc7280","qcom,sc7280-epss-l3","qcom,sc7280-epss-l3",
+		QCOM_EPSS_LUT_ROW_SIZE,QCOM_EPSS_REG_FREQ_LUT,QCOM_EPSS_REG_PERF_STATE},
+	{"sc8280xp","qcom,sc8280xp-epss-l3","qcom,epss-l3",
+		QCOM_EPSS_LUT_ROW_SIZE,QCOM_EPSS_REG_FREQ_LUT,QCOM_EPSS_REG_L3_VOTE},
+	{"sm8550","qcom,sm8550-epss-l3","qcom,epss-l3",
+		QCOM_EPSS_LUT_ROW_SIZE,QCOM_EPSS_REG_FREQ_LUT,QCOM_EPSS_REG_L3_VOTE},
+	{"sm8650","qcom,sm8650-epss-l3","qcom,epss-l3",
+		QCOM_EPSS_LUT_ROW_SIZE,QCOM_EPSS_REG_FREQ_LUT,QCOM_EPSS_REG_L3_VOTE},
+};
+
 static int qcom_icc_dt_selftest(void){
 	unsigned passed=0,failed=0;
 	int r=fixture_soc("sdm845",sdm845_expected_fabrics,ARRAY_SIZE(sdm845_expected_fabrics),
@@ -408,6 +493,10 @@ static int qcom_icc_dt_selftest(void){
 		ARRAY_SIZE(kaanapali_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("sm8750",sm8750_expected_fabrics,ARRAY_SIZE(sm8750_expected_fabrics),
 		sm8750_expected_routes,ARRAY_SIZE(sm8750_expected_routes),&passed,&failed);
+	for(size_t i=0;i<ARRAY_SIZE(qcom_l3_expected);i++){
+		int l3=fixture_l3_soc(&qcom_l3_expected[i],&passed,&failed);
+		if(l3&&!r)r=l3;
+	}
 	log_info("=== Qualcomm interconnect DT self test: %u passed, %u failed ===",passed,failed);
 	return failed?EIO:0;
 }
