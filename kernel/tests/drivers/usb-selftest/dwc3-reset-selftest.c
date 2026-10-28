@@ -6,9 +6,19 @@
 #include"usb-selftest-private.h"
 #include"../../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
 
+static void reset_write_reg(dwc3_gadget*g,unsigned offset,uint32_t value){
+	uint32_t*reg=(uint32_t*)(g->base+offset);
+	if(offset>=DWC3_DEPCMD(0)&&offset<DWC3_DEPCMD(g->num_eps)&&
+	   !((offset-DWC3_DEPCMD(0))%16U))
+		value&=~(DWC3_DEPCMD_CMDACT|(0xfU<<12));
+	else if(offset==DWC3_DGCMD)value&=~DWC3_DGCMD_CMDACT;
+	*reg=value;
+}
+
 void test_dwc3_reset_setup_transfer(void){
 	dwc3_gadget*gadget=zalloc(sizeof(*gadget));
 	uint8_t *registers = zalloc(DWC3_DEPCMD(3) + sizeof(uint32_t));
+	dwc3_trb ep0_trbs[2] = { 0 };
 	usb_ctrlrequest control = {
 		.bRequestType = USB_DIR_OUT | USB_TYPE_STANDARD | USB_RECIP_DEVICE,
 		.bRequest = USB_REQ_SET_ADDRESS,
@@ -25,14 +35,24 @@ void test_dwc3_reset_setup_transfer(void){
 	}
 	gadget->base=registers;
 	gadget->length = DWC3_DEPCMD(3) + sizeof(uint32_t);
-	gadget->num_eps=2U;
+	gadget->write_reg=reset_write_reg;
+	gadget->num_eps=4U;
 	gadget->active=true;
 	gadget->running=true;
 	gadget->connected=true;
 	gadget->ep0_state=DWC3_EP0_SETUP;
-	gadget->eps[0].gadget=gadget;
+	gadget->ep0_trbs=ep0_trbs;
+	gadget->ep0_trbs_dma=0x12340000;
+	for(unsigned int i=0;i<gadget->num_eps;i++){
+		gadget->eps[i].gadget=gadget;
+		gadget->eps[i].physical=i;
+	}
 	gadget->eps[0].transfer_started=true;
-	gadget->eps[1].gadget=gadget;
+	gadget->eps[2].hw_enabled=true;
+	gadget->eps[2].transfer_started=true;
+	gadget->eps[2].resource_index=7;
+	gadget->eps[2].ep.halted=true;
+	gadget->eps[2].ep.wedged=true;
 	spinlock_init(&gadget->lock);
 	spinlock_init(&gadget->gadget.state_lock);
 	dwc3_writel(gadget,DWC3_DCFG,DWC3_DCFG_DEVADDR(31U));
@@ -45,15 +65,30 @@ void test_dwc3_reset_setup_transfer(void){
 	dwc3_device_event(gadget,DWC3_DEVICE_EVENT_RESET,0);
 	check(
 		gadget->connected&&gadget->ep0_state==DWC3_EP0_SETUP&&gadget->eps[0].transfer_started&&
-		!gadget->eps[1].transfer_started&&!gadget->command_failure.valid&&
+		!gadget->eps[1].transfer_started&&!gadget->eps[2].transfer_started&&
+		!gadget->eps[2].ep.halted&&!gadget->eps[2].ep.wedged&&
+		(ep0_trbs[0].ctrl&DWC3_TRB_CTRL_HWO)&&
+		(ep0_trbs[0].ctrl&DWC3_TRBCTL_CONTROL_SETUP)&&!gadget->command_failure.valid&&
 		gadget->setup_generation==generation+2U,
-		"preserve an active EP0 SETUP transfer across repeated DWC3 bus resets"
+		"restart EP0 SETUP and clear stale endpoint state on repeated DWC3 bus resets"
 	);
 	check(
 		!(dwc3_readl(gadget,DWC3_DCFG)&DWC3_DCFG_DEVADDR_MASK)&&
 		!(dwc3_readl(gadget,DWC3_DCTL)&(DWC3_DCTL_TSTCTRL_MASK|DWC3_DCTL_INITU1ENA|DWC3_DCTL_INITU2ENA)),
-		"clear DWC3 address and link-test state without restarting EP0"
+		"clear DWC3 address and link-test state before re-arming EP0"
 	);
+	dwc3_writel(gadget,DWC3_DSTS,DWC3_DSTS_HIGHSPEED);
+	dwc3_device_event(gadget,DWC3_DEVICE_EVENT_CONNECT_DONE,0);
+	check(gadget->connected&&gadget->gadget.speed==USB_SPEED_HIGH&&
+	      gadget->eps[0].ep.maxpacket==64U&&gadget->eps[1].ep.maxpacket==64U&&
+	      gadget->eps[0].hw_enabled&&gadget->eps[1].hw_enabled,
+	      "connect-done reconfigures and publishes EP0 at the detected speed");
+	dwc3_device_event(gadget,DWC3_DEVICE_EVENT_RESET,0);
+	dwc3_writel(gadget,DWC3_DSTS,DWC3_DSTS_HIGHSPEED);
+	dwc3_device_event(gadget,DWC3_DEVICE_EVENT_CONNECT_DONE,0);
+	check(gadget->connected&&gadget->ep0_state==DWC3_EP0_SETUP&&
+	      gadget->eps[0].transfer_started&&gadget->setup_generation==generation+3U,
+	      "a host port reset followed by connect-done arms a fresh EP0 SETUP");
 	dwc3_writel(gadget, DWC3_DCFG, dcfg | DWC3_DCFG_DEVADDR(31));
 	check(!dwc3_ep0_handle_special_locked(gadget, &control, &result) &&
 	      dwc3_readl(gadget, DWC3_DCFG) == (dcfg | DWC3_DCFG_DEVADDR(23)) &&

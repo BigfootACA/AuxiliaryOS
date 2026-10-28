@@ -16,20 +16,6 @@ static usb_speed dwc3_speed_from_dsts(uint32_t dsts){
 	}
 }
 
-static int dwc3_reset_transfers_locked(
-	dwc3_gadget*g,dwc3_request**head,dwc3_request**tail,
-	bool preserve_setup
-){
-	int first=0,r;
-	unsigned start=preserve_setup?2U:0U;
-	if(!preserve_setup)first=dwc3_ep0_cancel_request_locked(g,ECONNRESET,head,tail);
-	for(unsigned i=start;i<g->num_eps;i++)if(
-		(r=dwc3_detach_endpoint_locked(&g->eps[i],ECONNRESET,head,tail))!=0&&
-		!first
-	)first=r;
-	return first;
-}
-
 void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 	dwc3_request*done=NULL,*tail=NULL;
 	unsigned callbacks=0;
@@ -56,9 +42,8 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			break;
 		case DWC3_DEVICE_EVENT_RESET:{
 			uint32_t dcfg,dctl;
-			bool preserve_setup=g->ep0_state==DWC3_EP0_SETUP&&
-				g->eps[0].transfer_started&&!g->eps[1].transfer_started&&!g->ep0_request;
-			r=dwc3_reset_transfers_locked(g,&done,&tail,preserve_setup);
+			g->connected=false;
+			r=dwc3_detach_all_locked(g,ECONNRESET,&done,&tail);
 			if(r)break;
 			g->suspended=false;
 			g->setup_generation++;
@@ -72,7 +57,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			dctl=dwc3_readl(g,DWC3_DCTL)&~(DWC3_DCTL_TSTCTRL_MASK|
 				DWC3_DCTL_INITU1ENA|DWC3_DCTL_INITU2ENA);
 			dwc3_writel(g,DWC3_DCTL,dctl);
-			for(unsigned i=0;i<g->num_eps;i++)if(g->eps[i].hw_enabled&&(!preserve_setup||i>=2U)){
+			for(unsigned i=0;i<g->num_eps;i++)if(g->eps[i].hw_enabled){
 				uint32_t command=DWC3_DEPCMD_CLEARSTALL;
 				if(
 					g->eps[i].direction_in&&dwc3_classic(g)&&g->revision>=0x260aU&&
@@ -82,7 +67,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 				g->eps[i].ep.halted=false;
 				g->eps[i].ep.wedged=false;
 			}
-			if(!preserve_setup)r=dwc3_ep0_arm_setup_locked(g);
+			r=dwc3_ep0_arm_setup_locked(g);
 			if(!r){
 				callbacks|=DWC3_CALLBACK_RESET;
 				g->connected=true;
