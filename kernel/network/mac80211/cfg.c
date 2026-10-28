@@ -49,7 +49,8 @@ static int ieee80211_add_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,
 		key.rx_pn|=(uint64_t)params->seq[i]<<(8*i);
 		key.conf.rx_pn[i]=params->seq[i];
 	}
-	int r=l->hw.tx_encap_offload&&l->ops->set_key?
+	for(unsigned i=0;i<ARRAY_SIZE(key.hw_rx_pn);i++)key.hw_rx_pn[i]=key.rx_pn;
+	int r=l->ops->set_key?
 		l->ops->set_key(&l->hw,SET_KEY,&l->vif,&key.conf):EOPNOTSUPP;
 	key.offloaded=!r;
 	if(r==EOPNOTSUPP&&!l->hw.tx_encap_offload)r=0;

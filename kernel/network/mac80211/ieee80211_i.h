@@ -8,6 +8,7 @@
 struct ieee80211_key{
 	struct ieee80211_key_conf conf;
 	uint64_t tx_pn,rx_pn;
+	uint64_t hw_rx_pn[17];
 	bool valid,offloaded;
 };
 
@@ -48,6 +49,7 @@ static inline void ieee80211_put_le16(void*data,uint16_t v){
 
 extern const struct cfg80211_ops mac80211_config_ops;
 extern void ieee80211_rx_work(work_struct*work);
+extern bool ieee80211_rx_replay(struct ieee80211_key*key,const struct ieee80211_rx_status*status);
 extern void ieee80211_scan_work(work_struct*work);
 extern void ieee80211_mlme_work(work_struct*work);
 extern int ieee80211_scan(struct wiphy*p,struct cfg80211_scan_request*req);

@@ -14,18 +14,21 @@ int ath12k_tx_descriptor(struct ath12k_packet*p,unsigned capacity,
 	dma_addr_t payload;
 	if(!p||!p->cpu||!q||!data||!descriptor||rbm>15||q->bank>63||q->vdev>255||
 		q->pdev>3||q->lmac>3||q->ast>0xfffff||q->hash>15||q->tid>16||
-		q->cipher>11||!p->cookie||p->cookie>0xfffff)return EINVAL;
+		q->cipher>11||q->encap>ATH12K_TX_ETHERNET||!p->cookie||p->cookie>0xfffff)return EINVAL;
 	if(descriptor_capacity<sizeof(command)||capacity<ATH12K_TX_PREFIX||
-		length>capacity-ATH12K_TX_PREFIX||length>65535||length<(q->raw?24U:14U))return EMSGSIZE;
+		length>capacity-ATH12K_TX_PREFIX||length>65535||length<(q->encap==ATH12K_TX_ETHERNET?14U:24U))return EMSGSIZE;
 	if((p->dma&7)||(p->dma>>40)||capacity-1>((1ULL<<40)-1)-p->dma)return ERANGE;
-	cipher=q->raw?q->cipher:7;
+	cipher=q->cipher;
 	payload=p->dma+ATH12K_TX_PREFIX;
-	extension[6]=htole32(payload);
-	extension[7]=htole32((payload>>32)|BIT(8)|((q->raw?0U:1U)<<9)|(cipher<<11)|((unsigned)length<<16));
+	if(q->encap==ATH12K_TX_RAW){
+		extension[6]=htole32(payload);
+		extension[7]=htole32((payload>>32)|BIT(8)|(cipher<<11)|((unsigned)length<<16));
+	}
 	flags=1|(q->vdev<<3)|(q->pdev<<11);
-	command[0]=p->dma,command[1]=(p->dma>>32)|(rbm<<8)|(p->cookie<<12);
-	command[2]=BIT(1)|(q->bank<<2),command[3]=flags<<16;
-	command[4]=sizeof(extension);
+	dma_addr_t address=q->encap==ATH12K_TX_RAW?p->dma:payload;
+	command[0]=address,command[1]=(address>>32)|(rbm<<8)|(p->cookie<<12);
+	command[2]=(q->encap==ATH12K_TX_RAW?BIT(1):0)|(q->bank<<2),command[3]=flags<<16;
+	command[4]=q->encap==ATH12K_TX_RAW?sizeof(extension):length;
 	command[5]=BIT(0)|((q->tid&15U)<<4)|(q->lmac<<9)|(q->vdev<<24);
 	command[6]=q->ast|(q->hash<<20)|(q->lookup_override?BIT(24):0);
 	for(unsigned i=0;i<ARRAY_SIZE(command);i++)command[i]=htole32(command[i]);

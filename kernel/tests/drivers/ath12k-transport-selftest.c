@@ -190,6 +190,18 @@ static int transport_selftest(void){
 	check(!ath12k_control_event(t,response,24,&handled)&&handled&&!t->command_result);
 	check(!wait_for_completion_timeout(&t->command_done,10));
 	check(!ath12k_control_event(t,response,24,&handled)&&!handled);
+	uint32_t key_reply[]={htole32(0x5003),htole32((42U<<16)|24),0,0,0,htole32(3),htole32(1),0};
+	t->reply=(struct ath12k_wmi_expect){.event=0x5003,.tag=42,.id=2,
+		.id_offset=12,.status_offset=20,.minimum=24};
+	t->command_pending=true;
+	check(!ath12k_control_event(t,key_reply,sizeof(key_reply),&handled)&&!handled&&t->command_pending);
+	key_reply[5]=htole32(2),key_reply[7]=htole32(9);
+	check(!ath12k_control_event(t,key_reply,sizeof(key_reply),&handled)&&handled&&t->command_result==EREMOTEIO);
+	t->command_pending=true;
+	key_reply[1]=htole32((42U<<16)|20);
+	check(ath12k_control_event(t,key_reply,28,&handled)==EBADMSG&&t->command_pending);
+	key_reply[1]=htole32((42U<<16)|24),key_reply[7]=0;
+	check(!ath12k_control_event(t,key_reply,sizeof(key_reply),&handled)&&handled&&!t->command_result);
 	uint32_t mode_reply[]={htole32(0x4010),htole32(0x02060010),0,0,htole32(1),0};
 	t->reply=(struct ath12k_wmi_expect){.event=0x4010,.tag=518,
 		.status_offset=UINT_MAX,.minimum=16};

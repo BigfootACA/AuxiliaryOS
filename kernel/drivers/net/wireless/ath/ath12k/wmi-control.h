@@ -9,6 +9,7 @@ enum ath12k_wmi_command_id{
 	ATH12K_WMI_VDEV_CREATE=0x5001,ATH12K_WMI_VDEV_DELETE,
 	ATH12K_WMI_VDEV_START,ATH12K_WMI_VDEV_RESTART,ATH12K_WMI_VDEV_UP,
 	ATH12K_WMI_VDEV_STOP,ATH12K_WMI_VDEV_DOWN,ATH12K_WMI_VDEV_PARAM,
+	ATH12K_WMI_VDEV_KEY,
 	ATH12K_WMI_PEER_CREATE=0x6001,ATH12K_WMI_PEER_DELETE,
 	ATH12K_WMI_PEER_FLUSH,ATH12K_WMI_PEER_PARAM,ATH12K_WMI_PEER_ASSOC,
 	ATH12K_WMI_PEER_REORDER=0x6013,
@@ -20,6 +21,7 @@ enum ath12k_wmi_command_id{
 enum ath12k_wmi_control_tag{
 	ATH12K_WMI_TAG_SCAN=36,ATH12K_WMI_TAG_VDEV_STARTED=40,
 	ATH12K_WMI_TAG_VDEV_STOPPED=41,ATH12K_WMI_TAG_MGMT_RX=44,
+	ATH12K_WMI_TAG_KEY_COMPLETE=42,ATH12K_WMI_TAG_VDEV_KEY=96,
 	ATH12K_WMI_TAG_ECHO_EVENT=54,ATH12K_WMI_TAG_ECHO=149,
 	ATH12K_WMI_TAG_SCAN_START=77,ATH12K_WMI_TAG_SCAN_STOP=78,
 	ATH12K_WMI_TAG_SCAN_CHANNELS=79,ATH12K_WMI_TAG_CHANNEL=80,
@@ -66,6 +68,10 @@ struct ath12k_wmi_reg_domain{
 extern int ath12k_wmi_command(struct ath12k_wmi_command*command,unsigned id,
 	unsigned tag,const uint32_t*words,size_t count);
 extern int ath12k_wmi_set_country(struct ath12k_wmi_command*command,unsigned pdev,const uint8_t alpha2[2]);
+extern int ath12k_wmi_vdev_encap(struct ath12k_wmi_command*command,unsigned vdev,bool receive,unsigned encap);
+extern int ath12k_wmi_install_key(struct ath12k_wmi_command*command,unsigned vdev,
+	const uint8_t address[6],unsigned index,bool pairwise,unsigned cipher,
+	const void*key,size_t length,uint64_t pn);
 extern int ath12k_wmi_vdev_create(struct ath12k_wmi_command*command,
 	unsigned vdev,unsigned pdev,unsigned chains,const uint8_t address[6]);
 extern int ath12k_wmi_vdev_start(struct ath12k_wmi_command*command,unsigned vdev,

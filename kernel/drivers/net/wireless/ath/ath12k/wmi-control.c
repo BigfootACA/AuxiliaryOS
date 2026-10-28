@@ -58,6 +58,29 @@ int ath12k_wmi_vdev_create(struct ath12k_wmi_command*c,unsigned vdev,
 	return append(c,ATH12K_WMI_ARRAY_STRUCT,streams,sizeof(streams));
 }
 
+int ath12k_wmi_vdev_encap(struct ath12k_wmi_command*c,unsigned vdev,bool receive,unsigned encap){
+	uint32_t words[]={vdev,receive?0x5b:0x30,encap};
+	if(vdev>255||encap>2)return EINVAL;
+	return ath12k_wmi_command(c,ATH12K_WMI_VDEV_PARAM,ATH12K_WMI_TAG_VDEV_PARAM,words,3);
+}
+
+int ath12k_wmi_install_key(struct ath12k_wmi_command*c,unsigned vdev,
+	const uint8_t address[6],unsigned index,bool pairwise,unsigned cipher,
+	const void*key,size_t length,uint64_t pn){
+	uint32_t words[25]={0};
+	int r;
+	if(!c)return EINVAL;
+	c->length=0;
+	if(!address||vdev>255||index>7||(pairwise&&index)||
+		(length!=0&&length!=16)||(!key&&length)||pn>>48||
+		(cipher!=0&&cipher!=4&&cipher!=7)||(length&&!cipher))return EINVAL;
+	words[0]=vdev,words[3]=index,words[4]=!pairwise,words[5]=cipher;
+	words[6]=pn,words[7]=pn>>32,words[20]=length;
+	if((r=ath12k_wmi_command(c,ATH12K_WMI_VDEV_KEY,ATH12K_WMI_TAG_VDEV_KEY,words,ARRAY_SIZE(words))))return r;
+	memcpy(c->data+12,address,6);
+	return append(c,ATH12K_WMI_ARRAY_BYTES,key,length);
+}
+
 int ath12k_wmi_set_country(struct ath12k_wmi_command*c,unsigned pdev,const uint8_t alpha2[2]){
 	uint32_t words[2];
 	if(!c)return EINVAL;
@@ -102,6 +125,7 @@ int ath12k_wmi_peer_assoc(struct ath12k_wmi_command*c,unsigned vdev,
 		offset+=2+ie[1];
 	}
 	if(!count)return ENOTSUP;
+	if(flags&BIT(2))flags&=~BIT(0);
 	if(pmf)flags|=BIT(27);
 	words[2]=vdev,words[3]=1,words[4]=aid,words[5]=flags;
 	words[6]=caps,words[7]=10,words[12]=1,words[14]=frequency<2500?1:0,words[17]=count;

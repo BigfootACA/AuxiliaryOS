@@ -20,6 +20,7 @@ static void post_completion(struct ath12k_dp*dp,unsigned queue,dma_addr_t dma,un
 	struct ath12k_ring*ring=&dp->ring[ATH12K_DP_COMPLETE+queue];
 	uint32_t*desc=(uint32_t*)ring->desc.cpu+ring->position;
 	memset(desc,0,ring->layout.words*4);
+	dma+=ATH12K_TX_PREFIX;
 	desc[0]=htole32(dma),desc[1]=htole32((dma>>32)|(5U<<8)|(cookie<<12));
 	desc[2]=htole32(flags);
 	*(uint32_t*)ring->remote.cpu=htole32((ring->position+ring->layout.words)%ring->total);
@@ -37,7 +38,8 @@ static int tx_selftest(void){
 	static uint8_t storage[2176],payload[64],eapol[153];
 	uint32_t descriptor[8],raw[8]={0};
 	struct ath12k_packet wire={.cpu=storage,.dma=0x1234567800ULL,.cookie=0xabcde};
-	struct ath12k_tx_request q={.bank=6,.vdev=3,.pdev=2,.lmac=1,.ast=0x12345,.hash=10,.tid=7};
+	struct ath12k_tx_request q={.bank=6,.vdev=3,.pdev=2,.lmac=1,.ast=0x12345,
+		.hash=10,.tid=7,.encap=ATH12K_TX_NATIVE,.cipher=7};
 	struct ath12k_tx_result result;
 	device dev={0};
 	pci_dev pdev={.dev=&dev};
@@ -53,12 +55,12 @@ static int tx_selftest(void){
 	memset(payload,0x5a,sizeof(payload));
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
 	check(!ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,payload,sizeof(payload),descriptor,sizeof(descriptor)));
-	check(word(descriptor,0)==0x34567800&&word(descriptor,4)==(0x12|(5U<<8)|(0xabcdeU<<12)));
-	check(word(descriptor,8)==26&&word(descriptor,12)==(0x1019U<<16));
-	check(word(descriptor,16)==72&&word(descriptor,20)==0x03000271&&word(descriptor,24)==0xa12345);
-	check(!word(descriptor,28)&&!word(storage,0)&&word(storage,24)==0x34567880);
-	check(word(storage,28)==0x00403b12&&!memcmp(storage+128,payload,sizeof(payload)));
-	q.raw=true,q.cipher=0;
+	check(word(descriptor,0)==0x34567880&&word(descriptor,4)==(0x12|(5U<<8)|(0xabcdeU<<12)));
+	check(word(descriptor,8)==24&&word(descriptor,12)==(0x1019U<<16));
+	check(word(descriptor,16)==64&&word(descriptor,20)==0x03000271&&word(descriptor,24)==0xa12345);
+	check(!word(descriptor,28)&&!word(storage,0)&&!word(storage,24)&&!word(storage,28));
+	check(!memcmp(storage+128,payload,sizeof(payload)));
+	q.encap=ATH12K_TX_RAW,q.cipher=0;
 	check(!ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,payload,sizeof(payload),descriptor,sizeof(descriptor)));
 	check(word(descriptor,12)==(0x1019U<<16)&&word(descriptor,16)==72);
 	check(!word(storage,0)&&word(storage,24)==0x34567880&&word(storage,28)==0x00400112);
@@ -73,6 +75,13 @@ static int tx_selftest(void){
 	check(!ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,eapol,sizeof(eapol),descriptor,sizeof(descriptor)));
 	check(word(descriptor,16)==72&&word(storage,28)==(sizeof(eapol)<<16|0x3912));
 	check(word(descriptor,20)==0x03000201&&!(word(descriptor,20)&BIT(8)));
+	q.encap=ATH12K_TX_NATIVE;
+	check(!ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,eapol,sizeof(eapol),descriptor,sizeof(descriptor)));
+	check(word(descriptor,0)==0x34567880&&word(descriptor,8)==24&&word(descriptor,16)==sizeof(eapol));
+	check(!word(storage,28)&&!memcmp(storage+128,eapol,sizeof(eapol)));
+	q.encap=3;
+	check(ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,eapol,sizeof(eapol),descriptor,sizeof(descriptor))==EINVAL);
+	q.encap=ATH12K_TX_NATIVE;
 	check(ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,payload,23,descriptor,sizeof(descriptor))==EMSGSIZE);
 	check(ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,payload,sizeof(payload),descriptor,31)==EMSGSIZE);
 	check(ath12k_tx_descriptor(&wire,191,&q,5,payload,sizeof(payload),descriptor,sizeof(descriptor))==EMSGSIZE);
@@ -94,13 +103,16 @@ static int tx_selftest(void){
 	check(!dma_set_mask_and_coherent(&dev,(1ULL<<36)-1));
 	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<7;phase++){
 		ar.hw=ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
-		q=(struct ath12k_tx_request){.ast=23,.hash=4,.tid=3};
+		q=(struct ath12k_tx_request){.ast=23,.hash=4,.tid=3,.encap=ATH12K_TX_NATIVE,.cipher=7};
 		check(!prepare(&ar,&dp));
 		check(ath12k_dp_tx(dp,&q,payload,sizeof(payload))==ENOTCONN&&!dp->tx_posted);
 		check(ath12k_dp_tx_bank(dp,7)==EINVAL);
 		check(!ath12k_dp_tx_bank(dp,0)&&dp->tx_banks==1);
 		uint32_t value;
-		check(!ath12k_pci_read32(&ar,0xa4408c,&value)&&value==0x4a38);
+		check(!ath12k_pci_read32(&ar,0xa4408c,&value)&&value==0x4a02);
+		q.encap=ATH12K_TX_RAW;
+		check(ath12k_dp_tx(dp,&q,payload,sizeof(payload))==EOPNOTSUPP&&!dp->tx_posted);
+		q.encap=ATH12K_TX_NATIVE;
 		if(phase==6)ar.bar=NULL;
 		r=ath12k_dp_tx(dp,&q,payload,sizeof(payload));
 		ar.bar=mapping;
@@ -141,7 +153,7 @@ static int tx_selftest(void){
 			check(dp->tx_acked==(phase==5?0U:1U)&&dp->tx_failed==(phase==5?1U:0U));
 			check(ath12k_packet_lookup(dp->tx,id,p->dma,&found)==EBADMSG);
 			if(phase==5){
-				q.raw=true,q.cipher=7;
+				q.cipher=7;
 				check(!ath12k_dp_tx(dp,&q,payload,sizeof(payload)));
 				p=&dp->tx->packet[1];
 				post_completion(dp,0,p->dma,p->cookie,3);

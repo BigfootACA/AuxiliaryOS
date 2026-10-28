@@ -36,6 +36,7 @@ int ieee80211_ccmp_encrypt(struct ieee80211_key*key,struct sk_buff*skb){
 	ccmp[0]=pn;ccmp[1]=pn>>8;ccmp[2]=0;ccmp[3]=0x20|(key->conf.keyidx<<6);
 	for(unsigned i=0;i<4;i++)ccmp[4+i]=pn>>(16+8*i);
 	ieee80211_put_le16(skb->data,fc|IEEE80211_FCTL_PROTECTED);
+	if(key->offloaded&&(fc&0x000c)==IEEE80211_FTYPE_MGMT)return 0;
 	return ccmp_crypt(key,skb,pn,true);
 }
 
@@ -49,7 +50,9 @@ int ieee80211_ccmp_decrypt(struct ieee80211_key*key,struct sk_buff*skb){
 	uint64_t pn=ccmp[0]|((uint64_t)ccmp[1]<<8);
 	for(unsigned i=0;i<4;i++)pn|=(uint64_t)ccmp[4+i]<<(16+8*i);
 	if(pn<=key->rx_pn)return EALREADY;
-	int r=ccmp_crypt(key,skb,pn,false);
+	bool offloaded=key->offloaded&&(fc&0x000c)==IEEE80211_FTYPE_MGMT&&
+		(IEEE80211_SKB_RXCB(skb)->flag&IEEE80211_RX_DECRYPTED);
+	int r=offloaded?0:ccmp_crypt(key,skb,pn,false);
 	if(r)return r;
 	key->rx_pn=pn;
 	memmove(skb->data+24,skb->data+32,skb->len-40);

@@ -5,9 +5,11 @@
 
 #define ATH12K_TX_PREFIX 128U
 
+enum ath12k_tx_encap{ATH12K_TX_RAW,ATH12K_TX_NATIVE,ATH12K_TX_ETHERNET};
+
 struct ath12k_tx_request{
-	unsigned bank,vdev,pdev,lmac,ast,hash,tid,cipher;
-	bool raw,lookup_override;
+	unsigned bank,vdev,pdev,lmac,ast,hash,tid,cipher,encap;
+	bool lookup_override;
 };
 
 struct ath12k_tx_result{

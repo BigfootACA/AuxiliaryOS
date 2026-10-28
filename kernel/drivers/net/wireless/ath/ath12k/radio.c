@@ -6,6 +6,7 @@
 #include<endian.h>
 #include<kernel/core/log.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/crypt/crypto.h>
 #include<kernel/net/mac80211.h>
 #include<kernel/time/timer.h>
 #include"pci.h"
@@ -87,7 +88,10 @@ static int add_interface(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	if((error=ath12k_transport_command(r->ar,&command,NULL)))return error;
 	r->created=true;
 	r->stage="VDEV parameters";
-	if((error=parameter(r,48,0))||(error=parameter(r,91,0))||
+	if((error=ath12k_wmi_vdev_encap(&command,0,false,ATH12K_TX_NATIVE))||
+		(error=ath12k_transport_command(r->ar,&command,NULL))||
+		(error=ath12k_wmi_vdev_encap(&command,0,true,ATH12K_TX_NATIVE))||
+		(error=ath12k_transport_command(r->ar,&command,NULL))||
 		(error=parameter(r,34,r->chains))){
 		uint32_t id=0;
 		fixed(r,ATH12K_WMI_VDEV_DELETE,ATH12K_WMI_TAG_VDEV_DELETE,&id,1,NULL);
@@ -203,6 +207,30 @@ fail:
 	return error;
 }
 
+static int set_key(struct ieee80211_hw*hw,enum set_key_cmd operation,
+	struct ieee80211_vif*vif,struct ieee80211_key_conf*key){
+	struct ath12k_radio*r=hw->priv;
+	struct ath12k_wmi_command command;
+	struct ath12k_wmi_expect reply={.event=0x5003,.tag=ATH12K_WMI_TAG_KEY_COMPLETE,
+		.id=key->keyidx,.id_offset=12,.status_offset=20,.minimum=24};
+	unsigned cipher=key->cipher==WLAN_CIPHER_SUITE_CCMP?4:
+		key->cipher==WLAN_CIPHER_SUITE_AES_CMAC?7:0;
+	uint64_t pn=0;
+	int error;
+	if(!cipher)return EOPNOTSUPP;
+	if(!r->peer_created||!r->peer.mapped||memcmp(vif->bssid,r->peer.address,6))
+		return operation==DISABLE_KEY?0:ENOTCONN;
+	for(unsigned i=0;i<6;i++)pn|=(uint64_t)key->rx_pn[i]<<(8*i);
+	error=ath12k_wmi_install_key(&command,0,vif->bssid,key->keyidx,key->pairwise,
+		operation==SET_KEY?cipher:0,operation==SET_KEY?key->key:NULL,
+		operation==SET_KEY?key->keylen:0,pn);
+	if(!error)error=ath12k_transport_command(r->ar,&command,&reply);
+	crypto_memzero(&command,sizeof(command));
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k key %s: index %u pairwise %u status %d",
+		operation==SET_KEY?"install":"remove",key->keyidx,key->pairwise,error);
+	return error;
+}
+
 static int transmit(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_buff*skb){
 	struct ath12k_radio*r=hw->priv;
 	int error=EOPNOTSUPP;
@@ -210,7 +238,7 @@ static int transmit(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_bu
 	if(skb->len>=24&&!(get32(skb->data)&0x0c))
 		error=ath12k_transport_mgmt(r->ar,0,r->frequency,skb->data,skb->len);
 	else if(skb->len>=24&&(get32(skb->data)&0xfc)==8&&vif->assoc&&r->up&&r->peer.mapped){
-		struct ath12k_tx_request request={.raw=true,
+		struct ath12k_tx_request request={.encap=ATH12K_TX_NATIVE,
 			.cipher=(get32(skb->data)&IEEE80211_FCTL_PROTECTED)?6:7,
 			.pdev=r->pdev,.lmac=r->lmac,.tid=16,
 			.ast=r->peer.ast,.hash=r->peer.hash&15};
@@ -283,7 +311,7 @@ static const struct ieee80211_ops operations={
 	.start=start,.stop=stop,.add_interface=add_interface,.remove_interface=remove_interface,
 	.config=config,.tx=transmit,.hw_scan=scan,.cancel_hw_scan=cancel_scan,
 	.prepare_peer=prepare_peer,.bss_info_changed=bss_changed,
-	.set_country=set_country,.set_indoor=set_indoor,
+	.set_country=set_country,.set_indoor=set_indoor,.set_key=set_key,
 };
 
 static void receive(void*context,const struct ath12k_rx_info*info){
@@ -292,13 +320,15 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 	if(r->data_rx++<8)dev_info(r->ar->mhi.cntrl_dev,
 		"ath12k data RX: length %u format %u cipher %u encrypted %u decrypted %u first %u last %u",
 		info->length,info->format,info->cipher,info->encrypted,info->decrypted,info->first,info->last);
-	if(__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE)||info->format||
-		!info->first||!info->last||info->decrypted||info->length<28||info->length>1800)return;
-	if(!(skb=alloc_skb(info->length-4,0)))return;
-	skb_put_data(skb,info->data,info->length-4);
+	if(__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE)||info->length<24||info->length>1800)return;
+	if(!(skb=alloc_skb(info->length,0)))return;
+	size_t length;
+	if(ath12k_rx_mpdu(info,skb->data,info->length,&length)){kfree_skb(skb);return;}
+	skb_put(skb,length);
 	memset(skb->cb,0,sizeof(skb->cb));
 	*IEEE80211_SKB_RXCB(skb)=(struct ieee80211_rx_status){.freq=info->frequency,
-		.signal=((int)info->rssi-95)*100};
+		.signal=((int)info->rssi-95)*100,.pn=info->pn,.keyidx=info->key,.tid=info->tid,
+		.flag=info->decrypted?IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID:0};
 	ieee80211_rx_irqsafe(r->hw,skb);
 }
 
@@ -460,7 +490,8 @@ static int event(struct ath12k_radio*r,const struct sk_buff*skb){
 		if(!(rx=alloc_skb(frame.length,0)))return ENOMEM;
 		skb_put_data(rx,frame.data,frame.length);
 		memset(rx->cb,0,sizeof(rx->cb));
-		*IEEE80211_SKB_RXCB(rx)=(struct ieee80211_rx_status){.freq=frame.frequency,.signal=frame.signal*100};
+		*IEEE80211_SKB_RXCB(rx)=(struct ieee80211_rx_status){.freq=frame.frequency,
+			.signal=frame.signal*100,.flag=(get32(frame.data)&IEEE80211_FCTL_PROTECTED)?IEEE80211_RX_DECRYPTED:0};
 		ieee80211_rx_irqsafe(r->hw,rx),r->management_rx++;
 	}else if(id==0x3001){
 		const void*data;

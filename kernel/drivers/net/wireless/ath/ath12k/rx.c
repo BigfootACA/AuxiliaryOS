@@ -6,6 +6,18 @@
 #include<endian.h>
 #include"rx.h"
 
+int ath12k_rx_mpdu(const struct ath12k_rx_info*info,void*data,size_t capacity,size_t*length){
+	if(!info||!data||!length||!info->data)return EINVAL;
+	*length=0;
+	if(info->format>1||!info->first||!info->last)return ENOTSUP;
+	if(info->decrypted&&(info->format!=1||info->cipher!=6||info->key>3||info->tid>16))return ENOTSUP;
+	size_t fcs=info->format?0:4;
+	if(info->length<24+fcs||info->length-fcs>capacity)return EMSGSIZE;
+	memcpy(data,info->data,info->length-fcs);
+	*length=info->length-fcs;
+	return 0;
+}
+
 static uint32_t get32(const void*data){
 	uint32_t value;
 	memcpy(&value,data,4);

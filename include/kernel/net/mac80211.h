@@ -21,6 +21,7 @@
 #define IEEE80211_FCTL_PROTECTED 0x4000U
 #define IEEE80211_RX_DECRYPTED 1U
 #define IEEE80211_RX_8023 2U
+#define IEEE80211_RX_PN_VALID 4U
 
 struct ieee80211_hdr{
 	uint16_t frame_control,duration_id;
@@ -29,8 +30,10 @@ struct ieee80211_hdr{
 }__attribute__((packed));
 
 struct ieee80211_rx_status{
+	uint64_t pn;
 	uint32_t freq,flag;
 	int32_t signal;
+	uint8_t keyidx,tid;
 };
 
 #define IEEE80211_SKB_RXCB(_skb) ((struct ieee80211_rx_status*)(_skb)->cb)

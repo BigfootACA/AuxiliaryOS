@@ -42,11 +42,20 @@ void ieee80211_rx_irqsafe(struct ieee80211_hw*hw,struct sk_buff*skb){
 	spinlock_unlock_irqrestore(&l->rx_queue.lock,flags);
 }
 
+bool ieee80211_rx_replay(struct ieee80211_key*key,const struct ieee80211_rx_status*status){
+	if(!key||!status||!key->valid||!key->offloaded||
+		!(status->flag&IEEE80211_RX_PN_VALID)||status->tid>16||status->pn>>48||
+		status->pn<=key->hw_rx_pn[status->tid])return false;
+	key->hw_rx_pn[status->tid]=status->pn;
+	return true;
+}
+
 static bool ieee80211_rx_data(struct ieee80211_local*l,struct sk_buff*skb){
 	static const uint8_t snap[]={0xaa,0xaa,3,0,0,0};
 	struct ieee80211_rx_status*status=IEEE80211_SKB_RXCB(skb);
 	struct wireless_dev*d=&l->wdev;
 	bool encrypted=status->flag&IEEE80211_RX_DECRYPTED;
+	struct ieee80211_key*rx_key=NULL;
 	if(d->state!=CFG80211_ASSOCIATED||status->freq!=d->bss.freq)return false;
 	if(!(status->flag&IEEE80211_RX_8023)){
 		struct ieee80211_hdr*h=(void*)skb->data;
@@ -55,7 +64,11 @@ static bool ieee80211_rx_data(struct ieee80211_local*l,struct sk_buff*skb){
 			if((fc&0x0300)!=IEEE80211_FCTL_FROMDS||memcmp(h->addr2,l->vif.bssid,6)||
 				(!(h->addr1[0]&1)&&memcmp(h->addr1,l->vif.addr,6))||
 				(fc&IEEE80211_FCTL_MOREFRAGS)||(seq&15))return false;
-			if((fc&0x00fc)!=IEEE80211_FTYPE_DATA)return false;
+		if((fc&0x00fc)!=IEEE80211_FTYPE_DATA)return false;
+		if(encrypted){
+			if(status->keyidx>3)return false;
+			rx_key=&l->keys[h->addr1[0]&1?1+status->keyidx:0];
+		}
 		if((fc&IEEE80211_FCTL_PROTECTED)&&!encrypted){
 			if(skb->len<32)return false;
 			unsigned index=(h->addr1[0]&1)?1+(skb->data[27]>>6):0;
@@ -73,6 +86,7 @@ static bool ieee80211_rx_data(struct ieee80211_local*l,struct sk_buff*skb){
 		l->rx_sequence_valid=true;
 	}
 	if(skb->len<14||skb->len>1514)return false;
+	if(rx_key&&!ieee80211_rx_replay(rx_key,status))return false;
 	bool eapol=skb->data[12]==0x88&&skb->data[13]==0x8e;
 	if(eapol){
 		if(!memcmp(skb->data+6,l->vif.bssid,6))cfg80211_rx_control_port(d,skb->data,skb->len);

@@ -21,8 +21,12 @@ int ieee80211_tx_ethernet(struct ieee80211_local*l,const uint8_t*data,size_t len
 		memcpy(skb->data+24,snap,6);
 		memcpy(skb->data+30,data+12,len-12);
 		if(d->privacy&&l->keys[0].valid){
-			int r=ieee80211_ccmp_encrypt(&l->keys[0],skb);
-			if(r){kfree_skb(skb);return r;}
+			if(l->keys[0].offloaded)
+				ieee80211_put_le16(skb->data,ieee80211_get_le16(skb->data)|IEEE80211_FCTL_PROTECTED);
+			else{
+				int r=ieee80211_ccmp_encrypt(&l->keys[0],skb);
+				if(r){kfree_skb(skb);return r;}
+			}
 		}
 	}
 	return l->ops->tx(&l->hw,&l->vif,skb);

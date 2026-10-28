@@ -88,19 +88,24 @@ Host RX publication follows filter setup. Polling validates buffer owners,
 bounds incomplete entries and preflights error chains and WBM capacity.
 Errors after ownership retirement require reset before another refill.
 
-TX follows wifi7/hal_tx.c and dp_tx.c. Coherent packet slots retain both
-MSDU extension and payload until a validated WBM completion; source TP
-alone cannot release storage. RAW frames use the software-crypto extension
-override without firmware reinjection or Ethernet-mode HTT metadata.
-The descriptor preserves40-bit addresses.
+TX follows wifi7/hal_tx.c and dp_tx.c. The STA uses native-WiFi vdev encap,
+decap and TCL bank settings with direct payload descriptors. Coherent slots
+remain owned until a validated WBM completion of that payload address;
+source TP alone cannot release storage. The descriptor preserves40-bit
+addresses. The standalone descriptor builder also supports RAW extensions.
 TQM acknowledgments/removals and firmware completions have separate counts.
 RX uses the same HAL cipher enum: OPEN is7, WEP40 is0. A decrypted flag
 requires valid encryption metadata and a supported non-OPEN cipher.
+Native RX has no trailing FCS. CCMP keys use WMI_VDEV_INSTALL_KEY and its
+completion status, with PTK before GTK. Protected management TX reserves
+IV/MIC space for firmware crypto; validated WMI RX skips duplicate decryption
+while retaining host PN checks. Decrypted data PNs are checked per key/TID.
+Data encryption is offloaded after key installation; pre-key EAPOL is OPEN.
 
 Management command/TLV layouts follow wmi.h and wmi.c: VDEV creation/start,
 legacy channel descriptions, scan requests/lists and management DMA TX/RX.
-RSN/WPA peer flags follow wmi.c ath12k_wmi_copy_peer_flags with host crypto;
-AUTH remains set and NEED_PTK/NEED_GTK reflect the advertised security IEs.
+RSN/WPA peer flags follow wmi.c ath12k_wmi_copy_peer_flags with hardware
+crypto; AUTH is deferred when NEED_PTK_4_WAY is set.
 Legacy association sends HE-MU mode zero before peer association, then VDEV up;
 SMPS and BA negotiation are absent without negotiated HT/QoS. Keys stay in
 common mac80211 software CCMP; no WMI install-key command is sent.

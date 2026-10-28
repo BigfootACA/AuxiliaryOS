@@ -8,6 +8,92 @@
 
 extern int crypto_software_aes_submit(crypto_request*request);
 
+struct offload_fixture{
+	unsigned installs,removes,length;
+	int error;
+	uint8_t frame[64];
+};
+
+static int offload_key(struct ieee80211_hw*hw,enum set_key_cmd cmd,
+	struct ieee80211_vif*vif,struct ieee80211_key_conf*key){
+	struct offload_fixture*f=hw->priv;
+	(void)vif;(void)key;
+	if(cmd==SET_KEY)f->installs++;else f->removes++;
+	return f->error;
+}
+
+static int offload_tx(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_buff*skb){
+	struct offload_fixture*f=hw->priv;
+	(void)vif;
+	f->length=skb->len;
+	memcpy(f->frame,skb->data,MIN(skb->len,sizeof(f->frame)));
+	kfree_skb(skb);
+	return 0;
+}
+
+static int wireless_offload_test(void){
+	const struct ieee80211_ops ops={.tx=offload_tx,.set_key=offload_key};
+	struct ieee80211_local*l=zalloc(sizeof(*l));
+	struct offload_fixture f={0};
+	struct wiphy*p=zalloc(sizeof(*p));
+	uint8_t data[18]={2,0,0,0,0,1,2,0,0,0,0,2,0x88,0x8e,1,2,3,4};
+	uint8_t key[16]={1},seq[6]={9};
+	struct key_params params={.cipher=WLAN_CIPHER_SUITE_CCMP,.key=key,.key_len=16,
+		.seq=seq,.seq_len=6};
+	struct ieee80211_rx_status status={.flag=IEEE80211_RX_PN_VALID,.pn=10,.tid=16};
+	struct sk_buff*mgmt=NULL,*replay=NULL;
+	int r=EIO;
+	if(!l||!p){free(l);free(p);return ENOMEM;}
+	p->priv=l;
+	l->ops=&ops;l->hw.wiphy=p;l->hw.priv=&f;l->wdev.wiphy=p;
+	l->wdev.state=CFG80211_ASSOCIATED;l->wdev.privacy=true;l->started=true;
+	memcpy(l->vif.addr,data+6,6);memcpy(l->vif.bssid,data,6);
+	#define check(_expr) do{if(!(_expr)){log_error("offload line %u: %s",__LINE__,#_expr);goto out;}}while(0)
+	check(!ieee80211_tx_ethernet(l,data,sizeof(data),true)&&f.length==36);
+	check(!(f.frame[1]&0x40)&&f.frame[30]==0x88&&f.frame[31]==0x8e);
+	check(!mac80211_config_ops.add_key(p,&l->wdev,0,true,&params));
+	check(f.installs==1&&l->keys[0].offloaded&&!l->hw.tx_encap_offload);
+	check(!ieee80211_tx_ethernet(l,data,sizeof(data),true)&&f.length==36);
+	check((f.frame[1]&0x40)&&f.frame[24]==0xaa&&f.frame[30]==0x88&&!l->keys[0].tx_pn);
+	l->wdev.authorized=true;data[13]=0xb5;
+	check(!ieee80211_tx_ethernet(l,data,sizeof(data),false)&&f.length==36&&(f.frame[1]&0x40));
+	check(ieee80211_rx_replay(&l->keys[0],&status));
+	check(!ieee80211_rx_replay(&l->keys[0],&status));
+	status.tid=0;check(ieee80211_rx_replay(&l->keys[0],&status));
+	status.pn=9;check(!ieee80211_rx_replay(&l->keys[0],&status));
+	status.pn=11;status.flag=0;check(!ieee80211_rx_replay(&l->keys[0],&status));
+	status.flag=IEEE80211_RX_PN_VALID;status.tid=17;
+	check(!ieee80211_rx_replay(&l->keys[0],&status));
+	status.tid=0;status.pn=1ULL<<48;check(!ieee80211_rx_replay(&l->keys[0],&status));
+	check(!mac80211_config_ops.add_key(p,&l->wdev,0,true,&params)&&f.installs==1);
+	check(l->keys[0].hw_rx_pn[0]==10&&l->keys[0].hw_rx_pn[16]==10);
+	mgmt=ieee80211_mgmt_frame(l,IEEE80211_STYPE_DEAUTH,l->vif.bssid,l->vif.bssid,2);
+	check(mgmt);
+	ieee80211_put_le16(mgmt->data+24,3);
+	check(!ieee80211_ccmp_encrypt(&l->keys[0],mgmt)&&mgmt->len==42);
+	check((mgmt->data[1]&0x40)&&mgmt->data[24]==1&&mgmt->data[32]==3&&!mgmt->data[33]);
+	check(!memcmp(mgmt->data+34,(uint8_t[8]){0},8));
+	IEEE80211_SKB_RXCB(mgmt)->flag=IEEE80211_RX_DECRYPTED;
+	replay=skb_copy(mgmt,GFP_KERNEL);check(replay);
+	struct ieee80211_key peer=l->keys[0];peer.rx_pn=0;
+	check(!ieee80211_ccmp_decrypt(&peer,mgmt)&&mgmt->len==26&&mgmt->data[24]==3);
+	check(ieee80211_ccmp_decrypt(&peer,replay)==EALREADY);
+	check(!mac80211_config_ops.del_key(p,&l->wdev,0,true)&&f.removes==1&&!l->keys[0].valid);
+	check(ieee80211_tx_ethernet(l,data,sizeof(data),false)==EACCES);
+	f.error=EIO;
+	check(mac80211_config_ops.add_key(p,&l->wdev,0,true,&params)==EIO&&!l->keys[0].valid);
+	f.error=EOPNOTSUPP;
+	check(!mac80211_config_ops.add_key(p,&l->wdev,0,true,&params)&&!l->keys[0].offloaded);
+	l->wdev.authorized=true;
+	check(!ieee80211_tx_ethernet(l,data,sizeof(data),false)&&f.length==52&&l->keys[0].tx_pn==1);
+	r=0;
+out:
+	kfree_skb(mgmt);kfree_skb(replay);
+	crypto_memzero(l,sizeof(*l));free(l);free(p);
+	#undef check
+	return r;
+}
+
 static int wireless_aes_provider_vector(void){
 	static const uint8_t key[]={0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,
 		0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f};
@@ -90,7 +176,9 @@ static int wireless_crypto_selftest(void){
 	struct ieee80211_key tx={.valid=true,.conf={.cipher=WLAN_CIPHER_SUITE_CCMP,.keylen=16,.pairwise=true}};
 	struct ieee80211_key rx=tx;
 	struct sk_buff*skb=NULL,*replay=NULL,*bad=NULL;
-	int r=wireless_aes_provider_vector();
+	int r=wireless_offload_test();
+	if(r)return r;
+	r=wireless_aes_provider_vector();
 	if(r==ENOKEY)log_error("AES provider encrypt vector failed");
 	else if(r==EBADMSG)log_error("AES provider decrypt vector failed");
 	else if(r==EACCES)log_error("AES software vector failed");

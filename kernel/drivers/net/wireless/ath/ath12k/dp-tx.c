@@ -14,7 +14,7 @@ static int reap(struct ath12k_ring*ring){
 
 int ath12k_dp_tx_bank(struct ath12k_dp*dp,unsigned bank){
 	uint32_t value,address;
-	uint32_t config=(7U<<3)|BIT(9)|BIT(11)|BIT(14);
+	uint32_t config=(ATH12K_TX_NATIVE<<1)|BIT(9)|BIT(11)|BIT(14);
 	int r;
 	if(!dp||!dp->config||bank>=dp->config->tx_banks||bank>=64)return EINVAL;
 	if(!dp->ready)return ENOTCONN;
@@ -36,6 +36,7 @@ int ath12k_dp_tx(struct ath12k_dp*dp,const struct ath12k_tx_request*request,
 	int r,cancel;
 	if(!dp||!request||!dp->config||!data||request->bank>=64||
 		request->vdev>=dp->config->vdevs)return EINVAL;
+	if(request->encap!=ATH12K_TX_NATIVE)return EOPNOTSUPP;
 	if(!dp->ready||!dp->htt_version||!dp->tx||!(dp->tx_banks&(1ULL<<request->bank)))return ENOTCONN;
 	r=ath12k_packet_reserve(dp->tx,&p);
 	if(r)return r==ENOSPC?EAGAIN:r;
@@ -54,8 +55,8 @@ int ath12k_dp_tx(struct ath12k_dp*dp,const struct ath12k_tx_request*request,
 	dp->tx_owner[index]=(struct ath12k_tx_owner){.ring=selected,.length=length};
 	if((r=ath12k_packet_publish(dp->tx,p->cookie)))goto fail;
 	if(dp->tx_queued<8)dev_info(dp->ar->mhi.cntrl_dev,
-		"ath12k data TX: length %zu raw %u cipher %u ring %u queued %llu completed %llu",
-		length,request->raw,request->cipher,selected,
+		"ath12k data TX: length %zu encap %u cipher %u ring %u queued %llu completed %llu",
+		length,request->encap,request->cipher,selected,
 		(unsigned long long)dp->tx_queued,(unsigned long long)dp->tx_completed);
 	dp->tx_posted++;
 	if(ath12k_ring_advance(ring))return EIO;
@@ -82,10 +83,12 @@ int ath12k_dp_tx_poll(struct ath12k_dp*dp){
 			if(r==EAGAIN)break;
 			if(r)return r;
 			if((r=ath12k_tx_completion(desc,ring->layout.words*4,&result)))return r;
-			if((r=ath12k_packet_lookup(dp->tx,result.cookie,result.dma,&p)))return r;
+			if(result.dma<ATH12K_TX_PREFIX)return EBADMSG;
+			dma_addr_t address=result.dma-ATH12K_TX_PREFIX;
+			if((r=ath12k_packet_lookup(dp->tx,result.cookie,address,&p)))return r;
 			index=p-dp->tx->packet;
 			if(!dp->tx_posted||dp->tx_owner[index].ring!=queue)return EBADMSG;
-			if((r=ath12k_packet_complete(dp->tx,result.cookie,result.dma)))return r;
+			if((r=ath12k_packet_complete(dp->tx,result.cookie,address)))return r;
 			if(dp->tx_completed<8)dev_info(dp->ar->mhi.cntrl_dev,
 				"ath12k data completion: module %u reason %u queued %llu completed %llu",
 				result.module,result.reason,(unsigned long long)dp->tx_queued,
