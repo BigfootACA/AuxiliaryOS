@@ -34,6 +34,7 @@
 #define BCM_TCS_COMMIT BIT(30)
 #define BCM_TCS_VALID BIT(29)
 #define BCM_TCS_VOTE_MASK 0x3fffU
+#define BCM_MAX_RPMH_BATCHES 8U
 
 static bool qcom_icc_trace;
 
@@ -170,15 +171,17 @@ uint32_t qcom_bcm_command_data(qcom_icc_bcm*bcm,unsigned bucket,bool commit){
 
 static int voter_send_state(bcm_voter*voter,qcom_rpmh_state state,unsigned bucket,qcom_icc_bcm**bcms,size_t count){
 	qcom_rpmh_command commands[QCOM_RPMH_MAX_PAYLOAD];
+	size_t counts[BCM_MAX_RPMH_BATCHES];
 	size_t start=0;
-	int r;
+	int r=0;
 	while(start<count){
-		size_t batch=0,end=start;
+		size_t batch=0,batches=0,end=start;
 		while(end<count){
 			size_t group_end=end+1;
 			while(group_end<count&&bcms[group_end]->aux_data.vcd==bcms[end]->aux_data.vcd)group_end++;
 			if(group_end-end>ARRAY_SIZE(commands))return EOVERFLOW;
-			if(batch&&batch+group_end-end>ARRAY_SIZE(commands))break;
+			if(batch+group_end-end>ARRAY_SIZE(commands)||
+			   batches>=ARRAY_SIZE(counts))break;
 			for(size_t i=end;i<group_end;i++){
 				bool commit=i+1==group_end;
 				commands[batch++]=(qcom_rpmh_command){
@@ -187,10 +190,22 @@ static int voter_send_state(bcm_voter*voter,qcom_rpmh_state state,unsigned bucke
 					.wait=commit&&!!(voter->tcs_wait&BIT(bucket)),
 				};
 			}
+			counts[batches++]=group_end-end;
 			end=group_end;
 		}
 		if(unlikely(!batch))return EOVERFLOW;
-		if((r=qcom_rpmh_write(voter->dev,state,commands,batch))!=0)return r;
+		if(state==QCOM_RPMH_ACTIVE_ONLY_STATE){
+			size_t offset=0;
+
+			for(size_t i=0;i<batches&&!r;i++){
+				r=qcom_rpmh_write(voter->dev,state,commands+offset,counts[i]);
+				offset+=counts[i];
+			}
+		}else{
+			r=qcom_rpmh_write_batch(voter->dev,state,commands,counts,batches);
+			if(!r)r=qcom_rpmh_flush(voter->dev);
+		}
+		if(r)return r;
 		if(voter->owned&&qcom_icc_trace&&state==QCOM_RPMH_ACTIVE_ONLY_STATE)
 			for(size_t i=0;i<batch;i++)dev_info(voter->dev,"BCM active committed address %#x data %#x",commands[i].address,commands[i].data);
 		start=end;

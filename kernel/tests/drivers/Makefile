@@ -193,6 +193,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pmic-glink-binding-self
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-cmd-db-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmh-cache-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smd-rpm-fake.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-rpmh-rsc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-power-binding-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-splash-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-handoff-selftest.c.o

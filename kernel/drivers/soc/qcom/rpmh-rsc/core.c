@@ -278,16 +278,47 @@ static int rpmh_wait_for_tcs(rpmh_rsc*rsc,unsigned tcs,size_t count){
 	return ETIMEDOUT;
 }
 
+static int rpmh_check_inflight(rpmh_rsc*rsc,rpmh_tcs_group*group,
+	const qcom_rpmh_command*commands,size_t count){
+	uint32_t enabled;
+	size_t offset;
+	int r;
+
+	for(unsigned int i=0;i<group->count;i++){
+		unsigned int tcs=group->offset+i;
+
+		if(!(rsc->tcs_in_use&BIT(tcs)))continue;
+		offset=rpmh_tcs_reg_offset(rsc,tcs,rsc->registers->command_enable);
+		if((r=rpmh_tcs_checked_read(rsc,offset,&enabled))!=0)return r;
+		for(unsigned int slot=0;slot<group->commands_per_tcs;slot++){
+			uint32_t address;
+
+			if(!(enabled&BIT(slot)))continue;
+			offset=rpmh_tcs_cmd_offset(rsc,tcs,slot,rsc->registers->command_address);
+			if((r=rpmh_tcs_checked_read(rsc,offset,&address))!=0)return r;
+			for(size_t command=0;command<count;command++)
+				if(qcom_cmd_db_match_resource_addr(commands[command].address,address))
+					return EBUSY;
+		}
+	}
+	return 0;
+}
+
 static int rpmh_send_active(
 	rpmh_rsc*rsc,const qcom_rpmh_command*commands,size_t count
 ){
 	rpmh_tcs_group*group=&rsc->groups[RPMH_ACTIVE_TCS];
 	size_t enable_offset;
+	bool borrowed=false;
 	unsigned tcs=UINT_MAX;
 	int r;
 	if(!group->count)group=&rsc->groups[RPMH_WAKE_TCS];
 	if(unlikely(!group->count||count>group->commands_per_tcs))return ENOSPC;
 	spinlock_lock(&rsc->lock);
+	if((r=rpmh_check_inflight(rsc,group,commands,count))!=0){
+		spinlock_unlock(&rsc->lock);
+		return r;
+	}
 	for(unsigned i=0;i<group->count;i++){
 		unsigned candidate=group->offset+i;
 		if(!(rsc->tcs_in_use&BIT(candidate))){
@@ -300,6 +331,12 @@ static int rpmh_send_active(
 		return EBUSY;
 	}
 	rsc->tcs_in_use|=BIT(tcs);
+	borrowed=group->type==RPMH_WAKE_TCS;
+	if(borrowed){
+		for(unsigned int i=0;i<RPMH_BATCH_ENTRIES;i++)
+			rsc->batches[i].sent=false;
+		rsc->dirty=true;
+	}
 	spinlock_unlock(&rsc->lock);
 	enable_offset=rpmh_tcs_reg_offset(rsc,tcs,rsc->registers->command_enable);
 	r=rpmh_tcs_checked_write(rsc,enable_offset,0);
@@ -311,6 +348,11 @@ static int rpmh_send_active(
 	(void)rpmh_tcs_checked_write(rsc,rsc->registers->irq_clear,BIT(tcs));
 	spinlock_lock(&rsc->lock);
 	rsc->tcs_in_use&=~BIT(tcs);
+	if(borrowed){
+		for(unsigned int i=0;i<RPMH_BATCH_ENTRIES;i++)
+			rsc->batches[i].sent=false;
+		rsc->dirty=true;
+	}
 	spinlock_unlock(&rsc->lock);
 	return r;
 }
@@ -485,6 +527,7 @@ int qcom_rpmh_write_batch(device *client, qcom_rpmh_state state,
 		memcpy(batch->commands, commands + offset,
 		       counts[i] * sizeof(*commands));
 		batch->valid = true;
+		batch->sent = false;
 		offset += counts[i];
 	}
 	if (!r)
@@ -513,12 +556,14 @@ int qcom_rpmh_flush(device *client)
 	for (unsigned int i = 0; i < RPMH_BATCH_ENTRIES && !r; i++) {
 		rpmh_batch_entry *batch = &rsc->batches[i];
 
-		if (!batch->valid)
+		if (!batch->valid || batch->sent)
 			continue;
 		r = rpmh_program_static_locked(rsc,
 					       (qcom_rpmh_state)batch->state,
 					       batch->commands, batch->count,
 					       true);
+		if (!r)
+			batch->sent = true;
 	}
 	for (unsigned int i = 0; i < RPMH_CACHE_ENTRIES && !r; i++) {
 		rpmh_cache_entry *cached = &rsc->cache[i];

@@ -92,6 +92,7 @@ typedef struct rpmh_batch_entry {
 	uint8_t state;
 	uint8_t count;
 	bool valid;
+	bool sent;
 } rpmh_batch_entry;
 
 typedef struct rpmh_rsc{
