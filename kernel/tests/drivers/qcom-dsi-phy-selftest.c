@@ -76,6 +76,61 @@ static bool qcom_dsi_phy_test_adopt(unsigned mux,bool cphy,bool valid,uint64_t p
 	return qcom_dsi_phy_test_adopt_state(mux,cphy,valid,pixel,dividers,true,0,0);
 }
 
+static bool qcom_dsi_phy_test_bonded_pixel(void){
+	const qcom_dsi_phy_variant variant={
+		.generation=QCOM_DSI_PHY_7NM,.supports_cphy=true,.quirks=DSI_PHY_QUIRK_V7_2,
+		.min_pll_rate=600000000ULL,.max_pll_rate=5000000000ULL,
+	};
+	struct{
+		qcom_dsi_phy phy[2];
+		uint32_t registers[2][0x400/sizeof(uint32_t)];
+		uint32_t saved[2][0x400/sizeof(uint32_t)];
+	}*f=zalloc(sizeof(*f));
+	device dev={.id="dsi-phy-bonded-test"};
+	bool valid=false;
+	if(!f)return false;
+	for(unsigned i=0;i<2;i++){
+		qcom_dsi_phy*d=&f->phy[i];
+		d->dev=&dev;
+		d->variant=&variant;
+		d->id=i;
+		d->base=(uint8_t*)f->registers[i];
+		d->base_length=0x200;
+		d->pll_base=d->base+0x200;
+		d->pll_length=0x200;
+		d->lane.ops=&qcom_dsi_phy_ops;
+		d->lane.private=d;
+		d->cphy=true;
+		d->bit_rate=756840000;
+		d->pixel_rate=172992000;
+		d->config=(qcom_dsi_phy_config){
+			.bit_rate=d->bit_rate,.pixel_rate=d->pixel_rate,.lanes=3,.cphy=true,
+			.usecase=i?QCOM_DSI_PHY_SLAVE:QCOM_DSI_PHY_MASTER,
+			.pll_peer=&f->phy[1-i].lane,.adopt=true,
+		};
+		phy_write(d,0x10,0x21);
+		phy_write(d,0x14,i?0x34:0x30);
+		phy_write(d,0x24,0x7f);
+		phy_write(d,0x3c,1);
+		phy_write(d,0x140,0x1f);
+		pll_write(d,0xe0,0x13);
+		pll_write(d,0xe4,0x0f);
+		pll_write(d,0xe8,0xd7);
+		pll_write(d,0xec,2);
+		pll_write(d,0x1b0,0x51);
+	}
+	memcpy(f->saved,f->registers,sizeof(f->saved));
+	if(dsi_phy_check_adoption(&f->phy[0],&f->phy[0].config)||
+	   dsi_phy_check_adoption(&f->phy[1],&f->phy[1].config)||
+	   dsi_phy_adopt_pll(&f->phy[0]))goto out;
+	valid=f->phy[0].vco_rate==756864697&&f->phy[0].byte_rate==108123528&&
+		f->phy[0].pixel_rate==378432348&&f->phy[1].pixel_rate==378432348&&
+		!memcmp(f->saved,f->registers,sizeof(f->saved));
+out:
+	free(f);
+	return valid;
+}
+
 static int qcom_dsi_phy_clock_selftest(void){
 	static const qcom_dsi_phy_variant variant={
 		.name="10nm downstream selftest",
@@ -142,6 +197,11 @@ static int qcom_dsi_phy_clock_selftest(void){
 	check(qcom_dsi_phy_test_adopt(3,true,true,108120000,0x21),"adopt C-PHY from the VCO two-sevenths mux");
 	check(qcom_dsi_phy_test_adopt(0,false,true,378420000,0x21),"adopt D-PHY from the direct bit-clock mux");
 	check(qcom_dsi_phy_test_adopt(0,true,true,378420000,0x21),"adopt C-PHY from the direct bit-clock mux");
+	check(qcom_dsi_phy_test_adopt_state(0,true,true,172992000,0x21,true,169,0),"adopt a 7nm pixel parent through the 16/35 RCG ratio");
+	check(qcom_dsi_phy_test_bonded_pixel(),"preserve captured 4nm bonded C-PHY PLL rates without writes");
+	check(qcom_dsi_phy_test_adopt_state(0,true,false,180000000,0x21,true,169,0),"reject an unsupported 7nm pixel parent to host ratio");
+	check(qcom_dsi_phy_test_adopt_state(0,true,false,172992000,0x21,true,30000,0),"reject fractional pixel adoption with an incompatible VCO");
+	check(qcom_dsi_phy_test_adopt_state(0,true,false,172992000,0x21,false,169,0),"keep the 10nm pixel-rate comparison unchanged");
 	check(qcom_dsi_phy_test_adopt(2,false,false,0,0x21),"reject an unsupported pixel mux");
 	check(qcom_dsi_phy_test_adopt(1,true,false,0,0x21),"reject the D-PHY pixel mux on C-PHY");
 	check(qcom_dsi_phy_test_adopt(2,true,false,0,0x21),"reject an unsupported C-PHY pixel mux");

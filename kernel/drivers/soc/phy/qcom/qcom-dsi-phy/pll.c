@@ -600,6 +600,31 @@ static bool dsi_phy_rate_matches(uint64_t actual, uint64_t wanted, int64_t *ppm)
 	return (uint64_t)(delta < 0 ? -delta : delta) <= wanted / 200;
 }
 
+static bool dsi_phy_pixel_matches(qcom_dsi_phy *d, uint64_t parent, uint64_t wanted,
+				 uint64_t *host, int64_t *ppm)
+{
+	/* Linux clk_pixel_ops supplies these RCG ratios after the PHY divider. */
+	static const unsigned int ratios[][2] = {
+		{1, 1}, {3, 8}, {2, 9}, {4, 9}, {2, 3}, {16, 35}, {4, 15},
+	};
+	unsigned int count = d->variant->generation == QCOM_DSI_PHY_7NM ? ARRAY_SIZE(ratios) : 1;
+
+	*host = parent;
+	if (dsi_phy_rate_matches(parent, wanted, ppm))
+		return true;
+	for (unsigned int i = 1; i < count; i++) {
+		uint64_t rate = parent * ratios[i][0] / ratios[i][1];
+		int64_t error = 0;
+
+		if (dsi_phy_rate_matches(rate, wanted, &error)) {
+			*host = rate;
+			*ppm = error;
+			return true;
+		}
+	}
+	return false;
+}
+
 /* Read the running clocks; firmware rounding may differ by up to 0.5%. */
 int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 {
@@ -607,7 +632,7 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 	bool v7 = d->variant->generation == QCOM_DSI_PHY_7NM;
 	unsigned int bit_div, pixel_div, pixel_mux, running_pixel_div, running_mux;
 	uint32_t dec, frac, running_dec, running_frac, running_dividers, lock;
-	uint64_t input, scaled, vco, bit, byte, pixel, wanted_pixel = d->pixel_rate;
+	uint64_t input, scaled, vco, bit, byte, pixel, host_pixel, wanted_pixel = d->pixel_rate;
 	int64_t vco_ppm = 0, byte_ppm = 0, pixel_ppm = 0;
 	bool rates_valid;
 
@@ -644,10 +669,11 @@ int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 	pixel = input / (running_pixel_div * (running_mux == 1 ? 2U : 1U));
 	rates_valid = dsi_phy_rate_matches(vco, d->vco_rate, &vco_ppm);
 	rates_valid &= dsi_phy_rate_matches(byte, d->bit_rate / (d->cphy ? 7U : 8U), &byte_ppm);
-	rates_valid &= dsi_phy_rate_matches(pixel, wanted_pixel, &pixel_ppm);
-	dev_info(d->dev, "firmware rates: VCO %llu (%lld ppm), byte %llu (%lld ppm), pixel %llu (%lld ppm)",
+	rates_valid &= dsi_phy_pixel_matches(d, pixel, wanted_pixel, &host_pixel, &pixel_ppm);
+	dev_info(d->dev, "firmware rates: VCO %llu (%lld ppm), byte %llu (%lld ppm), pixel parent %llu host %llu (%lld ppm)",
 		 (unsigned long long)vco, (long long)vco_ppm, (unsigned long long)byte,
-		 (long long)byte_ppm, (unsigned long long)pixel, (long long)pixel_ppm);
+		 (long long)byte_ppm, (unsigned long long)pixel, (unsigned long long)host_pixel,
+		 (long long)pixel_ppm);
 	if (!rates_valid || vco < d->variant->min_pll_rate || vco > d->variant->max_pll_rate)
 		return ENXIO;
 	d->vco_rate = vco;
