@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+// Controller and states from Linux arm-msm Maili SoC DTS.
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	pdc: interrupt-controller {
+		interrupt-controller;
+		#interrupt-cells = <2>;
+	};
+
+	tlmm: pinctrl@f100000 {
+		compatible = "qcom,maili-tlmm";
+		reg = <0x0f100000 0x102000>;
+		interrupts = <GIC_ESPI 272 IRQ_TYPE_LEVEL_HIGH>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-ranges = <&tlmm 0 0 227>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		wakeup-parent = <&pdc>;
+
+		qup-i2c8-data-clk-state {
+			pins = "gpio0", "gpio1";
+			function = "qup2_se0";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		qup-spi8-data-clk-state {
+			pins = "gpio0", "gpio1", "gpio2";
+			function = "qup2_se0";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		qup-uart8-cts-rts-state {
+			pins = "gpio0", "gpio1";
+			function = "qup2_se0";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		qup-uart8-default-state {
+			pins = "gpio2", "gpio3";
+			function = "qup2_se0";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+};
