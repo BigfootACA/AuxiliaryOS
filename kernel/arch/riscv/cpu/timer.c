@@ -30,6 +30,7 @@ static uint64_t riscv_timebase(void){
 }
 
 uint64_t arch_read_cntfrq(void){return riscv_timebase();}
+uint64_t arm_read_cntfrq(void){return riscv_timebase();}
 
 static uint64_t riscv_clocksource_read(clocksource*source){
 	(void)source;

@@ -44,6 +44,11 @@ DECL_ASM_FUNC(arch_trap_vector)
 	csrw sscratch,zero
 	RISCV_STORE gp,40(sp)
 	RISCV_STORE tp,48(sp)
+	csrr t0,sstatus
+	andi t0,t0,256
+	bnez t0,8f
+	RISCV_LOAD tp,FRAME_SIZE(sp)
+8:
 	RISCV_STORE t1,64(sp)
 	RISCV_STORE t2,72(sp)
 	RISCV_STORE s0,80(sp)
@@ -96,10 +101,12 @@ DECL_ASM_FUNC(arch_trap_vector)
 	csrr t0,sstatus
 	andi t0,t0,256
 	bnez t0,3f
+	RISCV_STORE tp,FRAME_SIZE(sp)
 	addi t0,sp,FRAME_SIZE
 	csrw sscratch,t0
 	j 4f
 3:
+	RISCV_STORE tp,48(sp)
 	csrw sscratch,zero
 4:
 	RISCV_LOAD ra,24(sp)

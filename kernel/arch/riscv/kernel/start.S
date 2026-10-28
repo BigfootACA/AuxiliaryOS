@@ -7,10 +7,15 @@ DECL_ASM_VAR64(fdt_virt_address,0)
 DECL_ASM_VAR64(image_phy_start,0)
 DECL_ASM_VAR64(image_virt_start,0)
 DECL_ASM_VAR64(boot_status,0)
+DECL_ASM_VAR64(riscv_boot_hart,0)
 
 .section .setup.code,"ax",@progbits
 DECL_ASM_FUNC(kernel_entry)
+	mv tp,zero
 	la sp,setupstack_end
+	la t0,riscv_boot_hart
+	RISCV_STORE a0,0(t0)
+	csrw sscratch,zero
 	li t0,(3<<13)
 	csrs sstatus,t0
 	la t0,fdt_phy_address

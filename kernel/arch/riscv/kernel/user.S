@@ -8,6 +8,8 @@
 
 .section .text,"ax",@progbits
 DECL_ASM_FUNC(arch_enter_user)
+	addi sp,sp,-16
+	RISCV_STORE tp,0(sp)
 	csrw sepc,a0
 	csrw sstatus,x0
 	li t0,RISCV_SSTATUS_SPIE
@@ -20,6 +22,8 @@ DECL_ASM_FUNC(arch_enter_user)
 END_ASM_FUNC(arch_enter_user)
 
 DECL_ASM_FUNC(arch_user_return)
+	addi sp,sp,-16
+	RISCV_STORE tp,0(sp)
 	csrw sscratch,sp
 	RISCV_LOAD t0,CTX_OFF_RISCV_PC(a0)
 	csrw sepc,t0

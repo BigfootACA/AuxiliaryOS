@@ -40,6 +40,10 @@ void arch_trap_handler(cpu_context*ctx,uintn_t cause){
 	}
 	bool user=!!(ctx->riscv.sstatus&RISCV_SSTATUS_SPP)==false;
 	if(!(cause&RISCV_SCAUSE_INTR)){
+		#if defined(CONFIG_MM_SELFTEST)&&__riscv_xlen==64
+		extern bool riscv_tlb_test_fault(cpu_context*context);
+		if(riscv_tlb_test_fault(ctx))return;
+		#endif
 		if(syscall_handle(ctx)){
 			if(ctx->riscv.pc==ctx->riscv.sepc)ctx->riscv.pc+=4;
 			return;

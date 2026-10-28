@@ -8,6 +8,7 @@
 #include<kernel/task/context.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/tty/ns16550.h>
+#include<call.h>
 extern void arch_trap_vector(void);
 extern volatile uintn_t boot_status;
 void arch_early_setup(void){
@@ -28,19 +29,30 @@ void arm_disable_irq(void){asm volatile("csrc sstatus,%0"::"r"((uintn_t)RISCV_SS
 void arm_enable_irq(void){asm volatile("csrs sstatus,%0"::"r"((uintn_t)RISCV_SSTATUS_SIE));}
 void arm_enable_exceptions(void){asm volatile("csrs sstatus,%0"::"r"((uintn_t)RISCV_SSTATUS_SIE));}
 void arm_disable_exceptions(void){asm volatile("csrc sstatus,%0"::"r"((uintn_t)RISCV_SSTATUS_SIE));}
-static uintn_t tpidr_kernel;
-void arm_write_tpidr_kernel(uintn_t v){tpidr_kernel=v;}
-uintn_t arm_read_tpidr_kernel(void){return tpidr_kernel;}
+static uintn_t tpidr_kernel[ARRAYLEN(cpus_virt_map)];
+void arm_write_tpidr_kernel(uintn_t v){tpidr_kernel[arch_get_cpu_pointer()->index]=v;}
+uintn_t arm_read_tpidr_kernel(void){return tpidr_kernel[arch_get_cpu_pointer()->index];}
 
 uint64_t arm_read_cntpct(void){uint64_t v;asm volatile("csrr %0,time":"=r"(v));return v;}
-void cpu_send(void){asm volatile("fence");}
-void cpu_wait(void){asm volatile("wfi");}
-static cpu*boot_cpu;
-cpu*arch_get_cpu_pointer(void){return boot_cpu;}
-void arch_set_cpu_pointer(cpu*c){boot_cpu=c;}
+void cpu_send(void){
+	asm volatile("fence rw,rw":::"memory");
+	for(size_t index=0;index<ARRAYLEN(cpus_virt_map);index++){
+		cpu*target=cpus_virt_map[index];
+		if(!target||target==arch_get_cpu_pointer()||target->status!=CPU_RUNNING)continue;
+		riscv_sbi_call call={.eid=RISCV_SBI_EXT_IPI,.a0=1,.a1=target->cpu_id};
+		arch_sbi_call(call);
+	}
+}
+void cpu_wait(void){asm volatile("pause":::"memory");}
+cpu*arch_get_cpu_pointer(void){cpu*current;asm volatile("mv %0,tp":"=r"(current));return current;}
+void arch_set_cpu_pointer(cpu*c){asm volatile("mv tp,%0"::"r"(c):"memory");}
 void arch_enable_exceptions(void){arm_enable_exceptions();}
 void arch_disable_exceptions(void){arm_disable_exceptions();}
-uintn_t cpu_get_number(void){return 0;}
+uintn_t cpu_get_number(void){
+	extern uintn_t riscv_boot_hart;
+	cpu*current=arch_get_cpu_pointer();
+	return current?current->cpu_id:riscv_boot_hart;
+}
 uintn_t cpu_get_id(void){return 0;}
 noreturn void cpu_freeze(void){for(;;)cpu_wait();}
 #if defined(__riscv)

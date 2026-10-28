@@ -17,4 +17,6 @@ target-kernel-tests-mm += $(O)/kernel/tests/mm/user-pages-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/vma-index-selftest.c.o
 ifeq ($(ARCH),riscv64)
 target-kernel-tests-mm += $(O)/kernel/tests/mm/riscv-mmu-selftest.c.o
+target-kernel-tests-mm += $(O)/kernel/tests/mm/riscv-tlb-selftest.c.o
+target-kernel-tests-mm += $(O)/kernel/tests/mm/riscv-tlb-probe.S.o
 endif

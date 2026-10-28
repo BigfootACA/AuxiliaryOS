@@ -23,8 +23,6 @@ static spinlock table_lock=spinlock_initiator;
 static spinlock mmu_lock=spinlock_initiator;
 static bool boot_building,boot_ready,mmu_active;
 static mmu_table*active_roots[ARRAYLEN(cpus_virt_map)];
-static uint64_t tlb_generation;
-static uint64_t tlb_ack[ARRAYLEN(cpus_virt_map)];
 static unsigned int active_slot(void){
 	cpu*c=cpu_get_current();
 	return c&&c->index<ARRAYLEN(active_roots)?c->index:0;
@@ -43,35 +41,24 @@ static bool root_active(mmu_table*t){
 void riscv_tlb_ipi(void){
 	asm volatile("csrc sip,%0;fence rw,rw;sfence.vma"
 		::"r"((uintn_t)RISCV_SIP_SSIP):"memory");
-	uint64_t generation=__atomic_load_n(&tlb_generation,__ATOMIC_ACQUIRE);
-	__atomic_store_n(&tlb_ack[active_slot()],generation,__ATOMIC_RELEASE);
 }
 void arch_flush_tlb_all(void){
-	uint64_t mask=0;
 	cpu*current=cpu_get_current();
-	uint64_t generation=__atomic_add_fetch(&tlb_generation,1,__ATOMIC_ACQ_REL);
 	asm volatile("fence rw,rw;sfence.vma":::"memory");
-	__atomic_store_n(&tlb_ack[active_slot()],generation,__ATOMIC_RELEASE);
 	for(size_t i=0;i<ARRAYLEN(cpus_virt_map);i++){
 		cpu*c=__atomic_load_n(&cpus_virt_map[i],__ATOMIC_ACQUIRE);
 		if(!c||c==current||
 			__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)!=CPU_RUNNING)continue;
-		if(c->cpu_id<sizeof(mask)*8)mask|=UINT64_C(1)<<c->cpu_id;
-	}
-	if(mask){
 		riscv_sbi_call call={
-			.eid=RISCV_SBI_EXT_IPI,
-			.a0=mask,
+			.eid=RISCV_SBI_EXT_RFENCE,
+			.fid=1,
+			.a0=1,
+			.a1=c->cpu_id,
+			.a3=UINTN_MAX,
 		};
 		call=arch_sbi_call(call);
 		PANIC_IF(call.error!=RISCV_SBI_SUCCESS,
-			"RISC-V TLB shootdown IPI failed: %ld",call.error);
-		for(size_t i=0;i<ARRAYLEN(cpus_virt_map);i++){
-			cpu*c=__atomic_load_n(&cpus_virt_map[i],__ATOMIC_ACQUIRE);
-			if(!c||c==current||c->cpu_id>=sizeof(mask)*8||
-				__atomic_load_n(&c->status,__ATOMIC_ACQUIRE)!=CPU_RUNNING)continue;
-			while(__atomic_load_n(&tlb_ack[i],__ATOMIC_ACQUIRE)<generation)cpu_relax();
-		}
+			"RISC-V remote TLB fence failed: %ld",call.error);
 	}
 }
 void arch_flush_tlb_page(uintn_t address){(void)address;arch_flush_tlb_all();}
@@ -331,6 +318,7 @@ void arch_mmu_deactivate(void){
 	__atomic_store_n(&active_roots[active_slot()],NULL,__ATOMIC_RELEASE);
 	mmu_active=false;asm volatile("sfence.vma":::"memory");
 }
+void riscv_mmu_secondary_init(void){arch_mmu_activate(&root_table);}
 uintn_t mm_phys_to_virt(uintn_t phys){return phys+VIRT_MEMORY_START;}
 uintn_t mm_virt_to_phys(uintn_t virt){
 	uint8_t lvl;
