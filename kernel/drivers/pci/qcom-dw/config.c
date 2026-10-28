@@ -235,6 +235,12 @@ int qcom_pcie_config_read(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsigne
 	int r;
 	if(!pcie||!value)return EINVAL;
 	*value=UINT32_MAX;
+	if(__atomic_load_n(&pcie->link_down,__ATOMIC_ACQUIRE)){
+		/* A vanished endpoint answers with all ones for the access size. */
+		if(size==1)*value=UINT8_MAX;
+		else if(size==2)*value=UINT16_MAX;
+		return 0;
+	}
 	if((r=qcom_pcie_config_validate(pcie,bus,devfn,where,size))!=0)return r;
 	if(!pcie->cfg->firmware_managed&&bus==host->bus_start){
 		if(where>pcie->dbi_size||size>pcie->dbi_size-where)return EFAULT;
@@ -255,6 +261,7 @@ int qcom_pcie_config_write(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsign
 	uint8_t*address;
 	int r;
 	if(!pcie)return EINVAL;
+	if(__atomic_load_n(&pcie->link_down,__ATOMIC_ACQUIRE))return 0;
 	if((r=qcom_pcie_config_validate(pcie,bus,devfn,where,size))!=0)return r;
 	if(!pcie->cfg->firmware_managed&&bus==host->bus_start){
 		if(where>pcie->dbi_size||size>pcie->dbi_size-where)return EFAULT;

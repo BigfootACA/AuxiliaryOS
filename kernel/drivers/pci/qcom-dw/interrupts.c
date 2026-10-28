@@ -312,7 +312,7 @@ static int qcom_pcie_irq_from_map(qcom_pcie*pcie,uint32_t interrupt,unsigned*irq
 	return ENOENT;
 }
 
-static int qcom_pcie_irq_by_name(qcom_pcie*pcie,const char*name,unsigned*irq,irq_type*type){
+int qcom_pcie_irq_by_name(qcom_pcie*pcie,const char*name,unsigned*irq,irq_type*type){
 	fdt tree=of_node_get_fdt(&pcie->dev->of);
 	int index;
 	if(!tree)return ENOENT;

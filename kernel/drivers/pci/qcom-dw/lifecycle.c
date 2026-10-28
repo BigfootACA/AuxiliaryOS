@@ -48,7 +48,7 @@ static int qcom_pcie_begin_link(qcom_pcie*pcie){
 	return 0;
 }
 
-static int qcom_pcie_start_link(qcom_pcie*pcie){
+int qcom_pcie_start_link(qcom_pcie*pcie){
 	unsigned limit=pcie->cfg->downstream_binding?100:1000;
 	int r=qcom_pcie_begin_link(pcie);
 	if(r)return r;
@@ -66,6 +66,7 @@ int qcom_pcie_release(qcom_pcie *pcie)
 
 	if (!pcie)
 		return 0;
+	qcom_pcie_recovery_stop(pcie);
 	if (pcie->host_registered || pcie->host.registering || pcie->host.root_bus) {
 		r = pci_unregister_host_bridge(&pcie->host);
 		if (r)
@@ -199,7 +200,7 @@ int qcom_pcie_probe_failed(qcom_pcie*pcie,const char*stage,int error,bool retain
 	return error?:EIO;
 }
 
-static int qcom_pcie_prepare_link(qcom_pcie*pcie){
+int qcom_pcie_prepare_link(qcom_pcie*pcie){
 	const char*stage="PERST assert";
 	int r;
 	if((r=qcom_pcie_set_perst(pcie,true)))goto fail;
@@ -245,6 +246,7 @@ static int qcom_pcie_publish_link(qcom_pcie*pcie){
 	if((r=pci_register_host_bridge(&pcie->host)))return r;
 	pcie->host_registered=true;
 	if((r=device_dma_handoff_register(&pcie->handoff,pcie->dev,NULL)))return r;
+	if((r=qcom_pcie_recovery_init(pcie)))return r;
 	dev_info(pcie->dev,"Qualcomm DWC PCIe Gen%u x%u domain %u, buses %u-%u%s",
 		pcie->max_link_speed,pcie->num_lanes,pcie->host.domain.number,
 		pcie->host.bus_start,pcie->host.bus_end,pcie->native_ecam?" (native ECAM)":"");

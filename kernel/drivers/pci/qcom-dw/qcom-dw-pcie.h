@@ -258,6 +258,16 @@ struct qcom_pcie_link_ops{
 	int(*reacquire)(qcom_pcie*pcie);
 };
 
+struct qcom_pcie_recovery{
+	delayed_work work;
+	workqueue*queue;
+	reset_control*link_down;
+	spinlock lock;
+	unsigned irq;
+	unsigned events;
+	bool enabled,stopping,pending,registered;
+};
+
 struct qcom_pcie_deferred{
 	delayed_work work;
 	workqueue*queue;
@@ -385,6 +395,9 @@ struct qcom_pcie{
 	bool ltssm_enabled;
 	bool host_registered;
 	struct qcom_pcie_deferred deferred;
+	/* A link-down reset detached devices; configuration reads return all ones. */
+	struct qcom_pcie_recovery recovery;
+	bool link_down;
 };
 
 extern bool qcom_pcie_property_present(qcom_pcie*pcie,const char*name);
@@ -435,6 +448,17 @@ extern int qcom_pcie_get_resources(qcom_pcie*pcie);
 extern int qcom_pcie_enable_resources(qcom_pcie*pcie);
 extern int qcom_pcie_enable_downstream_resources(qcom_pcie*pcie);
 extern int qcom_pcie_set_ltssm(qcom_pcie*pcie,bool enable);
+extern int qcom_pcie_prepare_link(qcom_pcie*pcie);
+extern int qcom_pcie_start_link(qcom_pcie*pcie);
+/* Freeze configuration access and detach devices before a link reset. */
+extern int qcom_pcie_link_down_begin(qcom_pcie*pcie);
+extern int qcom_pcie_link_down_reset(qcom_pcie*pcie);
+extern int qcom_pcie_link_down_finish(qcom_pcie*pcie,int error);
+extern int qcom_pcie_irq_by_name(qcom_pcie*pcie,const char*name,unsigned*irq,irq_type*type);
+extern int qcom_pcie_recovery_init(qcom_pcie*pcie);
+extern void qcom_pcie_recovery_stop(qcom_pcie*pcie);
+extern bool qcom_pcie_recovery_event(qcom_pcie*pcie);
+extern bool qcom_pcie_recovery_active(const qcom_pcie*pcie);
 extern int qcom_pcie_power_phys(qcom_pcie*pcie);
 extern int qcom_pcie_post_init(qcom_pcie*pcie);
 extern int qcom_pcie_post_init_downstream(qcom_pcie*pcie);
