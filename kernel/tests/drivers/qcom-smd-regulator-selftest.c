@@ -195,6 +195,93 @@ static void smd_test_tables(void){
 	      !strcmp(hw->supply,"vdd_bob")&&
 	      smd_test_range(hw,0,1824000,0,83,32000),
 		"the PMI8998 BOB keeps its BOBB range");
+
+	match=smd_test_match("qcom,rpm-pm660-regulators");
+	table=match?match->data:NULL;
+	check(match&&table&&table->num_rails==24,
+		"PM660 exposes six SMPS and 18 LDO rails");
+	if(table&&table->num_rails==24){
+		hw=smd_test_hw(table,"s1");
+		check(hw&&hw->resource_type==SMD_REG_RESOURCE_SMPA&&
+		      hw->resource_id==1&&hw->n_voltages==200&&
+		      !strcmp(hw->supply,"vdd_s1")&&
+		      smd_test_range(hw,0,355000,0,199,5000),
+			"s1 is the PM660 fast SMPS range");
+		hw=smd_test_hw(table,"s4");
+		check(hw&&hw->resource_type==SMD_REG_RESOURCE_SMPA&&
+		      hw->resource_id==4&&hw->n_voltages==217&&
+		      smd_test_range(hw,0,320000,0,216,8000),
+			"s4 is the PM660 high-current SMPS range");
+		hw=smd_test_hw(table,"l1");
+		check(hw&&hw->resource_type==SMD_REG_RESOURCE_LDOA&&
+		      hw->resource_id==1&&hw->n_voltages==124&&
+		      !strcmp(hw->supply,"vdd_l1_l6_l7")&&
+		      smd_test_range(hw,0,320000,0,123,8000),
+			"l1 is the PM660 NLDO660 range");
+		hw=smd_test_hw(table,"l2");
+		check(hw&&hw->n_voltages==125&&
+		      !strcmp(hw->supply,"vdd_l2_l3")&&
+		      smd_test_range(hw,0,312000,0,124,8000),
+			"l2 is the PM660 HT NLDO range");
+		hw=smd_test_hw(table,"l8");
+		check(hw&&hw->n_voltages==63&&
+		      !strcmp(hw->supply,"vdd_l8_l9_l10_l11_l12_l13_l14")&&
+		      smd_test_range(hw,0,1504000,0,62,8000),
+			"l8 is the PM660 HT low-voltage PLDO range");
+		hw=smd_test_hw(table,"l15");
+		check(hw&&hw->n_voltages==256&&
+		      !strcmp(hw->supply,"vdd_l15_l16_l17_l18_l19")&&
+		      smd_test_range(hw,0,1504000,0,255,8000),
+			"l15 is the PM660 PLDO660 range");
+		check(!smd_test_hw(table,"l4"),
+			"PM660 does not expose the inaccessible l4 rail");
+	}
+
+	match=smd_test_match("qcom,rpm-pm660l-regulators");
+	table=match?match->data:NULL;
+	check(match&&table&&table->num_rails==15,
+		"PM660L exposes three SMPS, eleven LDO and BOB rails");
+	if(table&&table->num_rails==15){
+		check(!strcmp(table->rails[0].name,"s1")&&
+		      !strcmp(table->rails[2].name,"s3")&&
+		      !strcmp(table->rails[3].name,"s5")&&
+		      !strcmp(table->rails[4].name,"l1")&&
+		      !strcmp(table->rails[14].name,"bob"),
+			"PM660L keeps the mainline rail order");
+		hw=smd_test_hw(table,"s1");
+		check(hw&&hw->resource_type==SMD_REG_RESOURCE_SMPB&&
+		      hw->resource_id==1&&hw->n_voltages==200,
+			"PM660L s1 uses the SMPB resource");
+		hw=smd_test_hw(table,"s3");
+		check(hw&&hw->resource_type==SMD_REG_RESOURCE_RWCX&&
+		      hw->resource_id==0&&hw->n_voltages==200&&
+		      !strcmp(hw->supply,"vdd_s3_s4"),
+			"PM660L s3 uses the RWCX resource");
+		hw=smd_test_hw(table,"s5");
+		check(hw&&hw->resource_type==SMD_REG_RESOURCE_RWMX&&
+		      hw->resource_id==0&&hw->n_voltages==200&&
+		      !strcmp(hw->supply,"vdd_s5"),
+			"PM660L s5 uses the RWMX resource");
+		hw=smd_test_hw(table,"l1");
+		check(hw&&hw->resource_type==SMD_REG_RESOURCE_LDOB&&
+		      hw->resource_id==1&&hw->n_voltages==124,
+			"PM660L l1 is an LDOB NLDO660 rail");
+		hw=smd_test_hw(table,"l9");
+		check(hw&&hw->resource_type==SMD_REG_RESOURCE_RWLC&&
+		      hw->resource_id==0&&hw->n_voltages==125,
+			"PM660L l9 uses the RWLC resource");
+		hw=smd_test_hw(table,"l10");
+		check(hw&&hw->resource_type==SMD_REG_RESOURCE_RWLM&&
+		      hw->resource_id==0&&hw->n_voltages==125,
+			"PM660L l10 uses the RWLM resource");
+		hw=smd_test_hw(table,"bob");
+		check(hw&&hw->kind==SMD_REG_KIND_BOB&&
+		      hw->resource_type==SMD_REG_RESOURCE_BOBB&&
+		      hw->resource_id==1&&hw->n_voltages==85&&
+		      !strcmp(hw->supply,"vdd_bob")&&
+		      smd_test_range(hw,0,1800000,0,84,32000),
+			"the PM660L BOB keeps its BOBB range");
+	}
 }
 
 static int smd_test_add_size_cells(smd_test_fixture*fixture,int node){
@@ -759,12 +846,143 @@ bob_out:
 	smd_test_cleanup(fixture,0);
 }
 
+static void smd_test_pm660(void){
+	smd_test_fixture*pm660=&smd_test_fixture_a;
+	smd_test_fixture*pm660l=&smd_test_fixture_b;
+	regulator *s1=NULL,*l8=NULL,*s3=NULL,*s5=NULL,*l9=NULL,*l10=NULL;
+	regulator *bob=NULL,*bob2=NULL;
+	const qcom_smd_rpm_fake_transfer*transfer;
+	int r;
+
+	r=smd_test_init_compatible(pm660,"qcom,rpm-pm660-regulators");
+	check(r==0,"build the PM660 regulator fixture");
+	if(!r)r=smd_test_add_rail(pm660,"s1","vdd-s1");
+	if(!r)r=smd_test_add_rail(pm660,"l8","vdd-l8");
+	check(r==0,"add PM660 SMPS and HT LDO rails");
+	if(!r)r=smd_test_attach_rpm(pm660,0);
+	if(!r)r=smd_test_probe(pm660);
+	check(r==0,"probe the PM660 regulator provider");
+	if(r)goto out;
+
+	r=smd_test_init_compatible(pm660l,"qcom,rpm-pm660l-regulators");
+	check(r==0,"build the PM660L regulator fixture");
+	if(!r)r=smd_test_add_rail(pm660l,"s3","vdd-s3");
+	if(!r)r=smd_test_add_rail(pm660l,"s5","vdd-s5");
+	if(!r)r=smd_test_add_rail(pm660l,"l9","vdd-l9");
+	if(!r)r=smd_test_add_rail(pm660l,"l10","vdd-l10");
+	if(!r)r=smd_test_add_rail(pm660l,"bob","vdd-bob");
+	check(r==0,"add PM660L RWC/RWM, RWLC/RWLM and BOB rails");
+	if(!r)r=smd_test_attach_rpm(pm660l,1);
+	if(!r)r=smd_test_probe(pm660l);
+	check(r==0,"probe the PM660L regulator provider");
+	if(r)goto out;
+
+	s1=regulator_get(&pm660->consumer_dev,"vdd-s1");
+	l8=regulator_get(&pm660->consumer_dev,"vdd-l8");
+	s3=regulator_get(&pm660l->consumer_dev,"vdd-s3");
+	s5=regulator_get(&pm660l->consumer_dev,"vdd-s5");
+	l9=regulator_get(&pm660l->consumer_dev,"vdd-l9");
+	l10=regulator_get(&pm660l->consumer_dev,"vdd-l10");
+	bob=regulator_get(&pm660l->consumer_dev,"vdd-bob");
+	bob2=regulator_get(&pm660l->consumer_dev,"vdd-bob");
+	check(s1&&l8&&s3&&s5&&l9&&l10&&bob&&bob2,
+		"resolve rails from both PM660 providers");
+	if(!s1||!l8||!s3||!s5||!l9||!l10||!bob||!bob2)goto out;
+
+	check(regulator_count_voltages(s1)==200&&
+	      regulator_list_voltage(s1,0)==355000&&
+	      regulator_list_voltage(s1,199)==1350000,
+		"PM660 fast SMPS maps its full selector range");
+	check(regulator_count_voltages(l8)==63&&
+	      regulator_list_voltage(l8,0)==1504000&&
+	      regulator_list_voltage(l8,62)==2000000,
+		"PM660 HT low-voltage PLDO maps both ends");
+	check(regulator_list_voltage(s3,0)==355000&&
+	      regulator_list_voltage(s5,199)==1350000&&
+	      regulator_list_voltage(l9,0)==312000&&
+	      regulator_list_voltage(l10,124)==1304000&&
+	      regulator_count_voltages(bob)==85&&
+	      regulator_list_voltage(bob,0)==1800000&&
+	      regulator_list_voltage(bob,84)==4488000,
+		"PM660L RWC/RWM, RWLC/RWLM and BOB map their ranges");
+
+	qcom_smd_rpm_fake_reset(&smd_test_rpm[0]);
+	qcom_smd_rpm_fake_reset(&smd_test_rpm[1]);
+	check(regulator_enable(s1)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==1,
+		"enable PM660 S1 through its own transport");
+	transfer=smd_test_transfer(pm660,0);
+	check(transfer&&transfer->resource_type==SMD_REG_RESOURCE_SMPA&&
+	      transfer->resource_id==1&&
+	      smd_test_switch(transfer,SMD_REG_RESOURCE_SMPA,1,true),
+		"PM660 S1 requests SMPA id 1");
+	check(qcom_smd_rpm_fake_count(&smd_test_rpm[1])==0,
+		"PM660 traffic does not reach the PM660L transport");
+
+	check(regulator_enable(s3)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[1])==1&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==1,
+		"enable PM660L S3 without touching PM660");
+	check(smd_test_switch(smd_test_transfer(pm660l,0),
+		SMD_REG_RESOURCE_RWCX,0,true),
+		"PM660L S3 requests RWCX id 0");
+	check(regulator_enable(s5)==0&&
+	      smd_test_switch(smd_test_transfer(pm660l,1),
+		SMD_REG_RESOURCE_RWMX,0,true),
+		"PM660L S5 requests RWMX id 0");
+	check(regulator_enable(l9)==0&&
+	      smd_test_switch(smd_test_transfer(pm660l,2),
+		SMD_REG_RESOURCE_RWLC,0,true),
+		"PM660L L9 requests RWLC id 0");
+	check(regulator_enable(l10)==0&&
+	      smd_test_switch(smd_test_transfer(pm660l,3),
+		SMD_REG_RESOURCE_RWLM,0,true),
+		"PM660L L10 requests RWLM id 0");
+	check(regulator_enable(bob)==0&&
+	      smd_test_switch(smd_test_transfer(pm660l,4),
+		SMD_REG_RESOURCE_BOBB,1,true),
+		"PM660L BOB requests BOBB id 1");
+
+	check(regulator_set_voltage(s3,1000000,1000000)==0&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[1])==6,
+		"PM660L S3 accepts a voltage while enabled");
+	transfer=smd_test_transfer(pm660l,5);
+	check(transfer&&transfer->resource_type==SMD_REG_RESOURCE_RWCX&&
+	      transfer->resource_id==0&&transfer->count==12&&
+	      smd_test_kvp(transfer,0,SMD_REG_KEY_UV,1000000),
+		"PM660L S3 keeps its RWCX id in the voltage request");
+	check(regulator_get_voltage(s3)==1000000&&
+	      qcom_smd_rpm_fake_count(&smd_test_rpm[0])==1,
+		"PM660L voltage state stays in its own provider");
+	check(regulator_set_load(bob,50000)==ENOTSUP&&
+	      regulator_set_load(bob2,0)==ENOTSUP,
+		"the PM660L BOB reports load unsupported");
+
+	check(regulator_disable(s3)==0&&regulator_disable(s5)==0&&
+	      regulator_disable(l9)==0&&regulator_disable(l10)==0&&
+	      regulator_disable(bob)==0&&regulator_disable(s1)==0,
+		"disable every enabled PM660/PM660L rail");
+
+out:
+	if(s1)regulator_put(s1);
+	if(l8)regulator_put(l8);
+	if(s3)regulator_put(s3);
+	if(s5)regulator_put(s5);
+	if(l9)regulator_put(l9);
+	if(l10)regulator_put(l10);
+	if(bob)regulator_put(bob);
+	if(bob2)regulator_put(bob2);
+	smd_test_cleanup(pm660l,1);
+	smd_test_cleanup(pm660,0);
+}
+
 static int qcom_smd_regulator_selftest(void){
 	smd_test_tables();
 	smd_test_behavior();
 	smd_test_autostart();
 	smd_test_failures();
 	smd_test_pm8998();
+	smd_test_pm660();
 	log_info("Qualcomm RPM-SMD regulator self test: %u passed, %u failed",
 		smd_test_passed,smd_test_failed);
 	return smd_test_failed?EIO:0;
