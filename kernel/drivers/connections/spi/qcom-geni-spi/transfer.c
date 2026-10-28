@@ -1,6 +1,15 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"geni-spi.h"
 
+static void geni_spi_map_failed(geni_spi*d,size_t size,dma_direction direction){
+	static unsigned reports;
+	int error=errno;
+	if(__atomic_fetch_add(&reports,1U,__ATOMIC_RELAXED)<16U)
+		dev_info(d->dev,"SPI DMA map failed: direction %u length %zu errno %d (%s)",
+			(unsigned)direction,size,error,strerror(error));
+	errno=error;
+}
+
 static int geni_spi_prepare_internal(
 	geni_spi*d,spi_device*spi,spi_transfer*transfer,unsigned bits,uint32_t speed
 ){
@@ -18,10 +27,12 @@ static int geni_spi_prepare_internal(
 		if(transfer->tx_buf){
 			d->tx_dma=dma_map_single(dma_dev,(void*)transfer->tx_buf,transfer->len,DMA_TO_DEVICE);
 			d->tx_mapped=d->tx_dma!=UINT64_MAX;
+			if(!d->tx_mapped)geni_spi_map_failed(d,transfer->len,DMA_TO_DEVICE);
 		}
 		if(transfer->rx_buf){
 			d->rx_dma=dma_map_single(dma_dev,transfer->rx_buf,transfer->len,DMA_FROM_DEVICE);
 			d->rx_mapped=d->rx_dma!=UINT64_MAX;
+			if(!d->rx_mapped)geni_spi_map_failed(d,transfer->len,DMA_FROM_DEVICE);
 		}
 		if(
 			(!transfer->tx_buf||d->tx_mapped)&&
@@ -142,6 +153,7 @@ static int geni_spi_transfer_gpi(
 		stage="RX mapping";
 		rx_dma=dma_map_single(dma_dev,transfer->rx_buf,transfer->len,DMA_FROM_DEVICE);
 		if(rx_dma==UINT64_MAX){
+			geni_spi_map_failed(d,transfer->len,DMA_FROM_DEVICE);
 			r=EIO;
 			goto out;
 		}
@@ -171,6 +183,7 @@ static int geni_spi_transfer_gpi(
 	stage="TX mapping";
 	tx_dma=dma_map_single(dma_dev,dummy,transfer->len,DMA_TO_DEVICE);
 	if(tx_dma==UINT64_MAX){
+		geni_spi_map_failed(d,transfer->len,DMA_TO_DEVICE);
 		r=EIO;
 		goto out;
 	}

@@ -9,6 +9,18 @@
 #include<kernel/time/timer.h>
 #include<kernel/task/task.h>
 
+static int iommu_map_rejected(device*dev,uint64_t iova,uint64_t paddr,size_t size,
+	unsigned prot,const char*reason,int error){
+	static unsigned reports;
+	int saved=errno;
+	if(__atomic_fetch_add(&reports,1U,__ATOMIC_RELAXED)<16U)
+		log_info("IOMMU map rejected: %s device %s IOVA %#llx PA %#llx size %zu prot %#x errno %d",
+			reason,dev?dev->id:"none",(unsigned long long)iova,
+			(unsigned long long)paddr,size,prot,error);
+	errno=saved;
+	return error;
+}
+
 static bool mapping_valid(iommu_domain*domain,uint64_t iova,size_t size){
 	uint64_t last;
 	if(!size||iova>UINT64_MAX-(size-1))return false;
@@ -113,21 +125,26 @@ out:
 int iommu_map_device(device*consumer,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
 	iommu_attachment**attachments;
 	size_t count=0,mapped=0;
+	const char*reason="provider";
 	int r=ENODEV;
-	if(unlikely(!consumer||!size||!(prot&(IOMMU_READ|IOMMU_WRITE))))return EINVAL;
-	if((r=iommu_attachment_snapshot_get(consumer,&attachments,&count))!=0)return r;
+	if(unlikely(!consumer||!size||!(prot&(IOMMU_READ|IOMMU_WRITE))))
+		return iommu_map_rejected(consumer,iova,paddr,size,prot,"arguments",EINVAL);
+	if((r=iommu_attachment_snapshot_get(consumer,&attachments,&count))!=0)
+		return iommu_map_rejected(consumer,iova,paddr,size,prot,"attachments",r);
 	if(!count){
 		iommu_attachment_snapshot_put(attachments,count);
-		return ENODEV;
+		return iommu_map_rejected(consumer,iova,paddr,size,prot,"no attachment",ENODEV);
 	}
 	/* Partial rollback across providers needs a separate transaction ledger. */
 	if (count > 1) {
 		iommu_attachment_snapshot_put(attachments, count);
-		return ENOTSUP;
+		return iommu_map_rejected(consumer,iova,paddr,size,prot,
+			"multiple attachments",ENOTSUP);
 	}
 	for(size_t i=0;i<count;i++){
 		iommu_attachment*attachment=attachments[i];
 		if(!mapping_valid(attachment->domain,iova,size)){
+			reason="aperture";
 			r=ERANGE;
 			goto rollback;
 		}
@@ -155,7 +172,7 @@ rollback:
 			attachment->provider->ops->flush_all(attachment->domain);
 	}
 	iommu_attachment_snapshot_put(attachments,count);
-	return r;
+	return iommu_map_rejected(consumer,iova,paddr,size,prot,reason,r);
 }
 
 size_t iommu_unmap_device(device*consumer,uint64_t iova,size_t size){

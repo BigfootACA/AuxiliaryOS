@@ -1602,43 +1602,56 @@ static dma_addr_t dma_noncontiguous_alias(dma_coherent_mapping *mapping, void *c
 	return address;
 }
 
+static dma_addr_t dma_map_rejected(device*dev,void*cpu,size_t size,dma_direction dir,
+	const char*reason,int error){
+	static unsigned reports;
+	if(__atomic_fetch_add(&reports,1U,__ATOMIC_RELAXED)<16U)
+		log_info("DMA map rejected: %s device %s CPU %p length %zu direction %u errno %d",
+			reason,dev?dev->id:"none",cpu,size,(unsigned)dir,error);
+	SETERR(error);
+	return UINT64_MAX;
+}
+
 dma_addr_t dma_map_single(device *dev, void *cpu, size_t size, dma_direction dir)
 {
 	dma_coherent_mapping *cpu_pin, *physical_pin;
 	dma_coherent_alias *alias = NULL;
 	uint64_t mask = dma_streaming_mask(dev);
 	uintn_t phys, flags;
+	const char*reason="physical coherent alias";
 	int r;
 
 	if (dev && __atomic_load_n(&dev->dma_stopped, __ATOMIC_ACQUIRE)) {
-		SETERR(ESHUTDOWN);
-		return UINT64_MAX;
+		return dma_map_rejected(dev,cpu,size,dir,"stopped",ESHUTDOWN);
 	}
 	if (!cpu || !size) {
-		SETERR(EINVAL);
-		return UINT64_MAX;
+		return dma_map_rejected(dev,cpu,size,dir,"buffer/length",EINVAL);
 	}
 	r = dma_coherent_map_begin(dev, cpu, 0, false, size, &cpu_pin);
 	if (r) {
-		SETERR(r);
-		return UINT64_MAX;
+		return dma_map_rejected(dev,cpu,size,dir,"CPU coherent alias",r);
 	}
 	if (cpu_pin && cpu_pin->pages) {
 		dma_addr_t address = dma_noncontiguous_alias(cpu_pin, cpu, size, dir);
 
 		dma_coherent_map_end(cpu_pin);
+		if(address==UINT64_MAX){
+			int error=errno;
+			return dma_map_rejected(dev,cpu,size,dir,"noncontiguous alias",error);
+		}
 		return address;
 	}
 	phys = mm_virt_to_phys((uintn_t)cpu);
 	if (phys == UINTN_MAX || phys > mask || size - 1U > mask - phys) {
 		dma_coherent_map_end(cpu_pin);
-		SETERR(phys == UINTN_MAX ? EFAULT : EOVERFLOW);
-		return UINT64_MAX;
+		return dma_map_rejected(dev,cpu,size,dir,"physical address/mask",
+			phys==UINTN_MAX?EFAULT:EOVERFLOW);
 	}
 	r = dma_coherent_map_begin(dev, cpu, phys, true, size, &physical_pin);
 	if (r)
 		goto out;
 	if (physical_pin) {
+		reason="coherent alias allocation";
 		alias = zalloc(sizeof(*alias));
 		if (!alias) {
 			r = ENOMEM;
@@ -1649,6 +1662,7 @@ dma_addr_t dma_map_single(device *dev, void *cpu, size_t size, dma_direction dir
 		alias->direction = dir;
 	}
 	dma_for_device(dev, cpu, size, dir);
+	reason="IOMMU";
 	r = dma_iommu_map_range(dev, phys, size);
 	if (!r && alias) {
 		flags = spinlock_lock_irqsave(&dma_coherent_lock);
@@ -1662,8 +1676,7 @@ physical_out:
 	dma_coherent_map_end(physical_pin);
 out:
 	dma_coherent_map_end(cpu_pin);
-	if (r)
-		SETERR(r);
+	if(r)return dma_map_rejected(dev,cpu,size,dir,reason,r);
 	return r ? UINT64_MAX : (dma_addr_t)phys;
 }
 

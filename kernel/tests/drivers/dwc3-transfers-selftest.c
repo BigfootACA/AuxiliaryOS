@@ -118,6 +118,32 @@ static void allocation_requests(struct transfer_fixture *fixture)
 	}
 }
 
+static void rejected_requests(struct transfer_fixture *fixture)
+{
+	char buffer[4] = { 0 };
+	dwc3_gadget *g = &fixture->gadget;
+	const int errors[] = { ESHUTDOWN, EINVAL, EOVERFLOW };
+
+	for (unsigned int in = 0; in < 2; in++) {
+		for (unsigned int i = 0; i < ARRAY_SIZE(errors); i++) {
+			dwc3_ep *ep = prepare(fixture, USB_ENDPOINT_XFER_BULK, in,
+					      sizeof(buffer), false, false);
+			dwc3_request *request = &fixture->request;
+
+			request->request.buf = i == 1 ? NULL : buffer;
+			fixture->dev.dma_stopped = i == 0;
+			fixture->dev.dma_mask = i == 2 ? 1 : 0;
+			check(dwc3_map_request(ep, request, in) == errors[i] && errno == errors[i],
+			      "request mapping preserves the original DMA rejection errno");
+			check(request->request.dma == UINT64_MAX && !request->mapped_owned &&
+			      !request->request.dma_mapped && !dma_device_has_mappings(g->dma_dev),
+			      "a rejected request has no DMA ownership to retire");
+		}
+	}
+	fixture->dev.dma_stopped = false;
+	fixture->dev.dma_mask = 0;
+}
+
 static void check_link(dwc3_ep *ep, unsigned int used)
 {
 	dwc3_trb *link = &ep->trbs[DWC3_TRB_USABLE];
@@ -763,6 +789,7 @@ static int dwc3_transfers_selftest(void)
 	spinlock_init(&g->event_lock);
 	g->event_ready = (completion)completion_initiator("dwc3-transfer-test");
 	allocation_requests(fixture);
+	rejected_requests(fixture);
 	for (unsigned int t = 0; t < ARRAY_SIZE(types); t++) {
 		for (unsigned int in = 0; in < 2; in++) {
 			for (unsigned int i = 0; i < ARRAY_SIZE(lengths); i++) {

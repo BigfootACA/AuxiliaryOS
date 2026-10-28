@@ -140,8 +140,9 @@ int dwc3_map_request(dwc3_ep*ep,dwc3_request*request,bool direction_in){
 	if (request->request.dma == UINT64_MAX) {
 		int error = errno ?: EIO;
 
-		dev_warn(g->dev, "DWC3 DMA map failed: ep %u length %"FMT_S" status %s",
-			 ep->physical, request->request.length, strerror(error));
+		dev_warn(g->dev, "DWC3 DMA map failed: ep %u direction %u length %"FMT_S" errno %d (%s)",
+			 ep->physical, (unsigned int)direction, request->request.length,
+			 error, strerror(error));
 		RET(error);
 	}
 	if(!dwc3_dma_fits(g,request->request.dma,request->request.length)){

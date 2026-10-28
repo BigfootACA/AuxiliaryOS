@@ -193,6 +193,15 @@ static int smmu_detach(iommu_domain*core,device*consumer){
 	return 0;
 }
 
+static int smmu_map_rejected(iommu_domain*core,const char*reason,int error){
+	static unsigned reports;
+	int saved=errno;
+	if(__atomic_fetch_add(&reports,1U,__ATOMIC_RELAXED)<16U)
+		log_info("ARM SMMU map rejected: %s domain %p errno %d",reason,core,error);
+	errno=saved;
+	return error;
+}
+
 static int smmu_map(iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
 	arm_smmu_domain*domain=core?core->private:NULL;
 	arm_smmu_hw *hw;
@@ -200,19 +209,21 @@ static int smmu_map(iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size,u
 
 	if(domain&&domain->core.dma_direct){
 		if(iova==paddr)return 0;
-		return EINVAL;
+		return smmu_map_rejected(core,"direct address mismatch",EINVAL);
 	}
 	if (!domain)
-		return EINVAL;
+		return smmu_map_rejected(core,"missing domain",EINVAL);
 	hw = domain->hw;
 	if (!hw)
-		return EINVAL;
+		return smmu_map_rejected(core,"missing hardware",EINVAL);
 	r = smmu_lock(hw);
 	if (r)
-		return r;
-	if (domain->unmap_done)
+		return smmu_map_rejected(core,"hardware lock",r);
+	if (domain->unmap_done) {
 		r = EBUSY;
-	else
+		mutex_unlock(&hw->lock);
+		return smmu_map_rejected(core,"pending unmap flush",r);
+	} else
 		r = arm_lpae_map(&domain->table, iova, paddr, size, prot);
 	mutex_unlock(&hw->lock);
 	return r;

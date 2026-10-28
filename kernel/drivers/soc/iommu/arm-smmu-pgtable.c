@@ -22,6 +22,18 @@
 #define ARM_LPAE_CLOSING BIT(31)
 #define ARM_LPAE_USERS   (~ARM_LPAE_CLOSING)
 
+static int arm_lpae_rejected(arm_lpae_pgtable*table,uint64_t iova,uint64_t paddr,
+	size_t size,unsigned prot,const char*reason,int error){
+	static unsigned reports;
+	int saved=errno;
+	if(__atomic_fetch_add(&reports,1U,__ATOMIC_RELAXED)<16U)
+		log_info("ARM LPAE rejected: %s table %p state %#x IOVA %#llx PA %#llx size %zu prot %#x errno %d",
+			reason,table,table?__atomic_load_n(&table->lifecycle,__ATOMIC_ACQUIRE):0,
+			(unsigned long long)iova,(unsigned long long)paddr,size,prot,error);
+	errno=saved;
+	return error;
+}
+
 static unsigned arm_lpae_index(uint64_t iova,unsigned level){
 	return (unsigned)((iova>>(ARM_LPAE_PAGE_SHIFT+9U*(3U-level)))&0x1ffU);
 }
@@ -260,19 +272,25 @@ int arm_lpae_map(arm_lpae_pgtable*table,uint64_t iova,uint64_t paddr,size_t size
 	arm_lpae_page*leaf,*spare=NULL;
 	size_t done=0,block,limit,n;
 	unsigned index,level;
+	const char*reason="parent walk";
 	int r=0;
-	if(unlikely(!table||!arm_lpae_get(table)))return EINVAL;
+	if(unlikely(!table||!arm_lpae_get(table)))
+		return arm_lpae_rejected(table,iova,paddr,size,prot,"map lifecycle",EINVAL);
 	if(unlikely(
 		!size||(iova&(ARM_LPAE_PAGE_SIZE-1U))||(paddr&(ARM_LPAE_PAGE_SIZE-1U))||
 		(size&(ARM_LPAE_PAGE_SIZE-1U))||!(prot&(IOMMU_READ|IOMMU_WRITE))
-	)){arm_lpae_put(table);return EINVAL;}
+	)){
+		arm_lpae_rejected(table,iova,paddr,size,prot,"alignment/permissions",EINVAL);
+		arm_lpae_put(table);return EINVAL;
+	}
 	if(iova>UINT64_MAX-(size-1U)||paddr>UINT64_MAX-(size-1U)||
 		!arm_lpae_address_valid(table,iova+size-1U,paddr+size-1U)){
+		arm_lpae_rejected(table,iova,paddr,size,prot,"address range",ERANGE);
 		arm_lpae_put(table);
 		return ERANGE;
 	}
 	spinlock_lock(&table->lock);
-	if(!table->root){r=EINVAL;goto unlock;}
+	if(!table->root){reason="missing root";r=EINVAL;goto unlock;}
 	while(done<size){
 		for(level=(prot&IOMMU_PAGE_ONLY)||
 			table->format==ARM_LPAE_FORMAT_ARM_32_LPAE_S1?
@@ -287,7 +305,7 @@ retry_level:
 			spinlock_unlock(&table->lock);
 			if(!(spare=arm_lpae_alloc_page(table)))r=ENOMEM;
 			spinlock_lock(&table->lock);
-			if(r==ENOMEM)break;
+			if(r==ENOMEM){reason="table allocation";break;}
 		}
 		if(r)break;
 		if(level<3U&&(leaf->entries[index]&(ARM_LPAE_VALID|ARM_LPAE_TABLE))==
@@ -314,7 +332,7 @@ retry_level:
 		if(n!=limit){
 			if(level<3U&&(leaf->entries[index+n]&(ARM_LPAE_VALID|ARM_LPAE_TABLE))==
 				(ARM_LPAE_VALID|ARM_LPAE_TABLE))continue;
-			r=EEXIST;
+			reason="occupied PTE";r=EEXIST;
 			break;
 		}
 	}
@@ -322,6 +340,7 @@ retry_level:
 	unlock:
 	spinlock_unlock(&table->lock);
 	arm_lpae_free_page(table,spare);
+	if(r)arm_lpae_rejected(table,iova,paddr,size,prot,reason,r);
 	arm_lpae_put(table);
 	return r;
 }
@@ -344,13 +363,18 @@ uint64_t arm_lpae_iova_to_phys(arm_lpae_pgtable*table,uint64_t iova){
 	arm_lpae_page*leaf;
 	uint64_t descriptor,phys=UINT64_MAX;
 	unsigned index,level;
-	if(!table||!arm_lpae_get(table))return UINT64_MAX;
+	int r=EINVAL;
+	if(!table||!arm_lpae_get(table)){
+		arm_lpae_rejected(table,iova,0,0,0,"lookup lifecycle",EINVAL);
+		return UINT64_MAX;
+	}
 	spinlock_lock(&table->lock);
-	if(table->root&&!arm_lpae_lookup(table,iova,&leaf,&index,&level)){
+	if(table->root&&!(r=arm_lpae_lookup(table,iova,&leaf,&index,&level))){
 		descriptor=leaf->entries[index];
 		phys=(descriptor&ARM_LPAE_ADDR_MASK)|(iova&(arm_lpae_size(level)-1U));
 	}
 	spinlock_unlock(&table->lock);
+	if(r&&r!=ENOENT)arm_lpae_rejected(table,iova,0,0,0,"lookup root/walk",r);
 	arm_lpae_put(table);
 	return phys;
 }

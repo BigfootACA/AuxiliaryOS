@@ -209,6 +209,30 @@ static __attribute__((noinline)) int arm_smmu_lifecycle_selftest(void)
 
 	if (r)
 		return r;
+	errno = EDOM;
+	if (arm_lpae_map(&table, iova + 1, 0x10000000, page, prot) != EINVAL ||
+	    arm_lpae_map(&table, UINT64_C(1) << 32, 0x10000000, page, prot) != ERANGE ||
+	    errno != EDOM || table.lifecycle) {
+		r = EIO;
+		goto destroy;
+	}
+	arm_lpae_page *root = table.root;
+	table.root = NULL;
+	bool rejected = arm_lpae_map(&table, iova, 0x10000000, page, prot) == EINVAL &&
+		arm_lpae_iova_to_phys(&table, iova) == UINT64_MAX && !table.lifecycle;
+	table.root = root;
+	if (!rejected) {
+		r = EIO;
+		goto destroy;
+	}
+	table.lifecycle = BIT(31);
+	rejected = arm_lpae_map(&table, iova, 0x10000000, page, prot) == EINVAL &&
+		arm_lpae_iova_to_phys(&table, iova) == UINT64_MAX && table.lifecycle == BIT(31);
+	table.lifecycle = 0;
+	if (!rejected) {
+		r = EIO;
+		goto destroy;
+	}
 	r = arm_lpae_map(&table, iova, 0x10000000, page, prot | IOMMU_PAGE_ONLY);
 	if (!r && arm_lpae_iova_to_phys(&table, iova) != 0x10000000)
 		r = EIO;
@@ -218,10 +242,21 @@ static __attribute__((noinline)) int arm_smmu_lifecycle_selftest(void)
 		r = arm_lpae_map(&table, iova, 0x40000000, block, prot);
 	if (!r && arm_lpae_iova_to_phys(&table, iova + 1234) != 0x40000000 + 1234)
 		r = EIO;
+destroy:
 	arm_lpae_pgtable_destroy(&table);
 	if (!r && (table.root || table.pages || table.last_leaf ||
-		arm_lpae_iova_to_phys(&table, iova) != UINT64_MAX))
+		arm_lpae_iova_to_phys(&table, iova) != UINT64_MAX ||
+		arm_lpae_map(&table, iova, 0x10000000, page, prot) != EINVAL))
 		r = EIO;
+	if (!r) {
+		r = arm_lpae_pgtable_init(&table, &dev, 32, UINT64_C(0x0000ffffffffffff));
+		if (!r) {
+			if (table.lifecycle || arm_lpae_map(&table, iova, 0x10000000, page, prot) ||
+			    arm_lpae_iova_to_phys(&table, iova) != 0x10000000)
+				r = EIO;
+			arm_lpae_pgtable_destroy(&table);
+		}
+	}
 	return r;
 }
 
