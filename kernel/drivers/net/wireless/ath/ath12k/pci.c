@@ -16,6 +16,7 @@
 #include"pci.h"
 #include"transport.h"
 #include"radio.h"
+#include<kernel/soc/iommu.h>
 
 #define WINDOW_START 0x80000U
 #define WINDOW_MASK (WINDOW_START-1)
@@ -249,6 +250,11 @@ static int ath12k_probe(pci_dev*pdev,const struct pci_device_id*id){
 	ar->mhi=(mhi_controller){.cntrl_dev=pci_dma_device(pdev),.reg_len=WINDOW_START,
 		.iova_stop=(1ULL<<36)-1,.timeout_ms=90000,.read_reg=mhi_read,.write_reg=mhi_write,
 		.reset=ath12k_pci_mhi_reset,.priv=ar,.rddm_size=ar->hw->rddm_size};
+	const iommu_domain*domain=iommu_device_domain(ar->mhi.cntrl_dev);
+	if(domain&&!domain->dma_direct){
+		ar->mhi.iova_start=MAX(ar->mhi.iova_start,domain->aperture_start);
+		ar->mhi.iova_stop=MIN(ar->mhi.iova_stop,domain->aperture_end);
+	}
 	ar->stage="MHI registration";
 	if((r=mhi_register_controller(&ar->mhi,&ar->config)))goto free_vectors;
 	ar->stage="workqueue allocation";
