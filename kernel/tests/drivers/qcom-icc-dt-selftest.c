@@ -48,6 +48,9 @@ typedef struct qcom_icc_fixture_result{
 #include"qcom-icc-fixtures/milos-expected.h"
 #include"qcom-icc-fixtures/maili-expected.h"
 #include"qcom-icc-fixtures/hawi-expected.h"
+#include"qcom-icc-fixtures/sm8550-expected.h"
+#include"qcom-icc-fixtures/sm8650-expected.h"
+#include"qcom-icc-fixtures/kaanapali-expected.h"
 #include"qcom-icc-fixtures/sm8750-expected.h"
 
 static bool fixture_explicit(void){
@@ -396,6 +399,13 @@ static int qcom_icc_dt_selftest(void){
 		maili_expected_routes,ARRAY_SIZE(maili_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("hawi",hawi_expected_fabrics,ARRAY_SIZE(hawi_expected_fabrics),
 		hawi_expected_routes,ARRAY_SIZE(hawi_expected_routes),&passed,&failed);
+	if(!r)r=fixture_soc("sm8550",sm8550_expected_fabrics,ARRAY_SIZE(sm8550_expected_fabrics),
+		sm8550_expected_routes,ARRAY_SIZE(sm8550_expected_routes),&passed,&failed);
+	if(!r)r=fixture_soc("sm8650",sm8650_expected_fabrics,ARRAY_SIZE(sm8650_expected_fabrics),
+		sm8650_expected_routes,ARRAY_SIZE(sm8650_expected_routes),&passed,&failed);
+	if(!r)r=fixture_soc("kaanapali",kaanapali_expected_fabrics,
+		ARRAY_SIZE(kaanapali_expected_fabrics),kaanapali_expected_routes,
+		ARRAY_SIZE(kaanapali_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("sm8750",sm8750_expected_fabrics,ARRAY_SIZE(sm8750_expected_fabrics),
 		sm8750_expected_routes,ARRAY_SIZE(sm8750_expected_routes),&passed,&failed);
 	log_info("=== Qualcomm interconnect DT self test: %u passed, %u failed ===",passed,failed);
