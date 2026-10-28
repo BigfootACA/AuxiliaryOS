@@ -12,7 +12,7 @@
 	.wbm_idle=0xd3c,.wbm_release=0x37c,.wbm_complete=0xe08, \
 	.num_tx=3,.num_mac=2,.num_error=1,.num_reo=8,.vdevs=4,.peers=16,.tids=32, \
 	.tx_complete_entries=32768,.rx_release_entries=16384,.rx_completion=3, \
-	.rx_buffers=512,.rx_buffer_size=2048, \
+	.rx_buffer_size=2048, \
 	.tx_buffers=512,.tx_buffer_size=2176,.tx_banks=7,.tx_bank_base=0xa4408c, \
 	.status_words=28,.tx_completion={0,2,4},.tx_rbm={5,7,9},.rx_rbm=6,.idle_rbm=1, \
 	.wmi_init=ath12k_wmi_resources_wcn7850
@@ -20,13 +20,13 @@
 const struct ath12k_dp_config ath12k_dp_wcn7850={
 	COMMON,.rx_layout=&ath12k_rx_wcn7850,.reo_destination=0x4e4,.reo_reinject=0x304,.reo_exception=0x8a4,
 	.reo_command=0x28c,.reo_status=0xa84,.reo_misc=0xb7c,.reo_aging=0xb08,
-	.reo_cookie=0x54,.tcl=0x900,.command_words=12,.command_header=2,
+	.reo_cookie=0x54,.tcl=0x900,.command_words=12,.command_header=2,.rx_mac_entries=2048,.rx_buffers=8192,
 };
 
 const struct ath12k_dp_config ath12k_dp_wcn7860={
 	COMMON,.rx_layout=&ath12k_rx_wcn7860,.reo_destination=0x500,.reo_reinject=0x320,.reo_exception=0x8c0,
 	.reo_command=0x2a8,.reo_status=0xaa0,.reo_misc=0xba0,.reo_aging=0xb2c,
-	.reo_cookie=0x70,.tcl=0x918,.command_words=10,.command_header=1,
+	.reo_cookie=0x70,.tcl=0x918,.command_words=10,.command_header=1,.rx_mac_entries=4096,.rx_buffers=16384,
 };
 
 int ath12k_dp_link_entries(const struct ath12k_dp_config*config,unsigned*entries){
@@ -67,10 +67,14 @@ int ath12k_dp_layout(const struct ath12k_dp_config*c,unsigned type,
 		if(index>=c->num_reo)return ENOENT;
 		l.config=c->reo_base+c->reo_destination+index*0x78,l.doorbell=c->reo_base+0x304c+index*8;
 		l.id=1+index,l.destination=true,count=2048;
+	}else if(type>=ATH12K_DP_MON_STATUS&&type<ATH12K_DP_RX_MAC){
+		index=type-ATH12K_DP_MON_STATUS;
+		if(index>=c->num_mac)return ENOENT;
+		l.id=185+index*8,l.words=2,l.firmware=true,l.max_words=0xffff,count=1024;
 	}else if(type>=ATH12K_DP_RX_MAC&&type<ATH12K_DP_RX_ERROR){
 		index=type-ATH12K_DP_RX_MAC;
 		if(index>=c->num_mac)return ENOENT;
-		l.id=161+index*8,l.words=2,l.firmware=true,l.max_words=0xffff,count=4096;
+		l.id=161+index*8,l.words=2,l.firmware=true,l.max_words=0xffff,count=c->rx_mac_entries;
 	}else if(type>=ATH12K_DP_RX_ERROR){
 		index=type-ATH12K_DP_RX_ERROR;
 		if(index>=c->num_error)return ENOENT;

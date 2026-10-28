@@ -31,7 +31,7 @@ int ath12k_packets_alloc(struct ath12k_pci*ar,unsigned count,unsigned bytes,
 	device*dev;
 	size_t entries;
 	int r,cleanup;
-	if(!ar||!ar->pdev||!owner||count<2||count>4096||(count&(count-1))||
+	if(!ar||!ar->pdev||!owner||count<2||count>16384||(count&(count-1))||
 		!bytes||bytes>65535)return EINVAL;
 	if(*owner)return EBUSY;
 	pool=zalloc(sizeof(*pool));

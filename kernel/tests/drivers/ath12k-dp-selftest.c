@@ -21,6 +21,12 @@ static void put32(void*buffer,size_t offset,uint32_t value){
 	memcpy(buffer+offset,&value,4);
 }
 
+struct sring_fixture{unsigned count;struct ath12k_htt_sring ring;};
+static void sring_received(void*context,const struct ath12k_htt_sring*ring){
+	struct sring_fixture*f=context;
+	f->count++,f->ring=*ring;
+}
+
 static int dp_selftest(void){
 	device dev={0};
 	pci_dev pdev={.dev=&dev};
@@ -42,6 +48,99 @@ static int dp_selftest(void){
 	spinlock_init(&ar.window_lock);
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
 	check(!dma_set_mask_and_coherent(&dev,(1ULL<<36)-1));
+	{
+		const uint64_t cookie=0x1234567827000001ULL;
+		struct ath12k_htt_stats stats={.cookie=cookie,.pending=true},saved=stats;
+		struct sring_fixture fixture={0};
+		uint8_t storage[81]={0},*reply=storage+1;
+		unsigned start=checks;
+		check(ath12k_htt_sring_request(8,cookie,packet,sizeof(packet),&length)==EINVAL&&!length);
+		check(ath12k_htt_sring_request(1,0,packet,sizeof(packet),&length)==EINVAL&&!length);
+		check(ath12k_htt_sring_request(1,cookie,packet,31,&length)==EMSGSIZE&&!length);
+		check(!ath12k_htt_sring_request(0,cookie,packet,sizeof(packet),&length)&&length==32);
+		check(word(packet,0)==0x000f0110&&word(packet,24)==0x27000001&&word(packet,28)==0x12345678);
+		for(unsigned i=1;i<6;i++)check(!word(packet,i*4));
+		check(!ath12k_htt_sring_request(7,cookie,reply,32,&length)&&word(reply,0)==0x000f8010);
+		memset(reply,0,80);
+		put32(reply,0,0x1c),put32(reply,4,(uint32_t)cookie),put32(reply,8,cookie>>32);
+		put32(reply,12,15|BIT(11)|(40U<<16)),put32(reply,16,27|(36U<<12));
+		put32(reply,20,0x0102a901),put32(reply,24,0x91bec000),put32(reply,28,0x1234);
+		put32(reply,32,2048),put32(reply,36,8),put32(reply,40,0x06000200);
+		put32(reply,44,0x02000100),put32(reply,48,0x00040003),put32(reply,52,0x01000020);
+		check(ath12k_htt_sring_event(&stats,reply,15,sring_received,&fixture)==EBADMSG);
+		put32(reply,0,0x1d);
+		check(ath12k_htt_sring_event(&stats,reply,56,sring_received,&fixture)==EPROTO);
+		put32(reply,0,0x1c),put32(reply,8,0x12345679);
+		check(ath12k_htt_sring_event(&stats,reply,56,sring_received,&fixture)==ENOENT);
+		check(stats.cookie==cookie&&stats.pending&&!stats.done&&!stats.messages&&!stats.bytes&&!stats.records&&!stats.status&&!fixture.count);
+		put32(reply,8,cookie>>32),put32(reply,12,14|BIT(11)|(40U<<16));
+		check(ath12k_htt_sring_event(&stats,reply,56,sring_received,&fixture)==EPROTO);
+		put32(reply,12,15|(4U<<8)|BIT(11)|(40U<<16));
+		check(ath12k_htt_sring_event(&stats,reply,56,sring_received,&fixture)==EBADMSG);
+		put32(reply,12,15|BIT(11)|(40U<<16));
+		check(ath12k_htt_sring_event(&stats,reply,55,sring_received,&fixture)==EBADMSG);
+		check(ath12k_htt_sring_event(&stats,reply,57,sring_received,&fixture)==EBADMSG);
+		put32(reply,12,15|BIT(11)|(39U<<16)),put32(reply,16,27|(35U<<12));
+		check(ath12k_htt_sring_event(&stats,reply,55,sring_received,&fixture)==EBADMSG);
+		put32(reply,12,15|BIT(11)|(44U<<16)),put32(reply,16,27|(36U<<12));
+		put32(reply,56,99|(4U<<12));
+		check(ath12k_htt_sring_event(&stats,reply,60,sring_received,&fixture)==EBADMSG);
+		check(stats.cookie==cookie&&stats.pending&&!stats.done&&!stats.messages&&!stats.bytes&&!stats.records&&!stats.status&&!fixture.count);
+		put32(reply,12,15|BIT(11)|(40U<<16));
+		check(!ath12k_htt_sring_event(&stats,reply,56,sring_received,&fixture));
+		check(stats.done&&!stats.pending&&stats.messages==1&&stats.records==1&&!stats.status&&stats.bytes==56);
+		check(fixture.count==1&&fixture.ring.base==0x123491bec000ULL&&fixture.ring.identity==0x0102a901);
+		check(fixture.ring.size==2048&&fixture.ring.entry_size==8&&fixture.ring.available==0x06000200);
+		check(fixture.ring.head_tail==0x02000100&&fixture.ring.empty_full==0x00040003&&fixture.ring.prefetch_tail==0x01000020);
+		check(ath12k_htt_sring_event(&stats,reply,56,sring_received,&fixture)==ENOENT&&fixture.count==1);
+		stats=saved,fixture.count=0;
+		put32(reply,12,15|(1U<<8)|(40U<<16));
+		check(!ath12k_htt_sring_event(&stats,reply,56,sring_received,&fixture)&&stats.pending&&!stats.done);
+		put32(reply,12,15|BIT(11)|(4U<<16)),put32(reply,16,99);
+		check(!ath12k_htt_sring_event(&stats,reply,20,sring_received,&fixture));
+		check(stats.done&&!stats.pending&&stats.status==1&&stats.messages==2&&stats.records==1&&fixture.count==1);
+		for(unsigned status=2;status<=3;status++){
+			stats=saved,fixture.count=0;
+			put32(reply,12,15|(status<<8)|BIT(11));
+			check(!ath12k_htt_sring_event(&stats,reply,16,sring_received,&fixture));
+			check(stats.status==status&&stats.done&&!stats.pending&&!fixture.count&&!stats.records);
+		}
+		stats=saved,fixture.count=0;
+		put32(reply,12,15|(2U<<8));
+		check(!ath12k_htt_sring_event(&stats,reply,16,sring_received,&fixture)&&stats.pending);
+		put32(reply,12,15|BIT(11)|(40U<<16)),put32(reply,16,27|(36U<<12));
+		check(!ath12k_htt_sring_event(&stats,reply,56,sring_received,&fixture)&&stats.status==2&&!fixture.count);
+		stats=saved,fixture.count=0;
+		memmove(reply+25,reply+20,36);
+		put32(reply,12,15|BIT(11)|(45U<<16)),put32(reply,16,99|(1U<<12));
+		reply[20]=0xa5,put32(reply,21,27|(36U<<12));
+		check(!ath12k_htt_sring_event(&stats,reply,61,sring_received,&fixture)&&fixture.count==1);
+		check(fixture.ring.base==0x123491bec000ULL&&fixture.ring.head_tail==0x02000100);
+		stats=saved,stats.messages=ATH12K_HTT_STATS_MAX_MESSAGES;
+		check(ath12k_htt_sring_event(&stats,reply,61,sring_received,&fixture)==EOVERFLOW);
+		stats=saved,stats.bytes=ATH12K_HTT_STATS_MAX_BYTES-60;
+		check(ath12k_htt_sring_event(&stats,reply,61,sring_received,&fixture)==EOVERFLOW);
+		stats=saved,put32(reply,12,15);
+		for(unsigned i=0;i<ATH12K_HTT_STATS_MAX_MESSAGES;i++)
+			check(!ath12k_htt_sring_event(&stats,reply,16,NULL,NULL));
+		check(ath12k_htt_sring_event(&stats,reply,16,NULL,NULL)==EOVERFLOW&&stats.pending&&!stats.done);
+		log_info("ath12k SRING ABI synthetic: %u checks passed",checks-start);
+	}
+	struct ath12k_peer_map peer_map;
+	uint32_t map[]={htole32(3|(7U<<8)|(42U<<16)),htole32(0x03020102),htole32(0x12340504),htole32(0x789a)};
+	check(!ath12k_htt_peer_event(map,12,&peer_map)&&peer_map.mapped&&peer_map.id==42&&peer_map.vdev==7);
+	check(!memcmp(peer_map.address,(uint8_t[]){2,1,2,3,4,5},6)&&!peer_map.ast&&!peer_map.hash);
+	map[0]=htole32(0x1e|(7U<<8)|(42U<<16));
+	check(ath12k_htt_peer_event(map,15,&peer_map)==EBADMSG);
+	check(!ath12k_htt_peer_event(map,16,&peer_map)&&peer_map.ast==0x1234&&peer_map.hash==0x789a);
+	map[0]=htole32(0x2b|(7U<<8)|(42U<<16));
+	check(!ath12k_htt_peer_event(map,16,&peer_map)&&peer_map.ast==0x789a&&!peer_map.hash);
+	map[0]=htole32(4|(42U<<16));
+	check(!ath12k_htt_peer_event(map,4,&peer_map)&&!peer_map.mapped&&peer_map.id==42);
+	map[0]=htole32(0x1f|(42U<<16));
+	check(!ath12k_htt_peer_event(map,4,&peer_map)&&!peer_map.mapped);
+	map[0]=htole32(9);
+	check(ath12k_htt_peer_event(map,16,&peer_map)==ENOENT);
 	for(unsigned chip=0;chip<2;chip++){
 		ar.hw=ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
 		check(ar.hw&&ar.hw->dp);
@@ -81,6 +180,12 @@ static int dp_selftest(void){
 		put32(frame,l->mpdu+l->info2,(6U<<2)|(7U<<15));
 		put32(frame,l->mpdu+l->info4,BIT(18));
 		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG);
+		put32(frame,l->msdu+76,0),put32(frame,l->msdu+124,BIT(31)|BIT(10));
+		check(!ath12k_rx_decode(l,frame,sizeof(frame),&info)&&info.encrypted&&!info.decrypted);
+		put32(frame,l->msdu+120,BIT(31));
+		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG);
+		put32(frame,l->msdu+120,0),put32(frame,l->msdu+76,1U<<8);
+		put32(frame,l->msdu+124,BIT(31));
 		put32(frame,l->mpdu+l->info4,BIT(9)|BIT(18));
 		check(!ath12k_rx_decode(l,frame,l->size+65,&info));
 		check(ath12k_rx_decode(l,frame,l->size+64,&info)==EMSGSIZE);
@@ -100,13 +205,15 @@ static int dp_selftest(void){
 		check(layout.config==(chip?0xa38500U:0xa384e4U)&&layout.doorbell==0xa3b04c);
 		check(!ath12k_dp_layout(c,ATH12K_DP_COMMAND,&layout,&count)&&layout.words==(chip?10U:12U));
 		check(!ath12k_dp_layout(c,ATH12K_DP_REFILL,&layout,&count)&&layout.firmware&&layout.id==160&&count==4096);
-		check(!ath12k_dp_layout(c,ATH12K_DP_RX_MAC+1,&layout,&count)&&layout.id==169);
+		check(!ath12k_dp_layout(c,ATH12K_DP_MON_STATUS+1,&layout,&count)&&
+			layout.firmware&&!layout.destination&&layout.words==2&&layout.id==193&&count==1024);
+		check(!ath12k_dp_layout(c,ATH12K_DP_RX_MAC+1,&layout,&count)&&layout.id==169&&count==(chip?4096U:2048U));
 		check(ath12k_dp_layout(c,ATH12K_DP_TX+3,&layout,&count)==ENOENT);
 		check(ath12k_dp_layout(c,ATH12K_DP_RING_COUNT,&layout,&count)==EINVAL);
 		check(!ath12k_dp_alloc(&ar,&dp));
 		check(ath12k_dp_alloc(&ar,&dp)==EBUSY);
 		check(dp->link_entries==8192&&dp->num_banks&&dp->banks[0].cpu);
-		check(dp->rx&&dp->rx->ready&&dp->rx->count==512&&dp->rx->bytes==2048);
+		check(dp->rx&&dp->rx->ready&&dp->rx->count==(chip?16384U:8192U)&&dp->rx->bytes==2048);
 		check(!ath12k_pci_write32(&ar,c->reo_base+c->reo_cookie,BIT(19)|BIT(20)|BIT(7)));
 		check(!ath12k_pci_write32(&ar,c->wbm_base+0x94,BIT(8)|BIT(1)));
 		check(!ath12k_pci_write32(&ar,c->wbm_base+0x90,BIT(0)|BIT(1)|BIT(3)|BIT(16)));
@@ -152,6 +259,7 @@ static int dp_selftest(void){
 			if(!ring->ar)continue;
 			check(!ath12k_htt_ring_command(dp,type,packet,sizeof(packet),&length)&&length==52);
 			unsigned header=type==ATH12K_DP_REFILL?0x0205000b:
+				type<ATH12K_DP_RX_MAC?0x0101000b|((type-ATH12K_DP_MON_STATUS+1)<<8):
 				type<ATH12K_DP_RX_ERROR?0x0100000b|((type-ATH12K_DP_RX_MAC+1)<<8):
 				0x0007000b|((type-ATH12K_DP_RX_ERROR+1)<<8);
 			check(word(packet,0)==header);
@@ -161,9 +269,14 @@ static int dp_selftest(void){
 			check(word(packet,16)==(uint32_t)hp&&word(packet,20)==hp>>32);
 			check(word(packet,24)==(uint32_t)tp&&word(packet,28)==tp>>32);
 			check(word(packet,12)==(ring->total|(ring->layout.words<<16)|
-				(type>=ATH12K_DP_RX_MAC&&type<ATH12K_DP_RX_ERROR?BIT(25):0)));
-			check(word(packet,32)==(type==ATH12K_DP_REFILL?0:0x17a50040)&&
-				word(packet,40)==(type==ATH12K_DP_REFILL?0:7));
+				(type>=ATH12K_DP_MON_STATUS&&type<ATH12K_DP_RX_ERROR?BIT(25):0)));
+			bool monitor=type>=ATH12K_DP_MON_STATUS&&type<ATH12K_DP_RX_MAC;
+			check(word(packet,32)==(monitor?0x17a50040:0)&&!word(packet,36)&&
+				word(packet,40)==(monitor?7:0));
+			check(word(packet,44)==(ring->layout.destination?0x200008U:monitor?0x3e0002U:0x3e0000U));
+			check(word(packet,48)==(ring->layout.destination?0:ring->total/8));
+			if(type>=ATH12K_DP_RX_MAC&&type<ATH12K_DP_RX_ERROR)
+				check(word(packet,12)==(chip?0x02022000U:0x02021000U)&&word(packet,48)==(chip?1024U:512U));
 			check(ath12k_htt_ring_command(dp,type,packet,51,&length)==EMSGSIZE&&!length);
 			ring->local.dma|=1;
 			check(ath12k_htt_ring_command(dp,type,packet,sizeof(packet),&length)==ERANGE);

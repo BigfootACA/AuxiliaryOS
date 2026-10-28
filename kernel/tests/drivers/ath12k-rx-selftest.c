@@ -52,6 +52,8 @@ static int rx_selftest(void){
 	device dev={0};
 	pci_dev pdev={.dev=&dev};
 	static struct ath12k_pci ar;
+	struct ath12k_hw_params params;
+	struct ath12k_dp_config config;
 	struct ath12k_dp*dp=NULL;
 	struct ath12k_packet*found;
 	unsigned checks=0;
@@ -62,8 +64,43 @@ static int rx_selftest(void){
 	spinlock_init(&ar.window_lock);
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
 	check(!dma_set_mask_and_coherent(&dev,(1ULL<<36)-1));
-	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<8;phase++){
+	for(unsigned chip=0;chip<2;chip++){
 		ar.hw=ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
+		check(!prepare(&ar,&dp));
+		dma_addr_t queue,previous=0;
+		for(unsigned i=0;i<16;i++){
+			check(!ath12k_dp_reorder(dp,&queue)&&queue!=previous&&!(queue&127));
+			uint32_t*words=dp->reorder[i].cpu;
+			check(le32toh(words[0])==0xddbeef84&&le32toh(words[1])==16);
+			check(le32toh(words[2])==(BIT(0)|BIT(1)|(3U<<5)|BIT(8)|BIT(27))&&!words[3]);
+			previous=queue;
+		}
+		check(ath12k_dp_reorder(dp,&queue)==ENOSPC&&dp->num_reorder==16);
+		check(ath12k_dp_free(&dp,false)==EBUSY&&dp->reorder[0].cpu);
+		struct ath12k_ring*ring=&dp->ring[ATH12K_DP_REFILL];
+		struct ath12k_packet*first=&dp->rx->packet[0];
+		unsigned first_cookie=first->cookie,posted=ring->count-1;
+		check(dp->rx_posted==posted);
+		*(uint32_t*)ring->remote.cpu=0;
+		/* Firmware draining refill entries does not complete their packets. */
+		for(unsigned mac=0;mac<dp->config->num_mac;mac++){
+			unsigned left=dp->config->rx_mac_entries;
+			while(left){
+				unsigned n=MIN(left,ring->count-1);
+				unsigned tail=le32toh(*(uint32_t*)ring->remote.cpu);
+				*(uint32_t*)ring->remote.cpu=htole32((tail+n*ring->layout.words)%ring->total);
+				check(!ath12k_dp_rx_poll(dp,100));
+				posted+=n,left-=n;
+				check(dp->rx_posted==posted);
+				check(!ath12k_packet_lookup(dp->rx,first_cookie,first->dma,&found)&&found==first);
+			}
+		}
+		check(posted<dp->rx->count);
+		check(!ath12k_dp_free(&dp,true)&&!dp);
+	}
+	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<8;phase++){
+		params=*ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
+		config=*params.dp,config.rx_buffers=512,params.dp=&config,ar.hw=&params;
 		check(!prepare(&ar,&dp));
 		check(dp->rx_active&&dp->rx_posted==512);
 		check(ath12k_packet_reserve(dp->rx,&found)==ENOSPC&&!found);

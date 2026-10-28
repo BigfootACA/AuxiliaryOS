@@ -7,6 +7,7 @@
 #include"qmi.h"
 #include"firmware.h"
 struct ath12k_transport;
+struct ath12k_radio;
 
 struct ath12k_pci{
 	pci_dev*pdev;
@@ -21,6 +22,7 @@ struct ath12k_pci{
 	struct ath12k_qmi qmi;
 	struct ath12k_fw firmware;
 	struct ath12k_transport*transport;
+	struct ath12k_radio*radio;
 	workqueue*queue;
 	delayed_work work;
 	unsigned vectors,handlers;

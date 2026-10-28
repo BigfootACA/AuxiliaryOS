@@ -13,12 +13,12 @@ void ath12k_wmi_resources_wcn7850(const struct ath12k_dp_config*c,
 		.num_offload_peers=3,.num_offload_reorder_buffs=3,.num_peer_keys=2,
 		.ast_skid_limit=16,.tx_chain_mask=BIT(caps->service.rf_chains)-1,
 		.rx_chain_mask=BIT(caps->service.rf_chains)-1,.rx_timeout_pri={100,100,100,40},
-		.rx_decap_mode=1,.scan_max_pending_req=4,.bmiss_offload_max_vdev=3,
+		.rx_decap_mode=0,.scan_max_pending_req=4,.bmiss_offload_max_vdev=3,
 		.roam_offload_max_vdev=3,.roam_offload_max_ap_profiles=8,.tx_dbg_log_size=1024,
 		.gtk_offload_max_vdev=2,.num_msdu_desc=0x400,.max_frag_entries=10,
 		.num_tdls_vdevs=1,.num_tdls_conn_table_entries=8,.beacon_tx_offload_max_vdev=2,
 		.num_multicast_filter_entries=32,.num_wow_filters=22,.use_pdev_id=1,
-		.peer_map_unmap_version=1,.flag1=BIT(5)|BIT(18),.flags2=BIT(9)|BIT(18),
+		.peer_map_unmap_version=1,.flag1=BIT(5)|BIT(18),.flags2=BIT(9),
 	};
 	unsigned metadata=ath12k_wmi_service_supported(caps,365)?1:caps->target_flags&3;
 	r->flags2|=metadata<<4;

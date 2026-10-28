@@ -12,6 +12,25 @@
 struct ath12k_wmi_caps;
 struct ath12k_wmi_resource;
 
+struct ath12k_peer_map{
+	uint8_t address[6];
+	unsigned vdev,id,ast,hash;
+	bool mapped;
+};
+
+#define ATH12K_HTT_STATS_MAX_MESSAGES 16U
+#define ATH12K_HTT_STATS_MAX_BYTES 32768U
+struct ath12k_htt_sring{
+	uint64_t base;
+	uint32_t identity,size,entry_size,available,head_tail,empty_full,prefetch_tail;
+};
+
+struct ath12k_htt_stats{
+	uint64_t cookie;
+	unsigned messages,bytes,records,status;
+	bool pending,done;
+};
+
 enum ath12k_dp_ring_type{
 	ATH12K_DP_IDLE,ATH12K_DP_RELEASE,
 	ATH12K_DP_TX,
@@ -20,7 +39,8 @@ enum ath12k_dp_ring_type{
 	ATH12K_DP_REINJECT,ATH12K_DP_EXCEPTION,ATH12K_DP_COMMAND,ATH12K_DP_STATUS,
 	ATH12K_DP_REO,
 	ATH12K_DP_REFILL=ATH12K_DP_REO+ATH12K_DP_MAX_REO,
-	ATH12K_DP_RX_MAC,
+	ATH12K_DP_MON_STATUS,
+	ATH12K_DP_RX_MAC=ATH12K_DP_MON_STATUS+ATH12K_DP_MAX_PHY,
 	ATH12K_DP_RX_ERROR=ATH12K_DP_RX_MAC+ATH12K_DP_MAX_PHY,
 	ATH12K_DP_RING_COUNT=ATH12K_DP_RX_ERROR+ATH12K_DP_MAX_PHY,
 };
@@ -31,7 +51,7 @@ struct ath12k_dp_config{
 	uint32_t reo_misc,reo_aging,reo_cookie,tcl,wbm_idle,wbm_release,wbm_complete;
 	unsigned num_tx,num_mac,num_error,num_reo,vdevs,peers,tids;
 	unsigned tx_complete_entries,rx_release_entries,rx_completion;
-	unsigned rx_buffers,rx_buffer_size;
+	unsigned rx_buffers,rx_buffer_size,rx_mac_entries;
 	unsigned tx_buffers,tx_buffer_size,tx_banks;
 	uint32_t tx_bank_base;
 	const struct ath12k_rx_layout*rx_layout;
@@ -46,6 +66,8 @@ struct ath12k_dp{
 	const struct ath12k_dp_config*config;
 	struct ath12k_ring ring[ATH12K_DP_RING_COUNT];
 	struct ath12k_dma_buf*banks;
+	struct ath12k_dma_buf reorder[16];
+	unsigned num_reorder;
 	struct ath12k_packets*rx,*tx;
 	struct ath12k_tx_owner{unsigned ring,length;}*tx_owner;
 	unsigned num_banks,bank_entries,link_entries;
@@ -72,6 +94,12 @@ extern int ath12k_dp_free(struct ath12k_dp**owner,bool dma_stopped);
 extern int ath12k_dp_program(struct ath12k_dp*dp,uint64_t msi,unsigned data,unsigned base,unsigned count);
 extern int ath12k_htt_version_request(void*data,size_t capacity,size_t*length);
 extern int ath12k_htt_event(struct ath12k_dp*dp,const void*data,size_t length);
+extern int ath12k_htt_peer_event(const void*data,size_t length,struct ath12k_peer_map*peer);
+extern int ath12k_dp_reorder(struct ath12k_dp*dp,dma_addr_t*address);
+extern int ath12k_htt_sring_request(unsigned pdev,uint64_t cookie,
+	void*data,size_t capacity,size_t*length);
+extern int ath12k_htt_sring_event(struct ath12k_htt_stats*stats,const void*data,size_t length,
+	void(*receive)(void*context,const struct ath12k_htt_sring*ring),void*context);
 extern int ath12k_htt_ring_command(const struct ath12k_dp*dp,unsigned type,
 	void*data,size_t capacity,size_t*length);
 extern int ath12k_htt_rx_filter(const struct ath12k_dp*dp,unsigned mac,

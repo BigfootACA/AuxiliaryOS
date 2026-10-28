@@ -52,6 +52,10 @@ int ath12k_dp_tx(struct ath12k_dp*dp,const struct ath12k_tx_request*request,
 	index=p-dp->tx->packet;
 	dp->tx_owner[index]=(struct ath12k_tx_owner){.ring=selected,.length=length};
 	if((r=ath12k_packet_publish(dp->tx,p->cookie)))goto fail;
+	if(dp->tx_queued<8)dev_info(dp->ar->mhi.cntrl_dev,
+		"ath12k data TX: length %zu raw %u cipher %u ring %u queued %llu completed %llu",
+		length,request->raw,request->cipher,selected,
+		(unsigned long long)dp->tx_queued,(unsigned long long)dp->tx_completed);
 	dp->tx_posted++;
 	if(ath12k_ring_advance(ring))return EIO;
 	dp->tx_cursor=selected,dp->tx_queued++;
@@ -81,6 +85,10 @@ int ath12k_dp_tx_poll(struct ath12k_dp*dp){
 			index=p-dp->tx->packet;
 			if(!dp->tx_posted||dp->tx_owner[index].ring!=queue)return EBADMSG;
 			if((r=ath12k_packet_complete(dp->tx,result.cookie,result.dma)))return r;
+			if(dp->tx_completed<8)dev_info(dp->ar->mhi.cntrl_dev,
+				"ath12k data completion: module %u reason %u queued %llu completed %llu",
+				result.module,result.reason,(unsigned long long)dp->tx_queued,
+				(unsigned long long)dp->tx_completed);
 			dp->tx_posted--,dp->tx_completed++;
 			if(result.module)dp->tx_fw_completed++;
 			else if(!result.reason)dp->tx_acked++;

@@ -27,7 +27,8 @@ enum ath12k_transport_state{
 	ATH12K_TRANSPORT_NEW,ATH12K_TRANSPORT_INI,ATH12K_TRANSPORT_CFG,
 	ATH12K_TRANSPORT_MODE,ATH12K_TRANSPORT_HTC_READY,ATH12K_TRANSPORT_HTT,
 	ATH12K_TRANSPORT_WMI,ATH12K_TRANSPORT_SERVICE,ATH12K_TRANSPORT_INIT,
-	ATH12K_TRANSPORT_VERSION,ATH12K_TRANSPORT_RX_RINGS,ATH12K_TRANSPORT_RX_FILTER,
+	ATH12K_TRANSPORT_ECHO_PRE,ATH12K_TRANSPORT_VERSION,ATH12K_TRANSPORT_ECHO_VERSION,
+	ATH12K_TRANSPORT_RX_RINGS,ATH12K_TRANSPORT_RX_FILTER,ATH12K_TRANSPORT_ECHO_RX,
 	ATH12K_TRANSPORT_READY,
 	ATH12K_TRANSPORT_STOPPED,
 };
@@ -52,20 +53,31 @@ struct ath12k_transport{
 	struct ath12k_wmi_expect reply;
 	struct ath12k_packets*management;
 	int command_result;
-	bool command_pending;
+	bool command_pending,probe_wait,diagnostic,ring_dma;
+	unsigned raw_ce,raw_htc,dma_snapshots,command_traces;
+	struct ath12k_htt_stats sring;
+	uint64_t sring_cookies[4],sring_deadline;
+	unsigned sring_requests,sring_logged;
+	int sring_result;
 	uint64_t mgmt_queued,mgmt_completed,mgmt_failed;
+	struct ath12k_peer_map peer;
+	bool peer_active;
 	enum ath12k_transport_state state;
 	struct ath12k_ce_pipe pipes[ATH12K_CE_MAX];
 	struct ath12k_htc_endpoint endpoint[ATH12K_HTC_MAX_EP];
 	struct ath12k_wmi_caps wmi;
+	struct ath12k_wmi_reg_domain regulatory[ATH12K_WMI_MAX_PHYS];
 	struct ath12k_dp*dp;
 	struct sk_buff_head receive;
 	unsigned queued,credits,credit_size,max_endpoints,waiting;
 	unsigned next_ring,next_mac;
+	unsigned probe_cookie;
 	unsigned dropped;
-	uint64_t msi,deadline;
+	uint64_t polls,htc_received,htc_sent;
+	uint64_t msi,deadline,dma_sample;
 	unsigned msi_data,msi_base,msi_count;
 	bool running,published,htc_ready,service_seen,failed,overflow;
+	bool reg_blocked;
 };
 
 struct ath12k_transport_cb{unsigned service;};
@@ -76,6 +88,7 @@ extern int ath12k_ce_send(struct ath12k_transport*t,unsigned pipe,unsigned endpo
 	const uint32_t header[2],const void*data,size_t length);
 extern int ath12k_htc_send(struct ath12k_transport*t,unsigned service,const void*data,size_t length);
 extern int ath12k_htc_receive(struct ath12k_transport*t,const void*data,size_t length);
+extern void ath12k_sring_received(void*context,const struct ath12k_htt_sring*ring);
 extern int ath12k_service_pipe(const struct ath12k_ce_config*config,unsigned service,
 	unsigned direction,unsigned*pipe);
 extern int ath12k_ce_alloc(struct ath12k_transport*t);

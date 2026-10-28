@@ -10,6 +10,9 @@ struct sk_buff;
 struct ath12k_tx_request;
 struct ath12k_wmi_command;
 struct ath12k_wmi_caps;
+struct ath12k_wmi_reg_domain;
+struct ath12k_rx_info;
+struct ath12k_peer_map;
 
 struct ath12k_wmi_expect{
 	unsigned event,tag,id,id_offset,status_offset;
@@ -43,6 +46,8 @@ extern int ath12k_transport_quiesce(struct ath12k_pci*ar,bool dma_stopped);
 extern int ath12k_transport_destroy(struct ath12k_pci*ar);
 extern bool ath12k_transport_ready(struct ath12k_pci*ar);
 extern int ath12k_transport_send(struct ath12k_pci*ar,unsigned service,const void*data,size_t length);
+/* Explicit diagnostic caller; firmware support must be established separately. */
+extern int ath12k_transport_sring_request(struct ath12k_pci*ar,unsigned pdev,uint64_t cookie);
 /* EOVERFLOW reports lost events; the consumer must resynchronize its state. */
 extern int ath12k_transport_receive(struct ath12k_pci*ar,unsigned*service,struct sk_buff**packet);
 extern int ath12k_transport_tx_bank(struct ath12k_pci*ar,unsigned bank);
@@ -52,6 +57,14 @@ extern int ath12k_transport_tx(struct ath12k_pci*ar,const struct ath12k_tx_reque
 extern int ath12k_transport_command(struct ath12k_pci*ar,const struct ath12k_wmi_command*command,
 	const struct ath12k_wmi_expect*reply);
 extern int ath12k_transport_caps(struct ath12k_pci*ar,struct ath12k_wmi_caps*caps);
+extern int ath12k_transport_regulatory(struct ath12k_pci*ar,unsigned phy,
+	struct ath12k_wmi_reg_domain*domain);
+extern int ath12k_transport_reg_applied(struct ath12k_pci*ar,unsigned phy,uint64_t generation);
 extern int ath12k_transport_mgmt(struct ath12k_pci*ar,unsigned vdev,unsigned frequency,
 	const void*data,size_t length);
+extern int ath12k_transport_peer(struct ath12k_pci*ar,unsigned vdev,const uint8_t address[6],bool create,
+	struct ath12k_peer_map*peer);
+extern int ath12k_transport_reorder(struct ath12k_pci*ar,uint64_t*address);
+extern int ath12k_transport_rx(struct ath12k_pci*ar,
+	void(*receive)(void*context,const struct ath12k_rx_info*info),void*context);
 #endif

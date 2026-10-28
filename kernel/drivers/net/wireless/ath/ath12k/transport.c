@@ -1,5 +1,69 @@
 /* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #include"transport-internal.h"
+#include<kernel/core/cmdline.h>
+#include<kernel/mm/memory.h>
+#include<kernel/soc/iommu.h>
+#ifdef __aarch64__
+#include<arch/arm64/mmu.h>
+#endif
+
+static bool ath12k_progress,ath12k_ring_dma;
+REGISTER_CMDLINE(ath12k_progress){
+	.key="ath12k_progress=",.type=cmd_cb_bool,
+	.target.boolean=&ath12k_progress,.val_len=sizeof(ath12k_progress),
+};
+REGISTER_CMDLINE(ath12k_ring_dma){
+	.key="ath12k_ring_dma=",.type=cmd_cb_bool,
+	.target.boolean=&ath12k_ring_dma,.val_len=sizeof(ath12k_ring_dma),
+};
+
+static void dma_buffer(struct ath12k_transport*t,unsigned ring,unsigned part,const struct ath12k_dma_buf*b){
+	device*dev=pci_dma_device(t->ar->pdev);
+	uint64_t pte=0;
+#ifdef __aarch64__
+	uint8_t level=0;
+	table_desc*entry=mmu_lookup_map((uintn_t)b->cpu,&level);
+	if(entry)pte=entry->value;
+#endif
+	dev_info(dev,"ath12k ring DMA %u/%u: cpu %p bytes %zu dma %llx owned %u CPU PTE %llx",
+		ring,part,b->cpu,b->size,(unsigned long long)b->dma,dma_is_coherent_allocation(dev,b->dma,b->size),
+		(unsigned long long)pte);
+	for(size_t offset=0;offset<b->size;offset+=PAGE_SIZE){
+		size_t last=MIN(offset+PAGE_SIZE,b->size)-1;
+		uint64_t first_dma=b->dma+offset,last_dma=b->dma+last;
+		bool direct=!iommu_device_is_attached(dev)||iommu_device_dma_direct(dev);
+		dev_info(dev,"ath12k ring DMA %u/%u +%zx: CPU phys %llx/%llx IOVA phys %llx/%llx",
+			ring,part,offset,(unsigned long long)mm_virt_to_phys((uintn_t)b->cpu+offset),
+			(unsigned long long)mm_virt_to_phys((uintn_t)b->cpu+last),
+			(unsigned long long)(direct?first_dma:iommu_iova_to_phys_device(dev,first_dma)),
+			(unsigned long long)(direct?last_dma:iommu_iova_to_phys_device(dev,last_dma)));
+	}
+}
+
+static void dma_snapshot(struct ath12k_transport*t,const char*phase,bool mappings){
+	const unsigned types[]={ATH12K_DP_REFILL,ATH12K_DP_RX_MAC,ATH12K_DP_RX_MAC+1};
+	device*dev=pci_dma_device(t->ar->pdev);
+	if(!t->ring_dma||!t->dp||t->dma_snapshots>=8)return;
+	t->dma_snapshots++;
+	dev_info(dev,"ath12k ring DMA %s: cookie %x coherent %u attached %u direct %u",
+		phase,t->probe_cookie,dma_is_coherent(dev),iommu_device_is_attached(dev),iommu_device_dma_direct(dev));
+	for(unsigned i=0;i<ARRAY_SIZE(types);i++){
+		unsigned type=types[i],nonzero=0;
+		const struct ath12k_ring*r=&t->dp->ring[type];
+		if(!r->ready||!r->desc.cpu||!r->local.cpu||!r->remote.cpu)continue;
+		const uint32_t*words=r->desc.cpu;
+		for(unsigned n=0;n<r->total;n++)if(__atomic_load_n(words+n,__ATOMIC_RELAXED))nonzero++;
+		dev_info(dev,"ath12k ring DMA %u id %u words %u: HP %u TP %u position %u reaped %u nonzero %u first %08x/%08x",
+			type,r->layout.id,r->total,le32toh(__atomic_load_n((uint32_t*)r->local.cpu,__ATOMIC_ACQUIRE)),
+			le32toh(__atomic_load_n((uint32_t*)r->remote.cpu,__ATOMIC_ACQUIRE)),r->position,r->reaped,nonzero,
+			le32toh(__atomic_load_n(words,__ATOMIC_RELAXED)),le32toh(__atomic_load_n(words+1,__ATOMIC_RELAXED)));
+		if(mappings){dma_buffer(t,type,0,&r->desc);dma_buffer(t,type,1,&r->local);dma_buffer(t,type,2,&r->remote);}
+	}
+}
+
+static unsigned progress_cookie(struct ath12k_transport*t,unsigned offset){
+	return (t->ring_dma?0x240000:t->diagnostic?0x230000:0x210000)+offset;
+}
 
 static int read_msi(struct ath12k_transport*t){
 	pci_dev*pdev=t->ar->pdev;
@@ -24,7 +88,8 @@ static int create(struct ath12k_pci*ar){
 	if(!ar->hw->ce)return ENOTSUP;
 	t=zalloc(sizeof(*t));
 	if(!t)return ENOMEM;
-	t->ar=ar,t->config=ar->hw->ce;
+	t->ar=ar,t->config=ar->hw->ce,t->ring_dma=ath12k_ring_dma;
+	t->diagnostic=ath12k_progress||t->ring_dma;
 	mutex_init(&t->lock,"ath12k-transport");
 	mutex_init(&t->command_lock,"ath12k-command");
 	completion_init(&t->command_done,"ath12k-command");
@@ -55,11 +120,50 @@ static int connect_service(struct ath12k_transport*t,unsigned service){
 	return r;
 }
 
+static int checkpoint(struct ath12k_transport*t,unsigned cookie){
+	struct ath12k_wmi_command command;
+	int r;
+	if(t->probe_cookie&&t->probe_cookie!=cookie)return EPROTO;
+	if(t->probe_wait){
+		if(t->command_pending)return EAGAIN;
+		t->probe_cookie=0,t->probe_wait=false;
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI echo 0x%x replied: %s",cookie,strerror(t->command_result));
+		return t->command_result;
+	}
+	t->probe_cookie=cookie;
+	if((r=ath12k_wmi_command(&command,ATH12K_WMI_ECHO,ATH12K_WMI_TAG_ECHO,&cookie,1)))return r;
+	t->reply=(struct ath12k_wmi_expect){.event=ATH12K_WMI_ECHO,.tag=ATH12K_WMI_TAG_ECHO_EVENT,
+		.id=cookie,.status_offset=UINT_MAX,.minimum=4};
+	completion_reinit(&t->command_done);
+	t->command_result=EINPROGRESS,t->command_pending=true;
+	if((r=ath12k_htc_send(t,ATH12K_HTC_WMI,command.data,command.length))){t->command_pending=false;return r;}
+	t->probe_wait=true;
+	if(t->diagnostic)t->deadline=timer_read_milliseconds()+ATH12K_QMI_TIMEOUT_MS;
+	dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI echo 0x%x submitted",cookie);
+	return EAGAIN;
+}
+
+static unsigned next_rx_ring(unsigned ring){
+	if(ring==ATH12K_DP_REFILL)return ATH12K_DP_RX_MAC;
+	if(ring+1==ATH12K_DP_RING_COUNT)return ATH12K_DP_MON_STATUS;
+	if(ring+1==ATH12K_DP_RX_MAC)return ATH12K_DP_RING_COUNT;
+	return ring+1;
+}
+
 static int step(struct ath12k_transport*t,uint64_t now){
 	struct ath12k_qmi*qmi=&t->ar->qmi;
 	int r;
 	if(t->state==ATH12K_TRANSPORT_STOPPED||t->failed)return ENOTCONN;
+	if(t->sring.pending&&now>=t->sring_deadline){
+		t->sring.pending=false,t->sring_result=ETIMEDOUT;
+		dev_info(qmi->dev,"ath12k SRING cookie %llx timed out: %u messages status %u done %u",
+			(unsigned long long)t->sring.cookie,t->sring.messages,t->sring.status,t->sring.done);
+	}
+	if(t->dma_sample&&now>=t->dma_sample){
+		dma_snapshot(t,"pending",false),t->dma_sample=0;
+	}
 	if(t->running){
+		t->polls++;
 		if((r=ath12k_ce_poll(t)))return r;
 		if(t->dp&&t->dp->ready)if((r=ath12k_dp_tx_poll(t->dp)))return r;
 		if(t->dp&&t->dp->rx_active)if((r=ath12k_dp_rx_poll(t->dp,now))){
@@ -69,8 +173,23 @@ static int step(struct ath12k_transport*t,uint64_t now){
 			return r;
 		}
 	}
-	if(t->state!=ATH12K_TRANSPORT_NEW&&t->state!=ATH12K_TRANSPORT_READY&&now>=t->deadline)
+	if(t->state!=ATH12K_TRANSPORT_NEW&&t->state!=ATH12K_TRANSPORT_READY&&now>=t->deadline){
+		dma_snapshot(t,"timeout",false);
+		dev_info(qmi->dev,"ath12k timeout: %llu polls, %llu HTC RX, %u RX buffers posted",
+			(unsigned long long)t->polls,(unsigned long long)t->htc_received,t->dp?t->dp->rx_posted:0);
+		for(unsigned i=0;i<ATH12K_HTC_MAX_EP;i++)if(t->endpoint[i].connected&&t->endpoint[i].flow)
+			dev_info(qmi->dev,"ath12k endpoint %u credits %u/%u pending %u",
+				i,t->endpoint[i].credits,t->endpoint[i].limit,t->command_pending);
+		for(unsigned i=0;i<t->config->num_host;i++){
+			const struct ath12k_ce_pipe*p=&t->pipes[i];
+			if(p->tx.ready)dev_info(qmi->dev,"ath12k CE %u TX: posted %u reaped %u consumed %u",i,
+				p->tx.position,p->tx.reaped,le32toh(__atomic_load_n((uint32_t*)p->tx.remote.cpu,__ATOMIC_ACQUIRE)));
+			if(p->status.ready)dev_info(qmi->dev,"ath12k CE %u RX: posted %u reaped %u consumed %u; status %u produced %u",i,
+				p->rx.position,p->rx.reaped,le32toh(__atomic_load_n((uint32_t*)p->rx.remote.cpu,__ATOMIC_ACQUIRE)),
+				p->status.position,le32toh(__atomic_load_n((uint32_t*)p->status.remote.cpu,__ATOMIC_ACQUIRE)));
+		}
 		return ETIMEDOUT;
+	}
 	switch(t->state){
 		case ATH12K_TRANSPORT_NEW:
 			if((r=ath12k_qmi_wlan_ini(qmi)))return r;
@@ -134,27 +253,44 @@ static int step(struct ath12k_transport*t,uint64_t now){
 			if((r=ath12k_wmi_select_mode(&t->wmi,&mode)))return r;
 			if((r=ath12k_wmi_dbs_command(&t->wmi,command,sizeof(command),&length)))return r;
 			if((r=ath12k_htc_send(t,ATH12K_HTC_WMI,command,length)))return r;
-			t->state=ATH12K_TRANSPORT_VERSION;
+			t->state=ATH12K_TRANSPORT_ECHO_PRE;
 			dev_info(qmi->dev,"ath12k capability mode %u; runtime DBS requested",mode);
 			break;
 		}
+		case ATH12K_TRANSPORT_ECHO_PRE:
+			if((r=checkpoint(t,progress_cookie(t,0))))return r;
+			t->state=ATH12K_TRANSPORT_VERSION;
+			break;
 		case ATH12K_TRANSPORT_VERSION:{
 			uint8_t command[8];
 			size_t length;
 			if((r=ath12k_htt_version_request(command,sizeof(command),&length)))return r;
 			if((r=ath12k_htc_send(t,ATH12K_HTC_HTT,command,length)))return r;
-			t->state=ATH12K_TRANSPORT_RX_RINGS,t->next_ring=ATH12K_DP_REFILL;
+			t->state=ATH12K_TRANSPORT_ECHO_VERSION;
 			break;
 		}
+		case ATH12K_TRANSPORT_ECHO_VERSION:
+			if(!t->dp->htt_version)return EAGAIN;
+			if((r=checkpoint(t,progress_cookie(t,1))))return r;
+			if((r=ath12k_dp_rx_start(t->dp)))return r;
+			t->state=ATH12K_TRANSPORT_RX_RINGS,t->next_ring=ATH12K_DP_REFILL;
+			break;
 		case ATH12K_TRANSPORT_RX_RINGS:{
 			uint8_t command[52];
 			size_t length;
 			if(!t->dp->htt_version)return EAGAIN;
 			while(t->next_ring<ATH12K_DP_RING_COUNT){
-				if(!t->dp->ring[t->next_ring].ar){t->next_ring++;continue;}
-				if((r=ath12k_htt_ring_command(t->dp,t->next_ring,command,sizeof(command),&length)))return r;
-				if((r=ath12k_htc_send(t,ATH12K_HTC_HTT,command,length)))return r;
-				t->next_ring++;
+				if(!t->dp->ring[t->next_ring].ar){t->next_ring=next_rx_ring(t->next_ring);continue;}
+				if(!t->probe_cookie){
+					if(t->next_ring==ATH12K_DP_RX_MAC)dma_snapshot(t,"before MAC1",true);
+					if(t->next_ring==ATH12K_DP_RX_MAC+1)dma_snapshot(t,"before MAC2",false);
+					if((r=ath12k_htt_ring_command(t->dp,t->next_ring,command,sizeof(command),&length)))return r;
+					if((r=ath12k_htc_send(t,ATH12K_HTC_HTT,command,length)))return r;
+					if(t->ring_dma&&t->next_ring==ATH12K_DP_RX_MAC+1)t->dma_sample=now+1000;
+					if(t->diagnostic)dev_info(qmi->dev,"ath12k progress ring %u submitted",t->next_ring);
+				}
+				if(t->diagnostic)if((r=checkpoint(t,progress_cookie(t,0x100+t->next_ring))))return r;
+				t->next_ring=next_rx_ring(t->next_ring);
 			}
 			t->state=ATH12K_TRANSPORT_RX_FILTER,t->next_mac=0;
 			break;
@@ -163,16 +299,24 @@ static int step(struct ath12k_transport*t,uint64_t now){
 			uint8_t command[68];
 			size_t length;
 			while(t->next_mac<t->dp->config->num_mac){
-				if((r=ath12k_htt_rx_filter(t->dp,t->next_mac,command,sizeof(command),&length)))return r;
-				if((r=ath12k_htc_send(t,ATH12K_HTC_HTT,command,length)))return r;
+				if(!t->probe_cookie){
+					if((r=ath12k_htt_rx_filter(t->dp,t->next_mac,command,sizeof(command),&length)))return r;
+					if((r=ath12k_htc_send(t,ATH12K_HTC_HTT,command,length)))return r;
+					if(t->diagnostic)dev_info(qmi->dev,"ath12k progress filter %u submitted",t->next_mac);
+				}
+				if(t->diagnostic)if((r=checkpoint(t,progress_cookie(t,0x200+t->next_mac))))return r;
 				t->next_mac++;
 			}
 			if((r=ath12k_dp_rx_start(t->dp)))return r;
+			t->state=ATH12K_TRANSPORT_ECHO_RX;
+			break;
+		}
+		case ATH12K_TRANSPORT_ECHO_RX:
+			if((r=checkpoint(t,progress_cookie(t,0x300))))return r;
 			t->state=ATH12K_TRANSPORT_READY;
 			dev_info(qmi->dev,"ath12k HTT %u.%u; %u RX buffers posted",
 				t->dp->htt_major,t->dp->htt_minor,t->dp->rx_posted);
 			return 0;
-		}
 		case ATH12K_TRANSPORT_READY:return 0;
 		default:return EPROTO;
 	}
@@ -189,6 +333,7 @@ int ath12k_transport_step(struct ath12k_pci*ar,uint64_t now){
 	if((r=mutex_lock(&t->lock)))return r;
 	r=step(t,now);
 	if(r&&r!=EAGAIN){
+		if(t->sring.pending)t->sring.pending=false,t->sring_result=r;
 		t->failed=true,t->running=false;
 		dev_info(pci_dma_device(ar->pdev),"ath12k control transport failed in state %u: %s",
 			t->state,strerror(r));
@@ -203,6 +348,7 @@ int ath12k_transport_quiesce(struct ath12k_pci*ar,bool dma_stopped){
 	if(!t)return 0;
 	if((r=mutex_lock_uninterruptible(&t->lock)))return r;
 	t->running=false,t->state=ATH12K_TRANSPORT_STOPPED;
+	if(t->sring.pending)t->sring.pending=false,t->sring_result=ENOTCONN;
 	if(t->command_pending){
 		t->command_result=ENOTCONN,t->command_pending=false;
 		complete(&t->command_done);
@@ -231,6 +377,45 @@ bool ath12k_transport_ready(struct ath12k_pci*ar){
 	ready=t->running&&!t->failed&&t->state==ATH12K_TRANSPORT_READY;
 	mutex_unlock(&t->lock);
 	return ready;
+}
+
+void ath12k_sring_received(void*context,const struct ath12k_htt_sring*ring){
+	struct ath12k_transport*t=context;
+	const unsigned types[]={ATH12K_DP_REFILL,ATH12K_DP_RX_MAC,ATH12K_DP_RX_MAC+1};
+	if(!t->dp||t->sring_logged>=8)return;
+	for(unsigned i=0;i<ARRAY_SIZE(types);i++){
+		const struct ath12k_ring*r=&t->dp->ring[types[i]];
+		if(!r->ready||r->desc.dma!=ring->base)continue;
+		t->sring_logged++;
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k SRING cookie %llx host allocation %u: identity %08x base %llx size %u entry %u available %08x head/tail %08x empty/full %08x prefetch/tail %08x",
+			(unsigned long long)t->sring.cookie,types[i],ring->identity,(unsigned long long)ring->base,
+			ring->size,ring->entry_size,ring->available,ring->head_tail,ring->empty_full,ring->prefetch_tail);
+		break;
+	}
+}
+
+int ath12k_transport_sring_request(struct ath12k_pci*ar,unsigned pdev,uint64_t cookie){
+	struct ath12k_transport*t=ar?__atomic_load_n(&ar->transport,__ATOMIC_ACQUIRE):NULL;
+	uint8_t command[32];
+	size_t length;
+	int r;
+	if((r=ath12k_htt_sring_request(pdev,cookie,command,sizeof(command),&length)))return r;
+	if(!t)return ENOTCONN;
+	if((r=mutex_lock(&t->lock)))return r;
+	if(!t->diagnostic){r=EPERM;goto out;}
+	if(!t->running||t->failed||!t->dp||!t->dp->htt_version){r=ENOTCONN;goto out;}
+	if(t->sring.pending){r=EBUSY;goto out;}
+	if(t->sring_requests>=ARRAY_SIZE(t->sring_cookies)){r=E2BIG;goto out;}
+	for(unsigned i=0;i<t->sring_requests;i++)if(t->sring_cookies[i]==cookie){r=EALREADY;goto out;}
+	if((r=ath12k_htc_send(t,ATH12K_HTC_HTT,command,length)))goto out;
+	t->sring=(struct ath12k_htt_stats){.cookie=cookie,.pending=true};
+	t->sring_deadline=timer_read_milliseconds()+3000,t->sring_result=EINPROGRESS,t->sring_logged=0;
+	t->sring_cookies[t->sring_requests++]=cookie;
+	dev_info(ar->mhi.cntrl_dev,"ath12k SRING requested: cookie %llx target pdev %u state %u",
+		(unsigned long long)cookie,pdev,t->state);
+out:
+	mutex_unlock(&t->lock);
+	return r;
 }
 
 int ath12k_transport_send(struct ath12k_pci*ar,unsigned service,const void*data,size_t length){
@@ -273,8 +458,9 @@ static int tx(struct ath12k_pci*ar,unsigned bank,const struct ath12k_tx_request*
 	if(!t)return ENOTCONN;
 	if((r=mutex_lock(&t->lock)))return r;
 	if(!t->running||t->failed||t->state!=ATH12K_TRANSPORT_READY||!t->dp)r=ENOTCONN;
+	else if(request&&t->reg_blocked)r=EBUSY;
 	else r=request?ath12k_dp_tx(t->dp,request,data,length):ath12k_dp_tx_bank(t->dp,bank);
-	if(r&&r!=EAGAIN&&r!=EINVAL&&r!=EMSGSIZE&&r!=ENOTCONN)t->failed=true,t->running=false;
+	if(r&&r!=EAGAIN&&r!=EBUSY&&r!=EINVAL&&r!=EMSGSIZE&&r!=ENOTCONN)t->failed=true,t->running=false;
 	mutex_unlock(&t->lock);
 	return r;
 }

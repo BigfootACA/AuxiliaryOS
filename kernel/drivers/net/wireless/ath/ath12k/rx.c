@@ -54,7 +54,8 @@ int ath12k_rx_decode(const struct ath12k_rx_layout*l,
 	decoded.encrypted=mpdu4&BIT(18);
 	decoded.decrypted=decoded.encrypted&&(mpdu4&BIT(9))&&
 		decoded.cipher!=7&&decoded.cipher<=11&&!decrypt;
-	if(decoded.encrypted&&!decoded.decrypted)return EBADMSG;
+	if(decoded.encrypted&&!decoded.decrypted&&
+		(decoded.format||decoded.cipher!=7||decrypt!=1))return EBADMSG;
 	decoded.key=get32(mpdu+l->info5)&255;
 	decoded.pn=(uint64_t)get16(mpdu+l->pn+4)<<32|get32(mpdu+l->pn);
 	decoded.rssi=get32(msdu+88)&255;

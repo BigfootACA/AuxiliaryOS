@@ -58,6 +58,11 @@ struct ath12k_wmi_reg_phy{
 
 struct ath12k_wmi_mode{uint32_t id,phys,config;};
 
+struct ath12k_wmi_radio_caps{
+	unsigned pdev,phy,lmac,bands,phy2g,phy5g;
+	unsigned low2g,high2g,low5g,high5g;
+};
+
 struct ath12k_wmi_resource{
 	uint32_t header,num_vdevs,num_peers,num_offload_peers,num_offload_reorder_buffs;
 	uint32_t num_peer_keys,num_tids,ast_skid_limit,tx_chain_mask,rx_chain_mask;
@@ -104,4 +109,6 @@ extern int ath12k_wmi_init_command(const struct ath12k_dp_config*config,
 extern int ath12k_wmi_dbs_command(const struct ath12k_wmi_caps*caps,
 	void*data,size_t capacity,size_t*length);
 extern int ath12k_wmi_select_mode(const struct ath12k_wmi_caps*caps,unsigned*mode);
+extern int ath12k_wmi_select_radio(const struct ath12k_wmi_caps*caps,bool single_pdev,
+	struct ath12k_wmi_radio_caps*radio);
 #endif

@@ -58,6 +58,62 @@ int ath12k_wmi_vdev_create(struct ath12k_wmi_command*c,unsigned vdev,
 	return append(c,ATH12K_WMI_ARRAY_STRUCT,streams,sizeof(streams));
 }
 
+int ath12k_wmi_set_country(struct ath12k_wmi_command*c,unsigned pdev,const uint8_t alpha2[2]){
+	uint32_t words[2];
+	if(!c)return EINVAL;
+	c->length=0;
+	if(pdev>3||!alpha2||!((alpha2[0]=='0'&&alpha2[1]=='0')||
+		(alpha2[0]>='A'&&alpha2[0]<='Z'&&alpha2[1]>='A'&&alpha2[1]<='Z')))return EINVAL;
+	words[0]=pdev,words[1]=alpha2[0]|((uint32_t)alpha2[1]<<8);
+	return ath12k_wmi_command(c,ATH12K_WMI_SET_COUNTRY,ATH12K_WMI_TAG_SET_COUNTRY,words,2);
+}
+
+int ath12k_wmi_peer_create(struct ath12k_wmi_command*c,unsigned vdev,const uint8_t address[6]){
+	uint32_t words[]={vdev,0,0,0},mlo[]={htole32((0x3d5U<<16)|4),0};
+	int r;
+	if(!c||!address||vdev>255||(address[0]&1)||!memcmp(address,(uint8_t[6]){0},6))return EINVAL;
+	if((r=ath12k_wmi_command(c,ATH12K_WMI_PEER_CREATE,ATH12K_WMI_TAG_PEER_CREATE,words,4)))return r;
+	memcpy(c->data+12,address,6);
+	return append(c,ATH12K_WMI_ARRAY_STRUCT,mlo,sizeof(mlo));
+}
+
+int ath12k_wmi_peer_assoc(struct ath12k_wmi_command*c,unsigned vdev,
+	const uint8_t address[6],unsigned aid,unsigned caps,unsigned frequency,const void*ies,size_t length){
+	static const uint8_t supported[]={2,4,11,22,12,18,24,36,48,72,96,108};
+	uint32_t words[61]={0},vht[4]={0};
+	uint8_t rates[12]={0};
+	unsigned count=0,flags=1;
+	int r;
+	if(!c||!address||vdev>255||!aid||aid>2007||(!ies&&length))return EINVAL;
+	for(size_t offset=0;offset<length;){
+		const uint8_t*ie=ies+offset;
+		if(length-offset<2||ie[1]>length-offset-2)return EBADMSG;
+		if(ie[0]==48)flags|=BIT(2);
+		if(ie[0]==221&&ie[1]>=4&&!memcmp(ie+2,(uint8_t[]){0,0x50,0xf2,1},4))flags|=BIT(2)|BIT(4);
+		if(ie[0]==1||ie[0]==50)for(unsigned i=0;i<ie[1];i++){
+			unsigned rate=ie[2+i]&127,j;
+			for(j=frequency<2500?0:4;j<ARRAY_SIZE(supported);j++)if(supported[j]==rate)break;
+			if(j==ARRAY_SIZE(supported)){if(ie[2+i]&128)return ENOTSUP;continue;}
+			if(frequency<2500&&rate!=2&&rate!=4&&rate!=11&&rate!=22&&
+				rate!=12&&rate!=24&&rate!=48&&rate!=108){if(ie[2+i]&128)return ENOTSUP;continue;}
+			for(j=0;j<count;j++)if(rates[j]==rate)break;
+			if(j==count&&count<sizeof(rates))rates[count++]=rate;
+		}
+		offset+=2+ie[1];
+	}
+	if(!count)return ENOTSUP;
+	words[2]=vdev,words[3]=1,words[4]=aid,words[5]=flags;
+	words[6]=caps,words[7]=10,words[12]=1,words[14]=frequency<2500?1:0,words[17]=count;
+	if((r=ath12k_wmi_command(c,ATH12K_WMI_PEER_ASSOC,ATH12K_WMI_TAG_PEER_ASSOC,words,ARRAY_SIZE(words))))return r;
+	memcpy(c->data+8,address,6);
+	if((r=append(c,ATH12K_WMI_ARRAY_BYTES,rates,(count+3)&~3U)))return r;
+	if((r=append(c,ATH12K_WMI_ARRAY_BYTES,NULL,0)))return r;
+	if((r=append(c,ATH12K_WMI_TAG_VHT_RATES,vht,sizeof(vht))))return r;
+	/* Legacy association has no HE, MLO, partner-link or EHT rates. */
+	for(unsigned i=0;i<4;i++)if((r=append(c,ATH12K_WMI_ARRAY_STRUCT,NULL,0)))return r;
+	return 0;
+}
+
 static int channel_words(const struct ath12k_wmi_channel*c,uint32_t words[7]){
 	unsigned f;
 	if(!c||c->power>30)return EINVAL;
@@ -90,12 +146,19 @@ int ath12k_wmi_vdev_start(struct ath12k_wmi_command*c,unsigned vdev,
 int ath12k_wmi_scan_channels(struct ath12k_wmi_command*c,unsigned pdev,
 	const struct ath12k_wmi_channel*channels,unsigned count){
 	uint32_t fields[]={count,0,pdev},words[7*64];
+	uint32_t header;
+	size_t offset;
 	int r;
 	if(!c||!channels||!count||count>64||pdev>3)return EINVAL;
 	for(unsigned i=0;i<count;i++)if((r=channel_words(&channels[i],words+i*7)))return r;
 	if((r=ath12k_wmi_command(c,ATH12K_WMI_SCAN_CHANNELS,
 		ATH12K_WMI_TAG_SCAN_CHANNELS,fields,ARRAY_SIZE(fields))))return r;
-	return append(c,ATH12K_WMI_ARRAY_STRUCT,words,count*28);
+	offset=c->length;
+	if((r=append(c,ATH12K_WMI_ARRAY_STRUCT,words,count*28)))return r;
+	/* Match the reference command's legacy array length. */
+	header=htole32((ATH12K_WMI_ARRAY_STRUCT<<16)|(count*28-4));
+	memcpy(c->data+offset,&header,4);
+	return 0;
 }
 
 int ath12k_wmi_scan_start(struct ath12k_wmi_command*c,unsigned vdev,unsigned scan,
@@ -138,12 +201,12 @@ int ath12k_wmi_mgmt_send(struct ath12k_wmi_command*c,unsigned vdev,unsigned cook
 	return append(c,ATH12K_WMI_ARRAY_BYTES,download,(bytes+3)&~3U);
 }
 
-struct find{const void*data;size_t length;unsigned tag;};
+struct find{const void*data;size_t length;unsigned tag;bool first;};
 
 static int find_tlv(unsigned tag,const void*data,size_t length,void*context){
 	struct find*f=context;
 	if(tag!=f->tag)return 0;
-	if(f->data)return EBADMSG;
+	if(f->data)return f->first?0:EBADMSG;
 	f->data=data,f->length=length;
 	return 0;
 }
@@ -184,4 +247,61 @@ int ath12k_wmi_mgmt_decode(const void*data,size_t length,struct ath12k_wmi_mgmt_
 	frame->data=payload,frame->length=n,frame->frequency=frequency;
 	frame->signal=(int)get32(header+4)-95,frame->pdev=get32(header+60);
 	return 0;
+}
+
+struct rules{struct ath12k_wmi_reg_domain*domain;unsigned count,keep;bool legacy;};
+
+static int reg_rule(unsigned tag,const void*data,size_t length,void*context){
+	struct rules*p=context;
+	unsigned frequency,power;
+	if((tag!=608&&(p->legacy||tag!=0x3a9))||length<(p->legacy?12U:16U)||p->count>=1024)return EBADMSG;
+	frequency=get32(data),power=get32(data+4);
+	unsigned low=frequency&65535,high=frequency>>16,bw=power&65535;
+	if(low>=high||!bw||bw>320||bw>high-low)return EBADMSG;
+	if(p->count<p->keep)p->domain->rules[p->count]=(struct ath12k_wmi_rule){
+		.low=low,.high=high,.bandwidth=bw,.power=(power>>16)&255,.flags=get32(data+8)&65535,
+	};
+	p->count++;
+	return 0;
+}
+
+int ath12k_wmi_reg_decode(const void*data,size_t length,struct ath12k_wmi_reg_domain*domain){
+	const void*header;
+	size_t bytes;
+	struct find array={.tag=ATH12K_WMI_ARRAY_STRUCT,.first=true};
+	unsigned count,total;
+	bool legacy;
+	int r;
+	if(!domain)return EINVAL;
+	*domain=(struct ath12k_wmi_reg_domain){0};
+	if(!data||length<4)return EBADMSG;
+	unsigned event=get32(data)&0xffffff;
+	if(event!=0x3a003&&event!=0x3a001)return EBADMSG;
+	legacy=event==0x3a001;
+	if((r=ath12k_wmi_find(data,length,legacy?609:0x3aa,&header,&bytes)))return r;
+	if(bytes<(legacy?56U:312U)||get32(header)>5||get32(header+4)>=ATH12K_WMI_MAX_PHYS)return EBADMSG;
+	if(get32(header)){
+		domain->status=get32(header),domain->phy=get32(header+4);
+		memcpy(domain->country,header+8,2);
+		return 0;
+	}
+	if(get32(header+48)>32||get32(header+52)>32)return E2BIG;
+	count=total=get32(header+48)+get32(header+52);
+	for(unsigned i=63;!legacy&&i<78;i++){
+		unsigned n=get32(header+i*4);
+		if(n>64)return E2BIG;
+		total+=n;
+	}
+	if(!total)return EBADMSG;
+	if((r=ath12k_wmi_tlvs(data+4,length-4,find_tlv,&array)))return r;
+	if(!array.data)return ENOENT;
+	struct rules p={.domain=domain,.keep=count,.legacy=legacy};
+	if((r=ath12k_wmi_tlvs(array.data,array.length,reg_rule,&p)))goto fail;
+	if(p.count!=total){r=EBADMSG;goto fail;}
+	domain->phy=get32(header+4),domain->count=count,domain->valid=true;
+	memcpy(domain->country,header+8,2);
+	return 0;
+fail:
+	*domain=(struct ath12k_wmi_reg_domain){0};
+	return r;
 }

@@ -12,6 +12,11 @@ static bool ready(struct ath12k_transport*t){
 	return t->running&&!t->failed&&t->state==ATH12K_TRANSPORT_READY;
 }
 
+static bool regulatory_tx(unsigned id){
+	return id==ATH12K_WMI_SCAN||id==ATH12K_WMI_VDEV_START||id==ATH12K_WMI_VDEV_RESTART||
+		id==ATH12K_WMI_VDEV_UP||id==ATH12K_WMI_MGMT_TX;
+}
+
 int ath12k_transport_caps(struct ath12k_pci*ar,struct ath12k_wmi_caps*caps){
 	struct ath12k_transport*t=ar?ar->transport:NULL;
 	int r;
@@ -38,12 +43,35 @@ int ath12k_transport_command(struct ath12k_pci*ar,const struct ath12k_wmi_comman
 	for(;;){
 		if((r=mutex_lock(&t->lock)))break;
 		if(!ready(t)){mutex_unlock(&t->lock);r=ENOTCONN;break;}
+		if(t->reg_blocked&&regulatory_tx(get32(c->data)&0xffffff)){
+			mutex_unlock(&t->lock);r=EBUSY;break;
+		}
 		if(reply){
 			completion_reinit(&t->command_done);
 			t->reply=*reply,t->command_result=EINPROGRESS,t->command_pending=true;
 		}
 		r=ath12k_htc_send(t,ATH12K_HTC_WMI,c->data,c->length);
+		if(!r&&(get32(c->data)&0xffffff)==ATH12K_WMI_SET_COUNTRY)t->reg_blocked=true;
 		if(r)t->command_pending=false;
+		if(r==EAGAIN&&timer_read_milliseconds()>=deadline){
+			dev_info(ar->mhi.cntrl_dev,"ath12k transport progress: %llu polls, %llu HTC RX",
+				(unsigned long long)t->polls,(unsigned long long)t->htc_received);
+			for(unsigned i=0;i<t->config->num_host;i++){
+				const struct ath12k_ce_pipe*p=&t->pipes[i];
+				if(!p->status.ready)continue;
+				dev_info(ar->mhi.cntrl_dev,"ath12k CE %u RX: posted %u reaped %u consumed %u; status %u produced %u",
+					i,p->rx.position,p->rx.reaped,
+					le32toh(__atomic_load_n((uint32_t*)p->rx.remote.cpu,__ATOMIC_ACQUIRE)),
+					p->status.position,le32toh(__atomic_load_n((uint32_t*)p->status.remote.cpu,__ATOMIC_ACQUIRE)));
+			}
+			for(unsigned i=0;i<ATH12K_HTC_MAX_EP;i++){
+				const struct ath12k_htc_endpoint*ep=&t->endpoint[i];
+				if(!ep->connected||ep->service!=ATH12K_HTC_WMI)continue;
+				const struct ath12k_ring*ring=&t->pipes[ep->pipe].tx;
+				dev_info(ar->mhi.cntrl_dev,"ath12k WMI command 0x%x backpressure: %u/%u credits, CE %u position %u reaped %u",
+					get32(c->data)&0xffffff,ep->credits,ep->limit,ep->pipe,ring->position,ring->reaped);
+			}
+		}
 		mutex_unlock(&t->lock);
 		if(r!=EAGAIN||timer_read_milliseconds()>=deadline)break;
 		task_msleep(5);
@@ -60,6 +88,98 @@ int ath12k_transport_command(struct ath12k_pci*ar,const struct ath12k_wmi_comman
 	return r;
 }
 
+int ath12k_transport_regulatory(struct ath12k_pci*ar,unsigned phy,struct ath12k_wmi_reg_domain*domain){
+	struct ath12k_transport*t=ar?ar->transport:NULL;
+	int r;
+	if(!domain||phy>=ATH12K_WMI_MAX_PHYS)return EINVAL;
+	if(!t)return ENOTCONN;
+	if((r=mutex_lock(&t->lock)))return r;
+	r=ready(t)?t->regulatory[phy].generation?0:EAGAIN:ENOTCONN;
+	if(!r)*domain=t->regulatory[phy];
+	mutex_unlock(&t->lock);
+	return r;
+}
+
+int ath12k_transport_peer(struct ath12k_pci*ar,unsigned vdev,const uint8_t address[6],bool create,
+	struct ath12k_peer_map*peer){
+	struct ath12k_transport*t=ar?ar->transport:NULL;
+	struct ath12k_wmi_command command;
+	struct ath12k_wmi_expect reply={.event=0x6007,.tag=451,.id=vdev,.status_offset=UINT_MAX,.minimum=12};
+	uint32_t words[]={vdev,0,0};
+	int r;
+	if(!t)return ENOTCONN;
+	if(!address||!peer||vdev>255)return EINVAL;
+	if(create)r=ath12k_wmi_peer_create(&command,vdev,address);
+	else{
+		r=ath12k_wmi_command(&command,ATH12K_WMI_PEER_DELETE,ATH12K_WMI_TAG_PEER_DELETE,words,3);
+		if(!r)memcpy(command.data+12,address,6);
+	}
+	if(r)return r;
+	if((r=mutex_lock(&t->lock)))return r;
+	if(!ready(t))r=ENOTCONN;
+	else if(create&&t->peer_active)r=EBUSY;
+	else if(!create&&(!t->peer_active||t->peer.vdev!=vdev||memcmp(t->peer.address,address,6)))r=ENOENT;
+	else if(create){
+		t->peer=(struct ath12k_peer_map){.vdev=vdev};
+		memcpy(t->peer.address,address,6),t->peer_active=true;
+	}
+	mutex_unlock(&t->lock);
+	if(r)return r;
+	r=ath12k_transport_command(ar,&command,create?NULL:&reply);
+	uint64_t deadline=timer_read_milliseconds()+3000;
+	while(!r){
+		mutex_lock_uninterruptible(&t->lock);
+		if(!ready(t))r=ENOTCONN;
+		else if(t->peer.mapped==create){
+			*peer=t->peer;
+			if(!create)t->peer_active=false;
+			mutex_unlock(&t->lock);
+			return 0;
+		}else if(timer_read_milliseconds()>=deadline)r=ETIMEDOUT;
+		mutex_unlock(&t->lock);
+		if(!r)task_msleep(5);
+	}
+	/* An uncertain map/delete must not be reused for another connection. */
+	mutex_lock_uninterruptible(&t->lock);
+	t->failed=true,t->running=false;
+	mutex_unlock(&t->lock);
+	return r;
+}
+
+int ath12k_transport_reg_applied(struct ath12k_pci*ar,unsigned phy,uint64_t generation){
+	struct ath12k_transport*t=ar?ar->transport:NULL;
+	int r;
+	if(!t)return ENOTCONN;
+	if(phy>=ATH12K_WMI_MAX_PHYS||!generation)return EINVAL;
+	mutex_lock_uninterruptible(&t->lock);
+	r=ready(t)?t->regulatory[phy].generation==generation?0:EAGAIN:ENOTCONN;
+	if(!r)t->reg_blocked=false;
+	mutex_unlock(&t->lock);
+	return r;
+}
+
+int ath12k_transport_reorder(struct ath12k_pci*ar,uint64_t*address){
+	struct ath12k_transport*t=ar?ar->transport:NULL;
+	int r;
+	if(!t)return ENOTCONN;
+	if((r=mutex_lock(&t->lock)))return r;
+	r=ready(t)?ath12k_dp_reorder(t->dp,address):ENOTCONN;
+	mutex_unlock(&t->lock);
+	return r;
+}
+
+int ath12k_transport_rx(struct ath12k_pci*ar,
+	void(*receive)(void*context,const struct ath12k_rx_info*info),void*context){
+	struct ath12k_transport*t=ar?ar->transport:NULL;
+	int r;
+	if(!t)return ENOTCONN;
+	if((r=mutex_lock_uninterruptible(&t->lock)))return r;
+	r=t->dp?0:ENOTCONN;
+	if(!r)t->dp->receive=receive,t->dp->receive_context=context;
+	mutex_unlock(&t->lock);
+	return r;
+}
+
 int ath12k_transport_mgmt(struct ath12k_pci*ar,unsigned vdev,unsigned frequency,
 	const void*data,size_t length){
 	struct ath12k_transport*t=ar?ar->transport:NULL;
@@ -70,6 +190,7 @@ int ath12k_transport_mgmt(struct ath12k_pci*ar,unsigned vdev,unsigned frequency,
 	if(!t)return ENOTCONN;
 	if((r=mutex_lock(&t->lock)))return r;
 	if(!ready(t)){r=ENOTCONN;goto out;}
+	if(t->reg_blocked){r=EBUSY;goto out;}
 	if(!t->management)if((r=ath12k_packets_alloc(ar,32,2048,&t->management)))goto out;
 	if((r=ath12k_packet_reserve(t->management,&p))){if(r==ENOSPC)r=EAGAIN;goto out;}
 	memcpy(p->cpu,data,length);
@@ -96,7 +217,20 @@ int ath12k_control_event(struct ath12k_transport*t,const void*data,size_t length
 	if(!t||!data||length<4||!handled)return EBADMSG;
 	*handled=false;
 	event=get32(data)&0xffffff;
-	if(event==0x7006){
+	if(event==0x3a003||event==0x3a001){
+		struct ath12k_wmi_reg_domain domain;
+		if((r=ath12k_wmi_reg_decode(data,length,&domain))){
+			t->reg_blocked=true,t->failed=true,t->running=false;
+			return r;
+		}
+		domain.generation=t->regulatory[domain.phy].generation+1;
+		t->regulatory[domain.phy]=domain;
+		if(domain.valid&&(!t->ar->hw->single_pdev||!domain.phy))t->reg_blocked=true;
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k regulatory event 0x%x: PHY %u, %u rules, country %c%c, status %u generation %llu",
+			event,domain.phy,domain.count,domain.country[0],domain.country[1],domain.status,
+			(unsigned long long)domain.generation);
+		*handled=true;
+	}else if(event==0x7006){
 		unsigned cookie,index;
 		if((r=ath12k_wmi_find(data,length,ATH12K_WMI_TAG_MGMT_COMPLETE,&value,&bytes)))return r;
 		if(bytes<20||!t->management)return EBADMSG;
@@ -111,7 +245,11 @@ int ath12k_control_event(struct ath12k_transport*t,const void*data,size_t length
 		const struct ath12k_wmi_expect*e=&t->reply;
 		if((r=ath12k_wmi_find(data,length,e->tag,&value,&bytes)))return r;
 		if(bytes<e->minimum)return EBADMSG;
-		if(get32(value+e->id_offset)!=e->id)return 0;
+		unsigned id=get32(value+e->id_offset);
+		if(t->diagnostic&&t->probe_wait)
+			dev_info(t->ar->mhi.cntrl_dev,"ath12k progress reply: event %x tag %u id %x expected %x",
+				event,e->tag,id,e->id);
+		if(id!=e->id)return t->diagnostic&&t->probe_wait?EPROTO:0;
 		t->command_result=e->status_offset!=UINT_MAX&&get32(value+e->status_offset)?EREMOTEIO:0;
 		t->command_pending=false;
 		complete(&t->command_done);

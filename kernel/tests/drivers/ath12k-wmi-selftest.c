@@ -10,6 +10,8 @@
 #include"../../drivers/net/wireless/ath/ath12k/wmi.h"
 #include"../../drivers/net/wireless/ath/ath12k/wmi-control.h"
 #include"../../drivers/net/wireless/ath/ath12k/dp.h"
+#include"../../drivers/net/wireless/ath/ath12k/radio.h"
+#include<kernel/net/cfg80211.h>
 
 static uint32_t word(const void*buffer,size_t offset){
 	uint32_t value;
@@ -108,19 +110,32 @@ static int wmi_selftest(void){
 	check(!word(command,8)&&!word(command,32));
 	check(word(command,36)==((75U<<16)|288)&&word(command,328)==(ATH12K_WMI_ARRAY_STRUCT<<16));
 	check(word(command,40)==4&&word(command,44)==16&&word(command,60)==32);
-	check(word(command,68)==3&&word(command,72)==3&&word(command,92)==1);
+	check(word(command,68)==3&&word(command,72)==3&&!word(command,92));
 	check(word(command,212)==(BIT(5)|BIT(18))&&word(command,264)==1);
-	check(word(command,308)==(BIT(9)|BIT(18)|BIT(4))&&!word(command,312));
+	check(word(command,308)==0x210&&!word(command,312));
 	memset(command,0xa5,sizeof(command));
 	check(ath12k_wmi_init_command(&ath12k_dp_wcn7850,caps,command,331,&length)==EMSGSIZE&&
 		!length&&command[0]==0xa5);
 	packet[0]=htole32(ATH12K_WMI_SERVICE_AVAILABLE);
-	available[0]=256,available[1]=BIT(25),available[2]=available[3]=0,available[4]=BIT(13);
+	available[0]=128,available[1]=available[2]=available[3]=available[4]=0;
 	end=tlv(packet,1,ATH12K_WMI_TAG_SERVICE_AVAILABLE,available,sizeof(available));
-	check(!ath12k_wmi_event(caps,packet,end*4));
+	uint32_t extension[9]={BIT(25),0,0,BIT(13)};
+	n=end;
+	end=tlv(packet,end,ATH12K_WMI_ARRAY_U32,extension,16);
+	check(end*4==48&&!ath12k_wmi_event(caps,packet,end*4));
+	check(ath12k_wmi_service_supported(caps,281)&&ath12k_wmi_service_supported(caps,365));
+	length=tlv(packet,end,ATH12K_WMI_ARRAY_U32,extension,16);
+	check(ath12k_wmi_event(caps,packet,length*4)==EBADMSG);
+	length=tlv(packet,n,ATH12K_WMI_ARRAY_U32,extension,12);
+	check(ath12k_wmi_event(caps,packet,length*4)==EBADMSG);
+	length=tlv(packet,n,ATH12K_WMI_ARRAY_U32,extension,sizeof(extension));
+	check(ath12k_wmi_event(caps,packet,length*4)==E2BIG);
+	length=tlv(packet,n,ATH12K_WMI_ARRAY_U32,extension,16);
+	packet[n]=htole32((ATH12K_WMI_ARRAY_U32<<16)|15);
+	check(ath12k_wmi_event(caps,packet,length*4)==EBADMSG);
 	caps->target_flags=2;
 	check(!ath12k_wmi_init_command(&ath12k_dp_wcn7860,caps,command,sizeof(command),&length));
-	check(word(command,308)==(BIT(9)|BIT(18)|BIT(4))&&word(command,312)==BIT(4));
+	check(word(command,308)==0x210&&word(command,312)==BIT(4));
 	caps->service.rf_chains=0;
 	check(ath12k_wmi_init_command(&ath12k_dp_wcn7850,caps,command,sizeof(command),&length)==EINVAL);
 	caps->service.rf_chains=2;
@@ -152,6 +167,35 @@ static int wmi_selftest(void){
 	caps->modes[1].id=caps->mac[1].mode=4;
 	check(!ath12k_wmi_select_mode(caps,&selected)&&selected==4);
 	caps->modes[1].id=caps->mac[1].mode=0x1234;
+	struct ath12k_wmi_radio_caps radio;
+	caps->modes[0].phys=3,caps->num_reg=2;
+	caps->mac[0].pdev=1,caps->mac[0].lmac=0,caps->mac[0].low5g=5500;
+	caps->mac[1]=(struct ath12k_wmi_mac_phy){.mode=5,.pdev=2,.phy=1,.lmac=1,
+		.bands=2,.low5g=5170,.high5g=7125};
+	caps->reg[0].low5g=4900,caps->reg[0].high5g=7125;
+	caps->reg[1]=(struct ath12k_wmi_reg_phy){.phy=1,.low5g=5170,.high5g=7125};
+	check(!ath12k_wmi_select_radio(caps,true,&radio));
+	check(!radio.pdev&&!radio.phy&&!radio.lmac&&radio.bands==3);
+	check(!radio.phy2g&&radio.phy5g==1&&radio.low5g==5170&&radio.high5g==7125);
+	check(radio.low2g==2412&&radio.high2g==2484);
+	check(!ath12k_wmi_select_radio(caps,false,&radio)&&radio.pdev==1&&
+		!radio.phy5g&&radio.low5g==4900);
+	caps->num_reg=1;
+	check(ath12k_wmi_select_radio(caps,true,&radio)==EBADMSG);
+	caps->num_reg=2,caps->reg[1].phy=0;
+	check(ath12k_wmi_select_radio(caps,true,&radio)==EBADMSG);
+	caps->reg[1].phy=1,caps->reg[1].high5g=5000;
+	check(ath12k_wmi_select_radio(caps,true,&radio)==EBADMSG);
+	caps->reg[1].high5g=0;
+	check(ath12k_wmi_select_radio(caps,true,&radio)==EBADMSG);
+	caps->reg[1].low5g=0;
+	check(!ath12k_wmi_select_radio(caps,true,&radio)&&!radio.low5g&&!radio.high5g);
+	caps->reg[1].low5g=5170,caps->reg[1].high5g=7125;
+	caps->mac[0].bands=1,caps->mac[1].bands=2;
+	check(!ath12k_wmi_select_radio(caps,true,&radio)&&radio.bands==3&&radio.low5g==5170);
+	caps->mac[1].mode=0x1234;
+	check(ath12k_wmi_select_radio(caps,true,&radio)==EBADMSG);
+	caps->mac[1].mode=5;
 	caps->ready=false;
 	check(ath12k_wmi_dbs_command(caps,command,sizeof(command),&length)==ENOTCONN);
 	caps->ready=true;
@@ -162,6 +206,13 @@ static int wmi_selftest(void){
 	end=tlv(packet,1,ATH12K_WMI_TAG_SERVICE,&service,sizeof(service));
 	check(ath12k_wmi_event(caps,packet,end*4)==ENOTSUP&&!caps->service_seen);
 	static struct ath12k_wmi_command control;
+	check(!ath12k_wmi_set_country(&control,0,(const uint8_t*)"US")&&control.length==16);
+	check(word(control.data,0)==0x3a001&&word(control.data,4)==((607U<<16)|8));
+	check(!word(control.data,8)&&word(control.data,12)==0x5355);
+	check(!ath12k_wmi_set_country(&control,0,(const uint8_t*)"00")&&word(control.data,12)==0x3030);
+	check(ath12k_wmi_set_country(&control,4,(const uint8_t*)"US")==EINVAL&&!control.length);
+	check(ath12k_wmi_set_country(&control,0,(const uint8_t*)"na")==EINVAL&&!control.length);
+	check(ath12k_wmi_set_country(&control,0,NULL)==EINVAL&&!control.length);
 	static const uint8_t address[]={2,1,2,3,4,5};
 	struct ath12k_wmi_channel channel={.frequency=5180,.power=20};
 	struct ath12k_wmi_mgmt_rx frame;
@@ -191,7 +242,8 @@ static int wmi_selftest(void){
 	channel.frequency=5180,channel.passive=true;
 	check(!ath12k_wmi_scan_channels(&control,1,&channel,1)&&control.length==52);
 	check(word(control.data,4)==((79U<<16)|12)&&word(control.data,16)==1);
-	check(word(control.data,20)==((18U<<16)|28)&&word(control.data,40)==BIT(7));
+	check(word(control.data,20)==((18U<<16)|24)&&word(control.data,40)==BIT(7));
+	check(word(control.data,48)==0x1400&&control.length==52);
 	check(!ath12k_wmi_scan_start(&control,3,0xa002,freqs,2,NULL,0,true)&&control.length==196);
 	check(word(control.data,4)==((77U<<16)|156)&&word(control.data,8)==0xa002);
 	check(word(control.data,12)==0xa001&&word(control.data,72)==2);
@@ -226,6 +278,140 @@ static int wmi_selftest(void){
 	end=tlv(packet,end,ATH12K_WMI_TAG_MGMT_RX,header,sizeof(header));
 	check(ath12k_wmi_find(packet,end*4,ATH12K_WMI_TAG_MGMT_RX,&value,&length)==EBADMSG&&!value);
 	check(ath12k_wmi_command(&control,1,32,header,1000)==EMSGSIZE&&!control.length);
+	static struct ath12k_wmi_reg_domain domain;
+	static uint32_t regulatory[78]={0,0,0x5355};
+	uint32_t rule[]={2402|(2482U<<16),40|(20U<<16),0,0};
+	regulatory[12]=regulatory[13]=1;
+	packet[0]=htole32(0x3a003);
+	end=tlv(packet,1,0x3aa,regulatory,sizeof(regulatory));
+	n=tlv(nested,0,0x3a9,rule,sizeof(rule));
+	rule[0]=5170|(5250U<<16),rule[1]=80|(23U<<16),rule[2]=BIT(1);
+	n=tlv(nested,n,0x3a9,rule,sizeof(rule));
+	end=array(packet,end,nested,n*4);
+	check(!ath12k_wmi_reg_decode(packet,end*4,&domain)&&domain.valid&&domain.count==2);
+	check(!domain.phy&&!memcmp(domain.country,"US",2));
+	check(domain.rules[0].low==2402&&domain.rules[0].high==2482&&domain.rules[0].power==20);
+	check(domain.rules[1].bandwidth==80&&domain.rules[1].power==23&&domain.rules[1].flags==BIT(1));
+	packet[2]=htole32(3);
+	check(!ath12k_wmi_reg_decode(packet,end*4,&domain)&&!domain.valid&&domain.status==3&&!domain.count);
+	packet[2]=htole32(6);
+	check(ath12k_wmi_reg_decode(packet,end*4,&domain)==EBADMSG&&!domain.valid);
+	packet[2]=0;
+	static const uint32_t captured_reg[]={
+		0x3a003,0x3aa0138,0,0,0x616e,2,0,0x7006c,
+		0,0,0,0x28,2,0xa0,2,4,
+		0,0,0,0x1c,0,0,0x1b,0x1c,
+		0,0,0x1a,0x1a,0,0,0,0,
+		0,0,7,0,0,2,0x140,0,
+		0,2,2,0,0,0x140,0x140,0,
+		0,2,2,0,0,0x140,0x140,0,
+		0,0,0,0,0,0,
+		0,0,0,0,1,0,2,2,0,0,1,1,0,0,0,0,0,0,0x120104,
+		0x2600010,0x9a80962,0x140028,0,0,
+		0x2600010,0x9b20999,0x140014,2,0,
+		0x2600010,0x14d21432,0x1400a0,2,0,
+		0x2600010,0x16621572,0x1400a0,2,0,
+		0x2600010,0x17071667,0x1400a0,2,0,
+		0x2600010,0x1bd51739,0x140140,2,0,
+		0x2600010,0x1bd51739,0x1e0140,2,0x50001,
+		0x2600010,0x1bd51739,0x180140,2,0xff0001,
+		0x2600010,0x1bd51739,0x1e0140,2,0x50001,
+		0x2600010,0x19191739,0x1e0140,2,0x110001,
+		0x2600010,0x1adb197d,0x1e0140,2,0x110001,
+		0x2600010,0x19191739,0x1e0140,2,0x110001,
+		0x2600010,0x1adb197d,0x1e0140,2,0x110001,
+		0x120008,0x4260004,0,0x120000,
+	};
+	static_assert(sizeof(captured_reg)==600);
+	for(unsigned i=0;i<ARRAY_SIZE(captured_reg);i++)packet[i]=htole32(captured_reg[i]);
+	check(!ath12k_wmi_reg_decode(packet,sizeof(captured_reg),&domain)&&domain.valid&&domain.count==6);
+	check(!domain.phy&&!memcmp(domain.country,"na",2));
+	check(domain.rules[0].low==2402&&domain.rules[0].high==2472&&domain.rules[0].bandwidth==40);
+	check(domain.rules[4].low==5735&&domain.rules[4].high==5895&&domain.rules[4].bandwidth==160);
+	static struct ieee80211_channel reg_channels[64];
+	struct ath12k_wmi_radio_caps merged={.bands=3,.low2g=2312,.high2g=2732,.low5g=5170,.high5g=7125};
+	unsigned reg_count;
+	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,false)&&reg_count==41);
+	check(reg_channels[13].center_freq==5180&&reg_channels[13].flags==IEEE80211_CHAN_NO_IR&&
+		reg_channels[13].max_power==20);
+	domain.rules[2].flags=BIT(9),domain.rules[2].power=7;
+	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,false)&&
+		reg_channels[13].flags==IEEE80211_CHAN_NO_IR&&reg_channels[13].max_power==7);
+	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,true)&&
+		!reg_channels[13].flags&&reg_channels[13].max_power==7&&reg_count==41);
+	domain.rules[2].flags=BIT(9)|BIT(1);
+	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,true)&&
+		reg_channels[13].flags==IEEE80211_CHAN_NO_IR);
+	domain.rules[2].flags=BIT(9)|BIT(3);
+	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,true)&&
+		reg_channels[13].flags==IEEE80211_CHAN_NO_IR);
+	domain.rules[2].flags=BIT(3);
+	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,true)&&
+		reg_channels[13].flags==IEEE80211_CHAN_NO_IR);
+	domain.rules[2].flags=BIT(11);
+	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,true)&&reg_count==33);
+	merged.low5g=5500;
+	domain.rules[2].flags=0;
+	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,false)&&reg_channels[13].center_freq==5500);
+	merged.low5g=5170;
+	domain.rules[2].high=5189,domain.rules[2].bandwidth=10;
+	check(!ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,false)&&reg_count==33);
+	domain.rules[2].high=domain.rules[2].low;
+	check(ath12k_reg_channels(&merged,&domain,reg_channels,&reg_count,false)==EBADMSG&&!reg_count);
+	packet[3]=htole32(1);
+	check(!ath12k_wmi_reg_decode(packet,sizeof(captured_reg),&domain)&&domain.phy==1);
+	check(ath12k_wmi_reg_decode(packet,sizeof(captured_reg)-1,&domain)==EBADMSG&&!domain.valid);
+	packet[0]=htole32(0x3a003);
+	end=tlv(packet,1,0x3aa,regulatory,sizeof(regulatory));
+	end=array(packet,end,nested,n*4);
+	check(ath12k_wmi_reg_decode(packet,end*4-1,&domain)==EBADMSG&&!domain.valid);
+	packet[14]=htole32(2);
+	check(ath12k_wmi_reg_decode(packet,end*4,&domain)==EBADMSG&&!domain.valid&&!domain.count);
+	packet[14]=htole32(1),packet[3]=htole32(3);
+	check(ath12k_wmi_reg_decode(packet,end*4,&domain)==EBADMSG&&!domain.valid);
+	packet[3]=0,packet[14]=htole32(33);
+	check(ath12k_wmi_reg_decode(packet,end*4,&domain)==E2BIG);
+	packet[14]=htole32(1),nested[1]=htole32(2482|(2402U<<16));
+	end=tlv(packet,1,0x3aa,regulatory,sizeof(regulatory));
+	end=array(packet,end,nested,n*4);
+	check(ath12k_wmi_reg_decode(packet,end*4,&domain)==EBADMSG&&!domain.valid&&!domain.count);
+	packet[0]=htole32(0x3a001);
+	end=tlv(packet,1,609,regulatory,56);
+	rule[0]=2402|(2482U<<16),rule[1]=40|(20U<<16),rule[2]=0;
+	n=tlv(nested,0,608,rule,12);
+	rule[0]=5170|(5250U<<16),rule[1]=80|(23U<<16),rule[2]=BIT(1);
+	n=tlv(nested,n,608,rule,12);
+	end=array(packet,end,nested,n*4);
+	check(!ath12k_wmi_reg_decode(packet,end*4,&domain)&&domain.valid&&domain.count==2);
+	check(domain.rules[1].low==5170&&domain.rules[1].flags==BIT(1));
+	check(ath12k_wmi_reg_decode(packet,end*4-1,&domain)==EBADMSG&&!domain.valid);
+	packet[1]=htole32((609U<<16)|52);
+	check(ath12k_wmi_reg_decode(packet,end*4,&domain)==EBADMSG&&!domain.valid);
+	uint32_t echo_cookie=0x210400;
+	uint8_t peer_addr[]={2,1,2,3,4,5};
+	uint8_t peer_ies[]={1,8,0x8c,18,0x98,36,0xb0,72,96,108};
+	check(!ath12k_wmi_peer_create(&control,3,peer_addr)&&control.length==36);
+	check(word(control.data,0)==0x6001&&word(control.data,4)==((97U<<16)|16));
+	check(word(control.data,8)==3&&!memcmp(control.data+12,peer_addr,6));
+	check(word(control.data,24)==((18U<<16)|8)&&word(control.data,28)==((0x3d5U<<16)|4));
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,peer_ies,sizeof(peer_ies)));
+	check(word(control.data,4)==((101U<<16)|244)&&word(control.data,16)==3);
+	check(word(control.data,24)==42&&word(control.data,28)==1&&word(control.data,56)==1);
+	check(word(control.data,76)==8&&word(control.data,252)==((17U<<16)|8));
+	check(!memcmp(control.data+256,(uint8_t[]){12,18,24,36,48,72,96,108},8));
+	check(control.length==304&&word(control.data,268)==((102U<<16)|16));
+	uint8_t secure_ies[]={1,1,0x8c,48,2,1,0};
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,secure_ies,sizeof(secure_ies)));
+	check(word(control.data,28)==5&&word(control.data,32)==0x11);
+	uint8_t wpa_ies[]={1,1,0x8c,221,4,0,0x50,0xf2,1};
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,5180,wpa_ies,sizeof(wpa_ies)));
+	check(word(control.data,28)==21);
+	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,0,0,5180,peer_ies,sizeof(peer_ies))==EINVAL);
+	peer_ies[2]=0x82;
+	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,5180,peer_ies,sizeof(peer_ies))==ENOTSUP);
+	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,2412,peer_ies,3)==EBADMSG);
+	check(!ath12k_wmi_command(&control,ATH12K_WMI_ECHO,ATH12K_WMI_TAG_ECHO,&echo_cookie,1)&&control.length==12);
+	check(word(control.data,0)==0x1d001&&word(control.data,4)==0x00950004&&word(control.data,8)==0x210400);
 	log_info("ath12k WMI self-test: %u checks passed",checks);
 	r=0;
 out:

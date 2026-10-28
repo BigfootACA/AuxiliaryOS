@@ -22,6 +22,8 @@ int ath12k_dp_free(struct ath12k_dp**owner,bool dma_stopped){
 		if((r=ath12k_ring_free(&dp->ring[i],dma_stopped)))return r;
 	if((r=ath12k_packets_free(&dp->rx,dma_stopped)))return r;
 	if((r=ath12k_packets_free(&dp->tx,dma_stopped)))return r;
+	for(unsigned i=0;i<ARRAY_SIZE(dp->reorder);i++)
+		if((r=ath12k_dma_free(dev,&dp->reorder[i])))return r;
 	if(dp->banks)for(unsigned i=0;i<dp->num_banks;i++)
 		if((r=ath12k_dma_free(dev,&dp->banks[i])))return r;
 	if((r=dma_cleanup_failed_coherent(dev)))return r;
@@ -29,6 +31,26 @@ int ath12k_dp_free(struct ath12k_dp**owner,bool dma_stopped){
 	free(dp->tx_owner);
 	*owner=NULL;
 	free(dp);
+	return 0;
+}
+
+int ath12k_dp_reorder(struct ath12k_dp*dp,dma_addr_t*address){
+	struct ath12k_dma_buf*b;
+	uint32_t*words;
+	int r;
+	if(!dp||!address)return EINVAL;
+	if(!dp->ready)return ENOTCONN;
+	if(dp->num_reorder>=ARRAY_SIZE(dp->reorder))return ENOSPC;
+	b=&dp->reorder[dp->num_reorder];
+	if((r=ath12k_dma_alloc(pci_dma_device(dp->ar->pdev),b,128)))return r;
+	/* Retain every published queue until endpoint DMA has stopped. */
+	dp->num_reorder++;
+	if((b->dma&127)||b->dma>>40)return ERANGE;
+	words=b->cpu;
+	words[0]=htole32(0xddbeef84),words[1]=htole32(16);
+	words[2]=htole32(BIT(0)|BIT(1)|(3U<<5)|BIT(8)|BIT(27));
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	*address=b->dma;
 	return 0;
 }
 

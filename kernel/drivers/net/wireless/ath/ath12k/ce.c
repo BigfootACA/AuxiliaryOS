@@ -150,10 +150,21 @@ int ath12k_ce_poll(struct ath12k_transport*t){
 			if(r)return r;
 			bytes=le32toh(desc[0])>>16;
 			r=ath12k_ring_reap(&p->rx,&index);
+			bool diagnostic=t->diagnostic&&t->raw_ce<64;
+			if(diagnostic){
+				t->raw_ce++;
+				dev_info(pci_dma_device(t->ar->pdev),"ath12k raw CE %u: status index %u desc %08x/%08x/%08x/%08x reap %d",
+					i,status_index,le32toh(desc[0]),le32toh(desc[1]),le32toh(desc[2]),le32toh(desc[3]),r);
+				dev_info(pci_dma_device(t->ar->pdev),"ath12k raw CE %u: RX posted %u reaped %u consumed %u status %u produced %u cookie %x",
+					i,p->rx.position,p->rx.reaped,le32toh(__atomic_load_n((uint32_t*)p->rx.remote.cpu,__ATOMIC_ACQUIRE)),
+					p->status.position,le32toh(__atomic_load_n((uint32_t*)p->status.remote.cpu,__ATOMIC_ACQUIRE)),t->probe_cookie);
+			}
 			if(r==EAGAIN)break;
 			if(r)return r;
 			if(!bytes||bytes>p->rxbuf[index].size)return EBADMSG;
 			r=ath12k_htc_receive(t,p->rxbuf[index].cpu,bytes);
+			if(diagnostic)dev_info(pci_dma_device(t->ar->pdev),"ath12k raw CE %u: buffer %u length %u dispatch %d pending %u cookie %x",
+				i,index,bytes,r,t->command_pending,t->probe_cookie);
 			if(r)return r;
 			desc[0]&=htole32(0xffff);
 			if((r=ath12k_ring_advance(&p->status)))return r;

@@ -74,8 +74,10 @@ Packet storage uses coherent banks and20-bit descriptor cookies containing
 a slot index and generation. Lookup checks the exact live cookie and DMA
 address; reserved/published/completed states prevent premature reuse. Reused
 storage is cleared, and publication retains the pool until endpoint reset.
-The matching profile reserves512 RX buffers of2048 bytes; posting and
-packet processing remain separate dependencies.
+RX pools cover the shared refill ring and per-MAC rings, rounded up to a
+power of two for native cookies (8192/16384 buffers of2048 bytes). Linux
+dp_rx.c237-244 fills the shared ring at startup; firmware draining that
+ring does not complete packets or release their storage for reuse.
 
 RX descriptor geometry follows wifi7/hal_rx_desc.h and the matching HAL
 accessors. The decoder checks completion, tags, errors, lengths and padding
@@ -88,13 +90,64 @@ Errors after ownership retirement require reset before another refill.
 
 TX follows wifi7/hal_tx.c and dp_tx.c. Coherent packet slots retain both
 MSDU extension and payload until a validated WBM completion; source TP
-alone cannot release storage. RAW/open frames carry the aligned HTT
-metadata used in Ethernet mode. The descriptor preserves40-bit addresses.
+alone cannot release storage. RAW frames use the software-crypto extension
+override without firmware reinjection or Ethernet-mode HTT metadata.
+The descriptor preserves40-bit addresses.
 TQM acknowledgments/removals and firmware completions have separate counts.
 RX uses the same HAL cipher enum: OPEN is7, WEP40 is0. A decrypted flag
 requires valid encryption metadata and a supported non-OPEN cipher.
 
 Management command/TLV layouts follow wmi.h and wmi.c: VDEV creation/start,
 legacy channel descriptions, scan requests/lists and management DMA TX/RX.
+RSN/WPA peer flags follow wmi.c ath12k_wmi_copy_peer_flags with host crypto;
+AUTH remains set and NEED_PTK/NEED_GTK reflect the advertised security IEs.
+Legacy association sends HE-MU mode zero before peer association, then VDEV up;
+SMPS and BA negotiation are absent without negotiated HT/QoS. Keys stay in
+common mac80211 software CCMP; no WMI install-key command is sent.
 All serializers bound the output, and event extraction validates every TLV
 and rejects duplicate fixed records or out-of-range frame lengths.
+
+Firmware regulatory events follow wmi.h4416-4490 and wmi.c5899-6150.
+Legacy event/rule layouts follow mainline ath11k/wmi.h4532-4554 and
+wmi.c5287-5390; both WMI generations retain the same band rules.
+Scan channel lists preserve the reference legacy array length (channel bytes
+minus one TLV header), wmi.c2923-2929; all channel bytes remain in the command.
+Native STA registration intersects these rules with MAC/PHY capabilities.
+VDEV setup, hardware scans and management events reuse native mac80211,
+cfg80211 and their ipcbus service. Data/peer integration remains pending.
+Firmware-managed monitor status rings follow dp_rx.c1669-1681/1744-1765,
+wifi7/hal_wcn7850.c150-157 and dp_htt.c752-762. They remain empty without
+a monitor interface; their DMA ownership follows other shared rings.
+HTT MSI fields follow dp.c133-225 and wifi7/hw.c298-329: normal RX MAC
+and error rings have no MSI group; only monitor status rings request MSI.
+PDEV hardware-mode response uses tag518 (wmi.h1744), after the intervening
+MAC/antenna command tags. Golden fields also checked against live Linux.
+Diagnostic WMI echo uses ath12k wmi.h583/848/1276/1375 IDs/tags and the
+ath10k TLV codec in wmi-tlv.c4081-4105, wmi.h3651-3657. Unique cookies
+bracket HTT version, ring/filter submissions and initial RX buffer posting.
+WCN7850 target reset follows pci.c184-315/1439-1465 and mhi.c21-63;
+the hot-reset register comes from wifi7/hal_wcn7850.c258. Checked warm
+entry/vector clearing and SoC/MHI reset precede firmware DMA publication.
+
+Opt-in SRING statistics use dp_htt.h1455-1471 and dp_htt.c1133-1175,
+debugfs_htt_stats.h38-124/1176-1199 and dp_htt.c149-184 from the pinned
+Linux reference. Only explicit diagnostic callers may request them;
+version3 alone does not prove firmware SRNG_INFO support. Synthetic
+fixtures are ABI examples, not captured firmware cursor observations.
+Native legacy STA integration follows wmi.c peer create/assoc/VDEV up and
+dp_rx.c raw undecapsulation. Software CCMP remains in common mac80211.
+Non-QoS REO queues follow wifi7/hal_rx.c and remain allocated until DMA stop;
+sixteen connection attempts are bounded until REO cache retirement is ported.
+Single-pdev band merging and logical pdev0 follow wmi.c465-584/4878-4893;
+per-band HAL channel bounds follow mac.c14171/14235-14410. MAC frequency
+bounds describe individual firmware MACs and do not bound the merged radio.
+Firmware regulatory rules and NO_IR remain a separate mandatory intersection.
+Explicit country requests follow reg.c48-126 and wmi.c3432-3466: current-country
+command0x3a001/tag607, logical pdev and zero-padded alpha2. Hardware support
+is match data from wifi7/hw.c. No country is inferred from observed Linux state.
+Runtime firmware revisions republish scan channels and common regulatory state;
+failed-country events retain applied rules, while timeouts remain blocked.
+DFS and firmware NO_IR stay passive. Indoor-only restrictions follow the generic
+explicit environment declaration; all remaining firmware flags are unchanged.
+Management events from firmware pdevs route to the single logical radio as in
+mac.c848-858; event pdev numbering is separate from logical VDEV ownership.

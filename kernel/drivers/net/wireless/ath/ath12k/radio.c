@@ -1,0 +1,502 @@
+/* SPDX-License-Identifier: BSD-3-Clause-Clear */
+#include<defines.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+#include<endian.h>
+#include<kernel/core/log.h>
+#include<kernel/net/mac80211.h>
+#include<kernel/time/timer.h>
+#include"pci.h"
+#include"transport.h"
+#include"wmi-control.h"
+#include"radio.h"
+#include"dp.h"
+
+struct ath12k_radio{
+	struct ath12k_pci*ar;
+	struct ieee80211_hw*hw;
+	const char*stage;
+	workqueue*queue;
+	delayed_work work;
+	struct ieee80211_channel channels[64];
+	struct ath12k_wmi_radio_caps radio;
+	unsigned pdev,phy,lmac,chains,frequency,num_channels,scan_id;
+	uint64_t deadline,scan_cookie,scan_deadline,management_rx,data_rx;
+	uint64_t reg_generation,reg_deadline;
+	struct ath12k_peer_map peer;
+	bool peer_created,up,assoc_confirm,indoor;
+	bool created,started,registered,stopping,failed,described,checked;
+};
+
+static uint32_t get32(const void*data){
+	uint32_t value;
+	memcpy(&value,data,4);
+	return le32toh(value);
+}
+
+static __attribute__((noinline)) int fixed(struct ath12k_radio*r,unsigned id,unsigned tag,
+	const uint32_t*words,unsigned count,const struct ath12k_wmi_expect*reply){
+	struct ath12k_wmi_command command;
+	int error=ath12k_wmi_command(&command,id,tag,words,count);
+	return error?:ath12k_transport_command(r->ar,&command,reply);
+}
+
+static int parameter(struct ath12k_radio*r,unsigned id,unsigned value){
+	uint32_t words[]={0,id,value};
+	return fixed(r,ATH12K_WMI_VDEV_PARAM,ATH12K_WMI_TAG_VDEV_PARAM,words,3,NULL);
+}
+
+static int start(struct ieee80211_hw*hw){
+	struct ath12k_radio*r=hw->priv;
+	return ath12k_transport_ready(r->ar)?0:ENOTCONN;
+}
+
+static void stop(struct ieee80211_hw*hw){(void)hw;}
+
+static int add_interface(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
+	struct ath12k_radio*r=hw->priv;
+	struct ath12k_wmi_command command;
+	int error;
+	if(r->created)return EBUSY;
+	r->stage="VDEV create";
+	if((error=ath12k_wmi_vdev_create(&command,0,r->pdev,r->chains,vif->addr)))return error;
+	if((error=ath12k_transport_command(r->ar,&command,NULL)))return error;
+	r->created=true;
+	r->stage="VDEV parameters";
+	if((error=parameter(r,48,0))||(error=parameter(r,91,0))||
+		(error=parameter(r,34,r->chains))){
+		uint32_t id=0;
+		fixed(r,ATH12K_WMI_VDEV_DELETE,ATH12K_WMI_TAG_VDEV_DELETE,&id,1,NULL);
+		r->created=false;
+		return error;
+	}
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k STA VDEV created on pdev %u PHY %u",r->pdev,r->phy);
+	return 0;
+}
+
+static void remove_interface(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
+	struct ath12k_radio*r=hw->priv;
+	uint32_t words[]={0};
+	int error=0;
+	if(r->up){
+		error=fixed(r,ATH12K_WMI_VDEV_DOWN,ATH12K_WMI_TAG_VDEV_DOWN,words,1,NULL);
+		if(!error)r->up=false;
+	}
+	if(!error&&r->peer_created){
+		error=ath12k_transport_peer(r->ar,0,r->peer.address,false,&r->peer);
+		if(!error)r->peer_created=false;
+	}
+	(void)vif;
+	if(!error&&r->started){
+		struct ath12k_wmi_expect reply={.event=0x5002,.tag=ATH12K_WMI_TAG_VDEV_STOPPED,
+			.status_offset=UINT_MAX,.minimum=4};
+		error=fixed(r,ATH12K_WMI_VDEV_STOP,ATH12K_WMI_TAG_VDEV_STOP,words,1,&reply);
+	}
+	if(!error&&r->created)error=fixed(r,ATH12K_WMI_VDEV_DELETE,ATH12K_WMI_TAG_VDEV_DELETE,words,1,NULL);
+	if(error&&error!=ENOTCONN)dev_info(r->ar->mhi.cntrl_dev,"ath12k VDEV removal: %s",strerror(error));
+	r->created=false,r->started=false,r->frequency=0;
+}
+
+static int config(struct ieee80211_hw*hw,uint32_t frequency){
+	struct ath12k_radio*r=hw->priv;
+	const struct ieee80211_channel*c=ieee80211_get_channel(hw->wiphy,frequency);
+	struct ath12k_wmi_command command;
+	struct ath12k_wmi_channel channel={.frequency=frequency};
+	struct ath12k_wmi_expect reply={.event=0x5001,.tag=ATH12K_WMI_TAG_VDEV_STARTED,
+		.status_offset=12,.minimum=40};
+	int error;
+	if(!r->created||!c||c->flags&IEEE80211_CHAN_DISABLED)return EINVAL;
+	if(r->started&&r->frequency==frequency)return 0;
+	channel.power=c->max_power,channel.passive=c->flags&IEEE80211_CHAN_NO_IR;
+	if((error=ath12k_wmi_vdev_start(&command,0,&channel,r->chains,r->started)))return error;
+	if((error=ath12k_transport_command(r->ar,&command,&reply)))return error;
+	r->started=true,r->frequency=frequency;
+	return ath12k_transport_tx_bank(r->ar,0);
+}
+
+static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
+	struct ath12k_radio*r=hw->priv;
+	uint64_t dma;
+	uint32_t words[9]={0};
+	int error;
+	if(r->peer_created)return !memcmp(r->peer.address,vif->bssid,6)?0:EBUSY;
+	if((error=ath12k_transport_peer(r->ar,0,vif->bssid,true,&r->peer)))return error;
+	r->peer_created=true;
+	if((error=ath12k_transport_reorder(r->ar,&dma)))goto fail;
+	memcpy(words+1,vif->bssid,6);
+	words[1]=le32toh(words[1]),words[2]=le32toh(words[2]);
+	words[3]=16,words[4]=dma,words[5]=dma>>32,words[6]=16,words[7]=1,words[8]=1;
+	if((error=fixed(r,ATH12K_WMI_PEER_REORDER,ATH12K_WMI_TAG_REORDER,words,ARRAY_SIZE(words),NULL)))goto fail;
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k peer mapped: id %u AST %u hash %u, legacy RX queue ready",
+		r->peer.id,r->peer.ast,r->peer.hash);
+	return 0;
+fail:
+	if(!ath12k_transport_peer(r->ar,0,r->peer.address,false,&r->peer))r->peer_created=false;
+	return error;
+}
+
+static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
+	struct ath12k_radio*r=hw->priv;
+	struct ath12k_wmi_command command;
+	struct ath12k_wmi_expect reply={.event=0x6006,.tag=434,.status_offset=UINT_MAX,.minimum=12};
+	uint32_t words[8]={0};
+	int error=0;
+	if(!vif->assoc){
+		if(r->up){
+			error=fixed(r,ATH12K_WMI_VDEV_DOWN,ATH12K_WMI_TAG_VDEV_DOWN,words,1,NULL);
+			if(!error)r->up=false;
+		}
+		if(!error&&r->peer_created){
+			error=ath12k_transport_peer(r->ar,0,r->peer.address,false,&r->peer);
+			if(!error)r->peer_created=false;
+		}
+		return error;
+	}
+	if(!r->peer_created||!r->peer.mapped||!r->started||memcmp(vif->bssid,r->peer.address,6))return ENOTCONN;
+	if(r->up)return 0;
+	r->stage="peer association";
+	const struct cfg80211_bss*bss=&vif->wdev->bss;
+	if((error=parameter(r,0x8002,0)))goto fail;
+	if((error=ath12k_wmi_peer_assoc(&command,0,vif->bssid,vif->aid,1|(vif->wdev->privacy?0x10:0),
+		bss->freq,bss->ies,bss->ie_len)))goto fail;
+	if((error=ath12k_transport_command(r->ar,&command,r->assoc_confirm?&reply:NULL)))goto fail;
+	words[1]=vif->aid;
+	memcpy(words+2,vif->bssid,6);
+	words[2]=le32toh(words[2]),words[3]=le32toh(words[3]);
+	r->stage="VDEV up";
+	if((error=fixed(r,ATH12K_WMI_VDEV_UP,ATH12K_WMI_TAG_VDEV_UP,words,8,NULL)))goto fail;
+	r->up=true;
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k native association ready: AID %u frequency %u confirm %u",
+		vif->aid,r->frequency,r->assoc_confirm);
+	return 0;
+fail:
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k %s failed: %s",r->stage,strerror(error));
+	return error;
+}
+
+static int transmit(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_buff*skb){
+	struct ath12k_radio*r=hw->priv;
+	int error=EOPNOTSUPP;
+	if(hw->wiphy->reg_pending){kfree_skb(skb);return EBUSY;}
+	if(skb->len>=24&&!(get32(skb->data)&0x0c))
+		error=ath12k_transport_mgmt(r->ar,0,r->frequency,skb->data,skb->len);
+	else if(skb->len>=24&&(get32(skb->data)&0xfc)==8&&vif->assoc&&r->up&&r->peer.mapped){
+		struct ath12k_tx_request request={.raw=true,
+			.cipher=(get32(skb->data)&IEEE80211_FCTL_PROTECTED)?7:0,
+			.pdev=r->pdev,.lmac=r->lmac,.tid=16,
+			.ast=r->peer.ast,.hash=r->peer.hash&15};
+		error=ath12k_transport_tx(r->ar,&request,skb->data,skb->len);
+	}
+	kfree_skb(skb);
+	return error;
+}
+
+static int scan(struct ieee80211_hw*hw,struct cfg80211_scan_request*request){
+	struct ath12k_radio*r=hw->priv;
+	struct ath12k_wmi_command command;
+	unsigned id=0xa000|((r->scan_id+1)&0xfff);
+	int error;
+	if(!r->created)return ENETDOWN;
+	if(r->scan_cookie)return EBUSY;
+	if((error=ath12k_wmi_scan_start(&command,0,id,request->freqs,request->n_channels,
+		request->ssid,request->ssid_len,request->active)))return error;
+	r->scan_id=id,r->scan_cookie=request->cookie,r->scan_deadline=timer_read_milliseconds()+25000;
+	error=ath12k_transport_command(r->ar,&command,NULL);
+	if(error)r->scan_cookie=0;
+	return error;
+}
+
+static void cancel_scan(struct ieee80211_hw*hw){
+	struct ath12k_radio*r=hw->priv;
+	uint32_t words[]={0xa001,r->scan_id,0,0,r->pdev};
+	if(!r->scan_cookie)return;
+	fixed(r,ATH12K_WMI_SCAN_STOP,ATH12K_WMI_TAG_SCAN_STOP,words,5,NULL);
+	r->scan_cookie=0;
+}
+
+static int set_country(struct ieee80211_hw*hw,const uint8_t alpha2[2]){
+	struct ath12k_radio*r=hw->priv;
+	struct ath12k_wmi_reg_domain domain;
+	struct ath12k_wmi_command command;
+	int error;
+	if(!r->ar->hw->current_cc)return EOPNOTSUPP;
+	if((error=ath12k_transport_regulatory(r->ar,r->phy,&domain)))return error;
+	if(domain.generation!=r->reg_generation)return EAGAIN;
+	if((error=ath12k_wmi_set_country(&command,r->pdev,alpha2)))return error;
+	r->reg_deadline=timer_read_milliseconds()+5000;
+	error=ath12k_transport_command(r->ar,&command,NULL);
+	if(error){
+		/* A transport failure leaves firmware application uncertain. */
+		memcpy(hw->wiphy->requested_country,alpha2,2);
+		hw->wiphy->reg_requested=true,hw->wiphy->reg_pending=true,hw->wiphy->reg_status=error;
+		cfg80211_update_state(hw->wiphy->wdev);
+	}
+	return error;
+}
+
+static int set_indoor(struct ieee80211_hw*hw,bool indoor){
+	struct ath12k_radio*r=hw->priv;
+	struct ath12k_wmi_reg_domain domain;
+	int error=ath12k_transport_regulatory(r->ar,r->phy,&domain);
+	(void)indoor;
+	if(error)return error;
+	return domain.status?EREMOTEIO:domain.generation==r->reg_generation?0:EAGAIN;
+}
+
+static const struct ieee80211_ops operations={
+	.start=start,.stop=stop,.add_interface=add_interface,.remove_interface=remove_interface,
+	.config=config,.tx=transmit,.hw_scan=scan,.cancel_hw_scan=cancel_scan,
+	.prepare_peer=prepare_peer,.bss_info_changed=bss_changed,
+	.set_country=set_country,.set_indoor=set_indoor,
+};
+
+static void receive(void*context,const struct ath12k_rx_info*info){
+	struct ath12k_radio*r=context;
+	struct sk_buff*skb;
+	if(r->data_rx++<8)dev_info(r->ar->mhi.cntrl_dev,
+		"ath12k data RX: length %u format %u cipher %u encrypted %u decrypted %u first %u last %u",
+		info->length,info->format,info->cipher,info->encrypted,info->decrypted,info->first,info->last);
+	if(__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE)||info->format||
+		!info->first||!info->last||info->decrypted||info->length<28||info->length>1800)return;
+	if(!(skb=alloc_skb(info->length-4,0)))return;
+	skb_put_data(skb,info->data,info->length-4);
+	memset(skb->cb,0,sizeof(skb->cb));
+	*IEEE80211_SKB_RXCB(skb)=(struct ieee80211_rx_status){.freq=info->frequency,
+		.signal=((int)info->rssi-95)*100};
+	ieee80211_rx_irqsafe(r->hw,skb);
+}
+
+static int register_radio(struct ath12k_radio*r){
+	struct ath12k_wmi_caps*caps=zalloc(sizeof(*caps));
+	struct ath12k_wmi_reg_domain domain;
+	struct ath12k_wmi_command*command=zalloc(sizeof(*command));
+	struct ath12k_wmi_channel channels[64];
+	struct ath12k_wmi_radio_caps radio;
+	int error=ENOMEM;
+	if(!caps||!command)goto out;
+	if((error=ath12k_transport_caps(r->ar,caps)))goto out;
+	if((error=ath12k_wmi_select_radio(caps,r->ar->hw->single_pdev,&radio)))goto out;
+	r->radio=radio;
+	r->pdev=radio.pdev,r->phy=radio.phy,r->lmac=radio.lmac;
+	r->chains=MIN(caps->service.rf_chains,2U);
+	r->assoc_confirm=ath12k_wmi_service_supported(caps,79);
+	if(!r->described){
+		for(unsigned i=0;i<caps->num_mac;i++){
+			const struct ath12k_wmi_mac_phy*m=&caps->mac[i];
+			dev_info(r->ar->mhi.cntrl_dev,"ath12k MAC bounds: mode %u PHY %u pdev %u lmac %u bands %x, 2G %u-%u 5G %u-%u",
+				m->mode,m->phy,m->pdev,m->lmac,m->bands,m->low2g,m->high2g,m->low5g,m->high5g);
+		}
+		for(unsigned i=0;i<caps->num_reg;i++){
+			const struct ath12k_wmi_reg_phy*p=&caps->reg[i];
+			dev_info(r->ar->mhi.cntrl_dev,"ath12k HAL bounds: PHY %u 2G %u-%u 5G %u-%u",
+				p->phy,p->low2g,p->high2g,p->low5g,p->high5g);
+		}
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k selected native PHY %u pdev %u lmac %u bands 0x%x",
+			r->phy,r->pdev,r->lmac,radio.bands);
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k native band bounds: 2G PHY %u %u-%u 5G PHY %u %u-%u",
+			radio.phy2g,radio.low2g,radio.high2g,radio.phy5g,radio.low5g,radio.high5g);
+		r->described=true;
+	}
+	r->stage="regulatory rules";
+	if((error=ath12k_transport_regulatory(r->ar,r->phy,&domain)))goto out;
+	for(unsigned i=0;i<domain.count;i++){
+		const struct ath12k_wmi_rule*p=&domain.rules[i];
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k native rule: PHY %u %u-%u BW %u power %u flags %x",
+			r->phy,p->low,p->high,p->bandwidth,p->power,p->flags);
+	}
+	if((error=ath12k_reg_channels(&radio,&domain,r->channels,&r->num_channels,false)))goto out;
+	if(!r->num_channels){error=ENODEV;goto out;}
+	if(!r->checked){
+		uint32_t cookie=0x210400;
+		struct ath12k_wmi_expect reply={.event=ATH12K_WMI_ECHO,.tag=ATH12K_WMI_TAG_ECHO_EVENT,
+			.id=cookie,.status_offset=UINT_MAX,.minimum=4};
+		r->stage="post-HTT firmware response";
+		if((error=ath12k_wmi_command(command,ATH12K_WMI_ECHO,ATH12K_WMI_TAG_ECHO,&cookie,1)))goto out;
+		if((error=ath12k_transport_command(r->ar,command,&reply)))goto out;
+		r->checked=true;
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k post-HTT firmware response received");
+	}
+	for(unsigned i=0;i<r->num_channels;i++)channels[i]=(struct ath12k_wmi_channel){
+		.frequency=r->channels[i].center_freq,.power=r->channels[i].max_power,
+		.passive=r->channels[i].flags&IEEE80211_CHAN_NO_IR,
+	};
+	if((error=ath12k_wmi_scan_channels(command,r->pdev,channels,r->num_channels)))goto out;
+	r->stage="scan channel list";
+	if((error=ath12k_transport_command(r->ar,command,NULL)))goto out;
+	if((error=ath12k_transport_reg_applied(r->ar,r->phy,domain.generation)))goto out;
+	r->hw->wiphy->channels=r->channels,r->hw->wiphy->n_channels=r->num_channels;
+	memcpy(r->hw->wiphy->country,domain.country,2);
+	memcpy(r->hw->wiphy->requested_country,domain.country,2);
+	r->reg_generation=domain.generation,r->hw->wiphy->reg_generation=1;
+	r->hw->wiphy->auth_types=1;
+	memcpy(r->hw->wiphy->perm_addr,caps->address,6);
+	r->stage="MAC registration";
+	if((error=ath12k_transport_rx(r->ar,receive,r)))goto out;
+	error=ieee80211_register_hw(r->hw);
+	if(!error){
+		r->registered=true;
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k native radio: %u channels, country %c%c",
+			r->num_channels,domain.country[0],domain.country[1]);
+	}
+out:
+	free(command),free(caps);
+	return error;
+}
+
+static int update_regulatory(struct ath12k_radio*r){
+	struct wiphy*p=r->hw->wiphy;
+	struct ath12k_wmi_reg_domain domain,*latest=NULL;
+	struct ieee80211_channel channels[64];
+	struct ath12k_wmi_channel list[64];
+	struct ath12k_wmi_command*command=NULL;
+	unsigned count;
+	int error;
+	mutex_lock_uninterruptible(&p->lock);
+	error=ath12k_transport_regulatory(r->ar,r->phy,&domain);
+	if(error)goto out;
+	if(domain.generation==r->reg_generation&&r->indoor==p->indoor){
+		if(r->reg_deadline&&timer_read_milliseconds()>=r->reg_deadline){
+			r->reg_deadline=0;
+			cfg80211_regulatory_timeout(p);
+			dev_info(r->ar->mhi.cntrl_dev,"ath12k country response timed out; radio remains blocked");
+		}
+		goto out;
+	}
+	if(domain.status){
+		if((error=ath12k_transport_reg_applied(r->ar,r->phy,domain.generation)))goto out;
+		r->reg_generation=domain.generation;
+		if(r->reg_deadline||p->reg_status==ETIMEDOUT){
+			r->reg_deadline=0;
+			cfg80211_regulatory_done(p,EREMOTEIO);
+		}
+		goto out;
+	}
+	cfg80211_regulatory_block(p);
+	if((error=ath12k_reg_channels(&r->radio,&domain,channels,&count,p->indoor)))goto out;
+	if(!count){error=EACCES;goto out;}
+	command=zalloc(sizeof(*command)),latest=zalloc(sizeof(*latest));
+	if(!command||!latest){error=ENOMEM;goto out;}
+	for(unsigned i=0;i<count;i++)list[i]=(struct ath12k_wmi_channel){
+		.frequency=channels[i].center_freq,.power=channels[i].max_power,
+		.passive=channels[i].flags&IEEE80211_CHAN_NO_IR,
+	};
+	if((error=ath12k_wmi_scan_channels(command,r->pdev,list,count)))goto out;
+	if((error=ath12k_transport_command(r->ar,command,NULL)))goto out;
+	if((error=ath12k_transport_regulatory(r->ar,r->phy,latest)))goto out;
+	if(latest->generation!=domain.generation)goto out;
+	if((error=cfg80211_regulatory_update(p,channels,count,domain.country)))goto out;
+	if((error=ath12k_transport_reg_applied(r->ar,r->phy,domain.generation))){
+		if(error==EAGAIN){p->reg_pending=true;cfg80211_update_state(p->wdev);error=0;}
+		goto out;
+	}
+	r->reg_generation=domain.generation,r->indoor=p->indoor;
+	if(!p->reg_requested)r->reg_deadline=0;
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k runtime regulatory update: country %c%c, %u channels, generation %llu",
+		domain.country[0],domain.country[1],count,(unsigned long long)domain.generation);
+out:
+	if(error){p->reg_pending=true,p->reg_status=error;cfg80211_update_state(p->wdev);}
+	free(command),free(latest);
+	mutex_unlock(&p->lock);
+	return error;
+}
+
+static int event(struct ath12k_radio*r,const struct sk_buff*skb){
+	unsigned id=skb->len>=4?get32(skb->data)&0xffffff:0;
+	int error;
+	if(id==0x7001){
+		struct ath12k_wmi_mgmt_rx frame;
+		struct sk_buff*rx;
+		if((error=ath12k_wmi_mgmt_decode(skb->data,skb->len,&frame)))return error;
+		if(!r->ar->hw->single_pdev&&frame.pdev!=r->pdev)return 0;
+		unsigned type=get32(frame.data)&0xfc;
+		if(r->up&&(type==0xa0||type==0xc0)&&frame.length>=26)
+			dev_info(r->ar->mhi.cntrl_dev,"ath12k disconnect RX: subtype %x reason %u",
+				type,get32(frame.data+22)>>16);
+		if(!(rx=alloc_skb(frame.length,0)))return ENOMEM;
+		skb_put_data(rx,frame.data,frame.length);
+		memset(rx->cb,0,sizeof(rx->cb));
+		*IEEE80211_SKB_RXCB(rx)=(struct ieee80211_rx_status){.freq=frame.frequency,.signal=frame.signal*100};
+		ieee80211_rx_irqsafe(r->hw,rx),r->management_rx++;
+	}else if(id==0x3001){
+		const void*data;
+		size_t bytes;
+		uint64_t cookie=0;
+		bool aborted=false;
+		if((error=ath12k_wmi_find(skb->data,skb->len,ATH12K_WMI_TAG_SCAN,&data,&bytes)))return error;
+		if(bytes<28)return EBADMSG;
+		mutex_lock_uninterruptible(&r->hw->wiphy->lock);
+		if(r->scan_cookie&&!get32(data+20)&&get32(data+12)==0xa001&&get32(data+16)==r->scan_id&&
+			(get32(data)&(BIT(1)|BIT(4)|BIT(5)|BIT(6)))){
+			cookie=r->scan_cookie;
+			r->scan_cookie=0;
+			aborted=get32(data+4)!=0||!(get32(data)&BIT(1));
+		}
+		mutex_unlock(&r->hw->wiphy->lock);
+		if(cookie)ieee80211_scan_completed(r->hw,cookie,aborted);
+	}
+	return 0;
+}
+
+static void radio_work(work_struct*work){
+	struct ath12k_radio*r=container_of(to_delayed_work(work),struct ath12k_radio,work);
+	struct sk_buff*skb;
+	unsigned service;
+	uint64_t cookie=0;
+	int error;
+	if(__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE))return;
+	if(!r->registered){
+		error=register_radio(r);
+		if(error==EAGAIN&&!strcmp(r->stage,"regulatory rules")&&
+			timer_read_milliseconds()<r->deadline)goto again;
+		if(error)goto fail;
+	}
+	for(unsigned i=0;i<64;i++){
+		error=ath12k_transport_receive(r->ar,&service,&skb);
+		if(error==EAGAIN)break;
+		if(error)goto fail;
+		error=service==0x100?event(r,skb):0;
+		kfree_skb(skb);
+		if(error&&error!=EBADMSG)goto fail;
+	}
+	r->stage="runtime regulatory update";
+	if((error=update_regulatory(r)))goto fail;
+	mutex_lock_uninterruptible(&r->hw->wiphy->lock);
+	if(r->scan_cookie&&timer_read_milliseconds()>=r->scan_deadline){
+		cookie=r->scan_cookie;
+		cancel_scan(r->hw);
+	}
+	mutex_unlock(&r->hw->wiphy->lock);
+	if(cookie)ieee80211_scan_completed(r->hw,cookie,true);
+again:
+	if(!__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE))queue_delayed_work(r->queue,&r->work,10);
+	return;
+fail:
+	dev_error(r->ar->mhi.cntrl_dev,"ath12k native radio failed at %s: %s",r->stage?:"events",strerror(error));
+	__atomic_store_n(&r->failed,true,__ATOMIC_RELEASE);
+}
+
+int ath12k_radio_schedule(struct ath12k_pci*ar){
+	struct ath12k_radio*r;
+	if(ar->radio)return __atomic_load_n(&ar->radio->failed,__ATOMIC_ACQUIRE)?EIO:0;
+	if(!(r=zalloc(sizeof(*r))))return ENOMEM;
+	if(!(r->hw=ieee80211_alloc_hw(0,&operations))){free(r);return ENOMEM;}
+	if(!(r->queue=alloc_ordered_workqueue("ath12k-radio",0))){ieee80211_free_hw(r->hw);free(r);return ENOMEM;}
+	r->ar=ar,r->hw->priv=r,r->deadline=timer_read_milliseconds()+30000;
+	INIT_DELAYED_WORK(&r->work,radio_work);
+	ar->radio=r;
+	queue_delayed_work(r->queue,&r->work,0);
+	return 0;
+}
+
+void ath12k_radio_stop(struct ath12k_pci*ar){
+	struct ath12k_radio*r=ar->radio;
+	if(!r)return;
+	__atomic_store_n(&r->stopping,true,__ATOMIC_RELEASE);
+	cancel_delayed_work_sync(&r->work);
+	ath12k_transport_rx(ar,NULL,NULL);
+	if(r->registered)ieee80211_unregister_hw(r->hw);
+	ieee80211_free_hw(r->hw);
+	destroy_workqueue(r->queue);
+	free(r),ar->radio=NULL;
+}

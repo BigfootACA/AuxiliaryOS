@@ -23,7 +23,7 @@ static int packet_selftest(void){
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
 	check(!dma_set_mask_and_coherent(&dev,(1ULL<<36)-1));
 	check(ath12k_packets_alloc(&ar,3,2048,&pool)==EINVAL&&!pool);
-	check(ath12k_packets_alloc(&ar,8192,2048,&pool)==EINVAL&&!pool);
+	check(ath12k_packets_alloc(&ar,32768,2048,&pool)==EINVAL&&!pool);
 	check(ath12k_packets_alloc(&ar,8,65536,&pool)==EINVAL&&!pool);
 	check(!ath12k_packets_alloc(&ar,8,2048,&pool));
 	check(ath12k_packets_alloc(&ar,8,2048,&pool)==EBUSY);

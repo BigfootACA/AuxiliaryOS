@@ -15,6 +15,7 @@
 #include<kernel/time/timer.h>
 #include"pci.h"
 #include"transport.h"
+#include"radio.h"
 
 #define WINDOW_START 0x80000U
 #define WINDOW_MASK (WINDOW_START-1)
@@ -110,6 +111,7 @@ static bool ath12k_irq(unsigned irq,void*arg){
 static int stop_transport(struct ath12k_pci*ar){
 	int r=ath12k_transport_quiesce(ar,false);
 	if(r&&r!=EBUSY)return r;
+	ath12k_radio_stop(ar);
 	r=ar->mhi.host?mhi_power_down(&ar->mhi):0;
 	if(r)return r;
 	if((r=pci_clear_master_checked(ar->pdev)))return r;
@@ -180,6 +182,7 @@ static void ath12k_work(work_struct*work){
 		ar->stage="CE/HTC";
 		r=ath12k_transport_step(ar,now);
 		if(r&&r!=EAGAIN)goto fail;
+		if(ath12k_transport_ready(ar))if((r=ath12k_radio_schedule(ar)))goto fail;
 	}
 again:
 	device_handoff_mutation_end();
@@ -218,14 +221,18 @@ static int ath12k_probe(pci_dev*pdev,const struct pci_device_id*id){
 	ar->hw=ath12k_hw_params_find(pdev->vendor,pdev->device,2);
 	spinlock_init(&ar->window_lock);
 	if(!ar->hw){r=ENODEV;goto free_ar;}
+	ar->stage="PCI memory enable";
 	if((r=pci_enable_device(pdev)))goto free_ar;
 	ar->bar=pci_iomap(pdev,0),ar->bar_size=pci_resource_len(pdev,0);
 	if(!ar->bar||ar->bar_size<2*WINDOW_START){r=ENODEV;goto disable;}
+	ar->stage="hardware version";
 	if((r=ath12k_pci_read32(ar,0x1b00000,&version)))goto disable;
 	if(!ath12k_hw_params_find(pdev->vendor,pdev->device,(version>>8)&15)){r=ENOTSUP;goto disable;}
 	ar->firmware=(struct ath12k_fw){.dev=pci_dma_device(pdev),.hw=ar->hw,
 		.cnss_dir=ar->hw->cnss_dir,.major=(version>>8)&15};
+	ar->stage="DMA mask";
 	if((r=dma_set_mask_and_coherent(pci_dma_device(pdev),(1ULL<<36)-1)))goto disable;
+	ar->stage="MSI allocation";
 	vectors=pci_alloc_irq_vectors(pdev,16,16,PCI_IRQ_MSI);
 	if(!pdev->irq_mode)vectors=pci_alloc_irq_vectors(pdev,1,1,PCI_IRQ_MSI);
 	if(!pdev->irq_mode||pdev->msi_pending||vectors!=(int)pdev->msi_vectors){
@@ -241,12 +248,15 @@ static int ath12k_probe(pci_dev*pdev,const struct pci_device_id*id){
 	ar->config.event_cfg=ar->events;
 	ar->mhi=(mhi_controller){.cntrl_dev=pci_dma_device(pdev),.reg_len=WINDOW_START,
 		.iova_stop=(1ULL<<36)-1,.timeout_ms=90000,.read_reg=mhi_read,.write_reg=mhi_write,
-		.reset=ath12k_pci_mhi_reset,.priv=ar};
+		.reset=ath12k_pci_mhi_reset,.priv=ar,.rddm_size=ar->hw->rddm_size};
+	ar->stage="MHI registration";
 	if((r=mhi_register_controller(&ar->mhi,&ar->config)))goto free_vectors;
+	ar->stage="workqueue allocation";
 	ar->queue=alloc_ordered_workqueue("ath12k",0);
 	if(!ar->queue){r=errno?:ENOMEM;goto unregister;}
 	INIT_DELAYED_WORK(&ar->work,ath12k_work);
 	ath12k_pci_msi_user(vectors,"MHI",&base,&count);
+	ar->stage="IRQ handlers";
 	for(unsigned i=0;i<(ath12k_radio?(unsigned)vectors:count);i++){
 		int irq=pci_irq_vector(pdev,i);
 		if(irq<0){r=-irq;goto handlers;}
@@ -254,6 +264,7 @@ static int ath12k_probe(pci_dev*pdev,const struct pci_device_id*id){
 		ar->handlers++;
 		irq_enable(irq);
 	}
+	ar->stage="PCIe ASPM disable";
 	if(pdev->pcie_cap){
 		if((r=pci_read_config_word(pdev,pdev->pcie_cap+0x10,&ar->link_control)))goto handlers;
 		ar->aspm_saved=true;
@@ -289,6 +300,8 @@ disable:
 	if(ar->aspm_saved)pci_write_config_word(pdev,pdev->pcie_cap+0x10,ar->link_control);
 	pci_disable_device(pdev);
 free_ar:
+	dev_error(pci_dma_device(pdev),"ath12k probe failed at %s: %s",
+		ar->stage?:"hardware match",strerror(r));
 	free(ar);
 	return r;
 }

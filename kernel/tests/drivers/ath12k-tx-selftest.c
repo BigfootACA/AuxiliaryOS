@@ -34,7 +34,7 @@ static int prepare(struct ath12k_pci*ar,struct ath12k_dp**owner){
 }
 
 static int tx_selftest(void){
-	static uint8_t storage[2176],payload[64];
+	static uint8_t storage[2176],payload[64],eapol[153];
 	uint32_t descriptor[8],raw[8]={0};
 	struct ath12k_packet wire={.cpu=storage,.dma=0x1234567800ULL,.cookie=0xabcde};
 	struct ath12k_tx_request q={.bank=6,.vdev=3,.pdev=2,.lmac=1,.ast=0x12345,.hash=10,.tid=7};
@@ -58,14 +58,21 @@ static int tx_selftest(void){
 	check(word(descriptor,16)==72&&word(descriptor,20)==0x03000271&&word(descriptor,24)==0xa12345);
 	check(!word(descriptor,28)&&!word(storage,0)&&word(storage,24)==0x34567880);
 	check(word(storage,28)==0x00403d12&&!memcmp(storage+128,payload,sizeof(payload)));
-	q.raw=true,q.cipher=7;
+	q.raw=true,q.cipher=0;
 	check(!ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,payload,sizeof(payload),descriptor,sizeof(descriptor)));
-	check(word(descriptor,12)==(0x101dU<<16)&&word(descriptor,16)==(104|BIT(21)));
-	check(word(storage,0)==0x80000100&&!word(storage,28)&&word(storage,56)==0x34567880);
-	check(word(storage,60)==0x00403912);
-	q.cipher=6;
+	check(word(descriptor,12)==(0x1019U<<16)&&word(descriptor,16)==72);
+	check(!word(storage,0)&&word(storage,24)==0x34567880&&word(storage,28)==0x00400112);
+	check(!memcmp(storage+128,payload,sizeof(payload)));
+	memset(eapol,0,sizeof(eapol));
+	eapol[0]=0x08,eapol[1]=0x01,eapol[24]=0xaa,eapol[25]=0xaa,eapol[26]=3;
+	eapol[30]=0x88,eapol[31]=0x8e,eapol[32]=2;
+	q.tid=16;
+	check(!ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,eapol,sizeof(eapol),descriptor,sizeof(descriptor)));
+	check(word(descriptor,16)==72&&word(storage,28)==(sizeof(eapol)<<16|0x0112));
+	check(word(descriptor,20)==0x03000301);
+	q.cipher=7;
 	check(!ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,payload,sizeof(payload),descriptor,sizeof(descriptor)));
-	check(!word(storage,0)&&word(storage,28)==0x00403112&&word(descriptor,16)==(72|BIT(21)));
+	check(!word(storage,0)&&word(storage,28)==0x00403912&&word(descriptor,16)==72);
 	check(ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,payload,23,descriptor,sizeof(descriptor))==EMSGSIZE);
 	check(ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,payload,sizeof(payload),descriptor,31)==EMSGSIZE);
 	check(ath12k_tx_descriptor(&wire,191,&q,5,payload,sizeof(payload),descriptor,sizeof(descriptor))==EMSGSIZE);

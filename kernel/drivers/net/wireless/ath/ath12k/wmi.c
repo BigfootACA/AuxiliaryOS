@@ -158,6 +158,13 @@ static int extended2_tlv(unsigned tag,const void*data,size_t length,void*context
 static int available_tlv(unsigned tag,const void*data,size_t length,void*context){
 	struct parse*p=context;
 	unsigned offset;
+	if(tag==ATH12K_WMI_ARRAY_U32){
+		if(p->bitmap||length<16||(length%4))return EBADMSG;
+		if(length>sizeof(p->caps->services)-256/8)return E2BIG;
+		for(unsigned i=0;i<length/4;i++)p->caps->services[256/32+i]|=get32(data+i*4);
+		p->bitmap=true;
+		return 0;
+	}
 	if(tag!=ATH12K_WMI_TAG_SERVICE_AVAILABLE)return 0;
 	if(p->fixed||length<20)return EBADMSG;
 	offset=get32(data);
@@ -280,6 +287,47 @@ int ath12k_wmi_select_mode(const struct ath12k_wmi_caps*caps,unsigned*mode){
 	}
 	if(found!=phys)return EBADMSG;
 	*mode=selected;
+	return 0;
+}
+
+int ath12k_wmi_select_radio(const struct ath12k_wmi_caps*caps,bool single_pdev,
+	struct ath12k_wmi_radio_caps*radio){
+	struct ath12k_wmi_radio_caps result={0};
+	unsigned mode;
+	int error;
+	if(!caps||!radio)return EINVAL;
+	if((error=ath12k_wmi_select_mode(caps,&mode)))return error;
+	if(caps->num_reg>ARRAY_SIZE(caps->reg))return EINVAL;
+	for(unsigned i=0;i<caps->num_mac;i++){
+		const struct ath12k_wmi_mac_phy*mac=&caps->mac[i];
+		if(mac->mode!=mode)continue;
+		if(!(mac->bands&3))return EBADMSG;
+		if(!result.bands){
+			result.pdev=single_pdev?0:mac->pdev&65535;
+			result.phy=mac->phy,result.lmac=single_pdev?0:mac->lmac;
+		}
+		result.bands|=mac->bands&3;
+		if(mac->bands&1)result.phy2g=mac->phy;
+		if(mac->bands&2)result.phy5g=mac->phy;
+		if(!single_pdev)break;
+	}
+	if(!result.bands)return ENOTSUP;
+	for(unsigned band=1;band<=2;band<<=1){
+		const struct ath12k_wmi_reg_phy*reg=NULL;
+		unsigned phy=band==1?result.phy2g:result.phy5g;
+		if(!(result.bands&band))continue;
+		for(unsigned i=0;i<caps->num_reg;i++)if(caps->reg[i].phy==phy){
+			if(reg)return EBADMSG;
+			reg=&caps->reg[i];
+		}
+		if(!reg)return EBADMSG;
+		unsigned low=band==1?reg->low2g:reg->low5g;
+		unsigned high=band==1?reg->high2g:reg->high5g;
+		if((!low!=!high)||(low&&low>high))return EBADMSG;
+		if(band==1)result.low2g=low,result.high2g=high;
+		else result.low5g=low,result.high5g=high;
+	}
+	*radio=result;
 	return 0;
 }
 
