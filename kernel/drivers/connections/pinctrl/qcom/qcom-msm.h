@@ -121,6 +121,9 @@ struct msm_pinctrl_soc_data{
 	unsigned nfunction_aliases;
 };
 
+extern const struct msm_pinctrl_soc_data qcom_msm8916_pinctrl;
+extern const struct msm_pinctrl_soc_data qcom_msm8998_pinctrl;
+extern const struct msm_pinctrl_soc_data qcom_sdm660_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sdm845_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sdm845_v2_pinctrl;
 extern const struct msm_pinctrl_soc_data qcom_sc7280_pinctrl;

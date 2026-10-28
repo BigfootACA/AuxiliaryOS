@@ -416,6 +416,10 @@ fail:
 
 #endif
 static const of_match msm_pinctrl_of_match[]={
+	OF_MATCH("qcom,msm8916-pinctrl",&qcom_msm8916_pinctrl),
+	OF_MATCH("qcom,msm8998-pinctrl",&qcom_msm8998_pinctrl),
+	OF_MATCH("qcom,sdm660-pinctrl",&qcom_sdm660_pinctrl),
+	OF_MATCH("qcom,sdm630-pinctrl",&qcom_sdm660_pinctrl),
 	OF_MATCH("qcom,sdm845-pinctrl",&qcom_sdm845_pinctrl),
 	OF_MATCH("qcom,sdm845-pinctrl-v2",&qcom_sdm845_v2_pinctrl),
 	OF_MATCH("qcom,sc7280-pinctrl",&qcom_sc7280_pinctrl),

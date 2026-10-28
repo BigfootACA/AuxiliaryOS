@@ -4,6 +4,8 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/memory.h>
 #include<limits.h>
 #include<string.h>
 
@@ -44,6 +46,101 @@ static const struct msm_gpio_wakeirq_map*wake_map(const struct msm_pinctrl_soc_d
 	return NULL;
 }
 
+static int fixture_states(msm_pinctrl*p,of_node*node,unsigned*states){
+	fdt tree=of_node_get_fdt(node);
+	if(fdt_getprop(tree,node->node,"pins",NULL)||fdt_getprop(tree,node->node,"groups",NULL)){
+		int r=msm_apply_dt_leaf(p,node);
+		if(r){
+			log_error("TLMM fixture %s: %s: %d",p->dev->id,fdt_get_name(tree,node->node,NULL),r);
+			return r;
+		}
+		(*states)++;
+	}
+	for(int child=fdt_first_subnode(tree,node->node);child>=0;child=fdt_next_subnode(tree,child)){
+		of_node sub={.fdt=node->fdt,.node=child};
+		int r=fixture_states(p,&sub,states);
+		if(r)return r;
+	}
+	return 0;
+}
+
+static int fixture_controller(fdt tree,int node,of_match*match,unsigned*states){
+	msm_pinctrl*p=zalloc(sizeof(*p));
+	device dev={.id="tlmm-fixture",.of={.fdt=&tree,.node=node}};
+	int r=ENOMEM;
+	if(!p)return r;
+	p->dev=&dev,p->soc=match->data,p->nbases=p->soc->ntiles?:1;
+	if(p->nbases>MSM_TLMM_MAX_TILES){r=EINVAL;goto done;}
+	spinlock_init(&p->lock);
+	for(unsigned tile=0;tile<p->nbases;tile++){
+		uint64_t base,size;
+		int index=p->soc->ntiles?fdt_stringlist_search(tree,node,"reg-names",p->soc->tiles[tile]):0;
+		if(index<0){r=ENODEV;goto done;}
+		if((r=of_address_to_resource(&dev.of,index,&base,&size)))goto done;
+		if(size<=p->soc->reg_base||size-p->soc->reg_base>32U*1024*1024){r=ERANGE;goto done;}
+		p->sizes[tile]=size-p->soc->reg_base;
+		if(!(p->bases[tile]=zalloc(p->sizes[tile]))){r=ENOMEM;goto done;}
+	}
+	for(unsigned i=0;i<p->soc->ngroups;i++){
+		const struct msm_pingroup*g=&p->soc->groups[i];
+		if(!g->grp.npins)continue;
+		if(!msm_reg_fits(p,g,g->ctl_reg)||
+			((g->in_bit>=0||g->out_bit>=0)&&!msm_reg_fits(p,g,g->io_reg))||
+			(msm_irq_capable(g)&&(!msm_reg_fits(p,g,g->intr_cfg_reg)||
+			!msm_reg_fits(p,g,g->intr_status_reg)||!msm_reg_fits(p,g,msm_intr_target_reg(g))))){
+			log_error("TLMM fixture register outside DT resource: %s",g->grp.name);
+			r=ERANGE;
+			goto done;
+		}
+	}
+	if((r=msm_build_derived_functions(p)))goto done;
+	r=fixture_states(p,&dev.of,states);
+done:
+	if(p->derived_functions){
+		for(unsigned i=0;i<p->soc->nfunctions;i++)
+			if(p->derived_functions[i].flags&PINFUNCTION_FLAG_DERIVED)
+				free((void*)p->derived_functions[i].groups);
+		free(p->derived_functions);
+	}
+	for(unsigned tile=0;tile<p->nbases&&tile<MSM_TLMM_MAX_TILES;tile++)free(p->bases[tile]);
+	free(p);
+	return r;
+}
+
+static int fixture_external(void){
+	file*source=NULL;
+	void*data=NULL;
+	size_t size=0;
+	unsigned controllers=0,states=0;
+	int r=file_open(NULL,&source,"/tests/tlmm.dtb",FILE_READ);
+	if(r==ENOENT)return 0;
+	if(r)return r;
+	r=file_read_all(source,&data,&size);
+	file_unref(source);
+	if(r)return r;
+	fdt tree=data;
+	if(size<sizeof(struct fdt_header)||fdt_check_header(tree)||fdt_totalsize(tree)>size){r=EINVAL;goto done;}
+	for(int node=fdt_next_node(tree,-1,NULL);node>=0;node=fdt_next_node(tree,node,NULL)){
+		int count=fdt_stringlist_count(tree,node,"compatible");
+		for(int i=0;i<count;i++){
+			int length;
+			const char*compatible=fdt_stringlist_get(tree,node,"compatible",i,&length);
+			of_match*match=NULL;
+			const driver*drv=driver_find_by_compatible(compatible,length,&match);
+			if(!drv||strcmp(drv->id,"qcom-msm-pinctrl"))continue;
+			if(!match||!match->data){r=ENODEV;goto done;}
+			if((r=fixture_controller(tree,node,match,&states)))goto done;
+			controllers++;
+			break;
+		}
+	}
+	if(!controllers)r=ENODEV;
+	log_info("TLMM external DT: %u controllers, %u states applied, result %d",controllers,states,r);
+done:
+	mm_mem_free(data);
+	return r;
+}
+
 static int qcom_pinctrl_selftest(void){
 	const struct msm_pinctrl_soc_data*sm8650=&qcom_sm8650_pinctrl;
 	const struct msm_pinctrl_soc_data*sm8750=&qcom_sm8750_pinctrl;
@@ -66,6 +163,12 @@ static int qcom_pinctrl_selftest(void){
 			log_error("FAIL: %s",w); \
 		} \
 	}while(0)
+	check(!fixture_external(),"apply supplied Linux DT states to simulated TLMM registers");
+	check(qcom_msm8916_pinctrl.npins==134&&qcom_msm8916_pinctrl.ngpios==122,"describe MSM8916 GPIO and fixed pins");
+	check(qcom_msm8916_pinctrl.groups[0].intr_target_kpss_val==4,"route MSM8916 GPIO interrupts to KPSS");
+	check(qcom_msm8998_pinctrl.npins==154&&qcom_msm8998_pinctrl.ngpios==150,"describe MSM8998 GPIO and fixed pins");
+	check(qcom_msm8998_pinctrl.groups[0].ctl_reg==0x900000,"describe MSM8998 east register window");
+	check(qcom_sdm660_pinctrl.ngpios==114&&qcom_sdm660_pinctrl.ntiles==3,"describe SDM660 named TLMM tiles");
 	check(gpio_layout_valid(&qcom_sm8550_pinctrl,5),"describe SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl,5),"describe downstream SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl_v2,5),"describe v2 downstream SM8550 GPIO output and IRQ fields");

@@ -1,5 +1,8 @@
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-spmi-gpio/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-msm/Makefile
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-msm8916.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-msm8998.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-sdm660.c.o
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sdm845-data/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sc7280-data/Makefile
 include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sc8280xp-data/Makefile
