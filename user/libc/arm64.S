@@ -42,8 +42,8 @@ DECL_ASM_FUNC(__clone)
 	blr x1
 	mov x8, #93
 	svc #0
-0:	wfe
-	b 0b
+	// exit never returns; trap rather than wait for a wake that cannot come
+	brk #0
 1:	ret
 END_ASM_FUNC(__clone)
 

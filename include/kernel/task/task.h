@@ -200,6 +200,12 @@ struct task{
 	bool group_exited;
 	int group_exit_code;
 	int group_exit_signal;
+	/*
+	 * Killed as a thread by execve, which replaces the process it belonged
+	 * to: ending this one must not end that process and must not set its
+	 * group status.
+	 */
+	bool exit_thread_only;
 	int oom_score_adj;
 	int stop_signal;
 	bool stop_reported;

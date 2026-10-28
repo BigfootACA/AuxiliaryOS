@@ -210,7 +210,11 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	task*t=task_current();
 	exec_request request={.path=path,.argv=argv,.envp=envp};
 	if(unlikely(!t||!t->mm||!t->trap_ctx||!path||!path[0]))return -EINVAL;
-	// decided before the image is loaded, so what it is told of its ids is what it gets
+	/*
+	 * Decided before the image is loaded and before its threads end: what it
+	 * is told of its ids is what it gets, and an image run in a process that
+	 * shared its state is not given ids it would not have had.
+	 */
 	request.no_set_id=shares_state(t);
 	if(unlikely((r=exec_image_prepare_request(&request,&image))!=0))goto fail;
 	mm=image.mm;
@@ -231,7 +235,13 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 		free(name);
 		goto fail;
 	}
-	// past the last failure: the new image runs with the ids it is given
+	/*
+	 * Past the last failure: the other threads of this process are in the
+	 * address space it is about to replace and have to be gone before it
+	 * changes, as Linux's de_thread() has it.
+	 */
+	task_exec_kill_threads(t);
+	// the new image runs with the ids it is given, now that the others are gone
 	mm->nondumpable=exec_set_ids(t,&image);
 	sched_lock_acquire();
 	old=t->mm;

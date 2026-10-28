@@ -261,9 +261,72 @@ noreturn void task_exit_group(int code){
 noreturn void task_exit_signal(int sig){
 	task*cur=task_current();
 	PANIC_IF(!cur,"task_exit_signal() called without a current task");
+	// a thread execve ended: only it goes, the process goes on
+	if(cur->exit_thread_only)task_exit_common(128+sig,sig);
 	group_exit_set(cur,128+sig,sig);
 	task_kill_group(cur);
 	task_exit_common(128+sig,sig);
+}
+
+// whether any thread of tgid is still alive, sched_lock held
+static bool exec_group_alive_locked(pid_t tgid,task*self){
+	list*l;
+	if((l=list_first(sched_tasks)))do{
+		container_val(c,l,task,all);
+		if(c==self||c->tgid!=tgid)continue;
+		if(c->state!=TASK_ZOMBIE&&c->state!=TASK_DEAD)return true;
+	}while((l=list_next(l)));
+	return false;
+}
+
+/*
+ * execve replaces a process, so every other thread of it ends first, as
+ * Linux's de_thread() does: they share the address space the new image
+ * replaces, and one left running would go on in the old one. Each is killed
+ * as a thread alone, which is why it does not end the process or set its
+ * status; this waits until they are off their stacks, since a thread still
+ * running in the old address space must not see it change underneath it.
+ */
+void task_exec_kill_threads(task*self){
+	task*group[GROUP_KILL_BATCH];
+	size_t i,n;
+	if(unlikely(!self))return;
+	do{
+		list*l;
+		n=0;
+		sched_lock_acquire();
+		if((l=list_first(sched_tasks)))do{
+			container_val(t,l,task,all);
+			if(t==self||t->tgid!=self->tgid)continue;
+			if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
+			if(!task_get(t))continue;
+			group[n++]=t;
+		}while(n<GROUP_KILL_BATCH&&(l=list_next(l)));
+		sched_lock_release();
+		for(i=0;i<n;i++){
+			sched_lock_acquire();
+			if(group[i]->state!=TASK_ZOMBIE&&group[i]->state!=TASK_DEAD){
+				group[i]->exit_thread_only=true;
+				sched_lock_release();
+				(void)signal_send(group[i],SIGKILL,SI_KERNEL,0);
+			}else sched_lock_release();
+			task_put(group[i]);
+		}
+	}while(n==GROUP_KILL_BATCH);
+	/*
+	 * The last of them drops the old address space and everything it holds
+	 * before it turns zombie, so this waits for the state that says it is
+	 * off its stack as well.
+	 */
+	for(;;){
+		bool alive;
+		sched_lock_acquire();
+		alive=exec_group_alive_locked(self->tgid,self);
+		sched_lock_release();
+		if(!alive)break;
+		sched_handoff_checkpoint();
+		task_msleep(1);
+	}
 }
 
 // a thread of the process led by leader that has not exited yet, sched_lock held

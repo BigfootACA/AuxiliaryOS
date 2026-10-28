@@ -76,6 +76,8 @@ extern int task_continue(task*t);
 extern void task_stop_current(int sig);
 extern int task_wake(task*t);
 extern void task_yield(void);
+/* End every thread of t's process but t, as execve does before it loads. */
+extern void task_exec_kill_threads(task*t);
 /* A cooperative point outside IRQ, spinlock and kernel SIMD contexts. */
 extern void task_yield_if_safe(void);
 extern void task_block(task_state state);

@@ -13,6 +13,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
+#include<kernel/core/kernel.h>
 
 #define SYSCALL_FAST_LIMIT 1024
 
@@ -76,11 +77,29 @@ intn_t syscall_dispatch(uintn_t nr,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,u
 	const syscall_entry*entry;
 	syscalls++;
 	if(unlikely(!(entry=lookup(nr)))){
+		/*
+		 * A caller that asked to end must not be told there is no such
+		 * call: it would go on in user mode after its exit, as if the
+		 * call had returned. Whichever way the table is reached, ending
+		 * the caller is what these two numbers mean.
+		 */
+		if(nr==SYS_exit)task_exit((int)a0);
+		if(nr==SYS_exit_group)task_exit_group((int)a0);
 		log_debug("unknown syscall %"FMT_UN,nr);
 		return -ENOSYS;
 	}
 	log_verbose("%s(0x%"FMT_HN",0x%"FMT_HN",0x%"FMT_HN")",entry->name,a0,a1,a2);
 	result=entry->fn(a0,a1,a2,a3,a4,a5);
+	/*
+	 * Ending the caller never comes back to the syscall it came in by. If
+	 * one of these did, the task would resume in user mode after asking to
+	 * end: say so where it happened rather than let it fault somewhere else.
+	 */
+	if(unlikely(nr==SYS_exit||nr==SYS_exit_group))panic(
+		"%s returned to task %"FMT_64" (%s)",
+		entry->name,(int64_t)(task_current()?task_current()->pid:0),
+		(task_current()&&task_current()->name)?task_current()->name:"(unnamed)"
+	);
 	if(result<0)log_verbose("%s returned %"FMT_N,entry->name,result);
 	return result;
 }
