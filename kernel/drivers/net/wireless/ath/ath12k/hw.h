@@ -9,9 +9,10 @@ struct ath12k_hw_params{
 	const char*name,*fw_dir,*cnss_dir;
 	uint16_t device_id;
 	uint32_t qmi_instance;
-	uint32_t window_reg;
+	uint32_t window_reg,pcie_hot_reset;
+	size_t rddm_size;
 	uint64_t cnss_features;
-	bool download_aux_ucode;
+	bool download_aux_ucode,single_pdev,current_cc;
 	const mhi_controller_config*mhi_config;
 	const struct ath12k_ce_config*ce;
 	const struct ath12k_dp_config*dp;

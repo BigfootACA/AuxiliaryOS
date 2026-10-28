@@ -14,6 +14,63 @@ static int read_mhi(struct ath12k_pci*ar,unsigned off,uint32_t*value){
 	return r?ath12k_pci_record_error(ar,off,*value,r):0;
 }
 
+static int write_target(struct ath12k_pci*ar,unsigned off,uint32_t value){
+	int r=ar->mhi.write_reg(&ar->mhi,off,value);
+	return r?ath12k_pci_record_error(ar,off,value,r):0;
+}
+
+static int update_target(struct ath12k_pci*ar,unsigned off,uint32_t clear,uint32_t set){
+	uint32_t value,check;
+	int r;
+	if((r=read_mhi(ar,off,&value))||
+		(r=write_target(ar,off,(value&~clear)|set))||
+		(r=read_mhi(ar,off,&check)))return r;
+	return (check&(clear|set))==set?0:ath12k_pci_record_error(ar,off,check,EIO);
+}
+
+static int target_reset(struct ath12k_pci*ar){
+	static const unsigned vectors[]={0x360,0x368,0x394,0x39c};
+	uint32_t value,warm,cause;
+	int r;
+	ar->stage="PCIe LTSSM";
+	for(unsigned i=0;i<5;i++){
+		if((r=read_mhi(ar,0x1e081b0,&value)))return r;
+		if(value==0x111)break;
+		if((r=write_target(ar,0x1e081b0,0x111)))return r;
+		task_msleep(5);
+	}
+	if((r=read_mhi(ar,0x1e081b0,&value)))return r;
+	if(value!=0x111)return ath12k_pci_record_error(ar,0x1e081b0,value,EIO);
+	ar->stage="PCIe target hot reset";
+	if((r=update_target(ar,ar->hw->pcie_hot_reset,0,BIT(4))))return r;
+	task_msleep(5);
+	ar->stage="target interrupt clear";
+	if((r=write_target(ar,0x1e08228,UINT32_MAX))||
+		(r=update_target(ar,0x1f8031c,BIT(2),0)))return r;
+	for(unsigned i=0;i<ARRAY_SIZE(vectors);i++)if((r=write_target(ar,vectors[i],0)))return r;
+	ar->stage="target warm entry clear";
+	if((r=read_mhi(ar,0x1f80504,&warm)))return r;
+	task_msleep(10);
+	if((r=write_target(ar,0x1f80504,0)))return r;
+	task_msleep(10);
+	if((r=read_mhi(ar,0x1f80504,&value)))return r;
+	if((r=read_mhi(ar,0x1f8060c,&cause)))return r;
+	dev_info(ar->mhi.cntrl_dev,"ath12k target reset: warm entry 0x%x -> 0x%x cause 0x%x",warm,value,cause);
+	ar->stage="target SoC reset";
+	if((r=read_mhi(ar,0x3008,&value)))return r;
+	r=write_target(ar,0x3008,value|BIT(0));
+	uint32_t check;
+	if(!r)r=read_mhi(ar,0x3008,&check);
+	task_msleep(10);
+	int clear=write_target(ar,0x3008,value&~BIT(0));
+	task_msleep(10);
+	if(r||clear)return r?:clear;
+	if((r=read_mhi(ar,0x3008,&value)))return r;
+	if(value&BIT(0))return ath12k_pci_record_error(ar,0x3008,value,EIO);
+	ar->stage="MHI controller reset";
+	return ar->mhi.reset(&ar->mhi);
+}
+
 static int enable_msi(struct ath12k_pci*ar){
 	uint16_t control,check;
 	int cap,r;
@@ -47,6 +104,11 @@ int ath12k_pci_start(struct ath12k_pci*ar){
 	if((r=pci_enable_device(ar->pdev)))return r;
 	ar->stage="PCI bus master";
 	if((r=pci_set_master_checked(ar->pdev)))return r;
+	if(ar->hw&&ar->hw->pcie_hot_reset){
+		if((r=target_reset(ar)))return r;
+		ar->stage="PCI bus master after reset";
+		if((r=pci_set_master_checked(ar->pdev)))return r;
+	}
 	ar->stage="PCIe ASPM disable";
 	if((r=disable_aspm(ar)))return r;
 	ar->stage="MSI enable";

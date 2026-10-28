@@ -23,14 +23,17 @@ static const mhi_controller_config ath12k_mhi_config_wcn7850={
 static const struct ath12k_hw_params ath12k_hw_params[]={
 	{.name="wcn7850",.fw_dir="ath12k/WCN7850/hw2.0",.device_id=0x1107,
 	 .cnss_dir=QCOM_FIRMWARE_PARTITION_DIR "/kiwi",
-	 .qmi_instance=1,.window_reg=0x310c,
+	 .qmi_instance=1,.window_reg=0x310c,.pcie_hot_reset=0x1e40304,
+	 .rddm_size=0x780000,
 	 .cnss_features=BIT(3)|BIT(4),.mhi_config=&ath12k_mhi_config_wcn7850,.ce=&ath12k_ce_wcn7850,
-	 .dp=&ath12k_dp_wcn7850},
+	 .dp=&ath12k_dp_wcn7850,.single_pdev=true,.current_cc=true},
 	{.name="wcn7860",.fw_dir="ath12k/WCN7860/hw2.0",.device_id=0x110e,
 	 .cnss_dir=QCOM_FIRMWARE_PARTITION_DIR "/peach",
 	 .qmi_instance=1,.window_reg=0x3278,
+	 .rddm_size=0x780000,
 	 .cnss_features=BIT(4)|BIT(6),.download_aux_ucode=true,
-	 .mhi_config=&ath12k_mhi_config_wcn7850,.ce=&ath12k_ce_wcn7850,.dp=&ath12k_dp_wcn7860},
+	 .mhi_config=&ath12k_mhi_config_wcn7850,.ce=&ath12k_ce_wcn7850,.dp=&ath12k_dp_wcn7860,
+	 .single_pdev=true,.current_cc=true},
 };
 
 const struct ath12k_hw_params*ath12k_hw_params_find(uint16_t vendor,uint16_t device,unsigned major){

@@ -9,7 +9,8 @@
 #include"../../drivers/net/wireless/ath/ath12k/pci.h"
 #include"../../drivers/bus/mhi/host/internal.h"
 
-enum power_mode{COLD,RESET_PENDING,SYSERR,WARM,ABSENT,ZERO_BHI,COMMAND_REFUSED,MSI_REFUSED,RESET_REFUSED};
+enum power_mode{COLD,RESET_PENDING,SYSERR,WARM,ABSENT,ZERO_BHI,COMMAND_REFUSED,MSI_REFUSED,RESET_REFUSED,
+	TARGET_COLD,TARGET_READ_REFUSED,TARGET_WARM_REFUSED,TARGET_WARM_REASSERTED,TARGET_RESET_READ_REFUSED};
 
 struct power_test{
 	struct ath12k_pci ar;
@@ -19,9 +20,10 @@ struct power_test{
 	pci_dev pci;
 	uint8_t config[256];
 	uint32_t regs[2048];
+	struct{uint32_t off,value;}target[8];
 	enum power_mode mode;
-	unsigned resets,ctrl_reads;
-	bool downloaded,bad_order,config_error;
+	unsigned resets,ctrl_reads,soc_resets;
+	bool downloaded,bad_order,config_error,warm_written;
 };
 
 static unsigned checks;
@@ -48,18 +50,41 @@ static int config_write(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsigned 
 	return 0;
 }
 
+static uint32_t*target_reg(struct power_test*t,uint32_t off){
+	if(off&3)return NULL;
+	if(off<sizeof(t->regs))return &t->regs[off/4];
+	for(unsigned i=0;i<ARRAY_SIZE(t->target);i++)if(t->target[i].off==off)return &t->target[i].value;
+	return NULL;
+}
+
 static int read_reg(mhi_controller*c,uint32_t off,uint32_t*value){
 	struct power_test*t=c->priv;
-	if((off&3)||off>=sizeof(t->regs))return ERANGE;
+	uint32_t*reg=target_reg(t,off);
+	if(!reg)return ERANGE;
+	if(t->mode==TARGET_READ_REFUSED&&off==0x1e081b0)return EIO;
+	if(t->mode==TARGET_RESET_READ_REFUSED&&off==0x3008&&t->soc_resets==1)return EIO;
 	if(off==MHICTRL&&++t->ctrl_reads==2&&t->mode==RESET_PENDING)t->regs[off/4]=0;
-	*value=t->regs[off/4];
+	*value=*reg;
 	return 0;
 }
 
 static int write_reg(mhi_controller*c,uint32_t off,uint32_t value){
 	struct power_test*t=c->priv;
-	if((off&3)||off>=sizeof(t->regs))return ERANGE;
-	t->regs[off/4]=value;
+	uint32_t*reg=target_reg(t,off);
+	if(!reg)return ERANGE;
+	if(t->mode==TARGET_WARM_REFUSED&&off==0x1f80504)return EIO;
+	*reg=value;
+	if(off==0x1f80504){
+		t->warm_written=true;
+		if(t->mode==TARGET_WARM_REASSERTED)*reg=0x014c4e54;
+	}
+	if(off==0x3008){
+		t->soc_resets++;
+		if(!t->warm_written||*target_reg(t,0x1e08228)!=UINT32_MAX||
+			(*target_reg(t,0x1f8031c)&4)||*target_reg(t,0x1e081b0)!=0x111||
+			!(*target_reg(t,0x1e40304)&16)||t->regs[0x360/4]||t->regs[0x368/4]||
+			t->regs[0x394/4]||t->regs[0x39c/4])t->bad_order=true;
+	}
 	if(off==0x100+BHI_IMGTXDB){
 		t->downloaded=true;
 		if((get16(t->config+PCI_COMMAND)&6)!=6||!(get16(t->config+0x52)&1)||
@@ -73,6 +98,7 @@ static int write_reg(mhi_controller*c,uint32_t off,uint32_t value){
 static int reset(mhi_controller*c){
 	struct power_test*t=c->priv;
 	t->resets++;
+	if(t->mode>=TARGET_COLD&&t->soc_resets!=2)t->bad_order=true;
 	if(t->mode==RESET_REFUSED)return EBUSY;
 	t->regs[MHICTRL/4]=0;
 	t->regs[MHISTATUS/4]=0;
@@ -101,7 +127,13 @@ static int run_case(enum power_mode mode){
 	t->pci=(pci_dev){.bus=&t->bus,.dev=&t->dev,.pcie_cap=0x80,.msi_cap=0x50,.irq_mode=PCI_IRQ_MSI,.msi_vectors=1,
 		.resource={{.assigned=true,.flags=PCI_RESOURCE_MEM,.size=sizeof(t->regs),.virt=t->regs}}};
 	t->ar=(struct ath12k_pci){.pdev=&t->pci,.bar=t->regs,.bar_size=sizeof(t->regs),
-		.hw=ath12k_hw_params_find(0x17cb,0x110e,2)};
+		.hw=ath12k_hw_params_find(0x17cb,mode>=TARGET_COLD?0x1107:0x110e,2)};
+	static const uint32_t offsets[]={0x1e081b0,0x1e40304,0x1e08228,0x1f8031c,
+		0x1f80504,0x1f8060c,0x3008,0x1f80500};
+	for(unsigned i=0;i<ARRAY_SIZE(offsets);i++)t->target[i].off=offsets[i];
+	*target_reg(t,0x1f80504)=0x1234;
+	*target_reg(t,0x1f8031c)=4;
+	t->regs[0x360/4]=t->regs[0x368/4]=t->regs[0x394/4]=t->regs[0x39c/4]=UINT32_MAX;
 	put32(t->config+PCI_COMMAND,PCI_STATUS_CAP_LIST<<16);
 	t->config[PCI_CAPABILITY_LIST]=0x50;
 	put32(t->config+0x50,PCI_CAP_ID_MSI|(0x80<<8));
@@ -133,6 +165,13 @@ static int run_case(enum power_mode mode){
 		CHECK(snapshot.command_error==EIO&&snapshot.link_error==EIO&&snapshot.msi_error==EIO);
 		CHECK(!snapshot.mapped&&snapshot.mhi[3]==UINT32_MAX);
 		t->config_error=false;
+	}else if(mode==TARGET_RESET_READ_REFUSED){
+		CHECK(r==EIO&&!t->downloaded&&!t->resets&&!dma_device_has_mappings(&t->dev));
+		CHECK(t->soc_resets==2&&!(*target_reg(t,0x3008)&1));
+		CHECK(t->ar.mmio_error==EIO&&t->ar.error_offset==0x3008);
+	}else if(mode==TARGET_READ_REFUSED||mode==TARGET_WARM_REFUSED){
+		CHECK(r==EIO&&!t->downloaded&&!t->resets&&!dma_device_has_mappings(&t->dev));
+		CHECK(t->ar.mmio_error==EIO&&t->ar.error_offset==(mode==TARGET_READ_REFUSED?0x1e081b0U:0x1f80504U));
 	}else if(mode==COMMAND_REFUSED||mode==MSI_REFUSED){
 		CHECK(r==EIO&&!t->downloaded&&!dma_device_has_mappings(&t->dev));
 		CHECK(!strcmp(t->ar.stage,mode==COMMAND_REFUSED?"PCI bus master":"MSI enable"));
@@ -143,7 +182,8 @@ static int run_case(enum power_mode mode){
 		CHECK(!r&&t->downloaded&&!t->bad_order);
 		CHECK(t->ar.aspm_saved&&t->ar.link_control==3);
 		CHECK(t->ar.mhi.host->phase==MHI_BOOT_BHI&&!memcmp(t->ar.mhi.host->sbl.buf,image,4));
-		CHECK(t->resets==(mode==SYSERR||mode==WARM?1U:0U));
+		CHECK(t->resets==(mode==SYSERR||mode==WARM||mode>=TARGET_COLD?1U:0U));
+		if(mode>=TARGET_COLD)CHECK(t->soc_resets==2&&!(*target_reg(t,0x3008)&1));
 		if(mode==RESET_PENDING)CHECK(t->ctrl_reads>=2);
 		ath12k_pci_snapshot(&t->ar,&snapshot);
 		CHECK(snapshot.mapped==0x1ff&&(snapshot.command&6)==6&&(snapshot.msi&1)&&!(snapshot.link&3));
@@ -167,7 +207,7 @@ out:
 
 static int ath12k_pci_power_selftest(void){
 	int r;
-	for(unsigned i=COLD;i<=RESET_REFUSED;i++)if((r=run_case(i)))return r;
+	for(unsigned i=COLD;i<=TARGET_RESET_READ_REFUSED;i++)if((r=run_case(i)))return r;
 	log_info("ath12k PCI power self-test: %u checks passed",checks);
 	return 0;
 }
