@@ -34,6 +34,7 @@
 #include<kernel/power/regulator.h>
 #include<kernel/soc/reset.h>
 #include<kernel/storage/scsi.h>
+#include<kernel/storage/rpmb.h>
 #include<kernel/soc/qcom/ice.h>
 #include<platform.h>
 
@@ -364,6 +365,7 @@ typedef struct qcom_ufs{
 	uint8_t*response;
 	qcom_ufs_prd*prd;
 	scsi_host*host;
+	rpmb_device rpmb;
 	qcom_ice*ice;
 	blk_crypto_profile crypto_profile;
 	device_dma_handoff handoff;
@@ -497,6 +499,8 @@ extern int qcom_ufs_board_serial(qcom_ufs*q,char*serial,size_t capacity);
 extern int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd);
 extern int qcom_ufs_parse_report_luns(const uint8_t*data,size_t received,unsigned max_lun,uint32_t*lun_mask);
 extern int qcom_ufs_report_luns(qcom_ufs*q,uint32_t*lun_mask);
+extern int qcom_ufs_rpmb_submit(void*data,bool send,void*buffer,size_t size);
+extern int qcom_ufs_rpmb_info(void*data,rpmb_info*info);
 extern int qcom_ufs_quiesce(qcom_ufs*q);
 extern int qcom_ufs_handoff_stop(device*dev);
 extern int qcom_ufs_hw_init(qcom_ufs*q);

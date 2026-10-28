@@ -22,6 +22,9 @@ int qcom_ufs_release(qcom_ufs *q)
 
 	if (!q)
 		return 0;
+	r = rpmb_device_unregister(&q->rpmb);
+	if (r != 0)
+		return r;
 	q->online = false;
 	qcom_ufs_irq_release(q);
 	if (q->host) {
@@ -208,12 +211,14 @@ int qcom_ufs_start(qcom_ufs*q){
 /* Like ufshcd_hba_stop; in-flight work cannot finish with tasks frozen. */
 int qcom_ufs_handoff_stop(device*dev){
 	qcom_ufs*q=dev->data;
+	int r;
 	if(unlikely(!q))return EINVAL;
-	if(!q->mmio_active)return 0;
+	if(!q->mmio_active)return rpmb_device_unregister(&q->rpmb);
 	if(q->mcq_inflight)return EBUSY;
 	if(!(qcom_ufs_read(q,UFS_REG_CAPABILITIES)&UFS_CAP_LEGACY_REMOVED)&&
 	   qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))return EBUSY;
 	if(qcom_ufs_read(q,UFS_REG_UTMRL_DOORBELL))return EBUSY;
+	if((r=rpmb_device_unregister(&q->rpmb))!=0)return r;
 	/* Clears run-stop and HCE, polling HCE for up to 100 ms. */
 	return qcom_ufs_quiesce(q);
 }
@@ -257,6 +262,9 @@ static int qcom_ufs_probe(device*dev){
 		}
 	}
 	if((r=qcom_ufs_start(q))!=0)goto fail;
+	if((r=rpmb_reader_init(&q->rpmb.reader,qcom_ufs_rpmb_submit,q))!=0)goto fail;
+	q->rpmb.get_info=qcom_ufs_rpmb_info;
+	if((r=rpmb_device_register(&q->rpmb))!=0)goto fail;
 	if((r=device_dma_handoff_register(&q->handoff,dev,qcom_ufs_handoff_stop))!=0)goto fail;
 	return 0;
 fail:

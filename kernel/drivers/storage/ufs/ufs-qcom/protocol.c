@@ -775,13 +775,20 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 			cmd->device->target||
 			(
 				cmd->device->lun>=cmd->device->host->max_lun&&
-				(cmd->device->lun!=UFS_UPIU_REPORT_LUNS_WLUN||cmd->cdb[0]!=SCSI_OP_REPORT_LUNS)
+				(cmd->device->lun!=UFS_UPIU_REPORT_LUNS_WLUN||cmd->cdb[0]!=SCSI_OP_REPORT_LUNS)&&
+				(cmd->device->lun!=0xc4||(cmd->cdb[0]!=0xa2&&cmd->cdb[0]!=0xb5))
 			)
 		)
 	)
 		return ENODEV;
 	if (q->mcq_inflight)
 		return EBUSY;
+	if(cmd->device->lun==0xc4){
+		if(cmd->crypt_key||cmd->crypt_keyslot||
+			(cmd->direction!=SCSI_DATA_TO_DEVICE&&cmd->direction!=SCSI_DATA_FROM_DEVICE))return EINVAL;
+		r=rpmb_ufs_readonly_validate(cmd->cdb,cmd->cdb_len,cmd->direction==SCSI_DATA_TO_DEVICE,cmd->data,cmd->data_len);
+		if(r){dev_warn(q->dev,"refused RPMB command op=%#x error=%d",cmd->cdb[0],r);return r;}
+	}
 	invalid=!cmd->cdb_len||cmd->cdb_len>SCSI_MAX_CDB_SIZE;
 	invalid|=cmd->direction>SCSI_DATA_FROM_DEVICE;
 	invalid|=(cmd->data_len!=0)!=!!cmd->data;
@@ -848,6 +855,57 @@ int qcom_ufs_report_luns(qcom_ufs*q,uint32_t*lun_mask){
 	}
 	received=sizeof(data)-cmd.resid;
 	return qcom_ufs_parse_report_luns(data,received,q->host->max_lun,lun_mask);
+}
+
+int qcom_ufs_rpmb_submit(void*data,bool send,void*buffer,size_t size){
+	qcom_ufs*q=data;
+	scsi_device device={0};
+	scsi_command cmd={0};
+	int r;
+	if(!q||!q->host||!q->bounce||!buffer||!size||size>QCOM_UFS_BOUNCE_SIZE||size>UINT32_MAX)return EINVAL;
+	device.host=q->host,device.lun=0xc4,device.online=true;
+	cmd.device=&device,cmd.cdb_len=12,cmd.data=buffer,cmd.data_len=size;
+	cmd.direction=send?SCSI_DATA_TO_DEVICE:SCSI_DATA_FROM_DEVICE;
+	cmd.cdb[0]=send?0xb5:0xa2,cmd.cdb[1]=0xec,cmd.cdb[3]=1;
+	cmd.cdb[6]=(uint8_t)(size>>24),cmd.cdb[7]=(uint8_t)(size>>16);
+	cmd.cdb[8]=(uint8_t)(size>>8),cmd.cdb[9]=(uint8_t)size;
+	if((r=mutex_lock(&q->host->lock))!=0)return r;
+	if(!q->online||!q->host->registered||!q->host->online)r=ENODEV;
+	else r=qcom_ufs_scsi_queue(&cmd);
+	if(!r&&(cmd.status||cmd.resid))r=EIO;
+	memzero(q->bounce,size);
+	mutex_unlock(&q->host->lock);
+	return r;
+}
+
+int qcom_ufs_rpmb_info(void*data,rpmb_info*info){
+	qcom_ufs*q=data;
+	uint8_t descriptor[UFS_DESC_MAX_SIZE],version;
+	size_t length;
+	int r;
+	if(!q||!q->host||!info)return EINVAL;
+	if((r=mutex_lock(&q->host->lock))!=0)return r;
+	if(!q->online||!q->host->registered||!q->host->online){r=ENODEV;goto out;}
+	r=qcom_ufs_read_descriptor(q,0,0,descriptor,sizeof(descriptor),&length);
+	if(r)goto out;
+	if(length<17||descriptor[0]<17||descriptor[0]>length||descriptor[1]!=0){r=EPROTO;goto out;}
+	version=descriptor[16];
+	r=qcom_ufs_read_descriptor(q,7,0,descriptor,sizeof(descriptor),&length);
+	if(r)goto out;
+	if(length<24||descriptor[0]<24||descriptor[0]>length||descriptor[1]!=7){r=EPROTO;goto out;}
+	info->reliable_write_count=descriptor[23];
+	r=qcom_ufs_read_descriptor(q,2,0xc4,descriptor,sizeof(descriptor),&length);
+	if(r)goto out;
+	if(length<20||descriptor[0]<20||descriptor[0]>length||descriptor[1]!=2||!descriptor[3]){r=ENOTSUP;goto out;}
+	if(version<=2&&(descriptor[11]||descriptor[12]||descriptor[13]||descriptor[14])){r=EOVERFLOW;goto out;}
+	if(version>2)info->blocks_512=(uint32_t)descriptor[19]<<8;
+	else info->blocks_512=((uint32_t)descriptor[15]<<24|(uint32_t)descriptor[16]<<16|
+		(uint32_t)descriptor[17]<<8|descriptor[18])>>1;
+	if(!info->blocks_512)r=ENODEV;
+out:
+	mutex_unlock(&q->host->lock);
+	if(r)memzero(info,sizeof(*info));
+	return r;
 }
 
 static int qcom_ufs_scsi_reset(scsi_host*host){
