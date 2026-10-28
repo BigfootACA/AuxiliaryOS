@@ -16,4 +16,8 @@ extern void kern_panic_notify_all(unsigned event);
 /* True from the moment any CPU enters panic; it never clears. */
 extern bool kern_panic_in_progress(void);
 
+/* Raw counter fallback for a panic before any clocksource is registered. */
+extern bool arch_panic_counter_get(uint64_t*frequency);
+extern uint64_t arch_panic_counter_read(void);
+
 #endif

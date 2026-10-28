@@ -33,6 +33,24 @@
 #include<kernel/core/debugging.h>
 #include<kernel/time/timer.h>
 #include<platform.h>
+#include"panic-private.h"
+
+weak_func bool arch_panic_counter_get(uint64_t*frequency){
+	(void)frequency;
+	return false;
+}
+
+weak_func uint64_t arch_panic_counter_read(void){
+	return 0;
+}
+
+weak_func bool arch_reset_fallback_supported(void){
+	return false;
+}
+
+weak_func bool arch_reset_fallback(void){
+	return false;
+}
 
 /*
  * Seconds a panic waits before rebooting, so the report can be read; 0 keeps
@@ -139,27 +157,66 @@ static noreturn void panic_freeze_all(void){
  * have come with interrupts masked, so the delay spins on the counter.
  */
 static void panic_delay(unsigned seconds){
-	uint64_t start=timer_read_milliseconds();
-	if(!timer_read_freq())return;
-	while(timer_read_milliseconds()-start<(uint64_t)seconds*1000U)cpu_relax();
+	uint64_t frequency=timer_read_freq(),cycles;
+	if(frequency){
+		log_emerg("reboot in %u seconds...",seconds);
+		log_flush_all();
+		cycles=kernel_panic_wait_cycles(seconds,frequency);
+		(void)kernel_panic_wait_counter(timer_read_tick,frequency,cycles);
+		return;
+	}
+	if(arch_panic_counter_get(&frequency)&&frequency){
+		log_emerg(
+			"no clocksource, reboot in %u seconds on the architecture counter",
+			seconds
+		);
+		log_flush_all();
+		cycles=kernel_panic_wait_cycles(seconds,frequency);
+		(void)kernel_panic_wait_counter(arch_panic_counter_read,frequency,cycles);
+		return;
+	}
+	log_emerg("no clocksource or architecture counter, rebooting immediately");
+	log_flush_all();
+}
+
+uint64_t kernel_panic_wait_cycles(unsigned seconds,uint64_t frequency){
+	if(!frequency)return 0;
+	if(seconds>UINT64_MAX/frequency)return UINT64_MAX;
+	return (uint64_t)seconds*frequency;
+}
+
+bool kernel_panic_reboot_requested(int seconds){
+	return seconds!=0;
+}
+
+bool kernel_panic_delay_requested(int seconds){
+	return seconds>0;
+}
+
+bool kernel_panic_wait_counter(
+	panic_counter_read read,uint64_t frequency,uint64_t cycles
+){
+	uint64_t start;
+	if(!read||!frequency||!cycles)return false;
+	start=read();
+	while(read()-start<cycles)cpu_relax();
+	return true;
 }
 
 static noreturn void panic_do_reboot(void){
 	size_t length=strnlen(panic_reboot_reason,sizeof(panic_reboot_reason));
+	int r;
 	/*
 	 * panic_stop stays clear: once it is set every spin_lock() and every
 	 * interrupt freezes its CPU, and the log and the reboot notifiers
 	 * below still take locks.
 	 */
-	if(panic_reboot>0){
-		log_emerg("reboot in %d seconds...",panic_reboot);
-		log_flush_all();
+	if(kernel_panic_delay_requested(panic_reboot))
 		panic_delay((unsigned)panic_reboot);
-	}
-	if(length)(void)kern_reboot_with(REBOOT_REBOOT_WARM,panic_reboot_reason,length);
-	else (void)kern_reboot(REBOOT_REBOOT_WARM);
-	/* kern_reboot_with() freezes when no notifier resets; reaching here means it refused. */
-	log_emerg("panic reboot failed, freeze cpu...");
+	if(length)r=kern_reboot_with(REBOOT_REBOOT_WARM,panic_reboot_reason,length);
+	else r=kern_reboot(REBOOT_REBOOT_WARM);
+	log_emerg("panic reboot failed: %s",strerror(r));
+	log_flush_all();
 	panic_freeze_all();
 }
 
@@ -183,9 +240,9 @@ static noreturn void panic_internal(int skip,bool stack,const char*fmt,va_list v
 		log_feature_enable(LOG_FEATURE_FAST_FLUSH);
 		log_flush_all();
 		kernel_running=false;
-		if(panic_reboot!=0)panic_do_reboot();
+		if(kernel_panic_reboot_requested(panic_reboot))panic_do_reboot();
 		log_print(LOG_EMERG,"freeze cpu...");
-	}else if(panic_reboot!=0)panic_do_reboot();
+	}else if(kernel_panic_reboot_requested(panic_reboot))panic_do_reboot();
 	panic_freeze_all();
 }
 

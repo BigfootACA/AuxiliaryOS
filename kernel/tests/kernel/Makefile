@@ -7,3 +7,4 @@ target-kernel-tests-kernel += $(O)/kernel/tests/kernel/fdt-reserved-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/cmdline-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/avltree-selftest.c.o
 target-kernel-tests-kernel += $(O)/kernel/tests/kernel/gic-state-selftest.c.o
+target-kernel-tests-kernel += $(O)/kernel/tests/kernel/panic-selftest.c.o

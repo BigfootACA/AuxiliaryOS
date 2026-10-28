@@ -46,9 +46,26 @@ static const struct{
 	{"poweroff_after_test","--test",false,true},
 };
 
+static bool early_panic_test;
+REGISTER_EARLY_CMDLINE(panic_early_test){
+	.key="panic_early_test",
+	.type=cmd_cb_bool,
+	.target.boolean=&early_panic_test,
+	.val_len=sizeof(early_panic_test),
+};
+
+bool kernel_test_early_panic(void){
+	return early_panic_test;
+}
+
 /* Focused kernel-only runs must not spend a minute in userspace ktest. */
 bool kernel_test_kernel_only(void){
 	if(cmdline_lookup("kernel_only_test")<0)return false;
+	/* Exercise the non-panic reboot path with no action notifier. */
+	if(cmdline_lookup("reboot_no_action_test")>=0){
+		log_info("kernel-only tests finished, rebooting without an action notifier");
+		kern_reboot(REBOOT_REBOOT_WARM);
+	}
 	log_info("kernel-only tests finished, powering off");
 	kern_reboot(REBOOT_POWER_OFF);
 	return true;

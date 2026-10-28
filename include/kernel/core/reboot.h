@@ -27,6 +27,9 @@ extern int kern_reboot(kern_reboot_mode mode);
 extern bool kern_reboot_watchdog_enabled(void);
 extern bool kern_reboot_watchdog_expired(void);
 extern unsigned kern_reboot_watchdog_flags(kern_reboot_mode mode,bool expired,bool panicking);
+/* Last-resort reset when no reboot action notifier ran. */
+extern bool arch_reset_fallback_supported(void);
+extern bool arch_reset_fallback(void);
 #endif
 #if defined(HAVE_size_t)
 extern int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len);

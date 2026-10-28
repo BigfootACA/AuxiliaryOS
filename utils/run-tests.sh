@@ -295,6 +295,65 @@ run_backtrace_case(){
 	say "  ok   backtrace: data abort prints ELR, LR and callers in order"
 }
 
+run_early_panic_case(){
+	local log="$LOGDIR/early-panic.log" dtb="$LOGDIR/dtb-early-panic.dtb"
+	local args="loglevel=6 panic=1 panic_early_test"
+	local boot_args
+	TESTS=$((TESTS+1))
+	if ! make_dtb 1 "$dtb";then
+		echo "FAIL early-panic: cannot build a device tree"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	boot_args=$(gadget_cmdline "$args")||{
+		echo "FAIL early-panic: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return 1
+	}
+	if ! timeout 30 "$QEMU" "${MACHINE[@]}" -smp 1 \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1||
+	! grep -aq 'PANIC: deliberate early panic test' "$log"||
+	! grep -aq 'no clocksource, reboot in 1 seconds on the architecture counter' "$log"||
+	! grep -aq 'no reboot handler ran, requesting an architecture reset' "$log"||
+	grep -aq 'kernel boot completed' "$log";then
+		echo "FAIL early-panic: the raw counter or PSCI reset fallback did not run"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   early-panic (raw counter delay and architecture reset)"
+}
+
+run_reboot_no_action_case(){
+	local log="$LOGDIR/reboot-no-action.log" dtb="$LOGDIR/dtb-reboot-no-action.dtb"
+	local args="loglevel=6 reboot_no_action_test kernel_only_test"
+	local boot_args
+	TESTS=$((TESTS+1))
+	if ! make_dtb 1 "$dtb";then
+		echo "FAIL reboot-no-action: cannot build a device tree"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	boot_args=$(gadget_cmdline "$args")||{
+		echo "FAIL reboot-no-action: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return 1
+	}
+	if ! timeout 30 "$QEMU" "${MACHINE[@]}" -smp 1 \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
+		-initrd "$BUILD_DIR/test-initramfs.cpio" \
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1||
+	! check_cmdline "$log"||
+	! grep -aq 'Rebooting\.\.\.' "$log"||
+	! grep -aq 'no reboot handler ran, requesting an architecture reset' "$log"||
+	grep -aq 'tests finished, powering off' "$log";then
+		echo "FAIL reboot-no-action: the non-panic fallback returned or did not reset"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   reboot-no-action (architecture fallback never returns)"
+}
+
 # Run direct boots in bounded batches. Each case owns its serial log and DTB;
 # batching avoids multiplying the roughly three-minute userspace suite by every
 # matrix row while keeping output deterministic and resource use bounded.
@@ -568,6 +627,13 @@ run_case "video-memory" 1 yes "loglevel=6 driver_selftest=video kernel_only_test
 expect_in "video-memory" "$LOGDIR/video-memory.log" \
 	'video self test done: [1-9][0-9]* passed, 0 failed' \
 	'MMIO and Normal-NC framebuffer pixel paths pass'
+
+run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
+expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \
+	'panic self test: all [1-9][0-9]* checks passed' \
+	'the panic delay and reset fallbacks work before timers exist'
+run_early_panic_case
+run_reboot_no_action_case
 
 # Build an exponential 32-process tree, dirty private pages in every process,
 # release them on four CPUs together, and require every descendant to be reaped.

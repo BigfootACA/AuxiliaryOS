@@ -297,6 +297,9 @@ void kernel_main(void){
 	// probe uefi runtime
 	efi_runtime_init();
 
+	// no clocksource or reboot notifier exists yet
+	if(kernel_test_early_panic())panic("deliberate early panic test");
+
 	// draw the logo on the firmware's display before any console writes over it
 	bootlogo_show_early();
 

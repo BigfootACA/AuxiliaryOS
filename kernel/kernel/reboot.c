@@ -46,6 +46,14 @@ static spinlock reboot_lock=spinlock_initiator;
 static uint64_t reboot_exec=0;
 static unsigned reboot_timeout;
 static bool reboot_stall_test;
+static bool reboot_no_action_test;
+
+REGISTER_EARLY_CMDLINE(reboot_no_action_test){
+	.key="reboot_no_action_test",
+	.type=cmd_cb_bool,
+	.target.boolean=&reboot_no_action_test,
+	.val_len=sizeof(reboot_no_action_test),
+};
 
 enum reboot_phase{
 	REBOOT_PREPARING=1,
@@ -85,12 +93,30 @@ static void reboot_stall(kern_reboot_notify_data*data){
 	}
 }
 
+/*
+ * The pre-action notifiers have run, so returning to the caller would leave
+ * it in a half-shut-down system. Reset through firmware if no action
+ * notifier did it, otherwise stay frozen.
+ */
+static noreturn void reboot_freeze_without_action(void){
+	reboot_trace("no action notifier available",0,NULL);
+	log_emerg("no reboot handler ran, requesting an architecture reset");
+	log_flush_all();
+	if(arch_reset_fallback_supported()&&arch_reset_fallback())
+		log_emerg("architecture reset returned");
+	else log_emerg("no architecture reset available");
+	log_flush_all();
+	kernel_running=false;
+	cpu_freeze();
+}
+
 int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	list_ext*l,*f;
 	uint64_t cp,np=0;
 	uint64_t expected=0;
 	kern_reboot_notify_data d;
 	bool panicking=kern_panic_in_progress();
+	bool action=false;
 	if(unlikely((arg==NULL)==(len>0)))RET(EINVAL);
 	if(mode!=REBOOT_REBOOT_COLD&&mode!=REBOOT_REBOOT_WARM&&
 		mode!=REBOOT_POWER_OFF&&mode!=REBOOT_HALT)RET(ENOTSUP);
@@ -133,9 +159,12 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 		do{
 			LIST_DATA_DECLARE(n,l,struct reboot_notifier*);
 			if(unlikely(!n||!n->func))continue;
+			if(n->priority>=REBOOT_PRIO_ACTION&&!reboot_no_action_test)
+				action=true;
 			if(n->priority>cp&&(np==cp||np>n->priority))
 				np=n->priority;
 			if(n->priority!=cp)continue;
+			if(reboot_no_action_test&&cp>=REBOOT_PRIO_ACTION)continue;
 			if(cp>=REBOOT_PRIO_ACTION)
 				__atomic_store_n(&reboot_exec,((uint64_t)REBOOT_ACTION<<32)|flags,__ATOMIC_RELEASE);
 			d.priority=n->priority,d.data=n->data;
@@ -146,6 +175,7 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	}while(np!=cp);
 	__atomic_store_n(&reboot_exec,((uint64_t)REBOOT_FINAL<<32)|flags,__ATOMIC_RELEASE);
 	reboot_trace("final action returned",0,NULL);
+	if(!action)reboot_freeze_without_action();
 	kernel_running=false;
 	cpu_freeze();
 	RET(0);

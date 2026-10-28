@@ -9,6 +9,8 @@
 
 /* With kernel_only_test the run ends before userspace: powers off and returns true. */
 extern bool kernel_test_kernel_only(void);
+/* A test run that panics before timers and reboot notifiers are ready. */
+extern bool kernel_test_early_panic(void);
 /*
  * The test an automated run asks init for on the command line: fills
  * argv[1] and argv[2] (argv has room for count entries, the last left NULL),
