@@ -16,6 +16,7 @@ target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconn
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/glymur.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/milos.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/maili.c.o
+target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/hawi.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sm8550.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/sm8750.c.o
 target-kernel-drivers-soc-interconnect-qcom += $(O)/kernel/drivers/soc/interconnect/qcom/kaanapali.c.o
