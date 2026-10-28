@@ -174,6 +174,7 @@ static void ep_probe_cases(unsigned*passed,unsigned*failed){
 
 static int qcom_pcie_ep_selftest(void){
 	unsigned passed=0,failed=0;
+	if(!*qcom_pcie_fixture_dir)return ENODEV;
 	ep_describe_cases(&passed,&failed);
 	ep_role_cases(&passed,&failed);
 	ep_perst_cases(&passed,&failed);
