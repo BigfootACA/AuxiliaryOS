@@ -43,7 +43,7 @@ static void(*bus_hook)(unit*u);
 static const char*const ktest_modes[]={
 	"--test","--fork-stress","--ipcbus-bench","--ipcbus-stress","--network-test",
 	"--network-stress-test","--network-peer-server","--network-peer-client",
-	"--desktop-smoke","--desktop-pressure",
+	"--desktop-smoke","--desktop-pressure","--package-test",
 };
 static bool ktest_boot;
 

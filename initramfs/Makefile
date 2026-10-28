@@ -21,7 +21,7 @@ test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selft
 	btmgrd-selftest btmgrd-secret-selftest regedit-selftest \
 	bcdedit-selftest hive-parsing \
 	registry-editor-selftest window-manager-selftest boot-config-selftest sshd-session-test \
-	image-selftest imaged-selftest gui-image-animation-selftest xml-demo-selftest
+	image-selftest imaged-selftest gui-image-animation-selftest xml-demo-selftest pkgd-selftest
 test-programs += confmgr-selftest confmgr-drop
 ifeq ($(CONFIG_FUSE_FS),y)
 test-programs += fuse-api-test
@@ -39,6 +39,8 @@ test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-p
 	$(test-units) $(test-locales) $(wildcard $(TOPDIR)/user/touch-test/*.xml \
 		$(TOPDIR)/user/screen-test/*.xml $(TOPDIR)/user/lvgl-benchmark/*.xml) \
 	$(TOPDIR)/data/icons/lvgl-benchmark.svg
+test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
+test-initramfs-deps += $(addprefix $(O)/user/,$(addsuffix .stripped.elf,pkgd pkg pkgd-launch))
 script-test-sources := $(wildcard $(TOPDIR)/user/script/tests/*.js \
 	$(TOPDIR)/user/script/tests/*.lua $(TOPDIR)/user/script/tests/*.py)
 ifneq ($(tcc-target),)
@@ -101,9 +103,12 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@rm -rf $(TEST_INITRAMFS_DIR)
 	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/bin $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units \
 		$(TEST_INITRAMFS_DIR)/usr/lib/dlopen $(TEST_INITRAMFS_DIR)/.local/lib
+	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures
+	@cp $(filter %.zip,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
 	@cp -r $(INITRAMFS_DIR)/. $(TEST_INITRAMFS_DIR)/
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
+	@for app in pkgd pkg pkgd-launch;do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(test-units) $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units/
 	@cp $(O)/user/libdlopen-plugin.so $(O)/user/libdlopen-tls.so $(TEST_INITRAMFS_DIR)/usr/lib/
 	@cp $(O)/user/libdlopen-bad.so $(TEST_INITRAMFS_DIR)/usr/lib/

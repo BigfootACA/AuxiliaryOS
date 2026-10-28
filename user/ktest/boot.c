@@ -350,6 +350,28 @@ static char*const desktop_pressure_argv[]={
 	"desktop-pressure",NULL,
 };
 
+static char*const package_test_argv[]={
+	"/bin/sh","-c",
+	"echo 'pkgd selftest start'; "
+	"pkgd-selftest || exit 85; "
+	"echo 'pkgd selftest passed'; "
+	"/bin/window-manager --display 0 --mode desktop >/dev/console 2>&1 & "
+	"wm_pid=$!; "
+	"sleep 1; "
+	"/bin/desktop-shell --display 0 --mode desktop >/dev/console 2>&1 & "
+	"shell_pid=$!; "
+	"sleep 2; "
+	"pkgd-selftest --boot || exit 86; "
+	"pkg install /tests/extpkg/fixtures/hello-world.zip || exit 87; "
+	"pkg list | grep -q '^hello-world' || exit 88; "
+	"pkg launch hello-world hello-world.main || exit 89; "
+	"echo 'hello-world package launched'; "
+	"kill $shell_pid $wm_pid >/dev/null 2>&1; "
+	"wait $shell_pid >/dev/null 2>&1; wait $wm_pid >/dev/null 2>&1; "
+	"echo PACKAGE_TEST_OK",
+	"package-test",NULL,
+};
+
 /* The test the boot asked for, its exit status the test's: 2 when there is no such test. */
 int ktest_boot(void){
 	const char*mode=getenv("KTEST_MODE"),*arg=getenv("KTEST_ARG");
@@ -395,6 +417,7 @@ int ktest_boot(void){
 	if(!strcmp(mode,"--network-peer-client"))return run("/bin/sh",network_peer_client_argv);
 	if(!strcmp(mode,"--desktop-smoke"))return run("/bin/sh",desktop_smoke_argv);
 	if(!strcmp(mode,"--desktop-pressure"))return run("/bin/sh",desktop_pressure_argv);
+	if(!strcmp(mode,"--package-test"))return run("/bin/sh",package_test_argv);
 	printf("ktest boot: no test %s\n",mode);
 	return 2;
 }

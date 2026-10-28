@@ -3,10 +3,31 @@
 #include"../pkgd.h"
 #include<errno.h>
 #include<fcntl.h>
+#include<ipcbus.h>
+#include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/mount.h>
+#include<sys/stat.h>
+#include<sys/wait.h>
 #include<unistd.h>
+
+#define TEST_UID 1001U
+#define TEST_GID 1001U
+#define TEST_MOUNT "/var/lib/auxiliaryos/pkgd-mount-test"
+#define BASE_MANIFEST \
+	"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"name\":\"Hello\"," \
+	"\"version\":\"1\",\"code\":1,\"icon\":\"/assets/icon.svg\"}," \
+	"\"configs\":[{\"type\":\"app\",\"launcher\":\"hello-world.main\"," \
+	"\"activities\":[\"/apps/main.xml\"]}]}"
+
+typedef struct selftest_dirent{
+	uint64_t inode,offset;
+	uint16_t record_length;
+	uint8_t type;
+	char name[];
+}selftest_dirent;
 
 static unsigned checks,failures;
 static void check(int ok,const char*message){checks++;if(!ok){failures++;printf("FAIL: %s\n",message);}}
@@ -14,24 +35,226 @@ static void check(int ok,const char*message){checks++;if(!ok){failures++;printf(
 static int load(const char*path,pkgd_manifest*out){
 	char hash[65];return pkgd_read_archive(path,out,hash);
 }
+
 static const char*fixture(const char*name){
-	static char path[512];
+	static char paths[4][512];
+	static unsigned next;
+	char*path=paths[next++%4];
 	if(!access(name,R_OK))return name;
-	snprintf(path,sizeof(path),"/tests/extpkg/fixtures/%s",name);
+	snprintf(path,sizeof(paths[0]),"/tests/extpkg/fixtures/%s",name);
 	return path;
 }
 
-int main(void){
+static void rejects_manifest(const char*message,const char*json){
+	pkgd_manifest manifest;
+	check(pkgd_manifest_parse(&manifest,json,strlen(json))<0,message);
+}
+
+static void manifest_tests(void){
 	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
-	check(manifest&&load(fixture("hello-world.zip"),manifest)==0,"hello-world manifest parses");
+	check(manifest&&pkgd_manifest_parse(manifest,BASE_MANIFEST,strlen(BASE_MANIFEST))==0,
+		"canonical manifest parses");
+	rejects_manifest("unknown root field is rejected",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}],\"extra\":true}");
+	rejects_manifest("unknown info field is rejected",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\",\"extra\":true},"
+		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+	rejects_manifest("unknown config field is rejected",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\",\"extra\":true}]}");
+	rejects_manifest("manifest version must be the integer 1",
+		"{\"version\":\"1\",\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+	rejects_manifest("package code must be an integer",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"code\":1.5,\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+	rejects_manifest("package code must be numeric",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"code\":\"1\",\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+	rejects_manifest("relative icon path is rejected",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"assets/icon.svg\"},"
+		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+	rejects_manifest("icon dot component is rejected",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/assets/./icon.svg\"},"
+		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+	rejects_manifest("icon duplicate separator is rejected",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/assets//icon.svg\"},"
+		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+	rejects_manifest("icon trailing separator is rejected",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/assets/icon.svg/\"},"
+		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
+	rejects_manifest("duplicate activity is rejected",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"app\",\"launcher\":\"hello-world.main\","
+		"\"activities\":[\"/apps/main.xml\",\"/apps/main.xml\"]}]}");
+	rejects_manifest("launcher must belong to the package",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"app\",\"launcher\":\"other.main\","
+		"\"activities\":[\"/apps/main.xml\"]}]}");
+	rejects_manifest("launcher identifier characters are bounded",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"app\",\"launcher\":\"hello-world/main\","
+		"\"activities\":[\"/apps/main.xml\"]}]}");
+	rejects_manifest("launcher activity must match its path",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"app\",\"launcher\":\"hello-world.main\","
+		"\"activities\":[\"/apps/other.xml\"]}]}");
+	rejects_manifest("activity path must be canonical",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"app\",\"launcher\":\"hello-world.main\","
+		"\"activities\":[\"/apps/../main.xml\"]}]}");
+	rejects_manifest("application entry path must be canonical",
+		"{\"version\":1,\"info\":{\"id\":\"hello-world\",\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"app\",\"entry\":\"/apps/./main.xml\","
+		"\"launcher\":\"hello-world.main\",\"activities\":[\"/apps/main.xml\"]}]}");
+	rejects_manifest("package identifier characters are bounded",
+		"{\"version\":1,\"info\":{\"id\":\"hello/world\",\"icon\":\"/a\"},"
+		"\"configs\":[{\"type\":\"theme\",\"entry\":\"/a\"}]}");
 	manifest->icon[0]='.';manifest->icon[1]='.';manifest->icon[2]='/';manifest->icon[3]='x';manifest->icon[4]=0;
-	check(pkgd_manifest_validate_paths(manifest)<0,"manifest path traversal is rejected");
-	check(!strcmp(manifest->id,"hello-world")&&manifest->code==1&&manifest->config_count==1,"sample app metadata");
-	check(load(fixture("2048.zip"),manifest)==0&&manifest->config_count==1,"2048 manifest parses");
-	check(load(fixture("sophon-theme.zip"),manifest)==0&&manifest->config_count==1&&
+	check(pkgd_manifest_validate_paths(manifest)<0,"mutated manifest path traversal is rejected");
+	free(manifest);
+}
+
+static void store_package_modes(const char*root){
+	char path[PKGD_PATH_MAX];struct stat st;
+	check(!lstat(root,&st)&&S_ISDIR(st.st_mode)&&!st.st_uid&&(st.st_mode&07777)==0555,
+		"installed package root is root-owned and read-only");
+	if(snprintf(path,sizeof(path),"%s/archive.zip",root)<(int)sizeof(path)&&!lstat(path,&st))
+		check(S_ISREG(st.st_mode)&&!st.st_uid&&(st.st_mode&07777)==0444,
+			"installed archive has a fixed read-only mode");
+	else check(0,"installed archive exists");
+	if(snprintf(path,sizeof(path),"%s/record.json",root)<(int)sizeof(path)&&!lstat(path,&st))
+		check(S_ISREG(st.st_mode)&&!st.st_uid&&(st.st_mode&07777)==0444,
+			"installed record has a fixed read-only mode");
+	else check(0,"installed record exists");
+	if(snprintf(path,sizeof(path),"%s/application.xml",root)<(int)sizeof(path)&&!lstat(path,&st))
+		check(S_ISREG(st.st_mode)&&!st.st_uid&&(st.st_mode&07777)==0444,
+			"installed application descriptor has a fixed read-only mode");
+	else check(0,"installed application descriptor exists");
+	if(snprintf(path,sizeof(path),"%s/zipfs",root)<(int)sizeof(path)&&!lstat(path,&st))
+		check(S_ISDIR(st.st_mode)&&!st.st_uid&&(st.st_mode&07777)==0555,
+			"installed package mount point is root-owned and read-only");
+	else check(0,"installed package mount point exists");
+}
+
+static int store_check(unsigned expected,bool pending){
+	char buffer[4096];unsigned packages=0;int result=-1;ssize_t length;bool journal=false;
+	int directory=open(PKGD_STORE,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(directory<0)return errno==ENOENT&&!expected?0:-1;
+	while((length=getdents64(directory,buffer,sizeof(buffer)))>0)
+		for(size_t at=0;at<(size_t)length;){
+			selftest_dirent*entry=(selftest_dirent*)(buffer+at);
+			char path[PKGD_PATH_MAX];struct stat st;
+			if(!entry->record_length||at+entry->record_length>(size_t)length)goto done;
+			at+=entry->record_length;
+			if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))continue;
+			if(!strncmp(entry->name,".stage-",7)||!strncmp(entry->name,".trash-",7)||
+			   strstr(entry->name,".tmp"))goto done;
+			if(snprintf(path,sizeof(path),"%s/%s",PKGD_STORE,entry->name)>=(int)sizeof(path))goto done;
+			if(lstat(path,&st)<0)goto done;
+			if(!strcmp(entry->name,"index.json")){
+				if(!S_ISREG(st.st_mode)||st.st_uid||(st.st_mode&07777)!=0444)goto done;
+			}else if(pending&&(!strcmp(entry->name,"transaction.json")||
+					 !strcmp(entry->name,"transaction.index"))){
+				if(!S_ISREG(st.st_mode)||st.st_uid||(st.st_mode&07777)!=0444)goto done;
+				journal|=!strcmp(entry->name,"transaction.json");
+			}else if(!strncmp(entry->name,"pkg-",4)&&S_ISDIR(st.st_mode)){
+				packages++;store_package_modes(path);
+			}else goto done;
+		}
+	if(length<0)goto done;
+	result=packages==expected&&(!pending||journal)?0:-1;
+done:
+	close(directory);return result;
+}
+
+static int store_state(unsigned expected){return store_check(expected,false);}
+
+static int install_file(const char*path,unsigned fault){
+	int fd=open(path,O_RDONLY|O_CLOEXEC),result,saved;
+	if(fd<0)return -1;
+	pkgd_test_fault(fault);result=pkgd_test_install(fd);
+	saved=errno;
+	pkgd_test_fault(0);close(fd);
+	if(result<0)printf("install %s fault %u at %s: %s\n",path,fault,
+		pkgd_test_stage(),strerror(saved));
+	return result;
+}
+
+static int installed(const char*id,int64_t code,const char*hash){
+	char current[65];int64_t found;
+	return pkgd_test_entry(id,&found,current)==0&&found==code&&!strcmp(current,hash);
+}
+
+static int package_readable(const char*hash){
+	char path[PKGD_PATH_MAX];int fd;
+	if(snprintf(path,sizeof(path),PKGD_STORE "/pkg-%.16s/zipfs/manifest.json",hash)>=(int)sizeof(path))return 0;
+	fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0)return 0;close(fd);return 1;
+}
+
+static int stored_archive_matches(const char*hash){
+	char path[PKGD_PATH_MAX],actual[65];pkgd_manifest manifest;
+	if(snprintf(path,sizeof(path),PKGD_STORE "/pkg-%.16s/archive.zip",hash)>=(int)sizeof(path))return 0;
+	return pkgd_read_archive(path,&manifest,actual)==0&&!strcmp(manifest.id,"hello-world")&&
+		!strcmp(actual,hash);
+}
+
+static int copy_file(const char*source,const char*destination){
+	char buffer[4096];struct stat st;int in=-1,out=-1,result=-1;size_t used=0;
+	if((in=open(source,O_RDONLY|O_CLOEXEC))<0||fstat(in,&st)<0||st.st_size<0||
+	   (out=open(destination,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600))<0)goto done;
+	while(used<(size_t)st.st_size){
+		ssize_t got=read(in,buffer,sizeof(buffer)<(size_t)st.st_size-used?
+			sizeof(buffer):(size_t)st.st_size-used);
+		if(got<=0||write(out,buffer,(size_t)got)!=(ssize_t)got)goto done;
+		used+=(size_t)got;
+	}
+	result=0;
+done:
+	if(out>=0)close(out);
+	if(in>=0)close(in);
+	return result;
+}
+
+static int overwrite_fd(int fd,const char*path){
+	char buffer[4096];struct stat st;int in=-1,result=-1;size_t used=0;
+	if((in=open(path,O_RDONLY|O_CLOEXEC))<0||fstat(in,&st)<0||st.st_size<0||
+	   ftruncate(fd,st.st_size)<0)goto done;
+	while(used<(size_t)st.st_size){
+		ssize_t got=read(in,buffer,sizeof(buffer)<(size_t)st.st_size-used?
+			sizeof(buffer):(size_t)st.st_size-used);
+		if(got<=0||pwrite(fd,buffer,(size_t)got,(off_t)used)!=(off_t)got)goto done;
+		used+=(size_t)got;
+	}
+	result=0;
+done:
+	if(in>=0)close(in);
+	return result;
+}
+
+static void fixture_tests(void){
+	static const char*const hostile[]={
+		"unsafe-symlink.zip","unsafe-hardlink.zip","unsafe-type.zip","unsafe-device.zip","unsafe-fifo.zip",
+		"unsafe-traversal.zip","unsafe-absolute.zip","unsafe-duplicate.zip",
+		"unsafe-case.zip","unsafe-bomb.zip","unsafe-total.zip","unsafe-count.zip",
+		"unsafe-depth.zip","unsafe-missing-icon.zip","unsafe-icon-dir.zip",
+		"unsafe-missing-activity.zip",
+	};
+	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
+	for(size_t i=0;i<sizeof(hostile)/sizeof(hostile[0]);i++){
+		char message[160];
+		snprintf(message,sizeof(message),"%s is rejected",hostile[i]);
+		check(manifest&&load(fixture(hostile[i]),manifest)<0,message);
+	}
+	check(manifest&&load(fixture("hello-world.zip"),manifest)==0,"hello-world manifest parses");
+	check(manifest&&!strcmp(manifest->id,"hello-world")&&manifest->code==1&&manifest->config_count==1,
+		"sample app metadata");
+	check(manifest&&load(fixture("2048.zip"),manifest)==0&&manifest->config_count==1,"2048 manifest parses");
+	check(manifest&&load(fixture("sophon-theme.zip"),manifest)==0&&manifest->config_count==1&&
 	      manifest->configs[0].type==PKGD_CONFIG_ICON_THEME&&!strcmp(manifest->id,"legacy-sophon-god")&&
 	      !strcmp(manifest->name,"Sophon God Theme"),"legacy icon-theme archive is synthesized");
-	check(load(fixture("sweat-smile-theme.zip"),manifest)==0&&manifest->config_count==1&&
+	check(manifest&&load(fixture("sweat-smile-theme.zip"),manifest)==0&&manifest->config_count==1&&
 	      manifest->configs[0].type==PKGD_CONFIG_ICON_THEME&&!strcmp(manifest->id,"legacy-sweat-smile")&&
 	      !strcmp(manifest->name,"Sweat Smile Theme"),"second legacy icon-theme archive is synthesized");
 	{
@@ -40,7 +263,427 @@ int main(void){
 		check(file&&fwrite(empty_zip,1,sizeof(empty_zip),file)==sizeof(empty_zip)&&!fclose(file)&&
 		      load(unknown,manifest)<0,"archive with no known layout is rejected");unlink(unknown);
 	}
-	printf("pkgd selftest: %u checks, %u failures\n",checks,failures);
 	free(manifest);
+}
+
+static void direct_zipfs_tests(void){
+	static const char*const unsafe[]={
+		"unsafe-symlink.zip","unsafe-hardlink.zip","unsafe-type.zip","unsafe-device.zip","unsafe-fifo.zip",
+		"unsafe-traversal.zip","unsafe-absolute.zip","unsafe-duplicate.zip",
+		"unsafe-case.zip","unsafe-bomb.zip","unsafe-total.zip","unsafe-count.zip",
+		"unsafe-depth.zip",
+	};
+	char source[PKGD_PATH_MAX];struct stat st;
+	check(!mkdir("/var/lib/auxiliaryos",0755)||errno==EEXIST,"create package state directory");
+	check(!mkdir(TEST_MOUNT,0700)||errno==EEXIST,"create package mount point");
+	for(size_t i=0;i<sizeof(unsafe)/sizeof(unsafe[0]);i++){
+		char message[160];
+		snprintf(source,sizeof(source),"pkgzip://[%s]",fixture(unsafe[i]));
+		int mounted=mount(source,TEST_MOUNT,"pkgzip",MS_RDONLY|MS_NODEV|MS_NOSUID,NULL)==0;
+		if(mounted)(void)umount(TEST_MOUNT);
+		snprintf(message,sizeof(message),"pkgzip mount rejects %s",unsafe[i]);
+		check(!mounted,message);
+	}
+	snprintf(source,sizeof(source),"pkgzip://[%s]",fixture("hello-world.zip"));
+	check(mount(source,TEST_MOUNT,"pkgzip",MS_RDONLY|MS_NODEV|MS_NOSUID,NULL)==0,
+		"pkgzip mount accepts a canonical package");
+	check(!lstat(TEST_MOUNT "/assets/icon.svg",&st)&&S_ISREG(st.st_mode)&&
+		(st.st_mode&07777)==0444,
+		"pkgzip exposes regular package files read-only");
+	check(lstat(TEST_MOUNT "/escape",&st)<0,"pkgzip hid the rejected special entry");
+	(void)umount(TEST_MOUNT);(void)rmdir(TEST_MOUNT);
+}
+
+static int call_status(const char*path,const char*name,ipcbus_writer*writer){
+	int bus=ipcbus_create(),status;ipcbus_result reply={0};
+	if(bus<0)return -errno;
+	int result=ipcbus_call_method_writer(bus,path,name,writer,&reply);
+	status=result<0?-errno:reply.status;
+	ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return status;
+}
+
+static int apps_status(const char*name,const char*id,const char*descriptor){
+	ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,id);
+	if(descriptor){ipcbus_write_key(&writer,"descriptor");ipcbus_write_string(&writer,descriptor);}
+	ipcbus_write_map_end(&writer);
+	int status=call_status(PKGD_APPS_PATH,name,&writer);
+	ipcbus_writer_fini(&writer);return status;
+}
+
+static int launch_status(const char*id,const char*activity){
+	ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,id);
+	ipcbus_write_key(&writer,"activity");ipcbus_write_string(&writer,activity);
+	ipcbus_write_map_end(&writer);
+	int status=call_status(PKGD_PATH,"Launch",&writer);
+	ipcbus_writer_fini(&writer);return status;
+}
+
+static int list_status(const char*path,const char*id){
+	int bus=ipcbus_create(),found=0;ipcbus_result reply={0};
+	if(bus<0)return -1;
+	if(ipcbus_call_method(bus,path,"List",NULL,&reply)<0||reply.status<0)goto done;
+	for(size_t i=0;i<ipcbus_view_count(reply.value);i++){
+		const char*value=ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(reply.value,i),"id"),NULL);
+		if(value&&!strcmp(value,id))found=1;
+	}
+done:
+	ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return found;
+}
+
+static int enumerate_status(const char*id){
+	int bus=ipcbus_create(),found=0;ipcbus_result reply={0};
+	if(bus<0)return -1;
+	if(ipcbus_call_method(bus,PKGD_APPS_PATH,"Enumerate",NULL,&reply)<0||reply.status<0)goto done;
+	for(size_t i=0;i<ipcbus_view_count(reply.value);i++){
+		const char*value=ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(reply.value,i),"id"),NULL);
+		if(value&&!strcmp(value,id))found=1;
+	}
+done:
+	ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return found;
+}
+
+static int answer_prompt(int64_t id,int choice){
+	ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,id);
+	ipcbus_write_key(&writer,"choice");ipcbus_write_int(&writer,choice);
+	ipcbus_write_map_end(&writer);
+	int status=call_status("/system/portal","TestAnswer",&writer);
+	ipcbus_writer_fini(&writer);return status;
+}
+
+static bool prompt_wait(const char*title,const char*body,int64_t*out){
+	for(unsigned attempt=0;attempt<200;attempt++){
+		int bus=ipcbus_create();ipcbus_result reply={0};
+		if(bus>=0){
+			ipcbus_set_timeout(bus,1000);
+			if(ipcbus_call_method(bus,"/system/portal","TestInspect",NULL,&reply)>=0&&reply.status>=0){
+				for(size_t i=0;i<ipcbus_view_count(reply.value);i++){
+					ipcbus_view item=ipcbus_view_at(reply.value,i),request=ipcbus_view_get(item,"request");
+					const char*candidate_title=ipcbus_view_string(ipcbus_view_get(request,"title"),NULL);
+					const char*candidate_body=ipcbus_view_string(ipcbus_view_get(request,"body"),NULL);
+					int64_t uid,id;bool active=false;
+					ipcbus_view_int(ipcbus_view_get(item,"uid"),&uid);
+					ipcbus_view_bool(ipcbus_view_get(item,"active"),&active);
+					if(active&&!uid&&candidate_title&&candidate_body&&!strcmp(candidate_title,title)&&
+					   strstr(candidate_body,body)&&ipcbus_view_int(ipcbus_view_get(item,"id"),&id)){
+						*out=id;ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return true;
+					}
+				}
+			}
+			ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);
+		}
+		usleep(50000);
+	}
+	return false;
+}
+
+static pid_t spawn(char*const argv[]){
+	pid_t child=fork();
+	if(child<0)return -1;
+	if(!child){execv(argv[0],argv);_exit(127);}
+	return child;
+}
+
+static int child_exit(pid_t child){
+	int status;pid_t reaped;
+	if(child<0)return -1;
+	do reaped=waitpid(child,&status,0);while(reaped<0&&errno==EINTR);
+	if(reaped<0)return -1;
+	if(!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
+static int reject_prompt(pid_t child,const char*title,const char*body,bool accept,const char*message){
+	int64_t id;
+	if(!prompt_wait(title,body,&id)){
+		kill(child,SIGKILL);child_exit(child);check(0,message);return -1;
+	}
+	check(answer_prompt(id,accept?1:0)==0,message);
+	return child_exit(child);
+}
+
+static int child_apps_call(const char*name,const char*id,const char*descriptor){
+	pid_t child=fork();
+	if(child<0)return -1;
+	if(!child){
+		setgroups(0,NULL);setgid(TEST_GID);setuid(TEST_UID);
+		int status=apps_status(name,id,descriptor);
+		_exit(status==-EPERM?0:1);
+	}
+	return child_exit(child);
+}
+
+static int service_install_fd(int fd){
+	int bus=ipcbus_create(),result=-1;ipcbus_writer writer;ipcbus_result reply={0};
+	if(bus<0)return -1;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);ipcbus_write_map_end(&writer);
+	if(ipcbus_call_method_writer(bus,PKGD_PATH,"Install",&writer,&reply)>=0&&reply.status>=0)result=0;
+	ipcbus_result_release(bus,&reply);ipcbus_writer_fini(&writer);ipcbus_destroy(bus);return result;
+}
+
+static int prepare_package(const char*path){
+	if(pkgd_test_pending()&&pkgd_test_recover()<0)return -1;
+	pkgd_test_fault(0);
+	if(pkgd_test_entry("hello-world",NULL,NULL)==0&&pkgd_test_remove("hello-world")<0)return -1;
+	return install_file(path,0);
+}
+
+static void fault_transaction_tests(const char*first,const char*second){
+	static const unsigned install_faults[]={
+		PKGD_FAULT_STAGE_WRITE,PKGD_FAULT_STAGE_FSYNC,PKGD_FAULT_STAGE_RENAME,
+		PKGD_FAULT_STAGE_MOUNT,PKGD_FAULT_INDEX_WRITE,PKGD_FAULT_INDEX_FSYNC_FILE,
+		PKGD_FAULT_INDEX_RENAME,PKGD_FAULT_INDEX_FSYNC_DIR,
+	};
+	static const unsigned update_faults[]={
+		PKGD_FAULT_OLD_RENAME,PKGD_FAULT_INDEX_WRITE,
+		PKGD_FAULT_INDEX_FSYNC_FILE,PKGD_FAULT_INDEX_RENAME,PKGD_FAULT_INDEX_FSYNC_DIR,
+	};
+	static const unsigned remove_faults[]={
+		PKGD_FAULT_REMOVE_UNMOUNT,PKGD_FAULT_REMOVE_RENAME,
+		PKGD_FAULT_INDEX_WRITE,
+		PKGD_FAULT_INDEX_FSYNC_FILE,PKGD_FAULT_INDEX_RENAME,PKGD_FAULT_INDEX_FSYNC_DIR,
+	};
+	static const unsigned update_rollback_faults[]={
+		PKGD_FAULT_RECOVER_NEW_UNMOUNT,PKGD_FAULT_RECOVER_NEW_REMOVE,
+		PKGD_FAULT_RECOVER_OLD_UNMOUNT,PKGD_FAULT_RECOVER_OLD_REMOVE,
+		PKGD_FAULT_RECOVER_OLD_RENAME,PKGD_FAULT_RECOVER_OLD_MOUNT,
+		PKGD_FAULT_RECOVER_STAGE_REMOVE,PKGD_FAULT_RECOVER_INDEX,PKGD_FAULT_RECOVER_FINISH,
+	};
+	static const unsigned update_forward_faults[]={
+		PKGD_FAULT_RECOVER_NEW_MOUNT,PKGD_FAULT_RECOVER_TRASH_REMOVE,
+		PKGD_FAULT_RECOVER_STAGE_REMOVE,PKGD_FAULT_RECOVER_FINISH,
+	};
+	static const unsigned remove_rollback_faults[]={
+		PKGD_FAULT_RECOVER_OLD_UNMOUNT,PKGD_FAULT_RECOVER_OLD_REMOVE,
+		PKGD_FAULT_RECOVER_OLD_RENAME,PKGD_FAULT_RECOVER_OLD_MOUNT,
+		PKGD_FAULT_RECOVER_INDEX,PKGD_FAULT_RECOVER_FINISH,
+	};
+	static const unsigned remove_forward_faults[]={
+		PKGD_FAULT_RECOVER_NEW_UNMOUNT,PKGD_FAULT_RECOVER_NEW_REMOVE,
+		PKGD_FAULT_RECOVER_TRASH_REMOVE,PKGD_FAULT_RECOVER_FINISH,
+	};
+	pkgd_manifest first_manifest,second_manifest;char first_hash[65],second_hash[65],message[160];
+	if(load(first,&first_manifest)<0||load(second,&second_manifest)<0){
+		check(0,"load fault transaction packages");return;
+	}
+	if(pkgd_read_archive(first,&first_manifest,first_hash)<0||
+	   pkgd_read_archive(second,&second_manifest,second_hash)<0){
+		check(0,"hash fault transaction packages");return;
+	}
+	check(!store_state(0),"fault tests start with an empty store");
+	for(size_t i=0;i<sizeof(install_faults)/sizeof(install_faults[0]);i++){
+		snprintf(message,sizeof(message),"install fault %u leaves no residue",install_faults[i]);
+		check(install_file(first,1U<<install_faults[i])<0,message);
+		check(!store_state(0),"failed install has no directory, temp file or index");
+		check(pkgd_test_entry("hello-world",NULL,NULL)<0,"failed install has no registry entry");
+	}
+	check(install_file(first,0)==0,"first package installs for rollback tests");
+	check(!store_state(1)&&installed("hello-world",1,first_hash),
+		"first package has clean state before update faults");
+	for(size_t i=0;i<sizeof(update_faults)/sizeof(update_faults[0]);i++){
+		snprintf(message,sizeof(message),"update fault %u rolls back",update_faults[i]);
+		check(install_file(second,1U<<update_faults[i])<0,message);
+		check(!store_state(1)&&installed("hello-world",1,first_hash)&&
+			package_readable(first_hash)&&!package_readable(second_hash),
+			"failed update restores the old root and index");
+	}
+	check(install_file(second,1U<<PKGD_FAULT_OLD_REMOVE)<0,
+		"update cleanup failure is reported after commit");
+	check(!store_state(1)&&installed("hello-world",2,second_hash)&&
+		package_readable(second_hash)&&!package_readable(first_hash),
+		"committed update cleanup converges on the new root");
+	for(size_t i=0;i<sizeof(remove_faults)/sizeof(remove_faults[0]);i++){
+		snprintf(message,sizeof(message),"remove fault %u rolls back",remove_faults[i]);
+		pkgd_test_fault(1U<<remove_faults[i]);
+		check(pkgd_test_remove("hello-world")<0,message);
+		pkgd_test_fault(0);
+		check(!store_state(1)&&installed("hello-world",2,second_hash)&&package_readable(second_hash),
+			"failed removal restores the package root and index");
+	}
+	pkgd_test_fault(1U<<PKGD_FAULT_REMOVE_TRASH);
+	check(pkgd_test_remove("hello-world")<0,"remove cleanup failure is reported after commit");
+	pkgd_test_fault(0);
+	check(!store_state(0)&&pkgd_test_entry("hello-world",NULL,NULL)<0,
+		"committed removal cleanup converges on an empty store");
+	for(size_t i=0;i<sizeof(update_rollback_faults)/sizeof(update_rollback_faults[0]);i++){
+		unsigned fault=update_rollback_faults[i];
+		if(prepare_package(first)<0){check(0,"prepare update rollback recovery test");return;}
+		snprintf(message,sizeof(message),"update rollback secondary fault %u leaves a journal",fault);
+		check(install_file(second,(1U<<PKGD_FAULT_INDEX_RENAME)|(1U<<fault))<0,message);
+		check(pkgd_test_pending(),"failed update rollback remains pending");
+		if(fault==PKGD_FAULT_RECOVER_FINISH)
+			check(!store_check(1,true),"pending update transaction has durable metadata");
+		check(pkgd_test_recover()==0,"restart completes update rollback recovery");
+		check(!store_state(1)&&installed("hello-world",1,first_hash)&&
+			package_readable(first_hash)&&!package_readable(second_hash),
+			"recovered update rollback has one consistent state");
+	}
+	for(size_t i=0;i<sizeof(update_forward_faults)/sizeof(update_forward_faults[0]);i++){
+		unsigned fault=update_forward_faults[i];
+		if(prepare_package(first)<0){check(0,"prepare update forward recovery test");return;}
+		snprintf(message,sizeof(message),"update forward secondary fault %u leaves a journal",fault);
+		check(install_file(second,(1U<<PKGD_FAULT_OLD_REMOVE)|(1U<<fault))<0,message);
+		check(pkgd_test_pending(),"failed update cleanup remains pending");
+		if(fault==PKGD_FAULT_RECOVER_FINISH)
+			check(!store_check(1,true),"pending committed update has durable metadata");
+		check(pkgd_test_recover()==0,"restart completes committed update recovery");
+		check(!store_state(1)&&installed("hello-world",2,second_hash)&&
+			package_readable(second_hash)&&!package_readable(first_hash),
+			"recovered committed update has one consistent state");
+	}
+	for(size_t i=0;i<sizeof(remove_rollback_faults)/sizeof(remove_rollback_faults[0]);i++){
+		unsigned fault=remove_rollback_faults[i];
+		if(prepare_package(second)<0){check(0,"prepare remove rollback recovery test");return;}
+		snprintf(message,sizeof(message),"remove rollback secondary fault %u leaves a journal",fault);
+		pkgd_test_fault((1U<<PKGD_FAULT_INDEX_RENAME)|(1U<<fault));
+		check(pkgd_test_remove("hello-world")<0,message);
+		pkgd_test_fault(0);
+		check(pkgd_test_pending(),"failed remove rollback remains pending");
+		if(fault==PKGD_FAULT_RECOVER_FINISH)
+			check(!store_check(1,true),"pending remove rollback has durable metadata");
+		check(pkgd_test_recover()==0,"restart completes remove rollback recovery");
+		check(!store_state(1)&&installed("hello-world",2,second_hash)&&package_readable(second_hash),
+			"recovered remove rollback has one consistent state");
+	}
+	for(size_t i=0;i<sizeof(remove_forward_faults)/sizeof(remove_forward_faults[0]);i++){
+		unsigned fault=remove_forward_faults[i];
+		if(prepare_package(second)<0){check(0,"prepare remove forward recovery test");return;}
+		snprintf(message,sizeof(message),"remove forward secondary fault %u leaves a journal",fault);
+		pkgd_test_fault((1U<<PKGD_FAULT_REMOVE_TRASH)|(1U<<fault));
+		check(pkgd_test_remove("hello-world")<0,message);
+		pkgd_test_fault(0);
+		check(pkgd_test_pending(),"failed remove cleanup remains pending");
+		if(fault==PKGD_FAULT_RECOVER_FINISH)
+			check(!store_check(0,true),"pending committed remove has durable metadata");
+		check(pkgd_test_recover()==0,"restart completes committed remove recovery");
+		check(!store_state(0)&&pkgd_test_entry("hello-world",NULL,NULL)<0,
+			"recovered committed remove has one consistent state");
+	}
+	check(pkgd_test_recover()==0&&!pkgd_test_pending(),"recovery without a journal is a no-op");
+}
+
+static void mutable_fd_test(const char*source,const char*mutation,const char*expected_hash){
+	const char*temporary="/tmp/pkgd-mutable.zip";char subject[256],actual_hash[65];
+	pkgd_manifest manifest;int fd=-1,result=-1;pid_t child=-1;int64_t prompt;bool asked=false;
+	unlink(temporary);
+	if(copy_file(source,temporary)<0){check(0,"copy mutable package");goto done;}
+	if((fd=open(temporary,O_RDWR|O_CLOEXEC))<0){check(0,"open mutable package");goto done;}
+	if(pkgd_read_archive(source,&manifest,actual_hash)<0||strcmp(actual_hash,expected_hash)){
+		check(0,"snapshot source hash");goto done;
+	}
+	if(snprintf(subject,sizeof(subject),"hello-world\nsha256 %s\ncode 1",expected_hash)>=(int)sizeof(subject)){
+		check(0,"format mutable install subject");goto done;
+	}
+	child=fork();
+	if(child<0){check(0,"fork mutable install");goto done;}
+	if(!child){
+		setgroups(0,NULL);setgid(TEST_GID);setuid(TEST_UID);
+		_exit(service_install_fd(fd)==0?0:1);
+	}
+	asked=prompt_wait("Install package",subject,&prompt);
+	check(asked,"mutable fd install reaches the portal");
+	if(asked){
+		check(overwrite_fd(fd,mutation)==0,"mutate the caller archive after confirmation starts");
+		check(answer_prompt(prompt,1)==0,"approve mutable fd install");
+	}
+	result=child_exit(child);child=-1;
+	check(result==0,"install uses the pre-confirmation snapshot");
+	check(installed("hello-world",1,expected_hash)&&stored_archive_matches(expected_hash),
+		"stored archive matches the validated snapshot");
+	check(pkgd_test_remove("hello-world")==0&&!store_state(0),"mutable fd test cleans up");
+done:
+	if(child>0){kill(child,SIGKILL);child_exit(child);}
+	if(fd>=0)close(fd);
+	unlink(temporary);
+}
+
+static void service_tests(void){
+	pkgd_manifest manifest;char hash[65],subject[256],descriptor[PKGD_PATH_MAX];
+	char bad_path[512],install_path[512],replacement_path[512],mutation_path[512];
+	snprintf(bad_path,sizeof(bad_path),"%s",fixture("unsafe-symlink.zip"));
+	snprintf(install_path,sizeof(install_path),"%s",fixture("hello-world.zip"));
+	snprintf(replacement_path,sizeof(replacement_path),"%s",fixture("hello-world-v2.zip"));
+	snprintf(mutation_path,sizeof(mutation_path),"%s",fixture("unsafe-symlink.zip"));
+	char*const bad_argv[]={"/bin/pkg","install",bad_path,NULL};
+	char*const install_argv[]={"/bin/confmgr-drop","1001","1001","/bin/pkg","install",
+		install_path,NULL};
+	char*const remove_argv[]={"/bin/confmgr-drop","1001","1001","/bin/pkg","remove","hello-world",NULL};
+	if(pkgd_read_archive(install_path,&manifest,hash)<0){check(0,"load test package");return;}
+	direct_zipfs_tests();
+	check(!store_state(0),"package store starts clean");
+	fault_transaction_tests(install_path,replacement_path);
+	mutable_fd_test(install_path,mutation_path,hash);
+	check(!store_state(0),"transaction tests leave an empty store");
+	check(child_exit(spawn(bad_argv))!=0,"privileged service rejects an unsafe archive");
+	check(!store_state(0),"failed install leaves no staged state");
+	if(snprintf(subject,sizeof(subject),"hello-world\nsha256 %s",hash)>=(int)sizeof(subject)){
+		check(0,"format install subject");return;
+	}
+	pid_t child=spawn(install_argv);
+	check(reject_prompt(child,"Install package",subject,false,"non-root install denial is reported")!=0,
+		"non-root install denial fails");
+	check(!list_status(PKGD_PATH,"hello-world")&&!store_state(0),
+		"denied non-root install writes no package state");
+	child=spawn(install_argv);
+	int64_t prompt;
+	if(!prompt_wait("Install package",subject,&prompt)){
+		kill(child,SIGKILL);child_exit(child);check(0,"non-root install asks for approval");
+		return;
+	}
+	check(!store_state(0),"non-root install writes nothing before approval");
+	check(answer_prompt(prompt,1)==0,"non-root install approval is accepted");
+	check(child_exit(child)==0,"approved non-root install succeeds");
+	check(list_status(PKGD_PATH,"hello-world")&&enumerate_status("hello-world"),
+		"approved package is indexed and registered");
+	check(!store_state(1),"installed package has the fixed ownership and modes");
+	if(snprintf(descriptor,sizeof(descriptor),PKGD_STORE "/pkg-%.16s/application.xml",hash)>=
+	   (int)sizeof(descriptor)){check(0,"format application descriptor");return;}
+	check(apps_status("Unregister","hello-world",NULL)==0,"root can unregister an application");
+	check(!enumerate_status("hello-world"),"unregistered application leaves the registry");
+	check(launch_status("hello-world","hello-world.main")==-ENOENT,
+		"unregistered application cannot be launched");
+	check(apps_status("Register","hello-world",descriptor)==0,"root can register the package descriptor");
+	check(enumerate_status("hello-world"),"registered application enters the registry");
+	check(child_apps_call("Register","hello-world",descriptor)==0,
+		"non-root application registration is rejected");
+	check(child_apps_call("Unregister","hello-world",NULL)==0,
+		"non-root application unregistration is rejected");
+	check(launch_status("hello-world","hello-world.other")==-EINVAL,
+		"an activity outside the package manifest is rejected");
+	if(snprintf(subject,sizeof(subject),"hello-world\nsha256 %s",hash)>=(int)sizeof(subject)){
+		check(0,"format remove subject");return;
+	}
+	child=spawn(remove_argv);
+	check(reject_prompt(child,"Remove package",subject,false,"non-root removal denial is reported")!=0,
+		"non-root removal denial fails");
+	check(list_status(PKGD_PATH,"hello-world")&&!store_state(1),
+		"denied non-root removal leaves the package intact");
+	child=spawn(remove_argv);
+	if(!prompt_wait("Remove package",subject,&prompt)){
+		kill(child,SIGKILL);child_exit(child);check(0,"non-root removal asks for approval");
+		return;
+	}
+	check(!store_state(1),"non-root removal waits for approval");
+	check(answer_prompt(prompt,1)==0,"non-root removal approval is accepted");
+	check(child_exit(child)==0,"approved non-root removal succeeds");
+	check(!list_status(PKGD_PATH,"hello-world")&&!store_state(0),
+		"removed package has no registry or filesystem residue");
+}
+
+int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--boot")){
+		service_tests();
+		printf("pkgd service selftest: %u checks, %u failures\n",checks,failures);
+		return failures?1:0;
+	}
+	if(argc!=1&&(argc!=2||strcmp(argv[1],"--test"))){
+		fprintf(stderr,"Usage: pkgd-selftest [--test|--boot]\n");return 2;
+	}
+	manifest_tests();
+	fixture_tests();
+	printf("pkgd selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
 }

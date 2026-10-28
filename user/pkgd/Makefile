@@ -1,14 +1,19 @@
-target-user-pkgd-core += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o $(O)/user/pkgd/service.c.o
+target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o
+target-user-pkgd-core += $(target-user-pkgd-base) $(O)/user/pkgd/service.c.o
 target-user-pkgd-core += $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a
 target-flags-user-pkgd += -I$(TOPDIR)/include -I$(TOPDIR)/libs/mxml \
 	-I$(TOPDIR)/libs/cjson/upstream -I$(TOPDIR)/user \
 	-I$(TOPDIR)/libs/libzip -I$(TOPDIR)/libs/libzip/upstream/lib $(mbedtls-user-flags)
 target-flags-user-pkgd += -fno-lto -Wno-stack-usage
+target-flags-user-pkgd-tests-service.c.o += $(target-flags-user-pkgd) -DPKGD_TEST
+target-flags-user-pkgd-tests-selftest.c.o += -DPKGD_TEST
 target-flags-user-pkg += $(target-flags-user-pkgd)
 target-user-pkgd += $(O)/user/pkgd/main.c.o $(target-user-pkgd-core) $(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a
 target-user-pkg += $(O)/user/pkgd/cli.c.o $(target-user-pkgd-core) $(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a
 pkgd-mxml-objects := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/libs/mxml/mxml-*.c)))
-target-user-pkgd-selftest += $(O)/user/pkgd/tests/selftest.c.o $(target-user-pkgd-core) $(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a $(pkgd-mxml-objects)
+target-user-pkgd-selftest += $(O)/user/pkgd/tests/selftest.c.o $(O)/user/pkgd/tests/service.c.o \
+	$(target-user-pkgd-base) $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a \
+	$(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a $(pkgd-mxml-objects)
 target-user-pkgd-core += $(pkgd-mxml-objects)
 $(O)/user/pkgd.elf: $(target-user-pkgd)
 $(O)/user/pkg.elf: $(target-user-pkg)
