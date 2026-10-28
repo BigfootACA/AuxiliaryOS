@@ -38,6 +38,7 @@
 #define RPMH_MAX_COMMANDS         16U
 #define RPMH_MAX_STATIC_SLOTS     (RPMH_MAX_TCS_PER_TYPE*RPMH_MAX_COMMANDS)
 #define RPMH_CACHE_ENTRIES        (RPMH_MAX_STATIC_SLOTS*2U)
+#define RPMH_BATCH_ENTRIES        8U
 
 #define RPMH_DRV_ID               0x00U
 #define RPMH_DRV_NUM_TCS_MASK     0x3fU
@@ -79,10 +80,19 @@ typedef struct rpmh_tcs_group{
 
 typedef struct rpmh_cache_entry{
 	uint32_t address;
+	uint32_t data;
 	uint8_t state;
 	uint8_t slot;
 	bool valid;
+	bool batch;
 }rpmh_cache_entry;
+
+typedef struct rpmh_batch_entry {
+	qcom_rpmh_command commands[RPMH_MAX_COMMANDS];
+	uint8_t state;
+	uint8_t count;
+	bool valid;
+} rpmh_batch_entry;
 
 typedef struct rpmh_rsc{
 	device*dev;
@@ -102,8 +112,10 @@ typedef struct rpmh_rsc{
 	const rpmh_register_layout*registers;
 	rpmh_tcs_group groups[RPMH_TCS_TYPE_COUNT];
 	rpmh_cache_entry cache[RPMH_CACHE_ENTRIES];
+	rpmh_batch_entry batches[RPMH_BATCH_ENTRIES];
 	uint32_t tcs_in_use;
 	unsigned active_users;
+	bool dirty;
 	spinlock lock;
 	struct rpmh_rsc*next;
 	// the further DRVs of the same RSC, allocated by its first one
@@ -122,5 +134,10 @@ extern device_mem*rpmh_resource_by_name(device*dev,const char*name);
 extern int rpmh_register_controller(rpmh_rsc*rsc);
 extern int rpmh_unregister_controller(rpmh_rsc*rsc);
 extern int rpmh_parse_tcs_config(rpmh_rsc*rsc);
+extern rpmh_cache_entry *rpmh_cache_find(rpmh_rsc *rsc,
+					 qcom_rpmh_state state,
+					 uint32_t address);
+extern rpmh_cache_entry *rpmh_cache_alloc(rpmh_rsc *rsc);
+extern rpmh_batch_entry *rpmh_batch_alloc(rpmh_rsc *rsc);
 
 #endif

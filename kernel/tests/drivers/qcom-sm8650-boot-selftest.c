@@ -358,7 +358,7 @@ static void rpmh_test_check(unsigned*passed,unsigned*failed,bool success,const c
 static void rpmh_test_probe(
 	const driver*drv,of_match*match,unsigned*passed,unsigned*failed
 ){
-	rpmh_test_rsc rsc={0};
+	static rpmh_test_rsc rsc;
 	rpmh_test_provider provider={0};
 	rpmh_test_child child={0};
 	rpmh_test_occupancy occupied={0};
@@ -376,6 +376,7 @@ static void rpmh_test_probe(
 	int r,db_ready,db_lookup;
 	#define probe_check(c,w) rpmh_test_check(passed,failed,c,w)
 
+	memzero(&rsc, sizeof(rsc));
 	rpmh_test_clock_snapshot(&occupied,rpmh_clock_names,RPMH_CLOCK_COUNT);
 	if(occupied.count){
 		log_info("skip RPMh probe fixtures: production clock names are already registered");
