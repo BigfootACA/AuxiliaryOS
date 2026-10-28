@@ -710,19 +710,36 @@ static void file_chooser(void){
 }
 
 static void storage(void){
-	unsigned char decoded[524]={64};
-	char key[704],fingerprint[48],directory[96],path[128],data[704];
+	static unsigned char decoded[524]={64},builtin[524]={64};
+	static char key[704],builtinkey[704],data[1411];
+	char fingerprint[48],directory[96],path[128];
+	static const char comment[]=" builtin\n";
 	size_t size;
-	decoded[523]=1;
+	decoded[523]=1;builtin[523]=2;
 	check(!mbedtls_base64_encode((unsigned char*)key,sizeof(key),&size,decoded,sizeof(decoded))&&size==700,
-		"encode Android public key");
+		"encode approved Android public key");
+	check(!mbedtls_base64_encode((unsigned char*)builtinkey,sizeof(builtinkey),&size,
+		builtin,sizeof(builtin))&&size==700,
+		"encode preinstalled Android public key");
 	check(!portal_adb_fingerprint(key,fingerprint,sizeof(fingerprint))&&strlen(fingerprint)==47,
 		"Android RSA key fingerprint");
 	snprintf(directory,sizeof(directory),"/var/portal-test-%d",getpid());mkdir(directory,0700);
 	snprintf(path,sizeof(path),"%s/adb_keys",directory);
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+
+	check(fd>=0,"create preinstalled ADB key store");
+	if(fd>=0){
+		check(write(fd,builtinkey,700)==700&&
+			write(fd,comment,sizeof(comment)-1)==(ssize_t)(sizeof(comment)-1),
+			"write preinstalled Android public key");
+		close(fd);
+	}
 	check(!portal_adb_remember(directory,key)&&!portal_adb_remember(directory,key),"remember key atomically and deduplicate");
-	int fd=open(path,O_RDONLY);ssize_t n=fd<0?-1:read(fd,data,sizeof(data));if(fd>=0)close(fd);
-	check(n==701&&!memcmp(data,key,700)&&data[700]=='\n',"Android adb_keys format survives reopen");
+	fd=open(path,O_RDONLY);ssize_t n=fd<0?-1:read(fd,data,sizeof(data));if(fd>=0)close(fd);
+	check(n==(ssize_t)(700+sizeof(comment)-1+701)&&!memcmp(data,builtinkey,700)&&
+		!memcmp(data+700,comment,sizeof(comment)-1)&&
+		!memcmp(data+700+sizeof(comment)-1,key,700)&&data[n-1]=='\n',
+		"approved key appends without replacing preinstalled keys");
 	unlink(path);
 	symlink("/dev/null",path);
 	check(portal_adb_remember(directory,key)<0,"reject a symlink key store");

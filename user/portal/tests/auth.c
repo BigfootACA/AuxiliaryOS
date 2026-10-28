@@ -58,8 +58,14 @@ void portal_test_auth(portal*s,int bus,const char*file,const char*master,void(*c
 	static portal_item item;
 	unsigned char raw[524]={64};
 	char fingerprint[48],path[64]="/system/adb/hosts/",pending[64]="/system/adb/pending/";
+	struct stat key_store_before,key_store_after;
+	int key_store_status;
+	bool key_store_present;
 	size_t length,at;
 	conf_secret_buffer value={0};
+	key_store_status=stat("/etc/adb/adb_keys",&key_store_before);
+	key_store_present=key_store_status==0;
+	check(key_store_present||errno==ENOENT,"ADB key store starts readable or absent");
 	raw[523]=17;
 	memset(&item,0,sizeof(item));item.adb_id=77;
 	strcpy(item.origin,"/test/adb-auth");
@@ -78,7 +84,15 @@ void portal_test_auth(portal*s,int bus,const char*file,const char*master,void(*c
 	backend_stop(child);
 	check(conf_secret_get(bus,path,&value)<0&&errno==ENOENT&&conf_secret_get(bus,pending,&value)<0&&errno==ENOENT,
 		"stale authorization rolls back both trust and intent");
-	check(access("/etc/adb/adb_keys",F_OK)<0,"failed authorization never creates compatibility keys");
+	if(key_store_present)
+		check(!stat("/etc/adb/adb_keys",&key_store_after)&&
+			key_store_after.st_size==key_store_before.st_size&&
+			key_store_after.st_mtim.tv_sec==key_store_before.st_mtim.tv_sec&&
+			key_store_after.st_mtim.tv_nsec==key_store_before.st_mtim.tv_nsec,
+			"failed authorization preserves preinstalled keys");
+	else
+		check(access("/etc/adb/adb_keys",F_OK)<0&&errno==ENOENT,
+			"failed authorization never creates compatibility keys");
 	child=backend(2);
 	check(child>0&&portal_adb_answer(s,&item,1,true)<0,"disconnect with a locked store fails authorization");
 	backend_stop(child);

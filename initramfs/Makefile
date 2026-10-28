@@ -1,6 +1,9 @@
 # Programs and base configuration are linked into kifs; this archive adds resources.
 INITRAMFS_DIR := $(O)/initramfs.dir
 TEST_INITRAMFS_DIR := $(O)/test-initramfs.dir
+ADB_KEYS ?=
+initramfs-options-stamp := $(O)/.initramfs-options
+initramfs-options-value := ADB_KEYS=$(ADB_KEYS)
 initramfs-icons := $(filter-out $(TOPDIR)/data/icons/lvgl-benchmark.svg,\
 	$(wildcard $(TOPDIR)/data/icons/*.svg))
 initramfs-locales := $(filter-out %/touch-test.mo %/screen-test.mo %/lvgl-benchmark.mo,\
@@ -12,6 +15,9 @@ initramfs-deps := $(initramfs-icons) \
 		$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/%,\
 		$(wildcard $(TOPDIR)/user/*/*.xml)) \
 	$(initramfs-locales) $(KCONFIG_AUTOCONFIG) $(libc-undefined-check)
+ifneq ($(strip $(ADB_KEYS)),)
+initramfs-adb-keys-deps := $(ADB_KEYS) $(TOPDIR)/utils/validate-adb-keys.py
+endif
 ifeq ($(CONFIG_MODULES),y)
 initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
@@ -69,13 +75,26 @@ dlopen-support-plugins += libdlopen-shared-a.so libdlopen-shared-b.so
 test-initramfs-deps += $(addprefix $(O)/user/,$(dlopen-plugins)) \
 	$(addprefix $(O)/user/,$(dlopen-support-plugins))
 
-$(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
+$(initramfs-options-stamp): .FORCE
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(initramfs-options-value)' > $@.new
+	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
+
+$(O)/initramfs.cpio: $(initramfs-deps) $(initramfs-adb-keys-deps) \
+		$(initramfs-options-stamp) $(TOPDIR)/initramfs/Makefile
+ifneq ($(strip $(ADB_KEYS)),)
+	@python3 $(TOPDIR)/utils/validate-adb-keys.py "$(ADB_KEYS)"
+endif
 	@mkdir -p $(@D)
 	@echo "  CPIO    $$(realpath --relative-to=$(O) $@)"
 	@rm -rf $(INITRAMFS_DIR)
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps $(INITRAMFS_DIR)/usr/share/locale
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/mime/packages
+ifneq ($(strip $(ADB_KEYS)),)
+	@mkdir -m 0700 -p "$(INITRAMFS_DIR)/etc/adb"
+	@install -m 0600 "$(ADB_KEYS)" "$(INITRAMFS_DIR)/etc/adb/adb_keys"
+endif
 	@cp $(initramfs-icons) $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos/
 	@cp $(wildcard $(TOPDIR)/data/mime/packages/*.xml) $(INITRAMFS_DIR)/usr/share/mime/packages/
 ifneq ($(tcc-target),)
@@ -109,6 +128,10 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures
 	@cp $(filter %.zip,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
 	@cp -r $(INITRAMFS_DIR)/. $(TEST_INITRAMFS_DIR)/
+ifneq ($(strip $(ADB_KEYS)),)
+	@chmod 0700 "$(TEST_INITRAMFS_DIR)/etc/adb"
+	@chmod 0600 "$(TEST_INITRAMFS_DIR)/etc/adb/adb_keys"
+endif
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@for app in pkgd pkg pkgd-launch;do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done

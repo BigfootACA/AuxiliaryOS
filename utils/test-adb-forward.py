@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Exercise ADB forwarding to guest TCP services over the real adbd."""
 import argparse
+import base64
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shlex
@@ -12,15 +14,64 @@ import subprocess
 import tempfile
 import time
 
-spec = importlib.util.spec_from_file_location("portal", Path(__file__).with_name("test-portal-desktop.py"))
-portal = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(portal)
+spec = importlib.util.spec_from_file_location(
+    "desktop", Path(__file__).with_name("test-confd-desktop.py"))
+desktop = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(desktop)
 CNXN, AUTH, OPEN, OKAY, WRTE, CLSE = (int.from_bytes(value, "little") for value in
                                      (b"CNXN", b"AUTH", b"OPEN", b"OKAY", b"WRTE", b"CLSE"))
 
 
+class Guest(desktop.Desktop):
+    def get(self, path, name):
+        output = self.command(f"busctl --json get {path} {name}")
+        for line in output.splitlines():
+            if line.startswith("{"):
+                value = json.loads(line)
+                if "value" in value:
+                    return value["value"]
+        raise RuntimeError(output)
+
+    def until(self, predicate, what, timeout=15):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            value = predicate()
+            if value:
+                return value
+            self.command("true")
+        raise AssertionError(what)
+
+    def tcp(self, method, value=None):
+        generation = self.call("/kernel/adb", method, value)["generation"]
+        state = self.until(
+            lambda: (s if (s := self.get(
+                "/kernel/adb", "Tcp"))["generation"] == generation else None),
+            "TCP configuration did not finish")
+        assert state["error"] == 0, state
+        assert state["listening"] == (method == "TcpStart"), state
+        return state
+
+
+class Host:
+    def __init__(self, output, name, private=None):
+        self.private = private or output / f"{name}.pem"
+        if not private:
+            subprocess.run(["openssl", "genpkey", "-algorithm", "RSA",
+                            "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(self.private)],
+                           check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+            self.private.chmod(0o600)
+        modulus = subprocess.check_output(["openssl", "rsa", "-in", str(self.private),
+                                           "-noout", "-modulus"], stderr=subprocess.DEVNULL)
+        n = int(modulus.decode().strip().split("=")[1], 16)
+        raw = (struct.pack("<II", 64, -pow(n, -1, 1 << 32) & 0xffffffff) +
+               n.to_bytes(256, "little") + pow(2, 4096, n).to_bytes(256, "little") +
+               struct.pack("<I", 65537))
+        self.public = base64.b64encode(raw)
+
+
 class Forward:
-    def __init__(self, host, port):
+    def __init__(self, host, port, authorized=True):
         self.host = host
         self.stream = socket.create_connection(("127.0.0.1", port), timeout=5)
         self.local = 1
@@ -33,7 +84,11 @@ class Forward:
                                     "-pkeyopt", "digest:sha1"], input=token, check=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
         self.send(AUTH, 2, 0, signature)
-        assert self.receive()[0] == CNXN
+        reply = self.receive()
+        if authorized:
+            assert reply[0] == CNXN
+        else:
+            assert reply[0] == AUTH and reply[1] == 1, reply
 
     @staticmethod
     def send_message(stream, command, arg0, arg1, payload=b""):
@@ -156,6 +211,8 @@ def refused(forward, destination):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, default=Path(os.environ.get("O", "build-codex")))
+    parser.add_argument("--preinstalled-key", type=Path)
+    parser.add_argument("--auth-only", action="store_true")
     args = parser.parse_args()
     build = args.build.resolve()
     tempfile.tempdir = str(build)
@@ -166,15 +223,42 @@ def main():
         port = probe.getsockname()[1]
     extra = ("-nic", "none", "-netdev", f"user,id=adb,hostfwd=tcp:127.0.0.1:{port}-:5555",
              "-device", "virtio-net-pci,netdev=adb")
-    guest = portal.Guest.__new__(portal.Guest)
+    guest = Guest.__new__(Guest)
     forward = None
     try:
-        guest.__init__(build, output, qemu_args=extra, cmdline="loglevel=6")
+        cmdline = "loglevel=6 usb_gadget_functions=adb"
+        gadget_args = [arg for arg in cmdline.split()
+                       if arg.startswith("usb_gadget_functions=")]
+        assert gadget_args == ["usb_gadget_functions=adb"], gadget_args
+        guest.__init__(build, output, qemu_args=extra, cmdline=cmdline,
+                       initrd="test-initramfs.cpio")
+        running_args = guest.command("cat /proc/cmdline").split()
+        gadget_args = [arg for arg in running_args
+                       if arg.startswith("usb_gadget_functions=")]
+        assert gadget_args == ["usb_gadget_functions=adb"], running_args
         guest.command("ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
         guest.tcp("TcpStart", {"interface": "eth0", "port": 5555})
-        host = portal.Host(output, "forward-host")
-        key = shlex.quote(host.public.decode())
-        guest.command(f"mkdir -p /etc/adb; printf '%s\\n' {key} > /etc/adb/adb_keys; chmod 600 /etc/adb/adb_keys")
+        if args.preinstalled_key:
+            private = args.preinstalled_key.expanduser()
+            host = Host(output, "forward-host", private)
+        else:
+            host = Host(output, "forward-host")
+            key = shlex.quote(host.public.decode())
+            guest.command(f"mkdir -p /etc/adb; printf '%s\\n' {key} > /etc/adb/adb_keys; "
+                          "chmod 600 /etc/adb/adb_keys")
+        configured = [line.split()[0].encode() for line in
+                      guest.command("cat /etc/adb/adb_keys").splitlines() if line.split()]
+        assert host.public in configured, "selected host key is absent from /etc/adb/adb_keys"
+        unlisted = Host(output, "forward-unlisted")
+        assert unlisted.public not in configured, "generated rejection key is unexpectedly listed"
+        rejected = Forward(unlisted, port, authorized=False)
+        rejected.stream.close()
+        print("PASS ADB rejects a host key absent from /etc/adb/adb_keys", flush=True)
+        accepted = Forward(host, port)
+        accepted.stream.close()
+        print("PASS ADB authorizes the listed preinstalled host key", flush=True)
+        if args.auth_only:
+            return
 
         guest.command("nc -ll -p 23456 -e /bin/cat >/var/adb-forward-echo.log 2>&1 &")
         wait_port(guest, 23456, "echo service")
