@@ -158,7 +158,7 @@ static int run_case(enum power_mode mode){
 		CHECK(r==(mode==ABSENT?ENODEV:ERANGE)&&!t->downloaded&&!dma_device_has_mappings(&t->dev));
 		CHECK(!strcmp(t->ar.stage,"MHI BHI offset")&&t->ar.mmio_error==r&&t->ar.error_offset==BHIOFF);
 		ath12k_pci_snapshot(&t->ar,&snapshot);
-		CHECK(snapshot.mhi[4]==t->regs[BHIOFF/4]&&snapshot.mhi[3]==0&&snapshot.mapped==0x3f);
+		CHECK(snapshot.mhi[4]==t->regs[BHIOFF/4]&&snapshot.mhi[3]==0&&snapshot.mapped==0x3f03f);
 		CHECK(t->ar.error_offset==BHIOFF&&snapshot.mhi[6]==UINT32_MAX);
 		t->config_error=true;
 		ath12k_pci_snapshot(&t->ar,&snapshot);
@@ -185,8 +185,11 @@ static int run_case(enum power_mode mode){
 		CHECK(t->resets==(mode==SYSERR||mode==WARM||mode>=TARGET_COLD?1U:0U));
 		if(mode>=TARGET_COLD)CHECK(t->soc_resets==2&&!(*target_reg(t,0x3008)&1));
 		if(mode==RESET_PENDING)CHECK(t->ctrl_reads>=2);
+		t->regs[(0x200+BHIE_TXVECSTATUS)/4]=0x80000002;
+		t->regs[(0x200+BHIE_RXVECSTATUS)/4]=0xc0000001;
 		ath12k_pci_snapshot(&t->ar,&snapshot);
-		CHECK(snapshot.mapped==0x1ff&&(snapshot.command&6)==6&&(snapshot.msi&1)&&!(snapshot.link&3));
+		CHECK(snapshot.mapped==0x3ffff&&(snapshot.command&6)==6&&(snapshot.msi&1)&&!(snapshot.link&3));
+		CHECK(snapshot.mhi[16]==0x80000002&&snapshot.mhi[17]==0xc0000001);
 		t->config[PCI_COMMAND]&=~PCI_COMMAND_MEMORY;
 		ath12k_pci_snapshot(&t->ar,&snapshot);
 		CHECK(!snapshot.mapped&&snapshot.mhi[3]==UINT32_MAX);

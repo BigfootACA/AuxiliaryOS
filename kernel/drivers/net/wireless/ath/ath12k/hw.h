@@ -10,6 +10,7 @@ struct ath12k_hw_params{
 	uint16_t device_id;
 	uint32_t qmi_instance;
 	uint32_t window_reg,pcie_hot_reset;
+	uint32_t sram_start,sram_end,sbl_log_size;
 	size_t rddm_size;
 	uint64_t cnss_features;
 	bool download_aux_ucode,single_pdev,current_cc;
