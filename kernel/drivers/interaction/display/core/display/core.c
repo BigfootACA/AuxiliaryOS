@@ -41,6 +41,143 @@ static display_client*display_clients;
 static display_client*display_clients_tail;
 static spinlock display_client_lock=spinlock_initiator;
 
+typedef struct display_client_pending display_client_pending;
+struct display_client_pending{
+	display_device*display;
+	display_client*client;
+	display_client_pending*next;
+	display_client_pending*client_next;
+};
+
+static void display_clients_pending_push_locked(
+	display_device*display,display_client_pending*item
+){
+	display_client*client=item->client;
+	display_client_pending**tail;
+	item->display=display;
+	item->next=NULL;
+	for(tail=&display->clients_pending;*tail;tail=&(*tail)->next);
+	*tail=item;
+	item->client_next=NULL;
+	for(tail=&client->pending;*tail;tail=&(*tail)->client_next);
+	*tail=item;
+}
+
+static void display_clients_pending_unlink_client_locked(display_client_pending*item){
+	display_client_pending**link;
+	for(link=&item->client->pending;*link;link=&(*link)->client_next)
+		if(*link==item){
+			*link=item->client_next;
+			break;
+		}
+}
+
+static void display_clients_pending_unlink_locked(display_client_pending*item){
+	display_client_pending**link;
+	for(link=&item->display->clients_pending;*link;link=&(*link)->next)
+		if(*link==item){
+			*link=item->next;
+			break;
+		}
+	display_clients_pending_unlink_client_locked(item);
+}
+
+static int display_clients_pending_add(display_device*display,display_client*client){
+	display_client_pending*item,**tail;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!display||!client))RET(EINVAL);
+	if(unlikely(!(item=malloc(sizeof(*item)))))RET(ENOMEM);
+	item->client=client,item->next=NULL,item->client_next=NULL;
+	flags=spinlock_lock_irqsave(&display_client_lock);
+	if(unlikely(display->client_work_stopping||!client->registered))r=ENODEV;
+	else for(tail=&display->clients_pending;*tail;tail=&(*tail)->next)
+		if(unlikely((*tail)->client==client)){
+			r=EALREADY;
+			break;
+		}
+	if(!r)display_clients_pending_push_locked(display,item);
+	spinlock_unlock_irqrestore(&display_client_lock,flags);
+	if(r)free(item);
+	return r;
+}
+
+static void display_clients_pending_clear(display_device*display){
+	display_client_pending*item,*next;
+	uintn_t flags;
+	if(unlikely(!display))return;
+	flags=spinlock_lock_irqsave(&display_client_lock);
+	item=display->clients_pending;
+	display->clients_pending=NULL;
+	for(display_client_pending*current=item;current;current=current->next)
+		display_clients_pending_unlink_client_locked(current);
+	spinlock_unlock_irqrestore(&display_client_lock,flags);
+	while(item){
+		next=item->next;
+		free(item);
+		item=next;
+	}
+}
+
+void display_clients_schedule(display_device*display){
+	uintn_t flags;
+	if(unlikely(!display))return;
+	flags=spinlock_lock_irqsave(&display_client_lock);
+	if(!display->client_work_stopping){
+		display->client_retry_generation++;
+		if(display->clients_pending)queue_work(system_wq,&display->client_work);
+	}
+	spinlock_unlock_irqrestore(&display_client_lock,flags);
+}
+
+static void display_clients_work(work_struct*work){
+	display_device*display=container_of(work,display_device,client_work);
+	display_client_pending*item;
+	display_client*client;
+	device*dev;
+	uintn_t flags;
+	uint64_t generation;
+	unsigned remaining=0;
+	int r;
+	flags=spinlock_lock_irqsave(&display_client_lock);
+	if(display->client_work_stopping){
+		spinlock_unlock_irqrestore(&display_client_lock,flags);
+		return;
+	}
+	generation=display->client_retry_generation;
+	for(item=display->clients_pending;item;item=item->next)remaining++;
+	spinlock_unlock_irqrestore(&display_client_lock,flags);
+	while(remaining--){
+		bool free_item=true;
+		flags=spinlock_lock_irqsave(&display_client_lock);
+		if(display->client_work_stopping||!(item=display->clients_pending)){
+			spinlock_unlock_irqrestore(&display_client_lock,flags);
+			break;
+		}
+		display->clients_pending=item->next;
+		display_clients_pending_unlink_client_locked(item);
+		client=item->client,dev=display->dev;
+		client->active++;
+		spinlock_unlock_irqrestore(&display_client_lock,flags);
+		r=client->added(dev);
+		flags=spinlock_lock_irqsave(&display_client_lock);
+		client->active--;
+		if(r==EBUSY&&!display->client_work_stopping&&client->registered){
+			display_clients_pending_push_locked(display,item);
+			free_item=false;
+		}
+		spinlock_unlock_irqrestore(&display_client_lock,flags);
+		if(r&&r!=EBUSY&&r!=EALREADY&&r!=ENODEV&&dev)
+			dev_warn(dev,"display client attach failed: %s",strerror(r));
+		if(free_item)free(item);
+	}
+	flags=spinlock_lock_irqsave(&display_client_lock);
+	if(!display->client_work_stopping&&display->clients_pending&&
+		display->client_retry_generation!=generation)
+		queue_work(system_wq,&display->client_work);
+	spinlock_unlock_irqrestore(&display_client_lock,flags);
+}
+
 int display_client_register(display_client*client){
 	int r=0;
 	uintn_t flags;
@@ -59,34 +196,97 @@ int display_client_register(display_client*client){
 	return r;
 }
 
-static void display_clients_notify(device*dev){
-	display_client*client,*first,*last;
+int display_client_unregister(display_client*client){
+	display_client_pending*item=NULL,*next;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!client))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&display_client_lock);
+	if(unlikely(!client->registered))r=ENODEV;
+	else if(unlikely(client->active))r=EBUSY;
+	else{
+		if(client->previous)client->previous->next=client->next;
+		else display_clients=client->next;
+		if(client->next)client->next->previous=client->previous;
+		else display_clients_tail=client->previous;
+		client->next=client->previous=NULL;
+		client->registered=false;
+		item=client->pending,client->pending=NULL;
+		for(display_client_pending*current=item;current;current=next){
+			next=current->client_next;
+			display_clients_pending_unlink_locked(current);
+		}
+	}
+	spinlock_unlock_irqrestore(&display_client_lock,flags);
+	while(item){
+		next=item->client_next;
+		free(item);
+		item=next;
+	}
+	return r;
+}
+
+static void display_clients_notify(display_device*display){
+	display_client*client,*next;
+	device*dev=display->dev;
 	uintn_t flags;
 	flags=spinlock_lock_irqsave(&display_client_lock);
-	first=display_clients,last=display_clients_tail;
+	client=display_clients;
+	if(client)client->active++;
 	spinlock_unlock_irqrestore(&display_client_lock,flags);
-	for(client=first;client;client=client->next){
+	while(client){
+		flags=spinlock_lock_irqsave(&display_client_lock);
+		next=client->next;
+		if(next)next->active++;
+		spinlock_unlock_irqrestore(&display_client_lock,flags);
 		int r=client->added(dev);
+		if(r==EBUSY)r=display_clients_pending_add(display,client);
+		flags=spinlock_lock_irqsave(&display_client_lock);
+		client->active--;
+		spinlock_unlock_irqrestore(&display_client_lock,flags);
 		if(r&&r!=EALREADY&&r!=ENODEV)
 			dev_warn(dev,"display client attach failed: %s",strerror(r));
-		if(client==last)break;
+		client=next;
 	}
+	display_clients_schedule(display);
+}
+
+static void display_screen_flushed(screen*scr){
+	display_device*display;
+	if(unlikely(!scr))return;
+	if(!(display=display_from_device(scr->owner)))return;
+	display_clients_schedule(display);
 }
 
 static int display_clients_remove(device*dev){
-	display_client*client,*first,*last;
+	display_client*client,*previous;
 	uintn_t flags;
-	int r;
+	int r=0;
 	flags=spinlock_lock_irqsave(&display_client_lock);
-	first=display_clients,last=display_clients_tail;
+	client=display_clients_tail;
+	if(client)client->active++;
 	spinlock_unlock_irqrestore(&display_client_lock,flags);
-	for(client=last;client;client=client->previous){
+	while(client){
+		flags=spinlock_lock_irqsave(&display_client_lock);
+		previous=client->previous;
+		if(previous)previous->active++;
+		spinlock_unlock_irqrestore(&display_client_lock,flags);
 		if(client->removed){
 			r=client->removed(dev);
 			if(r==ENODEV||r==ENOENT)r=0;
-			if(r)return r;
 		}
-		if(client==first)break;
+		flags=spinlock_lock_irqsave(&display_client_lock);
+		client->active--;
+		spinlock_unlock_irqrestore(&display_client_lock,flags);
+		if(r){
+			if(previous){
+				flags=spinlock_lock_irqsave(&display_client_lock);
+				previous->active--;
+				spinlock_unlock_irqrestore(&display_client_lock,flags);
+			}
+			return r;
+		}
+		client=previous;
 	}
 	return 0;
 }
@@ -366,6 +566,7 @@ static void display_snapshot_release(
 	flags=spinlock_lock_irqsave(&display->layer_lock);
 	display->composing=false;
 	spinlock_unlock_irqrestore(&display->layer_lock,flags);
+	display_clients_schedule(display);
 }
 
 static int display_snapshot_prepare(
@@ -749,6 +950,7 @@ int display_overlay_paint(display_layer*layer){
 	result=r?:flush;
 	display_overlay_retry(display,&dirty,dirty_valid,result);
 	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
+	display_clients_schedule(display);
 	return result;
 }
 
@@ -811,6 +1013,7 @@ int display_overlay_move(display_layer*layer,int64_t x,int64_t y){
 	display_overlay_end(display);
 	display_overlay_retry(display,&dirty,dirty_valid,r);
 	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
+	display_clients_schedule(display);
 	return r;
 }
 
@@ -985,12 +1188,14 @@ static int display_device_init_common(
 	display->dev=dev,display->modes=modes,display->mode_count=mode_count;
 	display->current_mode=current_mode,display->registered=true;
 	display->screen.owner=dev,display->screen.flush=display_screen_flush;
+	display->screen.flush_complete=display_screen_flushed;
 	display->endpoint=display_endpoint_prepare(dev,modes,mode_count,current_mode);
 	if(!display->endpoint){
 		display->registered=false;
 		return errno?:ENOMEM;
 	}
-	if(announce)display_clients_notify(dev);
+	INIT_WORK(&display->client_work,display_clients_work);
+	if(announce)display_clients_notify(display);
 	display_endpoint_publish(display);
 	RET(0);
 }
@@ -1028,6 +1233,10 @@ int display_device_unregister(display_device*display){
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
 	if(r)return r;
+	flags=spinlock_lock_irqsave(&display_client_lock);
+	display->client_work_stopping=true;
+	spinlock_unlock_irqrestore(&display_client_lock,flags);
+	cancel_work_sync(&display->client_work);
 	if((r=display_endpoint_suspend(display->endpoint)))goto cancel;
 	if((r=display_clients_remove(dev))!=0)goto cancel;
 	flags=spinlock_lock_irqsave(&display->screen.lock);
@@ -1042,6 +1251,7 @@ int display_device_unregister(display_device*display){
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	if(!r){
+		display_clients_pending_clear(display);
 		display_endpoint_detach(display);
 		while(atomic_read(&display->screen_references))cpu_relax();
 		flags=spinlock_lock_irqsave(&display->screen.lock);
@@ -1068,6 +1278,10 @@ cancel:
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
+	flags=spinlock_lock_irqsave(&display_client_lock);
+	display->client_work_stopping=false;
+	spinlock_unlock_irqrestore(&display_client_lock,flags);
+	display_clients_schedule(display);
 	return r;
 }
 

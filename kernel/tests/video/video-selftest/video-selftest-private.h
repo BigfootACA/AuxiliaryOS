@@ -44,6 +44,7 @@ typedef struct display_test_state{
 	unsigned storage_changes;
 	bool fail_flush;
 	bool fail_compose;
+	bool busy;
 	/* Cleared once by the flush hook, to stand in for a concurrent owner
 	 * of a layer flush finishing while a composition is in flight. */
 	screen*clear_flushing;

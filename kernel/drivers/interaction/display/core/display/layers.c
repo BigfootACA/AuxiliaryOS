@@ -558,6 +558,7 @@ int display_layer_set_owned_surface(
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	spinlock_unlock_irqrestore(&display->overlay_lock,overlay_flags);
+	display_clients_schedule(display);
 	return r;
 }
 

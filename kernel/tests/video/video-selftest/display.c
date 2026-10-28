@@ -7,6 +7,8 @@
 
 #include "video-selftest-private.h"
 #include <stdlib.h>
+#include <kernel/task/task-api.h>
+#include <kernel/time/timer.h>
 
 size_t video_passed,video_failed;
 
@@ -262,24 +264,80 @@ typedef struct display_client_test_state{
 	size_t buffer_size;
 	unsigned added;
 	unsigned removed;
+	unsigned block_at;
+	unsigned depth;
+	unsigned reentered;
+	bool recursive;
+	bool reenter;
 	bool fail_remove;
+	completion entered;
+	completion release;
 }display_client_test_state;
 
 static display_client_test_state*display_client_test;
+static display_client_test_state*display_client_blocker_test;
 
-static int display_test_client_added(device*dev){
+static bool display_test_wait_added(display_client_test_state*client,unsigned added,uint64_t timeout){
+	uint64_t end=timer_read_milliseconds()+timeout;
+	while(__atomic_load_n(&client->added,__ATOMIC_ACQUIRE)<added){
+		if(timer_read_milliseconds()>=end)return false;
+		task_msleep(1);
+	}
+	return true;
+}
+
+static bool display_test_flush_until_layer(
+	display_device*display,display_client_test_state*client,uint64_t timeout
+){
+	uint64_t end=timer_read_milliseconds()+timeout;
+	area full={{0,0},{display->screen.width,display->screen.height}};
+	while(!__atomic_load_n(&client->layer,__ATOMIC_ACQUIRE)){
+		(void)screen_mark_dirty(&display->screen,&full);
+		(void)screen_flush(&display->screen);
+		if(timer_read_milliseconds()>=end)return false;
+		task_msleep(1);
+	}
+	return true;
+}
+
+static int display_test_client_added_common(display_client_test_state*client,device*dev){
 	display_layer_state state={.opacity=255,.visible=true,.opaque=true};
-	display_client_test_state*client=display_client_test;
+	display_test_state*display=dev?dev->data:NULL;
+	int r;
 	if(!client||client->dev!=dev)RET(ENODEV);
+	if(__atomic_add_fetch(&client->depth,1,__ATOMIC_ACQ_REL)>1)client->recursive=true;
 	client->added++;
-	return display_layer_create_with_state(
+	if(display&&display->busy){
+		if(client->block_at&&client->added==client->block_at){
+			client->block_at=0;
+			complete_all(&client->entered);
+			while(wait_for_completion(&client->release))task_yield();
+		}
+		r=EBUSY;
+		goto done;
+	}
+	r=display_layer_create_with_state(
 		dev,&client->layer,DISPLAY_LAYER_ID_AUTO,client->buffer,
 		client->buffer_size,2,2,8,FORMAT_RGBA8888,&state
 	);
+	if(!r&&client->reenter&&!client->reentered){
+		client->reentered++;
+		(void)screen_flush(&display->display.screen);
+	}
+done:
+	__atomic_sub_fetch(&client->depth,1,__ATOMIC_ACQ_REL);
+	return r;
 }
 
-static int display_test_client_removed(device*dev){
-	display_client_test_state*client=display_client_test;
+static int display_test_client_added(device*dev){
+	return display_test_client_added_common(display_client_test,dev);
+}
+
+static int display_test_blocker_added(device*dev){
+	return display_test_client_added_common(display_client_blocker_test,dev);
+}
+
+static int display_test_client_removed_common(display_client_test_state*client,device*dev){
 	if(!client||client->dev!=dev)RET(ENODEV);
 	client->removed++;
 	if(client->fail_remove){
@@ -292,9 +350,22 @@ static int display_test_client_removed(device*dev){
 	return 0;
 }
 
+static int display_test_client_removed(device*dev){
+	return display_test_client_removed_common(display_client_test,dev);
+}
+
+static int display_test_blocker_removed(device*dev){
+	return display_test_client_removed_common(display_client_blocker_test,dev);
+}
+
 static display_client display_test_client={
 	.added=display_test_client_added,
 	.removed=display_test_client_removed,
+};
+
+static display_client display_test_blocker_client={
+	.added=display_test_blocker_added,
+	.removed=display_test_blocker_removed,
 };
 
 static void test_display_client_lifecycle(void){
@@ -316,6 +387,7 @@ static void test_display_client_lifecycle(void){
 		.buffer_size=sizeof(layer),
 		.fail_remove=true,
 	};
+	(void)display_client_unregister(&display_test_client);
 	int r=display_client_register(&display_test_client);
 	display_client_test=&client;
 	check(
@@ -334,7 +406,299 @@ static void test_display_client_lifecycle(void){
 		!state.display.unregistering&&client.removed==2&&!client.layer,
 		"display clients remove layers before display teardown without core locks"
 	);
+	check(
+		display_client_unregister(&display_test_client)==0&&!display_test_client.registered,
+		"unregister an idle display client"
+	);
 	display_client_test=NULL;
+}
+
+typedef struct display_unregister_test{
+	display_device*display;
+	completion done;
+	int result;
+}display_unregister_test;
+
+static int display_unregister_worker(void*data){
+	display_unregister_test*test=data;
+	test->result=display_device_unregister(test->display);
+	complete_all(&test->done);
+	return test->result;
+}
+
+static void test_display_client_deferred(void){
+	uint8_t output[16],layer[16];
+	display_test_state state={
+		.modes={{
+			.id=0,
+			.width=2,
+			.height=2,
+			.stride=8,
+			.buffer_length=16,
+			.format=FORMAT_RGBA8888,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&state};
+	display_client_test_state client={
+		.dev=&dev,
+		.buffer=layer,
+		.buffer_size=sizeof(layer),
+	};
+	(void)display_client_unregister(&display_test_client);
+	int r=display_client_register(&display_test_client);
+	display_client_test=&client;
+	state.busy=true;
+	check(
+		!r&&display_device_init(
+			&state.display,&dev,output,sizeof(output),state.modes,1,0
+		)==0&&client.added>=1&&!client.layer,
+		"defer a display client that attaches while the output is busy"
+	);
+	check(
+		display_test_wait_added(&client,2,1000)&&!client.layer,
+		"the deferred worker retries a busy display client"
+	);
+	state.busy=false;
+	check(
+		display_test_flush_until_layer(&state.display,&client,1000)&&client.added>=3,
+		"retry a deferred display client when the flush completes"
+	);
+	check(
+		display_device_unregister(&state.display)==0,
+		"remove a deferred display client after it attaches"
+	);
+	check(
+		display_client_unregister(&display_test_client)==0,
+		"unregister a display client after deferred attachment"
+	);
+	display_client_test=NULL;
+}
+
+static void test_display_client_unregister_pending(void){
+	uint8_t output[16],layer[16],blocker_layer[16];
+	display_test_state state={
+		.modes={{
+			.id=0,
+			.width=2,
+			.height=2,
+			.stride=8,
+			.buffer_length=16,
+			.format=FORMAT_RGBA8888,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&state};
+	display_client_test_state client={
+		.dev=&dev,
+		.buffer=layer,
+		.buffer_size=sizeof(layer),
+	};
+	display_client_test_state blocker={
+		.dev=&dev,
+		.buffer=blocker_layer,
+		.buffer_size=sizeof(blocker_layer),
+		.block_at=2,
+	};
+	completion_init(&client.entered,"display-client-entered");
+	completion_init(&client.release,"display-client-release");
+	completion_init(&blocker.entered,"display-blocker-entered");
+	completion_init(&blocker.release,"display-blocker-release");
+	(void)display_client_unregister(&display_test_client);
+	(void)display_client_unregister(&display_test_blocker_client);
+	display_client_test=&client;
+	display_client_blocker_test=&blocker;
+	state.busy=true;
+	check(
+		!display_client_register(&display_test_client)&&
+			!display_client_register(&display_test_blocker_client)&&
+			display_device_init(
+				&state.display,&dev,output,sizeof(output),state.modes,1,0
+			)==0&&!wait_for_completion_timeout(&blocker.entered,1000),
+		"hold the worker while another busy client remains pending"
+	);
+	check(
+		display_test_client.pending&&display_client_unregister(&display_test_client)==0&&
+			!display_test_client.registered&&!display_test_client.pending,
+		"client unregister removes its pending attachment"
+	);
+	complete_all(&blocker.release);
+	state.busy=false;
+	check(
+		display_test_flush_until_layer(&state.display,&blocker,1000),
+		"the remaining client attaches after its pending peer is removed"
+	);
+	check(
+		display_device_unregister(&state.display)==0&&
+			display_client_unregister(&display_test_blocker_client)==0,
+		"remove a display with a client removed while pending"
+	);
+	display_client_test=NULL;
+	display_client_blocker_test=NULL;
+}
+
+static void test_display_client_display_unregister_pending(void){
+	uint8_t output[16],layer[16];
+	display_test_state state={
+		.modes={{
+			.id=0,
+			.width=2,
+			.height=2,
+			.stride=8,
+			.buffer_length=16,
+			.format=FORMAT_RGBA8888,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&state};
+	display_client_test_state client={
+		.dev=&dev,
+		.buffer=layer,
+		.buffer_size=sizeof(layer),
+	};
+	(void)display_client_unregister(&display_test_client);
+	display_client_test=&client;
+	state.busy=true;
+	check(
+		!display_client_register(&display_test_client)&&display_device_init(
+			&state.display,&dev,output,sizeof(output),state.modes,1,0
+		)==0&&display_device_unregister(&state.display)==0,
+		"display unregister cancels and drops a pending client attachment"
+	);
+	check(
+		!state.display.clients_pending&&!display_test_client.pending&&
+			display_client_unregister(&display_test_client)==0,
+		"display teardown releases the client's pending ownership"
+	);
+	display_client_test=NULL;
+}
+
+static void test_display_client_unregister_worker(void){
+	uint8_t output[16],layer[16];
+	display_test_state state={
+		.modes={{
+			.id=0,
+			.width=2,
+			.height=2,
+			.stride=8,
+			.buffer_length=16,
+			.format=FORMAT_RGBA8888,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&state};
+	display_client_test_state client={
+		.dev=&dev,
+		.buffer=layer,
+		.buffer_size=sizeof(layer),
+	};
+	display_unregister_test removal={.display=&state.display};
+	task*worker=NULL;
+	bool started=false;
+	int code=0;
+	completion_init(&client.entered,"display-worker-entered");
+	completion_init(&client.release,"display-worker-release");
+	completion_init(&removal.done,"display-remove-done");
+	(void)display_client_unregister(&display_test_client);
+	display_client_test=&client;
+	state.busy=true;
+	client.block_at=2;
+	check(
+		!display_client_register(&display_test_client)&&display_device_init(
+			&state.display,&dev,output,sizeof(output),state.modes,1,0
+		)==0&&!wait_for_completion_timeout(&client.entered,1000),
+		"deferred attachment runs in a worker and can block there"
+	);
+	check(
+		display_client_unregister(&display_test_client)==EBUSY,
+		"client unregister rejects an active callback"
+	);
+	worker=task_create_kernel_ex(
+		"display-unregister-test",display_unregister_worker,&removal,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(worker){
+		if(!task_start(worker))started=true;
+		else task_free(worker),worker=NULL;
+	}
+	check(started,"start display unregister while the callback is active");
+	if(started){
+		check(
+			wait_for_completion_timeout(&removal.done,10)==ETIMEDOUT,
+			"display unregister waits for the client callback to finish"
+		);
+		complete_all(&client.release);
+		check(
+			!wait_for_completion_timeout(&removal.done,1000)&&!removal.result&&
+				!state.display.registered,
+			"display unregister completes after the worker callback returns"
+		);
+		check(!task_join(worker,&code)&&!code,"join the display unregister worker");
+	}else complete_all(&client.release);
+	check(
+		display_client_unregister(&display_test_client)==0,
+		"unregister the client after display teardown"
+	);
+	display_client_test=NULL;
+}
+
+static void test_display_client_reentrant(void){
+	uint8_t output[16],layer[16],blocker_layer[16];
+	display_test_state state={
+		.modes={{
+			.id=0,
+			.width=2,
+			.height=2,
+			.stride=8,
+			.buffer_length=16,
+			.format=FORMAT_RGBA8888,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&state};
+	display_client_test_state client={
+		.dev=&dev,
+		.buffer=layer,
+		.buffer_size=sizeof(layer),
+	};
+	display_client_test_state blocker={
+		.dev=&dev,
+		.buffer=blocker_layer,
+		.buffer_size=sizeof(blocker_layer),
+		.block_at=2,
+	};
+	completion_init(&client.entered,"display-reentry-entered");
+	completion_init(&client.release,"display-reentry-release");
+	completion_init(&blocker.entered,"display-reentry-blocker-entered");
+	completion_init(&blocker.release,"display-reentry-blocker-release");
+	(void)display_client_unregister(&display_test_client);
+	(void)display_client_unregister(&display_test_blocker_client);
+	display_client_test=&client;
+	display_client_blocker_test=&blocker;
+	state.busy=true;
+	check(
+		!display_client_register(&display_test_client)&&
+			!display_client_register(&display_test_blocker_client)&&
+			display_device_init(
+				&state.display,&dev,output,sizeof(output),state.modes,1,0
+			)==0&&!wait_for_completion_timeout(&blocker.entered,1000),
+		"hold the worker with one pending client before callback re-entry"
+	);
+	state.busy=false;
+	client.reenter=true;
+	complete_all(&blocker.release);
+	check(
+		display_test_flush_until_layer(&state.display,&client,1000)&&
+			__atomic_load_n(&client.reentered,__ATOMIC_ACQUIRE)==1&&!client.recursive,
+		"a callback that composes reschedules the worker without recursion"
+	);
+	check(
+		display_test_flush_until_layer(&state.display,&blocker,1000),
+		"the pending peer attaches after the re-entrant callback"
+	);
+	check(
+		display_device_unregister(&state.display)==0&&
+			display_client_unregister(&display_test_client)==0&&
+			display_client_unregister(&display_test_blocker_client)==0,
+		"remove a display after re-entrant client attachment"
+	);
+	display_client_test=NULL;
+	display_client_blocker_test=NULL;
 }
 
 void test_display_framework(void){
@@ -438,6 +802,11 @@ void test_display_framework(void){
 	display_test_release(&state->display);
 	free(state);
 	test_display_client_lifecycle();
+	test_display_client_deferred();
+	test_display_client_unregister_pending();
+	test_display_client_display_unregister_pending();
+	test_display_client_unregister_worker();
+	test_display_client_reentrant();
 }
 
 void test_display_software_layers(void){

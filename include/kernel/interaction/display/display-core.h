@@ -16,6 +16,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/dma.h>
 #include<kernel/video/area.h>
@@ -50,6 +51,7 @@ typedef struct display_ops display_ops;
 struct display_handoff_ops;
 typedef struct display_driver display_driver;
 typedef struct display_client display_client;
+struct display_client_pending;
 typedef struct backlight_device backlight_device;
 typedef void(*display_layer_storage_changed_fn)(
 	display_layer*layer,const void*owner
@@ -160,7 +162,9 @@ struct display_client{
 	int(*removed)(device*dev);
 	display_client*next;
 	display_client*previous;
+	struct display_client_pending*pending;
 	bool registered;
+	unsigned active;
 };
 #define HAVE_display_client
 #endif
@@ -185,6 +189,10 @@ struct display_device{
 	uint32_t height_mm;
 	bool registered;
 	bool unregistering;
+	struct display_client_pending*clients_pending;
+	work_struct client_work;
+	uint64_t client_retry_generation;
+	bool client_work_stopping;
 	bool layers_managed;
 	bool composing;
 	bool overlay_refreshing;
@@ -302,6 +310,8 @@ extern int display_layer_refresh_owned_area(
 );
 #if defined(HAVE_display_client)
 extern int display_client_register(display_client*client);
+/* EBUSY while added() or removed() is running on this client. */
+extern int display_client_unregister(display_client*client);
 #endif
 extern int display_software_compose(
 	screen*output,const display_layer_view*layers,

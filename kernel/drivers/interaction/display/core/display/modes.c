@@ -110,6 +110,7 @@ int display_mode_set(device*dev,size_t index){
 	if(notify&&notify->storage_changed)
 		notify->storage_changed(notify,notify->owner);
 	if(mode_generation)display_endpoint_mode_changed(display,index,mode_generation);
+	display_clients_schedule(display);
 	return r;
 }
 
