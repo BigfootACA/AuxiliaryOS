@@ -1,4 +1,6 @@
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/protocol.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/transport.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/query.c.o
+target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/rpmb.c.o
 target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/ram.c.o
+target-kernel-drivers-soc-firmware += $(O)/kernel/drivers/soc/firmware/qcom-qtee/app-query.c.o
