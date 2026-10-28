@@ -366,6 +366,8 @@ typedef struct qcom_ufs{
 	qcom_ufs_prd*prd;
 	scsi_host*host;
 	rpmb_device rpmb;
+	bool rpmb_sense_done;
+	int rpmb_sense_error;
 	qcom_ice*ice;
 	blk_crypto_profile crypto_profile;
 	device_dma_handoff handoff;
@@ -497,6 +499,8 @@ extern int qcom_ufs_parse_query_flag(const uint8_t response[QCOM_UFS_UPIU_SIZE],
 /* The serial ABL reports for this UFS device: CRC32 of its serial string descriptor, in hex. */
 extern int qcom_ufs_board_serial(qcom_ufs*q,char*serial,size_t capacity);
 extern int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd);
+extern bool qcom_ufs_decode_sense(const scsi_command*cmd,unsigned*key,unsigned*asc,unsigned*ascq);
+extern int qcom_ufs_rpmb_validate(const scsi_command*cmd);
 extern int qcom_ufs_parse_report_luns(const uint8_t*data,size_t received,unsigned max_lun,uint32_t*lun_mask);
 extern int qcom_ufs_report_luns(qcom_ufs*q,uint32_t*lun_mask);
 extern int qcom_ufs_rpmb_submit(void*data,bool send,void*buffer,size_t size);

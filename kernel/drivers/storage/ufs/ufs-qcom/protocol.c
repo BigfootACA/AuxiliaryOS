@@ -669,6 +669,7 @@ int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd){
 	invalid|=q->response[3]!=0;
 	if(unlikely(invalid))return EPROTO;
 	status=q->response[7];
+	cmd->status=status;
 	if (status == UFS_SCSI_STATUS_GOOD && q->response[6])
 		return EIO;
 	memcpy(&residual,q->response+12,sizeof(residual));
@@ -720,26 +721,29 @@ static void qcom_ufs_log_scsi_failure(qcom_ufs*q,const scsi_command*cmd,const ch
 	);
 }
 
-static bool qcom_ufs_decode_sense(const scsi_command*cmd,unsigned*key,unsigned*asc){
+bool qcom_ufs_decode_sense(const scsi_command*cmd,unsigned*key,unsigned*asc,unsigned*ascq){
+	if(!cmd||!key||!asc||!cmd->sense_len)return false;
 	unsigned response=cmd->sense[0]&0x7fU;
 	if(response==0x70U||response==0x71U){
-		if(cmd->sense_len<13U)return false;
+		if(cmd->sense_len<(ascq?14U:13U))return false;
 		*key=cmd->sense[2]&0x0fU,*asc=cmd->sense[12];
+		if(ascq)*ascq=cmd->sense[13];
 	}else if(response==0x72U||response==0x73U){
-		if(cmd->sense_len<3U)return false;
+		if(cmd->sense_len<(ascq?4U:3U))return false;
 		*key=cmd->sense[1]&0x0fU,*asc=cmd->sense[2];
+		if(ascq)*ascq=cmd->sense[3];
 	}else return false;
 	return true;
 }
 
 static bool qcom_ufs_report_luns_unsupported(const scsi_command*cmd){
 	unsigned key,asc;
-	return qcom_ufs_decode_sense(cmd,&key,&asc)&&key==0x05U&&asc==0x20U;
+	return qcom_ufs_decode_sense(cmd,&key,&asc,NULL)&&key==0x05U&&asc==0x20U;
 }
 
 static bool qcom_ufs_report_luns_retry(const scsi_command*cmd){
 	unsigned key,asc;
-	return qcom_ufs_decode_sense(cmd,&key,&asc)&&key==0x06U;
+	return qcom_ufs_decode_sense(cmd,&key,&asc,NULL)&&key==0x06U;
 }
 
 int qcom_ufs_parse_report_luns(
@@ -762,6 +766,17 @@ int qcom_ufs_parse_report_luns(
 	return 0;
 }
 
+int qcom_ufs_rpmb_validate(const scsi_command*cmd){
+	static const uint8_t sense[]={0x03,0,0,0,0x12,0};
+	if(!cmd||cmd->crypt_key||cmd->crypt_keyslot||!cmd->data||
+		(cmd->direction!=SCSI_DATA_TO_DEVICE&&cmd->direction!=SCSI_DATA_FROM_DEVICE))return EINVAL;
+	if(cmd->cdb[0]==SCSI_OP_REQUEST_SENSE)
+		return cmd->cdb_len==sizeof(sense)&&!memcmp(cmd->cdb,sense,sizeof(sense))&&
+			cmd->direction==SCSI_DATA_FROM_DEVICE&&cmd->data_len==18?0:EINVAL;
+	return rpmb_ufs_readonly_validate(cmd->cdb,cmd->cdb_len,
+		cmd->direction==SCSI_DATA_TO_DEVICE,cmd->data,cmd->data_len);
+}
+
 static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	qcom_ufs*q;
 	uint32_t expected=0;
@@ -776,7 +791,7 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 			(
 				cmd->device->lun>=cmd->device->host->max_lun&&
 				(cmd->device->lun!=UFS_UPIU_REPORT_LUNS_WLUN||cmd->cdb[0]!=SCSI_OP_REPORT_LUNS)&&
-				(cmd->device->lun!=0xc4||(cmd->cdb[0]!=0xa2&&cmd->cdb[0]!=0xb5))
+				(cmd->device->lun!=0xc4||(cmd->cdb[0]!=0xa2&&cmd->cdb[0]!=0xb5&&cmd->cdb[0]!=SCSI_OP_REQUEST_SENSE))
 			)
 		)
 	)
@@ -784,9 +799,7 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 	if (q->mcq_inflight)
 		return EBUSY;
 	if(cmd->device->lun==0xc4){
-		if(cmd->crypt_key||cmd->crypt_keyslot||
-			(cmd->direction!=SCSI_DATA_TO_DEVICE&&cmd->direction!=SCSI_DATA_FROM_DEVICE))return EINVAL;
-		r=rpmb_ufs_readonly_validate(cmd->cdb,cmd->cdb_len,cmd->direction==SCSI_DATA_TO_DEVICE,cmd->data,cmd->data_len);
+		r=qcom_ufs_rpmb_validate(cmd);
 		if(r){dev_warn(q->dev,"refused RPMB command op=%#x error=%d",cmd->cdb[0],r);return r;}
 	}
 	invalid=!cmd->cdb_len||cmd->cdb_len>SCSI_MAX_CDB_SIZE;
@@ -818,11 +831,11 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 		cmd->crypt_key?cmd->crypt_dun:NULL
 	);
 	if(r){
-		qcom_ufs_log_scsi_failure(q,cmd,"transfer",r);
+		if(cmd->device->lun!=0xc4)qcom_ufs_log_scsi_failure(q,cmd,"transfer",r);
 		return r;
 	}
 	r=qcom_ufs_scsi_complete(q,cmd);
-	if(r&&r!=ENODEV&&!(r==EIO&&cmd->sense_len))qcom_ufs_log_scsi_failure(q,cmd,"response",r);
+	if(r&&cmd->device->lun!=0xc4&&r!=ENODEV&&!(r==EIO&&cmd->sense_len))qcom_ufs_log_scsi_failure(q,cmd,"response",r);
 	return r;
 }
 
@@ -857,22 +870,73 @@ int qcom_ufs_report_luns(qcom_ufs*q,uint32_t*lun_mask){
 	return qcom_ufs_parse_report_luns(data,received,q->host->max_lun,lun_mask);
 }
 
+static void qcom_ufs_rpmb_log(qcom_ufs*q,const scsi_command*cmd,const char*phase,int r){
+	unsigned key=0,asc=0,ascq=0;
+	bool sense_valid,response_valid;
+	sense_valid=qcom_ufs_decode_sense(cmd,&key,&asc,&ascq);
+	response_valid=(q->response[0]&UFS_UPIU_TRANSACTION_MASK)==UFS_UPIU_RESPONSE&&
+		q->response[2]==cmd->device->lun&&!q->response[3]&&!(q->utrd->header[8]&0x0fU);
+	dev_info(q->dev,"RPMB phase=%s r=%d OCS=%#x response_valid=%u UPIU=%#x response=%#x status=%#x flags=%#x residual=%zu",
+		phase,r,q->utrd->header[8]&0x0fU,response_valid,q->response[0],q->response[6],
+		q->response[7],q->response[1],cmd->resid);
+	dev_info(q->dev,"RPMB phase=%s sense_valid=%u sense_bytes=%zu key=%#x ASC=%#x ASCQ=%#x",
+		phase,sense_valid,cmd->sense_len,key,asc,ascq);
+}
+
+/* Called with the host lock held; a failed startup must never be retried. */
+static int qcom_ufs_rpmb_request_sense(qcom_ufs*q,scsi_device*device){
+	uint8_t sense[18]={0};
+	scsi_command cmd={0};
+	unsigned key=0,asc=0,ascq=0;
+	bool valid=false;
+	int r;
+	if(q->rpmb_sense_done)return q->rpmb_sense_error;
+	q->rpmb_sense_done=true,q->rpmb_sense_error=EIO;
+	cmd.device=device,cmd.cdb_len=6,cmd.cdb[0]=0x03,cmd.cdb[4]=0x12;
+	cmd.data=sense,cmd.data_len=sizeof(sense),cmd.resid=sizeof(sense);
+	cmd.direction=SCSI_DATA_FROM_DEVICE;
+	dev_info(q->dev,"RPMB phase=SENSE lun=%#x cdb=0x03 bytes=18",device->lun);
+	r=q->host->template->queuecommand(&cmd);
+	if(!r)r=cmd.result;
+	if(!r&&(cmd.status||cmd.resid>sizeof(sense)))r=EIO;
+	qcom_ufs_rpmb_log(q,&cmd,"SENSE",r);
+	if(!r){
+		memcpy(cmd.sense,sense,sizeof(sense));
+		cmd.sense_len=sizeof(sense)-cmd.resid;
+		valid=qcom_ufs_decode_sense(&cmd,&key,&asc,&ascq);
+		if(!valid)r=EPROTO;
+	}
+	dev_info(q->dev,"RPMB startup sense r=%d valid=%u key=%#x ASC=%#x ASCQ=%#x",r,valid,key,asc,ascq);
+	memzero(sense,sizeof(sense));
+	memzero(cmd.sense,sizeof(cmd.sense));
+	memzero(q->bounce,sizeof(sense));
+	return q->rpmb_sense_error=r;
+}
+
 int qcom_ufs_rpmb_submit(void*data,bool send,void*buffer,size_t size){
 	qcom_ufs*q=data;
 	scsi_device device={0};
 	scsi_command cmd={0};
 	int r;
-	if(!q||!q->host||!q->bounce||!buffer||!size||size>QCOM_UFS_BOUNCE_SIZE||size>UINT32_MAX)return EINVAL;
+	if(!q||!q->host||!q->host->template||!q->host->template->queuecommand||!q->bounce||
+		!buffer||!size||size>QCOM_UFS_BOUNCE_SIZE||size>UINT32_MAX)return EINVAL;
 	device.host=q->host,device.lun=0xc4,device.online=true;
 	cmd.device=&device,cmd.cdb_len=12,cmd.data=buffer,cmd.data_len=size;
 	cmd.direction=send?SCSI_DATA_TO_DEVICE:SCSI_DATA_FROM_DEVICE;
 	cmd.cdb[0]=send?0xb5:0xa2,cmd.cdb[1]=0xec,cmd.cdb[3]=1;
 	cmd.cdb[6]=(uint8_t)(size>>24),cmd.cdb[7]=(uint8_t)(size>>16);
 	cmd.cdb[8]=(uint8_t)(size>>8),cmd.cdb[9]=(uint8_t)size;
+	if((r=qcom_ufs_rpmb_validate(&cmd))!=0)return r;
 	if((r=mutex_lock(&q->host->lock))!=0)return r;
-	if(!q->online||!q->host->registered||!q->host->online)r=ENODEV;
-	else r=qcom_ufs_scsi_queue(&cmd);
+	if(!q->online||!q->host->registered||!q->host->online){r=ENODEV;goto out;}
+	if((r=qcom_ufs_rpmb_request_sense(q,&device))!=0)goto out;
+	dev_info(q->dev,"RPMB phase=%s lun=%#x cdb=%#x bytes=%zu DMA_offset=%llu",
+		send?"OUT":"IN",device.lun,cmd.cdb[0],size,(unsigned long long)(q->bounce_dma&(PAGE_SIZE-1U)));
+	r=q->host->template->queuecommand(&cmd);
+	if(!r)r=cmd.result;
 	if(!r&&(cmd.status||cmd.resid))r=EIO;
+	qcom_ufs_rpmb_log(q,&cmd,send?"OUT":"IN",r);
+out:
 	memzero(q->bounce,size);
 	mutex_unlock(&q->host->lock);
 	return r;
@@ -902,6 +966,7 @@ int qcom_ufs_rpmb_info(void*data,rpmb_info*info){
 	else info->blocks_512=((uint32_t)descriptor[15]<<24|(uint32_t)descriptor[16]<<16|
 		(uint32_t)descriptor[17]<<8|descriptor[18])>>1;
 	if(!info->blocks_512)r=ENODEV;
+	if(!r)dev_info(q->dev,"RPMB geometry blocks_512=%u max_frames=%u",info->blocks_512,info->reliable_write_count);
 out:
 	mutex_unlock(&q->host->lock);
 	if(r)memzero(info,sizeof(*info));

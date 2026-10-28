@@ -6,12 +6,45 @@
 static uint8_t ufs_test_descriptors[QCOM_UFS_DESC_SIZE] __attribute__((aligned(1024)));
 static qcom_ufs_utrd ufs_test_mcq_sq[QCOM_UFS_MCQ_DEPTH] __attribute__((aligned(128)));
 static qcom_ufs_cqe ufs_test_mcq_cq[QCOM_UFS_MCQ_DEPTH] __attribute__((aligned(128)));
-static uint8_t ufs_test_bounce[64];
+static uint8_t ufs_test_bounce[RPMB_FRAME_SIZE];
 static uint8_t ufs_test_data[64];
+static uint8_t ufs_test_rpmb_frame[RPMB_FRAME_SIZE];
 static uint8_t ufs_test_report_luns[QCOM_UFS_REPORT_LUNS_SIZE];
 static uint8_t ufs_test_registers[0x1000];
 static uint8_t ufs_test_tree_storage[512];
 static fdt ufs_test_tree;
+
+static struct {
+	unsigned calls,sense,out,in,sequence;
+	uint8_t fail_op;
+	bool short_sense,descriptor;
+}ufs_test_rpmb;
+
+static int ufs_test_rpmb_queue(scsi_command*cmd){
+	uint8_t*data=cmd->data;
+	int r=qcom_ufs_rpmb_validate(cmd);
+	if(r||cmd->device->target||cmd->device->lun!=0xc4)return r?r:EINVAL;
+	ufs_test_rpmb.calls++;
+	ufs_test_rpmb.sequence=ufs_test_rpmb.sequence<<8|cmd->cdb[0];
+	if(cmd->cdb[0]==0x03)ufs_test_rpmb.sense++;
+	if(cmd->cdb[0]==0xb5)ufs_test_rpmb.out++;
+	if(cmd->cdb[0]==0xa2)ufs_test_rpmb.in++;
+	if(cmd->cdb[0]==ufs_test_rpmb.fail_op)return EIO;
+	cmd->resid=0;
+	if(cmd->cdb[0]==0x03){
+		memzero(data,cmd->data_len);
+		if(ufs_test_rpmb.descriptor){
+			data[0]=0x72,data[1]=6,data[2]=0x29;
+			cmd->resid=14;
+		}else{
+			data[0]=0x70,data[2]=6,data[7]=10,data[12]=0x29;
+			if(ufs_test_rpmb.short_sense)cmd->resid=5;
+		}
+	}
+	return 0;
+}
+
+static const scsi_host_template ufs_test_rpmb_template={.queuecommand=ufs_test_rpmb_queue};
 
 static void ufs_test_put_be16(uint8_t*destination,uint16_t value){
 	value=ufs_be16(value);
@@ -304,8 +337,9 @@ static int ufs_qcom_protocol_selftest(void){
 	q.response[0]=UFS_UPIU_RESPONSE;
 	q.response[1]=UFS_UPIU_FLAG_UNDERFLOW;
 	q.response[7]=UFS_SCSI_STATUS_GOOD;
+	command.status=0xff;
 	ufs_test_put_be32(q.response+12,4);
-	check(qcom_ufs_scsi_complete(&q,&command)==0&&command.resid==4&&!memcmp(command.data,"DATA",4),"copy only completed read bytes");
+	check(qcom_ufs_scsi_complete(&q,&command)==0&&!command.status&&command.resid==4&&!memcmp(command.data,"DATA",4),"copy only completed read bytes and report GOOD status");
 	memset(expected_data, 0x5a, sizeof(expected_data));
 	memcpy(command.data, expected_data, sizeof(expected_data));
 	q.response[6]=1;
@@ -324,7 +358,8 @@ static int ufs_qcom_protocol_selftest(void){
 	ufs_test_put_be16(q.response+QCOM_UFS_RESPONSE_DATA_OFFSET,4);
 	memcpy(q.response+QCOM_UFS_SENSE_DATA_OFFSET,"SENS",4);
 	check(
-		qcom_ufs_scsi_complete(&q,&command)==EIO&&command.sense_len==4&&!memcmp(command.sense,"SENS",4),
+		qcom_ufs_scsi_complete(&q,&command)==EIO&&command.status==UFS_SCSI_STATUS_CHECK_CONDITION&&
+		command.sense_len==4&&!memcmp(command.sense,"SENS",4),
 		"accept a failed UFS response carrying valid SCSI CHECK CONDITION sense data"
 	);
 	ufs_test_put_be16(q.response+10,3);
@@ -335,7 +370,6 @@ static int ufs_qcom_protocol_selftest(void){
 	command.cdb[0]=SCSI_OP_INQUIRY;
 	ufs_test_put_be16(q.response+10,0);
 	check(qcom_ufs_scsi_complete(&q,&command)==ENODEV,"map absent-LUN inquiry response to ENODEV");
-
 	/* Generation policy: version reads, quirks, gear and PHY gear. */
 	{
 		device dev={0};
@@ -495,6 +529,82 @@ static int ufs_qcom_protocol_selftest(void){
 		      !q.crypto_profile.initialized,
 		      "a retried UFS release completes the interrupted cleanup");
 	}
+
+	unsigned key=0,asc=0,ascq=0;
+	memzero(command.sense,sizeof(command.sense));
+	command.sense[0]=0x70,command.sense[2]=5,command.sense[12]=0x24,command.sense[13]=1;
+	command.sense_len=14;
+	check(qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&key==5&&asc==0x24&&ascq==1,
+		"decode fixed-format key ASC ASCQ without exporting sense payload");
+	command.sense_len=13;
+	check(!qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&qcom_ufs_decode_sense(&command,&key,&asc,NULL),
+		"require the ASCQ byte without changing existing shorter sense consumers");
+	command.sense[0]=0x72,command.sense[1]=6,command.sense[2]=0x29,command.sense[3]=2;
+	command.sense_len=4;
+	check(qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&key==6&&asc==0x29&&ascq==2,
+		"decode descriptor-format key ASC ASCQ");
+	command.sense_len=3;
+	check(!qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&qcom_ufs_decode_sense(&command,&key,&asc,NULL),
+		"reject truncated descriptor ASCQ but preserve key ASC consumers");
+	command.sense_len=0;
+	check(!qcom_ufs_decode_sense(&command,&key,&asc,&ascq)&&!qcom_ufs_decode_sense(NULL,&key,&asc,&ascq),
+		"refuse empty or absent sense before reading fields");
+	memzero(&command,sizeof(command));
+	command.cdb_len=6,command.cdb[0]=0x03,command.cdb[4]=0x12;
+	command.data=ufs_test_data,command.data_len=18,command.direction=SCSI_DATA_FROM_DEVICE;
+	check(!qcom_ufs_rpmb_validate(&command),"permit only the exact startup REQUEST SENSE shape");
+	for(unsigned byte=0;byte<6;byte++)for(unsigned bit=0;bit<8;bit++){
+		command.cdb[byte]^=BIT(bit);
+		check(qcom_ufs_rpmb_validate(&command)==EINVAL,"reject every changed startup CDB bit");
+		command.cdb[byte]^=BIT(bit);
+	}
+	command.cdb_len=5;
+	check(qcom_ufs_rpmb_validate(&command)==EINVAL,"reject a truncated startup CDB");
+	command.cdb_len=12;
+	check(qcom_ufs_rpmb_validate(&command)==EINVAL,"reject an extended startup CDB");
+	command.cdb_len=6,command.direction=SCSI_DATA_TO_DEVICE;
+	check(qcom_ufs_rpmb_validate(&command)==EINVAL,"reject startup sense with outbound DMA");
+	command.direction=SCSI_DATA_FROM_DEVICE,command.data_len=17;
+	check(qcom_ufs_rpmb_validate(&command)==EINVAL,"reject a short startup allocation");
+	command.data_len=19;
+	check(qcom_ufs_rpmb_validate(&command)==EINVAL,"reject a larger startup allocation");
+	command.data_len=18,command.crypt_keyslot=(blk_crypto_keyslot*)&command;
+	check(qcom_ufs_rpmb_validate(&command)==EINVAL,"reject encrypted RPMB startup sense");
+	command.crypt_keyslot=NULL,command.data=NULL;
+	check(qcom_ufs_rpmb_validate(&command)==EINVAL,"reject a missing startup data buffer");
+	static scsi_host host={.template=&ufs_test_rpmb_template,.registered=true,.online=true};
+	host.hostdata=&q;
+	mutex_init(&host.lock,"ufs-rpmb-test");
+	q.host=&host,q.online=true;
+	memzero(ufs_test_rpmb_frame,sizeof(ufs_test_rpmb_frame));
+	ufs_test_rpmb_frame[511]=3;
+	check(qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)==EROFS&&
+		!ufs_test_rpmb.calls&&!q.rpmb_sense_done,"reject RPMB writes before even startup sense");
+	ufs_test_rpmb_frame[511]=4,ufs_test_rpmb_frame[507]=1;
+	check(!qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)&&
+		!qcom_ufs_rpmb_submit(&q,false,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)&&
+		ufs_test_rpmb.sequence==0x03b5a2&&ufs_test_rpmb.sense==1&&ufs_test_rpmb.out==1&&ufs_test_rpmb.in==1,
+		"clear startup UA once before the first OUT then IN with no extra command");
+	check(!qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)&&ufs_test_rpmb.sense==1&&
+		ufs_test_rpmb.calls==4,"do not repeat startup sense on later RPMB commands");
+	q.rpmb_sense_done=false;
+	ufs_test_rpmb=(typeof(ufs_test_rpmb)){.fail_op=0x03};
+	check(qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)==EIO&&
+		qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)==EIO&&
+		ufs_test_rpmb.calls==1&&!ufs_test_rpmb.out,"cache startup failure and block RPMB without retry");
+	q.rpmb_sense_done=false;
+	ufs_test_rpmb=(typeof(ufs_test_rpmb)){.short_sense=true};
+	check(qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)==EPROTO&&
+		qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)==EPROTO&&
+		ufs_test_rpmb.calls==1&&!ufs_test_rpmb.out,"stop on truncated startup sense without retry");
+	q.rpmb_sense_done=false;
+	ufs_test_rpmb=(typeof(ufs_test_rpmb)){.descriptor=true};
+	check(!qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)&&
+		ufs_test_rpmb.sequence==0x03b5,"accept a complete descriptor-format startup response");
+	q.rpmb_sense_done=false;
+	ufs_test_rpmb=(typeof(ufs_test_rpmb)){.fail_op=0xb5};
+	check(qcom_ufs_rpmb_submit(&q,true,ufs_test_rpmb_frame,RPMB_FRAME_SIZE)==EIO&&
+		ufs_test_rpmb.calls==2&&ufs_test_rpmb.sequence==0x03b5,"never retry a failed RPMB OUT");
 	result=failed?EIO:0;
 	log_info("=== Qualcomm UFS protocol self test: %u passed, %u failed ===",passed,failed);
 	#undef check
