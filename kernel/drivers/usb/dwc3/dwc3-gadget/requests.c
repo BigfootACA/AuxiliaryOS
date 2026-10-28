@@ -321,6 +321,11 @@ int dwc3_ep0_stall_and_restart_locked(dwc3_gadget*g,dwc3_request**head,dwc3_requ
 	return first;
 }
 
+int dwc3_ep0_reset_locked(dwc3_gadget*g,bool preserve_setup,dwc3_request**head,dwc3_request**tail){
+	if(preserve_setup&&!g->ep0_request)return 0;
+	return dwc3_ep0_stall_and_restart_locked(g,head,tail);
+}
+
 static int dwc3_ep0_enable_op(
 	usb_ep*ep,
 	const usb_endpoint_descriptor*desc,

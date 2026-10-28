@@ -249,9 +249,10 @@ static void dwc3_ep0_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned eve
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	if(r&&!setup){
 		dwc3_report_command_failure(g);
-		dev_warn(g->dev,"EP0 event handling failed: %s",strerror(r));
+		if(dwc3_failure_log_allowed(g))
+			dev_warn(g->dev,"EP0 event handling failed: %s",strerror(r));
 	}
-	if(unknown)dev_warn(g->dev,"unknown EP0 event %u",event);
+	if(unknown&&dwc3_failure_log_allowed(g))dev_warn(g->dev,"unknown EP0 event %u",event);
 	dwc3_finish_requests(g,done);
 	if(complete_delayed)(void)usb_gadget_complete_delayed_status(&g->gadget,delayed_status);
 	if(setup)dwc3_ep0_handle_setup_event(g);
@@ -337,10 +338,12 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	if(r){
 		dwc3_report_command_failure(g);
-		dev_warn(g->dev,"endpoint event failed on %s: %s",ep->name,strerror(r));
+		if(dwc3_failure_log_allowed(g))
+			dev_warn(g->dev,"endpoint event failed on %s: %s",ep->name,strerror(r));
 	}
-	if(fifo)dev_warn(g->dev,"FIFO event on %s",ep->name);
-	if(unknown)dev_warn(g->dev,"unknown endpoint event %u on %s",event,ep->name);
+	if(fifo&&dwc3_failure_log_allowed(g))dev_warn(g->dev,"FIFO event on %s",ep->name);
+	if(unknown&&dwc3_failure_log_allowed(g))
+		dev_warn(g->dev,"unknown endpoint event %u on %s",event,ep->name);
 	dwc3_finish_requests(g,done);
 }
 static void dwc3_process_event(dwc3_gadget*g,uint32_t raw){
@@ -422,6 +425,31 @@ static bool dwc3_capture_events_locked(dwc3_gadget *g)
 	return true;
 }
 
+static bool dwc3_worker_recover(dwc3_gadget*g){
+	dwc3_request*done=NULL,*tail=NULL;
+	unsigned suppressed;
+	uintn_t flags;
+	int r;
+	if(!__atomic_load_n(&g->command_fault,__ATOMIC_ACQUIRE))return false;
+	if(__atomic_load_n(&g->command_recovery_failed,__ATOMIC_ACQUIRE))return false;
+	flags=spinlock_lock_irqsave(&g->lock);
+	r=dwc3_recover_command_engine_locked(g,&done,&tail);
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	dwc3_report_command_failure(g);
+	dwc3_finish_requests(g,done);
+	suppressed=dwc3_failure_log_take_suppressed(g);
+	dwc3_report_command_recovery(g,r,suppressed);
+	if(r){
+		if(dwc3_failure_log_allowed(g))
+			dev_error(g->dev,"DWC3 command recovery failed: %s",strerror(r));
+		return false;
+	}
+	__atomic_store_n(&g->command_log_count,0,__ATOMIC_RELAXED);
+	if(suppressed)dev_notice(g->dev,"DWC3 suppressed %u repeated failure messages",suppressed);
+	usb_gadget_udc_reset(&g->gadget);
+	return true;
+}
+
 static int dwc3_event_worker(void *argument)
 {
 	dwc3_gadget *g = argument;
@@ -438,14 +466,16 @@ static int dwc3_event_worker(void *argument)
 			break;
 		for (;;) {
 			dwc3_request *done = NULL, *tail = NULL;
-			bool restart = false, captured = false, ready;
-			uintn_t flags;
+				bool restart = false, captured = false, ready;
+				uintn_t flags;
 
-			flags = spinlock_lock_irqsave(&g->event_lock);
+				if(dwc3_worker_recover(g))continue;
+				flags = spinlock_lock_irqsave(&g->event_lock);
 			ready = __atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE);
 			spinlock_unlock_irqrestore(&g->event_lock, flags);
-			if (ready)
-				dwc3_process_events(g);
+				if (ready)
+					dwc3_process_events(g);
+				if(dwc3_worker_recover(g))continue;
 			if (__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE))
 				return 0;
 			flags = spinlock_lock_irqsave(&g->event_lock);

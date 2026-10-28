@@ -16,6 +16,11 @@ static usb_speed dwc3_speed_from_dsts(uint32_t dsts){
 	}
 }
 
+static bool dwc3_pending_setup(dwc3_gadget*g){
+	return g->ep0_state==DWC3_EP0_SETUP&&g->eps[0].transfer_started&&
+		!g->eps[1].transfer_started&&!g->ep0_request;
+}
+
 void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 	dwc3_request*done=NULL,*tail=NULL;
 	unsigned callbacks=0;
@@ -28,25 +33,31 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 		return;
 	}
 	switch(event){
-		case DWC3_DEVICE_EVENT_DISCONNECT:
-			r=dwc3_detach_all_locked(g,ESHUTDOWN,&done,&tail);
+		case DWC3_DEVICE_EVENT_DISCONNECT:{
+			bool preserve_setup=dwc3_pending_setup(g);
+			g->connected=false;
+			r=dwc3_detach_non_ep0_locked(g,ESHUTDOWN,&done,&tail);
+			if(r)break;
+			r=dwc3_ep0_reset_locked(g,preserve_setup,&done,&tail);
 			if(r)break;
 			dwc3_writel(g,DWC3_DCTL,dwc3_readl(g,DWC3_DCTL)&~(DWC3_DCTL_INITU1ENA|DWC3_DCTL_INITU2ENA));
-			g->connected=false;
 			g->suspended=false;
 			g->link_state=DWC3_LINK_STATE_RX_DET;
-			g->ep0_state=DWC3_EP0_UNCONNECTED;
+			if(!preserve_setup)g->ep0_state=DWC3_EP0_UNCONNECTED;
 			g->setup_generation++;
 			g->pending_test_mode_valid=false;
 			callbacks|=DWC3_CALLBACK_DISCONNECT;
 			break;
+		}
 		case DWC3_DEVICE_EVENT_RESET:{
 			uint32_t dcfg,dctl;
+			bool preserve_setup;
 			g->connected=false;
-			r=dwc3_detach_all_locked(g,ECONNRESET,&done,&tail);
+			preserve_setup=dwc3_pending_setup(g);
+			r=dwc3_detach_non_ep0_locked(g,ECONNRESET,&done,&tail);
 			if(r)break;
 			g->suspended=false;
-			g->setup_generation++;
+			if(preserve_setup)g->setup_generation++;
 			g->pending_test_mode_valid=false;
 			g->ep0_delayed_status=false;
 			g->ep0_completing_delayed=false;
@@ -57,7 +68,8 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			dctl=dwc3_readl(g,DWC3_DCTL)&~(DWC3_DCTL_TSTCTRL_MASK|
 				DWC3_DCTL_INITU1ENA|DWC3_DCTL_INITU2ENA);
 			dwc3_writel(g,DWC3_DCTL,dctl);
-			for(unsigned i=0;i<g->num_eps;i++)if(g->eps[i].hw_enabled){
+			for(unsigned i=1;i<g->num_eps;i++)if(g->eps[i].hw_enabled&&
+				(g->eps[i].ep.halted||g->eps[i].ep.wedged)){
 				uint32_t command=DWC3_DEPCMD_CLEARSTALL;
 				if(
 					g->eps[i].direction_in&&dwc3_classic(g)&&g->revision>=0x260aU&&
@@ -67,7 +79,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 				g->eps[i].ep.halted=false;
 				g->eps[i].ep.wedged=false;
 			}
-			r=dwc3_ep0_arm_setup_locked(g);
+			r=dwc3_ep0_reset_locked(g,preserve_setup,&done,&tail);
 			if(!r){
 				callbacks|=DWC3_CALLBACK_RESET;
 				g->connected=true;
@@ -150,10 +162,11 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	if(r){
 		dwc3_report_command_failure(g);
-		dev_warn(g->dev,"device event %u failed: %s",event,strerror(r));
+		if(dwc3_failure_log_allowed(g))
+			dev_warn(g->dev,"device event %u failed: %s",event,strerror(r));
 	}
-	if(hibernation)dev_warn(g->dev,"hibernation request is not enabled");
-	if(unknown)dev_warn(g->dev,"unknown device event %u",event);
+	if(hibernation&&dwc3_failure_log_allowed(g))dev_warn(g->dev,"hibernation request is not enabled");
+	if(unknown&&dwc3_failure_log_allowed(g))dev_warn(g->dev,"unknown device event %u",event);
 	dwc3_finish_requests(g,done);
 	if(callbacks&DWC3_CALLBACK_DISCONNECT)usb_gadget_udc_disconnect(&g->gadget);
 	if(callbacks&DWC3_CALLBACK_RESET)usb_gadget_udc_reset(&g->gadget);

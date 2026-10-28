@@ -1,36 +1,6 @@
 #define TAG "dwc3-gadget"
 #include"gadget-controller.h"
 
-static void dwc3_force_detach_after_halt_locked(
-	dwc3_gadget*g,dwc3_request**head,dwc3_request**tail
-){
-	dwc3_request*request;
-	if(g->ep0_request){
-		request=g->ep0_request;
-		g->ep0_request=NULL;
-		request->started=false;
-		dwc3_complete_append(
-			head,tail,request,ESHUTDOWN,
-			dwc3_ep0_request_actual_locked(g,request)
-		);
-	}
-	for(unsigned i=0;i<g->num_eps;i++){
-		dwc3_ep*ep=&g->eps[i];
-		if(ep->active){
-			request=ep->active;
-			ep->active=NULL;
-			request->started=false;
-			dwc3_complete_append(
-				head,tail,request,ESHUTDOWN,
-				dwc3_request_actual_locked(ep,request)
-			);
-		}
-		ep->transfer_started=false;
-		ep->resource_index=0;
-		ep->not_ready=false;
-	}
-}
-
 int dwc3_gadget_activate(dwc3_gadget*g){
 	uint32_t count,dctl;
 	uintn_t flags;
@@ -170,7 +140,7 @@ int dwc3_gadget_deactivate(dwc3_gadget*g){
 	r=dwc3_detach_all_locked(g,ESHUTDOWN,&done,&tail);
 	if(r){
 		forced=true;
-		dwc3_force_detach_after_halt_locked(g,&done,&tail);
+		dwc3_force_detach_all_locked(g,&done,&tail);
 		r=0;
 	}
 	notify=g->connected;

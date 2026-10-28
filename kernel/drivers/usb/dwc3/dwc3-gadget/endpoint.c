@@ -1,5 +1,40 @@
 #define TAG "dwc3-gadget"
 #include"gadget-controller.h"
+#include<kernel/tty/serial.h>
+
+const char*dwc3_dep_command_name(unsigned opcode){
+	switch(opcode){
+		case DWC3_DEPCMD_SETEPCONFIG:return"SetEpConfig";
+		case DWC3_DEPCMD_SETTRANSFRESOURCE:return"SetTransferResource";
+		case DWC3_DEPCMD_SETSTALL:return"SetStall";
+		case DWC3_DEPCMD_CLEARSTALL:return"ClearStall";
+		case DWC3_DEPCMD_STARTTRANSFER:return"StartTransfer";
+		case DWC3_DEPCMD_UPDATETRANSFER:return"UpdateTransfer";
+		case DWC3_DEPCMD_ENDTRANSFER:return"EndTransfer";
+		case DWC3_DEPCMD_DEPSTARTCFG:return"StartConfig";
+		default:return"Unknown";
+	}
+}
+
+const char*dwc3_generic_command_name(unsigned opcode){
+	switch(opcode){
+		case DWC3_DGCMD_SET_PERIODIC_PAR:return"SetPeriodicParams";
+		case DWC3_DGCMD_SELECTED_FIFO_FLUSH:return"FlushFifo";
+		case DWC3_DGCMD_ALL_FIFO_FLUSH:return"FlushAllFifos";
+		default:return"Unknown";
+	}
+}
+
+bool dwc3_failure_log_allowed(dwc3_gadget*g){
+	unsigned count=__atomic_add_fetch(&g->command_log_count,1,__ATOMIC_RELAXED);
+	if(count<=DWC3_COMMAND_LOG_LIMIT||!(count%DWC3_COMMAND_LOG_INTERVAL))return true;
+	__atomic_add_fetch(&g->command_log_suppressed,1,__ATOMIC_RELAXED);
+	return false;
+}
+
+unsigned dwc3_failure_log_take_suppressed(dwc3_gadget*g){
+	return __atomic_exchange_n(&g->command_log_suppressed,0,__ATOMIC_RELAXED);
+}
 
 static void dwc3_record_command_failure_locked(
 	dwc3_gadget*g,dwc3_ep*ep,uint32_t command,
@@ -15,35 +50,82 @@ static void dwc3_record_command_failure_locked(
 	failure->dctl=dwc3_readl(g,DWC3_DCTL);
 	failure->dsts=dwc3_readl(g,DWC3_DSTS);
 	failure->gctl=dwc3_readl(g,DWC3_GCTL);
+	failure->usb2phycfg=dwc3_readl(g,DWC3_GUSB2PHYCFG(0));
+	failure->guctl=dwc3_readl(g,DWC3_GUCTL);
+	failure->guctl1=dwc3_readl(g,DWC3_GUCTL1);
+	failure->guctl2=dwc3_readl(g,DWC3_GUCTL2);
 	failure->endpoint=ep?ep->physical:UINT8_MAX;
 	failure->status=status;
 	failure->valid=true;
+	if(status==ETIMEDOUT&&!g->command_fault){
+		g->command_fault=true;
+		g->command_recovery_failed=false;
+		if(g->event_worker)complete(&g->event_ready);
+	}
 }
 
 void dwc3_report_command_failure(dwc3_gadget*g){
 	dwc3_command_failure failure;
+	char line[256];
 	uintn_t flags;
+	int length;
 	if(unlikely(!g))return;
 	flags=spinlock_lock_irqsave(&g->lock);
 	failure=g->command_failure;
 	g->command_failure.valid=false;
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	if(!failure.valid)return;
+	if(!dwc3_failure_log_allowed(g))return;
 	if(failure.endpoint==UINT8_MAX){
+		length=snprintf(
+			line,sizeof(line),
+			"ERROR: dwc3 %s(%#x) failed %s DGCMD %#x parameter %#x DCTL %#x DSTS %#x GCTL %#x GUCTL %#x/%#x/%#x GUSB2PHYCFG %#x\n",
+			dwc3_generic_command_name(failure.command&0xfU),failure.command&0xfU,strerror(failure.status),
+			failure.command_register,failure.parameter0,failure.dctl,failure.dsts,failure.gctl,
+			failure.guctl,failure.guctl1,failure.guctl2,failure.usb2phycfg
+		);
+		if(length>0)(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
 		dev_error(
 			g->dev,
-			"DWC3 generic command failed: opcode %#x status %s DGCMD %#x parameter %#x DCTL %#x DSTS %#x GCTL %#x",
-			failure.command&0xfU,strerror(failure.status),failure.command_register,failure.parameter0,
-			failure.dctl,failure.dsts,failure.gctl
+			"DWC3 %s(%#x) generic command failed: %s DGCMD %#x parameter %#x DCTL %#x DSTS %#x GCTL %#x GUCTL %#x/%#x/%#x GUSB2PHYCFG %#x",
+			dwc3_generic_command_name(failure.command&0xfU),failure.command&0xfU,strerror(failure.status),
+			failure.command_register,failure.parameter0,failure.dctl,failure.dsts,failure.gctl,
+			failure.guctl,failure.guctl1,failure.guctl2,failure.usb2phycfg
 		);
 		return;
 	}
+	length=snprintf(
+		line,sizeof(line),
+		"ERROR: dwc3 %s(%#x) failed %s ep %u DEPCMD %#x params %#x/%#x/%#x DCTL %#x DSTS %#x GCTL %#x GUCTL %#x/%#x/%#x GUSB2PHYCFG %#x\n",
+		dwc3_dep_command_name(failure.command&0xfU),failure.command&0xfU,strerror(failure.status),
+		(unsigned)failure.endpoint,failure.command_register,failure.parameter0,failure.parameter1,failure.parameter2,
+		failure.dctl,failure.dsts,failure.gctl,failure.guctl,failure.guctl1,failure.guctl2,
+		failure.usb2phycfg
+	);
+	if(length>0)(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
 	dev_error(
 		g->dev,
-		"DWC3 command failed: ep %u opcode %#x status %s DEPCMD %#x params %#x/%#x/%#x DCTL %#x DSTS %#x GCTL %#x",
-		(unsigned)failure.endpoint,failure.command&0xfU,strerror(failure.status),failure.command_register,
-		failure.parameter0,failure.parameter1,failure.parameter2,failure.dctl,failure.dsts,failure.gctl
+		"DWC3 %s(%#x) command failed: ep %u %s DEPCMD %#x params %#x/%#x/%#x DCTL %#x DSTS %#x GCTL %#x GUCTL %#x/%#x/%#x GUSB2PHYCFG %#x",
+		dwc3_dep_command_name(failure.command&0xfU),failure.command&0xfU,(unsigned)failure.endpoint,
+		strerror(failure.status),failure.command_register,failure.parameter0,failure.parameter1,
+		failure.parameter2,failure.dctl,failure.dsts,failure.gctl,failure.guctl,failure.guctl1,
+		failure.guctl2,failure.usb2phycfg
 	);
+}
+
+void dwc3_report_command_recovery(dwc3_gadget*g,int status,unsigned suppressed){
+	char line[160];
+	int length;
+	if(unlikely(!g))return;
+	if(status)length=snprintf(
+		line,sizeof(line),"ERROR: dwc3 command recovery failed: %s suppressed %u\n",
+		strerror(status),suppressed
+	);
+	else length=snprintf(
+		line,sizeof(line),"NOTICE: dwc3 command recovery succeeded suppressed %u\n",
+		suppressed
+	);
+	if(length>0)(void)ramoops_write_atomic(line,MIN((size_t)length,sizeof(line)-1U));
 }
 
 int dwc3_dep_command_locked(dwc3_ep*ep,uint32_t command,uint32_t parameter0,uint32_t parameter1,uint32_t parameter2){
@@ -51,6 +133,7 @@ int dwc3_dep_command_locked(dwc3_ep*ep,uint32_t command,uint32_t parameter0,uint
 	uint32_t value,saved_phy=0;
 	unsigned opcode=command&0xfU;
 	int r=0;
+	if(g->command_fault&&!g->command_recovering)RET(ESHUTDOWN);
 	if(unlikely(!g->active&&opcode!=DWC3_DEPCMD_DEPSTARTCFG&&opcode!=DWC3_DEPCMD_SETEPCONFIG&&opcode!=DWC3_DEPCMD_SETTRANSFRESOURCE))RET(ESHUTDOWN);
 	g->command_failure.valid=false;
 	if((g->gadget.speed<=USB_SPEED_HIGH||opcode==DWC3_DEPCMD_ENDTRANSFER)&&dwc3_offset_valid(g,DWC3_GUSB2PHYCFG(0))){
@@ -101,6 +184,7 @@ out:
 
 int dwc3_generic_command_locked(dwc3_gadget*g,uint32_t command,uint32_t parameter){
 	uint32_t value;
+	if(g->command_fault&&!g->command_recovering)RET(ESHUTDOWN);
 	g->command_failure.valid=false;
 	dwc3_writel(g,DWC3_DGCMDPAR,parameter);
 	dwc3_writel(g,DWC3_DGCMD,command|DWC3_DGCMD_CMDACT);
@@ -424,6 +508,41 @@ int dwc3_detach_all_locked(dwc3_gadget*g,int status,dwc3_request**head,dwc3_requ
 		(r=dwc3_detach_endpoint_locked(&g->eps[i],status,head,tail))!=0&&
 		!first)first=r;
 	return first;
+}
+
+int dwc3_detach_non_ep0_locked(dwc3_gadget*g,int status,dwc3_request**head,dwc3_request**tail){
+	int first=0,r;
+	for(unsigned i=2;i<g->num_eps;i++)if(
+		(r=dwc3_detach_endpoint_locked(&g->eps[i],status,head,tail))!=0&&!first
+	)first=r;
+	return first;
+}
+
+void dwc3_force_detach_all_locked(dwc3_gadget*g,dwc3_request**head,dwc3_request**tail){
+	dwc3_request*request;
+	if(g->ep0_request){
+		request=g->ep0_request;
+		g->ep0_request=NULL;
+		request->started=false;
+		dwc3_complete_append(head,tail,request,ESHUTDOWN,dwc3_ep0_request_actual_locked(g,request));
+	}
+	for(unsigned i=0;i<g->num_eps;i++){
+		dwc3_ep*ep=&g->eps[i];
+		if(ep->active){
+			request=ep->active;
+			ep->active=NULL;
+			request->started=false;
+			dwc3_complete_append(head,tail,request,ESHUTDOWN,dwc3_request_actual_locked(ep,request));
+		}
+		for(request=ep->pending_head;request;request=request->next){
+			request->started=false;
+			dwc3_complete_append(head,tail,request,ESHUTDOWN,0);
+		}
+		ep->pending_head=ep->pending_tail=NULL;
+		ep->transfer_started=false;
+		ep->resource_index=0;
+		ep->not_ready=false;
+	}
 }
 
 void dwc3_kick_pending_locked(dwc3_ep*ep,dwc3_request**head,dwc3_request**tail){

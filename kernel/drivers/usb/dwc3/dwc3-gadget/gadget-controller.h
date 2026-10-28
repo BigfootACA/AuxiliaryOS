@@ -238,6 +238,8 @@
 #define DWC3_SETUP_RESPONSE_OFFSET        64U
 #define DWC3_BOUNCE_SIZE                  1024U
 #define DWC3_COMMAND_RETRIES              5000U
+#define DWC3_COMMAND_LOG_LIMIT            4U
+#define DWC3_COMMAND_LOG_INTERVAL         100U
 #define DWC3_RUN_STOP_TIMEOUT_US          2000U
 
 typedef struct dwc3_trb{
@@ -275,6 +277,10 @@ typedef struct dwc3_command_failure{
 	uint32_t dctl;
 	uint32_t dsts;
 	uint32_t gctl;
+	uint32_t usb2phycfg;
+	uint32_t guctl;
+	uint32_t guctl1;
+	uint32_t guctl2;
 	uint8_t endpoint;
 	int status;
 	bool valid;
@@ -384,6 +390,8 @@ struct dwc3_gadget{
 	uint8_t protocol_halt_address;
 	unsigned setup_generation;
 	dwc3_command_failure command_failure;
+	unsigned command_log_count;
+	unsigned command_log_suppressed;
 	bool irq_registered;
 	bool event_pending;
 	bool event_stopping;
@@ -412,6 +420,9 @@ struct dwc3_gadget{
 	bool usb2_lpm_disabled;
 	bool dis_metastability;
 	bool mst_capable;
+	bool command_fault;
+	bool command_recovering;
+	bool command_recovery_failed;
 };
 
 extern const usb_ep_ops dwc3_ep_ops;
@@ -440,6 +451,11 @@ extern int dwc3_map_request(dwc3_ep*ep,dwc3_request*request,bool direction_in);
 extern int dwc3_dep_command_locked(dwc3_ep*ep,uint32_t command,uint32_t parameter0,uint32_t parameter1,uint32_t parameter2);
 extern int dwc3_generic_command_locked(dwc3_gadget*g,uint32_t command,uint32_t parameter);
 extern void dwc3_report_command_failure(dwc3_gadget*g);
+extern void dwc3_report_command_recovery(dwc3_gadget*g,int status,unsigned suppressed);
+extern const char*dwc3_dep_command_name(unsigned opcode);
+extern const char*dwc3_generic_command_name(unsigned opcode);
+extern bool dwc3_failure_log_allowed(dwc3_gadget*g);
+extern unsigned dwc3_failure_log_take_suppressed(dwc3_gadget*g);
 extern int dwc3_start_configuration_locked(dwc3_gadget*g,unsigned index);
 extern void dwc3_init_trb_ring(dwc3_ep*ep);
 extern int dwc3_set_transfer_resource_locked(dwc3_ep*ep);
@@ -451,6 +467,8 @@ extern int dwc3_start_next_locked(dwc3_ep*ep);
 extern size_t dwc3_request_actual_locked(dwc3_ep*ep,dwc3_request*request);
 extern int dwc3_detach_endpoint_locked(dwc3_ep*ep,int status,dwc3_request**head,dwc3_request**tail);
 extern int dwc3_detach_all_locked(dwc3_gadget*g,int status,dwc3_request**head,dwc3_request**tail);
+extern int dwc3_detach_non_ep0_locked(dwc3_gadget*g,int status,dwc3_request**head,dwc3_request**tail);
+extern void dwc3_force_detach_all_locked(dwc3_gadget*g,dwc3_request**head,dwc3_request**tail);
 extern void dwc3_kick_pending_locked(dwc3_ep*ep,dwc3_request**head,dwc3_request**tail);
 extern int dwc3_validate_endpoint_config(dwc3_ep*ep,const usb_endpoint_descriptor*desc,const usb_ss_endpoint_comp_descriptor*comp_desc);
 extern void dwc3_cache_endpoint_config(dwc3_ep*ep,const usb_endpoint_descriptor*desc,const usb_ss_endpoint_comp_descriptor*comp_desc);
@@ -469,6 +487,7 @@ extern bool dwc3_ep0_status_direction(const dwc3_gadget*g);
 extern int dwc3_ep0_start_status_locked(dwc3_gadget*g);
 extern int dwc3_ep0_cancel_request_locked(dwc3_gadget*g,int status,dwc3_request**head,dwc3_request**tail);
 extern int dwc3_ep0_stall_and_restart_locked(dwc3_gadget*g,dwc3_request**head,dwc3_request**tail);
+extern int dwc3_ep0_reset_locked(dwc3_gadget*g,bool preserve_setup,dwc3_request**head,dwc3_request**tail);
 extern int dwc3_ep0_handle_special_locked(dwc3_gadget*g,const usb_ctrlrequest*control,dwc3_setup_result*result);
 extern void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info);
 extern bool dwc3_irq_handler(unsigned irq,void*arg);
@@ -478,6 +497,7 @@ extern int dwc3_run_stop_locked(dwc3_gadget*g,bool run);
 extern uint32_t dwc3_event_enable_mask(const dwc3_gadget*g);
 extern void dwc3_program_dcfg_locked(dwc3_gadget*g);
 extern int dwc3_configure_endpoints_locked(dwc3_gadget*g);
+extern int dwc3_recover_command_engine_locked(dwc3_gadget*g,dwc3_request**head,dwc3_request**tail);
 extern void dwc3_free_resources(dwc3_gadget*g);
 extern int dwc3_gadget_handoff_register(dwc3_gadget*g);
 extern int dwc3_gadget_handoff_unregister(dwc3_gadget*g);

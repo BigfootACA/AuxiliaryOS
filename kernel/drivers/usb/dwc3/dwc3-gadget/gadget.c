@@ -130,13 +130,19 @@ static int dwc3_restart_locked(dwc3_gadget*g){
 	unsigned retries=dwc3_classic(g)?1000U:10U;
 	unsigned delay=dwc3_classic(g)?1U:20000U;
 	uint32_t count;
+	uint32_t saved_phy;
 	int r;
-	dwc3_writel(g,DWC3_DCTL,DWC3_DCTL_CSFTRST);
+	saved_phy=dwc3_set_run_stop_locked(g,false);
+	dwc3_writel(g,DWC3_DCTL,dwc3_readl(g,DWC3_DCTL)|DWC3_DCTL_CSFTRST);
 	while(dwc3_readl(g,DWC3_DCTL)&DWC3_DCTL_CSFTRST){
-		if(!retries--)return ETIMEDOUT;
+		if(!retries--){
+			dwc3_restore_phy_locked(g,saved_phy);
+			return ETIMEDOUT;
+		}
 		usleep(delay);
 	}
 	if((g->snpsid>>16)==0x3331U&&g->revision<0x190aU)usleep(50000);
+	dwc3_restore_phy_locked(g,saved_phy);
 	dwc3_writel(g,DWC3_DEVTEN,0);
 	dwc3_writel(g,DWC3_DALEPENA,0);
 	dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_INTMASK|DWC3_EVENT_BUFFER_SIZE);
@@ -153,6 +159,51 @@ static int dwc3_restart_locked(dwc3_gadget*g){
 	dwc3_program_dcfg_locked(g);
 	r=dwc3_configure_endpoints_locked(g);
 	if(!r)g->needs_restart=false;
+	return r;
+}
+
+int dwc3_recover_command_engine_locked(dwc3_gadget*g,dwc3_request**head,dwc3_request**tail){
+	usb_endpoint_descriptor descriptor={
+		.bLength=sizeof(descriptor),
+		.bDescriptorType=USB_DT_ENDPOINT,
+		.bmAttributes=USB_ENDPOINT_XFER_CONTROL,
+	};
+	uint16_t packet=g->gadget.speed>=USB_SPEED_SUPER?512U:64U;
+	int r;
+	if(!g->active||g->stopping||g->destroying||!g->command_fault||g->command_recovery_failed)
+		RET(ESHUTDOWN);
+	g->command_recovering=true;
+	g->command_recovery_failed=true;
+	g->stopping=true;
+	dwc3_writel(g,DWC3_DEVTEN,0);
+	dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_INTMASK|DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
+	g->connected=false;
+	g->suspended=false;
+	g->ep0_state=DWC3_EP0_UNCONNECTED;
+	g->setup_generation++;
+	dwc3_force_detach_all_locked(g,head,tail);
+	g->command_fault=false;
+	if((r=dwc3_restart_locked(g))!=0)goto fail;
+	descriptor.wMaxPacketSize=usb_cpu_to_le16(packet);
+	descriptor.bEndpointAddress=0;
+	if((r=dwc3_hw_enable_ep_locked(&g->eps[0],&descriptor,NULL,DWC3_DEPCFG_ACTION_MODIFY))!=0)goto fail;
+	descriptor.bEndpointAddress=USB_DIR_IN;
+	if((r=dwc3_hw_enable_ep_locked(&g->eps[1],&descriptor,NULL,DWC3_DEPCFG_ACTION_MODIFY))!=0)goto fail;
+	g->eps[0].ep.maxpacket=g->eps[1].ep.maxpacket=packet;
+	if((r=dwc3_ep0_arm_setup_locked(g))!=0)goto fail;
+	if((r=dwc3_run_stop_locked(g,true))!=0)goto fail;
+	dwc3_writel(g,DWC3_DEVTEN,dwc3_event_enable_mask(g));
+	dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
+	g->connected=true;
+	g->command_recovery_failed=false;
+	g->stopping=false;
+	g->command_recovering=false;
+	return 0;
+fail:
+	g->command_fault=true;
+	__atomic_store_n(&g->event_fault,true,__ATOMIC_RELEASE);
+	g->stopping=false;
+	g->command_recovering=false;
 	return r;
 }
 

@@ -24,6 +24,13 @@ struct transfer_fixture {
 static struct transfer_fixture *retained;
 static unsigned int passed, failed, case_number;
 
+static void clear_command_fault(dwc3_gadget*g)
+{
+	g->command_failure.valid=false;
+	g->command_fault=false;
+	g->command_recovery_failed=false;
+}
+
 static void check(bool good, const char *message)
 {
 	if (good)
@@ -240,7 +247,7 @@ static void config_events(struct transfer_fixture *fixture, unsigned int type,
 	parameter = dwc3_readl(g, DWC3_DEPCMDPAR1(ep->physical));
 	check(parameter == (events | DWC3_DEPCFG_EP_NUMBER(ep->physical)),
 	      "enable Linux progress events and completion only for stream requests");
-	g->command_failure.valid = false;
+	clear_command_fault(g);
 	g->mst_capable = false;
 }
 
@@ -432,7 +439,7 @@ static bool fault_event(struct transfer_fixture *fixture, unsigned int type,
 	      "configuration two cannot erase a fault or issue an endpoint command");
 	check(dwc3_start_configuration_locked(g, 0) == ETIMEDOUT && ep->transfer_fault,
 	      "an uncompleted configuration zero cannot clear the fault fence");
-	g->command_failure.valid = false;
+	clear_command_fault(g);
 	if (!inject_event(fixture, DWC3_DEPEVT_XFERCOMPLETE, 0))
 		return false;
 	check(ep->transfer_fault && !ep->active && !ep->pending_head &&
