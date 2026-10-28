@@ -200,14 +200,12 @@ void clk_disable_unprepare(clk*clock){
 	clk_unprepare(clock);
 }
 
-static int hw_disable_checked(clk_hw*hw){
+static int hw_disable_checked_locked(clk_hw*hw){
 	unsigned count;
 	int r;
 	if(!hw)return 0;
-	spinlock_lock(&clock_lock);
 	count=hw->enable_count;
 	if(count>1)hw->enable_count--;
-	spinlock_unlock(&clock_lock);
 	if(count>1)return 0;
 	if(!count){
 		bool quiet=true;
@@ -221,11 +219,24 @@ static int hw_disable_checked(clk_hw*hw){
 			if((r=hw->ops->disable_checked(hw)))return r;
 		}else if(hw->ops->disable)hw->ops->disable(hw);
 	}
-	if((r=hw_disable_checked(hw_parent(hw))))return r;
-	spinlock_lock(&clock_lock);
+	if((r=hw_disable_checked_locked(hw_parent(hw))))return r;
 	hw->enable_count--;
-	spinlock_unlock(&clock_lock);
 	return 0;
+}
+
+static int hw_disable_checked(clk_hw*hw){
+	int r;
+	if(!hw)return 0;
+	/*
+	 * Keep the last-reference decision and the hardware transition in one
+	 * critical section. An enable between them would increment the count
+	 * without calling the enable op, and the pending disable would then
+	 * switch off the newly enabled consumer.
+	 */
+	spinlock_lock(&clock_lock);
+	r=hw_disable_checked_locked(hw);
+	spinlock_unlock(&clock_lock);
+	return r;
 }
 
 int clk_disable_unprepare_checked(clk*clock){

@@ -10,6 +10,7 @@
 
 #define TAG "clock-selftest"
 #include<defines.h>
+#include<platform.h>
 #include<kernel/tests/selftest.h>
 #include<assert.h>
 #include<stdbool.h>
@@ -24,6 +25,8 @@
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/clock.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 
 typedef struct clock_test_rate{
 	clk_hw hw;
@@ -80,6 +83,113 @@ static const clk_ops clock_test_shared_ops={
 	.is_quiesced=clock_test_shared_quiesced,
 	.disable_checked=clock_test_shared_disable_checked,
 };
+
+typedef struct clock_test_race{
+	clk_hw hw;
+	bool enabled;
+	bool block;
+	volatile bool gate;
+	volatile bool started;
+	volatile bool done;
+	unsigned enables;
+	unsigned disables;
+	int enable_result;
+}clock_test_race;
+
+typedef struct clock_test_race_worker{
+	clock_test_race*state;
+	clk*handle;
+}clock_test_race_worker;
+
+static int clock_test_race_enable(clk_hw*hw){
+	clock_test_race*state=hw->private;
+	state->enables++;
+	state->enabled=true;
+	return 0;
+}
+
+static int clock_test_race_quiesced(clk_hw*hw,bool*quiesced){
+	clock_test_race*state=hw->private;
+	*quiesced=!state->enabled;
+	return 0;
+}
+
+static int clock_test_race_disable(clk_hw*hw){
+	clock_test_race*state=hw->private;
+	if(state->block){
+		uint64_t end=timer_read_milliseconds()+500;
+		__atomic_store_n(&state->gate,true,__ATOMIC_RELEASE);
+		while(!__atomic_load_n(&state->done,__ATOMIC_ACQUIRE)&&
+			timer_read_milliseconds()<end)cpu_relax();
+	}
+	state->disables++;
+	state->enabled=false;
+	return 0;
+}
+
+static const clk_ops clock_test_race_ops={
+	.enable=clock_test_race_enable,
+	.is_quiesced=clock_test_race_quiesced,
+	.disable_checked=clock_test_race_disable,
+};
+
+static int clock_test_race_enable_worker(void*context){
+	clock_test_race_worker*worker=context;
+	clock_test_race*state=worker->state;
+	__atomic_store_n(&state->started,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&state->gate,__ATOMIC_ACQUIRE))task_msleep(1);
+	state->enable_result=clk_enable(worker->handle);
+	__atomic_store_n(&state->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static int clock_checked_disable_race(void){
+	clock_test_race state={
+		.hw={.name="test-checked-race",.ops=&clock_test_race_ops},
+		.block=true,
+	};
+	clk first={.hw=&state.hw},second={.hw=&state.hw};
+	clock_test_race_worker worker_state={.state=&state,.handle=&second};
+	task*worker=NULL;
+	bool enabled_after_race,worker_started=false,second_prepared=false;
+	unsigned enables,disables;
+	int failed=0,code=-1,enable_result;
+#define check_race(c) do{ \
+	if(!(c)){ \
+		failed++; \
+		log_error("failed: %s",#c); \
+	} \
+}while(0)
+	state.hw.private=&state;
+	check_race(clk_prepare_enable(&first)==0);
+	second_prepared=!clk_prepare(&second);
+	check_race(second_prepared);
+	worker=task_create_kernel_ex(
+		"clock-race",clock_test_race_enable_worker,&worker_state,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	worker_started=worker&&task_start(worker)==0;
+	check_race(worker_started);
+	for(unsigned i=0;i<1000&&!__atomic_load_n(&state.started,__ATOMIC_ACQUIRE);i++)
+		task_msleep(1);
+	check_race(__atomic_load_n(&state.started,__ATOMIC_ACQUIRE));
+	check_race(clk_disable_unprepare_checked(&first)==0);
+	if(worker_started)check_race(task_join(worker,&code)==0&&!code);
+	enabled_after_race=state.enabled;
+	enables=state.enables;
+	disables=state.disables;
+	enable_result=state.enable_result;
+	check_race(enable_result==0);
+	check_race(enabled_after_race);
+	check_race(enables==2&&disables==1);
+	check_race(state.hw.enable_count==1&&state.hw.prepare_count==1);
+	state.block=false;
+	if(state.enabled)check_race(clk_disable_unprepare_checked(&second)==0);
+	else if(second_prepared)clk_unprepare(&second);
+	check_race(!state.hw.enable_count&&!state.hw.prepare_count&&!state.enabled);
+#undef check_race
+	return failed;
+}
 
 struct clock_test_late_parent {
 	clk_hw hw;
@@ -170,6 +280,7 @@ static int clock_late_parent_selftest(void)
 
 static void clock_selftest(void){
 	int failed = clock_late_parent_selftest();
+	failed += clock_checked_disable_race();
 	uint32_t gate_reg=0,divider_reg=0,mux_reg=0,child_mux_reg=0;
 	clk_fixed_rate root,slow;
 	clk_fixed_factor factor;
