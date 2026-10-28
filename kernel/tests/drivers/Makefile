@@ -159,6 +159,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-perf-selftest.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/clock-idle-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dvfs-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scmi-cpufreq-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-cpucp-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qmi-handle-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pwrseq-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/serdev-selftest.c.o

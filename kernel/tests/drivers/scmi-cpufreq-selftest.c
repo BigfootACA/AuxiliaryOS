@@ -5,6 +5,14 @@
 #include<kernel/sensors/thermal.h>
 #include<kernel/task/task-api.h>
 #include<kernel/soc/cpu.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/fs/filesystem.h>
+#include"../../drivers/thermal/core/thermal-core.h"
+
+static char test_dtb[128];
+REGISTER_CMDLINE(scmi_cpufreq_test_dtb){
+	.key="scmi_cpufreq_test_dtb=",.type=cmd_cb_str,.target.ptr=test_dtb,.val_len=sizeof(test_dtb),
+};
 
 #define LOW 100000000ULL
 #define MID 200000000ULL
@@ -19,8 +27,8 @@ static struct fixture{
 	mbox_controller controller;
 	mbox_chan chan;
 	mbox_client client;
-	cpu cpus[7];
-	cpu*members[7];
+	cpu cpus[8];
+	cpu*members[8];
 	unsigned requested[3],observed[3];
 	unsigned pages,sets,requests,fail_next,fail_domain;
 	bool indexed,downstream,bad_context,bad_request,fail_get;
@@ -155,12 +163,9 @@ static int make_tree(void){
 	return 0;
 }
 
-static int setup(bool downstream,bool indexed){
+static int setup_transport(int perf_node){
 	scmi_smc_data*d=&test.data;
 	int r;
-	memzero(&test,sizeof(test));
-	test.downstream=downstream;test.indexed=indexed;test.tree=test.storage;
-	if((r=make_tree())!=0)return r;
 	strlcpy(test.dev.id,"scmi-cpufreq-test",sizeof(test.dev.id));
 	test.dev.status=DEVICE_STARTED;
 	test.dev.of=(of_node){.fdt=&test.tree,.node=0};
@@ -174,7 +179,7 @@ static int setup(bool downstream,bool indexed){
 	d->dev=&test.dev;
 	d->transport_type=SCMI_TRANSPORT_MAILBOX;
 	d->shmem=(uint8_t*)test.shmem;d->shmem_size=sizeof(test.shmem);d->io_width=4;
-	d->perf_node=(of_node){.fdt=&test.tree,.node=fdt_node_offset_by_phandle(test.tree,1)};
+	d->perf_node=(of_node){.fdt=&test.tree,.node=perf_node};
 	d->perf_node_valid=true;
 	mutex_init(&d->lock,"scmi-test");
 	scmi_init_protocol_owners(d);
@@ -183,6 +188,15 @@ static int setup(bool downstream,bool indexed){
 	r=scmi_register_performance_domains(d);
 	if(!r)d->perf_owner.status=DEVICE_STARTED;
 	return r;
+}
+
+static int setup(bool downstream,bool indexed){
+	int r;
+	memzero(&test,sizeof(test));
+	test.downstream=downstream;test.indexed=indexed;test.tree=test.storage;
+	r=make_tree();
+	if(r)return r;
+	return setup_transport(fdt_node_offset_by_phandle(test.tree,1));
 }
 
 static bool cleanup(void){
@@ -261,6 +275,111 @@ static void binding_tests(void){
 	check(!test.bad_context&&!test.bad_request,"SCMI transfers use valid messages in sleeping task context");
 }
 
+static device runtime_sensor_devs[4];
+static thermal_device runtime_sensors[4];
+static int runtime_temperature=40000;
+
+static int runtime_get_temp(thermal_device*sensor,unsigned channel,int*temperature){
+	(void)sensor;(void)channel;
+	*temperature=__atomic_load_n(&runtime_temperature,__ATOMIC_RELAXED);
+	return 0;
+}
+
+static bool runtime_wait(cpufreq_domain*a,cpufreq_domain*b,uint64_t hz){
+	for(unsigned i=0;i<60;i++){
+		if(rate(a)==hz&&rate(b)==hz)return true;
+		for(unsigned j=0;j<ARRAY_SIZE(runtime_sensors);j++)thermal_device_update(&runtime_sensors[j]);
+		task_msleep(50);
+	}
+	return false;
+}
+
+static void runtime_binding_tests(void){
+	static const thermal_ops ops={.get_temp=runtime_get_temp};
+	file*handle=NULL;
+	fdt tree=NULL;
+	size_t size,done;
+	int r,node,perf;
+	unsigned cpus=0,sensors=0,zones=0,bound=0,maps=0,cooling=0;
+	if(!test_dtb[0])return;
+	r=file_open(NULL,&handle,test_dtb,FILE_READ);
+	if(!r)r=file_get_size(handle,&size);
+	if(!r&&(size<sizeof(struct fdt_header)||size>4U*1024U*1024U))r=EINVAL;
+	if(!r){tree=malloc(size);if(!tree)r=ENOMEM;}
+	if(!r)r=file_read(handle,tree,size,&done);
+	if(!r&&(done!=size||fdt_check_header(tree)||fdt_totalsize(tree)>size))r=EINVAL;
+	if(handle)file_close(handle);
+	handle=NULL;
+	if(!check(!r,"load unmodified runtime thermal/SCMI FDT")){free(tree);return;}
+	memzero(&test,sizeof(test));
+	test.tree=tree;test.downstream=true;
+	perf=fdt_path_offset(tree,"/soc/qcom,scmi/protocol@13");
+	if(!check(perf>=0,"find downstream SCMI performance clocks"))return;
+	node=fdt_path_offset(tree,"/cpus");
+	int child;
+	fdt_for_each_subnode(child,tree,node){
+		const char*type=fdt_getprop(tree,child,"device_type",NULL);
+		if(!type||strcmp(type,"cpu")||!fdt_is_enabled(tree,child))continue;
+		if(cpus==ARRAY_SIZE(test.cpus))break;
+		test.cpus[cpus].of=(of_node){.fdt=&test.tree,.node=child};
+		test.cpus[cpus].index=ARRAY_SIZE(cpus_virt_map)-1-cpus;
+		test.members[cpus]=&test.cpus[cpus];
+		cpus++;
+	}
+	if(!check(cpus==8&&!setup_transport(perf)&&
+		!scmi_cpufreq_register(&test.data,test.members,cpus),"register runtime CPU SCMI domains and cooling"))goto out;
+	node=-1;
+	while(sensors<ARRAY_SIZE(runtime_sensors)&&
+		(node=fdt_node_offset_by_compatible(tree,node,"qcom,tsens-v2"))>=0){
+		device*dev=&runtime_sensor_devs[sensors];
+		thermal_device*sensor=&runtime_sensors[sensors];
+		uint32_t channels;
+		dev->of=(of_node){.fdt=&test.tree,.node=node};
+		snprintf(dev->id,sizeof(dev->id),"runtime-tsens-%u",sensors);
+		if(of_read_u32(&dev->of,"#qcom,sensors",&channels))break;
+		*sensor=(thermal_device){.name=dev->id,.dev=dev,.ops=&ops,.channels=channels};
+		if(!check(!thermal_device_register(sensor),"register runtime TSENS channel topology"))break;
+		sensors++;
+	}
+	check(sensors==4,"all four runtime TSENS providers match");
+	unsigned zone_id=UINT_MAX;
+	for(unsigned retry=0;retry<20;retry++){
+		zones=bound=maps=0;
+		cooling=0;
+		mutex_lock_uninterruptible(&thermal_registry_lock);
+		for(thermal_cooling_device*c=thermal_cooling_devices;c;c=c->next)
+			if(of_node_get_fdt(&c->dev->of)==tree)cooling++;
+		for(thermal_zone*z=thermal_zones;z;z=z->next)if(z->tree==tree){
+			zones++;
+			if(z->sensor){bound++;zone_id=z->id;}
+			for(unsigned i=0;i<z->map_count;i++)if(z->maps[i].cooling)maps++;
+		}
+		mutex_unlock(&thermal_registry_lock);
+		if(bound==47&&maps==9)break;
+		task_msleep(50);
+	}
+	check(zones==87&&bound==47&&maps==9,"runtime FDT yields 87 zones, 47 TSENS sensors and nine CPU cooling maps");
+	check(cooling==8,"all eight runtime CPUs publish cooling devices");
+	log_info("runtime thermal fixture: %u zones, %u TSENS bindings, %u CPU cooling maps",zones,bound,maps);
+	char path[96],temperature[32]={0};
+	snprintf(path,sizeof(path),"/sys/class/thermal/thermal_zone%u/temp",zone_id);
+	r=file_open(NULL,&handle,path,FILE_READ);
+	if(!r)r=file_read(handle,temperature,sizeof(temperature)-1,&done);
+	check(!r&&!strcmp(temperature,"40000\n"),"explicit runtime zone path exposes temperature through sysfs");
+	if(handle)file_close(handle);
+	cpufreq_domain*a=cpufreq_cpu_get_domain(test.members[0]),*b=cpufreq_cpu_get_domain(test.members[6]);
+	if(!check(a&&b&&a!=b&&!cpufreq_set_governor(a,"performance")&&
+		!cpufreq_set_governor(b,"performance"),"arm both runtime CPU clusters"))goto out;
+	__atomic_store_n(&runtime_temperature,100000,__ATOMIC_RELAXED);
+	check(runtime_wait(a,b,LOW),"real 95C DT trips throttle both SCMI CPU clusters");
+	__atomic_store_n(&runtime_temperature,40000,__ATOMIC_RELAXED);
+	check(runtime_wait(a,b,HIGH),"real DT trips release both CPU ceilings after cooling");
+out:
+	for(unsigned i=0;i<sensors;i++)check(!thermal_device_unregister(&runtime_sensors[i]),"remove runtime sensor fixture");
+	(void)cleanup();
+	/* The thermal registry retains the DT and its holder for zone attributes. */
+}
+
 static int scmi_cpufreq_selftest(void){
 	passed=failed=0;
 	for(unsigned mode=0;mode<4;mode++){
@@ -281,6 +400,7 @@ static int scmi_cpufreq_selftest(void){
 	if(!cleanup())goto out;
 	check(!cpufreq_cpu_get_domain(test.members[0])&&!cpufreq_cpu_get_domain(test.members[2]),
 		"unwind CPU policies after partial registration failure");
+	runtime_binding_tests();
 out:
 	log_info("SCMI cpufreq self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
