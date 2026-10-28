@@ -190,7 +190,7 @@ static void test_default_fill(void){
 	lv_area_t area={0,0,255,255};
 	uint32_t expected;
 
-	check(aux_lv_gfx2d_init()!=NULL,"gfx2d draw unit is enabled by default");
+	check(aux_lv_gfx2d_init()!=NULL,"gfx2d draw unit can be explicitly enabled");
 	if(!(fake=calloc(1,sizeof(*fake)))){check(false,"allocates the test window");return;}
 	window_fake_init(fake,256,256);
 	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
@@ -368,7 +368,7 @@ static void nested_layer_deinit(lv_display_t*display,lv_layer_t*layer){
 	if(previous_layer_deinit)previous_layer_deinit(display,layer);
 }
 
-static void test_nested_layers(bool failure){
+static void test_nested_layers(bool failure,bool software){
 	window_fake*fake=calloc(1,sizeof(*fake));
 	gfx_fake gfx={0};
 	aux_lv_window*window;
@@ -393,6 +393,7 @@ static void test_nested_layers(bool failure){
 	if(failure)fake->fail_method="Submit",fake->fail_errno=EPIPE;
 	unsigned rounds=failure?1:2;
 	for(unsigned round=0;round<rounds;round++){
+		if(software)lv_draw_dispatch_suspend(display);
 		lv_draw_rect_dsc_init(&solid);
 		solid.bg_color=lv_color_hex(0x123456);
 		lv_draw_rect(root,&solid,&small);
@@ -407,6 +408,12 @@ static void test_nested_layers(bool failure){
 		lv_draw_layer(outer,&image,&small);
 		image.src=outer;
 		lv_draw_layer(root,&image,&small);
+		if(software){
+			lv_draw_task_t*composition=root->draw_task_head;
+			while(composition->next)composition=composition->next;
+			composition->preferred_draw_unit_id=1;
+			lv_draw_dispatch_resume(display);
+		}
 		finish(root);
 		uint32_t pixel=0xff26a451U+round;
 		check(!memcmp(fake->pixels,&pixel,4)&&!root->next&&empty_layer_tasks,
@@ -414,13 +421,15 @@ static void test_nested_layers(bool failure){
 			"nested GPU layers preserve painter order and release completed child tasks");
 	}
 	check(released_layers==rounds*2,"nested layer cleanup retains the existing deinit callback");
-	check(open_descriptors()==descriptors+3,"mapped child BOs retain no client file descriptors");
+	if(!software)check(open_descriptors()==descriptors+3,"mapped child BOs retain no client file descriptors");
 	check(!aux_lv_gfx2d_get_stats(display,&stats)&&
 		(failure?(stats.software_tasks>=5&&stats.unknown_tasks==5):
-			(gfx.submits==rounds&&gfx.operations==rounds*5&&gfx.creates==2&&!stats.software_tasks)),
+			(gfx.submits==rounds&&gfx.operations==rounds*(software?4:5)&&gfx.creates==2&&
+			(software?stats.software_tasks>0:!stats.software_tasks))),
 		failure?"nested transport failure preserves every task for software replay":
+		software?"software composition observes completed GPU child layers":
 		"each nested frame uses one submission and reuses child BOs");
-	if(!failure){
+	if(!failure&&!software){
 		unsigned submits=gfx.submits,creates=gfx.creates;
 		lv_layer_t*outer=lv_draw_layer_create(root,LV_COLOR_FORMAT_ARGB8888,&small);
 		lv_layer_t*inner=lv_draw_layer_create(outer,LV_COLOR_FORMAT_ARGB8888,&small);
@@ -597,9 +606,12 @@ out:
 int main(void){
 	unsetenv("AUX_LV_GFX2D");
 	if(aux_lv_init()<0)return 1;
+	check(aux_lv_gfx2d_init()==NULL,"software rendering is the default");
+	setenv("AUX_LV_GFX2D","1",1);
 	test_default_fill();
-	test_nested_layers(false);
-	test_nested_layers(true);
+	test_nested_layers(false,false);
+	test_nested_layers(true,false);
+	test_nested_layers(false,true);
 	test_refresh_frame(false);
 	test_refresh_frame(true);
 	test_suspended_displays();

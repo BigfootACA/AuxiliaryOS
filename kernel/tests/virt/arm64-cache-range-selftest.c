@@ -4,10 +4,12 @@
 #include<arch/arm64/hyp.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/cache.h>
 #include<kernel/tests/selftest.h>
 #include<errno.h>
 #include<string.h>
 #include"arm64-cache-range-contract.h"
+#include"../../arch/arm64/lib/cache-range.h"
 
 #define CACHE_RANGE_RAM UINT64_C(0x10000000)
 #define CACHE_RANGE_ORDER 9U
@@ -21,6 +23,8 @@
 #define CACHE_RANGE_SENTINEL UINT64_C(0x1958195800000000)
 
 extern char arm64_cache_wb_inv_range_start[],arm64_cache_wb_inv_range_end[];
+extern char arm64_cache_wb_range_start[],arm64_cache_wb_range_end[];
+extern char arm64_cache_inv_range_start[],arm64_cache_inv_range_end[];
 extern char cache_range_vectors_start[],cache_range_vectors_end[],cache_range_vectors_exit[];
 
 static unsigned passed,failed;
@@ -72,12 +76,22 @@ static int cache_range_selftest(void){
 	arm64_native_vm*vm=NULL;
 	arm64_native_vcpu*vcpu=NULL;
 	if(!check(ram&&memory,"allocate an owned VM for observing real cache-range instructions"))goto done;
-	size_t code=arm64_cache_wb_inv_range_end-arm64_cache_wb_inv_range_start;
+	const struct{char*start,*end;uint32_t opcode;}helpers[]={
+		{arm64_cache_wb_inv_range_start,arm64_cache_wb_inv_range_end,CACHE_RANGE_CIVAC_OPCODE},
+		{arm64_cache_wb_range_start,arm64_cache_wb_range_end,CACHE_RANGE_CVAC_OPCODE},
+		{arm64_cache_inv_range_start,arm64_cache_inv_range_end,CACHE_RANGE_IVAC_OPCODE},
+	};
+	size_t offsets[ARRAY_SIZE(helpers)],code=0;
+	for(unsigned i=0;i<ARRAY_SIZE(helpers);i++){
+		offsets[i]=code;
+		code+=round_up(helpers[i].end-helpers[i].start,16);
+	}
 	size_t vectors=cache_range_vectors_end-cache_range_vectors_start;
 	size_t exit_offset=round_up(code,16);
 	if(!check(exit_offset+2*sizeof(uint32_t)<=PAGE_SIZE&&vectors<=PAGE_SIZE,"helper, EL0 return and controlled vectors fit owned code pages"))goto done;
 	void*data=mm_pinned_data(ram);
-	memcpy(data,arm64_cache_wb_inv_range_start,code);
+	for(unsigned i=0;i<ARRAY_SIZE(helpers);i++)
+		memcpy(data+offsets[i],helpers[i].start,helpers[i].end-helpers[i].start);
 	memcpy(data+exit_offset,cache_range_vectors_exit,2*sizeof(uint32_t));
 	memcpy(data+PAGE_SIZE,cache_range_vectors_start,vectors);
 	uint64_t*root=data+CACHE_RANGE_SIZE-3*PAGE_SIZE;
@@ -122,21 +136,51 @@ static int cache_range_selftest(void){
 	base.q[8][1]=~CACHE_RANGE_SENTINEL;
 	uint64_t*trace=data+2*PAGE_SIZE;
 	const unsigned lines[]={16,32,64,128,256,4096};
-	for(unsigned l=0;l<ARRAY_SIZE(lines);l++){
-		uint64_t line=lines[l];
-		const uint64_t lengths[]={0,1,line-1,line,7*line,7*line+1,8*line,8*line+1,16*line+13,2*PAGE_SIZE+1};
-		const uint64_t offsets[]={0,1,line-1};
-		for(unsigned o=0;o<ARRAY_SIZE(offsets);o++)for(unsigned n=0;n<ARRAY_SIZE(lengths);n++){
-			uint64_t start=CACHE_RANGE_DATA+offsets[o],first=start&~(line-1);
-			check(
-				execute(vcpu,&base,trace,first,start+lengths[n],line),
-				"real CIVAC operands match the complete requested range and preserve the caller ABI"
-			);
+	for(unsigned helper=0;helper<ARRAY_SIZE(helpers);helper++){
+		base.pc=CACHE_RANGE_RAM+offsets[helper];
+		base.x[22]=base.pc;
+		base.x[23]=base.pc+(helpers[helper].end-helpers[helper].start);
+		base.x[24]=helpers[helper].opcode;
+		for(unsigned l=0;l<ARRAY_SIZE(lines);l++){
+			uint64_t line=lines[l];
+			const uint64_t lengths[]={0,1,line-1,line,7*line,7*line+1,8*line,8*line+1,16*line+13,2*PAGE_SIZE+1};
+			const uint64_t offsets[]={0,1,line-1};
+			for(unsigned o=0;o<ARRAY_SIZE(offsets);o++)for(unsigned n=0;n<ARRAY_SIZE(lengths);n++){
+				uint64_t start=CACHE_RANGE_DATA+offsets[o],first=start&~(line-1);
+				check(
+					execute(vcpu,&base,trace,first,start+lengths[n],line),
+					"real cache operands match the requested range and preserve the caller ABI"
+				);
+			}
+			uint64_t first=UINT64_MAX&~(line-1);
+			check(execute(vcpu,&base,trace,first,UINT64_MAX,line),"a final partial cache line terminates without pointer wraparound");
 		}
-		uint64_t first=UINT64_MAX&~(line-1);
-		check(execute(vcpu,&base,trace,first,UINT64_MAX,line),"a final partial cache line terminates without pointer wraparound");
+		check(execute(vcpu,&base,trace,CACHE_RANGE_DATA,CACHE_RANGE_DATA-1,64),"an empty reverse extent emits no cache operation");
+		base.x[3]=1;
+		check(execute(vcpu,&base,trace,CACHE_RANGE_DATA,CACHE_RANGE_DATA+65,64),
+			"the completing helper returns after its system barrier");
+		base.x[3]=0;
 	}
-	check(execute(vcpu,&base,trace,CACHE_RANGE_DATA,CACHE_RANGE_DATA-1,64),"an empty reverse extent emits no cache operation");
+	uintn_t first,end;
+	check(arm64_cache_range_bounds((void*)65U,1,64,&first,&end)&&first==64&&end==128,
+		"an unaligned one-byte range covers its complete cache line");
+	check(arm64_cache_range_bounds((void*)63U,66,64,&first,&end)&&first==0&&end==192,
+		"a partial range includes both boundary lines");
+	check(!arm64_cache_range_bounds((void*)65U,0,64,&first,&end)&&
+		!arm64_cache_range_bounds((void*)(UINTPTR_MAX-1U),4,64,&first,&end)&&
+		!arm64_cache_range_bounds((void*)(UINTPTR_MAX-63U),1,64,&first,&end),
+		"zero lengths, wrapped extents and rounded-end overflow emit no cache operation");
+	uint8_t*buffer=data+10*PAGE_SIZE;
+	memset(buffer,0xa5,256);
+	cache_range ranges[]={{buffer+1,1},{buffer+63,66},{buffer+129,0},
+		{(void*)(UINTPTR_MAX-63U),1},{(void*)(UINTPTR_MAX-1U),4}};
+	cache_wb_ranges(ranges,ARRAY_SIZE(ranges));
+	cache_wb_inv_ranges(ranges,ARRAY_SIZE(ranges));
+	cache_inv_ranges(ranges,ARRAY_SIZE(ranges));
+	cache_wb_ranges(NULL,0),cache_wb_inv_ranges(NULL,0),cache_inv_ranges(NULL,0);
+	bool intact=true;
+	for(unsigned i=0;i<256;i++)if(buffer[i]!=0xa5)intact=false;
+	check(intact,"all batch APIs preserve unaligned data and skip empty or overflowing ranges");
 done:
 	arm64_native_vcpu_unref(vcpu);
 	arm64_native_vm_unref(vm);

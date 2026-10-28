@@ -7,7 +7,7 @@
 
 typedef struct gfx2d_test_engine{
 	completion entered,release;
-	unsigned calls,maps,unmaps,batches;
+	unsigned calls,maps,unmaps,batches,reads,writes;
 	bool gate;
 	int error,batch_error;
 }gfx2d_test_engine;
@@ -26,7 +26,7 @@ static int gfx2d_test_exec(gfx2d_engine*e,const gfx2d_op*op,void*src,void*dst){
 
 static int gfx2d_test_map(gfx2d_engine*e,gfx_bo*bo,bool write,void**mapping){
 	gfx2d_test_engine*t=e->private_data;
-	(void)write;
+	if(write)t->writes++;else t->reads++;
 	__atomic_add_fetch(&t->maps,1U,__ATOMIC_RELAXED);
 	*mapping=bo->cpu;
 	return 0;
@@ -324,6 +324,30 @@ static void gfx2d_test_batch(gfx_bo*src,gfx_bo*dst){
 	ops[1].dst=src;
 	check(!gfx2d_execute_batch(ops,2,&hw,&sw)&&hw==1&&sw==1&&state.batches==3,
 		"gfx2d keeps aliased operations on the overlap-safe reference path");
+	gfx2d_op mixed[]={
+		{.src=src,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,4,4},.to={0,0,4,4}}},
+		{.dst=src,.cmd={.op=GFX2D_FILL,.to={0,0,4,4},.argb=0xff123456}},
+		{.dst=dst,.cmd={.op=GFX2D_FILL,.to={0,0,4,4},.argb=0xff654321}},
+	};
+	unsigned maps=state.maps,writes=state.writes,reads=state.reads;
+	check(!gfx2d_accelerate_batch(mixed,ARRAY_SIZE(mixed))&&state.maps==maps+2&&
+		state.writes==writes+2&&state.reads==reads,
+		"a BO read before its write and repeated destinations map writable exactly once");
+	maps=state.maps,writes=state.writes,reads=state.reads;
+	bool writable=src->writable;
+	src->writable=false;
+	check(!gfx2d_accelerate_batch(mixed,1)&&state.maps==maps+2&&
+		state.writes==writes+1&&state.reads==reads+1,"readonly source BOs map without write access");
+	src->writable=writable;
+	gfx_bo*alias=NULL;
+	ipcbus_kshm shm={.file=src->memfd,.offset=src->offset+4,.size=src->size-4};
+	int imported=gfx_bo_import(&shm,src->width,4,src->stride,src->format,&alias);
+	gfx2d_op aliases[]={mixed[0],mixed[0]};
+	aliases[1].src=alias;
+	maps=state.maps;
+	check(!imported&&gfx2d_accelerate_batch(aliases,2)==ENOTSUP&&state.maps==maps,
+		"partially overlapping imported aliases are rejected before mapping or cache maintenance");
+	gfx_bo_put(alias);
 	gfx2d_engine_unregister(&engine);
 out:
 	gfx2d_queue_destroy(q);

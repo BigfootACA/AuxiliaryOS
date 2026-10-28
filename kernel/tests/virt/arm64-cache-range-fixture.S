@@ -17,7 +17,7 @@ cache_range_vectors_start:
 	.balign 128
 .endr
 
-/* EL0 UCI=0 traps the real production CIVAC before its memory effects.
+/* EL0 UCI=0 traps the production cache instruction before its memory effects.
  * Preserve helper scratch registers x0..x4 and record its actual operand. */
 .Lcache_range_sync:
 	mrs x9, esr_el1
@@ -25,14 +25,17 @@ cache_range_vectors_start:
 	cmp x10, #CACHE_RANGE_EC_SVC64
 	b.eq .Lcache_range_success
 	cmp x10, #CACHE_RANGE_EC_SYS64
-	b.ne .Lcache_range_bad
+	b.eq .Lcache_range_operation
+	/* IVAC is privileged and may report an undefined instruction at EL0. */
+	cbnz x10, .Lcache_range_bad
+.Lcache_range_operation:
 	mrs x9, elr_el1
 	cmp x9, x22
 	b.lo .Lcache_range_bad
 	cmp x9, x23
 	b.hs .Lcache_range_bad
 	ldr w10, [x9]
-	ldr w11, =CACHE_RANGE_CIVAC_OPCODE
+	mov w11, w24
 	cmp w10, w11
 	b.ne .Lcache_range_bad
 	cmp x21, #CACHE_RANGE_TRACE_MAX

@@ -2,6 +2,7 @@
 
 #include"../../drivers/gpu/adreno/platform.h"
 #include"../../drivers/gpu/adreno/screen.h"
+#include"../../drivers/gpu/adreno/gfx2d.h"
 #include"../../drivers/soc/qcom/smem/qcom-smem.h"
 #include<libfdt.h>
 #include<kernel/tests/selftest.h>
@@ -331,8 +332,122 @@ fail:
 	free(tree);
 }
 
+static bool cache_has(const cache_range*ranges,size_t count,const void*addr,size_t len){
+	for(size_t i=0;i<count;i++)if(ranges[i].addr==addr&&ranges[i].len==len)return true;
+	return false;
+}
+
+static void cache_alias_tests(gfx_bo*dst){
+	gfx_bo*root=NULL,*alias=NULL;
+	adreno_gfx_cache_plan plan;
+	int error=gfx_bo_create(16,4,64,FORMAT_ARGB8888,&root);
+	if(!error){
+		ipcbus_kshm shm={.file=root->memfd,.offset=64,.size=192};
+		error=gfx_bo_import(&shm,16,3,64,root->format,&alias);
+	}
+	check(!error,"create distinct CPU views of partially overlapping backing ranges");
+	if(error)goto out;
+	gfx2d_op ops[]={
+		{.src=alias,.dst=dst,.cmd={.op=GFX2D_COPY,.from={0,0,4,1},.to={0,0,4,1}}},
+		{.dst=root,.cmd={.op=GFX2D_FILL,.to={2,1,4,1}}},
+		{.dst=root,.cmd={.op=GFX2D_FILL,.to={3,1,2,1}}},
+	};
+	gfx2d_binding bindings[]={{.op=&ops[0]},{.op=&ops[1]},{.op=&ops[2]}};
+	error=adreno_gfx_cache_plan_build(bindings,ARRAY_SIZE(bindings),&plan);
+	check(!error&&plan.reads==2&&
+		cache_has(plan.read,plan.reads,(uint8_t*)root->cpu+64,16)&&
+		cache_has(plan.read,plan.reads,alias->cpu,16),
+		"aliased source ranges are cleaned through both referenced CPU views");
+	check(!error&&plan.writes==3&&
+		cache_has(plan.write,plan.writes,(uint8_t*)root->cpu+72,16)&&
+		cache_has(plan.write,plan.writes,(uint8_t*)alias->cpu+8,16)&&
+		cache_has(plan.write,plan.writes,dst->cpu,16),
+		"partial aliases invalidate precisely the written union through each view");
+	check(!error&&plan.cleans==3&&
+		cache_has(plan.clean,plan.cleans,(uint8_t*)root->cpu+64,24)&&
+		cache_has(plan.clean,plan.cleans,alias->cpu,24)&&
+		cache_has(plan.clean,plan.cleans,dst->cpu,16),
+		"read and write alias intersections share one pre-submit clean union");
+	adreno_gfx_cache_plan_free(&plan);
+out:
+	gfx_bo_put(alias);gfx_bo_put(root);
+}
+
+static void cache_tests(void){
+	uint8_t bytes[512];
+	gfx_bo src={.cpu=bytes+1,.width=8,.height=4,.stride=32,.size=128,
+		.format=FORMAT_ARGB8888,.writable=true},dst=src;
+	dst.cpu=bytes+257;
+	gfx2d_op ops[]={
+		{.src=&src,.dst=&dst,.cmd={.op=GFX2D_COPY,.from={1,1,2,2},.to={0,0,2,2}}},
+		{.dst=&src,.cmd={.op=GFX2D_FILL,.to={2,1,2,1}}},
+		{.dst=&dst,.cmd={.op=GFX2D_FILL,.to={0,0,2,2}}},
+		{.dst=&dst,.cmd={.op=GFX2D_FILL,.to={6,3,1,1}}},
+	};
+	gfx2d_binding bindings[ARRAY_SIZE(ops)];
+	for(size_t i=0;i<ARRAY_SIZE(ops);i++)bindings[i]=(gfx2d_binding){.op=&ops[i]};
+	adreno_gfx_cache_plan plan;
+	int error=adreno_gfx_cache_plan_build(bindings,ARRAY_SIZE(bindings),&plan);
+	check(!error&&plan.reads==1&&cache_has(plan.read,plan.reads,bytes+37,40),
+		"a BO read before being written retains its full source rectangle span");
+	check(!error&&plan.writes==3&&cache_has(plan.write,plan.writes,bytes+41,8)&&
+		cache_has(plan.write,plan.writes,bytes+257,40)&&
+		cache_has(plan.write,plan.writes,bytes+377,4),
+		"repeated destinations merge while disjoint writes retain their gaps");
+	check(!error&&plan.cleans==3&&cache_has(plan.clean,plan.cleans,bytes+37,40)&&
+		cache_has(plan.clean,plan.cleans,bytes+257,40)&&
+		cache_has(plan.clean,plan.cleans,bytes+377,4),
+		"pre-submit clean covers both roles once and preserves partial-line destinations");
+	adreno_gfx_cache_plan_free(&plan);
+	src.writable=false;
+	error=adreno_gfx_cache_plan_build(bindings,1,&plan);
+	check(!error&&plan.reads==1&&plan.writes==1&&plan.cleans==2&&
+		cache_has(plan.write,plan.writes,dst.cpu,40),
+		"a readonly source receives a clean but no completion invalidation");
+	adreno_gfx_cache_plan_free(&plan);
+	ops[0].cmd.op=GFX2D_BLEND;
+	error=adreno_gfx_cache_plan_build(bindings,1,&plan);
+	check(!error&&plan.reads==2&&plan.writes==1&&
+		cache_has(plan.read,plan.reads,dst.cpu,40)&&cache_has(plan.write,plan.writes,dst.cpu,40),
+		"blending retains both destination cache roles");
+	adreno_gfx_cache_plan_free(&plan);
+	dst.format=FORMAT_BGRA8888;
+	ops[0]=(gfx2d_op){.dst=&dst,.cmd={.op=GFX2D_ROUND_RECT,.to={1,0,2,1}}};
+	error=adreno_gfx_cache_plan_build(bindings,1,&plan);
+	check(!error&&plan.reads==1&&plan.writes==1&&plan.cleans==1&&
+		cache_has(plan.read,plan.reads,bytes+261,8)&&cache_has(plan.write,plan.writes,bytes+261,8),
+		"paint commands retain destination read-modify-write ranges");
+	adreno_gfx_cache_plan_free(&plan);
+	check(!adreno_gfx_cache_plan_build(NULL,0,&plan)&&!plan.reads&&!plan.writes&&!plan.cleans,
+		"empty batches emit no cache ranges");
+	adreno_gfx_cache_plan_free(&plan);
+	check(adreno_gfx_cache_plan_build(NULL,1,&plan)==EINVAL&&
+		adreno_gfx_cache_plan_build(bindings,GFX2D_MAX_OPS+1U,&plan)==EINVAL&&
+		adreno_gfx_cache_plan_build(bindings,1,NULL)==EINVAL,"reject invalid batch arguments");
+	ops[0].cmd.to.w=0;
+	check(adreno_gfx_cache_plan_build(bindings,1,&plan)==EINVAL&&!plan.read&&!plan.write&&!plan.clean,
+		"invalid commands leave no partial cache plan");
+	ops[0].cmd.to.w=2;
+	dst.cpu=(void*)(UINTPTR_MAX-63U);
+	check(adreno_gfx_cache_plan_build(bindings,1,&plan)==EOVERFLOW&&!plan.read&&!plan.write&&!plan.clean,
+		"CPU view overflow is rejected before cache maintenance");
+	dst.cpu=bytes+257;dst.format=FORMAT_ARGB8888;
+	cache_alias_tests(&dst);
+}
+
 static int adreno_platform_selftest(void){
 	passed=failed=0;
+	adreno_level rates[]={{.khz=600000U},{.dependency=UINT32_MAX},
+		{.khz=500000U},{.khz=0U},{.khz=200000U}};
+	uint32_t khz=123U;
+	check(!adreno_gmu_boot_rate(rates,ARRAY_SIZE(rates),&khz)&&khz==200000U,
+		"select the minimum nonzero GMU rate from unsorted OPPs and placeholders");
+	rates[0].khz=0,rates[2].khz=0,rates[4].khz=0;
+	check(adreno_gmu_boot_rate(rates,ARRAY_SIZE(rates),&khz)==ENOENT&&khz==200000U,
+		"reject an all-placeholder GMU table without publishing a rate");
+	check(adreno_gmu_boot_rate(rates,0,&khz)==ENOENT&&
+		adreno_gmu_boot_rate(NULL,1,&khz)==EINVAL&&
+		adreno_gmu_boot_rate(rates,1,NULL)==EINVAL,"reject missing GMU OPPs and outputs");
 	uint8_t socinfo[184]={16};
 	uint32_t code;
 	socinfo[176]=3,socinfo[180]=2;
@@ -348,7 +463,7 @@ static int adreno_platform_selftest(void){
 	socinfo[180]=0,socinfo[181]=0,socinfo[182]=1;
 	check(qcom_socinfo_parse_code(socinfo,sizeof(socinfo),&code)==ERANGE,
 		"internal Pcodes wider than the combined ABI field are rejected");
-	smem_tests();screen_tests();lifecycle_tests();binding_tests();mainline_binding_tests();
+	smem_tests();screen_tests();lifecycle_tests();binding_tests();mainline_binding_tests();cache_tests();
 	log_info("Adreno platform self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

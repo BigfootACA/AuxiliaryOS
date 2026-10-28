@@ -477,8 +477,8 @@ static __attribute__((noinline)) void test_render_paths(void){
 				"resize switches between padded and packed window mappings");
 			check((lv_display_get_buf_active(display)->data==
 				gui_window_client_pixels(aux_lv_window_client(window)))==
-				(!partial&&!mock.stride_pad),
-				"packed resizes restore direct buffers unless partial was requested");
+				!partial&&(partial||lv_display_get_buf_active(display)->header.stride==mock.info.stride),
+				"unrotated resizes retain direct buffers and their real stride");
 			check(((uint32_t*)mock.pixels)[
 				(height/2)*(width+mock.stride_pad/4)+width/2]==0xff123456U,
 				"resized buffers retain the correct stride and rendered pixels");

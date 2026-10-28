@@ -30,6 +30,8 @@ struct test_data{
 	unsigned enables;
 	bool enabled;
 	int last_load, mode_error;
+	int voltage_error;
+	unsigned voltage_sets;
 };
 
 static size_t passed,failed;
@@ -63,6 +65,8 @@ static int test_get_sel(regulator_dev*rdev){
 
 static int test_set_sel(regulator_dev*rdev,unsigned selector){
 	struct test_data*d=regulator_get_drvdata(rdev);
+	d->voltage_sets++;
+	if(d->voltage_error)return d->voltage_error;
 	d->selector=selector;
 	return 0;
 }
@@ -130,6 +134,62 @@ static const regulator_ops test_ops={
 	.get_optimum_mode = test_optimum_mode,
 	.set_mode = test_set_mode,
 };
+
+static int sparse_voltage(regulator_dev*rdev,unsigned selector){
+	static const int voltages[]={1200000,0,900000,1100000,1000000};
+	(void)rdev;
+	return selector<ARRAY_SIZE(voltages)?voltages[selector]:0;
+}
+
+static void test_sparse_votes(void){
+	regulator_ops ops=test_ops;
+	regulator_desc desc={.name="regulator-sparse-test",.ops=&ops,.n_voltages=5};
+	struct test_data data={.selector=2};
+	device dev={0};
+	regulator_config config={.dev=&dev,.driver_data=&data};
+	regulator*a=NULL,*b=NULL,*c=NULL;
+	ops.list_voltage=sparse_voltage;
+	regulator_dev*rdev=regulator_register(&desc,&config);
+	check(rdev!=NULL,"register a sparse non-monotonic voltage table");
+	if(!rdev)return;
+	a=regulator_get(NULL,desc.name),b=regulator_get(NULL,desc.name),c=regulator_get(NULL,desc.name);
+	check(a&&b&&c,"open three independent voltage consumers");
+	if(!a||!b||!c)goto out;
+	check(!regulator_set_voltage(a,1000000,1200000)&&data.selector==4,
+		"choose the smallest valid voltage rather than the first selector");
+	check(!regulator_set_voltage(b,1100000,1200000)&&data.selector==3,
+		"a later higher floor raises the rail across non-monotonic selectors");
+	check(!regulator_set_voltage(c,900000,1200000)&&data.selector==3,
+		"a later lower vote preserves earlier consumer floors");
+	check(!regulator_set_voltage(a,0,INT_MAX)&&data.selector==3,
+		"dropping one voltage vote to zero preserves the higher peer");
+	check(!regulator_set_voltage(b,0,INT_MAX)&&data.selector==2,
+		"skip zero table holes when the higher votes are removed");
+	check(!regulator_set_voltage(a,1200000,1200000)&&data.selector==0,
+		"a high exact vote selects the first table entry");
+	unsigned calls=data.voltage_sets;
+	check(regulator_set_voltage(b,1000000,1100000)==EINVAL&&
+		regulator_set_voltage_sel(b,1)==EINVAL&&regulator_set_voltage_sel(b,5)==EINVAL&&
+		data.selector==0&&data.voltage_sets==calls,"reject conflicts and holes before provider updates");
+	data.voltage_error=EREMOTEIO;
+	check(regulator_set_voltage(b,1200000,1200000)==EREMOTEIO&&data.selector==0,
+		"provider failure preserves the rail and the previous consumer range");
+	data.voltage_error=0;
+	check(!regulator_set_voltage(a,1100000,1200000)&&data.selector==3,
+		"a failed peer vote cannot pin a later successful update");
+	data.voltage_error=EREMOTEIO;
+	check(regulator_put_checked(c)==EREMOTEIO&&data.selector==3,
+		"a failed voltage release retains its handle for retry");
+	data.voltage_error=0;
+	check(!regulator_put_checked(c)&&data.selector==3,"retry release preserves surviving votes");
+	c=NULL;
+	check(!regulator_put_checked(a)&&data.selector==2,"closing the high voter leaves the unconstrained peer");
+	a=NULL;
+out:
+	data.voltage_error=0;
+	regulator_put(c),regulator_put(b),regulator_put(a);
+	check(!regulator_unregister(rdev),"all sparse-table consumers release their references");
+}
 
 static void test_parent_bindings(void){
 	char blob[1024];
@@ -223,6 +283,21 @@ static void regulator_selftest(void){
 	check(regulator_set_voltage_sel(reg,0)==EINVAL,"minimum constraint rejects selector");
 	check(regulator_set_voltage(reg,1000000,1100000)==0,"select voltage in a range");
 	check(regulator_get_voltage(reg)==1000000,"read selected voltage");
+	regulator*peer=regulator_get(NULL,desc.name);
+	check(peer!=NULL,"open another consumer of the shared rail");
+	if(peer){
+		check(!regulator_set_voltage(peer,1100000,1150000)&&regulator_get_voltage(reg)==1100000,
+			"aggregate the highest minimum across consumers");
+		check(!regulator_set_voltage(reg,0,INT_MAX)&&regulator_get_voltage(peer)==1100000,
+			"releasing a proxy vote preserves another consumer's floor");
+		check(regulator_set_voltage(reg,1000000,1000000)==EINVAL&&regulator_get_voltage(peer)==1100000,
+			"reject incompatible ranges without changing the rail");
+		check(regulator_set_voltage_sel(reg,1)==EINVAL&&regulator_get_voltage(peer)==1100000,
+			"explicit selectors also respect other consumers");
+		check(!regulator_put_checked(peer)&&regulator_get_voltage(reg)==1000000,
+			"closing a consumer releases only its voltage vote");
+		check(!regulator_set_voltage(reg,1000000,1100000),"restore the surviving consumer's range");
+	}
 	check(regulator_enable(reg)==0&&regulator_enable(reg)==0,"enable references nest");
 	check(data.enables==1&&regulator_is_enabled(reg)==1,"provider enabled once");
 	check(regulator_disable(reg)==0&&regulator_is_enabled(reg)==1,"first disable keeps provider on");
@@ -242,6 +317,7 @@ static void regulator_selftest(void){
 		check(regulator_unregister(switch_rdev)==0,"unregister an enable-only regulator");
 	}
 	test_parent_bindings();
+	test_sparse_votes();
 	done:log_info(
 		"=== regulator self test done: %zu passed, %zu failed ===",
 		passed,failed
