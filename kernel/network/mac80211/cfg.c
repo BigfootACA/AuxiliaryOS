@@ -66,9 +66,9 @@ static int ieee80211_set_station(struct wiphy*p,struct wireless_dev*d,bool autho
 	return 0;
 }
 
-static int ieee80211_control_port_tx(struct wiphy*p,struct wireless_dev*d,const uint8_t*data,size_t len){
+static int ieee80211_control_port_tx(struct wiphy*p,struct wireless_dev*d,const uint8_t*data,size_t len,bool unencrypted){
 	(void)d;
-	return ieee80211_tx_ethernet(p->priv,data,len,true);
+	return ieee80211_tx_ethernet(p->priv,data,len,true,unencrypted);
 }
 
 const struct cfg80211_ops mac80211_config_ops={

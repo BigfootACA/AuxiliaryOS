@@ -84,7 +84,7 @@ struct cfg80211_ops{
 	int(*add_key)(struct wiphy*wiphy,struct wireless_dev*wdev,uint8_t index,bool pairwise,struct key_params*params);
 	int(*del_key)(struct wiphy*wiphy,struct wireless_dev*wdev,uint8_t index,bool pairwise);
 	int(*set_station)(struct wiphy*wiphy,struct wireless_dev*wdev,bool authorized);
-	int(*control_port_tx)(struct wiphy*wiphy,struct wireless_dev*wdev,const uint8_t*data,size_t len);
+	int(*control_port_tx)(struct wiphy*wiphy,struct wireless_dev*wdev,const uint8_t*data,size_t len,bool unencrypted);
 	int(*mgmt_tx)(struct wiphy*wiphy,struct wireless_dev*wdev,const uint8_t*data,size_t len);
 };
 

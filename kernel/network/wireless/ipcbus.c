@@ -307,8 +307,12 @@ static int cfg80211_bus_call(ipcbus_kcall*call,void*priv,enum cfg80211_bus_op op
 		size_t len=0;
 		const uint8_t*data=ipcbus_view_blob(ipcbus_view_get(req,"frame"),&len);
 		if(!data||len>2304)r=EINVAL;
-		else if(op==BUS_CONTROL)r=p->ops->control_port_tx?p->ops->control_port_tx(p,d,data,len):EOPNOTSUPP;
-		else r=p->ops->mgmt_tx?p->ops->mgmt_tx(p,d,data,len):EOPNOTSUPP;
+		else if(op==BUS_CONTROL){
+			bool unencrypted=false;
+			ipcbus_view value=ipcbus_view_get(req,"unencrypted");
+			if(value.at&&!ipcbus_view_bool(value,&unencrypted))r=EINVAL;
+			else r=p->ops->control_port_tx?p->ops->control_port_tx(p,d,data,len,unencrypted):EOPNOTSUPP;
+		}else r=p->ops->mgmt_tx?p->ops->mgmt_tx(p,d,data,len):EOPNOTSUPP;
 	}
 out:
 	mutex_unlock(&p->lock);

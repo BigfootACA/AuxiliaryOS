@@ -62,7 +62,7 @@ extern int ieee80211_mgd_deauth(struct wiphy*p,struct wireless_dev*d,uint16_t re
 extern void ieee80211_rx_mgmt_frame(struct ieee80211_local*local,struct sk_buff*skb);
 extern void ieee80211_clear_keys(struct ieee80211_local*local);
 extern int ieee80211_subif_start_xmit(net_device*dev,const void*data,size_t len);
-extern int ieee80211_tx_ethernet(struct ieee80211_local*local,const uint8_t*data,size_t len,bool control);
+extern int ieee80211_tx_ethernet(struct ieee80211_local*local,const uint8_t*data,size_t len,bool control,bool unencrypted);
 extern int ieee80211_ccmp_encrypt(struct ieee80211_key*key,struct sk_buff*skb);
 extern int ieee80211_ccmp_decrypt(struct ieee80211_key*key,struct sk_buff*skb);
 extern int ieee80211_bip_protect(struct ieee80211_key*key,struct sk_buff*skb);

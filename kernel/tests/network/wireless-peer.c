@@ -222,6 +222,11 @@ static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,boo
 	}
 	if(p->sae_mode){if(info&7)return;info|=2;}
 	if(p->sha256){if((info&7)!=3)return;info=(info&~7U)|2;}
+	if(info==0x030a&&p->handshake_stage==3&&!memcmp(frame+23,p->m3_replay,8)&&peer_verify_mic(p,frame,len)){
+		p->msg4_retries++;p->msg4_retry_protected|=protected;
+		complete(&p->handshake_retry_done);
+		return;
+	}
 	if(info==0x0302&&p->group_stage==1&&!memcmp(frame+23,p->replay,8)&&peer_verify_mic(p,frame,len)){
 		p->group_stage=2;
 		(void)peer_send_eapol(p,0x1382);
@@ -241,8 +246,10 @@ static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,boo
 		(void)peer_send_eapol(p,0x13ca);
 	}else if(info==0x030a&&p->handshake_stage==2&&p->key.valid&&
 		!memcmp(frame+23,p->replay,8)&&peer_verify_mic(p,frame,len)){
+		if(protected)return;
 		p->handshake=true;
 		p->msg4_protected=protected;
+		memcpy(p->m3_replay,frame+23,8);
 		p->handshake_stage=3;
 		complete(&p->handshake_done);
 		log_info("hwsim %s authenticator completed four-way",p->sae_mode?"WPA3":"WPA2");
@@ -453,6 +460,7 @@ struct wireless_peer*wireless_peer_create(void){
 	struct wireless_peer*p=zalloc(sizeof(*p));
 	if(!p)return NULL;
 	completion_init(&p->handshake_done,"hwsim-handshake");
+	completion_init(&p->handshake_retry_done,"hwsim-handshake-retry");
 	memcpy(p->addr,addr,6);
 	if(!(p->radio=mac80211_hwsim_peer(2412,peer_receive,p))){free(p);return NULL;}
 	return p;

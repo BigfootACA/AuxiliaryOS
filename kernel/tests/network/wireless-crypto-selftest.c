@@ -49,14 +49,17 @@ static int wireless_offload_test(void){
 	l->wdev.state=CFG80211_ASSOCIATED;l->wdev.privacy=true;l->started=true;
 	memcpy(l->vif.addr,data+6,6);memcpy(l->vif.bssid,data,6);
 	#define check(_expr) do{if(!(_expr)){log_error("offload line %u: %s",__LINE__,#_expr);goto out;}}while(0)
-	check(!ieee80211_tx_ethernet(l,data,sizeof(data),true)&&f.length==36);
+	check(!ieee80211_tx_ethernet(l,data,sizeof(data),true,true)&&f.length==36);
 	check(!(f.frame[1]&0x40)&&f.frame[30]==0x88&&f.frame[31]==0x8e);
 	check(!mac80211_config_ops.add_key(p,&l->wdev,0,true,&params));
 	check(f.installs==1&&l->keys[0].offloaded&&!l->hw.tx_encap_offload);
-	check(!ieee80211_tx_ethernet(l,data,sizeof(data),true)&&f.length==36);
+	check(!ieee80211_tx_ethernet(l,data,sizeof(data),true,true)&&f.length==36);
+	check(!(f.frame[1]&0x40)&&f.frame[30]==0x88&&!l->keys[0].tx_pn);
+	check(!ieee80211_tx_ethernet(l,data,sizeof(data),true,false)&&f.length==36);
 	check((f.frame[1]&0x40)&&f.frame[24]==0xaa&&f.frame[30]==0x88&&!l->keys[0].tx_pn);
 	l->wdev.authorized=true;data[13]=0xb5;
-	check(!ieee80211_tx_ethernet(l,data,sizeof(data),false)&&f.length==36&&(f.frame[1]&0x40));
+	check(!ieee80211_tx_ethernet(l,data,sizeof(data),false,false)&&f.length==36&&(f.frame[1]&0x40));
+	check(ieee80211_tx_ethernet(l,data,sizeof(data),false,true)==EINVAL);
 	check(ieee80211_rx_replay(&l->keys[0],&status));
 	check(!ieee80211_rx_replay(&l->keys[0],&status));
 	status.tid=0;check(ieee80211_rx_replay(&l->keys[0],&status));
@@ -79,13 +82,17 @@ static int wireless_offload_test(void){
 	check(!ieee80211_ccmp_decrypt(&peer,mgmt)&&mgmt->len==26&&mgmt->data[24]==3);
 	check(ieee80211_ccmp_decrypt(&peer,replay)==EALREADY);
 	check(!mac80211_config_ops.del_key(p,&l->wdev,0,true)&&f.removes==1&&!l->keys[0].valid);
-	check(ieee80211_tx_ethernet(l,data,sizeof(data),false)==EACCES);
+	check(ieee80211_tx_ethernet(l,data,sizeof(data),false,false)==EACCES);
 	f.error=EIO;
 	check(mac80211_config_ops.add_key(p,&l->wdev,0,true,&params)==EIO&&!l->keys[0].valid);
 	f.error=EOPNOTSUPP;
 	check(!mac80211_config_ops.add_key(p,&l->wdev,0,true,&params)&&!l->keys[0].offloaded);
 	l->wdev.authorized=true;
-	check(!ieee80211_tx_ethernet(l,data,sizeof(data),false)&&f.length==52&&l->keys[0].tx_pn==1);
+	data[13]=0x8e;
+	check(!ieee80211_tx_ethernet(l,data,sizeof(data),true,true)&&f.length==36&&!l->keys[0].tx_pn);
+	check(!(f.frame[1]&0x40)&&f.frame[30]==0x88);
+	data[13]=0xb5;
+	check(!ieee80211_tx_ethernet(l,data,sizeof(data),false,false)&&f.length==52&&l->keys[0].tx_pn==1);
 	r=0;
 out:
 	kfree_skb(mgmt);kfree_skb(replay);

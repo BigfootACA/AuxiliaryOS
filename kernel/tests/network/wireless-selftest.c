@@ -454,7 +454,9 @@ static int wireless_selftest(void){
 	CHECK(!wireless_call(other,d->path,"Connect",&w));
 	CHECK(!wireless_event(other,"Connected",0));
 	CHECK(!wait_for_completion_timeout(&peer->handshake_done,1000));
-	CHECK(peer->handshake&&peer->msg4_protected&&d->authorized);
+	CHECK(!wait_for_completion_timeout(&peer->handshake_retry_done,1000));
+	CHECK(peer->handshake&&!peer->msg4_protected&&d->authorized);
+	CHECK(peer->msg4_retries&&!peer->msg4_retry_protected);
 	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));
 	CHECK(!wireless_event(other,"Disconnected",3));
 	result=0;

@@ -12,7 +12,7 @@ enum rsn_security{RSN_OPEN,RSN_PSK,RSN_SAE,RSN_PSK_SHA256};
 struct cfg80211_rsn{
 	enum rsn_phase phase;
 	enum rsn_security security;
-	bool enabled,raw_pmk,h2e,mfp,reconnect,have_replay,have_m1;
+	bool enabled,raw_pmk,h2e,mfp,reconnect,have_replay,have_m1,pairwise_protected;
 	unsigned attempts,tokens,auth_logged;
 	int error,disconnect_error;
 	uint8_t ssid[32],credential[255],pmk[32],pmkid[16],ptk[48];
@@ -41,7 +41,7 @@ static void rsn_secret_clear(struct wireless_dev*d){
 	crypto_memzero(s->pmk,sizeof(s->pmk));crypto_memzero(s->ptk,sizeof(s->ptk));
 	crypto_memzero(s->snonce,sizeof(s->snonce));crypto_memzero(s->anonce,sizeof(s->anonce));
 	crypto_memzero(s->pmkid,sizeof(s->pmkid));
-	s->have_replay=s->have_m1=false;s->token_len=s->tokens=0;
+	s->have_replay=s->have_m1=s->pairwise_protected=false;s->token_len=s->tokens=0;
 }
 
 void cfg80211_rsn_stop(struct wireless_dev*d){
@@ -396,7 +396,8 @@ static int rsn_reply(struct wireless_dev*d,unsigned info,const uint8_t*replay,bo
 	int r=rsn_mic(s,frame+14,99+n,digest);
 	if(!r){
 		memcpy(frame+95,digest,16);
-		r=d->wiphy->ops->control_port_tx?d->wiphy->ops->control_port_tx(d->wiphy,d,frame,113+n):EOPNOTSUPP;
+		bool unencrypted=info!=0x300&&!s->pairwise_protected;
+		r=d->wiphy->ops->control_port_tx?d->wiphy->ops->control_port_tx(d->wiphy,d,frame,113+n,unencrypted):EOPNOTSUPP;
 	}
 	crypto_memzero(frame,sizeof(frame));crypto_memzero(digest,sizeof(digest));
 	return r;
@@ -496,6 +497,7 @@ void cfg80211_rsn_rx(struct wireless_dev*d,const uint8_t*frame,size_t length){
 		}else{
 			if(s->have_m1&&memcmp(counter,s->m1_replay,8)<=0)return;
 			uint8_t zero[32]={0};if(crypto_equal(frame+31,zero,32))return;
+			s->pairwise_protected=d->authorized;
 			r=hwrng_read_random(s->snonce,32,false);
 			memcpy(s->anonce,frame+31,32);memcpy(s->m1_replay,counter,8);s->have_m1=true;
 			if(!r)r=rsn_ptk(d);
