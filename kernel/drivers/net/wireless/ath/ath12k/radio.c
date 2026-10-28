@@ -111,7 +111,11 @@ static int config(struct ieee80211_hw*hw,uint32_t frequency){
 	channel.power=c->max_power,channel.passive=c->flags&IEEE80211_CHAN_NO_IR;
 	channel.radar=c->flags&IEEE80211_CHAN_RADAR;
 	if((error=ath12k_wmi_vdev_start(&command,0,&channel,r->chains,r->started)))return error;
-	if((error=ath12k_transport_command(r->ar,&command,&reply)))return error;
+	if((error=ath12k_transport_command(r->ar,&command,&reply))){
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k VDEV start frequency %u failed: %s (%d)",
+			frequency,strerror(error),error);
+		return error;
+	}
 	r->started=true,r->frequency=frequency;
 	return ath12k_transport_tx_bank(r->ar,0);
 }
@@ -188,6 +192,12 @@ static int transmit(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_bu
 			.pdev=r->pdev,.lmac=r->lmac,.tid=16,
 			.ast=r->peer.ast,.hash=r->peer.hash&15};
 		error=ath12k_transport_tx(r->ar,&request,skb->data,skb->len);
+	}
+	if(skb->len>=24){
+		unsigned type=get32(skb->data)&0xfc;
+		if(type==0xb0||type==0)
+			dev_info(r->ar->mhi.cntrl_dev,"ath12k MLME TX subtype %#x length %u frequency %u status %d",
+				type,skb->len,r->frequency,error);
 	}
 	kfree_skb(skb);
 	return error;
@@ -331,7 +341,6 @@ static int register_radio(struct ath12k_radio*r){
 	memcpy(r->hw->wiphy->country,domain.country,2);
 	memcpy(r->hw->wiphy->requested_country,domain.country,2);
 	r->reg_generation=domain.generation,r->hw->wiphy->reg_generation=1;
-	r->hw->wiphy->auth_types=1;
 	memcpy(r->hw->wiphy->perm_addr,caps->address,6);
 	r->stage="MAC registration";
 	if((error=ath12k_transport_rx(r->ar,receive,r)))goto out;
@@ -413,7 +422,13 @@ static int event(struct ath12k_radio*r,const struct sk_buff*skb){
 		if((error=ath12k_wmi_mgmt_decode(skb->data,skb->len,&frame)))return error;
 		if(!r->ar->hw->single_pdev&&frame.pdev!=r->pdev)return 0;
 		unsigned type=get32(frame.data)&0xfc;
-		if(r->up&&(type==0xa0||type==0xc0)&&frame.length>=26)
+		if((type==0xb0||type==0x10)&&frame.length>=30){
+			unsigned off=type==0xb0?28:26;
+			const uint8_t*data=frame.data;
+			dev_info(r->ar->mhi.cntrl_dev,"ath12k MLME RX subtype %#x frequency %u status %u",
+				type,frame.frequency,data[off]|data[off+1]<<8);
+		}
+		if((type==0xa0||type==0xc0)&&frame.length>=26)
 			dev_info(r->ar->mhi.cntrl_dev,"ath12k disconnect RX: subtype %x reason %u",
 				type,get32(frame.data+22)>>16);
 		if(!(rx=alloc_skb(frame.length,0)))return ENOMEM;
