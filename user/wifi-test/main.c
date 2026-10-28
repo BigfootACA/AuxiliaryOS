@@ -15,6 +15,7 @@
 static const char*path="/kernel/wireless/wlan0";
 static bool scanned,associated,bad;
 static bool connected,rejected,disconnected;
+static int connection_status;
 static uint64_t sequence;
 static unsigned checks;
 #define CHECK(_expr) do{checks++;if(!(_expr)){printf("FAIL wireless userspace line %u: %s (%s)\n",__LINE__,#_expr,strerror(errno));goto out;}}while(0)
@@ -37,7 +38,7 @@ static void on_event(int bus,int sub,const ipcbus_message*msg,void*priv){
 	if(!strcmp(type,"ScanDone"))scanned=!status;
 	if(!strcmp(type,"Associate"))associated=!status;
 	if(!strcmp(type,"Connected"))connected=!status;
-	if(!strcmp(type,"ConnectFailed"))rejected=true;
+	if(!strcmp(type,"ConnectFailed")){rejected=true;connection_status=status;}
 	if(!strcmp(type,"Disconnected"))disconnected=true;
 }
 
@@ -293,6 +294,83 @@ out:
 	return result;
 }
 
+static int connect_request(int bus,const char*ssid,const char*security,unsigned frequency,
+	const char*password,size_t len){
+	uint64_t storage[128]={0};
+	ipcbus_writer w;
+	ipcbus_result res={0};
+	int r;
+	ipcbus_writer_init(&w,storage,sizeof(storage));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"ssid");ipcbus_write_string(&w,ssid);
+	ipcbus_write_key(&w,"security");ipcbus_write_string(&w,security);
+	ipcbus_write_key(&w,"frequency");ipcbus_write_int(&w,frequency);
+	ipcbus_write_key(&w,"reconnect");ipcbus_write_bool(&w,false);
+	ipcbus_write_key(&w,"credential");ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"type");ipcbus_write_string(&w,"passphrase");
+	ipcbus_write_key(&w,"value");ipcbus_write_blob(&w,password,len);
+	ipcbus_write_map_end(&w);ipcbus_write_map_end(&w);
+	if(ipcbus_call_method_writer(bus,path,"Connect",&w,&res))r=errno;
+	else{r=res.status;ipcbus_result_release(bus,&res);}
+	explicit_bzero(storage,sizeof(storage));
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static __attribute__((noinline)) int connect_file(int argc,char**argv){
+	char ssid[33]={0},password[65]={0},line[128]={0},*end;
+	bool valid=true,have_ssid=false,have_password=false;
+	int bus=-1,result=1;
+	if(argc!=4)return 2;
+	unsigned long frequency=strtoul(argv[3],&end,10);
+	if(!*argv[3]||*end||!frequency||frequency>UINT32_MAX)return 2;
+	FILE*f=fopen(argv[2],"r");
+	if(!f)return 1;
+	while(fgets(line,sizeof(line),f)){
+		size_t n=strcspn(line,"\r\n");
+		line[n]=0;
+		if(!strncmp(line,"ssid=",5)&&n>5&&n<=37&&!have_ssid){
+			memcpy(ssid,line+5,n-5);have_ssid=true;
+		}else if(!strncmp(line,"psk=",4)&&n>=12&&n<=67&&!have_password){
+			memcpy(password,line+4,n-4);have_password=true;
+		}else valid=false;
+		explicit_bzero(line,sizeof(line));
+	}
+	valid=valid&&!ferror(f)&&have_ssid&&have_password;
+	fclose(f);
+	if(unlink(argv[2]))valid=false;
+	if(!valid)goto out;
+	if((bus=ipcbus_create())<0)goto out;
+	if(ipcbus_subscribe(bus,path,"Events",on_event,NULL)<0)goto out;
+	for(unsigned attempt=0;attempt<2;attempt++){
+		const char*security=attempt?"psk":"sae";
+		connected=rejected=false;connection_status=0;
+		int r=connect_request(bus,ssid,security,frequency,password,strlen(password));
+		uint64_t deadline=now_ms()+45000;
+		while(!r&&!connected&&!rejected&&!bad&&now_ms()<deadline)
+			if(ipcbus_poll(bus,100)<0)r=errno;
+		if(!r&&connected&&!bad){
+			ipcbus_result res={0};
+			bool authorized=false;
+			if(!ipcbus_read_property(bus,path,"State",&res)){
+				ipcbus_view_bool(ipcbus_view_get(res.value,"authorized"),&authorized);
+				ipcbus_result_release(bus,&res);
+			}
+			if(authorized){printf("%s: associated, four-way handshake complete\n",security);result=0;break;}
+		}
+		int status=r?:connection_status?:ETIMEDOUT;
+		fprintf(stderr,"%s connection failed: %s (%d)\n",security,strerror(status),status);
+		call(bus,"Disconnect",NULL);
+		if(bad)break;
+	}
+out:
+	explicit_bzero(ssid,sizeof(ssid));
+	explicit_bzero(password,sizeof(password));
+	explicit_bzero(line,sizeof(line));
+	if(bus>=0)ipcbus_destroy(bus);
+	return result;
+}
+
 static __attribute__((noinline)) int connect_ap(int argc,char**argv){
 	if(argc!=4||!strlen(argv[2])||strlen(argv[2])>32)return 2;
 	char*end;
@@ -341,6 +419,7 @@ out:
 
 int wifi_test_main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--scan-results"))return scan_results();
+	if(argc>1&&!strcmp(argv[1],"--connect-file"))return connect_file(argc,argv);
 	if(argc>1&&!strcmp(argv[1],"--connect"))return connect_ap(argc,argv);
 	if(argc>1&&!strcmp(argv[1],"--scan"))return scan_test(argc,argv);
 	if(argc>1)return connect_test(argc,argv);
