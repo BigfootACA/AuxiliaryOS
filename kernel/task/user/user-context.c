@@ -23,7 +23,7 @@ void user_context_exec(cpu_context*ctx,uintn_t entry,uintn_t sp){
 	arch_task_init_context(ctx);
 	ctx->riscv.pc=entry;
 	ctx->riscv.sp=sp;
-	ctx->riscv.sstatus=RISCV_SSTATUS_SPP;
+	ctx->riscv.sstatus=RISCV_SSTATUS_SPIE;
 #endif
 }
 
@@ -35,6 +35,8 @@ void user_context_set_fork_result(cpu_context*ctx){
 #elif defined(HAVE_cpu_context_x86_64)
 	ctx->x86_64.rax=0;
 #elif defined(HAVE_cpu_context_riscv)
+	/* ecall leaves sepc on the instruction; resume after it in the child. */
+	ctx->riscv.pc+=4;
 	ctx->riscv.gregs[10]=0;
 #endif
 }

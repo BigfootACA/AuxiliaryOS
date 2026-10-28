@@ -166,6 +166,7 @@ $(O)/user/%.elf: $(user-dynamic-deps)
 		$(sort $(filter %.a,$^)) \
 		-L$(O)/user -Wl,--rpath-link,$(O)/user \
 		$(foreach so,$(filter-out $(O)/user/libc.so,$(filter $(O)/user/lib%.so,$^)),$(patsubst $(O)/user/lib%.so,-l%,$(so))) \
+		$(if $(filter $(O)/user/libc.so,$^),$(O)/user/libc.so) \
 		$(default-libs) \
 		-o $@
 

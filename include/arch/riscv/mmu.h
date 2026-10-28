@@ -12,15 +12,41 @@
 #define MMU_BLOCK_SIZE(level) (PAGE_SIZE<<((3-MIN(3,level))*VIRT_ADDR_LEVEL))
 #define ADDR_TO_PAGE(val) ((((uintn_t)(val))&PHY_ADDR_MAX)/PAGE_SIZE)
 #define ADDR_FROM_PAGE(val) ((((uintn_t)(val))<<PAGE_SIZE_BITS)&PHY_ADDR_MAX)
+#if defined(__riscv_xlen)&&__riscv_xlen==64
+#define RISCV_PTE_PPN_BITS (PHY_ADDR_BITS-PAGE_SIZE_BITS)
+#else
+#define RISCV_PTE_PPN_BITS 22
+#endif
 typedef struct virt_addr_desc virt_addr_desc;
-typedef struct table_desc table_desc;
 typedef struct mmu_table mmu_table;
 struct virt_addr_desc{uintn_t address;};
-struct table_desc{uintn_t value;uintn_t page;bool valid;struct{bool unwritable;} block;};
+enum table_desc_type{
+	TABLE_DESC_BLOCK=0,
+	TABLE_DESC_TABLE=1,
+	TABLE_DESC_BLOCK_L3=1
+};
+typedef union table_desc table_desc;
+union table_desc{
+	struct{
+		bool valid:1;
+		bool read:1;
+		bool write:1;
+		bool exec:1;
+		bool user:1;
+		bool global:1;
+		bool accessed:1;
+		bool dirty:1;
+		uintn_t reserved:2;
+		uintn_t page:RISCV_PTE_PPN_BITS;
+		uintn_t reserved2:BIT_LEN-10-RISCV_PTE_PPN_BITS;
+	};
+	struct{bool unwritable;}block;
+	uintn_t value;
+};
 struct mmu_table{table_desc entry[PAGE_SIZE/sizeof(table_desc)];};
 header_func bool table_desc_valid(table_desc*d){return d&&d->valid;}
-header_func bool table_desc_table(table_desc*d){return d&&d->valid&&!(d->value&14);}
-header_func bool mmu_leaf_writable(const table_desc*d){return d&&d->valid&&!(d->value&(1UL<<2));}
+header_func bool table_desc_table(table_desc*d){return d&&d->valid&&!d->read&&!d->write&&!d->exec;}
+header_func bool mmu_leaf_writable(const table_desc*d){return d&&d->valid&&(d->value&(1UL<<2));}
 header_func void mmu_leaf_wrprotect(table_desc*d){if(d)d->value&=~(1UL<<2);}
 extern mmu_table*mmu_alloc_tbl(void);
 extern void mmu_free_tbl(mmu_table*);
@@ -35,4 +61,5 @@ extern int mmu_map_virt_to_phy(mmu_table*,uint64_t,uint64_t,size_t,mem_type,memo
 extern int mmu_unmap_virt(mmu_table*,uint64_t,size_t);
 extern void arch_mmu_activate(mmu_table*);
 extern void arch_mmu_deactivate(void);
+extern uintn_t riscv_kernel_satp;
 #endif

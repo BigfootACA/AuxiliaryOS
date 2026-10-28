@@ -311,7 +311,7 @@ $(O)/compile_commands.json: $(O)/commands.lst
 	printf '\n]\n') > $@
 
 compile_commands.json: $(O)/compile_commands.json
-	@[ -f "$@" ]||ln -s $< $@
+	@[ -f "$@" ]||ln -sfn $< $@
 
 clean:
 	@find $(O) -type f -name '*.gz' -delete
@@ -339,4 +339,4 @@ cloc:
 .FORCE:
 
 initramfs.cpio: $(O)/initramfs.cpio
-	@[ -f "$@" ]||ln -s $< $@
+	@[ -f "$@" ]||ln -sfn $< $@

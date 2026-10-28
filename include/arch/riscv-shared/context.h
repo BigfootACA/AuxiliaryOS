@@ -7,12 +7,17 @@
 #define RISCV_XLEN_BYTES 4
 #endif
 #define CTX_OFF_RISCV_X(n) (16+RISCV_XLEN_BYTES*(n))
-#define CTX_OFF_RISCV_SP (16+RISCV_XLEN_BYTES*32)
-#define CTX_OFF_RISCV_PC CTX_OFF_RISCV_SP
+#define CTX_OFF_RISCV_SSTATUS (16+RISCV_XLEN_BYTES*32)
+#define CTX_OFF_RISCV_SEPC (16+RISCV_XLEN_BYTES*33)
+#define CTX_OFF_RISCV_SCAUSE (16+RISCV_XLEN_BYTES*34)
+#define CTX_OFF_RISCV_STVAL (16+RISCV_XLEN_BYTES*35)
+#define CTX_OFF_RISCV_PC (16+RISCV_XLEN_BYTES*(32+4))
+#define CTX_OFF_RISCV_SP (16+RISCV_XLEN_BYTES*(32+5))
+#define CTX_OFF_RISCV_SATP (16+RISCV_XLEN_BYTES*(32+6))
 #ifndef _ASM_FILE
 typedef struct cpu_context_riscv cpu_context_riscv;
 typedef __UINTPTR_TYPE__ riscv_uintn_t;
-struct cpu_context_riscv{riscv_uintn_t gregs[32];riscv_uintn_t sstatus,sepc,scause,stval,pc,sp;riscv_uintn_t fp[32];};
+struct cpu_context_riscv{riscv_uintn_t gregs[32];riscv_uintn_t sstatus,sepc,scause,stval,pc,sp,satp;};
 #define HAVE_cpu_context_riscv
 #endif
 #endif

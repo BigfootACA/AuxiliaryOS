@@ -23,6 +23,21 @@ extern "C"{
 #define VIRT_MEMORY_START UL(0xFFFF800000000000)
 #define VIRT_MEMORY_END   VIRT_VMALLOC_START
 #define VIRT_MEMORY_SIZE  (VIRT_MEMORY_END-VIRT_MEMORY_START)
+#elif defined(__riscv)&&defined(__riscv_xlen)&&__riscv_xlen==64
+/*
+ * Sv39 splits the address space into two 256 GiB halves. Keep the vmalloc
+ * and linear windows canonical and inside the upper half, with the direct
+ * map well clear of both the vmalloc window and the top of the space.
+ */
+#define VIRT_VMALLOC_START UL(0xFFFFFFC000000000)
+#define VIRT_VMALLOC_SIZE  SIZE_32GB
+#define VIRT_VMALLOC_END   (VIRT_VMALLOC_START+VIRT_VMALLOC_SIZE)
+#define VIRT_MEMORY_START UL(0xFFFFFFD600000000)
+#define VIRT_MEMORY_SIZE  SIZE_64GB
+#define VIRT_MEMORY_END   (VIRT_MEMORY_START+VIRT_MEMORY_SIZE)
+#define VIRT_KERNEL_START VIRT_MEMORY_END
+#define VIRT_KERNEL_SIZE  SIZE_1GB
+#define VIRT_KERNEL_END   (VIRT_KERNEL_START+VIRT_KERNEL_SIZE)
 #elif __SIZEOF_POINTER__ == 8
 #define VIRT_KERNEL_START (UINTN_MAX<<PHY_ADDR_BITS)
 #define VIRT_KERNEL_SIZE  SIZE_1GB

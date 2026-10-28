@@ -78,13 +78,13 @@ $(O)/ksymtab.bin: $(O)/kernel.thin.elf $(O)/utils/gen-symtab
 		$(O)/ksymtab.bin
 
 kernel.kern: $(O)/kernel.kern
-	@[ -f "$@" ]||ln -s $< $@
+	@[ -f "$@" ]||ln -sfn $< $@
 
 kernel.elf: $(O)/kernel.elf
-	@[ -f "$@" ]||ln -s $< $@
+	@[ -f "$@" ]||ln -sfn $< $@
 
 kernel.gz: $(O)/kernel.gz
-	@[ -f "$@" ]||ln -s $< $@
+	@[ -f "$@" ]||ln -sfn $< $@
 
 kernel: $(O)/kernel.kern
 

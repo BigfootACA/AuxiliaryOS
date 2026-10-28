@@ -24,6 +24,8 @@ extern void cpu_wait(void);
 #define RISCV_SSTATUS_SPIE (1UL<<5)
 #define RISCV_SSTATUS_SPP (1UL<<8)
 #define RISCV_SSTATUS_SIE (1UL<<1)
+#define RISCV_SIE_STIE (1UL<<5)
+#define RISCV_SIE_SEIE (1UL<<9)
 #define RISCV_SATP_MODE_SV32 1
 #define RISCV_SATP_MODE_SV39 8
 #define RISCV_SATP_MODE_SV48 9

@@ -42,6 +42,9 @@
 #include<kernel/task/task.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/exec.h>
+#if defined(HAVE_cpu_context_riscv)
+#include<mmu.h>
+#endif
 
 static uint64_t fault_count=0;
 
@@ -168,6 +171,29 @@ static bool classify(cpu_context*ctx,fault_info*fi){
 			fi->exec=(cpu->error&BIT(4))!=0;
 			fi->kind=cpu->error&BIT(3)?FAULT_OTHER:
 				cpu->error&BIT(0)?FAULT_PERMISSION:FAULT_TRANSLATION;
+			return true;
+		}
+		#endif
+		#if defined(HAVE_cpu_context_riscv)
+		case ARCH_RISCV32:
+		case ARCH_RISCV64:{
+			cpu_context_riscv*cpu=&ctx->riscv;
+			mm_struct*mm;
+			table_desc*leaf=NULL;
+			uintn_t cause=cpu->scause;
+			if(cause&BIT(sizeof(uintn_t)*8-1))return false;
+			cause&=BITMASK(sizeof(uintn_t)*8-1);
+			if(cause!=12&&cause!=13&&cause!=15)return false;
+			fi->addr=cpu->stval,fi->pc=cpu->sepc;
+			fi->write=cause==15,fi->exec=cause==12;
+			fi->user=!(cpu->sstatus&BIT(8));
+			if(fi->user&&(mm=task_current()?task_current()->mm:NULL)){
+				leaf=mmu_lookup_map_in(mm->root,fi->addr,NULL);
+				/* U-mode cannot use a leaf without U; back it as a user page. */
+				if(leaf&&!leaf->user)leaf=NULL;
+			}
+			/* RISC-V reports both a missing leaf and a denied access alike. */
+			fi->kind=leaf?FAULT_PERMISSION:FAULT_TRANSLATION;
 			return true;
 		}
 		#endif

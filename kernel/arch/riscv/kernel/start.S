@@ -11,12 +11,14 @@ DECL_ASM_VAR64(boot_status,0)
 .section .setup.code,"ax",@progbits
 DECL_ASM_FUNC(kernel_entry)
 	la sp,setupstack_end
+	li t0,(3<<13)
+	csrs sstatus,t0
 	la t0,fdt_phy_address
-	la t1,image_phy_start
 	RISCV_STORE a1,0(t0)
-	RISCV_STORE a2,0(t1)
-	la t0,image_virt_start
 	la t1,_kernel_start
+	la t0,image_phy_start
+	RISCV_STORE t1,0(t0)
+	la t0,image_virt_start
 	RISCV_STORE t1,0(t0)
 	la t0,boot_status
 	li t1,0x7000

@@ -2,7 +2,7 @@
 #define _RISCV_ASM_H
 #define RISCV_SCAUSE_INTR (1UL<<(__riscv_xlen-1))
 #define RISCV_SCAUSE_MASK ((1UL<<(__riscv_xlen-1))-1)
-#define RISCV_TRAP_FRAME_SIZE 280
+#define RISCV_TRAP_FRAME_SIZE 320
 #if defined(__riscv_xlen)&&__riscv_xlen==64
 #define RISCV_STORE sd
 #define RISCV_LOAD ld

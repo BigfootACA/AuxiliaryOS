@@ -9,8 +9,11 @@ riscv_sbi_call arch_sbi_call(riscv_sbi_call call){
 	register unsigned long a5 asm("a5")=call.a5;
 	register unsigned long a6 asm("a6")=call.fid;
 	register unsigned long a7 asm("a7")=call.eid;
+	/* OpenSBI returns with the FP state disabled; the kernel uses the F/D ABI. */
+	asm volatile("csrs sstatus,%0"::"r"((unsigned long)(3<<13)));
 	asm volatile("ecall":"+r"(a0),"+r"(a1),"+r"(a2),"+r"(a3),"+r"(a4),
 		"+r"(a5),"+r"(a6),"+r"(a7)::"memory");
+	asm volatile("csrs sstatus,%0"::"r"((unsigned long)(3<<13)));
 	call.a0=a0;
 	call.a1=a1;
 	call.a2=a2;

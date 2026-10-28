@@ -216,6 +216,7 @@ extern bool irq_stat_next(unsigned int *cursor, irq_stat *out);
 
 #if defined(HAVE_uint64_t)
 extern uint64_t irq_count(void);
+extern void irq_account_local(void);
 #endif
 
 #if defined(HAVE_cpu_context)

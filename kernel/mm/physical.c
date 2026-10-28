@@ -337,7 +337,7 @@ size_t mm_get_phy_type_size(mem_type type){
 	return cnt;
 }
 
-static int register_phy_mem(memory_map*item){
+static int register_phy_mem(memory_map*item,bool update_mmu){
 	spinlock_lock(&map_lock);
 	if(unlikely(phy_map_count>=MEM_MAP_MAX)){
 		spinlock_unlock(&map_lock);
@@ -360,7 +360,7 @@ static int register_phy_mem(memory_map*item){
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
 	// the mapping is the caller's range, not whatever it normalized into
-	if(mem_map_initialized)mm_mmu_update(item);
+	if(mem_map_initialized&&update_mmu)mm_mmu_update(item);
 	return 0;
 }
 
@@ -383,7 +383,8 @@ int mm_add_phy_mem(memory_map*item){
 	if(WARN_ON(item->base>PHY_ADDR_MAX))RET(EINVAL);
 	// also catches a size that wraps or runs off the top of the address space
 	if(WARN_ON(item->size>PHY_ADDR_MAX-item->base))RET(EINVAL);
-	if(item->type!=MEM_HEAP&&item->type!=MEM_KERNEL)return register_phy_mem(item);
+	if(item->type!=MEM_HEAP&&item->type!=MEM_KERNEL)
+		return register_phy_mem(item,true);
 	/* RAM preparation can allocate; never retain map_lock or an inventory writer here. */
 	mutex_lock_uninterruptible(&ram_registration_lock);
 	int r=0;
@@ -393,7 +394,7 @@ int mm_add_phy_mem(memory_map*item){
 		if(reserve)prepared=reserve(item);
 		if(prepared&&!r)r=prepared;
 	}
-	if(!r)r=register_phy_mem(item);
+	if(!r)r=register_phy_mem(item,false);
 	mutex_unlock(&ram_registration_lock);
 	RET(r);
 }

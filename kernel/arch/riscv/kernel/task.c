@@ -21,5 +21,6 @@ int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){
 	arch_task_init_context(&task->ctx);
 	task->ctx.riscv.sp=round_down((uintn_t)(task->stack+task->stack_len),16);
 	task->ctx.riscv.pc=(uintn_t)task_entry_trampoline;
+	task->ctx.riscv.gregs[1]=(uintn_t)task_entry_trampoline;
 	return 0;
 }

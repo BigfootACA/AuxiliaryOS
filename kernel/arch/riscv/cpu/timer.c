@@ -1,3 +1,4 @@
+#include<defines.h>
 #include<kernel/core/log.h>
 #include<stdarg.h>
 #include<kernel/core/kernel.h>
@@ -7,6 +8,9 @@
 #include<kernel/time/timer.h>
 #include<call.h>
 #include<platform.h>
+#include<libfdt.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/of.h>
 
 #ifndef TIMER_HZ
 #define TIMER_HZ 100
@@ -14,6 +18,18 @@
 
 static clocksource riscv_clocksource;
 static clockevent_device riscv_clockevent;
+
+static uint64_t riscv_timebase(void){
+	of_node cpus;
+	uint32_t frequency=0;
+	cpus.fdt=&fdt_address;
+	cpus.node=fdt_address?fdt_path_offset(fdt_address,"/cpus"):-1;
+	if(cpus.node>=0&&of_read_u32(&cpus,"timebase-frequency",&frequency)==0&&
+		frequency)return frequency;
+	return 1000000000;
+}
+
+uint64_t arch_read_cntfrq(void){return riscv_timebase();}
 
 static uint64_t riscv_clocksource_read(clocksource*source){
 	(void)source;
@@ -37,15 +53,21 @@ static int riscv_clockevent_set_next_event(
 
 static void riscv_clockevent_shutdown(clockevent_device*event){
 	(void)event;
-	riscv_clockevent_set_next_event(UINT64_MAX,event);
+	riscv_sbi_call call={
+		.eid=RISCV_SBI_EXT_TIMER,
+		.fid=RISCV_SBI_TIMER_SET,
+		.a0=UINT64_MAX,
+	};
+	arch_sbi_call(call);
 }
 
 void arch_timer_irq_init(void){
+	int r;
 	if(!clocksource_is_initialized()){
 		riscv_clocksource=(clocksource){
 			.name="riscv_time",
 			.read=riscv_clocksource_read,
-			.frequency=1000000000,
+			.frequency=riscv_timebase(),
 			.rating=400,
 			.mask_bits=64,
 		};
@@ -64,8 +86,13 @@ void arch_timer_irq_init(void){
 			.shutdown=riscv_clockevent_shutdown,
 			.per_cpu=true,
 		};
-		if(clockevent_register(&riscv_clockevent)!=0)
-			log_print(LOG_WARNING,"register RISC-V timer event failed");
+		if((r=clockevent_register(&riscv_clockevent))!=0){
+			log_printf(LOG_WARNING,"register RISC-V timer event failed: %s",strerror(r));
+			return;
+		}
 	}
+	/* SBI timer interrupts use scause 5 instead of a PLIC line. */
+	riscv_clockevent.started=true;
+	asm volatile("csrs sie,%0"::"r"((uintn_t)RISCV_SIE_STIE));
 	clockevent_start_current_cpu();
 }

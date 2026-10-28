@@ -2,29 +2,60 @@
 #include<kernel/core/asm.h>
 #include<context.h>
 
+/* A 16 byte cpu_context header followed by cpu_context_riscv. */
+#define FRAME_SIZE ((16+39*RISCV_XLEN_BYTES+15)&~15)
+
 .section .text,"ax",@progbits
 DECL_ASM_FUNC(arch_trap_vector)
-	addi sp,sp,-16
+	csrrw sp,sscratch,sp
+	bnez sp,1f
+	csrrw sp,sscratch,sp
+1:
+	addi sp,sp,-FRAME_SIZE
+	RISCV_STORE t0,56(sp)
+	csrr t0,sstatus
+	andi t0,t0,256
+	bnez t0,5f
+	csrr t0,satp
+	RISCV_STORE t0,CTX_OFF_RISCV_SATP(sp)
+	la t0,riscv_kernel_satp
+	RISCV_LOAD t0,0(t0)
+	csrw satp,t0
+	sfence.vma
+	j 6f
+5:
+	RISCV_STORE zero,CTX_OFF_RISCV_SATP(sp)
+6:
+	li t0,6
+	#if defined(__riscv_xlen)&&__riscv_xlen==32
+	li t0,5
+	#endif
+	RISCV_STORE t0,0(sp)
+	li t0,(32+6)*RISCV_XLEN_BYTES
+	RISCV_STORE t0,8(sp)
 	RISCV_STORE zero,16(sp)
-	RISCV_STORE t0,24(sp)
-	li t0,RISCV_TRAP_FRAME_SIZE
-	sub sp,sp,t0
-	RISCV_STORE t1,32(sp)
-	RISCV_STORE t2,40(sp)
-	RISCV_STORE t3,48(sp)
-	RISCV_STORE t4,56(sp)
-	RISCV_STORE t5,64(sp)
-	RISCV_STORE t6,72(sp)
-	RISCV_STORE a0,80(sp)
-	RISCV_STORE a1,88(sp)
-	RISCV_STORE a2,96(sp)
-	RISCV_STORE a3,104(sp)
-	RISCV_STORE a4,112(sp)
-	RISCV_STORE a5,120(sp)
-	RISCV_STORE a6,128(sp)
-	RISCV_STORE a7,136(sp)
-	RISCV_STORE s0,144(sp)
-	RISCV_STORE s1,152(sp)
+	RISCV_STORE ra,24(sp)
+	csrr t0,sscratch
+	bnez t0,2f
+	addi t0,sp,FRAME_SIZE
+2:
+	RISCV_STORE t0,32(sp)
+	RISCV_STORE t0,CTX_OFF_RISCV_SP(sp)
+	csrw sscratch,zero
+	RISCV_STORE gp,40(sp)
+	RISCV_STORE tp,48(sp)
+	RISCV_STORE t1,64(sp)
+	RISCV_STORE t2,72(sp)
+	RISCV_STORE s0,80(sp)
+	RISCV_STORE s1,88(sp)
+	RISCV_STORE a0,96(sp)
+	RISCV_STORE a1,104(sp)
+	RISCV_STORE a2,112(sp)
+	RISCV_STORE a3,120(sp)
+	RISCV_STORE a4,128(sp)
+	RISCV_STORE a5,136(sp)
+	RISCV_STORE a6,144(sp)
+	RISCV_STORE a7,152(sp)
 	RISCV_STORE s2,160(sp)
 	RISCV_STORE s3,168(sp)
 	RISCV_STORE s4,176(sp)
@@ -35,39 +66,58 @@ DECL_ASM_FUNC(arch_trap_vector)
 	RISCV_STORE s9,216(sp)
 	RISCV_STORE s10,224(sp)
 	RISCV_STORE s11,232(sp)
-	RISCV_STORE sp,240(sp)
-	csrr t0,sepc
-	RISCV_STORE t0,248(sp)
+	RISCV_STORE t3,240(sp)
+	RISCV_STORE t4,248(sp)
+	RISCV_STORE t5,256(sp)
+	RISCV_STORE t6,264(sp)
 	csrr t0,sstatus
-	RISCV_STORE t0,256(sp)
-	csrr t0,scause
-	RISCV_STORE t0,264(sp)
-	csrr t0,stval
 	RISCV_STORE t0,272(sp)
+	csrr t0,sepc
+	RISCV_STORE t0,280(sp)
+	RISCV_STORE t0,304(sp)
+	csrr t0,scause
+	RISCV_STORE t0,288(sp)
+	csrr t0,stval
+	RISCV_STORE t0,296(sp)
 	mv a0,sp
 	csrr a1,scause
 	call arch_trap_handler
-	RISCV_LOAD t0,248(sp)
+	RISCV_LOAD t0,CTX_OFF_RISCV_PC(sp)
 	csrw sepc,t0
-	RISCV_LOAD t0,256(sp)
+	RISCV_LOAD t0,272(sp)
 	csrw sstatus,t0
-	RISCV_LOAD t0,24(sp)
-	RISCV_LOAD t1,32(sp)
-	RISCV_LOAD t2,40(sp)
-	RISCV_LOAD t3,48(sp)
-	RISCV_LOAD t4,56(sp)
-	RISCV_LOAD t5,64(sp)
-	RISCV_LOAD t6,72(sp)
-	RISCV_LOAD a0,80(sp)
-	RISCV_LOAD a1,88(sp)
-	RISCV_LOAD a2,96(sp)
-	RISCV_LOAD a3,104(sp)
-	RISCV_LOAD a4,112(sp)
-	RISCV_LOAD a5,120(sp)
-	RISCV_LOAD a6,128(sp)
-	RISCV_LOAD a7,136(sp)
-	RISCV_LOAD s0,144(sp)
-	RISCV_LOAD s1,152(sp)
+	li t0,(3<<13)
+	csrs sstatus,t0
+	RISCV_LOAD t0,CTX_OFF_RISCV_SATP(sp)
+	beqz t0,7f
+	csrw satp,t0
+	sfence.vma
+7:
+	csrr t0,sstatus
+	andi t0,t0,256
+	bnez t0,3f
+	addi t0,sp,FRAME_SIZE
+	csrw sscratch,t0
+	j 4f
+3:
+	csrw sscratch,zero
+4:
+	RISCV_LOAD ra,24(sp)
+	RISCV_LOAD gp,40(sp)
+	RISCV_LOAD tp,48(sp)
+	RISCV_LOAD t0,56(sp)
+	RISCV_LOAD t1,64(sp)
+	RISCV_LOAD t2,72(sp)
+	RISCV_LOAD s0,80(sp)
+	RISCV_LOAD s1,88(sp)
+	RISCV_LOAD a0,96(sp)
+	RISCV_LOAD a1,104(sp)
+	RISCV_LOAD a2,112(sp)
+	RISCV_LOAD a3,120(sp)
+	RISCV_LOAD a4,128(sp)
+	RISCV_LOAD a5,136(sp)
+	RISCV_LOAD a6,144(sp)
+	RISCV_LOAD a7,152(sp)
 	RISCV_LOAD s2,160(sp)
 	RISCV_LOAD s3,168(sp)
 	RISCV_LOAD s4,176(sp)
@@ -78,7 +128,10 @@ DECL_ASM_FUNC(arch_trap_vector)
 	RISCV_LOAD s9,216(sp)
 	RISCV_LOAD s10,224(sp)
 	RISCV_LOAD s11,232(sp)
-	RISCV_LOAD sp,240(sp)
-	addi sp,sp,RISCV_TRAP_FRAME_SIZE
+	RISCV_LOAD t3,240(sp)
+	RISCV_LOAD t4,248(sp)
+	RISCV_LOAD t5,256(sp)
+	RISCV_LOAD t6,264(sp)
+	RISCV_LOAD sp,CTX_OFF_RISCV_SP(sp)
 	sret
 END_ASM_FUNC(arch_trap_vector)

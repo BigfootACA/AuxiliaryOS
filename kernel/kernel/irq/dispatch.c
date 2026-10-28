@@ -202,6 +202,10 @@ uint64_t irq_count(void){
 	return irqs_total;
 }
 
+void irq_account_local(void){
+	__atomic_add_fetch(&irqs_total,1,__ATOMIC_RELAXED);
+}
+
 bool irq_dispatch_domain(irq_domain*root,uint64_t hwirq,uint64_t token){
 	unsigned irq;
 	struct irq_desc*d;

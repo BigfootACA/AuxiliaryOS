@@ -4,6 +4,7 @@
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
 #include<call.h>
+#include<platform.h>
 
 #define PLIC_PRIORITY 0x0000
 #define PLIC_PENDING 0x1000
@@ -51,4 +52,5 @@ void arch_irq_init(void){
 		IRQ_DOMAIN_PRIMARY
 	);
 	if(plic_domain)irq_set_primary_domain(plic_domain);
+	asm volatile("csrs sie,%0"::"r"((uintn_t)RISCV_SIE_SEIE));
 }

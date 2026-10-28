@@ -33,6 +33,7 @@ struct clockevent_device{
 extern int clockevent_register(clockevent_device*event);
 extern int clockevent_start(clockevent_device*event);
 extern int clockevent_start_current_cpu(void);
+extern bool clockevent_handle_irq(void);
 extern void clockevent_set_deadline(uint64_t ms);
 extern clockevent_device*clockevent_get_current(void);
 extern bool clockevent_is_initialized(void);

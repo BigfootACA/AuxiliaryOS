@@ -18,6 +18,10 @@ static void image_context(cpu_context*ctx,const exec_image*image){
 	ctx->x86_64.rcx=image->args[3];
 	ctx->x86_64.r8=image->args[4];
 	ctx->x86_64.r9=image->args[5];
+#elif defined(HAVE_cpu_context_riscv)
+	for(size_t i=0;i<ARRAY_SIZE(image->args);i++)
+		ctx->riscv.gregs[10+i]=image->args[i];
+	ctx->riscv.gregs[1]=image->return_address;
 #endif
 }
 

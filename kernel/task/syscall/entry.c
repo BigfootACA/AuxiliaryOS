@@ -115,6 +115,10 @@ bool syscall_handle(cpu_context*ctx){
 #elif defined(HAVE_cpu_context_x86_64)
 	cpu_context_x86_64*cpu=&ctx->x86_64;
 	if(ctx->arch!=ARCH_X86_64||cpu->vector!=0x80)return false;
+#elif defined(HAVE_cpu_context_riscv)
+	cpu_context_riscv*cpu=&ctx->riscv;
+	if(ctx->arch!=ARCH_RISCV32&&ctx->arch!=ARCH_RISCV64)return false;
+	if(cpu->scause!=8)return false;
 #else
 	return false;
 #endif
@@ -129,6 +133,10 @@ bool syscall_handle(cpu_context*ctx){
 	cpu->r0=(uint32_t)syscall_dispatch(arm_eabi_syscall_number(cpu->r7),cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5);
 #elif defined(HAVE_cpu_context_x86_64)
 	cpu->rax=(uint64_t)syscall_dispatch(cpu->rax,cpu->rdi,cpu->rsi,cpu->rdx,cpu->r10,cpu->r8,cpu->r9);
+#elif defined(HAVE_cpu_context_riscv)
+	cpu->gregs[10]=(uintn_t)syscall_dispatch(cpu->gregs[17],cpu->gregs[10],
+		cpu->gregs[11],cpu->gregs[12],cpu->gregs[13],cpu->gregs[14],
+		cpu->gregs[15]);
 #endif
 	if(current)current->trap_ctx=NULL;
 	return true;

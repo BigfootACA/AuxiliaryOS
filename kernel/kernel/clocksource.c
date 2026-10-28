@@ -177,6 +177,13 @@ static bool clockevent_irq(unsigned irq,void*arg){
 	return true;
 }
 
+bool clockevent_handle_irq(void){
+	clockevent_device*event=clockevent_get_current();
+	if(!event||!event->registered)return false;
+	irq_account_local();
+	return clockevent_irq(IRQ_SPURIOUS,event);
+}
+
 /*
  * Fire this CPU's clockevent by the time timer_read_milliseconds() reaches
  * ms, if that is before what it is armed for. Any CPU's interrupt wakes every
