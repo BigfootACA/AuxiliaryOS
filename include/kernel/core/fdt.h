@@ -33,6 +33,9 @@ extern int fdt_getprop_un(fdt fdt,int off,const char*name,int id,uintn_t*val);
 extern bool fdt_get_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size);
 extern bool fdt_get_reg_with_parent(fdt fdt,int off,int parent,int index,uint64_t*base,uint64_t*size);
 extern bool fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size);
+extern bool fdt_get_reserved_alloc(fdt fdt,int off,int index,uint64_t*base,uint64_t*length,uint64_t*size,uint64_t*alignment);
+extern bool fdt_set_reserved_alloc(fdt fdt,int off,uint64_t base,uint64_t size);
+extern void fdt_clear_reserved_allocs(fdt fdt);
 extern bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint64_t*size);
 extern bool fdt_get_memory(fdt fdt,int index,uint64_t*base,uint64_t*size);
 #endif

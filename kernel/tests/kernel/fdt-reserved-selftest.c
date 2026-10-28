@@ -38,6 +38,8 @@ static int reserved_selftest(void){
 		fdt32_t ranges[]={0,cpu_to_fdt32(0xc2000000),0,cpu_to_fdt32(0x400000)};
 		fdt32_t requested[]={0,cpu_to_fdt32(0x400000)};
 		fdt32_t tuple[4];
+		uint64_t length,alignment,allocated;
+		fdt_clear_reserved_allocs(tree);
 		if((node=reserved_tree(tree,cells))<0)goto out;
 		if(cells==1)tuple[0]=ranges[1],tuple[1]=ranges[3];
 		else memcpy(tuple,ranges,sizeof(tuple));
@@ -60,6 +62,18 @@ static int reserved_selftest(void){
 		requested[1]=cpu_to_fdt32(0x200000);
 		SET("size",requested+2-cells,cells*sizeof(fdt32_t));
 		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"flexible allocations require an allocator");
+		check(fdt_get_reserved_alloc(tree,node,0,&base,&length,&size,&alignment)&&
+		      base==0xc2000000&&length==0x400000&&size==0x200000&&!alignment,
+		      "report a flexible allocation request and its containing range");
+		check(!fdt_get_reserved_alloc(tree,node,1,&base,&length,&size,&alignment),
+		      "a single alloc-ranges tuple has no second range");
+		check(fdt_set_reserved_alloc(tree,node,0xc2200000,0x200000),
+		      "record an allocator-chosen placement");
+		check(fdt_get_reserved_reg(tree,node,0,&allocated,&size)&&
+		      allocated==0xc2200000&&size==0x200000,
+		      "reserved-memory resolution returns the allocator's placement");
+		check(!fdt_set_reserved_alloc(tree,node,0xc2f00000,0x200000),
+		      "reject a placement outside alloc-ranges");
 		SET("reg",tuple,2*cells*sizeof(fdt32_t));
 		check(fdt_get_reserved_reg(tree,node,0,&base,&size)&&base==0xc2000000&&size==0x400000,
 			"static reg takes precedence over allocation properties");

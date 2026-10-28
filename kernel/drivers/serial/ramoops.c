@@ -92,6 +92,8 @@ int ramoops_console_layout(device*dev,size_t total,size_t*offset,size_t*zone_siz
 	if(ecc)return ENOTSUP;
 	if(ramoops_legacy_layout(dev)&&record&&!console&&!ftrace&&!pmsg)
 		console=record,pmsg=record;
+	/* This backend has no pmsg reader, so use a pmsg-only region for console. */
+	if(!console&&!record&&!ftrace&&pmsg)console=pmsg,pmsg=0;
 	if(unlikely(console>total||ftrace>total-console||pmsg>total-console-ftrace))return ENOSPC;
 	dump=total-console-ftrace-pmsg;
 	*offset=0;

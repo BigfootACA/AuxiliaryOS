@@ -163,6 +163,7 @@ extern int mm_add_phy_mem(memory_map*item);
 extern const char*mm_phy_mem_type_to_str(mem_type type,const char*def);
 #endif
 extern void mm_scan_memory_fdt(void);
+extern void mm_fdt_alloc_reserved_memory(void);
 extern void mm_scan_memory_uefi(void);
 extern void mm_heap_init(void);
 extern void mm_mem_init(void);

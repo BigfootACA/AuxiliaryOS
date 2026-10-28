@@ -504,6 +504,7 @@ void mm_phy_init(void){
 	);
 	mm_add_devices();
 	mm_add_phy_mem_range_simple("nullptr",MEM_RESERVED,0,PAGE_SIZE,0);
+	mm_fdt_alloc_reserved_memory();
 	mm_print_phy_map();
 	PANIC_IF(
 		mm_get_phy_type_size(MEM_AVAILABLE)<MIN_MEMORY,
