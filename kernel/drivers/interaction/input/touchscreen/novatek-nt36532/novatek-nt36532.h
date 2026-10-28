@@ -153,6 +153,7 @@ extern int nvt_command(nvt_ts*ts,uint8_t command,uint16_t parameter);
 extern int nvt_bootloader_reset(nvt_ts*ts);
 extern int nvt_detect_cascade(nvt_ts*ts);
 extern int nvt_check_chip_id(nvt_ts*ts);
+extern int nvt_follow_panel(nvt_ts*ts);
 extern int nvt_get_fw_info(nvt_ts*ts);
 extern int nvt_read_raw_frame(nvt_ts*ts,size_t count);
 extern int nvt_fw_downstream_names(nvt_ts*ts);

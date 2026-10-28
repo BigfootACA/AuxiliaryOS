@@ -108,18 +108,33 @@ int nvt_detect_cascade(nvt_ts*ts){
 int nvt_check_chip_id(nvt_ts*ts){
 	static const uint8_t expected[]={0x32,0x65,0x03};
 	uint8_t id[6];
-	int r;
+	const char*step;
+	int r=ENODEV;
 	for(unsigned i=0;i<5U;i++){
-		if((r=nvt_bootloader_reset(ts))!=0)return r;
-		if((r=nvt_set_page(ts,NVT_CHIP_VER_TRIM_ADDR))!=0)return r;
 		memzero(id,sizeof(id));
-		if((r=nvt_spi_write(ts,NVT_CHIP_VER_TRIM_ADDR&0x7fU,id,sizeof(id)))!=0)return r;
-		if((r=nvt_spi_read(ts,NVT_CHIP_VER_TRIM_ADDR&0x7fU,id,sizeof(id)))!=0)return r;
+		step="bootloader reset";
+		r=nvt_bootloader_reset(ts);
+		if(r)goto retry;
+		step="trim page";
+		r=nvt_set_page(ts,NVT_CHIP_VER_TRIM_ADDR);
+		if(r)goto retry;
+		step="trim write";
+		r=nvt_spi_write(ts,NVT_CHIP_VER_TRIM_ADDR&0x7fU,id,sizeof(id));
+		if(r)goto retry;
+		step="trim read";
+		r=nvt_spi_read(ts,NVT_CHIP_VER_TRIM_ADDR&0x7fU,id,sizeof(id));
+		if(r)goto retry;
 		if(!memcmp(id+3U,expected,sizeof(expected)))return 0;
-		msleep(10);
+		r=ENODEV;
+		step="trim signature";
+retry:
+		if(r!=EIO&&r!=ETIMEDOUT&&r!=ENODEV)return r;
+		dev_info(&ts->dev,"chip identification attempt %u/5 at %s: %s (ID %02x %02x %02x)",
+			i+1U,step,strerror(r),id[3],id[4],id[5]);
+		/* TDDI may still be settling after its linked panel was prepared. */
+		if(i+1U<5U)msleep(10);
 	}
-	dev_err(&ts->dev,"SPI device is not an NT36532 (ID %02x %02x %02x)",id[3],id[4],id[5]);
-	return ENODEV;
+	return r;
 }
 
 int nvt_get_fw_info(nvt_ts*ts){

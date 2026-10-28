@@ -123,8 +123,9 @@ static int nvt_stop(nvt_ts*ts){
 
 static int nvt_panel_prepared(display_panel_follower*follower){
 	nvt_ts*ts=follower?follower->private:NULL;
-	if(ts)return nvt_start(ts);
-	return EINVAL;
+	if(!ts)return EINVAL;
+	dev_info(&ts->dev,"linked panel prepared, starting touchscreen");
+	return nvt_start(ts);
 }
 
 static int nvt_panel_unpreparing(display_panel_follower*follower){
@@ -137,6 +138,21 @@ static const display_panel_follower_ops nvt_follower_ops={
 	.panel_prepared=nvt_panel_prepared,
 	.panel_unpreparing=nvt_panel_unpreparing,
 };
+
+int nvt_follow_panel(nvt_ts*ts){
+	of_phandle_args panel;
+	int r=of_parse_phandle_with_fixed_args(&ts->dev.of,"panel",0,0,&panel);
+	if(r==ENOENT||r==-FDT_ERR_NOTFOUND)return nvt_start(ts);
+	if(r)return r;
+	ts->follower=(display_panel_follower){
+		.dev=&ts->dev,
+		.ops=&nvt_follower_ops,
+		.private=ts,
+	};
+	r=display_panel_follower_register(&ts->follower);
+	if(!r)ts->follower_registered=true;
+	return r;
+}
 
 static bool nvt_irq_handler(unsigned irq,void*argument){
 	nvt_ts*ts=argument;
@@ -359,7 +375,6 @@ static int nvt_downstream_properties(nvt_ts*ts){
 static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	nvt_ts*ts;
 	irq_type type;
-	of_phandle_args panel;
 	uint64_t begin=nvt_timing?timer_read_tick():0,request=0,dependency=0,at;
 	int cleanup;
 	int r;
@@ -435,22 +450,9 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	irq_disable(ts->irq);
 	spi->data=ts;
 	at=begin?timer_read_tick():0;
-	r=of_parse_phandle_with_fixed_args(&ts->dev.of,"panel",0,0,&panel);
-	if(!r){
-		ts->follower=(display_panel_follower){
-			.dev=&ts->dev,
-			.ops=&nvt_follower_ops,
-			.private=ts,
-		};
-		r=display_panel_follower_register(&ts->follower);
-		dependency=begin?timer_read_tick()-at:0;
-		if(r)goto fail_data;
-		ts->follower_registered=true;
-	}else if(r==ENOENT||r==-FDT_ERR_NOTFOUND){
-		r=nvt_start(ts);
-		dependency=begin?timer_read_tick()-at:0;
-		if(r)goto fail_data;
-	}else goto fail_data;
+	r=nvt_follow_panel(ts);
+	dependency=begin?timer_read_tick()-at:0;
+	if(r)goto fail_data;
 	if((r=task_start(ts->irq_worker))!=0)goto fail_data;
 	ts->worker_started=true;
 	if(__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))irq_enable(ts->irq);
@@ -463,7 +465,7 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 		ts->follower_registered);
 	dev_info(&ts->dev,"%s SPI touchscreen registered, %u firmware image%s%s",
 		ts->variant==NVT_VARIANT_NT36536?"NT36536":"NT36532",ts->fw_count,ts->fw_count==1?"":"s",
-		ts->variant==NVT_VARIANT_NT36536&&ts->follower_registered?" pending panel":"");
+		ts->follower_registered&&!ts->running?" pending panel":"");
 	return 0;
 fail_data:
 	spi->data=NULL;
