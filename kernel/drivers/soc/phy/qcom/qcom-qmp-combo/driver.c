@@ -35,6 +35,7 @@ static const struct{
 	const char*soc;
 	const struct qmp_phy_cfg*cfg;
 }qmp_combo_downstream_socs[]={
+	{"qcom,kalama",&sm8550_usb3dpphy_cfg},
 	{"qcom,sun",&sm8750_usb3dpphy_cfg},
 	{"qcom,canoe",&sm8750_usb3dpphy_cfg},
 };

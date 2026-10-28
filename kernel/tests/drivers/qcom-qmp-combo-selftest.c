@@ -40,8 +40,8 @@ static int qcom_qmp_combo_run(
 	uint8_t*storage,size_t size,unsigned*passed,unsigned*failed,bool quiet
 ){
 	fdt tree=storage;
-	of_match *canoe_match=NULL,*mainline_match=NULL,*generic_match=NULL;
-	const qmp_combo_match *generic,*canoe,*mainline;
+	of_match *canoe_match=NULL,*mainline_match=NULL,*generic_match=NULL,*sm8550_match=NULL;
+	const qmp_combo_match *generic,*canoe,*mainline,*sm8550;
 	struct qmp_combo qmp={0};
 	device dev={0};
 	int node,r;
@@ -72,8 +72,9 @@ static int qcom_qmp_combo_run(
 	check(qmp_combo_select_match(&dev,&qmp)==0&&qmp.downstream&&qmp.cfg==canoe->cfg,
 		"select downstream parsing and the Canoe configuration");
 	{
-		int mainline_node,generic_node;
-		if(fdt_add_subnode(tree,0,"phy@2")<0||fdt_add_subnode(tree,0,"phy@3")<0){
+		int mainline_node,generic_node,sm8550_node;
+		if(fdt_add_subnode(tree,0,"phy@2")<0||fdt_add_subnode(tree,0,"phy@3")<0||
+		   fdt_add_subnode(tree,0,"phy@6")<0){
 			check(false,"create QMP combo comparison fixtures");
 			goto done;
 		}
@@ -89,14 +90,23 @@ static int qcom_qmp_combo_run(
 			check(false,"create QMP combo comparison fixtures");
 			goto done;
 		}
+		sm8550_node=fdt_path_offset(tree,"/phy@6");
+		if(sm8550_node<0||
+		   fdt_setprop_string(tree,sm8550_node,"compatible",
+			"qcom,sm8550-qmp-usb3-dp-phy")<0){
+			check(false,"create QMP combo comparison fixtures");
+			goto done;
+		}
 		mainline_node=fdt_path_offset(tree,"/phy@2");
 		generic_node=fdt_path_offset(tree,"/phy@3");
-		if(mainline_node<0||generic_node<0){
+		sm8550_node=fdt_path_offset(tree,"/phy@6");
+		if(mainline_node<0||generic_node<0||sm8550_node<0){
 			check(false,"locate QMP combo comparison fixtures");
 			goto done;
 		}
 		mainline=qcom_qmp_combo_match(tree,mainline_node,&mainline_match);
 		generic=qcom_qmp_combo_match(tree,generic_node,&generic_match);
+		sm8550=qcom_qmp_combo_match(tree,sm8550_node,&sm8550_match);
 		check(mainline&&!mainline->downstream&&mainline->cfg==canoe->cfg,
 			"share the mainline Kaanapali configuration");
 		check(generic&&generic->downstream&&generic->cfg!=canoe->cfg,
@@ -109,6 +119,12 @@ static int qcom_qmp_combo_run(
 		check(fdt_setprop_string(tree,0,"compatible","qcom,other")==0&&
 			qmp_combo_select_match(&dev,&qmp)==0&&qmp.cfg==generic->cfg,
 			"keep the generic configuration fallback");
+		check(sm8550&&sm8550->cfg!=generic->cfg,
+			"bind the mainline SM8550 configuration");
+		if(!sm8550)goto done;
+		check(fdt_setprop_string(tree,0,"compatible","qcom,kalama")==0&&
+			qmp_combo_select_match(&dev,&qmp)==0&&qmp.cfg==sm8550->cfg,
+			"override the generic downstream configuration for the Kalama root");
 	}
 	{
 		static qmp_combo_test_mem mem;
@@ -119,14 +135,25 @@ static int qcom_qmp_combo_run(
 		const qmp_combo_match *hawi,*maili;
 		const struct qmp_phy_cfg*cfg;
 		phy lane={0};
-		int hawi_node=fdt_add_subnode(tree,0,"phy@4");
-		int maili_node=fdt_add_subnode(tree,0,"phy@5");
-		if(hawi_node<0||maili_node<0||
-		   fdt_setprop_string(tree,hawi_node,"compatible","qcom,hawi-qmp-usb3-dp-phy")<0||
+		int hawi_node,maili_node;
+		if(fdt_add_subnode(tree,0,"phy@4")<0||fdt_add_subnode(tree,0,"phy@5")<0){
+			check(false,"create the Hawi and Maili combo fixtures");
+			goto done;
+		}
+		hawi_node=fdt_path_offset(tree,"/phy@4");
+		if(hawi_node<0||
+		   fdt_setprop_string(tree,hawi_node,"compatible","qcom,hawi-qmp-usb3-dp-phy")<0){
+			check(false,"set the Hawi combo compatible");
+			goto done;
+		}
+		maili_node=fdt_path_offset(tree,"/phy@5");
+		if(maili_node<0||
 		   fdt_setprop(tree,maili_node,"compatible",maili_compat,sizeof(maili_compat))<0){
 			check(false,"create the Hawi and Maili combo fixtures");
 			goto done;
 		}
+		hawi_node=fdt_path_offset(tree,"/phy@4");
+		maili_node=fdt_path_offset(tree,"/phy@5");
 		hawi=qcom_qmp_combo_match(tree,hawi_node,&hawi_match);
 		maili=qcom_qmp_combo_match(tree,maili_node,&maili_match);
 		check(hawi&&!hawi->downstream&&mainline&&hawi->cfg!=mainline->cfg&&
