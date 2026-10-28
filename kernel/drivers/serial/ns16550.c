@@ -425,3 +425,14 @@ int ns16550_register_pio(uint16_t base,unsigned irq){
 	return error;
 }
 #endif
+int ns16550_register_mmio(uint64_t base,unsigned irq){
+	device*dev=device_create_by_driver(&ns16550.driver);
+	if(!dev)return ENOMEM;
+	struct ns16550_port*port=dev->data;
+	port->base=base,port->length=8,port->width=1,port->port_io=false;
+	port->kind=NS16550_KIND_FIFO,port->irq=irq,port->irq_type=IRQ_TYPE_EDGE_RISING;
+	snprintf(dev->id,sizeof(dev->id),"ns16550-%llx",(unsigned long long)base);
+	int error=device_register(drv_system,dev);
+	if(!error)error=driver_call_probe(dev);
+	return error;
+}

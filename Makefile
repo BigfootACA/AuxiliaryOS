@@ -91,7 +91,7 @@ default-ccflags := $(CCFLAGS) \
 	-fno-unwind-tables \
 	-fno-asynchronous-unwind-tables \
 	-fstack-protector-strong
-ifeq ($(ARCH),x86_64)
+ifneq ($(filter x86_64 riscv64 riscv32,$(ARCH)),)
 stack-limit = -Wframe-larger-than=$(1)
 stack-warning-only = -Wno-error=frame-larger-than
 gcc-only =
@@ -112,6 +112,7 @@ endif
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 default-ccflags += -Wno-error=atomic-alignment \
 	-Wno-error=unused-command-line-argument \
+	-Wno-error=pointer-to-int-cast \
 	-Wno-error=unknown-attributes \
 	-Wno-error=empty-body \
 	-Wno-error=implicit-const-int-float-conversion
@@ -122,7 +123,11 @@ default-ldflags := $(LDFLAGS) \
 	-Wl,-Bsymbolic
 default-libs := $(LIBS)
 default-qemu-flags := $(QEMU_FLAGS)
-LDS = $(O)/kernel/arch/$(ARCH)/link/$(LINK)/kernel.lds
+arch-link-dir := $(ARCH)
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+arch-link-dir := riscv
+endif
+LDS = $(O)/kernel/arch/$(arch-link-dir)/link/$(LINK)/kernel.lds
 export ARCH
 export TOPDIR
 export O

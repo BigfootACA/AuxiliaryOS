@@ -149,7 +149,7 @@ static int zipfs_read(file*fo,void*buffer,size_t length,size_t*reads){
 		if(reads)*reads=length;
 		goto done;
 	}
-	if(unlikely(length>ZIP_INT64_MAX))length=ZIP_INT64_MAX;
+	if(unlikely(length>(size_t)ZIP_INT64_MAX))length=(size_t)ZIP_INT64_MAX;
 	if((count=zip_fread(handle->file,buffer,length))<0){
 		r=zipfs_file_error(handle->file);
 		goto done;

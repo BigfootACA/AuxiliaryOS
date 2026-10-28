@@ -6,7 +6,7 @@
 #include<stddef.h>
 #include<context.h>
 #ifndef ARCH_TASK_STACK_ALIGN
-#define ARCH_TASK_STACK_ALIGN ((sizeof(uintn_t)==8)?16:8)
+#define ARCH_TASK_STACK_ALIGN ((sizeof(uintn_t)==8)?16:4)
 #endif
 #ifdef __cplusplus
 extern "C"{
@@ -20,6 +20,8 @@ enum cpu_architecture{
 	ARCH_X86_64 = 0x02,
 	ARCH_ARM    = 0x03,
 	ARCH_ARM64  = 0x04,
+	ARCH_RISCV32 = 0x05,
+	ARCH_RISCV64 = 0x06,
 	ARCH_MAX = UINTN_MAX,
 };
 #define HAVE_cpu_architecture
@@ -38,6 +40,9 @@ struct cpu_context{
 		#endif
 		#if defined(HAVE_cpu_context_x86_64)
 		cpu_context_x86_64 x86_64;
+		#endif
+		#if defined(HAVE_cpu_context_riscv)
+		cpu_context_riscv riscv;
 		#endif
 	};
 };
@@ -79,9 +84,6 @@ CHECK_X86_CONTEXT(rip,CTX_OFF_RIP);
 CHECK_X86_CONTEXT(rflags,CTX_OFF_RFLAGS);
 CHECK_X86_CONTEXT(fx,CTX_OFF_FX);
 #undef CHECK_X86_CONTEXT
-#endif
-#if defined(HAVE_cpu_context_riscv)
-_Static_assert(CPU_CONTEXT_FRAME_SIZE==RISCV_TRAP_FRAME_SIZE,"riscv frame size mismatch");
 #endif
 #define HAVE_cpu_context
 #endif

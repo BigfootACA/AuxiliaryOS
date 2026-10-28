@@ -31,6 +31,9 @@
 #elif defined(__riscv)&&__riscv_xlen==64
 #define BOOTMENU_EFI_ARCH "riscv64"
 #define BOOTMENU_EFI_DEFAULT "/EFI/BOOT/BOOTRISCV64.EFI"
+#elif defined(__riscv)&&__riscv_xlen==32
+#define BOOTMENU_EFI_ARCH "riscv32"
+#define BOOTMENU_EFI_DEFAULT "/EFI/BOOT/BOOTRISCV32.EFI"
 #else
 #error "unsupported UEFI architecture"
 #endif

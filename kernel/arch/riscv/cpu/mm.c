@@ -3,13 +3,14 @@
 #include<kernel/core/kernel.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/memory.h>
+#include<kernel/core/log.h>
 #include<mmu.h>
 #include<platform.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/soc/cpufreq.h>
 cpufreq_domain*cpufreq_cpu_get_domain(cpu*processor){(void)processor;return NULL;}
 #define PTE_PPN_SHIFT 10
-static mmu_table boot_tables[64];static uintn_t boot_used;static mmu_table*active_root;
+static mmu_table boot_tables[64];static mmu_table root_table;static uintn_t boot_used;static mmu_table*active_root;
 static uintn_t idx(uintn_t v,uint8_t l){return (v>>(PAGE_SIZE_BITS+VIRT_ADDR_LEVEL*l))&BITMASK(VIRT_ADDR_LEVEL);}
 mmu_table*mmu_alloc_tbl(void){return boot_used<ARRAYLEN(boot_tables)?&boot_tables[boot_used++]:NULL;}
 void mmu_free_tbl(mmu_table*t){(void)t;}
@@ -41,3 +42,24 @@ bool platform_valid_address(uintn_t addr,size_t len,mode_t mode){(void)mode;retu
 int mm_map_virt_to_phy(uintn_t v,uintn_t p,size_t l,mem_type t,memory_map_flags f){return mmu_map_virt_to_phy(active_root,v,p,l,t,f);}
 int mm_unmap_virt(uintn_t v,size_t l){return mmu_unmap_virt(active_root,v,l);}
 uintn_t mm_map_kernel_phy_block(uintn_t p,size_t l,mem_type t,memory_map_flags f){(void)t;(void)f;(void)l;return p;}
+void mm_mmu_update(memory_map*item){
+	if(item&&item->size)mmu_map_virt_to_phy(&root_table,item->base,item->base,item->size,item->type,item->flags);
+}
+void mm_mmu_init(void){
+	memory_map item;
+	log_info("riscv mmu init begin");
+	for(size_t i=0;i<sizeof(root_table);i++)((unsigned char*)&root_table)[i]=0;
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_UNKNOWN,i);i++){
+		log_info("riscv mmu map %s 0x%"FMT_H64" size 0x%"FMT_H64,
+			item.name,item.base,item.size);
+		mm_mmu_update(&item);
+	}
+	memory_map identity={.name="riscv-boot",.base=0,.size=PHY_ADDR_MAX,
+		.type=MEM_KERNEL};
+	identity.flags.num=MEM_FLAG_RWX;
+	mmu_map_virt_to_phy(&root_table,identity.base,identity.base,identity.size,
+		identity.type,identity.flags);
+	log_info("riscv mmu identity mapped");
+	log_info("riscv mmu active");
+	arch_mmu_activate(NULL);
+}

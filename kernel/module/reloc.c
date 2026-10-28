@@ -78,13 +78,16 @@ size_t module_reloc_size(unsigned machine,unsigned type){
 	return SIZE_MAX;
 }
 
-static bool signed_fit(__int128 value,unsigned bits){
-	return value>=-((__int128)1<<(bits-1))&&value<((__int128)1<<(bits-1));
+static bool signed_fit(int64_t value,unsigned bits){
+	if(bits==64)return true;
+	int64_t max=((uint64_t)1<<(bits-1))-1;
+	int64_t min=-max-1;
+	return value>=min&&value<=max;
 }
 
 int module_reloc_apply(unsigned machine,unsigned type,void*place,uint64_t symbol,int64_t addend,uint64_t address){
-	__int128 value=(uint64_t)(symbol+(uint64_t)addend);
-	__int128 relative=(int64_t)((uint64_t)value-address);
+	int64_t value=(int64_t)(symbol+(uint64_t)addend);
+	int64_t relative=(int64_t)((uint64_t)value-address);
 	uint64_t u64;
 	uint32_t insn,u32;
 	uint16_t u16;

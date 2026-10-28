@@ -109,7 +109,8 @@ void test_phy_map(void){
 	check(found&&item.type==MEM_RESERVED,"lookup finds the last byte of a range");
 	// nothing is mapped at the very top of the physical address space
 	check(
-		!mm_lookup_phy_map_item(&item,PHY_ADDR_MAX&~(PAGE_SIZE-1)),
+		!mm_lookup_phy_map_item(&item,
+			(uintn_t)(PHY_ADDR_MAX&~(PAGE_SIZE-1))),
 		"lookup misses an unmapped address"
 	);
 	check(mm_get_phy_map_count()>0,"physical map is not empty");

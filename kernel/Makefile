@@ -27,7 +27,11 @@ kernel-ldflags := $(LDFLAGS) \
 
 $(O)/kernel.a: $(target-kernel)
 
-$(O)/kernel.sym.cmd: $(O)/kernel.a $(TOPDIR)/kernel/Makefile $(TOPDIR)/kernel/arch/$(ARCH)/Makefile $(KCONFIG_AUTOCONFIG)
+kernel-arch-makefile := $(TOPDIR)/kernel/arch/$(ARCH)/Makefile
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+kernel-arch-makefile := $(TOPDIR)/kernel/arch/riscv/Makefile
+endif
+$(O)/kernel.sym.cmd: $(O)/kernel.a $(TOPDIR)/kernel/Makefile $(kernel-arch-makefile) $(KCONFIG_AUTOCONFIG)
 	@mkdir -p $$(dirname $@)
 	@echo "  GEN     $$(realpath --relative-to=$(O) $@)"
 	@rm -f $@

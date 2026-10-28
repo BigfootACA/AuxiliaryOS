@@ -5,7 +5,11 @@ target-user-ldso += $(O)/user/ldso/load.c.o
 target-user-ldso += $(O)/user/ldso/reloc.c.o
 target-user-ldso += $(O)/user/ldso/runtime.c.o
 target-user-ldso += $(O)/user/ldso/util.c.o
-target-user-ldso += $(O)/user/libc/$(ARCH).S.o
+user-ldso-arch-dir := $(ARCH)
+ifneq ($(filter riscv64 riscv32,$(ARCH)),)
+user-ldso-arch-dir := riscv
+endif
+target-user-ldso += $(O)/user/libc/$(user-ldso-arch-dir).S.o
 
 target-flags-user-ldso += -DUSER -I$(TOPDIR)/user/ldso -fno-lto -fno-stack-protector \
 	-fno-pic -fno-pie -fplt -fno-zero-initialized-in-bss
@@ -15,7 +19,7 @@ ldso-text-segment := 0x20000000
 else
 ldso-text-segment := 0x20000000
 endif
-ifeq ($(ARCH),x86_64)
+ifneq ($(filter x86_64 riscv64 riscv32,$(ARCH)),)
 ldso-address-flags := -Wl,--image-base=$(ldso-text-segment)
 else
 ldso-address-flags := -Wl,-Ttext-segment=$(ldso-text-segment)

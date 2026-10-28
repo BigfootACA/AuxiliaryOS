@@ -19,6 +19,11 @@ void user_context_exec(cpu_context*ctx,uintn_t entry,uintn_t sp){
 	ctx->x86_64.rsp=sp;
 	ctx->x86_64.cs=0x23;
 	ctx->x86_64.ss=0x1b;
+#elif defined(HAVE_cpu_context_riscv)
+	arch_task_init_context(ctx);
+	ctx->riscv.pc=entry;
+	ctx->riscv.sp=sp;
+	ctx->riscv.sstatus=RISCV_SSTATUS_SPP;
 #endif
 }
 
@@ -29,6 +34,8 @@ void user_context_set_fork_result(cpu_context*ctx){
 	ctx->arm.r0=0;
 #elif defined(HAVE_cpu_context_x86_64)
 	ctx->x86_64.rax=0;
+#elif defined(HAVE_cpu_context_riscv)
+	ctx->riscv.gregs[10]=0;
 #endif
 }
 
@@ -40,11 +47,20 @@ void user_context_set_stack(cpu_context*ctx,uintn_t stack){
 	ctx->arm.sp=(uint32_t)stack;
 #elif defined(HAVE_cpu_context_x86_64)
 	ctx->x86_64.rsp=stack;
+#elif defined(HAVE_cpu_context_riscv)
+	ctx->riscv.sp=stack;
 #endif
 }
 
 void user_context_validate(task*t,cpu_context*ctx){
-#if defined(HAVE_cpu_context_x86_64)
+#if defined(HAVE_cpu_context_riscv)
+	(void)t;
+	PANIC_IF(ctx->arch!=ARCH_RISCV32&&ctx->arch!=ARCH_RISCV64,
+		"invalid riscv child context");
+	PANIC_IF(ctx->riscv.pc<VIRT_USER_START||ctx->riscv.pc>=VIRT_USER_END||
+		ctx->riscv.sp<VIRT_USER_START||ctx->riscv.sp>=VIRT_USER_END,
+		"invalid riscv child user range");
+#elif defined(HAVE_cpu_context_x86_64)
 	(void)t;
 	PANIC_IF(ctx->arch!=ARCH_X86_64||ctx->x86_64.cs!=0x23||ctx->x86_64.ss!=0x1b,
 		"invalid x86 child context");

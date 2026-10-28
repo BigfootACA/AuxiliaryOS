@@ -307,8 +307,8 @@ int gui_accessibility_move_focus(
 static int64_t accessibility_value_step(
 	const gui_accessibility_node*node,bool increase
 ){
-	__int128 value=(__int128)node->value_now+
-		(increase?node->value_step:-(__int128)node->value_step);
+	int64_t step=(int64_t)node->value_step;
+	int64_t value=(int64_t)node->value_now+(increase?step:-step);
 	if(value<node->value_minimum)return node->value_minimum;
 	if(value>node->value_maximum)return node->value_maximum;
 	return (int64_t)value;

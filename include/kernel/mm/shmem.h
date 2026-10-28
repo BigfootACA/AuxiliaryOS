@@ -20,7 +20,7 @@ extern "C"{
 #endif
 
 /* Largest object either interface creates. */
-#define SHMEM_SIZE_MAX ((size_t)1U<<32)
+#define SHMEM_SIZE_MAX ((uint64_t)1U<<32)
 
 /*
  * Create an anonymous file over a new object of size bytes. The name is

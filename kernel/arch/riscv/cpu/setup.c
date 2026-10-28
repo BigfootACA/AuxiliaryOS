@@ -6,9 +6,14 @@
 #include<platform.h>
 #include<kernel/mm/memory.h>
 #include<kernel/task/context.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/tty/ns16550.h>
 extern void arch_trap_vector(void);
 extern volatile uintn_t boot_status;
-void arch_early_setup(void){boot_status=0x7000;}
+void arch_early_setup(void){
+	boot_status=0x7000;
+	ns16550_register_mmio(0x10000000,10);
+}
 void arch_cpu_setup(void){arch_irq_init();arch_timer_irq_init();}
 void arch_set_boot_status(uintn_t status){boot_status=status;}
 uintn_t arm_read_daif(void){uintn_t s;asm volatile("csrr %0,sstatus":"=r"(s));return s;}
@@ -25,6 +30,11 @@ uint64_t arm_read_cntfrq(void){return 1000000000;}
 uint64_t arm_read_cntpct(void){uint64_t v;asm volatile("csrr %0,time":"=r"(v));return v;}
 void cpu_send(void){asm volatile("fence");}
 void cpu_wait(void){asm volatile("wfi");}
+static cpu*boot_cpu;
+cpu*arch_get_cpu_pointer(void){return boot_cpu;}
+void arch_set_cpu_pointer(cpu*c){boot_cpu=c;}
+void arch_enable_exceptions(void){arm_enable_exceptions();}
+void arch_disable_exceptions(void){arm_disable_exceptions();}
 uintn_t cpu_get_number(void){return 0;}
 uintn_t cpu_get_id(void){return 0;}
 noreturn void cpu_freeze(void){for(;;)cpu_wait();}

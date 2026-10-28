@@ -1,4 +1,5 @@
 #include<asm.h>
+.section .setup.head,"a",@progbits
 .globl linux_head
 linux_head:
-	.word kernel_entry
+	j kernel_entry

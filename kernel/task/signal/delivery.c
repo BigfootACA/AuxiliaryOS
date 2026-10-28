@@ -5,6 +5,11 @@
 #include"frame-arm.h"
 #elif defined(HAVE_cpu_context_x86_64)
 #include"frame-x86_64.h"
+#elif defined(HAVE_cpu_context_riscv)
+#include"frame-riscv.h"
+#endif
+#if defined(HAVE_cpu_context_riscv)
+extern const unsigned char signal_sigtramp[24];
 #endif
 
 /*

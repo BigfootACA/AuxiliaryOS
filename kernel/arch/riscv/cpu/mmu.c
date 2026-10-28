@@ -5,6 +5,7 @@
 #include<platform.h>
 
 static mmu_table boot_tables[64];
+static mmu_table root_table;
 static uintn_t boot_used;
 static mmu_table*active_root;
 
@@ -111,12 +112,26 @@ void arch_mmu_activate(mmu_table*root){
 	#if defined(__riscv_xlen)&&__riscv_xlen==64
 	mode=RISCV_SATP_MODE_SV39;
 	#endif
+	#if defined(__riscv_xlen)&&__riscv_xlen==64
 	asm volatile("csrw satp,%0;sfence.vma"::"r"((mode<<60)|(phys>>12)):"memory");
+	#else
+	asm volatile("csrw satp,%0;sfence.vma"::"r"((mode<<31)|(phys>>12)):"memory");
+	#endif
 }
 
 void arch_mmu_deactivate(void){
 	active_root=NULL;
 	asm volatile("sfence.vma":::"memory");
+}
+
+void mm_mmu_update(memory_map*item){
+	if(!item||!item->size)return;
+	mmu_map_virt_to_phy(&root_table,item->base,item->base,item->size,item->type,item->flags);
+}
+
+void mm_mmu_init(void){
+	memzero(&root_table,sizeof(root_table));
+	arch_mmu_activate(&root_table);
 }
 
 bool platform_valid_address(uintn_t addr,size_t len,mode_t mode){

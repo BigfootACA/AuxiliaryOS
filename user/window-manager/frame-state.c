@@ -417,7 +417,7 @@ static int64_t wm_coordinate_add(int64_t first,int64_t second){
 static uint32_t wm_resize_extent(
 	uint32_t start,int64_t delta,bool increase,uint32_t minimum
 ){
-	__int128 value=(__int128)start+(increase?delta:-(__int128)delta);
+	int64_t value=(int64_t)start+(increase?(int64_t)delta:-(int64_t)delta);
 	if(value<minimum)return minimum;
 	if(value>UINT32_MAX)return UINT32_MAX;
 	return (uint32_t)value;

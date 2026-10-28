@@ -390,7 +390,7 @@ int window_surface_snapshot(
 	}
 	if(!window_surface_format_has_alpha(source_format))argument=&alpha;
 	for(size_t y=0;y<height&&!r;y++){
-		size_t source_y=(size_t)(((uint128_t)y*source_height)/height);
+		size_t source_y=(y/height)*source_height+(y%height)*source_height/height;
 		const uint8_t*source=source_buffer+source_y*source_stride;
 		uint8_t*destination=(uint8_t*)buffer+y*stride;
 		r=color_convert(
@@ -399,7 +399,7 @@ int window_surface_snapshot(
 		);
 		if(r)break;
 		for(size_t x=0;x<width;x++){
-			size_t source_x=(size_t)(((uint128_t)x*source_width)/width);
+			size_t source_x=(x/width)*source_width+(x%width)*source_width/width;
 			memcpy(destination+x*output_bytes,converted+source_x*output_bytes,output_bytes);
 		}
 	}

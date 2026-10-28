@@ -3,7 +3,8 @@
 #include<defines.h>
 #include<stdint.h>
 #define ARCH_ELF_MACHINE 243
-#define ARCH_TASK_STACK_ALIGN ((sizeof(uintn_t)==8)?16:4)
+#ifndef ARCH_TASK_STACK_ALIGN
+#endif
 #define ARCH_TASK_STACK_ALIGN ((sizeof(uintn_t)==8)?16:4)
 extern void arm_inv_tlb_el1(void);
 extern void arm_inv_tlb_page_el1(uintn_t virt);

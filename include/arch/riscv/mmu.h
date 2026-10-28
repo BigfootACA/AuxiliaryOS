@@ -20,6 +20,8 @@ struct table_desc{uintn_t value;uintn_t page;bool valid;struct{bool unwritable;}
 struct mmu_table{table_desc entry[PAGE_SIZE/sizeof(table_desc)];};
 header_func bool table_desc_valid(table_desc*d){return d&&d->valid;}
 header_func bool table_desc_table(table_desc*d){return d&&d->valid&&!(d->value&14);}
+header_func bool mmu_leaf_writable(const table_desc*d){return d&&d->valid&&!(d->value&(1UL<<2));}
+header_func void mmu_leaf_wrprotect(table_desc*d){if(d)d->value&=~(1UL<<2);}
 extern mmu_table*mmu_alloc_tbl(void);
 extern void mmu_free_tbl(mmu_table*);
 extern void mmu_free_item_rec(table_desc*,uint8_t);
