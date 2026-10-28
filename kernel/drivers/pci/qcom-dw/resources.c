@@ -521,27 +521,53 @@ int qcom_pcie_config_sid(qcom_pcie*pcie){
 	for(int offset=0;offset<length;offset+=16,map+=4){
 		uint32_t bdf=fdt32_to_cpu(map[0]);
 		uint32_t sid=fdt32_to_cpu(map[2]);
+		unsigned char visited[256]={0};
 		uint8_t hash;
+		bool inserted=false;
 		if(bdf>UINT16_MAX||sid<sid_base||sid-sid_base>UINT8_MAX)return ERANGE;
 		hash=qcom_pcie_crc8_bdf((uint16_t)bdf);
 		for(unsigned probe=0;probe<256;probe++){
 			unsigned reg=PARF_BDF_TO_SID_TABLE_N+(unsigned)hash*4U;
+			uint8_t next;
+			uint8_t candidate=0;
 			if(reg>pcie->parf_size||4U>pcie->parf_size-reg)return EFAULT;
+			visited[hash]=1;
 			config=mmio_read32(pcie->parf+reg);
 			if(!config){
 				config=(bdf<<16)|((sid-sid_base)<<8);
 				mmio_write32(pcie->parf+reg,config);
+				inserted=true;
 				break;
 			}
-			if(probe==255)return ENOSPC;
-			if(!(config&0xffU)){
-				uint8_t next=(uint8_t)(hash+1U);
-				if(!next)next=1;
-				config|=next;
-				mmio_write32(pcie->parf+reg,config);
+			next=(uint8_t)config;
+			if(next){
+				if(visited[next])return ENOSPC;
 				hash=next;
-			}else hash=(uint8_t)config;
+				continue;
+			}
+			/* NEXT=0 is the hardware end marker, so slot zero can
+			 * only be a chain head.  Find a free linkable slot
+			 * before changing the tail, otherwise a failed map
+			 * would leave a dangling or cyclic chain behind. */
+			for(unsigned step=1;step<256;step++){
+				unsigned treg;
+				uint8_t try=(uint8_t)(hash+step);
+				if(!try||visited[try])continue;
+				treg=PARF_BDF_TO_SID_TABLE_N+(unsigned)try*4U;
+				if(treg>pcie->parf_size||4U>pcie->parf_size-treg)return EFAULT;
+				if(!mmio_read32(pcie->parf+treg)){
+					candidate=try;
+					break;
+				}
+			}
+			if(!candidate)return ENOSPC;
+			mmio_write32(pcie->parf+reg,config|candidate);
+			reg=PARF_BDF_TO_SID_TABLE_N+(unsigned)candidate*4U;
+			mmio_write32(pcie->parf+reg,(bdf<<16)|((sid-sid_base)<<8));
+			inserted=true;
+			break;
 		}
+		if(!inserted)return ENOSPC;
 	}
 	return 0;
 }

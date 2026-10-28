@@ -144,6 +144,40 @@ static void qcom_sid_full(unsigned*passed,unsigned*failed){
 	#undef check
 }
 
+static void qcom_sid_cycle(unsigned*passed,unsigned*failed){
+	unsigned entries=256;
+	uint32_t*map=zalloc(entries*4U*sizeof(uint32_t));
+	uint8_t*parf=zalloc(0x3000);
+	qcom_pcie*pcie=&qcom_sid_state.pcie;
+	device*dev=&qcom_sid_state.dev;
+	qcom_pcie_cfg*cfg=&qcom_sid_state.cfg;
+	fdt tree=NULL;
+	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: sid cycle: %s",what);}}while(0)
+	if(!map||!parf){
+		check(false,"builds the cycle fixture");free(map);free(parf);return;
+	}
+	map[0]=0x0048;map[1]=0x20;map[2]=0x800;map[3]=1;
+	for(unsigned i=1;i<entries;i++){
+		map[i*4U]=0x00d9;
+		map[i*4U+1U]=0x20;
+		map[i*4U+2U]=0x800;
+		map[i*4U+3U]=1;
+	}
+	if(qcom_sid_tree(&tree,map,entries)){
+		check(false,"builds the cycle fixture");free(map);free(parf);free(tree);return;
+	}
+	qcom_sid_setup(pcie,dev,cfg,&tree,parf,0x3000);
+	check(qcom_pcie_config_sid(pcie)==ENOSPC,"reports the exhausted hash table");
+	check(qcom_sid_slot(pcie,0xff)==0x00480000,
+		"does not wrap a saturated chain back onto its head");
+	check(qcom_sid_slot(pcie,0xfe)==0x00d90000,
+		"leaves the existing chain tail unchanged after ENOSPC");
+	free(map);
+	free(parf);
+	free(tree);
+	#undef check
+}
+
 static void qcom_sid_errors(unsigned*passed,unsigned*failed){
 	uint32_t range[]={0x0100,0x20,0x800,1, 0x0200,0x20,0x900,1};
 	uint32_t wide[]={0x10000,0x20,0x800,1};
@@ -210,6 +244,7 @@ static int qcom_pcie_sid_selftest(void){
 	qcom_sid_collision(&passed,&failed);
 	qcom_sid_wrap(&passed,&failed);
 	qcom_sid_full(&passed,&failed);
+	qcom_sid_cycle(&passed,&failed);
 	qcom_sid_errors(&passed,&failed);
 	qcom_sid_profiles(&passed,&failed);
 	log_info("qcom-pcie-sid self test done: %u passed, %u failed",passed,failed);
