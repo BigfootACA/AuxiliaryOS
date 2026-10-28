@@ -15,8 +15,11 @@
 #include<platform.h>
 #include<kernel/mm/cache.h>
 #include<kernel/core/kernel.h>
+#include"cache-range.h"
 
 extern void arm64_cache_wb_inv_range(uintn_t first,uintn_t end,uintn_t line,bool complete);
+extern void arm64_cache_wb_range(uintn_t first,uintn_t end,uintn_t line,bool complete);
+extern void arm64_cache_inv_range(uintn_t first,uintn_t end,uintn_t line,bool complete);
 
 #define CTR_IMINLINE 0xfUL
 #define CTR_DMINLINE (0xfUL<<16)
@@ -84,46 +87,30 @@ void cache_inv_data(void*addr,size_t len){
 	do_cache(addr,len,arm_inv_data_cache_by_mva,data_line());
 }
 
-static bool cache_range_bounds(const void*addr,size_t len,uintn_t line,uintn_t*first,uintn_t*end){
-	uintn_t start=(uintn_t)addr,limit;
-	if(!len||len>UINTPTR_MAX-start)return false;
-	limit=start+len;
-	if(limit&(line-1U)){
-		if(limit>UINTPTR_MAX-(line-1U))return false;
-		limit=(limit+line-1U)&~(line-1U);
-	}
-	*first=start&~(line-1U),*end=limit;
-	return *first<*end;
-}
-
 void cache_wb_inv_data(void*addr,size_t len){
 	mem_barrier();
 	uintn_t line=data_line();
 	uintn_t first,end;
-	if(!cache_range_bounds(addr,len,line,&first,&end))return;
+	if(!arm64_cache_range_bounds(addr,len,line,&first,&end))return;
 	arm64_cache_wb_inv_range(first,end,line,true);
 }
 
 void cache_wb_inv_ranges(const cache_range*ranges,size_t count){
 	uintn_t line=data_line();
 	mem_barrier();
-	for(size_t i=0;i<count;i++){
-		uintn_t first,end;
-		if(cache_range_bounds(ranges[i].addr,ranges[i].len,line,&first,&end))
-			arm64_cache_wb_inv_range(first,end,line,false);
-	}
-	arm_data_sync_barrier();
+	arm64_cache_batch(ranges,count,line,arm64_cache_wb_inv_range,arm_data_sync_barrier);
+}
+
+void cache_wb_ranges(const cache_range*ranges,size_t count){
+	uintn_t line=data_line();
+	mem_barrier();
+	arm64_cache_batch(ranges,count,line,arm64_cache_wb_range,arm_data_sync_barrier);
 }
 
 void cache_inv_ranges(const cache_range*ranges,size_t count){
 	uintn_t line=data_line();
 	mem_barrier();
-	for(size_t i=0;i<count;i++){
-		uintn_t addr,end;
-		if(!cache_range_bounds(ranges[i].addr,ranges[i].len,line,&addr,&end))continue;
-		for(;addr<end;addr+=line)arm_inv_data_cache_by_mva(addr);
-	}
-	arm_data_sync_barrier();
+	arm64_cache_batch(ranges,count,line,arm64_cache_inv_range,arm_data_sync_barrier);
 }
 
 void cache_wb_data(void*addr,size_t len){
