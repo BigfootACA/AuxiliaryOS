@@ -20,6 +20,10 @@ typedef struct touch_fixture{
 	unsigned system_info,info_requests;
 	unsigned bound_x,bound_y;
 	unsigned x,y;
+	uint8_t fifo[4][8],scans[8];
+	unsigned fifo_count,fifo_pos,fifo_reads,scan_count;
+	bool queued_fifo,streaming_fifo;
+	int fifo_error,scan_error;
 }touch_fixture;
 
 static int touch_fake_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
@@ -27,6 +31,12 @@ static int touch_fake_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 	*done=0;
 	if(f->absent)return ENXIO;
 	if(count==1){
+		if(f->ftm5&&msgs[0].buf[0]==0xa0){
+			if(msgs[0].len!=3||msgs[0].buf[1]||msgs[0].buf[2]>1)return EINVAL;
+			if(f->scan_count>=ARRAY_SIZE(f->scans))return EOVERFLOW;
+			f->scans[f->scan_count++]=msgs[0].buf[2];
+			if(f->scan_error)return f->scan_error;
+		}
 		if(f->ftm5&&msgs[0].buf[0]==0xa4)f->info_requests++;
 		if(f->ts.protocol==&touch_rmi4&&msgs[0].len==2&&msgs[0].buf[0]==255)f->page=msgs[0].buf[1];
 		*done=1;return 0;
@@ -34,7 +44,17 @@ static int touch_fake_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 	if(count!=2||!msgs[0].len||!(msgs[1].flags&I2C_M_RD))return EINVAL;
 	memzero(msgs[1].buf,msgs[1].len);
 	if(f->ts.protocol==&touch_st_fts){
-		if(f->ftm5&&msgs[0].buf[0]==0xfa&&msgs[1].len==2){
+		if(f->ftm5&&f->queued_fifo&&msgs[0].buf[0]==0x86){
+			f->fifo_reads++;
+			if(f->fifo_error)return f->fifo_error;
+			if(msgs[0].len!=1||!msgs[1].len||msgs[1].len%8||msgs[1].len>256)return EINVAL;
+			for(unsigned at=0;at<msgs[1].len;at+=8){
+				if(f->streaming_fifo){
+					const uint8_t motion[]={0x23,0x21,0x56,0x93,0x32,0,0,31};
+					memcpy(msgs[1].buf+at,motion,8);
+				}else if(f->fifo_pos<f->fifo_count)memcpy(msgs[1].buf+at,f->fifo[f->fifo_pos++],8);
+			}
+		}else if(f->ftm5&&msgs[0].buf[0]==0xfa&&msgs[1].len==2){
 			msgs[1].buf[0]=0x36,msgs[1].buf[1]=0x39;
 		}else if(f->ftm5&&msgs[0].buf[0]==0xa6){
 			f->system_info++;
@@ -153,6 +173,41 @@ static int touch_test(void){
 			f->ts.prop.max_x=f->ts.prop.max_y=0;
 			check(!touch_detect(&f->ts)&&f->ts.prop.max_x==2247&&f->ts.prop.max_y==1079);
 			check(f->system_info==1&&!f->info_requests);
+			f->queued_fifo=true;
+			memzero(f->ts.contacts,sizeof(f->ts.contacts));
+			f->fifo[0][0]=3,f->fifo[0][7]=1;
+			f->fifo[1][0]=0x43,f->fifo[1][1]=1;
+			f->fifo_count=2;
+			check(!protocols[i]->start(&f->ts));
+			check(f->fifo_pos==2&&f->fifo_reads==2&&f->scan_count==1&&f->scans[0]==1);
+			check(!f->ts.contacts[2].active);
+			const uint8_t down[]={0x13,0x21,0x56,0x93,0x32,0,0,0};
+			memcpy(f->fifo[0],down,8);
+			f->fifo_pos=0,f->fifo_count=1;
+			check(!protocols[i]->read(&f->ts)&&f->ts.contacts[2].active);
+			check(f->ts.contacts[2].x==0x356&&f->ts.contacts[2].y==0x329&&f->scan_count==1);
+			memzero(f->fifo,sizeof(f->fifo));
+			f->fifo[0][0]=3,f->fifo[0][7]=1;
+			f->fifo[1][0]=0x43,f->fifo[1][1]=5;
+			f->fifo_pos=0,f->fifo_count=2;
+			check(!protocols[i]->read(&f->ts)&&!f->ts.contacts[2].active);
+			check(f->fifo_pos==2&&f->scan_count==2&&f->scans[1]==1);
+			f->fifo_pos=0,f->scan_error=ETIMEDOUT;
+			check(protocols[i]->read(&f->ts)==ETIMEDOUT&&f->scan_count==3);
+			f->scan_error=0;
+			check(!protocols[i]->read(&f->ts)&&f->scan_count==4&&f->scans[3]==1);
+			check(!protocols[i]->stop(&f->ts)&&f->scan_count==5&&!f->scans[4]);
+			f->fifo_pos=0;
+			check(!protocols[i]->read(&f->ts)&&f->scan_count==5);
+			f->fifo_error=EIO;
+			check(protocols[i]->start(&f->ts)==EIO&&f->scan_count==5);
+			f->fifo_error=0,f->fifo_pos=0;
+			check(!protocols[i]->start(&f->ts)&&f->scan_count==6&&f->scans[5]==1);
+			f->streaming_fifo=true,f->fifo_reads=0;
+			check(!protocols[i]->read(&f->ts)&&f->fifo_reads==2);
+			check(f->ts.contacts[2].active&&f->ts.contacts[2].x==0x356&&f->ts.contacts[2].y==0x329);
+			f->streaming_fifo=false;
+			f->queued_fifo=false;
 			f->x=0x356,f->y=0x789;
 			f->events=0;
 			check(protocols[i]->read(&f->ts)==0&&f->ts.contacts[2].active&&f->ts.contacts[2].x==0x356&&f->ts.contacts[2].y==1079);

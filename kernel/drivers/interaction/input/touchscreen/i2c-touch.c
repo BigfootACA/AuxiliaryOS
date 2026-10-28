@@ -73,16 +73,26 @@ static bool touch_irq(unsigned irq,void*arg){
 
 static int touch_worker(void*arg){
 	i2c_touch*ts=arg;
+	unsigned errors=0;
+	bool first=true;
 	for(;;){
 		int r=wait_for_completion_handoff(&ts->event);
 		if(__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE))break;
 		if(r)continue;
+		if(first){
+			dev_info(ts->dev,"IRQ %u received, reading touch data",ts->irq);
+			first=false;
+		}
 		r=ts->protocol->read(ts);
 		if(!r)touch_report(ts);
 		else{
+			errors++;
+			if(!(errors&(errors-1)))dev_warn(ts->dev,"touch read failed: %s, count %u",strerror(r),errors);
 			memzero(ts->contacts,sizeof(ts->contacts));
 			touch_report(ts);
 			msleep(20);
+			complete(&ts->event);
+			continue;
 		}
 		if(!__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE))irq_enable(ts->irq);
 	}
@@ -244,7 +254,7 @@ int touch_probe(device*dev){
 	if((r=task_start(ts->worker))!=0)goto fail;
 	ts->worker_started=true;
 	irq_enable(ts->irq);
-	dev_info(dev,"%s, %ux%u, %u contacts, IRQ %u registered",ts->protocol->name,ts->prop.max_x+1,ts->prop.max_y+1,ts->slots,ts->irq);
+	dev_info(dev,"%s, %ux%u, %u contacts, IRQ %u type %#x registered",ts->protocol->name,ts->prop.max_x+1,ts->prop.max_y+1,ts->slots,ts->irq,type);
 	return 0;
 fail:
 	cleanup=touch_cleanup(ts);

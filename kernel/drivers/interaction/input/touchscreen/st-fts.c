@@ -8,6 +8,10 @@
 typedef struct st_touch{
 	uint16_t interrupt;
 	bool ftm5;
+	bool scanning;
+	bool restart;
+	bool fifo_seen;
+	unsigned errors;
 }st_touch;
 
 static uint16_t st_le16(const uint8_t*data){return data[0]|((uint16_t)data[1]<<8);}
@@ -55,7 +59,9 @@ static int st_scan(i2c_touch*ts,bool enable){
 	int r;
 	if(chip->ftm5){
 		const uint8_t scan[]={0xa0,0,enable?1:0};
-		return touch_write(ts,scan,sizeof(scan));
+		r=touch_write(ts,scan,sizeof(scan));
+		if(!r)chip->scanning=enable,chip->restart=false;
+		return r;
 	}
 	uint8_t cmd[]={0xb6,chip->interrupt>>8,chip->interrupt&255,enable?0x41:0};
 	uint8_t scan=enable?0x93:0x92;
@@ -64,19 +70,52 @@ static int st_scan(i2c_touch*ts,bool enable){
 	return enable?0:touch_write(ts,&scan,1);
 }
 
-static int st_start(i2c_touch*ts){return st_scan(ts,true);}
 static int st_stop(i2c_touch*ts){return st_scan(ts,false);}
+
+static int st_restore(i2c_touch*ts){
+	st_touch*chip=ts->chip;
+	if(!chip->restart)return 0;
+	dev_info(ts->dev,"controller reset, restoring touch scans");
+	return st_scan(ts,true);
+}
 
 static int st_events(i2c_touch*ts){
 	st_touch*chip=ts->chip;
-	uint8_t event[8];
+	uint8_t batch[32][8],*event;
+	unsigned count=64;
 	int r;
-	for(unsigned i=0;i<64;i++){
-		if((r=touch_read8(ts,chip->ftm5?0x86:0x85,event,sizeof(event)))!=0)return r;
-		if(!event[0])return 0;
+	for(unsigned i=0;i<count;i++){
+		if(chip->ftm5){
+			if(!i){
+				if((r=touch_read8(ts,0x86,batch[0],8))!=0)return r;
+				count=1+(batch[0][0]?(batch[0][7]&31):0);
+				/* Read the advertised snapshot; new events keep the level IRQ low. */
+				if(count>1&&(r=touch_read8(ts,0x86,batch[1],8*(count-1)))!=0)return r;
+			}
+			event=batch[i];
+		}else{
+			if((r=touch_read8(ts,0x85,batch[0],8))!=0)return r;
+			event=batch[0];
+		}
+		if(!chip->fifo_seen){
+			chip->fifo_seen=true;
+			dev_info(ts->dev,"FIFO first read: %#x %#x, remaining %u",event[0],event[1],event[7]&31);
+		}
+		if(!event[0])return st_restore(ts);
 		unsigned type=event[0],slot,x,y;
 		if(chip->ftm5){
 			type&=0xf3;
+			if(type==3){
+				memzero(ts->contacts,sizeof(ts->contacts));
+				chip->restart=chip->scanning;
+				continue;
+			}
+			if(type==0xf3){
+				chip->errors++;
+				if(!(chip->errors&(chip->errors-1)))
+					dev_warn(ts->dev,"controller error %#x %#x, count %u",event[1],event[2],chip->errors);
+				continue;
+			}
 			if(type!=0x13&&type!=0x23&&type!=0x33)continue;
 			slot=event[1]>>4;
 			x=event[2]|((event[3]&15)<<8);
@@ -90,7 +129,17 @@ static int st_events(i2c_touch*ts){
 			touch_contact(ts,slot,type!=4,x,y,event[5]&63);
 		}
 	}
-	return EOVERFLOW;
+	return chip->ftm5?st_restore(ts):EOVERFLOW;
+}
+
+static int st_start(i2c_touch*ts){
+	st_touch*chip=ts->chip;
+	int r;
+	/* Consume the reset FIFO before enabling scans and the host IRQ. */
+	if(chip->ftm5&&(r=st_events(ts))!=0)return r;
+	r=st_scan(ts,true);
+	if(!r)dev_info(ts->dev,"touch scanning enabled");
+	return r;
 }
 
 const touch_protocol touch_st_fts={
