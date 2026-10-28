@@ -25,7 +25,12 @@ int adreno_hfi_command_reply(adreno_exec*exec,unsigned id,const uint32_t*message
 			return EPROTO;
 		}
 		if(((response[1]>>20)&0xfffU)!=sequence)continue;
-		if((response[1]&~BIT(19))!=request)return EPROTO;
+		uint32_t mask=version==1U?0xfff000ffU:~BIT(19);
+		if((response[1]&mask)!=(request&mask)||(version==1U&&(response[0]&255U)!=126U)){
+			log_info("HFI command %u ACK %#x return %#x expected %#x status %#x",
+				id,response[0],response[1],request,response[2]);
+			return EPROTO;
+		}
 		if((error=adreno_write(exec,AD_GMU_INTR_CLR,1U))!=0)return error;
 		if(response[2])log_error("HFI command %u failed: %#x",id,response[2]);
 		if(response[2])return EIO;

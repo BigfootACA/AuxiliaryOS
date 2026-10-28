@@ -28,7 +28,7 @@ static int zap(void*context,bool on){(void)context;(void)on;return 0;}
 static uint64_t now(void*context){return ((model*)context)->time;}
 static void progress(void*context){((model*)context)->time++;}
 static void hfi(model*m){
-	uint32_t request[192],response[3];
+	uint32_t request[192],response[4];
 	unsigned count=0,id;
 	adreno_hfi_queue*queue=&m->exec.hfi.queues[1];
 	if(adreno_hfi_queue_read(&m->exec.hfi.queues[0],request,ARRAY_SIZE(request),&count)){
@@ -44,12 +44,13 @@ static void hfi(model*m){
 	}
 	m->commands++;
 	if(m->ack_mode==3U)return;
-	response[0]=(3U<<8)|((m->ack_mode==1U?1U:2U)<<16)|id;
-	response[1]=request[0]^(m->ack_mode==2U?1U:0U);
+	response[0]=(4U<<8)|((m->ack_mode==1U?1U:2U)<<16)|(m->ack_mode==5U?0U:126U);
+	response[1]=(request[0]&0xfff000ffU)^(m->ack_mode==2U?1U:0U);
 	response[2]=m->ack_mode==4U?1U:0U;
+	response[3]=id==1U?request[1]:0x0e550e55U;
 	for(unsigned i=0;i<ARRAY_SIZE(response);i++)
 		queue->data[(queue->header->write_index+i)%queue->header->size]=response[i];
-	queue->header->write_index=(queue->header->write_index+3U)%queue->header->size;
+	queue->header->write_index=(queue->header->write_index+4U)%queue->header->size;
 }
 static void ring(model*m,uint32_t target){
 	uint32_t*words=m->cfg.ring.cpu;
@@ -202,7 +203,7 @@ static int adreno_a630_selftest(void){
 	error=adreno_exec_start(&m->exec);
 	REQUIRE(!error&&!m->bad&&m->commands==5U&&m->power&&m->regs[A6_CP_SQE_CNTL]==1U&&
 		!m->regs[AD_CP_SQE_CNTL]&&m->seq[0]==0xfebea1e1U&&m->regs[0xb604U]==4U,
-		"start raw GMU, HFI v1, RSC/PDC, UBWC and the A630 command processor");
+		"start GMU and CP with legacy ACKs omitting returned size/type");
 	REQUIRE(!adreno_exec_nop(&m->exec,&sequence)&&!adreno_exec_wait(&m->exec,sequence,10U)&&
 		sequence==1U&&!m->bad,"retire a legacy CACHE_FLUSH_TS fence through its interrupt map");
 	adreno_2d_op op={.opcode=ADRENO_2D_FILL,.dw=4U,.dh=3U,.argb=0xff123456U,
@@ -218,17 +219,17 @@ static int adreno_a630_selftest(void){
 		m->regs[0x8e04U]==0x04100000U&&!m->regs[0x8500U],
 		"emit A630 2D state and restore the baseline blit workaround bits");
 	uint32_t request[]={0U};
-	const int expected[]={EPROTO,EPROTO,ETIMEDOUT,EIO};
+	const int expected[]={EPROTO,EPROTO,ETIMEDOUT,EIO,EPROTO};
 	for(unsigned i=0;i<ARRAY_SIZE(expected);i++){
 		m->ack_mode=i+1U;
 		check(adreno_hfi_command(&m->exec,10U,request,1U)==expected[i],
-			"reject wrong protocol, corrupt ACK, missing ACK and firmware error");
+			"reject wrong protocol, corrupt/missing ACK, firmware error and wrong ACK ID");
 	}
 	m->ack_mode=0U;
 	REQUIRE(!adreno_exec_stop(&m->exec)&&!m->power&&m->exec.sleeping,
 		"drain A630 and put its RSC into sleep before dropping power");
 	m->regs[AD_GMU_DTCM+0xff8U]=0x20010005U;
-	REQUIRE(!adreno_exec_start(&m->exec)&&!m->bad&&m->commands==14U,
+	REQUIRE(!adreno_exec_start(&m->exec)&&!m->bad&&m->commands==15U,
 		"wake RSC and accept the newer legacy firmware boot signature");
 	check(!adreno_exec_stop(&m->exec)&&!m->power,"stop a restarted legacy backend");
 out:
