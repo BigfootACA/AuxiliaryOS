@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"bootmenu-private.h"
+#include<aux-log.h>
 #include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -44,7 +45,7 @@ int bootmenu_scan(bootmenu_list*list){
 		snprintf(root,sizeof(root),"%s/",volumes[index].root);
 		(void)umount(root);
 	}
-	fprintf(stderr,"bootmenu: %zu volumes, %zu entries\n",count,list->count);
+	aux_log(AUX_LOG_INFO,"bootmenu","%zu volumes, %zu entries",count,list->count);
 	free(volumes);
 	return 0;
 }

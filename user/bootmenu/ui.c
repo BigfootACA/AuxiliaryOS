@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"bootmenu-ui.h"
+#include<aux-log.h>
 #include<gui/bus.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
@@ -389,7 +390,7 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 	bootmenu_ui_mark(ui,index);
 	if(focus_card&&ui->list.count)lv_group_focus_obj(ui->cards[index]);
 	if(ui->countdown)bootmenu_ui_update_countdown(ui);
-	fprintf(stderr,"bootmenu: %zu entries, generation %llu\n",ui->list.count,(unsigned long long)generation);
+	aux_log(AUX_LOG_INFO,"bootmenu","%zu entries, generation %llu",ui->list.count,(unsigned long long)generation);
 }
 
 /* bootmgrd answered Boot: the image returned, or could not be started. */
