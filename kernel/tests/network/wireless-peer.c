@@ -212,7 +212,7 @@ static int peer_send_eapol(struct wireless_peer*p,uint16_t info){
 	return ret;
 }
 
-static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len){
+static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len,bool protected){
 	const uint8_t*k=frame+18;
 	if(!p->secure||len<113||len>512||k[0]!=2||peer_be16(frame+16)!=len-18||
 		peer_be16(frame+111)!=len-113||memcmp(frame,p->addr,6)||memcmp(frame+6,p->station,6))return;
@@ -242,6 +242,7 @@ static void peer_eapol(struct wireless_peer*p,const uint8_t*frame,size_t len){
 	}else if(info==0x030a&&p->handshake_stage==2&&p->key.valid&&
 		!memcmp(frame+23,p->replay,8)&&peer_verify_mic(p,frame,len)){
 		p->handshake=true;
+		p->msg4_protected=protected;
 		p->handshake_stage=3;
 		log_info("hwsim %s authenticator completed four-way",p->sae_mode?"WPA3":"WPA2");
 		p->group_stage=1;p->replay[7]=3;
@@ -335,8 +336,7 @@ static void peer_ethernet(struct wireless_peer*p,struct sk_buff*skb){
 	uint16_t proto=peer_be16(frame+12);
 	if(p->privacy&&proto!=0x888e&&(!protected||(p->secure&&(!p->handshake||p->group_stage!=2))))return;
 	if(proto==0x888e){
-		if(p->secure&&!p->handshake&&protected)return;
-		peer_eapol(p,frame, len);
+		peer_eapol(p,frame,len,protected);
 		if(!p->secure){
 			memcpy(frame,p->station,6);memcpy(frame+6,p->addr,6);
 			wireless_peer_send(p,frame,len);

@@ -417,6 +417,34 @@ static int wireless_selftest(void){
 	CHECK(hw->wiphy->scan_req.n_channels==1&&hw->wiphy->scan_req.freqs[0]==2412&&
 		d->authorized&&d->bss.freq==2412);
 	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));
+	wireless_peer_destroy(peer);peer=NULL;
+	if(hw){mac80211_hwsim_destroy(hw);hw=NULL;}
+	CHECK((peer=wireless_peer_create_secure()));
+	CHECK((hw=mac80211_hwsim_create(addr)));
+	d=hw->wiphy->wdev;
+	local=hw_to_local(hw);
+	ops=*local->ops,ops.prepare_peer=prepare_peer,ops.bss_info_changed=bss_changed;
+	mutex_lock_uninterruptible(&hw->wiphy->lock);
+	local->ops=&ops;
+	mutex_unlock(&hw->wiphy->lock);
+	CHECK(!wireless_call(other,d->path,"Claim",NULL));
+	CHECK(!wireless_call(other,d->path,"Scan",NULL));
+	CHECK(!wireless_event(other,"ScanDone",0));
+	ipcbus_writer_reset(&w);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"ssid");ipcbus_write_string(&w,"aux-hwsim");
+	ipcbus_write_key(&w,"security");ipcbus_write_string(&w,"psk");
+	ipcbus_write_key(&w,"frequency");ipcbus_write_int(&w,2412);
+	ipcbus_write_key(&w,"reconnect");ipcbus_write_bool(&w,false);
+	ipcbus_write_key(&w,"credential");ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"type");ipcbus_write_string(&w,"passphrase");
+	ipcbus_write_key(&w,"value");ipcbus_write_blob(&w,"password",8);
+	ipcbus_write_map_end(&w);ipcbus_write_map_end(&w);
+	CHECK(!wireless_call(other,d->path,"Connect",&w));
+	CHECK(!wireless_event(other,"Connected",0));
+	CHECK(peer->handshake&&peer->msg4_protected&&d->authorized);
+	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));
+	CHECK(!wireless_event(other,"Disconnected",3));
 	result=0;
 out:
 	if(handler.registered)net_packet_handler_unregister(&handler);

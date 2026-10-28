@@ -20,7 +20,7 @@ int ieee80211_tx_ethernet(struct ieee80211_local*l,const uint8_t*data,size_t len
 		if(!(skb=ieee80211_mgmt_frame(l,IEEE80211_FTYPE_DATA|IEEE80211_FCTL_TODS,l->vif.bssid,data,len-14+8)))return ENOMEM;
 		memcpy(skb->data+24,snap,6);
 		memcpy(skb->data+30,data+12,len-12);
-		if(d->privacy&&!control&&l->keys[0].valid){
+		if(d->privacy&&l->keys[0].valid){
 			int r=ieee80211_ccmp_encrypt(&l->keys[0],skb);
 			if(r){kfree_skb(skb);return r;}
 		}

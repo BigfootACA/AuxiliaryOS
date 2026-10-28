@@ -12,7 +12,7 @@ struct wireless_peer{
 	uint16_t seq;
 	bool privacy;
 	struct ieee80211_key key;
-	bool secure,handshake;
+	bool secure,handshake,msg4_protected;
 	uint8_t pmk[32],anonce[32],snonce[32],ptk[64];
 	uint8_t replay[8];
 	uint8_t gtk[16];
