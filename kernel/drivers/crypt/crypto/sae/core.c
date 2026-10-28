@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#define TAG "crypto-sae"
+#include<defines.h>
+#include<kernel/core/log.h>
 #include<kernel/crypt/sae.h>
 #include<kernel/crypt/rsn.h>
 #include<kernel/crypt/hwrng.h>
@@ -16,6 +19,7 @@ struct crypto_sae{
 	crypto_algorithm hash;
 	size_t bytes,hash_len;
 	unsigned phase;
+	unsigned confirm_rejects;
 	uint16_t peer_confirm;
 	bool ffc;
 	uint8_t commit[770],peer_commit[770],confirm[50],kck[48],pmk[32],pmkid[16];
@@ -339,7 +343,7 @@ int crypto_sae_process(crypto_sae*s,const uint8_t*commit,size_t length,
 	if(!r)r=crypto_rsn_kdf(s->hash,seed,s->hash_len,"SAE KCK and PMK",context,s->bytes,keys,s->hash_len+32);
 	if(!r){
 		memcpy(s->kck,keys,s->hash_len);memcpy(s->pmk,keys+s->hash_len,32);memcpy(s->pmkid,context,16);
-		memcpy(s->peer_commit,commit,length);
+		memcpy(s->peer_commit,commit,length);s->confirm[0]=1;
 		r=sae_digest(s,s->confirm,false,s->confirm+2);
 	}
 	if(!r){s->phase=2;memcpy(out,s->confirm,*out_len=2+s->hash_len);}
@@ -351,10 +355,16 @@ int crypto_sae_process(crypto_sae*s,const uint8_t*commit,size_t length,
 
 int crypto_sae_confirm(crypto_sae*s,const uint8_t*confirm,size_t length,uint8_t pmk[32]){
 	uint8_t expected[48];
-	if(!s||(s->phase!=2&&s->phase!=3)||!confirm||length!=2+s->hash_len||!pmk)return EINVAL;
+	if(!s||!confirm||!pmk)return EINVAL;
+	if((s->phase!=2&&s->phase!=3)||length!=2+s->hash_len){
+		if(s->confirm_rejects++<4)log_info("SAE confirm rejected: phase %u length %zu expected %zu",
+			s->phase,length,2+s->hash_len);
+		return EINVAL;
+	}
 	uint16_t counter=confirm[0]|confirm[1]<<8;
 	if(s->phase==3&&counter<=s->peer_confirm)return EALREADY;
 	int r=sae_digest(s,confirm,true,expected);
+	if(r&&s->confirm_rejects++<4)log_info("SAE confirm digest failed: counter %u status %d",counter,r);
 	if(!r&&!crypto_equal(expected,confirm+2,s->hash_len))r=EKEYREJECTED;
 	crypto_memzero(expected,sizeof(expected));
 	if(r)return r;

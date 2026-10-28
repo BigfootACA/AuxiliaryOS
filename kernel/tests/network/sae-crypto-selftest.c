@@ -27,11 +27,11 @@ static void exchange(bool wrong,unsigned group,bool h2e){
 		check(crypto_sae_confirm(a,bf,bfl,az)==EKEYREJECTED&&
 			crypto_sae_confirm(b,af,afl,bz)==EKEYREJECTED,"wrong password rejects both confirms");
 	}else{
-		check(!af[0]&&!af[1]&&!bf[0]&&!bf[1],"first Confirm carries counter zero");
+		check(af[0]==1&&!af[1]&&bf[0]==1&&!bf[1],"first transmitted Confirm carries counter one");
 		check(crypto_sae_confirm(a,bf,bfl-1,az)==EINVAL,"truncated confirm rejected");
-		bf[0]=1;
-		check(crypto_sae_confirm(a,bf,bfl,az)==EKEYREJECTED,"received counter is authenticated by the MIC");
 		bf[0]=0;
+		check(crypto_sae_confirm(a,bf,bfl,az)==EKEYREJECTED,"received counter is authenticated by the MIC");
+		bf[0]=1;
 		bf[5]^=1;
 		check(crypto_sae_confirm(a,bf,bfl,az)==EKEYREJECTED,"corrupt confirm rejected");
 		bf[5]^=1;
