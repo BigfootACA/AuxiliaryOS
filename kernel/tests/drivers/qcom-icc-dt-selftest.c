@@ -38,6 +38,9 @@ typedef struct qcom_icc_fixture_result{
 #include"qcom-icc-fixtures/sdm845-expected.h"
 #include"qcom-icc-fixtures/sc8180x-expected.h"
 #include"qcom-icc-fixtures/sm8150-expected.h"
+#include"qcom-icc-fixtures/sm8250-expected.h"
+#include"qcom-icc-fixtures/sc7280-expected.h"
+#include"qcom-icc-fixtures/sc8280xp-expected.h"
 #include"qcom-icc-fixtures/sm8350-expected.h"
 #include"qcom-icc-fixtures/sm8450-expected.h"
 #include"qcom-icc-fixtures/x1e80100-expected.h"
@@ -371,6 +374,13 @@ static int qcom_icc_dt_selftest(void){
 		sc8180x_expected_routes,ARRAY_SIZE(sc8180x_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("sm8150",sm8150_expected_fabrics,ARRAY_SIZE(sm8150_expected_fabrics),
 		sm8150_expected_routes,ARRAY_SIZE(sm8150_expected_routes),&passed,&failed);
+	if(!r)r=fixture_soc("sm8250",sm8250_expected_fabrics,ARRAY_SIZE(sm8250_expected_fabrics),
+		sm8250_expected_routes,ARRAY_SIZE(sm8250_expected_routes),&passed,&failed);
+	if(!r)r=fixture_soc("sc7280",sc7280_expected_fabrics,ARRAY_SIZE(sc7280_expected_fabrics),
+		sc7280_expected_routes,ARRAY_SIZE(sc7280_expected_routes),&passed,&failed);
+	if(!r)r=fixture_soc("sc8280xp",sc8280xp_expected_fabrics,
+		ARRAY_SIZE(sc8280xp_expected_fabrics),sc8280xp_expected_routes,
+		ARRAY_SIZE(sc8280xp_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("sm8350",sm8350_expected_fabrics,ARRAY_SIZE(sm8350_expected_fabrics),
 		sm8350_expected_routes,ARRAY_SIZE(sm8350_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("sm8450",sm8450_expected_fabrics,ARRAY_SIZE(sm8450_expected_fabrics),
