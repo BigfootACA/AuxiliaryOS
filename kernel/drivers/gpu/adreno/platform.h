@@ -54,7 +54,7 @@ typedef struct adreno_platform{
 	bool paint_validated;
 	unsigned allocation_count;
 	const firmware*fw[4];
-	clk*clocks[6];
+	clk*clocks[7];
 	unsigned clocks_enabled,clock_count;
 	power_domain_handle*cx,*gx;
 	regulator*cx_reg,*gx_reg;

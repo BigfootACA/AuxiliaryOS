@@ -29,9 +29,9 @@ typedef struct adreno_platform_ops{
 }adreno_platform_ops;
 typedef struct adreno_binding_info{
 	const char*gmu,*downstream_gmu,*legacy_gmu;
-	uint32_t gpu_size,gmu_size,rscc_offset;
+	uint32_t gpu_size,gmu_size,rscc_offset,rscc_size;
 	uint32_t legacy_pdc_offset,legacy_pdc_seq_offset;
-	bool downstream_rscc,pdc;
+	bool downstream_rscc,separate_rscc,pdc,pdc_in_aop;
 }adreno_binding_info;
 typedef struct adreno_freq_level{uint32_t khz,level;}adreno_freq_level;
 typedef struct adreno_legacy_opp{
@@ -75,16 +75,22 @@ typedef struct adreno_backend{
 }adreno_backend;
 
 typedef struct adreno_info{
+	const char*compatible;
 	uint32_t chipid,gmu_chipid;
 	enum adreno_family family;
 	enum adreno_gmu_mode gmu;
 	unsigned hfi_version;
-	bool zap_resume;
-	uint32_t gmem,highest_bank_bit;
+	bool zap_resume,apriv;
+	uint32_t gmem,gmem_base,highest_bank_bit,ubwc_version;
 	const adreno_reg*init;
 	unsigned init_count;
 	const uint32_t*protect;
 	unsigned protect_count;
+	unsigned protect_slots;
+	const adreno_reg*hwcg,*gbif;
+	unsigned hwcg_count,gbif_count;
+	uint32_t gmu_cgc;
+	const uint32_t*bw_table;
 	uint32_t ccu_cntl,blit_eco;
 	uint64_t iova_min,iova_max;
 	const adreno_legacy_opp*legacy_gx,*legacy_cx;
@@ -94,6 +100,7 @@ typedef struct adreno_info{
 }adreno_info;
 
 extern const adreno_info*adreno_info_lookup(uint32_t chipid);
+extern const adreno_info*adreno_info_match(const char*compatible);
 extern const adreno_backend adreno_gen8_backend;
 extern const adreno_platform_ops adreno_gen8_platform_ops;
 extern const adreno_gfx2d_ops adreno_shared_gfx2d_ops;

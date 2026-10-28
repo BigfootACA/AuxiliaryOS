@@ -1,4 +1,5 @@
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/gmu-firmware.c.o
+target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/gmu-block.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/hfi-queue.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/hfi.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/exec.c.o
@@ -16,6 +17,7 @@ target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/import.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/render.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx-gmu.c.o
+target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx-block-gmu.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx-resources.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/a6xx-blit.c.o
 target-kernel-drivers-gpu-adreno += $(O)/kernel/drivers/gpu/adreno/screen.c.o

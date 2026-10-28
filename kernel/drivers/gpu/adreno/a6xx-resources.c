@@ -27,32 +27,39 @@ static int map(adreno_platform*gpu,device*dev,const adreno_dt_region*region,unsi
 static void bandwidth(adreno_platform*gpu){
 	uint32_t*table=gpu->bw_table;
 	memzero(table,sizeof(gpu->bw_table));
+	if(gpu->config.info->bw_table){
+		memcpy(table,gpu->config.info->bw_table,sizeof(gpu->bw_table));
+		goto done;
+	}
 	table[1]=1U,table[2]=3U,table[3]=3U,table[4]=5U,table[5]=7U;
 	table[6]=0x50034U,table[7]=0x5007cU,table[8]=0x5004cU;
 	table[12]=0x40000000U,table[14]=0x40000000U;
 	table[18]=0x60000001U,table[19]=0x20000001U,table[20]=0x60000001U;
 	table[24]=0x50000U,table[25]=0x5005cU,table[26]=0x5000cU;
 	table[32]=table[33]=table[34]=0x40000000U;
+done:
 	gpu->config.bw_table=table,gpu->config.bw_words=ARRAY_SIZE(gpu->bw_table);
 }
 static int resources(adreno_platform*gpu){
 	adreno_exec_config*cfg=&gpu->config;
 	adreno_dt_binding*b=&gpu->binding;
 	device*gmu=gpu->gmu->dev;
-	const char*names[]={"gmu","cxo","axi","memnoc"};
-	const char*downstream[]={"gmu_clk","cxo_clk","axi_clk","memnoc_clk"};
+	const char*names[]={"gmu","cxo","axi","memnoc","ahb","hub","smmu_vote"};
+	const char*downstream[]={"gmu_clk","cxo_clk","axi_clk","memnoc_clk","ahb_clk","hub_clk","smmu_vote_clk"};
+	bool block=cfg->info->gmu==ADRENO_GMU_BLOCK;
 	adreno_dt_level gx[15],cx[3];
 	unsigned ng,nc;
 	int error;
 	if((error=map(gpu,gpu->dev,&b->gpu_regs,0U))||
 		(error=map(gpu,gmu,&b->gmu_regs,1U))||
 		(error=map(gpu,gmu,&b->rscc,2U))||
-		(error=map(gpu,gmu,&b->pdc,3U))||
-		(error=map(gpu,gmu,&b->pdc_seq,4U)))return error;
-	cfg->mmio_count=5U,cfg->chipid=cfg->info->gmu_chipid;
+		(error=map(gpu,gmu,&b->pdc,3U)))return error;
+	if(!block&&(error=map(gpu,gmu,&b->pdc_seq,4U)))return error;
+	cfg->mmio_count=block?4U:5U,cfg->chipid=cfg->info->gmu_chipid;
 	cfg->rscc=cfg->mmio[2].offset/4U,cfg->pdc=cfg->mmio[3].offset/4U;
-	cfg->pdc_seq=cfg->mmio[4].offset/4U;
-	gpu->clock_count=ARRAY_SIZE(names);
+	if(!block)cfg->pdc_seq=cfg->mmio[4].offset/4U;
+	cfg->gbif=cfg->info->gbif,cfg->gbif_count=cfg->info->gbif_count;
+	gpu->clock_count=block?ARRAY_SIZE(names):4U;
 	for(unsigned i=0;i<gpu->clock_count;i++){
 		gpu->clocks[i]=clk_get(gmu,b->downstream?downstream[i]:names[i]);
 		if(!gpu->clocks[i])return errno?:EPROBE_DEFER;
@@ -77,20 +84,29 @@ static int resources(adreno_platform*gpu){
 	if((error=adreno_levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,false,gx,ng))||
 		(error=adreno_levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,false,cx,nc)))return error;
 	gpu->boot_gmu_khz=200000U;
+	if(block)gpu->boot_hub_khz=200000U;
 	for(unsigned i=0;i<ng;i++)gpu->boot_bw=MAX(gpu->boot_bw,gx[i].bandwidth);
 	bandwidth(gpu);
 	if((error=adreno_firmware_get(gpu,0U,cfg->info->firmware[ADRENO_FW_GMU]))||
 		(error=adreno_firmware_get(gpu,1U,cfg->info->firmware[ADRENO_FW_SQE]))||
 		(error=adreno_zap_resources(gpu)))return error;
 	cfg->zap=gpu->zap_name!=NULL||gpu->zap_remote!=NULL;
-	if(!gpu->fw[0]->size||gpu->fw[0]->size>32768U||(gpu->fw[0]->size&3U)||
+	if((!block&&(!gpu->fw[0]->size||gpu->fw[0]->size>32768U||(gpu->fw[0]->size&3U)))||
 		gpu->fw[1]->size<=4U||(gpu->fw[1]->size&3U)||gpu->fw[1]->size>SIZE_MAX-4096U)return EBADMSG;
-	if((error=dma_set_mask_and_coherent(gpu->dev,UINT32_MAX))||
-		(error=dma_set_mask_and_coherent(gmu,UINT32_MAX)))return error;
+	if((error=dma_set_mask_and_coherent(gpu->dev,block?UINT64_MAX:UINT32_MAX))||
+		(error=dma_set_mask_and_coherent(gmu,block?UINT64_MAX:UINT32_MAX)))return error;
 	#define ALLOC(d,m,n,f,p) do{if((error=adreno_allocate(gpu,d,&cfg->m,n,f,p)))return error;}while(0)
-	ALLOC(gmu,hfi,16384U,0x60010000U,IOMMU_READ|IOMMU_WRITE);
-	ALLOC(gmu,debug,16384U,0x60020000U,IOMMU_READ|IOMMU_WRITE);
-	ALLOC(gmu,log,16384U,0x60030000U,IOMMU_READ|IOMMU_WRITE);
+	if(block){
+		ALLOC(gmu,hfi,16384U,0x61000000U,IOMMU_READ|IOMMU_WRITE);
+		ALLOC(gmu,icache,0xffc000U,0x4000U,IOMMU_READ|IOMMU_WRITE|IOMMU_PRIV);
+		ALLOC(gmu,dummy,16384U,0x60000000U,IOMMU_READ|IOMMU_WRITE|IOMMU_PRIV);
+		ALLOC(gmu,debug,7U*4096U,0x60400000U,IOMMU_READ|IOMMU_WRITE|IOMMU_PRIV);
+		ALLOC(gmu,log,16384U,0x61010000U,IOMMU_READ|IOMMU_WRITE);
+	}else{
+		ALLOC(gmu,hfi,16384U,0x60010000U,IOMMU_READ|IOMMU_WRITE);
+		ALLOC(gmu,debug,16384U,0x60020000U,IOMMU_READ|IOMMU_WRITE);
+		ALLOC(gmu,log,16384U,0x60030000U,IOMMU_READ|IOMMU_WRITE);
+	}
 	ALLOC(gpu->dev,ring,32768U,0U,0U);
 	ALLOC(gpu->dev,memstore,4096U,0U,0U);
 	ALLOC(gpu->dev,sqe,round_up(gpu->fw[1]->size-4U,4096U),0x1000000U,IOMMU_READ);
@@ -117,6 +133,8 @@ static int power(void*context,bool on){
 			gpu->gx_on=true;
 		}
 		if((error=clk_set_rate(gpu->clocks[0],(uint64_t)gpu->boot_gmu_khz*1000U)))goto unwind;
+		if(gpu->boot_hub_khz&&
+			(error=clk_set_rate(gpu->clocks[5],(uint64_t)gpu->boot_hub_khz*1000U)))goto unwind;
 		while(gpu->clocks_enabled<gpu->clock_count){
 			if((error=clk_prepare_enable(gpu->clocks[gpu->clocks_enabled])))goto unwind;
 			gpu->clocks_enabled++;

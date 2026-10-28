@@ -20,11 +20,13 @@ static int probe_check(device*dev){
 	adreno_dt_binding binding;
 	if(cmdline_lookup("adreno_enable")<0)return ENODEV;
 	if(of_is_compatible(&dev->of,"qcom,kgsl-3d0")||
+		of_is_compatible(&dev->of,"qcom,adreno")||
 		of_is_compatible(&dev->of,"qcom,adreno-gpu-gen8-0-1")||
 		of_is_compatible(&dev->of,"qcom,adreno-630.1")||of_is_compatible(&dev->of,"qcom,adreno-630.2")||
+		of_is_compatible(&dev->of,"qcom,adreno-690.0")||
 		of_is_compatible(&dev->of,"qcom,adreno-44050001"))return adreno_dt_parse(&dev->of,&binding);
 	if(of_is_compatible(&dev->of,"qcom,gen8-gmu")||of_is_compatible(&dev->of,"qcom,gmu")||
-		of_is_compatible(&dev->of,"qcom,gpu-gmu"))
+		of_is_compatible(&dev->of,"qcom,gpu-gmu")||of_is_compatible(&dev->of,"qcom,adreno-gmu"))
 		return adreno_dt_gmu_check(&dev->of);
 	return 0;
 }
@@ -263,12 +265,15 @@ static int gmu_remove(device*dev){
 	return 0;
 }
 static const of_match gpu_match[]={
+	{"qcom,adreno",NULL},
 	{"qcom,adreno-630.1",NULL},{"qcom,adreno-630.2",NULL},
+	{"qcom,adreno-690.0",NULL},
 	{"qcom,adreno-44050001",NULL},{"qcom,adreno-gpu-gen8-0-1",NULL},
 	{"qcom,kgsl-3d0",NULL},{NULL,NULL},
 };
 static const of_match gmu_match[]={
 	{"qcom,adreno-gmu",NULL},{"qcom,gmu",NULL},{"qcom,gpu-gmu",NULL},
+	{"qcom,adreno-gmu-690.0",NULL},
 	{"qcom,adreno-gmu-830.1",NULL},{"qcom,gen8-gmu",NULL},{NULL,NULL},
 };
 static driver gpu_driver={

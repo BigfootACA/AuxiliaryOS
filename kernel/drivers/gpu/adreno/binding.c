@@ -38,11 +38,14 @@ int adreno_dt_parse(of_node*node,adreno_dt_binding*out){
 		of_is_compatible(node,"qcom,adreno-gpu-gen8-0-1");
 	if(binding.downstream){
 		if(of_read_u32(node,"qcom,chipid",&chipid))return ENODEV;
-	}else if(of_is_compatible(node,"qcom,adreno-44050001"))chipid=0x44050001U;
-	else if(of_is_compatible(node,"qcom,adreno-630.1"))chipid=0x06030001U;
-	else if(of_is_compatible(node,"qcom,adreno-630.2"))chipid=0x06030002U;
-	else return ENODEV;
-	if(!(binding.info=adreno_info_lookup(chipid))||!binding.info->backend)return ENODEV;
+		binding.info=adreno_info_lookup(chipid);
+	}else{
+		fdt tree=of_node_get_fdt(node);
+		int count=fdt_stringlist_count(tree,node->node,"compatible");
+		for(int i=0;i<count&&!binding.info;i++)
+			binding.info=adreno_info_match(fdt_stringlist_get(tree,node->node,"compatible",i,NULL));
+	}
+	if(!binding.info||!binding.info->backend)return ENODEV;
 	const adreno_binding_info*layout=binding.info->binding;
 	if(!layout)return ENODEV;
 	if(of_read_bool(node,"qcom,gmu")){
@@ -61,7 +64,9 @@ int adreno_dt_parse(of_node*node,adreno_dt_binding*out){
 	if((error=region(node,"kgsl_3d0_reg_memory",&binding.gpu_regs))||
 		(error=region(&binding.gmu,binding.legacy?"kgsl_gmu_reg":"gmu",&binding.gmu_regs)))return error;
 	if(binding.gpu_regs.size<layout->gpu_size||binding.gmu_regs.size<layout->gmu_size)return ERANGE;
-	if(binding.downstream&&layout->downstream_rscc){
+	if(layout->separate_rscc){
+		if((error=region(&binding.gmu,"rscc",&binding.rscc)))return error;
+	}else if(binding.downstream&&layout->downstream_rscc){
 		if((error=region(node,"rscc",&binding.rscc)))return error;
 	}else{
 		binding.rscc=(adreno_dt_region){binding.gmu_regs.address+layout->rscc_offset,0x1000U};
@@ -74,10 +79,14 @@ int adreno_dt_parse(of_node*node,adreno_dt_binding*out){
 				layout->legacy_pdc_seq_offset>combined.size-0x10000U)return ERANGE;
 			binding.pdc=(adreno_dt_region){combined.address+layout->legacy_pdc_offset,0x10000U};
 			binding.pdc_seq=(adreno_dt_region){combined.address+layout->legacy_pdc_seq_offset,0x10000U};
-		}else if((error=region(&binding.gmu,"gmu_pdc",&binding.pdc))||
-			(error=region(&binding.gmu,"gmu_pdc_seq",&binding.pdc_seq)))return error;
+		}else{
+			if((error=region(&binding.gmu,"gmu_pdc",&binding.pdc)))return error;
+			if(!layout->pdc_in_aop&&
+				(error=region(&binding.gmu,"gmu_pdc_seq",&binding.pdc_seq)))return error;
+		}
 	}
-	if(binding.rscc.size<0x1000U||binding.rscc.address<binding.gpu_regs.address||
+	if(binding.rscc.size<MAX(0x1000U,layout->rscc_size)||
+		(layout->pdc&&binding.pdc.size<0x4524U)||binding.rscc.address<binding.gpu_regs.address||
 		binding.rscc.address-binding.gpu_regs.address>UINT32_MAX||
 		binding.gmu_regs.address<binding.gpu_regs.address||
 		binding.gmu_regs.address-binding.gpu_regs.address>UINT32_MAX)return ERANGE;
@@ -117,6 +126,22 @@ int adreno_dt_gmu_check(of_node*node){
 	int error;
 	error=unique(node,"qcom,adreno-gpu-gen8-0-1",&gpu);
 	if(error==ENOENT)error=unique(node,"qcom,kgsl-3d0",&gpu);
+	if(error==ENOENT){
+		fdt tree=of_node_get_fdt(node);
+		int found=-1;
+		for(int offset=fdt_next_node(tree,-1,NULL);offset>=0;offset=fdt_next_node(tree,offset,NULL)){
+			of_node candidate={.fdt=node->fdt,.node=offset};
+			of_phandle_args args;
+			if(!of_is_enabled(&candidate)||
+				of_parse_phandle_with_fixed_args(&candidate,"qcom,gmu",0,0,&args)||
+				args.node.node!=node->node)continue;
+			if(found>=0)return EINVAL;
+			found=offset;
+		}
+		if(found<0)return ENOENT;
+		gpu=(of_node){.fdt=node->fdt,.node=found};
+		error=0;
+	}
 	if(error)return error;
 	if((error=adreno_dt_parse(&gpu,&binding)))return error;
 	return binding.gmu.node==node->node?0:ENODEV;

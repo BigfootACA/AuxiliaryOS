@@ -13,9 +13,12 @@
 #define A6_GMU_MX_VOTE 0x1cbfaU
 
 extern const adreno_backend adreno_gen6_backend;
+extern const adreno_backend adreno_gen6_block_backend;
 extern const adreno_platform_ops adreno_gen6_platform_ops;
 extern int adreno_gen6_gmu_start(adreno_exec*exec);
 extern int adreno_gen6_gmu_stop(adreno_exec*exec,bool force);
+extern int adreno_gen6_block_gmu_start(adreno_exec*exec);
+extern int adreno_gen6_block_gmu_stop(adreno_exec*exec,bool force);
 extern int adreno_gen6_oob(adreno_exec*exec,bool on);
 extern int adreno_gen6_active(adreno_exec*exec,bool active);
 extern bool adreno_gen6_gmu_irq(adreno_exec*exec,bool hfi);

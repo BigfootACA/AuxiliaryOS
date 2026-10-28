@@ -40,8 +40,9 @@ int adreno_gen6_2d_emit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,
 	*count=0;
 	if((error=adreno_2d_validate(op)))return error;
 	bool fill=op->opcode==ADRENO_2D_FILL;
-	if(op->dst.iova+op->dst.size>UINT64_C(0x100000000)||
-		(!fill&&op->src.iova+op->src.size>UINT64_C(0x100000000)))return ERANGE;
+	uint64_t limit=exec->config->info->iova_max;
+	if(op->dst.iova+op->dst.size-1U>limit||
+		(!fill&&op->src.iova+op->src.size-1U>limit))return ERANGE;
 	uint32_t format=op->dst.format==ADRENO_2D_RGBA8888?0x30U:0xeU;
 	uint32_t control=(15U<<20)|(fill?BIT(7):0U)|(format<<8);
 	setup(&out,exec->config->memstore.iova+16U,exec->config->info->ccu_cntl);
