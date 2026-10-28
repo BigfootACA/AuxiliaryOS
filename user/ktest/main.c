@@ -8747,15 +8747,18 @@ static void test_toolbox_tail_follow(void){
 	static const char script[]=
 		"rm -rf /tmp/tbox-tail; mkdir -p /tmp/tbox-tail || exit 1; "
 		"printf old > /tmp/tbox-tail/log || exit 2; "
-		"/bin/sleep 1 & usleep 10000; "
-		"pidof sleep --single > /tmp/tbox-tail/pid || exit 3; "
-		"read writer < /tmp/tbox-tail/pid || exit 3; "
-		"(usleep 500000; printf appended >> /tmp/tbox-tail/log) & "
-		"tail -n0 -f --pid=$writer -s .001 /tmp/tbox-tail/log "
+		"tail -n0 /tmp/tbox-tail/log > /tmp/tbox-tail/empty || exit 3; "
+		"[ ! -s /tmp/tbox-tail/empty ] || exit 4; "
+		"(usleep 500000; printf appended >> /tmp/tbox-tail/log; usleep 500000) & "
+		"writer=$!; "
+		"tail -n+1 -f --pid=$writer -s .001 /tmp/tbox-tail/log "
 		"> /tmp/tbox-tail/follow || exit 3; "
 		"wait 2>/dev/null; :; "
-		"printf appended > /tmp/tbox-tail/follow.expected; "
-		"cmp -s /tmp/tbox-tail/follow /tmp/tbox-tail/follow.expected || exit 4; "
+		"printf oldappended > /tmp/tbox-tail/follow.expected; "
+		"cmp -s /tmp/tbox-tail/follow /tmp/tbox-tail/follow.expected || { "
+		"echo tail-follow-mismatch writer=$writer; "
+		"wc -c /tmp/tbox-tail/log /tmp/tbox-tail/follow; "
+		"cat /tmp/tbox-tail/follow; echo; ps; exit 4; }; "
 		"tail --pid=$$ -n0 /tmp/tbox-tail/log >/dev/null 2>/tmp/tbox-tail/warning || exit 5; "
 		"grep -F 'PID ignored' /tmp/tbox-tail/warning >/dev/null || exit 6; "
 		"tail -f --pid=bad /tmp/tbox-tail/log >/dev/null 2>&1; [ $? -eq 1 ] || exit 7; "
@@ -11651,6 +11654,8 @@ int main(int argc,char**argv){
 			{"toolbox-copy",test_toolbox_copy_safety},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
 			{"toolbox-help",test_toolbox_help},
+			{"toolbox-tail",test_toolbox_tail_follow},
+			{"toolbox-getty",test_toolbox_getty_options},
 			{"shell-cmdsubst",test_shell_cmdsubst},
 			{"rofs",test_readonly_filesystems},
 		};
