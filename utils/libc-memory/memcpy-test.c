@@ -7,10 +7,34 @@
 #include<stdlib.h>
 #include<string.h>
 #include<time.h>
+#include<signal.h>
+#include<setjmp.h>
 
 extern void*__memcpy_fallback(void*dst,const void*src,size_t size);
+#ifdef MEMCPY_ORIGINAL
+extern void*__memcpy_original(void*dst,const void*src,size_t size);
+#endif
 
 static unsigned failed;
+static sigjmp_buf recovery;
+static volatile uintptr_t fault_address;
+static volatile sig_atomic_t fault_signal;
+
+static void fault_handler(int signal,siginfo_t*info,void*context){
+	(void)context;
+	fault_address=(uintptr_t)info->si_addr;
+	fault_signal=signal;
+	siglongjmp(recovery,1);
+}
+
+static int fault_copy(
+	void*(*copy)(void*,const void*,size_t),void*dst,const void*src,size_t size
+){
+	fault_signal=0;
+	fault_address=0;
+	if(!sigsetjmp(recovery,1))copy(dst,src,size);
+	return fault_signal;
+}
 
 static void check(int condition,const char*message){
 	if(condition)return;
@@ -64,6 +88,69 @@ static void boundary_tests(void){
 	munmap(dst,page*3);
 }
 
+static void legacy_overlap_tests(void){
+#ifdef MEMCPY_ORIGINAL
+	unsigned char actual[512],expected[512];
+	/* Overlap has no memcpy guarantee; preserve the fallback's legacy result. */
+	for(size_t src=0;src<32;src++)for(size_t dst=0;dst<32;dst++)
+	for(size_t size=0;size<=256;size++){
+		for(size_t i=0;i<sizeof(actual);i++)actual[i]=expected[i]=(unsigned char)(i*37U);
+		__memcpy_original(expected+dst,expected+src,size);
+		__memcpy_fallback(actual+dst,actual+src,size);
+		check(!memcmp(actual,expected,sizeof(actual)),
+			"legacy same-address and overlap results match the original fallback");
+	}
+#endif
+}
+
+static void fault_tests(void){
+	size_t page=(size_t)sysconf(_SC_PAGESIZE);
+	unsigned char*src=mmap(NULL,page*2,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	unsigned char*dst=mmap(NULL,page*2,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	struct sigaction action={.sa_sigaction=fault_handler,.sa_flags=SA_SIGINFO},old;
+#ifdef MEMCPY_ORIGINAL
+	unsigned char expected[256];
+#endif
+	if(src==MAP_FAILED||dst==MAP_FAILED||
+		mprotect(src,page,PROT_READ|PROT_WRITE)||
+		mprotect(dst,page,PROT_READ|PROT_WRITE))exit(2);
+	memset(src,0x93,page);
+	if(sigemptyset(&action.sa_mask)||sigaction(SIGSEGV,&action,&old))exit(2);
+	for(size_t available=0;available<=96;available++)
+	for(size_t offset=0;offset<32;offset++){
+		size_t size=available+1;
+		memset(dst,0x5a,page);
+		check(fault_copy(__memcpy_fallback,dst+offset,src+page-available,size)==SIGSEGV&&
+			fault_address>=(uintptr_t)(src+page)&&fault_address<(uintptr_t)(src+page*2),
+			"bad source faults only in its guard and recovers through sigaction");
+#ifdef MEMCPY_ORIGINAL
+		memcpy(expected,dst+offset,sizeof(expected));
+		memset(dst,0x5a,page);
+		check(fault_copy(__memcpy_original,dst+offset,src+page-available,size)==SIGSEGV&&
+			!memcmp(expected,dst+offset,sizeof(expected)),
+			"source-fault partial copies match the original fallback");
+#endif
+		memset(dst,0x5a,page);
+		check(fault_copy(__memcpy_fallback,dst+page-available,src+offset,size)==SIGSEGV&&
+			fault_address>=(uintptr_t)(dst+page)&&fault_address<(uintptr_t)(dst+page*2),
+			"bad destination faults only in its guard and recovers through sigaction");
+#ifdef MEMCPY_ORIGINAL
+		memcpy(expected,dst+page-sizeof(expected),sizeof(expected));
+		memset(dst,0x5a,page);
+		check(fault_copy(__memcpy_original,dst+page-available,src+offset,size)==SIGSEGV&&
+			!memcmp(expected,dst+page-sizeof(expected),sizeof(expected)),
+			"destination-fault partial copies match the original fallback");
+#endif
+	}
+	if(mprotect(src,page,PROT_READ))exit(2);
+	check(fault_copy(__memcpy_fallback,src,dst,32)==SIGSEGV&&
+		fault_address>=(uintptr_t)src&&fault_address<(uintptr_t)(src+page),
+		"a read-only destination faults without writing");
+	if(sigaction(SIGSEGV,&old,NULL))exit(2);
+	munmap(src,page*2);
+	munmap(dst,page*2);
+}
+
 static uint64_t ticks(void){
 	struct timespec now;
 	if(clock_gettime(CLOCK_MONOTONIC,&now))exit(2);
@@ -93,6 +180,8 @@ static void benchmark(void){
 int main(void){
 	alignment_tests();
 	boundary_tests();
+	legacy_overlap_tests();
+	fault_tests();
 	benchmark();
 	printf("memcpy: %u failed\n",failed);
 	return failed?1:0;
