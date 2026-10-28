@@ -411,6 +411,21 @@ static void qmp_hawi_profile(unsigned*passed,unsigned*failed){
 		offs->tx==0x1000&&offs->rx==0x1200&&offs->tx2==0x1800,
 		"matches the upstream Gen3x2 layout");
 	qmp_test_free();
+	cfg=&hawi_qmp_gen4x1_pciephy_cfg;
+	offs=cfg->offsets;
+	if(qmp_test_build(1,false)){check(false,"builds the Gen4x1 fixture");qmp_test_free();return;}
+	parent=(qmp_pcie_region){.base=qmp_test_state.mem,.length=0x2000};
+	qmp->cfg=cfg;
+	check(qmp_pcie_subregion(&parent,offs->serdes,&qmp->serdes)==0&&
+		qmp_pcie_subregion(&parent,offs->pcs,&qmp->pcs)==0&&
+		qmp_pcie_subregion(&parent,offs->pcs_misc,&qmp->pcs_misc)==0&&
+		qmp_pcie_subregion(&parent,offs->tx,&qmp->tx)==0,
+		"decodes the Gen4x1 regions in 0x2000");
+	check(qmp_pcie_validate(qmp)==0,"validates all Gen4x1 tables");
+	check(cfg->lanes==1&&offs->tx==0&&!offs->rx&&offs->serdes==0x1000&&
+		offs->pcs==0x1400&&offs->pcs_misc==0x1800,
+		"accepts TX and RX sharing the Gen4x1 register block");
+	qmp_test_free();
 	#undef check
 }
 

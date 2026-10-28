@@ -7,6 +7,7 @@ static const of_match qmp_pcie_of_match_table[]={
 	{"qcom,glymur-qmp-gen4x2-pcie-phy",&glymur_qmp_gen4x2_pciephy_cfg},
 	{"qcom,glymur-qmp-gen5x4-pcie-phy",&glymur_qmp_gen5x4_pciephy_cfg},
 	{"qcom,hawi-qmp-gen3x2-pcie-phy",&hawi_qmp_gen3x2_pciephy_cfg},
+	{"qcom,hawi-qmp-gen4x1-pcie-phy",&hawi_qmp_gen4x1_pciephy_cfg},
 	{"qcom,ipq6018-qmp-pcie-phy",&ipq6018_pciephy_cfg},
 	{"qcom,ipq8074-qmp-gen3-pcie-phy",&ipq8074_pciephy_gen3_cfg},
 	{"qcom,ipq8074-qmp-pcie-phy",&ipq8074_pciephy_cfg},
