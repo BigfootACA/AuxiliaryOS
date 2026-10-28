@@ -25,6 +25,27 @@ typedef enum mmc_signal_voltage{
 	MMC_SIGNAL_VOLTAGE_120,
 }mmc_signal_voltage;
 
+typedef enum mmc_card_type{
+	MMC_CARD_TYPE_UNKNOWN,
+	MMC_CARD_TYPE_SD,
+	MMC_CARD_TYPE_MMC,
+}mmc_card_type;
+
+/* R1 card status bits used by the command helpers. */
+#define MMC_STATUS_SWITCH_ERROR BIT(7)
+#define MMC_STATUS_READY_FOR_DATA BIT(8)
+#define MMC_STATUS_READY_STATE 4U
+#define MMC_STATUS_CURRENT_STATE(status) (((status)>>9)&0xfU)
+/* CMD1 becomes ready when the card reports power-up complete. */
+#define MMC_OCR_CARD_BUSY BIT(31)
+#define MMC_OCR_SECTOR_MODE BIT(30)
+#define MMC_OCR_VDD_MASK 0x00ff8000U
+#define MMC_DEFAULT_RCA 1U
+#define MMC_IDENTIFY_CLOCK 400000U
+#define MMC_CSD_STRUCTURE_EXT 3U
+#define MMC_EXT_CSD_SIZE 512U
+#define MMC_SECTOR_MODE_SECTORS (2ULL*1024U*1024U*1024U/512U)
+
 #define MMC_DATA_READ  BIT(0)
 #define MMC_DATA_WRITE BIT(1)
 #define MMC_RSP_PRESENT BIT(0)
@@ -114,6 +135,15 @@ struct mmc_card{
 	uint64_t capacity;
 	unsigned block_size;
 	uint32_t rca;
+	uint32_t ocr;
+	uint32_t raw_csd[4];
+	uint32_t raw_cid[4];
+	uint8_t*ext_csd;
+	uint64_t csd_capacity;
+	unsigned csd_structure;
+	unsigned ext_csd_rev;
+	unsigned card_type_bits;
+	mmc_card_type type;
 	bool read_only;
 	bool byte_addressed;
 	void*priv;
@@ -133,6 +163,21 @@ extern int mmc_release_sdio_irq(mmc_host*host,mmc_sdio_irq_handler handler,void*
 extern void mmc_signal_sdio_irq(mmc_host*host);
 extern mmc_card*mmc_alloc_card(mmc_host*host);
 extern void mmc_free_card(mmc_card*card);
+extern int mmc_wait_for_req(mmc_host*host,mmc_request*mrq);
+extern int mmc_send_cmd(mmc_host*host,mmc_command*cmd,mmc_data*data);
+extern int mmc_go_idle(mmc_host*host);
+extern int mmc_send_op_cond(mmc_host*host,uint32_t ocr,uint32_t*rocr);
+extern int mmc_all_send_cid(mmc_host*host,uint32_t*cid);
+extern int mmc_set_relative_addr(mmc_card*card);
+extern int mmc_send_csd(mmc_card*card,uint32_t*csd);
+extern int mmc_select_card(mmc_card*card);
+extern int mmc_deselect_cards(mmc_host*host);
+extern int mmc_send_status(mmc_card*card,uint32_t*status);
+extern int mmc_send_ext_csd(mmc_card*card,uint8_t*ext_csd);
+extern int mmc_switch(mmc_card*card,uint8_t index,uint8_t value,uint32_t timeout_ms,bool r1b);
+extern int mmc_poll_for_busy(mmc_card*card,uint32_t timeout_ms);
+extern int mmc_mmc_identify(mmc_card*card);
+extern int mmc_mmc_init(mmc_host*host);
 extern int mmc_read_blocks(mmc_card*card,uint64_t start,unsigned blocks,void*buf);
 extern int mmc_write_blocks(mmc_card*card,uint64_t start,unsigned blocks,const void*buf);
 extern int mmc_sd_attach(mmc_host*host);

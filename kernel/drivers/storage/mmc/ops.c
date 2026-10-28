@@ -1,0 +1,188 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Synchronous MMC command helpers shared by card types. */
+#define TAG "mmc-ops"
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<string.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/storage/mmc.h>
+#include<kernel/task/sync.h>
+#include<kernel/time/timer.h>
+
+#define MMC_OP_COND_TIMEOUT_MS 1000U
+#define MMC_OP_COND_INTERVAL_US 1000U
+#define MMC_OP_COND_SPINS 1000000U
+#define MMC_SWITCH_ACCESS_WRITE_BYTE 3U
+
+typedef struct mmc_sync_request{
+	completion done;
+}mmc_sync_request;
+
+static void mmc_sync_done(mmc_request*request){
+	complete(request->private);
+}
+
+int mmc_wait_for_req(mmc_host*host,mmc_request*request){
+	mmc_sync_request sync;
+	mmc_request local;
+	int r;
+	if(unlikely(!host||!request||!request->cmd))return EINVAL;
+	local=*request;
+	local.done=mmc_sync_done;
+	local.private=&sync;
+	completion_init(&sync.done,"mmc-cmd");
+	if((r=mmc_submit_request(host,&local)))return r;
+	wait_for_completion(&sync.done);
+	if(request->cmd->error)return request->cmd->error;
+	if(request->data&&request->data->error)return request->data->error;
+	if(request->stop&&request->stop->error)return request->stop->error;
+	return 0;
+}
+
+int mmc_send_cmd(mmc_host*host,mmc_command*cmd,mmc_data*data){
+	mmc_request request={.cmd=cmd,.data=data};
+	return mmc_wait_for_req(host,&request);
+}
+
+int mmc_go_idle(mmc_host*host){
+	mmc_command cmd={.opcode=0,.arg=0,.flags=0};
+	int r;
+	if(unlikely(!host))return EINVAL;
+	/* CMD0 is a broadcast: no card is addressed yet. */
+	r=mmc_send_cmd(host,&cmd,NULL);
+	usleep(1000);
+	return r;
+}
+
+int mmc_send_op_cond(mmc_host*host,uint32_t ocr,uint32_t*rocr){
+	mmc_command cmd={.opcode=1,.arg=ocr,.flags=MMC_RSP_PRESENT};
+	uint64_t deadline=timer_is_initialized()?
+		timer_read_milliseconds()+MMC_OP_COND_TIMEOUT_MS:0;
+	unsigned spins=MMC_OP_COND_SPINS;
+	int r;
+	if(unlikely(!host))return EINVAL;
+	for(;;){
+		cmd.resp[0]=0,cmd.error=0;
+		if((r=mmc_send_cmd(host,&cmd,NULL)))return r;
+		if(cmd.resp[0]&MMC_OCR_CARD_BUSY)break;
+		/* eMMC spec 6.4.3 wants CMD1 resent while the card is idle. */
+		if((deadline&&timer_read_milliseconds()>=deadline)||
+		   (!deadline&&!spins--))return ETIMEDOUT;
+		usleep(MMC_OP_COND_INTERVAL_US);
+	}
+	if(rocr)*rocr=cmd.resp[0];
+	return 0;
+}
+
+int mmc_all_send_cid(mmc_host*host,uint32_t*cid){
+	mmc_command cmd={
+		.opcode=2,.arg=0,
+		.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_136,
+	};
+	int r;
+	if(unlikely(!host))return EINVAL;
+	if((r=mmc_send_cmd(host,&cmd,NULL)))return r;
+	if(cid)memcpy(cid,cmd.resp,sizeof(cmd.resp));
+	return 0;
+}
+
+int mmc_set_relative_addr(mmc_card*card){
+	mmc_command cmd;
+	if(unlikely(!card||!card->host))return EINVAL;
+	memzero(&cmd,sizeof(cmd));
+	cmd.opcode=3,cmd.arg=card->rca<<16;
+	cmd.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE;
+	return mmc_send_cmd(card->host,&cmd,NULL);
+}
+
+int mmc_send_csd(mmc_card*card,uint32_t*csd){
+	mmc_command cmd;
+	int r;
+	if(unlikely(!card||!card->host||!csd))return EINVAL;
+	memzero(&cmd,sizeof(cmd));
+	cmd.opcode=9,cmd.arg=card->rca<<16;
+	cmd.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_136;
+	if((r=mmc_send_cmd(card->host,&cmd,NULL)))return r;
+	memcpy(csd,cmd.resp,sizeof(cmd.resp));
+	return 0;
+}
+
+int mmc_select_card(mmc_card*card){
+	mmc_command cmd;
+	if(unlikely(!card||!card->host))return EINVAL;
+	memzero(&cmd,sizeof(cmd));
+	cmd.opcode=7,cmd.arg=card->rca<<16;
+	cmd.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE;
+	return mmc_send_cmd(card->host,&cmd,NULL);
+}
+
+int mmc_deselect_cards(mmc_host*host){
+	mmc_command cmd={.opcode=7,.arg=0,.flags=MMC_RSP_PRESENT};
+	if(unlikely(!host))return EINVAL;
+	return mmc_send_cmd(host,&cmd,NULL);
+}
+
+int mmc_send_status(mmc_card*card,uint32_t*status){
+	mmc_command cmd;
+	int r;
+	if(unlikely(!card||!card->host))return EINVAL;
+	memzero(&cmd,sizeof(cmd));
+	cmd.opcode=13,cmd.arg=card->rca<<16;
+	cmd.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE;
+	if((r=mmc_send_cmd(card->host,&cmd,NULL)))return r;
+	if(status)*status=cmd.resp[0];
+	return 0;
+}
+
+/* CMD8 carries a 512-byte EXT_CSD block on eMMC instead of an R7 reply. */
+int mmc_send_ext_csd(mmc_card*card,uint8_t*ext_csd){
+	mmc_command cmd;
+	mmc_data data;
+	if(unlikely(!card||!card->host||!ext_csd))return EINVAL;
+	memzero(&cmd,sizeof(cmd));
+	cmd.opcode=8,cmd.arg=0;
+	cmd.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE;
+	data=(mmc_data){
+		.buf=ext_csd,
+		.blocks=1,
+		.blksz=MMC_EXT_CSD_SIZE,
+		.flags=MMC_DATA_READ,
+	};
+	return mmc_send_cmd(card->host,&cmd,&data);
+}
+
+int mmc_poll_for_busy(mmc_card*card,uint32_t timeout_ms){
+	uint64_t deadline=timer_is_initialized()?
+		timer_read_milliseconds()+timeout_ms:0;
+	unsigned spins=MMC_OP_COND_SPINS;
+	uint32_t status;
+	int r;
+	if(unlikely(!card||!timeout_ms))return EINVAL;
+	for(;;){
+		if((r=mmc_send_status(card,&status)))return r;
+		if(status&MMC_STATUS_SWITCH_ERROR)return EBADMSG;
+		if(status&MMC_STATUS_READY_FOR_DATA)return 0;
+		if((deadline&&timer_read_milliseconds()>=deadline)||
+		   (!deadline&&!spins--))return ETIMEDOUT;
+		usleep(MMC_OP_COND_INTERVAL_US);
+	}
+}
+
+int mmc_switch(mmc_card*card,uint8_t index,uint8_t value,uint32_t timeout_ms,bool r1b){
+	mmc_command cmd;
+	int r;
+	if(unlikely(!card||!card->host))return EINVAL;
+	memzero(&cmd,sizeof(cmd));
+	cmd.opcode=6;
+	cmd.arg=(MMC_SWITCH_ACCESS_WRITE_BYTE<<24)|
+		((uint32_t)index<<16)|((uint32_t)value<<8);
+	cmd.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE;
+	if(r1b)cmd.flags|=MMC_RSP_BUSY;
+	if((r=mmc_send_cmd(card->host,&cmd,NULL)))return r;
+	if(!r1b)return 0;
+	return mmc_poll_for_busy(card,timeout_ms);
+}

@@ -157,6 +157,7 @@ int mmc_sd_attach(mmc_host*host){
 	if(!present)return ENOMEDIUM;
 	if(present!=1)return present;
 	if(!(card=mmc_alloc_card(host)))return errno?:ENOMEM;
+	card->type=MMC_CARD_TYPE_SD;
 	if(!(sd=zalloc(sizeof(*sd)))){mmc_free_card(card);return ENOMEM;}
 	sd->card=card,card->priv=sd;
 	if((r=sd_identify(card))!=0)goto fail;

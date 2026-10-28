@@ -416,5 +416,6 @@ void mmc_free_card(mmc_card*card){
 		if(host->card==card)host->card=NULL;
 		spinlock_unlock(&host->lock);
 	}
+	free(card->ext_csd);
 	free(card);
 }
