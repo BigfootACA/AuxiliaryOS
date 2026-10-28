@@ -405,6 +405,67 @@ static void test_present_observer_lifetime(void){
 		"poll stops without using a window destroyed by its present observer");
 }
 
+static void test_present_timeouts(void){
+	present_observer_test state={0};
+	aux_lv_window*window;
+	lv_obj_t*screen;
+	unsigned attempts,completed;
+	int result=0,error=0;
+	bool recovered=true;
+
+	mock_reset();
+	window=present_observer_window(&state,true);
+	check(window!=NULL,"a window for presentation recovery is created");
+	if(!window)return;
+	mock.fail_method="Present";
+	mock.fail_errno=ETIMEDOUT;
+	check(aux_lv_window_present_full(window)==0&&aux_lv_window_alive(window)&&!state.calls,
+		"an initial full presentation timeout leaves the window alive without a completion");
+	check(aux_lv_window_poll(window,0)==0&&state.calls==1&&mock.last_present_full,
+		"poll retries the initial timed-out frame with a full upload");
+	screen=aux_lv_window_screen(window);
+	for(unsigned index=0;index<16;index++){
+		lv_obj_invalidate(screen);
+		lv_refr_now(lv_obj_get_display(screen));
+		completed=state.calls;
+		mock.fail_method="Present";
+		mock.fail_errno=ETIMEDOUT;
+		if(aux_lv_window_poll(window,0)!=0||state.calls!=completed)recovered=false;
+		if(aux_lv_window_poll(window,0)!=0||state.calls!=completed+1||
+			!mock.last_present_full)recovered=false;
+	}
+	check(recovered&&aux_lv_window_alive(window),
+		"isolated Present timeouts recover and successful frames reset the failure streak");
+	lv_obj_invalidate(screen);
+	lv_refr_now(lv_obj_get_display(screen));
+	mock.fail_method="Present";
+	mock.fail_errno=ENODEV;
+	errno=0;
+	result=aux_lv_window_poll(window,0);
+	check(result<0&&errno==ENODEV,"a missing display remains an immediate fatal presentation error");
+	aux_lv_window_destroy(window);
+
+	mock_reset();
+	state=(present_observer_test){0};
+	window=present_observer_window(&state,false);
+	check(window!=NULL,"a window for persistent presentation failure is created");
+	if(!window)return;
+	for(attempts=0;attempts<32;attempts++){
+		mock.fail_method="Present";
+		mock.fail_errno=ETIMEDOUT;
+		errno=0;
+		result=aux_lv_window_poll(window,0);
+		error=errno;
+		if(result<0)break;
+		mock.fail_method="Present";
+		mock.fail_errno=EAGAIN;
+		check(aux_lv_window_poll(window,0)==0,"a busy mapping defers the retained frame");
+	}
+	check(attempts>0&&attempts<32&&result<0&&error==ETIMEDOUT&&!state.calls,
+		"persistent Present timeouts stop within a bound despite intervening deferrals");
+	aux_lv_window_destroy(window);
+}
+
 static void dispatch_window_key(aux_lv_window*window,uint16_t code,int32_t value){
 	/* As the kernel seat does: Caps Lock presses toggle the lock state every key carries. */
 	static uint32_t locks;
@@ -1177,6 +1238,7 @@ int main(int argc,char**argv){
 	test_modal_transient_window();
 	test_accessibility_bridge();
 	test_present_observer_lifetime();
+	test_present_timeouts();
 	if(failures){
 		printf("%u lvgl selftest failure(s)\n",failures);
 		return 1;

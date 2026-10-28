@@ -8,6 +8,7 @@
 #include"lvgl-accessibility.h"
 #include"lvgl-gfx2d.h"
 #include<errno.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<time.h>
@@ -19,6 +20,8 @@
 #define AUX_LV_WHEEL_STEP 32
 #define AUX_LV_WHEEL_HI_RES_UNITS 120
 #define AUX_LV_CONFIGURE_RETRIES 4U
+#define AUX_LV_PRESENT_TIMEOUT_LIMIT 8U
+#define AUX_LV_PRESENT_LOG_MS 1000U
 /* The longest a live window sleeps with no LVGL timer due; input and the caller's timeout cut it short. */
 #define AUX_LV_IDLE_WAIT_MS 1000U
 
@@ -86,6 +89,8 @@ struct aux_lv_window{
 	bool caps_lock;
 	bool alive;
 	bool needs_present;
+	unsigned present_timeouts;
+	uint64_t present_timeout_log_at;
 	bool skip_flush_damage;
 	bool partial_flush;
 	bool transparent;
@@ -844,6 +849,26 @@ static void aux_lv_window_sync_accessibility(aux_lv_window*window){
 	errno=saved;
 }
 
+static int aux_lv_window_present_error(aux_lv_window*window){
+	struct timespec now={0};
+	uint64_t milliseconds;
+	int saved=errno;
+	if(saved==EAGAIN)return 0;
+	if(saved!=ETIMEDOUT)return -1;
+	window->needs_present=true;
+	if(window->present_timeouts<AUX_LV_PRESENT_TIMEOUT_LIMIT)window->present_timeouts++;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	milliseconds=(uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+	if(milliseconds>=window->present_timeout_log_at||
+		window->present_timeouts==AUX_LV_PRESENT_TIMEOUT_LIMIT){
+		fprintf(stderr,"lvgl-window: window %u Present timed out (%u/%u)\n",
+			window->window_id,window->present_timeouts,AUX_LV_PRESENT_TIMEOUT_LIMIT);
+		window->present_timeout_log_at=milliseconds+AUX_LV_PRESENT_LOG_MS;
+	}
+	errno=saved;
+	return window->present_timeouts<AUX_LV_PRESENT_TIMEOUT_LIMIT?0:-1;
+}
+
 int aux_lv_window_present(aux_lv_window*window){
 	uint64_t frame=0;
 	int result=0;
@@ -852,10 +877,10 @@ int aux_lv_window_present(aux_lv_window*window){
 		aux_lv_window_sync_accessibility(window);
 		return 0;
 	}
-	if(gui_window_client_present(&window->client,false,0,&frame)<0){
-		if(errno==EAGAIN)return 0;
-		return -1;
-	}
+	/* A failed scanout may have consumed its damage; upload the retained frame again. */
+	if(gui_window_client_present(&window->client,window->present_timeouts!=0,0,&frame)<0)
+		return aux_lv_window_present_error(window);
+	window->present_timeouts=0;
 	window->needs_present=false;
 	/* Publish this frame first, so the callback sees a current accessible tree. */
 	aux_lv_accessibility_invalidate(window->accessibility);
@@ -873,10 +898,9 @@ int aux_lv_window_present_full(aux_lv_window*window){
 	uint64_t frame=0;
 	int result=0;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
-	if(gui_window_client_present(&window->client,true,0,&frame)<0){
-		if(errno==EAGAIN)return 0;
-		return -1;
-	}
+	if(gui_window_client_present(&window->client,true,0,&frame)<0)
+		return aux_lv_window_present_error(window);
+	window->present_timeouts=0;
 	window->needs_present=false;
 	aux_lv_accessibility_invalidate(window->accessibility);
 	aux_lv_window_sync_accessibility(window);
