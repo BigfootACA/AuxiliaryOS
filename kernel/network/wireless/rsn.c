@@ -13,7 +13,7 @@ struct cfg80211_rsn{
 	enum rsn_phase phase;
 	enum rsn_security security;
 	bool enabled,raw_pmk,h2e,mfp,reconnect,have_replay,have_m1;
-	unsigned attempts,tokens;
+	unsigned attempts,tokens,auth_logged;
 	int error,disconnect_error;
 	uint8_t ssid[32],credential[255],pmk[32],pmkid[16],ptk[48];
 	size_t ssid_len,credential_len;
@@ -311,6 +311,8 @@ bool cfg80211_rsn_auth(struct wireless_dev*d,const uint8_t*frame,size_t len,uint
 	if(s->security==RSN_SAE){
 		if(len<30)return true;
 		unsigned transaction=rsn_le16(frame+26);
+		if(s->auth_logged++<8)log_info("SAE RX transaction %u body %zu counter %u status %u",
+			transaction,len-30,len>=32?rsn_le16(frame+30):0,status);
 		uint8_t output[146];size_t n=0;
 		if(transaction==1&&status==76){
 			if(len<=32||len>32+sizeof(s->token)||rsn_le16(frame+30)!=19||++s->tokens>2)r=EKEYREJECTED;
@@ -325,6 +327,7 @@ bool cfg80211_rsn_auth(struct wireless_dev*d,const uint8_t*frame,size_t len,uint
 			if(!r)r=rsn_sae_tx(d,2,output,n);
 		}else if(transaction==2){
 			r=crypto_sae_confirm(d->sae,frame+30,len-30,s->pmk);
+			if(r)log_info("SAE confirm validation failed: %s (%d)",strerror(r),r);
 			if(!r)r=crypto_sae_pmkid(d->sae,s->pmkid);
 			if(!r){
 				crypto_sae_free(d->sae);d->sae=NULL;d->state=CFG80211_AUTHENTICATED;

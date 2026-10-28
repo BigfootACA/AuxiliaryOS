@@ -16,6 +16,7 @@ struct crypto_sae{
 	crypto_algorithm hash;
 	size_t bytes,hash_len;
 	unsigned phase;
+	uint16_t peer_confirm;
 	bool ffc;
 	uint8_t commit[770],peer_commit[770],confirm[50],kck[48],pmk[32],pmkid[16];
 };
@@ -338,7 +339,7 @@ int crypto_sae_process(crypto_sae*s,const uint8_t*commit,size_t length,
 	if(!r)r=crypto_rsn_kdf(s->hash,seed,s->hash_len,"SAE KCK and PMK",context,s->bytes,keys,s->hash_len+32);
 	if(!r){
 		memcpy(s->kck,keys,s->hash_len);memcpy(s->pmk,keys+s->hash_len,32);memcpy(s->pmkid,context,16);
-		memcpy(s->peer_commit,commit,length);s->confirm[0]=1;
+		memcpy(s->peer_commit,commit,length);
 		r=sae_digest(s,s->confirm,false,s->confirm+2);
 	}
 	if(!r){s->phase=2;memcpy(out,s->confirm,*out_len=2+s->hash_len);}
@@ -350,13 +351,14 @@ int crypto_sae_process(crypto_sae*s,const uint8_t*commit,size_t length,
 
 int crypto_sae_confirm(crypto_sae*s,const uint8_t*confirm,size_t length,uint8_t pmk[32]){
 	uint8_t expected[48];
-	if(!s||s->phase!=2||!confirm||length!=2+s->hash_len||!pmk||(!confirm[0]&&!confirm[1]))return EINVAL;
+	if(!s||(s->phase!=2&&s->phase!=3)||!confirm||length!=2+s->hash_len||!pmk)return EINVAL;
+	uint16_t counter=confirm[0]|confirm[1]<<8;
+	if(s->phase==3&&counter<=s->peer_confirm)return EALREADY;
 	int r=sae_digest(s,confirm,true,expected);
 	if(!r&&!crypto_equal(expected,confirm+2,s->hash_len))r=EKEYREJECTED;
 	crypto_memzero(expected,sizeof(expected));
 	if(r)return r;
-	memcpy(pmk,s->pmk,32);s->phase=3;
-	crypto_memzero(s->kck,sizeof(s->kck));crypto_memzero(s->pmk,sizeof(s->pmk));
+	memcpy(pmk,s->pmk,32);s->phase=3;s->peer_confirm=counter;
 	mbedtls_mpi_free(&s->random);
 	return 0;
 }
@@ -400,6 +402,12 @@ int crypto_sae_known_answer(void){
 	static const uint8_t confirm[]="\x01\x00"
 		"\xe6\x32\xb0\xce\x42\xc2\x2f\x54\xb2\x66\x0b\x02\xd0\x34\xcc\xb2"
 		"\x0f\x93\x24\x65\x28\xf4\x0f\x4f\x7f\xce\x40\xfd\x83\x21\x66\xa7";
+	static const uint8_t confirm_zero[]="\x00\x00"
+		"\x4a\xf3\x70\xec\x9f\xa0\xb9\x2f\xd6\x5a\x51\xa1\x64\xbd\xb2\xd1"
+		"\x9c\x86\x14\x9f\x71\xd6\x01\x44\x88\x08\x12\x18\xec\xbe\xe8\xbd";
+	static const uint8_t confirm_max[]="\xff\xff"
+		"\x7a\x91\xd7\x80\x0c\x15\x93\x27\xf2\x0f\xe4\xe7\xdb\xa7\x24\xb8"
+		"\x2d\x9c\x39\xa4\xcd\x4a\xa3\xf9\xe4\x63\x7f\xc1\xbe\xfb\xcd\x64";
 	crypto_sae*s=crypto_sae_create(own,peer,"mekmitasdigoat",14);
 	if(!s)return errno?:ENOMEM;
 	mbedtls_mpi mask;
@@ -413,7 +421,11 @@ int crypto_sae_known_answer(void){
 	if(!r&&!crypto_equal(s->commit,local,sizeof(local)-1))r=EKEYREJECTED;
 	if(!r)r=crypto_sae_process(s,remote,sizeof(remote)-1,output,sizeof(output),&length);
 	if(!r&&!crypto_equal(s->kck,kck,32))r=EKEYREJECTED;
+	if(!r)r=crypto_sae_confirm(s,confirm_zero,sizeof(confirm_zero)-1,key);
+	if(!r&&crypto_sae_confirm(s,confirm_zero,sizeof(confirm_zero)-1,key)!=EALREADY)r=EKEYREJECTED;
 	if(!r)r=crypto_sae_confirm(s,confirm,sizeof(confirm)-1,key);
+	if(!r)r=crypto_sae_confirm(s,confirm_max,sizeof(confirm_max)-1,key);
+	if(!r&&crypto_sae_confirm(s,confirm,sizeof(confirm)-1,key)!=EALREADY)r=EKEYREJECTED;
 	if(!r)r=crypto_sae_pmkid(s,pmkid);
 	if(!r&&(!crypto_equal(key,pmk,32)||!crypto_equal(pmkid,id,16)))r=EKEYREJECTED;
 	mbedtls_mpi_free(&mask);crypto_sae_free(s);

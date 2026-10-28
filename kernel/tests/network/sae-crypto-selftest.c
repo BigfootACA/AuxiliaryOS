@@ -27,13 +27,18 @@ static void exchange(bool wrong,unsigned group,bool h2e){
 		check(crypto_sae_confirm(a,bf,bfl,az)==EKEYREJECTED&&
 			crypto_sae_confirm(b,af,afl,bz)==EKEYREJECTED,"wrong password rejects both confirms");
 	}else{
+		check(!af[0]&&!af[1]&&!bf[0]&&!bf[1],"first Confirm carries counter zero");
+		check(crypto_sae_confirm(a,bf,bfl-1,az)==EINVAL,"truncated confirm rejected");
+		bf[0]=1;
+		check(crypto_sae_confirm(a,bf,bfl,az)==EKEYREJECTED,"received counter is authenticated by the MIC");
+		bf[0]=0;
 		bf[5]^=1;
 		check(crypto_sae_confirm(a,bf,bfl,az)==EKEYREJECTED,"corrupt confirm rejected");
 		bf[5]^=1;
 		check(!crypto_sae_confirm(a,bf,bfl,az)&&!crypto_sae_confirm(b,af,afl,bz),"verify both confirms");
 		check(!memcmp(az,bz,32),"peers derive identical PMK");
 		check(!crypto_sae_pmkid(a,id1)&&!crypto_sae_pmkid(b,id2)&&!memcmp(id1,id2,16),"peers derive identical PMKID");
-		check(crypto_sae_confirm(a,bf,bfl,az)==EINVAL,"confirm replay cannot export PMK again");
+		check(crypto_sae_confirm(a,bf,bfl,az)==EALREADY,"confirm replay cannot export PMK again");
 	}
 out:
 	crypto_sae_free(a);crypto_sae_free(b);
@@ -42,7 +47,7 @@ out:
 
 static int sae_crypto_selftest(void){
 	checks=failures=0;
-	check(!crypto_sae_known_answer(),"IEEE 802.11 J.10 commit, KCK, PMK, PMKID and confirm");
+	check(!crypto_sae_known_answer(),"IEEE 802.11 J.10 keys and independent Confirm counters zero, one and 65535");
 	exchange(false,19,false);exchange(true,19,false);
 	exchange(false,19,true);exchange(true,19,true);
 	exchange(false,20,false);exchange(false,20,true);exchange(true,20,true);
