@@ -43,6 +43,16 @@ void*__memcpy_fallback(void*dest,const void*src,size_t n){
 		}
 		#endif
 		#if defined(HAVE_uint64_t)
+		if((d.n%p64)==0&&(s.n%p64)==0&&n>=4*p64){
+			do{
+				d.uint64[0]=s.uint64[0];
+				d.uint64[1]=s.uint64[1];
+				d.uint64[2]=s.uint64[2];
+				d.uint64[3]=s.uint64[3];
+				n-=4*p64,d.n+=4*p64,s.n+=4*p64;
+			}while(n>=4*p64);
+			continue;
+		}
 		if((d.n%p64)==0&&(s.n%p64)==0&&n>=p64){
 			*d.uint64=*s.uint64,n-=p64,d.n+=p64,s.n+=p64;
 			continue;

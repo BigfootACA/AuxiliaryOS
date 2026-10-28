@@ -569,11 +569,22 @@ static void bench_async(size_t size,unsigned total){
 	reap(pid);
 }
 
-int main(void){
+int main(int argc,char**argv){
 	static const size_t event_sizes[]={64,4096,MAX_SIZE};
+	bool calls=argc==2&&!strcmp(argv[1],"--calls");
+	if(argc!=1&&!calls){
+		printf("Usage: ipcbus-bench [--calls]\n");
+		return 1;
+	}
 	signal(SIGPIPE,SIG_IGN);
 	for(size_t i=0;i<sizeof(req);i++)req[i]=(uint8_t)i;
 	printf("ipcbus bench: start\n");
+	if(calls){
+		bench_kernel_ping();
+		bench_ipcbus_calls();
+		printf("ipcbus bench: done\n");
+		return 0;
+	}
 	bench_null_syscall();
 	bench_primitives();
 	bench_kernel_ping();
