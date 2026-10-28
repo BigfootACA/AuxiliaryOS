@@ -519,8 +519,33 @@ int iommu_reserved_iova_next(iommu_domain*domain,uint64_t start,size_t size,uint
 	return r;
 }
 
+static int dma_geometry(of_node*binding,iommu_domain*domain){
+	fdt tree=of_node_get_fdt(binding);
+	const fdt32_t*property;
+	uint64_t start=UINT64_MAX,end=0;
+	int node=binding->node,length;
+	if(!tree||domain->dma_direct)return 0;
+	property=fdt_getprop(tree,node,"qcom,iommu-group",&length);
+	if(property){
+		if(length!=4)return EINVAL;
+		if(of_find_node_offset_by_phandle(tree,fdt32_to_cpu(*property),&node))return EINVAL;
+	}else if(length!=-FDT_ERR_NOTFOUND)return EINVAL;
+	property=fdt_getprop(tree,node,"qcom,iommu-geometry",&length);
+	if(!property)return length==-FDT_ERR_NOTFOUND?0:EINVAL;
+	if(length<=0||length%8)return EINVAL;
+	for(int offset=0;offset<length/4;offset+=2){
+		uint64_t base=fdt32_to_cpu(property[offset]),size=fdt32_to_cpu(property[offset+1]);
+		if(!size)return EINVAL;
+		start=MIN(start,base),end=MAX(end,base+size-1);
+	}
+	start=MAX(start,domain->aperture_start),end=MIN(end,domain->aperture_end);
+	if(start>end)return ERANGE;
+	domain->aperture_start=start,domain->aperture_end=end;
+	return 0;
+}
+
 static int attach_provider_group(
-	device*consumer,parsed_iommu*parsed,unsigned count,unsigned first,
+	device*consumer,of_node*binding,parsed_iommu*parsed,unsigned count,unsigned first,
 	iommu_attachment**attached
 ){
 	iommu_attachment*attachment;
@@ -548,7 +573,7 @@ static int attach_provider_group(
 	}
 	domain->provider=provider;
 	if(!domain->aperture_end)domain->aperture_end=UINT64_MAX;
-	if((r=map_direct_regions(consumer,provider,domain))!=0){
+	if((r=dma_geometry(binding,domain))||(r=map_direct_regions(consumer,provider,domain))){
 		provider->ops->domain_free(domain);
 		goto fail;
 	}
@@ -639,6 +664,7 @@ int iommu_attach_device_from_node(device*consumer,const of_node*node){
 		if(parsed[i].used)continue;
 		r=attach_provider_group(
 			consumer,
+			&binding,
 			parsed,
 			count,
 			i,

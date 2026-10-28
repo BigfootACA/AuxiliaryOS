@@ -236,6 +236,18 @@ int pci_of_function_node(pci_dev *dev, of_node *out, bool *available)
 	return r;
 }
 
+int pci_iommu_attach_device(pci_dev*dev){
+	of_node binding;
+	bool available;
+	int r;
+	if(!dev||!dev->dev)return EINVAL;
+	r=pci_of_function_node(dev,&binding,&available);
+	if(r==ENOENT)return iommu_attach_device(dev->dev);
+	if(r)return r;
+	if(!available)return ENODEV;
+	return iommu_attach_device_from_node(dev->dev,&binding);
+}
+
 pci_dev*pci_get_device(uint16_t vendor,uint16_t device,pci_dev*from){
 	pci_dev*dev;
 	spinlock_lock(&pci_lock);
@@ -307,7 +319,7 @@ static int pci_probe_driver(pci_dev*dev,pci_driver*drv,bool report){
 	if(!module_get(drv->module))return EBUSY;
 #endif
 	attached=dev->dev&&iommu_device_is_attached(dev->dev);
-	if(dev->dev&&(r=iommu_attach_device(dev->dev))!=0){
+	if(dev->dev&&(r=pci_iommu_attach_device(dev))!=0){
 		if(report&&r!=EPROBE_DEFER)
 			log_warn("%s: endpoint IOMMU attach failed: %s",dev->name,strerror(r));
 #ifdef CONFIG_MODULES
@@ -493,7 +505,7 @@ static int pci_try_unregister_driver_impl(pci_driver*driver){
 	reattach:
 	for(dev=devices;dev;dev=dev->global_next)if(dev->driver==driver){
 		int restore;
-		if(dev->cleanup_iommu_attached&&dev->dev&&!iommu_device_is_attached(dev->dev)&&(restore=iommu_attach_device(dev->dev))!=0){
+		if(dev->cleanup_iommu_attached&&dev->dev&&!iommu_device_is_attached(dev->dev)&&(restore=pci_iommu_attach_device(dev))!=0){
 			if(!rollback)rollback=restore;
 			log_error("%s: failed to restore endpoint IOMMU attachment: %s",dev->name,strerror(restore));
 		}

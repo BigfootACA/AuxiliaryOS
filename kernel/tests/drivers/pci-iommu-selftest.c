@@ -63,7 +63,7 @@ struct pci_iommu_test {
 	uint32_t sid;
 	int provider_node, function_node;
 	int attach_error, detach_error, map_error;
-	bool provider_probing, late_deferred;
+	bool provider_probing, late_deferred, geometry;
 	void *coherent, *stream;
 	dma_addr_t coherent_dma, stream_dma;
 	bool stream_mapped;
@@ -429,6 +429,14 @@ static int pci_iommu_tree(struct pci_iommu_test *test)
 	if (node < 0 || fdt_setprop_u32(test->tree, node, "phandle", 0x7f000010) ||
 	    fdt_setprop_u32(test->tree, node, "#iommu-cells", test->input->cells))
 		return EIO;
+	if (test->geometry) {
+		fdt32_t range[] = {cpu_to_fdt32(0x18000000), cpu_to_fdt32(0x100000)};
+
+		node = fdt_add_subnode(test->tree, 0, "dma-group");
+		if (node < 0 || fdt_setprop_u32(test->tree, node, "phandle", 0x7f000011) ||
+		    fdt_setprop(test->tree, node, "qcom,iommu-geometry", range, sizeof(range)))
+			return EIO;
+	}
 	for (unsigned int i = 0; i < 2; i++) {
 		const char *name = i ? "host-negative" : "host";
 		fdt32_t reg[5] = {cpu_to_fdt32((5U + i) << 16)};
@@ -446,6 +454,9 @@ static int pci_iommu_tree(struct pci_iommu_test *test)
 			return EIO;
 		node = fdt_add_subnode(test->tree, node, "function@0");
 		if (node < 0 || fdt_setprop(test->tree, node, "reg", reg, sizeof(reg)))
+			return EIO;
+		if (test->geometry &&
+		    fdt_setprop_u32(test->tree, node, "qcom,iommu-group", 0x7f000011))
 			return EIO;
 	}
 	test->provider_node = fdt_path_offset(test->tree, "/iommu");
@@ -557,18 +568,21 @@ static int pci_iommu_cleanup(struct pci_iommu_test *test)
 	return 0;
 }
 
-static int pci_iommu_run(const struct pci_iommu_input *input, bool retain_attach)
+static int pci_iommu_run(const struct pci_iommu_input *input, bool retain_attach,
+			 bool geometry)
 {
 	struct pci_iommu_test *test = zalloc(sizeof(*test));
 	struct pci_iommu_private *private;
 	struct pci_iommu_host *host;
 	device *dma;
 	unsigned int writes, allocs, frees;
+	uint64_t iova = geometry ? 0x18000000 : 0x200000;
 	int r = 0, cleanup;
 
 	if (!test)
 		return ENOMEM;
 	test->input = input;
+	test->geometry = geometry;
 	test->serial = ++pci_iommu_serial;
 	test->next = pci_iommu_tests;
 	pci_iommu_tests = test;
@@ -619,17 +633,24 @@ static int pci_iommu_run(const struct pci_iommu_input *input, bool retain_attach
 	require(test, dma == pci_dma_device(host->endpoint) && dma != test->provider_dev &&
 		dma->of.fdt == host->dev->of.fdt && dma->of.node == host->node &&
 		dma->dma_requester_id == 0x500, "host OF and requester ID stay unchanged");
+	if (geometry) {
+		const iommu_domain *domain = iommu_device_domain(dma);
+
+		require(test, domain && domain->aperture_start == 0x18000000 &&
+			domain->aperture_end == 0x180fffff,
+			"function group constrains the endpoint IOVA aperture");
+	}
 	require(test, !pci_iommu_count_zero(test), "separate generic count-zero negative");
 	require(test, !pci_iommu_start_host(test, 1) &&
 		test->hosts[1].dma->dma_requester_id == 0x600 &&
 		!test->hosts[1].endpoint->driver && !iommu_device_is_attached(test->hosts[1].dma) &&
 		iommu_attach_device(test->hosts[1].dma) == ENODEV && test->pci_probes == 1,
 		"natural RID600 has no map entry or fabricated alias");
-	require(test, !iommu_map_device(dma, 0x200000, 0x300000, PAGE_SIZE,
+	require(test, !iommu_map_device(dma, iova, 0x300000, PAGE_SIZE,
 				      IOMMU_READ | IOMMU_WRITE) &&
-		iommu_iova_to_phys_device(dma, 0x200053) == 0x300053 &&
-		iommu_unmap_device(dma, 0x200000, PAGE_SIZE) == PAGE_SIZE &&
-		iommu_iova_to_phys_device(dma, 0x200053) == UINT64_MAX,
+		iommu_iova_to_phys_device(dma, iova + 53) == 0x300035 &&
+		iommu_unmap_device(dma, iova, PAGE_SIZE) == PAGE_SIZE &&
+		iommu_iova_to_phys_device(dma, iova + 53) == UINT64_MAX,
 		"native map translate and full unmap use the RAM domain");
 	require(test, !dma_set_mask_and_coherent(dma, UINT64_MAX), "set real endpoint DMA masks");
 	test->map_error = EIO;
@@ -641,11 +662,15 @@ static int pci_iommu_run(const struct pci_iommu_input *input, bool retain_attach
 	test->coherent = dma_alloc_coherent(dma, PAGE_SIZE + 37, &test->coherent_dma);
 	require(test, test->coherent && dma_device_has_mappings(dma) &&
 		dma_is_coherent_allocation(dma, test->coherent_dma, PAGE_SIZE + 37) &&
-		iommu_iova_to_phys_device(dma, test->coherent_dma + 53) == test->coherent_dma + 53,
+		iommu_iova_to_phys_device(dma, test->coherent_dma + 53) ==
+			mm_virt_to_phys((uintn_t)test->coherent + 53),
 		"coherent allocation creates native DMA ownership and real translations");
 	memset(test->coherent, 0xa5, PAGE_SIZE + 37);
 	require(test, ((uint8_t *)test->coherent)[PAGE_SIZE + 36] == 0xa5 &&
-		mm_virt_to_phys((uintn_t)test->coherent) == test->coherent_dma,
+		(geometry ? test->coherent_dma >= 0x18000000 &&
+			    test->coherent_dma + PAGE_SIZE + 36 <= 0x180fffff &&
+			    mm_virt_to_phys((uintn_t)test->coherent) != test->coherent_dma :
+			    mm_virt_to_phys((uintn_t)test->coherent) == test->coherent_dma),
 		"coherent bytes and translated physical address agree");
 	writes = host->writes;
 	require(test, iommu_detach_device(dma) == EBUSY &&
@@ -662,9 +687,14 @@ static int pci_iommu_run(const struct pci_iommu_input *input, bool retain_attach
 	require(test, test->stream, "allocate streaming backing pages");
 	test->stream_dma = dma_map_single(dma, test->stream, PAGE_SIZE, DMA_BIDIRECTIONAL);
 	test->stream_mapped = test->stream_dma != UINT64_MAX;
-	require(test, test->stream_mapped && dma_device_has_mappings(dma) &&
-		iommu_detach_device(dma) == EBUSY, "streaming maps also pin native DMA lifetime");
-	dma_unmap_single(dma, test->stream_dma, PAGE_SIZE, DMA_BIDIRECTIONAL);
+	if (geometry) {
+		require(test, !test->stream_mapped && !dma_device_has_mappings(dma),
+			"identity streaming maps outside the aperture fail safely");
+	} else {
+		require(test, test->stream_mapped && dma_device_has_mappings(dma) &&
+			iommu_detach_device(dma) == EBUSY, "streaming maps also pin native DMA lifetime");
+		dma_unmap_single(dma, test->stream_dma, PAGE_SIZE, DMA_BIDIRECTIONAL);
+	}
 	test->stream_mapped = false;
 	mm_mem_free(test->stream);
 	test->stream = NULL;
@@ -695,8 +725,8 @@ out:
 	cleanup = pci_iommu_cleanup(test);
 	if (!r)
 		r = cleanup ? cleanup : test->failed ? EIO : 0;
-	log_info("PCI IOMMU %s: checks=%u failed=%u alloc/free=%u/%u attach/detach=%u/%u map/unmap=%u/%u result=%d",
-		 input->name, test->checks, test->failed, test->allocs, test->frees,
+	log_info("PCI IOMMU %s geometry=%u: checks=%u failed=%u alloc/free=%u/%u attach/detach=%u/%u map/unmap=%u/%u result=%d",
+		 input->name, geometry, test->checks, test->failed, test->allocs, test->frees,
 		 test->attaches, test->detaches, test->maps, test->unmaps, r);
 	return r;
 }
@@ -713,10 +743,12 @@ int pci_iommu_selftest(void)
 	if (r)
 		goto out;
 	for (unsigned int i = 0; i < ARRAY_SIZE(pci_iommu_inputs); i++) {
-		r = pci_iommu_run(&pci_iommu_inputs[i], i != 0);
+		r = pci_iommu_run(&pci_iommu_inputs[i], i != 0, false);
 		if (r)
 			break;
 	}
+	if (!r)
+		r = pci_iommu_run(&pci_iommu_inputs[1], true, true);
 	{
 		int cleanup = pci_try_unregister_driver(&pci_iommu_driver);
 

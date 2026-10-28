@@ -254,6 +254,7 @@ bool smmu_consumer_dma_direct(device*consumer){
 
 static bool smmu_consumer_private_domain(device*consumer){
 	if(unlikely(!consumer))return false;
+	if(consumer->dma_requester_valid)return true;
 	if(consumer->driver&&consumer->driver->features.private_iommu)return true;
 	return of_is_compatible(&consumer->of,"qcom,smmu_sde_unsec")||
 		of_is_compatible(&consumer->of,"qcom,smmu_sde_sec")||

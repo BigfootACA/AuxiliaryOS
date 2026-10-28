@@ -1012,12 +1012,13 @@ static void dma_for_cpu(device*dev,void*cpu,size_t size,dma_direction dir){
 void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 {
 	dma_coherent_mapping *mapping;
+	const iommu_domain *domain;
 	memory_map_flags map_flags = {.num = MEM_FLAG_RW | MEM_FLAG_UNCACHED};
 	void *backing, *alias = NULL, *cpu;
 	size_t mapped_size;
 	uint64_t mask;
 	uintn_t physical, flags;
-	bool coherent, uncached;
+	bool coherent, uncached, translated;
 	int r;
 
 	if (dma)
@@ -1030,13 +1031,25 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 		return NULL;
 	mapped_size = round_up(size, PAGE_SIZE);
 	mask = dma_coherent_mask(dev);
-	backing = mask < UINTN_MAX ? mm_mem_alloc_align_below(PAGE_SIZE, mapped_size,
+	domain = iommu_device_domain(dev);
+	translated = domain && !domain->dma_direct;
+	backing = !translated && mask < UINTN_MAX ? mm_mem_alloc_align_below(PAGE_SIZE, mapped_size,
 							   (uintn_t)mask) :
 		mm_mem_alloc_align(PAGE_SIZE, mapped_size);
 	if (!backing)
 		goto fail_mapping;
 	physical = mm_virt_to_phys((uintn_t)backing);
-	if (physical == UINTN_MAX || physical > mask || mapped_size - 1U > mask - physical)
+	if (physical == UINTN_MAX)
+		goto fail_backing;
+	if (translated &&
+	    (physical > mask || mapped_size - 1U > mask - physical ||
+	     physical < domain->aperture_start || physical > domain->aperture_end ||
+	     mapped_size - 1U > domain->aperture_end - physical)) {
+		mm_mem_free(backing);
+		free(mapping);
+		return dma_alloc_noncontiguous(dev, size, dma);
+	}
+	if (physical > mask || mapped_size - 1U > mask - physical)
 		goto fail_backing;
 	coherent = dma_is_coherent(dev);
 	uncached = !coherent && dev && device_get_fdt_locked(dev) &&

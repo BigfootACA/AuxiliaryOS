@@ -1172,7 +1172,7 @@ static int pci_scan_cleanup_impl(pci_host_bridge*host){
 	for(bus=host->domain.buses;bus;bus=bus->next)
 		for(pci_dev*dev=bus->devices;dev;dev=dev->next){
 			int restore;
-			if(dev->cleanup_iommu_attached&&dev->dev&&!iommu_device_is_attached(dev->dev)&&(restore=iommu_attach_device(dev->dev))!=0){
+			if(dev->cleanup_iommu_attached&&dev->dev&&!iommu_device_is_attached(dev->dev)&&(restore=pci_iommu_attach_device(dev))!=0){
 				if(!rollback)rollback=restore;
 				log_error("%s: failed to restore endpoint IOMMU attachment: %s",dev->name,strerror(restore));
 			}
