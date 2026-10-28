@@ -26,6 +26,9 @@ config PCI_QCOM
 	select QCOM_SOC
 	select PHY_QCOM
 	default y if FULL
+config PCI_ENDPOINT
+	bool "PCI endpoint core and DesignWare backend"
+	default y if FULL
 config PCI_ROCKCHIP
 	bool "Rockchip PCI hosts"
 	default y if FULL
