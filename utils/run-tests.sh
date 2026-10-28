@@ -630,7 +630,7 @@ expect_in "video-memory" "$LOGDIR/video-memory.log" \
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \
-	'panic self test: all [1-9][0-9]* checks passed' \
+	'panic self-test: all [1-9][0-9]* checks passed' \
 	'the panic delay and reset fallbacks work before timers exist'
 run_early_panic_case
 run_reboot_no_action_case
