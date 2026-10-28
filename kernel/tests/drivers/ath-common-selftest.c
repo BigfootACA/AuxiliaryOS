@@ -174,7 +174,7 @@ out:
 
 static int memory_limits_test(void)
 {
-	static const uint32_t supported[] = { 1, 2, 3, 4, 9 };
+	static const uint32_t supported[] = { 1, 2, 3, 4, 9, ATH_WLFW_MEM_LPASS_SHARED };
 	static const uint32_t unsupported[] = { 0, 5, 8, UINT32_MAX };
 	struct ath_wlfw_mem_request *req = calloc(1, sizeof(*req));
 	const size_t budget = 64U * 1024 * 1024;
@@ -385,10 +385,12 @@ static int memory_stop_test(void)
 	int r = 0;
 
 	req.seg[0] = (struct ath_wlfw_mem_seg){ .size = 4096, .type = 1 };
-	req.seg[1] = (struct ath_wlfw_mem_seg){ .size = 8192, .type = 4 };
+	req.seg[1] = (struct ath_wlfw_mem_seg){ .size = 4096,
+		.type = ATH_WLFW_MEM_LPASS_SHARED };
 	CHECK(ath_wlfw_mem_respond_ops(&dev, NULL, NULL, &resp, &req, mem, &ops) ==
 	      EIO);
 	CHECK(mem[0].vaddr && mem[1].vaddr && dma_device_has_mappings(&dev));
+	CHECK(mem[1].type == ATH_WLFW_MEM_LPASS_SHARED && mem[1].size == 4096);
 	CHECK(ath_wlfw_mem_free(&dev, mem, 2, false) == EBUSY);
 	CHECK(dma_device_has_mappings(&dev));
 	CHECK(!ath_wlfw_mem_free(&dev, mem, 2, true));

@@ -5,6 +5,7 @@
 #include"wlfw.h"
 
 #define ATH_WLFW_MAX_MEM 52U
+#define ATH_WLFW_MEM_LPASS_SHARED 11U
 
 struct ath_wlfw_mem_cfg{
 	uint64_t offset;

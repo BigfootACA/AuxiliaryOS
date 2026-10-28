@@ -54,7 +54,8 @@ int ath_wlfw_mem_validate(const struct ath_wlfw_mem_request*req,size_t max_size)
 	for(unsigned i=0;i<req->n_seg;i++){
 		const struct ath_wlfw_mem_seg*s=&req->seg[i];
 		if(!s->size||s->size>max_size||s->size>64U*1024*1024-total)return E2BIG;
-		if(s->type!=1&&s->type!=2&&s->type!=3&&s->type!=4&&s->type!=9)return ENOTSUP;
+		if(s->type!=1&&s->type!=2&&s->type!=3&&s->type!=4&&s->type!=9&&
+			s->type!=ATH_WLFW_MEM_LPASS_SHARED)return ENOTSUP;
 		if(s->n_cfg>ARRAY_SIZE(s->cfg))return EBADMSG;
 		for(unsigned j=0;j<s->n_cfg;j++){
 			const struct ath_wlfw_mem_cfg*c=&s->cfg[j];
