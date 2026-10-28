@@ -29,6 +29,8 @@ typedef struct gui_file_chooser_result{
 	size_t count;
 }gui_file_chooser_result;
 
+typedef struct gui_file_chooser_call gui_file_chooser_call;
+
 typedef void(*gui_file_chooser_done_fn)(
 	void*opaque,int error,const gui_file_chooser_result*result
 );
@@ -47,16 +49,20 @@ struct gui_file_chooser_options{
 	size_t filter_count;
 };
 
-/* Returns the async ipcbus call handle; cancel it with gui_file_chooser_cancel. */
-extern int gui_file_chooser_request(
+/*
+ * Returns an opaque pending request, not an ipcbus handle. Close it only with
+ * gui_file_chooser_cancel(); ipcbus_close() cannot release its context. The
+ * request is invalid after done runs.
+ */
+extern gui_file_chooser_call*gui_file_chooser_request(
 	int bus,const struct gui_file_chooser_options*options,
 	gui_file_chooser_done_fn done,void*opaque
 );
 /*
  * Cancels the pending request and releases its context. done is called once
- * with ECANCELED before this returns. The handle is invalid afterwards.
+ * with ECANCELED before this returns. The request is invalid afterwards.
  */
-extern int gui_file_chooser_cancel(int handle);
+extern int gui_file_chooser_cancel(gui_file_chooser_call*call);
 /* The callback owns each returned fd and must close it. */
 
 #endif

@@ -9,12 +9,12 @@
 
 #define GUI_FILE_CHOOSER_BUS_PATH "/system/portal"
 
-typedef struct gui_file_chooser_call{
+struct gui_file_chooser_call{
 	gui_file_chooser_done_fn done;
 	void*opaque;
 	int handle;
 	struct gui_file_chooser_call*next;
-}gui_file_chooser_call;
+};
 
 static gui_file_chooser_call*gui_file_chooser_calls;
 
@@ -59,7 +59,7 @@ static void gui_file_chooser_answer(int bus,int handle,const ipcbus_message*msg,
 	free(call);
 }
 
-int gui_file_chooser_request(
+gui_file_chooser_call*gui_file_chooser_request(
 	int bus,const struct gui_file_chooser_options*options,
 	gui_file_chooser_done_fn done,void*opaque
 ){
@@ -69,8 +69,8 @@ int gui_file_chooser_request(
 	int handle;
 	if(bus<0||!options||options->mode>GUI_FILE_CHOOSER_FOLDER||!done||
 		options->filter_count>GUI_FILE_CHOOSER_FILTERS_MAX||
-		(options->filter_count&&!options->filters)){errno=EINVAL;return -1;}
-	if(!(call=calloc(1,sizeof(*call))))return -1;
+		(options->filter_count&&!options->filters)){errno=EINVAL;return NULL;}
+	if(!(call=calloc(1,sizeof(*call))))return NULL;
 	call->done=done,call->opaque=opaque;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -83,30 +83,30 @@ int gui_file_chooser_request(
 	for(size_t i=0;i<options->filter_count;i++){
 		if(!options->filters[i]||!options->filters[i][0]||
 			strlen(options->filters[i])>=GUI_FILE_CHOOSER_FILTER_NAME_MAX){
-			errno=EINVAL;ipcbus_writer_fini(&writer);free(call);return -1;
+			errno=EINVAL;ipcbus_writer_fini(&writer);free(call);return NULL;
 		}
 		ipcbus_write_string(&writer,options->filters[i]);
 	}
 	ipcbus_write_array_end(&writer);
 	ipcbus_write_map_end(&writer);
-	if(writer.error){errno=writer.error;ipcbus_writer_fini(&writer);free(call);return -1;}
+	if(writer.error){errno=writer.error;ipcbus_writer_fini(&writer);free(call);return NULL;}
 	handle=ipcbus_call_method_async_writer(
 		bus,GUI_FILE_CHOOSER_BUS_PATH,"FileChooser",&writer,
 		gui_file_chooser_answer,call
 	);
 	ipcbus_writer_fini(&writer);
-	if(handle<0)free(call);
+	if(handle<0)free(call),call=NULL;
 	else call->handle=handle,call->next=gui_file_chooser_calls,gui_file_chooser_calls=call;
-	return handle;
+	return call;
 }
 
-int gui_file_chooser_cancel(int handle){
-	gui_file_chooser_call*call;
-	if(handle<0){errno=EINVAL;return -1;}
-	for(call=gui_file_chooser_calls;call&&call->handle!=handle;call=call->next);
-	if(!call){errno=ENOENT;return -1;}
+int gui_file_chooser_cancel(gui_file_chooser_call*call){
+	gui_file_chooser_call**at;
+	if(!call){errno=EINVAL;return -1;}
+	for(at=&gui_file_chooser_calls;*at&&*at!=call;at=&(*at)->next);
+	if(!*at){errno=ENOENT;return -1;}
 	gui_file_chooser_untrack(call);
-	(void)ipcbus_close(handle);
+	(void)ipcbus_close(call->handle);
 	if(call->done)call->done(call->opaque,ECANCELED,NULL);
 	free(call);
 	return 0;

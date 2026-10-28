@@ -100,8 +100,10 @@ int portal_ui_show(portal*s){
 }
 
 void portal_ui_close(portal*s){
-	if(s->chooser){portal_chooser_close(s);return;}
-	if(s->window&&!s->ops)(void)gui_wm_client_hide_modal(NULL,aux_lv_window_id(s->window));
-	if(s->window)aux_lv_window_destroy(s->window);
+	if(s->chooser)portal_chooser_close(s);
+	else{
+		if(s->window&&!s->ops)(void)gui_wm_client_hide_modal(NULL,aux_lv_window_id(s->window));
+		if(s->window)aux_lv_window_destroy(s->window);
+	}
 	s->window=NULL;s->remember=NULL;s->shown=0;s->answer=false;
 }
