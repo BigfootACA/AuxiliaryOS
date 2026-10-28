@@ -20,7 +20,7 @@ enum failure{
 	SUCCESS,AUTH_FAIL,PARTIAL,UPGRADE_CONFIG,UPGRADE_CHARS,UPGRADE_BEGIN,
 	UPGRADE_UPDATE,UPGRADE_FINISH,ABORT_GONE,BAD_BEGIN,BAD_UPDATE,TRUNC_UPDATE,
 	EXTRA_FINISH,SHORT_OUTPUT,WRITE_REQUEST,BAD_HANDLE,UNKNOWN_UPDATE,IO_FAIL,
-	CUT_UPDATE,TRAIL_FINISH,
+	CUT_UPDATE,TRAIL_FINISH,INVALID_BLOB,
 };
 
 typedef struct decrypt_mock{
@@ -139,8 +139,8 @@ static void check_request(decrypt_mock*m,uint32_t command,const uint8_t*p,size_t
 	static const uint8_t begin[]={0xa8,0x16,6,
 		0x1a,0x20,0,0,1,1,0x1a,0x20,0,0,4,0x18,0x20,
 		0x1a,0x20,0,0,6,1,0x1a,0x30,0,3,0xeb,0x18,0x80,
-		0x1a,0x90,0,3,0xe9,0x4c};
-	static const uint8_t appid[]={0x1a,0x90,0,2,0x59,0x58,0x40};
+		0x3a,0x6f,0xff,0xfc,0x16,0x4c};
+	static const uint8_t appid[]={0x3a,0x6f,0xff,0xfd,0xa6,0x58,0x40};
 	static const uint8_t handle[]={0x18,0x22,0x1b,0x12,0x34,0x56,0x78,0x9a,0xbc,0xde,0xf0};
 	expected=(test_cbor){0};
 	if(command==QCOM_KEYMINT_BEGIN){
@@ -205,6 +205,7 @@ static int call(void*data,const qcom_scm_desc*d,qcom_scm_res*r){
 		(command==QCOM_KEYMINT_FINISH&&m->failure==UPGRADE_FINISH))status=-62;
 	if(command==QCOM_KEYMINT_FINISH&&m->failure==AUTH_FAIL)status=-30;
 	if(command==QCOM_KEYMINT_ABORT&&m->failure==ABORT_GONE)status=-28;
+	if(command==QCOM_KEYMINT_BEGIN&&m->failure==INVALID_BLOB)status=-33;
 	body=(test_cbor){0};
 	if(command==QCOM_KEYMINT_BEGIN){
 		number(&body,5,1);number(&body,0,34);number(&body,0,m->failure==BAD_BEGIN?0:TEST_HANDLE);
@@ -266,6 +267,9 @@ static int qcom_keymint_decrypt_selftest(void){
 		check(qcom_keymint_encode_operation(forbidden[i],&in,0,wire,sizeof(wire),&used)==EPERM&&!used,
 			"operation encoder cannot add conversion, generate, import or upgrade");
 	check(!qcom_keymint_encode_operation(QCOM_KEYMINT_BEGIN,&in,0,wire,sizeof(wire),&used),"encode bounded BEGIN");
+	mock=(decrypt_mock){.input=&in};
+	check_request(&mock,QCOM_KEYMINT_BEGIN,wire,used);
+	check(!mock.bad,"BEGIN matches the client signed NONCE and APPLICATION_ID labels within six parameters");
 	for(size_t n=4;n<used;n++){
 		size_t short_used=99;
 		check(qcom_keymint_encode_operation(QCOM_KEYMINT_BEGIN,&in,0,wire,n,&short_used)==EMSGSIZE&&!short_used,
@@ -278,7 +282,7 @@ static int qcom_keymint_decrypt_selftest(void){
 	check(!qcom_qtee_session_open(&session,&ops,&mock),"open malformed input mock");
 	check(qcom_keymint_gate(&session,77,&in)==EINVAL&&!mock.sends,"reject a truncated encrypted file before any TA command");
 	check(!qcom_qtee_session_close(&session),"close malformed input mock");
-	for(unsigned failure=SUCCESS;failure<=TRAIL_FINISH;failure++){
+	for(unsigned failure=SUCCESS;failure<=INVALID_BLOB;failure++){
 		input(&in,0);
 		mock=(decrypt_mock){.session=&session,.input=&in,.failure=failure};
 		check(!qcom_qtee_session_open(&session,&ops,&mock),"open operation mock");
@@ -292,7 +296,7 @@ static int qcom_keymint_decrypt_selftest(void){
 		}
 		int r=qcom_keymint_gate(&session,77,&in);
 		bool abort=failure!=SUCCESS&&failure!=UPGRADE_CONFIG&&failure!=UPGRADE_CHARS&&
-			failure!=UPGRADE_BEGIN&&failure!=BAD_BEGIN&&failure!=BAD_HANDLE&&failure!=WRITE_REQUEST&&failure!=IO_FAIL;
+			failure!=UPGRADE_BEGIN&&failure!=BAD_BEGIN&&failure!=BAD_HANDLE&&failure!=WRITE_REQUEST&&failure!=IO_FAIL&&failure!=INVALID_BLOB;
 		check((failure?r!=0:r==0)&&!mock.bad,"approved sequence handles fake TA success and failures");
 		check((mock.sends&&mock.commands[mock.sends-1]==QCOM_KEYMINT_ABORT)==abort,
 			"at most one ABORT is used only for a known handle on a healthy session");
@@ -305,6 +309,8 @@ static int qcom_keymint_decrypt_selftest(void){
 		if(failure==SUCCESS)check(mock.sends==5&&mock.commands[0]==QCOM_KEYMINT_CONFIGURE&&
 			mock.commands[1]==QCOM_KEYMINT_CHARACTERISTICS&&mock.commands[2]==QCOM_KEYMINT_BEGIN&&
 			mock.commands[3]==QCOM_KEYMINT_UPDATE&&mock.commands[4]==QCOM_KEYMINT_FINISH,"success is exactly five commands with one UPDATE");
+		if(failure==INVALID_BLOB)check(mock.sends==3&&mock.commands[2]==QCOM_KEYMINT_BEGIN&&!updates&&!aborts,
+			"invalid key blob at BEGIN stops without UPDATE, FINISH or ABORT");
 		if(failure==WRITE_REQUEST){
 			check(session.stopped&&mock.rpmb.stopped&&mock.rpmb.requests==1&&!mock.physical&&
 				mock.replies==1&&!mock.releases&&mock.sends==4,"write request is refused before IO and no ABORT or RELEASE follows");
@@ -322,7 +328,7 @@ static int qcom_keymint_decrypt_selftest(void){
 	}
 	static const unsigned wipe_cases[]={SUCCESS,AUTH_FAIL,PARTIAL,UPGRADE_BEGIN,UPGRADE_UPDATE,
 		UPGRADE_FINISH,ABORT_GONE,BAD_BEGIN,BAD_UPDATE,TRUNC_UPDATE,EXTRA_FINISH,SHORT_OUTPUT,
-		BAD_HANDLE,UNKNOWN_UPDATE,CUT_UPDATE,TRAIL_FINISH};
+		BAD_HANDLE,UNKNOWN_UPDATE,CUT_UPDATE,TRAIL_FINISH,INVALID_BLOB};
 	for(unsigned i=0;i<ARRAY_SIZE(wipe_cases);i++){
 		mock=(decrypt_mock){.session=&session,.input=&in,.operation=&operation,.failure=wipe_cases[i]};
 		check(!qcom_qtee_session_open(&session,&ops,&mock),"open private quarantine mock");

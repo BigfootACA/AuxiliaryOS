@@ -26,7 +26,8 @@ static int pair(cbor*c,uint32_t tag,uint64_t value){
 }
 
 static int bytes(cbor*c,uint32_t tag,const void*data,size_t size){
-	int r=put(c,0,tag);
+	/* The client widens byte-tag labels from signed 32-bit enums. */
+	int r=put(c,tag>INT32_MAX?1:0,tag>INT32_MAX?~tag:tag);
 	if(!r)r=put(c,2,size);
 	if(r)return r;
 	if(size>c->size-c->at)return EMSGSIZE;
