@@ -170,6 +170,17 @@ void test_usb_adb_protocol(void)
 	state->configured = true;
 	state->changed = (wait_queue)wait_queue_initiator("adbd-test");
 	spinlock_init(&state->tx_lock);
+	check(!adb_auth_challenge(state) && state->challenge_pending &&
+		      state->token_valid && state->tx_count == 1 &&
+		      usb_get_le32(&state->tx_frames[0].message.command) ==
+			      ADB_COMMAND_AUTH,
+	      "generate an ADB auth token immediately without hardware entropy");
+	state->tx_count = 0;
+	state->tx_active = false;
+	state->tx_stage = ADB_TX_HEADER;
+	state->challenge_pending = false;
+	state->token_valid = false;
+	request.queued = false;
 	check(adb_protocol_receive(state, &message, "shell:id", 9) == EACCES &&
 		      !state->tx_count,
 	      "reject ADB services before connection authorization");
