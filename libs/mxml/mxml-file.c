@@ -43,6 +43,7 @@ typedef int (*_mxml_putc_cb_t)(int, void *);
 typedef struct _mxml_fdbuf_s		/**** File descriptor buffer ****/
 {
   int		fd;			/* File descriptor */
+  int		status;			/* 1 = EOF, -1 = read error */
   unsigned char	*current,		/* Current position in buffer */
 		*end,			/* End of buffer */
 		buffer[4096];		/* Character buffer */
@@ -98,7 +99,22 @@ mxmlLoadFd(mxml_node_t    *top,		/* I - Top node */
            int            fd,		/* I - File descriptor to read from */
            mxml_load_cb_t cb)		/* I - Callback function or constant */
 {
+  return (mxmlLoadFdStatus(top, fd, cb, NULL));
+}
+
+
+/*
+ * 'mxmlLoadFdStatus()' - Load XML and report the reader's terminal status.
+ */
+
+mxml_node_t *
+mxmlLoadFdStatus(mxml_node_t    *top,
+		 int            fd,
+		 mxml_load_cb_t cb,
+		 int            *status) /* O - 1 = EOF, 0 = incomplete, -1 = read error */
+{
   _mxml_fdbuf_t	buf;			/* File descriptor buffer */
+  mxml_node_t	*tree;
 
 
  /*
@@ -106,6 +122,7 @@ mxmlLoadFd(mxml_node_t    *top,		/* I - Top node */
   */
 
   buf.fd      = fd;
+  buf.status  = 0;
   buf.current = buf.buffer;
   buf.end     = buf.buffer;
 
@@ -113,7 +130,10 @@ mxmlLoadFd(mxml_node_t    *top,		/* I - Top node */
   * Read the XML data...
   */
 
-  return (mxml_load_data(top, &buf, cb, mxml_fd_getc, MXML_NO_CALLBACK, NULL));
+  tree = mxml_load_data(top, &buf, cb, mxml_fd_getc, MXML_NO_CALLBACK, NULL);
+  if (status)
+    *status = buf.status;
+  return (tree);
 }
 
 
@@ -422,6 +442,7 @@ mxmlSAXLoadFd(mxml_node_t    *top,	/* I - Top node */
   */
 
   buf.fd      = fd;
+  buf.status  = 0;
   buf.current = buf.buffer;
   buf.end     = buf.buffer;
 
@@ -991,6 +1012,9 @@ mxml_fd_read(_mxml_fdbuf_t *buf)		/* I - File descriptor buffer */
   if (!buf)
     return (-1);
 
+  if (buf->status)
+    return (-1);
+
  /*
   * Read from the file descriptor...
   */
@@ -1001,10 +1025,17 @@ mxml_fd_read(_mxml_fdbuf_t *buf)		/* I - File descriptor buffer */
 #else
     if (errno != EAGAIN)
 #endif /* EINTR */
+    {
+      buf->status = -1;
+      mxml_error("Unable to read XML data.");
       return (-1);
+    }
 
   if (bytes == 0)
+  {
+    buf->status = 1;
     return (-1);
+  }
 
  /*
   * Update the pointers and return success...

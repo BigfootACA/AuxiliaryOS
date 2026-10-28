@@ -180,6 +180,8 @@ extern mxml_index_t	*mxmlIndexNew(mxml_node_t *node, const char *element,
 extern mxml_node_t	*mxmlIndexReset(mxml_index_t *ind);
 extern mxml_node_t	*mxmlLoadFd(mxml_node_t *top, int fd,
 			            mxml_type_t (*cb)(mxml_node_t *));
+extern mxml_node_t	*mxmlLoadFdStatus(mxml_node_t *top, int fd,
+					  mxml_load_cb_t cb, int *status);
 extern mxml_node_t	*mxmlLoadFile(mxml_node_t *top, FILE *fp,
 			              mxml_type_t (*cb)(mxml_node_t *));
 extern mxml_node_t	*mxmlLoadString(mxml_node_t *top, const char *s,

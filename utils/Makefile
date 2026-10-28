@@ -60,6 +60,7 @@ smbios-edk2-check: $(O)/utils/smbios-edk2-check
 utils: dump-log gen-symtab print-folder smbios-from-dt
 include $(TOPDIR)/utils/efi-fixtures/Makefile
 include $(TOPDIR)/utils/libc-memory/Makefile
+include $(TOPDIR)/utils/launcher-xml/Makefile
 include $(TOPDIR)/utils/zipfs/Makefile
 include $(TOPDIR)/utils/efi-profile/Makefile
 ifeq ($(ARCH),arm64)

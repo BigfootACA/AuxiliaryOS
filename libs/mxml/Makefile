@@ -1,5 +1,5 @@
-# Mini-XML 3.3 as simple-init carries it, unmodified but for config.h and
-# construct.h, as a shared library for userspace.
+# Mini-XML 3.3 from simple-init, with config/construct adapters and fd read
+# status reporting, as a shared library for userspace.
 
 target-libs-mxml := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/libs/mxml/mxml-*.c)))
 $(O)/libs/mxml/builtin.a: $(target-libs-mxml)

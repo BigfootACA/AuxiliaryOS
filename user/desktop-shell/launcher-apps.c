@@ -160,14 +160,19 @@ static const char*desktop_shell_launcher_xml_text(mxml_node_t*element,const char
 int desktop_shell_launcher_apps_load(desktop_shell_launcher_apps*apps,const char*path){
 	desktop_shell_launcher_app entry;
 	mxml_node_t*tree,*root,*node;
-	int fd,result=-1;
+	int fd,status,result=-1;
 	if(!apps||!path){errno=EINVAL;return -1;}
 	fd=open(path,O_RDONLY|O_CLOEXEC);
 	if(fd<0)return -1;
-	tree=mxmlLoadFd(NULL,fd,MXML_OPAQUE_CALLBACK);
+	tree=mxmlLoadFdStatus(NULL,fd,MXML_OPAQUE_CALLBACK,&status);
 	close(fd);
-	if(!tree){errno=EINVAL;return -1;}
-	root=mxmlFindElement(tree,tree,"application",NULL,NULL,MXML_DESCEND_FIRST);
+	if(!tree||status!=1){
+		if(tree)mxmlDelete(tree);
+		errno=EINVAL;
+		return -1;
+	}
+	root=mxmlGetElement(tree)&&!strcmp(mxmlGetElement(tree),"application")?tree:
+		mxmlFindElement(tree,tree,"application",NULL,NULL,MXML_DESCEND_FIRST);
 	entry=(desktop_shell_launcher_app){
 		.name=root?(char*)desktop_shell_launcher_xml_text(root,"name"):NULL,
 		.program=root?(char*)desktop_shell_launcher_xml_text(root,"exec"):NULL,
