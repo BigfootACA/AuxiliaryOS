@@ -21,6 +21,79 @@ typedef struct qcom_qmp_usbc_test{
 	unsigned passed,failed;
 }qcom_qmp_usbc_test;
 
+typedef struct qmp_usbc_clk_state{
+	unsigned enables,disables;
+	int fail;
+}qmp_usbc_clk_state;
+
+typedef struct qmp_usbc_reg_state{
+	unsigned enables,disables;
+	int fail;
+}qmp_usbc_reg_state;
+
+typedef struct qmp_usbc_reset_state{
+	unsigned asserts,deasserts;
+	int fail_deassert;
+}qmp_usbc_reset_state;
+
+static int qmp_usbc_test_clk_enable(clk_hw*hw){
+	qmp_usbc_clk_state*state=hw?hw->private:NULL;
+	if(!state)return EINVAL;
+	if(state->fail)return state->fail;
+	state->enables++;
+	return 0;
+}
+
+static void qmp_usbc_test_clk_disable(clk_hw*hw){
+	qmp_usbc_clk_state*state=hw?hw->private:NULL;
+	if(state)state->disables++;
+}
+
+static const clk_ops qmp_usbc_test_clk_ops={
+	.enable=qmp_usbc_test_clk_enable,
+	.disable=qmp_usbc_test_clk_disable,
+};
+
+static int qmp_usbc_test_reg_enable(regulator_dev*rdev){
+	qmp_usbc_reg_state*state=regulator_get_drvdata(rdev);
+	if(!state)return EINVAL;
+	if(state->fail)return state->fail;
+	state->enables++;
+	return 0;
+}
+
+static int qmp_usbc_test_reg_disable(regulator_dev*rdev){
+	qmp_usbc_reg_state*state=regulator_get_drvdata(rdev);
+	if(!state)return EINVAL;
+	state->disables++;
+	return 0;
+}
+
+static const regulator_ops qmp_usbc_test_reg_ops={
+	.enable=qmp_usbc_test_reg_enable,
+	.disable=qmp_usbc_test_reg_disable,
+};
+
+static int qmp_usbc_test_reset_assert(reset_controller*controller,uint32_t id){
+	qmp_usbc_reset_state*state=controller?controller->private:NULL;
+	(void)id;
+	if(state)state->asserts++;
+	return 0;
+}
+
+static int qmp_usbc_test_reset_deassert(reset_controller*controller,uint32_t id){
+	qmp_usbc_reset_state*state=controller?controller->private:NULL;
+	(void)id;
+	if(!state)return EINVAL;
+	state->deasserts++;
+	return state->fail_deassert?state->fail_deassert:0;
+}
+
+static const reset_controller_ops qmp_usbc_test_reset_ops={
+	.assert_reset=qmp_usbc_test_reset_assert,
+	.deassert_reset=qmp_usbc_test_reset_deassert,
+};
+
 static void check(qcom_qmp_usbc_test*test,bool ok,const char*message){
 	if(ok)test->passed++;
 	else{
@@ -125,6 +198,11 @@ static void test_data_tables(qcom_qmp_usbc_test*test){
 		msm->pcs_tbl_num&&sdm->serdes_tbl_num&&sdm->tx_tbl_num&&
 		sdm->rx_tbl_num&&sdm->pcs_tbl_num,
 		"populate every initialization table with entries");
+	check(test,msm->serdes_tbl[0].lane_mask==0xff&&
+		msm->tx_tbl[0].lane_mask==0xff&&
+		msm->rx_tbl[0].lane_mask==0xff&&
+		msm->pcs_tbl[0].lane_mask==0xff,
+		"default shared initialization entries to every lane");
 	check(test,msm->num_resets==2&&sdm->num_resets==2&&
 		msm->num_vregs==2&&sdm->num_vregs==2,
 		"record the reset and supply lists for both configurations");
@@ -272,6 +350,253 @@ static void test_clock_dependencies(qcom_qmp_usbc_test*test){
 		"defer when a required PHY clock supplier is absent");
 }
 
+static int bind_lifecycle(
+	qcom_qmp_usbc_test*test,qcom_qmp_usbc*qmp,clk*hw_clk
+){
+	int node=fdt_path_offset(test->tree,"/usb3@c010000");
+	if(node<0)return ENODEV;
+	memzero(qmp,sizeof(*qmp));
+	bind(test,&test->dev,node);
+	mutex_init(&qmp->lock,"qmp-usbc-test");
+	qmp->dev=&test->dev;
+	qmp->cfg=&qmp_usbc_msm8998_cfg;
+	qmp->orientation=TYPEC_ORIENTATION_NORMAL;
+	qmp->mode=PHY_MODE_USB_OTG;
+	qmp->pipe_clk=hw_clk;
+	if(qmp_usbc_find_legacy_child(qmp)!=0)return EINVAL;
+	if(qmp_usbc_parse_modern(qmp)!=0)return EINVAL;
+	qmp->lane=(phy){
+		.dev=&test->dev,
+		.ops=&qmp_usbc_phy_ops,
+		.private=qmp,
+	};
+	return 0;
+}
+
+static void test_lifecycle(qcom_qmp_usbc_test*test){
+	qmp_usbc_clk_state pipe_state={0};
+	clk_hw pipe_hw={
+		.name="qmp-usbc-test-pipe",
+		.ops=&qmp_usbc_test_clk_ops,
+		.private=&pipe_state,
+	};
+	clk pipe={.hw=&pipe_hw};
+	qcom_qmp_usbc qmp;
+	const struct qmp_usbc_cfg*cfg=&qmp_usbc_msm8998_cfg;
+	uint8_t*pcs=test->regs+cfg->offsets->pcs;
+	uint8_t*pcs_misc=test->regs+cfg->offsets->pcs_misc;
+	check(test,!bind_lifecycle(test,&qmp,&pipe),
+		"prepare a modern QMP USB-C lifecycle fixture");
+	check(test,!qmp_usbc_common_get(&qmp)&&qmp.common_users==1&&
+		mmio_read32(pcs+cfg->regs[QMP_USBC_QPHY_PCS_POWER_DOWN_CONTROL])&
+		SW_PWRDN,
+		"acquire rails, resets and clocks once before power on");
+	check(test,!qmp_usbc_usb_power_on(&qmp.lane)&&qmp.powered&&
+		qmp.power_users==1&&pipe_state.enables==1&&
+		mmio_read32(pcs+cfg->regs[QMP_USBC_QPHY_START_CTRL])&
+		(SERDES_START|PCS_START)&&
+		mmio_read32(pcs_misc)==SW_PORTSELECT_MUX,
+		"start the PHY and select the normal lane while pipe is enabled");
+	check(test,!qmp_usbc_usb_power_on(&qmp.lane)&&qmp.power_users==2&&
+		pipe_state.enables==1,
+		"reference-count repeated power-on without rewriting the PHY");
+	check(test,!qmp_usbc_set_orientation(&qmp,TYPEC_ORIENTATION_REVERSE)&&
+		mmio_read32(pcs_misc)==(SW_PORTSELECT_MUX|SW_PORTSELECT_VAL)&&
+		pipe_state.disables==1&&pipe_state.enables==2,
+		"restart a live PHY and select the reversed lane");
+	check(test,!qmp_usbc_set_orientation(&qmp,TYPEC_ORIENTATION_NORMAL)&&
+		mmio_read32(pcs_misc)==SW_PORTSELECT_MUX&&
+		pipe_state.enables==3,
+		"restart the live PHY when orientation returns to normal");
+	qmp_usbc_usb_power_off(&qmp.lane);
+	check(test,qmp.powered&&qmp.power_users==1,
+		"keep the PHY powered while another user remains");
+	qmp_usbc_usb_power_off(&qmp.lane);
+	check(test,!qmp.powered&&!qmp.power_users&&pipe_state.disables==3&&
+		!(mmio_read32(pcs+cfg->regs[QMP_USBC_QPHY_START_CTRL])&
+		(SERDES_START|PCS_START))&&
+		!(mmio_read32(pcs+
+		cfg->regs[QMP_USBC_QPHY_PCS_POWER_DOWN_CONTROL])&SW_PWRDN),
+		"stop and reference-count the last power-off");
+	check(test,!qmp_usbc_common_put(&qmp)&&!qmp.common_users,
+		"release the common resources after the last user exits");
+	check(test,!qmp_usbc_common_get(&qmp)&&!qmp_usbc_common_get(&qmp)&&
+		qmp.common_users==2&&!qmp_usbc_common_put(&qmp)&&
+		qmp.common_users==1&&!qmp_usbc_common_put(&qmp)&&
+		!qmp.common_users,
+		"make common acquire and release idempotent");
+}
+
+static void test_lane_masks(qcom_qmp_usbc_test*test){
+	static const struct qmp_usbc_init_tbl tx[]={
+		{.offset=0,.val=0x11,.name="tx-a",.lane_mask=1},
+		{.offset=0,.val=0x22,.name="tx-b",.lane_mask=2},
+	};
+	static const struct qmp_usbc_init_tbl rx[]={
+		{.offset=0,.val=0x33,.name="rx-a",.lane_mask=1},
+		{.offset=0,.val=0x44,.name="rx-b",.lane_mask=2},
+	};
+	qmp_usbc_clk_state pipe_state={0};
+	clk_hw pipe_hw={.name="qmp-usbc-test-mask",.ops=&qmp_usbc_test_clk_ops,
+		.private=&pipe_state};
+	clk pipe={.hw=&pipe_hw};
+	struct qmp_usbc_cfg cfg=qmp_usbc_msm8998_cfg;
+	qcom_qmp_usbc qmp;
+	check(test,!bind_lifecycle(test,&qmp,&pipe),
+		"prepare a lane-mask lifecycle fixture");
+	cfg.tx_tbl=tx,cfg.tx_tbl_num=ARRAY_SIZE(tx);
+	cfg.rx_tbl=rx,cfg.rx_tbl_num=ARRAY_SIZE(rx);
+	qmp.cfg=&cfg;
+	check(test,!qmp_usbc_common_get(&qmp)&&
+		!qmp_usbc_usb_power_on(&qmp.lane)&&
+		qmp.tx[0][0]==0x11&&qmp.tx[1][0]==0x22&&
+		qmp.rx[0][0]==0x33&&qmp.rx[1][0]==0x44,
+		"apply each TX/RX table only to the lane selected by its mask");
+	qmp_usbc_usb_exit(&qmp.lane);
+}
+
+static void test_timeout(qcom_qmp_usbc_test*test){
+	qmp_usbc_clk_state pipe_state={0};
+	clk_hw pipe_hw={.name="qmp-usbc-test-timeout",
+		.ops=&qmp_usbc_test_clk_ops,.private=&pipe_state};
+	clk pipe={.hw=&pipe_hw};
+	qcom_qmp_usbc qmp;
+	const struct qmp_usbc_cfg*cfg=&qmp_usbc_msm8998_cfg;
+	uint8_t*pcs=test->regs+cfg->offsets->pcs;
+	check(test,!bind_lifecycle(test,&qmp,&pipe),
+		"prepare a PHY-ready timeout fixture");
+	mmio_write32(pcs+cfg->regs[QMP_USBC_QPHY_PCS_STATUS],PHYSTATUS);
+	check(test,!qmp_usbc_common_get(&qmp)&&
+		qmp_usbc_usb_power_on(&qmp.lane)==ETIMEDOUT&&
+		!qmp.powered&&!qmp.power_users&&pipe_state.disables==1,
+		"time out a PHY that never clears PHYSTATUS and unwind pipe");
+	(void)qmp_usbc_common_put(&qmp);
+}
+
+static void test_failed_pipe(qcom_qmp_usbc_test*test){
+	qmp_usbc_clk_state pipe_state={.fail=EIO};
+	clk_hw pipe_hw={.name="qmp-usbc-test-pipe-fail",
+		.ops=&qmp_usbc_test_clk_ops,.private=&pipe_state};
+	clk pipe={.hw=&pipe_hw};
+	qcom_qmp_usbc qmp;
+	check(test,!bind_lifecycle(test,&qmp,&pipe)&&
+		!qmp_usbc_common_get(&qmp)&&
+		qmp_usbc_usb_power_on(&qmp.lane)==EIO&&!qmp.powered&&
+		!qmp.power_users&&!pipe_hw.prepare_count&&!pipe_hw.enable_count,
+		"report pipe enable failure without leaving a prepared clock");
+	(void)qmp_usbc_common_put(&qmp);
+}
+
+static void test_failed_rail(qcom_qmp_usbc_test*test){
+	static const char*const names[]={
+		"qmp-usbc-test-rail-a","qmp-usbc-test-rail-b",
+	};
+	regulator_desc desc[2];
+	regulator_config config[2];
+	regulator_dev*rdev[2]={0};
+	qmp_usbc_reg_state state[2]={0};
+	const unsigned regs[QMP_USBC_QPHY_LAYOUT_SIZE]={0};
+	struct qmp_usbc_cfg cfg={
+		.offsets=qmp_usbc_msm8998_cfg.offsets,
+		.regs=regs,
+	};
+	qcom_qmp_usbc qmp={0};
+	device reg_dev={.status=DEVICE_STARTED};
+	for(unsigned i=0;i<2;i++){
+		desc[i]=(regulator_desc){.name=names[i],.ops=&qmp_usbc_test_reg_ops};
+		config[i]=(regulator_config){
+			.dev=&reg_dev,.driver_data=&state[i],
+		};
+		rdev[i]=regulator_register(&desc[i],&config[i]);
+		qmp.vregs[i]=rdev[i]?regulator_get(NULL,names[i]):NULL;
+	}
+	state[1].fail=EIO;
+	mutex_init(&qmp.lock,"qmp-usbc-rail-test");
+	qmp.cfg=&cfg;
+	qmp.num_vregs=2;
+	check(test,rdev[0]&&rdev[1]&&qmp.vregs[0]&&qmp.vregs[1]&&
+		qmp_usbc_common_get(&qmp)==EIO&&state[0].enables==1&&
+		state[0].disables==1&&!state[1].enables&&!qmp.common_users,
+		"unwind an earlier PHY rail when a later rail fails");
+	for(unsigned i=0;i<2;i++){
+		if(qmp.vregs[i])regulator_put(qmp.vregs[i]);
+		qmp.vregs[i]=NULL;
+		if(rdev[i])regulator_unregister(rdev[i]);
+	}
+	qmp.num_vregs=0;
+}
+
+static void test_failed_reset(qcom_qmp_usbc_test*test){
+	qmp_usbc_reset_state state={.fail_deassert=EIO};
+	device controller_dev={.status=DEVICE_STARTED};
+	device consumer={.status=DEVICE_STARTED};
+	reset_controller controller={
+		.dev=&controller_dev,
+		.ops=&qmp_usbc_test_reset_ops,
+		.count=1,
+		.private=&state,
+	};
+	reset_control*control=NULL;
+	const unsigned regs[QMP_USBC_QPHY_LAYOUT_SIZE]={0};
+	struct qmp_usbc_cfg cfg={
+		.offsets=qmp_usbc_msm8998_cfg.offsets,
+		.regs=regs,
+	};
+	qcom_qmp_usbc qmp={.cfg=&cfg};
+	uint8_t pcs[0x200]={0};
+	check(test,!reset_controller_register(&controller),
+		"register a failing reset controller");
+	control=reset_control_get_from_provider(&consumer,&controller_dev,0);
+	check(test,control!=NULL,"obtain the PHY reset control");
+	qmp.resets[0]=control;
+	qmp.num_resets=control?1:0;
+	qmp.pcs=pcs;
+	qmp.pcs_length=sizeof(pcs);
+	mutex_init(&qmp.lock,"qmp-usbc-reset-test");
+	check(test,control&&qmp_usbc_common_get(&qmp)==EIO&&
+		state.asserts==2&&state.deasserts==1&&!qmp.common_users,
+		"reassert PHY resets after a deassert failure");
+	qmp.num_resets=0;
+	if(control)reset_control_put(control);
+	(void)reset_controller_unregister(&controller);
+}
+
+static void test_remove_retry(qcom_qmp_usbc_test*test){
+	qcom_qmp_usbc qmp={0};
+	device dev={.status=DEVICE_STARTED};
+	qmp.dev=&dev;
+	dev.data=&qmp;
+	mutex_init(&qmp.lock,"qmp-usbc-remove-test");
+	check(test,!qmp_usbc_register_phy_provider(&qmp),
+		"publish the QMP USB-C PHY provider");
+	qmp.lane.get_count=1;
+	check(test,qmp_usbc_remove(&dev)==EBUSY&&
+		qmp.phy_provider_registered&&qmp.lane.registered,
+		"retain the PHY provider while a consumer still owns it");
+	qmp.lane.get_count=0;
+	check(test,!qmp_usbc_remove(&dev)&&!qmp.phy_provider_registered&&
+		!qmp.lane.registered,
+		"succeed on remove retry after the consumer releases the PHY");
+}
+
+static void test_typec(qcom_qmp_usbc_test*test){
+	qcom_qmp_usbc qmp={0};
+	int node=fdt_path_offset(test->tree,"/usb3@c010000");
+	bind(test,&test->dev,node);
+	qmp.dev=&test->dev;
+	qmp.orientation=TYPEC_ORIENTATION_NORMAL;
+	mutex_init(&qmp.lock,"qmp-usbc-typec-test");
+	check(test,!qmp_usbc_register_typec(&qmp)&&qmp.typec_registered,
+		"register the QMP USB-C orientation switch");
+	check(test,!qmp_usbc_typec_switch_set(qmp.typec_sw,
+		TYPEC_ORIENTATION_REVERSE)&&
+		qmp.orientation==TYPEC_ORIENTATION_REVERSE,
+		"route the Type-C orientation callback to the PHY state");
+	qmp_usbc_unregister_typec(&qmp);
+	check(test,!qmp.typec_registered&&!qmp.typec_sw,
+		"unregister the QMP USB-C orientation switch");
+}
+
 static int qcom_qmp_usbc_selftest(void){
 	static bool ran;
 	static int result;
@@ -294,6 +619,14 @@ static int qcom_qmp_usbc_selftest(void){
 	test_legacy_binding(test);
 	test_rejects(test);
 	test_clock_dependencies(test);
+	test_lifecycle(test);
+	test_lane_masks(test);
+	test_timeout(test);
+	test_failed_pipe(test);
+	test_failed_rail(test);
+	test_failed_reset(test);
+	test_remove_retry(test);
+	test_typec(test);
 	log_info("=== Qualcomm QMP USB-C self test: %u passed, %u failed ===",
 		test->passed,test->failed);
 	result=test->failed?EIO:0;

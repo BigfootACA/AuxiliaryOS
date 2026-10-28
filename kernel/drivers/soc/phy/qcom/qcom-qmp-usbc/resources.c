@@ -237,6 +237,9 @@ int qmp_usbc_get_clocks(qcom_qmp_usbc*qmp){
 		}
 		qmp->num_clks++;
 	}
+	errno=0;
+	qmp->pipe_clk=clk_get(qmp->dev,"pipe");
+	if(!qmp->pipe_clk)return errno?:EPROBE_DEFER;
 	return 0;
 }
 
@@ -274,13 +277,14 @@ int qmp_usbc_get_regulators(qcom_qmp_usbc*qmp){
 
 void qmp_usbc_put_resources(qcom_qmp_usbc*qmp){
 	if(!qmp)return;
+	if(qmp->pipe_clk)clk_put(qmp->pipe_clk);
+	qmp->pipe_clk=NULL;
 	while(qmp->num_vregs)
 		regulator_put(qmp->vregs[--qmp->num_vregs]);
 	while(qmp->num_resets)
 		reset_control_put(qmp->resets[--qmp->num_resets]);
 	while(qmp->num_clks)
 		clk_put(qmp->clks[--qmp->num_clks]);
-	qmp->pipe_clk=NULL;
 }
 
 void qmp_usbc_unregister_pipe_clock(qcom_qmp_usbc*qmp){

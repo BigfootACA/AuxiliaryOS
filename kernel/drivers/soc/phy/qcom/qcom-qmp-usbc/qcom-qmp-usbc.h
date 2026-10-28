@@ -15,8 +15,10 @@
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/mmio.h>
+#include<kernel/core/kernel.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/task/sync.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/phy.h>
 #include<kernel/power/regulator.h>
@@ -36,7 +38,11 @@
 #define QMP_USBC_MAX_RESETS     2U
 #define QMP_USBC_MAX_VREGS      2U
 #define QMP_USBC_PIPE_HZ        125000000U
+#define QMP_USBC_POLL_US        200U
+#define QMP_USBC_TIMEOUT_US     10000U
 #define QMP_USBC_ORIENTATION    TYPEC_ORIENTATION_NORMAL
+#define SW_PORTSELECT_VAL       BIT(0)
+#define SW_PORTSELECT_MUX       BIT(1)
 
 typedef uint16_t qmp_usbc_u16;
 
@@ -64,12 +70,14 @@ struct qmp_usbc_init_tbl{
 	unsigned offset;
 	unsigned val;
 	const char*name;
+	uint8_t lane_mask;
 };
 
 #define QMP_USBC_INIT_CFG(_offset,_value) { \
 	.offset=(_offset), \
 	.val=(_value), \
 	.name=#_offset, \
+	.lane_mask=0xff, \
 }
 
 struct qmp_usbc_vreg{
@@ -126,9 +134,19 @@ typedef struct qcom_qmp_usbc{
 	clk_provider pipe_clk_provider;
 	char*pipe_clk_name;
 	of_node provider_node;
+	mutex lock;
+	phy lane;
+	phy*phys[1];
+	phy_provider phy_provider;
+	typec_switch_dev*typec_sw;
+	phy_mode mode;
 	typec_orientation orientation;
-	unsigned usb_init_count;
+	unsigned common_users;
+	unsigned power_users;
 	bool legacy;
+	bool powered;
+	bool phy_provider_registered;
+	bool typec_registered;
 	bool pipe_clk_hw_registered;
 	bool pipe_clk_provider_registered;
 }qcom_qmp_usbc;
@@ -149,5 +167,20 @@ extern int qmp_usbc_register_pipe_clock(qcom_qmp_usbc*qmp);
 extern void qmp_usbc_unregister_pipe_clock(qcom_qmp_usbc*qmp);
 extern const struct qmp_usbc_cfg*qmp_usbc_cfg_for_compatible(const char*compatible);
 extern const struct qmp_usbc_cfg*qmp_usbc_cfg_for_node(fdt tree,int node);
+extern const phy_ops qmp_usbc_phy_ops;
+extern int qmp_usbc_common_get(qcom_qmp_usbc*qmp);
+extern int qmp_usbc_common_put(qcom_qmp_usbc*qmp);
+extern int qmp_usbc_usb_init(phy*lane);
+extern void qmp_usbc_usb_exit(phy*lane);
+extern int qmp_usbc_usb_power_on(phy*lane);
+extern void qmp_usbc_usb_power_off(phy*lane);
+extern int qmp_usbc_usb_set_mode(phy*lane,phy_mode mode,unsigned submode);
+extern int qmp_usbc_set_orientation(qcom_qmp_usbc*qmp,typec_orientation orientation);
+extern int qmp_usbc_typec_switch_set(typec_switch_dev*sw,typec_orientation orientation);
+extern int qmp_usbc_register_phy_provider(qcom_qmp_usbc*qmp);
+extern int qmp_usbc_unregister_phy_provider(qcom_qmp_usbc*qmp);
+extern int qmp_usbc_register_typec(qcom_qmp_usbc*qmp);
+extern void qmp_usbc_unregister_typec(qcom_qmp_usbc*qmp);
+extern int qmp_usbc_remove(device*dev);
 
 #endif
