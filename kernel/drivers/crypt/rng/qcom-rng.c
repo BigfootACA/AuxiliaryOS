@@ -180,6 +180,7 @@ ACPI_DRIVER_HOST(qcom_rng_acpi,qcom_rng_matches,false);
 #else
 static int qcom_rng_acquire_clock(qcom_rng*rng){
 	const char*name;
+	if(qcom_rng_property_present(rng,"qcom,no-clock-support"))return 0;
 	if(rng->variant->downstream){
 		name=qcom_rng_property_present(rng,"qcom,msm-rng-iface-clk")?"iface_clk":"core_clk";
 		rng->clock=clk_get(rng->dev,name);
