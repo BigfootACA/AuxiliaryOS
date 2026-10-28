@@ -31,6 +31,7 @@
 #define MMC_CARD_TYPE_HS_52 BIT(1)
 #define MMC_CARD_TYPE_DDR_1_8V BIT(2)
 #define MMC_CARD_TYPE_DDR_1_2V BIT(3)
+#define MMC_CARD_TYPE_HS200_1_8V BIT(4)
 
 static uint32_t mmc_csd_bits(const uint32_t*response,unsigned start,unsigned count){
 	unsigned word=3-start/32,shift=start%32;
@@ -191,6 +192,31 @@ static void mmc_select_hs_ddr(mmc_card*card){
 	}
 }
 
+/* Returns 1 when active, 0 when inapplicable, -EIO after a failed switch. */
+static int mmc_select_hs200(mmc_card*card){
+	mmc_host*host=card->host;
+	unsigned width=host->ios_bus_width?:1;
+	int r;
+	if(!(host->caps&MMC_CAP_MMC_HS200))return 0;
+	if(!(card->card_type_bits&MMC_CARD_TYPE_HS200_1_8V))return 0;
+	if(!mmc_host_supports_timing(host,MMC_TIMING_MMC_HS200))return 0;
+	if(width!=4&&width!=8)return 0;
+	if(mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_180)){
+		(void)mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_330);
+		return 0;
+	}
+	r=mmc_switch(card,MMC_EXT_CSD_HS_TIMING,2,
+		     mmc_cmd6_timeout(card),true);
+	if(!r)r=mmc_set_timing(host,MMC_TIMING_MMC_HS200);
+	if(!r)r=mmc_set_ios(host,MIN(host->f_max,200000000U),width,true);
+	if(!r)r=mmc_execute_tuning(host,21);
+	if(r){
+		mmc_fallback_speed(card);
+		return -EIO;
+	}
+	return 1;
+}
+
 int mmc_mmc_identify(mmc_card*card){
 	mmc_host*host;
 	uint8_t*ext_csd;
@@ -228,7 +254,7 @@ int mmc_mmc_identify(mmc_card*card){
 	card->ext_csd=ext_csd;
 	if((r=mmc_select_bus_width(card,&width)))goto power_off;
 	mmc_select_hs(card);
-	mmc_select_hs_ddr(card);
+	if(!mmc_select_hs200(card))mmc_select_hs_ddr(card);
 	return 0;
 	power_off:
 	(void)mmc_set_ios(host,0,1,false);

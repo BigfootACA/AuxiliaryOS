@@ -211,6 +211,7 @@ int qcom_sdhci_reset_controller(qcom_sdhci *sdhci,uint8_t mask)
 	}
 	if(qcom_read8(sdhci,SDHCI_SOFTWARE_RESET)&mask)return ETIMEDOUT;
 	if(mask&SDHCI_RESET_CMD)qcom_write32(sdhci,SDHCI_INT_STATUS,SDHCI_INT_RESPONSE);
+	if(mask&SDHCI_RESET_ALL)sdhci->tuning_done=false,sdhci->saved_tuning_phase=0;
 	return 0;
 }
 
@@ -318,6 +319,7 @@ int qcom_sdhci_set_ios(mmc_host *host,unsigned clock,unsigned width,bool power)
 	int r;
 	if(width!=1&&width!=4&&width!=8)return EINVAL;
 	if(!power){
+		sdhci->tuning_done=false,sdhci->saved_tuning_phase=0;
 		if((r=qcom_set_clock(sdhci,0)))return r;
 		return qcom_set_power(sdhci,false);
 	}

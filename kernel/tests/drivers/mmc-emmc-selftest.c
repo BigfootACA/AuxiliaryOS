@@ -39,6 +39,8 @@ typedef struct emmc_test{
 	mmc_timing timing;
 	mmc_signal_voltage voltage;
 	uint8_t switch_index,switch_value;
+	uint32_t tuning_opcode;
+	unsigned tuning_calls;
 	uint32_t read_arg;
 	unsigned read_blocks;
 	bool stop_seen;
@@ -46,6 +48,7 @@ typedef struct emmc_test{
 	int fail_opcode;
 	bool cond_timeout,switch_error;
 	bool bad_wide_readback;
+	bool tuning_fail;
 }emmc_test;
 
 static size_t passed,failed;
@@ -163,9 +166,16 @@ static int emmc_test_voltage(mmc_host*host,mmc_signal_voltage voltage){
 	return 0;
 }
 
+static int emmc_test_tuning(mmc_host*host,uint32_t opcode){
+	emmc_test*t=container_of(host,emmc_test,host);
+	t->tuning_calls++,t->tuning_opcode=opcode;
+	return t->tuning_fail?EIO:0;
+}
+
 static const mmc_host_ops emmc_test_ops={
 	.request=emmc_test_request,.set_ios=emmc_test_ios,
 	.set_timing=emmc_test_timing,.set_signal_voltage=emmc_test_voltage,
+	.execute_tuning=emmc_test_tuning,
 };
 
 static bool emmc_test_has_opcode(emmc_test*t,unsigned opcode){
@@ -484,6 +494,34 @@ static void emmc_test_speed(void){
 	check(t->width==8&&t->timing==MMC_TIMING_MMC_DDR52&&
 		t->clock==52000000&&t->voltage==MMC_SIGNAL_VOLTAGE_180,
 		"DDR52 uses 8-bit DDR, 1.8 V and 52 MHz");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_8_BIT_DATA|
+		MMC_CAP_MMC_HIGHSPEED|MMC_CAP_MMC_HS200|MMC_CAP_MMC_DDR52;
+	t->host.f_max=200000000;
+	t->ext_csd[EMMC_TEST_CARD_TYPE]|=BIT(4);
+	check(!mmc_add_host(&t->host),"register the HS200 host");
+	check(!mmc_mmc_init(&t->host),"identify an HS200 eMMC");
+	check(t->width==8&&t->timing==MMC_TIMING_MMC_HS200&&
+		t->clock==200000000&&t->voltage==MMC_SIGNAL_VOLTAGE_180&&
+		t->tuning_calls==1&&t->tuning_opcode==21,
+		"HS200 uses 8-bit width, 1.8 V, 200 MHz and one CMD21 tuning pass");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_8_BIT_DATA|
+		MMC_CAP_MMC_HIGHSPEED|MMC_CAP_MMC_HS200|MMC_CAP_MMC_DDR52;
+	t->host.f_max=200000000;
+	t->ext_csd[EMMC_TEST_CARD_TYPE]|=BIT(4);
+	t->tuning_fail=true;
+	check(!mmc_add_host(&t->host),"register the failing HS200 host");
+	check(!mmc_mmc_init(&t->host),"tuning failure keeps the card available");
+	check(t->timing==MMC_TIMING_LEGACY&&t->clock==26000000&&
+		t->tuning_opcode==21,
+		"failed HS200 tuning returns to legacy timing at 26 MHz");
 	mmc_free_card(t->host.card);
 	(void)mmc_remove_host(&t->host);
 	free(t);

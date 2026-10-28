@@ -202,6 +202,12 @@ static void tuning_test_capabilities(void)
 	qcom_sdhci_timing_init(test->sdhci);
 	check(!(test->sdhci->host.caps&MMC_CAP_UHS),
 		"no UHS capability without 1.8 V signalling");
+
+	test->sdhci->supports_1v8=true;
+	fdt_setprop(test->tree,test->dev.of.node,"mmc-hs200-1_8v",NULL,0);
+	qcom_sdhci_timing_init(test->sdhci);
+	check(test->sdhci->host.caps&MMC_CAP_MMC_HS200,
+		"a 1.8 V HS200 device-tree property publishes HS200");
 	tuning_test_free(test);
 }
 
@@ -283,6 +289,10 @@ static void tuning_test_execute(void)
 	check(mmc_execute_tuning(host,19)==EIO,"tuning fails when no phase window exists");
 	check(!test->sdhci->tuning_done&&test->requests==160,
 		"a failed tuning leaves the mode untuned after all retries");
+	test->sdhci->tuning_done=true,test->sdhci->saved_tuning_phase=9;
+	check(!qcom_sdhci_set_timing(host,MMC_TIMING_UHS_SDR50)&&
+		!test->sdhci->tuning_done,
+		"changing timing invalidates the saved tuning state");
 	mmc_remove_host(host);
 	tuning_test_free(test);
 }

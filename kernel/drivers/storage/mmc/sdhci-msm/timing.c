@@ -321,6 +321,9 @@ void qcom_sdhci_timing_init(qcom_sdhci *sdhci)
 	     (sdhci->supports_3v &&
 	      qcom_sdhci_dt_bool(sdhci->dev, "mmc-ddr-3_3v"))))
 		caps |= MMC_CAP_MMC_DDR52;
+	if (sdhci->supports_1v8 && sdhci->dev &&
+	    qcom_sdhci_dt_bool(sdhci->dev, "mmc-hs200-1_8v"))
+		caps |= MMC_CAP_MMC_HS200;
 	if (sdhci->supports_1v8) {
 		if (caps1 & SDHCI_SUPPORT_SDR104)
 			caps |= MMC_CAP_UHS_SDR104 | MMC_CAP_UHS_SDR50;
