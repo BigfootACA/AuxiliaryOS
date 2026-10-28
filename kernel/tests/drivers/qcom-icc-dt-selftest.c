@@ -36,6 +36,7 @@ typedef struct qcom_icc_fixture_result{
 }qcom_icc_fixture_result;
 
 #include"qcom-icc-fixtures/sdm845-expected.h"
+#include"qcom-icc-fixtures/sm8150-expected.h"
 #include"qcom-icc-fixtures/sm8750-expected.h"
 
 static bool fixture_explicit(void){
@@ -343,6 +344,8 @@ static int qcom_icc_dt_selftest(void){
 	unsigned passed=0,failed=0;
 	int r=fixture_soc("sdm845",sdm845_expected_fabrics,ARRAY_SIZE(sdm845_expected_fabrics),
 		sdm845_expected_routes,ARRAY_SIZE(sdm845_expected_routes),&passed,&failed);
+	if(!r)r=fixture_soc("sm8150",sm8150_expected_fabrics,ARRAY_SIZE(sm8150_expected_fabrics),
+		sm8150_expected_routes,ARRAY_SIZE(sm8150_expected_routes),&passed,&failed);
 	if(!r)r=fixture_soc("sm8750",sm8750_expected_fabrics,ARRAY_SIZE(sm8750_expected_fabrics),
 		sm8750_expected_routes,ARRAY_SIZE(sm8750_expected_routes),&passed,&failed);
 	log_info("=== Qualcomm interconnect DT self test: %u passed, %u failed ===",passed,failed);
