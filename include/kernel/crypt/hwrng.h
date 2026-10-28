@@ -42,6 +42,9 @@ extern hwrng_device*hwrng_get(const char*name);
 extern int hwrng_read(hwrng_device*rng,void*buffer,size_t length);
 extern int hwrng_read_random(void*buffer,size_t length,bool nonblock);
 extern bool hwrng_random_ready(void);
+#ifdef CONFIG_FULL_SELFTEST
+extern void crng_selftest_generate(uint32_t domain,const void*data,size_t length,uint8_t output[64]);
+#endif
 /* Exact entropy-source bytes, without the kernel DRBG. Pins the selected
  * device until IO completes; no source returns EAGAIN instead of waiting for
  * registration. Nonblocking IO never waits for the device mutex or invokes

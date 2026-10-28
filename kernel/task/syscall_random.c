@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* Linux-compatible getrandom(2), backed exclusively by registered HWRNGs. */
+/* Linux-compatible getrandom(2), backed by the kernel CSPRNG. */
 
 #include<defines.h>
 #include<assert.h>
@@ -42,8 +42,10 @@ static intn_t sys_getrandom(
 		GETRANDOM_RANDOM_MAX:GETRANDOM_MAX));
 	while(total<requested){
 		size_t take=MIN(requested-total,sizeof(chunk));
-		/* This kernel never manufactures the non-cryptographic stream requested
-		* by GRND_INSECURE. It remains nonblocking, but only returns real entropy. */
+		/*
+		 * The CSPRNG is seeded from the platform at boot and mixes in a
+		 * hwrng when one is available, so this never waits for a device.
+		 */
 		r=hwrng_read_random(chunk,take,(flags&(GRND_NONBLOCK|GRND_INSECURE))!=0);
 		if(r)return total?(intn_t)total:-r;
 		if(mm_copy_to_user(mm,buffer+total,chunk,take)!=0)

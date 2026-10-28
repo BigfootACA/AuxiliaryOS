@@ -11,6 +11,11 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
 #include<kernel/crypt/hwrng.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/firmware/smbios-platform.h>
+#include<kernel/time/timer.h>
+#include<libfdt.h>
 #include<platform.h>
 
 #define CRNG_BLOCK_SIZE   64U
@@ -18,6 +23,14 @@
 #define CRNG_NONCE_WORDS  3U
 #define CRNG_SEED_SIZE    ((CRNG_KEY_WORDS+CRNG_NONCE_WORDS)*sizeof(uint32_t))
 #define CRNG_RESEED_BYTES (1024U*1024U)
+
+/* Domain tags keep differently sourced input from cancelling in the mix. */
+#define CRNG_DOMAIN_TIMER    1U
+#define CRNG_DOMAIN_RNG_SEED 2U
+#define CRNG_DOMAIN_KASLR    3U
+#define CRNG_DOMAIN_DEVICE   4U
+#define CRNG_DOMAIN_HWRNG    5U
+#define CRNG_DOMAIN_PLATFORM 6U
 
 typedef struct kernel_crng{
 	mutex lock;
@@ -32,6 +45,8 @@ static spinlock hwrng_lock=spinlock_initiator;
 static hwrng_device*hwrng_devices;
 static wait_queue hwrng_available=wait_queue_initiator("hwrng-available");
 static kernel_crng crng={.lock=mutex_initiator("crng")};
+
+static void crng_mix_available(void);
 
 static void hwrng_changed(void){
 	FOREACH_INITDATA(INITDATA_HWRNG_OBSERVER,item){
@@ -63,6 +78,7 @@ int hwrng_register(hwrng_device*rng){
 	spinlock_unlock(&hwrng_lock);
 	wait_queue_wake_all(&hwrng_available);
 	hwrng_changed();
+	crng_mix_available();
 	return 0;
 }
 
@@ -245,6 +261,91 @@ static void crng_rekey_locked(kernel_crng*generator){
 	memzero(seed,sizeof(seed));
 }
 
+static void crng_stir_locked(kernel_crng*generator){
+	uint8_t block[CRNG_BLOCK_SIZE];
+	crng_block_locked(generator,block);
+	for(unsigned word=0;word<CRNG_KEY_WORDS;word++)
+		generator->key[word]=crng_load32(block+word*sizeof(uint32_t));
+	for(unsigned word=0;word<CRNG_NONCE_WORDS;word++)
+		generator->nonce[word]=crng_load32(
+			block+(CRNG_KEY_WORDS+word)*sizeof(uint32_t)
+		);
+	generator->counter=1;
+	memzero(block,sizeof(block));
+}
+
+static void crng_absorb_locked(
+	kernel_crng*generator,uint32_t domain,const void*data,size_t length
+){
+	const uint8_t*bytes=data;
+	uint8_t block[CRNG_SEED_SIZE]={0};
+	crng_store32(block,domain);
+	crng_store32(block+4,(uint32_t)length);
+	crng_store32(block+8,(uint32_t)((uint64_t)length>>32));
+	do{
+		size_t take=MIN(length,sizeof(block)-12U);
+		if(take)memcpy(block+12,bytes,take);
+		for(unsigned int word=0;word<CRNG_KEY_WORDS;word++)
+			generator->key[word]^=crng_load32(block+word*sizeof(uint32_t));
+		for(unsigned int word=0;word<CRNG_NONCE_WORDS;word++)
+			generator->nonce[word]^=crng_load32(
+				block+(CRNG_KEY_WORDS+word)*sizeof(uint32_t)
+			);
+		crng_stir_locked(generator);
+		memzero(block+12,sizeof(block)-12U);
+		if(take)bytes+=take;
+		length-=take;
+	}while(length);
+	memzero(block,sizeof(block));
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+void crng_selftest_generate(uint32_t domain,const void*data,size_t length,uint8_t output[64]){
+	kernel_crng generator={0};
+	crng_absorb_locked(&generator,domain,data,length);
+	crng_generate_locked(&generator,output,CRNG_BLOCK_SIZE);
+	memzero(&generator,sizeof(generator));
+}
+#endif
+
+static void crng_absorb_property(
+	kernel_crng*generator,uint32_t domain,fdt tree,int node,const char*name
+){
+	int length=0;
+	const void*value;
+	if(node<0||!(value=fdt_getprop(tree,node,name,&length))||length<=0)return;
+	crng_absorb_locked(generator,domain,value,(size_t)length);
+}
+
+/*
+ * Seed without any hardware dependency. A platform may have no entropy
+ * device at all, and boot code may need random data before one appears, so
+ * bootloader seeds, counter jitter and device identity are always enough.
+ */
+static void crng_seed_software_locked(kernel_crng*generator){
+	uint64_t ticks[8];
+	if(fdt_virt_address&&!fdt_check_header(fdt_virt_address)){
+		int chosen=fdt_path_offset(fdt_virt_address,"/chosen");
+		int root=fdt_path_offset(fdt_virt_address,"/");
+		crng_absorb_property(generator,CRNG_DOMAIN_RNG_SEED,
+			fdt_virt_address,chosen,"rng-seed");
+		crng_absorb_property(generator,CRNG_DOMAIN_KASLR,
+			fdt_virt_address,chosen,"kaslr-seed");
+		crng_absorb_property(generator,CRNG_DOMAIN_DEVICE,
+			fdt_virt_address,root,"serial-number");
+		crng_absorb_property(generator,CRNG_DOMAIN_DEVICE,
+			fdt_virt_address,root,"qcom,board-id");
+		crng_absorb_property(generator,CRNG_DOMAIN_DEVICE,
+			fdt_virt_address,root,"qcom,msm-id");
+	}
+	for(unsigned sample=0;sample<ARRAY_SIZE(ticks);sample++)
+		ticks[sample]=timer_read_tick();
+	crng_absorb_locked(generator,CRNG_DOMAIN_TIMER,ticks,sizeof(ticks));
+	memzero(ticks,sizeof(ticks));
+	generator->seeded=true;
+	generator->generated=0;
+}
+
 static int hwrng_read_best(void*buffer,size_t length,bool nonblock){
 	hwrng_device*rng;
 	int r;
@@ -266,6 +367,50 @@ static int hwrng_read_best(void*buffer,size_t length,bool nonblock){
 	return hwrng_reader_put(rng,r);
 }
 
+/*
+ * Hardware entropy is a bonus, not a prerequisite. Read it only when it is
+ * already available so a slow or suspended device can never stall callers.
+ */
+static bool crng_mix_hardware_locked(kernel_crng*generator){
+	uint8_t bytes[32];
+	bool mixed;
+	/* One attempt starts the next reseed interval, whether it succeeded. */
+	generator->generated=0;
+	if(hwrng_read_best(bytes,sizeof(bytes),true))return false;
+	crng_absorb_locked(generator,CRNG_DOMAIN_HWRNG,bytes,sizeof(bytes));
+	mixed=true;
+	memzero(bytes,sizeof(bytes));
+	return mixed;
+}
+
+static void crng_mix_available(void){
+	if(mutex_lock(&crng.lock))return;
+	if(!crng.seeded)crng_seed_software_locked(&crng);
+	(void)crng_mix_hardware_locked(&crng);
+	mutex_unlock(&crng.lock);
+}
+
+/*
+ * Runs after device probing so platform serial numbers and UUIDs from the
+ * firmware tables are known, and any entropy device has been registered.
+ */
+static void crng_seed_platform(void){
+	smbios_platform_info info;
+	memzero(&info,sizeof(info));
+	FOREACH_INITDATA(INITDATA_SMBIOS_SOURCE,item){
+		const smbios_platform_source*source=item.data->value;
+		if(source&&source->describe)source->describe(&info);
+	}
+	if(mutex_lock(&crng.lock))return;
+	if(!crng.seeded)crng_seed_software_locked(&crng);
+	if(info.serial[0]||info.has_uuid)
+		crng_absorb_locked(&crng,CRNG_DOMAIN_PLATFORM,&info,sizeof(info));
+	(void)crng_mix_hardware_locked(&crng);
+	mutex_unlock(&crng.lock);
+}
+
+REGISTER_PROBE_INIT(crng_seed_platform);
+
 bool hwrng_random_ready(void){
 	bool ready;
 	spinlock_lock(&hwrng_lock);
@@ -275,25 +420,23 @@ bool hwrng_random_ready(void){
 }
 
 int hwrng_read_random(void*buffer,size_t length,bool nonblock){
-	uint8_t seed[CRNG_SEED_SIZE];
 	int r;
+	/*
+	 * This is the kernel CSPRNG, not a raw hardware stream. It is always
+	 * seeded from whatever the platform provided, so it never waits for
+	 * a hwrng and never reports EAGAIN. The nonblock flag is kept for the
+	 * existing callers' API and no longer changes the result.
+	 */
+	(void)nonblock;
 	if(unlikely(!buffer&&length))RET(EINVAL);
 	if(!length)return 0;
 	if((r=mutex_lock(&crng.lock))!=0)return r;
-	if(!crng.seeded){
-		if((r=hwrng_read_best(seed,sizeof(seed),nonblock))!=0)goto done;
-		crng_install_seed_locked(&crng,seed);
-	}else if(crng.generated>=CRNG_RESEED_BYTES&&
-		hwrng_read_best(seed,sizeof(seed),true)==0){
-		crng_install_seed_locked(&crng,seed);
-	}
+	if(!crng.seeded)crng_seed_software_locked(&crng);
+	if(crng.generated>=CRNG_RESEED_BYTES)(void)crng_mix_hardware_locked(&crng);
 	crng_generate_locked(&crng,buffer,length);
 	crng.generated=length>SIZE_MAX-crng.generated?SIZE_MAX:
 		crng.generated+length;
 	crng_rekey_locked(&crng);
-	r=0;
-	done:
-	memzero(seed,sizeof(seed));
 	mutex_unlock(&crng.lock);
-	return r;
+	return 0;
 }
