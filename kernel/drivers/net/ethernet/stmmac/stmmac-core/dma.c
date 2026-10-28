@@ -60,6 +60,7 @@ int stmmac_alloc_dma(stmmac_priv *priv)
 	for (unsigned int i = 0; i < STMMAC_TX_RING_SIZE; i++)
 		if (priv->tx_buf[i].cpu)
 			return EBUSY;
+	priv->dma_coherent = dma_is_coherent(priv->dma_dev);
 	priv->rx_desc =
 		dma_alloc_coherent(priv->dma_dev, rx_bytes, &priv->rx_desc_dma);
 	if (!priv->rx_desc)

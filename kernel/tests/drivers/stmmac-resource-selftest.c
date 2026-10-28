@@ -455,6 +455,9 @@ static int stmmac_test_prepare(struct stmmac_test *test)
 	if (consumer < 0 ||
 	    fdt_setprop(test->tree, consumer, "iommus", spec, sizeof(spec)))
 		return EIO;
+	if (test->mode == 1 &&
+	    fdt_setprop(test->tree, consumer, "dma-coherent", NULL, 0))
+		return EIO;
 	mac = fdt_add_subnode(test->tree, 0, "mac");
 	if (mac < 0 || fdt_setprop_string(test->tree, mac, "phy-mode", "gmii"))
 		return EIO;
@@ -747,6 +750,8 @@ static int stmmac_test_run(struct stmmac_test *test)
 			iommu_iova_to_phys_device(
 				test->dma_dev, priv->rx_desc_dma) != UINT64_MAX,
 		"original DMA identity and separate fixed-link consumer drive real native lifecycles");
+	mac_require(priv->dma_coherent == dma_is_coherent(test->dma_dev),
+		"DMA coherency follows the original consumer across native packet lifecycles");
 	if (test->mode >= 14 && test->mode <= 16) {
 		r = stmmac_test_descriptors(test);
 		if (r)

@@ -33,6 +33,7 @@ void stmmac_read_mac(stmmac_priv*priv,uint8_t mac[ETH_ALEN]){
 }
 
 static void stmmac_desc_sync_cpu(stmmac_priv*priv,bool rx){
+	if(priv->dma_coherent){mem_barrier();return;}
 	dma_addr_t address=rx?priv->rx_desc_dma:priv->tx_desc_dma;
 	size_t length=(rx?STMMAC_RX_RING_SIZE:STMMAC_TX_RING_SIZE)*sizeof(stmmac_desc);
 	dma_sync_single_for_cpu(priv->dma_dev, address, length,
@@ -40,6 +41,7 @@ static void stmmac_desc_sync_cpu(stmmac_priv*priv,bool rx){
 }
 
 static void stmmac_desc_sync_device(stmmac_priv*priv,bool rx){
+	if(priv->dma_coherent){mem_barrier();return;}
 	dma_addr_t address=rx?priv->rx_desc_dma:priv->tx_desc_dma;
 	size_t length=(rx?STMMAC_RX_RING_SIZE:STMMAC_TX_RING_SIZE)*sizeof(stmmac_desc);
 	dma_sync_single_for_device(priv->dma_dev, address, length,
@@ -154,7 +156,8 @@ unsigned int stmmac_rx_poll(stmmac_priv*priv){
 		if(!context)priv->rx_discarding=!(status.flags&STMMAC_RX_LAST);
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
 
-		dma_sync_single_for_cpu(priv->dma_dev,buffer->dma,
+		if(priv->dma_coherent)mem_barrier();
+		else dma_sync_single_for_cpu(priv->dma_dev,buffer->dma,
 			STMMAC_BUFFER_SIZE,DMA_FROM_DEVICE);
 		if(valid&&length-ETH_FCS_LEN<=priv->netdev->mtu+ETH_HLEN)
 			(void)ethernet_receive(priv->netdev,buffer->cpu,length-ETH_FCS_LEN);
@@ -164,7 +167,8 @@ unsigned int stmmac_rx_poll(stmmac_priv*priv){
 			priv->netdev->stats.rx_dropped++;
 			spinlock_unlock_irqrestore(&priv->netdev->lock,stat_flags);
 		}
-		dma_sync_single_for_device(priv->dma_dev,buffer->dma,
+		if(priv->dma_coherent)mem_barrier();
+		else dma_sync_single_for_device(priv->dma_dev,buffer->dma,
 			STMMAC_BUFFER_SIZE,DMA_FROM_DEVICE);
 		flags=spinlock_lock_irqsave(&priv->state_lock);
 		if(priv->opened){
@@ -501,8 +505,9 @@ static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
 	desc=&priv->tx_desc[index];
 	buffer=&priv->tx_buf[index];
 	memcpy(buffer->cpu,packet,length);
-	dma_sync_single_for_device(priv->dma_dev, buffer->dma, length,
-				   DMA_TO_DEVICE);
+	if(priv->dma_coherent)mem_barrier();
+	else dma_sync_single_for_device(priv->dma_dev,
+		buffer->dma,length,DMA_TO_DEVICE);
 	priv->descs->prepare_tx(desc, buffer->hw, length,
 				index == STMMAC_TX_RING_SIZE - 1);
 	stmmac_desc_sync_device(priv,false);

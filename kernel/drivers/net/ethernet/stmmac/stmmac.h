@@ -184,6 +184,7 @@ struct stmmac_priv{
 	uint8_t initial_mac[6];
 	bool mac_supplied;
 	int io_error;
+	bool dma_coherent;
 	const stmmac_platform_data*plat;
 	const stmmac_hw_ops*hw;
 	const struct stmmac_desc_ops *descs;
