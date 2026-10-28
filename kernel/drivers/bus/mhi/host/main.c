@@ -183,7 +183,7 @@ static int mhi_process_event(mhi_controller*c,unsigned ring,const mhi_ring_eleme
 			h->state=value;
 			return 0;
 		case MHI_PKT_TYPE_EE_EVENT:
-			if(value>MHI_EE_FP||value==MHI_EE_RDDM)return EIO;
+			if(value>MHI_EE_FP)return EIO;
 			h->ee=value;
 			return 0;
 		case MHI_PKT_TYPE_CMD_COMPLETION_EVENT:return mhi_process_cmd_event(c,event);
