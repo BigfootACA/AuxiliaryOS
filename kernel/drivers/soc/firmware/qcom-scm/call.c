@@ -70,7 +70,10 @@ static void qcom_scm_bw_disable(qcom_scm_state*scm){
 	mutex_unlock(&scm->bw_lock);
 }
 
-int qcom_scm_call_state(qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res*res,bool atomic,bool clocks){
+int qcom_scm_call_state_with_transport(
+	qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res*res,
+	bool atomic,bool clocks,const qcom_scm_test_transport*transport
+){
 	int r;
 	if(unlikely(!scm||!desc))return EINVAL;
 	if(!atomic&&(r=qcom_scm_bw_enable(scm))!=0)return r;
@@ -78,10 +81,11 @@ int qcom_scm_call_state(qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res
 	switch(scm->convention){
 		case QCOM_SCM_CONVENTION_ARM_32:
 		case QCOM_SCM_CONVENTION_ARM_64:
-			r=qcom_scm_smc_call(scm->dev,desc,scm->convention,res,atomic);
+			r=qcom_scm_smc_call_with_transport(scm->dev,desc,
+				scm->convention,res,atomic,transport);
 		break;
 		case QCOM_SCM_CONVENTION_LEGACY:
-			r=qcom_scm_legacy_call(scm->dev,desc,res,atomic);
+			r=qcom_scm_legacy_call_with_transport(scm->dev,desc,res,atomic,transport);
 		break;
 		default:r=EINVAL;break;
 	}
@@ -89,6 +93,10 @@ int qcom_scm_call_state(qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res
 disable_bw:
 	if(!atomic)qcom_scm_bw_disable(scm);
 	return r;
+}
+
+int qcom_scm_call_state(qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res*res,bool atomic,bool clocks){
+	return qcom_scm_call_state_with_transport(scm,desc,res,atomic,clocks,NULL);
 }
 
 int qcom_scm_call(const qcom_scm_desc*desc,qcom_scm_res*res){
@@ -151,7 +159,9 @@ int qcom_scm_result_status(uint64_t result){
 	return error<=INT_MAX?(int)error:EIO;
 }
 
-int qcom_scm_probe_convention(qcom_scm_state*scm){
+int qcom_scm_probe_convention_with_transport(
+	qcom_scm_state*scm,const qcom_scm_test_transport*transport
+){
 	qcom_scm_desc desc={
 		.svc=QCOM_SCM_SVC_INFO,
 		.cmd=QCOM_SCM_INFO_IS_CALL_AVAIL,
@@ -169,7 +179,8 @@ int qcom_scm_probe_convention(qcom_scm_state*scm){
 	desc.args[0]=QCOM_SCM_SMC_FNID(QCOM_SCM_SVC_INFO,QCOM_SCM_INFO_IS_CALL_AVAIL)|((uint64_t)ARM_SMCCC_OWNER_SIP<<ARM_SMCCC_OWNER_SHIFT);
 	for(unsigned index=0;index<ARRAY_SIZE(candidates);index++){
 		memzero(&result,sizeof(result));
-		r=qcom_scm_smc_call(scm->dev,&desc,candidates[index],&result,true);
+		r=qcom_scm_smc_call_with_transport(scm->dev,&desc,candidates[index],
+			&result,true,transport);
 		if(!r&&result.result[0]==1U){
 			scm->convention=candidates[index];
 			return 0;
@@ -186,7 +197,14 @@ int qcom_scm_probe_convention(qcom_scm_state*scm){
 	return 0;
 }
 
-bool qcom_scm_is_call_available_state(qcom_scm_state*scm,uint32_t service,uint32_t command){
+int qcom_scm_probe_convention(qcom_scm_state*scm){
+	return qcom_scm_probe_convention_with_transport(scm,NULL);
+}
+
+bool qcom_scm_is_call_available_state_with_transport(
+	qcom_scm_state*scm,uint32_t service,uint32_t command,
+	const qcom_scm_test_transport*transport
+){
 	qcom_scm_desc desc={
 		.svc=QCOM_SCM_SVC_INFO,
 		.cmd=QCOM_SCM_INFO_IS_CALL_AVAIL,
@@ -197,8 +215,12 @@ bool qcom_scm_is_call_available_state(qcom_scm_state*scm,uint32_t service,uint32
 	int r;
 	if(scm->convention==QCOM_SCM_CONVENTION_LEGACY)desc.args[0]=QCOM_SCM_LEGACY_FNID(service,command);
 	else desc.args[0]=QCOM_SCM_SMC_FNID(service,command)|((uint64_t)ARM_SMCCC_OWNER_SIP<<ARM_SMCCC_OWNER_SHIFT);
-	r=qcom_scm_call_state(scm,&desc,&result,false,true);
+	r=qcom_scm_call_state_with_transport(scm,&desc,&result,false,true,transport);
 	return !r&&result.result[0]!=0;
+}
+
+bool qcom_scm_is_call_available_state(qcom_scm_state*scm,uint32_t service,uint32_t command){
+	return qcom_scm_is_call_available_state_with_transport(scm,service,command,NULL);
 }
 
 bool qcom_scm_is_call_available(uint32_t service,uint32_t command){

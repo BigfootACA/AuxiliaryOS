@@ -17,6 +17,13 @@
 
 #define QCOM_SCM_SHMBRIDGE_NOT_SUPPORTED 4U
 
+int qcom_scm_shm_bridge_enable_result(bool available,int call_error,uint64_t result){
+	if(!available)return ENOTSUP;
+	if(call_error)return call_error;
+	if(result==QCOM_SCM_SHMBRIDGE_NOT_SUPPORTED)return ENOTSUP;
+	return qcom_scm_result_status(result);
+}
+
 static int qcom_scm_shm_bridge_enable_state(qcom_scm_state*scm){
 	qcom_scm_desc desc={
 		.svc=QCOM_SCM_SVC_MP,
@@ -26,10 +33,12 @@ static int qcom_scm_shm_bridge_enable_state(qcom_scm_state*scm){
 	};
 	qcom_scm_res result={0};
 	int r;
-	if(!qcom_scm_is_call_available_state(scm,QCOM_SCM_SVC_MP,QCOM_SCM_MP_SHM_BRIDGE_ENABLE))return ENOTSUP;
-	if((r=qcom_scm_call_state(scm,&desc,&result,false,true))!=0)return r;
-	if(result.result[0]==QCOM_SCM_SHMBRIDGE_NOT_SUPPORTED)return ENOTSUP;
-	return qcom_scm_result_status(result.result[0]);
+	bool available=qcom_scm_is_call_available_state(
+		scm,QCOM_SCM_SVC_MP,QCOM_SCM_MP_SHM_BRIDGE_ENABLE
+	);
+	if(!available)return qcom_scm_shm_bridge_enable_result(false,0,0);
+	r=qcom_scm_call_state(scm,&desc,&result,false,true);
+	return qcom_scm_shm_bridge_enable_result(true,r,result.result[0]);
 }
 
 int qcom_scm_shm_bridge_enable(void){
@@ -63,6 +72,25 @@ int qcom_scm_shm_bridge_create_state(
 	return 0;
 }
 
+int qcom_scm_shm_bridge_encode(
+	uint64_t address,size_t size,uint32_t vmid,uint64_t*pfn_and_ns_perm,
+	uint64_t*ipfn_and_s_perm,uint64_t*size_and_flags,uint64_t*ns_vmids
+){
+	if(unlikely(!pfn_and_ns_perm||!ipfn_and_s_perm||!size_and_flags||!ns_vmids||
+		!size||address>UINT64_MAX-(size-1U)||(address&(PAGE_SIZE-1U))||
+		(size&(PAGE_SIZE-1U))))return EINVAL;
+	*pfn_and_ns_perm=address|QCOM_SCM_PERM_RW;
+	*ipfn_and_s_perm=address|QCOM_SCM_PERM_RW;
+	*size_and_flags=size|BIT(QCOM_SCM_SHM_NUM_VM_SHIFT);
+	*ns_vmids=vmid;
+	if(vmid==QCOM_SCM_VMID_SELF_OWNER){
+		*size_and_flags=size|QCOM_SCM_SHM_SELF_OWNER|
+			(QCOM_SCM_PERM_RW<<QCOM_SCM_SHM_SELF_OWNER_PERM_SHIFT);
+		*ns_vmids=0;
+	}
+	return 0;
+}
+
 int qcom_scm_shm_bridge_create(uint64_t pfn_and_ns_perm,uint64_t ipfn_and_s_perm,uint64_t size_and_flags,uint64_t ns_vmids,uint64_t*handle){
 	qcom_scm_state*scm=qcom_scm_state_acquire(true);
 	int r;
@@ -83,15 +111,11 @@ int qcom_scm_shm_bridge_create_region(uint64_t address,size_t size,uint64_t*hand
 		r=0;
 		goto out;
 	}
-	pfn_and_ns_perm=address|QCOM_SCM_PERM_RW;
-	ipfn_and_s_perm=address|QCOM_SCM_PERM_RW;
-	size_and_flags=size|BIT(QCOM_SCM_SHM_NUM_VM_SHIFT);
-	ns_vmids=scm->shm_bridge_vmid;
-	if(scm->shm_bridge_vmid==QCOM_SCM_VMID_SELF_OWNER){
-		size_and_flags=size|QCOM_SCM_SHM_SELF_OWNER|(QCOM_SCM_PERM_RW<<QCOM_SCM_SHM_SELF_OWNER_PERM_SHIFT);
-		ns_vmids=0;
-	}
-	r=qcom_scm_shm_bridge_create_state(scm,pfn_and_ns_perm,ipfn_and_s_perm,size_and_flags,ns_vmids,handle);
+	r=qcom_scm_shm_bridge_encode(address,size,scm->shm_bridge_vmid,
+		&pfn_and_ns_perm,&ipfn_and_s_perm,&size_and_flags,&ns_vmids);
+	if(!r)r=qcom_scm_shm_bridge_create_state(
+		scm,pfn_and_ns_perm,ipfn_and_s_perm,size_and_flags,ns_vmids,handle
+	);
 out:
 	qcom_scm_state_release(scm);
 	return r;
@@ -117,7 +141,7 @@ int qcom_scm_shm_bridge_delete(uint64_t handle){
 	return r;
 }
 
-static bool qcom_scm_shm_bridge_blacklisted(qcom_scm_state*scm){
+bool qcom_scm_shm_bridge_blacklisted_tree(fdt tree){
 	static const char*const compatibles[]={
 		"qcom,sc7180",
 		"qcom,sc8180x",
@@ -126,11 +150,14 @@ static bool qcom_scm_shm_bridge_blacklisted(qcom_scm_state*scm){
 		"qcom,sm7150",
 		"qcom,sm8150",
 	};
-	fdt tree=device_get_fdt(scm->dev);
 	if(!tree)return false;
 	for(unsigned index=0;index<ARRAY_SIZE(compatibles);index++)
 		if(fdt_node_check_compatible(tree,0,compatibles[index])==0)return true;
 	return false;
+}
+
+static bool qcom_scm_shm_bridge_blacklisted(qcom_scm_state*scm){
+	return qcom_scm_shm_bridge_blacklisted_tree(device_get_fdt(scm->dev));
 }
 
 int qcom_scm_setup_ext_pool(qcom_scm_state*scm){
@@ -168,14 +195,8 @@ int qcom_scm_setup_ext_pool(qcom_scm_state*scm){
 	if(r)goto fail;
 	scm->shm_bridge_enabled=true;
 	scm->shm_bridge_vmid=vmid;
-	pfn_and_ns_perm=scm->ext_pool_dma|QCOM_SCM_PERM_RW;
-	ipfn_and_s_perm=scm->ext_pool_dma|QCOM_SCM_PERM_RW;
-	size_and_flags=PAGE_SIZE|BIT(QCOM_SCM_SHM_NUM_VM_SHIFT);
-	ns_vmids=vmid;
-	if(vmid==QCOM_SCM_VMID_SELF_OWNER){
-		size_and_flags=PAGE_SIZE|QCOM_SCM_SHM_SELF_OWNER|(QCOM_SCM_PERM_RW<<QCOM_SCM_SHM_SELF_OWNER_PERM_SHIFT);
-		ns_vmids=0;
-	}
+	if((r=qcom_scm_shm_bridge_encode(scm->ext_pool_dma,PAGE_SIZE,vmid,
+		&pfn_and_ns_perm,&ipfn_and_s_perm,&size_and_flags,&ns_vmids))!=0)goto fail;
 	r=qcom_scm_shm_bridge_create_state(scm,pfn_and_ns_perm,ipfn_and_s_perm,size_and_flags,ns_vmids,&scm->shm_handle);
 	if(r)goto fail;
 	scm->ext_pool_shared=true;

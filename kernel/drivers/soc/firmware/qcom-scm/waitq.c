@@ -24,15 +24,18 @@
 #define QCOM_SCM_GIC_ESPI_MIN        4096U
 #define QCOM_SCM_GIC_ESPI_MAX        5119U
 
-int qcom_scm_wait_for_wq_completion(uint32_t wq_ctx){
-	qcom_scm_state*scm=qcom_scm_state_get(false);
+int qcom_scm_wait_for_wq_completion_state(qcom_scm_state*scm,uint32_t wq_ctx){
 	int r;
 	if(unlikely(!scm||!scm->irq_registered))return ENOTSUP;
-	if(unlikely(wq_ctx>=scm->waitq_count))return EINVAL;
+	if(unlikely(wq_ctx>=scm->waitq_count||!scm->waitq))return EINVAL;
 	do{
 		r=wait_for_completion(&scm->waitq[wq_ctx]);
 	}while(r==EINTR);
 	return r;
+}
+
+int qcom_scm_wait_for_wq_completion(uint32_t wq_ctx){
+	return qcom_scm_wait_for_wq_completion_state(qcom_scm_state_get(false),wq_ctx);
 }
 
 static bool qcom_scm_waitq_irq(unsigned irq,void*argument){

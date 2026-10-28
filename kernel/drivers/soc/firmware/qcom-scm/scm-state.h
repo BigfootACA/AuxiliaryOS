@@ -77,12 +77,24 @@ extern void qcom_scm_state_quiesce(qcom_scm_state*scm);
 extern void qcom_scm_state_resume(qcom_scm_state*scm);
 
 extern int qcom_scm_call_state(qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res*res,bool atomic,bool clocks);
+extern int qcom_scm_call_state_with_transport(
+	qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res*res,
+	bool atomic,bool clocks,const qcom_scm_test_transport*transport
+);
 extern int qcom_scm_call_atomic_early(const qcom_scm_desc*desc,qcom_scm_res*res);
 extern int qcom_scm_result_status(uint64_t result);
 extern int qcom_scm_probe_convention(qcom_scm_state*scm);
+extern int qcom_scm_probe_convention_with_transport(
+	qcom_scm_state*scm,const qcom_scm_test_transport*transport
+);
 extern bool qcom_scm_is_call_available_state(qcom_scm_state*scm,uint32_t service,uint32_t command);
+extern bool qcom_scm_is_call_available_state_with_transport(
+	qcom_scm_state*scm,uint32_t service,uint32_t command,
+	const qcom_scm_test_transport*transport
+);
 
 extern int qcom_scm_setup_waitq(qcom_scm_state*scm);
+extern int qcom_scm_wait_for_wq_completion_state(qcom_scm_state*scm,uint32_t wq_ctx);
 extern int qcom_scm_release_waitq(qcom_scm_state*scm);
 extern int qcom_scm_get_clocks(qcom_scm_state*scm);
 extern void qcom_scm_put_clocks(qcom_scm_state*scm);
@@ -98,6 +110,12 @@ extern int qcom_scm_shm_bridge_create_state(
 	uint64_t size_and_flags,uint64_t ns_vmids,uint64_t*handle
 );
 extern int qcom_scm_shm_bridge_delete_state(qcom_scm_state*scm,uint64_t handle);
+extern int qcom_scm_shm_bridge_encode(
+	uint64_t address,size_t size,uint32_t vmid,uint64_t*pfn_and_ns_perm,
+	uint64_t*ipfn_and_s_perm,uint64_t*size_and_flags,uint64_t*ns_vmids
+);
+extern bool qcom_scm_shm_bridge_blacklisted_tree(fdt tree);
+extern int qcom_scm_shm_bridge_enable_result(bool available,int call_error,uint64_t result);
 extern int qcom_scm_setup_ext_pool(qcom_scm_state*scm);
 extern int qcom_scm_release_ext_pool(qcom_scm_state*scm);
 
