@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import socket
 import subprocess
 import tempfile
@@ -26,16 +25,19 @@ class Desktop:
         self.output = output
         self.width = width
         self.height = height
-        self.sockets = Path(tempfile.mkdtemp(prefix="sockets-", dir=output))
+        self.sockets = output
         self.serial = None
         self.qmp = None
         self.process = None
         self.reader = None
+        self.record_error = None
         self.stopping = threading.Event()
         self.sequence = 0
         self.history = ""
         self.transcript = None
         try:
+            for name in ("qmp", "con"):
+                (self.sockets / name).unlink(missing_ok=True)
             self.transcript = (output / "commands.log").open("w")
             qemu = os.environ.get("QEMU", "qemu-system-aarch64")
             accel = os.environ.get("QEMU_ACCEL", "kvm")
@@ -110,7 +112,10 @@ class Desktop:
                 data = self.serial.recv(65536)
                 if not data:
                     return
-                self.record(data)
+                try:
+                    self.record(data)
+                except Exception as error:
+                    self.record_error = error
             except socket.timeout:
                 pass
             except OSError:
@@ -229,10 +234,24 @@ class Desktop:
             time.sleep(0.2)
         raise TimeoutError("desktop did not become visible")
 
-    def poweroff(self):
+    def poweroff(self, timeout=30):
+        if self.record_error is not None:
+            raise AssertionError(f"console recording failed: {self.record_error}")
+        if not self.reader or not self.reader.is_alive():
+            raise AssertionError("console reader stopped before poweroff")
         self.serial.sendall(b"esysctl poweroff\n")
-        self.process.wait(timeout=30)
+        try:
+            self.process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise AssertionError(
+                f"QEMU did not exit within {timeout}s after poweroff; "
+                f"last console output:\n{self.history[-4096:]}") from None
         assert self.process.returncode == 0
+        self.reader.join(timeout=5)
+        if self.reader.is_alive():
+            raise AssertionError("console reader did not finish after QEMU exit")
+        if self.record_error is not None:
+            raise AssertionError(f"console recording failed: {self.record_error}")
 
     def close(self):
         if self.process and self.process.poll() is None:
@@ -251,7 +270,8 @@ class Desktop:
             self.qmp.close()
         if self.transcript:
             self.transcript.close()
-        shutil.rmtree(self.sockets, ignore_errors=True)
+        for name in ("qmp", "con"):
+            (self.sockets / name).unlink(missing_ok=True)
 
 
 def check_dialog(text, kind, screen_width, screen_height):

@@ -1046,6 +1046,17 @@ if [ -f "$LOGDIR/uefi.log" ];then
 		"firmware boot completes the kernel regression fast path"
 fi
 
+TESTS=$((TESTS+1))
+if QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+	python3 "$TOPDIR/utils/test-poweroff-desktop.py" --build "$BUILD_DIR" \
+	--output "$LOGDIR/poweroff-desktop" --timeout 15 \
+	>"$LOGDIR/poweroff-desktop.log" 2>&1;then
+	say "  ok   poweroff-desktop: a live desktop exits QEMU within 15s"
+else
+	echo "FAIL poweroff-desktop: poweroff did not complete within its bound"
+	FAILURES=$((FAILURES+1))
+fi
+
 # ---------------------------------------------------------------- summary
 say ""
 if [ "$FAILURES" = 0 ];then
