@@ -45,7 +45,7 @@ uint32_t dsi_raw_read(qcom_dsi*d,unsigned reg){
 	return mmio_read32(d->raw_base+reg);
 }
 
-uint32_t dsi_read(qcom_dsi*d,unsigned reg){
+uint32_t dsi_read(const qcom_dsi*d,unsigned reg){
 	return mmio_read32(d->base+reg);
 }
 

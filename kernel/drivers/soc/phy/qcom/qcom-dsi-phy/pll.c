@@ -589,41 +589,125 @@ static int dsi_phy_program_pll_28nm_8960(qcom_dsi_phy*d){
 	return 0;
 }
 
-/*
- * Take over a PLL the firmware left locked: only when the bit divider and
- * the integer multiplier it runs with are the ones this configuration would
- * program. The pixel clock keeps the firmware's divider, recorded from the
- * hardware, so the clock tree's rates describe what runs.
- */
+static bool dsi_phy_rate_matches(uint64_t actual, uint64_t wanted, int64_t *ppm)
+{
+	int64_t delta;
+
+	if (!wanted || actual > INT64_MAX / 1000000 || wanted > INT64_MAX / 1000000)
+		return false;
+	delta = (int64_t)actual - (int64_t)wanted;
+	*ppm = delta * 1000000 / (int64_t)wanted;
+	return (uint64_t)(delta < 0 ? -delta : delta) <= wanted / 200;
+}
+
+/* Read the running clocks; firmware rounding may differ by up to 0.5%. */
 int dsi_phy_adopt_pll(qcom_dsi_phy *d)
 {
 	qcom_dsi_phy *peer = d->config.usecase == QCOM_DSI_PHY_MASTER ? dsi_phy_pll_peer(d) : NULL;
 	bool v7 = d->variant->generation == QCOM_DSI_PHY_7NM;
 	unsigned int bit_div, pixel_div, pixel_mux, running_pixel_div, running_mux;
-	uint32_t dec, running_dec, running_dividers, lock;
-	uint64_t input;
+	uint32_t dec, frac, running_dec, running_frac, running_dividers, lock;
+	uint64_t input, scaled, vco, bit, byte, pixel, wanted_pixel = d->pixel_rate;
+	int64_t vco_ppm = 0, byte_ppm = 0, pixel_ppm = 0;
+	bool rates_valid;
 
 	if (d->variant->generation != QCOM_DSI_PHY_7NM && d->variant->generation != QCOM_DSI_PHY_10NM)
 		return ENOTSUP;
 	CHKRET(dsi_phy_select_dividers(d, &bit_div, &pixel_div, &pixel_mux));
-	dec = (uint32_t)((d->vco_rate * BIT(18) / (DSI_PHY_REF_RATE * 2U)) >> 18);
+	scaled = d->vco_rate * BIT(18) / (DSI_PHY_REF_RATE * 2U);
+	dec = (uint32_t)(scaled >> 18);
+	frac = (uint32_t)(scaled & BITMASK(18));
 	running_dec = pll_read(d, v7 ? 0xe0 : 0xcc);
+	running_frac = (pll_read(d, v7 ? 0xe4 : 0xd0) & 0xffU) |
+		((pll_read(d, v7 ? 0xe8 : 0xd4) & 0xffU) << 8) |
+		((pll_read(d, v7 ? 0xec : 0xd8) & 3U) << 16);
 	running_dividers = phy_read(d, 0x10);
 	running_pixel_div = (running_dividers >> 4) & 0xfU;
 	running_mux = phy_read(d, 0x14) & 3U;
 	lock = pll_read(d, v7 ? 0x1b0 : 0x1a0);
-	dev_dbg(d->dev, "firmware PLL: lock %#x multiplier %#x dividers %#x mux %u, wanted %#x bit divider %u at %llu Hz",
-		 lock, running_dec, running_dividers, running_mux, dec, bit_div, (unsigned long long)d->vco_rate);
+	dev_info(d->dev, "firmware PLL: power %#x enable %#x ready %#x lock %#x mux %u",
+		 phy_read(d, 0x24), phy_read(d, v7 ? 0x3c : 0x38),
+		 phy_read(d, v7 ? 0x140 : 0xec), lock, running_mux);
+	dev_info(d->dev, "firmware PLL: multiplier %#x/%#x fractional %#x/%#x dividers %#x bit divider %u",
+		 running_dec, dec, running_frac, frac, running_dividers, bit_div);
 	/* Both PHY modes can use the bit clock; C-PHY also has VCO * 2/7. */
-	if (!(lock & BIT(0)) || running_dec != dec || (running_dividers & 0xfU) != bit_div || !running_pixel_div ||
+	if (!(phy_read(d, v7 ? 0x3c : 0x38) & BIT(0)) || !(phy_read(d, 0x24) & BIT(5)) ||
+	    !(phy_read(d, v7 ? 0x140 : 0xec) & BIT(0)) ||
+	    !(lock & BIT(0)) || running_dec != dec ||
+	    (running_dividers & 0xfU) != bit_div || !running_pixel_div ||
 	    (d->cphy ? (running_mux != 0U && running_mux != 3U) : running_mux > 1U))
 		return ENXIO;
-	input = running_mux == 3U ? d->vco_rate * 2 / 7 : d->bit_rate;
-	d->pixel_rate = input / (running_pixel_div * (running_mux == 1 ? 2U : 1U));
-	if (peer)
-		peer->pixel_rate = d->pixel_rate;
+	vco = (((uint64_t)running_dec << 18) | running_frac) * (DSI_PHY_REF_RATE * 2U) / BIT(18);
+	bit = vco / bit_div;
+	byte = bit / (d->cphy ? 7U : 8U);
+	input = running_mux == 3U ? vco * 2 / 7 : bit;
+	pixel = input / (running_pixel_div * (running_mux == 1 ? 2U : 1U));
+	rates_valid = dsi_phy_rate_matches(vco, d->vco_rate, &vco_ppm);
+	rates_valid &= dsi_phy_rate_matches(byte, d->bit_rate / (d->cphy ? 7U : 8U), &byte_ppm);
+	rates_valid &= dsi_phy_rate_matches(pixel, wanted_pixel, &pixel_ppm);
+	dev_info(d->dev, "firmware rates: VCO %llu (%lld ppm), byte %llu (%lld ppm), pixel %llu (%lld ppm)",
+		 (unsigned long long)vco, (long long)vco_ppm, (unsigned long long)byte,
+		 (long long)byte_ppm, (unsigned long long)pixel, (long long)pixel_ppm);
+	if (!rates_valid || vco < d->variant->min_pll_rate || vco > d->variant->max_pll_rate)
+		return ENXIO;
+	d->vco_rate = vco;
+	d->bit_rate = bit;
+	d->byte_rate = byte;
+	d->pixel_rate = pixel;
+	if (peer) {
+		peer->bit_rate = bit;
+		peer->byte_rate = byte;
+		peer->pixel_rate = pixel;
+	}
 	d->pll_on = true;
 	return 0;
+}
+
+int dsi_phy_check_adoption(qcom_dsi_phy *d, const qcom_dsi_phy_config *config)
+{
+	qcom_dsi_phy probe;
+	unsigned int divider;
+	bool v7;
+	int r;
+
+	if (!d || !d->variant || !config || !d->base || !d->pll_base ||
+	    !config->bit_rate || !config->pixel_rate || !config->lanes ||
+	    config->lanes > (config->cphy ? 3U : 4U))
+		return EINVAL;
+	if (config->cphy && !d->variant->supports_cphy)
+		return ENOTSUP;
+	v7 = d->variant->generation == QCOM_DSI_PHY_7NM;
+	if ((d->variant->generation != QCOM_DSI_PHY_7NM &&
+	     d->variant->generation != QCOM_DSI_PHY_10NM) ||
+	    d->base_length < (v7 ? 0x144U : 0xf0U) ||
+	    d->pll_length < (v7 ? 0x1b4U : 0x1a4U))
+		return ENOTSUP;
+	if (!(phy_read(d, 0x24) & BIT(5)) ||
+	    !(phy_read(d, v7 ? 0x140 : 0xec) & BIT(0)) ||
+	    (config->usecase == QCOM_DSI_PHY_SLAVE &&
+	     (phy_read(d, 0x14) & (3U << 2)) != BIT(2)))
+		return ENXIO;
+	r = dsi_phy_validate_usecase(d, config);
+	if (r)
+		return r;
+	probe = *d;
+	probe.config = *config;
+	probe.config.pll_peer = NULL;
+	probe.bit_rate = config->bit_rate;
+	probe.pixel_rate = config->pixel_rate;
+	probe.byte_rate = config->bit_rate / (config->cphy ? 7U : 8U);
+	probe.cphy = config->cphy;
+	for (divider = 1; divider <= 15; divider++) {
+		if (probe.bit_rate <= UINT64_MAX / divider &&
+		    probe.bit_rate * divider >= probe.variant->min_pll_rate)
+			break;
+	}
+	if (divider > 15 || probe.bit_rate * divider > probe.variant->max_pll_rate)
+		return ERANGE;
+	probe.vco_rate = probe.bit_rate * divider;
+	if (config->usecase == QCOM_DSI_PHY_SLAVE)
+		return 0;
+	return dsi_phy_adopt_pll(&probe);
 }
 
 int dsi_phy_program_pll(qcom_dsi_phy*d){

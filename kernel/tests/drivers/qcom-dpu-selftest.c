@@ -328,6 +328,110 @@ static void dpu_piano_ctl_selftest(uint8_t *registers, int *passed, int *failed)
 	free(dpu);
 }
 
+static void dpu_dsc_topology_selftest(uint8_t *registers, const display_timing *mode,
+				     int *passed, int *failed)
+{
+	qcom_dpu_variant legacy = dpu_command_test_variant;
+	qcom_dpu *dpu = zalloc(sizeof(*dpu));
+	device dev = {0};
+
+	if (!dpu) {
+		dpu_selftest_check(false, "allocate DSC topology fixture", passed, failed);
+		return;
+	}
+	legacy.intf[1] = 0x6a000;
+	legacy.intf_type[1] = DPU_INTF_DSI;
+	for (unsigned int modern = 0; modern < 2; modern++)
+		for (unsigned int bonded = 0; bonded < 2; bonded++)
+			for (unsigned int video = 0; video < 2; video++) {
+				const qcom_dpu_variant *v = modern ? &dpu_v12_0_sm8750 : &legacy;
+				qcom_dpu_pipe *pipe = &dpu->pipes[0], *peer = &dpu->pipes[1];
+				uint32_t top, active;
+				int r;
+
+				memzero(registers, DPU_TEST_REG_SIZE);
+				memzero(dpu, sizeof(*dpu));
+				dpu->base = registers;
+				dpu->dev = &dev;
+				dpu->variant = v;
+				dpu->vsync_rate = 19200000U;
+				for (unsigned int i = 0; i <= bonded; i++) {
+					qcom_dpu_pipe *part = &dpu->pipes[i];
+
+					part->dpu = dpu;
+					part->bound = true;
+					part->intf_id = 1 + i;
+					part->intf_type = QCOM_DPU_INTF_DSI;
+					part->video_mode = video;
+					part->dsc = dpu_command_test_dsc;
+					if (bonded)
+						part->dsc.slice_count = 1;
+					part->dsc_configured = true;
+					part->dsc_video = video;
+				}
+				pipe->crtc.private = pipe;
+				if (bonded) {
+					pipe->split_peer = peer;
+					peer->split_owner = pipe;
+				}
+				r = dpu_crtc_ops.atomic_enable(&pipe->crtc, mode);
+				dpu_selftest_check(!r, bonded ? "enable two-interface DSC topology" :
+						   "enable 1LM/1DSC topology", passed, failed);
+				if (r)
+					continue;
+				dpu_selftest_check(dpu_read(dpu, DPU_TOP_SPLIT_ENABLE) == bonded &&
+						   !dpu_read(dpu, DPU_TOP_PPB0_CONFIG) &&
+						   !dpu_read(dpu, DPU_TOP_PPB1_CONFIG),
+						   "DSC topology keeps interface split separate from PP output split",
+						   passed, failed);
+				dpu_selftest_check(dpu_read(dpu, v->pingpong[0] + PP_DSC_MODE) == 1 &&
+						   dpu_read(dpu, v->pingpong[1] + PP_DSC_MODE) == bonded,
+						   "DSC topology enables only its own pingpong encoders", passed, failed);
+				if (modern) {
+					dpu_selftest_check(dpu_read(dpu, v->ctl[0] + CTL_INTF_ACTIVE) ==
+							   (BIT(1) | (bonded ? BIT(2) : 0)) &&
+							   dpu_read(dpu, v->ctl[0] + CTL_DSC_ACTIVE) ==
+							   (BIT(0) | (bonded ? BIT(1) : 0)) &&
+							   !dpu_read(dpu, v->ctl[1] + CTL_INTF_ACTIVE),
+							   "modern DSC topology shares the owner's CTL", passed, failed);
+				} else {
+					uint32_t common = (video ? DSC_MODE_VIDEO : 0) |
+						(bonded ? DSC_MODE_SPLIT_PANEL : 0);
+
+					dpu_selftest_check(dpu_read(dpu, 0x80000) == common &&
+							   (!bonded || dpu_read(dpu, 0x80400) == common) &&
+							   dpu_read(dpu, v->ctl[0] + CTL_TOP) ==
+							   (0x20U | (video ? 0 : BIT(17))) &&
+							   dpu_read(dpu, v->ctl[1] + CTL_TOP) ==
+							   (bonded ? 0x30U | (video ? 0 : BIT(17)) : 0),
+							   "legacy DSC topology uses separate CTLs without multiplexing",
+							   passed, failed);
+				}
+				dpu_selftest_check(dpu_firmware_route_valid(pipe),
+						   "adopt the matching DSC topology in command and video mode",
+						   passed, failed);
+				if (bonded) {
+					top = dpu_read(dpu, v->ctl[1] + CTL_TOP);
+					active = dpu_read(dpu, v->ctl[0] + CTL_INTF_ACTIVE);
+					if (modern)
+						dpu_write(dpu, v->ctl[0] + CTL_INTF_ACTIVE, BIT(1));
+					else
+						dpu_write(dpu, v->ctl[1] + CTL_TOP, top ^ BIT(17));
+					dpu_selftest_check(!dpu_firmware_route_valid(pipe),
+							   "two-interface DSC adoption checks the peer route and mode",
+							   passed, failed);
+					dpu_write(dpu, v->ctl[0] + CTL_INTF_ACTIVE, active);
+					dpu_write(dpu, v->ctl[1] + CTL_TOP, top);
+				}
+				dpu_crtc_ops.atomic_disable(&pipe->crtc);
+				dpu_selftest_check(!dpu_read(dpu, DPU_TOP_SPLIT_ENABLE) &&
+						   !dpu_read(dpu, v->pingpong[0] + PP_DSC_MODE) &&
+						   !dpu_read(dpu, v->pingpong[1] + PP_DSC_MODE),
+						   "disable every DSC topology route", passed, failed);
+			}
+	free(dpu);
+}
+
 static int qcom_dpu_command_selftest(void)
 {
 	static const display_timing mode = {
@@ -344,6 +448,7 @@ static int qcom_dpu_command_selftest(void)
 	};
 	qcom_dpu *dpu = zalloc(sizeof(*dpu));
 	qcom_dpu_pipe *pipe, *peer;
+	device dev = {0};
 	uint8_t *registers = zalloc(DPU_TEST_REG_SIZE);
 	int passed = 0;
 	int failed = 0;
@@ -357,6 +462,7 @@ static int qcom_dpu_command_selftest(void)
 	peer = &dpu->pipes[1];
 	dpu_graph_selftest(&passed, &failed);
 	dpu->base = registers;
+	dpu->dev = &dev;
 	dpu->variant = &dpu_command_test_variant;
 	dpu->vsync_rate = 19200000U;
 	pipe->dpu = dpu;
@@ -398,6 +504,19 @@ static int qcom_dpu_command_selftest(void)
 	dpu_selftest_check((dpu_read(dpu, DPU_TOP_INTR_EN) & BIT(12)) != 0,
 			   "select pingpong read-pointer vblank IRQ", &passed,
 			   &failed);
+	pipe->staged_valid = true;
+	pipe->staged_slot = 1;
+	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	dpu_selftest_check(!r && pipe->command_kicks == 1 && pipe->frame_pending &&
+			   (pipe->first_kick_flush & (BIT(29) | CTL_FLUSH_MASK_CTL)) ==
+			   (BIT(29) | CTL_FLUSH_MASK_CTL) &&
+			   dpu_read(dpu, 0x1000 + CTL_START) == 1,
+			   "legacy command flush precedes the CTL start write", &passed, &failed);
+	/* Abandon the register-only submission without claiming a DMA completion. */
+	pipe->frame_pending = pipe->staged_valid = false;
+	pipe->pending_slot = pipe->staged_slot = 0;
+	dpu_block_write(dpu, 0x1000, CTL_FLUSH, 0);
+	dpu_block_write(dpu, 0x1000, CTL_START, 0);
 	dpu_crtc_ops.atomic_disable(&pipe->crtc);
 	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_TEAR_CHECK_EN) == 0,
 			   "disable command tear check", &passed, &failed);
@@ -430,6 +549,9 @@ static int qcom_dpu_command_selftest(void)
 	peer->dsc = dpu_command_test_dsc;
 	pipe->dsc_configured = true;
 	peer->dsc_configured = true;
+	dpu_write(dpu, DPU_TOP_SPLIT_ENABLE, 1);
+	dpu_write(dpu, DPU_TOP_PPB0_CONFIG, DPU_TOP_PPB_SPLIT_ENABLE | (3U << 20));
+	dpu_write(dpu, DPU_TOP_PPB0_CTL, DPU_TOP_PPB_HORZ_SPLIT);
 	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
 	dpu_selftest_check(r == 0,
 			   "enable SDM845 dual-pipe DSC-merge command mode",
@@ -450,20 +572,34 @@ static int qcom_dpu_command_selftest(void)
 	dpu_selftest_check(
 		(dpu_read(dpu, 0x70800 + PP_DCE_DATA_OUT_SWAP) & BIT(18)) != 0,
 		"enable pingpong 1 DSC endian routing", &passed, &failed);
-	dpu_selftest_check(dpu_read(dpu, DPU_TOP_SPLIT_ENABLE) == 1,
-			   "enable pingpong split routing", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, DPU_TOP_SPLIT_ENABLE) == 0,
+			   "DSC merge disables stale output splitting", &passed, &failed);
 	dpu_selftest_check(dpu_read(dpu, DPU_TOP_SPLIT_LOWER_CTRL) ==
-				   DPU_TOP_SPLIT_FREE_RUN,
-			   "enable command split lower path", &passed, &failed);
+				   0,
+			   "DSC merge leaves the split lower path disabled", &passed, &failed);
 	dpu_selftest_check(dpu_read(dpu, DPU_TOP_SPLIT_UPPER_CTRL) ==
-				   DPU_TOP_SPLIT_FREE_RUN,
-			   "enable command split upper path", &passed, &failed);
+				   0,
+			   "DSC merge leaves the split upper path disabled", &passed, &failed);
 	dpu_selftest_check(dpu_read(dpu, DPU_TOP_PPB0_CONFIG) ==
-				   (DPU_TOP_PPB_SPLIT_ENABLE | (3U << 20)),
-			   "route PPB0 to DSI interface 2", &passed, &failed);
+				   0,
+			   "DSC merge clears the PP output split configuration", &passed, &failed);
 	dpu_selftest_check(dpu_read(dpu, DPU_TOP_PPB0_CTL) ==
-				   DPU_TOP_PPB_HORZ_SPLIT,
-			   "enable PPB0 horizontal split", &passed, &failed);
+				   0,
+			   "DSC merge leaves horizontal output splitting disabled", &passed, &failed);
+	dpu_selftest_check(dpu_firmware_route_valid(pipe),
+			   "adopt a matching two-encoder DSC merge route", &passed, &failed);
+	dpu_write(dpu, DPU_TOP_SPLIT_ENABLE, 1);
+	dpu_selftest_check(!dpu_firmware_route_valid(pipe),
+			   "DSC merge rejects a firmware split-display route", &passed, &failed);
+	dpu_write(dpu, DPU_TOP_SPLIT_ENABLE, 0);
+	dpu_write(dpu, DPU_TOP_PPB0_CONFIG, DPU_TOP_PPB_SPLIT_ENABLE);
+	dpu_selftest_check(!dpu_firmware_route_valid(pipe),
+			   "DSC merge rejects firmware PP output splitting", &passed, &failed);
+	dpu_write(dpu, DPU_TOP_PPB0_CONFIG, 0);
+	dpu_write(dpu, 0x80410, 721U << 16);
+	dpu_selftest_check(!dpu_firmware_route_valid(pipe),
+			   "DSC merge validates the second firmware encoder", &passed, &failed);
+	dpu_write(dpu, 0x80410, 720U << 16);
 	dpu_crtc_ops.atomic_disable(&pipe->crtc);
 	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_DSC_MODE) == 0 &&
 				   dpu_read(dpu, 0x70800 + PP_DSC_MODE) == 0,
@@ -479,9 +615,21 @@ static int qcom_dpu_command_selftest(void)
 	dpu_selftest_check(dpu_read(dpu, DPU_TOP_PPB0_CONFIG) == 0 &&
 				   dpu_read(dpu, DPU_TOP_PPB0_CTL) == 0,
 			   "disable PPB0 split routing", &passed, &failed);
+	pipe->video_mode = peer->video_mode = true;
+	pipe->dsc_video = peer->dsc_video = true;
+	dpu_write(dpu, DPU_TOP_SPLIT_ENABLE, 1);
+	dpu_write(dpu, DPU_TOP_PPB0_CONFIG, DPU_TOP_PPB_SPLIT_ENABLE);
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	dpu_selftest_check(!r && !dpu_read(dpu, DPU_TOP_SPLIT_ENABLE) &&
+			   !dpu_read(dpu, DPU_TOP_PPB0_CONFIG) &&
+			   dpu_read(dpu, 0x80000) ==
+			   (DSC_MODE_SPLIT_PANEL | DSC_MODE_MULTIPLEX | DSC_MODE_VIDEO),
+			   "video DSC merge clears stale output splits and retains multiplexing", &passed, &failed);
+	dpu_crtc_ops.atomic_disable(&pipe->crtc);
 	dpu_modern_dsc_selftest(registers, &passed, &failed);
 	dpu_piano_dsc_selftest(registers, &passed, &failed);
 	dpu_piano_ctl_selftest(registers, &passed, &failed);
+	dpu_dsc_topology_selftest(registers, &mode, &passed, &failed);
 	free(registers);
 	free(dpu);
 	log_info("=== Qualcomm DPU self test: %d passed, %d failed ===", passed,

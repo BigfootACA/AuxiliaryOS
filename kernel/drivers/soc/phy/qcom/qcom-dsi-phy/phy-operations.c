@@ -216,6 +216,13 @@ static int qcom_dsi_phy_power_on(phy *lane)
 		goto fail;
 	if (d->config.adopt) {
 		/* The lanes keep streaming; a slave runs from its master's PLL. */
+		if (!(phy_read(d, 0x24) & BIT(5)) ||
+		    !(phy_read(d, d->variant->generation == QCOM_DSI_PHY_7NM ? 0x140 : 0xec) & BIT(0)) ||
+		    (d->config.usecase == QCOM_DSI_PHY_SLAVE &&
+		     (phy_read(d, 0x14) & (3U << 2)) != BIT(2))) {
+			r = ENXIO;
+			goto fail;
+		}
 		if (d->config.usecase != QCOM_DSI_PHY_SLAVE) {
 			r = dsi_phy_adopt_pll(d);
 			if (r)

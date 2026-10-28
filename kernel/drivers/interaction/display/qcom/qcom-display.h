@@ -68,11 +68,19 @@ extern struct qcom_mdss_bus *qcom_mdss_get_bus(qcom_mdss *mdss);
 extern bool qcom_mdss_uses_dynamic_perf(qcom_mdss *mdss);
 extern int qcom_mdss_handoff_core_clock(qcom_mdss *mdss, struct clk *claim, bool *attempted);
 extern uint32_t qcom_mdss_firmware_scanout(qcom_mdss *mdss);
+extern bool qcom_mdss_firmware_owned(qcom_mdss *mdss);
+extern int qcom_mdss_reset_firmware(qcom_mdss *mdss);
 extern int qcom_mdss_retire_firmware(qcom_mdss *mdss, struct clk *const *owned, unsigned int count);
+extern int qcom_mdss_queue_firmware_retire(qcom_mdss *mdss, struct clk *const *owned, unsigned int count);
+extern int qcom_mdss_firmware_retire_selftest(void);
+extern int qcom_mdss_firmware_retire_teardown_selftest(void);
 extern int qcom_mdss_register_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 extern void qcom_mdss_unregister_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 
 extern qcom_dpu*qcom_dpu_from_mdss(qcom_mdss*mdss);
+extern bool qcom_dpu_firmware_pending(display_crtc *crtc);
+extern int qcom_dpu_prepare_firmware(display_crtc *crtc, const display_timing *mode, bool adopt);
+extern int qcom_dpu_reset_firmware(qcom_dpu *dpu);
 extern uint32_t qcom_dpu_firmware_scanout(device *mdss_dev);
 extern int qcom_dpu_create_embedded(
 	qcom_mdss*mdss,device*dev,uintptr_t base,size_t length,unsigned irq,uint32_t hw_version,qcom_dpu**result

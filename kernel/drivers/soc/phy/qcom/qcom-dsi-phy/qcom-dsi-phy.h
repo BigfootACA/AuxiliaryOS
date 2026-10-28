@@ -196,6 +196,7 @@ extern void dsi_phy_write_old_timing(qcom_dsi_phy*d);
 extern void dsi_phy_write_modern_timing(qcom_dsi_phy*d,unsigned start);
 extern int dsi_phy_program_pll(qcom_dsi_phy*d);
 extern int dsi_phy_adopt_pll(qcom_dsi_phy *d);
+extern int dsi_phy_check_adoption(qcom_dsi_phy *d, const qcom_dsi_phy_config *config);
 extern int dsi_phy_validate_usecase(qcom_dsi_phy *d, const qcom_dsi_phy_config *config);
 extern int dsi_phy_change_begin(qcom_dsi_phy *d, qcom_dsi_phy *peer);
 extern void dsi_phy_change_end(qcom_dsi_phy *d, qcom_dsi_phy *peer);

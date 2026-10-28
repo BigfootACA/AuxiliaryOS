@@ -149,6 +149,25 @@ static bool width_request_rates(struct width_fixture *f, uint64_t pixel, uint64_
 	return true;
 }
 
+static void width_check_video_handoff(struct width_fixture *f)
+{
+	qcom_dsi *d = &f->host;
+	uint32_t lanes = (DSI_CTRL_LANE0 << d->lanes) - DSI_CTRL_LANE0;
+	uint32_t compression;
+
+	dsi_write(d, DSI_CTRL, DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE | lanes);
+	check(dsi_firmware_mode_valid(d, &d->timing), d->dsc ?
+	      "adopt active video DSC from the programmed timing fixture" :
+	      "adopt uncompressed video from the programmed timing fixture");
+	if (!d->dsc)
+		return;
+	compression = dsi_read(d, DSI_VIDEO_COMPRESSION_CTRL);
+	dsi_write(d, DSI_VIDEO_COMPRESSION_CTRL, compression & ~DSI_COMPRESSION_ENABLE);
+	check(!dsi_firmware_mode_valid(d, &d->timing),
+	      "reject active video DSC when the programmed compression is disabled");
+	dsi_write(d, DSI_VIDEO_COMPRESSION_CTRL, compression);
+}
+
 static void width_matrix(struct width_fixture *f)
 {
 	static const struct width_case cases[] = {
@@ -217,6 +236,8 @@ static void width_matrix(struct width_fixture *f)
 			snprintf(message, sizeof(message), "%s binding %u controller width bits",
 				 c->name, binding);
 			check(enable, message);
+			if (c->video)
+				width_check_video_handoff(f);
 			snprintf(message, sizeof(message), "%s binding %u native clock requests",
 				 c->name, binding);
 			check(rates, message);
@@ -244,6 +265,7 @@ static void width_transitions(struct width_fixture *f)
 	dsi_reprogram_controller(d);
 	d->dsc = NULL;
 	dsi_reprogram_controller(d);
+	width_check_video_handoff(f);
 	check(!(dsi_read(d, DSI_VID_CFG0) & DSI_VID_DATABUS_WIDEN) &&
 		!dsi_read(d, DSI_VIDEO_COMPRESSION_CTRL) &&
 		dsi_read(d, DSI_ACTIVE_H) == ((2112U << 16) | 192U) &&
@@ -292,6 +314,7 @@ static void width_bonded(struct width_fixture *f)
 	check(rates && dsi_read(d, DSI_ACTIVE_H) == ((353U << 16) | 96U) &&
 		(dsi_read(d, DSI_TOTAL) & 0xffff) == 396,
 	      "bonded video rounds RGB depth per link and preserves the split porches");
+	width_check_video_handoff(f);
 	d->cphy = true;
 	d->lanes = 3;
 	check(width_request_rates(f, 26797500, 16748438, 117239066, 100490625, 16748438),
@@ -334,6 +357,7 @@ static void width_piano(struct width_fixture *f)
 	check(dsi_read(d, DSI_VIDEO_COMPRESSION_CTRL) == 0x03200b51U &&
 		(dsi_read(d, DSI_VID_CFG0) & DSI_VID_DATABUS_WIDEN),
 	      "piano link sends two 800 byte packets per line on a widened bus");
+	width_check_video_handoff(f);
 	rates = width_request_rates(f, 159667102, 149687909, 1197503272, 598751632, 74843954);
 	check(rates, "piano link clocks run each lane at 1.1975 Gbps");
 }

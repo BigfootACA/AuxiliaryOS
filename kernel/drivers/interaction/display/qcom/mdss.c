@@ -29,6 +29,8 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/soc/interconnect.h>
 #include<kernel/core/irq.h>
+#include<kernel/task/workqueue.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/soc/reset.h>
 #include<kernel/power/regulator.h>
 #include<kernel/connections/gpio.h>
@@ -82,6 +84,15 @@ struct qcom_mdss{
 	uint8_t*base;
 	const qcom_mdss_variant*variant;
 	display_pipeline pipeline;
+	mutex firmware_lock;
+	workqueue*firmware_wq;
+	delayed_work firmware_retire_work;
+	spinlock firmware_retire_lock;
+	int (*firmware_retire_test)(qcom_mdss*,clk*const*,unsigned);
+	unsigned int firmware_retire_test_attempts;
+	uint32_t firmware_retire_mask;
+	bool firmware_retire_pending;
+	bool firmware_retire_stopping;
 	clk*clocks[QCOM_DISPLAY_MAX_CLOCKS];
 	struct qcom_mdss_bus *bus;
 	bool clock_enabled[QCOM_DISPLAY_MAX_CLOCKS];
@@ -224,18 +235,46 @@ uint32_t qcom_mdss_firmware_scanout(qcom_mdss *mdss)
 	return mdss ? __atomic_load_n(&mdss->firmware_scanout, __ATOMIC_ACQUIRE) : 0;
 }
 
+bool qcom_mdss_firmware_owned(qcom_mdss*mdss){
+	return mdss&&__atomic_load_n(&mdss->firmware_scanout,__ATOMIC_ACQUIRE);
+}
+
+static int mdss_reset_firmware(qcom_mdss*mdss){
+	int r;
+	if(!mdss)return EINVAL;
+	if(!mdss->firmware_scanout)return 0;
+	if((r=display_remove_firmware_framebuffers(mdss->dev))!=0)return r;
+	if(mdss->reset){
+		if((r=reset_control_assert(mdss->reset))!=0)return r;
+		usleep(20000);
+		if((r=reset_control_deassert(mdss->reset))!=0)return r;
+	}else if((r=qcom_dpu_reset_firmware(mdss->dpu))!=0)return r;
+	mdss->firmware_quiesced=true;
+	dev_info(mdss->dev,"reset firmware scanout for a cold start");
+	return 0;
+}
+
+int qcom_mdss_reset_firmware(qcom_mdss*mdss){
+	int r;
+	if(!mdss)return EINVAL;
+	if((r=mutex_trylock(&mdss->firmware_lock))!=0)return r;
+	r=mdss_reset_firmware(mdss);
+	mutex_unlock(&mdss->firmware_lock);
+	return r;
+}
+
 /*
  * The native output now holds the firmware's scanout: drop the boot
  * framebuffer, and the MDSS's own hold on the clocks the performance code
  * took over, as the quiesced handoff does for a cold start.
  */
-int qcom_mdss_retire_firmware(qcom_mdss *mdss, clk *const *owned, unsigned int count)
+static int mdss_retire_firmware(qcom_mdss *mdss, clk *const *owned, unsigned int count)
 {
 	int r;
 
 	if (!mdss)
 		return EINVAL;
-	if (!qcom_mdss_firmware_scanout(mdss))
+	if (!mdss->firmware_scanout)
 		return 0;
 	r = display_remove_firmware_framebuffers(mdss->dev);
 	if (r)
@@ -248,6 +287,153 @@ int qcom_mdss_retire_firmware(qcom_mdss *mdss, clk *const *owned, unsigned int c
 			}
 	__atomic_store_n(&mdss->firmware_scanout, 0, __ATOMIC_RELEASE);
 	dev_info(mdss->dev, "took over the firmware's scanout");
+	return 0;
+}
+
+int qcom_mdss_retire_firmware(qcom_mdss *mdss, clk *const *owned, unsigned int count)
+{
+	int r;
+
+	if (!mdss)
+		return EINVAL;
+	r = mutex_trylock(&mdss->firmware_lock);
+	if (r)
+		return r;
+	r = mdss_retire_firmware(mdss, owned, count);
+	mutex_unlock(&mdss->firmware_lock);
+	return r;
+}
+
+static void mdss_firmware_retire_work(work_struct*work){
+	qcom_mdss*mdss=container_of(to_delayed_work(work),qcom_mdss,firmware_retire_work);
+	clk*owned[QCOM_DISPLAY_MAX_CLOCKS]={0};
+	uint32_t mask;
+	uintn_t flags;
+	int r;
+	flags=spinlock_lock_irqsave(&mdss->firmware_retire_lock);
+	mask=mdss->firmware_retire_mask;
+	if(mdss->firmware_retire_stopping||!mdss->firmware_retire_pending){
+		spinlock_unlock_irqrestore(&mdss->firmware_retire_lock,flags);
+		return;
+	}
+	spinlock_unlock_irqrestore(&mdss->firmware_retire_lock,flags);
+	for(unsigned i=0;i<mdss->clock_count;i++)
+		if(mask&BIT(i))owned[i]=mdss->clocks[i];
+	r=mdss->firmware_retire_test ?
+		mdss->firmware_retire_test(mdss,owned,mdss->clock_count) :
+		qcom_mdss_retire_firmware(mdss,owned,mdss->clock_count);
+	flags=spinlock_lock_irqsave(&mdss->firmware_retire_lock);
+	if(!r)
+		mdss->firmware_retire_mask&=~mask;
+	if(r||mdss->firmware_retire_mask){
+		__atomic_store_n(&mdss->firmware_retire_pending,true,__ATOMIC_RELEASE);
+		if(!mdss->firmware_retire_stopping)
+			(void)queue_delayed_work(mdss->firmware_wq,&mdss->firmware_retire_work,r?100:0);
+	}else{
+		__atomic_store_n(&mdss->firmware_retire_pending,false,__ATOMIC_RELEASE);
+	}
+	spinlock_unlock_irqrestore(&mdss->firmware_retire_lock,flags);
+	if(r&&!mdss->firmware_retire_test){
+		if(mdss->dev)dev_warn(mdss->dev,"firmware owners retained: %s",strerror(r));
+		else log_warn("firmware owners retained for retry: %s",strerror(r));
+	}
+}
+
+static int mdss_firmware_retire_test_attempt(qcom_mdss*mdss,clk*const*owned,unsigned count){
+	(void)owned;
+	(void)count;
+	return ++mdss->firmware_retire_test_attempts==1 ? EIO : 0;
+}
+
+static int mdss_drain_firmware_retire(qcom_mdss*mdss){
+	uintn_t flags;
+	bool pending;
+	if(mdss->firmware_wq)(void)flush_delayed_work(&mdss->firmware_retire_work);
+	flags=spinlock_lock_irqsave(&mdss->firmware_retire_lock);
+	pending=mdss->firmware_retire_mask||
+		__atomic_load_n(&mdss->firmware_retire_pending,__ATOMIC_ACQUIRE);
+	spinlock_unlock_irqrestore(&mdss->firmware_retire_lock,flags);
+	if(pending)return EBUSY;
+	return 0;
+}
+
+static int mdss_stop_firmware_retire(qcom_mdss*mdss){
+	uintn_t flags;
+	bool pending;
+	(void)mdss_drain_firmware_retire(mdss);
+	flags=spinlock_lock_irqsave(&mdss->firmware_retire_lock);
+	mdss->firmware_retire_stopping=true;
+	spinlock_unlock_irqrestore(&mdss->firmware_retire_lock,flags);
+	(void)cancel_delayed_work_sync(&mdss->firmware_retire_work);
+	flags=spinlock_lock_irqsave(&mdss->firmware_retire_lock);
+	pending=mdss->firmware_retire_mask||mdss->firmware_retire_pending;
+	spinlock_unlock_irqrestore(&mdss->firmware_retire_lock,flags);
+	return pending?EBUSY:0;
+}
+
+static void mdss_resume_firmware_retire(qcom_mdss*mdss){
+	uintn_t flags=spinlock_lock_irqsave(&mdss->firmware_retire_lock);
+	mdss->firmware_retire_stopping=false;
+	if(mdss->firmware_wq&&mdss->firmware_retire_pending)
+		(void)queue_delayed_work(mdss->firmware_wq,&mdss->firmware_retire_work,100);
+	spinlock_unlock_irqrestore(&mdss->firmware_retire_lock,flags);
+}
+
+int qcom_mdss_firmware_retire_selftest(void){
+	qcom_mdss mdss={0};
+	int r,first;
+	mdss.firmware_wq=alloc_ordered_workqueue("mdss-retire-test",0);
+	if(!mdss.firmware_wq)return errno?:ENOMEM;
+	INIT_DELAYED_WORK(&mdss.firmware_retire_work,mdss_firmware_retire_work);
+	spinlock_init(&mdss.firmware_retire_lock);
+	mdss.firmware_retire_test=mdss_firmware_retire_test_attempt;
+	mdss.firmware_retire_mask=BIT(0);
+	mdss.firmware_retire_pending=true;
+	first=mdss_drain_firmware_retire(&mdss);
+	if(first!=EBUSY||mdss.firmware_retire_mask!=BIT(0)){
+		(void)cancel_delayed_work_sync(&mdss.firmware_retire_work);
+		destroy_workqueue(mdss.firmware_wq);
+		return EIO;
+	}
+	(void)queue_delayed_work(mdss.firmware_wq,&mdss.firmware_retire_work,0);
+	r=mdss_drain_firmware_retire(&mdss);
+	if(r!=EBUSY||mdss.firmware_retire_test_attempts!=1||
+	   mdss.firmware_retire_mask!=BIT(0)||
+	   !__atomic_load_n(&mdss.firmware_retire_pending,__ATOMIC_ACQUIRE)){
+		(void)cancel_delayed_work_sync(&mdss.firmware_retire_work);
+		destroy_workqueue(mdss.firmware_wq);
+		return EIO;
+	}
+	r=mdss_drain_firmware_retire(&mdss);
+	r=first==EBUSY&&mdss.firmware_retire_test_attempts==2&&
+		!__atomic_load_n(&mdss.firmware_retire_pending,__ATOMIC_ACQUIRE)&&
+		!mdss.firmware_retire_mask&&mdss.firmware_wq&&!r?0:EIO;
+	if(mdss.firmware_wq){
+		(void)cancel_delayed_work_sync(&mdss.firmware_retire_work);
+		destroy_workqueue(mdss.firmware_wq);
+	}
+	return r;
+}
+
+/* Client removal may re-enter a native display's flush path. */
+int qcom_mdss_queue_firmware_retire(qcom_mdss*mdss,clk*const*owned,unsigned count){
+	uint32_t mask=0;
+	uintn_t flags;
+	if(!mdss)return EINVAL;
+	if(!qcom_mdss_firmware_owned(mdss))return 0;
+	flags=spinlock_lock_irqsave(&mdss->firmware_retire_lock);
+	if(mdss->firmware_retire_stopping||!mdss->firmware_wq){
+		int r=mdss->firmware_retire_stopping?EBUSY:ENODEV;
+		spinlock_unlock_irqrestore(&mdss->firmware_retire_lock,flags);
+		return r;
+	}
+	for(unsigned i=0;i<mdss->clock_count;i++)
+		for(unsigned j=0;j<count;j++)
+			if(owned[j]&&mdss->clocks[i]->hw==owned[j]->hw)mask|=BIT(i);
+	mdss->firmware_retire_mask|=mask;
+	__atomic_store_n(&mdss->firmware_retire_pending,true,__ATOMIC_RELEASE);
+	(void)queue_delayed_work(mdss->firmware_wq,&mdss->firmware_retire_work,0);
+	spinlock_unlock_irqrestore(&mdss->firmware_retire_lock,flags);
 	return 0;
 }
 
@@ -371,10 +557,15 @@ static int mdss_quiesce_firmware_panel(qcom_mdss*mdss){
 static int mdss_release_resources(qcom_mdss*mdss){
 	int r;
 	if(!mdss)return EINVAL;
+	if((r=mdss_stop_firmware_retire(mdss))!=0)goto resume;
 	if(mdss->embedded_dpu&&mdss->dpu){
-		if((r=qcom_dpu_destroy_embedded(mdss->dpu))!=0)return r;
+		if((r=qcom_dpu_destroy_embedded(mdss->dpu))!=0)goto resume;
 		mdss->dpu=NULL;
 		mdss->embedded_dpu=false;
+	}
+	if(mdss->firmware_wq){
+		destroy_workqueue(mdss->firmware_wq);
+		mdss->firmware_wq=NULL;
 	}
 	if(mdss->parent_registered){
 		r=irq_unregister_handler(
@@ -404,6 +595,70 @@ static int mdss_release_resources(qcom_mdss*mdss){
 	mdss->clock_count=0;
 	if(mdss->reset)reset_control_put(mdss->reset),mdss->reset=NULL;
 	return 0;
+resume:
+	mdss_resume_firmware_retire(mdss);
+	return r;
+}
+
+static int mdss_firmware_retire_test_fail(qcom_mdss*mdss,clk*const*owned,unsigned count){
+	(void)owned;
+	(void)count;
+	mdss->firmware_retire_test_attempts++;
+	return EIO;
+}
+
+static int mdss_firmware_retire_test_shutdown(qcom_mdss*mdss,clk*const*owned,unsigned count){
+	uintn_t flags;
+	(void)owned;
+	(void)count;
+	mdss->firmware_retire_test_attempts++;
+	flags=spinlock_lock_irqsave(&mdss->firmware_retire_lock);
+	mdss->firmware_retire_stopping=true;
+	spinlock_unlock_irqrestore(&mdss->firmware_retire_lock,flags);
+	return EIO;
+}
+
+int qcom_mdss_firmware_retire_teardown_selftest(void){
+	qcom_mdss mdss={0};
+	int r=EIO;
+	mdss.firmware_wq=alloc_ordered_workqueue("mdss-stop-test",0);
+	if(!mdss.firmware_wq)return errno?:ENOMEM;
+	INIT_DELAYED_WORK(&mdss.firmware_retire_work,mdss_firmware_retire_work);
+	spinlock_init(&mdss.firmware_retire_lock);
+	mdss.firmware_retire_test=mdss_firmware_retire_test_fail;
+	mdss.firmware_retire_mask=BIT(0);
+	mdss.firmware_scanout=BIT(0);
+	mdss.firmware_retire_pending=true;
+	(void)queue_delayed_work(mdss.firmware_wq,&mdss.firmware_retire_work,0);
+	if(mdss_stop_firmware_retire(&mdss)!=EBUSY||
+	   !mdss.firmware_retire_stopping||!mdss.firmware_retire_pending||
+	   mdss.firmware_retire_mask!=BIT(0)||
+	   delayed_work_pending(&mdss.firmware_retire_work))goto out;
+	if(qcom_mdss_queue_firmware_retire(&mdss,NULL,0)!=EBUSY||
+	   delayed_work_pending(&mdss.firmware_retire_work))goto out;
+	mdss.firmware_retire_test=mdss_firmware_retire_test_shutdown;
+	mdss_resume_firmware_retire(&mdss);
+	if(mdss_drain_firmware_retire(&mdss)!=EBUSY||
+	   !mdss.firmware_retire_stopping||
+	   delayed_work_pending(&mdss.firmware_retire_work))goto out;
+	mdss.firmware_retire_test=mdss_firmware_retire_test_fail;
+	if(mdss_release_resources(&mdss)!=EBUSY||!mdss.firmware_wq||
+	   mdss.firmware_retire_stopping||!mdss.firmware_retire_pending||
+	   mdss.firmware_retire_mask!=BIT(0))goto out;
+	if(mdss_stop_firmware_retire(&mdss)!=EBUSY)goto out;
+	mdss.firmware_retire_test=mdss_firmware_retire_test_attempt;
+	mdss_resume_firmware_retire(&mdss);
+	if(mdss_release_resources(&mdss)||mdss.firmware_wq||
+	   !mdss.firmware_retire_stopping||mdss.firmware_retire_pending||
+	   mdss.firmware_retire_mask||
+	   delayed_work_pending(&mdss.firmware_retire_work))goto out;
+	r=0;
+out:
+	if(mdss.firmware_wq){
+		(void)mdss_stop_firmware_retire(&mdss);
+		destroy_workqueue(mdss.firmware_wq);
+	}
+	return r;
 }
 
 /* Downstream SDE names its core supply in the first platform supply entry. */
@@ -430,6 +685,12 @@ static int qcom_mdss_probe(device*dev){
 	mdss->variant=dev->of.match->data;
 	if(unlikely(!mdss->variant||!dev->res||dev->res->length<MDSS_UBWC_PREDICTION+sizeof(uint32_t)))return ENODEV;
 	mdss->dev=dev,mdss->base=(uint8_t*)(uintptr_t)dev->res->base;
+	mutex_init(&mdss->firmware_lock,"mdss-firmware");
+	INIT_DELAYED_WORK(&mdss->firmware_retire_work,mdss_firmware_retire_work);
+	spinlock_init(&mdss->firmware_retire_lock);
+	mdss->firmware_retire_mask=0;
+	mdss->firmware_retire_pending=false;
+	mdss->firmware_retire_stopping=false;
 	mdss->firmware_quiesced = false;
 	mdss->firmware_scanout = 0;
 	if((r=display_pipeline_init(&mdss->pipeline,dev,"qcom-mdss"))!=0)return r;
@@ -473,9 +734,11 @@ static int qcom_mdss_probe(device*dev){
 	 * As qcdxkm keeps the display UEFI left running: no panel reset and no
 	 * MDSS reset, the native output takes over the scanout as it is.
 	 */
-	if(mdss->firmware_scanout)
+	if(mdss->firmware_scanout){
+		mdss->firmware_wq=alloc_ordered_workqueue("mdss-firmware-retire",0);
+		if(!mdss->firmware_wq){r=errno?:ENOMEM;goto fail;}
 		dev_info(dev,"keeping the firmware's scanout on interfaces %#x",mdss->firmware_scanout);
-	else if((r=mdss_quiesce_firmware_panel(mdss))!=0)goto fail;
+	}else if((r=mdss_quiesce_firmware_panel(mdss))!=0)goto fail;
 	if(mdss->reset&&!mdss->firmware_scanout){
 		/* The reset stops any firmware scanout; drop the boot framebuffer that relies on it. */
 		if((r=display_remove_firmware_framebuffers(dev))!=0)goto fail;

@@ -16,7 +16,8 @@ struct command_fixture {
 	uint8_t tree[4096];
 	fdt holder;
 	task *worker;
-	bool stop_worker, observed_owned;
+	completion worker_ready;
+	bool stop_worker, observed_owned, reset_worker;
 };
 
 static struct command_fixture *retained;
@@ -146,7 +147,15 @@ static int finish_worker(void *arg)
 	qcom_dpu_pipe *pipe = &fixture->dpu.pipes[4];
 	uint64_t deadline = timer_read_milliseconds() + 2000;
 
+	complete(&fixture->worker_ready);
 	while (!__atomic_load_n(&fixture->stop_worker, __ATOMIC_ACQUIRE)) {
+		if (fixture->reset_worker)
+			for (unsigned int i = 0; i < fixture->dpu.variant->pipe_count; i++) {
+				uint32_t base = fixture->dpu.variant->ctl[i];
+
+				if (dpu_read(&fixture->dpu, base + CTL_SW_RESET) & 1U)
+					dpu_block_write(&fixture->dpu, base, CTL_SW_RESET, 0);
+			}
 		if (pipe->frame_pending) {
 			for (unsigned int i = 0; i < ARRAY_SIZE(pipe->scanout); i++) {
 				struct qcom_dpu_buffer *slot = &pipe->scanout[i].buffers[0];
@@ -160,7 +169,10 @@ static int finish_worker(void *arg)
 		}
 		if (timer_read_milliseconds() >= deadline)
 			return ETIMEDOUT;
-		task_msleep(1);
+		if (fixture->reset_worker)
+			task_yield();
+		else
+			task_msleep(1);
 	}
 	return 0;
 }
@@ -171,6 +183,7 @@ static int start_worker(struct command_fixture *fixture)
 
 	fixture->stop_worker = false;
 	fixture->observed_owned = false;
+	completion_init(&fixture->worker_ready, "dpu-command-worker");
 	fixture->worker = task_create_kernel_ex("dpu-command-latch", finish_worker, fixture,
 						TASK_PRIORITY_DEFAULT, false);
 	if (!fixture->worker)
@@ -180,6 +193,8 @@ static int start_worker(struct command_fixture *fixture)
 		task_free(fixture->worker);
 		fixture->worker = NULL;
 	}
+	if (!r)
+		r = wait_for_completion_timeout(&fixture->worker_ready, 500);
 	return r;
 }
 
@@ -194,11 +209,43 @@ static int join_worker(struct command_fixture *fixture)
 	return r ? r : result;
 }
 
+static int reset_test(struct command_fixture *fixture)
+{
+	qcom_dpu *dpu = &fixture->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[4];
+	int r, cleanup;
+
+	pipe->mode_on = true;
+	r = qcom_dpu_reset_firmware(dpu);
+	check(r == EBUSY && !dpu_read(dpu, dpu->variant->ctl[0] + CTL_SW_RESET),
+	      "cold fallback cannot reset an active native output");
+	pipe->mode_on = false;
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_TOP, BIT(17));
+	dpu_block_write(dpu, 0x35000, INTF_TE_AUTOREFRESH, BIT(31));
+	fixture->reset_worker = true;
+	r = start_worker(fixture);
+	if (r)
+		return r;
+	r = qcom_dpu_reset_firmware(dpu);
+	cleanup = join_worker(fixture);
+	fixture->reset_worker = false;
+	check(!r && !dpu_read(dpu, dpu->variant->ctl[0] + CTL_TOP) &&
+	      !dpu_read(dpu, 0x35000 + INTF_TE_AUTOREFRESH),
+	      "a DT without an MDSS reset line uses checked CTL reset and stops autorefresh");
+	if (r || cleanup)
+		return r ? r : cleanup;
+	r = qcom_dpu_reset_firmware(dpu);
+	check(r == ETIMEDOUT, "an unacknowledged cold reset cannot be reported as complete");
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_SW_RESET, 0);
+	return 0;
+}
+
 static int command_test(struct command_fixture *fixture)
 {
 	qcom_dpu *dpu = &fixture->dpu;
 	qcom_dpu_pipe *pipe = &dpu->pipes[4], *peer = &dpu->pipes[5];
 	uint8_t source;
+	uint32_t source_base, source_address;
 	uint8_t pixels[72];
 	display_layer_view layer = {
 		.info = {
@@ -258,9 +305,10 @@ static int command_test(struct command_fixture *fixture)
 					    sizeof(pixels)),
 	      "modern command scanout owns real coherent pixels after caller storage changes");
 	inject_irq(fixture, 0, BIT(30) | BIT(31), 0, 0);
+	pipe->firmware_adopted = true;
 	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
-	if (r)
-		return r;
+	check(r == ETIMEDOUT && pipe->firmware_adopted && pipe->frame_pending && !pipe->active_slot,
+	      "first adopted command frame keeps firmware ownership until a real completion");
 	acknowledge(fixture, true);
 	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
 	check(r == ETIMEDOUT && pipe->frame_pending && pipe->pending_slot == 1,
@@ -280,9 +328,17 @@ static int command_test(struct command_fixture *fixture)
 	check(r == ETIMEDOUT && pipe->frame_pending && peer->frame_events == pipe->frame_start[1],
 	      "one completed PP cannot retire the independent peer command transfer");
 	inject_irq(fixture, 0, BIT(31), 0, 0);
+	source_base = pipe->multi ? dpu->variant->mixers->sources[pipe->planes.parts[0].source].base :
+		dpu->variant->sspp[4];
+	source_address = dpu_read(dpu, source_base + SSPP_SRC0_ADDR);
+	dpu_block_write(dpu, source_base, SSPP_SRC0_ADDR, source_address ^ 0x1000U);
 	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
-	check(!r && !pipe->frame_pending && pipe->active_slot == 1,
-	      "both fresh TOP2 completions and cleared CTLs latch the owned frame");
+	check(r == EIO && pipe->firmware_adopted && !pipe->firmware_completed,
+	      "a completion with a stale source address cannot retire the firmware framebuffer");
+	dpu_block_write(dpu, source_base, SSPP_SRC0_ADDR, source_address);
+	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	check(!r && !pipe->frame_pending && pipe->active_slot == 1 && !pipe->firmware_adopted,
+	      "both fresh TOP2 completions and cleared CTLs retire firmware ownership");
 	r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
 	check(r == ETIMEDOUT && pipe->stop_pending && pipe->mode_on && peer->mode_on &&
 		  dpu_read(dpu, 0x35000 + INTF_TE_ENABLE) == 1 && pipe->scanout[0].buffers[0].cpu,
@@ -370,6 +426,30 @@ static int command_test(struct command_fixture *fixture)
 	return dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
 }
 
+static void legacy_source_tests(struct command_fixture *fixture)
+{
+	qcom_dpu *dpu = &fixture->dpu;
+	static const uint8_t shifts[] = {12, 8, 4, 19};
+
+	dpu->variant = &dpu_v4_0_sdm845;
+	for (unsigned int i = 0; i < ARRAY_SIZE(shifts); i++) {
+		qcom_dpu_pipe *pipe = &dpu->pipes[i];
+		uint32_t saved = 0xa5ffffff;
+		int r;
+
+		pipe->intf_id = 2;
+		pipe->te_source = 0;
+		dpu_write(dpu, DPU_TOP_VSYNC_SEL, saved);
+		r = dpu_te_configure(pipe, &mode);
+		check(!r && dpu_read(dpu, DPU_TOP_VSYNC_SEL) ==
+		      (saved & ~(0xfU << shifts[i])) &&
+		      dpu_read(dpu, dpu->variant->pingpong[i] + PP_TEAR_CHECK_EN) == 1,
+		      "legacy command TE routes the selected GPIO and preserves other pingpongs");
+		dpu_te_disable(pipe);
+	}
+	dpu->variant = &dpu_v12_0_sm8750;
+}
+
 static int qcom_dpu_command_selftest(void)
 {
 	struct command_fixture *fixture;
@@ -411,12 +491,15 @@ static int qcom_dpu_command_selftest(void)
 	pipe->intf_id = 1;
 	dpu->pipes[5].intf_id = 2;
 	passed = failed = 0;
+	legacy_source_tests(fixture);
 	r = dma_set_mask_and_coherent(&fixture->dev, UINT32_MAX);
 	if (!r)
 		r = source_tree(fixture);
 	if (!r) {
 		source_tests(fixture);
-		r = command_test(fixture);
+		r = reset_test(fixture);
+		if (!r)
+			r = command_test(fixture);
 	}
 	if (fixture->worker) {
 		cleanup = join_worker(fixture);

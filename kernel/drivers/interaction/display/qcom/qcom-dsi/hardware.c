@@ -8,6 +8,7 @@
 #include<kernel/soc/phy.h>
 #include<kernel/power/regulator.h>
 #include<kernel/time/timer.h>
+#include"../../../../soc/phy/qcom/qcom-dsi-phy/qcom-dsi-phy.h"
 
 static clk*dsi_find_clock(qcom_dsi*d,const char*name){
 	for(unsigned i=0;i<d->clock_count;i++)if(!strcmp(d->clock_names[i],name))return d->clocks[i];
@@ -398,6 +399,29 @@ static int dsi_prepare_phy(qcom_dsi *d, qcom_dsi *peer, const display_timing *mo
 	return phy_configure(d->dsi_phy, &config);
 }
 
+static int dsi_probe_adoption(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode,
+			      enum qcom_dsi_phy_usecase usecase)
+{
+	qcom_dsi_phy_config config;
+	int r;
+
+	if (!dsi_firmware_mode_valid(d, mode))
+		return ENXIO;
+	r = dsi_calculate_rates(d, mode);
+	if (r)
+		return r;
+	if (!d->dsi_phy || d->dsi_phy->ops != &qcom_dsi_phy_ops)
+		return ENOTSUP;
+	config = (qcom_dsi_phy_config) {
+		.bit_rate = d->bit_rate, .pixel_rate = d->pixel_rate, .esc_rate = d->esc_rate,
+		.lanes = d->lanes, .cphy = d->cphy,
+		.continuous_clock = !(d->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS),
+		.timing = &d->phy_timing, .usecase = usecase,
+		.pll_peer = peer ? peer->dsi_phy : NULL, .adopt = true,
+	};
+	return dsi_phy_check_adoption(d->dsi_phy->private, &config);
+}
+
 /*
  * As Linux msm_dsi_host_reset_phy(): reset the PHY through its controller
  * before enabling it, so a cold PHY starts from its reset state.
@@ -427,9 +451,132 @@ static int dsi_enable_phy(qcom_dsi *d)
 	return r;
 }
 
-static int dsi_enable_controller(qcom_dsi *d, const display_timing *mode, bool adopt)
+static bool dsi_firmware_value_valid(const qcom_dsi *d, const char *name,
+				     uint32_t actual, uint32_t expected)
+{
+	if (actual == expected)
+		return true;
+	if (d->firmware_state_logged)
+		dev_info(d->dev, "firmware mismatch %s: actual %#x expected %#x", name, actual, expected);
+	return false;
+}
+
+bool dsi_firmware_mode_valid(const qcom_dsi *d, const display_timing *mode)
+{
+	uint32_t control, lanes, width, compression, expected = 0;
+	bool video;
+
+	if (!d || !d->base || !mode || !mode->hdisplay || !mode->vdisplay ||
+	    !d->lanes || d->lanes > 4 ||
+	    d->length < DSI_COMMAND_COMPRESSION_CTRL2 + sizeof(uint32_t))
+		return false;
+	video = d->mode_flags & MIPI_DSI_MODE_VIDEO;
+	control = dsi_read(d, DSI_CTRL);
+	lanes = (DSI_CTRL_LANE0 << d->lanes) - DSI_CTRL_LANE0;
+	if (!dsi_firmware_value_valid(d, "CTRL enable", control & DSI_CTRL_ENABLE, DSI_CTRL_ENABLE) ||
+	    !dsi_firmware_value_valid(d, "CTRL lanes", control & (0xfU << 4), lanes) ||
+	    !dsi_firmware_value_valid(d, "CTRL mode",
+		control & (video ? DSI_CTRL_VIDEO_MODE : DSI_CTRL_COMMAND_MODE),
+		video ? DSI_CTRL_VIDEO_MODE : DSI_CTRL_COMMAND_MODE) ||
+	    (!video && !dsi_firmware_value_valid(d, "CTRL video disabled", control & DSI_CTRL_VIDEO_MODE, 0)) ||
+	    !dsi_firmware_value_valid(d, "CLK_STATUS error", dsi_read(d, DSI_CLK_STATUS) & DSI_CLK_ERROR_MASK, 0))
+		return false;
+	width = mode->hdisplay / (d->bonded ? 2U : 1U);
+	if (d->dsc) {
+		uint32_t bytes = d->dsc->slice_chunk_size * d->dsc->slice_count;
+		uint32_t per_packet = d->downstream_slices_per_packet ?: 1U;
+		uint32_t bits = dsi_wide_bus_enabled(d) ?
+			(video ? d->dsc->bits_per_component * 3U : 48U) : 24U;
+
+		if (!bits || !bytes)
+			return false;
+		width = (bytes * 8U + bits - 1U) / bits;
+		expected = DSI_COMPRESSION_ENABLE | DSI_COMPRESSION_EOL(bytes % 3U) |
+			DSI_COMPRESSION_PKTS((d->dsc->slice_count / per_packet) >> 1U);
+		expected |= DSI_COMPRESSION_DATATYPE(video ? MIPI_DSI_COMPRESSED_PIXEL_STREAM :
+						    MIPI_DSI_DCS_LONG_WRITE);
+		if (video)
+			expected |= DSI_COMPRESSION_WORD_COUNT(d->dsc->slice_chunk_size * per_packet);
+		else if (!dsi_firmware_value_valid(d, "compression chunk",
+			dsi_read(d, DSI_COMMAND_COMPRESSION_CTRL2), d->dsc->slice_chunk_size))
+			return false;
+	}
+	compression = dsi_read(d, video ? DSI_VIDEO_COMPRESSION_CTRL : DSI_COMMAND_COMPRESSION_CTRL);
+	/* Disabled compression can retain datatype fields for either stream. */
+	if (!d->dsc)
+		compression &= DSI_COMPRESSION_ENABLE | (video ? 0U : DSI_COMPRESSION_ENABLE << 16);
+	if (!dsi_firmware_value_valid(d, "compression control", compression, expected))
+		return false;
+	if (video) {
+		uint32_t horizontal = dsi_read(d, DSI_ACTIVE_H);
+		uint32_t vertical = dsi_read(d, DSI_ACTIVE_V);
+
+		return dsi_firmware_value_valid(d, "video active width",
+			(horizontal >> 16) - (horizontal & 0xffffU), width) &&
+		       dsi_firmware_value_valid(d, "video active height",
+			(vertical >> 16) - (vertical & 0xffffU), mode->vdisplay);
+	}
+	uint32_t word_count = d->dsc ? d->dsc->slice_chunk_size *
+		(d->downstream_slices_per_packet ?: 1U) + 1U : width * dsi_format_bpp(d->format) / 8U + 1U;
+	uint32_t stream = (word_count << 16) | (d->channel << 8) | MIPI_DSI_DCS_LONG_WRITE;
+
+	return dsi_firmware_value_valid(d, "command stream control", dsi_read(d, DSI_CMD_MDP_STREAM0_CTRL), stream) &&
+	       dsi_firmware_value_valid(d, "command stream total", dsi_read(d, DSI_CMD_MDP_STREAM0_TOTAL),
+		(mode->vdisplay << 16) | width) &&
+	       dsi_firmware_value_valid(d, "command format", dsi_read(d, DSI_CMD_CFG0) & 0xfU,
+		dsi_command_format(d->format));
+}
+
+static void dsi_dump_firmware(qcom_dsi *d, const display_timing *mode)
 {
 	uint32_t control;
+
+	if (d->firmware_state_logged)
+		return;
+	d->firmware_state_logged = true;
+	control = dsi_read(d, DSI_CTRL);
+	dev_info(d->dev, "firmware pre-write CTRL %#x video %u command %u lanes %#x format %u channel %u",
+		 control, !!(control & DSI_CTRL_VIDEO_MODE), !!(control & DSI_CTRL_COMMAND_MODE),
+		 (control >> 4) & 0xfU, d->format, d->channel);
+	dev_info(d->dev, "firmware target clock %u H %u/%u/%u/%u V %u/%u/%u/%u",
+		 mode->clock_khz, mode->hdisplay, mode->hsync_start, mode->hsync_end, mode->htotal,
+		 mode->vdisplay, mode->vsync_start, mode->vsync_end, mode->vtotal);
+	dev_info(d->dev, "firmware formats VID_CFG0 %#x VID_CFG1 %#x CMD_CFG0 %#x CMD_CFG1 %#x MDP_CTRL2 %#x",
+		 dsi_read(d, DSI_VID_CFG0), dsi_read(d, DSI_VID_CFG1), dsi_read(d, DSI_CMD_CFG0),
+		 dsi_read(d, DSI_CMD_CFG1), dsi_read(d, DSI_CMD_MODE_MDP_CTRL2));
+	dev_info(d->dev, "firmware video ACTIVE_H %#x ACTIVE_V %#x TOTAL %#x HSYNC %#x VSYNC_H %#x VSYNC_V %#x",
+		 dsi_read(d, DSI_ACTIVE_H), dsi_read(d, DSI_ACTIVE_V), dsi_read(d, DSI_TOTAL),
+		 dsi_read(d, DSI_ACTIVE_HSYNC), dsi_read(d, DSI_ACTIVE_VSYNC_HPOS), dsi_read(d, DSI_ACTIVE_VSYNC_VPOS));
+	dev_info(d->dev, "firmware command STREAM0_CTRL %#x TOTAL %#x STREAM1_CTRL %#x TOTAL %#x DMA_CTRL %#x",
+		 dsi_read(d, DSI_CMD_MDP_STREAM0_CTRL), dsi_read(d, DSI_CMD_MDP_STREAM0_TOTAL),
+		 dsi_read(d, DSI_CMD_MDP_STREAM1_CTRL), dsi_read(d, DSI_CMD_MDP_STREAM1_TOTAL), dsi_read(d, DSI_CMD_DMA_CTRL));
+	dev_info(d->dev, "firmware trigger %#x TE external %u lane control %#x swap %#x clock timing %#x",
+		 dsi_read(d, DSI_TRIG_CTRL), d->downstream_te_external, dsi_read(d, DSI_LANE_CTRL),
+		 dsi_read(d, DSI_LANE_SWAP_CTRL), dsi_read(d, DSI_CLKOUT_TIMING_CTRL));
+	dev_info(d->dev, "firmware clocks control %#x status %#x compression video %#x command %#x chunk %#x",
+		 dsi_read(d, DSI_CLK_CTRL), dsi_read(d, DSI_CLK_STATUS), dsi_read(d, DSI_VIDEO_COMPRESSION_CTRL),
+		 dsi_read(d, DSI_COMMAND_COMPRESSION_CTRL), dsi_read(d, DSI_COMMAND_COMPRESSION_CTRL2));
+	dev_info(d->dev, "firmware pre-write mode match %u", dsi_firmware_mode_valid(d, mode));
+}
+
+void dsi_log_ready_state(qcom_dsi *d)
+{
+	if (!d || !d->powered || d->ready_state_logged)
+		return;
+	d->ready_state_logged = true;
+	dev_info(d->dev, "ready link CTRL %#x STATUS %#x FIFO %#x lane %#x trigger %#x clocks %#x/%#x",
+		 dsi_read(d, DSI_CTRL), dsi_read(d, DSI_STATUS0), dsi_read(d, DSI_FIFO_STATUS),
+		 dsi_read(d, DSI_LANE_STATUS), dsi_read(d, DSI_TRIG_CTRL),
+		 dsi_read(d, DSI_CLK_CTRL), dsi_read(d, DSI_CLK_STATUS));
+	dev_info(d->dev, "ready command CFG %#x/%#x MDP2 %#x STREAM %#x/%#x compression %#x/%#x IRQ %#x",
+		 dsi_read(d, DSI_CMD_CFG0), dsi_read(d, DSI_CMD_CFG1), dsi_read(d, DSI_CMD_MODE_MDP_CTRL2),
+		 dsi_read(d, DSI_CMD_MDP_STREAM0_CTRL), dsi_read(d, DSI_CMD_MDP_STREAM0_TOTAL),
+		 dsi_read(d, DSI_COMMAND_COMPRESSION_CTRL), dsi_read(d, DSI_COMMAND_COMPRESSION_CTRL2),
+		 dsi_read(d, DSI_INTR_CTRL));
+}
+
+static int dsi_enable_controller(qcom_dsi *d, const display_timing *mode, bool adopt)
+{
 	int r = dsi_set_link_parents(d);
 
 	if (r)
@@ -445,15 +592,18 @@ static int dsi_enable_controller(qcom_dsi *d, const display_timing *mode, bool a
 		return r;
 	d->timing = *mode;
 	if (adopt) {
-		control = dsi_read(d, DSI_CTRL);
-		if ((control & (DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE)) != (DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE)) {
-			dev_warn(d->dev, "firmware link is not streaming video (control %#x)", control);
-			dsi_disable_clocks(d);
-			return ENXIO;
+		if (!(d->mode_flags & MIPI_DSI_MODE_VIDEO)) {
+			uint32_t trigger = dsi_read(d, DSI_TRIG_CTRL);
+
+			/* Native CTL_START owns frame kickoff, not the bootloader's trigger. */
+			trigger &= ~(7U | (7U << 4) | (3U << 8) | DSI_TRIG_TE);
+			trigger |= (d->dma_trigger & 7U) | (d->channel << 8);
+			if (!d->downstream || d->downstream_te_external)
+				trigger |= DSI_TRIG_TE;
+			dsi_write(d, DSI_TRIG_CTRL, trigger);
 		}
-		dev_dbg(d->dev, "firmware link: compression %#x active %#x/%#x total %#x video %#x",
-			 dsi_read(d, DSI_VIDEO_COMPRESSION_CTRL), dsi_read(d, DSI_ACTIVE_H), dsi_read(d, DSI_ACTIVE_V),
-			 dsi_read(d, DSI_TOTAL), dsi_read(d, DSI_VID_CFG0));
+		dev_info(d->dev, "adopted firmware %s link without resetting PHY or panel",
+			 d->mode_flags & MIPI_DSI_MODE_VIDEO ? "video" : "command");
 		d->adopted = d->streaming = true;
 	} else
 		dsi_reprogram_controller(d);
@@ -520,11 +670,35 @@ static int dsi_power_off_locked(qcom_dsi *d)
 	return r ? r : dsi_release_power(d);
 }
 
-/* The firmware's video stream this host should take over rather than restart. */
 bool dsi_firmware_streaming(const qcom_dsi *d)
 {
-	return d && d->mdss && (d->mode_flags & MIPI_DSI_MODE_VIDEO) &&
-	       qcom_mdss_firmware_scanout(d->mdss);
+	return d && d->mdss && qcom_dpu_firmware_pending(d->crtc);
+}
+
+static int dsi_prepare_scanout(qcom_dsi *d, const display_timing *mode, bool adopt)
+{
+	return d->dpu_bound ? qcom_dpu_prepare_firmware(d->crtc, mode, adopt) : 0;
+}
+
+int dsi_preflight_adoption(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode)
+{
+	qcom_dsi *source, *sink;
+	int r;
+
+	if (!d || !mode)
+		return EINVAL;
+	if (!peer)
+		r = dsi_probe_adoption(d, NULL, mode, QCOM_DSI_PHY_STANDALONE);
+	else {
+		if (!d->dev || !peer->dev || !d->dev->res || !peer->dev->res || d == peer)
+			return EINVAL;
+		source = d->dev->res->real < peer->dev->res->real ? d : peer;
+		sink = source == d ? peer : d;
+		r = dsi_probe_adoption(source, sink, mode, QCOM_DSI_PHY_MASTER);
+		if (!r)
+			r = dsi_probe_adoption(sink, source, mode, QCOM_DSI_PHY_SLAVE);
+	}
+	return r ? r : dsi_prepare_scanout(d, mode, true);
 }
 
 static int dsi_power_on_locked(qcom_dsi *d, const display_timing *mode)
@@ -536,9 +710,33 @@ static int dsi_power_on_locked(qcom_dsi *d, const display_timing *mode)
 		return EINVAL;
 	if (d->powered)
 		return d->dma_dirty ? EBUSY : 0;
+	if (adopt) {
+		dsi_dump_firmware(d, mode);
+		r = dsi_preflight_adoption(d, NULL, mode);
+		if (r) {
+			dev_info(d->dev, "firmware adoption preflight failed (%s), resetting for a cold start",
+				 strerror(r));
+			cleanup = dsi_prepare_scanout(d, mode, false);
+			if (cleanup)
+				return cleanup;
+			adopt = false;
+		} else
+			dev_info(d->dev, "firmware adoption preflight accepted for DSI and DPU");
+	}
 	r = dsi_power_off_locked(d);
-	if (r)
+	if (r) {
+		if (adopt) {
+			cleanup = dsi_prepare_scanout(d, mode, false);
+			return cleanup ? cleanup : r;
+		}
 		return r;
+	}
+retry:
+	if (!adopt) {
+		r = dsi_prepare_scanout(d, mode, false);
+		if (r)
+			return r;
+	}
 	r = dsi_prepare_phy(d, NULL, mode, QCOM_DSI_PHY_STANDALONE, adopt);
 	if (!r && !adopt)
 		r = dsi_reset_phy(d);
@@ -548,7 +746,17 @@ static int dsi_power_on_locked(qcom_dsi *d, const display_timing *mode)
 		r = dsi_enable_controller(d, mode, adopt);
 	if (!r)
 		return 0;
+	if (adopt) {
+		dev_info(d->dev, "firmware adoption failed (%s), resetting for a cold start", strerror(r));
+		cleanup = dsi_prepare_scanout(d, mode, false);
+		if (cleanup)
+			return cleanup;
+	}
 	cleanup = dsi_power_off_locked(d);
+	if (adopt && !cleanup) {
+		adopt = false;
+		goto retry;
+	}
 	return cleanup ? cleanup : r;
 }
 
@@ -589,9 +797,34 @@ static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_t
 		return d->dma_dirty || peer->dma_dirty ? EBUSY : 0;
 	source = d->dev->res->real < peer->dev->res->real ? d : peer;
 	sink = source == d ? peer : d;
+	if (adopt) {
+		dsi_dump_firmware(d, mode);
+		dsi_dump_firmware(peer, mode);
+		r = dsi_preflight_adoption(d, peer, mode);
+		if (r) {
+			dev_info(d->dev, "bonded firmware adoption preflight failed (%s), resetting for a cold start",
+				 strerror(r));
+			cleanup = dsi_prepare_scanout(d, mode, false);
+			if (cleanup)
+				return cleanup;
+			adopt = false;
+		} else
+			dev_info(d->dev, "bonded firmware adoption preflight accepted for both DSI links and DPU");
+	}
 	r = dsi_power_off_pair_locked(d, peer);
-	if (r)
+	if (r) {
+		if (adopt) {
+			cleanup = dsi_prepare_scanout(d, mode, false);
+			return cleanup ? cleanup : r;
+		}
 		return r;
+	}
+retry:
+	if (!adopt) {
+		r = dsi_prepare_scanout(d, mode, false);
+		if (r)
+			return r;
+	}
 	step = "PHY setup";
 	r = dsi_prepare_phy(source, sink, mode, QCOM_DSI_PHY_MASTER, adopt);
 	if (!r)
@@ -615,8 +848,17 @@ static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_t
 		r = dsi_enable_controller(sink, mode, adopt);
 	if (!r)
 		return 0;
+	if (adopt) {
+		cleanup = dsi_prepare_scanout(d, mode, false);
+		if (cleanup)
+			return cleanup;
+	}
 	dev_err(d->dev, "%s the dual link failed at %s: %s", adopt ? "taking over" : "starting", step, strerror(r));
 	cleanup = dsi_power_off_pair_locked(d, peer);
+	if (adopt && !cleanup) {
+		adopt = false;
+		goto retry;
+	}
 	return cleanup ? cleanup : r;
 }
 

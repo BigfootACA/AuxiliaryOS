@@ -77,6 +77,49 @@ static uint32_t dpu_dsc_control(qcom_dpu_pipe*pipe){
 		DSC_CTL_BASE_ODD:DSC_CTL_BASE_EVEN);
 }
 
+bool dpu_dsc_firmware_valid(qcom_dpu_pipe*pipe){
+	qcom_dpu*dpu=pipe->dpu;
+	const display_dsc_config*c=&pipe->dsc;
+	unsigned index=(unsigned)(pipe-dpu->pipes);
+	uint32_t base,format,config,mode=pipe->dsc_video?DSC_MODE_VIDEO:0;
+	if(!!(dpu_read(dpu,dpu->variant->pingpong[index]+PP_DSC_MODE)&1U)!=pipe->dsc_configured)
+		return false;
+	if(!pipe->dsc_configured)return true;
+	if(pipe->split_peer||pipe->split_owner)mode|=DSC_MODE_SPLIT_PANEL;
+	if(pipe->single_intf_split)mode|=DSC_MODE_MULTIPLEX;
+	if(dpu->variant->core_major<5U){
+		base=dpu_dsc_legacy_base(pipe);
+		format=((uint32_t)c->bits_per_pixel<<8)|((uint32_t)c->block_pred_enable<<7)|
+			((uint32_t)c->line_buf_depth<<3)|((uint32_t)c->simple_422<<2)|
+			((uint32_t)c->convert_rgb<<1)|(c->bits_per_component==10U);
+		return (dpu_read(dpu,base+DSC_LEGACY_COMMON_MODE)&7U)==mode&&
+			(dpu_read(dpu,base+DSC_LEGACY_ENC)&0x3ffffU)==format&&
+			dpu_read(dpu,base+DSC_LEGACY_PICTURE)==(((uint32_t)c->pic_width<<16)|c->pic_height)&&
+			dpu_read(dpu,base+DSC_LEGACY_SLICE)==(((uint32_t)c->slice_width<<16)|c->slice_height)&&
+			dpu_read(dpu,base+DSC_LEGACY_CHUNK_SIZE)==((uint32_t)c->slice_chunk_size<<16);
+	}
+	base=dpu_dsc_encoder(pipe);
+	format=((uint32_t)c->dsc_version_minor&0xfU)<<28;
+	if(c->dsc_version_minor==2U){
+		if(c->native_422)format|=BIT(22);
+		if(c->native_420)format|=BIT(21);
+	}
+	format|=(uint32_t)c->bits_per_pixel*(c->native_422||c->native_420?2U:1U)<<10;
+	if(c->block_pred_enable)format|=BIT(20);
+	if(c->convert_rgb)format|=BIT(4);
+	format|=((uint32_t)c->line_buf_depth&0xfU)<<6;
+	format|=c->bits_per_component&0xfU;
+	config=BIT(0);
+	if(!pipe->dsc_video)config|=BIT(17);
+	if(mode&DSC_MODE_SPLIT_PANEL)config|=BIT(12);
+	if(mode&DSC_MODE_MULTIPLEX)config|=BIT(13);
+	return dpu_read(dpu,base+DSC_MAIN_CONF)==format&&
+		(dpu_read(dpu,dpu_dsc_control(pipe)+DSC_CFG)&(BIT(0)|BIT(12)|BIT(13)|BIT(17)))==config&&
+		dpu_read(dpu,base+DSC_PICTURE_SIZE)==(((uint32_t)c->pic_height<<16)|c->pic_width)&&
+		dpu_read(dpu,base+DSC_SLICE_SIZE)==(((uint32_t)c->slice_height<<16)|c->slice_width)&&
+		dpu_read(dpu,base+DSC_MISC_SIZE)==c->slice_chunk_size;
+}
+
 static uint32_t dpu_dsc_pack_ranges(const display_dsc_config*c,unsigned first,unsigned member){
 	uint32_t value=0;
 	unsigned width=member==2U?6U:5U;

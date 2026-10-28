@@ -20,6 +20,7 @@ struct qcom_dpu_perf {
 	struct qcom_mdss_vote *binding;
 	unsigned int handoff_pending;
 	uint64_t maximum_rate;
+	uint64_t firmware_rate;
 	struct dpu_perf_owner pipes[QCOM_DPU_MAX_PIPES];
 	qcom_dpu_pipe *retiring;
 	bool core_on;
@@ -116,6 +117,8 @@ static int perf_clock(qcom_dpu *dpu, uint64_t rate)
 	struct qcom_dpu_perf *perf = dpu->perf;
 	int r;
 
+	if (qcom_mdss_firmware_owned(dpu->mdss))
+		return rate && rate <= perf->firmware_rate ? 0 : EBUSY;
 	if (device_opp_needs_retry(perf->opp)) {
 		r = device_opp_retry(perf->opp);
 		if (r)
@@ -169,6 +172,7 @@ static int perf_adopt(qcom_dpu *dpu)
 
 	if (r)
 		return r;
+	perf->firmware_rate = rate;
 	r = clk_prepare_enable(perf->core);
 	if (r)
 		return r;
@@ -189,7 +193,31 @@ int dpu_perf_retire_firmware(qcom_dpu *dpu)
 	struct qcom_dpu_perf *perf = dpu->perf;
 	clk *owned[2] = { perf ? perf->core : NULL, perf ? perf->lut : NULL };
 
-	return qcom_mdss_retire_firmware(dpu->mdss, owned, ARRAY_SIZE(owned));
+	return dpu->mdss ? qcom_mdss_retire_firmware(dpu->mdss, owned, ARRAY_SIZE(owned)) : 0;
+}
+
+int dpu_perf_complete_firmware(qcom_dpu *dpu)
+{
+	struct qcom_dpu_perf *perf = dpu->perf;
+	clk *owned[2] = { perf ? perf->core : NULL, perf ? perf->lut : NULL };
+
+	return dpu->mdss ? qcom_mdss_queue_firmware_retire(dpu->mdss, owned, ARRAY_SIZE(owned)) : 0;
+}
+
+int dpu_perf_check_firmware(qcom_dpu_pipe *pipe, const display_timing *mode)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	struct dpu_perf_demand demand;
+	int r;
+
+	if (!dpu->perf)
+		return dpu->perf_required ? ENOTSUP : 0;
+	r = dpu_perf_calculate(dpu->variant->perf, mode, pipe->split_peer ? 2 : 1,
+			       dpu->perf->maximum_rate, mode->hdisplay, mode->vdisplay,
+			       mode->vdisplay, 4, &demand);
+	if (r)
+		return r;
+	return demand.core_hz <= dpu->perf->firmware_rate ? 0 : ENXIO;
 }
 
 int dpu_perf_check_layers(qcom_dpu_pipe *pipe, const display_timing *mode,

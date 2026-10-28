@@ -100,6 +100,10 @@ static int dsi_bridge_pre_enable(display_bridge*bridge,const display_timing*mode
 	}
 	return 0;
 fail_power:
+	if(d->adopted&&d->dpu_bound){
+		cleanup=qcom_dpu_prepare_firmware(d->crtc,mode,false);
+		if(cleanup)return cleanup;
+	}
 	cleanup = dsi_bridge_cleanup(d);
 	return cleanup ? cleanup : r;
 }
@@ -148,6 +152,11 @@ static int dsi_bridge_enable(display_bridge *bridge, const display_timing *mode)
 		r = 0;
 	if (r && !dsi_link_lock()) {
 		d->panel_cleanup_pending = true;
+		dsi_link_unlock();
+	}
+	if (!r && !dsi_link_lock()) {
+		dsi_log_ready_state(d);
+		dsi_log_ready_state(peer);
 		dsi_link_unlock();
 	}
 	return r;

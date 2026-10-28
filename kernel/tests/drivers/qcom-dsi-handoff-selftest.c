@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "qcom-dsi-handoff-test"
+#include "../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
+#include "../../drivers/interaction/display/qcom/dpu/internal.h"
+#include "../../drivers/interaction/display/qcom/dpu/catalog/catalog.h"
+#include "../../drivers/soc/phy/qcom/qcom-dsi-phy/qcom-dsi-phy.h"
+#include <kernel/tests/selftest.h>
+#include <stdlib.h>
+
+struct handoff_fixture {
+	qcom_dsi host;
+	qcom_dsi_phy phy;
+	qcom_dpu dpu;
+	device dev;
+	uint32_t controller[0x300 / 4], common[0x200 / 4], pll[0x300 / 4];
+};
+
+static unsigned int passed, failed;
+static const display_timing mode = {
+	.clock_khz = 10000,
+	.hdisplay = 100, .hsync_start = 110, .hsync_end = 120, .htotal = 130,
+	.vdisplay = 200, .vsync_start = 210, .vsync_end = 220, .vtotal = 230,
+};
+
+static void check(bool good, const char *message)
+{
+	if (good)
+		passed++;
+	else {
+		failed++;
+		log_error("FAIL: %s", message);
+	}
+}
+
+static void controller_tests(struct handoff_fixture *f)
+{
+	qcom_dsi *d = &f->host;
+	display_dsc_config dsc = { .slice_chunk_size = 16, .slice_count = 2, .bits_per_component = 8 };
+	uint32_t control = DSI_CTRL_ENABLE | DSI_CTRL_CLOCK_LANE | (0xfU << 4);
+
+	d->base = (uint8_t *)f->controller;
+	d->length = sizeof(f->controller);
+	d->lanes = 4;
+	d->format = MIPI_DSI_FMT_RGB888;
+	dsi_write(d, DSI_RESET, 0xa5);
+	dsi_write(d, DSI_PHY_RESET, 0x5a);
+	dsi_write(d, DSI_CTRL, control | DSI_CTRL_COMMAND_MODE);
+	dsi_write(d, DSI_CMD_CFG0, dsi_command_format(d->format));
+	dsi_write(d, DSI_CMD_MDP_STREAM0_CTRL, (301U << 16) | MIPI_DSI_DCS_LONG_WRITE);
+	dsi_write(d, DSI_CMD_MDP_STREAM0_TOTAL, (200U << 16) | 100U);
+	check(dsi_firmware_mode_valid(d, &mode), "recognize an enabled command engine without video timing");
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, 0x39003900);
+	check(dsi_firmware_mode_valid(d, &mode), "ignore datatype fields with both command compression streams disabled");
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, 0x39003900 | DSI_COMPRESSION_ENABLE);
+	check(!dsi_firmware_mode_valid(d, &mode), "reject enabled stream zero compression for an uncompressed panel");
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, 0x39003900 | (DSI_COMPRESSION_ENABLE << 16));
+	check(!dsi_firmware_mode_valid(d, &mode), "reject enabled stream one compression for an uncompressed panel");
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, 0x39003900);
+	d->mode_flags = MIPI_DSI_MODE_VIDEO;
+	check(!dsi_firmware_mode_valid(d, &mode), "a command engine cannot satisfy video adoption");
+	dsi_write(d, DSI_CTRL, control | DSI_CTRL_VIDEO_MODE);
+	dsi_write(d, DSI_ACTIVE_H, (120U << 16) | 20U);
+	dsi_write(d, DSI_ACTIVE_V, (210U << 16) | 10U);
+	check(dsi_firmware_mode_valid(d, &mode), "video adoption uses the active video window");
+	dsi_write(d, DSI_VIDEO_COMPRESSION_CTRL, 0xb00);
+	check(dsi_firmware_mode_valid(d, &mode), "ignore inactive video compression datatype");
+	dsi_write(d, DSI_VIDEO_COMPRESSION_CTRL, 0xb00 | DSI_COMPRESSION_ENABLE);
+	check(!dsi_firmware_mode_valid(d, &mode), "reject enabled video compression for an uncompressed panel");
+	d->mode_flags = 0;
+	check(!dsi_firmware_mode_valid(d, &mode), "a video engine cannot satisfy command adoption");
+	dsi_write(d, DSI_CTRL, control | DSI_CTRL_COMMAND_MODE);
+	dsi_write(d, DSI_CMD_MDP_STREAM0_TOTAL, (199U << 16) | 100U);
+	check(!dsi_firmware_mode_valid(d, &mode), "reject a stale command frame size");
+	dsi_write(d, DSI_CMD_MDP_STREAM0_TOTAL, (200U << 16) | 100U);
+	dsi_write(d, DSI_CLK_STATUS, DSI_CLK_ERROR_MASK);
+	check(!dsi_firmware_mode_valid(d, &mode), "reject a controller reporting PLL unlock");
+	dsi_write(d, DSI_CLK_STATUS, 0);
+	dsi_write(d, DSI_CTRL, control & ~DSI_CTRL_ENABLE);
+	check(!dsi_firmware_mode_valid(d, &mode), "a disabled firmware link requires cold start");
+	dsi_write(d, DSI_CTRL, (control | DSI_CTRL_COMMAND_MODE) & ~DSI_CTRL_LANE0);
+	check(!dsi_firmware_mode_valid(d, &mode), "reject a different active lane count");
+	dsi_write(d, DSI_CTRL, control | DSI_CTRL_COMMAND_MODE);
+	d->dsc = &dsc;
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, DSI_COMPRESSION_ENABLE |
+		  DSI_COMPRESSION_EOL(2) | DSI_COMPRESSION_PKTS(1) |
+		  DSI_COMPRESSION_DATATYPE(MIPI_DSI_DCS_LONG_WRITE));
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL2, 16);
+	dsi_write(d, DSI_CMD_MDP_STREAM0_CTRL, (17U << 16) | MIPI_DSI_DCS_LONG_WRITE);
+	dsi_write(d, DSI_CMD_MDP_STREAM0_TOTAL, (200U << 16) | 11U);
+	check(dsi_firmware_mode_valid(d, &mode), "adopt active command DSC packet geometry");
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, dsi_read(d, DSI_COMMAND_COMPRESSION_CTRL) |
+		  (DSI_COMPRESSION_ENABLE << 16));
+	check(!dsi_firmware_mode_valid(d, &mode), "reject unexpected DSC on command stream one");
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, DSI_COMPRESSION_ENABLE |
+		  DSI_COMPRESSION_EOL(2) | DSI_COMPRESSION_PKTS(1) |
+		  DSI_COMPRESSION_DATATYPE(MIPI_DSI_DCS_LONG_WRITE));
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL2, 17);
+	check(!dsi_firmware_mode_valid(d, &mode), "reject an incompatible compression chunk");
+	check(dsi_read(d, DSI_RESET) == 0xa5 && dsi_read(d, DSI_PHY_RESET) == 0x5a,
+	      "adoption validation never resets the controller or PHY");
+	d->dsc = NULL;
+	const display_timing native = {
+		.clock_khz = 167706,
+		.hdisplay = 1080, .hsync_start = 1136, .hsync_end = 1154, .htotal = 1210,
+		.vdisplay = 2248, .vsync_start = 2274, .vsync_end = 2286, .vtotal = 2310,
+	};
+	d->mode_flags = 0;
+	dsi_write(d, DSI_CTRL, 0x1f5);
+	dsi_write(d, DSI_CMD_CFG0, 0x100008);
+	dsi_write(d, DSI_CMD_MDP_STREAM0_CTRL, 0xca90039);
+	dsi_write(d, DSI_CMD_MDP_STREAM0_TOTAL, 0x8c80438);
+	dsi_write(d, DSI_CLK_STATUS, 0x8037c3);
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, 0x39003900);
+	check(dsi_firmware_mode_valid(d, &native), "adopt the running RGB888 command register snapshot");
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, 0x39003900 | DSI_COMPRESSION_ENABLE);
+	check(!dsi_firmware_mode_valid(d, &native), "reject active compression in the uncompressed register snapshot");
+}
+
+static int phy_tests(struct handoff_fixture *f)
+{
+	static const qcom_dsi_phy_variant variant = {
+		.name = "RAM 10nm", .generation = QCOM_DSI_PHY_10NM,
+		.min_pll_rate = 1000000000, .max_pll_rate = 3500000000ULL,
+	};
+	qcom_dsi_phy_config config = {
+		.bit_rate = 1200000000, .pixel_rate = 150000000, .esc_rate = 19200000,
+		.lanes = 4, .continuous_clock = true, .adopt = true,
+	};
+	qcom_dsi_phy *p = &f->phy;
+	uint32_t saved_common[ARRAY_SIZE(f->common)], saved_pll[ARRAY_SIZE(f->pll)];
+	int r;
+
+	p->dev = &f->dev;
+	p->variant = &variant;
+	p->base = (uint8_t *)f->common;
+	p->base_length = sizeof(f->common);
+	p->pll_base = (uint8_t *)f->pll;
+	p->pll_length = sizeof(f->pll);
+	p->lane = (phy) { .ops = &qcom_dsi_phy_ops, .private = p };
+	p->initialized = true;
+	spinlock_init(&p->lock);
+	f->common[0x10 / 4] = 0x41;
+	f->common[0x14 / 4] = 1;
+	f->common[0x24 / 4] = 0x7f;
+	f->common[0x3c / 4] = 1;
+	f->common[0xec / 4] = 1;
+	f->common[0x38 / 4] = 0xabcdef;
+	f->pll[0xcc / 4] = 31;
+	f->pll[0xd8 / 4] = 1;
+	f->pll[0x1a0 / 4] = 1;
+	memcpy(saved_common, f->common, sizeof(saved_common));
+	memcpy(saved_pll, f->pll, sizeof(saved_pll));
+	r = dsi_phy_check_adoption(p, &config);
+	check(!r && !p->pll_on && !memcmp(saved_common, f->common, sizeof(saved_common)) &&
+	      !memcmp(saved_pll, f->pll, sizeof(saved_pll)),
+	      "preflight PLL adoption without changing the PHY register image");
+	r = qcom_dsi_phy_ops.configure(&p->lane, &config);
+	if (r)
+		return r;
+	r = qcom_dsi_phy_ops.power_on(&p->lane);
+	check(!r && p->powered && p->pll_on && f->common[0x38 / 4] == 0xabcdef &&
+	      f->common[0x24 / 4] == 0x7f && f->common[0x3c / 4] == 1,
+	      "adopt a locked running PHY without reprogramming its lanes or PLL");
+	if (r)
+		return r;
+	/* The fixture has no providers; retain its RAM image for rejection checks. */
+	p->powered = p->hardware_on = p->pll_on = false;
+	f->pll[0x1a0 / 4] = 0;
+	r = qcom_dsi_phy_ops.power_on(&p->lane);
+	check(r == ENXIO && !p->powered && !p->hardware_on && f->common[0x38 / 4] == 0xabcdef,
+	      "an unlocked PLL rejects adoption without rewriting PHY state");
+	f->pll[0x1a0 / 4] = 1;
+	f->pll[0xd0 / 4] = 1;
+	f->pll[0xd8 / 4] = 0;
+	r = qcom_dsi_phy_ops.power_on(&p->lane);
+	check(r == ENXIO && !p->powered, "reject a fractional PLL rate outside panel tolerance");
+	f->pll[0xd0 / 4] = 0;
+	f->pll[0xd8 / 4] = 1;
+	f->common[0x38 / 4] &= ~1U;
+	r = qcom_dsi_phy_ops.power_on(&p->lane);
+	check(r == ENXIO && !p->powered, "a stale lock bit with a stopped PLL requires cold start");
+	return 0;
+}
+
+static int route_tests(struct handoff_fixture *f)
+{
+	qcom_dpu *dpu = &f->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[0];
+	int r;
+
+	dpu->dev = &f->dev;
+	dpu->variant = &dpu_v4_0_sdm845;
+	dpu->base = zalloc(dpu->variant->maximum_offset + 4);
+	if (!dpu->base)
+		return ENOMEM;
+	pipe->dpu = dpu;
+	pipe->bound = true;
+	pipe->intf_id = 1;
+	pipe->crtc.private = pipe;
+	pipe->crtc.ops = &dpu_crtc_ops;
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_TOP, dpu_ctl_top_config(1, false));
+	check(dpu_firmware_route_valid(pipe), "command adoption validates its native CTL and pingpong route");
+	dpu_block_write(dpu, dpu->variant->pingpong[0], PP_DSC_MODE, 1);
+	check(!dpu_firmware_route_valid(pipe), "reject a firmware compression path absent from the native mode");
+	dpu_block_write(dpu, dpu->variant->pingpong[0], PP_DSC_MODE, 0);
+	dpu_block_write(dpu, dpu->variant->ctl[1], CTL_TOP, dpu_ctl_top_config(1, false));
+	check(!dpu_firmware_route_valid(pipe), "reject a second firmware CTL targeting the same interface");
+	dpu_block_write(dpu, dpu->variant->ctl[1], CTL_TOP, 0);
+	pipe->video_mode = true;
+	check(!dpu_firmware_route_valid(pipe), "DPU and DSI cannot adopt different link modes");
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_TOP, dpu_ctl_top_config(1, true));
+	check(dpu_firmware_route_valid(pipe), "video adoption checks the video CTL mode");
+	pipe->firmware_adopted = true;
+	r = qcom_dpu_prepare_firmware(&pipe->crtc, &mode, false);
+	check(!r && !pipe->firmware_adopted, "cold fallback clears the shared DPU adoption decision");
+	r = qcom_dpu_prepare_firmware(&pipe->crtc, &mode, true);
+	check(r == ENXIO && !pipe->firmware_adopted, "a DT description alone never authorizes DPU adoption");
+	free(dpu->base);
+	dpu->variant = &dpu_v12_0_sm8750;
+	dpu->base = zalloc(dpu->variant->maximum_offset + 4);
+	if (!dpu->base)
+		return ENOMEM;
+	pipe->dsc = (display_dsc_config) {
+		.dsc_version_major = 1, .dsc_version_minor = 2,
+		.bits_per_component = 8, .line_buf_depth = 9, .bits_per_pixel = 128,
+		.pic_width = 1920, .pic_height = 1080, .slice_width = 960,
+		.slice_height = 12, .slice_count = 2, .slice_chunk_size = 960,
+		.initial_xmit_delay = 512, .convert_rgb = true,
+	};
+	pipe->dsc_configured = pipe->dsc_video = true;
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_INTF_ACTIVE, BIT(pipe->intf_id));
+	dpu_dsc_enable(pipe);
+	check(dpu_firmware_route_valid(pipe), "modern video adoption retains active DSC route geometry");
+	pipe->dsc_video = false;
+	check(!dpu_firmware_route_valid(pipe), "command DSC cannot satisfy an active video DSC route");
+	pipe->dsc_video = true;
+	pipe->dsc_configured = false;
+	check(!dpu_firmware_route_valid(pipe), "reject active modern DSC for an uncompressed video route");
+	free(dpu->base);
+	dpu->base = NULL;
+	return 0;
+}
+
+static bool same_registers(const struct handoff_fixture *a, const struct handoff_fixture *b)
+{
+	return !memcmp(a->controller, b->controller, sizeof(a->controller)) &&
+	       !memcmp(a->common, b->common, sizeof(a->common)) &&
+	       !memcmp(a->pll, b->pll, sizeof(a->pll));
+}
+
+static int preflight_tests(struct handoff_fixture *f)
+{
+	struct handoff_fixture *peer = zalloc(sizeof(*peer)), *saved = zalloc(sizeof(*saved));
+	qcom_dsi *d = &f->host;
+	display_timing native = mode;
+	device_mem resources[2] = {{.real = 0x1000}, {.real = 0x2000}};
+	int r;
+
+	if (!peer || !saved) {
+		free(peer);
+		free(saved);
+		return ENOMEM;
+	}
+	native.clock_khz = 200000;
+	d->dsc = NULL;
+	d->dev = &f->dev;
+	d->dsi_phy = &f->phy.lane;
+	d->dev->res = &resources[0];
+	f->common[0x10 / 4] = 0x31;
+	f->common[0x38 / 4] = 1;
+	dsi_write(d, DSI_CTRL, 0x1f5);
+	dsi_write(d, DSI_CMD_CFG0, dsi_command_format(d->format));
+	dsi_write(d, DSI_CMD_MDP_STREAM0_CTRL, (301U << 16) | MIPI_DSI_DCS_LONG_WRITE);
+	dsi_write(d, DSI_CMD_MDP_STREAM0_TOTAL, (200U << 16) | 100U);
+	dsi_write(d, DSI_COMMAND_COMPRESSION_CTRL, 0x39003900);
+	*saved = *f;
+	r = dsi_preflight_adoption(d, NULL, &native);
+	check(!r && same_registers(f, saved) && !f->phy.pll_on,
+	      "single-link preflight accepts matching DSI and PHY without hardware writes");
+	d->dpu_bound = true;
+	r = dsi_preflight_adoption(d, NULL, &native);
+	check(r == EINVAL && same_registers(f, saved) && !d->adopted,
+	      "single-link DPU rejection leaves DSI trigger and PHY untouched");
+	f->pll[0x1a0 / 4] = 0;
+	*saved = *f;
+	r = dsi_preflight_adoption(d, NULL, &native);
+	check(r == ENXIO && same_registers(f, saved),
+	      "a failed PHY preflight stops before the shared DPU decision");
+	f->pll[0x1a0 / 4] = 1;
+	d->bonded = true;
+	native.clock_khz *= 2;
+	dsi_write(d, DSI_CMD_MDP_STREAM0_CTRL, (151U << 16) | MIPI_DSI_DCS_LONG_WRITE);
+	dsi_write(d, DSI_CMD_MDP_STREAM0_TOTAL, (200U << 16) | 50U);
+	*peer = *f;
+	peer->host.dev = &peer->dev;
+	peer->dev.res = &resources[1];
+	peer->host.base = (uint8_t *)peer->controller;
+	peer->host.dsi_phy = &peer->phy.lane;
+	peer->phy.base = (uint8_t *)peer->common;
+	peer->phy.pll_base = (uint8_t *)peer->pll;
+	peer->phy.lane.private = &peer->phy;
+	peer->phy.id = 1;
+	peer->common[0x14 / 4] |= BIT(2);
+	peer->common[0xec / 4] = 0;
+	*saved = *f;
+	r = dsi_preflight_adoption(d, &peer->host, &native);
+	check(r == ENXIO && same_registers(f, saved) && !d->adopted,
+	      "bonded sink rejection leaves the valid source PHY and trigger untouched");
+	peer->common[0xec / 4] = 1;
+	r = dsi_preflight_adoption(d, &peer->host, &native);
+	check(r == EINVAL && same_registers(f, saved) && !peer->phy.pll_on,
+	      "bonded DPU rejection follows both read-only PHY checks");
+	*saved = *peer;
+	r = dsi_preflight_adoption(&peer->host, d, &native);
+	check(r == EINVAL && same_registers(peer, saved) && !peer->host.adopted,
+	      "reverse bonded owner keeps the peer register image on DPU rejection");
+	d->dev->res = NULL;
+	free(peer);
+	free(saved);
+	return 0;
+}
+
+static int handoff_selftest(void)
+{
+	struct handoff_fixture *f = zalloc(sizeof(*f));
+	int r;
+
+	if (!f)
+		return ENOMEM;
+	passed = failed = 0;
+	controller_tests(f);
+	r = phy_tests(f);
+	if (!r)
+		r = route_tests(f);
+	if (!r)
+		r = preflight_tests(f);
+	int retire = qcom_mdss_firmware_retire_selftest();
+	check(!retire, "retry firmware retirement after a forced first failure");
+	retire = qcom_mdss_firmware_retire_teardown_selftest();
+	check(!retire, "stop retirement retries before teardown and resume after busy removal");
+	free(f);
+	log_info("Qualcomm DSI handoff self test: %u passed, %u failed", passed, failed);
+	return r ? r : (failed ? EIO : 0);
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_dsi_handoff, "qcom-dsi-handoff", "Qualcomm mode-consistent firmware handoff",
+			 handoff_selftest, SELFTEST_DEFAULT);

@@ -28,26 +28,52 @@ static int qcom_dsi_phy_build_clock_tree(fdt tree,size_t size,int*phy_node,int*c
 	return *phy_node<0||*consumer_node<0?EIO:0;
 }
 
-static bool qcom_dsi_phy_test_adopt(unsigned mux,bool cphy,bool valid,uint64_t pixel,unsigned dividers){
-	static const qcom_dsi_phy_variant variant={
-		.generation=QCOM_DSI_PHY_7NM,
+static bool qcom_dsi_phy_test_adopt_state(unsigned mux,bool cphy,bool valid,uint64_t pixel,unsigned dividers,bool v7,int delta,unsigned missing){
+	const qcom_dsi_phy_variant variant={
+		.generation=v7?QCOM_DSI_PHY_7NM:QCOM_DSI_PHY_10NM,
+		.supports_cphy=true,
 		.min_pll_rate=600000000ULL,
 		.max_pll_rate=5000000000ULL,
 	};
 	uint32_t registers[0x400/sizeof(uint32_t)]={0};
+	uint32_t saved[ARRAY_SIZE(registers)];
 	device dev={.id="dsi-phy-selftest"};
 	qcom_dsi_phy d={
 		.dev=&dev,.variant=&variant,.base=(uint8_t*)registers,
 		.base_length=0x200,.pll_base=(uint8_t*)registers+0x200,.pll_length=0x200,
-		.bit_rate=756840000,.pixel_rate=172992000,.cphy=cphy,
+		.bit_rate=756840000,.pixel_rate=pixel?:189210000,.cphy=cphy,
 	};
+	qcom_dsi_phy_config config={
+		.bit_rate=d.bit_rate,.pixel_rate=d.pixel_rate,.lanes=cphy?3U:4U,
+		.cphy=cphy,.usecase=QCOM_DSI_PHY_STANDALONE,.adopt=true,
+	};
+	uint64_t scaled=d.bit_rate*BIT(18)/(19200000U*2U);
+	uint64_t running=scaled+delta,vco=running*(19200000U*2U)/BIT(18);
+	uint64_t bit=vco/(dividers&15U),byte=bit/(cphy?7U:8U);
+	uint64_t input=mux==3?vco*2/7:bit;
+	uint64_t actual=input/(((dividers>>4)?:1U)*(mux==1?2U:1U));
 	int r;
 	phy_write(&d,0x10,dividers);
 	phy_write(&d,0x14,0x30|mux);
-	pll_write(&d,0xe0,19);
-	pll_write(&d,0x1b0,1);
+	phy_write(&d,0x24,missing==1?0:0x7f);
+	phy_write(&d,v7?0x3c:0x38,missing==2?0:1);
+	phy_write(&d,v7?0x140:0xec,missing==3?0:1);
+	pll_write(&d,v7?0xe0:0xcc,running>>18);
+	pll_write(&d,v7?0xe4:0xd0,running&0xffU);
+	pll_write(&d,v7?0xe8:0xd4,(running>>8)&0xffU);
+	pll_write(&d,v7?0xec:0xd8,(running>>16)&3U);
+	pll_write(&d,v7?0x1b0:0x1a0,missing==4?0:1);
+	memcpy(saved,registers,sizeof(saved));
+	r=dsi_phy_check_adoption(&d,&config);
+	if((valid&&r)||(!valid&&!r)||memcmp(saved,registers,sizeof(saved)))return false;
 	r=dsi_phy_adopt_pll(&d);
-	return valid?!r&&d.pll_on&&d.pixel_rate==pixel:r==ENXIO&&!d.pll_on;
+	if(memcmp(saved,registers,sizeof(saved)))return false;
+	return valid?!r&&d.pll_on&&d.vco_rate==vco&&d.bit_rate==bit&&
+		d.byte_rate==byte&&d.pixel_rate==actual:r==ENXIO&&!d.pll_on;
+}
+
+static bool qcom_dsi_phy_test_adopt(unsigned mux,bool cphy,bool valid,uint64_t pixel,unsigned dividers){
+	return qcom_dsi_phy_test_adopt_state(mux,cphy,valid,pixel,dividers,true,0,0);
 }
 
 static int qcom_dsi_phy_clock_selftest(void){
@@ -122,6 +148,11 @@ static int qcom_dsi_phy_clock_selftest(void){
 	check(qcom_dsi_phy_test_adopt(3,false,false,0,0x21),"reject the C-PHY-only mux on D-PHY");
 	check(qcom_dsi_phy_test_adopt(1,false,false,0,0x01),"reject a missing pixel divider");
 	check(qcom_dsi_phy_test_adopt(1,false,false,0,0x22),"reject a mismatched bit divider");
+	check(qcom_dsi_phy_test_adopt_state(1,false,true,189210000,0x21,false,-240,0),"adopt 10nm firmware fractional rounding without PLL writes");
+	check(qcom_dsi_phy_test_adopt_state(1,false,false,189210000,0x21,false,-30000,0),"reject firmware PLL rate outside 0.5 percent");
+	check(qcom_dsi_phy_test_adopt_state(1,false,false,180000000,0x21,false,0,0),"reject firmware pixel rate outside panel tolerance");
+	for(unsigned missing=1;missing<=4;missing++)
+		check(qcom_dsi_phy_test_adopt_state(1,false,false,189210000,0x21,false,0,missing),"reject unpowered, disabled, unready or unlocked 10nm PLL");
 	r=failed?EIO:0;
 out:
 	clk_put(pixel_clock);

@@ -326,6 +326,8 @@ typedef struct qcom_dsi{
 	bool streaming;
 	/* The link was taken over from the firmware still streaming, not powered up here. */
 	bool adopted;
+	bool firmware_state_logged;
+	bool ready_state_logged;
 	bool phy_initialized;
 	bool phy_powered;
 	bool irq_registered;
@@ -368,7 +370,7 @@ extern int dsi_read_optional_u32(of_node*node,const char*name,uint32_t*value);
 
 extern int dsi_supply_load(qcom_dsi*d,const char*name);
 extern uint32_t dsi_raw_read(qcom_dsi*d,unsigned reg);
-extern uint32_t dsi_read(qcom_dsi*d,unsigned reg);
+extern uint32_t dsi_read(const qcom_dsi*d,unsigned reg);
 extern void dsi_write(qcom_dsi*d,unsigned reg,uint32_t value);
 extern bool dsi_property_present(of_node*node,const char*name);
 
@@ -417,6 +419,9 @@ extern int dsi_restore_link_parents(qcom_dsi *d);
 extern int dsi_set_clock_rates(qcom_dsi *d);
 extern bool dsi_panel_owns_link(const qcom_dsi *d);
 extern bool dsi_firmware_streaming(const qcom_dsi *d);
+extern bool dsi_firmware_mode_valid(const qcom_dsi *d, const display_timing *mode);
+extern void dsi_log_ready_state(qcom_dsi *d);
+extern int dsi_preflight_adoption(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode);
 extern int dsi_bridge_stop(qcom_dsi *d);
 extern int dsi_bridge_cleanup(qcom_dsi *d);
 extern void dsi_soft_reset(qcom_dsi*d);

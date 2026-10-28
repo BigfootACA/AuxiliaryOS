@@ -42,6 +42,7 @@ struct qcom_mdss_bus;
 #define DPU_TOP_PPB0_CONFIG          0x334U
 #define DPU_TOP_PPB1_CTL             0x338U
 #define DPU_TOP_PPB1_CONFIG          0x33cU
+#define DPU_TOP_VSYNC_SEL            0x414U
 #define DPU_TOP_SPLIT_CMD            BIT(1)
 #define DPU_TOP_SPLIT_FREE_RUN       BIT(2)
 #define DPU_TOP_PPB_SPLIT_ENABLE     BIT(16)
@@ -94,6 +95,7 @@ struct qcom_mdss_bus;
 #define CTL_TOP                     0x014U
 #define CTL_FLUSH                   0x018U
 #define CTL_START                   0x01cU
+#define CTL_SW_RESET                0x030U
 #define CTL_LAYER_EXT_BASE          0x040U
 #define CTL_LAYER_EXT2_BASE         0x070U
 #define CTL_LAYER_EXT3_BASE         0x0a0U
@@ -120,6 +122,7 @@ struct qcom_mdss_bus;
 #define PP_SYNC_THRESH              0x018U
 #define PP_START_POS                0x01cU
 #define PP_RD_PTR_IRQ               0x020U
+#define PP_AUTOREFRESH_CONFIG       0x030U
 #define PP_VSYNC_COUNTER_EN         BIT(19)
 #define PP_VSYNC_EXTERNAL_TE        BIT(20)
 
@@ -257,6 +260,8 @@ typedef struct qcom_dpu_pipe{
 	uint64_t frame_events;
 	uint64_t underruns;
 	uint64_t frame_timeouts;
+	uint64_t command_kicks;
+	uint32_t first_kick_flush;
 	uint64_t perf_failures;
 	uint64_t frame_start[2];
 	uint64_t commit_started,commit_prepared,commit_wait,commit_prepare;
@@ -268,6 +273,8 @@ typedef struct qcom_dpu_pipe{
 	uint8_t pixels_per_clock;
 	bool bound;
 	bool mode_on;
+	bool firmware_adopted;
+	bool firmware_completed;
 	/* Video timing is programmed but starts after the first flush. */
 	bool timing_engine_pending;
 	bool video_mode;
@@ -283,6 +290,7 @@ typedef struct qcom_dpu_pipe{
 	bool scanout_cleanup_pending;
 	bool stop_pending;
 	bool commit_logged;
+	bool frame_logged;
 	bool plane_registered;
 	bool crtc_registered;
 	/* Scans a retained framebuffer; handoff stop leaves it running. */
@@ -345,6 +353,7 @@ extern const char*const dpu_crtc_names[QCOM_DPU_MAX_PIPES];
 extern const display_plane_ops dpu_plane_ops;
 extern const display_crtc_ops dpu_crtc_ops;
 extern const display_crtc_handoff_ops dpu_crtc_handoff_ops;
+extern bool dpu_firmware_route_valid(qcom_dpu_pipe *pipe);
 extern int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 			    qcom_dpu_handoff_saved *saved);
 extern int dpu_handoff_unbind(qcom_dpu_pipe *pipe, const qcom_dpu_handoff_saved *saved);
@@ -362,6 +371,7 @@ extern int dpu_intf_for_graph_port(
 extern uint32_t dpu_ctl_top_config(unsigned intf_id,bool video);
 extern int dpu_command_tearcheck_values(const display_timing*mode,uint64_t vsync_rate,qcom_dpu_tearcheck*values);
 extern void dpu_dsc_enable(qcom_dpu_pipe*pipe);
+extern bool dpu_dsc_firmware_valid(qcom_dpu_pipe*pipe);
 extern void dpu_dsc_disable(qcom_dpu_pipe*pipe);
 extern unsigned dpu_ctl_layer_offset(unsigned lm_id);
 extern void dpu_lm_v12_route(qcom_dpu_pipe*pipe,bool enable);
@@ -405,6 +415,8 @@ extern int dpu_te_configure(qcom_dpu_pipe *pipe, const display_timing *mode);
 extern void dpu_te_disable(qcom_dpu_pipe *pipe);
 extern int dpu_perf_init(qcom_dpu *dpu, struct qcom_mdss_bus *bus);
 extern int dpu_perf_retire_firmware(qcom_dpu *dpu);
+extern int dpu_perf_complete_firmware(qcom_dpu *dpu);
+extern int dpu_perf_check_firmware(qcom_dpu_pipe *pipe, const display_timing *mode);
 extern int dpu_perf_release(qcom_dpu *dpu);
 extern bool dpu_perf_manages_clock(qcom_dpu *dpu, clk *clock);
 extern bool dpu_perf_busy(qcom_dpu_pipe *pipe);

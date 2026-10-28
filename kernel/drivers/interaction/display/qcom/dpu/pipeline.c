@@ -51,6 +51,152 @@ unsigned int dpu_pipe_ctl_index(const qcom_dpu_pipe *pipe)
 	return (unsigned int)(pipe - dpu->pipes);
 }
 
+bool qcom_dpu_firmware_pending(display_crtc *crtc)
+{
+	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
+	uint32_t interfaces;
+
+	if (!pipe || crtc->ops != &dpu_crtc_ops || !pipe->bound || pipe->split_owner ||
+	    pipe->firmware_completed)
+		return false;
+	interfaces = BIT(pipe->intf_id);
+	if (pipe->split_peer)
+		interfaces |= BIT(pipe->split_peer->intf_id);
+	return (qcom_mdss_firmware_scanout(pipe->dpu->mdss) & interfaces) == interfaces;
+}
+
+bool dpu_firmware_route_valid(qcom_dpu_pipe *pipe)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	const qcom_dpu_variant *variant = dpu->variant;
+	qcom_dpu_pipe *part = pipe;
+	bool dsc_merge = pipe->single_intf_split && pipe->dsc_configured;
+
+	if ((!pipe->split_peer || dsc_merge) && (dpu_read(dpu, DPU_TOP_SPLIT_ENABLE) & 1U))
+		return false;
+	if (dsc_merge && ((dpu_read(dpu, DPU_TOP_PPB0_CONFIG) |
+			   dpu_read(dpu, DPU_TOP_PPB1_CONFIG)) & DPU_TOP_PPB_SPLIT_ENABLE))
+		return false;
+	if (dsc_merge && pipe->split_peer && !dpu_dsc_firmware_valid(pipe->split_peer))
+		return false;
+	for (unsigned int i = 0; part; i++) {
+		unsigned int ctl = dpu_pipe_ctl_index(part);
+		uint32_t top = dpu_read(dpu, variant->ctl[ctl] + CTL_TOP);
+
+		if (!!(top & BIT(17)) == part->video_mode || !dpu_dsc_firmware_valid(part))
+			return false;
+		for (unsigned int j = 0; j < variant->pipe_count; j++) {
+			uint32_t base = variant->ctl[j];
+			bool routed = variant->core_major >= 5 ?
+				(dpu_read(dpu, base + CTL_INTF_ACTIVE) & BIT(part->intf_id)) != 0 :
+				((dpu_read(dpu, base + CTL_TOP) >> 4) & 0xfU) == part->intf_id + 1;
+
+			if (routed != (j == ctl))
+				return false;
+		}
+		part = !i && !pipe->single_intf_split ? pipe->split_peer : NULL;
+	}
+	return true;
+}
+
+int qcom_dpu_reset_firmware(qcom_dpu *dpu)
+{
+	const qcom_dpu_variant *variant;
+
+	if (!dpu || !dpu->variant)
+		return ENODEV;
+	variant = dpu->variant;
+	for (unsigned int i = 0; i < variant->pipe_count; i++)
+		if (dpu->pipes[i].mode_on || dpu->pipes[i].frame_pending)
+			return EBUSY;
+	for (unsigned int i = 0; i < variant->intf_count; i++) {
+		uint32_t base = variant->intf[i];
+
+		if (!base)
+			continue;
+		dpu_block_write(dpu, base, INTF_TIMING_ENGINE_EN, 0);
+		if (variant->te_location == DPU_TE_INTF) {
+			dpu_block_write(dpu, base, INTF_TE_ENABLE, 0);
+			dpu_block_write(dpu, base, INTF_TE_AUTOREFRESH, 0);
+			dpu_block_write(dpu, base, INTF_WD_TIMER_CTL2, 0);
+		}
+	}
+	for (unsigned int i = 0; i < variant->pipe_count; i++) {
+		uint32_t base = variant->pingpong[i];
+
+		if (base && variant->te_location == DPU_TE_PINGPONG) {
+			dpu_block_write(dpu, base, PP_AUTOREFRESH_CONFIG, 0);
+			dpu_block_write(dpu, base, PP_TEAR_CHECK_EN, 0);
+		}
+	}
+	for (unsigned int i = 0; i < variant->pipe_count; i++) {
+		uint32_t base = variant->ctl[i];
+		uint64_t deadline = timer_read_milliseconds() + 2;
+
+		dpu_block_write(dpu, base, CTL_SW_RESET, 1);
+		do {
+			usleep(50);
+			if (!(dpu_read(dpu, base + CTL_SW_RESET) & 1U))
+				break;
+			task_yield_if_safe();
+		} while (timer_read_milliseconds() < deadline);
+		if (dpu_read(dpu, base + CTL_SW_RESET) & 1U)
+			return ETIMEDOUT;
+		dpu_block_write(dpu, base, CTL_TOP, 0);
+		if (variant->core_major >= 5) {
+			dpu_block_write(dpu, base, CTL_INTF_ACTIVE, 0);
+			dpu_block_write(dpu, base, CTL_INTF_MASTER, 0);
+		}
+	}
+	dpu_write(dpu, DPU_TOP_SPLIT_ENABLE, 0);
+	dpu_write(dpu, DPU_TOP_PPB0_CONFIG, 0);
+	dpu_write(dpu, DPU_TOP_PPB1_CONFIG, 0);
+	return 0;
+}
+
+int qcom_dpu_prepare_firmware(display_crtc *crtc, const display_timing *mode, bool adopt)
+{
+	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
+	qcom_dpu *dpu;
+	int r;
+
+	if (!pipe || crtc->ops != &dpu_crtc_ops || !pipe->bound || pipe->split_owner)
+		return EINVAL;
+	dpu = pipe->dpu;
+	if (pipe->mode_on || pipe->frame_pending)
+		return EBUSY;
+	if (adopt) {
+		if (!qcom_dpu_firmware_pending(crtc) || !dpu_firmware_route_valid(pipe))
+			return ENXIO;
+		r = dpu_crtc_ops.mode_valid(crtc, mode);
+		if (!r)
+			r = dpu_perf_check_firmware(pipe, mode);
+		if (r)
+			return r;
+		pipe->firmware_adopted = true;
+		pipe->firmware_completed = false;
+		return 0;
+	}
+	if (!qcom_mdss_firmware_owned(dpu->mdss)) {
+		pipe->firmware_adopted = false;
+		pipe->firmware_completed = false;
+		return 0;
+	}
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++)
+		if (dpu->pipes[i].mode_on || dpu->pipes[i].frame_pending ||
+		    (&dpu->pipes[i] != pipe && dpu->pipes[i].firmware_adopted))
+			return EBUSY;
+	r = dpu->mdss ? qcom_mdss_reset_firmware(dpu->mdss) : 0;
+	if (!r && dpu->mdss)
+		r = dpu_perf_retire_firmware(dpu);
+	if (!r)
+		for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+			dpu->pipes[i].firmware_adopted = false;
+			dpu->pipes[i].firmware_completed = false;
+		}
+	return r;
+}
+
 int dpu_command_tearcheck_values(const display_timing*mode,uint64_t vsync_rate,qcom_dpu_tearcheck*values){
 	uint64_t pixels;
 	uint64_t refresh;
@@ -123,6 +269,69 @@ static bool dpu_retire_frame_locked(qcom_dpu_pipe *pipe)
 	return true;
 }
 
+static bool dpu_native_source_valid(qcom_dpu_pipe *pipe)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	const qcom_dpu_variant *variant = dpu->variant;
+	const struct qcom_dpu_scanout *frame = &pipe->scanout[pipe->active_slot - 1];
+	qcom_dpu_pipe *parts[] = { pipe, pipe->split_peer };
+
+	if (pipe->multi) {
+		for (unsigned int i = 0; i < pipe->planes.count; i++) {
+			const dpu_plane_part *part = &pipe->planes.parts[i];
+			uint32_t base = variant->mixers->sources[part->source].base;
+
+			if (dpu_read(dpu, base + SSPP_SRC0_ADDR) != frame->buffers[part->layer].dma)
+				return false;
+		}
+	} else {
+		for (unsigned int i = 0; i < ARRAY_SIZE(parts); i++) {
+			if (!parts[i] || !parts[i]->dma_routed)
+				continue;
+			uint32_t base = variant->sspp[parts[i] - dpu->pipes];
+
+			if (dpu_read(dpu, base + SSPP_SRC0_ADDR) != pipe->active_dma)
+				return false;
+		}
+	}
+	return true;
+}
+
+static int dpu_complete_firmware(qcom_dpu_pipe *pipe)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	uint32_t completed = 0;
+	int r;
+
+	if ((!pipe->firmware_adopted && (!pipe->firmware_completed ||
+	     !qcom_mdss_firmware_owned(dpu->mdss))) || pipe->frame_pending || !pipe->active_slot)
+		return 0;
+	if (!dpu_native_source_valid(pipe) || !dpu_firmware_route_valid(pipe))
+		return EIO;
+	if (!pipe->firmware_completed) {
+		unsigned int index = (unsigned int)(pipe - dpu->pipes);
+
+		dev_info(dpu->dev, "native INTF_%u frame complete: CTL %#x PP %#x DMA %#llx",
+			 pipe->intf_id, dpu->variant->ctl[dpu_pipe_ctl_index(pipe)],
+			 dpu->variant->pingpong[index], (unsigned long long)pipe->active_dma);
+		pipe->frame_logged = true;
+		pipe->firmware_completed = true;
+	}
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+		qcom_dpu_pipe *part = &dpu->pipes[i];
+
+		if (!part->firmware_completed)
+			continue;
+		completed |= BIT(part->intf_id);
+		if (part->split_peer)
+			completed |= BIT(part->split_peer->intf_id);
+	}
+	r = qcom_mdss_firmware_scanout(dpu->mdss) & ~completed ? 0 : dpu_perf_complete_firmware(dpu);
+	if (!r)
+		pipe->firmware_adopted = false;
+	return r;
+}
+
 static int dpu_finish_frame(qcom_dpu_pipe *pipe)
 {
 	qcom_dpu *dpu = pipe->dpu;
@@ -132,12 +341,38 @@ static int dpu_finish_frame(qcom_dpu_pipe *pipe)
 		uintn_t flags = spinlock_lock_irqsave(&dpu->irq_lock);
 		bool ready = dpu_retire_frame_locked(pipe);
 		spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
-		if (ready)
-			return 0;
+		if (ready) {
+			if (!pipe->frame_logged && !pipe->firmware_adopted &&
+			    !pipe->stop_pending && pipe->active_slot && dpu_native_source_valid(pipe)) {
+				dev_info(dpu->dev, "native cold INTF_%u frame complete: DMA %#llx",
+					 pipe->intf_id, (unsigned long long)pipe->active_dma);
+				pipe->frame_logged = true;
+			}
+			return dpu_complete_firmware(pipe);
+		}
 		if (timer_read_milliseconds() >= deadline) {
 			unsigned int index = (unsigned int)(pipe - dpu->pipes);
 			uint64_t count = ++pipe->frame_timeouts;
 
+			if (count == 1) {
+				uint32_t ctl = dpu->variant->ctl[dpu_pipe_ctl_index(pipe)];
+				uint32_t pp = dpu->variant->pingpong[index];
+				struct dpu_irq frame = dpu_frame_irq(pipe);
+				const struct dpu_irq_regs *irq = dpu_irq_bank(dpu, frame.bank);
+
+				dev_info(dpu->dev, "frame wait INTF_%u CTL %#x TOP %#x START %#x PP %#x DSC %#x",
+					 pipe->intf_id, ctl, dpu_read(dpu, ctl + CTL_TOP),
+					 dpu_read(dpu, ctl + CTL_START), pp,
+					 dpu_read(dpu, pp + PP_DSC_MODE));
+				if (irq)
+					dev_info(dpu->dev, "frame IRQ bank %u bit %u enabled %#x status %#x TE %#x sync %#x",
+						 frame.bank, frame.bit, dpu_read(dpu, irq->enable),
+						 dpu_read(dpu, irq->status), dpu_read(dpu, pp + PP_TEAR_CHECK_EN),
+						 dpu_read(dpu, pp + PP_SYNC_CONFIG_VSYNC));
+				if (dpu->variant->te_location == DPU_TE_PINGPONG)
+					dev_info(dpu->dev, "frame TE source select %#x",
+						 dpu_read(dpu, DPU_TOP_VSYNC_SEL));
+			}
 			if (!(count & (count - 1)))
 				dev_warn(dpu->dev, "DPU pipe %u frame timeout, flush %#x, frames %"
 					 FMT_U64 "/%u, count %" FMT_U64, index,
@@ -170,7 +405,7 @@ static int dpu_commit_ready(qcom_dpu_pipe *pipe)
 	flags = spinlock_lock_irqsave(&pipe->dpu->irq_lock);
 	ready = dpu_retire_frame_locked(pipe);
 	spinlock_unlock_irqrestore(&pipe->dpu->irq_lock, flags);
-	return ready ? 0 : EAGAIN;
+	return ready ? dpu_complete_firmware(pipe) : EAGAIN;
 }
 
 static void dpu_log_commit_timing(qcom_dpu_pipe *pipe, uint64_t flush, uint64_t wait, int r)
@@ -458,6 +693,9 @@ static void dpu_kickoff_bound_pipes(qcom_dpu_pipe*pipe){
 	/* Video mode latches a flush at vsync; START restarts the active path. */
 	if (pipe->video_mode)
 		return;
+	if(!pipe->command_kicks)
+		pipe->first_kick_flush=dpu_read(dpu,dpu->variant->ctl[index]+CTL_FLUSH);
+	pipe->command_kicks++;
 	if(dpu->variant->core_major>=5)
 		dpu_block_write(dpu,dpu->variant->ctl[index],CTL_PREPARE,1);
 	dpu_block_write(dpu,dpu->variant->ctl[index],CTL_START,1);
@@ -489,6 +727,7 @@ static int dpu_submit_frame(qcom_dpu_pipe *pipe, bool stop)
 	qcom_dpu *dpu = pipe->dpu;
 	uint32_t masks[DPU_IRQ_BANK_COUNT] = { 0 };
 	uintn_t flags;
+	bool first_kick = !pipe->video_mode && !pipe->command_kicks;
 	int r = dpu_irq_collect(pipe, true, masks);
 
 	if (r)
@@ -512,8 +751,22 @@ static int dpu_submit_frame(qcom_dpu_pipe *pipe, bool stop)
 	mem_barrier();
 	if (!stop)
 		dpu_start_pending_timing(pipe);
+	mem_barrier();
 	dpu_kickoff_bound_pipes(pipe);
 	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+	if (first_kick) {
+		uint32_t ctl = dpu->variant->ctl[dpu_pipe_ctl_index(pipe)];
+		uint32_t pp = dpu->variant->pingpong[pipe - dpu->pipes];
+
+		dev_info(dpu->dev, "first command kick CTL %#x TOP %#x FLUSH before %#x START now %#x",
+			 ctl, dpu_read(dpu, ctl + CTL_TOP), pipe->first_kick_flush,
+			 dpu_read(dpu, ctl + CTL_START));
+		if (dpu->variant->te_location == DPU_TE_PINGPONG)
+			dev_info(dpu->dev, "kick TE height %#x init %#x start %#x rdptr %#x threshold %#x autorefresh %#x",
+				 dpu_read(dpu, pp + PP_SYNC_CONFIG_HEIGHT), dpu_read(dpu, pp + PP_VSYNC_INIT_VAL),
+				 dpu_read(dpu, pp + PP_START_POS), dpu_read(dpu, pp + PP_RD_PTR_IRQ),
+				 dpu_read(dpu, pp + PP_SYNC_THRESH), dpu_read(dpu, pp + PP_AUTOREFRESH_CONFIG));
+	}
 	return 0;
 }
 
@@ -983,19 +1236,10 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 	r = dpu_irq_collect(pipe, false, masks);
 	if (r)
 		return r;
-	/*
-	 * As qcdxkm's displaySeamlessModeSet(): the link and panel below were
-	 * taken over streaming, and the interfaces, their timing and the
-	 * compression keep running as the firmware set them up; the first
-	 * frame only moves the source from the boot framebuffer to this
-	 * pipeline's. The boot framebuffer's hold on the clocks goes first,
-	 * before they change rate.
-	 */
-	adopt = qcom_mdss_firmware_scanout(dpu->mdss) != 0;
+	adopt = pipe->firmware_adopted ||
+		(pipe->intf_type == QCOM_DPU_INTF_DP && qcom_dpu_firmware_pending(crtc));
+	pipe->firmware_adopted = adopt;
 	if (adopt) {
-		r = dpu_perf_retire_firmware(dpu);
-		if (r)
-			return r;
 		/*
 		 * The firmware may have flagged a mixer as the right half of a
 		 * source split, placing its layers in whole-screen coordinates;
@@ -1005,7 +1249,7 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 		dpu_block_write(dpu, dpu->variant->lm[pipe - dpu->pipes], LM_OP_MODE, 0);
 		if (pipe->split_peer)
 			dpu_block_write(dpu, dpu->variant->lm[pipe->split_peer - dpu->pipes], LM_OP_MODE, 0);
-		dev_info(dpu->dev, "took over INTF_%u from the firmware", pipe->intf_id);
+		dev_info(dpu->dev, "adopting %s INTF_%u", pipe->video_mode ? "video" : "command", pipe->intf_id);
 	}
 	r = dpu_perf_prepare(pipe, mode, NULL);
 	if (r)
@@ -1015,10 +1259,12 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 		r = dpu_fetch_prepare(pipe->split_peer);
 	if (r)
 		goto fail_perf;
-	if (pipe->split_peer && !pipe->single_intf_split && !adopt)
+	if (!pipe->video_mode && !pipe->split_peer)
+		dpu_setup_split(pipe, false);
+	if (pipe->split_peer && !pipe->single_intf_split && (!adopt || !pipe->video_mode))
 		dpu_setup_split(pipe, true);
-	if (pipe->split_peer && pipe->single_intf_split && !adopt)
-		dpu_setup_pingpong_split(pipe, true);
+	if (pipe->split_peer && pipe->single_intf_split && (!adopt || !pipe->video_mode))
+		dpu_setup_pingpong_split(pipe, !pipe->dsc_configured);
 	r = dpu_enable_pipe(pipe, mode, true, true, adopt);
 	if (r)
 		goto fail_split;
@@ -1119,6 +1365,8 @@ static int dpu_crtc_submit(display_crtc *crtc)
 	r = dpu_submit_frame(pipe, false);
 	if (!r)
 		dpu_log_commit_state(pipe);
+	if (!r && pipe->firmware_adopted)
+		r = dpu_wait_for_frame(pipe);
 	return r;
 }
 

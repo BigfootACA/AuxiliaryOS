@@ -74,6 +74,9 @@ int dpu_command_supported(qcom_dpu_pipe *pipe, uint8_t source)
 	if (!dpu_irq_valid(pipe->dpu, variant->pingpong_done[index]) ||
 	    !dpu_irq_valid(pipe->dpu, rdptr))
 		return ENOTSUP;
+	if (variant->te_location == DPU_TE_PINGPONG &&
+	    (variant->core_major >= 5 || index >= 4))
+		return ENOTSUP;
 	return 0;
 }
 
@@ -128,7 +131,14 @@ int dpu_te_configure(qcom_dpu_pipe *pipe, const display_timing *mode)
 	if (r)
 		return r;
 	if (variant->te_location == DPU_TE_PINGPONG) {
+		static const uint8_t shifts[] = {12, 8, 4, 19};
+		uint32_t shift = shifts[index];
+		uint32_t select = dpu_read(dpu, DPU_TOP_VSYNC_SEL);
+
+		select = (select & ~(0xfU << shift)) | ((uint32_t)pipe->te_source << shift);
+		dpu_write(dpu, DPU_TOP_VSYNC_SEL, select);
 		base = variant->pingpong[index];
+		dpu_block_write(dpu, base, PP_AUTOREFRESH_CONFIG, 0);
 		dpu_block_write(dpu, base, PP_SYNC_CONFIG_VSYNC, values.sync_config);
 		dpu_block_write(dpu, base, PP_SYNC_CONFIG_HEIGHT, values.sync_height);
 		dpu_block_write(dpu, base, PP_SYNC_WRCOUNT, values.write_count);
