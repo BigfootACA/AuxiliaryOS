@@ -36,12 +36,16 @@ typedef struct emmc_test{
 	unsigned status_calls,status_busy_calls;
 	uint32_t status;
 	unsigned clock,width;
+	mmc_timing timing;
+	mmc_signal_voltage voltage;
+	uint8_t switch_index,switch_value;
 	uint32_t read_arg;
 	unsigned read_blocks;
 	bool stop_seen;
 	bool powered,power_off_seen;
 	int fail_opcode;
 	bool cond_timeout,switch_error;
+	bool bad_wide_readback;
 }emmc_test;
 
 static size_t passed,failed;
@@ -100,7 +104,18 @@ static int emmc_test_request(mmc_host*host,mmc_request*request){
 			request->data->blocks!=1||
 			!(request->data->flags&MMC_DATA_READ))
 			request->data->error=EINVAL;
-		else memcpy(request->data->buf,t->ext_csd,MMC_EXT_CSD_SIZE);
+		else{
+			memcpy(request->data->buf,t->ext_csd,MMC_EXT_CSD_SIZE);
+			if(t->bad_wide_readback&&t->width==8)
+				((uint8_t*)request->data->buf)[EMMC_TEST_CARD_TYPE]^=0xff;
+		}
+		break;
+	case 6:
+		t->switch_index=(cmd->arg>>16)&0xffU;
+		t->switch_value=(cmd->arg>>8)&0xffU;
+		if(t->switch_index==183)t->ext_csd[183]=t->switch_value;
+		if(t->switch_index==185)t->ext_csd[185]=t->switch_value;
+		cmd->resp[0]=MMC_STATUS_READY_FOR_DATA;
 		break;
 	case 17:case 18:
 		t->read_arg=cmd->arg,t->read_blocks=request->data?request->data->blocks:0;
@@ -138,8 +153,19 @@ static int emmc_test_ios(mmc_host*host,unsigned clock,unsigned width,bool power)
 	return 0;
 }
 
+static int emmc_test_timing(mmc_host*host,mmc_timing timing){
+	container_of(host,emmc_test,host)->timing=timing;
+	return 0;
+}
+
+static int emmc_test_voltage(mmc_host*host,mmc_signal_voltage voltage){
+	container_of(host,emmc_test,host)->voltage=voltage;
+	return 0;
+}
+
 static const mmc_host_ops emmc_test_ops={
 	.request=emmc_test_request,.set_ios=emmc_test_ios,
+	.set_timing=emmc_test_timing,.set_signal_voltage=emmc_test_voltage,
 };
 
 static bool emmc_test_has_opcode(emmc_test*t,unsigned opcode){
@@ -403,6 +429,66 @@ static void emmc_test_block(emmc_test*t){
 	(void)mmc_remove_host(&t->host);
 }
 
+static void emmc_test_speed(void){
+	emmc_test*t=zalloc(sizeof(*t));
+	if(!t){check(false,"allocate the eMMC speed test");return;}
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_8_BIT_DATA|
+		MMC_CAP_MMC_HIGHSPEED|MMC_CAP_MMC_HS200;
+	check(!mmc_add_host(&t->host),"register the 8-bit HS host");
+	check(!mmc_mmc_init(&t->host),"identify an 8-bit high-speed eMMC");
+	check(t->width==8&&t->timing==MMC_TIMING_MMC_HS&&t->clock==52000000,
+		"select 8-bit width and 52 MHz high-speed timing");
+	check(t->switch_index==185&&t->switch_value==1,
+		"the last CMD6 programs HS_TIMING");
+	check(!emmc_test_has_opcode(t,21),
+		"HS200 is not attempted even when a host capability bit is set");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_MMC_HIGHSPEED;
+	check(!mmc_add_host(&t->host),"register the 4-bit HS host");
+	check(!mmc_mmc_init(&t->host),"identify a 4-bit high-speed eMMC");
+	check(t->width==4&&t->timing==MMC_TIMING_MMC_HS&&t->clock==52000000,
+		"a 4-bit host uses 4-bit width and 52 MHz high-speed timing");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_8_BIT_DATA|MMC_CAP_MMC_HIGHSPEED;
+	t->bad_wide_readback=true;
+	check(!mmc_add_host(&t->host),"register the wide-readback failure host");
+	check(!mmc_mmc_init(&t->host),"identify when 8-bit readback is corrupt");
+	check(t->width==4&&t->ext_csd[183]==1,
+		"readback mismatch falls back from 8-bit to a verified 4-bit bus");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_MMC_HIGHSPEED;
+	t->switch_error=true;
+	check(!mmc_add_host(&t->host),"register the HS switch failure host");
+	check(!mmc_mmc_init(&t->host),"a failed HS switch keeps the card available");
+	check(t->timing==MMC_TIMING_LEGACY&&t->clock==26000000,
+		"a failed CMD6 returns to legacy timing at 26 MHz");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+
+	emmc_test_setup(t);
+	t->host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_8_BIT_DATA|
+		MMC_CAP_MMC_HIGHSPEED|MMC_CAP_MMC_DDR52;
+	check(!mmc_add_host(&t->host),"register the DDR52 host");
+	check(!mmc_mmc_init(&t->host),"identify a DDR52 eMMC");
+	check(t->width==8&&t->timing==MMC_TIMING_MMC_DDR52&&
+		t->clock==52000000&&t->voltage==MMC_SIGNAL_VOLTAGE_180,
+		"DDR52 uses 8-bit DDR, 1.8 V and 52 MHz");
+	mmc_free_card(t->host.card);
+	(void)mmc_remove_host(&t->host);
+	free(t);
+}
+
 static int mmc_emmc_selftest(void){
 	emmc_test*test=zalloc(sizeof(*test));
 	if(!test)return ENOMEM;
@@ -419,6 +505,7 @@ static int mmc_emmc_selftest(void){
 	emmc_test_ext_csd_errors(test);
 	emmc_test_switch(test);
 	emmc_test_block(test);
+	emmc_test_speed();
 	log_info("=== eMMC self test done: %zu passed, %zu failed ===",passed,failed);
 	free(test);
 	return failed?EIO:0;

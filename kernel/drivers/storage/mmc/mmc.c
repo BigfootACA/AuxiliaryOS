@@ -16,8 +16,21 @@
 #define MMC_EXT_CSD_REV 192U
 #define MMC_EXT_CSD_STRUCTURE 194U
 #define MMC_EXT_CSD_CARD_TYPE 196U
+#define MMC_EXT_CSD_BUS_WIDTH 183U
+#define MMC_EXT_CSD_HS_TIMING 185U
+#define MMC_EXT_CSD_GENERIC_CMD6_TIME 248U
 #define MMC_EXT_CSD_SEC_CNT 212U
 #define MMC_BLOCK_SIZE 512U
+#define MMC_EXT_CSD_BUS_WIDTH_8 2U
+#define MMC_EXT_CSD_BUS_WIDTH_4 1U
+#define MMC_EXT_CSD_BUS_WIDTH_1 0U
+#define MMC_EXT_CSD_DDR_BUS_WIDTH_8 6U
+#define MMC_EXT_CSD_DDR_BUS_WIDTH_4 5U
+#define MMC_EXT_CSD_TIMING_HS 1U
+#define MMC_CARD_TYPE_HS_26 BIT(0)
+#define MMC_CARD_TYPE_HS_52 BIT(1)
+#define MMC_CARD_TYPE_DDR_1_8V BIT(2)
+#define MMC_CARD_TYPE_DDR_1_2V BIT(3)
 
 static uint32_t mmc_csd_bits(const uint32_t*response,unsigned start,unsigned count){
 	unsigned word=3-start/32,shift=start%32;
@@ -77,10 +90,112 @@ static int mmc_validate_ext_csd(mmc_card*card,const uint8_t*ext){
 	return 0;
 }
 
+static uint32_t mmc_cmd6_timeout(const mmc_card*card){
+	unsigned timeout=card->ext_csd?card->ext_csd[MMC_EXT_CSD_GENERIC_CMD6_TIME]:0;
+	return timeout?timeout:1000U;
+}
+
+static bool mmc_ext_csd_read_only_equal(const uint8_t*a,const uint8_t*b){
+	if(a[MMC_EXT_CSD_REV]!=b[MMC_EXT_CSD_REV]||
+	   a[MMC_EXT_CSD_STRUCTURE]!=b[MMC_EXT_CSD_STRUCTURE]||
+	   a[MMC_EXT_CSD_CARD_TYPE]!=b[MMC_EXT_CSD_CARD_TYPE])return false;
+	for(unsigned i=0;i<4;i++)
+		if(a[MMC_EXT_CSD_SEC_CNT+i]!=b[MMC_EXT_CSD_SEC_CNT+i])return false;
+	return true;
+}
+
+static int mmc_select_bus_width(mmc_card*card,unsigned*selected){
+	static const struct{
+		unsigned width;
+		uint8_t ext;
+	}widths[]={
+		{8,MMC_EXT_CSD_BUS_WIDTH_8},
+		{4,MMC_EXT_CSD_BUS_WIDTH_4},
+	};
+	mmc_host*host=card->host;
+	uint8_t*check;
+	int r;
+	*selected=0;
+	if(!(host->caps&(MMC_CAP_4_BIT_DATA|MMC_CAP_8_BIT_DATA)))return 0;
+	if(!(check=malloc(MMC_EXT_CSD_SIZE)))return ENOMEM;
+	for(unsigned i=0;i<sizeof(widths)/sizeof(widths[0]);i++){
+		if(!(host->caps&(widths[i].width==8?MMC_CAP_8_BIT_DATA:MMC_CAP_4_BIT_DATA)))
+			continue;
+		r=mmc_switch(card,MMC_EXT_CSD_BUS_WIDTH,widths[i].ext,
+			     mmc_cmd6_timeout(card),false);
+		if(!r&&!(r=mmc_set_ios(host,host->ios_clock?:MMC_IDENTIFY_CLOCK,
+					 widths[i].width,true)))
+			r=mmc_send_ext_csd(card,check);
+		if(!r&&mmc_ext_csd_read_only_equal(card->ext_csd,check)){
+			*selected=widths[i].width;
+			break;
+		}
+		(void)mmc_switch(card,MMC_EXT_CSD_BUS_WIDTH,MMC_EXT_CSD_BUS_WIDTH_1,
+				 mmc_cmd6_timeout(card),false);
+		(void)mmc_set_ios(host,host->ios_clock?:MMC_IDENTIFY_CLOCK,1,true);
+	}
+	free(check);
+	return 0;
+}
+
+static void mmc_fallback_speed(mmc_card*card){
+	mmc_host*host=card->host;
+	(void)mmc_switch(card,MMC_EXT_CSD_HS_TIMING,0,
+			 mmc_cmd6_timeout(card),false);
+	(void)mmc_set_timing(host,MMC_TIMING_LEGACY);
+	(void)mmc_set_ios(host,MIN(host->f_max,26000000U),
+			  host->ios_bus_width?:1,true);
+}
+
+static void mmc_select_hs(mmc_card*card){
+	mmc_host*host=card->host;
+	unsigned clock;
+	int r;
+	if(!(host->caps&MMC_CAP_MMC_HIGHSPEED))return;
+	if(!(card->card_type_bits&(MMC_CARD_TYPE_HS_26|MMC_CARD_TYPE_HS_52)))return;
+	if(!mmc_host_supports_timing(host,MMC_TIMING_MMC_HS))return;
+	clock=card->card_type_bits&MMC_CARD_TYPE_HS_52?52000000U:26000000U;
+	r=mmc_switch(card,MMC_EXT_CSD_HS_TIMING,
+		     MMC_EXT_CSD_TIMING_HS,mmc_cmd6_timeout(card),true);
+	if(!r)r=mmc_set_timing(host,MMC_TIMING_MMC_HS);
+	if(!r)r=mmc_set_ios(host,MIN(host->f_max,clock),
+			    host->ios_bus_width?:1,true);
+	if(r)mmc_fallback_speed(card);
+}
+
+static void mmc_select_hs_ddr(mmc_card*card){
+	mmc_host*host=card->host;
+	unsigned width=host->ios_bus_width?:1;
+	uint8_t ext;
+	int r;
+	if(!(host->caps&MMC_CAP_MMC_DDR52))return;
+	if(!(card->card_type_bits&MMC_CARD_TYPE_DDR_1_8V))
+		return;
+	if(width!=4&&width!=8)return;
+	if(!mmc_host_supports_timing(host,MMC_TIMING_MMC_DDR52))return;
+	if((card->card_type_bits&MMC_CARD_TYPE_DDR_1_8V)&&
+	   mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_180)){
+		(void)mmc_set_signal_voltage(host,MMC_SIGNAL_VOLTAGE_330);
+		return;
+	}
+	ext=width==8?MMC_EXT_CSD_DDR_BUS_WIDTH_8:MMC_EXT_CSD_DDR_BUS_WIDTH_4;
+	r=mmc_switch(card,MMC_EXT_CSD_BUS_WIDTH,
+		     ext,mmc_cmd6_timeout(card),true);
+	if(!r)r=mmc_set_timing(host,MMC_TIMING_MMC_DDR52);
+	if(!r)r=mmc_set_ios(host,MIN(host->f_max,52000000U),width,true);
+	if(r){
+		uint8_t single=width==8?MMC_EXT_CSD_BUS_WIDTH_8:MMC_EXT_CSD_BUS_WIDTH_4;
+		(void)mmc_switch(card,MMC_EXT_CSD_BUS_WIDTH,single,
+				 mmc_cmd6_timeout(card),false);
+		mmc_fallback_speed(card);
+	}
+}
+
 int mmc_mmc_identify(mmc_card*card){
 	mmc_host*host;
 	uint8_t*ext_csd;
 	uint32_t cid[4],csd[4],ocr=0;
+	unsigned width;
 	int r;
 	if(unlikely(!card||!(host=card->host)))return EINVAL;
 	ext_csd=malloc(MMC_EXT_CSD_SIZE);
@@ -111,6 +226,9 @@ int mmc_mmc_identify(mmc_card*card){
 	mmc_decode_ext_csd(card,ext_csd);
 	if((r=mmc_validate_ext_csd(card,ext_csd)))goto power_off;
 	card->ext_csd=ext_csd;
+	if((r=mmc_select_bus_width(card,&width)))goto power_off;
+	mmc_select_hs(card);
+	mmc_select_hs_ddr(card);
 	return 0;
 	power_off:
 	(void)mmc_set_ios(host,0,1,false);

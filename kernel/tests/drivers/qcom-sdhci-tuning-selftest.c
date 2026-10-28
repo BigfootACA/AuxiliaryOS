@@ -184,11 +184,19 @@ static void tuning_test_capabilities(void)
 	test->sdhci->supports_1v8=true;
 	qcom_sdhci_timing_init(test->sdhci);
 	check((test->sdhci->host.caps&(MMC_CAP_8_BIT_DATA|MMC_CAP_SD_HIGHSPEED|
+		MMC_CAP_MMC_HIGHSPEED|
 		MMC_CAP_UHS_SDR104|MMC_CAP_UHS_SDR50|MMC_CAP_UHS_SDR12|
 		MMC_CAP_UHS_SDR25|MMC_CAP_UHS_DDR50))==
-		(MMC_CAP_8_BIT_DATA|MMC_CAP_SD_HIGHSPEED|MMC_CAP_UHS_SDR104|
+		(MMC_CAP_8_BIT_DATA|MMC_CAP_SD_HIGHSPEED|MMC_CAP_MMC_HIGHSPEED|
+		MMC_CAP_UHS_SDR104|
 		MMC_CAP_UHS_SDR50|MMC_CAP_UHS_SDR12|MMC_CAP_UHS_SDR25|
 		MMC_CAP_UHS_DDR50),"publish SDR104/SDR50/DDR50 and implied modes");
+	check(!(test->sdhci->host.caps&(MMC_CAP_MMC_HS200|MMC_CAP_MMC_HS400)),
+		"HS200 and HS400 stay unpublished");
+	fdt_setprop(test->tree,test->dev.of.node,"mmc-ddr-1_8v",NULL,0);
+	qcom_sdhci_timing_init(test->sdhci);
+	check(test->sdhci->host.caps&MMC_CAP_MMC_DDR52,
+		"a 1.8 V DDR device-tree property publishes DDR52");
 
 	test->sdhci->supports_1v8=false;
 	qcom_sdhci_timing_init(test->sdhci);

@@ -314,7 +314,13 @@ void qcom_sdhci_timing_init(qcom_sdhci *sdhci)
 	if (sdhci->caps & SDHCI_CAN_DO_8BIT)
 		caps |= MMC_CAP_8_BIT_DATA;
 	if (sdhci->caps & SDHCI_CAN_DO_HISPD)
-		caps |= MMC_CAP_SD_HIGHSPEED;
+		caps |= MMC_CAP_SD_HIGHSPEED | MMC_CAP_MMC_HIGHSPEED;
+	if (sdhci->dev &&
+	    ((sdhci->supports_1v8 &&
+	      qcom_sdhci_dt_bool(sdhci->dev, "mmc-ddr-1_8v")) ||
+	     (sdhci->supports_3v &&
+	      qcom_sdhci_dt_bool(sdhci->dev, "mmc-ddr-3_3v"))))
+		caps |= MMC_CAP_MMC_DDR52;
 	if (sdhci->supports_1v8) {
 		if (caps1 & SDHCI_SUPPORT_SDR104)
 			caps |= MMC_CAP_UHS_SDR104 | MMC_CAP_UHS_SDR50;

@@ -284,6 +284,7 @@ int mmc_switch(mmc_card*card,uint8_t index,uint8_t value,uint32_t timeout_ms,boo
 	cmd.flags=MMC_RSP_PRESENT|MMC_RSP_CRC|MMC_RSP_OPCODE;
 	if(r1b)cmd.flags|=MMC_RSP_BUSY;
 	if((r=mmc_send_cmd(card->host,&cmd,NULL)))return r;
+	if(cmd.resp[0]&MMC_STATUS_SWITCH_ERROR)return EBADMSG;
 	if(!r1b)return 0;
 	return mmc_poll_for_busy(card,timeout_ms);
 }
