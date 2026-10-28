@@ -8,6 +8,8 @@
 #include<errno.h>
 #include<unistd.h>
 #include<time.h>
+#include<sys/wait.h>
+#include<termios.h>
 #include<ipcbus.h>
 
 static const char*path="/kernel/wireless/wlan0";
@@ -184,8 +186,126 @@ out:
 	return result;
 }
 
+static int scan_test(int argc,char**argv){
+	int bus=-1,result=1;
+	ipcbus_value*args=NULL,*frequencies=NULL;
+	ipcbus_result reply={0};
+	ipcbus_shm_ref shared={.fd=-1};
+	void*map=NULL;
+	bool have_reply=false;
+	unsigned long frequency=0;
+	if(argc>3)return 2;
+	if(argc==3){
+		char*end;
+		frequency=strtoul(argv[2],&end,10);
+		if(!*argv[2]||*end||frequency<2412||frequency>5885)return 2;
+	}
+	CHECK((bus=ipcbus_create())>=0);
+	CHECK(ipcbus_subscribe(bus,path,"Events",on_event,NULL)>=0);
+	CHECK(!call(bus,"Claim",NULL));
+	CHECK((args=ipcbus_value_map()));
+	ipcbus_value_set(args,"active",ipcbus_value_bool(false));
+	if(frequency){
+		CHECK((frequencies=ipcbus_value_array()));
+		CHECK(!ipcbus_value_append(frequencies,ipcbus_value_int(frequency)));
+		int error=ipcbus_value_set(args,"frequencies",frequencies);
+		frequencies=NULL;
+		CHECK(!error);
+	}
+	CHECK(!call(bus,"Scan",args));
+	uint64_t deadline=now_ms()+30000;
+	while(!scanned&&!bad&&now_ms()<deadline)CHECK(ipcbus_poll(bus,100)>=0);
+	CHECK(scanned&&!bad);
+	CHECK(!ipcbus_call_method(bus,path,"ScanResults",NULL,&reply));
+	have_reply=true;
+	CHECK(!reply.status);
+	CHECK(ipcbus_view_take_shm(ipcbus_view_get(reply.value,"results"),&shared)>=0&&!shared.writable);
+	ipcbus_result_release(bus,&reply),have_reply=false;
+	CHECK(!ipcbus_shm_map(&shared,false,&map));
+	CHECK(!ipcbus_value_check(map,shared.size,NULL));
+	ipcbus_view list=ipcbus_view_root(map,shared.size,NULL);
+	CHECK(ipcbus_view_type(list)==IPCBUS_TYPE_ARRAY);
+	printf("wireless scan: %zu BSS records\n",ipcbus_view_count(list));
+	for(size_t i=0;i<ipcbus_view_count(list);i++){
+		ipcbus_view bss=ipcbus_view_at(list,i);
+		size_t address_len=0,ssid_len=0;
+		const uint8_t*address=ipcbus_view_blob(ipcbus_view_get(bss,"bssid"),&address_len);
+		const uint8_t*ssid=ipcbus_view_blob(ipcbus_view_get(bss,"ssid"),&ssid_len);
+		int64_t freq,signal;
+		CHECK(address&&address_len==6&&ssid&&ssid_len<=32);
+		CHECK(ipcbus_view_int(ipcbus_view_get(bss,"frequency"),&freq));
+		CHECK(ipcbus_view_int(ipcbus_view_get(bss,"signal_mbm"),&signal));
+		printf("%02x:%02x:%02x:%02x:%02x:%02x %lld MHz %lld mBm SSID=\"",
+			address[0],address[1],address[2],address[3],address[4],address[5],
+			(long long)freq,(long long)signal);
+		for(size_t n=0;n<ssid_len;n++){
+			unsigned c=ssid[n];
+			if(c>=32&&c<=126&&c!='\\'&&c!='"')putchar(c);
+			else printf("\\x%02x",c);
+		}
+		puts("\"");
+	}
+	result=0;
+out:
+	if(have_reply)ipcbus_result_release(bus,&reply);
+	if(map)ipcbus_shm_unmap(&shared,map);
+	if(shared.fd>=0)close(shared.fd);
+	ipcbus_value_free(frequencies);
+	ipcbus_value_free(args);
+	if(bus>=0)ipcbus_destroy(bus);
+	return result;
+}
+
+static __attribute__((noinline)) int connect_ap(int argc,char**argv){
+	if(argc!=4||!strlen(argv[2])||strlen(argv[2])>32)return 2;
+	char*end;
+	unsigned long frequency=strtoul(argv[3],&end,10);
+	if(*end||!frequency||frequency>UINT32_MAX)return 2;
+	struct termios saved,quiet;
+	char password[65]={0};
+	uint64_t storage[128]={0};
+	ipcbus_writer w;
+	ipcbus_result res={0};
+	int bus=-1,result=1;
+	if(tcgetattr(0,&saved))return 1;
+	quiet=saved;
+	quiet.c_lflag=(quiet.c_lflag|ICANON)&~(ECHO|ECHONL);
+	if(tcsetattr(0,TCSAFLUSH,&quiet))return 1;
+	fputs("Passphrase (echo disabled): ",stdout);fflush(stdout);
+	bool read_ok=fgets(password,sizeof(password),stdin)!=NULL;
+	int restored=tcsetattr(0,TCSAFLUSH,&saved);
+	putchar('\n');
+	ipcbus_writer_init(&w,storage,sizeof(storage));
+	if(!read_ok||restored)goto out;
+	size_t len=strcspn(password,"\r\n");
+	if(len<8||len>63||!password[len])goto out;
+	if((bus=ipcbus_create())<0)goto out;
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"ssid");ipcbus_write_string(&w,argv[2]);
+	ipcbus_write_key(&w,"security");ipcbus_write_string(&w,"psk");
+	ipcbus_write_key(&w,"frequency");ipcbus_write_int(&w,frequency);
+	ipcbus_write_key(&w,"reconnect");ipcbus_write_bool(&w,false);
+	ipcbus_write_key(&w,"credential");ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"type");ipcbus_write_string(&w,"passphrase");
+	ipcbus_write_key(&w,"value");ipcbus_write_blob(&w,password,len);
+	ipcbus_write_map_end(&w);ipcbus_write_map_end(&w);
+	if(!ipcbus_call_method_writer(bus,path,"Connect",&w,&res)){
+		result=res.status?1:0;
+		if(res.status)fprintf(stderr,"Connect: %s\n",strerror(res.status));
+		ipcbus_result_release(bus,&res);
+	}
+out:
+	explicit_bzero(password,sizeof(password));
+	explicit_bzero(storage,sizeof(storage));
+	ipcbus_writer_fini(&w);
+	if(bus>=0)ipcbus_destroy(bus);
+	return result;
+}
+
 int wifi_test_main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--scan-results"))return scan_results();
+	if(argc>1&&!strcmp(argv[1],"--connect"))return connect_ap(argc,argv);
+	if(argc>1&&!strcmp(argv[1],"--scan"))return scan_test(argc,argv);
 	if(argc>1)return connect_test(argc,argv);
 	int bus=-1,other=-1,result=1;
 	ipcbus_value*args=NULL;
