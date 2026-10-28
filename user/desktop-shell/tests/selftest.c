@@ -110,6 +110,11 @@ static void test_desktop_tabs(void){
 static void test_launcher_apps(void){
 	desktop_shell_launcher_apps apps={0};
 	char name[32],program[48];
+	check(!desktop_shell_launcher_apps_add(&apps,"Builtin fixture","/bin/fixture")&&
+		!desktop_shell_launcher_apps_load_registry(&apps)&&apps.count>=1&&
+		!strcmp(apps.items[0].program,"/bin/fixture"),
+		"an optional package registry preserves builtin applications on a fresh boot");
+	desktop_shell_launcher_apps_clear(&apps);
 	for(size_t index=0;index<64;index++){
 		(void)snprintf(name,sizeof(name),"Application %zu",index);
 		(void)snprintf(program,sizeof(program),"/bin/application-%zu",index);

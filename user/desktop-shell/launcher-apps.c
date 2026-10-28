@@ -242,15 +242,19 @@ done:
 }
 
 int desktop_shell_launcher_apps_load_registry(desktop_shell_launcher_apps*apps){
-	int bus;ipcbus_result reply={0};int result=-1;
+	int bus,saved;ipcbus_result reply={0};int result=-1;
 	if(!apps){errno=EINVAL;return -1;}
 	if((bus=ipcbus_create())<0)return -1;
-	if(ipcbus_call_method(bus,"/system/apps","Enumerate",NULL,&reply)<0||reply.status<0)goto done;
+	if(ipcbus_call_method(bus,"/system/apps","Enumerate",NULL,&reply)<0){
+		if(errno==ENOENT)result=0;
+		goto done;
+	}
+	if(reply.status<0){errno=-reply.status;goto done;}
 	for(size_t i=0;i<ipcbus_view_count(reply.value);i++)
 		if(registry_add(apps,ipcbus_view_at(reply.value,i))<0)goto done;
 	result=0;
 done:
-	ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);return result;
+	saved=errno;ipcbus_result_release(bus,&reply);ipcbus_destroy(bus);errno=saved;return result;
 }
 
 const char*desktop_shell_launcher_app_title(const desktop_shell_launcher_app*app){
