@@ -85,6 +85,15 @@ static int arc_vote(const char*primary,const char*secondary,uint32_t level,uint3
 	*vote=((uint32_t)le16((const uint8_t*)p+pi*2U)<<16)|(si<<8)|pi;
 	return 0;
 }
+int adreno_gmu_boot_rate(const adreno_level*table,unsigned count,uint32_t*khz){
+	uint32_t minimum=0;
+	if(!table||!khz)return EINVAL;
+	for(unsigned i=0;i<count;i++)
+		if(table[i].khz&&(!minimum||table[i].khz<minimum))minimum=table[i].khz;
+	if(!minimum)return ENOENT;
+	*khz=minimum;
+	return 0;
+}
 static int levels(adreno_level*out,unsigned capacity,unsigned*count,bool gx,
 	const adreno_dt_level*table,unsigned entries){
 	int error;
@@ -226,7 +235,7 @@ int adreno_resources(adreno_platform*gpu){
 	cfg->mmio_count=3U,cfg->chipid=0x8000100U;
 	cfg->gbif_halt_clear=BIT(3);
 	cfg->gbif=adreno_a830_gbif,cfg->gbif_count=ARRAY_SIZE(adreno_a830_gbif);
-	gpu->boot_gmu_khz=200000U,gpu->boot_hub_khz=150000U;
+	gpu->boot_hub_khz=150000U;
 	gpu->clock_count=binding->downstream?ARRAY_SIZE(downstream):ARRAY_SIZE(names);
 	for(unsigned i=0;i<gpu->clock_count;i++){
 		gpu->clocks[i]=clk_get(gmu,binding->downstream?downstream[i]:names[i]);
@@ -248,6 +257,7 @@ int adreno_resources(adreno_platform*gpu){
 		(error=adreno_dt_levels(&gmu->of,false,0,0,cx,ARRAY_SIZE(cx),&nc)))return error;
 	if((error=levels(cfg->gx,ARRAY_SIZE(cfg->gx),&cfg->gx_count,true,gx,ng))||
 		(error=levels(cfg->cx,ARRAY_SIZE(cfg->cx),&cfg->cx_count,false,cx,nc)))return error;
+	if((error=adreno_gmu_boot_rate(cfg->cx,cfg->cx_count,&gpu->boot_gmu_khz)))return error;
 	if((error=bus_table(gpu,gx,ng))!=0)return error;
 	if((error=firmware_get(gpu,0U,"gen80000_gmu.bin"))!=0)return error;
 	if((error=firmware_get(gpu,1U,"gen80000_sqe.fw"))!=0)return error;

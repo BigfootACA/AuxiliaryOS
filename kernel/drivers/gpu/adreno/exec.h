@@ -61,6 +61,7 @@ struct adreno_exec{
 	adreno_exec_state state;
 	uint32_t wptr,submitted,completed,failed_through,irq_error;
 	unsigned recoveries;
+	unsigned active_gx,active_bw;
 	bool power_on,firmware_started,zap_on,oob,sleeping;
 	bool pixel_validated;
 };

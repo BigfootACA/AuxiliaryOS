@@ -45,7 +45,9 @@ int adreno_gmu_active(adreno_exec*exec,bool active){
 		vote[2]=cfg->gx_count-1U;
 		if(cfg->bw_table&&cfg->bw_words>1U&&cfg->bw_table[1])vote[3]=cfg->bw_table[1]-1U;
 	}
-	return adreno_hfi_command(exec,30U,vote,ARRAY_SIZE(vote));
+	int error=adreno_hfi_command(exec,30U,vote,ARRAY_SIZE(vote));
+	if(!error&&active)exec->active_gx=vote[2],exec->active_bw=vote[3];
+	return error;
 }
 static int hfi_start(adreno_exec*exec){
 	const adreno_exec_config*cfg=exec->config;

@@ -10,22 +10,23 @@
 #include<kernel/mm/cache.h>
 
 #if __has_include(<kernel/interaction/display/gfx2d.h>)
-#include<kernel/interaction/display/gfx2d.h>
+#include"gfx2d.h"
 
-typedef struct adreno_gfx_timing{
+struct adreno_gfx_timing{
 	uint64_t device_us,cpu_us,free_us;
 	size_t remaining;
-}adreno_gfx_timing;
+};
 typedef struct adreno_gfx_mapping{
 	dma_addr_t iova;
 	gfx_bo*bo;
-	adreno_gfx_timing*timing;
-	bool completed,profiled;
+	struct adreno_gfx_timing*timing;
+	bool profiled;
 }adreno_gfx_mapping;
 typedef struct adreno_gfx_batch{
 	adreno_gfx_mapping**maps;
-	cache_range*ranges;
+	adreno_gfx_cache_plan cache;
 	size_t count,span,mapped;
+	uint64_t read_bytes,write_bytes;
 	uint64_t iova;
 	bool safe;
 }adreno_gfx_batch;
@@ -74,7 +75,7 @@ static void unmap(gfx2d_engine*engine,gfx_bo*bo,bool write,void*private){
 	adreno_gfx_mapping*mapping=private;
 	(void)engine;(void)bo;(void)write;
 	if(!mapping)return;
-	adreno_gfx_timing*timing=mapping->timing;
+	struct adreno_gfx_timing*timing=mapping->timing;
 	uint64_t start=timing?microseconds():0;
 	free(mapping);
 	if(timing){
@@ -105,16 +106,17 @@ static bool retire(adreno_gfx_batch*batch){
 		dev_err(backend.dev,"retaining imported BO pages after failed DMA retirement");
 	}
 	free(batch->maps);
-	free(batch->ranges);
+	adreno_gfx_cache_plan_free(&batch->cache);
 	return retired;
 }
 
 static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t count){
 	dma_sg*sg=NULL;
-	adreno_gfx_timing*timing=NULL;
+	struct adreno_gfx_timing*timing=NULL;
 	size_t pages=0,n=0;
 	int error=ENOMEM;
 	batch->safe=true;
+	if((error=adreno_gfx_cache_plan_build(ops,count,&batch->cache)))return error;
 	batch->maps=calloc(count*2U,sizeof(*batch->maps));
 	if(!batch->maps)return ENOMEM;
 	for(size_t i=0;i<count;i++)for(unsigned side=0;side<2;side++){
@@ -128,7 +130,6 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 		batch->maps[batch->count++]=mapping;
 	}
 	if(pages>UINT_MAX||pages>SIZE_MAX/sizeof(*sg))return E2BIG;
-	if(!(batch->ranges=calloc(batch->count,sizeof(*batch->ranges))))return ENOMEM;
 	if(cmdline_lookup("adreno_profile")>=0){
 		if(!(timing=zalloc(sizeof(*timing))))return ENOMEM;
 		timing->remaining=batch->count;
@@ -137,7 +138,6 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 	if(!(sg=calloc(pages,sizeof(*sg))))return ENOMEM;
 	for(size_t i=0;i<batch->count;i++){
 		gfx_bo*bo=batch->maps[i]->bo;
-		batch->ranges[i]=(cache_range){.addr=bo->cpu,.len=bo->size};
 		for(size_t j=0;j<bo->npages;j++){
 			if(!bo->pages[j]){error=EFAULT;goto out;}
 			uint64_t physical=page_to_phys(bo->pages[j]);
@@ -145,8 +145,12 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 			else sg[n++]=(dma_sg){.addr=physical,.len=PAGE_SIZE};
 		}
 	}
+	for(size_t i=0;i<batch->cache.reads;i++)batch->read_bytes+=batch->cache.read[i].len;
+	for(size_t i=0;i<batch->cache.writes;i++)batch->write_bytes+=batch->cache.write[i].len;
 	uint64_t start=timing?microseconds():0;
-	if(!dma_is_coherent(backend.dev))cache_wb_inv_ranges(batch->ranges,batch->count);
+	if(!dma_is_coherent(backend.dev)){
+		cache_wb_ranges(batch->cache.clean,batch->cache.cleans);
+	}
 	if(timing)timing->device_us=microseconds()-start;
 	/* A retired, checked aperture may be reused; a collision owns only its mapped prefix. */
 	if(backend.hint_size&&batch->span<=backend.hint_size){
@@ -331,6 +335,11 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 			" wait_us=%"FMT_U64" cp_ticks=%"FMT_U64" cycles=%"FMT_U64" power=%#x dcvs=%#x",
 			count,prepared-begin,microseconds()-prepared,stamps[1]-stamps[0],
 			stamps[3]-stamps[2],power,dcvs);
+		dev_info(backend.dev,"gfx2d memory bos=%zu read_bytes=%"FMT_U64" write_bytes=%"FMT_U64,
+			imported.count,imported.read_bytes,imported.write_bytes);
+		dev_info(backend.dev,"gfx2d vote gx_index=%u requested_khz=%u bw_index=%u",
+			backend.exec->active_gx,backend.exec->config->gx[backend.exec->active_gx].khz,
+			backend.exec->active_bw);
 		uint64_t previous=stamps[0],longest=0;
 		uint64_t ticks[4]={0};
 		size_t slowest=0;
@@ -349,15 +358,9 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 			" image=%"FMT_U64" other=%"FMT_U64,ticks[0],ticks[1],ticks[2],ticks[3]);
 	}
 	if(error)dev_err(backend.dev,"Adreno gfx2d batch %zu ops, %u words: %s",count,used,strerror(error));
-	if(!error)for(size_t i=0;i<count;i++)((adreno_gfx_mapping*)ops[i].dst)->completed=true;
 	if(!error){
-		size_t writes=0;
 		uint64_t start=microseconds();
-		for(size_t i=0;i<imported.count;i++)if(imported.maps[i]->completed){
-			gfx_bo*bo=imported.maps[i]->bo;
-			imported.ranges[writes++]=(cache_range){.addr=bo->cpu,.len=bo->size};
-		}
-		if(!dma_is_coherent(backend.dev))cache_inv_ranges(imported.ranges,writes);
+		if(!dma_is_coherent(backend.dev))cache_inv_ranges(imported.cache.write,imported.cache.writes);
 		adreno_barrier();
 		if(imported.count&&imported.maps[0]->timing)
 			imported.maps[0]->timing->cpu_us=microseconds()-start;

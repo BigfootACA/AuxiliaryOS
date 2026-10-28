@@ -71,6 +71,7 @@ typedef struct adreno_platform{
 }adreno_platform;
 
 extern int adreno_resources(adreno_platform*gpu);
+extern int adreno_gmu_boot_rate(const adreno_level*table,unsigned count,uint32_t*khz);
 extern int adreno_resources_put(adreno_platform*gpu);
 extern int adreno_native_power(void*context,bool on);
 extern int adreno_native_secure(void*context);
