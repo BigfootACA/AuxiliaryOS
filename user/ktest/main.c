@@ -9631,7 +9631,18 @@ static void test_toolbox_grep_options(void){
 		"grep -F '[' /tmp/tbox-grep/input >/dev/null; [ $? -eq 1 ] || exit 28; "
 		"grep -F -e '[' -e Alpha /tmp/tbox-grep/input >/dev/null || exit 29; "
 		"grep -e Alpha -e '[' /tmp/tbox-grep/input >/dev/null 2>&1; "
-		"[ $? -eq 2 ] || exit 30";
+		"[ $? -eq 2 ] || exit 30; "
+		"printf 'prefix target suffix\ntarget\ntarget extra\n' "
+		"> /tmp/tbox-grep/whole-lines || exit 31; "
+		"grep -E target /tmp/tbox-grep/whole-lines "
+		"> /tmp/tbox-grep/regex-any || exit 32; "
+		"cmp -s /tmp/tbox-grep/whole-lines /tmp/tbox-grep/regex-any "
+		"|| exit 33; "
+		"grep -xE target /tmp/tbox-grep/whole-lines "
+		"> /tmp/tbox-grep/regex-whole || exit 34; "
+		"printf 'target\n' > /tmp/tbox-grep/regex-whole.expected; "
+		"cmp -s /tmp/tbox-grep/regex-whole /tmp/tbox-grep/regex-whole.expected "
+		"|| exit 35";
 	char*argv[]={"/bin/sh","-c",(char*)script,"ktest-toolbox-grep",NULL};
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	int fd,status=0;
@@ -11654,6 +11665,7 @@ int main(int argc,char**argv){
 			{"toolbox-copy",test_toolbox_copy_safety},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
 			{"toolbox-help",test_toolbox_help},
+			{"toolbox-grep",test_toolbox_grep_options},
 			{"toolbox-tail",test_toolbox_tail_follow},
 			{"toolbox-getty",test_toolbox_getty_options},
 			{"shell-cmdsubst",test_shell_cmdsubst},

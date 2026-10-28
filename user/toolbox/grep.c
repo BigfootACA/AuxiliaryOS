@@ -87,12 +87,17 @@ static int grep_file(
 					fixed_match(patterns[pattern_at],line,options->ignore_case);
 					continue;
 				}
-				regmatch_t match;
-				result=regexec(&expressions[pattern_at],line,1,&match,0);
-				if(result==REG_OK&&!options->line_regexp)hit=true;
-				else if(result==REG_OK&&match.rm_so==0&&
-					match.rm_eo==(regoff_t)strlen(line))hit=true;
-				else if(result!=REG_NOMATCH){
+				if(options->line_regexp){
+					regmatch_t match;
+
+					result=regexec(&expressions[pattern_at],line,1,&match,0);
+					hit=result==REG_OK&&match.rm_so==0&&
+						match.rm_eo==(regoff_t)strlen(line);
+				}else{
+					result=regexec(&expressions[pattern_at],line,0,NULL,0);
+					hit=result==REG_OK;
+				}
+				if(result!=REG_OK&&result!=REG_NOMATCH){
 					*match_error=result;free(buf);return -3;
 				}
 			}
@@ -183,7 +188,8 @@ int grep_main(int argc,char**argv){
 	}
 	if(!options.fixed){
 		int flags=(options.extended?REG_EXTENDED:0)|
-			(options.ignore_case?REG_ICASE:0);
+			(options.ignore_case?REG_ICASE:0)|
+			(!options.line_regexp?REG_NOSUB:0);
 		expressions=calloc(pattern_count,sizeof(*expressions));
 		if(!expressions){perror_msg(NULL);return 2;}
 		for(compiled=0;compiled<pattern_count;compiled++){
