@@ -31,6 +31,37 @@ typedef enum mmc_card_type{
 	MMC_CARD_TYPE_MMC,
 }mmc_card_type;
 
+typedef enum mmc_timing{
+	MMC_TIMING_LEGACY,
+	MMC_TIMING_MMC_HS,
+	MMC_TIMING_SD_HS,
+	MMC_TIMING_UHS_SDR12,
+	MMC_TIMING_UHS_SDR25,
+	MMC_TIMING_UHS_SDR50,
+	MMC_TIMING_UHS_SDR104,
+	MMC_TIMING_UHS_DDR50,
+	MMC_TIMING_MMC_DDR52,
+	MMC_TIMING_MMC_HS200,
+	MMC_TIMING_MMC_HS400,
+	MMC_TIMING_MAX,
+}mmc_timing;
+
+/* Optional host capabilities; a zero caps field only permits legacy timing. */
+#define MMC_CAP_4_BIT_DATA BIT(0)
+#define MMC_CAP_8_BIT_DATA BIT(1)
+#define MMC_CAP_MMC_HIGHSPEED BIT(2)
+#define MMC_CAP_SD_HIGHSPEED BIT(3)
+#define MMC_CAP_MMC_DDR52 BIT(4)
+#define MMC_CAP_MMC_HS200 BIT(5)
+#define MMC_CAP_MMC_HS400 BIT(6)
+#define MMC_CAP_UHS_SDR12 BIT(7)
+#define MMC_CAP_UHS_SDR25 BIT(8)
+#define MMC_CAP_UHS_SDR50 BIT(9)
+#define MMC_CAP_UHS_SDR104 BIT(10)
+#define MMC_CAP_UHS_DDR50 BIT(11)
+#define MMC_CAP_UHS (MMC_CAP_UHS_SDR12|MMC_CAP_UHS_SDR25| \
+	MMC_CAP_UHS_SDR50|MMC_CAP_UHS_SDR104|MMC_CAP_UHS_DDR50)
+
 /* R1 card status bits used by the command helpers. */
 #define MMC_STATUS_SWITCH_ERROR BIT(7)
 #define MMC_STATUS_READY_FOR_DATA BIT(8)
@@ -89,6 +120,8 @@ struct mmc_host_ops{
 	int(*hw_reset)(mmc_host*host);
 	int(*enable_sdio_irq)(mmc_host*host,bool enable);
 	int(*set_signal_voltage)(mmc_host*host,mmc_signal_voltage voltage);
+	int(*set_timing)(mmc_host*host,mmc_timing timing);
+	int(*execute_tuning)(mmc_host*host,uint32_t opcode);
 };
 struct mmc_pwrseq_ops{
 	int(*pre_power_on)(mmc_pwrseq*pwrseq,mmc_host*host);
@@ -113,6 +146,7 @@ struct mmc_host{
 	unsigned max_blk_size;
 	unsigned max_blk_count;
 	unsigned bus_width;
+	unsigned caps;
 	spinlock lock;
 	mmc_card*card;
 	mmc_pwrseq*pwrseq;
@@ -121,6 +155,7 @@ struct mmc_host{
 	unsigned ios_clock;
 	unsigned ios_bus_width;
 	mmc_signal_voltage signal_voltage;
+	mmc_timing timing;
 	unsigned active_requests;
 	unsigned sdio_irq_readers;
 	bool registered;
@@ -130,6 +165,7 @@ struct mmc_host{
 	bool ios_busy;
 	bool resetting;
 	bool sdio_irq_enabled;
+	bool tuning;
 };
 struct mmc_card{
 	mmc_host*host;
@@ -159,6 +195,9 @@ extern int mmc_get_ro(mmc_host*host);
 extern int mmc_card_busy(mmc_host*host);
 extern int mmc_hw_reset(mmc_host*host);
 extern int mmc_set_signal_voltage(mmc_host*host,mmc_signal_voltage voltage);
+extern bool mmc_host_supports_timing(mmc_host*host,mmc_timing timing);
+extern int mmc_set_timing(mmc_host*host,mmc_timing timing);
+extern int mmc_execute_tuning(mmc_host*host,uint32_t opcode);
 extern int mmc_claim_sdio_irq(mmc_host*host,mmc_sdio_irq_handler handler,void*arg);
 extern int mmc_release_sdio_irq(mmc_host*host,mmc_sdio_irq_handler handler,void*arg);
 extern void mmc_signal_sdio_irq(mmc_host*host);
@@ -176,6 +215,7 @@ extern int mmc_deselect_cards(mmc_host*host);
 extern int mmc_send_status(mmc_card*card,uint32_t*status);
 extern int mmc_send_ext_csd(mmc_card*card,uint8_t*ext_csd);
 extern int mmc_switch(mmc_card*card,uint8_t index,uint8_t value,uint32_t timeout_ms,bool r1b);
+extern int mmc_send_tuning(mmc_host*host,uint32_t opcode);
 extern int mmc_poll_for_busy(mmc_card*card,uint32_t timeout_ms);
 extern int mmc_mmc_identify(mmc_card*card);
 extern int mmc_mmc_init(mmc_host*host);

@@ -108,8 +108,10 @@ int mmc_add_host(mmc_host*host){
 	spinlock_lock(&host->lock);
 	host->ios_bus_width=host->bus_width;
 	host->signal_voltage=MMC_SIGNAL_VOLTAGE_330;
+	host->timing=MMC_TIMING_LEGACY;
 	host->registered=true,host->powered=false,host->removing=false;
 	host->ios_busy=false,host->resetting=false,host->sdio_irq_enabled=false;
+	host->tuning=false;
 	host->sdio_irq_handler=NULL,host->sdio_irq_arg=NULL;
 	host->sdio_irq_readers=0;
 	spinlock_unlock(&host->lock);
@@ -136,7 +138,7 @@ static int mmc_apply_ios(
 	}
 	spinlock_lock(&host->lock);
 	if(!host->registered||(!removing&&host->removing))r=ENODEV;
-	else if(host->resetting||host->active_requests)r=EBUSY;
+	else if(host->resetting||host->tuning||host->active_requests)r=EBUSY;
 	else r=0;
 	was_powered=host->powered,old_clock=host->ios_clock;
 	old_width=host->ios_bus_width?:host->bus_width;
@@ -184,7 +186,7 @@ int mmc_remove_host(mmc_host*host){
 		spinlock_unlock(&host->lock);
 		RET(ENOENT);
 	}
-	if(host->card||host->active_requests||host->removing||host->ios_busy||host->resetting||host->sdio_irq_handler||host->sdio_irq_readers){
+	if(host->card||host->active_requests||host->removing||host->ios_busy||host->resetting||host->tuning||host->sdio_irq_handler||host->sdio_irq_readers){
 		spinlock_unlock(&host->lock);
 		RET(EBUSY);
 	}
@@ -285,7 +287,7 @@ int mmc_hw_reset(mmc_host*host){
 	if(unlikely(!host||!host->ops||!host->ops->hw_reset))RET(ENOTSUP);
 	spinlock_lock(&host->lock);
 	if(!host->registered||host->removing)r=ENODEV;
-	else if(host->active_requests||host->ios_busy||host->resetting)r=EBUSY;
+	else if(host->active_requests||host->ios_busy||host->resetting||host->tuning)r=EBUSY;
 	else host->resetting=true,r=0;
 	spinlock_unlock(&host->lock);
 	if(r)return r;
@@ -307,7 +309,7 @@ int mmc_set_signal_voltage(mmc_host*host,mmc_signal_voltage voltage){
 			continue;
 		}
 		if(!host->registered||host->removing)r=ENODEV;
-		else if(host->resetting||host->active_requests)r=EBUSY;
+		else if(host->resetting||host->tuning||host->active_requests)r=EBUSY;
 		else host->ios_busy=true,r=0;
 		spinlock_unlock(&host->lock);
 		break;
@@ -319,6 +321,79 @@ int mmc_set_signal_voltage(mmc_host*host,mmc_signal_voltage voltage){
 	spinlock_lock(&host->lock);
 	if(!r)host->signal_voltage=voltage;
 	host->ios_busy=false;
+	spinlock_unlock(&host->lock);
+	return r;
+}
+
+static unsigned mmc_timing_capability(mmc_timing timing){
+	switch(timing){
+	case MMC_TIMING_MMC_HS:return MMC_CAP_MMC_HIGHSPEED;
+	case MMC_TIMING_SD_HS:return MMC_CAP_SD_HIGHSPEED;
+	case MMC_TIMING_UHS_SDR12:return MMC_CAP_UHS_SDR12;
+	case MMC_TIMING_UHS_SDR25:return MMC_CAP_UHS_SDR25;
+	case MMC_TIMING_UHS_SDR50:return MMC_CAP_UHS_SDR50;
+	case MMC_TIMING_UHS_SDR104:return MMC_CAP_UHS_SDR104;
+	case MMC_TIMING_UHS_DDR50:return MMC_CAP_UHS_DDR50;
+	case MMC_TIMING_MMC_DDR52:return MMC_CAP_MMC_DDR52;
+	case MMC_TIMING_MMC_HS200:return MMC_CAP_MMC_HS200;
+	case MMC_TIMING_MMC_HS400:return MMC_CAP_MMC_HS400;
+	default:return 0;
+	}
+}
+
+bool mmc_host_supports_timing(mmc_host*host,mmc_timing timing){
+	if(unlikely(!host||!host->ops||(unsigned)timing>=MMC_TIMING_MAX))return false;
+	if(timing==MMC_TIMING_LEGACY)return true;
+	return host->ops->set_timing&&(host->caps&mmc_timing_capability(timing));
+}
+
+int mmc_set_timing(mmc_host*host,mmc_timing timing){
+	int r;
+	if(unlikely(!host||!host->ops||(unsigned)timing>=MMC_TIMING_MAX))RET(EINVAL);
+	if(!mmc_host_supports_timing(host,timing))RET(ENOTSUP);
+	for(;;){
+		spinlock_lock(&host->lock);
+		if(host->ios_busy||host->tuning){
+			spinlock_unlock(&host->lock);
+			task_yield();
+			continue;
+		}
+		if(!host->registered||host->removing)r=ENODEV;
+		else if(host->resetting||host->active_requests)r=EBUSY;
+		else host->ios_busy=true,r=0;
+		spinlock_unlock(&host->lock);
+		break;
+	}
+	if(r)return r;
+	if(host->ops->set_timing)r=host->ops->set_timing(host,timing);
+	else r=0;
+	spinlock_lock(&host->lock);
+	if(!r)host->timing=timing;
+	host->ios_busy=false;
+	spinlock_unlock(&host->lock);
+	return r;
+}
+
+int mmc_execute_tuning(mmc_host*host,uint32_t opcode){
+	int r;
+	if(unlikely(!host||!host->ops||!host->ops->execute_tuning))RET(ENOTSUP);
+	for(;;){
+		spinlock_lock(&host->lock);
+		if(host->ios_busy||host->tuning){
+			spinlock_unlock(&host->lock);
+			task_yield();
+			continue;
+		}
+		if(!host->registered||host->removing)r=ENODEV;
+		else if(host->resetting||host->active_requests)r=EBUSY;
+		else host->tuning=true,r=0;
+		spinlock_unlock(&host->lock);
+		break;
+	}
+	if(r)return r;
+	r=host->ops->execute_tuning(host,opcode);
+	spinlock_lock(&host->lock);
+	host->tuning=false;
 	spinlock_unlock(&host->lock);
 	return r;
 }
