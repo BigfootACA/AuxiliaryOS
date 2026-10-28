@@ -10,6 +10,8 @@
 #define QCOM_QTEE_UNAVAILABLE (-96)
 #define QCOM_QTEE_KEYMINT_NAME "keymint"
 
+typedef struct qcom_qtee_pool qcom_qtee_pool;
+
 typedef struct qcom_qtee_arg{
 	void*data;
 	size_t size;
@@ -38,9 +40,12 @@ typedef struct qcom_qtee_session{
 	int scm_error;
 	uint64_t response_type;
 	unsigned callback_replies;
+	unsigned callbacks;
+	qcom_qtee_pool*pool;
 	int32_t object_result;
 	bool object_valid;
 	bool poisoned;
+	bool stopped;
 }qcom_qtee_session;
 
 extern uint32_t qcom_qtee_read32(const void*buffer);

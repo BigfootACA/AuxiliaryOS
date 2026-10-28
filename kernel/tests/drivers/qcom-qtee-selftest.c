@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"../../drivers/soc/firmware/qcom-qtee/qcom-qtee.h"
+#include"../../drivers/soc/firmware/qcom-qtee/qcom-qtee-ram.h"
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
@@ -11,7 +12,7 @@ typedef struct qtee_mock{
 	qcom_qtee_session*session;
 	unsigned allocations,frees,calls;
 	unsigned fail_alloc;
-	bool fail_free,listener,callback,malformed,missing,repeat;
+	bool fail_free,listener,callback,malformed,missing,repeat,clear_final;
 	int scm_error;
 	bool object_error;
 	unsigned error_step,releases;
@@ -64,6 +65,7 @@ static int mock_call(void*data,const qcom_scm_desc*desc,qcom_scm_res*result){
 			(int32_t)qcom_qtee_read32(out)!=QCOM_QTEE_UNAVAILABLE)m->bad_command=true;
 		result->result[1]=2;
 		if(m->repeat)result->result[0]=3;
+		else if(m->clear_final)memset(out,0,s->out.size);
 		return 0;
 	}
 	if(desc->cmd!=2||desc->args[0]!=s->in.address||desc->args[2]!=s->out.address)m->bad_command=true;
@@ -102,6 +104,13 @@ static int mock_call(void*data,const qcom_scm_desc*desc,qcom_scm_res*result){
 }
 
 static const qcom_qtee_ops mock_ops={.alloc=mock_alloc,.free=mock_free,.call=mock_call};
+
+static int mock_ram_alloc(void*data,size_t size,qcom_qtee_buffer*buffer){
+	if(size!=QCOM_QTEE_BUFFER_SIZE)return EINVAL;
+	return mock_alloc(data,buffer);
+}
+
+static const qcom_qtee_ram_ops mock_ram_ops={.alloc=mock_ram_alloc,.free=mock_free};
 
 static int qcom_qtee_selftest(void){
 	uint8_t wire[128],input[3]={1,2,3},output[8];
@@ -205,6 +214,20 @@ static int qcom_qtee_selftest(void){
 			mock.calls==1&&!mock.bad_command,"legacy RPMB GPT file time listeners all stop without a reply");
 		session.poisoned=false;
 		check(!qcom_qtee_session_close(&session),"release legacy listener matrix mock buffers");
+	}
+	for(unsigned repeat=0;repeat<2;repeat++){
+		mock=(qtee_mock){.session=&session,.callback=true,.clear_final=true,.repeat=repeat};
+		check(!qcom_qtee_session_open(&session,&mock_ops,&mock)&&
+			!qcom_qtee_pool_create(&session.pool,&mock_ram_ops,&mock),"allocate restricted callback session");
+		int r=qcom_qtee_invoke(&session,1,0,NULL,0,&result);
+		check((repeat?r==ENOTSUP&&session.poisoned:!r&&result==2)&&session.stopped&&
+			session.callback_replies==1&&mock.calls==2&&!mock.bad_command,
+			"restricted session replies to first refusal once and never services another callback");
+		check(qcom_qtee_invoke(&session,1,0,NULL,0,&result)==(repeat?EIO:ECANCELED)&&mock.calls==2,
+			"first refusal prevents every later TEE invocation");
+		check(!qcom_qtee_pool_destroy(session.pool),"release quiesced restricted test pool");
+		session.pool=NULL,session.poisoned=false;
+		check(!qcom_qtee_session_close(&session),"release restricted session test buffers");
 	}
 	log_info("=== Qualcomm QTEE self test: %u passed, %u failed ===",passed,failed);
 	#undef check

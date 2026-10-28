@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "qcom-qtee"
 #include"qcom-qtee.h"
+#include"qcom-qtee-ram.h"
 #include<errno.h>
 #include<string.h>
 #include<kernel/core/log.h>
@@ -43,9 +44,11 @@ int qcom_qtee_invoke(qcom_qtee_session*session,uint32_t object,uint32_t op,qcom_
 	int r;
 	if(!session||!session->ops||!session->in.data||!session->out.data||session->out.size<16||!result)return EINVAL;
 	if(session->poisoned)return EIO;
+	if(session->stopped)return ECANCELED;
 	session->object_valid=false;
 	*result=QCOM_QTEE_UNAVAILABLE;
-	r=qcom_qtee_encode(session->in.data,session->in.size,object,op,args,counts);
+	r=session->pool?qcom_qtee_pool_encode(session->pool,session->in.data,session->in.size,object,op,args,counts):
+		qcom_qtee_encode(session->in.data,session->in.size,object,op,args,counts);
 	if(r)return r;
 	memset(session->out.data,0,session->out.size);
 	desc.args[0]=session->in.address,desc.args[1]=session->in.size;
@@ -57,6 +60,10 @@ int qcom_qtee_invoke(qcom_qtee_session*session,uint32_t object,uint32_t op,qcom_
 			return r;
 		}
 		if(!response.result[0]){
+			if(session->pool&&(r=qcom_qtee_pool_receive(session->pool,session->out.data,session->out.size,false))!=0){
+				session->poisoned=true;
+				return r;
+			}
 			*result=(int32_t)response.result[1];
 			session->object_result=*result;
 			session->object_valid=true;
@@ -65,18 +72,27 @@ int qcom_qtee_invoke(qcom_qtee_session*session,uint32_t object,uint32_t op,qcom_
 			if(r)session->poisoned=true;
 			return r;
 		}
-		if(response.result[0]!=3||session->callback_replies>=8){
+		if(response.result[0]==3)log_info("callback object=%#x operation=%#x counts=%#x dispatch=%u",
+			qcom_qtee_read32((uint8_t*)session->out.data+4),qcom_qtee_read32((uint8_t*)session->out.data+8),
+			qcom_qtee_read32((uint8_t*)session->out.data+12),!!session->pool);
+		if(response.result[0]!=3||session->stopped||session->callback_replies>=8||(session->pool&&session->callbacks>=256)){
 			log_error("refused listener response type=%llu; retaining shared buffers",(unsigned long long)response.result[0]);
 			session->poisoned=true;
 			return ENOTSUP;
 		}
-		log_warn("refused callback object=%#x operation=%#x",
-			qcom_qtee_read32((uint8_t*)session->out.data+4),qcom_qtee_read32((uint8_t*)session->out.data+8));
-		if((r=qcom_qtee_refuse_callback(session->out.data,session->out.size))!=0){
+		if(session->pool){
+			r=qcom_qtee_pool_receive(session->pool,session->out.data,session->out.size,true);
+			if(!r)r=qcom_qtee_pool_callback(session->pool,session->out.data,session->out.size);
+		}else r=qcom_qtee_refuse_callback(session->out.data,session->out.size);
+		if(r){
 			session->poisoned=true;
 			return r;
 		}
-		session->callback_replies++;
+		session->callbacks++;
+		if((int32_t)qcom_qtee_read32(session->out.data)){
+			session->callback_replies++;
+			if(session->pool)session->stopped=true;
+		}
 		desc=(qcom_scm_desc){
 			.owner=50,.svc=6,.cmd=1,
 			.arginfo=QCOM_SCM_ARGS(2,QCOM_SCM_RW,QCOM_SCM_VAL),

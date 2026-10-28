@@ -73,8 +73,7 @@ int qcom_qtee_decode(const void*buffer,size_t size,uint32_t object,uint32_t op,q
 	}
 	for(unsigned i=ib+ob;i<arg_count(counts);i++){
 		uint32_t id=qcom_qtee_read32(p+12+8U*i);
-		if(id&QCOM_QTEE_NS_BIT)return EPROTO;
-		if(i<ib+ob+io&&id!=args[i].object)return EPROTO;
+		if(i<ib+ob+io){if(id!=args[i].object)return EPROTO;}else if(id&QCOM_QTEE_NS_BIT)return EPROTO;
 	}
 	for(unsigned i=ib;i<ib+ob;i++){
 		size_t length=qcom_qtee_read32(p+16+8U*i);
