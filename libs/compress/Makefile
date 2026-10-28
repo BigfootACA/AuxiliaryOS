@@ -3,6 +3,9 @@ compress-core-src := core.c zlib.c
 compress-lzma-adapter-src := xz.c lzma.c shim.c crc.c
 compress-lzma-src := Alloc.c Bcj2.c Bra.c Bra86.c Delta.c Lzma2Dec.c LzmaDec.c \
 	Sha256.c Xz.c XzCrc64.c XzCrc64Opt.c XzDec.c
+ifeq ($(ARCH),x86_64)
+compress-lzma-src += CpuArch.c
+endif
 compress-bzip2-adapter-src := bzip2.c
 compress-bzip2-kernel-local-src := decode.c
 compress-bzip2-kernel-src := crctable.c decompress.c randtable.c
