@@ -196,6 +196,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/nxp-eusb2-repeater-self
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-events-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-transfers-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-qcom-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-qcom-multiport-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mipi-dsi-errors-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-link-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-sync-selftest.c.o
