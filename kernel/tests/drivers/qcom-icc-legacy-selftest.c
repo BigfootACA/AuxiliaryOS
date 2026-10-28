@@ -14,6 +14,7 @@ typedef struct icc_fixture{
 	geni_se engines[2];
 	device native_dev,native_se_dev;
 	icc_provider native_provider;
+	qcom_icc_node*native_nodes[5];
 	geni_se native_engine;
 	qcom_icc_legacy_provider legacy;
 	rpmh_rsc rsc;
@@ -32,6 +33,7 @@ static int fixture_set(icc_provider*provider,const icc_path*cookie,const icc_end
 
 static int fixture_tree(icc_fixture*test){
 	static const struct{uint32_t id,width,ports,bcm;uint32_t links[3];}nodes[]={
+		{26,32,2,0,{10000}},
 		{1,16,1,0,{10000}},
 		{84,4,1,1,{10000}},
 		{86,4,1,1,{10000}},
@@ -41,7 +43,7 @@ static int fixture_tree(icc_fixture*test){
 		{611,4,1,2,{0}},
 		{613,4,1,2,{0}},
 	};
-	const char*labels[]={"mas-acm-l3","mas-qhm-qup1","mas-qhm-qup2","unused",
+	const char*labels[]={"mas-qxm-gpu","mas-acm-l3","mas-qhm-qup1","mas-qhm-qup2","unused",
 		"fabric-link","slv-ebi","slv-qhs-qupv3-south","slv-qhs-qupv3-north"};
 	const char*roots[]={"bus","wrapper0","wrapper1","se0","se1","native","native-se"};
 	const char*bcms[]={"QUP0","CN0","MC0","unused"};
@@ -209,7 +211,7 @@ static int qcom_icc_legacy_selftest(void){
 		other->legacy.paths[0].destination==1611&&other->legacy.paths[3].master==1086,
 		"providers own distinct routes, nodes and BCMs using firmware IDs");
 	check(!fixture_bad_reference(test),"reject an unmapped BCM phandle and unwind partial allocations");
-	check(test->legacy.desc.num_nodes==7&&test->legacy.desc.num_bcms==3&&!fixture_node(test,88),
+	check(test->legacy.desc.num_nodes==8&&test->legacy.desc.num_bcms==3&&!fixture_node(test,88),
 		"retain the selected routes and prune an unrelated master and BCM");
 	qcom_icc_node*memory=fixture_node(test,512);
 	check(memory&&memory->channels==4&&memory->buswidth==4,"take memory width and aggregation ports from the DT");
@@ -298,8 +300,10 @@ static int qcom_icc_legacy_selftest(void){
 	require(!geni_se_icc_disable(&test->engines[0])&&!geni_se_icc_disable(&test->engines[1]),"drop the final resource votes");
 	check(!memory->sum_avg[0]&&!memory->max_peak[0],"retire the last memory request");
 	check(!qcom_bcm_calculate(qup)&&qcom_bcm_command_data(qup,0,true)==BIT(30),"clear VALID after the last QUP user");
-	test->native_provider=(icc_provider){.dev=&test->native_dev,.cells=2,.nodes=(void**)test->legacy.nodes,
-		.num_nodes=qp->desc->num_nodes,.xlate=icc_provider_onecell_xlate,.set=fixture_set,.data=qp};
+	const uint32_t native_ids[]={1,86,84,512,613};
+	for(unsigned i=0;i<ARRAY_SIZE(native_ids);i++)test->native_nodes[i]=fixture_node(test,native_ids[i]);
+	test->native_provider=(icc_provider){.dev=&test->native_dev,.cells=2,.nodes=(void**)test->native_nodes,
+		.num_nodes=ARRAY_SIZE(test->native_nodes),.xlate=icc_provider_onecell_xlate,.set=fixture_set,.data=qp};
 	require(!icc_provider_register(&test->native_provider),"register the native two-cell interconnect binding");
 	require(!geni_se_icc_get(&test->native_engine)&&!test->native_engine.icc_legacy,
 		"native interconnect properties take the native binding path");
@@ -308,6 +312,13 @@ static int qcom_icc_legacy_selftest(void){
 	check(memory->sum_avg[0]==400&&memory->max_peak[0]==400&&!memory->sum_avg[2],
 		"retain native bandwidth units and active-only tags");
 	check(!geni_se_icc_disable(&test->native_engine),"release native paths through the same resource lifecycle");
+	icc_path*gpu=qcom_icc_get_legacy(&test->devices[0],26,512,"gpu-memory");
+	require(gpu,"resolve the GPU memory route from the downstream graph");
+	int gpu_result=icc_set_bw(gpu,400,800);
+	check(!gpu_result&&memory->sum_avg[0]==400U&&memory->max_peak[0]==800U,
+		"commit a GPU memory vote through the shared BCM voter");
+	icc_put(gpu);
+	check(!memory->sum_avg[0]&&!memory->max_peak[0],"retire the final GPU memory vote");
 	r=failed?EIO:0;
 out:
 	if(test->rsc.tcs_base)mmio_write32(test->rsc.tcs_base+rpmh_layout_v2.irq_status,BIT(2));

@@ -16,6 +16,7 @@ static const qcom_icc_legacy_route sdm845_legacy_paths[]={
 	{"mas-qhm-qup2","slv-ebi","mas-qhm-qup2","slv-qhs-qupv3-north","qup-core"},
 	{"mas-qhm-qup2","slv-ebi","mas-acm-l3","slv-qhs-qupv3-north","qup-config"},
 	{"mas-qhm-qup2","slv-ebi","mas-qhm-qup2","slv-ebi","qup-memory"},
+	{"mas-qxm-gpu","slv-ebi","mas-qxm-gpu","slv-ebi","gpu-memory"},
 };
 
 const qcom_icc_legacy_config qcom_sdm845_legacy={
