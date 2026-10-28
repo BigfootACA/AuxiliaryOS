@@ -32,4 +32,18 @@ static const adreno_reg a630_init[]={
 	{0x8600U,0x880U},{0xae03U,0x1430U},{0xae00U,0U},{0xbe04U,0x80000U},
 	{0x9600U,0U},{0xe12U,0x10000001U},{0x8e01U,1U},{0x8e04U,0x04100000U},
 };
+/* Downstream gpucc-sdm845.c v2 rate_max tables, with ARC level offset removed. */
+static const adreno_freq_level a630_gx_levels[]={
+	{180000U,48U},{257000U,64U},{342000U,128U},{414000U,192U},
+	{520000U,256U},{596000U,320U},{675000U,384U},{710000U,416U},
+};
+static const adreno_freq_level a630_cx_levels[]={{200000U,48U},{500000U,128U}};
+static const adreno_legacy_opp a630_gx_opp={
+	.compatible="qcom,gfxcc-sdm845-v2",.property="qcom,gpu_cc_gx_gfx3d_clk_src-opp-handle",
+	.levels=a630_gx_levels,.count=ARRAY_SIZE(a630_gx_levels),
+};
+static const adreno_legacy_opp a630_cx_opp={
+	.compatible="qcom,gpucc-sdm845-v2",.property="qcom,gpu_cc_gmu_clk_src-opp-handle",
+	.levels=a630_cx_levels,.count=ARRAY_SIZE(a630_cx_levels),
+};
 #endif

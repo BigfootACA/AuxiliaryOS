@@ -63,6 +63,14 @@ int adreno_zap_resources(adreno_platform*gpu){
 	of_phandle_args args;
 	uint64_t physical,size;
 	int child=fdt_subnode_offset(tree,gpu->dev->of.node,"zap-shader"),error;
+	if(child<0&&gpu->binding.legacy){
+		if((error=adreno_dt_legacy_zap(&gpu->dev->of,&node)))
+			return error==ENOENT&&!adreno_zap_override()[0]?0:error;
+		device*owner=device_find_by_node(tree,node.node);
+		if(!owner||owner->status!=DEVICE_STARTED)return EPROBE_DEFER;
+		gpu->zap_remote=remoteproc_get_by_device(owner);
+		return gpu->zap_remote?0:EPROBE_DEFER;
+	}
 	if(child<0)return adreno_zap_override()[0]?ENOENT:0;
 	node=(of_node){.fdt=&tree,.node=child};
 	gpu->zap_name=of_read_string(&node,"firmware-name",NULL);
@@ -94,6 +102,7 @@ int adreno_native_secure(void*context){
 int adreno_native_zap(void*context,bool on){
 	adreno_platform*gpu=context;
 	int error;
+	if(gpu->zap_remote)return on?remoteproc_boot(gpu->zap_remote):remoteproc_shutdown(gpu->zap_remote);
 	if(!on)return qcom_scm_pas_shutdown(13U);
 	error=qcom_mdt_pas_load(&gpu->zap,gpu->fw[3],gpu->zap_name,gpu->zap_memory,&gpu->zap_relocation);
 	return error?:qcom_scm_pas_prepare_and_auth_reset(&gpu->zap);
@@ -198,10 +207,13 @@ int adreno_resources_put(adreno_platform*gpu){
 	for(unsigned i=0;i<ARRAY_SIZE(gpu->fw);i++)if(gpu->fw[i])release_firmware(gpu->fw[i]),gpu->fw[i]=NULL;
 	qcom_scm_pas_context_cleanup(&gpu->zap);
 	if(gpu->zap_memory)vfree(gpu->zap_memory),gpu->zap_memory=NULL;
+	if(gpu->zap_remote)remoteproc_put(gpu->zap_remote),gpu->zap_remote=NULL;
 	free(gpu->zap_name),gpu->zap_name=NULL;
 	for(unsigned i=0;i<ARRAY_SIZE(gpu->clocks);i++)if(gpu->clocks[i])clk_put(gpu->clocks[i]),gpu->clocks[i]=NULL;
 	if(gpu->cx)power_domain_put(gpu->cx),gpu->cx=NULL;
 	if(gpu->gx)power_domain_put(gpu->gx),gpu->gx=NULL;
+	if(gpu->cx_reg)regulator_put(gpu->cx_reg),gpu->cx_reg=NULL;
+	if(gpu->gx_reg)regulator_put(gpu->gx_reg),gpu->gx_reg=NULL;
 	if(gpu->bus)icc_put(gpu->bus),gpu->bus=NULL;
 	return 0;
 }

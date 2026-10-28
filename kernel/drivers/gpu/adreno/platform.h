@@ -18,6 +18,8 @@
 #include<kernel/soc/qcom/scm.h>
 #include<kernel/soc/qcom/mdt-loader.h>
 #include<kernel/power/power_domain.h>
+#include<kernel/power/regulator.h>
+#include<kernel/remoteproc/remoteproc.h>
 
 typedef struct adreno_allocation{
 	device*dev;
@@ -55,9 +57,11 @@ typedef struct adreno_platform{
 	clk*clocks[6];
 	unsigned clocks_enabled,clock_count;
 	power_domain_handle*cx,*gx;
+	regulator*cx_reg,*gx_reg;
 	bool cx_on,gx_on;
 	icc_path*bus;
 	qcom_scm_pas_context zap;
+	remoteproc*zap_remote;
 	void*zap_memory;
 	char*zap_name;
 	uint64_t zap_relocation;

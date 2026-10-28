@@ -28,10 +28,17 @@ typedef struct adreno_platform_ops{
 	int(*reset)(void*context);
 }adreno_platform_ops;
 typedef struct adreno_binding_info{
-	const char*gmu,*downstream_gmu;
+	const char*gmu,*downstream_gmu,*legacy_gmu;
 	uint32_t gpu_size,gmu_size,rscc_offset;
+	uint32_t legacy_pdc_offset,legacy_pdc_seq_offset;
 	bool downstream_rscc,pdc;
 }adreno_binding_info;
+typedef struct adreno_freq_level{uint32_t khz,level;}adreno_freq_level;
+typedef struct adreno_legacy_opp{
+	const char*compatible,*property;
+	const adreno_freq_level*levels;
+	unsigned count;
+}adreno_legacy_opp;
 
 enum adreno_family{
 	ADRENO_3XX,ADRENO_5XX,
@@ -78,6 +85,7 @@ typedef struct adreno_info{
 	unsigned protect_count;
 	uint32_t ccu_cntl,blit_eco;
 	uint64_t iova_min,iova_max;
+	const adreno_legacy_opp*legacy_gx,*legacy_cx;
 	const char*firmware[ADRENO_FW_COUNT];
 	const adreno_backend*backend;
 	const adreno_binding_info*binding;

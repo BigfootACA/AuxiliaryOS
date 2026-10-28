@@ -5,6 +5,7 @@ extern const adreno_backend adreno_gen6_backend;
 
 static const adreno_binding_info gen6_binding={
 	.gmu="qcom,adreno-gmu",.downstream_gmu="qcom,gmu",
+	.legacy_gmu="qcom,gpu-gmu",.legacy_pdc_offset=0x80000U,.legacy_pdc_seq_offset=0x280000U,
 	.gpu_size=0x40000U,.gmu_size=0x30000U,.rscc_offset=0x23000U,.pdc=true,
 };
 
@@ -21,6 +22,7 @@ static const adreno_info catalog[]={
 		.protect=a630_protect,.protect_count=ARRAY_SIZE(a630_protect),
 		.ccu_cntl=0x10000000U,.blit_eco=BIT(24),
 		.iova_min=0x2000000U,.iova_max=UINT32_MAX,
+		.legacy_gx=&a630_gx_opp,.legacy_cx=&a630_cx_opp,
 		.firmware={[ADRENO_FW_GMU]="a630_gmu.bin",[ADRENO_FW_SQE]="a630_sqe.fw",
 			[ADRENO_FW_ZAP]="a630_zap.mdt"},
 		.backend=&adreno_gen6_backend,.binding=&gen6_binding,
@@ -33,6 +35,7 @@ static const adreno_info catalog[]={
 		.protect=a630_protect,.protect_count=ARRAY_SIZE(a630_protect),
 		.ccu_cntl=0x10000000U,.blit_eco=BIT(24),
 		.iova_min=0x2000000U,.iova_max=UINT32_MAX,
+		.legacy_gx=&a630_gx_opp,.legacy_cx=&a630_cx_opp,
 		.firmware={[ADRENO_FW_GMU]="a630_gmu.bin",[ADRENO_FW_SQE]="a630_sqe.fw",
 			[ADRENO_FW_ZAP]="a630_zap.mdt"},
 		.backend=&adreno_gen6_backend,.binding=&gen6_binding,

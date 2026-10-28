@@ -50,21 +50,33 @@ int adreno_dt_parse(of_node*node,adreno_dt_binding*out){
 		binding.gmu=args.node;
 	}else{
 		if(!binding.downstream)return ENOENT;
-		if((error=unique(node,layout->downstream_gmu,&binding.gmu)))return error;
+		error=unique(node,layout->downstream_gmu,&binding.gmu);
+		if(error==ENOENT&&layout->legacy_gmu)error=unique(node,layout->legacy_gmu,&binding.gmu);
+		if(error)return error;
 	}
+	binding.legacy=layout->legacy_gmu&&of_is_compatible(&binding.gmu,layout->legacy_gmu);
 	if(!of_is_enabled(&binding.gmu)||
-		(!of_is_compatible(&binding.gmu,layout->downstream_gmu)&&
+		(!binding.legacy&&!of_is_compatible(&binding.gmu,layout->downstream_gmu)&&
 		!of_is_compatible(&binding.gmu,layout->gmu)))return ENODEV;
 	if((error=region(node,"kgsl_3d0_reg_memory",&binding.gpu_regs))||
-		(error=region(&binding.gmu,"gmu",&binding.gmu_regs)))return error;
+		(error=region(&binding.gmu,binding.legacy?"kgsl_gmu_reg":"gmu",&binding.gmu_regs)))return error;
 	if(binding.gpu_regs.size<layout->gpu_size||binding.gmu_regs.size<layout->gmu_size)return ERANGE;
 	if(binding.downstream&&layout->downstream_rscc){
 		if((error=region(node,"rscc",&binding.rscc)))return error;
 	}else{
 		binding.rscc=(adreno_dt_region){binding.gmu_regs.address+layout->rscc_offset,0x1000U};
 	}
-	if(layout->pdc&&((error=region(&binding.gmu,"gmu_pdc",&binding.pdc))||
-		(error=region(&binding.gmu,"gmu_pdc_seq",&binding.pdc_seq))))return error;
+	if(layout->pdc){
+		if(binding.legacy){
+			adreno_dt_region combined;
+			if((error=region(&binding.gmu,"kgsl_gmu_pdc_reg",&combined)))return error;
+			if(combined.size<0x10000U||layout->legacy_pdc_offset>combined.size-0x10000U||
+				layout->legacy_pdc_seq_offset>combined.size-0x10000U)return ERANGE;
+			binding.pdc=(adreno_dt_region){combined.address+layout->legacy_pdc_offset,0x10000U};
+			binding.pdc_seq=(adreno_dt_region){combined.address+layout->legacy_pdc_seq_offset,0x10000U};
+		}else if((error=region(&binding.gmu,"gmu_pdc",&binding.pdc))||
+			(error=region(&binding.gmu,"gmu_pdc_seq",&binding.pdc_seq)))return error;
+	}
 	if(binding.rscc.size<0x1000U||binding.rscc.address<binding.gpu_regs.address||
 		binding.rscc.address-binding.gpu_regs.address>UINT32_MAX||
 		binding.gmu_regs.address<binding.gpu_regs.address||
@@ -108,6 +120,107 @@ int adreno_dt_gmu_check(of_node*node){
 	if(error)return error;
 	if((error=adreno_dt_parse(&gpu,&binding)))return error;
 	return binding.gmu.node==node->node?0:ENODEV;
+}
+
+int adreno_dt_gmu_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsigned*count){
+	if(!dev||!nodes||!count||!capacity)return EINVAL;
+	*count=0;
+	if(of_read_bool(&dev->of,"iommus"))nodes[0]=dev->of;
+	else{
+		fdt tree=of_node_get_fdt(&dev->of);
+		if(!tree||!of_is_compatible(&dev->of,"qcom,gpu-gmu"))return ENOENT;
+		int child=fdt_subnode_offset(tree,dev->of.node,"gmu_kernel");
+		if(child<0)return ENOENT;
+		nodes[0]=(of_node){.fdt=dev->of.fdt,.node=child};
+		if(!of_is_enabled(&nodes[0])||!of_is_compatible(&nodes[0],"qcom,smmu-gmu-kernel-cb")||
+			!of_read_bool(&nodes[0],"iommus"))return EINVAL;
+	}
+	*count=1;
+	return 0;
+}
+
+int adreno_dt_legacy_zap(of_node*node,of_node*out){
+	fdt tree;
+	int found=-1;
+	if(!node||!out||!(tree=of_node_get_fdt(node)))return EINVAL;
+	for(int child=fdt_node_offset_by_compatible(tree,-1,"qcom,pil-tz-generic");child>=0;
+		child=fdt_node_offset_by_compatible(tree,child,"qcom,pil-tz-generic")){
+		of_node entry={.fdt=node->fdt,.node=child};
+		uint32_t id;
+		if(!of_is_enabled(&entry)||of_read_u32(&entry,"qcom,pas-id",&id)||id!=13U)continue;
+		if(found>=0)return EEXIST;
+		found=child;
+	}
+	if(found<0)return ENOENT;
+	*out=(of_node){.fdt=node->fdt,.node=found};
+	return 0;
+}
+
+int adreno_dt_legacy_bus(of_node*node,uint32_t*master,uint32_t*slave){
+	uint32_t paths,cases,source,destination;
+	if(!node||!master||!slave)return EINVAL;
+	int cells=of_count_u32(node,"qcom,msm-bus,vectors-KBps");
+	if(of_read_u32(node,"qcom,msm-bus,num-paths",&paths)||paths!=1U||
+		of_read_u32(node,"qcom,msm-bus,num-cases",&cases)||!cases||
+		cells<=0||cells%4||(uint32_t)cells/4U!=cases)return EINVAL;
+	for(int i=0;i<cells;i+=4){
+		if(of_read_u32_index(node,"qcom,msm-bus,vectors-KBps",i,&source)||
+			of_read_u32_index(node,"qcom,msm-bus,vectors-KBps",i+1,&destination))return EINVAL;
+		if(i&&(source!=*master||destination!=*slave))return EINVAL;
+		*master=source,*slave=destination;
+	}
+	return 0;
+}
+
+int adreno_dt_legacy_levels(of_node*node,bool gx,const adreno_legacy_opp*opp,
+	adreno_dt_level*levels,unsigned capacity,unsigned*count){
+	of_phandle_args args;
+	of_node table;
+	fdt tree;
+	uint32_t master,slave;
+	unsigned matches=0;
+	int parent,child;
+	if(!node||!opp||!opp->compatible||!opp->property||!opp->levels||!opp->count||
+		!levels||!capacity||!count||!(tree=of_node_get_fdt(node)))return EINVAL;
+	*count=0;
+	for(int clock=fdt_node_offset_by_compatible(tree,-1,opp->compatible);clock>=0;
+		clock=fdt_node_offset_by_compatible(tree,clock,opp->compatible)){
+		of_node provider={.fdt=node->fdt,.node=clock};
+		if(!of_is_enabled(&provider)||!of_read_bool(&provider,opp->property))continue;
+		if(of_parse_phandle_with_fixed_args(&provider,opp->property,0,0,&args))return EINVAL;
+		if(args.node.node==node->node)matches++;
+	}
+	if(matches!=1U)return matches?EEXIST:ENOENT;
+	parent=fdt_subnode_offset(tree,node->node,gx?"qcom,gpu-pwrlevels":"qcom,gmu-pwrlevels");
+	if(parent<0)return ENOENT;
+	table=(of_node){.fdt=node->fdt,.node=parent};
+	if(!of_is_enabled(&table))return ENODEV;
+	if(gx&&adreno_dt_legacy_bus(node,&master,&slave))return EINVAL;
+	fdt_for_each_subnode(child,tree,parent){
+		of_node entry={.fdt=node->fdt,.node=child};
+		adreno_dt_level value={0};
+		uint32_t hz,index;
+		if(!of_is_enabled(&entry))continue;
+		if(of_read_u32(&entry,gx?"qcom,gpu-freq":"qcom,gmu-freq",&hz))return EINVAL;
+		if(!hz)continue;
+		if(hz%1000U)return EINVAL;
+		value.khz=hz/1000U;
+		for(index=0;index<opp->count;index++)if(value.khz<=opp->levels[index].khz)break;
+		if(index==opp->count)return ERANGE;
+		value.level=opp->levels[index].level;
+		if(gx){
+			int cells=of_count_u32(node,"qcom,msm-bus,vectors-KBps");
+			if(of_read_u32(&entry,"qcom,bus-freq",&index)||index>=(unsigned)cells/4U||
+				of_read_u32_index(node,"qcom,msm-bus,vectors-KBps",index*4U+3U,&value.bandwidth))return EINVAL;
+		}
+		if(*count>=capacity)return E2BIG;
+		levels[(*count)++]=value;
+	}
+	for(unsigned i=0;i<*count;i++)for(unsigned j=i+1;j<*count;j++)if(levels[j].khz<levels[i].khz){
+		adreno_dt_level swap=levels[i];levels[i]=levels[j],levels[j]=swap;
+	}
+	for(unsigned i=1;i<*count;i++)if(levels[i-1].khz==levels[i].khz)return EINVAL;
+	return *count?0:EINVAL;
 }
 
 static int power_bin(of_node*gpu,uint32_t speed,uint32_t soc,of_node*out){
