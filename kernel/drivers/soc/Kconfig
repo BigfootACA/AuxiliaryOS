@@ -83,6 +83,10 @@ config ARM_SMMU_V3
 	bool "ARM SMMU v3"
 	depends on ARM || ARM64
 	default y if FULL || QEMU
+config QCOM_IOMMU
+	bool "Qualcomm legacy IOMMU"
+	select QCOM_SOC
+	default y if FULL
 config IOMMU_ROCKCHIP
 	bool "Rockchip IOMMU"
 	default y if FULL
