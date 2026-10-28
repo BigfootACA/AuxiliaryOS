@@ -138,6 +138,8 @@ extern void*vmap_phys_zero(size_t len,mem_type type,memory_map_flags flags);
 #endif
 extern uintn_t mm_phys_to_virt(uintn_t phys);
 extern uintn_t mm_virt_to_phys(uintn_t virt);
+/* True when a range is mapped as Normal memory, so SIMD and memcpy are safe. */
+extern bool mm_virt_is_normal(const void*address,size_t size);
 #define HAVE_mm_phys_to_virt
 #define HAVE_mm_virt_to_phys
 #endif

@@ -401,19 +401,26 @@ int mm_add_phy_mem(memory_map*item){
 int mm_add_device_mem_locked(device*dev,device_mem*mem){
 	int r;
 	memory_map item;
+	mem_type type=MEM_MMIO;
+	uint32_t flags=MEM_FLAG_RW;
+	if(dev->driver->features.write_combine){
+		/* A framebuffer is reserved Normal-NC memory, not a device window. */
+		type=MEM_RESERVED;
+		flags|=MEM_FLAG_UNCACHED;
+	}
 	/*
 	 * The physical map is keyed by physical addresses, so look it up with
 	 * mem->real. mem->base is the virtual alias device_add_mem() installed.
 	 */
 	if(
 		mm_lookup_phy_map_item(&item,mem->real)&&
-		(item.type==MEM_MMIO)&&
+		(item.type==type)&&
 		(mem->real+mem->length<=item.base+item.size)
 	)RET(EEXIST);
 	r=mm_add_phy_mem_simple(
-		dev->id,MEM_MMIO,
+		dev->id,type,
 		mem->real,mem->length,
-		MEM_FLAG_RW
+		flags
 	);
 	log_verbose(
 		"reserve mmio device %s "

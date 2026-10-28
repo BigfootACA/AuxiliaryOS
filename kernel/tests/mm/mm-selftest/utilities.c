@@ -178,6 +178,14 @@ void test_phy_map_normalize(void){
 	n=run_norm(e,2,"two equal claims stay normal");
 	check(n==2,"two equal claims split at their boundary");
 	check(strcmp(e[1].name,"second")==0&&e[1].base==0x2000,"the later of two equal claims wins the overlap");
+	/* A framebuffer reservation must replace an earlier device-window claim. */
+	mkent(&e[0],"fb-window",MEM_MMIO,0x8000,0x4000,rw);
+	mkent(&e[1],"fb-reserved",MEM_RESERVED,0x8000,0x4000,rw);
+	n=run_norm(e,2,"a framebuffer reservation replaces an MMIO claim");
+	check(
+		n==1&&e[0].type==MEM_RESERVED,
+		"reserved framebuffer memory stays Normal-NC"
+	);
 
 	// ---- degenerate input
 	mkent(&e[0],"a",MEM_AVAILABLE,0x1000,0,rw);

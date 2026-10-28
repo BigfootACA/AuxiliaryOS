@@ -351,6 +351,7 @@ static display_driver simplefb_driver={
 		.of        = simplefb_of_match,
 		.features  = {
 			.mmio = true,
+			.write_combine = true,
 			.early = true,
 			.console = true,
 			.translatable = true,

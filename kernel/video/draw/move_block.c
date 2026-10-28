@@ -11,6 +11,7 @@
 #include<limits.h>
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
+#include<kernel/video/pixel-ops.h>
 #include<kernel/video/screen.h>
 
 #define MOVE_BLOCK_LOCK_ROWS 16U
@@ -89,7 +90,7 @@ int screen_move_block(screen*scr,area*input_src,area*input_dest){
 				goto done;
 			}
 		}
-		memmove((uint8_t*)scr->buffer+doff,(uint8_t*)scr->buffer+soff,line);
+		pixel_move((uint8_t*)scr->buffer+doff,(uint8_t*)scr->buffer+soff,line);
 	}
 	dirty=(area){dest.s,{dest.s.x+copy_width,dest.s.y+copy_height}};
 	r=screen_mark_dirty_locked(scr,&dirty);

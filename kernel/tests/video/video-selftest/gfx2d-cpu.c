@@ -4,6 +4,9 @@
 #include<kernel/video/pixel-ops.h>
 #include<kernel/video/bootlogo.h>
 #include<kernel/time/timer.h>
+#include<kernel/mm/fault.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/page.h>
 #include"../../../video/bootlogo/bootlogo-private.h"
 
 static void test_pixel_rows(void){
@@ -81,12 +84,88 @@ static void test_bootlogo_mask(void){
 	check(!r&&covered&&same,"boot logo alpha masks match opaque composed pixels");
 }
 
+static bool device_bytes_equal(
+	const volatile uint8_t*at,const uint8_t*expected,size_t size
+){
+	for(size_t i=0;i<size;i++)if(at[i]!=expected[i]){
+		log_error(
+			"pixel device mismatch at %zu: got %02x expected %02x",
+			i,at[i],expected[i]
+		);
+		return false;
+	}
+	return true;
+}
+
+static void test_pixel_device_mapping(void){
+	page*p=alloc_page();
+	uint8_t source[512],reference[512];
+	memory_map_flags device={.num=MEM_FLAG_RW};
+	memory_map_flags framebuffer={.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED};
+	uint8_t*mapped=NULL,*normal=NULL;
+	bool copied=false,moved=false,filled32=true,filled16=true;
+	bool blended=true,normal_ok=false;
+	if(!p){
+		check(false,"pixel device test allocates a page");
+		return;
+	}
+	for(size_t i=0;i<sizeof(source);i++)source[i]=(uint8_t)(i*37U+11U);
+	if((mapped=vmap_phys(page_to_phys(p),PAGE_SIZE,MEM_MMIO,device))){
+		check(
+			!mm_virt_is_normal(mapped,PAGE_SIZE),
+			"an MMIO alias is not Normal memory"
+		);
+		pixel_copy(mapped+1,source+3,257);
+		copied=device_bytes_equal(mapped+1,source+3,257);
+		memcpy(reference,source,sizeof(reference));
+		memmove(reference+101,reference+99,64);
+		pixel_copy(mapped+256,source,sizeof(source));
+		pixel_move(mapped+357,mapped+355,64);
+		moved=device_bytes_equal(mapped+357,reference+101,64);
+		memset(reference,0,sizeof(reference));
+		pixel_fill32_c(reference,0x5317a9c3,4);
+		pixel_fill32(mapped+305,0x5317a9c3,4);
+		filled32=device_bytes_equal(mapped+305,reference,16);
+		memset(reference,0,sizeof(reference));
+		pixel_fill16_c(reference,0xa9c3,8);
+		pixel_fill16(mapped+513,0xa9c3,8);
+		filled16=device_bytes_equal(mapped+513,reference,16);
+		for(size_t i=0;i<sizeof(reference);i++)
+			reference[i]=(uint8_t)(i*19U);
+		pixel_copy(mapped+600,reference,sizeof(reference));
+		pixel_blend32_c(reference+1,source+2,40,2,true,173);
+		pixel_blend32(mapped+601,source+2,40,2,true,173);
+		blended=device_bytes_equal(mapped+601,reference+1,160);
+		vfree(mapped);
+	}
+	if((normal=vmap_phys(page_to_phys(p),PAGE_SIZE,MEM_RESERVED,framebuffer))){
+		memset(reference,0,sizeof(reference));
+		pixel_copy(normal+1,source+3,257);
+		normal_ok=mm_virt_is_normal(normal,PAGE_SIZE)&&
+			device_bytes_equal(normal+1,source+3,257);
+		vfree(normal);
+	}
+	free_page(p);
+	check(copied,"unaligned copy through an MMIO alias uses safe accesses");
+	check(moved,"overlapping moves through an MMIO alias use safe accesses");
+	check(
+		filled32&&filled16,
+		"pixel fills through an MMIO alias use safe accesses"
+	);
+	check(blended,"pixel blending through an MMIO alias uses safe accesses");
+	check(
+		normal_ok,
+		"a write-combined firmware framebuffer accepts unaligned copies"
+	);
+}
+
 void test_gfx2d_cpu(void){
 	const color_format formats[]={FORMAT_ARGB8888,FORMAT_ABGR8888,
 		FORMAT_BGRA8888,FORMAT_RGBA8888,FORMAT_RGB565,FORMAT_ARGB2101010};
 	bool same=true;
 	test_pixel_rows();
 	test_bootlogo_mask();
+	test_pixel_device_mapping();
 	for(size_t f=0;f<ARRAY_SIZE(formats)&&same;f++){
 		gfx_bo*src=NULL,*dst=NULL,*ref=NULL;
 		size_t bytes=color_format_bytes(formats[f]),stride=67*bytes+7;

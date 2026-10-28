@@ -77,6 +77,7 @@ static display_driver efifb_driver={
 		.data_size = sizeof(efifb_device),
 		.features  = {
 			.mmio = true,
+			.write_combine = true,
 			.early = true,
 			.console = true,
 			.translatable = true,

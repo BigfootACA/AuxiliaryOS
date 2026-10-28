@@ -84,7 +84,14 @@ device_mem*device_mem_add_locked(device*dev,uintptr_t base,uintn_t length){
 	}
 	if(mem->real==mem->base||mem->base<VIRT_MEMORY_START){
 		memory_map_flags flags={.num=MEM_FLAG_RW};
-		uintn_t virt=mm_map_kernel_phy_mem(mem->base,mem->length,MEM_MMIO,flags);
+		mem_type type=MEM_MMIO;
+		if(dev->driver->features.write_combine){
+			/* A framebuffer is reserved Normal-NC memory, not a
+			 * device window. */
+			type=MEM_RESERVED;
+			flags.num|=MEM_FLAG_UNCACHED;
+		}
+		uintn_t virt=mm_map_kernel_phy_mem(mem->base,mem->length,type,flags);
 		/* The first linear page is the kernel's null-address guard. */
 		if(unlikely(
 			virt==0||

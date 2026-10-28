@@ -77,3 +77,9 @@ uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_f
 	if(unlikely(virt==0))return 0;
 	return virt_off+virt;
 }
+
+weak_func bool mm_virt_is_normal(const void*address,size_t size){
+	(void)address;
+	(void)size;
+	return true;
+}

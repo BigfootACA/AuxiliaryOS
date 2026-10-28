@@ -71,12 +71,18 @@ void device_retranslate_locked(device*dev){
 	if(likely((mem=dev->res)))do{
 		uint64_t phys=0,virt;
 		bool identity;
+		mem_type type=MEM_MMIO;
+		flags.num=MEM_FLAG_RW;
+		if(dev->driver->features.write_combine){
+			type=MEM_RESERVED;
+			flags.num|=MEM_FLAG_UNCACHED;
+		}
 		int r=bus_call_translate_locked(bus,mem->real,&phys);
 		if(unlikely(r!=0))continue;
 		identity=phys==mem->real&&mem->real<=UINTN_MAX-VIRT_MEMORY_START&&
 			mem->base==VIRT_MEMORY_START+(uintn_t)mem->real;
 		if(identity)continue;
-		virt=mm_map_kernel_phy_mem(phys,mem->length,MEM_MMIO,flags);
+		virt=mm_map_kernel_phy_mem(phys,mem->length,type,flags);
 		if(unlikely(virt==0)){
 			dev_err(dev,"remap device memory 0x%"FMT_H64" failed: %s",mem->real,strerr);
 			continue;

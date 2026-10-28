@@ -6,6 +6,7 @@
 #include"display-core.h"
 #include"endpoint-private.h"
 #include<kernel/time/timer.h>
+#include<kernel/video/pixel-ops.h>
 
 typedef struct display_layer_snapshot{
 	display_layer*layer;
@@ -746,8 +747,8 @@ static int display_overlay_copy(
 			uint8_t*screen_row=(uint8_t*)scr->buffer+
 				(rect->s.y+row)*scr->stride+rect->s.x*bytes;
 			uint8_t*pack_row=(uint8_t*)packed+row*packed_stride;
-			if(to_screen)memcpy(screen_row,pack_row,width*bytes);
-			else memcpy(pack_row,screen_row,width*bytes);
+			if(to_screen)pixel_copy(screen_row,pack_row,width*bytes);
+			else pixel_copy(pack_row,screen_row,width*bytes);
 		}
 	}
 	spinlock_unlock_irqrestore(&scr->lock,flags);

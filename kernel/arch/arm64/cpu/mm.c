@@ -65,6 +65,30 @@ uintn_t mm_virt_to_phys(uintn_t virt){
 	return UINTN_MAX;
 }
 
+bool mm_virt_is_normal(const void*address,size_t size){
+	uintn_t virt=(uintn_t)address;
+	if(unlikely(!address||!size||virt>UINTN_MAX-size))return false;
+	if(!arm_is_enabled_mmu())return true;
+	while(size){
+		uint8_t level=0;
+		table_desc*desc=mmu_lookup_map(virt,&level);
+		if(unlikely(!desc||!desc->valid))return false;
+		if(desc->type==TABLE_DESC_TABLE&&level<3)return false;
+		switch(desc->block.mair_index){
+			case MAIR_INDEX_DEFAULT:
+			case MAIR_INDEX_NON_CACHE:
+			case MAIR_INDEX_WRITE_THROUGH:
+			case MAIR_INDEX_WRITE_BACK:break;
+			default:return false;
+		}
+		size_t block=MMU_BLOCK_SIZE(level);
+		size_t span=block-(virt&(block-1));
+		if(span>size)span=size;
+		virt+=span,size-=span;
+	}
+	return true;
+}
+
 void arch_mmu_activate(mmu_table*root){
 	ttbr_data ttbr={.value=0};
 	tcr_data tcr;

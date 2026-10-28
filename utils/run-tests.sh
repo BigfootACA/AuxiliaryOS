@@ -564,6 +564,11 @@ expect_in "ramfb" "$LOGDIR/ramfb.log" \
 	'registered /dev/fb0 \(800x600, 32 bpp\)' \
 	'the RAM framebuffer received a Linux framebuffer device'
 
+run_case "video-memory" 1 yes "loglevel=6 driver_selftest=video kernel_only_test"
+expect_in "video-memory" "$LOGDIR/video-memory.log" \
+	'video self test done: [1-9][0-9]* passed, 0 failed' \
+	'MMIO and Normal-NC framebuffer pixel paths pass'
+
 # Build an exponential 32-process tree, dirty private pages in every process,
 # release them on four CPUs together, and require every descendant to be reaped.
 run_case "fork-stress" 4 yes "loglevel=6 fork_stress_test"

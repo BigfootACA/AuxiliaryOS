@@ -87,6 +87,9 @@ union driver_feature{
 		/* The driver sequences its own runtime power-domain references. */
 		bool manual_power:1;
 		bool private_iommu:1;
+		/* Resources are normal memory with write-combining, such as a
+		 * firmware framebuffer. */
+		bool write_combine:1;
 		#endif
 	};
 };
