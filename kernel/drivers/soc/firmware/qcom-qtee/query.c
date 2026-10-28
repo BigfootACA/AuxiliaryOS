@@ -67,7 +67,7 @@ static int native_free(void*data,qcom_qtee_buffer*buffer){
 		log_info("phase=%s unshare_r=%d",buffer==&native->session.in?"in-free":"out-free",r);
 		if(r)return r;
 	}
-	memset(buffer->data,0,buffer->size);
+	crypto_memzero(buffer->data,buffer->size);
 	dma_free_coherent(native->scm->dev,buffer->size,buffer->data,buffer->address);
 	*buffer=(qcom_qtee_buffer){0};
 	return 0;
@@ -102,7 +102,8 @@ static const qcom_qtee_ram_ops ram_ops={.alloc=native_alloc_size,.free=native_fr
 static void qcom_qtee_query_init(void){
 	qcom_qtee_native*native;
 	uint32_t qtee_version,app_id;
-	bool gate=!strcmp(query,"keymint-ro-chars");
+	bool decrypt=!strcmp(query,"keymint-ro-decrypt");
+	bool gate=decrypt||!strcmp(query,"keymint-ro-chars");
 	bool app_query=gate||!strcmp(query,"keymint-ro-open");
 	int r,cleanup;
 	if(!query[0])return;
@@ -112,7 +113,7 @@ static void qcom_qtee_query_init(void){
 	}
 	native=zalloc(sizeof(*native));
 	if(!native){log_error("query allocation failed");return;}
-	if(gate&&(r=qcom_keymint_read_input(&native->keymint))!=0){
+	if(gate&&(r=qcom_keymint_read_input(&native->keymint,decrypt))!=0){
 		log_error("metadata input stopped: %s; no TEE query issued",strerror(r));
 		free(native);
 		return;

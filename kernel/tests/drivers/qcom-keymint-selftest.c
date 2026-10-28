@@ -73,11 +73,11 @@ static void input(qcom_keymint_input*in){
 }
 
 static int qcom_keymint_selftest(void){
-	qcom_keymint_input in;
-	qcom_keymint_policy policy;
+	static qcom_keymint_input in;
+	static qcom_keymint_policy policy;
 	qcom_qtee_session session;
 	keymint_mock mock={.session=&session};
-	uint8_t wire[QCOM_KEYMINT_LIMIT+1],copy[QCOM_KEYMINT_LIMIT];
+	static uint8_t wire[QCOM_KEYMINT_LIMIT+1],copy[QCOM_KEYMINT_LIMIT];
 	size_t used=0;
 	int32_t status=0;
 	unsigned passed=0,failed=0;
