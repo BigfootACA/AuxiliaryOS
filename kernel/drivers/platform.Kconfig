@@ -119,6 +119,14 @@ config WATCHDOG_QCOM
 	bool "Qualcomm and Gunyah watchdogs"
 	depends on ARM || ARM64 || RISCV
 	default y if FULL
+config WATCHDOG_SBSA
+	bool "ARM SBSA generic watchdog"
+	depends on ARM64
+	default y if FULL
+	help
+	  Support the ARM SBSA generic watchdog's control and refresh
+	  frames. The first-stage timeout is reported through the
+	  pretimeout worker, while the second stage resets the system.
 config WATCHDOG_BCM2835
 	bool "Broadcom watchdog"
 	default y if FULL
