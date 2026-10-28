@@ -79,5 +79,7 @@ extern const lpi_variant qcom_lpass_lpi_sm8250_variant;
 extern const lpi_variant qcom_lpass_lpi_sm8450_variant;
 extern const lpi_variant qcom_lpass_lpi_sm8550_variant;
 extern const lpi_variant qcom_lpass_lpi_sm8650_variant;
+extern const lpi_variant sc7280_variant;
+extern const lpi_variant sc8280xp_variant;
 
 #endif

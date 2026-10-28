@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../drivers/connections/pinctrl/qcom/qcom-msm/msm-pinctrl-private.h"
+#undef PINCTRL_PIN
+#include"../../drivers/connections/pinctrl/qcom/qcom-lpass-lpi-data.h"
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
@@ -8,6 +10,8 @@
 #include<kernel/mm/memory.h>
 #include<limits.h>
 #include<string.h>
+
+extern int qcom_lpi_fixture(fdt tree,int node,of_match*match);
 
 static const char*function_name(const struct msm_pinctrl_soc_data*soc,unsigned function){
 	return function<soc->nfunctions?soc->functions[function].name:NULL;
@@ -46,9 +50,22 @@ static const struct msm_gpio_wakeirq_map*wake_map(const struct msm_pinctrl_soc_d
 	return NULL;
 }
 
+static bool fixture_known_upstream_state(const struct msm_pinctrl_soc_data*soc,of_node*node){
+	const char*name=fdt_get_name(of_node_get_fdt(node),node->node,NULL);
+	/*
+	 * Mainline maps qup2_se0_l2_mira only on gpio58, but applies it to
+	 * gpio56-58 in this state. Linux cannot mux that state either.
+	 */
+	return soc==&qcom_sm8550_pinctrl&&name&&!strcmp(name,"qup-spi8-data-clk-state");
+}
+
 static int fixture_states(msm_pinctrl*p,of_node*node,unsigned*states){
 	fdt tree=of_node_get_fdt(node);
 	if(fdt_getprop(tree,node->node,"pins",NULL)||fdt_getprop(tree,node->node,"groups",NULL)){
+		if(fixture_known_upstream_state(p->soc,node)){
+			log_info("TLMM fixture skips inconsistent upstream state %s",fdt_get_name(tree,node->node,NULL));
+			return 0;
+		}
 		int r=msm_apply_dt_leaf(p,node);
 		if(r){
 			log_error("TLMM fixture %s: %s: %d",p->dev->id,fdt_get_name(tree,node->node,NULL),r);
@@ -96,6 +113,7 @@ static int fixture_controller(fdt tree,int node,of_match*match,unsigned*states){
 	if((r=msm_build_derived_functions(p)))goto done;
 	r=fixture_states(p,&dev.of,states);
 done:
+	if(r)log_error("TLMM fixture %s: %d",fdt_get_name(tree,node,NULL),r);
 	if(p->derived_functions){
 		for(unsigned i=0;i<p->soc->nfunctions;i++)
 			if(p->derived_functions[i].flags&PINFUNCTION_FLAG_DERIVED)
@@ -127,15 +145,21 @@ static int fixture_external(void){
 			const char*compatible=fdt_stringlist_get(tree,node,"compatible",i,&length);
 			of_match*match=NULL;
 			const driver*drv=driver_find_by_compatible(compatible,length,&match);
-			if(!drv||strcmp(drv->id,"qcom-msm-pinctrl"))continue;
+			if(!drv)continue;
+			if(strcmp(drv->id,"qcom-msm-pinctrl")&&strcmp(drv->id,"qcom-lpass-lpi-pinctrl"))continue;
 			if(!match||!match->data){r=ENODEV;goto done;}
-			if((r=fixture_controller(tree,node,match,&states)))goto done;
+			if(!strcmp(drv->id,"qcom-msm-pinctrl"))r=fixture_controller(tree,node,match,&states);
+			else r=qcom_lpi_fixture(tree,node,match);
+			if(r){
+				log_error("external DT %s: %d",compatible,r);
+				goto done;
+			}
 			controllers++;
 			break;
 		}
 	}
 	if(!controllers)r=ENODEV;
-	log_info("TLMM external DT: %u controllers, %u states applied, result %d",controllers,states,r);
+	log_info("Qualcomm pinctrl external DT: %u controllers, %u states applied, result %d",controllers,states,r);
 done:
 	mm_mem_free(data);
 	return r;
@@ -190,6 +214,10 @@ static int qcom_pinctrl_selftest(void){
 	check(qcom_mahua_pinctrl.pins==qcom_glymur_pinctrl.pins&&qcom_mahua_pinctrl.groups==qcom_glymur_pinctrl.groups,"share Mahua TLMM pin data");
 	check(wake_map(&qcom_glymur_pinctrl,143)&&!wake_map(&qcom_mahua_pinctrl,143)&&wake_map(&qcom_mahua_pinctrl,155),"separate Glymur and Mahua wake maps");
 	check(strcmp(qcom_glymur_pinctrl.pins[250].name,"UFS_RESET")==0&&strcmp(qcom_glymur_pinctrl.pins[253].name,"SDC2_DATA")==0,"name Glymur special pins");
+	check(qcom_lpass_lpi_milos_variant.num_pins==23&&qcom_lpass_lpi_milos_variant.num_groups==23,"describe Milos LPI pins and groups");
+	check(qcom_lpass_lpi_milos_variant.num_functions>0&&qcom_lpass_lpi_milos_variant.functions[0].name,"describe Milos LPI functions");
+	check(sc7280_variant.num_pins==15&&sc7280_variant.num_groups==15,"describe SC7280 LPI pins and groups");
+	check(sc8280xp_variant.num_pins==19&&sc8280xp_variant.num_groups==19,"describe SC8280XP LPI pins and groups");
 	check(gpio_layout_valid(&qcom_sm8550_pinctrl,5),"describe SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl,5),"describe downstream SM8550 GPIO output and IRQ fields");
 	check(gpio_layout_valid(&qcom_sm8550_downstream_pinctrl_v2,5),"describe v2 downstream SM8550 GPIO output and IRQ fields");

@@ -40,7 +40,8 @@ for soc in "$@";do
 		-no-reboot -device virtio-rng-pci -kernel "$build/kernel.kern" \
 		-initrd "$work/$soc-initramfs.cpio" -append "$cmdline" \
 		>"$work/$soc.log" 2>&1||status=$?
-	if [ "$status" != 0 ]||! grep -Eq 'TLMM external DT: [1-9][0-9]* controllers, [0-9]+ states applied, result 0' "$work/$soc.log"||
+	if [ "$status" != 0 ]||! grep -Eq 'external DT:.*result 0' "$work/$soc.log"||
+		grep -Eq 'external DT:.*result [1-9-]' "$work/$soc.log"||
 		! grep -Eq 'Qualcomm pinctrl self test: [0-9]+ passed, 0 failed' "$work/$soc.log";then
 		tail -60 "$work/$soc.log"
 		exit 1
