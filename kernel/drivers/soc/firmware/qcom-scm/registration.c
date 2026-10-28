@@ -26,6 +26,7 @@
 #include<kernel/core/cmdline.h>
 #include<smccc.h>
 #include<kernel/soc/watchdog.h>
+#include"tzmem.h"
 
 static bool qcom_scm_download_mode=true;
 
@@ -128,6 +129,8 @@ static int qcom_scm_cleanup(qcom_scm_state*scm,bool preserve_on_error){
 	int first_error=0,r;
 	(void)preserve_on_error;
 	qcom_scm_state_quiesce(scm);
+	r=qcom_scm_release_tzmem_pool(scm);
+	if(r)return r;
 	r=qcom_scm_release_ext_pool(scm);
 	if(r)return r;
 	if(scm->reboot_registered){
@@ -169,6 +172,7 @@ static int qcom_scm_probe(device*dev){
 	scm->ext_pool_dma=UINT64_MAX;
 	completion_init(&scm->idle,"qcom-scm-idle");
 	spinlock_init(&scm->ext_lock);
+	spinlock_init(&scm->tzmem_lock);
 	mutex_init(&scm->bw_lock,"qcom-scm-bw");
 	if((r=qcom_scm_state_publish(scm))!=0)return r;
 	tree=device_get_fdt(dev);
@@ -183,6 +187,7 @@ static int qcom_scm_probe(device*dev){
 	if(scm->clocks[0]&&(r=clk_set_rate(scm->clocks[0],INT_MAX))!=0)goto fail;
 	if((r=qcom_scm_probe_convention(scm))!=0)goto fail;
 	if((r=qcom_scm_setup_ext_pool(scm))!=0)goto fail;
+	if((r=qcom_scm_setup_tzmem_pool(scm))!=0)goto fail;
 	if((r=qcom_scm_find_dload_address(scm))!=0)goto fail;
 	if((r=qcom_scm_setup_waitq(scm))!=0)goto fail;
 	if(!fallback){

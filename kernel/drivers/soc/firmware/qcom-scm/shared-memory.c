@@ -100,23 +100,37 @@ int qcom_scm_shm_bridge_create(uint64_t pfn_and_ns_perm,uint64_t ipfn_and_s_perm
 	return r;
 }
 
-int qcom_scm_shm_bridge_create_region(uint64_t address,size_t size,uint64_t*handle){
-	qcom_scm_state*scm;
+int qcom_scm_shm_bridge_create_region_state(
+	qcom_scm_state*scm,uint64_t address,size_t size,uint64_t*handle,
+	bool*shared
+){
 	uint64_t pfn_and_ns_perm,ipfn_and_s_perm,size_and_flags,ns_vmids;
 	int r;
-	if(unlikely(!handle||!size||address>UINT64_MAX-(size-1U)||(address&(PAGE_SIZE-1U))||(size&(PAGE_SIZE-1U))))return EINVAL;
+	if(unlikely(!scm||!handle||!shared||!size||
+		address>UINT64_MAX-(size-1U)||(address&(PAGE_SIZE-1U))||
+		(size&(PAGE_SIZE-1U))))return EINVAL;
 	*handle=0;
-	if(unlikely(!(scm=qcom_scm_state_acquire(true))))return EPROBE_DEFER;
+	*shared=false;
 	if(!scm->shm_bridge_enabled){
-		r=0;
-		goto out;
+		return 0;
 	}
 	r=qcom_scm_shm_bridge_encode(address,size,scm->shm_bridge_vmid,
 		&pfn_and_ns_perm,&ipfn_and_s_perm,&size_and_flags,&ns_vmids);
 	if(!r)r=qcom_scm_shm_bridge_create_state(
 		scm,pfn_and_ns_perm,ipfn_and_s_perm,size_and_flags,ns_vmids,handle
 	);
-out:
+	if(!r)*shared=true;
+	return r;
+}
+
+int qcom_scm_shm_bridge_create_region(uint64_t address,size_t size,uint64_t*handle){
+	qcom_scm_state*scm;
+	bool shared;
+	int r;
+	if(unlikely(!handle||!size||address>UINT64_MAX-(size-1U)||
+		(address&(PAGE_SIZE-1U))||(size&(PAGE_SIZE-1U))))return EINVAL;
+	if(unlikely(!(scm=qcom_scm_state_acquire(true))))return EPROBE_DEFER;
+	r=qcom_scm_shm_bridge_create_region_state(scm,address,size,handle,&shared);
 	qcom_scm_state_release(scm);
 	return r;
 }

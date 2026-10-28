@@ -26,6 +26,7 @@
 #include<kernel/soc/clock.h>
 #include<kernel/soc/interconnect.h>
 #include<kernel/soc/reset.h>
+#include<kernel/soc/qcom/tzmem.h>
 #include"qcom-scm-call.h"
 
 #define QCOM_SCM_EXT_SLOT_SIZE             64U
@@ -42,17 +43,20 @@ typedef struct qcom_scm_state{
 	completion*waitq;
 	completion idle;
 	spinlock ext_lock;
+	spinlock tzmem_lock;
 	mutex bw_lock;
 	void*ext_pool;
 	dma_addr_t ext_pool_dma;
 	/* Firmware reads call buffers only during the synchronous SMC. */
 	device_dma_handoff handoff;
+	qcom_tzmem_pool*tzmem_pool;
 	uint64_t ext_slots;
 	uint64_t shm_handle;
 	unsigned waitq_count;
 	unsigned waitq_irq;
 	unsigned active_calls;
 	unsigned bw_users;
+	unsigned tzmem_external_pools;
 	uint32_t shm_bridge_vmid;
 	uint64_t dload_address;
 	reset_controller reset;
@@ -108,6 +112,10 @@ extern int qcom_scm_pas_auth_and_reset_state(qcom_scm_state*scm,uint32_t pas_id)
 extern int qcom_scm_shm_bridge_create_state(
 	qcom_scm_state*scm,uint64_t pfn_and_ns_perm,uint64_t ipfn_and_s_perm,
 	uint64_t size_and_flags,uint64_t ns_vmids,uint64_t*handle
+);
+extern int qcom_scm_shm_bridge_create_region_state(
+	qcom_scm_state*scm,uint64_t address,size_t size,uint64_t*handle,
+	bool*shared
 );
 extern int qcom_scm_shm_bridge_delete_state(qcom_scm_state*scm,uint64_t handle);
 extern int qcom_scm_shm_bridge_encode(

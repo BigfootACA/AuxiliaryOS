@@ -5,6 +5,7 @@
 
 #define TAG "qcom-scm"
 #include"scm-state.h"
+#include"tzmem.h"
 #include<assert.h>
 #include<errno.h>
 #include<limits.h>
@@ -92,6 +93,42 @@ void qcom_scm_state_resume(qcom_scm_state*scm){
 	scm->removing=false;
 	scm->ready=true;
 	spinlock_unlock_irqrestore(&qcom_scm_state_lock,flags);
+}
+
+int qcom_tzmem_state_register(qcom_scm_state*scm,qcom_tzmem_pool*pool,bool internal){
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!scm||!pool))return EINVAL;
+	flags=spinlock_lock_irqsave(&scm->tzmem_lock);
+	if(internal){
+		if(scm->tzmem_pool)r=EBUSY;
+		else scm->tzmem_pool=pool;
+	}else if(scm->tzmem_external_pools==UINT_MAX)r=EOVERFLOW;
+	else scm->tzmem_external_pools++;
+	spinlock_unlock_irqrestore(&scm->tzmem_lock,flags);
+	return r;
+}
+
+void qcom_tzmem_state_unregister(qcom_scm_state*scm,qcom_tzmem_pool*pool,bool internal){
+	uintn_t flags;
+	if(unlikely(!scm||!pool))return;
+	flags=spinlock_lock_irqsave(&scm->tzmem_lock);
+	if(internal){
+		if(scm->tzmem_pool==pool)scm->tzmem_pool=NULL;
+		else WARN_ON(true);
+	}else if(scm->tzmem_external_pools)scm->tzmem_external_pools--;
+	else WARN_ON(true);
+	spinlock_unlock_irqrestore(&scm->tzmem_lock,flags);
+}
+
+unsigned qcom_tzmem_state_external_count(qcom_scm_state*scm){
+	unsigned count;
+	uintn_t flags;
+	if(unlikely(!scm))return 0;
+	flags=spinlock_lock_irqsave(&scm->tzmem_lock);
+	count=scm->tzmem_external_pools;
+	spinlock_unlock_irqrestore(&scm->tzmem_lock,flags);
+	return count;
 }
 
 int qcom_scm_ext_args_acquire(device*dev,void**cpu,dma_addr_t*dma){
