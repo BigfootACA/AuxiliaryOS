@@ -314,9 +314,19 @@ static int fixture_mutations(fdt tree,const qcom_icc_expected_fabric*expected,si
 	fdt mutant=copy;
 	for(int node=fdt_next_node(tree,0,&depth);node>=0;node=fdt_next_node(tree,node,&depth)){
 		int length;
+		of_node consumer={.fdt=&tree,.node=node};
+		of_phandle_args source,destination;
+		qcom_icc_provider_view*source_provider,*destination_provider;
 		if(!fdt_is_enabled(tree,node))continue;
 		const struct fdt_property*property=fdt_get_property(tree,node,"interconnects",&length);
 		if(!property||length<2*(int)sizeof(fdt32_t))continue;
+		if(of_parse_phandle_with_args(&consumer,"interconnects","#interconnect-cells",0,&source))
+			continue;
+		if(of_parse_phandle_with_args(&consumer,"interconnects","#interconnect-cells",1,&destination))
+			continue;
+		source_provider=fixture_provider(result,source.node.node);
+		destination_provider=fixture_provider(result,destination.node.node);
+		if(!source_provider||!destination_provider)continue;
 		fdt32_t*values=(fdt32_t*)(uintptr_t)property->data;
 		values=(fdt32_t*)(uintptr_t)fdt_get_property(mutant,node,"interconnects",NULL)->data;
 		values[1]=cpu_to_fdt32(0x7fffffffU);

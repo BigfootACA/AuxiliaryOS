@@ -63,9 +63,9 @@ static int qcom_icc_l3_selftest(void){
 
 	ram->regs[QCOM_L3_REG_ENABLE/sizeof(uint32_t)]=1;
 	l3_test_row(ram,QCOM_OSM_REG_FREQ_LUT,0,(1U<<30)|10U);
-	l3_test_row(ram,QCOM_OSM_REG_FREQ_LUT,1,(1U<<30)|20U);
-	l3_test_row(ram,QCOM_OSM_REG_FREQ_LUT,2,0);
-	l3_test_row(ram,QCOM_OSM_REG_FREQ_LUT,3,0);
+	l3_test_row(ram,QCOM_OSM_REG_FREQ_LUT,QCOM_OSM_LUT_ROW_SIZE,(1U<<30)|20U);
+	l3_test_row(ram,QCOM_OSM_REG_FREQ_LUT,2*QCOM_OSM_LUT_ROW_SIZE,0);
+	l3_test_row(ram,QCOM_OSM_REG_FREQ_LUT,3*QCOM_OSM_LUT_ROW_SIZE,0);
 	r=qcom_l3_lut_parse(lut,ARRAY_SIZE(lut),&states,L3_TEST_XO,L3_TEST_ALT,
 		l3_test_read,ram,QCOM_OSM_REG_FREQ_LUT,QCOM_OSM_LUT_ROW_SIZE);
 	check(r==0&&states==3,"RAM LUT did not stop at the duplicate row");
