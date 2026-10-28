@@ -21,6 +21,7 @@ typedef struct gh_device{
 	gh_rm_vm diagnostic_vm;
 	gh_host host;
 	of_node node;
+	of_node reported_peer;
 	irq_thread*rx_thread;
 }gh_device;
 
@@ -62,11 +63,17 @@ bool gh_rm_dt_same_irqs(of_node*node,of_node*bound){
 }
 
 static int probe_check(device*dev){
+	gh_device*data=dev?dev->data:NULL;
+	if(!data)return EINVAL;
 	int result=mutex_lock(&primary_lock);
 	if(result)return result;
 	if(primary&&gh_rm_dt_same_irqs(&dev->of,&primary->node)){
-		dev_info(dev,"duplicate RM IRQ pair already bound to %s; skipping %s",
-			fdt_get_name(of_node_get_fdt(&primary->node),primary->node.node,NULL),dev->id);
+		if(of_node_get_fdt(&data->reported_peer)!=of_node_get_fdt(&primary->node)||
+			data->reported_peer.node!=primary->node.node){
+			dev_info(dev,"duplicate RM IRQ pair already bound to %s; skipping %s",
+				fdt_get_name(of_node_get_fdt(&primary->node),primary->node.node,NULL),dev->id);
+			data->reported_peer=primary->node;
+		}
 		result=ENODEV;
 	}
 	mutex_unlock(&primary_lock);
