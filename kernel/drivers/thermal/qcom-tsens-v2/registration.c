@@ -29,20 +29,22 @@ static device_mem*tsens_named_resource(
 	return index>=0?tsens_nth_resource(dev,(unsigned)index):NULL;
 }
 
-static int tsens_downstream_sensor_count(qcom_tsens*tsens,uint32_t*sensors){
+static int tsens_downstream_sensor_mask(qcom_tsens*tsens,uint32_t*mask){
+	const qcom_tsens_layout*layout;
 	uint32_t enabled;
-	if(unlikely(!tsens||!sensors||tsens->srot_size<TSENS_SROT_CTRL+sizeof(uint32_t)))return EINVAL;
-	enabled=(mmio_read32(tsens->srot+TSENS_SROT_CTRL)>>TSENS_SROT_CTRL_SENSOR_EN_SHIFT)&0xffffU;
+	if(unlikely(!tsens||!mask||!(layout=tsens->variant->layout)||
+		   tsens->srot_size<layout->srot_ctrl+sizeof(uint32_t)))return EINVAL;
+	enabled=(mmio_read32(tsens->srot+layout->srot_ctrl)>>layout->sensor_enable_shift)&
+		layout->sensor_enable_mask;
 	if(!enabled)return ENODEV;
-	*sensors=32U-(uint32_t)__builtin_clz(enabled);
-	if(enabled!=((uint32_t)BIT(*sensors)-1U))return ENOTSUP;
+	*mask=enabled;
 	return 0;
 }
 
 static int tsens_probe(device*dev){
 	qcom_tsens*tsens;
 	const qcom_tsens_variant*variant;
-	uint32_t sensors;
+	uint32_t sensors=0,hw_mask;
 	bool legacy_srot=false;
 	int r;
 	if(unlikely(!dev||!(tsens=dev->data)||!dev->of.match||!(variant=dev->of.match->data)||!dev->res))
@@ -57,20 +59,32 @@ static int tsens_probe(device*dev){
 	tsens->srot=(uint8_t*)(uintptr_t)tsens->srot_res->base;
 	tsens->tm_size=tsens->tm_res->length;
 	tsens->srot_size=tsens->srot_res->length;
-	if(legacy_srot&&tsens->srot_size==sizeof(uint32_t))tsens->srot_size=TSENS_SROT_CTRL+sizeof(uint32_t);
+	if(legacy_srot&&tsens->srot_size==sizeof(uint32_t))
+		tsens->srot_size=tsens->variant->layout->srot_ctrl+sizeof(uint32_t);
+	hw_mask=tsens->variant->hw_mask;
 	r=of_read_u32(&dev->of,"#qcom,sensors",&sensors);
-	if(r&&legacy_srot&&r==-FDT_ERR_NOTFOUND)r=tsens_downstream_sensor_count(tsens,&sensors);
-	else if(r<0)r=r==-FDT_ERR_NOTFOUND?ENOENT:EINVAL;
-	if(r)return r;
-	if(!sensors||sensors>TSENS_MAX_SENSORS)return ERANGE;
+	if(r==0){
+		if(!sensors||sensors>TSENS_MAX_SENSORS)return ERANGE;
+	}else if(r==-FDT_ERR_NOTFOUND&&legacy_srot){
+		if((r=tsens_downstream_sensor_mask(tsens,&hw_mask))!=0)return r;
+		sensors=(uint32_t)__builtin_popcount(hw_mask);
+	}else return r==-FDT_ERR_NOTFOUND?ENOENT:EINVAL;
 	if(tsens->variant->sensors&&sensors!=tsens->variant->sensors)return EINVAL;
-	tsens->sensor_base=tsens->variant->sensor_base;
-	tsens->sensors=(uint8_t)sensors;
-	if(tsens->sensor_base+tsens->sensors>TSENS_MAX_SENSORS)return ERANGE;
-	for(unsigned id=tsens->sensor_base;id<tsens->sensor_base+tsens->sensors;id++)
-		tsens->sensor_mask|=(uint32_t)BIT(id);
+	if(!hw_mask){
+		if(tsens->variant->sensor_base+sensors>TSENS_MAX_SENSORS)return ERANGE;
+		hw_mask=((uint32_t)BIT(sensors)-1U)<<tsens->variant->sensor_base;
+	}
+	if(hw_mask>>TSENS_MAX_SENSORS)return ERANGE;
+	if((uint32_t)__builtin_popcount(hw_mask)!=sensors)return EINVAL;
+	tsens->sensor_mask=hw_mask;
+	tsens->sensor_first=(uint8_t)__builtin_ctz(hw_mask);
+	tsens->sensor_last=(uint8_t)(31U-(uint32_t)__builtin_clz(hw_mask));
+	tsens->sensor_count=(uint8_t)sensors;
+	memset(tsens->sensor_ids,UINT8_MAX,sizeof(tsens->sensor_ids));
+	for(unsigned id=tsens->sensor_first;id<=tsens->sensor_last;id++)
+		if(hw_mask&BIT(id))tsens->sensor_ids[id-tsens->sensor_first]=(uint8_t)id;
 	spinlock_init(&tsens->lock);
-	if((r=tsens_prepare_hardware(tsens))!=0)return r;
+	if((r=tsens_prepare_hardware(tsens))!=0)goto fail;
 	if(tsens->variant->combined){
 		r=tsens_register_one_irq(tsens,0,"combined",NULL,tsens_combined_irq);
 	}else{
@@ -83,13 +97,13 @@ static int tsens_probe(device*dev){
 		.dev=dev,
 		.ops=&tsens_thermal_ops,
 		.private=tsens,
-		.channel_base=tsens->sensor_base,
-		.channels=tsens->sensors,
+		.channel_base=tsens->sensor_first,
+		.channels=tsens->sensor_last-tsens->sensor_first+1U,
 	};
 	if((r=thermal_device_register(&tsens->thermal))!=0)goto fail;
 	dev_info(
 		dev,"Qualcomm TSENS v%u.%u (%u sensors%s%s)",
-		tsens->version_major,tsens->version_minor,tsens->sensors,tsens->variant->combined?", combined IRQ":"",
+		tsens->version_major,tsens->version_minor,tsens->sensor_count,tsens->variant->combined?", combined IRQ":"",
 		tsens->variant->no_rpm?", locally initialized":""
 	);
 	return 0;

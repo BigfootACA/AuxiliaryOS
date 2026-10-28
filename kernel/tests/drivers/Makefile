@@ -90,6 +90,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pinctrl-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/drivers/connections/pinctrl/qcom/tests/lpi-fixture.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qcs6490-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-interconnect-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-tsens-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/regulator-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/simple-bridge-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mmc-sd-selftest.c.o

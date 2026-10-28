@@ -29,19 +29,63 @@
 #include<kernel/sensors/thermal.h>
 
 #define TSENS_MAX_SENSORS 16U
-#define TSENS_SROT_CTRL 0x0004U
-#define TSENS_SROT_CTRL_SENSOR_EN_SHIFT 3U
 
-typedef struct qcom_tsens_variant{
+typedef struct qcom_tsens qcom_tsens;
+typedef struct qcom_tsens_layout qcom_tsens_layout;
+typedef struct qcom_tsens_ops qcom_tsens_ops;
+typedef struct qcom_tsens_variant qcom_tsens_variant;
+
+struct qcom_tsens_layout{
+	unsigned srot_hw_version;
+	unsigned srot_ctrl;
+	unsigned srot_measure_period;
+	unsigned srot_conversion;
+	unsigned tm_int_enable;
+	unsigned tm_uplow_status;
+	unsigned tm_uplow_clear;
+	unsigned tm_uplow_mask;
+	unsigned tm_critical_status;
+	unsigned tm_critical_clear;
+	unsigned tm_critical_mask;
+	unsigned tm_uplow_threshold;
+	unsigned tm_critical_threshold;
+	unsigned tm_sensor_status;
+	unsigned tm_trdy;
+	unsigned tm_watchdog_log;
+	unsigned threshold_stride;
+	unsigned sensor_stride;
+	unsigned temp_shift;
+	unsigned valid_shift;
+	unsigned trdy_shift;
+	unsigned sensor_enable_shift;
+	uint32_t temp_mask;
+	uint32_t sensor_enable_mask;
+	bool temp_signed;
+};
+
+struct qcom_tsens_ops{
+	int(*init)(qcom_tsens*tsens);
+	int(*calibrate)(qcom_tsens*tsens);
+	int(*get_temp)(qcom_tsens*tsens,unsigned sensor,int*millidegrees);
+	int(*set_high_trip)(qcom_tsens*tsens,unsigned sensor,int millidegrees);
+	bool(*uplow_irq)(qcom_tsens*tsens);
+	bool(*critical_irq)(qcom_tsens*tsens);
+	void(*disable)(qcom_tsens*tsens);
+};
+
+struct qcom_tsens_variant{
+	const qcom_tsens_ops*ops;
+	const qcom_tsens_layout*layout;
+	uint32_t hw_mask;
 	uint8_t sensor_base;
 	uint8_t sensors;
 	int trip_min;
 	int trip_max;
 	bool combined;
 	bool no_rpm;
-}qcom_tsens_variant;
+};
 
-typedef struct qcom_tsens{
+struct qcom_tsens{
 	device*dev;
 	uint8_t*tm;
 	uint8_t*srot;
@@ -53,19 +97,21 @@ typedef struct qcom_tsens{
 	thermal_device thermal;
 	spinlock lock;
 	uint32_t sensor_mask;
+	uint8_t sensor_ids[TSENS_MAX_SENSORS];
 	unsigned irq[2];
 	unsigned irq_count;
-	uint8_t sensor_base;
-	uint8_t sensors;
+	uint8_t sensor_first;
+	uint8_t sensor_last;
+	uint8_t sensor_count;
 	uint8_t version_major;
 	uint16_t version_minor;
 	bool irq_registered[2];
 	bool watchdog;
-#ifdef CONFIG_FULL_SELFTEST
-	void(*test_tm_write)(struct qcom_tsens*,unsigned,uint32_t);
-#endif
-}qcom_tsens;
+};
 
+extern const qcom_tsens_layout tsens_v2_layout;
+extern const qcom_tsens_ops tsens_v2_ops;
+extern const qcom_tsens_ops tsens_v2_no_rpm_ops;
 extern const qcom_tsens_variant tsens_v2_generic;
 extern const qcom_tsens_variant tsens_v2_ipq8074;
 extern const qcom_tsens_variant tsens_v2_ipq5332;
@@ -77,6 +123,7 @@ extern bool tsens_combined_irq(unsigned irq,void*arg);
 extern int tsens_register_one_irq(
 	qcom_tsens*tsens,unsigned slot,const char*name,const char*alias,irq_handler handler
 );
+extern int tsens_map_channel(qcom_tsens*tsens,unsigned channel,unsigned*sensor);
 extern int tsens_prepare_hardware(qcom_tsens*tsens);
 extern int tsens_cleanup(qcom_tsens*tsens);
 
