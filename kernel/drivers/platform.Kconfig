@@ -49,6 +49,15 @@ config USB_DWC3
 	select QCOM_SOC
 	select USB_HCD_PLATFORM
 	default y if FULL
+config USB_ULPI
+	bool "Generic ULPI transport"
+	default y if FULL
+config USB_CHIPIDEA
+	bool "ChipIdea controller and Qualcomm ULPI glue"
+	depends on ARM || ARM64
+	select QCOM_SOC
+	select USB_ULPI
+	default y if FULL
 config USB_MUSB
 	bool "Mentor MUSB and platform glue"
 	default y if FULL
