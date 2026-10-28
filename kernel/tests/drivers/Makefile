@@ -18,6 +18,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-icc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sm8650-boot-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-eusb2-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pinctrl-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/drivers/connections/pinctrl/qcom/tests/lpi-fixture.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qcs6490-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-interconnect-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/regulator-selftest.c.o
