@@ -5,7 +5,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: busmgr\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-26 00:50+0800\n"
+"POT-Creation-Date: 2026-10-28 09:50+0800\n"
 "PO-Revision-Date: 2026-10-26 00:50+0800\n"
 "Last-Translator: AuxiliaryOS\n"
 "Language-Team: none\n"
@@ -14,183 +14,244 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+#: user/busmgr/main.c user/busmgr/ui.c
 msgid "Bus Manager"
 msgstr "总线管理器"
 
-msgid "Channel"
-msgstr "通道"
-
-msgid "Method"
-msgstr "方法"
-
-msgid "Property"
-msgstr "属性"
-
-msgid "Object"
-msgstr "对象"
-
-msgid "No matching objects"
-msgstr "没有匹配的对象"
-
-#, c-format
-msgid "%zu objects shown"
-msgstr "显示 %zu 个对象"
-
-msgid "Close"
-msgstr "关闭"
-
-msgid "(no value)"
-msgstr "（无值）"
-
-msgid "(unavailable)"
-msgstr "（不可用）"
-
-msgid "(unreadable)"
-msgstr "（无法读取）"
-
+#: user/busmgr/ui.c
 msgid "Not found"
 msgstr "未找到"
 
+#: user/busmgr/ui.c
 msgid "Permission denied"
 msgstr "权限被拒绝"
 
+#: user/busmgr/ui.c
 msgid "Busy"
 msgstr "忙碌"
 
+#: user/busmgr/ui.c
 msgid "Out of memory"
 msgstr "内存不足"
 
+#: user/busmgr/ui.c
 msgid "Unknown error"
 msgstr "未知错误"
 
+#: user/busmgr/ui.c
 #, c-format
 msgid "Could not list objects: %s"
 msgstr "无法列出对象：%s"
 
+#: user/busmgr/ui.c
 #, c-format
 msgid "Could not watch properties: %s"
 msgstr "无法监视属性：%s"
 
+#: user/busmgr/ui.c
 #, c-format
 msgid "Could not watch object names: %s"
 msgstr "无法监视对象名：%s"
 
+#: user/busmgr/ui.c
 #, c-format
 msgid "Could not read properties: %s"
 msgstr "无法读取属性：%s"
 
+#: user/busmgr/ui.c
 #, c-format
 msgid "Could not subscribe: %s"
 msgstr "无法订阅：%s"
 
-msgid "Another call is pending"
-msgstr "另一个调用仍在等待"
+#: user/busmgr/ui.c
+msgid "(no value)"
+msgstr "（无值）"
 
-msgid "Integer expected"
-msgstr "需要整数"
+#: user/busmgr/ui.c
+msgid "(unavailable)"
+msgstr "（不可用）"
 
-msgid "True or false expected"
-msgstr "需要真或假"
+#: user/busmgr/ui.c
+msgid "(unreadable)"
+msgstr "（无法读取）"
 
-msgid "Invalid JSON"
-msgstr "JSON 无效"
+#: user/busmgr/ui.c
+msgid "Channel"
+msgstr "通道"
 
+#: user/busmgr/ui.c
+msgid "Method"
+msgstr "方法"
+
+#: user/busmgr/ui.c
+msgid "Property"
+msgstr "属性"
+
+#: user/busmgr/ui.c
+msgid "Object"
+msgstr "对象"
+
+#: user/busmgr/ui.c
+msgid "No matching objects"
+msgstr "没有匹配的对象"
+
+#: user/busmgr/ui.c
+msgid "Cannot show objects"
+msgstr "无法显示对象"
+
+#: user/busmgr/ui.c
 #, c-format
-msgid "Method failed: %s"
-msgstr "方法失败：%s"
+msgid "%zu objects shown"
+msgstr "显示 %zu 个对象"
 
-#, c-format
-msgid "Method returned status %d"
-msgstr "方法返回状态 %d"
+#: user/busmgr/ui.c
+msgid "Close"
+msgstr "关闭"
 
-#, c-format
-msgid "Call failed: %s"
-msgstr "调用失败：%s"
-
-msgid "No reply value"
-msgstr "没有返回值"
-
+#: user/busmgr/ui.c
 msgid "No properties at this path"
 msgstr "此路径没有属性"
 
+#: user/busmgr/ui.c
 msgid "Integer, base 0"
 msgstr "整数，基数为 0"
 
+#: user/busmgr/ui.c
 msgid "true or false"
 msgstr "真或假"
 
+#: user/busmgr/ui.c
 msgid "Text"
 msgstr "文本"
 
+#: user/busmgr/ui.c
 msgid "JSON value"
 msgstr "JSON 值"
 
+#: user/busmgr/ui.c
+msgid "Another call is pending"
+msgstr "另一个调用仍在等待"
+
+#: user/busmgr/ui.c
 msgid "Calling..."
 msgstr "正在调用…"
 
-msgid "None"
-msgstr "无"
-
-msgid "String"
-msgstr "字符串"
-
-msgid "Integer"
-msgstr "整数"
-
+#: user/busmgr/ui.c
 msgid "Boolean"
 msgstr "布尔值"
 
+#: user/busmgr/ui.c
+msgid "Integer"
+msgstr "整数"
+
+#: user/busmgr/ui.c
 msgid "JSON"
 msgstr "JSON"
 
+#: user/busmgr/ui.c
+msgid "None"
+msgstr "无"
+
+#: user/busmgr/ui.c
+msgid "String"
+msgstr "字符串"
+
+#: user/busmgr/ui.c
 msgid "Arguments"
 msgstr "参数"
 
+#: user/busmgr/ui.c
 msgid "Cancel"
 msgstr "取消"
 
+#: user/busmgr/ui.c
 msgid "Call"
 msgstr "调用"
 
+#: user/busmgr/ui.c
 msgid "Call this method"
 msgstr "调用此方法"
 
+#: user/busmgr/ui.c
 msgid "No methods at this path"
 msgstr "此路径没有方法"
 
+#: user/busmgr/ui.c
 msgid "Live event channel"
 msgstr "实时事件通道"
 
-msgid "Listening"
-msgstr "正在监听"
-
+#: user/busmgr/ui.c
 msgid "Listen"
 msgstr "监听"
 
+#: user/busmgr/ui.c
+msgid "Listening"
+msgstr "正在监听"
+
+#: user/busmgr/ui.c
 msgid "No channels at this path"
 msgstr "此路径没有通道"
 
+#: user/busmgr/ui.c
 #, c-format
 msgid "Listening to %s%s%s"
 msgstr "正在监听 %s%s%s"
 
+#: user/busmgr/ui.c
 msgid "Choose a channel and select Listen"
 msgstr "选择一个通道并点击“监听”"
 
+#: user/busmgr/ui.c
 msgid "Clear"
 msgstr "清空"
 
+#: user/busmgr/ui.c
+msgid "Integer expected"
+msgstr "需要整数"
+
+#: user/busmgr/ui.c
+msgid "True or false expected"
+msgstr "需要真或假"
+
+#: user/busmgr/ui.c
+msgid "Invalid JSON"
+msgstr "JSON 无效"
+
+#: user/busmgr/ui.c
+#, c-format
+msgid "Method failed: %s"
+msgstr "方法失败：%s"
+
+#: user/busmgr/ui.c
+#, c-format
+msgid "Method returned status %d"
+msgstr "方法返回状态 %d"
+
+#: user/busmgr/ui.c
+#, c-format
+msgid "Call failed: %s"
+msgstr "调用失败：%s"
+
+#: user/busmgr/ui.c
+msgid "No reply value"
+msgstr "没有返回值"
+
+#: user/busmgr/ui.c
 msgid "Search objects"
 msgstr "搜索对象"
 
-msgid "Properties"
-msgstr "属性"
-
-msgid "Methods"
-msgstr "方法"
-
+#: user/busmgr/ui.c
 msgid "Channels"
 msgstr "通道"
 
+#: user/busmgr/ui.c
 msgid "Events"
 msgstr "事件"
+
+#: user/busmgr/ui.c
+msgid "Methods"
+msgstr "方法"
+
+#: user/busmgr/ui.c
+msgid "Properties"
+msgstr "属性"

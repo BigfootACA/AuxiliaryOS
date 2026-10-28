@@ -64,7 +64,9 @@ def run(build, output, mobile):
         guest.screenshot("nested")
         owner = chain[0]["id"]
         guest.call(WM, "Activate", {"id": owner})
-        wait_chain(guest)
+        chain = wait_chain(guest)
+        assert chain[0]["z"] < chain[1]["z"] < chain[2]["z"], chain
+        assert chain[2]["flags"] & 2, chain
         if mobile:
             shell_mode(guest, "desktop")
         guest.command("kill -USR1 $(cat /tmp/dialog-probe.pid)")

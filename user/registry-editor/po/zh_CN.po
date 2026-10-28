@@ -4,6 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: registry-editor\n"
 "Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-28 09:50+0800\n"
 "PO-Revision-Date: 2026-10-26 15:20+0800\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -12,79 +13,150 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+#: user/registry-editor/main.c user/registry-editor/ui.c
 msgid "Registry Editor"
 msgstr "注册表编辑器"
-msgid "Open"
-msgstr "打开"
-msgid "Open hive"
-msgstr "打开配置单元"
-msgid "Hive file"
-msgstr "配置单元文件"
-msgid "Import"
-msgstr "导入"
-msgid "Export"
-msgstr "导出"
-msgid "Import .reg"
-msgstr "导入 .reg"
-msgid "Export .reg"
-msgstr "导出 .reg"
-msgid "File"
-msgstr "文件"
-msgid "New key"
-msgstr "新建项"
-msgid "Key path"
-msgstr "项路径"
-msgid "New value"
-msgstr "新建值"
-msgid "Value"
-msgstr "值"
-msgid "Name"
-msgstr "名称"
-msgid "Save"
-msgstr "保存"
-msgid "Cancel"
-msgstr "取消"
-msgid "Edit value"
-msgstr "编辑值"
-msgid "Delete key"
-msgstr "删除项"
-msgid "Delete selected value"
-msgstr "删除选定值"
-msgid "Commit failed"
-msgstr "提交失败"
-msgid "Invalid value"
-msgstr "值无效"
-msgid "Cannot create key"
-msgstr "无法新建项"
-msgid "Cannot create value"
-msgstr "无法新建值"
-msgid "Cannot delete key"
-msgstr "无法删除项"
-msgid "Cannot delete value"
-msgstr "无法删除值"
-msgid "File operation failed"
-msgstr "文件操作失败"
-msgid "Cannot read hive"
-msgstr "无法读取配置单元"
-msgid "Import registry file"
-msgstr "导入注册表文件"
-msgid "Export registry file"
-msgstr "导出注册表文件"
 
+#: user/registry-editor/ui.c
 msgid "Registry prefix"
 msgstr "注册表前缀"
 
-msgid "Invalid registry prefix"
-msgstr "注册表前缀无效"
+#: user/registry-editor/ui.c
+msgid "Value"
+msgstr "值"
 
-msgid "Previous keys"
-msgstr "上一页项"
-
-msgid "Next keys"
-msgstr "下一页项"
-
+#: user/registry-editor/ui.c
 msgid "Open a hive to begin"
 msgstr "请先打开配置单元"
 
+#: user/registry-editor/ui.c
+msgid "Cannot read hive"
+msgstr "无法读取配置单元"
+
+#: user/registry-editor/ui.c
+msgid "Cannot show values"
+msgstr "无法显示值"
+
+#: user/registry-editor/ui.c
+msgid "Cancel"
+msgstr "取消"
+
+#: user/registry-editor/ui.c
+msgid "Save"
+msgstr "保存"
+
+#: user/registry-editor/ui.c
+msgid "Commit failed"
+msgstr "提交失败"
+
+#: user/registry-editor/ui.c
+msgid "Invalid value"
+msgstr "值无效"
+
+#: user/registry-editor/ui.c
+msgid "Edit value"
+msgstr "编辑值"
+
+#: user/registry-editor/ui.c
 msgid "Quoted strings, one per line"
 msgstr "每行一个带引号的字符串"
+
+#: user/registry-editor/ui.c
+msgid "Cannot create key"
+msgstr "无法新建项"
+
+#: user/registry-editor/ui.c
+msgid "Cannot create value"
+msgstr "无法新建值"
+
+#: user/registry-editor/ui.c
+msgid "Invalid registry prefix"
+msgstr "注册表前缀无效"
+
+#: user/registry-editor/ui.c
+msgid "File operation failed"
+msgstr "文件操作失败"
+
+#: user/registry-editor/ui.c
+msgid "Open hive"
+msgstr "打开配置单元"
+
+#: user/registry-editor/ui.c
+msgid "Hive file"
+msgstr "配置单元文件"
+
+#: user/registry-editor/ui.c
+msgid "Import .reg"
+msgstr "导入 .reg"
+
+#: user/registry-editor/ui.c
+msgid "File"
+msgstr "文件"
+
+#: user/registry-editor/ui.c
+msgid "Export .reg"
+msgstr "导出 .reg"
+
+#: user/registry-editor/ui.c
+msgid "New key"
+msgstr "新建项"
+
+#: user/registry-editor/ui.c
+msgid "Key path"
+msgstr "项路径"
+
+#: user/registry-editor/ui.c
+msgid "New value"
+msgstr "新建值"
+
+#: user/registry-editor/ui.c
+msgid "Name"
+msgstr "名称"
+
+#: user/registry-editor/ui.c
+msgid "Cannot delete key"
+msgstr "无法删除项"
+
+#: user/registry-editor/ui.c
+msgid "Cannot delete value"
+msgstr "无法删除值"
+
+#: user/registry-editor/ui.c
+msgid "Open"
+msgstr "打开"
+
+#: user/registry-editor/ui.c
+msgid "Import"
+msgstr "导入"
+
+#: user/registry-editor/ui.c
+msgid "Import registry file"
+msgstr "导入注册表文件"
+
+#: user/registry-editor/ui.c
+msgid "Export"
+msgstr "导出"
+
+#: user/registry-editor/ui.c
+msgid "Export registry file"
+msgstr "导出注册表文件"
+
+#: user/registry-editor/ui.c
+msgid "Key"
+msgstr "项"
+
+#: user/registry-editor/ui.c
+msgid "Delete key"
+msgstr "删除项"
+
+#: user/registry-editor/ui.c
+msgid "Delete selected value"
+msgstr "删除选定值"
+
+#: user/registry-editor/ui.c
+msgid "Previous keys"
+msgstr "上一页项"
+
+#: user/registry-editor/ui.c
+msgid "Next keys"
+msgstr "下一页项"
