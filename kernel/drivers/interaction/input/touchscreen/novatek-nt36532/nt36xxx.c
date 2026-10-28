@@ -213,11 +213,16 @@ static int nvt36_wait_reset(nvt_ts*ts){
 	return ETIMEDOUT;
 }
 
+static const uint16_t nvt36_firmware_pids[]={0x6097U,0x609fU};
+
 int nvt36_validate_firmware_info(const uint8_t info[38],uint16_t*pid){
+	unsigned i;
 	if(!info||!pid)return EINVAL;
 	*pid=nvt_get_le16(info+34U);
 	if(info[0]+info[1]!=0xffU)return EIO;
-	return *pid==NVT36_EXPECTED_PID?0:ENODEV;
+	for(i=0;i<ARRAY_SIZE(nvt36_firmware_pids);i++)
+		if(*pid==nvt36_firmware_pids[i])return 0;
+	return ENODEV;
 }
 
 static int nvt36_check_firmware_info(nvt_ts*ts){

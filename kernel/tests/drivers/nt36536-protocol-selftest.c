@@ -155,8 +155,11 @@ static void test_firmware_info(void){
 	info[1]=0xff;
 	info[34]=0x97;
 	info[35]=0x60;
-	check(!nvt36_validate_firmware_info(info,&pid)&&pid==NVT36_EXPECTED_PID,
+	check(!nvt36_validate_firmware_info(info,&pid)&&pid==0x6097U,
 		"accept the exact NT36536 firmware PID and protocol checksum");
+	info[34]=0x9f;
+	check(!nvt36_validate_firmware_info(info,&pid)&&pid==0x609fU,
+		"accept the other supported NT36536 firmware PID");
 	info[35]=0x61;
 	check(nvt36_validate_firmware_info(info,&pid)==ENODEV,
 		"reject a firmware image for another NT36536 panel PID");

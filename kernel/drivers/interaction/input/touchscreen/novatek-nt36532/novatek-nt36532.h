@@ -66,7 +66,6 @@
 #define NVT36_TOUCH_MOVING           2U
 #define NVT36_FW_XFER_LEN            15360U
 #define NVT36_FW_MAX_PARTITIONS      32U
-#define NVT36_EXPECTED_PID           0x6097U
 #define NVT36_DEFAULT_FW_NAME        "novatek_ts_csot_3k_fw.bin"
 
 typedef enum nvt_variant{
