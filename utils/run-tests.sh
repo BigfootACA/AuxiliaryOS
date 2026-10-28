@@ -645,7 +645,13 @@ run_reboot_no_action_case
 # release them on four CPUs together, and require every descendant to be reaped.
 run_case "fork-stress" 4 yes "loglevel=6 fork_stress_test"
 
-run_case "product-programs" 1 yes "loglevel=6 poweroff_after_test ktest_only=ktools,ktools-sysfs,ktools-errors,ktools-perm,ktools-brightness,ktools-ipcbus,ktools-blkid,toolbox-copy,toolbox-system,toolbox-help"
+# Keep the load-sensitive Ktools help matrix in its own test boot.
+PRODUCT_PROGRAMS="loglevel=6 poweroff_after_test ktest_only="
+PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}ktools,ktools-sysfs,ktools-errors,"
+PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}ktools-perm,ktools-brightness,ktools-ipcbus,"
+PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}ktools-blkid,toolbox-copy,toolbox-system,"
+PRODUCT_PROGRAMS="${PRODUCT_PROGRAMS}toolbox-help,toolbox-grep"
+run_case "product-programs" 1 yes "$PRODUCT_PROGRAMS"
 expect_in "product-programs" "$LOGDIR/product-programs.log" \
 	'ktest: [0-9]+ passed, 0 failed' \
 	"product command links, copying and multicall dispatch work through kifs"

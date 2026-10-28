@@ -11744,7 +11744,6 @@ int main(int argc,char**argv){
 	test_fbdev();
 	test_i2c_dev();
 	test_gpio_dev();
-	test_ktools();
 	test_ktools_block_applets();
 	test_ktools_sysfs_status();
 	test_ktools_sysfs_errors();
