@@ -177,6 +177,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-platform-selftes
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gxclkctl-selftest.c.o
 endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gpucc-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-sdm845-gpucc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-storage-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-composition-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mfd-selftest.c.o

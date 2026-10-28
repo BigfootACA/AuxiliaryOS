@@ -309,6 +309,7 @@ typedef struct qcom_gcc_profile_group{
 
 extern const qcom_gcc_profile_group qcom_gcc_sdm670_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sdm845_profiles;
+extern const qcom_gcc_profile_group qcom_gcc_sdm845_gpu_legacy_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sc7280_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sc8280xp_profiles;
 extern const qcom_gcc_profile_group qcom_gcc_sm8250_profiles;
