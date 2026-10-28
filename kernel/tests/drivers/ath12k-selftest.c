@@ -6,6 +6,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<endian.h>
+#include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
@@ -14,6 +15,24 @@
 
 #define CHECK(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
 static unsigned checks;
+
+static int board_identity(void){
+	uint64_t tree[64];
+	struct ath12k_board_id id;
+	pci_dev pdev={.vendor=0x17cb,.device=0x110e,.subsystem_vendor=1,.subsystem_device=2,
+		.function_of_fdt=tree,.function_of_node=0,.function_of_state=PCI_FUNCTION_OF_AVAILABLE};
+	char variant[sizeof(id.variant)+1];
+	int r=0;
+	CHECK(!fdt_create_empty_tree(tree,sizeof(tree)));
+	CHECK(!fdt_setprop_string(tree,0,"qcom,ath12k-calibration-variant","test"));
+	CHECK(!ath12k_board_identity(&pdev,&id)&&!strcmp(id.variant,"test")&&
+		id.vendor==0x17cb&&id.device==0x110e&&id.subvendor==1&&id.subdevice==2);
+	memset(variant,'v',sizeof(variant)-1),variant[sizeof(variant)-1]=0;
+	CHECK(!fdt_setprop_string(tree,0,"qcom,ath12k-calibration-variant",variant));
+	CHECK(ath12k_board_identity(&pdev,&id)==E2BIG);
+out:
+	return r;
+}
 
 struct ath12k_peer{
 	qrtr_endpoint ep;
@@ -315,6 +334,7 @@ static int ath12k_selftest(void){
 	CHECK(ath12k_pci_msi_user(3,"MHI",&base,&count)==EINVAL);
 	CHECK(!ath12k_board_smbios(smbios,sizeof(smbios),variant,sizeof(variant))&&!strcmp(variant,"test"));
 	CHECK(ath12k_board_smbios(smbios,sizeof(smbios)-1,variant,sizeof(variant))==EBADMSG);
+	CHECK(!board_identity());
 	memcpy(data,"QCA-ATH12K-BOARD",17);
 	n=ie(body,0,"key",3);n+=ie(body+n,0,"alias",5);n+=ie(body+n,1,"data",4);
 	len=20+ie(data+20,0,body,n);

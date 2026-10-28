@@ -96,7 +96,7 @@ int ath12k_board_identity(pci_dev*pdev,struct ath12k_board_id*id){
 	*id=(struct ath12k_board_id){.vendor=pdev->vendor,.device=pdev->device,
 		.subvendor=pdev->subsystem_vendor,.subdevice=pdev->subsystem_device};
 	if(pdev->function_of_state==PCI_FUNCTION_OF_AVAILABLE){
-		of_node node={.fdt=pdev->function_of_fdt,.node=pdev->function_of_node};
+		of_node node={.fdt=&pdev->function_of_fdt,.node=pdev->function_of_node};
 		char*variant=of_read_string(&node,"qcom,ath12k-calibration-variant",NULL);
 		if(variant){
 			if(strlen(variant)>=sizeof(id->variant))r=E2BIG;
