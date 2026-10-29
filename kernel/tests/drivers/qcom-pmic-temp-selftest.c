@@ -116,10 +116,11 @@ static int add_node(const char*parent_name,const char*name,const char*compatible
 	return node;
 }
 
-static int add_sensor(const char*name,uint32_t phandle,uint32_t irq){
+static int add_sensor(const char*name,uint32_t phandle,uint32_t irq,
+	const char*compatible){
 	int node;
 	fdt32_t base=cpu_to_fdt32(TM_BASE);
-	if((node=add_node("/spmi@0/pmic@0",name,"qcom,spmi-temp-alarm"))<0)return node;
+	if((node=add_node("/spmi@0/pmic@0",name,compatible))<0)return node;
 	if(fdt_setprop(tree,node,"reg",&base,sizeof(base))||
 		fdt_setprop_u32(tree,node,"phandle",phandle)||
 		fdt_setprop_u32(tree,node,"#thermal-sensor-cells",0)||
@@ -175,7 +176,8 @@ static int build_tree(void){
 		{"tm-adc",0x211,0x50},{"tm-adc-defer",0x212,0x51},
 		{"tm-adc-noname",0x213,0x52},{"tm-vadc",0x214,0x53},
 		{"tm-vadc-nochan",0x215,0x54},{"tm-vadc-defer",0x216,0x55},
-		{"tm-irq",0x217,0x56},
+		{"tm-irq",0x217,0x56},{"tm-qpnp",0x218,0x57},
+		{"tm-qpnp-lite",0x219,0x58},
 	};
 	static const temp_trip v2_trips[]={
 		{80000,"passive"},{120000,"passive"},{130000,"passive"},
@@ -199,6 +201,18 @@ static int build_tree(void){
 	static const temp_trip gen1_nc[]={
 		{90000,"passive"},{110000,"passive"},{120000,"passive"},
 	};
+	static const temp_trip v0_trips[]={
+		{90000,"passive"},{120000,"passive"},{130000,"critical"},
+	};
+	static const temp_trip v1_trips[]={
+		{110000,"passive"},{120000,"passive"},{130000,"critical"},
+	};
+	static const temp_trip qpnp_trips[]={
+		{110000,"passive"},{125000,"passive"},{135000,"critical"},
+	};
+	static const temp_trip qpnp_lite[]={
+		{130000,"passive"},{140000,"passive"},{160000,"critical"},
+	};
 	int intc,controller,pmic,adc_node,r=EIO;
 	if(!(tree=zalloc(32768)))return ENOMEM;
 	if(fdt_create_empty_tree(tree,32768))goto out;
@@ -220,8 +234,13 @@ static int build_tree(void){
 	if((adc_node=fdt_add_subnode(tree,0,"adc-pending"))<0||
 		fdt_setprop_u32(tree,adc_node,"phandle",MISSING_PHANDLE)||
 		fdt_setprop_u32(tree,adc_node,"#io-channel-cells",1))goto out;
-	for(size_t i=0;i<sizeof(sensors)/sizeof(*sensors);i++)
-		if(add_sensor(sensors[i].name,sensors[i].phandle,sensors[i].irq)<0)goto out;
+	for(size_t i=0;i<sizeof(sensors)/sizeof(*sensors);i++){
+		const char*compatible=
+			(!strncmp(sensors[i].name,"tm-qpnp",7))?
+			"qcom,qpnp-temp-alarm":"qcom,spmi-temp-alarm";
+		if(add_sensor(sensors[i].name,sensors[i].phandle,sensors[i].irq,
+			compatible)<0)goto out;
+	}
 	if(set_io_channel(fdt_path_offset(tree,"/spmi@0/pmic@0/tm-adc"),ADC_PHANDLE,1,true)||
 		set_io_channel(fdt_path_offset(tree,"/spmi@0/pmic@0/tm-adc-defer"),MISSING_PHANDLE,0,true)||
 		set_io_channel(fdt_path_offset(tree,"/spmi@0/pmic@0/tm-adc-noname"),ADC_PHANDLE,0,false)||
@@ -235,7 +254,11 @@ static int build_tree(void){
 		add_zone("zone-lite",0x20d,lite_trips,3)<0||
 		add_zone("zone-lite-bad",0x20e,lite_bad,3)<0||
 		add_zone("zone-gen1",0x20f,gen1_trips,3)<0||
-		add_zone("zone-gen1-nc",0x210,gen1_nc,3)<0)goto out;
+		add_zone("zone-gen1-nc",0x210,gen1_nc,3)<0||
+		add_zone("zone-v0",0x202,v0_trips,3)<0||
+		add_zone("zone-v1",0x203,v1_trips,3)<0||
+		add_zone("zone-qpnp",0x218,qpnp_trips,3)<0||
+		add_zone("zone-qpnp-lite",0x219,qpnp_lite,3)<0)goto out;
 	r=0;
 out:
 	return r;
@@ -587,6 +610,90 @@ out:
 	return r;
 }
 
+typedef struct tm_expect{
+	unsigned offset;
+	uint8_t value;
+}tm_expect;
+
+static bool probe_writes_equal(const tm_expect*expected,unsigned count){
+	unsigned seen=0;
+	for(size_t i=0;i<fixture->event_count;i++){
+		qcom_pmic_fixture_event*event=&fixture->events[i];
+		if(event->type!=QCOM_PMIC_FIXTURE_WRITE)continue;
+		if(seen>=count||event->length!=1||
+			event->address!=reg_addr(expected[seen].offset)||
+			reg_at(expected[seen].offset)!=expected[seen].value)return false;
+		seen++;
+	}
+	return seen==count;
+}
+
+static int test_trip_sequences(void){
+	static const tm_expect gen1[]={
+		{TM_REG_SHUTDOWN_CTRL1,0x08},{TM_REG_ALARM_CTRL,0x80},
+	};
+	static const tm_expect gen1_nc[]={
+		{TM_REG_SHUTDOWN_CTRL1,0x08},{TM_REG_ALARM_CTRL,0x80},
+	};
+	static const tm_expect v0[]={
+		{TM_REG_SHUTDOWN_CTRL1,0x09},{TM_REG_ALARM_CTRL,0x80},
+	};
+	static const tm_expect v1[]={
+		{TM_REG_SHUTDOWN_CTRL1,0x0b},{TM_REG_ALARM_CTRL,0x80},
+	};
+	static const tm_expect qpnp[]={
+		{TM_REG_SHUTDOWN_CTRL1,0x4a},{TM_REG_ALARM_CTRL,0x80},
+	};
+	static const tm_expect v2[]={
+		{TM_REG_DAC0,0},{TM_REG_DAC0+1U,0x40},
+		{TM_REG_DAC0+2U,0x50},{TM_REG_ALARM_CTRL,0x80},
+	};
+	static const tm_expect lite[]={
+		{TM_REG_LITE_CFG1,0x04},{TM_REG_LITE_CFG2,0x08},
+		{TM_REG_ALARM_CTRL,0x80},
+	};
+	static const struct{
+		const char*name;
+		uint8_t subtype,major,minor;
+		const tm_expect*expected;
+		unsigned count;
+		const char*what;
+	}cases[]={
+		{"tm-zone-gen1",8,0,0,gen1,ARRAY_SIZE(gen1),
+		 "match the mainline GEN1 critical trip writes"},
+		{"tm-zone-gen1-nc",8,0,0,gen1_nc,ARRAY_SIZE(gen1_nc),
+		 "match the mainline GEN1 default bank writes"},
+		{"tm-v0",9,0,1,v0,ARRAY_SIZE(v0),
+		 "match the mainline gen2 rev 0.1 stage 2 writes"},
+		{"tm-v1",9,1,0,v1,ARRAY_SIZE(v1),
+		 "match the mainline gen2 rev 1 above-range trip writes"},
+		{"tm-zone-v2",9,2,0,v2,ARRAY_SIZE(v2),
+		 "match the mainline gen2 rev 2 DAC trip writes"},
+		{"tm-zone-lite",0xc0,0,0,lite,ARRAY_SIZE(lite),
+		 "match the mainline lite threshold writes"},
+		{"tm-qpnp",8,0,0,qpnp,ARRAY_SIZE(qpnp),
+		 "match downstream temp-alarm critical trip writes"},
+		{"tm-qpnp-lite",0xc0,0,0,lite,ARRAY_SIZE(lite),
+		 "match downstream lite temp-alarm threshold writes"},
+	};
+	device*dev=NULL;
+	int r=EIO;
+	for(size_t i=0;i<ARRAY_SIZE(cases);i++){
+		if(tm_defaults(9,cases[i].subtype,cases[i].major,
+			cases[i].minor))goto out;
+		if(!(dev=new_dev(sensor_path(cases[i].name),tm_driver,
+			cases[i].name)))goto out;
+		check(tm_driver->probe(dev)==0,cases[i].what);
+		check(probe_writes_equal(cases[i].expected,cases[i].count),
+			"write only the Linux trip registers during probe");
+		drop_dev(dev,tm_driver,true),dev=NULL;
+	}
+	r=0;
+out:
+	if(dev)drop_dev(dev,tm_driver,false);
+	return r;
+}
+
 static int test_probe_v2(void){
 	qpnp_tm_chip*chip;
 	device*dev=NULL;
@@ -839,6 +946,7 @@ static int qcom_pmic_temp_test(void){
 	)))goto out;
 	if((r=test_kinds()))goto out;
 	if((r=test_trip_clamp()))goto out;
+	if((r=test_trip_sequences()))goto out;
 	if((r=test_probe_v2()))goto out;
 	if((r=test_probe_failures()))goto out;
 	if((r=test_probe_gen1()))goto out;
