@@ -247,7 +247,14 @@ static int watchdog_supervisor(void*arg){
 		}
 		unsigned stalled=ticks?watchdog_stalled_cpu(ticks):UINT_MAX;
 		if(stalled!=UINT_MAX){
-			if(missing!=stalled)log_warn("watchdog %s: CPU %u made no scheduler progress; withholding pings",wd->name,stalled);
+			if(missing!=stalled){
+				char task[64]="?";
+				(void)sched_cpu_task_name(stalled,task,sizeof(task));
+				log_warn(
+					"watchdog %s: CPU %u made no scheduler progress (%s); withholding pings",
+					wd->name,stalled,task
+				);
+			}
 			missing=stalled;
 		}else if((r=watchdog_ping(wd))!=0){
 			if(__atomic_load_n(&wd->registered,__ATOMIC_ACQUIRE)&&

@@ -98,6 +98,7 @@ extern size_t sched_runnable_count(void);
 extern void sched_dump(void);
 extern bool sched_cpu_ticks(size_t index, uint64_t *ticks);
 extern bool sched_cpu_busy_time(size_t index,uint64_t*now,uint64_t*busy);
+extern bool sched_cpu_task_name(size_t index,char*buffer,size_t length);
 extern noreturn void sched_idle_loop(void);
 
 #if defined(HAVE_wait_queue)

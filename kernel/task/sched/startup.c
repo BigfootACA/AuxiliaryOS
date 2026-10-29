@@ -32,6 +32,20 @@ bool sched_cpu_ticks(size_t index, uint64_t *ticks)
 	return true;
 }
 
+/*
+ * Name the task a CPU last switched to, so a stall report points at the
+ * work rather than only at the CPU number.
+ */
+bool sched_cpu_task_name(size_t index,char*buffer,size_t length)
+{
+	task*current;
+	if(unlikely(!buffer)||!length||index>=SCHED_MAX_CPUS)return false;
+	current=__atomic_load_n(&sched_cpus[index].next,__ATOMIC_ACQUIRE);
+	if(!current)return false;
+	strlcpy(buffer,current->name?current->name:"(unnamed)",length);
+	return true;
+}
+
 void sched_account_busy(sched_cpu*sc,uint64_t now,bool busy){
 	uint64_t at,total;
 	__atomic_add_fetch(&sc->busy_seq,1,__ATOMIC_ACQ_REL);
