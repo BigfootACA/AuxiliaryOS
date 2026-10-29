@@ -225,6 +225,7 @@ static int qcom_probe(device *dev)
 		qcom_core_write(sdhci,sdhci->offsets->hc_mode,config|CORE_FF_CLK_SW_RST_DIS);
 	}
 	host_version=qcom_read16(sdhci,SDHCI_HOST_VERSION);
+	sdhci->host_version=host_version;
 	version=qcom_core_read(sdhci,sdhci->offsets->mci_version);
 	sdhci->core_major=(version&CORE_VERSION_MAJOR_MASK)>>CORE_VERSION_MAJOR_SHIFT;
 	sdhci->core_minor=version&CORE_VERSION_MINOR_MASK;

@@ -313,6 +313,7 @@ struct qcom_sdhci{
 	size_t data_length;
 	size_t pio_position;
 	uint64_t current_clock;
+	uint16_t host_version;
 	uint32_t caps;
 	uint32_t status_sum;
 	uint32_t done_mask;
@@ -468,5 +469,7 @@ extern void qcom_cqe_write32(qcom_sdhci *sdhci,unsigned offset,uint32_t value);
 extern uint32_t qcom_cqe_read32(qcom_sdhci *sdhci,unsigned offset);
 extern void qcom_sdhci_cqe_free(qcom_sdhci *sdhci);
 extern const mmc_host_ops qcom_sdhci_mmc_ops;
+extern uint32_t qcom_sdhci_card_clock_divisor(const qcom_sdhci *sdhci,uint64_t base,unsigned clock);
+extern uint16_t qcom_sdhci_card_clock_field(const qcom_sdhci *sdhci,uint32_t divisor);
 
 #endif

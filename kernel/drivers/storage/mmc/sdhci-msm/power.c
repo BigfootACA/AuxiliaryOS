@@ -215,16 +215,33 @@ int qcom_sdhci_reset_controller(qcom_sdhci *sdhci,uint8_t mask)
 	return 0;
 }
 
-static int qcom_enable_card_clock(qcom_sdhci *sdhci)
+/* Linux divides max_clk down to the card clock; older cores have 8 bits. */
+uint32_t qcom_sdhci_card_clock_divisor(const qcom_sdhci *sdhci,uint64_t base,unsigned clock)
+{
+	uint32_t maximum=(sdhci->host_version&0xffU)>=3U?1023U:255U;
+	uint32_t divisor;
+	if(!base||!clock)return 1;
+	divisor=(uint32_t)((base+clock-1)/clock);
+	return MAX(MIN(divisor,maximum),1U);
+}
+
+uint16_t qcom_sdhci_card_clock_field(const qcom_sdhci *sdhci,uint32_t divisor)
+{
+	if((sdhci->host_version&0xffU)>=3U)
+		return (uint16_t)(((divisor&0x3U)<<6)|((divisor>>2)<<8));
+	return (uint16_t)(divisor<<8);
+}
+
+static int qcom_enable_card_clock(qcom_sdhci *sdhci,uint16_t field)
 {
 	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+750U:0;
 	unsigned spins=QCOM_SDCC_TIMEOUT;
-	qcom_write16(sdhci,SDHCI_CLOCK_CONTROL,SDHCI_CLOCK_INT_EN);
+	qcom_write16(sdhci,SDHCI_CLOCK_CONTROL,SDHCI_CLOCK_INT_EN|field);
 	while(!(qcom_read16(sdhci,SDHCI_CLOCK_CONTROL)&SDHCI_CLOCK_INT_STABLE)){
 		if((deadline&&timer_read_milliseconds()>=deadline)||(!deadline&&!spins--))return ETIMEDOUT;
 		cpu_relax();
 	}
-	qcom_write16(sdhci,SDHCI_CLOCK_CONTROL,SDHCI_CLOCK_INT_EN|SDHCI_CLOCK_CARD_EN);
+	qcom_write16(sdhci,SDHCI_CLOCK_CONTROL,SDHCI_CLOCK_INT_EN|SDHCI_CLOCK_CARD_EN|field);
 	return 0;
 }
 
@@ -299,6 +316,7 @@ static int qcom_set_clock(qcom_sdhci *sdhci,unsigned clock)
 {
 	uint64_t actual,rate;
 	unsigned int mult = qcom_sdhci_clock_multiplier(sdhci, clock);
+	uint32_t divisor;
 	int r;
 	qcom_write16(sdhci,SDHCI_CLOCK_CONTROL,0);
 	if(!clock){
@@ -309,8 +327,12 @@ static int qcom_set_clock(qcom_sdhci *sdhci,unsigned clock)
 	if(clock<QCOM_SDCC_MIN_CLOCK)clock=QCOM_SDCC_MIN_CLOCK;
 	rate=(uint64_t)clock*mult;
 	if((r=qcom_set_clock_rate(sdhci,rate,&actual)))return r;
-	if(actual>rate)dev_warn(sdhci->dev,"card clock over target: %" FMT_U64 " Hz requested %" FMT_U64 " Hz",actual,rate);
-	if((r=qcom_enable_card_clock(sdhci)))return r;
+	divisor=qcom_sdhci_card_clock_divisor(sdhci,actual,rate);
+	if((r=qcom_enable_card_clock(sdhci,qcom_sdhci_card_clock_field(sdhci,divisor))))return r;
+	/* The divider can only lose the SDHCI resolution the core does not have. */
+	if(actual/divisor>rate)
+		dev_warn(sdhci->dev,"card clock over target: %" FMT_U64 " Hz requested %" FMT_U64 " Hz",
+			actual/divisor,rate);
 	sdhci->current_clock=actual;
 	return 0;
 }

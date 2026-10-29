@@ -263,6 +263,33 @@ static void tuning_test_clock_multiplier(void)
 	tuning_test_free(test);
 }
 
+static void tuning_test_card_clock_divider(void)
+{
+	tuning_test *test = tuning_test_alloc(false);
+
+	if (!test) {
+		check(false, "allocate card clock divider test");
+		return;
+	}
+	test->sdhci->host_version = 2;
+	check(qcom_sdhci_card_clock_divisor(test->sdhci, 100000000, 400000) == 250,
+	      "divide the core clock down to the identification clock");
+	check(qcom_sdhci_card_clock_divisor(test->sdhci, 100000000, 250000000) == 1,
+	      "never program a divisor below one");
+	check(qcom_sdhci_card_clock_divisor(test->sdhci, 100000000, 1000000) == 100,
+	      "round the divisor up so the card clock never overshoots");
+	check(qcom_sdhci_card_clock_divisor(test->sdhci, 200000000, 100000) == 255,
+	      "clamp to the 8-bit divider of a 2.0 host");
+	check(qcom_sdhci_card_clock_field(test->sdhci, 255) == 0xff00,
+	      "program the 8-bit divider field of a 2.0 host");
+	test->sdhci->host_version = 3;
+	check(qcom_sdhci_card_clock_divisor(test->sdhci, 200000000, 100000) == 1023,
+	      "clamp to the 10-bit divider of a 3.0 host");
+	check(qcom_sdhci_card_clock_field(test->sdhci, 1023) == 0xffc0,
+	      "split the 10-bit divider across both clock control fields");
+	tuning_test_free(test);
+}
+
 static void tuning_test_legacy_timing(void)
 {
 	tuning_test *test=tuning_test_alloc(false);
@@ -423,6 +450,7 @@ static int mmc_tuning_selftest(void)
 	tuning_test_phase_selection();
 	tuning_test_capabilities();
 	tuning_test_clock_multiplier();
+	tuning_test_card_clock_divider();
 	tuning_test_dll_timeout();
 	tuning_test_legacy_timing();
 	tuning_test_send_errors();
