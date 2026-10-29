@@ -85,6 +85,8 @@ typedef struct qcom_scm_pas_context{
 }qcom_scm_pas_context;
 
 #define QCOM_SCM_VMID_HLOS                    0x03U
+#define QCOM_SCM_VMID_SSC_Q6                  0x05U
+#define QCOM_SCM_VMID_ADSP_Q6                 0x06U
 #define QCOM_SCM_VMID_MSS_MSA                 0x0fU
 #define QCOM_SCM_VMID_WLAN                    0x18U
 #define QCOM_SCM_VMID_WLAN_CE                 0x19U

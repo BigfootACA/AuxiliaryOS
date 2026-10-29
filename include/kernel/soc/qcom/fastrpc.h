@@ -156,6 +156,9 @@ extern int fastrpc_select_iommu_node(const union of_node *node,
 				     union of_node *iommu_node);
 extern int fastrpc_direct_config_parse(const union of_node *node,
 				       fastrpc_direct_config *config);
+extern int fastrpc_select_direct_config(const union of_node *node,
+					fastrpc_domain domain,
+					fastrpc_direct_config *config);
 extern int fastrpc_protocol_layout_init(fastrpc_protocol_layout *layout,
 					void *payload,
 					size_t capacity,

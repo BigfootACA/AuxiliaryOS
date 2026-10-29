@@ -79,6 +79,8 @@ struct fastrpc_context {
 struct fastrpc_pool {
 	gen_pool *gen;
 	qcom_scm_vmperm permissions[FASTRPC_MAX_VMIDS];
+	void *alloc_cpu;
+	dma_addr_t alloc_dma;
 	void *cpu;
 	dma_addr_t dma;
 	uint64_t assigned_owners;
@@ -443,22 +445,11 @@ static int fastrpc_region_parse(const of_node *region,
 	return 0;
 }
 
-int fastrpc_direct_config_parse(const of_node *node,
-				fastrpc_direct_config *config)
+static int fastrpc_config_vmids_parse(const of_node *node,
+				      fastrpc_direct_config *config)
 {
-	int count, length = 0;
-	of_phandle_args args;
-	fdt tree;
-	int r;
+	int count;
 
-	if (unlikely(!config))
-		RET(EINVAL);
-	memzero(config, sizeof(*config));
-	if (!node)
-		return ENOENT;
-	tree = of_node_get_fdt((of_node *)node);
-	if (!tree)
-		return ENOENT;
 	count = of_count_u32((of_node *)node, "qcom,vmids");
 	if (count > 0) {
 		if (count > (int)FASTRPC_MAX_VMIDS)
@@ -476,8 +467,22 @@ int fastrpc_direct_config_parse(const of_node *node,
 		config->vmcount = (unsigned int)count;
 	} else if (count != -FDT_ERR_NOTFOUND)
 		return EINVAL;
+	return 0;
+}
+
+static int fastrpc_config_region_parse(const of_node *node,
+				       fastrpc_direct_config *config)
+{
+	of_phandle_args args;
+	fdt tree;
+	int length = 0;
+	int r;
+
+	tree = of_node_get_fdt((of_node *)node);
+	if (!tree)
+		return ENOENT;
 	if (!fdt_getprop(tree, node->node, "memory-region", &length))
-		return config->vmcount ? 0 : ENOENT;
+		return ENOENT;
 	if (length <= 0 ||
 	    of_parse_phandle_with_fixed_args(
 		(of_node *)node, "memory-region", 0, 0, &args))
@@ -488,6 +493,126 @@ int fastrpc_direct_config_parse(const of_node *node,
 	config->region = args.node;
 	config->has_region = true;
 	return 0;
+}
+
+int fastrpc_direct_config_parse(const of_node *node,
+				fastrpc_direct_config *config)
+{
+	int r;
+
+	if (unlikely(!config))
+		RET(EINVAL);
+	memzero(config, sizeof(*config));
+	if (!node)
+		return ENOENT;
+	if (!of_node_get_fdt((of_node *)node))
+		return ENOENT;
+	r = fastrpc_config_vmids_parse(node, config);
+	if (r)
+		return r;
+	r = fastrpc_config_region_parse(node, config);
+	if (r == ENOENT)
+		return config->vmcount ? 0 : ENOENT;
+	return r;
+}
+
+static bool fastrpc_is_compatible(fdt tree, int node, const char *expected);
+
+static bool fastrpc_config_domain_matches(fdt tree, int node,
+					  fastrpc_domain domain)
+{
+	of_node candidate = {
+	    .fdt = &tree, .node = node};
+	fastrpc_domain_desc description;
+
+	return fdt_is_enabled(tree, node) &&
+	       fastrpc_is_compatible(tree, node, "qcom,fastrpc") &&
+	       !fastrpc_select_domain(&candidate, &description) &&
+	       description.domain == domain;
+}
+
+static int fastrpc_child_config_parse(fdt tree, int parent,
+				      fastrpc_domain domain,
+				      fastrpc_direct_config *config)
+{
+	for (int child = fdt_first_subnode(tree, parent); child >= 0;
+	     child = fdt_next_subnode(tree, child)) {
+		of_node node = {
+		    .fdt = &tree, .node = child};
+		int r;
+
+		if (!fastrpc_config_domain_matches(tree, child, domain))
+			continue;
+		r = fastrpc_direct_config_parse(&node, config);
+		if (!r)
+			return 0;
+		if (r != ENOENT)
+			return r;
+	}
+	return ENOENT;
+}
+
+static int fastrpc_vendor_config_parse(fdt tree,
+				       fastrpc_direct_config *config)
+{
+	for (int node = fdt_next_node(tree, -1, NULL); node >= 0;
+	     node = fdt_next_node(tree, node, NULL)) {
+		of_node provider = {
+		    .fdt = &tree, .node = node};
+		int r;
+
+		if (!fdt_is_enabled(tree, node) ||
+		    !fastrpc_is_compatible(
+			tree, node, "qcom,msm-adsprpc-mem-region"))
+			continue;
+		memzero(config, sizeof(*config));
+		r = fastrpc_config_vmids_parse(&provider, config);
+		if (r)
+			return r;
+		/* The vendor provider shares its ADSP pool with the DSP VMs. */
+		if (!config->vmcount &&
+		    !of_read_bool(&provider, "restrict-access")) {
+			config->vmids[0] = QCOM_SCM_VMID_HLOS;
+			config->vmids[1] = QCOM_SCM_VMID_MSS_MSA;
+			config->vmids[2] = QCOM_SCM_VMID_SSC_Q6;
+			config->vmids[3] = QCOM_SCM_VMID_ADSP_Q6;
+			config->vmcount = 4;
+		}
+		r = fastrpc_config_region_parse(&provider, config);
+		if (!r)
+			return 0;
+		if (r != ENOENT)
+			return r;
+	}
+	return ENOENT;
+}
+
+int fastrpc_select_direct_config(const of_node *node, fastrpc_domain domain,
+				 fastrpc_direct_config *config)
+{
+	fdt tree;
+	int current;
+	int r;
+
+	if (unlikely(!config))
+		RET(EINVAL);
+	memzero(config, sizeof(*config));
+	if (!node)
+		return ENOENT;
+	tree = of_node_get_fdt((of_node *)node);
+	if (!tree)
+		return ENOENT;
+	r = fastrpc_direct_config_parse(node, config);
+	if (r != ENOENT)
+		return r;
+	current = node->node;
+	for (unsigned int depth = 0; current >= 0 && depth < 8; depth++) {
+		r = fastrpc_child_config_parse(tree, current, domain, config);
+		if (r != ENOENT)
+			return r;
+		current = fdt_parent_offset(tree, current);
+	}
+	return fastrpc_vendor_config_parse(tree, config);
 }
 
 static bool fastrpc_is_compatible(fdt tree, int node, const char *expected)
@@ -610,24 +735,35 @@ static int fastrpc_pool_init(fastrpc_channel *channel,
 			     const fastrpc_direct_config *config)
 {
 	dma_addr_t dma;
-	size_t allocation;
+	size_t allocation, offset;
 	int r;
 
 	if (!config->has_region)
 		return 0;
-	allocation = MAX(config->region_size, config->alignment);
-	if (allocation < config->region_size)
+	if (config->alignment > SIZE_MAX - config->region_size)
 		return EOVERFLOW;
+	allocation = config->region_size + config->alignment - 1U;
+	if (allocation < config->region_size ||
+	    allocation > config->alloc_end - config->alloc_start)
+		return ERANGE;
 	channel->pool.cpu = dma_alloc_coherent(channel->dev, allocation, &dma);
 	if (!channel->pool.cpu)
 		return errno ?: ENOMEM;
-	if (dma > UINT64_MAX - config->region_size ||
-	    dma < config->alloc_start ||
-	    dma + config->region_size > config->alloc_end ||
-	    (dma & (config->alignment - 1U))) {
+	channel->pool.alloc_cpu = channel->pool.cpu;
+	channel->pool.alloc_dma = dma;
+	offset = fastrpc_align((size_t)dma, config->alignment) - (size_t)dma;
+	if (dma > UINT64_MAX - offset) {
+		r = ERANGE;
+		goto fail_dma;
+	}
+	channel->pool.dma = dma + offset;
+	channel->pool.cpu = (uint8_t *)channel->pool.alloc_cpu + offset;
+	if (channel->pool.dma > UINT64_MAX - config->region_size ||
+	    channel->pool.dma < config->alloc_start ||
+	    channel->pool.dma + config->region_size > config->alloc_end) {
 		dev_err(channel->dev,
 			"FastRPC range 0x%llx not in [0x%llx, 0x%llx) align %zu",
-			(unsigned long long)dma,
+			(unsigned long long)channel->pool.dma,
 			(unsigned long long)config->alloc_start,
 			(unsigned long long)config->alloc_end,
 			config->alignment);
@@ -640,10 +776,9 @@ static int fastrpc_pool_init(fastrpc_channel *channel,
 		goto fail_dma;
 	}
 	r = gen_pool_add_virt(channel->pool.gen, (uintptr_t)channel->pool.cpu,
-			      dma, config->region_size, -1);
+			      channel->pool.dma, config->region_size, -1);
 	if (r)
 		goto fail_pool;
-	channel->pool.dma = dma;
 	channel->pool.allocation = allocation;
 	channel->pool.size = config->region_size;
 	channel->pool.vmcount = config->vmcount;
@@ -656,8 +791,10 @@ fail_pool:
 	(void)gen_pool_destroy(channel->pool.gen);
 	channel->pool.gen = NULL;
 fail_dma:
-	dma_free_coherent(channel->dev, allocation, channel->pool.cpu, dma);
+	dma_free_coherent(channel->dev, allocation, channel->pool.alloc_cpu,
+			  channel->pool.alloc_dma);
 	channel->pool.cpu = NULL;
+	channel->pool.alloc_cpu = NULL;
 	return r;
 }
 
@@ -713,9 +850,10 @@ static void fastrpc_pool_free(fastrpc_channel *channel)
 				strerror(r));
 		channel->pool.assigned = false;
 	}
-	if (channel->pool.cpu)
+	if (channel->pool.alloc_cpu)
 		dma_free_coherent(channel->dev, channel->pool.allocation,
-				  channel->pool.cpu, channel->pool.dma);
+				  channel->pool.alloc_cpu,
+				  channel->pool.alloc_dma);
 	memzero(&channel->pool, sizeof(channel->pool));
 }
 
@@ -1464,7 +1602,7 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 	r = fastrpc_select_domain(domain_node, &domain);
 	if (r)
 		return r;
-	r = fastrpc_direct_config_parse(rpdev->of, &direct);
+	r = fastrpc_select_direct_config(domain_node, domain.domain, &direct);
 	if (r == ENOENT)
 		memzero(&direct, sizeof(direct));
 	else if (r)
@@ -1508,6 +1646,9 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 	channel->next = fastrpc_channels;
 	fastrpc_channels = channel;
 	spinlock_unlock_irqrestore(&fastrpc_lock, flags);
+	r = dma_set_mask_and_coherent(channel->dev, UINT32_MAX);
+	if (r)
+		goto unlink;
 	r = fastrpc_attach_iommu(channel);
 	if (r)
 		goto unlink;

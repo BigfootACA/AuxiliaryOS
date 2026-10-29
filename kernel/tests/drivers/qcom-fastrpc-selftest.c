@@ -15,11 +15,12 @@ struct fastrpc_fixture {
 	fdt tree;
 	of_node fastrpc;
 	of_node glink;
+	of_node vendor_edge;
 	of_node remote;
 	of_node vendor;
 };
 
-static int fastrpc_test_tree(struct fastrpc_fixture *fixture)
+static int fastrpc_test_tree(struct fastrpc_fixture *fixture, bool restricted)
 {
 	fdt32_t spec[3] = {
 	    cpu_to_fdt32(1), cpu_to_fdt32(0x800), cpu_to_fdt32(2)};
@@ -35,7 +36,7 @@ static int fastrpc_test_tree(struct fastrpc_fixture *fixture)
 	    cpu_to_fdt32(0), cpu_to_fdt32(0x90000000), cpu_to_fdt32(0),
 	    cpu_to_fdt32(0x200000)};
 	fdt32_t fastrpc_mem = cpu_to_fdt32(3);
-	int root, remote, glink, node, vendor, cb, reserved;
+	int root, remote, glink, edge, node, vendor, cb, reserved;
 
 	fixture->tree = fixture->storage;
 	if (fdt_create_empty_tree(fixture->tree, sizeof(fixture->storage)))
@@ -76,6 +77,13 @@ static int fastrpc_test_tree(struct fastrpc_fixture *fixture)
 	glink = fdt_add_subnode(fixture->tree, remote, "glink-edge");
 	if (glink < 0 ||
 	    fdt_setprop_string(fixture->tree, glink, "label", "dsps"))
+		return EINVAL;
+	edge = fdt_add_subnode(fixture->tree, remote, "glink-edge-vendor");
+	if (edge < 0 ||
+	    fdt_setprop_string(fixture->tree, edge, "label", "dsps"))
+		return EINVAL;
+	glink = fdt_path_offset(fixture->tree, "/remoteproc/glink-edge");
+	if (glink < 0)
 		return EINVAL;
 	node = fdt_add_subnode(fixture->tree, glink, "fastrpc");
 	if (node < 0 ||
@@ -120,15 +128,29 @@ static int fastrpc_test_tree(struct fastrpc_fixture *fixture)
 	    fdt_setprop_string(fixture->tree, cb, "label", "sdsprpc-smd") ||
 	    fdt_setprop(fixture->tree, cb, "iommus", spec, sizeof(spec)))
 		return EINVAL;
+	node = fdt_add_subnode(fixture->tree, 0,
+			       "qcom,msm-adsprpc-mem-region");
+	if (node < 0 ||
+	    fdt_setprop_string(fixture->tree, node, "compatible",
+			       "qcom,msm-adsprpc-mem-region") ||
+	    fdt_setprop(fixture->tree, node, "memory-region", &fastrpc_mem,
+			sizeof(fastrpc_mem)) ||
+	    (restricted &&
+	     fdt_setprop_empty(fixture->tree, node, "restrict-access")))
+		return EINVAL;
 	node = fdt_path_offset(fixture->tree,
 			       "/remoteproc/glink-edge/fastrpc");
 	glink = fdt_path_offset(fixture->tree, "/remoteproc/glink-edge");
+	edge = fdt_path_offset(fixture->tree,
+			       "/remoteproc/glink-edge-vendor");
 	remote = fdt_path_offset(fixture->tree, "/remoteproc");
 	vendor = fdt_path_offset(fixture->tree, "/qcom,msm_fastrpc");
-	if (node < 0 || glink < 0 || remote < 0 || vendor < 0)
+	if (node < 0 || glink < 0 || edge < 0 || remote < 0 || vendor < 0)
 		return EINVAL;
 	fixture->fastrpc = (of_node){.fdt = &fixture->tree, .node = node};
 	fixture->glink = (of_node){.fdt = &fixture->tree, .node = glink};
+	fixture->vendor_edge = (of_node){
+	    .fdt = &fixture->tree, .node = edge};
 	fixture->remote = (of_node){.fdt = &fixture->tree, .node = remote};
 	fixture->vendor = (of_node){.fdt = &fixture->tree, .node = vendor};
 	return 0;
@@ -168,7 +190,7 @@ static int qcom_fastrpc_selftest(void)
 			log_error("FAIL: %s", _message);                       \
 		}                                                              \
 	} while (0)
-	r = fastrpc_test_tree(fixture);
+	r = fastrpc_test_tree(fixture, false);
 	if (r)
 		goto out;
 	r = fastrpc_select_domain(&fixture->fastrpc, &domain);
@@ -193,9 +215,40 @@ static int qcom_fastrpc_selftest(void)
 			      fdt_path_offset(fixture->tree,
 					      "/reserved-memory/fastrpc"),
 	      "parse FastRPC VMIDs and the direct-mapping pool");
+	check(!fastrpc_select_direct_config(&fixture->fastrpc,
+					    FASTRPC_DOMAIN_SDSP, &direct) &&
+			  direct.vmcount == 4 && direct.has_region &&
+			  direct.region.node ==
+			      fdt_path_offset(fixture->tree,
+					      "/reserved-memory/fastrpc"),
+	      "prefer configuration on an explicit FastRPC node");
 	check(fastrpc_vmid_mask(direct.vmids, direct.vmcount) ==
 			  (BIT(3) | BIT(15) | BIT(5) | BIT(6)),
 	      "build the SCM destination mask from the DT VMIDs");
+	check(!fastrpc_select_direct_config(&fixture->vendor_edge,
+					    FASTRPC_DOMAIN_SDSP, &direct) &&
+			  direct.vmcount == 4 && direct.vmids[0] == 3 &&
+			  direct.vmids[1] == 15 && direct.vmids[2] == 5 &&
+			  direct.vmids[3] == 6 && direct.has_region &&
+			  direct.region_size == 0x1000000 &&
+			  direct.alignment == 0x400000 &&
+			  direct.region.node ==
+			      fdt_path_offset(fixture->tree,
+					      "/reserved-memory/fastrpc"),
+	      "assign the vendor FastRPC memory to the DSP VMIDs");
+	struct fastrpc_fixture *restricted = zalloc(sizeof(*restricted));
+
+	check(restricted &&
+		  !fastrpc_test_tree(restricted, true) &&
+		  !fastrpc_select_direct_config(&restricted->vendor_edge,
+						FASTRPC_DOMAIN_SDSP, &direct) &&
+		  !direct.vmcount && direct.has_region,
+	      "keep vendor FastRPC memory HLOS-owned with restrict-access");
+	free(restricted);
+	check(fastrpc_select_direct_config(NULL, FASTRPC_DOMAIN_SDSP,
+					   &direct) == ENOENT &&
+		  !direct.vmcount && !direct.has_region,
+	      "clear the direct configuration for a missing node");
 	check(fastrpc_direct_config_parse(&fixture->glink, &direct) == ENOENT,
 	      "leave a vendor GLINK edge without a direct-mapping pool");
 	check(fastrpc_direct_config_parse(NULL, &direct) == ENOENT &&
@@ -259,6 +312,17 @@ static int qcom_fastrpc_selftest(void)
 	check(!fastrpc_direct_config_parse(&fixture->fastrpc, &direct) &&
 		  !direct.vmcount && direct.has_region,
 	      "allow a direct-mapping pool without VMIDs");
+	fixture->fastrpc.node = fdt_path_offset(
+	    fixture->tree, "/remoteproc/glink-edge/fastrpc");
+	fixture->glink.node =
+	    fdt_path_offset(fixture->tree, "/remoteproc/glink-edge");
+	fixture->vendor.node =
+	    fdt_path_offset(fixture->tree, "/qcom,msm_fastrpc");
+	if (fixture->fastrpc.node < 0 || fixture->glink.node < 0 ||
+	    fixture->vendor.node < 0) {
+		r = EINVAL;
+		goto out;
+	}
 	check(!fastrpc_select_iommu_node(&fixture->fastrpc,
 					 FASTRPC_DOMAIN_SDSP, &iommu_node) &&
 		  of_node_get_fdt(&iommu_node) == fixture->tree &&
