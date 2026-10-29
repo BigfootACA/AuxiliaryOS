@@ -160,6 +160,19 @@ static int qcom_gpi_selftest(void){
 			check(!gpi_read(&gpi,GPI_IRQ_TYPE_MASK(1))&&instance.state==GPI_SW_FAULTED,
 				"mask a stuck cause before returning from the interrupt");
 		}
+		completion_reinit(&instance.command_completion);
+		instance.state=GPI_SW_PREPARE;
+		instance.command_waiting=true;
+		instance.command_error=0;
+		gpi_write(&gpi,GPI_IRQ_TYPE(1),GPI_IRQ_GLOBAL);
+		gpi_write(&gpi,GPI_IRQ_TYPE_MASK(1),GPI_IRQ_ALL);
+		gpi_write(&gpi,GPI_GLOBAL_IRQ_STATUS(1),1);
+		gpi_write(&gpi,GPI_ERROR_LOG(1),0x1234);
+		check(gpi_irq(0,&instance)&&
+		      !wait_for_completion_timeout(&instance.command_completion,10)&&
+		      instance.command_error==EIO&&instance.irq_error_log==0x1234,
+			"a global error wakes a pending command and retains its hardware error log");
+		(void)flush_work(&instance.event_work);
 		instance.command_waiting=false;
 		if(!variant)check(!instance.trace_irq_count,"boot command IRQs cannot consume a transfer trace budget");
 		gpi_ring submitted={.length=1024,.elements=64};

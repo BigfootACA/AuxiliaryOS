@@ -208,6 +208,7 @@ int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode
 	instance->command_waiting=true;
 	instance->command_is_event=false;
 	instance->command_observed=false;
+	__atomic_store_n(&instance->command_error,0,__ATOMIC_RELEASE);
 	instance->command_ignore=ignore_state;
 	instance->command_chid=(uint8_t)channel->chid;
 	instance->command_opcode=opcode;
@@ -227,6 +228,7 @@ int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode
 	}
 	for(unsigned timeout=0;timeout<GPI_COMMAND_SPINS;timeout++){
 		if(!(timeout&0xffU))(void)gpi_poll_irq(instance);
+		if(__atomic_load_n(&instance->command_error,__ATOMIC_ACQUIRE)){r=EIO;goto completed;}
 		uint32_t source=gpi_read(gpi,GPI_CH_IRQ_SOURCE(instance->id));
 		uint8_t state=gpi_channel_hw_state(instance,channel->chid);
 		instance->channel_state[channel->chid]=state;
@@ -253,6 +255,7 @@ int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode
 	}
 	r=r==ENOTSUP||r==EINTR?ETIMEDOUT:r;
 	completed:
+	if(__atomic_load_n(&instance->command_error,__ATOMIC_ACQUIRE))r=EIO;
 	gpi_probe_step(channel,"command finalize begin",r);
 	if(!r&&opcode==GPI_CH_CMD_DEALLOCATE)
 		instance->channel_state[channel->chid]=GPI_STATE_NOT_ALLOCATED;
@@ -272,6 +275,7 @@ int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected){
 	instance->command_waiting=true;
 	instance->command_is_event=true;
 	instance->command_observed=false;
+	__atomic_store_n(&instance->command_error,0,__ATOMIC_RELEASE);
 	instance->command_ignore=false;
 	instance->command_chid=0;
 	instance->command_opcode=opcode;
@@ -290,6 +294,7 @@ int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected){
 	}
 	for(unsigned timeout=0;timeout<GPI_COMMAND_SPINS;timeout++){
 		if(!(timeout&0xffU))(void)gpi_poll_irq(instance);
+		if(__atomic_load_n(&instance->command_error,__ATOMIC_ACQUIRE)){r=EIO;goto completed;}
 		uint32_t source=gpi_read(gpi,GPI_EV_IRQ_SOURCE(instance->id));
 		uint8_t state=gpi_event_hw_state(instance);
 		instance->event_state=state;
@@ -314,6 +319,7 @@ int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected){
 	}
 	r=r==ENOTSUP||r==EINTR?ETIMEDOUT:r;
 	completed:
+	if(__atomic_load_n(&instance->command_error,__ATOMIC_ACQUIRE))r=EIO;
 	if(!r&&opcode==GPI_EV_CMD_DEALLOCATE)
 		instance->event_state=GPI_STATE_NOT_ALLOCATED;
 	if(!r&&opcode!=GPI_EV_CMD_DEALLOCATE&&instance->event_state!=expected)

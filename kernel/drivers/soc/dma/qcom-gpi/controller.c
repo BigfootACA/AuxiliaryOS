@@ -230,10 +230,12 @@ void gpi_event_work(work_struct*work){
 	gpi_probe_step(&instance->channels[0],"event worker lock acquired",0);
 	flags=gpi_irq_lock(instance);
 	error=instance->irq_error_type,status=instance->irq_error_status;
+	uint32_t error_log=instance->irq_error_log;
 	instance->irq_error_type=instance->irq_error_status=0;
 	gpi_irq_unlock(instance,flags);
 	if(error){
-		dev_error(gpi->dev,"GPI%u deferred IRQ error: type %#x status %#x",instance->id,error,status);
+		dev_error(gpi->dev,"GPI%u deferred IRQ error: type %#x status %#x log %#x",
+			instance->id,error,status,error_log);
 		gpi_fail_instance(instance);
 	}else if(!__atomic_load_n(&instance->quiescing,__ATOMIC_ACQUIRE)&&instance->state>=GPI_SW_PREPARE){
 		gpi_probe_step(&instance->channels[0],"event processing begin",0);
@@ -288,6 +290,7 @@ static bool gpi_handle_irq(gpi_instance*instance,bool polling){
 		__atomic_store_n(&instance->irq_consumed,polling,__ATOMIC_RELEASE);
 		if(type&GPI_IRQ_GLOBAL){
 			status=gpi_read(gpi,GPI_GLOBAL_IRQ_STATUS(instance->id));
+			instance->irq_error_log=gpi_read(gpi,GPI_ERROR_LOG(instance->id));
 			gpi_write(gpi,GPI_GLOBAL_IRQ_CLEAR(instance->id),status);
 			gpi_write(gpi,GPI_ERROR_LOG(instance->id),0);
 			error|=GPI_IRQ_GLOBAL;
@@ -325,6 +328,10 @@ static bool gpi_handle_irq(gpi_instance*instance,bool polling){
 		error|=type&~(uint32_t)GPI_IRQ_ALL;
 		if(loops==31U&&(gpi_read(gpi,GPI_IRQ_TYPE(instance->id))&gpi_read(gpi,GPI_IRQ_TYPE_MASK(instance->id))))error|=type;
 		if(error){
+			if(instance->command_waiting){
+				__atomic_store_n(&instance->command_error,EIO,__ATOMIC_RELEASE);
+				command_done=true;
+			}
 			instance->irq_error_type|=error,instance->irq_error_status|=status;
 			instance->state=GPI_SW_FAULTED;
 			gpi_disable_interrupts_locked(instance);
