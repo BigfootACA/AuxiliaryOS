@@ -301,5 +301,6 @@ static const char*const c_aliases[]={"c"};
 static const script_backend c_backend={
 	.name="c",.aliases=c_aliases,.alias_count=sizeof(c_aliases)/sizeof(*c_aliases),
 	.capabilities=SCRIPT_BACKEND_NATIVE|SCRIPT_BACKEND_SOURCE,.engine=&script_c,
+	.apis=NULL,.api_count=0,
 };
 REGISTER_SCRIPT_BACKEND(c,c_backend);

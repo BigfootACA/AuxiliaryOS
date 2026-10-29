@@ -404,5 +404,6 @@ static const char*const js_aliases[]={"js","javascript","quickjs"};
 static const script_backend js_backend={
 	.name="js",.aliases=js_aliases,.alias_count=sizeof(js_aliases)/sizeof(*js_aliases),
 	.capabilities=SCRIPT_BACKEND_JOBS|SCRIPT_BACKEND_SANDBOXED,.engine=&script_js,
+	.apis=NULL,.api_count=0,
 };
 REGISTER_SCRIPT_BACKEND(js,js_backend);

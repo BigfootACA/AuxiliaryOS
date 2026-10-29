@@ -305,5 +305,6 @@ static const char*const lua_aliases[]={"lua"};
 static const script_backend lua_backend={
 	.name="lua",.aliases=lua_aliases,.alias_count=sizeof(lua_aliases)/sizeof(*lua_aliases),
 	.capabilities=SCRIPT_BACKEND_SANDBOXED,.engine=&script_lua,
+	.apis=NULL,.api_count=0,
 };
 REGISTER_SCRIPT_BACKEND(lua,lua_backend);

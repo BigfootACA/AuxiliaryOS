@@ -266,5 +266,6 @@ static const char*const python_aliases[]={"py","python"};
 static const script_backend python_backend={
 	.name="py",.aliases=python_aliases,.alias_count=sizeof(python_aliases)/sizeof(*python_aliases),
 	.capabilities=SCRIPT_BACKEND_SANDBOXED,.engine=&script_python,
+	.apis=NULL,.api_count=0,
 };
 REGISTER_SCRIPT_BACKEND(python,python_backend);

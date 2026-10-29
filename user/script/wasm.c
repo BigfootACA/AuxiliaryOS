@@ -32,5 +32,6 @@ static const char*const wasm_aliases[]={"wasm"};
 static const script_backend wasm_backend={
 	.name="wasm",.aliases=wasm_aliases,.alias_count=sizeof(wasm_aliases)/sizeof(*wasm_aliases),
 	.capabilities=SCRIPT_BACKEND_SANDBOXED|SCRIPT_BACKEND_BINARY,.engine=&script_wasm,
+	.apis=NULL,.api_count=0,
 };
 REGISTER_SCRIPT_BACKEND(wasm,wasm_backend);

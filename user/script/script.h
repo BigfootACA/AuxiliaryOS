@@ -76,6 +76,8 @@ typedef struct script_backend{
 	size_t alias_count;
 	unsigned capabilities;
 	const script_engine*engine;
+	const script_api*apis;
+	size_t api_count;
 }script_backend;
 #define SCRIPT_BACKEND_JOBS      (1U<<0)
 #define SCRIPT_BACKEND_NATIVE    (1U<<1)
@@ -84,6 +86,8 @@ typedef struct script_backend{
 #define SCRIPT_BACKEND_BINARY    (1U<<4)
 #define REGISTER_SCRIPT_BACKEND(_name,_backend) \
 	USER_INITDATA(script_backend_##_name,USER_INITDATA_SCRIPT_BACKEND,&(_backend))
+#define REGISTER_SCRIPT_API(_name,_api) \
+	USER_INITDATA(script_api_##_name,USER_INITDATA_SCRIPT_API,&(_api))
 extern const script_engine script_js,script_lua,script_python,script_c;
 extern const script_engine script_wasm;
 extern const script_backend*script_backend_find(const char*name);

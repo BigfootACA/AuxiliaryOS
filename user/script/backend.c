@@ -507,42 +507,72 @@ static int test_wrap_count(script*s,script_value*a,size_t argc,script_value*r){
 }
 #endif
 
-static const struct{
-	const char*name,*args;
-	char result;
-	int(*call)(script*,script_value*,size_t,script_value*);
-}apis[]={
-	{"echo","v",'v',value_echo},
-	{"print","v",'-',print_line},
-	{"buffer","v",'v',buffer_new},
-	{"text","v",'v',buffer_text},
-	{"file.open","ss",'o',file_open},
-	{"file.read","oi",'v',file_read},
-	{"file.write","ov",'v',file_write},
-	{"shm.create","i",'o',shm_create},
-	{"shm.read","o",'v',shm_read},
-	{"shm.write","ov",'v',shm_write},
-	{"close","o",'-',resource_close},
-	{"process.spawn","a",'v',process_spawn},
-	{"process.wait","i",'v',process_wait},
-	{"timer","ic",'o',timer_start},
-	{"log","iss",'-',log_write},
-	{"bus.call","ssv",'v',bus_call},
-	{"bus.call_async","ssvc",'o',bus_call_async},
-	{"bus.get","ss",'v',bus_get},
-	{"bus.set","ssv",'-',bus_set},
-	{"bus.list","s",'v',bus_list},
-	{"bus.timeout","i",'-',bus_timeout},
-	{"bus.subscribe","ssc",'o',bus_subscribe},
-	{"bus.watch","ssc",'o',bus_watch},
-	{"conf.get","s",'v',config_get},
-	{"conf.set","sv",'-',config_set},
-	{"conf.delete","s",'-',config_delete},
+static const script_api echo_api={"echo","v",'v',value_echo};
+static const script_api print_api={"print","v",'-',print_line};
+static const script_api buffer_api={"buffer","v",'v',buffer_new};
+static const script_api text_api={"text","v",'v',buffer_text};
+static const script_api file_open_api={"file.open","ss",'o',file_open};
+static const script_api file_read_api={"file.read","oi",'v',file_read};
+static const script_api file_write_api={"file.write","ov",'v',file_write};
+static const script_api shm_create_api={"shm.create","i",'o',shm_create};
+static const script_api shm_read_api={"shm.read","o",'v',shm_read};
+static const script_api shm_write_api={"shm.write","ov",'v',shm_write};
+static const script_api close_api={"close","o",'-',resource_close};
+static const script_api process_spawn_api={"process.spawn","a",'v',process_spawn};
+static const script_api process_wait_api={"process.wait","i",'v',process_wait};
+static const script_api timer_api={"timer","ic",'o',timer_start};
+static const script_api log_api={"log","iss",'-',log_write};
+static const script_api bus_call_api={"bus.call","ssv",'v',bus_call};
+static const script_api bus_call_async_api={"bus.call_async","ssvc",'o',bus_call_async};
+static const script_api bus_get_api={"bus.get","ss",'v',bus_get};
+static const script_api bus_set_api={"bus.set","ssv",'-',bus_set};
+static const script_api bus_list_api={"bus.list","s",'v',bus_list};
+static const script_api bus_timeout_api={"bus.timeout","i",'-',bus_timeout};
+static const script_api bus_subscribe_api={"bus.subscribe","ssc",'o',bus_subscribe};
+static const script_api bus_watch_api={"bus.watch","ssc",'o',bus_watch};
+static const script_api conf_get_api={"conf.get","s",'v',config_get};
+static const script_api conf_set_api={"conf.set","sv",'-',config_set};
+static const script_api conf_delete_api={"conf.delete","s",'-',config_delete};
+REGISTER_SCRIPT_API(echo,echo_api);
+REGISTER_SCRIPT_API(print,print_api);
+REGISTER_SCRIPT_API(buffer,buffer_api);
+REGISTER_SCRIPT_API(text,text_api);
+REGISTER_SCRIPT_API(file_open,file_open_api);
+REGISTER_SCRIPT_API(file_read,file_read_api);
+REGISTER_SCRIPT_API(file_write,file_write_api);
+REGISTER_SCRIPT_API(shm_create,shm_create_api);
+REGISTER_SCRIPT_API(shm_read,shm_read_api);
+REGISTER_SCRIPT_API(shm_write,shm_write_api);
+REGISTER_SCRIPT_API(close,close_api);
+REGISTER_SCRIPT_API(process_spawn,process_spawn_api);
+REGISTER_SCRIPT_API(process_wait,process_wait_api);
+REGISTER_SCRIPT_API(timer,timer_api);
+REGISTER_SCRIPT_API(log,log_api);
+REGISTER_SCRIPT_API(bus_call,bus_call_api);
+REGISTER_SCRIPT_API(bus_call_async,bus_call_async_api);
+REGISTER_SCRIPT_API(bus_get,bus_get_api);
+REGISTER_SCRIPT_API(bus_set,bus_set_api);
+REGISTER_SCRIPT_API(bus_list,bus_list_api);
+REGISTER_SCRIPT_API(bus_timeout,bus_timeout_api);
+REGISTER_SCRIPT_API(bus_subscribe,bus_subscribe_api);
+REGISTER_SCRIPT_API(bus_watch,bus_watch_api);
+REGISTER_SCRIPT_API(conf_get,conf_get_api);
+REGISTER_SCRIPT_API(conf_set,conf_set_api);
+REGISTER_SCRIPT_API(conf_delete,conf_delete_api);
 #ifdef SCRIPT_TEST
-	{"test.wrap_fail","",'-',test_wrap_fail},
-	{"test.wrap_count","",'v',test_wrap_count},
+static const script_api test_wrap_fail_api={"test.wrap_fail","",'-',test_wrap_fail};
+static const script_api test_wrap_count_api={"test.wrap_count","",'v',test_wrap_count};
+REGISTER_SCRIPT_API(test_wrap_fail,test_wrap_fail_api);
+REGISTER_SCRIPT_API(test_wrap_count,test_wrap_count_api);
 #endif
-};
+
+static const script_api*api_find(const char*name){
+	USER_INITDATA_FOREACH(USER_INITDATA_SCRIPT_API,item){
+		const script_api*api=item->value;
+		if(!strcmp(api->name,name))return api;
+	}
+	return NULL;
+}
 
 static bool api_arity(const char*args,size_t n,size_t*required){
 	size_t length=strlen(args);
@@ -588,22 +618,16 @@ static int api_invoke(
 }
 
 int script_call(script*s,const char*name,size_t n,script_value*a,script_value*r){
+	const script_api*api;
 	*r=(script_value){0};
-	if(!s->restricted)for(size_t i=0;i<sizeof(apis)/sizeof(*apis);i++)
-		if(!strcmp(apis[i].name,name)){
-			script_api api={.name=apis[i].name,.args=apis[i].args,
-				.result=apis[i].result,.call=apis[i].call};
-			return api_invoke(s,&api,n,a,r);
-		}
+	if(!s->restricted){
+		api=api_find(name);
+		if(api)return api_invoke(s,api,n,a,r);
+	}
 	for(size_t i=0;i<s->app_api_count;i++)if(!strcmp(s->app_apis[i].name,name)){
 		return api_invoke(s,&s->app_apis[i],n,a,r);
 	}
-	if(s->restricted){
-		bool builtin=false;
-		for(size_t i=0;i<sizeof(apis)/sizeof(*apis);i++)
-			if(!strcmp(apis[i].name,name)){ builtin=true;break; }
-		if(builtin){ errno=EPERM;return -1; }
-	}
+	if(s->restricted&&api_find(name)){errno=EPERM;return -1;}
 	errno=ENOSYS;
 	return -1;
 }
