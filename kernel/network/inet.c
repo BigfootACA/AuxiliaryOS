@@ -369,11 +369,34 @@ int inet_socket_ioctl(
 
 uint32_t inet_checksum_partial(const void*data,size_t length,uint32_t sum){
 	const uint8_t*bytes=data;
-	if(!bytes)return sum;
+	if(!bytes||!length)
+		return sum;
+	sum=(sum&0xffffU)+(sum>>16);
+	/* Bound each chunk so every carry survives the fold. */
 	while(length>=2){
-		sum+=((uint16_t)bytes[0]<<8)|bytes[1];
-		bytes+=2;
-		length-=2;
+		if(!((uintptr_t)bytes&3U)&&length>=4){
+			size_t words=MIN(length/4,(size_t)4096);
+
+			length-=words*4;
+			while(words--){
+				uint32_t word;
+
+				__builtin_memcpy(&word,
+					__builtin_assume_aligned(bytes,4),sizeof(word));
+				word=ntohl(word);
+				sum+=(word>>16)+(word&0xffffU);
+				bytes+=4;
+			}
+		}else{
+			size_t words=(uintptr_t)bytes&1U?
+				MIN(length/2,(size_t)4096):1;
+			length-=words*2;
+			while(words--){
+				sum+=((uint16_t)bytes[0]<<8)|bytes[1];
+				bytes+=2;
+			}
+		}
+		sum=(sum&0xffffU)+(sum>>16);
 	}
 	if(length)sum+=(uint16_t)bytes[0]<<8;
 	return sum;

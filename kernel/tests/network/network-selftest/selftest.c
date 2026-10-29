@@ -6,6 +6,8 @@
 
 static int network_selftest(void){
 	int failed=0;
+	if(network_selftest_checksum())
+		failed++;
 	if(network_selftest_netdevice())failed++;
 	if(network_selftest_socket())failed++;
 	if(network_selftest_loopback())failed++;
