@@ -26,9 +26,3 @@ target-user-registry-editor-selftest += $(O)/user/liblvgl.so
 target-user-registry-editor-selftest += $(O)/user/libhivex.so
 target-flags-user-registry-editor-tests-selftest.c.o += -I$(TOPDIR)/libs/hivex/include
 target-flags-user-gui-tests-hive-fixture.c.o += -I$(TOPDIR)/libs/hivex/include
-
-$(O)/user/registry-editor-selftest.elf: $(target-user-registry-editor-selftest)
-target-user += $(O)/user/registry-editor-selftest.stripped.elf
-
-registry-editor-selftest: $(O)/user/registry-editor-selftest.elf
-.PHONY: registry-editor-selftest

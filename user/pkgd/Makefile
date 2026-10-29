@@ -19,10 +19,7 @@ target-user-pkgd-selftest += $(O)/user/pkgd/tests/selftest.c.o $(O)/user/pkgd/te
 	$(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a $(pkgd-mxml-objects)
 target-user-pkgd-core += $(pkgd-mxml-objects)
 $(O)/user/pkgd.elf: $(target-user-pkgd)
-$(O)/user/pkgd-selftest.elf: $(target-user-pkgd-selftest) $(O)/libs/mxml/builtin.a
-target-user += $(O)/user/pkgd.stripped.elf $(O)/user/pkgd-selftest.stripped.elf
-pkgd-selftest: $(O)/user/pkgd-selftest.elf
-.PHONY: pkgd-selftest
+target-user += $(O)/user/pkgd.stripped.elf
 target-flags-user-pkgd-launch += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -I$(TOPDIR)/libs/mxml \
 	-I$(TOPDIR)/libs/cjson/upstream \
 	-I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src -I$(TOPDIR)/user \

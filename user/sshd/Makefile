@@ -4,5 +4,3 @@ target-flags-user-sshd += $(mbedtls-user-flags) \
 	-I$(TOPDIR)/libs/monocypher/upstream/src \
 	-I$(TOPDIR)/libs/monocypher/upstream/src/optional
 target-user-sshd-session-test += $(O)/user/sshd/tests/session.c.o
-$(O)/user/sshd-session-test.elf: $(target-user-sshd-session-test)
-target-user += $(O)/user/sshd-session-test.stripped.elf

@@ -23,15 +23,4 @@ target-user-confmgr-selftest += $(O)/user/confmgr/model.c.o
 target-user-confmgr-selftest += $(O)/user/libconf.so
 target-user-confmgr-selftest += $(O)/user/libcjson.so
 
-$(O)/user/confmgr-selftest.elf: $(target-user-confmgr-selftest)
-target-user += $(O)/user/confmgr-selftest.stripped.elf
-
-confmgr-selftest: $(O)/user/confmgr-selftest.elf
-.PHONY: confmgr-selftest
-
 target-user-confmgr-drop += $(O)/user/confmgr/tests/drop.c.o
-$(O)/user/confmgr-drop.elf: $(target-user-confmgr-drop)
-target-user += $(O)/user/confmgr-drop.stripped.elf
-
-confmgr-drop: $(O)/user/confmgr-drop.elf
-.PHONY: confmgr-drop

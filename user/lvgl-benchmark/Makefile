@@ -24,6 +24,3 @@ target-flags-user-lvgl-benchmark += \
 	-I$(TOPDIR)/libs/lvgl/src
 target-flags-libs-lvgl-demos += -I$(TOPDIR)/user/lvgl-benchmark
 target-flags-user-lvgl-benchmark-bench.c.o += -Wno-unused-function
-
-$(O)/user/lvgl-benchmark.elf: $(target-user-lvgl-benchmark)
-target-user += $(O)/user/lvgl-benchmark.stripped.elf

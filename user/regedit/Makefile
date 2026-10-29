@@ -16,17 +16,9 @@ target-flags-user-regedit-tests-selftest.c.o += \
 	-I$(TOPDIR)/libs/hivex/include -I$(TOPDIR)/libs/hivex/lib \
 	-I$(TOPDIR)/libs/hivex/compat
 target-flags-user-gui-tests-hive-fixture.c.o += -I$(TOPDIR)/libs/hivex/include
-$(O)/user/regedit-selftest.elf: $(target-user-regedit-selftest)
-target-user += $(O)/user/regedit-selftest.stripped.elf
-
 target-user-hive-parsing += $(O)/user/regedit/tests/hive-parsing.c.o
 target-user-hive-parsing += $(O)/user/gui/tests/hive-fixture.c.o
 target-user-hive-parsing += $(O)/user/libhivex.so
 target-flags-user-regedit-tests-hive-parsing.c.o += \
 	-I$(TOPDIR)/libs/hivex/include -I$(TOPDIR)/libs/hivex/lib \
 	-I$(TOPDIR)/libs/hivex/compat
-$(O)/user/hive-parsing.elf: $(target-user-hive-parsing)
-target-user += $(O)/user/hive-parsing.stripped.elf
-
-regedit-selftest: $(O)/user/regedit-selftest.elf
-.PHONY: regedit-selftest

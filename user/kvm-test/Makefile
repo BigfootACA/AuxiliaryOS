@@ -7,6 +7,4 @@ target-user-kvm-test += $(O)/user/kvm-test/cpu.c.o
 target-user-kvm-test += $(O)/user/kvm-test/cpu-guest.S.o
 target-user-kvm-test += $(O)/user/kvm-test/vgic-guest.S.o
 target-user-kvm-test += $(O)/user/kvm-test/guest.S.o
-$(O)/user/kvm-test.elf: $(target-user-kvm-test)
-target-user += $(O)/user/kvm-test.stripped.elf
 endif

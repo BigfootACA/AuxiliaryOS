@@ -30,9 +30,3 @@ target-flags-user-boot-config-tests-selftest.c.o += \
 	-I$(TOPDIR)/libs/hivex/include \
 	-I$(TOPDIR)/user/libbcdedit
 target-flags-user-gui-tests-hive-fixture.c.o += -I$(TOPDIR)/libs/hivex/include
-
-$(O)/user/boot-config-selftest.elf: $(target-user-boot-config-selftest)
-target-user += $(O)/user/boot-config-selftest.stripped.elf
-
-boot-config-selftest: $(O)/user/boot-config-selftest.elf
-.PHONY: boot-config-selftest

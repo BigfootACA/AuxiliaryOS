@@ -16,8 +16,3 @@ target-user-confd-selftest += $(O)/user/confd/tests/secrets.c.o
 target-user-confd-selftest += $(O)/user/gui/shell-prefs.c.o $(O)/user/libconf.so
 $(O)/user/confd.elf: $(target-user-confd)
 target-user += $(O)/user/confd.stripped.elf
-target-user += $(O)/user/confd-selftest.stripped.elf
-
-$(O)/user/confd-selftest.elf: $(target-user-confd-selftest)
-confd-selftest: $(O)/user/confd-selftest.elf
-.PHONY: confd-selftest

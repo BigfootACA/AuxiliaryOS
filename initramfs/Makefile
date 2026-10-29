@@ -39,7 +39,7 @@ test-applets := app-launcher-selftest assistive-selftest \
 	gui-image-animation-selftest gui-lvgl-selftest gui-shell-prefs-selftest \
 	gui-simd-selftest gui-terminal-protocol-selftest \
 	gui-window-client-selftest gui-xml-selftest hive-parsing \
-	image-selftest image-viewer-selftest imaged-selftest ipcbus-bench \
+	image-viewer-selftest imaged-selftest ipcbus-bench \
 	ipcbus-stress kexec-test ktest kvm-linux-test kvm-test \
 	libc-string-selftest libc-tz-selftest log-viewer-selftest \
 	logd-selftest lvgl-benchmark notification-selftest pkgd-selftest \

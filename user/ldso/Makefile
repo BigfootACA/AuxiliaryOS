@@ -132,8 +132,6 @@ target-user += $(O)/user/libdlopen-shared-b.so
 
 target-user-dlopen-selftest += $(O)/user/ldso/tests/selftest.c.o
 target-user-dlopen-selftest += $(O)/user/ldso/tests/reloc-selftest.c.o
-$(O)/user/dlopen-selftest.elf: $(target-user-dlopen-selftest)
-target-user += $(O)/user/dlopen-selftest.stripped.elf
 
 target-user-undefined-link += $(O)/user/ldso/tests/undefined-link.c.o
 $(O)/user/undefined-link.elf: $(target-user-undefined-link)

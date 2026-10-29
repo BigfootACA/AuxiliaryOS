@@ -32,7 +32,8 @@ diff -u "$LOGDIR/linux-abi.txt" "$LOGDIR/repo-abi.txt"
 printf '%s\n' 'PASS: installed Linux and repository KVM ABI layouts/numbers agree'
 mkdir -p "$LOGDIR/initramfs"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
-cp "$BUILD_DIR/user/kvm-test.stripped.elf" "$LOGDIR/initramfs/init"
+cp "$BUILD_DIR/user/ktests.stripped.elf" "$LOGDIR/initramfs/kvm-test"
+ln -sfn kvm-test "$LOGDIR/initramfs/init"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
 
 run_case(){
@@ -45,7 +46,7 @@ run_case(){
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"
 	qemu_test_register_guest "$pidfile" "$qmp"
 	"$QEMU" "${machine[@]}" -dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \
-		-append 'loglevel=6 rdinit=/init poweroff_after_test' -serial "file:$log" -pidfile "$pidfile" \
+		-append 'loglevel=6 rdinit=/kvm-test poweroff_after_test' -serial "file:$log" -pidfile "$pidfile" \
 		-qmp "unix:$qmp,server=on,wait=off" -gdb "unix:$debugger,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
 	local child=$! deadline=$((SECONDS+60))
 	qemu_test_register_child "$child"

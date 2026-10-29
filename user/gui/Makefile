@@ -174,11 +174,6 @@ target-flags-user-gui-tests-image-animation-selftest.c.o += \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
 
-$(O)/user/gui-image-animation-selftest.elf: $(target-user-gui-image-animation-selftest)
-target-user += $(O)/user/gui-image-animation-selftest.stripped.elf
-gui-image-animation-selftest: $(O)/user/gui-image-animation-selftest.elf
-.PHONY: gui-image-animation-selftest
-
 target-flags-user-gui-tests-gfx2d-selftest.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
@@ -195,17 +190,7 @@ gui-gfx2d-selftest: $(O)/user/gui-gfx2d-selftest.elf
 
 target-flags-user-gui-tests-simd-reference.c.o += $(target-flags-libs-lvgl) -fno-tree-vectorize
 target-flags-user-gui-tests-simd-selftest.c.o += $(target-flags-libs-lvgl)
-$(O)/user/gui-simd-selftest.elf: $(O)/user/gui/tests/simd-selftest.c.o \
-	$(O)/user/gui/tests/simd-reference.c.o $(O)/user/libgui.so $(O)/user/liblvgl.so
-target-user += $(O)/user/gui-simd-selftest.stripped.elf
-gui-simd-selftest: $(O)/user/gui-simd-selftest.elf
-.PHONY: gui-simd-selftest
 target-flags-user-gui-tests-gfx2d-bench.c.o += $(target-flags-libs-lvgl)
-$(O)/user/gui-gfx2d-bench.elf: $(O)/user/gui/tests/gfx2d-bench.c.o \
-	$(O)/user/libgui.so $(O)/user/liblvgl.so
-target-user += $(O)/user/gui-gfx2d-bench.stripped.elf
-gui-gfx2d-bench: $(O)/user/gui-gfx2d-bench.elf
-.PHONY: gui-gfx2d-bench
 
 target-user-gui-freetype-selftest += $(O)/user/gui/tests/freetype-selftest.c.o
 target-user-gui-freetype-selftest += $(O)/user/libgui.so
