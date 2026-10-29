@@ -247,8 +247,11 @@ static void test_port_metadata(dwc3_qcom_multiport_test*test){
 		"reject mismatched SuperSpeed IRQ and USB3 PHY counts");
 	check(test,parse_path(test,"/mixed",&binding)==EINVAL,
 		"reject mixed single-controller IRQs and multiport PHYs");
-	check(test,parse_path(test,"/deferred",&binding)==EPROBE_DEFER,
-		"propagate a missing wake IRQ provider as probe deferral");
+	r=parse_path(test,"/deferred",&binding);
+	check(test,!r&&binding.port_count==1&&
+		binding.ports[0].dp_hs_irq<0&&binding.ports[0].dm_hs_irq<0&&
+		!binding.ports[0].have_wake_irqs,
+		"treat an unresolved optional wake IRQ provider as absent");
 	r=parse_path(test,"/mp4",&binding);
 	check(test,!r&&binding.ports[0].dp_hs_irq==
 		(int)irq_find_mapping(test->domain,100)&&
