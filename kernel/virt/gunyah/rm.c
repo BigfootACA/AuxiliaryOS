@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#define TAG "gunyah-rm"
 #include"gunyah-private.h"
+#include<kernel/core/log.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -95,7 +97,7 @@ int gh_rm_poll(gh_rm*rm){
 
 int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,size_t capacity,size_t*received){
 	if(received)*received=0;
-	if(rm)rm->reply_error_valid=false;
+	if(rm){rm->reply_error=0;rm->reply_error_valid=false;}
 	if(!rm||!rm->io||!rm->io->send||!rm->io->recv||!rm->io->now||!rm->io->yield||
 		(size&&!request)||(capacity&&!reply)||size>GH_RM_MAX_PAYLOAD)return EINVAL;
 	if(rm->poisoned)return EIO;
@@ -126,7 +128,7 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 			if(result&&result!=EAGAIN)goto fail;
 			rm->io->yield(rm->data);
 		}
-		if(result){ambiguous=sent;goto fail;}
+		if(result){ambiguous=sent||result==EPROTO;goto fail;}
 		sent=true;
 	}
 	for(;;){
@@ -182,6 +184,8 @@ fail:
 	if(rm->message.active)abandon_reply(rm);
 done:
 	rm->pending=false;
+	log_info("RPC 0x%08x seq=%u result=%d RM error valid=%u raw=0x%x",
+		id,(unsigned)sequence,result,rm->reply_error_valid,rm->reply_error);
 	return result;
 }
 
@@ -259,12 +263,14 @@ int gh_rm_vm_alloc(gh_rm*rm,gh_rm_vm*vm){
 		uint16_t vmid=gh_get_le16(reply);
 		if(length!=sizeof(reply)||!vmid||vmid==UINT16_MAX||vmid==0xff||
 			vmid==rm->self_vmid||gh_get_le16(reply+2))result=EPROTO;
+		else if(rm->io->vmid_reserved&&rm->io->vmid_reserved(rm->data,vmid))result=EPROTO;
 		else{
 			for(gh_rm_vm*other=rm->vms;other;other=other->next)if(other->vmid==vmid)result=EPROTO;
 		}
 		if(!result){
 			*vm=(gh_rm_vm){.rm=rm,.vmid=vmid,.allocated=true,.next=rm->vms};
 			rm->vms=vm;
+			log_info("new guest VMID %u allocated",vmid);
 		}else rm->poisoned=true;
 	}
 	if(rm->poisoned)vm->uncertain=true;

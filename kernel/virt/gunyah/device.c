@@ -83,6 +83,18 @@ int gh_rm_dt_select(of_node*seed,of_node*selected,int(*validate)(of_node*node,vo
 	return validate?validate(selected,data):0;
 }
 
+bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid){
+	fdt tree=of_node_get_fdt(node);
+	if(!tree||fdt_check_header(tree))return true;
+	int offset=-1;
+	while((offset=fdt_node_offset_by_compatible(tree,offset,"qcom,gh-secure-vm-loader"))>=0){
+		of_node peer={.fdt=node->fdt,.node=offset};
+		uint32_t id;
+		if(of_read_u32(&peer,"qcom,vmid",&id)||id==vmid)return true;
+	}
+	return offset!=-FDT_ERR_NOTFOUND;
+}
+
 static int probe_check(device*dev){
 	gh_device*data=dev?dev->data:NULL;
 	if(!data)return EINVAL;
@@ -117,12 +129,18 @@ static int probe_check(device*dev){
 
 static int send_packet(void*data,const void*packet,size_t length,bool push){
 	gh_device*dev=data;
-	return gh_hyp_send(&dev->hyp,dev->tx,packet,length,push,&dev->tx_status);
+	int result=gh_hyp_send(&dev->hyp,dev->tx,packet,length,push,&dev->tx_status);
+	if(result&&result!=EAGAIN)log_info("msgq TX cap=0x%llx HVC valid=%u raw=0x%llx result=%d",
+		(unsigned long long)dev->tx,dev->tx_status.valid,(unsigned long long)dev->tx_status.raw,result);
+	return result;
 }
 
 static int recv_packet(void*data,void*packet,size_t*length){
 	gh_device*dev=data;
-	return gh_hyp_recv(&dev->hyp,dev->rx,packet,length,&dev->rx_status);
+	int result=gh_hyp_recv(&dev->hyp,dev->rx,packet,length,&dev->rx_status);
+	if(result&&result!=EAGAIN)log_info("msgq RX cap=0x%llx HVC valid=%u raw=0x%llx result=%d",
+		(unsigned long long)dev->rx,dev->rx_status.valid,(unsigned long long)dev->rx_status.raw,result);
+	return result;
 }
 
 static uint64_t now_ms(void*data){
@@ -135,7 +153,13 @@ static void yield(void*data){
 	task_yield();
 }
 
-static const gh_rm_io io={.send=send_packet,.recv=recv_packet,.now=now_ms,.yield=yield};
+static bool vmid_reserved(void*data,uint16_t vmid){
+	bool reserved=gh_rm_dt_vmid_reserved(&((gh_device*)data)->node,vmid);
+	if(reserved)log_error("RM returned DT-reserved VMID %u; refusing guest operations",vmid);
+	return reserved;
+}
+
+static const gh_rm_io io={.send=send_packet,.recv=recv_packet,.now=now_ms,.yield=yield,.vmid_reserved=vmid_reserved};
 
 static int assign_memory(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim){
 #ifdef CONFIG_QCOM_SOC

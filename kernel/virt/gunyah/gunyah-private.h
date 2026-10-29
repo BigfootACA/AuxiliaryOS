@@ -25,6 +25,7 @@ typedef struct gh_rm_io{
 	int(*recv)(void*data,void*packet,size_t*length);
 	uint64_t(*now)(void*data);
 	void(*yield)(void*data);
+	bool(*vmid_reserved)(void*data,uint16_t vmid);
 }gh_rm_io;
 
 typedef struct gh_rm_vm gh_rm_vm;
@@ -116,6 +117,7 @@ extern int gh_guest_diagnostic(void);
 extern int gh_rm_dt_caps(of_node*node,uint64_t*tx,uint64_t*rx);
 extern bool gh_rm_dt_same_irqs(of_node*node,of_node*bound);
 extern int gh_rm_dt_select(of_node*seed,of_node*selected,int(*validate)(of_node*node,void*data),void*data);
+extern bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid);
 extern int gh_rm_diagnostic(void);
 extern int gh_identify_diagnostic(bool inventory);
 extern void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data);

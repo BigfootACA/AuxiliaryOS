@@ -119,6 +119,7 @@ static int fake_send(void*data,const void*packet,size_t length,bool push){
 	fake_rm*f=data;
 	const uint8_t*p=packet;
 	f->sends++;
+	if(f->mode==20)return EPROTO;
 	if(f->mode==7||f->mode==9){
 		if(f->fragment==1&&!f->blocked){
 			f->blocked=true;
@@ -139,7 +140,7 @@ static int fake_send(void*data,const void*packet,size_t length,bool push){
 	if(f->mode==18)gh_put_le32(f->reply+8,0x1234);
 	f->size=12;
 	if(gh_get_le32(p+4)==GH_RM_VM_ALLOC&&f->mode!=3){
-		gh_put_le32(f->reply+12,0x123);
+		gh_put_le32(f->reply+12,f->mode==19?0x45:0x123);
 		f->size+=4;
 	}
 	if(gh_get_le32(p+4)==GH_RM_GET_VMID){
@@ -228,6 +229,8 @@ static int fake_recv(void*data,void*packet,size_t*length){
 static uint64_t fake_now(void*data){return ((fake_rm*)data)->clock;}
 static void fake_yield(void*data){((fake_rm*)data)->clock+=100;}
 static const gh_rm_io fake_io={.send=fake_send,.recv=fake_recv,.now=fake_now,.yield=fake_yield};
+
+static bool fake_reserved(void*data,uint16_t vmid){(void)data;return vmid==0x45;}
 
 static void init_fake(gh_rm*rm,fake_rm*f){
 	gh_rm_init(rm,&fake_io,f);
@@ -492,7 +495,32 @@ static void duplicate_nodes(void){
 	uint16_t vmid;
 	check(gh_rm_query_vmid(rm,&vmid)==EBADMSG&&rm->reply_error_valid&&rm->reply_error==0x1234,
 		"retain unknown raw RM status even when the reply decoder rejects it");
+	gh_rm_io guarded=fake_io;
+	guarded.vmid_reserved=fake_reserved;
+	model.transport=(fake_rm){.mode=19};
+	gh_rm_init(rm,&guarded,&model.transport);
+	rm->self_vmid=3;
+	gh_rm_vm refused={0};
+	check(gh_rm_vm_alloc(rm,&refused)==EPROTO&&rm->poisoned&&refused.uncertain&&!refused.allocated&&
+		!rm->vms&&model.transport.calls==1&&gh_rm_vm_dealloc(&refused)==EINVAL&&model.transport.calls==1,
+		"a reserved allocation reply permits no lifecycle call or deallocation");
+	model.transport=(fake_rm){.mode=20};
+	init_fake(rm,&model.transport);
+	gh_rm_vm ambiguous={0};
+	check(gh_rm_vm_alloc(rm,&ambiguous)==EPROTO&&rm->poisoned&&ambiguous.uncertain&&
+		!ambiguous.allocated&&model.transport.sends==1&&!model.transport.calls,
+		"an unknown send result cannot prove that the request had no side effects");
 	free(rm);
+	int secure=fdt_add_subnode(tree,0,"secure-loader");
+	if(secure<0||fdt_setprop_string(tree,secure,"compatible","qcom,gh-secure-vm-loader")||
+		fdt_setprop_u32(tree,secure,"qcom,vmid",0x45))goto bad;
+	of_node root={.fdt=&tree,.node=0};
+	check(gh_rm_dt_vmid_reserved(&root,0x45)&&!gh_rm_dt_vmid_reserved(&root,0x123),
+		"firmware VM exclusions come from DT rather than fixed VMIDs");
+	fdt_setprop_string(tree,secure,"status","disabled");
+	check(gh_rm_dt_vmid_reserved(&root,0x45),"a disabled loader does not establish that its firmware VM is absent");
+	fdt_delprop(tree,secure,"qcom,vmid");
+	check(gh_rm_dt_vmid_reserved(&root,0x123),"malformed firmware identity declarations fail closed");
 	return;
 bad:
 	check(false,"populate real runtime RM nodes");

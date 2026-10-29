@@ -16,7 +16,7 @@
 #include<string.h>
 
 enum fault{
-	FAULT_NONE,FAULT_ASSIGN,FAULT_SHARE,FAULT_HANDLE,FAULT_START,FAULT_STOP,
+	FAULT_NONE,FAULT_ASSIGN,FAULT_SHARE,FAULT_SHARE_PROTOCOL,FAULT_HANDLE,FAULT_START,FAULT_STOP,
 	FAULT_RESET,FAULT_RECLAIM,FAULT_RESTORE,FAULT_RESOURCE,FAULT_RUN,FAULT_WIDTH,FAULT_DEALLOC,FAULT_IRQ_CLEANUP,FAULT_START_LOST,
 	FAULT_UNMAP,FAULT_DONATE,
 	FAULT_INIT,FAULT_INIT_RESET,
@@ -140,6 +140,7 @@ static int send(void*data,const void*packet,size_t length,bool push){
 				gh_get_le16(m->request+12)!=(m->lend?0x123:3))m->violation=true;
 			for(unsigned i=0;i<acl;i++)if(m->request[12+i*4+2]!=7||m->request[12+i*4+3])m->violation=true;
 			m->shared=true;
+			if(m->fault==FAULT_SHARE_PROTOCOL)return EPROTO;
 			if(m->fault==FAULT_SHARE)return 0;
 			gh_put_le32(reply,m->fault==FAULT_HANDLE?UINT32_MAX:0x45678);bytes=4;break;
 		}
@@ -396,6 +397,8 @@ static void failures(void){
 		if(!check(!!m,"allocate independent fault model"))return;
 		void*vm=NULL,*cpu=NULL;
 		int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+		if(fault==FAULT_SHARE_PROTOCOL)check(m->rm.poisoned&&m->shared&&m->assigned&&!m->restored,
+			"an unrecognized send status quarantines a possibly accepted lend without SCM restore");
 		if(fault==FAULT_RESOURCE)check(!m->irq.active,"malformed resource replies cannot publish host IRQs");
 		if(fault==FAULT_START){
 			check(result==EBUSY&&!m->rm.poisoned,"a known start refusal retains a usable RM channel");
