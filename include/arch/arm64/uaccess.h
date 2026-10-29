@@ -25,6 +25,7 @@ header_func bool uaccess_pan_supported(void){
 
 header_func uint64_t uaccess_pan_read(void){
 	uint64_t value;
+	if(!uaccess_pan_supported())return 0;
 	__asm__ volatile("mrs %0,S3_0_C4_C2_3":"=r"(value));
 	return value;
 }
@@ -38,6 +39,7 @@ header_func void uaccess_enable(void){
 }
 
 header_func uaccess_scope uaccess_enter(void){
+	static_assert(sizeof(uaccess_scope)==16,"uaccess guard ABI");
 	uaccess_scope scope={.flags=arch_local_irq_save()};
 	if(uaccess_pan_supported()){
 		scope.pan=uaccess_pan_read();

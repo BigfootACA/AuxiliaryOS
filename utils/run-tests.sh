@@ -147,8 +147,11 @@ ROFS_DISK="$LOGDIR/rofs-regression.img"
 # cpu count we want to test.
 make_dtb(){
 	local cpus="$1" out="$2"
+	shift 2
+	local machine=("$@")
+	[ -n "${machine[0]:-}" ]||machine=("${MACHINE[@]}")
 	[ -f "$out" ]&&return 0
-	"$QEMU" "${MACHINE[@]}" -smp "$cpus" -machine dumpdtb="$out" >/dev/null 2>&1
+	"$QEMU" "${machine[@]}" -smp "$cpus" -machine dumpdtb="$out" >/dev/null 2>&1
 	# round trip through dtc to trim the padding qemu leaves
 	dtc -I dtb -O dtb -o "$out" "$out" 2>/dev/null
 	[ -s "$out" ]
@@ -162,10 +165,15 @@ run_case(){
 	local name="$1" cpus="$2" initrd="$3" args="$4" storage="${5:-}"
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90
 	local boot_args machine=("${MACHINE[@]}")
+	local cpu_override=""
 	# KVM guests inherit the host CPU, which may predate FEAT_PAN and make
 	# the policy test skip. Run it on a PAN-capable TCG model instead.
-	if [ "$name" = arm64-pan ];then
-		machine=(-machine "$QEMU_MACHINE" -accel tcg -cpu cortex-a710
+	case "$name" in
+	arm64-pan)cpu_override=cortex-a710;;
+	arm64-pan-feat0)cpu_override=cortex-a53;;
+	esac
+	if [ -n "$cpu_override" ];then
+		machine=(-machine "virt,virtualization=on,gic-version=3,its=off" -accel tcg -cpu "$cpu_override"
 			-display none -no-reboot -device virtio-rng-pci)
 	fi
 	case "$args" in
@@ -174,7 +182,7 @@ run_case(){
 		*driver_selftest*)limit=240;;
 	esac
 	TESTS=$((TESTS+1))
-	if ! make_dtb "$cpus" "$dtb";then
+	if ! make_dtb "$cpus" "$dtb" "${machine[@]}";then
 		echo "FAIL $name: cannot build a device tree"
 		FAILURES=$((FAILURES+1))
 		return 1
@@ -592,7 +600,12 @@ run_case "all-smp4"  4 yes "loglevel=6 driver_selftest=irq $KERNEL"
 run_case "arm64-pan" 4 yes "loglevel=6 driver_selftest=arm64-pan kernel_only_test"
 expect_in "arm64-pan" "$LOGDIR/arm64-pan.log" \
 	'ARM64 PAN self test done: [1-9][0-9]* passed, 0 failed' \
-	"PAN boot policy, scoped user access, raw fault and task switch pass on every CPU"
+	"PAN feature policy and every-CPU handoff pass"
+
+run_case "arm64-pan-feat0" 4 yes "loglevel=6 driver_selftest=arm64-pan kernel_only_test"
+expect_in "arm64-pan-feat0" "$LOGDIR/arm64-pan-feat0.log" \
+	'ARM64 PAN self test done: [1-9][0-9]* passed, 0 failed' \
+	"FEAT_PAN=0 boot, user access and secondary startup remain compatible"
 
 run_case "gunyah-smp4" 4 yes "loglevel=6 driver_selftest=gunyah-rpc,gunyah-backend kernel_only_test"
 expect_in "gunyah-rpc-smp4" "$LOGDIR/gunyah-smp4.log" \

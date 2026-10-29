@@ -14,6 +14,7 @@
 #include<limits.h>
 #include<kernel/core/asm.h>
 #include<kernel/core/kernel.h>
+#include<arch/arm64/pan-asm.h>
 #include<hyp.h>
 
 #define HYP_MAX_CPUS             (PAGE_SIZE/8)
@@ -60,6 +61,7 @@ END_ASM_FUNC(hyp_cpu_is_available)
  * then returns in masked EL1h with the caller's original stack restored.
  */
 DECL_ASM_FUNC(hyp_init)
+	push2(x2,x3)
 	cmp x0, #HYP_MAX_CPUS
 	b.lo .Lhyp_index_valid
 	set_boot_failed(BOOT_STATUS_BAD_CPU)
@@ -67,6 +69,13 @@ DECL_ASM_FUNC(hyp_init)
 	mrs x9, CurrentEL
 	cmp x9, #AARCH64_EL2
 	b.ne .Lhyp_init_done
+	mrs x2, hcr_el2
+	tbnz x2, #34, .Lhyp_pan_sctlr_el12
+	arm64_sctlr_pan_policy sctlr_el1,x2,x3
+	b .Lhyp_pan_policy_done
+.Lhyp_pan_sctlr_el12:
+	arm64_sctlr_pan_policy S3_5_C1_C0_0,x2,x3
+.Lhyp_pan_policy_done:
 	adrp x9, hyp_cpu_records
 	add x9, x9, #:lo12:hyp_cpu_records
 	add x9, x9, x0, lsl #4
@@ -76,6 +85,7 @@ DECL_ASM_FUNC(hyp_init)
 	stp x12, xzr, [x9, #HYP_CPU_RECORD_MPIDR]
 	dc cvac, x9
 	dsb sy
+	/* Keep the post-push caller SP in the frame across the EL2 stack switch. */
 	mov x10, sp
 	msr spsel, #1
 	adrp x11, hyp_stacks
@@ -113,6 +123,12 @@ DECL_ASM_FUNC(hyp_init)
 	msr sp_el1, x9
 	add sp, sp, #0x60
 	mov x0, #HYP_SPSR_EL1H_MASKED
+	/* Read the feature again after EL2 setup, which clobbers the policy temp. */
+	mrs x9, id_aa64mmfr1_el1
+	ubfx x9, x9, #20, #4
+	cbz x9, 1f
+	orr x0, x0, #AARCH64_PSTATE_PAN
+1:
 	msr spsr_el2, x0
 	adr x0, .Lhyp_init_return
 	msr elr_el2, x0
@@ -123,6 +139,7 @@ DECL_ASM_FUNC(hyp_init)
 	pop8(x0,x1,x2,x3,x4,x5,x6,x7)
 	mov sp, x10
 .Lhyp_init_done:
+	pop2(x2,x3)
 	ret
 END_ASM_FUNC(hyp_init)
 

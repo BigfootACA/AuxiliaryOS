@@ -48,8 +48,10 @@ static bool check_cpu(bool success,unsigned index,const char*description){
 }
 
 static bool pan_policy_ok(void){
-	return uaccess_pan_supported()&&
-		(uaccess_pan_read()&AARCH64_PSTATE_PAN)&&!arm_read_sctlr().SPAN;
+	bool supported = uaccess_pan_supported();
+
+	return (!supported || !arm_read_sctlr().SPAN) &&
+		!!(uaccess_pan_read() & AARCH64_PSTATE_PAN) == supported;
 }
 
 static int pan_cpu_check(void*context){
@@ -64,7 +66,7 @@ static unsigned cpu_policy_tests(void){
 	cpu*current=cpu_get_current();
 	bool queued[PAN_CPU_MAX]={0};
 	unsigned online=0;
-	if(!check(current&&pan_policy_ok(),"current CPU runs with PAN enabled and SPAN clear"))return 0;
+	if(!check(current&&pan_policy_ok(),"current CPU follows the PAN feature policy"))return 0;
 	memzero((void*)pan_cpu_done,sizeof(pan_cpu_done));
 	memzero((void*)pan_cpu_ok,sizeof(pan_cpu_ok));
 	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map);i++){
@@ -104,7 +106,7 @@ static unsigned cpu_policy_tests(void){
 		}
 		if(__atomic_load_n(&pan_cpu_done[i],__ATOMIC_ACQUIRE))
 			check_cpu(__atomic_load_n(&pan_cpu_ok[i],__ATOMIC_ACQUIRE),c->index,
-				"every online CPU runs with PAN enabled and SPAN clear");
+				"every online CPU follows the PAN feature policy");
 	}
 	return online;
 }
@@ -130,27 +132,33 @@ static bool user_alias_tests(void){
 	flags=arch_local_irq_save();
 	arch_mmu_activate(mm->root);
 	active=true;
-	ok&=check(pan_policy_ok(),"mapping a user address space keeps PAN enabled");
+	ok&=check(pan_policy_ok(),"mapping a user address space preserves the policy");
 	uaccess_scope scope=uaccess_enter();
-	ok&=check(!(uaccess_pan_read()&AARCH64_PSTATE_PAN),"uaccess scope clears PAN");
+	ok&=check(!(uaccess_pan_read()&AARCH64_PSTATE_PAN)||
+		!uaccess_pan_supported(),"uaccess scope clears PAN when supported");
 	ok&=check(arch_irqs_disabled(),"uaccess scope keeps the CPU from switching tasks");
 	volatile uint64_t*alias=(volatile uint64_t*)(uintn_t)PAN_TEST_ADDRESS;
 	read=*alias;
 	*alias=UINT64_C(0x8877665544332211);
 	uaccess_exit(scope);
 	ok&=check(read==value,"a scoped EL1 load reads the user-accessible page");
-	ok&=check((uaccess_pan_read()&AARCH64_PSTATE_PAN),
-		"leaving a uaccess scope restores PAN");
-	arm64_pan_probe(PAN_TEST_ADDRESS,&probe);
-	ok&=check(probe.faulted==1,"a raw EL1 load from a user page faults");
-	ok&=check(probe.esr>>26==ESR_EC_CUR_EL_DATA_ABRT,
-		"the raw user-page access reports a current-EL data abort");
-	uint64_t fsc=probe.esr&0x3f;
-	ok&=check(fsc>=ESR_ISS_FSC_PERMISSION_L0&&fsc<=ESR_ISS_FSC_PERMISSION_L3,
-		"PAN raises a permission fault rather than a translation fault");
-	ok&=check(probe.far==PAN_TEST_ADDRESS,"the PAN fault reports the accessed user address");
-	ok&=check((uaccess_pan_read()&AARCH64_PSTATE_PAN),
-		"the recovered PAN fault leaves PAN enabled");
+	ok&=check(pan_policy_ok(),"leaving a uaccess scope restores the policy");
+	if(uaccess_pan_supported()){
+		arm64_pan_probe(PAN_TEST_ADDRESS,&probe);
+		ok&=check(probe.faulted==1,"a raw EL1 load from a user page faults");
+		ok&=check(probe.esr>>26==ESR_EC_CUR_EL_DATA_ABRT,
+			"the raw user-page access reports a current-EL data abort");
+		uint64_t fsc=probe.esr&0x3f;
+		ok&=check(fsc>=ESR_ISS_FSC_PERMISSION_L0&&fsc<=ESR_ISS_FSC_PERMISSION_L3,
+			"PAN raises a permission fault rather than a translation fault");
+		ok&=check(probe.far==PAN_TEST_ADDRESS,"the PAN fault reports the accessed user address");
+		ok&=check(pan_policy_ok(),"the recovered PAN fault leaves the policy enabled");
+	}else{
+		arm64_pan_probe(PAN_TEST_ADDRESS,&probe);
+		ok&=check(probe.faulted==0,"without PAN, an EL1 load reads the user page");
+		ok&=check(probe.value==UINT64_C(0x44332211),
+			"without PAN, the EL1 load observes the scoped store");
+	}
 done:
 	if(active){
 		arm_write_ttbr0_el1(lower);
@@ -201,24 +209,20 @@ static void task_switch_tests(void){
 		return;
 	}
 	check(!task_join(worker,&code)&&!code,"join across a real task switch");
-	check(probe.before&&probe.after,"PAN stays enabled before and after a task switch");
-	check(pan_policy_ok(),"the scheduler restores PAN to the waiting task");
+	check(probe.before&&probe.after,"the PAN policy survives a task switch");
+	check(pan_policy_ok(),"the scheduler preserves the PAN policy");
 }
 
 static int selftest(void){
 	passed=failed=0;
-	if(!uaccess_pan_supported()){
-		log_info("ARM64 PAN self test skipped: FEAT_PAN is unavailable");
-		return ENOTSUP;
-	}
-	log_info("PAN state 0x%"FMT_H64", SCTLR 0x%"FMT_H64,
-		uaccess_pan_read(),arm_read_sctlr().value);
-	check(!arm_read_sctlr().SPAN,"boot policy clears SCTLR_EL1.SPAN");
+	log_info("PAN state 0x%"FMT_H64", SCTLR 0x%"FMT_H64", supported=%u",
+		uaccess_pan_read(),arm_read_sctlr().value,uaccess_pan_supported());
+	check(pan_policy_ok(),"boot policy matches FEAT_PAN");
 	cpu_policy_tests();
 	user_alias_tests();
 	task_switch_tests();
 	log_info("ARM64 PAN self test done: %u passed, %u failed",passed,failed);
-	return failed?EIO:0;
+	return failed?EIO:ENOTSUP*!uaccess_pan_supported();
 }
 
 REGISTER_DRIVER_SELFTEST(arm64_pan,"arm64-pan","EL1 PAN policy and user aliases",
