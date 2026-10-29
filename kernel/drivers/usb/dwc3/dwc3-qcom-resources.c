@@ -56,19 +56,21 @@ int qcom_dwc3_node_classify(fdt tree,int node,qcom_dwc3_node_kind*kind){
 	wrapper=qcom_dwc3_compatible(tree,node,"qcom,dwc3")||
 		qcom_dwc3_compatible(tree,node,"qcom,sdm845-dwc3")||
 		qcom_dwc3_compatible(tree,node,"qcom,dwc-usb3-msm");
-	if(child){
-		if(flat||wrapper)RET(EEXIST);
-		*kind=QCOM_DWC3_NODE_CHILD;
-		return 0;
-	}
-	if(flat&&wrapper)RET(EEXIST);
-	if(!flat&&!wrapper)return ENODEV;
-	children=qcom_dwc3_child_count(tree,node);
+	/*
+	 * Linux gives the QCOM glue priority over the generic DWC3 core
+	 * compatible.  A flat node may legitimately list both qcom,snps-dwc3
+	 * and snps,dwc3; only an unprefixed node is a wrapper child.
+	 */
 	if(flat){
-		if(children)RET(EEXIST);
+		if(qcom_dwc3_child_count(tree,node))RET(EEXIST);
 		*kind=QCOM_DWC3_NODE_FLAT;
 		return 0;
 	}
+	if(!wrapper){
+		if(child)*kind=QCOM_DWC3_NODE_CHILD;
+		return child?0:ENODEV;
+	}
+	children=qcom_dwc3_child_count(tree,node);
 	if(children!=1)RET(EINVAL);
 	*kind=QCOM_DWC3_NODE_WRAPPER;
 	return 0;
@@ -418,8 +420,8 @@ static int qcom_dwc3_flat_setup(device*dev,qcom_dwc3_binding*binding){
 	binding->layout=QCOM_DWC3_LAYOUT_FLAT;
 	binding->tree=tree;
 	binding->node=dev->of.node;
-	primary=qcom_dwc3_named_resource(dev,"core");
-	if(!primary)primary=dev->res;
+	/* Linux maps resource zero and locates QSCRATCH inside that window. */
+	primary=dev->res;
 	if(!primary)return ENODEV;
 	if((r=qcom_dwc3_window_init(primary,&binding->core))!=0)return r;
 	if((r=qcom_dwc3_subwindow(
