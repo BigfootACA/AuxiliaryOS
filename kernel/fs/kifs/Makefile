@@ -3,7 +3,7 @@ kifs-programs := esysmgr busmgr confd sshd logd pkgd efi ktools nettools iperf3 
 	desktop-shell window-manager screenshot desktop-session notificationd \
 	notify-send portald imaged assistive terminal settings confmgr bootmenu bootmgrd btmgrd \
 	system-monitor regedit bcdedit registry-editor boot-config sh toolbox \
-	ldso script xml-demo app-registry
+	ldso scriptd xml-demo app-registry
 ifeq ($(ARCH),arm64)
 	kifs-programs += virt-vmm
 endif

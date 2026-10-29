@@ -22,7 +22,7 @@ static char*read_source(FILE*f,size_t*len){
 	return p;
 }
 
-int main(int argc,char**argv){
+int scriptd_main(int argc,char**argv){
 	const char*language=NULL,*file=NULL,*source=NULL;
 	const script_engine*engines[]={&script_js,&script_lua,&script_python,
 #ifdef SCRIPT_WASM

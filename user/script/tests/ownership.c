@@ -185,7 +185,8 @@ static void lifetime(void){
 	c_destroy(&s);assert(!live);
 }
 
-int main(void){
+int script_ownership_main(int argc,char**argv){
+	(void)argc;(void)argv;
 	for(unsigned op=0;op<20;op++)for(unsigned n=1;n<128;n++){
 		if(!exercise(op,n))break;
 		assert(n<127);

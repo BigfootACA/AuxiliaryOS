@@ -21,7 +21,7 @@ endif
 ifeq ($(CONFIG_MODULES),y)
 initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
-test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest sh-selftest script-selftest script-check portal-selftest \
+test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest sh-selftest portal-selftest \
 	portal-overlay-test ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test gfx2d-scene gui-gfx2d-bench \
 	dlopen-selftest app-launcher-selftest desktop-shell-selftest \
 	gui-simd-selftest gui-gfx2d-selftest gui-css-selftest gui-lvgl-selftest gui-xml-selftest wifi-test crypto-test compress-test lvgl-benchmark settings-selftest \
@@ -51,8 +51,7 @@ script-test-sources := $(wildcard $(TOPDIR)/user/script/tests/*.js \
 	$(TOPDIR)/user/script/tests/*.lua $(TOPDIR)/user/script/tests/*.py)
 ifneq ($(tcc-target),)
 script-test-sources += $(TOPDIR)/user/script/tests/common.c $(TOPDIR)/user/script/tests/allocation.c
-test-initramfs-deps += $(O)/user/script-ownership.stripped.elf
-test-programs += script-ownership
+test-initramfs-deps += $(O)/user/scriptd.stripped.elf
 endif
 test-initramfs-deps += $(script-test-sources)
 ifneq ($(tcc-target),)
@@ -136,6 +135,8 @@ endif
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(O)/user/pkgd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/pkgd
 	@for app in pkg pkgd-launch apphost pm am;do ln -sfn pkgd $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
+	@cp $(O)/user/scriptd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/scriptd
+	@for app in script script-check script-selftest script-ownership;do ln -sfn scriptd $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(test-units) $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units/
 	@cp $(O)/user/libdlopen-plugin.so $(O)/user/libdlopen-tls.so $(TEST_INITRAMFS_DIR)/usr/lib/
 	@cp $(O)/user/libdlopen-bad.so $(TEST_INITRAMFS_DIR)/usr/lib/

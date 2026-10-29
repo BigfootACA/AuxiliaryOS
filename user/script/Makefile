@@ -8,12 +8,14 @@ target-user-script-backend := \
 target-user-script-backend += $(O)/libs/quickjs.a $(O)/libs/lua.a $(O)/libs/micropython.a \
 	$(script-native-libs) $(script-wasm-libs) $(O)/user/libmath.a
 target-flags-user-script += -fPIC
+target-flags-user-script += -DSCRIPT_TEST
 target-flags-user-script += -I$(TOPDIR)/libs/lua/upstream -I$(TOPDIR)/libs/quickjs/upstream \
 	-I$(TOPDIR)/libs/micropython \
 	-I$(TOPDIR)/libs/micropython/upstream/ports/embed -I$(O)/libs/micropython/embed \
 	-I$(TOPDIR)/kernel/lib/math/include -I$(TOPDIR)/libs
 target-flags-user-script.elf += -Wl,--gc-sections
 target-flags-user-script-python.c.o += -Wno-unused-parameter
+target-flags-user-script-tests-ownership.c.o += -fno-lto
 $(O)/user/script/python.c.o: $(O)/libs/micropython/embed/genhdr/qstrdefs.generated.h
 
 # The CLI, the GUI bridge and tests share one backend and the same interpreter front ends.
@@ -21,30 +23,22 @@ $(O)/user/libscript.so: $(target-user-script-backend) \
 	$(O)/user/libconf.so $(O)/user/libc.so
 target-user += $(O)/user/libscript.stripped.so
 
-target-user-script := $(O)/user/script/main.c.o $(O)/user/libscript.so
-$(O)/user/script.elf: $(target-user-script)
-target-user += $(O)/user/script.stripped.elf
-
-target-user-script-selftest := $(O)/user/script/tests/selftest.c.o \
+target-user-scriptd := $(O)/user/script/main.c.o $(O)/user/script/dispatch.c.o \
+	$(O)/user/multicall.c.o $(O)/user/libscript.so
+target-user-scriptd += $(O)/user/script/tests/selftest.c.o \
 	$(if $(script-native),$(O)/user/script/execmem.c.o)
-$(O)/user/script-selftest.elf: $(target-user-script-selftest)
-target-user += $(O)/user/script-selftest.stripped.elf
-
-target-user-script-check := $(O)/user/script/tests/runner.c.o \
-	$(if $(script-native),$(O)/user/script/execmem.c.o) \
-	$(O)/libs/quickjs.a $(O)/libs/lua.a $(O)/libs/micropython.a \
-	$(script-native-libs) $(script-wasm-libs) $(O)/user/libmath.a $(O)/user/libconf.so
-target-flags-user-script-tests-runner.c.o += -Wno-unused-parameter
-$(O)/user/script/tests/runner.c.o: $(O)/libs/micropython/embed/genhdr/qstrdefs.generated.h
-$(O)/user/script-check.elf: $(target-user-script-check)
-target-user += $(O)/user/script-check.stripped.elf
-
 ifneq ($(script-native),)
-target-user-script-ownership := $(O)/user/script/tests/ownership.c.o \
+script-ownership-object := $(O)/user/script/tests/ownership.local.o
+$(script-ownership-object): $(O)/user/script/tests/ownership.c.o
+	@echo "  LOCALIZE $<"
+	@$(NM) -g --defined-only $< | awk '$$3 != "script_ownership_main" {print $$3}' > $@.sym
+	@$(OBJCOPY) --localize-symbols=$@.sym $< $@
+target-user-scriptd += $(script-ownership-object) \
 	$(O)/user/script/execmem.c.o $(script-native-libs) $(O)/user/libmath.a $(O)/user/libconf.so
-$(O)/user/script-ownership.elf: $(target-user-script-ownership)
-target-user += $(O)/user/script-ownership.stripped.elf
 endif
+
+$(O)/user/scriptd.elf: $(target-user-scriptd)
+target-user += $(O)/user/scriptd.stripped.elf
 
 ifneq ($(script-wasm),)
 target-flags-user-script += -DSCRIPT_WASM

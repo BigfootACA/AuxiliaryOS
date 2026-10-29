@@ -114,7 +114,8 @@ static int run(int bus,char*const argv[],const char*input,const char*wanted){
 	return code;
 }
 
-int main(void){
+int script_selftest_main(int argc,char**argv){
+	(void)argc;(void)argv;
 #ifdef SCRIPT_NATIVE
 	execmem_test();
 #endif
@@ -165,27 +166,27 @@ int main(void){
 	for(size_t i=0;i<3;i++){
 		char file[128],label[128];
 		snprintf(file,sizeof(file),"/usr/share/script-tests/common.%s",languages[i]);
-		char*const argv[]={"/bin/script",file,NULL};
+		char*const argv[]={"/bin/scriptd","script",file,NULL};
 		snprintf(label,sizeof(label),"%s common API and callbacks",languages[i]);
 		check(run(bus,argv,NULL,expected)==0,label);
-		char*const explicit[]={"/bin/script","-l",(char*)languages[i],file,NULL};
+		char*const explicit[]={"/bin/scriptd","script","-l",(char*)languages[i],file,NULL};
 		snprintf(label,sizeof(label),"%s explicit language",languages[i]);
 		check(run(bus,explicit,NULL,expected)==0,label);
-		char*const invalid[]={"/bin/script","-l",(char*)languages[i],"-e","?invalid",NULL};
+		char*const invalid[]={"/bin/scriptd","script","-l",(char*)languages[i],"-e","?invalid",NULL};
 		snprintf(label,sizeof(label),"%s syntax errors fail",languages[i]);
 		check(run(bus,invalid,NULL,NULL)==1,label);
 		const char*expression=i==2?"import sys; sys.call('print', 'expression')":"sys.call('print', 'expression')";
-		char*const evaluate[]={"/bin/script","-l",(char*)languages[i],"-e",(char*)expression,NULL};
+		char*const evaluate[]={"/bin/scriptd","script","-l",(char*)languages[i],"-e",(char*)expression,NULL};
 		snprintf(label,sizeof(label),"%s evaluates -e",languages[i]);
 		check(run(bus,evaluate,NULL,NULL)==0,label);
 		snprintf(file,sizeof(file),"/usr/share/script-tests/output.%s",languages[i]);
-		char*const output[]={"/bin/script",file,NULL};
+		char*const output[]={"/bin/scriptd","script",file,NULL};
 		const char*wanted="plain 1 true null\nlog 2.5\ninfo [1,2]\nwarn {key:value}\n";
 		snprintf(label,sizeof(label),"%s output helpers",languages[i]);
 		wanted_error=i==0?"error 42\n":NULL;
 		check(run(bus,output,NULL,wanted)==0,label);
 		wanted_error=NULL;
-		char*const repl[]={"/bin/script","-l",(char*)languages[i],NULL};
+		char*const repl[]={"/bin/scriptd","script","-l",(char*)languages[i],NULL};
 		int fd=open("/tmp/script-repl",O_WRONLY|O_CREAT|O_TRUNC,0600);
 		if(fd>=0){ write(fd,expression,strlen(expression));write(fd,"\n",1);close(fd); }
 		snprintf(label,sizeof(label),"%s REPL",languages[i]);
@@ -193,11 +194,11 @@ int main(void){
 		const char*throwing=i==2?"import sys\ndef bad(e):\n raise Exception('callback')\nt=sys.call('timer',0,bad)":
 			i==1?"t=sys.call('timer',0,function(e) error('callback') end)":
 			"let t=sys.call('timer',0,e=>{throw new Error('callback')})";
-		char*const callback[]={"/bin/script","-l",(char*)languages[i],"-e",(char*)throwing,NULL};
+		char*const callback[]={"/bin/scriptd","script","-l",(char*)languages[i],"-e",(char*)throwing,NULL};
 		snprintf(label,sizeof(label),"%s callback exceptions fail",languages[i]);
 		check(run(bus,callback,NULL,NULL)==1,label);
 		snprintf(file,sizeof(file),"/usr/share/script-tests/allocation.%s",languages[i]);
-		char*const allocation[]={"/bin/script-check",file,NULL};
+		char*const allocation[]={"/bin/scriptd","script-check",file,NULL};
 		snprintf(label,sizeof(label),"%s wrapper allocation rollback",languages[i]);
 		check(run(bus,allocation,NULL,"script allocation: canceled unpublished operations\n")==0,label);
 	}
@@ -218,22 +219,22 @@ int main(void){
 			"JS callback rejection handled during checkpoint",0},
 	};
 	for(size_t i=0;i<sizeof(edges)/sizeof(*edges);i++){
-		char*const argv[]={"/bin/script","-l",(char*)edges[i].language,"-e",(char*)edges[i].source,NULL};
+		char*const argv[]={"/bin/scriptd","script","-l",(char*)edges[i].language,"-e",(char*)edges[i].source,NULL};
 		check(run(bus,argv,NULL,edges[i].wanted)==edges[i].status,edges[i].label);
 	}
-	char*const recursion[]={"/bin/script","/usr/share/script-tests/recursion.py",NULL};
+	char*const recursion[]={"/bin/scriptd","script","/usr/share/script-tests/recursion.py",NULL};
 	check(run(bus,recursion,NULL,"script recursion: caught\n")==0,"Python catches deep native recursion");
-	char*const memory[]={"/bin/script","/usr/share/script-tests/memory.py",NULL};
+	char*const memory[]={"/bin/scriptd","script","/usr/share/script-tests/memory.py",NULL};
 	check(run(bus,memory,NULL,"script memory: canceled unpublished timer\n")==0,"Python heap exhaustion rolls back timer");
 #ifdef SCRIPT_NATIVE
-	char*const ownership[]={"/bin/script-ownership",NULL};
+	char*const ownership[]={"/bin/scriptd","script-ownership",NULL};
 	check(run(bus,ownership,NULL,"script ownership: failure paths and lifetime checks passed\n")==0,
 		"C allocator and descriptor failure paths");
-	char*const native[]={"/bin/script","/usr/share/script-tests/common.c",NULL};
+	char*const native[]={"/bin/scriptd","script","/usr/share/script-tests/common.c",NULL};
 	check(run(bus,native,NULL,expected)==0,"C common API and callbacks");
-	char*const explicit_c[]={"/bin/script","-l","c","/usr/share/script-tests/common.c",NULL};
+	char*const explicit_c[]={"/bin/scriptd","script","-l","c","/usr/share/script-tests/common.c",NULL};
 	check(run(bus,explicit_c,NULL,expected)==0,"C explicit language");
-	char*const allocation_c[]={"/bin/script-check","/usr/share/script-tests/allocation.c",NULL};
+	char*const allocation_c[]={"/bin/scriptd","script-check","/usr/share/script-tests/allocation.c",NULL};
 	check(run(bus,allocation_c,NULL,"script allocation: canceled unpublished operations\n")==0,
 		"C wrapper allocation rollback");
 	const struct{ const char*source,*wanted;int status; }native_edges[]={
@@ -259,23 +260,23 @@ int main(void){
 	};
 	for(size_t i=0;i<sizeof(native_edges)/sizeof(*native_edges);i++){
 		char label[80];snprintf(label,sizeof(label),"C compile/lifetime edge %zu",i);
-		char*const argv[]={"/bin/script","-l","c","-e",(char*)native_edges[i].source,NULL};
+		char*const argv[]={"/bin/scriptd","script","-l","c","-e",(char*)native_edges[i].source,NULL};
 		check(run(bus,argv,NULL,native_edges[i].wanted)==native_edges[i].status,label);
 	}
-	char*const repl_c[]={"/bin/script","-l","c",NULL};
+	char*const repl_c[]={"/bin/scriptd","script","-l","c",NULL};
 	check(run(bus,repl_c,NULL,NULL)==2,"C rejects a source-less REPL");
 	int fd=open("/tmp/script-nul.c",O_WRONLY|O_CREAT|O_TRUNC,0600);
 	const char nul_source[]="int script_main(void*c){return 0;}\0invalid";
 	bool written=fd>=0&&write(fd,nul_source,sizeof(nul_source)-1)==sizeof(nul_source)-1;
 	if(fd>=0)close(fd);
-	char*const nul_c[]={"/bin/script","/tmp/script-nul.c",NULL};
+	char*const nul_c[]={"/bin/scriptd","script","/tmp/script-nul.c",NULL};
 	check(written&&run(bus,nul_c,NULL,NULL)==1,"C rejects embedded source NULs");
 	f=fopen("/tmp/script-once.h","w");
 	bool once=f&&fputs("#pragma once\nstruct once { int value; };\n",f)>=0;
 	if(f)fclose(f);
 	once=once&&!symlink("/tmp","/tmp/script-once-alias");
 	if(!once)fprintf(stderr,"script selftest: pragma once fixture: %s\n",strerror(errno));
-	char*const once_c[]={"/bin/script","-l","c","-e",
+	char*const once_c[]={"/bin/scriptd","script","-l","c","-e",
 		"#include \"/tmp/script-once.h\"\n#include \"/tmp/script-once-alias/script-once.h\"\n"
 		"int script_main(void*c){return sizeof(struct once)!=sizeof(int);}",NULL};
 	check(once&&run(bus,once_c,NULL,"")==0,"C pragma once compares file identity");
