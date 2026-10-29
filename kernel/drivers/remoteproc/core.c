@@ -480,7 +480,17 @@ static int remoteproc_autoboot(void*argument){
 		if(!r)r=remoteproc_boot(rproc);
 	}
 	if(!r)dev_info(rproc->dev,"remote processor %s is running",rproc->name);
-	else if(r!=EPROBE_DEFER)dev_error(rproc->dev,"failed to boot remote processor %s: %s",rproc->name,strerror(r));
+	else if (r == EPROBE_DEFER) {
+		r = ENODEV;
+		remoteproc_set_result(rproc, REMOTEPROC_FAILED, r);
+		dev_error(
+			rproc->dev,
+			"remote processor %s firmware %s unavailable after storage probe",
+			rproc->name, rproc->firmware_name
+		);
+	} else
+		dev_error(rproc->dev, "failed to boot remote processor %s: %s",
+			  rproc->name, strerror(r));
 	/* The last use of rproc: unregister may release it once this is complete. */
 	complete_all(&rproc->autoboot_done);
 	return r;

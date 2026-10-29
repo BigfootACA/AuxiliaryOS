@@ -302,6 +302,49 @@ static int fat_test_rproc_stop(remoteproc*rproc){
 	return 0;
 }
 
+static int fat_test_firmware_autoboot_failure(void)
+{
+	static const remoteproc_ops ops = {
+		.load = fat_test_rproc_load,
+		.start = fat_test_rproc_start,
+		.stop = fat_test_rproc_stop,
+	};
+	device dev = { 0 };
+	remoteproc rproc;
+	unsigned int counts[3] = { 0 };
+	bool registered = false;
+	int cleanup, r;
+
+	snprintf(dev.id, sizeof(dev.id), "firmware-autoboot-test");
+	r = remoteproc_init(&rproc, &dev, "firmware-autoboot-test", &ops,
+			    "qcom/never-present.mdt", counts, true);
+	if (r)
+		goto out;
+	rproc.firmware_fallback = "vfat://[block:partlabel:never-present]/image";
+	rproc.firmware_fallback_name = "never-present.mdt";
+	r = remoteproc_register(&rproc);
+	if (r)
+		goto out;
+	registered = true;
+	r = wait_for_completion(&rproc.autoboot_done);
+	if (r)
+		goto out;
+	if (!fat_test_check(
+		remoteproc_get_state(&rproc) == REMOTEPROC_FAILED &&
+		rproc.last_error == ENODEV && !counts[0] && !counts[1],
+		"autoboot marks missing firmware failed after the storage probe")) {
+		r = EIO;
+		goto out;
+	}
+out:
+	if (registered) {
+		cleanup = remoteproc_unregister(&rproc);
+		if (!r)
+			r = cleanup;
+	}
+	return r;
+}
+
 static int fat_test_firmware_url(void){
 	static const char payload[]="firmware-through-unmounted-fat";
 	static const remoteproc_ops ops={.load=fat_test_rproc_load,.start=fat_test_rproc_start,.stop=fat_test_rproc_stop};
@@ -454,6 +497,10 @@ int fat_selftest(void){
 	fat_test_check(fat_test_metadata32(true,false)==0,"complete FAT32 directory end regression");
 	fat_test_check(fat_test_metadata32(false,true)==0,"complete invalid FAT32 active index regression");
 	fat_test_check(fat_test_truncated()==0,"complete trimmed read-only FAT image regressions");
+	fat_test_check(
+		fat_test_firmware_autoboot_failure() == 0,
+		"complete firmware autoboot failure regression"
+	);
 	log_info("=== FAT self test: %"FMT_S" passed, %"FMT_S" failed ===",fat_test_passed,fat_test_failed);
 	return fat_test_failed?EIO:0;
 }
