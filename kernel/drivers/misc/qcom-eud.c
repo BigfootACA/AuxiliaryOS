@@ -55,6 +55,7 @@ typedef struct qcom_eud{
 	usb_role_switch*role_switch;
 	uint8_t*base;
 	uint64_t mode_manager;
+	bool mode_manager_valid;
 	mutex operation_lock;
 	spinlock event_lock;
 	wait_queue event_wait;
@@ -148,14 +149,16 @@ static bool qcom_eud_irq(unsigned irq,void*arg){
 static int qcom_eud_enable_locked(qcom_eud*eud){
 	int r;
 	if(eud->enabled)return 0;
-	if((r=qcom_scm_io_writel(eud->mode_manager+EUD_REG_EUD_EN2,1))!=0)
+	if(eud->mode_manager_valid&&
+		(r=qcom_scm_io_writel(eud->mode_manager+EUD_REG_EUD_EN2,1))!=0)
 		return r;
 	mmio_write32(eud->base+EUD_REG_CSR_EUD_EN,EUD_ENABLE);
 	mmio_write32(eud->base+EUD_REG_INT1_EN_MASK,EUD_INT_VBUS|EUD_INT_SAFE_MODE);
 	if(eud->role_switch&&(r=usb_role_switch_set_role(eud->role_switch,USB_ROLE_DEVICE))!=0){
 		mmio_write32(eud->base+EUD_REG_INT1_EN_MASK,0);
 		mmio_write32(eud->base+EUD_REG_CSR_EUD_EN,0);
-		(void)qcom_scm_io_writel(eud->mode_manager+EUD_REG_EUD_EN2,0);
+		if(eud->mode_manager_valid)
+			(void)qcom_scm_io_writel(eud->mode_manager+EUD_REG_EUD_EN2,0);
 		return r;
 	}
 	eud->enabled=true;
@@ -166,7 +169,8 @@ static int qcom_eud_disable_locked(qcom_eud*eud){
 	int r;
 	if(!eud->enabled)return 0;
 	mmio_write32(eud->base+EUD_REG_INT1_EN_MASK,0);
-	r=qcom_scm_io_writel(eud->mode_manager+EUD_REG_EUD_EN2,0);
+	r=eud->mode_manager_valid?
+		qcom_scm_io_writel(eud->mode_manager+EUD_REG_EUD_EN2,0):0;
 	if(r){
 		mmio_write32(eud->base+EUD_REG_INT1_EN_MASK,EUD_INT_ALL);
 		return r;
@@ -214,17 +218,30 @@ static void qcom_eud_stop_worker(qcom_eud*eud){
 	}
 }
 
+int qcom_eud_parse_resources(
+	device*dev,uint8_t**base,uint64_t*mode_manager,bool*mode_manager_valid
+){
+	device_mem*resource;
+	if(unlikely(!dev||!base||!mode_manager||!mode_manager_valid||!dev->res))RET(EINVAL);
+	resource=dev->res;
+	if(resource->length<EUD_REGISTER_SIZE)RET(EINVAL);
+	if(resource->next&&resource->next->length<4U)RET(EINVAL);
+	*base=(uint8_t*)(uintptr_t)resource->base;
+	*mode_manager_valid=resource->next!=NULL;
+	*mode_manager=resource->next?resource->next->real:0;
+	return 0;
+}
+
 static int qcom_eud_probe(device*dev){
 	qcom_eud*eud;
-	device_mem*mode_resource;
 	irq_type type=IRQ_TYPE_NONE;
 	int r;
 	if(unlikely(!dev||!(eud=dev->data)||!dev->res))RET(EINVAL);
-	mode_resource=dev->res->next;
-	if(unlikely(!mode_resource||dev->res->length<EUD_REGISTER_SIZE||mode_resource->length<4U))RET(EINVAL);
 	memzero(eud,sizeof(*eud));
-	eud->dev=dev,eud->base=(uint8_t*)(uintptr_t)dev->res->base;
-	eud->mode_manager=mode_resource->real;
+	eud->dev=dev;
+	if((r=qcom_eud_parse_resources(
+		dev,&eud->base,&eud->mode_manager,&eud->mode_manager_valid
+	))!=0)return r;
 	mutex_init(&eud->operation_lock,"qcom-eud-operation");
 	spinlock_init(&eud->event_lock);
 	eud->event_wait=(wait_queue)wait_queue_initiator("qcom-eud-event");
@@ -235,7 +252,7 @@ static int qcom_eud_probe(device*dev){
 		if(errno)return errno;
 		return EPROBE_DEFER;
 	}
-	{
+	if(eud->mode_manager_valid){
 		uint32_t enabled=0;
 		if(!qcom_scm_io_readl(eud->mode_manager+EUD_REG_EUD_EN2,&enabled))eud->enabled=enabled&1U;
 	}
