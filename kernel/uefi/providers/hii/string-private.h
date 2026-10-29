@@ -65,6 +65,7 @@ extern efi_status efi_hii_scsu_decode(
 );
 extern efi_status efi_hii_ucs2_decode(const uint8_t*bytes,size_t size,char16**text,size_t*units,size_t*used);
 extern bool efi_hii_character_valid(uint32_t character);
+extern bool efi_hii_text_unit_valid(const char16*text,size_t at,size_t units,bool pair);
 extern efi_status efi_hii_strings_parse(const uint8_t*bytes,size_t size,efi_hii_strings*strings);
 extern void efi_hii_strings_free(efi_hii_strings*strings);
 extern efi_hii_string_entry*efi_hii_string_resolve(efi_hii_string_package*package,unsigned id);

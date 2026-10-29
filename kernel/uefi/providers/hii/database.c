@@ -361,7 +361,7 @@ static int create_database(efi_domain*domain,void**out){
 	return 0;
 fail:
 	destroy_database(domain,state);
-	return status==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
+	return status==EFI_OUT_OF_RESOURCES?ENOMEM:status==EFI_INVALID_PARAMETER?EFAULT:EIO;
 }
 
 static void image_remove(efi_domain*domain,void*data,efi_image_record*image){

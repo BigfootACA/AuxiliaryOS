@@ -32,12 +32,24 @@ static bool window_offset(uint8_t index,uint32_t*offset){
 
 bool efi_hii_character_valid(uint32_t character){
 	if(character>0x10ffff)return false;
+	if(character>=0xd800&&character<=0xdfff)return false;
 	if(character<EFI_HII_RESERVED_CHARACTER_FIRST||character>EFI_HII_RESERVED_CHARACTER_LAST)return true;
 	/* Defined display controls are the explicit exception to the private-use exclusion. */
 	return (character>=EFI_HII_CONTROL_FONT_BASE&&character<=EFI_HII_CONTROL_FONT_BASE+UINT8_MAX)||
 		(character>=EFI_HII_CONTROL_SIZE_BASE&&character<=EFI_HII_CONTROL_SIZE_BASE+UINT8_MAX)||
 		(character>=EFI_HII_CONTROL_STYLE_BASE+EFI_HII_CONTROL_BOLD_ON&&
 		character<=EFI_HII_CONTROL_STYLE_BASE+EFI_HII_CONTROL_DOUBLE_UNDERLINE_OFF);
+}
+
+bool efi_hii_text_unit_valid(const char16*text,size_t at,size_t units,bool pair){
+	if(!text||at>=units)return false;
+	uint32_t value=text[at];
+	if(value<0xd800||value>0xdfff)return efi_hii_character_valid(value);
+	if(value>0xdbff)return false;
+	if(!pair||at+1>=units)return false;
+	uint32_t low=text[at+1];
+	if(low<0xdc00||low>0xdfff)return false;
+	return efi_hii_character_valid(0x10000+((value-0xd800)<<10)+(low-0xdc00));
 }
 
 static efi_status append_unit(char16**text,size_t*capacity,size_t*count,uint32_t value){

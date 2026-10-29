@@ -83,7 +83,7 @@ efi_status efi_hii_font_text_read(efi_hii_database*state,uintn_t address,char16*
 	if(!address)return EFI_INVALID_PARAMETER;
 	char16*text=NULL;
 	size_t capacity=0;
-	for(size_t i=0;i<EFI_HII_TEXT_UNIT_LIMIT;i++){
+	for(size_t i=0;i<EFI_HII_TEXT_UNIT_LIMIT;){
 		if(i==capacity){
 			size_t next=MIN(EFI_HII_TEXT_UNIT_LIMIT,MAX(capacity*2,32));
 			char16*expanded=realloc(text,next*sizeof(*text));
@@ -94,12 +94,33 @@ efi_status efi_hii_font_text_read(efi_hii_database*state,uintn_t address,char16*
 			text=expanded;
 			capacity=next;
 		}
-		if(mm_copy_from_user(state->domain->mm,text+i,address+i*sizeof(*text),sizeof(*text))||!efi_hii_character_valid(text[i]))break;
+		if(mm_copy_from_user(state->domain->mm,text+i,address+i*sizeof(*text),sizeof(*text)))break;
+		if((text[i]<0xd800||text[i]>0xdbff)&&!efi_hii_text_unit_valid(text,i,EFI_HII_TEXT_UNIT_LIMIT,false))break;
 		if(!text[i]){
 			*out=text;
 			*units=i;
 			return EFI_SUCCESS;
 		}
+		if(text[i]>=0xd800&&text[i]<=0xdbff){
+			if(i+1>=EFI_HII_TEXT_UNIT_LIMIT)break;
+			if(i+1==capacity){
+				size_t next=MIN(EFI_HII_TEXT_UNIT_LIMIT,capacity*2);
+				char16*expanded=realloc(text,next*sizeof(*text));
+				if(!expanded){
+					free(text);
+					return EFI_OUT_OF_RESOURCES;
+				}
+				text=expanded;
+				capacity=next;
+			}
+			if(mm_copy_from_user(state->domain->mm,text+i+1,address+(i+1)*sizeof(*text),sizeof(*text))||
+				!efi_hii_text_unit_valid(text,i,EFI_HII_TEXT_UNIT_LIMIT,true)){
+				break;
+			}
+			i+=2;
+			continue;
+		}
+		i++;
 	}
 	free(text);
 	return EFI_INVALID_PARAMETER;
