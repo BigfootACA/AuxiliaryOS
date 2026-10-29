@@ -20,6 +20,37 @@ static bool check(bool good,const char*message){
 	return good;
 }
 
+static void test_names(void){
+	struct qca_btsoc_version version={.product_id=0x21,.rom_ver=0x0200,.soc_id=0x40210200};
+	char name[128];
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,NULL,0,false)&&
+		!strcmp(name,"qca/brhbtfw20.mbn"),"reported Brahma tuple selects its ELF patch");
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,NULL,0,true)&&
+		!strcmp(name,"qca/brhbtnv20.bin"),"reported Brahma tuple selects its default NVM");
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,NULL,0x34,true)&&
+		!strcmp(name,"qca/brhbtnv20.b34"),"Brahma preserves board-id NVM selection");
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,"qca/override.mbn",0,false)&&
+		!strcmp(name,"qca/override.mbn"),"explicit firmware override takes precedence");
+	version.product_id=0x1e;
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,NULL,0,false)&&
+		!strcmp(name,"qca/gngbtfw20.mbn"),"Ganges retains its patch despite sharing SoC and ROM values");
+	version.product_id=0x21;
+	version.product_id++;
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,NULL,0,false)&&
+		!strcmp(name,"qca/gngbtfw20.mbn"),"another product retains the existing selector");
+	version.product_id--,version.soc_id++;
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,NULL,0,false)&&
+		!strcmp(name,"qca/gngbtfw20.mbn"),"another SoC retains the existing selector");
+	version.soc_id--,version.rom_ver++;
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7860,version,NULL,0,false)&&
+		!strcmp(name,"qca/gngbtfw21.mbn"),"unverified ROM revisions retain the existing selector");
+	version.rom_ver--;
+	check(!qca_get_firmware_name(name,sizeof(name),QCA_WCN7850,version,NULL,0,false)&&
+		!strcmp(name,"qca/hmtbtfw20.tlv"),"the TLV controller family retains its patch format");
+	check(qca_get_firmware_name(name,4,QCA_WCN7860,version,NULL,0,false)==ENAMETOOLONG,
+		"firmware names cannot overflow the caller buffer");
+}
+
 static void test_formats(void){
 	struct qca_fw_config config={.type=ELF_TYPE_PATCH,.user_baud_rate=17};
 	uint8_t elf[52]={0x7f,'E','L','F',1,1,1};
@@ -463,6 +494,7 @@ done:
 
 static int qca_selftest(void){
 	passed=failed=0;
+	test_names();
 	test_formats();
 	test_bindings(false);
 	test_bindings(true);

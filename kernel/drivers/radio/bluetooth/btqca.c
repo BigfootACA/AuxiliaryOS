@@ -108,6 +108,7 @@ int qca_download_firmware(struct hci_dev*hdev,struct qca_fw_config*config){
 	}
 	if(r)return r;
 	if(!fw->size||fw->size>4U*1024U*1024U){release_firmware(fw);return EFBIG;}
+	dev_info(&hdev->dev,"loaded firmware %s (%zu bytes)",fw->name,fw->size);
 	size_t size=fw->size;
 	data=memdup(fw->data,size);
 	release_firmware(fw);
@@ -160,24 +161,36 @@ static int firmware_name(char*out,size_t size,const char*name,const char*stem,un
 	return n<0||(size_t)n>=size?ENAMETOOLONG:0;
 }
 
+int qca_get_firmware_name(char*out,size_t size,enum qca_btsoc_type type,
+	struct qca_btsoc_version version,const char*name,uint16_t id,bool nvm){
+	if(!out||!size||(type!=QCA_WCN7860&&type!=QCA_WCN7850))return EINVAL;
+	unsigned rom=((version.rom_ver&0x0f00)>>4)|(version.rom_ver&0x0f);
+	const char*stem=type==QCA_WCN7860?(nvm?"gngbtnv":"gngbtfw"):(nvm?"hmtnv":"hmtbtfw");
+	if(type==QCA_WCN7860&&version.product_id==0x21&&version.soc_id==0x40210200&&version.rom_ver==0x0200)
+		stem=nvm?"brhbtnv":"brhbtfw";
+	int r=firmware_name(out,size,name,stem,rom,id,nvm);
+	if(!r&&(!name||!*name)&&!nvm&&type==QCA_WCN7850){
+		char*dot=strrchr(out,'.');
+		memcpy(dot,".tlv",sizeof(".tlv"));
+	}
+	return r;
+}
+
 int qca_uart_setup(struct hci_dev*hdev,uint8_t baud,enum qca_btsoc_type type,
 	struct qca_btsoc_version version,const char*nvm,const char*patch){
 	struct qca_fw_config config={.user_baud_rate=baud};
-	unsigned rom=((version.rom_ver&0x0f00)>>4)|(version.rom_ver&0x0f);
 	uint16_t id=0;
 	int r;
 	if(type!=QCA_WCN7860&&type!=QCA_WCN7850)return ENOTSUP;
 	config.type=type==QCA_WCN7860?ELF_TYPE_PATCH:TLV_TYPE_PATCH;
-	if((r=firmware_name(config.fwname,sizeof(config.fwname),patch,type==QCA_WCN7860?"gngbtfw":"hmtbtfw",rom,0,false)))return r;
-	if(!patch&&type==QCA_WCN7850){
-		char*dot=strrchr(config.fwname,'.');
-		strlcpy(dot,".tlv",sizeof(config.fwname)-(dot-config.fwname));
-	}
+	if((r=qca_get_firmware_name(config.fwname,sizeof(config.fwname),type,version,patch,0,false)))return r;
+	dev_info(&hdev->dev,"firmware selector product=%#x soc=%#x rom=%#x patch=%s",
+		version.product_id,version.soc_id,version.rom_ver,config.fwname);
 	if((r=qca_download_firmware(hdev,&config)))return r;
 	msleep(10);
 	if((r=qca_read_fw_id(hdev,&id)))return r;
 	config.type=TLV_TYPE_NVM;
-	if((r=firmware_name(config.fwname,sizeof(config.fwname),nvm,type==QCA_WCN7860?"gngbtnv":"hmtnv",rom,id,true)))return r;
+	if((r=qca_get_firmware_name(config.fwname,sizeof(config.fwname),type,version,nvm,id,true)))return r;
 	if((r=qca_download_firmware(hdev,&config)))return r;
 	uint8_t logging[]={0x14,0};
 	if((r=hci_cmd_sync(hdev,0xfc17,2,logging,HCI_INIT_TIMEOUT,NULL)))return r;
