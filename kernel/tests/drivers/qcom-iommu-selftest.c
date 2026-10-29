@@ -13,6 +13,55 @@
 
 extern const unsigned char _binary_msm8916_mainline_dtb_start[];
 extern const unsigned char _binary_msm8916_mainline_dtb_end[];
+extern const unsigned char _binary_msm8916_downstream_dtb_start[];
+extern const unsigned char _binary_msm8916_downstream_dtb_end[];
+
+typedef struct qcom_iommu_test_paths{
+	const char*apps;
+	const char*gpu;
+	const char*apps_contexts[3];
+	const char*gpu_contexts[2];
+	const char*mdp;
+	const char*vfe;
+	const char*venus;
+	const char*gpu_consumer;
+}qcom_iommu_test_paths;
+
+static const qcom_iommu_test_paths qcom_iommu_mainline_paths={
+	.apps="/apps-smmu",
+	.gpu="/gpu-iommu@1f08000",
+	.apps_contexts={
+		"/apps-smmu/context@3000",
+		"/apps-smmu/context@4000",
+		"/apps-smmu/context@5000",
+	},
+	.gpu_contexts={
+		"/gpu-iommu@1f08000/context@1000",
+		"/gpu-iommu@1f08000/context@2000",
+	},
+	.mdp="/mdp",
+	.vfe="/vfe",
+	.venus="/venus",
+	.gpu_consumer="/gpu",
+};
+
+static const qcom_iommu_test_paths qcom_iommu_downstream_paths={
+	.apps="/iommu@1ef0000",
+	.gpu="/iommu@1f08000",
+	.apps_contexts={
+		"/iommu@1ef0000/iommu-ctx@3000",
+		"/iommu@1ef0000/iommu-ctx@4000",
+		"/iommu@1ef0000/iommu-ctx@5000",
+	},
+	.gpu_contexts={
+		"/iommu@1f08000/iommu-ctx@1000",
+		"/iommu@1f08000/iommu-ctx@2000",
+	},
+	.mdp="/mdp",
+	.vfe="/vfe",
+	.venus="/venus",
+	.gpu_consumer="/gpu",
+};
 
 typedef struct qcom_iommu_test_clock_state{
 	char tokens[3];
@@ -41,34 +90,168 @@ static qcom_iommu_secure_table qcom_iommu_secure_test_table={
 static qcom_iommu_hw qcom_iommu_secure_test_hw;
 static device qcom_iommu_secure_test_device;
 
-static int qcom_iommu_test_tree(fdt*tree){
-	uintptr_t start=(uintptr_t)_binary_msm8916_mainline_dtb_start;
-	uintptr_t end=(uintptr_t)_binary_msm8916_mainline_dtb_end;
-	if(!tree||end<=start)return EINVAL;
-	*tree=(fdt)_binary_msm8916_mainline_dtb_start;
+static int qcom_iommu_test_tree(
+	fdt*tree,const unsigned char*data,const unsigned char*end
+){
+	uintptr_t start=(uintptr_t)data,limit=(uintptr_t)end;
+	if(!tree||!data||!end||limit<=start)return EINVAL;
+	*tree=(fdt)data;
 	return fdt_check_header(*tree)?EINVAL:0;
 }
 
-static int qcom_iommu_test_resources(void){
-	fdt tree;
+static int qcom_iommu_test_u32(
+	fdt tree,int node,const char*name,uint32_t expected
+){
+	const fdt32_t*value;
+	int length;
+	value=fdt_getprop(tree,node,name,&length);
+	if(!value||length!=(int)sizeof(*value)||fdt32_to_cpu(*value)!=expected)
+		return EINVAL;
+	return 0;
+}
+
+static int qcom_iommu_test_provider(
+	fdt tree,const char*path,uint32_t secure_id,uint32_t tcu_clock
+){
+	static const char*const clock_names[]={"iface","bus"};
+	static const uint32_t clock_ids[]={129U,0U};
+	of_match*match=NULL;
+	of_phandle_args clock_args={0};
+	of_node provider={0};
+	const driver*drv;
+	int node,clock_node,r;
+	if((node=fdt_path_offset(tree,path))<0)return ENOENT;
+	if((r=qcom_iommu_test_u32(tree,node,"#address-cells",1U))!=0||
+		(r=qcom_iommu_test_u32(tree,node,"#size-cells",1U))!=0||
+		(r=qcom_iommu_test_u32(tree,node,"#iommu-cells",1U))!=0||
+		(r=qcom_iommu_test_u32(tree,node,"qcom,iommu-secure-id",secure_id))!=0)
+		return r;
+	if(fdt_stringlist_count(tree,node,"compatible")!=2||
+		fdt_stringlist_count(tree,node,"clock-names")!=2)return EINVAL;
+	{
+		int length;
+		const char*compatible=fdt_stringlist_get(tree,node,"compatible",0,&length);
+		if(!compatible||length!=(int)strlen("qcom,msm8916-iommu")||
+			strcmp(compatible,"qcom,msm8916-iommu"))return EINVAL;
+		compatible=fdt_stringlist_get(tree,node,"compatible",1,&length);
+		if(!compatible||length!=(int)strlen("qcom,msm-iommu-v1")||
+			strcmp(compatible,"qcom,msm-iommu-v1"))return EINVAL;
+	}
+	drv=driver_find_by_node(tree,node,&match);
+	if(!drv||strcmp(drv->id,"qcom-iommu")||!match||
+		strcmp(match->compatible,"qcom,msm8916-iommu"))return ENODEV;
+	provider.fdt=&tree,provider.node=node;
+	if(of_count_phandle_with_args(&provider,"clocks","#clock-cells")!=2||
+		(clock_node=fdt_path_offset(tree,"/clock-controller"))<0)return EINVAL;
+	for(unsigned i=0;i<ARRAY_SIZE(clock_names);i++){
+		int length;
+		const char*name=fdt_stringlist_get(tree,node,"clock-names",i,&length);
+		if(!name||length!=(int)strlen(clock_names[i])||
+			strcmp(name,clock_names[i]))return EINVAL;
+		if((r=of_parse_phandle_with_args(
+			&provider,"clocks","#clock-cells",(int)i,&clock_args
+		))!=0||clock_args.node.node!=clock_node||clock_args.args_count!=1)
+			return r?:EINVAL;
+		if(clock_args.args[0]!=(i? tcu_clock:clock_ids[i]))return EINVAL;
+	}
+	return 0;
+}
+
+static int qcom_iommu_test_context(
+	fdt tree,const char*path,uint32_t asid,uint64_t base,uint32_t irq,bool secure
+){
+	const fdt32_t*interrupts;
 	of_node node={0};
+	const char*compatible;
+	uint32_t actual_asid;
+	uint64_t actual_base,size;
+	bool needs_secure,secured;
+	int offset,length,r;
+	if((offset=fdt_path_offset(tree,path))<0)return ENOENT;
+	node.fdt=&tree,node.node=offset;
+	if((r=qcom_iommu_context_resource(
+		&node,&actual_asid,&actual_base,&size
+	))!=0||actual_asid!=asid||actual_base!=base||size!=0x1000U)return r?:EINVAL;
+	interrupts=fdt_getprop(tree,offset,"interrupts",&length);
+	if(!interrupts||length!=3*(int)sizeof(*interrupts)||
+		fdt32_to_cpu(interrupts[0])!=0U||
+		fdt32_to_cpu(interrupts[1])!=irq||
+		fdt32_to_cpu(interrupts[2])!=4U)return EINVAL;
+	compatible=fdt_stringlist_get(tree,offset,"compatible",0,&length);
+	if(!compatible)return EINVAL;
+	if(qcom_iommu_context_security(
+		compatible,&needs_secure,&secured
+	)!=0||needs_secure!=secure||secured)return EINVAL;
+	return 0;
+}
+
+static int qcom_iommu_test_consumer(
+	fdt tree,const char*path,const char*provider_path,
+	const uint32_t*asids,unsigned count
+){
+	of_node consumer={0};
+	of_phandle_args args={0};
+	int node,provider,r;
+	if((node=fdt_path_offset(tree,path))<0||
+		(provider=fdt_path_offset(tree,provider_path))<0)return ENOENT;
+	consumer.fdt=&tree,consumer.node=node;
+	if(of_count_phandle_with_args(&consumer,"iommus","#iommu-cells")!=(int)count)
+		return EINVAL;
+	for(unsigned i=0;i<count;i++){
+		if((r=of_parse_phandle_with_args(
+			&consumer,"iommus","#iommu-cells",(int)i,&args
+		))!=0||args.node.node!=provider||args.args_count!=1||args.args[0]!=asids[i])
+			return r?:EINVAL;
+	}
+	return 0;
+}
+
+static int qcom_iommu_test_fixture(
+	const unsigned char*data,const unsigned char*end,
+	const qcom_iommu_test_paths*paths
+){
+	static const uint32_t apps_asids[]={3U,4U,5U};
+	static const uint32_t gpu_asids[]={1U,2U};
+	static const uint32_t mdp_asids[]={4U};
+	static const uint32_t vfe_asids[]={3U};
+	static const uint32_t venus_asids[]={5U};
+	static const uint32_t apps_irqs[]={70U,70U,70U};
+	static const uint32_t gpu_irqs[]={241U,242U};
+	fdt tree;
+	int r;
+	if(!paths)return EINVAL;
+	if((r=qcom_iommu_test_tree(&tree,data,end))!=0)return r;
+	if((r=qcom_iommu_test_provider(tree,paths->apps,17U,139U))!=0||
+		(r=qcom_iommu_test_provider(tree,paths->gpu,18U,140U))!=0)return r;
+	for(unsigned i=0;i<ARRAY_SIZE(apps_asids);i++)
+		if((r=qcom_iommu_test_context(
+			tree,paths->apps_contexts[i],apps_asids[i],
+			0x01e20000U+(uint64_t)apps_asids[i]*QCOM_IOMMU_CTX_STRIDE,
+			apps_irqs[i],i!=1U
+		))!=0)return r;
+	for(unsigned i=0;i<ARRAY_SIZE(gpu_asids);i++)
+		if((r=qcom_iommu_test_context(
+			tree,paths->gpu_contexts[i],gpu_asids[i],
+			0x01f08000U+(uint64_t)gpu_asids[i]*QCOM_IOMMU_CTX_STRIDE,
+			gpu_irqs[i],false
+		))!=0)return r;
+	if((r=qcom_iommu_test_consumer(
+		tree,paths->mdp,paths->apps,mdp_asids,ARRAY_SIZE(mdp_asids)
+	))!=0||
+		(r=qcom_iommu_test_consumer(
+			tree,paths->vfe,paths->apps,vfe_asids,ARRAY_SIZE(vfe_asids)
+		))!=0||
+		(r=qcom_iommu_test_consumer(
+			tree,paths->venus,paths->apps,venus_asids,ARRAY_SIZE(venus_asids)
+		))!=0||
+		(r=qcom_iommu_test_consumer(
+			tree,paths->gpu_consumer,paths->gpu,gpu_asids,ARRAY_SIZE(gpu_asids)
+		))!=0)return r;
+	return 0;
+}
+
+static int qcom_iommu_test_asid_decode(void){
 	uint32_t asid;
-	uint64_t base,size;
-	int path,r;
-	if((r=qcom_iommu_test_tree(&tree))!=0)return r;
-	path=fdt_path_offset(tree,"/apps-smmu/context@4000");
-	if(path<0)return EINVAL;
-	node.fdt=&tree,node.node=path;
-	if((r=qcom_iommu_context_resource(&node,&asid,&base,&size))!=0)return r;
-	if(asid!=4||base!=0x01e24000U||size!=0x1000U)return EINVAL;
-	path=fdt_path_offset(tree,"/apps-smmu/context@3000");
-	if(path<0)return EINVAL;
-	node.node=path;
-	if((r=qcom_iommu_context_asid(&node,&asid))!=0||asid!=3)return r?:EINVAL;
-	path=fdt_path_offset(tree,"/apps-smmu/context@5000");
-	if(path<0)return EINVAL;
-	node.node=path;
-	if((r=qcom_iommu_context_asid(&node,&asid))!=0||asid!=5)return r?:EINVAL;
 	if(qcom_iommu_asid_from_reg(0x1000,false,0,&asid)||asid!=1)return EINVAL;
 	if(qcom_iommu_asid_from_reg(0x2000,false,0,&asid)||asid!=2)return EINVAL;
 	if(qcom_iommu_asid_from_reg(0x4004,true,9,&asid)||asid!=9)return EINVAL;
@@ -79,14 +262,18 @@ static int qcom_iommu_test_resources(void){
 
 static int qcom_iommu_test_malformed_reg(void){
 	uint32_t short_reg[]={cpu_to_fdt32(0x4000)};
-	fdt source,tree=qcom_iommu_malformed_storage;
+	fdt source,malformed=qcom_iommu_malformed_storage;
 	of_node node={0};
 	int context,r;
-	if((r=qcom_iommu_test_tree(&source))!=0)return r;
-	if(fdt_open_into(source,tree,sizeof(qcom_iommu_malformed_storage)))return EIO;
-	context=fdt_path_offset(tree,"/apps-smmu/context@4000");
-	if(context<0||fdt_setprop(tree,context,"reg",short_reg,sizeof(short_reg)))return EIO;
-	node.fdt=&tree,node.node=context;
+	if((r=qcom_iommu_test_tree(
+		&source,_binary_msm8916_mainline_dtb_start,
+		_binary_msm8916_mainline_dtb_end
+	))!=0)return r;
+	if(fdt_open_into(source,malformed,sizeof(qcom_iommu_malformed_storage)))return EIO;
+	context=fdt_path_offset(malformed,"/apps-smmu/context@4000");
+	if(context<0||fdt_setprop(malformed,context,"reg",short_reg,sizeof(short_reg)))
+		return EIO;
+	node.fdt=&malformed,node.node=context;
 	return qcom_iommu_context_resource(&node,NULL,NULL,NULL)==EINVAL?0:EINVAL;
 }
 
@@ -476,7 +663,15 @@ static int qcom_iommu_selftest(void){
 	if((expression)==0){log_info("PASS: %s",message);passed++;} \
 	else{log_error("FAIL: %s",message);failed++;} \
 }while(0)
-	CHECK(qcom_iommu_test_resources(),"raw context ASIDs and translated MMIO ranges");
+	CHECK(qcom_iommu_test_fixture(
+		_binary_msm8916_mainline_dtb_start,_binary_msm8916_mainline_dtb_end,
+		&qcom_iommu_mainline_paths
+	),"mainline MSM8916 providers, contexts, clocks and consumers");
+	CHECK(qcom_iommu_test_fixture(
+		_binary_msm8916_downstream_dtb_start,_binary_msm8916_downstream_dtb_end,
+		&qcom_iommu_downstream_paths
+	),"downstream MSM8916 providers, contexts, clocks and consumers");
+	CHECK(qcom_iommu_test_asid_decode(),"context ASID derivation and override bounds");
 	CHECK(qcom_iommu_test_malformed_reg(),"truncated context reg is rejected");
 	CHECK(qcom_iommu_test_contexts(),"duplicate ASIDs and compatible shared IRQs");
 	CHECK(qcom_iommu_test_clocks(),"missing required clocks defer without leaked votes");

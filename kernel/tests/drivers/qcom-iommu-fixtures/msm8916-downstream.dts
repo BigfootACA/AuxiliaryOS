@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&intc>;
+
+	gcc: clock-controller {
+		#clock-cells = <1>;
+	};
+
+	intc: interrupt-controller {
+		interrupt-controller;
+		#interrupt-cells = <3>;
+	};
+
+	apps_iommu: iommu@1ef0000 {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		#iommu-cells = <1>;
+		compatible = "qcom,msm8916-iommu", "qcom,msm-iommu-v1";
+		ranges = <0 0x01e20000 0x20000>;
+		reg = <0x01ef0000 0x3000>;
+		clocks = <&gcc 129>, <&gcc 139>;
+		clock-names = "iface", "bus";
+		qcom,iommu-secure-id = <17>;
+
+		iommu-ctx@3000 {
+			compatible = "qcom,msm-iommu-v1-sec";
+			reg = <0x3000 0x1000>;
+			interrupts = <0 70 4>;
+		};
+		iommu-ctx@4000 {
+			compatible = "qcom,msm-iommu-v1-ns";
+			reg = <0x4000 0x1000>;
+			interrupts = <0 70 4>;
+		};
+		iommu-ctx@5000 {
+			compatible = "qcom,msm-iommu-v1-sec";
+			reg = <0x5000 0x1000>;
+			interrupts = <0 70 4>;
+		};
+	};
+
+	gpu_iommu: iommu@1f08000 {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		#iommu-cells = <1>;
+		compatible = "qcom,msm8916-iommu", "qcom,msm-iommu-v1";
+		ranges = <0 0x01f08000 0x10000>;
+		clocks = <&gcc 129>, <&gcc 140>;
+		clock-names = "iface", "bus";
+		qcom,iommu-secure-id = <18>;
+
+		iommu-ctx@1000 {
+			compatible = "qcom,msm-iommu-v1-ns";
+			reg = <0x1000 0x1000>;
+			interrupts = <0 241 4>;
+		};
+		iommu-ctx@2000 {
+			compatible = "qcom,msm-iommu-v1-ns";
+			reg = <0x2000 0x1000>;
+			interrupts = <0 242 4>;
+		};
+	};
+
+	mdp {
+		iommus = <&apps_iommu 4>;
+	};
+	vfe {
+		iommus = <&apps_iommu 3>;
+	};
+	venus {
+		iommus = <&apps_iommu 5>;
+	};
+	gpu {
+		iommus = <&gpu_iommu 1>, <&gpu_iommu 2>;
+	};
+};
