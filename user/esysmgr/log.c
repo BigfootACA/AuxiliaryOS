@@ -15,7 +15,8 @@ static struct output{
 	struct output*next;
 	int fd,call,level;
 	bool attached,retired;
-	char unit[AUX_LOG_UNIT_MAX],stream[8];
+	char unit[AUX_LOG_UNIT_MAX],stream[8],line[AUX_LOG_TEXT_MAX];
+	size_t line_len;
 }*outputs,*tail;
 static int bus=-1;
 static bool available;
@@ -61,6 +62,28 @@ static void request(ipcbus_writer*w,const struct output*out,bool recover){
 	ipcbus_write_map_end(w);
 }
 
+static void forward(struct output*out,const char*text,size_t len){
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"tag");ipcbus_write_string(&w,out->unit);
+	ipcbus_write_key(&w,"level");ipcbus_write_int(&w,out->level);
+	ipcbus_write_key(&w,"message");ipcbus_write_stringn(&w,text,len);
+	ipcbus_write_key(&w,"unit");ipcbus_write_string(&w,out->unit);
+	ipcbus_write_key(&w,"stream");ipcbus_write_string(&w,out->stream);
+	ipcbus_write_key(&w,"source");ipcbus_write_string(&w,"service");
+	ipcbus_write_map_end(&w);
+	ipcbus_call_method_writer(bus,AUX_LOG_PATH,"Write",&w,NULL);
+	ipcbus_writer_fini(&w);
+}
+
+static void flush(struct output*out){
+	if(out->line_len)forward(out,out->line,out->line_len);
+	out->line_len=0;
+}
+
+static void drain(struct output*out);
+
 static void on_tick(mgr_timer*t){
 	if(bus>=0)(void)ipcbus_poll(bus,0);
 	struct output*last=tail;
@@ -98,23 +121,20 @@ static void drain(struct output*out){
 		int r=poll(&p,1,0);
 		if(r<0&&errno==EINTR)continue;
 		if(r>0&&(p.revents&(POLLIN|POLLHUP|POLLRDHUP))){
-			char buf[4096];
+			char buf[1024];
 			ssize_t n=read(out->fd,buf,sizeof(buf));
 			if(n>0){
-				if(out->attached){
-					ipcbus_writer w;
-					ipcbus_writer_init(&w,NULL,0);
-					ipcbus_write_map_begin(&w);
-					ipcbus_write_key(&w,"unit");ipcbus_write_string(&w,out->unit);
-					ipcbus_write_key(&w,"stream");ipcbus_write_string(&w,out->stream);
-					ipcbus_write_key(&w,"level");ipcbus_write_int(&w,out->level);
-					ipcbus_write_map_end(&w);
-					ipcbus_call_method_writer(bus,AUX_LOG_PATH,"Write",&w,NULL);
-					ipcbus_writer_fini(&w);
+				for(ssize_t i=0;i<n;i++){
+					char ch=buf[i];
+					if(ch=='\n'){flush(out);continue;}
+					if(out->line_len==sizeof(out->line)-1)flush(out);
+					out->line[out->line_len++]=ch?:' ';
 				}
 				continue;
 			}
-			if(!n||errno!=EAGAIN&&errno!=EINTR)close(out->fd),out->fd=-1;
+			if(!n){flush(out);close(out->fd),out->fd=-1;}
+			else if(errno!=EAGAIN&&errno!=EINTR)close(out->fd),out->fd=-1;
+			else if(p.revents&(POLLHUP|POLLRDHUP)){flush(out);close(out->fd),out->fd=-1;}
 			continue;
 		}
 		if(r<0&&errno!=EAGAIN&&errno!=EINTR)close(out->fd),out->fd=-1;

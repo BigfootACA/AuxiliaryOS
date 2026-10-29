@@ -56,6 +56,12 @@ static int on_write(int bus,ipcbus_call*call,const ipcbus_message*m,void*opaque)
 	snprintf(r.tag,sizeof(r.tag),"%s",tag);
 	snprintf(r.message,sizeof(r.message),"%s",text);
 	strcpy(r.source,"client");
+	const char*unit=string(m->value,"unit",AUX_LOG_UNIT_MAX);
+	const char*stream=string(m->value,"stream",8);
+	if(unit)snprintf(r.unit,sizeof(r.unit),"%s",unit);
+	if(stream)snprintf(r.stream,sizeof(r.stream),"%s",stream);
+	const char*source=string(m->value,"source",sizeof(r.source));
+	if(source)snprintf(r.source,sizeof(r.source),"%s",source);
 	ipcbus_view fields=ipcbus_view_get(m->value,"fields");
 	if(fields.at){
 		if(ipcbus_view_type(fields)!=IPCBUS_TYPE_MAP||ipcbus_view_count(fields)>16)return answer(call,-EINVAL);

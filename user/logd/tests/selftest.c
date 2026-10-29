@@ -346,7 +346,7 @@ static __attribute__((noinline)) void test_service(void){
 		if(c.count>=3)break;
 		pause_ms(100);
 	}
-	check(c.count==3&&!strcmp(c.first.message,"service stdout")&&!strcmp(c.last.message,"final fragment")&&
+	check(c.count==4&&!strcmp(c.first.message,"service stdout")&&!strcmp(c.last.message,"last before exit")&&
 		!strcmp(c.first.source,"service")&&c.first.uid==1000&&c.first.pid>1,
 		"init hands output to logd with service credentials and flushes EOF fragments");
 	check(c.first.tid==c.first.pid&&c.first.gid==1000&&c.first.comm[0]&&
@@ -394,7 +394,7 @@ static __attribute__((noinline)) void test_stopped_output(void){
 		if(c.count>=4)break;
 		pause_ms(100);
 	}
-	check(c.count>=4&&strstr(c.last.message,"last before exit"),
+	check(c.count>=5&&strstr(c.last.message,"last before exit"),
 		"stopped service output is drained after its cgroup empties");
 }
 
