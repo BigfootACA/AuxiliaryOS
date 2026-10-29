@@ -445,8 +445,14 @@ int qcom_mdss_queue_firmware_retire(qcom_mdss*mdss,clk*const*owned,unsigned coun
 
 static void mdss_irq_enable(irq_data*data){
 	qcom_mdss*mdss=data?data->chip_data:NULL;
+	uint32_t previous;
 	if(!mdss||data->hwirq>=MDSS_IRQ_LINES)return;
-	__atomic_or_fetch(&mdss->enabled_irqs,BIT(data->hwirq),__ATOMIC_RELEASE);
+	previous=__atomic_fetch_or(&mdss->enabled_irqs,BIT(data->hwirq),__ATOMIC_ACQ_REL);
+	/*
+	 * A status left by firmware cannot be dispatched before the first child
+	 * handler exists; hold the cascade masked until one is enabled.
+	 */
+	if(!previous&&mdss->parent_registered)irq_enable(mdss->parent_irq);
 }
 
 static void mdss_irq_disable(irq_data*data){
@@ -690,7 +696,7 @@ static int qcom_mdss_probe(device*dev){
 	uint32_t dpu_offset=0x1000U;
 	uint32_t domain_cells;
 	irq_type type;
-	unsigned irq;
+	unsigned irq,parent_irq;
 	int r;
 	if(unlikely(!dev||!(mdss=dev->data)||!dev->of.match))return ENODEV;
 	mdss->variant=dev->of.match->data;
@@ -784,8 +790,12 @@ static int qcom_mdss_probe(device*dev){
 	if((r=irq_register(irq,mdss_irq_cascade,mdss,"qcom-mdss"))!=0)
 		goto fail;
 	mdss->parent_irq=irq,mdss->parent_registered=true;
-	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
-	irq_enable(irq);
+	parent_irq=irq;
+	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(parent_irq,type);
+	/*
+	 * The cascade stays masked here: mdss_irq_enable() unmasks it with the
+	 * first child handler that can claim the interrupt.
+	 */
 	if(mdss->variant->embedded_dpu){
 		irq=irq_find_mapping(mdss->domain,0);
 		if(!irq){
@@ -798,6 +808,7 @@ static int qcom_mdss_probe(device*dev){
 		);
 		if(r)goto fail;
 		mdss->embedded_dpu=true;
+		irq_enable(parent_irq);
 	}
 	if(!of_read_u32(&dev->of,"#power-domain-cells",&domain_cells)){
 		mdss->pm_domain=(power_domain){
