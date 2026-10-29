@@ -5,6 +5,7 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
+#include<stdio.h>
 #include<errno.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
@@ -17,15 +18,53 @@ static void check(bool success,const char*description){
 	else failed++,log_error("FAIL: %s",description);
 }
 
-static int reserved_tree(fdt tree,unsigned cells){
+static int reserved_tree(fdt tree,unsigned cells,size_t capacity){
 	int parent,node;
-	if(fdt_create_empty_tree(tree,4096))return -1;
+	if(fdt_create_empty_tree(tree,capacity))return -1;
 	if(fdt_setprop_u32(tree,0,"#address-cells",cells)||fdt_setprop_u32(tree,0,"#size-cells",cells))return -1;
 	if((parent=fdt_add_subnode(tree,0,"reserved-memory"))<0)return -1;
 	if(fdt_setprop_u32(tree,parent,"#address-cells",cells)||fdt_setprop_u32(tree,parent,"#size-cells",cells)||
 	   fdt_setprop(tree,parent,"ranges",NULL,0))return -1;
 	if((node=fdt_add_subnode(tree,parent,"console"))<0)return -1;
 	return node;
+}
+
+static int many_allocations(void){
+	fdt tree=zalloc(16384);
+	fdt64_t range[]={cpu_to_fdt64(0x80000000),cpu_to_fdt64(0x400000)};
+	char name[32];
+	uint64_t base,size;
+	int parent,node,r=EIO;
+	if(!tree)return ENOMEM;
+	if((node=reserved_tree(tree,2,16384))<0)goto out;
+	parent=fdt_parent_offset(tree,node);
+	for(unsigned i=0;i<64;i++){
+		snprintf(name,sizeof(name),"region-%u",i);
+		if((node=fdt_add_subnode(tree,parent,name))<0||
+		   fdt_setprop_u64(tree,node,"size",0x1000)||
+		   fdt_setprop(tree,node,"alloc-ranges",range,sizeof(range)))goto out;
+	}
+	for(unsigned i=0;i<64;i++){
+		snprintf(name,sizeof(name),"region-%u",i);
+		node=fdt_subnode_offset(tree,parent,name);
+		check(fdt_set_reserved_alloc(tree,node,0x80000000+i*0x2000,0x1000),
+			"retain every placement beyond the early eight-entry limit");
+	}
+	for(unsigned i=0;i<64;i++){
+		snprintf(name,sizeof(name),"region-%u",i);
+		node=fdt_subnode_offset(tree,parent,name);
+		check(fdt_get_reserved_reg(tree,node,0,&base,&size)&&
+		      base==0x80000000+i*0x2000&&size==0x1000,
+			"resolve each independently retained dynamic reservation");
+	}
+	fdt_clear_reserved_allocs(tree);
+	check(!fdt_get_reserved_reg(tree,node,0,&base,&size),
+		"clearing a tree releases its dynamic placements");
+	r=0;
+out:
+	fdt_clear_reserved_allocs(tree);
+	free(tree);
+	return r;
 }
 
 static int reserved_selftest(void){
@@ -40,7 +79,7 @@ static int reserved_selftest(void){
 		fdt32_t tuple[4];
 		uint64_t length,alignment,allocated;
 		fdt_clear_reserved_allocs(tree);
-		if((node=reserved_tree(tree,cells))<0)goto out;
+		if((node=reserved_tree(tree,cells,4096))<0)goto out;
 		if(cells==1)tuple[0]=ranges[1],tuple[1]=ranges[3];
 		else memcpy(tuple,ranges,sizeof(tuple));
 		#define SET(_name,_data,_length) do{if(fdt_setprop(tree,node,_name,_data,_length))goto out;}while(0)
@@ -84,7 +123,7 @@ static int reserved_selftest(void){
 		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"disabled reserved regions are ignored");
 		#undef SET
 	}
-	if((node=reserved_tree(tree,2))<0)goto out;
+	if((node=reserved_tree(tree,2,4096))<0)goto out;
 	{
 		const fdt64_t overflow[]={cpu_to_fdt64(UINT64_MAX-4095),cpu_to_fdt64(4096)};
 		if(fdt_setprop(tree,node,"reg",overflow,sizeof(overflow)))goto out;
@@ -93,9 +132,11 @@ static int reserved_selftest(void){
 		   fdt_setprop(tree,node,"alloc-ranges",overflow,sizeof(overflow))||fdt_delprop(tree,node,"reg"))goto out;
 		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"reject overflowing fixed allocations");
 	}
-	r=failed?EIO:0;
+	r=many_allocations();
+	if(!r&&failed)r=EIO;
 out:
 	if(r&&!failed)failed++,log_error("FAIL: construct reserved-memory fixture");
+	fdt_clear_reserved_allocs(tree);
 	free(tree);
 	log_info("reserved memory self test done: %u passed, %u failed",passed,failed);
 	return r;

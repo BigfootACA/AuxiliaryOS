@@ -12,25 +12,23 @@
 #include<assert.h>
 #include<stdint.h>
 #include<stddef.h>
+#include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include "path.h"
 
-#define FDT_RESERVED_ALLOCS 8U
-
 static struct fdt_reserved_alloc{
+	struct fdt_reserved_alloc*next;
 	fdt tree;
 	int off;
 	uint64_t base;
 	uint64_t size;
-}fdt_reserved_allocs[FDT_RESERVED_ALLOCS];
+}*fdt_reserved_allocs;
 
 static struct fdt_reserved_alloc*fdt_find_reserved_alloc(fdt tree,int off){
-	for(unsigned i=0;i<FDT_RESERVED_ALLOCS;i++)if(
-		fdt_reserved_allocs[i].size&&fdt_reserved_allocs[i].tree==tree&&
-		fdt_reserved_allocs[i].off==off
-	)return &fdt_reserved_allocs[i];
+	for(struct fdt_reserved_alloc*at=fdt_reserved_allocs;at;at=at->next)
+		if(at->tree==tree&&at->off==off)return at;
 	return NULL;
 }
 
@@ -232,20 +230,25 @@ bool fdt_get_reserved_alloc(fdt fdt,int off,int index,uint64_t*base,uint64_t*len
 bool fdt_set_reserved_alloc(fdt fdt,int off,uint64_t base,uint64_t size){
 	struct fdt_reserved_alloc*alloc=NULL;
 	if(!fdt_reserved_alloc_valid(fdt,off,base,size))return false;
-	if(!(alloc=fdt_find_reserved_alloc(fdt,off)))for(unsigned i=0;i<FDT_RESERVED_ALLOCS;i++)if(
-		!fdt_reserved_allocs[i].size
-	){
-		alloc=&fdt_reserved_allocs[i];
-		break;
+	if(!(alloc=fdt_find_reserved_alloc(fdt,off))){
+		if(!(alloc=malloc(sizeof(*alloc))))return false;
+		alloc->next=fdt_reserved_allocs;
+		fdt_reserved_allocs=alloc;
 	}
-	if(!alloc)return false;
 	alloc->tree=fdt,alloc->off=off,alloc->base=base,alloc->size=size;
 	return true;
 }
 
 void fdt_clear_reserved_allocs(fdt fdt){
-	for(unsigned i=0;i<FDT_RESERVED_ALLOCS;i++)if(fdt_reserved_allocs[i].tree==fdt)
-		memzero(&fdt_reserved_allocs[i],sizeof(fdt_reserved_allocs[i]));
+	struct fdt_reserved_alloc**at=&fdt_reserved_allocs,*alloc;
+	while((alloc=*at)){
+		if(alloc->tree!=fdt){
+			at=&alloc->next;
+			continue;
+		}
+		*at=alloc->next;
+		free(alloc);
+	}
 }
 
 bool fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
