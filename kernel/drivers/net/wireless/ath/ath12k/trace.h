@@ -5,7 +5,9 @@
 #include<string.h>
 
 struct ath12k_frame_trace{
-	unsigned protocol,operation,id,sequence;
+	unsigned protocol,operation;
+	uint16_t id,ip_id;
+	unsigned sequence;
 	uint8_t source[4],destination[4];
 };
 
@@ -74,6 +76,7 @@ static inline bool ath12k_trace_frame(const void*frame,size_t length,struct ath1
 		if((trace.operation!=0&&trace.operation!=8)||data[ihl+1])return false;
 		memcpy(trace.source,data+12,4),memcpy(trace.destination,data+16,4);
 		trace.id=ath12k_trace_be16(data+ihl+4),trace.sequence=ath12k_trace_be16(data+ihl+6);
+		trace.ip_id=ath12k_trace_be16(data+4);
 	}else return false;
 	*out=trace;
 	return true;

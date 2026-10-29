@@ -60,14 +60,14 @@ int ath12k_dp_tx(struct ath12k_dp*dp,const struct ath12k_tx_request*request,
 		.bank=request->bank,.cipher=request->cipher};
 	if((r=ath12k_packet_publish(dp->tx,p->cookie)))goto fail;
 	struct ath12k_frame_trace*trace=&dp->tx_owner[index].trace;
-	if(request->encap==ATH12K_TX_NATIVE&&dp->tx_network_logged<16&&
+	if(request->encap==ATH12K_TX_NATIVE&&dp->tx_network_logged<32&&
 		ath12k_trace_frame(data,length,trace)){
 		dp->tx_network_logged++;
-		dev_info(dp->ar->mhi.cntrl_dev,"ath12k network TX: cookie %#x protocol %#x operation %u source %u.%u.%u.%u destination %u.%u.%u.%u id %u sequence %u",
+		dev_info(dp->ar->mhi.cntrl_dev,"ath12k network TX: cookie %#x protocol %#x operation %u source %u.%u.%u.%u destination %u.%u.%u.%u id %u sequence %u IP-id %u",
 			p->cookie,trace->protocol,trace->operation,
 			trace->source[0],trace->source[1],trace->source[2],trace->source[3],
 			trace->destination[0],trace->destination[1],trace->destination[2],trace->destination[3],
-			trace->id,trace->sequence);
+			trace->id,trace->sequence,trace->ip_id);
 	}
 	if(dp->tx_logged[request->cipher]<2){
 		dp->tx_logged[request->cipher]++;
@@ -145,9 +145,9 @@ int ath12k_dp_tx_poll(struct ath12k_dp*dp){
 			else dp->tx_failed++;
 			const struct ath12k_frame_trace*trace=&dp->tx_owner[index].trace;
 			if(trace->protocol)dev_info(dp->ar->mhi.cntrl_dev,
-				"ath12k network completion: cookie %#x protocol %#x operation %u id %u sequence %u source %s status %u %s",
+				"ath12k network completion: cookie %#x protocol %#x operation %u id %u sequence %u source %s status %u %s IP-id %u",
 				result.cookie,trace->protocol,trace->operation,trace->id,trace->sequence,
-				source?"firmware":"TQM",result.reason,ath12k_tx_status_name(result.module,result.reason));
+				source?"firmware":"TQM",result.reason,ath12k_tx_status_name(result.module,result.reason),trace->ip_id);
 			if(count<=2){
 				uint32_t words[8];
 				memcpy(words,desc,sizeof(words));

@@ -18,6 +18,25 @@ static void ring_report(struct ath12k_transport*t,struct ath12k_ring*r,const cha
 		(unsigned long long)r->reaps,(unsigned long long)r->incomplete,(unsigned long long)r->errors);
 }
 
+static void reo_report(struct ath12k_transport*t){
+	struct ath12k_dp*dp=t->dp;
+	uint32_t map[4]={0};
+	int errors[4];
+	for(unsigned i=0;i<4;i++)errors[i]=ath12k_pci_read32(t->ar,dp->config->reo_base+4+i*4,&map[i]);
+	dev_info(t->ar->mhi.cntrl_dev,"ath12k REO remap census: IX0..3 %#x/%#x/%#x/%#x status %d/%d/%d/%d",
+		map[0],map[1],map[2],map[3],errors[0],errors[1],errors[2],errors[3]);
+	for(unsigned i=0;i<dp->config->num_reo;i++){
+		struct ath12k_ring*r=&dp->ring[ATH12K_DP_REO+i];
+		uint32_t hp=0,tp=0,misc=0;
+		if(!r->ready)continue;
+		int h=ath12k_pci_read32(t->ar,r->layout.doorbell-4,&hp);
+		int p=ath12k_pci_read32(t->ar,r->layout.doorbell,&tp);
+		int m=ath12k_pci_read32(t->ar,r->layout.config+0x10,&misc);
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k REO hardware census: SW%u HP/TP %u/%u host TP %u enable %#x status %d/%d/%d",
+			i+1,hp,tp,r->position,misc,h,p,m);
+	}
+}
+
 void ath12k_census_dump(struct ath12k_transport*t,const char*phase){
 	dev_info(t->ar->mhi.cntrl_dev,"ath12k REO query census: issued %u stopped %u last command %u",t->reo_issued,t->reo_stopped,t->dp?t->dp->queue_result.number:0);
 	dev_info(t->ar->mhi.cntrl_dev,"ath12k delivery census: phase %s sample %u uptime %llu polls %llu HTC %llu short/invalid %llu/%llu queue/drop %u/%u WMI errors %u late %u",
@@ -41,7 +60,15 @@ void ath12k_census_dump(struct ath12k_transport*t,const char*phase){
 		ring_report(t,&t->pipes[i].status,"CE-status",i);
 	}
 	if(t->dp){
+		if(t->dp->ready)reo_report(t);
 		for(unsigned i=0;i<ATH12K_DP_RING_COUNT;i++)ring_report(t,&t->dp->ring[i],"DP",i);
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k RX error ring census: RXDMA routed %llu WBM other %llu null recovered %llu",
+			(unsigned long long)t->dp->rx_error_other,(unsigned long long)t->dp->rx_release_other,
+			(unsigned long long)t->dp->rx_null_recovered);
+		for(unsigned i=0;i<32;i++)if(t->dp->rx_error_codes[i]||t->dp->rx_reo_errors[i]||t->dp->rx_rxdma_errors[i])
+			dev_info(t->ar->mhi.cntrl_dev,"ath12k RX error ring census: code %u RXDMA2SW/WBM-REO/WBM-RXDMA %llu/%llu/%llu",
+				i,(unsigned long long)t->dp->rx_error_codes[i],(unsigned long long)t->dp->rx_reo_errors[i],
+				(unsigned long long)t->dp->rx_rxdma_errors[i]);
 		dev_info(t->ar->mhi.cntrl_dev,"ath12k RX buffer census: posted %u cursor %u packets/drop %llu/%llu",
 			t->dp->rx_posted,t->dp->rx_cursor,(unsigned long long)t->dp->rx_packets,(unsigned long long)t->dp->rx_dropped);
 	}

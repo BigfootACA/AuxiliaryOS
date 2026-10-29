@@ -144,7 +144,7 @@ static int rx_selftest(void){
 			memcpy(body,"\0\1\x08\0\6\4",6),body[7]=kind+1;
 			memcpy(body+14,"\xc0\xa8\x01\x02",4),memcpy(body+24,"\xc0\xa8\x01\x01",4);
 		}else{
-			body[0]=0x46,body[3]=32,body[9]=1;
+			body[0]=0x46,body[3]=32,body[4]=0xab,body[5]=0xcd,body[9]=1;
 			memcpy(body+12,"\xc0\xa8\x01\x02",4),memcpy(body+16,"\xc0\xa8\x01\x01",4);
 			body[24]=kind==2?8:0,body[28]=0x12,body[29]=0x34,body[30]=0x56,body[31]=0x78;
 		}
@@ -155,6 +155,7 @@ static int rx_selftest(void){
 		check(trace.protocol==(kind<2?0x806:0x800)&&trace.operation==(kind<2?kind+1:kind==2?8:0));
 		check(!memcmp(trace.source,"\xc0\xa8\x01\x02",4)&&!memcmp(trace.destination,"\xc0\xa8\x01\x01",4));
 		check(trace.id==(kind<2?0:0x1234)&&trace.sequence==(kind<2?0:0x5678));
+		check(trace.ip_id==(kind<2?0:0xabcd));
 		if(kind>=2){
 			body[6]=0x20;check(!ath12k_trace_frame(frame,length,&trace));body[6]=0;
 			body[3]=23;check(!ath12k_trace_frame(frame,length,&trace));body[3]=32;
@@ -324,7 +325,8 @@ static int rx_selftest(void){
 			struct ath12k_ring*release=&dp->ring[ATH12K_DP_RELEASE];
 			uint32_t*link=dp->banks[0].cpu;
 			link[8]=htole32(dma),link[9]=htole32((dma>>32)|(6U<<8)|(old_cookie<<12));
-			entry(ring,dp->banks[0].dma,1,1);
+			uint32_t*error_entry=entry(ring,dp->banks[0].dma,1,1);
+			error_entry[6]=htole32(3U<<2);
 			if(phase==2){
 				struct ath12k_packet*unused=&dp->rx->packet[1];
 				unsigned unused_cookie=unused->cookie;
@@ -332,9 +334,11 @@ static int rx_selftest(void){
 				link[17]=htole32((unused->dma>>32)|(6U<<8)|(unused_cookie<<12));
 				release->position=(release->count-1)*release->layout.words;
 				check(!ath12k_dp_rx_poll(dp,100)&&!ring->position&&dp->rx_posted==512);
+				check(!dp->rx_error_codes[3]);
 				check(!ath12k_packet_lookup(dp->rx,old_cookie,dma,&found));
 				*(uint32_t*)release->remote.cpu=htole32(release->position);
 				check(!ath12k_dp_rx_poll(dp,200)&&ring->position==8&&dp->rx_posted==512);
+				check(dp->rx_error_codes[3]==1);
 				uint32_t*returned=(uint32_t*)release->desc.cpu+(release->count-1)*release->layout.words;
 				check(le32toh(returned[0])==(uint32_t)dp->banks[0].dma&&le32toh(returned[2])==68);
 				check(dp->rx_dropped==1&&p->cookie!=old_cookie);

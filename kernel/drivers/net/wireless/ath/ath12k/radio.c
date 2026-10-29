@@ -31,8 +31,8 @@ static uint32_t get32(const void*data){
 static void trace_ba(struct ath12k_radio*r,unsigned stage,const void*data,size_t length){
 	static const char*const names[]={"TX","WMI RX","data RX"};
 	struct ath12k_ba_trace trace;
-	if(r->ba_logged[stage]>=8||!ath12k_trace_ba(data,length,&trace))return;
-	r->ba_logged[stage]++;
+	if(!ath12k_trace_ba(data,length,&trace))return;
+	if(__atomic_fetch_add(&r->ba_logged[stage],1,__ATOMIC_RELAXED)>=8)return;
 	dev_info(r->ar->mhi.cntrl_dev,"ath12k BA %s: type %#x action %u tid %u window %u sequence %u status %u timeout %u",
 		names[stage],trace.type,trace.action,trace.tid,trace.window,trace.sequence,trace.status,trace.timeout);
 }
@@ -154,6 +154,9 @@ static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 		if((error=ath12k_transport_reorder(r->ar,tid,&r->reorder[tid])))goto fail;
 		if((error=ath12k_wmi_peer_reorder(&command,0,vif->bssid,tid,r->reorder[tid])))goto fail;
 		if((error=ath12k_transport_command_sync(r->ar,&command)))goto fail;
+		if(tid==0||tid==16)dev_info(r->ar->mhi.cntrl_dev,
+			"ath12k peer RX queue setup: tid %u address %llx queue %u BA-window valid 1 size 1 submitted 1",
+			tid,(unsigned long long)r->reorder[tid],tid);
 	}
 	uint32_t cookie=0x720000|r->peer.id;
 	struct ath12k_wmi_expect barrier={.event=ATH12K_WMI_ECHO,.tag=ATH12K_WMI_TAG_ECHO_EVENT,
@@ -177,6 +180,10 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	if(!vif->assoc){
 		uint64_t started=__atomic_exchange_n(&r->association_started,0,__ATOMIC_ACQ_REL);
 		if(started){
+			dev_info(r->ar->mhi.cntrl_dev,"ath12k BA census: TX/WMI RX/data RX %u/%u/%u",
+				__atomic_load_n(&r->ba_logged[0],__ATOMIC_RELAXED),
+				__atomic_load_n(&r->ba_logged[1],__ATOMIC_RELAXED),
+				__atomic_load_n(&r->ba_logged[2],__ATOMIC_RELAXED));
 			uint64_t counts[16],total=0;
 			for(unsigned i=0;i<16;i++){
 				counts[i]=__atomic_load_n(&r->management_types[i],__ATOMIC_RELAXED)-r->association_rx[i];
@@ -404,13 +411,13 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 	memset(skb->cb,0,sizeof(skb->cb));
 	ath12k_rx_status(info,IEEE80211_SKB_RXCB(skb));
 	struct ath12k_frame_trace trace;
-	if(r->network_rx_logged<16&&ath12k_trace_frame(skb->data,skb->len,&trace)){
+	if(r->network_rx_logged<32&&ath12k_trace_frame(skb->data,skb->len,&trace)){
 		r->network_rx_logged++;
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k network RX: protocol %#x operation %u source %u.%u.%u.%u destination %u.%u.%u.%u id %u sequence %u multicast %u key %u flags %#x PN %llu",
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k network RX: protocol %#x operation %u source %u.%u.%u.%u destination %u.%u.%u.%u id %u sequence %u multicast %u key %u flags %#x PN %llu IP-id %u",
 			trace.protocol,trace.operation,trace.source[0],trace.source[1],trace.source[2],trace.source[3],
 			trace.destination[0],trace.destination[1],trace.destination[2],trace.destination[3],
 			trace.id,trace.sequence,info->multicast,info->key,IEEE80211_SKB_RXCB(skb)->flag,
-			(unsigned long long)info->pn);
+			(unsigned long long)info->pn,trace.ip_id);
 	}
 	ieee80211_rx_irqsafe(r->hw,skb);
 }

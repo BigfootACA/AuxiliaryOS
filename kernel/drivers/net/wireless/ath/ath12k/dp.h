@@ -93,6 +93,7 @@ struct ath12k_dp{
 	uint64_t rx_ring[ATH12K_DP_RING_COUNT],rx_format[4],rx_tid[ATH12K_DP_PEER_TIDS];
 	uint64_t rx_observed[4][2][3][4];
 	uint64_t rx_reo_errors[32],rx_rxdma_errors[32],rx_release_other,rx_null_recovered;
+	uint64_t rx_error_codes[32],rx_error_other;
 	uint64_t tx_banks,tx_queued,tx_completed,tx_acked,tx_failed,tx_fw_completed;
 	uint64_t tx_reasons[2][ATH12K_TX_REASONS],tx_reported,tx_report_queued,tx_report_deadline;
 	uint32_t tx_bank_config[64];

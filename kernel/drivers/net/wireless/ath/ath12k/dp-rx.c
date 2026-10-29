@@ -237,6 +237,16 @@ int ath12k_dp_rx_poll(struct ath12k_dp*dp,uint64_t now){
 			}
 			if(r)return r;
 			dp->rx_pending[type]=0;
+			if(type==ATH12K_DP_RX_RELEASE&&(!address(desc)||((le32toh(desc[2])>>6)&7)==1)){
+				unsigned flags=le32toh(desc[2]),source=flags&7;
+				error_recover(dp,source,source==2?(flags>>24)&3:(flags>>17)&3,
+					source==2?(flags>>26)&31:(flags>>19)&31);
+			}
+			if(type>=ATH12K_DP_RX_ERROR){
+				unsigned flags=le32toh(desc[6]);
+				if(flags&3)dp->rx_error_other++;
+				else dp->rx_error_codes[(flags>>2)&31]++;
+			}
 			if((r=ath12k_ring_advance(ring)))return r==EAGAIN?EIO:r;
 			dp->rx_ring[type]++;
 			budget--;
