@@ -392,19 +392,17 @@ int qcom_adc_probe(device*dev){
 			irq_enable(irq);
 		}
 		adc->irq_registered=true;
-		r=0;
 	}else{
 		r=of_irq_get(&dev->of,0,&adc->irq,&type);
 		if(r&&has_irq)goto fail;
+		if(r==0){
+			if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(adc->irq,type))!=0&&r!=ENOTSUP)goto fail;
+			if((r=irq_register(adc->irq,qcom_adc_irq,adc,"qcom-spmi-adc"))!=0)
+				goto fail;
+			adc->irq_registered=true;
+			irq_enable(adc->irq);
+		}
 	}
-	if(r==0){
-		if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(adc->irq,type))!=0&&r!=ENOTSUP)goto fail;
-		if((r=irq_register(adc->irq,qcom_adc_irq,adc,"qcom-spmi-adc"))!=0)
-			goto fail;
-		adc->irq_registered=true;
-		irq_enable(adc->irq);
-		r=0;
-	}else r=0;
 	adc->adc=(adc_device){
 		.name=dev->id,
 		.dev=dev,

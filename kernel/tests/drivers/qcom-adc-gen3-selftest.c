@@ -19,6 +19,8 @@ typedef struct gen3_test_sim{
 }gen3_test_sim;
 
 static gen3_test_sim*gen3_active_sim;
+static irq_type gen3_test_irq_types[2];
+static unsigned gen3_test_irq_count;
 static unsigned passed,failed;
 
 static void check(bool ok,const char*what){
@@ -76,6 +78,32 @@ static int gen3_sim_write(
 static const spmi_controller_ops gen3_sim_ops={
 	.read=gen3_sim_read,
 	.write=gen3_sim_write,
+};
+
+static int gen3_test_set_type(irq_data*data,irq_type type){
+	if(data->hwirq>=ARRAY_SIZE(gen3_test_irq_types))return EINVAL;
+	gen3_test_irq_types[data->hwirq]=type;
+	gen3_test_irq_count++;
+	return 0;
+}
+
+static irq_chip gen3_test_chip={
+	.name="adc-gen3-test-intc",
+	.set_type=gen3_test_set_type,
+};
+
+static int gen3_test_irq_translate(
+	irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
+){
+	(void)domain;
+	if(!spec||!hwirq||!type||spec->param_count!=2)return EINVAL;
+	*hwirq=spec->param[0];
+	*type=(irq_type)spec->param[1];
+	return *hwirq<ARRAY_SIZE(gen3_test_irq_types)?0:ERANGE;
+}
+
+static const irq_domain_ops gen3_test_irq_ops={
+	.translate=gen3_test_irq_translate,
 };
 
 static int gen3_channel(fdt tree,int parent,const char*name,uint32_t reg,bool gen4){
@@ -219,10 +247,92 @@ out:
 	return r;
 }
 
+static int gen3_test_probe(void){
+	fdt tree=zalloc(16384);
+	qcom_pmic_fixture*fixture=NULL;
+	irq_domain*root=NULL;
+	qcom_spmi_adc*adc=NULL;
+	device dev={0};
+	of_match match={
+		.compatible="qcom,spmi-adc5-gen3",.data=&adc5_gen3_variant,
+	};
+	fdt32_t regs[2]={cpu_to_fdt32(GEN3_TEST_BASE),
+		cpu_to_fdt32(GEN3_TEST_BASE+0x300)};
+	fdt32_t interrupts[4]={cpu_to_fdt32(0),cpu_to_fdt32(IRQ_TYPE_EDGE_RISING),
+		cpu_to_fdt32(1),cpu_to_fdt32(IRQ_TYPE_EDGE_RISING)};
+	int intc,controller,pmic,node,channel,r=EIO;
+	reset_checks();
+	gen3_test_irq_count=0;
+	memzero(gen3_test_irq_types,sizeof(gen3_test_irq_types));
+	if(!tree)return ENOMEM;
+	if(!(fixture=zalloc(sizeof(*fixture))))goto out;
+	if(fdt_create_empty_tree(tree,16384)||
+		(intc=fdt_add_subnode(tree,0,"intc"))<0)goto out;
+	if(fdt_setprop_string(tree,intc,"compatible","test,intc")||
+		fdt_setprop(tree,intc,"interrupt-controller",NULL,0)||
+		fdt_setprop_u32(tree,intc,"#interrupt-cells",2)||
+		fdt_setprop_u32(tree,intc,"phandle",1)||
+		(controller=fdt_add_subnode(tree,0,"spmi@0"))<0)goto out;
+	if(fdt_setprop_u32(tree,controller,"#address-cells",1)||
+		fdt_setprop_u32(tree,controller,"#size-cells",0))goto out;
+	if(qcom_pmic_fixture_init(fixture,tree,controller,"adc-gen3-probe"))goto out;
+	if(qcom_pmic_fixture_register(fixture))goto out;
+	if((pmic=fdt_add_subnode(tree,controller,"pmic@0"))<0)goto out;
+	if(fdt_setprop_u32(tree,pmic,"reg",0)||
+		fdt_setprop_u32(tree,pmic,"#address-cells",1)||
+		fdt_setprop_u32(tree,pmic,"#size-cells",0)||
+		(node=fdt_add_subnode(tree,pmic,"adc@3100"))<0)goto out;
+	if(fdt_setprop_string(tree,node,"compatible","qcom,spmi-adc5-gen3")||
+		fdt_setprop(tree,node,"reg",regs,sizeof(regs))||
+		fdt_setprop_u32(tree,node,"interrupt-parent",1)||
+		fdt_setprop(tree,node,"interrupts",interrupts,sizeof(interrupts))||
+		fdt_setprop_u32(tree,node,"#io-channel-cells",1)||
+		fdt_setprop_u32(tree,node,"#address-cells",1)||
+		fdt_setprop_u32(tree,node,"#size-cells",0)||
+		(channel=fdt_add_subnode(tree,node,"channel@0"))<0)goto out;
+	if(fdt_setprop_u32(tree,channel,"reg",0))goto out;
+	if((intc=fdt_path_offset(tree,"/intc"))<0)goto out;
+	root=irq_domain_create("adc-gen3-probe-intc",tree,intc,128,
+		&gen3_test_chip,&gen3_test_irq_ops,NULL,NULL,0);
+	if(!root||!(adc=zalloc(sizeof(*adc))))goto out;
+	dev.data=adc;
+	dev.of=(of_node){.fdt=&tree,.node=node,.match=&match};
+	snprintf(dev.id,sizeof(dev.id),"adc-gen3-probe");
+	r=qcom_adc_probe(&dev);
+	if(r)log_error("FAIL: probe the gen3 provider: %s",strerror(r));
+	check(r==0,"probe the gen3 provider with two SDAM interrupts");
+	check(adc->irq_registered&&adc->irq_sdam_registered[0]&&
+		adc->irq_sdam_registered[1],
+		"register both gen3 SDAM interrupts exactly once");
+	check(gen3_test_irq_count==2&&
+		gen3_test_irq_types[0]==IRQ_TYPE_EDGE_RISING&&
+		gen3_test_irq_types[1]==IRQ_TYPE_EDGE_RISING,
+		"program both gen3 SDAM interrupt triggers");
+	check(qcom_adc_remove(&dev)==0&&!adc->adc.registered&&
+		!adc->irq_sdam_registered[0]&&!adc->irq_sdam_registered[1],
+		"remove the gen3 provider after both SDAM registrations");
+	r=failed?EIO:0;
+out:
+	if(adc){
+		if(adc->adc.registered)(void)qcom_adc_remove(&dev);
+		else if(adc->channel)free(adc->channel);
+		free(adc);
+	}
+	if(root)(void)irq_domain_remove(root);
+	if(fixture){
+		if(fixture->registered)qcom_pmic_fixture_unregister(fixture);
+		free(fixture);
+	}
+	free(tree);
+	log_info("Qualcomm PMIC ADC gen3 probe: %u passed, %u failed",passed,failed);
+	return r;
+}
+
 static int qcom_adc_gen3_test(void){
 	int r;
 	if((r=gen3_test_parse()))return r;
-	return gen3_test_transport();
+	if((r=gen3_test_transport()))return r;
+	return gen3_test_probe();
 }
 
 REGISTER_DRIVER_SELFTEST(
