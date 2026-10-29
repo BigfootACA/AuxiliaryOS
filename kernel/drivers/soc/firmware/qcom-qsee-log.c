@@ -11,7 +11,6 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
-#include<sys/stat.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
@@ -27,11 +26,10 @@
 #include<kernel/soc/dma.h>
 #include<kernel/soc/dma-handoff.h>
 #include<kernel/core/kexec.h>
-#include<kernel/fs/filesystem.h>
-#include<kernel/fs/devtmpfs.h>
-#include<kernel/task/poll.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/soc/qcom/scm.h>
 #include<platform.h>
+#include"qcom-qsee-log.h"
 
 #define QSEE_LOG_DIAG_FEATURE_ID   6U
 #define QSEE_LOG_LEGACY_SIZE       (32U*1024U)
@@ -43,27 +41,9 @@
 #define QSEE_LOG_DIAG_MINOR_V2     2U
 #define QSEE_LOG_DIAG_MINOR_V21    3U
 #define QSEE_LOG_DIAG_MINOR_V22    4U
-#define QSEE_LOG_CHAR_MAJOR        244U
-
-typedef struct qsee_log_data{
-	device*dev;
-	void*buffer;
-	dma_addr_t dma;
-	size_t size;
-	uint64_t bridge_handle;
-	device_dma_handoff handoff;
-	mutex lock;
-	unsigned open_count;
-	bool dma_handoff_registered;
-	bool published;
-	bool available;
-	bool secure_registered;
-}qsee_log_data;
-
-typedef struct qsee_log_file{
-	qsee_log_data*log;
-	size_t position;
-}qsee_log_file;
+#define QSEE_LOG_CHUNK             4096U
+#define QSEE_LOG_POLL_MS           1000U
+#define QSEE_LOG_PATH              "/kernel/firmware/qcom/qsee-log"
 
 static bool qsee_log_uses_v2(uint64_t version){
 	uint32_t major=(uint32_t)(version>>QSEE_LOG_MAJOR_SHIFT)&
@@ -75,126 +55,144 @@ static bool qsee_log_uses_v2(uint64_t version){
 		minor==QSEE_LOG_DIAG_MINOR_V22);
 }
 
-static int qsee_log_open(file*fo,void*argument){
-	qsee_log_data*log=argument;
-	qsee_log_file*opened;
-	if(unlikely(!fo||!log))RET(EINVAL);
-	if(unlikely(!(opened=zalloc(sizeof(*opened)))))RET(ENOMEM);
-	mutex_lock(&log->lock);
-	if(!log->available){
-		mutex_unlock(&log->lock);
-		free(opened);
-		RET(ENODEV);
-	}
-	log->open_count++;
-	opened->log=log;
-	fo->private=opened;
-	mutex_unlock(&log->lock);
-	return 0;
-}
-
-static int qsee_log_close(file*fo){
-	qsee_log_file*opened=fo?fo->private:NULL;
-	if(!opened)return 0;
-	fo->private=NULL;
-	mutex_lock(&opened->log->lock);
-	assert(opened->log->open_count>0);
-	opened->log->open_count--;
-	mutex_unlock(&opened->log->lock);
-	free(opened);
-	return 0;
-}
-
-static int qsee_log_read(file*fo,void*buffer,size_t length,size_t*done){
-	qsee_log_file*opened=fo?fo->private:NULL;
-	qsee_log_data*log=opened?opened->log:NULL;
-	size_t copy;
-	if(unlikely(!done||(!buffer&&length)))RET(EINVAL);
-	*done=0;
-	if(unlikely(!log))RET(EBADF);
-	mutex_lock(&log->lock);
-	if(!log->available){
-		mutex_unlock(&log->lock);
-		RET(ENODEV);
-	}
-	if(opened->position>=log->size){
-		mutex_unlock(&log->lock);
-		return 0;
-	}
-	copy=MIN(length,log->size-opened->position);
-	/* Secure world updates this coherent buffer asynchronously. */
+static size_t qsee_log_used(qsee_log_data*log){
+	uint8_t*end;
+	if(!log->buffer||!log->size)return 0;
 	mem_barrier();
-	memcpy(buffer,(uint8_t*)log->buffer+opened->position,copy);
-	mem_barrier();
-	opened->position+=copy,*done=copy;
-	mutex_unlock(&log->lock);
-	return 0;
+	end=memchr(log->buffer,0,log->size);
+	return end?(size_t)(end-(uint8_t*)log->buffer):log->size;
 }
 
-static int qsee_log_set_pos(file*fo,off_t position){
-	qsee_log_file*opened=fo?fo->private:NULL;
-	if(unlikely(!opened||position<0||(uint64_t)position>opened->log->size))
-		RET(EINVAL);
-	mutex_lock(&opened->log->lock);
-	opened->position=(size_t)position;
-	mutex_unlock(&opened->log->lock);
-	return 0;
-}
-
-static int qsee_log_get_pos(file*fo,off_t*position){
-	qsee_log_file*opened=fo?fo->private:NULL;
-	if(unlikely(!opened||!position))RET(EINVAL);
-	mutex_lock(&opened->log->lock);
-	*position=(off_t)opened->position;
-	mutex_unlock(&opened->log->lock);
-	return 0;
-}
-
-static int qsee_log_get_size(file*fo,size_t*size){
-	qsee_log_file*opened=fo?fo->private:NULL;
-	if(unlikely(!opened||!size))RET(EINVAL);
-	*size=opened->log->size;
-	return 0;
-}
-
-static uint32_t qsee_log_poll(file*fo,poll_table*table){
-	qsee_log_file*opened=fo?fo->private:NULL;
-	qsee_log_data*log=opened?opened->log:NULL;
-	uint32_t events;
-	(void)table;
-	if(!log)return POLLNVAL;
-	mutex_lock(&log->lock);
-	if(!log->available)events=POLLHUP|POLLERR;
-	else events=opened->position<log->size?POLLIN|POLLRDNORM:0;
-	mutex_unlock(&log->lock);
-	return events;
-}
-
-static const file_operations qsee_log_fops={
-	.open=qsee_log_open,
-	.close=qsee_log_close,
-	.read=qsee_log_read,
-	.poll=qsee_log_poll,
-	.set_pos=qsee_log_set_pos,
-	.get_pos=qsee_log_get_pos,
-	.get_size=qsee_log_get_size,
-};
-
-static int qsee_log_unpublish(qsee_log_data*log){
+static int qsee_log_state_read(ipcbus_writer*w,void*data){
+	qsee_log_data*log=data;
+	size_t used;
 	int r;
-	if(!log||!log->published)return 0;
-	if((r=devfs_unregister("qsee-log",FILE_CHAR,makedev(QSEE_LOG_CHAR_MAJOR,0)))!=0)return r;
-	log->published=false;
+	mutex_lock(&log->lock);
+	used=qsee_log_used(log);
+	if((r=ipcbus_write_map_begin(w))!=0)goto out;
+	if((r=ipcbus_write_key(w,"state"))!=0)goto out;
+	if((r=ipcbus_write_string(w,log->available?"online":"offline"))!=0)goto out;
+	if((r=ipcbus_write_key(w,"ready"))!=0)goto out;
+	if((r=ipcbus_write_bool(w,log->available))!=0)goto out;
+	if((r=ipcbus_write_key(w,"version"))!=0)goto out;
+	if((r=ipcbus_write_int(w,log->version>INT64_MAX?INT64_MAX:(int64_t)log->version))!=0)goto out;
+	if((r=ipcbus_write_key(w,"size"))!=0)goto out;
+	if((r=ipcbus_write_int(w,log->size))!=0)goto out;
+	if((r=ipcbus_write_key(w,"length"))!=0)goto out;
+	if((r=ipcbus_write_int(w,used))!=0)goto out;
+	if((r=ipcbus_write_key(w,"address"))!=0)goto out;
+	if((r=ipcbus_write_int(w,log->dma>INT64_MAX?INT64_MAX:(int64_t)log->dma))!=0)goto out;
+	r=ipcbus_write_map_end(w);
+out:
+	mutex_unlock(&log->lock);
+	return r;
+}
+
+int qsee_log_stream_init(qsee_log_data*log,const char*path,uint64_t version){
+	int r;
+	if(unlikely(!log||!path||!path[0]))return EINVAL;
+	log->version=version;
+	if((r=ipcbus_kchannel_create(path,"Data",&log->data))!=0)goto fail;
+	if((r=ipcbus_kchannel_set_perm(log->data,0,0,0444,NULL,0))!=0)goto fail;
+	if((r=ipcbus_kproperty_create_lazy(path,"State",IPCBUS_PROP_READONLY,
+		0444,NULL,qsee_log_state_read,log,&log->state))!=0)goto fail;
+	if((r=ipcbus_kproperty_set_perm(log->state,0,0,0444,NULL,0))!=0)goto fail;
+	log->published=true;
 	return 0;
+fail:
+	ipcbus_kchannel_destroy(log->data);
+	ipcbus_kproperty_destroy(log->state);
+	log->data=NULL;
+	log->state=NULL;
+	return r;
+}
+
+void qsee_log_stream_start(qsee_log_data*log){
+	if(!log)return;
+	mutex_lock(&log->lock);
+	log->available=true;
+	mutex_unlock(&log->lock);
+	(void)schedule_delayed_work(&log->poll,0);
+}
+
+void qsee_log_stream_stop(qsee_log_data*log){
+	if(!log)return;
+	mutex_lock(&log->lock);
+	log->available=false;
+	mutex_unlock(&log->lock);
+	(void)cancel_delayed_work_sync(&log->poll);
+}
+
+void qsee_log_stream_destroy(qsee_log_data*log){
+	if(!log)return;
+	qsee_log_stream_stop(log);
+	ipcbus_kchannel_destroy(log->data);
+	ipcbus_kproperty_destroy(log->state);
+	log->data=NULL;
+	log->state=NULL;
+	log->published=false;
+}
+
+void qsee_log_flush(qsee_log_data*log){
+	char*chunk=NULL;
+	size_t start,used;
+	bool again;
+	int r;
+	if(!log)return;
+	mutex_lock(&log->lock);
+	if(!log->available||!log->buffer||!log->size)goto out;
+	if(!log->data||!ipcbus_kchannel_listening(log->data)){
+		log->cursor=0;
+		log->was_listening=false;
+		goto out;
+	}
+	if(!log->was_listening){
+		log->cursor=0;
+		log->was_listening=true;
+	}
+	used=qsee_log_used(log);
+	if(used<log->cursor)log->cursor=0;
+	start=log->cursor;
+	while(start<used){
+		size_t count=MIN(used-start,(size_t)QSEE_LOG_CHUNK);
+		if(!(chunk=malloc(count)))break;
+		memcpy(chunk,(uint8_t*)log->buffer+start,count);
+		mem_barrier();
+		mutex_unlock(&log->lock);
+		ipcbus_writer w;
+		const void*value;
+		size_t length;
+		ipcbus_writer_init(&w,NULL,0);
+		r=ipcbus_write_map_begin(&w);
+		if(!r)r=ipcbus_write_key(&w,"Data");
+		if(!r)r=ipcbus_write_blob(&w,chunk,count);
+		if(!r)r=ipcbus_write_map_end(&w);
+		if(!r)r=ipcbus_writer_finish(&w,&value,&length);
+		if(!r)r=ipcbus_kchannel_send(log->data,value,length);
+		ipcbus_writer_fini(&w);
+		free(chunk);
+		chunk=NULL;
+		mutex_lock(&log->lock);
+		if(r)break;
+		start+=count;
+		log->cursor=start;
+		if(!log->available)break;
+	}
+	out:
+	again=log->available;
+	mutex_unlock(&log->lock);
+	if(again&&log->published)(void)schedule_delayed_work(&log->poll,QSEE_LOG_POLL_MS);
+}
+
+static void qsee_log_poll(work_struct*work){
+	qsee_log_data*log=container_of(to_delayed_work(work),qsee_log_data,poll);
+	qsee_log_flush(log);
 }
 
 static int qsee_log_free_probe_resources(qsee_log_data*log){
 	int r;
 	if(!log)return 0;
-	mutex_lock(&log->lock);
-	log->available=false;
-	mutex_unlock(&log->lock);
-	if((r=qsee_log_unpublish(log))!=0)return r;
+	qsee_log_stream_destroy(log);
 	if(log->dma_handoff_registered){
 		if((r=device_dma_handoff_unregister(&log->handoff))!=0)return r;
 		log->dma_handoff_registered=false;
@@ -215,10 +213,11 @@ static int qsee_log_probe(device*dev){
 	uint64_t version=0;
 	uint32_t major,minor;
 	int r;
-	if(unlikely(!dev||!(log=dev->data)))RET(EINVAL);
+	if(unlikely(!dev||!(log=dev->data)))return EINVAL;
 	memzero(log,sizeof(*log));
 	log->dev=dev,log->dma=UINT64_MAX;
 	mutex_init(&log->lock,"qsee-log");
+	INIT_DELAYED_WORK(&log->poll,qsee_log_poll);
 	if(!qcom_scm_is_available())return EPROBE_DEFER;
 	if((r=qcom_scm_qseecom_get_feature_version(
 	QSEE_LOG_DIAG_FEATURE_ID,&version))!=0)return r;
@@ -234,9 +233,7 @@ static int qsee_log_probe(device*dev){
 	}
 	memzero(log->buffer,log->size);
 	if((r=qcom_scm_shm_bridge_create_region(log->dma,log->size,&log->bridge_handle))!=0)goto fail;
-	if((r=devfs_register("qsee-log",FILE_CHAR,makedev(QSEE_LOG_CHAR_MAJOR,0),S_IRUSR,&qsee_log_fops,log))!=0)
-		goto fail;
-	log->published=true;
+	if((r=qsee_log_stream_init(log,QSEE_LOG_PATH,version))!=0)goto fail;
 	/*
 	 * Once registered, QSEE writes the buffer for as long as it runs, also
 	 * after this OS hands the machine over: the next one must not reuse it.
@@ -247,12 +244,11 @@ static int qsee_log_probe(device*dev){
 	log->dma_handoff_registered=true;
 	if((r=qcom_scm_qseecom_register_log_buf(log->dma,log->size))!=0)
 		goto fail;
-	mutex_lock(&log->lock);
-	log->secure_registered=true,log->available=true;
-	mutex_unlock(&log->lock);
+	log->secure_registered=true;
+	qsee_log_stream_start(log);
 	major=(uint32_t)(version>>QSEE_LOG_MAJOR_SHIFT)&QSEE_LOG_VERSION_MASK;
 	minor=(uint32_t)(version>>QSEE_LOG_MINOR_SHIFT)&QSEE_LOG_VERSION_MASK;
-	dev_info(dev,"registered %zu-byte QSEE log at %#"FMT_H64", diagnostic version %u.%u (/dev/qsee-log)",log->size,log->dma,major,minor);
+	dev_info(dev,"registered %zu-byte QSEE log at %#"FMT_H64", diagnostic version %u.%u (%s)",log->size,log->dma,major,minor,QSEE_LOG_PATH);
 	return 0;
 fail:
 	if(qsee_log_free_probe_resources(log)!=0)dev->remove_pending=true;
