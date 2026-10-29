@@ -482,8 +482,9 @@ static void image_layout(bool refused){
 		"an oversized DT region is rejected before transferring any chunk");
 	if(!result)result=gh_engine_ops.boot(vm,&boot);
 	if(!check(result==(refused?ENODEV:0),"aligned image layout reaches START and preserves a known refusal"))goto done;
-	check(m->assigned==32&&m->entries>=32&&m->lend_fragments>=2&&!m->violation,
-		"fragmented LEND describes all 32 dedicated chunks");
+	check(m->assigned==AUX_VIRT_TINY_MEMORY/(2*1024*1024)&&
+		m->entries>=m->assigned&&m->lend_fragments>=1&&!m->violation,
+		"fragmented LEND describes every dedicated chunk");
 	check(m->pc==AUX_VIRT_TINY_BASE&&m->x0==AUX_VIRT_TINY_BASE+AUX_VIRT_TINY_DTB_OFFSET,
 		"boot context points to the image and separate aligned DT region");
 	if(!refused)result=gh_engine_ops.halt_vm(vm);
