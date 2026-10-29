@@ -607,10 +607,10 @@ static void service_tests(void){
 	snprintf(install_path,sizeof(install_path),"%s",fixture("hello-world.zip"));
 	snprintf(replacement_path,sizeof(replacement_path),"%s",fixture("hello-world-v2.zip"));
 	snprintf(mutation_path,sizeof(mutation_path),"%s",fixture("unsafe-symlink.zip"));
-	char*const bad_argv[]={"/bin/pkg","install",bad_path,NULL};
-	char*const install_argv[]={"/bin/confmgr-drop","1001","1001","/bin/pkg","install",
+	char*const bad_argv[]={"/bin/pkgd","pkg","install",bad_path,NULL};
+	char*const install_argv[]={"/bin/confmgr-drop","1001","1001","/bin/pkgd","pkg","install",
 		install_path,NULL};
-	char*const remove_argv[]={"/bin/confmgr-drop","1001","1001","/bin/pkg","remove","hello-world",NULL};
+	char*const remove_argv[]={"/bin/confmgr-drop","1001","1001","/bin/pkgd","pkg","remove","hello-world",NULL};
 	if(pkgd_read_archive(install_path,&manifest,hash)<0){check(0,"load test package");return;}
 	direct_zipfs_tests();
 	check(!store_state(0),"package store starts clean");

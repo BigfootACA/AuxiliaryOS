@@ -2113,7 +2113,7 @@ static void shell_start_app(const char*program){
 		};
 		length=snprintf(output,sizeof(output),"%u",shell_main.output);
 		if(length<0||(size_t)length>=sizeof(output))_exit(127);
-		if(!strncmp(program,"/bin/pkg ",9)){
+		if(!strncmp(program,"/bin/pkgd pkg ",14)){
 			char*line=strdup(program),*word,*save,*args[8];
 			size_t count=0;
 			if(!line)_exit(127);

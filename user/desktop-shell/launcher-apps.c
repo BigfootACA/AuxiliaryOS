@@ -232,7 +232,7 @@ static int registry_add(desktop_shell_launcher_apps*apps,ipcbus_view item){
 	const char*name=ipcbus_view_string(ipcbus_view_get(item,"name"),&name_length);
 	const char*exec=ipcbus_view_string(ipcbus_view_get(item,"exec"),&exec_length);
 	const char*icon=ipcbus_view_string(ipcbus_view_get(item,"icon"),&icon_length);
-	if(!name||!exec||strncmp(exec,"/bin/pkg ",9)){errno=EINVAL;return -1;}
+	if(!name||!exec||strncmp(exec,"/bin/pkgd pkg ",14)){errno=EINVAL;return -1;}
 	if(!(name_copy=strndup(name,name_length))||!(exec_copy=strndup(exec,exec_length)))goto done;
 	if(icon&&!(icon_copy=strndup(icon,icon_length)))goto done;
 	desktop_shell_launcher_app entry={.name=name_copy,.program=exec_copy,.icon=icon_copy};

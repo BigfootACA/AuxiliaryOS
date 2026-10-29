@@ -364,7 +364,7 @@ static char*const package_test_argv[]={
 	"pkgd-selftest --boot || exit 86; "
 	"pkg install /tests/extpkg/fixtures/hello-world.zip || exit 87; "
 	"pkg list | grep -q '^hello-world' || exit 88; "
-	"pkg launch hello-world hello-world.main || exit 89; "
+	"pkgd pkg launch hello-world hello-world.main || exit 89; "
 	"echo 'hello-world package launched'; "
 	"kill $shell_pid $wm_pid >/dev/null 2>&1; "
 	"wait $shell_pid >/dev/null 2>&1; wait $wm_pid >/dev/null 2>&1; "

@@ -9,6 +9,7 @@
 #define PKGD_PATH "/system/pkgd"
 #define PKGD_STORE "/var/lib/auxiliaryos/packages"
 #define PKGD_INDEX PKGD_STORE "/index.json"
+#define PKGD_DATA "/var/lib/auxiliaryos/app-data"
 #define PKGD_MAX 128
 #define PKGD_APPS_PATH "/system/apps"
 #define PKGD_ARCHIVE_MAX (32U*1024U*1024U)

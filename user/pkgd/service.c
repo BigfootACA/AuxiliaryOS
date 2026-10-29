@@ -3,8 +3,10 @@
 #include<cJSON.h>
 #include<ipcbus.h>
 #include<mxml.h>
+#include<stddef.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<signal.h>
 #include<stdarg.h>
 #include<stddef.h>
 #include<stdint.h>
@@ -59,6 +61,8 @@ typedef enum pkgd_method{
 	PKGD_METHOD_INSTALL,
 	PKGD_METHOD_REMOVE,
 	PKGD_METHOD_LAUNCH,
+	PKGD_METHOD_STOP,
+	PKGD_METHOD_CLEAR,
 }pkgd_method;
 
 static unsigned stage_number;
@@ -731,7 +735,7 @@ done:
 static int descriptor_text(const pkgd_record*record,const pkgd_config*config,char**text){
 	mxml_node_t*tree=mxmlNewXML(NULL),*app,*node;
 	char command[PKGD_PATH_MAX],*result=NULL;
-	if(!tree||format(command,sizeof(command),"/bin/pkg launch %s %s",record->manifest.id,config->launcher)<0)goto done;
+	if(!tree||format(command,sizeof(command),"/bin/pkgd pkg launch %s %s",record->manifest.id,config->launcher)<0)goto done;
 	app=mxmlNewElement(tree,"application");if(!app)goto done;
 	mxmlElementSetAttr(app,"id",record->manifest.id);
 	node=mxmlNewElement(app,"name");mxmlNewOpaque(node,record->manifest.name);
@@ -897,11 +901,100 @@ done:
 	free(records);if(result<0)errno=failure;return result;
 }
 
+typedef struct launch_child{
+	pid_t pid;
+	char id[PKGD_ACTIVITY_ID_MAX];
+}launch_child;
+
+static launch_child children[PKGD_MAX];
+static size_t child_count;
+
+static void launch_reap(void){
+	for(size_t i=0;i<child_count;){
+		int status;
+		pid_t result=waitpid(children[i].pid,&status,WNOHANG);
+		if(result==0||(result<0&&errno==EINTR)){i++;continue;}
+		children[i]=children[--child_count];
+	}
+}
+
+static int package_stop(const char*id,bool force){
+	pkgd_record*records=NULL,*record=NULL;size_t count=0;
+	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0){
+		free(records);return -1;
+	}
+	free(records);
+	launch_reap();
+	for(size_t i=0;i<child_count;){
+		if(strcmp(children[i].id,id)){i++;continue;}
+		(void)kill(children[i].pid,force?SIGKILL:SIGTERM);
+		children[i]=children[--child_count];
+	}
+	return 0;
+}
+
+typedef struct clear_dirent{
+	uint64_t inode;
+	int64_t offset;
+	uint16_t record_length;
+	uint8_t type;
+	char name[];
+}clear_dirent;
+
+static int clear_tree(int dir,const char*name){
+	struct stat st;
+	if(fstatat(dir,name,&st,AT_SYMLINK_NOFOLLOW)<0)return errno==ENOENT?0:-1;
+	if(S_ISDIR(st.st_mode)){
+		char entries[512];
+		ssize_t length;
+		int fd=openat(dir,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		if(fd<0)return -1;
+		int result=0;
+		while((length=getdents64(fd,entries,sizeof(entries)))!=0){
+			if(length<0){
+				if(errno==EINTR)continue;
+				result=-1;break;
+			}
+			for(size_t offset=0;offset<(size_t)length;){
+				clear_dirent*entry=(void*)(entries+offset);
+				const size_t minimum=offsetof(clear_dirent,name)+1U;
+				if(entry->record_length<minimum||entry->record_length>(size_t)length-offset){
+					result=-1,errno=EIO;break;
+				}
+				offset+=entry->record_length;
+				if(entry->name[0]=='.'&&(!entry->name[1]||
+				   (entry->name[1]=='.'&&!entry->name[2])))continue;
+				if(clear_tree(fd,entry->name)<0){result=-1;break;}
+			}
+			if(result<0)break;
+		}
+		close(fd);
+		if(result<0)return -1;
+	}
+	return unlinkat(dir,name,0);
+}
+
+static int package_clear(const char*id){
+	pkgd_record*records=NULL,*record=NULL;size_t count=0;
+	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0){
+		free(records);return -1;
+	}
+	free(records);
+	(void)package_stop(id,true);
+	int dir=open(PKGD_DATA,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(dir<0)return errno==ENOENT?0:-1;
+	int result=clear_tree(dir,id);
+	close(dir);
+	return result;
+}
+
 static int package_launch(const char*id,const char*requested,uid_t uid,gid_t gid){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
 	char activity_path[PKGD_PATH_MAX],root_path[PKGD_PATH_MAX];
-	char fd_text[24],uid_text[24],gid_text[24];char*args[6];int rootfd=-1,zipfd=-1,result=-1;pid_t child;
+	char fd_text[24],uid_text[24],gid_text[24];char*args[7];int rootfd=-1,zipfd=-1,result=-1;pid_t child;
+	launch_reap();
+	if(child_count>=PKGD_MAX){errno=EAGAIN;return -1;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	if(!record->registered||!(app=record_app(record))){errno=ENOENT;goto done;}
 	if(!activity[0])activity=app->launcher;
@@ -920,10 +1013,13 @@ static int package_launch(const char*id,const char*requested,uid_t uid,gid_t gid
 	if(format(fd_text,sizeof(fd_text),"%d",zipfd)<0||
 	   format(uid_text,sizeof(uid_text),"%u",(unsigned)uid)<0||
 	   format(gid_text,sizeof(gid_text),"%u",(unsigned)gid)<0){errno=EINVAL;goto done;}
-	args[0]="/bin/pkgd-launch";args[1]=fd_text;args[2]=activity_path;args[3]=uid_text;args[4]=gid_text;args[5]=NULL;
+	args[0]="/bin/pkgd";args[1]="apphost";args[2]=fd_text;args[3]=activity_path;
+	args[4]=uid_text;args[5]=gid_text;args[6]=NULL;
 	child=fork();
 	if(child<0)goto done;
 	if(!child){execv(args[0],args);_exit(127);}
+	strlcpy(children[child_count].id,id,sizeof(children[child_count].id));
+	children[child_count++].pid=child;
 	result=0;
 done:
 	if(zipfd>=0)close(zipfd);
@@ -945,9 +1041,14 @@ static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t c
 		ipcbus_write_key(&writer,"sha256");ipcbus_write_string(&writer,record->hash);
 		ipcbus_write_key(&writer,"type");ipcbus_write_string(&writer,pkgd_config_type_name(app?PKGD_CONFIG_APP:(record->manifest.config_count?record->manifest.configs[0].type:PKGD_CONFIG_NONE)));
 		ipcbus_write_key(&writer,"icon");ipcbus_write_string(&writer,record->manifest.icon);
+		char package_path[PKGD_PATH_MAX];
+		if(format(package_path,sizeof(package_path),"%s/%s",PKGD_STORE,record->root)<0){
+			ipcbus_writer_fini(&writer);return -EINVAL;
+		}
+		ipcbus_write_key(&writer,"path");ipcbus_write_string(&writer,package_path);
 		if(app){
 			char command[PKGD_PATH_MAX],descriptor[PKGD_PATH_MAX];
-			if(format(command,sizeof(command),"/bin/pkg launch %s %s",record->manifest.id,app->launcher)<0||
+			if(format(command,sizeof(command),"/bin/pkgd pkg launch %s %s",record->manifest.id,app->launcher)<0||
 			   record_path(record,"application.xml",descriptor,sizeof(descriptor))<0){
 				ipcbus_writer_fini(&writer);return -EINVAL;
 			}
@@ -985,6 +1086,18 @@ static int32_t method(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opa
 		   text(ipcbus_view_get(msg->value,"activity"),activity,sizeof(activity),false)<0||
 		   !pkgd_identifier_valid(id)||(activity[0]&&!pkgd_identifier_valid(activity)))return -EINVAL;
 		return package_launch(id,activity,msg->uid,msg->gid)<0?-errno:0;
+	}
+	if(operation==PKGD_METHOD_STOP){
+		bool force=false;
+		(void)ipcbus_view_bool(ipcbus_view_get(msg->value,"force"),&force);
+		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||
+		   !pkgd_identifier_valid(id))return -EINVAL;
+		return package_stop(id,force)<0?-errno:0;
+	}
+	if(operation==PKGD_METHOD_CLEAR){
+		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||
+		   !pkgd_identifier_valid(id))return -EINVAL;
+		return package_clear(id)<0?-errno:0;
 	}
 done:
 	free(records);return result;
@@ -1055,6 +1168,8 @@ int pkgd_service(volatile int*stop){
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Remove",method,(void*)(uintptr_t)PKGD_METHOD_REMOVE)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Launch",method,(void*)(uintptr_t)PKGD_METHOD_LAUNCH)<0||
+	   ipcbus_create_method(bus,PKGD_PATH,"Stop",method,(void*)(uintptr_t)PKGD_METHOD_STOP)<0||
+	   ipcbus_create_method(bus,PKGD_PATH,"Clear",method,(void*)(uintptr_t)PKGD_METHOD_CLEAR)<0||
 	   ipcbus_create_method(bus,PKGD_APPS_PATH,"Register",apps_register,NULL)<0||
 	   ipcbus_create_method(bus,PKGD_APPS_PATH,"Enumerate",apps_list,NULL)<0||
 	   ipcbus_create_method(bus,PKGD_APPS_PATH,"Unregister",apps_unregister,NULL)<0){

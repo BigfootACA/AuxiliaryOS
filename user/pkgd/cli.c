@@ -75,7 +75,7 @@ static int launch(const char*id,const char*activity){
 	return result;
 }
 
-int main(int argc,char**argv){
+int pkg_main(int argc,char**argv){
 	if(argc==3&&!strcmp(argv[1],"install"))return install(argv[2]);
 	if(argc==2&&!strcmp(argv[1],"list"))return call_list();
 	if(argc==3&&!strcmp(argv[1],"remove"))return call_mutation("Remove","id",argv[2]);

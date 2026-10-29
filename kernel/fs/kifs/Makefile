@@ -1,11 +1,11 @@
-kifs-programs := esysmgr busmgr confd sshd logd efi ktools nettools iperf3 open \
+kifs-programs := esysmgr busmgr confd sshd logd pkgd efi ktools nettools iperf3 open \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	desktop-shell window-manager screenshot desktop-session notificationd \
 	notify-send portald imaged assistive terminal settings confmgr bootmenu bootmgrd btmgrd \
 	system-monitor regedit bcdedit registry-editor boot-config sh toolbox \
 	ldso script xml-demo app-registry
 ifeq ($(ARCH),arm64)
-kifs-programs += virt-vmm
+	kifs-programs += virt-vmm
 endif
 kifs-libraries := libc libconf libcompress libimage liblvgl libgui libmxml libtsm libyaml libcjson \
 	libhivex libbcdedit libscript libguiscript

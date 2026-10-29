@@ -145,8 +145,8 @@ static int run_activity(int package_root,const char*activity_path,const char*req
 	struct aux_lv_app_host host={.title="Package",.width=360,.height=280,.build=package_build,.tick=package_tick,.cleanup=package_cleanup,.opaque=&ui,.once=true};
 	int result=aux_lv_app_run(&host);return result<0?-1:0;
 }
-int main(int argc,char**argv){uid_t uid;gid_t gid;
-	if(argc!=6){fprintf(stderr,"Usage: pkgd-launch ZIPFS_FD ACTIVITY_PATH ID UID GID\n");return 2;}
+int apphost_main(int argc,char**argv){uid_t uid;gid_t gid;
+	if(argc!=6){fprintf(stderr,"Usage: pkgd apphost ZIPFS_FD ACTIVITY_PATH ID UID GID\n");return 2;}
 	int zipfs=atoi(argv[1]);
 	uid=(uid_t)strtoul(argv[4],NULL,10);gid=(gid_t)strtoul(argv[5],NULL,10);
 	if(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0)return 1;
