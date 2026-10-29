@@ -327,6 +327,10 @@ run_early_panic_case(){
 	local log="$LOGDIR/early-panic.log" dtb="$LOGDIR/dtb-early-panic.dtb"
 	local args="loglevel=6 panic=1 panic_early_test"
 	local boot_args
+	case ",${RUN_TEST_GROUPS:-all}," in
+		*,all,*|*,early-panic,*) ;;
+		*)return 0;;
+	esac
 	TESTS=$((TESTS+1))
 	if ! make_dtb 1 "$dtb";then
 		echo "FAIL early-panic: cannot build a device tree"
@@ -356,6 +360,10 @@ run_reboot_no_action_case(){
 	local log="$LOGDIR/reboot-no-action.log" dtb="$LOGDIR/dtb-reboot-no-action.dtb"
 	local args="loglevel=6 reboot_no_action_test kernel_only_test"
 	local boot_args
+	case ",${RUN_TEST_GROUPS:-all}," in
+		*,all,*|*,reboot-no-action,*) ;;
+		*)return 0;;
+	esac
 	TESTS=$((TESTS+1))
 	if ! make_dtb 1 "$dtb";then
 		echo "FAIL reboot-no-action: cannot build a device tree"
@@ -432,6 +440,10 @@ expect_in(){
 
 expect_count(){
 	local name="$1" log="$2" expected="$3" pattern="$4" what="$5" count
+	case ",${RUN_TEST_GROUPS:-all}," in
+		*,all,*|*,"${name%%-*}",*) ;;
+		*)return 0;;
+	esac
 	TESTS=$((TESTS+1))
 	count=$(grep -cE "$pattern" "$log")
 	if [ "$count" = "$expected" ];then
@@ -457,6 +469,10 @@ UEFI_VARS=/usr/share/AAVMF/AAVMF_VARS.fd
 run_uefi_case(){
 	local name="$1" args="$2"
 	local log="$LOGDIR/$name.log" esp="$LOGDIR/esp-$name"
+	case ",${RUN_TEST_GROUPS:-all}," in
+		*,all,*|*,"${name%%-*}",*) ;;
+		*)return 0;;
+	esac
 	TESTS=$((TESTS+1))
 	if [ ! -f "$UEFI_CODE" ]||[ ! -f "$UEFI_VARS" ];then
 		say "  skip $name: no uefi firmware installed"
