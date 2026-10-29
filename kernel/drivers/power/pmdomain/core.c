@@ -715,7 +715,7 @@ int power_domain_detach_all(device *consumer)
 	}
 }
 
-static bool domain_consumers_bound(power_domain*domain){
+static bool domain_consumers_bound(power_domain*domain,device_dt_sync*state){
 	power_domain_provider*provider=domain->provider;
 	fdt tree=provider->of_node_valid?provider->of_fdt:of_node_get_fdt(&provider->dev->of);
 	int source=provider->of_node_valid?provider->of_node:provider->dev->of.node;
@@ -736,7 +736,7 @@ static bool domain_consumers_bound(power_domain*domain){
 			power_domain*target=provider->xlate?
 				provider->xlate(provider,args.args,args.args_count):
 				power_domain_simple_xlate(provider,args.args,args.args_count);
-			if(target==domain&&!device_dt_consumers_bound(&node))return false;
+			if(target==domain&&!device_dt_consumers_bound(state,&node))return false;
 		}
 	}
 	return true;
@@ -747,21 +747,34 @@ void power_domain_sync_state(void){
 	if(!boot_synced)goto out;
 	for(power_domain_provider*provider=power_domain_providers;provider;provider=provider->next){
 		if(provider->dev->status!=DEVICE_STARTED||provider->dev->probe_running)continue;
+		bool pending=false;
+		for(unsigned i=0;i<provider->num_domains;i++){
+			power_domain*domain=provider->domains[i];
+			if(domain&&!domain->state_synced&&domain->ops&&domain->ops->sync_state)pending=true;
+		}
+		if(!pending)continue;
+		fdt tree=provider->of_node_valid?provider->of_fdt:of_node_get_fdt(&provider->dev->of);
+		of_node node={.fdt=&tree,.node=provider->of_node_valid?provider->of_node:provider->dev->of.node};
+		device_dt_sync*state=device_dt_sync_snapshot(&node);
+		if(!state)continue;
 		for(unsigned i=0;i<provider->num_domains;i++){
 			power_domain*domain=provider->domains[i];
 			if(!domain||domain->state_synced||!domain->ops||!domain->ops->sync_state)continue;
-			if(!domain_consumers_bound(domain))continue;
+			if(!domain_consumers_bound(domain,state))continue;
 			int r=domain->ops->sync_state(domain);
 			if(!r)domain->state_synced=true;
 			else log_warn("%s: power domain sync failed: %s",domain->name,strerror(r));
 		}
+		device_dt_sync_put(state);
 	}
 out:
 	mutex_unlock(&power_domain_lock);
 }
 
 static void power_domain_boot_sync(void){
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
 	boot_synced=true;
+	mutex_unlock(&power_domain_lock);
 	power_domain_sync_state();
 }
 REGISTER_PROBE_INIT(power_domain_boot_sync);

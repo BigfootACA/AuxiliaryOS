@@ -2,6 +2,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
 #include"bus-private.h"
@@ -136,49 +137,126 @@ bool device_bus_has_supplier(device*consumer,device*supplier){
 	return found;
 }
 
-bool device_dt_consumers_bound(of_node*node){
-	fdt tree=of_node_get_fdt(node);
-	device**snapshot,*dev;
-	device consumer={0},supplier={0};
-	size_t count,capacity=0,used=1;
-	int off=-1,*pending;
-	bool ready=false;
-	if(!tree)return false;
-	while((off=fdt_next_node(tree,off,NULL))>=0)capacity++;
-	if(!capacity||capacity>SIZE_MAX/sizeof(*pending))return false;
-	pending=malloc(capacity*sizeof(*pending));
-	if(!pending)return false;
-	snapshot=device_bus_snapshot(&count);
-	if(!snapshot)goto out;
-	pending[0]=node->node;
-	for(size_t at=0;at<used;at++){
-		dev=NULL;
-		for(size_t i=0;i<count;i++)
-			if(of_node_get_fdt(&snapshot[i]->of)==tree&&snapshot[i]->of.node==pending[at]){
-				dev=snapshot[i];
-				break;
+typedef struct dt_sync_node{int offset;size_t first;bool enabled,bound,seen;}dt_sync_node;
+typedef struct dt_sync_edge{size_t consumer,next;}dt_sync_edge;
+struct device_dt_sync{
+	fdt tree;
+	dt_sync_node*nodes;
+	dt_sync_edge*edges;
+	size_t*queue;
+	size_t count,edge_count,edge_capacity;
+	bool failed;
+};
+
+static size_t dt_sync_index(device_dt_sync*state,int offset){
+	size_t low=0,high=state->count;
+	while(low<high){
+		size_t mid=low+(high-low)/2;
+		if(state->nodes[mid].offset<offset)low=mid+1;
+		else high=mid;
+	}
+	return low<state->count&&state->nodes[low].offset==offset?low:SIZE_MAX;
+}
+
+static device*dt_sync_resolve(of_node*node,void*data){
+	(void)node;(void)data;
+	return NULL;
+}
+
+static void dt_sync_reference(device*consumer,device*supplier,of_node*node,const char*property,void*data){
+	device_dt_sync*state=data;
+	(void)supplier;(void)property;
+	size_t index=dt_sync_index(state,consumer->of.node);
+	if(index==SIZE_MAX){state->failed=true;return;}
+	for(int off=node->node;off>=0&&!state->failed;off=fdt_parent_offset(state->tree,off)){
+		size_t target=dt_sync_index(state,off);
+		if(target==SIZE_MAX){state->failed=true;return;}
+		if(state->edge_count==state->edge_capacity){
+			size_t capacity=state->edge_capacity?state->edge_capacity*2:64;
+			if(capacity<state->edge_capacity||capacity>SIZE_MAX/sizeof(*state->edges)){
+				state->failed=true;
+				return;
 			}
-		if(!dev||dev->status!=DEVICE_STARTED||dev->probe_running||dev->remove_running||dev->bus_unbound)
-			goto release;
-		supplier.of=(of_node){.fdt=&tree,.node=pending[at]};
-		off=-1;
-		while((off=fdt_next_node(tree,off,NULL))>=0){
-			bool seen=false,enabled=true;
-			for(size_t i=0;i<used;i++)if(pending[i]==off){seen=true;break;}
-			if(seen)continue;
-			for(int parent=off;parent>=0;parent=fdt_parent_offset(tree,parent))
-				if(!fdt_is_enabled(tree,parent)){enabled=false;break;}
-			if(!enabled)continue;
-			consumer.of=(of_node){.fdt=&tree,.node=off};
-			if(device_bus_has_supplier(&consumer,&supplier))pending[used++]=off;
+			dt_sync_edge*edges=realloc(state->edges,capacity*sizeof(*edges));
+			if(!edges){state->failed=true;return;}
+			state->edges=edges,state->edge_capacity=capacity;
+		}
+		state->edges[state->edge_count]=(dt_sync_edge){index,state->nodes[target].first};
+		state->nodes[target].first=state->edge_count++;
+	}
+}
+
+void device_dt_sync_put(device_dt_sync*state){
+	if(!state)return;
+	free(state->queue);
+	free(state->edges);
+	free(state->nodes);
+	free(state);
+}
+
+device_dt_sync*device_dt_sync_snapshot(of_node*node){
+	fdt tree=of_node_get_fdt(node);
+	device_dt_sync*state;
+	device**snapshot;
+	device consumer={0};
+	size_t count,capacity=0;
+	int off=-1;
+	if(!tree)return NULL;
+	while((off=fdt_next_node(tree,off,NULL))>=0)capacity++;
+	if(!capacity||capacity>SIZE_MAX/sizeof(dt_sync_node)||capacity>SIZE_MAX/sizeof(size_t))return NULL;
+	state=zalloc(sizeof(*state));
+	if(!state)return NULL;
+	state->tree=tree;
+	state->nodes=zalloc(capacity*sizeof(*state->nodes));
+	state->queue=malloc(capacity*sizeof(*state->queue));
+	if(!state->nodes||!state->queue)goto fail;
+	snapshot=device_bus_snapshot(&count);
+	if(!snapshot)goto fail;
+	off=-1;
+	while((off=fdt_next_node(tree,off,NULL))>=0){
+		dt_sync_node*n=&state->nodes[state->count++];
+		n->offset=off,n->enabled=true,n->first=SIZE_MAX;
+		for(int parent=off;parent>=0;parent=fdt_parent_offset(tree,parent))
+			if(!fdt_is_enabled(tree,parent)){n->enabled=false;break;}
+		if(!n->enabled)continue;
+		for(size_t i=0;i<count;i++){
+			device*dev=snapshot[i];
+			if(of_node_get_fdt(&dev->of)!=tree||dev->of.node!=off)continue;
+			n->bound=dev->status==DEVICE_STARTED&&!dev->probe_running&&!dev->remove_running&&!dev->bus_unbound;
+			break;
 		}
 	}
-	ready=true;
-release:
 	device_bus_snapshot_put(snapshot,count);
-out:
-	free(pending);
-	return ready;
+	for(size_t i=0;i<state->count&&!state->failed;i++){
+		if(!state->nodes[i].enabled)continue;
+		consumer.of=(of_node){.fdt=&state->tree,.node=state->nodes[i].offset};
+		device_for_each_supplier(&consumer,dt_sync_resolve,NULL,dt_sync_reference,state);
+	}
+	if(state->failed)goto fail;
+	return state;
+fail:
+	device_dt_sync_put(state);
+	return NULL;
+}
+
+bool device_dt_consumers_bound(device_dt_sync*state,of_node*node){
+	if(!state||of_node_get_fdt(node)!=state->tree)return false;
+	size_t index=dt_sync_index(state,node->node),used=1;
+	if(index==SIZE_MAX)return false;
+	for(size_t i=0;i<state->count;i++)state->nodes[i].seen=false;
+	state->queue[0]=index;
+	state->nodes[index].seen=true;
+	for(size_t at=0;at<used;at++){
+		index=state->queue[at];
+		if(!state->nodes[index].bound)return false;
+		for(size_t i=state->nodes[index].first;i!=SIZE_MAX;i=state->edges[i].next){
+			size_t consumer=state->edges[i].consumer;
+			if(state->nodes[consumer].seen)continue;
+			state->nodes[consumer].seen=true;
+			state->queue[used++]=consumer;
+		}
+	}
+	return true;
 }
 
 static void write_irq(ipcbus_writer*w,of_node*parent,const fdt32_t*cells,unsigned count){
