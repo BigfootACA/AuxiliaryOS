@@ -210,7 +210,7 @@ static bool print_bss(ipcbus_view bss){
 	const uint8_t*address=ipcbus_view_blob(ipcbus_view_get(bss,"bssid"),&address_len);
 	const uint8_t*ssid=ipcbus_view_blob(ipcbus_view_get(bss,"ssid"),&ssid_len);
 	const uint8_t*ies=ipcbus_view_blob(ipcbus_view_get(bss,"ies"),&ie_len);
-	int64_t freq,signal,capability;
+	int64_t freq,signal,capability,age=0;
 	if(!address||address_len!=6||!ssid||ssid_len>32||(!ies&&ie_len))return false;
 	if(!ipcbus_view_int(ipcbus_view_get(bss,"frequency"),&freq)||
 		!ipcbus_view_int(ipcbus_view_get(bss,"signal_mbm"),&signal)||
@@ -229,6 +229,8 @@ static bool print_bss(ipcbus_view bss){
 	}
 	fputs("\" security=",stdout);
 	print_security(ies,ie_len,capability&16);
+	if(ipcbus_view_int(ipcbus_view_get(bss,"age_ms"),&age))
+		printf(" age_ms=%lld",(long long)age);
 	putchar('\n');
 	return true;
 }
@@ -263,14 +265,52 @@ static int scan_test(int argc,char**argv){
 	int bus=-1,result=1;
 	ipcbus_result reply={0};
 	ipcbus_shm_ref shared={.fd=-1};
+	ipcbus_writer w;
 	void*map=NULL;
-	bool have_reply=false;
-	(void)argv;
-	if(argc!=2)return 2;
+	bool have_reply=false,passive=false,band2=false;
+	const char*ssid=NULL;
+	for(int i=2;i<argc;i++){
+		if(!strcmp(argv[i],"--ssid")&&!ssid&&i+1<argc){
+			ssid=argv[++i];
+			if(!*ssid||strlen(ssid)>32)return 2;
+		}else if(!strcmp(argv[i],"--passive")&&!passive)passive=true;
+		else if(!strcmp(argv[i],"--band-2ghz")&&!band2)band2=true;
+		else return 2;
+	}
+	ipcbus_writer_init(&w,NULL,0);
 	CHECK((bus=ipcbus_create())>=0);
 	CHECK(ipcbus_subscribe(bus,path,"Events",on_event,NULL)>=0);
 	CHECK(!call(bus,"Claim",NULL));
-	CHECK(!call(bus,"Scan",NULL));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"active");ipcbus_write_bool(&w,!passive);
+	if(ssid){ipcbus_write_key(&w,"ssid");ipcbus_write_string(&w,ssid);}
+	if(band2){
+		CHECK(!ipcbus_read_property(bus,"/kernel/wireless/phy0","Regulatory",&reply));
+		have_reply=true;
+		CHECK(!reply.status&&ipcbus_view_type(reply.value)==IPCBUS_TYPE_ARRAY);
+		unsigned channels=0;
+		ipcbus_write_key(&w,"frequencies");ipcbus_write_array_begin(&w);
+		for(size_t i=0;i<ipcbus_view_count(reply.value);i++){
+			ipcbus_view ch=ipcbus_view_at(reply.value,i);
+			int64_t freq,flags;
+			CHECK(ipcbus_view_int(ipcbus_view_get(ch,"frequency"),&freq));
+			CHECK(ipcbus_view_int(ipcbus_view_get(ch,"flags"),&flags));
+			/* Regulatory bit 0 excludes disabled channels. */
+			if(freq<2412||freq>2484||(flags&1))continue;
+			ipcbus_write_int(&w,freq);channels++;
+		}
+		ipcbus_write_array_end(&w);
+		ipcbus_result_release(bus,&reply),have_reply=false;
+		CHECK(channels);
+		printf("wireless scan: %u allowed 2.4 GHz channels\n",channels);
+	}
+	ipcbus_write_map_end(&w);
+	printf("wireless scan request: active=%u ssid_length=%zu band=%s\n",!passive,
+		ssid?strlen(ssid):0,band2?"2.4GHz":"all");
+	CHECK(!ipcbus_call_method_writer(bus,path,"Scan",&w,&reply));
+	have_reply=true;
+	CHECK(!reply.status);
+	ipcbus_result_release(bus,&reply),have_reply=false;
 	uint64_t deadline=now_ms()+30000;
 	while(!scanned&&!bad&&now_ms()<deadline)CHECK(ipcbus_poll(bus,100)>=0);
 	CHECK(scanned&&!bad);
@@ -291,6 +331,7 @@ out:
 	if(map)ipcbus_shm_unmap(&shared,map);
 	if(shared.fd>=0)close(shared.fd);
 	if(bus>=0)ipcbus_destroy(bus);
+	ipcbus_writer_fini(&w);
 	return result;
 }
 

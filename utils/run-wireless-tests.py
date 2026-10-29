@@ -73,6 +73,18 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
             receive(proc, b"login:", 20)
             send(proc, "root")
             receive(proc, b" / # ", 10)
+            for options, request in (
+                    ("--ssid aux-hwsim", b"active=1 ssid_length=9 band=all"),
+                    ("--passive --band-2ghz", b"active=0 ssid_length=0 band=2.4GHz"),
+                    ("", b"active=1 ssid_length=0 band=all")):
+                send(proc, f"wifi-test --scan {options}; echo scan-exit=$?")
+                output = receive(proc, b" / # ", 30)
+                if (request not in output or b"scan-exit=0" not in output or
+                        b"2412 MHz" not in output or b"age_ms=" not in output or
+                        b"FAIL" in output):
+                    raise RuntimeError(f"filtered scan regression: {output!r}")
+                if "--band-2ghz" in options and b"4 allowed 2.4 GHz channels" not in output:
+                    raise RuntimeError(f"missing registered channels: {output!r}")
             send(proc, "wifi-test")
             output = receive(proc, b" / # ", 30)
             if b"wireless userspace: " not in output or \
