@@ -40,7 +40,7 @@ void stmmac_test_descriptor_configure(struct stmmac_test *test)
 		if (test->mode == 19)
 			test->hw.dma_64bit = false;
 	}
-	if (test->mode >= 14 && test->mode <= 16) {
+	if ((test->mode >= 14 && test->mode <= 16) || test->mode == 21) {
 		test->hw.kick_rx = descriptor_rx_tail;
 		test->base_descs = test->hw.descs;
 		test->trace_descs = *test->base_descs;
@@ -160,6 +160,13 @@ static bool descriptor_rx(struct stmmac_test *test, unsigned int raw_length,
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	__atomic_store_n(legacy ? &desc->des0 : &desc->des3, htole32(value),
 			 __ATOMIC_RELEASE);
+	/* Publish simulated device writes before the driver's CPU invalidation. */
+	if (!priv->rx_buf[index].cpu_coherent)
+		dma_sync_single_for_device(priv->dma_dev, priv->rx_buf[index].dma,
+					   STMMAC_BUFFER_SIZE, DMA_TO_DEVICE);
+	if (!priv->rx_desc_coherent)
+		dma_sync_single_for_device(priv->dma_dev, priv->rx_desc_dma,
+					   STMMAC_RX_RING_SIZE * sizeof(*desc), DMA_TO_DEVICE);
 	test->readback = le32toh(__atomic_load_n(
 		legacy ? &desc->des0 : &desc->des3, __ATOMIC_RELAXED));
 	spinlock_unlock_irqrestore(&priv->state_lock, flags);
@@ -306,6 +313,10 @@ static bool descriptor_tx(struct stmmac_test *test)
 		errors = priv->netdev->stats.tx_errors;
 		generation = priv->netdev->tx_wake_generation;
 		spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
+		if (!priv->tx_desc_coherent)
+			dma_sync_single_for_device(priv->dma_dev, priv->tx_desc_dma,
+						   STMMAC_TX_RING_SIZE * sizeof(stmmac_desc),
+						   DMA_TO_DEVICE);
 		spinlock_unlock_irqrestore(&priv->state_lock, flags);
 		if (!valid)
 			return false;
@@ -318,7 +329,7 @@ static bool descriptor_tx(struct stmmac_test *test)
 			!priv->netdev->tx_stopped &&
 			priv->netdev->tx_wake_generation == generation + 1 &&
 			priv->netdev->stats.tx_errors ==
-				errors + (test->mode != 16);
+				errors + (test->base_descs != &stmmac_xgmac_desc_ops);
 		spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
 		spinlock_unlock_irqrestore(&priv->state_lock, flags);
 		if (!valid)
@@ -336,6 +347,10 @@ static bool descriptor_tx(struct stmmac_test *test)
 
 	__atomic_store_n(owner, htole32(le32toh(*owner) & ~BIT(31)),
 			 __ATOMIC_RELEASE);
+	if (!priv->tx_desc_coherent)
+		dma_sync_single_for_device(priv->dma_dev, priv->tx_desc_dma,
+					   STMMAC_TX_RING_SIZE * sizeof(stmmac_desc),
+					   DMA_TO_DEVICE);
 	spinlock_unlock_irqrestore(&priv->state_lock, flags);
 	if (priv->netdev->ops->start_xmit(priv->netdev, packet, sizeof(packet)))
 		return false;
@@ -358,6 +373,10 @@ static bool descriptor_tx(struct stmmac_test *test)
 		__atomic_store_n(owner, htole32(le32toh(*owner) & ~BIT(31)),
 				 __ATOMIC_RELEASE);
 	}
+	if (!priv->tx_desc_coherent)
+		dma_sync_single_for_device(priv->dma_dev, priv->tx_desc_dma,
+					   STMMAC_TX_RING_SIZE * sizeof(stmmac_desc),
+					   DMA_TO_DEVICE);
 	spinlock_unlock_irqrestore(&priv->state_lock, flags);
 	if (priv->netdev->ops->start_xmit(priv->netdev, packet, sizeof(packet)))
 		return false;
@@ -455,7 +474,7 @@ static int descriptor_packets(struct stmmac_test *test)
 				descriptor_rx(test, BIT(14) | 64, true, true,
 					      false, false, false),
 			"DWMAC4 FIRST and full fifteen-bit length must satisfy the frame bounds");
-	if (test->mode == 16)
+	if (test->base_descs == &stmmac_xgmac_desc_ops)
 		mac_require(
 			descriptor_rx(test, BIT(14) | 64, true, true, false,
 				      false, true) &&

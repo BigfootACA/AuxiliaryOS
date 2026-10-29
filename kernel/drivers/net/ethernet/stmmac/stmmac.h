@@ -84,6 +84,7 @@ typedef struct stmmac_buffer{
 	uint8_t*cpu;
 	dma_addr_t dma;
 	dma_addr_t hw;
+	bool cpu_coherent;
 }stmmac_buffer;
 
 typedef struct stmmac_priv stmmac_priv;
@@ -198,6 +199,7 @@ struct stmmac_priv{
 	dma_addr_t rx_desc_dma;
 	dma_addr_t tx_desc_dma;
 	dma_addr_t rx_desc_hw, tx_desc_hw;
+	bool rx_desc_coherent, tx_desc_coherent;
 	stmmac_buffer rx_buf[STMMAC_RX_RING_SIZE];
 	stmmac_buffer tx_buf[STMMAC_TX_RING_SIZE];
 	unsigned rx_cur;

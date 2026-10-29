@@ -333,6 +333,10 @@ static bool dma_coherent_cpu_range(device *dev, const void *cpu, size_t size)
 	return found;
 }
 
+bool dma_coherent_is_cpu_coherent(device*dev,const void*cpu){
+	return dma_coherent_cpu_range(dev,cpu,1);
+}
+
 static bool dma_coherent_dma_range(device *dev, dma_addr_t dma, size_t size)
 {
 	dma_coherent_mapping *m;

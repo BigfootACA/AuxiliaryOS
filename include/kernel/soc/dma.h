@@ -88,6 +88,8 @@ extern int dma_set_mask_and_coherent(device*dev,uint64_t mask);
 /* Upper bound for the current coherent backing allocator and device mask. */
 extern size_t dma_max_coherent_size(device *dev);
 extern void*dma_alloc_coherent(device*dev,size_t size,dma_addr_t*dma);
+/* Query once while the caller owns the allocation. */
+extern bool dma_coherent_is_cpu_coherent(device*dev,const void*cpu);
 /* Translated devices use scattered pages; retirement uses the coherent API. */
 extern void*dma_alloc_noncontiguous(device*dev,size_t size,dma_addr_t*dma);
 #define DMA_ATTR_SKIP_ZEROING BIT(0)

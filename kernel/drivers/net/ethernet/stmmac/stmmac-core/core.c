@@ -33,6 +33,22 @@ void stmmac_read_mac(stmmac_priv*priv,uint8_t mac[ETH_ALEN]){
 	else stmmac_make_mac(priv,mac);
 }
 
+static void stmmac_desc_sync_cpu(stmmac_priv*priv,bool rx){
+	if(rx?priv->rx_desc_coherent:priv->tx_desc_coherent){mem_barrier();return;}
+	dma_addr_t address=rx?priv->rx_desc_dma:priv->tx_desc_dma;
+	size_t length=(rx?STMMAC_RX_RING_SIZE:STMMAC_TX_RING_SIZE)*sizeof(stmmac_desc);
+
+	dma_sync_single_for_cpu(priv->dma_dev,address,length,DMA_BIDIRECTIONAL);
+}
+
+static void stmmac_desc_sync_device(stmmac_priv*priv,bool rx){
+	if(rx?priv->rx_desc_coherent:priv->tx_desc_coherent){mem_barrier();return;}
+	dma_addr_t address=rx?priv->rx_desc_dma:priv->tx_desc_dma;
+	size_t length=(rx?STMMAC_RX_RING_SIZE:STMMAC_TX_RING_SIZE)*sizeof(stmmac_desc);
+
+	dma_sync_single_for_device(priv->dma_dev,address,length,DMA_BIDIRECTIONAL);
+}
+
 static void stmmac_init_rx_desc(stmmac_priv *priv, unsigned int index)
 {
 	const struct stmmac_dma_config *config = priv->plat->dma_config;
@@ -53,7 +69,7 @@ static void stmmac_tx_reclaim_locked(stmmac_priv*priv){
 	bool freed=false;
 	bool stopped=priv->tx_used==STMMAC_TX_RING_SIZE;
 	uintn_t flags;
-	mem_barrier();
+	stmmac_desc_sync_cpu(priv,false);
 	while(priv->tx_used){
 		stmmac_desc*desc=&priv->tx_desc[priv->tx_tail];
 		if (priv->descs->owned(desc))
@@ -68,14 +84,14 @@ static void stmmac_tx_reclaim_locked(stmmac_priv*priv){
 		priv->tx_used--;
 		freed=true;
 	}
-	mem_barrier();
+	stmmac_desc_sync_device(priv,false);
 	if(freed&&stopped)
 		(void)netdev_tx_wake(priv->netdev);
 }
 
 static bool stmmac_rx_ready(stmmac_priv*priv){
 	bool ready;
-	mem_barrier();
+	stmmac_desc_sync_cpu(priv,true);
 	ready = !priv->descs->owned(&priv->rx_desc[priv->rx_cur]);
 	return ready;
 }
@@ -114,7 +130,7 @@ unsigned int stmmac_rx_poll(stmmac_priv*priv){
 	priv->rx_active=true;
 	priv->rx_pending=false;
 	stmmac_mask_rx(priv);
-	mem_barrier();
+	stmmac_desc_sync_cpu(priv,true);
 	spinlock_unlock_irqrestore(&priv->state_lock,flags);
 	for(;work<STMMAC_RX_POLL_BUDGET;){
 		stmmac_desc*desc;
@@ -144,7 +160,9 @@ unsigned int stmmac_rx_poll(stmmac_priv*priv){
 		if(!context)priv->rx_discarding=!(status.flags&STMMAC_RX_LAST);
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
 
-		mem_barrier();
+		if(buffer->cpu_coherent)mem_barrier();
+		else dma_sync_single_for_cpu(priv->dma_dev,buffer->dma,
+			STMMAC_BUFFER_SIZE,DMA_FROM_DEVICE);
 		if(valid&&length-ETH_FCS_LEN<=priv->netdev->mtu+ETH_HLEN)
 			(void)ethernet_gro_receive(&gro,priv->netdev,buffer->cpu,length-ETH_FCS_LEN);
 		else if(!context){
@@ -153,7 +171,9 @@ unsigned int stmmac_rx_poll(stmmac_priv*priv){
 			priv->netdev->stats.rx_dropped++;
 			spinlock_unlock_irqrestore(&priv->netdev->lock,stat_flags);
 		}
-		mem_barrier();
+		if(buffer->cpu_coherent)mem_barrier();
+		else dma_sync_single_for_device(priv->dma_dev,buffer->dma,
+			STMMAC_BUFFER_SIZE,DMA_FROM_DEVICE);
 		flags=spinlock_lock_irqsave(&priv->state_lock);
 		if(priv->opened){
 			stmmac_init_rx_desc(priv,index);
@@ -166,7 +186,7 @@ unsigned int stmmac_rx_poll(stmmac_priv*priv){
 	flags=spinlock_lock_irqsave(&priv->state_lock);
 	if(priv->opened){
 		if(work){
-			mem_barrier();
+			stmmac_desc_sync_device(priv,true);
 			if(priv->hw->kick_rx){
 				unsigned int tail=priv->hw->rx_tail_next?
 					priv->rx_cur:last_index;
@@ -403,7 +423,8 @@ static int stmmac_open(net_device *dev)
 		stmmac_init_rx_desc(priv, i);
 	for (unsigned int i = 0; i < STMMAC_TX_RING_SIZE; i++)
 		stmmac_init_tx_desc(priv, i);
-	mem_barrier();
+	stmmac_desc_sync_device(priv,true);
+	stmmac_desc_sync_device(priv,false);
 	spinlock_unlock_irqrestore(&priv->state_lock, flags);
 	priv->hw_active = true;
 	r = priv->hw->init(priv);
@@ -494,11 +515,12 @@ static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
 	desc=&priv->tx_desc[index];
 	buffer=&priv->tx_buf[index];
 	memcpy(buffer->cpu,packet,length);
-	mem_barrier();
+	if(buffer->cpu_coherent)mem_barrier();
+	else dma_sync_single_for_device(priv->dma_dev,buffer->dma,length,DMA_TO_DEVICE);
 	priv->descs->prepare_tx(desc, buffer->hw, length,
 				index == STMMAC_TX_RING_SIZE - 1,
 		stmmac_coalesce_interrupt(index,frames));
-	mem_barrier();
+	stmmac_desc_sync_device(priv,false);
 	priv->tx_head=(index+1)%STMMAC_TX_RING_SIZE;
 	priv->tx_used++;
 	if(priv->tx_used==STMMAC_TX_RING_SIZE)(void)netdev_tx_stop(dev);

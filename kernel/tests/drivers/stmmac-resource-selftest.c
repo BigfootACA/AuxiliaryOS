@@ -534,6 +534,8 @@ static int stmmac_test_prepare(struct stmmac_test *test)
 		r = device_register(test->provider_dev, test->dma_dev);
 	if (!r)
 		r = driver_call_probe(test->dma_dev);
+	if (!r && test->mode == 21)
+		test->dma_dev->of = (of_node) { 0 };
 	if (!r)
 		r = device_register(test->dma_dev, test->mac_dev);
 	return r;
@@ -769,7 +771,24 @@ static int stmmac_test_run(struct stmmac_test *test)
 		dma_is_coherent_allocation(test->dma_dev,
 			priv->tx_buf[STMMAC_TX_RING_SIZE - 1].dma, STMMAC_BUFFER_SIZE),
 		"rings and packet buffers retain coherent DMA allocation ownership");
-	if (test->mode >= 14 && test->mode <= 16) {
+	mac_require(
+		priv->rx_desc_coherent == (test->mode != 21) &&
+		priv->tx_desc_coherent == (test->mode != 21) &&
+		dma_coherent_is_cpu_coherent(test->dma_dev, priv->rx_desc) ==
+			priv->rx_desc_coherent &&
+		!dma_coherent_is_cpu_coherent(test->provider_dev, priv->rx_desc) &&
+		!dma_coherent_is_cpu_coherent(test->dma_dev, NULL),
+		"allocation CPU coherency selects barriers or cached synchronization");
+	for (unsigned int i = 0; i < STMMAC_RX_RING_SIZE + STMMAC_TX_RING_SIZE; i++) {
+		stmmac_buffer *buffer = i < STMMAC_RX_RING_SIZE ?
+			&priv->rx_buf[i] : &priv->tx_buf[i - STMMAC_RX_RING_SIZE];
+
+		mac_require(buffer->cpu_coherent == (test->mode != 21) &&
+			    dma_coherent_is_cpu_coherent(test->dma_dev, buffer->cpu) ==
+				buffer->cpu_coherent,
+			    "each packet allocation retains its own CPU coherency");
+	}
+	if ((test->mode >= 14 && test->mode <= 16) || test->mode == 21) {
 		r = stmmac_test_descriptors(test);
 		if (r)
 			goto out;

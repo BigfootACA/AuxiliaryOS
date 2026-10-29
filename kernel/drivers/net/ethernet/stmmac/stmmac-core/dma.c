@@ -64,11 +64,12 @@ int stmmac_alloc_dma(stmmac_priv *priv)
 	for (unsigned int i = 0; i < STMMAC_TX_RING_SIZE; i++)
 		if (priv->tx_buf[i].cpu)
 			return EBUSY;
-	/* Coherent rings and buffers only need ownership ordering barriers. */
 	priv->rx_desc =
 		dma_alloc_coherent(priv->dma_dev, rx_bytes, &priv->rx_desc_dma);
 	if (!priv->rx_desc)
 		return ENOMEM;
+	priv->rx_desc_coherent =
+		dma_coherent_is_cpu_coherent(priv->dma_dev, priv->rx_desc);
 	r = stmmac_encode_ring(priv, priv->rx_desc_dma, rx_bytes,
 			       &priv->rx_desc_hw);
 	if (r)
@@ -77,6 +78,8 @@ int stmmac_alloc_dma(stmmac_priv *priv)
 		dma_alloc_coherent(priv->dma_dev, tx_bytes, &priv->tx_desc_dma);
 	if (!priv->tx_desc)
 		return ENOMEM;
+	priv->tx_desc_coherent =
+		dma_coherent_is_cpu_coherent(priv->dma_dev, priv->tx_desc);
 	r = stmmac_encode_ring(priv, priv->tx_desc_dma, tx_bytes,
 			       &priv->tx_desc_hw);
 	if (r)
@@ -92,10 +95,15 @@ int stmmac_alloc_dma(stmmac_priv *priv)
 			priv->dma_dev, STMMAC_BUFFER_SIZE, &buffer->dma);
 		if (!buffer->cpu)
 			return ENOMEM;
+		buffer->cpu_coherent =
+			dma_coherent_is_cpu_coherent(priv->dma_dev, buffer->cpu);
 		r = stmmac_dma_encode(priv, buffer->dma, STMMAC_BUFFER_SIZE,
 				      &buffer->hw);
 		if (r)
 			return r;
+		if (i < STMMAC_RX_RING_SIZE && !buffer->cpu_coherent)
+			dma_sync_single_for_device(priv->dma_dev, buffer->dma,
+						   STMMAC_BUFFER_SIZE, DMA_FROM_DEVICE);
 	}
 	return 0;
 }
@@ -131,6 +139,7 @@ int stmmac_free_dma(stmmac_priv *priv)
 		if (r)
 			return r;
 		priv->tx_desc = NULL;
+		priv->tx_desc_coherent = false;
 		priv->tx_desc_dma = priv->tx_desc_hw = 0;
 	}
 	if (priv->rx_desc) {
@@ -141,6 +150,7 @@ int stmmac_free_dma(stmmac_priv *priv)
 		if (r)
 			return r;
 		priv->rx_desc = NULL;
+		priv->rx_desc_coherent = false;
 		priv->rx_desc_dma = priv->rx_desc_hw = 0;
 	}
 	return dma_cleanup_failed_coherent(priv->dma_dev);
