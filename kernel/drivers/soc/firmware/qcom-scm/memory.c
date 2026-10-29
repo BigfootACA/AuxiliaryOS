@@ -113,7 +113,9 @@ int qcom_scm_assign_mem_state_with_transport(
 		r=ERANGE;
 		goto free_buffer;
 	}
-	dma_sync_single_for_device(scm->dev,dma,total,DMA_TO_DEVICE);
+	if(transport&&transport->dma_sync)
+		transport->dma_sync(transport->context,scm->dev,dma,total,DMA_TO_DEVICE,false);
+	else dma_sync_single_for_device(scm->dev,dma,total,DMA_TO_DEVICE);
 	desc.args[0]=dma+source_span;
 	desc.args[1]=sizeof(*region);
 	desc.args[2]=dma;
