@@ -38,6 +38,11 @@ static bool qcom_node_has_bcm(qcom_icc_node*node,qcom_icc_bcm*bcm){
 	return false;
 }
 
+static bool qcom_bcm_has_node(qcom_icc_bcm*bcm,qcom_icc_node*node){
+	for(size_t i=0;i<bcm->num_nodes;i++)if(bcm->nodes[i]==node)return true;
+	return false;
+}
+
 int qcom_bcm_init(qcom_icc_bcm*bcm,bcm_voter*voter){
 	const bcm_db_wire*wire;
 	const void*data;
@@ -333,6 +338,34 @@ static int qcom_bcm_add(qcom_icc_bcm**bcms,size_t*count,size_t capacity,qcom_icc
 	return 0;
 }
 
+int qcom_icc_bcm_acquire(qcom_icc_provider*qp,size_t index){
+	qcom_icc_bcm*bcm;
+	bcm_voter*voter;
+	const char*name;
+	int r;
+	if(!qp||!qp->desc||index>=qp->desc->num_bcms||index>=QCOM_ICC_MAX_BCMS)return EINVAL;
+	if(qp->bcm_acquired[index]||!(bcm=qp->desc->bcms[index]))return 0;
+	if(bcm->voter_idx>=qp->num_voters)return EINVAL;
+	voter=qp->voters[bcm->voter_idx];
+	name=qp->desc->num_voters?qp->desc->voters[bcm->voter_idx]:NULL;
+	if(!voter){
+		voter=qcom_icc_bcm_voter_get(qp->dev,name);
+		if(!voter)return errno?:EPROBE_DEFER;
+		qp->voters[bcm->voter_idx]=voter;
+		if(!bcm->voter_idx)qp->voter=voter;
+	}
+	if((r=qcom_bcm_init(bcm,voter))!=0)return r;
+	qp->bcm_acquired[index]=true;
+	return 0;
+}
+
+void qcom_icc_bcms_put(qcom_icc_provider*qp){
+	for(size_t i=0;i<qp->desc->num_bcms;i++)if(qp->bcm_acquired[i]){
+		qcom_bcm_put(qp->desc->bcms[i]);
+		qp->bcm_acquired[i]=false;
+	}
+}
+
 static int qcom_collect_bcms(
 	qcom_icc_node*const*first,size_t first_count,
 	qcom_icc_node*const*second,size_t second_count,
@@ -354,10 +387,15 @@ static int qcom_collect_bcms(
 		qcom_icc_node*const*nodes=pass?second:first;
 		size_t nodes_count=pass?second_count:first_count;
 		for(size_t i=0;i<nodes_count;i++)
-			for(size_t j=0;j<nodes[i]->num_bcms;j++){
-				r=qcom_bcm_add(bcms,&count,capacity,nodes[i]->bcms[j],true);
-				if(r)goto fail;
-			}
+			for(qcom_icc_provider*qp=qcom_providers;qp;qp=qp->next)
+				for(size_t j=0;j<qp->desc->num_bcms;j++){
+					qcom_icc_bcm*bcm=qp->desc->bcms[j];
+					if(!bcm)continue;
+					if(!qcom_bcm_has_node(bcm,nodes[i]))continue;
+					if((r=qcom_icc_bcm_acquire(qp,j))!=0)goto fail;
+					r=qcom_bcm_add(bcms,&count,capacity,bcm,true);
+					if(r)goto fail;
+				}
 	}
 	for(qcom_icc_provider*qp=qcom_providers;qp;qp=qp->next)
 		for(size_t i=0;i<qp->desc->num_bcms;i++)if(qp->desc->bcms[i]&&qp->desc->bcms[i]->dirty){

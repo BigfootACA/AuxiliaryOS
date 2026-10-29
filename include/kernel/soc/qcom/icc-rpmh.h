@@ -143,6 +143,7 @@ struct qcom_icc_provider{
 	const qcom_icc_desc*desc;
 	bcm_voter*voter;
 	bcm_voter*voters[QCOM_ICC_MAX_VOTERS];
+	bool bcm_acquired[QCOM_ICC_MAX_BCMS];
 	size_t num_voters;
 	regmap*regmap;
 	clk**clocks;

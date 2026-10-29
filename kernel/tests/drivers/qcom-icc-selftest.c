@@ -68,6 +68,100 @@ static bool qcom_icc_xlate_rejects_all(const qcom_icc_desc*desc){
 	return true;
 }
 
+static void qcom_icc_voter_fixture(unsigned*passed,unsigned*failed){
+	static const char*const names[]={"hlos","cam_ife_0"};
+	static const qcom_icc_desc desc={.voters=names,.num_voters=ARRAY_SIZE(names)};
+	uint8_t storage[512];
+	fdt tree=storage;
+	device provider={0},voterdev={0};
+	bcm_voter*voters[ARRAY_SIZE(names)]={0};
+	bool present[ARRAY_SIZE(names)]={0};
+	const driver*driver=NULL;
+	fdt32_t phandles[]={cpu_to_fdt32(1),cpu_to_fdt32(2)};
+	int node,voter_node,provider_node,r=-EINVAL;
+	#define check(c,w) do{if(c)(*passed)++;else{(*failed)++;log_error("FAIL: %s",w);}}while(0)
+	check(!fdt_create_empty_tree(tree,sizeof(storage)),"create the unavailable-voter fixture tree");
+	if((voter_node=fdt_add_subnode(tree,0,"voter"))<0||
+	   fdt_setprop_string(tree,voter_node,"compatible","qcom,bcm-voter")||
+	   fdt_setprop_u32(tree,voter_node,"phandle",1)||
+	   (node=fdt_add_subnode(tree,0,"missing"))<0||
+	   fdt_setprop_u32(tree,node,"phandle",2)||
+	   (provider_node=fdt_add_subnode(tree,0,"provider"))<0||
+	   fdt_setprop_u32(tree,provider_node,"#interconnect-cells",1)||
+	   fdt_setprop(tree,provider_node,"qcom,bcm-voter-names","hlos\0cam_ife_0",15)||
+	   fdt_setprop(tree,provider_node,"qcom,bcm-voters",phandles,sizeof(phandles))){
+		check(false,"construct a provider with one available and one unavailable voter");
+		goto done;
+	}
+	check(true,"construct a provider with one available and one unavailable voter");
+	voter_node=fdt_path_offset(tree,"/voter");
+	provider_node=fdt_path_offset(tree,"/provider");
+	if(voter_node<0||provider_node<0){
+		check(false,"resolve the unavailable-voter fixture nodes");
+		goto done;
+	}
+	if(!(driver=driver_find_by_id("qcom-bcm-voter"))){
+		check(false,"match the BCM voter driver");
+		goto done;
+	}
+	check(true,"match the BCM voter driver");
+	voterdev.status=DEVICE_PROBING;
+	voterdev.driver=driver;
+	voterdev.of=(of_node){.fdt=&tree,.node=voter_node,.match=&(of_match){.compatible="qcom,bcm-voter"}};
+	strcpy(voterdev.id,"icc-voter-fixture");
+	if(!(voterdev.data=zalloc(driver->data_size))){
+		check(false,"allocate the fixture voter");
+		goto done;
+	}
+	if((r=driver->probe(&voterdev))!=0){
+		check(false,"probe the fixture voter");
+		goto done;
+	}
+	check(true,"probe the fixture voter");
+	provider.status=DEVICE_STARTED;
+	provider.of=(of_node){.fdt=&tree,.node=provider_node};
+	r=qcom_icc_voters_get(&provider,&desc,voters,present);
+	check(!r&&present[0]&&voters[0],"register a provider with its available BCM voter");
+	check(!r&&!present[1]&&!voters[1],"retain an unavailable BCM voter as a lazy dependency");
+	if(!r){
+		qcom_icc_bcm bcm={.name="shared-fixture",.initialized=true};
+		qcom_icc_bcm*bcms[]={&bcm};
+		const qcom_icc_desc shared={.bcms=bcms,.num_bcms=ARRAY_SIZE(bcms)};
+		qcom_icc_provider*owners=zalloc(2*sizeof(*owners));
+		check(owners!=NULL,"allocate shared BCM providers");
+		if(owners){
+			for(unsigned i=0;i<2;i++){
+				owners[i].desc=&shared;
+				owners[i].num_voters=1;
+				owners[i].voters[0]=voters[0];
+			}
+			check(!qcom_icc_bcm_acquire(&owners[0],0)&&bcm.users==1,
+				"acquire a provider BCM reference");
+			qcom_icc_bcms_put(&owners[1]);
+			check(bcm.users==1&&bcm.voter==voters[0],
+				"leave another provider's BCM reference intact");
+			check(!qcom_icc_bcm_acquire(&owners[0],0)&&bcm.users==1,
+				"retry an acquired BCM without adding a reference");
+			check(!qcom_icc_bcm_acquire(&owners[1],0)&&bcm.users==2,
+				"share a BCM across providers");
+			qcom_icc_bcms_put(&owners[0]);
+			qcom_icc_bcms_put(&owners[0]);
+			check(bcm.users==1&&bcm.voter==voters[0],
+				"release only the removing provider's reference");
+			qcom_icc_bcms_put(&owners[1]);
+			check(!bcm.users&&!bcm.voter,"release the final shared BCM reference");
+			free(owners);
+		}
+	}
+	if(voters[0])qcom_icc_bcm_voter_put(voters[0]);
+	int removed=driver->remove(&voterdev);
+	if(!r)r=removed;
+	check(!r,"release the fixture voter after the provider probe");
+	done:
+	free(voterdev.data);
+	#undef check
+}
+
 static int qcom_icc_kaanapali_selftest(void){
 	static const struct{
 		const qcom_icc_id_map*map;
@@ -200,6 +294,7 @@ static int qcom_icc_kaanapali_selftest(void){
 	      qcom_icc_xlate_rejects_all(&kaanapali_canoe_mmss_noc),
 	      "reject every unsupported CRM and voter ID in the translator");
 	check(qcom_icc_has_id(kaanapali_system_noc_downstream_ids,ARRAY_SIZE(kaanapali_system_noc_downstream_ids),553,SLAVE_SNOC_GEM_NOC_SF),"map downstream system NOC slave");
+	qcom_icc_voter_fixture(&passed,&failed);
 	log_info("=== Qualcomm interconnect self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;
