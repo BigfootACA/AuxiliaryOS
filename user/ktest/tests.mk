@@ -406,7 +406,7 @@ $(O)/user/ktests/confmgr-selftest.o:  $(O)/user/ktests/obj/user/confmgr/tests/se
 ktests-aggregates += $(O)/user/ktests/confmgr-selftest.o
 ktests-libs += $(O)/user/libconf.so $(O)/user/libcjson.so
 
-$(O)/user/ktests/gui-gfx2d-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/gfx2d-selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o
+$(O)/user/ktests/gui-gfx2d-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/gfx2d-selftest.c.o $(O)/user/ktests/obj/user/gui/tests/uncached-selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
