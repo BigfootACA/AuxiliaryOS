@@ -15,10 +15,12 @@ void qcom_ufs_readonly_init(qcom_ufs*q){
 }
 
 static int refuse(qcom_ufs*q){
-	dev_error(q->dev,"read-only firewall STOP queued=%llu issued=%llu completed=%llu",
+	bool stopped=blk_readonly_stopped(&q->readonly);
+	int r=blk_readonly_refuse(&q->readonly);
+	if(!stopped)dev_error(q->dev,"read-only firewall STOP queued=%llu issued=%llu completed=%llu",
 		(unsigned long long)q->readonly_queued,(unsigned long long)q->readonly_issued,
 		(unsigned long long)q->readonly_completed);
-	return blk_readonly_refuse(&q->readonly);
+	return r;
 }
 
 static bool log_full(const qcom_ufs*q){
@@ -157,7 +159,7 @@ int qcom_ufs_readonly_issue(qcom_ufs*q,unsigned type,unsigned direction,size_t b
 		q->readonly_mutations[lun][2]+=op==0x42;
 		q->readonly_mutations[lun][3]+=op==0x35||op==0x91;
 	}
-	dev_info(q->dev,"RO issue=%llu host=%u target=0 lun=%#x op=%#x dir=%u bytes=%zu lba=%llu blocks=%u crypto=%u slot=%u dun=%llu",
+	dev_debug(q->dev,"RO issue=%llu host=%u target=0 lun=%#x op=%#x dir=%u bytes=%zu lba=%llu blocks=%u crypto=%u slot=%u dun=%llu",
 		(unsigned long long)q->readonly_issued,q->host?q->host->host_no:0,c.device->lun,c.cdb[0],direction,bytes,
 		(unsigned long long)lba,blocks,!!slot,slot?blk_crypto_keyslot_index(slot):0,
 		(unsigned long long)(dun?dun[0]:0));
@@ -173,7 +175,7 @@ void qcom_ufs_readonly_complete(qcom_ufs*q,const scsi_command*c,int result){
 		key=c->sense[1]&15U;asc=c->sense[2];ascq=c->sense[3];
 	}
 	q->readonly_completed++;
-	dev_info(q->dev,"RO complete=%llu r=%d ocs=%u upiu=%u scsi=%u sense=%u/%u/%u resid=%zu",
+	dev_debug(q->dev,"RO complete=%llu r=%d ocs=%u upiu=%u scsi=%u sense=%u/%u/%u resid=%zu",
 		(unsigned long long)q->readonly_completed,result,q->utrd->header[8]&15U,
 		q->response[6],c->status,key,asc,ascq,c->resid);
 	if((q->readonly_bound||c->device->lun==0xc4)&&(result||c->resid))refuse(q);

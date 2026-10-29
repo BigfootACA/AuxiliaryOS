@@ -3,6 +3,7 @@
 #include<kernel/storage/crypto-readonly.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/soc/cpu.h>
+#include<kernel/time/timer.h>
 #include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
 
 typedef struct readonly_fake{
@@ -112,6 +113,7 @@ static int mcq_controller(void*data){
 }
 
 static int mcq_submission_test(bool coherent){
+	const unsigned reads=128;
 	mcq_fake*f=zalloc(sizeof(*f));
 	qcom_ufs*q=f?&f->q:NULL;
 	task*worker=NULL;
@@ -153,19 +155,23 @@ static int mcq_submission_test(bool coherent){
 	check(!scsi_read_blocks(d,0,1,buffer)&&!q->mcq_inflight,"unguarded real queue and completion return");
 	blk_readonly_init(&q->readonly);q->readonly_log_start=log_stored_bytes();
 	check(!qcom_ufs_board_serial(q,serial,sizeof(serial)),"guarded descriptor queries use the real MCQ path");
-	for(unsigned i=0;i<3;i++){
+	uint64_t started_ms=timer_read_milliseconds(),log_start=log_stored_bytes();
+	for(unsigned i=0;i<reads;i++){
 		memzero(buffer,4096);
 		check(!scsi_read_blocks(d,i,1,buffer)&&buffer[0]==0x35&&buffer[4095]==0x35&&
 			!q->mcq_inflight&&!q->readonly_pending&&!cpu_get_current()->atomic_depth,
 			"host mutex queue guard SQ wrap and CQ completion return");
 	}
-	check(f->submitted==6&&!f->bad&&q->readonly_queued==3&&q->readonly_issued==3&&
-		q->readonly_completed==3,"only guarded submitted reads reach and complete the fake controller");
+	log_info("UFS MCQ read rate coherent=%u reads=%u ms=%llu log_bytes=%llu",coherent,reads,
+		(unsigned long long)(timer_read_milliseconds()-started_ms),
+		(unsigned long long)(log_stored_bytes()-log_start));
+	check(f->submitted==reads+3&&!f->bad&&q->readonly_queued==reads&&q->readonly_issued==reads&&
+		q->readonly_completed==reads,"only guarded submitted reads reach and complete the fake controller");
 	cdb[8]=1;
 	check(scsi_execute(d,cdb,sizeof(cdb),SCSI_DATA_TO_DEVICE,buffer,4096,NULL)==EROFS&&
 		blk_readonly_stopped(&q->readonly)&&!q->mcq_inflight&&!q->readonly_pending,
 		"refused write returns without a pending SQ or completion wait");
-	check(scsi_read_blocks(d,0,1,buffer)==EROFS&&f->submitted==6,
+	check(scsi_read_blocks(d,0,1,buffer)==EROFS&&f->submitted==reads+3,
 		"stopped session refuses a later read before any SQ doorbell");
 	result=mutex_trylock(&q->host->lock);
 	check(!result,"refusal releases the real SCSI host mutex");

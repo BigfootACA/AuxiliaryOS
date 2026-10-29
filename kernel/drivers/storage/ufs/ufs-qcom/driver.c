@@ -201,6 +201,16 @@ int qcom_ufs_start(qcom_ufs*q){
 	if(r&&q->host->device_count)
 		dev_warn(q->dev,"some UFS logical units were not scanned: %s",strerror(r));
 	else if(r||!q->host->device_count)return r?:ENODEV;
+	if(q->readonly.enabled){
+		uint64_t mutations[4]={0};
+		for(unsigned lun=0;lun<SCSI_MAX_LUNS;lun++)
+			for(unsigned i=0;i<ARRAY_SIZE(mutations);i++)mutations[i]+=q->readonly_mutations[lun][i];
+		dev_info(q->dev,"RO discovery queued=%llu issued=%llu completed=%llu refused=%llu WRITE=%llu TO_DEVICE=%llu UNMAP=%llu SYNC=%llu",
+			(unsigned long long)q->readonly_queued,(unsigned long long)q->readonly_issued,
+			(unsigned long long)q->readonly_completed,(unsigned long long)q->readonly.refused,
+			(unsigned long long)mutations[0],(unsigned long long)mutations[1],
+			(unsigned long long)mutations[2],(unsigned long long)mutations[3]);
+	}
 	dev_info(
 		q->dev,"UFSHCI %x, controller %x, %u logical unit%s",
 		q->hci_version,q->hw_version,q->host->device_count,
