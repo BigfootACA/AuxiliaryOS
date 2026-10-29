@@ -137,6 +137,129 @@ static bool ufs_tbl_matches(const struct qmp_phy_init_tbl*tbl,int num,
 	return true;
 }
 
+struct ufs_clock_fixture{
+	fdt tree;
+	clk_hw hws[QMP_UFS_MAX_CLOCKS];
+	clk_hw*hw_list[QMP_UFS_MAX_CLOCKS];
+	clk_hw*slots[QMP_UFS_MAX_CLOCKS];
+	clk_provider provider;
+	device provider_dev;
+	device consumer;
+	unsigned registered;
+	int provider_node;
+	int consumer_node;
+};
+
+static uint64_t ufs_clock_rate(clk_hw*hw,uint64_t parent_rate){
+	(void)hw;
+	return parent_rate;
+}
+
+static const clk_ops ufs_clock_ops={
+	.recalc_rate=ufs_clock_rate,
+};
+
+static const char*const ufs_sdm845_clock_names[]={
+	"ref_clk_src","ref_clk","ref_aux_clk",
+};
+
+static const char*const ufs_sm8550_clock_names[]={
+	"ref_clk_src","ref_aux_clk","qref_clk",
+	"rx_sym0_mux_clk","rx_sym1_mux_clk","tx_sym0_mux_clk",
+	"rx_sym0_phy_clk","rx_sym1_phy_clk","tx_sym0_phy_clk",
+};
+
+static const char*const ufs_sm8650_clock_names[]={
+	"ref","ref_aux","qref",
+};
+
+static void ufs_clock_fixture_release(struct ufs_clock_fixture*f){
+	if(f->provider.registered)clk_provider_unregister(&f->provider);
+	if(f->registered)clk_hw_bulk_unregister(f->hw_list,f->registered);
+	free(f->tree);
+	memset(f,0,sizeof(*f));
+}
+
+static int ufs_clock_fixture_init(
+	struct ufs_clock_fixture*f,
+	const char*const*clock_names,unsigned name_count,unsigned clocks
+){
+	fdt32_t spec[QMP_UFS_MAX_CLOCKS*2];
+	char names[512]={0};
+	size_t used=0;
+	if(!clocks||clocks>name_count||name_count>QMP_UFS_MAX_CLOCKS)return EINVAL;
+	memset(f,0,sizeof(*f));
+	if(!(f->tree=malloc(4096)))return ENOMEM;
+	if(fdt_create_empty_tree(f->tree,4096))return EINVAL;
+	if((f->provider_node=fdt_add_subnode(f->tree,0,"ufs-clock-provider"))<0)return EINVAL;
+	if((f->consumer_node=fdt_add_subnode(f->tree,0,"ufs-phy"))<0)return EINVAL;
+	if(fdt_setprop_u32(f->tree,f->provider_node,"#clock-cells",1))return EINVAL;
+	if(fdt_setprop_u32(f->tree,f->provider_node,"phandle",1))return EINVAL;
+	for(unsigned i=0;i<clocks;i++){
+		size_t length=strlen(clock_names[i]);
+		spec[i*2]=cpu_to_fdt32(1);
+		spec[i*2+1]=cpu_to_fdt32(i);
+		if(used+length+1>sizeof(names))return EINVAL;
+		memcpy(names+used,clock_names[i],length);
+		used+=length+1;
+	}
+	for(unsigned i=clocks;i<name_count;i++){
+		size_t length=strlen(clock_names[i]);
+		if(used+length+1>sizeof(names))return EINVAL;
+		memcpy(names+used,clock_names[i],length);
+		used+=length+1;
+	}
+	if(fdt_setprop(
+		f->tree,f->consumer_node,"clocks",spec,(int)clocks*2*(int)sizeof(fdt32_t)
+	))return EINVAL;
+	if(fdt_setprop(f->tree,f->consumer_node,"clock-names",names,(int)used))return EINVAL;
+	for(unsigned i=0;i<clocks;i++){
+		f->hws[i]=(clk_hw){.name=clock_names[i],.ops=&ufs_clock_ops};
+		f->hw_list[i]=&f->hws[i];
+		f->slots[i]=&f->hws[i];
+		if(clk_hw_register(&f->hws[i]))return EINVAL;
+		f->registered++;
+	}
+	f->provider_dev.status=DEVICE_STARTED;
+	f->provider_dev.of=(of_node){.fdt=&f->tree,.node=f->provider_node};
+	f->provider=(clk_provider){
+		.dev=&f->provider_dev,.of_fdt=f->tree,.of_node=f->provider_node,
+		.of_node_valid=true,.clocks=f->slots,.num_clocks=clocks,.clock_cells=1,
+	};
+	if(clk_provider_register(&f->provider))return EINVAL;
+	f->consumer.status=DEVICE_STARTED;
+	f->consumer.of=(of_node){.fdt=&f->tree,.node=f->consumer_node};
+	return 0;
+}
+
+static int ufs_clock_case(
+	const char*const*clock_names,unsigned name_count,
+	unsigned clocks,int expect_error
+){
+	static struct ufs_clock_fixture fixture;
+	struct qmp_phy_cfg cfg={0};
+	qcom_qmp_ufs qmp={
+		.cfg=&cfg,
+	};
+	int r;
+	if((r=ufs_clock_fixture_init(&fixture,clock_names,name_count,clocks))!=0)return r;
+	qmp.dev=&fixture.consumer;
+	r=qmp_ufs_get_resources(&qmp);
+	if(r!=expect_error){
+		qmp_ufs_put_resources(&qmp);
+		ufs_clock_fixture_release(&fixture);
+		return EIO;
+	}
+	if(!r&&qmp.num_clks!=clocks){
+		qmp_ufs_put_resources(&qmp);
+		ufs_clock_fixture_release(&fixture);
+		return EIO;
+	}
+	qmp_ufs_put_resources(&qmp);
+	ufs_clock_fixture_release(&fixture);
+	return 0;
+}
+
 static int qcom_qmp_ufs_selftest(void){
 	static bool ran;
 	static int result;
@@ -253,6 +376,25 @@ static int qcom_qmp_ufs_selftest(void){
 		strcmp(phy_cfg->vreg_list[0].supply,"vdda-phy")==0&&
 		strcmp(phy_cfg->vreg_list[1].supply,"vdda-pll")==0,
 		"keep the two mainline UFS PHY analog supplies");
+	check(qmp_ufs_clock_optional("ref_aux_clk")&&qmp_ufs_clock_optional("qref_clk")&&
+		!qmp_ufs_clock_optional("ref_clk")&&!qmp_ufs_clock_optional("ref_clk_src")&&
+		!qmp_ufs_clock_optional("ref")&&!qmp_ufs_clock_optional("ref_aux"),
+		"treat only optional downstream reference clocks as optional");
+	check(ufs_clock_case(
+		ufs_sdm845_clock_names,ARRAY_SIZE(ufs_sdm845_clock_names),3,0
+	)==0,"bind all three downstream UFS PHY clocks");
+	check(ufs_clock_case(ufs_sdm845_clock_names,2,2,0)==0,
+		"accept a node that omits the optional ref_aux_clk");
+	check(ufs_clock_case(
+		ufs_sm8550_clock_names,ARRAY_SIZE(ufs_sm8550_clock_names),
+		ARRAY_SIZE(ufs_sm8550_clock_names),0
+	)==0,"bind all nine downstream UFS PHY clocks");
+	check(ufs_clock_case(
+		ufs_sm8650_clock_names,ARRAY_SIZE(ufs_sm8650_clock_names),
+		ARRAY_SIZE(ufs_sm8650_clock_names),0
+	)==0,"bind the upstream UFS PHY clock list");
+	check(ufs_clock_case(ufs_sdm845_clock_names,2,1,ENOENT)==0,
+		"report a missing required downstream clock");
 	for(unsigned i=0;i<QMP_UFS_MAX_VREGS;i++){
 		fixtures[i].index=i;
 		fixtures[i].count=&log_count;

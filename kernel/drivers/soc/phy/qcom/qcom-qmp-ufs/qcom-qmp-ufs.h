@@ -41,7 +41,7 @@
 #define PCS_READY                       BIT(0)
 #define QMP_UFS_INIT_TIMEOUT_US         10000U
 #define QMP_UFS_POLL_US                 200U
-#define QMP_UFS_MAX_CLOCKS              3U
+#define QMP_UFS_MAX_CLOCKS              16U
 #define QMP_UFS_MAX_VREGS               4U
 #define QMP_UFS_SYMBOL_CLOCKS           3U
 #define QMP_UFS_V3_DOWNSTREAM_LENGTH    0xddcU
@@ -168,6 +168,7 @@ extern void qmp_ufs_phy_exit(phy*lane);
 extern void qmp_ufs_phy_power_off(phy*lane);
 extern int qmp_ufs_find_provider_node(qcom_qmp_ufs*qmp);
 extern int qmp_ufs_parse_resources(qcom_qmp_ufs*qmp);
+extern bool qmp_ufs_clock_optional(const char*name);
 extern int qmp_ufs_get_resources(qcom_qmp_ufs*qmp);
 extern void qmp_ufs_put_resources(qcom_qmp_ufs*qmp);
 extern int qmp_ufs_enable_regulators(qcom_qmp_ufs*qmp);
