@@ -23,6 +23,16 @@ typedef enum virt_bus_state{
 
 extern const char*virt_bus_state_name(virt_bus_state state);
 
+/* Where a self test makes Create stop, to check every rollback. */
+typedef enum virt_bus_test_failure{
+	VIRT_BUS_TEST_FAIL_NONE,
+	VIRT_BUS_TEST_FAIL_OBJECTS,
+	VIRT_BUS_TEST_FAIL_WATCH,
+	VIRT_BUS_TEST_FAIL_CAPABILITY,
+	VIRT_BUS_TEST_FAIL_PERMISSIONS,
+	VIRT_BUS_TEST_FAIL_REPLY,
+}virt_bus_test_failure;
+
 /*
  * Self-test support: a capability for the VM published at path, as Create
  * would return it. NULL with errno when no such VM is published. The
@@ -30,6 +40,10 @@ extern const char*virt_bus_state_name(virt_bus_state state);
  */
 struct file;
 extern struct file*virt_bus_test_capability(const char*path);
+/* Make the next Create stop at one step, or proceed with NONE. */
+extern void virt_bus_test_fail_create(virt_bus_test_failure failure);
+/* How many VMs the bus has published. */
+extern unsigned virt_bus_test_vm_count(void);
 /* Wait until every scheduled VM cleanup has run. */
 extern void virt_bus_test_flush(void);
 

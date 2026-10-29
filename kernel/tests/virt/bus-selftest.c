@@ -19,6 +19,7 @@ static unsigned passed,failed;
 static uint64_t request_words[64];
 static uint64_t reply_words[64];
 static uint64_t value_words[1024];
+static uint64_t list_words[64];
 
 static bool check(bool ok,const char*message){
 	if(ok)passed++;
@@ -49,6 +50,78 @@ static bool get_property(const char*path,const char*name,void*buf,size_t cap,siz
 static bool vm_absent(const char*path){
 	size_t len;
 	return !get_property(path,"State",value_words,VALUE_CAP,&len);
+}
+
+/* Every name under the VM prefix, published VMs and leaked objects alike. */
+static size_t vm_name_count(ipcbus_kconn*conn){
+	ipcbus_writer w;
+	const void*data;
+	size_t len=0,reply_len=0;
+	int status=0;
+	ipcbus_writer_init(&w,list_words,sizeof(list_words));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"prefix");ipcbus_write_string(&w,VIRT_BUS_VMS);
+	ipcbus_write_map_end(&w);
+	if(ipcbus_writer_finish(&w,&data,&len)||
+		ipcbus_kconn_call(conn,"/kernel/ipcbus","List",data,len,value_words,
+			VALUE_CAP,&reply_len,&status,1000)||status)len=SIZE_MAX;
+	else len=ipcbus_view_count(ipcbus_view_root(value_words,reply_len,NULL));
+	ipcbus_writer_fini(&w);
+	return len;
+}
+
+/*
+ * Every step before Create's commit fails without leaving a VM or a name
+ * behind, and the next Create still works.
+ */
+static void create_failure_test(ipcbus_kconn*conn){
+	static const struct{
+		virt_bus_test_failure failure;
+		int error;
+	}cases[]={
+		{VIRT_BUS_TEST_FAIL_OBJECTS,-ENOMEM},
+		{VIRT_BUS_TEST_FAIL_WATCH,-EIO},
+		{VIRT_BUS_TEST_FAIL_CAPABILITY,-ENOMEM},
+		{VIRT_BUS_TEST_FAIL_PERMISSIONS,-EIO},
+		{VIRT_BUS_TEST_FAIL_REPLY,-EIO},
+	};
+	ipcbus_writer w;
+	const void*data;
+	size_t len,reply_len;
+	unsigned vms=virt_bus_test_vm_count();
+	size_t names=vm_name_count(conn);
+	int status;
+	ipcbus_writer_init(&w,request_words,sizeof(request_words));
+	build_create(&w,1,"failure",1);
+	check(!ipcbus_writer_finish(&w,&data,&len),"build an injected Create");
+	ipcbus_writer_fini(&w);
+	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
+		virt_bus_test_fail_create(cases[i].failure);
+		check(!call_create(conn,data,len,reply_words,sizeof(reply_words),&reply_len,&status)&&
+			status==cases[i].error,"Create reports an injected failure");
+		check(ipcbus_view_type(ipcbus_view_root(reply_words,reply_len,NULL))!=IPCBUS_TYPE_MAP,
+			"an injected failure answers no VM");
+		check(virt_bus_test_vm_count()==vms,"an injected failure leaves no VM");
+		check(vm_name_count(conn)==names,"an injected failure leaves no name");
+	}
+	virt_bus_test_fail_create(VIRT_BUS_TEST_FAIL_NONE);
+	check(!call_create(conn,data,len,reply_words,sizeof(reply_words),&reply_len,&status)&&!status,
+		"Create works again after the injected failures");
+	{
+		file*cap;
+		char path[48]="";
+		const char*name=ipcbus_view_string(
+			ipcbus_view_get(ipcbus_view_root(reply_words,reply_len,NULL),"path"),NULL);
+		if(check(name!=NULL,"the recovered Create answers a path"))
+			strlcpy(path,name,sizeof(path));
+		check(virt_bus_test_vm_count()==vms+1,"only the recovered VM is published");
+		if(path[0]&&check((cap=virt_bus_test_capability(path))!=NULL,
+			"the recovered VM's capability opens")){
+			file_unref(cap);
+			virt_bus_test_flush();
+			check(vm_absent(path),"the recovered VM is torn down with its capability");
+		}
+	}
 }
 
 static void release_all(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ents,size_t n){
@@ -510,6 +583,7 @@ static int bus_selftest(void){
 		virt_bus_test_flush();
 		check(vm_absent(second_path),"closing the capability unpublishes the VM");
 	}
+	create_failure_test(conn);
 	ipcbus_writer_init(&w,request_words,sizeof(request_words));
 	build_create(&w,1,"rollback",1);
 	if(check(!ipcbus_writer_finish(&w,&data,&len),"build a creation request")){

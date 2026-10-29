@@ -113,6 +113,7 @@ static ipcbus_kchannel*virt_bus_events;
 static ipcbus_kproperty*virt_bus_version;
 static ipcbus_kproperty*virt_bus_platform_prop;
 static ipcbus_kmethod*virt_bus_create_method;
+static unsigned virt_bus_test_create_failure;
 
 const char*virt_bus_state_name(virt_bus_state state){
 	switch(state){
@@ -627,11 +628,12 @@ static int pub_method(virt_bus_vm*vm){
 	return 0;
 }
 
-/* Hand the finished VM to its creator, after Create's reply has gone out. */
+/* Hand the finished VM to its creator, once Create has committed it. */
 static int vm_publish_permissions(virt_bus_vm*vm){
 	int r;
 	for(unsigned i=0;i<VM_PROP_COUNT;i++)
 		if((r=ipcbus_kproperty_set_perm(vm->props[i],vm->uid,vm->gid,0500,NULL,0)))return r;
+	if(virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_PERMISSIONS)return EIO;
 	if((r=ipcbus_kchannel_set_perm(vm->events,vm->uid,vm->gid,0500,NULL,0)))return r;
 	for(unsigned i=0;i<VM_METHOD_COUNT;i++)
 		if((r=ipcbus_kmethod_set_perm(vm->methods[i],vm->uid,vm->gid,0700,NULL,0)))return r;
@@ -652,6 +654,7 @@ static int vm_publish_objects(virt_bus_vm*vm){
 	int r;
 	step++;
 	if((r=pub_string(vm,"Name",vm->name,VM_PROP_NAME)))goto fail;
+	if(virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_OBJECTS){r=ENOMEM;goto fail;}
 	step++;
 	if((r=pub_string(vm,"State",virt_bus_state_name(vm->state),VM_PROP_STATE)))goto fail;
 	step++;
@@ -1195,21 +1198,24 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 	/* Not published yet: a close or bus loss here cannot start cleanup. */
 	if((r=vm_publish_objects(vm)))goto rollback;
 	if(ipcbus_kcall_bus(call)){
-		if((r=ipcbus_kcall_watch_bus(call,virt_bus_gone,vm,&vm->watch)))goto rollback;
+		if(virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_WATCH)r=EIO;
+		else r=ipcbus_kcall_watch_bus(call,virt_bus_gone,vm,&vm->watch);
+		if(r)goto rollback;
 	}
-	if(!(cap=virt_bus_cap_create(vm,ipcbus_kcall_mm(call)!=NULL))){r=errno?:ENOMEM;goto rollback;}
+	if(virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_CAPABILITY)r=ENOMEM;
+	else if(!(cap=virt_bus_cap_create(vm,ipcbus_kcall_mm(call)!=NULL)))r=errno?:ENOMEM;
+	if(r)goto rollback;
 	vm->cap_open=ipcbus_kcall_mm(call)!=NULL;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,vm->path);
 	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
 	ipcbus_write_map_end(&w);
-	if(!(r=ipcbus_writer_finish(&w,&data,&len))){
-		file*files[1]={cap};
-		r=ipcbus_kcall_reply_files(call,data,len,files,1);
-	}
-	ipcbus_writer_fini(&w);
-	if(r)goto rollback;
+	if((r=ipcbus_writer_finish(&w,&data,&len)))goto reply_done;
+	/* Build the whole VM, permissions included, before it is reachable:
+	 * the commit below cannot fail, so the client never holds a capability
+	 * for a VM that is not published, nor a published VM that rolls back. */
+	if((r=vm_publish_permissions(vm)))goto reply_done;
 	virt_bus_vm_get(vm);
 	vm->publish_ref=true;
 	mutex_lock(&virt_bus_lock);
@@ -1222,11 +1228,16 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 		vm->announced=true;
 		spinlock_unlock_irqrestore(&vm->lock,flags);
 	}
-	/* Only a committed VM is handed its permissions; before this, and on
-	 * any failure below, its objects answer no one. */
-	if((r=vm_publish_permissions(vm)))goto rollback;
-	file_unref(cap);
 	root_event("created",vm->path);
+	if(virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_REPLY)r=EIO;
+	else{
+		file*files[1]={cap};
+		r=ipcbus_kcall_reply_files(call,data,len,files,1);
+	}
+reply_done:
+	ipcbus_writer_fini(&w);
+	if(r)goto rollback;
+	file_unref(cap);
 	{
 		uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 		vm->creating=false;
@@ -1332,4 +1343,16 @@ file*virt_bus_test_capability(const char*path){
 
 void virt_bus_test_flush(void){
 	if(virt_bus_wq)flush_workqueue(virt_bus_wq);
+}
+
+void virt_bus_test_fail_create(virt_bus_test_failure failure){
+	virt_bus_test_create_failure=failure;
+}
+
+unsigned virt_bus_test_vm_count(void){
+	unsigned count=0;
+	mutex_lock(&virt_bus_lock);
+	for(virt_bus_vm*vm=virt_bus_vms;vm;vm=vm->next)count++;
+	mutex_unlock(&virt_bus_lock);
+	return count;
 }
