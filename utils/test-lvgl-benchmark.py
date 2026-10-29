@@ -22,7 +22,8 @@ SCENE_KEYS = {
 
 
 class Desktop:
-    def __init__(self, build, output):
+    def __init__(self, build, output, *, size=(1024, 768), memory=512, smp=2,
+                 extra_args=(), cmdline="", logs=None):
         self.output = output
         self.sockets = output / "sockets"
         shutil.rmtree(self.sockets, ignore_errors=True)
@@ -34,20 +35,23 @@ class Desktop:
         self.stopping = threading.Event()
         self.sequence = 0
         self.history = ""
-        self.transcript = (output / "commands.log").open("w")
+        logs = logs or output
+        logs.mkdir(parents=True, exist_ok=True)
+        self.transcript = (logs / "commands.log").open("w")
         qemu = os.environ.get("QEMU", "qemu-system-aarch64")
         accel = os.environ.get("QEMU_ACCEL") or subprocess.check_output(
             [str(Path(__file__).resolve().parent / "qemu-accel.sh"), qemu],
             text=True,
         ).strip()
         cpu = os.environ.get("QEMU_CPU", "host" if accel == "kvm" else "cortex-a710")
+        self.accel = accel
         common = [
             qemu, "-machine", "virt,virtualization=off", "-accel", accel,
-            "-cpu", cpu, "-m", "512", "-smp", "2", "-display", "none",
+            "-cpu", cpu, "-m", str(memory), "-smp", str(smp), "-display", "none",
             "-device", "virtio-rng-pci",
-            "-device", "virtio-gpu-pci,xres=1024,yres=768",
+            "-device", f"virtio-gpu-pci,xres={size[0]},yres={size[1]}",
             "-device", "virtio-tablet-pci", "-device", "virtio-keyboard-pci",
-        ]
+        ] + list(extra_args)
         dtb = output / "desktop.dtb"
         subprocess.run(common + ["-machine", f"dumpdtb={dtb}"], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -56,11 +60,12 @@ class Desktop:
         self.process = subprocess.Popen(common + [
             "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
             "-initrd", str(build / "test-initramfs.cpio"), "-append",
-            "loglevel=6 usb_gadget_functions=adb",
+            ("loglevel=6 usb_gadget_functions=adb " + cmdline).strip(),
             "-qmp", f"unix:{self.sockets}/qmp,server=on,wait=off",
             "-chardev", f"socket,id=con,path={self.sockets}/con,server=on,wait=off,"
-            f"logfile={output}/serial.log", "-serial", "chardev:con",
+            f"logfile={logs}/serial.log", "-serial", "chardev:con",
         ], stdout=subprocess.DEVNULL, stderr=self.transcript)
+        (logs / "qemu.pid").write_text(str(self.process.pid) + "\n")
         self.serial = self.connect("con")
         self.serial.settimeout(0.2)
         self.reader = threading.Thread(target=self.read_console, daemon=True)
