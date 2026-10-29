@@ -344,7 +344,7 @@ static void pm8941_warm_s2(pm8941_pwrkey*pwrkey){
 	pwrkey->s2_changed=true;
 }
 
-static void pm8941_reboot(kern_reboot_notify_data*data){
+void pm8941_pwrkey_reboot_notify(kern_reboot_notify_data*data){
 	pm8941_pwrkey*pwrkey=data?data->data:NULL;
 	uint8_t enable_register,reset_type;
 	int r;
@@ -411,7 +411,7 @@ static int pm8941_cleanup(pm8941_pwrkey*pwrkey){
 	if(pwrkey->notifier_registered){
 		r=kern_reboot_notify_unregister(
 			REBOOT_PRIO_PRE,
-			pm8941_reboot,
+			pm8941_pwrkey_reboot_notify,
 			pwrkey
 		);
 		if(r&&r!=ENOENT)first=r;
@@ -496,7 +496,7 @@ static int pm8941_pwrkey_probe(device*dev){
 	if(pwrkey->variant->supports_ps_hold||pwrkey->s2_changed){
 		r=kern_reboot_notify_register(
 			REBOOT_PRIO_PRE,
-			pm8941_reboot,
+			pm8941_pwrkey_reboot_notify,
 			pwrkey
 		);
 		if(r)goto fail;
