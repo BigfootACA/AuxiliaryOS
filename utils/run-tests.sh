@@ -27,6 +27,7 @@
 #   -k  keep the logs in $O/kernel-tests.* instead of deleting them
 #   -b  only test the arm64 exception backtrace
 #   -j  run this many direct QEMU boots in parallel
+# PREBUILT_TEST_IMAGES=1 uses verified images built on another host.
 #
 
 set -u
@@ -515,6 +516,7 @@ run_uefi_case(){
 say "building..."
 BUILD_JOBS="$(nproc)"
 [ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
+[ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]||PREBUILT=1
 if [ "${PREBUILT:-0}" != 1 ]&&! make -j"$BUILD_JOBS" all test-initramfs-concat.cpio \
 		>"$LOGDIR/build.log" 2>&1;then
 	echo "FAIL: build"
@@ -540,7 +542,10 @@ fi
 
 if [ "${CONFIG_FULL_SELFTEST:-n}" = y ];then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
-	if ! O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh "$DRIVER_INITRAMFS" \
+	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
+		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
+		[ -s "$DRIVER_INITRAMFS" ]||{ echo "missing prebuilt driver fixtures";exit 1; }
+	elif ! O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh "$DRIVER_INITRAMFS" \
 		>"$LOGDIR/driver-initramfs.log" 2>&1;then
 		echo "FAIL: driver selftest fixtures"
 		tail -30 "$LOGDIR/driver-initramfs.log"
