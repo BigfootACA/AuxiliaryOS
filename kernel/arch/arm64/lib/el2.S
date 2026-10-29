@@ -11,6 +11,7 @@
 #include<asm.h>
 #include<kernel/core/asm.h>
 #include<kernel/core/kernel.h>
+#include<arch/arm64/pan-asm.h>
 
 DECL_ASM_FUNC(arm_enable_vfp_el2)
 	push2(x0,x1)
@@ -46,14 +47,18 @@ DECL_ASM_FUNC(arm_el2_to_el1)
 	mrs x1, hcr_el2
 	tbnz x1, #34, 2f
 	msr sctlr_el1, x0
+	arm64_sctlr_pan_policy sctlr_el1,x2,x3
 	b 3f
-2:	msr S3_5_C1_C0_0, x0            /* SCTLR_EL12 */
+2:	arm64_sctlr_pan_policy S3_5_C1_C0_0,x2,x3
 3:	orr x1, x1, #(1<<31)
 	msr hcr_el2, x1
 	mov x1, sp
 	msr sp_el1, x1
 	/* EL1h with debug, SError, IRQ and FIQ masked until VBAR_EL1 exists. */
 	mov x0, #0x3c5
+	cbz x2, 4f
+	orr x0, x0, #AARCH64_PSTATE_PAN
+4:
 	msr spsr_el2, x0
 	adr x0, 1f
 	msr elr_el2, x0

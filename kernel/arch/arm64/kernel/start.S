@@ -15,6 +15,7 @@
 #include<kernel/core/kernel.h>
 #include<efi/efi_status.h>
 #include<reference/sctlr.h>
+#include<arch/arm64/pan-asm.h>
 
 /*
  * Load the address of a symbol that may be far away.
@@ -213,6 +214,7 @@ DECL_ASM_FUNC(setup_cpu)
 	movz x0, #0x0800
 	movk x0, #0x3050, lsl #16
 	msr sctlr_el1, x0
+	arm64_sctlr_pan_policy sctlr_el1,x0,x1
 4:
 	isb
 	bl arm_disable_interrupts
@@ -222,6 +224,7 @@ DECL_ASM_FUNC(setup_cpu)
 	mrs x0, cpacr_el1
 	orr x0, x0, #CPACR_VFP_BITS
 	msr cpacr_el1, x0
+	arm64_enable_pan x0
 5:
 	dsb sy
 	isb
@@ -249,6 +252,7 @@ DECL_ASM_FUNC(setup_secondary_cpu)
 	movz x0, #0x0800
 	movk x0, #0x3050, lsl #16
 	msr sctlr_el1, x0
+	arm64_sctlr_pan_policy sctlr_el1,x0,x1
 4:
 	isb
 	msr daifset, #DAIF_WR_ALL
@@ -258,6 +262,7 @@ DECL_ASM_FUNC(setup_secondary_cpu)
 	mrs x0, cpacr_el1
 	orr x0, x0, #CPACR_VFP_BITS
 	msr cpacr_el1, x0
+	arm64_enable_pan x0
 5:
 	dsb sy
 	isb
