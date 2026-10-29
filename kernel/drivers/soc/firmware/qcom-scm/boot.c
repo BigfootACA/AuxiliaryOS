@@ -75,8 +75,7 @@ int qcom_scm_io_writel(uint64_t address,uint32_t value){
 	return r;
 }
 
-int qcom_scm_set_download_mode(bool enable){
-	qcom_scm_state*scm=qcom_scm_state_acquire(true);
+int qcom_scm_set_download_mode_state(qcom_scm_state*scm,bool enable){
 	qcom_scm_desc desc={
 		.svc=QCOM_SCM_SVC_BOOT,
 		.cmd=QCOM_SCM_BOOT_SET_DLOAD_MODE,
@@ -85,7 +84,15 @@ int qcom_scm_set_download_mode(bool enable){
 	};
 	uint32_t old,value;
 	int r;
-	if(!scm)return EPROBE_DEFER;
+	if(!scm)return EINVAL;
+	if(!scm->dload_service_available){
+		if(enable)r=ENOTSUP;
+		else{
+			log_info("download mode is already disabled without SCM");
+			r=0;
+		}
+		goto out;
+	}
 	if(scm->dload_address){
 		if((r=qcom_scm_io_readl_state(scm,scm->dload_address,&old))!=0)goto out;
 		value=(old&~QCOM_SCM_DLOAD_MASK)|(enable?(1U<<4):0U);
@@ -94,9 +101,16 @@ int qcom_scm_set_download_mode(bool enable){
 	}
 	desc.args[0]=enable?(1U<<4):0U;
 	desc.args[1]=0;
-	if(!scm->dload_service_available)r=enable?ENOTSUP:0;
-	else r=qcom_scm_call_state(scm,&desc,NULL,true,false);
+	r=qcom_scm_call_state(scm,&desc,NULL,true,false);
 out:
+	return r;
+}
+
+int qcom_scm_set_download_mode(bool enable){
+	qcom_scm_state*scm=qcom_scm_state_acquire(true);
+	int r;
+	if(!scm)return EPROBE_DEFER;
+	r=qcom_scm_set_download_mode_state(scm,enable);
 	qcom_scm_state_release(scm);
 	return r;
 }

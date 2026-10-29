@@ -83,6 +83,7 @@ extern int qcom_scm_call_state_with_transport(
 	qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res*res,
 	bool atomic,bool clocks,const qcom_scm_test_transport*transport
 );
+extern int qcom_scm_set_download_mode_state(qcom_scm_state*scm,bool enable);
 extern int qcom_scm_call_atomic_early(const qcom_scm_desc*desc,qcom_scm_res*res);
 extern int qcom_scm_result_status(uint64_t result);
 extern int qcom_scm_probe_convention(qcom_scm_state*scm);
