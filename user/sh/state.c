@@ -21,6 +21,9 @@ bool sh_should_exit;
 int sh_exit_status;
 bool sh_subst_ran;
 int sh_subst_status;
+sh_flow_kind sh_flow;
+unsigned int sh_flow_level;
+unsigned int sh_loop_depth;
 static shell_function sh_functions[SH_MAX_FUNCTIONS];
 static size_t sh_function_count;
 

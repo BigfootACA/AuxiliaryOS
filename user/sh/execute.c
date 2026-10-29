@@ -7,6 +7,26 @@
 #include"sh.h"
 #include<fnmatch.h>
 
+enum loop_control{
+	LOOP_CONTROL_NONE,
+	LOOP_CONTROL_BREAK,
+	LOOP_CONTROL_CONTINUE,
+	LOOP_CONTROL_PROPAGATE,
+};
+
+static enum loop_control loop_control(void){
+	sh_flow_kind flow=sh_flow;
+	if(flow==SH_FLOW_NONE)return LOOP_CONTROL_NONE;
+	if(sh_flow_level>1&&sh_loop_depth>1){
+		sh_flow_level--;
+		return LOOP_CONTROL_PROPAGATE;
+	}
+	sh_flow=SH_FLOW_NONE;
+	sh_flow_level=0;
+	return flow==SH_FLOW_BREAK?
+		LOOP_CONTROL_BREAK:LOOP_CONTROL_CONTINUE;
+}
+
 static int run_function(shell_function*function,int argc,char**argv){
 	char**saved_argv=sh_argv;
 	int saved_argc=sh_argc;
@@ -223,21 +243,53 @@ static int run_subshell(node*command){
 static int execute_for(node*command){
 	size_t i,j;
 	int status=0;
+	bool stop=false;
+	enum loop_control control;
+	sh_loop_depth++;
 	if(command->value_count)for(i=0;
-		i<command->value_count&&!sh_should_exit;i++
+		i<command->value_count&&!sh_should_exit&&!stop;i++
 	){
 		size_t count;
 		char**values=sh_expand_fields(command->values[i],&count);
-		if(!values)return 1;
-		for(j=0;j<count&&!sh_should_exit;j++){
+		if(!values){
+			status=1;
+			break;
+		}
+		for(j=0;j<count&&!sh_should_exit&&!stop;j++){
 			sh_set_var(command->name,values[j],false);
 			status=sh_execute(command->a,false);
+			control=loop_control();
+			if(control==LOOP_CONTROL_BREAK||
+			   control==LOOP_CONTROL_PROPAGATE)stop=true;
 		}
 		sh_free_argv(values);
-	}else for(i=0;i<(size_t)sh_argc&&!sh_should_exit;i++){
+	}else for(i=0;i<(size_t)sh_argc&&!sh_should_exit&&!stop;i++){
 		sh_set_var(command->name,sh_argv[i],false);
 		status=sh_execute(command->a,false);
+		control=loop_control();
+		if(control==LOOP_CONTROL_BREAK||
+		   control==LOOP_CONTROL_PROPAGATE)stop=true;
 	}
+	sh_loop_depth--;
+	return status;
+}
+
+static int execute_loop(node*command,bool until){
+	enum loop_control control;
+	int condition,status=0;
+	sh_loop_depth++;
+	while(!sh_should_exit){
+		condition=sh_execute(command->a,false);
+		control=loop_control();
+		if(control==LOOP_CONTROL_CONTINUE)continue;
+		if(control!=LOOP_CONTROL_NONE)break;
+		if(until?condition==0:condition!=0)break;
+		status=sh_execute(command->b,false);
+		control=loop_control();
+		if(control==LOOP_CONTROL_CONTINUE)continue;
+		if(control!=LOOP_CONTROL_NONE)break;
+	}
+	sh_loop_depth--;
 	return status;
 }
 
@@ -289,31 +341,31 @@ static int execute_inner(node*command,bool child){
 		case NODE_SIMPLE:return run_simple(command,child);
 		case NODE_SEQ:
 			status=sh_execute(command->a,false);
-			if(!sh_should_exit)status=sh_execute(command->b,false);
+			if(!sh_should_exit&&sh_flow==SH_FLOW_NONE)
+				status=sh_execute(command->b,false);
 			return status;
 		case NODE_AND:
 			status=sh_execute(command->a,false);
+			if(sh_should_exit||sh_flow!=SH_FLOW_NONE)return status;
 			return status==0?sh_execute(command->b,false):status;
 		case NODE_OR:
 			status=sh_execute(command->a,false);
+			if(sh_should_exit||sh_flow!=SH_FLOW_NONE)return status;
 			return status!=0?sh_execute(command->b,false):status;
 		case NODE_PIPE:return run_pipeline(command,false);
 		case NODE_BG:return run_background(command);
 		case NODE_SUBSHELL:return run_subshell(command);
 		case NODE_GROUP:return sh_execute(command->a,false);
-		case NODE_NOT:return sh_execute(command->a,false)==0?1:0;
+		case NODE_NOT:
+			status=sh_execute(command->a,false);
+			return sh_flow!=SH_FLOW_NONE?status:status==0?1:0;
 		case NODE_IF:
 			status=sh_execute(command->a,false);
+			if(sh_flow!=SH_FLOW_NONE)return status;
 			return status==0?sh_execute(command->b,false):
 				sh_execute(command->c,false);
-		case NODE_WHILE:
-			while((status=sh_execute(command->a,false))==0&&
-			      !sh_should_exit)status=sh_execute(command->b,false);
-			return status;
-		case NODE_UNTIL:
-			while((status=sh_execute(command->a,false))!=0&&
-			      !sh_should_exit)status=sh_execute(command->b,false);
-			return status;
+		case NODE_WHILE:return execute_loop(command,false);
+		case NODE_UNTIL:return execute_loop(command,true);
 		case NODE_FOR:return execute_for(command);
 		case NODE_CASE:return execute_case(command);
 		case NODE_CASE_ITEM:return 0;

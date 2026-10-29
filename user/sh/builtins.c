@@ -5,6 +5,7 @@
 
 /* Builtins which must run in the shell process. */
 #include"sh.h"
+#include<limits.h>
 
 extern int sh_builtin_test(int argc,char**argv);
 
@@ -130,10 +131,48 @@ static int builtin_source(int argc,char**argv){
 	return status;
 }
 
+static int loop_level_error(const char*name,const char*value){
+	sh_fdprintf(2,"sh: %s: %s: invalid loop level\n",name,value);
+	if(!sh_interactive){
+		sh_should_exit=true;
+		sh_exit_status=2;
+	}
+	return 2;
+}
+
+static int builtin_loop_control(
+	int argc,char**argv,sh_flow_kind flow
+){
+	const char*value=argc>1?argv[1]:NULL;
+	unsigned long level=1;
+	char*end;
+	if(value&&*value){
+		while(*value==' '||*value=='\t'||*value=='\n')value++;
+		if(*value){
+			if(*value<'0'||*value>'9')
+				return loop_level_error(argv[0],value);
+			errno=0;
+			level=strtoul(value,&end,10);
+			if(*end||errno==ERANGE||!level||level>UINT_MAX)
+				return loop_level_error(argv[0],value);
+		}
+	}
+	if(!sh_loop_depth){
+		sh_fdprintf(
+			2,"sh: %s: only meaningful in a loop\n",argv[0]
+		);
+		return 1;
+	}
+	sh_flow=flow;
+	sh_flow_level=(unsigned int)level;
+	return 0;
+}
+
 bool sh_builtin_name(const char*name){
 	static const char*names[]={
 		":","true","false","cd","pwd","echo","export","unset",
-		"set","shift","read","test","[","exit","exec",".","source","umask"
+		"set","shift","read","test","[","exit","exec",".","source","umask",
+		"break","continue"
 	};
 	size_t i;
 	if(sh_job_builtin_name(name))return true;
@@ -176,6 +215,10 @@ int sh_builtin(int argc,char**argv,bool child,bool*found){
 	if(!strcmp(argv[0],"exec"))return builtin_exec(argc,argv);
 	if(!strcmp(argv[0],".")||!strcmp(argv[0],"source"))
 		return builtin_source(argc,argv);
+	if(!strcmp(argv[0],"break"))
+		return builtin_loop_control(argc,argv,SH_FLOW_BREAK);
+	if(!strcmp(argv[0],"continue"))
+		return builtin_loop_control(argc,argv,SH_FLOW_CONTINUE);
 	*found=false;
 	return 0;
 }
