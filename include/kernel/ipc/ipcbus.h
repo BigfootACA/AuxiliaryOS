@@ -82,8 +82,9 @@ extern int ipcbus_kchannel_send_to(ipcbus_kchannel*ch,uint64_t bus,const void*da
  * written, so writing ipcbus_write_fd(w, i) for files[i] in order matches.
  * Each receiver gets references of its own and the caller keeps its own.
  * An SHM value needs a memfd sealed against shrinking (shmem_allow_sealing
- * and shmem_add_seals with SHMEM_SEAL_SHRINK) or a window, and a writable
- * one a file open to write; the receiver gets a window, as from a process.
+ * and shmem_add_seals with SHMEM_SEAL_SHRINK), a window, or a file a driver
+ * exports as shared backing, and a writable one a file open to write; the
+ * receiver gets a window, as from a process.
  * bus 0 sends to every subscription.
  */
 extern int ipcbus_kchannel_send_files(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len,struct file*const*files,size_t nfiles);

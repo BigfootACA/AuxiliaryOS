@@ -157,6 +157,8 @@ struct file_operations{
 	 * as pages cut off, has to reach mappings made through this one too.
 	 */
 	file*(*mapped_from)(file*fo);
+	/* Pages of this file may back an ipcbus SHM value. */
+	bool shm_backing;
 	/* Keep direct shared PFN mappings non-cacheable when the backing store
 	 * is shared with hardware which cannot participate in CPU coherency. */
 	bool map_uncached;

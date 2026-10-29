@@ -3,11 +3,13 @@
  * IPCBUS shared memory windows
  *
  * An SHM value names part of a memfd sealed against shrinking, with
- * F_SEAL_SHRINK, read only or writable; one that is not is EPERM. The receiver
- * is not handed the memfd itself but a window onto it: a file that maps
- * only the pages around that part and only with the rights the sender
- * asked for, and could give. A read only window cannot be mapped
- * writable, and so cannot be made writable with mprotect later either.
+ * F_SEAL_SHRINK, read only or writable; one that is not is EPERM. A file
+ * exported by a driver as shared backing is accepted too, for memory such
+ * as a device BAR that cannot be a memfd. The receiver is not handed the
+ * backing file itself but a window onto it: a file that maps only the pages
+ * around that part and only with the rights the sender asked for, and could
+ * give. A read only window cannot be mapped writable, and so cannot be made
+ * writable with mprotect later either.
  *
  * A window of a window refers to the memfd directly, so forwarding one
  * from process to process never builds a chain.
@@ -99,6 +101,11 @@ int ipcbus_shm_resolve(file*fo,uint64_t offset,uint64_t size,bool writable,file*
 		 * once, its object sealed for good.
 		 */
 		if(shmem_get_seals(fo,&seals)||!(seals&SHMEM_SEAL_SHRINK))return EPERM;
+		if(file_get_size(fo,&object))return EBADF;
+		*backing=fo;
+		limit=object;
+	}else if(fo->ops&&fo->ops->shm_backing){
+		if(!fo->ops->map||!fo->ops->get_size)return EBADF;
 		if(file_get_size(fo,&object))return EBADF;
 		*backing=fo;
 		limit=object;
