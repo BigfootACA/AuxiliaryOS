@@ -170,10 +170,33 @@ static int ramoops_putc(device*dev,bool nonblock,uint8_t c){
 	return 1;
 }
 
+int ramoops_resolve_region(device*dev,uint64_t*physical,uint64_t*total){
+	of_phandle_args region;
+	fdt tree;
+	int node,r;
+	if(!dev||!physical||!total)return EINVAL;
+	tree=of_node_get_fdt(&dev->of);
+	node=dev->of.node;
+	if(of_is_compatible(&dev->of,"qcom,ramoops")){
+		if((r=of_parse_phandle_with_fixed_args(&dev->of,"memory-region",0,0,&region)))return r;
+		tree=of_node_get_fdt(&region.node);
+		node=region.node.node;
+	}
+	if(tree&&fdt_parent_offset(tree,node)==fdt_path_offset(tree,"/reserved-memory")){
+		if(!fdt_get_reserved_reg(tree,node,0,physical,total)){
+			if(fdt_get_reserved_alloc(tree,node,0,NULL,NULL,NULL,NULL))return EPROBE_DEFER;
+			return ENODEV;
+		}
+		if(fdt_get_reserved_reg(tree,node,1,NULL,NULL))return EINVAL;
+		return 0;
+	}
+	if((r=of_address_to_resource(&dev->of,0,physical,total)))return r;
+	return of_get_reg(&dev->of,1,NULL,NULL)?ERANGE:0;
+}
+
 static int ramoops_probe(device*dev){
 	struct ramoops_port*port;
 	struct ramoops_mapping mapping;
-	of_phandle_args region;
 	uint64_t physical,total;
 	uintn_t aligned;
 	size_t memory_offset,mapping_size,span,offset=0,zone_size=0;
@@ -182,14 +205,7 @@ static int ramoops_probe(device*dev){
 	bool downstream;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
 	downstream=of_is_compatible(&dev->of,"qcom,ramoops");
-	if(downstream){
-		if((r=of_parse_phandle_with_fixed_args(&dev->of,"memory-region",0,0,&region))!=0)return r;
-		if(!fdt_get_reserved_reg(of_node_get_fdt(&region.node),region.node.node,0,&physical,&total))return ENODEV;
-		if(fdt_get_reserved_reg(of_node_get_fdt(&region.node),region.node.node,1,NULL,NULL))return EINVAL;
-	}else{
-		if(unlikely(of_address_to_resource(&dev->of,0,&physical,&total)!=0||!total))return ENODEV;
-		if(of_get_reg(&dev->of,1,NULL,NULL))return ERANGE;
-	}
+	CHKRET(ramoops_resolve_region(dev,&physical,&total));
 	if(unlikely(physical>UINTN_MAX||total>SIZE_MAX||total<PAGE_SIZE))return ERANGE;
 	CHKRET(ramoops_console_layout(dev,(size_t)total,&offset,&zone_size));
 	port->mem_type=downstream?2U:fdt_getprop(of_node_get_fdt(&dev->of),dev->of.node,"unbuffered",NULL)?1U:0U;

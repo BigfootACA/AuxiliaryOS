@@ -30,6 +30,7 @@ struct ramoops_params{
 extern int ramoops_parse_number(const char*text,uint64_t*value);
 extern int ramoops_params_build(const struct ramoops_params*params,void*tree,size_t size);
 extern int ramoops_console_layout(struct device*dev,size_t total,size_t*offset,size_t*zone_size);
+extern int ramoops_resolve_region(struct device*dev,uint64_t*physical,uint64_t*total);
 extern void ramoops_buffer_write(struct ramoops_buffer*buffer,size_t capacity,const char*text,size_t length);
 
 static inline int ramoops_mapping_for_type(uint32_t mem_type,struct ramoops_mapping*out){

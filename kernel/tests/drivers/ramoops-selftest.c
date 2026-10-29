@@ -13,6 +13,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/fdt.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/memory.h>
@@ -89,6 +90,48 @@ static void ramoops_linux_reader_test(void){
 		"Linux recovers the most recent bytes after the real writer wraps");
 }
 
+static void ramoops_resource_test(void){
+	uint64_t storage[256],physical,total;
+	fdt tree=storage;
+	fdt64_t range[]={cpu_to_fdt64(0x48000000),cpu_to_fdt64(0x400000)};
+	device direct={0},consumer={0};
+	struct ramoops_params params={
+		.mem_address=0x48000000,.mem_size=0x400000,.pmsg_size=0x200000,
+	};
+	int node;
+	if(!check(!ramoops_params_build(&params,storage,sizeof(storage)),
+		"build a pmsg-only reservation resource fixture"))return;
+	direct.of.fdt=&tree;
+	direct.of.node=fdt_path_offset(tree,"/reserved-memory/ramoops");
+	check(!ramoops_resolve_region(&direct,&physical,&total)&&
+	      physical==0x48000000&&total==0x400000,
+		"resolve a statically placed upstream ramoops node");
+	node=direct.of.node;
+	if(!check(!fdt_delprop(tree,node,"reg")&&
+	          !fdt_setprop_u64(tree,node,"size",0x200000)&&
+	          !fdt_setprop(tree,node,"alloc-ranges",range,sizeof(range))&&
+	          !fdt_setprop_u32(tree,node,"phandle",1),
+		"replace reg with a flexible reservation request"))return;
+	if((node=fdt_add_subnode(tree,0,"persistent-console"))<0)return;
+	if(fdt_setprop_string(tree,node,"compatible","qcom,ramoops")||
+	   fdt_setprop_u32(tree,node,"memory-region",1))return;
+	consumer.of.fdt=&tree;
+	consumer.of.node=node;
+	direct.of.node=fdt_path_offset(tree,"/reserved-memory/ramoops");
+	check(ramoops_resolve_region(&direct,&physical,&total)==EPROBE_DEFER&&
+	      ramoops_resolve_region(&consumer,&physical,&total)==EPROBE_DEFER,
+		"both bindings defer until dynamic reserved memory has a placement");
+	check(fdt_set_reserved_alloc(tree,direct.of.node,0x48200000,0x200000),
+		"allocate the ramoops reservation without editing the DT");
+	check(!ramoops_resolve_region(&direct,&physical,&total)&&
+	      physical==0x48200000&&total==0x200000,
+		"the upstream binding uses the allocator's physical placement");
+	check(!ramoops_resolve_region(&consumer,&physical,&total)&&
+	      physical==0x48200000&&total==0x200000,
+		"the downstream memory-region binding shares the same placement");
+	fdt_clear_reserved_allocs(tree);
+}
+
 static void ramoops_early_reservation_test(void){
 	char text[64];
 	uint64_t base,size;
@@ -161,6 +204,7 @@ static int ramoops_selftest(void){
 	passed=failed=0;
 	ramoops_layout_test();
 	ramoops_linux_reader_test();
+	ramoops_resource_test();
 	ramoops_early_reservation_test();
 	check(ramoops_mapping_for_type(3,&mapping)==EINVAL,"invalid mem-type is rejected");
 	if(!(page=alloc_page()))return ENOMEM;
