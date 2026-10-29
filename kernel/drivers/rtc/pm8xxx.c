@@ -559,15 +559,10 @@ fail:
 
 static int pm8xxx_remove(device*dev){
 	pm8xxx_rtc*rtc;
-	int r=0,flush;
 	if(unlikely(!dev||!(rtc=dev->data)))return EINVAL;
-	if((r=mutex_lock(&rtc->op_lock))==0){
-		flush=pm8xxx_flush_offset(rtc);
-		mutex_unlock(&rtc->op_lock);
-		if(flush)r=flush;
-	}
+	/* Only the shutdown path persists a deferred offset. */
 	pm8xxx_cleanup(rtc);
-	return r;
+	return 0;
 }
 
 static of_match pm8xxx_matches[]={
