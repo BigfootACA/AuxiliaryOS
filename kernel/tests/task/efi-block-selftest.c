@@ -133,7 +133,7 @@ static void partition_identity_test(efi_block_fixture*fixture,efi_domain*domain)
 	size_t length=0;
 	uintn_t handle=0;
 	uintn_t info_interface=0;
-	efi_partition_info_protocol*info;
+	efi_partition_info_protocol info;
 	harddrive_device_path*harddrive=NULL;
 	if(!efi_block_test_check(
 		efi_provider_device(domain,EFI_PROVIDER_DEVICE_BLOCK,partition->registry_id,&handle,&path,&length)==EFI_SUCCESS,
@@ -156,16 +156,15 @@ static void partition_identity_test(efi_block_fixture*fixture,efi_domain*domain)
 		"retain MBR partition number, geometry and disk signature in DevicePath"
 	);
 	free(path);
-	info=NULL;
 	efi_block_test_check(
 		!efi_protocol_lookup(domain,handle,&gEfiPartitionInfoProtocolGuid,&info_interface)&&info_interface,
 		"publish EFI PartitionInfo for the MBR partition"
 	);
-	info=(void*)info_interface;
 	efi_block_test_check(
-		info&&info->revision==EFI_PARTITION_INFO_PROTOCOL_REVISION&&
-		info->type==EFI_PARTITION_MBR&&info->system&&
-		!memcmp(&info->info.mbr,partition->partition.mbr_entry,sizeof(info->info.mbr)),
+		info_interface&&!mm_copy_from_user(domain->mm,&info,info_interface,sizeof(info))&&
+		info.revision==EFI_PARTITION_INFO_PROTOCOL_REVISION&&
+		info.type==EFI_PARTITION_MBR&&info.system&&
+		!memcmp(&info.info.mbr,partition->partition.mbr_entry,sizeof(info.info.mbr)),
 		"preserve the real MBR entry and ESP marker in EFI PartitionInfo"
 	);
 }
@@ -178,7 +177,7 @@ static __attribute__((noinline)) void gpt_partition_identity_test(
 	size_t length=0;
 	uintn_t handle=0,info_interface=0;
 	harddrive_device_path*harddrive=NULL;
-	efi_partition_info_protocol*info;
+	efi_partition_info_protocol info;
 	if(!efi_block_test_check(
 		efi_provider_device(domain,EFI_PROVIDER_DEVICE_BLOCK,partition->registry_id,&handle,&path,&length)==EFI_SUCCESS,
 		"publish the GPT partition for firmware identity checks"
@@ -199,16 +198,15 @@ static __attribute__((noinline)) void gpt_partition_identity_test(
 		"preserve GPT partition geometry and unique GUID in DevicePath"
 	);
 	free(path);
-	info=NULL;
 	efi_block_test_check(
 		!efi_protocol_lookup(domain,handle,&gEfiPartitionInfoProtocolGuid,&info_interface)&&info_interface,
 		"publish EFI PartitionInfo for the GPT partition"
 	);
-	info=(void*)info_interface;
 	efi_block_test_check(
-		info&&info->revision==EFI_PARTITION_INFO_PROTOCOL_REVISION&&
-		info->type==EFI_PARTITION_GPT&&info->system&&
-		!memcmp(&info->info.gpt,partition->partition.gpt_entry,sizeof(info->info.gpt)),
+		info_interface&&!mm_copy_from_user(domain->mm,&info,info_interface,sizeof(info))&&
+		info.revision==EFI_PARTITION_INFO_PROTOCOL_REVISION&&
+		info.type==EFI_PARTITION_GPT&&info.system&&
+		!memcmp(&info.info.gpt,partition->partition.gpt_entry,sizeof(info.info.gpt)),
 		"preserve the real GPT entry and ESP marker in EFI PartitionInfo"
 	);
 }
