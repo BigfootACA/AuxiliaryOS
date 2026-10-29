@@ -401,6 +401,13 @@ static int test_key(void){
 			"deliver the gen3 power-key press IRQ");
 		check(!wait_key(gen3_input,KEY_POWER,1),
 			"report a gen3 power-key press");
+		if(fill8(0x1310,0))goto out;
+		for(unsigned retry=0;retry<100;retry++){
+			if(irq_dispatch_domain(root,0x43,0))break;
+			task_msleep(10);
+		}
+		check(!wait_key(gen3_input,KEY_POWER,0),
+			"report a gen3 power-key release");
 	}
 	qcom_pmic_fixture_clear_events(fixture);
 	pm8941_pwrkey_reboot_notify(&(kern_reboot_notify_data){
