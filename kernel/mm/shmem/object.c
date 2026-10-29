@@ -106,7 +106,11 @@ static int shmem_close(file*fo){
 	shmem_object*object=shmem_file_object(fo);
 	if(!object)return 0;
 	fo->private=NULL;
-	if(object->uncached)vfree(object->uncached);
+	if(object->uncached){
+		for(size_t i=0;i<object->page_slots;i++)if(object->pages[i])
+			cache_inv_data(page_to_virt(object->pages[i]),PAGE_SIZE);
+		vfree(object->uncached);
+	}
 	spinlock_lock(&object->lock);
 	shmem_drop_tail(object,0);
 	spinlock_unlock(&object->lock);
@@ -313,6 +317,7 @@ void shmem_allow_sealing(file*fo){
 
 struct shmem_kmapping{
 	void*base;
+	file*backing;
 	size_t npages;
 	// one reference each, the mapping's own
 	page*pages[];
@@ -321,6 +326,7 @@ struct shmem_kmapping{
 static void shmem_kmapping_drop(shmem_kmapping*m,size_t held){
 	for(size_t i=0;i<held;i++)
 		if(page_ref_dec(m->pages[i])==0)free_page(m->pages[i]);
+	file_unref(m->backing);
 	free(m);
 }
 
@@ -339,6 +345,8 @@ int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping*
 	n=round_up((size_t)offset+size,PAGE_SIZE)/PAGE_SIZE-first;
 	if(unlikely(!(m=malloc(sizeof(*m)+n*sizeof(page*)))))RET(ENOMEM);
 	m->npages=n;
+	file_ref(fo);
+	m->backing=fo;
 	// a page at a time, so a large buffer does not keep the lock from faults for long
 	for(i=0;i<n&&!r;i++){
 		page*p=NULL;

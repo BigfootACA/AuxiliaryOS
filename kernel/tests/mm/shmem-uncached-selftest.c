@@ -56,7 +56,7 @@ static void backing_lifetime(void){
 		entry=mmu_lookup_map(linear,&after);
 		stable=stable&&entry&&after==level&&entry->value==descriptor;
 		file_unref(memory);
-		for(size_t i=0;i<count&&valid;i++)valid=page_ref_read(pages[i])==1;
+		for(size_t i=0;i<count&&valid;i++)valid=page_ref_read(pages[i])==2;
 		if(valid)((uint8_t*)data)[size-1]=0xa5;
 		shmem_kunmap(mapping);
 		for(size_t i=0;i<count&&valid;i++)released=released&&page_ref_read(pages[i])==0;
@@ -68,6 +68,36 @@ static void backing_lifetime(void){
 	log_info("uncached lifetime: free pages %"FMT_S" -> %"FMT_S,before,mm_page_free_count());
 	if(block)free_pages(block,10);
 	free(pages);
+}
+
+static void retained_alias(void){
+	file*memory=NULL;
+	shmem_kmapping*mapping=NULL;
+	void*data=NULL;
+	page*p=NULL;
+	bool pinned=false;
+	bool valid=!shmem_file_create_uncached("dma-retained",PAGE_SIZE,FILE_READ|FILE_WRITE,&memory)&&
+		!shmem_kmap(memory,0,PAGE_SIZE,true,&mapping,&data);
+	if(valid){
+		p=phys_to_page(mm_virt_to_phys((uintn_t)data));
+		pinned=p&&page_ref_inc(p)>0;
+		valid=pinned;
+	}
+	if(valid){
+		((volatile uint8_t*)data)[17]=0x39;
+		(void)((volatile uint8_t*)page_to_virt(p))[17];
+		((volatile uint8_t*)data)[17]=0xb7;
+		file_unref(memory);memory=NULL;
+		check(page_ref_read(p)==3&&uncached(NULL,(uintn_t)data),
+			"a delayed NC kernel view keeps the fixed backing and object pages alive");
+		shmem_kunmap(mapping);mapping=NULL;
+		check(page_ref_read(p)==1&&((volatile uint8_t*)page_to_virt(p))[17]==0xb7,
+			"last NC view retires cached aliases even while a DMA pin retains the page");
+		check(p->flags&PAGE_FLAG_UNCACHED,"retained DMA pages still require final-free cache retirement");
+	}else check(false,"create an independently retained NC page and kernel view");
+	shmem_kunmap(mapping);
+	file_unref(memory);
+	if(pinned&&page_ref_dec(p)==0)free_page(p);
 }
 
 static void executable_reuse(void){
@@ -194,6 +224,7 @@ out:
 	shmem_kunmap(mapping);
 	file_unref(forward),file_unref(view),file_unref(memory);
 	if(!failed)backing_lifetime();
+	if(!failed)retained_alias();
 	if(!failed)executable_reuse();
 	log_info("Uncached SHM self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
