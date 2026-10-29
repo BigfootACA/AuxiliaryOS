@@ -2,7 +2,7 @@
 import struct
 import unittest
 import uuid
-from native_state import collect_current_thread, collect_native_state, NativeStateError
+from native_state import collect_current_thread, collect_native_bugcheck, collect_native_state, NativeStateError
 
 
 class NativeStateTest(unittest.TestCase):
@@ -63,6 +63,20 @@ class NativeStateTest(unittest.TestCase):
                 with self.assertRaisesRegex(NativeStateError, 'unsupported NT CodeView identity.*age.*private fields were not read'):
                     collect_native_state(self.read, self.base + 0x203000)
                 self.memory[self.base][offset] = original
+
+    def test_early_bugcheck_survives_an_uninitialized_process_list(self):
+        del self.memory[self.base + 0xc16820]
+        values = (0x50, 0xffff800040001000, 0, self.base + 0x1000, 2)
+        self.memory[self.base + 0xc2e520] = bytearray(struct.pack('<QQQQQ', *values))
+        state = collect_native_bugcheck(self.read, self.base + 0x203000)
+        self.assertEqual(state['bugcheck'], [hex(value) for value in values])
+        with self.assertRaises(OSError):
+            collect_native_state(self.read, self.base + 0x203000)
+
+    def test_bugcheck_requires_the_exact_image_identity(self):
+        self.memory[self.base][0x5004] ^= 1
+        with self.assertRaisesRegex(NativeStateError, 'unsupported NT CodeView identity'):
+            collect_native_bugcheck(self.read, self.base + 0x203000)
 
     def test_absent_image_is_distinct_from_an_unsupported_identity(self):
         self.memory[self.base][:2] = b'XX'

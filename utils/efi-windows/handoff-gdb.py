@@ -9,7 +9,7 @@ import sys
 import gdb
 
 sys.path.insert(0, str(Path(globals().get('__file__', 'utils/efi-windows/handoff-gdb.py')).resolve().parent))
-from native_state import collect_current_thread, collect_native_state, NativeStateError
+from native_state import collect_current_thread, collect_native_bugcheck, collect_native_state, NativeStateError
 from native_threads import collect_process_threads
 from native_memory import lower_memory, stage1_memory, NativeMemoryError, PhysicalRamReader
 from stopped_context import read_stopped_context
@@ -243,7 +243,11 @@ def windows_state(cpus):
         for thread in gdb.selected_inferior().threads():
             thread.switch()
             try:
-                state = collect_native_state(read, word('VBAR_EL1'))
+                crash = collect_native_bugcheck(read, word('VBAR_EL1'))
+                try:
+                    state = collect_native_state(read, word('VBAR_EL1'))
+                except (OSError, NativeStateError) as error:
+                    return {**crash, 'process_error': str(error), 'observed_thread': thread.num}
                 state['observed_thread'] = thread.num
                 state['process_threads'] = collect_process_threads(read, state)
                 physical = None
@@ -348,6 +352,12 @@ def capture(label, image=None):
     if label == 'native':
         data['windows_state'] = windows_state(data['cpus'])
         data['native_memory'] = native_lower_memory(data['cpus'])
+        if os.environ.get('EFI_WINDOWS_DUMP_NATIVE') == '1':
+            dump = directory / 'native-memory.elf'
+            if dump.exists():
+                raise RuntimeError('refusing to overwrite the native memory dump')
+            gdb.execute(f'monitor dump-guest-memory "{dump}"', to_string=True)
+            data['memory_dump'] = dump.name
     if image is not None:
         data['domain'] = int(image['domain']['id'])
         data['logical_cpu'] = str(image['arm64_cpu'])
@@ -392,6 +402,37 @@ class Preparation(gdb.Breakpoint):
             'el2': {field.name: int(handoff['el2'][field.name]) for field in handoff['el2'].type.fields()},
         })
         self.continuation = Continuation(int(target['pc']))
+        return False
+
+
+class RetainedSnapshot(gdb.Breakpoint):
+    def stop(self):
+        binding = gdb.Value(word('x0')).cast(gdb.lookup_type('efi_retained_binding').pointer()).dereference()
+        domain = binding['domain'].dereference()
+        state = binding['runtime']['state'].dereference()
+
+        def descriptors(values, count):
+            return [{
+                'type': int(values[i]['type']),
+                'physical': hex(int(values[i]['physical_start']['uintn'])),
+                'virtual': hex(int(values[i]['virtual_start']['uintn'])),
+                'pages': int(values[i]['pages']), 'attributes': hex(int(values[i]['attribute'])),
+            } for i in range(count)]
+
+        save('retained-before-ebs.json', {
+            'domain': int(domain['id']),
+            'state': hex(int(state.address) - ARM64_DIRECT_MAP_BASE),
+            'state_bytes': state.type.sizeof,
+            'state_offsets': {field.name: field.bitpos // 8 for field in state.type.fields()},
+            'descriptor_bytes': gdb.lookup_type('efi_memory_descriptor').sizeof,
+            'fields': {name: int(state[name]) for name in (
+                'phase', 'code', 'code_bytes', 'wrappers', 'runtime', 'system', 'stubs',
+                'memory_count', 'event_count', 'fixup_count',
+            )},
+            'runtime_map': descriptors(state['memory'], int(state['memory_count'])),
+            'memory_map': descriptors(domain['map_cache'], int(domain['map_cache_count'])),
+        })
+        self.enabled = False
         return False
 
 
@@ -605,6 +646,10 @@ else:
     preparation = Preparation('*kexec_arm64_enter', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
     abort = Abort('*efi_execution_abort', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
     panic = Panic(f'*{address("panic"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+    if os.environ.get('EFI_WINDOWS_RETAINED_OBSERVE') == '1':
+        retained_snapshot = RetainedSnapshot(
+            f'*{address("efi_execution_retained_activate"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True,
+        )
     if os.environ.get('EFI_WINDOWS_STACK_FUNCTION'):
         function_marker = FunctionMarker(f'*{address("efi_el1_run"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
     if os.environ.get('EFI_WINDOWS_MAP_OBSERVE') == '1':

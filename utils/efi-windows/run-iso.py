@@ -90,7 +90,7 @@ def run():
             'native-gdb.log', env=dict(environment, EFI_WINDOWS_CAPTURE_ONLY='1'),
         )
         try:
-            capture.wait(timeout=20)
+            capture.wait(timeout=120 if environment.get('EFI_WINDOWS_DUMP_NATIVE') == '1' else 20)
         finally:
             stop(capture)
 

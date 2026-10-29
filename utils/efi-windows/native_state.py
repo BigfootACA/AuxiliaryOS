@@ -166,7 +166,7 @@ def collect_current_thread(read, state, tpidr, expected_teb=None, observed=None)
     return {'pcr': hex(pcr), 'thread': hex(thread), 'process': dict(identity), 'teb': hex(teb)}
 
 
-def collect_native_state(read, vbar):
+def native_image(read, vbar):
     if not kernel_pointer(vbar):
         raise NativeStateError('VBAR is not a canonical aligned kernel address')
     anchor = vbar & -IMAGE_ALIGNMENT
@@ -190,6 +190,18 @@ def collect_native_state(read, vbar):
         raise NativeStateError('no mapped NT CodeView identity within the bounded VBAR window')
     if max(layout.active_head_rva + 16, layout.bugcheck_rva + 40) > image['size']:
         raise NativeStateError('symbol layout exceeds the validated image')
+    return image, layout
+
+
+def collect_native_bugcheck(read, vbar):
+    image, layout = native_image(read, vbar)
+    bugcheck = struct.unpack('<QQQQQ', exact(read, image['base'] + layout.bugcheck_rva, 40))
+    return {'image': {**image, 'base': hex(image['base'])},
+            'bugcheck': [hex(value) for value in bugcheck]}
+
+
+def collect_native_state(read, vbar):
+    image, layout = native_image(read, vbar)
     head = image['base'] + layout.active_head_rva
     node = u64(read, head)
     previous = head
