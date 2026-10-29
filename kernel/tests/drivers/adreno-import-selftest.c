@@ -393,6 +393,153 @@ out:
 	return 0;
 }
 
+typedef struct batch_race{
+	adreno_gfx_imports imports;
+	adreno_gfx_mapping*mapping;
+	mutex lock;
+	completion entered,signal,start;
+	gfx2d_queue*queue;
+	gfx2d_op op;
+	uint64_t point;
+	uint32_t fence,retired;
+	unsigned maps,closes;
+	bool delay;
+}batch_race;
+
+static int race_map(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
+	batch_race*race=engine->private_data;
+	adreno_gfx_mapping*mapping=NULL;
+	mutex_lock_uninterruptible(&race->lock);
+	int error=adreno_gfx_import_map(&race->imports,bo,write,0x40000000U,0x40ffffffU,&mapping);
+	if(!error)race->mapping=mapping,race->maps++;
+	mutex_unlock(&race->lock);
+	*out=mapping;
+	return error;
+}
+
+static void race_unmap(gfx2d_engine*engine,gfx_bo*bo,bool write,void*private){
+	batch_race*race=engine->private_data;
+	(void)bo,(void)write;
+	mutex_lock_uninterruptible(&race->lock);
+	race->closes++;
+	adreno_gfx_import_close(&race->imports,private);
+	(void)adreno_gfx_import_reap(&race->imports,race->retired);
+	race->mapping=NULL;
+	mutex_unlock(&race->lock);
+}
+
+static int race_batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
+	batch_race*race=engine->private_data;
+	if(count!=1)return EINVAL;
+	mutex_lock_uninterruptible(&race->lock);
+	adreno_gfx_import_use(ops[0].dst,++race->fence);
+	mutex_unlock(&race->lock);
+	if(race->delay){
+		complete(&race->entered);
+		(void)wait_for_completion(&race->signal);
+	}
+	*(uint8_t*)ops[0].op->dst->cpu=0x6d;
+	mutex_lock_uninterruptible(&race->lock);
+	race->retired=race->fence;
+	mutex_unlock(&race->lock);
+	return 0;
+}
+
+static const gfx2d_ops race_ops={
+	.persistent_maps=true,.map=race_map,.unmap=race_unmap,.batch=race_batch,
+};
+
+static int race_submit(void*argument){
+	batch_race*race=argument;
+	(void)wait_for_completion(&race->start);
+	int error=gfx2d_submit(race->queue,&race->op,1,NULL,0,&race->point);
+	gfx_bo_put(race->op.dst);
+	return error;
+}
+
+static int race_close(void*argument){
+	batch_race*race=argument;
+	(void)wait_for_completion(&race->start);
+	gfx_bo_put(race->op.dst);
+	return 0;
+}
+
+static int batch_close_race(import_model*m){
+	for(unsigned iteration=0;iteration<33;iteration++){
+		bool concurrent=iteration!=0;
+		batch_race race={.imports={.dev=&m->consumer}};
+		gfx2d_engine engine={.name="adreno-batch-race",.ops=&race_ops,
+			.caps=GFX2D_CAP(GFX2D_FILL),.formats=GFX2D_FORMAT(FORMAT_RGBA8888),.private_data=&race};
+		gfx_bo*bo=NULL;
+		page*pinned=NULL;
+		task*submitter=NULL,*closer=NULL;
+		int result=0,error=gfx_bo_create(16,16,64,FORMAT_RGBA8888,&bo);
+		mutex_init(&race.lock,"batch-race");
+		completion_init(&race.entered,"batch-entered");
+		completion_init(&race.signal,"batch-signal");
+		completion_init(&race.start,"batch-start");
+		if(!error&&!(race.queue=gfx2d_queue_create()))error=ENOMEM;
+		if(!error)error=gfx2d_engine_register(&engine);
+		if(error)goto out;
+		race.op=(gfx2d_op){.dst=bo,.cmd={.op=GFX2D_FILL,.to={0,0,16,16}}};
+		pinned=bo->pages[0];
+		if(page_ref_inc(pinned)<=0){pinned=NULL;error=EFAULT;goto out;}
+		error=gfx2d_submit(race.queue,&race.op,1,NULL,0,&race.point);
+		if(!error)error=gfx2d_wait(race.queue,race.point,2000);
+		if(error)goto out;
+		uint64_t iova=race.mapping->iova,physical=page_to_phys(pinned);
+		unsigned unmaps=m->unmaps;
+		race.delay=true;
+		if(concurrent){
+			submitter=task_create_kernel_ex("batch-submit",race_submit,&race,TASK_PRIORITY_DEFAULT,false);
+			closer=task_create_kernel_ex("batch-close",race_close,&race,TASK_PRIORITY_DEFAULT,false);
+			if(!submitter||!closer){
+				if(submitter)task_free(submitter);
+				if(closer)task_free(closer);
+				submitter=closer=NULL;error=ENOMEM;goto out;
+			}
+			/* Each racing caller owns a reference until submit has copied it. */
+			gfx_bo_get(bo);
+			if(task_start(submitter)){task_free(submitter);task_free(closer);submitter=closer=NULL;
+				gfx_bo_put(bo);error=EIO;goto out;}
+			if(task_start(closer)){task_free(closer);closer=NULL;complete_all(&race.start);
+				error=EIO;goto out;}
+			bo=NULL;
+			complete_all(&race.start);
+			(void)task_join(submitter,&result);submitter=NULL;
+			(void)task_join(closer,NULL);closer=NULL;
+			if(result){error=result;goto out;}
+		}else{
+			error=gfx2d_submit(race.queue,&race.op,1,NULL,0,&race.point);
+			if(error)goto out;
+		}
+		error=wait_for_completion_timeout(&race.entered,2000);
+		if(error)goto out;
+		gfx_bo_put(bo);bo=NULL;
+		if(race.maps!=1||race.closes||!engine.mappings||race.mapping->fence!=2||
+			page_ref_read(pinned)!=4||m->unmaps!=unmaps||
+			iommu_iova_to_phys_device(&m->consumer,iova)!=physical){error=EIO;goto out;}
+		complete_all(&race.signal);
+		error=gfx2d_wait(race.queue,race.point,2000);
+		if(!error&&(race.closes!=1||engine.mappings||race.imports.retired||m->unmaps!=unmaps+1||
+			page_ref_read(pinned)!=1||*(uint8_t*)page_to_virt(pinned)!=0x6d||
+			iommu_iova_to_phys_device(&m->consumer,iova)!=UINT64_MAX))error=EIO;
+out:
+		complete_all(&race.start);
+		complete_all(&race.signal);
+		if(submitter)(void)task_join(submitter,NULL);
+		if(closer)(void)task_join(closer,NULL);
+		gfx2d_queue_destroy(race.queue);
+		gfx_bo_put(bo);
+		gfx2d_engine_unregister(&engine);
+		(void)adreno_gfx_import_reap(&race.imports,UINT32_MAX);
+		if(pinned&&page_ref_dec(pinned)==0)free_page(pinned);
+		if(error)return error;
+	}
+	log_info("Adreno batch submit versus BO close: queued-only and 32 concurrent closes retain fence mapping once");
+	return 0;
+}
+
 static int adreno_import_selftest(void){
 	/* Driver tombstones retain the tree and callback context. */
 	import_model*m=zalloc(sizeof(*m));
@@ -405,6 +552,7 @@ static int adreno_import_selftest(void){
 		if(!error)error=retirement_stress(m);
 		if(!error)error=asynchronous_retirement(m);
 		if(!error)error=dma_storage_retirement(m);
+		if(!error)error=batch_close_race(m);
 		cleanup=iommu_detach_device(&m->consumer);
 		if(!error)error=cleanup;
 	}
