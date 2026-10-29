@@ -131,6 +131,27 @@ void display_clients_schedule(display_device*display){
 	spinlock_unlock_irqrestore(&display_client_lock,flags);
 }
 
+void display_notify(device*dev,uint32_t event){
+	display_client*client,*next;
+	uintn_t flags;
+	if(unlikely(!dev||!event))return;
+	flags=spinlock_lock_irqsave(&display_client_lock);
+	client=display_clients;
+	if(client)client->active++;
+	spinlock_unlock_irqrestore(&display_client_lock,flags);
+	while(client){
+		flags=spinlock_lock_irqsave(&display_client_lock);
+		next=client->next;
+		if(next)next->active++;
+		spinlock_unlock_irqrestore(&display_client_lock,flags);
+		if(client->notify)client->notify(dev,event);
+		flags=spinlock_lock_irqsave(&display_client_lock);
+		client->active--;
+		spinlock_unlock_irqrestore(&display_client_lock,flags);
+		client=next;
+	}
+}
+
 static void display_clients_work(work_struct*work){
 	display_device*display=container_of(work,display_device,client_work);
 	display_client_pending*item;
@@ -252,10 +273,11 @@ static void display_clients_notify(display_device*display){
 	display_clients_schedule(display);
 }
 
-static void display_screen_flushed(screen*scr){
+static void display_screen_flushed(screen*scr,int result){
 	display_device*display;
-	if(unlikely(!scr))return;
+	if(unlikely(!scr)||result)return;
 	if(!(display=display_from_device(scr->owner)))return;
+	display_notify(display->dev,DISPLAY_NOTIFY_COMMIT_DONE);
 	display_clients_schedule(display);
 }
 

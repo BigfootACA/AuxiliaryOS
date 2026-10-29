@@ -356,6 +356,7 @@ extern const display_plane_ops dpu_plane_ops;
 extern const display_crtc_ops dpu_crtc_ops;
 extern const display_crtc_handoff_ops dpu_crtc_handoff_ops;
 extern bool dpu_firmware_route_valid(qcom_dpu_pipe *pipe);
+extern int dpu_complete_firmware(qcom_dpu_pipe *pipe);
 extern int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
 			    qcom_dpu_handoff_saved *saved);
 extern int dpu_handoff_unbind(qcom_dpu_pipe *pipe, const qcom_dpu_handoff_saved *saved);

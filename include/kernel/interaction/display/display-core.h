@@ -157,9 +157,13 @@ struct display_driver{
 #endif
 
 #if defined(HAVE_device)&&defined(HAVE_bool)
+#define DISPLAY_NOTIFY_COMMIT_DONE          0x1U
+#define DISPLAY_NOTIFY_FIRMWARE_RETIRED     0x2U
 struct display_client{
 	int(*added)(device*dev);
 	int(*removed)(device*dev);
+	/* A completed output commit or firmware handoff retirement. */
+	void(*notify)(device*dev,uint32_t event);
 	display_client*next;
 	display_client*previous;
 	struct display_client_pending*pending;
@@ -312,6 +316,7 @@ extern int display_layer_refresh_owned_area(
 extern int display_client_register(display_client*client);
 /* EBUSY while added() or removed() is running on this client. */
 extern int display_client_unregister(display_client*client);
+extern void display_notify(device*dev,uint32_t event);
 #endif
 extern int display_software_compose(
 	screen*output,const display_layer_view*layers,

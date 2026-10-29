@@ -291,6 +291,7 @@ static int mdss_retire_firmware(qcom_mdss *mdss, clk *const *owned, unsigned int
 				mdss->clock_enabled[i] = false;
 			}
 	__atomic_store_n(&mdss->firmware_scanout, 0, __ATOMIC_RELEASE);
+	display_notify(mdss->dev, DISPLAY_NOTIFY_FIRMWARE_RETIRED);
 	dev_info(mdss->dev, "took over the firmware's scanout");
 	return 0;
 }

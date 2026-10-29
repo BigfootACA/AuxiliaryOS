@@ -20,7 +20,7 @@ typedef struct screen screen;
 typedef struct screen_info screen_info;
 typedef int(*screen_flush_fn)(screen*scr,const area*dirty);
 typedef void(*screen_release_fn)(screen*scr);
-typedef void(*screen_flush_complete_fn)(screen*scr);
+typedef void(*screen_flush_complete_fn)(screen*scr,int result);
 
 struct screen_info{
 	size_t buffer_size;

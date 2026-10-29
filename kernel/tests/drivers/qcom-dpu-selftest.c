@@ -601,6 +601,28 @@ static int qcom_dpu_command_selftest(void)
 			   "DSC merge validates the second firmware encoder", &passed, &failed);
 	dpu_write(dpu, 0x80410, 720U << 16);
 	dpu_crtc_ops.atomic_disable(&pipe->crtc);
+	{
+		qcom_dpu_pipe *saved_peer = pipe->split_peer;
+		bool saved_adopted = pipe->firmware_adopted;
+		bool saved_completed = pipe->firmware_completed;
+		bool saved_pending = pipe->frame_pending;
+		unsigned int saved_slot = pipe->active_slot;
+
+		pipe->split_peer = NULL;
+		pipe->firmware_adopted = false;
+		pipe->firmware_completed = true;
+		pipe->frame_pending = false;
+		pipe->active_slot = 1;
+		dpu_selftest_check(
+			dpu_complete_firmware(pipe) == 0,
+			"a completed handoff accepts frames while retirement is queued",
+			&passed, &failed);
+		pipe->split_peer = saved_peer;
+		pipe->firmware_adopted = saved_adopted;
+		pipe->firmware_completed = saved_completed;
+		pipe->frame_pending = saved_pending;
+		pipe->active_slot = saved_slot;
+	}
 	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_DSC_MODE) == 0 &&
 				   dpu_read(dpu, 0x70800 + PP_DSC_MODE) == 0,
 			   "disable both DSC pingpong routes", &passed,

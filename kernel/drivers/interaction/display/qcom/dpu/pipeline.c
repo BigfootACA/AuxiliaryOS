@@ -341,12 +341,14 @@ static bool dpu_native_source_valid(qcom_dpu_pipe *pipe)
 	return true;
 }
 
-static int dpu_complete_firmware(qcom_dpu_pipe *pipe)
+int dpu_complete_firmware(qcom_dpu_pipe *pipe)
 {
 	qcom_dpu *dpu = pipe->dpu;
 	uint32_t completed = 0;
 	int r;
 
+	if (!pipe->firmware_adopted && pipe->firmware_completed)
+		return 0;
 	if ((!pipe->firmware_adopted && (!pipe->firmware_completed ||
 	     !qcom_mdss_firmware_owned(dpu->mdss))) || pipe->frame_pending || !pipe->active_slot)
 		return 0;
