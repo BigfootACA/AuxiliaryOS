@@ -88,6 +88,43 @@ static int wireless_receive(net_device*dev,uint16_t protocol,const void*data,siz
 	return 0;
 }
 
+static int protected_receive_test(struct ieee80211_hw*hw,struct wireless_rx_test*rx){
+	struct ieee80211_local*l=hw_to_local(hw);
+	struct key_params params={.cipher=WLAN_CIPHER_SUITE_CCMP,.key=l->keys[0].conf.key,.key_len=16};
+	struct sk_buff*skb=NULL,*replay=NULL;
+	int result=EIO;
+	bool pairwise=l->keys[0].offloaded;
+	if(mac80211_config_ops.add_key(hw->wiphy,&l->wdev,2,false,&params))return EIO;
+	l->keys[0].offloaded=l->keys[3].offloaded=true;
+	for(unsigned i=0;i<4;i++){
+		bool multicast=i&1,qos=i&2;
+		size_t header=qos?26:24;
+		unsigned count=rx->count;
+		CHECK((skb=alloc_skb(header+12,0)));
+		uint8_t*frame=skb_put_zero(skb,header+12);
+		frame[0]=qos?0x88:8,frame[1]=0x42;
+		memcpy(frame+4,l->vif.addr,6);
+		if(multicast)memset(frame+4,255,6);
+		memcpy(frame+10,l->vif.bssid,6);memcpy(frame+16,l->vif.bssid,6);
+		memcpy(frame+header,"\xaa\xaa\3\0\0\0\x88\xb5wifi",12);
+		*IEEE80211_SKB_RXCB(skb)=(struct ieee80211_rx_status){.freq=2412,
+			.flag=IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID,.pn=50+i,
+			.keyidx=multicast?2:0,.tid=qos?0:16};
+		CHECK((replay=skb_copy(skb,GFP_KERNEL)));
+		ieee80211_rx_irqsafe(hw,skb);skb=NULL;
+		CHECK(!wait_for_completion_timeout(&rx->done,1000)&&rx->count==count+1&&!rx->bad);
+		ieee80211_rx_irqsafe(hw,replay);replay=NULL;
+		ieee80211_flush_queues(hw);
+		CHECK(rx->count==count+1);
+	}
+	result=0;
+out:
+	kfree_skb(skb);kfree_skb(replay);
+	l->keys[0].offloaded=pairwise;l->keys[3].offloaded=false;
+	mac80211_config_ops.del_key(hw->wiphy,&l->wdev,2,false);
+	return result;
+}
+
 static __attribute__((noinline)) int regulatory_test(struct ieee80211_hw*hw,ipcbus_kconn*bus,ipcbus_kconn*other){
 	struct wiphy*p=hw->wiphy;
 	struct wireless_dev*d=p->wdev;
@@ -375,6 +412,7 @@ static int wireless_selftest(void){
 	bool counted=l->keys[0].tx_pn>tx_before&&l->keys[0].rx_pn>rx_before;
 	mutex_unlock(&hw->wiphy->lock);
 	CHECK(counted);
+	CHECK(!protected_receive_test(hw,&rx));
 	CHECK(!wireless_call(other,d->path,"DelKey",&w));
 	CHECK(netdev_xmit(d->netdev,packet,sizeof(packet))==EACCES);
 	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));

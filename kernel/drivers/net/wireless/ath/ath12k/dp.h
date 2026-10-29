@@ -74,7 +74,7 @@ struct ath12k_dp{
 	uint64_t msi;
 	unsigned msi_data,msi_base,msi_count;
 	unsigned htt_major,htt_minor;
-	unsigned rx_posted,rx_cursor;
+	unsigned rx_posted,rx_cursor,rx_errors_logged;
 	uint64_t rx_pending[ATH12K_DP_RING_COUNT],rx_packets,rx_dropped;
 	uint64_t tx_banks,tx_queued,tx_completed,tx_acked,tx_failed,tx_fw_completed;
 	unsigned tx_posted,tx_cursor,tx_complete_cursor;

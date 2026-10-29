@@ -81,6 +81,17 @@ int ath12k_wmi_install_key(struct ath12k_wmi_command*c,unsigned vdev,
 	return append(c,ATH12K_WMI_ARRAY_BYTES,key,length);
 }
 
+int ath12k_wmi_peer_authorize(struct ath12k_wmi_command*c,unsigned vdev,
+	const uint8_t address[6],bool authorized){
+	uint32_t words[]={vdev,0,0,3,authorized};
+	if(!c)return EINVAL;
+	c->length=0;
+	if(!address||vdev>255||(address[0]&1))return EINVAL;
+	int r=ath12k_wmi_command(c,ATH12K_WMI_PEER_PARAM,ATH12K_WMI_TAG_PEER_PARAM,words,ARRAY_SIZE(words));
+	if(!r)memcpy(c->data+12,address,6);
+	return r;
+}
+
 int ath12k_wmi_set_country(struct ath12k_wmi_command*c,unsigned pdev,const uint8_t alpha2[2]){
 	uint32_t words[2];
 	if(!c)return EINVAL;

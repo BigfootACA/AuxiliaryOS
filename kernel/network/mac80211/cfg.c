@@ -16,6 +16,10 @@ static int ieee80211_del_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,
 	if(index>=8||(pairwise&&index))return EINVAL;
 	struct ieee80211_key*key=&l->keys[pairwise?0:index+1];
 	if(!key->valid)return ENOENT;
+	if(pairwise&&d->authorized&&l->ops->set_station_authorized){
+		int r=l->ops->set_station_authorized(&l->hw,&l->vif,false);
+		if(r)return r;
+	}
 	int r=key->offloaded?l->ops->set_key(&l->hw,DISABLE_KEY,&l->vif,&key->conf):0;
 	if(!r){
 		crypto_memzero(key,sizeof(*key));
@@ -26,6 +30,8 @@ static int ieee80211_del_key(struct wiphy*p,struct wireless_dev*d,uint8_t index,
 }
 
 void ieee80211_clear_keys(struct ieee80211_local*l){
+	if(l->wdev.authorized&&l->ops->set_station_authorized)
+		l->ops->set_station_authorized(&l->hw,&l->vif,false);
 	for(unsigned i=0;i<ARRAY_SIZE(l->keys);i++)if(l->keys[i].valid){
 		if(l->keys[i].offloaded)l->ops->set_key(&l->hw,DISABLE_KEY,&l->vif,&l->keys[i].conf);
 		crypto_memzero(&l->keys[i],sizeof(l->keys[i]));
@@ -63,7 +69,7 @@ static int ieee80211_set_station(struct wiphy*p,struct wireless_dev*d,bool autho
 	struct ieee80211_local*l=p->priv;
 	if(authorized&&d->privacy&&!l->keys[0].valid)return ENOKEY;
 	if(authorized&&d->mfp&&!l->keys[5].valid&&!l->keys[6].valid)return ENOKEY;
-	return 0;
+	return l->ops->set_station_authorized?l->ops->set_station_authorized(&l->hw,&l->vif,authorized):0;
 }
 
 static int ieee80211_control_port_tx(struct wiphy*p,struct wireless_dev*d,const uint8_t*data,size_t len,bool unencrypted){

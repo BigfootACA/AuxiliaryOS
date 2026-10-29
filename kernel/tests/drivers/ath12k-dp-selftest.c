@@ -171,7 +171,7 @@ static int dp_selftest(void){
 		check(ath12k_rx_mpdu(&info,mpdu,sizeof(mpdu),&copied)==ENOTSUP&&!copied);
 		put32(frame,l->mpdu+l->info4,BIT(9)|BIT(18));
 		put32(frame,l->mpdu+l->info2,(6U<<2)|(7U<<15));
-		put32(frame,l->mpdu+l->info5,2);
+		put32(frame,l->mpdu+l->info5,0xa0);
 		put32(frame,l->mpdu+l->pn,0x04030201);
 		put32(frame,l->mpdu+l->pn+4,0x0605);
 		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG);
@@ -184,6 +184,21 @@ static int dp_selftest(void){
 		check(ath12k_rx_mpdu(&info,mpdu,sizeof(mpdu),&copied)==ENOTSUP&&!copied);
 		info.key=2,info.format=0;
 		check(ath12k_rx_mpdu(&info,mpdu,sizeof(mpdu),&copied)==ENOTSUP&&!copied);
+		for(unsigned key=0;key<4;key++){
+			uint8_t*raw=frame+l->size+1;
+			memset(raw,0,64);
+			raw[0]=8,raw[1]=0x42,raw[4]=key?1:2,raw[27]=0x20|(key<<6);
+			memcpy(raw+32,"\xaa\xaa\3\0\0\0\x88\xb5payload!",16);
+			put32(frame,l->msdu+72,60),put32(frame,l->msdu+76,0);
+			put32(frame,l->mpdu+l->info5,raw[27]);
+			check(!ath12k_rx_decode(l,frame,sizeof(frame),&info)&&info.key==key&&info.decrypted);
+			check(!ath12k_rx_mpdu(&info,mpdu,40,&copied)&&copied==40);
+			check(!memcmp(mpdu,raw,24)&&!memcmp(mpdu+24,raw+32,16));
+			check(ath12k_rx_mpdu(&info,mpdu,39,&copied)==EMSGSIZE&&!copied);
+			info.length=39;
+			check(ath12k_rx_mpdu(&info,mpdu,sizeof(mpdu),&copied)==EMSGSIZE&&!copied);
+		}
+		put32(frame,l->msdu+72,64),put32(frame,l->msdu+76,1U<<8);
 		put32(frame,l->mpdu+l->info2,(7U<<2)|(7U<<15));
 		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG&&!info.data);
 		put32(frame,l->mpdu+l->info2,7U<<15);

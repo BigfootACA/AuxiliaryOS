@@ -110,7 +110,7 @@ static int wmi_selftest(void){
 	check(!word(command,8)&&!word(command,32));
 	check(word(command,36)==((75U<<16)|288)&&word(command,328)==(ATH12K_WMI_ARRAY_STRUCT<<16));
 	check(word(command,40)==4&&word(command,44)==16&&word(command,60)==32);
-	check(word(command,68)==3&&word(command,72)==3&&!word(command,92));
+	check(word(command,68)==3&&word(command,72)==3&&word(command,92)==1);
 	check(word(command,212)==(BIT(5)|BIT(18))&&word(command,264)==1);
 	check(word(command,308)==0x210&&!word(command,312));
 	memset(command,0xa5,sizeof(command));
@@ -247,6 +247,13 @@ static int wmi_selftest(void){
 	check(ath12k_wmi_install_key(&control,3,address,1,true,4,test_key,16,0)==EINVAL&&!control.length);
 	check(ath12k_wmi_install_key(&control,3,address,0,true,4,test_key,15,0)==EINVAL);
 	check(ath12k_wmi_install_key(&control,3,address,0,true,4,test_key,16,1ULL<<48)==EINVAL);
+	check(!ath12k_wmi_peer_authorize(&control,3,address,true)&&control.length==28);
+	check(word(control.data,0)==0x6004&&word(control.data,4)==((100U<<16)|20));
+	check(word(control.data,8)==3&&!memcmp(control.data+12,address,6));
+	check(word(control.data,20)==3&&word(control.data,24)==1);
+	check(!ath12k_wmi_peer_authorize(&control,3,address,false)&&!word(control.data,24));
+	check(ath12k_wmi_peer_authorize(&control,256,address,true)==EINVAL&&!control.length);
+	check(ath12k_wmi_peer_authorize(&control,0,(uint8_t[6]){1},true)==EINVAL&&!control.length);
 	check(!ath12k_wmi_vdev_start(&control,3,&channel,2,false)&&control.length==152);
 	check(word(control.data,0)==0x5003&&word(control.data,4)==((88U<<16)|112));
 	check(word(control.data,16)==100&&word(control.data,20)==1);

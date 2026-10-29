@@ -10,7 +10,9 @@ extern int crypto_software_aes_submit(crypto_request*request);
 
 struct offload_fixture{
 	unsigned installs,removes,length;
-	int error;
+	unsigned authorizations;
+	int error,authorize_error;
+	bool authorized;
 	uint8_t frame[64];
 };
 
@@ -20,6 +22,14 @@ static int offload_key(struct ieee80211_hw*hw,enum set_key_cmd cmd,
 	(void)vif;(void)key;
 	if(cmd==SET_KEY)f->installs++;else f->removes++;
 	return f->error;
+}
+
+static int offload_authorize(struct ieee80211_hw*hw,struct ieee80211_vif*vif,bool authorized){
+	struct offload_fixture*f=hw->priv;
+	(void)vif;
+	f->authorizations++;
+	if(!f->authorize_error)f->authorized=authorized;
+	return f->authorize_error;
 }
 
 static int offload_tx(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_buff*skb){
@@ -32,7 +42,7 @@ static int offload_tx(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_
 }
 
 static int wireless_offload_test(void){
-	const struct ieee80211_ops ops={.tx=offload_tx,.set_key=offload_key};
+	const struct ieee80211_ops ops={.tx=offload_tx,.set_key=offload_key,.set_station_authorized=offload_authorize};
 	struct ieee80211_local*l=zalloc(sizeof(*l));
 	struct offload_fixture f={0};
 	struct wiphy*p=zalloc(sizeof(*p));
@@ -51,8 +61,13 @@ static int wireless_offload_test(void){
 	#define check(_expr) do{if(!(_expr)){log_error("offload line %u: %s",__LINE__,#_expr);goto out;}}while(0)
 	check(!ieee80211_tx_ethernet(l,data,sizeof(data),true,true)&&f.length==36);
 	check(!(f.frame[1]&0x40)&&f.frame[30]==0x88&&f.frame[31]==0x8e);
+	check(mac80211_config_ops.set_station(p,&l->wdev,true)==ENOKEY&&!f.authorizations);
 	check(!mac80211_config_ops.add_key(p,&l->wdev,0,true,&params));
 	check(f.installs==1&&l->keys[0].offloaded&&!l->hw.tx_encap_offload);
+	f.authorize_error=EIO;
+	check(mac80211_config_ops.set_station(p,&l->wdev,true)==EIO&&!f.authorized);
+	f.authorize_error=0;
+	check(!mac80211_config_ops.set_station(p,&l->wdev,true)&&f.authorizations==2&&f.authorized);
 	check(!ieee80211_tx_ethernet(l,data,sizeof(data),true,true)&&f.length==36);
 	check(!(f.frame[1]&0x40)&&f.frame[30]==0x88&&!l->keys[0].tx_pn);
 	check(!ieee80211_tx_ethernet(l,data,sizeof(data),true,false)&&f.length==36);
@@ -82,6 +97,7 @@ static int wireless_offload_test(void){
 	check(!ieee80211_ccmp_decrypt(&peer,mgmt)&&mgmt->len==26&&mgmt->data[24]==3);
 	check(ieee80211_ccmp_decrypt(&peer,replay)==EALREADY);
 	check(!mac80211_config_ops.del_key(p,&l->wdev,0,true)&&f.removes==1&&!l->keys[0].valid);
+	check(!f.authorized&&f.authorizations==3);
 	check(ieee80211_tx_ethernet(l,data,sizeof(data),false,false)==EACCES);
 	f.error=EIO;
 	check(mac80211_config_ops.add_key(p,&l->wdev,0,true,&params)==EIO&&!l->keys[0].valid);

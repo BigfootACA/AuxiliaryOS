@@ -25,10 +25,11 @@ struct ath12k_radio{
 	struct ath12k_wmi_radio_caps radio;
 	unsigned pdev,phy,lmac,chains,frequency,num_channels,scan_id;
 	unsigned trace_commands;
-	uint64_t deadline,scan_cookie,scan_deadline,management_rx,data_rx;
+	uint64_t deadline,scan_cookie,scan_deadline,management_rx,data_rx,data_drops;
 	uint64_t reg_generation,reg_deadline;
 	struct ath12k_peer_map peer;
 	bool peer_created,up,assoc_confirm,indoor;
+	bool authorized;
 	bool created,started,registered,stopping,failed,described,checked;
 };
 
@@ -154,7 +155,7 @@ static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	int error;
 	if(r->peer_created)return !memcmp(r->peer.address,vif->bssid,6)?0:EBUSY;
 	if((error=ath12k_transport_peer(r->ar,0,vif->bssid,true,&r->peer)))return error;
-	r->peer_created=true;
+	r->peer_created=true,r->authorized=false;
 	if((error=ath12k_transport_reorder(r->ar,&dma)))goto fail;
 	memcpy(words+1,vif->bssid,6);
 	words[1]=le32toh(words[1]),words[2]=le32toh(words[2]);
@@ -175,6 +176,7 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	uint32_t words[8]={0};
 	int error=0;
 	if(!vif->assoc){
+		r->authorized=false;
 		if(r->up){
 			error=fixed(r,ATH12K_WMI_VDEV_DOWN,ATH12K_WMI_TAG_VDEV_DOWN,words,1,NULL);
 			if(!error)r->up=false;
@@ -228,6 +230,19 @@ static int set_key(struct ieee80211_hw*hw,enum set_key_cmd operation,
 	crypto_memzero(&command,sizeof(command));
 	dev_info(r->ar->mhi.cntrl_dev,"ath12k key %s: index %u pairwise %u status %d",
 		operation==SET_KEY?"install":"remove",key->keyidx,key->pairwise,error);
+	return error;
+}
+
+static int set_station_authorized(struct ieee80211_hw*hw,struct ieee80211_vif*vif,bool authorized){
+	struct ath12k_radio*r=hw->priv;
+	struct ath12k_wmi_command command;
+	if(!r->peer_created||!r->peer.mapped||!r->up||memcmp(vif->bssid,r->peer.address,6))
+		return authorized?ENOTCONN:0;
+	if(r->authorized==authorized)return 0;
+	int error=ath12k_wmi_peer_authorize(&command,0,vif->bssid,authorized);
+	if(!error)error=ath12k_transport_command(r->ar,&command,NULL);
+	if(!error)r->authorized=authorized;
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k peer authorization %u status %d",authorized,error);
 	return error;
 }
 
@@ -312,6 +327,7 @@ static const struct ieee80211_ops operations={
 	.config=config,.tx=transmit,.hw_scan=scan,.cancel_hw_scan=cancel_scan,
 	.prepare_peer=prepare_peer,.bss_info_changed=bss_changed,
 	.set_country=set_country,.set_indoor=set_indoor,.set_key=set_key,
+	.set_station_authorized=set_station_authorized,
 };
 
 static void receive(void*context,const struct ath12k_rx_info*info){
@@ -323,7 +339,12 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 	if(__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE)||info->length<24||info->length>1800)return;
 	if(!(skb=alloc_skb(info->length,0)))return;
 	size_t length;
-	if(ath12k_rx_mpdu(info,skb->data,info->length,&length)){kfree_skb(skb);return;}
+	int error=ath12k_rx_mpdu(info,skb->data,info->length,&length);
+	if(error){
+		if(r->data_drops++<8)dev_info(r->ar->mhi.cntrl_dev,"ath12k RX frame drop: status %d format %u key %u",
+			error,info->format,info->key);
+		kfree_skb(skb);return;
+	}
 	skb_put(skb,length);
 	memset(skb->cb,0,sizeof(skb->cb));
 	*IEEE80211_SKB_RXCB(skb)=(struct ieee80211_rx_status){.freq=info->frequency,

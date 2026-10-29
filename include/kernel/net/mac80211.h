@@ -70,6 +70,7 @@ struct ieee80211_ops{
 	int(*prepare_peer)(struct ieee80211_hw*hw,struct ieee80211_vif*vif);
 	int(*bss_info_changed)(struct ieee80211_hw*hw,struct ieee80211_vif*vif);
 	int(*set_key)(struct ieee80211_hw*hw,enum set_key_cmd cmd,struct ieee80211_vif*vif,struct ieee80211_key_conf*key);
+	int(*set_station_authorized)(struct ieee80211_hw*hw,struct ieee80211_vif*vif,bool authorized);
 	int(*hw_scan)(struct ieee80211_hw*hw,struct cfg80211_scan_request*request);
 	void(*cancel_hw_scan)(struct ieee80211_hw*hw);
 };

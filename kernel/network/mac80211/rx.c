@@ -64,7 +64,10 @@ static bool ieee80211_rx_data(struct ieee80211_local*l,struct sk_buff*skb){
 			if((fc&0x0300)!=IEEE80211_FCTL_FROMDS||memcmp(h->addr2,l->vif.bssid,6)||
 				(!(h->addr1[0]&1)&&memcmp(h->addr1,l->vif.addr,6))||
 				(fc&IEEE80211_FCTL_MOREFRAGS)||(seq&15))return false;
-		if((fc&0x00fc)!=IEEE80211_FTYPE_DATA)return false;
+		if((fc&0x00fc)==0x88){
+			if(skb->len<26||(skb->data[24]&0x80)||(fc&0x8000))return false;
+			hdrlen=26;
+		}else if((fc&0x00fc)!=IEEE80211_FTYPE_DATA)return false;
 		if(encrypted){
 			if(status->keyidx>3)return false;
 			rx_key=&l->keys[h->addr1[0]&1?1+status->keyidx:0];

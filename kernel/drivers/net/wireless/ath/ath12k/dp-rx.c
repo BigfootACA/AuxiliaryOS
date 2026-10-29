@@ -4,6 +4,8 @@
 #include<errno.h>
 #include<string.h>
 #include<endian.h>
+#include<kernel/core/log.h>
+#include"pci.h"
 #include"dp.h"
 
 static int reap(struct ath12k_ring*ring){
@@ -53,7 +55,7 @@ static dma_addr_t address(const uint32_t*desc){
 
 static unsigned cookie(const uint32_t*desc){return le32toh(desc[1])>>12;}
 
-static int complete(struct ath12k_dp*dp,const uint32_t*desc){
+static int complete_packet(struct ath12k_dp*dp,const uint32_t*desc){
 	int r;
 	if(!dp->rx_posted)return EBADMSG;
 	if((r=ath12k_packet_complete(dp->rx,cookie(desc),address(desc))))return r;
@@ -111,10 +113,14 @@ static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 	int r;
 	if(!address(desc))return cookie(desc)?EBADMSG:
 		(type==ATH12K_DP_EXCEPTION||type>=ATH12K_DP_RX_ERROR)?0:EBADMSG;
+	if((type==ATH12K_DP_EXCEPTION||type==ATH12K_DP_RX_RELEASE||type>=ATH12K_DP_RX_ERROR)&&
+		dp->rx_errors_logged++<8)
+		dev_info(dp->ar->mhi.cntrl_dev,"ath12k RX release: ring %u words2/7 %#x/%#x",
+			type,le32toh(desc[2]),le32toh(desc[7]));
 	if(type>=ATH12K_DP_RX_ERROR)return links(dp,desc);
 	if(type==ATH12K_DP_EXCEPTION){
 		if(le32toh(desc[7])&1)return links(dp,desc);
-		if((r=complete(dp,desc)))return r;
+		if((r=complete_packet(dp,desc)))return r;
 		dp->rx_dropped++;
 		return 0;
 	}
@@ -123,7 +129,7 @@ static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 		if(flags&BIT(16))return EBADMSG;
 		if(kind==1)return links(dp,desc);
 		if(kind)return ENOTSUP;
-		if((r=complete(dp,desc)))return r;
+		if((r=complete_packet(dp,desc)))return r;
 		dp->rx_dropped++;
 		return 0;
 	}
@@ -135,8 +141,15 @@ static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 		dp->rx_packets++;
 		if(dp->receive)dp->receive(dp->receive_context,&info);
 		else dp->rx_dropped++;
-	}else dp->rx_dropped++;
-	return complete(dp,desc);
+	}else{
+		dp->rx_dropped++;
+		if(dp->rx_errors_logged++<8){
+			const uint32_t*end=p->cpu+dp->config->rx_layout->msdu;
+			dev_info(dp->ar->mhi.cntrl_dev,"ath12k RX decode drop: ring %u status %d end30/31 %#x/%#x",
+				type,r,le32toh(end[30]),le32toh(end[31]));
+		}
+	}
+	return complete_packet(dp,desc);
 }
 
 int ath12k_dp_rx_poll(struct ath12k_dp*dp,uint64_t now){

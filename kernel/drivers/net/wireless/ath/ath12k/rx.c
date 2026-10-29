@@ -10,11 +10,24 @@ int ath12k_rx_mpdu(const struct ath12k_rx_info*info,void*data,size_t capacity,si
 	if(!info||!data||!length||!info->data)return EINVAL;
 	*length=0;
 	if(info->format>1||!info->first||!info->last)return ENOTSUP;
-	if(info->decrypted&&(info->format!=1||info->cipher!=6||info->key>3||info->tid>16))return ENOTSUP;
+	if(info->decrypted&&(info->cipher!=6||info->key>3||info->tid>16))return ENOTSUP;
 	size_t fcs=info->format?0:4;
-	if(info->length<24+fcs||info->length-fcs>capacity)return EMSGSIZE;
-	memcpy(data,info->data,info->length-fcs);
-	*length=info->length-fcs;
+	if(info->length<24+fcs)return EMSGSIZE;
+	size_t bytes=info->length-fcs;
+	if(info->decrypted&&!info->format){
+		unsigned fc=info->data[0]|info->data[1]<<8,type=fc&0xfc;
+		if((type!=8&&type!=0x88)||(fc&0x0300)==0x0300||(fc&0x8000))return ENOTSUP;
+		size_t header=type==0x88?26:24;
+		if(bytes<header+16)return EMSGSIZE;
+		if(bytes-16>capacity)return EMSGSIZE;
+		memmove(data,info->data,header);
+		memmove(data+header,info->data+header+8,bytes-header-16);
+		bytes-=16;
+	}else{
+		if(bytes>capacity)return EMSGSIZE;
+		memmove(data,info->data,bytes);
+	}
+	*length=bytes;
 	return 0;
 }
 
@@ -68,7 +81,7 @@ int ath12k_rx_decode(const struct ath12k_rx_layout*l,
 		decoded.cipher!=7&&decoded.cipher<=11&&!decrypt;
 	if(decoded.encrypted&&!decoded.decrypted&&
 		(decoded.format||decoded.cipher!=7||decrypt!=1))return EBADMSG;
-	decoded.key=get32(mpdu+l->info5)&255;
+	decoded.key=(get32(mpdu+l->info5)>>6)&3;
 	decoded.pn=(uint64_t)get16(mpdu+l->pn+4)<<32|get32(mpdu+l->pn);
 	decoded.rssi=get32(msdu+88)&255;
 	phy=get32(msdu+100),channel=phy&255;
