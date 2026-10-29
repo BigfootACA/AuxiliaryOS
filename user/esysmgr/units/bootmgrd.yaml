@@ -16,4 +16,4 @@ service:
     - /system/bootmgr
   actions:
     start:
-      command: /bin/bootmgrd
+      command: /bin/bootd bootd

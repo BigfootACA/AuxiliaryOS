@@ -58,7 +58,7 @@ static void bootmgrd_ready(void){
 	close((int)fd);
 }
 
-int main(int argc,char**argv){
+int bootmgrd_main(int argc,char**argv){
 	enum{BOOTMGRD_OPT_HELP=256};
 	static const struct option options[]={
 		{"path",required_argument,NULL,'p'},

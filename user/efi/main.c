@@ -177,7 +177,7 @@ done:
 	return result;
 }
 
-int main(int argc,char**argv){
+int efi_main(int argc,char**argv){
 	if(argc<2||!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h")){
 		help();
 		return argc<2?2:0;
