@@ -24,6 +24,7 @@
 #include<net/route.h>
 #include<netinet/in.h>
 #include<arpa/inet.h>
+#include<initdata.h>
 #include<netinet/ip.h>
 #include<netinet/ip_icmp.h>
 #include<arpa/inet.h>
@@ -51,6 +52,16 @@ int net_parse_mac(const char *text,uint8_t *address);
 int net_parse_u32(const char *text,uint32_t *value,int base);
 void net_reset_getopt(void);
 
+typedef int(*net_command)(int,char**);
+typedef struct net_applet{
+	const char *name;
+	net_command fn;
+}net_applet;
+
+#define NETTOOLS_APPLET(_name,_fn) const net_applet _net_applet_##_name={\
+	.name=#_name,.fn=_fn\
+};USER_INITDATA(net_applet_##_name,USER_INITDATA_NET_APPLET,&_net_applet_##_name)
+
 int ip_main(int argc,char **argv);
 int ifconfig_main(int argc,char **argv);
 int ping_main(int argc,char **argv);
@@ -72,5 +83,6 @@ int whois_main(int argc,char **argv);
 int iw_main(int argc,char **argv);
 int sshd_main(int argc,char **argv);
 int bluetoothd_main(int argc,char **argv);
+int iperf3_main(int argc,char **argv);
 
 #endif

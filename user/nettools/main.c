@@ -1,33 +1,39 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"nettools.h"
 
-typedef int(*net_command)(int,char**);
-typedef struct net_applet{const char *name;net_command fn;}net_applet;
+static int applet_compare(const void*a,const void*b){
+	const net_applet*const*first=a,*const*second=b;
+	return strcmp((*first)->name,(*second)->name);
+}
 
-static const net_applet applets[]={
-	{"arp",arp_main},{"arping",arping_main},{"ifconfig",ifconfig_main},
-	{"bluetoothd",bluetoothd_main},
-	{"ftpget",ftpget_main},{"ftpput",ftpput_main},
-	{"ip",ip_main},{"nc",nc_main},{"netcat",nc_main},
-	{"iw",iw_main},
-	{"netstat",netstat_main},{"nslookup",nslookup_main},{"ntpd",ntpd_main},
-	{"ping",ping_main},{"pscan",pscan_main},{"route",route_main},
-	{"sshd",sshd_main},
-	{"telnet",telnet_main},{"telnetd",telnetd_main},{"tftp",tftp_main},{"wget",wget_main},
-	{"whois",whois_main},
-	{NULL,NULL},
-};
+static size_t applets(const net_applet**items,size_t capacity){
+	size_t count=0;
+	USER_INITDATA_FOREACH(USER_INITDATA_NET_APPLET,item)
+		if(count<capacity)items[count++]=item->value;
+	qsort(items,count,sizeof(*items),applet_compare);
+	return count;
+}
 
 static const net_applet *find(const char *name){
-	for(size_t i=0;applets[i].name;i++)if(!strcmp(name,applets[i].name))return &applets[i];
+	USER_INITDATA_FOREACH(USER_INITDATA_NET_APPLET,item){
+		const net_applet*applet=item->value;
+		if(!strcmp(name,applet->name))return applet;
+	}
 	return NULL;
 }
 
 static void help(void){
-	puts("Usage: nettools APPLET [ARGUMENT...]\n"
-	     "       nettools --help\n\n"
-	     "Network utilities: arp arping bluetoothd ftpget ftpput ifconfig ip iw nc netcat "
-	     "netstat nslookup ntpd ping pscan route sshd telnet telnetd tftp wget whois");
+	const net_applet**items;
+	size_t count=0;
+	USER_INITDATA_FOREACH(USER_INITDATA_NET_APPLET,item)(void)item,count++;
+	if(!(items=malloc(count*sizeof(*items))))return;
+	count=applets(items,count);
+	printf("Usage: nettools APPLET [ARGUMENT...]\n"
+	       "       nettools --help\n\n"
+	       "Network utilities:");
+	for(size_t i=0;i<count;i++)printf(" %s",items[i]->name);
+	putchar('\n');
+	free(items);
 }
 
 int main(int argc,char **argv){

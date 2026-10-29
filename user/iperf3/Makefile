@@ -24,9 +24,5 @@ target-flags-user-iperf3-upstream += -Wno-implicit-const-int-float-conversion
 endif
 target-flags-user-iperf3-compat += $(iperf3-cflags) -fno-lto
 
-$(O)/user/iperf3.elf: $(target-user-iperf3) $(O)/libs/mbedtls/builtin.a
-target-flags-user-iperf3.elf += -fno-lto
-target-user += $(O)/user/iperf3.stripped.elf
-
 iperf3-objects: $(target-user-iperf3)
 .PHONY: iperf3-objects

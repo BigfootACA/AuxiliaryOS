@@ -39,7 +39,7 @@ KIFS_BIN(virt_vmm,virt-vmm)
 #endif
 KIFS_BIN(ktools,ktools)
 KIFS_BIN(nettools,nettools)
-KIFS_BIN(iperf3,iperf3)
+KIFS_APP(iperf3,nettools)
 KIFS_BIN(desktopd,desktopd)
 KIFS_APP(open,desktopd)
 KIFS_APP(app-registry,desktopd)

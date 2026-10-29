@@ -1,4 +1,4 @@
-kifs-programs := esysmgr busmgr confd logd pkgd bootd ktools nettools iperf3 desktopd \
+kifs-programs := esysmgr busmgr confd logd pkgd bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal settings confmgr bootmenu \
 	system-monitor regedit registry-editor boot-config toolbox ktests \
