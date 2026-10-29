@@ -35,6 +35,7 @@ static ipcbus_kchannel*virt_bus_events;
 static ipcbus_kproperty*virt_bus_version;
 static ipcbus_kproperty*virt_bus_platform_prop;
 static ipcbus_kmethod*virt_bus_create_method;
+static ipcbus_kmethod*virt_bus_console_method;
 unsigned virt_bus_test_create_failure;
 /* Live capability files, so a self test can see a leaked or doubled one. */
 static unsigned virt_bus_caps_live;
@@ -1267,10 +1268,20 @@ static int virt_bus_prepare(void){
 	r=ipcbus_kmethod_create(VIRT_BUS_ROOT,"Create",virt_bus_create,NULL,&virt_bus_create_method);
 	if(r)goto fail;
 	if((r=ipcbus_kmethod_set_perm(virt_bus_create_method,0,0,0700,NULL,0)))goto fail;
+	/* Console endpoints serve every model, so they hang off the root. */
+	r=ipcbus_kmethod_create(VIRT_BUS_ROOT,"ConsoleOpen",
+		virt_console_open_method,NULL,&virt_bus_console_method);
+	if(r)goto fail;
+	if((r=ipcbus_kmethod_set_perm(virt_bus_console_method,0,0,0700,NULL,0)))
+		goto fail;
 	virt_bus_prepared=true;
 	mutex_unlock(&virt_bus_lock);
 	return 0;
 fail:
+	if(virt_bus_console_method){
+		ipcbus_kmethod_destroy(virt_bus_console_method);
+		virt_bus_console_method=NULL;
+	}
 	if(virt_bus_create_method){
 		ipcbus_kmethod_destroy(virt_bus_create_method);
 		virt_bus_create_method=NULL;

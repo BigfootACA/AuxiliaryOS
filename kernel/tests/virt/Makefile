@@ -30,5 +30,6 @@ target-kernel-tests-virt += $(O)/kernel/tests/virt/identity-memory-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/bus-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/vcpu-bus-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/device-bus-selftest.c.o
+target-kernel-tests-virt += $(O)/kernel/tests/virt/console-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/guest-services-selftest.c.o
 endif

@@ -11,3 +11,4 @@ target-kernel-virt-core += $(O)/kernel/virt/core/vcpu-bus.c.o
 target-kernel-virt-core += $(O)/kernel/virt/core/platform.c.o
 target-kernel-virt-core += $(O)/kernel/virt/core/device-bus.c.o
 target-kernel-virt-core += $(O)/kernel/virt/core/irq-bus.c.o
+target-kernel-virt-core += $(O)/kernel/virt/core/console-endpoint.c.o

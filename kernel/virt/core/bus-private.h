@@ -17,6 +17,7 @@
 #include<kernel/task/workqueue.h>
 #include<aux/ipcbus-virt.h>
 #include<kernel/virt/device.h>
+#include<kernel/virt/console.h>
 
 #define VM_NAME_MAX 64
 #define VM_PLATFORM_GENERATION 1
