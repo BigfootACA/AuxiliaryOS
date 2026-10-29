@@ -3,6 +3,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/prctl.h>
 
 static const char*basename_of(const char*path){
 	const char*base;
@@ -59,5 +60,6 @@ int multicall_main(const char*binary,const char*fallback,int argc,char**argv,
 		printf("%s: unknown applet '%s'\n",binary,name);
 		return 127;
 	}
+	prctl(PR_SET_NAME,(unsigned long)applet->name,0UL,0UL,0UL);
 	return applet->fn(argc,argv);
 }
