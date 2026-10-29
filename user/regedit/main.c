@@ -66,7 +66,7 @@ static int print_all_values(regedit_hive*hive,const char*key){
 	return result;
 }
 
-int main(int argc,char**argv){
+int regedit_main(int argc,char**argv){
 	static const struct option options[]={
 		{"dry-run",no_argument,NULL,'n'},
 		{"help",no_argument,NULL,'h'},

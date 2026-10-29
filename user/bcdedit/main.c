@@ -437,7 +437,7 @@ static int modify_order(
 	return status;
 }
 
-int main(int argc,char**argv){
+int bcdedit_main(int argc,char**argv){
 	const char*store_path="/boot/BCD";
 	bcd_operation operation=OP_NONE;
 	bcd_store*store=NULL;

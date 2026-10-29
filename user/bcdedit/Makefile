@@ -4,7 +4,6 @@ target-user-bcdedit += $(O)/user/libbcdedit.so
 target-user-bcdedit += $(O)/user/libhivex.so
 
 $(O)/user/bcdedit.elf: $(target-user-bcdedit)
-target-user += $(O)/user/bcdedit.stripped.elf
 
 target-user-bcdedit-selftest += $(O)/user/bcdedit/tests/selftest.c.o
 target-user-bcdedit-selftest += $(O)/user/libbcdedit.so

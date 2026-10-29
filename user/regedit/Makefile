@@ -1,7 +1,9 @@
 target-user-regedit-core += $(O)/user/regedit/core.c.o
 target-flags-user-regedit += -I$(TOPDIR)/libs/hivex/include
 
-target-user-regedit += $(O)/user/regedit/main.c.o $(target-user-regedit-core)
+target-user-regedit += $(O)/user/regedit/main.c.o $(O)/user/regedit/dispatch.c.o
+target-user-regedit += $(O)/user/bcdedit/main.c.o $(O)/user/multicall.c.o
+target-user-regedit += $(target-user-regedit-core) $(target-user-bcdedit)
 target-user-regedit += $(O)/user/libhivex.so
 $(O)/user/regedit.elf: $(target-user-regedit)
 target-user += $(O)/user/regedit.stripped.elf
