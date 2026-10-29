@@ -106,6 +106,31 @@ static void ufs_irq_test_body(ufs_irq_test*t){
 		      q0->irq_completions==1U,
 		      "a cleared status is not claimed as an interrupt");
 
+	/*
+	 * The polling owner holds mcq_inflight from submission until it has
+	 * retired the CQE.  An interrupt in that window only accounts for the
+	 * event and must leave the queue tail and head untouched.
+	 */
+	q0->mcq_inflight = true;
+	qcom_ufs_mcq_write(q0, QCOM_UFS_MCQ_CQD, sizeof(uint32_t),
+			   5U * sizeof(qcom_ufs_cqe));
+	qcom_ufs_write(q0, UFS_REG_INTERRUPT_STATUS, UFS_INT_MCQ_CQ_EVENT);
+	ufs_irq_check(t, irq_dispatch_domain(t->domain, 1, 1) &&
+		      q0->irq_completions == 2U &&
+		      q0->irq_esi == 2U * sizeof(qcom_ufs_cqe) &&
+		      !q0->mcq_cq_head,
+		      "an interrupt skips the CQ tail owned by the poller");
+	q0->mcq_inflight = false;
+	qcom_ufs_write(q0, UFS_REG_INTERRUPT_STATUS, 0);
+	qcom_ufs_mcq_write(q0, QCOM_UFS_MCQ_CQD, sizeof(uint32_t),
+			   3U * sizeof(qcom_ufs_cqe));
+	qcom_ufs_write(q0, UFS_REG_INTERRUPT_STATUS, UFS_INT_MCQ_CQ_EVENT);
+	ufs_irq_check(t, irq_dispatch_domain(t->domain, 1, 1) &&
+		      q0->irq_completions == 3U &&
+		      q0->irq_esi == 3U * sizeof(qcom_ufs_cqe),
+		      "the interrupt observes the CQ tail after the poller retires it");
+	qcom_ufs_write(q0, UFS_REG_INTERRUPT_STATUS, 0);
+
 	qcom_ufs_write(q1,UFS_REG_INTERRUPT_STATUS,UFS_INT_UIC_LINK_LOST);
 	ufs_irq_check(t,irq_dispatch_domain(t->domain,2,2)&&
 		      q1->irq_errors==1U&&!q0->irq_errors,
@@ -118,7 +143,7 @@ static void ufs_irq_test_body(ufs_irq_test*t){
 		      "release the first interrupt and mask its sources");
 	qcom_ufs_write(q0,UFS_REG_INTERRUPT_STATUS,UFS_INT_MCQ_CQ_EVENT);
 	ufs_irq_check(t,!irq_dispatch_domain(t->domain,1,1)&&
-		      q0->irq_completions==1U,
+		      q0->irq_completions == 3U,
 		      "a released controller no longer claims its interrupt");
 	qcom_ufs_mcq_write(q1,QCOM_UFS_MCQ_CQD,sizeof(uint32_t),
 			   3U*sizeof(qcom_ufs_cqe));

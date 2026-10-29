@@ -392,6 +392,7 @@ typedef struct qcom_ufs{
 	bool mcq_inflight;
 	bool irq_registered;
 	bool crypto_initialized;
+	spinlock mcq_lock;
 }qcom_ufs;
 
 static inline uint16_t ufs_le16(uint16_t value){

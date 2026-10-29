@@ -95,15 +95,16 @@ int qcom_ufs_setup_lists(qcom_ufs*q){
 	return 0;
 }
 
-int qcom_ufs_prepare_utrd(
-	qcom_ufs*q,unsigned command_type,unsigned direction,size_t length,
-	blk_crypto_keyslot*keyslot,const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]
-){
+static int qcom_ufs_prepare_utrd_locked(qcom_ufs *q,
+					unsigned int command_type,
+					unsigned int direction,
+					size_t length,
+					blk_crypto_keyslot *keyslot,
+					const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE])
+{
 	dma_addr_t ucd;
 	unsigned int slot, wire_type = command_type;
 	if(unlikely(!q||!q->utrd||!q->prd))return EINVAL;
-	if (q->mcq_inflight)
-		return EBUSY;
 	if(unlikely(command_type>UFS_UTP_CMD_DEVICE_MANAGEMENT))return EINVAL;
 	if(unlikely(direction>UFS_UTP_DIR_DEVICE_TO_HOST||(length&&direction==UFS_UTP_DIR_NONE)))return EINVAL;
 	if(unlikely(length>QCOM_UFS_BOUNCE_SIZE))return E2BIG;
@@ -144,6 +145,19 @@ int qcom_ufs_prepare_utrd(
 	return 0;
 }
 
+int qcom_ufs_prepare_utrd(qcom_ufs *q, unsigned int command_type,
+			  unsigned int direction, size_t length,
+			  blk_crypto_keyslot *keyslot,
+			  const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE])
+{
+	if (unlikely(!q || !q->utrd || !q->prd))
+		return EINVAL;
+	if (q->mcq_inflight)
+		return EBUSY;
+	return qcom_ufs_prepare_utrd_locked(q, command_type, direction, length,
+					   keyslot, dun);
+}
+
 static void qcom_ufs_sync_for_cpu(qcom_ufs*q,unsigned direction,size_t length){
 	dma_sync_single_for_cpu(q->dev,q->descriptors_dma,QCOM_UFS_DESC_SIZE,DMA_BIDIRECTIONAL);
 	if(length&&direction==UFS_UTP_DIR_DEVICE_TO_HOST)
@@ -173,6 +187,7 @@ static int qcom_ufs_complete_mcq(qcom_ufs*q,unsigned direction,size_t length){
 	qcom_ufs_cqe*cqe;
 	dma_addr_t command_desc;
 	uint32_t status,tail;
+	uintn_t flags;
 	int r;
 	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+QCOM_UFS_COMMAND_TIMEOUT_MS:0;
 	uint64_t spins=(uint64_t)QCOM_UFS_COMMAND_TIMEOUT_MS*100000U;
@@ -198,11 +213,32 @@ static int qcom_ufs_complete_mcq(qcom_ufs*q,unsigned direction,size_t length){
 	q->mcq_cq_head=(q->mcq_cq_head+1U)%q->mcq_depth;
 	qcom_ufs_mcq_write(q, QCOM_UFS_MCQ_CQD, 0,
 			    q->mcq_cq_head * sizeof(*q->mcq_cq));
-	q->mcq_inflight=false;
-	qcom_ufs_sync_for_cpu(q,direction,length);
 	mem_barrier();
+	flags = spinlock_lock_irqsave(&q->mcq_lock);
+	q->mcq_inflight = false;
+	spinlock_unlock_irqrestore(&q->mcq_lock, flags);
+	qcom_ufs_sync_for_cpu(q, direction, length);
 	if(r)return r;
 	return q->utrd->header[8]==UFS_OCS_SUCCESS?0:EIO;
+}
+
+static bool qcom_ufs_mcq_begin(qcom_ufs *q)
+{
+	uintn_t flags = spinlock_lock_irqsave(&q->mcq_lock);
+	bool acquired = !q->mcq_inflight;
+
+	if (acquired)
+		q->mcq_inflight = true;
+	spinlock_unlock_irqrestore(&q->mcq_lock, flags);
+	return acquired;
+}
+
+static void qcom_ufs_mcq_abort(qcom_ufs *q)
+{
+	uintn_t flags = spinlock_lock_irqsave(&q->mcq_lock);
+
+	q->mcq_inflight = false;
+	spinlock_unlock_irqrestore(&q->mcq_lock, flags);
 }
 
 static int qcom_ufs_issue(
@@ -217,7 +253,14 @@ static int qcom_ufs_issue(
 	if (q->mcq_inflight)
 		return EBUSY;
 	if(q->mcq_enabled){
-		if((r=qcom_ufs_prepare_utrd(q,command_type,direction,length,keyslot,dun))!=0)return r;
+		if (!qcom_ufs_mcq_begin(q))
+			return EBUSY;
+		r = qcom_ufs_prepare_utrd_locked(q, command_type, direction,
+						 length, keyslot, dun);
+		if (r) {
+			qcom_ufs_mcq_abort(q);
+			return r;
+		}
 		memzero(q->response,QCOM_UFS_UPIU_SIZE);
 		if(length)dma_sync_single_for_device(q->dev,q->bounce_dma,length,direction==UFS_UTP_DIR_HOST_TO_DEVICE?DMA_TO_DEVICE:DMA_FROM_DEVICE);
 		dma_sync_single_for_device(q->dev,q->descriptors_dma,QCOM_UFS_DESC_SIZE,DMA_BIDIRECTIONAL);
@@ -225,7 +268,6 @@ static int qcom_ufs_issue(
 		memcpy(slot,q->utrd,sizeof(*slot));
 		dma_sync_single_for_device(q->dev,q->mcq_sq_dma,sizeof(*q->mcq_sq)*q->mcq_depth,DMA_TO_DEVICE);
 		q->mcq_sq_tail=(q->mcq_sq_tail+1U)%q->mcq_depth;
-		q->mcq_inflight=true;
 		mem_barrier();
 		qcom_ufs_mcq_write(q, QCOM_UFS_MCQ_SQD, sizeof(uint32_t),
 				    q->mcq_sq_tail * sizeof(*q->mcq_sq));

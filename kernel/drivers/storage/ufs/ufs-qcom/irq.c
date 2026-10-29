@@ -11,6 +11,7 @@ static bool qcom_ufs_irq(unsigned int irq, void *arg)
 {
 	qcom_ufs *q = arg;
 	uint32_t status;
+	uintn_t flags;
 
 	if (unlikely(!q || !q->base || irq != q->irq))
 		return false;
@@ -20,9 +21,12 @@ static bool qcom_ufs_irq(unsigned int irq, void *arg)
 	q->irq_status = status;
 	if ((status & (UFS_INT_MCQ_CQ_EVENT | UFS_INT_MCQ_IAG_EVENT)) &&
 	    q->mcq_enabled && q->mcq_regions[QCOM_UFS_MCQ_CQD].base) {
-		q->irq_esi = qcom_ufs_mcq_read(q, QCOM_UFS_MCQ_CQD,
-					       sizeof(uint32_t));
+		flags = spinlock_lock_irqsave(&q->mcq_lock);
 		q->irq_completions++;
+		if (!q->mcq_inflight)
+			q->irq_esi = qcom_ufs_mcq_read(q, QCOM_UFS_MCQ_CQD,
+						       sizeof(uint32_t));
+		spinlock_unlock_irqrestore(&q->mcq_lock, flags);
 	}
 	if (status & (UFS_INT_FATAL_MASK | UFS_INT_UIC_LINK_LOST |
 		      UFS_INT_UIC_ERROR)) {
