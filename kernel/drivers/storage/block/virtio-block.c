@@ -64,6 +64,7 @@ typedef struct virtio_blk{
 	request_queue queue;
 	gendisk disk;
 	completion complete;
+	spinlock completion_lock;
 	virtio_blk_req*request;
 	dma_addr_t request_dma;
 	uint8_t*status;
@@ -135,7 +136,7 @@ static void*vblk_take_completion(virtio_blk*blk,uint32_t*used){
 	void*cookie;
 	uintn_t flags;
 	if(unlikely(!blk))return NULL;
-	flags=spinlock_lock_irqsave(&blk->queue.lock);
+	flags=spinlock_lock_irqsave(&blk->completion_lock);
 	cookie=blk->completed;
 	if(!cookie)cookie=virtio_queue_get_buf(blk->vq,used);
 	if(cookie==blk->completed){
@@ -143,7 +144,7 @@ static void*vblk_take_completion(virtio_blk*blk,uint32_t*used){
 		blk->completed=NULL;
 		blk->completed_used=0;
 	}
-	spinlock_unlock_irqrestore(&blk->queue.lock,flags);
+	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
 	return cookie;
 }
 
@@ -284,8 +285,8 @@ static bool vblk_irq(virtio_queue*vq){
 	uint32_t used;
 	void*cookie;
 	if(unlikely(!blk))return false;
-	flags=spinlock_lock_irqsave(&blk->queue.lock);
-	/* Disable under the queue lock so the drain window is atomic. */
+	flags=spinlock_lock_irqsave(&blk->completion_lock);
+	/* Disable under the completion lock so the drain window is atomic. */
 	virtio_queue_disable_cb(vq);
 	do{
 		while((cookie=virtio_queue_get_buf(vq,&used))!=NULL)
@@ -295,7 +296,7 @@ static bool vblk_irq(virtio_queue*vq){
 				req_done=true;
 			}
 	}while(!virtio_queue_enable_cb(vq));
-	spinlock_unlock_irqrestore(&blk->queue.lock,flags);
+	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
 	if(req_done)
 		complete(&blk->complete);
 	return true;
@@ -416,6 +417,7 @@ static int vblk_probe(virtio_device*vdev){
 		goto fail_dma;
 	}
 	completion_init(&blk->complete,"virtio-blk");
+	spinlock_init(&blk->completion_lock);
 	blk_queue_init(&blk->queue);
 	if(unlikely((r=vblk_alloc_index(&blk->index))!=0))goto fail_dma;
 	vblk_disk_name(blk->disk.name,sizeof(blk->disk.name),blk->index);
