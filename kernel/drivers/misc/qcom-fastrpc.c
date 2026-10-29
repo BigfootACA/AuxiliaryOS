@@ -40,7 +40,6 @@
 #include <kernel/uapi/fastrpc.h>
 #include <platform.h>
 
-#define FASTRPC_CHANNEL "fastrpcglink-apps-dsp"
 #define FASTRPC_CHAR_MAJOR 246U
 #define FASTRPC_TIMEOUT_MS 10000U
 #define FASTRPC_MAX_BUFFER_SIZE (16U * 1024U * 1024U)
@@ -149,15 +148,49 @@ static fastrpc_domain fastrpc_label_domain(const char *value, int length)
 {
 	if (fastrpc_string_value(value, length, "adsp"))
 		return FASTRPC_DOMAIN_ADSP;
+	if (fastrpc_string_value(value, length, "lpass"))
+		return FASTRPC_DOMAIN_ADSP;
 	if (fastrpc_string_value(value, length, "mdsp"))
+		return FASTRPC_DOMAIN_MDSP;
+	if (fastrpc_string_value(value, length, "modem"))
 		return FASTRPC_DOMAIN_MDSP;
 	if (fastrpc_string_value(value, length, "sdsp"))
 		return FASTRPC_DOMAIN_SDSP;
+	if (fastrpc_string_value(value, length, "dsps"))
+		return FASTRPC_DOMAIN_SDSP;
+	if (fastrpc_string_value(value, length, "slpi"))
+		return FASTRPC_DOMAIN_SDSP;
 	if (fastrpc_string_value(value, length, "cdsp"))
+		return FASTRPC_DOMAIN_CDSP;
+	if (fastrpc_string_value(value, length, "turing"))
 		return FASTRPC_DOMAIN_CDSP;
 	if (fastrpc_string_value(value, length, "gdsp"))
 		return FASTRPC_DOMAIN_GDSP;
 	return FASTRPC_DOMAIN_INVALID;
+}
+
+static fastrpc_domain fastrpc_context_label_domain(const char *value,
+						   int length)
+{
+	static const struct {
+		const char *prefix;
+		fastrpc_domain domain;
+	} prefixes[] = {
+		{"adsprpc", FASTRPC_DOMAIN_ADSP},
+		{"mdsprpc", FASTRPC_DOMAIN_MDSP},
+		{"sdsprpc", FASTRPC_DOMAIN_SDSP},
+		{"cdsprpc", FASTRPC_DOMAIN_CDSP},
+		{"gdsprpc", FASTRPC_DOMAIN_GDSP},
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(prefixes); i++) {
+		size_t prefix_length = strlen(prefixes[i].prefix);
+
+		if (length >= (int)prefix_length &&
+		    !memcmp(value, prefixes[i].prefix, prefix_length))
+			return prefixes[i].domain;
+	}
+	return fastrpc_label_domain(value, length);
 }
 
 static const char *fastrpc_domain_name(fastrpc_domain domain)
@@ -225,21 +258,110 @@ int fastrpc_select_domain(const of_node *node, fastrpc_domain_desc *description)
 	return 0;
 }
 
-static bool fastrpc_is_compute_cb(fdt tree, int node)
+static bool fastrpc_property_has_string(fdt tree, int node,
+					const char *property,
+					const char *name)
 {
+	const char *value;
+	const char *end;
 	int length;
-	const char *compatible = fdt_getprop(tree, node, "compatible", &length);
 
+	value = fdt_getprop(tree, node, property, &length);
+	if (!value || length <= 0)
+		return false;
+	end = value + length;
+	while (value < end) {
+		size_t remaining = (size_t)(end - value);
+		size_t current = strnlen(value, remaining);
+
+		if (current == remaining)
+			return false;
+		if (!strcmp(value, name))
+			return true;
+		value += current + 1U;
+	}
+	return false;
+}
+
+bool fastrpc_channel_match(const of_node *node, const char *name)
+{
+	fdt tree;
+
+	if (unlikely(!node || !name || !name[0]))
+		return false;
+	tree = of_node_get_fdt((of_node *)node);
+	if (!tree)
+		return false;
+	return fastrpc_property_has_string(
+		       tree, node->node, "qcom,glink-channels", name) ||
+	       fastrpc_property_has_string(
+		       tree, node->node, "qcom,smd-channels", name);
+}
+
+static bool fastrpc_is_compatible(fdt tree, int node, const char *expected)
+{
+	const char *compatible;
+	int length;
+
+	compatible = fdt_getprop(tree, node, "compatible", &length);
 	if (!compatible || length <= 0)
 		return false;
 	for (const char *value = compatible; value < compatible + length;
 	     value += strlen(value) + 1)
-		if (!strcmp(value, "qcom,fastrpc-compute-cb"))
+		if (!strcmp(value, expected))
 			return true;
 	return false;
 }
 
-int fastrpc_select_iommu_node(const of_node *node, of_node *iommu_node)
+static bool fastrpc_is_compute_cb(fdt tree, int node)
+{
+	return fastrpc_is_compatible(tree, node, "qcom,fastrpc-compute-cb") ||
+	       fastrpc_is_compatible(tree, node,
+				     "qcom,msm-fastrpc-compute-cb");
+}
+
+static fastrpc_domain fastrpc_compute_cb_domain(fdt tree, int node)
+{
+	const char *label;
+	int length;
+
+	if (!fastrpc_is_compute_cb(tree, node))
+		return FASTRPC_DOMAIN_INVALID;
+	label = fdt_getprop(tree, node, "label", &length);
+	return label ? fastrpc_context_label_domain(label, length) :
+		       FASTRPC_DOMAIN_INVALID;
+}
+
+static bool fastrpc_select_cb_iommu(fdt tree, int parent,
+				    fastrpc_domain domain,
+				    bool require_label,
+				    of_node *iommu_node)
+{
+	for (int child = fdt_first_subnode(tree, parent); child >= 0;
+	     child = fdt_next_subnode(tree, child)) {
+		fastrpc_domain cb_domain;
+
+		if (!fdt_is_enabled(tree, child) ||
+		    !fastrpc_is_compute_cb(tree, child) ||
+		    !fdt_getprop(tree, child, "iommus", NULL))
+			continue;
+		cb_domain = fastrpc_compute_cb_domain(tree, child);
+		if (domain != FASTRPC_DOMAIN_INVALID) {
+			if (cb_domain == FASTRPC_DOMAIN_INVALID) {
+				if (require_label)
+					continue;
+			} else if (cb_domain != domain) {
+				continue;
+			}
+		}
+		*iommu_node = (of_node){.fdt = tree, .node = child};
+		return true;
+	}
+	return false;
+}
+
+int fastrpc_select_iommu_node(const of_node *node, fastrpc_domain domain,
+			      of_node *iommu_node)
 {
 	fdt tree;
 	int current;
@@ -252,18 +374,30 @@ int fastrpc_select_iommu_node(const of_node *node, of_node *iommu_node)
 	current = node->node;
 	for (unsigned int depth = 0; current >= 0 && depth < 8; depth++) {
 		if (fdt_getprop(tree, current, "iommus", NULL)) {
+			fastrpc_domain cb_domain =
+			    fastrpc_compute_cb_domain(tree, current);
+
+			if (domain != FASTRPC_DOMAIN_INVALID &&
+			    cb_domain != FASTRPC_DOMAIN_INVALID &&
+			    cb_domain != domain)
+				goto parent;
 			*iommu_node = (of_node){.fdt = tree, .node = current};
 			return 0;
 		}
+		if (fastrpc_select_cb_iommu(tree, current, domain, false,
+					    iommu_node))
+			return 0;
 		for (int child = fdt_first_subnode(tree, current); child >= 0;
 		     child = fdt_next_subnode(tree, child)) {
 			if (!fdt_is_enabled(tree, child) ||
-			    !fastrpc_is_compute_cb(tree, child) ||
-			    !fdt_getprop(tree, child, "iommus", NULL))
+			    !fastrpc_is_compatible(
+				    tree, child, "qcom,msm-fastrpc-compute"))
 				continue;
-			*iommu_node = (of_node){.fdt = tree, .node = child};
-			return 0;
+			if (fastrpc_select_cb_iommu(tree, child, domain, true,
+						    iommu_node))
+				return 0;
 		}
+parent:
 		current = fdt_parent_offset(tree, current);
 	}
 	return ENOENT;
@@ -490,12 +624,16 @@ static void fastrpc_context_remove(fastrpc_context *context)
 
 static int fastrpc_attach_iommu(fastrpc_channel *channel)
 {
+	of_node *node = channel->rpdev->of;
 	of_node iommu_node;
 	int r;
 
 	if (iommu_device_is_attached(channel->dev))
 		return 0;
-	r = fastrpc_select_iommu_node(channel->rpdev->of, &iommu_node);
+	if (!node && channel->rpdev->parent)
+		node = &channel->rpdev->parent->of;
+	r = fastrpc_select_iommu_node(node, channel->domain.domain,
+				      &iommu_node);
 	if (r == ENOENT) {
 		dev_warn(channel->dev,
 			 "no compute IOMMU node; using direct mappings");
@@ -1105,15 +1243,20 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 {
 	fastrpc_channel *channel;
 	fastrpc_domain_desc domain;
+	const of_node *domain_node;
 	uint64_t flags;
 	int r, written;
 
-	if (unlikely(!rpdev || !rpdev->parent || !rpdev->of ||
-		     !rpdev->endpoint))
+	if (unlikely(!rpdev || !rpdev->parent || !rpdev->endpoint))
 		return EINVAL;
-	r = fastrpc_select_domain(rpdev->of, &domain);
+	domain_node = rpdev->of;
+	if (!domain_node && rpdev->parent)
+		domain_node = &rpdev->parent->of;
+	r = fastrpc_select_domain(domain_node, &domain);
 	if (r)
 		return r;
+	if (rpdev->of && !fastrpc_channel_match(rpdev->of, rpdev->id.name))
+		return ENOENT;
 	channel = zalloc(sizeof(*channel));
 	if (!channel)
 		return ENOMEM;
@@ -1222,7 +1365,8 @@ static void fastrpc_rpmsg_remove(rpmsg_device *rpdev)
 }
 
 static const rpmsg_device_id fastrpc_rpmsg_ids[] = {
-	{FASTRPC_CHANNEL},
+	{"fastrpcglink-apps-dsp"},
+	{"fastrpcsmd-apps-dsp"},
 	{{0}},
 };
 

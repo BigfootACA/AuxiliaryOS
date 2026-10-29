@@ -345,18 +345,43 @@ static const rpmsg_device_ops glink_device_ops={
 	.announce_destroy=glink_announce_destroy,
 };
 
+static bool glink_channel_property_matches(fdt tree, int node,
+					   const char *property,
+					   const char *name)
+{
+	const char *value;
+	const char *end;
+	int length;
+
+	value = fdt_getprop(tree, node, property, &length);
+	if (!value || length <= 0)
+		return false;
+	end = value + length;
+	while (value < end) {
+		size_t remaining = (size_t)(end - value);
+		size_t current = strnlen(value, remaining);
+
+		if (current == remaining)
+			return false;
+		if (strcmp(value, name) == 0)
+			return true;
+		value += current + 1U;
+	}
+	return false;
+}
+
 static void glink_match_channel_node(glink_channel*channel){
 	qcom_glink*glink=channel->glink;
 	fdt tree=glink->node?of_node_get_fdt(glink->node):NULL;
 	int child;
 	if(!tree)return;
 	fdt_for_each_subnode(child,tree,glink->node->node){
-		const char*name;
-		int length;
 		if(!fdt_is_enabled(tree,child))continue;
-		name=fdt_getprop(tree,child,"qcom,glink-channels",&length);
-		if(!name||length<=0||!memchr(name,0,(size_t)length))continue;
-		if(strcmp(name,channel->name)!=0)continue;
+		if (!glink_channel_property_matches(
+			    tree, child, "qcom,glink-channels", channel->name) &&
+		    !glink_channel_property_matches(
+			    tree, child, "qcom,smd-channels", channel->name))
+			continue;
 		channel->channel_node=(of_node){
 			.fdt=glink->node->fdt,
 			.node=child,

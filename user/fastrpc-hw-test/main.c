@@ -9,7 +9,6 @@
 #include <unistd.h>
 #include <kernel/uapi/fastrpc.h>
 
-#define DEVICE "/dev/fastrpc-sdsp"
 #define DSP_UTILITIES_HANDLE 2U
 #define SCALARS(method, in, out) (((method) << 24) | ((in) << 16) | ((out) << 8))
 
@@ -47,6 +46,10 @@ static int run_invoke(int fd, uint32_t handle, uint32_t sc,
 
 int main(void)
 {
+	static const char *const devices[] = {
+		"/dev/fastrpc-sdsp",
+		"/dev/fastrpc-sdsp-secure",
+	};
 	uint32_t value_length = 0;
 	uint32_t value = 0;
 	struct fastrpc_invoke_args info_args[2] = {
@@ -55,23 +58,32 @@ int main(void)
 		{ .ptr = (uintptr_t)&value,
 		  .length = sizeof(value), .fd = -1 },
 	};
+	const char *device = devices[0];
 	int fd = -1;
 	int failed = 0;
 
 	for (unsigned int i = 0; i < 180; i++) {
-		fd = open(DEVICE, O_RDWR);
+		for (const char *const *candidate = devices;
+		     candidate != devices + 2; candidate++) {
+			fd = open(*candidate, O_RDWR);
+			if (fd < 0)
+				continue;
+			device = *candidate;
+			break;
+		}
 		if (fd >= 0)
 			break;
 		if (errno != ENOENT && errno != ENODEV) {
-			report("open %s failed: %s", DEVICE, strerror(errno));
+			report("open %s failed: %s", device, strerror(errno));
 			return 2;
 		}
 		sleep(1);
 	}
 	if (fd < 0)
-		report("open %s failed: %s", DEVICE, strerror(errno));
+		report("open %s or secure node failed: %s",
+		       devices[0], strerror(errno));
 	else
-		report("SDSP channel node opened");
+		report("SDSP channel node %s opened", device);
 
 	if (fd < 0) {
 		report("SDSP attach skipped: channel unavailable");

@@ -128,7 +128,10 @@ static inline uint64_t fastrpc_context_sequence(uint64_t id)
 
 extern int fastrpc_select_domain(const union of_node *node,
 				 struct fastrpc_domain_desc *description);
+extern bool fastrpc_channel_match(const union of_node *node,
+				  const char *name);
 extern int fastrpc_select_iommu_node(const union of_node *node,
+				     fastrpc_domain domain,
 				     union of_node *iommu_node);
 extern int fastrpc_protocol_layout_init(fastrpc_protocol_layout *layout,
 					void *payload,

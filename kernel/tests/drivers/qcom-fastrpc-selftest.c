@@ -14,12 +14,16 @@ struct fastrpc_fixture {
 	uint32_t storage[1024];
 	fdt tree;
 	of_node fastrpc;
+	of_node glink;
 	of_node remote;
+	of_node vendor;
 };
 
 static int fastrpc_test_tree(struct fastrpc_fixture *fixture)
 {
-	int root, remote, glink, node;
+	fdt32_t spec[3] = {
+	    cpu_to_fdt32(1), cpu_to_fdt32(0x800), cpu_to_fdt32(2)};
+	int root, remote, glink, node, vendor, cb;
 
 	fixture->tree = fixture->storage;
 	if (fdt_create_empty_tree(fixture->tree, sizeof(fixture->storage)))
@@ -42,19 +46,51 @@ static int fastrpc_test_tree(struct fastrpc_fixture *fixture)
 	    fdt_setprop_string(
 		fixture->tree, node, "compatible", "qcom,fastrpc") ||
 	    fdt_setprop_string(fixture->tree, node, "label", "sdsp") ||
+	    fdt_setprop_string(fixture->tree, node, "qcom,glink-channels",
+			       "fastrpcglink-apps-dsp") ||
+	    fdt_setprop_string(fixture->tree, node, "qcom,smd-channels",
+			       "fastrpcsmd-apps-dsp") ||
 	    fdt_setprop(fixture->tree, node, "qcom,non-secure-domain", NULL, 0))
 		return EINVAL;
-	int cb = fdt_add_subnode(fixture->tree, node, "compute-cb@0");
-	fdt32_t spec[3] = {
-	    cpu_to_fdt32(1), cpu_to_fdt32(0x800), cpu_to_fdt32(2)};
+	cb = fdt_add_subnode(fixture->tree, node, "compute-cb@0");
 
 	if (cb < 0 ||
 	    fdt_setprop_string(
 		fixture->tree, cb, "compatible", "qcom,fastrpc-compute-cb") ||
 	    fdt_setprop(fixture->tree, cb, "iommus", spec, sizeof(spec)))
 		return EINVAL;
+	vendor = fdt_add_subnode(fixture->tree, 0, "qcom,msm_fastrpc");
+	if (vendor < 0 ||
+	    fdt_setprop_string(fixture->tree, vendor, "compatible",
+			       "qcom,msm-fastrpc-compute"))
+		return EINVAL;
+	cb = fdt_add_subnode(fixture->tree, vendor,
+			     "qcom,msm_fastrpc_compute_cb1");
+	if (cb < 0 ||
+	    fdt_setprop_string(fixture->tree, cb, "compatible",
+			       "qcom,msm-fastrpc-compute-cb") ||
+	    fdt_setprop_string(fixture->tree, cb, "label", "cdsprpc-smd") ||
+	    fdt_setprop(fixture->tree, cb, "iommus", spec, sizeof(spec)))
+		return EINVAL;
+	cb = fdt_add_subnode(fixture->tree, vendor,
+			     "qcom,msm_fastrpc_compute_cb2");
+	if (cb < 0 ||
+	    fdt_setprop_string(fixture->tree, cb, "compatible",
+			       "qcom,msm-fastrpc-compute-cb") ||
+	    fdt_setprop_string(fixture->tree, cb, "label", "sdsprpc-smd") ||
+	    fdt_setprop(fixture->tree, cb, "iommus", spec, sizeof(spec)))
+		return EINVAL;
+	node = fdt_path_offset(fixture->tree,
+			       "/remoteproc/glink-edge/fastrpc");
+	glink = fdt_path_offset(fixture->tree, "/remoteproc/glink-edge");
+	remote = fdt_path_offset(fixture->tree, "/remoteproc");
+	vendor = fdt_path_offset(fixture->tree, "/qcom,msm_fastrpc");
+	if (node < 0 || glink < 0 || remote < 0 || vendor < 0)
+		return EINVAL;
 	fixture->fastrpc = (of_node){.fdt = &fixture->tree, .node = node};
+	fixture->glink = (of_node){.fdt = &fixture->tree, .node = glink};
 	fixture->remote = (of_node){.fdt = &fixture->tree, .node = remote};
+	fixture->vendor = (of_node){.fdt = &fixture->tree, .node = vendor};
 	return 0;
 }
 
@@ -79,6 +115,11 @@ static int qcom_fastrpc_selftest(void)
 	     .page_count = 1},
 	};
 	uint32_t scalars = FASTRPC_SCALARS(5, 1, 1);
+	static const char *const advertised[] = {
+	    "fastrpcglink-apps-dsp",
+	    "fastrpcsmd-apps-dsp",
+	    "apr_audio_svc",
+	};
 	fastrpc_protocol_layout layout;
 	fastrpc_wire_response response = {0};
 	unsigned int passed = 0, failed = 0;
@@ -95,24 +136,73 @@ static int qcom_fastrpc_selftest(void)
 	r = fastrpc_test_tree(fixture);
 	if (r)
 		goto out;
-	check(!fastrpc_select_domain(&fixture->fastrpc, &domain) &&
+	r = fastrpc_select_domain(&fixture->fastrpc, &domain);
+	check(!r &&
 		  domain.domain == FASTRPC_DOMAIN_SDSP && !domain.secure &&
 		  !strcmp(domain.name, "sdsp"),
 	      "select SDSP from an explicit label");
-	check(!fastrpc_select_iommu_node(&fixture->fastrpc, &iommu_node) &&
+	check(!fastrpc_select_domain(&fixture->glink, &domain) &&
+		  domain.domain == FASTRPC_DOMAIN_SDSP &&
+		  !strcmp(domain.name, "sdsp"),
+	      "map the legacy dsps GLINK edge to SDSP");
+	check(!fastrpc_select_iommu_node(&fixture->fastrpc,
+					 FASTRPC_DOMAIN_SDSP, &iommu_node) &&
 		  iommu_node.fdt == fixture->tree &&
 		  iommu_node.node ==
 		      fdt_path_offset(
 			  fixture->tree,
 			  "/remoteproc/glink-edge/fastrpc/compute-cb@0"),
 	      "select the FastRPC compute context bank");
+	check(!fastrpc_select_iommu_node(&fixture->glink,
+					 FASTRPC_DOMAIN_SDSP, &iommu_node) &&
+		  iommu_node.node ==
+		      fdt_path_offset(
+			  fixture->tree,
+			  "/qcom,msm_fastrpc/qcom,msm_fastrpc_compute_cb2"),
+	      "select the vendor SDSP context bank by label");
+	check(!fastrpc_select_iommu_node(&fixture->glink,
+					 FASTRPC_DOMAIN_CDSP, &iommu_node) &&
+		  iommu_node.node ==
+		      fdt_path_offset(
+			  fixture->tree,
+			  "/qcom,msm_fastrpc/qcom,msm_fastrpc_compute_cb1"),
+	      "select the vendor CDSP context bank by label");
+	check(fastrpc_select_iommu_node(&fixture->glink,
+					FASTRPC_DOMAIN_MDSP,
+					&iommu_node) == ENOENT,
+	      "do not guess a vendor context bank for a missing domain");
+	unsigned int matched = 0;
+
+	for (size_t i = 0; i < ARRAY_SIZE(advertised); i++)
+		if (fastrpc_channel_match(&fixture->fastrpc, advertised[i]))
+			matched++;
+	check(matched == 2 &&
+		  fastrpc_channel_match(&fixture->fastrpc,
+					"fastrpcglink-apps-dsp") &&
+		  fastrpc_channel_match(&fixture->fastrpc,
+					"fastrpcsmd-apps-dsp") &&
+		  !fastrpc_channel_match(&fixture->fastrpc,
+					 "apr_audio_svc"),
+	      "match the advertised FastRPC GLINK and SMD channels");
 	int node =
 	    fdt_path_offset(fixture->tree, "/remoteproc/glink-edge/fastrpc");
 
-	if (fdt_delprop(fixture->tree, node, "label")) {
+	if (fdt_delprop(fixture->tree, node, "qcom,smd-channels") ||
+	    fdt_setprop_empty(fixture->tree, node, "qcom,glink-channels")) {
 		r = EINVAL;
 		goto out;
 	}
+	check(!fastrpc_channel_match(&fixture->fastrpc,
+				     "fastrpcglink-apps-dsp"),
+	      "reject an empty advertised channel list");
+	if (fdt_delprop(fixture->tree, node, "qcom,glink-channels") ||
+	    fdt_delprop(fixture->tree, node, "label")) {
+		r = EINVAL;
+		goto out;
+	}
+	check(!fastrpc_channel_match(&fixture->fastrpc,
+				     "fastrpcsmd-apps-dsp"),
+	      "reject a missing advertised channel list");
 	check(!fastrpc_select_domain(&fixture->fastrpc, &domain) &&
 		  domain.domain == FASTRPC_DOMAIN_SDSP,
 	      "infer SDSP from the SLPI remoteproc ancestry");
