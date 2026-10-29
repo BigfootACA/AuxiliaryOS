@@ -162,7 +162,7 @@ static int arb_status_test(void){
 	check(arb_status_round(&current,PMIC_ARB_STATUS_DONE|PMIC_ARB_STATUS_FAILURE,EIO));
 	check(arb_status_round(&current,PMIC_ARB_STATUS_DONE|PMIC_ARB_STATUS_V8P5_CRC,EIO));
 	check(arb_status_round(&current,PMIC_ARB_STATUS_DONE|PMIC_ARB_STATUS_V8P5_PARITY,EIO));
-	check(arb_status_round(&current,PMIC_ARB_STATUS_DONE|PMIC_ARB_STATUS_V8P5_NACK,ENXIO));
+	check(arb_status_round(&current,PMIC_ARB_STATUS_DONE|PMIC_ARB_STATUS_V8P5_NACK,EIO));
 	check(arb_status_round(&current,PMIC_ARB_STATUS_DONE|PMIC_ARB_STATUS_V8P5_DENIED,EPERM));
 	check(arb_status_round(&current,PMIC_ARB_STATUS_DONE|PMIC_ARB_STATUS_V8P5_DROPPED,EIO));
 	check(arb_status_round(&current,0,ETIMEDOUT));
@@ -443,8 +443,8 @@ static int arb_identity_test(void){
 	if((r=qcom_pmic_fixture_init(fixture,tree,controller,"arb-identity")))goto out;
 	if((r=qcom_pmic_fixture_register(fixture)))goto out;
 	if(!(drv=driver_find_by_id("qcom-spmi-pmic"))){r=ENOTSUP;goto out;}
-	if((r=qcom_pmic_fixture_set_fault(fixture,0,0x104,ENXIO,0,0)))goto out;
-	if((r=qcom_pmic_fixture_set_fault(fixture,1,0x104,EIO,0,0)))goto out;
+	if((r=qcom_pmic_fixture_set_fault(fixture,0,0x104,EIO,0,0)))goto out;
+	if((r=qcom_pmic_fixture_set_fault(fixture,1,0x104,EPERM,0,0)))goto out;
 	page[1]=0x11;
 	page[2]=0x22;
 	page[3]=0x33;
@@ -452,7 +452,7 @@ static int arb_identity_test(void){
 	page[5]=0x44;
 	if((r=qcom_pmic_fixture_fill(fixture,2,0x100,page,sizeof(page))))goto out;
 	check(arb_probe_pmic(drv,&tree,first)==ENODEV);
-	check(arb_probe_pmic(drv,&tree,second)==EIO);
+	check(arb_probe_pmic(drv,&tree,second)==EPERM);
 	check(arb_probe_pmic(drv,&tree,third)==0);
 	r=failed?EIO:0;
 out:
