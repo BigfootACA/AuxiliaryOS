@@ -67,6 +67,10 @@ struct adreno_exec{
 	bool power_on,firmware_started,zap_on,oob,sleeping;
 	bool pixel_validated;
 };
+typedef struct adreno_exec_timing{
+	uint64_t lock_us,wake_us,submit_us,wait_us,idle_us;
+	unsigned gx,bw,khz;
+}adreno_exec_timing;
 enum adreno_2d_opcode{ADRENO_2D_FILL,ADRENO_2D_COPY,ADRENO_2D_SCALE,ADRENO_2D_CONVERT};
 /* RGB565 sources expand to opaque RGBA. */
 enum adreno_2d_format{ADRENO_2D_RGBA8888,ADRENO_2D_RGB565};
@@ -112,6 +116,8 @@ extern int adreno_exec_wait(adreno_exec*exec,uint32_t fence,unsigned timeout);
 extern int adreno_exec_indirect_wait(adreno_exec*exec,const adreno_mem*commands,unsigned words,unsigned timeout);
 extern int adreno_exec_indirects_wait(adreno_exec*exec,const adreno_mem*commands,
 	const unsigned*ends,unsigned buffers,unsigned timeout);
+extern int adreno_exec_indirects_timed(adreno_exec*exec,const adreno_mem*commands,
+	const unsigned*ends,unsigned buffers,unsigned timeout,adreno_exec_timing*timing);
 extern int adreno_gmu_active(adreno_exec*exec,bool active);
 extern int adreno_2d_emit(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count);
 extern int adreno_2d_validate(const adreno_2d_op*op);

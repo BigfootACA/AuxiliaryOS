@@ -355,10 +355,25 @@ int adreno_exec_indirect_wait(adreno_exec*exec,const adreno_mem*commands,unsigne
 
 int adreno_exec_indirects_wait(adreno_exec*exec,const adreno_mem*commands,
 	const unsigned*ends,unsigned buffers,unsigned timeout){
+	return adreno_exec_indirects_timed(exec,commands,ends,buffers,timeout,NULL);
+}
+
+static uint64_t elapsed(uint64_t*stamp){
+	uint64_t ticks=timer_read_tick(),frequency=timer_read_freq();
+	uint64_t now=ticks/frequency*1000000U+(ticks%frequency)*1000000U/frequency;
+	uint64_t us=now-*stamp;
+	*stamp=now;
+	return us;
+}
+
+int adreno_exec_indirects_timed(adreno_exec*exec,const adreno_mem*commands,
+	const unsigned*ends,unsigned buffers,unsigned timeout,adreno_exec_timing*timing){
 	uint32_t fence=0,words[64];
 	unsigned start=0;
+	uint64_t stamp=0;
 	const char*stage="gmu-wake";
 	int error;
+	if(timing)*timing=(adreno_exec_timing){0};
 	if(!exec||!exec->config||!commands||!ends||!buffers||buffers>ARRAY_SIZE(words)/4U||
 		!adreno_memory_valid(commands,(size_t)ends[buffers-1]*4U,4U,false))return EINVAL;
 	for(unsigned i=0;i<buffers;i++){
@@ -369,12 +384,26 @@ int adreno_exec_indirects_wait(adreno_exec*exec,const adreno_mem*commands,
 		start=ends[i];
 	}
 	adreno_barrier();
+	if(timing)(void)elapsed(&stamp);
 	mutex_lock_uninterruptible(&exec->lock);
+	if(timing)timing->lock_us=elapsed(&stamp);
 	error=adreno_gmu_active(exec,true);
-	if(!error){stage="submit";error=submit(exec,words,buffers*4U,&fence);}
-	if(!error){stage="fence";error=wait(exec,fence,timeout);}
+	if(timing){
+		timing->wake_us=elapsed(&stamp);
+		timing->gx=exec->active_gx,timing->bw=exec->active_bw;
+		if(exec->active_gx<exec->config->gx_count)timing->khz=exec->config->gx[exec->active_gx].khz;
+	}
+	if(!error){
+		stage="submit";error=submit(exec,words,buffers*4U,&fence);
+		if(timing)timing->submit_us=elapsed(&stamp);
+	}
+	if(!error){
+		stage="fence";error=wait(exec,fence,timeout);
+		if(timing)timing->wait_us=elapsed(&stamp);
+	}
 	if(exec->state==ADRENO_EXEC_RUNNING&&!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
 		int idle=adreno_gmu_active(exec,false);
+		if(timing)timing->idle_us=elapsed(&stamp);
 		if(!error&&idle)stage="gmu-idle",error=idle;
 	}
 	if(error)log_err("adreno: indirect %s: %s target %u fence %u/%u memstore %u "

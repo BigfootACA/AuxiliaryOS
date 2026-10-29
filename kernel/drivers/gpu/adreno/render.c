@@ -13,7 +13,7 @@
 #include"gfx2d.h"
 
 struct adreno_gfx_timing{
-	uint64_t device_us,cpu_us,free_us;
+	uint64_t plan_us,map_us,device_us,cpu_us,free_us;
 	size_t remaining;
 };
 typedef struct adreno_gfx_mapping{
@@ -25,7 +25,7 @@ typedef struct adreno_gfx_mapping{
 typedef struct adreno_gfx_batch{
 	adreno_gfx_mapping**maps;
 	adreno_gfx_cache_plan cache;
-	size_t count,span,mapped;
+	size_t count,span,mapped,sg_count;
 	uint64_t read_bytes,write_bytes;
 	uint64_t iova;
 	bool safe;
@@ -37,6 +37,7 @@ static struct{
 	gfx2d_engine engine;
 	mutex lock;
 	uint64_t hint;
+	uint64_t last_profile;
 	size_t hint_size;
 	adreno_mem scratch[2];
 }backend;
@@ -81,8 +82,9 @@ static void unmap(gfx2d_engine*engine,gfx_bo*bo,bool write,void*private){
 	if(timing){
 		timing->free_us+=microseconds()-start;
 		if(!--timing->remaining){
-			dev_info(backend.dev,"gfx2d cache device_us=%"FMT_U64" cpu_us=%"FMT_U64" free_us=%"FMT_U64,
-				timing->device_us,timing->cpu_us,timing->free_us);
+			dev_info(backend.dev,"gfx2d cache plan_us=%"FMT_U64" map_us=%"FMT_U64
+				" clean_us=%"FMT_U64" invalidate_us=%"FMT_U64" free_us=%"FMT_U64,
+				timing->plan_us,timing->map_us,timing->device_us,timing->cpu_us,timing->free_us);
 			free(timing);
 		}
 	}
@@ -114,10 +116,11 @@ static bool retire(adreno_gfx_batch*batch){
 	return retired;
 }
 
-static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t count){
+static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t count,bool profile){
 	dma_sg*sg=NULL;
 	struct adreno_gfx_timing*timing=NULL;
 	size_t pages=0,n=0;
+	uint64_t begin=profile?microseconds():0;
 	const char*stage="cache-plan";
 	int error=ENOMEM;
 	batch->safe=true;
@@ -135,7 +138,7 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 		batch->maps[batch->count++]=mapping;
 	}
 	if(pages>UINT_MAX||pages>SIZE_MAX/sizeof(*sg))return E2BIG;
-	if(cmdline_lookup("adreno_profile")>=0){
+	if(profile){
 		if(!(timing=zalloc(sizeof(*timing))))return ENOMEM;
 		timing->remaining=batch->count;
 		for(size_t i=0;i<batch->count;i++)batch->maps[i]->timing=timing;
@@ -153,10 +156,12 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 	for(size_t i=0;i<batch->cache.reads;i++)batch->read_bytes+=batch->cache.read[i].len;
 	for(size_t i=0;i<batch->cache.writes;i++)batch->write_bytes+=batch->cache.write[i].len;
 	uint64_t start=timing?microseconds():0;
+	if(timing)timing->plan_us=start-begin;
+	batch->sg_count=n;
 	if(!dma_is_coherent(backend.dev)){
 		cache_wb_ranges(batch->cache.clean,batch->cache.cleans);
 	}
-	if(timing)timing->device_us=microseconds()-start;
+	if(timing)timing->device_us=microseconds()-start,start=microseconds();
 	/* A retired, checked aperture may be reused; a collision owns only its mapped prefix. */
 	if(backend.hint_size&&batch->span<=backend.hint_size){
 		stage="hint-map";
@@ -178,6 +183,7 @@ static int bind_buffers(adreno_gfx_batch*batch,const gfx2d_binding*ops,size_t co
 	error=iommu_map_sg_device(backend.dev,batch->iova,sg,n,
 		IOMMU_READ|IOMMU_WRITE|IOMMU_NOEXEC|(dma_is_coherent(backend.dev)?IOMMU_CACHE:0),&batch->mapped,NULL);
 mapped:
+	if(timing)timing->map_us=microseconds()-start;
 	if(!error)for(size_t i=0;i<batch->count;i++)batch->maps[i]->iova+=batch->iova;
 out:
 	if(error)dev_err(backend.dev,
@@ -242,21 +248,26 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	adreno_mem memory[4]={{0}};
 	adreno_gfx_batch imported={.safe=true};
 	adreno_compute_state state={0};
+	adreno_exec_timing execution={0};
 	unsigned used=0,ends[16],buffers=0,start=0;
 	size_t packed=0;
-	bool profile=backend.exec->config->info->backend->profile&&cmdline_lookup("adreno_profile")>=0;
-	uint64_t begin=microseconds(),prepared,allocated=0,bound=0,finished=0,retired=0;
+	bool enabled=cmdline_lookup("adreno_profile")>=0,profile=false,counters=false;
+	uint64_t begin=microseconds(),acquired,prepared,allocated=0,bound=0,finished=0,retired=0;
 	const char*stage="admission";
 	int error=ENOTSUP;
 	(void)engine;
 	if(!count||count>GFX2D_MAX_OPS)return EINVAL;
 	mutex_lock_uninterruptible(&backend.lock);
+	acquired=microseconds();
+	profile=enabled&&acquired-backend.last_profile>=1000000U;
+	if(profile)backend.last_profile=acquired;
+	counters=profile&&backend.exec->config->info->backend->profile;
 	if(__atomic_load_n(&backend.exec->irq_error,__ATOMIC_ACQUIRE)&&backend.exec->power_on){
 		error=EIO;goto unlock;
 	}
 	memory[0].size=32U*4U;
 	stage="command-allocate";
-	if(profile)memory[3].size=64U+count*8U;
+	if(counters)memory[3].size=64U+count*8U;
 	for(size_t i=0;i<count;){
 		unsigned width,height,n=mask_run(ops+i,count-i,&width,&height);
 		memory[0].size+=(ADRENO_COMPUTE_WORDS+4U)*4U;
@@ -279,10 +290,10 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	}
 	if(profile)allocated=microseconds();
 	stage="import-map";
-	if((error=bind_buffers(&imported,ops,count)))goto out;
+	if((error=bind_buffers(&imported,ops,count,profile)))goto out;
 	if(profile)bound=microseconds();
 	stage="emit";
-	if(profile){
+	if(counters){
 		uint32_t*head=memory[0].cpu;
 		if((error=adreno_write(backend.exec,0x460U,1U))||
 			(error=adreno_write(backend.exec,0x8d0U,1U)))goto out;
@@ -317,7 +328,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 				words,ARRAY_SIZE(words),&emitted,&state);
 		}
 		if(error){if(error==EINVAL)error=ENOTSUP;goto out;}
-		if(profile){
+		if(counters){
 			if(emitted>ARRAY_SIZE(words)-4U){error=E2BIG;goto out;}
 			emitted+=timestamp(words+emitted,0x8e9U,memory[3].iova+64U+(i+n-1U)*8U);
 		}
@@ -331,7 +342,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 		packed+=n*size;
 		i+=n;
 	}
-	if(profile){
+	if(counters){
 		if(used-start+9U>0xfffffU){
 			if(buffers==ARRAY_SIZE(ends)-1U){error=E2BIG;goto out;}
 			ends[buffers++]=used,start=used;
@@ -345,9 +356,9 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	prepared=microseconds();
 	imported.safe=false;
 	stage="fence";
-	error=adreno_exec_indirects_wait(backend.exec,&memory[0],ends,buffers,5000U);
+	error=adreno_exec_indirects_timed(backend.exec,&memory[0],ends,buffers,5000U,profile?&execution:NULL);
 	if(!error)imported.safe=true;
-	if(profile&&!error){
+	if(counters&&!error){
 		const uint64_t*stamps=memory[3].cpu;
 		uint32_t power=0,dcvs=0;
 		(void)adreno_read(backend.exec,AD_GMU_PWR_STATUS,&power);
@@ -413,9 +424,16 @@ out:
 		int cleanup=dma_free_coherent_checked(backend.dev,memory[i].size,memory[i].cpu,memory[i].iova);
 		if(!error&&cleanup)error=cleanup,stage="command-free";
 	}
-	if(profile&&!error)dev_info(backend.dev,"gfx2d host alloc_us=%"FMT_U64
-		" bind_us=%"FMT_U64" emit_us=%"FMT_U64" retire_us=%"FMT_U64" free_us=%"FMT_U64,
-		allocated-begin,bound-allocated,prepared-bound,retired-finished,microseconds()-retired);
+	if(profile&&!error){
+		dev_info(backend.dev,"gfx2d host ops=%zu bos=%zu pages=%zu sg=%zu lock_us=%"FMT_U64
+			" alloc_us=%"FMT_U64" bind_us=%"FMT_U64" emit_us=%"FMT_U64" retire_us=%"FMT_U64" free_us=%"FMT_U64,
+			count,imported.count,(size_t)(imported.span/PAGE_SIZE),imported.sg_count,acquired-begin,
+			allocated-acquired,bound-allocated,prepared-bound,retired-finished,microseconds()-retired);
+		dev_info(backend.dev,"gfx2d execution lock_us=%"FMT_U64" wake_us=%"FMT_U64
+			" submit_us=%"FMT_U64" fence_us=%"FMT_U64" idle_us=%"FMT_U64" gx=%u khz=%u bw=%u",
+			execution.lock_us,execution.wake_us,execution.submit_us,execution.wait_us,execution.idle_us,
+			execution.gx,execution.khz,execution.bw);
+	}
 unlock:
 	if(error&&error!=ENOTSUP){
 		dev_err(backend.dev,"Adreno gfx2d %s: %s ops %zu words %u IOVA %#"FMT_H64" span %zu mapped %zu",
@@ -460,7 +478,7 @@ static int register_engine(adreno_exec*exec,device*dev){
 		!exec->pixel_validated||cmdline_lookup("adreno_gfx2d")<0)return ENOTSUP;
 	if(backend.exec)return EBUSY;
 	backend.exec=exec,backend.dev=dev;
-	backend.hint_size=0;
+	backend.hint_size=0,backend.last_profile=0;
 	mutex_init(&backend.lock,"adreno-gfx2d");
 	backend.gpu=container_of(exec,adreno_platform,exec);
 	backend.engine=(gfx2d_engine){.name="adreno-2d",.ops=&ops,.validated=true,

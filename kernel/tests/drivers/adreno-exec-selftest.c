@@ -315,9 +315,12 @@ static void pixels(model*m){
 	unsigned ends[]={first,first+second};
 	memset(m->source,0x3c,sizeof(m->source));
 	memset(m->destination,0xa5,sizeof(m->destination));
-	check(!adreno_exec_indirects_wait(&m->exec,&m->indirect,ends,ARRAY_SIZE(ends),10U)&&
+	adreno_exec_timing timing;
+	check(!adreno_exec_indirects_timed(&m->exec,&m->indirect,ends,ARRAY_SIZE(ends),10U,&timing)&&
 		!m->bad&&m->exec.submitted==before+2U&&!memcmp(m->expected,m->destination,sizeof(m->expected)),
 		"multiple indirect buffers preserve dependencies with one final fence");
+	check(timing.gx==m->cfg.gx_count-1U&&timing.khz==m->cfg.gx[timing.gx].khz,
+		"timing records the active OPP before the idle vote");
 	ends[1]=ends[0];
 	check(adreno_exec_indirects_wait(&m->exec,&m->indirect,ends,ARRAY_SIZE(ends),10U)==EINVAL&&
 		m->exec.submitted==before+2U,"reject empty indirect segments before publication");

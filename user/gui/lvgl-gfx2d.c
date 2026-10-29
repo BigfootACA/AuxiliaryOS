@@ -56,7 +56,7 @@ typedef struct aux_gfx_target{
 	void*pixels;
 	uint64_t generation,hardware,software;
 	uint64_t frame_submits;
-	uint64_t dispatch_us,record_us,submit_us,wait_us,scan_steps;
+	uint64_t dispatch_us,record_us,available_us,check_us,submit_us,wait_us,scan_steps;
 	uint64_t layer_us,upload_us,copyback_us,upload_bytes,copyback_bytes;
 	bool profile;
 	bool inventory;
@@ -115,7 +115,11 @@ static int submit(aux_gfx_target*t,const gui_gfx2d_list*list,unsigned tasks){
 		unsigned op=list->ops[i].op;
 		if(op<GFX2D_OP_COUNT)t->commands[op]++;
 	}
-	if(t->automatic&&gui_gfx2d_check(t->client,list)<0)goto fail;
+	if(t->automatic){
+		if(gui_gfx2d_check(t->client,list)<0)goto fail;
+		if(t->profile)t->check_us+=now_us()-start;
+	}
+	if(t->profile)start=now_us();
 	if(gui_gfx2d_submit(t->client,list,NULL,0,&seq)<0)goto fail;
 	if(t->profile)t->submit_us+=now_us()-start,start=now_us();
 	t->frame_submits++;
@@ -851,7 +855,9 @@ static void render_begin(lv_event_t*event){
 	bool found=false;
 	if(t->automatic){
 		bool available=false;
+		uint64_t start=t->profile?now_us():0;
 		t->available=!gui_gfx2d_available(t->client,&available)&&available;
+		if(t->profile)t->available_us+=now_us()-start;
 		t->frame_software=!t->available;
 		if(!t->available)return;
 	}
@@ -914,8 +920,9 @@ static void frame(lv_event_t*event){
 		(unsigned long long)t->stats.gpu_ops,(unsigned long long)t->stats.cpu_ops,
 		(unsigned long long)t->frame_submits);
 	if(t->profile)fprintf(stderr,
-		"gfx2d profile: dispatch_us=%llu record_us=%llu submit_us=%llu wait_us=%llu scans=%llu\n",
-		(unsigned long long)t->dispatch_us,(unsigned long long)t->record_us,
+		"gfx2d profile: stamp_us=%llu dispatch_us=%llu record_us=%llu available_us=%llu check_us=%llu submit_us=%llu wait_us=%llu scans=%llu\n",
+		(unsigned long long)now_us(),(unsigned long long)t->dispatch_us,(unsigned long long)t->record_us,
+		(unsigned long long)t->available_us,(unsigned long long)t->check_us,
 		(unsigned long long)t->submit_us,(unsigned long long)t->wait_us,
 		(unsigned long long)t->scan_steps);
 	if(t->profile)fprintf(stderr,
@@ -923,7 +930,7 @@ static void frame(lv_event_t*event){
 		(unsigned long long)t->layer_us,(unsigned long long)t->upload_us,
 		(unsigned long long)t->copyback_us,(unsigned long long)t->upload_bytes,
 		(unsigned long long)t->copyback_bytes);
-	t->dispatch_us=t->record_us=t->submit_us=t->wait_us=t->scan_steps=0;
+	t->dispatch_us=t->record_us=t->available_us=t->check_us=t->submit_us=t->wait_us=t->scan_steps=0;
 	t->layer_us=t->upload_us=t->copyback_us=t->upload_bytes=t->copyback_bytes=0;
 	t->stats=(aux_lv_gfx2d_stats){0};
 	t->frame_submits=0;
