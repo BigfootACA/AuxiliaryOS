@@ -203,6 +203,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-events-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-transfers-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/chipidea-requests-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/chipidea-gadget-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/chipidea-role-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-qcom-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-qcom-multiport-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mipi-dsi-errors-selftest.c.o
