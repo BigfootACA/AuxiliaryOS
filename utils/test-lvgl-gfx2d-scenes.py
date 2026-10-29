@@ -42,6 +42,12 @@ def prepare(build, output):
         elif name == "screenshot":
             text += ('if [ "$SCENE_TEST_FAIL" = screenshot ] && '
                      '[ "$1" = /tmp/lvgl-gpu-run/gpu-files.png ];then false;else true;fi\n')
+        elif name == "busctl":
+            text += ('if [ "$*" = "--json get /desktop/session DesktopShown" ];then\n'
+                     ' printf \'{"value":1}\\n\'\nfi\ntrue\n')
+        elif name in ("settings", "file-manager", "touch-test", "lvgl-benchmark"):
+            text += ('if [ "$SCENE_TEST_FAIL" != present ];then\n'
+                     ' printf "lvgl-app: first present fixture\\n"\nfi\ntrue\n')
         else:
             text += "true\n"
         functions.append(text + "}\n")
@@ -93,6 +99,14 @@ def check(guest, output):
     assert len(kills) == 3, kills
     (output / "failure-events.txt").write_text(repr(events) + "\n")
     print("PASS guest sh: failed capture stops later scenes and cleans owned children", flush=True)
+    guest.command("rm /scene-test/events")
+    status, events = run(guest, "present")
+    assert status == 1, status
+    shots = [entry[2] for entry in events if entry[0] == "screenshot"]
+    assert shots == ["/tmp/lvgl-gpu-run/gpu-shell.png"], shots
+    assert not any(entry[0] == "lvgl-benchmark" for entry in events)
+    (output / "present-events.txt").write_text(repr(events) + "\n")
+    print("PASS guest sh: missing first present is bounded and prevents stale captures", flush=True)
 
 
 def main():

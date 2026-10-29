@@ -19,6 +19,25 @@ cleanup(){
 }
 fail(){ cleanup;exit 1; }
 run(){ "$@" || fail; }
+present(){
+	for ready in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20;do
+		if grep -q 'lvgl-app: first present' "$1";then break;fi
+		run kill -0 "$app_pid"
+		run sleep 1
+	done
+	if ! grep -q 'lvgl-app: first present' "$1";then fail;fi
+}
+desktop(){
+	run busctl --timeout 15000 wait /desktop/session Continue
+	run busctl call /desktop/session Continue
+	for ready in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20;do
+		run busctl --json get /desktop/session DesktopShown > "$out/$mode-desktop.json"
+		if grep -q '"value":1' "$out/$mode-desktop.json";then break;fi
+		run kill -0 "$session_pid"
+		run sleep 1
+	done
+	if ! grep -q '"value":1' "$out/$mode-desktop.json";then fail;fi
+}
 key(){
 	run busctl call /desktop/wm/0 InjectKey "{\"code\":$1,\"pressed\":true}"
 	run busctl call /desktop/wm/0 InjectKey "{\"code\":$1,\"pressed\":false}"
@@ -28,6 +47,7 @@ scene(){
 	shift
 	"$@" > "$out/$mode-$name.log" 2>&1 &
 	app_pid=$!
+	present "$out/$mode-$name.log"
 	run sleep 2
 	run kill -0 "$app_pid"
 	run busctl call /desktop/wm/0 List > "$out/$mode-$name-windows.json"
@@ -46,7 +66,7 @@ benchmark(){
 	for bench in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15;do
 		lvgl-benchmark --scene "$bench" --json "$out/$mode-benchmark-$bench.json" > "$out/$mode-benchmark-$bench.log" 2>&1 &
 		app_pid=$!
-		run sleep 1
+		present "$out/$mode-benchmark-$bench.log"
 		run busctl call /desktop/wm/0 List > "$out/$mode-benchmark-$bench-windows.json"
 		run screenshot "$out/$mode-benchmark-$bench.png"
 		wait "$app_pid" || fail
@@ -70,7 +90,7 @@ for mode in gpu cpu;do
 	if [ "$mode" = gpu ];then unset AUX_LV_GFX2D;else export AUX_LV_GFX2D=0;fi
 	desktop-session --bootmenu > "$out/$mode-session.log" 2>&1 &
 	session_pid=$!
-	run sleep 3
+	desktop
 	run kill -0 "$session_pid"
 	run screenshot "$out/$mode-shell.png"
 	scene settings settings
@@ -82,7 +102,7 @@ for mode in gpu cpu;do
 		run cat /proc/uptime > "$out/animation-start-uptime.txt"
 		lvgl-benchmark --repeat 9 --json "$out/gpu-animation.json" > "$out/gpu-animation.log" 2>&1 &
 		app_pid=$!
-		run sleep 1
+		present "$out/gpu-animation.log"
 		run screenshot "$out/animation-first.png"
 		for sample in 1 2 3 4 5 6 7 8 9 10;do
 			run sleep 60
