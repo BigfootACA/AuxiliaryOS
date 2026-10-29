@@ -145,7 +145,7 @@ static void destroy_display(efi_domain*domain,void*data){
 		efi_display_destroy_device(state,device);
 	}
 	efi_display_edid_destroy(state);
-	(void)efi_domain_free_owned(domain,state->stubs,1);
+	if(state->stubs)(void)efi_domain_free_owned(domain,state->stubs,1);
 	free(state);
 }
 

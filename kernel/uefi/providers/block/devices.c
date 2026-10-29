@@ -211,7 +211,7 @@ static void destroy_block(efi_domain*domain,void*data){
 		(void)efi_domain_free_owned(domain,device->backing,1);
 		free(device);
 	}
-	(void)efi_domain_free_owned(domain,state->stubs,1);
+	if(state->stubs)(void)efi_domain_free_owned(domain,state->stubs,1);
 	free(state);
 }
 

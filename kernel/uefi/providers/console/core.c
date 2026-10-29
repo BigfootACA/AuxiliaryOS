@@ -144,7 +144,7 @@ static void destroy_console(efi_domain*domain,void*data){
 		list_obj_strip(&state->devices,&device->node);
 		efi_console_destroy_device(device);
 	}
-	(void)efi_domain_free_owned(domain,state->stubs,1);
+	if(state->stubs)(void)efi_domain_free_owned(domain,state->stubs,1);
 	free(state);
 }
 

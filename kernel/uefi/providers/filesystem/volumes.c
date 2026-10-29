@@ -206,7 +206,7 @@ static void destroy_filesystem(efi_domain*domain,void*data){
 	}
 	for(size_t i=0;i<ARRAY_SIZE(state->arenas);i++)if(state->arenas[i])
 		(void)efi_domain_free_owned(domain,state->arenas[i],1);
-	(void)efi_domain_free_owned(domain,state->stubs,1);
+	if(state->stubs)(void)efi_domain_free_owned(domain,state->stubs,1);
 	free(state);
 }
 
