@@ -196,7 +196,9 @@ int dwc3_prepare_core(device*dev,uint8_t*base,size_t length,usb_role initial_rol
 		base+DWC3_GUSB2PHYCFG(i),
 		mmio_read32(base+DWC3_GUSB2PHYCFG(i))&~DWC3_PHY_SOFT_RESET
 	);
-	usb_hcd_delay_ms(1);
+	/* DWC_usb31 needs its internal clocks synchronized for up to 100 ms
+	 * before the core reset may be released, or xHCI can stay unready. */
+	usb_hcd_delay_ms(100);
 	gctl=mmio_read32(base+DWC3_GCTL);
 	gctl&=~(DWC3_GCTL_CORESOFTRESET|DWC3_GCTL_PRTCAP_MASK|
 		DWC3_GCTL_SCALEDOWN_MASK);
