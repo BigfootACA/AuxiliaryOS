@@ -250,6 +250,7 @@ int qcom_dwc3_ports_parse(
 	int dp_index[QCOM_DWC3_MAX_PORTS];
 	int dm_index[QCOM_DWC3_MAX_PORTS];
 	int ss_index[QCOM_DWC3_MAX_PORTS];
+	int qusb2_index[QCOM_DWC3_MAX_PORTS];
 	int single_dp=-1,single_dm=-1,single_ss=-1,single_qusb2=-1;
 	unsigned dp_count=0,ss_count=0;
 	bool single=false,multiport=false;
@@ -260,7 +261,8 @@ int qcom_dwc3_ports_parse(
 	count=fdt_stringlist_count(tree,node,"interrupt-names");
 	if(count==-FDT_ERR_NOTFOUND)count=0;
 	if(count<0)return EINVAL;
-	for(unsigned i=0;i<QCOM_DWC3_MAX_PORTS;i++)dp_index[i]=dm_index[i]=ss_index[i]=-1;
+	for(unsigned i=0;i<QCOM_DWC3_MAX_PORTS;i++)
+		dp_index[i]=dm_index[i]=ss_index[i]=qusb2_index[i]=-1;
 	for(int i=0;i<count;i++){
 		int length;
 		const char*name=fdt_stringlist_get(tree,node,"interrupt-names",i,&length);
@@ -306,6 +308,12 @@ int qcom_dwc3_ports_parse(
 			ss_index[port-1U]=i;
 			multiport=true;
 		}else if(r!=ENOENT)return r;
+		if(!(r=qcom_dwc3_indexed_name(name,"qusb2_phy_",&port))){
+			if(!port||port>QCOM_DWC3_MAX_PORTS||qusb2_index[port-1U]>=0)
+				return EINVAL;
+			qusb2_index[port-1U]=i;
+			multiport=true;
+		}else if(r!=ENOENT)return r;
 	}
 	if(single&&multiport)return EINVAL;
 	if(multiport){
@@ -313,6 +321,8 @@ int qcom_dwc3_ports_parse(
 		for(unsigned i=0;i<dp_count;i++)if(dp_index[i]<0||dm_index[i]<0)return EINVAL;
 		while(ss_count<dp_count&&ss_index[ss_count]>=0)ss_count++;
 		for(unsigned i=ss_count;i<dp_count;i++)if(ss_index[i]>=0)return EINVAL;
+		for(unsigned i=dp_count;i<QCOM_DWC3_MAX_PORTS;i++)
+			if(qusb2_index[i]>=0)return EINVAL;
 		binding->port_count=dp_count;
 		binding->multiport=true;
 		for(unsigned i=0;i<dp_count;i++){
@@ -323,8 +333,10 @@ int qcom_dwc3_ports_parse(
 				&port->dm_hs_irq);
 			if(i<ss_count)qcom_dwc3_optional_irq_index(tree,node,
 				(unsigned)ss_index[i],&port->ss_irq);
+			if(qusb2_index[i]>=0)qcom_dwc3_optional_irq_index(tree,node,
+				(unsigned)qusb2_index[i],&port->qusb2_irq);
 			port->have_wake_irqs=port->dp_hs_irq>=0||port->dm_hs_irq>=0||
-				port->ss_irq>=0;
+				port->ss_irq>=0||port->qusb2_irq>=0;
 		}
 		if(ss_count>dp_count)return EINVAL;
 	}else if(single){
@@ -356,6 +368,12 @@ int qcom_dwc3_port_wake_irqs(
 ){
 	unsigned used=0;
 	if(unlikely(!port||!irqs||!types||!count))RET(EINVAL);
+	/* Linux enables qusb2_phy as a wake source on its own, without
+	 * changing its trigger, as soon as the port has that IRQ. */
+	if(port->qusb2_irq>=0){
+		irqs[used]=port->qusb2_irq;
+		types[used++]=IRQ_TYPE_NONE;
+	}
 	if(port->speed==USB_SPEED_LOW){
 		if(port->dm_hs_irq>=0){
 			irqs[used]=port->dm_hs_irq;

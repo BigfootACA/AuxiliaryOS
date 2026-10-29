@@ -81,9 +81,11 @@ static int test_fixture(dwc3_qcom_multiport_test*test){
 	static const char*const mp4_irqs[]={
 		"dp_hs_phy_1","dm_hs_phy_1","dp_hs_phy_2","dm_hs_phy_2",
 		"dp_hs_phy_3","dm_hs_phy_3","dp_hs_phy_4","dm_hs_phy_4",
-		"ss_phy_1","ss_phy_2",
+		"ss_phy_1","ss_phy_2","qusb2_phy_3",
 	};
-	static const unsigned mp4_hwirqs[]={100,101,102,103,104,105,106,107,108,109};
+	static const unsigned mp4_hwirqs[]={
+		100,101,102,103,104,105,106,107,108,109,110,
+	};
 	static const char*const mp4_phys[]={
 		"usb2-0","usb3-0","usb2-1","usb3-1","usb2-2","usb2-3",
 	};
@@ -115,8 +117,15 @@ static int test_fixture(dwc3_qcom_multiport_test*test){
 	static const char*const gap_phys[]={"usb2-0","usb3-0","usb2-1","usb2-2"};
 	static const char*const dup_irqs[]={"dp_hs_phy_1","dp_hs_phy_1"};
 	static const unsigned dup_hwirqs[]={170,171};
-	static const char*const late_irqs[]={"dp_hs_phy_1","dm_hs_phy_1"};
-	static const unsigned late_hwirqs[]={180,181};
+	static const char*const late_irqs[]={
+		"dp_hs_phy_1","dm_hs_phy_1","qusb2_phy_1",
+	};
+	static const unsigned late_hwirqs[]={180,181,182};
+	static const char*const qhole_irqs[]={
+		"dp_hs_phy_1","dm_hs_phy_1","dp_hs_phy_2","dm_hs_phy_2",
+		"qusb2_phy_3",
+	};
+	static const unsigned qhole_hwirqs[]={200,201,202,203,204};
 	static const char*const badphy[]={"usb2-1"};
 	static const char*const overphys[]={"usb2-0","usb3-0","usb2-1","usb3-1",
 		"usb2-2","usb3-2","usb2-3"};
@@ -168,6 +177,8 @@ static int test_fixture(dwc3_qcom_multiport_test*test){
 		ARRAY_SIZE(mp2_phys)))return EIO;
 	if(add_node(test,"deferred",late_irqs,late_hwirqs,ARRAY_SIZE(late_irqs),
 		NULL,0)<0)return EIO;
+	if(add_node(test,"qhole",qhole_irqs,qhole_hwirqs,ARRAY_SIZE(qhole_irqs),
+		mp2_phys,ARRAY_SIZE(mp2_phys))<0)return EIO;
 	node=fdt_path_offset(test->tree,"/deferred");
 	if(node<0||set_irqs(test->tree,node,late_hwirqs,1,2))return EIO;
 	node=fdt_add_subnode(test->tree,0,"wrap");
@@ -209,8 +220,8 @@ static int parse_path(dwc3_qcom_multiport_test*test,const char*path,
 
 static void test_port_metadata(dwc3_qcom_multiport_test*test){
 	qcom_dwc3_binding binding;
-	unsigned irqs[2];
-	irq_type types[2];
+	unsigned irqs[4];
+	irq_type types[4];
 	unsigned count;
 	int r;
 	check(test,!parse_path(test,"/mp4",&binding)&&
@@ -241,6 +252,8 @@ static void test_port_metadata(dwc3_qcom_multiport_test*test){
 		"reject a SuperSpeed IRQ beyond the populated port prefix");
 	check(test,parse_path(test,"/duplicate",&binding)==EINVAL,
 		"reject a duplicate port wake IRQ name");
+	check(test,parse_path(test,"/qhole",&binding)==EINVAL,
+		"reject a qusb2_phy IRQ beyond the populated port prefix");
 	check(test,parse_path(test,"/badphy",&binding)==EINVAL,
 		"reject a non-contiguous indexed PHY population");
 	check(test,parse_path(test,"/over",&binding)==EINVAL,
@@ -250,6 +263,7 @@ static void test_port_metadata(dwc3_qcom_multiport_test*test){
 	r=parse_path(test,"/deferred",&binding);
 	check(test,!r&&binding.port_count==1&&
 		binding.ports[0].dp_hs_irq<0&&binding.ports[0].dm_hs_irq<0&&
+		binding.ports[0].qusb2_irq<0&&
 		!binding.ports[0].have_wake_irqs,
 		"treat an unresolved optional wake IRQ provider as absent");
 	r=parse_path(test,"/mp4",&binding);
@@ -263,6 +277,10 @@ static void test_port_metadata(dwc3_qcom_multiport_test*test){
 		binding.ports[1].usb2_phy==2&&binding.ports[1].usb3_phy==3&&
 		binding.ports[2].usb2_phy==4&&binding.ports[3].usb2_phy==5,
 		"associate each numbered USB2/USB3 PHY with its port");
+	check(test,!r&&binding.ports[2].qusb2_irq==
+		(int)irq_find_mapping(test->domain,110)&&
+		binding.ports[0].qusb2_irq<0,
+		"associate a numbered multiport qusb2_phy wake IRQ with its port");
 	check(test,!r&&binding.ports[0].speed==USB_SPEED_UNKNOWN&&
 		binding.ports[0].state==QCOM_DWC3_PORT_UNKNOWN,
 		"initialize runtime port speed and state before enumeration");
@@ -286,6 +304,16 @@ static void test_port_metadata(dwc3_qcom_multiport_test*test){
 	check(test,!qcom_dwc3_port_wake_irqs(&binding.ports[0],irqs,types,&count)&&
 		count==1&&types[0]==IRQ_TYPE_EDGE_FALLING,
 		"select the DP falling edge for a full-speed device");
+	check(test,!qcom_dwc3_port_wake_irqs(&binding.ports[2],irqs,types,&count)&&
+		count==3&&irqs[0]==(unsigned)binding.ports[2].qusb2_irq&&
+		types[0]==IRQ_TYPE_NONE&&irqs[1]==(unsigned)binding.ports[2].dp_hs_irq&&
+		irqs[2]==(unsigned)binding.ports[2].dm_hs_irq,
+		"keep the qusb2_phy wake IRQ alongside the DP/DM attach edges");
+	r=parse_path(test,"/single",&binding);
+	check(test,!r&&binding.ports[0].qusb2_irq>=0&&
+		!qcom_dwc3_port_wake_irqs(&binding.ports[0],irqs,types,&count)&&
+		count==3&&types[0]==IRQ_TYPE_NONE,
+		"return the legacy single-port qusb2_phy wake IRQ first");
 }
 
 static uint32_t l2_read(void*context,uint32_t offset){
