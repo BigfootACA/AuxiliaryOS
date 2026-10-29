@@ -91,7 +91,8 @@ static int add_interface(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 		r->created=false;
 		return error;
 	}
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k STA VDEV created on pdev %u PHY %u",r->pdev,r->phy);
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k STA VDEV created on pdev %u PHY %u MAC %02x:%02x:%02x:%02x:%02x:%02x",
+		r->pdev,r->phy,vif->addr[0],vif->addr[1],vif->addr[2],vif->addr[3],vif->addr[4],vif->addr[5]);
 	return 0;
 }
 
@@ -137,6 +138,8 @@ static int config(struct ieee80211_hw*hw,uint32_t frequency){
 		return error;
 	}
 	r->started=true,r->frequency=frequency;
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k VDEV channel started: vdev 0 frequency %u PHY-mode %u chains %u",
+		frequency,frequency<2500?1:0,r->chains);
 	return ath12k_transport_tx_bank(r->ar,0);
 }
 
@@ -196,8 +199,11 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 				(unsigned long long)counts[11],(unsigned long long)counts[13],
 				(unsigned long long)counts[10],(unsigned long long)counts[12],(unsigned long long)(
 				__atomic_load_n(&r->management_invalid,__ATOMIC_RELAXED)-r->association_invalid));
-			ath12k_transport_rx_report(r->ar);
 		}
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k network RX totals: ARP/ICMP/IPv4 %llu/%llu/%llu",
+			(unsigned long long)r->network_rx.seen[0],(unsigned long long)r->network_rx.seen[1],
+			(unsigned long long)r->network_rx.seen[2]);
+		ath12k_transport_rx_report(r->ar);
 		r->authorized=false;
 		if(r->up){
 			error=fixed(r,ATH12K_WMI_VDEV_DOWN,ATH12K_WMI_TAG_VDEV_DOWN,words,1,NULL);
@@ -411,13 +417,12 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 	memset(skb->cb,0,sizeof(skb->cb));
 	ath12k_rx_status(info,IEEE80211_SKB_RXCB(skb));
 	struct ath12k_frame_trace trace;
-	if(r->network_rx_logged<32&&ath12k_trace_frame(skb->data,skb->len,&trace)){
-		r->network_rx_logged++;
-		dev_info(r->ar->mhi.cntrl_dev,"ath12k network RX: protocol %#x operation %u source %u.%u.%u.%u destination %u.%u.%u.%u id %u sequence %u multicast %u key %u flags %#x PN %llu IP-id %u",
+	if(ath12k_trace_frame(skb->data,skb->len,&trace)&&ath12k_trace_sample(&r->network_rx,&trace)){
+		dev_info(r->ar->mhi.cntrl_dev,"ath12k network RX: protocol %#x operation %u source %u.%u.%u.%u destination %u.%u.%u.%u id %u sequence %u multicast %u key %u flags %#x PN %llu IP-id %u IP-protocol %u",
 			trace.protocol,trace.operation,trace.source[0],trace.source[1],trace.source[2],trace.source[3],
 			trace.destination[0],trace.destination[1],trace.destination[2],trace.destination[3],
 			trace.id,trace.sequence,info->multicast,info->key,IEEE80211_SKB_RXCB(skb)->flag,
-			(unsigned long long)info->pn,trace.ip_id);
+			(unsigned long long)info->pn,trace.ip_id,trace.ip_protocol);
 	}
 	ieee80211_rx_irqsafe(r->hw,skb);
 }
@@ -583,6 +588,8 @@ static int event(struct ath12k_radio*r,const struct sk_buff*skb){
 		if((type==0xa0||type==0xc0)&&frame.length>=26)
 			dev_info(r->ar->mhi.cntrl_dev,"ath12k disconnect RX: subtype %x reason %u",
 				type,get32(frame.data+22)>>16);
+		if((type==0xa0||type==0xc0)&&frame.length>=24&&
+			!memcmp(frame.data+10,r->peer.address,6))ath12k_transport_rx_report(r->ar);
 		if(!(rx=alloc_skb(frame.length,0)))return ENOMEM;
 		skb_put_data(rx,frame.data,frame.length);
 		memset(rx->cb,0,sizeof(rx->cb));

@@ -97,7 +97,8 @@ struct ath12k_dp{
 	uint64_t tx_banks,tx_queued,tx_completed,tx_acked,tx_failed,tx_fw_completed;
 	uint64_t tx_reasons[2][ATH12K_TX_REASONS],tx_reported,tx_report_queued,tx_report_deadline;
 	uint32_t tx_bank_config[64];
-	unsigned tx_logged[12],tx_network_logged;
+	unsigned tx_logged[12];
+	struct ath12k_trace_budget tx_network;
 	unsigned tx_posted,tx_cursor,tx_complete_cursor;
 	void(*receive)(void*context,const struct ath12k_rx_info*info);
 	void*receive_context;

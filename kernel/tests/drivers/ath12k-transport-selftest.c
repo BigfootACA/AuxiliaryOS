@@ -164,10 +164,13 @@ static int transport_selftest(void){
 		check(ath12k_census_htt(t,reply,sizeof(reply))&&!t->census_stats[0].pending&&t->census_stats[0].status==3);
 		check(ath12k_census_htt(t,reply,sizeof(reply))&&t->census_late==1);
 		t->census_stats[1]=(struct ath12k_htt_stats){.cookie=cookie+1,.type=2,.pending=true};
-		t->census_deadline[1]=1,t->census_started=1,t->census_phase=3;
+		t->census_stats[2]=(struct ath12k_htt_stats){.cookie=cookie+2,.type=41,.pending=true};
+		t->census_deadline[1]=t->census_deadline[2]=1,t->census_started=1,t->census_phase=8;
+		t->peer_stats_pending=true,t->peer_stats_deadline=1;
 		t->wmi_stats_pending=true,t->wmi_stats_deadline=1;
 		ath12k_census_tick(t,3001);
 		check(!t->census_stats[1].pending&&!t->wmi_stats_pending&&t->wmi_stats_stopped&&t->running&&!t->failed);
+		check(!t->census_stats[2].pending&&!t->peer_stats_pending&&t->peer_stats_stopped);
 		uint32_t wmi[]={htole32(0x1d004),htole32((70U<<16)|44),htole32(12),0,0,0,0,0,0,htole32(1),0,0,0,htole32(17U<<16)};
 		check(ath12k_census_wmi(t,wmi,sizeof(wmi))&&t->census_late==2&&!t->wmi_stats_pending&&t->wmi_stats_stopped);
 		uint32_t rejected[]={htole32(0x1d004),htole32((70U<<16)|4),0};
@@ -186,7 +189,7 @@ static int transport_selftest(void){
 		*status=(struct ath12k_ring){.ar=&ar,.layout={.words=28,.destination=true,.firmware=true},
 			.total=56,.count=2,.ready=true,.desc={.cpu=descriptors},.remote={.cpu=&remote},.local={.cpu=&local}};
 		t->dp->ready=true,t->dp->queue_result=(struct ath12k_reo_result){.number=33,.pending=true};
-		t->reo_number=33,t->reo_sample=1,t->reo_deadline=1,t->census_phase=3;
+		t->reo_number=33,t->reo_sample=1,t->reo_deadline=1,t->census_phase=8;
 		ath12k_census_tick(t,3001);
 		check(t->reo_stopped&&t->reo_number==33&&t->dp->queue_result.pending&&t->running&&!t->failed);
 		uint32_t*entry=(uint32_t*)status->desc.cpu+status->position;
@@ -199,6 +202,7 @@ static int transport_selftest(void){
 		*status=saved_status;
 		t->dp->ready=ready,t->reo_sample=0,t->reo_stopped=false;
 		t->census_started=0,t->census_phase=0,t->wmi_stats_stopped=false;
+		t->peer_stats_stopped=false;
 		memset(t->census_stats,0,sizeof(t->census_stats));
 	}
 	{
@@ -217,6 +221,7 @@ static int transport_selftest(void){
 		t->dp->num_reorder=17,t->peer_active=true,t->reo_stopped=true;
 		ath12k_census_tick(t,t->census_started);
 		check(t->census_phase==1&&t->wmi_stats_pending&&t->census_stats[0].pending&&t->census_stats[1].pending);
+		check(t->census_stats[2].pending&&t->census_stats[2].type==41);
 		check(!t->reo_sample&&!t->reo_number&&!t->reo_issued&&!t->dp->queue_result.pending);
 		for(unsigned i=0;i<t->config->num_host;i++)if(t->pipes[i].tx.ready)
 			*(uint32_t*)t->pipes[i].tx.remote.cpu=htole32(t->pipes[i].tx.position);

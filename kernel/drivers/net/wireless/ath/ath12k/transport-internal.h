@@ -64,9 +64,11 @@ struct ath12k_transport{
 		bool unhandled;
 	}t2h[256];
 	uint64_t endpoint_received[ATH12K_HTC_MAX_EP],htc_short,htc_invalid;
-	struct ath12k_htt_stats census_stats[2];
-	uint64_t census_deadline[2],census_started,census_next,wmi_stats_deadline;
-	unsigned census_phase,census_pdev,census_records[2],census_unknown[2];
+	struct ath12k_htt_stats census_stats[3];
+	uint64_t census_deadline[3],census_started,census_next,wmi_stats_deadline;
+	unsigned census_phase,census_pdev,census_records[3],census_unknown[3];
+	uint64_t peer_stats_deadline;
+	bool peer_stats_pending,peer_stats_stopped;
 	unsigned wmi_stats_seen,wmi_stats_errors,census_late;
 	bool wmi_stats_pending,wmi_stats_stopped;
 	uint32_t census_errors[4][16];

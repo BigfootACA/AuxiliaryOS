@@ -5,11 +5,18 @@
 #include<string.h>
 
 struct ath12k_frame_trace{
-	unsigned protocol,operation;
+	unsigned protocol,operation,ip_protocol;
 	uint16_t id,ip_id;
 	unsigned sequence;
 	uint8_t source[4],destination[4];
 };
+
+struct ath12k_trace_budget{uint64_t seen[3];};
+
+static inline bool ath12k_trace_sample(struct ath12k_trace_budget*budget,const struct ath12k_frame_trace*trace){
+	unsigned kind=trace->protocol==0x806?0:trace->ip_protocol==1?1:2;
+	return ++budget->seen[kind]<=(kind==0?8U:kind==1?32U:16U);
+}
 
 static inline unsigned ath12k_trace_be16(const uint8_t*data){return data[0]<<8|data[1];}
 static inline unsigned ath12k_trace_le16(const uint8_t*data){return data[0]|data[1]<<8;}
@@ -51,7 +58,7 @@ static inline bool ath12k_trace_ba(const void*frame,size_t length,struct ath12k_
 	return true;
 }
 
-/* Decode public ARP/echo headers only; never inspect control-port payloads. */
+/* Decode public network headers only; never inspect control-port payloads. */
 static inline bool ath12k_trace_frame(const void*frame,size_t length,struct ath12k_frame_trace*out){
 	const uint8_t*data=frame;
 	struct ath12k_frame_trace trace={0};
@@ -69,13 +76,17 @@ static inline bool ath12k_trace_frame(const void*frame,size_t length,struct ath1
 		if(trace.operation!=1&&trace.operation!=2)return false;
 		memcpy(trace.source,data+14,4),memcpy(trace.destination,data+24,4);
 	}else if(trace.protocol==0x800){
-		if(length<20||(data[0]>>4)!=4||data[9]!=1)return false;
+		if(length<20||(data[0]>>4)!=4)return false;
 		unsigned ihl=(data[0]&15)*4,total=ath12k_trace_be16(data+2);
-		if(ihl<20||total>length||total<ihl+8||(ath12k_trace_be16(data+6)&0x3fff))return false;
-		trace.operation=data[ihl];
-		if((trace.operation!=0&&trace.operation!=8)||data[ihl+1])return false;
+		if(ihl<20||total>length||total<ihl||(ath12k_trace_be16(data+6)&0x3fff))return false;
+		trace.ip_protocol=data[9],trace.operation=255;
+		if(trace.ip_protocol==1){
+			if(total<ihl+8)return false;
+			trace.operation=data[ihl];
+			if((trace.operation==0||trace.operation==8)&&!data[ihl+1])
+				trace.id=ath12k_trace_be16(data+ihl+4),trace.sequence=ath12k_trace_be16(data+ihl+6);
+		}
 		memcpy(trace.source,data+12,4),memcpy(trace.destination,data+16,4);
-		trace.id=ath12k_trace_be16(data+ihl+4),trace.sequence=ath12k_trace_be16(data+ihl+6);
 		trace.ip_id=ath12k_trace_be16(data+4);
 	}else return false;
 	*out=trace;

@@ -142,6 +142,20 @@ static int dp_selftest(void){
 		log_info("ath12k SRING ABI synthetic: %u checks passed",checks-start);
 	}
 	{
+		const uint64_t cookie=0x1234567800000029ULL;
+		uint32_t reply[10]={0};
+		unsigned received=0;
+		struct ath12k_htt_stats stats={.cookie=cookie,.type=41,.pending=true},saved=stats;
+		check(!ath12k_htt_stats_request(1,41,cookie,packet,sizeof(packet),&length)&&word(packet,0)==0x290210);
+		put32(reply,0,0x1c),put32(reply,4,(uint32_t)cookie),put32(reply,8,cookie>>32);
+		put32(reply,12,41|BIT(11)|(24U<<16)),put32(reply,16,132|(20U<<12));
+		for(unsigned n=0;n<sizeof(reply);n++)
+			check(ath12k_htt_stats_event(&stats,reply,n,stats_received,&received)!=0&&!received&&!memcmp(&stats,&saved,sizeof(stats)));
+		check(!ath12k_htt_stats_event(&stats,reply,sizeof(reply),stats_received,&received)&&received==1&&stats.records==1&&stats.done);
+		stats=saved,received=0,put32(reply,16,132|(16U<<12));
+		check(ath12k_htt_stats_event(&stats,reply,sizeof(reply),stats_received,&received)==EBADMSG&&!received&&!memcmp(&stats,&saved,sizeof(stats)));
+	}
+	{
 		const uint64_t cookie=0x1234567800000002ULL;
 		uint32_t reply[86]={0};
 		struct ath12k_htt_stats stats={.cookie=cookie,.type=2,.pending=true},saved=stats;

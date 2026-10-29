@@ -467,6 +467,10 @@ static int wmi_selftest(void){
 	peer_ies[2]=0x82;
 	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,5180,peer_ies,sizeof(peer_ies),false)==ENOTSUP);
 	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,2412,peer_ies,3,false)==EBADMSG);
+	uint8_t mixed_ies[]={1,8,0x82,0x84,0x8b,0x96,12,18,24,36,50,4,48,72,96,108};
+	check(!ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0x11,2412,mixed_ies,sizeof(mixed_ies),false));
+	check(word(control.data,64)==1&&word(control.data,76)==8);
+	check(!memcmp(control.data+256,(uint8_t[]){2,4,11,22,12,24,48,108},8));
 	check(!ath12k_wmi_command(&control,ATH12K_WMI_ECHO,ATH12K_WMI_TAG_ECHO,&echo_cookie,1)&&control.length==12);
 	check(word(control.data,0)==0x1d001&&word(control.data,4)==0x00950004&&word(control.data,8)==0x210400);
 	{
@@ -497,6 +501,25 @@ static int wmi_selftest(void){
 		check(ath12k_wmi_stats_event(reply,400,&stats)==EBADMSG&&!memcmp(&stats,&saved,sizeof(stats)));
 		reply[4]=htole32(5);
 		check(ath12k_wmi_stats_event(reply,396,&stats)==E2BIG&&!memcmp(&stats,&saved,sizeof(stats)));
+	}
+	{
+		struct ath12k_wmi_peer_stats stats={0},saved=stats;
+		uint32_t reply[33]={0};
+		check(!ath12k_wmi_peer_stats_request(&control,3,peer_addr)&&control.length==28);
+		check(word(control.data,0)==0x1600c&&word(control.data,4)==((602U<<16)|20));
+		check(word(control.data,8)==1&&word(control.data,12)==3&&!memcmp(control.data+16,peer_addr,6));
+		check(!word(control.data,24)&&ath12k_wmi_peer_stats_request(&control,256,peer_addr)==EINVAL);
+		reply[0]=htole32(0x1600b),reply[1]=htole32((604U<<16)|12),reply[2]=htole32(3),reply[3]=htole32(1);
+		reply[5]=htole32((18U<<16)|108),reply[6]=htole32((603U<<16)|104);
+		for(unsigned j=0;j<26;j++)reply[7+j]=htole32(100+j);
+		for(unsigned n=0;n<sizeof(reply);n++)
+			check(ath12k_wmi_peer_stats_event(reply,n,&stats)!=0&&!memcmp(&stats,&saved,sizeof(stats)));
+		check(!ath12k_wmi_peer_stats_event(reply,sizeof(reply),&stats)&&stats.vdev==3&&!stats.more);
+		check(stats.words[4]==104&&stats.words[10]==110&&stats.words[11]==111&&stats.words[17]==117&&stats.words[25]==125);
+		saved=stats,reply[3]=htole32(2);
+		check(ath12k_wmi_peer_stats_event(reply,sizeof(reply),&stats)==EBADMSG&&!memcmp(&stats,&saved,sizeof(stats)));
+		reply[3]=htole32(1),reply[6]=htole32((18U<<16)|104);
+		check(ath12k_wmi_peer_stats_event(reply,sizeof(reply),&stats)==EBADMSG&&!memcmp(&stats,&saved,sizeof(stats)));
 	}
 	log_info("ath12k WMI self-test: %u checks passed",checks);
 	r=0;

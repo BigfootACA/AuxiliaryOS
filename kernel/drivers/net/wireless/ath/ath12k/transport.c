@@ -89,7 +89,14 @@ static int read_msi(struct ath12k_transport*t){
 void ath12k_transport_rx_report(struct ath12k_pci*ar){
 	struct ath12k_transport*t=ar->transport;
 	if(!t||!t->dp)return;
+	mutex_lock_uninterruptible(&t->lock);
 	struct ath12k_dp*dp=t->dp;
+	dev_info(ar->mhi.cntrl_dev,"ath12k network TX totals: ARP/ICMP/IPv4 %llu/%llu/%llu",
+		(unsigned long long)dp->tx_network.seen[0],(unsigned long long)dp->tx_network.seen[1],
+		(unsigned long long)dp->tx_network.seen[2]);
+	dev_info(ar->mhi.cntrl_dev,"ath12k final TX census: queued/completed/pending %llu/%llu/%u OK/failed %llu/%llu",
+		(unsigned long long)dp->tx_queued,(unsigned long long)dp->tx_completed,dp->tx_posted,
+		(unsigned long long)dp->tx_acked,(unsigned long long)dp->tx_failed);
 	dev_info(ar->mhi.cntrl_dev,"ath12k data RX census: packets %llu dropped %llu null recovered %llu other release %llu",
 		(unsigned long long)dp->rx_packets,(unsigned long long)dp->rx_dropped,
 		(unsigned long long)dp->rx_null_recovered,(unsigned long long)dp->rx_release_other);
@@ -110,7 +117,6 @@ void ath12k_transport_rx_report(struct ath12k_pci*ar){
 		if(dp->rx_observed[path][group][kind][checksum])
 			dev_info(ar->mhi.cntrl_dev,"ath12k RX protocol census: path %u multicast %u kind %u checksum IP/L4 %u/%u packets %llu",
 				path,group,kind,checksum>>1,checksum&1,(unsigned long long)dp->rx_observed[path][group][kind][checksum]);
-	mutex_lock_uninterruptible(&t->lock);
 	ath12k_census_dump(t,"disconnect");
 	mutex_unlock(&t->lock);
 }

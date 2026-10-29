@@ -8,6 +8,13 @@ struct ath12k_wmi_stats{
 	uint32_t pdev_words[3][44],vdev_words[4][41];
 };
 
+struct ath12k_wmi_peer_stats{
+	unsigned vdev,more;
+	uint32_t words[26];
+};
+
 extern int ath12k_wmi_stats_request(struct ath12k_wmi_command*command,unsigned pdev);
 extern int ath12k_wmi_stats_event(const void*data,size_t length,struct ath12k_wmi_stats*out);
+extern int ath12k_wmi_peer_stats_request(struct ath12k_wmi_command*command,unsigned vdev,const uint8_t address[6]);
+extern int ath12k_wmi_peer_stats_event(const void*data,size_t length,struct ath12k_wmi_peer_stats*out);
 #endif

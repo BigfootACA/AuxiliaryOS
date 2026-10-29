@@ -94,6 +94,14 @@ void ath12k_transport_census_start(struct ath12k_pci*ar,unsigned phy,unsigned fr
 		}
 		t->census_started=t->census_next=timer_read_milliseconds(),t->census_pdev=pdev;
 		dev_info(ar->mhi.cntrl_dev,"ath12k programmed routing: hash IX2/IX3 0x43214321 default peer param 19 value 3; stats target pdev %u PHY %u frequency %u",pdev,phy,frequency);
+		if(ath12k_wmi_service_supported(&t->wmi,116)){
+			struct ath12k_wmi_command command;
+			uint32_t words[]={pdev,139,1};
+			int r=ath12k_wmi_command(&command,ATH12K_WMI_PDEV_PARAM,ATH12K_WMI_TAG_PDEV_PARAM,words,ARRAY_SIZE(words));
+			if(!r)r=ath12k_htc_send(t,ATH12K_HTC_WMI,command.data,command.length);
+			if(r)t->peer_stats_stopped=true;
+			dev_info(ar->mhi.cntrl_dev,"ath12k WMI peer stats enable: pdev %u param 139 value 1 result %d",pdev,r);
+		}
 	}
 	mutex_unlock(&t->lock);
 }
@@ -108,7 +116,15 @@ static void stats_record(void*context,unsigned tag,const void*data,size_t length
 		if(t->census_records[index]==257)dev_info(t->ar->mhi.cntrl_dev,"ath12k FW stats record log limit: type %u",t->census_stats[index].type);
 		return;
 	}
-	if(tag==27){
+	if(tag==132){
+		uint8_t address[6];
+		uint32_t low=htole32(word(data,2)),high=htole32(word(data,3));
+		memcpy(address,&low,4),memcpy(address+4,&high,2);
+		unsigned info=word(data,4);
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k FW AST entry: sample %u peer %u AST %u MAC %02x:%02x:%02x:%02x:%02x:%02x pdev %u vdev %u flags %#x AP/own %u/%u",
+			t->census_phase,word(data,0),word(data,1),address[0],address[1],address[2],address[3],address[4],address[5],
+			info&3,(info>>2)&255,info>>10,!memcmp(address,t->peer.address,6),!memcmp(address,t->wmi.address,6));
+	}else if(tag==27){
 		uint64_t base=word(data,1)|((uint64_t)word(data,2)<<32);
 		unsigned match=UINT_MAX;
 		const char*owner="unmatched";
@@ -155,7 +171,7 @@ static void stats_record(void*context,unsigned tag,const void*data,size_t length
 bool ath12k_census_htt(struct ath12k_transport*t,const void*data,size_t length){
 	if(length<12||(word(data,0)&255)!=0x1c)return false;
 	uint64_t cookie=word(data,1)|((uint64_t)word(data,2)<<32);
-	for(unsigned i=0;i<2;i++){
+	for(unsigned i=0;i<ARRAY_SIZE(t->census_stats);i++){
 		struct ath12k_htt_stats*s=&t->census_stats[i];
 		if(!s->cookie||s->cookie!=cookie)continue;
 		if(!s->pending){
@@ -189,6 +205,24 @@ static int stats_metadata(unsigned tag,const void*data,size_t length,void*contex
 }
 
 bool ath12k_census_wmi(struct ath12k_transport*t,const void*data,size_t length){
+	if(length>=4&&(word(data,0)&0xffffff)==0x1600b){
+		struct ath12k_wmi_peer_stats stats;
+		int r=ath12k_wmi_peer_stats_event(data,length,&stats);
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI peer stats response: sample %u pending %u result %d bytes %zu",
+			t->census_phase,t->peer_stats_pending,r,length);
+		if(r){t->peer_stats_pending=false,t->peer_stats_stopped=true;return true;}
+		uint32_t*w=stats.words;
+		uint8_t address[8];
+		uint32_t low=htole32(w[0]),high=htole32(w[1]);
+		memcpy(address,&low,4),memcpy(address+4,&high,4);
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI peer TX/RX census: vdev %u MAC %02x:%02x:%02x:%02x:%02x:%02x match %u more %u TX/RX packets %llu/%llu bytes %llu/%llu success/retries/failed %u/%u/%u rates %u/%u codes %#x/%#x RSSI %d",
+			stats.vdev,address[0],address[1],address[2],address[3],address[4],address[5],!memcmp(address,t->peer.address,6),stats.more,
+			(unsigned long long)(w[4]|((uint64_t)w[5]<<32)),(unsigned long long)(w[8]|((uint64_t)w[9]<<32)),
+			(unsigned long long)(w[2]|((uint64_t)w[3]<<32)),(unsigned long long)(w[6]|((uint64_t)w[7]<<32)),
+			w[17],w[10],w[11],w[14],w[15],w[12],w[13],(int32_t)w[16]);
+		t->peer_stats_pending=stats.more;
+		return true;
+	}
 	if(length<4||(word(data,0)&0xffffff)!=0x1d004)return false;
 	struct ath12k_wmi_stats stats;
 	int r=ath12k_wmi_stats_event(data,length,&stats);
@@ -205,6 +239,8 @@ bool ath12k_census_wmi(struct ath12k_transport*t,const void*data,size_t length){
 	for(unsigned i=0;i<stats.num_vdev;i++){
 		uint32_t*w=stats.vdev_words[i];
 		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI vdev RX census: pending %u vdev %u received %u errors %u discarded %u",pending,w[0],w[7],w[18],w[19]);
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI vdev TX census: vdev %u frames AC0..3 %u/%u/%u/%u retries %u/%u/%u/%u failures %u/%u/%u/%u not-ACKed %u SNR beacon/data %d/%d",
+			w[0],w[3],w[4],w[5],w[6],w[8],w[9],w[10],w[11],w[12],w[13],w[14],w[15],w[20],(int32_t)w[1],(int32_t)w[2]);
 	}
 	for(unsigned i=0;i<stats.num_pdev;i++){
 		uint32_t*w=stats.pdev_words[i];
@@ -263,7 +299,7 @@ static void queue_tick(struct ath12k_transport*t,uint64_t now){
 void ath12k_census_tick(struct ath12k_transport*t,uint64_t now){
 	if(!t->census_started)return;
 	queue_tick(t,now);
-	for(unsigned i=0;i<2;i++)if(t->census_stats[i].pending&&now>=t->census_deadline[i]){
+	for(unsigned i=0;i<ARRAY_SIZE(t->census_stats);i++)if(t->census_stats[i].pending&&now>=t->census_deadline[i]){
 		t->census_stats[i].pending=false;
 		dev_info(t->ar->mhi.cntrl_dev,"ath12k FW stats timeout: cookie %llx type %u messages %u",
 			(unsigned long long)t->census_stats[i].cookie,t->census_stats[i].type,t->census_stats[i].messages);
@@ -272,17 +308,22 @@ void ath12k_census_tick(struct ath12k_transport*t,uint64_t now){
 		t->wmi_stats_pending=false,t->wmi_stats_stopped=true,t->wmi_stats_errors++;
 		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI stats timeout: sample %u seen %#x",t->census_phase,t->wmi_stats_seen);
 	}
-	if(t->census_phase>=3||now<t->census_next)return;
+	if(t->peer_stats_pending&&now>=t->peer_stats_deadline){
+		t->peer_stats_pending=false,t->peer_stats_stopped=true;
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI peer stats timeout: sample %u",t->census_phase);
+	}
+	if(t->census_phase>=8||now<t->census_next)return;
 	t->census_phase++;
 	ath12k_census_dump(t,"sample");
 	if(!t->reo_stopped&&t->dp&&t->peer_active&&t->dp->num_reorder==ATH12K_DP_PEER_TIDS){
 		t->reo_sample=t->census_phase,t->reo_tid=0,t->reo_deadline=timer_read_milliseconds()+3000;
 	}
-	for(unsigned i=0;i<2;i++){
+	for(unsigned i=0;i<ARRAY_SIZE(t->census_stats);i++){
 		if(!i&&t->census_phase!=1)continue;
+		if(t->census_stats[i].pending)continue;
 		uint8_t request[32];
 		size_t length;
-		unsigned type=i?2:15;
+		unsigned type=i==0?15:i==1?2:41;
 		uint64_t cookie=0x5258000000000000ULL|((uint64_t)t->census_phase<<8)|type;
 		int r=ath12k_htt_stats_request(t->census_pdev,type,cookie,request,sizeof(request),&length);
 		if(!r)r=ath12k_htc_send(t,ATH12K_HTC_HTT,request,length);
@@ -300,6 +341,15 @@ void ath12k_census_tick(struct ath12k_transport*t,uint64_t now){
 		if(!r)t->wmi_stats_pending=true,t->wmi_stats_seen=0,t->wmi_stats_deadline=timer_read_milliseconds()+3000;
 		else t->wmi_stats_errors++;
 		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI stats request: sample %u pdev %u vdev 0 stats 0xc result %d",t->census_phase,t->census_pdev,r);
+	}
+	if(!t->peer_stats_pending&&!t->peer_stats_stopped&&t->peer_active){
+		bool supported=ath12k_wmi_service_supported(&t->wmi,116);
+		struct ath12k_wmi_command command;
+		int r=supported?ath12k_wmi_peer_stats_request(&command,t->peer.vdev,t->peer.address):EOPNOTSUPP;
+		if(!r)r=ath12k_htc_send(t,ATH12K_HTC_WMI,command.data,command.length);
+		if(!r)t->peer_stats_pending=true,t->peer_stats_deadline=now+3000;
+		else t->peer_stats_stopped=true;
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI peer stats request: sample %u service116 %u reset 0 result %d",t->census_phase,supported,r);
 	}
 	t->census_next=t->census_started+t->census_phase*10000;
 }

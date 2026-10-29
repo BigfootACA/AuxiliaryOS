@@ -60,16 +60,14 @@ int ath12k_dp_tx(struct ath12k_dp*dp,const struct ath12k_tx_request*request,
 		.bank=request->bank,.cipher=request->cipher};
 	if((r=ath12k_packet_publish(dp->tx,p->cookie)))goto fail;
 	struct ath12k_frame_trace*trace=&dp->tx_owner[index].trace;
-	if(request->encap==ATH12K_TX_NATIVE&&dp->tx_network_logged<32&&
-		ath12k_trace_frame(data,length,trace)){
-		dp->tx_network_logged++;
-		dev_info(dp->ar->mhi.cntrl_dev,"ath12k network TX: cookie %#x protocol %#x operation %u source %u.%u.%u.%u destination %u.%u.%u.%u id %u sequence %u IP-id %u",
+	if(ath12k_trace_frame(data,length,trace)&&ath12k_trace_sample(&dp->tx_network,trace)){
+		dev_info(dp->ar->mhi.cntrl_dev,"ath12k network TX: cookie %#x protocol %#x operation %u source %u.%u.%u.%u destination %u.%u.%u.%u id %u sequence %u IP-id %u IP-protocol %u",
 			p->cookie,trace->protocol,trace->operation,
 			trace->source[0],trace->source[1],trace->source[2],trace->source[3],
 			trace->destination[0],trace->destination[1],trace->destination[2],trace->destination[3],
-			trace->id,trace->sequence,trace->ip_id);
-	}
-	if(dp->tx_logged[request->cipher]<2){
+			trace->id,trace->sequence,trace->ip_id,trace->ip_protocol);
+	}else memset(trace,0,sizeof(*trace));
+	if(dp->tx_logged[request->cipher]<2||trace->ip_protocol==1){
 		dp->tx_logged[request->cipher]++;
 		uint32_t words[8];
 		uint16_t fc;
@@ -86,6 +84,10 @@ int ath12k_dp_tx(struct ath12k_dp*dp,const struct ath12k_tx_request*request,
 			words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7]);
 		dev_info(dp->ar->mhi.cntrl_dev,"ath12k TX native header: cookie %#x FC %#x plaintext SNAP %u",
 			p->cookie,le16toh(fc),snap);
+		const uint8_t*bytes=data;
+		dev_info(dp->ar->mhi.cntrl_dev,"ath12k TX addresses: cookie %#x RA %02x:%02x:%02x:%02x:%02x:%02x TA %02x:%02x:%02x:%02x:%02x:%02x",
+			p->cookie,bytes[4],bytes[5],bytes[6],bytes[7],bytes[8],bytes[9],
+			bytes[10],bytes[11],bytes[12],bytes[13],bytes[14],bytes[15]);
 	}
 	dp->tx_posted++;
 	if(ath12k_ring_advance(ring))return EIO;

@@ -159,11 +159,21 @@ static int rx_selftest(void){
 		if(kind>=2){
 			body[6]=0x20;check(!ath12k_trace_frame(frame,length,&trace));body[6]=0;
 			body[3]=23;check(!ath12k_trace_frame(frame,length,&trace));body[3]=32;
-			body[9]=17;check(!ath12k_trace_frame(frame,length,&trace));body[9]=1;
-			body[25]=1;check(!ath12k_trace_frame(frame,length,&trace));body[25]=0;
+			body[9]=17;check(ath12k_trace_frame(frame,length,&trace)&&trace.ip_protocol==17&&!trace.id);body[9]=1;
+			body[25]=1;check(ath12k_trace_frame(frame,length,&trace)&&!trace.id);body[25]=0;
 		}
 		frame[header+6]=0x88,frame[header+7]=0x8e;
 		check(!ath12k_trace_frame(frame,length,&trace)&&!trace.protocol);
+	}
+	{
+		struct ath12k_trace_budget budget={0};
+		struct ath12k_frame_trace trace={.protocol=0x806};
+		for(unsigned i=0;i<100;i++)check(ath12k_trace_sample(&budget,&trace)==(i<8));
+		trace.protocol=0x800,trace.ip_protocol=1;
+		for(unsigned i=0;i<40;i++)check(ath12k_trace_sample(&budget,&trace)==(i<32));
+		trace.ip_protocol=17;
+		for(unsigned i=0;i<20;i++)check(ath12k_trace_sample(&budget,&trace)==(i<16));
+		check(budget.seen[0]==100&&budget.seen[1]==40&&budget.seen[2]==20);
 	}
 	check(!dma_set_mask_and_coherent(&dev,(1ULL<<36)-1));
 	for(unsigned chip=0;chip<2;chip++){
