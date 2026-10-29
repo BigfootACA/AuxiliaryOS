@@ -10,6 +10,7 @@
 #include <kernel/core/fdt.h>
 #include <kernel/core/irq.h>
 #include <kernel/core/log.h>
+#include <kernel/power/power_domain.h>
 #include <kernel/tests/selftest.h>
 
 #define MDSS_TEST_PARENT 77U
@@ -97,7 +98,12 @@ static int fixture_tree(struct mdss_fixture *fixture, const char *compatible)
 	node = fdt_path_offset(tree, "/display-controller");
 	if (node < 0 || fdt_setprop_string(tree, node, "compatible", compatible) ||
 	    fdt_setprop_u32(tree, node, "interrupt-parent", 0x100) ||
-	    fdt_setprop_u32(tree, node, "interrupts", MDSS_TEST_PARENT))
+	    fdt_setprop_u32(tree, node, "interrupts", MDSS_TEST_PARENT) ||
+	    fdt_setprop_u32(tree, node, "#power-domain-cells", 0) ||
+	    fdt_setprop_u32(tree, node, "phandle", 0x200))
+		return EIO;
+	node = fdt_add_subnode(tree, node, "rotator");
+	if (node < 0 || fdt_setprop_u32(tree, node, "power-domains", 0x200))
 		return EIO;
 	fixture->tree = tree;
 	fixture->dev.of.fdt = &fixture->tree;
@@ -180,6 +186,19 @@ static int mdss_cascade_case(const char *compatible)
 	require(fixture->root, "register a private parent interrupt domain");
 	require(!fixture->driver->probe(&fixture->dev), "probe MDSS against RAM registers");
 	fixture->probed = true;
+	{
+		device consumer = {0};
+		power_domain_handle *domain;
+
+		consumer.of.fdt = &fixture->tree;
+		consumer.of.node = fdt_path_offset(fixture->tree,
+						   "/display-controller/rotator");
+		domain = power_domain_get_index(&consumer, 0);
+		require(domain, "publish the MDSS power domain");
+		require(!power_domain_power_on(domain),
+			"power on a consumer of the MDSS power domain");
+		power_domain_put(domain);
+	}
 	fixture->parent = irq_find_mapping(fixture->root, MDSS_TEST_PARENT);
 	fixture->children = irq_domain_find(fixture->tree, fixture->dev.of.node);
 	require(fixture->parent != IRQ_SPURIOUS && fixture->children,

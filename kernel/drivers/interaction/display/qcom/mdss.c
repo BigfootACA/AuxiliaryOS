@@ -33,6 +33,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/soc/reset.h>
 #include<kernel/power/regulator.h>
+#include<kernel/power/power_domain.h>
 #include<kernel/connections/gpio.h>
 #include<kernel/connections/pinctrl.h>
 #include"qcom-display.h"
@@ -100,6 +101,9 @@ struct qcom_mdss{
 	regulator*core_supply;
 	irq_chip irqchip;
 	irq_domain*domain;
+	power_domain pm_domain;
+	power_domain*pm_domains[1];
+	power_domain_provider pd_provider;
 	qcom_dpu*dpu;
 	uint32_t enabled_irqs;
 	unsigned clock_count;
@@ -111,6 +115,7 @@ struct qcom_mdss{
 	uint32_t firmware_scanout;
 	bool bus_voted;
 	bool parent_registered;
+	bool pd_registered;
 	bool embedded_dpu;
 	bool core_supply_enabled;
 };
@@ -557,6 +562,10 @@ static int mdss_quiesce_firmware_panel(qcom_mdss*mdss){
 static int mdss_release_resources(qcom_mdss*mdss){
 	int r;
 	if(!mdss)return EINVAL;
+	if(mdss->pd_registered){
+		if((r=power_domain_provider_unregister(&mdss->pd_provider))!=0)return r;
+		mdss->pd_registered=false;
+	}
 	if((r=mdss_stop_firmware_retire(mdss))!=0)goto resume;
 	if(mdss->embedded_dpu&&mdss->dpu){
 		if((r=qcom_dpu_destroy_embedded(mdss->dpu))!=0)goto resume;
@@ -678,6 +687,7 @@ static int qcom_mdss_probe(device*dev){
 	irq_data*parent_data;
 	irq_domain*parent_domain;
 	uint32_t dpu_offset=0x1000U;
+	uint32_t domain_cells;
 	irq_type type;
 	unsigned irq;
 	int r;
@@ -787,6 +797,20 @@ static int qcom_mdss_probe(device*dev){
 		);
 		if(r)goto fail;
 		mdss->embedded_dpu=true;
+	}
+	if(!of_read_u32(&dev->of,"#power-domain-cells",&domain_cells)){
+		mdss->pm_domain=(power_domain){
+			.name="mdss",.id=0,.flags=POWER_DOMAIN_ALWAYS_ON,
+		};
+		mdss->pm_domains[0]=&mdss->pm_domain;
+		mdss->pd_provider=(power_domain_provider){
+			.dev=dev,.domains=mdss->pm_domains,.num_domains=1,
+			.power_domain_cells=(unsigned)domain_cells,
+			.of_fdt=of_node_get_fdt(&dev->of),.of_node=dev->of.node,
+			.of_node_valid=true,
+		};
+		if((r=power_domain_provider_register(&mdss->pd_provider))!=0)goto fail;
+		mdss->pd_registered=true;
 	}
 	dev_info(
 		dev,"%s MDSS v%u.%u on IRQ %u",mdss->variant->name,
