@@ -39,11 +39,19 @@ typedef struct image_backend{
 	const char*name;
 	const char*mime;
 	const char*extensions;
-	image_encoding encoding;
 	int(*probe)(const image_input*,const char*mime,const char*extension);
 	int(*info)(const image_input*,const image_limits*,inspected_image*);
 	int(*decode)(const image_input*,const image_limits*,bool animate,image_output*);
+	/* Appended in ABI 1.1; never read it from an older descriptor. */
+	image_encoding encoding;
 }image_backend;
+
+static inline image_encoding image_backend_encoding(const image_backend*backend){
+	if(!backend||backend->abi_minor<1U||
+		backend->struct_size<offsetof(image_backend,encoding)+sizeof(backend->encoding))
+		return IMAGE_ENCODING_UNKNOWN;
+	return backend->encoding;
+}
 
 typedef struct image_host{
 	uint32_t abi_major;

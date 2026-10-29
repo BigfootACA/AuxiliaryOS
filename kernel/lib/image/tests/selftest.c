@@ -325,6 +325,7 @@ static void test_gif(void){
 
 static const uint8_t test_large_magic[]={'L','A','R','G','E'};
 static const uint8_t test_short_magic[]={'S','H','O','R','T'};
+static const uint8_t test_legacy_magic[]={'A','B','I','0'};
 
 static int test_large_probe(const image_input*input,const char*mime,const char*extension){
 	(void)mime,(void)extension;
@@ -436,8 +437,40 @@ static const image_backend test_short_backend={
 	.decode=test_short_decode,
 };
 
+typedef struct legacy_image_backend{
+	uint32_t struct_size;
+	uint32_t abi_major;
+	uint32_t abi_minor;
+	const char*name;
+	const char*mime;
+	const char*extensions;
+	int(*probe)(const image_input*,const char*mime,const char*extension);
+	int(*info)(const image_input*,const image_limits*,inspected_image*);
+	int(*decode)(const image_input*,const image_limits*,bool animate,image_output*);
+}legacy_image_backend;
+
+static_assert(sizeof(legacy_image_backend)==offsetof(image_backend,encoding),
+	"legacy image backend layout no longer matches ABI 1.0");
+
+static int test_legacy_probe(const image_input*input,const char*mime,const char*extension){
+	(void)mime,(void)extension;
+	return input->size>=sizeof(test_legacy_magic)&&
+		!memcmp(input->bytes,test_legacy_magic,sizeof(test_legacy_magic))?80:0;
+}
+
+static const legacy_image_backend test_legacy_backend={
+	.struct_size=sizeof(legacy_image_backend),
+	.abi_major=IMAGE_PLUGIN_ABI_MAJOR,
+	.abi_minor=0,
+	.name="test-legacy",
+	.probe=test_legacy_probe,
+	.info=test_short_info,
+	.decode=test_unused_decode,
+};
+
 static void test_backend_rules(void){
 	decoded_animation image=animation_sentinel(),marker=image;
+	image_probe_result probe;
 	check(image_backend_register(&test_large_backend)==0&&
 		image_decode_auto(test_large_magic,sizeof(test_large_magic),NULL,NULL,false,NULL,&image)==EFBIG&&
 		!memcmp(&image,&marker,sizeof(image)),
@@ -455,6 +488,10 @@ static void test_backend_rules(void){
 	image_backend small=test_short_backend;
 	small.struct_size=1;
 	check(image_backend_register(&small)==EINVAL,"an undersized backend table is refused");
+	check(image_backend_register((const image_backend*)&test_legacy_backend)==0&&
+		image_probe(test_legacy_magic,sizeof(test_legacy_magic),NULL,NULL,&probe)==0&&
+		probe.encoding==IMAGE_ENCODING_UNKNOWN&&!strcmp(probe.name,"test-legacy"),
+		"an ABI 1.0-sized backend keeps its prefix layout");
 }
 
 static void test_plugin_check(void){
@@ -478,6 +515,10 @@ static void test_plugin_check(void){
 	const image_backend*duplicates[]={&test_short_backend,&test_short_backend};
 	plugin.backends=duplicates;
 	check(image_plugin_check(&plugin)==EEXIST,"duplicate plugin backend names are refused");
+	const image_backend*legacy[]={(const image_backend*)&test_legacy_backend};
+	plugin.backends=legacy;
+	plugin.backend_count=1;
+	check(image_plugin_check(&plugin)==0,"an ABI 1.0-sized plugin backend is accepted");
 }
 
 static void test_truncation(void){

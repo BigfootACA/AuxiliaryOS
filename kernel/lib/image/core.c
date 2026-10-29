@@ -53,9 +53,10 @@ uint32_t image_delay_ms(uint32_t delay){
 }
 
 static int backend_valid(const image_backend*backend){
-	if(!backend||backend->struct_size<sizeof(*backend)||
+	if(!backend||backend->struct_size<offsetof(image_backend,encoding)||
 		backend->abi_major!=IMAGE_PLUGIN_ABI_MAJOR||
 		backend->abi_minor>IMAGE_PLUGIN_ABI_MINOR||
+		(backend->abi_minor&&backend->struct_size<sizeof(*backend))||
 		!backend->name||!backend->name[0]||!backend->probe||
 		!backend->info||!backend->decode)return EINVAL;
 	return 0;
@@ -207,7 +208,7 @@ static const image_backend*backend_probe(
 			best_score=score;
 		}
 	}
-	if(encoding&&best)*encoding=best->encoding;
+	if(encoding&&best)*encoding=image_backend_encoding(best);
 	if(result_score)*result_score=best_score;
 	return best;
 }
@@ -215,7 +216,7 @@ static const image_backend*backend_probe(
 static const image_backend*backend_find(image_encoding encoding){
 	if(backend_ensure())return NULL;
 	for(size_t index=0;index<backend_count;index++)
-		if(backends[index]->encoding==encoding)return backends[index];
+		if(image_backend_encoding(backends[index])==encoding)return backends[index];
 	return NULL;
 }
 
