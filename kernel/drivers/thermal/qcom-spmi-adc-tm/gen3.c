@@ -136,7 +136,7 @@ static int qcom_pmic_adc_tm_configure(
 	buffer[6]=channel->common.settle;
 	buffer[7]=0;
 	channel->low_thr_en=high!=INT_MAX;
-	channel->high_thr_en=low!=INT_MIN&&low!=INT_MAX;
+	channel->high_thr_en=low!=-INT_MAX;
 	if(channel->low_thr_en){
 		code=qcom_adc_tm5_gen2_temp_res_scale(high);
 		buffer[8]=(uint8_t)code;
@@ -168,9 +168,7 @@ static int qcom_pmic_adc_tm_thermal_set_trips(thermal_device*thermal,unsigned in
 	int r;
 	if(unlikely(!tm||!(channel=qcom_pmic_adc_tm_find(tm,index))))return ENODEV;
 	if((r=tm->ops->lock(tm->ops->ctx))!=0)return r;
-	if((low==INT_MAX||low==INT_MIN)&&high==INT_MAX)
-		r=qcom_pmic_adc_tm_disable_channel(tm,channel);
-	else r=qcom_pmic_adc_tm_configure(tm,channel,low,high);
+	r=qcom_pmic_adc_tm_configure(tm,channel,low,high);
 	tm->ops->unlock(tm->ops->ctx);
 	return r;
 }
