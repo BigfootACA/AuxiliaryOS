@@ -249,6 +249,7 @@ static int shutdown(adreno_exec*exec,bool force){
 	if(gmu_error&&!force)return gmu_error;
 	if((error=exec->config->ops->power(exec->config->context,false))!=0)return gmu_error?:error;
 	exec->power_on=false,exec->state=ADRENO_EXEC_STOPPED;
+	__atomic_store_n(&exec->retired,exec->submitted,__ATOMIC_RELEASE);
 	return gmu_error;
 }
 static int recover(adreno_exec*exec){
@@ -326,6 +327,25 @@ int adreno_exec_wait(adreno_exec*exec,uint32_t fence,unsigned timeout){
 	mutex_unlock(&exec->lock);
 	return error;
 }
+static int drain(adreno_exec*exec){
+	if(!exec->power_on)return 0;
+	(void)adreno_exec_irq(exec);
+	if(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))return EIO;
+	if(__atomic_load_n(&exec->completed,__ATOMIC_ACQUIRE)<exec->submitted)return EBUSY;
+	int error=adreno_ring_idle(exec);
+	if(!error){
+		adreno_barrier();
+		__atomic_store_n(&exec->retired,exec->submitted,__ATOMIC_RELEASE);
+	}
+	return error;
+}
+int adreno_exec_drain(adreno_exec*exec){
+	if(!exec||!exec->config)return EINVAL;
+	mutex_lock_uninterruptible(&exec->lock);
+	int error=drain(exec);
+	mutex_unlock(&exec->lock);
+	return error;
+}
 int adreno_exec_blit(adreno_exec*exec,const adreno_2d_op*op,uint32_t*fence){
 	uint32_t words[128];
 	unsigned count;
@@ -368,12 +388,18 @@ static uint64_t elapsed(uint64_t*stamp){
 
 int adreno_exec_indirects_timed(adreno_exec*exec,const adreno_mem*commands,
 	const unsigned*ends,unsigned buffers,unsigned timeout,adreno_exec_timing*timing){
+	return adreno_exec_indirects_fenced(exec,commands,ends,buffers,timeout,timing,NULL);
+}
+
+int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
+	const unsigned*ends,unsigned buffers,unsigned timeout,adreno_exec_timing*timing,uint32_t*sequence){
 	uint32_t fence=0,words[64];
 	unsigned start=0;
 	uint64_t stamp=0;
 	const char*stage="gmu-wake";
 	int error;
 	if(timing)*timing=(adreno_exec_timing){0};
+	if(sequence)*sequence=0;
 	if(!exec||!exec->config||!commands||!ends||!buffers||buffers>ARRAY_SIZE(words)/4U||
 		!adreno_memory_valid(commands,(size_t)ends[buffers-1]*4U,4U,false))return EINVAL;
 	for(unsigned i=0;i<buffers;i++){
@@ -395,10 +421,12 @@ int adreno_exec_indirects_timed(adreno_exec*exec,const adreno_mem*commands,
 	}
 	if(!error){
 		stage="submit";error=submit(exec,words,buffers*4U,&fence);
+		if(sequence)*sequence=fence;
 		if(timing)timing->submit_us=elapsed(&stamp);
 	}
 	if(!error){
 		stage="fence";error=wait(exec,fence,timeout);
+		if(!error){stage="dma-drain";error=drain(exec);}
 		if(timing)timing->wait_us=elapsed(&stamp);
 	}
 	if(exec->state==ADRENO_EXEC_RUNNING&&!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
@@ -411,7 +439,8 @@ int adreno_exec_indirects_timed(adreno_exec*exec,const adreno_mem*commands,
 		stage,strerror(error),fence,exec->completed,exec->submitted,
 		*(volatile uint32_t*)exec->config->memstore.cpu,exec->irq_error,exec->state,
 		exec->power_on,exec->failed_through,exec->recoveries,exec->wptr);
-	if(error&&__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
+	if(error&&(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
+		(fence&&__atomic_load_n(&exec->retired,__ATOMIC_ACQUIRE)<fence))){
 		if(exec->power_on&&exec->config->ops->report_faults)exec->config->ops->report_faults(exec->config->context);
 		(void)shutdown(exec,true);
 	}

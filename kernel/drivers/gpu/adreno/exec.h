@@ -61,7 +61,7 @@ struct adreno_exec{
 	mutex lock;
 	spinlock ring_lock;
 	adreno_exec_state state;
-	uint32_t wptr,submitted,completed,failed_through,irq_error;
+	uint32_t wptr,submitted,completed,retired,failed_through,irq_error;
 	unsigned recoveries;
 	unsigned active_gx,active_bw;
 	bool power_on,firmware_started,zap_on,oob,sleeping;
@@ -113,11 +113,14 @@ extern bool adreno_exec_irq(adreno_exec*exec);
 extern int adreno_exec_nop(adreno_exec*exec,uint32_t*fence);
 extern int adreno_exec_submit(adreno_exec*exec,const uint32_t*commands,unsigned count,uint32_t*fence);
 extern int adreno_exec_wait(adreno_exec*exec,uint32_t fence,unsigned timeout);
+extern int adreno_exec_drain(adreno_exec*exec);
 extern int adreno_exec_indirect_wait(adreno_exec*exec,const adreno_mem*commands,unsigned words,unsigned timeout);
 extern int adreno_exec_indirects_wait(adreno_exec*exec,const adreno_mem*commands,
 	const unsigned*ends,unsigned buffers,unsigned timeout);
 extern int adreno_exec_indirects_timed(adreno_exec*exec,const adreno_mem*commands,
 	const unsigned*ends,unsigned buffers,unsigned timeout,adreno_exec_timing*timing);
+extern int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
+	const unsigned*ends,unsigned buffers,unsigned timeout,adreno_exec_timing*timing,uint32_t*fence);
 extern int adreno_gmu_active(adreno_exec*exec,bool active);
 extern int adreno_2d_emit(const adreno_2d_op*op,uint32_t*words,unsigned capacity,unsigned*count);
 extern int adreno_2d_validate(const adreno_2d_op*op);

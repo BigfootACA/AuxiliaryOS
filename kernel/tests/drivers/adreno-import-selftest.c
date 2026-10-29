@@ -4,6 +4,8 @@
 #include"../../drivers/soc/iommu/iommu-core.h"
 #include"../../drivers/soc/iommu/arm-smmu-pgtable.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/wait-event.h>
 
 typedef struct import_model{
 	iommu_provider provider;
@@ -254,33 +256,97 @@ static int retirement_stress(import_model*m){
 			if(error!=EIO||mapping||!imports.retired||imports.retired->mapped!=PAGE_SIZE){error=EIO;goto out;}
 		}else{
 			if(error)goto out;
-			mapping->safe=mode!=0;
+			adreno_gfx_import_use(mapping,11U);
 			unsigned before=m->unmaps;
 			if(mode==1)m->fail_unmaps=1;
-			if(adreno_gfx_import_close(&imports,mapping,false)||
-				(mode==0&&m->unmaps!=before)){error=EIO;goto out;}
+			adreno_gfx_import_close(&imports,mapping);
+			if(m->unmaps!=before){error=EIO;goto out;}
 		}
 		gfx_bo_put(bo);bo=NULL;
 		for(unsigned i=0;i<2;i++)if(page_ref_read(pages[i])!=2){error=EIO;goto out;}
 		if(mode==0){
 			unsigned before=m->unmaps;
-			if(adreno_gfx_import_reap(&imports,false)!=EBUSY||m->unmaps!=before){error=EIO;goto out;}
+			if(adreno_gfx_import_reap(&imports,10U)!=EBUSY||m->unmaps!=before){error=EIO;goto out;}
 			m->fail_unmaps=1;
-			if(adreno_gfx_import_reap(&imports,true)!=EBUSY){error=EIO;goto out;}
 		}
-		error=adreno_gfx_import_reap(&imports,true);
+		if(adreno_gfx_import_reap(&imports,11U)!=EBUSY||!adreno_gfx_import_busy(&imports)){
+			error=EIO;goto out;
+		}
+		error=adreno_gfx_import_reap(&imports,11U);
 		if(error||imports.retired){error=EIO;goto out;}
 		for(unsigned i=0;i<2;i++)if(page_ref_read(pages[i])!=1){error=EIO;goto out;}
 		if(iommu_iova_to_phys_device(&m->consumer,0x40000000U)!=UINT64_MAX)error=EIO;
 out:
 		m->fail_at=m->fail_unmaps=0;
-		(void)adreno_gfx_import_reap(&imports,true);
+		(void)adreno_gfx_import_reap(&imports,UINT32_MAX);
 		gfx_bo_put(bo);
 		for(unsigned i=0;i<held;i++)if(page_ref_dec(pages[i])==0)free_page(pages[i]);
 		if(error){log_error("import retirement mode %u failed",mode);return error;}
 	}
 	log_info("Adreno imported DMA pins, failed-map rollback and failed-unmap retries passed");
 	return 0;
+}
+
+typedef struct delayed_dma{
+	completion entered,release;
+	page*page;
+}delayed_dma;
+
+static int dma_complete(void*argument){
+	delayed_dma*dma=argument;
+	complete(&dma->entered);
+	(void)wait_for_completion(&dma->release);
+	memset(page_to_virt(dma->page),0x6d,PAGE_SIZE);
+	return 0;
+}
+
+static int asynchronous_retirement(import_model*m){
+	adreno_gfx_imports imports={.dev=&m->consumer};
+	adreno_gfx_mapping*mapping=NULL;
+	gfx_bo*bo=NULL;
+	delayed_dma dma={0};
+	task*executor=NULL;
+	bool pinned=false;
+	int error=gfx_bo_create(16,16,64,FORMAT_RGBA8888,&bo);
+	completion_init(&dma.entered,"dma-entered");
+	completion_init(&dma.release,"dma-release");
+	if(error)goto out;
+	dma.page=bo->pages[0];
+	if(page_ref_inc(dma.page)<=0){error=EFAULT;goto out;}
+	pinned=true;
+	error=adreno_gfx_import_map(&imports,bo,true,0x40000000U,0x40ffffffU,&mapping);
+	if(error)goto out;
+	uint64_t iova=mapping->iova,physical=page_to_phys(dma.page);
+	adreno_gfx_import_use(mapping,7U);
+	adreno_gfx_import_use(mapping,11U);
+	adreno_gfx_import_use(mapping,7U);
+	executor=task_create_kernel_ex("adreno-delayed-dma",dma_complete,&dma,TASK_PRIORITY_DEFAULT,false);
+	if(!executor){error=ENOMEM;goto close;}
+	if(task_start(executor)){task_free(executor);executor=NULL;error=EIO;goto close;}
+	error=wait_for_completion_timeout(&dma.entered,2000);
+close:
+	adreno_gfx_import_close(&imports,mapping);mapping=NULL;
+	gfx_bo_put(bo);bo=NULL;
+	if(error)goto out;
+	unsigned before=m->unmaps;
+	if(adreno_gfx_import_reap(&imports,7U)!=EBUSY||m->unmaps!=before||
+		page_ref_read(dma.page)!=2||iommu_iova_to_phys_device(&m->consumer,iova)!=physical){error=EIO;goto out;}
+	/* The completion IRQ can precede the model's final DMA write. */
+	if(adreno_gfx_import_reap(&imports,10U)!=EBUSY||m->unmaps!=before){error=EIO;goto out;}
+	complete_all(&dma.release);
+	(void)task_join(executor,NULL);executor=NULL;
+	if(*(uint8_t*)page_to_virt(dma.page)!=0x6d||page_ref_read(dma.page)!=2){error=EIO;goto out;}
+	if(adreno_gfx_import_reap(&imports,11U)||imports.retired||page_ref_read(dma.page)!=1||
+		iommu_iova_to_phys_device(&m->consumer,iova)!=UINT64_MAX){error=EIO;goto out;}
+	log_info("Adreno asynchronous BO close retains last-fence IOVA and pages through delayed DMA");
+out:
+	complete_all(&dma.release);
+	if(executor)(void)task_join(executor,NULL);
+	if(mapping)adreno_gfx_import_close(&imports,mapping);
+	(void)adreno_gfx_import_reap(&imports,UINT32_MAX);
+	gfx_bo_put(bo);
+	if(pinned&&page_ref_dec(dma.page)==0)free_page(dma.page);
+	return error;
 }
 
 static int adreno_import_selftest(void){
@@ -293,6 +359,7 @@ static int adreno_import_selftest(void){
 		error=mapping_stress(m);
 		if(error)log_error("fragmented import seed %u maps %u flushes %u failed",m->seed,m->maps,m->flushes);
 		if(!error)error=retirement_stress(m);
+		if(!error)error=asynchronous_retirement(m);
 		cleanup=iommu_detach_device(&m->consumer);
 		if(!error)error=cleanup;
 	}

@@ -6,12 +6,16 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/iommu.h>
 
-static bool release(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,bool idle){
-	if(!mapping->safe&&!idle)return false;
+static bool release(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,uint32_t retired){
+	if(mapping->fence>retired)return false;
 	while(mapping->mapped){
 		uint64_t address=mapping->base+mapping->span-mapping->mapped;
 		size_t done=iommu_unmap_device(imports->dev,address,mapping->mapped);
-		if(!done||done>mapping->mapped)return false;
+		if(!done||done>mapping->mapped){
+			if(!mapping->failed)dev_warn(imports->dev,"import IOMMU retirement deferred at fence %u",mapping->fence);
+			mapping->failed=true;
+			return false;
+		}
 		mapping->mapped-=done;
 	}
 	for(size_t i=0;i<mapping->npages;i++)
@@ -21,25 +25,27 @@ static bool release(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,bool i
 	return true;
 }
 
-bool adreno_gfx_import_close(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,bool idle){
-	if(release(imports,mapping,idle))return true;
-	mapping->next=imports->retired;
-	imports->retired=mapping;
-	return false;
+void adreno_gfx_import_use(adreno_gfx_mapping*mapping,uint32_t fence){
+	if(fence>mapping->fence)mapping->fence=fence;
 }
 
-int adreno_gfx_import_reap(adreno_gfx_imports*imports,bool idle){
+void adreno_gfx_import_close(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping){
+	mapping->next=imports->retired;
+	imports->retired=mapping;
+}
+
+int adreno_gfx_import_reap(adreno_gfx_imports*imports,uint32_t retired){
 	adreno_gfx_mapping**at=&imports->retired;
 	while(*at){
 		adreno_gfx_mapping*mapping=*at,*next=mapping->next;
-		if(release(imports,mapping,idle))*at=next;
+		if(release(imports,mapping,retired))*at=next;
 		else at=&mapping->next;
 	}
 	return imports->retired?EBUSY:0;
 }
 
 bool adreno_gfx_import_busy(const adreno_gfx_imports*imports){
-	for(adreno_gfx_mapping*m=imports->retired;m;m=m->next)if(!m->safe)return true;
+	for(adreno_gfx_mapping*m=imports->retired;m;m=m->next)if(m->failed)return true;
 	return false;
 }
 
@@ -59,7 +65,7 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 		!(sg=calloc(bo->npages,sizeof(*sg)))){
 		free(mapping->pages);free(mapping);return ENOMEM;
 	}
-	mapping->span=bo->npages*PAGE_SIZE,mapping->safe=true;
+	mapping->span=bo->npages*PAGE_SIZE;
 	for(size_t i=0;i<bo->npages;i++){
 		page*p=bo->pages[i];
 		if(!p||page_ref_inc(p)<=0){error=EFAULT;break;}
@@ -84,7 +90,7 @@ int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 		dev_err(imports->dev,"import %s: %s pages %zu SG %zu IOVA %#"FMT_H64" span %zu mapped %zu",
 			stage,strerror(error),bo->npages,count,mapping->base,mapping->span,mapping->mapped);
 		mapping->span=mapping->mapped;
-		(void)adreno_gfx_import_close(imports,mapping,true);
+		adreno_gfx_import_close(imports,mapping);
 		return error;
 	}
 	mapping->iova=mapping->base+bo->offset%PAGE_SIZE;

@@ -538,6 +538,19 @@ static int adreno_exec_selftest(void){
 	}
 	REQUIRE(!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U)&&fence==1U,
 		"complete NOP only from the GPU-written memstore fence");
+	m->regs[AD_GMU_BUSY]=BIT(23);
+	REQUIRE(adreno_exec_drain(&m->exec)==ETIMEDOUT&&m->exec.completed==fence&&m->exec.retired<fence,
+		"a signalled fence cannot retire mappings while asynchronous DMA remains busy");
+	m->regs[AD_GMU_BUSY]=0U;
+	REQUIRE(!adreno_exec_drain(&m->exec)&&m->exec.retired==fence,
+		"advance DMA retirement only after the command processor and GMU drain");
+	m->hold_ring=true;
+	REQUIRE(!adreno_exec_nop(&m->exec,&other)&&adreno_exec_drain(&m->exec)==EBUSY&&m->exec.retired<other,
+		"a long asynchronous submission holds the previous retirement watermark");
+	m->hold_ring=false;
+	command_processor(m,m->exec.wptr);
+	REQUIRE(!adreno_exec_wait(&m->exec,other,10U)&&!adreno_exec_drain(&m->exec)&&m->exec.retired==other,
+		"retire a delayed submission after its completion and DMA drain");
 	pixels(m);
 	paint_commands();
 	paint_generations();

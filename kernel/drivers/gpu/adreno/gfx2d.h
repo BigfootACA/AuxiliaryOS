@@ -11,7 +11,8 @@ typedef struct adreno_gfx_mapping{
 	dma_addr_t iova,base;
 	size_t span,mapped,sg_count,npages;
 	page**pages;
-	bool profiled,safe;
+	uint32_t fence;
+	bool profiled,failed;
 }adreno_gfx_mapping;
 
 typedef struct adreno_gfx_imports{
@@ -21,8 +22,9 @@ typedef struct adreno_gfx_imports{
 
 extern int adreno_gfx_import_map(adreno_gfx_imports*imports,gfx_bo*bo,bool write,
 	uint64_t first,uint64_t last,adreno_gfx_mapping**out);
-extern bool adreno_gfx_import_close(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping,bool idle);
-extern int adreno_gfx_import_reap(adreno_gfx_imports*imports,bool idle);
+extern void adreno_gfx_import_use(adreno_gfx_mapping*mapping,uint32_t fence);
+extern void adreno_gfx_import_close(adreno_gfx_imports*imports,adreno_gfx_mapping*mapping);
+extern int adreno_gfx_import_reap(adreno_gfx_imports*imports,uint32_t retired);
 extern bool adreno_gfx_import_busy(const adreno_gfx_imports*imports);
 
 typedef struct adreno_gfx_cache_plan{
