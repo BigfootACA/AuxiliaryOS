@@ -152,7 +152,7 @@ static int hyp_space_selftest(void){
 		"private EL2 translation tables are not exposed through their own mappings"
 	);
 	hyp_info before={0},after={0};
-	check(!hyp_get_info(&before)&&!(before.sctlr&1),"legacy host monitor initially has its original MMU state");
+	check(!hyp_get_info(&before),"capture the host execution mode before changing private roots");
 	hyp_call_data info={.req={.id=HYP_CALL_INFO}};
 	check(
 		!arm64_hyp_space_call(space,&info)&&!info.res.error&&info.res.arg0==HYP_ABI_VERSION,

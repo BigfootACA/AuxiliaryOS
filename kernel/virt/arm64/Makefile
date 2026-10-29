@@ -4,6 +4,7 @@ target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/native-vcpu.c.o
 target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/native-state.c.o
 target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/native-memory.c.o
 target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/native-engine.c.o
+target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/vhe-engine.c.o
 target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/cpu-model.c.o
 target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/debug-control.c.o
 target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/fault-ipa.c.o

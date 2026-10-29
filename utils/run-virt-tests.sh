@@ -13,10 +13,12 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 QEMU="${QEMU:-qemu-system-aarch64}"
+KERNEL_IMAGE="${KERNEL_IMAGE:-$BUILD_DIR/kernel.kern}"
+KERNEL_ELF="${KERNEL_ELF:-$BUILD_DIR/kernel.elf}"
 GDB="${GDB:-gdb}"
 VIRT_TEST_CASE="${VIRT_TEST_CASE:-}"
 case "$VIRT_TEST_CASE" in
-	''|host-kvm|monitor-v8-tcg|monitor-tcg|monitor-mte-tcg|monitor-wide-tcg|monitor-nv-tcg|monitor-nv-secure-tcg);;
+	''|host-kvm|monitor-v8-tcg|monitor-tcg|monitor-mte-tcg|monitor-wide-tcg|monitor-nv-tcg|monitor-nv-secure-tcg|monitor-vhe-tcg);;
 	*)echo 'VIRT_TEST_CASE must name a registered CPU profile' >&2;exit 2;;
 esac
 case_executed=0
@@ -40,7 +42,7 @@ fi
 
 capture_failure(){
 	local endpoint="$1" output="$2"
-	timeout -s KILL 10s "$GDB" -batch -nx -q "$BUILD_DIR/kernel.elf" \
+	timeout -s KILL 10s "$GDB" -batch -nx -q "$KERNEL_ELF" \
 		-ex 'set pagination off' -ex "target remote $endpoint" -ex 'info threads' \
 		-ex 'thread apply all info registers pc sp x0 x1 x2 x9 x10 x11 x12 x13' \
 		-ex 'thread apply all info registers cpsr ESR_EL1 FAR_EL1 ELR_EL1 SCTLR_EL1 TCR_EL1 TTBR0_EL1 HCR_EL2' \
@@ -59,9 +61,11 @@ run_case(){
 	local debugger="$LOGDIR/$name.gdb"
 	local commandline='loglevel=6 driver_selftest=user-pages,virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core,virt-vgic'
 	commandline+=',virt-user-memory,virt-cpu,virt-identity,virt-native-cache,virt-translation,virt-cache-range,virt-nested,virt-nv-at'
-	commandline+=',virt-nv-register,virt-nv-at-fault,virt-nv-context,virt-nv-lower kernel_only_test'
+	commandline+=',virt-nv-register,virt-nv-at-fault,virt-nv-context,virt-nv-lower,virt-vhe kernel_only_test'
 	if [ "$secure" = on ];then commandline='loglevel=6 driver_selftest=virt-nv-fault-guard kernel_only_test';fi
 	if [ "$name" = monitor-nv-tcg ];then commandline+=' virt_at_external_abort_test=1';fi
+	commandline+=' usb_gadget_functions=adb'
+	if [ "$name" != monitor-vhe-tcg ];then commandline+=' virt_test_engine=nvhe';fi
 	local machine=(-machine "virt,virtualization=$virtualization,secure=$secure,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
 		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
 	if ! "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1;then
@@ -71,7 +75,7 @@ run_case(){
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"
 	qemu_test_register_guest "$pidfile" "$qmp"
 	"$QEMU" "${machine[@]}" -dtb "$dtb" -pidfile "$pidfile" \
-		-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/test-initramfs.cpio" \
+		-kernel "$KERNEL_IMAGE" -initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "$commandline" \
 		-serial "file:$log" -qmp "unix:$qmp,server=on,wait=off" \
 		-gdb "unix:$debugger,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
@@ -129,8 +133,12 @@ run_case(){
 		grep -aEq 'virt core self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'virt user memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'virt identity memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
-		grep -aEq 'ARM64 virtual EL2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
-		if [[ "$cpu" = max* ]];then
+		if [ "$name" != monitor-vhe-tcg ];then
+			grep -aEq 'ARM64 virtual EL2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		fi
+		if [ "$name" = monitor-vhe-tcg ];then
+			grep -aEq 'virt VHE self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		elif [[ "$cpu" = max* ]];then
 			grep -aEq 'ARM64 NV address translation self test done: [1-9][0-9]* passed, 0 failed' "$log"
 			grep -aEq 'ARM64 NV register self test done: [1-9][0-9]* passed, 0 failed' "$log"
 			grep -aEq 'ARM64 NV context self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -160,4 +168,5 @@ run_case monitor-mte-tcg tcg cortex-a710 on on
 run_case monitor-wide-tcg tcg neoverse-n1 on
 run_case monitor-nv-tcg tcg max,sve=off,sme=off on
 run_case monitor-nv-secure-tcg tcg max,sve=off,sme=off on off on
+run_case monitor-vhe-tcg tcg "${VIRT_TEST_VHE_CPU:-max}" on
 if [ "$case_executed" != 1 ];then echo 'Selected CPU profile could not run' >&2;exit 1;fi

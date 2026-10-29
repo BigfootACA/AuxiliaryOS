@@ -371,7 +371,7 @@ static void concurrent_tests(native_fixture*fixture){
 
 static int native_selftest(void){
 	hyp_info info;
-	if(hyp_get_info(&info)||(info.hcr&(UINT64_C(1)<<34)))return ENOTSUP;
+	if(hyp_get_info(&info))return ENOTSUP;
 	passed=failed=0;
 	native_fixture*fixture=zalloc(sizeof(*fixture));
 	if(!fixture)return ENOMEM;

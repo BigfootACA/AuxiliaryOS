@@ -52,12 +52,12 @@ static int execute(virt_vcpu*vcpu,unsigned flags,bool complete,virt_exit*exit){
 
 static int translation_selftest(void){
 	virt_engine_info info;
-	int error=virt_engine_query(VIRT_ENGINE_ARM64_NVHE,&info);
+	int error=virt_engine_query(arm64_native_engine_kind(),&info);
 	if(error)return error;
 	passed=failed=0;
 	if(!check(info.features&VIRT_ENGINE_UNCHANGED_TRANSLATION_WRITES,"the real engine advertises its per-run translation policy"))return EIO;
 	mm_pinned_region*ram=mm_pinned_alloc(TRANSLATION_ORDER);
-	virt_vm*vm=virt_vm_create(VIRT_ENGINE_ARM64_NVHE,32);
+	virt_vm*vm=virt_vm_create(arm64_native_engine_kind(),32);
 	virt_vcpu*vcpu=vm?virt_vcpu_create(vm,0):NULL;
 	if(!check(ram&&vm&&vcpu,"allocate an independent cached-S1 VM"))goto done;
 	void*data=mm_pinned_data(ram);

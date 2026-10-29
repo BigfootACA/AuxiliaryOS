@@ -261,12 +261,14 @@ static void lifetime_test(core_fixture*f){
 
 static int core_selftest(void){
 	virt_engine_info info={0};
-	int result=virt_engine_query(VIRT_ENGINE_ARM64_NVHE,&info);
+	virt_engine_kind kind=arm64_native_engine_kind();
+	int result=virt_engine_query(kind,&info);
 	if(result==ENOTSUP||result==ENODEV)return ENOTSUP;
 	passed=failed=0;
-	if(!check(!result,"discover a real nVHE engine through the generic provider registry"))return result;
+	if(!check(!result,"discover the callable native engine through the provider registry"))return result;
 	check(info.architecture==VIRT_ARCH_ARM64&&info.state_size==sizeof(arm64_native_state),"provider describes its actual architecture and state ABI");
-	check(virt_engine_query(VIRT_ENGINE_ARM64_VHE,&info)==ENOTSUP,"an unimplemented engine does not advertise compatibility");
+	virt_engine_kind other=kind==VIRT_ENGINE_ARM64_VHE?VIRT_ENGINE_ARM64_NVHE:VIRT_ENGINE_ARM64_VHE;
+	check(virt_engine_query(other,&info)==ENOTSUP,"an unavailable host mode does not advertise compatibility");
 	core_fixture*f=zalloc(sizeof(*f));
 	if(!f)return ENOMEM;
 	result=setup_fixture(f);

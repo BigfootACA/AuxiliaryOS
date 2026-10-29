@@ -56,6 +56,8 @@ chmod 755 "$LOGDIR/root/efi/HelloWorld.efi"
 run_case(){
 	local name="$1" cpu="$2" cpus="$3"
 	if [ -n "$EFI_EL1_CASE" ]&&[ "$EFI_EL1_CASE" != "$name" ];then return;fi
+	local commandline="loglevel=6 driver_selftest=$selector kernel_only_test usb_gadget_functions=adb"
+	if [ "$EFI_EL1_SUITE" = nv ];then commandline+=' virt_test_engine=nvhe';fi
 	local serial="$LOGDIR/$name.log" pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp" debugger="$LOGDIR/$name.gdb"
 	local machine=(-machine virt,virtualization=on,gic-version=3,its=off -accel tcg -cpu "$cpu" -smp "$cpus" -m "$memory"
 		-display none -monitor none -nic none -no-reboot -no-shutdown)
@@ -63,7 +65,7 @@ run_case(){
 	dtc -I dtb -O dtb -o "$LOGDIR/$name.dtb" "$LOGDIR/$name.dtb" 2>"$LOGDIR/$name-dtc.log"
 	qemu_test_register_guest "$pidfile" "$qmp"
 	"$QEMU" "${machine[@]}" -dtb "$LOGDIR/$name.dtb" -kernel "$KERNEL_IMAGE" -initrd "$LOGDIR/initramfs.cpio" \
-		-append "loglevel=6 driver_selftest=$selector kernel_only_test" -serial "file:$serial" -pidfile "$pidfile" \
+		-append "$commandline" -serial "file:$serial" -pidfile "$pidfile" \
 		-qmp "unix:$qmp,server=on,wait=off" -gdb "unix:$debugger,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
 	local child=$! deadline=$((SECONDS+EFI_EL1_TIMEOUT))
 	qemu_test_register_child "$child"
@@ -112,7 +114,7 @@ run_skip_case(){
 	dtc -I dtb -O dtb -o "$LOGDIR/$name.dtb" "$LOGDIR/$name.dtb" 2>"$LOGDIR/$name-dtc.log"
 	qemu_test_register_guest "$pidfile" "$qmp"
 	"$QEMU" "${machine[@]}" -dtb "$LOGDIR/$name.dtb" -kernel "$KERNEL_IMAGE" -initrd "$initrd" \
-		-append 'loglevel=6 driver_selftest=efi-el1-large kernel_only_test' -serial "file:$serial" -pidfile "$pidfile" \
+		-append 'loglevel=6 driver_selftest=efi-el1-large kernel_only_test usb_gadget_functions=adb' -serial "file:$serial" -pidfile "$pidfile" \
 		-qmp "unix:$qmp,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
 	local child=$! deadline=$((SECONDS+60))
 	qemu_test_register_child "$child"
@@ -147,3 +149,4 @@ fi
 run_case armv8-smp1 cortex-a53 1
 run_case armv8-smp4 cortex-a53 4
 run_case armv9-smp4 cortex-a710 4
+run_case vhe-smp4 max 4

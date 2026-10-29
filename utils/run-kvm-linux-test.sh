@@ -56,7 +56,7 @@ dtc -I dts -O dtb -o "$LOGDIR/guest.dtb" utils/kvm-linux/guest.dts 2>"$LOGDIR/gu
 initrd_size="$(stat -c %s "$LOGDIR/linux-initramfs.cpio")"
 fdtput -t x "$LOGDIR/guest.dtb" /chosen linux,initrd-end 0 "$(printf '%x' "$((0x42800000+initrd_size))")"
 fdtput -t s "$LOGDIR/guest.dtb" /chosen bootargs \
-	"earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init panic=-1 vmm_test_cpus=$CPUS"
+	"earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init panic=-1 vmm_test_cpus=$CPUS usb_gadget_functions=adb"
 for ((id=1;id<CPUS;id++));do
 	node="/cpus/cpu@$id"
 	fdtput -c "$LOGDIR/guest.dtb" "$node"
@@ -86,7 +86,7 @@ qemu_test_register_guest "$LOGDIR/guest.pid" "$LOGDIR/guest.qmp"
 pause_arguments=()
 if [ "$DEBUG_VM" = 1 ];then pause_arguments=(-S);fi
 "$QEMU" "${machine[@]}" -dtb "$LOGDIR/outer.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \
-	-append 'loglevel=6 rdinit=/kvm-linux-test poweroff_after_test' -serial "file:$LOGDIR/serial.log" -pidfile "$LOGDIR/guest.pid" \
+	-append 'loglevel=6 rdinit=/kvm-linux-test poweroff_after_test usb_gadget_functions=adb' -serial "file:$LOGDIR/serial.log" -pidfile "$LOGDIR/guest.pid" \
 	-qmp "unix:$LOGDIR/guest.qmp,server=on,wait=off" -gdb "unix:$LOGDIR/guest.gdb,server=on,wait=off" \
 	"${pause_arguments[@]}" >"$LOGDIR/qemu.log" 2>&1 &
 child=$!

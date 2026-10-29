@@ -75,7 +75,7 @@ static bool access_guest(user_fixture*f,char*entry,virt_exit_reason reason,uint6
 
 static int prepare(user_fixture*f){
 	f->mm=mm_new();
-	f->vm=virt_vm_create(VIRT_ENGINE_ARM64_NVHE,32);
+	f->vm=virt_vm_create(arm64_native_engine_kind(),32);
 	if(!f->mm||!f->vm)return errno?:ENOMEM;
 	int result=mm_map_area(f->mm,USER_HOST_CODE,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0);
 	if(result)return result;
@@ -203,7 +203,7 @@ done:
 
 static int user_memory_selftest(void){
 	virt_engine_info info;
-	int result=virt_engine_query(VIRT_ENGINE_ARM64_NVHE,&info);
+	int result=virt_engine_query(arm64_native_engine_kind(),&info);
 	if(result==ENOTSUP||result==ENODEV)return ENOTSUP;
 	if(result)return result;
 	passed=failed=0;

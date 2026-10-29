@@ -10,13 +10,17 @@
 
 /* AAPCS64's d8/d9 must survive the entire host -> guest -> host call. */
 DECL_ASM_FUNC(native_host_abi_run)
-	stp x19, x30, [sp, #-32]!
+	stp x19, x30, [sp, #-48]!
 	stp d8, d9, [sp, #16]
+	str x18, [sp, #32]
 	ldr x19, =0x1122334455667788
+	mov x18, x19
 	fmov d8, x19
 	mvn x9, x19
 	fmov d9, x9
 	bl arm64_native_vcpu_run
+	cmp x18, x19
+	b.ne .Lnative_bad_fp
 	fmov x9, d8
 	cmp x9, x19
 	b.ne .Lnative_bad_fp
@@ -28,7 +32,8 @@ DECL_ASM_FUNC(native_host_abi_run)
 	mov x0, #EIO
 .Lnative_host_return:
 	ldp d8, d9, [sp, #16]
-	ldp x19, x30, [sp], #32
+	ldr x18, [sp, #32]
+	ldp x19, x30, [sp], #48
 	ret
 END_ASM_FUNC(native_host_abi_run)
 

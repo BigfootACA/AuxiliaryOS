@@ -49,8 +49,7 @@ static virt_platform native_platform={
 };
 REGISTER_VIRT_PLATFORM(native,native_platform);
 
-static int native_probe(virt_engine_info*info){
-	if(arm64_host_is_vhe())return ENOTSUP;
+static int native_probe_common(virt_engine_info*info){
 	unsigned ipa_bits;
 	int result=arm64_native_probe(&ipa_bits);
 	if(result)return result;
@@ -85,6 +84,22 @@ static int native_probe(virt_engine_info*info){
 	if(arm64_native_has_nv_fault_traps())info->features|=VIRT_ENGINE_ARM64_NV_FAULT_TRAPS;
 	uint64_t counter=virt_guest_counter_hz();
 	native_platform.counter_hz=counter?counter:1;
+	return 0;
+}
+
+static int native_probe(virt_engine_info*info){
+	if(arm64_host_is_vhe())return ENOTSUP;
+	return native_probe_common(info);
+}
+
+extern virt_platform arm64_vhe_platform;
+
+static int vhe_probe(virt_engine_info*info){
+	if(!arm64_host_is_vhe())return ENOTSUP;
+	int result=native_probe_common(info);
+	if(result)return result;
+	info->platform=&arm64_vhe_platform;
+	arm64_vhe_platform.counter_hz=virt_guest_counter_hz();
 	return 0;
 }
 
@@ -174,23 +189,26 @@ static int native_interrupt(void*backend,virt_cpu_line line,bool asserted){
 	return arm64_native_vcpu_set_interrupt(backend,line,asserted);
 }
 
-static const virt_engine_ops native_ops={
-	.probe=native_probe,
-	.create_vm=native_create_vm,
-	.destroy_vm=native_destroy_vm,
-	.replace_memory=native_replace_memory,
-	.invalidate_memory=native_invalidate_memory,
-	.create_vcpu=native_create_vcpu,
-	.destroy_vcpu=native_destroy_vcpu,
-	.get_state=native_get_state,
-	.set_state=native_set_state,
-	.get_state_group=native_get_state_group,
-	.set_state_group=native_set_state_group,
-	.run=native_run,
-	.run_flags=native_run_flags,
-	.stop=native_stop,
-	.set_interrupt=native_interrupt,
-};
+#define NATIVE_ENGINE_OPS(_probe) { \
+	.probe=_probe, \
+	.create_vm=native_create_vm, \
+	.destroy_vm=native_destroy_vm, \
+	.replace_memory=native_replace_memory, \
+	.invalidate_memory=native_invalidate_memory, \
+	.create_vcpu=native_create_vcpu, \
+	.destroy_vcpu=native_destroy_vcpu, \
+	.get_state=native_get_state, \
+	.set_state=native_set_state, \
+	.get_state_group=native_get_state_group, \
+	.set_state_group=native_set_state_group, \
+	.run=native_run, \
+	.run_flags=native_run_flags, \
+	.stop=native_stop, \
+	.set_interrupt=native_interrupt, \
+}
+
+static const virt_engine_ops native_ops=NATIVE_ENGINE_OPS(native_probe);
+const virt_engine_ops arm64_vhe_ops=NATIVE_ENGINE_OPS(vhe_probe);
 
 static const virt_engine native_engine={
 	.name="arm64-nvhe",
