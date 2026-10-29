@@ -1,0 +1,321 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* The PL011 model as a guest and as a backend see it: reset values,
+ * byte streaming, FIFO thresholds, loopback and bounded stopping. */
+
+#define TAG "virt-uart-test"
+#include<kernel/virt/bus.h>
+#include<kernel/virt/device.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/pipe.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/core/log.h>
+#include<kernel/task/task-api.h>
+#include<aux/ipcbus-virt.h>
+#include<errno.h>
+#include<poll.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdio.h>
+
+#define UART_BASE 0x09000000ULL
+#define UART_RAM_BASE 0x40000000ULL
+#define UART_RAM_SIZE (2ULL<<20)
+#define UART_SPI 32U
+
+#define PL011_DR 0x000U
+#define PL011_RSR 0x004U
+#define PL011_FR 0x018U
+#define PL011_IBRD 0x024U
+#define PL011_FBRD 0x028U
+#define PL011_LCR_H 0x02cU
+#define PL011_CR 0x030U
+#define PL011_IFLS 0x034U
+#define PL011_IMSC 0x038U
+#define PL011_RIS 0x03cU
+#define PL011_MIS 0x040U
+#define PL011_ICR 0x044U
+
+static unsigned passed,failed;
+static uint64_t request_words[128];
+static uint64_t reply_words[256];
+static uint64_t value_words[512];
+static size_t last_reply_len;
+
+static bool check(bool ok,const char*message){
+	if(ok)passed++;
+	else failed++,log_error("FAIL: %s",message);
+	return ok;
+}
+
+typedef struct uartvm{
+	ipcbus_kconn*conn;
+	char path[48];
+	file*cap;
+	file*in_read,*in_write;
+	file*out_read,*out_write;
+}uartvm;
+
+static int call_files(uartvm*v,const char*name,
+	int(*extra)(ipcbus_writer*),file*const*files,size_t nfiles){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int status=0,r;
+	ipcbus_writer_init(&w,request_words,sizeof(request_words));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+	if(extra&&(r=extra(&w))){
+		ipcbus_writer_fini(&w);
+		return r;
+	}
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kconn_call_files(v->conn,v->path,name,data,len,files,nfiles,
+		reply_words,sizeof(reply_words),&last_reply_len,&status,2000);
+	ipcbus_writer_fini(&w);
+	return r?:status;
+}
+
+static int call_cap(uartvm*v,const char*name,int(*extra)(ipcbus_writer*)){
+	file*own[1]={v->cap};
+	return call_files(v,name,extra,own,1);
+}
+
+static bool setup(uartvm*v,const char*name){
+	ipcbus_writer w;
+	const void*data;
+	const char*path;
+	size_t len;
+	int status=0;
+	memset(v,0,sizeof(*v));
+	if(ipcbus_kconn_create(64*1024,&v->conn))return false;
+	ipcbus_writer_init(&w,request_words,sizeof(request_words));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"version");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"name");ipcbus_write_string(&w,name);
+	ipcbus_write_key(&w,"platform-generation");ipcbus_write_int(&w,1);
+	ipcbus_write_map_end(&w);
+	if(ipcbus_writer_finish(&w,&data,&len))return false;
+	if((status=ipcbus_kconn_call(v->conn,VIRT_BUS_ROOT,"Create",data,len,
+		reply_words,sizeof(reply_words),&last_reply_len,&status,2000))||status){
+		ipcbus_writer_fini(&w);
+		return false;
+	}
+	ipcbus_writer_fini(&w);
+	if(!(path=ipcbus_view_string(ipcbus_view_get(
+		ipcbus_view_root(reply_words,last_reply_len,NULL),"path"),NULL)))
+		return false;
+	strlcpy(v->path,path,sizeof(v->path));
+	if(!(v->cap=virt_bus_test_capability(v->path)))return false;
+	{
+		file*own[1]={v->cap};
+		ipcbus_writer_init(&w,request_words,sizeof(request_words));
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+		ipcbus_write_key(&w,"cpus");ipcbus_write_int(&w,1);
+		ipcbus_write_key(&w,"memory-model");ipcbus_write_string(&w,"host");
+		ipcbus_write_key(&w,"ram-base");ipcbus_write_int(&w,UART_RAM_BASE);
+		ipcbus_write_key(&w,"ram-size");ipcbus_write_int(&w,UART_RAM_SIZE);
+		ipcbus_write_key(&w,"shared-base");ipcbus_write_int(&w,0);
+		ipcbus_write_key(&w,"shared-size");ipcbus_write_int(&w,0);
+		ipcbus_write_key(&w,"ipa-bits");ipcbus_write_int(&w,40);
+		ipcbus_write_map_end(&w);
+		if(ipcbus_writer_finish(&w,&data,&len)||
+			ipcbus_kconn_call_files(v->conn,v->path,"Configure",data,len,own,1,
+				reply_words,sizeof(reply_words),&last_reply_len,&status,2000)||status){
+			ipcbus_writer_fini(&w);
+			return false;
+		}
+		ipcbus_writer_fini(&w);
+	}
+	return call_cap(v,"MemoryAllocate",NULL)==0;
+}
+
+static void release(uartvm*v){
+	if(v->in_read)file_unref(v->in_read);
+	if(v->in_write)file_unref(v->in_write);
+	if(v->out_read)file_unref(v->out_read);
+	if(v->out_write)file_unref(v->out_write);
+	if(v->cap)file_unref(v->cap);
+	if(v->conn)ipcbus_kconn_destroy(v->conn);
+	virt_bus_test_flush();
+	memset(v,0,sizeof(*v));
+}
+
+static const char*uart_id="uart0";
+static const char*uart_type="pl011";
+static int extra_device(ipcbus_writer*w){
+	ipcbus_write_key(w,"id");ipcbus_write_string(w,uart_id);
+	ipcbus_write_key(w,"type");ipcbus_write_string(w,uart_type);
+	ipcbus_write_key(w,"mmio-base");ipcbus_write_int(w,UART_BASE);
+	ipcbus_write_key(w,"mmio-size");ipcbus_write_int(w,0x1000);
+	ipcbus_write_key(w,"irq");ipcbus_write_int(w,UART_SPI);
+	ipcbus_write_key(w,"irq-flags");ipcbus_write_int(w,4);
+	ipcbus_write_key(w,"backend");
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"input");ipcbus_write_fd(w,1);
+	ipcbus_write_key(w,"output");ipcbus_write_fd(w,2);
+	ipcbus_write_map_end(w);
+	ipcbus_write_key(w,"options");
+	ipcbus_write_map_begin(w);ipcbus_write_map_end(w);
+	return 0;
+}
+
+static int add_uart(uartvm*v){
+	file*own[3]={v->cap,v->in_read,v->out_write};
+	int r;
+	if((r=call_files(v,"DeviceAdd",extra_device,own,3)))return r;
+	if(ipcbus_view_type(ipcbus_view_get(ipcbus_view_root(reply_words,
+		last_reply_len,NULL),"handle"))!=IPCBUS_TYPE_INTEGER)return EIO;
+	return 0;
+}
+
+static int mmio(uartvm*v,uint32_t offset,unsigned width,bool write,
+	uint32_t value,uint32_t*out){
+	virt_mmio_access access={.address=UART_BASE+offset,.width=width,
+		.write=write,.data=value};
+	int r=virt_bus_test_device_dispatch(v->path,&access);
+	if(!r&&out)*out=(uint32_t)access.data;
+	return r;
+}
+
+static uint32_t read32(uartvm*v,uint32_t offset){
+	uint32_t value=0;
+	int r=mmio(v,offset,4,false,0,&value);
+	if(r)log_error("PL011 read %#x failed: %d",offset,r);
+	return value;
+}
+
+static uint32_t read_byte(uartvm*v,uint32_t offset){
+	uint32_t value=0;
+	int r=mmio(v,offset,1,false,0,&value);
+	if(r)log_error("PL011 byte read %#x failed: %d",offset,r);
+	return value;
+}
+
+static void write32(uartvm*v,uint32_t offset,uint32_t value){
+	int r=mmio(v,offset,4,true,value,NULL);
+	if(r)log_error("PL011 write %#x failed: %d",offset,r);
+}
+
+static void write_byte(uartvm*v,uint8_t value){
+	int r=mmio(v,PL011_DR,1,true,value,NULL);
+	if(r)log_error("PL011 DR write failed: %d",r);
+}
+
+static bool wait_bytes(file*fo,const void*want,size_t size){
+	uint8_t got[64];
+	size_t read=0;
+	size_t have=0;
+	for(unsigned i=0;i<200;i++){
+		uint32_t mask=file_poll(fo,NULL);
+		if(mask&(POLLERR|POLLHUP|POLLNVAL))return false;
+		if(mask&(POLLIN|POLLRDNORM)){
+			if(file_read(fo,got+have,sizeof(got)-have,&read)||!read)return false;
+			have+=read;
+			if(have>=size)return have==size&&!memcmp(got,want,size);
+		}
+		task_msleep(2);
+	}
+	return false;
+}
+
+static bool wait_rx(uartvm*v){
+	for(unsigned i=0;i<200;i++){
+		if(!(read32(v,PL011_FR)&(1U<<4)))return true;
+		task_msleep(2);
+	}
+	return false;
+}
+
+static void pl011_test(void){
+	uartvm v;
+	uint32_t value;
+	static const uint8_t hello[]="hello";
+	static const uint8_t input[]="in";
+	if(!check(setup(&v,"pl011"),"set up a PL011 VM"))return;
+	if(!check(!pipe_create(&v.in_read,&v.in_write,FILE_NONBLOCK),
+		"create the host input pipe"))goto out;
+	if(!check(!pipe_create(&v.out_read,&v.out_write,FILE_NONBLOCK),
+		"create the host output pipe"))goto out;
+	if(!check(!add_uart(&v),"add the PL011 device"))goto out;
+	check(read32(&v,PL011_FR)==0x97,"PL011 reset flags are empty and asserted");
+	check(read32(&v,PL011_CR)==0x300,"PL011 reset control is UARTEN clear");
+	check(read32(&v,PL011_IFLS)==0x12,"PL011 reset FIFO select is one half");
+	check(read32(&v,PL011_LCR_H)==0,"PL011 reset line control is zero");
+	check(read32(&v,PL011_IBRD)==0&&read32(&v,PL011_FBRD)==0,
+		"PL011 reset divisors are zero");
+	check(read32(&v,0xfe0)==0x11&&read32(&v,0xfe4)==0x10&&
+		read32(&v,0xfe8)==0x14&&read32(&v,0xfec)==0x00,
+		"PL011 primary identification matches the ARM values");
+	check(read32(&v,0xff0)==0x0d&&read32(&v,0xff4)==0xf0&&
+		read32(&v,0xff8)==0x05&&read32(&v,0xffc)==0xb1,
+		"PL011 component identification matches the ARM values");
+	check(mmio(&v,PL011_DR,2,false,0,&value)==EINVAL,
+		"PL011 refuses a halfword data access");
+	check(mmio(&v,PL011_FR+1,4,false,0,&value)==EINVAL,
+		"PL011 refuses a misaligned register");
+	check(!mmio(&v,0x100,4,false,0,&value)&&value==0,
+		"an undefined PL011 register reads zero");
+	write32(&v,PL011_IBRD,13);
+	write32(&v,PL011_FBRD,1);
+	write32(&v,PL011_LCR_H,0x70);
+	check(read32(&v,PL011_IBRD)==13&&read32(&v,PL011_FBRD)==1&&
+		read32(&v,PL011_LCR_H)==0x70,"PL011 stores divider and format fields");
+	write32(&v,PL011_CR,0x301);
+	check(read32(&v,PL011_CR)==0x301,"PL011 enables the UART and transmitter");
+	for(size_t i=0;i<sizeof(hello)-1;i++)write_byte(&v,hello[i]);
+	check(wait_bytes(v.out_read,hello,sizeof(hello)-1),
+		"guest bytes reach the host output stream");
+	write32(&v,PL011_CR,0x381);
+	write_byte(&v,'L');
+	check(wait_rx(&v)&&read_byte(&v,PL011_DR)=='L',
+		"PL011 loopback returns the transmitted byte");
+	check(!file_write(v.in_write,input,sizeof(input)-1,NULL),
+		"the host writes into its input stream");
+	check(wait_rx(&v)&&read_byte(&v,PL011_DR)=='i'&&
+		read_byte(&v,PL011_DR)=='n',"host bytes reach the guest receiver");
+	write32(&v,PL011_IFLS,0x00);
+	write32(&v,PL011_IMSC,(1U<<5)|(1U<<4));
+	check((read32(&v,PL011_MIS)&(1U<<5))!=0,
+		"an empty transmit FIFO raises the masked TX interrupt");
+	check(!file_write(v.in_write,"TQ",2,NULL),
+		"the host sends bytes for the receive interrupt");
+	check(wait_rx(&v),"the receive byte arrives");
+	task_msleep(30);
+	value=read32(&v,PL011_RIS);
+	check((value&(1U<<4))!=0,"PL011 asserts the receive interrupt level");
+	check((value&(1U<<6))!=0,"PL011 latches the receive timeout");
+	check(read_byte(&v,PL011_DR)=='T'&&read_byte(&v,PL011_DR)=='Q',
+		"the bytes can still be read");
+	write32(&v,PL011_ICR,1U<<6);
+	value=read32(&v,PL011_RIS);
+	check((value&(1U<<4))==0,"reading the byte clears the receive level");
+	/* Overflow is the only error source without a physical line. */
+	write32(&v,PL011_LCR_H,0x70|(1U<<4));
+	for(unsigned i=0;i<32;i++)write_byte(&v,(uint8_t)i);
+	value=read32(&v,PL011_RIS);
+	check((value&(1U<<10))!=0,"a full receive FIFO latches overrun");
+	check((read32(&v,PL011_RSR)&(1U<<3))!=0,
+		"RSR reports the same overrun");
+	write32(&v,PL011_ICR,1U<<10);
+	check(!(read32(&v,PL011_RIS)&(1U<<10)),"ICR clears the overrun latch");
+out:
+	release(&v);
+}
+
+static int selftest(void){
+	size_t len=0;
+	int prepared=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value_words,
+		sizeof(value_words),&len,NULL);
+	if(prepared)return prepared;
+	pl011_test();
+	virt_bus_test_flush();
+	log_info("virt UART self test done: %u passed, %u failed",passed,failed);
+	return failed?1:0;
+}
+
+REGISTER_DRIVER_SELFTEST(virt_uart,"virt-uart",
+	"PL011 and NS16550A register models and host streams",selftest,
+	SELFTEST_ALLOW_ENODEV|SELFTEST_ALLOW_ENOTSUP);

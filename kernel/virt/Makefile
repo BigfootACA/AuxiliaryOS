@@ -1,4 +1,5 @@
 include $(TOPDIR)/kernel/virt/core/Makefile
+include $(TOPDIR)/kernel/virt/devices/Makefile
 target-kernel-virt += $(target-kernel-virt-core)
 ifeq ($(ARCH),arm64)
 include $(TOPDIR)/kernel/virt/arm64/Makefile
