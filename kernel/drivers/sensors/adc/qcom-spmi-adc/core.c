@@ -169,8 +169,9 @@ static int qcom_adc_channel_defaults(const qcom_adc_variant*variant,uint8_t chan
 	}
 	if(variant->generation==QCOM_ADC7){
 		switch(channel){
-		case 0x00:case 0x01:case 0x08:case 0x0a:case 0x0b:case 0x0c:case 0x0d:
+		case 0x00:case 0x01:case 0x0a:case 0x0b:case 0x0c:case 0x0d:
 			return 0;
+		case 0x08:*scale=QCOM_ADC_SCALE_MILLIVOLT;return 0;
 		case 0x03:*scale=QCOM_ADC_SCALE_DIE_TEMP_ADC7;return 0;
 		case 0x44:case 0x45:case 0x46:case 0x47:case 0x48:case 0x49:
 		case 0x4a:case 0x4b:case 0x4c:case 0x4d:

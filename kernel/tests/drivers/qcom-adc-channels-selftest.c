@@ -38,6 +38,14 @@ static int qcom_adc_channels_selftest(void){
 	if(fdt_setprop_u32(tree,child,"reg",0x144))goto out;
 	r=qcom_adc_parse_channels(&adc);
 	check(!r&&qcom_adc_find_channel(&adc,0x144),"accept the mainline gen3 thermistor channel");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	if(fdt_setprop_u32(tree,child,"reg",0x717)||
+	   fdt_setprop(tree,child,"qcom,adc5-gen4",NULL,0))goto out;
+	r=qcom_adc_parse_channels(&adc);
+	channel=qcom_adc_find_channel(&adc,0x717);
+	check(!r&&channel&&channel->sid==7&&channel->prescale==10U&&
+	      channel->scale==QCOM_ADC_SCALE_CURRENT,
+	      "parse the gen4 signed current channel");
 	r=failed?EIO:0;
 out:
 	if(r&&!failed)failed++,log_error("FAIL: construct ADC channel fixture");
