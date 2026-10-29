@@ -85,6 +85,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-adc-gen3-selftest.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-adc-tm-gen3-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pmic-pon-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pmic-rtc-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pmic-temp-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/p9220-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-device-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pmic-i2c-bus-selftest.c.o

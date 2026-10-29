@@ -100,7 +100,13 @@ int qpnp_tm_get_temp(thermal_device*thermal,unsigned channel,int*temperature){
 		*temperature=QPNP_TM_DEFAULT_TEMP;
 		return 0;
 	}
-	if(chip->adc)return adc_read_processed(chip->adc,temperature);
+	if(chip->adc){
+		int value;
+		if((r=adc_read_processed(chip->adc,&value))!=0)return r;
+		chip->temperature=value;
+		*temperature=value;
+		return 0;
+	}
 	flags=spinlock_lock_irqsave(&chip->lock);
 	r=qpnp_tm_update_no_adc_locked(chip);
 	if(!r)*temperature=chip->temperature;
@@ -122,21 +128,20 @@ bool qpnp_tm_irq(unsigned irq,void*arg){
 }
 
 int qpnp_tm_cleanup(qpnp_tm_chip*chip){
-	int r;
+	int r=0,step;
 	if(!chip)return EINVAL;
-	if(chip->thermal.registered&&(r=thermal_device_unregister(&chip->thermal))!=0)return r;
+	if(chip->thermal.registered){
+		if((step=thermal_device_unregister(&chip->thermal))!=0&&!r)r=step;
+	}
 	if(chip->irq_registered){
-		if((r=irq_unregister_handler(chip->irq,qpnp_tm_irq,chip))!=0&&r!=ENOENT)
-			return r;
+		step=irq_unregister_handler(chip->irq,qpnp_tm_irq,chip);
+		if(step&&step!=ENOENT&&!r)r=step;
 		chip->irq_registered=false;
 	}
-	if(chip->initialized){
-		if((r=qpnp_tm_write(chip,QPNP_TM_REG_ALARM_CTRL,0))!=0)return r;
-		chip->initialized=false;
-	}
+	chip->initialized=false;
 	if(chip->adc)adc_put(chip->adc);
 	chip->adc=NULL;
-	return 0;
+	return r;
 }
 
 int qpnp_tm_identify(qpnp_tm_chip*chip){
