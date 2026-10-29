@@ -9,8 +9,8 @@ target-libs-wamr += $(O)/libs/wamr/upstream/core/iwasm/common/arch/invokeNative_
 target-flags-libs-wamr += -DUSER -fPIC -fno-lto -ffunction-sections -fdata-sections \
 	-std=gnu11 -Wno-error -Wno-unused-parameter $(stack-warning-only) \
 	$(addprefix -I$(TOPDIR)/libs/wamr/,$(wamr-includes)) \
-	-I$(TOPDIR)/libs/script-math/include \
-	-include $(TOPDIR)/libs/script-math/include/math-extra.h \
+	-I$(TOPDIR)/kernel/lib/math/include \
+	-include $(TOPDIR)/kernel/lib/math/include/math-extra.h \
 	-include $(TOPDIR)/libs/wamr/config.h
 $(target-libs-wamr): $(TOPDIR)/libs/wamr/config.h $(TOPDIR)/libs/wamr/platform_internal.h \
 	$(TOPDIR)/libs/wamr/sources.mk $(TOPDIR)/libs/wamr/Makefile
