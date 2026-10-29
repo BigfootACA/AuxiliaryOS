@@ -1,0 +1,179 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"../multicall.h"
+
+int app_launcher_selftest_main(int argc,char**argv);
+int assistive_selftest_main(int argc,char**argv);
+int bcdedit_compat_selftest_main(int argc,char**argv);
+int bcdedit_selftest_main(int argc,char**argv);
+int bluetoothd_secret_selftest_main(int argc,char**argv);
+int bluetoothd_selftest_main(int argc,char**argv);
+int boot_config_selftest_main(int argc,char**argv);
+int bootmenu_selftest_main(int argc,char**argv);
+int bootmgrd_selftest_main(int argc,char**argv);
+int busctl_scale_selftest_main(int argc,char**argv);
+int calculator_selftest_main(int argc,char**argv);
+int calendar_selftest_main(int argc,char**argv);
+int compress_test_main(int argc,char**argv);
+int confd_selftest_main(int argc,char**argv);
+int confmgr_drop_main(int argc,char**argv);
+int confmgr_selftest_main(int argc,char**argv);
+int crypto_test_main(int argc,char**argv);
+int desktop_session_selftest_main(int argc,char**argv);
+int desktop_shell_battery_selftest_main(int argc,char**argv);
+int desktop_shell_mobile_history_selftest_main(int argc,char**argv);
+int desktop_shell_notification_selftest_main(int argc,char**argv);
+int desktop_shell_production_accessibility_selftest_main(int argc,char**argv);
+int desktop_shell_selftest_main(int argc,char**argv);
+int desktop_shell_task_preview_selftest_main(int argc,char**argv);
+int desktop_shell_wallpaper_selftest_main(int argc,char**argv);
+int devctl_selftest_main(int argc,char**argv);
+int dlopen_selftest_main(int argc,char**argv);
+int efi_bus_selftest_main(int argc,char**argv);
+int file_manager_selftest_main(int argc,char**argv);
+int fuse_api_test_main(int argc,char**argv);
+int fuse_hello_main(int argc,char**argv);
+int fuse_passthrough_main(int argc,char**argv);
+int gfx2d_scene_main(int argc,char**argv);
+int gui_accessibility_selftest_main(int argc,char**argv);
+int gui_activity_selftest_main(int argc,char**argv);
+int gui_css_selftest_main(int argc,char**argv);
+int gui_freetype_selftest_main(int argc,char**argv);
+int gui_gfx2d_bench_main(int argc,char**argv);
+int gui_gfx2d_selftest_main(int argc,char**argv);
+int gui_i18n_selftest_main(int argc,char**argv);
+int gui_image_animation_selftest_main(int argc,char**argv);
+int gui_lvgl_selftest_main(int argc,char**argv);
+int gui_shell_prefs_selftest_main(int argc,char**argv);
+int gui_simd_selftest_main(int argc,char**argv);
+int gui_terminal_protocol_selftest_main(int argc,char**argv);
+int gui_window_client_selftest_main(int argc,char**argv);
+int gui_xml_selftest_main(int argc,char**argv);
+int hive_parsing_main(int argc,char**argv);
+int image_viewer_selftest_main(int argc,char**argv);
+int imaged_selftest_main(int argc,char**argv);
+int ipcbus_bench_main(int argc,char**argv);
+int ipcbus_stress_main(int argc,char**argv);
+int kexec_test_main(int argc,char**argv);
+int ktest_main(int argc,char**argv);
+int kvm_linux_test_main(int argc,char**argv);
+int kvm_test_main(int argc,char**argv);
+int libc_string_selftest_main(int argc,char**argv);
+int libc_tz_selftest_main(int argc,char**argv);
+int log_viewer_selftest_main(int argc,char**argv);
+int logd_selftest_main(int argc,char**argv);
+int lvgl_benchmark_main(int argc,char**argv);
+int notification_selftest_main(int argc,char**argv);
+int pkgd_selftest_main(int argc,char**argv);
+int portal_overlay_test_main(int argc,char**argv);
+int portal_selftest_main(int argc,char**argv);
+int regedit_selftest_main(int argc,char**argv);
+int registry_editor_selftest_main(int argc,char**argv);
+int screen_test_main(int argc,char**argv);
+int screen_test_selftest_main(int argc,char**argv);
+int settings_selftest_main(int argc,char**argv);
+int sh_selftest_main(int argc,char**argv);
+int sshd_session_test_main(int argc,char**argv);
+int sve_selftest_main(int argc,char**argv);
+int system_monitor_selftest_main(int argc,char**argv);
+int tcp_mass_stress_main(int argc,char**argv);
+int terminal_selftest_main(int argc,char**argv);
+int text_editor_selftest_main(int argc,char**argv);
+int touch_test_main(int argc,char**argv);
+int touch_test_benchmark_main(int argc,char**argv);
+int touch_test_selftest_main(int argc,char**argv);
+int wifi_test_main(int argc,char**argv);
+int window_manager_selftest_main(int argc,char**argv);
+int xml_demo_main(int argc,char**argv);
+int xml_demo_selftest_main(int argc,char**argv);
+
+static const multicall_applet applets[]={
+	{"app-launcher-selftest",app_launcher_selftest_main},
+	{"assistive-selftest",assistive_selftest_main},
+	{"bcdedit-compat-selftest",bcdedit_compat_selftest_main},
+	{"bcdedit-selftest",bcdedit_selftest_main},
+	{"bluetoothd-secret-selftest",bluetoothd_secret_selftest_main},
+	{"bluetoothd-selftest",bluetoothd_selftest_main},
+	{"boot-config-selftest",boot_config_selftest_main},
+	{"bootmenu-selftest",bootmenu_selftest_main},
+	{"bootmgrd-selftest",bootmgrd_selftest_main},
+	{"busctl-scale-selftest",busctl_scale_selftest_main},
+	{"calculator-selftest",calculator_selftest_main},
+	{"calendar-selftest",calendar_selftest_main},
+	{"compress-test",compress_test_main},
+	{"confd-selftest",confd_selftest_main},
+	{"confmgr-drop",confmgr_drop_main},
+	{"confmgr-selftest",confmgr_selftest_main},
+	{"crypto-test",crypto_test_main},
+	{"desktop-session-selftest",desktop_session_selftest_main},
+	{"desktop-shell-battery-selftest",desktop_shell_battery_selftest_main},
+	{"desktop-shell-mobile-history-selftest",desktop_shell_mobile_history_selftest_main},
+	{"desktop-shell-notification-selftest",desktop_shell_notification_selftest_main},
+	{"desktop-shell-production-accessibility-selftest",desktop_shell_production_accessibility_selftest_main},
+	{"desktop-shell-selftest",desktop_shell_selftest_main},
+	{"desktop-shell-task-preview-selftest",desktop_shell_task_preview_selftest_main},
+	{"desktop-shell-wallpaper-selftest",desktop_shell_wallpaper_selftest_main},
+	{"devctl-selftest",devctl_selftest_main},
+	{"dlopen-selftest",dlopen_selftest_main},
+	{"efi-bus-selftest",efi_bus_selftest_main},
+	{"file-manager-selftest",file_manager_selftest_main},
+	{"fuse-api-test",fuse_api_test_main},
+	{"fuse-hello",fuse_hello_main},
+	{"fuse-passthrough",fuse_passthrough_main},
+	{"gfx2d-scene",gfx2d_scene_main},
+	{"gui-accessibility-selftest",gui_accessibility_selftest_main},
+	{"gui-activity-selftest",gui_activity_selftest_main},
+	{"gui-css-selftest",gui_css_selftest_main},
+	{"gui-freetype-selftest",gui_freetype_selftest_main},
+	{"gui-gfx2d-bench",gui_gfx2d_bench_main},
+	{"gui-gfx2d-selftest",gui_gfx2d_selftest_main},
+	{"gui-i18n-selftest",gui_i18n_selftest_main},
+	{"gui-image-animation-selftest",gui_image_animation_selftest_main},
+	{"gui-lvgl-selftest",gui_lvgl_selftest_main},
+	{"gui-shell-prefs-selftest",gui_shell_prefs_selftest_main},
+	{"gui-simd-selftest",gui_simd_selftest_main},
+	{"gui-terminal-protocol-selftest",gui_terminal_protocol_selftest_main},
+	{"gui-window-client-selftest",gui_window_client_selftest_main},
+	{"gui-xml-selftest",gui_xml_selftest_main},
+	{"hive-parsing",hive_parsing_main},
+	{"image-viewer-selftest",image_viewer_selftest_main},
+	{"imaged-selftest",imaged_selftest_main},
+	{"ipcbus-bench",ipcbus_bench_main},
+	{"ipcbus-stress",ipcbus_stress_main},
+	{"kexec-test",kexec_test_main},
+	{"ktest",ktest_main},
+	{"kvm-linux-test",kvm_linux_test_main},
+	{"kvm-test",kvm_test_main},
+	{"libc-string-selftest",libc_string_selftest_main},
+	{"libc-tz-selftest",libc_tz_selftest_main},
+	{"log-viewer-selftest",log_viewer_selftest_main},
+	{"logd-selftest",logd_selftest_main},
+	{"lvgl-benchmark",lvgl_benchmark_main},
+	{"notification-selftest",notification_selftest_main},
+	{"pkgd-selftest",pkgd_selftest_main},
+	{"portal-overlay-test",portal_overlay_test_main},
+	{"portal-selftest",portal_selftest_main},
+	{"regedit-selftest",regedit_selftest_main},
+	{"registry-editor-selftest",registry_editor_selftest_main},
+	{"screen-test",screen_test_main},
+	{"screen-test-selftest",screen_test_selftest_main},
+	{"settings-selftest",settings_selftest_main},
+	{"sh-selftest",sh_selftest_main},
+	{"sshd-session-test",sshd_session_test_main},
+	{"sve-selftest",sve_selftest_main},
+	{"system-monitor-selftest",system_monitor_selftest_main},
+	{"tcp-mass-stress",tcp_mass_stress_main},
+	{"terminal-selftest",terminal_selftest_main},
+	{"text-editor-selftest",text_editor_selftest_main},
+	{"touch-test",touch_test_main},
+	{"touch-test-benchmark",touch_test_benchmark_main},
+	{"touch-test-selftest",touch_test_selftest_main},
+	{"wifi-test",wifi_test_main},
+	{"window-manager-selftest",window_manager_selftest_main},
+	{"xml-demo",xml_demo_main},
+	{"xml-demo-selftest",xml_demo_selftest_main},
+	{NULL,NULL},
+};
+
+int main(int argc,char**argv){
+	return multicall_main("ktests","ktest",argc,argv,applets);
+}

@@ -12,6 +12,6 @@ service:
     TEST_GREETING: hello
   actions:
     start:
-      command: /bin/ktest --esysmgr-whoami
+      command: /bin/ktests ktest --esysmgr-whoami
       user: "1000"
       group: "1000"

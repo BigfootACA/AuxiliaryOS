@@ -5,4 +5,4 @@ service:
   mode: once
   actions:
     start:
-      command: /bin/ktest --esysmgr-listeners
+      command: /bin/ktests ktest --esysmgr-listeners

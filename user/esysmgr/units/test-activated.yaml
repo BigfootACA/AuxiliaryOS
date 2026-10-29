@@ -7,4 +7,4 @@ service:
     - /test/esysmgr
   actions:
     start:
-      command: /bin/ktest --esysmgr-serve
+      command: /bin/ktests ktest --esysmgr-serve

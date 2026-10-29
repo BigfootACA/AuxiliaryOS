@@ -21,18 +21,35 @@ endif
 ifeq ($(CONFIG_MODULES),y)
 initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
-test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest sh-selftest portal-selftest \
-	portal-overlay-test ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test gfx2d-scene gui-gfx2d-bench \
-	dlopen-selftest app-launcher-selftest desktop-shell-selftest \
-	gui-simd-selftest gui-gfx2d-selftest gui-css-selftest gui-lvgl-selftest gui-xml-selftest wifi-test crypto-test compress-test lvgl-benchmark settings-selftest \
-	btmgrd-selftest btmgrd-secret-selftest regedit-selftest \
-	bcdedit-selftest hive-parsing \
-	registry-editor-selftest window-manager-selftest boot-config-selftest sshd-session-test \
-	image-selftest imaged-selftest gui-image-animation-selftest xml-demo-selftest pkgd-selftest
-test-programs += confmgr-selftest confmgr-drop efi-bus-selftest
-ifeq ($(CONFIG_FUSE_FS),y)
-test-programs += fuse-api-test
-endif
+test-programs := ktests
+test-applets := app-launcher-selftest assistive-selftest \
+	bcdedit-compat-selftest bcdedit-selftest bluetoothd-secret-selftest \
+	bluetoothd-selftest boot-config-selftest bootmenu-selftest \
+	bootmgrd-selftest busctl-scale-selftest calculator-selftest \
+	calendar-selftest compress-test confd-selftest confmgr-drop \
+	confmgr-selftest crypto-test desktop-session-selftest \
+	desktop-shell-battery-selftest desktop-shell-mobile-history-selftest \
+	desktop-shell-notification-selftest \
+	desktop-shell-production-accessibility-selftest desktop-shell-selftest \
+	desktop-shell-task-preview-selftest desktop-shell-wallpaper-selftest \
+	devctl-selftest dlopen-selftest efi-bus-selftest file-manager-selftest fuse-api-test \
+	fuse-hello fuse-passthrough gfx2d-scene gui-accessibility-selftest \
+	gui-activity-selftest gui-css-selftest gui-freetype-selftest \
+	gui-gfx2d-bench gui-gfx2d-selftest gui-i18n-selftest \
+	gui-image-animation-selftest gui-lvgl-selftest gui-shell-prefs-selftest \
+	gui-simd-selftest gui-terminal-protocol-selftest \
+	gui-window-client-selftest gui-xml-selftest hive-parsing \
+	image-selftest image-viewer-selftest imaged-selftest ipcbus-bench \
+	ipcbus-stress kexec-test ktest kvm-linux-test kvm-test \
+	libc-string-selftest libc-tz-selftest log-viewer-selftest \
+	logd-selftest lvgl-benchmark notification-selftest pkgd-selftest \
+	portal-overlay-test portal-selftest regedit-selftest \
+	registry-editor-selftest screen-test screen-test-selftest \
+	settings-selftest sh-selftest sshd-session-test sve-selftest \
+	system-monitor-selftest tcp-mass-stress terminal-selftest \
+	text-editor-selftest touch-test touch-test-benchmark \
+	touch-test-selftest wifi-test window-manager-selftest xml-demo \
+	xml-demo-selftest
 ifeq ($(ARCH),arm64)
 test-programs += kexec-test kvm-test kvm-linux-test sve-selftest virt-vmm
 endif
@@ -133,6 +150,7 @@ ifneq ($(strip $(ADB_KEYS)),)
 endif
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
+	@for app in $(test-applets);do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(O)/user/pkgd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/pkgd
 	@for app in pkg pkgd-launch apphost pm am;do ln -sfn pkgd $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(O)/user/scriptd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/scriptd

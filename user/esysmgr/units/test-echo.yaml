@@ -5,4 +5,4 @@ service:
   mode: foreground
   actions:
     start:
-      command: /bin/ktest --esysmgr-echo
+      command: /bin/ktests ktest --esysmgr-echo

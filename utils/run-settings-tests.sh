@@ -6,13 +6,14 @@ cd "$TOPDIR"
 BUILD_DIR="${O:-$TOPDIR/build-codex}"
 case "$BUILD_DIR" in /*);; *)BUILD_DIR="$TOPDIR/$BUILD_DIR";; esac
 python3 "$TOPDIR/utils/cjk-font-subset.py" --check
-make O="$BUILD_DIR" ARCH=arm64 -j"${JOBS:-32}" all settings-selftest
+make O="$BUILD_DIR" ARCH=arm64 -j"${JOBS:-32}" all ktests
 TEST_DIR="$BUILD_DIR/settings-tests"
 rm -rf "$TEST_DIR"
 mkdir -p "$TEST_DIR/root"
 cd "$TEST_DIR/root"
 cpio -idu --quiet < "$BUILD_DIR/test-initramfs.cpio"
-cp "$BUILD_DIR/user/settings-selftest.elf" usr/bin/settings-selftest
+cp "$BUILD_DIR/user/ktests.stripped.elf" usr/bin/ktests
+ln -sfn ktests usr/bin/settings-selftest
 find . -mindepth 1 | sort | cpio -o --quiet -H newc > "$TEST_DIR/initramfs.cpio"
 cd "$TEST_DIR"
 QEMU="${QEMU:-qemu-system-aarch64}"

@@ -6,4 +6,4 @@ service:
   startup-pipe: true
   actions:
     start:
-      command: /bin/ktest --esysmgr-ready
+      command: /bin/ktests ktest --esysmgr-ready

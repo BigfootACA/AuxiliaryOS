@@ -12,4 +12,4 @@ service:
   console: path
   actions:
     start:
-      command: /bin/ktest --esysmgr
+      command: /bin/ktests ktest --esysmgr

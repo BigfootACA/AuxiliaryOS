@@ -5,12 +5,13 @@ TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR"
 BUILD_DIR="${O:-$TOPDIR/build-codex}"
 case "$BUILD_DIR" in /*);; *)BUILD_DIR="$TOPDIR/$BUILD_DIR";; esac
-make O="$BUILD_DIR" ARCH=arm64 -j"${JOBS:-32}" all logd-selftest
+make O="$BUILD_DIR" ARCH=arm64 -j"${JOBS:-32}" all ktests
 TEST_DIR="$BUILD_DIR/logd-tests"
 mkdir -p "$TEST_DIR/root"
 cd "$TEST_DIR/root"
 cpio -idu --quiet < "$BUILD_DIR/test-initramfs.cpio"
-cp "$BUILD_DIR/user/logd-selftest.elf" usr/bin/logd-selftest
+cp "$BUILD_DIR/user/ktests.stripped.elf" usr/bin/ktests
+ln -sfn ktests usr/bin/logd-selftest
 cp "$TOPDIR/user/logd/tests/runner.yaml" usr/lib/esysmgr/units/esysmgr-test.yaml
 cp "$TOPDIR/user/logd/tests/output.yaml" usr/lib/esysmgr/units/test-log-output.yaml
 cp "$TOPDIR/user/logd/tests/live.yaml" usr/lib/esysmgr/units/test-log-live.yaml
