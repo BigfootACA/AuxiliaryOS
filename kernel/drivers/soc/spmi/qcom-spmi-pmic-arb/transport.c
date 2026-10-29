@@ -233,14 +233,23 @@ static int pmic_arb_status_error(pmic_arb*arb,uint32_t status){
 	return 0;
 }
 
-static int pmic_arb_wait(pmic_arb_bus*bus,uint8_t*base,size_t base_size,size_t offset){
+static int pmic_arb_wait(pmic_arb_bus*bus,uint8_t*base,size_t base_size,size_t offset,uint8_t sid,uint16_t address){
 	uint32_t status=0;
 	uint64_t started=timer_is_initialized()?timer_read_milliseconds():0;
 	int r;
 	for(unsigned i=0;i<100000U;i++){
 		if(unlikely(offset+PMIC_ARB_STATUS+4>base_size))return ERANGE;
 		status=arb_read(base,offset+PMIC_ARB_STATUS);
-		if((r=pmic_arb_status_error(bus->arb,status))!=EAGAIN)return r;
+		if((r=pmic_arb_status_error(bus->arb,status))!=EAGAIN){
+			uint16_t apid,ppid=((uint16_t)sid<<8)|(address>>8);
+			if(r&&!pmic_arb_ppid_to_apid(bus,ppid,&apid)&&
+			   !__atomic_exchange_n(&bus->apids[apid].transfer_warned,true,__ATOMIC_RELAXED))
+				dev_warn(bus->arb->dev,
+					"SPMI SID %u address %#x APID %u status %#x EE %u write/IRQ owner %u/%u",
+					sid,address,apid,status,bus->arb->ee,
+					bus->apids[apid].write_ee,bus->apids[apid].irq_ee);
+			return r;
+		}
 		if(started&&timer_read_milliseconds()-started>=2U)break;
 		cpu_relax();
 	}
@@ -288,7 +297,7 @@ static int pmic_arb_read_unlocked(pmic_arb_bus*bus,uint8_t opcode,uint8_t sid,ui
 	if(unlikely(offset+PMIC_ARB_RDATA1+4>arb->rd_size))return ERANGE;
 	command=pmic_arb_format_cmd(arb,hw_opcode,sid,address,(uint8_t)(length-1));
 	arb_write(arb->rd_base,offset+PMIC_ARB_CMD,command);
-	if((r=pmic_arb_wait(bus,arb->rd_base,arb->rd_size,offset))!=0)return r;
+	if((r=pmic_arb_wait(bus,arb->rd_base,arb->rd_size,offset,sid,address))!=0)return r;
 	pmic_arb_read_word(arb->rd_base,offset+PMIC_ARB_RDATA0,buffer,MIN(length,(size_t)4));
 	if(length>4)pmic_arb_read_word(arb->rd_base,offset+PMIC_ARB_RDATA1,buffer+4,length-4);
 	return 0;
@@ -308,7 +317,7 @@ static int pmic_arb_write_unlocked(pmic_arb_bus*bus,uint8_t opcode,uint8_t sid,u
 	if(length>4)pmic_arb_write_word(arb->wr_base,offset+PMIC_ARB_WDATA1,buffer+4,length-4);
 	command=pmic_arb_format_cmd(arb,hw_opcode,sid,address,(uint8_t)(length-1));
 	arb_write(arb->wr_base,offset+PMIC_ARB_CMD,command);
-	return pmic_arb_wait(bus,arb->wr_base,arb->wr_size,offset);
+	return pmic_arb_wait(bus,arb->wr_base,arb->wr_size,offset,sid,address);
 }
 
 int pmic_arb_controller_read(spmi_controller*controller,uint8_t opcode,uint8_t sid,uint16_t address,uint8_t*buffer,size_t length){
@@ -363,7 +372,7 @@ static int pmic_arb_controller_command(spmi_controller*controller,uint8_t opcode
 	command=((uint32_t)(opcode|0x40U)<<27)|((uint32_t)(sid&0xfU)<<20);
 	flags=spinlock_lock_irqsave(&bus->hw_lock);
 	arb_write(arb->wr_base,offset+PMIC_ARB_CMD,command);
-	r=pmic_arb_wait(bus,arb->wr_base,arb->wr_size,offset);
+	r=pmic_arb_wait(bus,arb->wr_base,arb->wr_size,offset,sid,0);
 	spinlock_unlock_irqrestore(&bus->hw_lock,flags);
 	return r;
 }

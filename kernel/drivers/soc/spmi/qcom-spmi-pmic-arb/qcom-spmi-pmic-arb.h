@@ -138,6 +138,7 @@ struct pmic_arb_apid{
 	uint8_t irq_ee;
 	bool valid;
 	bool warned;
+	bool transfer_warned;
 };
 
 struct pmic_arb_bus{
