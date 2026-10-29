@@ -965,9 +965,9 @@ expect_in "sched" "$LOGDIR/all-smp4.log" \
 expect_count "serial" "$LOGDIR/verbose.log" 1 \
 	'^\[[[:space:]0-9.]+\][[:space:]]+INFO: switching CPU [0-9]+ to scheduler[[:space:]]*$' \
 	"scheduler handoff logging is emitted exactly once"
-expect_count "logger" "$LOGDIR/all-smp1.log" 1 \
+expect_count "logger" "$LOGDIR/all-smp1.log" 0 \
 	'INFO: pl011@9000000: ARM PrimeCell PL01[01] UART at ' \
-	"the boot serial probe record is replayed exactly once"
+	"a late console starts with new records instead of replaying history"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'all clock self-tests passed' \
 	"the clock framework selftest passes"
