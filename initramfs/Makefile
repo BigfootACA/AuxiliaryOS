@@ -21,7 +21,7 @@ endif
 ifeq ($(CONFIG_MODULES),y)
 initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
-test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest script-selftest script-check portal-selftest \
+test-programs := confd-selftest logd-selftest devctl-selftest busctl-scale-selftest sh-selftest script-selftest script-check portal-selftest \
 	portal-overlay-test ktest tcp-mass-stress ipcbus-bench ipcbus-stress touch-test screen-test gfx2d-scene gui-gfx2d-bench \
 	dlopen-selftest app-launcher-selftest desktop-shell-selftest \
 	gui-simd-selftest gui-gfx2d-selftest gui-css-selftest gui-lvgl-selftest gui-xml-selftest wifi-test crypto-test compress-test lvgl-benchmark settings-selftest \

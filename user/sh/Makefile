@@ -18,3 +18,7 @@ sh-core := \
 target-user-sh := $(sh-core) $(O)/user/sh/main.c.o
 $(O)/user/sh.elf: $(target-user-sh)
 target-user += $(O)/user/sh.stripped.elf
+
+target-user-sh-selftest := $(sh-core) $(O)/user/sh/tests/selftest.c.o
+$(O)/user/sh-selftest.elf: $(target-user-sh-selftest)
+target-user += $(O)/user/sh-selftest.stripped.elf
