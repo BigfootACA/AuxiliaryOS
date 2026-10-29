@@ -3,10 +3,18 @@
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/cache.h>
+#include<kernel/mm/fault.h>
 #include<kernel/tests/selftest.h>
 #include<mmu.h>
 
 static unsigned passed,failed;
+
+static uint64_t active_mair(void){
+	uint64_t value;
+	__asm__ volatile("mrs %0,mair_el1":"=r"(value));
+	return value;
+}
 
 static bool check(bool valid,const char*name){
 	if(valid)passed++;
@@ -17,7 +25,9 @@ static bool check(bool valid,const char*name){
 static bool uncached(mmu_table*root,uintn_t address){
 	uint8_t level;
 	table_desc*entry=root?mmu_lookup_map_in(root,address,&level):mmu_lookup_map(address,&level);
-	return entry&&entry->valid&&level==3&&entry->block.mair_index==MAIR_INDEX_NON_CACHE;
+	uint64_t mair=active_mair();
+	return entry&&entry->valid&&level==3&&entry->block.mair_index==MAIR_INDEX_NON_CACHE&&
+		((mair>>(entry->block.mair_index*8U))&0xffU)==0x44;
 }
 
 static void backing_lifetime(void){
@@ -60,6 +70,57 @@ static void backing_lifetime(void){
 	free(pages);
 }
 
+static void executable_reuse(void){
+	page**taken=calloc(1024,sizeof(*taken));
+	bool valid=taken!=NULL;
+	unsigned completed=0;
+	for(unsigned cycle=0;cycle<64&&valid;cycle++){
+		file*memory=NULL;
+		page*pages[64],*target=NULL,*buddy=NULL;
+		void*code=NULL;
+		size_t held=0;
+		valid=!shmem_file_create_uncached("dma-exec",64*PAGE_SIZE,FILE_READ|FILE_WRITE,&memory);
+		for(unsigned i=0;i<64&&valid;i++){
+			uintptr_t address=0;
+			valid=!file_map(memory,&address,i*PAGE_SIZE,PAGE_SIZE,FILE_WRITE);
+			if(!valid)break;
+			memset((void*)address,0xa5,PAGE_SIZE);
+			pages[i]=phys_to_page(mm_virt_to_phys(address));
+		}
+		for(unsigned i=0;i<64&&valid&&!target;i++)for(unsigned j=i+1;j<64;j++)
+			if((page_to_pfn(pages[i])^1U)==page_to_pfn(pages[j])){
+				target=pages[i],buddy=pages[j];
+				valid=page_ref_inc(buddy)>0;
+				break;
+			}
+		file_unref(memory);
+		valid=valid&&target&&buddy;
+		page*reused=NULL;
+		while(valid&&held<1024&&!reused){
+			page*p=alloc_pages_flags(0,0);
+			if(!p){valid=false;break;}
+			taken[held++]=p;
+			if(p==target)reused=p;
+		}
+		valid=valid&&reused&&!(reused->flags&PAGE_FLAG_UNCACHED);
+		if(valid){
+			uint32_t instructions[]={0x52800000U|((cycle+1U)<<5),0xd65f03c0U};
+			memcpy(page_to_virt(reused),instructions,sizeof(instructions));
+			cache_inv_ins(page_to_virt(reused),PAGE_SIZE);
+			memory_map_flags flags={.num=MEM_FLAG_ROX};
+			code=vmap_phys(page_to_phys(reused),PAGE_SIZE,MEM_KERNEL,flags);
+			valid=code&&((unsigned(*)(void))code)()==cycle+1U;
+			if(valid)completed++;
+		}
+		if(code)vfree(code);
+		for(size_t i=0;i<held;i++)free_page(taken[i]);
+		if(buddy&&page_ref_dec(buddy)==0)free_page(buddy);
+	}
+	check(valid&&completed==64,"recycle the same NC physical page into executable code for 64 generations");
+	log_info("NC-to-exec same-page generations: %u",completed);
+	free(taken);
+}
+
 static int shmem_uncached_selftest(void){
 	file*memory=NULL,*view=NULL,*forward=NULL;
 	shmem_kmapping*mapping=NULL;
@@ -71,6 +132,12 @@ static int shmem_uncached_selftest(void){
 	const uintn_t address=0x18000000U;
 	int error;
 	passed=failed=0;
+	uint64_t mair=active_mair();
+	unsigned attr=(mair>>(MAIR_INDEX_NON_CACHE*8U))&0xffU;
+	check(attr==0x44,
+		"active MAIR describes NC RAM as normal inner and outer noncacheable memory");
+	log_info("active MAIR=0x%"FMT_H64" NC AttrIndx=%u attribute=0x%x",mair,
+		MAIR_INDEX_NON_CACHE,attr);
 	if(!check(!shmem_file_create_uncached("dma-test",2*PAGE_SIZE+17,FILE_READ|FILE_WRITE,&memory),
 		"create fixed uncached shared backing"))goto out;
 	check(shmem_file_is(memory)&&file_mapping_uncached(memory)&&
@@ -82,6 +149,17 @@ static int shmem_uncached_selftest(void){
 		"create an uncached kernel view"))goto out;
 	check(uncached(NULL,(uintn_t)data),"kernel view has normal noncacheable PTEs");
 	check(data[0]==0&&data[2*PAGE_SIZE+16]==0,"uncached backing starts zero through its last byte");
+	uint64_t dczid;
+	__asm__ volatile("mrs %0,dczid_el0":"=r"(dczid));
+	size_t block=4U<<(dczid&15U);
+	if(!(dczid&16U)&&block<=PAGE_SIZE){
+		uint8_t*zero=(uint8_t*)round_up((uintn_t)data+PAGE_SIZE,block);
+		memset(zero,0xa5,block);
+		__asm__ volatile("dc zva,%0\n\tdsb ish"::"r"(zero):"memory");
+		bool valid=true;
+		for(size_t i=0;i<block;i++)valid=valid&&zero[i]==0;
+		check(valid,"privileged DC ZVA zeroes Normal NC backing without an alignment fault");
+	}else log_info("privileged DC ZVA skipped, DCZID=0x%"FMT_H64,dczid);
 	data[PAGE_SIZE+7]=0x59;
 	check(!file_pread(memory,PAGE_SIZE+7,&byte,1)&&byte==0x59,
 		"file reads use the same alias as kernel writes");
@@ -116,6 +194,7 @@ out:
 	shmem_kunmap(mapping);
 	file_unref(forward),file_unref(view),file_unref(memory);
 	if(!failed)backing_lifetime();
+	if(!failed)executable_reuse();
 	log_info("Uncached SHM self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

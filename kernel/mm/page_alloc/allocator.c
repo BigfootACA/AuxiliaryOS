@@ -22,6 +22,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/oom.h>
+#include<kernel/mm/cache.h>
 #include"page-allocator-private.h"
 #include"page-range-private.h"
 #include<kernel/mm/page-range.h>
@@ -348,6 +349,7 @@ void free_pages(page*p,unsigned order){
 	flags=spinlock_lock_irqsave(&page_lock);
 	if((p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
 	else{
+		if(p->flags&PAGE_FLAG_UNCACHED)cache_inv_data(page_to_virt(p),PAGE_SIZE<<order);
 		mm_inventory_write_begin();
 		p->flags&=~(PAGE_FLAG_HEAD|PAGE_FLAG_SLAB);
 		mm_page_free_block_locked(p,order);

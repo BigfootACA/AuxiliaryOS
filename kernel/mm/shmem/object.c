@@ -420,6 +420,7 @@ int shmem_file_create_uncached(const char*name,size_t size,file_flag flags,file*
 	}
 	/* Retire the allocator's cached alias before exposing uncached aliases. */
 	cache_wb_inv_ranges(ranges,count);
+	for(size_t i=0;i<count;i++)object->pages[i]->flags|=PAGE_FLAG_UNCACHED;
 	memory_map_flags mapping={.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED};
 	if(!(object->uncached=vmap_pages(object->pages,count,mapping))){error=errno?:ENOMEM;goto fail;}
 	object->seals=SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW;
