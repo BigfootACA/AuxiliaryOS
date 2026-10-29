@@ -10,6 +10,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
@@ -56,6 +57,8 @@ typedef struct qcom_lmh{
 	uint32_t arm_threshold;
 	regulator*sense;
 	bool sense_enabled;
+	regulator*refs[2];
+	bool refs_enabled[2];
 	uint8_t*base;
 	irq_chip chip;
 	irq_domain*domain;
@@ -344,7 +347,46 @@ static int qcom_lmh_downstream_remove(device*dev){
 		lmh->sense_enabled=false;
 	}
 	if(lmh->sense){regulator_put(lmh->sense);lmh->sense=NULL;}
+	for(unsigned i=ARRAY_SIZE(lmh->refs);i--;){
+		if(lmh->refs_enabled[i]){
+			if((r=regulator_disable(lmh->refs[i]))!=0)return r;
+			lmh->refs_enabled[i]=false;
+		}
+		if(lmh->refs[i]){regulator_put(lmh->refs[i]);lmh->refs[i]=NULL;}
+	}
 	return 0;
+}
+
+static int qcom_lmh_reference(qcom_lmh*lmh,unsigned index,const char*name,const char*settings){
+	uint32_t min,max,load;
+	int r;
+	char property[64];
+	snprintf(property,sizeof(property),"%s-supply",name);
+	if(!fdt_getprop(device_get_fdt(lmh->dev),lmh->dev->of.node,property,NULL))return 0;
+	if(of_read_u32_index(&lmh->dev->of,settings,0,&min)||
+	   of_read_u32_index(&lmh->dev->of,settings,1,&max)||
+	   of_read_u32_index(&lmh->dev->of,settings,2,&load)||
+	   min>max||max>INT_MAX||load>INT_MAX)return EINVAL;
+	if(!(lmh->refs[index]=regulator_get(lmh->dev,name)))return errno?:EPROBE_DEFER;
+	if((r=regulator_set_voltage(lmh->refs[index],min,max))!=0)return r;
+	if((r=regulator_set_load(lmh->refs[index],load))!=0)return r;
+	if((r=regulator_enable(lmh->refs[index]))!=0)return r;
+	lmh->refs_enabled[index]=true;
+	return 0;
+}
+
+static bool qcom_lmh_has_cpus(device*dev){
+	fdt tree=device_get_fdt(dev);
+	int parent=fdt_path_offset(tree,"/cpus"),node;
+	if(parent<0)return false;
+	fdt_for_each_subnode(node,tree,parent){
+		of_node cpu={.fdt=dev->of.fdt,.node=node};
+		of_phandle_args args;
+		if(of_is_enabled(&cpu)&&
+		   !of_parse_phandle_with_fixed_args(&cpu,"qcom,lmh-dcvs",0,0,&args)&&
+		   args.node.node==dev->of.node)return true;
+	}
+	return false;
 }
 
 static int qcom_lmh_downstream_probe(device*dev){
@@ -353,6 +395,12 @@ static int qcom_lmh_downstream_probe(device*dev){
 	uint32_t affinity,high=0,arm=0;
 	int depth=0,r;
 	lmh->dev=dev;
+	if(!qcom_lmh_has_cpus(dev)){
+		r=qcom_lmh_reference(lmh,0,"isens_vref_1p8","isens-vref-1p8-settings");
+		if(!r)r=qcom_lmh_reference(lmh,1,"isens_vref_0p8","isens-vref-0p8-settings");
+		if(r)goto fail;
+		return 0;
+	}
 	if(of_read_u32(&dev->of,"qcom,affinity",&affinity)||affinity>1)return EINVAL;
 	lmh->node_id=affinity?LMH_CLUSTER1_NODE_ID:LMH_CLUSTER0_NODE_ID;
 	if(!qcom_scm_is_available())return EPROBE_DEFER;
