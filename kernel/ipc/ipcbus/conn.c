@@ -377,7 +377,7 @@ void ipcbus_conn_shutdown(ipcbus_conn*conn){
 		spinlock_unlock(&conn->lock);
 		return;
 	}
-	conn->closed=true;
+	__atomic_store_n(&conn->closed,true,__ATOMIC_RELEASE);
 	// the list's reference goes with each watch to fire_watches
 	watches=conn->watches;
 	conn->watches=list_queue_initiator;
@@ -604,6 +604,10 @@ int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info){
 	return 0;
 }
 
+static void bus_last_fd(file*fo){
+	if(fo->private)ipcbus_conn_shutdown(fo->private);
+}
+
 static int bus_close(file*fo){
 	ipcbus_conn*conn=fo->private;
 	if(!conn)return 0;
@@ -643,6 +647,7 @@ static int bus_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t leng
 
 const file_operations ipcbus_bus_ops={
 	.close=bus_close,
+	.last_fd=bus_last_fd,
 	.poll=bus_poll,
 	.map_user=bus_map,
 };

@@ -179,6 +179,12 @@ extern void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid);
  * carry: 0 for kernel code calling with no ipcbus_kconn.
  */
 extern uint64_t ipcbus_kcall_bus(const ipcbus_kcall*call);
+/* A long handler must stop when the caller dies or closes its last bus fd. */
+extern bool ipcbus_kcall_cancelled(const ipcbus_kcall*call);
+struct wait_queue;
+/* ready runs under sched_lock; wake completion when its condition changes.
+ * Connection loss and fatal signals also wake this handoff-capable wait. */
+extern int ipcbus_kcall_wait(ipcbus_kcall*call,struct wait_queue*completion,bool(*ready)(void*),void*priv);
 /*
  * gone(bus, priv) once the caller's bus closes, as its process ends or it
  * lets the bus go: called at most once, from where the bus closes, with no

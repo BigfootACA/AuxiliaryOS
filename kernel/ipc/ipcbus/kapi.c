@@ -7,6 +7,7 @@
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/task/handoff.h>
 
 int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out){
 	int r;
@@ -413,6 +414,40 @@ int ipcbus_kcall_shm(ipcbus_kcall*call,ipcbus_view v,ipcbus_kshm*out){
 
 uint64_t ipcbus_kcall_bus(const ipcbus_kcall*call){
 	return call->who.bus;
+}
+
+bool ipcbus_kcall_cancelled(const ipcbus_kcall*call){
+	bool closed=call->caller&&__atomic_load_n(&call->caller->closed,__ATOMIC_ACQUIRE);
+	return closed||signal_pending_fatal(task_current());
+}
+
+typedef struct kcall_wait{
+	ipcbus_kcall*call;
+	bool(*ready)(void*);
+	void*priv;
+}kcall_wait;
+
+static bool kcall_wait_ready(void*priv){
+	kcall_wait*w=priv;
+	return ipcbus_kcall_cancelled(w->call)||w->ready(w->priv);
+}
+
+static void kcall_wait_gone(uint64_t bus,void*priv){
+	(void)bus;
+	wait_queue_wake_all(priv);
+}
+
+int ipcbus_kcall_wait(ipcbus_kcall*call,wait_queue*completion,bool(*ready)(void*),void*priv){
+	ipcbus_kwatch*watch=NULL;
+	kcall_wait w={.call=call,.ready=ready,.priv=priv};
+	int r=0;
+	if(!call||!completion||!ready)return EINVAL;
+	if(call->caller&&(r=ipcbus_kcall_watch_bus(call,kcall_wait_gone,completion,&watch)))
+		return r==ECONNRESET?ECANCELED:r;
+	r=sched_handoff_wait_until(completion,kcall_wait_ready,&w);
+	if(ipcbus_kcall_cancelled(call))r=ECANCELED;
+	ipcbus_kwatch_cancel(watch);
+	return r;
 }
 
 int ipcbus_kcall_watch_bus(ipcbus_kcall*call,void(*gone)(uint64_t bus,void*priv),void*priv,ipcbus_kwatch**out){

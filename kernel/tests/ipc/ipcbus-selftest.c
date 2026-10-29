@@ -1299,6 +1299,82 @@ static void test_queued(void){
 	ipcbus_conn_put(s.conn);
 }
 
+typedef struct call_wait_test{
+	ipcbus_kconn*conn;
+	completion entered,done;
+	wait_queue finished;
+	bool ready;
+	int result,status;
+}call_wait_test;
+
+static bool call_wait_ready(void*priv){
+	call_wait_test*w=priv;
+	return __atomic_load_n(&w->ready,__ATOMIC_ACQUIRE);
+}
+
+static int call_wait_method(ipcbus_kcall*call,void*priv){
+	call_wait_test*w=priv;
+	complete(&w->entered);
+	return -ipcbus_kcall_wait(call,&w->finished,call_wait_ready,w);
+}
+
+static int call_wait_thread(void*priv){
+	call_wait_test*w=priv;
+	static const uint64_t request=IPCBUS_TYPE_NULL;
+	uint64_t reply[4];
+	size_t len;
+	w->result=ipcbus_kconn_call(w->conn,PATH,"Wait",&request,sizeof(request),
+		reply,sizeof(reply),&len,&w->status,0);
+	complete(&w->done);
+	return 0;
+}
+
+static void test_kcall_wait(void){
+	for(unsigned i=0;i<40;i++){
+		call_wait_test w={.finished=wait_queue_initiator("kcall-finished")};
+		ipcbus_kmethod*method=NULL;
+		file*bus=NULL;
+		task*thread=NULL;
+		unsigned mode=i%5;
+		completion_init(&w.entered,"kcall-entered");
+		completion_init(&w.done,"kcall-done");
+		if(!check(!ipcbus_kconn_create(0,&w.conn),"create a handoff waiter connection"))return;
+		if(!check(!ipcbus_kmethod_create(PATH,"Wait",call_wait_method,&w,&method),"publish a handoff wait method"))goto done;
+		if(mode==3){
+			if(!check((bus=file_new())!=NULL,"create a bus file with an active operation"))goto done;
+			bus->ops=&ipcbus_bus_ops;
+			bus->private=ipcbus_conn_get(w.conn);
+			file_fd_ref(bus);file_fd_ref(bus);
+		}
+		thread=spawn("kcall-wait",call_wait_thread,&w);
+		if(!check(thread&&!wait_for_completion_timeout(&w.entered,2000),"kernel method enters its wait"))goto done;
+		if(mode==0||mode==4){
+			__atomic_store_n(&w.ready,true,__ATOMIC_RELEASE);
+			wait_queue_wake_all(&w.finished);
+		}
+		if(mode==1||mode==4)ipcbus_conn_shutdown(w.conn);
+		if(mode==2)signal_send(thread,SIGKILL,SI_KERNEL,0);
+		if(mode==3){
+			file_fd_unref(bus);
+			check(!w.conn->closed,"another bus descriptor keeps the connection alive");
+			file_fd_unref(bus);
+			check(w.conn->closed,"last bus descriptor shuts down despite an active operation");
+		}
+		check(!wait_for_completion_timeout(&w.done,2000),"completion, close or SIGKILL wakes the handoff waiter");
+		if(mode==0)check(!w.result&&!w.status,"normal completion returns successfully");
+		else if(mode==4)check(!w.result&&(!w.status||w.status==-ECANCELED),"completion racing disconnect has a terminal result");
+		else check(!w.result&&w.status==-ECANCELED,"a disconnected or killed caller cancels its wait");
+done:
+		ipcbus_conn_shutdown(w.conn);
+		__atomic_store_n(&w.ready,true,__ATOMIC_RELEASE);
+		wait_queue_wake_all(&w.finished);
+		if(thread)reap(thread,NULL);
+		if(method)ipcbus_kmethod_destroy(method);
+		file_unref(bus);
+		ipcbus_kconn_destroy(w.conn);
+	}
+}
+
 typedef struct read_race{
 	completion getter,finish,expired,late,release_expired,release_late;
 }read_race;
@@ -1382,6 +1458,7 @@ static int ipcbus_selftest(void){
 	test_list();
 	test_many();
 	test_queued();
+	test_kcall_wait();
 	test_read_completion();
 	ipcbus_writer_fini(&tw);
 	check(ipcbus_entry_count()==names,"every name taken is released");

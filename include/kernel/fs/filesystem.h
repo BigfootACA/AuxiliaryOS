@@ -121,6 +121,8 @@ struct file_times{
 struct file_operations{
 	int(*open)(file*fo,void*data);
 	int(*close)(file*fo);
+	/* Last installed descriptor closed, while active operations may remain. */
+	void(*last_fd)(file*fo);
 	int(*read)(file*fo,void*buff,size_t to_read,size_t*reads);
 	int(*write)(file*fo,const void*buff,size_t to_write,size_t*writes);
 	int(*read_user)(

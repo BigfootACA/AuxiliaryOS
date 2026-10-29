@@ -14,7 +14,7 @@ static void acquire_guard(spinlock*guard,uintn_t*flags){
 	else spinlock_lock(guard);
 }
 
-int sched_handoff_wait(wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t timeout_ms){
+static int handoff_wait(wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t timeout_ms,bool(*ready)(void*),void*priv){
 	if(!wq||(flags&&!guard))return EINVAL;
 	task*t=task_current();
 	if(!t||t->is_idle||!sched_is_enabled())return ENOTSUP;
@@ -22,7 +22,11 @@ int sched_handoff_wait(wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t timeo
 	uint64_t now=timer_read_milliseconds();
 	uint64_t deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
 	sched_lock_acquire();
-	if(signal_pending(t)){
+	if(ready&&ready(priv)){
+		sched_lock_release();
+		return -1;
+	}
+	if(ready?signal_pending_fatal(t):signal_pending(t)){
 		sched_lock_release();
 		return EINTR;
 	}
@@ -48,6 +52,17 @@ int sched_handoff_wait(wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t timeo
 	/* A freezing wake detached the ordinary wait before scheduling us. */
 	sched_handoff_checkpoint();
 	acquire_guard(guard,flags);
-	if(signal_pending(t))return EINTR;
+	if(ready?signal_pending_fatal(t):signal_pending(t))return EINTR;
 	return timeout_ms&&timer_read_milliseconds()>=deadline?ETIMEDOUT:0;
+}
+
+int sched_handoff_wait(wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t timeout_ms){
+	return handoff_wait(wq,guard,flags,timeout_ms,NULL,NULL);
+}
+
+int sched_handoff_wait_until(wait_queue*wq,bool(*ready)(void*),void*priv){
+	int r;
+	if(!ready)return EINVAL;
+	do{r=handoff_wait(wq,NULL,NULL,0,ready,priv);}while(!r);
+	return r==-1?0:r;
 }
