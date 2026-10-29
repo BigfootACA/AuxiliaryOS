@@ -129,7 +129,7 @@ static int qcom_adc_scale_code(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16
 	return value>INT_MAX?INT_MAX:(int)value;
 }
 
-static int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,int*value){
+int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,int*value){
 	int scaled;
 	switch(channel->scale){
 	case QCOM_ADC_SCALE_VOLTAGE:
@@ -170,6 +170,10 @@ static int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint
 		*value=current>INT_MAX?INT_MAX:current<INT_MIN?INT_MIN:(int)current;
 		return 0;
 	}
+	case QCOM_ADC_SCALE_MILLIVOLT:
+		/* Linux reports this channel in mV; the ADC API normalizes to uV. */
+		*value=qcom_adc_scale_code(adc,channel,code,1);
+		return 0;
 	default:return EINVAL;
 	}
 }
@@ -201,12 +205,16 @@ static int qcom_adc_get_type(adc_device*core,unsigned channel,adc_channel_type*t
 	qcom_spmi_adc*adc=core?core->private:NULL;
 	qcom_adc_channel*property;
 	if(unlikely(!adc||!type||!(property=qcom_adc_find_channel(adc,channel))))return EINVAL;
-	*type=property->scale==QCOM_ADC_SCALE_VOLTAGE?
-		ADC_CHANNEL_VOLTAGE:ADC_CHANNEL_TEMPERATURE;
+	switch(property->scale){
+	case QCOM_ADC_SCALE_VOLTAGE:
+	case QCOM_ADC_SCALE_MILLIVOLT:*type=ADC_CHANNEL_VOLTAGE;break;
+	case QCOM_ADC_SCALE_CURRENT:*type=ADC_CHANNEL_CURRENT;break;
+	default:*type=ADC_CHANNEL_TEMPERATURE;break;
+	}
 	return 0;
 }
 
-static const adc_ops qcom_adc_ops={
+const adc_ops qcom_adc_ops={
 	.read_raw=qcom_adc_read_raw,
 	.read_processed=qcom_adc_read_processed,
 	.get_type=qcom_adc_get_type,
@@ -265,7 +273,7 @@ static int qcom_adc_cleanup(qcom_spmi_adc*adc){
 	return 0;
 }
 
-static int qcom_adc_probe(device*dev){
+int qcom_adc_probe(device*dev){
 	qcom_spmi_adc*adc;
 	fdt tree;
 	uint32_t base,range;
@@ -346,7 +354,7 @@ fail:
 	return r;
 }
 
-static int qcom_adc_remove(device*dev){
+int qcom_adc_remove(device*dev){
 	qcom_spmi_adc*adc=dev?dev->data:NULL;
 	int r;
 	if(unlikely(!adc))return EINVAL;
