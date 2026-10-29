@@ -572,6 +572,11 @@ join:
 }
 
 static int run_page_selftest(void){
+	/* Run standalone: nothing else has prepared the platform root. */
+	size_t len=0;
+	int prepared=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value_words,
+		sizeof(value_words),&len,NULL);
+	if(prepared)return prepared;
 	abi_test();
 	validation_test();
 	sequence_test();
@@ -587,4 +592,5 @@ static int run_page_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(virt_run_page,"virt-run-page",
-	"CPU run page ABI, sequencing, cancellation and epochs",run_page_selftest,SELFTEST_ALLOW_ENODEV);
+	"CPU run page ABI, sequencing, cancellation and epochs",run_page_selftest,
+	SELFTEST_ALLOW_ENODEV|SELFTEST_ALLOW_ENOTSUP);

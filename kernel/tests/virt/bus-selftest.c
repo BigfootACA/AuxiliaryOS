@@ -27,6 +27,14 @@ static bool check(bool ok,const char*message){
 	return ok;
 }
 
+/* Run standalone: nothing else has prepared the platform root for us. A
+ * platform without a virtualisation engine has nothing to offer here. */
+static int prepare_platform(void){
+	size_t len=0;
+	return ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value_words,
+		sizeof(value_words),&len,NULL);
+}
+
 static int build_create(ipcbus_writer*w,int64_t version,const char*name,int64_t generation){
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"version");ipcbus_write_int(w,version);
@@ -515,6 +523,8 @@ out:
 static int bus_selftest(void){
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*sub=NULL;
+	int prepared=prepare_platform();
+	if(prepared)return prepared;
 	platform_validate_test();
 	ipcbus_writer w;
 	ipcbus_view v;
@@ -680,4 +690,6 @@ static int bus_selftest(void){
 	return failed?1:0;
 }
 
-REGISTER_DRIVER_SELFTEST(virt_bus,"virt-bus","/kernel/virt platform, ownership and cleanup",bus_selftest,SELFTEST_ALLOW_ENODEV);
+REGISTER_DRIVER_SELFTEST(virt_bus,"virt-bus",
+	"/kernel/virt platform, ownership and cleanup",bus_selftest,
+	SELFTEST_ALLOW_ENODEV|SELFTEST_ALLOW_ENOTSUP);
