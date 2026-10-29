@@ -53,6 +53,7 @@ typedef enum efi_event_continuation_type{
 	EFI_EVENT_CONTINUE_CHECK,
 	EFI_EVENT_CONTINUE_WAIT,
 	EFI_EVENT_CONTINUE_BOOT_EXIT,
+	EFI_EVENT_CONTINUE_DELAY,
 }efi_event_continuation_type;
 
 typedef struct efi_event_continuation{
@@ -62,6 +63,7 @@ typedef struct efi_event_continuation{
 	uintn_t*handles;
 	size_t count;
 	uintn_t index_address;
+	uint64_t deadline;
 }efi_event_continuation;
 
 typedef struct efi_guest_frame{
@@ -79,6 +81,8 @@ typedef struct efi_guest_frame{
 typedef struct efi_callback_frame{
 	efi_guest_frame guest;
 	efi_event_notification notification;
+	uint64_t saved_daif;
+	bool interrupt;
 }efi_callback_frame;
 
 typedef enum efi_image_call_type{

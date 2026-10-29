@@ -58,8 +58,10 @@ static efi_tpl threshold_locked(efi_domain*domain){
 	return threshold;
 }
 
-static efi_domain_event*next_locked(efi_domain*domain,uintn_t owner){
+static efi_domain_event*next_locked(efi_domain*domain,uintn_t owner,bool irq_enabled){
 	efi_domain_event*best=NULL;
+	if(domain->boot_exit_owner&&owner!=domain->boot_exit_owner&&
+		!(domain->callback_active&&domain->callback_owner==owner))return NULL;
 	if(owner==domain->dispatcher_actor&&domain->foreground&&(!domain->callback_active||domain->callback_owner!=owner))return NULL;
 	if(owner!=domain->dispatcher_actor&&domain->callback_owner==domain->dispatcher_actor&&!domain->callback_active)domain->callback_owner=0;
 	if(!owner||(domain->callback_owner&&domain->callback_owner!=owner))return NULL;
@@ -67,6 +69,7 @@ static efi_domain_event*next_locked(efi_domain*domain,uintn_t owner){
 	for(list*l=list_first(domain->event_notifications);l;l=list_next(l)){
 		container_val(event,l,efi_domain_event,notify_node);
 		if(event->closed||event->running)continue;
+		if(!irq_enabled&&(event->call.flags&EFI_NOTIFICATION_INTERRUPT))continue;
 		bool application=event->one_shot&&event->abi!=EFI_NOTIFICATION_EVENT_CONTEXT&&event->tpl==TPL_APPLICATION;
 		bool exiting=owner==domain->boot_exit_owner&&event->grouped&&
 			!memcmp(&event->group,&gEfiEventExitBootServicesGuid,sizeof(event->group));
@@ -81,13 +84,17 @@ static efi_domain_event*next_locked(efi_domain*domain,uintn_t owner){
 	return best;
 }
 
-bool efi_event_dispatch_ready_locked(efi_domain*domain,uintn_t owner){
-	if(!next_locked(domain,owner))return false;
+bool efi_event_dispatch_ready_enabled_locked(efi_domain*domain,uintn_t owner,bool irq_enabled){
+	if(!next_locked(domain,owner,irq_enabled))return false;
 	domain->callback_owner=owner;
 	return true;
 }
 
-bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notification){
+bool efi_event_dispatch_ready_locked(efi_domain*domain,uintn_t owner){
+	return efi_event_dispatch_ready_enabled_locked(domain,owner,true);
+}
+
+bool efi_event_take_enabled(efi_domain*domain,uintn_t owner,efi_event_notification*notification,bool irq_enabled){
 	uint64_t now;
 	if(!domain||!notification)return false;
 	/* Serialize image pin acquisition against Start/Unload transitions. */
@@ -99,7 +106,7 @@ bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notif
 		return false;
 	}
 	if(efi_event_now(&now))efi_event_pump_locked(domain,now);
-	efi_domain_event*event=next_locked(domain,owner);
+	efi_domain_event*event=next_locked(domain,owner,irq_enabled);
 	if(!event){
 		spinlock_unlock(&domain->event_lock);
 		mutex_unlock(&domain->lock);
@@ -113,6 +120,7 @@ bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notif
 	list_obj_strip(&domain->event_notifications,&event->notify_node);
 	event->queued=false;
 	event->running=true;
+	if(event->persistent_call)event->call_completed=false;
 	event->refs++;
 	if(event->type&EVT_NOTIFY_SIGNAL)event->signaled=false;
 	domain->callback_active++;
@@ -135,6 +143,10 @@ bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notif
 	mutex_unlock(&domain->lock);
 	wait_queue_wake_all(&domain->event_wait);
 	return true;
+}
+
+bool efi_event_take(efi_domain*domain,uintn_t owner,efi_event_notification*notification){
+	return efi_event_take_enabled(domain,owner,notification,true);
 }
 
 void efi_event_complete_status(efi_domain*domain,efi_domain_event*event,efi_status status){

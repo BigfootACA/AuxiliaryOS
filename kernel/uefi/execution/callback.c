@@ -18,6 +18,9 @@ void efi_execution_callbacks_unwind(efi_execution*image,unsigned depth){
 	while(image->callback_depth>depth){
 		efi_callback_frame*frame=&image->callbacks[--image->callback_depth];
 		free(frame->guest.continuation.handles);
+#if defined(HAVE_cpu_context_aarch64)
+		if(frame->interrupt)image->arm64_cpu.registers[ARM64_EMULATED_DAIF]=frame->saved_daif;
+#endif
 		efi_event_complete(image->domain,frame->notification.event);
 		memzero(frame,sizeof(*frame));
 	}
@@ -54,9 +57,13 @@ void efi_execution_prepare_resume(exec_binding*binding,task*owner,cpu_context*co
 			if(efi_service_event_continue(image,&status))cpu->x0=status;
 		}
 		efi_event_notification notification;
-		if(efi_event_take(image->domain,(uintn_t)image,&notification)){
+		if(efi_event_take_enabled(image->domain,(uintn_t)image,&notification,!masked)){
 			const efi_notification_call_ops*ops=notification.event->call.ops;
 			if(ops&&ops->validate&&!ops->validate(image->domain,notification.event->call.data)){
+				efi_event_complete(image->domain,notification.event);
+				continue;
+			}
+			if(ops&&ops->prepare&&!ops->prepare(image->domain,notification.event->call.data,notification.arguments,notification.argument_count)){
 				efi_event_complete(image->domain,notification.event);
 				continue;
 			}
@@ -88,6 +95,9 @@ void efi_execution_prepare_resume(exec_binding*binding,task*owner,cpu_context*co
 			efi_callback_frame*frame=&image->callbacks[image->callback_depth++];
 			efi_guest_save(image,owner,context,&frame->guest);
 			frame->notification=notification;
+			frame->interrupt=!!(notification.event->call.flags&EFI_NOTIFICATION_INTERRUPT);
+			frame->saved_daif=image->arm64_cpu.registers[ARM64_EMULATED_DAIF];
+			if(frame->interrupt)image->arm64_cpu.registers[ARM64_EMULATED_DAIF]|=ARM64_EMULATED_IRQ_MASK;
 			if(pin)image->current=pin;
 			efi_execution_tpl(image,notification.tpl);
 			cpu->x0=first;
@@ -142,6 +152,7 @@ bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_context*co
 	efi_callback_frame*frame=&image->callbacks[--image->callback_depth];
 	efi_status status=context->arm64.x0;
 	/* A callback cannot leave a nested service continuation behind on return. */
+	if(frame->interrupt)image->arm64_cpu.registers[ARM64_EMULATED_DAIF]=frame->saved_daif;
 	efi_guest_restore(image,owner,context,&frame->guest);
 	efi_event_complete_status(image->domain,frame->notification.event,status);
 	memzero(frame,sizeof(*frame));

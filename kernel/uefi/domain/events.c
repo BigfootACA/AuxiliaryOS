@@ -56,7 +56,10 @@ efi_status efi_event_validate(efi_domain*domain,uintn_t handle){
 	if(!domain)return status;
 	spinlock_lock(&domain->event_lock);
 	if(!efi_event_live(domain))status=EFI_ABORTED;
-	else if(efi_event_find_locked(domain,handle))status=EFI_SUCCESS;
+	else{
+		efi_domain_event*event=efi_event_find_locked(domain,handle);
+		if(event&&!event->persistent_call)status=EFI_SUCCESS;
+	}
 	spinlock_unlock(&domain->event_lock);
 	return status;
 }
@@ -263,7 +266,7 @@ efi_status efi_event_signal(efi_domain*domain,uintn_t handle){
 		return EFI_ABORTED;
 	}
 	event=efi_event_find_locked(domain,handle);
-	if(!event){
+	if(!event||event->persistent_call){
 		spinlock_unlock(&domain->event_lock);
 		return EFI_INVALID_PARAMETER;
 	}
@@ -286,7 +289,7 @@ efi_status efi_event_close(efi_domain*domain,uintn_t handle){
 		return EFI_ABORTED;
 	}
 	event=efi_event_find_locked(domain,handle);
-	if(!event){
+	if(!event||event->persistent_call){
 		spinlock_unlock(&domain->event_lock);
 		return EFI_INVALID_PARAMETER;
 	}

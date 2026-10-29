@@ -48,6 +48,27 @@ void efi_boot_exit_check_layout(efi_execution*image){
 	if(changed)efi_boot_exit_release(image);
 }
 
+static int drain_callbacks(efi_execution*image){
+	efi_domain*domain=image->domain;
+	uint64_t deadline=timer_read_milliseconds()+1000;
+	spinlock_lock(&domain->event_lock);
+	while(domain->callback_active>image->callback_depth){
+		uint64_t now=timer_read_milliseconds();
+		if(!efi_event_live(domain)||now>=deadline){
+			spinlock_unlock(&domain->event_lock);
+			return efi_event_live(domain)?ETIMEDOUT:ECANCELED;
+		}
+		int error=wait_queue_wait_guarded_timeout(&domain->event_wait,&domain->event_lock,deadline-now);
+		if(error&&error!=ETIMEDOUT){
+			spinlock_unlock(&domain->event_lock);
+			return error;
+		}
+	}
+	if(!domain->callback_active)domain->callback_owner=0;
+	spinlock_unlock(&domain->event_lock);
+	return 0;
+}
+
 static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu){
 	mutex_lock_uninterruptible(&image->domain->lock);
 	bool runtime_driver=false;
@@ -95,11 +116,13 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_PREPARE_MACHINE,status,error,cpu->x1);
 	}
 	if(status==EFI_SUCCESS){
+		/* Prevent another actor from entering a new notification between the
+		 * last running callback's completion and the machine freeze. */
 		spinlock_lock(&image->domain->event_lock);
-		bool callbacks=image->domain->callback_active!=0;
+		image->domain->boot_exit_owner=(uintn_t)image;
 		spinlock_unlock(&image->domain->event_lock);
-		int error=EBUSY;
-		if(!callbacks)error=sched_handoff_begin(exit->scheduler,1000);
+		int error=drain_callbacks(image);
+		if(!error)error=sched_handoff_begin(exit->scheduler,1000);
 		if(!error)error=sched_handoff_freeze(exit->scheduler,1000);
 		efi_service_trace_handoff_scheduler(image,exit->scheduler,error?EFI_NOT_READY:EFI_SUCCESS,error,cpu->x1);
 		if(error)status=EFI_NOT_READY;

@@ -29,8 +29,10 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
 	live=image->domain->state==EFI_DOMAIN_LIVE;
 	mutex_unlock(&image->domain->lock);
 	if(!live)task_exit_signal(SIGKILL);
-	/* The internal dispatcher wait neither discovers nor invokes device protocols. */
-	if(!image->boot_exit&&service!=EFI_SVC_CALLBACK_RETURN&&service!=EFI_SVC_IMAGE_CALL_RETURN&&service!=EFI_SVC_DISPATCH_EVENTS)
+	/* Hardware notification handlers cannot discover, allocate or wait for
+	 * device refresh. Internal dispatcher waits also skip that work. */
+	if(image->tpl<TPL_HIGH_LEVEL&&!image->boot_exit&&service!=EFI_SVC_CALLBACK_RETURN&&
+		service!=EFI_SVC_IMAGE_CALL_RETURN&&service!=EFI_SVC_DISPATCH_EVENTS)
 		(void)efi_providers_refresh(image->domain);
 	if(service==EFI_SVC_CALLBACK_RETURN){
 		if(!efi_execution_callback_return(image,owner,context))cpu->x0=EFI_INVALID_PARAMETER;
@@ -146,7 +148,7 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
 			status=efi_service_console(image,service,cpu->gregs);
 			break;
 		case EFI_SVC_STALL:
-			status=efi_service_stall(image->domain,owner,cpu->x0);
+			status=efi_service_delay_begin(image,owner,cpu->x0);
 			break;
 		default:break;
 	}

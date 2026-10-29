@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include"service-delay.h"
 #if defined(HAVE_cpu_context_aarch64)
 #include"boot-exit-private.h"
 #endif
@@ -76,7 +77,9 @@ efi_status efi_service_event(efi_execution*image,efi_service_id service,const ui
 
 bool efi_service_event_continue(efi_execution*image,efi_status*status){
 	efi_event_continuation*call=&image->continuation;
-	if(call->type==EFI_EVENT_CONTINUE_BOOT_EXIT){
+	if(call->type==EFI_EVENT_CONTINUE_DELAY){
+		if(!efi_service_delay_continue(image,status))return false;
+	}else if(call->type==EFI_EVENT_CONTINUE_BOOT_EXIT){
 #if defined(HAVE_cpu_context_aarch64)
 		if(!efi_service_boot_exit_continue(image,status))return false;
 #else

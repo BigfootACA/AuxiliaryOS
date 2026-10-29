@@ -9,4 +9,8 @@
 /* Called without EFI/provider/device mutexes; waits include handoff boundaries. */
 extern efi_status efi_service_stall(efi_domain*domain,task*owner,uint64_t microseconds);
 
+struct efi_execution;
+extern efi_status efi_service_delay_begin(struct efi_execution*image,task*owner,uint64_t microseconds);
+extern bool efi_service_delay_continue(struct efi_execution*image,efi_status*status);
+
 #endif

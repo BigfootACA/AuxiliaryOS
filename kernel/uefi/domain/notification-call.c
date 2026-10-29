@@ -29,11 +29,13 @@ static bool function_valid_locked(efi_domain*domain,uintn_t function){
 
 static efi_status queue_call(
 	efi_domain*domain,efi_image_record*image,uintn_t creator,uintn_t function,efi_tpl tpl,
-	uintn_t cookie,const void*payload,size_t length,const efi_notification_call*call
+	uintn_t cookie,const void*payload,size_t length,const efi_notification_call*call,efi_domain_event**source
 ){
 	if(!domain||!image||(length&&!payload)||length>PAGE_SIZE)return EFI_INVALID_PARAMETER;
 	if(image->domain!=domain)return EFI_ACCESS_DENIED;
-	if(tpl!=TPL_APPLICATION&&tpl!=TPL_CALLBACK)return EFI_INVALID_PARAMETER;
+	bool interrupt=call&&(call->flags&EFI_NOTIFICATION_INTERRUPT);
+	if(call&&(call->flags&~EFI_NOTIFICATION_INTERRUPT))return EFI_INVALID_PARAMETER;
+	if(tpl!=TPL_APPLICATION&&tpl!=TPL_CALLBACK&&!(interrupt&&tpl==TPL_HIGH_LEVEL))return EFI_INVALID_PARAMETER;
 	if(!efi_event_live(domain))return EFI_ABORTED;
 	uintn_t backing=0;
 	efi_status status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ,&backing);
@@ -55,6 +57,11 @@ static efi_status queue_call(
 	event->argument_size=length;
 	event->cancellation_cookie=cookie;
 	event->one_shot=true;
+	if(source){
+		event->one_shot=false;
+		event->persistent_call=true;
+		event->call_completed=true;
+	}
 	if(call){
 		event->abi=EFI_NOTIFICATION_SCALAR_ARGUMENTS;
 		event->call=*call;
@@ -74,7 +81,10 @@ static efi_status queue_call(
 			event->image=image->metadata;
 			list_obj_add(&domain->events,&event->node);
 			domain->event_count++;
-			efi_event_signal_locked(domain,event);
+			if(source){
+				event->refs++;
+				*source=event;
+			}else efi_event_signal_locked(domain,event);
 		}
 		spinlock_unlock(&domain->event_lock);
 	}
@@ -91,7 +101,7 @@ efi_status efi_notification_call_queue(
 	efi_domain*domain,efi_image_record*image,uintn_t creator,uintn_t function,efi_tpl tpl,
 	uintn_t cookie,const void*payload,size_t length
 ){
-	return queue_call(domain,image,creator,function,tpl,cookie,payload,length,NULL);
+	return queue_call(domain,image,creator,function,tpl,cookie,payload,length,NULL,NULL);
 }
 
 efi_status efi_notification_call_queue_scalars(
@@ -99,7 +109,64 @@ efi_status efi_notification_call_queue_scalars(
 	uintn_t cookie,const efi_notification_call*call
 ){
 	if(!call||call->count>EFI_NOTIFICATION_ARGUMENT_MAX||!call->ops||!call->ops->complete||!call->ops->release)return EFI_INVALID_PARAMETER;
-	return queue_call(domain,image,creator,function,tpl,cookie,NULL,0,call);
+	return queue_call(domain,image,creator,function,tpl,cookie,NULL,0,call,NULL);
+}
+
+efi_status efi_notification_source_create(
+	efi_domain*domain,efi_image_record*image,uintn_t function,efi_tpl tpl,
+	const efi_notification_call*call,efi_domain_event**source
+){
+	if(!source||!call||call->count>EFI_NOTIFICATION_ARGUMENT_MAX||!call->ops||!call->ops->complete||!call->ops->release)
+		return EFI_INVALID_PARAMETER;
+	return queue_call(domain,image,0,function,tpl,0,NULL,0,call,source);
+}
+
+efi_status efi_notification_source_signal(efi_domain*domain,efi_domain_event*source){
+	if(!domain||!source)return EFI_INVALID_PARAMETER;
+	bool wake=false;
+	efi_status status=EFI_INVALID_PARAMETER;
+	spinlock_lock(&domain->event_lock);
+	if(!efi_event_live(domain))status=EFI_ABORTED;
+	else if(source->persistent_call&&!source->closed&&efi_event_find_locked(domain,source->handle)==source){
+		bool queued=source->queued;
+		efi_event_signal_locked(domain,source);
+		wake=!queued&&source->queued;
+		status=EFI_SUCCESS;
+	}
+	spinlock_unlock(&domain->event_lock);
+	if(wake)wait_queue_wake_all(&domain->event_wait);
+	return status;
+}
+
+void efi_notification_source_reset(efi_domain*domain,efi_domain_event*source){
+	if(!domain||!source)return;
+	spinlock_lock(&domain->event_lock);
+	if(source->persistent_call&&!source->closed&&efi_event_find_locked(domain,source->handle)==source){
+		if(source->queued)list_obj_strip(&domain->event_notifications,&source->notify_node);
+		source->queued=false;
+		source->signaled=false;
+	}
+	spinlock_unlock(&domain->event_lock);
+}
+
+void efi_notification_source_close(efi_domain*domain,efi_domain_event*source){
+	if(!domain||!source)return;
+	bool removed=false;
+	spinlock_lock(&domain->event_lock);
+	if(source->persistent_call&&!source->closed&&efi_event_find_locked(domain,source->handle)==source){
+		list_obj_strip(&domain->events,&source->node);
+		if(source->queued)list_obj_strip(&domain->event_notifications,&source->notify_node);
+		source->queued=false;
+		source->closed=true;
+		domain->event_count--;
+		removed=true;
+	}
+	spinlock_unlock(&domain->event_lock);
+	if(removed){
+		efi_protocol_remove_event(domain,source->handle);
+		efi_event_release(domain,source);
+		wait_queue_wake_all(&domain->event_wait);
+	}
 }
 
 void efi_notification_call_cancel(efi_domain*domain,uintn_t cookie){
