@@ -66,7 +66,7 @@ static void qcom_adc_gen3_timeout(qcom_spmi_adc*adc,qcom_adc_channel*channel,con
 		__atomic_load_n(&adc->eoc_count,__ATOMIC_RELAXED)-eocs);
 }
 
-int qcom_adc_gen3_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result){
+static int qcom_adc_gen3_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result){
 	uint8_t data[2];
 	unsigned irqs=__atomic_load_n(&adc->irq_count,__ATOMIC_RELAXED);
 	unsigned eocs=__atomic_load_n(&adc->eoc_count,__ATOMIC_RELAXED);
@@ -129,7 +129,7 @@ static int qcom_adc_scale_code(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16
 	return value>INT_MAX?INT_MAX:(int)value;
 }
 
-int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,int*value){
+static int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,int*value){
 	int scaled;
 	switch(channel->scale){
 	case QCOM_ADC_SCALE_VOLTAGE:
@@ -140,8 +140,8 @@ int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t co
 		return qcom_adc_map(qcom_adc5_100k_1875,ARRAY_SIZE(qcom_adc5_100k_1875),scaled,value);
 	case QCOM_ADC_SCALE_THERM_100K_ADC7:{
 		int64_t resistance;
-		if(!channel->raw_max||code>=channel->raw_max)return EINVAL;
-		resistance=(int64_t)code*ADC_PULLUP_OHMS/(channel->raw_max-code);
+		if(code>=ADC7_RATIO_MAX)return EINVAL;
+		resistance=(int64_t)code*ADC_PULLUP_OHMS/(ADC7_RATIO_MAX-code);
 		return qcom_adc_map(qcom_adc7_100k,ARRAY_SIZE(qcom_adc7_100k),(int32_t)resistance,value);
 	}
 	case QCOM_ADC_SCALE_DIE_TEMP:
@@ -165,17 +165,11 @@ int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t co
 	case QCOM_ADC_SCALE_CURRENT:{
 		/* Current codes are signed, as downstream qcom_vadc_scale_hw_calib_current(). */
 		const qcom_adc_prescale*prescale=&qcom_adc_prescales[channel->prescale];
-		int64_t current;
-		if(!channel->full_scale_cur)return EINVAL;
-		current=(int64_t)(int16_t)code*1875000/channel->full_scale_cur;
+		int64_t current=(int64_t)(int16_t)code*1875000/adc->variant->full_scale;
 		current=current*prescale->denominator/prescale->numerator;
 		*value=current>INT_MAX?INT_MAX:current<INT_MIN?INT_MIN:(int)current;
 		return 0;
 	}
-	case QCOM_ADC_SCALE_MILLIVOLT:
-		/* Linux reports this channel in mV; the ADC API normalizes to uV. */
-		*value=qcom_adc_scale_code(adc,channel,code,1);
-		return 0;
 	default:return EINVAL;
 	}
 }
@@ -207,16 +201,12 @@ static int qcom_adc_get_type(adc_device*core,unsigned channel,adc_channel_type*t
 	qcom_spmi_adc*adc=core?core->private:NULL;
 	qcom_adc_channel*property;
 	if(unlikely(!adc||!type||!(property=qcom_adc_find_channel(adc,channel))))return EINVAL;
-	switch(property->scale){
-	case QCOM_ADC_SCALE_VOLTAGE:
-	case QCOM_ADC_SCALE_MILLIVOLT:*type=ADC_CHANNEL_VOLTAGE;break;
-	case QCOM_ADC_SCALE_CURRENT:*type=ADC_CHANNEL_CURRENT;break;
-	default:*type=ADC_CHANNEL_TEMPERATURE;break;
-	}
+	*type=property->scale==QCOM_ADC_SCALE_VOLTAGE?
+		ADC_CHANNEL_VOLTAGE:ADC_CHANNEL_TEMPERATURE;
 	return 0;
 }
 
-const adc_ops qcom_adc_ops={
+static const adc_ops qcom_adc_ops={
 	.read_raw=qcom_adc_read_raw,
 	.read_processed=qcom_adc_read_processed,
 	.get_type=qcom_adc_get_type,
@@ -238,68 +228,12 @@ uint16_t qcom_adc_tm5_gen2_temp_res_scale(int temperature){
 	return (uint16_t)(resistance*ADC7_RATIO_MAX/(resistance+ADC_PULLUP_OHMS));
 }
 
-static int qcom_adc_tm_read(void*ctx,unsigned sdam,unsigned offset,void*data,size_t length){
-	return qcom_adc_read_sdam(ctx,sdam,offset,data,length);
-}
-
-static int qcom_adc_tm_write(void*ctx,unsigned sdam,unsigned offset,const void*data,size_t length){
-	return qcom_adc_write_sdam(ctx,sdam,offset,data,length);
-}
-
-static int qcom_adc_tm_lock(void*ctx){
-	return mutex_lock(&((qcom_spmi_adc*)ctx)->lock);
-}
-
-static void qcom_adc_tm_unlock(void*ctx){
-	mutex_unlock(&((qcom_spmi_adc*)ctx)->lock);
-}
-
-static int qcom_adc_tm_scale(void*ctx,unsigned virtual_channel,int*value){
-	qcom_spmi_adc*adc=ctx;
-	return qcom_adc_read_processed(&adc->adc,virtual_channel,value);
-}
-
-static int qcom_adc_tm_init(qcom_spmi_adc*adc){
-	static const qcom_pmic_adc_tm_ops ops={
-		.read=qcom_adc_tm_read,.write=qcom_adc_tm_write,
-		.lock=qcom_adc_tm_lock,.unlock=qcom_adc_tm_unlock,
-		.read_processed=qcom_adc_tm_scale,
-	};
-	qcom_pmic_adc_tm_channel*channels;
-	qcom_pmic_adc_tm_ops local=ops;
-	unsigned count=0,index=0;
-	if(adc->variant->generation!=QCOM_ADC5_GEN3)return 0;
-	for(unsigned i=0;i<adc->channel_count;i++)if(adc->channel[i].tm)count++;
-	if(!count)return 0;
-	if(count>adc->base_count*8U-1U)return EINVAL;
-	if(!(channels=zalloc(sizeof(*channels)*count)))return ENOMEM;
-	for(unsigned i=0;i<adc->channel_count;i++){
-		qcom_adc_channel*channel=&adc->channel[i];
-		if(!channel->tm)continue;
-		channels[index++]=(qcom_pmic_adc_tm_channel){
-			.virtual_channel=channel->virtual_channel,
-			.sid=channel->sid,.channel=channel->channel,
-			.calibration=channel->calibration,
-			.decimation=channel->decimation,
-			.average=channel->average,.settle=channel->settle,
-		};
-	}
-	local.ctx=adc;
-	local.sdam_count=adc->base_count;
-	adc->tm=qcom_pmic_adc_tm_register(adc->dev,&local,channels,count);
-	free(channels);
-	return adc->tm?0:(errno?:ENOMEM);
-}
-
 static bool qcom_adc_irq(unsigned irq,void*arg){
 	qcom_spmi_adc*adc=arg;
 	uint8_t status,eoc;
-	unsigned sdam=0;
+	(void)irq;
 	if(!adc)return false;
 	if(adc->variant->generation==QCOM_ADC5_GEN3){
-		if(adc->irq_sdam[1]&&irq==adc->irq_sdam[1])sdam=1;
-		if(adc->tm)(void)qcom_pmic_adc_tm_irq(adc->tm,sdam);
-		if(sdam)return true;
 		__atomic_add_fetch(&adc->irq_count,1U,__ATOMIC_RELAXED);
 		if(qcom_adc_read(adc,ADC5_GEN3_STATUS1,&status,1)!=0||qcom_adc_read(adc,ADC5_GEN3_EOC_STS,&eoc,1)!=0)return true;
 		if(status&ADC5_GEN3_STATUS1_CONV_FAULT){
@@ -319,20 +253,10 @@ static bool qcom_adc_irq(unsigned irq,void*arg){
 static int qcom_adc_cleanup(qcom_spmi_adc*adc){
 	int r;
 	if(!adc)return 0;
-	if(adc->tm){
-		if((r=qcom_pmic_adc_tm_remove(adc->tm))!=0)return r;
-		adc->tm=NULL;
-	}
 	if(adc->adc.registered&&(r=adc_device_unregister(&adc->adc))!=0)return r;
-	if(adc->irq_registered&&adc->variant->generation!=QCOM_ADC5_GEN3){
+	if(adc->irq_registered){
 		irq_disable(adc->irq);
 		irq_unregister_handler(adc->irq,qcom_adc_irq,adc);
-	}
-	for(unsigned i=0;i<ADC5_GEN3_MAX_SDAMS;i++){
-		if(!adc->irq_sdam_registered[i])continue;
-		irq_disable(adc->irq_sdam[i]);
-		(void)irq_unregister_handler(adc->irq_sdam[i],qcom_adc_irq,adc);
-		adc->irq_sdam_registered[i]=false;
 	}
 	adc->irq_registered=false;
 	free(adc->channel);
@@ -341,7 +265,7 @@ static int qcom_adc_cleanup(qcom_spmi_adc*adc){
 	return 0;
 }
 
-int qcom_adc_probe(device*dev){
+static int qcom_adc_probe(device*dev){
 	qcom_spmi_adc*adc;
 	fdt tree;
 	uint32_t base,range;
@@ -383,15 +307,7 @@ int qcom_adc_probe(device*dev){
 			irq_type base_type;
 			if((r=of_irq_get(&dev->of,(int)i,&irq,&base_type))!=0)goto fail;
 			if(!i)adc->irq=irq,type=base_type;
-			adc->irq_sdam[i]=irq;
-			if(base_type!=IRQ_TYPE_NONE&&
-				(r=irq_set_type(irq,base_type))!=0&&r!=ENOTSUP)goto fail;
-			if((r=irq_register(irq,qcom_adc_irq,adc,"qcom-spmi-adc"))!=0)
-				goto fail;
-			adc->irq_sdam_registered[i]=true;
-			irq_enable(irq);
 		}
-		adc->irq_registered=true;
 		r=0;
 	}else{
 		r=of_irq_get(&dev->of,0,&adc->irq,&type);
@@ -415,7 +331,6 @@ int qcom_adc_probe(device*dev){
 		.reference_uv=1875000,
 	};
 	if((r=adc_device_register(&adc->adc))!=0)goto fail;
-	if((r=qcom_adc_tm_init(adc))!=0)goto fail;
 	dev_info(
 		dev,
 		"Qualcomm PMIC ADC%s (%u configured channel%s, %s EOC)",
@@ -431,7 +346,7 @@ fail:
 	return r;
 }
 
-int qcom_adc_remove(device*dev){
+static int qcom_adc_remove(device*dev){
 	qcom_spmi_adc*adc=dev?dev->data:NULL;
 	int r;
 	if(unlikely(!adc))return EINVAL;

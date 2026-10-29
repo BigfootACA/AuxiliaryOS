@@ -8,8 +8,7 @@ static size_t pmic_arb_apid_map_offset(pmic_arb*arb,uint16_t apid){
 	switch(arb->revision){
 		case PMIC_ARB_V5:return 0x900U+4U*apid;
 		case PMIC_ARB_V7:return 0x2000U+4U*apid;
-		case PMIC_ARB_V8:
-		case PMIC_ARB_V8P5:return 4U*apid;
+		case PMIC_ARB_V8:return 4U*apid;
 		default:return 0x800U+4U*apid;
 	}
 }
@@ -23,7 +22,7 @@ static int pmic_arb_read_owner(pmic_arb_bus*bus,uint16_t apid,uint32_t*out){
 	if(arb->revision>=PMIC_ARB_V7){
 		if(apid<bus->base_apid)return ERANGE;
 		offset=4U*(apid-bus->base_apid);
-		if(pmic_arb_is_v8(arb->revision)){
+		if(arb->revision==PMIC_ARB_V8){
 			base=bus->apid_owner;
 			size=bus->apid_owner_size;
 		}else{
@@ -64,8 +63,8 @@ static int pmic_arb_map_ppid(pmic_arb_bus*bus,uint16_t ppid,uint16_t apid,uint8_
 
 static int pmic_arb_read_apid_map(pmic_arb_bus*bus){
 	pmic_arb*arb=bus->arb;
-	uint8_t*map_base=pmic_arb_is_v8(arb->revision)?arb->apid_map:arb->core;
-	size_t map_size=pmic_arb_is_v8(arb->revision)?arb->apid_map_size:arb->core_size;
+	uint8_t*map_base=arb->revision==PMIC_ARB_V8?arb->apid_map:arb->core;
+	size_t map_size=arb->revision==PMIC_ARB_V8?arb->apid_map_size:arb->core_size;
 	uint16_t end=bus->base_apid+bus->apid_count;
 	uint32_t value,owner;
 	uint16_t apid,ppid;
@@ -76,11 +75,11 @@ static int pmic_arb_read_apid_map(pmic_arb_bus*bus){
 		if(offset+sizeof(uint32_t)>map_size)break;
 		value=arb_read(map_base,offset);
 		if(!value)continue;
-		ppid=pmic_arb_is_v8(arb->revision)?
+		ppid=arb->revision==PMIC_ARB_V8?
 			(uint16_t)(value&0x1fffU):(uint16_t)((value>>8)&0xfffU);
 		if((r=pmic_arb_read_owner(bus,apid,&owner))!=0)return r;
 		if(arb->revision<=PMIC_ARB_V3)irq_ee=(uint8_t)(owner&7U);
-		else irq_ee=value&(pmic_arb_is_v8(arb->revision)?PMIC_ARB_IRQ_OWNER_V8:PMIC_ARB_IRQ_OWNER_V5)?
+		else irq_ee=value&(arb->revision==PMIC_ARB_V8?PMIC_ARB_IRQ_OWNER_V8:PMIC_ARB_IRQ_OWNER_V5)?
 			(uint8_t)(owner&7U):PMIC_ARB_INVALID_EE;
 		if((r=pmic_arb_map_ppid(bus,ppid,apid,(uint8_t)(owner&7U),irq_ee))!=0)return r;
 	}
@@ -196,7 +195,6 @@ static int pmic_arb_channel_offset(pmic_arb_bus*bus,uint8_t sid,uint16_t address
 			}
 			break;
 		case PMIC_ARB_V8:
-		case PMIC_ARB_V8P5:
 			if(channel==PMIC_ARB_CHANNEL_OBSERVER)
 				*result=0x40000U*arb->ee+0x20U*apid;
 			else{
@@ -217,30 +215,18 @@ static uint32_t pmic_arb_format_cmd(pmic_arb*arb,uint8_t opcode,uint8_t sid,uint
 		(byte_count&7U);
 }
 
-static int pmic_arb_status_error(pmic_arb*arb,uint32_t status){
-	if(!(status&PMIC_ARB_STATUS_DONE))return EAGAIN;
-	if(status&PMIC_ARB_STATUS_FAILURE)return EIO;
-	if(arb->revision==PMIC_ARB_V8P5){
-		if(status&PMIC_ARB_STATUS_V8P5_CRC)return EIO;
-		if(status&PMIC_ARB_STATUS_V8P5_PARITY)return EIO;
-		if(status&PMIC_ARB_STATUS_V8P5_NACK)return EIO;
-		if(status&PMIC_ARB_STATUS_V8P5_DENIED)return EPERM;
-		if(status&PMIC_ARB_STATUS_V8P5_DROPPED)return EIO;
-	}else{
-		if(status&PMIC_ARB_STATUS_DENIED)return EPERM;
-		if(status&PMIC_ARB_STATUS_DROPPED)return EIO;
-	}
-	return 0;
-}
-
 static int pmic_arb_wait(pmic_arb_bus*bus,uint8_t*base,size_t base_size,size_t offset){
 	uint32_t status=0;
 	uint64_t started=timer_is_initialized()?timer_read_milliseconds():0;
-	int r;
 	for(unsigned i=0;i<100000U;i++){
 		if(unlikely(offset+PMIC_ARB_STATUS+4>base_size))return ERANGE;
 		status=arb_read(base,offset+PMIC_ARB_STATUS);
-		if((r=pmic_arb_status_error(bus->arb,status))!=EAGAIN)return r;
+		if(status&PMIC_ARB_STATUS_DONE){
+			if(status&PMIC_ARB_STATUS_DENIED)return EPERM;
+			if(status&(PMIC_ARB_STATUS_FAILURE|PMIC_ARB_STATUS_DROPPED))
+				return EIO;
+			return 0;
+		}
 		if(started&&timer_read_milliseconds()-started>=2U)break;
 		cpu_relax();
 	}
@@ -398,7 +384,7 @@ int pmic_arb_init_mapping(pmic_arb_bus*bus){
 			if(unlikely(offset+sizeof(uint32_t)>arb->core_size))return ERANGE;
 			bus->base_apid+=previous_count;
 			previous_count=(uint16_t)(arb_read(arb->core,offset)&
-				(pmic_arb_is_v8(arb->revision)?PMIC_ARB_FEATURES_V8_PERIPH_MASK:PMIC_ARB_FEATURES_PERIPH_MASK));
+				(arb->revision==PMIC_ARB_V8?PMIC_ARB_FEATURES_V8_PERIPH_MASK:PMIC_ARB_FEATURES_PERIPH_MASK));
 		}
 		bus->apid_count=previous_count;
 	}

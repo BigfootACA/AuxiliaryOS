@@ -32,8 +32,7 @@ static uint8_t*pmic_arb_acc_enable_addr(pmic_arb_bus*bus,uint16_t apid){
 		case PMIC_ARB_V3:return bus->intr+0x1000U*apid;
 		case PMIC_ARB_V5:return arb->wr_base+0x100U+0x10000U*apid;
 		case PMIC_ARB_V7:return arb->wr_base+0x100U+0x1000U*apid;
-		case PMIC_ARB_V8:
-		case PMIC_ARB_V8P5:return arb->wr_base+0x100U+0x200U*apid;
+		case PMIC_ARB_V8:return arb->wr_base+0x100U+0x200U*apid;
 		default:return NULL;
 	}
 }
@@ -46,8 +45,7 @@ static uint8_t*pmic_arb_irq_status_addr(pmic_arb_bus*bus,uint16_t apid){
 		case PMIC_ARB_V3:return bus->intr+4U+0x1000U*apid;
 		case PMIC_ARB_V5:return arb->wr_base+0x104U+0x10000U*apid;
 		case PMIC_ARB_V7:return arb->wr_base+0x104U+0x1000U*apid;
-		case PMIC_ARB_V8:
-		case PMIC_ARB_V8P5:return arb->wr_base+0x104U+0x200U*apid;
+		case PMIC_ARB_V8:return arb->wr_base+0x104U+0x200U*apid;
 		default:return NULL;
 	}
 }
@@ -60,8 +58,7 @@ static uint8_t*pmic_arb_irq_clear_addr(pmic_arb_bus*bus,uint16_t apid){
 		case PMIC_ARB_V3:return bus->intr+8U+0x1000U*apid;
 		case PMIC_ARB_V5:return arb->wr_base+0x108U+0x10000U*apid;
 		case PMIC_ARB_V7:return arb->wr_base+0x108U+0x1000U*apid;
-		case PMIC_ARB_V8:
-		case PMIC_ARB_V8P5:return arb->wr_base+0x108U+0x200U*apid;
+		case PMIC_ARB_V8:return arb->wr_base+0x108U+0x200U*apid;
 		default:return NULL;
 	}
 }
@@ -73,8 +70,7 @@ static uint8_t*pmic_arb_owner_status_addr(pmic_arb_bus*bus,uint8_t ee,unsigned w
 		case PMIC_ARB_V3:return bus->intr+0x200000U+0x1000U*ee+4U*word;
 		case PMIC_ARB_V5:return bus->intr+0x10000U*ee+4U*word;
 		case PMIC_ARB_V7:
-		case PMIC_ARB_V8:
-		case PMIC_ARB_V8P5:return bus->intr+0x1000U*ee+4U*word;
+		case PMIC_ARB_V8:return bus->intr+0x1000U*ee+4U*word;
 		default:return NULL;
 	}
 }

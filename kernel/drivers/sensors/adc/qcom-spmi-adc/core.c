@@ -13,8 +13,6 @@ const qcom_adc_prescale qcom_adc_prescales[QCOM_ADC_PRESCALE_COUNT]={
 const qcom_adc_variant adc5_variant={
 	.generation=QCOM_ADC5,
 	.full_scale=ADC5_FULL_SCALE,
-	.full_scale_cur=ADC5_CURRENT_FULL_SCALE,
-	.raw_max=ADC7_RATIO_MAX,
 	.decimation={250,420,840},
 	.settle1={15,100,200,300,400,500,600,700,800,900,1,2,4,6,8,10},
 	.settle2={15,100,200,300,400,500,600,700,1,2,4,8,16,32,64,128},
@@ -22,15 +20,12 @@ const qcom_adc_variant adc5_variant={
 const qcom_adc_variant adc7_variant={
 	.generation=QCOM_ADC7,
 	.full_scale=ADC5_FULL_SCALE,
-	.raw_max=ADC7_RATIO_MAX,
 	.decimation={85,340,1360},
 	.settle2={15,100,200,300,400,500,600,700,1000,2000,4000,8000,16000,32000,64000,128000},
 };
 const qcom_adc_variant adc5_rev2_variant={
 	.generation=QCOM_ADC5_REV2,
 	.full_scale=ADC5_REV2_FULL_SCALE,
-	.full_scale_cur=ADC5_REV2_CURRENT_FULL_SCALE,
-	.raw_max=ADC7_RATIO_MAX,
 	.decimation={256,512,1024},
 	.settle1={0,100,200,300,400,500,600,700,800,900,1,2,4,6,8,10},
 	.settle2={15,100,200,300,400,500,600,700,1,2,4,8,16,32,64,128},
@@ -38,28 +33,24 @@ const qcom_adc_variant adc5_rev2_variant={
 const qcom_adc_variant adc5_gen3_variant={
 	.generation=QCOM_ADC5_GEN3,
 	.full_scale=ADC5_FULL_SCALE,
-	.full_scale_cur=ADC5_GEN3_CURRENT_FULL_SCALE,
-	.raw_max=ADC7_RATIO_MAX,
 	.decimation={85,340,1360},
 	.settle2={15,100,200,300,400,500,600,700,1000,2000,4000,8000,16000,32000,64000,128000},
 };
 const qcom_adc_variant qpnp_vadc_hc_variant={
 	.generation=QCOM_ADC5_REV2,
 	.full_scale=ADC5_REV2_FULL_SCALE,
-	.full_scale_cur=ADC5_REV2_CURRENT_FULL_SCALE,
-	.raw_max=ADC7_RATIO_MAX,
 	.decimation={256,512,1024},
 	.settle1={0,100,200,300,400,500,600,700,800,900,1,2,4,6,8,10},
 	.settle2={15,100,200,300,400,500,600,700,1,2,4,8,16,32,64,128},
 	.downstream_enums=true,
 };
 
-int qcom_adc_read_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,void*data,size_t length){
+static int qcom_adc_read_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,void*data,size_t length){
 	if(unlikely(!adc||sdam>=adc->base_count||(uint32_t)adc->base[sdam]+offset+length>UINT16_MAX+1U))return ERANGE;
 	return spmi_read(&adc->spmi,(uint16_t)(adc->base[sdam]+offset),data,length);
 }
 
-int qcom_adc_write_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,const void*data,size_t length){
+static int qcom_adc_write_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,const void*data,size_t length){
 	if(unlikely(!adc||sdam>=adc->base_count||(uint32_t)adc->base[sdam]+offset+length>UINT16_MAX+1U))return ERANGE;
 	return spmi_write(&adc->spmi,(uint16_t)(adc->base[sdam]+offset),data,length);
 }
@@ -151,7 +142,7 @@ static int qcom_adc_channel_defaults(const qcom_adc_variant*variant,uint8_t chan
 	/* Channels marked qcom,adc5-gen4 sit on a gen4 PMIC behind the gen3 arbiter (downstream gen4 table). */
 	if(variant->generation==QCOM_ADC5_GEN3&&gen4){
 		switch(channel){
-		case 0x00:case 0x01:case 0x02:return 0;
+		case 0x00:case 0x01:return 0;
 		case 0x03:case 0x18:*scale=QCOM_ADC_SCALE_DIE_TEMP_ADC7;return 0;
 		case 0x10:*scale=QCOM_ADC_SCALE_CHG_TEMP_PM7;return 0;
 		case 0x11:case 0x12:*prescale=4;return 0;
@@ -178,9 +169,8 @@ static int qcom_adc_channel_defaults(const qcom_adc_variant*variant,uint8_t chan
 	}
 	if(variant->generation==QCOM_ADC7){
 		switch(channel){
-		case 0x00:case 0x01:case 0x0a:case 0x0b:case 0x0c:case 0x0d:
+		case 0x00:case 0x01:case 0x08:case 0x0a:case 0x0b:case 0x0c:case 0x0d:
 			return 0;
-		case 0x08:*scale=QCOM_ADC_SCALE_MILLIVOLT;return 0;
 		case 0x03:*scale=QCOM_ADC_SCALE_DIE_TEMP_ADC7;return 0;
 		case 0x44:case 0x45:case 0x46:case 0x47:case 0x48:case 0x49:
 		case 0x4a:case 0x4b:case 0x4c:case 0x4d:
@@ -236,23 +226,15 @@ static int qcom_adc_parse_channel(qcom_spmi_adc*adc,fdt tree,int node,qcom_adc_c
 		channel->channel=(uint8_t)virtual_channel;
 	}
 	channel->virtual_channel=virtual_channel;
-	channel->full_scale_cur=adc->variant->full_scale_cur;
-	channel->raw_max=adc->variant->raw_max;
 	if(qcom_adc_channel_defaults(
 		adc->variant,channel->channel,qcom_adc_property_present(tree,node,"qcom,adc5-gen4"),
 		&channel->prescale,&channel->scale
 	)!=0)return EINVAL;
-	if(adc->variant->generation==QCOM_ADC5_GEN3&&
-		qcom_adc_property_present(tree,node,"qcom,adc5-gen4")){
-		channel->full_scale_cur=ADC5_GEN4_CURRENT_FULL_SCALE;
-		channel->raw_max=ADC5_GEN4_RATIO_MAX;
-	}
 	channel->decimation=2;
 	channel->average=0;
 	channel->settle=0;
 	channel->calibration=qcom_adc_property_present(tree,node,"qcom,ratiometric")?1:2;
 	channel->calibration_value=0;
-	channel->tm=qcom_adc_property_present(tree,node,"qcom,adc-tm");
 	if(fdt_getprop_u32(tree,node,"qcom,decimation",0,&value)>=0){
 		if(adc->variant->downstream_enums){
 			if(value>=ARRAY_SIZE(adc->variant->decimation))return EINVAL;

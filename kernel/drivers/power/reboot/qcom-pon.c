@@ -183,9 +183,7 @@ static int qcom_pon_load_qpnp_modes(qcom_pon*pon){
 	return 0;
 }
 
-static int qcom_pon_remove(device*dev);
-
-void qcom_pon_reboot_mode_notify(kern_reboot_notify_data*data){
+static void qcom_pon_reboot(kern_reboot_notify_data*data){
 	qcom_pon*pon=data?data->data:NULL;
 	const qcom_pon_mode*mode;
 	uint8_t mask,value;
@@ -199,7 +197,7 @@ void qcom_pon_reboot_mode_notify(kern_reboot_notify_data*data){
 	if(r)dev_err(pon->dev,"failed to store reboot mode %s: %s",mode->name,strerror(r));
 }
 
-void qcom_pon_system_reboot_notify(kern_reboot_notify_data*data){
+static void qcom_pon_system_reboot(kern_reboot_notify_data*data){
 	qcom_pon*pon=data?data->data:NULL;
 	uint16_t enable_register;
 	uint8_t reset_type;
@@ -255,14 +253,19 @@ static int qcom_pon_probe(device*dev){
 	if(pon->system_reset){
 		if(spmi_read(&pon->spmi,(uint16_t)(pon->base+PON_REVISION2),&revision,1)!=0)return EIO;
 		pon->revision=revision;
-		if((r=kern_reboot_notify_register(REBOOT_PRIO_PRE,qcom_pon_system_reboot_notify,pon))!=0)goto fail;
+		if((r=kern_reboot_notify_register(REBOOT_PRIO_PRE,qcom_pon_system_reboot,pon))!=0)return r;
 		pon->system_notifier_registered=true;
 	}
 	if(pon->reason_shift){
-		if((r=qcom_pon_load_modes(pon))!=0)goto fail;
+		if((r=qcom_pon_load_modes(pon))!=0)return r;
 		if(pon->mode_count||pon->platform_mode_count){
-			r=kern_reboot_notify_register(REBOOT_PRIO_EARLY,qcom_pon_reboot_mode_notify,pon);
-			if(r)goto fail;
+			r=kern_reboot_notify_register(REBOOT_PRIO_EARLY,qcom_pon_reboot,pon);
+			if(r){
+				free(pon->modes);
+				pon->modes=NULL;
+				pon->mode_count=0;
+				return r;
+			}
 			pon->notifier_registered=true;
 		}
 	}
@@ -272,9 +275,6 @@ static int qcom_pon_probe(device*dev){
 		pon->mode_count+pon->platform_mode_count==1?"":"s"
 	);
 	return 0;
-fail:
-	(void)qcom_pon_remove(dev);
-	return r;
 }
 
 static int qcom_pon_remove(device*dev){
@@ -282,12 +282,12 @@ static int qcom_pon_remove(device*dev){
 	int r;
 	if(unlikely(!dev||!(pon=dev->data)))return EINVAL;
 	if(pon->notifier_registered){
-		r=kern_reboot_notify_unregister(REBOOT_PRIO_EARLY,qcom_pon_reboot_mode_notify,pon);
+		r=kern_reboot_notify_unregister(REBOOT_PRIO_EARLY,qcom_pon_reboot,pon);
 		if(r&&r!=ENOENT)return r;
 		pon->notifier_registered=false;
 	}
 	if(pon->system_notifier_registered){
-		r=kern_reboot_notify_unregister(REBOOT_PRIO_PRE,qcom_pon_system_reboot_notify,pon);
+		r=kern_reboot_notify_unregister(REBOOT_PRIO_PRE,qcom_pon_system_reboot,pon);
 		if(r&&r!=ENOENT)return r;
 		pon->system_notifier_registered=false;
 	}

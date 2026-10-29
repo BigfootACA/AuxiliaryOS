@@ -33,7 +33,6 @@
 #define PMIC_ARB_VERSION_V5_MIN          0x50000000U
 #define PMIC_ARB_VERSION_V7_MIN          0x70000000U
 #define PMIC_ARB_VERSION_V8_MIN          0x80000000U
-#define PMIC_ARB_VERSION_V8P5_MIN        0x80050000U
 #define PMIC_ARB_FEATURES                0x0004U
 #define PMIC_ARB_FEATURES_PERIPH_MASK    0x7ffU
 #define PMIC_ARB_FEATURES_V8_PERIPH_MASK 0x1fffU
@@ -48,11 +47,6 @@
 #define PMIC_ARB_STATUS_FAILURE  BIT(1)
 #define PMIC_ARB_STATUS_DENIED   BIT(2)
 #define PMIC_ARB_STATUS_DROPPED  BIT(3)
-#define PMIC_ARB_STATUS_V8P5_CRC     BIT(2)
-#define PMIC_ARB_STATUS_V8P5_PARITY  BIT(3)
-#define PMIC_ARB_STATUS_V8P5_NACK    BIT(4)
-#define PMIC_ARB_STATUS_V8P5_DENIED  BIT(5)
-#define PMIC_ARB_STATUS_V8P5_DROPPED BIT(6)
 #define PMIC_ARB_MAX_TRANS_BYTES 8U
 #define PMIC_ARB_MAX_BUSES       4U
 #define PMIC_ARB_MAX_PPID        8192U
@@ -80,35 +74,7 @@ enum pmic_arb_revision{
 	PMIC_ARB_V5=5,
 	PMIC_ARB_V7=7,
 	PMIC_ARB_V8=8,
-	PMIC_ARB_V8P5=9,
 };
-
-static inline bool pmic_arb_is_v8(enum pmic_arb_revision revision){
-	return revision>=PMIC_ARB_V8;
-}
-
-static inline enum pmic_arb_revision pmic_arb_version_revision(uint32_t version){
-	if(version<PMIC_ARB_VERSION_V2_MIN)return PMIC_ARB_V1;
-	if(version<PMIC_ARB_VERSION_V3_MIN)return PMIC_ARB_V2;
-	if(version<PMIC_ARB_VERSION_V5_MIN)return PMIC_ARB_V3;
-	if(version<PMIC_ARB_VERSION_V7_MIN)return PMIC_ARB_V5;
-	if(version<PMIC_ARB_VERSION_V8_MIN)return PMIC_ARB_V7;
-	if(version<PMIC_ARB_VERSION_V8P5_MIN)return PMIC_ARB_V8;
-	return PMIC_ARB_V8P5;
-}
-
-static inline const char*pmic_arb_revision_name(enum pmic_arb_revision revision){
-	switch(revision){
-		case PMIC_ARB_V1:return "v1";
-		case PMIC_ARB_V2:return "v2";
-		case PMIC_ARB_V3:return "v3";
-		case PMIC_ARB_V5:return "v5";
-		case PMIC_ARB_V7:return "v7";
-		case PMIC_ARB_V8:return "v8";
-		case PMIC_ARB_V8P5:return "v8.5";
-		default:return "unknown";
-	}
-}
 
 enum pmic_arb_channel{
 	PMIC_ARB_CHANNEL_RW,

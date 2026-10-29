@@ -110,7 +110,7 @@ static int pmic_arb_bus_init(pmic_arb*arb,of_node*node,unsigned id){
 	dev_verb(arb->dev,"SPMI bus %u: intr %#"FMT_H64"/%zu cnfg %#"FMT_H64"/%zu",id,
 		(uint64_t)(uintptr_t)bus->intr,bus->intr_size,
 		(uint64_t)(uintptr_t)bus->cnfg,bus->cnfg_size);
-	if(pmic_arb_is_v8(arb->revision)){
+	if(arb->revision==PMIC_ARB_V8){
 		bus->apid_owner=pmic_arb_map_resource(arb->dev,node,"chnl_owner",&bus->apid_owner_size);
 		if(!bus->apid_owner)return ENODEV;
 	}
@@ -175,8 +175,13 @@ static int pmic_arb_get_core_resources(pmic_arb*arb){
 	pmic_arb_record_identity(arb);
 	dev_verb(arb->dev,"SPMI arbiter: core %#"FMT_H64"/%zu version %#x",
 		(uint64_t)(uintptr_t)arb->core,arb->core_size,version);
-	arb->revision=pmic_arb_version_revision(version);
-	dev_info(arb->dev,"SPMI arbiter: selected revision %s",pmic_arb_revision_name(arb->revision));
+	if(version<PMIC_ARB_VERSION_V2_MIN)arb->revision=PMIC_ARB_V1;
+	else if(version<PMIC_ARB_VERSION_V3_MIN)arb->revision=PMIC_ARB_V2;
+	else if(version<PMIC_ARB_VERSION_V5_MIN)arb->revision=PMIC_ARB_V3;
+	else if(version<PMIC_ARB_VERSION_V7_MIN)arb->revision=PMIC_ARB_V5;
+	else if(version<PMIC_ARB_VERSION_V8_MIN)arb->revision=PMIC_ARB_V7;
+	else arb->revision=PMIC_ARB_V8;
+	dev_info(arb->dev,"SPMI arbiter: selected revision v%u",(unsigned)arb->revision);
 	if(arb->revision==PMIC_ARB_V1){
 		arb->rd_base=arb->core;
 		arb->wr_base=arb->core;
@@ -188,7 +193,7 @@ static int pmic_arb_get_core_resources(pmic_arb*arb){
 	arb->rd_base=pmic_arb_map_resource(arb->dev,&arb->dev->of,"obsrvr",&arb->rd_size);
 	arb->wr_base=pmic_arb_map_resource(arb->dev,&arb->dev->of,"chnls",&arb->wr_size);
 	if(!arb->rd_base||!arb->wr_base)return ENODEV;
-	if(pmic_arb_is_v8(arb->revision)){
+	if(arb->revision==PMIC_ARB_V8){
 		arb->apid_map=pmic_arb_map_resource(arb->dev,&arb->dev->of,"chnl_map",&arb->apid_map_size);
 		if(!arb->apid_map)return ENODEV;
 		arb->max_periphs=PMIC_ARB_MAX_PERIPHS_V8;
@@ -243,7 +248,7 @@ static int pmic_arb_probe(device*dev){
 		}
 		if(!arb->bus_count)RET(ENODEV);
 	}
-	dev_info(dev,"Qualcomm SPMI PMIC arbiter %s with %u bus(es)",pmic_arb_revision_name(arb->revision),arb->bus_count);
+	dev_info(dev,"Qualcomm SPMI PMIC arbiter v%u with %u bus(es)",(unsigned)arb->revision,arb->bus_count);
 	return 0;
 fail:
 	while(arb->bus_count){
