@@ -21,6 +21,8 @@ typedef struct logd_source{
 	char kind[16],unit[AUX_LOG_UNIT_MAX];
 	unsigned tokens,records;
 	uint64_t refill,seen,suppressed,summary;
+	/* The most severe record the rate limit dropped, for its summary. */
+	int suppressed_level;
 	aux_log_record last;
 }logd_source;
 

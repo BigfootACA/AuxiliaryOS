@@ -240,7 +240,12 @@ int logd_push(logd*d,aux_log_record*r){
 		s->tokens=tokens>=LOGD_BURST-s->tokens?LOGD_BURST:s->tokens+(unsigned)tokens;
 		s->refill+=tokens*(1000000/LOGD_RATE);
 	}
-	if(!s->tokens){s->suppressed++;d->suppressed++;return -EAGAIN;}
+	if(!s->tokens){
+		if(!s->suppressed||r->level<s->suppressed_level)s->suppressed_level=r->level;
+		s->suppressed++;
+		d->suppressed++;
+		return -EAGAIN;
+	}
 	s->tokens--;
 	store(d,s,r);
 	return 0;
@@ -261,12 +266,14 @@ void logd_summaries(logd*d){
 		while((s=*at)){
 			if(s->suppressed&&now-s->summary>=1000000){
 				snprintf(s->last.message,sizeof(s->last.message),"%llu messages suppressed",(unsigned long long)s->suppressed);
-				s->last.level=AUX_LOG_WARN,s->last.time=now;
+				/* A run of informational records is not a warning. */
+				s->last.level=s->suppressed_level;
+				s->last.time=now;
 				struct timespec wall;
 				clock_gettime(CLOCK_REALTIME,&wall);
 				s->last.realtime=s->last.received=(uint64_t)wall.tv_sec*1000000+wall.tv_nsec/1000;
 				store(d,s,&s->last);
-				s->suppressed=0,s->summary=now;
+				s->suppressed=0,s->suppressed_level=0,s->summary=now;
 			}
 			if(!s->records&&now-s->seen>60000000){*at=s->next;free(s);}
 			else at=&s->next;

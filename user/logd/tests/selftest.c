@@ -123,8 +123,30 @@ static __attribute__((noinline)) void test_store(void){
 	store.maintenance=logd_now()-1000000;
 	logd_summaries(&store);
 	bool summary=false;
-	for(unsigned i=0;i<LOGD_RECORDS;i++)if(strstr(store.ring[i].record.message,"968 messages suppressed"))summary=true;
+	int summary_level=-1;
+	for(unsigned i=0;i<LOGD_RECORDS;i++)if(strstr(store.ring[i].record.message,"968 messages suppressed")){
+		summary=true;
+		summary_level=store.ring[i].record.level;
+	}
 	check(summary&&!b->suppressed,"idle sources receive suppression summaries");
+	check(summary_level==AUX_LOG_INFO,
+		"a suppressed run of informational records is summarised as information");
+	static aux_log_record errors;
+	logd_source*e;
+	errors=sample(30,"errors","fault");
+	errors.level=AUX_LOG_ERR;
+	e=logd_source_get(&store,&errors);
+	for(unsigned i=0;i<LOGD_BURST+5;i++)logd_push(&store,&errors);
+	e->summary=logd_now()-1000000;
+	store.maintenance=logd_now()-1000000;
+	logd_summaries(&store);
+	int error_level=-1;
+	for(unsigned i=0;i<LOGD_RECORDS;i++)
+		if(store.ring[i].source==e&&
+			strstr(store.ring[i].record.message,"messages suppressed"))
+			error_level=store.ring[i].record.level;
+	check(error_level==AUX_LOG_ERR,
+		"suppressed errors keep their severity in the summary");
 	for(unsigned i=0;i<LOGD_RECORDS*3;i++){
 		b->tokens=1;
 		logd_push(&store,&busy);
