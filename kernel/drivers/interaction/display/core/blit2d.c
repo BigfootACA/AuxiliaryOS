@@ -275,7 +275,10 @@ static int gfx2d_try_batch(gfx2d_engine*e,const gfx2d_op*ops,size_t count){
 	gfx2d_mapping*maps=calloc(count*2,sizeof(*maps));
 	gfx2d_binding*bindings=calloc(count,sizeof(*bindings));
 	size_t used=0;
-	bool profile=cmdline_lookup("gfx2d_profile")>=0;
+	static uint64_t last_profile;
+	uint64_t second=timer_read_tick()/timer_read_freq();
+	bool profile=cmdline_lookup("gfx2d_profile")>=0&&
+		__atomic_exchange_n(&last_profile,second,__ATOMIC_RELAXED)!=second;
 	uint64_t begin=profile?timer_read_tick():0,mapped=begin,executed=begin;
 	uint64_t read_bytes=0,write_bytes=0;
 	int r=ENOMEM;
