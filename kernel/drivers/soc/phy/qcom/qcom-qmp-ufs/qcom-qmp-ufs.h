@@ -121,6 +121,7 @@ struct qmp_phy_cfg{
 	unsigned rx_linecfg_disable;
 	bool no_pcs_sw_reset;
 	bool has_rx_linecfg;
+	bool unsupported;
 };
 
 typedef struct qmp_ufs_block{
@@ -172,5 +173,6 @@ extern void qmp_ufs_put_resources(qcom_qmp_ufs*qmp);
 extern int qmp_ufs_enable_regulators(qcom_qmp_ufs*qmp);
 extern void qmp_ufs_disable_regulators(qcom_qmp_ufs*qmp);
 extern const phy_ops qmp_ufs_phy_ops;
+extern bool qmp_ufs_cfg_supported(const struct qmp_phy_cfg *cfg);
 
 #endif

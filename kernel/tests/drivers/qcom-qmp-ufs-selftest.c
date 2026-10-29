@@ -188,7 +188,7 @@ static int qcom_qmp_ufs_selftest(void){
 		"bind the downstream UFS PHY alias to the SM8650 configuration");
 	{
 		of_match *hawi_match=NULL,*maili_match=NULL;
-		const struct qmp_phy_cfg *hawi;
+		const struct qmp_phy_cfg *hawi, *maili;
 		check(driver&&driver_find_by_compatible(
 			"qcom,hawi-qmp-ufs-phy",sizeof("qcom,hawi-qmp-ufs-phy")-1,
 			&hawi_match)==driver,
@@ -198,8 +198,12 @@ static int qcom_qmp_ufs_selftest(void){
 			&maili_match)==driver,
 			"publish the Maili QMP UFS PHY compatible");
 		hawi=hawi_match?hawi_match->data:NULL;
-		check(hawi&&hawi==(maili_match?maili_match->data:NULL),
-		      "Maili falls back to the Hawi tables without a copy");
+		maili = maili_match ? maili_match->data : NULL;
+		check(hawi && maili && maili != hawi && maili->unsupported &&
+		      !qmp_ufs_cfg_supported(maili),
+		      "Maili is rejected instead of reusing the Hawi tables");
+		check(hawi && qmp_ufs_cfg_supported(hawi),
+		      "Hawi keeps a complete PHY configuration");
 		check(hawi&&hawi->lanes==2&&hawi->max_supported_gear==UFS_HS_G5&&
 		      hawi->offsets&&hawi->offsets->pcs==qmp_ufs_offsets_v7.pcs,
 		      "Hawi drives two lanes up to HS-G5 on the v7 layout");

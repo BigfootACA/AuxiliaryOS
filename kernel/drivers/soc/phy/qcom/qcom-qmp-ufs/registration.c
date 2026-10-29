@@ -78,7 +78,15 @@ static int qmp_ufs_register_phy(qcom_qmp_ufs*qmp){
 
 static int qmp_ufs_validate(qcom_qmp_ufs*qmp){
 	const struct qmp_phy_cfg*cfg=qmp->cfg;
-	if(unlikely(!cfg->regs||cfg->lanes<1||cfg->lanes>2||!cfg->max_supported_gear))return EINVAL;
+	if (unlikely(!cfg))
+		return EINVAL;
+	if (cfg->unsupported) {
+		dev_error(qmp->dev,
+			  "QMP UFS PHY tables are not available for this compatible");
+		return ENOTSUP;
+	}
+	if (unlikely(!qmp_ufs_cfg_supported(cfg)))
+		return EINVAL;
 	if(
 		!qmp_ufs_range_valid(&qmp->pcs,cfg->regs[QPHY_START_CTRL])||
 		!qmp_ufs_range_valid(&qmp->pcs,cfg->regs[QPHY_PCS_READY_STATUS])||
@@ -87,6 +95,12 @@ static int qmp_ufs_validate(qcom_qmp_ufs*qmp){
 		(cfg->has_rx_linecfg&&!qmp_ufs_range_valid(&qmp->pcs,cfg->rx_linecfg_disable))
 	)return ERANGE;
 	return 0;
+}
+
+bool qmp_ufs_cfg_supported(const struct qmp_phy_cfg *cfg)
+{
+	return cfg && !cfg->unsupported && cfg->regs && cfg->lanes >= 1 &&
+		cfg->lanes <= 2 && cfg->max_supported_gear;
 }
 
 static int qmp_ufs_release(qcom_qmp_ufs*qmp){
@@ -134,6 +148,14 @@ static int qmp_ufs_remove(device*dev){
 	return qmp_ufs_release(qmp);
 }
 
+/*
+ * No Maili PHY programming has been published.  Keep the compatible bound
+ * to this marker so probe fails instead of silently applying Hawi tables.
+ */
+static const struct qmp_phy_cfg maili_ufsphy_cfg = {
+	.unsupported = true,
+};
+
 static const of_match qmp_ufs_of_match[]={
 	{"qcom,milos-qmp-ufs-phy",&milos_ufsphy_cfg},
 	{"qcom,msm8996-qmp-ufs-phy",&msm8996_ufsphy_cfg},
@@ -161,7 +183,7 @@ static const of_match qmp_ufs_of_match[]={
 	{"qcom,ufs-phy-qmp-v4-sun",&sm8750_ufsphy_cfg},
 	{"qcom,kaanapali-qmp-ufs-phy",&sm8750_ufsphy_cfg},
 	{"qcom,hawi-qmp-ufs-phy",&hawi_ufsphy_cfg},
-	{"qcom,maili-qmp-ufs-phy",&hawi_ufsphy_cfg},
+	{"qcom,maili-qmp-ufs-phy", &maili_ufsphy_cfg},
 	{"qcom,ufs-phy-qmp-v4-canoe",&sm8750_ufsphy_cfg},
 	{NULL,NULL},
 };

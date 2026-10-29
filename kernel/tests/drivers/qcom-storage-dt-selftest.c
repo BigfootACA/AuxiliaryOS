@@ -267,6 +267,12 @@ static bool qsd_check_resources(
 	}else if(kind==QSD_PHY&&driver&&driver->of){
 		qcom_qmp_ufs*q=zalloc(sizeof(*q));
 		if(!q)qsd_check(ctx,false,"allocate QMP UFS PHY parser");
+		else if (!qmp_ufs_cfg_supported(match ? match->data : NULL)) {
+			snprintf(message, sizeof(message),
+				 "%s: PHY is explicitly rejected during probe", what);
+			qsd_check(ctx, true, message);
+			free(q);
+		}
 		else{
 			q->dev=dev;
 			q->cfg=match?match->data:NULL;
