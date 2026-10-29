@@ -232,7 +232,7 @@ int ssh_reserve(void){
 	ipcbus_destroy(bus);return r;
 }
 
-int main(int argc,char**argv){
+int sshd_main(int argc,char**argv){
 	sshconfig cfg;
 	sshkeys keys={0};
 	sshserver*s=NULL;

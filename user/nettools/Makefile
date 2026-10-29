@@ -18,6 +18,10 @@ target-user-nettools += $(O)/user/nettools/telnetd.c.o
 target-user-nettools += $(O)/user/nettools/tftp.c.o
 target-user-nettools += $(O)/user/nettools/wget.c.o
 target-user-nettools += $(O)/user/nettools/whois.c.o
-target-flags-user-nettools += $(mbedtls-user-flags)
-$(O)/user/nettools.elf: $(target-user-nettools) $(O)/libs/mbedtls/builtin.a
+target-user-nettools += $(target-user-sshd) $(target-user-bluetoothd)
+target-flags-user-nettools += $(mbedtls-user-flags) \
+	-I$(TOPDIR)/libs/monocypher/upstream/src \
+	-I$(TOPDIR)/libs/monocypher/upstream/src/optional
+$(O)/user/nettools.elf: $(target-user-nettools) $(O)/user/libconf.so \
+	$(O)/libs/mbedtls/builtin.a $(O)/libs/monocypher/builtin.a
 target-user += $(O)/user/nettools.stripped.elf

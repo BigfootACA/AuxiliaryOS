@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-#include"btmgrd.h"
+#include"bluetoothd.h"
 #include<conf.h>
 #include<errno.h>
 #include<stdio.h>
@@ -70,7 +70,7 @@ int bt_store_add(struct bt_store*s,ipcbus_view key){
 	if(!bt_key_valid(key)){errno=EINVAL;return -1;}
 	int found=find_key(s,key);
 	unsigned index=found<0?s->count:(unsigned)found;
-	if(index==BTMGR_KEYS){errno=ENOSPC;return -1;}
+	if(index==BLUETOOTH_KEYS){errno=ENOSPC;return -1;}
 	ipcbus_value*copy=ipcbus_value_from_view(key);
 	if(!copy)return -1;
 	erase_key(s->keys[index]);ipcbus_value_free(s->keys[index]);s->keys[index]=copy;

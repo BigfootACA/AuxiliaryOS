@@ -67,8 +67,8 @@ def main():
                        cmdline="loglevel=6 bluetooth_vhci", initrd="test-initramfs.cpio")
         initial = await_state(lambda s: bool(s.get("Adapters")))
         assert initial["StoreError"]
-        guest.command("btmgrd-selftest")
-        assert re.search(r"btmgrd key store self test done: [1-9][0-9]* passed, 0 failed", guest.history)
+        guest.command("bluetoothd-selftest")
+        assert re.search(r"bluetoothd key store self test done: [1-9][0-9]* passed, 0 failed", guest.history)
         adapter = initial["Adapters"][0]["Path"]
         guest.call("/system/bluetooth", "SetConnectable", {"Adapter": adapter, "Arguments": True})
         assert state()["Adapters"][0]["Connectable"]
@@ -195,7 +195,7 @@ def main():
             raise AssertionError("passkey confirmation is not reachable")
         await_state(lambda s: any(d["Paired"] and d["Address"].endswith(":07") for d in s["Devices"]))
         guest.call("/system/bluetooth", "Disconnect", {"Adapter": adapter, "Arguments": {"Handle": handle, "Connection": connection}})
-        guest.command("esysctl restart btmgrd")
+        guest.command("esysctl restart bluetoothd")
         restarted = await_state(lambda s: bool(s.get("Adapters")))
         assert not any(d["Paired"] for d in restarted["Devices"])
         output = guest.command("pidof settings")
@@ -207,14 +207,14 @@ def main():
         assert settings_pids, output
         settings_pid = settings_pids[-1]
         guest.command(f"kill {settings_pid}")
-        guest.command("esysctl stop btmgrd")
-        guest.command("btmgrd-secret-selftest save")
+        guest.command("esysctl stop bluetoothd")
+        guest.command("bluetoothd-secret-selftest save")
         assert "PASS: Bluetooth real secret save" in guest.history
         guest.command("esysctl restart confd")
         guest.command("busctl --timeout 10000 wait /system/secrets Open")
-        guest.command("btmgrd-secret-selftest restore")
+        guest.command("bluetoothd-secret-selftest restore")
         assert "PASS: Bluetooth real secret restore" in guest.history
-        guest.command("esysctl restart btmgrd")
+        guest.command("esysctl restart bluetoothd")
         restored = await_state(lambda s: len([d for d in s.get("Devices", []) if d["LE"] and d["Paired"]]) == 2)
         bonds = [d for d in restored["Devices"] if d["LE"] and d["Paired"]]
         assert bonds[0]["Identity"] == bonds[1]["Identity"]

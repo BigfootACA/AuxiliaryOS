@@ -3,10 +3,6 @@ target-user-sshd += $(addprefix $(O)/user/sshd/,\
 target-flags-user-sshd += $(mbedtls-user-flags) \
 	-I$(TOPDIR)/libs/monocypher/upstream/src \
 	-I$(TOPDIR)/libs/monocypher/upstream/src/optional
-$(O)/user/sshd.elf: $(target-user-sshd) $(O)/user/libconf.so \
-	$(O)/libs/monocypher/builtin.a $(O)/libs/mbedtls/builtin.a
-target-user += $(O)/user/sshd.stripped.elf
-
 target-user-sshd-session-test += $(O)/user/sshd/tests/session.c.o
 $(O)/user/sshd-session-test.elf: $(target-user-sshd-session-test)
 target-user += $(O)/user/sshd-session-test.stripped.elf

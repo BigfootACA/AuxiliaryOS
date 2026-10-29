@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-#include"btmgrd.h"
+#include"bluetoothd.h"
 #include<conf.h>
 #include<errno.h>
 #include<stdio.h>
@@ -137,5 +137,5 @@ int main(void){
 	seed("/bluetooth/020000123456/010203040506/ltk-random",0x44,0);
 	check(bt_store_open_secret(&b,0)<0&&!b.count,"typed paths must agree with the blob's address type");
 	bt_store_close(&a);bt_store_close(&b);conf_secret_free(&blob);ipcbus_value_free(entries);
-	printf("btmgrd key store self test done: %u passed, %u failed\n",passed,failed);return failed?1:0;
+	printf("bluetoothd key store self test done: %u passed, %u failed\n",passed,failed);return failed?1:0;
 }

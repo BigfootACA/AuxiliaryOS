@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-#include"btmgrd.h"
+#include"bluetoothd.h"
 #include<conf.h>
 #include<errno.h>
 #include<stdio.h>

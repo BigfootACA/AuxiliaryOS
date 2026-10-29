@@ -14,4 +14,4 @@ service:
   console: log
   actions:
     start:
-      command: /bin/sshd
+      command: /bin/nettools sshd

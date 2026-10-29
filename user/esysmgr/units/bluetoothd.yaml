@@ -1,4 +1,4 @@
-name: btmgrd
+name: bluetoothd
 type: service
 description: Bluetooth pairing, keys and HID reconnect over IPCBUS
 wanted-by:
@@ -15,4 +15,4 @@ service:
     - /system/bluetooth
   actions:
     start:
-      command: /bin/btmgrd
+      command: /bin/nettools bluetoothd

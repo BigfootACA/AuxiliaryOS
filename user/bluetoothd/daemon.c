@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-#include"btmgrd.h"
+#include"bluetoothd.h"
 #include<aux-log.h>
 #include<conf.h>
 #include<errno.h>
@@ -21,8 +21,8 @@ struct manager{
 	time_t storage_retry;
 	bool persistence_warned;
 	struct bt_store store;
-	struct adapter adapters[BTMGR_ADAPTERS];unsigned adapters_count;
-	struct device_state devices[BTMGR_DEVICES];unsigned devices_count;
+	struct adapter adapters[BLUETOOTH_ADAPTERS];unsigned adapters_count;
+	struct device_state devices[BLUETOOTH_DEVICES];unsigned devices_count;
 	struct proxy_method methods[10];
 };
 static volatile sig_atomic_t stopping;
@@ -32,8 +32,8 @@ static void memory_only(struct manager*m,int error){
 	m->store.secret=false;m->storage_error=error?:ENOKEY;
 	if(!m->persistence_warned){
 		if(m->storage_error==ENOKEY)
-			aux_log(AUX_LOG_WARN,"btmgrd","secret backend is not open; bonds stay in memory until persistence is available");
-		else aux_log(AUX_LOG_ERR,"btmgrd","secret store unavailable: %s; bonds stay in memory",strerror(m->storage_error));
+			aux_log(AUX_LOG_WARN,"bluetoothd","secret backend is not open; bonds stay in memory until persistence is available");
+		else aux_log(AUX_LOG_ERR,"bluetoothd","secret store unavailable: %s; bonds stay in memory",strerror(m->storage_error));
 		m->persistence_warned=true;
 	}
 }
@@ -121,7 +121,7 @@ static void link_call(struct manager*m,struct device_state*d,const char*method){
 	ipcbus_write_key(&w,"Handle");ipcbus_write_int(&w,d->handle);
 	ipcbus_write_key(&w,"Connection");ipcbus_write_int(&w,d->connection);
 	ipcbus_write_key(&w,"MITM");ipcbus_write_bool(&w,false);ipcbus_write_map_end(&w);
-	if(kernel_call(m,d->adapter,method,&w)<0&&errno!=EALREADY)fprintf(stderr,"btmgrd: %s: %s\n",method,strerror(errno));
+	if(kernel_call(m,d->adapter,method,&w)<0&&errno!=EALREADY)fprintf(stderr,"bluetoothd: %s: %s\n",method,strerror(errno));
 	ipcbus_writer_fini(&w);
 }
 
@@ -134,21 +134,21 @@ static void load_keys(struct manager*m,const char*path){
 		if(!adapter||strcmp(adapter,local))continue;
 		bool le=false;ipcbus_value_as_bool(ipcbus_value_get(m->store.keys[i],"LE"),&le);
 		ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_value_write(m->store.keys[i],&w);
-		if(kernel_call(m,path,le?"LoadLTKs":"LoadLinkKeys",&w)<0)fprintf(stderr,"btmgrd: load key: %s\n",strerror(errno));
+		if(kernel_call(m,path,le?"LoadLTKs":"LoadLinkKeys",&w)<0)fprintf(stderr,"bluetoothd: load key: %s\n",strerror(errno));
 		ipcbus_writer_fini(&w);
 	}
 }
 
 static void scan_adapter(struct manager*m,const char*path){
 	ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_write_null(&w);
-	if(kernel_call(m,path,"StartDiscovery",&w)<0&&errno!=EALREADY)fprintf(stderr,"btmgrd: discovery: %s\n",strerror(errno));
+	if(kernel_call(m,path,"StartDiscovery",&w)<0&&errno!=EALREADY)fprintf(stderr,"bluetoothd: discovery: %s\n",strerror(errno));
 	ipcbus_writer_fini(&w);
 }
 
 static void add_adapter(struct manager*m,const char*path){
 	if(!adapter_path(path))return;
 	for(unsigned i=0;i<m->adapters_count;i++)if(!strcmp(path,m->adapters[i].path))return;
-	if(m->adapters_count==BTMGR_ADAPTERS)return;
+	if(m->adapters_count==BLUETOOTH_ADAPTERS)return;
 	struct adapter*a=&m->adapters[m->adapters_count++];strlcpy(a->path,path,sizeof(a->path));
 	ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_write_bool(&w,true);
 	a->powered=kernel_call(m,path,"SetPowered",&w)==0;ipcbus_writer_fini(&w);
@@ -159,7 +159,7 @@ static void add_adapter(struct manager*m,const char*path){
 	}
 	load_keys(m,path);
 	bool privacy=false;
-	for(unsigned i=0;i<m->store.count&&m->devices_count<BTMGR_DEVICES;i++){
+	for(unsigned i=0;i<m->store.count&&m->devices_count<BLUETOOTH_DEVICES;i++){
 		const ipcbus_value*k=m->store.keys[i];
 		const char*adapter=ipcbus_value_as_string(ipcbus_value_get(k,"AdapterAddress"),NULL);
 		if(!adapter||strcmp(adapter,a->address))continue;
@@ -213,7 +213,7 @@ static struct device_state*find_device(struct manager*m,const char*path,ipcbus_v
 		strlcpy(d->identity,identity,sizeof(d->identity));strlcpy(d->address,addr,sizeof(d->address));d->type=type;d->identity_type=identity_type;
 		d->paired=bonded(m,d);return d;
 	}
-	if(m->devices_count==BTMGR_DEVICES)return NULL;
+	if(m->devices_count==BLUETOOTH_DEVICES)return NULL;
 	struct device_state*d=&m->devices[m->devices_count++];
 	int64_t connection=0;if(ipcbus_view_int(ipcbus_view_get(event,"Connection"),&connection)&&connection>0)d->connection=connection;
 	strlcpy(d->adapter,path,sizeof(d->adapter));strlcpy(d->address,addr,sizeof(d->address));strlcpy(d->identity,identity,sizeof(d->identity));d->le=le;
@@ -261,7 +261,7 @@ static void event(int bus,int sub,const ipcbus_message*msg,void*data){
 	if(msg->type!=IPCBUS_MSG_EVENT||!adapter_path(msg->path)||!msg->name)return;
 	if(msg->pid)return;
 	if(!strcmp(msg->name,"NewKey")){
-		if(bt_store_add(&m->store,msg->value)<0){m->storage_error=errno;fprintf(stderr,"btmgrd: reject key: %s\n",strerror(errno));}
+		if(bt_store_add(&m->store,msg->value)<0){m->storage_error=errno;fprintf(stderr,"bluetoothd: reject key: %s\n",strerror(errno));}
 		else if(bt_store_save(&m->store)<0)memory_only(m,errno);
 		else if(m->store.secret)m->storage_error=0;
 		publish(m);
@@ -378,10 +378,10 @@ static void retry_store(struct manager*m){
 	m->storage_error=0;m->persistence_warned=false;
 	for(unsigned i=0;i<m->adapters_count;i++)load_keys(m,m->adapters[i].path);
 	publish(m);
-	aux_log(AUX_LOG_INFO,"btmgrd","secret backend is open; bond persistence restored");
+	aux_log(AUX_LOG_INFO,"bluetoothd","secret backend is open; bond persistence restored");
 }
 
-int btmgr_run(void){
+int bluetoothd_run(void){
 	struct manager*m=calloc(1,sizeof(*m));
 	int result=1;
 	if(!m)return result;
@@ -413,7 +413,7 @@ int btmgr_run(void){
 	while(!stopping){if(ipcbus_poll(m->bus,1000)<0&&errno!=EINTR)goto done;retry_store(m);reconnect(m);}
 	result=0;
 done:
-	if(result)fprintf(stderr,"btmgrd: %s\n",strerror(errno));
+	if(result)fprintf(stderr,"bluetoothd: %s\n",strerror(errno));
 	if(m->bus>=0)ipcbus_destroy(m->bus);
 	if(m->client>=0)ipcbus_destroy(m->client);
 	bt_store_close(&m->store);free(m);return result;
