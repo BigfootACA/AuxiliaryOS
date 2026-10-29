@@ -174,6 +174,7 @@ run_case(){
 		return 1
 	fi
 	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
+	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
 	case "$args" in
 		*driver_selftest=all*)extra="-m 512 -initrd $DRIVER_INITRAMFS";;
 	esac
@@ -498,7 +499,8 @@ run_uefi_case(){
 say "building..."
 BUILD_JOBS="$(nproc)"
 [ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
-if ! make -j"$BUILD_JOBS" >"$LOGDIR/build.log" 2>&1;then
+if ! make -j"$BUILD_JOBS" all test-initramfs-concat.cpio \
+		>"$LOGDIR/build.log" 2>&1;then
 	echo "FAIL: build"
 	tail -30 "$LOGDIR/build.log"
 	exit 1
@@ -669,6 +671,20 @@ run_case "compress-kernel" 1 yes "loglevel=6 driver_selftest=compress kernel_onl
 expect_in "compress-kernel" "$LOGDIR/compress-kernel.log" \
 	'compress self test: [1-9][0-9]* passed, 0 failed' \
 	"kernel gzip, zlib and raw deflate decoders enforce limits and checksums"
+run_case "compress-initramfs" 1 concat \
+	"loglevel=6 driver_selftest=initramfs kernel_only_test"
+expect_in "compress-initramfs" "$LOGDIR/compress-initramfs.log" \
+	'initramfs: segment at [0-9]+: gzip,' \
+	"the initramfs walker detects a compressed segment"
+expect_in "compress-initramfs" "$LOGDIR/compress-initramfs.log" \
+	'initramfs: segment at [0-9]+: lz4-legacy,' \
+	"the initramfs walker detects a legacy lz4 segment"
+expect_in "compress-initramfs" "$LOGDIR/compress-initramfs.log" \
+	'initramfs: segment at [0-9]+: zstd,' \
+	"the initramfs walker detects a zstd segment"
+expect_in "compress-initramfs" "$LOGDIR/compress-initramfs.log" \
+	'concatenated newc, gzip, xz, lzma, bzip2, lz4 and zstd segments passed' \
+	"concatenated and corrupt initramfs segments pass the selftest"
 
 run_case "adb-reboot" 1 yes \
 	"loglevel=6 driver_selftest=adb-reboot adb_reboot_test kernel_only_test"

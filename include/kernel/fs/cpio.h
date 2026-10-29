@@ -15,6 +15,8 @@
 extern "C"{
 #endif
 
+typedef struct cpio_parser cpio_parser;
+
 #if defined(HAVE_size_t)&&defined(HAVE_bool)&&defined(HAVE_file)
 /*
  * kernel/fs/cpio/cpio.c: unpack a newc archive into the tree under root.
@@ -25,6 +27,20 @@ extern int cpio_extract(file*root,const void*image,size_t size,size_t*count);
 
 // kernel/fs/cpio/cpio.c: does this look like a newc archive?
 extern bool cpio_is_valid(const void*image,size_t size);
+
+/*
+ * kernel/fs/cpio/parser.c: parse an archive fed in arbitrary pieces.
+ * begin() starts one segment, feed() consumes bytes it can, and end()
+ * reports the entries of that segment. continuous segments may contain
+ * several archives separated by padding.
+ */
+extern cpio_parser*cpio_parser_create(file*root);
+extern void cpio_parser_destroy(cpio_parser*parser);
+extern int cpio_parser_begin(cpio_parser*parser,bool continuous);
+extern int cpio_parser_feed(cpio_parser*parser,const void*buff,size_t len,
+	size_t*used);
+extern int cpio_parser_end(cpio_parser*parser,size_t*entries);
+extern bool cpio_parser_complete(const cpio_parser*parser);
 #endif
 
 #if defined(HAVE_bool)
@@ -33,6 +49,10 @@ extern bool cpio_is_valid(const void*image,size_t size);
  * Returns false when there is no usable initrd, leaving the root in place.
  */
 extern bool initramfs_load(void);
+
+/* kernel/fs/cpio/initramfs.c: unpack a whole initrd image into root. */
+extern int initramfs_extract(file*root,const void*image,size_t size,
+	size_t*entries);
 #endif
 
 #ifdef __cplusplus

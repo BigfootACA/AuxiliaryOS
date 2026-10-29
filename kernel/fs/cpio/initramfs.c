@@ -1,16 +1,15 @@
 /*
- *
  * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * initramfs: optional files added to the running system's root
+ * initramfs: unpack every segment of the initrd into the running root.
  *
- * The device tree names the initrd through linux,initrd-start and
- * linux,initrd-end under /chosen, exactly as Linux expects. The region is
- * already reserved as MEM_KERNEL by mm_scan_memory_fdt(), so it survives the
- * transition to the page allocator and stays mapped.
- *
+ * The bootloader may hand us several ramdisks back to back: plain newc
+ * archives and compressed ones, with zero padding in between. Walk the
+ * image, decompress one segment at a time through the compression layer
+ * and feed the result to the streaming cpio parser. Later entries replace
+ * earlier ones, as they do in Linux.
  */
 
 #define TAG "initramfs"
@@ -24,8 +23,8 @@
 #include<stdlib.h>
 #include<string.h>
 #include<readable.h>
-#include<list.h>
 #include<libfdt.h>
+#include<compress.h>
 #include<kernel/core/log.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/kernel.h>
@@ -33,6 +32,144 @@
 #include<kernel/core/sections.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/cpio.h>
+
+#define INITRAMFS_IO_SIZE 16384U
+
+static bool newc_magic(const uint8_t*data,size_t len){
+	if(len<6)return false;
+	return !memcmp(data,"070701",6)||!memcmp(data,"070702",6);
+}
+
+static void magic_string(char*out,size_t size,const uint8_t*data,size_t len){
+	static const char hex[]="0123456789abcdef";
+	size_t used=0;
+	if(len>16)len=16;
+	for(size_t i=0;i<len&&used+2<size;i++){
+		out[used++]=hex[data[i]>>4];
+		out[used++]=hex[data[i]&0xf];
+	}
+	out[used]=0;
+}
+
+static int decode_segment(cpio_parser*parser,compressor*codec,
+	const uint8_t*data,size_t size,size_t*consumed,size_t*entries
+){
+	compressor_options opts;
+	compressor_stream*stream=NULL;
+	compressor_io io={.input=data,.input_size=size};
+	compressor_step step=COMPRESSOR_STEP_MORE;
+	uint8_t*output;
+	size_t used=0,entry_count=0;
+	bool finished=false;
+	int r;
+	if(!(output=malloc(INITRAMFS_IO_SIZE)))return ENOMEM;
+	if((r=compressor_options_init(codec,&opts)))goto out;
+	opts.flags=COMPRESSOR_F_ALLOW_TRAILING;
+	opts.output_limit=SIZE_MAX;
+	if((r=compressor_stream_open(codec,COMPRESSOR_OP_DECOMPRESS,&opts,&stream)))
+		goto out;
+	if((r=cpio_parser_begin(parser,true)))goto out;
+	for(;;){
+		io.output=output;
+		io.output_size=INITRAMFS_IO_SIZE;
+		io.output_used=0;
+		r=compressor_stream_process(stream,&io,&step);
+		if(io.output_used){
+			int feed=cpio_parser_feed(parser,output,io.output_used,&used);
+			if(!r)r=feed;
+		}
+		if(r)goto out;
+		if(step==COMPRESSOR_STEP_DONE||step==COMPRESSOR_STEP_MEMBER){
+			finished=true;
+			break;
+		}
+		if(step==COMPRESSOR_STEP_OUTPUT)continue;
+		if(step!=COMPRESSOR_STEP_INPUT)break;
+		for(;;){
+			io.output=output;
+			io.output_size=INITRAMFS_IO_SIZE;
+			io.output_used=0;
+			r=compressor_stream_finish(stream,&io,&step);
+			if(io.output_used){
+				int feed=cpio_parser_feed(parser,output,io.output_used,&used);
+				if(!r)r=feed;
+			}
+			if(r)break;
+			if(step==COMPRESSOR_STEP_DONE){finished=true;break;}
+			if(step==COMPRESSOR_STEP_OUTPUT)continue;
+			r=EIO;
+			break;
+		}
+		if(finished)break;
+		break;
+	}
+	if(!finished){
+		if(!r)r=EBADMSG;
+		goto out;
+	}
+	if((r=cpio_parser_end(parser,&entry_count)))goto out;
+	*consumed=io.input_used;
+	*entries=entry_count;
+	r=0;
+out:
+	compressor_stream_close(stream);
+	free(output);
+	return r;
+}
+
+int initramfs_extract(file*root,const void*image,size_t size,size_t*entries){
+	const uint8_t*data=image;
+	cpio_parser*parser;
+	size_t off=0,total=0;
+	char magic[3*16+1];
+	int r=0;
+	if(!root||(!image&&size))return EINVAL;
+	if(entries)*entries=0;
+	if(!(parser=cpio_parser_create(root)))return ENOMEM;
+	while(off<size){
+		size_t padding=0,count=0,consumed=0,remaining;
+		compressor*codec;
+		while(off+padding<size&&data[off+padding]==0)padding++;
+		if(padding){
+			log_debug("%zu bytes padding at offset %zu",
+				padding,off);
+			off+=padding;
+			if(off==size)break;
+		}
+		remaining=size-off;
+		if(newc_magic(data+off,remaining)){
+			if((r=cpio_parser_begin(parser,false)))break;
+			if((r=cpio_parser_feed(parser,data+off,remaining,&consumed)))break;
+			if((r=cpio_parser_end(parser,&count)))break;
+			if(!consumed||consumed>remaining){r=EINVAL;break;}
+			log_info("segment at %zu: plain newc, %zu bytes, %zu entries",
+				off,consumed,count);
+			total+=count;
+			off+=consumed;
+			continue;
+		}
+		if(!(codec=compressor_get_by_format(data+off,
+			remaining<64U?remaining:64U))){
+			magic_string(magic,sizeof(magic),data+off,remaining);
+			log_error("unknown segment at offset %zu, %zu bytes, magic %s",
+				off,remaining,magic);
+			r=EBADMSG;
+			break;
+		}
+		if((r=decode_segment(parser,codec,data+off,remaining,&consumed,
+			&count)))break;
+		if(!consumed||consumed>remaining){r=EINVAL;break;}
+		log_info("segment at %zu: %s, %zu bytes, %zu entries",
+			off,compressor_name(codec),consumed,count);
+		total+=count;
+		off+=consumed;
+	}
+	cpio_parser_destroy(parser);
+	if(r)log_error("cannot unpack segment at offset %zu: %s",
+		off,strerror(r));
+	if(entries)*entries=total;
+	return r;
+}
 
 bool initramfs_load(void){
 	int r;
@@ -52,25 +189,16 @@ bool initramfs_load(void){
 		"initrd at 0x%"FMT_HN" size %s (%"FMT_S" bytes)",
 		(uintn_t)phys,readable_float(buff,size),size
 	);
-	/*
-	 * The bootloader gives a physical address. Map it into the linear
-	 * window before reading a single byte of it.
-	 */
 	virt=mm_map_kernel_phy_mem((uintn_t)phys,size,MEM_KERNEL,flags);
 	if(unlikely(virt==0)){
 		log_error("cannot map the initrd: %s",strerr);
-		return false;
-	}
-	if(!cpio_is_valid((void*)virt,size)){
-		log_error("the initrd is not an ASCII cpio (newc) archive");
 		return false;
 	}
 	if(unlikely(!(root=filesystem_get_root()))){
 		log_error("no filesystem root to mount on");
 		return false;
 	}
-	/* Core services already use this root and its mounts. */
-	if(unlikely((r=cpio_extract(root,(void*)virt,size,&count))!=0)){
+	if(unlikely((r=initramfs_extract(root,(void*)virt,size,&count))!=0)){
 		log_error("cannot unpack the initrd: %s",strerror(r));
 		return false;
 	}

@@ -149,8 +149,17 @@ endif
 	@(cd $(TEST_INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) > $@
 	@ls -l $@
 
+$(O)/test-initramfs-concat.cpio: $(O)/test-initramfs.cpio \
+		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors.h \
+		$(TOPDIR)/utils/build-concat-initramfs.py
+	@echo "  CONCAT  $$(realpath --relative-to=$(O) $@)"
+	@python3 $(TOPDIR)/utils/build-concat-initramfs.py $@ $< \
+		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors.h
+	@ls -l $@
+
 initramfs: $(O)/initramfs.cpio
 test-initramfs.cpio: $(O)/test-initramfs.cpio
-.PHONY: initramfs test-initramfs.cpio
+test-initramfs-concat.cpio: $(O)/test-initramfs-concat.cpio
+.PHONY: initramfs test-initramfs.cpio test-initramfs-concat.cpio
 
 target += $(O)/initramfs.cpio

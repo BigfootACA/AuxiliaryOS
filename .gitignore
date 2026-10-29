@@ -49,6 +49,9 @@ vgcore.*
 /busybox
 /kernel-tests.*
 initramfs*.*
+!kernel/tests/fs/initramfs-selftest.c
+!kernel/tests/fixtures/initramfs-vectors.h
+!kernel/fs/cpio/initramfs.c
 initrd*.*
 System.map*
 /cmake-build-*
