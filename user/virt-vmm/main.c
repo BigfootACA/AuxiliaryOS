@@ -65,6 +65,7 @@ int main(int argc,char**argv){
 	}
 	if(!!image!=!!dtb||memory<2*1024*1024||(memory&4095))return 2;
 	int device=-1,vm=-1,cpu=-1,kick=-1,notify=-1,result=1;
+	const char*operation="setup";
 	void*tree=NULL;
 	bool managed=false,irq_bound=false,io_bound=false;
 	uint64_t notifications=0;
@@ -164,6 +165,7 @@ int main(int argc,char**argv){
 	bool shutdown=false;
 	aux_virt_run run={0};
 	while(now_ms()-start<10000){
+		operation="run";
 		run.budget_us=info.run_model?0:info.max_budget_us;
 		if(ioctl(cpu,AUX_VIRT_RUN,&run)<0)goto done;
 		if(notify>=0){
@@ -172,6 +174,7 @@ int main(int argc,char**argv){
 				notifications+=value;
 				if(eventfd_write(kick,value))goto done;
 				aux_virt_event flush=irq;flush.data=notifications;
+				operation="doorbell event";
 				if(ioctl(vm,AUX_VIRT_IRQFD_FLUSH,&flush)<0)goto done;
 			}
 		}
@@ -183,6 +186,7 @@ int main(int argc,char**argv){
 				if(run.address==0x9000000&&run.size==1)putchar(run.data&255);
 				else if(run.address==0x9000008&&run.size==4){
 					aux_virt_event bell={.label=1,.data=1};
+					operation="doorbell";
 					if(ioctl(vm,AUX_VIRT_DOORBELL,&bell)<0)goto done;
 				}else{errno=ENOTSUP;goto done;}
 				run.flags=AUX_VIRT_RUN_COMPLETE;
@@ -208,18 +212,25 @@ int main(int argc,char**argv){
 		}
 	}
 	if(!shutdown){errno=ETIMEDOUT;goto done;}
+	puts("VIRT_VMM_EXIT: shutdown");
 	fflush(stdout);
+	operation="events";
 	if(io_bound){io.flags|=AUX_VIRT_EVENT_REMOVE;if(ioctl(vm,AUX_VIRT_IOEVENTFD,&io)<0)goto done;io_bound=false;}
 	if(irq_bound){irq.flags=AUX_VIRT_EVENT_REMOVE;if(ioctl(vm,AUX_VIRT_IRQFD,&irq)<0)goto done;irq_bound=false;}
+	operation="stop";
 	if(ioctl(vm,AUX_VIRT_STOP,0)<0)goto done;
+	operation="reset";
 	if(managed&&ioctl(vm,AUX_VIRT_RESET,0)<0)goto done;
-	if(ioctl(vm,AUX_VIRT_RECLAIM,0)<0||ioctl(vm,AUX_VIRT_DESTROY,0)<0)goto done;
+	operation="reclaim";
+	if(ioctl(vm,AUX_VIRT_RECLAIM,0)<0)goto done;
+	operation="destroy";
+	if(ioctl(vm,AUX_VIRT_DESTROY,0)<0)goto done;
 	if(ioctl(vm,AUX_VIRT_ALLOC,4096)>=0||errno!=ESHUTDOWN){errno=EIO;goto done;}
 	if(managed&&(ioctl(vm,AUX_VIRT_RESET,0)>=0||errno!=ESHUTDOWN)){errno=EIO;goto done;}
 	printf("VIRT_VMM_DONE: stopped, memory reclaimed, VM destroyed; ioeventfd/irqfd %llu\n",(unsigned long long)notifications);
 	result=0;
 done:
-	if(result&&result!=77)perror("virt-vmm");
+	if(result&&result!=77)fprintf(stderr,"virt-vmm: %s: %s\n",operation,strerror(errno));
 	if(vm>=0&&result)(void)ioctl(vm,AUX_VIRT_DESTROY,0);
 	if(cpu>=0)close(cpu);
 	if(vm>=0)close(vm);

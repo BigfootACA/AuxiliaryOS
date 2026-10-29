@@ -19,13 +19,35 @@ void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data){
 }
 
 static int notify(gh_rm*rm){
+	gh_rm_message*m=&rm->message;
+	if(m->id==GH_RM_MEM_SHARED||m->id==GH_RM_MEM_ACCEPTED||m->id==GH_RM_MEM_RELEASED){
+		gh_rm_memory_note note;
+		int result=gh_rm_memory_notification(m,&note);
+		if(result){
+			log_error("memory notification 0x%08x seq=%u bytes=%zu result=%d",m->id,m->sequence,m->size,result);
+			return result;
+		}
+		log_info("memory notification 0x%08x VM %u parcel=0x%x tag=0x%x",note.id,note.vmid,note.handle,note.tag);
+		for(gh_rm_vm*vm=rm->vms;vm;vm=vm->next)
+			if(vm->vmid==note.vmid&&vm->memory_changed)vm->memory_changed(vm,&note);
+		return 0;
+	}
 	uint16_t vmid;
 	unsigned status;
 	int result=gh_rm_notification(&rm->message,&vmid,&status);
-	if(result)return result;
+	if(result==ENOTSUP){
+		rm->dropped++;
+		log_info("drop unknown notification 0x%08x seq=%u bytes=%zu",m->id,m->sequence,m->size);
+		return 0;
+	}
+	if(result){
+		log_error("VM notification 0x%08x seq=%u bytes=%zu result=%d",m->id,m->sequence,m->size,result);
+		return result;
+	}
 	for(gh_rm_vm*vm=rm->vms;vm;vm=vm->next)if(vm->vmid==vmid){
-		if(rm->message.id==GH_RM_VM_STATUS)log_info("VM %u status=%u payload-le32=%08x,%08x",
-			vmid,status,gh_get_le32(rm->message.data),gh_get_le32(rm->message.data+4));
+		if(rm->message.id==GH_RM_VM_STATUS)log_info("VM %u status=%u",vmid,status);
+		else log_info("VM %u exited type=%u reason-bytes=%u",vmid,gh_get_le16(m->data+2),gh_get_le32(m->data+4));
+		if(m->id==GH_RM_VM_EXITED&&vm->status>=GH_VM_RESETTING)continue;
 		vm->status=status;
 		if(vm->changed)vm->changed(vm);
 	}
@@ -44,6 +66,11 @@ static void abandon_reply(gh_rm*rm){
 	gh_rm_message_init(m,rm->payload,sizeof(rm->payload));
 }
 
+static bool known_notification(uint32_t id){
+	return id==GH_RM_VM_STATUS||id==GH_RM_VM_EXITED||id==GH_RM_MEM_SHARED||
+		id==GH_RM_MEM_RELEASED||id==GH_RM_MEM_ACCEPTED;
+}
+
 /* Zero consumes a stale packet; one hands it to the active message decoder. */
 static int route_packet(gh_rm*rm,const uint8_t*packet,size_t length,bool expected,uint16_t sequence,uint32_t id){
 	if(length<GH_RM_HEADER_SIZE||length>GH_RM_PACKET_SIZE||packet[0]!=0x21)return EPROTO;
@@ -51,6 +78,23 @@ static int route_packet(gh_rm*rm,const uint8_t*packet,size_t length,bool expecte
 	if(count>GH_RM_MAX_CONTINUATIONS)return EPROTO;
 	uint16_t packet_sequence=gh_get_le16(packet+2);
 	uint32_t packet_id=gh_get_le32(packet+4);
+	if(type==3&&!known_notification(packet_id)){
+		rm->dropped++;
+		log_info("drop unknown notification 0x%08x seq=%u fragments=%u",packet_id,packet_sequence,count);
+		if(count){
+			rm->note_ignoring=true;
+			rm->note_sequence=packet_sequence;
+			rm->note_id=packet_id;
+			rm->note_fragments=count;
+			rm->note_received=0;
+		}
+		return 0;
+	}
+	if(type==0&&rm->note_ignoring&&packet_sequence==rm->note_sequence&&packet_id==rm->note_id){
+		if(length==GH_RM_HEADER_SIZE||count!=rm->note_fragments)return EPROTO;
+		if(++rm->note_received==rm->note_fragments)rm->note_ignoring=false;
+		return 0;
+	}
 	if(type==2){
 		if(expected&&packet_sequence==sequence)return packet_id==id?1:EPROTO;
 		if(expected&&packet_sequence>sequence)return EPROTO;
@@ -186,7 +230,7 @@ fail:
 	if(rm->message.active)abandon_reply(rm);
 done:
 	rm->pending=false;
-	log_info("RPC 0x%08x seq=%u result=%d RM error valid=%u raw=0x%x",
+	if(result)log_error("RPC 0x%08x seq=%u result=%d RM error valid=%u raw=0x%x",
 		id,(unsigned)sequence,result,rm->reply_error_valid,rm->reply_error);
 	return result;
 }

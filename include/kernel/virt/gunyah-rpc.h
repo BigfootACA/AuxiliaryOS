@@ -26,6 +26,9 @@
 #define GH_RM_VM_BOOT_CONTEXT 0x56000031U
 #define GH_RM_MEM_SHARE 0x51000013U
 #define GH_RM_MEM_RECLAIM 0x51000015U
+#define GH_RM_MEM_SHARED 0x51100011U
+#define GH_RM_MEM_RELEASED 0x51100012U
+#define GH_RM_MEM_ACCEPTED 0x51100013U
 #define GH_RM_VM_EXITED 0x56100001U
 #define GH_RM_VM_STATUS 0x56100008U
 
@@ -55,5 +58,12 @@ extern void gh_rm_message_init(gh_rm_message*message,void*data,size_t capacity);
 /* A completed message must be consumed and reinitialized before another packet. */
 extern int gh_rm_decode(gh_rm_message*message,const void*packet,size_t length);
 extern int gh_rm_notification(const gh_rm_message*message,uint16_t*vmid,unsigned*status);
+
+typedef struct gh_rm_memory_note{
+	uint32_t id,handle,tag,label;
+	uint16_t vmid;
+}gh_rm_memory_note;
+
+extern int gh_rm_memory_notification(const gh_rm_message*message,gh_rm_memory_note*note);
 
 #endif

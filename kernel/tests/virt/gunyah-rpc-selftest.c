@@ -96,13 +96,88 @@ static void codec(void){
 	note[4]=0xff;
 	gh_rm_message_init(&m,out,sizeof(out));
 	gh_rm_decode(&m,note,sizeof(note));
-	check(gh_rm_notification(&m,&vmid,&status)==ENOTSUP,"reject unknown notification IDs");
+	check(gh_rm_notification(&m,&vmid,&status)==ENOTSUP,"identify unknown notification IDs for dispatcher drop");
+}
+
+static void vm_codec(void){
+	uint8_t data[16]={0x23,1};
+	gh_rm_message m={.id=GH_RM_VM_STATUS,.data=data,.capacity=sizeof(data),.type=3,.complete=true};
+	uint16_t vmid;
+	unsigned status;
+	for(size_t size=0;size<8;size++){
+		m.size=size;
+		check(gh_rm_notification(&m,&vmid,&status)==EPROTO,"reject every truncated VM_STATUS payload");
+	}
+	m.size=9;
+	check(gh_rm_notification(&m,&vmid,&status)==EPROTO,"reject trailing VM_STATUS payload bytes");
+	m.size=8;data[2]=1;
+	check(gh_rm_notification(&m,&vmid,&status)==EPROTO,"reject reserved VM_STATUS fields");
+	data[2]=0;m.id=GH_RM_VM_EXITED;
+	check(!gh_rm_notification(&m,&vmid,&status)&&vmid==0x123&&status==9,"decode an exit with no reason bytes");
+	for(size_t size=0;size<8;size++){
+		m.size=size;
+		check(gh_rm_notification(&m,&vmid,&status)==EPROTO,"reject every truncated VM_EXITED header");
+	}
+	m.size=12;gh_put_le32(data+4,4);
+	check(!gh_rm_notification(&m,&vmid,&status),"decode the complete declared VM exit reason");
+	m.size=11;
+	check(gh_rm_notification(&m,&vmid,&status)==EPROTO,"reject a truncated VM exit reason");
+	m.size=13;
+	check(gh_rm_notification(&m,&vmid,&status)==EPROTO,"reject trailing VM exit reason bytes");
+}
+
+static void memory_codec(void){
+	uint8_t owner[12]={0};
+	gh_put_le32(owner,0x45678);gh_put_le16(owner+4,0x123);gh_put_le32(owner+8,0xabcdef);
+	gh_rm_message m={.data=owner,.size=sizeof(owner),.capacity=sizeof(owner),.type=3,.complete=true};
+	gh_rm_memory_note note;
+	for(unsigned i=0;i<2;i++){
+		m.id=i?GH_RM_MEM_RELEASED:GH_RM_MEM_ACCEPTED;
+		check(!gh_rm_memory_notification(&m,&note)&&note.vmid==0x123&&note.handle==0x45678&&note.tag==0xabcdef,
+			"decode exact ACCEPTED and RELEASED owner notifications");
+		for(size_t size=0;size<sizeof(owner);size++){
+			m.size=size;
+			check(gh_rm_memory_notification(&m,&note)==EPROTO,"reject every truncated owner notification");
+		}
+		m.size=sizeof(owner);owner[6]=1;
+		check(gh_rm_memory_notification(&m,&note)==EPROTO,"owner notification reserved fields must be zero");
+		owner[6]=0;
+		m.size=13;
+		check(gh_rm_memory_notification(&m,&note)==EPROTO,"reject trailing owner notification bytes");
+		m.size=sizeof(owner);
+	}
+	uint8_t shared[48]={0};
+	gh_put_le32(shared,0x45678);shared[5]=1;gh_put_le16(shared+8,3);
+	gh_put_le32(shared+12,7);gh_put_le32(shared+16,0xabcdef);gh_put_le16(shared+20,1);
+	gh_put_le16(shared+24,0x123);shared[26]=7;gh_put_le16(shared+28,1);
+	gh_put_le64(shared+32,0x4000000);
+	m=(gh_rm_message){.id=GH_RM_MEM_SHARED,.data=shared,.size=44,.capacity=sizeof(shared),.type=3,.complete=true};
+	check(!gh_rm_memory_notification(&m,&note)&&note.vmid==3&&note.label==7&&note.tag==0xabcdef,
+		"decode a variable SHARED notification with ACL and region sizes");
+	for(size_t size=0;size<44;size++){
+		m.size=size;
+		check(gh_rm_memory_notification(&m,&note)==EPROTO,"reject every truncated SHARED notification");
+	}
+	m.size=48;
+	check(gh_rm_memory_notification(&m,&note)==EPROTO,"reject trailing bytes outside the declared memory lists");
+	gh_put_le16(shared+40,1);gh_put_le16(shared+46,0x123);
+	check(!gh_rm_memory_notification(&m,&note),"accept a complete memory attribute list");
+	shared[44]=4;
+	check(gh_rm_memory_notification(&m,&note)==EPROTO,"reject an unknown memory attribute");
+	shared[44]=0;gh_put_le16(shared+20,UINT16_MAX);
+	check(gh_rm_memory_notification(&m,&note)==EPROTO,"bound ACL counts before reading entries");
+	gh_put_le16(shared+20,1);gh_put_le16(shared+28,UINT16_MAX);
+	check(gh_rm_memory_notification(&m,&note)==EPROTO,"bound region counts before reading sizes");
+	gh_put_le16(shared+28,1);gh_put_le16(shared+40,UINT16_MAX);
+	check(gh_rm_memory_notification(&m,&note)==EPROTO,"bound attribute counts before reading entries");
+	gh_put_le16(shared+40,1);shared[7]=1;
+	check(gh_rm_memory_notification(&m,&note)==EPROTO,"reject reserved SHARED header bits");
 }
 
 typedef struct fake_rm{
 	uint8_t reply[GH_RM_PACKET_SIZE];
-	uint8_t stale[2][GH_RM_PACKET_SIZE];
-	size_t stale_lengths[2];
+	uint8_t stale[4][GH_RM_PACKET_SIZE];
+	size_t stale_lengths[4];
 	size_t size;
 	uint64_t clock;
 	unsigned sends;
@@ -196,6 +271,29 @@ static int fake_send(void*data,const void*packet,size_t length,bool push){
 		f->stale_count=2;
 		f->size=0;
 	}
+	if(f->mode==21){
+		for(unsigned i=0;i<2;i++){
+			uint8_t*note=f->stale[i];
+			memzero(note,GH_RM_PACKET_SIZE);note[0]=0x21;note[1]=i?4:7;
+			gh_put_le16(note+2,0x3344);gh_put_le32(note+4,0xdeadbeef);
+			f->stale_lengths[i]=12;
+		}
+		f->stale_count=2;f->stale_index=0;f->release_stale=true;
+	}
+	if(f->mode==22){
+		for(unsigned i=0;i<4;i++){
+			uint8_t*part=f->stale[i];
+			memzero(part,GH_RM_PACKET_SIZE);part[0]=0x21;
+			if(i%2==0){
+				part[1]=i?4:7;gh_put_le16(part+2,0x3344);gh_put_le32(part+4,0xdeadbeef);
+				f->stale_lengths[i]=12;
+			}else{
+				part[1]=i==1?6:4;memcpy(part+2,p+2,6);
+				if(i==1){gh_put_le16(part+12,3);f->stale_lengths[i]=14;}else f->stale_lengths[i]=10;
+			}
+		}
+		f->stale_count=4;f->stale_index=0;f->release_stale=true;f->size=0;
+	}
 	return 0;
 }
 
@@ -235,6 +333,24 @@ static bool fake_reserved(void*data,uint16_t vmid){(void)data;return vmid==0x45;
 static void init_fake(gh_rm*rm,fake_rm*f){
 	gh_rm_init(rm,&fake_io,f);
 	rm->self_vmid=3;
+}
+
+static void unknown_notifications(void){
+	gh_rm*rm=zalloc(sizeof(*rm));
+	if(!check(!!rm,"allocate unknown notification dispatcher model"))return;
+	fake_rm f={.mode=21};
+	init_fake(rm,&f);
+	uint16_t vmid;
+	check(!gh_rm_query_vmid(rm,&vmid)&&vmid==3&&!rm->poisoned&&rm->dropped==1,
+		"a fragmented unknown notification never consumes or fails a pending reply");
+	f.stale_count=1;f.stale_index=0;f.stale[0][1]=3;f.stale_lengths[0]=11;
+	check(!gh_rm_poll(rm)&&!rm->poisoned&&rm->dropped==2,
+		"an unknown notification outside a waiter is a logged drop");
+	f=(fake_rm){.mode=22};
+	init_fake(rm,&f);
+	check(!gh_rm_query_vmid(rm,&vmid)&&vmid==3&&!rm->poisoned&&!rm->note_ignoring&&rm->dropped==1,
+		"unknown notification fragments cannot consume interleaved reply fragments");
+	free(rm);
 }
 
 static void transactions(void){
@@ -529,6 +645,9 @@ bad:
 static int rpc_selftest(void){
 	passed=failed=0;
 	codec();
+	vm_codec();
+	memory_codec();
+	unknown_notifications();
 	transactions();
 	device_tree();
 	identification();

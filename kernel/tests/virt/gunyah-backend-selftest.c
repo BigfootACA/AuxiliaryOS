@@ -21,6 +21,7 @@ enum fault{
 	FAULT_INIT,FAULT_INIT_RESET,FAULT_IRQ_BUSY,FAULT_CONTEXT,FAULT_RECLAIM_BUSY,
 	FAULT_INIT_ASYNC,FAULT_INIT_ASYNC_EARLY,FAULT_READY_LOST,FAULT_CONTEXT_STATE,FAULT_START_STATE,
 	FAULT_PAGED_RESOURCES,
+	FAULT_RELEASE_NOTE,FAULT_RELEASE_RESET_LOST,FAULT_START_EXIT,FAULT_RUN_EXIT,
 };
 
 typedef struct model_irq{
@@ -94,6 +95,25 @@ static void enqueue(model*m,const void*data,size_t size){
 static void notification(model*m,unsigned status){
 	uint8_t packet[]={0x21,3,0,0,8,0,0x10,0x56,0x23,1,0,0,0,0,0,0};
 	packet[12]=status;
+	enqueue(m,packet,sizeof(packet));
+}
+
+static void parcel_note(model*m,uint32_t id,bool malformed){
+	uint8_t packet[20]={0x21,3};
+	gh_put_le32(packet+4,id);gh_put_le32(packet+8,0x45678);gh_put_le16(packet+12,0x123);
+	if(malformed)packet[14]=1;
+	enqueue(m,packet,sizeof(packet));
+}
+
+static void unknown_note(model*m){
+	uint8_t packet[11]={0x21,3};
+	gh_put_le32(packet+4,0xdeadbeef);
+	enqueue(m,packet,sizeof(packet));
+}
+
+static void exit_note(model*m){
+	uint8_t packet[20]={0x21,3};
+	gh_put_le32(packet+4,GH_RM_VM_EXITED);gh_put_le16(packet+8,0x123);gh_put_le32(packet+12,4);
 	enqueue(m,packet,sizeof(packet));
 }
 
@@ -234,6 +254,9 @@ static int send(void*data,const void*packet,size_t length,bool push){
 			m->extent_owned=m->demand;
 			if(m->demand)m->shared=false;
 			if(m->fault==FAULT_START_LOST)return 0;
+			if(m->demo)parcel_note(m,GH_RM_MEM_ACCEPTED,false);
+			if(m->demo||m->fault==FAULT_START_EXIT){notification(m,3);unknown_note(m);}
+			if(m->fault==FAULT_START_EXIT){m->running=false;notification(m,9);exit_note(m);}
 			break;
 		case GH_RM_VM_STOP:
 			if(m->size!=8||m->request[2]!=1||gh_get_le32(m->request+4)!=3)m->violation=true;
@@ -246,6 +269,16 @@ static int send(void*data,const void*packet,size_t length,bool push){
 			m->configured=false;
 			if(m->fault==FAULT_RESET)return 0;
 			if(m->fault==FAULT_INIT_RESET)break;
+			if(m->accepted_start&&!m->demand){
+				m->accepted_start=false;
+				notification(m,10);
+				response(m,0,NULL,0);
+				exit_note(m);
+				unknown_note(m);
+				parcel_note(m,GH_RM_MEM_RELEASED,m->fault==FAULT_RELEASE_NOTE);
+				if(m->fault!=FAULT_RELEASE_RESET_LOST)notification(m,11);
+				return 0;
+			}
 			m->accepted_start=false;
 			notification(m,11);break;
 		case GH_RM_MEM_RECLAIM:
@@ -314,13 +347,21 @@ static int run(void*data,uint64_t cap,const uint64_t resume[3],gh_run_reply*repl
 	m->runs++;
 	if(cap!=0x111||!m->running){m->violation=true;return EPROTO;}
 	if(m->fault==FAULT_RUN){reply->state=0xdead;return 0;}
+	if(m->fault==FAULT_RUN_EXIT){
+		m->running=false;notification(m,9);exit_note(m);
+		int result=gh_rm_poll(&m->rm);
+		return result?result:ENOTSUP;
+	}
 	if(m->fault==FAULT_WIDTH){*reply=(gh_run_reply){.state=5,.data={0x9000000,3,0}};return 0;}
 	if(m->park){reply->state=1;complete(&m->entered);return 0;}
 	if(m->demo){
 		static const char text[]="GUNYAH_GUEST_HELLO\n";
 		if(m->phase<sizeof(text)-1)*reply=(gh_run_reply){.state=5,.data={0x9000000,1,text[m->phase++]}};
 		else if(m->phase++==sizeof(text)-1)*reply=(gh_run_reply){.state=5,.data={0x9000008,4,1}};
-		else{m->running=false;notification(m,9);reply->state=0x100;}
+		else{
+			if(m->bells!=1){m->violation=true;return EPROTO;}
+			m->running=false;notification(m,9);exit_note(m);reply->state=0x100;
+		}
 		return 0;
 	}
 	if(m->phase==1&&!m->retry){m->retry=true;return EAGAIN;}
@@ -445,6 +486,74 @@ done:
 	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
 	if(vm)gh_engine_ops.destroy_vm(vm);
 	if(m->host.refs)retain(m);else free(m);
+}
+
+static void system_off_reset(void){
+	model*m=new_model(FAULT_NONE);
+	if(!check(!!m,"allocate the real guest exit sequence model"))return;
+	m->demo=true;
+	void*vm=NULL,*cpu=NULL;
+	int result=prepare(m,&vm,&cpu,true,2*1024*1024);
+	char text[64]={0};
+	unsigned bytes=0;
+	bool off=false;
+	for(unsigned i=0;!result&&i<64;i++){
+		virt_exit exit={0};
+		result=gh_engine_ops.run(cpu,0,&exit);
+		if(result)break;
+		if(exit.reason==VIRT_EXIT_SHUTDOWN){off=true;break;}
+		if(exit.reason!=VIRT_EXIT_MMIO_DATA||!exit.mmio.write){result=EPROTO;break;}
+		if(exit.mmio.address==0x9000000&&exit.mmio.size==1&&bytes<sizeof(text)-1)text[bytes++]=exit.mmio.data;
+		else if(exit.mmio.address==0x9000008&&exit.mmio.size==4)result=gh_engine_ops.doorbell(vm,1,1);
+		else result=EPROTO;
+		if(!result)result=gh_engine_ops.complete_mmio(cpu,0,false);
+	}
+	check(!result&&off&&!strcmp(text,"GUNYAH_GUEST_HELLO\n")&&m->bells==1,
+		"HELLO and the bell complete before SYSTEM_OFF becomes a clean shutdown");
+	if(!result)result=gh_engine_ops.halt_vm(vm);
+	if(!result)result=gh_engine_ops.reset_vm(vm);
+	check(!result&&m->rm.vms->status==11&&!m->rm.poisoned&&m->rm.dropped==2,
+		"RESET reply, late EXITED, unknown note, MEM_RELEASED and RESET11 preserve the waiter");
+	if(!result)result=gh_engine_ops.reclaim_memory(vm);
+	if(!result)result=gh_engine_ops.shutdown_vm(vm);
+	check(!result&&m->reclaims==1&&m->restored==1&&!m->active&&!m->violation,
+		"the successful guest returns its parcel, SCM ownership, pages and VM");
+	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+	if(vm)gh_engine_ops.destroy_vm(vm);
+	if(m->host.refs)retain(m);else free(m);
+}
+
+static void release_note_failures(void){
+	for(unsigned i=0;i<2;i++){
+		model*m=new_model(i?FAULT_RELEASE_RESET_LOST:FAULT_RELEASE_NOTE);
+		if(!check(!!m,"allocate a release notification failure model"))return;
+		void*vm=NULL,*cpu=NULL;
+		int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+		if(!result)result=gh_engine_ops.halt_vm(vm);
+		if(!result)result=gh_engine_ops.reset_vm(vm);
+		check(result==(i?ETIMEDOUT:EPROTO)&&m->rm.poisoned&&!m->reclaims&&!m->restored&&
+			gh_vm_owned_memory(vm)==FAULT_BYTES,"release alone or a malformed note cannot return backing before RESET11");
+		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+		if(vm)gh_engine_ops.destroy_vm(vm);
+		if(m->host.refs)retain(m);else free(m);
+	}
+}
+
+static void terminal_races(void){
+	for(unsigned i=0;i<2;i++){
+		model*m=new_model(i?FAULT_RUN_EXIT:FAULT_START_EXIT);
+		if(!check(!!m,"allocate a terminal notification race model"))return;
+		void*vm=NULL,*cpu=NULL;
+		int result=prepare(m,&vm,&cpu,true,2*1024*1024);
+		virt_exit exit={0};
+		if(!result)result=gh_engine_ops.run(cpu,0,&exit);
+		check(!result&&exit.reason==VIRT_EXIT_SHUTDOWN&&!m->violation,
+			"EXITED wins a START reply or a final unsupported RUN without resurrecting the guest");
+		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+		if(vm)gh_engine_ops.destroy_vm(vm);
+		check(!m->host.refs&&!m->rm.poisoned&&!m->violation,"terminal races still finish the classic teardown");
+		if(m->host.refs)retain(m);else free(m);
+	}
 }
 
 static void success(bool lend,bool dynamic,bool fallback){
@@ -966,6 +1075,9 @@ static int selftest(void){
 	success(false,true,true);
 	image_layout(false);
 	image_layout(true);
+	system_off_reset();
+	release_note_failures();
+	terminal_races();
 	failures();
 	classic_failures();
 	paged_resources();

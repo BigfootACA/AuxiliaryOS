@@ -125,3 +125,33 @@ int gh_rm_notification(const gh_rm_message*m,uint16_t*vmid,unsigned*status){
 	*vmid=gh_get_le16(m->data);
 	return 0;
 }
+
+int gh_rm_memory_notification(const gh_rm_message*m,gh_rm_memory_note*note){
+	if(!m||!note||!m->complete||m->type!=3)return EINVAL;
+	const uint8_t*p=m->data;
+	if(m->id==GH_RM_MEM_ACCEPTED||m->id==GH_RM_MEM_RELEASED){
+		if(m->size!=12||gh_get_le16(p+6))return EPROTO;
+		*note=(gh_rm_memory_note){.id=m->id,.handle=gh_get_le32(p),.vmid=gh_get_le16(p+4),.tag=gh_get_le32(p+8)};
+		return note->handle==UINT32_MAX?EPROTO:0;
+	}
+	if(m->id!=GH_RM_MEM_SHARED)return ENOTSUP;
+	if(m->size<32||p[4]>1||p[5]>2||(p[6]&~1)||p[7]||gh_get_le16(p+10)||gh_get_le16(p+22))return EPROTO;
+	size_t cursor=24;
+	unsigned count=gh_get_le16(p+20);
+	if(!count||count>(m->size-cursor)/4)return EPROTO;
+	for(unsigned i=0;i<count;i++,cursor+=4)if(!p[cursor+2]||(p[cursor+2]&~7)||p[cursor+3])return EPROTO;
+	if(m->size-cursor<4||gh_get_le16(p+cursor+2))return EPROTO;
+	count=gh_get_le16(p+cursor);cursor+=4;
+	if(!count||count>(m->size-cursor)/8)return EPROTO;
+	for(unsigned i=0;i<count;i++,cursor+=8){
+		uint64_t size=gh_get_le64(p+cursor);
+		if(!size||(size&4095))return EPROTO;
+	}
+	if(m->size-cursor<4||gh_get_le16(p+cursor+2))return EPROTO;
+	count=gh_get_le16(p+cursor);cursor+=4;
+	if(count>(m->size-cursor)/4||m->size-cursor!=(size_t)count*4)return EPROTO;
+	for(unsigned i=0;i<count;i++,cursor+=4)if(gh_get_le16(p+cursor)>3)return EPROTO;
+	*note=(gh_rm_memory_note){.id=m->id,.handle=gh_get_le32(p),.vmid=gh_get_le16(p+8),
+		.label=gh_get_le32(p+12),.tag=gh_get_le32(p+16)};
+	return note->handle==UINT32_MAX?EPROTO:0;
+}

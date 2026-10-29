@@ -47,6 +47,7 @@ struct gh_vm{
 	size_t size;
 	uint32_t parcel;
 	bool parcel_tracked;
+	bool parcel_accepted,parcel_released;
 	bool accessible;
 	bool lend;
 	bool configured;
@@ -99,6 +100,18 @@ static void changed(gh_rm_vm*record){
 	}
 }
 
+static void memory_changed(gh_rm_vm*record,const gh_rm_memory_note*note){
+	gh_vm*vm=record->owner;
+	if(!vm->parcel_tracked||note->handle!=vm->parcel)return;
+	if(note->id==GH_RM_MEM_ACCEPTED){
+		vm->parcel_accepted=true;vm->parcel_released=false;
+	}else if(note->id==GH_RM_MEM_RELEASED){
+		vm->parcel_accepted=false;vm->parcel_released=true;
+	}else return;
+	log_info("VM %u parcel 0x%x ledger accepted=%u released=%u",record->vmid,vm->parcel,
+		vm->parcel_accepted,vm->parcel_released);
+}
+
 static void protocol_error(gh_vm*vm){
 	gh_rm*rm=vm->host->rm;
 	if(!mutex_lock_uninterruptible(&rm->lock)){
@@ -139,7 +152,10 @@ static int set_status(gh_vm*vm,unsigned status){
 	if(result)return result;
 	if(vm->record.status==GH_VM_INIT_FAILED&&status!=GH_VM_LOAD)result=ENOEXEC;
 	else if(vm->record.status==GH_VM_EXITED||(vm->record.status==GH_VM_RESET&&status!=GH_VM_LOAD))result=ESHUTDOWN;
-	else vm->record.status=status;
+	else{
+		vm->record.status=status;
+		if(status==GH_VM_RUNNING)__atomic_store_n(&vm->running,true,__ATOMIC_RELEASE);
+	}
 	mutex_unlock(&rm->lock);
 	return result;
 }
@@ -223,9 +239,11 @@ static int assign(gh_vm*vm,bool reclaim){
 		if(reclaim&&c->owners==vm->host->initial_owners)continue;
 		int result=vm->host->ops->assign(vm->host->data,mm_pinned_phys(c->pin),c->size,&c->owners,
 			vm->record.vmid,vm->lend,reclaim);
-		log_info("VM %u SCM %s chunk=%u pa=0x%llx size=0x%zx result=%d",vm->record.vmid,
-			reclaim?"restore":"assign",i,(unsigned long long)mm_pinned_phys(c->pin),c->size,result);
-		if(result){break_vm(vm);return result;}
+		if(result){
+			log_error("VM %u SCM %s chunk=%u pa=0x%llx size=0x%zx result=%d",vm->record.vmid,
+				reclaim?"restore":"assign",i,(unsigned long long)mm_pinned_phys(c->pin),c->size,result);
+			break_vm(vm);return result;
+		}
 	}
 	if(reclaim)vm->accessible=true;
 	if(reclaim)log_info("SCM memory ownership restored");
@@ -273,6 +291,7 @@ static int share_memory(gh_vm*vm,bool lend){
 	if(length!=4||gh_get_le32(reply)==UINT32_MAX){protocol_error(vm);return EPROTO;}
 	vm->parcel=gh_get_le32(reply);
 	vm->parcel_tracked=true;
+	vm->parcel_accepted=vm->parcel_released=false;
 	return 0;
 }
 
@@ -283,6 +302,7 @@ static int return_parcel(gh_vm*vm){
 		int result=call(vm,GH_RM_MEM_RECLAIM,request,sizeof(request),NULL,0,NULL);
 		if(result)return result;
 		vm->parcel_tracked=false;
+		vm->parcel_accepted=vm->parcel_released=false;
 		result=assign(vm,true);
 		if(result)return result;
 		log_info("RM memory parcel reclaimed");
@@ -361,7 +381,7 @@ static int resources(gh_vm*vm){
 		unsigned type=p[0],label=gh_get_le32(p+8);
 		uint64_t cap=gh_get_le64(p+12);
 		uint32_t virq=gh_get_le32(p+24);
-		log_info("VM %u resource type=%u label=%u cap=0x%llx virq=%u",
+		log_debug("VM %u resource type=%u label=%u cap=0x%llx virq=%u",
 			vm->record.vmid,type,label,(unsigned long long)cap,virq);
 		gh_resource*r=&vm->resources[i];
 		*r=(gh_resource){.vm=vm,.type=type,.label=label,.cap=cap};
@@ -462,8 +482,9 @@ static int boot_vm(void*backend,const virt_boot*boot){
 	result=vm_call(vm,GH_RM_VM_START);
 	if(!result){
 		vm->started=true;
+		vm->parcel_accepted=true;
 		result=set_status(vm,GH_VM_RUNNING);
-		if(!result)__atomic_store_n(&vm->running,true,__ATOMIC_RELEASE);
+		if(result==ESHUTDOWN&&vm->record.status==GH_VM_EXITED)result=0;
 	}
 	return result;
 }
@@ -537,6 +558,7 @@ int gh_vm_create_host(gh_host*host,unsigned ipa_bits,void**backend){
 	mutex_lock_uninterruptible(&host->rm->lock);
 	vm->record.owner=vm;
 	vm->record.changed=changed;
+	vm->record.memory_changed=memory_changed;
 	if(vm->record.status<=1)vm->record.status=5;
 	if(host->rm->poisoned||vm->record.uncertain){vm->record.uncertain=true;break_vm(vm);result=EIO;}
 	mutex_unlock(&host->rm->lock);
@@ -642,6 +664,10 @@ static int run_cpu(void*backend,unsigned budget,virt_exit*exit){
 	if(!r)return ENODEV;
 	gh_run_reply reply={0};
 	int result=vm->host->ops->run(vm->host->data,r->cap,cpu->resume,&reply);
+	if(!unavailable(vm)&&!__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE)&&vm->record.status==GH_VM_EXITED){
+		exit->reason=VIRT_EXIT_SHUTDOWN;
+		return 0;
+	}
 	if(result==EAGAIN){exit->reason=VIRT_EXIT_INTERRUPT;return 0;}
 	if(result)return result;
 	cpu->pending=cpu->completed=false;

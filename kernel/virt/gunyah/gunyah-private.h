@@ -31,7 +31,7 @@ typedef struct gh_rm_io{
 typedef struct gh_rm_vm gh_rm_vm;
 enum gh_vm_status{
 	GH_VM_READY=2,GH_VM_RUNNING=3,GH_VM_LOAD=5,
-	GH_VM_INIT_FAILED=8,GH_VM_EXITED=9,GH_VM_RESET=11,
+	GH_VM_INIT_FAILED=8,GH_VM_EXITED=9,GH_VM_RESETTING=10,GH_VM_RESET=11,
 };
 
 typedef struct gh_rm{
@@ -51,6 +51,10 @@ typedef struct gh_rm{
 	uint32_t ignore_id;
 	unsigned ignore_fragments;
 	unsigned ignore_received;
+	bool note_ignoring;
+	uint16_t note_sequence;
+	uint32_t note_id;
+	unsigned note_fragments,note_received;
 	bool poisoned;
 	gh_rm_vm*vms;
 	uint8_t payload[GH_RM_MAX_PAYLOAD];
@@ -66,6 +70,7 @@ struct gh_rm_vm{
 	bool uncertain;
 	void*owner;
 	void(*changed)(gh_rm_vm*vm);
+	void(*memory_changed)(gh_rm_vm*vm,const gh_rm_memory_note*note);
 };
 
 typedef struct gh_run_reply{

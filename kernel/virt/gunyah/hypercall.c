@@ -127,6 +127,8 @@ int gh_hyp_run(const gh_hyp*hyp,uint64_t cap,const uint64_t resume[3],gh_run_rep
 	}
 	int result=gh_hyp_error(res.a0);
 	if(!result)*reply=(gh_run_reply){.state=res.a1,.data={hyp->legacy?res.a3:res.a2,hyp->legacy?res.a4:res.a3,hyp->legacy?res.a5:res.a4}};
+	if(result||res.a1==0x100)log_info("gunyah RUN cap=0x%llx raw=0x%llx state=0x%llx result=%d",
+		(unsigned long long)cap,(unsigned long long)res.a0,(unsigned long long)res.a1,result);
 	return result;
 }
 
@@ -140,23 +142,28 @@ int gh_hyp_bell(const gh_hyp*hyp,uint64_t cap,uint64_t flags){
 		args=(arm_smccc_1_2_regs){.a0=GH_CALL(0x8012),.a1=cap,.a2=flags};
 		arm_smccc_1_2_hvc(&args,&res);
 	}
-	return gh_hyp_error(res.a0);
+	int result=gh_hyp_error(res.a0);
+	if(result)log_error("gunyah BELL cap=0x%llx flags=0x%llx raw=0x%llx result=%d",
+		(unsigned long long)cap,(unsigned long long)flags,(unsigned long long)res.a0,result);
+	return result;
 }
 
 int gh_hyp_unmap(const gh_hyp*hyp,uint64_t space,uint64_t extent,uint64_t address,uint32_t flags,uint64_t physical,size_t size){
 	if(!hyp||hyp->legacy)return ENOTSUP;
 	arm_smccc_1_2_regs args={.a0=GH_CALL(0x802c),.a1=space,.a2=extent,.a3=address,.a4=flags,.a5=physical,.a6=size},res={0};
 	arm_smccc_1_2_hvc(&args,&res);
-	log_info("gunyah UNMAP space=0x%llx extent=0x%llx flags=0x%x raw=0x%llx",
+	int result=gh_hyp_error(res.a0);
+	if(result)log_error("gunyah UNMAP space=0x%llx extent=0x%llx flags=0x%x raw=0x%llx",
 		(unsigned long long)space,(unsigned long long)extent,flags,(unsigned long long)res.a0);
-	return gh_hyp_error(res.a0);
+	return result;
 }
 
 int gh_hyp_donate(const gh_hyp*hyp,uint32_t flags,uint64_t from,uint64_t to,uint64_t physical,size_t size){
 	if(!hyp||hyp->legacy)return ENOTSUP;
 	arm_smccc_1_2_regs args={.a0=GH_CALL(0x8061),.a1=flags,.a2=from,.a3=to,.a4=physical,.a5=size},res={0};
 	arm_smccc_1_2_hvc(&args,&res);
-	log_info("gunyah DONATE from=0x%llx to=0x%llx flags=0x%x raw=0x%llx",
+	int result=gh_hyp_error(res.a0);
+	if(result)log_error("gunyah DONATE from=0x%llx to=0x%llx flags=0x%x raw=0x%llx",
 		(unsigned long long)from,(unsigned long long)to,flags,(unsigned long long)res.a0);
-	return gh_hyp_error(res.a0);
+	return result;
 }
