@@ -35,6 +35,7 @@ int screen_draw_image_locked(
 	rw=MIN(w,scr->width-p->x);
 	rows=MIN(h,scr->height-p->y);
 	if(unlikely(rows>1&&(rows-1)>SIZE_MAX/src_stride))RET(EOVERFLOW);
+	CHKRET(screen_prepare_cpu_locked(scr));
 	for(dy=0;dy<rows;dy++){
 		size_t spos=dy*src_stride;
 		size_t dpos=((dy+p->y)*scr->stride)+((p->x*dps)/8);

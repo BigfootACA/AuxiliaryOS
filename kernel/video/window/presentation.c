@@ -33,7 +33,7 @@ static int window_present_retry_wait(unsigned*retries){
 }
 
 int window_damage(window*win,const area*dirty){
-	screen*scr=window_get_screen(win);
+	screen*scr=window_surface_screen(win);
 	if(unlikely(!scr||!dirty))RET(EINVAL);
 	return screen_mark_dirty(scr,dirty);
 }
@@ -103,7 +103,7 @@ int window_compositor_commit(window_compositor*compositor){
 }
 
 int window_present(window*win,const area*dirty){
-	screen*scr=window_get_screen(win);
+	screen*scr=window_surface_screen(win);
 	area full;
 	unsigned retries=0;
 	int r,wait;

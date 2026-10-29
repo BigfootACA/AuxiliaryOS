@@ -3,12 +3,14 @@
 #include<kernel/interaction/display/gfx2d.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/wait-event.h>
+#include<kernel/mm/cache.h>
+#include"../../../video/window/window-private.h"
 #include<stdlib.h>
 
 typedef struct gfx2d_test_engine{
 	completion entered,release;
 	unsigned calls,maps,unmaps,batches,reads,writes;
-	bool gate,reject_copy;
+	bool gate,reject_copy,ownership;
 	int error,batch_error;
 }gfx2d_test_engine;
 
@@ -49,6 +51,12 @@ static int gfx2d_test_batch_exec(gfx2d_engine*e,const gfx2d_binding*ops,size_t c
 	for(size_t i=0;i<count;i++){
 		int r=gfx2d_test_exec(e,ops[i].op,ops[i].src,ops[i].dst);
 		if(r)return r;
+	}
+	if(t->ownership)for(size_t i=0;i<count;i++){
+		gfx_bo*bo=ops[i].op->dst;
+		if(!bo->cpu_managed)continue;
+		cache_wb_inv_data(bo->cpu,bo->size);
+		bo->gpu_dirty=true;
 	}
 	return 0;
 }
@@ -471,12 +479,14 @@ static void gfx2d_test_window_upload(void){
 	if(!r)r=gfx_bo_create(5,3,24,FORMAT_RGBA8888,&source);
 	check(!r,"window upload creates a padded producer BO and framed cached surface");
 	if(r)goto out;
-	screen*content=window_get_screen(win);
+	state.ownership=true;
+	screen*content=window_surface_screen(win);
 	memset(source->cpu,0x27,source->size);
 	upload_job job={.win=win,.source=source,.dirty={{1,1},{4,2}}};
 	r=upload_worker(&job);
 	check((source->uncached?r==ENOTSUP:r==0),
 		"unsupported NC upload returns before any CPU read fallback");
+	if(!source->uncached)goto cached;
 	memset(content->buffer,0,content->buffer_size);
 	completion_init(&state.entered,"upload-entered");
 	completion_init(&state.release,"upload-release");
@@ -493,17 +503,35 @@ static void gfx2d_test_window_upload(void){
 	r=wait_for_completion_timeout(&state.entered,2000);
 	check(!r&&content->changing&&window_destroy(win)==EBUSY,
 		"window destruction cannot release storage while its upload fence is delayed");
+	check(window_get_screen(win)==NULL,"raw CPU access cannot acquire a window during GPU upload");
 	complete_all(&state.release);
 	r=task_join(worker,&result);
 	worker=NULL;
+	check(!r&&!result&&win->bo->gpu_dirty&&win->bo->cpu_managed&&
+		window_surface_screen(win)==content&&win->bo->gpu_dirty,
+		"private upload and corner writes retain GPU ownership across metadata access");
+	uint8_t snapshot[5*3*4];
+	check(!window_surface_snapshot(win,snapshot,sizeof(snapshot),5,3,20,FORMAT_RGBA8888,NULL)&&
+		!win->bo->gpu_dirty&&snapshot[24]==0x27,
+		"snapshot acquires GPU pixels before CPU reads");
 	check(!r&&!result&&!content->changing&&content->dirty_valid&&
 		((uint8_t*)content->buffer)[content->stride+4]==0x27&&
 		((uint8_t*)content->buffer)[content->stride]==0&&
 		((uint8_t*)content->buffer)[content->stride+16]==0,
 		"fenced upload respects producer padding, frame offset and damaged rectangle");
-	check(window_resize(win,4,3)==0&&window_get_screen(win)->width==4,
+	check(!upload_worker(&job)&&win->bo->gpu_dirty&&window_resize(win,4,3)==0&&
+		window_surface_screen(win)->width==4,
 		"resize replaces retained BO storage after upload completion");
-	gfx2d_engine_unregister(&engine);
+	win->bo->cpu_error=EIO;
+	check(window_surface_snapshot(win,snapshot,sizeof(snapshot),4,3,16,FORMAT_RGBA8888,NULL)==EIO&&
+		screen_fill_screen(content,color_red)==EIO&&window_resize(win,3,3)==EIO&&
+		!content->changing&&!content->flushing,
+		"unsafe DMA retirement blocks snapshots, drawing and resize without leaking state");
+	win->bo->cpu_error=0;
+	check(window_get_screen(win)==content&&!win->bo->cpu_managed,
+		"raw screen exposure keeps conservative cache transitions for retained pointers");
+cached:
+	if(registered)gfx2d_engine_unregister(&engine);
 	registered=false;
 	gfx_bo_put(source);
 	source=NULL;

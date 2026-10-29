@@ -4,6 +4,7 @@
 #include "../../drivers/interaction/display/qcom/dpu/catalog/catalog.h"
 #include "../../drivers/interaction/display/qcom/dpu/internal.h"
 #include <kernel/tests/selftest.h>
+#include <kernel/mm/cache.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -331,6 +332,25 @@ static int gpu_copy_test(struct scanout_fixture *fixture)
 	model.fail = false;
 	check(!copy_worker(&job) && pipe->staged_valid,
 	      "a completed GPU retry can replace the failed inactive contents");
+	gfx_bo_put(source);
+	source = NULL;
+	r = gfx_bo_create_private(5, 3, 24, FORMAT_RGBA8888, &source);
+	if (r)
+		goto out;
+	memset(source->cpu, 0x37, source->size);
+	job.layer.bo = source;
+	job.layer.buffer = source->cpu;
+	before = model.batches;
+	check(!copy_worker(&job) && model.batches == before && inactive[0] == 0x37,
+	      "cached CPU-owned sources keep the software staging path");
+	cache_wb_inv_data(source->cpu, source->size);
+	source->gpu_dirty = true;
+	check(!copy_worker(&job) && model.batches == before + 1,
+	      "cached GPU-owned sources use a fenced staging batch");
+	source->cpu_error = EIO;
+	source->gpu_dirty = false;
+	check(copy_worker(&job) == EIO && !pipe->staged_valid,
+	      "unsafe DMA retirement forbids the cached staging fallback");
 out:
 	complete_all(&model.release);
 	if (worker)

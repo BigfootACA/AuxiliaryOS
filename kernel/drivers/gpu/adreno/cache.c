@@ -157,11 +157,11 @@ int adreno_gfx_cache_plan_build(const gfx2d_binding*ops,size_t count,adreno_gfx_
 	if(!views||!regions||!read||!write)goto out;
 	for(size_t i=0;i<count;i++){
 		const gfx2d_op*op=ops[i].op;
-		if(op->src&&!op->src->uncached){
+		if(op->src&&!op->src->uncached&&!op->src->cpu_managed){
 			if((error=region(op->src,&op->cmd.from,CACHE_READ,&views[used],&regions[used])))goto out;
 			used++;
 		}
-		if(!op->dst->uncached){
+		if(!op->dst->uncached&&!op->dst->cpu_managed){
 			unsigned roles=CACHE_WRITE;
 			if(op->cmd.op==GFX2D_BLEND||op->cmd.op>=GFX2D_ROUND_RECT)roles|=CACHE_READ;
 			if((error=region(op->dst,&op->cmd.to,roles,&views[used],&regions[used])))goto out;
@@ -176,9 +176,15 @@ int adreno_gfx_cache_plan_build(const gfx2d_binding*ops,size_t count,adreno_gfx_
 		(error=project(views,unique,write,writes,&plan->write,&plan->writes)))goto out;
 	/* Preserve dirty bytes in partial destination lines before GPU ownership. */
 	size_t cleans=plan->reads+plan->writes;
-	if(!(plan->clean=calloc(cleans,sizeof(*plan->clean)))){error=ENOMEM;goto out;}
+	if(!(plan->clean=calloc(cleans+count*2U,sizeof(*plan->clean)))){error=ENOMEM;goto out;}
 	if(plan->reads)memcpy(plan->clean,plan->read,plan->reads*sizeof(*plan->clean));
 	if(plan->writes)memcpy(plan->clean+plan->reads,plan->write,plan->writes*sizeof(*plan->clean));
+	for(size_t i=0;i<count;i++)for(unsigned side=0;side<2;side++){
+		const gfx_bo*bo=side?ops[i].op->dst:ops[i].op->src;
+		if(!bo||!bo->cpu_managed)continue;
+		if(bo->cpu_error){error=bo->cpu_error;goto out;}
+		if(!bo->gpu_dirty)plan->clean[cleans++]=(cache_range){bo->cpu,bo->size};
+	}
 	plan->cleans=range_union(plan->clean,cleans);
 	error=0;
 out:

@@ -31,6 +31,10 @@ int screen_required_size(
 	RET(0);
 }
 
+int screen_prepare_cpu_locked(screen*scr){
+	return scr->prepare_cpu?scr->prepare_cpu(scr):0;
+}
+
 bool screen_check_locked(const screen*scr){
 	size_t required;
 	if(unlikely(!scr||!scr->buffer||!scr->buffer_size))return false;

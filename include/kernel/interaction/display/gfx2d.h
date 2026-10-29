@@ -36,6 +36,9 @@ struct gfx_bo{
 	gfx_bo_mapping*mappings;
 	unsigned refs;
 	bool writable,uncached,backing_valid;
+	/* Private aliases require CPU acquire under the buffer's owner lock. */
+	bool cpu_managed,gpu_dirty;
+	int cpu_error;
 };
 
 struct gfx2d_op{
@@ -89,6 +92,8 @@ struct gfx2d_engine{
 
 extern int gfx_bo_create(uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
 extern int gfx_bo_create_cached(uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
+extern int gfx_bo_create_private(uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
+extern int gfx_bo_cpu_acquire(gfx_bo*bo);
 extern int gfx_bo_import_dma(device*dev,void*cpu,dma_addr_t dma,size_t size,
 	uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);
 extern int gfx_bo_import(const ipcbus_kshm*shm,uint32_t width,uint32_t height,size_t stride,color_format fmt,gfx_bo**out);

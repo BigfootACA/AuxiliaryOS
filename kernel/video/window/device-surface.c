@@ -50,6 +50,7 @@
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
 #include"device-private.h"
+#include"window-private.h"
 
 #define WINDOW_CREATE_RETRY_LIMIT 2000U
 #define WINDOW_INFO_RETRY_LIMIT 250U
@@ -499,7 +500,7 @@ int window_method_present(window_request*request){
 		 * restacks every surface and display_refresh's leftover fullscreen
 		 * dirty; that is a full-scene present, not a window flip.
 		 */
-		screen*scr=window_get_screen(client->win);
+		screen*scr=window_surface_screen(client->win);
 		if(scr&&screen_get_dirty(scr,&dirty))r=window_present(client->win,&dirty);
 		else r=window_present(client->win,NULL);
 	}

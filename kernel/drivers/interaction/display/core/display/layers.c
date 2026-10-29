@@ -60,6 +60,10 @@ static int display_layer_allocate_id_locked(display_device*display,uint32_t requ
 	RET(ENOSPC);
 }
 
+static int display_layer_prepare_cpu(screen*scr){
+	return gfx_bo_cpu_acquire(((display_layer*)scr)->bo);
+}
+
 static int display_layer_create_owned_int(
 	device*dev,display_layer**result,uint32_t id,
 	void*buffer,size_t buffer_length,
@@ -82,6 +86,7 @@ static int display_layer_create_owned_int(
 		&layer->screen,buffer,buffer_length,width,height,stride,format
 	))!=0)goto fail;
 	layer->screen.release=display_layer_screen_release;
+	layer->screen.prepare_cpu=display_layer_prepare_cpu;
 	atomic_init(&layer->references);
 	atomic_set(&layer->references,1);
 	layer->display=display,layer->id=id,layer->owner=owner;
@@ -564,6 +569,7 @@ static int display_layer_replace_surface(
 		return r;
 	}
 	if(preserve){
+		if((r=gfx_bo_cpu_acquire(layer->bo)))goto restore;
 		bytes=color_format_bytes(format);
 		copy_width=MIN(old_width,width)*bytes;
 		copy_height=MIN(old_height,height);
@@ -588,6 +594,16 @@ static int display_layer_replace_surface(
 	mutex_unlock(&display->overlay_lock);
 	gfx_bo_put(old_bo);
 	display_clients_schedule(display);
+	return r;
+restore:
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
+	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
+	layer->screen.changing=false,display->screen.changing=false;
+	spinlock_unlock_irqrestore(&layer->screen.lock,screen_flags);
+	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	mutex_unlock(&display->overlay_lock);
 	return r;
 }
 

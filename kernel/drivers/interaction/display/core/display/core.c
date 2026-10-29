@@ -854,6 +854,7 @@ static int display_overlay_stamp_one(display_device*display,display_layer*layer,
 			.frame=layer->screen.frame,
 		},
 		.buffer=layer->screen.buffer,
+		.bo=layer->bo,
 	};
 	view.info.state.opaque=false;
 	CHKRET(display_software_blend(&display->screen,&view,&rect));

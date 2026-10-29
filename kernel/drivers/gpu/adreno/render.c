@@ -199,13 +199,17 @@ static int build(const gfx2d_op*op,void*src,void*dst,adreno_2d_op*out){
 	command.dst=(adreno_2d_surface){.iova=destination->iova,.size=op->dst->size,
 		.width=op->dst->width,.height=op->dst->height,.stride=op->dst->stride};
 	bool bgra=command.opcode==ADRENO_2D_FILL&&op->dst->format==FORMAT_BGRA8888;
-	if(bgra)command.dst.format=ADRENO_2D_RGBA8888;
+	bool raw=command.opcode==ADRENO_2D_COPY&&op->src&&
+		op->src->format==op->dst->format&&
+		(op->dst->format==FORMAT_RGBA8888||op->dst->format==FORMAT_BGRA8888);
+	if(bgra||raw)command.dst.format=ADRENO_2D_RGBA8888;
 	else if((error=format(op->dst->format,&command.dst.format)))return error;
 	if(command.opcode!=ADRENO_2D_FILL){
 		if(!source||!op->src)return EINVAL;
 		command.src=(adreno_2d_surface){.iova=source->iova,.size=op->src->size,
 			.width=op->src->width,.height=op->src->height,.stride=op->src->stride};
-		if((error=format(op->src->format,&command.src.format)))return error;
+		if(raw)command.src.format=ADRENO_2D_RGBA8888;
+		else if((error=format(op->src->format,&command.src.format)))return error;
 	}
 	command.sx=op->cmd.from.x,command.sy=op->cmd.from.y;
 	command.sw=op->cmd.from.w,command.sh=op->cmd.from.h;
@@ -243,6 +247,7 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	adreno_compute_state state={0};
 	adreno_exec_timing execution={0};
 	unsigned used=0,ends[16],buffers=0,start=0;
+	uint32_t fence=0;
 	size_t packed=0;
 	bool enabled=cmdline_lookup("adreno_profile")>=0,profile=false,counters=false;
 	uint64_t begin=microseconds(),acquired,prepared=begin;
@@ -352,7 +357,6 @@ static int batch(gfx2d_engine*engine,const gfx2d_binding*ops,size_t count){
 	prepared=microseconds();
 	imported.safe=false;
 	stage="fence";
-	uint32_t fence=0;
 	error=adreno_exec_indirects_fenced(backend.exec,&memory[0],ends,buffers,5000U,profile?&execution:NULL,&fence);
 	for(size_t i=0;i<imported.count;i++)adreno_gfx_import_use(imported.maps[i],fence);
 	imported.safe=!fence||__atomic_load_n(&backend.exec->retired,__ATOMIC_ACQUIRE)>=fence;
@@ -399,6 +403,12 @@ out:
 	if(!imported.safe){
 		if(backend.exec->power_on)(void)adreno_exec_abort(backend.exec);
 		if(!backend.exec->power_on)imported.safe=true;
+	}
+	if(fence)for(size_t i=0;i<count;i++)for(unsigned side=0;side<2;side++){
+		gfx_bo*bo=side?ops[i].op->dst:ops[i].op->src;
+		if(!bo||!bo->cpu_managed)continue;
+		if(!imported.safe)__atomic_store_n(&bo->cpu_error,EIO,__ATOMIC_RELEASE);
+		if(side)__atomic_store_n(&bo->gpu_dirty,true,__ATOMIC_RELEASE);
 	}
 	if(!retire(&imported)){
 		if(!error)error=EIO,stage="import-unmap";

@@ -147,7 +147,7 @@ static void cache_copy(const cache_range*ranges,size_t count,uint8_t*cpu,uint8_t
 }
 static int cache_stress(void){
 	const size_t size=336U*48U;
-	uint8_t*cpu=malloc(size),*ram=malloc(size),*expected=malloc(size),*mask=malloc(40U*32U);
+	uint8_t*cpu=memalign(PAGE_SIZE,size),*ram=malloc(size),*expected=malloc(size),*mask=malloc(40U*32U);
 	int error=ENOMEM;
 	if(!cpu||!ram||!expected||!mask)goto out;
 	gfx_bo dst={.cpu=cpu,.size=size,.width=80,.height=48,.stride=336,
@@ -215,6 +215,27 @@ static int cache_stress(void){
 	source.uncached=true;
 	if((error=adreno_gfx_cache_plan_build(&binding,1,&plan)))goto out;
 	valid=!plan.reads&&!plan.writes&&!plan.cleans;
+	adreno_gfx_cache_plan_free(&plan);
+	if(!valid){error=EIO;goto out;}
+	dst.uncached=false,dst.cpu_managed=true;
+	if((error=adreno_gfx_cache_plan_build(&binding,1,&plan)))goto out;
+	valid=!plan.writes&&plan.cleans==1&&covers(plan.clean,plan.cleans,cpu)&&
+		covers(plan.clean,plan.cleans,cpu+size-1U);
+	adreno_gfx_cache_plan_free(&plan);
+	if(!valid){error=EIO;goto out;}
+	dst.gpu_dirty=true;
+	if((error=adreno_gfx_cache_plan_build(&binding,1,&plan)))goto out;
+	valid=!plan.writes&&!plan.cleans;
+	adreno_gfx_cache_plan_free(&plan);
+	if(!valid){error=EIO;goto out;}
+	dst.cpu_error=EIO;
+	if(adreno_gfx_cache_plan_build(&binding,1,&plan)!=EIO||gfx_bo_cpu_acquire(&dst)!=EIO){
+		error=EIO;goto out;
+	}
+	dst.cpu_error=0;
+	if((error=gfx_bo_cpu_acquire(&dst))||dst.gpu_dirty){error=EIO;goto out;}
+	if((error=adreno_gfx_cache_plan_build(&binding,1,&plan)))goto out;
+	valid=plan.cleans==1&&!plan.writes;
 	adreno_gfx_cache_plan_free(&plan);
 	if(!valid){error=EIO;goto out;}
 	mixed.cmd.to.x=dst.width;

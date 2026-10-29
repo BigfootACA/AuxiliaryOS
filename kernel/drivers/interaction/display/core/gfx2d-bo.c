@@ -5,6 +5,7 @@
 #include<stdbool.h>
 #include<stdint.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/cache.h>
 #include<kernel/interaction/display/gfx2d.h>
 
 static int gfx_bo_size(uint32_t w,uint32_t h,size_t stride,color_format fmt,size_t*size){
@@ -79,6 +80,23 @@ int gfx_bo_create(uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**o
 
 int gfx_bo_create_cached(uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**out){
 	return gfx_bo_allocate(w,h,stride,fmt,true,out);
+}
+
+int gfx_bo_create_private(uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**out){
+	int r=gfx_bo_create_cached(w,h,stride,fmt,out);
+	if(!r)(*out)->cpu_managed=true;
+	return r;
+}
+
+int gfx_bo_cpu_acquire(gfx_bo*bo){
+	if(!bo||!bo->cpu_managed)return 0;
+	int r=__atomic_load_n(&bo->cpu_error,__ATOMIC_ACQUIRE);
+	if(r)return r;
+	if(__atomic_load_n(&bo->gpu_dirty,__ATOMIC_ACQUIRE)){
+		cache_inv_data(bo->cpu,bo->size);
+		__atomic_store_n(&bo->gpu_dirty,false,__ATOMIC_RELEASE);
+	}
+	return 0;
 }
 
 int gfx_bo_import_dma(device*dev,void*cpu,dma_addr_t dma,size_t allocation,

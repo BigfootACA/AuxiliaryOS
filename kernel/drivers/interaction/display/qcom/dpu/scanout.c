@@ -170,6 +170,13 @@ static int dpu_stage_copies(qcom_dpu_pipe *pipe, const display_layer_view *layer
 			r = EINVAL;
 			goto out;
 		}
+		if (!source->uncached && !(source->cpu_managed && source->gpu_dirty)) {
+			r = gfx_bo_cpu_acquire(source);
+			if (r)
+				goto out;
+			dpu_copy_layer(buffer, &layers[i], corners);
+			continue;
+		}
 		r = dpu_buffer_import(dpu_dma_device(pipe->dpu), buffer, info);
 		if (r)
 			goto out;
@@ -198,8 +205,12 @@ static int dpu_stage_copies(qcom_dpu_pipe *pipe, const display_layer_view *layer
 			if (ops[i].src->uncached)
 				goto out;
 		for (size_t i = 0; i < count; i++)
-			if (sizes[i] && layers[i].bo)
+			if (sizes[i] && layers[i].bo) {
+				r = gfx_bo_cpu_acquire(layers[i].bo);
+				if (r)
+					goto out;
 				dpu_copy_layer(&frame->buffers[i], &layers[i], corners);
+			}
 		r = 0;
 	}
 	if (r)

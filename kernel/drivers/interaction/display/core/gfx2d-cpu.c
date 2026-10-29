@@ -102,6 +102,8 @@ static int gfx2d_cpu_run(const gfx2d_op*op,bool fast){
 	size_t bytes;
 	int r=0;
 	CHKRET(gfx2d_validate(op));
+	CHKRET(gfx_bo_cpu_acquire(op->src));
+	CHKRET(gfx_bo_cpu_acquire(op->dst));
 	if(op->cmd.op>=GFX2D_ROUND_RECT)return gfx2d_paint_exec(op);
 	c=op->cmd,src=op->src,dst=op->dst;
 	bytes=color_format_bytes(dst->format);

@@ -93,6 +93,7 @@ extern int window_hit_test_locked(
 	window**target,window_hit_info*info
 );
 extern int window_surface_create(window*win,const window_config*config,const display_layer_state*state);
+extern screen*window_surface_screen(window*win);
 extern int window_surface_destroy(window*win);
 extern bool window_surface_has_transparent_corners(size_t border,color_format format);
 extern size_t window_surface_corner_radius(

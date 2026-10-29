@@ -27,6 +27,7 @@ static int screen_fill_block_locked(screen*scr,const area*input,color c){
 	if(unlikely(block.s.x>=scr->width||block.s.y>=scr->height))RET(ERANGE);
 	ex=MIN(block.d.x,scr->width),ey=MIN(block.d.y,scr->height);
 	if(unlikely(block.s.x>=ex||block.s.y>=ey))RET(EINVAL);
+	CHKRET(screen_prepare_cpu_locked(scr));
 	for(dy=block.s.y;dy<ey;dy++){
 		void*row=(uint8_t*)scr->buffer+dy*scr->stride+block.s.x*ps;
 		if(ps==4){uint32_t pixel;memcpy(&pixel,buff,4);pixel_fill32(row,pixel,ex-block.s.x);}

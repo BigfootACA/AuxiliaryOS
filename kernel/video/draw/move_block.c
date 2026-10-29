@@ -42,6 +42,7 @@ int screen_move_block(screen*scr,area*input_src,area*input_dest){
 		r=EINVAL;
 		goto done;
 	}
+	if((r=screen_prepare_cpu_locked(scr)))goto done;
 	bp=color_format_bits(scr->format)/8;
 	if(unlikely(!bp)){
 		r=EINVAL;

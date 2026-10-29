@@ -317,13 +317,14 @@ static int compositor_gfx2d(screen*output,const display_layer_view*layers,size_t
 			compositor_buffers_overlap(layer->buffer,layer->info.buffer_size,output->buffer,output->buffer_size))goto out;
 		source[i]=(gfx_bo){.cpu=(void*)layer->buffer,.size=layer->info.buffer_size,
 			.width=layer->info.width,.height=layer->info.height,.stride=layer->info.stride,.format=layer->info.format};
+		gfx_bo*bo=layer->bo?:&source[i];
 		if(opaque&&layer->info.state.corner_radius){
 			uint64_t edge=(uint64_t)layer->info.state.y+layer->info.height;
 			edge=edge>layer->info.state.corner_radius?edge-layer->info.state.corner_radius:0;
 			body.d.y=MIN(body.d.y,edge),strip.s.y=MAX(strip.s.y,edge);
-			if(body.s.y<body.d.y&&compositor_gfx_op(output,layer,&body,&source[i],&destination,true,&ops[used]))used++;
-			if(strip.s.y<strip.d.y&&compositor_gfx_op(output,layer,&strip,&source[i],&destination,false,&ops[used]))used++;
-		}else if(compositor_gfx_op(output,layer,clip,&source[i],&destination,opaque,&ops[used]))used++;
+			if(body.s.y<body.d.y&&compositor_gfx_op(output,layer,&body,bo,&destination,true,&ops[used]))used++;
+			if(strip.s.y<strip.d.y&&compositor_gfx_op(output,layer,&strip,bo,&destination,false,&ops[used]))used++;
+		}else if(compositor_gfx_op(output,layer,clip,bo,&destination,opaque,&ops[used]))used++;
 	}
 	for(size_t i=0;i<used;i++)if(gfx2d_validate(&ops[i]))goto out;
 	r=used?gfx2d_accelerate_batch(ops,used):0;
@@ -434,6 +435,8 @@ static int compositor_blend_layer(
 	if(unlikely(!layer->buffer))RET(EINVAL);
 	r=screen_required_size(layer->info.width,layer->info.height,layer->info.stride,layer->info.format,&required);
 	if(unlikely(r||required>layer->info.buffer_size))RET(EINVAL);
+	CHKRET(gfx_bo_cpu_acquire(layer->bo));
+	CHKRET(screen_prepare_cpu_locked(output));
 	if(compositor_layer_opaque(layer)){
 		area body,strip;
 		uint64_t edge;

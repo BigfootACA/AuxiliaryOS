@@ -314,6 +314,61 @@ out:
 	for(unsigned i=0;i<ARRAY_SIZE(bo);i++)gfx_bo_put(bo[i]);
 	return error;
 }
+static __attribute__((noinline)) int private_batch(adreno_platform*gpu){
+	const color_format formats[]={FORMAT_BGRA8888,FORMAT_RGBA8888};
+	for(unsigned f=0;f<ARRAY_SIZE(formats);f++){
+		gfx_bo*bo[2]={0},reference[2]={{0}};
+		int error=0;
+		for(unsigned i=0;i<2;i++){
+			error=gfx_bo_create_private(80,48,384,formats[f],&bo[i]);
+			if(error)goto out;
+			memset(bo[i]->cpu,0xa5,bo[i]->size);
+			reference[i]=*bo[i],reference[i].cpu=malloc(bo[i]->size);
+			reference[i].cpu_managed=false;
+			if(!reference[i].cpu){error=ENOMEM;goto out;}
+			memcpy(reference[i].cpu,bo[i]->cpu,bo[i]->size);
+		}
+		gfx2d_op ops[3]={
+			{.dst=bo[0],.cmd={.op=GFX2D_FILL,.to={1,2,23,13},.argb=0xff123456}},
+			{.dst=bo[1],.cmd={.op=GFX2D_FILL,.to={2,1,39,21},.argb=0xffabcdef}},
+			{.src=bo[0],.dst=bo[1],.cmd={.op=GFX2D_COPY,.from={1,2,23,13},.to={7,4,23,13}}},
+		};
+		for(unsigned pass=0;pass<2;pass++){
+			for(unsigned i=0;i<ARRAY_SIZE(ops);i++){
+				gfx2d_op op=ops[i];
+				if(op.src)op.src=&reference[0];
+				op.dst=op.dst==bo[0]?&reference[0]:&reference[1];
+				if((error=gfx2d_cpu_exec(&op)))goto out;
+			}
+			uint32_t before=gpu->exec.submitted;
+			if((error=gfx2d_accelerate_batch(ops,ARRAY_SIZE(ops))))goto out;
+			if(gpu->exec.submitted!=before+1U||!bo[0]->gpu_dirty||!bo[1]->gpu_dirty){
+				error=EIO;goto out;
+			}
+			ops[0].cmd.argb=0xff876543,ops[2].cmd.to.y=19;
+		}
+		for(unsigned i=0;i<2;i++){
+			if((error=gfx_bo_cpu_acquire(bo[i])))goto out;
+			if(bo[i]->gpu_dirty||memcmp(bo[i]->cpu,reference[i].cpu,bo[i]->size)){
+				error=EIO;goto out;
+			}
+		}
+		/* Return CPU-written guards and pixels to GPU ownership once more. */
+		memset(bo[0]->cpu,0x71,bo[0]->size);
+		memset(reference[0].cpu,0x71,reference[0].size);
+		gfx2d_op op=ops[2],expected=op;
+		expected.src=&reference[0],expected.dst=&reference[1];
+		if((error=gfx2d_cpu_exec(&expected))||(error=gfx2d_accelerate_batch(&op,1))||
+			(error=gfx_bo_cpu_acquire(bo[1])))goto out;
+		if(memcmp(bo[1]->cpu,reference[1].cpu,bo[1]->size))error=EIO;
+out:
+		for(unsigned i=0;i<2;i++){gfx_bo_put(bo[i]);free(reference[i].cpu);}
+		if(error){dev_err(gpu->dev,"private ownership format %u: %s",formats[f],strerror(error));return error;}
+	}
+	dev_info(gpu->dev,"Adreno private ownership and packed copies match CPU and padding");
+	return 0;
+}
+
 int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
 	if(!gpu->config.info->backend->paint)return native_batch(gpu);
 	gfx_bo*bo[5]={0};
@@ -377,6 +432,7 @@ int adreno_hardware_gfx2d_batch(adreno_platform*gpu){
 	}
 	if(!error)dev_info(gpu->dev,"Adreno gfx2d native/shader batch matches CPU with one fence");
 	if(!error)error=imported_paint(gpu);
+	if(!error)error=private_batch(gpu);
 out:
 	for(unsigned i=0;i<ARRAY_SIZE(bo);i++)gfx_bo_put(bo[i]);
 	gfx_bo_put(storage);
