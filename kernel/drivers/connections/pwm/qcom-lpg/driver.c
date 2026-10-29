@@ -151,6 +151,16 @@ static int lpg_register_led_node(qcom_lpg*lpg,fdt tree,int node){
 	return 0;
 }
 
+bool lpg_is_pwm_child(fdt tree,int node){
+	const char*name;
+	const void*duty;
+	int length;
+	if(!tree||node<0)return false;
+	name=fdt_get_name(tree,node,NULL);
+	duty=fdt_getprop(tree,node,"qcom,duty",&length);
+	return name&&!strcmp(name,"qcom,pwm")&&duty&&length==(int)sizeof(uint32_t);
+}
+
 static int lpg_register_leds(qcom_lpg*lpg){
 	fdt tree=of_node_get_fdt(&lpg->dev->of);
 	int child,node,r;
@@ -158,6 +168,8 @@ static int lpg_register_leds(qcom_lpg*lpg){
 	for(child=fdt_first_subnode(tree,lpg->dev->of.node);child>=0;child=fdt_next_subnode(tree,child)){
 		const char*name=fdt_get_name(tree,child,NULL);
 		if(!fdt_is_enabled(tree,child))continue;
+		/* The PWM child carries the default duty, not an LED description. */
+		if(lpg_is_pwm_child(tree,child))continue;
 		if(name&&!strcmp(name,"multi-led")){
 			for(node=fdt_first_subnode(tree,child);node>=0;node=fdt_next_subnode(tree,node)){
 				if(!fdt_is_enabled(tree,node))continue;

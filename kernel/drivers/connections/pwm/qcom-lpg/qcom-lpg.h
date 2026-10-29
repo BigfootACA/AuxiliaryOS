@@ -132,6 +132,7 @@ struct qcom_lpg{
 
 extern int lpg_read(qcom_lpg*lpg,uint16_t address,void*data,size_t length);
 extern int lpg_write_byte(qcom_lpg*lpg,uint16_t address,uint8_t value);
+extern bool lpg_is_pwm_child(fdt tree,int node);
 extern int lpg_calculate_period(lpg_channel*channel,uint64_t requested);
 extern void lpg_calculate_duty(lpg_channel*channel,uint64_t duty_ns);
 extern int lpg_apply_channel(lpg_channel*channel);

@@ -53,7 +53,7 @@ static uint32_t led_i2c_functions(i2c_adapter*adapter){
 }
 
 static int led_fixture_dt(led_fixture*f){
-	int node;
+	int node,child;
 	f->tree=f->dt;
 	if(fdt_create_empty_tree(f->tree,sizeof(f->dt))||fdt_add_subnode(f->tree,0,"pmic")<0)return EINVAL;
 	node=fdt_path_offset(f->tree,"/pmic");
@@ -76,6 +76,18 @@ static int led_fixture_dt(led_fixture*f){
 			fdt_setprop(f->tree,node,"qcom,duty-pcts",duty,sizeof(duty))||
 			fdt_setprop_string(f->tree,node,"linux,name",i?"pattern-test1":"pattern-test0"))return EINVAL;
 	}
+	node=fdt_add_subnode(f->tree,0,"lpg-children");
+	if(node<0)return EINVAL;
+	if(fdt_add_subnode(f->tree,node,"qcom,pwm")<0)return EINVAL;
+	child=fdt_path_offset(f->tree,"/lpg-children/qcom,pwm");
+	if(child<0||fdt_setprop_u32(f->tree,child,"qcom,duty",2500))return EINVAL;
+	if(fdt_add_subnode(f->tree,node,"led@1")<0)return EINVAL;
+	child=fdt_path_offset(f->tree,"/lpg-children/led@1");
+	if(child<0||fdt_setprop_u32(f->tree,child,"reg",1))return EINVAL;
+	if(fdt_add_subnode(f->tree,node,"qcom,pwm-bad")<0)return EINVAL;
+	child=fdt_path_offset(f->tree,"/lpg-children/qcom,pwm-bad");
+	if(child<0||fdt_setprop_u32(f->tree,child,"qcom,duty",2500))return EINVAL;
+	if(fdt_add_subnode(f->tree,node,"qcom,pwm-no-duty")<0)return EINVAL;
 	f->pwmdev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pmic/pwm")};
 	f->rgbdev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/pmic/rgb")};
 	return 0;
@@ -94,6 +106,10 @@ static int pmic_led_test(void){
 	if(!f)return r;
 	#define check(c) do{if(c)passed++;else{failed++;log_error("FAIL: %s",#c);}}while(0)
 	if(!drv||(r=led_fixture_dt(f))!=0)goto out;
+	check(lpg_is_pwm_child(f->tree,fdt_path_offset(f->tree,"/lpg-children/qcom,pwm")));
+	check(!lpg_is_pwm_child(f->tree,fdt_path_offset(f->tree,"/lpg-children/led@1")));
+	check(!lpg_is_pwm_child(f->tree,fdt_path_offset(f->tree,"/lpg-children/qcom,pwm-bad")));
+	check(!lpg_is_pwm_child(f->tree,fdt_path_offset(f->tree,"/lpg-children/qcom,pwm-no-duty")));
 	f->spmi=(spmi_controller){.dev=&f->bus,.node={.fdt=&f->tree,.node=0},.ops=&spmi_ops,.private=f};
 	strcpy(f->spmi.name,"led-pattern-test");
 	if((r=spmi_controller_register(&f->spmi))!=0)goto out;
