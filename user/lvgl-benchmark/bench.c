@@ -7,6 +7,7 @@
  */
 #include"../../libs/lvgl/demos/benchmark/lv_demo_benchmark.c"
 #include"bench.h"
+#include"../gui/lvgl-gfx2d.h"
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -69,7 +70,9 @@ int lvgl_bench_scene_find(const char*name){
 }
 
 const char*lvgl_bench_requested_backend(void){
-	return backend_off(getenv("AUX_LV_GFX2D"))?"software":"gfx2d";
+	const char*value=getenv("AUX_LV_GFX2D");
+	if(!value||!*value||!strcmp(value,"auto"))return "auto";
+	return backend_off(value)?"software":"gfx2d";
 }
 
 unsigned lvgl_bench_draw_units(void){
@@ -77,9 +80,7 @@ unsigned lvgl_bench_draw_units(void){
 }
 
 const char*lvgl_bench_backend(void){
-	/* A later GPU unit plugs into gfx2d, so extending this check is enough. */
-	if(backend_off(getenv("AUX_LV_GFX2D")))return "software";
-	return lv_draw_get_unit_count()>1?"gfx2d":"software";
+	return aux_lv_gfx2d_active(lv_display_get_default())?"gfx2d":"software";
 }
 
 static uint64_t now_ms(void){

@@ -68,7 +68,7 @@ typedef struct aux_gfx_target{
 	unsigned pending_tasks;
 	size_t pending_checkpoint;
 	uint32_t reported_fallback,reported_software;
-	bool failed,generating;
+	bool failed,generating,automatic,available,frame_software;
 }aux_gfx_target;
 
 typedef struct aux_gfx_unit{
@@ -115,6 +115,7 @@ static int submit(aux_gfx_target*t,const gui_gfx2d_list*list,unsigned tasks){
 		unsigned op=list->ops[i].op;
 		if(op<GFX2D_OP_COUNT)t->commands[op]++;
 	}
+	if(t->automatic&&gui_gfx2d_check(t->client,list)<0)goto fail;
 	if(gui_gfx2d_submit(t->client,list,NULL,0,&seq)<0)goto fail;
 	if(t->profile)t->submit_us+=now_us()-start,start=now_us();
 	t->frame_submits++;
@@ -243,6 +244,8 @@ static bool supported(aux_gfx_unit*u,lv_layer_t*layer,lv_draw_task_t*task){
 static int32_t evaluate(lv_draw_unit_t*base,lv_draw_task_t*task){
 	aux_gfx_unit*u=(aux_gfx_unit*)base;
 	lv_layer_t*layer=task->draw_dsc?((lv_draw_dsc_base_t*)task->draw_dsc)->layer:NULL;
+	aux_gfx_target*t=layer?target_find(u,layer):NULL;
+	if(t&&t->automatic&&(!t->available||t->frame_software))return 0;
 	if(layer&&supported(u,layer,task)&&task->preference_score>80)
 		task->preferred_draw_unit_id=AUX_GFX_UNIT,task->preference_score=80;
 	return 0;
@@ -814,6 +817,15 @@ static void layer_deinit(lv_display_t*display,lv_layer_t*layer){
 
 static void generation_end(aux_gfx_target*t){
 	if(t->generating){
+		if(t->automatic){
+			for(lv_layer_t*layer=t->display->layer_head;layer;layer=layer->next)
+				for(lv_draw_task_t*task=layer->draw_task_head;task;task=task->next)
+					if(!supported(unit,layer,task))t->frame_software=true;
+			if(t->frame_software)for(lv_layer_t*layer=t->display->layer_head;layer;layer=layer->next)
+				for(lv_draw_task_t*task=layer->draw_task_head;task;task=task->next)
+					if(task->preferred_draw_unit_id==AUX_GFX_UNIT)
+						task->preferred_draw_unit_id=1,task->preference_score=100;
+		}
 		t->generating=false;
 		lv_draw_dispatch_resume(t->display);
 	}
@@ -830,6 +842,12 @@ static void render_begin(lv_event_t*event){
 	lv_area_t bounds={0};
 	unsigned last=0;
 	bool found=false;
+	if(t->automatic){
+		bool available=false;
+		t->available=!gui_gfx2d_available(t->client,&available)&&available;
+		t->frame_software=!t->available;
+		if(!t->available)return;
+	}
 	if(t->failed||display->render_mode!=LV_DISPLAY_RENDER_MODE_DIRECT||
 		t->client->info.format!=WINDOW_FORMAT_BGRA8888||
 		lv_obj_has_flag(lv_display_get_layer_sys(display),LV_OBJ_FLAG_HIDDEN))return;
@@ -899,6 +917,12 @@ static void frame(lv_event_t*event){
 	t->frame_submits=0;
 }
 
+bool aux_lv_gfx2d_active(void*display){
+	if(unit)for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display)
+		return !t->failed&&(!t->automatic||(t->available&&!t->frame_software));
+	return false;
+}
+
 int aux_lv_gfx2d_get_stats(void*display,aux_lv_gfx2d_stats*out){
 	if(unit&&out)for(aux_gfx_target*t=unit->targets;t;t=t->next)if(t->display==display){
 		if(flush_target(t)<0)return -1;
@@ -944,6 +968,9 @@ void aux_lv_gfx2d_display_attach(void*display,void*client){
 	for(t=unit->targets;t;t=t->next)if(t->display==display)return;
 	if(!(t=calloc(1,sizeof(*t))))return;
 	t->display=display,t->client=client,t->next=unit->targets,unit->targets=t;
+	const char*enabled=getenv("AUX_LV_GFX2D");
+	t->automatic=!enabled||!*enabled||!strcmp(enabled,"auto");
+	if(t->automatic)(void)gui_gfx2d_available(t->client,&t->available);
 	const char*profile=getenv("AUX_LV_GFX2D_PROFILE");
 	t->profile=profile&&strcmp(profile,"0");
 	const char*inventory=getenv("AUX_LV_GFX2D_INVENTORY");
@@ -956,7 +983,7 @@ void aux_lv_gfx2d_display_attach(void*display,void*client){
 
 lv_draw_unit_t*aux_lv_gfx2d_init(void){
 	const char*enabled=getenv("AUX_LV_GFX2D");
-	if(!enabled||!*enabled||!strcmp(enabled,"0")||!strcmp(enabled,"off"))return NULL;
+	if(enabled&&(!strcmp(enabled,"0")||!strcmp(enabled,"off")))return NULL;
 	if(unit)return &unit->base;
 	if(!(unit=lv_draw_create_unit(sizeof(*unit))))return NULL;
 	unit->base.evaluate_cb=evaluate,unit->base.dispatch_cb=dispatch,unit->base.delete_cb=destroy;

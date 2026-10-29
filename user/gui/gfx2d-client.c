@@ -122,15 +122,44 @@ void gui_gfx2d_fini(gui_gfx2d_list*list){
 	*list=(gui_gfx2d_list){0};
 }
 
-int gui_gfx2d_submit(gui_window_client*client,const gui_gfx2d_list*list,
-	gui_window_client*acquire,uint64_t point,uint64_t*release){
+int gui_gfx2d_available(gui_window_client*client,bool*available){
+	ipcbus_writer w;
+	gui_window_answer answer={0};
+	int64_t version;
+	if(!available){errno=EINVAL;return -1;}
+	*available=false;
+	if(gfx2d_begin(client,&w)<0)return -1;
+	int r=gfx2d_call(client,"Gfx2dInfo",&w,&answer),saved=errno;
+	if(!r){
+		ipcbus_view engines=ipcbus_view_get(answer.value,"engines");
+		if(!ipcbus_view_int(ipcbus_view_get(answer.value,"version"),&version)||version!=GFX2D_ABI_VERSION)
+			r=-1,saved=EPROTO;
+		else for(size_t i=0;i<ipcbus_view_count(engines);i++){
+			ipcbus_view engine=ipcbus_view_at(engines,i);
+			int64_t caps,formats;
+			bool validated=false;
+			if(ipcbus_view_bool(ipcbus_view_get(engine,"validated"),&validated)&&validated&&
+				ipcbus_view_int(ipcbus_view_get(engine,"version"),&version)&&version==GFX2D_ABI_VERSION&&
+				ipcbus_view_int(ipcbus_view_get(engine,"caps"),&caps)&&(caps&GFX2D_CAP_ALL)==GFX2D_CAP_ALL&&
+				ipcbus_view_int(ipcbus_view_get(engine,"formats"),&formats)&&
+				(formats&(1ULL<<FORMAT_BGRA8888))&&(formats&(1ULL<<FORMAT_A8)))
+				*available=true;
+		}
+	}
+	gui_window_answer_release(client,&answer);
+	errno=saved;
+	return r;
+}
+
+static int gfx2d_commands(gui_window_client*client,const gui_gfx2d_list*list,
+	gui_window_client*acquire,uint64_t point,uint64_t*release,bool check_only){
 	ipcbus_writer w;
 	gui_window_answer answer={0};
 	int64_t seq;
 	bool valid;
 	int fd=-1,result,saved;
 	size_t size;
-	if(!client||!list||!list->ops||!list->count||list->count>GFX2D_MAX_OPS||!release||
+	if(!client||!list||!list->ops||!list->count||list->count>GFX2D_MAX_OPS||(!check_only&&!release)||
 		(!acquire&&point)||(acquire&&(!acquire->id||strcmp(client->path,acquire->path)))){
 		errno=EINVAL;return -1;
 	}
@@ -152,10 +181,10 @@ int gui_gfx2d_submit(gui_window_client*client,const gui_gfx2d_list*list,
 		gfx2d_arg(&w,"acquire_client",acquire->id);
 		gfx2d_arg(&w,"acquire",(int64_t)point);
 	}
-	result=gfx2d_call(client,"Submit",&w,&answer);
+	result=gfx2d_call(client,check_only?"Check":"Submit",&w,&answer);
 	saved=errno;
 	if(fd>=0)(void)close(fd);
-	if(result<0){errno=saved;return -1;}
+	if(result<0||check_only){gui_window_answer_release(client,&answer);errno=saved;return result;}
 	valid=ipcbus_view_int(ipcbus_view_get(answer.value,"seq"),&seq);
 	gui_window_answer_release(client,&answer);
 	if(!valid){errno=EPROTO;return -1;}
@@ -167,6 +196,14 @@ fail:
 	ipcbus_writer_fini(&w);
 	errno=saved;
 	return -1;
+}
+
+int gui_gfx2d_submit(gui_window_client*client,const gui_gfx2d_list*list,
+	gui_window_client*acquire,uint64_t point,uint64_t*release){
+	return gfx2d_commands(client,list,acquire,point,release,false);
+}
+int gui_gfx2d_check(gui_window_client*client,const gui_gfx2d_list*list){
+	return gfx2d_commands(client,list,NULL,0,NULL,true);
 }
 
 int gui_gfx2d_wait_stats(gui_window_client*client,uint64_t seq,int timeout,

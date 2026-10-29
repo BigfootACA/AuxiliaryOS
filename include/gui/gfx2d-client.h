@@ -31,6 +31,8 @@ extern int gui_gfx2d_bo_release(gui_window_client*client,gui_gfx_bo*bo);
 extern int gui_gfx2d_record(gui_gfx2d_list*list,const struct gfx2d_cmd*op);
 extern void gui_gfx2d_reset(gui_gfx2d_list*list);
 extern void gui_gfx2d_fini(gui_gfx2d_list*list);
+extern int gui_gfx2d_available(gui_window_client*client,bool*available);
+extern int gui_gfx2d_check(gui_window_client*client,const gui_gfx2d_list*list);
 extern int gui_gfx2d_submit(gui_window_client*client,const gui_gfx2d_list*list,
 	gui_window_client*acquire,uint64_t point,uint64_t*release);
 extern int gui_gfx2d_wait(gui_window_client*client,uint64_t seq,int timeout);

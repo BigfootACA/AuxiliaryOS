@@ -19,6 +19,8 @@ typedef struct gfx_fake{
 	uint64_t sequence;
 	unsigned imports,submits,waits,creates,masks,borders,operations,shared,converts;
 	unsigned interruptions;
+	unsigned checks;
+	bool validated,limited,reject_check;
 	struct{
 		int fd;
 		uint8_t*data;
@@ -80,6 +82,22 @@ static void reply_int(gui_window_answer*answer,const char*key,int64_t value){
 
 static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
 	gfx_fake*state=fake->hook_opaque;
+	if(!strcmp(method,"Gfx2dInfo")){
+		ipcbus_writer*w=gui_window_answer_begin(answer);
+		ipcbus_write_key(w,"version");ipcbus_write_int(w,GFX2D_ABI_VERSION);
+		ipcbus_write_key(w,"engines");ipcbus_write_array_begin(w);ipcbus_write_map_begin(w);
+		ipcbus_write_key(w,"version");ipcbus_write_int(w,GFX2D_ABI_VERSION);
+		ipcbus_write_key(w,"validated");ipcbus_write_bool(w,state->validated);
+		ipcbus_write_key(w,"caps");ipcbus_write_int(w,state->limited?GFX2D_CAP(GFX2D_FILL):GFX2D_CAP_ALL);
+		ipcbus_write_key(w,"formats");ipcbus_write_int(w,(1ULL<<FORMAT_BGRA8888)|(1ULL<<FORMAT_A8));
+		ipcbus_write_map_end(w);ipcbus_write_array_end(w);
+		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"Check")){
+		state->checks++;
+		if(state->reject_check){errno=ENOTSUP;return -1;}
+		return 0;
+	}
 	if(!strcmp(method,"BoImport")){
 		int64_t width,height,stride,format;
 		if(!ipcbus_view_get(args,"shm").at||
@@ -607,10 +625,59 @@ out:
 	}
 }
 
+static void unsupported_line(lv_event_t*event){
+	lv_draw_line_dsc_t line;
+	lv_draw_line_dsc_init(&line);
+	line.p1=(lv_point_precise_t){0,0},line.p2=(lv_point_precise_t){10,10};
+	line.dash_width=1,line.dash_gap=1;
+	lv_draw_line(lv_event_get_layer(event),&line);
+}
+
+static void test_automatic(void){
+	window_fake*fake=calloc(1,sizeof(*fake));
+	gfx_fake gfx={0};
+	aux_lv_window*window;
+	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
+	if(!fake){check(false,"allocates automatic selection fixture");return;}
+	unsetenv("AUX_LV_GFX2D");
+	window_fake_init(fake,16,16);
+	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
+	fake->hook=gfx_hook,fake->hook_opaque=&gfx;
+	if(!(window=aux_lv_window_create(&options))){check(false,"creates automatic selection window");goto out;}
+	lv_display_t*display=aux_lv_window_display(window);
+	lv_obj_t*screen=lv_display_get_screen_active(display);
+	lv_obj_remove_style_all(screen);
+	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_style_bg_color(screen,lv_color_hex(0x123456),0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	lv_refr_now(display);
+	check(!gfx.submits&&!gfx.checks&&!memcmp(fake->pixels,(uint32_t[]){0xff123456},4),
+		"automatic rendering uses software until hardware validation is reported");
+	gfx.validated=true,gfx.limited=true;
+	lv_obj_invalidate(screen);lv_refr_now(display);
+	check(!gfx.submits&&!gfx.checks,"a validated partial engine does not select the paint adapter");
+	gfx.limited=false;
+	lv_obj_invalidate(screen);lv_refr_now(display);
+	check(gfx.submits==1&&gfx.checks==1&&!memcmp(fake->pixels,(uint32_t[]){0xff123456},4),
+		"a validated complete engine selects drawing automatically and preflights commands");
+	lv_obj_add_event_cb(screen,unsupported_line,LV_EVENT_DRAW_MAIN,NULL);
+	lv_obj_invalidate(screen);lv_refr_now(display);
+	check(gfx.submits==1&&gfx.checks==1,"one unsupported task keeps the whole generated frame in software");
+	lv_obj_remove_event_cb(screen,unsupported_line);
+	gfx.reject_check=true;
+	lv_obj_invalidate(screen);lv_refr_now(display);
+	check(gfx.submits==1&&gfx.checks==2&&!memcmp(fake->pixels,(uint32_t[]){0xff123456},4),
+		"a rejected command preflight falls back without submitting drawing");
+	aux_lv_window_destroy(window);
+out:
+	window_fake_fini(fake);free(fake);
+	setenv("AUX_LV_GFX2D","1",1);
+}
+
 int main(void){
 	unsetenv("AUX_LV_GFX2D");
 	if(aux_lv_init()<0)return 1;
-	check(aux_lv_gfx2d_init()==NULL,"software rendering is the default");
+	check(aux_lv_gfx2d_init()!=NULL,"automatic draw selection is available without an override");
 	setenv("AUX_LV_GFX2D","1",1);
 	test_default_fill();
 	test_nested_layers(false,false);
@@ -620,6 +687,7 @@ int main(void){
 	test_refresh_frame(true);
 	test_suspended_displays();
 	test_tiled_rgb();
+	test_automatic();
 	aux_lv_deinit();
 	printf("gui-gfx2d-selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;

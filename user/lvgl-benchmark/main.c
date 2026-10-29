@@ -33,8 +33,8 @@ static void usage(const char*name){
 		"  -f, --fullscreen     run full screen (default)\n"
 		"      --list-scenes    list scene names and exit\n"
 		"  -h, --help           display this help and exit\n\n"
-		"AUX_LV_GFX2D=1 enables gfx2d; software rendering is the default\n"
-		"when its LVGL draw unit is present.\n",
+		"Rendering selects a validated gfx2d engine automatically.\n"
+		"AUX_LV_GFX2D=0 forces software; 1 forces the gfx2d adapter.\n",
 		name
 	);
 }
