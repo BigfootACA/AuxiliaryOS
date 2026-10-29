@@ -4,6 +4,7 @@
 #include<arch/arm64/native-virt.h>
 #include<arch/arm64/hyp.h>
 #include<kernel/virt/platform.h>
+#include<kernel/virt/guest-services.h>
 #include<arch/arm64/platform.h>
 #include<errno.h>
 
@@ -81,7 +82,7 @@ static int native_probe(virt_engine_info*info){
 		if(monitor&&(hyp.features&fault_support)==fault_support)info->features|=VIRT_ENGINE_ARM64_NV_AT_TRANSLATION_FAULTS;
 	}
 	if(arm64_native_has_nv_fault_traps())info->features|=VIRT_ENGINE_ARM64_NV_FAULT_TRAPS;
-	uint64_t counter=arm_read_cntfrq();
+	uint64_t counter=virt_guest_counter_hz();
 	native_platform.counter_hz=counter?counter:1;
 	return 0;
 }

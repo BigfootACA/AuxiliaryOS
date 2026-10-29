@@ -2,6 +2,7 @@
 /* Architected timer state and the Linux userspace-irqchip notification ABI. */
 
 #include"kvm-private.h"
+#include<kernel/virt/guest-services.h>
 #include<errno.h>
 
 #define TIMER_ENABLE UINT64_C(1)
@@ -17,9 +18,7 @@ typedef enum timer_register{
 }timer_register;
 
 static uint64_t counter(void){
-	uint64_t value;
-	__asm__ volatile("isb; mrs %0,cntpct_el0":"=r"(value)::"memory");
-	return value;
+	return virt_guest_counter();
 }
 
 static void offsets(kvm_cpu*cpu,arm64_native_state*state){
