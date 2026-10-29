@@ -57,6 +57,11 @@
 #define ADC5_POLL_DELAY_US              263U
 #define ADC5_FULL_SCALE                 0x70e4U
 #define ADC5_REV2_FULL_SCALE            0x4000U
+#define ADC5_CURRENT_FULL_SCALE         0x2710U
+#define ADC5_REV2_CURRENT_FULL_SCALE    0x1800U
+#define ADC5_GEN3_CURRENT_FULL_SCALE    0x2ee0U
+#define ADC5_GEN4_CURRENT_FULL_SCALE    0x4e20U
+#define ADC5_GEN4_RATIO_MAX             0xffffU
 #define ADC5_MAX_CODE                   0x7fffU
 #define ADC7_RATIO_MAX                  BIT(14)
 #define ADC_PULLUP_OHMS                 100000
@@ -128,6 +133,8 @@ typedef enum qcom_adc_scale{
 typedef struct qcom_adc_variant{
 	qcom_adc_generation generation;
 	uint16_t full_scale;
+	uint16_t full_scale_cur;
+	uint16_t raw_max;
 	uint16_t decimation[3];
 	uint32_t settle1[16];
 	uint32_t settle2[16];
@@ -144,6 +151,8 @@ typedef struct qcom_adc_channel{
 	uint8_t average;
 	uint8_t calibration;
 	uint8_t calibration_value;
+	uint16_t full_scale_cur;
+	uint16_t raw_max;
 	qcom_adc_scale scale;
 }qcom_adc_channel;
 
@@ -184,5 +193,6 @@ extern int qcom_adc_remove(device*dev);
 extern int qcom_adc_gen3_wait_handshake(qcom_spmi_adc*adc);
 extern int qcom_adc_gen3_status_clear(qcom_spmi_adc*adc,unsigned offset,uint8_t value);
 extern int qcom_adc_gen3_configure(qcom_spmi_adc*adc,qcom_adc_channel*channel);
+extern int qcom_adc_gen3_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result);
 
 #endif

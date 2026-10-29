@@ -177,6 +177,10 @@ static int adc_test_tables(void){
 		"match the Linux ADC5 prescale ratios");
 	check(adc5_variant.full_scale==0x70e4U&&adc5_rev2_variant.full_scale==0x4000U&&
 		adc7_variant.full_scale==0x70e4U,"match the Linux ADC5/rev2/ADC7 full scales");
+	check(adc5_variant.full_scale_cur==0x2710U&&
+		adc5_rev2_variant.full_scale_cur==0x1800U&&
+		adc5_gen3_variant.full_scale_cur==0x2ee0U&&
+		adc7_variant.raw_max==0x4000U,"match the Linux ADC5 current scales");
 	check(adc5_variant.decimation[0]==250U&&adc5_variant.decimation[1]==420U&&
 		adc5_variant.decimation[2]==840U&&adc5_rev2_variant.decimation[0]==256U&&
 		adc5_rev2_variant.decimation[1]==512U&&adc5_rev2_variant.decimation[2]==1024U&&
@@ -290,6 +294,7 @@ static int adc_test_scaling(void){
 	adc.channel_count=count;
 	properties[0]=(qcom_adc_channel){
 		.virtual_channel=0x83,.prescale=0,
+		.raw_max=ADC7_RATIO_MAX,
 		.scale=QCOM_ADC_SCALE_VOLTAGE,
 	};
 	properties[1]=(qcom_adc_channel){
@@ -301,6 +306,7 @@ static int adc_test_scaling(void){
 	};
 	properties[3]=(qcom_adc_channel){
 		.virtual_channel=0x17,.prescale=10,
+		.full_scale_cur=ADC5_GEN4_CURRENT_FULL_SCALE,
 		.scale=QCOM_ADC_SCALE_CURRENT,
 	};
 	properties[4]=(qcom_adc_channel){
@@ -313,9 +319,9 @@ static int adc_test_scaling(void){
 	check(qcom_adc_scale_result(&adc,&properties[2],ADC5_FULL_SCALE,&value)==0&&
 		value==664350,"scale the PMIC die temperature");
 	check(qcom_adc_scale_result(&adc,&properties[3],0x1000,&value)==0&&
-		value==830446,"scale the signed gen4 current to microamperes");
+		value==1200000,"scale the signed gen4 current to microamperes");
 	check(qcom_adc_scale_result(&adc,&properties[3],0xf000,&value)==0&&
-		value==-830446,"retain the sign of a negative current sample");
+		value==-1200000,"retain the sign of a negative current sample");
 	check(qcom_adc_scale_result(&adc,&properties[4],ADC5_FULL_SCALE,&value)==0&&
 		value==1875000,"normalize the ADC7 millivolt channel to microvolts");
 	check(qcom_adc_ops.get_type(&(adc_device){.private=&adc},0x17,&type)==0&&
