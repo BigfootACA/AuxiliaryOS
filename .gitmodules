@@ -73,3 +73,21 @@
 [submodule "libs/zstd/upstream"]
 	path = libs/zstd/upstream
 	url = https://github.com/facebook/zstd.git
+[submodule "libs/stb/upstream"]
+	path = libs/stb/upstream
+	url = https://github.com/nothings/stb.git
+[submodule "libs/mxml/upstream"]
+	path = libs/mxml/upstream
+	url = https://github.com/michaelrsweet/mxml.git
+[submodule "libs/hivex/upstream"]
+	path = libs/hivex/upstream
+	url = https://github.com/libguestfs/hivex.git
+[submodule "libs/libtsm/upstream"]
+	path = libs/libtsm/upstream
+	url = https://github.com/Aetf/libtsm.git
+[submodule "libs/lvgl/upstream"]
+	path = libs/lvgl/upstream
+	url = https://github.com/lvgl/lvgl.git
+[submodule "libs/optimized-routines/upstream"]
+	path = libs/optimized-routines/upstream
+	url = https://github.com/ARM-software/optimized-routines.git

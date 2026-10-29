@@ -1,0 +1,10 @@
+stb_image.h and stb_sprintf.h come from nothings/stb.
+
+Upstream: https://github.com/nothings/stb
+Commit: 003501f6d7a8668ce8b6d875e34dd97ad0d5d5b5
+
+Both headers are MIT or public domain, as stated in their file headers.
+Local glue: stb_sprintf.c provides the implementation translation unit and
+the kernel/user build flags; no header content is modified.  Upstream keeps
+stb_sprintf.h in its deprecated directory, so libs/stb/stb_sprintf.h is a
+one-line include wrapper for the existing <stb/stb_sprintf.h> users.

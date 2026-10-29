@@ -1,0 +1,24 @@
+Arm Optimized Routines
+
+Upstream: https://github.com/ARM-software/optimized-routines
+Tag: v23.01
+Commit: 56e3bf05c19c4e28e1f5edd9093c712f16c5c32a
+Submodule: libs/optimized-routines/upstream
+Licence: MIT OR Apache-2.0 WITH LLVM-exception (LICENSE)
+
+Imported paths: math, string and pl.  Upstream tests, benchmarks and build
+files are not built; the local Makefile selects the objects.
+
+Local patches adapt the sources to a freestanding kernel/userspace libc:
+
+- math and pl routines drop the upstream test/signature includes and keep
+  the same polynomials and tables;
+- the aarch64 string and mte sources are no longer hidden behind
+  __ARM_FEATURE_SVE, __ARM_FEATURE_MEMORY_TAGGING or __ARM_NEON, because
+  the local assembler builds them for the selected CPU without the
+  compiler's per-file feature macros;
+- asmdefs.h and stringlib.h expose those entry points unconditionally;
+- whitespace is reflowed to the project line length.
+
+The differing files are those reported by "git diff v23.01 --
+libs/optimized-routines"; no algorithm or data table was changed.

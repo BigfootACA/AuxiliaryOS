@@ -4,6 +4,7 @@ Upstream: https://github.com/libguestfs/hivex
 Tag: v1.3.24
 Tag object: 42b85349d73c482748290376ff178d58e316b41a
 Commit: 7996d79cf910758fcb29554e83f44c94560f170d
+Submodule: libs/hivex/upstream
 Archive: https://codeload.github.com/libguestfs/hivex/tar.gz/refs/tags/v1.3.24
 Archive SHA-256: ad919b43b3b6da483bff475ec101581e97ebd2fd3309e2a0745d28bb6d3345d1
 

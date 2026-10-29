@@ -51,7 +51,7 @@ target-flags-user-gui-image-animation.c.o += \
 # stb_image is third-party code; its own style is not held to the project's warnings.
 # The GIF loader keeps its 32 KiB LZW table on the stack (thread default 256 KiB),
 # so like FreeType's smooth.c it is built outside LTO with a matching stack bound.
-target-flags-user-gui-image-raster.c.o += -I$(TOPDIR)/libs/stb -Wno-unused-function -Wno-cast-qual -Wno-sign-compare
+target-flags-user-gui-image-raster.c.o += -I$(TOPDIR)/libs/stb/upstream -Wno-unused-function -Wno-cast-qual -Wno-sign-compare
 target-flags-user-gui-image-raster.c.o += -fno-lto $(call stack-limit,40960)
 target-flags-user-gui-image-raster.c.o += -isystem $(shell $(CC) -print-file-name=include)
 target-flags-user-gui += -fPIC

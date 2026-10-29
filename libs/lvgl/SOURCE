@@ -1,0 +1,25 @@
+LVGL 9.2.2
+
+Upstream: https://github.com/lvgl/lvgl
+Tag: v9.2.2
+Commit: 7f07a129e8d77f4984fff8e623fd5be18ff42e74
+Submodule: libs/lvgl/upstream
+Licence: MIT (LICENCE.txt)
+
+Imported paths: src (without drivers and optional third-party libraries),
+lvgl.h, lv_version.h and the licence.  Documentation, examples, tests and
+the CI environment are not imported.  lv_conf.h, the Makefile and the
+demos layout are local integration glue.
+
+Local portability patches, all against the pinned upstream commit:
+
+- freetype, lodepng, tiny_ttf and tjpgd adapters use the local userspace
+  headers and allocator; lv_freetype uses the shared FreeType build;
+- thorvg rapidjson integer headers and the pthread OS abstraction build
+  with the local toolchain;
+- textarea, cache, style and draw paths carry the local widget behaviour
+  and the NEON software renderer hook (src/draw/sw/lv_draw_sw_neon.h);
+- three built-in Montserrat fonts are trimmed to the glyphs the UI uses.
+
+The modified files are listed by `git diff v9.2.2 -- libs/lvgl/src`; the
+rest of src is upstream source.

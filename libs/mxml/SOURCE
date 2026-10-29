@@ -1,0 +1,25 @@
+Mini-XML 3.3
+
+Upstream: https://github.com/michaelrsweet/mxml
+Tag: v3.3
+Commit: 0237559fdbcecae34157b547aa2b99e12de305a2
+Submodule: libs/mxml/upstream
+Licence: Apache-2.0 (LICENSE)
+
+Imported files: mxml.h and the mxml-*.c library sources; upstream tools,
+tests and documentation are not built.  config.h and construct.h are the
+local build/ABI glue.
+
+Local patches, kept in the imported files because they touch the parser
+state machine:
+
+- mxml-file.c reads through a 4 KiB buffer and reports end of file,
+  incomplete input and read errors through mxmlLoadFdStatus(), so an
+  interactive XML stream can wait for more data instead of treating a
+  short read as a document end.
+- mxml-private.c uses construct.h for one-time global initialisation
+  instead of the upstream thread-destructor machinery, which the local
+  libc does not provide.
+- mxml-search.c compares the remaining path length as a signed value,
+  avoiding a negative-to-size_t conversion on malformed paths.
+- mxml.h declares mxmlLoadFdStatus().

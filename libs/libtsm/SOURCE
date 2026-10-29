@@ -1,0 +1,27 @@
+libtsm terminal library
+
+Upstream: https://github.com/Aetf/libtsm
+Commit: 6ef38081955dce12ed4b13dd74db91bb9d4e4cb1
+Submodule: libs/libtsm/upstream
+Licence: MIT (COPYING); the bundled htable keeps LICENSE_htable
+
+Imported paths: src/tsm, src/shared/shl-htable.c, external/wcwidth and the
+licence files.  The import started from simple-init
+3d66a6e78d519dd050fbebde4db6c5ac933f9aa4; its PTY helpers are not included
+because Terminal owns the PTY.
+
+Local patches, described in README.auxiliaryos, add the terminal features
+needed by the local Terminal:
+
+- bound scrolling scratch arrays, preserve tabs and pending wrap on resize,
+  discard blank rows below the cursor first, exclude partial-region history;
+- attach combining marks, correct symbol-table IDs and preserve saved
+  charsets;
+- retain REP, private cursor reports, xterm modified keys, mouse/focus
+  modes and bracketed paste, exposed through tsm_vte_get_mode();
+- check extended-colour parameter bounds;
+- build as a userspace library with the private 32-bit width helper.
+
+The patched files are src/tsm/tsm-vte.c, tsm-screen.c, tsm-render.c,
+tsm-selection.c, tsm-unicode.c, libtsm.h, libtsm-int.h,
+src/shared/shl-macro.h and external/wcwidth.
