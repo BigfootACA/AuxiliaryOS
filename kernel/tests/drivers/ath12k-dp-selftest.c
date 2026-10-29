@@ -181,14 +181,14 @@ static int dp_selftest(void){
 		check(ath12k_rx_mpdu(&info,mpdu,sizeof(mpdu),&copied)==ENOTSUP&&!copied);
 		put32(frame,l->mpdu+l->info4,BIT(9)|BIT(18));
 		put32(frame,l->mpdu+l->info2,(6U<<2)|(7U<<15));
-		put32(frame,l->mpdu+l->info5,0xa0);
+		put32(frame,l->mpdu+l->info5,2);
 		put32(frame,l->mpdu+l->pn,0x04030201);
 		put32(frame,l->mpdu+l->pn+4,0x0605);
 		check(ath12k_rx_decode(l,frame,sizeof(frame),&info)==EBADMSG);
 		put32(frame,l->msdu+124,BIT(31));
 		check(!ath12k_rx_decode(l,frame,sizeof(frame),&info));
 		check(info.encrypted&&info.decrypted&&info.cipher==6&&info.tid==7&&info.key==2);
-		check(info.key_octet==0xa0);
+		check(info.key_octet==2);
 		check(info.pn==0x060504030201ULL);
 		check(!ath12k_rx_mpdu(&info,mpdu,sizeof(mpdu),&copied)&&copied==64);
 		info.key=4;
@@ -201,7 +201,7 @@ static int dp_selftest(void){
 			raw[0]=8,raw[1]=0x42,raw[4]=key?1:2,raw[27]=0x20|(key<<6);
 			memcpy(raw+32,"\xaa\xaa\3\0\0\0\x88\xb5payload!",16);
 			put32(frame,l->msdu+72,60),put32(frame,l->msdu+76,0);
-			put32(frame,l->mpdu+l->info5,raw[27]);
+			put32(frame,l->mpdu+l->info5,key);
 			check(!ath12k_rx_decode(l,frame,sizeof(frame),&info)&&info.key==key&&info.decrypted);
 			check(!ath12k_rx_mpdu(&info,mpdu,40,&copied)&&copied==40);
 			check(!memcmp(mpdu,raw,24)&&!memcmp(mpdu+24,raw+32,16));

@@ -24,4 +24,6 @@ extern const struct ath12k_rx_layout ath12k_rx_wcn7850,ath12k_rx_wcn7860;
 extern int ath12k_rx_decode(const struct ath12k_rx_layout*layout,
 	const void*data,size_t capacity,struct ath12k_rx_info*info);
 extern int ath12k_rx_mpdu(const struct ath12k_rx_info*info,void*data,size_t capacity,size_t*length);
+struct ieee80211_rx_status;
+extern void ath12k_rx_status(const struct ath12k_rx_info*info,struct ieee80211_rx_status*status);
 #endif

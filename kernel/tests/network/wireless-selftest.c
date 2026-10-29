@@ -175,6 +175,61 @@ out:
 	return result;
 }
 
+static __attribute__((noinline)) int stripped_receive_test(struct ieee80211_hw*hw,struct wireless_rx_test*rx){
+	struct ieee80211_local*l=hw_to_local(hw);
+	struct key_params params={.cipher=WLAN_CIPHER_SUITE_CCMP,.key=l->keys[0].conf.key,.key_len=16};
+	struct sk_buff*skb=NULL;
+	int result=EIO;
+	unsigned stripped=IEEE80211_RX_DECRYPTED|IEEE80211_RX_IV_STRIPPED|
+		IEEE80211_RX_MIC_STRIPPED|IEEE80211_RX_MMIC_STRIPPED;
+	struct{
+		unsigned flags,pn,key;
+		bool multicast,qos;
+		enum ieee80211_rx_result result;
+	}cases[]={
+		{stripped|IEEE80211_RX_PN_VALID,1,1,true,false,IEEE80211_RX_DELIVER},
+		{stripped|IEEE80211_RX_PN_VALID,1,1,true,false,IEEE80211_RX_REPLAY},
+		{stripped|IEEE80211_RX_PN_VALID,1,1,true,true,IEEE80211_RX_DELIVER},
+		{stripped|IEEE80211_RX_PN_VALID,2,0,true,false,IEEE80211_RX_REPLAY},
+		{stripped,2,1,true,false,IEEE80211_RX_REPLAY},
+		{stripped|IEEE80211_RX_PN_VALID,2,1,true,false,IEEE80211_RX_DELIVER},
+		{stripped|IEEE80211_RX_PN_VALIDATED,0,255,false,false,IEEE80211_RX_DELIVER},
+		{IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID|IEEE80211_RX_PN_VALIDATED,
+			0,1,true,false,IEEE80211_RX_REPLAY},
+		{IEEE80211_RX_IV_STRIPPED|IEEE80211_RX_PN_VALIDATED,0,255,true,false,IEEE80211_RX_DECRYPT},
+	};
+	if(mac80211_config_ops.add_key(hw->wiphy,&l->wdev,1,false,&params))return EIO;
+	l->keys[2].offloaded=true;
+	CHECK(!l->keys[1].valid&&l->keys[2].valid);
+	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
+		size_t header=cases[i].qos?26:24;
+		unsigned count=rx->count;
+		uint64_t before=l->rx_results[cases[i].result];
+		CHECK((skb=alloc_skb(header+12,0)));
+		uint8_t*frame=skb_put_zero(skb,header+12);
+		frame[0]=cases[i].qos?0x88:8,frame[1]=0x42;
+		memcpy(frame+4,l->vif.addr,6);
+		if(cases[i].multicast)memset(frame+4,255,6);
+		memcpy(frame+10,l->vif.bssid,6);memcpy(frame+16,l->vif.bssid,6);
+		ieee80211_put_le16(frame+22,(100+i)<<4);
+		memcpy(frame+header,"\xaa\xaa\3\0\0\0\x88\xb5wifi",12);
+		*IEEE80211_SKB_RXCB(skb)=(struct ieee80211_rx_status){.freq=2412,
+			.flag=cases[i].flags,.pn=cases[i].pn,.keyidx=cases[i].key,.tid=cases[i].qos?0:16};
+		ieee80211_rx_irqsafe(hw,skb);skb=NULL;
+		ieee80211_flush_queues(hw);
+		if(cases[i].result==IEEE80211_RX_DELIVER)CHECK(!wait_for_completion_timeout(&rx->done,1000));
+		CHECK(rx->count==count+(cases[i].result==IEEE80211_RX_DELIVER)&&!rx->bad);
+		CHECK(l->rx_results[cases[i].result]==before+1);
+	}
+	CHECK(l->keys[2].hw_rx_pn[16]==2&&l->keys[2].hw_rx_pn[0]==1);
+	result=0;
+out:
+	kfree_skb(skb);
+	l->keys[2].offloaded=false;
+	mac80211_config_ops.del_key(hw->wiphy,&l->wdev,1,false);
+	return result;
+}
+
 static __attribute__((noinline)) int regulatory_test(struct ieee80211_hw*hw,ipcbus_kconn*bus,ipcbus_kconn*other){
 	struct wiphy*p=hw->wiphy;
 	struct wireless_dev*d=p->wdev;
@@ -466,6 +521,7 @@ static int wireless_selftest(void){
 	mutex_unlock(&hw->wiphy->lock);
 	CHECK(counted);
 	CHECK(!protected_receive_test(hw,&rx));
+	CHECK(!stripped_receive_test(hw,&rx));
 	CHECK(!wireless_call(other,d->path,"DelKey",&w));
 	CHECK(netdev_xmit(d->netdev,packet,sizeof(packet))==EACCES);
 	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));

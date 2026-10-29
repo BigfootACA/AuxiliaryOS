@@ -83,6 +83,7 @@ static enum ieee80211_rx_result ieee80211_rx_data(struct ieee80211_local*l,struc
 	struct ieee80211_rx_status*status=IEEE80211_SKB_RXCB(skb);
 	struct wireless_dev*d=&l->wdev;
 	bool encrypted=status->flag&IEEE80211_RX_DECRYPTED;
+	unsigned validated=IEEE80211_RX_IV_STRIPPED|IEEE80211_RX_PN_VALIDATED;
 	struct ieee80211_key*rx_key=NULL;
 	if(d->state!=CFG80211_ASSOCIATED)return IEEE80211_RX_STATE;
 	if(status->freq!=d->bss.freq)return IEEE80211_RX_FREQ;
@@ -98,7 +99,7 @@ static enum ieee80211_rx_result ieee80211_rx_data(struct ieee80211_local*l,struc
 			if(skb->len<26||(skb->data[24]&0x80)||(fc&0x8000))return IEEE80211_RX_QOS;
 			hdrlen=26;
 		}else if((fc&0x00fc)!=IEEE80211_FTYPE_DATA)return IEEE80211_RX_TYPE;
-		if(encrypted){
+		if(encrypted&&(status->flag&validated)!=validated){
 			if(status->keyidx>3)return IEEE80211_RX_KEY;
 			rx_key=&l->keys[h->addr1[0]&1?1+status->keyidx:0];
 		}

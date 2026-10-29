@@ -358,9 +358,7 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 	}
 	skb_put(skb,length);
 	memset(skb->cb,0,sizeof(skb->cb));
-	*IEEE80211_SKB_RXCB(skb)=(struct ieee80211_rx_status){.freq=info->frequency,
-		.signal=((int)info->rssi-95)*100,.pn=info->pn,.keyidx=info->key,.tid=info->tid,
-		.flag=info->decrypted?IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID:0};
+	ath12k_rx_status(info,IEEE80211_SKB_RXCB(skb));
 	ieee80211_rx_irqsafe(r->hw,skb);
 }
 

@@ -7,6 +7,7 @@
 #include<endian.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/net/mac80211.h>
 #include"../../drivers/net/wireless/ath/ath12k/pci.h"
 #include"../../drivers/net/wireless/ath/ath12k/dp.h"
 
@@ -14,6 +15,7 @@ struct capture{
 	unsigned calls,length,frequency,cipher,key,tid;
 	bool decrypted;
 	uint64_t pn;
+	struct ieee80211_rx_status status;
 	uint8_t data[64];
 	struct ath12k_ring*rollback;
 };
@@ -22,6 +24,7 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 	struct capture*c=context;
 	c->calls++,c->length=info->length,c->frequency=info->frequency;
 	c->cipher=info->cipher,c->key=info->key,c->tid=info->tid,c->decrypted=info->decrypted,c->pn=info->pn;
+	ath12k_rx_status(info,&c->status);
 	memcpy(c->data,info->data,MIN(info->length,sizeof(c->data)));
 	if(c->rollback)*(uint32_t*)c->rollback->remote.cpu=htole32(c->rollback->position);
 }
@@ -245,8 +248,9 @@ static int rx_selftest(void){
 		put32(p->cpu,l->msdu+40,(BIT(12)|BIT(13))<<16);
 		put32(p->cpu,l->msdu+72,raw?60:64),put32(p->cpu,l->msdu+76,raw?0:1U<<8);
 		put32(p->cpu,l->msdu+100,(2412U<<16)|1),put32(p->cpu,l->msdu+124,BIT(31));
+		put32(p->cpu,l->msdu+120,raw?BIT(2):0);
 		put32(p->cpu,l->mpdu+l->info2,6U<<2),put32(p->cpu,l->mpdu+l->info4,BIT(9)|BIT(18));
-		put32(p->cpu,l->mpdu+l->info5,raw?0x60:0x20),put32(p->cpu,l->mpdu+l->pn,2);
+		put32(p->cpu,l->mpdu+l->info5,raw?1:0),put32(p->cpu,l->mpdu+l->pn,2);
 		uint8_t*data=p->cpu+l->size;
 		memset(data,0,64),data[0]=raw?8:0x88,data[1]=0x42,data[4]=raw?1:2;
 		if(raw)memcpy(data+32,"\xaa\xaa\3\0\0\0\x88\xb5payload!",16);
@@ -270,6 +274,10 @@ static int rx_selftest(void){
 		if(deliver){
 			check(capture.decrypted&&capture.cipher==6&&capture.pn==2&&capture.key==raw);
 			check(capture.frequency==2412&&capture.tid==0&&capture.data[0]==(raw?8:0x88));
+			unsigned flags=IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID|IEEE80211_RX_IV_STRIPPED|
+				IEEE80211_RX_MIC_STRIPPED|IEEE80211_RX_MMIC_STRIPPED;
+			check(capture.status.flag==(flags|(raw?0:IEEE80211_RX_PN_VALIDATED)));
+			check(capture.status.keyidx==raw&&capture.status.pn==2&&capture.status.freq==2412);
 		}
 		if(phase==2||phase==11||phase==14)check(dp->rx_reo_errors[11]==1&&!dp->rx_reo_errors[0]);
 		else if(phase==3)check(dp->rx_rxdma_errors[3]==1&&!dp->rx_reo_errors[0]);

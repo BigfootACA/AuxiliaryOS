@@ -4,7 +4,18 @@
 #include<errno.h>
 #include<string.h>
 #include<endian.h>
+#include<kernel/net/mac80211.h>
 #include"rx.h"
+
+void ath12k_rx_status(const struct ath12k_rx_info*info,struct ieee80211_rx_status*status){
+	*status=(struct ieee80211_rx_status){.freq=info->frequency,
+		.signal=((int)info->rssi-95)*100,.pn=info->pn,.keyidx=info->key,.tid=info->tid};
+	if(!info->decrypted)return;
+	status->flag=IEEE80211_RX_DECRYPTED|IEEE80211_RX_PN_VALID|
+		IEEE80211_RX_IV_STRIPPED|IEEE80211_RX_MIC_STRIPPED|IEEE80211_RX_MMIC_STRIPPED;
+	/* Group PN validation stays with mac80211, including null-queue RX. */
+	if(!info->multicast)status->flag|=IEEE80211_RX_PN_VALIDATED;
+}
 
 int ath12k_rx_mpdu(const struct ath12k_rx_info*info,void*data,size_t capacity,size_t*length){
 	if(!info||!data||!length||!info->data)return EINVAL;
@@ -83,7 +94,7 @@ int ath12k_rx_decode(const struct ath12k_rx_layout*l,
 	if(decoded.encrypted&&!decoded.decrypted&&
 		(decoded.format||decoded.cipher!=7||decrypt!=1))return EBADMSG;
 	decoded.key_octet=get32(mpdu+l->info5)&255;
-	decoded.key=(decoded.key_octet>>6)&3;
+	decoded.key=decoded.key_octet;
 	decoded.pn=(uint64_t)get16(mpdu+l->pn+4)<<32|get32(mpdu+l->pn);
 	uint32_t queue_hi=get32(mpdu+l->queue_hi);
 	decoded.queue=(uint64_t)(queue_hi&255)<<32|get32(mpdu+l->queue);
