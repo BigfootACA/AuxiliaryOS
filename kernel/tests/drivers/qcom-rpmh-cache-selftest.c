@@ -210,6 +210,47 @@ static int qcom_rpmh_cache_selftest(void)
 			      &many[RPMH_MAX_COMMANDS - 1], 1) == ENOSPC,
 	      "report ENOSPC when a static TCS group is full");
 
+	cache_test_free(&a);
+	check(!cache_test_init(&a, "cache-test-replay"),
+	      "register a controller for mixed static replay");
+	a.rsc.groups[RPMH_ACTIVE_TCS].count = 0;
+	pd.data = 1;
+	many[0] = batch;
+	many[1] = other;
+	many[1].address += 4;
+	one[0] = 2;
+	check(!qcom_rpmh_write(&a.client[0], QCOM_RPMH_SLEEP_STATE, &pd, 1) &&
+	      !qcom_rpmh_write(&a.client[0], QCOM_RPMH_WAKE_ONLY_STATE, &wake, 1) &&
+	      !qcom_rpmh_write_batch(&a.client[0], QCOM_RPMH_SLEEP_STATE, many, one, 1) &&
+	      !qcom_rpmh_write_batch(&a.client[0], QCOM_RPMH_WAKE_ONLY_STATE, many, one, 1) &&
+	      !qcom_rpmh_flush(&a.client[0]),
+	      "flush BCM batches alongside power-domain single votes");
+	mmio_write32(a.regs + rpmh_layout_v3.command_enable, BIT(7) | 7U);
+	mmio_write32(a.regs + a.rsc.tcs_stride + rpmh_layout_v3.command_status,
+		     RPMH_CMD_STATUS_COMPLETE);
+	check(!qcom_rpmh_write(&a.client[0], QCOM_RPMH_ACTIVE_ONLY_STATE, &pd, 1) &&
+	      a.rsc.dirty && !qcom_rpmh_flush(&a.client[0]),
+	      "replay mixed static votes after borrowing the wake TCS");
+	for (unsigned int state = RPMH_SLEEP_TCS; state <= RPMH_WAKE_TCS; state++) {
+		uint8_t *tcs = a.regs + a.rsc.groups[state].offset * a.rsc.tcs_stride;
+
+		check(mmio_read32(tcs + rpmh_layout_v3.command_enable) == 7U,
+		      "invalidate stale command enables before static replay");
+		check(mmio_read32(tcs + rpmh_layout_v3.command_address) == batch.address &&
+		      mmio_read32(tcs + rpmh_layout_v3.command_stride +
+				  rpmh_layout_v3.command_address) == many[1].address &&
+		      mmio_read32(tcs + 2 * rpmh_layout_v3.command_stride +
+				  rpmh_layout_v3.command_address) == pd.address,
+		      "repack batches before single votes as Linux does");
+	}
+	a.rsc.dirty = true;
+	a.rsc.tcs_in_use = BIT(a.rsc.groups[RPMH_WAKE_TCS].offset);
+	check(qcom_rpmh_flush(&a.client[0]) == EBUSY && a.rsc.dirty,
+	      "do not invalidate an in-flight borrowed wake TCS");
+	a.rsc.tcs_in_use = 0;
+	check(!qcom_rpmh_flush(&a.client[0]),
+	      "retry static replay after the borrower completes");
+
 	r = failed ? EIO : 0;
 	log_info("Qualcomm RPMh cache self test: %u passed, %u failed", passed, failed);
 	cache_test_free(&b);
