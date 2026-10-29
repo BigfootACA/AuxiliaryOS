@@ -32,7 +32,9 @@ for source in "$TOPDIR"/utils/fixtures/qcom-power/*.dts;do
 	name="${source##*/}"
 	dtc -I dts -O dtb -o "$root/qcom-power/${name%.dts}.dtb" "$source"
 done
-if [ -d "$BUILD_DIR/usb-fixtures" ];then
+# The DT fixtures are several megabytes and only the targeted USB run
+# consumes them; keep them out of the memory-tight full-suite boot.
+if [ -n "${USB_DT_FIXTURES:-}" ]&&[ -d "$BUILD_DIR/usb-fixtures" ];then
 	mkdir -p "$root/usb-fixtures"
 	cp -a "$BUILD_DIR/usb-fixtures/." "$root/usb-fixtures/"
 fi
