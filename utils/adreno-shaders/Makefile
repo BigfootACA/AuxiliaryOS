@@ -7,8 +7,18 @@ MESA_URL := https://gitlab.freedesktop.org/mesa/mesa.git
 TOOL_OUT := $(O)/adreno-shaders
 TOOL := $(TOOL_OUT)/compiler
 SHADERS := $(ROOT)/kernel/drivers/gpu/adreno/shaders
+PAINT_TARGET ?= gen8
+CHIP_gen6 := 0x06030002
+CHIP_gen7 := 0x07040001
+CHIP_gen8 := 0x44050001
+CHIP_ID := $(CHIP_$(PAINT_TARGET))
+ifeq ($(CHIP_ID),)
+$(error Unsupported PAINT_TARGET $(PAINT_TARGET))
+endif
+HEADER_DIR := $(SHADERS)$(if $(filter gen8,$(PAINT_TARGET)),,/$(PAINT_TARGET))
+SYMBOL := adreno_$(if $(filter gen8,$(PAINT_TARGET)),,$(PAINT_TARGET)_)paint_
 OPS := 0 1 2 3 4 6 7 8 10 11 12 13 14
-HEADERS := $(addprefix $(SHADERS)/paint-,$(addsuffix .h,$(OPS)))
+HEADERS := $(addprefix $(HEADER_DIR)/paint-,$(addsuffix .h,$(OPS)))
 MESA_DIRS := src include src/compiler src/compiler/nir src/freedreno \
 	src/freedreno/common src/freedreno/ir3 src/freedreno/isa
 TOOL_FLAGS := -std=c11 -O2 -DNDEBUG -DMESA_DEBUG=0 -D_GNU_SOURCE \
@@ -53,7 +63,8 @@ $(TOOL): $(TOOL).o
 $(TOOL_OUT)/paint-%.spv: $(SHADERS)/paint.comp | $(TOOL_OUT)
 	glslangValidator -V --target-env vulkan1.2 -DOP=$* $< -o $@
 
-$(SHADERS)/paint-%.h: $(TOOL_OUT)/paint-%.spv $(TOOL)
-	$(TOOL) $< $(TOOL_OUT)/paint-$*.bin $@ adreno_paint_$*
+$(HEADER_DIR)/paint-%.h: $(TOOL_OUT)/paint-%.spv $(TOOL)
+	mkdir -p $(HEADER_DIR) $(TOOL_OUT)/$(PAINT_TARGET)
+	$(TOOL) $< $(TOOL_OUT)/$(PAINT_TARGET)/paint-$*.bin $@ $(SYMBOL)$* $(CHIP_ID)
 
 .SECONDARY:

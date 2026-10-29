@@ -2,6 +2,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<errno.h>
 #include"compiler/spirv/nir_spirv.h"
 #include"compiler/nir/nir_builder.h"
 #include"freedreno/common/freedreno_dev_info.h"
@@ -28,8 +29,14 @@ static bool lower_push(nir_builder*b,nir_intrinsic_instr*i,void*data){
 }
 
 int main(int argc,char**argv){
-	if(argc!=3&&argc!=5)return 2;
-	if(argc==5&&(!argv[4][0]||(argv[4][0]>='0'&&argv[4][0]<='9')||
+	if(argc<3||argc>6)return 2;
+	uint64_t chipid=0x44050001U;
+	if(argc==4||argc==6){
+		char*end;
+		errno=0;chipid=strtoull(argv[argc-1],&end,0);
+		if(errno||!chipid||*end)return 2;
+	}
+	if(argc>=5&&(!argv[4][0]||(argv[4][0]>='0'&&argv[4][0]<='9')||
 		strspn(argv[4],"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")!=strlen(argv[4])))return 2;
 	FILE*in=fopen(argv[1],"rb");
 	if(!in||fseek(in,0,SEEK_END))return 1;
@@ -39,7 +46,8 @@ int main(int argc,char**argv){
 	if(!words||fread(words,1,size,in)!=(size_t)size)return 1;
 	fclose(in);
 	glsl_type_singleton_init_or_ref();
-	struct fd_dev_id id={.chip_id=0x44050001};
+	struct fd_dev_id id={.chip_id=chipid};
+	if(!fd_dev_info_raw(&id))return 2;
 	struct ir3_compiler_options copts={.disable_cache=true};
 	struct ir3_compiler*c=ir3_compiler_create(NULL,&id,fd_dev_info_raw(&id),&copts);
 	struct spirv_to_nir_options sopts={
@@ -82,7 +90,7 @@ int main(int argc,char**argv){
 	if(!v||v->pvtmem_size)return 1;
 	FILE*out=fopen(argv[2],"wb");
 	if(!out||fwrite(v->bin,1,v->info.size,out)!=v->info.size||fclose(out))return 1;
-	if(argc==5){
+	if(argc>=5){
 		unsigned base=v->const_state->allocs.max_const_offset_vec4;
 		unsigned end=base+(v->imm_state.count+3)/4;
 		if(end>v->constlen)end=v->constlen;
@@ -91,7 +99,7 @@ int main(int argc,char**argv){
 		out=fopen(argv[3],"w");
 		if(!out)return 1;
 		fprintf(out,"/* SPDX-License-Identifier: LGPL-3.0-or-later */\n");
-		fprintf(out,"/* make -f utils/adreno-shaders/Makefile O=build-codex */\n");
+		fprintf(out,"/* make -f utils/adreno-shaders/Makefile PAINT_TARGET=gen%u */\n",c->gen);
 		fprintf(out,"static const uint32_t %s_code[]={\n",argv[4]);
 		for(unsigned i=0;i<v->info.size/4;i++){
 			fprintf(out,"%s0x%08xU,%s",i%6?"":"\t",v->bin[i],i%6==5?"\n":"");
@@ -109,6 +117,7 @@ int main(int argc,char**argv){
 			v->instrlen,v->instrlen<c->info->props.instr_cache_size?v->instrlen:c->info->props.instr_cache_size,
 			v->constlen,v->info.max_reg+1,v->info.max_half_reg+1);
 		fprintf(out,"\t.local_x=%u,.local_y=%u,\n",n->info.workgroup_size[0],n->info.workgroup_size[1]);
+		fprintf(out,"\t.isa=%u,\n",c->gen==8?0:c->gen);
 		fprintf(out,"\t.branchstack=%u,.workgroup=%u,.localid=%u,.merged=%u,.early=%u,\n};\n",
 			ir3_shader_branchstack_hw(v),ir3_find_sysval_regid(v,SYSTEM_VALUE_WORKGROUP_ID),
 			ir3_find_sysval_regid(v,SYSTEM_VALUE_LOCAL_INVOCATION_ID),v->mergedregs,v->early_preamble);
@@ -121,7 +130,7 @@ int main(int argc,char**argv){
 	fprintf(stderr,"data_offset=%u imm=%u imm_base=%u cache=%u merged=%u early=%u\n",
 		v->info.constant_data_offset,v->imm_state.count,v->const_state->allocs.max_const_offset_vec4,
 		c->info->props.instr_cache_size,v->mergedregs,v->early_preamble);
-	if(argc==3&&v->disasm_info.disasm)fputs(v->disasm_info.disasm,stderr);
+	if(argc<=4&&v->disasm_info.disasm)fputs(v->disasm_info.disasm,stderr);
 	ir3_shader_destroy(s);
 	ir3_compiler_destroy(c);
 	glsl_type_singleton_decref();

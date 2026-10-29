@@ -13,16 +13,57 @@
 #include"shaders/paint-12.h"
 #include"shaders/paint-13.h"
 #include"shaders/paint-14.h"
+#include"shaders/gen6/paint-0.h"
+#include"shaders/gen6/paint-1.h"
+#include"shaders/gen6/paint-2.h"
+#include"shaders/gen6/paint-3.h"
+#include"shaders/gen6/paint-4.h"
+#include"shaders/gen6/paint-6.h"
+#include"shaders/gen6/paint-7.h"
+#include"shaders/gen6/paint-8.h"
+#include"shaders/gen6/paint-10.h"
+#include"shaders/gen6/paint-11.h"
+#include"shaders/gen6/paint-12.h"
+#include"shaders/gen6/paint-13.h"
+#include"shaders/gen6/paint-14.h"
+#include"shaders/gen7/paint-0.h"
+#include"shaders/gen7/paint-1.h"
+#include"shaders/gen7/paint-2.h"
+#include"shaders/gen7/paint-3.h"
+#include"shaders/gen7/paint-4.h"
+#include"shaders/gen7/paint-6.h"
+#include"shaders/gen7/paint-7.h"
+#include"shaders/gen7/paint-8.h"
+#include"shaders/gen7/paint-10.h"
+#include"shaders/gen7/paint-11.h"
+#include"shaders/gen7/paint-12.h"
+#include"shaders/gen7/paint-13.h"
+#include"shaders/gen7/paint-14.h"
 
 static const adreno_shader*const programs[GFX2D_OP_COUNT]={
 	&adreno_paint_0,&adreno_paint_1,&adreno_paint_2,&adreno_paint_3,&adreno_paint_4,
 	&adreno_paint_1,&adreno_paint_6,&adreno_paint_7,&adreno_paint_8,&adreno_paint_6,
 	&adreno_paint_10,&adreno_paint_11,&adreno_paint_12,&adreno_paint_13,&adreno_paint_14,
 };
+static const adreno_shader*const gen6[GFX2D_OP_COUNT]={
+	&adreno_gen6_paint_0,&adreno_gen6_paint_1,&adreno_gen6_paint_2,&adreno_gen6_paint_3,&adreno_gen6_paint_4,
+	&adreno_gen6_paint_1,&adreno_gen6_paint_6,&adreno_gen6_paint_7,&adreno_gen6_paint_8,&adreno_gen6_paint_6,
+	&adreno_gen6_paint_10,&adreno_gen6_paint_11,&adreno_gen6_paint_12,&adreno_gen6_paint_13,&adreno_gen6_paint_14,
+};
+static const adreno_shader*const gen7[GFX2D_OP_COUNT]={
+	&adreno_gen7_paint_0,&adreno_gen7_paint_1,&adreno_gen7_paint_2,&adreno_gen7_paint_3,&adreno_gen7_paint_4,
+	&adreno_gen7_paint_1,&adreno_gen7_paint_6,&adreno_gen7_paint_7,&adreno_gen7_paint_8,&adreno_gen7_paint_6,
+	&adreno_gen7_paint_10,&adreno_gen7_paint_11,&adreno_gen7_paint_12,&adreno_gen7_paint_13,&adreno_gen7_paint_14,
+};
+static const adreno_shader*const*library(unsigned isa){
+	return isa==6U?gen6:isa==7U?gen7:isa==0U?programs:NULL;
+}
 
-size_t adreno_paint_library_size(void){
+size_t adreno_paint_library_size(unsigned isa){
+	const adreno_shader*const*programs=library(isa);
 	size_t size=0;
-	for(unsigned i=0;i<ARRAY_SIZE(programs);i++){
+	if(!programs)return 0;
+	for(unsigned i=0;i<GFX2D_OP_COUNT;i++){
 		bool duplicate=false;
 		for(unsigned j=0;j<i;j++)if(programs[i]==programs[j])duplicate=true;
 		if(!duplicate)size+=round_up(programs[i]->size,128U);
@@ -30,9 +71,11 @@ size_t adreno_paint_library_size(void){
 	return size;
 }
 
-void adreno_paint_library_copy(void*cpu,uint32_t offsets[GFX2D_OP_COUNT]){
+void adreno_paint_library_copy(unsigned isa,void*cpu,uint32_t offsets[GFX2D_OP_COUNT]){
+	const adreno_shader*const*programs=library(isa);
 	size_t size=0;
-	for(unsigned i=0;i<ARRAY_SIZE(programs);i++){
+	if(!programs||!cpu||!offsets)return;
+	for(unsigned i=0;i<GFX2D_OP_COUNT;i++){
 		unsigned j;
 		for(j=0;j<i;j++)if(programs[i]==programs[j])break;
 		if(j<i){offsets[i]=offsets[j];continue;}
@@ -66,6 +109,8 @@ static int paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addre
 	int error;
 	if(!op||!addresses||!words||!count)return EINVAL;
 	*count=0;
+	const adreno_shader*const*programs=library(addresses->isa);
+	if(!programs)return EINVAL;
 	if(!masks||masks>64U||(masks>1U&&op->cmd.op!=GFX2D_MASK))return EINVAL;
 	if((error=gfx2d_validate(op)))return error;
 	if(gfx_bo_alias(op->src,op->dst)||op->dst->width>16384||op->dst->height>16384||
@@ -95,17 +140,17 @@ static int paint_emit(const gfx2d_op*op,uint64_t shader,const adreno_paint_addre
 	unsigned w=(width+x-1U)/x,h=(height+y-1U)/y;
 	if(op->cmd.op==GFX2D_SHADOW){
 		unsigned radius=((uint32_t)op->cmd.paint.blur+65535U)/65536U;
-		error=adreno_compute_emit_cached(program,shader,params,(op->cmd.to.w+radius*2U+x-1U)/x,
+		error=adreno_compute_emit_cached(program,shader,addresses->scratch,params,(op->cmd.to.w+radius*2U+x-1U)/x,
 			(op->cmd.to.h+radius*2U+y-1U)/y,output,ARRAY_SIZE(output),&first,cache);
 		if(error)return error;
 		params[12]=1;
-		error=adreno_compute_emit_cached(program,shader,params,w,(op->cmd.to.h+radius*2U+y-1U)/y,
+		error=adreno_compute_emit_cached(program,shader,addresses->scratch,params,w,(op->cmd.to.h+radius*2U+y-1U)/y,
 			output+first,ARRAY_SIZE(output)-first,&second,cache);
 		if(error)return error;
 		params[12]=2;
-		error=adreno_compute_emit_cached(program,shader,params,w,h,
+		error=adreno_compute_emit_cached(program,shader,addresses->scratch,params,w,h,
 			output+first+second,ARRAY_SIZE(output)-first-second,&third,cache);
-	}else error=adreno_compute_emit_grid_cached(program,shader,params,w,h,masks,
+	}else error=adreno_compute_emit_grid_cached(program,shader,addresses->scratch,params,w,h,masks,
 		output,ARRAY_SIZE(output),&first,cache);
 	if(error)return error;
 	if(first+second+third>capacity)return ENOSPC;

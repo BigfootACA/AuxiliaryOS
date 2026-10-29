@@ -3,6 +3,7 @@
 #define TAG "adreno-exec-test"
 #include"../../drivers/gpu/adreno/exec.h"
 #include"../../drivers/gpu/adreno/paint.h"
+#include"../../drivers/gpu/adreno/paint-cases.h"
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -322,6 +323,100 @@ static void pixels(model*m){
 		m->exec.submitted==before+2U,"reject empty indirect segments before publication");
 	m->indirect=(adreno_mem){0};
 }
+static bool stream_reg(const uint32_t*words,unsigned count,unsigned reg,uint32_t*value){
+	for(unsigned i=0;i<count;){
+		uint32_t header=words[i++],type=header>>28;
+		unsigned n=type==4U?header&127U:header&0x3fffU;
+		if(n>count-i)return false;
+		unsigned base=(header>>8)&0x3ffffU;
+		if(type==4U&&reg>=base&&reg-base<n){*value=words[i+reg-base];return true;}
+		i+=n;
+	}
+	return false;
+}
+static unsigned stream_packet(const uint32_t*words,unsigned count,unsigned opcode,uint32_t first){
+	unsigned found=0;
+	for(unsigned i=0;i<count;){
+		uint32_t header=words[i++],type=header>>28;
+		unsigned n=type==4U?header&127U:header&0x3fffU;
+		if(n>count-i)return 0;
+		if(type==7U&&((header>>16)&127U)==opcode&&n&&words[i]==first)found++;
+		i+=n;
+	}
+	return found;
+}
+static void paint_generations(void){
+	uint32_t*words=malloc((ADRENO_PAINT_WORDS+1U)*4U),pixel=0,source_pixel=0;
+	if(!check(words!=NULL,"allocate generation command fixture"))return;
+	gfx_bo bo={.cpu=&pixel,.width=16,.height=16,.stride=128,.size=4096,.writable=true},source=bo;
+	source.cpu=&source_pixel;
+	for(unsigned isa=6;isa<=7;isa++){
+		adreno_paint_addresses addresses={.source=0x74000000U,.destination=0x71000000U,
+			.command=0x72000000U,.temporary=0x73000000U,.scratch=0x75000010U,.isa=isa};
+		for(unsigned test=0;test<ARRAY_SIZE(paint_cases);test++){
+			const paint_case*spec=&paint_cases[test];
+			gfx2d_op op={.dst=&bo};
+			bo.format=spec->destination,source.format=spec->source;
+			paint_case_init(spec,&op.cmd);
+			if(gfx2d_uses_source(op.cmd.op))op.src=&source;
+			adreno_compute_state state={0};
+			unsigned count=0;
+			words[ADRENO_PAINT_WORDS]=0xa5a5a5a5U;
+			int error=adreno_paint_emit_cached(&op,0x70000000U,&addresses,
+				words,ADRENO_PAINT_WORDS,&count,&state);
+			check(!error&&count&&count<=ADRENO_PAINT_WORDS&&words[ADRENO_PAINT_WORDS]==0xa5a5a5a5U&&
+				state.shader&&state.shader->isa==isa,"all paint reference cases select their own ISA within bounds");
+			if(error)continue;
+			uint32_t value=0;
+			check(stream_reg(words,count,isa==6U?0xb987U:0xa9cdU,&value)&&(value&0x100U)&&
+				stream_reg(words,count,isa==6U?0xbb08U:0xab1fU,&value)&&value==0xffU,
+				"constants and UAV invalidation use the generation register map");
+			check(stream_reg(words,count,isa==6U?0xb990U:0xa9d4U,&value)&&
+				(value&3U)==3U&&stream_packet(words,count,0x33U,0U),
+				"compute grid and dispatch are present");
+			if(isa==6U){
+				check(!stream_reg(words,count,0xa9cdU,&value)&&!stream_reg(words,count,0xa9d4U,&value)&&
+					!stream_packet(words,count,AD_CP_THREAD,BIT(27)|1U)&&
+					stream_reg(words,count,0xb998U,&value)&&value==0x2fcU&&
+					stream_reg(words,count,0xb980U,&value)&&!value,
+					"Gen6 avoids newer packets and selects real 64-thread waves via PS control");
+				check(stream_packet(words,count,AD_CP_EVENT,4U|BIT(30))>=2U&&
+					stream_packet(words,count,AD_CP_EVENT,0x31U)&&
+					!stream_packet(words,count,AD_CP_EVENT,0x32U)&&
+					!stream_packet(words,count,AD_CP_EVENT,0x33U),
+					"Gen6 uses timestamped UCHE flushes and its own invalidate event");
+			}
+			bool large=state.shader->instrlen>(isa==6U?64U:127U);
+			check(stream_reg(words,count,0xab05U,&value)==large&&
+				(!large||(value==state.shader->instrlen&&stream_packet(words,count,AD_CP_EVENT,0x3fU))),
+				"shaders exceeding instruction cache roll fragment length into both contexts");
+			adreno_shader invalid=*state.shader;
+			invalid.isa=5U;
+			uint32_t params[16]={0};
+			words[0]=0xa5a5a5a5U;
+			check(adreno_compute_emit_cached(&invalid,state.address,addresses.scratch,params,1,1,
+				words,ADRENO_PAINT_WORDS,&count,&state)==EINVAL&&!count&&words[0]==0xa5a5a5a5U&&
+				state.shader!=&invalid,"unsupported ISA leaves commands and pipeline state untouched");
+			adreno_compute_state saved=state;
+			check(adreno_paint_emit_cached(&op,0x70000000U,&addresses,words,1U,&count,&state)==ENOSPC&&
+				!count&&words[0]==0xa5a5a5a5U&&state.shader==saved.shader&&state.address==saved.address,
+				"short generation paint buffers preserve output and cached state");
+			if(isa==6U)check(adreno_compute_emit_cached(state.shader,state.address,0,params,1,1,
+				words,ADRENO_PAINT_WORDS,&count,&state)==EINVAL&&!count&&words[0]==0xa5a5a5a5U,
+				"Gen6 rejects a missing cache-flush timestamp address before emitting");
+			if(!test){
+				uint32_t constants[128]={0};
+				adreno_shader maximum=*state.shader;
+				maximum.constant_base=4,maximum.constlen=128,maximum.constant_count=128,maximum.constants=constants;
+				words[ADRENO_COMPUTE_WORDS]=0xa5a5a5a5U;
+				check(!adreno_compute_emit(&maximum,state.address,addresses.scratch,params,65535,65535,
+					words,ADRENO_COMPUTE_WORDS,&count)&&count<=ADRENO_COMPUTE_WORDS&&
+					words[ADRENO_COMPUTE_WORDS]==0xa5a5a5a5U,"maximum constants and grid fit the bounded emitter");
+			}
+		}
+	}
+	free(words);
+}
 static void paint_commands(void){
 	uint32_t pixel=0;
 	uint32_t*words=malloc((ADRENO_PAINT_WORDS*2U+2U)*sizeof(*words));
@@ -367,11 +462,11 @@ static void paint_commands(void){
 	adreno_compute_state saved=state;
 	uint32_t params[16]={0};
 	invalid.local_x=0;
-	check(adreno_compute_emit_cached(&invalid,0x70000000U,params,1,1,words,
+	check(adreno_compute_emit_cached(&invalid,0x70000000U,0,params,1,1,words,
 		ADRENO_PAINT_WORDS,&count,&state)==EINVAL&&!count&&
 		state.shader==saved.shader&&state.address==saved.address,
 		"reject missing local dimensions without changing cached pipeline state");
-	check(adreno_compute_emit_grid_cached(state.shader,state.address,params,1,1,0,words,
+	check(adreno_compute_emit_grid_cached(state.shader,state.address,0,params,1,1,0,words,
 		ADRENO_PAINT_WORDS,&count,&state)==EINVAL&&!count&&
 		state.shader==saved.shader&&state.address==saved.address,
 		"an empty third grid dimension preserves the emitted pipeline state");
@@ -442,6 +537,7 @@ static int adreno_exec_selftest(void){
 		"complete NOP only from the GPU-written memstore fence");
 	pixels(m);
 	paint_commands();
+	paint_generations();
 	for(unsigned i=0;i<1200U;i++){
 		if(adreno_exec_nop(&m->exec,&fence)||adreno_exec_wait(&m->exec,fence,10U)){m->bad++;break;}
 	}
