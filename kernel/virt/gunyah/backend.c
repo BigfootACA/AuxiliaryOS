@@ -16,18 +16,7 @@
 #define GH_RESOURCES 64U
 #define GH_CHUNKS 64U
 #define GH_CHUNK_SIZE (PAGE_SIZE<<9)
-#define GH_VM_LAYOUT 0x56000034U
-#define GH_VM_DEMAND 0x56000033U
 #define GH_MEM_LEND 0x51000012U
-#define GH_MAP_PARTIAL BIT(0)
-#define GH_MAP_PRIVATE BIT(1)
-#define GH_MAP_VMMIO BIT(2)
-#define GH_DONATE_SIBLING 2U
-#define GH_DONATE_FROM_PROTECTED 4U
-#define GH_EXTENT_GUEST_PRIVATE 0U
-#define GH_EXTENT_HOST_SHARED 1U
-#define GH_EXTENT_HOST_PRIVATE 2U
-#define GH_EXTENT_GUEST_SHARED 3U
 
 typedef struct gh_vm gh_vm;
 
@@ -36,7 +25,7 @@ typedef struct gh_resource{
 	unsigned type;
 	unsigned label;
 	uint64_t cap;
-	unsigned irq;
+	gh_irq irq;
 	bool mapped;
 }gh_resource;
 
@@ -57,20 +46,13 @@ struct gh_vm{
 	unsigned chunk_count;
 	size_t size;
 	uint32_t parcel;
-	bool shared;
+	bool parcel_tracked;
 	bool accessible;
 	bool lend;
 	bool configured;
 	bool init_attempted;
 	bool started;
-	bool demand;
-	bool consumed;
-	bool extent_resources;
 	bool default_entry;
-	uint64_t guest_base;
-	uint64_t address_space;
-	uint64_t guest_extent;
-	uint64_t host_extent;
 	bool running;
 	bool broken;
 	bool quarantined;
@@ -111,7 +93,7 @@ static bool unavailable(const gh_vm*vm){
 static void changed(gh_rm_vm*record){
 	gh_vm*vm=record->owner;
 	if(record->uncertain)break_vm(vm);
-	if(record->status==9||record->status==11){
+	if(record->status==GH_VM_INIT_FAILED||record->status==GH_VM_EXITED||record->status==GH_VM_RESET){
 		__atomic_store_n(&vm->running,false,__ATOMIC_RELEASE);
 		wake_all(vm);
 	}
@@ -132,6 +114,10 @@ static int call(gh_vm*vm,uint32_t id,const void*request,size_t size,void*reply,s
 	if(!vm->record.allocated||!vm->record.vmid||vm->record.vmid==0xff||vm->record.vmid==vm->self_vmid)return EPERM;
 	int result=mutex_lock(&rm->lock);
 	if(result)return result;
+	if(vm->record.status==GH_VM_INIT_FAILED&&id!=GH_RM_VM_RESET&&id!=GH_RM_MEM_RECLAIM){
+		mutex_unlock(&rm->lock);
+		return ENOEXEC;
+	}
 	result=gh_rm_call(rm,id,request,size,reply,capacity,length);
 	if(rm->poisoned||result==ETIMEDOUT){
 		vm->record.uncertain=true;
@@ -151,8 +137,8 @@ static int set_status(gh_vm*vm,unsigned status){
 	gh_rm*rm=vm->host->rm;
 	int result=mutex_lock_uninterruptible(&rm->lock);
 	if(result)return result;
-	if(vm->record.status==8)result=ENOEXEC;
-	else if(vm->record.status==9||(vm->record.status==11&&status!=5))result=ESHUTDOWN;
+	if(vm->record.status==GH_VM_INIT_FAILED&&status!=GH_VM_LOAD)result=ENOEXEC;
+	else if(vm->record.status==GH_VM_EXITED||(vm->record.status==GH_VM_RESET&&status!=GH_VM_LOAD))result=ESHUTDOWN;
 	else vm->record.status=status;
 	mutex_unlock(&rm->lock);
 	return result;
@@ -164,13 +150,18 @@ static int wait_status(gh_vm*vm,unsigned status){
 	if(result)return result;
 	uint64_t start=rm->io->now(rm->data);
 	while(vm->record.status!=status){
+		if(status==GH_VM_READY&&vm->record.status==GH_VM_INIT_FAILED){result=ENOEXEC;break;}
+		if(status==GH_VM_READY&&(vm->record.status==GH_VM_EXITED||vm->record.status==GH_VM_RESET)){
+			result=ESHUTDOWN;
+			break;
+		}
 		result=gh_rm_poll(rm);
 		if(result&&result!=EAGAIN)break;
 		if(vm->record.status==status){result=0;break;}
 		if(rm->io->now(rm->data)-start>=1000){result=ETIMEDOUT;break;}
 		rm->io->yield(rm->data);
 	}
-	if(result){
+	if(result&&result!=ENOEXEC&&result!=ESHUTDOWN){
 		vm->record.uncertain=true;
 		rm->poisoned=true;
 		break_vm(vm);
@@ -192,7 +183,7 @@ static int alloc_memory(void*backend,size_t size){
 	gh_vm*vm=backend;
 	if(unavailable(vm))return EIO;
 	if(!vm->record.allocated)return ESHUTDOWN;
-	if(vm->size||vm->configured||vm->shared)return EBUSY;
+	if(vm->size||vm->configured||vm->parcel_tracked)return EBUSY;
 	if(!size||(size&(PAGE_SIZE-1))||size>GH_CHUNK_SIZE*GH_CHUNKS)return EINVAL;
 	while(vm->size<size){
 		size_t bytes=MIN(size-vm->size,(size_t)GH_CHUNK_SIZE);
@@ -232,6 +223,8 @@ static int assign(gh_vm*vm,bool reclaim){
 		if(reclaim&&c->owners==vm->host->initial_owners)continue;
 		int result=vm->host->ops->assign(vm->host->data,mm_pinned_phys(c->pin),c->size,&c->owners,
 			vm->record.vmid,vm->lend,reclaim);
+		log_info("VM %u SCM %s chunk=%u pa=0x%llx size=0x%zx result=%d",vm->record.vmid,
+			reclaim?"restore":"assign",i,(unsigned long long)mm_pinned_phys(c->pin),c->size,result);
 		if(result){break_vm(vm);return result;}
 	}
 	if(reclaim)vm->accessible=true;
@@ -279,41 +272,22 @@ static int share_memory(gh_vm*vm,bool lend){
 	}
 	if(length!=4||gh_get_le32(reply)==UINT32_MAX){protocol_error(vm);return EPROTO;}
 	vm->parcel=gh_get_le32(reply);
-	vm->shared=true;
+	vm->parcel_tracked=true;
 	return 0;
 }
 
 static int return_parcel(gh_vm*vm){
-	if(vm->shared){
+	if(vm->parcel_tracked){
 		uint8_t request[8]={0};
 		gh_put_le32(request,vm->parcel);
 		int result=call(vm,GH_RM_MEM_RECLAIM,request,sizeof(request),NULL,0,NULL);
 		if(result)return result;
-		vm->shared=false;
+		vm->parcel_tracked=false;
 		result=assign(vm,true);
 		if(result)return result;
 		log_info("RM memory parcel reclaimed");
 	}
 	return 0;
-}
-
-static int return_extents(gh_vm*vm){
-	uint64_t address=vm->guest_base;
-	for(unsigned i=0;i<vm->chunk_count;i++){
-		gh_chunk*c=&vm->chunks[i];
-		uint64_t physical=mm_pinned_phys(c->pin);
-		int result=vm->host->ops->unmap(vm->host->data,vm->address_space,vm->guest_extent,
-			address,GH_MAP_PARTIAL|(vm->lend?GH_MAP_PRIVATE:GH_MAP_VMMIO),physical,c->size);
-		if(!result)result=vm->host->ops->donate(vm->host->data,vm->lend?GH_DONATE_FROM_PROTECTED:GH_DONATE_SIBLING,
-			vm->guest_extent,vm->host_extent,physical,c->size);
-		if(result){break_vm(vm);return result;}
-		address+=c->size;
-	}
-	vm->shared=false;
-	vm->consumed=false;
-	int result=assign(vm,true);
-	if(!result)log_info("guest memory extents returned");
-	return result;
 }
 
 static int reclaim_memory(void*backend){
@@ -342,7 +316,7 @@ static int clear_resources(gh_vm*vm){
 	for(unsigned i=0;i<vm->resource_count;i++){
 		gh_resource*r=&vm->resources[i];
 		if(!r->mapped)continue;
-		int result=vm->host->ops->irq_release(vm->host->data,r->irq,wake_irq,r);
+		int result=vm->host->ops->irq_release(vm->host->data,&r->irq,wake_irq,r);
 		if(result){break_vm(vm);return result;}
 		r->mapped=false;
 	}
@@ -359,7 +333,8 @@ static int resources(gh_vm*vm){
 	int result=call(vm,GH_RM_VM_RESOURCES,request,sizeof(request),reply,4+44*GH_RESOURCES,&length);
 	if(result)goto done;
 	unsigned count=gh_get_le32(reply),cpus=0;
-	uint64_t space=UINT64_MAX,extents[4]={UINT64_MAX,UINT64_MAX,UINT64_MAX,UINT64_MAX};
+	uint64_t space=UINT64_MAX;
+	bool extents=false;
 	if(length<4||count>GH_RESOURCES||length!=4+(size_t)count*44){result=EPROTO;goto bad;}
 	for(unsigned i=0;i<count;i++){
 		uint8_t*p=reply+4+i*44;
@@ -375,16 +350,8 @@ static int resources(gh_vm*vm){
 			cpus|=BIT(label);
 		}
 		if(type==10&&label==0){if(space!=UINT64_MAX){result=EPROTO;goto bad;}space=cap;}
-		if(type==9&&label<4){if(extents[label]!=UINT64_MAX){result=EPROTO;goto bad;}extents[label]=cap;}
+		if(type==9)extents=true;
 	}
-	vm->extent_resources=space!=UINT64_MAX;
-	for(unsigned i=0;i<4;i++)if(extents[i]!=UINT64_MAX)vm->extent_resources=true;
-	if(vm->demand){
-		vm->address_space=space;
-		vm->guest_extent=extents[vm->lend?GH_EXTENT_GUEST_PRIVATE:GH_EXTENT_GUEST_SHARED];
-		vm->host_extent=extents[vm->lend?GH_EXTENT_HOST_PRIVATE:GH_EXTENT_HOST_SHARED];
-		if(space==UINT64_MAX||vm->guest_extent==UINT64_MAX||vm->host_extent==UINT64_MAX){result=EPROTO;goto bad;}
-	}else if(vm->extent_resources){result=ENOTSUP;goto done;}
 	uintn_t flags=spinlock_lock_irqsave(&vm->cpu_lock);
 	bool missing=vm->cpu_mask&~cpus;
 	spinlock_unlock_irqrestore(&vm->cpu_lock,flags);
@@ -394,11 +361,24 @@ static int resources(gh_vm*vm){
 		unsigned type=p[0],label=gh_get_le32(p+8);
 		uint64_t cap=gh_get_le64(p+12);
 		uint32_t virq=gh_get_le32(p+24);
+		log_info("VM %u resource type=%u label=%u cap=0x%llx virq=%u",
+			vm->record.vmid,type,label,(unsigned long long)cap,virq);
 		gh_resource*r=&vm->resources[i];
 		*r=(gh_resource){.vm=vm,.type=type,.label=label,.cap=cap};
 		__atomic_store_n(&vm->resource_count,i+1,__ATOMIC_RELEASE);
-		if(type==4){
+	}
+	if(extents){
+		log_error("VM %u returned paged extents for a dedicated parcel",vm->record.vmid);
+		result=ENOTSUP;
+		break_vm(vm);
+		goto done;
+	}
+	for(unsigned i=0;i<count;i++){
+		gh_resource*r=&vm->resources[i];
+		if(r->type==4){
+			uint32_t virq=gh_get_le32(reply+4+i*44+24);
 			result=vm->host->ops->irq_create(vm->host->data,virq,wake_irq,r,&r->irq);
+			log_info("VM %u vCPU %u wake hwirq %u setup result=%d",vm->record.vmid,r->label,virq,result);
 			if(result){if(result==EOWNERDEAD)break_vm(vm);goto done;}
 			r->mapped=true;
 		}
@@ -412,7 +392,7 @@ done:
 }
 
 static int validate_boot(gh_vm*vm,const virt_boot*boot){
-	if(!vm->size||!vm->accessible||vm->configured||vm->shared)return EBUSY;
+	if(!vm->size||!vm->accessible||vm->configured||vm->parcel_tracked)return EBUSY;
 	if((boot->address&(PAGE_SIZE-1))||boot->address>UINT64_MAX-vm->size||
 		boot->address>=(UINT64_C(1)<<vm->ipa_bits)||vm->size>(UINT64_C(1)<<vm->ipa_bits)-boot->address||
 		boot->entry<boot->address||boot->entry-boot->address>=vm->size||boot->entry&3||
@@ -444,7 +424,7 @@ static int boot_vm(void*backend,const virt_boot*boot){
 	if(!vm->record.allocated)return ESHUTDOWN;
 	int result=validate_boot(vm,boot);
 	if(result)return result;
-	result=set_status(vm,5);
+	result=set_status(vm,GH_VM_LOAD);
 	if(result)return result;
 	result=share_memory(vm,boot->lend);
 	if(result)return result;
@@ -453,35 +433,17 @@ static int boot_vm(void*backend,const virt_boot*boot){
 	gh_put_le32(request+4,vm->parcel);
 	gh_put_le64(request+24,boot->dtb_offset);
 	gh_put_le64(request+32,boot->dtb_size);
+	log_info("VM %u CONFIG auth=0 parcel=0x%x image=0/0 dt=0x%llx/0x%llx",vm->record.vmid,vm->parcel,
+		(unsigned long long)boot->dtb_offset,(unsigned long long)boot->dtb_size);
 	result=call(vm,GH_RM_VM_CONFIG,request,sizeof(request),NULL,0,NULL);
 	if(result)return result;
 	vm->configured=true;
-	vm->guest_base=boot->address;
-	if(vm->host->extents){
-		if(!vm->host->ops->unmap||!vm->host->ops->donate)return ENOTSUP;
-		uint8_t ranges[24]={0};
-		gh_put_le16(ranges,vm->record.vmid);
-		gh_put_le32(ranges+4,1);
-		gh_put_le64(ranges+8,boot->address);
-		gh_put_le64(ranges+16,vm->size);
-		result=call(vm,GH_VM_DEMAND,ranges,sizeof(ranges),NULL,0,NULL);
-		if(result&&result!=ENOTSUP)return result;
-		vm->demand=!result;
-	}
-	if(vm->demand){
-		uint8_t layout[24]={0};
-		gh_put_le16(layout,vm->record.vmid);
-		gh_put_le64(layout+8,boot->address);
-		gh_put_le64(layout+16,vm->size);
-		result=call(vm,GH_VM_LAYOUT,layout,sizeof(layout),NULL,0,NULL);
-		if(result&&result!=ENOTSUP)return result;
-	}
 	/* A refused INIT still requires RESET before final teardown. */
 	vm->init_attempted=true;
 	result=vm_call(vm,GH_RM_VM_INIT);
-	if(!result){
-		result=vm->host->legacy?wait_status(vm,2):set_status(vm,2);
-	}
+	if(!result)result=wait_status(vm,GH_VM_READY);
+	if(result)return result;
+	result=resources(vm);
 	if(result)return result;
 	uint8_t context[16]={0};
 	gh_put_le16(context,vm->record.vmid);
@@ -494,13 +456,13 @@ static int boot_vm(void*backend,const virt_boot*boot){
 		gh_put_le64(context+8,boot->address+boot->dtb_offset);
 		result=call(vm,GH_RM_VM_BOOT_CONTEXT,context,sizeof(context),NULL,0,NULL);
 	}
-	if(!result)result=resources(vm);
+	if(result)return result;
+	result=wait_status(vm,GH_VM_READY);
 	if(result)return result;
 	result=vm_call(vm,GH_RM_VM_START);
 	if(!result){
 		vm->started=true;
-		vm->consumed=vm->demand;
-		result=set_status(vm,3);
+		result=set_status(vm,GH_VM_RUNNING);
 		if(!result)__atomic_store_n(&vm->running,true,__ATOMIC_RELEASE);
 	}
 	return result;
@@ -516,7 +478,7 @@ static int halt_vm(void*backend){
 	gh_put_le32(request+4,3);
 	int result=0;
 	if(__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE))result=call(vm,GH_RM_VM_STOP,request,sizeof(request),NULL,0,NULL);
-	if(!result)result=wait_status(vm,9);
+	if(!result)result=wait_status(vm,GH_VM_EXITED);
 	if(!result)__atomic_store_n(&vm->running,false,__ATOMIC_RELEASE);
 	return result;
 }
@@ -527,20 +489,19 @@ static int reset_vm(void*backend){
 	if(__atomic_load_n(&vm->running,__ATOMIC_ACQUIRE))return EBUSY;
 	if(vm->configured){
 		int result=0;
-		if(vm->consumed)result=return_extents(vm);
-		else if(vm->demand||vm->extent_resources)result=return_parcel(vm);
-		if(!result&&vm->init_attempted){
+		if(vm->init_attempted){
 			result=vm_call(vm,GH_RM_VM_RESET);
-			if(!result)result=wait_status(vm,11);
+			if(!result)result=wait_status(vm,GH_VM_RESET);
+			if(!result)vm->init_attempted=false;
 		}
+		if(result)return result;
+		result=return_parcel(vm);
 		if(result)return result;
 		result=clear_resources(vm);
 		if(result)return result;
 		vm->configured=false;
 		vm->init_attempted=false;
 		vm->started=false;
-		vm->demand=false;
-		vm->extent_resources=false;
 	}
 	uintn_t flags=spinlock_lock_irqsave(&vm->cpu_lock);
 	for(unsigned i=0;i<GH_CPUS;i++)if(vm->cpus[i]){

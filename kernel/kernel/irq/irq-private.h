@@ -19,6 +19,7 @@ struct irq_action{
 	struct irq_action*next;
 	bool allocated;
 	bool retired;
+	bool exclusive;
 };
 
 struct irq_desc{

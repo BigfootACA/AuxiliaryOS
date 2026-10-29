@@ -4,6 +4,7 @@
 #include<call.h>
 #include<smccc.h>
 #include<errno.h>
+#include<kernel/core/log.h>
 
 #define GH_CALL(id) ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_64,ARM_SMCCC_OWNER_VENDOR_HYP,id)
 
@@ -146,6 +147,8 @@ int gh_hyp_unmap(const gh_hyp*hyp,uint64_t space,uint64_t extent,uint64_t addres
 	if(!hyp||hyp->legacy)return ENOTSUP;
 	arm_smccc_1_2_regs args={.a0=GH_CALL(0x802c),.a1=space,.a2=extent,.a3=address,.a4=flags,.a5=physical,.a6=size},res={0};
 	arm_smccc_1_2_hvc(&args,&res);
+	log_info("gunyah UNMAP space=0x%llx extent=0x%llx flags=0x%x raw=0x%llx",
+		(unsigned long long)space,(unsigned long long)extent,flags,(unsigned long long)res.a0);
 	return gh_hyp_error(res.a0);
 }
 
@@ -153,5 +156,7 @@ int gh_hyp_donate(const gh_hyp*hyp,uint32_t flags,uint64_t from,uint64_t to,uint
 	if(!hyp||hyp->legacy)return ENOTSUP;
 	arm_smccc_1_2_regs args={.a0=GH_CALL(0x8061),.a1=flags,.a2=from,.a3=to,.a4=physical,.a5=size},res={0};
 	arm_smccc_1_2_hvc(&args,&res);
+	log_info("gunyah DONATE from=0x%llx to=0x%llx flags=0x%x raw=0x%llx",
+		(unsigned long long)from,(unsigned long long)to,flags,(unsigned long long)res.a0);
 	return gh_hyp_error(res.a0);
 }

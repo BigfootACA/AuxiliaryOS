@@ -18,8 +18,9 @@
 enum fault{
 	FAULT_NONE,FAULT_ASSIGN,FAULT_SHARE,FAULT_SHARE_PROTOCOL,FAULT_HANDLE,FAULT_START,FAULT_STOP,
 	FAULT_RESET,FAULT_RECLAIM,FAULT_RESTORE,FAULT_RESOURCE,FAULT_RUN,FAULT_WIDTH,FAULT_DEALLOC,FAULT_IRQ_CLEANUP,FAULT_START_LOST,
-	FAULT_UNMAP,FAULT_DONATE,
-	FAULT_INIT,FAULT_INIT_RESET,
+	FAULT_INIT,FAULT_INIT_RESET,FAULT_IRQ_BUSY,FAULT_CONTEXT,FAULT_RECLAIM_BUSY,
+	FAULT_INIT_ASYNC,FAULT_INIT_ASYNC_EARLY,FAULT_READY_LOST,FAULT_CONTEXT_STATE,FAULT_START_STATE,
+	FAULT_PAGED_RESOURCES,
 };
 
 typedef struct model_irq{
@@ -45,13 +46,16 @@ typedef struct model{
 	uint64_t clock;
 	unsigned assigned,restored,bells,phase,runs;
 	unsigned unmapped,donated;
-	unsigned resets;
+	unsigned resets,starts,reclaims,premature_reclaims;
+	unsigned resources,contexts;
+	unsigned demands,layouts;
 	uint64_t physical[64];
 	size_t spans[64];
 	unsigned last_command;
 	enum fault fault;
 	bool active,shared,configured,running,lend,demo,retry;
-	bool demand,extent_owned,no_demand,init_failed;
+	bool demand,extent_owned,no_context,init_failed,initialized,ready,early_ready;
+	bool accepted_start;
 	bool violation;
 	model_irq irq;
 	bool park;
@@ -139,34 +143,60 @@ static int send(void*data,const void*packet,size_t length,bool push){
 				m->size!=20+acl*4+(size_t)entries*16||entries!=m->assigned||
 				gh_get_le16(m->request+12)!=(m->lend?0x123:3))m->violation=true;
 			for(unsigned i=0;i<acl;i++)if(m->request[12+i*4+2]!=7||m->request[12+i*4+3])m->violation=true;
+			for(unsigned i=0;i<entries&&i<m->assigned;i++){
+				const uint8_t*r=m->request+cursor+4+i*16;
+				if(gh_get_le64(r)!=m->physical[i]||gh_get_le64(r+8)!=m->spans[i])m->violation=true;
+			}
 			m->shared=true;
 			if(m->fault==FAULT_SHARE_PROTOCOL)return EPROTO;
 			if(m->fault==FAULT_SHARE)return 0;
 			gh_put_le32(reply,m->fault==FAULT_HANDLE?UINT32_MAX:0x45678);bytes=4;break;
 		}
 		case GH_RM_VM_CONFIG:
-			if(!m->shared||m->size!=40||gh_get_le32(m->request+4)!=0x45678||gh_get_le64(m->request+24)!=0x10000)m->violation=true;
+			if(!m->shared||m->size!=40||gh_get_le16(m->request+2)||gh_get_le32(m->request+4)!=0x45678||
+				gh_get_le64(m->request+8)||gh_get_le64(m->request+16)||gh_get_le64(m->request+24)!=0x10000||
+				gh_get_le64(m->request+32)!=0x4000)m->violation=true;
 			m->configured=true;break;
 		case 0x56000033:
-			if(!m->host.extents||m->size!=24||gh_get_le32(m->request+4)!=1||gh_get_le64(m->request+8)!=0x40000000)m->violation=true;
-			if(m->no_demand){error=UINT32_MAX;break;}
-			m->demand=true;break;
-		case 0x56000034:if(!m->demand||m->size!=24||gh_get_le64(m->request+8)!=0x40000000)m->violation=true;break;
+			m->demands++;
+			m->violation=true;
+			return EPROTO;
+		case 0x56000034:
+			m->layouts++;
+			m->violation=true;
+			return EPROTO;
 		case GH_RM_VM_INIT:
+			m->initialized=true;
+			if(m->fault==FAULT_PAGED_RESOURCES)m->demand=m->extent_owned=true;
 			if(m->fault==FAULT_INIT||m->fault==FAULT_INIT_RESET){
 				m->init_failed=true;
 				notification(m,8);
 				error=3;
 				break;
 			}
-			if(m->host.legacy){response(m,0,NULL,0);notification(m,2);return 0;}
-			break;
+			if(m->fault==FAULT_INIT_ASYNC||m->fault==FAULT_INIT_ASYNC_EARLY){
+				m->init_failed=true;
+				if(m->fault==FAULT_INIT_ASYNC_EARLY)notification(m,8);
+				response(m,0,NULL,0);
+				if(m->fault==FAULT_INIT_ASYNC)notification(m,8);
+				return 0;
+			}
+			if(m->early_ready)notification(m,2);
+			response(m,0,NULL,0);
+			if(!m->early_ready&&m->fault!=FAULT_READY_LOST)notification(m,2);
+			return 0;
 		case GH_RM_VM_BOOT_CONTEXT:
-			if(!m->demand){error=UINT32_MAX;break;}
+			m->contexts++;
+			if(!m->ready||m->init_failed)m->violation=true;
+			if(m->host.legacy||m->no_context){error=UINT32_MAX;break;}
+			if(m->fault==FAULT_CONTEXT){error=5;break;}
+			if(m->fault==FAULT_CONTEXT_STATE){m->init_failed=true;notification(m,8);break;}
 			if(m->size!=16||m->request[2]>1||gh_get_le16(m->request)!=0x123)m->violation=true;
 			break;
 		case GH_RM_VM_RESOURCES:
-			gh_put_le32(reply,m->demand?7:2);
+			m->resources++;
+			if(!m->ready||m->init_failed)m->violation=true;
+			gh_put_le32(reply,m->demand?7:m->host.extents?3:2);
 			reply[4]=4;gh_put_le64(reply+16,0x111);gh_put_le32(reply+28,96);
 			reply[48]=m->fault==FAULT_RESOURCE?99:0;
 			gh_put_le32(reply+56,1);gh_put_le64(reply+60,0x222);
@@ -179,12 +209,26 @@ static int send(void*data,const void*packet,size_t length,bool push){
 					r[0]=types[i];gh_put_le32(r+8,labels[i]);gh_put_le64(r+12,caps[i]);
 				}
 				bytes=sizeof(reply);
+			}else if(m->host.extents){
+				reply[92]=10;gh_put_le64(reply+104,0x333);
+				bytes=136;
 			}
 			break;
 		case GH_RM_VM_START:
+			m->starts++;
+			if(!m->ready||m->init_failed)m->violation=true;
 			if(m->fault==FAULT_START){error=5;break;}
+			if(m->fault==FAULT_START_STATE){
+				m->init_failed=true;
+				m->extent_owned=m->demand;
+				notification(m,8);
+				error=2;
+				break;
+			}
 			m->running=true;
-			if(m->demand){m->shared=false;m->extent_owned=true;}
+			m->accepted_start=true;
+			m->extent_owned=m->demand;
+			if(m->demand)m->shared=false;
 			if(m->fault==FAULT_START_LOST)return 0;
 			break;
 		case GH_RM_VM_STOP:
@@ -194,15 +238,19 @@ static int send(void*data,const void*packet,size_t length,bool push){
 			notification(m,9);break;
 		case GH_RM_VM_RESET:
 			m->resets++;
-			if(m->running||m->extent_owned||(m->demand&&m->shared))m->violation=true;
+			if(m->running||(!m->demand&&(!m->shared||m->restored)))m->violation=true;
 			m->configured=false;
 			if(m->fault==FAULT_RESET)return 0;
 			if(m->fault==FAULT_INIT_RESET)break;
-			m->init_failed=false;
+			m->accepted_start=false;
 			notification(m,11);break;
 		case GH_RM_MEM_RECLAIM:
-			if((m->configured&&!m->demand)||m->extent_owned||m->running||!m->shared||m->size!=8||gh_get_le32(m->request)!=0x45678)m->violation=true;
+			m->reclaims++;
+			if(m->demand||m->initialized||m->running){m->premature_reclaims++;error=0xb;break;}
+			if(m->fault==FAULT_RECLAIM_BUSY&&m->reclaims==1){error=0xb;break;}
+			if(!m->shared||m->size!=8||gh_get_le32(m->request)!=0x45678)m->violation=true;
 			m->shared=false;
+			m->extent_owned=false;
 			if(m->fault==FAULT_RECLAIM)return 0;
 			break;
 		case GH_RM_VM_DEALLOC:
@@ -223,7 +271,14 @@ static int receive(void*data,void*packet,size_t*length){
 	if(m->head!=m->tail){
 		size_t bytes=m->lengths[m->head%16];
 		if(*length<bytes)result=EMSGSIZE;
-		else{memcpy(packet,m->packets[m->head++%16],bytes);*length=bytes;result=0;}
+		else{
+			memcpy(packet,m->packets[m->head++%16],bytes);*length=bytes;result=0;
+			const uint8_t*p=packet;
+			if(bytes==16&&(p[1]&3)==3&&gh_get_le32(p+4)==GH_RM_VM_STATUS){
+				m->ready=p[12]==2;
+				if(p[12]==11)m->initialized=m->init_failed=false;
+			}
+		}
 	}
 	spinlock_unlock_irqrestore(&m->queue_lock,flags);
 	return result;
@@ -237,7 +292,7 @@ static int assign(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_
 	model*m=data;
 	if(!address||!size||(address|size)&4095||guest!=0x123)m->violation=true;
 	if(reclaim){
-		if(m->shared||m->extent_owned||m->running||(!m->demand&&m->configured)||*owners==(UINT64_C(1)<<3))m->violation=true;
+		if(m->extent_owned||m->initialized||m->running||m->shared||*owners==(UINT64_C(1)<<3))m->violation=true;
 		m->restored++;
 		*owners=UINT64_C(1)<<3;
 		return m->fault==FAULT_RESTORE?EIO:0;
@@ -287,40 +342,36 @@ static int bell(void*data,uint64_t cap,uint64_t flags){
 	return 0;
 }
 
-static int irq_create(void*data,uint32_t virq,irq_handler handler,void*arg,unsigned*out){
+static int irq_create(void*data,uint32_t virq,irq_handler handler,void*arg,gh_irq*out){
 	model*m=data;
+	if(m->fault==FAULT_IRQ_BUSY)return EBUSY;
 	if(virq!=96||m->irq.active){m->violation=true;return EPROTO;}
-	*out=virq;
+	*out=(gh_irq){.irq=virq};
 	m->irq=(model_irq){.handler=handler,.arg=arg,.irq=virq,.active=true};
 	return m->fault==FAULT_IRQ_CLEANUP?EOWNERDEAD:0;
 }
 
-static int irq_release(void*data,unsigned irq,irq_handler handler,void*arg){
+static int irq_release(void*data,const gh_irq*irq,irq_handler handler,void*arg){
 	model*m=data;
-	if(m->configured||m->running||!m->irq.active||irq!=m->irq.irq||handler!=m->irq.handler||arg!=m->irq.arg){m->violation=true;return EPROTO;}
+	if(m->configured||m->running||!m->irq.active||irq->irq!=m->irq.irq||handler!=m->irq.handler||arg!=m->irq.arg){m->violation=true;return EPROTO;}
 	m->irq.active=false;
 	return 0;
 }
 
 static int unmap(void*data,uint64_t space,uint64_t extent,uint64_t address,uint32_t flags,uint64_t physical,size_t size){
 	model*m=data;
-	unsigned i=m->donated;
-	uint64_t expected=0x40000000;
-	for(unsigned n=0;n<i;n++)expected+=m->spans[n];
-	if(!m->demand||!m->extent_owned||m->running||!m->configured||i>=m->assigned||
-		m->unmapped!=i||space!=0x333||extent!=(m->lend?0x555:0x666)||address!=expected||
-		physical!=m->physical[i]||size!=m->spans[i]||flags!=(unsigned)(1|(m->lend?2:4)))m->violation=true;
+	(void)space;(void)extent;(void)address;(void)flags;(void)physical;(void)size;
+	m->violation=true;
 	m->unmapped++;
-	return m->fault==FAULT_UNMAP?EIO:0;
+	return EPROTO;
 }
 
 static int donate(void*data,uint32_t flags,uint64_t from,uint64_t to,uint64_t physical,size_t size){
 	model*m=data;
-	unsigned i=m->donated;
-	if(m->running||!m->extent_owned||i>=m->assigned||m->unmapped!=i+1||from!=(m->lend?0x555:0x666)||
-		to!=(m->lend?0x777:0x888)||flags!=(m->lend?4U:2U)||physical!=m->physical[i]||size!=m->spans[i])m->violation=true;
-	if(++m->donated==m->assigned)m->extent_owned=false;
-	return m->fault==FAULT_DONATE?EIO:0;
+	(void)flags;(void)from;(void)to;(void)physical;(void)size;
+	m->violation=true;
+	m->donated++;
+	return EPROTO;
 }
 
 static const gh_host_ops host_ops={.assign=assign,.run=run,.bell=bell,.irq_create=irq_create,.irq_release=irq_release,.unmap=unmap,.donate=donate};
@@ -357,11 +408,14 @@ static void success(bool lend,bool dynamic,bool fallback){
 	model*m=new_model(FAULT_NONE);
 	if(!check(!!m,"allocate isolated hypervisor model"))return;
 	m->host.extents=dynamic;
-	m->no_demand=fallback;
+	m->no_context=fallback;
+	m->early_ready=lend;
 	void*vm=NULL,*cpu=NULL;
 	int result=prepare(m,&vm,&cpu,lend,2*1024*1024+4096);
 	if(!check(!result,"configure/init/start with a dedicated multi-extent parcel"))goto done;
 	check(m->assigned==2&&(m->demand?m->extent_owned:m->shared)&&!m->violation,"SCM assignment precedes a correctly encoded lend/share parcel");
+	check(!m->demands&&!m->layouts&&!m->demand,"dedicated parcels never negotiate demand paging or address layout");
+	check(m->ready&&m->resources==1&&m->starts==1,"only an observed READY permits resource discovery and START");
 	uint8_t byte=0;
 	check(gh_engine_ops.copy_memory(vm,0,&byte,1,false)==(lend?EACCES:0),"host access follows actual parcel ownership");
 	virt_exit exit={0};
@@ -420,27 +474,175 @@ static void failures(void){
 	}
 }
 
-static void extent_failures(void){
-	static const enum fault faults[]={FAULT_START,FAULT_UNMAP,FAULT_DONATE,FAULT_RESTORE,FAULT_RESET,FAULT_START_LOST};
+static void classic_failures(void){
+	static const enum fault faults[]={
+		FAULT_START,FAULT_IRQ_BUSY,FAULT_CONTEXT,FAULT_RESTORE,FAULT_RESET,FAULT_START_LOST,FAULT_RESOURCE,
+	};
 	for(unsigned i=0;i<ARRAY_SIZE(faults);i++){
 		model*m=new_model(faults[i]);
-		if(!check(!!m,"allocate isolated extent-return fault model"))return;
+		if(!check(!!m,"allocate isolated classic parcel fault model"))return;
 		m->host.extents=true;
 		void*vm=NULL,*cpu=NULL;
 		int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
-		if(faults[i]==FAULT_START){
+		if(faults[i]==FAULT_START||faults[i]==FAULT_IRQ_BUSY||faults[i]==FAULT_CONTEXT){
 			check(result==EBUSY&&!gh_engine_ops.shutdown_vm(vm)&&!gh_vm_owned_memory(vm),
-				"a refused start reclaims the unconsumed RM parcel before resetting extent resources");
+				"a READY abort confirms RESET before reclaiming its classic parcel and SCM ownership");
+			check(m->resets==1&&m->reclaims==1&&!m->premature_reclaims&&!m->active&&!m->rm.vms&&!m->irq.active,
+				"confirmed RESET and parcel return permit clean VM/IRQ deallocation");
+			check(m->starts==(faults[i]==FAULT_START),"failed IRQ/context setup never sends START");
+			check(!m->unmapped&&!m->donated&&m->restored==1,
+				"classic parcels use RM ownership return without speculative extent operations");
 		}else{
 			if(!result)result=gh_engine_ops.shutdown_vm(vm);
-			check(result!=0&&gh_vm_owned_memory(vm)==FAULT_BYTES,"ambiguous extent/RM/SCM transitions retain dedicated backing");
-			check(gh_engine_ops.alloc_memory(vm,4096)==EIO,"extent return faults cannot be retried as fresh allocations");
+			check(result!=0&&gh_vm_owned_memory(vm)==FAULT_BYTES,"ambiguous RM/SCM transitions retain dedicated backing");
+			check(gh_engine_ops.alloc_memory(vm,4096)==EIO,"parcel return faults cannot be retried as fresh allocations");
+			if(faults[i]==FAULT_RESTORE)check(m->resets==1&&m->reclaims==1&&m->restored==1,
+				"SCM restore follows RESET and reclaim but a failed restore prevents page release");
+			if(faults[i]==FAULT_RESET)check(m->resets==1&&!m->reclaims&&!m->restored,
+				"an unconfirmed RESET prevents reclaim and SCM restore");
 		}
 		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
 		if(vm)gh_engine_ops.destroy_vm(vm);
-		check(!m->violation,"extent unmap/donate/SCM restore precede RM reset and resource retirement");
+		check(!m->violation&&!m->demands&&!m->layouts&&!m->unmapped&&!m->donated,
+			"classic failure paths never use paging RPCs or extent hypercalls");
 		if(m->host.refs)retain(m);else free(m);
 	}
+}
+
+static void reclaim_refusal(void){
+	model*m=new_model(FAULT_IRQ_BUSY);
+	if(!check(!!m,"allocate an initialized parcel refusal model"))return;
+	m->host.extents=true;
+	void*vm=NULL,*cpu=NULL;
+	int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+	check(result==EBUSY&&!m->starts&&m->shared&&!m->extent_owned,
+		"IRQ setup failure leaves an RM-tracked unstarted parcel");
+	m->fault=FAULT_RECLAIM_BUSY;
+	check(gh_engine_ops.shutdown_vm(vm)==EINVAL&&m->resets==1&&m->reclaims==1&&!m->rm.poisoned&&
+		m->rm.reply_error_valid&&m->rm.reply_error==0xb&&gh_vm_owned_memory(vm)==FAULT_BYTES,
+		"a known MEM_INUSE refusal after confirmed RESET retains backing and its raw RM error");
+	check(m->shared&&!m->extent_owned&&!m->unmapped&&!m->donated&&!m->restored,
+		"reclaim refusal preserves the parcel handle without speculative HVC or SCM return");
+	check(gh_engine_ops.alloc_memory(vm,4096)==EIO,"a refused reclaim cannot expose backing for reuse");
+	check(!gh_engine_ops.shutdown_vm(vm)&&m->resets==1&&m->reclaims==2&&!m->active&&!gh_vm_owned_memory(vm),
+		"owned cleanup retries only the same parcel without repeating confirmed RESET");
+	check(!m->unmapped&&!m->donated&&m->restored==1,
+		"resumed parcel reclaim restores SCM ownership exactly once");
+	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+	if(vm)gh_engine_ops.destroy_vm(vm);
+	check(!m->violation&&!m->premature_reclaims,"reclaim refusal never changes the negotiated ownership order");
+	if(m->host.refs)retain(m);else free(m);
+}
+
+typedef struct irq_model{
+	unsigned types,enables,disables;
+	bool enabled;
+}irq_model;
+
+static bool irq_model_handler(unsigned irq,void*arg){
+	(void)irq;(void)arg;
+	return true;
+}
+
+static int irq_model_translate(irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type){
+	(void)domain;
+	if(spec->param_count!=2)return EINVAL;
+	*hwirq=spec->param[0];
+	*type=(irq_type)spec->param[1];
+	return 0;
+}
+
+static int irq_model_type(irq_data*data,irq_type type){
+	(void)type;
+	((irq_model*)data->domain->host_data)->types++;
+	return 0;
+}
+
+static int irq_model_enable(irq_data*data,bool enabled){
+	irq_model*m=data->domain->host_data;
+	m->enabled=enabled;
+	if(enabled)m->enables++;
+	else m->disables++;
+	return 0;
+}
+
+static int irq_model_state(irq_data*data,irqchip_irq_state which,bool state){
+	if(which!=IRQCHIP_STATE_MASKED)return ENOTSUP;
+	return irq_model_enable(data,!state);
+}
+
+static void irq_model_disable(irq_data*data){
+	irq_model_enable(data,false);
+}
+
+static void irq_ownership(void){
+	static const irq_domain_ops ops={.translate=irq_model_translate};
+	irq_model m={0};
+	irq_chip chip={.name="gunyah-irq-model",.set_type=irq_model_type,.set_enabled_checked=irq_model_enable};
+	irq_fwspec spec={.fdt=&m,.node=1,.param_count=2,.param={777,IRQ_TYPE_EDGE_RISING}};
+	irq_domain*domain=irq_domain_create("gunyah-irq-model",&m,1,1024,&chip,&ops,&m,NULL,IRQ_DOMAIN_IDENTITY);
+	if(!check(!!domain,"create an isolated IRQ controller model"))return;
+	unsigned irq=IRQ_SPURIOUS;
+	gh_irq claimed={0},conflict={0};
+	int result=irq_domain_create_mapping(domain,777,IRQ_TYPE_LEVEL_HIGH,&irq);
+	if(!check(!result,"pre-map a controller IRQ without an action"))goto done;
+	result=gh_irq_request(&spec,irq_model_handler,&m,&claimed);
+	if(!check(!result&&!claimed.owned&&claimed.irq==irq&&m.enabled&&m.types==1,
+		"the production vCPU IRQ path borrows an idle mapping and claims it exclusively"))goto done;
+	check(irq_domain_dispose_mapping(irq)==EBUSY,"the vCPU action pins its borrowed mapping for its lifetime");
+	check(gh_irq_request(&spec,irq_model_handler,&chip,&conflict)==EBUSY&&
+		irq_register(irq,irq_model_handler,&chip,"shared-conflict")==EBUSY&&
+		irq_register_exclusive(irq,irq_model_handler,&m,"exclusive-conflict")==EBUSY,
+		"an exclusive vCPU action rejects shared and exclusive consumers atomically");
+	check(m.types==1&&m.enables==1&&!m.disables&&m.enabled,
+		"conflicting consumers cannot reconfigure or disable the owned IRQ");
+	check(!gh_irq_release(&claimed,irq_model_handler,&m)&&!m.enabled&&
+		irq_find_mapping(domain,777)==irq,"vCPU teardown drops its action and preserves the controller mapping");
+	result=irq_register(irq,irq_model_handler,&chip,"existing-action");
+	if(!check(!result,"install a foreign action in the isolated IRQ model"))goto done;
+	unsigned types=m.types,enables=m.enables,disables=m.disables;
+	check(gh_irq_request(&spec,irq_model_handler,&m,&conflict)==EBUSY&&
+		m.types==types&&m.enables==enables&&m.disables==disables,
+		"a pre-existing action refuses vCPU admission without hardware changes");
+	check(!irq_unregister_handler(irq,irq_model_handler,&chip),"release only the fixture's foreign action");
+	check(!irq_domain_dispose_mapping(irq),"release the fixture's original controller mapping");
+	irq=IRQ_SPURIOUS;
+	chip.set_enabled_checked=NULL;
+	chip.set_state=irq_model_state;
+	chip.disable=irq_model_disable;
+	result=gh_irq_request(&spec,irq_model_handler,&m,&claimed);
+	if(!check(!result&&claimed.owned&&m.enabled,
+		"new vCPU mappings use checked enable through the controller MASKED state hook"))goto done;
+	irq=claimed.irq;
+	check(!gh_irq_release(&claimed,irq_model_handler,&m)&&!m.enabled&&irq_find_mapping(domain,777)==IRQ_SPURIOUS,
+		"teardown disposes mappings created by the vCPU");
+	irq=IRQ_SPURIOUS;
+done:
+	if(irq!=IRQ_SPURIOUS){
+		irq_unregister(irq);
+		irq_domain_dispose_mapping(irq);
+	}
+	check(!irq_domain_remove(domain),"remove the isolated IRQ controller model");
+}
+
+static void paged_resources(void){
+	model*m=new_model(FAULT_PAGED_RESOURCES);
+	if(!check(!!m,"allocate an unsolicited paged parcel model"))return;
+	m->host.extents=true;
+	void*vm=NULL,*cpu=NULL;
+	int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+	check(result==ENOTSUP&&m->demand&&m->extent_owned&&m->shared,
+		"paged resource replies cannot turn dedicated backing into an implicit guestmemfd path");
+	check(!m->demands&&!m->layouts&&m->resources==1&&!m->contexts&&!m->starts&&!m->irq.active,
+		"unsolicited paging stops before context setup, START or IRQ admission");
+	check(gh_engine_ops.shutdown_vm(vm)==EIO&&gh_vm_owned_memory(vm)==FAULT_BYTES&&
+		!m->resets&&!m->reclaims&&!m->restored&&!m->unmapped&&!m->donated,
+		"unknown paged ownership is retained without assuming RESET clears the parcel's paging state");
+	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+	if(vm)gh_engine_ops.destroy_vm(vm);
+	check(!m->violation&&m->active&&m->shared&&m->extent_owned,
+		"a future paged parcel remains quarantined after all userspace handles close");
+	if(m->host.refs)retain(m);else free(m);
 }
 
 static void legacy_ready(void){
@@ -475,11 +677,62 @@ static void init_failures(void){
 			check(gh_vm_owned_memory(vm)==FAULT_BYTES&&m->active,"missing RESET notification retains backing and VM ownership");
 		}else{
 			check(!result&&m->resets==1&&!m->init_failed,"failed initialization resets before VM deallocation");
+			check(m->reclaims==1&&!m->premature_reclaims,"INIT failure releases mappings before reclaiming its parcel");
 			check(!gh_vm_owned_memory(vm)&&!m->active&&m->restored==1,"confirmed initialization unwind reclaims dedicated backing");
 		}
 		check(!m->violation,"initialization unwind follows the negotiated memory contract");
 		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
 		if(vm)gh_engine_ops.destroy_vm(vm);
+		if(m->host.refs)retain(m);else free(m);
+	}
+}
+
+static void async_failures(void){
+	static const enum fault faults[]={
+		FAULT_INIT_ASYNC,FAULT_INIT_ASYNC_EARLY,FAULT_READY_LOST,FAULT_CONTEXT_STATE,FAULT_START_STATE,
+	};
+	for(unsigned mode=0;mode<2;mode++)for(unsigned i=0;i<ARRAY_SIZE(faults);i++){
+		model*m=new_model(faults[i]);
+		if(!check(!!m,"allocate asynchronous VM status model"))return;
+		m->host.extents=mode;
+		void*vm=NULL,*cpu=NULL;
+		int result=prepare(m,&vm,&cpu,true,FAULT_BYTES);
+		if(faults[i]==FAULT_READY_LOST){
+			check(result==ETIMEDOUT&&m->rm.poisoned&&!m->resources&&!m->contexts&&!m->starts,
+				"INIT acknowledgment without READY cannot configure resources or START");
+			check(gh_engine_ops.shutdown_vm(vm)==EIO&&!m->resets&&!m->reclaims&&m->active&&
+				gh_vm_owned_memory(vm)==FAULT_BYTES,"missing READY quarantines the VM and backing without cleanup RPCs");
+		}else{
+			check(result==(faults[i]==FAULT_START_STATE?ENODEV:ENOEXEC)&&m->init_failed&&!m->rm.poisoned,
+				"observed INIT_FAILED preserves the RM channel and returns a known boot failure");
+			check(m->starts==(faults[i]==FAULT_START_STATE)&&
+				m->contexts==(faults[i]==FAULT_CONTEXT_STATE?1U:faults[i]==FAULT_START_STATE?2U:0U),
+				"INIT_FAILED stops subsequent context and START requests");
+			check(!gh_engine_ops.shutdown_vm(vm)&&m->reclaims==1&&m->resets==1&&!m->active&&
+				!m->irq.active&&!gh_vm_owned_memory(vm),"INIT_FAILED confirms RESET before classic reclaim and deallocation");
+			check(!m->unmapped&&!m->donated&&m->restored==1,
+				"RM releases failed-START mappings at RESET before returning the classic parcel");
+		}
+		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+		if(vm)gh_engine_ops.destroy_vm(vm);
+		check(!m->violation,"asynchronous state handling preserves the ownership and notification contract");
+		if(m->host.refs)retain(m);else free(m);
+	}
+	static const enum fault cleanup[]={FAULT_RECLAIM,FAULT_RESTORE,FAULT_INIT_RESET};
+	for(unsigned i=0;i<ARRAY_SIZE(cleanup);i++){
+		model*m=new_model(FAULT_START_STATE);
+		if(!check(!!m,"allocate failed-START cleanup fault model"))return;
+		m->host.extents=true;
+		void*vm=NULL,*cpu=NULL;
+		check(prepare(m,&vm,&cpu,true,FAULT_BYTES)==ENODEV,"reproduce READY then INIT_FAILED during START");
+		m->fault=cleanup[i];
+		check(gh_engine_ops.shutdown_vm(vm)!=0&&gh_vm_owned_memory(vm)==FAULT_BYTES&&m->active,
+			"uncertain INIT_FAILED cleanup retains its VM and backing");
+		check(!m->unmapped&&!m->donated&&m->resets==1&&m->reclaims==(cleanup[i]==FAULT_INIT_RESET?0U:1U),
+			"RESET completes before reclaim or SCM return and no extent ownership is guessed");
+		if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+		if(vm)gh_engine_ops.destroy_vm(vm);
+		check(!m->violation,"failed-START cleanup faults never advance past an uncertain operation");
 		if(m->host.refs)retain(m);else free(m);
 	}
 }
@@ -668,9 +921,13 @@ static int selftest(void){
 	success(true,true,false);
 	success(false,true,true);
 	failures();
-	extent_failures();
+	classic_failures();
+	paged_resources();
+	reclaim_refusal();
+	irq_ownership();
 	legacy_ready();
 	init_failures();
+	async_failures();
 	reboot_vm(false);
 	reboot_vm(true);
 	cancellation();

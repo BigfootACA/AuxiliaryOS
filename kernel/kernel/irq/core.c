@@ -279,14 +279,15 @@ static int alloc_virq(irq_domain*d,uint64_t hwirq,unsigned*out){
 	RET(ENOSPC);
 }
 
-int irq_domain_create_mapping(
-	irq_domain*d,uint64_t hwirq,irq_type type,unsigned*out
+int irq_domain_create_mapping_owned(
+	irq_domain*d,uint64_t hwirq,irq_type type,unsigned*out,bool*created
 ){
 	irq_data*data;
 	unsigned virq=IRQ_SPURIOUS,bucket,existing;
 	uintn_t state;
 	int r=0;
-	if(unlikely(!d||!out||hwirq>=d->hwirq_max))RET(EINVAL);
+	if(unlikely(!d||!out||!created||hwirq>=d->hwirq_max))RET(EINVAL);
+	*created=false;
 	state=spinlock_lock_irqsave(&irq_domain_lock);
 	if (!d->registered) {
 		spinlock_unlock_irqrestore(&irq_domain_lock, state);
@@ -362,6 +363,7 @@ int irq_domain_create_mapping(
 	__atomic_store_n(&d->revmap[bucket],data,__ATOMIC_RELEASE);
 	spinlock_unlock_irqrestore(&irq_domain_lock,state);
 	*out=virq;
+	*created=true;
 	return 0;
 unmap:
 	if (d->ops && d->ops->unmap)
@@ -372,6 +374,11 @@ unmap:
 	memzero(data, sizeof(*data));
 	spinlock_unlock_irqrestore(&irq_domain_lock, state);
 	return r;
+}
+
+int irq_domain_create_mapping(irq_domain*d,uint64_t hwirq,irq_type type,unsigned*out){
+	bool created;
+	return irq_domain_create_mapping_owned(d,hwirq,type,out,&created);
 }
 
 int irq_domain_create_mappings(irq_domain*d,uint64_t first,uint64_t count){
@@ -607,7 +614,7 @@ int irq_send_ipi(unsigned sgi,uint64_t cpu_mask){
 	return primary_chip->send_ipi(primary_chip,sgi,cpu_mask);
 }
 
-int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name){
+static int register_action(unsigned irq,irq_handler fn,void*arg,const char*name,bool exclusive){
 	struct irq_action*a,*free_action=NULL;
 	uintn_t flags;
 	if(unlikely(!irq_number_valid(irq)||!fn))RET(EINVAL);
@@ -622,10 +629,15 @@ int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name){
 		spinlock_unlock_irqrestore(&irq_action_lock,flags);
 		RET(ENXIO);
 	}
-	for(a=irqs[irq].actions;a;a=a->next)if(
-		__atomic_load_n(&a->fn,__ATOMIC_ACQUIRE)==fn&&a->arg==arg){
-		spinlock_unlock_irqrestore(&irq_action_lock,flags);
-		RET(EEXIST);
+	for(a=irqs[irq].actions;a;a=a->next){
+		if(exclusive||a->exclusive){
+			spinlock_unlock_irqrestore(&irq_action_lock,flags);
+			RET(EBUSY);
+		}
+		if(__atomic_load_n(&a->fn,__ATOMIC_ACQUIRE)==fn&&a->arg==arg){
+			spinlock_unlock_irqrestore(&irq_action_lock,flags);
+			RET(EEXIST);
+		}
 	}
 	for(unsigned i=0;i<ARRAYLEN(irq_actions);i++)if(!irq_actions[i].allocated){
 		free_action=&irq_actions[i];
@@ -640,6 +652,7 @@ int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name){
 	free_action->count=0;
 	free_action->next=irqs[irq].actions;
 	free_action->allocated=true;
+	free_action->exclusive=exclusive;
 	__atomic_store_n(&free_action->fn,fn,__ATOMIC_RELEASE);
 	__atomic_store_n(&irqs[irq].actions,free_action,__ATOMIC_RELEASE);
 	spinlock_unlock_irqrestore(&irq_action_lock,flags);
@@ -648,4 +661,12 @@ int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name){
 	 * into its lock, so defer emission to the normal log flush path. */
 	log_printf(LOG_DEBUG,"claimed irq %u for %s",irq,name?:"(unnamed)");
 	return 0;
+}
+
+int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name){
+	return register_action(irq,fn,arg,name,false);
+}
+
+int irq_register_exclusive(unsigned irq,irq_handler fn,void*arg,const char*name){
+	return register_action(irq,fn,arg,name,true);
 }

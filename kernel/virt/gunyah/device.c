@@ -195,35 +195,48 @@ static int donate_memory(void*data,uint32_t flags,uint64_t from,uint64_t to,uint
 	return gh_hyp_donate(&((gh_device*)data)->hyp,flags,from,to,physical,size);
 }
 
-static int create_irq(void*data,uint32_t virq,irq_handler handler,void*arg,unsigned*out){
+static int create_irq(void*data,uint32_t virq,irq_handler handler,void*arg,gh_irq*out){
 	gh_device*dev=data;
 	of_node parent;
 	if(virq<32||(virq>1019&&virq<4096)||virq>=5120)return EINVAL;
 	int result=of_irq_get_parent(&dev->node,&parent);
 	if(result)return result;
-	if(irq_find_mapping_hierarchy(irq_get_primary_domain(),virq))return EBUSY;
 	irq_fwspec spec={.fdt=of_node_get_fdt(&parent),.node=parent.node,.param_count=3,
 		.param={virq>=4096?2:0,virq>=4096?virq-4096:virq-32,IRQ_TYPE_EDGE_RISING}};
+	return gh_irq_request(&spec,handler,arg,out);
+}
+
+int gh_irq_request(const irq_fwspec*spec,irq_handler handler,void*arg,gh_irq*out){
+	if(!spec||!out||!handler)return EINVAL;
+	irq_domain*domain=irq_domain_find(spec->fdt,spec->node);
+	if(!domain)return EPROBE_DEFER;
 	irq_type type;
-	result=irq_domain_resolve(&spec,out,&type);
+	uint64_t hwirq;
+	int result=irq_domain_translate(domain,spec,&hwirq,&type);
 	if(result)return result;
-	bool registered=false;
-	result=irq_set_type(*out,type);
-	if(!result){result=irq_register(*out,handler,arg,"gunyah-vcpu");registered=!result;}
-	if(!result)result=irq_set_enabled_checked(*out,true);
+	result=irq_domain_create_mapping_owned(domain,hwirq,type,&out->irq,&out->owned);
+	if(result)return result;
+	result=irq_register_exclusive(out->irq,handler,arg,"gunyah-vcpu");
+	bool registered=!result;
+	if(!result)result=irq_set_type(out->irq,type);
+	if(!result)result=irq_set_enabled_checked(out->irq,true);
 	if(result){
-		int cleanup=registered?irq_unregister_handler(*out,handler,arg):0;
-		if(!cleanup)cleanup=irq_domain_dispose_mapping(*out);
+		int cleanup=registered?irq_unregister_handler(out->irq,handler,arg):0;
+		if(!cleanup&&out->owned)cleanup=irq_domain_dispose_mapping(out->irq);
 		if(cleanup)return EOWNERDEAD;
 	}
 	return result;
 }
 
-static int release_irq(void*data,unsigned irq,irq_handler handler,void*arg){
-	(void)data;
-	int result=irq_unregister_handler(irq,handler,arg);
+int gh_irq_release(const gh_irq*irq,irq_handler handler,void*arg){
+	int result=irq_unregister_handler(irq->irq,handler,arg);
 	if(result)return result;
-	return irq_domain_dispose_mapping(irq);
+	return irq->owned?irq_domain_dispose_mapping(irq->irq):0;
+}
+
+static int release_irq(void*data,const gh_irq*irq,irq_handler handler,void*arg){
+	(void)data;
+	return gh_irq_release(irq,handler,arg);
 }
 
 static const gh_host_ops host_ops={

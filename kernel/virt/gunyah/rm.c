@@ -24,6 +24,8 @@ static int notify(gh_rm*rm){
 	int result=gh_rm_notification(&rm->message,&vmid,&status);
 	if(result)return result;
 	for(gh_rm_vm*vm=rm->vms;vm;vm=vm->next)if(vm->vmid==vmid){
+		if(rm->message.id==GH_RM_VM_STATUS)log_info("VM %u status=%u payload-le32=%08x,%08x",
+			vmid,status,gh_get_le32(rm->message.data),gh_get_le32(rm->message.data+4));
 		vm->status=status;
 		if(vm->changed)vm->changed(vm);
 	}

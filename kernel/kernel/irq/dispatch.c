@@ -154,10 +154,13 @@ int irq_set_enabled_checked(unsigned int irq, bool enabled)
 	data = irq_get_data(irq);
 	if (!data || (enabled && (data->allocating || !irq_domain_admits(data->domain))))
 		return ENXIO;
-	if (!data->chip || !data->chip->set_enabled_checked)
+	if (!data->chip || (!data->chip->set_enabled_checked && !data->chip->set_state))
 		return ENOTSUP;
 	irqs[irq].enabled = enabled;
-	r = data->chip->set_enabled_checked(data, enabled);
+	if (data->chip->set_enabled_checked)
+		r = data->chip->set_enabled_checked(data, enabled);
+	else
+		r = irq_set_irqchip_state(irq, IRQCHIP_STATE_MASKED, !enabled);
 	if (r && enabled)
 		irqs[irq].enabled = false;
 	return r < 0 ? -r : r;

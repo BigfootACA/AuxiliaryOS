@@ -29,6 +29,11 @@ typedef struct gh_rm_io{
 }gh_rm_io;
 
 typedef struct gh_rm_vm gh_rm_vm;
+enum gh_vm_status{
+	GH_VM_READY=2,GH_VM_RUNNING=3,GH_VM_LOAD=5,
+	GH_VM_INIT_FAILED=8,GH_VM_EXITED=9,GH_VM_RESET=11,
+};
+
 typedef struct gh_rm{
 	mutex lock;
 	const gh_rm_io*io;
@@ -77,12 +82,17 @@ typedef struct gh_rm_resource{
 	uint64_t base,size;
 }gh_rm_resource;
 
+typedef struct gh_irq{
+	unsigned irq;
+	bool owned;
+}gh_irq;
+
 typedef struct gh_host_ops{
 	int(*assign)(void*data,uint64_t address,size_t size,uint64_t*owners,uint16_t guest,bool lend,bool reclaim);
 	int(*run)(void*data,uint64_t cap,const uint64_t resume[3],gh_run_reply*reply);
 	int(*bell)(void*data,uint64_t cap,uint64_t flags);
-	int(*irq_create)(void*data,uint32_t virq,irq_handler handler,void*arg,unsigned*irq);
-	int(*irq_release)(void*data,unsigned irq,irq_handler handler,void*arg);
+	int(*irq_create)(void*data,uint32_t virq,irq_handler handler,void*arg,gh_irq*irq);
+	int(*irq_release)(void*data,const gh_irq*irq,irq_handler handler,void*arg);
 	int(*unmap)(void*data,uint64_t space,uint64_t extent,uint64_t address,uint32_t flags,uint64_t physical,size_t size);
 	int(*donate)(void*data,uint32_t flags,uint64_t from,uint64_t to,uint64_t physical,size_t size);
 }gh_host_ops;
@@ -119,6 +129,8 @@ extern bool gh_rm_dt_same_irqs(of_node*node,of_node*bound);
 extern int gh_rm_dt_select(of_node*seed,of_node*selected,int(*validate)(of_node*node,void*data),void*data);
 extern bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid);
 extern int gh_rm_diagnostic(void);
+extern int gh_irq_request(const irq_fwspec*spec,irq_handler handler,void*arg,gh_irq*out);
+extern int gh_irq_release(const gh_irq*irq,irq_handler handler,void*arg);
 extern int gh_identify_diagnostic(bool inventory);
 extern void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data);
 /* Caller holds rm->lock. Ambiguous transactions permanently close the channel. */

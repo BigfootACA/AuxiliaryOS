@@ -156,6 +156,9 @@ extern unsigned irq_find_mapping_hierarchy(irq_domain*root,uint64_t hwirq);
 extern int irq_domain_create_mapping(
 	irq_domain*domain,uint64_t hwirq,irq_type type,unsigned*irq
 );
+extern int irq_domain_create_mapping_owned(
+	irq_domain*domain,uint64_t hwirq,irq_type type,unsigned*irq,bool*created
+);
 extern int irq_domain_create_mappings(
 	irq_domain*domain,uint64_t first,uint64_t count
 );
@@ -181,6 +184,7 @@ extern void irq_init_cpu(void);
 extern int irq_send_ipi(unsigned sgi,uint64_t cpu_mask);
 
 extern int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name);
+extern int irq_register_exclusive(unsigned irq,irq_handler fn,void*arg,const char*name);
 extern int irq_unregister_handler(unsigned irq,irq_handler fn,void*arg);
 extern int irq_unregister(unsigned irq);
 extern void irq_enable(unsigned irq);
