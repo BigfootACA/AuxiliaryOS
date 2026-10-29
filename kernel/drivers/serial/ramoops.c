@@ -79,7 +79,7 @@ static bool ramoops_legacy_layout(device*dev){
 	return !name||strcmp(name,"reserved-memory")!=0;
 }
 
-static int ramoops_console_layout(device*dev,size_t total,size_t*offset,size_t*zone_size){
+int ramoops_console_layout(device*dev,size_t total,size_t*offset,size_t*zone_size){
 	size_t record,console,ftrace,pmsg,dump,count,size;
 	uint32_t ecc=0;
 	int r;
@@ -121,9 +121,20 @@ static bool ramoops_buffer_valid(struct ramoops_port*port){
 	return size<=port->capacity&&start<=size&&start<port->capacity;
 }
 
+void ramoops_buffer_write(struct ramoops_buffer*buffer,size_t capacity,const char*text,size_t length){
+	uint32_t start=buffer->start,size=buffer->size;
+	for(size_t i=0;i<length;i++){
+		buffer->data[start]=(uint8_t)text[i];
+		if(++start==capacity)start=0;
+		if(size<capacity)size++;
+	}
+	__atomic_store_n(&buffer->size,size,__ATOMIC_RELEASE);
+	__atomic_store_n(&buffer->start,start,__ATOMIC_RELEASE);
+	mem_barrier();
+}
+
 bool ramoops_write_atomic(const char*str,size_t len){
 	struct ramoops_port*port;
-	uint32_t start,size;
 	bool written=false;
 	uintn_t flags;
 	if(!str||!len||len>256U)return false;
@@ -135,15 +146,7 @@ bool ramoops_write_atomic(const char*str,size_t len){
 	port=ramoops_trace_port;
 	if(!port||!port->buf||spinlock_trylock(&port->lock)!=0)goto out;
 	if(!ramoops_buffer_valid(port))ramoops_reset_buffer(port);
-	start=port->buf->start,size=port->buf->size;
-	for(size_t i=0;i<len;i++){
-		port->buf->data[start]=str[i];
-		if(++start==port->capacity)start=0;
-		if(size<port->capacity)size++;
-	}
-	__atomic_store_n(&port->buf->size,size,__ATOMIC_RELEASE);
-	__atomic_store_n(&port->buf->start,start,__ATOMIC_RELEASE);
-	mem_barrier();
+	ramoops_buffer_write(port->buf,port->capacity,str,len);
 	spinlock_unlock(&port->lock);
 	written=true;
 	out:
@@ -154,19 +157,12 @@ bool ramoops_write_atomic(const char*str,size_t len){
 
 static int ramoops_putc(device*dev,bool nonblock,uint8_t c){
 	struct ramoops_port*port;
-	uint32_t start,size;
 	uintn_t irq_flags;
 	if(unlikely(!dev||!(port=dev->data)||!port->buf))RET(EINVAL);
 	(void)nonblock;
 	irq_flags=spinlock_lock_irqsave(&port->lock);
 	if(unlikely(!ramoops_buffer_valid(port)))ramoops_reset_buffer(port);
-	start=__atomic_load_n(&port->buf->start,__ATOMIC_RELAXED);
-	size=__atomic_load_n(&port->buf->size,__ATOMIC_RELAXED);
-	port->buf->data[start]=c;
-	if(++start==port->capacity)start=0;
-	if(size<port->capacity)size++;
-	__atomic_store_n(&port->buf->size,size,__ATOMIC_RELEASE);
-	__atomic_store_n(&port->buf->start,start,__ATOMIC_RELEASE);
+	ramoops_buffer_write(port->buf,port->capacity,(const char*)&c,1);
 	spinlock_unlock_irqrestore(&port->lock,irq_flags);
 	errno=0;
 	return 1;

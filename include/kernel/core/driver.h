@@ -452,6 +452,7 @@ extern void dev_printf(const device*dev,log_level level,const char*fmt,...) cdec
  * own can; NULL when there is none. Called before memory management is up.
  */
 typedef fdt*(*firmware_display_source)(void);
+typedef fdt*(*boot_serial_source)(const char*selection);
 
 #if defined(INITDATA)&&defined(HAVE_initdata_type)
 #define REGISTER_DRIVER(_driver) INITDATA(driver_##_driver,INITDATA_DRIVER,&_driver)
@@ -466,6 +467,7 @@ typedef fdt*(*firmware_display_source)(void);
 typedef size_t(*device_deferred_retry)(void);
 #define REGISTER_DEFERRED_RETRY(_name,_callback) INITDATA(deferred_retry_##_name,INITDATA_DEFERRED_RETRY,_callback)
 #define REGISTER_FIRMWARE_DISPLAY_SOURCE(_name,_callback) INITDATA(firmware_display_##_name,INITDATA_FIRMWARE_DISPLAY,_callback)
+#define REGISTER_BOOT_SERIAL_SOURCE(_name,_callback) INITDATA(boot_serial_##_name,INITDATA_BOOT_SERIAL_SOURCE,_callback)
 #endif
 #ifdef __cplusplus
 }

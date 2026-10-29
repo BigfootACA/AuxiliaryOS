@@ -258,6 +258,11 @@ static bool do_scan_firmware_displays(list_ext**lst){
 
 static bool do_scan_serial(list_ext**lst){
 	int root;
+	FOREACH_INITDATA(INITDATA_BOOT_SERIAL_SOURCE,item){
+		boot_serial_source source=(boot_serial_source)item.data->value;
+		fdt*tree=source?source(bootserial):NULL;
+		if(tree&&scan_serial_driver(lst,tree,0,-1,NULL))return true;
+	}
 	if(unlikely((root=fdt_path_offset(fdt_address,"/"))<0))return false;
 	if(do_scan_serial_path(lst,root,"bootserial",bootserial,strlen(bootserial)))return true;
 	if(do_scan_serial_stdout_path(lst,root))return true;

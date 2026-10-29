@@ -7,9 +7,12 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<string.h>
+#include<libfdt.h>
 #include<arch/arm64/mmu.h>
 #include<arch/arm64/mmu-upper.h>
 #include<kernel/core/log.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/driver.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/memory.h>
@@ -23,6 +26,83 @@ static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 	return success;
+}
+
+static void ramoops_layout_test(void){
+	uint64_t storage[256],value;
+	fdt tree=storage;
+	device dev={0};
+	size_t offset,size;
+	struct ramoops_params params={
+		.mem_address=0x48000000,.mem_size=0x400000,
+		.console_size=0x200000,.pmsg_size=0x200000,
+	};
+	check(ramoops_parse_number("0xb0000000",&value)==0&&value==UINT64_C(0xb0000000),
+		"parse a hexadecimal physical address without truncation");
+	check(ramoops_parse_number("4194304",&value)==0&&value==0x400000,
+		"parse Linux decimal parameter values");
+	check(ramoops_parse_number("18446744073709551616",&value)!=0&&
+		ramoops_parse_number("-1",&value)!=0&&ramoops_parse_number("4096junk",&value)!=0&&
+		ramoops_parse_number("",&value)!=0,"reject overflow, negative and malformed parameters");
+	if(!check(ramoops_params_build(&params,storage,sizeof(storage))==0,"build a console from parameters"))return;
+	dev.of.fdt=&tree;
+	dev.of.node=fdt_path_offset(tree,"/reserved-memory/ramoops");
+	check(ramoops_console_layout(&dev,(size_t)params.mem_size,&offset,&size)==0&&
+		offset==0&&size==0x200000,"a zero-record console starts at the reserved base");
+	params.mem_size=0x100000,params.console_size=0x80000,params.pmsg_size=0x8000;
+	params.record_size=0x1000,params.ftrace_size=0x1000;
+	check(ramoops_params_build(&params,storage,sizeof(storage))==0&&
+		ramoops_console_layout(&dev,(size_t)params.mem_size,&offset,&size)==0&&
+		offset==0x77000&&size==0x80000,"console follows all Linux dump zones with ftrace and pmsg reserved");
+	params.ecc=1;
+	check(ramoops_params_build(&params,storage,sizeof(storage))==ENOTSUP,"reject unsupported ECC before writing a zone");
+	params.ecc=0,params.mem_type=3;
+	check(ramoops_params_build(&params,storage,sizeof(storage))==EINVAL,"reject invalid memory mapping types");
+	params.mem_type=0,params.console_size=0x200000;
+	check(ramoops_params_build(&params,storage,sizeof(storage))==ENOSPC,"reject zones larger than the reservation");
+	params.console_size=0x80000,params.mem_address=UINT64_MAX-0xfff;
+	check(ramoops_params_build(&params,storage,sizeof(storage))==ERANGE,"reject physical ranges that wrap");
+}
+
+static void ramoops_linux_reader_test(void){
+	uint32_t storage[11]={0};
+	struct ramoops_buffer*buffer=(void*)storage;
+	char decoded[32];
+	static const char first[]="0123456789abcdefghijklmnopqrstuv";
+	static const char last[]="WXYZ";
+	buffer->sig=RAMOOPS_SIG;
+	check(offsetof(struct ramoops_buffer,data)==12&&sizeof(*buffer)==12,
+		"persistent_ram has three 32-bit header fields before its data");
+	ramoops_buffer_write(buffer,sizeof(decoded),first,10);
+	check(!memcmp(storage,"DBGC",4)&&storage[1]==10&&storage[2]==10,
+		"console uses the Linux DBGC signature, start and size layout");
+	/* Linux persistent_ram_save_old copies [start,size), then [0,start). */
+	memcpy(decoded,buffer->data+buffer->start,buffer->size-buffer->start);
+	memcpy(decoded+buffer->size-buffer->start,buffer->data,buffer->start);
+	check(!memcmp(decoded,first,10),"Linux recovers a partially filled console");
+	ramoops_buffer_write(buffer,sizeof(decoded),first+10,sizeof(decoded)-10);
+	ramoops_buffer_write(buffer,sizeof(decoded),last,sizeof(last)-1);
+	memcpy(decoded,buffer->data+buffer->start,buffer->size-buffer->start);
+	memcpy(decoded+buffer->size-buffer->start,buffer->data,buffer->start);
+	check(buffer->start==4&&buffer->size==sizeof(decoded)&&
+		!memcmp(decoded,first+4,sizeof(decoded)-4)&&!memcmp(decoded+sizeof(decoded)-4,last,4),
+		"Linux recovers the most recent bytes after the real writer wraps");
+}
+
+static void ramoops_early_reservation_test(void){
+	char text[64];
+	uint64_t base,size;
+	memory_map item;
+	if(!cmdline_get_value(text,sizeof(text),"ramoops.mem_size"))return;
+	if(ramoops_parse_number(text,&size)||!size)return;
+	if(!cmdline_get_value(text,sizeof(text),"ramoops.mem_address")||ramoops_parse_number(text,&base))return;
+	check(mm_lookup_phy_map_item(&item,(uintn_t)base)&&item.type==MEM_RESERVED&&
+		item.base<=base&&item.size>=size&&base-item.base<=item.size-size,
+		"early ramoops reservation survives physical map initialization");
+	bool conflict=false;
+	for(size_t i=0;mm_get_phy_map_item(&item,MEM_HEAP,i);i++)
+		if(item.base<base+size&&base<item.base+item.size)conflict=true;
+	check(!conflict,"the page allocator never receives the persistent console region");
 }
 
 static bool ramoops_mapping_persists(
@@ -79,6 +159,9 @@ static int ramoops_selftest(void){
 	uintn_t physical;
 	bool ok=true;
 	passed=failed=0;
+	ramoops_layout_test();
+	ramoops_linux_reader_test();
+	ramoops_early_reservation_test();
 	check(ramoops_mapping_for_type(3,&mapping)==EINVAL,"invalid mem-type is rejected");
 	if(!(page=alloc_page()))return ENOMEM;
 	physical=page_to_phys(page);
@@ -99,7 +182,8 @@ static int ramoops_selftest(void){
 		ok&=ramoops_mapping_persists(type,&mapping,physical);
 	}
 	free_page(page);
-	return ok?0:EIO;
+	log_info("ramoops selftest: %u passed, %u failed",passed,failed);
+	return ok&&!failed?0:EIO;
 }
 
 REGISTER_DRIVER_SELFTEST(
