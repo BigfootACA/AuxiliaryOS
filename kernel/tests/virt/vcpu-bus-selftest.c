@@ -12,6 +12,7 @@
 #include<kernel/core/log.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/eventfd.h>
+#include<kernel/task/task-api.h>
 #include<aux/ipcbus-virt.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -470,6 +471,106 @@ static void stop_fence_test(void){
 	rp_release(&rp);
 }
 
+typedef struct teardown_race{
+	run_page*rp;
+	uint64_t requests;
+	volatile bool stop;
+	volatile bool done;
+}teardown_race;
+
+/* Submit runs continuously, as a client's vCPU thread does. */
+static int teardown_race_worker(void*data){
+	teardown_race*race=data;
+	for(uint64_t seq=1;seq<=race->requests;seq++){
+		aux_virt_run_page*page=race->rp->page;
+		if(__atomic_load_n(&race->stop,__ATOMIC_ACQUIRE))break;
+		__atomic_store_n(&page->operation,AUX_VIRT_RUN_RUN,__ATOMIC_RELAXED);
+		__atomic_store_n(&page->request_flags,AUX_VIRT_RUN_CONTINUOUS,
+			__ATOMIC_RELAXED);
+		__atomic_store_n(&page->budget_us,RP_BUDGET,__ATOMIC_RELAXED);
+		__atomic_store_n(&page->request_seq,seq,__ATOMIC_RELEASE);
+		kick(race->rp);
+		/* Do not wait: the VM is torn down underneath these runs. */
+	}
+	__atomic_store_n(&race->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+/*
+ * Teardown fences new runs, cancels the one in flight and waits for its
+ * answer before anything is freed: a client racing Destroy never sees a
+ * run page whose last request went unanswered.
+ */
+static void teardown_race_test(void){
+	run_page rp;
+	teardown_race race={0};
+	int status=0;
+	size_t reply_len=0;
+	task*worker;
+	uint64_t last;
+	if(!check(rp_setup(&rp,"teardown",1),"set up the teardown VM"))return;
+	check(call(rp.conn,rp.path,"Boot",rp.cap,extra_boot,reply_words,
+		sizeof(reply_words),&reply_len,&status)==0&&!status,"Boot succeeds");
+	race.rp=&rp;
+	race.requests=64;
+	/* One run already in flight when Destroy arrives, then a client that
+	 * keeps submitting into the fenced page. */
+	__atomic_store_n(&rp.page->operation,AUX_VIRT_RUN_RUN,__ATOMIC_RELAXED);
+	__atomic_store_n(&rp.page->request_flags,AUX_VIRT_RUN_CONTINUOUS,
+		__ATOMIC_RELAXED);
+	__atomic_store_n(&rp.page->budget_us,RP_BUDGET,__ATOMIC_RELAXED);
+	__atomic_store_n(&rp.page->request_seq,1ULL,__ATOMIC_RELEASE);
+	kick(&rp);
+	if(!check((worker=task_create_kernel_ex("virt-teardown",teardown_race_worker,
+		&race,TASK_PRIORITY_DEFAULT,false))!=NULL,"start the racing client")){
+		rp_release(&rp);
+		return;
+	}
+	(void)task_start(worker);
+	/* Destroy while the worker is still submitting. */
+	check(rp.cap!=NULL,"the VM has a capability to destroy it");
+	{
+		ipcbus_writer w;
+		file*own[1]={rp.cap};
+		const void*data;
+		size_t len;
+		int r;
+		ipcbus_writer_init(&w,request_words,sizeof(request_words));
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+		ipcbus_write_map_end(&w);
+		if(!check(!ipcbus_writer_finish(&w,&data,&len),"build a Destroy")){
+			ipcbus_writer_fini(&w);
+			goto join;
+		}
+		r=ipcbus_kconn_call_files(rp.conn,rp.path,"Destroy",data,len,own,1,
+			reply_words,sizeof(reply_words),&reply_len,&status,2000);
+		check(!r&&!status,"Destroy succeeds during the racing runs");
+		ipcbus_writer_fini(&w);
+	}
+	__atomic_store_n(&race.stop,true,__ATOMIC_RELEASE);
+join:
+	while(!__atomic_load_n(&race.done,__ATOMIC_ACQUIRE))task_yield();
+	while(task_join(worker,NULL))task_yield();
+	virt_bus_test_flush();
+	{
+		size_t len=0;
+		check(ipcbus_kproperty_get(rp.path,"State",value_words,
+			sizeof(value_words),&len,NULL)!=0,"the torn-down VM is gone");
+	}
+	last=__atomic_load_n(&rp.page->complete_seq,__ATOMIC_ACQUIRE);
+	check(last>=1,
+		"the run in flight at teardown answered before the CPU was freed");
+	check(__atomic_load_n(&rp.page->reason,__ATOMIC_ACQUIRE)==
+		AUX_VIRT_RUN_REASON_CANCELLED||
+		__atomic_load_n(&rp.page->reason,__ATOMIC_ACQUIRE)==
+		AUX_VIRT_RUN_REASON_ERROR,
+		"the in-flight run ended cancelled, not silently dropped");
+	check(__atomic_load_n(&rp.page->state,__ATOMIC_ACQUIRE)==
+		AUX_VIRT_RUN_STATE_STOPPED,"the run page ends stopped");
+	rp_release(&rp);
+}
+
 static int run_page_selftest(void){
 	abi_test();
 	validation_test();
@@ -479,6 +580,7 @@ static int run_page_selftest(void){
 	wrap_test();
 	completion_shape_test();
 	stop_fence_test();
+	teardown_race_test();
 	virt_bus_test_flush();
 	log_info("virt run page self test done: %u passed, %u failed",passed,failed);
 	return failed?1:0;
