@@ -113,7 +113,11 @@ static int test_fixture(dwc3_qcom_test*test){
 	if((node=test_node(test,"overflow","qcom,test-flat-dwc3\0qcom,snps-dwc3",5))<0)return node;
 	if((node=test_node(test,"no-irq","qcom,test-flat-dwc3\0qcom,snps-dwc3",
 		UINT32_MAX))<0)return node;
-	if((node=test_node(test,"duplicate","qcom,dwc3\0qcom,snps-dwc3",6))<0)return node;
+	if((node=test_node(test,"duplicate","qcom,test-flat-dwc3\0qcom,snps-dwc3",6))<0)
+		return node;
+	if(fdt_setprop(test->tree,node,"compatible",
+		"qcom,test-flat-dwc3\0qcom,snps-dwc3\0snps,dwc3",
+		sizeof("qcom,test-flat-dwc3\0qcom,snps-dwc3\0snps,dwc3")))return EIO;
 	if((node=test_node(test,"deferred","qcom,test-flat-dwc3\0qcom,snps-dwc3",7))<0)return node;
 	{
 		fdt32_t cells[]={cpu_to_fdt32(2),cpu_to_fdt32(7)};
@@ -190,8 +194,9 @@ static void test_parse_cases(dwc3_qcom_test*test){
 		"return probe deferral for an unregistered interrupt domain");
 	check(test,qcom_dwc3_binding_parse(&test->generic_child,&binding)==ENODEV,
 		"leave a non-Qualcomm controller independent of its parent driver");
-	check(test,qcom_dwc3_node_classify(test->tree,test->duplicate.of.node,&kind)==EEXIST,
-		"reject a node claimed by both flat and wrapper bindings");
+	check(test,!qcom_dwc3_node_classify(test->tree,test->duplicate.of.node,&kind)&&
+		kind==QCOM_DWC3_NODE_FLAT,
+		"prefer the Qualcomm glue on a flat node with the generic compatible");
 	check(test,qcom_dwc3_node_classify(test->tree,test->twice.of.node,&kind)==EINVAL,
 		"reject a wrapper with duplicate core children");
 	check(test,!qcom_dwc3_binding_parse(&test->legacy,&binding)&&

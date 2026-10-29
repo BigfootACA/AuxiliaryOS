@@ -2,6 +2,7 @@ TOPDIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../../../..)
 FIXTURE_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 USB_DT_REFERENCE ?= /mnt/linux-mainline
 USB_POSTED_DTS ?=
+USB_BOARD_DTS ?=
 O ?= $(TOPDIR)
 DTC ?= dtc
 CPP ?= aarch64-linux-gnu-gcc
@@ -15,6 +16,7 @@ POSTED_COMMIT_maili := 87f52ce022d04198695a44d061ba2cec3b984260
 POSTED_COMMIT_hawi := 18a4ac4158ea2886b0558eec5c29877146e100bd
 MAINLINE_DTBS := $(addprefix $(BUILD)/,$(addsuffix -mainline.dtb,$(MAINLINE_SOCS)))
 POSTED_DTBS := $(if $(USB_POSTED_DTS),$(addprefix $(BUILD)/,$(addsuffix -posted.dtb,$(POSTED_SOCS))))
+BOARD_DTBS := $(foreach pair,$(USB_BOARD_DTS),$(BUILD)/$(firstword $(subst =, ,$(pair)))-board.dtb)
 
 CPPFLAGS := -E -P -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
 	-I$(USB_DT_REFERENCE)/include \
@@ -23,7 +25,7 @@ CPPFLAGS := -E -P -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
 	-I$(USB_DT_REFERENCE)/scripts/dtc/include-prefixes
 
 .PHONY: all mainline posted clean
-all: mainline $(POSTED_DTBS) \
+all: mainline $(BOARD_DTBS) $(POSTED_DTBS) \
 	$(BUILD)/manifest.tsv $(BUILD)/provenance.tsv
 mainline: $(MAINLINE_DTBS)
 posted: $(POSTED_DTBS)
@@ -40,6 +42,18 @@ $(BUILD)/%-mainline.dtb: $(FIXTURE_DIR)/%-mainline.dts $(FIXTURE_DIR)/fixture-ro
 		fi; \
 	done; \
 	echo "no complete DT root for $*" >&2; exit 1
+
+$(BUILD)/%-board.dtb: $(FIXTURE_DIR)/%-mainline.dts
+	@mkdir -p $(BUILD)
+	@src=$$(for pair in $(USB_BOARD_DTS); do \
+		case $$pair in $*=*) printf '%s\n' "$${pair#*=}"; break;; esac; \
+	done); \
+	test -n "$$src" || { echo "no board DT for $*" >&2; exit 1; }; \
+	$(CPP) -DUSB_DT_ROOT=\"$$src\" -MD -MF $@.d $(CPPFLAGS) $< -o $@.pp
+	$(DTC) -q -@ -I dts -O dtb -o $@ $@.pp 2>$@.log
+	@src=$$(for pair in $(USB_BOARD_DTS); do \
+		case $$pair in $*=*) printf '%s\n' "$${pair#*=}"; break;; esac; \
+	done); printf '%s\n' "$$src" >$@.source
 
 $(BUILD)/%-posted.pp: $(FIXTURE_DIR)/%-posted.dts
 	@test -n "$(USB_POSTED_DTS)" || { echo "USB_POSTED_DTS is required" >&2; exit 1; }
@@ -61,11 +75,11 @@ $(BUILD)/manifest.tsv: $(FIXTURE_DIR)/manifest.tsv $(POSTED_DTBS)
 		awk -F '\t' '$$NF != "posted"' $< >$@; \
 	fi
 
-$(BUILD)/provenance.tsv: $(MAINLINE_DTBS) $(POSTED_DTBS) $(FIXTURE_DIR)/manifest.tsv
+$(BUILD)/provenance.tsv: $(MAINLINE_DTBS) $(BOARD_DTBS) $(POSTED_DTBS) $(FIXTURE_DIR)/manifest.tsv
 	@mkdir -p $(BUILD)
 	@{ \
 		printf 'file\tsource\tcommit\tinput_sha256\toutput_sha256\n'; \
-		for file in $(MAINLINE_DTBS) $(POSTED_DTBS); do \
+		for file in $(MAINLINE_DTBS) $(BOARD_DTBS) $(POSTED_DTBS); do \
 			source=$$(sed -n 1p $$file.source 2>/dev/null); \
 			commit=$$(sed -n 2p $$file.source 2>/dev/null); \
 			test -n "$$commit" || commit=$$(git -C $(USB_DT_REFERENCE) rev-parse HEAD); \

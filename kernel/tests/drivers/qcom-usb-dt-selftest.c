@@ -539,6 +539,111 @@ static int qcom_usb_dt_check_ports(fdt tree,const qcom_usb_dt_row*row,int node){
 	return 0;
 }
 
+static int qcom_usb_dt_bind_real(fdt tree,int node,const qcom_usb_dt_row*row){
+	qcom_dwc3_binding first,again;
+	qcom_dwc3_node_kind kind;
+	device dev={0},parent={0};
+	device_mem child_mem[QCOM_DWC3_MAX_PORTS+1];
+	device_mem parent_mem[QCOM_DWC3_MAX_PORTS+1];
+	of_node of={.fdt=&tree,.node=node};
+	uint64_t base,size;
+	unsigned child_count=0,parent_count=0;
+	int parent_node,r;
+	if((r=qcom_dwc3_node_classify(tree,node,&kind))!=0)return r;
+	dev.of=of;
+	for(unsigned i=0;i<ARRAY_SIZE(child_mem)&&of_get_reg(&of,(int)i,&base,&size);i++){
+		child_mem[i]=(device_mem){.base=base,.real=base,.length=size};
+		if(child_count)child_mem[child_count-1].next=&child_mem[child_count];
+		child_count++;
+	}
+	if(!child_count)return ENODEV;
+	dev.res=child_mem;
+	if(kind==QCOM_DWC3_NODE_CHILD){
+		parent_node=fdt_parent_offset(tree,node);
+		if(parent_node<0)return ENOENT;
+		parent.of=(of_node){.fdt=&tree,.node=parent_node};
+		for(unsigned i=0;i<ARRAY_SIZE(parent_mem)&&
+		   of_get_reg(&parent.of,(int)i,&base,&size);i++){
+			parent_mem[i]=(device_mem){.base=base,.real=base,.length=size};
+			if(parent_count)parent_mem[parent_count-1].next=&parent_mem[parent_count];
+			parent_count++;
+		}
+		if(!parent_count)return ENODEV;
+		parent.res=parent_mem;
+		dev.parent=&parent;
+	}
+	if((r=qcom_dwc3_binding_parse(&dev,&first))!=0){
+		log_error("%s resource binding failed: %s",row->path,strerror(r));
+		check(false,"parse the real Qualcomm binding resources");
+		return r;
+	}
+	if((r=qcom_dwc3_binding_parse(&dev,&again))!=0||
+	   first.layout!=again.layout||first.core.base!=again.core.base||
+	   first.qscratch.base!=again.qscratch.base||
+	   first.controller_irq!=again.controller_irq){
+		log_error("%s binding is not repeatable: %s",row->path,strerror(r));
+		check(false,"rebind the same real node without state drift");
+		return r?:EIO;
+	}
+	if(first.layout==QCOM_DWC3_LAYOUT_NONE||!first.core.base||
+	   !first.qscratch.base||first.qscratch.length!=QCOM_DWC3_QSCRATCH_SIZE||
+	   first.controller_irq==IRQ_SPURIOUS){
+		log_error("%s has an incomplete binding",row->path);
+		check(false,"derive core, QSCRATCH and controller IRQ");
+		return EINVAL;
+	}
+	passed++;
+	return 0;
+}
+
+static void qcom_usb_dt_board_scan(fdt tree,const char*soc){
+	qcom_usb_dt_row row={0};
+	unsigned hosts=0;
+	int depth=0;
+	for(int node=fdt_next_node(tree,-1,&depth);node>=0;
+	    node=fdt_next_node(tree,node,&depth)){
+		qcom_dwc3_node_kind kind;
+		if(qcom_dwc3_node_classify(tree,node,&kind)!=0)continue;
+		row.soc[0]=0;
+		if(fdt_get_path(tree,node,row.path,sizeof(row.path))){
+			log_error("%s board node has no path",soc);
+			check(false,"name a board DWC3 node");
+			continue;
+		}
+		hosts++;
+		(void)qcom_usb_dt_bind_real(tree,node,&row);
+	}
+	check(hosts>0,"board fixture contains a DWC3 controller");
+}
+
+static int qcom_usb_dt_board_test(const char*soc){
+	char dtb_path[128];
+	void*storage=NULL;
+	size_t length=0;
+	irq_domain*domains[QCOM_USB_DOMAIN_MAX];
+	unsigned domain_count=0;
+	fdt tree;
+	int r;
+	if(snprintf(dtb_path,sizeof(dtb_path),QCOM_USB_FIXTURE_DIR"/%s-board.dtb",soc)>=
+	   (int)sizeof(dtb_path))return ENAMETOOLONG;
+	if((r=read_file(dtb_path,&storage,&length))!=0)return r;
+	if(length<sizeof(struct fdt_header)||fdt_check_header(storage)||
+	   fdt_totalsize(storage)>length){
+		free(storage);
+		return EINVAL;
+	}
+	tree=storage;
+	if((r=qcom_usb_dt_publish_domains(tree,domains,&domain_count))!=0){
+		log_error("cannot publish board interrupts for %s: %s",soc,strerror(r));
+		check(false,"publish board fixture interrupt providers");
+	}else{
+		qcom_usb_dt_board_scan(tree,soc);
+		qcom_usb_dt_release_domains(domains,domain_count);
+	}
+	free(storage);
+	return r;
+}
+
 static bool usb_node(fdt tree,int node){
 	static const char*const keys[]={
 		"dwc3","dwc-usb3","ci-hdrc","qusb","qmp-usb","usb-hs-phy",
@@ -652,9 +757,11 @@ static int test_group(fdt tree,unsigned first,unsigned last){
 				strerror(resource_error));
 			check(!resource_error,"resource and PHY references");
 		}
-		if(!strcmp(row->owner,"dwc3-host"))
-			(void)qcom_usb_dt_check_ports(tree,row,node);
-	}
+	if(!strcmp(row->owner,"dwc3-host"))
+		(void)qcom_usb_dt_check_ports(tree,row,node);
+	if(!strcmp(row->owner,"dwc3-host")||!strcmp(row->owner,"qcom-dwc3"))
+		(void)qcom_usb_dt_bind_real(tree,node,row);
+}
 	{
 		int depth=0;
 		for(int node=fdt_next_node(tree,-1,&depth);node>=0;
@@ -749,6 +856,17 @@ static int qcom_usb_dt_test(void){
 		at=last;
 	}
 	check(count>0,"manifest has USB fixtures");
+	for(unsigned i=0;i<count;i++){
+		bool seen=false;
+		for(unsigned j=0;j<i&&!seen;j++)
+			seen=!strcmp(rows[i].soc,rows[j].soc);
+		if(seen)continue;
+		r=qcom_usb_dt_board_test(rows[i].soc);
+		if(r&&r!=ENOENT){
+			log_error("board fixture %s failed: %s",rows[i].soc,strerror(r));
+			check(false,"validate the complete board device tree");
+		}
+	}
 	log_info("=== Qualcomm USB DT self test: %u passed, %u failed ===",passed,failed);
 	if(failed)return EIO;
 	return qcom_usb_dt_required?0:ENODEV;
