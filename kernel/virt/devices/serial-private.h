@@ -49,6 +49,7 @@ struct virt_uart{
 	uint8_t tx[VIRT_UART_FIFO];
 	size_t rx_head,rx_count;
 	size_t tx_head,tx_count;
+	unsigned rx_limit,tx_limit;
 	uint64_t last_rx_ns;
 	uint64_t rx_bytes,tx_bytes;
 	uint64_t rx_dropped,tx_dropped;

@@ -164,6 +164,7 @@ static void pl011_reset_locked(virt_uart*base){
 	p->cr=0x300;
 	p->ifls=0x12;
 	p->rx_depth=p->tx_depth=1;
+	base->rx_limit=base->tx_limit=1;
 	p->seen_dropped=base->rx_dropped;
 }
 
@@ -203,6 +204,7 @@ static int pl011_mmio(virt_device*dev,virt_mmio_access*access){
 				p->lcr_h=value&0xff;
 				if(old_fifo!=(p->lcr_h&PL011_LCRH_FEN)){
 					p->rx_depth=p->tx_depth=pl011_depth(p);
+					base->rx_limit=base->tx_limit=pl011_depth(p);
 					base->rx_head=base->rx_count=0;
 					base->tx_head=base->tx_count=0;
 					base->rx_timeout_latched=false;

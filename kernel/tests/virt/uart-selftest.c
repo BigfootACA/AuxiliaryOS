@@ -171,6 +171,14 @@ static int add_uart(uartvm*v){
 	return 0;
 }
 
+static int add_uart_kind(uartvm*v,const char*kind){
+	int r;
+	uart_type=kind;
+	r=add_uart(v);
+	uart_type="pl011";
+	return r;
+}
+
 static int mmio(uartvm*v,uint32_t offset,unsigned width,bool write,
 	uint32_t value,uint32_t*out){
 	virt_mmio_access access={.address=UART_BASE+offset,.width=width,
@@ -204,6 +212,18 @@ static void write_byte(uartvm*v,uint8_t value){
 	if(r)log_error("PL011 DR write failed: %d",r);
 }
 
+static uint32_t ns_read(uartvm*v,unsigned offset,unsigned width){
+	uint32_t value=0;
+	int r=mmio(v,offset,width,false,0,&value);
+	if(r)log_error("NS16550 read %#x failed: %d",offset,r);
+	return value;
+}
+
+static void ns_write(uartvm*v,unsigned offset,unsigned width,uint32_t value){
+	int r=mmio(v,offset,width,true,value,NULL);
+	if(r)log_error("NS16550 write %#x failed: %d",offset,r);
+}
+
 static bool wait_bytes(file*fo,const void*want,size_t size){
 	uint8_t got[64];
 	size_t read=0;
@@ -227,6 +247,53 @@ static bool wait_rx(uartvm*v){
 		task_msleep(2);
 	}
 	return false;
+}
+
+static bool wait_rx_ns(uartvm*v){
+	for(unsigned i=0;i<200;i++){
+		if(ns_read(v,5,1)&1U)return true;
+		task_msleep(2);
+	}
+	return false;
+}
+
+static unsigned fill_pipe(file*fo){
+	uint8_t fill[128];
+	size_t written;
+	unsigned total=0;
+	memset(fill,'f',sizeof(fill));
+	while(total<4096){
+		written=0;
+		if(file_write(fo,fill,sizeof(fill),&written)||!written)break;
+		total+=written;
+	}
+	return total;
+}
+
+static bool drain_pipe_burst(file*fo,unsigned filler,unsigned burst){
+	uint8_t buf[128];
+	unsigned fill=0,seen=0,total=0;
+	for(unsigned i=0;i<600&&total<filler+burst;i++){
+		uint32_t mask=file_poll(fo,NULL);
+		size_t got=0;
+		if(mask&(POLLERR|POLLHUP|POLLNVAL))return false;
+		if(!(mask&(POLLIN|POLLRDNORM))){
+			task_msleep(2);
+			continue;
+		}
+		if(file_read(fo,buf,sizeof(buf),&got)||!got)return false;
+		for(size_t j=0;j<got;j++){
+			total++;
+			if(buf[j]=='f'){
+				if(seen)return false;
+				fill++;
+			}else if(buf[j]=='x')
+				seen++;
+			else
+				return false;
+		}
+	}
+	return total==filler+burst&&fill==filler&&seen==burst;
 }
 
 static void pl011_test(void){
@@ -268,6 +335,15 @@ static void pl011_test(void){
 	for(size_t i=0;i<sizeof(hello)-1;i++)write_byte(&v,hello[i]);
 	check(wait_bytes(v.out_read,hello,sizeof(hello)-1),
 		"guest bytes reach the host output stream");
+	write32(&v,PL011_LCR_H,0xf0);
+	write32(&v,PL011_CR,0x301);
+	unsigned filler=fill_pipe(v.out_write);
+	check(filler>0,"fill the host pipe so the transmit FIFO stalls");
+	for(unsigned i=0;i<32;i++)write_byte(&v,'x');
+	check((read32(&v,PL011_FR)&(1U<<5))!=0,
+		"a full PL011 transmit FIFO reports TXFF");
+	check(drain_pipe_burst(v.out_read,filler,16),
+		"only the bounded transmit FIFO reaches the host");
 	write32(&v,PL011_CR,0x381);
 	write_byte(&v,'L');
 	check(wait_rx(&v)&&read_byte(&v,PL011_DR)=='L',
@@ -305,12 +381,79 @@ out:
 	release(&v);
 }
 
+static void ns16550_test(void){
+	uartvm v;
+	static const uint8_t output[]="hi";
+	if(!check(setup(&v,"ns16550"),"set up an NS16550A VM"))return;
+	if(!check(!pipe_create(&v.in_read,&v.in_write,FILE_NONBLOCK),
+		"create the NS16550A input pipe"))goto out;
+	if(!check(!pipe_create(&v.out_read,&v.out_write,FILE_NONBLOCK),
+		"create the NS16550A output pipe"))goto out;
+	if(!check(!add_uart_kind(&v,"ns16550"),"add the NS16550A device"))goto out;
+	check(ns_read(&v,5,1)==0x60,"NS16550A reset LSR is THRE and TEMT");
+	check(ns_read(&v,6,1)==0xb0,"NS16550A reset MSR asserts modem inputs");
+	check(ns_read(&v,2,1)==0x01,"NS16550A reset IIR has no pending source");
+	check(ns_read(&v,1,1)==0&&ns_read(&v,3,1)==0&&ns_read(&v,4,1)==0,
+		"NS16550A reset IER, LCR and MCR are zero");
+	check(ns_read(&v,0,1)==0&&ns_read(&v,7,1)==0,
+		"NS16550A reset data and scratch registers are zero");
+	check(ns_read(&v,0x100,1)==0,"NS16550A holes read zero");
+	check(mmio(&v,1,2,false,0,NULL)==EINVAL,
+		"NS16550A refuses a halfword register access");
+	ns_write(&v,3,1,0x80);
+	ns_write(&v,0,1,13);
+	check(ns_read(&v,0,1)==13,"NS16550A DLAB selects the divisor latch");
+	ns_write(&v,3,1,0x03);
+	ns_write(&v,1,1,0x03);
+	ns_write(&v,2,1,0x07);
+	ns_write(&v,4,1,0x0b);
+	uint32_t iir=ns_read(&v,2,1);
+	check((iir&0x0e)==0x02,
+		"NS16550A IIR reports a pending THRE");
+	check((ns_read(&v,2,1)&0x0e)==0x00,
+		"reading THRE acknowledges it until the next empty transition");
+	ns_write(&v,0,1,'h');
+	ns_write(&v,0,1,'i');
+	check(wait_bytes(v.out_read,output,sizeof(output)-1),
+		"NS16550A transmit bytes reach the host stream");
+	ns_write(&v,4,1,0x1b);
+	ns_write(&v,0,1,'L');
+	check(ns_read(&v,0,1)=='L',"NS16550A loopback returns a byte");
+	check(ns_read(&v,6,1)==0xb0,"NS16550A loopback modem inputs match MCR");
+	ns_write(&v,4,1,0x13);
+	uint32_t msr=ns_read(&v,6,1);
+	check(msr==0x38,"NS16550A latches modem input deltas");
+	check(ns_read(&v,6,1)==0x30,"reading MSR clears its deltas");
+	ns_write(&v,4,1,0x0b);
+	check(!file_write(v.in_write,"Z",1,NULL),
+		"the host writes an NS16550A input byte");
+	check(wait_rx_ns(&v)&&ns_read(&v,0,1)=='Z',
+		"NS16550A receives a host byte");
+	ns_write(&v,2,1,0x41);
+	check(!file_write(v.in_write,"T",1,NULL),
+		"the host writes one byte below the receive threshold");
+	task_msleep(30);
+	uint32_t timeout_iir=ns_read(&v,2,1);
+	check((timeout_iir&0x0e)==0x0c,
+		"NS16550A raises the receive timeout source");
+	check(ns_read(&v,0,1)=='T',"the timed-out byte is still readable");
+	ns_write(&v,2,1,0x00);
+	ns_write(&v,4,1,0x1b);
+	ns_write(&v,0,1,1);
+	ns_write(&v,0,1,2);
+	check((ns_read(&v,5,1)&(1U<<1))!=0,
+		"a full NS16550A receive FIFO latches overrun");
+out:
+	release(&v);
+}
+
 static int selftest(void){
 	size_t len=0;
 	int prepared=ipcbus_kproperty_get(VIRT_BUS_ROOT,"Version",value_words,
 		sizeof(value_words),&len,NULL);
 	if(prepared)return prepared;
 	pl011_test();
+	ns16550_test();
 	virt_bus_test_flush();
 	log_info("virt UART self test done: %u passed, %u failed",passed,failed);
 	return failed?1:0;

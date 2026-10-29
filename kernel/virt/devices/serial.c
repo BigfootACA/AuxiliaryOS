@@ -142,7 +142,7 @@ int virt_uart_parse_options(const virt_device_open*open,bool ns16550,
 }
 
 size_t virt_uart_rx_push_locked(virt_uart*uart,const uint8_t*data,size_t len){
-	size_t put=MIN(len,VIRT_UART_FIFO-uart->rx_count);
+	size_t put=MIN(len,(size_t)uart->rx_limit-uart->rx_count);
 	for(size_t i=0;i<put;i++){
 		size_t at=(uart->rx_head+uart->rx_count+i)%VIRT_UART_FIFO;
 		uart->rx[at]=data[i];
@@ -169,7 +169,7 @@ size_t virt_uart_rx_pop_locked(virt_uart*uart,uint8_t*dst,size_t len){
 }
 
 size_t virt_uart_tx_push_locked(virt_uart*uart,const uint8_t*data,size_t len){
-	size_t put=MIN(len,VIRT_UART_FIFO-uart->tx_count);
+	size_t put=MIN(len,(size_t)uart->tx_limit-uart->tx_count);
 	for(size_t i=0;i<put;i++){
 		size_t at=(uart->tx_head+uart->tx_count+i)%VIRT_UART_FIFO;
 		uart->tx[at]=data[i];
@@ -182,7 +182,7 @@ size_t virt_uart_tx_push_locked(virt_uart*uart,const uint8_t*data,size_t len){
 }
 
 bool virt_uart_tx_full_locked(virt_uart*uart){
-	return uart->tx_count>=VIRT_UART_FIFO;
+	return uart->tx_count>=uart->tx_limit;
 }
 
 unsigned virt_uart_tx_count_locked(virt_uart*uart){
@@ -265,7 +265,7 @@ static void uart_work(work_struct*work){
 		return;
 	}
 	if(u->rx_enabled&&!u->rx_eof&&!u->failed)
-		rx_capacity=VIRT_UART_FIFO-u->rx_count;
+		rx_capacity=u->rx_limit-u->rx_count;
 	if(u->tx_enabled&&u->tx_count&&!u->failed){
 		tx_size=u->tx_count;
 		for(size_t i=0;i<tx_size;i++)
@@ -330,6 +330,7 @@ void virt_uart_init(virt_uart*uart,const virt_uart_ops*ops,
 	uart->backend=*backend;
 	spinlock_init(&uart->lock);
 	uart->last_rx_ns=timer_read_milliseconds()*UINT64_C(1000000);
+	uart->rx_limit=uart->tx_limit=VIRT_UART_FIFO;
 	INIT_DELAYED_WORK(&uart->work,uart_work);
 }
 
