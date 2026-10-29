@@ -33,6 +33,8 @@
  */
 
 #define TAG "window-surface"
+#include<kernel/core/cmdline.h>
+#include<kernel/time/timer.h>
 #include<defines.h>
 #include<errno.h>
 #include<limits.h>
@@ -463,7 +465,17 @@ int window_method_damage(window_request*request){
 	if((r=window_request_area(request,&info,&dirty))!=0)return r;
 	/* Damage comes from the current buffer: the one a resize replaced is done with. */
 	window_client_staging_settled(client);
-	return window_upload(client->win,client->staging.buffer,client->staging.buffer_size,client->staging.stride,&dirty);
+	uint64_t begin=cmdline_lookup("gfx2d_profile")>=0?timer_read_tick():0;
+	r=window_upload(client->win,client->staging.buffer,client->staging.buffer_size,client->staging.stride,&dirty);
+	if(begin){
+		static uint64_t last;
+		uint64_t end=timer_read_tick(),freq=timer_read_freq(),second=end/freq;
+		if(__atomic_exchange_n(&last,second,__ATOMIC_RELAXED)!=second)
+			log_info("window upload id=%u bytes=%zu nc=%u upload_us=%"FMT_U64" status=%d",
+				client->window_id,(size_t)((dirty.d.x-dirty.s.x)*(dirty.d.y-dirty.s.y)*color_format_bytes(info.config.format)),
+				file_mapping_uncached(client->staging.memfd)?1U:0U,(end-begin)*1000000U/freq,r);
+	}
+	return r;
 }
 
 int window_method_present(window_request*request){

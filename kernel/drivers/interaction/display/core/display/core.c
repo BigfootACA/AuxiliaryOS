@@ -5,6 +5,7 @@
 
 #include"display-core.h"
 #include"endpoint-private.h"
+#include<kernel/core/cmdline.h>
 #include<kernel/time/timer.h>
 #include<kernel/video/pixel-ops.h>
 
@@ -1051,6 +1052,8 @@ static int display_screen_flush(screen*scr,const area*dirty){
 	composed=*dirty;
 	if(display->layers_managed){
 		uint64_t started=timer_is_initialized()?timer_read_milliseconds():0;
+		uint64_t begin=cmdline_lookup("gfx2d_profile")>=0?timer_read_tick():0;
+		uint64_t prepared=0,composed_at=0,flushed=0;
 		size_t base_count=0;
 		bool direct_scanout=false;
 		bool hardware=driver->ops&&driver->ops->compose;
@@ -1058,6 +1061,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			display,&composed,&snapshots,&views,&count,
 			hardware
 		));
+		if(begin)prepared=timer_read_tick();
 		if(!hardware)
 			(void)mutex_lock_uninterruptible(&display->overlay_lock);
 		if(!hardware)r=display_overlay_restore_all(display,snapshots,count,&composed);
@@ -1098,13 +1102,23 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			int stamp=display_overlay_stamp_all(display,snapshots,count,&composed);
 			if(!r)r=stamp;
 		}
+		if(begin)composed_at=timer_read_tick();
 		if(!r&&driver->ops&&driver->ops->flush)
 			r=driver->ops->flush(display->dev,&composed);
+		if(begin)flushed=timer_read_tick();
 		if(!hardware)
 			mutex_unlock(&display->overlay_lock);
 		display_snapshot_release(display,snapshots,count,!r,&composed);
 		free(views);
 		free(snapshots);
+		if(begin){
+			static uint64_t last;
+			uint64_t freq=timer_read_freq(),second=flushed/freq;
+			if(__atomic_exchange_n(&last,second,__ATOMIC_RELAXED)!=second)
+				log_info("display profile layers=%zu hardware=%u prepare_us=%"FMT_U64" compose_us=%"FMT_U64" flush_us=%"FMT_U64" status=%d",
+					base_count,hardware?1U:0U,(prepared-begin)*1000000U/freq,
+					(composed_at-prepared)*1000000U/freq,(flushed-composed_at)*1000000U/freq,r);
+		}
 		{
 			static unsigned compose_logs;
 			static unsigned compose_calls;

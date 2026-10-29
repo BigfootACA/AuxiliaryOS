@@ -91,6 +91,7 @@ struct aux_lv_window{
 	bool caps_lock;
 	bool alive;
 	bool needs_present;
+	bool profile;
 	unsigned present_timeouts;
 	uint64_t present_timeout_log_at;
 	bool skip_flush_damage;
@@ -113,6 +114,12 @@ struct aux_lv_window{
 
 static bool aux_lv_ready;
 static aux_lv_window*aux_lv_windows;
+
+static uint64_t aux_lv_now_us(void){
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	return (uint64_t)ts.tv_sec*1000000U+ts.tv_nsec/1000U;
+}
 
 static void aux_lv_render_stats(lv_event_t*event){
 	aux_lv_window*window=lv_event_get_user_data(event);
@@ -204,14 +211,17 @@ static void aux_lv_flush(
 	aux_lv_window*window=lv_display_get_user_data(display);
 	gui_rect damage;
 	lv_area_t physical;
+	uint64_t begin=0,rendered=0,copied=0;
 	if(!window||!window->alive||!area){
 		lv_display_flush_ready(display);
 		return;
 	}
+	if(window->profile)begin=aux_lv_now_us();
 	if(aux_lv_gfx2d_flush(display)<0){
 		lv_display_flush_ready(display);
 		return;
 	}
+	if(window->profile)rendered=aux_lv_now_us();
 	if(area->x1<0||area->y1<0||area->x2<area->x1||area->y2<area->y1||
 		area->x2>=lv_display_get_horizontal_resolution(display)||
 		area->y2>=lv_display_get_vertical_resolution(display)){
@@ -261,6 +271,7 @@ static void aux_lv_flush(
 		}
 	}
 flush_complete:
+	if(window->profile)copied=aux_lv_now_us();
 	damage=(gui_rect){
 		.x=physical.x1,
 		.y=physical.y1,
@@ -276,6 +287,13 @@ flush_complete:
 	lv_display_flush_ready(display);
 	if(!window->skip_flush_damage)
 		(void)gui_window_client_damage(&window->client,&damage,0);
+	if(window->profile){
+		uint64_t end=aux_lv_now_us();
+		fprintf(stderr,"gfx2d flush: stamp_us=%llu gpu_us=%llu copy_us=%llu damage_us=%llu total_us=%llu\n",
+			(unsigned long long)end,(unsigned long long)(rendered-begin),
+			(unsigned long long)(copied-rendered),(unsigned long long)(end-copied),
+			(unsigned long long)(end-begin));
+	}
 }
 
 static void aux_lv_flush_wait(lv_display_t*display){
@@ -685,6 +703,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window->transient_wm_managed=options->ops==NULL;
 	window->transparent=options->transparent;
 	window->alive=true;
+	const char*profile=getenv("AUX_LV_GFX2D_PROFILE");
+	window->profile=profile&&strcmp(profile,"0");
 	aux_lv_pointer_park(window);
 	if(!options->start_hidden)
 		(void)gui_window_client_present(&window->client,true,0,NULL);

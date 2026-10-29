@@ -14,7 +14,54 @@ static uint64_t now(void){
 	return (uint64_t)ts.tv_sec*1000000000U+ts.tv_nsec;
 }
 
-int main(void){
+static int memory_bench(void){
+	gui_window_client client;
+	gui_window_caps caps;
+	gui_window_create_options options={.flags=WINDOW_CREATE_UNCACHED,
+		.id=WINDOW_UAPI_ID_AUTO,.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
+		.format=WINDOW_FORMAT_BGRA8888,.opacity=255};
+	uint8_t*reference=NULL,*copy=NULL;
+	void*(*volatile copy_bytes)(void*,const void*,size_t)=memcpy;
+	int result=1;
+	gui_window_client_init(&client);
+	if(gui_window_client_open(&client,0)<0||gui_window_client_get_caps(&client,&caps)<0)goto out;
+	options.width=caps.width,options.height=caps.height;
+	if(gui_window_client_create(&client,&options,NULL)<0||gui_window_client_map(&client)<0)goto out;
+	if(!options.height||client.info.stride>SIZE_MAX/options.height)goto out;
+	size_t size=(size_t)client.info.stride*options.height;
+	if(size>gui_window_client_mapping_size(&client))goto out;
+	if(!(reference=malloc(size))||!(copy=malloc(size)))goto out;
+	void*pixels=gui_window_client_pixels(&client);
+	if(!pixels)goto out;
+	memset(reference,0xa5,size),memset(copy,0,size);
+	copy_bytes(pixels,reference,size);
+	for(unsigned i=0;i<5U;i++){
+		uint64_t start=now();
+		copy_bytes(copy,reference,size);
+		uint64_t cached=now()-start;
+		start=now();
+		copy_bytes(pixels,reference,size);
+		uint64_t write=now()-start;
+		start=now();
+		copy_bytes(copy,pixels,size);
+		uint64_t read=now()-start;
+		if(memcmp(copy,reference,size))goto out;
+		printf("gfx2d-memory: width=%u height=%u bytes=%zu sample=%u cached_copy_us=%llu nc_write_us=%llu nc_read_us=%llu\n",
+			options.width,options.height,size,i,(unsigned long long)(cached/1000U),
+			(unsigned long long)(write/1000U),(unsigned long long)(read/1000U));
+	}
+	result=0;
+out:
+	if(result)perror("gfx2d-memory");
+	free(reference),free(copy);
+	if(client.created)(void)gui_window_client_destroy(&client);
+	(void)gui_window_client_close(&client);
+	return result;
+}
+
+int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--memory"))return memory_bench();
+	if(argc!=1){fprintf(stderr,"usage: %s [--memory]\n",argv[0]);return 2;}
 	gui_window_client client;
 	gui_gfx_bo bo={0},src={0};
 	gui_gfx2d_list list={0};
