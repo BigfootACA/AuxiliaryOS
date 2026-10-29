@@ -170,9 +170,10 @@ static int qcom_gcc_probe(device*dev){
 			gdsc->desc=desc;
 			if(desc->supply){
 				gdsc->supply=regulator_get_optional(dev,desc->supply);
-				if(!gdsc->supply&&errno){
+				if(!gdsc->supply){
 					r=errno;
-					goto fail;
+					if(r&&r!=ENODEV&&r!=ENOENT)goto fail;
+					errno=0;
 				}
 			}
 			gdsc->domain=(power_domain){.name=desc->name,.id=id,.ops=&qcom_gdsc_ops,.private=gdsc};
