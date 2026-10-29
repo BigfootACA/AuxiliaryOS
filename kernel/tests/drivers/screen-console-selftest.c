@@ -154,9 +154,13 @@ static int screen_console_selftest(void){
 	check(!wait_for_completion_timeout(&f->flushed,3000),
 		"renderer resumes after display progress returns");
 	uint64_t deadline=timer_read_milliseconds()+10000;
-	while(serial->log_write(console,"resume\n",7)!=7&&
-		timer_read_milliseconds()<deadline)task_msleep(10);
-	check(timer_read_milliseconds()<deadline,"bounded log output resumes when queue space returns");
+	for(;;){
+		bounded=serial->log_write(console,"resume\n",7);
+		if(bounded==7)break;
+		uint64_t now=timer_read_milliseconds();
+		if(now>=deadline||wait_for_completion_timeout(&f->flushed,deadline-now))break;
+	}
+	check(bounded==7,"bounded log output resumes when queue space returns");
 	check(serial_print(console,"pending output")==14,"queue output before removing its console");
 out:
 	__atomic_store_n(&f->stall,false,__ATOMIC_RELEASE);

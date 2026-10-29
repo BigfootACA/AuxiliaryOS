@@ -31,6 +31,7 @@
 #include<kernel/interaction/input/input.h>
 #include<kernel/task/task.h>
 #include<kernel/task/handoff.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/video/color.h>
 #include<kernel/video/area.h>
@@ -74,6 +75,7 @@ struct screen_vconsole{
 	bool first_requested;
 	bool console_hidden;
 	spinlock lock;
+	wait_queue changed;
 	task*worker;
 	bool stopping;
 	unsigned head,count;
@@ -198,6 +200,7 @@ static ssize_t screen_vconsole_log_write(device*dev,const char*str,size_t len){
 	struct screen_vconsole*con=dev?dev->data:NULL;
 	task*current=task_current();
 	size_t needed=len;
+	unsigned count;
 	uintn_t flags;
 	if(!con||!str)return -EINVAL;
 	if(current&&current->scope==TASK_KERN&&current->entrypoint==screen_vconsole_worker)
@@ -216,15 +219,18 @@ static ssize_t screen_vconsole_log_write(device*dev,const char*str,size_t len){
 		screen_console_unlock(con,flags);
 		return screen_console_skip(dev,con,error);
 	}
+	count=con->count;
 	for(size_t i=0;i<len;i++){
 		if(str[i]=='\n'&&(!i||str[i-1]!='\r')){
-			con->pending[(con->head+con->count)%sizeof(con->pending)]='\r';
-			con->count++;
+			con->pending[(con->head+count)%sizeof(con->pending)]='\r';
+			count++;
 		}
-		con->pending[(con->head+con->count)%sizeof(con->pending)]=(uint8_t)str[i];
-		con->count++;
+		con->pending[(con->head+count)%sizeof(con->pending)]=(uint8_t)str[i];
+		count++;
 	}
+	__atomic_store_n(&con->count,count,__ATOMIC_RELEASE);
 	screen_console_unlock(con,flags);
+	(void)wait_queue_wake_all_context(&con->changed);
 	if(__atomic_exchange_n(&con->skip_noted,false,__ATOMIC_ACQ_REL)){
 		char line[160];
 		int length=snprintf(line,sizeof(line),"screen-log resume %s cpu=%u lost=%llu\n",
@@ -246,15 +252,18 @@ static int screen_vconsole_worker(void*arg){
 	unsigned count;
 	for(;;){
 		sched_handoff_checkpoint();
+		int r=wait_event(&con->changed,
+			__atomic_load_n(&con->stopping,__ATOMIC_ACQUIRE)||
+			__atomic_load_n(&con->count,__ATOMIC_ACQUIRE));
+		if(r)return r;
 		uintn_t flags=screen_console_lock(con);
 		if(con->stopping){screen_console_unlock(con,flags);return 0;}
 		count=MIN(con->count,sizeof(bytes));
 		for(unsigned i=0;i<count;i++)bytes[i]=con->pending[(con->head+i)%sizeof(con->pending)];
 		con->head=(con->head+count)%sizeof(con->pending);
-		con->count-=count;
+		__atomic_store_n(&con->count,con->count-count,__ATOMIC_RELEASE);
 		screen_console_unlock(con,flags);
 		/* Log producers may hold the scheduler lock, so only the worker sleeps. */
-		if(!count){task_msleep(10);continue;}
 		__atomic_store_n(&con->render_site,(void*)screen_vconsole_render,__ATOMIC_RELAXED);
 		__atomic_store_n(&con->render_cpu,(unsigned)cpu_get_number(),__ATOMIC_RELEASE);
 		for(unsigned i=0;i<count;i++){
@@ -461,8 +470,9 @@ static int screen_vconsole_putc(device*dev,bool nonblock,uint8_t c){
 		return -r;
 	}
 	con->pending[(con->head+con->count)%sizeof(con->pending)]=c;
-	con->count++;
+	__atomic_store_n(&con->count,con->count+1U,__ATOMIC_RELEASE);
 	screen_console_unlock(con,flags);
+	(void)wait_queue_wake_all_context(&con->changed);
 	errno=0;
 	return 1;
 }
@@ -515,6 +525,7 @@ static int screen_vconsole_probe(device*dev){
 	}
 	spinlock_init(&con->scroll_lock);
 	spinlock_init(&con->lock);
+	con->changed=(wait_queue)wait_queue_initiator("screen-console");
 	con->lock_cpu=con->render_cpu=UINT_MAX;
 	INIT_DELAYED_WORK(&con->scroll_work,screen_vconsole_scroll_work);
 	con->display=p;
@@ -565,8 +576,9 @@ static int screen_vconsole_remove(device*dev){
 	/* The log flush callback draws on the screen released below. */
 	if((r=serial_logger_unregister(dev))!=0&&r!=ENOENT)return r;
 	uintn_t flags=screen_console_lock(con);
-	con->stopping=true;
+	__atomic_store_n(&con->stopping,true,__ATOMIC_RELEASE);
 	screen_console_unlock(con,flags);
+	(void)wait_queue_wake_all_context(&con->changed);
 	if(con->worker){
 		do{r=task_join(con->worker,NULL);}while(r==EINTR);
 		if(r)return r;
