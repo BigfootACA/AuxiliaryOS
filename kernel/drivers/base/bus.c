@@ -106,6 +106,7 @@ static void publish_status(ipcbus_writer*w){
 const char*device_bus_status(device*dev){
 	static const char*const names[]={"none","stopped","probing","started","removing","failed","deferred"};
 	device_status status=__atomic_load_n(&dev->status,__ATOMIC_ACQUIRE);
+	if(dev->absent)return "absent";
 	return status<ARRAY_SIZE(names)?names[status]:"unknown";
 }
 

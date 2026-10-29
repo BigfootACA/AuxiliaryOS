@@ -133,9 +133,18 @@ static void device_tests(void){
 	device*parent=make_device(drv_system,"kbus-parent",0);
 	device*bad=make_device(drv_system,"kbus-failed",EIO);
 	device*child=parent?make_device(parent,"kbus-deferred",0):NULL;
-	if(!check(parent&&bad&&child,"register independent failed and deferred fixtures"))goto done;
+	device*absent=make_device(drv_system,"kbus-absent",ENODEV);
+	device*below=absent?make_device(absent,"kbus-below-absent",0):NULL;
+	if(!check(parent&&bad&&child&&absent&&below,"register independent failed and deferred fixtures"))goto done;
 	check(driver_call_probe(bad)==EIO,"probe failure is retained");
 	check(driver_call_probe(child)==EPROBE_DEFER,"an unstarted parent defers its child");
+	check(!parent->absent&&child->status==DEVICE_DEFERRED&&
+		!strcmp(device_bus_status(child),"deferred"),
+		"a present-but-late parent still defers its children");
+	check(driver_call_probe(absent)==ENODEV&&absent->absent&&absent->status==DEVICE_FAILED,
+		"a parent whose probe reports ENODEV is absent");
+	check(driver_call_probe(below)==ENODEV&&below->absent&&below->status==DEVICE_FAILED,
+		"a child of absent hardware is absent instead of deferred");
 	device_bus_flush();
 	size_t count;
 	device**devices=device_bus_snapshot(&count);
@@ -191,7 +200,8 @@ static void device_tests(void){
 	r=ipcbus_kproperty_get("/kernel/device/kbus-deferred","Name",value,sizeof(value),&len,NULL);
 	check(r==ENOENT,"unregister removes all device properties");
 done:
-	free_device(child);free_device(bad);free_device(parent);
+	free_device(below);free_device(child);free_device(absent);
+	free_device(bad);free_device(parent);
 }
 
 typedef struct test_list_cursor{

@@ -646,7 +646,10 @@ static bool probe_one(device*dev){
 	return true;
 }
 
-static const char*device_status_name(device_status status){
+static const char*device_status_name(device*dev){
+	device_status status=dev->status;
+	/* ENODEV means the hardware is not fitted, which is not a probe failure. */
+	if(dev->absent)return "absent";
 	switch(status){
 		case DEVICE_NONE:return "none";
 		case DEVICE_STOPPED:return "stopped";
@@ -676,7 +679,7 @@ static void device_report_not_started(void){
 		if(!dev||!dev->driver||dev->bus_unbound||dev->status==DEVICE_STARTED||dev->status==DEVICE_DEFERRED)continue;
 		/* Hardware not fitted, and what hangs below it, was said when its probe found that. */
 		if(device_absent_below(dev))continue;
-		log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev->status));
+		log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev));
 	}
 	free(devices);
 }

@@ -250,6 +250,13 @@ static int driver_call_probe_unlocked(device*dev,bool*admitted){
 	}
 	dev->remove_detach_only = false;
 	if(dev->parent&&dev->parent->status!=DEVICE_STARTED){
+		/* A parent the driver found absent takes its whole subtree with it:
+		 * there is no hardware below it to wait for. */
+		if(dev->parent->absent){
+			dev->absent=true;
+			dev->status=DEVICE_FAILED;
+			RET(ENODEV);
+		}
 		device_defer_supplier(dev,&dev->parent->of,"parent");
 		RET(EPROBE_DEFER);
 	}
