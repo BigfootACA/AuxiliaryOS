@@ -28,6 +28,10 @@ struct test_transport{
 	bool queue_ready;
 	bool notified;
 	bool callback_called;
+	bool callback_during_poll;
+	void*poll_cookie;
+	void*completed;
+	uint32_t completed_length;
 	struct virtio_vring_desc*desc;
 	struct virtio_vring_avail*avail;
 	struct virtio_vring_used*used;
@@ -81,8 +85,10 @@ static void test_del_queue(virtio_device*vdev,uint16_t index){
 }
 
 static void test_notify_queue(virtio_device*vdev,uint16_t index){
-	(void)index;
+	virtio_queue*vq;
 	((struct test_transport*)vdev)->notified=true;
+	for(vq=vdev->queues;vq&&vq->index!=index;vq=vq->next);
+	if(vq&&vq->callback)vq->callback(vq);
 }
 
 static void test_reset(virtio_device*vdev){
@@ -94,6 +100,25 @@ static bool test_callback(virtio_queue*vq){
 	if(!t)return false;
 	t->callback_called=true;
 	return true;
+}
+
+static bool test_notify_callback(virtio_queue*vq){
+	struct test_transport*t=vq&&vq->vdev?(struct test_transport*)vq->vdev:NULL;
+	uint32_t length=0;
+	if(!t)return false;
+	t->callback_called=true;
+	t->completed=virtio_queue_get_buf(vq,&length);
+	t->completed_length=length;
+	return t->completed!=NULL;
+}
+
+static bool test_poll_callback(virtio_queue*vq){
+	struct test_transport*t=vq&&vq->vdev?(struct test_transport*)vq->vdev:NULL;
+	uint32_t length=0;
+	if(!t)return false;
+	t->callback_during_poll=true;
+	t->poll_cookie=virtio_queue_get_buf(vq,&length);
+	return t->poll_cookie!=NULL;
 }
 
 static const virtio_transport_ops test_ops={
@@ -124,7 +149,7 @@ static int virtio_selftest(void){
 		} \
 	}while(0)
 	t.features=BIT(VIRTIO_F_VERSION_1)|BIT(1)|BIT(5);
-	t.qsize=8;
+	t.qsize=16;
 	t.vdev.ops=&test_ops;
 	/* Do not bind this transport-core fixture to a real device driver. */
 	t.vdev.device_id=0xfffe;
@@ -135,7 +160,7 @@ static int virtio_selftest(void){
 	virtio_interrupt_end(&t.vdev);
 	check(virtio_negotiate_features(&t.vdev,BIT(5))==0);
 	check((t.driver_features&(BIT(VIRTIO_F_VERSION_1)|BIT(5)))==(BIT(VIRTIO_F_VERSION_1)|BIT(5)));
-	vq=virtio_queue_create(&t.vdev,0,8);
+	vq=virtio_queue_create(&t.vdev,0,16);
 	check(vq&&t.queue_ready);
 	if(vq){
 		memzero(out,sizeof(out));
@@ -144,21 +169,60 @@ static int virtio_selftest(void){
 		sg[0].dma=(dma_addr_t)mm_virt_to_phys((uintn_t)out),sg[0].dma_mapped=true;
 		sg[1].addr=in,sg[1].length=sizeof(in),sg[1].device_writes=true;
 		check(virtio_queue_add(vq,sg,2,cookie)==0);
-		check(virtio_queue_num_free(vq)==6);
+		check(virtio_queue_num_free(vq)==14);
 		check(virtio_le16_to_cpu(t.avail->idx)==1);
+		t.used->flags=virtio_cpu_to_le16(VIRTIO_USED_F_NO_NOTIFY);
+		t.notified=false;
 		check(virtio_queue_kick(vq)&&t.notified);
+		t.used->flags=0;
+		check(virtio_queue_kick(vq)&&t.notified);
+		check(!t.callback_called);
 		virtio_queue_set_callback(vq,test_callback);
 		t.used->ring[0].id=t.avail->ring[0];
 		t.used->ring[0].len=virtio_cpu_to_le32(sizeof(in));
 		t.used->idx=virtio_cpu_to_le16(1);
 		check(virtio_queue_interrupt(vq)&&t.callback_called);
 		check(virtio_queue_get_buf(vq,&len)==cookie&&len==sizeof(in));
-		check(virtio_queue_num_free(vq)==8);
-		t.used->ring[1].id=virtio_cpu_to_le32(vq->size);
+		check(virtio_queue_num_free(vq)==16);
+		check(virtio_queue_add(vq,sg,2,cookie)==0);
+		t.used->ring[1].id=t.avail->ring[1];
 		t.used->ring[1].len=0;
 		t.used->idx=virtio_cpu_to_le16(2);
-		check(virtio_queue_get_buf(vq,&len)==NULL);
-		check(virtio_queue_add(vq,sg,1,cookie)==ENOSPC);
+		check(virtio_queue_get_buf(vq,&len)==cookie);
+		check(virtio_queue_num_free(vq)==16);
+
+		/*
+		 * A transport may complete synchronously while notifying.  The
+		 * callback must be able to inspect the queue without taking the
+		 * same lock again.
+		 */
+		t.callback_called=false;
+		virtio_queue_set_callback(vq,test_notify_callback);
+		check(virtio_queue_add(vq,sg,2,cookie)==0);
+		t.used->ring[2].id=t.avail->ring[2];
+		t.used->ring[2].len=virtio_cpu_to_le32(sizeof(in));
+		t.used->idx=virtio_cpu_to_le16(3);
+		t.notified=false;
+		t.completed=NULL,t.completed_length=0;
+		check(virtio_queue_kick(vq)&&t.notified&&t.callback_called);
+		check(t.completed==cookie&&t.completed_length==sizeof(in));
+		check(virtio_queue_num_free(vq)==16);
+
+		/*
+		 * Boot-time consumers poll while the transport may unmask and
+		 * consume the same used buffer.  The callback result must be
+		 * retained and returned to the poller.
+		 */
+		t.callback_during_poll=false;
+		t.poll_cookie=NULL;
+		virtio_queue_set_callback(vq,test_poll_callback);
+		check(virtio_queue_add(vq,sg,2,cookie)==0);
+		t.used->ring[3].id=t.avail->ring[3];
+		t.used->ring[3].len=0;
+		t.used->idx=virtio_cpu_to_le16(4);
+		t.notified=false;
+		check(virtio_queue_kick(vq)&&t.notified&&t.callback_during_poll);
+		check(t.poll_cookie==cookie);
 		virtio_queue_delete(vq);
 		check(!t.queue_ready);
 	}

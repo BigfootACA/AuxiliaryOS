@@ -442,9 +442,8 @@ static virtio_queue*vnet_test_find_queue(virtio_device*vdev,uint16_t index){
 }
 
 /*
- * The control queue is answered at once. virtio_queue_kick() holds the
- * queue's lock across this call, so the interrupt goes to the queue's
- * callback directly: virtio_queue_interrupt() would take that lock again.
+ * The control queue is answered at once. Deliver its synchronous interrupt
+ * through the callback exactly as the production transport would.
  */
 static void vnet_test_notify_queue(virtio_device*vdev,uint16_t index){
 	vnet_test_transport*test=(vnet_test_transport*)vdev;
