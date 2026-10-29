@@ -44,7 +44,7 @@ int mm_map_pinned_cached_page(mm_struct*mm,uintn_t address,mm_pinned_region*regi
 	error=mm_notify_begin_locked(mm,&range,address,address+PAGE_SIZE,MM_INVALIDATE_POPULATE);
 	if(error)goto done;
 	error=mmu_map_virt_to_phy(
-		mm->root,address,mm_pinned_phys(region)+offset,PAGE_SIZE,
+		mm->root,address,mm_pinned_phys_at(region,offset),PAGE_SIZE,
 		prot_to_type(prot),prot_to_flags(prot)
 	);
 	if(error)goto done;
@@ -85,7 +85,7 @@ int mm_invalidate_pinned_cache(mm_struct*mm){
 			error=EFAULT;
 			goto done;
 		}
-		uintn_t physical=mm_pinned_phys(area->pinned)+area->offset;
+		uintn_t physical=mm_pinned_phys_at(area->pinned,area->offset);
 		if(ADDR_FROM_PAGE(entry->page)!=physical){
 			error=EFAULT;
 			goto done;

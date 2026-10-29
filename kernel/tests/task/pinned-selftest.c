@@ -146,6 +146,34 @@ done:
 	mm_unref(mm);
 }
 
+static void scattered_tests(void){
+	mm_pinned_region*region=mm_pinned_alloc_scattered(4);
+	mm_struct*mm=mm_new(),*child=NULL;
+	uintn_t base=VIRT_USER_MMAP_BASE+32*PAGE_SIZE;
+	uint32_t value,copied=0;
+	bool good=region&&mm;
+	check(good,"create scattered pinned backing and an address space");
+	if(!good)goto done;
+	check(mm_pinned_size(region)==4*PAGE_SIZE&&!mm_pinned_phys(region)&&mm_pinned_data(region),
+		"scattered backing has a full page set and a kernel alias");
+	good=!mm_map_pinned(mm,base,region,0,4*PAGE_SIZE,VM_READ|VM_WRITE);
+	check(good,"map every scattered page into user space");
+	for(unsigned i=0;good&&i<4;i++){
+		value=0x51000000U+i;
+		memcpy((uint8_t*)mm_pinned_data(region)+i*PAGE_SIZE,&value,sizeof(value));
+		good=mapping_phys(mm,base+i*PAGE_SIZE)==mm_pinned_phys_at(region,i*PAGE_SIZE)&&
+			!mm_copy_from_user(mm,&copied,base+i*PAGE_SIZE,sizeof(copied))&&copied==value;
+	}
+	check(good,"each user page resolves to its own pinned physical page");
+	child=mm_clone(mm);
+	check(child&&mapping_phys(child,base+3*PAGE_SIZE)==mm_pinned_phys_at(region,3*PAGE_SIZE),
+		"a cloned address space preserves scattered page mappings");
+	done:
+	mm_unref(child);
+	mm_unref(mm);
+	mm_pinned_unref(region);
+}
+
 static int pinned_selftest(void){
 	mm_pinned_region*region=mm_pinned_alloc(2);
 	mm_struct*mm=mm_new(),*child=NULL;
@@ -153,6 +181,7 @@ static int pinned_selftest(void){
 	uint32_t value=0x54321098,readback=0;
 	passed=failed=0;
 	lookup_lifetime_tests();
+	scattered_tests();
 	check(region&&mm,"create pinned physical backing and an address space");
 	if(!region||!mm)goto done;
 	base=mm_pinned_phys(region);

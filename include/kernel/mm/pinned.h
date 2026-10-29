@@ -11,11 +11,16 @@
 typedef struct mm_pinned_region mm_pinned_region;
 struct mm_struct;
 
-/* Owns non-movable contiguous RAM; every mapped VMA retains a reference. */
+/* Owns non-movable RAM; every mapped VMA retains a reference. */
 extern mm_pinned_region*mm_pinned_alloc(unsigned order);
+/* An order-0 page set with a virtually contiguous kernel alias. */
+extern mm_pinned_region*mm_pinned_alloc_scattered(size_t pages);
 extern mm_pinned_region*mm_pinned_ref(mm_pinned_region*region);
 extern void mm_pinned_unref(mm_pinned_region*region);
+/* The first physical page; zero for scattered backing. */
 extern uintn_t mm_pinned_phys(const mm_pinned_region*region);
+/* The physical address of a byte offset within any pinned region. */
+extern uintn_t mm_pinned_phys_at(const mm_pinned_region*region,size_t offset);
 extern void*mm_pinned_data(const mm_pinned_region*region);
 extern size_t mm_pinned_size(const mm_pinned_region*region);
 extern int mm_map_pinned(struct mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot);

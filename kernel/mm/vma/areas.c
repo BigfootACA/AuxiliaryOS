@@ -493,7 +493,7 @@ int mm_unmap_pinned(mm_struct*mm,uintn_t address,size_t size){
 		for(uintn_t va=cursor;va<MIN(a->end,end);va+=PAGE_SIZE){
 			uint8_t level=0;
 			table_desc*descriptor=mmu_lookup_map_in(mm->root,va,&level);
-			uintn_t physical=mm_pinned_phys(a->pinned)+a->offset+va-a->start;
+			uintn_t physical=mm_pinned_phys_at(a->pinned,a->offset+va-a->start);
 			if(!descriptor||!descriptor->valid||level!=3||ADDR_FROM_PAGE(descriptor->page)!=physical){
 				r=EFAULT;
 				goto done;

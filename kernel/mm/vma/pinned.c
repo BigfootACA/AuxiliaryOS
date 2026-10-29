@@ -5,10 +5,21 @@
 
 struct mm_pinned_region{
 	page*pages;
+	page**scattered;
+	size_t npages;
+	void*vmap;
 	unsigned order;
 	unsigned refs;
 	mm_page_range*range;
 };
+
+static void free_scattered(mm_pinned_region*region){
+	if(region->vmap)vfree(region->vmap);
+	if(region->scattered){
+		for(size_t i=0;i<region->npages;i++)if(region->scattered[i])free_page(region->scattered[i]);
+		vfree(region->scattered);
+	}
+}
 
 static mm_pinned_region*allocate_range(const mm_page_range_request*request,bool compact){
 	mm_page_range*range;
@@ -48,6 +59,27 @@ mm_pinned_region*mm_pinned_alloc(unsigned order){
 	return region;
 }
 
+mm_pinned_region*mm_pinned_alloc_scattered(size_t pages){
+	mm_pinned_region*region;
+	size_t i;
+	if(!pages||pages>SIZE_MAX/sizeof(page*)||pages>SIZE_MAX/PAGE_SIZE)
+		EPRET(EINVAL);
+	if(!(region=zalloc(sizeof(*region))))EPRET(ENOMEM);
+	if(!(region->scattered=vzalloc(pages*sizeof(*region->scattered))))goto fail;
+	region->npages=pages;
+	for(i=0;i<pages;i++)if(!(region->scattered[i]=alloc_page()))goto fail;
+	if(!(region->vmap=vmap_pages(
+		region->scattered,pages,(memory_map_flags){.num=MEM_FLAG_RW}
+	)))goto fail;
+	region->refs=1;
+	memzero(region->vmap,pages*PAGE_SIZE);
+	return region;
+	fail:
+	free_scattered(region);
+	free(region);
+	EPRET(ENOMEM);
+}
+
 mm_pinned_region*mm_pinned_ref(mm_pinned_region*region){
 	if(region)__atomic_add_fetch(&region->refs,1,__ATOMIC_RELAXED);
 	return region;
@@ -56,23 +88,33 @@ mm_pinned_region*mm_pinned_ref(mm_pinned_region*region){
 void mm_pinned_unref(mm_pinned_region*region){
 	if(!region||__atomic_sub_fetch(&region->refs,1,__ATOMIC_ACQ_REL))return;
 	if(region->range)mm_page_range_unref(region->range);
+	else if(region->scattered)free_scattered(region);
 	else free_pages(region->pages,region->order);
 	free(region);
 }
 
 uintn_t mm_pinned_phys(const mm_pinned_region*region){
 	if(!region)return 0;
+	if(region->scattered)return 0;
 	return region->range?mm_page_range_phys(region->range):page_to_phys(region->pages);
+}
+
+uintn_t mm_pinned_phys_at(const mm_pinned_region*region,size_t offset){
+	if(!region||offset>=mm_pinned_size(region))return 0;
+	if(region->scattered)return page_to_phys(region->scattered[offset/PAGE_SIZE])+offset%PAGE_SIZE;
+	return mm_pinned_phys(region)+offset;
 }
 
 void*mm_pinned_data(const mm_pinned_region*region){
 	if(!region)return NULL;
+	if(region->scattered)return region->vmap;
 	return (void*)mm_phys_to_virt(mm_pinned_phys(region));
 }
 
 size_t mm_pinned_size(const mm_pinned_region*region){
 	if(!region)return 0;
 	if(region->range)return mm_page_range_pages(region->range)*PAGE_SIZE;
+	if(region->scattered)return region->npages*PAGE_SIZE;
 	return (size_t)PAGE_SIZE<<region->order;
 }
 
@@ -83,7 +125,7 @@ int mm_map_pinned(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t of
 int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot,uint32_t flags){
 	vm_area*a;
 	list*l;
-	uintn_t end,physical;
+	uintn_t end;
 	size_t mapped=0;
 	int r=0;
 	mm_invalidation range={0};
@@ -94,7 +136,6 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	if(flags&~VM_NOWRITE)return EINVAL;
 	if((flags&VM_NOWRITE)&&(prot&VM_WRITE))return EACCES;
 	end=address+size;
-	physical=mm_pinned_phys(region)+offset;
 	/* Also callable under another mm's lock by mm_clone; never reclaim. */
 	if(!(a=alloc_area_locked()))return ENOMEM;
 	a->start=address;
@@ -117,7 +158,10 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	}
 	if((r=mm_notify_begin_locked(mm,&range,address,end,MM_INVALIDATE_POPULATE)))goto fail;
 	for(mapped=0;mapped<size;mapped+=PAGE_SIZE){
-		r=mmu_map_virt_to_phy(mm->root,address+mapped,physical+mapped,PAGE_SIZE,prot_to_type(prot),prot_to_flags(prot));
+		r=mmu_map_virt_to_phy(
+			mm->root,address+mapped,mm_pinned_phys_at(region,offset+mapped),PAGE_SIZE,
+			prot_to_type(prot),prot_to_flags(prot)
+		);
 		if(r)goto fail;
 	}
 	insert_area_locked(mm,a);

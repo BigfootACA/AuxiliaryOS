@@ -24,7 +24,7 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	if(has_bit(a->flags,VM_PINNED)){
 		if(!a->pinned)return EFAULT;
 		r=mmu_map_virt_to_phy(
-			mm->root,va,mm_pinned_phys(a->pinned)+a->offset+va-a->start,
+			mm->root,va,mm_pinned_phys_at(a->pinned,a->offset+va-a->start),
 			PAGE_SIZE,prot_to_type(a->prot),prot_to_flags(a->prot)
 		);
 		if(!r)mm->mapped_pages++;

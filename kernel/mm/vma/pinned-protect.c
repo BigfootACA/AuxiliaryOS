@@ -15,7 +15,7 @@ void mm_pinned_split_locked(mm_struct*mm,vm_area*area,uintn_t boundary,vm_area*t
 
 int mm_pinned_remap_locked(mm_struct*mm,vm_area*area,uintn_t end,uint32_t prot){
 	for(uintn_t address=area->start;address<MIN(end,area->end);address+=PAGE_SIZE){
-		uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;
+		uintn_t physical=mm_pinned_phys_at(area->pinned,area->offset+address-area->start);
 		int error=mmu_map_virt_to_phy(mm->root,address,physical,PAGE_SIZE,prot_to_type(prot),prot_to_flags(prot));
 		if(error)return error;
 		arch_flush_tlb_after_map(address);
@@ -73,7 +73,7 @@ static int protect(mm_struct*mm,uintn_t address,size_t size,uint32_t set,uint32_
 		for(uintn_t va=cursor;va<MIN(end,area->end);va+=PAGE_SIZE){
 			uint8_t level=0;
 			table_desc*entry=mmu_lookup_map_in(mm->root,va,&level);
-			uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+va-area->start;
+			uintn_t physical=mm_pinned_phys_at(area->pinned,area->offset+va-area->start);
 			if(!entry||!entry->valid||level!=3||ADDR_FROM_PAGE(entry->page)!=physical){
 				error=EFAULT;
 				goto done;

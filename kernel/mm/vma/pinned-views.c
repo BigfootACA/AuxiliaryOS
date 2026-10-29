@@ -67,7 +67,7 @@ static int prepare_existing(view_plan*plan,mm_pinned_view_operation operation){
 		for(uintn_t address=cursor;address<MIN(end,area->end);address+=PAGE_SIZE){
 			uint8_t level=0;
 			table_desc*entry=mmu_lookup_map_in(v->mm->root,address,&level);
-			uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;
+			uintn_t physical=mm_pinned_phys_at(area->pinned,area->offset+address-area->start);
 			if(!entry||!entry->valid||level!=3||ADDR_FROM_PAGE(entry->page)!=physical)return EFAULT;
 		}
 		if(operation==MM_PINNED_VIEWS_PROTECT){
@@ -136,7 +136,7 @@ static int apply_maps(view_plan*plans,size_t count){
 		const mm_pinned_view*v=p->view;
 		for(;p->mapped<v->size;p->mapped+=PAGE_SIZE){
 			int error=mmu_map_virt_to_phy(
-				v->mm->root,v->address+p->mapped,mm_pinned_phys(v->memory)+v->offset+p->mapped,
+				v->mm->root,v->address+p->mapped,mm_pinned_phys_at(v->memory,v->offset+p->mapped),
 				PAGE_SIZE,prot_to_type(v->prot),prot_to_flags(v->prot)
 			);
 			if(error){
