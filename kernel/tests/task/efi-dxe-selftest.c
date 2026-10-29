@@ -22,6 +22,181 @@ static efi_status reject_attributes(void*context,uint64_t base,uint64_t length,u
 	return EFI_ACCESS_DENIED;
 }
 
+static void services_model(void){
+	static const struct{
+		unsigned method,arguments;
+		bool needs_core;
+	}expected[]={
+		{EFI_DXE_ADD_MEMORY,4,true},
+		{EFI_DXE_ALLOCATE_MEMORY,7,true},
+		{EFI_DXE_FREE_MEMORY,2,true},
+		{EFI_DXE_REMOVE_MEMORY,2,true},
+		{EFI_DXE_GET_MEMORY_DESCRIPTOR,2,true},
+		{EFI_DXE_SET_MEMORY_ATTRIBUTES,3,true},
+		{EFI_DXE_GET_MEMORY_MAP,2,true},
+		{EFI_DXE_ADD_IO,3,true},
+		{EFI_DXE_ALLOCATE_IO,7,true},
+		{EFI_DXE_FREE_IO,2,true},
+		{EFI_DXE_REMOVE_IO,2,true},
+		{EFI_DXE_GET_IO_DESCRIPTOR,2,true},
+		{EFI_DXE_GET_IO_MAP,2,true},
+		{EFI_DXE_DISPATCH,EFI_PROVIDER_NO_ARGUMENTS,true},
+		{EFI_DXE_SCHEDULE,2,true},
+		{EFI_DXE_TRUST,2,true},
+		{EFI_DXE_PROCESS_FV,3,false},
+		{EFI_DXE_SET_MEMORY_CAPABILITIES,3,true},
+	};
+	bool complete=efi_dxe_service_count()==ARRAY_SIZE(expected);
+	for(size_t i=0;i<ARRAY_SIZE(expected);i++){
+		const efi_dxe_service*service=efi_dxe_service_get(expected[i].method);
+		complete&=service&&service->method==expected[i].method&&service->arguments==expected[i].arguments&&
+			service->needs_core==expected[i].needs_core&&(service->invoke||service->begin);
+		for(size_t j=0;service&&j<i;j++)complete&=service!=efi_dxe_service_get(expected[j].method);
+	}
+	check(complete,"all 18 PI DXE methods have one registered handler and exact arity");
+	check(efi_dxe_service_get(EFI_DXE_METHOD_COUNT)==NULL&&efi_dxe_argument_count(EFI_DXE_METHOD_COUNT)==0,
+		"unsupported DXE methods are not fabricated as successful entries");
+	check(efi_dxe_invoke(NULL,NULL,EFI_DXE_METHOD_COUNT,NULL)==EFI_UNSUPPORTED,
+		"an unregistered DXE method reports EFI_UNSUPPORTED without dispatch");
+}
+
+static const efi_guid dependency_a={0x8f5b91e0,0x0d0a,0x4d73,{0x9b,0x1c,0x27,0x65,0x93,0xb4,0x0e,0x11}};
+static const efi_guid dependency_b={0x8f5b91e0,0x0d0a,0x4d73,{0x9b,0x1c,0x27,0x65,0x93,0xb4,0x0e,0x12}};
+static const efi_guid dependency_c={0x8f5b91e0,0x0d0a,0x4d73,{0x9b,0x1c,0x27,0x65,0x93,0xb4,0x0e,0x13}};
+static const efi_guid dependency_d={0x8f5b91e0,0x0d0a,0x4d73,{0x9b,0x1c,0x27,0x65,0x93,0xb4,0x0e,0x14}};
+
+typedef struct dependency_values{
+	bool a,b,c,d;
+	bool fail;
+	unsigned calls;
+}dependency_values;
+
+static efi_status dependency_lookup(void*context,const efi_guid*guid,bool*present){
+	dependency_values*values=context;
+	values->calls++;
+	if(values->fail)return EFI_DEVICE_ERROR;
+	if(!memcmp(guid,&dependency_a,sizeof(*guid)))*present=values->a;
+	else if(!memcmp(guid,&dependency_b,sizeof(*guid)))*present=values->b;
+	else if(!memcmp(guid,&dependency_c,sizeof(*guid)))*present=values->c;
+	else if(!memcmp(guid,&dependency_d,sizeof(*guid)))*present=values->d;
+	else return EFI_NOT_FOUND;
+	return EFI_SUCCESS;
+}
+
+static void dependency_opcode(uint8_t*bytes,size_t*size,uint8_t opcode){
+	bytes[(*size)++]=opcode;
+}
+
+static void dependency_guid(uint8_t*bytes,size_t*size,const efi_guid*guid){
+	memcpy(bytes+*size,guid,sizeof(*guid));
+	*size+=sizeof(*guid);
+}
+
+static bool dependency_rejected(const void*bytes,size_t size,efi_status expected){
+	efi_dxe_dependency dependency={0};
+	efi_status status=efi_dxe_dependency_create(bytes,size,&dependency);
+	bool clean=!dependency.bytes&&!dependency.size;
+	efi_dxe_dependency_free(&dependency);
+	return status==expected&&clean;
+}
+
+static void dependency_model(void){
+	uint8_t bytes[96],ordering[sizeof(efi_guid)+2];
+	size_t size=0;
+	dependency_opcode(bytes,&size,EFI_DEP_PUSH);
+	dependency_guid(bytes,&size,&dependency_a);
+	dependency_opcode(bytes,&size,EFI_DEP_NOT);
+	dependency_opcode(bytes,&size,EFI_DEP_PUSH);
+	dependency_guid(bytes,&size,&dependency_b);
+	dependency_opcode(bytes,&size,EFI_DEP_AND);
+	dependency_opcode(bytes,&size,EFI_DEP_PUSH);
+	dependency_guid(bytes,&size,&dependency_c);
+	dependency_opcode(bytes,&size,EFI_DEP_PUSH);
+	dependency_guid(bytes,&size,&dependency_d);
+	dependency_opcode(bytes,&size,EFI_DEP_OR);
+	dependency_opcode(bytes,&size,EFI_DEP_OR);
+	dependency_opcode(bytes,&size,EFI_DEP_END);
+	efi_dxe_dependency dependency={0};
+	bool parsed=check(efi_dxe_dependency_create(bytes,size,&dependency)==EFI_SUCCESS,
+		"parse nested NOT, AND, OR, PUSH and END grammar");
+	if(parsed){
+		dependency_values values={.a=false,.b=true};
+		bool ready=false;
+		check(efi_dxe_dependency_evaluate(&dependency,dependency_lookup,&values,false,&ready)==EFI_SUCCESS&&ready&&values.calls==4,
+			"nested DEPEX evaluates a true branch from the protocol registry");
+		values=(dependency_values){.a=true,.b=true};
+		check(efi_dxe_dependency_evaluate(&dependency,dependency_lookup,&values,false,&ready)==EFI_SUCCESS&&!ready&&values.calls==4,
+			"nested DEPEX evaluates NOT and AND without flattening precedence");
+		values=(dependency_values){.a=true,.b=true,.c=true};
+		check(efi_dxe_dependency_evaluate(&dependency,dependency_lookup,&values,false,&ready)==EFI_SUCCESS&&ready&&values.calls==4,
+			"nested OR publishes readiness for a later protocol change");
+		values.fail=true;
+		check(efi_dxe_dependency_evaluate(&dependency,dependency_lookup,&values,false,&ready)==EFI_DEVICE_ERROR,
+			"protocol lookup failure is propagated instead of reporting readiness");
+	}
+	efi_dxe_dependency_free(&dependency);
+	const uint8_t constant_false[]={EFI_DEP_FALSE,EFI_DEP_END};
+	bool constant=check(efi_dxe_dependency_create(constant_false,sizeof(constant_false),&dependency)==EFI_SUCCESS,
+		"parse a constant Boolean DEPEX");
+	if(constant){
+		bool ready=true;
+		check(efi_dxe_dependency_evaluate(&dependency,NULL,NULL,false,&ready)==EFI_SUCCESS&&!ready,
+			"constant FALSE stays false without a protocol lookup");
+	}
+	efi_dxe_dependency_free(&dependency);
+	uint8_t requested[sizeof(efi_guid)+3]={EFI_DEP_SOR,EFI_DEP_PUSH};
+	memcpy(requested+2,&dependency_a,sizeof(dependency_a));
+	requested[sizeof(requested)-1]=EFI_DEP_END;
+	check(efi_dxe_dependency_create(requested,sizeof(requested),&dependency)==EFI_SUCCESS&&dependency.requested,
+		"SOR keeps its explicit scheduling requirement");
+	dependency_values requested_values={.a=true};
+	bool ready=false;
+	check(efi_dxe_dependency_evaluate(&dependency,dependency_lookup,&requested_values,false,&ready)==EFI_SUCCESS&&
+		!ready&&!requested_values.calls,"SOR is false until explicitly scheduled");
+	check(efi_dxe_dependency_evaluate(&dependency,dependency_lookup,&requested_values,true,&ready)==EFI_SUCCESS&&
+		ready&&requested_values.calls==1,"scheduled SOR still evaluates protocol availability");
+	efi_dxe_dependency_free(&dependency);
+	ordering[0]=EFI_DEP_BEFORE;
+	memcpy(ordering+1,&dependency_a,sizeof(dependency_a));
+	ordering[sizeof(ordering)-1]=EFI_DEP_END;
+	for(unsigned after=0;after<2;after++){
+		ordering[0]=after?EFI_DEP_AFTER:EFI_DEP_BEFORE;
+		check(efi_dxe_dependency_create(ordering,sizeof(ordering),&dependency)==EFI_SUCCESS&&
+			dependency.kind==(after?EFI_DEPENDENCY_AFTER:EFI_DEPENDENCY_BEFORE)&&
+			!memcmp(&dependency.target,&dependency_a,sizeof(dependency_a)),
+			"BEFORE and AFTER preserve their named ordering target");
+		check(efi_dxe_dependency_evaluate(&dependency,NULL,NULL,true,&ready)==EFI_UNSUPPORTED,
+			"ordering constraints are never faked as Boolean readiness");
+		efi_dxe_dependency_free(&dependency);
+	}
+	static const uint8_t end_only[]={EFI_DEP_END};
+	static const uint8_t bad_and[]={EFI_DEP_TRUE,EFI_DEP_AND,EFI_DEP_END};
+	static const uint8_t bad_not[]={EFI_DEP_NOT,EFI_DEP_END};
+	static const uint8_t two_results[]={EFI_DEP_TRUE,EFI_DEP_TRUE,EFI_DEP_END};
+	static const uint8_t trailing[]={EFI_DEP_TRUE,EFI_DEP_END,EFI_DEP_FALSE};
+	static const uint8_t truncated_push[]={EFI_DEP_PUSH,0x01,0x02};
+	static const uint8_t unknown_opcode[]={EFI_DEP_TRUE,0xff,EFI_DEP_END};
+	check(dependency_rejected(NULL,1,EFI_INVALID_PARAMETER)&&
+		dependency_rejected(end_only,sizeof(end_only),EFI_INVALID_PARAMETER)&&
+		dependency_rejected(bad_and,sizeof(bad_and),EFI_INVALID_PARAMETER)&&
+		dependency_rejected(bad_not,sizeof(bad_not),EFI_INVALID_PARAMETER)&&
+		dependency_rejected(two_results,sizeof(two_results),EFI_INVALID_PARAMETER)&&
+		dependency_rejected(trailing,sizeof(trailing),EFI_INVALID_PARAMETER)&&
+		dependency_rejected(truncated_push,sizeof(truncated_push),EFI_INVALID_PARAMETER)&&
+		dependency_rejected(unknown_opcode,sizeof(unknown_opcode),EFI_INVALID_PARAMETER),
+		"malformed and truncated DEPEX programs fail without retaining storage");
+	uint8_t*deep=malloc(EFI_DEP_STACK_LIMIT+2);
+	if(check(deep!=NULL,"allocate a bounded DEPEX stack probe")){
+		uint8_t oversized=EFI_DEP_END;
+		memset(deep,EFI_DEP_TRUE,EFI_DEP_STACK_LIMIT+1);
+		deep[EFI_DEP_STACK_LIMIT+1]=EFI_DEP_END;
+		check(dependency_rejected(deep,EFI_DEP_STACK_LIMIT+2,EFI_OUT_OF_RESOURCES)&&
+			dependency_rejected(&oversized,EFI_DEP_BYTES_LIMIT+1,EFI_OUT_OF_RESOURCES),
+			"DEPEX evaluation stack and byte quota reject excess before dispatch");
+	}
+	free(deep);
+}
+
 static void gcd_model(void){
 	efi_gcd_map map={0};
 	if(!check(efi_gcd_map_create(&map,0x10000,false)==EFI_SUCCESS,"create bounded full-coverage GCD map"))return;
@@ -123,14 +298,16 @@ static void native(bool fault){
 	}else{
 		check(!state->dispatching&&state->core&&state->core->state==EFI_IMAGE_RESIDENT&&!state->queue,
 			"resident core survives caller exit and completed dispatch releases the activity lock");
-		unsigned started=0,waiting=0,failed_count=0;
+		unsigned started=0,waiting=0,unloaded=0,failed_count=0;
 		for(list*l=list_first(state->drivers);l;l=list_next(l)){
 			container_val(driver,l,efi_dxe_driver,node);
 			if(driver->state==EFI_DXE_STARTED)started++;
 			else if(driver->state==EFI_DXE_WAITING)waiting++;
+			else if(driver->state==EFI_DXE_UNLOADED)unloaded++;
 			else if(driver->state==EFI_DXE_FAILED)failed_count++;
 		}
-		check(started==10&&waiting==1&&failed_count==1,"private driver states retain PE/TE success, architecture barrier and failed entry");
+		check(started==9&&waiting==1&&unloaded==1&&failed_count==1,
+			"driver states retain PE/TE success, unloading, architecture barrier and failed entry");
 	}
 done:
 	destroy_domain(domain);
@@ -141,6 +318,8 @@ static int dxe_selftest(void){
 	if(file_open(NULL,&f,"/efi/dxe-probe.efi",FILE_ROX))return ENODEV;
 	file_unref(f);
 	passed=failed=0;
+	services_model();
+	dependency_model();
 	gcd_model();
 	native(false);
 	native(true);

@@ -31,12 +31,15 @@ typedef struct dxe_fixture_control{
 	efi_dxe_services*services;
 	efi_handle parent;
 	unsigned entries[32];
+	efi_handle images[32];
 	unsigned count;
 	unsigned authentication_calls;
 	unsigned denied_calls;
 	unsigned notifications;
+	unsigned unloads;
 	efi_status recursive_status;
 	efi_status validation_status;
+	bool unload_failure;
 }dxe_fixture_control;
 
 extern void*memcpy(void*destination,const void*source,size_t size);

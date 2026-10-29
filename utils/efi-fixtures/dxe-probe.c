@@ -5,6 +5,7 @@
 extern const uint8_t _binary_dxe_root_fv_start[],_binary_dxe_root_fv_end[];
 static const efi_guid dxe_guid=EFI_DXE_SERVICES_TABLE_GUID;
 static const efi_guid control_guid=DXE_CONTROL_GUID;
+static const efi_guid token_guid=DXE_TOKEN_GUID;
 static const efi_guid security_guid=EFI_SECURITY_ARCH_PROTOCOL_GUID;
 static const efi_guid dispatch_guid={0x7081e22f,0xcac6,0x4053,{0x94,0x68,0x67,0x57,0x82,0xcf,0x88,0xe5}};
 static efi_system_table*table;
@@ -41,6 +42,11 @@ static bool check(bool success,const char16*message){
 static unsigned position(unsigned id){
 	for(unsigned i=0;i<control.count;i++)if(control.entries[i]==id)return i;
 	return UINT32_MAX;
+}
+
+static efi_handle driver_image(unsigned id){
+	unsigned at=position(id);
+	return at==UINT32_MAX?NULL:control.images[at];
 }
 
 static efi_status efiapi authenticate(const efi_security_arch_protocol*protocol,uint32_t authentication,const efi_device_path_protocol*path){
@@ -96,6 +102,24 @@ static bool te_source(efi_handle image,efi_handle volume){
 		L"FvFile LoadImage falls back from absent PE32 to actual TE section"))return false;
 	if(!check(boot->start_image(child,NULL,NULL)==EFI_SUCCESS,L"FV-sourced TE driver executes actual relocated code and writable data"))return false;
 	return check(boot->unload_image(child)==EFI_SUCCESS,L"unload the independently loaded TE driver");
+}
+
+static bool driver_lifecycle(unsigned executed){
+	efi_handle provider=driver_image(DXE_PROVIDER);
+	if(!check(provider!=NULL,L"retain the provider image handle"))return false;
+	control.unload_failure=true;
+	void*token=NULL;
+	efi_status status=table->boot_services->unload_image(provider);
+	if(!check(status==EFI_ACCESS_DENIED&&control.unloads==0&&
+		table->boot_services->locate_proto(&token_guid,NULL,&token)==EFI_SUCCESS&&token,
+		L"a denied driver unload retains its image and protocol"))return false;
+	control.unload_failure=false;
+	if(!check(table->boot_services->unload_image(provider)==EFI_SUCCESS&&control.unloads==1&&
+		table->boot_services->locate_proto(&token_guid,NULL,&token)==EFI_NOT_FOUND,
+		L"a successful driver unload removes its protocol handle"))return false;
+	if(!check(control.services->dispatch()==EFI_NOT_FOUND&&control.count==executed,
+		L"an unloaded driver is not redispatched"))return false;
+	return true;
 }
 
 static bool gcd(efi_handle owner){
@@ -154,11 +178,21 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	efi_event event=NULL;
 	if(!check(boot->create_event_ex(EVT_NOTIFY_SIGNAL,TPL_CALLBACK,notification,&control,&dispatch_guid,&event)==EFI_SUCCESS,
 		L"register actual PI dispatch notification"))return EFI_DEVICE_ERROR;
-	efi_handle volume=NULL;
+	efi_handle volume=NULL,invalid=NULL;
 	uintn_t length=_binary_dxe_root_fv_end-_binary_dxe_root_fv_start;
-	if(!check(control.services->proc_fv(_binary_dxe_root_fv_start,length,&volume)==EFI_SUCCESS&&volume,L"ProcessFirmwareVolume publishes upstream GenFv input"))
+	if(!check(control.services->proc_fv(NULL,0,&invalid)==EFI_INVALID_PARAMETER&&
+		control.services->proc_fv(_binary_dxe_root_fv_start,length,NULL)==EFI_INVALID_PARAMETER,
+		L"ProcessFirmwareVolume validates its input and handle output"))return EFI_INVALID_PARAMETER;
+	void*source=NULL;
+	if(!check(boot->alloc_pool(efi_bs_data,length,&source)==EFI_SUCCESS&&source,L"allocate a mutable ProcessFirmwareVolume source"))
+		return EFI_OUT_OF_RESOURCES;
+	memcpy(source,_binary_dxe_root_fv_start,length);
+	efi_status status=control.services->proc_fv(source,length,&volume);
+	memset(source,0,length);
+	(void)boot->free_pool(source);
+	if(!check(status==EFI_SUCCESS&&volume,L"ProcessFirmwareVolume publishes an independent immutable snapshot"))
 		return EFI_VOLUME_CORRUPTED;
-	efi_status status=control.services->dispatch();
+	status=control.services->dispatch();
 	if(status!=EFI_SUCCESS){
 		char16 text[]=L"DXE status: 0x0000000000000000\r\n";
 		const char16 digits[]=L"0123456789abcdef";
@@ -186,6 +220,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!check(control.services->dispatch()==EFI_SUCCESS&&position(DXE_SOR)!=UINT32_MAX&&position(DXE_DENIED)!=UINT32_MAX&&
 		control.denied_calls==1&&control.count==count+2,L"scheduled and trusted drivers execute exactly once without reauthentication"))return EFI_DEVICE_ERROR;
 	if(!check(control.services->dispatch()==EFI_NOT_FOUND,L"stable dispatch finishes with EFI_NOT_FOUND"))return EFI_DEVICE_ERROR;
+	if(!driver_lifecycle(control.count))return EFI_DEVICE_ERROR;
 	if(!te_source(image,volume))return EFI_LOAD_ERROR;
 	security->file_authentication_state=original;
 	(void)boot->close_event(event);

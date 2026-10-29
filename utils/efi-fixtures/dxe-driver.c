@@ -6,6 +6,7 @@ static const efi_guid control_guid=DXE_CONTROL_GUID;
 static const efi_guid token_guid=DXE_TOKEN_GUID;
 static const efi_guid loaded_guid=EFI_LOADED_IMAGE_PROTOCOL_GUID;
 static const efi_guid fv_guid=EFI_FIRMWARE_VOLUME2_PROTOCOL_GUID;
+static dxe_fixture_control*fixture;
 static volatile uint64_t initialized=UINT64_C(0x9861a5d2046b3c78);
 static volatile uint64_t*volatile relocated=&initialized;
 static volatile uint64_t zeroed;
@@ -25,6 +26,9 @@ void*memset(void*destination,int value,size_t size){
 
 static efi_status efiapi unload(efi_handle image){
 	(void)image;
+	if(!fixture)return EFI_DEVICE_ERROR;
+	if(fixture->unload_failure)return EFI_ACCESS_DENIED;
+	fixture->unloads++;
 	return EFI_SUCCESS;
 }
 
@@ -34,6 +38,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	efi_boot_services*boot=system->boot_services;
 	dxe_fixture_control*control=NULL;
 	if(boot->locate_proto(&control_guid,NULL,(void**)&control)!=EFI_SUCCESS||!control)return EFI_NOT_FOUND;
+	fixture=control;
 	efi_loaded_image_protocol*loaded=NULL,*parent=NULL;
 	efi_firmware_volume2_protocol*volume=NULL;
 	if(boot->handle_proto(image,&loaded_guid,(void**)&loaded)!=EFI_SUCCESS||!loaded||!loaded->parent_handle||
@@ -50,6 +55,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		return EFI_PROTOCOL_ERROR;
 	}
 	unsigned id=file->fv_file_name.data4[7];
+	control->images[control->count]=image;
 	control->entries[control->count++]=id;
 	control->recursive_status=control->services->dispatch();
 	if(id==DXE_PROVIDER)return boot->install_proto_interface(&image,&token_guid,efi_native_interface,control);
