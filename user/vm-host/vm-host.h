@@ -150,6 +150,7 @@ typedef struct vm_platform{
 typedef struct vm_layout{
 	uint64_t ram_base,ram_size;
 	uint64_t ipa_bits;
+	char memory_model[16];
 	uint64_t shared_base,shared_size;
 	uint64_t image_address,image_size,entry;
 	uint64_t initrd_address,initrd_size;
@@ -171,15 +172,14 @@ int vm_config_dump(const vm_config*cfg,FILE*out);
 int vm_cli_main(int argc,char**argv);
 
 /* layout.c */
-int vm_platform_default(vm_platform*p);
 int vm_layout_compute(const vm_config*cfg,const vm_platform*p,vm_layout*l,
 	char*err,size_t errsize);
 
 /* dtb.c */
 int vm_dtb_generate(const vm_config*cfg,const vm_platform*p,const vm_layout*l,
 	void*buffer,size_t capacity,size_t*size,char*err,size_t errsize);
-int vm_dtb_validate(const void*tree,size_t size,const vm_platform*p,
-	char*err,size_t errsize);
+int vm_dtb_validate(const vm_config*cfg,const vm_platform*p,const vm_layout*l,
+	const void*tree,size_t size,char*err,size_t errsize);
 
 /* bus.c */
 typedef struct vm_bus{
