@@ -1,0 +1,128 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"fat-selftest/fat-selftest-private.h"
+#undef TAG
+#define TAG "fat-ro-firmware-test"
+#include<kernel/firmware/firmware.h>
+#include<kernel/storage/block-registry.h>
+#include<kernel/tests/selftest.h>
+
+typedef struct readonly_image{
+	fat_test_disk backing;
+	const block_device_operations*backend;
+	unsigned reads,writes,flushes;
+}readonly_image;
+
+static unsigned passed,failed;
+
+static bool check(bool ok,const char*what){
+	if(ok)passed++;
+	else failed++,log_error("FAIL: %s",what);
+	return ok;
+}
+
+static int submit(gendisk*disk,bio*request){
+	readonly_image*image=container_of((fat_test_disk*)disk->private,readonly_image,backing);
+	if(request->op!=BIO_READ){image->writes++;return EROFS;}
+	image->reads++;
+	return image->backend->submit(disk,request);
+}
+
+static int flush(gendisk*disk){
+	readonly_image*image=container_of((fat_test_disk*)disk->private,readonly_image,backing);
+	image->flushes++;
+	return EROFS;
+}
+
+static const block_device_operations readonly_ops={.submit=submit,.flush=flush};
+
+static int remove_disk(gendisk*disk){
+	int r;
+	for(unsigned i=0;i<1000U;i++){
+		if((r=del_disk(disk))!=EBUSY)return r;
+		task_yield();
+	}
+	return EBUSY;
+}
+
+static int read_image(fat_kind kind,bool hardware){
+	static const char payload[]="read-only-partition-firmware";
+	readonly_image*image=zalloc(sizeof(*image));
+	gendisk*partition=zalloc(sizeof(*partition));
+	fat_test_disk*td=image?&image->backing:NULL;
+	fat_test_mount mount={0};
+	const firmware*fw=NULL;
+	file*folder=NULL,*fo=NULL,*denied=NULL;
+	char data[sizeof(payload)];
+	size_t done=0;
+	bool disk_added=false,partition_added=false;
+	int r=ENOMEM,close_r;
+	if(!image||!partition)goto out;
+	if((r=fat_test_disk_init(td,kind)))goto out;
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	if((r=file_mkdir(mount.root,&folder,"image",0700)))goto out;
+	if((r=fat_test_create(folder,"firmware.bin",&fo)))goto out;
+	if((r=file_write(fo,payload,sizeof(payload),&done))||done!=sizeof(payload)){r=r?:EIO;goto out;}
+	file_unref(fo),fo=NULL;file_unref(folder),folder=NULL;
+	if((r=fat_test_mount_close(&mount)))goto out;
+	image->backend=td->disk.ops;td->disk.ops=&readonly_ops;
+	td->disk.read_only=!hardware;td->disk.hardware_read_only=hardware;
+	if(!check(!(r=fat_test_mount_open(td,&mount)),"mount an effectively read-only FAT image"))goto out;
+	fat_super*sb=mount.fs->userdata;
+	check(sb&&sb->read_only&&!sb->dirty&&(mount.fs->mount_flags&MS_RDONLY),
+		"effective device state forces a clean read-only mount");
+	if(!check(!(r=file_open(mount.root,&fo,"image/firmware.bin",FILE_READ)),"open firmware without write access"))goto out;
+	check(!file_read(fo,data,sizeof(data),&done)&&done==sizeof(data)&&!memcmp(data,payload,sizeof(data)),
+		"read the existing firmware bytes on read-only storage");
+	check(!file_sync(fo)&&!file_sync(mount.root),"read-only file and volume sync avoid media flushes");
+	check(fat_test_create(mount.root,"denied.bin",&denied)==EROFS&&!denied,
+		"read-only mount refuses creation without a backend request");
+	file_unref(fo),fo=NULL;
+	if(!check(!(r=fat_test_mount_close(&mount)),"unmount without dirty-bit or FSINFO writes"))goto out;
+	td->disk.registered=false;
+	memcpy(td->disk.name,"fat-ro-image",sizeof("fat-ro-image"));
+	if((r=add_disk(&td->disk)))goto out;
+	disk_added=true;
+	memcpy(partition->name,"fat-ro-volume",sizeof("fat-ro-volume"));
+	memcpy(partition->part_label,"fat-ro-firmware",sizeof("fat-ro-firmware"));
+	partition->capacity=td->disk.capacity;partition->logical_block_size=td->disk.logical_block_size;
+	partition->queue=&td->queue;partition->ops=&readonly_ops;partition->private=td;partition->parent=&td->disk;
+	if((r=add_disk(partition)))goto out;
+	partition_added=true;
+	check(blk_disk_read_only(partition),"firmware partition inherits read-only device state");
+	r=request_firmware(&fw,"vfat://[block:partlabel:fat-ro-firmware]/image/firmware.bin",NULL);
+	if(!check(!r&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload)),
+		"load firmware through the read-only partition URL"))goto out;
+	check(!file_sync(fw->source),"sync the firmware source without flushing storage");
+	release_firmware(fw),fw=NULL;
+	r=request_firmware_in(&fw,"vfat://[block:partlabel:fat-ro-firmware]/image","path/firmware.bin",NULL);
+	check(!r&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload)),
+		"reload firmware after syncing and closing a read-only source");
+out:
+	if(fw)release_firmware(fw);
+	if(denied)file_unref(denied);
+	if(fo)file_unref(fo);
+	if(folder)file_unref(folder);
+	if(mount.fs){close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
+	if(partition_added&&(close_r=remove_disk(partition)))return r?:close_r;
+	if(disk_added&&(close_r=remove_disk(&td->disk)))return r?:close_r;
+	if(image&&image->backend){
+		check(image->reads&&!image->writes&&!image->flushes,
+			"mount read sync and teardown issue only reads to the backend");
+		log_info("FAT%u hardware=%u reads=%u writes=%u flushes=%u",kind,hardware,image->reads,image->writes,image->flushes);
+	}
+	if(td)fat_test_disk_destroy(td);
+	free(partition);free(image);
+	return r;
+}
+
+static int readonly_firmware_selftest(void){
+	static const fat_kind kinds[]={FAT_KIND_12,FAT_KIND_16,FAT_KIND_32};
+	passed=failed=0;
+	for(unsigned i=0;i<ARRAY_SIZE(kinds);i++)for(unsigned hardware=0;hardware<2;hardware++)
+		check(!read_image(kinds[i],hardware),"complete read-only firmware image lifecycle");
+	log_info("=== FAT read-only firmware self test: %u passed, %u failed ===",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(fat_ro_firmware,"fat-ro-firmware","Read-only FAT firmware lifecycle",readonly_firmware_selftest,SELFTEST_DEFAULT);

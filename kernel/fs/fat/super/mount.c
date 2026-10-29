@@ -29,7 +29,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 	if(unlikely(!(sb=zalloc(sizeof(*sb)))))RET(ENOMEM);
 	sb->disk=disk;
 	sb->media_generation=blk_disk_media_generation(disk);
-	sb->read_only=disk->read_only||has_bit(fs->mount_flags,MS_RDONLY);
+	sb->read_only=blk_disk_read_only(disk)||has_bit(fs->mount_flags,MS_RDONLY);
 	sb->shared_claim=sb->read_only;
 	r=sb->shared_claim?blk_claim_shared(disk):blk_claim(disk,fs);
 	if(unlikely(r!=0))goto fail;

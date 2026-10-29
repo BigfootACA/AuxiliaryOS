@@ -57,6 +57,7 @@ int fat_check_media(fat_super*sb){
 int fat_flush_media(fat_super*sb){
 	int r;
 	if((r=fat_check_media(sb)))return r;
+	if(sb->read_only)return 0;
 	return blk_flush(sb->disk);
 }
 
