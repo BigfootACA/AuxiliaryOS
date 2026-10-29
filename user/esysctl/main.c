@@ -284,7 +284,7 @@ static int do_status(int bus,const char*name){
 
 /* ------------------------------------------------------------------- main */
 
-int main(int argc,char**argv){
+int esysctl_main(int argc,char**argv){
 	const command*c=NULL;
 	ipcbus_result res;
 	int bus,r=0;

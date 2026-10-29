@@ -1,6 +1,7 @@
 # esysmgr, the service manager that runs as init, and esysctl, which talks to it.
 
 target-user-esysmgr += $(O)/user/esysmgr/main.c.o
+target-user-esysmgr += $(O)/user/esysmgr/dispatch.c.o
 target-user-esysmgr += $(O)/user/esysmgr/loop.c.o
 target-user-esysmgr += $(O)/user/esysmgr/log.c.o
 target-user-esysmgr += $(O)/user/esysmgr/util.c.o
@@ -22,6 +23,8 @@ target-user-esysmgr += $(O)/user/esysmgr/config.c.o
 target-user-esysmgr += $(O)/user/libyaml.so
 target-user-esysmgr += $(O)/user/libcjson.so
 target-user-esysmgr += $(O)/user/libconf.so
+target-user-esysmgr += $(O)/user/esysctl/main.c.o
+target-user-esysmgr += $(O)/user/multicall.c.o
 
 target-flags-user-esysmgr += \
 	-I$(TOPDIR)/libs/libyaml/upstream/include \
@@ -29,8 +32,3 @@ target-flags-user-esysmgr += \
 
 $(O)/user/esysmgr.elf: $(target-user-esysmgr)
 target-user += $(O)/user/esysmgr.stripped.elf
-
-target-user-esysctl += $(O)/user/esysctl/main.c.o
-
-$(O)/user/esysctl.elf: $(target-user-esysctl)
-target-user += $(O)/user/esysctl.stripped.elf

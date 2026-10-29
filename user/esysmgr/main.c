@@ -261,7 +261,7 @@ static noreturn void last_resort(void){
 	}
 }
 
-int main(int argc,char**argv){
+int esysmgr_applet_main(int argc,char**argv){
 	// with room for what a test boot tells its test
 	static char*env[]={"PATH=/bin:/sbin:/usr/bin:/usr/sbin","HOME=/","TERM=linux",NULL,NULL,NULL};
 	char error[256];
