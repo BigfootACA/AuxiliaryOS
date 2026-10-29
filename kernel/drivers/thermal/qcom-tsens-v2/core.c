@@ -33,13 +33,13 @@ const thermal_ops tsens_thermal_ops={
 };
 
 int tsens_map_channel(qcom_tsens*tsens,unsigned channel,unsigned*sensor){
-	uint8_t id;
-	if(unlikely(!tsens||!sensor||channel<tsens->sensor_first||channel>tsens->sensor_last))
-		return EINVAL;
-	id=tsens->sensor_ids[channel-tsens->sensor_first];
-	if(id==UINT8_MAX)return EINVAL;
-	*sensor=id;
-	return 0;
+	if(unlikely(!tsens||!sensor))return EINVAL;
+	for(unsigned i=0;i<tsens->sensor_count;i++)
+		if(tsens->sensor_ids[i]==channel){
+			*sensor=channel;
+			return 0;
+		}
+	return EINVAL;
 }
 
 bool tsens_uplow_irq(unsigned irq,void*arg){

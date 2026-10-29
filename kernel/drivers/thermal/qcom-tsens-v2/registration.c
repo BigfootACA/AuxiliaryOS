@@ -45,6 +45,7 @@ static int tsens_probe(device*dev){
 	qcom_tsens*tsens;
 	const qcom_tsens_variant*variant;
 	uint32_t sensors=0,hw_mask;
+	unsigned index=0;
 	bool legacy_srot=false;
 	int r;
 	if(unlikely(!dev||!(tsens=dev->data)||!dev->of.match||!(variant=dev->of.match->data)||!dev->res))
@@ -80,16 +81,19 @@ static int tsens_probe(device*dev){
 	tsens->sensor_first=(uint8_t)__builtin_ctz(hw_mask);
 	tsens->sensor_last=(uint8_t)(31U-(uint32_t)__builtin_clz(hw_mask));
 	tsens->sensor_count=(uint8_t)sensors;
+	for(unsigned i=0;i<TSENS_MAX_SENSORS;i++)tsens->slope[i]=TSENS_SLOPE_DEFAULT;
 	memset(tsens->sensor_ids,UINT8_MAX,sizeof(tsens->sensor_ids));
 	for(unsigned id=tsens->sensor_first;id<=tsens->sensor_last;id++)
-		if(hw_mask&BIT(id))tsens->sensor_ids[id-tsens->sensor_first]=(uint8_t)id;
+		if(hw_mask&BIT(id))tsens->sensor_ids[index++]=(uint8_t)id;
+	if(index!=tsens->sensor_count)return EINVAL;
 	spinlock_init(&tsens->lock);
 	if((r=tsens_prepare_hardware(tsens))!=0)goto fail;
 	if(tsens->variant->combined){
 		r=tsens_register_one_irq(tsens,0,"combined",NULL,tsens_combined_irq);
 	}else{
 		r=tsens_register_one_irq(tsens,0,"uplow","tsens-upper-lower",tsens_uplow_irq);
-		if(!r)r=tsens_register_one_irq(tsens,1,"critical","tsens-critical",tsens_critical_irq);
+		if(!r&&tsens->variant->ops->critical_irq)
+			r=tsens_register_one_irq(tsens,1,"critical","tsens-critical",tsens_critical_irq);
 	}
 	if(r)goto fail;
 	tsens->thermal=(thermal_device){
@@ -139,6 +143,7 @@ static of_match tsens_matches[]={
 	TSENS_V2_SOC("sm8650"),TSENS_V2_SOC("sm8750"),
 	TSENS_V2_SOC("x1e80100"),
 	OF_MATCH("qcom,tsens-v2",&tsens_v2_generic),
+	OF_MATCH("qcom,msm8916-tsens",&tsens_v0_1_msm8916),
 	OF_MATCH("qcom,ipq5332-tsens",&tsens_v2_ipq5332),
 	OF_MATCH("qcom,ipq5424-tsens",&tsens_v2_ipq5424),
 	OF_MATCH("qcom,ipq8074-tsens",&tsens_v2_ipq8074),

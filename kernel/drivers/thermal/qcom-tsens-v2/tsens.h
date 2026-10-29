@@ -29,11 +29,39 @@
 #include<kernel/sensors/thermal.h>
 
 #define TSENS_MAX_SENSORS 16U
+#define TSENS_SLOPE_DEFAULT 3200
+#define TSENS_SLOPE_FACTOR 1000
+#define TSENS_CAL_DEGC_PT1 30
+#define TSENS_CAL_DEGC_PT2 120
+#define TSENS_CALIB_NONE 0U
+#define TSENS_CALIB_ONE_POINT 1U
+#define TSENS_CALIB_ONE_POINT_2 2U
+#define TSENS_CALIB_TWO_POINT 3U
+#define TSENS_CALIB_ONE_POINT_2_NO_OFFSET 6U
+#define TSENS_CALIB_TWO_POINT_NO_OFFSET 7U
 
 typedef struct qcom_tsens qcom_tsens;
 typedef struct qcom_tsens_layout qcom_tsens_layout;
 typedef struct qcom_tsens_ops qcom_tsens_ops;
 typedef struct qcom_tsens_variant qcom_tsens_variant;
+typedef struct tsens_legacy_value tsens_legacy_value;
+typedef struct tsens_legacy_format tsens_legacy_format;
+
+struct tsens_legacy_value{
+	uint8_t index;
+	uint8_t shift;
+	bool second;
+};
+
+struct tsens_legacy_format{
+	uint8_t base_len;
+	uint8_t base_shift;
+	uint8_t sp_len;
+	tsens_legacy_value mode;
+	tsens_legacy_value invalid;
+	tsens_legacy_value base[2];
+	tsens_legacy_value sp[TSENS_MAX_SENSORS][2];
+};
 
 struct qcom_tsens_layout{
 	unsigned srot_hw_version;
@@ -105,6 +133,8 @@ struct qcom_tsens{
 	uint8_t sensor_count;
 	uint8_t version_major;
 	uint16_t version_minor;
+	int slope[TSENS_MAX_SENSORS];
+	int offset[TSENS_MAX_SENSORS];
 	bool irq_registered[2];
 	bool watchdog;
 };
@@ -116,6 +146,20 @@ extern const qcom_tsens_variant tsens_v2_generic;
 extern const qcom_tsens_variant tsens_v2_ipq8074;
 extern const qcom_tsens_variant tsens_v2_ipq5332;
 extern const qcom_tsens_variant tsens_v2_ipq5424;
+extern const qcom_tsens_layout tsens_v0_1_layout;
+extern const qcom_tsens_ops tsens_v0_1_ops;
+extern const qcom_tsens_variant tsens_v0_1_msm8916;
+extern int tsens_calibrate_named(qcom_tsens*tsens,unsigned shift);
+extern int tsens_calibrate_legacy(qcom_tsens*tsens,const tsens_legacy_format*format);
+extern int tsens_calibrate_compute(
+	qcom_tsens*tsens,const uint32_t*p1,const uint32_t*p2,unsigned mode
+);
+extern int tsens_code_to_millidegrees(
+	const qcom_tsens*tsens,unsigned sensor,uint32_t code,int*millidegrees
+);
+extern int tsens_millidegrees_to_code(
+	const qcom_tsens*tsens,unsigned sensor,int millidegrees,uint32_t*code
+);
 extern const thermal_ops tsens_thermal_ops;
 extern bool tsens_uplow_irq(unsigned irq,void*arg);
 extern bool tsens_critical_irq(unsigned irq,void*arg);

@@ -44,12 +44,6 @@
 #define TSENS_TRIP_MIN_IPQ                0
 #define TSENS_TRIP_MAX_IPQ                204000
 
-enum tsens_calibration_mode{
-	TSENS_CALIB_NONE=0,
-	TSENS_CALIB_ONE_POINT_2=2,
-	TSENS_CALIB_TWO_POINT=3,
-};
-
 const qcom_tsens_layout tsens_v2_layout={
 	.srot_hw_version=TSENS_SROT_HW_VERSION,
 	.srot_ctrl=TSENS_SROT_CTRL,
