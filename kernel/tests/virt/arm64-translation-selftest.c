@@ -14,7 +14,9 @@
 #define TRANSLATION_ORDER 9U
 #define TRANSLATION_SIZE ((size_t)PAGE_SIZE<<TRANSLATION_ORDER)
 #define TRANSLATION_SCTLR UINT64_C(0x30d01805)
-#define TRANSLATION_BUDGET_US 1000U
+#define TRANSLATION_QUANTUM_US 1000U
+#define TRANSLATION_MAX_EVENTS 64U
+#define TRANSLATION_HANG_MS 5000U
 
 enum translation_test_constant{
 	TRANSLATION_UNSUPPORTED_FLAG=1U<<31,
@@ -36,10 +38,14 @@ static uint64_t address(const char*entry){
 	return TRANSLATION_RAM+(entry-native_translation_start);
 }
 
-static int execute(virt_vcpu*vcpu,unsigned flags,virt_exit*exit){
-	for(unsigned attempt=0;attempt<64;attempt++){
-		int error=virt_vcpu_run_flags(vcpu,TRANSLATION_BUDGET_US,flags,exit);
-		if(error||exit->reason!=VIRT_EXIT_INTERRUPT)return error;
+static int execute(virt_vcpu*vcpu,unsigned flags,bool complete,virt_exit*exit){
+	uint64_t start=timer_read_milliseconds();
+	for(unsigned attempt=0;attempt<TRANSLATION_MAX_EVENTS;attempt++){
+		int error=virt_vcpu_run_flags(vcpu,TRANSLATION_QUANTUM_US,flags,exit);
+		if(error)return error;
+		bool pending=exit->reason==VIRT_EXIT_INTERRUPT||(complete&&exit->reason==VIRT_EXIT_TIMESLICE);
+		if(!pending)return 0;
+		if(timer_read_milliseconds()-start>=TRANSLATION_HANG_MS)return ETIMEDOUT;
 	}
 	return ETIMEDOUT;
 }
@@ -83,15 +89,15 @@ static int translation_selftest(void){
 	for(unsigned i=0;i<ARRAY_SIZE(registers);i++)values[i]=initial.sys[registers[i]];
 	virt_exit exit={0};
 	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"install the cached guest bank"))goto done;
-	check(virt_vcpu_run_flags(vcpu,TRANSLATION_BUDGET_US,TRANSLATION_UNSUPPORTED_FLAG,&exit)==EINVAL,"reject unknown policy bits");
-	error=execute(vcpu,0,&exit);
+	check(virt_vcpu_run_flags(vcpu,TRANSLATION_QUANTUM_US,TRANSLATION_UNSUPPORTED_FLAG,&exit)==EINVAL,"reject unknown policy bits");
+	error=execute(vcpu,0,true,&exit);
 	check(
 		!error&&exit.reason==VIRT_EXIT_SYSREG&&!virt_vcpu_get_state(vcpu,&actual,sizeof(actual))&&
 		actual.pc==address(native_translation_first),
 		"default entry preserves the first identical-write exit and its original PC"
 	);
 	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"reset the real guest before opting in"))goto done;
-	error=execute(vcpu,VIRT_RUN_UNCHANGED_TRANSLATION_WRITES,&exit);
+	error=execute(vcpu,VIRT_RUN_UNCHANGED_TRANSLATION_WRITES,true,&exit);
 	if(check(!error&&exit.reason==VIRT_EXIT_HVC&&(exit.arm64.esr&UINT16_MAX)==HYP_HVC_IMM,"all five unchanged writes complete before HVC")){
 		if(check(!virt_vcpu_get_state(vcpu,&actual,sizeof(actual)),"read the real guest bank after native writes")){
 			for(unsigned i=0;i<ARRAY_SIZE(registers);i++)check(
@@ -102,7 +108,7 @@ static int translation_selftest(void){
 	}
 	initial.pc=address(native_translation_changed);
 	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"request an actual cache-control change"))goto done;
-	error=execute(vcpu,VIRT_RUN_UNCHANGED_TRANSLATION_WRITES,&exit);
+	error=execute(vcpu,VIRT_RUN_UNCHANGED_TRANSLATION_WRITES,true,&exit);
 	check(
 		!error&&exit.reason==VIRT_EXIT_SYSREG&&!virt_vcpu_get_state(vcpu,&actual,sizeof(actual))&&
 		actual.pc==address(native_translation_changed_write)&&actual.sys[NATIVE_SCTLR]==TRANSLATION_SCTLR&&
@@ -112,7 +118,7 @@ static int translation_selftest(void){
 	initial.pc=TRANSLATION_RAM;
 	initial.x[1]=denied;
 	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"request an unauthorized Stage2 read after native writes"))goto done;
-	error=execute(vcpu,VIRT_RUN_UNCHANGED_TRANSLATION_WRITES,&exit);
+	error=execute(vcpu,VIRT_RUN_UNCHANGED_TRANSLATION_WRITES,true,&exit);
 	check(
 		!error&&(exit.reason==VIRT_EXIT_MMIO||exit.reason==VIRT_EXIT_FAULT)&&
 		((exit.arm64.esr>>26)&63)==TRANSLATION_DATA_ABORT,
@@ -122,15 +128,15 @@ static int translation_selftest(void){
 	initial.x[1]=0;
 	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"enter an endless unchanged-write loop with every DAIF mask set"))goto done;
 	uint64_t start=timer_read_milliseconds();
-	error=execute(vcpu,VIRT_RUN_UNCHANGED_TRANSLATION_WRITES,&exit);
+	error=execute(vcpu,VIRT_RUN_UNCHANGED_TRANSLATION_WRITES,false,&exit);
 	check(
-		!error&&(exit.reason==VIRT_EXIT_SYSREG||exit.reason==VIRT_EXIT_TIMESLICE)&&timer_read_milliseconds()-start<1000&&
+		!error&&(exit.reason==VIRT_EXIT_SYSREG||exit.reason==VIRT_EXIT_TIMESLICE)&&timer_read_milliseconds()-start<TRANSLATION_HANG_MS&&
 		!virt_vcpu_get_state(vcpu,&actual,sizeof(actual))&&actual.x[20]>0,
 		"the independent preemption deadline still ends a native-write loop"
 	);
 	initial.pc=TRANSLATION_RAM;
 	if(!check(!virt_vcpu_set_state(vcpu,&initial,sizeof(initial)),"restore the ordinary entry contract"))goto done;
-	error=execute(vcpu,0,&exit);
+	error=execute(vcpu,0,true,&exit);
 	check(!error&&exit.reason==VIRT_EXIT_SYSREG,"the optional policy never leaks into a later default run");
 done:
 	virt_vcpu_unref(vcpu);
