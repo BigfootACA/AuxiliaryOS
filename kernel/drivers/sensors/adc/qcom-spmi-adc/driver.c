@@ -66,7 +66,7 @@ static void qcom_adc_gen3_timeout(qcom_spmi_adc*adc,qcom_adc_channel*channel,con
 		__atomic_load_n(&adc->eoc_count,__ATOMIC_RELAXED)-eocs);
 }
 
-static int qcom_adc_gen3_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result){
+int qcom_adc_gen3_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result){
 	uint8_t data[2];
 	unsigned irqs=__atomic_load_n(&adc->irq_count,__ATOMIC_RELAXED);
 	unsigned eocs=__atomic_load_n(&adc->eoc_count,__ATOMIC_RELAXED);
@@ -140,8 +140,8 @@ int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t co
 		return qcom_adc_map(qcom_adc5_100k_1875,ARRAY_SIZE(qcom_adc5_100k_1875),scaled,value);
 	case QCOM_ADC_SCALE_THERM_100K_ADC7:{
 		int64_t resistance;
-		if(code>=ADC7_RATIO_MAX)return EINVAL;
-		resistance=(int64_t)code*ADC_PULLUP_OHMS/(ADC7_RATIO_MAX-code);
+		if(!channel->raw_max||code>=channel->raw_max)return EINVAL;
+		resistance=(int64_t)code*ADC_PULLUP_OHMS/(channel->raw_max-code);
 		return qcom_adc_map(qcom_adc7_100k,ARRAY_SIZE(qcom_adc7_100k),(int32_t)resistance,value);
 	}
 	case QCOM_ADC_SCALE_DIE_TEMP:
@@ -165,7 +165,9 @@ int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t co
 	case QCOM_ADC_SCALE_CURRENT:{
 		/* Current codes are signed, as downstream qcom_vadc_scale_hw_calib_current(). */
 		const qcom_adc_prescale*prescale=&qcom_adc_prescales[channel->prescale];
-		int64_t current=(int64_t)(int16_t)code*1875000/adc->variant->full_scale;
+		int64_t current;
+		if(!channel->full_scale_cur)return EINVAL;
+		current=(int64_t)(int16_t)code*1875000/channel->full_scale_cur;
 		current=current*prescale->denominator/prescale->numerator;
 		*value=current>INT_MAX?INT_MAX:current<INT_MIN?INT_MIN:(int)current;
 		return 0;
