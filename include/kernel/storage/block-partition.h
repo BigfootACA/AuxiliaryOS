@@ -30,6 +30,9 @@ typedef struct blk_partition_info{
 	uint8_t gpt_entry[128];
 	uint32_t boot_entry;
 	uint8_t boot_platform;
+	/* Parent-relative logical-block ranges are retained for range claims. */
+	uint32_t parent_partition;
+	uint32_t mbr_relative_number;
 }blk_partition_info;
 
 typedef enum blk_boot_signature{

@@ -2,6 +2,7 @@
 /* El Torito CD-ROM boot images; geometry checked against EDK2 PartitionDxe. */
 
 #include"block-partition-private.h"
+#include<kernel/core/initdata.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -115,6 +116,7 @@ static int catalog(gendisk*disk,uint32_t location){
 		if(index>1)remaining--;
 		if(indicator==ELTORITO_EXTENSION)continue;
 		error=boot_image(disk,entry,boot_entry++,platform);
+		if(error==EEXIST)error=EIO;
 		if(!error)found++;
 		else if(error!=ENOENT&&error!=ENOTSUP)goto out;
 	}
@@ -122,6 +124,12 @@ static int catalog(gendisk*disk,uint32_t location){
 out:
 	free(data);
 	return error;
+}
+
+static int parse(gendisk*disk,const uint8_t*sector,sector_t ratio){
+	(void)sector;
+	(void)ratio;
+	return blk_parse_eltorito(disk);
 }
 
 int blk_parse_eltorito(gendisk*disk){
@@ -148,3 +156,6 @@ int blk_parse_eltorito(gendisk*disk){
 	free(descriptor);
 	return error;
 }
+
+static const blk_partition_parser parser={.parse=parse};
+INITDATA(eltorito_partition_parser,INITDATA_PARTITION_PARSER,&parser);
