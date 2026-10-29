@@ -638,6 +638,15 @@ static int vm_publish_permissions(virt_bus_vm*vm){
 	return 0;
 }
 
+/* Nothing of a VM that could not be committed stays reachable. */
+static void vm_revoke_permissions(virt_bus_vm*vm){
+	for(unsigned i=0;i<VM_PROP_COUNT;i++)
+		(void)ipcbus_kproperty_set_perm(vm->props[i],0,0,0,NULL,0);
+	(void)ipcbus_kchannel_set_perm(vm->events,0,0,0,NULL,0);
+	for(unsigned i=0;i<VM_METHOD_COUNT;i++)
+		(void)ipcbus_kmethod_set_perm(vm->methods[i],0,0,0,NULL,0);
+}
+
 static int vm_publish_objects(virt_bus_vm*vm){
 	unsigned step=0;
 	int r;
@@ -1146,6 +1155,7 @@ static virt_bus_vm*vm_alloc(uint64_t id,const char*name,size_t name_len,
 
 static void vm_create_rollback(virt_bus_vm*vm,file*cap){
 	if(cap)file_unref(cap);
+	vm_revoke_permissions(vm);
 	vm_unpublish(vm,false);
 	vm_underlying_release(vm);
 	virt_bus_vm_put(vm);
@@ -1212,6 +1222,9 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 		vm->announced=true;
 		spinlock_unlock_irqrestore(&vm->lock,flags);
 	}
+	/* Only a committed VM is handed its permissions; before this, and on
+	 * any failure below, its objects answer no one. */
+	if((r=vm_publish_permissions(vm)))goto rollback;
 	file_unref(cap);
 	root_event("created",vm->path);
 	{
