@@ -19,6 +19,8 @@ struct ath12k_radio{
 	unsigned pdev,phy,lmac,chains,frequency,num_channels,scan_id;
 	unsigned trace_commands,event_losses;
 	uint64_t deadline,scan_cookie,scan_deadline,management_rx,data_rx,data_drops;
+	uint64_t management_types[16],association_rx[16],association_started;
+	uint64_t management_invalid,association_invalid;
 	uint64_t reg_generation,reg_deadline;
 	struct ath12k_peer_map peer;
 	uint64_t reorder[ATH12K_DP_PEER_TIDS];

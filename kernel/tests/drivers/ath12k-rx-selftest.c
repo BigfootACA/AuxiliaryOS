@@ -139,6 +139,35 @@ static int rx_selftest(void){
 		check(posted<dp->rx->count);
 		check(!ath12k_dp_free(&dp,true)&&!dp);
 	}
+	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<4;phase++){
+		ar.hw=ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
+		const struct ath12k_rx_layout*l=ar.hw->dp->rx_layout;
+		uint8_t buffer[2048]={0},frame[64]={8,2},output[64];
+		struct ath12k_rx_info info;
+		struct ieee80211_rx_status status;
+		size_t length;
+		bool raw=phase&1;
+		memcpy(frame+24,"\xaa\xaa\3\0\0\0\x88\x8e",8);
+		frame[32]=2,frame[33]=3;
+		put32(buffer,l->msdu-l->tag_bytes,197U<<1);
+		put32(buffer,l->mpdu-l->tag_bytes,194U<<1);
+		put32(buffer,l->msdu+40,(BIT(12)|BIT(13))<<16);
+		put32(buffer,l->msdu+72,sizeof(frame)+(raw?4:0));
+		put32(buffer,l->msdu+76,raw?0:1U<<8);
+		put32(buffer,l->msdu+100,(2412U<<16)|1);
+		put32(buffer,l->msdu+124,BIT(31)|(phase&2?BIT(10):0));
+		put32(buffer,l->mpdu+l->info2,6U<<2);
+		put32(buffer,l->mpdu+l->info4,BIT(9));
+		put32(buffer,l->mpdu+l->info5,255);
+		put32(buffer,l->mpdu+l->pn,~0U);
+		memcpy(buffer+l->size,frame,sizeof(frame));
+		check(!ath12k_rx_decode(l,buffer,sizeof(buffer),&info));
+		check(!info.encrypted&&!info.decrypted&&info.key==255);
+		ath12k_rx_status(&info,&status);
+		check(!status.flag&&status.freq==2412);
+		check(!ath12k_rx_mpdu(&info,output,sizeof(output),&length));
+		check(length==sizeof(frame)&&!memcmp(frame,output,sizeof(frame)));
+	}
 	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<8;phase++){
 		params=*ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
 		config=*params.dp,config.rx_buffers=512,params.dp=&config,ar.hw=&params;

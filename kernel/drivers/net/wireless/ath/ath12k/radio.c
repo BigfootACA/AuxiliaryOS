@@ -166,6 +166,20 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	uint32_t words[8]={0};
 	int error=0;
 	if(!vif->assoc){
+		uint64_t started=__atomic_exchange_n(&r->association_started,0,__ATOMIC_ACQ_REL);
+		if(started){
+			uint64_t counts[16],total=0;
+			for(unsigned i=0;i<16;i++){
+				counts[i]=__atomic_load_n(&r->management_types[i],__ATOMIC_RELAXED)-r->association_rx[i];
+				total+=counts[i];
+			}
+			dev_info(r->ar->mhi.cntrl_dev,"ath12k association RX census: elapsed %llu total %llu assoc %llu reassoc %llu probe %llu beacon %llu auth %llu invalid %llu",
+				(unsigned long long)(timer_read_milliseconds()-started),(unsigned long long)total,
+				(unsigned long long)counts[1],(unsigned long long)counts[3],
+				(unsigned long long)counts[5],(unsigned long long)counts[8],
+				(unsigned long long)counts[11],(unsigned long long)(
+				__atomic_load_n(&r->management_invalid,__ATOMIC_RELAXED)-r->association_invalid));
+		}
 		r->authorized=false;
 		if(r->up){
 			error=fixed(r,ATH12K_WMI_VDEV_DOWN,ATH12K_WMI_TAG_VDEV_DOWN,words,1,NULL);
@@ -250,6 +264,18 @@ static int transmit(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_bu
 	struct ath12k_radio*r=hw->priv;
 	int error=EOPNOTSUPP;
 	if(hw->wiphy->reg_pending){kfree_skb(skb);return EBUSY;}
+	if(skb->len>=28&&!(get32(skb->data)&0xfc)){
+		for(unsigned i=0;i<16;i++)r->association_rx[i]=__atomic_load_n(&r->management_types[i],__ATOMIC_RELAXED);
+		r->association_invalid=__atomic_load_n(&r->management_invalid,__ATOMIC_RELAXED);
+		__atomic_store_n(&r->association_started,timer_read_milliseconds(),__ATOMIC_RELEASE);
+		for(unsigned offset=24;offset<MIN(skb->len,152U);offset+=16){
+			uint8_t bytes[16]={0};
+			unsigned size=MIN(skb->len-offset,16U);
+			memcpy(bytes,skb->data+offset,size);
+			dev_info(r->ar->mhi.cntrl_dev,"ath12k association TX body: offset %u bytes %u %08x %08x %08x %08x",
+				offset-24,size,get32(bytes),get32(bytes+4),get32(bytes+8),get32(bytes+12));
+		}
+	}
 	if(skb->len>=24&&!(get32(skb->data)&0x0c))
 		error=ath12k_transport_mgmt(r->ar,0,r->frequency,skb->data,skb->len);
 	else if(skb->len>=24&&(get32(skb->data)&0xfc)==8&&vif->assoc&&r->up&&r->peer.mapped){
@@ -505,9 +531,14 @@ static int event(struct ath12k_radio*r,const struct sk_buff*skb){
 	if(id==0x7001){
 		struct ath12k_wmi_mgmt_rx frame;
 		struct sk_buff*rx;
-		if((error=ath12k_wmi_mgmt_decode(skb->data,skb->len,&frame)))return error;
+		if((error=ath12k_wmi_mgmt_decode(skb->data,skb->len,&frame))){
+			__atomic_add_fetch(&r->management_invalid,1,__ATOMIC_RELAXED);
+			return error;
+		}
 		if(!r->ar->hw->single_pdev&&frame.pdev!=r->pdev)return 0;
 		unsigned type=get32(frame.data)&0xfc;
+		unsigned subtype=type>>4;
+		__atomic_add_fetch(&r->management_types[subtype],1,__ATOMIC_RELAXED);
 		if((type==0xb0||type==0x10)&&frame.length>=30){
 			unsigned off=type==0xb0?28:26;
 			const uint8_t*data=frame.data;

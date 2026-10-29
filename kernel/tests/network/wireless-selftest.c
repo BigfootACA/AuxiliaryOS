@@ -90,6 +90,31 @@ static int wireless_receive(net_device*dev,uint16_t protocol,const void*data,siz
 	return 0;
 }
 
+static int unprotected_receive_test(struct ieee80211_hw*hw,ipcbus_kconn*bus){
+	struct ieee80211_local*l=hw_to_local(hw);
+	struct sk_buff*skb=NULL;
+	int result=EIO;
+	uint64_t before=l->rx_results[IEEE80211_RX_CONTROL];
+	CHECK(!l->keys[0].valid&&!l->wdev.authorized);
+	CHECK((skb=alloc_skb(36,0)));
+	uint8_t*frame=skb_put_zero(skb,36);
+	frame[0]=8,frame[1]=2;
+	memcpy(frame+4,l->vif.addr,6);
+	memcpy(frame+10,l->vif.bssid,6);memcpy(frame+16,l->vif.bssid,6);
+	ieee80211_put_le16(frame+22,220<<4);
+	memcpy(frame+24,"\xaa\xaa\3\0\0\0\x88\x8e\2\3\0\0",12);
+	*IEEE80211_SKB_RXCB(skb)=(struct ieee80211_rx_status){.freq=2412,
+		.keyidx=255,.pn=UINT64_MAX,.tid=16};
+	ieee80211_rx_irqsafe(hw,skb);skb=NULL;
+	ieee80211_flush_queues(hw);
+	CHECK(l->rx_results[IEEE80211_RX_CONTROL]==before+1);
+	CHECK(!wireless_event(bus,"ControlPortRx",0));
+	result=0;
+out:
+	kfree_skb(skb);
+	return result;
+}
+
 static int protected_receive_test(struct ieee80211_hw*hw,struct wireless_rx_test*rx){
 	struct ieee80211_local*l=hw_to_local(hw);
 	struct key_params params={.cipher=WLAN_CIPHER_SUITE_CCMP,.key=l->keys[0].conf.key,.key_len=16};
@@ -430,6 +455,7 @@ static int wireless_selftest(void){
 	ipcbus_write_map_end(&w);
 	CHECK(!wireless_call(bus,d->path,"ControlPortTx",&w));
 	CHECK(!wireless_event(bus,"ControlPortRx",0));
+	CHECK(!unprotected_receive_test(hw,bus));
 	CHECK(!wireless_call(bus,d->path,"Disconnect",NULL));
 	CHECK(!wireless_event(bus,"Disconnected",3));
 	__atomic_store_n(&peer->reject_auth,true,__ATOMIC_RELAXED);

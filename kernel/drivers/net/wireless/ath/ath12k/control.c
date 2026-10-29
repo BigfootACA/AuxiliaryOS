@@ -307,6 +307,12 @@ int ath12k_control_event(struct ath12k_transport*t,const void*data,size_t length
 		if(index>=t->management->count||get32(value+8)>3)return EBADMSG;
 		struct ath12k_packet*p=&t->management->packet[index];
 		if((r=ath12k_packet_complete(t->management,cookie,p->dma)))return r;
+		unsigned type=get32(p->cpu)&0xfc;
+		if(type==0||type==0xb0)
+			dev_info(t->ar->mhi.cntrl_dev,"ath12k MLME TX completion: cookie %u subtype %#x status %u queued/completed/failed %llu/%llu/%llu",
+				cookie,type,get32(value+4),(unsigned long long)t->mgmt_queued,
+				(unsigned long long)t->mgmt_completed+1,
+				(unsigned long long)t->mgmt_failed+!!get32(value+4));
 		t->mgmt_completed++;
 		if(get32(value+4))t->mgmt_failed++;
 		*handled=true;
