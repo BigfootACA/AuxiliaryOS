@@ -52,6 +52,8 @@ static int gro_test_receive(net_device*dev,uint16_t protocol,const void*packet,
 	if(protocol==ETH_P_IP){
 		struct iphdr ip;
 
+		if(length<sizeof(ip))
+			return ENOPROTOOPT;
 		memcpy(&ip,packet,sizeof(ip));
 		header=ip.ihl*4U;
 		invalid=ntohs(ip.tot_len)!=length||internet_checksum(packet,header);
@@ -60,12 +62,16 @@ static int gro_test_receive(net_device*dev,uint16_t protocol,const void*packet,
 	}else if(protocol==ETH_P_IPV6){
 		struct ipv6hdr ip;
 
+		if(length<sizeof(ip))
+			return ENOPROTOOPT;
 		memcpy(&ip,packet,sizeof(ip));
 		header=sizeof(ip);
 		invalid=header+ntohs(ip.payload_len)!=length;
 		inet_address_set_ipv6(&flow.local.address,ip.saddr.s6_addr);
 		inet_address_set_ipv6(&flow.remote.address,ip.daddr.s6_addr);
 	}else
+		return ENOPROTOOPT;
+	if(length<header+sizeof(struct tcphdr))
 		return ENOPROTOOPT;
 	tcp=wire+header;
 	tcp_header=(tcp[12]>>4U)*4U;
@@ -185,6 +191,8 @@ int network_selftest_gro(void){
 	if(!attached)
 		goto done;
 	for(unsigned family=0;family<2;family++){
+		unsigned invalid=test.invalid;
+
 		for(unsigned options=0;options<2;options++){
 			unsigned before=test.delivered;
 			uint64_t packets=dev->stats.rx_packets,bytes=dev->stats.rx_bytes;
@@ -203,7 +211,8 @@ int network_selftest_gro(void){
 				"merge in-order segments across sequence wrap");
 			check(dev->stats.rx_packets==packets+32&&dev->stats.rx_bytes==bytes+wire_bytes,
 				"preserve original wire accounting");
-			check(test.invalid==family,"owned aggregate retains payload and valid checksums");
+			check(test.invalid==invalid,
+				"owned aggregate retains payload and valid checksums");
 			net_gro_flush(&gro);
 			check(test.delivered==before+1,"empty flush is idempotent");
 		}
@@ -229,7 +238,7 @@ int network_selftest_gro(void){
 			}
 			check(!ethernet_gro_receive(&gro,dev,frame,length),"deliver incompatible segment safely");
 			net_gro_flush(&gro);
-			check(test.delivered==before+2&&!test.last_segments,
+			check(test.delivered==before+2&&test.last_segments<=1,
 				"do not merge flows, gaps, larger segments, flags, options or bad checksums");
 		}
 		unsigned before=test.delivered;
@@ -250,6 +259,49 @@ int network_selftest_gro(void){
 		}
 		net_gro_flush(&gro);
 		check(test.delivered==before+4&&test.last_segments==2,"merge independent interleaved flows");
+		for(unsigned kind=0;kind<4;kind++){
+			before=test.delivered;
+			length=gro_test_frame(frame,dev,family,1000,1000,100,TH_ACK,false);
+			check(!ethernet_gro_receive(&gro,dev,frame,length),
+				"hold data before unrelated control");
+			length=gro_test_frame(frame,dev,family,1001,1000,0,
+				TH_ACK|(kind==1?TH_FIN:kind==2?TH_RST:0),false);
+			if(kind==3)
+				frame[ETH_HLEN+(family?40:20)+16]^=1;
+			check(!ethernet_gro_receive(&gro,dev,frame,length),
+				"deliver unrelated control immediately");
+			check(test.delivered==before+1,"unrelated control leaves data flow held");
+			length=gro_test_frame(frame,dev,family,1000,1100,100,TH_ACK,false);
+			check(!ethernet_gro_receive(&gro,dev,frame,length),
+				"append after unrelated control");
+			net_gro_flush(&gro);
+			check(test.delivered==before+2&&test.last_segments==2,
+				"unrelated ACK, FIN, RST or bad checksum preserves aggregate");
+		}
+		before=test.delivered;
+		length=gro_test_frame(frame,dev,family,1000,1000,100,TH_ACK,false);
+		check(!ethernet_gro_receive(&gro,dev,frame,length),"hold data before matching ACK");
+		length=gro_test_frame(frame,dev,family,1000,1100,0,TH_ACK,false);
+		check(!ethernet_gro_receive(&gro,dev,frame,length),"deliver matching ACK");
+		check(test.delivered==before+2,"matching ACK flushes held data first");
+		net_gro_flush(&gro);
+		check(test.delivered==before+2,"matching fallback retires the held entry");
+		for(unsigned kind=0;kind<2;kind++){
+			before=test.delivered;
+			length=gro_test_frame(frame,dev,family,1000,1000,100,TH_ACK,false);
+			check(!ethernet_gro_receive(&gro,dev,frame,length),
+				"hold data before unknown fallback");
+			if(!kind){
+				frame[12]=0x88;
+				frame[13]=0xb5;
+			}else
+				length=ETH_HLEN+8;
+			(void)ethernet_gro_receive(&gro,dev,frame,length);
+			check(test.delivered==before+1,
+				"unknown or truncated headers flush conservatively");
+			net_gro_flush(&gro);
+			check(test.delivered==before+1,"unknown fallback leaves no held flow");
+		}
 		before=test.delivered;
 		for(unsigned i=0;i<NET_GRO_FLOWS+1;i++){
 			length=gro_test_frame(frame,dev,family,2000+i,1000,100,TH_ACK,false);
@@ -278,8 +330,17 @@ int network_selftest_gro(void){
 		net_gro_flush(&gro);
 		check(test.delivered==before+2&&test.last_length<=UINT16_MAX,"limit aggregate IP length");
 	}
+	uint64_t packets=dev->stats.rx_packets,bytes=dev->stats.rx_bytes;
+
+	length=gro_test_frame(frame,dev,false,1000,1000,1,TH_ACK,false);
+	memset(frame+length,0,ETH_ZLEN-length);
+	check(!ethernet_gro_receive(&gro,dev,frame,ETH_ZLEN),"hold padded tiny segment");
+	net_gro_flush(&gro);
+	check(test.last_length==41&&dev->stats.rx_packets==packets+1&&
+		dev->stats.rx_bytes==bytes+ETH_ZLEN-ETH_HLEN,
+		"single held segment retains wire padding accounting");
 	/* The deliberately corrupt originals reach the observer but never merge. */
-	check(test.invalid==2,"only the two corrupt original segments fail checksum validation");
+	check(test.invalid==4,"only the four corrupt original segments fail checksum validation");
 done:
 	net_gro_flush(&gro);
 	if(attached)

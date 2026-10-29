@@ -21,6 +21,7 @@ typedef struct gro_packet{
 	uint32_t sequence;
 	uint16_t id,fragment;
 	uint8_t flags;
+	bool flow_valid;
 }gro_packet;
 
 typedef struct net_gro_entry{
@@ -81,13 +82,14 @@ static bool gro_parse(uint16_t protocol,const void*packet,size_t length,gro_pack
 	memcpy(&out->sequence,tcp+4,4);
 	out->sequence=ntohl(out->sequence);
 	out->flags=tcp[13];
-	if((out->flags&~TH_PUSH)!=TH_ACK)
-		return false;
-	if(tcp[12]&0x0fU||tcp[18]||tcp[19])
-		return false;
 	memcpy(&out->flow.local.port,tcp,2);
 	memcpy(&out->flow.remote.port,tcp+2,2);
 	if(!out->flow.local.port||!out->flow.remote.port)
+		return false;
+	out->flow_valid=true;
+	if((out->flags&~TH_PUSH)!=TH_ACK)
+		return false;
+	if(tcp[12]&0x0fU||tcp[18]||tcp[19])
 		return false;
 	out->payload=out->length-out->network_header-out->tcp_header;
 	if(!out->payload)
@@ -116,14 +118,14 @@ static void gro_deliver(net_gro_entry*entry){
 		(void)inet_flow_checksum(&entry->first.flow,IPPROTO_TCP,tcp,
 			entry->length-entry->first.network_header,&value);
 		memcpy(tcp+16,&value,2);
-		entry->info.rx_segments=entry->segments;
-		entry->info.rx_wire_length=entry->wire_length;
 		entry->info.offload=(net_packet_offload){
 			.checksum_state=NETDEV_CHECKSUM_VALIDATED,
 			.gso_type=entry->protocol==ETH_P_IP?NETDEV_GSO_TCPV4:NETDEV_GSO_TCPV6,
 			.gso_size=(uint16_t)entry->first.payload,
 		};
 	}
+	entry->info.rx_segments=entry->segments;
+	entry->info.rx_wire_length=entry->wire_length;
 	(void)netdev_receive_info(entry->dev,entry->protocol,wire,entry->length,&entry->info);
 	netdev_put(entry->dev);
 	free(entry);
@@ -182,7 +184,7 @@ static bool gro_compatible(const net_gro_entry*entry,const gro_packet*packet,
 int net_gro_receive(net_gro*gro,net_device*dev,uint16_t protocol,
 	const void*packet,size_t length,const net_packet_info*info
 ){
-	gro_packet parsed;
+	gro_packet parsed={0};
 	net_gro_entry*entry;
 	unsigned int slot=NET_GRO_FLOWS;
 
@@ -193,7 +195,17 @@ int net_gro_receive(net_gro*gro,net_device*dev,uint16_t protocol,
 		info->link_header_length>GRO_LINK_LENGTH||
 		info->source_address_length!=ETH_ALEN||
 		!gro_parse(protocol,packet,length,&parsed)){
-		net_gro_flush(gro);
+		if(!parsed.flow_valid)
+			net_gro_flush(gro);
+		else{
+			for(unsigned int i=0;i<NET_GRO_FLOWS;i++){
+				entry=gro->flows[i];
+				if(entry&&gro_same_flow(entry,dev,protocol,&parsed)){
+					gro->flows[i]=NULL;
+					gro_deliver(entry);
+				}
+			}
+		}
 		return netdev_receive_info(dev,protocol,packet,length,info);
 	}
 	for(unsigned int i=0;i<NET_GRO_FLOWS;i++){
