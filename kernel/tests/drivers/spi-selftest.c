@@ -182,7 +182,7 @@ static spi_driver second_driver={
 };
 
 static int spi_selftest(void){
-	spi_test_state state;
+	spi_test_state state,enumerated={0};
 	spi_controller dynamic,fixed;
 	fdt bus_tree;
 	of_node bus_of;
@@ -238,10 +238,19 @@ static int spi_selftest(void){
 	strlcpy(dynamic.name,"spi-dynamic",sizeof(dynamic.name));
 	dynamic.bus_num=-1,dynamic.num_chipselect=1,dynamic.ops=&test_ops;
 	dynamic.bits_per_word_mask=SPI_BPW_MASK(8);
+	dynamic.max_speed_hz=5000000;
+	dynamic.data=&enumerated;
+	int child=fdt_add_subnode(bus_tree,fdt_path_offset(bus_tree,"/spi@3"),"sensor@0");
+	check(child>=0&&!fdt_setprop_u32(bus_tree,child,"reg",0)&&
+	      !fdt_setprop_string(bus_tree,child,"compatible","spi-test-default"),
+		"describe a child without a device-specific maximum clock");
 	bus_of=(of_node){.fdt=&bus_tree,.node=fdt_path_offset(bus_tree,"/spi@3")};
 	dynamic.of_node=&bus_of;
 	check(spi_register_controller(&dynamic)==0&&dynamic.bus_num>=3,
 		"allocate a dynamic bus number above the highest SPI alias");
+	spi_device*default_speed=spi_find_device(&dynamic,0);
+	check(default_speed&&default_speed->max_speed_hz==dynamic.max_speed_hz,
+		"a child without spi-max-frequency inherits the controller limit");
 	memzero(&fixed,sizeof(fixed));
 	strlcpy(fixed.name,"spi-fixed",sizeof(fixed.name));
 	fixed.bus_num=1,fixed.num_chipselect=1,fixed.ops=&test_ops;

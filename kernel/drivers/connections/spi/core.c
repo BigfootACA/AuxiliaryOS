@@ -372,7 +372,10 @@ static int enumerate_children(spi_controller*ctlr){
 		if(!fdt_is_enabled(tree,off))continue;
 		memzero(&info,sizeof(info));
 		if(fdt_getprop_u32(tree,off,"reg",0,&chip_select)<0||chip_select>=ctlr->num_chipselect)return EINVAL;
-		if(fdt_getprop_u32(tree,off,"spi-max-frequency",0,&max_speed)<0||!max_speed)return EINVAL;
+		r=fdt_getprop_u32(tree,off,"spi-max-frequency",0,&max_speed);
+		if(r==-FDT_ERR_NOTFOUND)max_speed=ctlr->max_speed_hz;
+		else if(r)return EINVAL;
+		if(!max_speed)return EINVAL;
 		name=fdt_stringlist_get(tree,off,"compatible",0,&len);
 		if(!name||len<=0)name=fdt_get_name(tree,off,&len);
 		if(!name||len<=0)return EINVAL;

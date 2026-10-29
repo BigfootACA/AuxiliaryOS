@@ -5,6 +5,8 @@
 #include"geni-spi.h"
 
 static int geni_spi_setup_gpi(geni_spi*d){
+	int r;
+	if((r=geni_se_select_mode(&d->se,GENI_GPI_DMA))!=0)return r;
 	if(!(d->tx_channel=dma_request_chan(d->dev,"tx")))return EPROBE_DEFER;
 	if(!(d->rx_channel=dma_request_chan(d->dev,"rx"))){
 		dma_release_chan(d->tx_channel);
@@ -12,7 +14,7 @@ static int geni_spi_setup_gpi(geni_spi*d){
 		return EPROBE_DEFER;
 	}
 	d->gpi_mode=true;
-	return geni_se_select_mode(&d->se,GENI_GPI_DMA);
+	return 0;
 }
 
 static void geni_spi_release_probe(geni_spi*d){
@@ -40,7 +42,7 @@ static void geni_spi_release_probe(geni_spi*d){
 static int geni_spi_probe(device*dev){
 	geni_spi*d;
 	const uint64_t*clock_table;
-	uint32_t configured_num_cs,num_cs=GENI_SPI_MAX_CS,proto,trans_cfg;
+	uint32_t configured_num_cs,num_cs=GENI_SPI_MAX_CS,proto,trans_cfg,max_speed;
 	unsigned irq;
 	irq_type type;
 	bool force_gpi,fifo_disabled;
@@ -130,6 +132,11 @@ static int geni_spi_probe(device*dev){
 	minimum=(clock_table[0]+(uint64_t)d->oversampling*0xfffU-1U)/((uint64_t)d->oversampling*0xfffU);
 	d->controller.min_speed_hz=(uint32_t)MAX(minimum,1U);
 	d->controller.max_speed_hz=GENI_SPI_MAX_SPEED;
+	r=of_read_u32(&dev->of,"spi-max-frequency",&max_speed);
+	if(!r){
+		if(max_speed<minimum){r=EINVAL;goto fail;}
+		d->controller.max_speed_hz=MIN(max_speed,GENI_SPI_MAX_SPEED);
+	}else if(r!=-FDT_ERR_NOTFOUND){r=EINVAL;goto fail;}
 	d->controller.mode_bits=SPI_CPOL|SPI_CPHA|SPI_LOOP|SPI_CS_HIGH;
 	d->controller.bits_per_word_mask=UINT32_MAX&~GENI_GENMASK(2,0);
 	d->controller.ops=&geni_spi_ops;
