@@ -301,3 +301,9 @@ static int lua_eval(script*s,const char*src,size_t len,const char*name,bool repl
 }
 static void lua_destroy(script*s){ if(s->engine)lua_close(s->engine);s->engine=NULL; }
 const script_engine script_lua={"lua",lua_init,lua_eval,NULL,lua_destroy};
+static const char*const lua_aliases[]={"lua"};
+static const script_backend lua_backend={
+	.name="lua",.aliases=lua_aliases,.alias_count=sizeof(lua_aliases)/sizeof(*lua_aliases),
+	.capabilities=SCRIPT_BACKEND_SANDBOXED,.engine=&script_lua,
+};
+REGISTER_SCRIPT_BACKEND(lua,lua_backend);

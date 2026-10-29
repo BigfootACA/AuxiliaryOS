@@ -617,6 +617,16 @@ void script_set_app_apis(script*s,const script_api*apis,size_t count,void*data){
 void script_set_restricted(script*s,bool restricted){ s->restricted=restricted; }
 void*script_app_data(script*s){ return s->app_data; }
 
+const script_backend*script_backend_find(const char*name){
+	if(!name)return NULL;
+	USER_INITDATA_FOREACH(USER_INITDATA_SCRIPT_BACKEND,item){
+		const script_backend*backend=item->value;
+		for(size_t i=0;i<backend->alias_count;i++)
+			if(!strcmp(name,backend->aliases[i]))return backend;
+	}
+	return NULL;
+}
+
 static int script_run_step(
 	script*s,const script_engine*engine,int timeout_ms,size_t max_events,bool*idle
 ){

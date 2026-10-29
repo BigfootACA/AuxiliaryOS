@@ -3,6 +3,7 @@
 #define SCRIPT_H
 #include<stdio.h>
 #include<ipcbus.h>
+#include<initdata.h>
 
 #define SCRIPT_ARGS 8
 #define SCRIPT_DEPTH 32
@@ -69,8 +70,23 @@ typedef struct script_engine{
 	int(*jobs)(script*);
 	void(*destroy)(script*);
 }script_engine;
+typedef struct script_backend{
+	const char*name;
+	const char*const*aliases;
+	size_t alias_count;
+	unsigned capabilities;
+	const script_engine*engine;
+}script_backend;
+#define SCRIPT_BACKEND_JOBS      (1U<<0)
+#define SCRIPT_BACKEND_NATIVE    (1U<<1)
+#define SCRIPT_BACKEND_SANDBOXED (1U<<2)
+#define SCRIPT_BACKEND_SOURCE    (1U<<3)
+#define SCRIPT_BACKEND_BINARY    (1U<<4)
+#define REGISTER_SCRIPT_BACKEND(_name,_backend) \
+	USER_INITDATA(script_backend_##_name,USER_INITDATA_SCRIPT_BACKEND,&(_backend))
 extern const script_engine script_js,script_lua,script_python,script_c;
 extern const script_engine script_wasm;
+extern const script_backend*script_backend_find(const char*name);
 extern void script_value_free(script_value*v);
 extern int script_write(const ipcbus_value*v,FILE*out);
 extern int script_print(const script_value*args,size_t n,FILE*out);

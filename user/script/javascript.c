@@ -400,3 +400,9 @@ static void js_destroy(script*s){
 }
 
 const script_engine script_js={"js",js_init,js_eval,js_jobs,js_destroy};
+static const char*const js_aliases[]={"js","javascript","quickjs"};
+static const script_backend js_backend={
+	.name="js",.aliases=js_aliases,.alias_count=sizeof(js_aliases)/sizeof(*js_aliases),
+	.capabilities=SCRIPT_BACKEND_JOBS|SCRIPT_BACKEND_SANDBOXED,.engine=&script_js,
+};
+REGISTER_SCRIPT_BACKEND(js,js_backend);

@@ -28,3 +28,9 @@ static void wasm_destroy(script*s){
 }
 
 const script_engine script_wasm={"wasm",wasm_init,wasm_eval,NULL,wasm_destroy};
+static const char*const wasm_aliases[]={"wasm"};
+static const script_backend wasm_backend={
+	.name="wasm",.aliases=wasm_aliases,.alias_count=sizeof(wasm_aliases)/sizeof(*wasm_aliases),
+	.capabilities=SCRIPT_BACKEND_SANDBOXED|SCRIPT_BACKEND_BINARY,.engine=&script_wasm,
+};
+REGISTER_SCRIPT_BACKEND(wasm,wasm_backend);

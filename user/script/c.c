@@ -297,3 +297,9 @@ static void c_destroy(script*s){
 	free(c);s->engine=NULL;
 }
 const script_engine script_c={"c",c_init,c_eval,NULL,c_destroy};
+static const char*const c_aliases[]={"c"};
+static const script_backend c_backend={
+	.name="c",.aliases=c_aliases,.alias_count=sizeof(c_aliases)/sizeof(*c_aliases),
+	.capabilities=SCRIPT_BACKEND_NATIVE|SCRIPT_BACKEND_SOURCE,.engine=&script_c,
+};
+REGISTER_SCRIPT_BACKEND(c,c_backend);

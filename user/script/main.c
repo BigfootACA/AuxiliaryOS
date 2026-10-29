@@ -24,33 +24,21 @@ static char*read_source(FILE*f,size_t*len){
 
 int scriptd_main(int argc,char**argv){
 	const char*language=NULL,*file=NULL,*source=NULL;
-	const script_engine*engines[]={&script_js,&script_lua,&script_python,
-#ifdef SCRIPT_WASM
-		&script_wasm,
-#endif
-#ifdef SCRIPT_NATIVE
-		&script_c,
-#endif
-	},*engine=NULL;
+	const script_backend*backend=NULL;
+	const script_engine*engine=NULL;
 	script state={.bus=-1};
 	int status=0;
 	for(int i=1;i<argc;i++){
 		if(!strcmp(argv[i],"--help")){
-			puts("Usage: script [-l js|lua|py"
-#ifdef SCRIPT_NATIVE
-			     "|c"
-#endif
-#ifdef SCRIPT_WASM
-			     "|wasm"
-#endif
-			     "] [file | -e source]\n"
+			fputs("Usage: script [-l ",stdout);
+			USER_INITDATA_FOREACH(USER_INITDATA_SCRIPT_BACKEND,item){
+				const script_backend*item_backend=item->value;
+				printf("|%s",item_backend->name);
+			}
+			puts("] [file | -e source]\n"
 			     "Without a file, starts a line REPL (default js).\n"
-#ifdef SCRIPT_NATIVE
 			     "C requires source.\n"
-#endif
-#ifdef SCRIPT_WASM
 			     "WASM requires a binary file.\n"
-#endif
 			     "JS/Lua/Python/C APIs: sys.call; Python: import sys; "
 			     "C: #include <script-sys.h>");
 			return 0;
@@ -63,10 +51,14 @@ int scriptd_main(int argc,char**argv){
 	if(file&&source){ fputs("script: choose a file or -e\n",stderr);return 2; }
 	if(!language&&file){ const char*dot=strrchr(file,'.');if(dot)language=dot+1; }
 	if(!language)language="js";
-	for(size_t i=0;i<sizeof(engines)/sizeof(*engines);i++)if(!strcmp(language,engines[i]->name))engine=engines[i];
+	if((backend=script_backend_find(language)))engine=backend->engine;
 	if(!engine){ fprintf(stderr,"script: unknown language %s\n",language);return 2; }
-	if(!strcmp(language,"c")&&!file&&!source){ fputs("script: C requires a file or -e\n",stderr);return 2; }
-	if(!strcmp(language,"wasm")&&(!file||source)){ fputs("script: WASM requires a binary file\n",stderr);return 2; }
+	if((backend->capabilities&SCRIPT_BACKEND_NATIVE)&&!file&&!source){
+		fputs("script: C requires a file or -e\n",stderr);return 2;
+	}
+	if((backend->capabilities&SCRIPT_BACKEND_BINARY)&&(!file||source)){
+		fputs("script: WASM requires a binary file\n",stderr);return 2;
+	}
 	/* The embed collector must include all interpreter frames. */
 	extern void mp_stack_set_top(void*);
 	mp_stack_set_top(&argc);

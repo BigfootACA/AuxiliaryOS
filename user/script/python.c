@@ -262,3 +262,9 @@ static void python_destroy(script*s){
 	free(e->heap);free(e);s->engine=NULL;current=NULL;
 }
 const script_engine script_python={"py",python_init,python_eval,NULL,python_destroy};
+static const char*const python_aliases[]={"py","python"};
+static const script_backend python_backend={
+	.name="py",.aliases=python_aliases,.alias_count=sizeof(python_aliases)/sizeof(*python_aliases),
+	.capabilities=SCRIPT_BACKEND_SANDBOXED,.engine=&script_python,
+};
+REGISTER_SCRIPT_BACKEND(python,python_backend);
