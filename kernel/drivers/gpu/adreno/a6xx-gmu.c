@@ -172,15 +172,18 @@ bool adreno_gen6_gmu_irq(adreno_exec*exec,bool hfi){
 	uint32_t status;
 	if(adreno_read(exec,hfi?AD_GMU_INTR_INFO:AD_GMU_AO_STATUS,&status)||!status)return false;
 	(void)adreno_write(exec,hfi?AD_GMU_INTR_CLR:AD_GMU_AO_CLR,status);
-	if(status&(hfi?BIT(23):(BIT(0)|BIT(3)|BIT(5))))
+	if(status&(hfi?BIT(23):(BIT(0)|BIT(3)|BIT(5)))){
 		__atomic_store_n(&exec->irq_error,EIO,__ATOMIC_RELEASE);
+		log_error("adreno: GMU %s fault IRQ %#x",hfi?"HFI":"AO",status);
+	}
 	return true;
 }
 void adreno_gen6_fault_state(adreno_exec*exec){
-	const uint32_t regs[]={AD_GMU_INIT_RESULT,AD_GMU_CONFIG,AD_GMU_AO_STATUS,
+	const uint32_t regs[]={0x201U,0x210U,0x821U,0x823U,0x824U,
+		AD_GMU_INIT_RESULT,AD_GMU_CONFIG,AD_GMU_AO_STATUS,
 		AD_GMU_INTR_INFO,A6_GMU_POWER,AD_GMU_BUSY,0x1cbffU};
 	for(unsigned i=0;i<ARRAY_SIZE(regs);i++){
 		uint32_t value;
-		if(!adreno_read(exec,regs[i],&value))log_error("GMU register %#x = %#x",regs[i],value);
+		if(!adreno_read(exec,regs[i],&value))log_error("Adreno fault register %#x = %#x",regs[i],value);
 	}
 }

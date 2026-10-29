@@ -130,6 +130,27 @@ out:
 	return error;
 }
 
+static int imported_check(adreno_platform*gpu,const char*stage,gfx_bo*bo,
+	const gfx_bo*reference,uint64_t hw,uint64_t sw,uint32_t before,unsigned count){
+	uint32_t submitted=__atomic_load_n(&gpu->exec.submitted,__ATOMIC_ACQUIRE);
+	int error=0;
+	if(hw!=count||sw||submitted!=before+1U){
+		dev_err(gpu->dev,"import %s counts GPU %"FMT_U64" CPU %"FMT_U64" fences %u expected ops %u fences 1",
+			stage,hw,sw,submitted-before,count);
+		error=EIO;
+	}
+	if(memcmp(bo->cpu,reference->cpu,bo->size)){
+		const uint8_t*actual=bo->cpu,*expected=reference->cpu;
+		for(size_t i=0;i<bo->size;i++)if(actual[i]!=expected[i]){
+			dev_err(gpu->dev,"import %s byte %zu row %zu offset %zu read %#x expected %#x",
+				stage,i,i/bo->stride,i%bo->stride,actual[i],expected[i]);
+			break;
+		}
+		error=EIO;
+	}
+	return error;
+}
+
 static int imported_paint(adreno_platform*gpu){
 	gfx_bo*bo=NULL,*mask=NULL,reference;
 	gfx2d_op*ops=NULL;
@@ -137,6 +158,7 @@ static int imported_paint(adreno_platform*gpu){
 	uint64_t occupied=0;
 	size_t alias_size=0;
 	uint32_t before=gpu->exec.submitted;
+	const char*stage="fill-reference";
 	const int32_t fp=65536;
 	int error=gfx_bo_create(3200,2136,12864,FORMAT_BGRA8888,&bo);
 	if(error)return error;
@@ -151,9 +173,10 @@ static int imported_paint(adreno_platform*gpu){
 	error=gfx2d_cpu_exec(&op);
 	op.dst=bo;
 	uint64_t start=adreno_now(&gpu->exec);
+	stage=error?stage:"fill-submit";
 	if(!error)error=gfx2d_execute_batch(&op,1,&hw,&sw);
-	if(!error&&(hw!=1||sw||gpu->exec.submitted!=before+1U||memcmp(bo->cpu,reference.cpu,bo->size)))
-		error=EIO;
+	stage=error?stage:"fill-verify";
+	if(!error)error=imported_check(gpu,"fill",bo,&reference,hw,sw,before,1);
 	if(error)goto out;
 	dev_info(gpu->dev,"Adreno 3200x2136 BGRA fill matches CPU and padding in %"FMT_U64" ms",
 		adreno_now(&gpu->exec)-start);
@@ -162,11 +185,14 @@ static int imported_paint(adreno_platform*gpu){
 		.argb=0x80402010,.alpha=177,.flags=GFX2D_DST_STRAIGHT,
 		.paint={.box={3180*fp+fp/4,2116*fp+fp/2,18*fp,18*fp},
 			.radius={6*fp,6*fp,6*fp,6*fp}}}};
+	stage="round-reference";
 	error=gfx2d_cpu_exec(&op);
 	op.dst=bo;
+	stage=error?stage:"round-submit";
 	if(!error)error=gfx2d_execute_batch(&op,1,&hw,&sw);
-	if(!error&&(hw!=1||sw||gpu->exec.submitted!=before+1||memcmp(bo->cpu,reference.cpu,bo->size)))
-		error=EIO;
+	stage=error?stage:"round-verify";
+	if(!error)error=imported_check(gpu,"round",bo,&reference,hw,sw,before,1);
+	stage=error?stage:"mask-create";
 	if(!error)error=gfx_bo_create(33,32,40,FORMAT_A8,&mask);
 	if(!error&&!(ops=calloc(5,sizeof(*ops))))error=ENOMEM;
 	if(!error){
@@ -174,6 +200,7 @@ static int imported_paint(adreno_platform*gpu){
 			{140,2110,21,19},{125,2108,16,20},{170,2101,13,25}};
 		for(unsigned y=0;y<mask->height;y++)for(unsigned x=0;x<mask->stride;x++)
 			((uint8_t*)mask->cpu)[y*mask->stride+x]=(x*13+y*29)&255U;
+		stage="mask-reference";
 		for(unsigned i=0;i<ARRAY_SIZE(to);i++){
 			ops[i]=(gfx2d_op){.src=mask,.dst=&reference,.cmd={.op=GFX2D_MASK,
 				.from={i,i,to[i].w,to[i].h},.to=to[i],.alpha=113+i*27,
@@ -182,38 +209,67 @@ static int imported_paint(adreno_platform*gpu){
 			ops[i].dst=bo;
 		}
 		before=gpu->exec.submitted,hw=0,sw=0;
+		stage=error?stage:"mask-submit";
 		if(!error)error=gfx2d_execute_batch(ops,ARRAY_SIZE(to),&hw,&sw);
-		if(!error&&(hw!=ARRAY_SIZE(to)||sw||gpu->exec.submitted!=before+1U||
-			memcmp(bo->cpu,reference.cpu,bo->size)))error=EIO;
+		stage=error?stage:"mask-verify";
+		if(!error)error=imported_check(gpu,"masks",bo,&reference,hw,sw,before,ARRAY_SIZE(to));
 		if(!error){
 			uint64_t hint;
 			size_t size;
+			stage="aperture-query";
 			error=adreno_gfx2d_test_aperture(&gpu->exec,&hint,&size);
-			if(!error&&size<4U*PAGE_SIZE)error=EIO;
+			if(!error&&size<4U*PAGE_SIZE){
+				dev_err(gpu->dev,"import aperture size %zu expected at least %zu",size,(size_t)(4U*PAGE_SIZE));
+				error=EIO;
+			}
 			if(!error){
 				dma_sg sg={.addr=page_to_phys(mask->pages[0]),.len=PAGE_SIZE};
 				occupied=hint+3U*PAGE_SIZE;
+				stage="aperture-map";
 				error=iommu_map_sg_device(gpu->dev,occupied,&sg,1,IOMMU_READ|IOMMU_NOEXEC,
 					&alias_size,NULL);
 			}
+			stage=error?stage:"occupied-reference";
 			for(unsigned i=0;!error&&i<ARRAY_SIZE(to);i++){
 				ops[i].dst=&reference;
 				error=gfx2d_cpu_exec(&ops[i]);
 				ops[i].dst=bo;
 			}
 			before=gpu->exec.submitted,hw=0,sw=0;
+			stage=error?stage:"occupied-submit";
 			if(!error)error=gfx2d_execute_batch(ops,ARRAY_SIZE(to),&hw,&sw);
-			if(!error&&(hw!=ARRAY_SIZE(to)||sw||gpu->exec.submitted!=before+1U||
-				memcmp(bo->cpu,reference.cpu,bo->size)||
-				iommu_iova_to_phys_device(gpu->dev,occupied)!=page_to_phys(mask->pages[0])))error=EIO;
+			stage=error?stage:"occupied-verify";
+			if(!error)error=imported_check(gpu,"occupied-masks",bo,&reference,hw,sw,before,ARRAY_SIZE(to));
+			if(!error){
+				uint64_t physical=iommu_iova_to_phys_device(gpu->dev,occupied);
+				stage="aperture-preserve";
+				if(physical!=page_to_phys(mask->pages[0])){
+					dev_err(gpu->dev,"import aperture %#"FMT_H64" maps %#"FMT_H64" expected %#"FMT_H64,
+						occupied,physical,page_to_phys(mask->pages[0]));
+					error=EIO;
+				}
+			}
 			if(!error)dev_info(gpu->dev,"Adreno occupied aperture preserves the unrelated mapping and pixels");
 		}
 	}
 out:
-	if(alias_size&&iommu_unmap_device(gpu->dev,occupied,alias_size)!=alias_size){
-		gfx_bo_get(mask);
-		error=EIO;
+	if(error){
+		dev_err(gpu->dev,"import %s returned %s",stage,strerror(error));
+		if(gpu->exec.power_on&&gpu->config.ops->report_faults)
+			gpu->config.ops->report_faults(gpu->config.context);
 	}
+	if(alias_size){
+		size_t done=iommu_unmap_device(gpu->dev,occupied,alias_size);
+		if(done!=alias_size){
+			dev_err(gpu->dev,"import aperture cleanup %#"FMT_H64" unmapped %zu expected %zu",
+				occupied,done,alias_size);
+			gfx_bo_get(mask);
+			if(!error)error=EIO,stage="aperture-cleanup";
+		}
+	}
+	if(error)dev_err(gpu->dev,"import %s: %s state %u power %u IRQ %#x fence %u/%u failed %u recoveries %u",
+		stage,strerror(error),gpu->exec.state,gpu->exec.power_on,gpu->exec.irq_error,
+		gpu->exec.completed,gpu->exec.submitted,gpu->exec.failed_through,gpu->exec.recoveries);
 	free(ops);
 	free(reference.cpu);
 	gfx_bo_put(mask);

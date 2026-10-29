@@ -243,6 +243,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-exec-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-backend-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-a630-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-platform-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-import-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-legacy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gxclkctl-selftest.c.o
 endif

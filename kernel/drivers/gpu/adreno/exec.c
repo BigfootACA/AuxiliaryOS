@@ -196,8 +196,8 @@ int adreno_exec_nop(adreno_exec*exec,uint32_t*fence){
 	return adreno_exec_submit(exec,words,ARRAY_SIZE(words),fence);
 }
 bool adreno_exec_irq(adreno_exec*exec){
-	uint32_t status,done;
-	bool handled=false;
+	uint32_t status=0,done=0,submitted=0;
+	bool handled=false,bad_fence=false;
 	uintn_t flags;
 	if(!exec||!exec->config)return false;
 	const adreno_backend*backend=exec->config->info->backend;
@@ -209,12 +209,18 @@ bool adreno_exec_irq(adreno_exec*exec){
 	if(status&backend->irq_fence){
 		adreno_barrier();
 		done=*(volatile uint32_t*)exec->config->memstore.cpu;
-		if(done>exec->submitted)__atomic_store_n(&exec->irq_error,EPROTO,__ATOMIC_RELEASE);
+		if(done>exec->submitted){
+			bad_fence=true,submitted=exec->submitted;
+			__atomic_store_n(&exec->irq_error,EPROTO,__ATOMIC_RELEASE);
+		}
 		else __atomic_store_n(&exec->completed,done,__ATOMIC_RELEASE);
 	}
 	handled=true;
 out:
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
+	if(status&backend->irq_fault)log_err("adreno: fault IRQ %#x fence %u/%u",
+		status,exec->completed,exec->submitted);
+	if(bad_fence)log_err("adreno: fence IRQ %#x returned %u beyond submitted %u",status,done,submitted);
 	return handled;
 }
 static int wait(adreno_exec*exec,uint32_t fence,unsigned timeout){
@@ -349,8 +355,9 @@ int adreno_exec_indirect_wait(adreno_exec*exec,const adreno_mem*commands,unsigne
 
 int adreno_exec_indirects_wait(adreno_exec*exec,const adreno_mem*commands,
 	const unsigned*ends,unsigned buffers,unsigned timeout){
-	uint32_t fence,words[64];
+	uint32_t fence=0,words[64];
 	unsigned start=0;
+	const char*stage="gmu-wake";
 	int error;
 	if(!exec||!exec->config||!commands||!ends||!buffers||buffers>ARRAY_SIZE(words)/4U||
 		!adreno_memory_valid(commands,(size_t)ends[buffers-1]*4U,4U,false))return EINVAL;
@@ -364,12 +371,17 @@ int adreno_exec_indirects_wait(adreno_exec*exec,const adreno_mem*commands,
 	adreno_barrier();
 	mutex_lock_uninterruptible(&exec->lock);
 	error=adreno_gmu_active(exec,true);
-	if(!error)error=submit(exec,words,buffers*4U,&fence);
-	if(!error)error=wait(exec,fence,timeout);
+	if(!error){stage="submit";error=submit(exec,words,buffers*4U,&fence);}
+	if(!error){stage="fence";error=wait(exec,fence,timeout);}
 	if(exec->state==ADRENO_EXEC_RUNNING&&!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
 		int idle=adreno_gmu_active(exec,false);
-		if(!error)error=idle;
+		if(!error&&idle)stage="gmu-idle",error=idle;
 	}
+	if(error)log_err("adreno: indirect %s: %s target %u fence %u/%u memstore %u "
+		"IRQ %#x state %u power %u failed %u recoveries %u wptr %u",
+		stage,strerror(error),fence,exec->completed,exec->submitted,
+		*(volatile uint32_t*)exec->config->memstore.cpu,exec->irq_error,exec->state,
+		exec->power_on,exec->failed_through,exec->recoveries,exec->wptr);
 	if(error&&__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
 		if(exec->power_on&&exec->config->ops->report_faults)exec->config->ops->report_faults(exec->config->context);
 		(void)shutdown(exec,true);

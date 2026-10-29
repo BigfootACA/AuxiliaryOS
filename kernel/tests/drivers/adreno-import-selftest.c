@@ -1,0 +1,229 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "adreno-import-test"
+#include"../../drivers/gpu/adreno/gfx2d.h"
+#include"../../drivers/soc/iommu/iommu-core.h"
+#include"../../drivers/soc/iommu/arm-smmu-pgtable.h"
+#include<kernel/tests/selftest.h>
+
+typedef struct import_model{
+	iommu_provider provider;
+	iommu_domain domain;
+	arm_lpae_pgtable table;
+	device consumer,owner,*provider_dev;
+	fdt tree;
+	uint32_t storage[256];
+	unsigned maps,flushes,fail_at,seed;
+}import_model;
+
+static iommu_domain*domain_alloc(iommu_provider*provider,device*consumer){
+	import_model*m=provider->private;
+	if(consumer!=&m->consumer)return NULL;
+	m->domain.private=m,m->domain.aperture_end=UINT32_MAX;
+	return &m->domain;
+}
+static void domain_free(iommu_domain*domain){(void)domain;}
+static int attach(iommu_domain*domain,device*consumer,const iommu_fwspec*spec,unsigned count){
+	import_model*m=domain->private;
+	return consumer==&m->consumer&&count==1&&spec->args_count==1&&spec->args[0]==0?0:EINVAL;
+}
+static int detach(iommu_domain*domain,device*consumer){
+	return consumer==&((import_model*)domain->private)->consumer?0:EINVAL;
+}
+static int map(iommu_domain*domain,uint64_t iova,uint64_t physical,size_t size,unsigned prot){
+	import_model*m=domain->private;
+	if(++m->maps==m->fail_at)return EIO;
+	return arm_lpae_map(&m->table,iova,physical,size,prot);
+}
+static size_t unmap(iommu_domain*domain,uint64_t iova,size_t size){
+	return arm_lpae_unmap(&((import_model*)domain->private)->table,iova,size);
+}
+static uint64_t translate(iommu_domain*domain,uint64_t iova){
+	return arm_lpae_iova_to_phys(&((import_model*)domain->private)->table,iova);
+}
+static void flush(iommu_domain*domain){((import_model*)domain->private)->flushes++;}
+static const iommu_ops import_ops={
+	.domain_alloc=domain_alloc,.domain_free=domain_free,.attach_dev=attach,.detach_dev=detach,
+	.map=map,.unmap=unmap,.iova_to_phys=translate,.flush_all=flush,
+};
+static int probe(device*dev){
+	import_model*m=*(import_model**)dev->data;
+	m->provider=(iommu_provider){.dev=dev,.private=m,.ops=&import_ops,.iommu_cells=1};
+	return iommu_provider_register(&m->provider);
+}
+static int remove_provider(device*dev){
+	return iommu_provider_unregister(&(*(import_model**)dev->data)->provider);
+}
+static const driver import_driver={
+	.id="adreno-import-iommu",.name="Adreno import test IOMMU",.type=DRIVER_GENERIC,
+	.data_size=sizeof(import_model*),.probe=probe,.remove=remove_provider,
+};
+static int model_init(import_model*m){
+	fdt32_t spec[]={cpu_to_fdt32(1),cpu_to_fdt32(0)};
+	int node,error;
+	m->tree=m->storage;
+	if(fdt_create_empty_tree(m->tree,sizeof(m->storage))||
+		(node=fdt_add_subnode(m->tree,0,"iommu"))<0||
+		fdt_setprop_u32(m->tree,node,"phandle",1)||
+		fdt_setprop_u32(m->tree,node,"#iommu-cells",1)||
+		(node=fdt_add_subnode(m->tree,0,"consumer"))<0||
+		fdt_setprop(m->tree,node,"iommus",spec,sizeof(spec)))return EINVAL;
+	m->consumer.of=(of_node){.fdt=&m->tree,.node=node};
+	if((error=arm_lpae_pgtable_init(&m->table,&m->owner,32,UINT64_C(0x0000ffffffffffff))))return error;
+	if(!(m->provider_dev=device_create_by_driver(&import_driver)))return ENOMEM;
+	*(import_model**)m->provider_dev->data=m;
+	strlcpy(m->provider_dev->id,import_driver.id,sizeof(m->provider_dev->id));
+	m->provider_dev->of=(of_node){.fdt=&m->tree,.node=fdt_path_offset(m->tree,"/iommu")};
+	if((error=device_register(drv_system,m->provider_dev)))return error;
+	if((error=driver_call_probe(m->provider_dev)))return error;
+	return iommu_attach_device(&m->consumer);
+}
+
+static int mapping_stress(import_model*m){
+	const uint64_t alias=0x70000000U;
+	const unsigned prot=IOMMU_READ|IOMMU_WRITE|IOMMU_NOEXEC;
+	dma_sg sg[64];
+	for(unsigned seed=0;seed<256U;seed++){
+		m->seed=seed;
+		uint64_t base=0x3fff0000U+(seed%32U)*PAGE_SIZE;
+		unsigned count=0,pages=0,occupied=seed%64U;
+		size_t mapped=0,prefix=0;
+		for(unsigned i=0;i<64U;){
+			unsigned n=MIN(1U+(seed*17U+i*7U)%19U,64U-i);
+			sg[count++]=(dma_sg){.addr=0x10000000U+i*2U*PAGE_SIZE,.len=n*PAGE_SIZE};
+			i+=n;
+		}
+		if(arm_lpae_map(&m->table,base+occupied*PAGE_SIZE,alias,PAGE_SIZE,prot))return EIO;
+		m->maps=m->flushes=0;
+		if(iommu_map_sg_device(&m->consumer,base,sg,count,prot,&mapped,NULL)!=EEXIST)return EIO;
+		for(unsigned i=0;i<count&&prefix+sg[i].len<=occupied*PAGE_SIZE;i++)prefix+=sg[i].len;
+		if(mapped!=prefix||m->flushes!=(prefix?1U:0U))return EIO;
+		if(mapped&&iommu_unmap_device(&m->consumer,base,mapped)!=mapped)return EIO;
+		for(unsigned i=0;i<64U;i++)if(iommu_iova_to_phys_device(&m->consumer,base+i*PAGE_SIZE)!=
+			(i==occupied?alias:UINT64_MAX))return EIO;
+		uint64_t fresh=0;
+		if(iommu_find_iova_device(&m->consumer,base,base+129U*PAGE_SIZE-1U,64U*PAGE_SIZE,&fresh)||
+			fresh!=base+(occupied+1U)*PAGE_SIZE)return EIO;
+		if(iommu_map_sg_device(&m->consumer,fresh,sg,count,prot,&mapped,NULL)||mapped!=64U*PAGE_SIZE)
+			return EIO;
+		for(unsigned i=0;i<count;i++)for(size_t off=0;off<sg[i].len;off+=PAGE_SIZE,pages++)
+			if(iommu_iova_to_phys_device(&m->consumer,fresh+pages*PAGE_SIZE+123U)!=sg[i].addr+off+123U)
+				return EIO;
+		if(iommu_unmap_device(&m->consumer,fresh,mapped)!=mapped||
+			iommu_iova_to_phys_device(&m->consumer,base+occupied*PAGE_SIZE)!=alias||
+			iommu_unmap_device(&m->consumer,base+occupied*PAGE_SIZE,PAGE_SIZE)!=PAGE_SIZE)return EIO;
+		/* A provider failure owns only the successful SG prefix. */
+		m->maps=m->flushes=0,m->fail_at=1U+seed%count;
+		prefix=0;
+		for(unsigned i=0;i<m->fail_at-1U;i++)prefix+=sg[i].len;
+		if(iommu_map_sg_device(&m->consumer,base,sg,count,prot,&mapped,NULL)!=EIO||mapped!=prefix||
+			m->flushes!=(prefix?1U:0U))return EIO;
+		m->fail_at=0;
+		if(mapped&&iommu_unmap_device(&m->consumer,base,mapped)!=mapped)return EIO;
+		for(unsigned i=0;i<130U;i++)if(iommu_iova_to_phys_device(&m->consumer,base+i*PAGE_SIZE)!=UINT64_MAX)
+			return EIO;
+	}
+	return 0;
+}
+
+static bool covers(const cache_range*ranges,size_t count,const void*address){
+	uintptr_t at=(uintptr_t)address;
+	for(size_t i=0;i<count;i++)if(at>=(uintptr_t)ranges[i].addr&&at-(uintptr_t)ranges[i].addr<ranges[i].len)
+		return true;
+	return false;
+}
+static void cache_copy(const cache_range*ranges,size_t count,uint8_t*cpu,uint8_t*ram,size_t size,
+	unsigned line,bool invalidate){
+	for(size_t i=0;i<count;i++){
+		size_t begin=(uint8_t*)ranges[i].addr-cpu,end=begin+ranges[i].len;
+		begin=round_down(begin,line),end=MIN(round_up(end,line),size);
+		if(invalidate)memcpy(cpu+begin,ram+begin,end-begin);
+		else memcpy(ram+begin,cpu+begin,end-begin);
+	}
+}
+static int cache_stress(void){
+	const size_t size=336U*48U;
+	uint8_t*cpu=malloc(size),*ram=malloc(size),*expected=malloc(size),*mask=malloc(40U*32U);
+	int error=ENOMEM;
+	if(!cpu||!ram||!expected||!mask)goto out;
+	gfx_bo dst={.cpu=cpu,.size=size,.width=80,.height=48,.stride=336,
+		.format=FORMAT_BGRA8888,.writable=true},source={.cpu=mask,.size=40U*32U,
+		.width=33,.height=32,.stride=40,.format=FORMAT_A8};
+	for(unsigned i=0;i<source.size;i++)mask[i]=(i*13U+i/40U*29U)&255U;
+	for(unsigned seed=0;seed<256U;seed++){
+		gfx2d_op ops[5];
+		gfx2d_binding bindings[5];
+		adreno_gfx_cache_plan plan;
+		for(unsigned i=0;i<size;i++)cpu[i]=expected[i]=(i*37U+seed*19U)&255U,ram[i]=cpu[i]^0x5aU;
+		for(unsigned i=0;i<ARRAY_SIZE(ops);i++){
+			ops[i]=(gfx2d_op){.src=&source,.dst=&dst,.cmd={.op=GFX2D_MASK,
+				.from={i,i,13+i,17+i},.to={(seed*7U+i*11U)%60U,(seed*3U+i*5U)%24U,13+i,17+i},
+				.alpha=113+i*27,.argb=0xff804020,.flags=GFX2D_DST_STRAIGHT}};
+			bindings[i]=(gfx2d_binding){.op=&ops[i]};
+		}
+		if((error=adreno_gfx_cache_plan_build(bindings,ARRAY_SIZE(bindings),&plan)))goto out;
+		bool valid=true;
+		for(unsigned i=0;i<ARRAY_SIZE(ops);i++){
+			const struct gfx2d_rect*r=&ops[i].cmd.to,*s=&ops[i].cmd.from;
+			for(unsigned y=0;y<r->h;y++)for(unsigned x=0;x<r->w*4U;x++){
+				uint8_t*at=cpu+(r->y+y)*dst.stride+r->x*4U+x;
+				if(!covers(plan.clean,plan.cleans,at)||!covers(plan.write,plan.writes,at))valid=false;
+			}
+			for(unsigned y=0;y<s->h;y++)for(unsigned x=0;x<s->w;x++){
+				uint8_t*at=mask+(s->y+y)*source.stride+s->x+x;
+				if(!covers(plan.clean,plan.cleans,at)||covers(plan.write,plan.writes,at))valid=false;
+			}
+		}
+		/* Model dirty guard bytes sharing a line with device writes. */
+		cache_range writes[10],cleans[10];
+		size_t nw=0,nc=0;
+		for(size_t i=0;i<plan.writes;i++)if((uintptr_t)plan.write[i].addr>=(uintptr_t)cpu&&
+			(uintptr_t)plan.write[i].addr-(uintptr_t)cpu<size&&nw<ARRAY_SIZE(writes))writes[nw++]=plan.write[i];
+		for(size_t i=0;i<plan.cleans;i++)if((uintptr_t)plan.clean[i].addr>=(uintptr_t)cpu&&
+			(uintptr_t)plan.clean[i].addr-(uintptr_t)cpu<size&&nc<ARRAY_SIZE(cleans))cleans[nc++]=plan.clean[i];
+		unsigned line=seed&1U?64U:128U;
+		cache_copy(cleans,nc,cpu,ram,size,line,false);
+		for(unsigned i=0;i<ARRAY_SIZE(ops);i++){
+			gfx_bo reference=dst,device_view=dst;
+			reference.cpu=expected,device_view.cpu=ram;
+			gfx2d_op op=ops[i];
+			op.dst=&reference;
+			if((error=gfx2d_cpu_exec(&op)))break;
+			op.dst=&device_view;
+			if((error=gfx2d_cpu_exec(&op)))break;
+		}
+		cache_copy(writes,nw,cpu,ram,size,line,true);
+		adreno_gfx_cache_plan_free(&plan);
+		if(error||!valid||memcmp(cpu,expected,size)){
+			log_error("cache ownership seed %u line %u failed",seed,line);
+			error=EIO;goto out;
+		}
+	}
+	error=0;
+out:
+	free(cpu),free(ram),free(expected),free(mask);
+	return error;
+}
+
+static int adreno_import_selftest(void){
+	/* Driver tombstones retain the tree and callback context. */
+	import_model*m=zalloc(sizeof(*m));
+	int error,cleanup;
+	if(!m)return ENOMEM;
+	error=model_init(m);
+	if(!error){
+		error=mapping_stress(m);
+		if(error)log_error("fragmented import seed %u maps %u flushes %u failed",m->seed,m->maps,m->flushes);
+		cleanup=iommu_detach_device(&m->consumer);
+		if(!error)error=cleanup;
+	}
+	if(m->provider.registered){
+		cleanup=device_unregister(m->provider_dev);
+		if(!error)error=cleanup;
+	}
+	if(m->table.root)arm_lpae_pgtable_destroy(&m->table);
+	if(!error)error=cache_stress();
+	if(!error)log_info("adreno import self test: 512 stress iterations passed, 0 failed");
+	return error;
+}
+REGISTER_DRIVER_SELFTEST(adreno_import,"adreno-import","Adreno import ownership stress",
+	adreno_import_selftest,SELFTEST_DEFAULT);
