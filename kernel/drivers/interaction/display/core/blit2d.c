@@ -169,14 +169,20 @@ void gfx2d_engines_write(ipcbus_writer*writer){
 	ipcbus_write_array_end(writer);
 }
 
+static void gfx2d_ops_get(const gfx2d_op*ops,size_t count);
+static void gfx2d_ops_put(const gfx2d_op*ops,size_t count);
+
 int gfx2d_execute_counted(const gfx2d_op*op,bool*hardware){
 	gfx2d_engine*engines[GFX2D_MAX_ENGINES];
 	size_t count;
 	int r=ENOTSUP;
 	if(hardware)*hardware=false;
-	CHKRET(gfx2d_validate(op));
+	if(!op)return EINVAL;
+	gfx2d_ops_get(op,1);
+	if((r=gfx2d_validate(op)))goto out;
 	/* Legacy DMA paths do not promise overlap-safe copies. */
-	if(gfx_bo_alias(op->src,op->dst))return gfx2d_cpu_exec(op);
+	if(gfx_bo_alias(op->src,op->dst)){r=gfx2d_cpu_exec(op);goto out;}
+	r=ENOTSUP;
 	count=gfx2d_engines_get(engines);
 	for(size_t i=0;i<count;i++){
 		gfx2d_engine*e=engines[i];
@@ -206,7 +212,10 @@ int gfx2d_execute_counted(const gfx2d_op*op,bool*hardware){
 		}
 		blit2d_engine_callback_put(e);
 	}
-	return r==ENOTSUP||r==EBUSY?gfx2d_cpu_exec(op):r;
+	if(r==ENOTSUP||r==EBUSY)r=gfx2d_cpu_exec(op);
+out:
+	gfx2d_ops_put(op,1);
+	return r;
 }
 
 int gfx2d_execute(const gfx2d_op*op){

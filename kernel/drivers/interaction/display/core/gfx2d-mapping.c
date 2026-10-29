@@ -16,12 +16,13 @@ static mutex mapping_lock=mutex_initiator("gfx2d-mapping");
 int gfx2d_map_bo(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
 	gfx_bo_mapping*mapping;
 	int error=0;
+	if(bo->memfd&&write&&!bo->writable)return EACCES;
 	if(!engine->ops->persistent_maps||!bo->memfd)return engine->ops->map(engine,bo,write,out);
 	mutex_lock_uninterruptible(&mapping_lock);
 	for(mapping=bo->mappings;mapping;mapping=mapping->bo_next)
-		if(mapping->engine==engine)goto found;
+		if(mapping->engine==engine&&mapping->write==write)goto found;
 	if(!(mapping=zalloc(sizeof(*mapping)))){error=ENOMEM;goto out;}
-	*mapping=(gfx_bo_mapping){.bo=bo,.engine=engine,.write=bo->writable};
+	*mapping=(gfx_bo_mapping){.bo=bo,.engine=engine,.write=write};
 	error=engine->ops->map(engine,bo,mapping->write,&mapping->private);
 	if(error){free(mapping);goto out;}
 	mapping->bo_next=bo->mappings,bo->mappings=mapping;

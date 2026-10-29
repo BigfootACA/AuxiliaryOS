@@ -24,7 +24,7 @@ struct gfx_bo{
 	uint32_t width,height;
 	size_t stride,size;
 	color_format format;
-	page**pages;
+	page*const*pages;
 	size_t npages;
 	void*cpu;
 	file*memfd;
@@ -32,7 +32,7 @@ struct gfx_bo{
 	shmem_kmapping*mapping;
 	gfx_bo_mapping*mappings;
 	unsigned refs;
-	bool writable,uncached;
+	bool writable,uncached,backing_valid;
 };
 
 struct gfx2d_op{

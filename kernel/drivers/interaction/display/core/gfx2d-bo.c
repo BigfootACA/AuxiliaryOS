@@ -19,6 +19,7 @@ static int gfx_bo_size(uint32_t w,uint32_t h,size_t stride,color_format fmt,size
 
 int gfx_bo_import(const ipcbus_kshm*shm,uint32_t w,uint32_t h,size_t stride,color_format fmt,gfx_bo**out){
 	gfx_bo*bo;
+	page**pages;
 	size_t size;
 	unsigned seals;
 	int r;
@@ -35,12 +36,14 @@ int gfx_bo_import(const ipcbus_kshm*shm,uint32_t w,uint32_t h,size_t stride,colo
 	r=shmem_kmap(shm->file,shm->offset,size,shm->writable,&bo->mapping,&bo->cpu);
 	if(r)goto fail;
 	bo->npages=round_up(shm->offset%PAGE_SIZE+size,PAGE_SIZE)/PAGE_SIZE;
-	if(!(bo->pages=calloc(bo->npages,sizeof(*bo->pages)))){r=ENOMEM;goto fail;}
+	if(!(pages=calloc(bo->npages,sizeof(*pages)))){r=ENOMEM;goto fail;}
+	bo->pages=pages;
 	for(size_t i=0;i<bo->npages;i++){
 		uintn_t addr=round_down((uintn_t)bo->cpu,PAGE_SIZE)+i*PAGE_SIZE;
-		bo->pages[i]=phys_to_page(mm_virt_to_phys(addr));
-		if(!bo->pages[i]){r=EFAULT;goto fail;}
+		pages[i]=phys_to_page(mm_virt_to_phys(addr));
+		if(!pages[i]){r=EFAULT;goto fail;}
 	}
+	bo->backing_valid=true;
 	file_ref(shm->file);
 	bo->memfd=shm->file;
 	*out=bo;
@@ -78,7 +81,7 @@ bool gfx_bo_rect_valid(const gfx_bo*bo,const struct gfx2d_rect*r){
 		bo->stride<bo->width*bytes||bo->stride>GFX2D_MAX_SIZE/bo->height||
 		bo->size<bo->stride*bo->height)return false;
 	if(bo->memfd||bo->mapping||bo->pages||bo->npages){
-		if(!bo->memfd||!bo->mapping||!bo->pages||!bo->npages)return false;
+		if(!bo->memfd||!bo->mapping||!bo->pages||!bo->npages||!bo->backing_valid)return false;
 		offset=(size_t)(bo->offset%PAGE_SIZE);
 		if(bo->size>SIZE_MAX-offset)return false;
 		span=offset+bo->size;
@@ -98,7 +101,7 @@ void gfx_bo_put(gfx_bo*bo){
 	gfx_bo_release_mappings(bo);
 	if(bo->mapping)shmem_kunmap(bo->mapping);
 	if(bo->memfd)file_unref(bo->memfd);
-	free(bo->pages);
+	free((void*)bo->pages);
 	free(bo);
 }
 

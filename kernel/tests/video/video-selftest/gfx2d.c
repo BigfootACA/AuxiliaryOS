@@ -449,6 +449,96 @@ out:
 	gfx_bo_put(src),gfx_bo_put(dst);
 }
 
+typedef struct gfx2d_retire_test{
+	gfx2d_engine*engine;
+	gfx2d_op op;
+}gfx2d_retire_test;
+
+static int gfx2d_retire_execute(void*arg){
+	return gfx2d_execute(&((gfx2d_retire_test*)arg)->op);
+}
+
+static int gfx2d_retire_unregister(void*arg){
+	gfx2d_engine_unregister(((gfx2d_retire_test*)arg)->engine);
+	return 0;
+}
+
+static void gfx2d_test_delayed_retirement(void){
+	gfx2d_test_engine state={.gate=true,.error=EIO};
+	gfx2d_ops ops=gfx2d_test_ops;
+	gfx2d_engine engine={.name="retire-cpu",.ops=&ops,.caps=GFX2D_CAP_ALL,
+		.formats=GFX2D_FORMATS,.private_data=&state};
+	gfx2d_retire_test test={.engine=&engine};
+	gfx_bo*bo=NULL;
+	page*p=NULL;
+	task*executor=NULL,*remover=NULL;
+	int result=0;
+	ops.persistent_maps=true;
+	completion_init(&state.entered,"retire-entered");
+	completion_init(&state.release,"retire-release");
+	int error=gfx_bo_create(8,6,0,FORMAT_ARGB8888,&bo);
+	if(!error)error=gfx2d_engine_register(&engine);
+	if(error){check(false,"create delayed retirement engine and BO");goto out;}
+	test.op=(gfx2d_op){.dst=bo,.cmd={.op=GFX2D_FILL,.to={0,0,8,6}}};
+	p=bo->pages[0];
+	if(page_ref_inc(p)<=0){p=NULL;goto out;}
+	executor=task_create_kernel_ex("gfx2d-retire-exec",gfx2d_retire_execute,&test,TASK_PRIORITY_DEFAULT,false);
+	if(!executor||task_start(executor)){
+		if(executor)task_free(executor);
+		executor=NULL;check(false,"start delayed retirement operation");goto out;
+	}
+	error=wait_for_completion_timeout(&state.entered,2000);
+	check(!error&&!state.unmaps,"a delayed operation holds its persistent mapping");
+	if(error)goto out;
+	remover=task_create_kernel_ex("gfx2d-retire-remove",gfx2d_retire_unregister,&test,TASK_PRIORITY_DEFAULT,false);
+	if(!remover||task_start(remover)){
+		if(remover)task_free(remover);
+		remover=NULL;check(false,"start concurrent engine unregister");goto out;
+	}
+	for(unsigned i=0;i<100&&__atomic_load_n(&engine.registered,__ATOMIC_ACQUIRE);i++)task_msleep(1);
+	gfx_bo_put(bo);bo=NULL;
+	check(!engine.registered&&!state.unmaps&&page_ref_read(p)==3,
+		"final client BO put and engine removal retain pages until the callback drains");
+	complete_all(&state.release);
+	(void)task_join(executor,&result);executor=NULL;
+	(void)task_join(remover,NULL);remover=NULL;
+	check(result==EIO&&state.unmaps==1&&page_ref_read(p)==1&&!engine.mappings,
+		"a delayed error drains callbacks and releases each mapping and BO reference once");
+out:
+	complete_all(&state.release);
+	if(executor)(void)task_join(executor,NULL);
+	if(remover)(void)task_join(remover,NULL);
+	gfx2d_engine_unregister(&engine);
+	gfx_bo_put(bo);
+	if(p&&page_ref_dec(p)==0)free_page(p);
+}
+
+static void gfx2d_test_mapping_access(void){
+	gfx2d_test_engine state={0};
+	gfx2d_ops ops=gfx2d_test_ops;
+	gfx2d_engine engine={.name="mapping-access",.ops=&ops,.caps=GFX2D_CAP_ALL,
+		.formats=GFX2D_FORMATS,.private_data=&state};
+	gfx_bo*bo=NULL,*readonly=NULL;
+	void*read=NULL,*write=NULL;
+	ops.persistent_maps=true;
+	int error=gfx_bo_create(8,6,0,FORMAT_ARGB8888,&bo);
+	if(!error)error=gfx2d_engine_register(&engine);
+	if(!error)error=gfx2d_map_bo(&engine,bo,false,&read);
+	if(!error)error=gfx2d_map_bo(&engine,bo,true,&write);
+	if(!error)error=gfx2d_map_bo(&engine,bo,false,&read);
+	check(!error&&state.maps==2&&state.reads==1&&state.writes==1,
+		"persistent BO mappings preserve read and write access separately");
+	if(!error){
+		ipcbus_kshm shm={.file=bo->memfd,.size=bo->size};
+		error=gfx_bo_import(&shm,bo->width,bo->height,bo->stride,bo->format,&readonly);
+		check(!error&&gfx2d_map_bo(&engine,readonly,true,&write)==EACCES,
+			"a read-only BO import cannot acquire a device write mapping");
+	}
+	gfx2d_engine_unregister(&engine);
+	check(!error&&state.unmaps==2,"engine teardown releases both access mappings once");
+	gfx_bo_put(readonly),gfx_bo_put(bo);
+}
+
 void test_gfx2d(void){
 	gfx_bo*src=NULL,*dst=NULL;
 	gfx2d_queue*q=NULL;
@@ -483,6 +573,8 @@ void test_gfx2d(void){
 	gfx2d_test_batch(src,dst);
 	gfx2d_test_compositor();
 	gfx2d_test_persistent_maps();
+	gfx2d_test_delayed_retirement();
+	gfx2d_test_mapping_access();
 out:
 	gfx2d_queue_destroy(q);
 	gfx_bo_put(src);
