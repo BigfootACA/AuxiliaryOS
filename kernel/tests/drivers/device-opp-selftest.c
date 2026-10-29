@@ -10,6 +10,7 @@
 #include <kernel/power/power_domain.h>
 #include <kernel/soc/clock.h>
 #include <kernel/tests/selftest.h>
+#include "../../drivers/power/opp/opp-private.h"
 
 struct opp_test_event {
 	unsigned int kind;
@@ -371,6 +372,29 @@ static bool reject_property(struct opp_fixture *test, const char *path,
 	return r == error;
 }
 
+static int parse_bandwidth(struct opp_fixture *test, const fdt32_t *peak,
+			   int peak_length, const fdt32_t *avg, int avg_length)
+{
+	fdt copy = malloc(8192);
+	device dev = {0};
+	struct device_opp opp = {0};
+	int r = ENOMEM;
+
+	if (copy && !fdt_open_into(test->tree, copy, 8192) &&
+	    (!peak || !property(copy, "/opps/opp-100", "opp-peak-kBps", peak,
+				peak_length)) &&
+	    (!avg || !property(copy, "/opps/opp-100", "opp-avg-kBps", avg,
+			       avg_length))) {
+		dev.of = (of_node) {
+			.fdt = &copy, .node = fdt_path_offset(copy, "/consumer-a"),
+		};
+		r = device_opp_parse(&dev, &opp);
+	}
+	free(opp.entries);
+	free(copy);
+	return r;
+}
+
 static int fixture_release(struct opp_fixture *test)
 {
 	int r;
@@ -434,6 +458,7 @@ static int device_opp_selftest(void)
 	fdt64_t invalid_rate = cpu_to_fdt64(UINT64_MAX);
 	fdt32_t zero = 0, level = cpu_to_fdt32(64);
 	fdt32_t refs[] = { cpu_to_fdt32(10), cpu_to_fdt32(10) };
+	fdt32_t votes[] = { cpu_to_fdt32(0x27100), cpu_to_fdt32(0x186a0) };
 	unsigned int passed = 0, failed = 0;
 	int r = EIO, cleanup;
 
@@ -476,9 +501,14 @@ static int device_opp_selftest(void)
 	check(reject_property(test, "/opps/opp-100", "opp-supported-hw", &level,
 			      sizeof(level), ENOTSUP),
 	      "reject hardware filtering without a selected hardware mask");
-	check(reject_property(test, "/opps/opp-100", "opp-peak-kBps", &level,
-			      sizeof(level), ENOTSUP),
-	      "reject bandwidth dependencies without interconnect vote ownership");
+	check(!parse_bandwidth(test, votes, sizeof(votes), votes, sizeof(votes)),
+	      "accept downstream interconnect bandwidth votes");
+	check(parse_bandwidth(test, votes, sizeof(votes), votes, sizeof(*votes)) == EINVAL,
+	      "reject mismatched peak and average path counts");
+	check(parse_bandwidth(test, votes, sizeof(votes) - 1, NULL, 0) == EINVAL,
+	      "reject truncated interconnect bandwidth votes");
+	check(parse_bandwidth(test, NULL, 0, votes, sizeof(votes)) == 0,
+	      "accept average bandwidth without a peak vote");
 	check(reject_property(test, "/required-a/opp-100", "opp-level", &zero,
 			      sizeof(zero), EINVAL),
 	      "reject zero required performance levels");

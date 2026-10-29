@@ -90,19 +90,36 @@ static int required_level(device *dev, of_node *node, unsigned int index,
 	return 0;
 }
 
+/* Per-path interconnect votes: the consumer owns the paths and the votes. */
+static int entry_bandwidth(fdt tree, int node, const char *name, int *paths)
+{
+	const fdt32_t *value;
+	int length;
+
+	*paths = 0;
+	value = fdt_getprop(tree, node, name, &length);
+	if (!value)
+		return length == -FDT_ERR_NOTFOUND ? 0 : EINVAL;
+	if (length <= 0 || length % sizeof(*value))
+		return EINVAL;
+	*paths = length / sizeof(*value);
+	return 0;
+}
+
 static int parse_entry(device *dev, struct device_opp *opp, int node,
 		       struct device_opp_entry *entry, bool first,
 		       int *required_tables)
 {
 	static const char *const allowed[] = {
 		"opp-hz", "required-opps", "clock-latency-ns",
+		"opp-peak-kBps", "opp-avg-kBps",
 		"phandle", "linux,phandle", "status",
 	};
 	fdt tree = of_node_get_fdt(&dev->of);
 	of_node from = { .fdt = dev->of.fdt, .node = node };
 	const fdt64_t *hz;
 	const void *value;
-	int length, r;
+	int length, peak_paths, avg_paths, r;
 	unsigned int domains;
 
 	r = properties(tree, node, allowed, ARRAY_SIZE(allowed));
@@ -125,6 +142,14 @@ static int parse_entry(device *dev, struct device_opp *opp, int node,
 	if (!value && length != -FDT_ERR_NOTFOUND)
 		return EINVAL;
 	if (value && (length <= 0 || length % sizeof(fdt32_t)))
+		return EINVAL;
+	r = entry_bandwidth(tree, node, "opp-peak-kBps", &peak_paths);
+	if (r)
+		return r;
+	r = entry_bandwidth(tree, node, "opp-avg-kBps", &avg_paths);
+	if (r)
+		return r;
+	if (peak_paths && avg_paths && peak_paths != avg_paths)
 		return EINVAL;
 	domains = value ? (unsigned int)length / sizeof(fdt32_t) : 0;
 	if (domains > DEVICE_OPP_MAX_DOMAINS)
