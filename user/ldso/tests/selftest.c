@@ -712,7 +712,7 @@ static void test_bare_argv0(void){
 	pid_t pid=fork();
 	int status=0;
 	if(pid==0){
-		char*args[]={"reboot","--dlopen-child",NULL};
+		char*args[]={"dlopen-selftest","--dlopen-child",NULL};
 		char*env[]={"PATH=/bin:/usr/bin",NULL};
 		execve("/usr/bin/dlopen-selftest",args,env);
 		_exit(127);
