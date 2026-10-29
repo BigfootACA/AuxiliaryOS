@@ -422,6 +422,7 @@ extern int qcom_sdhci_get_icc_votes(device *dev,uint64_t rate,uint32_t *avg,uint
 extern int qcom_sdhci_get_reset(qcom_sdhci *sdhci);
 extern void qcom_sdhci_detect_regulator_caps(qcom_sdhci *sdhci);
 extern void qcom_sdhci_release(qcom_sdhci *sdhci);
+extern int qcom_sdhci_handoff_stop(device *dev);
 extern bool qcom_sdhci_handle_power_irq(qcom_sdhci *sdhci);
 extern void qcom_sdhci_update_pad_voltage(qcom_sdhci *sdhci,uint32_t io_level);
 extern void qcom_sdhci_timing_init(qcom_sdhci *sdhci);

@@ -373,8 +373,36 @@ static int qcom_sdhci_work_selftest(void){
 			      !cqe->cqe_initialized&&
 			      !(cqe->host.caps&MMC_CAP_MMC_CMDQ),
 			      "teardown frees the queue once DMA is idle");
+			check(!qcom_sdhci_cqe_init(cqe)&&cqe->cqe_initialized,
+			      "CQE can be rebuilt after a clean release");
+			check(!qcom_sdhci_cqe_release(cqe),
+			      "a rebuilt CQE queue releases cleanly");
 		}else check(false,"allocate the CQE test blocks");
 		free(cqeregs),free(cqe);
+	}
+	{
+		device *handoff_dev=zalloc(sizeof(*handoff_dev));
+		mmc_request blocked={0};
+		if(handoff_dev){
+			handoff_dev->data=sdhci;
+			check(sdhci->request==NULL,
+			      "the controller is idle before the handoff checks");
+			sdhci->request=&blocked;
+			check(qcom_sdhci_handoff_stop(handoff_dev)==EBUSY,
+			      "handoff refuses an in-flight non-CQE request");
+			sdhci->request=NULL;
+			sdhci->cqe_initialized=true;
+			sdhci->cqe.qcnt=1;
+			check(qcom_sdhci_handoff_stop(handoff_dev)==EBUSY,
+			      "handoff refuses an outstanding CQE transfer");
+			sdhci->cqe.qcnt=0;
+			sdhci->cqe.enabled=true;
+			sdhci->cqe.halted=false;
+			check(qcom_sdhci_handoff_stop(handoff_dev)==EBUSY,
+			      "handoff refuses a CQE engine that has not halted");
+			sdhci->cqe_initialized=false;
+			free(handoff_dev);
+		}else check(false,"allocate the SDCC handoff device");
 	}
 	destroy_workqueue(sdhci->request_wq);
 	mm_mem_free(buffer);

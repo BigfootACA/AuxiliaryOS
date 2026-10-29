@@ -139,7 +139,7 @@ int qcom_ufs_start(qcom_ufs*q){
 }
 
 /* Like ufshcd_hba_stop; in-flight work cannot finish with tasks frozen. */
-static int qcom_ufs_handoff_stop(device*dev){
+int qcom_ufs_handoff_stop(device*dev){
 	qcom_ufs*q=dev->data;
 	if(unlikely(!q))return EINVAL;
 	if(!q->mmio_active)return 0;

@@ -265,6 +265,11 @@ static void mcq_test_execution(mcq_test*t){
 	scsi_host*host=zalloc(sizeof(*host));
 	scsi_device*device=zalloc(sizeof(*device));
 	scsi_command*command=zalloc(sizeof(*command));
+	size_t sq_bytes=QCOM_UFS_MCQ_DEPTH*sizeof(qcom_ufs_utrd);
+	size_t cq_bytes=QCOM_UFS_MCQ_DEPTH*sizeof(qcom_ufs_cqe);
+	size_t dma_size=QCOM_UFS_DESC_SIZE+sq_bytes+cq_bytes+64U;
+	dma_addr_t dma_base=0;
+	uint8_t*dma_mem=NULL;
 	uint64_t descriptor;
 	unsigned depth,i;
 	bool wrapped=true;
@@ -275,20 +280,29 @@ static void mcq_test_execution(mcq_test*t){
 		goto out;
 	}
 	mcq_test_in_register_windows(t);
+	dma_mem=dma_alloc_coherent(NULL,dma_size,&dma_base);
+	if(!dma_mem){
+		mcq_check(t,false,"allocate MCQ coherent test memory");
+		goto out;
+	}
+	t->q.descriptors=dma_mem;
+	t->q.descriptors_dma=dma_base;
+	t->q.mcq_sq=(qcom_ufs_utrd*)(dma_mem+QCOM_UFS_DESC_SIZE);
+	t->q.mcq_sq_dma=dma_base+QCOM_UFS_DESC_SIZE;
+	t->q.mcq_cq=(qcom_ufs_cqe*)(dma_mem+QCOM_UFS_DESC_SIZE+sq_bytes);
+	t->q.mcq_cq_dma=dma_base+QCOM_UFS_DESC_SIZE+sq_bytes;
+	t->q.bounce=dma_mem+QCOM_UFS_DESC_SIZE+sq_bytes+cq_bytes;
+	t->q.bounce_dma=t->q.mcq_cq_dma+cq_bytes;
 	if(qcom_ufs_setup_mcq(&t->q)){
 		mcq_check(t,false,"prepare MCQ queues for ring execution");
 		qcom_ufs_release_mcq(&t->q);
 		goto out;
 	}
 	depth=t->q.mcq_depth;
-	t->q.descriptors=t->descriptors;
-	t->q.descriptors_dma=0x402000U;
-	t->q.utrd=(qcom_ufs_utrd*)t->descriptors;
-	t->q.request=t->descriptors+QCOM_UFS_UCD_OFFSET;
+	t->q.utrd=(qcom_ufs_utrd*)t->q.descriptors;
+	t->q.request=t->q.descriptors+QCOM_UFS_UCD_OFFSET;
 	t->q.response=t->q.request+QCOM_UFS_RESPONSE_OFFSET;
 	t->q.prd=(qcom_ufs_prd*)(t->q.request+QCOM_UFS_PRDT_OFFSET);
-	t->q.bounce=t->bounce;
-	t->q.bounce_dma=0x403000U;
 	t->q.online=true;
 	host->hostdata=&t->q,host->max_lun=32;
 	device->host=host;
@@ -329,13 +343,51 @@ static void mcq_test_execution(mcq_test*t){
 		  qcom_ufs_mcq_read(&t->q,QCOM_UFS_MCQ_CONFIG,
 				    UFS_MCQ_REG_CQATTR)==0U,
 		  "quiesce stops MCQ DMA and drops the outstanding completion");
+	mcq_check(t,!qcom_ufs_setup_lists(&t->q)&&t->q.mcq_enabled&&
+		  t->q.mcq_depth==depth,
+		  "MCQ queues are rebuilt after quiesce");
+	mcq_check(t,!qcom_ufs_quiesce(&t->q)&&!t->q.mcq_enabled,
+		  "a rebuilt MCQ queue can be stopped again");
 	t->q.mmio_active=false;
 	t->q.online=false;
 	qcom_ufs_release_mcq(&t->q);
 out:
+	if(dma_mem)dma_free_coherent(NULL,dma_size,dma_mem,dma_base);
 	free(command);
 	free(device);
 	free(host);
+}
+
+static void mcq_test_handoff(mcq_test*t){
+	device*dev=zalloc(sizeof(*dev));
+	if(!dev){
+		mcq_check(t,false,"allocate the UFS handoff device");
+		return;
+	}
+	dev->data=&t->q;
+	mcq_test_reset(t,UFS_CAP_MCQ);
+	qcom_ufs_write(&t->q,UFS_REG_CAPABILITIES,UFS_CAP_LEGACY_REMOVED);
+	qcom_ufs_write(&t->q,UFS_REG_CONTROLLER_ENABLE,0);
+	t->q.mmio_active=true;
+	t->q.mcq_inflight=true;
+	mcq_check(t,qcom_ufs_handoff_stop(dev)==EBUSY,
+		  "handoff refuses an outstanding MCQ completion");
+	t->q.mcq_inflight=false;
+	mcq_check(t,qcom_ufs_handoff_stop(dev)==0,
+		  "handoff stops an idle MCQ controller");
+	qcom_ufs_write(&t->q,UFS_REG_UTMRL_DOORBELL,BIT(0));
+	mcq_check(t,qcom_ufs_handoff_stop(dev)==EBUSY,
+		  "handoff refuses a pending management doorbell");
+	qcom_ufs_write(&t->q,UFS_REG_UTMRL_DOORBELL,0);
+	qcom_ufs_write(&t->q,UFS_REG_CAPABILITIES,0);
+	qcom_ufs_write(&t->q,UFS_REG_UTRL_DOORBELL,BIT(0));
+	mcq_check(t,qcom_ufs_handoff_stop(dev)==EBUSY,
+		  "handoff refuses a pending legacy doorbell");
+	qcom_ufs_write(&t->q,UFS_REG_UTRL_DOORBELL,0);
+	mcq_check(t,qcom_ufs_handoff_stop(dev)==0,
+		  "handoff accepts a drained legacy controller");
+	t->q.mmio_active=false;
+	free(dev);
 }
 
 static int mcq_selftest(void){
@@ -347,6 +399,7 @@ static int mcq_selftest(void){
 	mcq_test_named_windows(t);
 	mcq_test_execution(t);
 	mcq_test_legacy(t);
+	mcq_test_handoff(t);
 	log_info("=== Qualcomm UFS MCQ self test: %u passed, %u failed ===",
 		 t->passed,t->failed);
 	failed=t->failed;

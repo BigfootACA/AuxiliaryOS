@@ -493,6 +493,7 @@ extern int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd);
 extern int qcom_ufs_parse_report_luns(const uint8_t*data,size_t received,unsigned max_lun,uint32_t*lun_mask);
 extern int qcom_ufs_report_luns(qcom_ufs*q,uint32_t*lun_mask);
 extern int qcom_ufs_quiesce(qcom_ufs*q);
+extern int qcom_ufs_handoff_stop(device*dev);
 extern int qcom_ufs_hw_init(qcom_ufs*q);
 extern int qcom_ufs_start(qcom_ufs*q);
 extern int qcom_ufs_release(qcom_ufs*q);

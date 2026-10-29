@@ -135,7 +135,7 @@ int qcom_sdhci_map_resources(device *dev,qcom_sdhci *sdhci)
 }
 
 /* Stops ADMA with the CMD and DATA line resets; a pending request is unsafe. */
-static int qcom_handoff_stop(device *dev)
+int qcom_sdhci_handoff_stop(device *dev)
 {
 	qcom_sdhci *sdhci=dev->data;
 	const uint8_t mask=SDHCI_RESET_CMD|SDHCI_RESET_DATA;
@@ -284,7 +284,7 @@ static int qcom_probe(device *dev)
 	if((r=mmc_add_host(&sdhci->host)))goto fail;
 	irq_enable(sdhci->pwr_irq);
 	irq_enable(sdhci->hc_irq);
-	if((r=device_dma_handoff_register(&sdhci->handoff,dev,qcom_handoff_stop))){
+	if((r=device_dma_handoff_register(&sdhci->handoff,dev,qcom_sdhci_handoff_stop))){
 		int cleanup=qcom_remove(dev);
 		if(cleanup){
 			dev->remove_pending=true;

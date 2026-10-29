@@ -444,6 +444,29 @@ static int ufs_qcom_protocol_selftest(void){
 		      !qcom_ufs_dev_init_retry(1,EIO),
 		      "device init retries transport errors but not timeouts");
 	}
+	{
+		clk_hw lifecycle_hw={.name="ufs-lifecycle-clock"};
+		clk lifecycle_clk={.hw=&lifecycle_hw};
+		memzero(&q,sizeof(q));
+		q.clocks[0]=&lifecycle_clk,q.clock_count=1;
+		q.enabled_clock_mask=BIT(0);
+		check(!clk_prepare_enable(&lifecycle_clk)&&
+		      lifecycle_hw.enable_count==1&&lifecycle_hw.prepare_count==1,
+		      "prepare an enabled UFS core clock");
+		qcom_ufs_disable_clocks(&q);
+		check(!lifecycle_hw.enable_count&&!lifecycle_hw.prepare_count&&
+		      !q.enabled_clock_mask,
+		      "release balances a prepared UFS core clock");
+		q.lane_clocks[0]=1;
+		check(!qcom_ufs_enable_lane_clocks(&q)&&
+		      lifecycle_hw.enable_count==1&&
+		      (q.enabled_clock_mask&BIT(0)),
+		      "re-enable the UFS lane clock after quiesce");
+		qcom_ufs_disable_clocks(&q);
+		check(!lifecycle_hw.enable_count&&!lifecycle_hw.prepare_count&&
+		      !q.enabled_clock_mask,
+		      "disable and re-enable leave the clock reference balanced");
+	}
 	result=failed?EIO:0;
 	log_info("=== Qualcomm UFS protocol self test: %u passed, %u failed ===",passed,failed);
 	#undef check

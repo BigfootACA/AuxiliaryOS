@@ -469,6 +469,9 @@ static void test_power(sdhci_binding_test *test)
 	      !regulator_enable(vmmc)&&vmmc_on&&
 	      !regulator_enable(vqmmc)&&vqmmc_on,
 	      "vdd and vdd-io aliases supply vmmc and vqmmc");
+	check(test,!regulator_disable(vqmmc)&&!vqmmc_on&&
+	      !regulator_disable(vmmc)&&!vmmc_on,
+	      "both rail aliases disable without leaking an enabled vote");
 	if(vmmc)regulator_put(vmmc);
 	if(vqmmc)regulator_put(vqmmc);
 	free(dev);
