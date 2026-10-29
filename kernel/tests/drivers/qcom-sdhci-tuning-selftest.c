@@ -237,6 +237,32 @@ static void tuning_test_dll_timeout(void)
 	tuning_test_free(test);
 }
 
+static void tuning_test_clock_multiplier(void)
+{
+	tuning_test *test = tuning_test_alloc(false);
+
+	if (!test) {
+		check(false, "allocate clock multiplier test");
+		return;
+	}
+	test->sdhci->host.timing = MMC_TIMING_MMC_HS400;
+	check(qcom_sdhci_clock_multiplier(test->sdhci, 100000000) == 1,
+	      "HS400 without active tuning keeps a 100 MHz core clock");
+	check(qcom_sdhci_clock_multiplier(test->sdhci, 200000000) == 2,
+	      "HS400 at the HS200 rate doubles the core clock");
+	test->sdhci->tuning_done = true;
+	check(qcom_sdhci_clock_multiplier(test->sdhci, 100000000) == 2,
+	      "HS400 tuning doubles the core clock below the HS200 rate");
+	test->sdhci->tuning_done = false;
+	test->sdhci->host.timing = MMC_TIMING_UHS_DDR50;
+	check(qcom_sdhci_clock_multiplier(test->sdhci, 50000000) == 2,
+	      "DDR50 always doubles the core clock");
+	test->sdhci->host.timing = MMC_TIMING_UHS_SDR104;
+	check(qcom_sdhci_clock_multiplier(test->sdhci, 200000000) == 1,
+	      "SDR104 does not double the core clock");
+	tuning_test_free(test);
+}
+
 static void tuning_test_legacy_timing(void)
 {
 	tuning_test *test=tuning_test_alloc(false);
@@ -396,6 +422,7 @@ static int mmc_tuning_selftest(void)
 	passed=failed=0;
 	tuning_test_phase_selection();
 	tuning_test_capabilities();
+	tuning_test_clock_multiplier();
 	tuning_test_dll_timeout();
 	tuning_test_legacy_timing();
 	tuning_test_send_errors();

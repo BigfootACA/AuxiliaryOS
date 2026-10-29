@@ -283,11 +283,14 @@ static int qcom_set_clock_rate(qcom_sdhci *sdhci,uint64_t rate,uint64_t *actual)
 	return 0;
 }
 
-static unsigned qcom_sdhci_clock_multiplier(const qcom_sdhci *sdhci)
+unsigned int qcom_sdhci_clock_multiplier(const qcom_sdhci *sdhci,
+					 unsigned int clock)
 {
+	/* Linux doubles HS400 only at the HS200 rate or during tuning. */
 	if (sdhci->host.timing == MMC_TIMING_UHS_DDR50 ||
 	    sdhci->host.timing == MMC_TIMING_MMC_DDR52 ||
-	    sdhci->host.timing == MMC_TIMING_MMC_HS400)
+	    (sdhci->host.timing == MMC_TIMING_MMC_HS400 &&
+	     (clock == 200000000U || sdhci->tuning_done)))
 		return 2;
 	return 1;
 }
@@ -295,7 +298,7 @@ static unsigned qcom_sdhci_clock_multiplier(const qcom_sdhci *sdhci)
 static int qcom_set_clock(qcom_sdhci *sdhci,unsigned clock)
 {
 	uint64_t actual,rate;
-	unsigned mult=qcom_sdhci_clock_multiplier(sdhci);
+	unsigned int mult = qcom_sdhci_clock_multiplier(sdhci, clock);
 	int r;
 	qcom_write16(sdhci,SDHCI_CLOCK_CONTROL,0);
 	if(!clock){

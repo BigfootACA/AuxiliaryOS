@@ -430,6 +430,8 @@ extern void qcom_sdhci_timing_init(qcom_sdhci *sdhci);
 extern int qcom_sdhci_set_timing(mmc_host *host,mmc_timing timing);
 extern int qcom_sdhci_execute_tuning(mmc_host *host,uint32_t opcode);
 extern bool qcom_sdhci_tuning_needed(qcom_sdhci *sdhci);
+extern unsigned int qcom_sdhci_clock_multiplier(const qcom_sdhci *sdhci,
+						unsigned int clock);
 extern int qcom_sdhci_dll_init(qcom_sdhci *sdhci);
 extern int qcom_sdhci_set_dll_phase(qcom_sdhci *sdhci,unsigned phase);
 extern int qcom_sdhci_hs400_calibrate(qcom_sdhci *sdhci);
