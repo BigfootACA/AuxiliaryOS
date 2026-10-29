@@ -324,9 +324,17 @@ static uint32_t l2_read(void*context,uint32_t offset){
 
 static void test_port_registers(dwc3_qcom_multiport_test*test){
 	static const qcom_dwc3_mmio_ops ops={.read=l2_read};
-	static const uint32_t offsets[QCOM_DWC3_MAX_PORTS]={0x58,0x1dc,0x228,0x238};
+	const qcom_dwc3_power_events*events;
 	qcom_dwc3_binding binding={0};
 	bool in_l2,out_l2;
+	events=qcom_dwc3_power_events_get(QCOM_DWC3_LAYOUT_LEGACY);
+	check(test,events&&events->count==QCOM_DWC3_MAX_PORTS&&
+		qcom_dwc3_power_events_get(QCOM_DWC3_LAYOUT_VENDOR)&&
+		qcom_dwc3_power_events_get(QCOM_DWC3_LAYOUT_FLAT)&&
+		!qcom_dwc3_power_events_get(QCOM_DWC3_LAYOUT_NONE),
+		"register the power-event offsets as per-variant initdata");
+	if(!events)return;
+	binding.layout=QCOM_DWC3_LAYOUT_LEGACY;
 	binding.qscratch=(qcom_dwc3_window){
 		.base=(uint8_t*)test->l2,.length=sizeof(test->l2),
 	};
@@ -334,7 +342,7 @@ static void test_port_registers(dwc3_qcom_multiport_test*test){
 	binding.mmio_context=test;
 	for(unsigned i=0;i<QCOM_DWC3_MAX_PORTS;i++){
 		bool in=i&1U,out=!(i&2U);
-		test->l2[offsets[i]/4U]=
+		test->l2[events->offsets[i]/4U]=
 			(in?QCOM_DWC3_PWR_EVENT_L2_IN:0)|
 			(out?QCOM_DWC3_PWR_EVENT_L2_OUT:0);
 		check(test,!dwc3_qcom_port_l2_status(&binding,i,&in_l2,&out_l2)&&

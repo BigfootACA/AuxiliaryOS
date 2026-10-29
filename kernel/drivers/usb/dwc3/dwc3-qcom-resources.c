@@ -19,6 +19,7 @@
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/initdata.h>
 #include<platform.h>
 #include"dwc3-qcom.h"
 
@@ -184,6 +185,13 @@ static void qcom_dwc3_ports_clear(qcom_dwc3_binding*binding){
 	binding->usb2_count=0;
 	binding->usb3_count=0;
 	binding->multiport=false;
+}
+
+const qcom_dwc3_power_events*qcom_dwc3_power_events_get(qcom_dwc3_layout layout){
+	FOREACH_INITDATA(INITDATA_QCOM_DWC3_POWER_EVENTS,item)
+		if(((const qcom_dwc3_power_events*)item.data->value)->layout==layout)
+			return item.data->value;
+	return NULL;
 }
 
 static int qcom_dwc3_parse_phys(fdt tree,int node,qcom_dwc3_binding*binding){

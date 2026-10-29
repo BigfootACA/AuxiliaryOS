@@ -85,7 +85,16 @@ typedef struct qcom_dwc3_interconnect{
 	icc_path*apps;
 }qcom_dwc3_interconnect;
 
+typedef struct qcom_dwc3_power_events{
+	qcom_dwc3_layout layout;
+	unsigned count;
+	uint32_t offsets[QCOM_DWC3_MAX_PORTS];
+}qcom_dwc3_power_events;
+
 extern int qcom_dwc3_node_classify(fdt tree,int node,qcom_dwc3_node_kind*kind);
+extern const qcom_dwc3_power_events*qcom_dwc3_power_events_get(
+	qcom_dwc3_layout layout
+);
 extern int qcom_dwc3_binding_parse(device*dev,qcom_dwc3_binding*binding);
 extern int qcom_dwc3_ports_parse(
 	fdt tree,int node,int phy_node,qcom_dwc3_binding*binding

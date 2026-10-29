@@ -9,20 +9,19 @@ const char*const dwc3_phy_names[DWC3_PHY_NAME_COUNT]={
 	"usb2-9","usb2-10","usb2-11","usb2-12","usb2-13","usb2-14",
 };
 
-static const uint32_t dwc3_qcom_pwr_event_offset[QCOM_DWC3_MAX_PORTS]={
-	0x58U,0x1dcU,0x228U,0x238U,
-};
-
 #define XHCI_PORT_PLS(value)       (((value)>>5)&0xfU)
 #define XHCI_PLS_U3                3U
 
 int dwc3_qcom_port_l2_status(
 	qcom_dwc3_binding*binding,unsigned port,bool*in_l2,bool*out_l2
 ){
+	const qcom_dwc3_power_events*events;
 	uint32_t offset,value;
-	if(unlikely(!binding||!in_l2||!out_l2||port>=QCOM_DWC3_MAX_PORTS))RET(EINVAL);
+	if(unlikely(!binding||!in_l2||!out_l2))RET(EINVAL);
 	if(unlikely(!binding->qscratch.base))return ENODEV;
-	offset=dwc3_qcom_pwr_event_offset[port];
+	events=qcom_dwc3_power_events_get(binding->layout);
+	if(unlikely(!events||port>=events->count))RET(EINVAL);
+	offset=events->offsets[port];
 	if(offset>binding->qscratch.length||binding->qscratch.length-offset<4U)RET(ERANGE);
 	if(binding->mmio&&binding->mmio->read)
 		value=binding->mmio->read(binding->mmio_context,offset);
