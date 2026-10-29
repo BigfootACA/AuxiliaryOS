@@ -20,8 +20,14 @@
 #define PATH "/kernel/test/ipcbus"
 #define FRAGMENT_PATH "/kernel/test/ipcbus-fragmented"
 #define FRAGMENT_ENTRIES 65537U
+#define MISSING "/kernel/test/ipcbus-missing"
 
 static unsigned passed,failed;
+
+static int prepare_missing(void){
+	return ENOTSUP;
+}
+REGISTER_IPCBUS_NAMESPACE_OPTIONAL(ipcbus_missing,MISSING,prepare_missing);
 // values sent by this test are written here, on the heap
 static ipcbus_writer tw;
 
@@ -624,6 +630,41 @@ static size_t free_slots(void){
  * them back, each exactly once. The user path needs a caller's table and
  * address space, which the test lends the kernel task for the duration.
  */
+/*
+ * A service the platform may not have is optional: preparing a prefix above
+ * it leaves it out, and only asking for it says why it is missing. The root
+ * and /kernel must never fail because a feature is absent.
+ */
+static void test_optional_namespace(void){
+	ipcbus_writer w;
+	const void*data=NULL;
+	size_t len=0;
+	bool named=false;
+	check(!ipcbus_namespace_prepare("/kernel/test"),
+		"preparing the parent of an absent optional service succeeds");
+	check(ipcbus_namespace_prepare(MISSING)==ENOTSUP,
+		"asking for the absent optional service itself reports why");
+	check(!ipcbus_namespace_prepare("/kernel"),
+		"/kernel prepares although /kernel/virt may be absent");
+	check(!ipcbus_namespace_prepare("/"),
+		"the root namespace prepares although /kernel/virt may be absent");
+	ipcbus_writer_init(&w,NULL,0);
+	check(!ipcbus_namespace_list("/kernel",&w)&&
+		!ipcbus_writer_finish(&w,&data,&len),
+		"listing a parent of an absent optional service succeeds");
+	if(len){
+		ipcbus_view root=ipcbus_view_root(data,len,NULL);
+		for(size_t i=0;i<ipcbus_view_count(root);i++){
+			ipcbus_view item=ipcbus_view_at(root,i);
+			const char*service=ipcbus_view_string(
+				ipcbus_view_get(item,"service"),NULL);
+			if(service&&!strcmp(service,MISSING))named=true;
+		}
+	}
+	check(!named,"an absent optional service is not an unavailability entry");
+	ipcbus_writer_fini(&w);
+}
+
 static void test_reply_stage(void){
 	file*fo=NULL;
 	file*files[1];
@@ -1581,6 +1622,7 @@ static int ipcbus_selftest(void){
 	test_kwatch();
 	test_kcall_files();
 	test_kfiles_out();
+	test_optional_namespace();
 	test_reply_stage();
 	test_property();
 	test_orphans_many();

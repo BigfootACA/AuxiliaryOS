@@ -1270,7 +1270,7 @@ fail:
 	return r;
 }
 
-REGISTER_IPCBUS_NAMESPACE(virt,"/kernel/virt",virt_bus_prepare);
+REGISTER_IPCBUS_NAMESPACE_OPTIONAL(virt,"/kernel/virt",virt_bus_prepare);
 
 /* The CPU objects answer their own methods with the same conventions. */
 void virt_bus_vm_event(virt_bus_vm*vm,const char*kind,int err,const char*device){

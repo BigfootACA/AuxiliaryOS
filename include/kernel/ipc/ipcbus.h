@@ -33,6 +33,9 @@ typedef struct ipcbus_namespace{
 	/* Snapshot progress without waiting for prepare. */
 	void(*status)(ipcbus_writer*w);
 	int last_error;
+	/* A service whose absence is not an error: preparing one of its
+	 * ancestors leaves it out instead of failing the whole prefix. */
+	bool optional;
 	struct ipcbus_namespace*next;
 }ipcbus_namespace;
 
@@ -42,6 +45,16 @@ typedef struct ipcbus_namespace{
 	INITDATA(ipcbus_namespace_##_name,INITDATA_IPCBUS_NAMESPACE,&ipcbus_namespace_##_name)
 #define REGISTER_IPCBUS_NAMESPACE(_name,_prefix,_prepare) \
 	REGISTER_IPCBUS_NAMESPACE_STATUS(_name,_prefix,_prepare,NULL)
+/*
+ * A namespace for a feature the platform may not have, such as hardware
+ * virtualisation: preparing "/" or "/kernel" omits it, and only a request
+ * for this prefix itself reports why it is missing.
+ */
+#define REGISTER_IPCBUS_NAMESPACE_OPTIONAL(_name,_prefix,_prepare) \
+	static ipcbus_namespace ipcbus_namespace_##_name={ \
+		.prefix=(_prefix),.prepare=(_prepare),.optional=true}; \
+	INITDATA(ipcbus_namespace_##_name,INITDATA_IPCBUS_NAMESPACE, \
+		&ipcbus_namespace_##_name)
 
 struct file;
 extern bool ipcbus_file_is_bus(struct file*fo);
