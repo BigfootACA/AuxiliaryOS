@@ -23,6 +23,7 @@
 #include<kernel/mm/page.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/cache.h>
 
 typedef struct shmem_object{
 	/* Taken inside a VMA lock on the fault path, so nothing below may sleep. */
@@ -30,14 +31,16 @@ typedef struct shmem_object{
 	size_t size;
 	page**pages;
 	size_t page_slots;
+	void*uncached;
 	// SHMEM_SEAL_*, under lock, only ever added to
 	unsigned seals;
 }shmem_object;
 
 static const file_operations shmem_file_ops;
+static const file_operations shmem_uncached_ops;
 
 static shmem_object*shmem_file_object(const file*fo){
-	if(unlikely(!fo||fo->ops!=&shmem_file_ops))return NULL;
+	if(unlikely(!fo||(fo->ops!=&shmem_file_ops&&fo->ops!=&shmem_uncached_ops)))return NULL;
 	return fo->private;
 }
 
@@ -79,6 +82,10 @@ static page*shmem_page(shmem_object*object,size_t offset,bool create){
 	return p;
 }
 
+static void*shmem_address(shmem_object*object,page*p,size_t offset){
+	return object->uncached?(uint8_t*)object->uncached+round_down(offset,PAGE_SIZE):page_to_virt(p);
+}
+
 /* Drop the object's reference to every page past size. The object lock is held. */
 static void shmem_drop_tail(shmem_object*object,size_t size){
 	size_t first=round_up(size,PAGE_SIZE)/PAGE_SIZE;
@@ -91,7 +98,7 @@ static void shmem_drop_tail(shmem_object*object,size_t size){
 	/* A regrown object must read zeroes where the old tail was. */
 	if(size%PAGE_SIZE&&size/PAGE_SIZE<object->page_slots){
 		page*p=object->pages[size/PAGE_SIZE];
-		if(p)memzero(page_to_virt(p)+(size%PAGE_SIZE),PAGE_SIZE-(size%PAGE_SIZE));
+		if(p)memzero((uint8_t*)shmem_address(object,p,size)+size%PAGE_SIZE,PAGE_SIZE-size%PAGE_SIZE);
 	}
 }
 
@@ -99,6 +106,7 @@ static int shmem_close(file*fo){
 	shmem_object*object=shmem_file_object(fo);
 	if(!object)return 0;
 	fo->private=NULL;
+	if(object->uncached)vfree(object->uncached);
 	spinlock_lock(&object->lock);
 	shmem_drop_tail(object,0);
 	spinlock_unlock(&object->lock);
@@ -118,7 +126,7 @@ static int shmem_read(file*fo,void*buffer,size_t to_read,size_t*reads){
 	while(left>0){
 		size_t chunk=MIN(left,PAGE_SIZE-(offset%PAGE_SIZE));
 		page*p=shmem_page(object,offset,false);
-		if(p)memcpy((uint8_t*)buffer+done,(uint8_t*)page_to_virt(p)+(offset%PAGE_SIZE),chunk);
+		if(p)memcpy((uint8_t*)buffer+done,(uint8_t*)shmem_address(object,p,offset)+offset%PAGE_SIZE,chunk);
 		else memzero((uint8_t*)buffer+done,chunk);
 		offset+=chunk,done+=chunk,left-=chunk;
 	}
@@ -150,7 +158,7 @@ static int shmem_write(file*fo,const void*buffer,size_t to_write,size_t*writes){
 			spinlock_unlock(&object->lock);
 			RET(ENOSPC);
 		}
-		memcpy((uint8_t*)page_to_virt(p)+(offset%PAGE_SIZE),(const uint8_t*)buffer+done,chunk);
+		memcpy((uint8_t*)shmem_address(object,p,offset)+offset%PAGE_SIZE,(const uint8_t*)buffer+done,chunk);
 		offset+=chunk,done+=chunk,left-=chunk;
 	}
 	if(offset>object->size)object->size=offset;
@@ -222,7 +230,7 @@ static int shmem_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_f
 	spinlock_unlock(&object->lock);
 	(void)flag;
 	if(unlikely(!p))RET(ENOMEM);
-	*address=(uintptr_t)page_to_virt(p)+((size_t)offset%PAGE_SIZE);
+	*address=(uintptr_t)shmem_address(object,p,(size_t)offset)+(size_t)offset%PAGE_SIZE;
 	return 0;
 }
 
@@ -256,6 +264,18 @@ static const file_operations shmem_file_ops={
 	.set_pos=shmem_set_pos,
 	.get_pos=shmem_get_pos,
 	.get_size=shmem_get_size,
+};
+
+static const file_operations shmem_uncached_ops={
+	.close=shmem_close,
+	.read=shmem_read,
+	.write=shmem_write,
+	.map=shmem_map,
+	.truncate=shmem_truncate,
+	.set_pos=shmem_set_pos,
+	.get_pos=shmem_get_pos,
+	.get_size=shmem_get_size,
+	.map_uncached=true,
 };
 
 int shmem_get_seals(file*fo,unsigned*seals){
@@ -311,6 +331,7 @@ int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping*
 	size_t first,n,i;
 	int r=0;
 	if(unlikely(!object||!out||!addr||!size))RET(EINVAL);
+	if(object->uncached)flags.num|=MEM_FLAG_UNCACHED;
 	*out=NULL;
 	*addr=NULL;
 	if(unlikely(offset>SHMEM_SIZE_MAX||size>SHMEM_SIZE_MAX-offset))RET(EINVAL);
@@ -371,4 +392,43 @@ int shmem_file_create(const char*name,size_t size,file_flag flags,file**out){
 	strlcpy(fo->name,name?name:"shmem",sizeof(fo->name));
 	*out=fo;
 	return 0;
+}
+
+int shmem_file_create_uncached(const char*name,size_t size,file_flag flags,file**out){
+	file*fo=NULL;
+	cache_range*ranges=NULL;
+	shmem_object*object;
+	size_t count;
+	int error;
+	if(!out||!size||size>SHMEM_SIZE_MAX||size>SIZE_MAX-(PAGE_SIZE-1U))return EINVAL;
+	*out=NULL;
+#ifdef __riscv
+	return ENOTSUP;
+#endif
+	if((error=shmem_file_create(name,size,flags,&fo)))return error;
+	object=fo->private;
+	count=round_up(size,PAGE_SIZE)/PAGE_SIZE;
+	if(!(object->pages=calloc(count,sizeof(*object->pages)))||
+		!(ranges=calloc(count,sizeof(*ranges)))){error=ENOMEM;goto fail;}
+	object->page_slots=count;
+	for(size_t i=0;i<count;i++){
+		page*p=alloc_pages_flags(0,0);
+		if(!p){error=ENOMEM;goto fail;}
+		object->pages[i]=p;
+		ranges[i]=(cache_range){.addr=page_to_virt(p),.len=PAGE_SIZE};
+		memzero(ranges[i].addr,PAGE_SIZE);
+	}
+	/* Retire the allocator's cached alias before exposing uncached aliases. */
+	cache_wb_inv_ranges(ranges,count);
+	memory_map_flags mapping={.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED};
+	if(!(object->uncached=vmap_pages(object->pages,count,mapping))){error=errno?:ENOMEM;goto fail;}
+	object->seals=SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW;
+	fo->ops=&shmem_uncached_ops;
+	free(ranges);
+	*out=fo;
+	return 0;
+fail:
+	free(ranges);
+	file_unref(fo);
+	return error;
 }

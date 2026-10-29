@@ -143,7 +143,8 @@ void*user_page_kaddr_locked(
 			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)
 				return NULL;
 		}
-		if(a&&a->backing&&has_bit(a->flags,VM_PFNMAP))
+		if(a&&a->backing&&(has_bit(a->flags,VM_PFNMAP)||
+			(has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing))))
 			return user_pfn_file_kaddr(a,va,access);
 		return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
 	}
@@ -151,7 +152,8 @@ void*user_page_kaddr_locked(
 	int error=populate_page_locked(mm,a,va);
 	if(error)EPRET(error);
 	if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)return NULL;
-	if(a->backing&&has_bit(a->flags,VM_PFNMAP))
+	if(a->backing&&(has_bit(a->flags,VM_PFNMAP)||
+		(has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing))))
 		return user_pfn_file_kaddr(a,va,access);
 	return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
 }
@@ -556,7 +558,7 @@ mm_struct*mm_clone(mm_struct*src){
 				}
 				r=mmu_map_virt_to_phy(
 					dst->root,va,page_to_phys(p),PAGE_SIZE,
-					prot_to_type(a->prot),prot_to_flags(a->prot)
+					prot_to_type(a->prot),direct_file_map_flags(a,a->prot)
 				);
 				if(r!=0){
 					page_ref_dec(p);

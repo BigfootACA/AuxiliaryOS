@@ -59,7 +59,7 @@ mem_type prot_to_type(uint32_t prot){
 
 memory_map_flags direct_file_map_flags(const vm_area*a,uint32_t prot){
 	memory_map_flags flags=prot_to_flags(prot);
-	if(a&&a->backing&&has_bit(a->flags,VM_SHARED)&&a->backing->ops&&a->backing->ops->map_uncached)flags.num|=MEM_FLAG_UNCACHED;
+	if(a&&has_bit(a->flags,VM_SHARED)&&file_mapping_uncached(a->backing))flags.num|=MEM_FLAG_UNCACHED;
 	return flags;
 }
 

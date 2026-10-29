@@ -3,6 +3,7 @@ include $(TOPDIR)/kernel/tests/mm/memtest/Makefile
 target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-stage1-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-stage1-nv-selftest.c.o
 ifeq ($(ARCH),arm64)
+target-kernel-tests-mm += $(O)/kernel/tests/mm/shmem-uncached-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-memory-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-memory-instructions.S.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-atomic-selftest.c.o

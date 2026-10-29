@@ -28,6 +28,8 @@ extern "C"{
  * (FILE_READ, FILE_WRITE). The caller owns the returned reference.
  */
 extern int shmem_file_create(const char*name,size_t size,file_flag flags,file**out);
+/* Fixed-size DMA backing; every shared CPU alias has the same cache type. */
+extern int shmem_file_create_uncached(const char*name,size_t size,file_flag flags,file**out);
 
 /* True for a file returned by shmem_file_create(). */
 extern bool shmem_file_is(const file*fo);
