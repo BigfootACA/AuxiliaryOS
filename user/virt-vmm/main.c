@@ -51,13 +51,13 @@ int main(int argc,char**argv){
 	const char*image=NULL,*dtb=NULL;
 	size_t memory=2*1024*1024;
 	unsigned engine=0;
-	bool lend=false;
+	bool lend=false,memory_set=false;
 	for(int i=1;i<argc;i++){
 		if(!strcmp(argv[i],"--tiny")||!strcmp(argv[i],"--test"))continue;
 		if(!strcmp(argv[i],"--lend")){lend=true;continue;}
 		if(!strcmp(argv[i],"--image")&&i+1<argc){image=argv[++i];continue;}
 		if(!strcmp(argv[i],"--dtb")&&i+1<argc){dtb=argv[++i];continue;}
-		if(!strcmp(argv[i],"--memory")&&i+1<argc){memory=strtoull(argv[++i],NULL,0);continue;}
+		if(!strcmp(argv[i],"--memory")&&i+1<argc){memory=strtoull(argv[++i],NULL,0);memory_set=true;continue;}
 		if(!strcmp(argv[i],"--engine")&&i+1<argc){engine=strtoul(argv[++i],NULL,0);continue;}
 		fprintf(stderr,"Usage: virt-vmm [--tiny] [--lend] [--engine ID] [--memory BYTES]\n"
 			"                [--image RAW-EL1-IMAGE --dtb VM-CONFIG-DTB]\n");
@@ -77,6 +77,8 @@ int main(int argc,char**argv){
 		goto done;
 	}
 	managed=!!(info.capabilities&AUX_VIRT_CAP_IMAGE_BOOT);
+	if(managed&&!image&&!memory_set)memory=AUX_VIRT_TINY_MEMORY;
+	if(managed&&!image&&memory<AUX_VIRT_TINY_DTB_OFFSET+AUX_VIRT_TINY_DTB_SIZE){errno=EINVAL;goto done;}
 	unsigned required=AUX_VIRT_CAP_MEMORY|(managed?(AUX_VIRT_CAP_MMIO|(image?0:AUX_VIRT_CAP_DOORBELL)):AUX_VIRT_CAP_STATE);
 	if(info.architecture!=1||(info.capabilities&required)!=required||memory>info.max_memory_size||(!managed&&(image||lend))){errno=ENOTSUP;goto done;}
 	if(managed&&!(info.capabilities&(lend?AUX_VIRT_CAP_LEND:AUX_VIRT_CAP_SHARE))){errno=ENOTSUP;goto done;}
@@ -97,20 +99,22 @@ int main(int argc,char**argv){
 	bounds.address=UINT64_MAX;
 	if(ioctl(vm,AUX_VIRT_READ,&bounds)>=0||errno!=EINVAL){errno=EINVAL;goto done;}
 	if(ioctl(vm,AUX_VIRT_CPU,info.max_vcpus)>=0||errno!=EINVAL){errno=EINVAL;goto done;}
-	uint64_t dtb_offset=image?memory-1024*1024:0x10000;
+	uint64_t address=managed&&!image?AUX_VIRT_TINY_BASE:AUX_VIRT_RAM_BASE;
+	uint64_t dtb_offset=image?memory-1024*1024:managed?AUX_VIRT_TINY_DTB_OFFSET:0x10000;
+	size_t dtb_size=image?memory-dtb_offset:managed?AUX_VIRT_TINY_DTB_SIZE:16384;
 	if(image){
 		if(load_file(vm,image,0,dtb_offset)||load_file(vm,dtb,dtb_offset,memory-dtb_offset))goto done;
 	}else{
-		tree=malloc(16384);
+		tree=malloc(dtb_size);
 		if(!tree)goto done;
-		int error=aux_virt_guest_fdt(tree,16384,AUX_VIRT_RAM_BASE,memory,1);
+		int error=aux_virt_guest_fdt(tree,dtb_size,address,memory,1);
 		if(error){errno=error;goto done;}
-		if(memory_write(vm,0,vmm_guest_start,vmm_guest_end-vmm_guest_start)||memory_write(vm,dtb_offset,tree,16384))goto done;
+		if(memory_write(vm,0,vmm_guest_start,vmm_guest_end-vmm_guest_start)||memory_write(vm,dtb_offset,tree,dtb_size))goto done;
 	}
 	cpu=ioctl(vm,AUX_VIRT_CPU,0);
 	if(cpu<0)goto done;
 	if(managed){
-		aux_virt_boot invalid={.address=AUX_VIRT_RAM_BASE,.entry=AUX_VIRT_RAM_BASE,
+		aux_virt_boot invalid={.address=address,.entry=address,
 			.dtb_offset=memory,.dtb_size=4096};
 		if(ioctl(vm,AUX_VIRT_BOOT,&invalid)>=0||errno!=EINVAL){errno=EINVAL;goto done;}
 		invalid.dtb_offset=memory-1;
@@ -131,8 +135,8 @@ int main(int argc,char**argv){
 		if(waitpid(child,&status,0)!=child||!WIFEXITED(status)||WEXITSTATUS(status)){errno=EIO;goto done;}
 		aux_virt_state unsupported={0};
 		if(ioctl(cpu,AUX_VIRT_GET_STATE,&unsupported)>=0||errno!=ENOTSUP){errno=EIO;goto done;}
-		aux_virt_boot boot={.address=AUX_VIRT_RAM_BASE,.entry=AUX_VIRT_RAM_BASE,.dtb_offset=dtb_offset,
-			.dtb_size=image?memory-dtb_offset:16384,.flags=lend?AUX_VIRT_BOOT_LEND:0};
+		aux_virt_boot boot={.address=address,.entry=address,.dtb_offset=dtb_offset,
+			.dtb_size=dtb_size,.flags=lend?AUX_VIRT_BOOT_LEND:0};
 		if(ioctl(vm,AUX_VIRT_BOOT,&boot)<0)goto done;
 		if((info.capabilities&(AUX_VIRT_CAP_IRQFD|AUX_VIRT_CAP_IOEVENTFD))==(AUX_VIRT_CAP_IRQFD|AUX_VIRT_CAP_IOEVENTFD)){
 			kick=eventfd(0,EFD_NONBLOCK|EFD_CLOEXEC);

@@ -28,17 +28,18 @@ int gh_guest_diagnostic(void){
 	void*tree=NULL;
 	int result=virt_vm_capability(vm,VIRT_CAP_IMAGE_BOOT|VIRT_CAP_MMIO_COMPLETION|VIRT_CAP_MEMORY_SHARE|VIRT_CAP_DOORBELL);
 	if(result)goto done;
-	result=virt_vm_alloc_memory(vm,2*1024*1024);
+	result=virt_vm_alloc_memory(vm,AUX_VIRT_TINY_MEMORY);
 	if(result)goto done;
-	tree=malloc(16384);
+	tree=malloc(AUX_VIRT_TINY_DTB_SIZE);
 	if(!tree){result=ENOMEM;goto done;}
-	result=aux_virt_guest_fdt(tree,16384,UINT64_C(0x40000000),2*1024*1024,1);
+	result=aux_virt_guest_fdt(tree,AUX_VIRT_TINY_DTB_SIZE,AUX_VIRT_TINY_BASE,AUX_VIRT_TINY_MEMORY,1);
 	if(!result)result=virt_vm_copy_memory(vm,0,gunyah_guest_start,gunyah_guest_end-gunyah_guest_start,true);
-	if(!result)result=virt_vm_copy_memory(vm,0x10000,tree,16384,true);
+	if(!result)result=virt_vm_copy_memory(vm,AUX_VIRT_TINY_DTB_OFFSET,tree,AUX_VIRT_TINY_DTB_SIZE,true);
 	if(result)goto done;
 	cpu=virt_vcpu_create(vm,0);
 	if(!cpu){result=errno?:ENOMEM;goto done;}
-	virt_boot boot={.address=UINT64_C(0x40000000),.entry=UINT64_C(0x40000000),.dtb_offset=0x10000,.dtb_size=16384};
+	virt_boot boot={.address=AUX_VIRT_TINY_BASE,.entry=AUX_VIRT_TINY_BASE,
+		.dtb_offset=AUX_VIRT_TINY_DTB_OFFSET,.dtb_size=AUX_VIRT_TINY_DTB_SIZE};
 	result=virt_vm_boot(vm,&boot);
 	if(result)goto done;
 	char output[64]={0};

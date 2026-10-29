@@ -7,6 +7,11 @@
 #include<errno.h>
 #include<string.h>
 
+#define AUX_VIRT_TINY_BASE UINT64_C(0x80000000)
+#define AUX_VIRT_TINY_MEMORY (64*1024*1024)
+#define AUX_VIRT_TINY_DTB_OFFSET (2*1024*1024)
+#define AUX_VIRT_TINY_DTB_SIZE (2*1024*1024)
+
 static inline int aux_virt_guest_fdt(void*data,size_t size,uint64_t base,uint64_t memory,unsigned cpus){
 	if(!data||size>INT32_MAX||!memory||!cpus||cpus>8)return EINVAL;
 	memset(data,0,size);

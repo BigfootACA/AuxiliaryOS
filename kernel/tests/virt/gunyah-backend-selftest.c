@@ -48,7 +48,8 @@ typedef struct model{
 	unsigned unmapped,donated;
 	unsigned resets,starts,reclaims,premature_reclaims;
 	unsigned resources,contexts;
-	unsigned demands,layouts;
+	unsigned demands,layouts,lend_fragments;
+	uint64_t dtb_offset,dtb_size,pc,x0;
 	uint64_t physical[64];
 	size_t spans[64];
 	unsigned last_command;
@@ -139,6 +140,7 @@ static int send(void*data,const void*packet,size_t length,bool push){
 			unsigned cursor=12+acl*4;
 			unsigned entries=gh_get_le16(m->request+cursor);
 			m->lend=m->id==0x51000012;
+			m->lend_fragments=m->fragments;
 			if(!m->active||!m->assigned||acl!=(m->lend?1:2)||!entries||
 				m->size!=20+acl*4+(size_t)entries*16||entries!=m->assigned||
 				gh_get_le16(m->request+12)!=(m->lend?0x123:3))m->violation=true;
@@ -154,8 +156,8 @@ static int send(void*data,const void*packet,size_t length,bool push){
 		}
 		case GH_RM_VM_CONFIG:
 			if(!m->shared||m->size!=40||gh_get_le16(m->request+2)||gh_get_le32(m->request+4)!=0x45678||
-				gh_get_le64(m->request+8)||gh_get_le64(m->request+16)||gh_get_le64(m->request+24)!=0x10000||
-				gh_get_le64(m->request+32)!=0x4000)m->violation=true;
+				gh_get_le64(m->request+8)||gh_get_le64(m->request+16)||gh_get_le64(m->request+24)!=m->dtb_offset||
+				gh_get_le64(m->request+32)!=m->dtb_size)m->violation=true;
 			m->configured=true;break;
 		case 0x56000033:
 			m->demands++;
@@ -192,6 +194,8 @@ static int send(void*data,const void*packet,size_t length,bool push){
 			if(m->fault==FAULT_CONTEXT){error=5;break;}
 			if(m->fault==FAULT_CONTEXT_STATE){m->init_failed=true;notification(m,8);break;}
 			if(m->size!=16||m->request[2]>1||gh_get_le16(m->request)!=0x123)m->violation=true;
+			if(m->request[2]==1)m->pc=gh_get_le64(m->request+8);
+			else m->x0=gh_get_le64(m->request+8);
 			break;
 		case GH_RM_VM_RESOURCES:
 			m->resources++;
@@ -384,6 +388,7 @@ static model*new_model(enum fault fault){
 	gh_rm_init(&m->rm,&io,m);
 	m->host=(gh_host){.rm=&m->rm,.ops=&host_ops,.data=m,.initial_owners=UINT64_C(1)<<3,.doorbells=true};
 	m->fault=fault;
+	m->dtb_offset=0x10000;m->dtb_size=16384;
 	return m;
 }
 
@@ -402,6 +407,44 @@ static int prepare(model*m,void**vm,void**cpu,bool lend,size_t bytes){
 	virt_boot boot={.address=0x40000000,.entry=0x40000000,.dtb_offset=0x10000,.dtb_size=16384,.lend=lend};
 	if(!result)result=gh_engine_ops.boot(*vm,&boot);
 	return result;
+}
+
+static void image_layout(bool refused){
+	model*m=new_model(refused?FAULT_START_STATE:FAULT_NONE);
+	if(!check(!!m,"allocate the aligned image layout model"))return;
+	m->dtb_offset=AUX_VIRT_TINY_DTB_OFFSET;m->dtb_size=AUX_VIRT_TINY_DTB_SIZE;
+	void*vm=NULL,*cpu=NULL;
+	void*tree=malloc(AUX_VIRT_TINY_DTB_SIZE);
+	int result=tree?gh_vm_create_host(&m->host,40,&vm):ENOMEM;
+	if(!result)result=gh_engine_ops.alloc_memory(vm,AUX_VIRT_TINY_MEMORY);
+	if(!result)result=aux_virt_guest_fdt(tree,AUX_VIRT_TINY_DTB_SIZE,AUX_VIRT_TINY_BASE,AUX_VIRT_TINY_MEMORY,1);
+	if(!result)result=gh_engine_ops.copy_memory(vm,AUX_VIRT_TINY_DTB_OFFSET,tree,AUX_VIRT_TINY_DTB_SIZE,true);
+	if(!result)result=gh_engine_ops.create_vcpu(vm,0,&cpu);
+	virt_boot boot={.address=AUX_VIRT_TINY_BASE,.entry=AUX_VIRT_TINY_BASE,
+		.dtb_offset=AUX_VIRT_TINY_DTB_OFFSET,.dtb_size=AUX_VIRT_TINY_DTB_SIZE,.lend=true};
+	virt_boot oversized=boot;
+	oversized.dtb_size+=4096;
+	if(!result)check(gh_engine_ops.boot(vm,&oversized)==EINVAL&&!m->assigned,
+		"an oversized DT region is rejected before transferring any chunk");
+	if(!result)result=gh_engine_ops.boot(vm,&boot);
+	if(!check(result==(refused?ENODEV:0),"aligned image layout reaches START and preserves a known refusal"))goto done;
+	check(m->assigned==32&&m->lend_fragments==2&&!m->violation,
+		"one fragmented LEND describes all 32 dedicated chunks");
+	check(m->pc==AUX_VIRT_TINY_BASE&&m->x0==AUX_VIRT_TINY_BASE+AUX_VIRT_TINY_DTB_OFFSET,
+		"boot context points to the image and separate aligned DT region");
+	if(!refused)result=gh_engine_ops.halt_vm(vm);
+	else result=0;
+	if(!result)result=gh_engine_ops.reset_vm(vm);
+	if(!result)result=gh_engine_ops.reclaim_memory(vm);
+	check(!result&&m->resets==1&&m->reclaims==1&&m->restored==32&&!gh_vm_owned_memory(vm),
+		"RESET11 and parcel reclaim return every chunk before page release");
+	if(!result)result=gh_engine_ops.shutdown_vm(vm);
+	check(!result&&!m->active&&!m->irq.active&&!m->violation,"the larger classic image deallocates cleanly");
+done:
+	free(tree);
+	if(cpu)gh_engine_ops.destroy_vcpu(cpu);
+	if(vm)gh_engine_ops.destroy_vm(vm);
+	if(m->host.refs)retain(m);else free(m);
 }
 
 static void success(bool lend,bool dynamic,bool fallback){
@@ -907,6 +950,7 @@ static void teardown_quarantine(void){
 	m->host.extents=model_requested;
 	if(model_requested){
 		m->demo=true;
+		m->dtb_offset=AUX_VIRT_TINY_DTB_OFFSET;m->dtb_size=AUX_VIRT_TINY_DTB_SIZE;
 		log_info("QEMU Gunyah logic model enabled; no hypervisor guest executes");
 	}
 }
@@ -920,6 +964,8 @@ static int selftest(void){
 	success(false,true,false);
 	success(true,true,false);
 	success(false,true,true);
+	image_layout(false);
+	image_layout(true);
 	failures();
 	classic_failures();
 	paged_resources();

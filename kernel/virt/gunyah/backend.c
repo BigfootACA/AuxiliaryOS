@@ -397,7 +397,7 @@ static int validate_boot(gh_vm*vm,const virt_boot*boot){
 		boot->address>=(UINT64_C(1)<<vm->ipa_bits)||vm->size>(UINT64_C(1)<<vm->ipa_bits)-boot->address||
 		boot->entry<boot->address||boot->entry-boot->address>=vm->size||boot->entry&3||
 		boot->dtb_offset>vm->size||boot->dtb_size>vm->size-boot->dtb_offset||
-		boot->dtb_size<sizeof(struct fdt_header)||boot->dtb_size>1024*1024)return EINVAL;
+		boot->dtb_size<sizeof(struct fdt_header)||boot->dtb_size>2*1024*1024)return EINVAL;
 	void*tree=malloc(boot->dtb_size);
 	if(!tree)return ENOMEM;
 	int result=copy_memory(vm,boot->dtb_offset,tree,boot->dtb_size,false);
