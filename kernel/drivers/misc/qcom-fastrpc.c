@@ -332,7 +332,7 @@ static fastrpc_domain fastrpc_compute_cb_domain(fdt tree, int node)
 		       FASTRPC_DOMAIN_INVALID;
 }
 
-static bool fastrpc_select_cb_iommu(fdt tree, int parent,
+static bool fastrpc_select_cb_iommu(fdt tree, void **holder, int parent,
 				    fastrpc_domain domain,
 				    bool require_label,
 				    of_node *iommu_node)
@@ -354,7 +354,10 @@ static bool fastrpc_select_cb_iommu(fdt tree, int parent,
 				continue;
 			}
 		}
-		*iommu_node = (of_node){.fdt = tree, .node = child};
+		*iommu_node = (of_node) {
+		    .fdt = holder,
+		    .node = child,
+		};
 		return true;
 	}
 	return false;
@@ -381,11 +384,14 @@ int fastrpc_select_iommu_node(const of_node *node, fastrpc_domain domain,
 			    cb_domain != FASTRPC_DOMAIN_INVALID &&
 			    cb_domain != domain)
 				goto parent;
-			*iommu_node = (of_node){.fdt = tree, .node = current};
+			*iommu_node = (of_node) {
+			    .fdt = node->fdt,
+			    .node = current,
+			};
 			return 0;
 		}
-		if (fastrpc_select_cb_iommu(tree, current, domain, false,
-					    iommu_node))
+		if (fastrpc_select_cb_iommu(tree, node->fdt, current, domain,
+					    false, iommu_node))
 			return 0;
 		for (int child = fdt_first_subnode(tree, current); child >= 0;
 		     child = fdt_next_subnode(tree, child)) {
@@ -393,8 +399,8 @@ int fastrpc_select_iommu_node(const of_node *node, fastrpc_domain domain,
 			    !fastrpc_is_compatible(
 				    tree, child, "qcom,msm-fastrpc-compute"))
 				continue;
-			if (fastrpc_select_cb_iommu(tree, child, domain, true,
-						    iommu_node))
+			if (fastrpc_select_cb_iommu(tree, node->fdt, child,
+						    domain, true, iommu_node))
 				return 0;
 		}
 parent:

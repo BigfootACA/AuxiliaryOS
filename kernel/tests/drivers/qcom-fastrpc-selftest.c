@@ -147,7 +147,7 @@ static int qcom_fastrpc_selftest(void)
 	      "map the legacy dsps GLINK edge to SDSP");
 	check(!fastrpc_select_iommu_node(&fixture->fastrpc,
 					 FASTRPC_DOMAIN_SDSP, &iommu_node) &&
-		  iommu_node.fdt == fixture->tree &&
+		  of_node_get_fdt(&iommu_node) == fixture->tree &&
 		  iommu_node.node ==
 		      fdt_path_offset(
 			  fixture->tree,
@@ -155,6 +155,7 @@ static int qcom_fastrpc_selftest(void)
 	      "select the FastRPC compute context bank");
 	check(!fastrpc_select_iommu_node(&fixture->glink,
 					 FASTRPC_DOMAIN_SDSP, &iommu_node) &&
+		  of_node_get_fdt(&iommu_node) == fixture->tree &&
 		  iommu_node.node ==
 		      fdt_path_offset(
 			  fixture->tree,
