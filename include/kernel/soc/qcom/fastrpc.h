@@ -1,0 +1,149 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _KERNEL_SOC_QCOM_FASTRPC_H
+#define _KERNEL_SOC_QCOM_FASTRPC_H
+
+#include <defines.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <kernel/core/of.h>
+
+#define FASTRPC_MAX_ARGS 64U
+#define FASTRPC_MAX_PAGES 256U
+#define FASTRPC_MAX_FDLIST 16U
+#define FASTRPC_MAX_CRCLIST 64U
+#define FASTRPC_INIT_HANDLE 1U
+#define FASTRPC_DSP_UTILITIES_HANDLE 2U
+#define FASTRPC_INIT_ATTACH_METHOD 0U
+#define FASTRPC_INIT_RELEASE_METHOD 1U
+#define FASTRPC_ALIGN 128U
+#define FASTRPC_CTX_MAX 256U
+#define FASTRPC_DSP_PD_NOTIFY_CTX UINT64_C(0xabcdabcd)
+
+#define FASTRPC_SCALARS(method, in, out)                                       \
+	((((method) & 0x1fU) << 24) | (((in) & 0xffU) << 16) |                 \
+	 (((out) & 0xffU) << 8))
+#define FASTRPC_SCALARS_INBUFS(sc) (((sc) >> 16) & 0xffU)
+#define FASTRPC_SCALARS_OUTBUFS(sc) (((sc) >> 8) & 0xffU)
+#define FASTRPC_SCALARS_INHANDLES(sc) (((sc) >> 4) & 0xfU)
+#define FASTRPC_SCALARS_OUTHANDLES(sc) ((sc) & 0xfU)
+#define FASTRPC_SCALARS_LENGTH(sc)                                             \
+	(FASTRPC_SCALARS_INBUFS(sc) + FASTRPC_SCALARS_OUTBUFS(sc) +            \
+	 FASTRPC_SCALARS_INHANDLES(sc) + FASTRPC_SCALARS_OUTHANDLES(sc))
+
+typedef enum fastrpc_domain {
+	FASTRPC_DOMAIN_INVALID,
+	FASTRPC_DOMAIN_ADSP,
+	FASTRPC_DOMAIN_MDSP,
+	FASTRPC_DOMAIN_SDSP,
+	FASTRPC_DOMAIN_CDSP,
+	FASTRPC_DOMAIN_GDSP,
+} fastrpc_domain;
+
+typedef struct fastrpc_domain_desc {
+	fastrpc_domain domain;
+	const char *name;
+	bool secure;
+} fastrpc_domain_desc;
+
+typedef struct fastrpc_remote_buf {
+	uint64_t pv;
+	uint64_t length;
+} fastrpc_remote_buf;
+
+typedef struct fastrpc_remote_dma {
+	int32_t fd;
+	uint32_t offset;
+	uint32_t length;
+} fastrpc_remote_dma;
+
+typedef union fastrpc_remote_arg {
+	fastrpc_remote_buf buf;
+	fastrpc_remote_dma dma;
+} fastrpc_remote_arg;
+
+typedef struct fastrpc_invoke_buf {
+	uint32_t count;
+	uint32_t first_page;
+} fastrpc_invoke_buf;
+
+typedef struct fastrpc_phy_page {
+	uint64_t address;
+	uint64_t size;
+} fastrpc_phy_page;
+
+typedef struct fastrpc_wire_request {
+	int32_t client_id;
+	int32_t tid;
+	uint64_t ctx;
+	uint32_t handle;
+	uint32_t sc;
+	uint64_t address;
+	uint64_t size;
+} fastrpc_wire_request;
+
+typedef struct fastrpc_wire_response {
+	uint64_t ctx;
+	int32_t result;
+} fastrpc_wire_response;
+
+typedef struct fastrpc_protocol_layout {
+	fastrpc_remote_arg *args;
+	fastrpc_invoke_buf *invokes;
+	fastrpc_phy_page *pages;
+	uint64_t *fdlist;
+	uint32_t *crclist;
+	uint32_t *poll;
+	size_t nscalars;
+	size_t page_count;
+	size_t metadata_size;
+	size_t payload_size;
+} fastrpc_protocol_layout;
+
+typedef struct fastrpc_protocol_buffer {
+	uint64_t remote_address;
+	uint64_t length;
+	uint32_t fd;
+	uint32_t first_page;
+	uint32_t page_count;
+} fastrpc_protocol_buffer;
+
+static inline uint64_t fastrpc_context_id(unsigned int slot,
+					  uint64_t sequence,
+					  unsigned int process_domain)
+{
+	return (sequence << 16) | ((uint64_t)(slot & 0xffU) << 8) |
+	       (process_domain & 0xffU);
+}
+
+static inline unsigned int fastrpc_context_slot(uint64_t id)
+{
+	return (unsigned int)((id >> 8) & 0xffU);
+}
+
+static inline uint64_t fastrpc_context_sequence(uint64_t id)
+{
+	return id >> 16;
+}
+
+extern int fastrpc_select_domain(const union of_node *node,
+				 struct fastrpc_domain_desc *description);
+extern int fastrpc_select_iommu_node(const union of_node *node,
+				     union of_node *iommu_node);
+extern int fastrpc_protocol_layout_init(fastrpc_protocol_layout *layout,
+					void *payload,
+					size_t capacity,
+					uint32_t scalars,
+					size_t page_count);
+extern int fastrpc_protocol_populate(fastrpc_protocol_layout *layout,
+				     uint32_t scalars,
+				     const fastrpc_protocol_buffer *buffers,
+				     size_t count,
+				     const uint64_t *page_addresses,
+				     size_t page_count);
+extern int fastrpc_protocol_response(uint64_t expected_context,
+				     const void *data,
+				     size_t length,
+				     int32_t *remote_result);
+
+#endif

@@ -11,6 +11,17 @@ config QCOM_EUD
 	select QCOM_SOC
 	default y if FULL
 
+config QCOM_FASTRPC
+	bool "Qualcomm FastRPC transport"
+	depends on ARM || ARM64
+	select QCOM_SOC
+	default y if FULL
+	help
+	  Transport Qualcomm FastRPC messages over shared GLINK/RPMsg
+	  channels, expose per-domain character devices, and manage user
+	  and kernel buffers through the SMMU. This is used by DSP
+	  compute and sensor services on supported Qualcomm platforms.
+
 config VIRTIO_BALLOON
 	bool "Virtio balloon"
 	default y if FULL || QEMU

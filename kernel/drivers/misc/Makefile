@@ -1,6 +1,7 @@
 obj-y := sram.c.o
 obj-$(CONFIG_QCOM_COINCELL) += qcom-coincell-misc.c.o
 obj-$(CONFIG_QCOM_EUD) += qcom-eud.c.o
+obj-$(CONFIG_QCOM_FASTRPC) += qcom-fastrpc.c.o
 obj-$(CONFIG_VIRTIO_BALLOON) += virtio-balloon.c.o
 obj-$(CONFIG_VIRTIO_MEM) += virtio-mem.c.o
 obj-$(CONFIG_PVPANIC) += pvpanic.c.o
