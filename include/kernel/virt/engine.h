@@ -4,6 +4,7 @@
 #define KERNEL_VIRT_ENGINE_H
 
 #include<kernel/virt/memory.h>
+#include<kernel/virt/platform.h>
 #include<kernel/core/initdata.h>
 
 typedef enum virt_engine_kind{
@@ -184,6 +185,8 @@ typedef struct virt_exit{
 }virt_exit;
 
 typedef struct virt_engine_info{
+	/* What the provider promises its guests; NULL is not a provider. */
+	const virt_platform*platform;
 	const char*name;
 	virt_engine_kind kind;
 	virt_architecture architecture;

@@ -7,6 +7,8 @@
 #include<kernel/mm/cache.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task-api.h>
+#include<kernel/virt/platform.h>
+#include<arch/arm64/platform.h>
 #include<libfdt.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -753,10 +755,53 @@ static int doorbell(void*backend,unsigned label,uint64_t flags){
 	return ENOENT;
 }
 
+/*
+ * The RM owns the guest's address space, so this provider has no static
+ * GIC, MMIO or RAM window of its own to promise: the caller describes
+ * them in the DTB it boots. Only the ownership models and boot formats
+ * below are guaranteed, and device types stay empty until RM resource
+ * discovery can confirm a window.
+ */
+static const char*const gunyah_memory_models[]={"host","shared","lent"};
+static const char*const gunyah_boot_formats[]={"image","raw"};
+static virt_platform gunyah_platform={
+	.architecture="arm64",
+	.provider="gunyah",
+	.max_vcpus=GH_CPUS,
+	.min_ipa_bits=32,
+	.max_ipa_bits=48,
+	.max_memory_size=GH_CHUNK_SIZE*GH_CHUNKS,
+	.run_model="proxy",
+	.page_size=PAGE_SIZE,
+	.allocation_alignment=PAGE_SIZE<<9,
+	.image_alignment=PAGE_SIZE<<9,
+	.dtb_capacity=1ULL<<20,
+	.ram_base_min=0x40000000,
+	.ram_base_max=0x1000000000ULL-GH_CHUNK_SIZE*GH_CHUNKS,
+	.ram_base_default=0x40000000,
+	.ram_alignment=PAGE_SIZE<<9,
+	.shared_alignment=PAGE_SIZE<<9,
+	.shared_min_size=PAGE_SIZE<<9,
+	.shared_max_size=GH_CHUNK_SIZE*GH_CHUNKS,
+	.strict_shared_dma=true,
+	.max_devices=64,
+	.gic={.version=0},
+	.spi_first=32,.spi_count=224,
+	.psci_conduit="hvc",
+	.timer_ppis={29,30,27,26},
+	.timer_flags={4,4,4,4},
+	.memory_models=gunyah_memory_models,.memory_models_count=3,
+	.default_memory_model="host",
+	.boot_formats=gunyah_boot_formats,.boot_formats_count=2,
+};
+REGISTER_VIRT_PLATFORM(gunyah,gunyah_platform);
+
 static int probe_kind(virt_engine_kind kind,virt_engine_info*info){
 	gh_host*host=gh_host_get(kind);
 	if(!host)return ENODEV;
-	*info=(virt_engine_info){.architecture=VIRT_ARCH_ARM64,.run_model=VIRT_RUN_PROXY,
+	uint64_t counter=arm_read_cntfrq();
+	gunyah_platform.counter_hz=counter?counter:1;
+	*info=(virt_engine_info){.platform=&gunyah_platform,.architecture=VIRT_ARCH_ARM64,.run_model=VIRT_RUN_PROXY,
 		.capabilities=VIRT_CAP_IMAGE_BOOT|VIRT_CAP_DEDICATED_MEMORY|(host->doorbells?VIRT_CAP_DOORBELL:0)|
 			VIRT_CAP_MEMORY_SHARE|VIRT_CAP_MEMORY_LEND|(host->legacy?0:VIRT_CAP_MMIO_COMPLETION),
 		.max_vcpus=GH_CPUS,.min_ipa_bits=32,.max_ipa_bits=48,.max_memory_size=GH_CHUNK_SIZE*GH_CHUNKS};

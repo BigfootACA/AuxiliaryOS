@@ -174,6 +174,9 @@ typedef struct ipcbus_kshm{
 extern int ipcbus_kcall_shm(ipcbus_kcall*call,ipcbus_view v,ipcbus_kshm*out);
 // the caller's effective ids, 0 for the kernel
 extern void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid);
+// the caller's address space, NULL for kernel code
+struct mm_struct;
+extern struct mm_struct*ipcbus_kcall_mm(const ipcbus_kcall*call);
 /*
  * The caller's bus, as ipcbus_kchannel_send_to takes it and its messages
  * carry: 0 for kernel code calling with no ipcbus_kconn.

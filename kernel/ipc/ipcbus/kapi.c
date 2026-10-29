@@ -374,6 +374,10 @@ void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid){
 	if(gid)*gid=call->who.gid;
 }
 
+struct mm_struct*ipcbus_kcall_mm(const ipcbus_kcall*call){
+	return call?call->mm:NULL;
+}
+
 void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid){
 	if(pid)*pid=call->who.pid;
 	if(tgid)*tgid=call->who.tgid;
