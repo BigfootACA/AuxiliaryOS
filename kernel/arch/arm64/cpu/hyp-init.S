@@ -56,9 +56,23 @@ DECL_ASM_FUNC(hyp_cpu_is_available)
 	ret
 END_ASM_FUNC(hyp_cpu_is_available)
 
+DECL_ASM_FUNC(arm64_host_is_vhe)
+	mrs x0, CurrentEL
+	cmp x0, #AARCH64_EL2
+	b.ne .Lhost_not_vhe
+	mrs x0, hcr_el2
+	tbz x0, #34, .Lhost_not_vhe
+	tbz x0, #27, .Lhost_not_vhe
+	mov x0, #1
+	ret
+.Lhost_not_vhe:
+	mov x0, xzr
+	ret
+END_ASM_FUNC(arm64_host_is_vhe)
+
 /*
- * x0 is the logical CPU index. Every CPU gets a private physical EL2 stack,
- * then returns in masked EL1h with the caller's original stack restored.
+ * x0 is the logical CPU index. Install a private physical bootstrap stack;
+ * retain EL2 for VHE, otherwise enter EL1 with the original stack restored.
  */
 DECL_ASM_FUNC(hyp_init)
 	push2(x2,x3)
@@ -117,6 +131,8 @@ DECL_ASM_FUNC(hyp_init)
 	stlr x2, [x1]
 	dc cvac, x1
 	dsb sy
+	mrs x0, hcr_el2
+	tbnz x0, #27, .Lhyp_init_vhe_return
 
 	/* Use the saved-frame alias at EL1, but leave SP_EL2 at its clean top. */
 	mov x9, sp
@@ -141,19 +157,26 @@ DECL_ASM_FUNC(hyp_init)
 .Lhyp_init_done:
 	pop2(x2,x3)
 	ret
+.Lhyp_init_vhe_return:
+	pop4(x8,x10,x29,x30)
+	pop8(x0,x1,x2,x3,x4,x5,x6,x7)
+	mov sp, x10
+	ret
 END_ASM_FUNC(hyp_init)
 
 /*
  * hyp_call_data *hyp_call(hyp_call_data *data)
  *
- * The request is loaded while running with the EL1 MMU, passed entirely in
- * registers, and written back after ERET. EL2 never dereferences an EL1 VA.
+ * nVHE passes the EL1 request entirely in registers and writes it back after
+ * ERET. VHE uses the direct EL2 gateway.
  */
 DECL_ASM_FUNC(hyp_call)
 	push4(x19,x20,x29,x30)
 	mov x19, x0
 	cbz x19, .Lhyp_call_invalid
 	mrs x0, CurrentEL
+	cmp x0, #AARCH64_EL2
+	b.eq .Lhyp_call_vhe
 	cmp x0, #AARCH64_EL1
 	b.ne .Lhyp_call_unsupported
 	bl hyp_cpu_is_available
@@ -186,4 +209,8 @@ DECL_ASM_FUNC(hyp_call)
 .Lhyp_call_done:
 	pop4(x19,x20,x29,x30)
 	ret
+.Lhyp_call_vhe:
+	mov x0, x19
+	bl arm64_vhe_hyp_call
+	b .Lhyp_call_done
 END_ASM_FUNC(hyp_call)

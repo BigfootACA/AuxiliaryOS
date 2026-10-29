@@ -6,6 +6,7 @@
 #include<kernel/mm/cache.h>
 #include<kernel/mm/memory.h>
 #include<kernel/core/irq.h>
+#include<arch/arm64/platform.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -66,8 +67,11 @@ static int configuration(uint64_t*control,uint64_t*limit,bool*vhe){
 	if(info.res.error)return info.res.error;
 	if(info.res.arg0!=HYP_ABI_VERSION)return EPROTO;
 	if(!(info.res.arg1&HYP_FEATURE_SCOPED))return ENOTSUP;
-	if(info.res.arg2&(HYP_HCR_TGE|HYP_HCR_VM))return EBUSY;
-	if(info.res.arg3&HYP_SCTLR_M)return EBUSY;
+	if(info.res.arg2&HYP_HCR_VM)return EBUSY;
+	if(!arm64_host_is_vhe()){
+		if(info.res.arg2&HYP_HCR_TGE)return EBUSY;
+		if(info.res.arg3&HYP_SCTLR_M)return EBUSY;
+	}
 	if(info.res.arg3&HYP_SCTLR_EE)return ENOTSUP;
 	uint64_t mmfr0;
 	__asm__ volatile("mrs %0,id_aa64mmfr0_el1":"=r"(mmfr0));

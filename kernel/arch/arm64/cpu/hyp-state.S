@@ -14,6 +14,7 @@
 
 #define HCR_RW                  (1ULL<<31)
 #define HCR_E2H                 (1ULL<<34)
+#define HCR_TGE                 (1ULL<<27)
 #define HCR_APK                 (1ULL<<40)
 #define HCR_API                 (1ULL<<41)
 #define HCR_ATA                 (1ULL<<56)
@@ -54,6 +55,24 @@
 	orr x0, x0, #HCR_E2H
 	msr hcr_el2, x0
 .Lhyp_hcr_done:
+	tbnz x0, #34, .Lhyp_vhe_checked
+	mrs x1, id_aa64mmfr1_el1
+	ubfx x1, x1, #8, #4
+	cmp x1, #1
+	b.ne .Lhyp_vhe_checked
+#ifdef CONFIG_SELFTEST
+	push2(x0,x30)
+	bl arm64_vhe_test_disabled
+	mov x1, x0
+	pop2(x0,x30)
+	cbnz x1, .Lhyp_vhe_checked
+#endif
+	orr x0, x0, #HCR_E2H
+.Lhyp_vhe_checked:
+	tbz x0, #34, .Lhyp_host_selected
+	orr x0, x0, #HCR_TGE
+.Lhyp_host_selected:
+	msr hcr_el2, x0
 	isb
 	ret
 
@@ -72,8 +91,9 @@
 	msr tpidr_el1, xzr
 	b .Lhyp_sctlr_done
 .Lhyp_sctlr_el12:
+	msr sctlr_el2, x0
 	msr S3_5_C1_C0_0, x0            /* SCTLR_EL12 */
-	msr S3_5_C13_C0_4, xzr          /* TPIDR_EL12 */
+	msr tpidr_el1, xzr
 .Lhyp_sctlr_done:
 	isb
 	ret
@@ -167,12 +187,27 @@
 .Lhyp_init_vector_extensions:
 	mov x3, #CPACR_FPEN
 	mov x7, #CPACR_FPEN
+	mrs x0, hcr_el2
+	tbz x0, #34, .Lhyp_vector_fp_ready
+	msr cptr_el2, x7
+	isb
+.Lhyp_vector_fp_ready:
 	mrs x4, id_aa64pfr0_el1
 	ubfx x1, x4, #32, #4
 	mov x5, x1
 	cbz x1, .Lhyp_vector_no_sve
 	orr x3, x3, #(1ULL<<16)
 	orr x7, x7, #CPACR_ZEN
+	mrs x0, cptr_el2
+	mrs x1, hcr_el2
+	tbz x1, #34, .Lhyp_sve_nvhe_access
+	orr x0, x0, #CPACR_ZEN
+	b .Lhyp_sve_access
+.Lhyp_sve_nvhe_access:
+	bic x0, x0, #CPTR_TZ
+.Lhyp_sve_access:
+	msr cptr_el2, x0
+	isb
 	mov x0, #0xf
 	msr S3_4_C1_C2_0, x0            /* ZCR_EL2 */
 .Lhyp_vector_no_sve:
@@ -182,6 +217,16 @@
 	cbz x2, .Lhyp_vector_no_sme
 	orr x3, x3, #(1ULL<<24)
 	orr x7, x7, #CPACR_SMEN
+	mrs x0, cptr_el2
+	mrs x1, hcr_el2
+	tbz x1, #34, .Lhyp_sme_nvhe_access
+	orr x0, x0, #CPACR_SMEN
+	b .Lhyp_sme_access
+.Lhyp_sme_nvhe_access:
+	bic x0, x0, #CPTR_TSM
+.Lhyp_sme_access:
+	msr cptr_el2, x0
+	isb
 	mrs x0, sctlr_el2
 	orr x0, x0, #(1ULL<<60)          /* EnTP2 */
 	msr sctlr_el2, x0

@@ -186,7 +186,7 @@ int mmu_early_init_table(void){
 	mmu_table*root0,*root1;
 	memory_map_flags flags={.num=MEM_FLAG_RWX};
 	arch_set_boot_status(0x7521);
-	if(arm_read_current_el().EL!=CURR_EL1)return -1;
+	if(arm_read_current_el().EL!=CURR_EL1&&!arm64_host_is_vhe())return -1;
 	arch_set_boot_status(0x7522);
 	arm_disable_mmu_cache_el1();
 	arch_set_boot_status(0x7523);
@@ -237,7 +237,7 @@ int mmu_early_init_table(void){
 
 int mmu_early_init_post_table(void){
 	tcr_data tcr;
-	if(arm_read_current_el().EL!=CURR_EL1)return -1;
+	if(arm_read_current_el().EL!=CURR_EL1&&!arm64_host_is_vhe())return -1;
 	tcr=arm_read_tcr_el1();
 	tcr.r.l.EPD0=true;
 	arm_write_tcr_el1(tcr);

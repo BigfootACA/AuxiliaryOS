@@ -7,6 +7,7 @@
 #include<hyp.h>
 #include"hyp-scope.h"
 #include"hyp-vcpu.h"
+#include"hyp-vcpu-alias.h"
 
 #define EXIT_EC_HVC64 0x16
 #define EXIT_EC_SMC64 0x17
@@ -28,7 +29,8 @@
  * retired all owned backing before entry, and the private EL2 map does not
  * contain guest RAM. Only DC IVAC uses that cache-disabled shortcut. Neither
  * shortcut touches guest RAM or restarts the independent preemption deadline. */
-DECL_ASM_FUNC(hyp_vcpu_trap)
+/* Keep the nVHE fast path free of per-register host-mode probes. */
+.macro vcpu_trap vhe
 	ldr x1, [sp, #HYP_CONTEXT_TYPE]
 	mov x2, #AARCH64_EXC_SYNC_AARCH64
 	cmp x1, x2
@@ -43,48 +45,48 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	add x2, x2, #HYP_CONTEXT_SIZE
 	ldr x2, [x2, #HYP_SCOPE_CONTEXT]
 	ldr x2, [x2, #NCTX_RUN_FLAGS]
-	tbz x2, #NRUN_NV_EL2_BIT, .Lguest_normal_controls
+	tbz x2, #NRUN_NV_EL2_BIT, .Lguest_normal_controls_\@
 	mov x6, x2
 	bl hyp_vcpu_emulate_lower
 	cmp w0, #NASSIST_EXPIRED
-	b.eq .Lguest_assist_expired
-	cbnz w0, .Lguest_fast_maintenance_complete
+	b.eq .Lguest_assist_expired_\@
+	cbnz w0, .Lguest_fast_maintenance_complete_\@
 	bl hyp_vcpu_emulate_context
 	cmp w0, #NASSIST_EXPIRED
-	b.eq .Lguest_assist_expired
-	cbnz w0, .Lguest_fast_maintenance_complete
+	b.eq .Lguest_assist_expired_\@
+	cbnz w0, .Lguest_fast_maintenance_complete_\@
 	tst x6, #(NRUN_NV_REGISTERS|NRUN_NV_SCTLR_WRITES|NRUN_NV_ZERO_VBAR|NRUN_NV_RESTORE_VBAR)
-	b.eq .Lguest_nv_at
+	b.eq .Lguest_nv_at_\@
 	bl hyp_vcpu_emulate_register
 	cmp w0, #NASSIST_EXPIRED
-	b.eq .Lguest_assist_expired
-	cbnz w0, .Lguest_fast_maintenance_complete
-.Lguest_nv_at:
+	b.eq .Lguest_assist_expired_\@
+	cbnz w0, .Lguest_fast_maintenance_complete_\@
+.Lguest_nv_at_\@:
 	tbz x6, #NRUN_NV_AT_BIT, hyp_vcpu_exit
 	bl hyp_vcpu_emulate_at
 	cbz w0, hyp_vcpu_exit
 	cmp w0, #NASSIST_EXPIRED
-	b.eq .Lguest_assist_expired
-	b .Lguest_fast_maintenance_complete
-.Lguest_normal_controls:
+	b.eq .Lguest_assist_expired_\@
+	b .Lguest_fast_maintenance_complete_\@
+.Lguest_normal_controls_\@:
 	ubfx x2, x1, #20, #2
 	cmp x2, #3
-	b.eq .Lguest_unchanged_translation
-.Lguest_fast_maintenance_decode:
+	b.eq .Lguest_unchanged_translation_\@
+.Lguest_fast_maintenance_decode_\@:
 	ubfx x1, x1, #0, #25
 	bic x1, x1, #(31<<5)
 	ldr x2, =((1<<20)|(1<<17)|(7<<10)|(6<<1))
 	cmp x1, x2
-	b.ne .Lguest_fast_tlbi_decode
-	mrs x1, sctlr_el1
+	b.ne .Lguest_fast_tlbi_decode_\@
+	guest_mrs x1, sctlr_el1, S3_5_C1_C0_0, \vhe
 	mov x2, #0x1005
 	tst x1, x2
 	b.ne hyp_vcpu_exit
 	mrs x1, cnthp_ctl_el2
-	tbnz x1, #2, .Lguest_assist_expired
+	tbnz x1, #2, .Lguest_assist_expired_\@
 	dsb sy
-	b .Lguest_fast_maintenance_complete
-.Lguest_fast_tlbi_decode:
+	b .Lguest_fast_maintenance_complete_\@
+.Lguest_fast_tlbi_decode_\@:
 	bic x1, x1, #(7<<17)
 	bic x1, x1, #(4<<1)
 	ldr x2, =((1<<20)|(8<<10)|(3<<1))
@@ -93,25 +95,25 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	ldr x1, [sp, #HYP_CONTEXT_ESR]
 	ubfx x1, x1, #17, #3
 	cmp x1, #4
-	b.lo .Lguest_fast_tlbi
+	b.lo .Lguest_fast_tlbi_\@
 	cmp x1, #5
-	b.eq .Lguest_fast_tlbi
+	b.eq .Lguest_fast_tlbi_\@
 	cmp x1, #7
 	b.ne hyp_vcpu_exit
-.Lguest_fast_tlbi:
+.Lguest_fast_tlbi_\@:
 	mrs x1, cnthp_ctl_el2
-	tbnz x1, #2, .Lguest_assist_expired
+	tbnz x1, #2, .Lguest_assist_expired_\@
 	dsb ishst
 	tlbi vmalle1is
 	dsb ish
 	isb
-.Lguest_fast_maintenance_complete:
+.Lguest_fast_maintenance_complete_\@:
 	ldr x1, [sp, #HYP_CONTEXT_ELR]
 	add x1, x1, #4
 	str x1, [sp, #HYP_CONTEXT_ELR]
 	b hyp_vector_exit
 
-.Lguest_assist_expired:
+.Lguest_assist_expired_\@:
 	/* Only a helper which recognized its permitted operation can select
 	 * this disposition. Full exit consumes neither it nor maintenance. */
 	add x2, sp, #HYP_VECTOR_FRAME_SIZE
@@ -121,7 +123,7 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	str x1, [x2, #NCTX_ASSIST_DEADLINE]
 	b hyp_vcpu_exit
 
-.Lguest_unchanged_translation:
+.Lguest_unchanged_translation_\@:
 	/* The frontend opts in per call while its shared model is stable.
 	 * Never consume reads, changed writes or an expired run deadline. */
 	tbnz x1, #0, hyp_vcpu_exit
@@ -131,62 +133,72 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	ldr x2, [x2, #NCTX_RUN_FLAGS]
 	tbz x2, #0, hyp_vcpu_exit
 	mrs x2, cnthp_ctl_el2
-	tbnz x2, #2, .Lguest_assist_expired
+	tbnz x2, #2, .Lguest_assist_expired_\@
 	ubfx x2, x1, #5, #5
 	cmp x2, #31
-	b.eq .Lguest_unchanged_zero
+	b.eq .Lguest_unchanged_zero_\@
 	ldr x2, [sp, x2, lsl #3]
-	b .Lguest_unchanged_operand
-.Lguest_unchanged_zero:
+	b .Lguest_unchanged_operand_\@
+.Lguest_unchanged_zero_\@:
 	mov x2, xzr
-.Lguest_unchanged_operand:
+.Lguest_unchanged_operand_\@:
 	ubfx x1, x1, #0, #25
 	bic x1, x1, #(31<<5)
 	ldr x3, =((3<<20)|(1<<10))
 	cmp x1, x3
-	b.ne .Lguest_unchanged_ttbr0
-	mrs x3, sctlr_el1
+	b.ne .Lguest_unchanged_ttbr0_\@
+	guest_mrs x3, sctlr_el1, S3_5_C1_C0_0, \vhe
 	cmp x2, x3
 	b.ne hyp_vcpu_exit
-	msr sctlr_el1, x2
-	b .Lguest_fast_maintenance_complete
-.Lguest_unchanged_ttbr0:
+	guest_msr sctlr_el1, S3_5_C1_C0_0, x2, \vhe
+	b .Lguest_fast_maintenance_complete_\@
+.Lguest_unchanged_ttbr0_\@:
 	ldr x3, =((3<<20)|(2<<10))
 	cmp x1, x3
-	b.ne .Lguest_unchanged_ttbr1
-	mrs x3, ttbr0_el1
+	b.ne .Lguest_unchanged_ttbr1_\@
+	guest_mrs x3, ttbr0_el1, S3_5_C2_C0_0, \vhe
 	cmp x2, x3
 	b.ne hyp_vcpu_exit
-	msr ttbr0_el1, x2
-	b .Lguest_fast_maintenance_complete
-.Lguest_unchanged_ttbr1:
+	guest_msr ttbr0_el1, S3_5_C2_C0_0, x2, \vhe
+	b .Lguest_fast_maintenance_complete_\@
+.Lguest_unchanged_ttbr1_\@:
 	ldr x3, =((3<<20)|(1<<17)|(2<<10))
 	cmp x1, x3
-	b.ne .Lguest_unchanged_tcr
-	mrs x3, ttbr1_el1
+	b.ne .Lguest_unchanged_tcr_\@
+	guest_mrs x3, ttbr1_el1, S3_5_C2_C0_1, \vhe
 	cmp x2, x3
 	b.ne hyp_vcpu_exit
-	msr ttbr1_el1, x2
-	b .Lguest_fast_maintenance_complete
-.Lguest_unchanged_tcr:
+	guest_msr ttbr1_el1, S3_5_C2_C0_1, x2, \vhe
+	b .Lguest_fast_maintenance_complete_\@
+.Lguest_unchanged_tcr_\@:
 	ldr x3, =((3<<20)|(2<<17)|(2<<10))
 	cmp x1, x3
-	b.ne .Lguest_unchanged_mair
-	mrs x3, tcr_el1
+	b.ne .Lguest_unchanged_mair_\@
+	guest_mrs x3, tcr_el1, S3_5_C2_C0_2, \vhe
 	cmp x2, x3
 	b.ne hyp_vcpu_exit
-	msr tcr_el1, x2
-	b .Lguest_fast_maintenance_complete
-.Lguest_unchanged_mair:
+	guest_msr tcr_el1, S3_5_C2_C0_2, x2, \vhe
+	b .Lguest_fast_maintenance_complete_\@
+.Lguest_unchanged_mair_\@:
 	ldr x3, =((3<<20)|(10<<10)|(2<<1))
 	cmp x1, x3
 	b.ne hyp_vcpu_exit
-	mrs x3, mair_el1
+	guest_mrs x3, mair_el1, S3_5_C10_C2_0, \vhe
 	cmp x2, x3
 	b.ne hyp_vcpu_exit
-	msr mair_el1, x2
-	b .Lguest_fast_maintenance_complete
+	guest_msr mair_el1, S3_5_C10_C2_0, x2, \vhe
+	b .Lguest_fast_maintenance_complete_\@
+.endm
+
+DECL_ASM_FUNC(hyp_vcpu_trap)
+	ldr x16, [sp, #HYP_CONTEXT_HCR]
+	tbnz x16, #34, hyp_vcpu_trap_vhe
+	vcpu_trap 0
 END_ASM_FUNC(hyp_vcpu_trap)
+
+DECL_ASM_FUNC(hyp_vcpu_trap_vhe)
+	vcpu_trap 1
+END_ASM_FUNC(hyp_vcpu_trap_vhe)
 
 /* A registered EL2 helper fault resumed at its own recovery continuation.
  * SP is once again the intact original guest frame. Tag an internal error,
@@ -215,15 +227,7 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	ldr x23, [x20, #NCTX_FEATURES]
 	/* The guest's CPTR traps must not trap EL2's own bank save operations. */
 	mrs x1, cptr_el2
-	bic x1, x1, #(1<<10)
-	tst x23, #NFEAT_SVE
-	b.eq .Lguest_save_no_sve_access
-	bic x1, x1, #(1<<8)
-.Lguest_save_no_sve_access:
-	tst x23, #NFEAT_SME
-	b.eq .Lguest_save_no_sme_access
-	bic x1, x1, #(1<<12)
-.Lguest_save_no_sme_access:
+	hyp_vector_access x1, x23
 	msr cptr_el2, x1
 	isb
 	/* Copy the entire already-saved guest integer frame before using scratch
@@ -337,8 +341,8 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	dsb ish
 	isb
 .Lguest_nv_flushed:
-	msr cntp_ctl_el0, xzr
-	msr cntv_ctl_el0, xzr
+	guest_msr cntp_ctl_el0, S3_5_C14_C2_1, xzr
+	guest_msr cntv_ctl_el0, S3_5_C14_C3_1, xzr
 	restore_hyp hcr_el2, NHYP_HCR
 	isb
 	restore_hyp vttbr_el2, NHYP_VTTBR
@@ -371,15 +375,7 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 .Lguest_restore_no_gic:
 	/* Enable host vector access for restoration, then put CPTR back exactly. */
 	ldr x1, [x20, #NHYP_VALUE(NHYP_CPTR)]
-	bic x1, x1, #(1<<10)
-	tst x23, #NFEAT_SVE
-	b.eq .Lguest_host_vector_access
-	bic x1, x1, #(1<<8)
-.Lguest_host_vector_access:
-	tst x23, #NFEAT_SME
-	b.eq .Lguest_host_sme_access
-	bic x1, x1, #(1<<12)
-.Lguest_host_sme_access:
+	hyp_vector_access x1, x23
 	msr cptr_el2, x1
 	isb
 	add x0, x20, #NATIVE_VCPU_HOST

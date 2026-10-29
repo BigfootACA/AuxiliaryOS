@@ -10,6 +10,7 @@
 
 typedef struct arm64_native_vm arm64_native_vm;
 typedef struct arm64_native_vcpu arm64_native_vcpu;
+extern virt_engine_kind arm64_native_engine_kind(void);
 
 #define ARM64_NATIVE_MAX_VCPUS 512
 #define ARM64_NATIVE_MAX_BUDGET_US 10000

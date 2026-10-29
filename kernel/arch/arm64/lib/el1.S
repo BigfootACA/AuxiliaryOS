@@ -87,7 +87,9 @@ DECL_ASM_FUNC(arm_elx_to_el1)
 	push4(x0,x1,x29,x30)
 	CHECK_EL(x0)
 3:	bl arm_el3_to_el2
-2:	bl arm_el2_to_el1
+2:	mrs x0, hcr_el2
+	tbnz x0, #27, 1f
+	bl arm_el2_to_el1
 1:	nop
 	pop4(x0,x1,x29,x30)
 	ret

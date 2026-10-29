@@ -45,9 +45,11 @@ typedef enum arm_timer_irq_index{
 	ARM_TIMER_IRQ_PHYSICAL,
 	ARM_TIMER_IRQ_VIRTUAL,
 	ARM_TIMER_IRQ_HYPERVISOR_PHYSICAL,
+	ARM_TIMER_IRQ_HYPERVISOR_VIRTUAL,
 }arm_timer_irq_index;
 
 static clocksource arm_clocksource;
+static bool host_physical_timer;
 
 static int arm64_timer_get_irq(arm_timer_irq_index index,unsigned*irq,irq_type*type){
 	if(!irq||!type)return EINVAL;
@@ -116,14 +118,20 @@ void arm_timer_init(void){
 static int arm_timer_set_next_event(uint64_t cycles,clockevent_device*event){
 	(void)event;
 	if(!cycles)cycles=1;
-	arm_write_cntv_tval((uintn_t)MIN(cycles,(uint64_t)UINT32_MAX));
-	arm_write_cntv_ctl(1);
+	if(host_physical_timer){
+		arm_write_cntp_tval((uintn_t)MIN(cycles,(uint64_t)UINT32_MAX));
+		arm_write_cntp_ctl(1);
+	}else{
+		arm_write_cntv_tval((uintn_t)MIN(cycles,(uint64_t)UINT32_MAX));
+		arm_write_cntv_ctl(1);
+	}
 	return 0;
 }
 
 static void arm_timer_shutdown(clockevent_device*event){
 	(void)event;
-	arm_write_cntv_ctl(0);
+	if(host_physical_timer)arm_write_cntp_ctl(0);
+	else arm_write_cntv_ctl(0);
 }
 
 struct arm_arch_timer_data{
@@ -140,6 +148,13 @@ static int arm_timer_probe(device*dev){
 	if(unlikely(!clocksource_is_initialized()))RET(EPROBE_DEFER);
 	/* The standard ARM timer binding orders the virtual PPI third. */
 	r=of_irq_get(&dev->of,ARM_TIMER_VIRT_INDEX,&irq,&type);
+	if(arm64_host_is_vhe()){
+		r=of_irq_get(&dev->of,ARM_TIMER_IRQ_HYPERVISOR_VIRTUAL,&irq,&type);
+		if(r){
+			r=of_irq_get(&dev->of,ARM_TIMER_IRQ_HYPERVISOR_PHYSICAL,&irq,&type);
+			host_physical_timer=true;
+		}
+	}
 	if(unlikely(r!=0))RET(r);
 	if(type!=IRQ_TYPE_NONE){
 		r=irq_set_type(irq,type);

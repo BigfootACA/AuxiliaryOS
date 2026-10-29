@@ -39,7 +39,8 @@ void arch_early_setup(void){
 	PANIC_IF(rel==CURR_EL0,"Impossible run under EL0");
 	PANIC_IF(rel==CURR_EL3,"Unknown Exception Level");
 	PANIC_IF(rel<CURR_EL0||rel>CURR_EL3,"Unknown Exception Level");
-	PANIC_IF(cel!=CURR_EL1,"Impossible run without EL1");
+	PANIC_IF(cel!=CURR_EL1&&!arm64_host_is_vhe(),"Unsupported host exception level");
+	if(arm64_host_is_vhe())log_info("VHE host uses EL2 with E2H/TGE");
 	libc_implement_init_aarch64();
 	arm_timer_init();
 	gic_v3_preserve_boot_tables();

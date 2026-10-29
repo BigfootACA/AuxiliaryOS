@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* Owned nVHE CPU execution; independent of EFI and the eventual KVM frontend. */
+/* Owned native CPU execution, independent of EFI and frontends. */
 
 #include<arch/arm64/native-virt.h>
 #include<arch/arm64/hyp-space.h>
@@ -7,6 +7,8 @@
 #include<arch/arm64/virt-stage2.h>
 #include<arch/arm64/virt-cpu.h>
 #include<arch/arm64/virt-fault.h>
+#include<arch/arm64/platform.h>
+#include<kernel/time/clockevent.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/irq.h>
 #include<kernel/task/sync.h>
@@ -35,6 +37,10 @@ typedef enum native_nv_encoding{
 	NATIVE_NV_BASE=NID_MMFR2_NV_BASE,
 	NATIVE_NV2=NID_MMFR2_NV2,
 }native_nv_encoding;
+
+virt_engine_kind arm64_native_engine_kind(void){
+	return arm64_host_is_vhe()?VIRT_ENGINE_ARM64_VHE:VIRT_ENGINE_ARM64_NVHE;
+}
 
 bool arm64_native_has_nv_el2(void){
 	hyp_info info;
@@ -73,7 +79,8 @@ static bool late_timer_interrupt(unsigned irq,void*argument){
 static int native_ready(void){
 	hyp_info info;
 	if(hyp_get_info(&info))return ENOTSUP;
-	if(!(info.features&HYP_FEATURE_VCPU)||(info.hcr&(UINT64_C(1)<<34)))return ENOTSUP;
+	if(!(info.features&HYP_FEATURE_VCPU))return ENOTSUP;
+	if((info.hcr&(UINT64_C(1)<<34))&&!arm64_host_is_vhe())return ENOTSUP;
 	/* MPAM needs a resource-control trap bank before untrusted EL1 entry. */
 	uint64_t pfr0,pfr1;
 	__asm__ volatile("mrs %0,id_aa64pfr0_el1; mrs %1,id_aa64pfr1_el1":"=r"(pfr0),"=r"(pfr1));
@@ -91,7 +98,8 @@ static int native_ready(void){
 		}
 		if(!result){
 			timer_irq=irq;
-			result=irq_register(irq,late_timer_interrupt,NULL,"native-hyp-timer");
+			clockevent_device*event=clockevent_get_current();
+			if(!event||event->irq!=irq)result=irq_register(irq,late_timer_interrupt,NULL,"native-hyp-timer");
 			if(result)timer_irq=IRQ_SPURIOUS;
 		}
 	}
@@ -393,6 +401,8 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	uintn_t flags=irq_save();
 	result=arm64_stage2_check_cpu(vcpu->vm->stage2);
 	bool masked=true,changed=false;
+	bool host_masked=true,host_changed=false;
+	clockevent_device*event=clockevent_get_current();
 	uint64_t count;
 	__asm__ volatile("isb; mrs %0,cntpct_el0":"=r"(count)::"memory");
 	bool guest_level=(context->guest.sys[NATIVE_CNTV_CTL]&3)==1&&
@@ -407,6 +417,14 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 		exit->reason=NATIVE_EXIT_INTERRUPT;
 		irq_restore(flags);
 		goto done;
+	}
+	/* Keep a pending EL2 clockevent from repeatedly exiting a masked caller. */
+	if(!result&&arm64_host_is_vhe()&&event&&event->irq!=timer_irq){
+		result=irq_get_irqchip_state(event->irq,IRQCHIP_STATE_MASKED,&host_masked);
+		if(!result&&!host_masked){
+			host_changed=true;
+			result=irq_set_irqchip_state(event->irq,IRQCHIP_STATE_MASKED,true);
+		}
 	}
 	if(!result)result=irq_get_irqchip_state(virtual_timer_irq,IRQCHIP_STATE_MASKED,&masked);
 	/* A future timer may interrupt EL2 immediately when it expires. Mask
@@ -427,6 +445,10 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	 * host clockevent PPI. Never change its global descriptor enable bit. */
 	if(changed){
 		int restored=irq_set_irqchip_state(virtual_timer_irq,IRQCHIP_STATE_MASKED,masked);
+		if(!result)result=restored;
+	}
+	if(host_changed){
+		int restored=irq_set_irqchip_state(event->irq,IRQCHIP_STATE_MASKED,host_masked);
 		if(!result)result=restored;
 	}
 	irq_restore(flags);

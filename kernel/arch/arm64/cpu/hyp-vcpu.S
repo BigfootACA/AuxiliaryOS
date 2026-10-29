@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-/* nVHE guest entry/exit. All writable state lives in the owned CPU context. */
+/* EL1 guest entry with owned state and private EL2 translation. */
 
 #include<asm.h>
 #include<defines.h>
@@ -8,6 +8,7 @@
 #include<hyp.h>
 #include"hyp-scope.h"
 #include"hyp-vcpu.h"
+#include"hyp-vcpu-alias.h"
 
 /* PoC-by-VA maintenance uses the installed guest S1/S2, as in KVM. Keep
  * PoU/set-way interception and the existing host retirement guarantees. */
@@ -74,7 +75,9 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	ldr x1, [x0, #HYP_CONTEXT_RESERVED]
 	tbz x1, #0, .Lvcpu_permission
 	mrs x1, hcr_el2
-	tbnz x1, #HCR_E2H_BIT, .Lvcpu_unsupported
+	tbnz x1, #HCR_E2H_BIT, hyp_proc_call_vcpu_run_vhe
+hyp_vcpu_run_common:
+	.globl hyp_vcpu_run_common
 	ldr x20, [x0, #HYP_CONTEXT_X(1)]
 	add x2, x0, #HYP_CONTEXT_SIZE
 	ldr x1, [x2, #HYP_SCOPE_CONTEXT]
@@ -304,15 +307,7 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 .Lvcpu_host_tag_access:
 	/* Save all host vectors before any lower-EL vector-length change. */
 	ldr x1, [x20, #NHYP_VALUE(NHYP_CPTR)]
-	bic x1, x1, #(1<<CPTR_TFP_BIT)
-	tst x22, #NFEAT_SVE
-	b.eq .Lvcpu_host_vector_access
-	bic x1, x1, #(1<<CPTR_TZ_BIT)
-.Lvcpu_host_vector_access:
-	tst x22, #NFEAT_SME
-	b.eq .Lvcpu_host_sme_access
-	bic x1, x1, #(1<<12)
-.Lvcpu_host_sme_access:
+	hyp_vector_access x1, x22
 	msr cptr_el2, x1
 	isb
 	add x0, x20, #NATIVE_VCPU_HOST
@@ -326,8 +321,8 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	mov x1, x22
 	bl hyp_vcpu_save_bank
 	bl hyp_vcpu_block_walks
-	msr cntp_ctl_el0, xzr
-	msr cntv_ctl_el0, xzr
+	guest_msr cntp_ctl_el0, S3_5_C14_C2_1, xzr
+	guest_msr cntv_ctl_el0, S3_5_C14_C3_1, xzr
 	msr mdscr_el1, xzr
 	ldr x1, =GUEST_MDCR
 	msr mdcr_el2, x1
@@ -364,6 +359,10 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_CNTPOFF)]
 	cmp x1, #0
 	cset x1, eq
+	mrs x2, hcr_el2
+	tbz x2, #34, .Lvcpu_guest_timer_control
+	lsl x1, x1, #10
+.Lvcpu_guest_timer_control:
 	msr cnthctl_el2, x1
 	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_CNTVOFF)]
 	msr cntvoff_el2, x1
@@ -396,6 +395,10 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	 * never the effective physical EL1 controls for its virtual EL2. */
 	orr x1, x1, #(1<<HCR_TRVM_BIT)
 .Lvcpu_hcr_ready:
+	ldr x2, [x20, #NHYP_VALUE(NHYP_HCR)]
+	tbz x2, #34, .Lvcpu_hcr_write
+	orr x1, x1, #(1ULL<<34)
+.Lvcpu_hcr_write:
 	msr hcr_el2, x1
 	isb
 	/* NV/NV1 permission interpretations may be cached. Retire only this
@@ -417,6 +420,10 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	/* TZ/TSM also gate EL2 accesses to the lower-EL vector-length registers.
 	 * Install guest traps only after restoring that bank at EL2. */
 	ldr x1, =GUEST_CPTR
+	mrs x2, hcr_el2
+	tbz x2, #34, .Lvcpu_cptr_write
+	ldr x1, =((3<<20)|(1<<31)|(1<<28))
+.Lvcpu_cptr_write:
 	msr cptr_el2, x1
 	isb
 	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_PC)]

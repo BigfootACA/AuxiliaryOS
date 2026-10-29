@@ -50,6 +50,7 @@ static virt_platform native_platform={
 REGISTER_VIRT_PLATFORM(native,native_platform);
 
 static int native_probe(virt_engine_info*info){
+	if(arm64_host_is_vhe())return ENOTSUP;
 	unsigned ipa_bits;
 	int result=arm64_native_probe(&ipa_bits);
 	if(result)return result;
