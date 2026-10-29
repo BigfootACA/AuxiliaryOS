@@ -249,7 +249,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}
 	window_live=true;
 	setvbuf(stderr,NULL,_IONBF,0);
-	fprintf(stderr,"lvgl-app: created %s id=%u\n",host->title,aux_lv_window_id(window));
+	fprintf(stdout,"lvgl-app: created %s id=%u\n",host->title,aux_lv_window_id(window));
 	screen=(lv_obj_t*)aux_lv_window_screen(window);
 	if(!screen){
 		aux_lv_app_cleanup(host);
@@ -262,7 +262,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	pack=aux_lv_app_load_pack(&prefs);
 	aux_lv_app_apply_theme(screen,pack,prefs.theme);
 	aux_lv_app_build(host,screen,pack);
-	fprintf(stderr,"lvgl-app: built %s\n",host->title);
+	fprintf(stdout,"lvgl-app: built %s\n",host->title);
 	{
 		int present=aux_lv_app_present_now(window,screen);
 		if(present<0){
@@ -283,7 +283,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	client=aux_lv_window_client(window);
 	rendered_generation=client->mapped_info.generation;
 	aux_lv_app_show(host,window);
-	fprintf(stderr,"lvgl-app: first present %s\n",host->title);
+	fprintf(stdout,"lvgl-app: first present %s\n",host->title);
 	aux_lv_window_set_refresh(window,true);
 	if(host->once){
 		result=0;

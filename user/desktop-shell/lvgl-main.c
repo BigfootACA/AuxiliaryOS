@@ -2131,7 +2131,7 @@ static void shell_start_app(const char*program){
 		execv(program,arguments);
 		_exit(127);
 	}
-	fprintf(stderr,"desktop-shell: launch %s pid %d\n",program,(int)child);
+	fprintf(stdout,"desktop-shell: launch %s pid %d\n",program,(int)child);
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 		/* The search that found it is done with the keyboard; an app that types asks again. */
 		(void)gui_wm_client_ime_hide(shell_main.wm_path);

@@ -240,6 +240,12 @@ class Desktop:
         start = len(self.history)
         self.command(f"BUSMGR_TRACE={TRACE} busmgr --filter={shlex.quote(filter_text)} &")
         self.wait_log("lvgl-app: first present Bus Manager", start)
+        # The session logs stdout at INFO and stderr at ERROR: a program that
+        # came up belongs on the first, or every start reads as a failure.
+        for line in self.history[start:].splitlines():
+            if re.search(r"desktop-shell: launch .* pid \d+$|"
+                         r"lvgl-app: (created|built|first present) ", line):
+                assert " ERROR: " not in line, line
 
     def stop_app(self):
         self.command(
