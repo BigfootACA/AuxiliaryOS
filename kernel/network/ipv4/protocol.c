@@ -411,7 +411,7 @@ static void ipv4_deliver_raw(
 }
 
 static int ipv4_input(
-	net_device*dev,const void*packet,size_t length
+	net_device*dev,const void*packet,size_t length,const net_packet_info*packet_info
 ){
 	struct iphdr header;
 	size_t header_length,total;
@@ -437,7 +437,7 @@ static int ipv4_input(
 		);
 		if(r==EINPROGRESS)return 0;
 		if(r)return r;
-		r=ipv4_input(dev,reassembled,reassembled_length);
+		r=ipv4_input(dev,reassembled,reassembled_length,NULL);
 		free(reassembled);
 		return r;
 	}
@@ -488,6 +488,10 @@ static int ipv4_input(
 			.broadcast=ipv4_destination_broadcast(dev,header.daddr),
 			.multicast=IN_MULTICAST(ntohl(header.daddr)),
 		};
+		if(packet_info&&packet_info->rx_segments>1){
+			info.checksum_validated=packet_info->offload.checksum_state==NETDEV_CHECKSUM_VALIDATED;
+			info.gro_size=packet_info->offload.gso_size;
+		}
 		int r;
 		inet_address_set_ipv4(&info.source,header.saddr);
 		inet_address_set_ipv4(&info.destination,header.daddr);
@@ -513,7 +517,7 @@ static int ipv4_packet_receive(
 	(void)protocol;
 	(void)private;
 	if(packet_info&&(packet_info->outgoing||packet_info->packet_type==PACKET_OTHERHOST))return ENOPROTOOPT;
-	return ipv4_input(dev,packet,length);
+	return ipv4_input(dev,packet,length,packet_info);
 }
 
 static net_packet_handler ipv4_packet_handler={

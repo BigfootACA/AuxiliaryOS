@@ -63,7 +63,7 @@ static int receive_input(tcp_endpoint *endpoint, uint32_t base,
 		payload[i] = (uint8_t)(offset + i);
 	return tcp_input_endpoint(endpoint, base + offset, 100, TH_ACK | flags,
 				 65535, 1460, TCP_WINDOW_SCALE_NONE, false,
-				 NULL, 0, 0, payload, length);
+				 NULL, 0, 0, payload, length, 0);
 }
 
 static void receive_read(socket *owner, size_t offset, size_t length)

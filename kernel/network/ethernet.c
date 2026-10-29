@@ -19,6 +19,7 @@
 #include<linux/if_packet.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/ethernet.h>
+#include<kernel/net/gro.h>
 #include<kernel/crypt/hwrng.h>
 #include<kernel/time/timer.h>
 
@@ -102,9 +103,9 @@ int ethernet_xmit(
 	return ethernet_xmit_from(dev,destination,protocol,payload,length,NULL);
 }
 
-int ethernet_receive_info(
+static int ethernet_receive_common(
 	net_device*dev,const void*frame,size_t length,
-	const net_packet_info*metadata
+	const net_packet_info*metadata,net_gro*gro
 ){
 	const ethernet_header*header=frame;
 	const uint8_t*payload=(const uint8_t*)frame+ETH_HLEN;
@@ -175,7 +176,21 @@ int ethernet_receive_info(
 	packet_info.outgoing=false;
 	packet_info.origin=NULL;
 	payload=(const uint8_t*)frame+header_length;
+	if(gro)
+		return net_gro_receive(
+			gro,dev,protocol,payload,length-header_length,&packet_info
+		);
 	return netdev_receive_info(dev,protocol,payload,length-header_length,&packet_info);
+}
+
+int ethernet_receive_info(
+	net_device*dev,const void*frame,size_t length,const net_packet_info*info
+){
+	return ethernet_receive_common(dev,frame,length,info,NULL);
+}
+
+int ethernet_gro_receive(net_gro*gro,net_device*dev,const void*frame,size_t length){
+	return ethernet_receive_common(dev,frame,length,NULL,gro);
 }
 
 int ethernet_receive(net_device*dev,const void*frame,size_t length){

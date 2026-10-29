@@ -578,7 +578,7 @@ int tcp_input_endpoint(
 	uint8_t flags,uint16_t window,size_t peer_mss,uint8_t peer_wscale,
 	bool peer_sack_permitted,
 	const tcp_sack_block*peer_sack_blocks,size_t peer_sack_count,
-	uint16_t urgent_pointer,const uint8_t*data,size_t data_length
+	uint16_t urgent_pointer,const uint8_t*data,size_t data_length,size_t gro_size
 ){
 	tcp_rx_chunk*chunk=NULL;
 	tcp_tx_segment*retransmit=NULL;
@@ -742,7 +742,7 @@ int tcp_input_endpoint(
 		goto snapshot_ack;
 	}
 	if(wire_data_length)
-		tcp_receive_mss_update_locked(endpoint,wire_data_length,flags);
+		tcp_receive_mss_update_locked(endpoint,gro_size?:wire_data_length,flags);
 	endpoint->last_ack_received_ms=now;
 	if(has_bit(flags,TH_URG))tcp_urgent_update_locked(
 		endpoint,sequence,urgent_pointer,data,wire_data_length

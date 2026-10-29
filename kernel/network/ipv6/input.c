@@ -166,6 +166,10 @@ static int ipv6_input_internal(
 	info.ifindex=dev->ifindex;
 	info.hop_limit=header.hop_limit;
 	info.multicast=ipv6_address_multicast(&header.daddr);
+	if(packet_info&&packet_info->rx_segments>1&&!offset&&!seen_fragment){
+		info.checksum_validated=packet_info->offload.checksum_state==NETDEV_CHECKSUM_VALIDATED;
+		info.gro_size=packet_info->offload.gso_size;
+	}
 	inet_address_set_ipv6(&info.source,header.saddr.s6_addr);
 	inet_address_set_ipv6(&info.destination,header.daddr.s6_addr);
 	if(info.multicast){

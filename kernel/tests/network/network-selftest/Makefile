@@ -1,4 +1,5 @@
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/checksum.c.o
+target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/gro.c.o
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/netdevice.c.o
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/socket.c.o
 target-kernel-tests-network-network-selftest += $(O)/kernel/tests/network/network-selftest/loopback.c.o

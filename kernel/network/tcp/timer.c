@@ -650,10 +650,13 @@ int tcp_receive(
 	wire_flow.remote.address=info->destination;
 	wire_flow.remote.port=header.dest;
 	wire_flow.remote.ifindex=info->ifindex;
-	CHKRET(inet_flow_checksum(
-		&wire_flow,IPPROTO_TCP,payload,length,&checksum
-	));
-	if(unlikely(checksum!=0))RET(EBADMSG);
+	if(!info->checksum_validated){
+		CHKRET(inet_flow_checksum(
+			&wire_flow,IPPROTO_TCP,payload,length,&checksum
+		));
+		if(unlikely(checksum!=0))
+			RET(EBADMSG);
+	}
 	inet_flow_reverse(&flow,&wire_flow);
 	sequence=ntohl(header.seq);
 	acknowledgement=ntohl(header.ack_seq);
@@ -682,7 +685,7 @@ int tcp_receive(
 			endpoint,sequence,acknowledgement,flags,window,peer_mss,peer_wscale,
 			peer_sack_permitted,
 			peer_sack_blocks,peer_sack_count,
-			ntohs(header.urg_ptr),data,data_length
+			ntohs(header.urg_ptr),data,data_length,info->gro_size
 		);
 		tcp_endpoint_put(endpoint);
 		return r;

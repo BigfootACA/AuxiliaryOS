@@ -3,6 +3,7 @@
 
 #define TAG "stmmac"
 #include"stmmac-core.h"
+#include<kernel/net/gro.h>
 
 static void stmmac_make_mac(stmmac_priv*priv,uint8_t mac[ETH_ALEN]){
 	uint64_t value = priv->physical ? priv->physical : (uintptr_t)priv;
@@ -103,6 +104,7 @@ void stmmac_wait_rx_idle(stmmac_priv*priv){
 }
 
 unsigned int stmmac_rx_poll(stmmac_priv*priv){
+	net_gro gro={0};
 	unsigned int work=0,last_index=0;
 	uintn_t flags=spinlock_lock_irqsave(&priv->state_lock);
 	if(!priv->opened){
@@ -144,7 +146,7 @@ unsigned int stmmac_rx_poll(stmmac_priv*priv){
 
 		mem_barrier();
 		if(valid&&length-ETH_FCS_LEN<=priv->netdev->mtu+ETH_HLEN)
-			(void)ethernet_receive(priv->netdev,buffer->cpu,length-ETH_FCS_LEN);
+			(void)ethernet_gro_receive(&gro,priv->netdev,buffer->cpu,length-ETH_FCS_LEN);
 		else if(!context){
 			uintn_t stat_flags=spinlock_lock_irqsave(&priv->netdev->lock);
 			priv->netdev->stats.rx_errors++;
@@ -161,6 +163,7 @@ unsigned int stmmac_rx_poll(stmmac_priv*priv){
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
 		work++;
 	}
+	net_gro_flush(&gro);
 	flags=spinlock_lock_irqsave(&priv->state_lock);
 	if(priv->opened){
 		if(work){

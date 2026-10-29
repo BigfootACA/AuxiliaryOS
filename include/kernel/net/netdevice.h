@@ -239,6 +239,9 @@ struct net_packet_info{
 	bool outgoing;
 	void*origin;
 	net_packet_offload offload;
+	/* Original wire accounting for a software receive aggregate. */
+	uint16_t rx_segments;
+	size_t rx_wire_length;
 };
 
 struct net_packet_handler{

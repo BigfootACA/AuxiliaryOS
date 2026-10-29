@@ -14,6 +14,7 @@
 
 extern int network_selftest_netdevice(void);
 extern int network_selftest_checksum(void);
+extern int network_selftest_gro(void);
 extern int network_selftest_socket(void);
 extern int network_selftest_loopback(void);
 extern int network_selftest_ipv4(void);

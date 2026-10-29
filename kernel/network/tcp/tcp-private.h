@@ -609,7 +609,7 @@ extern int tcp_input_endpoint(
 	uint8_t flags,uint16_t window,size_t peer_mss,uint8_t peer_wscale,
 	bool peer_sack_permitted,
 	const tcp_sack_block*peer_sack_blocks,size_t peer_sack_count,
-	uint16_t urgent_pointer,const uint8_t*data,size_t data_length
+	uint16_t urgent_pointer,const uint8_t*data,size_t data_length,size_t gro_size
 );
 extern int tcp_segment_output(
 	const inet_flow*flow,const tcp_tx_segment*segment,uint8_t hop_limit,

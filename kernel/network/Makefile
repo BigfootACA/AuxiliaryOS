@@ -1,5 +1,6 @@
 target-kernel-network += $(O)/kernel/network/loopback.c.o
 target-kernel-network += $(O)/kernel/network/ethernet.c.o
+target-kernel-network += $(O)/kernel/network/gro.c.o
 target-kernel-network += $(O)/kernel/network/inet.c.o
 include $(TOPDIR)/kernel/network/netdevice/Makefile
 include $(TOPDIR)/kernel/network/socket/Makefile

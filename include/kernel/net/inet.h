@@ -72,6 +72,8 @@ struct inet_packet_info{
 	uint8_t hop_limit;
 	bool broadcast;
 	bool multicast;
+	bool checksum_validated;
+	uint16_t gro_size;
 };
 
 struct inet_transport_error_info{
