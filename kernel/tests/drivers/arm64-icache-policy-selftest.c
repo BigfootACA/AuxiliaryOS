@@ -5,6 +5,10 @@
 #include<errno.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/vma.h>
+#include<platform.h>
+#include<mmu.h>
 #include"../../arch/arm64/lib/cache-policy.h"
 
 static unsigned passed,failed;
@@ -40,6 +44,14 @@ static int icache_policy_selftest(void){
 	check(arm64_icache_way_size(2U|(127U<<13)|(3U<<3),false)==8192,"legacy CCSIDR decodes 32KiB four-way cache geometry");
 	check(arm64_icache_way_size(2U|(63U<<13),false)==4096,"a page-sized VIPT way remains conservatively aliasing");
 	check(arm64_icache_way_size(2ULL|(127ULL<<32)|(1024ULL<<3),true)==8192,"CCIDX sets do not overlap the extended associativity");
+	mm_struct*mm=mm_new();
+	if(!mm)check(false,"allocate a root for the non-memory PFN probe");
+	else{
+		memory_map_flags flags={.num=MEM_FLAG_ROX};
+		check(!mmu_map_virt_to_phy(mm->root,0x2400000,PHY_ADDR_MAX&~(PAGE_SIZE-1UL),
+			PAGE_SIZE,MEM_USER_CODE,flags),"unmapped non-memory PFN publishes without touching a kernel alias");
+		mm_unref(mm);
+	}
 	log_info("ARM64 I-cache policy self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

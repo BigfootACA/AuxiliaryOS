@@ -492,6 +492,33 @@ void mmu_item_set_next_tbl(
 	else arm_ins_sync_barrier();
 }
 
+static bool exec_page_ram(uintn_t phys){
+	page*p=phys_to_page(phys);
+	if(p&&(p->properties&PAGE_PROP_MANAGED))return true;
+	memory_map map;
+	if(!mm_lookup_phy_map_item(&map,phys)||phys-map.base>map.size||
+		PAGE_SIZE>map.size-(phys-map.base))return false;
+	return map.type==MEM_AVAILABLE||map.type==MEM_HEAP||map.type==MEM_KERNEL;
+}
+
+static void sync_user_exec(uintn_t phys,size_t size){
+	void*start=NULL;
+	size_t bytes=0;
+	for(size_t off=0;off<size;off+=PAGE_SIZE){
+		uintn_t alias=mm_phys_to_virt(phys+off);
+		bool ram=alias!=UINTN_MAX&&exec_page_ram(phys+off)&&
+			mm_virt_is_normal((void*)alias,PAGE_SIZE);
+		if(bytes&&(!ram||alias!=(uintn_t)start+bytes)){
+			cache_inv_ins(start,bytes);
+			bytes=0;
+		}
+		if(!ram)continue;
+		if(!bytes)start=(void*)alias;
+		bytes+=PAGE_SIZE;
+	}
+	if(bytes)cache_inv_ins(start,bytes);
+}
+
 void mmu_item_set_block(
 	table_desc*item,
 	uint8_t level,
@@ -506,9 +533,9 @@ void mmu_item_set_block(
 		TABLE_DESC_BLOCK_L3:
 		TABLE_DESC_BLOCK;
 	tmp.page=ADDR_TO_PAGE(phys);
-	/* Sync every executable user leaf, including pinned and PFNMAP pages. */
+	/* Non-memory PFNs need not have a normal kernel alias. */
 	if(tmp.block.accessible&&tmp.block.unpriv_access&&!tmp.block.unpriv_noexec)
-		cache_inv_ins((void*)mm_phys_to_virt(phys),MMU_BLOCK_SIZE(level));
+		sync_user_exec(phys,MMU_BLOCK_SIZE(level));
 	bool replaced=item->valid;
 	item->value=tmp.value;
 	mem_barrier();

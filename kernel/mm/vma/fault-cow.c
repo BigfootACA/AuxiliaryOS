@@ -171,7 +171,8 @@ int mm_write_user(mm_struct*mm,uintn_t addr,const void*src,size_t len){
 		}
 		chunk=MIN(len-done,PAGE_SIZE-((addr+done)%PAGE_SIZE));
 		memcpy(k+((addr+done)%PAGE_SIZE),src+done,chunk);
-		if(has_bit(a->prot,VM_EXEC))cache_inv_ins(k+((addr+done)%PAGE_SIZE),chunk);
+		if(has_bit(a->prot,VM_EXEC)&&mm_virt_is_normal(k,PAGE_SIZE))
+			cache_inv_ins(k+((addr+done)%PAGE_SIZE),chunk);
 		spinlock_unlock(&mm->lock);
 		done+=chunk;
 	}
@@ -193,7 +194,8 @@ int mm_zero_user(mm_struct*mm,uintn_t addr,size_t len){
 		}
 		chunk=MIN(len-done,PAGE_SIZE-((addr+done)%PAGE_SIZE));
 		memzero(k+((addr+done)%PAGE_SIZE),chunk);
-		if(has_bit(a->prot,VM_EXEC))cache_inv_ins(k+((addr+done)%PAGE_SIZE),chunk);
+		if(has_bit(a->prot,VM_EXEC)&&mm_virt_is_normal(k,PAGE_SIZE))
+			cache_inv_ins(k+((addr+done)%PAGE_SIZE),chunk);
 		spinlock_unlock(&mm->lock);
 		done+=chunk;
 	}
@@ -266,7 +268,8 @@ int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len){
 		}
 		chunk=MIN(len-done,PAGE_SIZE-((dst+done)%PAGE_SIZE));
 		memcpy(k+((dst+done)%PAGE_SIZE),src+done,chunk);
-		if(has_bit(a->prot,VM_EXEC))cache_inv_ins(k+((dst+done)%PAGE_SIZE),chunk);
+		if(has_bit(a->prot,VM_EXEC)&&mm_virt_is_normal(k,PAGE_SIZE))
+			cache_inv_ins(k+((dst+done)%PAGE_SIZE),chunk);
 		spinlock_unlock(&mm->lock);
 		done+=chunk;
 	}
