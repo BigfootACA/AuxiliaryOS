@@ -373,21 +373,21 @@ static void test_argv_and_optional_service(void){
 	check(start_session(false,false,false)==0&&mock.spawn_count==7,
 		"session starts per-display services and one notification daemon");
 	/* Without --dpi the manager and shell follow the density each display reports. */
-	check(!strcmp(mock.paths[0],"/bin/window-manager")&&
+	check(!strcmp(mock.paths[0],"/bin/desktopd")&&
 		mock.argument_counts[0]==9&&!strcmp(mock.arguments[0][0],"/bin/window-manager")&&
 		!strcmp(mock.arguments[0][1],"--display")&&!strcmp(mock.arguments[0][2],"02")&&
 		!strcmp(mock.arguments[0][3],"--path")&&
 		!strcmp(mock.arguments[0][4],"/desktop/wm/2"),
 		"primary window manager serves at its display's bus path");
-	check(!strcmp(mock.paths[1],"/bin/notificationd")&&
+	check(!strcmp(mock.paths[1],"/bin/desktopd")&&
 		mock.argument_counts[1]==3&&!strcmp(mock.arguments[1][0],"/bin/notificationd")&&
 		!strcmp(mock.arguments[1][1],"--display")&&!strcmp(mock.arguments[1][2],"02"),
 		"primary notification service receives its display");
-	check(!strcmp(mock.paths[2],"/bin/assistive")&&
+	check(!strcmp(mock.paths[2],"/bin/desktopd")&&
 		mock.argument_counts[2]==3&&!strcmp(mock.arguments[2][0],"/bin/assistive")&&
 		!strcmp(mock.arguments[2][1],"--display")&&!strcmp(mock.arguments[2][2],"02"),
 		"primary assistive service claims its display accessibility owner");
-	check(!strcmp(mock.paths[3],"/bin/desktop-shell")&&
+	check(!strcmp(mock.paths[3],"/bin/desktopd")&&
 		mock.argument_counts[3]==15&&!strcmp(mock.arguments[3][0],"/bin/desktop-shell")&&
 		!strcmp(mock.arguments[3][1],"--display")&&!strcmp(mock.arguments[3][2],"02")&&
 		!strcmp(mock.arguments[3][3],"--wm")&&
@@ -398,12 +398,12 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.arguments[3][8],"/dev/input/event3")&&
 		!strcmp(mock.arguments[3][9],"--mode")&&!strcmp(mock.arguments[3][10],"mobile"),
 		"primary desktop shell receives its display, manager, supervisor, and input");
-	check(!strcmp(mock.paths[4],"/bin/window-manager")&&
+	check(!strcmp(mock.paths[4],"/bin/desktopd")&&
 		!strcmp(mock.arguments[4][2],"7")&&
 		!strcmp(mock.arguments[4][4],"/desktop/wm/7")&&
-		!strcmp(mock.paths[5],"/bin/assistive")&&
+		!strcmp(mock.paths[5],"/bin/desktopd")&&
 		!strcmp(mock.arguments[5][2],"7")&&
-		!strcmp(mock.paths[6],"/bin/desktop-shell")&&
+		!strcmp(mock.paths[6],"/bin/desktopd")&&
 		mock.argument_counts[6]==13&&
 		!strcmp(mock.arguments[6][2],"7")&&
 		!strcmp(mock.arguments[6][4],"/desktop/wm/7")&&
@@ -425,7 +425,7 @@ static void test_argv_and_optional_service(void){
 		mock_reset();
 		check(desktop_session_init(&session,&bound,&mock_process,&mock_clock,&mock)==0&&
 			desktop_session_start(&session)==0&&mock.spawn_count==4&&
-			!strcmp(mock.paths[0],"/bin/window-manager")&&
+			!strcmp(mock.paths[0],"/bin/desktopd")&&
 			mock.argument_counts[1]==11&&mock.argument_counts[3]==13&&
 			!strcmp(mock.arguments[2][2],"49")&&
 			!strcmp(mock.arguments[2][4],"/desktop/wm/49")&&
@@ -436,19 +436,19 @@ static void test_argv_and_optional_service(void){
 		desktop_session_options_destroy(&bound);
 	}
 	check(start_session(false,true,false)==0&&mock.spawn_count==6&&
-		!strcmp(mock.paths[0],"/bin/window-manager")&&
-		!strcmp(mock.paths[1],"/bin/assistive")&&
-		!strcmp(mock.paths[2],"/bin/desktop-shell")&&
-		!strcmp(mock.paths[3],"/bin/window-manager")&&
-		!strcmp(mock.paths[4],"/bin/assistive")&&
-		!strcmp(mock.paths[5],"/bin/desktop-shell"),
+		!strcmp(mock.paths[0],"/bin/desktopd")&&
+		!strcmp(mock.paths[1],"/bin/desktopd")&&
+		!strcmp(mock.paths[2],"/bin/desktopd")&&
+		!strcmp(mock.paths[3],"/bin/desktopd")&&
+		!strcmp(mock.paths[4],"/bin/desktopd")&&
+		!strcmp(mock.paths[5],"/bin/desktopd"),
 		"no-notifications disables the shared notification daemon");
 	stop_session();
 	check(start_session(false,true,true)==0&&mock.spawn_count==4&&
-		!strcmp(mock.paths[0],"/bin/window-manager")&&
-		!strcmp(mock.paths[1],"/bin/desktop-shell")&&
-		!strcmp(mock.paths[2],"/bin/window-manager")&&
-		!strcmp(mock.paths[3],"/bin/desktop-shell"),
+		!strcmp(mock.paths[0],"/bin/desktopd")&&
+		!strcmp(mock.paths[1],"/bin/desktopd")&&
+		!strcmp(mock.paths[2],"/bin/desktopd")&&
+		!strcmp(mock.paths[3],"/bin/desktopd"),
 		"disabled optional services leave one manager and shell per display");
 	stop_session();
 	reset_options(&options);
@@ -498,23 +498,23 @@ static void test_image_daemon(void){
 	mock_reset();
 	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
 		desktop_session_start(&session)==0&&mock.spawn_count==5&&
-		!strcmp(mock.paths[0],"/bin/imaged")&&mock.argument_counts[0]==1&&
+		!strcmp(mock.paths[0],"/bin/desktopd")&&mock.argument_counts[0]==1&&
 		!strcmp(mock.arguments[0][0],"/bin/imaged")&&
-		!strcmp(mock.paths[1],"/bin/window-manager")&&
-		!strcmp(mock.paths[2],"/bin/desktop-shell")&&
-		!strcmp(mock.paths[3],"/bin/window-manager")&&
-		!strcmp(mock.paths[4],"/bin/desktop-shell"),
+		!strcmp(mock.paths[1],"/bin/desktopd")&&
+		!strcmp(mock.paths[2],"/bin/desktopd")&&
+		!strcmp(mock.paths[3],"/bin/desktopd")&&
+		!strcmp(mock.paths[4],"/bin/desktopd"),
 		"one imaged starts before every display's manager and shell");
 	stop_session();
 	mock_reset();
 	check(desktop_session_init(&session,&options,&mock_process_ready,&mock_clock,&mock)==0&&
-		desktop_session_start(&session)==0&&mock.spawn_count==1&&!strcmp(mock.paths[0],"/bin/imaged"),
+		desktop_session_start(&session)==0&&mock.spawn_count==1&&!strcmp(mock.paths[0],"/bin/desktopd"),
 		"the managers and shells wait while imaged is not serving yet");
 	mock.now+=100U;
 	check(desktop_session_step(&session)==0&&mock.spawn_count==1,"they keep waiting until it serves");
 	mock.images_ready=true,mock.now+=10U;
 	check(desktop_session_step(&session)==0&&mock.spawn_count==5&&
-		!strcmp(mock.paths[1],"/bin/window-manager")&&!strcmp(mock.paths[2],"/bin/desktop-shell"),
+		!strcmp(mock.paths[1],"/bin/desktopd")&&!strcmp(mock.paths[2],"/bin/desktopd"),
 		"they start as soon as imaged serves");
 	stop_session();
 	mock_reset();
@@ -538,17 +538,17 @@ static void test_bootmenu(void){
 	mock_reset();
 	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
 		desktop_session_start(&session)==0&&mock.spawn_count==3&&
-		!strcmp(mock.paths[0],"/bin/window-manager")&&
+		!strcmp(mock.paths[0],"/bin/desktopd")&&
 		!strcmp(mock.paths[1],"/bin/bootmenu")&&mock.argument_counts[1]==4&&
 		!strcmp(mock.arguments[1][1],"--startup")&&!strcmp(mock.arguments[1][3],"0")&&
-		!strcmp(mock.paths[2],"/bin/window-manager"),
+		!strcmp(mock.paths[2],"/bin/desktopd"),
 		"the boot menu starts on the first display and the shells wait");
 	menu=mock.children[1].pid;
 	mock.now+=10000U;
 	check(desktop_session_step(&session)==0&&mock.spawn_count==3,"the shells keep waiting while the menu runs");
 	mark_exit(menu,1);
 	check(desktop_session_step(&session)==0&&mock.spawn_count==5&&
-		!strcmp(mock.paths[3],"/bin/desktop-shell")&&!strcmp(mock.paths[4],"/bin/desktop-shell"),
+		!strcmp(mock.paths[3],"/bin/desktopd")&&!strcmp(mock.paths[4],"/bin/desktopd"),
 		"the shells start once the menu exits, whatever its status");
 	mock.now+=10000U;
 	check(desktop_session_step(&session)==0&&mock.spawn_count==5&&!session.stopping,

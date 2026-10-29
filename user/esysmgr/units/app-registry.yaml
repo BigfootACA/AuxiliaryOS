@@ -22,4 +22,4 @@ service:
     - /system/applications
   actions:
     start:
-      command: /bin/app-registry
+      command: /bin/desktopd app-registry

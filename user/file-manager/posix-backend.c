@@ -220,12 +220,13 @@ int file_manager_posix_launch_open(
 	const file_manager_posix_context*context,const char*path,bool choose
 ){
 	char display[16];
-	char*arguments[7];
+	char*arguments[8];
 	size_t count=0;
 	int length;
 	pid_t child;
 	if(!path||!path[0]){errno=EINVAL;return -1;}
-	arguments[count++]="/bin/open";
+	arguments[count++]="/bin/desktopd";
+	arguments[count++]="open";
 	if(context&&context->launcher.pass_display){
 		length=snprintf(display,sizeof(display),"%u",context->launcher.display);
 		if(length<0||(size_t)length>=sizeof(display)){errno=EOVERFLOW;return -1;}

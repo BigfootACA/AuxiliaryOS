@@ -4,7 +4,6 @@ target-user-assistive += $(O)/user/libgui.so
 target-user-assistive += $(O)/user/liblvgl.so
 
 $(O)/user/assistive.elf: $(target-user-assistive)
-target-user += $(O)/user/assistive.stripped.elf
 
 target-user-assistive-selftest += $(O)/user/assistive/tests/selftest.c.o
 target-user-assistive-selftest += $(O)/user/gui/tests/window-fake.c.o

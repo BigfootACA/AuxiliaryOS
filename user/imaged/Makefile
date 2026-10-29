@@ -7,7 +7,6 @@ target-user-imaged += $(O)/user/libgui.so
 target-user-imaged += $(O)/user/liblvgl.so
 
 $(O)/user/imaged.elf: $(target-user-imaged)
-target-user += $(O)/user/imaged.stripped.elf
 
 target-user-imaged-selftest += $(O)/user/imaged/tests/selftest.c.o
 target-user-imaged-selftest += $(target-user-imaged-core)

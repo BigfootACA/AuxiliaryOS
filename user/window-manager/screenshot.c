@@ -64,7 +64,7 @@ static unsigned char*screenshot_rgba(const void*pixels,const struct wm_snapshot_
 	return rgba;
 }
 
-int main(int argc,char**argv){
+int screenshot_main(int argc,char**argv){
 	static const struct option options[]={
 		{"wm",required_argument,NULL,'w'},
 		{"help",no_argument,NULL,'h'},

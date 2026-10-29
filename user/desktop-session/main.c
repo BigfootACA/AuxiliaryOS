@@ -194,7 +194,7 @@ static const desktop_session_clock_ops desktop_session_posix_clock={
 	.sleep_ms=desktop_session_posix_sleep,
 };
 
-int main(int argc,char**argv){
+int desktop_session_main(int argc,char**argv){
 	static desktop_session_options options;
 	static desktop_session session;
 	int parsed,result,bus;

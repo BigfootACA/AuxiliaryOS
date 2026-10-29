@@ -13,7 +13,8 @@ static void app_registry_signal(int signal_number){
 	app_registry_stopping=1;
 }
 
-int main(void){
+int app_registry_main(int argc,char**argv){
+	(void)argc;(void)argv;
 	gui_app_registry registry={0};
 	int result;
 	if(signal(SIGINT,app_registry_signal)==SIG_ERR||

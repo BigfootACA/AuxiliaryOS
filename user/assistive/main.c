@@ -75,7 +75,7 @@ static void assistive_announce_quiet(void*opaque,const char*line){
 	(void)line;
 }
 
-int main(int argc,char**argv){
+int assistive_applet_main(int argc,char**argv){
 	unsigned output=0;
 	bool once=false,print=false;
 	int parsed,result=1;

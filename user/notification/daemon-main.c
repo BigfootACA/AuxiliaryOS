@@ -61,7 +61,7 @@ static int notification_daemon_options(
 	return optind==argc?0:-1;
 }
 
-int main(int argc,char**argv){
+int notificationd_main(int argc,char**argv){
 	notification_daemon_config config={0};
 	int parsed,result=1,saved=0;
 	parsed=notification_daemon_options(argc,argv,&config);

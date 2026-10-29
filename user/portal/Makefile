@@ -10,7 +10,6 @@ target-user-portal-core += $(O)/libs/mbedtls/builtin.a
 target-user-portal-core += $(O)/user/libconf.so
 target-user-portald += $(O)/user/portal/main.c.o $(target-user-portal-core)
 $(O)/user/portald.elf: $(target-user-portald)
-target-user += $(O)/user/portald.stripped.elf
 target-user-portal-selftest += $(O)/user/portal/tests/selftest.c.o $(target-user-portal-core)
 target-user-portal-selftest += $(O)/user/portal/tests/auth.c.o
 target-user-portal-selftest += $(O)/user/gui/tests/window-fake.c.o

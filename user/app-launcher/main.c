@@ -186,7 +186,7 @@ static int open_choose(open_state*state){
 	return result;
 }
 
-int main(int argc,char**argv){
+int open_main(int argc,char**argv){
 	static const struct option long_options[]={
 		{"display",required_argument,NULL,'d'},
 		{"choose",no_argument,NULL,'c'},

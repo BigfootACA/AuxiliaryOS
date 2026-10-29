@@ -12,7 +12,8 @@ static portal service;
 static volatile sig_atomic_t stopping;
 static void stop(int signal){(void)signal;stopping=1;}
 
-int main(void){
+int portal_main(int argc,char**argv){
+	(void)argc;(void)argv;
 	int result=0;
 	signal(SIGTERM,stop);signal(SIGINT,stop);signal(SIGPIPE,SIG_IGN);
 	gui_i18n_init("portal");

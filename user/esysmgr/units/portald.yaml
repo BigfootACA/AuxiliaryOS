@@ -15,4 +15,4 @@ service:
     - /system/portal
   actions:
     start:
-      command: /bin/portald
+      command: /bin/desktopd portald

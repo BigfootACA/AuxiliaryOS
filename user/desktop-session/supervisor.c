@@ -364,12 +364,12 @@ int desktop_session_init(
 	)))return -1;
 	/* imaged comes first so the managers and shells find it when they draw their first icons. */
 	if(!options->no_images&&session_add_service(
-		session,DESKTOP_SESSION_SERVICE_IMAGES,0,"imaged","/bin/imaged"
+		session,DESKTOP_SESSION_SERVICE_IMAGES,0,"imaged","/bin/desktopd"
 	)<0)goto fail;
 	for(size_t index=0;index<displays;index++){
 		if(session_add_service(
 			session,DESKTOP_SESSION_SERVICE_WINDOW_MANAGER,index,
-			"window-manager","/bin/window-manager"
+			"window-manager","/bin/desktopd"
 		)<0)goto fail;
 		if(index==0&&options->bootmenu&&session_add_service(
 			session,DESKTOP_SESSION_SERVICE_BOOTMENU,index,
@@ -377,15 +377,15 @@ int desktop_session_init(
 		)<0)goto fail;
 		if(index==0&&!options->no_notifications&&session_add_service(
 			session,DESKTOP_SESSION_SERVICE_NOTIFICATIONS,index,
-			"notificationd","/bin/notificationd"
+			"notificationd","/bin/desktopd"
 		)<0)goto fail;
 		if(!options->no_assistive&&session_add_service(
 			session,DESKTOP_SESSION_SERVICE_ASSISTIVE,index,
-			"assistive","/bin/assistive"
+			"assistive","/bin/desktopd"
 		)<0)goto fail;
 		if(session_add_service(
 			session,DESKTOP_SESSION_SERVICE_SHELL,index,
-			"desktop-shell","/bin/desktop-shell"
+			"desktop-shell","/bin/desktopd"
 		)<0)goto fail;
 	}
 	return 0;

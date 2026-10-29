@@ -64,7 +64,7 @@ static int wm_parse_cutout(shell_prefs*prefs,const char*text){
 	return 0;
 }
 
-int main(int argc,char**argv){
+int window_manager_main(int argc,char**argv){
 	enum{
 		WM_OPT_ONCE=256,
 		WM_OPT_DPI,

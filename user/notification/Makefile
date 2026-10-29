@@ -21,13 +21,11 @@ target-user-notification-daemon += $(O)/user/libgui.so
 target-user-notification-daemon += $(O)/user/liblvgl.so
 
 $(O)/user/notificationd.elf: $(target-user-notification-daemon)
-target-user += $(O)/user/notificationd.stripped.elf
 
 target-user-notify-send += $(O)/user/notification/notify-send.c.o
 target-user-notify-send += $(target-user-notification-core)
 
 $(O)/user/notify-send.elf: $(target-user-notify-send)
-target-user += $(O)/user/notify-send.stripped.elf
 
 target-user-notification-selftest += $(O)/user/notification/tests/selftest.c.o
 target-user-notification-selftest += $(O)/user/gui/tests/window-fake.c.o

@@ -6331,7 +6331,7 @@ static int shell_invalid_options(const char*name){
 	return 2;
 }
 
-int main(int argc,char**argv){
+int desktop_shell_main(int argc,char**argv){
 	enum{
 		SHELL_OPT_ONCE=256,
 		SHELL_OPT_INPUT_DISPLAY,

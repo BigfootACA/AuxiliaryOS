@@ -58,7 +58,7 @@ static int imaged_print_stats(const char*path){
 	return 0;
 }
 
-int main(int argc,char**argv){
+int imaged_main(int argc,char**argv){
 	enum{IMAGED_OPT_HELP=256,IMAGED_OPT_STATS};
 	static const struct option options[]={
 		{"path",required_argument,NULL,'p'},

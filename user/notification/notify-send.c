@@ -253,7 +253,7 @@ static int notify_send_parse(int argc,char**argv,notify_send_options*options){
 	return notification_message_validate(&options->message);
 }
 
-int main(int argc,char**argv){
+int notify_send_main(int argc,char**argv){
 	notify_send_options options={
 		.path=NOTIFICATION_BUS_PATH,
 		.id_fd=-1,

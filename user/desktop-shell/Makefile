@@ -63,7 +63,6 @@ target-flags-user-desktop-shell-ime-host.c.o += \
 	-I$(TOPDIR)/libs/lvgl/src
 
 $(O)/user/desktop-shell.elf: $(target-user-desktop-shell)
-target-user += $(O)/user/desktop-shell.stripped.elf
 
 # The shell's own window is LVGL's; this tests the layout and registry modules it draws from.
 target-user-desktop-shell-selftest += $(O)/user/desktop-shell/tests/selftest.c.o
