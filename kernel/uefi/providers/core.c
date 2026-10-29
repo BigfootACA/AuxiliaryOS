@@ -204,7 +204,7 @@ efi_provider_instance*efi_provider_call_get(efi_domain*domain,efi_provider_type 
 		case EFI_PROVIDER_CALL_FOREGROUND:supported=instance->ops->foreground!=NULL;break;
 	}
 	mutex_lock_uninterruptible(&domain->lock);
-	if(instance&&supported&&!instance->handoff_reserved&&efi_event_live(domain)){
+	if(instance&&supported&&(!instance->handoff_reserved||instance->ops->handoff_calls)&&efi_event_live(domain)){
 		if(background)domain->provider_background_calls++;
 		else domain->provider_calls++;
 		instance->calls++;

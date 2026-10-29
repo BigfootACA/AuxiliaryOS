@@ -22,6 +22,7 @@ typedef enum efi_provider_type{
 	EFI_PROVIDER_DXE,
 	EFI_PROVIDER_SECURITY,
 	EFI_PROVIDER_METRONOME,
+	EFI_PROVIDER_TIMER,
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 
@@ -75,6 +76,10 @@ typedef struct efi_provider_ops{
 	unsigned(*argument_count)(unsigned method);
 	efi_status(*invoke)(efi_domain*domain,void*state,unsigned method,const uint64_t*args);
 	efi_status(*begin)(efi_provider_call*call,efi_domain*domain,void*state,unsigned method,const uint64_t*args);
+	/* Pure methods bypass continuation allocation even when another method suspends. */
+	bool(*needs_context)(unsigned method,const uint64_t*args);
+	/* Opt-in control methods enforce their own prepared-state restrictions. */
+	bool handoff_calls;
 	efi_status(*image_source)(
 		efi_domain*domain,void*state,const void*path,size_t size,bool read,void**data,size_t*length,uintn_t*device,size_t*matched
 	);

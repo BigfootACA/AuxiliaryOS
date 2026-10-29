@@ -42,7 +42,7 @@ int efi_providers_handoff_prepare(efi_domain*domain,efi_provider_handoff**out){
 		container_val(instance,l,efi_provider_instance,node);
 		if(!instance->ready||!instance->ops->handoff)continue;
 		if(!complete_ops(instance->ops->handoff))error=ENOTSUP;
-		else if(instance->calls||instance->handoff_reserved)error=EBUSY;
+		else if((instance->calls&&!instance->ops->handoff_calls)||instance->handoff_reserved)error=EBUSY;
 		else if(handoff->count==ARRAY_SIZE(handoff->records)||domain->provider_calls==SIZE_MAX)error=EOVERFLOW;
 		else{
 			instance->handoff_reserved=true;
@@ -55,7 +55,9 @@ int efi_providers_handoff_prepare(efi_domain*domain,efi_provider_handoff**out){
 	mutex_unlock(&domain->provider_lock);
 	for(size_t i=0;i<handoff->count&&!error;i++){
 		efi_provider_handoff_record*record=handoff->records+i;
+		if(record->instance->ops->handoff_calls)mutex_lock_uninterruptible(&record->instance->call_lock);
 		error=record->instance->ops->handoff->prepare(domain,record->instance->state,&record->prepared);
+		if(record->instance->ops->handoff_calls)mutex_unlock(&record->instance->call_lock);
 	}
 	if(error){
 		(void)efi_providers_handoff_release(handoff);

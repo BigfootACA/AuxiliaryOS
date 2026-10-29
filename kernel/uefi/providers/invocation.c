@@ -139,8 +139,13 @@ bool efi_provider_service(efi_execution*image,task*owner,cpu_context*context){
 	}
 	uint64_t args[EFI_PROVIDER_ARGUMENTS_MAX];
 	status=capture(domain,instance,(unsigned)method,cpu->gregs,cpu->sp,args);
-	if(status!=EFI_SUCCESS||!instance->ops->begin){
-		if(status==EFI_SUCCESS)status=instance->ops->invoke(domain,instance->state,(unsigned)method,args);
+	bool contextual=instance->ops->begin!=NULL;
+	if(status==EFI_SUCCESS&&contextual&&instance->ops->needs_context)contextual=instance->ops->needs_context((unsigned)method,args);
+	if(status!=EFI_SUCCESS||!contextual){
+		if(status==EFI_SUCCESS){
+			if(instance->ops->invoke)status=instance->ops->invoke(domain,instance->state,(unsigned)method,args);
+			else status=EFI_UNSUPPORTED;
+		}
 		efi_provider_call_put(domain,instance);
 		goto done;
 	}
