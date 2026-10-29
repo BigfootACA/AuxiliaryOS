@@ -133,15 +133,26 @@ fail_ice:
 	return r;
 }
 
-int qcom_ufs_crypto_release(qcom_ufs*q){
-	int suspend_error=0;
+int qcom_ufs_crypto_release(qcom_ufs *q)
+{
+	int first = 0;
 	int r;
-	if(!q)return 0;
-	if(q->crypto_initialized){
-		if((r=blk_crypto_profile_destroy(&q->crypto_profile))!=0)return r;
-		q->crypto_initialized=false;
+
+	if (!q)
+		return 0;
+	if (q->crypto_initialized) {
+		r = blk_crypto_profile_destroy(&q->crypto_profile);
+		if (!r)
+			q->crypto_initialized = false;
+		else
+			first = r;
 	}
-	if(q->ice&&(suspend_error=qcom_ice_suspend(q->ice))==ENODEV)suspend_error=0;
-	qcom_ice_put(q->ice),q->ice=NULL;
-	return suspend_error;
+	if (q->ice) {
+		r = qcom_ice_suspend(q->ice);
+		if (r && r != ENODEV && !first)
+			first = r;
+		qcom_ice_put(q->ice);
+		q->ice = NULL;
+	}
+	return first;
 }

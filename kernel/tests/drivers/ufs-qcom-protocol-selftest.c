@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include"../../drivers/storage/ufs/ufs-qcom/ufs-qcom.h"
+#include "../../drivers/soc/qcom/ice/qcom-ice.h"
 #include<kernel/tests/selftest.h>
 
 static uint8_t ufs_test_descriptors[QCOM_UFS_DESC_SIZE] __attribute__((aligned(1024)));
@@ -466,6 +467,33 @@ static int ufs_qcom_protocol_selftest(void){
 		check(!lifecycle_hw.enable_count&&!lifecycle_hw.prepare_count&&
 		      !q.enabled_clock_mask,
 		      "disable and re-enable leave the clock reference balanced");
+	}
+	{
+		qcom_ice ice = {
+			.provider = true, .ready = true,
+			.hardware_supported = true, .users = 1,
+		};
+		int release;
+
+		/*
+		 * Fault injection: an active profile refuses destroy; ICE must
+		 * still be dropped and the retry must finish the cleanup.
+		 */
+		memzero(&q, sizeof(q));
+		spinlock_init(&ice.lock);
+		q.crypto_initialized = true;
+		q.ice = &ice;
+		check(!blk_crypto_profile_init(&q.crypto_profile, 1),
+		      "allocate a UFS crypto profile for the release test");
+		q.crypto_profile.active_users = 1;
+		release = qcom_ufs_release(&q);
+		check(release == EBUSY && !q.ice && !ice.users &&
+		      q.crypto_initialized,
+		      "a failed profile destroy still drops the UFS ICE reference");
+		q.crypto_profile.active_users = 0;
+		check(!qcom_ufs_release(&q) && !q.crypto_initialized &&
+		      !q.crypto_profile.initialized,
+		      "a retried UFS release completes the interrupted cleanup");
 	}
 	result=failed?EIO:0;
 	log_info("=== Qualcomm UFS protocol self test: %u passed, %u failed ===",passed,failed);

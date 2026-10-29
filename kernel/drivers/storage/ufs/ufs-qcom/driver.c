@@ -15,48 +15,115 @@ static int qcom_ufs_get_core_reset(qcom_ufs*q){
 	return 0;
 }
 
-int qcom_ufs_release(qcom_ufs*q){
+int qcom_ufs_release(qcom_ufs *q)
+{
+	int first = 0;
 	int r;
-	if(!q)return 0;
-	q->online=false;
+
+	if (!q)
+		return 0;
+	q->online = false;
 	qcom_ufs_irq_release(q);
-	if(q->host&&q->host->registered&&(r=scsi_remove_host(q->host))!=0)return r;
-	if((r=qcom_ufs_quiesce(q))!=0)return r;
-	qcom_ufs_release_mcq(q);
-	if((r=qcom_ufs_crypto_release(q))!=0)return r;
-	if(q->host)scsi_host_free(q->host),q->host=NULL;
-	qcom_ufs_disable_lane_clocks(q);
-	if(q->phy_powered)phy_power_off(q->generic_phy),q->phy_powered=false;
-	if(q->phy_initialized)phy_exit(q->generic_phy),q->phy_initialized=false;
-	phy_put(q->generic_phy),q->generic_phy=NULL;
-	if(q->reset_registered){
-		if((r=reset_controller_unregister(&q->phy_reset))!=0)return r;
-		q->reset_registered=false;
+	if (q->host) {
+		if (q->host->registered) {
+			r = scsi_remove_host(q->host);
+			if (r != 0 && !first)
+				first = r;
+		}
+		if (!q->host->registered) {
+			scsi_host_free(q->host);
+			q->host = NULL;
+		}
 	}
-	q->hs_mode=false;
-	q->mcq_enabled=false;
-	q->mcq_inflight=false;
-	q->mcq_capabilities=0;
-	q->mcq_depth=0,q->mcq_sq_tail=0,q->mcq_cq_head=0,q->mcq_cq_tail=0;
+	r = qcom_ufs_quiesce(q);
+	if (r != 0 && !first)
+		first = r;
+	if (q->mcq_enabled || q->mcq_inflight) {
+		/* Do not leave the queue live for the release assert. */
+		if (q->base && q->length >= UFS_REG_MEM_CFG + sizeof(uint32_t))
+			qcom_ufs_write(q, UFS_REG_MEM_CFG,
+				       qcom_ufs_read(q, UFS_REG_MEM_CFG) &
+				       ~UFS_MEM_CFG_MCQ_ENABLE);
+		q->mcq_enabled = false;
+		q->mcq_inflight = false;
+	}
+	qcom_ufs_release_mcq(q);
+	r = qcom_ufs_crypto_release(q);
+	if (r != 0 && !first)
+		first = r;
+	qcom_ufs_disable_lane_clocks(q);
+	if (q->phy_powered) {
+		phy_power_off(q->generic_phy);
+		q->phy_powered = false;
+	}
+	if (q->phy_initialized) {
+		phy_exit(q->generic_phy);
+		q->phy_initialized = false;
+	}
+	phy_put(q->generic_phy);
+	q->generic_phy = NULL;
+	if (q->reset_registered) {
+		r = reset_controller_unregister(&q->phy_reset);
+		if (!r)
+			q->reset_registered = false;
+		else if (!first)
+			first = r;
+	}
+	q->hs_mode = false;
+	q->mcq_enabled = false;
+	q->mcq_inflight = false;
+	q->mcq_capabilities = 0;
+	q->mcq_depth = 0;
+	q->mcq_sq_tail = 0;
+	q->mcq_cq_head = 0;
+	q->mcq_cq_tail = 0;
 	qcom_ufs_icc_release(q);
-	if(q->mcq_cq)dma_free_coherent(q->dev,sizeof(*q->mcq_cq)*QCOM_UFS_MCQ_DEPTH,q->mcq_cq,q->mcq_cq_dma),q->mcq_cq=NULL;
-	if(q->mcq_sq)dma_free_coherent(q->dev,sizeof(*q->mcq_sq)*QCOM_UFS_MCQ_DEPTH,q->mcq_sq,q->mcq_sq_dma),q->mcq_sq=NULL;
-	if(q->bounce)dma_free_coherent(q->dev,QCOM_UFS_BOUNCE_SIZE,q->bounce,q->bounce_dma),q->bounce=NULL;
-	if(q->descriptors)dma_free_coherent(q->dev,QCOM_UFS_DESC_SIZE,q->descriptors,q->descriptors_dma),q->descriptors=NULL;
-	if(q->device_reset)gpiod_put(q->device_reset),q->device_reset=NULL;
-	q->device_reset_pinctrl=false;
-	reset_control_put(q->core_reset),q->core_reset=NULL;
+	if (q->mcq_cq) {
+		dma_free_coherent(q->dev,
+				  sizeof(*q->mcq_cq) * QCOM_UFS_MCQ_DEPTH,
+				  q->mcq_cq, q->mcq_cq_dma);
+		q->mcq_cq = NULL;
+	}
+	if (q->mcq_sq) {
+		dma_free_coherent(q->dev,
+				  sizeof(*q->mcq_sq) * QCOM_UFS_MCQ_DEPTH,
+				  q->mcq_sq, q->mcq_sq_dma);
+		q->mcq_sq = NULL;
+	}
+	if (q->bounce) {
+		dma_free_coherent(q->dev, QCOM_UFS_BOUNCE_SIZE,
+				  q->bounce, q->bounce_dma);
+		q->bounce = NULL;
+	}
+	if (q->descriptors) {
+		dma_free_coherent(q->dev, QCOM_UFS_DESC_SIZE,
+				  q->descriptors, q->descriptors_dma);
+		q->descriptors = NULL;
+	}
+	if (q->device_reset)
+		gpiod_put(q->device_reset), q->device_reset = NULL;
+	q->device_reset_pinctrl = false;
+	reset_control_put(q->core_reset);
+	q->core_reset = NULL;
 	qcom_ufs_disable_clocks(q);
-	q->mmio_active=false,q->core_rate=0,q->unipro_rate=0;
-	for(unsigned i=0;i<q->clock_count;i++)
-		clk_put(q->clocks[i]),q->clocks[i]=NULL;
-	q->clock_count=0;
-	memzero(q->lane_clocks,sizeof(q->lane_clocks));
-	if((r=qcom_ufs_disable_supplies(q))!=0)return r;
-	for(unsigned i=0;i<QCOM_UFS_MAX_SUPPLIES;i++)
-		regulator_put(q->supplies[i]),q->supplies[i]=NULL;
-	q->supply_count=0;
-	return 0;
+	q->mmio_active = false;
+	q->core_rate = 0;
+	q->unipro_rate = 0;
+	for (unsigned int i = 0; i < q->clock_count; i++) {
+		clk_put(q->clocks[i]);
+		q->clocks[i] = NULL;
+	}
+	q->clock_count = 0;
+	memzero(q->lane_clocks, sizeof(q->lane_clocks));
+	r = qcom_ufs_disable_supplies(q);
+	if (r != 0 && !first)
+		first = r;
+	for (unsigned int i = 0; i < QCOM_UFS_MAX_SUPPLIES; i++) {
+		regulator_put(q->supplies[i]);
+		q->supplies[i] = NULL;
+	}
+	q->supply_count = 0;
+	return first;
 }
 
 int qcom_ufs_alloc_dma(qcom_ufs*q){
