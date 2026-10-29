@@ -223,7 +223,7 @@ static int pmic_arb_status_error(pmic_arb*arb,uint32_t status){
 	if(arb->revision==PMIC_ARB_V8P5){
 		if(status&PMIC_ARB_STATUS_V8P5_CRC)return EIO;
 		if(status&PMIC_ARB_STATUS_V8P5_PARITY)return EIO;
-		if(status&PMIC_ARB_STATUS_V8P5_NACK)return ENXIO;
+		if(status&PMIC_ARB_STATUS_V8P5_NACK)return EIO;
 		if(status&PMIC_ARB_STATUS_V8P5_DENIED)return EPERM;
 		if(status&PMIC_ARB_STATUS_V8P5_DROPPED)return EIO;
 	}else{
