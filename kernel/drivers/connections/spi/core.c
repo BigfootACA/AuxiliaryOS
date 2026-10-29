@@ -34,6 +34,30 @@ static spi_device*devices;
 static spi_driver*drivers;
 static int next_bus_num;
 
+static int first_dynamic_bus_num(spi_controller*ctlr){
+	fdt tree=of_node_get_fdt(ctlr->of_node);
+	const char*name;
+	int aliases,property,highest=-1;
+	if(!tree||(aliases=fdt_path_offset(tree,"/aliases"))<0)return 0;
+	for(
+		property=fdt_first_property_offset(tree,aliases);property>=0;
+		property=fdt_next_property_offset(tree,property)
+	){
+		int id=0,length;
+		if(!fdt_getprop_by_offset(tree,property,&name,&length)||length<=0||
+			!name||strncmp(name,"spi",3)||!name[3])continue;
+		for(size_t i=3;name[i];i++){
+			if(name[i]<'0'||name[i]>'9'||id>INT_MAX/10){
+				id=-1;
+				break;
+			}
+			id=id*10+(name[i]-'0');
+		}
+		if(id>highest)highest=id;
+	}
+	return highest<0?0:highest+1;
+}
+
 static const spi_device_id*match_id(spi_driver*driver,spi_device*spi){
 	const spi_device_id*id;
 	if(!driver->id_table)return NULL;
@@ -389,12 +413,13 @@ static int enumerate_children(spi_controller*ctlr){
 }
 
 int spi_register_controller(spi_controller*ctlr){
-	int r;
+	int first_dynamic,r;
 	spi_controller*it;
 	if(unlikely(!ctlr||!ctlr->name[0]||!ctlr->num_chipselect||!ctlr->ops||(!ctlr->ops->transfer_one&&!ctlr->ops->exec_mem_op)))
 		RET(EINVAL);
 	if(unlikely(ctlr->mode_bits&~SPI_MODE_MASK))RET(EINVAL);
 	if(unlikely(ctlr->min_speed_hz&&ctlr->max_speed_hz&&ctlr->min_speed_hz>ctlr->max_speed_hz))RET(EINVAL);
+	first_dynamic=ctlr->bus_num<0?first_dynamic_bus_num(ctlr):0;
 	spinlock_lock(&spi_lock);
 	if(ctlr->registered){
 		spinlock_unlock(&spi_lock);
@@ -405,8 +430,19 @@ int spi_register_controller(spi_controller*ctlr){
 		spinlock_unlock(&spi_lock);
 		RET(EEXIST);
 	}
-	if(ctlr->bus_num<0)ctlr->bus_num=next_bus_num++;
-	else if(ctlr->bus_num>=next_bus_num)next_bus_num=ctlr->bus_num+1;
+	if(ctlr->bus_num<0){
+		int id=MAX(next_bus_num,first_dynamic);
+		for(;id<INT_MAX;id++){
+			for(it=controllers;it&&it->bus_num!=id;it=it->next);
+			if(!it)break;
+		}
+		if(id==INT_MAX){
+			spinlock_unlock(&spi_lock);
+			RET(EBUSY);
+		}
+		ctlr->bus_num=id;
+	}
+	if(ctlr->bus_num>=next_bus_num)next_bus_num=ctlr->bus_num+1;
 	if(!ctlr->bits_per_word_mask)ctlr->bits_per_word_mask=SPI_BPW_MASK(8);
 	mutex_init(&ctlr->bus_lock,ctlr->name);
 	ctlr->next=controllers;
