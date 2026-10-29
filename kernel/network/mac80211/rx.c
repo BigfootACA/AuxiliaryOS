@@ -8,8 +8,20 @@ static bool rx_multicast(struct sk_buff*skb){
 	return skb->len>offset&&(skb->data[offset]&1);
 }
 
+static unsigned rx_protocol(struct sk_buff*skb){
+	unsigned flags=IEEE80211_SKB_RXCB(skb)->flag,offset=12;
+	if(!(flags&IEEE80211_RX_8023)){
+		if(skb->len<24)return 0;
+		unsigned fc=ieee80211_get_le16(skb->data),type=fc&0xfc;
+		if((type!=8&&type!=0x88)||(fc&0x8000)||((fc&0x4000)&&!(flags&IEEE80211_RX_IV_STRIPPED)))return 0;
+		offset=type==0x88?32:30;
+		if(skb->len<offset+2||memcmp(skb->data+offset-6,"\xaa\xaa\3\0\0\0",6))return 0;
+	}
+	return skb->len>=offset+2?skb->data[offset]<<8|skb->data[offset+1]:0;
+}
+
 static void rx_note(struct ieee80211_local*l,struct sk_buff*skb,
-	enum ieee80211_rx_result result,unsigned length,unsigned fc,bool multicast,int error){
+	enum ieee80211_rx_result result,unsigned length,unsigned fc,bool multicast,unsigned protocol,int error){
 	static const char*const names[]={
 		"MAC accepted","control","state","frequency","DS","BSSID","destination","fragment",
 		"QoS","type","key index","decrypt","duplicate","LLC/SNAP","length","replay",
@@ -19,7 +31,8 @@ static void rx_note(struct ieee80211_local*l,struct sk_buff*skb,
 	__atomic_add_fetch(&l->rx_results[result],1,__ATOMIC_RELAXED);
 	const struct ieee80211_rx_status*status=IEEE80211_SKB_RXCB(skb);
 	if(!(status->flag&IEEE80211_RX_DECRYPTED))return;
-	unsigned*counter=&l->rx_logged[multicast];
+	unsigned kind=protocol==0x806?0:protocol==0x800?1:2;
+	unsigned*counter=&l->rx_logged[multicast][kind];
 	unsigned logged=__atomic_load_n(counter,__ATOMIC_RELAXED);
 	do{
 		if(logged>=16)return;
@@ -28,8 +41,8 @@ static void rx_note(struct ieee80211_local*l,struct sk_buff*skb,
 	const struct ieee80211_key*key=NULL;
 	if(result==IEEE80211_RX_REPLAY&&status->keyidx<=3&&status->tid<=16&&skb->len>=14)
 		key=&l->keys[skb->data[0]&1?1+status->keyidx:0];
-	log_info("mac80211 RX %s: status %d in/out %u/%u fc %#x freq %u/%u state %u auth %u flags %#x key %u tid %u PN %llu minimum %llu valid/offload %u/%u",
-		names[result],error,length,skb->len,fc,status->freq,l->wdev.bss.freq,l->wdev.state,
+	log_info("mac80211 RX %s: status %d protocol %#x in/out %u/%u fc %#x freq %u/%u state %u auth %u flags %#x key %u tid %u PN %llu minimum %llu valid/offload %u/%u",
+		names[result],error,protocol,length,skb->len,fc,status->freq,l->wdev.bss.freq,l->wdev.state,
 		l->wdev.authorized,status->flag,status->keyidx,status->tid,(unsigned long long)status->pn,
 		(unsigned long long)(key?key->hw_rx_pn[status->tid]:0),key&&key->valid,key&&key->offloaded);
 }
@@ -67,7 +80,7 @@ void ieee80211_rx_irqsafe(struct ieee80211_hw*hw,struct sk_buff*skb){
 	if(!l->accepting||l->rx_queue.qlen>=256){
 		enum ieee80211_rx_result result=l->accepting?IEEE80211_RX_QUEUE_FULL:IEEE80211_RX_STOPPED;
 		spinlock_unlock_irqrestore(&l->rx_queue.lock,flags);
-		rx_note(l,skb,result,skb->len,skb->len>=2?ieee80211_get_le16(skb->data):0,rx_multicast(skb),0);
+		rx_note(l,skb,result,skb->len,skb->len>=2?ieee80211_get_le16(skb->data):0,rx_multicast(skb),rx_protocol(skb),0);
 		kfree_skb(skb);
 		return;
 	}
@@ -141,7 +154,7 @@ void ieee80211_rx_work(work_struct*work){
 	struct sk_buff*skb;
 	while((skb=skb_dequeue(&l->rx_queue))){
 		enum ieee80211_rx_result result=IEEE80211_RX_RESULT_COUNT;
-		unsigned length=skb->len,fc=skb->len>=2?ieee80211_get_le16(skb->data):0;
+		unsigned length=skb->len,fc=skb->len>=2?ieee80211_get_le16(skb->data):0,protocol=rx_protocol(skb);
 		bool multicast=rx_multicast(skb);
 		mutex_lock_uninterruptible(&l->hw.wiphy->lock);
 		if(!l->started||l->hw.wiphy->closing){result=IEEE80211_RX_STOPPED;goto next;}
@@ -155,11 +168,11 @@ void ieee80211_rx_work(work_struct*work){
 			}else if((fc&0x000c)==IEEE80211_FTYPE_DATA)result=ieee80211_rx_data(l,skb);
 		}else result=IEEE80211_RX_LENGTH;
 next:
-		rx_note(l,skb,result,length,fc,multicast,0);
+		rx_note(l,skb,result,length,fc,multicast,protocol,0);
 		mutex_unlock(&l->hw.wiphy->lock);
 		if(result==IEEE80211_RX_DELIVER){
 			int error=ethernet_receive(l->wdev.netdev,skb->data,skb->len);
-			if(error)rx_note(l,skb,IEEE80211_RX_ETHERNET,length,fc,multicast,error);
+			if(error)rx_note(l,skb,IEEE80211_RX_ETHERNET,length,fc,multicast,protocol,error);
 		}
 		kfree_skb(skb);
 	}

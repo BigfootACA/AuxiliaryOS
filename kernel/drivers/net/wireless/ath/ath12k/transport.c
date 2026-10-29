@@ -100,6 +100,11 @@ void ath12k_transport_rx_report(struct ath12k_pci*ar){
 	for(unsigned i=0;i<ATH12K_DP_PEER_TIDS;i++)if(dp->rx_tid[i])
 		dev_info(ar->mhi.cntrl_dev,"ath12k RX TID census: tid %u packets %llu",
 			i,(unsigned long long)dp->rx_tid[i]);
+	for(unsigned path=0;path<4;path++)for(unsigned group=0;group<2;group++)
+	for(unsigned kind=0;kind<3;kind++)for(unsigned checksum=0;checksum<4;checksum++)
+		if(dp->rx_observed[path][group][kind][checksum])
+			dev_info(ar->mhi.cntrl_dev,"ath12k RX protocol census: path %u multicast %u kind %u checksum IP/L4 %u/%u packets %llu",
+				path,group,kind,checksum>>1,checksum&1,(unsigned long long)dp->rx_observed[path][group][kind][checksum]);
 }
 
 static int create(struct ath12k_pci*ar){

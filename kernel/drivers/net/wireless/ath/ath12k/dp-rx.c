@@ -63,7 +63,25 @@ static int complete_packet(struct ath12k_dp*dp,const uint32_t*desc){
 	return 0;
 }
 
-static int links(struct ath12k_dp*dp,const uint32_t*head){
+static void observe(struct ath12k_dp*dp,unsigned ring,struct ath12k_packet*p,unsigned path,int status){
+	static const char*const paths[]={"decoded","decode-drop","release-drop","link-drop"};
+	struct ath12k_rx_observation info;
+	int inspected=ath12k_rx_observe(dp->config->rx_layout,p->cpu,dp->rx->bytes,&info);
+	unsigned kind=info.protocol==0x806?0:info.protocol==0x800||info.hw_ipv4?1:2;
+	unsigned checksum=info.ip_csum_fail*2+info.l4_csum_fail;
+	uint64_t count=++dp->rx_observed[path][info.multicast][kind][checksum];
+	if(count>8)return;
+	const char*check=path==0?"pass":path==2?"hardware-release":path==3?"link-descriptor":
+		status==EMSGSIZE?"length":status==EAGAIN?"MSDU_DONE":status==ENOTSUP?"MSDU-chain":
+		info.flags&ATH12K_RX_MSDU_ERRORS?"MSDU-errors":((info.end>>10)&7)>1?"decrypt-status":
+		inspected==EBADMSG?"TLV-tags":"encryption-state";
+	dev_info(dp->ar->mhi.cntrl_dev,"ath12k RX observation: path %s check %s ring %u status %d snapshot %d protocol %#x IP %u HW-IPv4 %u multicast %u checksum IP/L4 %u/%u format %u length %u first/last %u/%u tid %u fc %#x flags/end %#x/%#x",
+		paths[path],check,ring,status,inspected,info.protocol,info.ip_proto,info.hw_ipv4,info.multicast,
+		info.ip_csum_fail,info.l4_csum_fail,info.format,info.length,info.first,info.last,
+		info.tid,info.fc,info.flags,info.end);
+}
+
+static int links(struct ath12k_dp*dp,const uint32_t*head,unsigned type){
 	struct{uint32_t*cpu;uint32_t addr[2];}plan[48];
 	uint32_t children[48*6],next[2]={head[0],head[1]};
 	struct ath12k_ring*ring=&dp->ring[ATH12K_DP_RELEASE];
@@ -94,6 +112,7 @@ static int links(struct ath12k_dp*dp,const uint32_t*head){
 	if(n>ring->count-1-pending)return EAGAIN;
 	for(unsigned i=0;i<total;i++){
 		unsigned index=children[i]&((1U<<dp->rx->index_bits)-1);
+		observe(dp,type,&dp->rx->packet[index],3,ENOTSUP);
 		if((r=ath12k_packet_complete(dp->rx,children[i],dp->rx->packet[index].dma)))return r;
 		dp->rx_posted--,dp->rx_dropped++;
 	}
@@ -146,9 +165,9 @@ static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 	int r;
 	if(!address(desc))return cookie(desc)?EBADMSG:
 		(type==ATH12K_DP_EXCEPTION||type>=ATH12K_DP_RX_ERROR)?0:EBADMSG;
-	if(type>=ATH12K_DP_RX_ERROR)return links(dp,desc);
+	if(type>=ATH12K_DP_RX_ERROR)return links(dp,desc,type);
 	if(type==ATH12K_DP_EXCEPTION){
-		if(le32toh(desc[7])&1)return links(dp,desc);
+		if(le32toh(desc[7])&1)return links(dp,desc,type);
 		unsigned flags=le32toh(desc[7]);
 		null_queue=error_recover(dp,2,(flags>>1)&3,(flags>>3)&31);
 		if(!null_queue)goto drop;
@@ -156,18 +175,19 @@ static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 	if(type==ATH12K_DP_RX_RELEASE){
 		unsigned flags=le32toh(desc[2]),kind=(flags>>6)&7;
 		if(flags&(BIT(16)|BIT(31)))return EBADMSG;
-		if(kind==1)return links(dp,desc);
+		if(kind==1)return links(dp,desc,type);
 		if(kind)return ENOTSUP;
 		unsigned source=flags&7,push=source==2?(flags>>24)&3:(flags>>17)&3;
 		unsigned code=source==2?(flags>>26)&31:(flags>>19)&31;
 		null_queue=error_recover(dp,source,push,code);
 		if(!null_queue||(le32toh(desc[5])&7)!=3)goto drop;
 	}
-	if(type!=ATH12K_DP_RX_RELEASE&&(le32toh(desc[7])&1))return links(dp,desc);
+	if(type!=ATH12K_DP_RX_RELEASE&&(le32toh(desc[7])&1))return links(dp,desc,type);
 	if((r=ath12k_packet_lookup(dp->rx,cookie(desc),address(desc),&p)))return r;
 	r=ath12k_rx_decode(dp->config->rx_layout,p->cpu,dp->rx->bytes,&info);
 	if(r==EAGAIN&&!null_queue)return r;
 	if(!r&&null_queue&&(!info.first||!info.last))r=ENOTSUP;
+	observe(dp,type,p,r?1:0,r);
 	if(!r){
 		dp->rx_packets++;
 		dp->rx_format[info.format]++;
@@ -186,6 +206,8 @@ static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 	}
 	return complete_packet(dp,desc);
 drop:
+	if((r=ath12k_packet_lookup(dp->rx,cookie(desc),address(desc),&p)))return r;
+	observe(dp,type,p,2,ENOTSUP);
 	if((r=complete_packet(dp,desc)))return r;
 	dp->rx_dropped++;
 	return 0;

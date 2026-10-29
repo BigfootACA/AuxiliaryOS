@@ -69,6 +69,39 @@ static int rx_selftest(void){
 	if(!ar.bar)return r;
 	spinlock_init(&ar.window_lock);
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
+	for(unsigned chip=0;chip<2;chip++)for(unsigned format=0;format<4;format++)
+	for(unsigned ip=0;ip<2;ip++)for(unsigned csum=0;csum<4;csum++){
+		const struct ath12k_rx_layout*l=chip?&ath12k_rx_wcn7860:&ath12k_rx_wcn7850;
+		uint8_t buffer[2048]={0};
+		unsigned qos=format&1,offset=format==2?12:format==3?20:qos?32:38,length=96;
+		put32(buffer,l->msdu-l->tag_bytes,197U<<1);
+		put32(buffer,l->mpdu-l->tag_bytes,194U<<1);
+		put32(buffer,l->msdu+40,(BIT(12)|BIT(13))<<16);
+		put32(buffer,l->msdu+72,length),put32(buffer,l->msdu+76,(format<<8)|(ip?BIT(10):0));
+		put32(buffer,l->msdu+120,(csum<<18)|BIT(6)),put32(buffer,l->msdu+124,BIT(31));
+		put32(buffer,l->mpdu+l->info2,6U<<2),put32(buffer,l->mpdu+l->info4,BIT(9)|BIT(18));
+		put32(buffer,l->mpdu+56,qos?0x4288:0x4208);
+		uint8_t*frame=buffer+l->size;
+		if(format<2)frame[0]=qos?0x88:8,frame[1]=0x42;
+		if(format!=2)memcpy(frame+offset-6,"\xaa\xaa\3\0\0\0",6);
+		frame[offset]=8,frame[offset+1]=ip?0:6;
+		if(ip)frame[offset+2]=0x45,frame[offset+11]=17;
+		struct ath12k_rx_observation observation;
+		struct ath12k_rx_info info;
+		check(!ath12k_rx_observe(l,buffer,sizeof(buffer),&observation));
+		check(observation.protocol==(ip?0x800:0x806)&&observation.ip_proto==(ip?17:0));
+		check(observation.format==format&&observation.length==length&&observation.tid==16);
+		check(observation.ip_csum_fail==!!(csum&2)&&observation.l4_csum_fail==!!(csum&1));
+		check(observation.first&&observation.last&&!observation.multicast&&observation.hw_ipv4==ip);
+		check(!ath12k_rx_decode(l,buffer,sizeof(buffer),&info));
+		put32(buffer,l->msdu+120,(csum<<18)|BIT(6)|BIT(28));
+		check(!ath12k_rx_observe(l,buffer,sizeof(buffer),&observation)&&observation.protocol==(ip?0x800:0x806));
+		check(ath12k_rx_decode(l,buffer,sizeof(buffer),&info)==EBADMSG&&!info.data);
+		check(ath12k_rx_observe(l,buffer,l->size-1,&observation)==EMSGSIZE&&!observation.protocol);
+		check(ath12k_rx_observe(l,buffer,l->size+length-1,&observation)==EMSGSIZE&&!observation.protocol);
+		put32(buffer,l->msdu+124,0);
+		check(ath12k_rx_observe(l,buffer,sizeof(buffer),&observation)==EAGAIN&&!observation.protocol);
+	}
 	for(unsigned kind=0;kind<5;kind++){
 		uint8_t frame[40]={0};
 		unsigned length=kind<2?33:kind==2?30:20;

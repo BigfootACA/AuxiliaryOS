@@ -191,7 +191,7 @@ static int protected_receive_test(struct ieee80211_hw*hw,struct wireless_rx_test
 		mutex_unlock(&hw->wiphy->lock);
 		CHECK(l->rx_results[reasons[i]]==before+1&&rx->count==count);
 	}
-	CHECK(l->rx_logged[0]==16);
+	CHECK(l->rx_logged[0][2]==16);
 	result=0;
 out:
 	kfree_skb(skb);kfree_skb(replay);

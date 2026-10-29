@@ -54,6 +54,50 @@ static uint16_t get16(const void*data){
 	return le16toh(value);
 }
 
+int ath12k_rx_observe(const struct ath12k_rx_layout*l,
+	const void*data,size_t capacity,struct ath12k_rx_observation*out){
+	if(!out)return EINVAL;
+	*out=(struct ath12k_rx_observation){0};
+	if(!l||!data)return EINVAL;
+	if((l->tag_bytes!=4&&l->tag_bytes!=8)||l->msdu<l->tag_bytes||l->mpdu<l->tag_bytes||
+		l->size>capacity||l->msdu>l->size||l->size-l->msdu<128||
+		l->mpdu>l->size||l->size-l->mpdu<120||l->info2>116||l->info4>116)return EMSGSIZE;
+	const void*msdu=data+l->msdu,*mpdu=data+l->mpdu;
+	if(!(get32(msdu+124)&BIT(31)))return EAGAIN;
+	if(((get32(msdu-l->tag_bytes)>>1)&511)!=197||
+		((get32(mpdu-l->tag_bytes)>>1)&511)!=194)return EBADMSG;
+	unsigned flags=get32(msdu+120),format=get32(msdu+76),msdu5=get16(msdu+42);
+	*out=(struct ath12k_rx_observation){.flags=flags,.end=get32(msdu+124),
+		.format=(format>>8)&3,.length=get32(msdu+72)&0x3fff,
+		.tid=flags&BIT(6)?16:(get32(mpdu+l->info2)>>15)&15,.fc=get16(mpdu+56),
+		.first=msdu5&BIT(12),.last=msdu5&BIT(13),.multicast=flags&BIT(2),
+		.ip_csum_fail=flags&BIT(19),.l4_csum_fail=flags&BIT(18),.hw_ipv4=format&BIT(10)};
+	unsigned pad=(msdu5>>10)&3,length=out->length,offset;
+	if(pad>capacity-l->size||length>capacity-l->size-pad)return EMSGSIZE;
+	const uint8_t*frame=data+l->size+pad;
+	if(out->format==2){
+		if(length<14)return EMSGSIZE;
+		offset=12;
+	}else if(out->format==3)offset=20;
+	else{
+		if(length<24)return EMSGSIZE;
+		unsigned fc=get16(frame),type=fc&0xfc;
+		if((type!=8&&type!=0x88)||(fc&0x0300)==0x0300||(fc&0x8000))return ENOTSUP;
+		offset=type==0x88?32:30;
+		if(fc&0x4000){
+			unsigned info2=get32(mpdu+l->info2),info4=get32(mpdu+l->info4);
+			if(!(info4&BIT(9))||((info2>>2)&15)!=6||((out->end>>10)&7))return ENOTSUP;
+			if(!out->format)offset+=8;
+		}
+	}
+	if(length<offset+2)return EMSGSIZE;
+	if(out->format!=2&&memcmp(frame+offset-6,"\xaa\xaa\3\0\0\0",6))return ENOTSUP;
+	out->protocol=frame[offset]<<8|frame[offset+1];
+	if(out->protocol==0x800&&length>=offset+22&&(frame[offset+2]>>4)==4)
+		out->ip_proto=frame[offset+11];
+	return 0;
+}
+
 int ath12k_rx_decode(const struct ath12k_rx_layout*l,
 	const void*data,size_t capacity,struct ath12k_rx_info*info){
 	struct ath12k_rx_info decoded={0};
@@ -74,8 +118,7 @@ int ath12k_rx_decode(const struct ath12k_rx_layout*l,
 	if(((get32(msdu-l->tag_bytes)>>1)&511)!=197||
 		((get32(mpdu-l->tag_bytes)>>1)&511)!=194)return EBADMSG;
 	flags=get32(msdu+120);
-	if(flags&(BIT(12)|BIT(15)|BIT(16)|BIT(17)|BIT(22)|BIT(26)|
-		BIT(27)|BIT(28)|BIT(29)|BIT(30)|BIT(31)))return EBADMSG;
+	if(flags&ATH12K_RX_MSDU_ERRORS)return EBADMSG;
 	decrypt=(end>>10)&7;
 	if(decrypt>1)return EBADMSG;
 	unsigned msdu5=get16(msdu+42);
