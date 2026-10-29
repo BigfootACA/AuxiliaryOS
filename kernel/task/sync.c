@@ -80,6 +80,39 @@ int mutex_lock_uninterruptible(mutex*m){
 	return 0;
 }
 
+int mutex_lock_uninterruptible_timeout(mutex*m,uint64_t timeout_ms){
+	int r;
+	if(unlikely(!m))return EINVAL;
+	if(!timeout_ms)return mutex_lock_uninterruptible(m);
+	if(!timer_is_initialized()||!sched_is_enabled())return mutex_trylock(m);
+	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
+	if(deadline<timeout_ms)deadline=UINT64_MAX;
+	spinlock_lock(&m->lock);
+	while(m->held){
+		uint64_t now=timer_read_milliseconds();
+		if(now>=deadline){
+			spinlock_unlock(&m->lock);
+			return ETIMEDOUT;
+		}
+		r=wait_queue_wait_guarded_uninterruptible_timeout(&m->wait,&m->lock,deadline-now);
+		if(r){
+			if(m->held){
+				spinlock_unlock(&m->lock);
+				if(r==ENOTSUP){
+					task_yield();
+					spinlock_lock(&m->lock);
+					continue;
+				}
+				return r;
+			}
+			wait_queue_wake_one(&m->wait);
+		}
+	}
+	m->held=true;
+	spinlock_unlock(&m->lock);
+	return 0;
+}
+
 int mutex_lock_handoff(mutex*m){
 	if(unlikely(!m))return EINVAL;
 	sched_handoff_checkpoint();

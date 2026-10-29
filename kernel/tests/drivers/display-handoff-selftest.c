@@ -4,6 +4,8 @@
 #include<kernel/interaction/display/display-handoff.h>
 #include<kernel/tests/selftest.h>
 #include"../../uefi/providers/provider-handoff.h"
+#include"../../uefi/providers/provider-private.h"
+#include"../../uefi/providers/call-private.h"
 #include"../../uefi/providers/display/display-private.h"
 #include"../../uefi/execution/execution-private.h"
 
@@ -132,6 +134,38 @@ static void provider_reservations(handoff_fixture*fixture){
 	if(!check(domain!=NULL,"create a Runtime for actual provider handoff reservation"))return;
 	efi_provider_handoff*handoff=NULL;
 	if(!check(!efi_execution_tables_create(domain),"create real GOP and the other Runtime providers"))goto done;
+	efi_provider_instance*timer=NULL;
+	mutex_lock_uninterruptible(&domain->provider_lock);
+	for(list*l=list_first(domain->providers);l;l=list_next(l)){
+		container_val(instance,l,efi_provider_instance,node);
+		if(instance->ready&&instance->ops->type==EFI_PROVIDER_TIMER){
+			timer=instance;
+			break;
+		}
+	}
+	mutex_unlock(&domain->provider_lock);
+	if(check(timer!=NULL,"find the real timer provider whose callback lock gates handoff")){
+		mutex_lock_uninterruptible(&timer->call_lock);
+		check(
+			efi_providers_handoff_prepare_timeout(domain,50,&handoff)==ETIMEDOUT&&
+				!handoff&&!domain->provider_calls,
+			"a provider call lock held past the deadline cancels handoff without retaining reservations"
+		);
+		mutex_unlock(&timer->call_lock);
+		bool reserved=false;
+		mutex_lock_uninterruptible(&domain->provider_lock);
+		for(list*l=list_first(domain->providers);l;l=list_next(l)){
+			container_val(instance,l,efi_provider_instance,node);
+			if(instance->handoff_reserved)reserved=true;
+		}
+		mutex_unlock(&domain->provider_lock);
+		check(!reserved,"timed-out handoff leaves no provider marked as reserved");
+		check(!efi_providers_handoff_prepare(domain,&handoff),
+			"provider handoff succeeds after the callback releases its lock");
+		check(!efi_providers_handoff_release(handoff)&&!domain->provider_calls,
+			"release the retried provider handoff");
+		handoff=NULL;
+	}
 	fixture->fail_prepare=true;
 	check(efi_providers_handoff_prepare(domain,&handoff)==EIO&&!handoff&&!domain->provider_calls,
 		"a display preparation failure unwinds every provider reservation and Runtime pin");

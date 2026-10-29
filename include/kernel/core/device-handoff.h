@@ -65,6 +65,12 @@ extern device_handoff_plan*device_handoff_prepare(void);
  * with normal scheduling/IRQs; zero keeps the nonblocking prepare contract. */
 extern device_handoff_plan*device_handoff_prepare_timeout(uint64_t timeout_ms);
 extern int device_handoff_drain(device_handoff_plan*plan);
+/* The deadline applies between callbacks; each callback still bounds its own
+ * hardware wait. Zero keeps the existing unbounded drain for external callers.
+ */
+extern int device_handoff_drain_timeout(
+	device_handoff_plan*plan,uint64_t timeout_ms
+);
 extern int device_handoff_cancel(device_handoff_plan*plan);
 extern int device_handoff_destroy(device_handoff_plan*plan);
 /* A stop failure is terminal; the caller must reset/finish, never resume host. */

@@ -64,7 +64,7 @@ def trace_snapshot(storage, counter, capacity):
         record = records[index % capacity]
         row = {key: int(record[key]) for key in (
             'sequence', 'call', 'domain', 'task', 'image', 'pc', 'lr', 'handoff_status',
-            'handoff_error', 'memory_map_key', 'inventory_version', 'blocking_task',
+            'handoff_error', 'timestamp', 'memory_map_key', 'inventory_version', 'blocking_task',
         )}
         row.update({key: str(record[key]) for key in ('service', 'phase', 'handoff_stage', 'blocking_reason')})
         first, last = record['arguments'].type.range()

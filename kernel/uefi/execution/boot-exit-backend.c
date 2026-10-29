@@ -15,16 +15,37 @@ static int prepare(kexec_plan*plan,void*context){
 	exit->cpus=cpu_shutdown_prepare();
 	if(!exit->cpus)return errno?:ENOTSUP;
 	int error=cpu_shutdown_arm(exit->cpus,exit->scheduler);
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_PREPARE_CPUS,
+		error?EFI_DEVICE_ERROR:EFI_SUCCESS,error,exit->key);
 	if(error)return error;
-	if((error=efi_providers_handoff_prepare(exit->image->domain,&exit->providers)))return error;
+	if((error=efi_providers_handoff_prepare(exit->image->domain,&exit->providers))){
+		efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_PREPARE_PROVIDERS,
+			EFI_DEVICE_ERROR,error,exit->key);
+		return error;
+	}
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_PREPARE_PROVIDERS,
+		EFI_SUCCESS,0,exit->key);
 	/* Offline devices remove their children, which a captured plan forbids. */
 	if((error=device_handoff_take_offline()))return error;
 	exit->devices_offline=true;
 	/* Probes may still need to start workers. Let them finish before the
 	 * scheduler reservation closes task publication and freezes the machine. */
 	exit->devices=device_handoff_prepare_timeout(1000);
-	if(!exit->devices)return errno?:ENOTSUP;
-	if((error=irq_retirement_capture(&exit->interrupts)))return error;
+	if(!exit->devices){
+		error=errno?:ENOTSUP;
+		efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_PREPARE_DEVICES,
+			EFI_DEVICE_ERROR,error,exit->key);
+		return error;
+	}
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_PREPARE_DEVICES,
+		EFI_SUCCESS,0,exit->key);
+	if((error=irq_retirement_capture(&exit->interrupts))){
+		efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_CAPTURE_INTERRUPTS,
+			EFI_DEVICE_ERROR,error,exit->key);
+		return error;
+	}
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_CAPTURE_INTERRUPTS,
+		EFI_SUCCESS,0,exit->key);
 	if((error=kexec_arm64_prepare(plan,&exit->architecture)))return error;
 	efi_status status=efi_domain_adopt_region(
 		exit->image->domain,kexec_arm64_memory(exit->architecture),efi_bs_code,VM_READ|VM_EXEC,&exit->bridge
@@ -40,8 +61,10 @@ static int quiesce(kexec_plan*plan,void*context){
 		if((error=sched_handoff_freeze(exit->scheduler,1000)))return error;
 		exit->tasks_frozen=true;
 	}
-	error=efi_providers_handoff_drain(exit->providers);
-	if(!error)error=device_handoff_drain(exit->devices);
+	error=efi_providers_handoff_drain_timeout(exit->providers,EFI_PROVIDER_HANDOFF_TIMEOUT_MS);
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_DRAIN_PROVIDERS,
+		error?EFI_DEVICE_ERROR:EFI_SUCCESS,error,exit->key);
+	if(!error)error=device_handoff_drain_timeout(exit->devices,EFI_PROVIDER_HANDOFF_TIMEOUT_MS);
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_DRAIN_DEVICES,error?EFI_DEVICE_ERROR:EFI_SUCCESS,error,exit->key);
 	if(error)return error;
 	efi_domain*domain=exit->image->domain;
@@ -90,18 +113,26 @@ static void commit(kexec_plan*plan,void*context){
 	(void)plan;
 	efi_boot_exit*exit=context;
 	PANIC_IF(efi_providers_handoff_commit(exit->providers),"EFI handoff failed to commit retained device protocols");
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_COMMIT_PROVIDERS,
+		EFI_SUCCESS,0,exit->key);
 	if(device_handoff_stop(exit->devices)){
 		int error;
 		const char*failed=device_handoff_stop_failure(exit->devices,&error);
 		panic("EFI handoff failed to stop DMA producer %s: %d",failed?:"?",error);
 	}
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_STOP_DMA,EFI_SUCCESS,0,exit->key);
 	PANIC_IF(sched_handoff_commit(exit->scheduler),"EFI handoff scheduler commit failed");
 	PANIC_IF(cpu_shutdown_execute(exit->cpus,1000),"EFI handoff could not confirm secondary CPU_OFF");
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_STOP_CPUS,EFI_SUCCESS,0,exit->key);
 	log_info("EFI Runtime %llu handoff: stopped %zu DMA producers and %zu secondary CPUs",
 		(unsigned long long)exit->image->domain->id,device_handoff_count(exit->devices),cpu_shutdown_count(exit->cpus));
 	arm_disable_exceptions();
 	PANIC_IF(irq_retirement_stop(&exit->interrupts),"EFI handoff interrupt retirement failed");
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_STOP_INTERRUPTS,
+		EFI_SUCCESS,0,exit->key);
 	PANIC_IF(!efi_execution_retained_activate(exit->runtime),"EFI handoff Runtime activation failed");
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_ACTIVATE_RUNTIME,
+		EFI_SUCCESS,0,exit->key);
 	/* Activation finalizes stub permissions. Only existing, already preserved
 	 * table pages may change here; the firmware view must match the final RS. */
 	PANIC_IF(efi_arm64_cpu_finalize(exit->image->domain),"EFI handoff firmware translation finalization failed");

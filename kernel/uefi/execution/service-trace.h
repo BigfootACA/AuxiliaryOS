@@ -37,6 +37,18 @@ typedef enum efi_service_trace_handoff_stage{
 	EFI_HANDOFF_TRACE_QUIESCE,
 	EFI_HANDOFF_TRACE_COMMIT,
 	EFI_HANDOFF_TRACE_VALIDATE_CALL,
+	EFI_HANDOFF_TRACE_ENTER,
+	EFI_HANDOFF_TRACE_PREPARE_CPUS,
+	EFI_HANDOFF_TRACE_PREPARE_PROVIDERS,
+	EFI_HANDOFF_TRACE_PREPARE_DEVICES,
+	EFI_HANDOFF_TRACE_CAPTURE_INTERRUPTS,
+	EFI_HANDOFF_TRACE_DRAIN_CALLBACKS,
+	EFI_HANDOFF_TRACE_DRAIN_PROVIDERS,
+	EFI_HANDOFF_TRACE_COMMIT_PROVIDERS,
+	EFI_HANDOFF_TRACE_STOP_DMA,
+	EFI_HANDOFF_TRACE_STOP_CPUS,
+	EFI_HANDOFF_TRACE_STOP_INTERRUPTS,
+	EFI_HANDOFF_TRACE_ACTIVATE_RUNTIME,
 }efi_service_trace_handoff_stage;
 
 typedef struct efi_service_trace_record{
@@ -55,6 +67,7 @@ typedef struct efi_service_trace_record{
 	efi_service_trace_handoff_stage handoff_stage;
 	efi_status handoff_status;
 	int handoff_error;
+	uint64_t timestamp;
 	uint64_t memory_map_key;
 	uint64_t inventory_version;
 	pid_t blocking_task;

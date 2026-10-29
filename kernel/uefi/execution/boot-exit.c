@@ -123,6 +123,8 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 		image->domain->boot_exit_owner=(uintn_t)image;
 		spinlock_unlock(&image->domain->event_lock);
 		int error=drain_callbacks(image);
+		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_DRAIN_CALLBACKS,
+			error?EFI_NOT_READY:EFI_SUCCESS,error,cpu->x1);
 		if(!error)error=sched_handoff_begin(exit->scheduler,1000);
 		if(!error)error=sched_handoff_freeze(exit->scheduler,1000);
 		efi_service_trace_handoff_scheduler(image,exit->scheduler,error?EFI_NOT_READY:EFI_SUCCESS,error,cpu->x1);
@@ -136,6 +138,7 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 	cpu_context_aarch64*cpu=&context->arm64;
 	efi_status status=EFI_INVALID_PARAMETER;
+	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_ENTER,EFI_SUCCESS,0,cpu->x1);
 	if(
 		!image||!owner||image->tpl!=TPL_APPLICATION||
 		!arm64_emulated_exception_only(&image->arm64_cpu,ARM64_EMULATED_EXCEPTION_HYPERCALL)||

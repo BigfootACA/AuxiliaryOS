@@ -417,6 +417,29 @@ int wait_queue_wait_guarded_irqsave_uninterruptible(
 	return 0;
 }
 
+int wait_queue_wait_guarded_uninterruptible_timeout(
+	wait_queue*wq,spinlock*guard,uint64_t ms
+){
+	task*t;
+	uint64_t deadline;
+	if(unlikely(!wq||!guard||!ms))RET(EINVAL);
+	if(unlikely(!sched_is_enabled()||!timer_is_initialized()))RET(ENOTSUP);
+	if(unlikely(!(t=task_current())))RET(ESRCH);
+	if(unlikely(t->is_idle))RET(EPERM);
+	deadline=wait_queue_deadline(ms);
+	sched_lock_acquire();
+	wait_queue_add_locked(wq,t);
+	t->state=TASK_UNINTERRUPT;
+	t->wake_at=deadline;
+	if(unlikely(t->wake_at==0))t->wake_at=1;
+	sched_timed_add_locked(t);
+	sched_lock_release();
+	spinlock_unlock(guard);
+	schedule();
+	spinlock_lock(guard);
+	return timer_read_milliseconds()>=deadline?ETIMEDOUT:0;
+}
+
 int wait_queue_wait_guarded_irqsave_timeout(
 	wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t ms
 ){

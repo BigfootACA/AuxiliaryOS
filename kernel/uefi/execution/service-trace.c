@@ -6,6 +6,7 @@
 #include<value.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/mm/inventory.h>
+#include<kernel/time/timer.h>
 #include<platform.h>
 #if defined(__aarch64__)
 #include"arm64/cpu-state.h"
@@ -55,6 +56,7 @@ static void variable_name(efi_execution*image,efi_service_trace_record*record,co
 }
 
 static uint64_t append(efi_service_trace_record*record){
+	record->timestamp=timer_read_milliseconds();
 	uintn_t flags=spinlock_lock_irqsave(&trace_lock);
 	record->sequence=trace_sequence+1;
 	if(record->phase==EFI_SERVICE_TRACE_ENTER)record->call=record->sequence;

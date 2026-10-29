@@ -14,7 +14,9 @@ set $efi_r = $efi_trace_record
 if $efi_trace_record->phase == EFI_SERVICE_TRACE_HANDOFF
 printf "seq=%lu domain=%lu ", $efi_trace_record->sequence, $efi_trace_record->domain
 output $efi_trace_record->handoff_stage
-printf " status=%#lx error=%d key=%lu inventory=%lu\n", $efi_r->handoff_status, $efi_r->handoff_error, $efi_r->memory_map_key, $efi_r->inventory_version
+printf " timestamp=%lu", $efi_r->timestamp
+printf " status=%#lx error=%d", $efi_r->handoff_status, $efi_r->handoff_error
+printf " key=%lu inventory=%lu\n", $efi_r->memory_map_key, $efi_r->inventory_version
 if $efi_trace_record->blocking_task != 0
 printf "blocking task=%ld reason=", $efi_trace_record->blocking_task
 output $efi_trace_record->blocking_reason

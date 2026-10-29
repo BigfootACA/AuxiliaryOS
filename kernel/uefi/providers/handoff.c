@@ -3,6 +3,7 @@
 #include"provider-handoff.h"
 #include"call-private.h"
 #include"../execution/execution-private.h"
+#include<kernel/time/timer.h>
 
 typedef enum efi_provider_handoff_phase{
 	EFI_PROVIDER_HANDOFF_PREPARED,
@@ -28,15 +29,34 @@ static bool complete_ops(const efi_provider_handoff_ops*ops){
 	return ops&&ops->prepare&&ops->drain&&ops->rollback&&ops->release&&ops->commit;
 }
 
-int efi_providers_handoff_prepare(efi_domain*domain,efi_provider_handoff**out){
+static uint64_t deadline_after(uint64_t timeout_ms){
+	if(!timeout_ms)return 0;
+	uint64_t now=timer_read_milliseconds();
+	return timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
+}
+
+static int lock_until(mutex*lock,uint64_t deadline){
+	if(!deadline)return mutex_lock_uninterruptible(lock);
+	uint64_t now=timer_read_milliseconds();
+	if(now>=deadline)return ETIMEDOUT;
+	return mutex_lock_uninterruptible_timeout(lock,deadline-now);
+}
+
+int efi_providers_handoff_prepare_timeout(
+	efi_domain*domain,uint64_t timeout_ms,efi_provider_handoff**out
+){
 	if(!domain||!out)return EINVAL;
 	*out=NULL;
 	efi_provider_handoff*handoff=zalloc(sizeof(*handoff));
 	if(!handoff)return ENOMEM;
 	handoff->domain=efi_domain_ref(domain);
+	uint64_t deadline=deadline_after(timeout_ms);
 	int error=0;
-	mutex_lock_uninterruptible(&domain->provider_lock);
-	mutex_lock_uninterruptible(&domain->lock);
+	if((error=lock_until(&domain->provider_lock,deadline)))goto fail;
+	if((error=lock_until(&domain->lock,deadline))){
+		mutex_unlock(&domain->provider_lock);
+		goto fail;
+	}
 	if(!efi_event_live(domain))error=ECANCELED;
 	for(list*l=list_first(domain->providers);l&&!error;l=list_next(l)){
 		container_val(instance,l,efi_provider_instance,node);
@@ -55,22 +75,34 @@ int efi_providers_handoff_prepare(efi_domain*domain,efi_provider_handoff**out){
 	mutex_unlock(&domain->provider_lock);
 	for(size_t i=0;i<handoff->count&&!error;i++){
 		efi_provider_handoff_record*record=handoff->records+i;
-		if(record->instance->ops->handoff_calls)mutex_lock_uninterruptible(&record->instance->call_lock);
+		if(record->instance->ops->handoff_calls&&
+			(error=lock_until(&record->instance->call_lock,deadline)))break;
 		error=record->instance->ops->handoff->prepare(domain,record->instance->state,&record->prepared);
 		if(record->instance->ops->handoff_calls)mutex_unlock(&record->instance->call_lock);
 	}
 	if(error){
-		(void)efi_providers_handoff_release(handoff);
+		int release=efi_providers_handoff_release(handoff);
+		if(release)return release;
 		return error;
 	}
 	*out=handoff;
 	return 0;
+fail:
+	efi_domain_unref(domain);
+	free(handoff);
+	return error;
 }
 
-int efi_providers_handoff_drain(efi_provider_handoff*handoff){
+int efi_providers_handoff_prepare(efi_domain*domain,efi_provider_handoff**out){
+	return efi_providers_handoff_prepare_timeout(domain,EFI_PROVIDER_HANDOFF_TIMEOUT_MS,out);
+}
+
+int efi_providers_handoff_drain_timeout(efi_provider_handoff*handoff,uint64_t timeout_ms){
 	if(!handoff||handoff->phase!=EFI_PROVIDER_HANDOFF_PREPARED)return EINVAL;
 	handoff->phase=EFI_PROVIDER_HANDOFF_DRAINING;
+	uint64_t deadline=deadline_after(timeout_ms);
 	for(size_t i=0;i<handoff->count;i++){
+		if(timeout_ms&&timer_read_milliseconds()>=deadline)return ETIMEDOUT;
 		efi_provider_handoff_record*record=handoff->records+i;
 		record->started=true;
 		int error=record->instance->ops->handoff->drain(handoff->domain,record->instance->state,record->prepared);
@@ -78,6 +110,10 @@ int efi_providers_handoff_drain(efi_provider_handoff*handoff){
 	}
 	handoff->phase=EFI_PROVIDER_HANDOFF_DRAINED;
 	return 0;
+}
+
+int efi_providers_handoff_drain(efi_provider_handoff*handoff){
+	return efi_providers_handoff_drain_timeout(handoff,0);
 }
 
 int efi_providers_handoff_rollback(efi_provider_handoff*handoff){

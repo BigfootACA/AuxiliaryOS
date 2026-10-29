@@ -76,6 +76,7 @@ summary_pattern+='|Pinned views self test done:'
 summary_pattern+='|EFI input self test done:|input stream self test done:|input self test done:|evdev self test done:'
 summary_pattern+='|EFI provider ABI self test done:'
 summary_pattern+='|display endpoint self test done:'
+summary_pattern+='|display handoff self test done:'
 summary_pattern+='|EFI display self test done:'
 summary_pattern+='|EFI EDID consumer self test done:'
 summary_pattern+='|EFI load source self test done:'
@@ -433,6 +434,12 @@ run_case(){
 		grep -aE 'EFI execution self test done:' "$log"
 		return
 	fi
+	if [ "$checks" = display_handoff ];then
+		grep -aEq 'display handoff self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'display handoff self test done:' "$log"
+		return
+	fi
 	if [ "$checks" = metronome ];then
 		grep -aEq 'EFI Metronome self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aq 'EFI Metronome calibrated waits and mutable methods passed' "$log"
@@ -742,6 +749,7 @@ selectors+=',crypto-hash,efi-service-binding,efi-hash2'
 selectors+=',pinned-protection,pinned-views,efi-memory-attribute'
 selectors+=',input,input-stream,evdev,efi-input'
 selectors+=',efi-provider-abi'
+selectors+=',display-handoff'
 selectors+=',display-endpoint'
 selectors+=',efi-display'
 selectors+=',efi-edid-consumer'
@@ -822,6 +830,11 @@ fi
 if [ "${EFI_EXECUTION_ONLY:-0}" = 1 ];then
 	run_case execution-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-execution kernel_only_test" execution
 	run_case execution-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-execution kernel_only_test" execution
+	exit
+fi
+if [ "${EFI_DISPLAY_HANDOFF_ONLY:-0}" = 1 ];then
+	display_handoff_cmdline="loglevel=$EFI_TEST_LOGLEVEL driver_selftest=display-handoff"
+	run_case display-handoff-smp4 4 "$display_handoff_cmdline kernel_only_test" display_handoff
 	exit
 fi
 if [ "${EFI_HANDOFF_ONLY:-0}" = 1 ];then

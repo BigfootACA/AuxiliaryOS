@@ -76,8 +76,14 @@ device_handoff_plan*device_handoff_prepare_timeout(uint64_t timeout_ms){
 	}
 }
 
-int device_handoff_drain(device_handoff_plan*plan){
+int device_handoff_drain_timeout(device_handoff_plan*plan,uint64_t timeout_ms){
 	if(!plan)return EINVAL;
+	uint64_t deadline=0;
+	if(timeout_ms){
+		if(!sched_is_enabled()||!timer_is_initialized())return ENOTSUP;
+		uint64_t now=timer_read_milliseconds();
+		deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
+	}
 	mutex_lock_uninterruptible(&plan->lock);
 	if(plan->operating||plan->state!=DEVICE_HANDOFF_READY){
 		mutex_unlock(&plan->lock);
@@ -88,6 +94,10 @@ int device_handoff_drain(device_handoff_plan*plan){
 	mutex_unlock(&plan->lock);
 	int error=dma_handoff_check_coverage(covered_dma_owner,plan);
 	for(size_t i=0;!error&&i<plan->count;i++){
+		if(deadline&&timer_read_milliseconds()>=deadline){
+			error=ETIMEDOUT;
+			break;
+		}
 		device_handoff_record*record=plan->records+i;
 		record->drain_started=true;
 		error=record->participant->ops->drain(record->participant,record->prepared);
@@ -100,6 +110,10 @@ int device_handoff_drain(device_handoff_plan*plan){
 	plan->operating=false;
 	mutex_unlock(&plan->lock);
 	return error;
+}
+
+int device_handoff_drain(device_handoff_plan*plan){
+	return device_handoff_drain_timeout(plan,0);
 }
 
 int device_handoff_cancel(device_handoff_plan*plan){

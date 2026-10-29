@@ -43,7 +43,7 @@ static int quiesce(kexec_plan*plan,void*context){
 	int error=sched_handoff_begin(machine->scheduler,1000);
 	if(error)return error;
 	if((error=sched_handoff_freeze(machine->scheduler,1000)))return error;
-	return device_handoff_drain(machine->devices);
+	return device_handoff_drain_timeout(machine->devices,1000);
 }
 
 static void rollback(kexec_plan*plan,void*context){

@@ -187,6 +187,74 @@ static void test_prepare_wait(void){
 	kexec_check(!task_join(worker,NULL),"join the lifecycle worker without a retained reservation");
 }
 
+typedef struct drain_wait_fixture{
+	unsigned delay_ms;
+	unsigned drained;
+	unsigned rolled_back;
+	unsigned released;
+}drain_wait_fixture;
+
+static int prepare_wait_device(device_handoff_participant*participant,void**resource){
+	(void)participant;
+	*resource=NULL;
+	return 0;
+}
+
+static int drain_wait_device(device_handoff_participant*participant,void*resource){
+	drain_wait_fixture*fixture=participant->context;
+	(void)resource;
+	task_msleep(fixture->delay_ms);
+	fixture->drained++;
+	return 0;
+}
+
+static void rollback_wait_device(device_handoff_participant*participant,void*resource){
+	drain_wait_fixture*fixture=participant->context;
+	(void)resource;
+	fixture->rolled_back++;
+}
+
+static void release_wait_device(device_handoff_participant*participant,void*resource){
+	drain_wait_fixture*fixture=participant->context;
+	(void)resource;
+	fixture->released++;
+}
+
+static const device_handoff_ops drain_wait_ops={
+	.prepare=prepare_wait_device,
+	.drain=drain_wait_device,
+	.rollback=rollback_wait_device,
+	.release=release_wait_device,
+};
+
+static void test_drain_wait(void){
+	drain_wait_fixture slow={.delay_ms=20},fast={0};
+	device_handoff_participant first={
+		.name="drain-wait-slow",.ops=&drain_wait_ops,.context=&slow
+	};
+	device_handoff_participant second={
+		.name="drain-wait-fast",.ops=&drain_wait_ops,.context=&fast
+	};
+	bool first_registered=!device_handoff_register(&first);
+	bool second_registered=first_registered&&!device_handoff_register(&second);
+	if(kexec_check(second_registered,"register devices for a bounded drain")){
+		device_handoff_plan*plan=device_handoff_prepare();
+		if(kexec_check(plan!=NULL,"prepare the bounded drain participants")){
+			kexec_check(device_handoff_drain_timeout(plan,5)==ETIMEDOUT,
+				"a drain deadline stops before the next device");
+			kexec_check(slow.drained==1&&fast.drained==0,
+				"no drain starts after the deadline expires");
+			kexec_check(slow.rolled_back==1&&slow.released==1&&
+				fast.rolled_back==0&&fast.released==1,
+				"timeout rolls back only drained devices and releases all snapshots");
+			kexec_check(!device_handoff_destroy(plan),
+				"destroy the timed-out drain plan");
+		}
+	}
+	if(second_registered)(void)device_handoff_unregister(&second);
+	if(first_registered)(void)device_handoff_unregister(&first);
+}
+
 void kexec_test_device_transactions(void){
 	handoff_test_device provider={.id=1},consumer={.id=2},leaf={.id=3};
 	device_handoff_participant first={.name="handoff-test-provider",.ops=&test_ops,.context=&provider};
@@ -271,4 +339,5 @@ cleanup:
 	test_device_lifetime();
 	test_shutdown_phases();
 	test_prepare_wait();
+	test_drain_wait();
 }

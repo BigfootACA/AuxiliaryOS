@@ -68,14 +68,17 @@ static int efi_execution_selftest(void){
 	domain=efi_domain_default_get();
 	if(!domain)return ENOMEM;
 	execute("/efi/probe.efi",0,EFI_SUCCESS);
+	uint64_t started=timer_read_milliseconds();
 	execute("/efi/boot-exit-probe.efi",0,EFI_SUCCESS);
+	log_info("EFI boot exit validation probe elapsed: %llums",
+		(unsigned long long)(timer_read_milliseconds()-started));
 #if defined(HAVE_cpu_context_aarch64)
 	efi_service_trace_record last={0};
 	check(
 		!efi_domain_query(domain,&before)&&!efi_service_trace_latest_handoff(&last)&&last.domain==before.id&&
 		last.phase==EFI_SERVICE_TRACE_HANDOFF&&last.handoff_stage==EFI_HANDOFF_TRACE_REQUEST_MAP&&
-		last.handoff_status==EFI_INVALID_PARAMETER&&!last.memory_map_key,
-		"real boot-exit failure survives later EFI service polling without requiring full tracing"
+		last.handoff_status==EFI_INVALID_PARAMETER&&last.timestamp&&!last.memory_map_key,
+		"real timestamped boot-exit failure survives later EFI service polling without full tracing"
 	);
 #endif
 	execute("/efi/runtime.efi",0,EFI_SUCCESS);
