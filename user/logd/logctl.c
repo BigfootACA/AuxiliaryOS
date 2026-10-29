@@ -22,7 +22,7 @@ static void print_record(const aux_log_record*r,void*opaque){
 	free(line);
 }
 
-int main(int argc,char**argv){
+int logctl_main(int argc,char**argv){
 	aux_log_query q={.level=AUX_LOG_VERBOSE,.pid=-1};
 	bool follow=false,clear=false;
 	int option,bus,status=0;

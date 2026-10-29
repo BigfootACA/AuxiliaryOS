@@ -1,4 +1,4 @@
-kifs-programs := esysmgr esysctl busctl busmgr devctl usbstorage confd sshd logd logctl logcat smbiosctl efi ktools perf nettools iperf3 open \
+kifs-programs := esysmgr esysctl busctl busmgr devctl usbstorage confd sshd logd smbiosctl efi ktools perf nettools iperf3 open \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	desktop-shell window-manager screenshot desktop-session notificationd \
 	notify-send portald imaged assistive terminal settings confmgr bootmenu bootmgrd btmgrd \

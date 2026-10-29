@@ -14,7 +14,7 @@ static void stop(int sig){
 	stopping=1;
 }
 
-int main(int argc,char**argv){
+int logd_applet_main(int argc,char**argv){
 	int result;
 	logd_init(&daemon);
 	for(int i=1;i<argc;i++){

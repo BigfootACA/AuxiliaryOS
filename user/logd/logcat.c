@@ -75,7 +75,7 @@ static bool start_time(const char*s){
 	return true;
 }
 
-int main(int argc,char**argv){
+int logcat_main(int argc,char**argv){
 	aux_log_query q={.level=AUX_LOG_VERBOSE,.pid=-1};
 	bool dump=false,clear=false,have_buffers=false;
 	int option,bus,status=0;
