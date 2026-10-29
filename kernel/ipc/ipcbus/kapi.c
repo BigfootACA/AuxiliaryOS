@@ -258,20 +258,39 @@ int ipcbus_kcall_reply_files(ipcbus_kcall*call,const void*buf,size_t len,file*co
 }
 
 /*
- * Stage a synchronous answer: its descriptors are prepared, its bytes
- * copied into the caller and its descriptor numbers taken and given out.
- * What remains for the commit is installing files into those numbers.
+ * Stage a synchronous answer: every step that can fail happens here, so the
+ * commit that publishes the answer and installs its files cannot fail.
  */
 int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*const*files,size_t nfiles){
 	ipcbus_value_check_info info={.nfds=(uint32_t)nfiles};
 	uint8_t*copy;
-	size_t fit;
 	int r;
-	if(!call||call->replied||call->staged||(len&&!buf)||(nfiles&&!files)||
+	if(!call||call->replied||call->staged_ready||(len&&!buf)||(nfiles&&!files)||
 		nfiles>IPCBUS_MAX_FDS)return EINVAL;
-	if(!call->mm||call->kreply||call->to_pool||call->noreply)return ENOTSUP;
 	if(len>call->cap)return EMSGSIZE;
 	if((r=ipcbus_value_check(buf,len,&info)))return r;
+	if(call->kreply){
+		/* A kernel caller: prepare into its own answer buffer. */
+		if(nfiles){
+			if(!(copy=malloc(len?len:1)))return ENOMEM;
+			memcpy(copy,buf,len);
+			if((r=ipcbus_prepare(copy,len,files,(uint16_t)nfiles,call->reply_files))){
+				free(copy);
+				return r;
+			}
+			memcpy(call->kreply,copy,len);
+			free(copy);
+			call->reply_nfiles=(uint16_t)nfiles;
+		}else if(len)memcpy(call->kreply,buf,len);
+		call->staged_ready=true;
+		call->staged_len=len;
+		call->staged_nfiles=(uint16_t)nfiles;
+		return 0;
+	}
+	if(!call->mm||call->to_pool||call->noreply)return ENOTSUP;
+	/* Every staged descriptor must reach the caller: a truncated set would
+	 * leave the answer describing files it never installed. */
+	if(nfiles>call->fds_cap)return EMSGSIZE;
 	if(!(copy=malloc(len?len:1)))return ENOMEM;
 	memcpy(copy,buf,len);
 	if((r=ipcbus_prepare(copy,len,files,(uint16_t)nfiles,call->reply_files))){
@@ -283,32 +302,49 @@ int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*co
 		free(copy);
 		return r;
 	}
-	fit=MIN(nfiles,(size_t)call->fds_cap);
-	fit=ipcbus_files_reserve(fit,call->slots);
-	call->nslots=fit;
-	if((r=mm_copy_to_user(call->mm,call->ufds,call->slots,fit*sizeof(call->slots[0])))){
-		ipcbus_files_unreserve(call->slots,fit);
+	call->nslots=ipcbus_files_reserve(nfiles,call->slots);
+	if(call->nslots!=nfiles){
+		ipcbus_files_unreserve(call->slots,call->nslots);
+		call->nslots=0;
+		ipcbus_files_put(call->reply_files,nfiles);
+		free(copy);
+		return EMFILE;
+	}
+	if((r=mm_copy_to_user(call->mm,call->ufds,call->slots,
+		call->nslots*sizeof(call->slots[0])))){
+		ipcbus_files_unreserve(call->slots,call->nslots);
+		call->nslots=0;
 		ipcbus_files_put(call->reply_files,nfiles);
 		free(copy);
 		return r;
 	}
 	call->staged=copy;
+	call->staged_ready=true;
 	call->staged_len=len;
 	call->staged_nfiles=(uint16_t)nfiles;
 	return 0;
 }
 
-int ipcbus_kcall_reply_commit(ipcbus_kcall*call){
-	if(!call||!call->staged||call->replied)return EINVAL;
-	ipcbus_files_place(call->reply_files,call->staged_nfiles,call->slots,call->nslots,0);
+/*
+ * The commit point: it only places prepared files into taken numbers and
+ * publishes bytes already in the caller, none of which can fail. A caller
+ * that never reaches it has its staged answer discarded on return.
+ */
+void ipcbus_kcall_reply_commit(ipcbus_kcall*call){
+	if(!call||!call->staged_ready||call->replied)return;
+	if(!call->kreply){
+		ipcbus_files_place(call->reply_files,call->staged_nfiles,call->slots,
+			call->nslots,0);
+		call->reply_nfiles=0;
+	}
 	call->reply_len=call->staged_len;
 	call->reply_flags=0;
 	call->reply_error=0;
 	call->replied=true;
 	call->committed=true;
+	call->staged_ready=false;
 	free(call->staged);
 	call->staged=NULL;
-	return 0;
 }
 
 int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message){
@@ -418,6 +454,9 @@ static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t fla
 	ipcbus_value_check_info info={.nfds=(uint32_t)nfiles};
 	int r=0;
 	if(call->replied)return EALREADY;
+	/* An answer already staged is committed, never replaced: replacing it
+	 * would strand the descriptor numbers it took. */
+	if(call->staged_ready)return EALREADY;
 	if((len&&!buf)||(nfiles&&!files)||nfiles>IPCBUS_MAX_FDS)return EINVAL;
 	if((r=ipcbus_value_check(buf,len,&info)))return r;
 	if(call->about&&!call->secret){

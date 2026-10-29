@@ -36,6 +36,8 @@ static ipcbus_kproperty*virt_bus_version;
 static ipcbus_kproperty*virt_bus_platform_prop;
 static ipcbus_kmethod*virt_bus_create_method;
 static unsigned virt_bus_test_create_failure;
+/* Live capability files, so a self test can see a leaked or doubled one. */
+static unsigned virt_bus_caps_live;
 
 const char*virt_bus_state_name(virt_bus_state state){
 	switch(state){
@@ -1008,6 +1010,7 @@ static int vm_destroy_method(ipcbus_kcall*call,void*priv){
 static int virt_bus_cap_close(file*fo){
 	virt_bus_cap*cap=fo->private;
 	fo->private=NULL;
+	__atomic_sub_fetch(&virt_bus_caps_live,1,__ATOMIC_RELAXED);
 	if(cap&&!cap->client){
 		virt_bus_vm_put(cap->vm);
 		free(cap);
@@ -1048,6 +1051,7 @@ static file*virt_bus_cap_create(virt_bus_vm*vm,bool client){
 	fo->ops=&virt_bus_cap_ops;
 	fo->flags=FILE_RW;
 	strlcpy(fo->name,"anon_inode:[virt-vm]",sizeof(fo->name));
+	__atomic_add_fetch(&virt_bus_caps_live,1,__ATOMIC_RELAXED);
 	return fo;
 }
 
@@ -1162,11 +1166,9 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 		if(virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_REPLY)r=EIO;
 		else r=ipcbus_kcall_reply_stage(call,data,len,files,1);
 	}
-	/* A kernel caller has no table to take a number into, so its answer
-	 * is a copy after the commit, which also cannot fail. */
-	if(r==ENOTSUP)r=0;
 	if(r)goto reply_done;
 	if((r=vm_publish_permissions(vm)))goto reply_done;
+	/* The last step that may fail is a kernel caller's prepared answer. */
 	if(virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_COMMIT)r=EIO;
 	if(r)goto reply_done;
 	virt_bus_vm_get(vm);
@@ -1182,11 +1184,12 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 		spinlock_unlock_irqrestore(&vm->lock,flags);
 	}
 	root_event("created",vm->path);
-	/* The descriptor is already the caller's; filling it cannot fail. */
-	if(ipcbus_kcall_reply_commit(call)){
-		file*files[1]={cap};
-		(void)ipcbus_kcall_reply_files(call,data,len,files,1);
-	}
+	/*
+	 * The commit point's last act: the descriptor numbers are already the
+	 * caller's and the files prepared, so installing them cannot fail.
+	 * Nothing below may be able to fail either.
+	 */
+	ipcbus_kcall_reply_commit(call);
 reply_done:
 	ipcbus_writer_fini(&w);
 	if(r)goto rollback;
@@ -1340,6 +1343,16 @@ void virt_bus_counters(ipcbus_writer*w,virt_bus_vm*vm){
 }
 
 /* Self-test support, see the header. */
+virt_bus_vm*virt_bus_test_vm(const char*path){
+	virt_bus_vm*found=NULL;
+	if(!path)return NULL;
+	mutex_lock(&virt_bus_lock);
+	for(virt_bus_vm*vm=virt_bus_vms;vm;vm=vm->next)
+		if(!strcmp(vm->path,path)){found=vm;break;}
+	mutex_unlock(&virt_bus_lock);
+	return found;
+}
+
 file*virt_bus_test_capability(const char*path){
 	virt_bus_vm*found=NULL;
 	file*cap=NULL;
@@ -1370,6 +1383,10 @@ void virt_bus_test_flush(void){
 
 void virt_bus_test_fail_create(virt_bus_test_failure failure){
 	virt_bus_test_create_failure=failure;
+}
+
+unsigned virt_bus_test_cap_count(void){
+	return __atomic_load_n(&virt_bus_caps_live,__ATOMIC_RELAXED);
 }
 
 unsigned virt_bus_test_vm_count(void){

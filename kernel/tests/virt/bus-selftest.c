@@ -92,6 +92,7 @@ static void create_failure_test(ipcbus_kconn*conn){
 	const void*data;
 	size_t len,reply_len;
 	unsigned vms=virt_bus_test_vm_count();
+	unsigned caps=virt_bus_test_cap_count();
 	size_t names=vm_name_count(conn);
 	int created=count_events_all(conn,"created");
 	int status;
@@ -107,6 +108,8 @@ static void create_failure_test(ipcbus_kconn*conn){
 			"an injected failure answers no VM");
 		check(virt_bus_test_vm_count()==vms,"an injected failure leaves no VM");
 		check(vm_name_count(conn)==names,"an injected failure leaves no name");
+		check(virt_bus_test_cap_count()==caps,
+			"an injected failure leaves no capability");
 		check(count_events_all(conn,"created")==created,
 			"an injected failure announces nothing");
 	}
@@ -128,6 +131,8 @@ static void create_failure_test(ipcbus_kconn*conn){
 			virt_bus_test_flush();
 			check(virt_bus_test_vm_count()==vms,"a lost creator bus leaves no VM");
 			check(vm_name_count(conn)==names,"a lost creator bus leaves no name");
+			check(virt_bus_test_cap_count()==caps,
+				"a lost creator bus leaves no capability");
 			check(count_events_all(conn,"created")==created,
 				"a lost creator bus announces nothing");
 		}
@@ -144,9 +149,13 @@ static void create_failure_test(ipcbus_kconn*conn){
 		check(virt_bus_test_vm_count()==vms+1,"only the recovered VM is published");
 		if(path[0]&&check((cap=virt_bus_test_capability(path))!=NULL,
 			"the recovered VM's capability opens")){
+			check(virt_bus_test_cap_count()==caps+1,
+				"a committed Create holds exactly one capability");
 			file_unref(cap);
 			virt_bus_test_flush();
 			check(vm_absent(path),"the recovered VM is torn down with its capability");
+			check(virt_bus_test_cap_count()==caps,
+				"closing the recovered capability releases it once");
 		}
 	}
 }
@@ -633,8 +642,13 @@ static int bus_selftest(void){
 	ipcbus_writer_init(&w,request_words,sizeof(request_words));
 	build_create(&w,1,"rollback",1);
 	if(check(!ipcbus_writer_finish(&w,&data,&len),"build a creation request")){
-		check(call_create(conn,data,len,reply_words,8,&reply_len,&status)==EMSGSIZE,
-			"a reply too large for the caller fails");
+		{
+			/* The method reports EMSGSIZE as its status, or the call
+			 * does when the answer cannot be copied out at all. */
+			int r=call_create(conn,data,len,reply_words,8,&reply_len,&status);
+			check(r==EMSGSIZE||(!r&&status==-EMSGSIZE),
+				"a reply too large for the caller fails");
+		}
 		virt_bus_test_flush();
 		snprintf(rollback_path,sizeof(rollback_path),VIRT_BUS_VMS "/v%016llx",3ULL);
 		check(vm_absent(rollback_path),"a failed reply leaves no VM behind");

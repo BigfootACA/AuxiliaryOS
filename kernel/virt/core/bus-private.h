@@ -132,7 +132,7 @@ struct virt_bus_cpu{
 	wait_queue wait;
 	completion done;
 	spinlock lock;
-	bool stop,cancelled,failed,exited;
+	bool stop,cancelled,failed,overflow,exited;
 	/* The last request this worker took, and the cancellation it served. */
 	uint64_t last_seq,cancel_ack;
 	uint64_t epoch;
@@ -175,7 +175,16 @@ extern int virt_bus_stop_method(ipcbus_kcall*call,void*priv);
 extern int virt_bus_reset_method(ipcbus_kcall*call,void*priv);
 extern int virt_bus_reclaim_method(ipcbus_kcall*call,void*priv);
 extern void virt_bus_cpus_set_epoch(virt_bus_vm*vm,uint64_t epoch);
-extern void virt_bus_cpus_stop(virt_bus_vm*vm);
+/* Fence new runs, cancel in-flight ones and wait for their answers. */
+extern int virt_bus_cpus_stop(virt_bus_vm*vm,uint64_t timeout_ms);
 extern void virt_bus_cpus_destroy(virt_bus_vm*vm);
+/* Self-test support: the published VM at path, or NULL. */
+extern virt_bus_vm*virt_bus_test_vm(const char*path);
+/* Self-test support: place a worker just before a sequence wrap, or give
+ * it a pending access a completion must name. */
+extern int virt_bus_test_cpu_last_seq(const char*path,unsigned id,
+	uint64_t seq);
+extern int virt_bus_test_cpu_pending(const char*path,unsigned id,
+	uint64_t epoch,unsigned size);
 
 #endif

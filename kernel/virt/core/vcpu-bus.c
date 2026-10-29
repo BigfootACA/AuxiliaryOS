@@ -110,6 +110,7 @@ static void answer(virt_bus_cpu*cpu,uint64_t seq,uint32_t reason,uint32_t error)
 	__atomic_store_n(&page->complete_seq,seq,__ATOMIC_RELEASE);
 	update_cpu_counters(cpu);
 	(void)eventfd_signal(cpu->complete,1);
+	wait_queue_wake_all(&cpu->wait);
 }
 
 static void answer_error(virt_bus_cpu*cpu,uint64_t seq,int error){
@@ -195,7 +196,8 @@ static void clear_pending(virt_bus_cpu*cpu){
 
 static bool cancel_pending(virt_bus_cpu*cpu){
 	uint64_t cancel=__atomic_load_n(&cpu->page->cancel_seq,__ATOMIC_ACQUIRE);
-	return cancel!=cpu->cancel_ack||__atomic_load_n(&cpu->stop,__ATOMIC_ACQUIRE);
+	return cancel!=cpu->cancel_ack||__atomic_load_n(&cpu->stop,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&cpu->cancelled,__ATOMIC_ACQUIRE);
 }
 
 /*
@@ -279,7 +281,9 @@ static bool perform(virt_bus_cpu*cpu,uint64_t seq){
 		return true;
 	}
 	if(req.operation!=AUX_VIRT_RUN_RUN){
-		if(!cpu->pending||req.expected_epoch!=cpu->pending_epoch){
+		/* A completion names the pending access, not one of its own. */
+		if(!cpu->pending||req.expected_epoch!=cpu->pending_epoch||
+			req.width!=cpu->pending_size){
 			answer_error(cpu,seq,EINVAL);
 			return true;
 		}
@@ -300,9 +304,9 @@ static bool perform(virt_bus_cpu*cpu,uint64_t seq){
 			return true;
 		}
 	}
-	if(cpu->cancelled){
+	if(cpu->cancelled||__atomic_load_n(&cpu->stop,__ATOMIC_ACQUIRE)){
 		answer_error(cpu,seq,ECANCELED);
-		return true;
+		return false;
 	}
 	if(!cpu->vm->booted){
 		answer_error(cpu,seq,EBUSY);
@@ -368,6 +372,15 @@ static int cpu_worker(void*data){
 			(void)wait_queue_wait_timeout(&cpu->wait,CPU_WAIT_MS);
 			continue;
 		}
+		/* A sequence that wrapped is refused for good: the page cannot
+		 * name a request past the end of its counter. */
+		if(cpu->last_seq==UINT64_MAX){
+			cpu->failed=true;
+			cpu->overflow=true;
+			set_cpu_state(cpu,AUX_VIRT_RUN_STATE_STOPPED);
+			answer_error(cpu,seq,EOVERFLOW);
+			break;
+		}
 		if(seq!=cpu->last_seq+1){
 			cpu->failed=true;
 			set_cpu_state(cpu,AUX_VIRT_RUN_STATE_STOPPED);
@@ -391,14 +404,23 @@ static void cpu_kick(void*data){
 	wait_queue_wake_all(&cpu->wait);
 }
 
+static void cpu_answer_outstanding(virt_bus_cpu*cpu);
+
 static void cpu_free(virt_bus_cpu*cpu){
 	if(!cpu)return;
 	if(cpu->worker){
+		/* Fence first: no new run may start, then cancel and wait for
+		 * whatever the worker already runs before anything is freed. */
 		__atomic_store_n(&cpu->stop,true,__ATOMIC_RELEASE);
-		if(cpu->submit&&cpu->kick.attached)eventfd_unsubscribe(cpu->submit,&cpu->kick);
+		__atomic_store_n(&cpu->cancelled,true,__ATOMIC_RELEASE);
+		if(cpu->submit&&cpu->kick.attached){
+			eventfd_unsubscribe(cpu->submit,&cpu->kick);
+			cpu->kick.attached=false;
+		}
 		virt_vcpu_stop(cpu->vcpu);
 		wait_queue_wake_all(&cpu->wait);
 		while(task_join(cpu->worker,NULL))task_yield();
+		cpu_answer_outstanding(cpu);
 	}
 	for(unsigned i=0;i<VIRT_BUS_CPU_PROP_COUNT;i++)
 		ipcbus_kproperty_destroy(cpu->props[i]);
@@ -647,11 +669,12 @@ int virt_bus_stop_method(ipcbus_kcall*call,void*priv){
 	if((status=virt_bus_request_int(request,"timeout-ms",&timeout)))return -status;
 	if(!stop_timeout_valid(timeout))return -EINVAL;
 	if((r=mutex_lock(&vm->control)))return -r;
-	/* Runs stop being admitted before anything else is torn down. */
+	/* Runs stop being admitted before anything else is torn down, and a
+	 * run still in flight must answer before the provider is stopped. */
 	vm->booted=false;
 	virt_bus_vm_publish_state(vm,VIRT_BUS_STOPPING,0);
-	virt_bus_cpus_stop(vm);
-	r=virt_vm_stop(vm->vm);
+	r=virt_bus_cpus_stop(vm,(uint64_t)timeout);
+	if(!r)r=virt_vm_stop(vm->vm);
 	if(!r)virt_bus_vm_publish_state(vm,VIRT_BUS_STOPPED,0);
 	else virt_bus_vm_publish_state(vm,VIRT_BUS_FAILED,r);
 	if(!r)r=virt_bus_reply_empty(call);
@@ -735,9 +758,19 @@ void virt_bus_cpus_set_epoch(virt_bus_vm*vm,uint64_t epoch){
 	}
 }
 
-/* Stop is not a pause: each worker answers its outstanding request as
- * cancelled and then refuses further runs until a reset arms a new epoch. */
-void virt_bus_cpus_stop(virt_bus_vm*vm){
+/* A request taken but not yet answered, from the page's own sequence. */
+static bool cpu_outstanding(virt_bus_cpu*cpu){
+	return __atomic_load_n(&cpu->page->request_seq,__ATOMIC_ACQUIRE)!=
+		__atomic_load_n(&cpu->page->complete_seq,__ATOMIC_ACQUIRE);
+}
+
+/*
+ * Stop is not a pause: each worker answers its outstanding request as
+ * cancelled and then refuses further runs until a reset arms a new epoch.
+ * New runs are fenced before the wait, and the caller's timeout bounds it.
+ */
+int virt_bus_cpus_stop(virt_bus_vm*vm,uint64_t timeout_ms){
+	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
 	for(virt_bus_cpu*cpu=vm->cpus;cpu;cpu=cpu->next){
 		__atomic_store_n(&cpu->cancelled,true,__ATOMIC_RELEASE);
 		virt_vcpu_stop(cpu->vcpu);
@@ -746,13 +779,24 @@ void virt_bus_cpus_stop(virt_bus_vm*vm){
 		wait_queue_wake_all(&cpu->wait);
 	}
 	for(virt_bus_cpu*cpu=vm->cpus;cpu;cpu=cpu->next){
-		uint64_t start=timer_read_milliseconds();
-		while(__atomic_load_n(&cpu->page->complete_seq,__ATOMIC_ACQUIRE)!=
-			__atomic_load_n(&cpu->page->request_seq,__ATOMIC_ACQUIRE)){
-			if(timer_read_milliseconds()-start>=1000)break;
-			task_yield();
+		while(cpu_outstanding(cpu)){
+			uint64_t now=timer_read_milliseconds();
+			uint64_t remaining=now<deadline?deadline-now:0;
+			if(!remaining)return ETIMEDOUT;
+			/* The worker answers and wakes us; the short bound only
+			 * re-reads the page if a wake is ever lost. */
+			(void)wait_queue_wait_timeout(&cpu->wait,MIN(remaining,CPU_WAIT_MS));
 		}
 	}
+	return 0;
+}
+
+/* A request was taken but the worker is leaving before it answers: the
+ * page still gets a terminal answer, so no client waits forever. */
+static void cpu_answer_outstanding(virt_bus_cpu*cpu){
+	uint64_t seq=__atomic_load_n(&cpu->page->request_seq,__ATOMIC_ACQUIRE);
+	if(seq!=cpu->last_seq||!cpu_outstanding(cpu))return;
+	answer_error(cpu,seq,ECANCELED);
 }
 
 void virt_bus_cpus_destroy(virt_bus_vm*vm){
@@ -764,4 +808,36 @@ void virt_bus_cpus_destroy(virt_bus_vm*vm){
 		cpu=next;
 	}
 	vm->cpu_objects=0;
+}
+
+/* Self-test support, see the header. */
+static virt_bus_cpu*test_cpu(const char*path,unsigned id){
+	virt_bus_vm*vm=virt_bus_test_vm(path);
+	virt_bus_cpu*found;
+	if(!vm)return NULL;
+	for(found=vm->cpus;found;found=found->next)
+		if(found->id==id)break;
+	return found;
+}
+
+int virt_bus_test_cpu_last_seq(const char*path,unsigned id,uint64_t seq){
+	virt_bus_cpu*cpu=test_cpu(path,id);
+	if(!cpu)return ENOENT;
+	cpu->last_seq=seq;
+	__atomic_store_n(&cpu->page->request_seq,seq,__ATOMIC_RELEASE);
+	__atomic_store_n(&cpu->page->complete_seq,seq,__ATOMIC_RELEASE);
+	return 0;
+}
+
+int virt_bus_test_cpu_pending(const char*path,unsigned id,uint64_t epoch,
+	unsigned size){
+	virt_bus_cpu*cpu=test_cpu(path,id);
+	if(!cpu)return ENOENT;
+	cpu->pending=true;
+	cpu->pending_epoch=epoch;
+	cpu->pending_size=size;
+	cpu->pending_address=0;
+	cpu->pending_data=0;
+	cpu->pending_write=false;
+	return 0;
 }

@@ -391,12 +391,94 @@ static void boot_test(void){
 	rp_release(&rp);
 }
 
+
+/* A sequence that would wrap is refused for good with EOVERFLOW. */
+static void wrap_test(void){
+	run_page rp;
+	uint32_t reason=0,error=0;
+	if(!check(rp_setup(&rp,"wrap",1),"set up the wrap VM"))return;
+	if(check(!virt_bus_test_cpu_last_seq(rp.path,0,UINT64_MAX),
+		"place the worker at the last sequence")){
+		__atomic_store_n(&rp.page->operation,AUX_VIRT_RUN_RUN,__ATOMIC_RELAXED);
+		__atomic_store_n(&rp.page->budget_us,RP_BUDGET,__ATOMIC_RELAXED);
+		__atomic_store_n(&rp.page->request_seq,0ULL,__ATOMIC_RELEASE);
+		kick(&rp);
+		check(wait_complete(&rp,0,RP_WAIT_MS),"a wrapped request is answered");
+		reason=__atomic_load_n(&rp.page->reason,__ATOMIC_ACQUIRE);
+		error=__atomic_load_n(&rp.page->error,__ATOMIC_ACQUIRE);
+		check(reason==AUX_VIRT_RUN_REASON_ERROR&&error==EOVERFLOW,
+			"a sequence wrap answers EOVERFLOW");
+		check(__atomic_load_n(&rp.page->state,__ATOMIC_ACQUIRE)==
+			AUX_VIRT_RUN_STATE_STOPPED,"a sequence wrap stops the worker");
+	}
+	rp_release(&rp);
+}
+
+/* A completion names the pending access, width included. */
+static void completion_shape_test(void){
+	run_page rp;
+	uint32_t reason=0,error=0;
+	if(!check(rp_setup(&rp,"complete",1),"set up the completion VM"))return;
+	if(check(!virt_bus_test_cpu_pending(rp.path,0,0,4),
+		"mark a 4-byte access pending")){
+		__atomic_store_n(&rp.page->operation,AUX_VIRT_RUN_COMPLETE_MMIO,
+			__ATOMIC_RELAXED);
+		__atomic_store_n(&rp.page->budget_us,RP_BUDGET,__ATOMIC_RELAXED);
+		__atomic_store_n(&rp.page->expected_epoch,0ULL,__ATOMIC_RELAXED);
+		__atomic_store_n(&rp.page->width,1,__ATOMIC_RELAXED);
+		__atomic_store_n(&rp.page->request_seq,1ULL,__ATOMIC_RELEASE);
+		kick(&rp);
+		check(wait_complete(&rp,1,RP_WAIT_MS),"a mismatched completion is answered");
+		reason=__atomic_load_n(&rp.page->reason,__ATOMIC_ACQUIRE);
+		error=__atomic_load_n(&rp.page->error,__ATOMIC_ACQUIRE);
+		check(reason==AUX_VIRT_RUN_REASON_ERROR&&error==EINVAL,
+			"a completion whose width differs from the access is refused");
+	}
+	rp_release(&rp);
+}
+
+/* Stop fences new runs and honours its timeout instead of polling. */
+static void stop_fence_test(void){
+	run_page rp;
+	int64_t epoch=0;
+	uint32_t reason=0,error=0;
+	int status=0;
+	size_t reply_len=0;
+	if(!check(rp_setup(&rp,"stopfence",1),"set up the stop VM"))return;
+	check(call(rp.conn,rp.path,"Boot",rp.cap,extra_boot,reply_words,
+		sizeof(reply_words),&reply_len,&status)==0&&!status,"Boot succeeds");
+	check(ipcbus_view_int(ipcbus_view_get(
+		ipcbus_view_root(reply_words,reply_len,NULL),"epoch"),&epoch)&&epoch>0,
+		"Boot answers an epoch");
+	/* A request the worker has not answered yet: Stop may not wait past
+	 * the caller's deadline, and it must not spin to find that out. */
+	if(!check(!virt_bus_test_cpu_last_seq(rp.path,0,9),"place the worker at 9")){
+		rp_release(&rp);
+		return;
+	}
+	__atomic_store_n(&rp.page->request_seq,10ULL,__ATOMIC_RELEASE);
+	{
+		uint64_t start=timer_read_milliseconds();
+		check(call(rp.conn,rp.path,"Stop",rp.cap,extra_stop,reply_words,
+			sizeof(reply_words),&reply_len,&status)==0&&status==-ETIMEDOUT,
+			"Stop answers the caller's timeout");
+		check(timer_read_milliseconds()-start<500,"Stop returns near its deadline");
+	}
+	check(request(&rp,11,AUX_VIRT_RUN_RUN,0,RP_BUDGET,(uint64_t)epoch,
+		&reason,&error)&&reason==AUX_VIRT_RUN_REASON_ERROR&&error==ECANCELED,
+		"a stopped CPU refuses a new run");
+	rp_release(&rp);
+}
+
 static int run_page_selftest(void){
 	abi_test();
 	validation_test();
 	sequence_test();
 	cancel_test();
 	boot_test();
+	wrap_test();
+	completion_shape_test();
+	stop_fence_test();
 	virt_bus_test_flush();
 	log_info("virt run page self test done: %u passed, %u failed",passed,failed);
 	return failed?1:0;

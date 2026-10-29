@@ -45,6 +45,14 @@ extern struct file*virt_bus_test_capability(const char*path);
 extern void virt_bus_test_fail_create(virt_bus_test_failure failure);
 /* How many VMs the bus has published. */
 extern unsigned virt_bus_test_vm_count(void);
+/* How many capability files are live: a failed Create leaks none. */
+extern unsigned virt_bus_test_cap_count(void);
+/* Place a CPU's worker just before a sequence wrap, or give it a pending
+ * access a completion has to name, so the run page can be driven there. */
+extern int virt_bus_test_cpu_last_seq(const char*path,unsigned id,
+	uint64_t seq);
+extern int virt_bus_test_cpu_pending(const char*path,unsigned id,
+	uint64_t epoch,unsigned size);
 /* Wait until every scheduled VM cleanup has run. */
 extern void virt_bus_test_flush(void);
 

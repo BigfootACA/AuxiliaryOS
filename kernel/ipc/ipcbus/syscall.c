@@ -556,16 +556,18 @@ static int reply_files(mm_struct*mm,struct ipcbus_call_args*a,file**files,uint16
 
 /* A staged answer whose commit never came: nothing of it was installed. */
 static void reply_discard(ipcbus_kcall*kc){
-	if(kc->staged){
-		free(kc->staged);
-		kc->staged=NULL;
-	}
+	free(kc->staged);
+	kc->staged=NULL;
 	if(kc->nslots){
 		ipcbus_files_unreserve(kc->slots,kc->nslots);
 		kc->nslots=0;
 	}
+	/* The staged descriptors are put once, whether the answer was a user
+	 * one with numbers taken or a kernel one already copied out. */
 	ipcbus_files_put(kc->reply_files,kc->staged_nfiles);
 	kc->staged_nfiles=0;
+	kc->reply_nfiles=0;
+	kc->staged_ready=false;
 }
 
 // a kernel method answers right here, in the caller's context
@@ -601,7 +603,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		a->reply_nfds=(uint32_t)kc.nslots;
 	}else if(!r&&kc.reply_error)r=kc.reply_error;
 	else if(!r&&kc.reply_len>kc.cap)r=EMSGSIZE;
-	if(kc.staged)reply_discard(&kc);
+	if(kc.staged_ready)reply_discard(&kc);
 	if(!r&&!kc.committed)r=reply_files(mm,a,kc.reply_files,&kc.reply_nfiles);
 	else ipcbus_files_put(kc.reply_files,kc.reply_nfiles);
 	return r;

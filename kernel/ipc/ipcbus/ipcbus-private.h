@@ -682,8 +682,10 @@ struct ipcbus_kcall{
 	// what a synchronous answer passes back, prepared, for the call to place in the caller
 	file*reply_files[IPCBUS_MAX_FDS];
 	uint16_t reply_nfiles;
-	/* A staged synchronous answer: its bytes are in the caller and its
-	 * descriptor numbers are taken, so filling them cannot fail. */
+	/* A staged synchronous answer: its bytes are in the caller (or in
+	 * kreply), its descriptors prepared and its numbers taken, so the
+	 * commit that installs them cannot fail. */
+	bool staged_ready;
 	uint8_t*staged;
 	size_t staged_len;
 	uint16_t staged_nfiles;

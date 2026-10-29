@@ -145,13 +145,17 @@ extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);
 extern int ipcbus_kcall_reply_files(ipcbus_kcall*call,const void*data,size_t len,struct file*const*files,size_t nfiles);
 /*
  * A synchronous answer in two steps, for a caller that must not be told of
- * an object before it exists: stage copies the bytes into the caller and
- * takes its descriptor numbers, so the commit that installs the files and
- * publishes the answer cannot fail. A stage that fails leaves nothing, and
- * an answer that is never committed is discarded when the method returns.
+ * an object before it exists: stage does every step that can fail, copying
+ * the bytes into the caller (or the kernel answer), preparing the
+ * descriptors and taking their numbers. It answers EMSGSIZE instead of
+ * dropping descriptors when the caller has room for fewer than nfiles.
+ * The commit that publishes the answer and installs the files into the
+ * numbers taken cannot fail, so it returns nothing to check. A stage that
+ * fails leaves nothing, and an answer that is never committed is
+ * discarded when the method returns.
  */
 extern int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*data,size_t len,struct file*const*files,size_t nfiles);
-extern int ipcbus_kcall_reply_commit(ipcbus_kcall*call);
+extern void ipcbus_kcall_reply_commit(ipcbus_kcall*call);
 // an error answer, see IPCBUS_REPLY_ERROR; message may be NULL
 extern int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message);
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
