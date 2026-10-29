@@ -198,9 +198,16 @@ void clockevent_set_deadline(uint64_t ms){
 	at=(ms/1000)*frequency+((ms%1000)*frequency+999)/1000;
 	flags=irq_save();
 	now=clocksource_elapsed();
-	/* An armed time already behind means the timer is stopped: leave it so. */
-	if((state=clockevent_cpu_get(event))&&state->tick_at&&at<state->armed_at&&now<state->armed_at)
-		clockevent_arm(event,state,now,at);
+	if((state=clockevent_cpu_get(event))&&state->tick_at&&at<state->armed_at){
+		if(now<state->armed_at)clockevent_arm(event,state,now,at);
+		/*
+		 * The armed time is already behind and the interrupt has not been
+		 * taken yet: this CPU's one-shot tick is stopped.  Rearm on the
+		 * earliest event instead of dropping the request, so a delayed or
+		 * lost timer interrupt cannot leave scheduling without a heartbeat.
+		 */
+		else clockevent_arm(event,state,now,now);
+	}
 	irq_restore(flags);
 }
 
