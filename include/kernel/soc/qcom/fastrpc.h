@@ -18,6 +18,7 @@
 #define FASTRPC_INIT_RELEASE_METHOD 1U
 #define FASTRPC_ALIGN 128U
 #define FASTRPC_CTX_MAX 256U
+#define FASTRPC_MAX_VMIDS 16U
 #define FASTRPC_DSP_PD_NOTIFY_CTX UINT64_C(0xabcdabcd)
 
 #define FASTRPC_SCALARS(method, in, out)                                       \
@@ -45,6 +46,18 @@ typedef struct fastrpc_domain_desc {
 	const char *name;
 	bool secure;
 } fastrpc_domain_desc;
+
+typedef struct fastrpc_direct_config {
+	uint32_t vmids[FASTRPC_MAX_VMIDS];
+	of_node region;
+	uint64_t alloc_start;
+	uint64_t alloc_end;
+	size_t region_size;
+	size_t alignment;
+	unsigned int vmcount;
+	bool region_fixed;
+	bool has_region;
+} fastrpc_direct_config;
 
 typedef struct fastrpc_remote_buf {
 	uint64_t pv;
@@ -103,9 +116,6 @@ typedef struct fastrpc_protocol_layout {
 typedef struct fastrpc_protocol_buffer {
 	uint64_t remote_address;
 	uint64_t length;
-	uint32_t fd;
-	uint32_t first_page;
-	uint32_t page_count;
 } fastrpc_protocol_buffer;
 
 static inline uint64_t fastrpc_context_id(unsigned int slot,
@@ -126,6 +136,17 @@ static inline uint64_t fastrpc_context_sequence(uint64_t id)
 	return id >> 16;
 }
 
+static inline uint64_t fastrpc_vmid_mask(const uint32_t *vmids,
+					 unsigned int count)
+{
+	uint64_t mask = 0;
+
+	for (unsigned int i = 0; i < count; i++)
+		if (vmids[i] < 64U)
+			mask |= UINT64_C(1) << vmids[i];
+	return mask;
+}
+
 extern int fastrpc_select_domain(const union of_node *node,
 				 struct fastrpc_domain_desc *description);
 extern bool fastrpc_channel_match(const union of_node *node,
@@ -133,6 +154,8 @@ extern bool fastrpc_channel_match(const union of_node *node,
 extern int fastrpc_select_iommu_node(const union of_node *node,
 				     fastrpc_domain domain,
 				     union of_node *iommu_node);
+extern int fastrpc_direct_config_parse(const union of_node *node,
+				       fastrpc_direct_config *config);
 extern int fastrpc_protocol_layout_init(fastrpc_protocol_layout *layout,
 					void *payload,
 					size_t capacity,

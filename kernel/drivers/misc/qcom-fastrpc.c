@@ -26,13 +26,13 @@
 #include <kernel/mm/vma.h>
 #include <kernel/fs/devtmpfs.h>
 #include <kernel/mm/cache.h>
-#include <kernel/mm/memory.h>
+#include <kernel/mm/genalloc.h>
 #include <kernel/mm/shmem.h>
-#include <kernel/mm/user-pages.h>
 #include <kernel/remoteproc/rpmsg.h>
 #include <kernel/soc/dma.h>
 #include <kernel/soc/iommu.h>
 #include <kernel/soc/qcom/fastrpc.h>
+#include <kernel/soc/qcom/scm.h>
 #include <kernel/task/fd.h>
 #include <kernel/task/sync.h>
 #include <kernel/task/task.h>
@@ -52,31 +52,40 @@ typedef struct fastrpc_buffer_map fastrpc_buffer_map;
 static void fastrpc_channel_put(fastrpc_channel *channel);
 
 struct fastrpc_buffer_map {
-	mm_user_pages *pages;
-	size_t first_page;
-	size_t page_count;
-	size_t size;
-	uint64_t remote;
-	bool kernel;
-	bool contiguous;
+	uint64_t user;
+	size_t length;
+	size_t offset;
+	bool input;
 };
 
 struct fastrpc_context {
 	fastrpc_channel *channel;
 	fastrpc_user *user;
 	fastrpc_buffer_map *buffers;
-	uint64_t *physical;
-	dma_addr_t *remote;
-	dma_sg *segments;
+	uint64_t *pages;
 	void *payload;
 	dma_addr_t payload_dma;
 	size_t payload_size;
+	size_t payload_allocation;
 	size_t nscalars;
 	uint64_t id;
 	completion done;
 	int32_t remote_result;
 	bool completed;
 	bool timed_out;
+	bool payload_pool;
+};
+
+struct fastrpc_pool {
+	gen_pool *gen;
+	qcom_scm_vmperm permissions[FASTRPC_MAX_VMIDS];
+	void *cpu;
+	dma_addr_t dma;
+	uint64_t assigned_owners;
+	size_t allocation;
+	size_t size;
+	unsigned int vmcount;
+	bool assigned;
 };
 
 struct fastrpc_channel {
@@ -86,6 +95,7 @@ struct fastrpc_channel {
 	char node_name[48];
 	mutex tx_lock;
 	spinlock lock;
+	struct fastrpc_pool pool;
 	struct fastrpc_context *contexts[FASTRPC_CTX_MAX];
 	fastrpc_channel *next;
 	uint64_t next_context;
@@ -298,6 +308,186 @@ bool fastrpc_channel_match(const of_node *node, const char *name)
 		       tree, node->node, "qcom,smd-channels", name);
 }
 
+static int fastrpc_cells_read(const fdt32_t *cells, unsigned int count,
+			      uint64_t *value)
+{
+	if (!cells || !value || !count || count > 2U)
+		return EINVAL;
+	*value = 0;
+	for (unsigned int i = 0; i < count; i++) {
+		if (*value > UINT64_MAX >> 32)
+			return EOVERFLOW;
+		*value = (*value << 32) | fdt32_to_cpu(cells[i]);
+	}
+	return 0;
+}
+
+static int fastrpc_region_parse(const of_node *region,
+				fastrpc_direct_config *config)
+{
+	const fdt32_t *property, *ranges;
+	uint64_t base, length, start, end;
+	fdt tree;
+	int parent, address_cells, size_cells, property_length, ranges_length;
+	int r;
+
+	tree = of_node_get_fdt((of_node *)region);
+	if (!tree)
+		return ENOENT;
+	parent = fdt_parent_offset(tree, region->node);
+	if (parent < 0)
+		return EINVAL;
+	address_cells = fdt_get_address_cells(tree, parent);
+	size_cells = fdt_get_size_cells(tree, parent);
+	if (address_cells < 1 || address_cells > 2 || size_cells < 1 ||
+	    size_cells > 2)
+		return EINVAL;
+	config->alignment = PAGE_SIZE;
+	property = fdt_getprop(tree, region->node, "alignment",
+			       &property_length);
+	if (property) {
+		if (property_length != size_cells * (int)sizeof(fdt32_t))
+			return EINVAL;
+		r = fastrpc_cells_read(property, (unsigned int)size_cells,
+				       &length);
+		if (r)
+			return r;
+		if (!length || length < PAGE_SIZE ||
+		    (length & (length - 1U)) || length > SIZE_MAX)
+			return ERANGE;
+		config->alignment = (size_t)length;
+	} else if (property_length != -FDT_ERR_NOTFOUND)
+		return EINVAL;
+	property = fdt_getprop(tree, region->node, "reg", &property_length);
+	if (property) {
+		if (property_length !=
+		    (address_cells + size_cells) * (int)sizeof(fdt32_t))
+			return EINVAL;
+		r = fastrpc_cells_read(property, (unsigned int)address_cells,
+				       &base);
+		if (r)
+			return r;
+		r = fastrpc_cells_read(property + address_cells,
+				       (unsigned int)size_cells, &length);
+		if (r)
+			return r;
+		config->region_fixed = true;
+		config->alloc_start = base;
+		if (!length || base > UINT64_MAX - length)
+			return ERANGE;
+		config->alloc_end = base + length;
+	} else {
+		if (property_length != -FDT_ERR_NOTFOUND)
+			return EINVAL;
+		property = fdt_getprop(tree, region->node, "size",
+				       &property_length);
+		if (!property ||
+		    property_length != size_cells * (int)sizeof(fdt32_t))
+			return EINVAL;
+		r = fastrpc_cells_read(property, (unsigned int)size_cells,
+				       &length);
+		if (r)
+			return r;
+		if (!length || length > SIZE_MAX)
+			return ERANGE;
+		config->alloc_start = 0;
+		config->alloc_end = UINT64_MAX;
+		ranges = fdt_getprop(tree, region->node, "alloc-ranges",
+				     &ranges_length);
+		if (ranges) {
+			int item = (address_cells + size_cells) * (int)sizeof(fdt32_t);
+			bool found = false;
+
+			if (!ranges_length || ranges_length % item)
+				return EINVAL;
+			for (int offset = 0; offset < ranges_length;
+			     offset += item) {
+				r = fastrpc_cells_read(
+				    ranges + offset / (int)sizeof(fdt32_t),
+				    (unsigned int)address_cells, &base);
+				if (r)
+					return r;
+				r = fastrpc_cells_read(
+				    ranges + offset / (int)sizeof(fdt32_t) +
+					address_cells,
+				    (unsigned int)size_cells, &end);
+				if (r)
+					return r;
+				if (!end || base > UINT64_MAX - end)
+					return ERANGE;
+				start = base;
+				if (start & (config->alignment - 1U)) {
+					if (config->alignment - 1U >
+					    UINT64_MAX - start)
+						continue;
+					start += config->alignment - 1U;
+					start &= ~(uint64_t)(config->alignment - 1U);
+				}
+				end += base;
+				if (start > end || length > end - start)
+					continue;
+				config->alloc_start = start;
+				config->alloc_end = end;
+				found = true;
+				break;
+			}
+			if (!found)
+				return ENOSPC;
+		} else if (ranges_length != -FDT_ERR_NOTFOUND)
+			return EINVAL;
+	}
+	if (!length || length & (PAGE_SIZE - 1U) ||
+	    length > SIZE_MAX || length > config->alloc_end - config->alloc_start)
+		return ERANGE;
+	config->region_size = (size_t)length;
+	return 0;
+}
+
+int fastrpc_direct_config_parse(const of_node *node,
+				fastrpc_direct_config *config)
+{
+	int count, length = 0;
+	of_phandle_args args;
+	fdt tree;
+	int r;
+
+	if (unlikely(!node || !config))
+		RET(EINVAL);
+	tree = of_node_get_fdt((of_node *)node);
+	if (!tree)
+		return ENOENT;
+	memzero(config, sizeof(*config));
+	count = of_count_u32((of_node *)node, "qcom,vmids");
+	if (count > 0) {
+		if (count > (int)FASTRPC_MAX_VMIDS)
+			return E2BIG;
+		for (int i = 0; i < count; i++) {
+			if (of_read_u32_index((of_node *)node, "qcom,vmids",
+					      i, &config->vmids[i]))
+				return EINVAL;
+			if (config->vmids[i] >= 64U)
+				return ERANGE;
+			for (int j = 0; j < i; j++)
+				if (config->vmids[j] == config->vmids[i])
+					return EINVAL;
+		}
+		config->vmcount = (unsigned int)count;
+	} else if (count != -FDT_ERR_NOTFOUND)
+		return EINVAL;
+	if (!fdt_getprop(tree, node->node, "memory-region", &length))
+		return config->vmcount ? 0 : ENOENT;
+	if (length <= 0 ||
+	    of_parse_phandle_with_fixed_args(
+		(of_node *)node, "memory-region", 0, 0, &args))
+		return EINVAL;
+	r = fastrpc_region_parse(&args.node, config);
+	if (r)
+		return r;
+	config->region = args.node;
+	config->has_region = true;
+	return 0;
+}
+
 static bool fastrpc_is_compatible(fdt tree, int node, const char *expected)
 {
 	const char *compatible;
@@ -414,6 +604,119 @@ static size_t fastrpc_align(size_t value, size_t alignment)
 	return (value + alignment - 1U) & ~(alignment - 1U);
 }
 
+static int fastrpc_pool_init(fastrpc_channel *channel,
+			     const fastrpc_direct_config *config)
+{
+	dma_addr_t dma;
+	size_t allocation;
+	int r;
+
+	if (!config->has_region)
+		return 0;
+	allocation = MAX(config->region_size, config->alignment);
+	if (allocation < config->region_size)
+		return EOVERFLOW;
+	channel->pool.cpu = dma_alloc_coherent(channel->dev, allocation, &dma);
+	if (!channel->pool.cpu)
+		return errno ?: ENOMEM;
+	if (dma > UINT64_MAX - config->region_size ||
+	    dma < config->alloc_start ||
+	    dma + config->region_size > config->alloc_end ||
+	    (dma & (config->alignment - 1U))) {
+		dev_err(channel->dev,
+			"FastRPC range 0x%llx not in [0x%llx, 0x%llx) align %zu",
+			(unsigned long long)dma,
+			(unsigned long long)config->alloc_start,
+			(unsigned long long)config->alloc_end,
+			config->alignment);
+		r = ERANGE;
+		goto fail_dma;
+	}
+	channel->pool.gen = gen_pool_create(0, -1);
+	if (!channel->pool.gen) {
+		r = errno ?: ENOMEM;
+		goto fail_dma;
+	}
+	r = gen_pool_add_virt(channel->pool.gen, (uintptr_t)channel->pool.cpu,
+			      dma, config->region_size, -1);
+	if (r)
+		goto fail_pool;
+	channel->pool.dma = dma;
+	channel->pool.allocation = allocation;
+	channel->pool.size = config->region_size;
+	channel->pool.vmcount = config->vmcount;
+	for (unsigned int i = 0; i < config->vmcount; i++) {
+		channel->pool.permissions[i].vmid = config->vmids[i];
+		channel->pool.permissions[i].perm = QCOM_SCM_PERM_RWX;
+	}
+	return 0;
+fail_pool:
+	(void)gen_pool_destroy(channel->pool.gen);
+	channel->pool.gen = NULL;
+fail_dma:
+	dma_free_coherent(channel->dev, allocation, channel->pool.cpu, dma);
+	channel->pool.cpu = NULL;
+	return r;
+}
+
+static int fastrpc_pool_assign(fastrpc_channel *channel)
+{
+	uint64_t source = UINT64_C(1) << QCOM_SCM_VMID_HLOS;
+	int r;
+
+	if (channel->domain.domain != FASTRPC_DOMAIN_SDSP ||
+	    !channel->pool.vmcount)
+		return 0;
+	if (!channel->pool.gen)
+		return EINVAL;
+	if (!qcom_scm_is_available())
+		return EPROBE_DEFER;
+	r = qcom_scm_assign_mem(channel->pool.dma, channel->pool.size, &source,
+				channel->pool.permissions,
+				channel->pool.vmcount);
+	if (r)
+		return r;
+	channel->pool.assigned_owners = source;
+	channel->pool.assigned = true;
+	return 0;
+}
+
+static void fastrpc_pool_free(fastrpc_channel *channel)
+{
+	const qcom_scm_vmperm hlos = {
+	    .vmid = QCOM_SCM_VMID_HLOS,
+	    .perm = QCOM_SCM_PERM_RWX,
+	};
+	int r;
+
+	if (channel->pool.gen) {
+		r = gen_pool_destroy(channel->pool.gen);
+		if (r) {
+			dev_err(channel->dev,
+				"cannot destroy FastRPC memory pool: %s",
+				strerror(r));
+			return;
+		}
+		channel->pool.gen = NULL;
+	}
+	if (channel->pool.assigned) {
+		uint64_t source = channel->pool.assigned_owners;
+
+		r = qcom_scm_assign_mem(channel->pool.dma,
+					channel->pool.size,
+					&source, &hlos, 1);
+		if (r)
+			dev_err(channel->dev,
+				"failed to restore FastRPC memory: %s",
+				strerror(r));
+		channel->pool.assigned = false;
+	}
+	if (channel->pool.cpu)
+		dma_free_coherent(channel->dev, channel->pool.allocation,
+				  channel->pool.cpu, channel->pool.dma);
+	memzero(&channel->pool, sizeof(channel->pool));
+}
+
 int fastrpc_protocol_layout_init(fastrpc_protocol_layout *layout,
 				 void *payload,
 				 size_t capacity,
@@ -425,16 +728,15 @@ int fastrpc_protocol_layout_init(fastrpc_protocol_layout *layout,
 	uint8_t *at;
 
 	if (unlikely(!layout || !payload || !capacity || !nscalars ||
-		     nscalars > FASTRPC_MAX_ARGS ||
-		     page_count > FASTRPC_MAX_PAGES))
+		     nscalars > FASTRPC_MAX_ARGS || page_count != nscalars))
 		RET(EINVAL);
-	if (nscalars > SIZE_MAX / sizeof(fastrpc_remote_arg) ||
-	    nscalars > SIZE_MAX / sizeof(fastrpc_invoke_buf) ||
-	    page_count > SIZE_MAX / sizeof(fastrpc_phy_page))
+	if (nscalars > SIZE_MAX / (sizeof(fastrpc_remote_arg) +
+				   sizeof(fastrpc_invoke_buf) +
+				   sizeof(fastrpc_phy_page)))
 		RET(EOVERFLOW);
-	metadata = nscalars * sizeof(fastrpc_remote_arg) +
-		   nscalars * sizeof(fastrpc_invoke_buf) +
-		   page_count * sizeof(fastrpc_phy_page) +
+	metadata = nscalars * (sizeof(fastrpc_remote_arg) +
+			       sizeof(fastrpc_invoke_buf) +
+			       sizeof(fastrpc_phy_page)) +
 		   FASTRPC_MAX_FDLIST * sizeof(uint64_t) +
 		   FASTRPC_MAX_CRCLIST * sizeof(uint32_t) + sizeof(uint32_t);
 	if (metadata > SIZE_MAX - (FASTRPC_ALIGN - 1U) ||
@@ -442,7 +744,7 @@ int fastrpc_protocol_layout_init(fastrpc_protocol_layout *layout,
 		return ENOSPC;
 	memzero(layout, sizeof(*layout));
 	layout->nscalars = nscalars;
-	layout->page_count = page_count;
+	layout->page_count = nscalars;
 	layout->metadata_size = metadata;
 	layout->payload_size = fastrpc_align(metadata, FASTRPC_ALIGN);
 	at = payload;
@@ -451,7 +753,7 @@ int fastrpc_protocol_layout_init(fastrpc_protocol_layout *layout,
 	layout->invokes = (fastrpc_invoke_buf *)at;
 	at += nscalars * sizeof(*layout->invokes);
 	layout->pages = (fastrpc_phy_page *)at;
-	at += page_count * sizeof(*layout->pages);
+	at += nscalars * sizeof(*layout->pages);
 	layout->fdlist = (uint64_t *)at;
 	at += FASTRPC_MAX_FDLIST * sizeof(*layout->fdlist);
 	layout->crclist = (uint32_t *)at;
@@ -480,24 +782,24 @@ int fastrpc_protocol_populate(fastrpc_protocol_layout *layout,
 	for (size_t i = 0; i < count; i++) {
 		const fastrpc_protocol_buffer *buffer = &buffers[i];
 
-		if (unlikely(buffer->page_count > layout->page_count ||
-			     buffer->first_page >
-				 layout->page_count - buffer->page_count))
+		if (unlikely(buffer->length > SIZE_MAX - (PAGE_SIZE - 1U)))
+			RET(EOVERFLOW);
+		if (unlikely(buffer->length &&
+			     (!buffer->remote_address || !page_addresses[i])))
 			RET(EINVAL);
 		layout->args[i].buf.pv = buffer->remote_address;
 		layout->args[i].buf.length = buffer->length;
-		layout->invokes[i].count = buffer->page_count;
-		layout->invokes[i].first_page = buffer->first_page;
-		for (size_t page = 0; page < buffer->page_count; page++) {
-			size_t at = buffer->first_page + page;
-
-			layout->pages[at].address = page_addresses[at];
-			layout->pages[at].size = PAGE_SIZE;
-		}
+		layout->invokes[i].count = buffer->length ? 1U : 0U;
+		layout->invokes[i].first_page = (uint32_t)i;
+		layout->pages[i].address = page_addresses[i];
+		layout->pages[i].size =
+		    buffer->length ? round_up(buffer->length, PAGE_SIZE) : 0;
 	}
 	for (size_t i = count; i < layout->nscalars; i++) {
 		layout->invokes[i].count = 0;
 		layout->invokes[i].first_page = (uint32_t)i;
+		layout->pages[i].address = page_addresses[i];
+		layout->pages[i].size = 0;
 	}
 	return 0;
 }
@@ -641,8 +943,9 @@ static int fastrpc_attach_iommu(fastrpc_channel *channel)
 	r = fastrpc_select_iommu_node(node, channel->domain.domain,
 				      &iommu_node);
 	if (r == ENOENT) {
-		dev_warn(channel->dev,
-			 "no compute IOMMU node; using direct mappings");
+		dev_info(channel->dev,
+			 "%s has no compute IOMMU node; using direct mappings",
+			 channel->domain.name);
 		return 0;
 	}
 	if (r)
@@ -657,131 +960,21 @@ static int fastrpc_attach_iommu(fastrpc_channel *channel)
 	return 0;
 }
 
-static int fastrpc_map_pages(fastrpc_channel *channel,
-			     fastrpc_context *context,
-			     fastrpc_buffer_map *buffer)
-{
-	size_t count = buffer->page_count;
-	size_t mapped = 0;
-	uint64_t iova = 0;
-	unsigned int prot = IOMMU_READ | IOMMU_WRITE | IOMMU_NOEXEC;
-	int r;
-
-	if (!count)
-		return 0;
-	if (iommu_device_is_attached(channel->dev) &&
-	    !iommu_device_dma_direct(channel->dev)) {
-		const iommu_domain *domain = iommu_device_domain(channel->dev);
-		uint64_t limit = domain ? domain->aperture_end : UINT64_MAX;
-
-		r = iommu_find_iova_device(channel->dev, PAGE_SIZE, limit,
-					   buffer->size, &iova);
-		if (r)
-			return r;
-		dma_sg *segments = context->segments + buffer->first_page;
-
-		for (size_t i = 0; i < count; i++)
-			segments[i] = (dma_sg){
-			    .addr = context->physical[buffer->first_page + i],
-			    .len = PAGE_SIZE,
-			};
-		r = iommu_map_sg_device(channel->dev, iova, segments, count,
-				       prot, &mapped, NULL);
-		if (r) {
-			if (mapped)
-				(void)iommu_unmap_device(
-				    channel->dev, iova, mapped);
-			return r;
-		}
-		if (mapped != buffer->size) {
-			(void)iommu_unmap_device(channel->dev, iova, mapped);
-			return EIO;
-		}
-		for (size_t i = 0; i < count; i++)
-			context->remote[buffer->first_page + i] =
-			    iova + i * PAGE_SIZE;
-		buffer->remote = iova;
-		buffer->contiguous = true;
-		return 0;
-	}
-	for (size_t i = 0; i < count; i++) {
-		void *cpu = (void *)mm_phys_to_virt(
-		    (uintn_t)context->physical[buffer->first_page + i]);
-		dma_addr_t remote = dma_map_single(
-		    channel->dev, cpu, PAGE_SIZE, DMA_BIDIRECTIONAL);
-
-		if (remote == UINT64_MAX || remote == 0) {
-			for (size_t undo = 0; undo < i; undo++)
-				dma_unmap_single(
-				    channel->dev,
-				    context->remote[buffer->first_page + undo],
-				    PAGE_SIZE,
-				    DMA_BIDIRECTIONAL);
-			return EIO;
-		}
-		context->remote[buffer->first_page + i] = remote;
-	}
-	buffer->remote = context->remote[buffer->first_page];
-	buffer->contiguous = false;
-	return 0;
-}
-
-static void fastrpc_release_mappings(fastrpc_context *context, bool remote_done)
-{
-	fastrpc_channel *channel = context->channel;
-
-	if (!context->buffers)
-		return;
-	for (size_t i = 0; i < context->nscalars; i++) {
-		fastrpc_buffer_map *buffer = &context->buffers[i];
-
-		if (!buffer->page_count)
-			continue;
-		for (size_t page = 0; page < buffer->page_count; page++) {
-			uint64_t physical =
-			    context->physical[buffer->first_page + page];
-			void *cpu = (void *)mm_phys_to_virt((uintn_t)physical);
-
-			if (remote_done)
-				cache_inv_data(cpu, PAGE_SIZE);
-		}
-		if (buffer->contiguous) {
-			size_t mapped = iommu_unmap_device(
-			    channel->dev, buffer->remote, buffer->size);
-			if (mapped != buffer->size)
-				dev_warn(channel->dev,
-					 "partial FastRPC IOVA unmap (%zu/%zu)",
-					 mapped,
-					 buffer->size);
-		} else
-			for (size_t page = 0; page < buffer->page_count; page++)
-				dma_unmap_single(
-				    channel->dev,
-				    context->remote[buffer->first_page + page],
-				    PAGE_SIZE,
-				    DMA_BIDIRECTIONAL);
-		buffer->page_count = 0;
-	}
-}
-
 static void fastrpc_context_free(fastrpc_context *context)
 {
 	if (!context)
 		return;
 	fastrpc_context_remove(context);
-	fastrpc_release_mappings(context, context->completed);
-	if (context->payload)
+	if (context->payload && context->payload_pool)
+		(void)gen_pool_free(context->channel->pool.gen,
+				    (uintptr_t)context->payload,
+				    context->payload_allocation);
+	else if (context->payload)
 		dma_free_coherent(context->channel->dev,
-				  context->payload_size,
+				  context->payload_allocation,
 				  context->payload,
 				  context->payload_dma);
-	if (context->buffers)
-		for (size_t i = 0; i < context->nscalars; i++)
-			if (context->buffers[i].pages)
-				mm_user_pages_unref(context->buffers[i].pages);
-	free(context->segments);
-	free(context->remote);
-	free(context->physical);
+	free(context->pages);
 	free(context->buffers);
 	free(context);
 }
@@ -803,11 +996,11 @@ static void fastrpc_reap_completed(fastrpc_channel *channel)
 		fastrpc_context_free(completed[i]);
 }
 
-static size_t fastrpc_metadata_size(size_t scalars, size_t pages)
+static size_t fastrpc_metadata_size(size_t scalars)
 {
-	return scalars * sizeof(fastrpc_remote_arg) +
-	       scalars * sizeof(fastrpc_invoke_buf) +
-	       pages * sizeof(fastrpc_phy_page) +
+	return scalars * (sizeof(fastrpc_remote_arg) +
+			  sizeof(fastrpc_invoke_buf) +
+			  sizeof(fastrpc_phy_page)) +
 	       FASTRPC_MAX_FDLIST * sizeof(uint64_t) +
 	       FASTRPC_MAX_CRCLIST * sizeof(uint32_t) + sizeof(uint32_t);
 }
@@ -821,9 +1014,9 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 	fastrpc_channel *channel = user->channel;
 	mm_struct *mm = NULL;
 	size_t nscalars = FASTRPC_SCALARS_LENGTH(scalars);
-	size_t nbufs =
-	    FASTRPC_SCALARS_INBUFS(scalars) + FASTRPC_SCALARS_OUTBUFS(scalars);
-	size_t pages = 0, page = 0;
+	size_t inbufs = FASTRPC_SCALARS_INBUFS(scalars);
+	size_t nbufs = inbufs + FASTRPC_SCALARS_OUTBUFS(scalars);
+	size_t data_size = 0, metadata, inline_base, pages = 0;
 	fastrpc_context *context = NULL;
 	fastrpc_protocol_buffer *buffers = NULL;
 	int r = ENOMEM;
@@ -849,125 +1042,108 @@ static int fastrpc_prepare_context(fastrpc_user *user,
 	if (!context->buffers)
 		goto fail;
 	for (size_t i = 0; i < nbufs; i++) {
+		size_t count;
+
+		if (args[i].fd != -1 && args[i].fd != 0) {
+			r = ENOTSUP;
+			goto fail;
+		}
 		if (!args[i].length)
 			continue;
 		if (unlikely(args[i].ptr > UINT64_MAX - (args[i].length - 1))) {
 			r = EOVERFLOW;
 			goto fail;
 		}
-		uint64_t first = round_down(args[i].ptr, PAGE_SIZE);
-		uint64_t last = args[i].ptr + args[i].length;
-		uint64_t size = round_up(last, PAGE_SIZE) - first;
-
-		if (size > FASTRPC_MAX_BUFFER_SIZE ||
-		    size / PAGE_SIZE > FASTRPC_MAX_PAGES - pages) {
+		count = (args[i].length + PAGE_SIZE - 1U) / PAGE_SIZE;
+		if (args[i].length > FASTRPC_MAX_BUFFER_SIZE ||
+		    count > FASTRPC_MAX_PAGES - pages ||
+		    round_up(args[i].length, PAGE_SIZE) >
+			FASTRPC_MAX_BUFFER_SIZE - data_size) {
 			r = E2BIG;
 			goto fail;
 		}
-		pages += size / PAGE_SIZE;
-		if (args[i].fd > 0) {
-			r = ENOTSUP;
-			goto fail;
-		}
-		if (args[i].fd != 0 && args[i].fd != -1) {
-			r = EBADF;
-			goto fail;
-		}
+		pages += count;
+		data_size += round_up(args[i].length, PAGE_SIZE);
 	}
 	if (!pages) {
 		r = EINVAL;
 		goto fail;
 	}
-	context->physical = calloc(pages, sizeof(*context->physical));
-	context->remote = calloc(pages, sizeof(*context->remote));
-	context->segments = calloc(pages, sizeof(*context->segments));
-	if (!context->physical || !context->remote || !context->segments)
+	context->pages = calloc(nscalars, sizeof(*context->pages));
+	if (!context->pages)
 		goto fail;
-	for (size_t i = 0; i < nbufs; i++) {
-		fastrpc_buffer_map *buffer = &context->buffers[i];
-		size_t count;
-
-		if (!args[i].length)
-			continue;
-		uint64_t first = round_down(args[i].ptr, PAGE_SIZE);
-		uint64_t last = args[i].ptr + args[i].length;
-		size_t size = round_up(last, PAGE_SIZE) - first;
-
-		count = size / PAGE_SIZE;
-		buffer->first_page = page;
-		buffer->page_count = count;
-		buffer->size = size;
-		buffer->kernel = kernel;
-		if (kernel) {
-			for (size_t j = 0; j < count; j++) {
-				uintn_t physical =
-				    mm_virt_to_phys(first + j * PAGE_SIZE);
-
-				if (physical == UINTN_MAX) {
-					r = EFAULT;
-					goto fail;
-				}
-				context->physical[page++] = physical;
-			}
-		} else {
-			buffer->pages = mm_user_pages_pin(mm, first, size,
-							 MM_PIN_READ |
-							     MM_PIN_WRITE);
-			if (!buffer->pages) {
-				r = errno ?: EFAULT;
-				goto fail;
-			}
-			for (size_t j = 0; j < count; j++)
-				context->physical[page++] =
-				    mm_user_pages_phys(buffer->pages, j);
-		}
-		r = fastrpc_map_pages(channel, context, buffer);
-		if (r)
-			goto fail;
-		for (size_t j = 0; j < count; j++)
-			cache_wb_data(
-			    (void *)mm_phys_to_virt(
-				(uintn_t)
-				    context->physical[buffer->first_page + j]),
-			    PAGE_SIZE);
-	}
-	size_t metadata = fastrpc_metadata_size(nscalars, pages);
-
-	context->payload_size = fastrpc_align(metadata, FASTRPC_ALIGN);
-	context->payload = dma_alloc_noncontiguous(
-	    channel->dev, context->payload_size, &context->payload_dma);
+	metadata = fastrpc_metadata_size(nscalars);
+	inline_base = round_up(metadata, PAGE_SIZE);
+	context->payload_size = inline_base + data_size;
+	context->payload_allocation = round_up(context->payload_size, PAGE_SIZE);
+	if (channel->pool.gen) {
+		context->payload = gen_pool_dma_zalloc_align(
+		    channel->pool.gen, context->payload_allocation,
+		    &context->payload_dma, PAGE_SIZE);
+		context->payload_pool = context->payload != NULL;
+	} else
+		context->payload = dma_alloc_noncontiguous(
+		    channel->dev, context->payload_allocation,
+		    &context->payload_dma);
 	if (!context->payload) {
 		r = errno ?: ENOMEM;
 		goto fail;
+	}
+	size_t inline_offset = inline_base;
+
+	for (size_t i = 0; i < nbufs; i++) {
+		fastrpc_buffer_map *buffer = &context->buffers[i];
+
+		buffer->user = args[i].ptr;
+		buffer->length = args[i].length;
+		buffer->input = i < inbufs;
+		if (!buffer->length)
+			continue;
+		buffer->offset = inline_offset;
+		inline_offset += round_up(buffer->length, PAGE_SIZE);
+		if (context->payload_dma > UINT64_MAX - buffer->offset) {
+			r = EOVERFLOW;
+			goto fail;
+		}
+		context->pages[i] = context->payload_dma + buffer->offset;
+		if (!buffer->input)
+			continue;
+		if (kernel)
+			memcpy((uint8_t *)context->payload + buffer->offset,
+			       (const void *)(uintptr_t)buffer->user,
+			       buffer->length);
+		else if (mm_copy_from_user(
+			     mm,
+			     (uint8_t *)context->payload + buffer->offset,
+			     (uintn_t)buffer->user, buffer->length)) {
+			r = EFAULT;
+			goto fail;
+		}
 	}
 	buffers = calloc(nbufs ?: 1, sizeof(*buffers));
 	if (!buffers)
 		goto fail;
 	for (size_t i = 0; i < nbufs; i++) {
 		fastrpc_buffer_map *buffer = &context->buffers[i];
-		uint64_t offset =
-		    buffer->page_count
-			? args[i].ptr - round_down(args[i].ptr, PAGE_SIZE)
-			: 0;
 		buffers[i] = (fastrpc_protocol_buffer){
 		    .remote_address =
-			buffer->page_count ? buffer->remote + offset : 0,
-		    .length = args[i].length,
-		    .fd = (uint32_t)args[i].fd,
-		    .first_page = (uint32_t)buffer->first_page,
-		    .page_count = (uint32_t)buffer->page_count,
+			buffer->length
+			    ? context->payload_dma + buffer->offset
+			    : 0,
+		    .length = buffer->length,
 		};
 	}
 	fastrpc_protocol_layout layout;
 
 	r = fastrpc_protocol_layout_init(&layout, context->payload,
-					 context->payload_size, scalars, pages);
+					 context->payload_size, scalars, nscalars);
 	if (r)
 		goto fail;
 	r = fastrpc_protocol_populate(&layout, scalars, buffers, nbufs,
-				      context->remote, pages);
+				      context->pages, nscalars);
 	if (r)
 		goto fail;
+	cache_wb_data(context->payload, context->payload_allocation);
 	free(buffers);
 	buffers = NULL;
 	completion_init(&context->done, "qcom-fastrpc");
@@ -980,6 +1156,28 @@ fail:
 	free(buffers);
 	fastrpc_context_free(context);
 	return r;
+}
+
+static int fastrpc_copy_outputs(fastrpc_context *context, bool kernel,
+				mm_struct *mm)
+{
+	cache_inv_data(context->payload, context->payload_allocation);
+	for (size_t i = 0; i < context->nscalars; i++) {
+		fastrpc_buffer_map *buffer = &context->buffers[i];
+
+		if (buffer->input || !buffer->length)
+			continue;
+		if (kernel)
+			memcpy((void *)(uintptr_t)buffer->user,
+			       (const uint8_t *)context->payload + buffer->offset,
+			       buffer->length);
+		else if (!mm || mm_copy_to_user(
+			     mm, (uintn_t)buffer->user,
+			     (const uint8_t *)context->payload + buffer->offset,
+			     buffer->length))
+			return EFAULT;
+	}
+	return 0;
 }
 
 static int fastrpc_send_context(fastrpc_context *context,
@@ -1004,11 +1202,8 @@ static int fastrpc_send_context(fastrpc_context *context,
 	if (r)
 		return r;
 	r = wait_for_completion_timeout(&context->done, FASTRPC_TIMEOUT_MS);
-	if (r == ETIMEDOUT) {
-		/*
-		 * The DSP may still access pinned pages and payload after
-		 * timeout.
-		 */
+	if (r) {
+		/* The DSP may still access the payload after the wait fails. */
 		context->timed_out = true;
 	}
 	return r;
@@ -1022,6 +1217,8 @@ static int fastrpc_invoke(fastrpc_user *user,
 {
 	fastrpc_channel *channel = user->channel;
 	fastrpc_context *context = NULL;
+	mm_struct *mm = !kernel && task_current() ?
+			    task_current()->mm : NULL;
 	int r;
 
 	if (!kernel && (handle == FASTRPC_INIT_HANDLE || !user->attached))
@@ -1039,6 +1236,8 @@ static int fastrpc_invoke(fastrpc_user *user,
 		mem_barrier();
 		r = fastrpc_send_context(context, handle, scalars, kernel);
 		mem_barrier();
+		if (!r && context->completed)
+			r = fastrpc_copy_outputs(context, kernel, mm);
 		if (!r) {
 			r = context->remote_result;
 			if (r < 0)
@@ -1129,6 +1328,7 @@ static void fastrpc_channel_put(fastrpc_channel *channel)
 	spinlock_unlock_irqrestore(&channel->lock, flags);
 	if (!free_channel)
 		return;
+	fastrpc_pool_free(channel);
 	if (channel->iommu_owned)
 		(void)iommu_detach_device(channel->dev);
 	free(channel);
@@ -1248,6 +1448,7 @@ static const file_operations fastrpc_device_ops = {
 static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 {
 	fastrpc_channel *channel;
+	fastrpc_direct_config direct;
 	fastrpc_domain_desc domain;
 	const of_node *domain_node;
 	uint64_t flags;
@@ -1260,6 +1461,11 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 		domain_node = &rpdev->parent->of;
 	r = fastrpc_select_domain(domain_node, &domain);
 	if (r)
+		return r;
+	r = fastrpc_direct_config_parse(rpdev->of, &direct);
+	if (r == ENOENT)
+		memzero(&direct, sizeof(direct));
+	else if (r)
 		return r;
 	if (rpdev->of && !fastrpc_channel_match(rpdev->of, rpdev->id.name))
 		return ENOENT;
@@ -1303,6 +1509,15 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 	r = fastrpc_attach_iommu(channel);
 	if (r)
 		goto unlink;
+	if (!channel->iommu_attached ||
+	    iommu_device_dma_direct(channel->dev)) {
+		r = fastrpc_pool_init(channel, &direct);
+		if (r)
+			goto detach;
+		r = fastrpc_pool_assign(channel);
+		if (r)
+			goto detach;
+	}
 	r = devfs_register(channel->node_name, FILE_CHAR, channel->devt, 0666,
 			   &fastrpc_device_ops, channel);
 	if (r)
@@ -1312,9 +1527,10 @@ static int fastrpc_rpmsg_probe(rpmsg_device *rpdev)
 		 "FastRPC %s transport ready at /dev/%s%s",
 		 domain.name,
 		 channel->node_name,
-		 channel->iommu_attached ? ", SMMU" : "");
+		 channel->iommu_attached ? ", SMMU" : ", direct");
 	return 0;
 detach:
+	fastrpc_pool_free(channel);
 	if (channel->iommu_owned)
 		(void)iommu_detach_device(channel->dev);
 unlink:

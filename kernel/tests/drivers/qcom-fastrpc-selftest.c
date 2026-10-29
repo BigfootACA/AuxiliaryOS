@@ -23,7 +23,19 @@ static int fastrpc_test_tree(struct fastrpc_fixture *fixture)
 {
 	fdt32_t spec[3] = {
 	    cpu_to_fdt32(1), cpu_to_fdt32(0x800), cpu_to_fdt32(2)};
-	int root, remote, glink, node, vendor, cb;
+	fdt32_t vmids[4] = {
+	    cpu_to_fdt32(3), cpu_to_fdt32(15), cpu_to_fdt32(5),
+	    cpu_to_fdt32(6)};
+	fdt32_t alloc_ranges[4] = {
+	    cpu_to_fdt32(0), cpu_to_fdt32(0), cpu_to_fdt32(0),
+	    cpu_to_fdt32(0x80000000)};
+	fdt32_t region_size[2] = {cpu_to_fdt32(0), cpu_to_fdt32(0x1000000)};
+	fdt32_t alignment[2] = {cpu_to_fdt32(0), cpu_to_fdt32(0x400000)};
+	fdt32_t fixed_reg[4] = {
+	    cpu_to_fdt32(0), cpu_to_fdt32(0x90000000), cpu_to_fdt32(0),
+	    cpu_to_fdt32(0x200000)};
+	fdt32_t fastrpc_mem = cpu_to_fdt32(3);
+	int root, remote, glink, node, vendor, cb, reserved;
 
 	fixture->tree = fixture->storage;
 	if (fdt_create_empty_tree(fixture->tree, sizeof(fixture->storage)))
@@ -31,6 +43,30 @@ static int fastrpc_test_tree(struct fastrpc_fixture *fixture)
 	root = fdt_add_subnode(fixture->tree, 0, "iommu");
 	if (root < 0 || fdt_setprop_u32(fixture->tree, root, "phandle", 1) ||
 	    fdt_setprop_u32(fixture->tree, root, "#iommu-cells", 2))
+		return EINVAL;
+	reserved = fdt_add_subnode(fixture->tree, 0, "reserved-memory");
+	if (reserved < 0 ||
+	    fdt_setprop_u32(fixture->tree, reserved, "#address-cells", 2) ||
+	    fdt_setprop_u32(fixture->tree, reserved, "#size-cells", 2))
+		return EINVAL;
+	root = fdt_add_subnode(fixture->tree, reserved, "fastrpc");
+	if (root < 0 || fdt_setprop_u32(fixture->tree, root, "phandle", 3) ||
+	    fdt_setprop_string(fixture->tree, root, "compatible",
+			       "shared-dma-pool") ||
+	    fdt_setprop(fixture->tree, root, "alloc-ranges", alloc_ranges,
+			sizeof(alloc_ranges)) ||
+	    fdt_setprop(fixture->tree, root, "size", region_size,
+			sizeof(region_size)) ||
+	    fdt_setprop(fixture->tree, root, "alignment", alignment,
+			sizeof(alignment)) ||
+	    fdt_setprop_empty(fixture->tree, root, "reusable"))
+		return EINVAL;
+	root = fdt_add_subnode(fixture->tree, reserved, "fastrpc-fixed");
+	if (root < 0 || fdt_setprop_u32(fixture->tree, root, "phandle", 4) ||
+	    fdt_setprop_string(fixture->tree, root, "compatible",
+			       "shared-dma-pool") ||
+	    fdt_setprop(fixture->tree, root, "reg", fixed_reg,
+			sizeof(fixed_reg)))
 		return EINVAL;
 	remote = fdt_add_subnode(fixture->tree, 0, "remoteproc");
 	if (remote < 0 ||
@@ -50,6 +86,10 @@ static int fastrpc_test_tree(struct fastrpc_fixture *fixture)
 			       "fastrpcglink-apps-dsp") ||
 	    fdt_setprop_string(fixture->tree, node, "qcom,smd-channels",
 			       "fastrpcsmd-apps-dsp") ||
+	    fdt_setprop(fixture->tree, node, "qcom,vmids", vmids,
+			sizeof(vmids)) ||
+	    fdt_setprop(fixture->tree, node, "memory-region", &fastrpc_mem,
+			sizeof(fastrpc_mem)) ||
 	    fdt_setprop(fixture->tree, node, "qcom,non-secure-domain", NULL, 0))
 		return EINVAL;
 	cb = fdt_add_subnode(fixture->tree, node, "compute-cb@0");
@@ -98,21 +138,16 @@ static int qcom_fastrpc_selftest(void)
 {
 	struct fastrpc_fixture *fixture = zalloc(sizeof(*fixture));
 	uint8_t *payload = zalloc(2048);
+	fastrpc_direct_config direct;
 	fastrpc_domain_desc domain;
 	of_node iommu_node;
 	uint64_t pages[] = {
-	    UINT64_C(0x81000000), UINT64_C(0x81001000), UINT64_C(0x82000000)};
+	    UINT64_C(0x81000000), UINT64_C(0x82000000)};
 	fastrpc_protocol_buffer buffers[] = {
 	    {.remote_address = UINT64_C(0x10010000),
-	     .length = 3,
-	     .fd = -1u,
-	     .first_page = 0,
-	     .page_count = 2},
+	     .length = 3},
 	    {.remote_address = UINT64_C(0x10011000),
-	     .length = 5,
-	     .fd = -1u,
-	     .first_page = 2,
-	     .page_count = 1},
+	     .length = 5},
 	};
 	uint32_t scalars = FASTRPC_SCALARS(5, 1, 1);
 	static const char *const advertised[] = {
@@ -145,6 +180,82 @@ static int qcom_fastrpc_selftest(void)
 		  domain.domain == FASTRPC_DOMAIN_SDSP &&
 		  !strcmp(domain.name, "sdsp"),
 	      "map the legacy dsps GLINK edge to SDSP");
+	check(!fastrpc_direct_config_parse(&fixture->fastrpc, &direct) &&
+			  direct.vmcount == 4 && direct.vmids[0] == 3 &&
+			  direct.vmids[1] == 15 && direct.vmids[2] == 5 &&
+			  direct.vmids[3] == 6 && direct.has_region &&
+			  direct.region_size == 0x1000000 &&
+			  direct.alignment == 0x400000 &&
+			  direct.alloc_start == 0 &&
+			  direct.alloc_end == 0x80000000 &&
+			  !direct.region_fixed &&
+			  direct.region.node ==
+			      fdt_path_offset(fixture->tree,
+					      "/reserved-memory/fastrpc"),
+	      "parse FastRPC VMIDs and the direct-mapping pool");
+	check(fastrpc_vmid_mask(direct.vmids, direct.vmcount) ==
+			  (BIT(3) | BIT(15) | BIT(5) | BIT(6)),
+	      "build the SCM destination mask from the DT VMIDs");
+	check(fastrpc_direct_config_parse(&fixture->glink, &direct) == ENOENT,
+	      "leave a vendor GLINK edge without a direct-mapping pool");
+	int config_node = fixture->fastrpc.node;
+	fdt32_t bad_range[4] = {
+	    cpu_to_fdt32(0), cpu_to_fdt32(0x1000), cpu_to_fdt32(0),
+	    cpu_to_fdt32(0x1000)};
+	fdt32_t full_range[4] = {
+	    cpu_to_fdt32(0), cpu_to_fdt32(0), cpu_to_fdt32(0),
+	    cpu_to_fdt32(0x80000000)};
+	fdt32_t fixed_mem = cpu_to_fdt32(4);
+	fdt32_t dynamic_mem = cpu_to_fdt32(3);
+
+	int region_node = fdt_path_offset(fixture->tree,
+					  "/reserved-memory/fastrpc");
+
+	if (region_node < 0 ||
+	    fdt_setprop(fixture->tree, region_node, "alloc-ranges", bad_range,
+			sizeof(bad_range))) {
+		r = EINVAL;
+		goto out;
+	}
+	check(fastrpc_direct_config_parse(&fixture->fastrpc, &direct) ==
+		  ENOSPC,
+	      "reject an aligned range that starts beyond its end");
+	if (fdt_setprop(fixture->tree, region_node, "alloc-ranges", full_range,
+			sizeof(full_range))) {
+		r = EINVAL;
+		goto out;
+	}
+	if (fdt_setprop(fixture->tree, config_node, "memory-region", &fixed_mem,
+			sizeof(fixed_mem))) {
+		r = EINVAL;
+		goto out;
+	}
+	check(!fastrpc_direct_config_parse(&fixture->fastrpc, &direct) &&
+			  direct.has_region && direct.region_fixed &&
+			  direct.region_size == 0x200000 &&
+			  direct.alloc_start == 0x90000000 &&
+			  direct.alloc_end == 0x90200000,
+	      "parse a fixed reserved-memory reg tuple");
+	if (fdt_setprop(fixture->tree, config_node, "memory-region",
+			&dynamic_mem, sizeof(dynamic_mem))) {
+		r = EINVAL;
+		goto out;
+	}
+
+	if (fdt_setprop_empty(fixture->tree, config_node, "qcom,vmids")) {
+		r = EINVAL;
+		goto out;
+	}
+	check(fastrpc_direct_config_parse(&fixture->fastrpc, &direct) ==
+		  EINVAL,
+	      "reject an empty FastRPC VMID list");
+	if (fdt_delprop(fixture->tree, config_node, "qcom,vmids")) {
+		r = EINVAL;
+		goto out;
+	}
+	check(!fastrpc_direct_config_parse(&fixture->fastrpc, &direct) &&
+		  !direct.vmcount && direct.has_region,
+	      "allow a direct-mapping pool without VMIDs");
 	check(!fastrpc_select_iommu_node(&fixture->fastrpc,
 					 FASTRPC_DOMAIN_SDSP, &iommu_node) &&
 		  of_node_get_fdt(&iommu_node) == fixture->tree &&
@@ -212,31 +323,37 @@ static int qcom_fastrpc_selftest(void)
 		  FASTRPC_SCALARS_LENGTH(scalars) == 2,
 	      "decode input and output scalar counts");
 	r = fastrpc_protocol_layout_init(&layout, payload, 2048U, scalars,
-					ARRAY_SIZE(pages));
+					ARRAY_SIZE(buffers));
 	if (r)
 		goto out;
-	check(layout.nscalars == 2 && layout.page_count == 3 &&
-		  layout.metadata_size == 484 && layout.payload_size == 512,
+	check(layout.nscalars == 2 && layout.page_count == 2 &&
+		  layout.metadata_size == 468 && layout.payload_size == 512,
 	      "lay out metadata and align the remote payload");
+	check((uint8_t *)layout.pages == payload + 48 &&
+		  (uint8_t *)layout.fdlist == payload + 80 &&
+		  (uint8_t *)layout.crclist == payload + 208 &&
+		  (uint8_t *)layout.poll == payload + 464,
+	      "place the FD, CRC and poll trailers where the DSP expects them");
 	check(!fastrpc_protocol_populate(&layout,
 					 scalars,
 					 buffers,
 					 ARRAY_SIZE(buffers),
 					 pages,
-					 ARRAY_SIZE(pages)),
+					 ARRAY_SIZE(buffers)),
 	      "populate request buffers and page lists");
 	check(layout.args[0].buf.pv == buffers[0].remote_address &&
 		  layout.args[0].buf.length == 3 &&
-		  layout.invokes[0].count == 2 &&
+		  layout.invokes[0].count == 1 &&
 		  layout.invokes[0].first_page == 0 &&
 		  layout.pages[0].address == pages[0] &&
-		  layout.pages[1].address == pages[1] &&
+		  layout.pages[0].size == PAGE_SIZE &&
 		  layout.args[1].buf.pv == buffers[1].remote_address &&
 		  layout.args[1].buf.length == 5 &&
 		  layout.invokes[1].count == 1 &&
-		  layout.invokes[1].first_page == 2 &&
-		  layout.pages[2].address == pages[2],
-	      "encode input and output buffers with translated pages");
+		  layout.invokes[1].first_page == 1 &&
+		  layout.pages[1].address == pages[1] &&
+		  layout.pages[1].size == PAGE_SIZE,
+	      "encode one translated contiguous region per buffer");
 	uint64_t context = fastrpc_context_id(7, 0x1234, 2);
 
 	check(context == UINT64_C(0x12340702) &&
@@ -275,27 +392,23 @@ static int qcom_fastrpc_selftest(void)
 	fastrpc_protocol_buffer bad = {
 	    .remote_address = 0,
 	    .length = 1,
-	    .first_page = 3,
-	    .page_count = 1,
 	};
 	r = fastrpc_protocol_layout_init(&layout, payload, 2048U,
-					FASTRPC_SCALARS(1, 1, 0), 3);
+					FASTRPC_SCALARS(1, 1, 0), 1);
 	if (r)
 		goto out;
 	check(fastrpc_protocol_populate(
-		  &layout, FASTRPC_SCALARS(1, 1, 0), &bad, 1, pages, 3) ==
+		  &layout, FASTRPC_SCALARS(1, 1, 0), &bad, 1, pages, 1) ==
 		  EINVAL,
-	      "reject a page range outside the layout");
+	      "reject a buffer without a remote address");
 	bad = (fastrpc_protocol_buffer){
-	    .remote_address = 0,
-	    .length = 1,
-	    .first_page = UINT32_MAX,
-	    .page_count = 4,
+	    .remote_address = UINT64_C(0x10000000),
+	    .length = SIZE_MAX,
 	};
 	check(fastrpc_protocol_populate(
-		  &layout, FASTRPC_SCALARS(1, 1, 0), &bad, 1, pages, 3) ==
-		  EINVAL,
-	      "reject a page count larger than the layout");
+		  &layout, FASTRPC_SCALARS(1, 1, 0), &bad, 1, pages, 1) ==
+		  EOVERFLOW,
+	      "reject a buffer length that overflows page alignment");
 	r = 0;
 #undef check
 out:

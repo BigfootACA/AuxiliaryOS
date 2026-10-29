@@ -23,6 +23,7 @@ target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-i
 target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-remote-control)
 target-kernel-drivers-interaction-input += $(target-kernel-drivers-interaction-input-virtio-input)
 obj-y :=
+obj-y += qcom-hbtp.c.o
 obj-$(CONFIG_INPUT_QCOM_HAPTICS) += qcom-spmi-haptics.c.o
 target-kernel-drivers-interaction-input += $(addprefix $(O)/kernel/drivers/interaction/input/,$(obj-y))
 $(O)/kernel/drivers/interaction/input/builtin.a: $(target-kernel-drivers-interaction-input)

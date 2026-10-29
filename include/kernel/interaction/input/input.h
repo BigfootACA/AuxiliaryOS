@@ -62,6 +62,7 @@ extern "C"{
 #define KEY_LEFT       105
 #define KEY_RIGHT      106
 #define KEY_DOWN       108
+#define KEY_HOME       102
 #define KEY_INSERT     110
 #define KEY_DELETE     111
 #define KEY_PAUSE      119
@@ -118,6 +119,7 @@ extern "C"{
 #define KEY_FINANCE    219
 #define KEY_CANCEL     223
 #define KEY_BRIGHTNESSDOWN 224
+#define KEY_MICMUTE    248
 #define KEY_BRIGHTNESSUP 225
 #define KEY_SEND       231
 #define KEY_REPLY      232
@@ -244,6 +246,8 @@ extern "C"{
 #define ABS_MISC           0x28
 #define ABS_MT_SLOT        0x2f
 #define ABS_MT_TOUCH_MAJOR 0x30
+#define ABS_MT_TOUCH_MINOR 0x31
+#define ABS_MT_ORIENTATION 0x34
 #define ABS_MT_POSITION_X  0x35
 #define ABS_MT_POSITION_Y  0x36
 #define ABS_MT_TOOL_TYPE   0x37

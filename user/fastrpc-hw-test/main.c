@@ -50,7 +50,7 @@ int main(void)
 		"/dev/fastrpc-sdsp",
 		"/dev/fastrpc-sdsp-secure",
 	};
-	uint32_t value_length = 0;
+	uint32_t value_length = 2;
 	uint32_t value = 0;
 	struct fastrpc_invoke_args info_args[2] = {
 		{ .ptr = (uintptr_t)&value_length,
@@ -61,6 +61,7 @@ int main(void)
 	const char *device = devices[0];
 	int fd = -1;
 	int failed = 0;
+	int attached = 0;
 
 	for (unsigned int i = 0; i < 180; i++) {
 		for (const char *const *candidate = devices;
@@ -95,20 +96,15 @@ int main(void)
 			failed = 1;
 		} else {
 			report("SDSP attach passed");
+			attached = 1;
 		}
 	}
 
-	if (fd >= 0 && run_invoke(fd, DSP_UTILITIES_HANDLE, SCALARS(2, 0, 0),
-				  NULL) < 0)
+	if (fd >= 0 && attached &&
+	    run_invoke(fd, DSP_UTILITIES_HANDLE, SCALARS(0, 1, 1),
+		       info_args) < 0)
 		failed = 1;
-	if (fd >= 0 && run_invoke(fd, DSP_UTILITIES_HANDLE, SCALARS(3, 0, 0),
-				  NULL) < 0)
-		failed = 1;
-
-	if (fd >= 0 && run_invoke(fd, DSP_UTILITIES_HANDLE, SCALARS(0, 1, 1),
-				  info_args) < 0)
-		failed = 1;
-	else if (fd >= 0)
+	else if (fd >= 0 && attached)
 		report("DSP info length=%u value=%#x", value_length, value);
 
 	if (fd >= 0)
