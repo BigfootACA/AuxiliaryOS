@@ -92,10 +92,15 @@ def check(guest, output):
     assert len(repeats) == 1 and repeats[0][1] == "" and repeats[0][2].split()[1] == "9"
     shots = [entry[2] for entry in events if entry[0] == "screenshot"]
     assert len(shots) == 56, shots
+    log = guest.command("cat /scene-test/driver.log").replace("\r", "")
+    for mode in ("gpu", "cpu"):
+        for name in ("settings", "files", "touch", "benchmark-0", "benchmark-15"):
+            assert (f"LVGL_EVIDENCE_FILE /tmp/lvgl-gpu-run/{mode}-{name}.log\n"
+                    "lvgl-app: first present fixture\n") in log, log
     for index in range(1, 11):
         assert shots.count(f"/tmp/lvgl-gpu-run/animation-{index}.png") == 1
     (output / "success-events.txt").write_text(repr(events) + "\n")
-    print("PASS guest sh: both scene ranges, automatic/software modes and soak samples", flush=True)
+    print("PASS guest sh: scene ranges, automatic/software modes, streamed logs and soak samples", flush=True)
     guest.command("rm /scene-test/events")
     status, events = run(guest, "screenshot")
     assert status == 1, status

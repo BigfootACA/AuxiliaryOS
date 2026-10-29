@@ -31,6 +31,14 @@ cleanup(){
 }
 fail(){ cleanup;exit 1; }
 run(){ "$@" || fail; }
+evidence(){
+	for path in $@;do
+		if [ -f "$path" ];then
+			printf '\nLVGL_EVIDENCE_FILE %s\n' "$path"
+			run cat "$path"
+		fi
+	done
+}
 present(){
 	frame_ready=0
 	for ready in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20;do
@@ -85,6 +93,7 @@ scene(){
 	kill -TERM "$app_pid" || fail
 	wait "$app_pid" || true
 	app_pid=
+	evidence "$out/$mode-$name.log" "$out/$mode-$name-windows.json"
 }
 benchmark(){
 	for bench in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15;do
@@ -104,6 +113,8 @@ benchmark(){
 			wait "$app_pid" || fail
 		fi
 		app_pid=
+		evidence "$out/$mode-benchmark-$bench.log" "$out/$mode-benchmark-$bench.json" \
+			"$out/$mode-benchmark-$bench-windows.json"
 	done
 }
 
@@ -159,6 +170,8 @@ for mode in $modes;do
 	kill -TERM "$session_pid" || fail
 	wait "$session_pid" || true
 	session_pid=
+	evidence "$out/$mode-session.log" "$out/$mode-desktop.json"
 done
 run dmesg > "$out/dmesg.txt"
+evidence "$out/cmdline.txt" "$out/engines.txt" "$out/dmesg.txt"
 printf 'LVGL_SCENES_DONE\n'
