@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../multicall.h"
+#include<string.h>
 
 int app_launcher_selftest_main(int argc,char**argv);
 int assistive_selftest_main(int argc,char**argv);
@@ -175,5 +176,13 @@ static const multicall_applet applets[]={
 };
 
 int main(int argc,char**argv){
-	return multicall_main("ktests","ktest",argc,argv,applets);
+	const char*base=strrchr(argv[0],'/');
+	base=base?base+1:argv[0];
+	/* tests exec, copy and rename ktest, so an unknown name is ktest itself */
+	if(!strcmp(base,"ktests"))
+		return multicall_main("ktests","ktest",argc,argv,applets);
+	for(size_t i=0;applets[i].name;i++)
+		if(!strcmp(applets[i].name,base))
+			return multicall_main("ktests","ktest",argc,argv,applets);
+	return ktest_main(argc,argv);
 }

@@ -10790,7 +10790,7 @@ static void test_toolbox_help(void){
 		"ln login logname logger less look ls lscpu mcookie mkdir mktemp mknod more mount mountpoint mv namei'; "
 		"applets2='nl nohup nologin nproc paste pathchk pgrep pidof pkill poweroff printf "
 		"printenv prtstat ps pstree pwd readlink realpath reboot rename rev rm rmdir seq "
-		"setfacl setsid shutdown sleep sort split stat strings sum sync tac tail tee test [ touch tr "
+		"setfacl setsid sh shutdown sleep sort split stat strings sum sync tac tail tee test [ touch tr "
 		"truncate tsort timeout true tty umount uname unexpand uniq unlink uptime usleep uuidgen "
 		"uuidparse vdir waitpid wc whereis which whoami yes'; "
 		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/toolbox-expected; "

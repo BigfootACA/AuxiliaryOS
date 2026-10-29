@@ -15,4 +15,4 @@ service:
   console: path
   actions:
     start:
-      command: /usr/bin/ktests ktest --boot
+      command: /usr/bin/ktest --boot
