@@ -106,9 +106,8 @@ static int ci_hdrc_msm_core_reset(ci_hdrc*ci){
 static int ci_hdrc_msm_cleanup(ci_hdrc*ci){
 	int r;
 	if(unlikely(!ci))RET(EINVAL);
-	if(ci->gadget){
-		if((r=ci_gadget_unregister(ci->dev,ci)))return r;
-	}
+	if(ci->role&&(r=ci_role_remove(ci->dev,ci)))return r;
+	if(ci->host&&(r=ci_host_remove(ci->dev,ci)))return r;
 	if(ci->ulpi){
 		if((r=ulpi_unregister_interface(ci->ulpi)))return r;
 		ci->ulpi=NULL;
@@ -204,9 +203,11 @@ static int ci_hdrc_msm_probe(device*dev){
 	if((r=ci_hdrc_map(ci)))goto fail;
 	if((r=ci_hdrc_msm_ahb_config(ci)))goto fail;
 	if((r=ci_ulpi_register(ci)))goto fail;
-	if((r=ci_gadget_register(dev,ci)))goto fail;
+	if((r=ci_host_probe(dev,ci)))goto fail;
+	if((r=ci_role_probe(dev,ci)))goto fail;
 	ci->active=true;
-	dev_info(dev,"Qualcomm ChipIdea ULPI transport ready");
+	dev_info(dev,"Qualcomm ChipIdea ULPI transport ready in %s role",
+		usb_role_string(ci_role_active(ci->role)));
 	return 0;
 fail: {
 	int cleanup=ci_hdrc_msm_cleanup(ci);

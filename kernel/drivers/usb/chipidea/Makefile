@@ -5,3 +5,5 @@ target-kernel-drivers-usb-chipidea += $(O)/kernel/drivers/usb/chipidea/udc-ring.
 target-kernel-drivers-usb-chipidea += $(O)/kernel/drivers/usb/chipidea/udc-requests.c.o
 target-kernel-drivers-usb-chipidea += $(O)/kernel/drivers/usb/chipidea/udc-control.c.o
 target-kernel-drivers-usb-chipidea += $(O)/kernel/drivers/usb/chipidea/udc.c.o
+target-kernel-drivers-usb-chipidea += $(O)/kernel/drivers/usb/chipidea/host.c.o
+target-kernel-drivers-usb-chipidea += $(O)/kernel/drivers/usb/chipidea/role.c.o

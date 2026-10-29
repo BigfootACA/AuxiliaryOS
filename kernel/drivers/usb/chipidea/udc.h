@@ -169,6 +169,7 @@ extern bool ci_request_done(ci_request*request,int*status,size_t*actual);
 extern int ci_core_hw_ep_count(ci_hdrc*ci,unsigned*count);
 extern int ci_core_controller_reset(ci_hdrc*ci);
 extern int ci_core_device_mode(ci_hdrc*ci);
+extern int ci_core_host_mode(ci_hdrc*ci);
 extern int ci_core_device_reset(ci_hdrc*ci);
 
 extern int ci_udc_control_setup(ci_gadget*g);

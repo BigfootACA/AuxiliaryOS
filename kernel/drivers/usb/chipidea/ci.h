@@ -7,7 +7,11 @@
 #include<stdbool.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/clock.h>
+#include<kernel/soc/phy.h>
 #include<kernel/soc/reset.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/usb/usb.h>
 #include<kernel/usb/ulpi.h>
 
 #define CI_CAP_OFFSET 0x100U
@@ -42,6 +46,7 @@
 #define CI_USBMODE_CM 0x3U
 #define CI_USBMODE_CM_IDLE 0x0U
 #define CI_USBMODE_CM_DC 0x2U
+#define CI_USBMODE_CM_HC 0x3U
 #define CI_USBMODE_SLOM BIT(3)
 #define CI_USBMODE_CI_SDIS BIT(4)
 #define CI_DEVICEADDR_USBADRA BIT(24)
@@ -88,6 +93,34 @@
 typedef uint32_t(*ci_read32_fn)(void*context,volatile void*address);
 typedef void(*ci_write32_fn)(void*context,volatile void*address,uint32_t value);
 typedef struct ci_gadget ci_gadget;
+typedef struct ci_role ci_role;
+typedef struct ci_host ci_host;
+typedef struct ci_role_ops ci_role_ops;
+
+/* Return 0 or an errno; a failed start must undo whatever it created. */
+struct ci_role_ops{
+	int(*start_host)(void*context);
+	int(*stop_host)(void*context);
+	int(*start_device)(void*context);
+	int(*stop_device)(void*context);
+	int(*set_vbus)(void*context,bool on);
+};
+
+struct ci_role{
+	device*dev;
+	void*context;
+	const ci_role_ops*ops;
+	usb_role_switch*provider;
+	usb_role_switch*connector;
+	task*monitor;
+	wait_queue wait;
+	mutex lock;
+	usb_role active;
+	bool vbus;
+	bool stopping;
+	bool dynamic;
+	bool legacy_extcon;
+};
 
 typedef struct ci_hdrc{
 	device*dev;
@@ -107,6 +140,8 @@ typedef struct ci_hdrc{
 	reset_controller por_reset;
 	ulpi*ulpi;
 	ci_gadget*gadget;
+	ci_role*role;
+	ci_host*host;
 	unsigned irq;
 	bool lpm;
 	bool core_enabled;
@@ -129,5 +164,28 @@ extern int ci_hdrc_msm_por_reset(reset_controller*controller,uint32_t id);
 extern int ci_hdrc_msm_ahb_config(ci_hdrc*ci);
 extern int ci_gadget_register(device*dev,ci_hdrc*ci);
 extern int ci_gadget_unregister(device*dev,ci_hdrc*ci);
+
+extern int ci_host_probe(device*dev,ci_hdrc*ci);
+extern int ci_host_remove(device*dev,ci_hdrc*ci);
+extern int ci_host_start(ci_hdrc*ci);
+extern int ci_host_stop(ci_hdrc*ci);
+extern int ci_host_vbus(ci_hdrc*ci,bool on);
+extern int ci_host_phy_start(ci_hdrc*ci,phy_mode mode);
+extern void ci_host_phy_stop(ci_hdrc*ci);
+
+extern int ci_role_initial(device*dev,usb_role*role,bool*dynamic,bool*legacy);
+extern void ci_role_init(ci_role*r,device*dev,void*context,const ci_role_ops*ops);
+extern int ci_role_apply(ci_role*r,usb_role role);
+extern usb_role ci_role_active(ci_role*r);
+extern int ci_role_attach_connector(ci_role*r);
+extern int ci_role_follow_connector(ci_role*r);
+extern int ci_role_poll(ci_role*r);
+extern int ci_role_start_monitor(ci_role*r);
+extern int ci_role_stop_monitor(ci_role*r);
+extern int ci_role_register_provider(ci_role*r);
+extern void ci_role_unregister_provider(ci_role*r);
+extern int ci_role_shutdown(ci_role*r);
+extern int ci_role_probe(device*dev,ci_hdrc*ci);
+extern int ci_role_remove(device*dev,ci_hdrc*ci);
 
 #endif

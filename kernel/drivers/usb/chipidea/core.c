@@ -68,6 +68,18 @@ int ci_core_device_mode(ci_hdrc*ci){
 	return 0;
 }
 
+int ci_core_host_mode(ci_hdrc*ci){
+	uint32_t mode;
+	int r;
+	if(unlikely(!ci||!ci->op))RET(EINVAL);
+	if((r=ci_core_controller_reset(ci)))return r;
+	if((r=ci_core_write_op(ci,CI_OP_USBMODE,CI_USBMODE_CM_IDLE)))return r;
+	if((r=ci_core_write_op(ci,CI_OP_USBMODE,CI_USBMODE_CM_HC)))return r;
+	mode=ci_core_read(ci,CI_OP_USBMODE);
+	if((mode&CI_USBMODE_CM)!=CI_USBMODE_CM_HC)RET(ENODEV);
+	return 0;
+}
+
 int ci_core_device_reset(ci_hdrc*ci){
 	int r;
 	if(unlikely(!ci||!ci->op))RET(EINVAL);
