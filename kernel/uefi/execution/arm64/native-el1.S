@@ -9,13 +9,12 @@
  * exception taken with them installed stores the firmware state, restores
  * the kernel's and returns from efi_native_enter.
  *
- * PSTATE.PAN has no assembler name for armv8-a: S3_0_C4_C2_3.
+ * Firmware runs at EL1 against user-accessible mappings. Disable PAN for the
+ * firmware call and restore the kernel policy on return.
  */
 
 #include<kernel/core/asm.h>
 #include"native-el1.h"
-
-#define PAN S3_0_C4_C2_3
 
 .section .text,"ax",@progbits
 .balign 16
@@ -50,9 +49,12 @@ DECL_ASM_FUNC(efi_native_enter)
 	mrs x9, id_aa64mmfr1_el1
 	ubfx x9, x9, #20, #4
 	cbz x9, 1f
-	mrs x9, PAN
+	mrs x9, pan
 	orr x9, x9, #1
 1:	str x9, [x1, #EFI_NATIVE_HOST_PAN]
+	tbz x9, #0, 2f
+	msr pan, #0
+2:
 	adr x9, .Lefi_native_return
 	str x9, [x1, #EFI_NATIVE_HOST_RESUME]
 	/* The return path finds the data page again on the kernel stack. */
@@ -73,10 +75,13 @@ DECL_ASM_FUNC(efi_native_enter)
 	tlbi vmalle1
 	dsb nsh
 	isb
-	/* Bit 0 marks a saved PAN; the value itself is bit 22. */
+	/* Bit 0 marks a saved PAN; bit 22 is the value to restore. */
 	ldr x9, [x1, #EFI_NATIVE_HOST_PAN]
 	tbz x9, #0, 1f
-	msr PAN, x9
+	tbz x9, #22, 2f
+	msr pan, #1
+	b 1f
+2:	msr pan, #0
 1:
 	add x9, x1, #EFI_NATIVE_HOST_X19
 	ldp x19, x20, [x9]
