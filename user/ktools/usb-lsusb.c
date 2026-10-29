@@ -21,8 +21,8 @@ typedef struct lsusb_options{
 }lsusb_options;
 
 static void lsusb_usage(void){
-	puts("Usage: lsusb [options]...\n"
-	     "List USB devices\n"
+	printf("Usage: %s [options]...\n",ktool_name);
+	puts("List USB devices\n"
 	     "  -v, --verbose          Increase verbosity (show descriptors)\n"
 	     "  -s [[bus]:][devnum]    Show only devices with specified bus/device\n"
 	     "  -d vendor:[product]    Show only specified vendor/product IDs\n"
@@ -202,6 +202,13 @@ int lsusb_main(int argc,char**argv){
 	bool have_first=false,have_second=false;
 	int option,r;
 	if(!strcmp(ktool_name,"usb-tree"))options.tree=true;
+	for(int i=1;i<argc;i++){
+		if(!strcmp(argv[i],"--"))break;
+		if(!strcmp(argv[i],"--help")||!strcmp(argv[i],"-h")){
+			lsusb_usage();
+			return 0;
+		}
+	}
 	opterr=0,optind=0;
 	while((option=getopt_long(argc,argv,"vs:d:D:tVh",
 	   lsusb_long_options,NULL))>=0)switch(option){

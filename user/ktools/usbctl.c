@@ -44,6 +44,17 @@ static int list_luns(int bus){
 	return 0;
 }
 
+static void print_usage(FILE*out){
+	fputs("usbctl storage list\n"
+	      "usbctl storage add LUN /path [ro|rw] [fixed]\n"
+	      "usbctl storage remove LUN\nusbctl storage eject LUN\n"
+	      "usbctl storage composition FUNCTIONS\n"
+	      "usbctl storage test SECONDS FUNCTIONS\n"
+	      "usbctl storage confirm GENERATION\n"
+	      "FUNCTIONS: comma-separated names, e.g. ums,adb,cdc-ncm or uas,adb; default\n"
+	      "Use a timed test for none.\n",out);
+}
+
 int usbctl_main(int argc,char**argv){
 	ipcbus_writer w;
 	ipcbus_result result={0};
@@ -51,6 +62,13 @@ int usbctl_main(int argc,char**argv){
 	char*end;
 	long id;
 	int bus,r=-1,error,exit_status=1;
+	for(int i=1;i<argc;i++){
+		if(!strcmp(argv[i],"--"))break;
+		if(!strcmp(argv[i],"--help")||!strcmp(argv[i],"-h")){
+			print_usage(stdout);
+			return 0;
+		}
+	}
 	if(argc>=2&&!strcmp(argv[1],"storage"))argv++,argc--;
 	else goto usage;
 	if(argc<2)goto usage;
@@ -126,13 +144,6 @@ error:
 	perror("usbctl storage");
 	return 1;
 usage:
-	fputs("usbctl storage list\n"
-	      "usbctl storage add LUN /path [ro|rw] [fixed]\n"
-	      "usbctl storage remove LUN\nusbctl storage eject LUN\n"
-	      "usbctl storage composition FUNCTIONS\n"
-	      "usbctl storage test SECONDS FUNCTIONS\n"
-	      "usbctl storage confirm GENERATION\n"
-	      "FUNCTIONS: comma-separated names, e.g. ums,adb,cdc-ncm or uas,adb; default\n"
-	      "Use a timed test for none.\n",stderr);
+	print_usage(stderr);
 	return exit_status;
 }

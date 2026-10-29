@@ -706,6 +706,16 @@ static int record_main(int argc,char**argv){
 int perf_main(int argc,char**argv){
 	const char*command;
 	if(argc<2){usage();return 1;}
+	if(strcmp(argv[1],"stat")&&strcmp(argv[1],"record")&&
+	   strcmp(argv[1],"list")&&strcmp(argv[1],"bench")){
+		for(int i=1;i<argc;i++){
+			if(!strcmp(argv[i],"--"))break;
+			if(!strcmp(argv[i],"--help")||!strcmp(argv[i],"-h")){
+				usage();
+				return 0;
+			}
+		}
+	}
 	command=argv[1];
 	if(!strcmp(command,"--help")||!strcmp(command,"-h")){usage();return 0;}
 	if(!strcmp(command,"help")){

@@ -34,6 +34,11 @@ static int path_for(char*path,size_t size,const char*id){
 	return *id?0:EINVAL;
 }
 
+static void print_usage(FILE*out){
+	fputs("usage: devctl [--json] list [all|started|failed|deferred|stopped|unbound]\n"
+		"       devctl [--json] show ID | why ID | tree | monitor\n",out);
+}
+
 static void print_value(ipcbus_view v){
 	value_print(stdout,v,json?-1:2);
 	putchar('\n');
@@ -252,6 +257,13 @@ int devctl_main(int argc,char**argv){
 	const char*args[3];
 	unsigned n=0;
 	for(int i=1;i<argc;i++){
+		if(!strcmp(argv[i],"--"))break;
+		if(!strcmp(argv[i],"--help")||!strcmp(argv[i],"-h")){
+			print_usage(stdout);
+			return 0;
+		}
+	}
+	for(int i=1;i<argc;i++){
 		if(!strcmp(argv[i],"--json"))json=true;
 		else if(n<3)args[n++]=argv[i];
 		else goto usage;
@@ -271,7 +283,6 @@ int devctl_main(int argc,char**argv){
 	ipcbus_destroy(bus);
 	return r;
 usage:
-	fputs("usage: devctl [--json] list [all|started|failed|deferred|stopped|unbound]\n"
-		"       devctl [--json] show ID | why ID | tree | monitor\n",stderr);
+	print_usage(stderr);
 	return 2;
 }

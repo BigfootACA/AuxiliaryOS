@@ -32,6 +32,10 @@ static void show_table(ipcbus_view value){
 	}
 }
 
+static void print_usage(FILE*out){
+	fputs("usage: smbiosctl load FILE.DTB | show | clear\n",out);
+}
+
 static int call(int bus,const char*name,const char*path){
 	ipcbus_writer writer;
 	ipcbus_result result={0};
@@ -62,8 +66,15 @@ static int call(int bus,const char*name,const char*path){
 
 int smbiosctl_main(int argc,char**argv){
 	int bus,r;
+	for(int i=1;i<argc;i++){
+		if(!strcmp(argv[i],"--"))break;
+		if(!strcmp(argv[i],"--help")||!strcmp(argv[i],"-h")){
+			print_usage(stdout);
+			return 0;
+		}
+	}
 	if(argc<2||argc>3||(!strcmp(argv[1],"load")?argc!=3:argc!=2)){
-		fprintf(stderr,"usage: smbiosctl load FILE.DTB | show | clear\n");
+		print_usage(stderr);
 		return 2;
 	}
 	if((bus=ipcbus_create())<0){perror("smbiosctl: IPCBUS");return 1;}
