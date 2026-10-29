@@ -351,19 +351,46 @@ static int smmuv3_map(iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size
 static size_t smmuv3_unmap(iommu_domain*core,uint64_t iova,size_t size){
 	smmuv3_domain*domain=core?core->private:NULL;
 	smmuv3_hw*hw;
-	size_t done;
+	uint64_t start=iova;
+	size_t done=0,retained=0,requested=size;
+	bool original_retry=false;
 	int r;
 	if(!domain||(hw=domain->hw)==NULL||!size)return 0;
 	if(unlikely((r=smmuv3_lock(hw))!=0))return 0;
 	if(domain->unmap_done){
-		if(domain->unmap_iova!=iova||domain->unmap_size!=size)goto out;
-	}else{
-		done=arm_lpae_unmap(&domain->table,iova,size);
-		if(!done)goto out;
-		if(smmuv3_unmap_pending_begin(domain,iova,size,done))goto out;
+		start=domain->unmap_iova;
+		requested=domain->unmap_size;
+		retained=domain->unmap_done;
+		original_retry=iova==start&&size==requested;
+		if(!original_retry&&(iova<start||iova-start!=retained||
+			requested<retained||size!=requested-retained))
+			goto out;
 	}
-	if(smmuv3_flush_domain(domain))goto out;
-	done=smmuv3_unmap_pending_finish(domain,0);
+	if(retained){
+		/* Retired ranges must reach the TLB before further progress. */
+		if(smmuv3_flush_domain(domain))goto out;
+		domain->unmap_iova=0;
+		domain->unmap_size=0;
+		domain->unmap_done=0;
+		if(original_retry){
+			done=retained;
+			if(done==requested)goto complete;
+			iova=start+done;
+			size=requested-done;
+		}
+	}
+	{
+		size_t progress=arm_lpae_unmap(&domain->table,iova,size);
+		if(!progress)goto complete;
+		done+=progress;
+		if(smmuv3_unmap_pending_begin(
+			domain,original_retry?start:iova,
+			original_retry?requested:size,done
+		))goto out;
+	}
+	if(smmuv3_flush_domain(domain))done=0;
+	else done=smmuv3_unmap_pending_finish(domain,0);
+complete:
 	mutex_unlock(&hw->lock);
 	return done;
 out:

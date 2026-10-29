@@ -653,6 +653,7 @@ static int attach_before_tbu(void){
 	arm_smmu_profile profile={.version=ARM_SMMU_V2,.qcom=true,.mmu500=true};
 	smmu_actlr_fixture*test=zalloc(sizeof(*test));
 	arm_smmu_stream stream={0};
+	arm_smmu_domain*domain;
 	iommu_fwspec spec={.args_count=1U,.args={0x1405U}};
 	iommu_domain*core=NULL;
 	fdt32_t range[]={cpu_to_fdt32(0x1400U),cpu_to_fdt32(0x400U)};
@@ -679,9 +680,17 @@ static int attach_before_tbu(void){
 	if(smmu_ops.attach_dev(core,&test->consumer,&spec,1U))goto out;
 	attached=true;
 	if(!stream.refs||!hw->context_active[stream.context_bank])goto out;
-	if(smmu_ops.map(core,0x4000U,0x100000U,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE)||
-		smmu_ops.iova_to_phys(core,0x4000U)!=0x100000U||
-		smmu_ops.unmap(core,0x4000U,PAGE_SIZE)!=PAGE_SIZE)goto out;
+	domain=core->private;
+	if(smmu_ops.map(core,0x4000U,0x100000U,2U*PAGE_SIZE,
+		IOMMU_READ|IOMMU_WRITE)||
+		arm_lpae_unmap(&domain->table,0x4000U,PAGE_SIZE)!=PAGE_SIZE)goto out;
+	domain->unmap_iova=0x4000U;
+	domain->unmap_size=2U*PAGE_SIZE;
+	domain->unmap_done=PAGE_SIZE;
+	if(smmu_ops.unmap(core,0x5000U,PAGE_SIZE)!=PAGE_SIZE||
+		domain->unmap_done||
+		smmu_ops.iova_to_phys(core,0x4000U)!=UINT64_MAX||
+		smmu_ops.iova_to_phys(core,0x5000U)!=UINT64_MAX)goto out;
 	if(smmu_ops.detach_dev(core,&test->consumer))goto out;
 	attached=false;
 	if(stream.refs||hw->attachments||hw->context_active[stream.context_bank])goto out;
@@ -906,7 +915,8 @@ static int arm_smmu_selftest(void){
 		"Qualcomm profiles cap only sourced context-bank counts");
 	check(!arm_smmu_qcom_bypass_selftest(),
 		"Qualcomm bypass probing preserves streams and reserves only a reliable bank");
-	check(!attach_before_tbu(),"attach and map a DMA consumer before its optional TBU debug device probes");
+	check(!attach_before_tbu(),
+		"retry retained unmap from the remaining range before optional TBU probe");
 	check(smmu_fault_status(0x400U)==0,"ignore implementation-defined non-fault FSR bits");
 	check(
 		smmu_fault_status(0x40000402U)==(SMMU_FSR_SS|SMMU_FSR_TF),

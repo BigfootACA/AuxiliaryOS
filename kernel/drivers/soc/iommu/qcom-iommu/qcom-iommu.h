@@ -98,6 +98,7 @@ struct qcom_iommu_hw{
 	void*restore_sec_cfg_arg;
 	bool has_secure_context;
 	bool secure_ready;
+	bool secure_table_user;
 	bool contexts_ready;
 };
 
@@ -131,6 +132,7 @@ typedef struct qcom_iommu_secure_table{
 	void*memory;
 	uint64_t physical;
 	size_t size;
+	unsigned users;
 	bool initialized;
 	bool allocation_valid;
 }qcom_iommu_secure_table;
@@ -166,7 +168,12 @@ extern int qcom_iommu_secure_table_setup(
 	qcom_iommu_secure_table*table,device*dev,
 	const qcom_iommu_secure_ops*ops,void*arg
 );
+extern int qcom_iommu_secure_table_teardown(
+	qcom_iommu_secure_table*table,device*dev,
+	const qcom_iommu_secure_ops*ops,void*arg
+);
 extern int qcom_iommu_secure_init(device*dev);
+extern int qcom_iommu_secure_teardown(device*dev);
 extern int qcom_iommu_publish_provider(qcom_iommu_hw*hw);
 extern int qcom_iommu_context_registers(
 	const arm_lpae_pgtable*table,unsigned asid,qcom_iommu_s1_regs*regs

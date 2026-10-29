@@ -354,6 +354,7 @@ static int qcom_iommu_probe(device*dev){
 	hw->contexts_ready=true;
 	if(hw->has_secure_context){
 		if((r=qcom_iommu_secure_init(dev))!=0)goto fail;
+		hw->secure_table_user=true;
 		hw->secure_ready=true;
 	}
 	if((r=qcom_iommu_setup_irqs(hw))!=0)goto fail;
@@ -372,18 +373,32 @@ static int qcom_iommu_probe(device*dev){
 	qcom_iommu_release_irqs(hw);
 	qcom_iommu_release_contexts(hw);
 	qcom_iommu_release_clocks(hw,&qcom_clock_ops,NULL);
+	if(hw->secure_table_user){
+		int secure_error=qcom_iommu_secure_teardown(dev);
+		if(secure_error)
+			dev_warn(dev,"failed to release secure page table: %s",
+				strerror(secure_error));
+		else hw->secure_table_user=false;
+	}
 	return r;
 }
 
 static int qcom_iommu_remove(device*dev){
 	qcom_iommu_hw*hw;
-	int r;
+	int r,secure_error;
 	if(!dev||!(hw=dev->data))return EINVAL;
 	if(hw->provider.registered&&(r=iommu_provider_unregister(&hw->provider))!=0)
 		return r;
 	qcom_iommu_release_irqs(hw);
 	qcom_iommu_release_contexts(hw);
 	qcom_iommu_release_clocks(hw,&qcom_clock_ops,NULL);
+	if(hw->secure_table_user){
+		secure_error=qcom_iommu_secure_teardown(dev);
+		if(secure_error)
+			dev_warn(dev,"failed to release secure page table: %s",
+				strerror(secure_error));
+		else hw->secure_table_user=false;
+	}
 	hw->dev=NULL;
 	hw->base=NULL;
 	hw->size=0;

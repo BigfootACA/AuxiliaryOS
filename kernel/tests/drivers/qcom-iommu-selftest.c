@@ -451,6 +451,29 @@ static int qcom_iommu_test_secure_publish(void){
 	return 0;
 }
 
+static int qcom_iommu_test_secure_lifecycle(void){
+	qcom_iommu_test_secure_state*mock=&qcom_iommu_secure_mock;
+	qcom_iommu_secure_table table={
+		.lock=mutex_initiator("qcom-iommu-test-lifecycle"),
+	};
+	device dev={0};
+	memzero(mock,sizeof(*mock));
+	if(qcom_iommu_secure_table_setup(
+		&table,&dev,&qcom_iommu_test_secure_ops,mock
+	)||qcom_iommu_secure_table_setup(
+		&table,&dev,&qcom_iommu_test_secure_ops,mock
+	)||table.users!=2U||mock->releases)return EINVAL;
+	if(qcom_iommu_secure_table_teardown(
+		&table,&dev,&qcom_iommu_test_secure_ops,mock
+	)||!table.initialized||mock->releases)return EINVAL;
+	if(qcom_iommu_secure_table_teardown(
+		&table,&dev,&qcom_iommu_test_secure_ops,mock
+	)||table.initialized||table.memory||mock->releases!=1U)return EINVAL;
+	return qcom_iommu_secure_table_teardown(
+		&table,&dev,&qcom_iommu_test_secure_ops,mock
+	)==ENOENT?0:EINVAL;
+}
+
 typedef struct qcom_iommu_test_restore_state{
 	unsigned calls;
 	uint32_t fail_asid;
@@ -531,7 +554,7 @@ static int qcom_iommu_test_domain(void){
 	gpu=(qcom_iommu_ctx){
 		.hw=&hw,.base=(uint8_t*)qcom_iommu_context_registers_test[1],
 		.size=sizeof(qcom_iommu_context_registers_test[1]),.asid=4,
-		.irq=70,.needs_secure_setup=true,
+		.irq=70,
 	};
 	stage=1;
 	if(qcom_iommu_context_slot_add(&hw,&apps)||
@@ -553,7 +576,7 @@ static int qcom_iommu_test_domain(void){
 	attached=true;
 	if(qcom_iommu_ops.attach_dev(core,&consumer,specs,ARRAY_SIZE(specs)))goto out;
 	stage=5;
-	if(restore.calls!=2U||apps.references!=1U||gpu.references!=1U||
+	if(restore.calls!=1U||apps.references!=1U||gpu.references!=1U||
 		apps.domain!=core||gpu.domain!=core||
 		(mmio_read32(apps.base+QCOM_IOMMU_CTX_SCTLR)&QCOM_IOMMU_SCTLR_M)==0||
 		(mmio_read32(gpu.base+QCOM_IOMMU_CTX_SCTLR)&QCOM_IOMMU_SCTLR_M)==0)goto out;
@@ -585,6 +608,14 @@ static int qcom_iommu_test_domain(void){
 	stage=12;
 	if(qcom_iommu_ops.unmap(core,0xfffff000U,page)!=page)goto out;
 	stage=13;
+	if(qcom_iommu_ops.map(core,0x7000U,0xa000U,2U*page,IOMMU_READ))goto out;
+	if(arm_lpae_unmap(&domain->table,0x7000U,page)!=page)goto out;
+	domain->unmap_iova=0x7000U;
+	domain->unmap_size=2U*page;
+	domain->unmap_done=page;
+	if(qcom_iommu_ops.unmap(core,0x8000U,page)!=page||domain->unmap_done||
+		qcom_iommu_ops.iova_to_phys(core,0x7000U)!=UINT64_MAX||
+		qcom_iommu_ops.iova_to_phys(core,0x8000U)!=UINT64_MAX)goto out;
 	mmio_write32(apps.base+QCOM_IOMMU_CTX_TLBSTATUS,QCOM_IOMMU_TLB_ACTIVE);
 	if(qcom_iommu_tlb_sync_context(&apps)!=ETIMEDOUT)goto out;
 	stage=14;
@@ -677,8 +708,10 @@ static int qcom_iommu_selftest(void){
 	CHECK(qcom_iommu_test_clocks(),"missing required clocks defer without leaked votes");
 	CHECK(qcom_iommu_test_secure_publish(),
 		"SCM setup failure releases untransferred memory and blocks publication");
+	CHECK(qcom_iommu_test_secure_lifecycle(),
+		"shared secure table is released only by its final user");
 	CHECK(qcom_iommu_test_domain(),
-		"legacy ARM32 domains share ASIDs, sync TLBs and complete faults safely");
+		"legacy domains gate secure restore and retry partial unmap progress");
 	log_info("=== Qualcomm legacy IOMMU self test: %u passed, %u failed ===",
 		passed,failed);
 #undef CHECK

@@ -83,6 +83,7 @@ int qcom_iommu_context_program(qcom_iommu_ctx*ctx,const arm_lpae_pgtable*table){
 static int qcom_iommu_restore_context(qcom_iommu_ctx*ctx){
 	qcom_iommu_hw*hw=ctx->hw;
 	int r;
+	if(!ctx->needs_secure_setup)return 0;
 	if(ctx->secure_init)return 0;
 	if(hw->restore_sec_cfg)
 		r=hw->restore_sec_cfg(hw->restore_sec_cfg_arg,hw->secure_id,ctx->asid);
@@ -270,27 +271,55 @@ static int qcom_iommu_map(
 static size_t qcom_iommu_unmap(iommu_domain*core,uint64_t iova,size_t size){
 	qcom_iommu_domain*domain=core?core->private:NULL;
 	qcom_iommu_hw*hw;
-	size_t done;
+	uint64_t start=iova;
+	size_t done=0,retained=0,requested=size;
+	bool original_retry=false;
 	int r;
 	if(!domain||!(hw=domain->hw)||!domain->table_ready)return 0;
 	if(qcom_iommu_lock(hw))return 0;
 	if(domain->unmap_done){
-		if(domain->unmap_iova!=iova||domain->unmap_size!=size)goto out;
-	}else{
-		done=arm_lpae_unmap(&domain->table,iova,size);
-		if(!done)goto out;
-		domain->unmap_iova=iova;
-		domain->unmap_size=size;
+		start=domain->unmap_iova;
+		requested=domain->unmap_size;
+		retained=domain->unmap_done;
+		original_retry=iova==start&&size==requested;
+		if(!original_retry&&(iova<start||iova-start!=retained||
+			requested<retained||size!=requested-retained))
+			goto out;
+	}
+	if(retained){
+		/* Retired ranges must reach the TLB before further progress. */
+		if((r=qcom_iommu_domain_sync_locked(domain))!=0){
+			dev_err(hw->dev,"context TLB sync failed: %s",strerror(r));
+			goto out;
+		}
+		domain->unmap_iova=0;
+		domain->unmap_size=0;
+		domain->unmap_done=0;
+		if(original_retry){
+			done=retained;
+			if(done==requested)goto complete;
+			iova=start+done;
+			size=requested-done;
+		}
+	}
+	{
+		size_t progress=arm_lpae_unmap(&domain->table,iova,size);
+		if(!progress)goto complete;
+		done+=progress;
+		domain->unmap_iova=original_retry?start:iova;
+		domain->unmap_size=original_retry?requested:size;
 		domain->unmap_done=done;
 	}
 	if((r=qcom_iommu_domain_sync_locked(domain))!=0){
 		dev_err(hw->dev,"context TLB sync failed: %s",strerror(r));
+		done=0;
 		goto out;
 	}
 	done=domain->unmap_done;
 	domain->unmap_iova=0;
 	domain->unmap_size=0;
 	domain->unmap_done=0;
+complete:
 	mutex_unlock(&hw->lock);
 	return done;
 	out:

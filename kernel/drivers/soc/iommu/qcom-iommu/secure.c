@@ -77,6 +77,7 @@ int qcom_iommu_secure_table_setup(
 		return EINVAL;
 	if((lock=mutex_lock(&table->lock))!=0)return lock;
 	if(table->initialized){
+		table->users++;
 		mutex_unlock(&table->lock);
 		return 0;
 	}
@@ -117,13 +118,46 @@ int qcom_iommu_secure_table_setup(
 		goto out;
 	}
 	table->initialized=true;
-	out:
+	table->users=1;
+out:
+	mutex_unlock(&table->lock);
+	return r;
+}
+
+int qcom_iommu_secure_table_teardown(
+	qcom_iommu_secure_table*table,device*dev,
+	const qcom_iommu_secure_ops*ops,void*arg
+){
+	int r,lock;
+	if(!table||!ops||!ops->release)return EINVAL;
+	if((lock=mutex_lock(&table->lock))!=0)return lock;
+	if(!table->initialized||!table->users){
+		r=ENOENT;
+		goto out;
+	}
+	if(table->users>1){
+		table->users--;
+		r=0;
+		goto out;
+	}
+	r=qcom_iommu_secure_discard(table,dev,ops,arg);
+	if(!r){
+		table->initialized=false;
+		table->users=0;
+	}
+out:
 	mutex_unlock(&table->lock);
 	return r;
 }
 
 int qcom_iommu_secure_init(device*dev){
 	return qcom_iommu_secure_table_setup(
+		&qcom_iommu_secure_table_global,dev,&qcom_secure_ops,NULL
+	);
+}
+
+int qcom_iommu_secure_teardown(device*dev){
+	return qcom_iommu_secure_table_teardown(
 		&qcom_iommu_secure_table_global,dev,&qcom_secure_ops,NULL
 	);
 }

@@ -314,37 +314,51 @@ static int smmuv3_test_pending_unmap(void){
 	smmuv3_domain partial={0};
 	uint64_t iova=0x4000U;
 	size_t done;
+	unsigned stage=0;
 	int r=EIO;
 	smmuv3_test_init(&smmuv3_test,&hw,&dev);
 	if(smmuv3_queue_alloc(&hw,&hw.cmdq,3U,SMMUV3_CMDQ_ENT_DWORDS))goto out;
+	stage=1;
 	if(arm_lpae_pgtable_init(
 		&domain.table,&dev,48U,UINT64_C(0x0000ffffffffffff)
 	))goto out;
+	stage=2;
 	domain.hw=&hw;
 	domain.asid=1U;
 	domain.attach_refs=1U;
 	domain.core.private=&domain;
 	if(arm_lpae_map(
-		&domain.table,iova,0x8000U,PAGE_SIZE,IOMMU_READ|IOMMU_WRITE
+		&domain.table,iova,0x8000U,2U*PAGE_SIZE,IOMMU_READ|IOMMU_WRITE
 	))goto destroy_table;
-	smmuv3_test.stall_sync_once=true;
-	done=smmuv3_ops.unmap(&domain.core,iova,PAGE_SIZE);
-	if(done||domain.unmap_done!=PAGE_SIZE||
-		arm_lpae_iova_to_phys(&domain.table,iova)!=UINT64_MAX)goto destroy_table;
-	if(smmuv3_unmap_pending_finish(&domain,ETIMEDOUT)||
-		domain.unmap_done!=PAGE_SIZE)goto destroy_table;
+	stage=3;
+	if(arm_lpae_unmap(&domain.table,iova,PAGE_SIZE)!=PAGE_SIZE||
+		smmuv3_unmap_pending_begin(
+			&domain,iova,2U*PAGE_SIZE,PAGE_SIZE
+		))goto destroy_table;
+	stage=4;
 	if(smmuv3_ops.map(&domain.core,iova,0x9000U,PAGE_SIZE,IOMMU_READ)!=EBUSY)goto destroy_table;
+	stage=5;
 	if(smmuv3_ops.detach_dev(&domain.core,&dev)!=EBUSY)goto destroy_table;
-	if(smmuv3_ops.unmap(&domain.core,iova+PAGE_SIZE,PAGE_SIZE)!=0)goto destroy_table;
+	stage=6;
 	hw.shared_domain=&domain;
 	domain.attach_refs=0;
 	smmuv3_ops.domain_free(&domain.core);
 	if(hw.shared_domain!=&domain)goto destroy_table;
+	stage=7;
 	domain.attach_refs=1U;
+	done=smmuv3_ops.unmap(&domain.core,iova+PAGE_SIZE,PAGE_SIZE);
+	if(done!=PAGE_SIZE||domain.unmap_done){
+		log_error("partial retry returned %#zx, retained %#zx",done,
+			domain.unmap_done);
+		goto destroy_table;
+	}
+	stage=8;
 	done=smmuv3_ops.unmap(&domain.core,iova,PAGE_SIZE);
-	if(done!=PAGE_SIZE||domain.unmap_done||
+	if(done||domain.unmap_done||
 		arm_lpae_iova_to_phys(&domain.table,iova)!=UINT64_MAX)goto destroy_table;
+	stage=9;
 	if(smmuv3_ops.unmap(&domain.core,iova,PAGE_SIZE))goto destroy_table;
+	stage=10;
 	if(smmuv3_unmap_pending_begin(
 		&partial,iova,2U*PAGE_SIZE,PAGE_SIZE
 	)||smmuv3_unmap_pending_begin(
@@ -356,6 +370,7 @@ static int smmuv3_test_pending_unmap(void){
 destroy_table:
 	arm_lpae_pgtable_destroy(&domain.table);
 out:
+	if(r)log_error("pending unmap test failed at stage %u",stage);
 	smmuv3_queue_free(&hw,&hw.cmdq);
 	if(smmuv3_test.active_allocations)r=EIO;
 	return r;
@@ -410,7 +425,7 @@ static int arm_smmu_v3_selftest(void){
 	CHECK(smmuv3_test_queue_math(),"queue wrap, full/empty state and overflow phase");
 	CHECK(smmuv3_test_cmdq_recovery(),"illegal command replacement advances the queue");
 	CHECK(smmuv3_test_stream_table(),"sparse two-level tables and STE replacement ordering");
-	CHECK(smmuv3_test_pending_unmap(),"failed TLB sync retains unmap progress until retry");
+	CHECK(smmuv3_test_pending_unmap(),"failed TLB sync retries from partial unmap progress");
 	CHECK(smmuv3_test_stop_retains_queues(),"stop failure retains queue and table memory");
 	if(device_find_by_driver_id("arm-smmu-v3"))
 		CHECK(smmuv3_test_virtio_dma(),"SMMUv3 virtio RNG DMA succeeds");
