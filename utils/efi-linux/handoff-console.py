@@ -23,6 +23,7 @@ def run():
     parser.add_argument("--usb", action="store_true", help="Require host USB readiness and native Linux access to both USB disks")
     parser.add_argument("--execution", choices=("el0", "el1"), default="el0")
     parser.add_argument("--minimal", action="store_true", help="Validate the PCI root without optional VirtIO endpoints")
+    parser.add_argument("--timer-driver", action="store_true", help="Preload a real periodic IRQ driver and require its ExitBootServices cleanup")
     parser.add_argument("--target-level", type=int, choices=(1, 2))
     parser.add_argument("--gdb-socket")
     parser.add_argument("--kernel-elf")
@@ -45,10 +46,24 @@ def run():
     proof = ShellProof()
     shell_checks = []
     shell_check = None
+    timer_start = 0
+    handoff_start = 0
+    identifier = None
 
     def send(text):
         process.stdin.write(text.encode())
         process.stdin.flush()
+
+    def start_linux(runtime):
+        nonlocal state, handoff_start
+        handoff_start = len(output)
+        send(
+            f"efi run --runtime {runtime} /efi/Linux.efi "
+            "earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init "
+            "'initrd=\\efi\\linux-initramfs.cpio' nokaslr "
+            f"acpi={'off' if args.mode == 'dt' else 'force'}\n"
+        )
+        state = "handoff"
 
     try:
         if args.target_level:
@@ -81,15 +96,21 @@ def run():
                     match = re.search(pattern, output)
                     if match:
                         identifier = match[1].decode()
-                        send(
-                            f"efi run --runtime {identifier} /efi/Linux.efi "
-                            "earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init "
-                            "'initrd=\\efi\\linux-initramfs.cpio' nokaslr "
-                            f"acpi={'off' if args.mode == 'dt' else 'force'}\n"
-                        )
-                        state = "handoff"
+                        if args.timer_driver:
+                            timer_start = len(output)
+                            send(f"efi run --runtime {identifier} /efi/timer-arch-driver.efi\n")
+                            state = "timer-driver"
+                        else:
+                            start_linux(identifier)
+                if state == "timer-driver":
+                    segment = output[timer_start:]
+                    loaded = re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=0x([0-9a-f]+) valid=(\d+) exit=(-?\d+)(?=\r?\n)", segment)
+                    if loaded:
+                        if int(loaded[1], 16) or loaded[2] != b"1" or loaded[3] != b"0" or b"EFI Timer resident driver ready" not in segment:
+                            raise RuntimeError("resident Timer driver failed to start")
+                        start_linux(identifier)
                 if state == "handoff":
-                    returned = re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=0x[0-9a-f]+ valid=\d+ exit=-?\d+(?=\r?\n)", output)
+                    returned = re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=0x[0-9a-f]+ valid=\d+ exit=-?\d+(?=\r?\n)", output[handoff_start:])
                     if returned:
                         failure = "Linux EFI returned before the required handoff: " + returned[0].decode()
                         if observer is not None:
@@ -172,11 +193,15 @@ def run():
                     raise RuntimeError("Linux did not receive ACPI generated from AuxiliaryOS platform resources")
         if args.usb and not proof.contains(output, "EFI-HANDOFF-USB-PASS"):
             raise RuntimeError("Linux did not mount and read both actual USB storage devices after handoff")
+        if args.timer_driver and b"EFI Timer exit notification disabled source" not in output[handoff_start:]:
+            raise RuntimeError("active Timer driver did not disable/unregister through ExitBootServices notification")
         if process.returncode != 0:
             raise RuntimeError(f"QEMU returned {process.returncode}")
         if observer is not None:
             observer.check()
         print(f"PASS: AuxiliaryOS EFI {args.mode} handoff entered and exercised an unmodified Linux shell")
+        if args.timer_driver:
+            print("PASS: active Timer Arch source disabled by ExitBootServices notification")
         return 0
     except BaseException:
         if observer is not None:

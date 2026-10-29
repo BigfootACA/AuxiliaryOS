@@ -41,6 +41,11 @@ case "$HANDOFF_MODE" in
 	*)echo 'HANDOFF_MODE must be dt, acpi or generated' >&2;exit 2;;
 esac
 DEVICE_TOPOLOGY="${DEVICE_TOPOLOGY:-virtio}"
+EFI_TIMER_DRIVER="${EFI_TIMER_DRIVER:-0}"
+case "$EFI_TIMER_DRIVER" in
+	0|1);;
+	*)echo 'EFI_TIMER_DRIVER must be0 or1' >&2;exit 2;;
+esac
 case "$DEVICE_TOPOLOGY" in
 	virtio|usb|minimal);;
 	*)echo 'DEVICE_TOPOLOGY must be virtio, usb or minimal' >&2;exit 2;;
@@ -57,8 +62,10 @@ case "$BUILD_JOBS" in
 esac
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	O="$BUILD_DIR" BUILD_JOBS="$BUILD_JOBS" bash "$TOPDIR/utils/build-linux-efi.sh"
+	timer_targets=()
+	if [ "$EFI_TIMER_DRIVER" = 1 ];then timer_targets+=("$BUILD_DIR/utils/efi-fixtures/timer-arch-driver.efi");fi
 	TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
-		make -C "$TOPDIR" O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" kernel.kern test-initramfs.cpio
+		make -C "$TOPDIR" O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" kernel.kern test-initramfs.cpio "${timer_targets[@]}"
 fi
 for artifact in kernel.kern test-initramfs.cpio linux-efi-build/arch/arm64/boot/Image linux-efi-initramfs.cpio;do
 	[ -s "$BUILD_DIR/$artifact" ]
@@ -81,6 +88,11 @@ mkdir -p "$LOGDIR/initramfs/efi"
 cp "$BUILD_DIR/linux-efi-build/arch/arm64/boot/Image" "$LOGDIR/initramfs/efi/Linux.efi"
 cp "$BUILD_DIR/linux-efi-initramfs.cpio" "$LOGDIR/initramfs/efi/linux-initramfs.cpio"
 chmod 755 "$LOGDIR/initramfs/efi/Linux.efi"
+if [ "$EFI_TIMER_DRIVER" = 1 ];then
+	cp "$BUILD_DIR/utils/efi-fixtures/timer-arch-driver.efi" "$LOGDIR/initramfs/efi/"
+	chmod 755 "$LOGDIR/initramfs/efi/timer-arch-driver.efi"
+	diagnostics+=(--timer-driver)
+fi
 # This private extracted archive needs directories and symlinks too, including
 # EFI binaries excluded by the repository's source-search ignore rules.
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
