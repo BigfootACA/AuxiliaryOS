@@ -350,6 +350,20 @@ def capture(label, image=None):
     if label in ('interrupted', 'native', 'kernel-panic'):
         data['efi_threads'] = efi_threads()
     if label == 'native':
+        pending_path = directory / 'pending-mmu.json'
+        pending = json.loads(pending_path.read_text()) if pending_path.is_file() else {}
+        if pending.get('psci'):
+            try:
+                physical = PhysicalRamReader(gdb.execute, json.loads(os.environ.get('EFI_WINDOWS_RAM_RANGES', '[]')))
+                slots = []
+                layout = pending['psci']
+                for index in range(layout['count']):
+                    raw = physical(layout['slots'] + index * layout['stride'], 56)
+                    slots.append(dict(zip(('mpidr', 'entry', 'context', 'state', 'level', 'result', 'calls'),
+                                          (int.from_bytes(raw[offset:offset + 8], 'little') for offset in range(0, 56, 8)))))
+                data['psci'] = slots
+            except (gdb.error, OSError, NativeMemoryError, TypeError, ValueError) as error:
+                data['psci_error'] = str(error)
         data['windows_state'] = windows_state(data['cpus'])
         data['native_memory'] = native_lower_memory(data['cpus'])
         if os.environ.get('EFI_WINDOWS_DUMP_NATIVE') == '1':
@@ -373,17 +387,18 @@ def capture(label, image=None):
 
 
 class Continuation(gdb.Breakpoint):
-    def __init__(self, pc):
+    def __init__(self, pc, level):
         self.pc = pc
+        self.level = level
         super().__init__(f'*{pc:#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
 
     def stop(self):
         self.enabled = False
-        if word('pc') != self.pc or word('cpsr') & 15 != (9 if expected_level == 2 else 5):
+        if word('pc') != self.pc or word('cpsr') & 15 != (9 if self.level == 2 else 5):
             capture('wrong-level')
         else:
-            save('handoff.json', {'level': expected_level, 'pc': hex(word('pc')), 'pstate': hex(word('cpsr'))})
-            gdb.write(f'PHY_HANDOFF_LEVEL_PASS: EL{expected_level} PC={self.pc:#x}\n')
+            save('handoff.json', {'level': self.level, 'loader_level': self.level, 'pc': hex(word('pc')), 'pstate': hex(word('cpsr'))})
+            gdb.write(f'PHY_HANDOFF_LEVEL_PASS: loader EL{self.level}, physical EL{self.level} PC={self.pc:#x}\n')
         return True
 
 
@@ -392,16 +407,24 @@ class Preparation(gdb.Breakpoint):
         self.enabled = False
         handoff = gdb.parse_and_eval('(kexec_arm64_handoff*)$x0').dereference()
         target = handoff['plan']['target']
-        if int(target['level']) != expected_level:
+        exit = handoff['plan']['context'].cast(gdb.lookup_type('efi_boot_exit').pointer()).dereference()
+        loader_level = int(exit['image']['arm64_cpu']['level'])
+        if loader_level not in (1, 2) or int(target['level']) != loader_level or expected_level not in (0, loader_level):
             capture('wrong-plan')
             return True
         traces()
+        psci = None
+        if int(handoff['psci_bsp']):
+            slot = gdb.Value(int(handoff['psci_bsp']) + ARM64_DIRECT_MAP_BASE).cast(gdb.lookup_type('kexec_psci_slot').pointer()).dereference()
+            header = gdb.Value(int(slot['header']) + ARM64_DIRECT_MAP_BASE).cast(gdb.lookup_type('kexec_psci_header').pointer()).dereference()
+            psci = {'slots': int(header['slots']), 'count': int(header['count']), 'stride': gdb.lookup_type('kexec_psci_slot').sizeof}
         save('pending-mmu.json', {
             'level': int(target['level']), 'pc': hex(int(target['pc'])), 'sp': hex(int(target['sp'])),
+            'psci': psci,
             'mmu': {field.name: int(handoff['mmu'][field.name]) for field in handoff['mmu'].type.fields()},
             'el2': {field.name: int(handoff['el2'][field.name]) for field in handoff['el2'].type.fields()},
         })
-        self.continuation = Continuation(int(target['pc']))
+        self.continuation = Continuation(int(target['pc']), loader_level)
         return False
 
 

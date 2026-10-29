@@ -20,6 +20,16 @@ spec.loader.exec_module(runner)
 
 
 class DiagnosticRamTest(unittest.TestCase):
+    def test_handoff_must_match_the_loader_even_in_automatic_mode(self):
+        for level in (1, 2):
+            self.assertEqual(runner.handoff_level({'level': level, 'loader_level': level}, 0), level)
+            with self.assertRaises(RuntimeError):
+                runner.handoff_level({'level': level, 'loader_level': 3 - level}, 0)
+            with self.assertRaises(RuntimeError):
+                runner.handoff_level({'level': level}, level)
+            with self.assertRaises(RuntimeError):
+                runner.handoff_level({'level': level, 'loader_level': level}, 3 - level)
+
     def test_real_ram_is_parsed_as_an_explicit_half_open_range(self):
         self.assertEqual(runner.diagnostic_ram('0x40000000:0x100000000'), (0x40000000, 0x140000000))
 
@@ -57,7 +67,7 @@ class PhaseDeadlineTest(unittest.TestCase):
         if name == 'handoff-gdb.log':
             # Verified EBS arrives with only one second of its budget left.
             self.now = 4
-            (self.directory / 'handoff.json').write_text(json.dumps({'level': self.target_level}))
+            (self.directory / 'handoff.json').write_text(json.dumps({'level': self.target_level, 'loader_level': self.target_level}))
         if name == 'native-gdb.log':
             (self.directory / 'native.json').write_text('{}')
 

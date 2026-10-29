@@ -36,6 +36,21 @@ def native_smp(directory):
         high |= int(registers['pc'], 16) >= 0xffff800000000000
     if not high:
         raise RuntimeError('no CPU was observed executing the native Windows kernel')
+    if data.get('psci_error'):
+        raise RuntimeError('the retained PSCI CPU entry records could not be captured')
+    if 'psci' in data:
+        slots = data['psci']
+        if len(slots) != 4 or any(slot['state'] != 2 or slot['level'] != 1 or slot['result'] for slot in slots):
+            raise RuntimeError('PSCI did not start every Windows CPU at the BSP handoff EL')
+        if sum(bool(slot['calls']) for slot in slots) != 3:
+            raise RuntimeError('PSCI did not record all three Windows AP starts')
+
+
+def handoff_level(handoff, requested):
+    level = handoff['level']
+    if level not in (1, 2) or handoff.get('loader_level') != level or requested not in (0, level):
+        raise RuntimeError('the physical EBS level did not match the loader')
+    return level
 
 
 def run():
@@ -44,7 +59,7 @@ def run():
     parser.add_argument('--case', required=True)
     parser.add_argument('--version', required=True)
     parser.add_argument('--execution', choices=('el0', 'el1'), required=True)
-    parser.add_argument('--target-level', type=int, choices=(1, 2), required=True)
+    parser.add_argument('--target-level', type=int, choices=(0, 1, 2), default=0, help='0 verifies the loader current EL dynamically')
     parser.add_argument('--timeout', type=int, default=7200, help='Maximum seconds before verified physical EBS')
     parser.add_argument('--command-timeout', type=int, default=1800, help='Maximum native command observation seconds after EBS')
     parser.add_argument('--boot-key-delay', type=float, default=5, help='Minimum continuous running seconds before observing the optical prompt')
@@ -125,8 +140,9 @@ def run():
             if (directory / 'handoff.json').exists():
                 debugger.wait(timeout=5)
                 handoff = json.loads((directory / 'handoff.json').read_text())
-                if debugger.returncode or handoff['level'] != args.target_level:
+                if debugger.returncode:
                     raise RuntimeError('the physical EBS level was not verified')
+                level = handoff_level(handoff, args.target_level)
                 handoff_verified = True
                 break
             if guest.poll() is not None or debugger.poll() is not None or console.poll() is not None:
@@ -138,7 +154,7 @@ def run():
             time.sleep(.1)
         stop(prompt)
         stop(console)
-        print(f'OBSERVING: actual EFI {args.execution} returned physical EL{args.target_level}; native command oracle starting', flush=True)
+        print(f'OBSERVING: actual EFI {args.execution} returned physical EL{level}; native command oracle starting', flush=True)
         deadline = time.monotonic() + args.command_timeout
         commands = start(
             [sys.executable, str(source / 'command-console.py'), str(directory), '--result-image', str(directory / 'result.img'),
@@ -157,7 +173,7 @@ def run():
         capture_native()
         native_smp(directory)
         outcome = 'passed'
-        print(f'PASS: Windows {args.version}, actual {args.execution}->EL{args.target_level}, four native CPUs, USB and original ISO', flush=True)
+        print(f'PASS: Windows {args.version}, actual {args.execution}->EL{level}, four native CPUs, USB and original ISO', flush=True)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
         outcome = 'failed'
         stop(commands)

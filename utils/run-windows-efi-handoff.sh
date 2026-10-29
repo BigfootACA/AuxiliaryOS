@@ -8,14 +8,14 @@ BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in /*);; *)BUILD_DIR="$TOPDIR/$BUILD_DIR";;esac
 EFI_EXECUTION="${EFI_EXECUTION:-el1}"
 case "$EFI_EXECUTION" in
-	el0)virtualization=off;target_level=1;default_accel=kvm;;
-	el1)virtualization=on;target_level=2;default_accel=tcg;;
+	el0)virtualization=off;default_accel=kvm;;
+	el1)virtualization=on;default_accel=tcg;;
 	*)echo 'EFI_EXECUTION must be el0 or el1' >&2;exit 2;;
 esac
 virtualization="${QEMU_VIRTUALIZATION:-$virtualization}"
 case "$virtualization" in
-	on)target_level=2;default_accel=tcg;;
-	off)target_level=1;default_accel=kvm;;
+	on)default_accel=tcg;;
+	off)default_accel=kvm;;
 	*)echo 'QEMU_VIRTUALIZATION must be on or off' >&2;exit 2;;
 esac
 QEMU="${QEMU:-qemu-system-aarch64}"
@@ -59,11 +59,11 @@ machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off" -a
 "$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/dtb.dtb" >"$LOGDIR/dtb.log" 2>&1
 dtc -I dtb -O dtb -o "$LOGDIR/dtb.dtb" "$LOGDIR/dtb.dtb" 2>"$LOGDIR/dtc.log"
 python3 utils/efi-windows/run-iso.py --case "$case_id" --version "$WINDOWS_VERSION" \
-	--execution "$EFI_EXECUTION" --target-level "$target_level" \
+	--execution "$EFI_EXECUTION" --target-level 0 \
 	--diagnostic-ram 0x40000000:0x100000000 \
 	--timeout "${WINDOWS_TIMEOUT:-7200}" --command-timeout "${WINDOWS_COMMAND_TIMEOUT:-1800}" \
 	--boot-key-delay "${WINDOWS_BOOT_KEY_DELAY:-$default_delay}" "$LOGDIR" -- \
 	"$QEMU" "${machine[@]}" -S -dtb "$LOGDIR/dtb.dtb" -kernel "$LOGDIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \
-	-append 'loglevel=6 efi_trace' -pidfile "$LOGDIR/qemu.pid" \
+	-append 'loglevel=6 efi_trace usb_gadget_functions=adb' -pidfile "$LOGDIR/qemu.pid" \
 	-chardev "socket,id=uart,path=$LOGDIR/uart.sock,server=on,wait=off,logfile=$LOGDIR/serial.log" -serial chardev:uart \
 	-qmp "unix:$LOGDIR/qmp.sock,server=on,wait=off" -gdb "unix:$LOGDIR/gdb.sock,server=on,wait=off"

@@ -17,6 +17,12 @@ case "$KEXEC_TARGET_LEVEL" in
 	el2)virtualization=on;default_accel=tcg;;
 	*)echo 'KEXEC_TARGET_LEVEL must be el1 or el2' >&2;exit 2;;
 esac
+virtualization="${QEMU_VIRTUALIZATION:-$virtualization}"
+case "$virtualization" in
+	on)default_accel=tcg;;
+	off)if [ "$KEXEC_TARGET_LEVEL" = el2 ];then echo 'EL2 requires virtualization=on' >&2;exit 2;fi;;
+	*)echo 'QEMU_VIRTUALIZATION must be on or off' >&2;exit 2;;
+esac
 QEMU_ACCEL="${QEMU_ACCEL:-$default_accel}"
 case "$QEMU_ACCEL" in
 	kvm|tcg);;
@@ -65,8 +71,9 @@ for attributes in original normalized;do
 	dtc -I dtb -O dtb -o "$case_dir/dtb.dtb" "$case_dir/dtb.dtb" 2>"$case_dir/dtc.log"
 	debugger=(-gdb "unix:$case_dir/gdb.sock,server=on,wait=off")
 	if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then debugger+=(-S);fi
-	commandline='loglevel=6 driver_selftest=kexec-physical kexec_physical_test kernel_only_test'
+	commandline='loglevel=6 driver_selftest=kexec-physical kexec_physical_test kernel_only_test usb_gadget_functions=adb'
 	if [ "$KEXEC_TARGET_LEVEL" = el2 ];then commandline+=' kexec_physical_el2';fi
+	if [ "$KEXEC_TARGET_LEVEL" = el1 ]&&[ "$virtualization" = on ];then commandline+=' kexec_physical_smc';fi
 	if [ "$mode" = overlap ];then commandline+=' kexec_physical_overlap';fi
 	if [ "$attributes" = normalized ];then commandline+=' kexec_runtime_map_normalized';fi
 	qemu_test_register_guest "$case_dir/qemu.pid" "$case_dir/qmp.sock"
