@@ -378,7 +378,7 @@ int qcom_ufs_setup_mcq(qcom_ufs *q)
 	qcom_ufs_write(q, UFS_REG_MCQ_CFG, config);
 	qcom_ufs_write(q, UFS_REG_MEM_CFG,
 		       qcom_ufs_read(q, UFS_REG_MEM_CFG) | UFS_MEM_CFG_MCQ_ENABLE);
-	qcom_ufs_write(q, UFS_REG_INTERRUPT_ENABLE, 0);
+	qcom_ufs_irq_update_mask(q);
 	mem_barrier();
 	q->mcq_enabled = true;
 	if (q->dev) {

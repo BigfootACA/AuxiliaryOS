@@ -80,6 +80,12 @@ static void ufs_irq_test_body(ufs_irq_test*t){
 	ufs_irq_check(t,qcom_ufs_read(q0,UFS_REG_INTERRUPT_ENABLE)!=0U&&
 		      qcom_ufs_read(q1,UFS_REG_INTERRUPT_ENABLE)!=0U,
 		      "enable controller interrupt sources on both instances");
+	q0->mcq_enabled = false;
+	qcom_ufs_release_mcq(q0);
+	ufs_irq_check(t, !qcom_ufs_setup_mcq(q0) && q0->mcq_enabled &&
+		      qcom_ufs_read(q0, UFS_REG_INTERRUPT_ENABLE) ==
+		      QCOM_UFS_IRQ_MASK,
+		      "reconfiguring MCQ preserves the registered interrupt mask");
 
 	qcom_ufs_mcq_write(q0,QCOM_UFS_MCQ_CQD,sizeof(uint32_t),
 			   2U*sizeof(qcom_ufs_cqe));

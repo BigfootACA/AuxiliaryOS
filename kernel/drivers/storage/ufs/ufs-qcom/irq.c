@@ -2,11 +2,6 @@
 #include "ufs-qcom.h"
 #include <kernel/core/irq.h>
 
-#define QCOM_UFS_IRQ_MASK (UFS_INT_UTP_TRANSFER_COMPLETE | UFS_INT_UTP_TASK_COMPLETE | \
-			   UFS_INT_UIC_ERROR | UFS_INT_UIC_LINK_LOST | \
-			   UFS_INT_FATAL_MASK | UFS_INT_MCQ_CQ_EVENT | \
-			   UFS_INT_MCQ_IAG_EVENT)
-
 /*
  * Command completion stays polled: the queue state machine owns the UTRD and
  * the CQE until it consumes them. The handler accounts for controller events
@@ -55,9 +50,21 @@ int qcom_ufs_irq_register(qcom_ufs *q, unsigned int irq)
 	}
 	q->irq_registered = true;
 	qcom_ufs_write(q, UFS_REG_INTERRUPT_STATUS, UINT32_MAX);
-	qcom_ufs_write(q, UFS_REG_INTERRUPT_ENABLE, QCOM_UFS_IRQ_MASK);
+	qcom_ufs_irq_update_mask(q);
 	irq_enable(irq);
 	return 0;
+}
+
+/*
+ * Reconfiguration may clear INTERRUPT_ENABLE; restore the mask only while a
+ * handler owns the line so a polled controller stays masked.
+ */
+void qcom_ufs_irq_update_mask(qcom_ufs *q)
+{
+	if (!q || !q->base)
+		return;
+	qcom_ufs_write(q, UFS_REG_INTERRUPT_ENABLE,
+		       q->irq_registered ? QCOM_UFS_IRQ_MASK : 0);
 }
 
 void qcom_ufs_irq_release(qcom_ufs *q)

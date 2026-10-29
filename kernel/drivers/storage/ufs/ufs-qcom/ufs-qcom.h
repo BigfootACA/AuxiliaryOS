@@ -99,6 +99,9 @@
 #define UFS_INT_MCQ_IAG_EVENT            BIT(21)
 #define UFS_INT_FATAL_MASK               (UFS_INT_DEVICE_FATAL|UFS_INT_UTP_ERROR|\
 	UFS_INT_CONTROLLER_FATAL|UFS_INT_SYSTEM_BUS_FATAL|UFS_INT_CRYPTO_FATAL)
+#define QCOM_UFS_IRQ_MASK                (UFS_INT_UTP_TRANSFER_COMPLETE| \
+	UFS_INT_UTP_TASK_COMPLETE|UFS_INT_UIC_ERROR|UFS_INT_UIC_LINK_LOST| \
+	UFS_INT_FATAL_MASK|UFS_INT_MCQ_CQ_EVENT|UFS_INT_MCQ_IAG_EVENT)
 
 #define UFS_REG_UIC_ERROR_PHY            0x38U
 #define UFS_UIC_ERROR_VALID              BIT(31)
@@ -476,6 +479,7 @@ extern void qcom_ufs_release_mcq(qcom_ufs *q);
 extern int qcom_ufs_setup_mcq(qcom_ufs *q);
 extern int qcom_ufs_irq_register(qcom_ufs *q, unsigned int irq);
 extern void qcom_ufs_irq_release(qcom_ufs *q);
+extern void qcom_ufs_irq_update_mask(qcom_ufs *q);
 extern int qcom_ufs_irq_init(qcom_ufs *q);
 extern uint32_t qcom_ufs_mcq_read(qcom_ufs *q, unsigned int region, unsigned int offset);
 extern void qcom_ufs_mcq_write(qcom_ufs *q, unsigned int region, unsigned int offset,
