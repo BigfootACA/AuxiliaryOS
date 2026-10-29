@@ -1,0 +1,857 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"../httpd.h"
+#include<aux-log.h>
+#include<conf.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<netdb.h>
+#include<poll.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/socket.h>
+#include<sys/stat.h>
+#include<sys/time.h>
+#include<sys/wait.h>
+#include<time.h>
+#include<unistd.h>
+
+#define HTTPD_TEST_ROOT "/tmp/httpd"
+#define HTTPD_TEST_IPV4 "127.0.0.1"
+#define HTTPD_TEST_IPV6 "::1"
+#define HTTPD_TEST_PORT "18080"
+#define HTTPD_TEST_PORT6 "18081"
+
+typedef struct test_response{
+	char head[8192];
+	unsigned char*body;
+	size_t length;
+	int status;
+	bool chunked;
+}test_response;
+
+typedef struct test_reader{
+	int fd;
+	unsigned char data[4096];
+	size_t offset,length;
+}test_reader;
+
+static unsigned passed,failed,skipped,log_records;
+static bool confd_up,logd_up;
+static test_response response_a,response_b;
+static test_reader exchange_reader;
+
+static void check(bool ok,const char*name){
+	printf("httpd selftest: %s: %s\n",ok?"ok":"FAIL",name);
+	if(ok)passed++;else failed++;
+}
+
+static void skip(const char*name){
+	printf("httpd selftest: SKIP: %s\n",name);
+	skipped++;
+}
+
+static uint64_t now_ms(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+}
+
+static bool write_file(const char*path,const char*text){
+	FILE*file=fopen(path,"w");
+	if(!file)return false;
+	bool ok=fputs(text,file)>=0;
+	return fclose(file)==0&&ok;
+}
+
+static bool make_directory(const char*path){
+	return mkdir(path,0755)==0||errno==EEXIST;
+}
+
+static bool map_set(ipcbus_value*map,const char*key,ipcbus_value*value){
+	if(!value)return false;
+	return ipcbus_value_set(map,key,value)==0;
+}
+
+static bool map_string(ipcbus_value*map,const char*key,const char*value){
+	return map_set(map,key,ipcbus_value_string(value));
+}
+
+static bool map_integer(ipcbus_value*map,const char*key,int64_t value){
+	return map_set(map,key,ipcbus_value_int(value));
+}
+
+static bool map_bool(ipcbus_value*map,const char*key,bool value){
+	return map_set(map,key,ipcbus_value_bool(value));
+}
+
+static ipcbus_value*methods(const char*first,const char*second){
+	ipcbus_value*array=ipcbus_value_array();
+	if(!array||ipcbus_value_append(array,ipcbus_value_string(first))<0)return NULL;
+	if(second&&ipcbus_value_append(array,ipcbus_value_string(second))<0)return NULL;
+	return array;
+}
+
+static ipcbus_value*static_route(void){
+	ipcbus_value*route=ipcbus_value_map(),*headers=ipcbus_value_map();
+	if(!route||!headers||!map_string(route,"path","/static")||
+		!map_bool(route,"prefix",true)||!map_string(route,"handler","static")||
+		!map_string(route,"root",HTTPD_TEST_ROOT "/www")||
+		!map_string(route,"index","index.html")||
+		!map_set(route,"methods",methods("GET","HEAD"))||
+		!map_string(headers,"X-Httpd-Test","route")||
+		!map_set(route,"headers",headers)||!map_string(route,"cors","*"))return NULL;
+	return route;
+}
+
+static ipcbus_value*script_route(const char*path,const char*engine,const char*file){
+	ipcbus_value*route=ipcbus_value_map();
+	if(!route||!map_string(route,"path",path)||!map_string(route,"handler","script")||
+		!map_string(route,"engine",engine)||!map_string(route,"file",file)||
+		!map_set(route,"methods",methods("GET",NULL))||
+		!map_integer(route,"timeout_ms",3000)||
+		!map_integer(route,"memory_bytes",64U*1024U*1024U)||
+		!map_integer(route,"max_response",1048576))return NULL;
+	return route;
+}
+
+static bool config_with_extra(int bus,bool extra){
+	ipcbus_value*routes=ipcbus_value_map(),*root=ipcbus_value_map();
+	ipcbus_value*listen=ipcbus_value_array(),*value,*auth,*permissions,*headers;
+	if(!routes||!root||!listen)return false;
+	if(ipcbus_value_append(listen,ipcbus_value_string(HTTPD_TEST_IPV4 ":" HTTPD_TEST_PORT))<0||
+		ipcbus_value_append(listen,ipcbus_value_string("[" HTTPD_TEST_IPV6 "]:" HTTPD_TEST_PORT6))<0)
+		return false;
+	if(!map_set(routes,"static",static_route()))return false;
+	if(!(value=script_route("/custom-js","js",HTTPD_TEST_ROOT "/js.js"))||
+		!map_bool(value,"chunked",true)||!map_string(value,"cors","*")||
+		!map_set(routes,"custom-js",value))return false;
+	headers=ipcbus_value_map();
+	if(!headers||!map_string(headers,"Cache-Control","no-store")||
+		!map_set(value,"headers",headers))return false;
+	if(!(value=script_route("/basic","lua",HTTPD_TEST_ROOT "/basic.lua"))||
+		!map_set(value,"methods",methods("POST",NULL)))return false;
+	auth=ipcbus_value_map();
+	if(!auth||!map_string(auth,"type","basic")||!map_string(auth,"user","guest")||
+		!map_string(auth,"password","guest")||!map_set(value,"auth",auth)||
+		!map_set(routes,"basic",value))return false;
+	if(!(value=script_route("/token","py",HTTPD_TEST_ROOT "/token.py")))return false;
+	auth=ipcbus_value_map();
+	if(!auth||!map_string(auth,"type","token")||!map_string(auth,"token","sekret")||
+		!map_set(value,"auth",auth)||!map_set(routes,"token",value))return false;
+	if(!(value=script_route("/slow","js",HTTPD_TEST_ROOT "/slow.js"))||
+		!map_integer(value,"timeout_ms",100)||!map_set(routes,"slow",value))return false;
+	if(!(value=script_route("/memory","js",HTTPD_TEST_ROOT "/memory.js"))||
+		!map_integer(value,"memory_bytes",16U*1024U*1024U)||
+		!map_set(routes,"memory",value))return false;
+	if(!(value=script_route("/deny","js",HTTPD_TEST_ROOT "/deny.js"))||
+		!map_set(routes,"deny",value))return false;
+	if(!(value=script_route("/allow","js",HTTPD_TEST_ROOT "/allow.js")))return false;
+	permissions=ipcbus_value_array();
+	if(!permissions||ipcbus_value_append(permissions,ipcbus_value_string("/network"))<0||
+		!map_set(value,"permissions",permissions)||!map_set(routes,"allow",value))return false;
+	if(!(value=script_route("/large","js",HTTPD_TEST_ROOT "/large.js"))||
+		!map_integer(value,"max_response",1024)||!map_set(routes,"large",value))return false;
+	if(!(value=script_route("/c","c",HTTPD_TEST_ROOT "/handler.c"))||
+		!map_bool(value,"trusted",true)||!map_integer(value,"memory_bytes",134217728)||
+		!map_set(routes,"c",value))return false;
+	if(!(value=script_route("/c-denied","c",HTTPD_TEST_ROOT "/handler.c"))||
+		!map_set(routes,"c-denied",value))return false;
+	if(extra){
+		if(!(value=script_route("/live","js",HTTPD_TEST_ROOT "/js.js"))||
+			!map_set(routes,"live",value))return false;
+	}
+	if(!map_set(root,"listen",listen)||!map_string(root,"mime",GUI_MIME_DATABASE_PATH)||
+		!map_integer(root,"max_connections",8)||
+		!map_integer(root,"max_body_bytes",1024)||
+		!map_integer(root,"header_bytes",1024)||
+		!map_integer(root,"header_count",16)||
+		!map_integer(root,"request_timeout_ms",5000)||
+		!map_integer(root,"keepalive_timeout_ms",2000)||
+		!map_set(root,"routes",routes))return false;
+	int result=conf_set_tree(bus,HTTPD_CONFIG_PATH,root);
+	int error=errno;
+	if(result<0)ipcbus_value_free(root);
+	errno=error;
+	return result==0;
+}
+
+static int reader_fill(test_reader*reader){
+	if(reader->offset<reader->length)return 1;
+	for(;;){
+		ssize_t got=read(reader->fd,reader->data,sizeof(reader->data));
+		if(got>0){reader->offset=0;reader->length=(size_t)got;return 1;}
+		if(got<0&&errno==EINTR)continue;
+		return -1;
+	}
+}
+
+static int reader_getc(test_reader*reader){
+	if(reader_fill(reader)<0)return -1;
+	return reader->data[reader->offset++];
+}
+
+static int reader_line(test_reader*reader,char*line,size_t size){
+	size_t used=0;
+	for(;;){
+		int c=reader_getc(reader);
+		if(c<0)return -1;
+		if(c=='\n')break;
+		if(used+1>=size){errno=EMSGSIZE;return -1;}
+		line[used++]=(char)c;
+	}
+	if(used&&line[used-1]=='\r')used--;
+	line[used]=0;
+	return 0;
+}
+
+static int reader_exact(test_reader*reader,void*data,size_t size){
+	unsigned char*out=data;
+	while(size){
+		if(reader_fill(reader)<0)return -1;
+		size_t take=reader->length-reader->offset;
+		if(take>size)take=size;
+		memcpy(out,reader->data+reader->offset,take);
+		reader->offset+=take;out+=take;size-=take;
+	}
+	return 0;
+}
+
+static const char*response_header(const test_response*response,const char*name){
+	const char*line=strstr(response->head,"\r\n");
+	if(!line)return NULL;
+	line+=2;
+	while(*line){
+		const char*end=strstr(line,"\r\n");
+		const char*colon=memchr(line,':',end?(size_t)(end-line):strlen(line));
+		if(colon&&(size_t)(colon-line)==strlen(name)&&
+			!strncasecmp(line,name,strlen(name))){
+			const char*value=colon+1;
+			while(*value==' '||*value=='\t')value++;
+			return value;
+		}
+		if(!end)break;
+		line=end+2;
+	}
+	return NULL;
+}
+
+static bool header_equals(const test_response*response,const char*name,const char*value){
+	const char*text=response_header(response,name);
+	if(!text)return false;
+	size_t length=strlen(value);
+	return !strncasecmp(text,value,length)&&(text[length]=='\r'||text[length]==0);
+}
+
+static int body_append(test_response*response,const void*data,size_t size){
+	unsigned char*next=realloc(response->body,response->length+size+1);
+	if(!next)return -1;
+	response->body=next;
+	if(size)memcpy(next+response->length,data,size);
+	response->length+=size;next[response->length]=0;
+	return 0;
+}
+
+static void response_clear(test_response*response){
+	free(response->body);
+	memset(response,0,sizeof(*response));
+}
+
+static void dump_response(const char*name,const test_response*response){
+	printf("httpd selftest: %s: status %d chunked %d length %zu\n",name,
+		response->status,response->chunked,response->length);
+	printf("httpd selftest: %s headers:\n%s",name,response->head);
+	if(response->body)printf("httpd selftest: %s body: %s\n",name,(const char*)response->body);
+}
+
+static int read_response(test_reader*reader,bool head,test_response*response){
+	char line[512],*at;
+	size_t left;
+	response_clear(response);
+	at=response->head;left=sizeof(response->head);
+	if(reader_line(reader,line,sizeof(line))<0)return -1;
+	if(sscanf(line,"HTTP/%*s %d",&response->status)!=1)return -1;
+	int length=snprintf(at,left,"%s\r\n",line);
+	if(length<0||(size_t)length>=left){errno=EMSGSIZE;return -1;}
+	at+=length;left-=(size_t)length;
+	for(;;){
+		if(reader_line(reader,line,sizeof(line))<0)return -1;
+		length=snprintf(at,left,"%s\r\n",line);
+		if(length<0||(size_t)length>=left){errno=EMSGSIZE;return -1;}
+		at+=length;left-=(size_t)length;
+		if(!line[0])break;
+	}
+	const char*encoding=response_header(response,"Transfer-Encoding");
+	response->chunked=encoding&&!strncasecmp(encoding,"chunked",7);
+	if(!head&&response->status!=204&&response->status!=304&&response->chunked){
+		for(;;){
+			if(reader_line(reader,line,sizeof(line))<0)return -1;
+			char*end=NULL;
+			errno=0;
+			unsigned long long size=strtoull(line,&end,16);
+			if(errno||end==line||(*end&&*end!=';')){errno=EINVAL;return -1;}
+			if(!size){
+				do{if(reader_line(reader,line,sizeof(line))<0)return -1;}while(line[0]);
+				break;
+			}
+			unsigned char*chunk=malloc((size_t)size);
+			if(!chunk)return -1;
+			int result=reader_exact(reader,chunk,(size_t)size);
+			if(!result)result=body_append(response,chunk,(size_t)size);
+			free(chunk);
+			if(result<0)return -1;
+			if(reader_exact(reader,line,2)<0||line[0]!='\r'||line[1]!='\n'){
+				errno=EPROTO;return -1;
+			}
+		}
+	}else if(!head&&response->status!=204&&response->status!=304){
+		const char*value=response_header(response,"Content-Length");
+		size_t size=value?strtoull(value,NULL,10):0;
+		if(value&&size){
+			unsigned char*body=malloc(size+1);
+			if(!body)return -1;
+			if(reader_exact(reader,body,size)<0){free(body);return -1;}
+			body[size]=0;response->body=body;response->length=size;
+		}
+	}
+	return 0;
+}
+
+static int connect_endpoint(const char*host,const char*port){
+	struct addrinfo hints={.ai_family=AF_UNSPEC,.ai_socktype=SOCK_STREAM,
+		.ai_flags=AI_NUMERICHOST|AI_NUMERICSERV};
+	struct addrinfo*result=NULL,*address;
+	int error=getaddrinfo(host,port,&hints,&result);
+	if(error){errno=EINVAL;return -1;}
+	int fd=-1;
+	for(address=result;address;address=address->ai_next){
+		fd=socket(address->ai_family,address->ai_socktype|SOCK_CLOEXEC,address->ai_protocol);
+		if(fd<0)continue;
+		if(connect(fd,address->ai_addr,address->ai_addrlen)==0)break;
+		close(fd);fd=-1;
+	}
+	freeaddrinfo(result);
+	if(fd>=0){
+		struct timeval timeout={.tv_sec=5};
+		setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+		setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
+	}
+	return fd;
+}
+
+static bool send_all(int fd,const void*data,size_t size){
+	const unsigned char*at=data;
+	while(size){
+		ssize_t sent=send(fd,at,size,0);
+		if(sent>0){at+=sent;size-=(size_t)sent;continue;}
+		if(sent<0&&errno==EINTR)continue;
+		return false;
+	}
+	return true;
+}
+
+static int exchange(int fd,const char*request,bool head,test_response*response){
+	if(!send_all(fd,request,strlen(request)))return -1;
+	exchange_reader=(test_reader){.fd=fd};
+	return read_response(&exchange_reader,head,response);
+}
+
+static int request_endpoint(const char*host,const char*port,
+	const char*request,bool head,test_response*response){
+	int fd=connect_endpoint(host,port);
+	if(fd<0)return -1;
+	int result=exchange(fd,request,head,response);
+	close(fd);
+	return result;
+}
+
+static bool wait_listener(const char*host,const char*port,bool up,unsigned timeout_ms){
+	uint64_t end=now_ms()+timeout_ms;
+	do{
+		int fd=connect_endpoint(host,port);
+		if(fd>=0){close(fd);if(up)return true;}else
+		if(!up)return true;
+		usleep(50000);
+	}while(now_ms()<end);
+	return false;
+}
+
+static void on_confd_ready(int bus,int subscription,const ipcbus_message*message,void*data){
+	(void)bus;(void)subscription;(void)data;
+	if(message->type==IPCBUS_MSG_UP)confd_up=true;
+}
+
+static void on_logd_ready(int bus,int subscription,const ipcbus_message*message,void*data){
+	(void)bus;(void)subscription;(void)data;
+	if(message->type==IPCBUS_MSG_UP)logd_up=true;
+}
+
+static pid_t spawn_program(char*const argv[]){
+	fflush(stdout);
+	pid_t child=fork();
+	if(!child){
+		unsetenv("ESYSMGR_STARTUP_FD");
+		execv(argv[0],argv);
+		_exit(127);
+	}
+	return child;
+}
+
+static bool run_quiet(char*const argv[]){
+	fflush(stdout);
+	pid_t child=fork();
+	if(!child){
+		unsetenv("ESYSMGR_STARTUP_FD");
+		int fd=open("/dev/null",O_WRONLY|O_CLOEXEC);
+		if(fd>=0){dup2(fd,STDOUT_FILENO);dup2(fd,STDERR_FILENO);close(fd);}
+		execv(argv[0],argv);
+		_exit(127);
+	}
+	int status=0;
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
+static pid_t start_confd(int bus){
+	int watch=ipcbus_watch_method(bus,CONF_BUS_PATH,"Get",on_confd_ready,NULL);
+	char*const argv[]={"/bin/confd",NULL};
+	pid_t child=spawn_program(argv);
+	for(unsigned i=0;watch>=0&&child>0&&!confd_up&&i<50;i++)ipcbus_poll(bus,100);
+	if(watch>=0)ipcbus_close(watch);
+	return child;
+}
+
+static pid_t start_logd(int bus){
+	int watch=ipcbus_watch_method(bus,AUX_LOG_PATH,"Write",on_logd_ready,NULL);
+	char*const argv[]={"/bin/logd","--console-level","-1",NULL};
+	pid_t child=spawn_program(argv);
+	for(unsigned i=0;watch>=0&&child>0&&!logd_up&&i<50;i++)ipcbus_poll(bus,100);
+	if(watch>=0)ipcbus_close(watch);
+	return child;
+}
+
+static bool stop_program(pid_t child){
+	int status=0;
+	if(child<=0)return false;
+	kill(child,SIGTERM);
+	while(waitpid(child,&status,0)<0&&errno==EINTR);
+	return WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
+static void count_httpd_log(const aux_log_record*record,void*opaque){
+	(void)opaque;
+	if(!strcmp(record->tag,"httpd"))log_records++;
+}
+
+static void print_httpd_log(const aux_log_record*record,void*opaque){
+	(void)opaque;
+	if(!strcmp(record->tag,"httpd"))
+		printf("httpd selftest: log %d: %s\n",record->level,record->message);
+}
+
+static bool fixture_files(void){
+	static const char js[]=
+		"const r=sys.call(\"http.request\");"
+		"sys.call(\"http.response\",{status:200,"
+		"headers:{\"Content-Type\":\"text/plain\"},"
+		"body:\"js:\"+r.path});\n";
+	static const char lua[]=
+		"local r=sys.call(\"http.request\")\n"
+		"sys.call(\"http.response\",{status=200,"
+		"headers={[\"Content-Type\"]=\"text/plain\"},body=r.body})\n";
+	static const char python[]=
+		"import sys\n"
+		"sys.call(\"http.response\",{\"status\":200,"
+		"\"headers\":{\"Content-Type\":\"text/plain\"},"
+		"\"body\":\"py-engine\"})\n";
+	static const char slow[]="while (true) {}\n";
+	static const char memory[]=
+		"\"x\".repeat(64*1024*1024);"
+		"sys.call(\"http.response\",{status:200,body:\"allocated\"});\n";
+	static const char deny[]=
+		"try { var v=sys.call(\"conf.get\",\"/network/secret\");"
+		"sys.call(\"http.response\",{status:200,body:\"leaked\"}); }"
+		"catch (e) { sys.call(\"http.response\",{status:403,body:\"denied\"}); }\n";
+	static const char allow[]=
+		"try { var v=sys.call(\"conf.get\",\"/network/secret\");"
+		"sys.call(\"http.response\",{status:200,body:v}); }"
+		"catch (e) { sys.call(\"http.response\",{status:403,body:\"denied\"}); }\n";
+	static const char large[]=
+		"sys.call(\"http.response\",{status:200,body:\"x\".repeat(2048)});\n";
+	static const char c[]=
+		"#include<script-sys.h>\n"
+		"int script_main(sys_context*c){\n"
+		"\tsys_value*response=sys.map(c),*headers=sys.map(c),*args[1],*out=0;\n"
+		"\tif(!response||!headers)return 1;\n"
+		"\tif(sys.set(c,response,\"status\",sys.integer(c,200)))return 2;\n"
+		"\tif(sys.set(c,headers,\"Content-Type\",sys.string(c,\"text/plain\",10)))return 3;\n"
+		"\tif(sys.set(c,response,\"headers\",headers))return 4;\n"
+		"\tif(sys.set(c,response,\"body\",sys.string(c,\"c-engine\",8)))return 5;\n"
+		"\targs[0]=response;\n"
+		"\tif(sys.call(c,\"http.response\",1,args,&out))return 6;\n"
+		"\tif(out)sys.drop(c,out);\n"
+		"\treturn 0;\n"
+		"}\n";
+	bool ok=make_directory(HTTPD_TEST_ROOT)&&make_directory(HTTPD_TEST_ROOT "/www")&&
+		write_file(HTTPD_TEST_ROOT "/www/index.html","<h1>index</h1>\n")&&
+		write_file(HTTPD_TEST_ROOT "/www/sample.txt","Static file\n")&&
+		write_file(HTTPD_TEST_ROOT "/js.js",js)&&
+		write_file(HTTPD_TEST_ROOT "/basic.lua",lua)&&
+		write_file(HTTPD_TEST_ROOT "/token.py",python)&&
+		write_file(HTTPD_TEST_ROOT "/slow.js",slow)&&
+		write_file(HTTPD_TEST_ROOT "/memory.js",memory)&&
+		write_file(HTTPD_TEST_ROOT "/deny.js",deny)&&
+		write_file(HTTPD_TEST_ROOT "/allow.js",allow)&&
+		write_file(HTTPD_TEST_ROOT "/large.js",large)&&
+		write_file(HTTPD_TEST_ROOT "/handler.c",c);
+	return ok;
+}
+
+static void test_static_and_range(void){
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/ HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==200&&
+		response_a.body&&strstr((char*)response_a.body,"index"),
+		"directory index is served");
+	bool mime_ok=header_equals(&response_a,"Content-Type","text/html")&&
+		header_equals(&response_a,"X-Httpd-Test","route")&&
+		header_equals(&response_a,"Access-Control-Allow-Origin","*");
+	if(!mime_ok)dump_response("mime", &response_a);
+	check(mime_ok,"MIME registry and configured headers apply");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"HEAD /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",true,
+		&response_a)==0&&response_a.status==200&&response_a.length==0&&
+		header_equals(&response_a,"Content-Length","12"),"HEAD returns headers only");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nRange: bytes=0-5\r\n"
+		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==206&&
+		response_a.length==6&&!memcmp(response_a.body,"Static",6)&&
+		header_equals(&response_a,"Content-Range","bytes 0-5/12"),
+		"static byte range returns 206");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nRange: bytes=99-100\r\n"
+		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==416,
+		"unsatisfiable range returns 416");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nRange: bytes=-100\r\n"
+		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==206&&
+		response_a.length==12&&header_equals(&response_a,"Content-Range","bytes 0-11/12"),
+		"oversized suffix range returns the whole file");
+	check(request_endpoint(HTTPD_TEST_IPV6,HTTPD_TEST_PORT6,
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==200&&
+		header_equals(&response_a,"Content-Type","text/plain"),
+		"IPv6 listener serves static content");
+}
+
+static void test_keepalive_and_scripts(void){
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	check(fd>=0,"open persistent client connection");
+	if(fd<0)return;
+	check(exchange(fd,"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n\r\n",false,
+		&response_a)==0&&response_a.status==200&&response_a.length==12,
+		"first keep-alive request succeeds");
+	check(exchange(fd,"GET /static/index.html HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_b)==0&&response_b.status==200&&response_b.body&&
+		header_equals(&response_a,"Connection","keep-alive"),
+		"second request reuses the connection");
+	close(fd);
+	int script_result=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /custom-js HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a);
+	bool script_ok=script_result==0&&response_a.status==200&&response_a.chunked&&
+		response_a.body&&!strcmp((char*)response_a.body,"js:/custom-js")&&
+		header_equals(&response_a,"Cache-Control","no-store");
+	if(!script_ok)dump_response("javascript", &response_a);
+	check(script_ok,"JavaScript route returns a chunked response");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==401&&
+		response_header(&response_a,"WWW-Authenticate"),"basic auth rejects missing credentials");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Content-Length: 5\r\nConnection: close\r\n\r\nhello",false,&response_a)==0&&
+		response_a.status==200&&response_a.body&&!memcmp(response_a.body,"hello",5),
+		"Lua route receives the authenticated request body");
+	script_result=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /token HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer sekret\r\n"
+		"Connection: close\r\n\r\n",false,&response_a);
+	bool python_ok=script_result==0&&response_a.status==200&&
+		response_a.body&&!strcmp((char*)response_a.body,"py-engine");
+	if(!python_ok)dump_response("python", &response_a);
+	check(python_ok,"Python route accepts a bearer token");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /custom-js HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n"
+		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==405&&
+		header_equals(&response_a,"Allow","GET"),"undeclared method returns 405");
+}
+
+static void test_pipelining(void){
+	static const char requests[]=
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n\r\n"
+		"GET /static/index.html HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	check(fd>=0,"open connection for pipelined requests");
+	if(fd<0)return;
+	exchange_reader=(test_reader){.fd=fd};
+	bool sent=send_all(fd,requests,sizeof(requests)-1);
+	bool first=sent&&read_response(&exchange_reader,false,&response_a)==0&&
+		response_a.status==200&&response_a.length==12;
+	bool second=first&&read_response(&exchange_reader,false,&response_b)==0&&
+		response_b.status==200&&response_b.body&&strstr((char*)response_b.body,"index");
+	check(second,"two pipelined requests are served in order");
+	close(fd);
+}
+
+static void test_bad_requests(void){
+	char request[2048],*at=request;
+	snprintf(request,sizeof(request),
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nX-Large: %*s\r\n"
+		"Connection: close\r\n\r\n",1500,"x");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/sample.txt HTTP/1.1\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==400,"missing Host is rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/../secret HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==400,"path traversal is rejected");
+	bool oversized=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,request,false,
+		&response_a)==0&&response_a.status==431;
+	if(!oversized)dump_response("oversized headers", &response_a);
+	check(oversized,"oversized headers return 431");
+	at+=snprintf(at,sizeof(request)-(size_t)(at-request),"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n");
+	for(unsigned i=0;i<14;i++)at+=snprintf(at,sizeof(request)-(size_t)(at-request),"X-Count-%u: x\r\n",i);
+	at+=snprintf(at,sizeof(request)-(size_t)(at-request),"Connection: close\r\n\r\n");
+	bool count_ok=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,request,false,
+		&response_a)==0&&response_a.status==200;
+	if(!count_ok)dump_response("header count", &response_a);
+	check(count_ok,"configured header count is accepted");
+	at=request;
+	at+=snprintf(at,sizeof(request)-(size_t)(at-request),"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n");
+	for(unsigned i=0;i<15;i++)at+=snprintf(at,sizeof(request)-(size_t)(at-request),"X-Count-%u: x\r\n",i);
+	at+=snprintf(at,sizeof(request)-(size_t)(at-request),"Connection: close\r\n\r\n");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,request,false,
+		&response_a)==0&&response_a.status==431,"header count limit is enforced");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nContent-Length: 2048\r\n"
+		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==413,
+		"oversized body returns 413");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n"
+		"Connection: close\r\n\r\nzz\r\n",false,&response_a)==0&&response_a.status==400,
+		"malformed chunk size returns 400");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /static/sample.txt HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n"
+		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==405&&
+		header_equals(&response_a,"X-Httpd-Test","route")&&
+		header_equals(&response_a,"Access-Control-Allow-Origin","*"),
+		"configured headers and CORS apply to errors");
+}
+
+static void test_limits_and_permissions(void){
+	uint64_t start=now_ms();
+	int result=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /slow HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a);
+	bool slow_ok=result==0&&response_a.status==504&&now_ms()-start<2000;
+	if(!slow_ok)dump_response("slow", &response_a);
+	check(slow_ok,"script wall-clock timeout returns 504");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /memory HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status!=200,
+		"script memory limit stops an oversized allocation");
+	result=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /deny HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a);
+	bool deny_ok=result==0&&response_a.status==403&&response_a.body&&
+		!strcmp((char*)response_a.body,"denied");
+	if(!deny_ok)dump_response("deny", &response_a);
+	check(deny_ok,"undeclared confd permission is denied to the script");
+	result=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /allow HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a);
+	bool allow_ok=result==0&&response_a.status==200&&response_a.body&&
+		!strcmp((char*)response_a.body,"allowed-value");
+	if(!allow_ok)dump_response("allow", &response_a);
+	check(allow_ok,"declared confd permission is available to the script");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /large HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==500,
+		"response size limit is enforced");
+	if(!access("/usr/lib/script/libtcc1.a",R_OK)){
+		check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+			"GET /c HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+			&response_a)==0&&response_a.status==200&&response_a.body&&
+			!strcmp((char*)response_a.body,"c-engine"),"trusted C route runs");
+		check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+			"GET /c-denied HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+			&response_a)==0&&response_a.status==403,"untrusted C route is refused");
+	}else{
+		skip("trusted C route needs the TinyCC runtime");
+		skip("untrusted C route needs the TinyCC runtime");
+	}
+}
+
+static bool child_request(const char*request){
+	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+	if(fd<0)return false;
+	bool ok=exchange(fd,request,false,&response_a)==0&&response_a.status==200;
+	close(fd);
+	return ok;
+}
+
+static void test_concurrency(void){
+	enum{CLIENTS=8};
+	pid_t children[CLIENTS];
+	for(int i=0;i<CLIENTS;i++)children[i]=-1;
+	for(int i=0;i<CLIENTS;i++){
+		children[i]=fork();
+		if(!children[i]){
+			errno=0;
+			bool ok=child_request(
+				"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
+			if(!ok){printf("httpd selftest: client %d: status %d errno %d\n",
+				i,response_a.status,errno);fflush(stdout);}
+			_exit(ok?0:1);
+		}
+	}
+	bool ok=true;
+	for(int i=0;i<CLIENTS;i++){
+		int status=0;
+		if(children[i]<=0||waitpid(children[i],&status,0)!=children[i]||
+			!WIFEXITED(status)||WEXITSTATUS(status))ok=false;
+	}
+	check(ok,"concurrent clients complete without interference");
+}
+
+static void test_log_and_reload(int bus){
+	aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};
+	uint64_t lost=0;
+	(void)aux_log_read(bus,&query,count_httpd_log,NULL,&lost);
+	check(log_records>0,"access records reach logd");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /live HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==404,"new route is absent before reload");
+	check(config_with_extra(bus,true),"publish reloaded confd configuration");
+	bool live=false;
+	for(unsigned i=0;i<50&&!live;i++){
+		live=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+			"GET /live HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+			&response_a)==0&&response_a.status==200;
+		if(!live)usleep(100000);
+	}
+	check(live,"confd change enables the new route without restart");
+	check(conf_delete(bus,HTTPD_CONFIG_PATH)==0,"remove httpd configuration");
+	check(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,false,5000),
+		"empty configuration closes every listener");
+	check(config_with_extra(bus,true),"restore httpd configuration");
+	check(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,5000),
+		"restored configuration opens listeners again");
+}
+
+static bool run_capture(char*const argv[],const char*path,const char*expected){
+	pid_t child=spawn_program(argv);
+	int status=0;
+	if(child<=0||waitpid(child,&status,0)!=child||!WIFEXITED(status)||WEXITSTATUS(status))return false;
+	char text[1024];
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	ssize_t got=fd>=0?read(fd,text,sizeof(text)-1):-1;
+	if(fd>=0)close(fd);
+	if(got<0)return false;
+	text[got]=0;
+	return strstr(text,expected)!=NULL;
+}
+
+static void test_client_tools(void){
+	char*const wget[]={"/bin/wget","-q","-O","/tmp/httpd-wget.out",
+		"http://" HTTPD_TEST_IPV4 ":" HTTPD_TEST_PORT "/static/sample.txt",NULL};
+	check(run_capture(wget,"/tmp/httpd-wget.out","Static file"),
+		"guest wget retrieves a static file");
+	if(!access("/usr/bin/busybox",X_OK)){
+		char*const busybox[]={"/usr/bin/busybox","wget","-q","-O","/tmp/httpd-busybox.out",
+			"http://" HTTPD_TEST_IPV4 ":" HTTPD_TEST_PORT "/static/sample.txt",NULL};
+		bool ok=run_capture(busybox,"/tmp/httpd-busybox.out","Static file");
+		if(!ok){
+			char text[512];
+			int fd=open("/tmp/httpd-busybox.out",O_RDONLY|O_CLOEXEC);
+			ssize_t got=fd>=0?read(fd,text,sizeof(text)-1):-1;
+			if(fd>=0)close(fd);
+			if(got<0)got=0;
+			text[got]=0;
+			printf("httpd selftest: busybox wget output: %s\n",text);
+		}
+		check(ok,"busybox wget retrieves a static file");
+	}
+	if(!access("/usr/bin/curl",X_OK)){
+		char*const curl[]={"/usr/bin/curl","-fsS","-o","/tmp/httpd-curl.out",
+			"http://" HTTPD_TEST_IPV4 ":" HTTPD_TEST_PORT "/static/sample.txt",NULL};
+		check(run_capture(curl,"/tmp/httpd-curl.out","Static file"),
+			"curl retrieves a static file");
+	}
+}
+
+int main(void){
+	int bus=ipcbus_create(),status=0;
+	pid_t confd=-1,logd=-1,httpd=-1;
+	if(bus<0){printf("httpd selftest: cannot create bus: %s\n",strerror(errno));return 1;}
+	check(fixture_files(),"write static and script fixtures");
+	confd=start_confd(bus);
+	check(confd>0&&confd_up,"confd starts for configuration tests");
+	logd=start_logd(bus);
+	check(logd>0&&logd_up,"logd starts for access log tests");
+	if(confd_up&&logd_up){
+		ipcbus_value*example=NULL;
+		check(conf_load(bus,"/kifs/etc/confd/httpd.yaml","yaml",false)==0&&
+			conf_get(bus,HTTPD_CONFIG_PATH "/listen",&example)==0,"shipped confd example parses");
+		ipcbus_value_free(example);
+		check(conf_delete(bus,HTTPD_CONFIG_PATH)==0,"clear the shipped example");
+		check(conf_set(bus,"/network/secret",ipcbus_value_string("allowed-value"))==0,
+			"publish a value behind a declared script permission");
+		bool configured=config_with_extra(bus,false);
+		int config_error=errno;
+		check(configured,"publish initial httpd configuration");
+		if(!configured)printf("httpd selftest: configuration error: %s\n",strerror(config_error));
+		char*const help[]={"/bin/httpd","--help",NULL};
+		check(run_quiet(help),"httpd applet executes");
+		char*const argv[]={"/bin/httpd",NULL};
+		httpd=spawn_program(argv);
+		usleep(500000);
+		if(httpd>0){
+			int status=0;
+			if(waitpid(httpd,&status,WNOHANG)==httpd){
+				printf("httpd selftest: httpd exited: %s %d\n",
+					WIFEXITED(status)?"status":"signal",
+					WIFEXITED(status)?WEXITSTATUS(status):WTERMSIG(status));
+				httpd=-1;
+			}
+		}
+		bool listening=httpd>0&&wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,10000);
+		check(listening,"httpd listens after loading confd configuration");
+		if(!listening){
+			aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};
+			uint64_t lost=0;
+			(void)aux_log_read(bus,&query,print_httpd_log,NULL,&lost);
+		}
+		if(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,1000)){
+			test_static_and_range();
+			test_keepalive_and_scripts();
+			test_pipelining();
+			test_bad_requests();
+			test_limits_and_permissions();
+			test_concurrency();
+			test_log_and_reload(bus);
+			test_client_tools();
+		}
+	}
+	if(httpd>0)stop_program(httpd);
+	status=failed?1:0;
+	if(failed&&bus>=0){
+		aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};
+		uint64_t lost=0;
+		(void)aux_log_read(bus,&query,print_httpd_log,NULL,&lost);
+	}
+	if(logd>0)stop_program(logd);
+	if(confd>0)stop_program(confd);
+	ipcbus_destroy(bus);
+	printf("httpd selftest: %u passed, %u failed, %u skipped\n",passed,failed,skipped);
+	return status;
+}

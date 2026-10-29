@@ -531,6 +531,14 @@ $(O)/user/ktests/confd-selftest.o:  $(O)/user/ktests/obj/user/confd/tests/selfte
 ktests-aggregates += $(O)/user/ktests/confd-selftest.o
 ktests-libs += $(O)/user/libcjson.so $(O)/user/libyaml.so $(O)/user/libconf.so
 
+$(O)/user/ktests/httpd-selftest.o: $(O)/user/ktests/obj/user/nettools/tests/httpd.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(OBJCOPY) --redefine-sym main=httpd_selftest_main --keep-global-symbol=httpd_selftest_main $@
+ktests-aggregates += $(O)/user/ktests/httpd-selftest.o
+ktests-libs += $(O)/user/libconf.so
+
 $(O)/user/ktests/text-editor-selftest.o:  $(O)/user/ktests/obj/user/text-editor/tests/main.c.o $(O)/user/ktests/obj/user/text-editor/tests/mock.c.o $(O)/user/ktests/obj/user/text-editor/tests/model-selftest.c.o $(O)/user/ktests/obj/user/text-editor/tests/document-selftest.c.o $(O)/user/ktests/obj/user/text-editor/tests/prompt-selftest.c.o $(O)/user/ktests/obj/user/text-editor/tests/window-selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/text-editor/model.c.o $(O)/user/ktests/obj/user/text-editor/history.c.o $(O)/user/ktests/obj/user/text-editor/document.c.o $(O)/user/ktests/obj/user/text-editor/prompt.c.o $(O)/user/ktests/obj/user/text-editor/search.c.o $(O)/user/ktests/obj/user/text-editor/application.c.o $(O)/user/ktests/obj/user/text-editor/labels.c.o $(O)/user/ktests/obj/user/text-editor/posix-backend.c.o $(O)/user/ktests/obj/user/text-editor/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

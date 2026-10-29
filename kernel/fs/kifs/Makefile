@@ -6,9 +6,9 @@ kifs-programs := esysmgr busmgr confd logd pkgd bootd ktools nettools desktopd \
 ifeq ($(ARCH),arm64)
 	kifs-programs += virt-vmm
 endif
-kifs-libraries := libc libconf libcompress libimage liblvgl libgui libmxml libtsm libyaml libcjson \
+kifs-libraries := libc libconf libcompress libimage liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libhivex libbcdedit libscript libguiscript
-kifs-units := confd sshd logd syslog getty bootmgrd portald bluetoothd desktop-session netd app-registry
+kifs-units := confd sshd logd syslog getty bootmgrd portald bluetoothd desktop-session netd app-registry httpd
 kifs-options-stamp := $(O)/.kifs-options
 $(kifs-options-stamp): .FORCE
 	@mkdir -p $(@D)
@@ -35,7 +35,8 @@ $(O)/kernel/fs/kifs/builtin.S.o: \
 	$(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-units))) \
 	$(TOPDIR)/libs/mbedtls/cacert.pem \
 	$(TOPDIR)/user/confd/defaults/desktop.conf \
-	$(TOPDIR)/user/confd/defaults/network.conf $(TOPDIR)/user/sshd/sshd.conf
+	$(TOPDIR)/user/confd/defaults/network.conf \
+	$(TOPDIR)/user/confd/defaults/httpd.yaml $(TOPDIR)/user/sshd/sshd.conf
 target-flags-kernel-fs-kifs += -DOUTDIR=$(O) -DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs.c.o

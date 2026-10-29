@@ -1,6 +1,9 @@
 target-user-nettools += $(O)/user/nettools/main.c.o
 target-user-nettools += $(O)/user/nettools/applets.c.o
 target-user-nettools += $(O)/user/nettools/common.c.o
+target-user-nettools += $(O)/user/nettools/httpd.c.o
+target-user-nettools += $(O)/user/nettools/httpd-script.c.o
+target-user-nettools += $(O)/user/app-launcher/mime.c.o
 target-user-nettools += $(O)/user/nettools/ip.c.o
 target-user-nettools += $(O)/user/nettools/ifconfig.c.o
 target-user-nettools += $(O)/user/nettools/ping.c.o
@@ -58,6 +61,10 @@ target-flags-user-nettools += $(mbedtls-user-flags) \
 	-I$(TOPDIR)/libs/cjson/upstream \
 	-I$(TOPDIR)/libs/monocypher/upstream/src \
 	-I$(TOPDIR)/libs/monocypher/upstream/src/optional
+ifneq ($(tcc-target),)
+target-flags-user-nettools-httpd-script.c.o += -DSCRIPT_NATIVE
+endif
+target-user-nettools += $(O)/user/libscript.so $(O)/user/libconf.so $(O)/user/libmxml.so
 $(O)/user/nettools.elf: $(target-user-nettools) $(O)/user/libconf.so \
 	$(O)/user/libcjson.so \
 	$(O)/libs/mbedtls/builtin.a $(O)/libs/monocypher/builtin.a

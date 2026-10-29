@@ -50,6 +50,7 @@ int gui_terminal_protocol_selftest_main(int argc,char**argv);
 int gui_window_client_selftest_main(int argc,char**argv);
 int gui_xml_selftest_main(int argc,char**argv);
 int hive_parsing_main(int argc,char**argv);
+int httpd_selftest_main(int argc,char**argv);
 int image_viewer_selftest_main(int argc,char**argv);
 int imaged_selftest_main(int argc,char**argv);
 int ipcbus_bench_main(int argc,char**argv);
@@ -136,6 +137,7 @@ static const multicall_applet applets[]={
 	{"gui-window-client-selftest",gui_window_client_selftest_main},
 	{"gui-xml-selftest",gui_xml_selftest_main},
 	{"hive-parsing",hive_parsing_main},
+	{"httpd-selftest",httpd_selftest_main},
 	{"image-viewer-selftest",image_viewer_selftest_main},
 	{"imaged-selftest",imaged_selftest_main},
 	{"ipcbus-bench",ipcbus_bench_main},

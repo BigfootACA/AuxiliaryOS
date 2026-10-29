@@ -828,6 +828,10 @@ case ",${RUN_TEST_GROUPS:-all}," in
 esac
 
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
+run_case "httpd" 2 yes "loglevel=6 rdinit=/bin/httpd-selftest poweroff_after_test"
+expect_in "httpd" "$LOGDIR/httpd.log" \
+	'httpd selftest: [1-9][0-9]* passed, 0 failed' \
+	"HTTP/1.1 static, script, limit, auth, IPv6 and live reload checks pass"
 run_case "sh" 1 yes "loglevel=6 rdinit=/bin/sh-selftest poweroff_after_test"
 run_case "script" 2 yes "loglevel=6 driver_selftest=execmem rdinit=/bin/script-selftest poweroff_after_test"
 run_case "dlopen" 2 yes "loglevel=6 rdinit=/bin/dlopen-selftest poweroff_after_test"

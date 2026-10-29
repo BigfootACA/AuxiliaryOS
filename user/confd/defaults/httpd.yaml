@@ -1,0 +1,51 @@
+network:
+  httpd:
+    listen:
+      - "0.0.0.0:8080"
+      - "[::]:8080"
+    mime: /usr/share/mime/packages/auxiliaryos.xml
+    max_connections: 16
+    request_timeout_ms: 10000
+    keepalive_timeout_ms: 5000
+    routes:
+      - path: /docs
+        prefix: true
+        handler: static
+        root: /usr/share/httpd/www
+        index: index.html
+        methods: [GET, HEAD]
+      - path: /api/hello
+        handler: script
+        engine: js
+        file: /usr/share/httpd/api/hello.js
+        methods: [GET]
+        timeout_ms: 1000
+        memory_bytes: 67108864
+        max_response: 1048576
+        chunked: true
+        cors: "*"
+        headers:
+          Cache-Control: no-store
+      - path: /api/echo
+        handler: script
+        engine: lua
+        file: /usr/share/httpd/api/echo.lua
+        methods: [POST]
+        timeout_ms: 1000
+        memory_bytes: 67108864
+        auth:
+          type: basic
+          user: guest
+          password: guest
+      - path: /api/status
+        handler: script
+        engine: py
+        file: /usr/share/httpd/api/status.py
+        methods: [GET]
+        timeout_ms: 1000
+        memory_bytes: 67108864
+        permissions:
+          - /system/config
+        auth:
+          type: token
+          token: replace-this-example-token

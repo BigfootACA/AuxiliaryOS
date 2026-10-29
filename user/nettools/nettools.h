@@ -94,5 +94,6 @@ int dhcpd_main(int argc,char **argv);
 int netctl_main(int argc,char **argv);
 int wifi_test_main(int argc,char **argv);
 int tcp_mass_stress_main(int argc,char **argv);
+int httpd_main(int argc,char **argv);
 
 #endif

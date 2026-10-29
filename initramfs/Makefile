@@ -2,6 +2,8 @@
 INITRAMFS_DIR := $(O)/initramfs.dir
 TEST_INITRAMFS_DIR := $(O)/test-initramfs.dir
 ADB_KEYS ?=
+TEST_BUSYBOX ?=
+TEST_CURL ?=
 initramfs-options-stamp := $(O)/.initramfs-options
 initramfs-options-value := ADB_KEYS=$(ADB_KEYS)
 initramfs-icons := $(filter-out $(TOPDIR)/data/icons/lvgl-benchmark.svg,\
@@ -10,6 +12,8 @@ initramfs-locales := $(filter-out %/touch-test.mo %/screen-test.mo %/lvgl-benchm
 	$(user-mo-files))
 test-locales := $(filter-out $(initramfs-locales),$(user-mo-files))
 initramfs-deps := $(initramfs-icons) \
+	$(wildcard $(TOPDIR)/data/httpd/api/*) \
+	$(wildcard $(TOPDIR)/data/httpd/www/*) \
 	$(wildcard $(TOPDIR)/data/mime/packages/*.xml) \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
 		$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/%,\
@@ -38,7 +42,7 @@ test-applets := app-launcher-selftest assistive-selftest \
 	gui-gfx2d-bench gui-gfx2d-selftest gui-i18n-selftest \
 	gui-image-animation-selftest gui-lvgl-selftest gui-shell-prefs-selftest \
 	gui-simd-selftest gui-terminal-protocol-selftest \
-	gui-window-client-selftest gui-xml-selftest hive-parsing \
+	gui-window-client-selftest gui-xml-selftest hive-parsing httpd-selftest \
 	image-viewer-selftest imaged-selftest ipcbus-bench \
 	ipcbus-stress kexec-test ktest kvm-linux-test kvm-test \
 	libc-string-selftest libc-tz-selftest log-viewer-selftest \
@@ -96,6 +100,12 @@ dlopen-support-plugins += libdlopen-order-root.so libdlopen-shared-dep.so
 dlopen-support-plugins += libdlopen-shared-a.so libdlopen-shared-b.so
 test-initramfs-deps += $(addprefix $(O)/user/,$(dlopen-plugins)) \
 	$(addprefix $(O)/user/,$(dlopen-support-plugins))
+ifneq ($(strip $(TEST_BUSYBOX)),)
+test-initramfs-deps += $(TEST_BUSYBOX)
+endif
+ifneq ($(strip $(TEST_CURL)),)
+test-initramfs-deps += $(TEST_CURL)
+endif
 
 $(initramfs-options-stamp): .FORCE
 	@mkdir -p $(@D)
@@ -113,12 +123,15 @@ endif
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps $(INITRAMFS_DIR)/usr/share/locale
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/mime/packages
+	@mkdir -p $(INITRAMFS_DIR)/usr/share/httpd/api $(INITRAMFS_DIR)/usr/share/httpd/www
 ifneq ($(strip $(ADB_KEYS)),)
 	@mkdir -m 0700 -p "$(INITRAMFS_DIR)/etc/adb"
 	@install -m 0600 "$(ADB_KEYS)" "$(INITRAMFS_DIR)/etc/adb/adb_keys"
 endif
 	@cp $(initramfs-icons) $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos/
 	@cp $(wildcard $(TOPDIR)/data/mime/packages/*.xml) $(INITRAMFS_DIR)/usr/share/mime/packages/
+	@cp $(wildcard $(TOPDIR)/data/httpd/api/*) $(INITRAMFS_DIR)/usr/share/httpd/api/
+	@cp $(wildcard $(TOPDIR)/data/httpd/www/*) $(INITRAMFS_DIR)/usr/share/httpd/www/
 ifneq ($(tcc-target),)
 	@mkdir -p $(INITRAMFS_DIR)/usr/lib/script/include/sys
 	@cp $(filter-out %/sys/types.h,$(script-sdk-headers)) $(INITRAMFS_DIR)/usr/lib/script/include/
@@ -176,6 +189,14 @@ endif
 	@cp $(addprefix $(O)/user/,$(dlopen-support-plugins)) \
 		$(TEST_INITRAMFS_DIR)/usr/lib/dlopen/
 	@cp $(O)/user/libdlopen-user.so $(TEST_INITRAMFS_DIR)/.local/lib/
+ifneq ($(strip $(TEST_BUSYBOX)),)
+	@cp $(TEST_BUSYBOX) $(TEST_INITRAMFS_DIR)/usr/bin/busybox
+	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/busybox
+endif
+ifneq ($(strip $(TEST_CURL)),)
+	@cp $(TEST_CURL) $(TEST_INITRAMFS_DIR)/usr/bin/curl
+	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/curl
+endif
 	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/share/script-tests
 	@cp $(script-test-sources) $(TEST_INITRAMFS_DIR)/usr/share/script-tests/
 	@cp $(filter $(TOPDIR)/data/icons/%,$(test-initramfs-deps)) \

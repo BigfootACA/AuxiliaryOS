@@ -274,6 +274,10 @@ static int lua_init(script*s){
 		{"utf8",luaopen_utf8},{"coroutine",luaopen_coroutine},
 	};
 	for(size_t i=0;i<sizeof(libs)/sizeof(*libs);i++){ luaL_requiref(l,libs[i].name,libs[i].open,1);lua_pop(l,1); }
+	if(s->restricted){
+		lua_pushnil(l);lua_setglobal(l,"dofile");
+		lua_pushnil(l);lua_setglobal(l,"loadfile");
+	}
 	luaL_newmetatable(l,"script.resource");
 	lua_pushcfunction(l,lua_resource_gc);lua_setfield(l,-2,"__gc");lua_pop(l,1);
 	luaL_newmetatable(l,"script.buffer");

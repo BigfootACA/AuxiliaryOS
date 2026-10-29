@@ -8,6 +8,7 @@ NETTOOLS_APPLET(bluetoothctl,bluetoothctl_main);
 NETTOOLS_APPLET(dhcpd,dhcpd_main);
 NETTOOLS_APPLET(ftpget,ftpget_main);
 NETTOOLS_APPLET(ftpput,ftpput_main);
+NETTOOLS_APPLET(httpd,httpd_main);
 NETTOOLS_APPLET(ifconfig,ifconfig_main);
 NETTOOLS_APPLET(iperf3,iperf3_main);
 NETTOOLS_APPLET(ip,ip_main);

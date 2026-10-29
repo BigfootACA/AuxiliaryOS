@@ -1,0 +1,1758 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"httpd.h"
+#include<conf.h>
+#include<netdb.h>
+#include<sys/ioctl.h>
+
+enum{
+	CONN_HEADER,
+	CONN_BODY_FIXED,
+	CONN_BODY_CHUNK_SIZE,
+	CONN_BODY_CHUNK_DATA,
+	CONN_BODY_CHUNK_END,
+	CONN_BODY_TRAILERS,
+	CONN_DISPATCH,
+	CONN_WRITE,
+	CONN_CLOSE,
+};
+
+typedef struct httpd_response{
+	int status;
+	char reason[64];
+	httpd_header headers[HTTPD_MAX_HEADERS];
+	size_t header_count;
+	const unsigned char*body;
+	size_t body_length;
+	int body_fd;
+	off_t body_offset;
+	bool chunked,head,close,body_owned;
+}httpd_response;
+
+typedef ssize_t(*httpd_read_fn)(httpd_connection*,void*,size_t);
+typedef ssize_t(*httpd_write_fn)(httpd_connection*,const void*,size_t);
+
+struct httpd_connection{
+	int fd;
+	httpd_read_fn transport_read;
+	httpd_write_fn transport_write;
+	void*transport_state;
+	httpd_config*config;
+	const httpd_route*active_route;
+	char remote[64];
+	unsigned char*input;
+	size_t input_offset,input_length,input_capacity;
+	unsigned char read_buffer[8192];
+	httpd_request request;
+	httpd_response response;
+	int state;
+	size_t body_expected,body_used,chunk_left,chunk_total;
+	uint64_t deadline;
+	unsigned char*output;
+	size_t output_offset,output_length,output_capacity;
+	size_t body_sent;
+	bool eof,chunked_input;
+};
+
+struct httpd_server{
+	int bus,subscription,listeners[HTTPD_MAX_LISTENERS];
+	size_t listener_count;
+	httpd_config*config;
+	bool dirty,running;
+};
+
+static volatile sig_atomic_t httpd_stop;
+
+static void stop_signal(int signal){
+	(void)signal;
+	httpd_stop=1;
+}
+
+static uint64_t monotonic_ms(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+}
+
+static bool text_value(const ipcbus_value*value,const char**text,size_t*length){
+	size_t size;
+	const char*string;
+	if(!value||!(string=ipcbus_value_as_string(value,&size)))return false;
+	if(memchr(string,0,size))return false;
+	if(text)*text=string;
+	if(length)*length=size;
+	return true;
+}
+
+static const char*map_string(const ipcbus_value*map,const char*key){
+	const char*text=NULL;
+	if(!text_value(ipcbus_value_get(map,key),&text,NULL))return NULL;
+	return text;
+}
+
+static const ipcbus_value*map_value(const ipcbus_value*map,const char*key){
+	return ipcbus_value_get(map,key);
+}
+
+static bool map_bool(const ipcbus_value*map,const char*key,bool fallback){
+	bool value;
+	const ipcbus_value*item=map_value(map,key);
+	return item&&ipcbus_value_as_bool(item,&value)?value:fallback;
+}
+
+static uint64_t map_uint(const ipcbus_value*map,const char*key,uint64_t fallback){
+	int64_t value;
+	const ipcbus_value*item=map_value(map,key);
+	if(!item||!ipcbus_value_as_int(item,&value)||value<0)return fallback;
+	return (uint64_t)value;
+}
+
+static bool copy_string(char*out,size_t size,const char*value){
+	size_t length;
+	if(!out||!size||!value)return false;
+	length=strlen(value);
+	if(length>=size){errno=ENAMETOOLONG;return false;}
+	memcpy(out,value,length+1);
+	return true;
+}
+
+static bool path_valid(const char*path){
+	if(!path||path[0]!='/'||strlen(path)>=HTTPD_MAX_PATH)return false;
+	if(strstr(path,"/../")||strstr(path,"/./")||!strcmp(path,"/..")||
+		!strcmp(path,"/."))return false;
+	return true;
+}
+
+static bool header_valid(const char*name,const char*value){
+	if(!name||!*name||strlen(name)>=HTTPD_MAX_TOKEN)return false;
+	for(const unsigned char*p=(const unsigned char*)name;*p;p++)
+		if(!isalnum(*p)&&!strchr("!#$%&'*+-.^_`|~",*p))return false;
+	if(!value||strlen(value)>=HTTPD_MAX_PATH)return false;
+	for(const unsigned char*p=(const unsigned char*)value;*p;p++)
+		if(*p=='\r'||*p=='\n'||*p==0)return false;
+	return true;
+}
+
+static int add_header(httpd_header*headers,size_t*count,size_t capacity,
+	const char*name,const char*value){
+	httpd_header*header;
+	if(*count>=capacity||!header_valid(name,value)){errno=EINVAL;return -1;}
+	header=&headers[(*count)++];
+	copy_string(header->name,sizeof(header->name),name);
+	copy_string(header->value,sizeof(header->value),value);
+	return 0;
+}
+
+static int parse_headers(const ipcbus_value*map,httpd_header*headers,size_t*count){
+	if(!map)return 0;
+	if(ipcbus_value_type(map)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
+	for(size_t i=0;i<ipcbus_value_count(map);i++){
+		const char*name=ipcbus_value_key_at(map,i),*value=NULL;
+		if(!text_value(ipcbus_value_get(map,name),&value,NULL)||*count>=HTTPD_MAX_HEADERS||
+			add_header(headers,count,HTTPD_MAX_HEADERS,name,value)<0)return -1;
+	}
+	return 0;
+}
+
+static int parse_auth(const ipcbus_value*value,const httpd_auth*base,httpd_auth*out){
+	httpd_auth auth=base?*base:(httpd_auth){0};
+	if(!value||ipcbus_value_type(value)==IPCBUS_TYPE_NULL){
+		*out=(httpd_auth){0};
+		return 0;
+	}
+	if(ipcbus_value_type(value)==IPCBUS_TYPE_BOOL){
+		bool enabled;
+		if(!ipcbus_value_as_bool(value,&enabled)){errno=EINVAL;return -1;}
+		if(!enabled)auth=(httpd_auth){0};
+		else if(!auth.type[0]){errno=EINVAL;return -1;}
+		auth.enabled=enabled;
+		*out=auth;
+		return 0;
+	}
+	if(ipcbus_value_type(value)==IPCBUS_TYPE_STRING){
+		const char*type=NULL;
+		if(!text_value(value,&type,NULL)||strlen(type)>=sizeof(auth.type)){errno=EINVAL;return -1;}
+		copy_string(auth.type,sizeof(auth.type),type);
+		auth.enabled=true;
+		*out=auth;
+		return 0;
+	}
+	if(ipcbus_value_type(value)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
+	const char*string;
+	if((string=map_string(value,"type"))){
+		if(strlen(string)>=sizeof(auth.type)){errno=EINVAL;return -1;}
+		copy_string(auth.type,sizeof(auth.type),string);
+	}
+	if((string=map_string(value,"user")))copy_string(auth.user,sizeof(auth.user),string);
+	if((string=map_string(value,"password")))copy_string(auth.password,sizeof(auth.password),string);
+	if((string=map_string(value,"token")))copy_string(auth.token,sizeof(auth.token),string);
+	if((string=map_string(value,"secret")))copy_string(auth.secret,sizeof(auth.secret),string);
+	auth.enabled=map_bool(value,"enabled",true);
+	if(auth.enabled&&strcmp(auth.type,"basic")&&strcmp(auth.type,"token")){errno=EINVAL;return -1;}
+	if(auth.enabled&&auth.secret[0]&&auth.secret[0]!='/'){errno=EINVAL;return -1;}
+	*out=auth;
+	return 0;
+}
+
+static int parse_methods(const ipcbus_value*value,httpd_route*route){
+	if(!value||ipcbus_value_type(value)!=IPCBUS_TYPE_ARRAY||!ipcbus_value_count(value)){
+		errno=EINVAL;return -1;
+	}
+	for(size_t i=0;i<ipcbus_value_count(value);i++){
+		const char*method=NULL;
+		if(!text_value(ipcbus_value_at(value,i),&method,NULL)||strlen(method)>=16||
+			route->method_count>=HTTPD_MAX_METHODS){errno=EINVAL;return -1;}
+		for(const unsigned char*p=(const unsigned char*)method;*p;p++)
+			if(!isalnum(*p)&&!strchr("!#$%&'*+-.^_`|~",*p)){errno=EINVAL;return -1;}
+		copy_string(route->methods[route->method_count++],16,method);
+	}
+	return 0;
+}
+
+static int parse_permissions(const ipcbus_value*value,httpd_route*route){
+	if(!value)return 0;
+	if(ipcbus_value_type(value)!=IPCBUS_TYPE_ARRAY||
+		ipcbus_value_count(value)>HTTPD_MAX_PERMISSIONS){
+		errno=EINVAL;return -1;
+	}
+	for(size_t i=0;i<ipcbus_value_count(value);i++){
+		const char*path=NULL;
+		if(!text_value(ipcbus_value_at(value,i),&path,NULL)||!path_valid(path)||
+			strlen(path)>=HTTPD_MAX_PATH){
+			errno=EINVAL;return -1;
+		}
+		copy_string(route->permissions[route->permission_count++],HTTPD_MAX_PATH,path);
+	}
+	return 0;
+}
+
+static int parse_route(const ipcbus_value*value,const char*default_path,
+	const httpd_auth*global_auth,bool default_prefix,httpd_route*route){
+	const char*string;
+	const ipcbus_value*handler;
+	memset(route,0,sizeof(*route));
+	route->timeout_ms=HTTPD_DEFAULT_SCRIPT_TIMEOUT;
+	route->memory_bytes=HTTPD_DEFAULT_SCRIPT_MEMORY;
+	route->max_response=HTTPD_DEFAULT_RESPONSE;
+	if(ipcbus_value_type(value)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
+	string=map_string(value,"path");
+	if(!string)string=default_path;
+	if(!path_valid(string)){errno=EINVAL;return -1;}
+	copy_string(route->path,sizeof(route->path),string);
+	route->prefix=map_bool(value,"prefix",default_prefix);
+	handler=map_value(value,"handler");
+	if(handler){
+		if(!text_value(handler,&string,NULL)){errno=EINVAL;return -1;}
+		if(!strcmp(string,"static"))route->is_static=true;
+		else if(!strcmp(string,"script"))route->is_static=false;
+		else{errno=EINVAL;return -1;}
+	}else route->is_static=map_value(value,"root")!=NULL;
+	if(route->is_static){
+		string=map_string(value,"root");
+		if(!string||string[0]!='/'){errno=EINVAL;return -1;}
+		copy_string(route->root,sizeof(route->root),string);
+		string=map_string(value,"index");
+		if(string&&string[0])copy_string(route->index,sizeof(route->index),string);
+	}else{
+		string=map_string(value,"file");
+		if(!string||string[0]!='/'){errno=EINVAL;return -1;}
+		copy_string(route->file,sizeof(route->file),string);
+		string=map_string(value,"engine");
+		if(string){
+			if(strlen(string)>=sizeof(route->engine)){errno=EINVAL;return -1;}
+			copy_string(route->engine,sizeof(route->engine),string);
+		}else{
+			string=strrchr(route->file,'.');
+			if(!string||strlen(string+1)>=sizeof(route->engine)){errno=EINVAL;return -1;}
+			copy_string(route->engine,sizeof(route->engine),string+1);
+		}
+		route->timeout_ms=map_uint(value,"timeout_ms",route->timeout_ms);
+		route->memory_bytes=map_uint(value,"memory_bytes",route->memory_bytes);
+		route->max_response=map_uint(value,"max_response",route->max_response);
+		route->trusted=map_bool(value,"trusted",false);
+		if(parse_permissions(map_value(value,"permissions"),route)<0)return -1;
+	}
+	if(!route->timeout_ms|| !route->memory_bytes||!route->max_response){errno=EINVAL;return -1;}
+	if(parse_methods(map_value(value,"methods"),route)<0)return -1;
+	if(parse_headers(map_value(value,"headers"),route->headers,&route->header_count)<0)return -1;
+	string=map_string(value,"cors");
+	if(string)copy_string(route->cors,sizeof(route->cors),string);
+	route->chunked=map_bool(value,"chunked",false);
+	if(parse_auth(map_value(value,"auth"),global_auth,&route->auth)<0)return -1;
+	uint64_t uid=map_uint(value,"uid",UINT64_MAX),gid=map_uint(value,"gid",UINT64_MAX);
+	if(uid!=UINT64_MAX){
+		if(uid>UINT32_MAX){errno=EINVAL;return -1;}
+		route->uid=(uid_t)uid;route->set_uid=true;
+	}
+	if(gid!=UINT64_MAX){
+		if(gid>UINT32_MAX){errno=EINVAL;return -1;}
+		route->gid=(gid_t)gid;route->set_gid=true;
+	}
+	return 0;
+}
+
+static int parse_listener(const char*text,httpd_listen*listener){
+	const char*colon;
+	unsigned long port;
+	char*end;
+	if(!text||!*text||strlen(text)>=HTTPD_MAX_ADDRESS){errno=EINVAL;return -1;}
+	if(text[0]=='['){
+		const char*close=strchr(text,']');
+		if(!close||close[1]!=':'){errno=EINVAL;return -1;}
+		colon=close+1;
+	}else{
+		colon=strrchr(text,':');
+		if(!colon){errno=EINVAL;return -1;}
+	}
+	errno=0;port=strtoul(colon+1,&end,10);
+	if(errno||!*(colon+1)||*end||port<1||port>65535){errno=EINVAL;return -1;}
+	listener->port=(uint16_t)port;
+	if(colon==text){copy_string(listener->address,sizeof(listener->address),"0.0.0.0");}else
+	if(text[0]=='['){
+		size_t length=(size_t)(colon-text)-2U;
+		if(length>=sizeof(listener->address)){errno=EINVAL;return -1;}
+		memcpy(listener->address,text+1,length);listener->address[length]=0;
+	}else{
+		size_t length=(size_t)(colon-text);
+		if(length>=sizeof(listener->address)){errno=EINVAL;return -1;}
+		memcpy(listener->address,text,length);listener->address[length]=0;
+	}
+	return 0;
+}
+
+static int parse_listeners(const ipcbus_value*value,httpd_config*config){
+	if(!value)return 0;
+	if(ipcbus_value_type(value)==IPCBUS_TYPE_STRING){
+		if(config->listener_count>=HTTPD_MAX_LISTENERS)return -1;
+		return parse_listener(ipcbus_value_as_string(value,NULL),&config->listeners[config->listener_count++]);
+	}
+	if(ipcbus_value_type(value)!=IPCBUS_TYPE_ARRAY||
+		ipcbus_value_count(value)>HTTPD_MAX_LISTENERS){errno=EINVAL;return -1;}
+	for(size_t i=0;i<ipcbus_value_count(value);i++){
+		const char*text=NULL;
+		if(!text_value(ipcbus_value_at(value,i),&text,NULL)||
+			parse_listener(text,&config->listeners[config->listener_count++])<0)return -1;
+	}
+	return 0;
+}
+
+static int add_routes(const ipcbus_value*value,httpd_config*config,const char*root){
+	if(!value)return 0;
+	if(ipcbus_value_type(value)==IPCBUS_TYPE_MAP){
+		for(size_t i=0;i<ipcbus_value_count(value);i++){
+			const char*key=ipcbus_value_key_at(value,i);
+			if(config->route_count>=HTTPD_MAX_ROUTES||
+				parse_route(ipcbus_value_get(value,key),NULL,&config->auth,false,
+					&config->routes[config->route_count])<0)return -1;
+			config->route_count++;
+		}
+		return 0;
+	}
+	if(ipcbus_value_type(value)!=IPCBUS_TYPE_ARRAY){errno=EINVAL;return -1;}
+	for(size_t i=0;i<ipcbus_value_count(value);i++){
+		if(config->route_count>=HTTPD_MAX_ROUTES||
+			parse_route(ipcbus_value_at(value,i),root,&config->auth,false,
+				&config->routes[config->route_count])<0)return -1;
+		config->route_count++;
+	}
+	return 0;
+}
+
+static int add_root_route(const ipcbus_value*root,httpd_config*config){
+	if(!root)return 0;
+	if(config->route_count>=HTTPD_MAX_ROUTES)return -1;
+	if(ipcbus_value_type(root)==IPCBUS_TYPE_MAP)
+		return parse_route(root,"/",&config->auth,true,
+			&config->routes[config->route_count++]);
+	const char*path=NULL;
+	if(!text_value(root,&path,NULL)||!path_valid(path)){errno=EINVAL;return -1;}
+	httpd_route*route=&config->routes[config->route_count];
+	memset(route,0,sizeof(*route));
+	copy_string(route->path,sizeof(route->path),path);
+	route->is_static=true;route->prefix=true;
+	copy_string(route->root,sizeof(route->root),path);
+	copy_string(route->methods[0],16,"GET");copy_string(route->methods[1],16,"HEAD");
+	route->method_count=2;
+	config->route_count++;
+	return 0;
+}
+
+httpd_config*httpd_config_load(int bus){
+	httpd_config*config;
+	ipcbus_value*value=NULL;
+	const char*mime;
+	int saved;
+	if(!(config=calloc(1,sizeof(*config))))return NULL;
+	config->refs=1;
+	config->max_connections=HTTPD_DEFAULT_CONNECTIONS;
+	config->max_request=HTTPD_DEFAULT_REQUEST;
+	config->max_body=HTTPD_DEFAULT_BODY;
+	config->max_header=HTTPD_DEFAULT_HEADER;
+	config->max_response=HTTPD_DEFAULT_RESPONSE;
+	config->header_count=HTTPD_MAX_HEADERS;
+	config->timeout_ms=HTTPD_DEFAULT_TIMEOUT;
+	config->keepalive_ms=HTTPD_DEFAULT_KEEPALIVE;
+	config->write_timeout_ms=HTTPD_DEFAULT_TIMEOUT;
+	if(conf_get(bus,HTTPD_CONFIG_PATH,&value)<0){
+		if(errno!=ENOENT){free(config);return NULL;}
+		return config;
+	}
+	if(ipcbus_value_type(value)!=IPCBUS_TYPE_MAP){errno=EINVAL;goto fail;}
+	config->max_connections=(size_t)map_uint(value,"max_connections",config->max_connections);
+	config->max_request=(size_t)map_uint(value,"max_request_bytes",config->max_request);
+	config->max_body=(size_t)map_uint(value,"max_body_bytes",config->max_body);
+	config->max_header=(size_t)map_uint(value,"header_bytes",config->max_header);
+	config->header_count=(size_t)map_uint(value,"header_count",config->header_count);
+	config->max_response=(size_t)map_uint(value,"max_response_bytes",config->max_response);
+	config->timeout_ms=map_uint(value,"request_timeout_ms",config->timeout_ms);
+	config->keepalive_ms=map_uint(value,"keepalive_timeout_ms",config->keepalive_ms);
+	config->write_timeout_ms=map_uint(value,"write_timeout_ms",config->write_timeout_ms);
+	if(!config->max_connections||config->max_connections>HTTPD_MAX_CONNECTIONS||
+		!config->max_request||!config->max_body||!config->max_header||
+		!config->max_response||!config->header_count||config->header_count>HTTPD_MAX_HEADERS||
+		!config->timeout_ms||!config->keepalive_ms||!config->write_timeout_ms){
+		errno=EINVAL;goto fail;
+	}
+	if(parse_auth(map_value(value,"auth"),NULL,&config->auth)<0)goto fail;
+	if(parse_listeners(map_value(value,"listen"),config)<0)goto fail;
+	if(add_routes(map_value(value,"routes"),config,NULL)<0)goto fail;
+	if(add_routes(map_value(value,"mounts"),config,NULL)<0)goto fail;
+	if(add_root_route(map_value(value,"root"),config)<0)goto fail;
+	for(size_t i=0;i<config->route_count;i++)for(size_t j=i+1;j<config->route_count;j++)
+		if(!strcmp(config->routes[i].path,config->routes[j].path)&&
+			config->routes[i].prefix==config->routes[j].prefix){errno=EINVAL;goto fail;}
+	mime=map_string(value,"mime");
+	if(mime&&gui_mime_database_load(&config->mime,mime)<0)goto fail;
+	config->have_mime=mime!=NULL;
+	for(size_t i=0;i<config->route_count;i++)
+		if(config->routes[i].is_static&&!config->have_mime){errno=EINVAL;goto fail;}
+	ipcbus_value_free(value);
+	return config;
+fail:
+	saved=errno;
+	ipcbus_value_free(value);httpd_config_unref(config);errno=saved;return NULL;
+}
+
+void httpd_config_ref(httpd_config*config){
+	if(config)config->refs++;
+}
+
+void httpd_config_unref(httpd_config*config){
+	if(!config||--config->refs)return;
+	if(config->have_mime)gui_mime_database_clear(&config->mime);
+	free(config);
+}
+
+static bool route_path_matches(const httpd_route*route,const char*path){
+	size_t length;
+	if(!strcmp(route->path,"/"))return route->prefix;
+	length=strlen(route->path);
+	if(!strncmp(route->path,path,length)){
+		if(!route->prefix)return path[length]==0;
+		return path[length]==0||path[length]=='/'||route->path[length-1]=='/';
+	}
+	return false;
+}
+
+const httpd_route*httpd_route_find(
+	const httpd_config*config,const char*path,const char*version,
+	bool*path_matched
+){
+	const httpd_route*best=NULL;
+	(void)version;
+	if(path_matched)*path_matched=false;
+	for(size_t i=0;i<config->route_count;i++){
+		const httpd_route*route=&config->routes[i];
+		if(!route_path_matches(route,path))continue;
+		if(path_matched)*path_matched=true;
+		if(!best||strlen(route->path)>strlen(best->path)||
+			(strlen(route->path)==strlen(best->path)&&!route->prefix&&best->prefix))best=route;
+	}
+	return best;
+}
+
+bool httpd_route_allows(const httpd_route*route,const char*method){
+	for(size_t i=0;i<route->method_count;i++)if(!strcmp(route->methods[i],method))return true;
+	return false;
+}
+
+void httpd_config_log(const httpd_config*config,const char*what){
+	if(!config)aux_log(AUX_LOG_WARN,"httpd","%s: no configuration",what);
+	else aux_log(AUX_LOG_INFO,"httpd","%s: %zu listener(s), %zu route(s)",
+		what,config->listener_count,config->route_count);
+}
+
+static const char*request_header(const httpd_request*request,const char*name){
+	for(size_t i=0;i<request->header_count;i++)
+		if(!strcasecmp(request->headers[i].name,name))return request->headers[i].value;
+	return NULL;
+}
+
+static bool equal_secret(const unsigned char*a,size_t an,const unsigned char*b,size_t bn){
+	unsigned char difference=(unsigned char)(an^bn);
+	for(size_t i=0;i<an;i++)difference|=(unsigned char)(a[i]^(i<bn?b[i]:0));
+	return difference==0;
+}
+
+static int base64_value(unsigned char c){
+	if(c>='A'&&c<='Z')return c-'A';
+	if(c>='a'&&c<='z')return c-'a'+26;
+	if(c>='0'&&c<='9')return c-'0'+52;
+	if(c=='+')return 62;
+	if(c=='/')return 63;
+	return -1;
+}
+
+static bool base64_decode(const char*text,unsigned char*out,size_t capacity,size_t*length){
+	size_t used=0;
+	unsigned value=0,bits=0;
+	if(!text)return false;
+	for(;*text;text++){
+		int digit;
+		if(*text=='=')break;
+		if((digit=base64_value((unsigned char)*text))<0)return false;
+		value=(value<<6)|(unsigned)digit;bits+=6;
+		if(bits>=8){
+			bits-=8;
+			if(used>=capacity)return false;
+			out[used++]=(unsigned char)(value>>bits);
+			value&=(1U<<bits)-1U;
+		}
+	}
+	if(*text&&text[1])return false;
+	*length=used;
+	return true;
+}
+
+static bool secret_matches(int bus,const httpd_auth*auth,const char*value,size_t length){
+	conf_secret_buffer secret={0};
+	bool match=false;
+	if(auth->secret[0]){
+		if(!strcmp(auth->type,"basic")){
+			if(conf_secret_verify(bus,auth->secret,value,&match)<0)return false;
+			return match;
+		}
+		if(conf_secret_get(bus,auth->secret,&secret)<0)return false;
+		match=equal_secret(secret.data,secret.size,(const unsigned char*)value,length);
+		conf_secret_free(&secret);
+		return match;
+	}
+	const char*expected=!strcmp(auth->type,"basic")?auth->password:auth->token;
+	return *expected&&equal_secret((const unsigned char*)expected,strlen(expected),
+		(const unsigned char*)value,length);
+}
+
+bool httpd_route_authorized(
+	int bus,const httpd_route*route,const httpd_auth*policy,
+	const httpd_request*request,const char**challenge
+){
+	const httpd_auth*auth=policy?:&route->auth;
+	const char*value;
+	if(!auth->enabled)return true;
+	if(!strcmp(auth->type,"token")){
+		if(challenge)*challenge="Bearer realm=\"httpd\"";
+		value=request_header(request,"authorization");
+		if(value&&!strncasecmp(value,"Bearer ",7))value+=7;
+		else value=request_header(request,"x-auth-token");
+		return value&&secret_matches(bus,auth,value,strlen(value));
+	}
+	if(!strcmp(auth->type,"basic")){
+		unsigned char decoded[HTTPD_MAX_AUTH*2];
+		size_t length=0;
+		const unsigned char*colon;
+		if(challenge)*challenge="Basic realm=\"httpd\"";
+		value=request_header(request,"authorization");
+		if(!value||strncasecmp(value,"Basic ",6)||
+			!base64_decode(value+6,decoded,sizeof(decoded),&length))return false;
+		colon=memchr(decoded,':',length);
+		if(!colon)return false;
+		if(strlen(auth->user)!=colon-decoded||
+			!equal_secret((const unsigned char*)auth->user,strlen(auth->user),decoded,colon-decoded))return false;
+		return secret_matches(bus,auth,(const char*)colon+1,length-(size_t)(colon-decoded)-1);
+	}
+	return false;
+}
+
+static int hex_value(unsigned char c){
+	if(c>='0'&&c<='9')return c-'0';
+	if(c>='a'&&c<='f')return c-'a'+10;
+	if(c>='A'&&c<='F')return c-'A'+10;
+	return -1;
+}
+
+static int percent_decode(const char*input,char*out,size_t capacity){
+	size_t used=0;
+	if(!input||!out||!capacity){errno=EINVAL;return -1;}
+	while(*input){
+		unsigned char c=(unsigned char)*input++;
+		if(c=='%'){
+			int high=hex_value((unsigned char)input[0]),low=hex_value((unsigned char)input[1]);
+			if(high<0||low<0||!input[0]||!input[1]){errno=EINVAL;return -1;}
+			c=(unsigned char)((high<<4)|low);input+=2;
+			if(!c){errno=EINVAL;return -1;}
+		}
+		if(c<0x20||c==0x7f||used+1>=capacity){errno=EINVAL;return -1;}
+		out[used++]=(char)c;
+	}
+	out[used]=0;
+	return 0;
+}
+
+static int normalize_path(const char*decoded,char*out,size_t capacity){
+	size_t used=0;
+	const char*part=decoded;
+	bool trailing;
+	if(!decoded||decoded[0]!='/'){errno=EINVAL;return -1;}
+	trailing=decoded[1]&&decoded[strlen(decoded)-1]=='/';
+	used=1;out[0]='/';out[1]=0;
+	while(*part=='/')part++;
+	while(*part){
+		const char*end=strchr(part,'/');
+		size_t length=end?(size_t)(end-part):strlen(part);
+		if(length==0||(length==1&&part[0]=='.')){
+			/* empty segment */
+		}else if(length==2&&part[0]=='.'&&part[1]=='.'){
+			errno=EACCES;return -1;
+		}else{
+			if(used>1&&out[used-1]!='/')out[used++]='/';
+			if(used+length>=capacity){errno=ENAMETOOLONG;return -1;}
+			memcpy(out+used,part,length);used+=length;out[used]=0;
+		}
+		if(!end)break;
+		part=end+1;while(*part=='/')part++;
+	}
+	if(used>1&&out[used-1]=='/')out[used-1]=0;
+	if(trailing&&used+1<capacity){out[used++]='/';out[used]=0;}
+	return 0;
+}
+
+static int parse_target(const char*target,httpd_request*request){
+	char decoded[HTTPD_MAX_PATH],path[HTTPD_MAX_PATH];
+	const char*query=strchr(target,'?');
+	size_t length=query?(size_t)(query-target):strlen(target);
+	if(!length||length>=sizeof(decoded)||target[0]!='/'){errno=EINVAL;return -1;}
+	memcpy(decoded,target,length);decoded[length]=0;
+	if(percent_decode(decoded,path,sizeof(path))<0||normalize_path(path,request->path,sizeof(request->path))<0)
+		return -1;
+	return 0;
+}
+
+static int parse_request_line(char*line,httpd_request*request){
+	char*first=strchr(line,' '),*second,*end;
+	if(!first||first==line){errno=EINVAL;return -1;}
+	*first++=0;
+	while(*first==' ')first++;
+	second=strchr(first,' ');
+	if(!second||second==first){errno=EINVAL;return -1;}
+	*second++=0;
+	while(*second==' ')second++;
+	end=second+strlen(second);
+	while(end>second&&(*end-1==' '||*end-1=='\t'))*--end=0;
+	if(strlen(line)>=sizeof(request->method)||strlen(first)>=sizeof(request->target)||
+		(strcmp(second,"HTTP/1.1")&&strcmp(second,"HTTP/1.0"))){errno=EINVAL;return -1;}
+	for(const unsigned char*p=(const unsigned char*)line;*p;p++)
+		if(!isalnum(*p)&&!strchr("!#$%&'*+-.^_`|~",*p)){errno=EINVAL;return -1;}
+	for(const unsigned char*p=(const unsigned char*)first;*p;p++)
+		if(*p<=0x20||*p==0x7f){errno=EINVAL;return -1;}
+	copy_string(request->method,sizeof(request->method),line);
+	copy_string(request->target,sizeof(request->target),first);
+	copy_string(request->version,sizeof(request->version),second+5);
+	return parse_target(first,request);
+}
+
+static int parse_connection_tokens(const char*value,bool*close,bool*keepalive){
+	const char*token=value;
+	while(token&&*token){
+		const char*end=strchr(token,',');
+		size_t length=end?(size_t)(end-token):strlen(token);
+		while(length&&(*token==' '||*token=='\t'))token++,length--;
+		while(length&&(token[length-1]==' '||token[length-1]=='\t'))length--;
+		if(length==5&&!strncasecmp(token,"close",5))*close=true;
+		if(length==10&&!strncasecmp(token,"keep-alive",10))*keepalive=true;
+		token=end?end+1:NULL;
+	}
+	return 0;
+}
+
+static int parse_header_block(char*block,httpd_request*request,size_t limit){
+	char*line=block,*next;
+	long long content_length=-1;
+	bool chunked=false,host=false,connection_close=false,connection_keepalive=false;
+	size_t lines=0;
+	if(!(next=strstr(line,"\r\n"))){errno=EINVAL;return -1;}
+	*next=0;
+	if(parse_request_line(line,request)<0)return -1;
+	line=next+2;
+	while(*line){
+		if(!(next=strstr(line,"\r\n"))){errno=EINVAL;return -1;}
+		*next=0;
+		if(!*line)break;
+		if(lines>=limit){errno=EMSGSIZE;return -1;}
+		lines++;
+		if(*line==' '||*line=='\t'){errno=EINVAL;return -1;}
+		char*colon=strchr(line,':');
+		if(!colon||colon==line){errno=EINVAL;return -1;}
+		*colon++=0;
+		while(*colon==' '||*colon=='\t')colon++;
+		char*end=colon+strlen(colon);
+		while(end>colon&&(end[-1]==' '||end[-1]=='\t'))*--end=0;
+		for(char*p=line;*p;p++)*p=(char)tolower((unsigned char)*p);
+		if(request->header_count>=HTTPD_MAX_HEADERS||
+			add_header(request->headers,&request->header_count,HTTPD_MAX_HEADERS,line,colon)<0)return -1;
+		if(!strcmp(line,"content-length")){
+			char*number_end;
+			long long parsed;
+			if(content_length>=0){errno=EINVAL;return -1;}
+			errno=0;parsed=strtoll(colon,&number_end,10);
+			if(errno||!*colon||*number_end||parsed<0){errno=EINVAL;return -1;}
+			content_length=parsed;
+		}else if(!strcmp(line,"transfer-encoding")){
+			char*space=colon+strlen(colon);
+			while(space>colon&&space[-1]==' ')space--;
+			if(strncasecmp(colon,"chunked",7)||(size_t)(space-colon)!=7){errno=ENOTSUP;return -1;}
+			chunked=true;
+		}else if(!strcmp(line,"host"))host=true;
+		else if(!strcmp(line,"connection"))parse_connection_tokens(colon,&connection_close,&connection_keepalive);
+		else if(!strcmp(line,"expect")&&!strcasecmp(colon,"100-continue"))request->expect_continue=true;
+		line=next+2;
+	}
+	if(chunked&&content_length>=0){errno=EINVAL;return -1;}
+	if(!strcmp(request->version,"1.1")&&!host){errno=EINVAL;return -1;}
+	request->keepalive=!connection_close&&(!strcmp(request->version,"1.1")||connection_keepalive);
+	request->head=!strcmp(request->method,"HEAD");
+	if(chunked){request->body_length=SIZE_MAX;}else
+	if(content_length>=0)request->body_length=(size_t)content_length;
+	else request->body_length=0;
+	return 0;
+}
+
+void httpd_free_request(httpd_request*request){
+	if(!request)return;
+	free(request->body);request->body=NULL;request->body_length=0;
+}
+
+static const char*status_reason(int status){
+	switch(status){
+	case 200:return "OK";
+	case 204:return "No Content";
+	case 206:return "Partial Content";
+	case 301:return "Moved Permanently";
+	case 304:return "Not Modified";
+	case 400:return "Bad Request";
+	case 401:return "Unauthorized";
+	case 403:return "Forbidden";
+	case 404:return "Not Found";
+	case 405:return "Method Not Allowed";
+	case 408:return "Request Timeout";
+	case 413:return "Content Too Large";
+	case 414:return "URI Too Long";
+	case 416:return "Range Not Satisfiable";
+	case 417:return "Expectation Failed";
+	case 431:return "Request Header Fields Too Large";
+	case 500:return "Internal Server Error";
+	case 501:return "Not Implemented";
+	case 503:return "Service Unavailable";
+	case 504:return "Gateway Timeout";
+	case 505:return "HTTP Version Not Supported";
+	default:return "Error";
+	}
+}
+
+static bool output_reserve(httpd_connection*connection,size_t size){
+	unsigned char*next;
+	size_t capacity=connection->output_capacity?:4096U;
+	if(size<=connection->output_capacity)return true;
+	while(capacity<size){
+		if(capacity>SIZE_MAX/2U){errno=EOVERFLOW;return false;}
+		capacity*=2U;
+	}
+	if(!(next=realloc(connection->output,capacity)))return false;
+	connection->output=next;connection->output_capacity=capacity;
+	return true;
+}
+
+static bool output_bytes(httpd_connection*connection,const void*data,size_t size){
+	if(!size)return true;
+	if(!output_reserve(connection,connection->output_length+size))return false;
+	memcpy(connection->output+connection->output_length,data,size);
+	connection->output_length+=size;
+	return true;
+}
+
+static bool output_text(httpd_connection*connection,const char*text){
+	return output_bytes(connection,text,strlen(text));
+}
+
+static bool output_format(httpd_connection*connection,const char*format,...){
+	va_list ap,again;
+	int length;
+	bool result;
+	va_start(ap,format);
+	va_copy(again,ap);
+	length=vsnprintf(NULL,0,format,ap);
+	va_end(ap);
+	if(length<0||!output_reserve(connection,connection->output_length+(size_t)length+1U)){
+		va_end(again);return false;
+	}
+	result=vsnprintf((char*)connection->output+connection->output_length,
+		connection->output_capacity-connection->output_length,format,again)>=0;
+	va_end(again);
+	if(result)connection->output_length+=(size_t)length;
+	return result;
+}
+
+static void response_reset(httpd_response*response){
+	if(response->body_fd>=0)close(response->body_fd);
+	if(response->body_owned)free((void*)response->body);
+	*response=(httpd_response){.status=200,.body_fd=-1};
+}
+
+static bool response_add(httpd_response*response,const char*name,const char*value){
+	return add_header(response->headers,&response->header_count,HTTPD_MAX_HEADERS,name,value)==0;
+}
+
+static bool response_has(const httpd_response*response,const char*name){
+	for(size_t i=0;i<response->header_count;i++)
+		if(!strcasecmp(response->headers[i].name,name))return true;
+	return false;
+}
+
+static bool response_build_head(
+	httpd_connection*connection,const httpd_config*config,const httpd_route*route,
+	const httpd_response*response
+){
+	connection->output_length=connection->output_offset=0;
+	if(!output_format(connection,"HTTP/1.1 %d %s\r\n",response->status,status_reason(response->status))||
+		!output_text(connection,"Server: nettools-httpd\r\n"))return false;
+	if(!response->chunked&&!response_has(response,"Content-Length"))
+		if(!output_format(connection,"Content-Length: %zu\r\n",response->body_length))return false;
+	if(response->chunked&&!output_text(connection,"Transfer-Encoding: chunked\r\n"))return false;
+	if(route){
+		for(size_t i=0;i<route->header_count;i++)
+			if(!response_has(response,route->headers[i].name)&&
+				!output_format(connection,"%s: %s\r\n",route->headers[i].name,route->headers[i].value))return false;
+		if(route->cors[0]&&!response_has(response,"Access-Control-Allow-Origin")&&
+			!output_format(connection,"Access-Control-Allow-Origin: %s\r\n",route->cors))return false;
+	}
+	for(size_t i=0;i<response->header_count;i++)
+		if(!output_format(connection,"%s: %s\r\n",response->headers[i].name,
+			response->headers[i].value))return false;
+	if(!output_text(connection,response->close?"Connection: close\r\n":"Connection: keep-alive\r\n")||
+		!output_text(connection,"\r\n"))return false;
+	(void)config;
+	return true;
+}
+
+static void connection_prepare_response(httpd_connection*connection,const httpd_route*route){
+	httpd_response*response=&connection->response;
+	response->head=connection->request.head;
+	response->close=!connection->request.keepalive;
+	if(response->status==204||response->status==304||response->head)response->chunked=false;
+	if(response->chunked&&route&&!route->chunked)response->chunked=false;
+	if(!response_build_head(connection,connection->config,route,response)){
+		response_reset(response);
+		response->status=500;response->head=false;response->chunked=false;response->close=true;
+		response->body=(const unsigned char*)"internal error\n";response->body_length=15;
+		connection->output_offset=connection->output_length=0;
+		(void)response_build_head(connection,connection->config,NULL,response);
+	}
+	connection->body_sent=0;
+	connection->state=CONN_WRITE;
+	aux_log(AUX_LOG_INFO,"httpd","%s \"%s %s HTTP/%s\" %d %zu",connection->remote,
+		connection->request.method,connection->request.target,connection->request.version,
+		response->status,response->body_length);
+}
+
+static void connection_error(httpd_connection*connection,int status,const char*message){
+	httpd_response*response=&connection->response;
+	response_reset(response);
+	response->status=status;
+	response->body=(const unsigned char*)(message?:status_reason(status));
+	response->body_length=strlen((const char*)response->body);
+	response->close=true;
+	connection_prepare_response(connection,connection->active_route);
+}
+
+static bool copy_query_string(const httpd_request*request,char*out,size_t size){
+	const char*query=strchr(request->target,'?');
+	if(!query){out[0]=0;return true;}
+	return copy_string(out,size,query+1);
+}
+
+static bool route_relative_path(const httpd_route*route,const char*path,char*out,size_t size){
+	const char*relative;
+	if(!strcmp(route->path,"/"))relative=path[0]=='/'?path+1:path;
+	else{
+		size_t length=strlen(route->path);
+		if(strncmp(path,route->path,length))return false;
+		relative=path+length;
+		while(*relative=='/')relative++;
+	}
+	return copy_string(out,size,relative);
+}
+
+static int range_parse(const char*text,size_t length,size_t*start,size_t*end){
+	char*number_end;
+	unsigned long long first,last;
+	if(!text||strncmp(text,"bytes=",6)||strchr(text,',')){errno=EINVAL;return -1;}
+	text+=6;
+	if(*text=='-'){
+		text++;errno=0;last=strtoull(text,&number_end,10);
+		if(errno||!*text||*number_end||!last||!length){errno=EINVAL;return -1;}
+		if(last>length)last=length;
+		*start=length-(size_t)last;*end=length-1;return 0;
+	}
+	errno=0;first=strtoull(text,&number_end,10);
+	if(errno||number_end==text||*number_end!='-'||first>=length){errno=EINVAL;return -1;}
+	text=number_end+1;
+	if(!*text)last=length-1;
+	else{
+		errno=0;last=strtoull(text,&number_end,10);
+		if(errno||*number_end||last<first){errno=EINVAL;return -1;}
+		if(last>=length)last=length-1;
+	}
+	*start=(size_t)first;*end=(size_t)last;return 0;
+}
+
+static int open_relative(int directory,const char*relative){
+	char part[256];
+	const char*at=relative;
+	int fd=dup(directory);
+	if(fd<0)return -1;
+	while(*at=='/')at++;
+	while(*at){
+		const char*end=strchr(at,'/');
+		size_t length=end?(size_t)(end-at):strlen(at);
+		int next;
+		if(!length||(length==1&&at[0]=='.')||(length==2&&at[0]=='.'&&at[1]=='.')){
+			close(fd);errno=EINVAL;return -1;
+		}
+		if(length>=sizeof(part)){close(fd);errno=ENAMETOOLONG;return -1;}
+		memcpy(part,at,length);part[length]=0;
+		next=openat(fd,part,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+		{int error=errno;close(fd);errno=error;}
+		if(next<0)return -1;
+		fd=next;
+		if(!end)break;
+		at=end+1;while(*at=='/')at++;
+	}
+	return fd;
+}
+
+static bool index_path_valid(const char*path){
+	const char*at=path;
+	if(!path||!*path||path[0]=='/')return false;
+	while(*at){
+		const char*end=strchr(at,'/');
+		size_t length=end?(size_t)(end-at):strlen(at);
+		if(!length||(length==1&&at[0]=='.')||(length==2&&at[0]=='.'&&at[1]=='.'))return false;
+		if(!end)break;
+		at=end+1;
+	}
+	return true;
+}
+
+static __attribute__((noinline)) void static_response(
+	httpd_connection*connection,const httpd_config*config,const httpd_route*route,
+	const httpd_request*request
+){
+	char relative[HTTPD_MAX_PATH],location[HTTPD_MAX_PATH+2],mime_path[HTTPD_MAX_PATH];
+	unsigned char sample[GUI_MIME_SAMPLE_MAX];
+	const char*mime;
+	struct stat status;
+	httpd_response*response=&connection->response;
+	int root_fd=-1,fd=-1,saved;
+	bool index_used=false;
+	(void)config;
+	if(!route_relative_path(route,request->path,relative,sizeof(relative))||
+		(route->index[0]&&!index_path_valid(route->index))||
+		(root_fd=open(route->root,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0){
+		connection_error(connection,404,"not found\n");return;
+	}
+	if(!relative[0]&&route->index[0]){
+		copy_string(relative,sizeof(relative),route->index);index_used=true;
+	}
+	if(!relative[0]){if(root_fd>=0)close(root_fd);connection_error(connection,404,"not found\n");return;}
+	fd=open_relative(root_fd,relative);
+	if(fd<0){
+		saved=errno;close(root_fd);
+		connection_error(connection,saved==EACCES?403:404,saved==EACCES?"forbidden\n":"not found\n");return;
+	}
+	if(fstat(fd,&status)<0||(!S_ISREG(status.st_mode)&&!S_ISDIR(status.st_mode))){
+		close(fd);close(root_fd);connection_error(connection,404,"not found\n");return;
+	}
+	if(S_ISDIR(status.st_mode)){
+		if(request->path[strlen(request->path)-1]!='/'&&route->index[0]){
+			if(snprintf(location,sizeof(location),"%s/%s%s",request->path,
+				strchr(request->target,'?')?"?":"",
+				strchr(request->target,'?')?strchr(request->target,'?')+1:"")>=
+				(int)sizeof(location)){
+				close(fd);close(root_fd);connection_error(connection,414,"URI too long\n");return;
+			}
+			close(fd);close(root_fd);
+			response_reset(response);response->status=301;response->body_length=0;
+			if(!response_add(response,"Location",location)){connection_error(connection,500,"internal error\n");return;}
+			response->close=!request->keepalive;connection_prepare_response(connection,route);return;
+		}
+		if(!route->index[0]){
+			close(fd);close(root_fd);connection_error(connection,404,"not found\n");return;
+		}
+		int index_fd=open_relative(fd,route->index);
+		close(fd);fd=index_fd;
+		if(fd<0||fstat(fd,&status)<0||!S_ISREG(status.st_mode)){
+			if(fd>=0)close(fd);
+			close(root_fd);connection_error(connection,404,"not found\n");return;
+		}
+	}
+	if(index_used){
+		if(snprintf(mime_path,sizeof(mime_path),"%s%s%s",request->path,
+			request->path[strlen(request->path)-1]=='/'?"":"/",route->index)>=
+			(int)sizeof(mime_path)){
+			close(fd);close(root_fd);connection_error(connection,414,"URI too long\n");return;
+		}
+	}else copy_string(mime_path,sizeof(mime_path),request->path);
+	close(root_fd);root_fd=-1;
+	size_t sample_size=(size_t)status.st_size<sizeof(sample)?(size_t)status.st_size:sizeof(sample);
+	ssize_t got=pread(fd,sample,sample_size,0);
+	if(got<0)got=0;
+	mime=gui_mime_detect(&config->mime,mime_path,sample,(size_t)got);
+	if(!mime){
+		mime="application/octet-stream";
+	}
+	response_reset(response);
+	response->status=200;response->body_fd=fd;response->body_length=(size_t)status.st_size;
+	if(!response_add(response,"Content-Type",mime)||!response_add(response,"Accept-Ranges","bytes")){
+		response_reset(response);connection_error(connection,500,"internal error\n");return;
+	}
+	const char*range=request_header(request,"range");
+	if(range){
+		size_t start,end;
+		if(range_parse(range,response->body_length,&start,&end)<0){
+			char content_range[64];
+			snprintf(content_range,sizeof(content_range),"bytes */%zu",response->body_length);
+			response_reset(response);response->status=416;response->close=!request->keepalive;
+			response->body=(const unsigned char*)"range not satisfiable\n";
+			response->body_length=22;
+			response_add(response,"Content-Range",content_range);
+			connection_prepare_response(connection,route);return;
+		}
+		char content_range[128];
+		snprintf(content_range,sizeof(content_range),"bytes %zu-%zu/%zu",start,end,response->body_length);
+		response->status=206;response->body_offset=(off_t)start;response->body_length=end-start+1;
+		response_add(response,"Content-Range",content_range);
+	}
+	response->close=!request->keepalive;
+	if(response->body_fd>=0&&lseek(response->body_fd,response->body_offset,SEEK_SET)<0){
+		saved=errno;response_reset(response);connection_error(connection,500,strerror(saved));return;
+	}
+	connection_prepare_response(connection,route);
+}
+
+static int query_decode(const char*text,char*out,size_t size){
+	size_t used=0;
+	if(!text)text="";
+	while(*text){
+		unsigned char c=(unsigned char)*text++;
+		if(c=='&')break;
+		if(c=='+')c=' ';
+		else if(c=='%'){
+			int high=hex_value((unsigned char)text[0]),low=hex_value((unsigned char)text[1]);
+			if(high<0||low<0||!text[0]||!text[1]){errno=EINVAL;return -1;}
+			c=(unsigned char)((high<<4)|low);text+=2;
+		}
+		if(!c||used+1>=size){errno=EINVAL;return -1;}
+		out[used++]=(char)c;
+	}
+	out[used]=0;
+	return 0;
+}
+
+__attribute__((noinline)) int httpd_request_value(
+	const httpd_request*request,const char*route,const char*remote,
+	ipcbus_value**out){
+	ipcbus_value*root=ipcbus_value_map(),*headers=ipcbus_value_map(),*query=ipcbus_value_map();
+	ipcbus_value*body=NULL;
+	const char*query_string=strchr(request->target,'?');
+	int result=-1,error;
+	if(!root||!headers||!query)goto done;
+	if(ipcbus_value_set(root,"method",ipcbus_value_string(request->method))<0||
+		ipcbus_value_set(root,"path",ipcbus_value_string(request->path))<0||
+		ipcbus_value_set(root,"target",ipcbus_value_string(request->target))<0||
+		ipcbus_value_set(root,"version",ipcbus_value_string(request->version))<0||
+		ipcbus_value_set(root,"route",ipcbus_value_string(route))<0||
+		ipcbus_value_set(root,"remote",ipcbus_value_string(remote))<0||
+		ipcbus_value_set(root,"query_string",ipcbus_value_string(query_string?query_string+1:""))<0)
+		goto done;
+	for(size_t i=0;i<request->header_count;i++){
+		ipcbus_value*current=ipcbus_value_get(headers,request->headers[i].name);
+		if(current){
+			size_t old_length;
+			const char*old=ipcbus_value_as_string(current,&old_length);
+			size_t new_length=strlen(request->headers[i].value);
+			char*joined=malloc(old_length+new_length+2);
+			if(!joined)goto done;
+			memcpy(joined,old,old_length);joined[old_length]=',';
+			memcpy(joined+old_length+1,request->headers[i].value,new_length+1);
+			ipcbus_value*value=ipcbus_value_string(joined);
+			error=errno;free(joined);errno=error;
+			if(!value||ipcbus_value_set(headers,request->headers[i].name,value)<0)goto done;
+		}else if(ipcbus_value_set(headers,request->headers[i].name,
+			ipcbus_value_string(request->headers[i].value))<0)goto done;
+	}
+	if(query_string&&query_string[1]){
+		const char*part=query_string+1;
+		while(*part){
+			const char*end=strchr(part,'&');
+			size_t length=end?(size_t)(end-part):strlen(part);
+			char pair[HTTPD_MAX_PATH],key[HTTPD_MAX_PATH],value[HTTPD_MAX_PATH];
+			if(length>=sizeof(pair)){errno=EINVAL;goto done;}
+			memcpy(pair,part,length);pair[length]=0;
+			char*equals=strchr(pair,'=');
+			if(equals)*equals++=0;
+			if(query_decode(pair,key,sizeof(key))<0||query_decode(equals?: "",value,sizeof(value))<0||
+				ipcbus_value_set(query,key,ipcbus_value_string(value))<0)goto done;
+			if(!end)break;
+			part=end+1;
+		}
+	}
+	if(request->body_length){
+		body=ipcbus_value_stringn((const char*)request->body,request->body_length);
+		if(!body)body=ipcbus_value_blob(request->body,request->body_length);
+	}else body=ipcbus_value_string("");
+	if(!body||ipcbus_value_set(root,"headers",headers)<0||ipcbus_value_set(root,"query",query)<0||
+		ipcbus_value_set(root,"body",body)<0)goto done;
+	headers=query=NULL;body=NULL;
+	*out=root;root=NULL;result=0;
+done:
+	error=errno;
+	ipcbus_value_free(root);ipcbus_value_free(headers);ipcbus_value_free(query);ipcbus_value_free(body);
+	errno=error;
+	return result;
+}
+
+static bool response_body_copy(const ipcbus_value*value,httpd_response*response){
+	size_t length;
+	const void*body=NULL;
+	ipcbus_type type=ipcbus_value_type(value);
+	if(type==IPCBUS_TYPE_NULL||!value)return true;
+	if(type==IPCBUS_TYPE_STRING)body=ipcbus_value_as_string(value,&length);
+	else if(type==IPCBUS_TYPE_BLOB)body=ipcbus_value_as_blob(value,&length);
+	else{errno=EINVAL;return false;}
+	if(!body&&length){errno=EINVAL;return false;}
+	if(length){
+		unsigned char*copy=malloc(length);
+		if(!copy)return false;
+		memcpy(copy,body,length);response->body=copy;response->body_owned=true;
+	}
+	response->body_length=length;
+	return true;
+}
+
+static bool script_response(
+	httpd_connection*connection,const httpd_route*route,ipcbus_value*value
+){
+	httpd_response*response=&connection->response;
+	const ipcbus_value*headers,*body;
+	int64_t status=200;
+	if(!value||ipcbus_value_type(value)!=IPCBUS_TYPE_MAP){errno=EINVAL;return false;}
+	const ipcbus_value*field=ipcbus_value_get(value,"status");
+	if(field&&(!ipcbus_value_as_int(field,&status)||status<200||status>599)){errno=EINVAL;return false;}
+	response_reset(response);response->status=(int)status;
+	headers=ipcbus_value_get(value,"headers");
+	if(headers&&ipcbus_value_type(headers)!=IPCBUS_TYPE_MAP){errno=EINVAL;return false;}
+	if(headers)for(size_t i=0;i<ipcbus_value_count(headers);i++){
+		const char*name=ipcbus_value_key_at(headers,i),*text=NULL;
+		size_t length;
+		if(!text_value(ipcbus_value_get(headers,name),&text,&length)){errno=EINVAL;return false;}
+		if(!strcasecmp(name,"content-length")||!strcasecmp(name,"transfer-encoding")||
+			!strcasecmp(name,"connection")||!strcasecmp(name,"server"))continue;
+		if(!response_add(response,name,text))return false;
+	}
+	body=ipcbus_value_get(value,"body");
+	if(body&&!response_body_copy(body,response))return false;
+	if(response->body_length>route->max_response){errno=EFBIG;return false;}
+	response->chunked=route->chunked;
+	response->close=!connection->request.keepalive;
+	return true;
+}
+
+static void dispatch_response(httpd_connection*connection,httpd_server*server){
+	const httpd_route*route;
+	bool matched=false;
+	char query[HTTPD_MAX_PATH];
+	ipcbus_value*value=NULL;
+	int error;
+	route=httpd_route_find(connection->config,connection->request.path,
+		connection->request.version,&matched);
+	if(!route){
+		connection_error(connection,matched?404:404,"not found\n");return;
+	}
+	connection->active_route=route;
+	if(route->cors[0]&&!strcmp(connection->request.method,"OPTIONS")){
+		char methods[HTTPD_MAX_METHODS*17];
+		size_t used=0;methods[0]=0;
+		for(size_t i=0;i<route->method_count;i++)
+			used+=(size_t)snprintf(methods+used,sizeof(methods)-used,"%s%s",
+				i?", ":"",route->methods[i]);
+		response_reset(&connection->response);connection->response.status=204;
+		connection->response.close=!connection->request.keepalive;
+		response_add(&connection->response,"Access-Control-Allow-Methods",methods);
+		connection_prepare_response(connection,route);return;
+	}
+	if(!httpd_route_allows(route,connection->request.method)){
+		char methods[HTTPD_MAX_METHODS*17];
+		size_t used=0;methods[0]=0;
+		for(size_t i=0;i<route->method_count;i++)
+			used+=(size_t)snprintf(methods+used,sizeof(methods)-used,"%s%s",
+				i?", ":"",route->methods[i]);
+		response_reset(&connection->response);connection->response.status=405;
+		response_add(&connection->response,"Allow",methods);
+		connection->response.body=(const unsigned char*)"method not allowed\n";
+		connection->response.body_length=19;connection->response.close=!connection->request.keepalive;
+		connection_prepare_response(connection,route);return;
+	}
+	const char*challenge=NULL;
+	if(!httpd_route_authorized(server->bus,route,NULL,&connection->request,&challenge)){
+		response_reset(&connection->response);connection->response.status=401;
+		if(challenge)response_add(&connection->response,"WWW-Authenticate",challenge);
+		connection->response.body=(const unsigned char*)"unauthorized\n";
+		connection->response.body_length=13;connection->response.close=!connection->request.keepalive;
+		connection_prepare_response(connection,route);return;
+	}
+	if(route->is_static){static_response(connection,connection->config,route,&connection->request);return;}
+	if(!copy_query_string(&connection->request,query,sizeof(query))){
+		connection_error(connection,414,"URI too long\n");return;
+	}
+	uint64_t deadline=monotonic_ms()+route->timeout_ms;
+	if(httpd_script(route,connection->config,&connection->request,query,
+		connection->remote,&value,&deadline)<0){
+		error=errno;
+		connection->response.chunked=false;
+		int status=error==ETIMEDOUT?504:error==EPERM?403:error==EOPNOTSUPP?501:500;
+		const char*message=error==ETIMEDOUT?"script timed out\n":
+			error==EPERM?"script forbidden\n":error==EOPNOTSUPP?"script unsupported\n":
+			"script failed\n";
+		connection_error(connection,status,message);
+		aux_log(AUX_LOG_WARN,"httpd","script %s: %s",route->file,strerror(error));
+		return;
+	}
+	if(!script_response(connection,route,value)){
+		ipcbus_value_free(value);connection_error(connection,500,"invalid script response\n");return;
+	}
+	ipcbus_value_free(value);
+	connection_prepare_response(connection,route);
+}
+
+static bool input_reserve(httpd_connection*connection,size_t size){
+	unsigned char*next;
+	size_t capacity=connection->input_capacity?:4096U;
+	if(size<=connection->input_capacity)return true;
+	while(capacity<size){
+		if(capacity>SIZE_MAX/2U){errno=EOVERFLOW;return false;}
+		capacity*=2U;
+	}
+	if(!(next=realloc(connection->input,capacity)))return false;
+	connection->input=next;connection->input_capacity=capacity;
+	return true;
+}
+
+static bool body_append(httpd_connection*connection,const void*data,size_t size){
+	unsigned char*next;
+	if(!size)return true;
+	if(size>connection->config->max_body-connection->body_used){errno=EFBIG;return false;}
+	if(!(next=realloc(connection->request.body,connection->body_used+size+1)))return false;
+	connection->request.body=next;
+	memcpy(next+connection->body_used,data,size);
+	connection->body_used+=size;next[connection->body_used]=0;
+	return true;
+}
+
+static int connection_parse_header(httpd_connection*connection){
+	unsigned char*end;
+	size_t available=connection->input_length-connection->input_offset;
+	if(available>connection->config->max_header&&(end=memmem(connection->input+connection->input_offset,
+		available,"\r\n\r\n",4))==NULL){errno=EMSGSIZE;return -1;}
+	end=memmem(connection->input+connection->input_offset,available,"\r\n\r\n",4);
+	if(!end)return 0;
+	size_t length=(size_t)(end-(connection->input+connection->input_offset))+4;
+	char*block=malloc(length+1);
+	if(!block){errno=ENOMEM;return -1;}
+	memcpy(block,connection->input+connection->input_offset,length);block[length]=0;
+	connection->input_offset+=length;
+	if(length>connection->config->max_header){
+		free(block);errno=EMSGSIZE;return -1;
+	}
+	if(parse_header_block(block,&connection->request,connection->config->header_count)<0){
+		free(block);return -1;
+	}
+	free(block);
+	if(connection->request.body_length==SIZE_MAX){
+		connection->chunked_input=true;connection->request.body_length=0;
+		connection->state=CONN_BODY_CHUNK_SIZE;
+	}else if(connection->request.body_length){
+		if(connection->request.body_length>connection->config->max_body){errno=EFBIG;return -1;}
+		connection->body_expected=connection->request.body_length;
+		connection->state=CONN_BODY_FIXED;
+	}else connection->state=CONN_DISPATCH;
+	return 1;
+}
+
+static int connection_chunk_size(httpd_connection*connection){
+	size_t available=connection->input_length-connection->input_offset;
+	unsigned char*line=memmem(connection->input+connection->input_offset,available,"\r\n",2);
+	if(!line){
+		if(available>128){errno=EMSGSIZE;return -1;}
+		return 0;
+	}
+	size_t length=(size_t)(line-(connection->input+connection->input_offset)),digits=0;
+	unsigned long long size=0;
+	const unsigned char*text=connection->input+connection->input_offset;
+	for(size_t i=0;i<length&&text[i]!=';';i++){
+		int digit=hex_value(text[i]);
+		if(digit<0){errno=EINVAL;return -1;}
+		if(size>(UINT64_MAX-15U)/16U){errno=EFBIG;return -1;}
+		size=size*16U+(unsigned)digit;digits++;
+	}
+	if(!digits){errno=EINVAL;return -1;}
+	if(size>connection->config->max_body-connection->body_used){errno=EFBIG;return -1;}
+	connection->input_offset+=(size_t)(line-(connection->input+connection->input_offset))+2;
+	connection->chunk_left=(size_t)size;connection->chunk_total+=connection->chunk_left;
+	connection->state=size?CONN_BODY_CHUNK_DATA:CONN_BODY_TRAILERS;
+	return 1;
+}
+
+static int connection_advance(httpd_connection*connection,httpd_server*server){
+	for(;;){
+		size_t available=connection->input_length-connection->input_offset;
+		switch(connection->state){
+		case CONN_HEADER:{
+			int parsed=connection_parse_header(connection);
+			if(parsed<0)return -1;
+			if(!parsed)return 0;
+			break;
+		}
+		case CONN_BODY_FIXED:{
+			size_t take=connection->body_expected-connection->body_used;
+			if(take>available)take=available;
+			if(take){
+				if(!body_append(connection,connection->input+connection->input_offset,take))return -1;
+				connection->input_offset+=take;
+			}
+			if(connection->body_used==connection->body_expected)connection->state=CONN_DISPATCH;
+			else return 0;
+			break;
+		}
+		case CONN_BODY_CHUNK_SIZE:{
+			int parsed=connection_chunk_size(connection);
+			if(parsed<0)return -1;
+			if(!parsed)return 0;
+			break;
+		}
+		case CONN_BODY_CHUNK_DATA:{
+			size_t take=connection->chunk_left;
+			if(take>available)take=available;
+			if(take){
+				if(!body_append(connection,connection->input+connection->input_offset,take))return -1;
+				connection->input_offset+=take;connection->chunk_left-=take;
+			}
+			if(connection->chunk_left)return 0;
+			connection->state=CONN_BODY_CHUNK_END;
+			break;
+		}
+		case CONN_BODY_CHUNK_END:
+			if(available<2)return 0;
+			if(connection->input[connection->input_offset]!='\r'||
+				connection->input[connection->input_offset+1]!='\n'){errno=EINVAL;return -1;}
+			connection->input_offset+=2;connection->state=CONN_BODY_CHUNK_SIZE;
+			break;
+		case CONN_BODY_TRAILERS:
+			if(available>=2&&connection->input[connection->input_offset]=='\r'&&
+				connection->input[connection->input_offset+1]=='\n'){
+				connection->input_offset+=2;connection->state=CONN_DISPATCH;break;
+			}
+			unsigned char*tail=memmem(connection->input+connection->input_offset,available,"\r\n\r\n",4);
+			if(!tail){
+				if(available>connection->config->max_header){errno=EMSGSIZE;return -1;}
+				return 0;
+			}
+			connection->input_offset=(size_t)(tail-connection->input)+4;
+			connection->state=CONN_DISPATCH;
+			break;
+		case CONN_DISPATCH:
+			connection->request.body_length=connection->body_used;
+			dispatch_response(connection,server);
+			return 0;
+		default:return -1;
+		}
+	}
+}
+
+static int request_error_status(int error){
+	switch(error){
+	case EFBIG:case E2BIG:return 413;
+	case EMSGSIZE:return 431;
+	case ENOTSUP:return 501;
+	default:return 400;
+	}
+}
+
+static ssize_t plain_read(httpd_connection*connection,void*buffer,size_t size){
+	(void)connection->transport_state;
+	return read(connection->fd,buffer,size);
+}
+
+static ssize_t plain_write(httpd_connection*connection,const void*buffer,size_t size){
+	(void)connection->transport_state;
+	return write(connection->fd,buffer,size);
+}
+
+static __attribute__((noinline)) bool connection_read(
+	httpd_connection*connection,httpd_server*server
+){
+	for(;;){
+		ssize_t got=connection->transport_read(connection,connection->read_buffer,
+			sizeof(connection->read_buffer));
+		if(got>0){
+			size_t limit=connection->config->max_request+connection->config->max_header;
+			if(connection->input_length+ (size_t)got>limit){errno=EFBIG;return false;}
+			if(!input_reserve(connection,connection->input_length+(size_t)got))return false;
+			memcpy(connection->input+connection->input_length,
+				connection->read_buffer,(size_t)got);
+			connection->input_length+=(size_t)got;
+			connection->deadline=monotonic_ms()+connection->config->timeout_ms;
+			continue;
+		}
+		if(got==0){connection->eof=true;break;}
+		if(errno==EINTR)continue;
+		if(errno==EAGAIN||errno==EWOULDBLOCK)break;
+		return false;
+	}
+	int advanced=connection_advance(connection,server);
+	if(advanced<0){
+		int error=errno?:EINVAL;
+		connection_error(connection,request_error_status(error),"bad request\n");
+	}else if(connection->eof&&connection->state!=CONN_WRITE&&connection->state!=CONN_CLOSE){
+		connection_error(connection,400,"incomplete request\n");
+	}
+	return true;
+}
+
+static bool connection_queue_body(httpd_connection*connection){
+	httpd_response*response=&connection->response;
+	size_t left=response->body_length-connection->body_sent;
+	if(!left)return true;
+	size_t take=left<16384U?left:16384U;
+	if(response->body_fd>=0){
+		if(!output_reserve(connection,take))return false;
+		ssize_t got=read(response->body_fd,connection->output,take);
+		if(got<=0){if(!got)errno=EIO;return false;}
+		connection->output_length=(size_t)got;
+	}else{
+		if(response->chunked){
+			char prefix[32];
+			int length=snprintf(prefix,sizeof(prefix),"%zx\r\n",take);
+			if(length<0||!output_reserve(connection,(size_t)length+take+2U))return false;
+			memcpy(connection->output,prefix,(size_t)length);
+			memcpy(connection->output+length,response->body+connection->body_sent,take);
+			memcpy(connection->output+length+take,"\r\n",2);
+			connection->output_length=(size_t)length+take+2U;
+		}else{
+			if(!output_reserve(connection,take))return false;
+			memcpy(connection->output,response->body+connection->body_sent,take);
+			connection->output_length=take;
+		}
+	}
+	connection->output_offset=0;connection->body_sent+=take;
+	return true;
+}
+
+static void connection_finish(httpd_connection*connection,httpd_server*server){
+	(void)server;
+	response_reset(&connection->response);
+	httpd_free_request(&connection->request);
+	memset(&connection->request,0,sizeof(connection->request));
+	connection->input_length-=connection->input_offset;
+	if(connection->input_length)
+		memmove(connection->input,connection->input+connection->input_offset,
+			connection->input_length);
+	connection->input_offset=0;
+	connection->body_used=connection->body_expected=connection->chunk_left=connection->chunk_total=0;
+	connection->chunked_input=false;connection->eof=false;
+	connection->active_route=NULL;
+	connection->state=CONN_HEADER;
+	connection->deadline=monotonic_ms()+connection->config->keepalive_ms;
+}
+
+static bool connection_write(httpd_connection*connection,httpd_server*server){
+	httpd_response*response=&connection->response;
+	for(;;){
+		if(connection->output_offset<connection->output_length){
+			ssize_t sent=connection->transport_write(connection,
+				connection->output+connection->output_offset,
+				connection->output_length-connection->output_offset);
+			if(sent>0){
+				connection->output_offset+=(size_t)sent;
+				connection->deadline=monotonic_ms()+connection->config->write_timeout_ms;
+				if(connection->output_offset<connection->output_length)return true;
+				continue;
+			}
+			if(sent<0&&errno==EINTR)continue;
+			if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK))return true;
+			return false;
+		}
+		connection->output_offset=connection->output_length=0;
+		if(response->head||!response->body_length||connection->body_sent>=response->body_length){
+			if(response->chunked&&!response->head){
+				if(!output_text(connection,"0\r\n\r\n"))return false;
+			}
+			if(connection->output_length)continue;
+			connection->body_sent=response->body_length;
+			if(response->close||!connection->request.keepalive){connection->state=CONN_CLOSE;return true;}
+			connection_finish(connection,server);
+			if(connection->input_offset<connection->input_length){
+				int advanced=connection_advance(connection,server);
+				if(advanced<0){
+					int error=errno?:EINVAL;
+					connection_error(connection,request_error_status(error),"bad request\n");
+				}
+			}
+			return true;
+		}
+		if(!connection_queue_body(connection))return false;
+	}
+}
+
+static void connection_close(httpd_connection*connection){
+	if(!connection)return;
+	if(connection->fd>=0)close(connection->fd);
+	response_reset(&connection->response);
+	httpd_free_request(&connection->request);
+	httpd_config_unref(connection->config);
+	free(connection->input);free(connection->output);free(connection);
+}
+
+static bool listener_open(const httpd_listen*endpoint,int*fd){
+	struct addrinfo hints={.ai_family=AF_UNSPEC,.ai_socktype=SOCK_STREAM,.ai_flags=AI_PASSIVE|AI_NUMERICSERV};
+	struct addrinfo*result=NULL,*address;
+	char service[8];
+	int error,one=1;
+	snprintf(service,sizeof(service),"%u",endpoint->port);
+	error=getaddrinfo(endpoint->address[0]?endpoint->address:NULL,service,&hints,&result);
+	if(error){errno=EADDRNOTAVAIL;return false;}
+	for(address=result;address;address=address->ai_next){
+		int socket_fd=socket(address->ai_family,address->ai_socktype|SOCK_CLOEXEC,address->ai_protocol);
+		int flags;
+		if(socket_fd<0)continue;
+		setsockopt(socket_fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
+		if(address->ai_family==AF_INET6)setsockopt(socket_fd,IPPROTO_IPV6,IPV6_V6ONLY,&one,sizeof(one));
+		if(bind(socket_fd,address->ai_addr,address->ai_addrlen)<0||listen(socket_fd,64)<0||
+			(flags=fcntl(socket_fd,F_GETFL))<0||fcntl(socket_fd,F_SETFL,flags|O_NONBLOCK)<0){
+			close(socket_fd);continue;
+		}
+		*fd=socket_fd;freeaddrinfo(result);return true;
+	}
+	freeaddrinfo(result);return false;
+}
+
+static void server_listeners_close(httpd_server*server){
+	for(size_t i=0;i<server->listener_count;i++){
+		close(server->listeners[i]);server->listeners[i]=-1;
+	}
+	server->listener_count=0;
+}
+
+static bool server_listeners_open(httpd_server*server){
+	server_listeners_close(server);
+	for(size_t i=0;i<server->config->listener_count;i++){
+		int fd=-1;
+		if(!listener_open(&server->config->listeners[i],&fd)){
+			int error=errno;
+			aux_log(AUX_LOG_WARN,"httpd","listen %s:%u: %s",server->config->listeners[i].address,
+				server->config->listeners[i].port,strerror(error));
+			continue;
+		}
+		server->listeners[server->listener_count++]=fd;
+		aux_log(AUX_LOG_INFO,"httpd","listening on %s:%u",server->config->listeners[i].address,
+			server->config->listeners[i].port);
+	}
+	return server->listener_count>0||!server->config->listener_count;
+}
+
+static void config_event(int bus,int subscription,const ipcbus_message*message,void*opaque){
+	httpd_server*server=opaque;
+	(void)bus;(void)subscription;
+	if(conf_changed(message,HTTPD_CONFIG_PATH)){
+		server->dirty=true;
+		if(message&&(message->type==IPCBUS_MSG_LOST||message->type==IPCBUS_MSG_HANGUP))
+			server->subscription=-1;
+	}
+}
+
+static bool server_connect(httpd_server*server){
+	if(server->bus>=0)return true;
+	if((server->bus=ipcbus_create())<0)return false;
+	if((server->subscription=conf_watch(server->bus,config_event,server))<0){
+		ipcbus_destroy(server->bus);server->bus=-1;return false;
+	}
+	server->dirty=true;
+	return true;
+}
+
+static void server_disconnect(httpd_server*server){
+	if(server->bus>=0)ipcbus_destroy(server->bus);
+	server->bus=-1;server->subscription=-1;
+}
+
+static bool server_reload(httpd_server*server){
+	httpd_config*config=httpd_config_load(server->bus);
+	if(!config){aux_log(AUX_LOG_WARN,"httpd","configuration reject: %s",strerror(errno));return false;}
+	httpd_config*old=server->config;
+	server->config=config;server->dirty=false;
+	if(old){server_listeners_close(server);httpd_config_unref(old);}
+	if(!server_listeners_open(server)){
+		aux_log(AUX_LOG_WARN,"httpd","no listeners started");
+	}
+	httpd_config_log(config,"configuration loaded");
+	return true;
+}
+
+static void connection_remote(int fd,char*text,size_t size){
+	struct sockaddr_storage address;
+	socklen_t length=sizeof(address);
+	if(getpeername(fd,(struct sockaddr*)&address,&length)<0){copy_string(text,size,"unknown");return;}
+	if(address.ss_family==AF_INET){
+		char host[INET_ADDRSTRLEN];
+		struct sockaddr_in*in=(struct sockaddr_in*)&address;
+		if(inet_ntop(AF_INET,&in->sin_addr,host,sizeof(host)))
+			snprintf(text,size,"%s:%u",host,ntohs(in->sin_port));else copy_string(text,size,"unknown");
+	}else if(address.ss_family==AF_INET6){
+		char host[INET6_ADDRSTRLEN];
+		struct sockaddr_in6*in6=(struct sockaddr_in6*)&address;
+		if(inet_ntop(AF_INET6,&in6->sin6_addr,host,sizeof(host)))
+			snprintf(text,size,"[%s]:%u",host,ntohs(in6->sin6_port));else copy_string(text,size,"unknown");
+	}else copy_string(text,size,"unknown");
+}
+
+static httpd_connection*server_accept(httpd_server*server,int listener,size_t current){
+	if(current>=server->config->max_connections){
+		return NULL;
+	}
+	int fd=accept(listener,NULL,NULL),flags;
+	if(fd<0)return NULL;
+	if((flags=fcntl(fd,F_GETFL))<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0||
+		fcntl(fd,F_SETFD,FD_CLOEXEC)<0){close(fd);return NULL;}
+	httpd_connection*connection=calloc(1,sizeof(*connection));
+	if(!connection){close(fd);return NULL;}
+	connection->fd=fd;connection->config=server->config;httpd_config_ref(server->config);
+	connection->transport_read=plain_read;connection->transport_write=plain_write;
+	connection->state=CONN_HEADER;connection->response.body_fd=-1;
+	connection->deadline=monotonic_ms()+server->config->timeout_ms;
+	connection_remote(fd,connection->remote,sizeof(connection->remote));
+	return connection;
+}
+
+static bool connection_expired(const httpd_connection*connection,uint64_t now){
+	return connection->deadline&&now>=connection->deadline;
+}
+
+static int httpd_loop(httpd_server*server){
+	httpd_connection*connections[HTTPD_MAX_CONNECTIONS]={0};
+	size_t connection_count=0;
+	struct pollfd pollfd[HTTPD_MAX_LISTENERS+HTTPD_MAX_CONNECTIONS];
+	while(!httpd_stop){
+		(void)ipcbus_poll(server->bus,0);
+		if(server->subscription<0){
+			server_disconnect(server);
+			if(!server_connect(server))aux_log(AUX_LOG_WARN,"httpd","configuration service unavailable: %s",strerror(errno));
+		}
+		if(server->dirty&&server->bus>=0)server_reload(server);
+		size_t polled=0;
+		for(size_t i=0;i<server->listener_count&&
+			connection_count<server->config->max_connections;i++){
+			pollfd[polled]=(struct pollfd){.fd=server->listeners[i],.events=POLLIN};
+			polled++;
+		}
+		size_t listener_polled=polled;
+		size_t connection_polled=connection_count;
+		for(size_t i=0;i<connection_count;i++){
+			short events=POLLIN;
+			if(connections[i]->state==CONN_WRITE)events=POLLOUT;
+			pollfd[polled]=(struct pollfd){.fd=connections[i]->fd,.events=events};
+			polled++;
+		}
+		int ready=poll(pollfd,polled,server->listener_count||connection_count?300:1000);
+		if(ready<0&&errno!=EINTR){
+			aux_log(AUX_LOG_ERR,"httpd","poll: %s",strerror(errno));break;
+		}
+		for(size_t i=0;i<listener_polled;i++){
+			if(!(pollfd[i].revents&POLLIN))continue;
+			for(;;){
+				httpd_connection*connection=server_accept(server,server->listeners[i],connection_count);
+				if(!connection)break;
+				if(connection_count>=HTTPD_MAX_CONNECTIONS){
+					connection_close(connection);break;
+				}
+				connections[connection_count++]=connection;
+			}
+		}
+		for(size_t i=0;i<connection_polled;i++){
+			httpd_connection*connection=connections[i];
+			short revents=pollfd[listener_polled+i].revents;
+			if(connection->fd<0)continue;
+			if(revents&(POLLERR|POLLNVAL)){connection->state=CONN_CLOSE;continue;}
+			if(revents&POLLIN&&connection->state!=CONN_WRITE&&connection->state!=CONN_CLOSE){
+				if(!connection_read(connection,server)){connection->state=CONN_CLOSE;}
+			}
+			if(connection->state==CONN_DISPATCH)dispatch_response(connection,server);
+			if(connection->state==CONN_WRITE&&(revents&POLLOUT||connection->output_length)){
+				if(!connection_write(connection,server))connection->state=CONN_CLOSE;
+			}
+			if(revents&POLLHUP&&connection->state!=CONN_WRITE)connection->state=CONN_CLOSE;
+			if(connection_expired(connection,monotonic_ms()))connection->state=CONN_CLOSE;
+		}
+		size_t kept=0;
+		for(size_t i=0;i<connection_count;i++){
+			if(connections[i]->state==CONN_CLOSE){connection_close(connections[i]);continue;}
+			connections[kept++]=connections[i];
+		}
+		connection_count=kept;
+	}
+	for(size_t i=0;i<connection_count;i++)connection_close(connections[i]);
+	server_listeners_close(server);
+	return 0;
+}
+
+static void httpd_help(void){
+	puts("Usage: nettools httpd [OPTION...]\n\n"
+	     "Serve HTTP/1.1 static files and script routes from confd\n"
+	     "configuration at /network/httpd.  The service is not started by default.\n\n"
+	     "  -h, --help    show this help");
+}
+
+static void startup_ready(void){
+	const char*text=getenv("ESYSMGR_STARTUP_FD");
+	int fd;
+	if(!text||(fd=atoi(text))<3)return;
+	(void)write(fd,"OK\n",3);
+	close(fd);
+}
+
+int httpd_main(int argc,char**argv){
+	struct sigaction action={.sa_handler=stop_signal};
+	httpd_server server={.bus=-1,.subscription=-1,.running=true};
+	for(int i=1;i<argc;i++){
+		if(!strcmp(argv[i],"--help")||!strcmp(argv[i],"-h")){httpd_help();return 0;}
+		fprintf(stderr,"httpd: unknown argument: %s\n",argv[i]);return 2;
+	}
+	sigemptyset(&action.sa_mask);
+	sigaction(SIGINT,&action,NULL);sigaction(SIGTERM,&action,NULL);
+	signal(SIGPIPE,SIG_IGN);
+	for(size_t i=0;i<HTTPD_MAX_LISTENERS;i++)server.listeners[i]=-1;
+	server_connect(&server);
+	if(server.bus>=0)server_reload(&server);
+	else httpd_config_log(NULL,"httpd started without configuration service");
+	startup_ready();
+	int result=httpd_loop(&server);
+	if(server.config)httpd_config_unref(server.config);
+	server_disconnect(&server);
+	return result;
+}
