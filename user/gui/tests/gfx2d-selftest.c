@@ -676,7 +676,10 @@ out:
 	setenv("AUX_LV_GFX2D","1",1);
 }
 
-int main(void){
+extern int gui_uncached_selftest(void);
+
+int main(int argc,char**argv){
+	if(argc==2&&!strcmp(argv[1],"--uncached"))return gui_uncached_selftest();
 	unsetenv("AUX_LV_GFX2D");
 	if(aux_lv_init()<0)return 1;
 	check(aux_lv_gfx2d_init()!=NULL,"automatic draw selection is available without an override");

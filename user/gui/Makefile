@@ -185,7 +185,10 @@ target-flags-user-gui-tests-gfx2d-selftest.c.o += \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-tests-uncached-selftest.c.o += \
+	$(target-flags-user-gui-tests-gfx2d-selftest.c.o)
 $(O)/user/gui-gfx2d-selftest.elf: $(O)/user/gui/tests/gfx2d-selftest.c.o \
+	$(O)/user/gui/tests/uncached-selftest.c.o \
 	$(O)/user/gui/tests/window-fake.c.o \
 	$(O)/user/libgui.so $(O)/user/liblvgl.so
 gui-gfx2d-selftest: $(O)/user/gui-gfx2d-selftest.elf

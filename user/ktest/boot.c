@@ -382,6 +382,10 @@ int ktest_boot(void){
 	}
 	start_dhcp();
 	if(!strcmp(mode,"--test")){
+		if(arg&&!strcmp(arg,"gui-uncached")){
+			char*const argv[]={"/bin/gui-gfx2d-selftest","--uncached",NULL};
+			return run(argv[0],argv);
+		}
 		if(arg&&!strcmp(arg,"portal")){
 			char*const portal_argv[]={"/bin/portal-selftest",NULL};
 			return run(portal_argv[0],portal_argv);
