@@ -1060,7 +1060,8 @@ static int service_start(unit*u){
 	s->kill_timer.ctx=u;
 	s->term_timer.fn=term_fire;
 	s->term_timer.ctx=u;
-	if(!(s->cg=cgroup_open(u->name,on_empty,u)))mgr_log(LOG_WARN,"%s: runs without a control group",u->name);
+	if(!s->cg)s->cg=cgroup_open(u->name,on_empty,u);
+	if(!s->cg)mgr_log(LOG_WARN,"%s: runs without a control group",u->name);
 	// what an earlier run left behind does not belong to this one
 	else if(cgroup_populated(s->cg))(void)cgroup_kill_all(s->cg);
 	if(s->actions[ST_START_PRE]){
