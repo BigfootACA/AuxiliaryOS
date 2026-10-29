@@ -2,7 +2,8 @@
 
 static void ext_release_claim(ext_super*sb,filesystem*fs){
 	if(unlikely(!sb||!sb->claimed))return;
-	if(sb->shared_claim)blk_release_shared(sb->disk);
+	if(sb->claim_count)blk_release_range(sb->disk,fs,sb->claim_start,sb->claim_count);
+	else if(sb->shared_claim)blk_release_shared(sb->disk);
 	else blk_release(sb->disk,fs);
 	sb->claimed=false;
 }
@@ -101,8 +102,10 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	sb->media_generation=blk_disk_media_generation(disk);
 	sb->read_only=has_bit(fs->mount_flags,MS_RDONLY);
 	sb->shared_claim=sb->read_only;
+	sb->claim_start=0;
+	sb->claim_count=disk->capacity;
 	mutex_init(&sb->lock,"ext4");
-	r=sb->shared_claim?blk_claim_shared(disk):blk_claim(disk,fs);
+	r=blk_claim_range(disk,fs,sb->claim_start,sb->claim_count);
 	if(unlikely(r!=0))goto fail;
 	sb->claimed=true;
 	if(unlikely((r=ext_raw_read(sb,1024,sb->raw_super,sizeof(sb->raw_super)))!=0))goto fail;

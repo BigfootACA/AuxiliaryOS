@@ -90,6 +90,8 @@ struct fat_super{
 	bool was_dirty;
 	bool dirty;
 	bool shared_claim;
+	sector_t claim_start;
+	sector_t claim_count;
 	uint8_t active_fat;
 	bool claimed;
 	uint16_t bytes_per_sector;

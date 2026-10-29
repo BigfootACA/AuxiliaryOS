@@ -140,6 +140,8 @@ struct ext_super{
 	mutex lock;
 	bool claimed;
 	bool shared_claim;
+	sector_t claim_start;
+	sector_t claim_count;
 	bool read_only;
 	bool has_filetype;
 	bool has_extents;

@@ -12,6 +12,12 @@
 #include<kernel/storage/block-registry.h>
 #include<kernel/core/kernel.h>
 
+struct blk_range_claim{
+	blk_range_claim*next;
+	void*holder;
+	sector_t start,end;
+};
+
 static void blk_wait_for_completion(completion*done){
 	while(wait_for_completion(done)!=0)task_yield();
 }
@@ -63,6 +69,9 @@ static int bio_validate(bio*b){
 	if(unlikely(b->op!=BIO_READ&&b->op!=BIO_WRITE&&b->op!=BIO_FLUSH&&b->op!=BIO_RESET))RET(EINVAL);
 	if(unlikely(b->extended_verify&&b->op!=BIO_RESET))RET(EINVAL);
 	if(unlikely(b->op==BIO_WRITE&&blk_disk_read_only(b->disk)))RET(EROFS);
+	if(unlikely(b->op==BIO_WRITE&&blk_write_protected_range(
+		b->disk,b->sector,(b->bytes+BLOCK_SECTOR_SIZE-1)/BLOCK_SECTOR_SIZE)))
+		return EBUSY;
 	if(b->op==BIO_READ||b->op==BIO_WRITE){
 		if(!blk_disk_media_present(b->disk))RET(ENOMEDIUM);
 	}
@@ -230,7 +239,8 @@ int blk_claim(gendisk*d,void*holder){
 	int r=0;
 	if(unlikely(!(d=whole_disk(d))||!holder))RET(EINVAL);
 	spinlock_lock(&d->claim_lock);
-	if(!d->claim_holder&&!d->shared_claim_count)d->claim_holder=holder,d->claim_count=1;
+	if(d->range_claims)r=EBUSY;
+	else if(!d->claim_holder&&!d->shared_claim_count)d->claim_holder=holder,d->claim_count=1;
 	else if(d->claim_holder==holder)d->claim_count++;
 	else r=EBUSY;
 	spinlock_unlock(&d->claim_lock);
@@ -268,7 +278,70 @@ bool blk_claimed(gendisk*d){
 	bool claimed;
 	if(unlikely(!(d=whole_disk(d))))return false;
 	spinlock_lock(&d->claim_lock);
-	claimed=d->claim_holder!=NULL||d->shared_claim_count!=0;
+	claimed=d->claim_holder!=NULL||d->shared_claim_count!=0||d->range_claims!=NULL;
 	spinlock_unlock(&d->claim_lock);
 	return claimed;
+}
+
+bool blk_write_protected_range(gendisk*d,sector_t start,sector_t count){
+	return blk_write_protected_range_owner(d,start,count,NULL);
+}
+
+bool blk_write_protected_range_owner(gendisk*d,sector_t start,sector_t count,void*owner){
+	gendisk*root=whole_disk(d);
+	sector_t end;
+	bool protected=false;
+	if(unlikely(!root||!count||start>UINT64_MAX-count))return true;
+	end=start+count;
+	if(blk_disk_read_only(d))return true;
+	spinlock_lock(&root->claim_lock);
+	for(blk_range_claim*claim=root->range_claims;claim;claim=claim->next)
+		if(start<claim->end&&end>claim->start&&claim->holder!=owner){
+			protected=true;
+			break;
+		}
+	spinlock_unlock(&root->claim_lock);
+	return protected;
+}
+
+int blk_claim_range(gendisk*d,void*holder,sector_t start,sector_t count){
+	gendisk*root=whole_disk(d);
+	sector_t end;
+	blk_range_claim*claim;
+	int r=0;
+	if(unlikely(!root||!holder||!count||start>UINT64_MAX-count))RET(EINVAL);
+	end=start+count;
+	if(unlikely(!(claim=malloc(sizeof(*claim)))))RET(ENOMEM);
+	spinlock_lock(&root->claim_lock);
+	if(root->claim_holder||root->shared_claim_count)r=EBUSY;
+	if(!r)for(blk_range_claim*cur=root->range_claims;cur;cur=cur->next)
+		if(start<cur->end&&end>cur->start&&cur->holder!=holder){r=EBUSY;break;}
+	if(!r){
+		claim->holder=holder;
+		claim->start=start;
+		claim->end=end;
+		claim->next=root->range_claims;
+		root->range_claims=claim;
+	}
+	spinlock_unlock(&root->claim_lock);
+	if(r)free(claim);
+	return r;
+}
+
+void blk_release_range(gendisk*d,void*holder,sector_t start,sector_t count){
+	gendisk*root=whole_disk(d);
+	sector_t end;
+	blk_range_claim*claim=NULL;
+	if(unlikely(!root||!holder||!count||start>UINT64_MAX-count))return;
+	end=start+count;
+	spinlock_lock(&root->claim_lock);
+	for(blk_range_claim**link=&root->range_claims;*link;link=&(*link)->next)
+		if((*link)->holder==holder&&(*link)->start==start&&(*link)->end==end){
+			claim=*link;
+			*link=claim->next;
+			break;
+		}
+	WARN_ON(!claim);
+	spinlock_unlock(&root->claim_lock);
+	free(claim);
 }

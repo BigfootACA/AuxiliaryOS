@@ -13,7 +13,9 @@ int storage_lun_sync(storage_lun*lun){
 
 static void storage_lun_close(storage_lun*lun){
 	if(lun->disk){
-		blk_release(lun->disk,lun);
+		if(lun->range_claim)
+			blk_release_range(lun->disk,lun,0,lun->disk->capacity);
+		else blk_release(lun->disk,lun);
 		blk_disk_put(lun->disk);
 	}
 	if(lun->backing)file_close(lun->backing);
@@ -32,7 +34,9 @@ int storage_lun_load(storage_lun*lun){
 	if((r=file_open(NULL,&fo,lun->path,lun->read_only?FILE_READ:FILE_RW)))return r;
 	if(fo->type==FILE_BLOCK){
 		if(!(disk=blk_disk_get_by_dev(fo->rdev))){r=ENODEV;goto fail;}
-		if((r=blk_claim(disk,lun)))goto fail;
+		r=blk_claim_range(disk,lun,0,disk->capacity);
+		lun->range_claim=!r;
+		if(r)goto fail;
 		if(!blk_disk_media_present(disk))r=ENOMEDIUM;
 		else if(!lun->read_only&&blk_disk_read_only(disk))r=EROFS;
 		else if(disk->capacity>INT64_MAX/512U)r=EOVERFLOW;
@@ -40,13 +44,16 @@ int storage_lun_load(storage_lun*lun){
 			bytes=disk->capacity*512U;
 			block=disk->logical_block_size?:512U;
 		}
-		if(r){blk_release(disk,lun);goto fail;}
+		if(r){
+			blk_release_range(disk,lun,0,disk->capacity);
+			goto fail;
+		}
 	}else if(fo->type!=FILE_NORMAL){r=EINVAL;goto fail;}
 	else if((r=file_get_size(fo,&bytes)))goto fail;
 	if(!bytes||bytes>INT64_MAX||block<512U||block>STORAGE_BUFFER||
 	   (block&(block-1U))||bytes%block){
 		r=EINVAL;
-		if(disk)blk_release(disk,lun);
+		if(disk)blk_release_range(disk,lun,0,disk->capacity);
 		goto fail;
 	}
 	lun->backing=fo;

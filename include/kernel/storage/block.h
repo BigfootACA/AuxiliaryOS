@@ -54,6 +54,7 @@ typedef struct bio bio;
 typedef struct request request;
 typedef struct request_queue request_queue;
 typedef struct gendisk gendisk;
+typedef struct blk_range_claim blk_range_claim;
 typedef struct block_device_operations block_device_operations;
 typedef struct blk_crypto_config blk_crypto_config;
 typedef struct blk_crypto_key blk_crypto_key;
@@ -248,6 +249,8 @@ struct gendisk{
 	void*claim_holder;
 	unsigned claim_count;
 	unsigned shared_claim_count;
+	/* Mount claims cover only the requesting disk's native logical range. */
+	blk_range_claim*range_claims;
 	mutex raw_io_lock;
 	/* Protected by claim_lock, separate from persistent filesystem claims. */
 	void*raw_owner;
@@ -342,6 +345,8 @@ extern int blk_claim(gendisk*disk,void*holder);
 extern void blk_release(gendisk*disk,void*holder);
 extern int blk_claim_shared(gendisk*disk);
 extern void blk_release_shared(gendisk*disk);
+extern int blk_claim_range(gendisk*disk,void*holder,sector_t start,sector_t count);
+extern void blk_release_range(gendisk*disk,void*holder,sector_t start,sector_t count);
 extern bool blk_claimed(gendisk*disk);
 extern gendisk*blk_disk_get_by_name(const char*name);
 extern gendisk*blk_disk_get_by_partlabel(const char*label);

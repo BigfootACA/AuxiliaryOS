@@ -78,6 +78,8 @@ extern bool blk_disk_media_present(gendisk*disk);
 /* Zero denotes an untracked disk; never manufacture a media identity for it. */
 extern uint64_t blk_disk_media_generation(gendisk*disk);
 extern bool blk_raw_write_protected(gendisk*disk);
+extern bool blk_write_protected_range(gendisk*disk,sector_t start,sector_t count);
+extern bool blk_write_protected_range_owner(gendisk*disk,sector_t start,sector_t count,void*owner);
 extern int blk_disk_set_read_only(gendisk*disk,bool read_only);
 
 /*

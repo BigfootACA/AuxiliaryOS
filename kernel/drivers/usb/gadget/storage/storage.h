@@ -21,6 +21,7 @@ typedef struct storage_lun{
 	unsigned block_size,users;
 	uint32_t sense;
 	bool used,loading,removing,read_only,removable,ejected,prevent,attention;
+	bool range_claim;
 }storage_lun;
 
 typedef enum storage_direction{
