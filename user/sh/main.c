@@ -62,7 +62,7 @@ static void run_login_profile(const char*argv0){
 	free(profile);
 }
 
-int main(int argc,char**argv){
+int sh_main(int argc,char**argv){
 	int index=1;
 	sh_init_vars(argv[0]);
 	sh_pid=getpid();

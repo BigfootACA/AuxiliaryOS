@@ -101,6 +101,7 @@ static const applet applets[]={
 	{"seq",seq_main},
 	{"setfacl",setfacl_main},
 	{"setsid",setsid_main},
+	{"sh",sh_main},
 	{"shutdown",shutdown_main},
 	{"sleep",sleep_main},
 	{"sort",sort_main},
@@ -200,7 +201,7 @@ static bool owns_argument_boundary(const char*name){
 		!strcmp(name,"pkill")||!strcmp(name,"poweroff")||!strcmp(name,"prtstat")||
 		!strcmp(name,"ln")||!strcmp(name,"mv")||!strcmp(name,"nl")||!strcmp(name,"printf")||
 		!strcmp(name,"realpath")||!strcmp(name,"reboot")||!strcmp(name,"rename")||
-		!strcmp(name,"setsid")||!strcmp(name,"shutdown")||
+		!strcmp(name,"sh")||!strcmp(name,"setsid")||!strcmp(name,"shutdown")||
 		!strcmp(name,"pwd")||!strcmp(name,"ls")||!strcmp(name,"split")||
 		!strcmp(name,"sort")||!strcmp(name,"stat")||!strcmp(name,"sum")||!strcmp(name,"tsort")||
 		!strcmp(name,"sync")||!strcmp(name,"test")||

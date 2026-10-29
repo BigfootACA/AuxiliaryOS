@@ -74,6 +74,7 @@ int expand_long_options(
 int toolbox_print_help(const char*applet);
 int toolbox_print_version(const char*applet);
 
+int sh_main(int argc,char**argv);
 int arch_main(int argc,char**argv);
 int base32_main(int argc,char**argv);
 int base64_main(int argc,char**argv);
