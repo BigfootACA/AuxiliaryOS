@@ -12,7 +12,7 @@ enum rsn_security{RSN_OPEN,RSN_PSK,RSN_SAE,RSN_PSK_SHA256};
 struct cfg80211_rsn{
 	enum rsn_phase phase;
 	enum rsn_security security;
-	bool enabled,raw_pmk,h2e,mfp,reconnect,have_replay,have_m1,pairwise_protected;
+	bool enabled,raw_pmk,h2e,h2e_set,mfp,reconnect,have_replay,have_m1,pairwise_protected;
 	unsigned attempts,tokens,auth_logged;
 	int error,disconnect_error;
 	uint8_t ssid[32],credential[255],pmk[32],pmkid[16],ptk[48];
@@ -142,6 +142,7 @@ int cfg80211_rsn_connect(struct wireless_dev*d,ipcbus_view req){
 	}else if(cred.at)return EINVAL;
 	bool h2e=false,reconnect=true;
 	ipcbus_view v=ipcbus_view_get(req,"h2e");
+	bool h2e_set=v.at;
 	if(v.at&&!ipcbus_view_bool(v,&h2e))return EINVAL;
 	if(h2e&&mode!=RSN_SAE)return EINVAL;
 	v=ipcbus_view_get(req,"reconnect");
@@ -158,6 +159,7 @@ int cfg80211_rsn_connect(struct wireless_dev*d,ipcbus_view req){
 	cfg80211_rsn_stop(d);
 	struct cfg80211_rsn*s=d->rsn;
 	s->security=mode;s->enabled=true;s->reconnect=reconnect;s->h2e=h2e;s->raw_pmk=raw;
+	s->h2e_set=h2e_set;
 	s->frequency=frequency;
 	memcpy(s->ssid,ssid,s->ssid_len=len);
 	if(key)memcpy(s->credential,key,s->credential_len=key_len);
@@ -256,12 +258,18 @@ void cfg80211_rsn_scan_done(struct wireless_dev*d,bool aborted){
 	int r=0;
 	if(s->security==RSN_SAE){
 		const uint8_t*xe=rsn_ie(best->ies,best->ie_len,244);
+		if(xe&&(!xe[1]||xe[1]>16||(xe[2]&15)+1!=xe[1])){
+			cfg80211_rsn_lost(d,EPROTO);return;
+		}
+		if(!s->h2e_set)s->h2e=xe&&(xe[2]&0x20);
+		s->ap_xe_len=0;
 		if(s->h2e){
-			if(!xe||!xe[1]||xe[1]>16||(xe[2]&15)+1!=xe[1]||!(xe[2]&0x20)){
+			if(!xe||!(xe[2]&0x20)){
 				cfg80211_rsn_lost(d,EOPNOTSUPP);return;
 			}
 			memcpy(s->ap_xe,xe,s->ap_xe_len=xe[1]+2);
 		}
+		log_info("SAE group 19 %s, RSNXE %#x",s->h2e?"H2E":"hunting-and-pecking",xe?xe[2]:0);
 		d->sae=crypto_sae_create_group(d->netdev->dev_addr,best->bssid,s->credential,s->credential_len,
 			19,s->h2e,s->ssid,s->ssid_len);
 		if(!d->sae)r=errno?:EKEYREJECTED;

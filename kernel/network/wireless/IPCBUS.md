@@ -6,8 +6,11 @@ channel flags are 1 (disabled) and 2 (no initiating radiation).
 
 Station control methods at `/kernel/wireless/wlanN` require uid 0. `Connect`
 takes a binary `ssid` (1–32 bytes), `security` (`open`, `psk`, `psk-sha256`,
-`sae`), optional `reconnect` (default true), and optional `h2e` (default false,
-SAE only). Protected connections need `credential: {type, value}`: `value` is
+`sae`), optional `reconnect` (default true), and optional `h2e` (SAE only).
+Omitting `h2e` selects H2E when the peer advertises it in a valid RSNXE,
+otherwise hunting-and-pecking. Explicit true requires peer H2E support;
+explicit false selects hunting-and-pecking. A malformed RSNXE is rejected.
+Protected connections need `credential: {type, value}`: `value` is
 a blob, `type` is `passphrase` or `pmk`. PSK passphrases are 8–63 bytes, SAE
 passwords 1–255 bytes, and pre-derived PSK PMKs exactly 32 bytes. SAE requires
 a password. A secret-store client can supply this map without text files.

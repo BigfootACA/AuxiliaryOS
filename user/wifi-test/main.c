@@ -86,7 +86,7 @@ static int connect_test(int argc,char**argv){
 	ipcbus_value_set(args,"ssid",ipcbus_value_blob("aux-hwsim",9));
 	ipcbus_value_set(args,"security",ipcbus_value_string(security));
 	ipcbus_value_set(args,"reconnect",ipcbus_value_bool(reconnect));
-	ipcbus_value_set(args,"h2e",ipcbus_value_bool(h2e));
+	if(h2e)ipcbus_value_set(args,"h2e",ipcbus_value_bool(true));
 	if(strcmp(security,"open")){
 		static const uint8_t pmk[]={0x99,0x0a,0xca,0xec,0xdc,0xb5,0x79,0xb8,
 			0x93,0xfc,0x85,0xc4,0xcd,0x11,0x16,0x08,0x18,0x3c,0xc2,0x7e,

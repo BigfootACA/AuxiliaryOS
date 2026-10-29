@@ -100,13 +100,13 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
                 proc.kill()
                 proc.wait()
     print(f"PASS wireless: {cpus} vCPU, kernel and userspace scan/connect", flush=True)
-    for protocol in (["WPA2", "SHA256", "PMK"] if wpa2 else []) + (["WPA3", "H2E", "TOKEN"] if sae else []):
+    for protocol in (["WPA2", "SHA256", "PMK"] if wpa2 else []) + (["WPA3", "H2E", "H2E-AUTO", "TOKEN"] if sae else []):
         secure_log = logs / f"{protocol.lower()}-{cpus}.log"
         psk = protocol in ("WPA2", "SHA256", "PMK")
         mode = "mac80211_hwsim_secure" if psk else "mac80211_hwsim_sae mac80211_hwsim_token"
         if protocol == "SHA256":
             mode += " mac80211_hwsim_sha256"
-        if protocol == "H2E":
+        if protocol in ("H2E", "H2E-AUTO"):
             mode += " mac80211_hwsim_h2e"
         if protocol == "TOKEN":
             mode += " mac80211_hwsim_bad_token"
@@ -140,6 +140,8 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
                 expected = f"RSN {label}: kernel authentication passed"
                 if expected.encode() not in output:
                     raise RuntimeError(f"{protocol} handshake: {output.decode(errors='replace')}")
+                if protocol == "H2E-AUTO" and b"SAE group 19 H2E, RSNXE 0x20" not in output:
+                    raise RuntimeError("missing automatic SAE H2E selection")
                 peer_protocol = "WPA2" if psk else "WPA3"
                 if f"hwsim {peer_protocol} authenticator completed four-way".encode() not in output:
                     raise RuntimeError(f"{protocol} authenticator did not verify message 4")
