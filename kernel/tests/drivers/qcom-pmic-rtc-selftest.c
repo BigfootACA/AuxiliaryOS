@@ -326,6 +326,16 @@ static bool saw_event(qcom_pmic_fixture_event_type type,uint16_t address){
 	return false;
 }
 
+static unsigned writes_at(uint16_t address){
+	unsigned count=0;
+	for(size_t i=0;i<fixture->event_count;i++){
+		qcom_pmic_fixture_event*event=&fixture->events[i];
+		if(event->type==QCOM_PMIC_FIXTURE_WRITE&&event->address==address)
+			count++;
+	}
+	return count;
+}
+
 static bool write_sequence(uint16_t write_reg){
 	unsigned first=UINT_MAX,second=UINT_MAX,third=UINT_MAX;
 	for(size_t i=0;i<fixture->event_count;i++){
@@ -427,6 +437,8 @@ static int test_pm8941(void){
 	if(!(dev=new_dev(node,drv,"rtc-main")))goto out;
 	check(drv->probe(dev)==0,"probe a PM8941 RTC with an alarm");
 	started=true;
+	check(writes_at(ALARM_CTRL)==0,
+		"leave the mainline alarm control untouched during probe");
 	check(!read(RTC_CTRL,&ctrl,1)&&(ctrl&0x80),
 		"enable a stopped RTC counter during probe");
 	check(pm8xxx_ops.read_time(dev,&time)==0&&near_seconds(1000,time.tv_sec),
@@ -623,8 +635,8 @@ static int test_nvmem(void){
 		"defer the final small offset update");
 	check(drv->remove(dev)==0,"remove the nvmem-backed RTC");
 	started=false;
-	check(nvmem.writes==3&&nvmem_offset_value()==545,
-		"flush the deferred offset during remove");
+	check(nvmem.writes==2&&nvmem_offset_value()==540,
+		"leave a deferred offset unwritten on remove");
 	check(kern_reboot_notify_unregister(
 		REBOOT_PRIO_PRE,pm8xxx_rtc_reboot_notify,dev->data)==ENOENT,
 		"unregister the offset notifier on remove");
@@ -655,9 +667,12 @@ static int test_qpnp(void){
 		fill8(ALARM_CTRL,0x80)||fill32(RTC_READ,1000)||
 		fill32(ALARM_RW,2000))goto out;
 	if(!(dev=new_dev(node,drv,"qpnp-rtc")))goto out;
+	qcom_pmic_fixture_clear_events(fixture);
 	check(drv->probe(dev)==0,
 		"probe qpnp child resources by their RTC and alarm subtypes");
 	started=true;
+	check(writes_at(ALARM_CTRL)==1,
+		"issue the single downstream probe alarm-abort write");
 	check(!read(RTC_CTRL,&ctrl,1)&&(ctrl&0x80),
 		"require an enabled qpnp RTC counter");
 	check(!read(ALARM_CTRL,&ctrl,1)&&(ctrl&1),
