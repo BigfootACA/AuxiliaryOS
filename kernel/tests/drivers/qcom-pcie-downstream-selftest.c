@@ -4,7 +4,7 @@
 #define TAG "qcom-pcie-downstream-test"
 #include<kernel/tests/selftest.h>
 
-static uint8_t downstream_parf[0x400];
+static uint8_t downstream_parf[0x3000];
 static uint8_t downstream_phy[0x400];
 static fdt downstream_fdt;
 static qcom_pcie downstream_pcie;
@@ -231,14 +231,15 @@ static void downstream_sid_cases(unsigned*passed,unsigned*failed){
 	static const struct{
 		const char*what;
 		uint32_t base;
-		uint32_t map[8];
+		uint32_t map[12];
 		unsigned cells;
 		int error;
 	} cases[]={
-		{"maps RIDs into the translation table",0x800,{0x0100,0x20,0x800,2,0x0102,0x20,0x802,1},8,0},
-		{"rejects overlapping SID deltas",0x800,{0x0100,0x20,0x800,2,0x0101,0x20,0x801,1},8,EEXIST},
+		{"maps RIDs into the CRC table",0x800,{0x0100,0x20,0x800,1,0x0101,0x20,0x801,1,0x0102,0x20,0x802,1},12,0},
+		{"allows shared SIDs for distinct RIDs",0x800,{0x0100,0x20,0x800,1,0x0101,0x20,0x800,1},8,0},
 		{"rejects a SID below the base",0x800,{0x0100,0x20,0x7ff,1,0,0,0,0},8,ERANGE},
-		{"rejects a table entry past the last slot",0x800,{0x0100,0x20,0x80f,2,0,0,0,0},8,ERANGE},
+		{"rejects a SID offset wider than eight bits",0x800,{0x0100,0x20,0x900,1},4,ERANGE},
+		{"rejects a RID wider than sixteen bits",0x800,{0x10000,0x20,0x800,1},4,ERANGE},
 		{"rejects an unaligned iommu-map length",0x800,{0x0100,0x20,0x800,1,0,0,0,0},7,EINVAL},
 	};
 	for(unsigned i=0;i<ARRAY_SIZE(cases);i++){
@@ -254,14 +255,20 @@ static void downstream_sid_cases(unsigned*passed,unsigned*failed){
 		}
 		memzero(downstream_parf,sizeof(downstream_parf));
 		pcie=downstream_setup(tree);
-		check(qcom_pcie_config_downstream_sid(pcie)==cases[i].error,cases[i].what);
+		downstream_cfg.config_sid=true;
+		mmio_write32(downstream_parf+0x250,0x55);
+		check(qcom_pcie_config_sid(pcie)==cases[i].error,cases[i].what);
 		if(!cases[i].error){
-			check(mmio_read32(downstream_parf+PARF_BDF_TRANSLATE_N)==0x0100&&
-				mmio_read32(downstream_parf+PARF_BDF_TRANSLATE_N+4)==0x0101&&
-				mmio_read32(downstream_parf+PARF_BDF_TRANSLATE_N+8)==0x0102,
-				"writes each RID into its BDF translate slot");
-			check(!mmio_read32(downstream_parf+PARF_BDF_TO_SID_TABLE_N),
-				"leaves the CRC SID table to the 1.9 controller path");
+			for(unsigned cell=0;cell<cases[i].cells;cell+=4){
+				uint32_t expected=cases[i].map[cell]<<16|
+					(cases[i].map[cell+2]-cases[i].base)<<8;
+				unsigned matches=0;
+				for(unsigned slot=0;slot<256;slot++)
+					if((mmio_read32(downstream_parf+PARF_BDF_TO_SID_TABLE_N+slot*4)&0xffffff00)==expected)matches++;
+				check(matches==1,"writes each RID and SID offset once in the CRC table");
+			}
+			check(mmio_read32(downstream_parf+0x250)==0x55,
+				"leaves the legacy BDF translate table unchanged");
 		}
 		free(tree);
 	}
@@ -271,10 +278,11 @@ static void downstream_sid_cases(unsigned*passed,unsigned*failed){
 		if(!tree)check(false,"builds the missing base fixture");
 		else{
 			fdt_create_empty_tree(tree,4096);
-			downstream_set_cells(tree,"iommu-map",(const uint32_t[]){0,0,0,1},4);
+			downstream_set_cells(tree,"iommu-map",(const uint32_t[]){0x100,0x20,0x800,1},4);
 			pcie=downstream_setup(tree);
-			check(qcom_pcie_config_downstream_sid(pcie)==EINVAL,
-				"requires the downstream SID base");
+			downstream_cfg.config_sid=true;
+			check(!qcom_pcie_config_sid(pcie)&&mmio_read32(downstream_parf+0x2054)==0x01000000,
+				"uses the first mapping SID when the explicit base is absent");
 			free(tree);
 		}
 	}
