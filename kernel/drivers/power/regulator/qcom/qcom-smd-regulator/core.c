@@ -83,29 +83,35 @@ static int smd_regulator_write_active(struct qcom_smd_regulator*vreg){
 		sizeof(*req)*count);
 	if(!r){
 		vreg->enabled_updated=false;
-		vreg->uv_updated=false;
-		vreg->load_updated=false;
+		if(vreg->enabled){
+			vreg->uv_updated=false;
+			vreg->load_updated=false;
+		}
 	}
 	return r;
 }
 
 static int smd_regulator_enable(regulator_dev*rdev){
 	struct qcom_smd_regulator*vreg=regulator_get_drvdata(rdev);
+	bool old_enabled;
 	int r;
 	if(unlikely(!vreg))return EINVAL;
+	old_enabled=vreg->enabled;
 	vreg->enabled=true;
 	vreg->enabled_updated=true;
-	if((r=smd_regulator_write_active(vreg)))vreg->enabled=false;
+	if((r=smd_regulator_write_active(vreg)))vreg->enabled=old_enabled;
 	return r;
 }
 
 static int smd_regulator_disable(regulator_dev*rdev){
 	struct qcom_smd_regulator*vreg=regulator_get_drvdata(rdev);
+	bool old_enabled;
 	int r;
 	if(unlikely(!vreg))return EINVAL;
+	old_enabled=vreg->enabled;
 	vreg->enabled=false;
 	vreg->enabled_updated=true;
-	if((r=smd_regulator_write_active(vreg)))vreg->enabled=true;
+	if((r=smd_regulator_write_active(vreg)))vreg->enabled=old_enabled;
 	return r;
 }
 

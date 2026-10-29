@@ -674,6 +674,86 @@ out:
 	smd_test_cleanup(fixture,0);
 }
 
+static void smd_test_dirty_rollback(void){
+	smd_test_fixture*fixture=&smd_test_fixture_a;
+	smd_regulator_data*data;
+	struct qcom_smd_regulator*vreg;
+	const regulator_ops*ops;
+	const qcom_smd_rpm_fake_transfer*transfer;
+	int r=smd_test_init(fixture);
+
+	if(!r)r=smd_test_add_rail(fixture,"s1","dirty-s1");
+	if(!r)r=smd_test_attach_rpm(fixture,0);
+	if(!r)r=smd_test_probe(fixture);
+	check(r==0,"probe the dirty-request rollback fixture");
+	if(r){
+		smd_test_cleanup(fixture,0);
+		return;
+	}
+	data=fixture->provider_dev.data;
+	vreg=data->rails[0];
+	ops=vreg->desc.ops;
+	check(ops->set_voltage_sel(vreg->rdev,58)==0&&
+	      ops->set_load(vreg->rdev,200000)==0&&
+	      vreg->uv_updated&&vreg->load_updated,
+		"retain disabled voltage and load requests");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],EIO);
+	check(ops->enable(vreg->rdev)==EIO&&!vreg->enabled&&
+	      vreg->enabled_updated&&vreg->uv_updated&&vreg->load_updated,
+		"failed enable preserves all pending keys");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],0);
+	check(ops->set_load(vreg->rdev,210000)==0,
+		"send the rolled-back disable while caching a new load");
+	transfer=smd_test_transfer(fixture,0);
+	check(transfer&&transfer->count==12&&
+	      smd_test_kvp(transfer,0,SMD_REG_KEY_SWEN,0)&&
+	      !vreg->enabled_updated&&vreg->uv_updated&&vreg->load_updated,
+		"ACK clears only transmitted keys and retains unsent voltage and load");
+	check(ops->enable(vreg->rdev)==0,
+		"enable the rail after the disabled compensation request");
+	transfer=smd_test_transfer(fixture,1);
+	check(transfer&&transfer->count==36&&
+	      smd_test_kvp(transfer,0,SMD_REG_KEY_SWEN,1)&&
+	      smd_test_kvp(transfer,1,SMD_REG_KEY_UV,1100000)&&
+	      smd_test_kvp(transfer,2,SMD_REG_KEY_MA,210),
+		"the next enable carries both previously unsent keys");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],EIO);
+	check(ops->set_voltage_sel(vreg->rdev,66)==EIO&&
+	      vreg->selector==58&&vreg->uV==1100000&&vreg->uv_updated,
+		"failed voltage restores the cached value and keeps it dirty");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],0);
+	check(ops->set_load(vreg->rdev,300000)==0,
+		"a later load request also reconciles the rolled-back voltage");
+	transfer=smd_test_transfer(fixture,2);
+	check(transfer&&transfer->count==24&&
+	      smd_test_kvp(transfer,0,SMD_REG_KEY_UV,1100000)&&
+	      smd_test_kvp(transfer,1,SMD_REG_KEY_MA,300),
+		"reconciliation sends the visible voltage and new load");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],EIO);
+	check(ops->set_load(vreg->rdev,400000)==EIO&&
+	      vreg->load==300000&&vreg->load_updated,
+		"failed load restores the old aggregate and keeps it dirty");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],0);
+	check(ops->set_voltage_sel(vreg->rdev,66)==0,
+		"a later voltage request reconciles the rolled-back load");
+	transfer=smd_test_transfer(fixture,3);
+	check(transfer&&transfer->count==24&&
+	      smd_test_kvp(transfer,0,SMD_REG_KEY_UV,1200000)&&
+	      smd_test_kvp(transfer,1,SMD_REG_KEY_MA,300),
+		"reconciliation sends the visible load and new voltage");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],EIO);
+	check(ops->enable(vreg->rdev)==EIO&&vreg->enabled&&vreg->enabled_updated,
+		"failed repeated enable restores the actual prior enable state");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],0);
+	check(ops->disable(vreg->rdev)==0,"disable the rollback fixture");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],EIO);
+	check(ops->disable(vreg->rdev)==EIO&&!vreg->enabled&&vreg->enabled_updated,
+		"failed repeated disable restores the actual prior disable state");
+	qcom_smd_rpm_fake_set_error(&smd_test_rpm[0],0);
+	check(ops->disable(vreg->rdev)==0,"reconcile the final disabled state");
+	smd_test_cleanup(fixture,0);
+}
+
 static void smd_test_failures(void){
 	smd_test_fixture*fixture=&smd_test_fixture_b;
 	regulator *l1=NULL;
@@ -1340,6 +1420,7 @@ static int qcom_smd_regulator_selftest(void){
 	smd_test_tables();
 	smd_test_behavior();
 	smd_test_autostart();
+	smd_test_dirty_rollback();
 	smd_test_failures();
 	smd_test_pm8998();
 	smd_test_pm660();
