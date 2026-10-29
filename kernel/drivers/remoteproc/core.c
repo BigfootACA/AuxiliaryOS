@@ -21,6 +21,7 @@
 #include<kernel/firmware/firmware.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/sysfs.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/remoteproc/remoteproc.h>
 #include<kernel/task/task.h>
 
@@ -89,6 +90,39 @@ static const char*remoteproc_state_name(remoteproc_state state){
 		case REMOTEPROC_STOPPING:return "stopping";
 		default:return "offline";
 	}
+}
+
+static int remoteproc_bus_read_name(ipcbus_writer*w,void*private){
+	remoteproc*rproc=private;
+	if(!rproc||!rproc->name)return EINVAL;
+	return ipcbus_write_string(w,rproc->name);
+}
+
+static int remoteproc_bus_read_state(ipcbus_writer*w,void*private){
+	remoteproc*rproc=private;
+	if(!rproc)return EINVAL;
+	return ipcbus_write_string(w,remoteproc_state_name(remoteproc_get_state(rproc)));
+}
+
+static void remoteproc_bus_unregister(remoteproc*rproc){
+	if(rproc->bus_state)ipcbus_kproperty_destroy(rproc->bus_state);
+	if(rproc->bus_name)ipcbus_kproperty_destroy(rproc->bus_name);
+	rproc->bus_state=NULL,rproc->bus_name=NULL;
+}
+
+static int remoteproc_bus_register(remoteproc*rproc){
+	char path[FILE_PATH_MAX];
+	int used,r;
+	if(!rproc||!rproc->name||strchr(rproc->name,'/'))return EINVAL;
+	used=snprintf(path,sizeof(path),"/kernel/remoteproc/%s",rproc->name);
+	if(used<0||(size_t)used>=sizeof(path))return ENAMETOOLONG;
+	r=ipcbus_kproperty_create_lazy(path,"Name",IPCBUS_PROP_READONLY,
+		0777U,NULL,remoteproc_bus_read_name,rproc,&rproc->bus_name);
+	if(r)return r;
+	r=ipcbus_kproperty_create_lazy(path,"State",IPCBUS_PROP_READONLY,
+		0777U,NULL,remoteproc_bus_read_state,rproc,&rproc->bus_state);
+	if(r)remoteproc_bus_unregister(rproc);
+	return r;
 }
 
 static int remoteproc_sysfs_read_text(
@@ -457,7 +491,11 @@ int remoteproc_register(remoteproc*rproc){
 	int r;
 	if(unlikely(!rproc||!rproc->dev||!rproc->ops))return EINVAL;
 	if(rproc->registered)return EEXIST;
-	if((r=remoteproc_sysfs_register(rproc))!=0)return r;
+	if((r=remoteproc_bus_register(rproc))!=0)return r;
+	if((r=remoteproc_sysfs_register(rproc))!=0){
+		remoteproc_bus_unregister(rproc);
+		return r;
+	}
 	rproc->handoff=(device_handoff_offline){
 		.name=rproc->name,
 		.offline=remoteproc_handoff_offline,
@@ -465,6 +503,7 @@ int remoteproc_register(remoteproc*rproc){
 	};
 	if((r=device_handoff_offline_register(&rproc->handoff))!=0){
 		remoteproc_sysfs_unregister(rproc);
+		remoteproc_bus_unregister(rproc);
 		return r;
 	}
 	rproc->registered=true,rproc->removing=false;
@@ -488,6 +527,7 @@ fail:
 	rproc->registered=false;
 	(void)device_handoff_offline_unregister(&rproc->handoff);
 	remoteproc_sysfs_unregister(rproc);
+	remoteproc_bus_unregister(rproc);
 	return r;
 }
 
@@ -512,7 +552,10 @@ int remoteproc_unregister(remoteproc*rproc){
 		if(!r)r=join_result;
 	}
 	if(!r&&(join_result=device_handoff_offline_unregister(&rproc->handoff))!=0&&join_result!=ENOENT)r=join_result;
-	if(!r)remoteproc_sysfs_unregister(rproc);
+	if(!r){
+		remoteproc_sysfs_unregister(rproc);
+		remoteproc_bus_unregister(rproc);
+	}
 	/* A failed subdevice stop leaves the remote processor published. */
 	if(r)rproc->registered=true;
 	rproc->removing=false;

@@ -3,7 +3,9 @@
 #include<string.h>
 #include<kernel/core/driver.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/selftest.h>
+#include<stdio.h>
 
 static int load(remoteproc*rproc,const firmware*fw){(void)rproc;(void)fw;return 0;}
 static int noop(remoteproc*rproc){(void)rproc;return 0;}
@@ -23,9 +25,25 @@ static bool sysfs_text(const char*path,const char*expected){
 	return match;
 }
 
+static bool bus_text(const char*name,const char*expected){
+	uint64_t value[64];
+	size_t length=0;
+	const char*text;
+	int r;
+	r=ipcbus_kproperty_get("/kernel/remoteproc/remoteproc-reference-test",
+		name,value,sizeof(value),&length,NULL);
+	if(r)return false;
+	text=ipcbus_view_string(ipcbus_view_root(value,length,NULL),NULL);
+	if(text&&!strcmp(text,expected))return true;
+	log_error("ipcbus %s contains '%s' instead of '%s'",name,text?text:"",expected);
+	return false;
+}
+
 static int remoteproc_reference_selftest(void){
 	device dev={0};
 	remoteproc rproc,*first=NULL,*second=NULL;
+	uint64_t value[64];
+	size_t length=0;
 	unsigned passed=0,failed=0;
 	int error=0;
 	#define check(c,s) do{if(c)passed++;else{failed++;log_error("FAIL: %s",s);}}while(0)
@@ -37,13 +55,17 @@ static int remoteproc_reference_selftest(void){
 	check(sysfs_text("/sys/class/remoteproc/remoteproc-reference-test/name",
 			 "remoteproc-reference-test\n"),
 	      "publish the processor name under /sys/class/remoteproc");
+	check(bus_text("Name","remoteproc-reference-test"),
+	      "publish the processor name on ipcbus");
 	check(sysfs_text("/sys/class/remoteproc/remoteproc-reference-test/state",
 			 "offline\n"),
 	      "an unstarted processor reports the offline state");
+	check(bus_text("State","offline"),"ipcbus reports the offline state");
 	check(remoteproc_boot(&rproc)==ENOENT,"a missing firmware is not silently accepted");
 	check(sysfs_text("/sys/class/remoteproc/remoteproc-reference-test/state",
 			 "failed\n"),
 	      "a missing firmware leaves the explicit failed state");
+	check(bus_text("State","failed"),"ipcbus reports the failed state");
 	first=remoteproc_get_by_device(&dev),second=remoteproc_get_by_device(&dev);
 	check(first==&rproc&&second==&rproc&&rproc.users==2U,"hold two independent processor references");
 	check(remoteproc_unregister(&rproc)==EBUSY&&rproc.registered,
@@ -57,6 +79,9 @@ static int remoteproc_reference_selftest(void){
 	check(file_open(NULL,&stale,"/sys/class/remoteproc/remoteproc-reference-test/state",
 			FILE_READ)==ENOENT&&!stale,
 	      "unregister removes the processor's sysfs attributes");
+	check(ipcbus_kproperty_get("/kernel/remoteproc/remoteproc-reference-test","State",
+			value,sizeof(value),&length,NULL)==ENOENT,
+	      "unregister removes the processor's ipcbus view");
 	check(!remoteproc_register(&rproc)&&!remoteproc_unregister(&rproc),"republish and remove the same processor cleanly");
 	if(rproc.registered)(void)remoteproc_unregister(&rproc);
 	log_info("Remoteproc reference self test: %u passed, %u failed",passed,failed);

@@ -25,6 +25,7 @@ typedef struct firmware firmware;
 typedef struct remoteproc remoteproc;
 typedef struct remoteproc_ops remoteproc_ops;
 typedef struct remoteproc_subdev remoteproc_subdev;
+struct ipcbus_property;
 typedef struct remoteproc_sysfs remoteproc_sysfs;
 
 typedef enum remoteproc_state{
@@ -92,6 +93,9 @@ struct remoteproc{
 	bool handoff_resume;
 	/* /sys/class/remoteproc/<name>/, allocated and owned by the core. */
 	remoteproc_sysfs*sysfs;
+	/* The ipcbus object, of which the sysfs attributes are one view. */
+	struct ipcbus_property*bus_name;
+	struct ipcbus_property*bus_state;
 };
 
 extern int remoteproc_init(
