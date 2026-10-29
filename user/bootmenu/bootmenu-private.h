@@ -7,7 +7,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<ipcbus-value.h>
-#include<linux/efi-exec.h>
+#include<aux/efi.h>
 
 /* bootmgrd: Entries holds what it found, as bootmenu_wire_write puts it, and Boot starts one by id. */
 #define BOOTMGR_BUS_PATH "/system/bootmgr"
@@ -74,7 +74,7 @@ typedef struct bootmenu_entry{
 	char version[64];
 	bool bad;
 	char path[AUX_EFI_PATH_MAX];
-	/* NUL-separated LoadOptions words, as /dev/efi takes them. */
+	/* NUL-separated LoadOptions words for the EFI bus client. */
 	char arguments[AUX_EFI_ARGUMENT_BYTES];
 	size_t arguments_size;
 }bootmenu_entry;

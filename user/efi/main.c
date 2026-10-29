@@ -7,10 +7,9 @@
 #include<string.h>
 #include<errno.h>
 #include<unistd.h>
-#include<fcntl.h>
 #include<getopt.h>
-#include<sys/ioctl.h>
-#include<linux/efi-exec.h>
+#include<ipcbus.h>
+#include<aux/efi.h>
 
 static void help(void){
 	puts("Usage: efi list");
@@ -70,11 +69,10 @@ static void print_info(const aux_efi_domain_info*info){
 static int list(int fd){
 	aux_efi_list_request*request=calloc(1,sizeof(*request));
 	if(!request)return -1;
-	request->version=AUX_EFI_CONTROL_VERSION;
 	request->capacity=AUX_EFI_LIST_MAX;
 	int result=0;
 	do{
-		if(ioctl(fd,AUX_EFI_LIST,request)<0){
+		if(aux_efi_list(fd,request)<0){
 			result=-1;
 			break;
 		}
@@ -92,7 +90,7 @@ static int create(int fd,int argc,char**argv){
 		{"help",no_argument,NULL,'h'},
 		{0,0,0,0},
 	};
-	aux_efi_domain_request request={.version=AUX_EFI_CONTROL_VERSION,.reserve_order=10};
+	aux_efi_domain_request request={.reserve_order=10};
 	int option;
 	optind=1;
 	while((option=getopt_long(argc,argv,"p:e:h",options,NULL))!=-1){
@@ -126,7 +124,7 @@ static int create(int fd,int argc,char**argv){
 		errno=EINVAL;
 		return -1;
 	}
-	if(ioctl(fd,AUX_EFI_CREATE,&request)<0)return -1;
+	if(aux_efi_create(fd,&request)<0)return -1;
 	print_info(&request.info);
 	return 0;
 }
@@ -140,7 +138,6 @@ static int run(int fd,int argc,char**argv){
 	aux_efi_run_request*request=calloc(1,sizeof(*request));
 	int result=-1,option;
 	if(!request)return -1;
-	request->version=AUX_EFI_CONTROL_VERSION;
 	request->id=1;
 	optind=1;
 	while((option=getopt_long(argc,argv,"+r:h",options,NULL))!=-1){
@@ -168,7 +165,7 @@ static int run(int fd,int argc,char**argv){
 		memcpy(request->arguments+request->arguments_size,argv[optind],length);
 		request->arguments_size+=length;
 	}
-	if(ioctl(fd,AUX_EFI_RUN,request)<0)goto done;
+	if(aux_efi_run(fd,request)<0)goto done;
 	printf(
 		"Runtime %llu generation %llu: EFI_STATUS=0x%016llx valid=%u exit=%d\n",
 		(unsigned long long)request->id,(unsigned long long)request->generation,
@@ -193,25 +190,24 @@ int main(int argc,char**argv){
 		help();
 		return 0;
 	}
-	int fd=open("/dev/efi",O_RDWR|O_CLOEXEC),result=-1;
+	int fd=ipcbus_create(),result=-1;
 	if(fd<0){
-		fprintf(stderr,"efi: /dev/efi: %s\n",strerror(errno));
+		fprintf(stderr,"efi: ipcbus: %s\n",strerror(errno));
 		return 1;
 	}
 	if(!strcmp(argv[1],"list")&&argc==2)result=list(fd);
 	else if(!strcmp(argv[1],"create"))result=create(fd,argc-1,argv+1);
 	else if(!strcmp(argv[1],"run"))result=run(fd,argc-1,argv+1);
 	else if((!strcmp(argv[1],"info")||!strcmp(argv[1],"destroy")||!strcmp(argv[1],"terminate"))&&argc==3){
-		aux_efi_domain_request request={.version=AUX_EFI_CONTROL_VERSION};
+		aux_efi_domain_request request={0};
 		if(number(argv[2],&request.id)){
-			unsigned long command=AUX_EFI_QUERY;
-			if(!strcmp(argv[1],"destroy"))command=AUX_EFI_DESTROY;
-			if(!strcmp(argv[1],"terminate"))command=AUX_EFI_TERMINATE;
-			result=ioctl(fd,command,&request);
+			if(!strcmp(argv[1],"destroy"))result=aux_efi_destroy(fd,&request);
+			else if(!strcmp(argv[1],"terminate"))result=aux_efi_terminate(fd,&request);
+			else result=aux_efi_query(fd,&request);
 			if(!result)print_info(&request.info);
 		}else errno=EINVAL;
 	}else errno=EINVAL;
 	if(result<0)fprintf(stderr,"efi: %s: %s\n",argv[1],strerror(errno));
-	close(fd);
+	ipcbus_destroy(fd);
 	return result<0?1:result;
 }

@@ -2,12 +2,11 @@
 
 #include"bootmenu-private.h"
 #include<errno.h>
-#include<fcntl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
-#include<sys/ioctl.h>
+#include<ipcbus.h>
 
 /* The runtime efi run uses unless told otherwise. */
 #define BOOTMENU_EFI_RUNTIME 1U
@@ -37,11 +36,10 @@ static bool bootmenu_efi_create(int fd,aux_efi_domain_request*domain){
 	};
 	for(size_t i=0;i<sizeof(kinds)/sizeof(*kinds);i++){
 		*domain=(aux_efi_domain_request){
-			.version=AUX_EFI_CONTROL_VERSION,
 			.execution=kinds[i].execution,
 			.reserve_order=kinds[i].reserve_order,
 		};
-		if(ioctl(fd,AUX_EFI_CREATE,domain)==0)return true;
+		if(aux_efi_create(fd,domain)==0)return true;
 		fprintf(stderr,"bootmenu: create a %s EFI runtime: %s\n",kinds[i].name,strerror(errno));
 	}
 	fprintf(stderr,"bootmenu: using runtime %u\n",BOOTMENU_EFI_RUNTIME);
@@ -50,11 +48,10 @@ static bool bootmenu_efi_create(int fd,aux_efi_domain_request*domain){
 
 static void bootmenu_efi_destroy(int fd,const aux_efi_domain_request*domain){
 	aux_efi_domain_request request={
-		.version=AUX_EFI_CONTROL_VERSION,
 		.id=domain->info.id,
 		.generation=domain->info.generation,
 	};
-	if(ioctl(fd,AUX_EFI_DESTROY,&request)<0)
+	if(aux_efi_destroy(fd,&request)<0)
 		fprintf(stderr,"bootmenu: destroy EFI runtime %llu: %s\n",(unsigned long long)request.id,strerror(errno));
 }
 
@@ -74,23 +71,22 @@ int bootmenu_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*stat
 		return -1;
 	}
 	if(!(request=calloc(1,sizeof(*request))))return -1;
-	if((fd=open("/dev/efi",O_RDWR|O_CLOEXEC))<0){
+	if((fd=ipcbus_create())<0){
 		saved=errno;
 		free(request);
 		errno=saved;
 		return -1;
 	}
 	owned=bootmenu_efi_create(fd,&domain);
-	request->version=AUX_EFI_CONTROL_VERSION;
 	request->id=owned?domain.info.id:BOOTMENU_EFI_RUNTIME;
 	request->generation=owned?domain.info.generation:0;
 	strlcpy(request->path,entry->path,sizeof(request->path));
 	memcpy(request->arguments,entry->arguments,entry->arguments_size);
 	request->arguments_size=(uint32_t)entry->arguments_size;
-	r=ioctl(fd,AUX_EFI_RUN,request);
+	r=aux_efi_run(fd,request);
 	saved=errno;
 	if(owned)bootmenu_efi_destroy(fd,&domain);
-	close(fd);
+	ipcbus_destroy(fd);
 	if(!r){
 		if(exit_code)*exit_code=request->exit_code;
 		if(status)*status=request->status_valid?request->status:0;

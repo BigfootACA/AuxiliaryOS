@@ -39,7 +39,7 @@ int bootmenu_entry_add_argument(bootmenu_entry*entry,const char*argument){
 }
 
 /*
- * /dev/efi quotes a word holding a space when it builds LoadOptions, so a
+ * EFI execution quotes a word holding a space when it builds LoadOptions, so a
  * command line goes in word by word to reach the image as it was written.
  */
 int bootmenu_entry_add_words(bootmenu_entry*entry,const char*words){
