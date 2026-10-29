@@ -14,6 +14,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/pe-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/te-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-te-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-metronome-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-timer-arch-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-resource-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pinned-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/perm-selftest.c.o

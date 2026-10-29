@@ -6,6 +6,7 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 
 include $(TOPDIR)/utils/efi-fixtures/dxe/Makefile
 include $(TOPDIR)/utils/efi-fixtures/te/Makefile
+include $(TOPDIR)/utils/efi-fixtures/timer/Makefile
 
 $(O)/utils/efi-fixtures/metronome-probe.c.o: $(TOPDIR)/utils/efi-fixtures/metronome-probe.c $(TOPDIR)/utils/efi-fixtures/metronome-contract.h
 	@mkdir -p $(@D)

@@ -98,6 +98,7 @@ summary_pattern+='|EFI extraction self test done:'
 summary_pattern+='|EFI DXE self test done:'
 summary_pattern+='|TE self test done:|EFI TE self test done:'
 summary_pattern+='|EFI Metronome self test done:'
+summary_pattern+='|EFI Timer architectural self test done:'
 summary_pattern+='|EFI cache self test done:'
 summary_pattern+='|ARM64 stage1 self test done:|EFI ARM64 CPU self test done:|EFI ARM64 native self test done:'
 summary_pattern+='|EFI identity table self test done:'
@@ -173,6 +174,9 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/extraction-removed.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/dxe-probe.efi" "$BUILD_DIR/utils/efi-fixtures/dxe-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/te-native.te" "$BUILD_DIR/utils/efi-fixtures/te-parent.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/metronome-probe.efi" "$BUILD_DIR/utils/efi-fixtures/metronome-hold.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/timer-arch-probe.efi" "$BUILD_DIR/utils/efi-fixtures/timer-arch-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/timer-arch-driver.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/timer-arch-peer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/utils/efi-fixtures/cache-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/mmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi")
@@ -213,6 +217,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{te-native.te,te-parent.efi} "$LOGDIR/initram
 chmod 755 "$LOGDIR/initramfs/efi/"{te-native.te,te-parent.efi}
 cp "$BUILD_DIR/utils/efi-fixtures/"{metronome-probe,metronome-hold}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{metronome-probe,metronome-hold}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/"timer-arch-{probe,fault,driver,peer}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"timer-arch-{probe,fault,driver,peer}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{probe,error,fault,hold,args,runtime,rtc,callback,callback-fault,protocol}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{watchdog-probe,watchdog-cancel,watchdog-bad-data}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{watchdog-probe,watchdog-cancel,watchdog-bad-data}.efi
@@ -372,6 +378,7 @@ run_case(){
 	if [ "$checks" = dxe ]&&[ "${EFI_DXE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = te ]&&[ "${EFI_TE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = metronome ]&&[ "${EFI_METRONOME_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
+	if [ "$checks" = timer_arch ]&&[ "${EFI_TIMER_ARCH_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = memory_attribute ]&&[ "${EFI_MEMORY_ATTRIBUTE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp "$cpus" -m "$memory" -display none -monitor none -no-reboot)
@@ -404,6 +411,14 @@ run_case(){
 		return 1
 	fi
 	grep -aq 'Powering off' "$log"
+	if [ "$checks" = timer_arch ];then
+		grep -aEq 'EFI Timer architectural self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI Timer periodic and software IRQs, masks and producer lifetime passed' "$log"
+		if [ "${EFI_TIMER_ARCH_NATIVE_EL1:-0}" = 1 ];then grep -aq 'EFI Timer native execution: el1' "$log";fi
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI Timer.*(passed|self test done:|native execution:)' "$log"
+		return
+	fi
 	if [ "$checks" = handoff ];then
 		grep -aEq 'scheduler handoff self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
@@ -658,6 +673,8 @@ run_case(){
 	grep -aq 'EFI TE buffer LoadImage and StartImage passed' "$log"
 	grep -aEq 'EFI Metronome self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI Metronome calibrated waits and mutable methods passed' "$log"
+	grep -aEq 'EFI Timer architectural self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI Timer periodic and software IRQs, masks and producer lifetime passed' "$log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -747,6 +764,7 @@ selectors+=',efi-extraction'
 selectors+=',efi-dxe'
 selectors+=',te,efi-te'
 selectors+=',efi-metronome'
+selectors+=',efi-timer-arch'
 selectors+=',efi-cache'
 selectors+=',arm64-stage1,efi-arm64-cpu,efi-arm64-native'
 selectors+=',efi-identity'
@@ -793,6 +811,11 @@ fi
 if [ "${EFI_METRONOME_ONLY:-0}" = 1 ];then
 	run_case metronome-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-metronome kernel_only_test" metronome
 	run_case metronome-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-metronome kernel_only_test" metronome
+	exit
+fi
+if [ "${EFI_TIMER_ARCH_ONLY:-0}" = 1 ];then
+	run_case timer-arch-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-timer-arch kernel_only_test" timer_arch
+	run_case timer-arch-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-timer-arch kernel_only_test" timer_arch
 	exit
 fi
 if [ "${EFI_EXECUTION_ONLY:-0}" = 1 ];then
@@ -1001,6 +1024,8 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI TE buffer LoadImage and StartImage passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI Metronome self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI Metronome calibrated waits and mutable methods passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI Timer architectural self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI Timer periodic and software IRQs, masks and producer lifetime passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
