@@ -30,6 +30,12 @@ typedef enum log_level{
 typedef bool(*log_flush_cb)(log_level level,const char*str,size_t len,void*data);
 #define HAVE_log_flush_cb
 extern log_backend*log_register_flush_cb(const char*name,log_level level,log_flush_cb cb,void*data);
+/*
+ * Register a backend for records produced from now on.  Unlike
+ * log_register_flush_cb() this does not replay the retained history, which
+ * matters for consoles whose output latency is proportional to its length.
+ */
+extern log_backend*log_register_flush_cb_no_replay(const char*name,log_level level,log_flush_cb cb,void*data);
 #endif
 #if defined(HAVE_uint64_t)
 extern void log_feature_disable(uint64_t feature);

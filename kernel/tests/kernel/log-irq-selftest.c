@@ -184,7 +184,39 @@ static int span_test(void){
 static int buffer_test(void){return run(LOG_TEST_BUFFER);}
 static int flush_test(void){return run(LOG_TEST_FLUSH);}
 static int owner_test(void){return run(LOG_TEST_OWNER);}
+
+typedef struct replay_test{
+	unsigned history,current;
+}replay_test;
+
+static bool replay_capture(log_level level,const char*str,size_t len,void*data){
+	replay_test*t=data;
+	(void)level;(void)len;
+	if(strstr(str,"log-replay-test-history"))t->history++;
+	if(strstr(str,"log-replay-test-current"))t->current++;
+	return true;
+}
+
+static int replay_test_run(void){
+	replay_test t={0};
+	log_irq_test result={0};
+	log_backend*backend;
+	log_info("log-replay-test-history");
+	backend=log_register_flush_cb_no_replay("log-replay-test",LOG_INFO,replay_capture,&t);
+	if(!backend){check(&result,false,"register a backend without replaying history");goto out;}
+	check(&result,t.history==0,"registration leaves retained records for ramoops and dmesg");
+	log_info("log-replay-test-current");
+	check(&result,t.current==1&&t.history==0,"the new backend receives records produced after registration");
+	log_backend_reflush(backend);
+	check(&result,t.history>=1,"an explicit reflush still replays the retained history");
+	check(&result,!log_unregister_flush_cb(backend),"remove the replay test backend");
+out:
+	log_info("=== Logger replay self test: %u passed, %u failed ===",result.checks-result.failed,result.failed);
+	return result.failed?EIO:0;
+}
+
 REGISTER_DRIVER_SELFTEST(log_irq_buffer,"log-irq-buffer","Logger buffer IRQ self test",buffer_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_irq_flush,"log-irq-flush","Logger flush IRQ self test",flush_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_irq_owner,"log-irq-owner","Logger owner IRQ self test",owner_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_irq_span,"log-irq-span","Logger IRQ span self test",span_test,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(log_replay,"log-replay","Logger backend replay self test",replay_test_run,SELFTEST_DEFAULT);

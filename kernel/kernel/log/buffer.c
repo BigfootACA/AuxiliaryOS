@@ -335,7 +335,9 @@ void log_backend_reflush(log_backend*backend){
 	log_flush_all();
 }
 
-log_backend*log_register_flush_cb(const char*name,log_level level,log_flush_cb cb,void*data){
+static log_backend*log_register_flush_cb_flags(
+	const char*name,log_level level,log_flush_cb cb,void*data,bool replay
+){
 	log_backend info,*backend;
 	int r;
 	if(unlikely(!name||!*name||!cb))EPRET(EINVAL);
@@ -358,7 +360,7 @@ log_backend*log_register_flush_cb(const char*name,log_level level,log_flush_cb c
 		goto fail;
 	}
 	spinlock_unlock(&emit_lock);
-	if(has_flag(features,LOG_FEATURE_REFLUSH))
+	if(replay&&has_flag(features,LOG_FEATURE_REFLUSH))
 		log_backend_reflush_locked(backend);
 	log_flush_release();
 	log_flush_all();
@@ -371,6 +373,14 @@ log_backend*log_register_flush_cb(const char*name,log_level level,log_flush_cb c
 	log_flush_all();
 	errno=r;
 	return NULL;
+}
+
+log_backend*log_register_flush_cb(const char*name,log_level level,log_flush_cb cb,void*data){
+	return log_register_flush_cb_flags(name,level,cb,data,true);
+}
+
+log_backend*log_register_flush_cb_no_replay(const char*name,log_level level,log_flush_cb cb,void*data){
+	return log_register_flush_cb_flags(name,level,cb,data,false);
 }
 
 int log_unregister_flush_cb(log_backend*info){

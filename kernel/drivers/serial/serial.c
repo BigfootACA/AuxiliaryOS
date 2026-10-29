@@ -81,7 +81,9 @@ int serial_logger_register_locked(device*dev,log_level level){
 	if(unlikely(dev->status!=DEVICE_STARTED))RET(ESRCH);
 	if(unlikely(dev->driver->type!=DRIVER_SERIAL))RET(EBADF);
 	if(unlikely(!dev->features.logger))RET(ENOTSUP);
-	log_backend*e=log_register_flush_cb(dev->id,level,serial_log_flush_cb,(void*)dev);
+	/* A console starts with the next record; the ring keeps the history for
+	 * ramoops and dmesg instead of replaying it at line rate here. */
+	log_backend*e=log_register_flush_cb_no_replay(dev->id,level,serial_log_flush_cb,(void*)dev);
 	if(!e)dev_warn(dev,"register logger failed: %s",strerr);
 	RET(e?0:errno);
 }
