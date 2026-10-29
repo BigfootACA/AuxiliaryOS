@@ -1,21 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#include"httpd.h"
-#include"../script/script.h"
-#include<conf.h>
+#include"httpd-script-private.h"
 #include<sys/prctl.h>
 
 #define HTTPD_SCRIPT_SOURCE_MAX (16U*1024U*1024U)
 #define HTTPD_SCRIPT_HEADERS 32U
 #define HTTPD_SCRIPT_FRAME_MAX (64U*1024U)
+#define HTTPD_SCRIPT_APIS 32U
 
-typedef struct script_context{
-	ipcbus_value*request;
-	ipcbus_value*response;
-	const httpd_route*route;
-	uint64_t deadline;
-}script_context;
-
-static bool script_text_value(const ipcbus_value*value,const char**text,size_t*length){
+bool httpd_script_text(const ipcbus_value*value,const char**text,size_t*length){
 	size_t size;
 	const char*string;
 	if(!value||!(string=ipcbus_value_as_string(value,&size)))return false;
@@ -31,7 +23,7 @@ static uint64_t script_now_ms(void){
 	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
 }
 
-static bool permission_allows(const httpd_route*route,const char*path){
+bool httpd_script_permission(const httpd_route*route,const char*path){
 	if(!path||path[0]!='/')return false;
 	for(size_t i=0;i<route->permission_count;i++){
 		size_t length=strlen(route->permissions[i]);
@@ -39,166 +31,6 @@ static bool permission_allows(const httpd_route*route,const char*path){
 			(path[length]==0||path[length]=='/'||route->permissions[i][length-1]=='/'))return true;
 	}
 	return false;
-}
-
-static int api_request(script*state,script_value*args,size_t count,script_value*result){
-	script_context*context=script_app_data(state);
-	(void)args;(void)count;
-	result->value=script_tree_clone(context->request);
-	return result->value?0:-1;
-}
-
-static int api_response(script*state,script_value*args,size_t count,script_value*result){
-	script_context*context=script_app_data(state);
-	const ipcbus_value*status,*headers,*body;
-	int64_t code=200;
-	(void)count;(void)result;
-	if(context->response){errno=EALREADY;return -1;}
-	if(ipcbus_value_type(args[0].value)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
-	status=ipcbus_value_get(args[0].value,"status");
-	if(status&&(!ipcbus_value_as_int(status,&code)||code<200||code>599)){errno=EINVAL;return -1;}
-	headers=ipcbus_value_get(args[0].value,"headers");
-	if(headers&&ipcbus_value_type(headers)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
-	body=ipcbus_value_get(args[0].value,"body");
-	if(body){
-		ipcbus_type type=ipcbus_value_type(body);
-		if(type!=IPCBUS_TYPE_NULL&&type!=IPCBUS_TYPE_STRING&&type!=IPCBUS_TYPE_BLOB){
-			errno=EINVAL;return -1;
-		}
-	}
-	context->response=ipcbus_value_map();
-	if(!context->response)return -1;
-	if(ipcbus_value_set(context->response,"status",ipcbus_value_int(code))<0)goto fail;
-	if(headers&&ipcbus_value_set(context->response,"headers",script_tree_clone(headers))<0)goto fail;
-	if(body&&ipcbus_value_set(context->response,"body",script_tree_clone(body))<0)goto fail;
-	return 0;
-fail:
-	ipcbus_value_free(context->response);context->response=NULL;return -1;
-}
-
-static int serializable_result(script*state,ipcbus_result*reply,script_value*result){
-	int status=reply->status;
-	bool bad=reply->flags&IPCBUS_MSGF_ERROR;
-	result->value=ipcbus_view_type(reply->value)?script_tree_import(reply->value):ipcbus_value_null();
-	ipcbus_result_release(state->bus,reply);
-	if(status<0||bad){errno=status<0&&status>=-4095?-status:EIO;return -1;}
-	if(!result->value)return -1;
-	if(!script_serializable(result->value,0)){errno=ENOTSUP;return -1;}
-	return 0;
-}
-
-static int api_bus_call(script*state,script_value*args,size_t count,script_value*result){
-	script_context*context=script_app_data(state);
-	const char*path=NULL,*method=NULL;
-	ipcbus_result reply={0};
-	(void)count;
-	if(!script_text_value(args[0].value,&path,NULL)||!script_text_value(args[1].value,&method,NULL)||
-		!permission_allows(context->route,path)){errno=EPERM;return -1;}
-	if(state->bus<0&&(state->bus=ipcbus_create())<0)return -1;
-	if(ipcbus_call_method(state->bus,path,method,args[2].value,&reply)<0)return -1;
-	return serializable_result(state,&reply,result);
-}
-
-static int api_bus_get(script*state,script_value*args,size_t count,script_value*result){
-	script_context*context=script_app_data(state);
-	const char*path=NULL,*property=NULL;
-	ipcbus_result reply={0};
-	(void)count;
-	if(!script_text_value(args[0].value,&path,NULL)||!script_text_value(args[1].value,&property,NULL)||
-		!permission_allows(context->route,path)){errno=EPERM;return -1;}
-	if(state->bus<0&&(state->bus=ipcbus_create())<0)return -1;
-	if(ipcbus_read_property(state->bus,path,property,&reply)<0)return -1;
-	return serializable_result(state,&reply,result);
-}
-
-static int api_bus_set(script*state,script_value*args,size_t count,script_value*result){
-	script_context*context=script_app_data(state);
-	const char*path=NULL,*property=NULL;
-	(void)count;(void)result;
-	if(!script_text_value(args[0].value,&path,NULL)||!script_text_value(args[1].value,&property,NULL)||
-		!permission_allows(context->route,path)){errno=EPERM;return -1;}
-	if(state->bus<0&&(state->bus=ipcbus_create())<0)return -1;
-	return ipcbus_write_property(state->bus,path,property,args[2].value);
-}
-
-static int api_bus_list(script*state,script_value*args,size_t count,script_value*result){
-	script_context*context=script_app_data(state);
-	const char*path=NULL;
-	ipcbus_result reply={0};
-	(void)count;
-	if(!script_text_value(args[0].value,&path,NULL)||!permission_allows(context->route,path)){
-		errno=EPERM;return -1;
-	}
-	if(state->bus<0&&(state->bus=ipcbus_create())<0)return -1;
-	if(ipcbus_list(state->bus,path,&reply)<0)return -1;
-	return serializable_result(state,&reply,result);
-}
-
-static int api_conf_get(script*state,script_value*args,size_t count,script_value*result){
-	script_context*context=script_app_data(state);
-	const char*path=NULL;
-	(void)count;
-	if(!script_text_value(args[0].value,&path,NULL)||!permission_allows(context->route,path)){
-		errno=EPERM;return -1;
-	}
-	if(state->bus<0&&(state->bus=ipcbus_create())<0)return -1;
-	return conf_get(state->bus,path,&result->value);
-}
-
-static int api_conf_set(script*state,script_value*args,size_t count,script_value*result){
-	script_context*context=script_app_data(state);
-	const char*path=NULL;
-	(void)count;(void)result;
-	if(!script_text_value(args[0].value,&path,NULL)||!permission_allows(context->route,path)){
-		errno=EPERM;return -1;
-	}
-	if(state->bus<0&&(state->bus=ipcbus_create())<0)return -1;
-	return conf_set(state->bus,path,args[1].value);
-}
-
-static int api_conf_delete(script*state,script_value*args,size_t count,script_value*result){
-	script_context*context=script_app_data(state);
-	const char*path=NULL;
-	(void)count;(void)result;
-	if(!script_text_value(args[0].value,&path,NULL)||!permission_allows(context->route,path)){
-		errno=EPERM;return -1;
-	}
-	if(state->bus<0&&(state->bus=ipcbus_create())<0)return -1;
-	return conf_delete(state->bus,path);
-}
-
-static int api_log(script*state,script_value*args,size_t count,script_value*result){
-	script_context*context=script_app_data(state);
-	const char*tag=NULL,*message=NULL;
-	int64_t level;
-	(void)count;(void)result;
-	if(!ipcbus_value_as_int(args[0].value,&level)||level<0||level>AUX_LOG_VERBOSE||
-		!script_text_value(args[1].value,&tag,NULL)||!script_text_value(args[2].value,&message,NULL)||
-		!permission_allows(context->route,"/system/log")){errno=EPERM;return -1;}
-	return aux_log((int)level,tag,"%s",message);
-}
-
-static const script_api httpd_apis[]={
-	{"http.request","",'v',api_request},
-	{"http.response","v",'-',api_response},
-	{"bus.call","ssv",'v',api_bus_call},
-	{"bus.get","ss",'v',api_bus_get},
-	{"bus.set","ssv",'-',api_bus_set},
-	{"bus.list","s",'v',api_bus_list},
-	{"conf.get","s",'v',api_conf_get},
-	{"conf.set","sv",'-',api_conf_set},
-	{"conf.delete","s",'-',api_conf_delete},
-	{"log","iss",'-',api_log},
-};
-
-static const script_engine*engine_find(const char*name){
-	if(!strcmp(name,"js")||!strcmp(name,"javascript")||!strcmp(name,"quickjs"))return &script_js;
-	if(!strcmp(name,"lua"))return &script_lua;
-	if(!strcmp(name,"py")||!strcmp(name,"python"))return &script_python;
-#ifdef SCRIPT_NATIVE
-	if(!strcmp(name,"c"))return &script_c;
-#endif
-	return NULL;
 }
 
 static int read_source(const char*path,char**source,size_t*length){
@@ -347,30 +179,34 @@ int httpd_script(
 	const char*query,const char*remote,
 	ipcbus_value**response,uint64_t*deadline
 ){
+	const script_backend*backend=script_backend_find(route->engine);
+	script_api apis[HTTPD_SCRIPT_APIS];
 	ipcbus_value*request_value=NULL;
 	char*source=NULL;
-	size_t source_length=0;
+	size_t source_length=0,api_count=0;
 	int sockets[2]={-1,-1},status=0,result=-1;
 	pid_t child=-1;
 	(void)config;(void)query;
 	*response=NULL;
-	if(!engine_find(route->engine)){errno=EOPNOTSUPP;return -1;}
-	if(!strcmp(route->engine,"c")&&!route->trusted){errno=EPERM;return -1;}
+	if(!backend||!backend->engine){errno=EOPNOTSUPP;return -1;}
+	if(!(backend->capabilities&SCRIPT_BACKEND_SANDBOXED)&&!route->trusted){errno=EPERM;return -1;}
+	USER_INITDATA_FOREACH(USER_INITDATA_HTTPD_API,item)
+		if(api_count<HTTPD_SCRIPT_APIS)apis[api_count++]=*(const script_api*)item->value;
 	if(httpd_request_value(request,route->path,remote,&request_value)<0||
 		read_source(route->file,&source,&source_length)<0)goto done;
 	if(socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,sockets)<0)goto done;
 	if((child=fork())<0)goto done;
 	if(!child){
-		const script_engine*engine=engine_find(route->engine);
+		const script_engine*engine=backend->engine;
 		script state={.bus=-1};
-		script_context context={.request=request_value,.route=route,.deadline=*deadline};
+		httpd_script_context context={.request=request_value,.route=route,.deadline=*deadline};
 		extern void mp_stack_set_top(void*);
 		mp_stack_set_top(&child);
 		status=1;
 		close(sockets[0]);close_descriptors(sockets[1]);
 		if(!child_limits(route))goto child_fail;
 		script_set_restricted(&state,true);
-		script_set_app_apis(&state,httpd_apis,sizeof(httpd_apis)/sizeof(*httpd_apis),&context);
+		script_set_app_apis(&state,apis,api_count,&context);
 		if(engine->init(&state)<0)goto child_fail;
 		if(engine->eval(&state,source,source_length,route->file,false)<0)goto child_destroy;
 		if(!context.response){errno=EIO;goto child_destroy;}

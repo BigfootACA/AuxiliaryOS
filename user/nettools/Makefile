@@ -3,7 +3,10 @@ target-user-nettools += $(O)/user/nettools/applets.c.o
 target-user-nettools += $(O)/user/nettools/common.c.o
 target-user-nettools += $(O)/user/nettools/httpd.c.o
 target-user-nettools += $(O)/user/nettools/httpd-script.c.o
-target-user-nettools += $(O)/user/app-launcher/mime.c.o
+target-user-nettools += $(O)/user/nettools/httpd-api-http.c.o
+target-user-nettools += $(O)/user/nettools/httpd-api-bus.c.o
+target-user-nettools += $(O)/user/nettools/httpd-api-conf.c.o
+target-user-nettools += $(O)/user/nettools/httpd-api-log.c.o
 target-user-nettools += $(O)/user/nettools/ip.c.o
 target-user-nettools += $(O)/user/nettools/ifconfig.c.o
 target-user-nettools += $(O)/user/nettools/ping.c.o
@@ -64,7 +67,8 @@ target-flags-user-nettools += $(mbedtls-user-flags) \
 ifneq ($(tcc-target),)
 target-flags-user-nettools-httpd-script.c.o += -DSCRIPT_NATIVE
 endif
-target-user-nettools += $(O)/user/libscript.so $(O)/user/libconf.so $(O)/user/libmxml.so
+target-user-nettools += $(O)/user/libscript.so $(O)/user/libconf.so \
+	$(O)/user/libmxml.so $(O)/user/libmime.so
 $(O)/user/nettools.elf: $(target-user-nettools) $(O)/user/libconf.so \
 	$(O)/user/libcjson.so \
 	$(O)/libs/mbedtls/builtin.a $(O)/libs/monocypher/builtin.a

@@ -31,6 +31,7 @@ target-user-desktop-shell += $(O)/user/app-launcher/builtin.a
 target-user-desktop-shell += $(O)/user/libgui.so
 target-user-desktop-shell += $(O)/user/liblvgl.so
 target-user-desktop-shell += $(O)/user/libmxml.so
+target-user-desktop-shell += $(O)/user/libmime.so
 
 target-flags-user-desktop-shell-icons.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
@@ -78,6 +79,7 @@ target-user-desktop-shell-selftest += $(O)/user/app-launcher/builtin.a
 target-user-desktop-shell-selftest += $(O)/user/libgui.so
 target-user-desktop-shell-selftest += $(O)/user/liblvgl.so
 target-user-desktop-shell-selftest += $(O)/user/libmxml.so
+target-user-desktop-shell-selftest += $(O)/user/libmime.so
 
 $(O)/user/desktop-shell-selftest.elf: $(target-user-desktop-shell-selftest)
 

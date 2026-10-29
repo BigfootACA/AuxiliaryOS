@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"sshd.h"
+#include"../nettools/nettools.h"
 #include<ipcbus.h>
 #include<arpa/inet.h>
 #include<errno.h>

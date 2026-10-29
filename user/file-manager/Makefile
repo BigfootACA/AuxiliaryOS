@@ -23,7 +23,8 @@ $(O)/user/file-manager.elf: \
 	$(O)/user/file-manager/builtin.a \
 	$(O)/user/app-launcher/builtin.a \
 	$(O)/user/libgui.so \
-	$(O)/user/liblvgl.so
+	$(O)/user/liblvgl.so \
+	$(O)/user/libmime.so
 target-user += $(O)/user/file-manager.stripped.elf
 
 target-user-file-manager-selftest += $(O)/user/file-manager/tests/main.c.o
@@ -38,7 +39,8 @@ $(O)/user/file-manager-selftest.elf: \
 	$(O)/user/file-manager/builtin.a \
 	$(O)/user/app-launcher/builtin.a \
 	$(O)/user/libgui.so \
-	$(O)/user/liblvgl.so
+	$(O)/user/liblvgl.so \
+	$(O)/user/libmime.so
 
 file-manager-selftest: $(O)/user/file-manager-selftest.elf
 .PHONY: file-manager-selftest

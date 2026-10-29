@@ -11,6 +11,7 @@ include $(TOPDIR)/user/libbcdedit/Makefile
 include $(TOPDIR)/user/confd/Makefile
 include $(TOPDIR)/user/sshd/Makefile
 include $(TOPDIR)/user/ldso/Makefile
+include $(TOPDIR)/user/libmime/Makefile
 include $(TOPDIR)/user/gui/Makefile
 include $(TOPDIR)/user/app-launcher/Makefile
 include $(TOPDIR)/user/calculator/Makefile

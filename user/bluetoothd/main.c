@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"bluetoothd.h"
+#include"../nettools/nettools.h"
 #include<stdio.h>
 #include<unistd.h>
 

@@ -239,7 +239,7 @@ $(O)/user/ktests/file-manager-selftest.o:  $(O)/user/ktests/obj/user/file-manage
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(OBJCOPY) --redefine-sym main=file_manager_selftest_main --keep-global-symbol=file_manager_selftest_main $@
 ktests-aggregates += $(O)/user/ktests/file-manager-selftest.o
-ktests-libs += $(O)/user/file-manager/builtin.a $(O)/user/app-launcher/builtin.a $(O)/user/libgui.so $(O)/user/liblvgl.so
+ktests-libs += $(O)/user/file-manager/builtin.a $(O)/user/app-launcher/builtin.a $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libmime.so
 
 $(O)/user/ktests/logd-selftest.o:  $(O)/user/ktests/obj/user/logd/tests/selftest.c.o $(O)/user/ktests/obj/user/logd/tests/unix-stream.c.o $(O)/user/ktests/obj/user/logd/tests/fair-writers.c.o $(O)/user/ktests/obj/user/logd/tests/service-lines.c.o $(O)/user/ktests/obj/user/logd/tests/ipcbus-stream.c.o $(O)/user/ktests/obj/user/logd/store.c.o $(O)/user/ktests/obj/user/logd/format.c.o
 	@mkdir -p $(@D)
@@ -598,7 +598,7 @@ $(O)/user/ktests/app-launcher-selftest.o:  $(O)/user/ktests/obj/user/app-launche
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(OBJCOPY) --redefine-sym main=app_launcher_selftest_main --keep-global-symbol=app_launcher_selftest_main $@
 ktests-aggregates += $(O)/user/ktests/app-launcher-selftest.o
-ktests-libs += $(O)/user/app-launcher/builtin.a $(O)/user/libmxml.so
+ktests-libs += $(O)/user/app-launcher/builtin.a $(O)/user/libmxml.so $(O)/user/libmime.so
 
 $(O)/user/ktests/boot-config-selftest.o:  $(O)/user/ktests/obj/user/boot-config/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/gui/tests/hive-fixture.c.o $(O)/user/ktests/obj/user/boot-config/ui.c.o
 	@mkdir -p $(@D)
@@ -669,7 +669,7 @@ $(O)/user/ktests/desktop-shell-selftest.o:  $(O)/user/ktests/obj/user/desktop-sh
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(OBJCOPY) --redefine-sym main=desktop_shell_selftest_main --keep-global-symbol=desktop_shell_selftest_main $@
 ktests-aggregates += $(O)/user/ktests/desktop-shell-selftest.o
-ktests-libs += $(O)/user/app-launcher/builtin.a $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libmxml.so
+ktests-libs += $(O)/user/app-launcher/builtin.a $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libmxml.so $(O)/user/libmime.so
 
 $(O)/user/ktests/kexec-test.o:  $(O)/user/ktests/obj/user/kexec-test/main.c.o
 	@mkdir -p $(@D)
