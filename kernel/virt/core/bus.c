@@ -13,6 +13,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/shmem.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/task/sync.h>
 #include<kernel/core/log.h>
@@ -38,6 +39,10 @@ enum{
 };
 
 enum{
+	VM_METHOD_CONFIGURE,
+	VM_METHOD_MEMORY_ALLOCATE,
+	VM_METHOD_MEMORY_WRITE,
+	VM_METHOD_MEMORY_READ,
 	VM_METHOD_DESTROY,
 	VM_METHOD_COUNT,
 };
@@ -67,6 +72,11 @@ struct virt_bus_vm{
 	size_t platform_len;
 	virt_bus_state state;
 	uint64_t generation;
+	mutex control;
+	bool configured,allocated;
+	uint64_t ram_base,ram_size,shared_base,shared_size;
+	unsigned ipa_bits,cpu_count;
+	char memory_model[16];
 	int last_errno;
 	char last_stage[32];
 	char last_message[96];
@@ -365,6 +375,32 @@ static int set_property_string(ipcbus_kproperty*prop,const char*value){
 	return r;
 }
 
+static int set_property_null(ipcbus_kproperty*prop){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	if(!prop)return 0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_null(&w);
+	if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kproperty_set(prop,data,len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int set_property_int(ipcbus_kproperty*prop,int64_t value){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	if(!prop)return 0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_int(&w,value);
+	if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kproperty_set(prop,data,len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
 static void vm_event(virt_bus_vm*vm,const char*kind,int err,const char*device){
 	ipcbus_writer w;
 	const void*data;
@@ -527,6 +563,15 @@ static void vm_destroy_objects(virt_bus_vm*vm){
 	}
 }
 
+static int request_keys(ipcbus_view req,const char*const*keys,size_t count);
+static int request_int(ipcbus_view req,const char*key,int64_t*out);
+static int request_string(ipcbus_view req,const char*key,const char**out,size_t*len);
+static virt_bus_vm*vm_from_owner(ipcbus_kcall*call,ipcbus_view req,
+	const virt_bus_vm*expected,file**owner,int*status);
+static int vm_configure_method(ipcbus_kcall*call,void*priv);
+static int vm_memory_allocate_method(ipcbus_kcall*call,void*priv);
+static int vm_memory_write_method(ipcbus_kcall*call,void*priv);
+static int vm_memory_read_method(ipcbus_kcall*call,void*priv);
 static int vm_destroy_method(ipcbus_kcall*call,void*priv);
 
 static int pub_string(virt_bus_vm*vm,const char*name,const char*value,unsigned slot){
@@ -559,10 +604,24 @@ static int pub_channel(virt_bus_vm*vm){
 }
 
 static int pub_method(virt_bus_vm*vm){
-	int r=ipcbus_kmethod_create(vm->path,"Destroy",vm_destroy_method,vm,
-		&vm->methods[VM_METHOD_DESTROY]);
-	if(!r)r=ipcbus_kmethod_set_perm(vm->methods[VM_METHOD_DESTROY],vm->uid,vm->gid,0700,NULL,0);
-	return r;
+	struct{
+		const char*name;
+		ipcbus_kmethod_fn fn;
+		unsigned slot;
+	}methods[]={
+		{"Configure",vm_configure_method,VM_METHOD_CONFIGURE},
+		{"MemoryAllocate",vm_memory_allocate_method,VM_METHOD_MEMORY_ALLOCATE},
+		{"MemoryWrite",vm_memory_write_method,VM_METHOD_MEMORY_WRITE},
+		{"MemoryRead",vm_memory_read_method,VM_METHOD_MEMORY_READ},
+		{"Destroy",vm_destroy_method,VM_METHOD_DESTROY},
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(methods);i++){
+		int r=ipcbus_kmethod_create(vm->path,methods[i].name,methods[i].fn,vm,
+			&vm->methods[methods[i].slot]);
+		if(!r)r=ipcbus_kmethod_set_perm(vm->methods[methods[i].slot],vm->uid,vm->gid,0700,NULL,0);
+		if(r)return r;
+	}
+	return 0;
 }
 
 static int vm_publish_objects(virt_bus_vm*vm){
@@ -640,17 +699,14 @@ static bool valid_vm_name(const char*name,size_t len){
  */
 static const file_operations virt_bus_cap_ops;
 
-static virt_bus_vm*vm_from_request(ipcbus_kcall*call,ipcbus_view req,
+static virt_bus_vm*vm_from_owner(ipcbus_kcall*call,ipcbus_view req,
 	const virt_bus_vm*expected,file**owner,int*status){
-	static const char*const keys[]={"vm"};
 	ipcbus_view v=ipcbus_view_get(req,"vm");
 	file*fo;
 	virt_bus_vm*vm;
 	uid_t uid;
 	gid_t gid;
 	*owner=NULL;
-	*status=request_keys(req,keys,1);
-	if(*status)return NULL;
 	if(ipcbus_view_type(v)!=IPCBUS_TYPE_FD)return *status=EINVAL,NULL;
 	if(!(fo=ipcbus_kcall_file(call,v)))return *status=EBADF,NULL;
 	if(!fo->ops||fo->ops!=&virt_bus_cap_ops){
@@ -683,12 +739,247 @@ static int vm_reply_empty(ipcbus_kcall*call){
 	return r;
 }
 
+static int write_memory_value(ipcbus_writer*w,const virt_bus_vm*vm){
+	int r=ipcbus_write_map_begin(w);
+	if(!r){ipcbus_write_key(w,"memory-model");ipcbus_write_string(w,vm->memory_model);}
+	if(!r)wint(w,"ram-base",vm->ram_base);
+	if(!r)wint(w,"ram-size",vm->ram_size);
+	if(!r)wint(w,"shared-base",vm->shared_base);
+	if(!r)wint(w,"shared-size",vm->shared_size);
+	if(!r)wint(w,"ipa-bits",vm->ipa_bits);
+	if(!r)r=ipcbus_write_map_end(w);
+	return r;
+}
+
+static int vm_publish_memory(virt_bus_vm*vm,bool allocated){
+	if(!allocated)return set_property_null(vm->props[VM_PROP_MEMORY]);
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	if(!(r=write_memory_value(&w,vm)))r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kproperty_set(vm->props[VM_PROP_MEMORY],data,len);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static bool memory_model_listed(const virt_platform*p,const char*model,size_t len){
+	for(size_t i=0;i<p->memory_models_count;i++){
+		const char*name=p->memory_models[i];
+		if(name&&strlen(name)==len&&!strncmp(name,model,len))return true;
+	}
+	return false;
+}
+
+static int vm_configure_method(ipcbus_kcall*call,void*priv){
+	static const char*const keys[]={"vm","cpus","memory-model","ram-base","ram-size",
+		"shared-base","shared-size","ipa-bits"};
+	virt_bus_vm*vm=priv;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	const char*model;
+	size_t model_len;
+	int64_t cpus,ram_base,ram_size,shared_base,shared_size,ipa_bits;
+	file*owner=NULL;
+	int status,r;
+	if((status=request_keys(request,keys,ARRAY_SIZE(keys))))return -status;
+	if(!vm_from_owner(call,request,vm,&owner,&status))return -status;
+	file_unref(owner);
+	if((status=request_int(request,"cpus",&cpus))||
+		(status=request_int(request,"ram-base",&ram_base))||
+		(status=request_int(request,"ram-size",&ram_size))||
+		(status=request_int(request,"shared-base",&shared_base))||
+		(status=request_int(request,"shared-size",&shared_size))||
+		(status=request_int(request,"ipa-bits",&ipa_bits))||
+		(status=request_string(request,"memory-model",&model,&model_len)))return -status;
+	if(!model_len||model_len>=sizeof(vm->memory_model))return -EINVAL;
+	if(cpus<=0||cpus>(int64_t)vm->platform->max_vcpus)return -EINVAL;
+	if(ipa_bits<(int64_t)vm->platform->min_ipa_bits||ipa_bits>(int64_t)vm->platform->max_ipa_bits)return -EINVAL;
+	if(ram_base<=0||ram_size<=0||shared_base<0||shared_size<0)return -EINVAL;
+	if((uint64_t)ram_base<vm->platform->ram_base_min||
+		(uint64_t)ram_base>vm->platform->ram_base_max)return -EINVAL;
+	if((uint64_t)ram_size>(uint64_t)vm->platform->max_memory_size)return -EINVAL;
+	if((uint64_t)ram_base&(vm->platform->ram_alignment-1)||
+		(uint64_t)ram_size&(vm->platform->page_size-1))return -EINVAL;
+	if((uint64_t)ram_base+(uint64_t)ram_size<(uint64_t)ram_base)return -EINVAL;
+	if(ipa_bits<64&&(uint64_t)ram_base+(uint64_t)ram_size>(UINT64_C(1)<<ipa_bits))return -EINVAL;
+	if(!memory_model_listed(vm->platform,model,model_len))return -EINVAL;
+	/* Shared and lent ownership lands with the provider memory work; until
+	 * then only fully private HOST memory is truthful. */
+	if(model_len!=4||strncmp(model,"host",4)||shared_base||shared_size)return -ENOTSUP;
+	if((r=mutex_lock(&vm->control)))return -r;
+	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	bool busy=vm->destroying||vm->destroyed||vm->configured||vm->allocated;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	if(busy){
+		mutex_unlock(&vm->control);
+		return -EBUSY;
+	}
+	vm->ram_base=(uint64_t)ram_base;
+	vm->ram_size=(uint64_t)ram_size;
+	vm->shared_base=(uint64_t)shared_base;
+	vm->shared_size=(uint64_t)shared_size;
+	vm->ipa_bits=(unsigned)ipa_bits;
+	vm->cpu_count=(unsigned)cpus;
+	memcpy(vm->memory_model,model,model_len);
+	vm->memory_model[model_len]=0;
+	vm->configured=true;
+	vm->generation++;
+	(void)set_property_int(vm->props[VM_PROP_GENERATION],(int64_t)vm->generation);
+	mutex_unlock(&vm->control);
+	vm_event(vm,"state",0,NULL);
+	return 0;
+}
+
+static int vm_memory_allocate_method(ipcbus_kcall*call,void*priv){
+	static const char*const keys[]={"vm"};
+	virt_bus_vm*vm=priv;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	file*owner=NULL;
+	int status,r;
+	if((status=request_keys(request,keys,ARRAY_SIZE(keys))))return -status;
+	if(!vm_from_owner(call,request,vm,&owner,&status))return -status;
+	file_unref(owner);
+	if((r=mutex_lock(&vm->control)))return -r;
+	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	bool usable=!vm->destroying&&!vm->destroyed;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	if(!usable)r=ESHUTDOWN;
+	else if(!vm->configured||vm->allocated)r=EBUSY;
+	else if((r=virt_vm_alloc_memory(vm->vm,vm->ram_size))){ }
+	else{
+		vm->allocated=true;
+		if((r=vm_publish_memory(vm,true)))vm->allocated=false;
+	}
+	mutex_unlock(&vm->control);
+	if(r)return -r;
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"shared");
+	ipcbus_write_null(&w);
+	ipcbus_write_map_end(&w);
+	r=vm_reply_map(call,&w);
+	ipcbus_writer_fini(&w);
+	if(r){
+		mutex_lock(&vm->control);
+		if(!virt_vm_reclaim_memory(vm->vm)){
+			vm->allocated=false;
+			(void)vm_publish_memory(vm,false);
+		}
+		mutex_unlock(&vm->control);
+		return r;
+	}
+	return 0;
+}
+
+static int vm_memory_write_method(ipcbus_kcall*call,void*priv){
+	static const char*const keys[]={"vm","address","data"};
+	virt_bus_vm*vm=priv;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	ipcbus_kshm shared={0};
+	shmem_kmapping*mapping=NULL;
+	int64_t address;
+	file*owner=NULL;
+	void*data;
+	int status,r;
+	if((status=request_keys(request,keys,ARRAY_SIZE(keys))))return -status;
+	if(!vm_from_owner(call,request,vm,&owner,&status))return -status;
+	file_unref(owner);
+	if((status=request_int(request,"address",&address)))return -status;
+	if(address<0)return -EINVAL;
+	if((status=ipcbus_kcall_shm(call,ipcbus_view_get(request,"data"),&shared)))return -status;
+	if(!shared.size||shared.size>(1U<<20)||shared.size>SIZE_MAX){r=EINVAL;goto out;}
+	uint64_t offset=(uint64_t)address<vm->ram_base?UINT64_MAX:(uint64_t)address-vm->ram_base;
+	if((r=mutex_lock(&vm->control)))goto out;
+	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	bool usable=!vm->destroying&&!vm->destroyed;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	if(!usable)r=ESHUTDOWN;
+	else if(!vm->configured||!vm->allocated)r=EBUSY;
+	else if((r=virt_vm_memory_range(vm->vm,offset,(size_t)shared.size))){ }
+	else if((r=shmem_kmap(shared.file,shared.offset,(size_t)shared.size,false,&mapping,&data)))
+		{ }
+	else{
+		r=virt_vm_copy_memory(vm->vm,offset,data,(size_t)shared.size,true);
+		shmem_kunmap(mapping);
+		mapping=NULL;
+	}
+	mutex_unlock(&vm->control);
+out:
+	if(mapping)shmem_kunmap(mapping);
+	if(shared.file)file_unref(shared.file);
+	return r?-r:0;
+}
+
+/* Copy guest RAM into a caller buffer without publishing a live alias. */
+static int vm_memory_snapshot(virt_bus_vm*vm,uint64_t offset,size_t size,void*buf){
+	int r=mutex_lock(&vm->control);
+	if(r)return r;
+	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	bool usable=!vm->destroying&&!vm->destroyed;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	if(!usable)r=ESHUTDOWN;
+	else if(!vm->configured||!vm->allocated)r=EBUSY;
+	else if((r=virt_vm_memory_range(vm->vm,offset,size))){ }
+	else r=virt_vm_copy_memory(vm->vm,offset,buf,size,false);
+	mutex_unlock(&vm->control);
+	return r;
+}
+
+static int vm_memory_read_method(ipcbus_kcall*call,void*priv){
+	static const char*const keys[]={"vm","address","size"};
+	virt_bus_vm*vm=priv;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	ipcbus_writer w;
+	shmem_kmapping*mapping=NULL;
+	const void*reply_data;
+	int64_t address,size;
+	file*owner=NULL;
+	file*memfd=NULL;
+	void*data,*snapshot;
+	size_t len;
+	int status,r;
+	if((status=request_keys(request,keys,ARRAY_SIZE(keys))))return -status;
+	if(!vm_from_owner(call,request,vm,&owner,&status))return -status;
+	file_unref(owner);
+	if((status=request_int(request,"address",&address))||
+		(status=request_int(request,"size",&size)))return -status;
+	if(address<0||size<=0||size>(1<<20)||size>SIZE_MAX)return -EINVAL;
+	uint64_t offset=(uint64_t)address<vm->ram_base?UINT64_MAX:(uint64_t)address-vm->ram_base;
+	if(!(snapshot=malloc((size_t)size)))return -ENOMEM;
+	if((r=vm_memory_snapshot(vm,offset,(size_t)size,snapshot)))goto out;
+	if((r=shmem_file_create("virt-memory",(size_t)size,FILE_READ|FILE_WRITE,&memfd)))goto out;
+	shmem_allow_sealing(memfd);
+	if((r=shmem_add_seals(memfd,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW))||
+		(r=shmem_kmap(memfd,0,(size_t)size,true,&mapping,&data)))goto out;
+	memcpy(data,snapshot,(size_t)size);
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"data");
+	ipcbus_write_shm(&w,0,0,(uint64_t)size,false);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&reply_data,&len);
+	if(!r){
+		file*files[1]={memfd};
+		r=ipcbus_kcall_reply_files(call,reply_data,len,files,1);
+	}
+	ipcbus_writer_fini(&w);
+out:
+	if(mapping)shmem_kunmap(mapping);
+	if(memfd)file_unref(memfd);
+	free(snapshot);
+	return r?-r:0;
+}
+
 static int vm_destroy_method(ipcbus_kcall*call,void*priv){
+	static const char*const keys[]={"vm"};
 	virt_bus_vm*vm=priv;
 	ipcbus_view request=ipcbus_kcall_request(call);
 	file*owner=NULL;
 	int status;
-	if(!vm_from_request(call,request,vm,&owner,&status))return -status;
+	if((status=request_keys(request,keys,1)))return -status;
+	if(!vm_from_owner(call,request,vm,&owner,&status))return -status;
 	file_unref(owner);
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 	bool destroyed=vm->destroyed;
@@ -758,6 +1049,7 @@ static virt_bus_vm*vm_alloc(uint64_t id,const char*name,size_t name_len,
 	vm->gid=gid;
 	vm->generation=1;
 	vm->state=VIRT_BUS_CONFIGURED;
+	mutex_init(&vm->control,"virt-bus-vm");
 	vm->platform=virt_bus_platform;
 	spinlock_init(&vm->lock);
 	INIT_WORK(&vm->cleanup,virt_bus_cleanup_work);
@@ -956,6 +1248,19 @@ file*virt_bus_test_capability(const char*path){
 	mutex_unlock(&virt_bus_lock);
 	if(!found)EPRET(ENOENT);
 	return cap;
+}
+
+int virt_bus_test_read(const char*path,uint64_t address,size_t size,void*buf){
+	virt_bus_vm*found=NULL;
+	int r=ENOENT;
+	if(!path||!buf||!size)return EINVAL;
+	mutex_lock(&virt_bus_lock);
+	for(virt_bus_vm*vm=virt_bus_vms;vm;vm=vm->next)
+		if(!strcmp(vm->path,path)){found=vm;break;}
+	if(found&&address>=found->ram_base)
+		r=vm_memory_snapshot(found,address-found->ram_base,size,buf);
+	mutex_unlock(&virt_bus_lock);
+	return r;
 }
 
 void virt_bus_test_flush(void){

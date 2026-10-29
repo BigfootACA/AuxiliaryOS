@@ -3,6 +3,9 @@
 #ifndef KERNEL_VIRT_BUS_H
 #define KERNEL_VIRT_BUS_H
 
+#include<stdint.h>
+#include<stddef.h>
+
 #define VIRT_BUS_ROOT "/kernel/virt"
 #define VIRT_BUS_VMS VIRT_BUS_ROOT "/vms"
 
@@ -27,6 +30,9 @@ extern const char*virt_bus_state_name(virt_bus_state state);
  */
 struct file;
 extern struct file*virt_bus_test_capability(const char*path);
+/* Read one published VM's guest RAM as a snapshot into buf, for a kernel
+ * caller, which cannot receive the SHM descriptor a MemoryRead answers. */
+extern int virt_bus_test_read(const char*path,uint64_t address,size_t size,void*buf);
 /* Wait until every scheduled VM cleanup has run. */
 extern void virt_bus_test_flush(void);
 

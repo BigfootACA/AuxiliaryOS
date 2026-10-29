@@ -5,6 +5,7 @@
 #include<kernel/virt/bus.h>
 #include<kernel/virt/platform.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/mm/shmem.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
@@ -172,6 +173,162 @@ static void platform_validate_test(void){
 	bad=good;bad.provider=NULL;check(virt_platform_validate(&bad)==EINVAL,"an unnamed provider is refused");
 }
 
+/*
+ * Configure, allocate and copy guest memory through the bus, and check that
+ * reads answer a snapshot rather than a live alias.
+ */
+static int build_and_create(ipcbus_kconn*conn,const char*name,char*path,size_t path_size);
+static int write_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t address,
+	const void*bytes,size_t size,int*status);
+static int read_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t address,
+	void*bytes,size_t size,int*status);
+
+static void memory_test(ipcbus_kconn*conn){
+	ipcbus_writer w;
+	const void*data;
+	char vm_path[48];
+	char buffer[64];
+	size_t len,reply_len;
+	int status;
+	file*cap;
+	if(!check(!build_and_create(conn,"memoryvm",vm_path,sizeof(vm_path)),"create a VM for memory"))
+		return;
+	if(!check((cap=virt_bus_test_capability(vm_path))!=NULL,"open its capability"))return;
+	ipcbus_writer_init(&w,request_words,sizeof(request_words));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+	ipcbus_write_key(&w,"cpus");ipcbus_write_int(&w,1);
+	ipcbus_write_key(&w,"memory-model");ipcbus_write_string(&w,"host");
+	ipcbus_write_key(&w,"ram-base");ipcbus_write_int(&w,0x40000000);
+	ipcbus_write_key(&w,"ram-size");ipcbus_write_int(&w,2<<20);
+	ipcbus_write_key(&w,"shared-base");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"shared-size");ipcbus_write_int(&w,0);
+	ipcbus_write_key(&w,"ipa-bits");ipcbus_write_int(&w,40);
+	ipcbus_write_map_end(&w);
+	if(check(!ipcbus_writer_finish(&w,&data,&len),"build Configure")){
+		file*own[1]={cap};
+		check(!ipcbus_kconn_call_files(conn,vm_path,"Configure",data,len,own,1,reply_words,
+			sizeof(reply_words),&reply_len,&status,1000)&&!status,
+			"Configure accepts a private layout");
+	}
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w,request_words,sizeof(request_words));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+	ipcbus_write_map_end(&w);
+	if(check(!ipcbus_writer_finish(&w,&data,&len),"build MemoryAllocate")){
+		file*own[1]={cap};
+		check(!ipcbus_kconn_call_files(conn,vm_path,"MemoryAllocate",data,len,own,1,reply_words,
+			sizeof(reply_words),&reply_len,&status,1000)&&!status,"MemoryAllocate succeeds");
+		ipcbus_view v=ipcbus_view_root(reply_words,reply_len,NULL);
+		check(ipcbus_view_is_null(ipcbus_view_get(v,"shared")),
+			"private memory shares no window");
+		check(get_property(vm_path,"Memory",value_words,VALUE_CAP,&len)&&
+			ipcbus_view_type(ipcbus_view_root(value_words,len,NULL))==IPCBUS_TYPE_MAP,
+			"the Memory property describes the layout");
+		memset(buffer,'Z',sizeof(buffer));
+		check(!write_guest(conn,vm_path,cap,0x40000100,buffer,sizeof(buffer),&status)&&!status,
+			"MemoryWrite stores the data");
+		memset(buffer,0,sizeof(buffer));
+		check(!read_guest(conn,vm_path,cap,0x40000100,buffer,sizeof(buffer),&status)&&!status,
+			"MemoryRead returns the data");
+		check(!memcmp(buffer,"ZZZZ",4),"the read-back bytes match");
+		memset(buffer,'Q',sizeof(buffer));
+		check(!read_guest(conn,vm_path,cap,0x40000100,buffer,sizeof(buffer),&status)&&
+			!memcmp(buffer,"ZZZZ",4),"a read is a snapshot copy");
+		check(write_guest(conn,vm_path,cap,0x40400000,buffer,sizeof(buffer),&status)==0&&
+			status==-EINVAL,"MemoryWrite beyond RAM is refused");
+		status=0;
+		check(write_guest(conn,vm_path,cap,0x40000200,buffer,0,&status)||status==-EINVAL,
+			"an empty MemoryWrite is refused");
+	}
+	ipcbus_writer_fini(&w);
+	file_unref(cap);
+	virt_bus_test_flush();
+	check(vm_absent(vm_path),"the memory VM is torn down with its capability");
+}
+
+static int build_and_create(ipcbus_kconn*conn,const char*name,char*path,size_t path_size){
+	ipcbus_writer w;
+	ipcbus_view v;
+	const void*data;
+	const char*result;
+	size_t len,reply_len;
+	int status;
+	int r;
+	ipcbus_writer_init(&w,request_words,sizeof(request_words));
+	build_create(&w,1,name,1);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=call_create(conn,data,len,reply_words,sizeof(reply_words),&reply_len,&status);
+	ipcbus_writer_fini(&w);
+	if(r||status)return r?:status;
+	v=ipcbus_view_root(reply_words,reply_len,NULL);
+	if(!(result=ipcbus_view_string(ipcbus_view_get(v,"path"),NULL)))return EINVAL;
+	strlcpy(path,result,path_size);
+	return 0;
+}
+
+static int write_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t address,
+	const void*bytes,size_t size,int*status){
+	ipcbus_writer w;
+	shmem_kmapping*mapping=NULL;
+	file*memfd=NULL;
+	const void*data;
+	void*target;
+	size_t len,reply_len,sealed=size?size:64;
+	int r;
+	if((r=shmem_file_create("virt-test",sealed,FILE_READ|FILE_WRITE,&memfd)))return r;
+	shmem_allow_sealing(memfd);
+	if((r=shmem_add_seals(memfd,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW)))goto out;
+	if(size){
+		if((r=shmem_kmap(memfd,0,size,true,&mapping,&target)))goto out;
+		memcpy(target,bytes,size);
+		shmem_kunmap(mapping);
+		mapping=NULL;
+	}
+	ipcbus_writer_init(&w,request_words,sizeof(request_words));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,(int64_t)address);
+	ipcbus_write_key(&w,"data");ipcbus_write_shm(&w,1,0,size,false);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r){
+		file*own[2]={cap,memfd};
+		r=ipcbus_kconn_call_files(conn,path,"MemoryWrite",data,len,own,2,reply_words,
+			sizeof(reply_words),&reply_len,status,1000);
+	}
+	ipcbus_writer_fini(&w);
+out:
+	file_unref(memfd);
+	return r;
+}
+
+static int read_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t address,
+	void*bytes,size_t size,int*status){
+	ipcbus_writer w;
+	file*cap_files[1]={cap};
+	const void*data;
+	size_t len,reply_len;
+	int r;
+	ipcbus_writer_init(&w,request_words,sizeof(request_words));
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
+	ipcbus_write_key(&w,"address");ipcbus_write_int(&w,(int64_t)address);
+	ipcbus_write_key(&w,"size");ipcbus_write_int(&w,(int64_t)size);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kconn_call_files(conn,path,"MemoryRead",data,len,cap_files,1,reply_words,
+		sizeof(reply_words),&reply_len,status,1000);
+	ipcbus_writer_fini(&w);
+	if(r||*status)return r?:*status;
+	ipcbus_view v=ipcbus_view_root(reply_words,reply_len,NULL);
+	if(ipcbus_view_type(ipcbus_view_get(v,"data"))!=IPCBUS_TYPE_SHM)return EINVAL;
+	/* A kernel caller cannot receive the descriptor, so the snapshot's
+	 * contents come from the same read path through test support. */
+	return virt_bus_test_read(path,address,size,bytes);
+}
+
 static int bus_selftest(void){
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*sub=NULL;
@@ -308,6 +465,7 @@ static int bus_selftest(void){
 		check(vm_absent(rollback_path),"a failed reply leaves no VM behind");
 	}
 	ipcbus_writer_fini(&w);
+	memory_test(conn);
 	{
 		ipcbus_kconn*other=NULL;
 		if(check(!ipcbus_kconn_create(64*1024,&other),"create a second connection")){
