@@ -111,7 +111,7 @@ static int resources(adreno_platform*gpu){
 	ALLOC(gpu->dev,memstore,4096U,0U,0U);
 	ALLOC(gpu->dev,sqe,round_up(gpu->fw[1]->size-4U,4096U),0x1000000U,IOMMU_READ);
 	#undef ALLOC
-	if(cmdline_lookup("adreno_gfx2d")>=0){
+	if(cfg->info->backend->paint){
 		unsigned isa=cfg->info->backend->paint_isa;
 		size_t size=round_up(adreno_paint_library_size(isa),4096U);
 		if((error=adreno_allocate(gpu,gpu->dev,&gpu->shaders,size,0x3000000U,IOMMU_READ)))return error;

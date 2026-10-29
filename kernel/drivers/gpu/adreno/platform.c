@@ -18,17 +18,15 @@ REGISTER_CMDLINE(adreno_zap){
 
 static int probe_check(device*dev){
 	adreno_dt_binding binding;
-	if(cmdline_lookup("adreno_enable")<0)return ENODEV;
-	if(of_is_compatible(&dev->of,"qcom,kgsl-3d0")||
-		of_is_compatible(&dev->of,"qcom,adreno")||
-		of_is_compatible(&dev->of,"qcom,adreno-gpu-gen8-0-1")||
-		of_is_compatible(&dev->of,"qcom,adreno-630.1")||of_is_compatible(&dev->of,"qcom,adreno-630.2")||
-		of_is_compatible(&dev->of,"qcom,adreno-690.0")||
-		of_is_compatible(&dev->of,"qcom,adreno-44050001"))return adreno_dt_parse(&dev->of,&binding);
-	if(of_is_compatible(&dev->of,"qcom,gen8-gmu")||of_is_compatible(&dev->of,"qcom,gmu")||
-		of_is_compatible(&dev->of,"qcom,gpu-gmu")||of_is_compatible(&dev->of,"qcom,adreno-gmu"))
-		return adreno_dt_gmu_check(&dev->of);
-	return 0;
+	int error=!strcmp(dev->driver->id,"adreno-gmu")?
+		adreno_dt_gmu_check(&dev->of):adreno_dt_parse(&dev->of,&binding);
+	if(error){
+		spinlock_lock(&dev->lock);
+		dev->status=DEVICE_FAILED;
+		spinlock_unlock(&dev->lock);
+		dev_err(dev,"unsupported GPU binding: %s; using software rendering",strerror(error));
+	}
+	return error;
 }
 static void report_faults(void*context){
 	adreno_platform*gpu=context;
@@ -222,7 +220,7 @@ static int gpu_probe(device*dev){
 	gpu->initialized=true;
 	if((error=irqs(gpu)))goto fail_irqs;
 	if((error=adreno_exec_start(&gpu->exec)))goto fail_start;
-	if(cmdline_lookup("adreno_gfx2d")>=0){
+	{
 		uint32_t fence;
 		error=adreno_exec_nop(&gpu->exec,&fence);
 		if(!error)error=adreno_exec_wait(&gpu->exec,fence,1000U);
@@ -234,8 +232,8 @@ static int gpu_probe(device*dev){
 	}
 	adreno_handoff_setup(gpu);
 	if((error=device_handoff_register(&gpu->handoff)))goto fail_handoff;
+	if((error=adreno_gfx2d_register(&gpu->exec,dev)))goto fail_publish;
 	active_gpu=gpu;
-	(void)adreno_gfx2d_register(&gpu->exec,dev);
 	dev_info(dev,"Adreno %#x GMU and CP started; pixels validated=%u paint validated=%u",
 		binding.info->chipid,gpu->exec.pixel_validated,gpu->paint_validated);
 	return 0;
@@ -244,6 +242,7 @@ static int gpu_probe(device*dev){
 	fail_irqs: dev_err(dev,"irq setup: %s",strerror(error));goto fail;
 	fail_start: dev_err(dev,"exec start: %s",strerror(error));goto fail;
 	fail_handoff: dev_err(dev,"handoff registration: %s",strerror(error));goto fail;
+	fail_publish: dev_err(dev,"gfx2d registration: %s",strerror(error));goto fail;
 fail:
 	{
 		int cleanup=gpu_remove(dev);
@@ -313,7 +312,7 @@ static int hardware_selftest(void){
 	if(error)dev_err(gpu->dev,"Adreno comparison/cleanup: %s",strerror(error));
 	if(!error){
 		gpu->exec.pixel_validated=true;
-		if(cmdline_lookup("adreno_gfx2d")>=0){
+		{
 			error=adreno_gfx2d_register(&gpu->exec,gpu->dev);
 			if(error)dev_err(gpu->dev,"Adreno gfx2d registration: %s (state %u, pixels %u, model %u)",
 				strerror(error),gpu->exec.state,gpu->exec.pixel_validated,gpu->config.emulated);

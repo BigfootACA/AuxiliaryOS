@@ -253,6 +253,10 @@ static void binding_tests(void){
 		int offset=fdt_path_offset(tree,paths[i]);
 		const driver*drv=driver_find_by_node(tree,offset,&match);
 		check(drv&&match&&!strcmp(drv->id,i?"adreno-gmu":"adreno"),"match downstream GPU and GMU bindings");
+		device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
+		spinlock_init(&dev.lock);
+		check(drv&&drv->probe_check&&!drv->probe_check(&dev),
+			"supported downstream bindings are admitted without command-line switches");
 	}
 	of_node gpu={.fdt=&tree,.node=fdt_path_offset(tree,paths[0])};
 	adreno_dt_binding binding;
@@ -283,6 +287,18 @@ static void binding_tests(void){
 	F(node=fdt_path_offset(tree,"/gpu@3d00000"));C("qcom,chipid",0x12345678U);
 	gpu.node=fdt_path_offset(tree,"/gpu@3d00000");
 	check(adreno_dt_parse(&gpu,&binding)==ENODEV,"reject a different GPU chip before preparing hardware resources");
+	const uint32_t unsupported[]={0x06090000U,0x07040001U,0x12345678U};
+	for(unsigned j=0;j<ARRAY_SIZE(unsupported);j++){
+		F(node=fdt_path_offset(tree,paths[0]));C("qcom,chipid",unsupported[j]);
+		for(unsigned i=0;i<ARRAY_SIZE(paths);i++){
+			int offset=fdt_path_offset(tree,paths[i]);
+			const driver*drv=driver_find_by_node(tree,offset,NULL);
+			device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
+			spinlock_init(&dev.lock);
+			check(drv&&drv->probe_check&&drv->probe_check(&dev)==ENODEV&&dev.status==DEVICE_FAILED,
+				"unsupported GPU and GMU fail before hardware resources are prepared");
+		}
+	}
 	free(tree);
 	#undef S
 	#undef C
@@ -327,6 +343,25 @@ static void mainline_binding_tests(void){
 	of_node sources[2];
 	check(!adreno_dt_iommu_sources(&consumer,sources,ARRAY_SIZE(sources),&count)&&
 		count==1U&&sources[0].node==gpu.node,"mainline direct iommus stay on the GPU node");
+	check(!adreno_dt_gmu_check(&binding.gmu),"mainline GMU validates its GPU phandle owner");
+	const char*paths[]={"/gpu@3d00000","/gmu@3d37000"};
+	for(unsigned i=0;i<ARRAY_SIZE(paths);i++){
+		int offset=fdt_path_offset(tree,paths[i]);
+		const driver*drv=driver_find_by_node(tree,offset,NULL);
+		device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
+		spinlock_init(&dev.lock);
+		check(drv&&drv->probe_check&&!drv->probe_check(&dev),
+			"supported mainline GPU and GMU bindings are admitted by default");
+	}
+	F(node=fdt_path_offset(tree,paths[0]));S("compatible","qcom,adreno-740.1\0qcom,adreno");
+	for(unsigned i=0;i<ARRAY_SIZE(paths);i++){
+		int offset=fdt_path_offset(tree,paths[i]);
+		const driver*drv=driver_find_by_node(tree,offset,NULL);
+		device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
+		spinlock_init(&dev.lock);
+		check(drv&&drv->probe_check&&drv->probe_check(&dev)==ENODEV&&dev.status==DEVICE_FAILED,
+			"unsupported mainline GPU and GMU fail without accessing hardware");
+	}
 	free(tree);
 	#undef S
 	#undef C

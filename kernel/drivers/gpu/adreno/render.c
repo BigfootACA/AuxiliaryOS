@@ -482,7 +482,7 @@ static int test_aperture(adreno_exec*exec,uint64_t*iova,size_t*size){
 static int register_engine(adreno_exec*exec,device*dev){
 	int error;
 	if(!exec||!dev||exec->state!=ADRENO_EXEC_RUNNING||exec->config->emulated||
-		!exec->pixel_validated||cmdline_lookup("adreno_gfx2d")<0)return ENOTSUP;
+		!exec->pixel_validated)return ENOTSUP;
 	if(backend.exec)return EBUSY;
 	backend.exec=exec,backend.dev=dev;
 	backend.imports=(adreno_gfx_imports){.dev=dev};
@@ -611,7 +611,7 @@ static int copy(blit2d_engine*engine,screen*output,const area*dest,const void*sr
 static const blit2d_ops ops={.fill=fill,.copy=copy};
 static int register_engine(adreno_exec*exec,device*dev){
 	if(!exec||!dev||exec->state!=ADRENO_EXEC_RUNNING||exec->config->emulated||
-		!exec->pixel_validated||cmdline_lookup("adreno_gfx2d")<0)return ENOTSUP;
+		!exec->pixel_validated)return ENOTSUP;
 	if(backend.exec)return EBUSY;
 	backend.exec=exec,backend.dev=dev;
 	backend.engine=(blit2d_engine){.name="adreno-2d",.ops=&ops};
