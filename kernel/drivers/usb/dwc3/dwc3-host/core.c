@@ -395,23 +395,25 @@ static int dwc3_connector_orientation(dwc3_host*host){
 static int dwc3_enter_role(dwc3_host*host,usb_role role,int orientation){
 	int r;
 	dev_verbose(host->dev,"enter role %s: begin",usb_role_string(role));
-	if(role!=USB_ROLE_HOST&&(r=dwc3_set_vbus(host,false))!=0)return r;
-	dev_verbose(host->dev,"enter role %s: external VBUS ready",usb_role_string(role));
-	if((r=usb_hcd_resources_set_mode_ext(
-		&host->resources,dwc3_role_phy_mode(role),
-		dwc3_phy_orientation_submode(orientation)
-	))!=0)return r;
-	dev_verbose(host->dev,"enter role %s: PHY mode ready",usb_role_string(role));
+	/* Linux updates QSCRATCH before GCTL.PRTCAP in its pre-role notifier,
+	 * then programs VBUS and the PHYs for the selected port role. */
 	if((r=dwc3_qcom_set_vbus_override(host,role==USB_ROLE_DEVICE))!=0)return r;
 	dev_verbose(host->dev,"enter role %s: VBUS override ready",usb_role_string(role));
 	if((r=dwc3_set_prtcap(host,role))!=0)return r;
 	dev_verbose(host->dev,"enter role %s: port capability ready",usb_role_string(role));
 	if(role==USB_ROLE_DEVICE&&host->role_initialized)
 		if((r=dwc3_device_soft_reset(host->dev,host->base,host->length))!=0)return r;
+	if(role!=USB_ROLE_HOST&&(r=dwc3_set_vbus(host,false))!=0)return r;
 	if(role==USB_ROLE_HOST){
 		if((r=dwc3_set_vbus(host,true))!=0)return r;
-		return dwc3_start_host(host);
 	}
+	dev_verbose(host->dev,"enter role %s: external VBUS ready",usb_role_string(role));
+	if((r=usb_hcd_resources_set_mode_ext(
+		&host->resources,dwc3_role_phy_mode(role),
+		dwc3_phy_orientation_submode(orientation)
+	))!=0)return r;
+	dev_verbose(host->dev,"enter role %s: PHY mode ready",usb_role_string(role));
+	if(role==USB_ROLE_HOST)return dwc3_start_host(host);
 	if(role==USB_ROLE_DEVICE)return dwc3_start_device(host);
 	return 0;
 }
