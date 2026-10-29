@@ -12,16 +12,17 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
-#include<sys/stat.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
-#include<kernel/fs/devtmpfs.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/pci/pci.h>
+#include<kernel/task/workqueue.h>
 #include<platform.h>
+#include"ivshmem.h"
 
 #define IVSHMEM_VENDOR_ID              0x1af4U
 #define IVSHMEM_DEVICE_ID              0x1110U
@@ -32,174 +33,242 @@
 #define IVSHMEM_REG_INTRSTATUS         0x04U
 #define IVSHMEM_REG_IVPOSITION         0x08U
 #define IVSHMEM_REG_DOORBELL           0x0cU
-#define IVSHMEM_CHAR_MAJOR             245U
 #define IVSHMEM_MAX_DEVICES            32U
 #define IVSHMEM_DOORBELL_VECTOR        0U
 
-typedef struct ivshmem_device{
-	pci_dev*pdev;
-	uint8_t*mmio;
+typedef struct ivshmem_backing{
 	uint8_t*shared;
-	size_t shared_size;
-	unsigned index;
-	unsigned irq;
-	unsigned users;
-	bool vectors_allocated;
-	bool irq_registered;
-	bool devfs_registered;
-	bool doorbell_only;
-	bool removing;
-	spinlock lock;
-	char name[32];
-}ivshmem_device;
+	size_t size;
+}ivshmem_backing;
 
 static spinlock ivshmem_index_lock=spinlock_initiator;
 static uint32_t ivshmem_index_map;
 
-static int ivshmem_open(file*fo,void*argument){
-	ivshmem_device*device=argument;
-	uintn_t flags;
-	int r=0;
-	if(unlikely(!fo||!device))RET(EINVAL);
-	flags=spinlock_lock_irqsave(&device->lock);
-	if(unlikely(device->removing||!device->mmio))r=ENODEV;
-	else if(unlikely(device->users==UINT_MAX))r=EOVERFLOW;
-	else device->users++;
-	spinlock_unlock_irqrestore(&device->lock,flags);
-	if(r)return r;
-	fo->private=device;
-	return 0;
-}
-
-static int ivshmem_close(file*fo){
-	ivshmem_device*device=fo?fo->private:NULL;
-	uintn_t flags;
-	if(!device)return 0;
-	flags=spinlock_lock_irqsave(&device->lock);
-	if(unlikely(!device->users))WARN_ON(true);
-	else device->users--;
-	spinlock_unlock_irqrestore(&device->lock,flags);
+static int ivshmem_backing_close(file*fo){
+	ivshmem_backing*backing=fo?fo->private:NULL;
+	if(!backing)return 0;
 	fo->private=NULL;
+	free(backing);
 	return 0;
 }
 
-static int ivshmem_read(file*fo,void*buffer,size_t length,size_t*done){
-	ivshmem_device*device=fo?fo->private:NULL;
-	uintn_t flags;
-	size_t offset,copy;
-	if(unlikely(!device||!buffer||!done))RET(EINVAL);
-	*done=0;
-	if(device->doorbell_only)return 0;
-	if(unlikely(!device->shared))RET(ENODEV);
-	flags=spinlock_lock_irqsave(&device->lock);
-	if(unlikely(fo->pos<0)){
-		spinlock_unlock_irqrestore(&device->lock,flags);
-		RET(EINVAL);
-	}
-	offset=(size_t)fo->pos;
-	if(offset>=device->shared_size){
-		spinlock_unlock_irqrestore(&device->lock,flags);
-		return 0;
-	}
-	copy=MIN(length,device->shared_size-offset);
-	fo->pos+=(off_t)copy,*done=copy;
-	spinlock_unlock_irqrestore(&device->lock,flags);
-	memcpy(buffer,device->shared+offset,copy);
-	return 0;
-}
-
-static int ivshmem_write(file*fo,const void*buffer,size_t length,size_t*done){
-	ivshmem_device*device=fo?fo->private:NULL;
-	uintn_t flags;
-	size_t offset,copy;
-	if(unlikely(!device||!buffer||!done))RET(EINVAL);
-	*done=0;
-	if(device->doorbell_only){
-		uint32_t vector;
-		if(length<sizeof(vector))RET(EINVAL);
-		memcpy(&vector,buffer,sizeof(vector));
-		mmio_write32(device->mmio+IVSHMEM_REG_DOORBELL,vector);
-		*done=sizeof(vector);
-		return 0;
-	}
-	if(unlikely(!device->shared))RET(ENODEV);
-	flags=spinlock_lock_irqsave(&device->lock);
-	if(unlikely(fo->pos<0)){
-		spinlock_unlock_irqrestore(&device->lock,flags);
-		RET(EINVAL);
-	}
-	offset=(size_t)fo->pos;
-	if(offset>=device->shared_size){
-		spinlock_unlock_irqrestore(&device->lock,flags);
-		return length?ENOSPC:0;
-	}
-	copy=MIN(length,device->shared_size-offset);
-	fo->pos+=(off_t)copy,*done=copy;
-	spinlock_unlock_irqrestore(&device->lock,flags);
-	memcpy(device->shared+offset,buffer,copy);
-	if(device->mmio){
-		mem_barrier();
-		mmio_write32(device->mmio+IVSHMEM_REG_DOORBELL,IVSHMEM_DOORBELL_VECTOR);
-	}
-	return 0;
-}
-
-static int ivshmem_set_pos(file*fo,off_t position){
-	ivshmem_device*device=fo?fo->private:NULL;
-	uintn_t flags;
-	if(unlikely(!device||position<0||(uint64_t)position>device->shared_size))RET(EINVAL);
-	flags=spinlock_lock_irqsave(&device->lock);
-	fo->pos=position;
-	spinlock_unlock_irqrestore(&device->lock,flags);
-	return 0;
-}
-
-static int ivshmem_get_pos(file*fo,off_t*position){
-	ivshmem_device*device=fo?fo->private:NULL;
-	uintn_t flags;
-	if(unlikely(!device||!position))RET(EBADF);
-	flags=spinlock_lock_irqsave(&device->lock);
-	*position=fo->pos;
-	spinlock_unlock_irqrestore(&device->lock,flags);
-	return 0;
-}
-
-static int ivshmem_get_size(file*fo,size_t*size){
-	ivshmem_device*device=fo?fo->private:NULL;
-	if(unlikely(!device||!size))RET(EBADF);
-	*size=device->shared_size;
-	return 0;
-}
-
-static int ivshmem_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag){
-	ivshmem_device*device=fo?fo->private:NULL;
-	if(unlikely(!device||!address||offset<0))RET(EBADF);
-	if(device->doorbell_only)RET(ENODEV);
+static int ivshmem_backing_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag){
+	ivshmem_backing*backing=fo?fo->private:NULL;
+	if(unlikely(!backing||!address||offset<0))RET(EBADF);
 	if(unlikely(flag!=FILE_READ&&flag!=FILE_WRITE))RET(EINVAL);
-	if(unlikely((uint64_t)offset>device->shared_size||length>device->shared_size-(size_t)offset))RET(EINVAL);
-	*address=(uintptr_t)(device->shared+(size_t)offset);
+	if(unlikely((uint64_t)offset>backing->size||length>backing->size-(size_t)offset))RET(EINVAL);
+	*address=(uintptr_t)(backing->shared+(size_t)offset);
 	return 0;
 }
 
-static const file_operations ivshmem_fops={
-	.open=ivshmem_open,
-	.close=ivshmem_close,
-	.read=ivshmem_read,
-	.write=ivshmem_write,
-	.map=ivshmem_map,
-	.set_pos=ivshmem_set_pos,
-	.get_pos=ivshmem_get_pos,
-	.get_size=ivshmem_get_size,
+static int ivshmem_backing_get_size(file*fo,size_t*size){
+	ivshmem_backing*backing=fo?fo->private:NULL;
+	if(unlikely(!backing||!size))RET(EBADF);
+	*size=backing->size;
+	return 0;
+}
+
+static const file_operations ivshmem_backing_fops={
+	.close=ivshmem_backing_close,
+	.map=ivshmem_backing_map,
+	.get_size=ivshmem_backing_get_size,
+	.shm_backing=true,
 };
+
+static int ivshmem_backing_create(ivshmem_device*device){
+	ivshmem_backing*backing;
+	file*fo;
+	if(unlikely(!device||!device->shared||!device->shared_size))RET(ENODEV);
+	if(unlikely(!(backing=zalloc(sizeof(*backing)))))return ENOMEM;
+	if(unlikely(!(fo=file_new()))){
+		free(backing);
+		return ENOMEM;
+	}
+	backing->shared=device->shared;
+	backing->size=device->shared_size;
+	fo->ops=&ivshmem_backing_fops;
+	fo->private=backing;
+	fo->type=FILE_NORMAL;
+	fo->mode=S_IRUSR|S_IWUSR;
+	fo->flags=FILE_READ|FILE_WRITE;
+	strlcpy(fo->name,"anon_inode:[ivshmem]",sizeof(fo->name));
+	device->backing=fo;
+	return 0;
+}
+
+static int ivshmem_info_read(ipcbus_writer*w,void*data){
+	ivshmem_device*device=data;
+	uintn_t flags;
+	bool ready;
+	int r;
+	flags=spinlock_lock_irqsave(&device->lock);
+	ready=device->published&&!device->removing;
+	spinlock_unlock_irqrestore(&device->lock,flags);
+	if((r=ipcbus_write_map_begin(w))!=0)return r;
+	if((r=ipcbus_write_key(w,"ready"))!=0)return r;
+	if((r=ipcbus_write_bool(w,ready))!=0)return r;
+	if((r=ipcbus_write_key(w,"index"))!=0)return r;
+	if((r=ipcbus_write_int(w,device->index))!=0)return r;
+	if((r=ipcbus_write_key(w,"size"))!=0)return r;
+	if((r=ipcbus_write_int(w,device->shared_size))!=0)return r;
+	if((r=ipcbus_write_key(w,"position"))!=0)return r;
+	if((r=ipcbus_write_int(w,device->position))!=0)return r;
+	if((r=ipcbus_write_key(w,"doorbell_only"))!=0)return r;
+	if((r=ipcbus_write_bool(w,device->doorbell_only))!=0)return r;
+	if((r=ipcbus_write_key(w,"irq"))!=0)return r;
+	if((r=ipcbus_write_int(w,device->irq))!=0)return r;
+	if((r=ipcbus_write_key(w,"irq_available"))!=0)return r;
+	if((r=ipcbus_write_bool(w,device->irq_registered))!=0)return r;
+	return ipcbus_write_map_end(w);
+}
+
+static int ivshmem_doorbell_method(ipcbus_kcall*call,void*data){
+	ivshmem_device*device=data;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	ipcbus_view value=ipcbus_view_get(request,"vector");
+	ipcbus_writer w;
+	const void*reply;
+	size_t length;
+	uintn_t flags;
+	int64_t vector;
+	int r;
+	if(!value.at)value=request;
+	if(!ipcbus_view_int(value,&vector)||vector<0||(uint64_t)vector>UINT32_MAX)
+		return -EINVAL;
+	flags=spinlock_lock_irqsave(&device->lock);
+	r=!device->removing&&device->mmio?0:ENODEV;
+	spinlock_unlock_irqrestore(&device->lock,flags);
+	if(r)return -r;
+	mmio_write32(device->mmio+IVSHMEM_REG_DOORBELL,(uint32_t)vector);
+	ipcbus_writer_init(&w,NULL,0);
+	r=ipcbus_write_map_begin(&w);
+	if(!r)r=ipcbus_write_key(&w,"vector");
+	if(!r)r=ipcbus_write_int(&w,vector);
+	if(!r)r=ipcbus_write_map_end(&w);
+	if(!r)r=ipcbus_writer_finish(&w,&reply,&length);
+	if(!r)r=ipcbus_kcall_reply(call,reply,length);
+	ipcbus_writer_fini(&w);
+	return -r;
+}
+
+static int ivshmem_shared_method(ipcbus_kcall*call,void*data){
+	ivshmem_device*device=data;
+	ipcbus_writer w;
+	const void*reply;
+	size_t length;
+	bool ready;
+	uintn_t flags;
+	int r;
+	mutex_lock(&device->shm_lock);
+	flags=spinlock_lock_irqsave(&device->lock);
+	ready=!device->removing&&device->backing&&!device->doorbell_only;
+	spinlock_unlock_irqrestore(&device->lock,flags);
+	if(!ready){
+		mutex_unlock(&device->shm_lock);
+		return -ENODEV;
+	}
+	ipcbus_writer_init(&w,NULL,0);
+	r=ipcbus_write_map_begin(&w);
+	if(!r)r=ipcbus_write_key(&w,"SharedMemory");
+	if(!r)r=ipcbus_write_shm(&w,0,0,device->shared_size,true);
+	if(!r)r=ipcbus_write_map_end(&w);
+	if(!r)r=ipcbus_writer_finish(&w,&reply,&length);
+	if(!r)r=ipcbus_kcall_reply_files(call,reply,length,&device->backing,1);
+	ipcbus_writer_fini(&w);
+	mutex_unlock(&device->shm_lock);
+	return -r;
+}
+
+static int ivshmem_create_doorbell(ivshmem_device*device){
+	int r=ipcbus_kmethod_create(device->path,"Doorbell",ivshmem_doorbell_method,
+		device,&device->doorbell);
+	return r?r:ipcbus_kmethod_set_perm(device->doorbell,0,0,0600,NULL,0);
+}
+
+static int ivshmem_create_shared(ivshmem_device*device){
+	int r=ipcbus_kmethod_create(device->path,"SharedMemory",ivshmem_shared_method,
+		device,&device->shared_memory);
+	return r?r:ipcbus_kmethod_set_perm(device->shared_memory,0,0,0600,NULL,0);
+}
+
+static void ivshmem_irq_work(work_struct*work);
+
+void ivshmem_unpublish(ivshmem_device*device){
+	if(!device)return;
+	ipcbus_kmethod_destroy(device->shared_memory);
+	ipcbus_kmethod_destroy(device->doorbell);
+	ipcbus_kchannel_destroy(device->events);
+	ipcbus_kproperty_destroy(device->info);
+	file_unref(device->backing);
+	device->shared_memory=NULL;
+	device->doorbell=NULL;
+	device->events=NULL;
+	device->info=NULL;
+	device->backing=NULL;
+	device->published=false;
+}
+
+int ivshmem_publish(ivshmem_device*device,const char*path){
+	int n,r;
+	if(unlikely(!device||!path||!path[0]))return EINVAL;
+	if(device->published)return EBUSY;
+	n=snprintf(device->path,sizeof(device->path),"%s",path);
+	if(n<0||(size_t)n>=sizeof(device->path))return ENAMETOOLONG;
+	spinlock_init(&device->lock);
+	mutex_init(&device->shm_lock,"ivshmem-shm");
+	INIT_WORK(&device->irq_work,ivshmem_irq_work);
+	if(!device->doorbell_only&&(r=ivshmem_backing_create(device))!=0)return r;
+	if((r=ipcbus_kchannel_create(device->path,"Events",&device->events))!=0)goto fail;
+	if((r=ipcbus_kchannel_set_perm(device->events,0,0,0444,NULL,0))!=0)goto fail;
+	if((r=ipcbus_kproperty_create_lazy(device->path,"Info",IPCBUS_PROP_READONLY,
+		0444,NULL,ivshmem_info_read,device,&device->info))!=0)goto fail;
+	if((r=ipcbus_kproperty_set_perm(device->info,0,0,0444,NULL,0))!=0)goto fail;
+	if((r=ivshmem_create_doorbell(device))!=0)goto fail;
+	if((r=ivshmem_create_shared(device))!=0)goto fail;
+	device->published=true;
+	return 0;
+fail:
+	ivshmem_unpublish(device);
+	return r;
+}
+
+static void ivshmem_irq_work(work_struct*work){
+	ivshmem_device*device=container_of(work,ivshmem_device,irq_work);
+	uintn_t flags;
+	uint32_t status;
+	ipcbus_writer w;
+	const void*value;
+	size_t length;
+	int r;
+	flags=spinlock_lock_irqsave(&device->lock);
+	status=device->pending;
+	device->pending=0;
+	spinlock_unlock_irqrestore(&device->lock,flags);
+	if(!status||!device->events||!ipcbus_kchannel_listening(device->events))return;
+	ipcbus_writer_init(&w,NULL,0);
+	r=ipcbus_write_map_begin(&w);
+	if(!r)r=ipcbus_write_key(&w,"Status");
+	if(!r)r=ipcbus_write_int(&w,status);
+	if(!r)r=ipcbus_write_map_end(&w);
+	if(!r)r=ipcbus_writer_finish(&w,&value,&length);
+	if(!r)r=ipcbus_kchannel_send(device->events,value,length);
+	ipcbus_writer_fini(&w);
+	if(r)log_debug("ivshmem event send failed: %s",strerror(r));
+}
 
 static bool ivshmem_irq(unsigned irq,void*argument){
 	ivshmem_device*device=argument;
 	uint32_t status;
+	uintn_t flags;
 	(void)irq;
 	if(unlikely(!device||!device->mmio))return false;
 	status=mmio_read32(device->mmio+IVSHMEM_REG_INTRSTATUS);
 	if(!status)return false;
 	mmio_write32(device->mmio+IVSHMEM_REG_INTRSTATUS,status);
+	flags=spinlock_lock_irqsave(&device->lock);
+	device->pending|=status;
+	spinlock_unlock_irqrestore(&device->lock,flags);
+	(void)queue_work(system_highpri_wq,&device->irq_work);
 	return true;
 }
 
@@ -227,9 +296,18 @@ static void ivshmem_free_index(unsigned index){
 	spinlock_unlock_irqrestore(&ivshmem_index_lock,flags);
 }
 
+static void ivshmem_disable_irq(ivshmem_device*device){
+	if(!device)return;
+	if(device->irq_registered){
+		irq_disable(device->irq);
+		(void)irq_unregister_handler(device->irq,ivshmem_irq,device);
+		device->irq_registered=false;
+	}
+	(void)cancel_work_sync(&device->irq_work);
+}
+
 static int ivshmem_probe(pci_dev*pdev,const struct pci_device_id*id){
 	ivshmem_device*device;
-	uint32_t position=0;
 	unsigned index=0;
 	bool has_shared;
 	int count,r;
@@ -253,45 +331,40 @@ static int ivshmem_probe(pci_dev*pdev,const struct pci_device_id*id){
 		r=EFAULT;
 		goto fail;
 	}
-	spinlock_init(&device->lock);
-	position=mmio_read32(device->mmio+IVSHMEM_REG_IVPOSITION);
+	device->position=mmio_read32(device->mmio+IVSHMEM_REG_IVPOSITION);
+	r=snprintf(device->path,sizeof(device->path),"/kernel/pci/ivshmem/%u",index);
+	if(r<0||(size_t)r>=sizeof(device->path)){
+		r=EOVERFLOW;
+		goto fail;
+	}
+	if((r=ivshmem_publish(device,device->path))!=0)goto fail;
 	count=pci_alloc_irq_vectors(pdev,1,1,PCI_IRQ_MSIX|PCI_IRQ_MSI|PCI_IRQ_LEGACY);
 	if(count==1){
 		r=pci_irq_vector(pdev,0);
 		if(r<0){
 			r=-r;
 			pci_free_irq_vectors(pdev);
-			goto fail;
+			goto fail_publish;
 		}
 		device->irq=(unsigned)r;
 		if((r=irq_register(device->irq,ivshmem_irq,device,"ivshmem"))!=0){
 			pci_free_irq_vectors(pdev);
-			goto fail;
+			goto fail_publish;
 		}
 		device->vectors_allocated=true,device->irq_registered=true;
 		irq_enable(device->irq);
-	}else if(count<0)log_debug("%s: IRQ unavailable, shared memory remains pollable",pdev->name);
-	snprintf(device->name,sizeof(device->name),"ivshmem%u",index);
-	r=devfs_register(
-		device->name,FILE_CHAR,makedev(IVSHMEM_CHAR_MAJOR,index),
-		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,&ivshmem_fops,device
-	);
-	if(r)goto fail_irq;
-	device->devfs_registered=true;
+	}else if(count<0)log_debug("%s: IRQ unavailable, events remain unavailable",pdev->name);
 	pci_set_drvdata(pdev,device);
 	log_info(
-		"%s: ivshmem %s %s size 0x%zx position %u%s",
-		pdev->name,device->doorbell_only?"doorbell":"shared memory",device->name,
-		device->shared_size,position,
+		"%s: ivshmem %s at %s size 0x%zx position %u%s",
+		pdev->name,device->doorbell_only?"doorbell":"shared memory",device->path,
+		device->shared_size,device->position,
 		device->irq_registered?" with IRQ":""
 	);
 	return 0;
-fail_irq:
-	if(device->irq_registered){
-		irq_disable(device->irq);
-		(void)irq_unregister_handler(device->irq,ivshmem_irq,device);
-	}
-	if(device->vectors_allocated)pci_free_irq_vectors(pdev);
+fail_publish:
+	ivshmem_disable_irq(device);
+	ivshmem_unpublish(device);
 fail:
 	free(device);
 fail_disable:
@@ -306,30 +379,29 @@ static int ivshmem_quiesce(pci_dev*pdev){
 	uintn_t flags;
 	int r;
 	if(!device)return 0;
+	mutex_lock(&device->shm_lock);
 	flags=spinlock_lock_irqsave(&device->lock);
-	if(device->users){
-		spinlock_unlock_irqrestore(&device->lock,flags);
-		return EBUSY;
-	}
 	device->removing=true;
 	spinlock_unlock_irqrestore(&device->lock,flags);
-	if(device->devfs_registered){
-		r=devfs_unregister(
-			device->name,FILE_CHAR,makedev(IVSHMEM_CHAR_MAJOR,device->index)
-		);
-		if(r&&r!=ENODEV){
-			flags=spinlock_lock_irqsave(&device->lock);
-			device->removing=false;
-			spinlock_unlock_irqrestore(&device->lock,flags);
+	mutex_unlock(&device->shm_lock);
+	/* Wait for a reply in flight before deciding whether memory is still used. */
+	ipcbus_kmethod_destroy(device->shared_memory);
+	device->shared_memory=NULL;
+	if(device->backing&&file_ref_count(device->backing)>1){
+		flags=spinlock_lock_irqsave(&device->lock);
+		device->removing=false;
+		spinlock_unlock_irqrestore(&device->lock,flags);
+		if((r=ivshmem_create_shared(device))!=0){
+			log_error("%s: cannot restore SharedMemory: %s",pdev->name,strerror(r));
 			return r;
 		}
-		device->devfs_registered=false;
+		return EBUSY;
 	}
-	if(device->irq_registered){
-		irq_disable(device->irq);
-		if((r=irq_unregister_handler(device->irq,ivshmem_irq,device))!=0)return r;
-		device->irq_registered=false;
-	}
+	ivshmem_disable_irq(device);
+	ivshmem_unpublish(device);
+	flags=spinlock_lock_irqsave(&device->lock);
+	device->removing=false;
+	spinlock_unlock_irqrestore(&device->lock,flags);
 	return 0;
 }
 
