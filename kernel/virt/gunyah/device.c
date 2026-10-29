@@ -16,6 +16,9 @@
 
 typedef struct gh_device{
 	gh_hyp hyp;
+	gh_hyp_status tx_status,rx_status;
+	bool attempted;
+	int probe_result;
 	uint64_t tx;
 	uint64_t rx;
 	gh_rm rm;
@@ -63,10 +66,41 @@ bool gh_rm_dt_same_irqs(of_node*node,of_node*bound){
 		length==other_length&&!memcmp(irqs,other,(size_t)length);
 }
 
+int gh_rm_dt_select(of_node*seed,of_node*selected,int(*validate)(of_node*node,void*data),void*data){
+	uint64_t tx,rx;
+	if(!selected)return EINVAL;
+	*selected=(of_node){0};
+	int result=gh_rm_dt_caps(seed,&tx,&rx);
+	if(result)return result;
+	fdt tree=of_node_get_fdt(seed);
+	int node=-1;
+	while((node=fdt_node_offset_by_compatible(tree,node,"gunyah-resource-manager"))>=0){
+		of_node candidate={.fdt=seed->fdt,.node=node};
+		if(node==seed->node||gh_rm_dt_same_irqs(&candidate,seed))*selected=candidate;
+	}
+	if(node!=-FDT_ERR_NOTFOUND)return EPROTO;
+	/* Firmware appends its current transport after any input-tree alias. */
+	return validate?validate(selected,data):0;
+}
+
 static int probe_check(device*dev){
 	gh_device*data=dev?dev->data:NULL;
 	if(!data)return EINVAL;
-	int result=mutex_lock(&primary_lock);
+	of_node selected;
+	int result=gh_rm_dt_select(&dev->of,&selected,NULL,NULL);
+	if(result)return result;
+	if(selected.node!=dev->of.node){
+		if(data->reported_peer.node!=selected.node||of_node_get_fdt(&data->reported_peer)!=of_node_get_fdt(&selected)){
+			uint64_t tx,rx;
+			gh_rm_dt_caps(&dev->of,&tx,&rx);
+			dev_info(dev,"RM candidate TX=0x%llx RX=0x%llx",(unsigned long long)tx,(unsigned long long)rx);
+			dev_info(dev,"RM candidate superseded by %s; HVC not issued, RM reply unavailable",
+				fdt_get_name(of_node_get_fdt(&selected),selected.node,NULL));
+			data->reported_peer=selected;
+		}
+		return ENODEV;
+	}
+	result=mutex_lock(&primary_lock);
 	if(result)return result;
 	if(primary&&gh_rm_dt_same_irqs(&dev->of,&primary->node)){
 		if(of_node_get_fdt(&data->reported_peer)!=of_node_get_fdt(&primary->node)||
@@ -83,12 +117,12 @@ static int probe_check(device*dev){
 
 static int send_packet(void*data,const void*packet,size_t length,bool push){
 	gh_device*dev=data;
-	return gh_hyp_send(&dev->hyp,dev->tx,packet,length,push);
+	return gh_hyp_send(&dev->hyp,dev->tx,packet,length,push,&dev->tx_status);
 }
 
 static int recv_packet(void*data,void*packet,size_t*length){
 	gh_device*dev=data;
-	return gh_hyp_recv(&dev->hyp,dev->rx,packet,length);
+	return gh_hyp_recv(&dev->hyp,dev->rx,packet,length,&dev->rx_status);
 }
 
 static uint64_t now_ms(void*data){
@@ -213,8 +247,31 @@ int gh_host_test_install(gh_host*host){
 	return result;
 }
 
+static int validate_candidate(of_node*node,void*opaque){
+	device*dev=opaque;
+	gh_device*data=dev->data;
+	int result=gh_rm_dt_caps(node,&data->tx,&data->rx);
+	if(result)return result;
+	data->node=*node;
+	data->tx_status=(gh_hyp_status){0};
+	data->rx_status=(gh_hyp_status){0};
+	gh_rm_init(&data->rm,&io,data);
+	uint16_t vmid;
+	result=gh_rm_query_vmid(&data->rm,&vmid);
+	dev_info(dev,"RM candidate TX=0x%llx RX=0x%llx GET_VMID: %s",
+		(unsigned long long)data->tx,(unsigned long long)data->rx,result?strerror(result):"validated");
+	dev_info(dev,"RM candidate TX HVC valid=%u raw=0x%llx RX HVC valid=%u raw=0x%llx RM error valid=%u raw=0x%x",
+		data->tx_status.valid,(unsigned long long)data->tx_status.raw,
+		data->rx_status.valid,(unsigned long long)data->rx_status.raw,
+		data->rm.reply_error_valid,data->rm.reply_error);
+	if(result)dev_err(dev,"RM candidate validation failed; transport remains unbound");
+	else dev_info(dev,"RM candidate validated self VMID %u",vmid);
+	return result;
+}
+
 static int probe(device*dev){
 	gh_device*data=dev->data;
+	if(data->attempted&&data->probe_result)return data->probe_result;
 	int result=gh_rm_dt_caps(&dev->of,&data->tx,&data->rx);
 	if(result)return result;
 	fdt tree=of_node_get_fdt(&dev->of);
@@ -224,11 +281,12 @@ static int probe(device*dev){
 	if(result==ENODEV&&(!fdt_node_check_compatible(tree,parent,"qcom,gunyah-hypervisor")||
 		!fdt_node_check_compatible(tree,parent,"qcom,haven-hypervisor")))result=gh_hyp_identify(&data->hyp,true);
 	if(result)return result;
-	gh_rm_init(&data->rm,&io,data);
+	data->attempted=true;
+	data->probe_result=gh_rm_dt_select(&dev->of,&data->node,validate_candidate,dev);
+	if(data->probe_result)return data->probe_result;
 	data->host=(gh_host){.rm=&data->rm,.ops=&host_ops,.data=data,.legacy=data->hyp.legacy,
 		.extents=!data->hyp.legacy&&(data->hyp.features[0]&BIT(6)),.doorbells=data->hyp.features[0]&BIT(1),
 		.initial_owners=UINT64_C(1)<<QCOM_SCM_VMID_HLOS};
-	data->node=dev->of;
 	unsigned irq;
 	irq_type type;
 	result=of_irq_get(&dev->of,1,&irq,&type);
@@ -266,7 +324,7 @@ static int remove_device(device*dev){
 }
 
 static int probe_diagnostic(void){
-	if(!fdt_address)return ENODEV;
+	if(!fdt_address)return ENOENT;
 	int node=-1;
 	while((node=fdt_node_offset_by_compatible(fdt_address,node,"gunyah-resource-manager"))>=0){
 		of_node of={.fdt=&fdt_address,.node=node};
@@ -274,11 +332,16 @@ static int probe_diagnostic(void){
 		int result=gh_rm_dt_caps(&of,&tx,&rx);
 		if(result==ENODEV)continue;
 		if(result)return result;
-		device*dev=device_find_by_node(fdt_address,node);
+		of_node selected;
+		result=gh_rm_dt_select(&of,&selected,NULL,NULL);
+		if(result)return result;
+		device*dev=device_find_by_node(fdt_address,selected.node);
 		if(!dev)return ENODEV;
+		gh_device*data=dev->data;
+		if(data&&data->attempted&&data->probe_result)return data->probe_result;
 		return dev->status==DEVICE_STARTED?0:driver_call_probe(dev);
 	}
-	return ENODEV;
+	return ENOENT;
 }
 
 static int rm_diagnostic(bool allocate,bool inventory){
@@ -292,8 +355,8 @@ static int rm_diagnostic(bool allocate,bool inventory){
 		result=ENODEV;
 		goto done;
 	}
-	uint16_t vmid;
-	result=gh_rm_query_vmid(&dev->rm,&vmid);
+	uint16_t vmid=dev->rm.self_vmid;
+	if(vmid==UINT16_MAX)result=gh_rm_query_vmid(&dev->rm,&vmid);
 	if(result)goto done;
 	log_info("RM RPC v1 reply validated, primary VMID %u",vmid);
 	if(inventory){
@@ -328,7 +391,10 @@ done:
 	return result;
 }
 
-int gh_rm_diagnostic(void){return rm_diagnostic(true,false);}
+int gh_rm_diagnostic(void){
+	int result=rm_diagnostic(true,false);
+	return result==ENOENT?ENODEV:result;
+}
 
 int gh_identify_diagnostic(bool inventory){
 	gh_hyp hyp={0};
@@ -341,7 +407,7 @@ int gh_identify_diagnostic(bool inventory){
 		(unsigned long long)hyp.features[2]);
 	if(result)return result;
 	result=rm_diagnostic(false,inventory);
-	if(result==ENODEV){
+	if(result==ENOENT){
 		log_info("RM transport unavailable in device tree; identification only");
 		return 0;
 	}

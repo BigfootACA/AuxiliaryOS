@@ -79,7 +79,8 @@ int gh_hyp_identify(gh_hyp*hyp,bool legacy){
 	return gh_hyp_decode(hyp,res.a0,features,legacy);
 }
 
-int gh_hyp_send(const gh_hyp*hyp,uint64_t cap,const void*packet,size_t length,bool push){
+int gh_hyp_send(const gh_hyp*hyp,uint64_t cap,const void*packet,size_t length,bool push,gh_hyp_status*status){
+	if(status)*status=(gh_hyp_status){0};
 	if(!hyp||!packet||!length||length>GH_RM_PACKET_SIZE||cap==UINT64_MAX)return EINVAL;
 	arm_smccc_1_2_regs args={0},res={0};
 	if(hyp->legacy){
@@ -89,10 +90,12 @@ int gh_hyp_send(const gh_hyp*hyp,uint64_t cap,const void*packet,size_t length,bo
 		args=(arm_smccc_1_2_regs){.a0=GH_CALL(0x801b),.a1=cap,.a2=length,.a3=(uintptr_t)packet,.a4=push?1:0};
 		arm_smccc_1_2_hvc(&args,&res);
 	}
+	if(status)*status=(gh_hyp_status){.raw=res.a0,.valid=true};
 	return res.a0==61?EAGAIN:gh_hyp_error(res.a0);
 }
 
-int gh_hyp_recv(const gh_hyp*hyp,uint64_t cap,void*packet,size_t*length){
+int gh_hyp_recv(const gh_hyp*hyp,uint64_t cap,void*packet,size_t*length,gh_hyp_status*status){
+	if(status)*status=(gh_hyp_status){0};
 	if(!hyp||!packet||!length||!*length||*length>GH_RM_PACKET_SIZE||cap==UINT64_MAX)return EINVAL;
 	arm_smccc_1_2_regs args={0},res={0};
 	if(hyp->legacy){
@@ -102,6 +105,7 @@ int gh_hyp_recv(const gh_hyp*hyp,uint64_t cap,void*packet,size_t*length){
 		args=(arm_smccc_1_2_regs){.a0=GH_CALL(0x801c),.a1=cap,.a2=(uintptr_t)packet,.a3=*length};
 		arm_smccc_1_2_hvc(&args,&res);
 	}
+	if(status)*status=(gh_hyp_status){.raw=res.a0,.valid=true};
 	if(res.a0==60)return EAGAIN;
 	int result=gh_hyp_error(res.a0);
 	if(result)return result;

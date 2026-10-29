@@ -136,6 +136,7 @@ static int fake_send(void*data,const void*packet,size_t length,bool push){
 	memcpy(f->reply,p,8);
 	f->reply[1]=2;
 	gh_put_le32(f->reply+8,f->mode==3?3:0);
+	if(f->mode==18)gh_put_le32(f->reply+8,0x1234);
 	f->size=12;
 	if(gh_get_le32(p+4)==GH_RM_VM_ALLOC&&f->mode!=3){
 		gh_put_le32(f->reply+12,0x123);
@@ -396,6 +397,30 @@ static void resource_inventory(void){
 	free(rm);
 }
 
+typedef struct candidate_model{
+	gh_rm*rm;
+	fake_rm transport;
+	uint64_t live_tx,live_rx;
+	unsigned probes;
+	unsigned mode;
+	bool bound;
+}candidate_model;
+
+static int validate_model(of_node*node,void*data){
+	candidate_model*m=data;
+	uint64_t tx,rx;
+	m->probes++;
+	int result=gh_rm_dt_caps(node,&tx,&rx);
+	if(result)return result;
+	m->transport=(fake_rm){.mode=m->mode};
+	gh_rm_init(m->rm,&fake_io,&m->transport);
+	if(tx!=m->live_tx||rx!=m->live_rx)return EINVAL;
+	uint16_t vmid;
+	result=gh_rm_query_vmid(m->rm,&vmid);
+	m->bound=!result;
+	return result;
+}
+
 static void duplicate_nodes(void){
 	static uint64_t storage[512];
 	fdt tree=storage;
@@ -413,7 +438,7 @@ static void duplicate_nodes(void){
 	if(parent<0||fdt_setprop_string(tree,parent,"compatible","qcom,gunyah-hypervisor")||
 		fdt_setprop_u32(tree,parent,"#address-cells",2)||fdt_setprop_u32(tree,parent,"#size-cells",0)||
 		fdt_setprop_u32(tree,parent,"interrupt-parent",1))goto bad;
-	for(unsigned i=0;i<2;i++){
+	for(unsigned i=2;i-->0;){
 		node=fdt_add_subnode(tree,parent,names[i]);
 		fdt64_t reg[]={cpu_to_fdt64(caps[i][0]),cpu_to_fdt64(caps[i][1])};
 		static const char compatible[]="gunyah-resource-manager\0qcom,resource-manager-1-0\0qcom,resource-manager";
@@ -427,6 +452,23 @@ static void duplicate_nodes(void){
 	check(!gh_rm_dt_caps(&second,&tx,&rx)&&tx==caps[1][0]&&rx==caps[1][1],"parse boot-added RM capability pair");
 	check(gh_rm_dt_same_irqs(&second,&first),"skip second runtime RM sharing bound TX/RX IRQs");
 	check(!gh_rm_dt_same_irqs(&first,&first),"the bound node is not its own duplicate");
+	gh_rm*rm=zalloc(sizeof(*rm));
+	if(!check(!!rm,"allocate preferred RM candidate model"))return;
+	of_node selected;
+	candidate_model model={.rm=rm,.live_tx=caps[1][0],.live_rx=caps[1][1]};
+	check(!gh_rm_dt_select(&first,&selected,validate_model,&model)&&selected.node==second.node&&
+		model.bound&&model.probes==1&&model.transport.calls==1&&rm->self_vmid==3&&
+		rm->reply_error_valid&&!rm->reply_error,"validate injected live candidate without sending on stale static caps");
+	model=(candidate_model){.rm=rm};
+	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==EINVAL&&!model.bound&&
+		model.probes==1&&!model.transport.calls,"both stale candidates leave RM unbound after one preferred validation");
+	model=(candidate_model){.rm=rm,.live_tx=caps[0][0],.live_rx=caps[0][1]};
+	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==EINVAL&&!model.bound&&
+		model.probes==1&&!model.transport.calls,"preferred refusal never falls back to an older DT candidate");
+	model=(candidate_model){.rm=rm,.live_tx=caps[1][0],.live_rx=caps[1][1],.mode=2};
+	check(gh_rm_dt_select(&first,&selected,validate_model,&model)==ETIMEDOUT&&!model.bound&&
+		model.probes==1&&model.transport.calls==1&&!rm->reply_error_valid,
+		"preferred timeout leaves RM unbound without a fallback query");
 	irqs[4]=cpu_to_fdt32(962);
 	fdt_setprop(tree,second.node,"interrupts",irqs,sizeof(irqs));
 	check(!gh_rm_dt_same_irqs(&second,&first),"distinct RM IRQ pairs keep their probe behaviour");
@@ -434,6 +476,23 @@ static void duplicate_nodes(void){
 	fdt_setprop(tree,second.node,"interrupts",irqs,sizeof(irqs));
 	fdt_setprop_string(tree,second.node,"status","disabled");
 	check(!gh_rm_dt_same_irqs(&second,&first),"disabled RM nodes are not duplicate candidates");
+	fdt_del_node(tree,second.node);
+	first.node=fdt_subnode_offset(tree,parent,names[0]);
+	model=(candidate_model){.rm=rm,.live_tx=caps[0][0],.live_rx=caps[0][1]};
+	check(!gh_rm_dt_select(&first,&selected,validate_model,&model)&&selected.node==first.node&&
+		model.bound&&model.probes==1&&model.transport.calls==1,"single enabled RM candidate validates before binding");
+	model.transport=(fake_rm){.mode=17};
+	init_fake(rm,&model.transport);
+	gh_rm_resource*items=NULL;
+	unsigned count=0;
+	check(gh_rm_query_resources(rm,&items,&count)==EPERM&&rm->reply_error_valid&&rm->reply_error==3,
+		"retain raw RM refusal code for transport diagnostics");
+	model.transport=(fake_rm){.mode=18};
+	gh_rm_init(rm,&fake_io,&model.transport);
+	uint16_t vmid;
+	check(gh_rm_query_vmid(rm,&vmid)==EBADMSG&&rm->reply_error_valid&&rm->reply_error==0x1234,
+		"retain unknown raw RM status even when the reply decoder rejects it");
+	free(rm);
 	return;
 bad:
 	check(false,"populate real runtime RM nodes");

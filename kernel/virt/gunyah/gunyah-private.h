@@ -15,6 +15,11 @@ typedef struct gh_hyp{
 	bool legacy;
 }gh_hyp;
 
+typedef struct gh_hyp_status{
+	uint64_t raw;
+	bool valid;
+}gh_hyp_status;
+
 typedef struct gh_rm_io{
 	int(*send)(void*data,const void*packet,size_t length,bool push);
 	int(*recv)(void*data,void*packet,size_t*length);
@@ -31,6 +36,8 @@ typedef struct gh_rm{
 	uint32_t sequence;
 	uint32_t generation;
 	uint32_t dropped;
+	uint32_t reply_error;
+	bool reply_error_valid;
 	uint16_t self_vmid;
 	bool pending;
 	bool ignoring;
@@ -91,8 +98,8 @@ typedef struct gh_host{
 }gh_host;
 
 extern int gh_hyp_identify(gh_hyp*hyp,bool legacy);
-extern int gh_hyp_send(const gh_hyp*hyp,uint64_t cap,const void*packet,size_t length,bool push);
-extern int gh_hyp_recv(const gh_hyp*hyp,uint64_t cap,void*packet,size_t*length);
+extern int gh_hyp_send(const gh_hyp*hyp,uint64_t cap,const void*packet,size_t length,bool push,gh_hyp_status*status);
+extern int gh_hyp_recv(const gh_hyp*hyp,uint64_t cap,void*packet,size_t*length,gh_hyp_status*status);
 extern int gh_hyp_run(const gh_hyp*hyp,uint64_t cap,const uint64_t resume[3],gh_run_reply*reply);
 extern int gh_hyp_bell(const gh_hyp*hyp,uint64_t cap,uint64_t flags);
 extern int gh_hyp_unmap(const gh_hyp*hyp,uint64_t space,uint64_t extent,uint64_t address,uint32_t flags,uint64_t physical,size_t size);
@@ -108,6 +115,7 @@ extern const virt_engine_ops gh_engine_ops;
 extern int gh_guest_diagnostic(void);
 extern int gh_rm_dt_caps(of_node*node,uint64_t*tx,uint64_t*rx);
 extern bool gh_rm_dt_same_irqs(of_node*node,of_node*bound);
+extern int gh_rm_dt_select(of_node*seed,of_node*selected,int(*validate)(of_node*node,void*data),void*data);
 extern int gh_rm_diagnostic(void);
 extern int gh_identify_diagnostic(bool inventory);
 extern void gh_rm_init(gh_rm*rm,const gh_rm_io*io,void*data);

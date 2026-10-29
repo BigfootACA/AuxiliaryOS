@@ -95,6 +95,7 @@ int gh_rm_poll(gh_rm*rm){
 
 int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,size_t capacity,size_t*received){
 	if(received)*received=0;
+	if(rm)rm->reply_error_valid=false;
 	if(!rm||!rm->io||!rm->io->send||!rm->io->recv||!rm->io->now||!rm->io->yield||
 		(size&&!request)||(capacity&&!reply)||size>GH_RM_MAX_PAYLOAD)return EINVAL;
 	if(rm->poisoned)return EIO;
@@ -142,6 +143,10 @@ int gh_rm_call(gh_rm*rm,uint32_t id,const void*request,size_t size,void*reply,si
 		if(result){ambiguous=true;goto fail;}
 		result=route_packet(rm,packet,length,true,sequence,id);
 		if(result<0){ambiguous=true;goto fail;}
+		if(result==1&&(packet[1]&3)==2&&length>=12){
+			rm->reply_error=gh_get_le32(packet+8);
+			rm->reply_error_valid=true;
+		}
 		if(result==1)result=gh_rm_decode(&rm->message,packet,length);
 		else if(!result)continue;
 		if(result){ambiguous=true;goto fail;}
