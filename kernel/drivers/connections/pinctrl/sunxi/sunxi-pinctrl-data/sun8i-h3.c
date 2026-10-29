@@ -1,9 +1,5 @@
-
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Adapted from Linux mainline pinctrl data. */
-#ifndef KERNEL_DRIVERS_CONNECTIONS_PINCTRL_SUNXI_SUN8I_H3_DATA_H
-#define KERNEL_DRIVERS_CONNECTIONS_PINCTRL_SUNXI_SUN8I_H3_DATA_H
-
+/* Allwinner sun8i H3 pin controller data. */
 #include"../sunxi-pinctrl/sunxi-pinctrl.h"
 
 static const sunxi_mux_entry sun8i_h3_mux[]={
@@ -442,4 +438,121 @@ static const char*const sun8i_h3_functions[]={
 	"i2s1",
 };
 
-#endif
+static const uint32_t sun8i_h3_valid[]={
+	0x003fffffU,
+	0x00000000U,
+	0x0001ffffU,
+	0x0003ffffU,
+	0x0000ffffU,
+	0x0000007fU,
+	0x00003fffU,
+};
+
+static const sunxi_mux_entry sun8i_h3_r_mux[]={
+	{0U,0U,"gpio_in"},
+	{0U,1U,"gpio_out"},
+	{0U,2U,"s_i2c"},
+	{0U,6U,"irq"},
+	{1U,0U,"gpio_in"},
+	{1U,1U,"gpio_out"},
+	{1U,2U,"s_i2c"},
+	{1U,6U,"irq"},
+	{2U,0U,"gpio_in"},
+	{2U,1U,"gpio_out"},
+	{2U,2U,"s_uart"},
+	{2U,6U,"irq"},
+	{3U,0U,"gpio_in"},
+	{3U,1U,"gpio_out"},
+	{3U,2U,"s_uart"},
+	{3U,6U,"irq"},
+	{4U,0U,"gpio_in"},
+	{4U,1U,"gpio_out"},
+	{4U,2U,"s_jtag"},
+	{4U,6U,"irq"},
+	{5U,0U,"gpio_in"},
+	{5U,1U,"gpio_out"},
+	{5U,2U,"s_jtag"},
+	{5U,6U,"irq"},
+	{6U,0U,"gpio_in"},
+	{6U,1U,"gpio_out"},
+	{6U,2U,"s_jtag"},
+	{6U,6U,"irq"},
+	{7U,0U,"gpio_in"},
+	{7U,1U,"gpio_out"},
+	{7U,2U,"s_jtag"},
+	{7U,6U,"irq"},
+	{8U,0U,"gpio_in"},
+	{8U,1U,"gpio_out"},
+	{8U,6U,"irq"},
+	{9U,0U,"gpio_in"},
+	{9U,1U,"gpio_out"},
+	{9U,6U,"irq"},
+	{10U,0U,"gpio_in"},
+	{10U,1U,"gpio_out"},
+	{10U,2U,"s_pwm"},
+	{10U,6U,"irq"},
+	{11U,0U,"gpio_in"},
+	{11U,1U,"gpio_out"},
+	{11U,2U,"s_cir_rx"},
+	{11U,6U,"irq"},
+};
+
+static const sunxi_irq_entry sun8i_h3_r_irq[]={
+	{0U,0U,0U,6U},
+	{1U,0U,1U,6U},
+	{2U,0U,2U,6U},
+	{3U,0U,3U,6U},
+	{4U,0U,4U,6U},
+	{5U,0U,5U,6U},
+	{6U,0U,6U,6U},
+	{7U,0U,7U,6U},
+	{8U,0U,8U,6U},
+	{9U,0U,9U,6U},
+	{10U,0U,10U,6U},
+	{11U,0U,11U,6U},
+};
+
+static const char*const sun8i_h3_r_functions[]={
+	"gpio_in",
+	"gpio_out",
+	"s_i2c",
+	"irq",
+	"s_uart",
+	"s_jtag",
+	"s_pwm",
+	"s_cir_rx",
+};
+
+static const uint32_t sun8i_h3_r_valid[]={
+	0x00000fffU,
+};
+
+#define SUNXI_SOC_COMMON(_prefix,_base) \
+	.mux=_prefix##_mux, \
+	.mux_count=ARRAY_SIZE(_prefix##_mux), \
+	.functions=_prefix##_functions, \
+	.function_count=ARRAY_SIZE(_prefix##_functions), \
+	.valid=_prefix##_valid, \
+	.banks=ARRAY_SIZE(_prefix##_valid), \
+	.base_bank=(_base)
+
+static const uint8_t sun8i_h3_irq_bank_map[]={0,1};
+static const uint8_t sun8i_h3_r_irq_bank_map[]={0};
+
+const sunxi_soc_data sun8i_h3_data={
+	SUNXI_SOC_COMMON(sun8i_h3,0),
+	.irq=sun8i_h3_irq,
+	.irq_count=ARRAY_SIZE(sun8i_h3_irq),
+	.irq_bank_map=sun8i_h3_irq_bank_map,
+	.irq_banks=ARRAY_SIZE(sun8i_h3_irq_bank_map),
+	.irq_read_needs_mux=true,
+};
+const sunxi_soc_data sun8i_h3_r_data={
+	SUNXI_SOC_COMMON(sun8i_h3_r,11),
+	.irq=sun8i_h3_r_irq,
+	.irq_count=ARRAY_SIZE(sun8i_h3_r_irq),
+	.irq_bank_map=sun8i_h3_r_irq_bank_map,
+	.irq_banks=ARRAY_SIZE(sun8i_h3_r_irq_bank_map),
+	.irq_read_needs_mux=true,
+};
+#undef SUNXI_SOC_COMMON

@@ -35,6 +35,9 @@
 #define SUNXI_MAX_GROUP_PINS 32
 #define SUNXI_MAX_BANKS 11
 #define SUNXI_MAX_IRQ_BANKS 8
+#define SUNXI_DT_MAX_PINS 1024U
+#define SUNXI_DT_MAX_IRQS 512U
+#define SUNXI_DT_MAX_FUNCTIONS 128U
 #define SUNXI_BANK_SIZE 0x24U
 #define SUNXI_MUX 0x00
 #define SUNXI_DATA 0x10
@@ -95,6 +98,19 @@ typedef struct sunxi_soc_data{
 	sunxi_io_bias io_bias;
 }sunxi_soc_data;
 
+/* Storage for one pin table parsed from an internal data blob. */
+typedef struct sunxi_pinctrl_dt_storage{
+	sunxi_mux_entry mux[SUNXI_DT_MAX_PINS];
+	sunxi_irq_entry irq[SUNXI_DT_MAX_IRQS];
+	const char*functions[SUNXI_DT_MAX_FUNCTIONS];
+	uint32_t valid[SUNXI_MAX_BANKS];
+	uint8_t irq_map[SUNXI_MAX_IRQ_BANKS];
+}sunxi_pinctrl_dt_storage;
+
+/* kernel/drivers/connections/pinctrl/sunxi/sunxi-pinctrl/sunxi-pinctrl-dt.c */
+extern void sunxi_pinctrl_dt_load(const void*blob,size_t size,
+	sunxi_soc_data*soc,sunxi_pinctrl_dt_storage*storage,const char*name);
+
 struct sunxi_pinctrl_data;
 
 typedef struct sunxi_irq_parent{
@@ -131,7 +147,7 @@ typedef struct sunxi_pinctrl_data{
 
 extern const sunxi_soc_data sun8i_h3_data;
 extern const sunxi_soc_data sun8i_h3_r_data;
-extern const sunxi_soc_data sun50i_h616_data;
+extern sunxi_soc_data sun50i_h616_data;
 extern const sunxi_soc_data sun50i_h616_r_data;
 extern const sunxi_soc_data suniv_f1c100s_data;
 
