@@ -56,6 +56,14 @@
  */
 static memory_map phy_map[MEM_MAP_MAX];
 static size_t phy_map_count=0;
+/*
+ * Raw entries are appended and normalized once instead of after every
+ * single append. A firmware device tree easily contributes a hundred
+ * reservations before the first reader asks, and normalizing after each one
+ * made building the early map quadratic: on an SDM845 tree it was most of
+ * the time between the arch timer line and the memory size line.
+ */
+static bool phy_map_dirty=false;
 bool mem_map_initialized=false;
 static spinlock map_lock=spinlock_initiator;
 REGISTER_MM_INVENTORY_LOCK(physical_map,&map_lock);
@@ -231,6 +239,12 @@ size_t mm_phy_map_normalize(memory_map*ents,size_t n,size_t cap){
 // map_lock must be held
 static void normalize_locked(void){
 	phy_map_count=sweep_locked(phy_map,phy_map_count,MEM_MAP_MAX);
+	phy_map_dirty=false;
+}
+
+// map_lock must be held
+static void normalize_if_dirty_locked(void){
+	if(phy_map_dirty)normalize_locked();
 }
 
 void mm_phy_map_sort(void){
@@ -245,6 +259,7 @@ void mm_phy_map_reset(void){
 	spinlock_lock(&map_lock);
 	mm_inventory_write_begin();
 	phy_map_count=0;
+	phy_map_dirty=false;
 	mem_map_initialized=false;
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
@@ -254,6 +269,7 @@ bool mm_get_phy_map_item(memory_map*item,mem_type type,size_t id){
 	size_t i,n=0;
 	if(unlikely(!item))return false;
 	spinlock_lock(&map_lock);
+	normalize_if_dirty_locked();
 	for(i=0;i<phy_map_count;i++){
 		if(type!=MEM_UNKNOWN&&phy_map[i].type!=type)continue;
 		if(n++!=id)continue;
@@ -272,6 +288,7 @@ bool mm_get_phy_map_item(memory_map*item,mem_type type,size_t id){
 bool mm_lookup_phy_map_item(memory_map*item,uintn_t base){
 	size_t lo=0,hi;
 	spinlock_lock(&map_lock);
+	normalize_if_dirty_locked();
 	hi=phy_map_count;
 	while(lo<hi){
 		size_t mid=lo+(hi-lo)/2;
@@ -293,6 +310,7 @@ bool mm_phy_range_conflicts(uintn_t base,size_t len){
 	if(unlikely(!len||base>PHY_ADDR_MAX||len-1U>PHY_ADDR_MAX-base))return true;
 	end=(uint64_t)base+len;
 	spinlock_lock(&map_lock);
+	normalize_if_dirty_locked();
 	for(size_t i=0;i<phy_map_count;i++)if(
 		base<phy_map[i].base+phy_map[i].size&&end>phy_map[i].base
 	){
@@ -306,6 +324,7 @@ bool mm_phy_range_conflicts(uintn_t base,size_t len){
 size_t mm_get_phy_map_count(void){
 	size_t n;
 	spinlock_lock(&map_lock);
+	normalize_if_dirty_locked();
 	n=phy_map_count;
 	spinlock_unlock(&map_lock);
 	return n;
@@ -314,6 +333,7 @@ size_t mm_get_phy_map_count(void){
 int mm_inventory_copy_map_locked(memory_map*map,size_t capacity,size_t*count){
 	int r=0;
 	if(!count)return EINVAL;
+	normalize_if_dirty_locked();
 	*count=phy_map_count;
 	if(!map||capacity<phy_map_count)r=ENOSPC;
 	else memcpy(map,phy_map,phy_map_count*sizeof(*map));
@@ -330,6 +350,7 @@ int mm_inventory_copy_map(memory_map*map,size_t capacity,size_t*count){
 size_t mm_get_phy_type_size(mem_type type){
 	size_t i,cnt=0;
 	spinlock_lock(&map_lock);
+	normalize_if_dirty_locked();
 	for(i=0;i<phy_map_count;i++)
 		if(type==MEM_UNKNOWN||phy_map[i].type==type)
 			cnt+=phy_map[i].size;
@@ -339,6 +360,11 @@ size_t mm_get_phy_type_size(mem_type type){
 
 static int register_phy_mem(memory_map*item,bool update_mmu){
 	spinlock_lock(&map_lock);
+	/*
+	 * Appending a raw entry can need room a sweep would have made. Fold
+	 * before refusing, so a batch of overlapping ranges still fits.
+	 */
+	if(unlikely(phy_map_count>=MEM_MAP_MAX)&&phy_map_dirty)normalize_locked();
 	if(unlikely(phy_map_count>=MEM_MAP_MAX)){
 		spinlock_unlock(&map_lock);
 		log_error(
@@ -352,11 +378,15 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 	 * used to leave a window in which another cpu could observe the raw,
 	 * overlapping entry, which is reachable in practice because devices
 	 * claim their MMIO windows during probe, after the secondaries are
-	 * already running.
+	 * already running. While the early map is still being built there are
+	 * no concurrent readers yet, so it is appended raw and folded on the
+	 * first query instead: the map is built before the scheduler exists,
+	 * and a live map must stay normalized for its readers.
 	 */
 	mm_inventory_write_begin();
 	memcpy(&phy_map[phy_map_count++],item,sizeof(memory_map));
-	normalize_locked();
+	phy_map_dirty=true;
+	if(likely(mem_map_initialized))normalize_locked();
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
 	// the mapping is the caller's range, not whatever it normalized into

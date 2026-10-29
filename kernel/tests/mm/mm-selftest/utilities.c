@@ -194,6 +194,35 @@ void test_phy_map_normalize(void){
 	check(n==1&&e[0].base==0x4000,"a zero sized range is dropped");
 	mkent(&e[0],"a",MEM_AVAILABLE,0x1000,0,rw);
 	check(mm_phy_map_normalize(e,1,16)==0,"a map of nothing but empties comes back empty");
+
+	/*
+	 * The early map is appended raw and normalized once, so that a firmware
+	 * device tree with a hundred reservations does not pay a full sweep for
+	 * every one of them. That is only sound if folding a batch in one call
+	 * means exactly what folding each entry as it arrived meant. Build the
+	 * same overlapping batch both ways and compare the results.
+	 */
+	{
+		memory_map raw[12],batch[16],acc[16];
+		size_t i,batch_n,one_n=0,one_overlap=0;
+		// interleaved reservations, each covering part of its neighbour
+		for(i=0;i<12;i++)
+			mkent(&raw[i],i%2?"rsv-a":"rsv-b",i%3?MEM_RESERVED:MEM_MMIO,
+				0x1000+(i/3)*0x2000,0x2000,rw);
+		memcpy(batch,raw,sizeof(raw));
+		batch_n=run_norm(batch,ARRAYLEN(raw),"a raw batch of overlapping ranges folds to a normal map");
+		// the incremental way: fold after every single append
+		for(i=0;i<ARRAYLEN(raw);i++){
+			// count how often the already folded accumulator is touched
+			for(size_t k=0;k<one_n;k++)
+				if(raw[i].base<acc[k].base+acc[k].size&&
+					raw[i].base+raw[i].size>acc[k].base)one_overlap++;
+			memcpy(&acc[one_n],&raw[i],sizeof(raw[i]));
+			one_n=mm_phy_map_normalize(acc,one_n+1,ARRAYLEN(acc));
+		}
+		check(batch_n==one_n,"folding a batch matches folding it one entry at a time");
+		check(one_overlap,"the batch case really does overlap already folded entries");
+	}
 }
 
 /*
