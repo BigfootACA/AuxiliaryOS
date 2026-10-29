@@ -53,7 +53,8 @@ $(O)/kernel/kernel/ksymtab.S.o: $(TOPDIR)/kernel/kernel/ksymtab.S \
 	@$(CC) -MMD $(default-incs) $(default-ccflags) -D_ASM_FILE \
 		-DKSMTAB='"$(O)/ksymtab.bin"' -c $< -o $@
 
-$(O)/kernel.thin.elf: $(O)/kernel.a $(O)/kernel/kernel/symbols.S.o $(LDS) $(O)/kernel.sym.cmd
+$(O)/kernel.thin.elf: $(O)/kernel.a $(target-kernel-bootstrap) \
+	$(O)/kernel/kernel/symbols.S.o $(LDS) $(O)/kernel.sym.cmd
 	@mkdir -p $$(dirname $@)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) \
@@ -62,12 +63,15 @@ $(O)/kernel.thin.elf: $(O)/kernel.a $(O)/kernel/kernel/symbols.S.o $(LDS) $(O)/k
 		$(kernel-ldflags) \
 		@$(O)/kernel.sym.cmd \
 		-Wl,--script=$(LDS) \
+		$(target-kernel-bootstrap) \
 		$(O)/kernel/kernel/symbols.S.o \
 		$(O)/kernel.a \
 		$(default-libs) \
 		-o $@
 
-$(O)/kernel.elf: $(O)/kernel.thin.elf $(O)/kernel.a $(LDS) $(O)/kernel.sym.cmd $(O)/kernel/kernel/ksymtab.S.o
+$(O)/kernel.elf: $(O)/kernel.thin.elf $(O)/kernel.a \
+	$(target-kernel-bootstrap) $(LDS) $(O)/kernel.sym.cmd \
+	$(O)/kernel/kernel/ksymtab.S.o
 	@mkdir -p $$(dirname $@)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) \
@@ -76,6 +80,7 @@ $(O)/kernel.elf: $(O)/kernel.thin.elf $(O)/kernel.a $(LDS) $(O)/kernel.sym.cmd $
 		$(kernel-ldflags) \
 		@$(O)/kernel.sym.cmd \
 		-Wl,--script=$(LDS) \
+		$(target-kernel-bootstrap) \
 		$(O)/kernel/kernel/ksymtab.S.o \
 		$(O)/kernel.a \
 		$(default-libs) \

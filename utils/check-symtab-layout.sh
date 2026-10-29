@@ -17,6 +17,14 @@ symbol_address(){
 	"$NM" -n "$1" | awk -v name="$2" '$3==name{print "0x"$1;exit}'
 }
 
+for section in .setup.stack .setup.heap;do
+	section_size=$("$OBJDUMP" -h "$final" | awk -v name="$section" \
+		'$2==name{print "0x"$3;exit}')
+	[ -n "$section_size" ]||fail "$section missing from final image"
+	[ "$(printf '%u' "$section_size")" -gt 0 ]||fail \
+		"$section empty in final image"
+done
+
 symbols=$("$NM" -n "$thin" | awk '$3 ~ /_start$/ {print $3}')
 [ -n "$symbols" ]||fail "first link contains no section boundaries"
 for symbol in $symbols;do

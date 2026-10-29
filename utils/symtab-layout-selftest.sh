@@ -22,6 +22,8 @@ cat > "$output/symtab-input.ld" <<'EOF'
 SECTIONS {
 	. = 0x1000;
 	.text : { text_start = .; *(.text .text.*) }
+	.setup.stack : { *(.setup.stack) }
+	.setup.heap : { *(.setup.heap) }
 	.symbols : ALIGN(0x1000) { symbols_start = .; *(.symbols) }
 	/DISCARD/ : { *(.comment .note .note.*) }
 }
@@ -43,8 +45,12 @@ bss_start:
 got_start:
 reldyn_start:
 reladyn_start:
+.section .setup.stack,"aw"
 setupstack_start:
+.space 4096
+.section .setup.heap,"aw"
 setupheap_start:
+.space 4096
 EOF
 $cc -c "$output/symtab-boundaries.S" -o "$output/symtab-boundaries.o"
 cat > "$output/symtab-placeholder.S" <<'EOF'
@@ -77,6 +83,28 @@ $cc -Wl,--script="$output/symtab-input.ld" -o "$output/final.elf" \
 NM="$nm" OBJDUMP="$objdump" \
 	"$top/utils/check-symtab-layout.sh" \
 	"$output/thin.elf" "$output/final.elf" "$output/table.bin"
+
+: > "$output/empty.bin"
+for section in .setup.stack .setup.heap;do
+	for kind in missing empty;do
+		case "$kind" in
+			missing)$objcopy --remove-section="$section" \
+				"$output/final.elf" "$output/$kind.elf";;
+			empty)$objcopy --update-section="$section=$output/empty.bin" \
+				"$output/final.elf" "$output/$kind.elf";;
+		esac
+		if NM="$nm" OBJDUMP="$objdump" \
+			"$top/utils/check-symtab-layout.sh" "$output/thin.elf" \
+			"$output/$kind.elf" "$output/table.bin" >"$output/$kind.log" 2>&1;then
+			echo "layout check accepted $kind $section" >&2
+			exit 1
+		fi
+		grep -Fq "$section $kind" "$output/$kind.log"||{
+			cat "$output/$kind.log" >&2
+			exit 1
+		}
+	done
+done
 
 table_size=$(wc -c < "$output/table.bin")
 if [ "$table_size" -le 2097152 ];then

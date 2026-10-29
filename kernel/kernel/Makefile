@@ -1,4 +1,4 @@
-target-kernel-kernel += $(O)/kernel/kernel/data.S.o
+target-kernel-bootstrap := $(O)/kernel/kernel/data.S.o
 target-kernel-kernel += $(O)/kernel/kernel/skbuff.c.o
 target-kernel-kernel += $(O)/kernel/kernel/rcupdate.c.o
 target-kernel-kernel += $(O)/kernel/kernel/idr.c.o
