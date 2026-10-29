@@ -904,6 +904,7 @@ static void stop_finish(unit*u){
 	s->stage_cut=false;
 	s->up=false;
 	s->outcome=RES_NONE;
+	log_service_stopped(u->name);
 	unit_set_stopped(u,result,NULL);
 }
 

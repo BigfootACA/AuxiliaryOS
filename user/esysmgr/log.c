@@ -14,7 +14,7 @@
 static struct output{
 	struct output*next;
 	int fd,call,level;
-	bool attached;
+	bool attached, retired;
 	char unit[AUX_LOG_UNIT_MAX],stream[8];
 }*outputs,*tail;
 static int bus=-1;
@@ -69,10 +69,19 @@ static void on_tick(mgr_timer*t){
 		bool end=out==last,done=false;
 		outputs=out->next;
 		if(!outputs)tail=NULL;
-		if(out->call<0){
-			struct pollfd p={.fd=out->fd,.events=POLLIN};
+		if (out->retired && out->call >= 0)
+			done = false;
+		else if (out->retired)
+			done = true;
+		else if (out->call < 0) {
+			struct pollfd p = {
+				.fd = out->fd,
+				.events = POLLIN | POLLRDHUP,
+			};
 			(void)poll(&p,1,0);
-			if(out->attached)done=(p.revents&POLLHUP)!=0;
+			if (out->attached)
+				done = (p.revents &
+					(POLLHUP | POLLRDHUP | POLLERR | POLLNVAL)) != 0;
 			else if(available){
 				ipcbus_writer w;
 				request(&w,out,true);
@@ -144,4 +153,31 @@ int log_service_streams(const char*unit,int*fds){
 	if(fds[1]>=0)close(fds[1]);
 	fds[0]=fds[1]=-1;
 	return -1;
+}
+
+void log_service_stopped(const char *unit)
+{
+	struct output **link = &outputs;
+	struct output *out;
+
+	while (*link) {
+		out = *link;
+		if (strcmp(out->unit, unit)) {
+			link = &out->next;
+			continue;
+		}
+		if (out->call >= 0) {
+			out->retired = true;
+			link = &out->next;
+			continue;
+		}
+		*link = out->next;
+		if (tail == out)
+			tail = NULL;
+		close(out->fd);
+		free(out);
+	}
+	tail = NULL;
+	for (out = outputs; out; out = out->next)
+		tail = out;
 }
