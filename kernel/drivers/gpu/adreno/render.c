@@ -108,8 +108,12 @@ static int map(gfx2d_engine*engine,gfx_bo*bo,bool write,void**out){
 	uint64_t begin=microseconds();
 	(void)engine;
 	if(!bo||!out)return EINVAL;
+	*out=NULL;
+	if(bo->cpu&&!bo->memfd&&!bo->mapping&&!bo->pages&&!bo->npages&&!bo->backing_valid)
+		return ENOTSUP;
 	mutex_lock_uninterruptible(&backend.lock);
 	if(pending_retirements()){
+		dev_err(backend.dev,"import blocked by pending DMA retirement");
 		mutex_unlock(&backend.lock);
 		return EIO;
 	}
