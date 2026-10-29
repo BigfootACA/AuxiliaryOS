@@ -204,6 +204,13 @@ static int qcom_pas_probe(device*dev){
 	if(r)goto fail;
 	pas->rproc.firmware_fallback=QCOM_FIRMWARE_PARTITION_DIR;
 	pas->rproc.firmware_fallback_name=desc->firmware_name;
+	dev_info(dev,
+		 "PAS %u descriptor: firmware %s, memory %zu bytes, auto boot %s",
+		 desc->pas_id, pas->firmware_name, pas->mem_size,
+		 desc->auto_boot ? "on" : "off");
+	dev_info(dev, "PAS %u descriptor: load state %s, GLINK edge %s",
+		 desc->pas_id, desc->load_state ?: "none",
+		 desc->ssr_name ?: "none");
 	step="glink edge";
 	if((r=qcom_glink_remoteproc_init(
 		&pas->rproc,&pas->glink,desc->ssr_name

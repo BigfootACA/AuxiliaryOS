@@ -35,12 +35,20 @@ static int qcom_glink_subdev_start(remoteproc_subdev*subdevice){
 	qcom_rproc_glink*glink=glink_from_subdev(subdevice);
 	if(unlikely(!glink->parent||!glink->node))return EINVAL;
 	if(glink->edge)return EALREADY;
+	dev_info(glink->parent,
+		 "starting GLINK %s edge with remote PID %u",
+		 glink->ssr_name ?: "edge", glink->remote_pid);
 	if(glink->remote_pid)
 		glink->edge=qcom_glink_smem_register_for_remote(
 			glink->parent,glink->node,glink->remote_pid
 		);
 	else glink->edge=qcom_glink_smem_register(glink->parent,glink->node);
-	return glink->edge?0:(errno?:EIO);
+	if (!glink->edge)
+		return errno ?: EIO;
+	dev_info(glink->parent,
+		 "GLINK %s edge registered with remote PID %u",
+		 glink->ssr_name ?: "edge", glink->remote_pid);
+	return 0;
 }
 
 static int qcom_glink_subdev_stop(remoteproc_subdev*subdevice,bool crashed){
@@ -154,9 +162,18 @@ int qcom_glink_remoteproc_init(
 			tree,rproc->dev->of.node,ssr_name,&child,&remote_pid
 		);
 	else r=child<0?child:0;
-	if(child==-FDT_ERR_NOTFOUND||r==ENOENT||r==ENODEV)return 0;
+	if (child == -FDT_ERR_NOTFOUND || r == ENOENT || r == ENODEV) {
+		dev_info(rproc->dev,
+			 "no GLINK %s downstream edge found in device tree",
+			 ssr_name ?: "edge");
+		return 0;
+	}
 	if(child<0)return EINVAL;
-	if(!fdt_is_enabled(tree,child))return 0;
+	if (!fdt_is_enabled(tree, child)) {
+		dev_info(rproc->dev, "GLINK %s edge is disabled",
+			 ssr_name ?: "edge");
+		return 0;
+	}
 	if(!remote_pid&&fdt_getprop_u32(
 		tree,child,"qcom,remote-pid",0,&remote_pid
 	)!=0)remote_pid=0;
@@ -174,6 +191,9 @@ int qcom_glink_remoteproc_init(
 		return r;
 	}
 	subdevice->added=true;
+	dev_info(rproc->dev,
+		 "GLINK %s edge attached as remoteproc subdevice (remote PID %u)",
+		 ssr_name ?: "edge", remote_pid);
 	return 0;
 }
 

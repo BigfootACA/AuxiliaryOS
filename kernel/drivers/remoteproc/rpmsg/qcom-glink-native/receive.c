@@ -1,10 +1,21 @@
 #define TAG "qcom-glink"
 #include"protocol.h"
 static int glink_receive_version_ack(qcom_glink*glink,unsigned version,uint32_t features){
+	int r;
 	if(version==0)return EPROTONOSUPPORT;
+	glink->remote_version = version;
+	glink->remote_features = features;
+	dev_info(glink->dev,
+		 "GLINK %s remote version %u features %#x acknowledged",
+		 glink->label, version, features);
 	if(version==GLINK_VERSION_1&&features==glink->features)return 0;
 	glink->features&=features;
-	return glink_send_version(glink);
+	r = glink_send_version(glink);
+	if (!r)
+		dev_info(glink->dev,
+			 "GLINK %s retried version %u features %#lx",
+			 glink->label, GLINK_VERSION_1, glink->features);
+	return r;
 }
 
 static int glink_receive_open(qcom_glink*glink,unsigned rcid,const char*name,size_t length){
@@ -30,6 +41,9 @@ static int glink_receive_open(qcom_glink*glink,unsigned rcid,const char*name,siz
 	channel->rcid=rcid;
 	spinlock_unlock(&glink->channel_lock);
 	complete_all(&channel->open_request);
+	dev_info(glink->dev,
+		 "GLINK %s remote opened channel %s (remote CID %u)",
+		 glink->label, name, rcid);
 	if(!channel->rpdev&&(r=glink_register_channel_device(channel))!=0){
 		if(new_remote){
 			spinlock_lock(&glink->channel_lock);
@@ -53,6 +67,9 @@ static int glink_receive_close(qcom_glink*glink,unsigned rcid){
 	spinlock_unlock(&glink->channel_lock);
 	channel->remote_closing=false;
 	if(!channel->lcid)glink_clear_intents(channel);
+	dev_info(glink->dev,
+		 "GLINK %s remote closed channel %s (remote CID %u)",
+		 glink->label, channel->name, rcid);
 	return first;
 }
 
@@ -219,6 +236,9 @@ static int glink_receive_intents(qcom_glink*glink,unsigned rcid,uint32_t count,s
 			added++;
 		}
 		if(added)complete_all(&channel->intent_available);
+		dev_info(glink->dev,
+			 "GLINK %s channel %s remote intents: %u received, %u added",
+			 glink->label, channel->name, count, added);
 	}
 	glink_rx_advance(glink,aligned);
 	return channel?0:ENOENT;

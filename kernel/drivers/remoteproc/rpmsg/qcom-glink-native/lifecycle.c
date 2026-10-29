@@ -50,6 +50,9 @@ qcom_glink*qcom_glink_native_probe(device*dev,of_node*node,unsigned long feature
 		goto fail;
 	}
 	if((r=glink_send_version(glink))!=0)goto stop;
+	dev_info(glink->dev,
+		 "GLINK %s version %u features %#lx sent",
+		 glink->label, GLINK_VERSION_1, glink->features);
 	return glink;
 stop:{
 	int original=r,cleanup;

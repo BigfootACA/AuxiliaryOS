@@ -462,7 +462,19 @@ void glink_clear_intents(glink_channel*channel){
 }
 
 int glink_receive_version(qcom_glink*glink,unsigned version,uint32_t features){
+	int r;
 	if(version==0)return EPROTONOSUPPORT;
-	if(version==GLINK_VERSION_1)glink->features&=features;
-	return glink_send_version_ack(glink);
+	glink->remote_version = version;
+	glink->remote_features = features;
+	if (version == GLINK_VERSION_1)
+		glink->features &= features;
+	dev_info(glink->dev,
+		 "GLINK %s remote version %u features %#x received",
+		 glink->label, version, features);
+	r = glink_send_version_ack(glink);
+	if (!r)
+		dev_info(glink->dev,
+			 "GLINK %s version acknowledged with features %#lx",
+			 glink->label, glink->features);
+	return r;
 }

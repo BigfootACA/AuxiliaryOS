@@ -145,6 +145,8 @@ struct qcom_glink{
 	completion deferred_event;
 	task*worker;
 	unsigned long features;
+	unsigned int remote_version;
+	uint32_t remote_features;
 	bool intentless;
 	bool sent_read_notify;
 	bool abort_tx;

@@ -388,12 +388,15 @@ void qcom_pas_disable_resources(qcom_pas*pas){
 
 void qcom_pas_handover(qcom_q6v5*q6){
 	qcom_pas*pas=q6?container_of(q6,qcom_pas,q6v5):NULL;
-	if(pas)dev_verb(
-		pas->dev,"PAS %u handover release: clocks %#x regulators %#x resources %u",
-		pas->desc->pas_id,pas->proxy_clock_enabled_mask,pas->proxy_regulator_enabled_mask,pas->resources_on
-	);
+	if (pas)
+		dev_info(pas->dev,
+			 "PAS %u handover release: clocks %#x regulators %#x resources %u",
+			 pas->desc->pas_id, pas->proxy_clock_enabled_mask,
+			 pas->proxy_regulator_enabled_mask, pas->resources_on);
 	qcom_pas_disable_resources_mode(pas,true);
-	if(pas)dev_verb(pas->dev,"PAS %u handover release complete",pas->desc->pas_id);
+	if (pas)
+		dev_info(pas->dev, "PAS %u handover release complete",
+			 pas->desc->pas_id);
 }
 
 static int qcom_pas_iommu_map(qcom_pas*pas,uint64_t physical,size_t size,bool*mapped){
@@ -469,6 +472,9 @@ int qcom_pas_load(remoteproc*rproc,const firmware*fw){
 	if((r=qcom_pas_map_memory(pas))!=0)goto unlock;
 	if(!pas->assigned_count&&(r=qcom_pas_assign_memory(pas))!=0)goto unlock;
 	pas->firmware=fw;
+	dev_info(pas->dev,
+		 "PAS %u firmware %s accepted by remoteproc loader (%zu bytes)",
+		 pas->desc->pas_id, fw->name ?: pas->firmware_name, fw->size);
 	if(pas->desc->lite_pas_id)
 		(void)qcom_scm_pas_shutdown(pas->desc->lite_pas_id);
 	if(pas->desc->lite_dtb_pas_id)
@@ -508,7 +514,7 @@ int qcom_pas_start(remoteproc*rproc){
 		qcom_pas_unlock_boot(pas);
 		return r;
 	}
-	dev_verb(pas->dev,"PAS %u start begin",pas->desc->pas_id);
+	dev_info(pas->dev, "PAS %u start begin", pas->desc->pas_id);
 	if(pas->q6_initialized&&(r=qcom_q6v5_prepare(&pas->q6v5))!=0){
 		dev_err(pas->dev,"PAS Q6 prepare failed: %s",strerror(r));
 		qcom_pas_unlock_boot(pas);
@@ -518,10 +524,10 @@ int qcom_pas_start(remoteproc*rproc){
 		dev_err(pas->dev,"PAS resource enable failed: %s",strerror(r));
 		goto unprepare_q6;
 	}
-	dev_verb(
-		pas->dev,"PAS %u resources enabled: clocks %#x regulators %#x",
-		pas->desc->pas_id,pas->proxy_clock_enabled_mask,pas->proxy_regulator_enabled_mask
-	);
+	dev_info(pas->dev,
+		 "PAS %u resources enabled: clocks %#x regulators %#x",
+		 pas->desc->pas_id, pas->proxy_clock_enabled_mask,
+		 pas->proxy_regulator_enabled_mask);
 	if(pas->desc->dtb_pas_id){
 		r=qcom_pas_iommu_map(pas,pas->dtb_mem_phys,pas->dtb_mem_size,&pas->dtb_iommu_mapped);
 		if(r){
@@ -534,33 +540,38 @@ int qcom_pas_start(remoteproc*rproc){
 		}
 		pas->dtb_started=true;
 	}
-	dev_verb(pas->dev,"PAS %u firmware load begin",pas->desc->pas_id);
+	dev_info(pas->dev, "PAS %u firmware %s load begin",
+		 pas->desc->pas_id, pas->firmware_name);
 	r=qcom_mdt_pas_load(&pas->pas_context,pas->firmware,pas->firmware_name,pas->mem_region,&pas->mem_reloc);
 	if(r){
 		dev_err(pas->dev,"PAS firmware %s segment load failed: %s",pas->firmware_name,strerror(r));
 		goto stop_dtb;
 	}
-	dev_verb(pas->dev,"PAS %u firmware load complete",pas->desc->pas_id);
+	dev_info(pas->dev, "PAS %u firmware %s loaded",
+		 pas->desc->pas_id, pas->firmware_name);
 	(void)qcom_pil_info_store(pas->desc->sysmon_name?:pas->dev->id,pas->mem_phys,pas->mem_size);
 	r=qcom_pas_iommu_map(pas,pas->mem_phys,pas->mem_size,&pas->mem_iommu_mapped);
 	if(r){
 		dev_err(pas->dev,"PAS IOMMU map failed: %s",strerror(r));
 		goto release_main_metadata;
 	}
-	dev_verb(pas->dev,"PAS %u authenticate/reset begin",pas->desc->pas_id);
+	dev_info(pas->dev, "PAS %u authenticate/reset begin",
+		 pas->desc->pas_id);
 	if((r=qcom_scm_pas_prepare_and_auth_reset(&pas->pas_context))!=0){
 		dev_err(pas->dev,"PAS authenticate/reset failed: %s",strerror(r));
 		goto unmap_main;
 	}
 	pas->main_started=true;
-	dev_verb(pas->dev,"PAS %u authenticate/reset complete",pas->desc->pas_id);
+	dev_info(pas->dev, "PAS %u authenticate/reset rc=%d",
+		 pas->desc->pas_id, r);
 	if(pas->q6_initialized&&(r=qcom_q6v5_wait_for_start(&pas->q6v5,QCOM_PAS_START_TIMEOUT_MS))!=0){
 		dev_err(pas->dev,"remote processor start timed out: %s",strerror(r));
 		goto stop_main;
 	}
-	dev_verb(pas->dev,"PAS %u ready observed, releasing metadata",pas->desc->pas_id);
+	dev_info(pas->dev, "PAS %u ready IRQ observed, releasing metadata",
+		 pas->desc->pas_id);
 	qcom_pas_release_metadata(rproc);
-	dev_verb(pas->dev,"PAS %u metadata released",pas->desc->pas_id);
+	dev_info(pas->dev, "PAS %u metadata released", pas->desc->pas_id);
 	return 0;
 stop_main:
 	cleanup=qcom_scm_pas_shutdown(pas->desc->pas_id);
