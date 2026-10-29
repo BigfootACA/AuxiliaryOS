@@ -449,6 +449,7 @@ int aux_lv_accessibility_sync(
 	lv_display_t*display;
 	lv_area_t visible;
 	uint64_t now,hash;
+	bool throttled;
 	if(!accessibility||!screen||!client){errno=EINVAL;return -1;}
 	if(accessibility->unsupported||!client->created)return 0;
 	if(client->caps_valid&&!(client->caps.features&WINDOW_FEATURE_ACCESSIBILITY)){
@@ -456,7 +457,10 @@ int aux_lv_accessibility_sync(
 		return 0;
 	}
 	now=aux_lv_accessibility_now_ms();
-	if(!force&&(!accessibility->dirty||now-accessibility->last_ms<AUX_LV_ACCESSIBILITY_PERIOD_MS))return 0;
+	throttled = accessibility->published &&
+		now - accessibility->last_ms < AUX_LV_ACCESSIBILITY_PERIOD_MS;
+	if (!force && (!accessibility->dirty || throttled))
+		return 0;
 	accessibility->dirty=false,accessibility->last_ms=now;
 	display=lv_obj_get_display(screen);
 	lv_obj_get_coords(screen,&visible);
