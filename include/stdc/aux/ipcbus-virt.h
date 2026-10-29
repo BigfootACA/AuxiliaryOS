@@ -78,4 +78,24 @@ typedef struct aux_virt_run_page{
 	uint8_t reserved4[AUX_VIRT_RUN_SIZE-256];
 }aux_virt_run_page;
 
+/*
+ * The 32-byte line record an IrqBind shares: the caller publishes a level
+ * under a seqlock, odd while it writes and even when stable, so the kernel
+ * reads a sequence, the level and the same sequence again.
+ */
+#define AUX_VIRT_IRQ_STATE_SIZE 32
+#define AUX_VIRT_IRQ_STATE_VERSION 1
+
+typedef struct aux_virt_irq_state{
+	uint32_t version;
+	uint32_t size;
+	uint64_t seq;
+	uint32_t level;
+	uint32_t reserved0;
+	uint64_t reserved1;
+}aux_virt_irq_state;
+
+_Static_assert(sizeof(aux_virt_irq_state)==AUX_VIRT_IRQ_STATE_SIZE,
+	"irq line size");
+
 #endif

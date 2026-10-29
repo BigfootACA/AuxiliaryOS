@@ -9,6 +9,10 @@ typedef struct virt_vm virt_vm;
 typedef struct virt_vcpu virt_vcpu;
 
 extern virt_vm*virt_vm_create(virt_engine_kind kind,unsigned ipa_bits);
+/* The owner that publishes this VM, such as the ipcbus frontend, so a
+ * device or binding reached through the core can find its registry. */
+extern void virt_vm_set_owner(virt_vm*vm,void*owner);
+extern void*virt_vm_owner(const virt_vm*vm);
 extern virt_vm*virt_vm_ref(virt_vm*vm);
 extern void virt_vm_unref(virt_vm*vm);
 /* Failed final teardown keeps the complete VM owner in quarantine until a
@@ -44,9 +48,13 @@ extern int virt_vm_reclaim_memory(virt_vm*vm);
 /* Final teardown returns an error while remote ownership is still uncertain. */
 extern int virt_vm_shutdown(virt_vm*vm);
 extern int virt_vm_doorbell(virt_vm*vm,unsigned label,uint64_t flags);
+/* Route one guest SPI, or ENOTSUP when the provider has no interrupt
+ * controller to route it through. */
+extern int virt_vm_irq_level(virt_vm*vm,unsigned intid,bool asserted);
 extern int virt_vcpu_complete_mmio(virt_vcpu*vcpu,uint64_t data,bool fault);
 
 extern virt_vcpu*virt_vcpu_create(virt_vm*vm,unsigned id);
+extern virt_vm*virt_vcpu_vm(virt_vcpu*vcpu);
 extern virt_vcpu*virt_vcpu_ref(virt_vcpu*vcpu);
 extern void virt_vcpu_unref(virt_vcpu*vcpu);
 extern int virt_vcpu_get_state(virt_vcpu*vcpu,void*state,size_t size);

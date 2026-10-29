@@ -32,6 +32,8 @@ typedef enum virt_bus_test_failure{
 	VIRT_BUS_TEST_FAIL_PERMISSIONS,
 	VIRT_BUS_TEST_FAIL_REPLY,
 	VIRT_BUS_TEST_FAIL_COMMIT,
+	VIRT_BUS_TEST_FAIL_DEVICE_PROPERTIES,
+	VIRT_BUS_TEST_FAIL_DEVICE_REPLY,
 }virt_bus_test_failure;
 
 /*
@@ -53,6 +55,15 @@ extern int virt_bus_test_cpu_last_seq(const char*path,unsigned id,
 	uint64_t seq);
 extern int virt_bus_test_cpu_pending(const char*path,unsigned id,
 	uint64_t epoch,unsigned size);
+/* The core object behind a published VM, and one device dispatch as the run
+ * path would make it, for tests that have no guest to fault. */
+struct virt_vm;
+struct virt_mmio_access;
+extern struct virt_vm*virt_bus_test_core(const char*path);
+extern int virt_bus_test_device_dispatch(const char*path,
+	struct virt_mmio_access*access);
+extern int virt_bus_test_ioevent_dispatch(const char*path,
+	struct virt_mmio_access*access);
 /* Wait until every scheduled VM cleanup has run. */
 extern void virt_bus_test_flush(void);
 

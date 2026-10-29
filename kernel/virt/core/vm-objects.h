@@ -11,6 +11,8 @@ struct virt_vm{
 	const virt_engine*engine;
 	virt_engine_info info;
 	void*backend;
+	/* Who publishes this VM over ipcbus: the bus registry that owns it. */
+	void*owner;
 	mutex control;
 	spinlock lock;
 	wait_queue quiescent;
@@ -40,5 +42,6 @@ struct virt_vcpu{
 
 extern const virt_engine*virt_engine_select(virt_engine_kind kind,unsigned ipa_bits,virt_engine_info*info);
 extern int virt_vm_install_memory_locked(virt_vm*vm,virt_memory_view*next);
+extern virt_vm*virt_vcpu_vm(virt_vcpu*vcpu);
 
 #endif

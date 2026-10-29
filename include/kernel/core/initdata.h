@@ -64,6 +64,7 @@ enum initdata_type{
 	INITDATA_HDMI_PHY_DATA      = 0x1000002F,
 	INITDATA_PHY_TUNING         = 0x10000030,
 	INITDATA_VIRT_PLATFORM     = 0x10000031,
+	INITDATA_VIRT_DEVICE       = 0x10000032,
 	INITDATA_TYPE_MAX          = UINTN_MAX,
 };
 #define HAVE_initdata_type

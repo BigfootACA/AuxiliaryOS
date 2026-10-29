@@ -35,7 +35,7 @@ static ipcbus_kchannel*virt_bus_events;
 static ipcbus_kproperty*virt_bus_version;
 static ipcbus_kproperty*virt_bus_platform_prop;
 static ipcbus_kmethod*virt_bus_create_method;
-static unsigned virt_bus_test_create_failure;
+unsigned virt_bus_test_create_failure;
 /* Live capability files, so a self test can see a leaked or doubled one. */
 static unsigned virt_bus_caps_live;
 
@@ -405,6 +405,8 @@ virt_bus_vm*virt_bus_vm_get(virt_bus_vm*vm){
 
 static void vm_underlying_release(virt_bus_vm*vm){
 	virt_bus_cpus_destroy(vm);
+	virt_bus_bindings_destroy(vm);
+	virt_bus_devices_destroy(vm);
 	if(vm->vm){
 		int r=virt_vm_stop(vm->vm);
 		if(!r)r=virt_vm_shutdown(vm->vm);
@@ -501,6 +503,7 @@ static void vm_destroy_objects(virt_bus_vm*vm){
 static int request_keys(ipcbus_view req,const char*const*keys,size_t count);
 static int request_int(ipcbus_view req,const char*key,int64_t*out);
 static int request_string(ipcbus_view req,const char*key,const char**out,size_t*len);
+static int request_bool(ipcbus_view req,const char*key,bool*out);
 static virt_bus_vm*vm_from_owner(ipcbus_kcall*call,ipcbus_view req,
 	const virt_bus_vm*expected,file**owner,int*status);
 static int vm_configure_method(ipcbus_kcall*call,void*priv);
@@ -538,6 +541,11 @@ static int pub_platform(virt_bus_vm*vm){
 		&vm->props[VM_PROP_PLATFORM]);
 }
 
+static int write_devices(ipcbus_writer*w){
+	/* A VM starts with no devices and gains them only before Boot. */
+	return write_empty_array(w);
+}
+
 static int pub_channel(virt_bus_vm*vm){
 	return ipcbus_kchannel_create(vm->path,"Events",&vm->events);
 }
@@ -557,6 +565,14 @@ static int pub_method(virt_bus_vm*vm){
 		{"Stop",virt_bus_stop_method,VM_METHOD_STOP},
 		{"Reset",virt_bus_reset_method,VM_METHOD_RESET},
 		{"Reclaim",virt_bus_reclaim_method,VM_METHOD_RECLAIM},
+		{"DeviceAdd",virt_bus_device_add_method,VM_METHOD_DEVICE_ADD},
+		{"DeviceRemove",virt_bus_device_remove_method,VM_METHOD_DEVICE_REMOVE},
+		{"DeviceStatus",virt_bus_device_status_method,VM_METHOD_DEVICE_STATUS},
+		{"IrqSet",virt_bus_irq_set_method,VM_METHOD_IRQ_SET},
+		{"IrqBind",virt_bus_irq_bind_method,VM_METHOD_IRQ_BIND},
+		{"IrqUnbind",virt_bus_irq_unbind_method,VM_METHOD_IRQ_UNBIND},
+		{"IoEventBind",virt_bus_ioevent_bind_method,VM_METHOD_IOEVENT_BIND},
+		{"IoEventUnbind",virt_bus_ioevent_unbind_method,VM_METHOD_IOEVENT_UNBIND},
 		{"Destroy",vm_destroy_method,VM_METHOD_DESTROY},
 	};
 	for(unsigned i=0;i<ARRAY_SIZE(methods);i++){
@@ -605,7 +621,7 @@ static int vm_publish_objects(virt_bus_vm*vm){
 	step++;
 	if((r=pub_int(vm,"CPUs",0,VM_PROP_CPUS)))goto fail;
 	step++;
-	if((r=pub_map(vm,"Devices",write_empty_array,VM_PROP_DEVICES)))goto fail;
+	if((r=pub_map(vm,"Devices",write_devices,VM_PROP_DEVICES)))goto fail;
 	step++;
 	if((r=pub_null(vm,"LastError",VM_PROP_LAST_ERROR)))goto fail;
 	step++;
@@ -638,6 +654,11 @@ static int request_keys(ipcbus_view req,const char*const*keys,size_t count){
 static int request_int(ipcbus_view req,const char*key,int64_t*out){
 	ipcbus_view v=ipcbus_view_get(req,key);
 	return ipcbus_view_int(v,out)?0:EINVAL;
+}
+
+static int request_bool(ipcbus_view req,const char*key,bool*out){
+	ipcbus_view v=ipcbus_view_get(req,key);
+	return ipcbus_view_bool(v,out)?0:EINVAL;
 }
 
 static int request_string(ipcbus_view req,const char*key,const char**out,size_t*len){
@@ -1080,6 +1101,7 @@ static virt_bus_vm*vm_alloc(uint64_t id,const char*name,size_t name_len,
 	memcpy(vm->platform_value,virt_bus_platform_value,virt_bus_platform_len);
 	vm->platform_len=virt_bus_platform_len;
 	vm->vm=virt_vm_create(VIRT_ENGINE_AUTO,virt_bus_platform->min_ipa_bits);
+	if(vm->vm)virt_vm_set_owner(vm->vm,vm);
 	if(!vm->vm){
 		free(vm->platform_value);
 		if(vm->mm)mm_unref(vm->mm);
@@ -1293,6 +1315,14 @@ int virt_bus_request_string(ipcbus_view req,const char*key,const char**out,size_
 	return request_string(req,key,out,len);
 }
 
+int virt_bus_request_bool(ipcbus_view req,const char*key,bool*out){
+	return request_bool(req,key,out);
+}
+
+int virt_bus_queue_work(work_struct*work){
+	return virt_bus_wq?queue_work(virt_bus_wq,work):ENODEV;
+}
+
 virt_bus_vm*virt_bus_vm_from_owner(ipcbus_kcall*call,ipcbus_view req,
 	const virt_bus_vm*expected,file**owner,int*status){
 	return vm_from_owner(call,req,expected,owner,status);
@@ -1383,6 +1413,11 @@ void virt_bus_test_flush(void){
 
 void virt_bus_test_fail_create(virt_bus_test_failure failure){
 	virt_bus_test_create_failure=failure;
+}
+
+struct virt_vm*virt_bus_test_core(const char*path){
+	virt_bus_vm*vm=virt_bus_test_vm(path);
+	return vm?vm->vm:NULL;
 }
 
 unsigned virt_bus_test_cap_count(void){

@@ -236,6 +236,9 @@ typedef struct virt_engine_ops{
 	int(*reclaim_memory)(void*backend);
 	int(*complete_mmio)(void*backend,uint64_t data,bool fault);
 	int(*doorbell)(void*backend,unsigned label,uint64_t flags);
+	/* Assert or deassert a guest SPI at the provider's interrupt controller.
+	 * A provider without one leaves it NULL and devices see ENOTSUP. */
+	int(*set_irq_level)(void*backend,unsigned intid,bool asserted);
 	int(*shutdown_vm)(void*backend);
 }virt_engine_ops;
 

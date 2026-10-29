@@ -23,6 +23,10 @@ void virt_vcpu_unref(virt_vcpu*vcpu){
 	virt_vm_unref(vm);
 }
 
+virt_vm*virt_vcpu_vm(virt_vcpu*vcpu){
+	return vcpu?vcpu->vm:NULL;
+}
+
 virt_vcpu*virt_vcpu_create(virt_vm*vm,unsigned id){
 	if(!vm||id>=vm->info.max_vcpus)EPRET(EINVAL);
 	int result=mutex_lock(&vm->control);

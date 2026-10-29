@@ -51,6 +51,14 @@ virt_vm*virt_vm_create(virt_engine_kind kind,unsigned ipa_bits){
 	return vm;
 }
 
+void virt_vm_set_owner(virt_vm*vm,void*owner){
+	if(vm)vm->owner=owner;
+}
+
+void*virt_vm_owner(const virt_vm*vm){
+	return vm?vm->owner:NULL;
+}
+
 virt_vm*virt_vm_ref(virt_vm*vm){
 	if(vm)__atomic_add_fetch(&vm->refs,1,__ATOMIC_RELAXED);
 	return vm;

@@ -167,6 +167,14 @@ int virt_vm_doorbell(virt_vm*vm,unsigned label,uint64_t flags){
 	return result;
 }
 
+int virt_vm_irq_level(virt_vm*vm,unsigned intid,bool asserted){
+	if(!vm||!intid)return EINVAL;
+	if(!vm->engine->ops->set_irq_level)return ENOTSUP;
+	/* Level changes come from model workers, so no control mutex: a
+	 * dispatch may already hold it while its model raises a line. */
+	return vm->engine->ops->set_irq_level(vm->backend,intid,asserted);
+}
+
 int virt_vm_shutdown(virt_vm*vm){
 	if(!vm)return EINVAL;
 	int result=virt_vm_stop(vm);

@@ -16,6 +16,7 @@
 #include<kernel/task/eventfd.h>
 #include<kernel/task/workqueue.h>
 #include<aux/ipcbus-virt.h>
+#include<kernel/virt/device.h>
 
 #define VM_NAME_MAX 64
 #define VM_PLATFORM_GENERATION 1
@@ -43,6 +44,14 @@ enum{
 	VM_METHOD_STOP,
 	VM_METHOD_RESET,
 	VM_METHOD_RECLAIM,
+	VM_METHOD_DEVICE_ADD,
+	VM_METHOD_DEVICE_REMOVE,
+	VM_METHOD_DEVICE_STATUS,
+	VM_METHOD_IRQ_SET,
+	VM_METHOD_IRQ_BIND,
+	VM_METHOD_IRQ_UNBIND,
+	VM_METHOD_IOEVENT_BIND,
+	VM_METHOD_IOEVENT_UNBIND,
 	VM_METHOD_DESTROY,
 	VM_METHOD_COUNT,
 };
@@ -65,6 +74,11 @@ struct virt_bus_cap{
 	virt_bus_vm*vm;
 	bool client;
 };
+
+/* A guest SPI routed from a shared line record the caller writes. */
+typedef struct virt_irq_binding virt_irq_binding;
+/* An MMIO write the kernel answers by signalling a caller's counter. */
+typedef struct virt_ioevent_binding virt_ioevent_binding;
 
 struct virt_bus_vm{
 	unsigned refs;
@@ -111,6 +125,12 @@ struct virt_bus_vm{
 	ipcbus_kproperty*props[VM_PROP_COUNT];
 	ipcbus_kmethod*methods[VM_METHOD_COUNT];
 	ipcbus_kwatch*watch;
+	virt_device*devices;
+	unsigned device_count;
+	uint64_t next_device;
+	virt_irq_binding*irqs;
+	virt_ioevent_binding*ioevents;
+	uint64_t next_binding;
 	file*cap;
 	work_struct cleanup;
 };
@@ -152,6 +172,7 @@ extern void virt_bus_vm_publish_state(virt_bus_vm*vm,virt_bus_state state,int er
 extern int virt_bus_request_keys(ipcbus_view req,const char*const*keys,size_t count);
 extern int virt_bus_request_int(ipcbus_view req,const char*key,int64_t*out);
 extern int virt_bus_request_string(ipcbus_view req,const char*key,const char**out,size_t*len);
+extern int virt_bus_request_bool(ipcbus_view req,const char*key,bool*out);
 extern virt_bus_vm*virt_bus_vm_from_owner(ipcbus_kcall*call,ipcbus_view req,
 	const virt_bus_vm*expected,file**owner,int*status);
 extern int virt_bus_reply_map(ipcbus_kcall*call,ipcbus_writer*w);
@@ -178,8 +199,31 @@ extern void virt_bus_cpus_set_epoch(virt_bus_vm*vm,uint64_t epoch);
 /* Fence new runs, cancel in-flight ones and wait for their answers. */
 extern int virt_bus_cpus_stop(virt_bus_vm*vm,uint64_t timeout_ms);
 extern void virt_bus_cpus_destroy(virt_bus_vm*vm);
+/* Devices: the bus frontend's methods and the run path's dispatch. */
+extern int virt_bus_device_add_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_device_remove_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_device_status_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_device_dispatch(virt_bus_vm*vm,virt_mmio_access*access);
+extern int virt_bus_device_irq(virt_device*dev,bool level);
+extern void virt_bus_devices_reset(virt_bus_vm*vm);
+extern void virt_bus_devices_destroy(virt_bus_vm*vm);
+extern bool virt_bus_irq_claimed(virt_bus_vm*vm,unsigned irq);
+/* IRQ and ioevent bindings, and the run path's dispatch of a bound write. */
+extern int virt_bus_irq_set_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_irq_bind_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_irq_unbind_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_ioevent_bind_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_ioevent_unbind_method(ipcbus_kcall*call,void*priv);
+extern int virt_bus_ioevent_dispatch(virt_bus_vm*vm,
+	const virt_mmio_access*access);
+extern int virt_bus_test_ioevent_dispatch(const char*path,
+	struct virt_mmio_access*access);
+extern void virt_bus_bindings_destroy(virt_bus_vm*vm);
+extern int virt_bus_queue_work(work_struct*work);
 /* Self-test support: the published VM at path, or NULL. */
 extern virt_bus_vm*virt_bus_test_vm(const char*path);
+/* The failure injection the bus self tests arm, read by device paths too. */
+extern unsigned virt_bus_test_create_failure;
 /* Self-test support: place a worker just before a sequence wrap, or give
  * it a pending access a completion must name. */
 extern int virt_bus_test_cpu_last_seq(const char*path,unsigned id,

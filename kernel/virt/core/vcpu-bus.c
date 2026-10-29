@@ -11,6 +11,7 @@
 
 #define TAG "virt-vcpu"
 #include"bus-private.h"
+#include<kernel/virt/device.h>
 #include<kernel/core/log.h>
 #include<kernel/time/timer.h>
 #include<errno.h>
@@ -227,6 +228,27 @@ static int execute(virt_bus_cpu*cpu,const cpu_request*req,virt_exit*exit){
 		if(ended>started)cpu->execution_ns+=ended-started;
 		cpu->runs++;
 		__atomic_add_fetch(&cpu->vm->runs,1,__ATOMIC_RELAXED);
+		if(exit->reason==VIRT_EXIT_MMIO||exit->reason==VIRT_EXIT_MMIO_DATA){
+			virt_mmio_access access={
+				.address=exit->mmio.address,
+				.data=exit->mmio.data,
+				.width=exit->mmio.size,
+				.write=exit->mmio.write,
+			};
+			/* An in-kernel model answers without a round trip. */
+			if(!virt_bus_device_dispatch(cpu->vm,&access)){
+				uint64_t data=access.write?0:access.data;
+				if((r=virt_vcpu_complete_mmio(cpu->vcpu,data,false)))return r;
+				if(!continuous)return 0;
+				continue;
+			}
+			/* A bound write is pure notification: signal and complete. */
+			if(!virt_bus_ioevent_dispatch(cpu->vm,&access)){
+				if((r=virt_vcpu_complete_mmio(cpu->vcpu,0,false)))return r;
+				if(!continuous)return 0;
+				continue;
+			}
+		}
 		if(!continuous||!internal_exit(exit->reason))return 0;
 		if(++dispatches>=CPU_DISPATCH_LIMIT){
 			dispatches=0;

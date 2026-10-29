@@ -9,3 +9,5 @@ target-kernel-virt-core += $(O)/kernel/virt/core/identity-memory.c.o
 target-kernel-virt-core += $(O)/kernel/virt/core/bus.c.o
 target-kernel-virt-core += $(O)/kernel/virt/core/vcpu-bus.c.o
 target-kernel-virt-core += $(O)/kernel/virt/core/platform.c.o
+target-kernel-virt-core += $(O)/kernel/virt/core/device-bus.c.o
+target-kernel-virt-core += $(O)/kernel/virt/core/irq-bus.c.o
