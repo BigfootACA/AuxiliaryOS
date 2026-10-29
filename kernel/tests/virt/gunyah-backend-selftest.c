@@ -167,12 +167,21 @@ static int send(void*data,const void*packet,size_t length,bool push){
 				gh_get_le16(m->request+12)!=(m->lend?0x123:3))m->violation=true;
 			m->entries=entries;
 			for(unsigned i=0;i<acl;i++)if(m->request[12+i*4+2]!=7||m->request[12+i*4+3])m->violation=true;
-			unsigned item=0;
-			for(unsigned i=0;i<entries&&item<m->assigned;i++){
+			unsigned matched=0;
+			for(unsigned i=0;i<entries;i++){
 				const uint8_t*r=m->request+cursor+4+i*16;
-				if(gh_get_le64(r)==m->physical[item]&&gh_get_le64(r+8)==m->spans[item])item++;
+				uint64_t address=gh_get_le64(r),span=gh_get_le64(r+8);
+				for(unsigned j=0;j<m->assigned;j++) {
+					if(address>=m->physical[j]&&
+					   address+span<=m->physical[j]+m->spans[j]){
+						matched++;
+						break;
+					}
+				}
 			}
-			if(item!=m->assigned)m->violation=true;
+			if(matched!=entries) {
+				m->violation=true;
+			}
 			m->shared=true;
 			if(m->fault==FAULT_SHARE_PROTOCOL)return EPROTO;
 			if(m->fault==FAULT_SHARE)return 0;
