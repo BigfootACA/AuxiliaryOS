@@ -64,7 +64,8 @@ extern int ath12k_transport_mgmt(struct ath12k_pci*ar,unsigned vdev,unsigned fre
 	const void*data,size_t length);
 extern int ath12k_transport_peer(struct ath12k_pci*ar,unsigned vdev,const uint8_t address[6],bool create,
 	struct ath12k_peer_map*peer);
-extern int ath12k_transport_reorder(struct ath12k_pci*ar,uint64_t*address);
+extern int ath12k_transport_reorder(struct ath12k_pci*ar,unsigned tid,uint64_t*address);
+extern int ath12k_transport_replay(struct ath12k_pci*ar,const uint64_t*addresses,bool enable);
 extern int ath12k_transport_rx(struct ath12k_pci*ar,
 	void(*receive)(void*context,const struct ath12k_rx_info*info),void*context);
 #endif

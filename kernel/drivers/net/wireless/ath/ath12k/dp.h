@@ -9,6 +9,7 @@
 #define ATH12K_DP_MAX_TX 6U
 #define ATH12K_DP_MAX_PHY 3U
 #define ATH12K_DP_MAX_REO 8U
+#define ATH12K_DP_PEER_TIDS 17U
 struct ath12k_wmi_caps;
 struct ath12k_wmi_resource;
 
@@ -55,7 +56,7 @@ struct ath12k_dp_config{
 	unsigned tx_buffers,tx_buffer_size,tx_banks;
 	uint32_t tx_bank_base;
 	const struct ath12k_rx_layout*rx_layout;
-	unsigned command_words,command_header,status_words;
+	unsigned command_words,command_header,status_words,status_header;
 	unsigned tx_completion[ATH12K_DP_MAX_TX],tx_rbm[ATH12K_DP_MAX_TX],rx_rbm,idle_rbm;
 	void(*wmi_init)(const struct ath12k_dp_config*config,const struct ath12k_wmi_caps*caps,
 		struct ath12k_wmi_resource*resource);
@@ -66,7 +67,7 @@ struct ath12k_dp{
 	const struct ath12k_dp_config*config;
 	struct ath12k_ring ring[ATH12K_DP_RING_COUNT];
 	struct ath12k_dma_buf*banks;
-	struct ath12k_dma_buf reorder[16];
+	struct ath12k_dma_buf reorder[16*ATH12K_DP_PEER_TIDS];
 	unsigned num_reorder;
 	struct ath12k_packets*rx,*tx;
 	struct ath12k_tx_owner{unsigned ring,length;}*tx_owner;
@@ -76,6 +77,7 @@ struct ath12k_dp{
 	unsigned htt_major,htt_minor;
 	unsigned rx_posted,rx_cursor,rx_errors_logged;
 	uint64_t rx_pending[ATH12K_DP_RING_COUNT],rx_packets,rx_dropped;
+	uint64_t rx_reo_errors[32],rx_rxdma_errors[32],rx_release_other,rx_null_recovered;
 	uint64_t tx_banks,tx_queued,tx_completed,tx_acked,tx_failed,tx_fw_completed;
 	unsigned tx_posted,tx_cursor,tx_complete_cursor;
 	void(*receive)(void*context,const struct ath12k_rx_info*info);
@@ -95,7 +97,9 @@ extern int ath12k_dp_program(struct ath12k_dp*dp,uint64_t msi,unsigned data,unsi
 extern int ath12k_htt_version_request(void*data,size_t capacity,size_t*length);
 extern int ath12k_htt_event(struct ath12k_dp*dp,const void*data,size_t length);
 extern int ath12k_htt_peer_event(const void*data,size_t length,struct ath12k_peer_map*peer);
-extern int ath12k_dp_reorder(struct ath12k_dp*dp,dma_addr_t*address);
+extern int ath12k_dp_reorder(struct ath12k_dp*dp,unsigned tid,dma_addr_t*address);
+extern int ath12k_dp_replay(struct ath12k_dp*dp,dma_addr_t address,bool enable,unsigned*number);
+extern int ath12k_dp_replay_status(struct ath12k_dp*dp,unsigned number);
 extern int ath12k_htt_sring_request(unsigned pdev,uint64_t cookie,
 	void*data,size_t capacity,size_t*length);
 extern int ath12k_htt_sring_event(struct ath12k_htt_stats*stats,const void*data,size_t length,

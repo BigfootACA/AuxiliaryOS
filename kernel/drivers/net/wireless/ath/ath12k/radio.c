@@ -28,6 +28,7 @@ struct ath12k_radio{
 	uint64_t deadline,scan_cookie,scan_deadline,management_rx,data_rx,data_drops;
 	uint64_t reg_generation,reg_deadline;
 	struct ath12k_peer_map peer;
+	uint64_t reorder[ATH12K_DP_PEER_TIDS];
 	bool peer_created,up,assoc_confirm,indoor;
 	bool authorized;
 	bool created,started,registered,stopping,failed,described,checked;
@@ -150,18 +151,20 @@ static int config(struct ieee80211_hw*hw,uint32_t frequency){
 
 static int prepare_peer(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 	struct ath12k_radio*r=hw->priv;
-	uint64_t dma;
-	uint32_t words[9]={0};
+	struct ath12k_wmi_command command;
 	int error;
 	if(r->peer_created)return !memcmp(r->peer.address,vif->bssid,6)?0:EBUSY;
 	if((error=ath12k_transport_peer(r->ar,0,vif->bssid,true,&r->peer)))return error;
 	r->peer_created=true,r->authorized=false;
-	if((error=ath12k_transport_reorder(r->ar,&dma)))goto fail;
-	memcpy(words+1,vif->bssid,6);
-	words[1]=le32toh(words[1]),words[2]=le32toh(words[2]);
-	words[3]=16,words[4]=dma,words[5]=dma>>32,words[6]=16,words[7]=1,words[8]=1;
-	if((error=fixed(r,ATH12K_WMI_PEER_REORDER,ATH12K_WMI_TAG_REORDER,words,ARRAY_SIZE(words),NULL)))goto fail;
-	dev_info(r->ar->mhi.cntrl_dev,"ath12k peer mapped: id %u AST %u hash %u, legacy RX queue ready",
+	memset(r->reorder,0,sizeof(r->reorder));
+	if((error=ath12k_wmi_peer_routing(&command,0,vif->bssid)))goto fail;
+	if((error=ath12k_transport_command(r->ar,&command,NULL)))goto fail;
+	for(unsigned tid=0;tid<ATH12K_DP_PEER_TIDS;tid++){
+		if((error=ath12k_transport_reorder(r->ar,tid,&r->reorder[tid])))goto fail;
+		if((error=ath12k_wmi_peer_reorder(&command,0,vif->bssid,tid,r->reorder[tid])))goto fail;
+		if((error=ath12k_transport_command(r->ar,&command,NULL)))goto fail;
+	}
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k peer mapped: id %u AST %u hash %u, RX queues 0..16 ready",
 		r->peer.id,r->peer.ast,r->peer.hash);
 	return 0;
 fail:
@@ -228,6 +231,8 @@ static int set_key(struct ieee80211_hw*hw,enum set_key_cmd operation,
 		operation==SET_KEY?key->keylen:0,pn);
 	if(!error)error=ath12k_transport_command(r->ar,&command,&reply);
 	crypto_memzero(&command,sizeof(command));
+	if(!error&&key->pairwise&&key->cipher==WLAN_CIPHER_SUITE_CCMP)
+		error=ath12k_transport_replay(r->ar,r->reorder,operation==SET_KEY);
 	dev_info(r->ar->mhi.cntrl_dev,"ath12k key %s: index %u pairwise %u status %d",
 		operation==SET_KEY?"install":"remove",key->keyidx,key->pairwise,error);
 	return error;

@@ -14,7 +14,7 @@
 	.tx_complete_entries=32768,.rx_release_entries=16384,.rx_completion=3, \
 	.rx_buffer_size=2048, \
 	.tx_buffers=512,.tx_buffer_size=2176,.tx_banks=7,.tx_bank_base=0xa4408c, \
-	.status_words=28,.tx_completion={0,2,4},.tx_rbm={5,7,9},.rx_rbm=6,.idle_rbm=1, \
+	.status_words=28,.status_header=2,.tx_completion={0,2,4},.tx_rbm={5,7,9},.rx_rbm=6,.idle_rbm=1, \
 	.wmi_init=ath12k_wmi_resources_wcn7850
 
 const struct ath12k_dp_config ath12k_dp_wcn7850={

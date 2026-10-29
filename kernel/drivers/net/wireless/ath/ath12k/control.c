@@ -158,13 +158,44 @@ int ath12k_transport_reg_applied(struct ath12k_pci*ar,unsigned phy,uint64_t gene
 	return r;
 }
 
-int ath12k_transport_reorder(struct ath12k_pci*ar,uint64_t*address){
+int ath12k_transport_reorder(struct ath12k_pci*ar,unsigned tid,uint64_t*address){
 	struct ath12k_transport*t=ar?ar->transport:NULL;
 	int r;
 	if(!t)return ENOTCONN;
 	if((r=mutex_lock(&t->lock)))return r;
-	r=ready(t)?ath12k_dp_reorder(t->dp,address):ENOTCONN;
+	r=ready(t)?ath12k_dp_reorder(t->dp,tid,address):ENOTCONN;
 	mutex_unlock(&t->lock);
+	return r;
+}
+
+int ath12k_transport_replay(struct ath12k_pci*ar,const uint64_t*addresses,bool enable){
+	struct ath12k_transport*t=ar?ar->transport:NULL;
+	unsigned tid=0,number=0;
+	int r;
+	if(!addresses)return EINVAL;
+	if(!t)return ENOTCONN;
+	if((r=mutex_lock(&t->command_lock)))return r;
+	for(;tid<ATH12K_DP_PEER_TIDS;tid++){
+		uint64_t deadline=timer_read_milliseconds()+1000;
+		number=0;
+		for(;;){
+			mutex_lock_uninterruptible(&t->lock);
+			if(!ready(t))r=ENOTCONN;
+			else{
+				r=number?0:ath12k_dp_replay(t->dp,addresses[tid],enable,&number);
+				if(!r)r=ath12k_dp_replay_status(t->dp,number);
+			}
+			if(r==EAGAIN&&timer_read_milliseconds()>=deadline)r=ETIMEDOUT;
+			if(r&&r!=EAGAIN)t->failed=true,t->running=false;
+			mutex_unlock(&t->lock);
+			if(r!=EAGAIN)break;
+			task_msleep(5);
+		}
+		if(r)break;
+	}
+	mutex_unlock(&t->command_lock);
+	dev_info(ar->mhi.cntrl_dev,"ath12k peer PN replay %u: %u queues, command %u status %d",
+		enable,tid,number,r);
 	return r;
 }
 

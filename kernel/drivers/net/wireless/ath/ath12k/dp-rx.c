@@ -107,49 +107,86 @@ static int links(struct ath12k_dp*dp,const uint32_t*head){
 	return 0;
 }
 
+static const char*error_name(unsigned source,unsigned code){
+	static const char*const reo[]={
+		"DESC_ADDR_ZERO","DESC_INVALID","AMPDU_IN_NON_BA","NON_BA_DUPLICATE",
+		"BA_DUPLICATE","FRAME_2K_JUMP","BAR_2K_JUMP","FRAME_OOR","BAR_OOR",
+		"NO_BA_SESSION","FRAME_SN_EQUALS_SSN","PN_CHECK_FAILED","2K_ERR_FLAG_SET",
+		"PN_ERR_FLAG_SET","DESC_BLOCKED",
+	};
+	static const char*const rxdma[]={
+		"OVERFLOW","MPDU_LEN","FCS","DECRYPT","TKIP_MIC","UNENCRYPTED",
+		"MSDU_LEN","MSDU_LIMIT","WIFI_PARSE","AMSDU_PARSE","SA_TIMEOUT",
+		"DA_TIMEOUT","FLOW_TIMEOUT","FLUSH","AMSDU_FRAGMENT","MULTICAST_ECHO",
+		"AMSDU_ADDR_MISMATCH","UNAUTH_WDS","GROUPCAST_AMSDU_OR_WDS",
+	};
+	return source==2&&code<ARRAY_SIZE(reo)?reo[code]:
+		source==1&&code<ARRAY_SIZE(rxdma)?rxdma[code]:"UNKNOWN";
+}
+
+static bool error_recover(struct ath12k_dp*dp,unsigned source,unsigned push,unsigned code){
+	if(push||!(source==1||source==2))dp->rx_release_other++;
+	else if(source==2)dp->rx_reo_errors[code]++;
+	else dp->rx_rxdma_errors[code]++;
+	if(dp->rx_errors_logged<8){
+		dp->rx_errors_logged++;
+		dev_info(dp->ar->mhi.cntrl_dev,"ath12k RX release: source %s push %u error %u %s count %llu",
+			source==2?"REO":source==1?"RXDMA":"OTHER",push,code,
+			push?"ROUTING_OR_FLUSH":error_name(source,code),
+			(unsigned long long)(push||source>2||!source?dp->rx_release_other:
+				source==2?dp->rx_reo_errors[code]:dp->rx_rxdma_errors[code]));
+	}
+	return source==2&&!push&&!code;
+}
+
 static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 	struct ath12k_packet*p;
 	struct ath12k_rx_info info;
+	bool null_queue=false;
 	int r;
 	if(!address(desc))return cookie(desc)?EBADMSG:
 		(type==ATH12K_DP_EXCEPTION||type>=ATH12K_DP_RX_ERROR)?0:EBADMSG;
-	if((type==ATH12K_DP_EXCEPTION||type==ATH12K_DP_RX_RELEASE||type>=ATH12K_DP_RX_ERROR)&&
-		dp->rx_errors_logged++<8)
-		dev_info(dp->ar->mhi.cntrl_dev,"ath12k RX release: ring %u words2/7 %#x/%#x",
-			type,le32toh(desc[2]),le32toh(desc[7]));
 	if(type>=ATH12K_DP_RX_ERROR)return links(dp,desc);
 	if(type==ATH12K_DP_EXCEPTION){
 		if(le32toh(desc[7])&1)return links(dp,desc);
-		if((r=complete_packet(dp,desc)))return r;
-		dp->rx_dropped++;
-		return 0;
+		unsigned flags=le32toh(desc[7]);
+		null_queue=error_recover(dp,2,(flags>>1)&3,(flags>>3)&31);
+		if(!null_queue)goto drop;
 	}
 	if(type==ATH12K_DP_RX_RELEASE){
 		unsigned flags=le32toh(desc[2]),kind=(flags>>6)&7;
-		if(flags&BIT(16))return EBADMSG;
+		if(flags&(BIT(16)|BIT(31)))return EBADMSG;
 		if(kind==1)return links(dp,desc);
 		if(kind)return ENOTSUP;
-		if((r=complete_packet(dp,desc)))return r;
-		dp->rx_dropped++;
-		return 0;
+		unsigned source=flags&7,push=source==2?(flags>>24)&3:(flags>>17)&3;
+		unsigned code=source==2?(flags>>26)&31:(flags>>19)&31;
+		null_queue=error_recover(dp,source,push,code);
+		if(!null_queue||(le32toh(desc[5])&7)!=3)goto drop;
 	}
-	if(le32toh(desc[7])&1)return links(dp,desc);
+	if(type!=ATH12K_DP_RX_RELEASE&&(le32toh(desc[7])&1))return links(dp,desc);
 	if((r=ath12k_packet_lookup(dp->rx,cookie(desc),address(desc),&p)))return r;
 	r=ath12k_rx_decode(dp->config->rx_layout,p->cpu,dp->rx->bytes,&info);
-	if(r==EAGAIN)return r;
+	if(r==EAGAIN&&!null_queue)return r;
+	if(!r&&null_queue&&(!info.first||!info.last))r=ENOTSUP;
 	if(!r){
 		dp->rx_packets++;
+		if(null_queue)dp->rx_null_recovered++;
 		if(dp->receive)dp->receive(dp->receive_context,&info);
 		else dp->rx_dropped++;
 	}else{
 		dp->rx_dropped++;
-		if(dp->rx_errors_logged++<8){
+		if(dp->rx_errors_logged<8){
+			dp->rx_errors_logged++;
 			const uint32_t*end=p->cpu+dp->config->rx_layout->msdu;
 			dev_info(dp->ar->mhi.cntrl_dev,"ath12k RX decode drop: ring %u status %d end30/31 %#x/%#x",
 				type,r,le32toh(end[30]),le32toh(end[31]));
 		}
 	}
 	return complete_packet(dp,desc);
+drop:
+	if((r=complete_packet(dp,desc)))return r;
+	dp->rx_dropped++;
+	return 0;
 }
 
 int ath12k_dp_rx_poll(struct ath12k_dp*dp,uint64_t now){

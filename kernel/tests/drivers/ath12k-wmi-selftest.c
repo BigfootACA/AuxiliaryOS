@@ -254,6 +254,18 @@ static int wmi_selftest(void){
 	check(!ath12k_wmi_peer_authorize(&control,3,address,false)&&!word(control.data,24));
 	check(ath12k_wmi_peer_authorize(&control,256,address,true)==EINVAL&&!control.length);
 	check(ath12k_wmi_peer_authorize(&control,0,(uint8_t[6]){1},true)==EINVAL&&!control.length);
+	check(!ath12k_wmi_peer_routing(&control,3,address)&&control.length==28);
+	check(word(control.data,20)==19&&word(control.data,24)==3);
+	for(unsigned tid=0;tid<17;tid++){
+		check(!ath12k_wmi_peer_reorder(&control,3,address,tid,0x1234567800ULL)&&control.length==44);
+		check(word(control.data,0)==0x6013&&word(control.data,4)==((549U<<16)|36));
+		check(word(control.data,8)==3&&!memcmp(control.data+12,address,6));
+		check(word(control.data,20)==tid&&word(control.data,24)==0x34567800&&word(control.data,28)==0x12);
+		check(word(control.data,32)==tid&&word(control.data,36)==1&&word(control.data,40)==1);
+	}
+	check(ath12k_wmi_peer_reorder(&control,0,address,17,0x1000)==EINVAL&&!control.length);
+	check(ath12k_wmi_peer_reorder(&control,0,address,0,0x1001)==EINVAL&&!control.length);
+	check(ath12k_wmi_peer_reorder(&control,0,address,0,1ULL<<40)==EINVAL&&!control.length);
 	check(!ath12k_wmi_vdev_start(&control,3,&channel,2,false)&&control.length==152);
 	check(word(control.data,0)==0x5003&&word(control.data,4)==((88U<<16)|112));
 	check(word(control.data,16)==100&&word(control.data,20)==1);

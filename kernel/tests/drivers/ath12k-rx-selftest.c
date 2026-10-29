@@ -11,7 +11,9 @@
 #include"../../drivers/net/wireless/ath/ath12k/dp.h"
 
 struct capture{
-	unsigned calls,length,frequency;
+	unsigned calls,length,frequency,cipher,key,tid;
+	bool decrypted;
+	uint64_t pn;
 	uint8_t data[64];
 	struct ath12k_ring*rollback;
 };
@@ -19,6 +21,7 @@ struct capture{
 static void receive(void*context,const struct ath12k_rx_info*info){
 	struct capture*c=context;
 	c->calls++,c->length=info->length,c->frequency=info->frequency;
+	c->cipher=info->cipher,c->key=info->key,c->tid=info->tid,c->decrypted=info->decrypted,c->pn=info->pn;
 	memcpy(c->data,info->data,MIN(info->length,sizeof(c->data)));
 	if(c->rollback)*(uint32_t*)c->rollback->remote.cpu=htole32(c->rollback->position);
 }
@@ -68,15 +71,50 @@ static int rx_selftest(void){
 		ar.hw=ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
 		check(!prepare(&ar,&dp));
 		dma_addr_t queue,previous=0;
-		for(unsigned i=0;i<16;i++){
-			check(!ath12k_dp_reorder(dp,&queue)&&queue!=previous&&!(queue&127));
+		static const unsigned access[]={0,1,1,0,2,2,3,3,3,3,3,3,3,3,3,3,3};
+		check(ath12k_dp_reorder(dp,17,&queue)==EINVAL&&!dp->num_reorder);
+		for(unsigned i=0;i<ARRAY_SIZE(dp->reorder);i++){
+			unsigned tid=i%17,ac=access[tid];
+			check(!ath12k_dp_reorder(dp,tid,&queue)&&queue!=previous&&!(queue&127));
 			uint32_t*words=dp->reorder[i].cpu;
-			check(le32toh(words[0])==0xddbeef84&&le32toh(words[1])==16);
-			check(le32toh(words[2])==(BIT(0)|BIT(1)|(3U<<5)|BIT(8)|BIT(27))&&!words[3]);
+			check(le32toh(words[0])==0xddbeef84&&le32toh(words[1])==tid);
+			check(le32toh(words[2])==(BIT(0)|BIT(1)|(ac<<5)|(tid==16?BIT(8):BIT(11))|BIT(27))&&!words[3]);
+			check(dp->reorder[i].size==(tid==16?128U:512U));
+			if(tid!=16)check(le32toh(words[32])==0xadbeef94&&
+				le32toh(words[64])==0xbdbeef94&&le32toh(words[96])==0xcdbeef94);
 			previous=queue;
 		}
-		check(ath12k_dp_reorder(dp,&queue)==ENOSPC&&dp->num_reorder==16);
+		check(ath12k_dp_reorder(dp,0,&queue)==ENOSPC&&dp->num_reorder==ARRAY_SIZE(dp->reorder));
 		check(ath12k_dp_free(&dp,false)==EBUSY&&dp->reorder[0].cpu);
+		struct ath12k_ring*command=&dp->ring[ATH12K_DP_COMMAND];
+		struct ath12k_ring*status=&dp->ring[ATH12K_DP_STATUS];
+		unsigned number;
+		check(ath12k_dp_replay(dp,1,true,&number)==ENOENT&&!number);
+		for(unsigned i=0;i<17;i++)for(unsigned enable=0;enable<2;enable++){
+			dma_addr_t dma=dp->reorder[i].dma;
+			unsigned pos=command->position;
+			check(!ath12k_dp_replay(dp,dma,enable,&number)&&number==pos/command->layout.words+1);
+			uint32_t*desc=(uint32_t*)command->desc.cpu+pos,*body=desc+dp->config->command_header;
+			check(le32toh(desc[0])==0x92a6&&le32toh(body[0])==(number|0x10000));
+			check(le32toh(body[1])==(uint32_t)dma&&le32toh(body[2])==((dma>>32)|0x62880000));
+			check(le32toh(body[3])==(enable?0x08000000U:0)&&le32toh(body[4])==(enable?0x400U:0));
+			check(!body[5]&&!body[6]&&!body[7]&&!body[8]);
+			check(ath12k_dp_replay_status(dp,number)==EAGAIN);
+			uint32_t*reply=entry(status,0,0,0);
+			reply[0]=htole32((172U<<1)|((chip?12U:8U)<<10));
+			reply[dp->config->status_header]=htole32(number);
+			check(!ath12k_dp_replay_status(dp,number));
+			*(uint32_t*)command->remote.cpu=htole32(command->position);
+		}
+		for(unsigned phase=0;phase<6;phase++){
+			uint32_t*reply=entry(status,0,0,0);
+			reply[0]=htole32((172U<<1)|((chip?12U:8U)<<10));
+			reply[dp->config->status_header]=htole32(number|((phase<3?phase+1:0)<<26));
+			if(phase==3)reply[0]=htole32(172U<<1);
+			if(phase==4)reply[0]=htole32((171U<<1)|(12U<<10));
+			if(phase==5)reply[dp->config->status_header]=htole32(number+1);
+			check(ath12k_dp_replay_status(dp,number)==(phase<3?EIO:EPROTO));
+		}
 		struct ath12k_ring*ring=&dp->ring[ATH12K_DP_REFILL];
 		struct ath12k_packet*first=&dp->rx->packet[0];
 		unsigned first_cookie=first->cookie,posted=ring->count-1;
@@ -186,6 +224,63 @@ static int rx_selftest(void){
 				check(dp->rx_posted==512&&!dp->rx_dropped);
 				check(!ath12k_packet_lookup(dp->rx,old_cookie,dma,&found));
 			}
+		}
+		check(!ath12k_dp_free(&dp,true)&&!dp);
+	}
+	for(unsigned chip=0;chip<2;chip++)for(unsigned phase=0;phase<16;phase++){
+		params=*ath12k_hw_params_find(0x17cb,chip?0x110e:0x1107,2);
+		config=*params.dp,config.rx_buffers=512,params.dp=&config,ar.hw=&params;
+		check(!prepare(&ar,&dp));
+		struct capture capture={0};
+		dp->receive=receive,dp->receive_context=&capture;
+		struct ath12k_packet*p=&dp->rx->packet[0];
+		const struct ath12k_rx_layout*l=dp->config->rx_layout;
+		unsigned old_cookie=p->cookie;
+		bool exception=phase>=13,raw=phase==1;
+		struct ath12k_ring*ring=&dp->ring[exception?ATH12K_DP_EXCEPTION:ATH12K_DP_RX_RELEASE];
+		uint32_t*desc=entry(ring,p->dma,old_cookie,6);
+		desc[2]=htole32(0xa),desc[5]=htole32(3),desc[7]=htole32(0x18300b00);
+		if(exception)desc[7]=0;
+		put32(p->cpu,0,197U<<1),put32(p->cpu,l->mpdu-l->tag_bytes,194U<<1);
+		put32(p->cpu,l->msdu+40,(BIT(12)|BIT(13))<<16);
+		put32(p->cpu,l->msdu+72,raw?60:64),put32(p->cpu,l->msdu+76,raw?0:1U<<8);
+		put32(p->cpu,l->msdu+100,(2412U<<16)|1),put32(p->cpu,l->msdu+124,BIT(31));
+		put32(p->cpu,l->mpdu+l->info2,6U<<2),put32(p->cpu,l->mpdu+l->info4,BIT(9)|BIT(18));
+		put32(p->cpu,l->mpdu+l->info5,raw?0x60:0x20),put32(p->cpu,l->mpdu+l->pn,2);
+		uint8_t*data=p->cpu+l->size;
+		memset(data,0,64),data[0]=raw?8:0x88,data[1]=0x42,data[4]=raw?1:2;
+		if(raw)memcpy(data+32,"\xaa\xaa\3\0\0\0\x88\xb5payload!",16);
+		if(phase==2||phase==11)desc[2]=htole32(0xa|(11U<<26));
+		if(phase==3)desc[2]=htole32(1|(3U<<19));
+		if(phase==4)desc[2]=htole32(0xa|BIT(24));
+		if(phase==5)desc[2]=htole32(3);
+		if(phase==6)desc[5]=htole32(7);
+		if(phase==7)put32(p->cpu,l->msdu+124,0);
+		if(phase==8)put32(p->cpu,l->msdu+72,2048);
+		if(phase==9)put32(p->cpu,l->msdu+120,BIT(28));
+		if(phase==10)put32(p->cpu,l->msdu+40,0);
+		if(phase==11)desc[7]=0;
+		if(phase==12)desc[7]=htole32(0x18300b01);
+		if(phase==14)desc[7]=htole32(11U<<3);
+		if(phase==15)desc[7]=htole32(1U<<1);
+		bool deliver=phase<2||phase==12||phase==13;
+		check(!ath12k_dp_rx_poll(dp,100)&&ring->position==8&&dp->rx_posted==512);
+		check(capture.calls==deliver&&dp->rx_packets==deliver&&dp->rx_null_recovered==deliver);
+		check(dp->rx_dropped==!deliver&&p->cookie!=old_cookie);
+		if(deliver){
+			check(capture.decrypted&&capture.cipher==6&&capture.pn==2&&capture.key==raw);
+			check(capture.frequency==2412&&capture.tid==0&&capture.data[0]==(raw?8:0x88));
+		}
+		if(phase==2||phase==11||phase==14)check(dp->rx_reo_errors[11]==1&&!dp->rx_reo_errors[0]);
+		else if(phase==3)check(dp->rx_rxdma_errors[3]==1&&!dp->rx_reo_errors[0]);
+		else if(phase==4||phase==5||phase==15)check(dp->rx_release_other==1&&!dp->rx_reo_errors[0]);
+		else check(dp->rx_reo_errors[0]==1);
+		if(phase==3){
+			for(unsigned i=0;i<10;i++){
+				desc=entry(ring,p->dma,p->cookie,6),desc[2]=htole32(1|(3U<<19));
+				check(!ath12k_dp_rx_poll(dp,200+i)&&dp->rx_posted==512);
+			}
+			check(dp->rx_rxdma_errors[3]==11&&dp->rx_errors_logged==8&&dp->rx_dropped==11);
 		}
 		check(!ath12k_dp_free(&dp,true)&&!dp);
 	}

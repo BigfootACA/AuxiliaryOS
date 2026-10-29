@@ -81,13 +81,33 @@ int ath12k_wmi_install_key(struct ath12k_wmi_command*c,unsigned vdev,
 	return append(c,ATH12K_WMI_ARRAY_BYTES,key,length);
 }
 
-int ath12k_wmi_peer_authorize(struct ath12k_wmi_command*c,unsigned vdev,
-	const uint8_t address[6],bool authorized){
-	uint32_t words[]={vdev,0,0,3,authorized};
+static int peer_parameter(struct ath12k_wmi_command*c,unsigned vdev,
+	const uint8_t address[6],unsigned parameter,unsigned value){
+	uint32_t words[]={vdev,0,0,parameter,value};
 	if(!c)return EINVAL;
 	c->length=0;
 	if(!address||vdev>255||(address[0]&1))return EINVAL;
 	int r=ath12k_wmi_command(c,ATH12K_WMI_PEER_PARAM,ATH12K_WMI_TAG_PEER_PARAM,words,ARRAY_SIZE(words));
+	if(!r)memcpy(c->data+12,address,6);
+	return r;
+}
+
+int ath12k_wmi_peer_authorize(struct ath12k_wmi_command*c,unsigned vdev,
+	const uint8_t address[6],bool authorized){
+	return peer_parameter(c,vdev,address,3,authorized);
+}
+
+int ath12k_wmi_peer_routing(struct ath12k_wmi_command*c,unsigned vdev,const uint8_t address[6]){
+	return peer_parameter(c,vdev,address,19,3);
+}
+
+int ath12k_wmi_peer_reorder(struct ath12k_wmi_command*c,unsigned vdev,
+	const uint8_t address[6],unsigned tid,uint64_t queue){
+	uint32_t words[]={vdev,0,0,tid,queue,queue>>32,tid,1,1};
+	if(!c)return EINVAL;
+	c->length=0;
+	if(!address||vdev>255||(address[0]&1)||tid>16||!queue||(queue&127)||queue>>40)return EINVAL;
+	int r=ath12k_wmi_command(c,ATH12K_WMI_PEER_REORDER,ATH12K_WMI_TAG_REORDER,words,ARRAY_SIZE(words));
 	if(!r)memcpy(c->data+12,address,6);
 	return r;
 }

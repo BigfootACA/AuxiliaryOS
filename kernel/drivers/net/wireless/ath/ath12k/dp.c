@@ -34,26 +34,6 @@ int ath12k_dp_free(struct ath12k_dp**owner,bool dma_stopped){
 	return 0;
 }
 
-int ath12k_dp_reorder(struct ath12k_dp*dp,dma_addr_t*address){
-	struct ath12k_dma_buf*b;
-	uint32_t*words;
-	int r;
-	if(!dp||!address)return EINVAL;
-	if(!dp->ready)return ENOTCONN;
-	if(dp->num_reorder>=ARRAY_SIZE(dp->reorder))return ENOSPC;
-	b=&dp->reorder[dp->num_reorder];
-	if((r=ath12k_dma_alloc(pci_dma_device(dp->ar->pdev),b,128)))return r;
-	/* Retain every published queue until endpoint DMA has stopped. */
-	dp->num_reorder++;
-	if((b->dma&127)||b->dma>>40)return ERANGE;
-	words=b->cpu;
-	words[0]=htole32(0xddbeef84),words[1]=htole32(16);
-	words[2]=htole32(BIT(0)|BIT(1)|(3U<<5)|BIT(8)|BIT(27));
-	__atomic_thread_fence(__ATOMIC_RELEASE);
-	*address=b->dma;
-	return 0;
-}
-
 int ath12k_dp_alloc(struct ath12k_pci*ar,struct ath12k_dp**owner){
 	struct ath12k_dp*dp;
 	device*dev;
@@ -70,7 +50,8 @@ int ath12k_dp_alloc(struct ath12k_pci*ar,struct ath12k_dp**owner){
 		c->num_tx>ATH12K_DP_MAX_TX||c->num_reo>ATH12K_DP_MAX_REO||
 		c->num_mac>ATH12K_DP_MAX_PHY||c->num_error>ATH12K_DP_MAX_PHY||
 		c->idle_rbm>15||c->rx_rbm>15||!c->command_header||
-		c->command_header>=c->command_words){r=EINVAL;goto fail;}
+		c->command_header+9>c->command_words||c->status_header<c->command_header||
+		c->status_header+2>c->status_words){r=EINVAL;goto fail;}
 	if((r=ath12k_dp_link_entries(c,&dp->link_entries)))goto fail;
 	dev=pci_dma_device(ar->pdev);
 	bank_limit=dma_max_coherent_size(dev)/128;
