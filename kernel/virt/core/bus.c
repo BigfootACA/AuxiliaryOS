@@ -1212,10 +1212,26 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
 	ipcbus_write_map_end(&w);
 	if((r=ipcbus_writer_finish(&w,&data,&len)))goto reply_done;
-	/* Build the whole VM, permissions included, before it is reachable:
-	 * the commit below cannot fail, so the client never holds a capability
-	 * for a VM that is not published, nor a published VM that rolls back. */
+	/*
+	 * Everything that can fail happens before anything is visible: the
+	 * answer is staged into the caller with its descriptor number taken,
+	 * then the permissions are granted. The commit below only links the
+	 * VM, announces it and installs the staged descriptor, so a caller
+	 * never sees a VM that rolls back and a subscriber never sees one
+	 * whose answer could not be delivered.
+	 */
+	{
+		file*files[1]={cap};
+		if(virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_REPLY)r=EIO;
+		else r=ipcbus_kcall_reply_stage(call,data,len,files,1);
+	}
+	/* A kernel caller has no table to take a number into, so its answer
+	 * is a copy after the commit, which also cannot fail. */
+	if(r==ENOTSUP)r=0;
+	if(r)goto reply_done;
 	if((r=vm_publish_permissions(vm)))goto reply_done;
+	if(virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_COMMIT)r=EIO;
+	if(r)goto reply_done;
 	virt_bus_vm_get(vm);
 	vm->publish_ref=true;
 	mutex_lock(&virt_bus_lock);
@@ -1229,10 +1245,10 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 		spinlock_unlock_irqrestore(&vm->lock,flags);
 	}
 	root_event("created",vm->path);
-	if(virt_bus_test_create_failure==VIRT_BUS_TEST_FAIL_REPLY)r=EIO;
-	else{
+	/* The descriptor is already the caller's; filling it cannot fail. */
+	if(ipcbus_kcall_reply_commit(call)){
 		file*files[1]={cap};
-		r=ipcbus_kcall_reply_files(call,data,len,files,1);
+		(void)ipcbus_kcall_reply_files(call,data,len,files,1);
 	}
 reply_done:
 	ipcbus_writer_fini(&w);

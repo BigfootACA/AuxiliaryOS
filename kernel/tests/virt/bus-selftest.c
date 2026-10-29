@@ -47,6 +47,8 @@ static bool get_property(const char*path,const char*name,void*buf,size_t cap,siz
 	return !ipcbus_kproperty_get(path,name,buf,cap,len,&version);
 }
 
+static int count_events_all(ipcbus_kconn*conn,const char*kind);
+
 static bool vm_absent(const char*path){
 	size_t len;
 	return !get_property(path,"State",value_words,VALUE_CAP,&len);
@@ -84,12 +86,14 @@ static void create_failure_test(ipcbus_kconn*conn){
 		{VIRT_BUS_TEST_FAIL_CAPABILITY,-ENOMEM},
 		{VIRT_BUS_TEST_FAIL_PERMISSIONS,-EIO},
 		{VIRT_BUS_TEST_FAIL_REPLY,-EIO},
+		{VIRT_BUS_TEST_FAIL_COMMIT,-EIO},
 	};
 	ipcbus_writer w;
 	const void*data;
 	size_t len,reply_len;
 	unsigned vms=virt_bus_test_vm_count();
 	size_t names=vm_name_count(conn);
+	int created=count_events_all(conn,"created");
 	int status;
 	ipcbus_writer_init(&w,request_words,sizeof(request_words));
 	build_create(&w,1,"failure",1);
@@ -103,8 +107,31 @@ static void create_failure_test(ipcbus_kconn*conn){
 			"an injected failure answers no VM");
 		check(virt_bus_test_vm_count()==vms,"an injected failure leaves no VM");
 		check(vm_name_count(conn)==names,"an injected failure leaves no name");
+		check(count_events_all(conn,"created")==created,
+			"an injected failure announces nothing");
 	}
 	virt_bus_test_fail_create(VIRT_BUS_TEST_FAIL_NONE);
+	/*
+	 * A creator bus lost while the answer is being prepared never sees a
+	 * VM: the reply cannot be installed, so nothing is announced and the
+	 * name goes with it.
+	 */
+	{
+		ipcbus_kconn*doomed=NULL;
+		if(check(!ipcbus_kconn_create(64*1024,&doomed),"create a doomed connection")){
+			virt_bus_test_fail_create(VIRT_BUS_TEST_FAIL_REPLY);
+			check(!call_create(doomed,data,len,reply_words,sizeof(reply_words),
+				&reply_len,&status)&&status==-EIO,
+				"a lost creator bus cannot take a VM answer");
+			virt_bus_test_fail_create(VIRT_BUS_TEST_FAIL_NONE);
+			ipcbus_kconn_destroy(doomed);
+			virt_bus_test_flush();
+			check(virt_bus_test_vm_count()==vms,"a lost creator bus leaves no VM");
+			check(vm_name_count(conn)==names,"a lost creator bus leaves no name");
+			check(count_events_all(conn,"created")==created,
+				"a lost creator bus announces nothing");
+		}
+	}
 	check(!call_create(conn,data,len,reply_words,sizeof(reply_words),&reply_len,&status)&&!status,
 		"Create works again after the injected failures");
 	{
@@ -142,6 +169,25 @@ static int count_events(ipcbus_kconn*conn,const char*kind,const char*path){
 			const char*k=ipcbus_view_string(ipcbus_view_get(v,"kind"),NULL);
 			const char*p=ipcbus_view_string(ipcbus_view_get(v,"path"),NULL);
 			if(k&&p&&!strcmp(k,kind)&&!strcmp(p,path))found++;
+		}
+		release_all(conn,ents,n);
+	}
+	return found;
+}
+
+/* Every event of that kind, whatever path it names. */
+static int count_events_all(ipcbus_kconn*conn,const char*kind){
+	struct ipcbus_recv_ent ents[RECV_BATCH];
+	size_t n=0;
+	int found=0;
+	while(!ipcbus_kconn_recv(conn,NULL,0,ents,RECV_BATCH,0,&n)){
+		for(size_t i=0;i<n;i++){
+			ipcbus_view v;
+			const char*k;
+			if(ents[i].type!=IPCBUS_MSG_EVENT)continue;
+			v=ipcbus_kconn_value(conn,&ents[i]);
+			k=ipcbus_view_string(ipcbus_view_get(v,"kind"),NULL);
+			if(k&&!strcmp(k,kind))found++;
 		}
 		release_all(conn,ents,n);
 	}
@@ -400,11 +446,11 @@ static int read_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t addres
 	ipcbus_writer w;
 	shmem_kmapping*mapping=NULL;
 	file*cap_files[1]={cap};
-	ipcbus_kshm shm={0};
+	ipcbus_khandle handle={0};
 	ipcbus_shm_ref ref;
 	ipcbus_view v;
-	/* A kernel caller has no descriptor numbers; the window itself comes
-	 * out of the call, as ipcbus_kconn_shm gives a received one. */
+	/* A kernel caller has no descriptor numbers; the call hands back what
+	 * a client's table would install. */
 	int32_t reply_fds[1]={-1};
 	ipcbus_fdset reply_set={.fds=reply_fds,.count=1};
 	const void*data;
@@ -419,8 +465,8 @@ static int read_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t addres
 	ipcbus_write_key(&w,"size");ipcbus_write_int(&w,(int64_t)size);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kconn_call_files_shm(conn,path,"MemoryRead",data,len,cap_files,1,
-		reply_words,sizeof(reply_words),&reply_len,status,1000,&shm,1,&count);
+	if(!r)r=ipcbus_kconn_call_handles(conn,path,"MemoryRead",data,len,cap_files,1,
+		reply_words,sizeof(reply_words),&reply_len,status,1000,&handle,1,&count);
 	ipcbus_writer_fini(&w);
 	if(r||*status)return r?:*status;
 	v=ipcbus_view_root(reply_words,reply_len,&reply_set);
@@ -436,24 +482,24 @@ static int read_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t addres
 		goto out;
 	}
 	/* The window the reply installed, not one fetched behind its back. */
-	if(count!=1||shm.size!=size||shm.writable){
+	if(count!=1||!handle.shared||handle.size!=size||handle.writable){
 		log_error("delivered window %zu of %zu bytes writable %d",count,
-			(size_t)(count?shm.size:0),shm.writable);
+			(size_t)(count?handle.size:0),handle.writable);
 		r=EINVAL;
 		goto out;
 	}
-	if((r=shmem_get_seals(shm.file,&seals))||
+	if((r=shmem_get_seals(handle.file,&seals))||
 		(seals&(SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW))!=(SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW)||
-		(shm.file->flags&FILE_WRITE)){r=EACCES;goto out;}
+		(handle.file->flags&FILE_WRITE)){r=EACCES;goto out;}
 	/* The snapshot refuses writes itself, not only in its reply flag. */
-	if(file_write(shm.file,&seals,1,NULL)!=EACCES){r=EACCES;goto out;}
-	if((r=shmem_kmap(shm.file,shm.offset,size,false,&mapping,&target)))goto out;
+	if(file_write(handle.file,&seals,1,NULL)!=EACCES){r=EACCES;goto out;}
+	if((r=shmem_kmap(handle.file,handle.offset,size,false,&mapping,&target)))goto out;
 	memcpy(bytes,target,size);
 	shmem_kunmap(mapping);
 	mapping=NULL;
 out:
 	if(mapping)shmem_kunmap(mapping);
-	if(shm.file)file_unref(shm.file);
+	if(handle.file)file_unref(handle.file);
 	return r;
 }
 

@@ -257,6 +257,60 @@ int ipcbus_kcall_reply_files(ipcbus_kcall*call,const void*buf,size_t len,file*co
 	return kcall_answer(call,buf,len,0,files,nfiles);
 }
 
+/*
+ * Stage a synchronous answer: its descriptors are prepared, its bytes
+ * copied into the caller and its descriptor numbers taken and given out.
+ * What remains for the commit is installing files into those numbers.
+ */
+int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*const*files,size_t nfiles){
+	ipcbus_value_check_info info={.nfds=(uint32_t)nfiles};
+	uint8_t*copy;
+	size_t fit;
+	int r;
+	if(!call||call->replied||call->staged||(len&&!buf)||(nfiles&&!files)||
+		nfiles>IPCBUS_MAX_FDS)return EINVAL;
+	if(!call->mm||call->kreply||call->to_pool||call->noreply)return ENOTSUP;
+	if(len>call->cap)return EMSGSIZE;
+	if((r=ipcbus_value_check(buf,len,&info)))return r;
+	if(!(copy=malloc(len?len:1)))return ENOMEM;
+	memcpy(copy,buf,len);
+	if((r=ipcbus_prepare(copy,len,files,(uint16_t)nfiles,call->reply_files))){
+		free(copy);
+		return r;
+	}
+	if((r=mm_copy_to_user(call->mm,call->ureply,copy,len))){
+		ipcbus_files_put(call->reply_files,nfiles);
+		free(copy);
+		return r;
+	}
+	fit=MIN(nfiles,(size_t)call->fds_cap);
+	fit=ipcbus_files_reserve(fit,call->slots);
+	call->nslots=fit;
+	if((r=mm_copy_to_user(call->mm,call->ufds,call->slots,fit*sizeof(call->slots[0])))){
+		ipcbus_files_unreserve(call->slots,fit);
+		ipcbus_files_put(call->reply_files,nfiles);
+		free(copy);
+		return r;
+	}
+	call->staged=copy;
+	call->staged_len=len;
+	call->staged_nfiles=(uint16_t)nfiles;
+	return 0;
+}
+
+int ipcbus_kcall_reply_commit(ipcbus_kcall*call){
+	if(!call||!call->staged||call->replied)return EINVAL;
+	ipcbus_files_place(call->reply_files,call->staged_nfiles,call->slots,call->nslots,0);
+	call->reply_len=call->staged_len;
+	call->reply_flags=0;
+	call->reply_error=0;
+	call->replied=true;
+	call->committed=true;
+	free(call->staged);
+	call->staged=NULL;
+	return 0;
+}
+
 int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message){
 	ipcbus_writer w;
 	const void*data;
@@ -636,8 +690,9 @@ int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const vo
 	return ipcbus_kconn_call_files(conn,path,name,data,len,NULL,0,reply,cap,reply_len,status,timeout_ms);
 }
 
-/* The answer's SHM windows, as ipcbus_kconn_shm gives a received one. */
-static int kcall_reply_shm(const ipcbus_kcall*kc,ipcbus_kshm*out,size_t cap,size_t*count){
+/* The answer's descriptors, as a client's table takes them. */
+static int kcall_reply_handles(const ipcbus_kcall*kc,ipcbus_khandle*out,size_t cap,
+	size_t*count){
 	ipcbus_value_check_info info={.nfds=kc->reply_nfiles};
 	size_t got=0;
 	int r;
@@ -649,8 +704,11 @@ static int kcall_reply_shm(const ipcbus_kcall*kc,ipcbus_kshm*out,size_t cap,size
 		file*backing;
 		uint32_t tag;
 		bool writable;
-		if(!(info.shm&(UINT32_C(1)<<i)))continue;
 		if(got>=cap){r=EMSGSIZE;goto out;}
+		if(!(info.shm&(UINT32_C(1)<<i))){
+			out[got++]=(ipcbus_khandle){.file=file_ref(kc->reply_files[i])};
+			continue;
+		}
 		at=kc->kreply+info.shm_at[i];
 		memcpy(&tag,at,sizeof(tag));
 		memcpy(&offset,at+8,sizeof(offset));
@@ -658,8 +716,8 @@ static int kcall_reply_shm(const ipcbus_kcall*kc,ipcbus_kshm*out,size_t cap,size
 		writable=(tag>>8)&IPCBUS_VALUE_WRITE;
 		if((r=ipcbus_shm_resolve(kc->reply_files[i],offset,size,writable,&backing,&start)))
 			goto out;
-		out[got++]=(ipcbus_kshm){.file=file_ref(backing),.offset=start,.size=size,
-			.writable=writable};
+		out[got++]=(ipcbus_khandle){.file=file_ref(backing),.offset=start,.size=size,
+			.writable=writable,.shared=true};
 	}
 	*count=got;
 	return 0;
@@ -668,15 +726,15 @@ out:
 	return r;
 }
 
-static int kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms,ipcbus_kshm*shm,size_t shm_cap,size_t*shm_count){
+static int kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms,ipcbus_khandle*handles,size_t handle_cap,size_t*handle_count){
 	ipcbus_value_check_info info={.nfds=(uint32_t)nfiles};
 	ipcbus_msg msg={.data={.kptr=data,.len=len},.files=files,.nfiles=(uint16_t)nfiles};
 	ipcbus_pending*p;
 	ipcbus_method*m;
 	int r;
 	if((len&&!data)||(cap&&!reply)||!reply_len||!status||(nfiles&&!files)||nfiles>IPCBUS_MAX_FDS)return EINVAL;
-	if(shm&&(!shm_cap||!shm_count))return EINVAL;
-	if(shm_count)*shm_count=0;
+	if(handles&&(!handle_cap||!handle_count))return EINVAL;
+	if(handle_count)*handle_count=0;
 	// the answer is checked where it lands
 	if((uintptr_t)reply&7)return EINVAL;
 	if(len>IPCBUS_PAYLOAD_MAX||cap>UINT32_MAX)return EMSGSIZE;
@@ -702,7 +760,8 @@ static int kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const vo
 		ipcbus_method_put(m);
 		*reply_len=kc.reply_len;
 		*status=result;
-		if(!r&&shm&&kc.reply_nfiles)r=kcall_reply_shm(&kc,shm,shm_cap,shm_count);
+		if(!r&&handles&&kc.reply_nfiles)
+			r=kcall_reply_handles(&kc,handles,handle_cap,handle_count);
 		if(kc.reply_nfiles){
 			ipcbus_files_put(kc.reply_files,kc.reply_nfiles);
 			kc.reply_nfiles=0;
@@ -730,7 +789,7 @@ int ipcbus_kconn_call_files(ipcbus_kconn*conn,const char*path,const char*name,co
 		timeout_ms,NULL,0,NULL);
 }
 
-int ipcbus_kconn_call_files_shm(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms,ipcbus_kshm*out,size_t out_cap,size_t*out_count){
+int ipcbus_kconn_call_handles(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms,ipcbus_khandle*out,size_t out_cap,size_t*out_count){
 	return kconn_call(conn,path,name,data,len,files,nfiles,reply,cap,reply_len,status,
 		timeout_ms,out,out_cap,out_count);
 }

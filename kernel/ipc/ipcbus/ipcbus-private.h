@@ -663,6 +663,7 @@ struct ipcbus_kcall{
 	void*kreply;
 	mm_struct*mm;
 	uintn_t ureply;
+	uintn_t ufds;
 	size_t cap;
 	// a user caller's bus, where an answer longer than cap goes
 	ipcbus_conn*caller;
@@ -681,6 +682,15 @@ struct ipcbus_kcall{
 	// what a synchronous answer passes back, prepared, for the call to place in the caller
 	file*reply_files[IPCBUS_MAX_FDS];
 	uint16_t reply_nfiles;
+	/* A staged synchronous answer: its bytes are in the caller and its
+	 * descriptor numbers are taken, so filling them cannot fail. */
+	uint8_t*staged;
+	size_t staged_len;
+	uint16_t staged_nfiles;
+	int32_t slots[IPCBUS_MAX_FDS];
+	size_t nslots;
+	bool committed;
+	uint32_t fds_cap;
 	// a one way call: an answer goes nowhere
 	bool noreply;
 	// a kernel property's review: the value being written, the request's own bytes

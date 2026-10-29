@@ -31,6 +31,7 @@ typedef enum virt_bus_test_failure{
 	VIRT_BUS_TEST_FAIL_CAPABILITY,
 	VIRT_BUS_TEST_FAIL_PERMISSIONS,
 	VIRT_BUS_TEST_FAIL_REPLY,
+	VIRT_BUS_TEST_FAIL_COMMIT,
 }virt_bus_test_failure;
 
 /*

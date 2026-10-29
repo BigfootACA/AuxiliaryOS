@@ -143,6 +143,15 @@ extern ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call);
 extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);
 // with descriptors, as for ipcbus_kchannel_send_files; a kernel caller gets none
 extern int ipcbus_kcall_reply_files(ipcbus_kcall*call,const void*data,size_t len,struct file*const*files,size_t nfiles);
+/*
+ * A synchronous answer in two steps, for a caller that must not be told of
+ * an object before it exists: stage copies the bytes into the caller and
+ * takes its descriptor numbers, so the commit that installs the files and
+ * publishes the answer cannot fail. A stage that fails leaves nothing, and
+ * an answer that is never committed is discarded when the method returns.
+ */
+extern int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*data,size_t len,struct file*const*files,size_t nfiles);
+extern int ipcbus_kcall_reply_commit(ipcbus_kcall*call);
 // an error answer, see IPCBUS_REPLY_ERROR; message may be NULL
 extern int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message);
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
@@ -243,12 +252,23 @@ extern int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,c
  */
 extern int ipcbus_kconn_call_files(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,struct file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms);
 /*
- * As ipcbus_kconn_call_files, and up to out_cap of the answer's SHM
- * windows come out as ipcbus_kconn_shm gives a received one, so kernel
- * code can check what a client would receive. *out_count says how many;
- * the caller drops each file with file_unref. More windows than fit is
- * EMSGSIZE with none returned.
+ * One descriptor of an answer, as a client's table would hold it: an FD
+ * value's file, or for an SHM value the window onto what it shares, where
+ * offset and size say which part and writable whether it may be written.
  */
-extern int ipcbus_kconn_call_files_shm(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,struct file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms,ipcbus_kshm*out,size_t out_cap,size_t*out_count);
+typedef struct ipcbus_khandle{
+	struct file*file;
+	uint64_t offset;
+	uint64_t size;
+	bool writable;
+	bool shared;
+}ipcbus_khandle;
+/*
+ * As ipcbus_kconn_call_files, and the answer's descriptors come out in
+ * the order it named them, so kernel code can check what a client would
+ * receive. *out_count says how many; the caller drops each file with
+ * file_unref. More descriptors than fit is EMSGSIZE with none returned.
+ */
+extern int ipcbus_kconn_call_handles(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,struct file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms,ipcbus_khandle*out,size_t out_cap,size_t*out_count);
 
 #endif

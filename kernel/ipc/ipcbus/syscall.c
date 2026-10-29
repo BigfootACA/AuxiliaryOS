@@ -554,6 +554,20 @@ static int reply_files(mm_struct*mm,struct ipcbus_call_args*a,file**files,uint16
 	return r;
 }
 
+/* A staged answer whose commit never came: nothing of it was installed. */
+static void reply_discard(ipcbus_kcall*kc){
+	if(kc->staged){
+		free(kc->staged);
+		kc->staged=NULL;
+	}
+	if(kc->nslots){
+		ipcbus_files_unreserve(kc->slots,kc->nslots);
+		kc->nslots=0;
+	}
+	ipcbus_files_put(kc->reply_files,kc->staged_nfiles);
+	kc->staged_nfiles=0;
+}
+
 // a kernel method answers right here, in the caller's context
 static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,struct ipcbus_call_args*a){
 	uint64_t stack[KERNEL_REQUEST_STACK/8];
@@ -561,7 +575,9 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		.req_len=a->len,
 		.mm=mm,
 		.ureply=(uintn_t)a->reply,
+		.ufds=(uintn_t)a->reply_fds,
 		.cap=MIN(a->reply_cap,IPCBUS_INLINE_REPLY),
+		.fds_cap=a->reply_fds_cap,
 		.caller=conn,
 		.cred=cred,
 		.secret=(m->flags&IPCBUS_REG_SECRET)!=0,
@@ -581,9 +597,12 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		((struct ipcbus_msg_hdr*)(conn->pool.base+kc.spill->off))->status=status;
 		a->reply_off=kc.spill->off;
 		a->reply_handle=ipcbus_conn_give(conn,kc.spill);
+	}else if(kc.committed){
+		a->reply_nfds=(uint32_t)kc.nslots;
 	}else if(!r&&kc.reply_error)r=kc.reply_error;
 	else if(!r&&kc.reply_len>kc.cap)r=EMSGSIZE;
-	if(!r)r=reply_files(mm,a,kc.reply_files,&kc.reply_nfiles);
+	if(kc.staged)reply_discard(&kc);
+	if(!r&&!kc.committed)r=reply_files(mm,a,kc.reply_files,&kc.reply_nfiles);
 	else ipcbus_files_put(kc.reply_files,kc.reply_nfiles);
 	return r;
 }
