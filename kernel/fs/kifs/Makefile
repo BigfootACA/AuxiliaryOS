@@ -1,18 +1,16 @@
-kifs-programs := esysmgr busmgr confd sshd logd pkgd efi ktools nettools iperf3 open \
+kifs-programs := esysmgr busmgr confd logd pkgd bootd ktools nettools iperf3 desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
-	desktop-shell window-manager screenshot desktop-session notificationd \
-	notify-send portald imaged assistive terminal settings confmgr bootmenu bootmgrd btmgrd \
-	system-monitor regedit bcdedit registry-editor boot-config sh toolbox \
-	ldso scriptd xml-demo app-registry
+	terminal settings confmgr bootmenu \
+	system-monitor regedit registry-editor boot-config toolbox ktests \
+	ldso scriptd xml-demo
 ifeq ($(ARCH),arm64)
 	kifs-programs += virt-vmm
 endif
 kifs-libraries := libc libconf libcompress libimage liblvgl libgui libmxml libtsm libyaml libcjson \
 	libhivex libbcdedit libscript libguiscript
-kifs-units := confd sshd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp app-registry
+kifs-units := confd sshd logd syslog getty bootmgrd portald bluetoothd desktop-session network-dhcp app-registry
 ifeq ($(CONFIG_FUSE_FS),y)
-	kifs-programs += fuse-hello fuse-passthrough
-kifs-libraries += libfuse3
+	kifs-libraries += libfuse3
 endif
 ifeq ($(CONFIG_MODULES),y)
 kifs-units += modules

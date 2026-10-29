@@ -23,7 +23,7 @@ include $(TOPDIR)/user/settings/Makefile
 include $(TOPDIR)/user/confmgr/Makefile
 include $(TOPDIR)/user/bootmenu/Makefile
 include $(TOPDIR)/user/bootmgrd/Makefile
-include $(TOPDIR)/user/btmgrd/Makefile
+include $(TOPDIR)/user/bluetoothd/Makefile
 include $(TOPDIR)/user/system-monitor/Makefile
 include $(TOPDIR)/user/file-manager/Makefile
 include $(TOPDIR)/user/text-editor/Makefile
@@ -59,12 +59,14 @@ include $(TOPDIR)/user/iperf3/Makefile
 include $(TOPDIR)/user/tcp-mass-stress/Makefile
 include $(TOPDIR)/user/ipcbus-bench/Makefile
 include $(TOPDIR)/user/ipcbus-stress/Makefile
-include $(TOPDIR)/user/toolbox/Makefile
 include $(TOPDIR)/user/sh/Makefile
-include $(TOPDIR)/user/regedit/Makefile
+include $(TOPDIR)/user/toolbox/Makefile
 include $(TOPDIR)/user/bcdedit/Makefile
+include $(TOPDIR)/user/regedit/Makefile
 include $(TOPDIR)/user/registry-editor/Makefile
 include $(TOPDIR)/user/boot-config/Makefile
+include $(TOPDIR)/user/desktopd/Makefile
+include $(TOPDIR)/user/bootd/Makefile
 target-user += $(O)/user/start.c.o
 
 # Each program translates its text in its own gettext domain, named after its
