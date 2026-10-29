@@ -18,6 +18,8 @@
 #define CI_UDC_TD_PAGES 5U
 #define CI_UDC_POLL_COUNT 10000U
 #define CI_UDC_DMA_LIMIT UINT32_MAX
+#define CI_UDC_EP0_MAXPACKET 64U
+#define CI_UDC_SETUP_RESPONSE 256U
 
 #define CI_TD_TERMINATE BIT(0)
 #define CI_TD_ADDR_MASK (0xfffffffeUL<<5)
@@ -70,9 +72,13 @@ typedef struct ci_request{
 	dma_addr_t bounce_dma;
 	size_t bounce_length;
 	bool direction_in;
+	bool control_data;
+	bool control_status;
+	bool set_address;
 	bool mapped_owned;
 	bool mapped;
 	bool hardware_owned;
+	uint8_t address;
 }ci_request;
 
 struct ci_gadget_ep{
@@ -86,8 +92,16 @@ struct ci_gadget_ep{
 	unsigned number;
 	uint8_t type;
 	bool direction_in;
+	bool control;
 	bool configured;
 };
+
+typedef enum ci_ep0_phase{
+	CI_EP0_IDLE,
+	CI_EP0_DATA,
+	CI_EP0_STATUS,
+	CI_EP0_DELAYED,
+}ci_ep0_phase;
 
 typedef struct ci_gadget{
 	ci_hdrc*ci;
@@ -99,20 +113,45 @@ typedef struct ci_gadget{
 	dma_addr_t tds_dma;
 	uint64_t td_bitmap;
 	ci_gadget_ep eps[CI_UDC_MAX_ENDPOINTS];
+	ci_gadget_ep*ep0;
+	usb_gadget gadget;
+	usb_request*ep0_data;
+	usb_request*ep0_status;
+	uint8_t ep0_response[CI_UDC_SETUP_RESPONSE];
+	char gadget_name[32];
 	unsigned ep_count;
+	unsigned setup_count;
+	size_t ep0_host_length;
+	size_t ep0_response_length;
+	ci_ep0_phase ep0_phase;
+	uint8_t ep0_address;
+	bool ep0_setaddr;
+	bool registered;
+	bool irq_registered;
 	bool initialized;
 	bool active;
 }ci_gadget;
 
 extern ci_request*ci_request_from_usb(usb_request*request);
 extern ci_gadget_ep*ci_gadget_ep_from_usb(usb_ep*ep);
+extern uint32_t ci_udc_read_reg(ci_gadget*g,size_t offset);
+extern int ci_udc_write_reg(ci_gadget*g,size_t offset,uint32_t value);
+extern unsigned ci_udc_qh_index(ci_gadget*g,unsigned number,bool direction_in);
+extern unsigned ci_udc_prime_bit(unsigned number,bool direction_in);
+extern unsigned ci_udc_complete_bit(ci_gadget*g,unsigned physical);
+extern ci_gadget_ep*ci_udc_ep_for_index(ci_gadget*g,unsigned index);
 
 extern int ci_udc_init(ci_gadget*g,ci_hdrc*ci,device*dma_dev,unsigned ep_count);
 extern int ci_udc_destroy(ci_gadget*g);
 extern int ci_udc_activate(ci_gadget*g,bool active);
+extern void ci_udc_ep_set_dir(ci_gadget_ep*ep,bool direction_in);
 extern ci_gadget_ep*ci_udc_ep_init(
 	ci_gadget*g,unsigned number,bool direction_in,uint8_t type,uint16_t maxpacket
 );
+extern ci_gadget_ep*ci_udc_ep_init_control(ci_gadget*g,uint16_t maxpacket);
+extern int ci_udc_ep_hw_enable(ci_gadget_ep*ep);
+extern int ci_udc_ep_hw_disable(ci_gadget_ep*ep);
+extern bool ci_udc_ep_idle(ci_gadget_ep*ep,int*pending);
 extern int ci_udc_flush(ci_gadget_ep*ep);
 extern int ci_udc_prime(ci_gadget_ep*ep);
 extern int ci_udc_start(ci_gadget_ep*ep);
@@ -127,6 +166,16 @@ extern int ci_udc_complete_next(ci_gadget_ep*ep,int status);
 extern int ci_udc_nuke(ci_gadget_ep*ep,int status);
 extern bool ci_request_done(ci_request*request,int*status,size_t*actual);
 
+extern int ci_core_hw_ep_count(ci_hdrc*ci,unsigned*count);
+extern int ci_core_controller_reset(ci_hdrc*ci);
+extern int ci_core_device_mode(ci_hdrc*ci);
+extern int ci_core_device_reset(ci_hdrc*ci);
+
+extern int ci_udc_control_setup(ci_gadget*g);
+extern void ci_udc_control_request_done(ci_gadget*g,ci_request*request,int status);
+extern void ci_udc_control_reset(ci_gadget*g,bool complete_delayed);
+
 extern const usb_ep_ops ci_udc_ep_ops;
+extern const usb_gadget_ops ci_gadget_ops;
 
 #endif

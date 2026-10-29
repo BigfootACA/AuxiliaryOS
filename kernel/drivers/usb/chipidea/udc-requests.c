@@ -48,6 +48,8 @@ static void ci_request_finish(ci_gadget*g,list_queue*completed){
 		ci_udc_free_tds(request);
 		request->hardware_owned=false;
 		spinlock_unlock_irqrestore(&g->lock,flags);
+		if(request->control_data||request->control_status)
+			ci_udc_control_request_done(g,request,status);
 		usb_gadget_giveback_request(ep,&request->request,status,actual);
 	}
 }
@@ -121,7 +123,7 @@ static int ci_ep_enable_op(
 	gadget_ep->qh->td.token=0;
 	memzero(&gadget_ep->qh->setup,sizeof(gadget_ep->qh->setup));
 	gadget_ep->configured=true;
-	return 0;
+	return ci_udc_ep_hw_enable(gadget_ep);
 }
 
 static int ci_ep_disable_op(usb_ep*ep){
@@ -129,6 +131,7 @@ static int ci_ep_disable_op(usb_ep*ep){
 	int r;
 	if(unlikely(!gadget_ep))RET(EINVAL);
 	if((r=ci_udc_nuke(gadget_ep,ESHUTDOWN)))return r;
+	(void)ci_udc_ep_hw_disable(gadget_ep);
 	gadget_ep->configured=false;
 	gadget_ep->qh->td.next=CI_TD_TERMINATE;
 	return 0;
@@ -147,6 +150,10 @@ static int ci_ep_queue_op(usb_ep*ep,usb_request*usb_request){
 	if(capacity>CI_UDC_TD_POOL_COUNT)RET(EMSGSIZE);
 	request->ep=gadget_ep;
 	request->direction_in=gadget_ep->direction_in;
+	if(gadget_ep->control&&g->ep0_phase==CI_EP0_DELAYED)
+		g->ep0_phase=usb_request->length?CI_EP0_DATA:CI_EP0_STATUS;
+	request->control_data=gadget_ep->control&&g->ep0_phase==CI_EP0_DATA;
+	request->control_status=gadget_ep->control&&g->ep0_phase==CI_EP0_STATUS;
 	request->request.actual=0;
 	request->hardware_owned=false;
 	request->tds=calloc(capacity,sizeof(*request->tds));

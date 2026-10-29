@@ -19,18 +19,41 @@
 static_assert(sizeof(ci_hw_td)==28,"ChipIdea dTD size mismatch");
 static_assert(sizeof(ci_hw_qh)==64,"ChipIdea dQH size mismatch");
 
-static uint32_t ci_udc_rd(ci_gadget*g,size_t offset){
+uint32_t ci_udc_read_reg(ci_gadget*g,size_t offset){
 	return g->ci->read32(g->ci->io_context,g->ci->op+offset);
 }
 
-static int ci_udc_wr(ci_gadget*g,size_t offset,uint32_t value){
+int ci_udc_write_reg(ci_gadget*g,size_t offset,uint32_t value){
+	if(unlikely(!g||!g->ci||!g->ci->op||!g->ci->write32))RET(EINVAL);
 	if(offset+sizeof(value)>g->ci->op_length)RET(ERANGE);
 	g->ci->write32(g->ci->io_context,g->ci->op+offset,value);
 	return 0;
 }
 
-static unsigned ci_udc_index(const ci_gadget_ep*ep){
-	return ep->number+(ep->direction_in?16U:0U);
+unsigned ci_udc_qh_index(ci_gadget*g,unsigned number,bool direction_in){
+	unsigned half=g?g->ep_count/2U:0U;
+	if(!half||number>=half)return CI_UDC_MAX_ENDPOINTS;
+	return number+(direction_in?half:0U);
+}
+
+unsigned ci_udc_prime_bit(unsigned number,bool direction_in){
+	return number+(direction_in?16U:0U);
+}
+
+unsigned ci_udc_complete_bit(ci_gadget*g,unsigned physical){
+	unsigned half=g?g->ep_count/2U:0U;
+	if(half&&physical>=half)physical+=16U-half;
+	return physical;
+}
+
+static unsigned ci_udc_bit(const ci_gadget_ep*ep){
+	return ci_udc_prime_bit(ep->number,ep->direction_in);
+}
+
+ci_gadget_ep*ci_udc_ep_for_index(ci_gadget*g,unsigned index){
+	if(unlikely(!g||index>=g->ep_count))return NULL;
+	if(g->ep0&&(index==0U||index==g->ep_count/2U))return g->ep0;
+	return g->eps[index].controller?&g->eps[index]:NULL;
 }
 
 ci_request*ci_request_from_usb(usb_request*request){
@@ -230,7 +253,7 @@ int ci_udc_prepare_tds(ci_request*request,size_t max_tds){
 
 static int ci_udc_wait(ci_gadget*g,size_t offset,uint32_t mask){
 	for(unsigned i=0;i<CI_UDC_POLL_COUNT;i++){
-		if(!(ci_udc_rd(g,offset)&mask))return 0;
+		if(!(ci_udc_read_reg(g,offset)&mask))return 0;
 		cpu_relax();
 	}
 	RET(ETIMEDOUT);
@@ -241,11 +264,12 @@ int ci_udc_prime(ci_gadget_ep*ep){
 	uint32_t bit;
 	int r;
 	if(unlikely(!g||!g->active))RET(ESHUTDOWN);
-	bit=BIT(ci_udc_index(ep));
+	bit=BIT(ci_udc_bit(ep));
 	mem_barrier();
-	if((r=ci_udc_wr(g,CI_OP_ENDPTPRIME,bit)))return r;
+	if((r=ci_udc_write_reg(g,CI_OP_ENDPTPRIME,bit)))return r;
 	if((r=ci_udc_wait(g,CI_OP_ENDPTPRIME,bit)))return r;
-	if(ep->number==0U&&!ep->direction_in&&(ci_udc_rd(g,CI_OP_ENDPTSETUPSTAT)&BIT(0)))
+	if(ep->number==0U&&!ep->direction_in&&
+	   (ci_udc_read_reg(g,CI_OP_ENDPTSETUPSTAT)&BIT(0)))
 		RET(EAGAIN);
 	return 0;
 }
@@ -276,11 +300,11 @@ int ci_udc_flush(ci_gadget_ep*ep){
 	uint32_t bit;
 	int r;
 	if(unlikely(!g||!ep->qh))RET(EINVAL);
-	bit=BIT(ci_udc_index(ep));
+	bit=BIT(ci_udc_bit(ep));
 	for(unsigned attempt=0;attempt<100U;attempt++){
-		if((r=ci_udc_wr(g,CI_OP_ENDPTFLUSH,bit)))return r;
+		if((r=ci_udc_write_reg(g,CI_OP_ENDPTFLUSH,bit)))return r;
 		if((r=ci_udc_wait(g,CI_OP_ENDPTFLUSH,bit)))return r;
-		if(!(ci_udc_rd(g,CI_OP_ENDPTSTAT)&bit))return 0;
+		if(!(ci_udc_read_reg(g,CI_OP_ENDPTSTAT)&bit))return 0;
 		cpu_relax();
 	}
 	RET(ETIMEDOUT);
@@ -294,8 +318,8 @@ int ci_udc_set_halt(ci_gadget_ep*ep,bool value){
 	mask=ep->direction_in?CI_ENDPTCTRL_TXS:CI_ENDPTCTRL_RXS;
 	data=value?mask:0;
 	if(offset+sizeof(uint32_t)>g->ci->op_length)RET(ERANGE);
-	data|=ci_udc_rd(g,offset)&~mask;
-	return ci_udc_wr(g,offset,data);
+	data|=ci_udc_read_reg(g,offset)&~mask;
+	return ci_udc_write_reg(g,offset,data);
 }
 
 int ci_udc_activate(ci_gadget*g,bool active){
@@ -306,7 +330,7 @@ int ci_udc_activate(ci_gadget*g,bool active){
 		if(g->qh_dma>UINT32_MAX)RET(EOVERFLOW);
 		address=(uint32_t)g->qh_dma;
 	}else address=0;
-	if((r=ci_udc_wr(g,CI_OP_ENDPTLISTADDR,address)))return r;
+	if((r=ci_udc_write_reg(g,CI_OP_ENDPTLISTADDR,address)))return r;
 	g->active=active;
 	return 0;
 }
@@ -318,7 +342,7 @@ ci_gadget_ep*ci_udc_ep_init(
 	ci_gadget_ep*ep;
 	uint32_t cap=CI_QH_ZLT;
 	if(unlikely(!g||!g->initialized||number>15U||maxpacket>1024U))return PSETERR(EINVAL);
-	index=number+(direction_in?16U:0U);
+	index=ci_udc_qh_index(g,number,direction_in);
 	if(index>=g->ep_count)return PSETERR(ERANGE);
 	ep=&g->eps[index];
 	memzero(ep,sizeof(*ep));
@@ -342,14 +366,85 @@ ci_gadget_ep*ci_udc_ep_init(
 	if(type==USB_ENDPOINT_XFER_CONTROL){
 		ep->ep.caps.type_control=true;
 	}else{
-		ep->ep.caps.type_iso=type==USB_ENDPOINT_XFER_ISOC;
-		ep->ep.caps.type_bulk=type==USB_ENDPOINT_XFER_BULK;
-		ep->ep.caps.type_int=type==USB_ENDPOINT_XFER_INT;
+		ep->ep.caps.type_iso=true;
+		ep->ep.caps.type_bulk=true;
+		ep->ep.caps.type_int=true;
 	}
 	if(direction_in)ep->ep.caps.dir_in=true;
 	else ep->ep.caps.dir_out=true;
 	snprintf(ep->name,sizeof(ep->name),"ep%u%s",number,direction_in?"in":"out");
 	return ep;
+}
+
+void ci_udc_ep_set_dir(ci_gadget_ep*ep,bool direction_in){
+	ci_gadget*g;
+	unsigned index;
+	if(!ep||!ep->control||!(g=ep->controller))return;
+	index=ci_udc_qh_index(g,ep->number,direction_in);
+	if(index>=g->ep_count)return;
+	ep->direction_in=direction_in;
+	ep->qh=&g->qh[index];
+	ep->qh_dma=g->qh_dma+(dma_addr_t)index*sizeof(*ep->qh);
+}
+
+ci_gadget_ep*ci_udc_ep_init_control(ci_gadget*g,uint16_t maxpacket){
+	ci_gadget_ep*ep;
+	ci_hw_qh*qh;
+	uint32_t cap=CI_QH_ZLT|CI_QH_IOS|CI_QH_MAX_PKT(maxpacket);
+	if(!g||!g->initialized||g->ep_count<2U)return PSETERR(EINVAL);
+	ep=ci_udc_ep_init(g,0,false,USB_ENDPOINT_XFER_CONTROL,maxpacket);
+	if(!ep)return NULL;
+	ep->control=true;
+	ep->ep.address=0;
+	ep->ep.caps.dir_in=true;
+	ep->ep.caps.dir_out=true;
+	qh=&g->qh[g->ep_count/2U];
+	qh->cap=cap;
+	qh->td.next=CI_TD_TERMINATE;
+	qh->td.token=0;
+	memzero(&qh->setup,sizeof(qh->setup));
+	g->ep0=ep;
+	return ep;
+}
+
+int ci_udc_ep_hw_enable(ci_gadget_ep*ep){
+	ci_gadget*g=ep?ep->controller:NULL;
+	uint32_t offset,mask,data;
+	if(unlikely(!g||!ep||!g->ci))RET(EINVAL);
+	offset=CI_OP_ENDPTCTRL+ep->number*sizeof(uint32_t);
+	if(offset+sizeof(uint32_t)>g->ci->op_length)RET(ERANGE);
+	if(ep->direction_in){
+		mask=CI_ENDPTCTRL_TXT|CI_ENDPTCTRL_TXS|CI_ENDPTCTRL_TXR|CI_ENDPTCTRL_TXE;
+		data=CI_ENDPTCTRL_TXT&((uint32_t)ep->type<<18);
+		data|=CI_ENDPTCTRL_TXS|CI_ENDPTCTRL_TXR|CI_ENDPTCTRL_TXE;
+	}else{
+		mask=CI_ENDPTCTRL_RXT|CI_ENDPTCTRL_RXS|CI_ENDPTCTRL_RXR|CI_ENDPTCTRL_RXE;
+		data=CI_ENDPTCTRL_RXT&((uint32_t)ep->type<<2);
+		data|=CI_ENDPTCTRL_RXS|CI_ENDPTCTRL_RXR|CI_ENDPTCTRL_RXE;
+	}
+	data|=ci_udc_read_reg(g,offset)&~mask;
+	return ci_udc_write_reg(g,offset,data);
+}
+
+int ci_udc_ep_hw_disable(ci_gadget_ep*ep){
+	ci_gadget*g=ep?ep->controller:NULL;
+	uint32_t offset,mask,data;
+	if(unlikely(!g||!ep||!g->ci))RET(EINVAL);
+	offset=CI_OP_ENDPTCTRL+ep->number*sizeof(uint32_t);
+	if(offset+sizeof(uint32_t)>g->ci->op_length)RET(ERANGE);
+	mask=ep->direction_in?CI_ENDPTCTRL_TXE:CI_ENDPTCTRL_RXE;
+	data=ci_udc_read_reg(g,offset)&~mask;
+	return ci_udc_write_reg(g,offset,data);
+}
+
+bool ci_udc_ep_idle(ci_gadget_ep*ep,int*pending){
+	unsigned count=0;
+	bool idle;
+	if(!ep)return true;
+	for(list*at=ep->requests.head;at;at=at->next)count++;
+	idle=!ep->active&&!count;
+	if(pending)*pending=(int)count;
+	return idle;
 }
 
 int ci_udc_init(ci_gadget*g,ci_hdrc*ci,device*dma_dev,unsigned ep_count){

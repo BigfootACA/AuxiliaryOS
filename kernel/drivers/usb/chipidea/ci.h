@@ -12,19 +12,47 @@
 
 #define CI_CAP_OFFSET 0x100U
 #define CI_CAP_HCCPARAMS 0x08U
+#define CI_CAP_DCCPARAMS 0x24U
+#define CI_OP_USBCMD 0x00U
+#define CI_OP_USBSTS 0x04U
+#define CI_OP_USBINTR 0x08U
+#define CI_OP_FRINDEX 0x0cU
+#define CI_OP_DEVICEADDR 0x14U
+#define CI_OP_ENDPTLISTADDR 0x18U
 #define CI_OP_ULPI_VIEWPORT 0x30U
 #define CI_OP_PORTSC 0x44U
 #define CI_OP_DEVLC 0x84U
 #define CI_OP_MIN_LENGTH (CI_OP_ULPI_VIEWPORT+4U)
-#define CI_OP_USBCMD 0x140U
-#define CI_OP_ENDPTLISTADDR 0x158U
-#define CI_OP_ENDPTSETUPSTAT 0x1acU
-#define CI_OP_ENDPTPRIME 0x1b0U
-#define CI_OP_ENDPTFLUSH 0x1b4U
-#define CI_OP_ENDPTSTAT 0x1b8U
-#define CI_OP_ENDPTCOMPLETE 0x1bcU
-#define CI_OP_ENDPTCTRL 0x1c0U
+#define CI_OP_USBMODE 0x68U
+#define CI_OP_ENDPTSETUPSTAT 0x6cU
+#define CI_OP_ENDPTPRIME 0x70U
+#define CI_OP_ENDPTFLUSH 0x74U
+#define CI_OP_ENDPTSTAT 0x78U
+#define CI_OP_ENDPTCOMPLETE 0x7cU
+#define CI_OP_ENDPTCTRL 0x80U
+#define CI_USBCMD_RS BIT(0)
+#define CI_USBCMD_RST BIT(1)
+#define CI_USBCMD_SUTW BIT(13)
 #define CI_USBCMD_ATDTW BIT(14)
+#define CI_USBSTS_UI BIT(0)
+#define CI_USBSTS_UEI BIT(1)
+#define CI_USBSTS_PCI BIT(2)
+#define CI_USBSTS_URI BIT(6)
+#define CI_USBSTS_SLI BIT(8)
+#define CI_USBMODE_CM 0x3U
+#define CI_USBMODE_CM_IDLE 0x0U
+#define CI_USBMODE_CM_DC 0x2U
+#define CI_USBMODE_SLOM BIT(3)
+#define CI_USBMODE_CI_SDIS BIT(4)
+#define CI_DEVICEADDR_USBADRA BIT(24)
+#define CI_DEVICEADDR_USBADR (0x7fU<<25)
+#define CI_DCCPARAMS_DEN 0x1fU
+#define CI_DCCPARAMS_DC BIT(7)
+#define CI_PORTSC_HSP BIT(9)
+#define CI_PORTSC_FPR BIT(6)
+#define CI_PORTSC_SUSP BIT(7)
+#define CI_DEVLC_PSPD (0x3U<<25)
+#define CI_DEVLC_PSPD_HS (0x2U<<25)
 #define CI_ENDPTCTRL_RXS BIT(0)
 #define CI_ENDPTCTRL_RXT (0x03U<<2)
 #define CI_ENDPTCTRL_RXR BIT(6)
@@ -79,6 +107,7 @@ typedef struct ci_hdrc{
 	reset_controller por_reset;
 	ulpi*ulpi;
 	ci_gadget*gadget;
+	unsigned irq;
 	bool lpm;
 	bool core_enabled;
 	bool iface_enabled;
@@ -98,5 +127,7 @@ extern int ci_ulpi_wait(ci_hdrc*ci,uint32_t mask);
 extern int ci_hw_phymode_ulpi(ci_hdrc*ci);
 extern int ci_hdrc_msm_por_reset(reset_controller*controller,uint32_t id);
 extern int ci_hdrc_msm_ahb_config(ci_hdrc*ci);
+extern int ci_gadget_register(device*dev,ci_hdrc*ci);
+extern int ci_gadget_unregister(device*dev,ci_hdrc*ci);
 
 #endif
