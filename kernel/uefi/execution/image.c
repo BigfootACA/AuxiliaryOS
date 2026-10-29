@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include"image-handler.h"
 #include"../providers/provider-private.h"
 #include<te.h>
 #if defined(__aarch64__)
@@ -14,10 +15,10 @@ static int probe(file*f){
 	CHKRET(file_get_size(f,&size));
 	if(size<sizeof(te_image_header))return ENOEXEC;
 	CHKRET(file_pread(f,0,magic,sizeof(magic)));
-	return (magic[0]=='M'&&magic[1]=='Z')||(magic[0]=='V'&&magic[1]=='Z')?0:ENOEXEC;
+	return magic[0]=='M'&&magic[1]=='Z'?0:ENOEXEC;
 }
 
-static int load_header(exec_loader*loader){
+int efi_image_load_header(exec_loader*loader){
 	pe_reader reader={.read=efi_image_file_read,.context=loader->file};
 	pe_image*image=zalloc(sizeof(*image));
 	size_t size;
@@ -34,7 +35,7 @@ static int load_header(exec_loader*loader){
 	}
 }
 
-static int fini(exec_loader*loader){
+int efi_image_fini(exec_loader*loader){
 	pe_image_close(loader->userdata);
 	free(loader->userdata);
 	return 0;
@@ -46,7 +47,7 @@ static int prepare_step(const char*step,int error){
 	return error;
 }
 
-static int prepare(exec_loader*loader,const exec_request*request,exec_image*result){
+int efi_image_prepare(exec_loader*loader,const exec_request*request,exec_image*result){
 	pe_image*pe=loader->userdata;
 	pe_reader reader={.read=efi_image_file_read,.context=loader->file};
 	efi_execution*image;
@@ -110,7 +111,7 @@ REGISTER_EXEC_HANDLER(efi_native){
 	.name="efi-arm64",
 	.file_access=EXEC_FILE_LOADABLE,
 	.probe=probe,
-	.load_head=load_header,
-	.prepare=prepare,
-	.fini=fini,
+	.load_head=efi_image_load_header,
+	.prepare=efi_image_prepare,
+	.fini=efi_image_fini,
 };

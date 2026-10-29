@@ -1,6 +1,7 @@
 include $(TOPDIR)/kernel/uefi/execution/arm64/Makefile
 target-kernel-uefi-execution += $(target-kernel-uefi-execution-arm64)
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/te.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-loader.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/hii-resource.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/image-lifecycle.c.o
