@@ -29,9 +29,10 @@ fuse-hello -f /tmp/hello
 From another shell, read `/tmp/hello/hello`, then `umount /tmp/hello`.
 `fuse-passthrough /tmp/source /tmp/target -f` exports an existing backing
 directory. Mounting requires the ordinary mount privilege. The
-`fusermount3` helper supports unmount and mounting with an explicitly
-inherited `fd=N`; it does not implement the privileged libfuse socket
-handshake or install a setuid executable.
+`fusermount3` is a ktools applet. It supports unmount and mounting with an
+explicitly inherited `fd=N`; it does not implement the privileged libfuse
+socket handshake or install a setuid executable, and requires the ordinary
+mount privilege.
 
 Supported kernel mount data: `fd`, `rootmode` (octal), `user_id`,
 `group_id`, `allow_other`, `default_permissions`, `max_read`.

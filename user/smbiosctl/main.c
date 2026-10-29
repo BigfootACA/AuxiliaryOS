@@ -60,7 +60,7 @@ static int call(int bus,const char*name,const char*path){
 	return 0;
 }
 
-int main(int argc,char**argv){
+int smbiosctl_main(int argc,char**argv){
 	int bus,r;
 	if(argc<2||argc>3||(!strcmp(argv[1],"load")?argc!=3:argc!=2)){
 		fprintf(stderr,"usage: smbiosctl load FILE.DTB | show | clear\n");

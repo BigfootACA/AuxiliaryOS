@@ -642,7 +642,7 @@ static int do_serve(const char*path,const char*name,const char*value){
 
 /* ----------------------------------------------------------------- main */
 
-int main(int argc,char**argv){
+int busctl_main(int argc,char**argv){
 	char*args[16];
 	int n=0,r;
 	long long count=4;

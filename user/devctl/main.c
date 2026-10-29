@@ -248,7 +248,7 @@ static void monitor_event(int handle,int sub,const ipcbus_message*m,void*data){
 	fflush(stdout);
 }
 
-int main(int argc,char**argv){
+int devctl_main(int argc,char**argv){
 	const char*args[3];
 	unsigned n=0;
 	for(int i=1;i<argc;i++){

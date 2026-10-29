@@ -87,5 +87,11 @@ extern int usb_devices_main(int argc,char**argv);
 extern int usbhid_dump_main(int argc,char**argv);
 extern int usbreset_main(int argc,char**argv);
 extern int modules_main(int argc,char**argv);
+extern int busctl_main(int argc,char**argv);
+extern int devctl_main(int argc,char**argv);
+extern int perf_main(int argc,char**argv);
+extern int smbiosctl_main(int argc,char**argv);
+extern int fusermount3_main(int argc,char**argv);
+extern int usbctl_main(int argc,char**argv);
 
 #endif

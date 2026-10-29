@@ -703,7 +703,7 @@ static int record_main(int argc,char**argv){
 	return 1;
 }
 
-int main(int argc,char**argv){
+int perf_main(int argc,char**argv){
 	const char*command;
 	if(argc<2){usage();return 1;}
 	command=argv[1];

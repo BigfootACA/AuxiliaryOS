@@ -4,6 +4,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<ipcbus.h>
+#include"ktools.h"
 
 #define STORAGE_PATH "/kernel/usb/storage"
 
@@ -43,13 +44,15 @@ static int list_luns(int bus){
 	return 0;
 }
 
-int main(int argc,char**argv){
+int usbctl_main(int argc,char**argv){
 	ipcbus_writer w;
 	ipcbus_result result={0};
 	const char*method=NULL;
 	char*end;
 	long id;
 	int bus,r=-1,error,exit_status=1;
+	if(argc>=2&&!strcmp(argv[1],"storage"))argv++,argc--;
+	else goto usage;
 	if(argc<2)goto usage;
 	if(argc==2&&(!strcmp(argv[1],"-h")||!strcmp(argv[1],"--help"))){exit_status=0;goto usage;}
 	if(!strcmp(argv[1],"list")&&argc==2){
@@ -82,7 +85,7 @@ int main(int argc,char**argv){
 		if(r>=0&&!result.status&&test){
 			int64_t generation;
 			if(ipcbus_view_int(result.value,&generation))
-				printf("Test %lld queued for %ld seconds; reconnect, then usbstorage confirm %lld\n",
+				printf("Test %lld queued for %ld seconds; reconnect, then usbctl storage confirm %lld\n",
 					(long long)generation,id,(long long)generation);
 		}
 		goto finish;
@@ -120,15 +123,15 @@ finish:
 	errno=error;
 	if(r>=0)return 0;
 error:
-	perror("usbstorage");
+	perror("usbctl storage");
 	return 1;
 usage:
-	fputs("usbstorage list\n"
-	      "usbstorage add LUN /path [ro|rw] [fixed]\n"
-	      "usbstorage remove LUN\nusbstorage eject LUN\n"
-	      "usbstorage composition FUNCTIONS\n"
-	      "usbstorage test SECONDS FUNCTIONS\n"
-	      "usbstorage confirm GENERATION\n"
+	fputs("usbctl storage list\n"
+	      "usbctl storage add LUN /path [ro|rw] [fixed]\n"
+	      "usbctl storage remove LUN\nusbctl storage eject LUN\n"
+	      "usbctl storage composition FUNCTIONS\n"
+	      "usbctl storage test SECONDS FUNCTIONS\n"
+	      "usbctl storage confirm GENERATION\n"
 	      "FUNCTIONS: comma-separated names, e.g. ums,adb,cdc-ncm or uas,adb; default\n"
 	      "Use a timed test for none.\n",stderr);
 	return exit_status;

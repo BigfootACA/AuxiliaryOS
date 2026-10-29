@@ -7,7 +7,7 @@
 #include<unistd.h>
 #include<sys/mount.h>
 
-int main(int argc,char**argv){
+int fusermount3_main(int argc,char**argv){
 	const char*options=NULL,*target=NULL;
 	int unmount=0,fd=-1;
 	for(int i=1;i<argc;i++){

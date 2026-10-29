@@ -1,4 +1,4 @@
-kifs-programs := esysmgr busctl busmgr devctl usbstorage confd sshd logd smbiosctl efi ktools perf nettools iperf3 open \
+kifs-programs := esysmgr busmgr confd sshd logd efi ktools nettools iperf3 open \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	desktop-shell window-manager screenshot desktop-session notificationd \
 	notify-send portald imaged assistive terminal settings confmgr bootmenu bootmgrd btmgrd \
@@ -11,7 +11,7 @@ kifs-libraries := libc libconf libcompress libimage liblvgl libgui libmxml libts
 	libhivex libbcdedit libscript libguiscript
 kifs-units := confd sshd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp app-registry
 ifeq ($(CONFIG_FUSE_FS),y)
-kifs-programs += fusermount3 fuse-hello fuse-passthrough
+	kifs-programs += fuse-hello fuse-passthrough
 kifs-libraries += libfuse3
 endif
 ifeq ($(CONFIG_MODULES),y)

@@ -201,6 +201,7 @@ int lsusb_main(int argc,char**argv){
 	unsigned first=0,second=0;
 	bool have_first=false,have_second=false;
 	int option,r;
+	if(!strcmp(ktool_name,"usb-tree"))options.tree=true;
 	opterr=0,optind=0;
 	while((option=getopt_long(argc,argv,"vs:d:D:tVh",
 	   lsusb_long_options,NULL))>=0)switch(option){

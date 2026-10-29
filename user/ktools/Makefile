@@ -1,5 +1,14 @@
 target-user-ktools += $(O)/user/ktools/main.c.o
 target-user-ktools += $(O)/user/ktools/common.c.o
+target-user-ktools += $(O)/user/busctl/main.c.o
+target-user-ktools += $(O)/user/busctl/value.c.o
+target-user-ktools += $(O)/user/busctl/selftest.c.o
+target-user-ktools += $(O)/user/devctl/main.c.o
+target-user-ktools += $(O)/user/perf/main.c.o
+target-user-ktools += $(O)/user/smbiosctl/main.c.o
+target-user-ktools += $(O)/user/libfuse/helper.c.o
+target-user-ktools += $(O)/user/ktools/usbctl.c.o
+target-user-ktools += $(O)/user/libcjson.so
 ifeq ($(CONFIG_MODULES),y)
 target-user-ktools += $(O)/user/ktools/modules.c.o
 endif
@@ -60,5 +69,6 @@ target-user-ktools += $(O)/user/ktools/devfreq.c.o
 target-user-ktools += $(O)/user/ktools/blkid.c.o
 target-user-ktools += $(O)/user/ktools/clk.c.o
 target-user-ktools += $(O)/user/ktools/regulator.c.o
+target-flags-user-ktools += -I$(TOPDIR)/libs/cjson/upstream
 $(O)/user/ktools.elf: $(target-user-ktools) $(O)/user/libboot-fdt.a $(O)/libs/libfdt/builtin.a
 target-user += $(O)/user/ktools.stripped.elf
