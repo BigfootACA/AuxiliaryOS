@@ -9,7 +9,7 @@ static bool qmp_region_valid(const qmp_region*region,unsigned offset){
 		sizeof(uint32_t)<=region->length-offset;
 }
 
-static int qmp_read(const qmp_region*region,unsigned offset,uint32_t*value){
+int qmp_read(const qmp_region*region,unsigned offset,uint32_t*value){
 	if(unlikely(!value||!qmp_region_valid(region,offset)))return ERANGE;
 	*value=mmio_read32(region->base+offset);
 	return 0;

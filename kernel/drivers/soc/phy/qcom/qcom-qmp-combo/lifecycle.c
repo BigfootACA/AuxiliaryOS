@@ -286,7 +286,13 @@ static int qmp_combo_usb_power_on_locked(struct qmp_combo*qmp){
 	if((r=qmp_update(&qmp->pcs,cfg->regs[QPHY_SW_RESET],SW_RESET,0))!=0)return r;
 	if((r=qmp_update(&qmp->pcs,cfg->regs[QPHY_START_CTRL],SERDES_START|PCS_START,SERDES_START|PCS_START))!=0)return r;
 	if((r=qmp_poll_clear(&qmp->pcs,cfg->regs[QPHY_PCS_STATUS],PHYSTATUS))!=0){
-		dev_err(qmp->dev,"QMP combo USB PHY initialization timed out");
+		uint32_t status=0;
+		(void)qmp_read(&qmp->pcs,cfg->regs[QPHY_PCS_STATUS],&status);
+		dev_err(
+			qmp->dev,"QMP combo USB PHY initialization timed out: "
+			"status %#x pipe clock %llu Hz",status,
+			(unsigned long long)clk_get_rate(qmp->pipe_clk)
+		);
 		return r;
 	}
 	qmp->usb_powered=true;

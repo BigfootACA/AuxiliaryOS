@@ -263,6 +263,7 @@ struct qmp_combo{
 	bool downstream;
 };
 
+extern int qmp_read(const qmp_region*region,unsigned offset,uint32_t*value);
 extern int qmp_write(const qmp_region*region,unsigned offset,uint32_t value);
 extern int qmp_update(const qmp_region*region,unsigned offset,uint32_t mask,uint32_t value);
 extern int qmp_poll_set(const qmp_region*region,unsigned offset,uint32_t mask);
