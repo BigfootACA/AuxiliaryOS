@@ -434,12 +434,25 @@ static bool dwc3_role_matches(const dwc3_host*host,usb_role role){
 	return !host->xhci_active&&!host->gadget_active;
 }
 
+/* A host-only or gadget-only core cannot follow the other role, so a
+ * role switch must be clamped to the capability GHWPARAMS0 reports. */
+usb_role dwc3_clamp_role(usb_role core_role,usb_role requested){
+	if(core_role==USB_ROLE_NONE||requested==USB_ROLE_NONE)return requested;
+	return core_role;
+}
+
 static int dwc3_apply_role_locked(dwc3_host*host,usb_role requested){
 	usb_role old;
 	int old_orientation,orientation;
 	int original,rollback,r;
 	if(unlikely(!host||requested>USB_ROLE_DEVICE))RET(EINVAL);
 	if(host->removing&&requested!=USB_ROLE_NONE)RET(ENODEV);
+	if(host->core_role!=USB_ROLE_NONE&&requested!=USB_ROLE_NONE&&
+	   requested!=host->core_role){
+		dev_warn(host->dev,"DWC3 core cannot switch to %s, staying %s",
+			usb_role_string(requested),usb_role_string(host->core_role));
+		requested=host->core_role;
+	}
 	orientation=dwc3_connector_orientation(host);
 	if(
 		requested==host->current_role&&orientation==host->current_orientation&&

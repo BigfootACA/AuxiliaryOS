@@ -257,8 +257,11 @@ static int dwc3_host_probe(device*dev){
 	}
 	if(host->base&&host->length>=DWC3_GHWPARAMS0+sizeof(uint32_t)){
 		uint32_t hwparams0=mmio_read32(host->base+DWC3_GHWPARAMS0);
+		uint32_t hw_mode=hwparams0&DWC3_GHWPARAMS0_MODE_MASK;
 		dev_verbose(dev,"host probe: GHWPARAMS0 %#x mode %u",hwparams0,
-			hwparams0&DWC3_GHWPARAMS0_MODE_MASK);
+			hw_mode);
+		if(hw_mode==DWC3_GHWPARAMS0_MODE_GADGET)host->core_role=USB_ROLE_DEVICE;
+		else if(hw_mode==DWC3_GHWPARAMS0_MODE_HOST)host->core_role=USB_ROLE_HOST;
 		if((r=dwc3_get_initial_role(dev,hwparams0,true,&initial_role,&dynamic,&legacy_extcon))!=0)goto fail;
 		dev_verbose(dev,"host probe: initial role %s dynamic=%u legacy-extcon=%u",
 			usb_role_string(initial_role),dynamic,legacy_extcon);
@@ -276,6 +279,7 @@ static int dwc3_host_probe(device*dev){
 	}
 	requested_role=host->connector_switch?
 		usb_role_switch_get_role(host->connector_switch):initial_role;
+	requested_role=dwc3_clamp_role(host->core_role,requested_role);
 	requested_orientation=host->connector_switch?
 		usb_role_switch_get_orientation(host->connector_switch):-1;
 	dev_verbose(dev,"host probe: requested role %s",usb_role_string(requested_role));
@@ -288,7 +292,10 @@ static int dwc3_host_probe(device*dev){
 	if(r)goto fail;
 	host->core_ready = true;
 	host->role_dirty=true;
-	if(dynamic||initial_role==USB_ROLE_DEVICE){
+	/* A host-only core never runs the gadget side, even when a role
+	 * switch keeps the port dynamic. */
+	if((dynamic&&host->core_role!=USB_ROLE_HOST)||
+	   initial_role==USB_ROLE_DEVICE){
 		host->gadget=dwc3_gadget_create(dev,host->base,host->length);
 		if(!host->gadget){
 			r=errno?:EIO;

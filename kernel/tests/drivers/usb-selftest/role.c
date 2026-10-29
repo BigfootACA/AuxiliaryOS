@@ -305,6 +305,14 @@ void test_usb_role_binding(void){
 		free(reset);
 		free(regs);
 	}
+	check(
+		dwc3_clamp_role(USB_ROLE_NONE,USB_ROLE_HOST)==USB_ROLE_HOST&&
+		dwc3_clamp_role(USB_ROLE_DEVICE,USB_ROLE_DEVICE)==USB_ROLE_DEVICE&&
+		dwc3_clamp_role(USB_ROLE_DEVICE,USB_ROLE_HOST)==USB_ROLE_DEVICE&&
+		dwc3_clamp_role(USB_ROLE_HOST,USB_ROLE_DEVICE)==USB_ROLE_HOST&&
+		dwc3_clamp_role(USB_ROLE_HOST,USB_ROLE_NONE)==USB_ROLE_NONE,
+		"clamp a single-role core to its capability but always allow removal"
+	);
 	goto out;
 malformed:
 	check(false,"update the DWC3 role property in the synthetic FDT");
