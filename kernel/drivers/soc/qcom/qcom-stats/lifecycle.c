@@ -7,29 +7,11 @@
 static int qcom_stats_remove(device*dev){
 	qcom_stats*stats=dev?dev->data:NULL;
 	uintn_t flags;
-	int r;
 	if(unlikely(!stats))return EINVAL;
 	flags=spinlock_lock_irqsave(&stats->lock);
 	stats->removing=true;
-	stats->ready=false;
-	if(stats->users){
-		stats->removing=false;
-		stats->ready=true;
-		spinlock_unlock_irqrestore(&stats->lock,flags);
-		return EBUSY;
-	}
 	spinlock_unlock_irqrestore(&stats->lock,flags);
-	if(stats->registered){
-		r=devfs_unregister(stats->name,FILE_CHAR,makedev(QCOM_STATS_CHAR_MAJOR,stats->index));
-		if(r&&r!=ENODEV){
-			flags=spinlock_lock_irqsave(&stats->lock);
-			stats->removing=false;
-			stats->ready=true;
-			spinlock_unlock_irqrestore(&stats->lock,flags);
-			return r;
-		}
-		stats->registered=false;
-	}
+	qcom_stats_destroy_properties(stats);
 	qmp_put(stats->qmp_handle);
 	stats->qmp_handle=NULL;
 	if(stats->index_reserved){

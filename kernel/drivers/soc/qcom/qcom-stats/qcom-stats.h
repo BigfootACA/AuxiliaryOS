@@ -13,7 +13,6 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<sys/stat.h>
 #include<list.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
@@ -28,13 +27,11 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
-#include<kernel/fs/filesystem.h>
-#include<kernel/fs/devtmpfs.h>
+#include<kernel/ipc/ipcbus.h>
 #include<kernel/soc/qcom/aoss.h>
 #include<kernel/soc/qcom/smem.h>
 #include<platform.h>
 
-#define QCOM_STATS_CHAR_MAJOR       242U
 #define QCOM_STATS_MAX_DEVICES      64U
 #define RPM_DYNAMIC_ADDR            0x14U
 #define RPM_DYNAMIC_ADDR_MASK       0xffffU
@@ -77,32 +74,30 @@ typedef struct qcom_stats{
 	size_t offset_size;
 	qmp*qmp_handle;
 	spinlock lock;
-	unsigned users;
 	unsigned index;
-	char name[48];
+	char path[64];
+	ipcbus_kproperty*info;
+	ipcbus_kproperty*soc;
+	ipcbus_kproperty*subsystems;
+	ipcbus_kproperty*ddr;
 	bool index_reserved;
-	bool registered;
-	bool ready;
 	bool removing;
 }qcom_stats;
 
-typedef struct qcom_stats_file{
-	qcom_stats*stats;
-	char*snapshot;
-	size_t length;
-}qcom_stats_file;
-
-typedef struct stats_builder{
-	char*data;
-	size_t length;
-	size_t capacity;
-}stats_builder;
+typedef enum qcom_stats_field{
+	QCOM_STATS_FIELD_INFO,
+	QCOM_STATS_FIELD_SOC,
+	QCOM_STATS_FIELD_SUBSYSTEMS,
+	QCOM_STATS_FIELD_DDR,
+}qcom_stats_field;
 
 extern const qcom_stats_config rpm_dynamic_config;
 extern const qcom_stats_config rpm_dba0_config;
 extern const qcom_stats_config rpmh_sdm845_config;
 extern const qcom_stats_config rpmh_config;
 extern void stats_release_index(unsigned index);
+extern void qcom_stats_destroy_properties(qcom_stats*stats);
+extern int qcom_stats_read_field(qcom_stats*stats,qcom_stats_field field,ipcbus_writer*w);
 extern int qcom_stats_probe(device*dev);
 
 #endif
