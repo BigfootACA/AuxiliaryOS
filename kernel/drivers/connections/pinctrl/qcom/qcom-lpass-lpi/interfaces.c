@@ -402,13 +402,28 @@ void lpi_release(lpi_pinctrl*p){
 	}
 }
 
+static bool lpi_clock_supplier_present(device*dev,const char*name){
+	of_phandle_args args;
+	of_match*match=NULL;
+	fdt tree=of_node_get_fdt(&dev->of);
+	if(!tree)return true;
+	if(of_parse_phandle_with_args_by_name(
+		&dev->of,"clocks","#clock-cells","clock-names",name,&args
+	))return true;
+	/* An unimplemented supplier would defer this pin controller forever. */
+	return driver_find_by_node(tree,args.node.node,&match)!=NULL;
+}
+
 int lpi_get_clocks(lpi_pinctrl*p){
 	static const char*const names[]={"core","audio"};
 	int r;
 	for(unsigned i=0;i<ARRAY_SIZE(p->clocks);i++){
 		errno=0,p->clocks[i]=clk_get_optional(p->dev,names[i]);
 		if(!p->clocks[i]){
-			if(errno)return errno;
+			if(errno==EPROBE_DEFER&&!lpi_clock_supplier_present(p->dev,names[i])){
+				dev_info(p->dev,"%s clock supplier is not implemented; continuing without the vote",names[i]);
+				errno=0;
+			}else if(errno)return errno;
 			continue;
 		}
 		if((r=clk_prepare_enable(p->clocks[i]))!=0)return r;
