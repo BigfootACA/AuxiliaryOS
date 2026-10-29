@@ -40,7 +40,20 @@ $(O)/kernel.sym.cmd: $(O)/kernel.a $(TOPDIR)/kernel/Makefile $(kernel-arch-makef
 	done >> "$@"
 	@$(NM) "$<" | awk '$$3 ~ "^_initdata.*"{print "-Wl,-u,"$$3}' >> "$@"
 
-$(O)/kernel.thin.elf: $(O)/kernel.a $(LDS) $(O)/kernel.sym.cmd $(O)/kernel.sym.cmd
+$(O)/kernel/kernel/symbols.S.o: $(TOPDIR)/kernel/kernel/symbols.S \
+	$(O)/include/config.h $(O)/utils/print-folder $(build-options-stamp)
+	@mkdir -p $$(dirname $@)
+	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
+	@$(CC) -MMD $(default-incs) $(default-ccflags) -D_ASM_FILE -c $< -o $@
+
+$(O)/kernel/kernel/ksymtab.S.o: $(TOPDIR)/kernel/kernel/ksymtab.S \
+	$(O)/ksymtab.bin $(O)/include/config.h $(O)/utils/print-folder $(build-options-stamp)
+	@mkdir -p $$(dirname $@)
+	@echo "  CC      $$(realpath --relative-to=$(O) $@)"
+	@$(CC) -MMD $(default-incs) $(default-ccflags) -D_ASM_FILE \
+		-DKSMTAB='"$(O)/ksymtab.bin"' -c $< -o $@
+
+$(O)/kernel.thin.elf: $(O)/kernel.a $(O)/kernel/kernel/symbols.S.o $(LDS) $(O)/kernel.sym.cmd
 	@mkdir -p $$(dirname $@)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) \
@@ -49,19 +62,26 @@ $(O)/kernel.thin.elf: $(O)/kernel.a $(LDS) $(O)/kernel.sym.cmd $(O)/kernel.sym.c
 		$(kernel-ldflags) \
 		@$(O)/kernel.sym.cmd \
 		-Wl,--script=$(LDS) \
+		$(O)/kernel/kernel/symbols.S.o \
 		$(O)/kernel.a \
 		$(default-libs) \
 		-o $@
 
-$(O)/kernel.elf: $(O)/kernel.thin.elf $(O)/ksymtab.bin
+$(O)/kernel.elf: $(O)/kernel.thin.elf $(O)/kernel.a $(LDS) $(O)/kernel.sym.cmd $(O)/kernel/kernel/ksymtab.S.o
 	@mkdir -p $$(dirname $@)
-	@echo "  OBJCOPY $$(realpath --relative-to=$(O) $@)"
-	@$(OBJCOPY) \
-		--remove-section .note \
-		--remove-section .note.gnu.build-id \
-		--remove-section .comment \
-		--update-section .symbols=$(O)/ksymtab.bin \
-		$(O)/kernel.thin.elf $@
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) \
+		$(default-ccflags) \
+		$(default-ldflags) \
+		$(kernel-ldflags) \
+		@$(O)/kernel.sym.cmd \
+		-Wl,--script=$(LDS) \
+		$(O)/kernel/kernel/ksymtab.S.o \
+		$(O)/kernel.a \
+		$(default-libs) \
+		-o $@
+	@NM="$(NM)" OBJDUMP="$(OBJDUMP)" $(TOPDIR)/utils/check-symtab-layout.sh \
+		$(O)/kernel.thin.elf $@ $(O)/ksymtab.bin
 	@size $@
 
 $(O)/kernel.kern: $(O)/kernel.elf

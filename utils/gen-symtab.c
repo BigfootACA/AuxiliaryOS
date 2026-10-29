@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+
 #define HAVE_uint8_t
 #define HAVE_uint16_t
 #define HAVE_uint32_t
@@ -33,7 +35,8 @@ int main(int argc,char**argv){
 	Elf*elf=elf_begin(ifd,ELF_C_READ,NULL);
 	if(!elf)errx(1,"read input file %s failed",argv[1]);
 	GElf_Shdr shdr,symtab_shdr;
-	size_t shstrndx,real_size=0;
+	size_t shstrndx;
+	bool found_symbols = false;
 	Elf_Scn*symtab_scn=NULL;
 	if(elf_getshdrstrndx(elf,&shstrndx)!=0)
 		errx(1,"find section name table failed");
@@ -45,10 +48,12 @@ int main(int argc,char**argv){
 			symtab_shdr=shdr;
 		}
 		const char*section=elf_strptr(elf,shstrndx,shdr.sh_name);
-		if(section&&strcmp(section,".symbols")==0)real_size=shdr.sh_size;
+		if (section && strcmp(section, ".symbols") == 0)
+			found_symbols = true;
 	}
 	if(!symtab_scn)errx(1,"find symtab failed");
-	if(!real_size)errx(1,"find .symbols section failed");
+	if (!found_symbols)
+		errx(1, "find .symbols section failed");
 	Elf_Data*data=elf_getdata(symtab_scn,NULL);
 	if(!data)errx(1,"no symbol failed");
 	char*name;
@@ -69,10 +74,11 @@ int main(int argc,char**argv){
 	}
 	size_t table=sizeof(ksym_head)+(sizeof(ksym)*count);
 	size_t size=table+sizeof(uint64_t)+str_size;
-	if(size>real_size)errx(1,"symbol table out of section: %zu",size);
-	void*body=malloc(real_size);
+	if (size > UINT32_MAX)
+		errx(1, "symbol table too large: %zu", size);
+	void *body = malloc(size);
 	if(!body)errx(1,"allocate symtab failed");
-	memset(body,0,real_size);
+	memset(body, 0, size);
 	ksym_head*head=body;
 	memcpy(head->magic,"KSYM",sizeof(head->magic));
 	head->str_off=table;
@@ -103,8 +109,9 @@ int main(int argc,char**argv){
 			str_off+=got;
 		}
 	}
-	head->crc32=crc32(body,real_size);
-	write(ofd,body,real_size);
+	head->crc32 = crc32(body, size);
+	if (write(ofd, body, size) != (ssize_t)size)
+		errx(1, "write symbol table failed");
 	free(body);
 	elf_end(elf);
 	close(ifd);

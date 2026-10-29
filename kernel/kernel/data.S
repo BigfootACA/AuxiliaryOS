@@ -24,9 +24,3 @@ END_ASM_VAR(setup_stack)
 DECL_ASM_VAR(setup_heap)
 	.org 0x200000 // 2MiB
 END_ASM_VAR(setup_heap)
-
-// symbols table placeholder
-.section .symbols,"a"
-DECL_ASM_VAR(symbols)
-	.org 0x220000 // 2MiB + 128KiB
-END_ASM_VAR(symbols)
