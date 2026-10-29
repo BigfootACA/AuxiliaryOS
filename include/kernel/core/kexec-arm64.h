@@ -40,6 +40,7 @@ extern void kexec_arm64_release(kexec_arm64_handoff*handoff);
  * An MMU-on caller must establish and validate identity mappings for this
  * island before installing its final snapshot. No allocation in set_mmu. */
 extern struct mm_pinned_region*kexec_arm64_memory(kexec_arm64_handoff*handoff);
+extern struct mm_pinned_region*kexec_arm64_psci_memory(kexec_arm64_handoff*handoff);
 extern int kexec_arm64_set_mmu(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*mmu);
 /* Explicit banks for a loader already using the EL2 translation regime.
  * A failure leaves both accepted snapshots intact. No hardware writes or

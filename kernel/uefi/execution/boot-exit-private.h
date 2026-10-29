@@ -13,6 +13,8 @@
 #include<kernel/soc/cpu-power.h>
 #include"../providers/provider-handoff.h"
 
+extern int efi_boot_exit_continuation(const efi_execution*image,const cpu_context_aarch64*cpu,kexec_target*target);
+
 typedef struct efi_boot_exit{
 	kexec_plan*plan;
 	kexec_arm64_handoff*architecture;
@@ -26,6 +28,7 @@ typedef struct efi_boot_exit{
 	kexec_target target;
 	kexec_arm64_mmu mmu;
 	efi_memory_region*bridge;
+	efi_memory_region*psci;
 	uintn_t key;
 	uint64_t arena_generation;
 	/* When the loader's ExitBootServices began this handoff, in milliseconds. */

@@ -4,6 +4,7 @@
 #include"../../uefi/execution/arm64/cpu-state.h"
 #include"../../uefi/execution/arm64/cpu-state-private.h"
 #include"../../uefi/execution/execution-private.h"
+#include"../../uefi/execution/boot-exit-private.h"
 #include<kernel/firmware/efi-domain.h>
 #include<kernel/mm/vma.h>
 #include<kernel/core/log.h>
@@ -21,6 +22,58 @@ static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 	return success;
+}
+
+static void handoff_level_tests(void){
+	efi_execution*image=zalloc(sizeof(*image));
+	cpu_context*frame=zalloc(sizeof(*frame));
+	if(!check(image&&frame,"allocate CPU handoff fixtures"))goto done;
+	frame->arch=ARCH_ARM64;
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!check(domain!=NULL,"create handoff profile Runtime"))goto done;
+	image->domain=domain;
+	for(unsigned engine=EFI_EXECUTION_EL0;engine<=EFI_EXECUTION_NATIVE;engine++){
+		domain->execution=engine;
+		for(unsigned level=ARM64_EMULATED_LEVEL_EL1;level<=ARM64_EMULATED_LEVEL_EL2;level++){
+			image->arm64_cpu.level=level;
+			kexec_target target;
+			frame->arm64.elr=0x1234000;
+			frame->arm64.sp=0x2345000;
+			check(
+				!efi_boot_exit_continuation(image,&frame->arm64,&target)&&
+				target.level==(level==ARM64_EMULATED_LEVEL_EL2?KEXEC_LEVEL_EL2:KEXEC_LEVEL_EL1)&&
+				target.pc==frame->arm64.elr&&target.sp==frame->arm64.sp,
+				"every engine preserves the loader's current EL at ExitBootServices"
+			);
+		}
+	}
+	domain->execution=EFI_EXECUTION_EL0;
+	uintn_t code=0;
+	if(check(!efi_arm64_cpu_prepare(domain)&&!efi_arm64_cpu_bind(image),"bind a CPU for cached CurrentEL reads")&&check(
+		efi_domain_allocate_owned(domain,efi_loader_code,1,VM_READ|VM_WRITE|VM_EXEC,&code)==EFI_SUCCESS,
+		"allocate a CurrentEL instruction page"
+	)){
+		uint32_t instruction=UINT32_C(0xd5384240); /* mrs x0, CurrentEL */
+		check(!mm_copy_to_user(domain->mm,code,&instruction,sizeof(instruction)),"install original CurrentEL instruction");
+		arm64_emulated_cpu_init_level(&image->arm64_cpu,ARM64_EMULATED_LEVEL_EL2);
+		efi_arm64_patch_note(image,code,instruction);
+		uint32_t patched=0;
+		check(!mm_copy_from_user(domain->mm,&patched,code,sizeof(patched))&&
+			(patched&UINT32_C(0xffe0001f))==UINT32_C(0xd4000001),"cached CurrentEL remains a dynamic trap");
+		for(unsigned level=ARM64_EMULATED_LEVEL_EL1;level<=ARM64_EMULATED_LEVEL_EL2;level++){
+			image->arm64_cpu.level=level;
+			frame->arm64.elr=code+4;
+			frame->arm64.esr=(UINT64_C(0x15)<<26)|((patched>>5)&0xffff);
+			check(efi_arm64_patch_trap(image,frame)==EXEC_FAST_DONE&&
+				frame->arm64.x0==(level==ARM64_EMULATED_LEVEL_EL2?8:4)&&frame->arm64.elr==code+4,
+				"one cached CurrentEL site follows EL1 and EL2 transitions");
+		}
+	}
+	(void)efi_domain_destroy(domain);
+	efi_domain_unref(domain);
+done:
+	free(frame);
+	free(image);
 }
 
 static void table_reader_tests(efi_domain*domain,uintn_t data,uint64_t foreign){
@@ -419,6 +472,7 @@ done:
 
 static int selftest(void){
 	passed=failed=0;
+	handoff_level_tests();
 	model_tests();
 	log_info("EFI ARM64 CPU self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

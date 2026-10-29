@@ -2,6 +2,7 @@
 
 #define TAG "kexec-arm64"
 #include"handoff-private.h"
+#include"psci-entry-private.h"
 #include<kernel/mm/arm64-stage1.h>
 
 static bool supported_environment(const kexec_target*target){
@@ -90,6 +91,11 @@ int kexec_arm64_prepare(kexec_plan*plan,kexec_arm64_handoff**out){
 	cache_inv_ins(mm_pinned_data(handoff->memory),PAGE_SIZE);
 	cache_inv_ins(mm_pinned_data(handoff->memory)+KEXEC_ARM64_VECTOR_OFFSET,PAGE_SIZE);
 	cache_wb_data(mm_pinned_data(handoff->memory),KEXEC_ARM64_MEMORY_SIZE);
+	int error=kexec_arm64_psci_prepare(handoff);
+	if(error){
+		kexec_arm64_release(handoff);
+		return error;
+	}
 	*out=handoff;
 	return 0;
 }
@@ -97,11 +103,16 @@ int kexec_arm64_prepare(kexec_plan*plan,kexec_arm64_handoff**out){
 void kexec_arm64_release(kexec_arm64_handoff*handoff){
 	if(!handoff)return;
 	mm_pinned_unref(handoff->memory);
+	mm_pinned_unref(handoff->psci);
 	free(handoff);
 }
 
 mm_pinned_region*kexec_arm64_memory(kexec_arm64_handoff*handoff){
 	return handoff?handoff->memory:NULL;
+}
+
+mm_pinned_region*kexec_arm64_psci_memory(kexec_arm64_handoff*handoff){
+	return handoff?handoff->psci:NULL;
 }
 
 int kexec_arm64_set_mmu(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*mmu){
@@ -167,6 +178,7 @@ noreturn void kexec_arm64_enter(kexec_arm64_handoff*handoff){
 	control->target=*kexec_plan_target(plan);
 	control->mmu=handoff->mmu;
 	control->el2=handoff->el2;
+	control->psci=handoff->psci_bsp;
 	if(!control->mmu.apply){
 		control->mmu.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF;
 		__asm__ volatile("mrs %0,mair_el1":"=r"(control->mmu.mair));

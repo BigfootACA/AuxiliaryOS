@@ -8,10 +8,10 @@
 #include"arm64/cpu-state.h"
 #include"service-trace.h"
 
-static int continuation(const cpu_context_aarch64*cpu,kexec_target*target){
+int efi_boot_exit_continuation(const efi_execution*image,const cpu_context_aarch64*cpu,kexec_target*target){
 	*target=(kexec_target){
 		.kind=KEXEC_ENTRY_ARM64_CONTINUATION,
-		.level=KEXEC_LEVEL_EL1,
+		.level=efi_arm64_cpu_current_level(image)==ARM64_STAGE1_EL2?KEXEC_LEVEL_EL2:KEXEC_LEVEL_EL1,
 		.pc=cpu->elr,
 		.sp=cpu->sp,
 		.condition=cpu->spsr&UINT64_C(0xf0000000),
@@ -21,7 +21,7 @@ static int continuation(const cpu_context_aarch64*cpu,kexec_target*target){
 	memcpy(target->registers,cpu->gregs,sizeof(target->registers));
 	memcpy(target->vectors,cpu->vregs,sizeof(target->vectors));
 	target->registers[0]=EFI_SUCCESS;
-	return kexec_arm64_preferred_level(&target->level);
+	return 0;
 }
 
 void efi_boot_exit_release(efi_execution*image){
@@ -91,7 +91,7 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	if(!exit)return EFI_OUT_OF_RESOURCES;
 	exit->image=image;
 	exit->started=timer_read_milliseconds();
-	int capture=continuation(cpu,&exit->target);
+	int capture=efi_boot_exit_continuation(image,cpu,&exit->target);
 	if(!capture)capture=efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL);
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_CAPTURE_CONTEXT,capture?EFI_UNSUPPORTED:EFI_SUCCESS,capture,cpu->x1);
 	if(capture){
@@ -186,7 +186,7 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 		goto done;
 	}
 	if(!efi_domain_runtime_phase_enter(image->domain,EFI_DOMAIN_BOOT_SERVICES,EFI_DOMAIN_EXITING))goto done;
-	if(continuation(cpu,&exit->target))goto fail;
+	if(efi_boot_exit_continuation(image,cpu,&exit->target))goto fail;
 	if(efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL))goto fail;
 	if(kexec_plan_update_target(exit->plan,&exit->target))goto fail;
 	exit->key=cpu->x1;

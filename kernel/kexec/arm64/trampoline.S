@@ -3,6 +3,7 @@
 #include<defines.h>
 #include<kernel/core/asm.h>
 #include"handoff-private.h"
+#include"psci-entry-private.h"
 #include<cache-ops.h>
 #include<hyp.h>
 
@@ -58,7 +59,10 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	 * destinations: those destinations may include the former monitor. */
 	ldr w1, [x19, #KEXEC_ARM64_LEVEL_OFFSET]
 	cmp w1, #KEXEC_ARM64_EL2
-	b.ne .Lmoves_begin
+	b.eq .Ljump_el2
+	ldr x1, [x19, #KEXEC_ARM64_PSCI_OFFSET]
+	cbz x1, .Lmoves_begin
+.Ljump_el2:
 	mov x0, #HYP_CALL_ID_JUMP
 	adr x1, .Lphysical_el2
 	mov x2, x19
@@ -104,6 +108,11 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	dsb sy
 	ic iallu
 	isb
+	ldr x0, [x19, #KEXEC_ARM64_PSCI_OFFSET]
+	cbz x0, .Lmoves_begin
+	ldr x1, [x0, #KEXEC_PSCI_SLOT_HEADER]
+	ldr x1, [x1, #KEXEC_PSCI_HEADER_INSTALL]
+	blr x1
 
 .Lmoves_begin:
 	ldr x20, [x19, #KEXEC_ARM64_MOVE_COUNT_OFFSET]
@@ -171,6 +180,8 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	ic iallu
 	dsb sy
 	isb
+	ldr x1, [x19, #KEXEC_ARM64_PSCI_OFFSET]
+	cbnz x1, .Lreturn_el1_from_el2
 	ldr x1, [x19, #KEXEC_ARM64_PC_OFFSET]
 	msr elr_el1, x1
 	ldr x1, [x19, #KEXEC_ARM64_NZCV_OFFSET]
@@ -178,6 +189,18 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	orr x1, x1, x2
 	msr spsr_el1, x1
 	b .Ltarget_stack
+
+.Lreturn_el1_from_el2:
+	ldr x1, [x19, #KEXEC_ARM64_PC_OFFSET]
+	msr elr_el2, x1
+	ldr x1, [x19, #KEXEC_ARM64_NZCV_OFFSET]
+	mov x2, #KEXEC_ARM64_SPSR_EL1H
+	orr x1, x1, x2
+	msr spsr_el2, x1
+	ldr x1, [x19, #KEXEC_ARM64_SP_OFFSET]
+	cbz x1, .Lstack_ready
+	msr sp_el1, x1
+	b .Lstack_ready
 
 .Lrestore_el2:
 	ldrb w1, [x19, #KEXEC_ARM64_MMU_APPLY_OFFSET]

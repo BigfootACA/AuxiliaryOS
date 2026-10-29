@@ -24,8 +24,6 @@
 #define PATCH_PAGES 1024U
 #define PATCH_SVC UINT32_C(0xD4000001)
 #define PATCH_SVC_SITE UINT32_C(0x8000)
-#define PATCH_MOVZ_X UINT32_C(0xD2800000)
-#define PATCH_CURRENT_EL1 UINT32_C(4)
 #define PATCH_LOG_SITES 64U
 
 struct efi_arm64_patch_site{
@@ -157,9 +155,7 @@ static int code_physical(efi_arm64_cpu_state*state,uint64_t pc,uint64_t*physical
 	return error;
 }
 
-static uint32_t replacement(const efi_arm64_patch_site*site,unsigned index){
-	if(site->kind==EFI_PATCH_CONSTANT)
-		return PATCH_MOVZ_X|(PATCH_CURRENT_EL1<<5)|(site->instruction&31U);
+static uint32_t replacement(unsigned index){
 	return PATCH_SVC|((PATCH_SVC_SITE|index)<<5);
 }
 
@@ -170,7 +166,7 @@ void efi_arm64_patch_unpatch(efi_execution*image,uint64_t pc,uint32_t*word){
 	unsigned count=__atomic_load_n(&state->patch_site_count,__ATOMIC_ACQUIRE);
 	if(count&&!code_physical(state,pc,&physical))for(unsigned i=0;i<count;i++){
 		const efi_arm64_patch_site*site=&state->patch_sites[i];
-		if(site->physical!=physical||*word!=replacement(site,i))continue;
+		if(site->physical!=physical||*word!=replacement(i))continue;
 		*word=site->instruction;
 		break;
 	}
@@ -179,6 +175,7 @@ void efi_arm64_patch_unpatch(efi_execution*image,uint64_t pc,uint32_t*word){
 
 void efi_arm64_patch_note(efi_execution*image,uint64_t pc,uint32_t instruction){
 	efi_patch_kind kind=efi_execution_patch_kind(instruction);
+	if(kind==EFI_PATCH_CONSTANT)kind=EFI_PATCH_DIRECT;
 	efi_arm64_cpu_state*state;
 	uint64_t physical;
 	if(kind==EFI_PATCH_NONE||efi_execution_el1(image->domain->execution)||(pc&3U))return;
@@ -208,7 +205,7 @@ void efi_arm64_patch_note(efi_execution*image,uint64_t pc,uint32_t instruction){
 	*site=(efi_arm64_patch_site){.physical=physical,.instruction=instruction,.kind=kind};
 	/* Publish the site before any CPU can execute its SVC. */
 	__atomic_store_n(&state->patch_site_count,count+1,__ATOMIC_RELEASE);
-	__atomic_store_n(word,replacement(site,count),__ATOMIC_RELAXED);
+	__atomic_store_n(word,replacement(count),__ATOMIC_RELAXED);
 	cache_inv_ins(word,sizeof(*word));
 	if(!((count+1)%PATCH_LOG_SITES))log_info(
 		"EFI runtime %llu: %u instructions patched on %u pages",

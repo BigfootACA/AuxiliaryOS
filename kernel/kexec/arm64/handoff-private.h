@@ -34,6 +34,7 @@
 #define KEXEC_ARM64_EL2_TTBR1_OFFSET 3992
 #define KEXEC_ARM64_EL2_MAIR_OFFSET 4000
 #define KEXEC_ARM64_EL2_VBAR_OFFSET 4008
+#define KEXEC_ARM64_PSCI_OFFSET 4016
 #define KEXEC_ARM64_SCTLR_MMU_OFF 0x30500800
 #define KEXEC_ARM64_SCTLR_EL2_MMU_OFF 0x30c50830
 #define KEXEC_ARM64_SCTLR_MMU_ENABLE (1<<0)
@@ -62,6 +63,7 @@ typedef struct kexec_arm64_control{
 	uint64_t move_count;
 	kexec_move moves[KEXEC_SEGMENT_LIMIT];
 	kexec_arm64_el2_registers el2;
+	uint64_t psci;
 }kexec_arm64_control;
 
 struct kexec_arm64_handoff{
@@ -69,6 +71,8 @@ struct kexec_arm64_handoff{
 	kexec_plan*plan;
 	kexec_arm64_mmu mmu;
 	kexec_arm64_el2_registers el2;
+	mm_pinned_region*psci;
+	uint64_t psci_bsp;
 };
 
 static_assert(sizeof(kexec_arm64_control)<=PAGE_SIZE,"ARM64 physical control record fits in one page");
@@ -99,6 +103,7 @@ static_assert(offsetof(kexec_arm64_control,el2.ttbr0)==KEXEC_ARM64_EL2_TTBR0_OFF
 static_assert(offsetof(kexec_arm64_control,el2.ttbr1)==KEXEC_ARM64_EL2_TTBR1_OFFSET,"physical EL2 TTBR1 ABI");
 static_assert(offsetof(kexec_arm64_control,el2.mair)==KEXEC_ARM64_EL2_MAIR_OFFSET,"physical EL2 MAIR ABI");
 static_assert(offsetof(kexec_arm64_control,el2.vbar)==KEXEC_ARM64_EL2_VBAR_OFFSET,"physical EL2 VBAR ABI");
+static_assert(offsetof(kexec_arm64_control,psci)==KEXEC_ARM64_PSCI_OFFSET,"physical PSCI entry ABI");
 
 extern bool kexec_arm64_owns_el2(void);
 extern int kexec_arm64_el2_format(const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_registers*out);

@@ -32,6 +32,7 @@ typedef struct physical_backend_context{
 
 static bool normalized_runtime_map;
 static bool physical_el2;
+static bool physical_smc;
 static const uint64_t image_rodata=KEXEC_PROBE_IMAGE_VALUE;
 static uint64_t image_data=KEXEC_PROBE_IMAGE_VALUE;
 
@@ -51,6 +52,13 @@ REGISTER_CMDLINE(kexec_physical_el2){
 	.type=cmd_cb_bool,
 	.target.boolean=&physical_el2,
 	.val_len=sizeof(physical_el2),
+};
+
+REGISTER_CMDLINE(kexec_physical_smc){
+	.key="kexec_physical_smc",
+	.type=cmd_cb_bool,
+	.target.boolean=&physical_smc,
+	.val_len=sizeof(physical_smc),
 };
 
 static int physical_prepare(kexec_plan*plan,void*context){
@@ -81,9 +89,9 @@ static int physical_quiesce(kexec_plan*plan,void*context){
 	efi_retained_state*state=backend->runtime->runtime->state;
 	if(state->memory_count!=backend->probe->runtime_count)return EBUSY;
 	for(size_t i=0;i<state->memory_count;i++){
-		efi_memory_descriptor descriptor=backend->probe->runtime_map[i];
-		descriptor.virtual_start.uintn=0;
-		if(memcmp(&descriptor,state->memory+i,sizeof(descriptor)))return EBUSY;
+		const efi_memory_descriptor*expected=backend->probe->runtime_map+i,*actual=state->memory+i;
+		if(expected->type!=actual->type||expected->physical_start.uintn!=actual->physical_start.uintn||
+			actual->virtual_start.uintn||expected->pages!=actual->pages||expected->attribute!=actual->attribute)return EBUSY;
 	}
 	return 0;
 }
@@ -150,7 +158,7 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	);
 	if(status!=EFI_SUCCESS)goto fail;
 	efi_retained_state*state=runtime->state;
-	efi_retained_reset_conduit conduit=physical_el2?EFI_RETAINED_RESET_SMC:EFI_RETAINED_RESET_HVC;
+	efi_retained_reset_conduit conduit=physical_el2||physical_smc?EFI_RETAINED_RESET_SMC:EFI_RETAINED_RESET_HVC;
 	if(state->reset!=conduit||state->power_off!=KEXEC_PROBE_PSCI_SYSTEM_OFF||!state->cold_reset||!state->warm_reset)goto fail;
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
 	efi_runtime_services*services=&tables->runtime;
@@ -234,7 +242,7 @@ static int kexec_physical_selftest(void){
 	if(uart<0||psci<0||!fdt_get_reg(tree,uart,0,&uart_base,&uart_size)||uart_size<0x100)return ENOTSUP;
 	int length=0;
 	const char*method=fdt_getprop(tree,psci,"method",&length);
-	if(!method||length!=4||memcmp(method,physical_el2?"smc":"hvc",4))return ENOTSUP;
+	if(!method||length!=4||memcmp(method,physical_el2||physical_smc?"smc":"hvc",4))return ENOTSUP;
 	if(physical_el2&&!kexec_arm64_owns_el2())return ENOTSUP;
 	if(!(payload=mm_pinned_alloc(3))||!(destination=mm_pinned_alloc(2))){
 		error=ENOMEM;
@@ -242,6 +250,10 @@ static int kexec_physical_selftest(void){
 	}
 	const uint8_t*code=physical_el2?kexec_physical_el2_probe_start:kexec_physical_probe_start;
 	const uint8_t*end=physical_el2?kexec_physical_el2_probe_end:kexec_physical_probe_end;
+	if(physical_smc&&!physical_el2){
+		code=kexec_physical_smc_probe_start;
+		end=kexec_physical_smc_probe_end;
+	}
 	size_t code_size=end-code;
 	if(code_size>PAGE_SIZE){
 		error=E2BIG;

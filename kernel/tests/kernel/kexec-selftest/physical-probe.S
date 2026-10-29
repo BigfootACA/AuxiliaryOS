@@ -18,12 +18,20 @@
 #define PROBE_CONDUIT smc
 #define PROBE_CURRENT_EL 8
 #else
+#if defined(KEXEC_PROBE_SMC)
+#define kexec_physical_probe_start kexec_physical_smc_probe_start
+#define kexec_physical_probe_end kexec_physical_smc_probe_end
+#define kexec_runtime_notify_start kexec_runtime_smc_notify_start
+#define kexec_runtime_notify_end kexec_runtime_smc_notify_end
+#define PROBE_CONDUIT smc
+#else
+#define PROBE_CONDUIT hvc
+#endif
 #define PROBE_SCTLR sctlr_el1
 #define PROBE_TTBR0 ttbr0_el1
 #define PROBE_TCR tcr_el1
 #define PROBE_TLBI vmalle1
 #define PROBE_TRANSLATE s1e1w
-#define PROBE_CONDUIT hvc
 #define PROBE_CURRENT_EL 4
 #endif
 

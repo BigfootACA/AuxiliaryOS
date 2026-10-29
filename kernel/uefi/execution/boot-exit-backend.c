@@ -47,6 +47,9 @@ static int prepare(kexec_plan*plan,void*context){
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_CAPTURE_INTERRUPTS,
 		EFI_SUCCESS,0,exit->key);
 	if((error=kexec_arm64_prepare(plan,&exit->architecture)))return error;
+	mm_pinned_region*psci=kexec_arm64_psci_memory(exit->architecture);
+	if(psci&&efi_domain_adopt_region(exit->image->domain,psci,efi_reserved_memory_type,
+		VM_READ|VM_EXEC,&exit->psci)!=EFI_SUCCESS)return ENOMEM;
 	efi_status status=efi_domain_adopt_region(
 		exit->image->domain,kexec_arm64_memory(exit->architecture),efi_bs_code,VM_READ|VM_EXEC,&exit->bridge
 	);
@@ -99,7 +102,9 @@ static void release(kexec_plan*plan,void*context){
 	if(exit->cpus)(void)cpu_shutdown_destroy(exit->cpus);
 	if(exit->scheduler)(void)sched_handoff_destroy(exit->scheduler);
 	if(exit->bridge)(void)efi_domain_release_region(exit->image->domain,exit->bridge);
+	if(exit->psci)(void)efi_domain_release_region(exit->image->domain,exit->psci);
 	exit->bridge=NULL;
+	exit->psci=NULL;
 	kexec_arm64_release(exit->architecture);
 	exit->devices=NULL;
 	exit->scheduler=NULL;

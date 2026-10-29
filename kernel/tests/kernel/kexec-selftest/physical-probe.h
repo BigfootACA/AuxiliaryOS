@@ -167,6 +167,7 @@ static_assert(RESET_SHUTDOWN==KEXEC_PROBE_EFI_RESET_SHUTDOWN,"physical ResetSyst
 
 extern const uint8_t kexec_physical_probe_start[],kexec_physical_probe_end[];
 extern const uint8_t kexec_physical_el2_probe_start[],kexec_physical_el2_probe_end[];
+extern const uint8_t kexec_physical_smc_probe_start[],kexec_physical_smc_probe_end[];
 extern const uint8_t kexec_runtime_notify_start[],kexec_runtime_notify_end[];
 #endif
 #endif
