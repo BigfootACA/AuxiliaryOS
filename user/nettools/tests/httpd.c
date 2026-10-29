@@ -703,6 +703,32 @@ static void test_bad_requests(void){
 		"Connection: close\r\n\r\nzz\r\n",false,&response_a)==0&&response_a.status==400,
 		"malformed chunk size returns 400");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+		"1\r\nx\r\n1\r\ny\r\n1\r\nz\r\n1\r\nw\r\n0\r\n\r\n",false,&response_a)==0&&
+		response_a.status==200&&response_a.body&&!memcmp(response_a.body,"xyzw",4),
+		"chunks under the metadata limits are accepted");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+		"1\r\nx\r\n1\r\nx\r\n1\r\nx\r\n1\r\nx\r\n1\r\nx\r\n1\r\nx\r\n1\r\nx\r\n"
+		"1\r\nx\r\n1\r\nx\r\n0\r\n\r\n",false,&response_a)==0&&response_a.status==413,
+		"chunk count limit is independent of body size");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+		"1\r\nx\r\n0\r\nX-1: x\r\nX-2: x\r\nX-3: x\r\nX-4: x\r\nX-5: x\r\n\r\n",
+		false,&response_a)==0&&response_a.status==431,"trailer count limit is enforced");
+	at=request;
+	at+=snprintf(at,sizeof(request)-(size_t)(at-request),
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\nx\r\n0\r\nX-Large: ");
+	at+=snprintf(at,sizeof(request)-(size_t)(at-request),"%300s","x");
+	at+=snprintf(at,sizeof(request)-(size_t)(at-request),"\r\n\r\n");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,request,false,
+		&response_a)==0&&response_a.status==413,
+		"cumulative trailer bytes are limited independently");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"POST /static/sample.txt HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n"
 		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==405&&
 		header_equals(&response_a,"X-Httpd-Test","route")&&

@@ -31,6 +31,9 @@
 #define HTTPD_DEFAULT_REQUEST 1048576U
 #define HTTPD_DEFAULT_BODY 1048576U
 #define HTTPD_DEFAULT_HEADER 16384U
+#define HTTPD_DEFAULT_METADATA 16384U
+#define HTTPD_DEFAULT_CHUNKS 1024U
+#define HTTPD_DEFAULT_TRAILERS 64U
 #define HTTPD_DEFAULT_RESPONSE 8388608U
 #define HTTPD_DEFAULT_TIMEOUT 10000U
 #define HTTPD_DEFAULT_KEEPALIVE 5000U
@@ -99,7 +102,8 @@ typedef struct httpd_config{
 	httpd_auth auth;
 	gui_mime_database mime;
 	bool have_mime;
-	size_t max_connections,max_request,max_body,max_header,max_response,header_count;
+	size_t max_connections,max_request,max_body,max_header,max_metadata;
+	size_t max_chunks,max_trailers,max_response,header_count;
 	uint64_t timeout_ms,keepalive_ms,write_timeout_ms;
 }httpd_config;
 

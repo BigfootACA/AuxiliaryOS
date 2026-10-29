@@ -388,6 +388,9 @@ httpd_config*httpd_config_load(int bus){
 	config->max_request=HTTPD_DEFAULT_REQUEST;
 	config->max_body=HTTPD_DEFAULT_BODY;
 	config->max_header=HTTPD_DEFAULT_HEADER;
+	config->max_metadata=HTTPD_DEFAULT_METADATA;
+	config->max_chunks=HTTPD_DEFAULT_CHUNKS;
+	config->max_trailers=HTTPD_DEFAULT_TRAILERS;
 	config->max_response=HTTPD_DEFAULT_RESPONSE;
 	config->header_count=HTTPD_MAX_HEADERS;
 	config->timeout_ms=HTTPD_DEFAULT_TIMEOUT;
@@ -402,6 +405,9 @@ httpd_config*httpd_config_load(int bus){
 	config->max_request=(size_t)map_uint(value,"max_request_bytes",config->max_request);
 	config->max_body=(size_t)map_uint(value,"max_body_bytes",config->max_body);
 	config->max_header=(size_t)map_uint(value,"header_bytes",config->max_header);
+	config->max_metadata=(size_t)map_uint(value,"metadata_bytes",config->max_metadata);
+	config->max_chunks=(size_t)map_uint(value,"chunk_count",config->max_chunks);
+	config->max_trailers=(size_t)map_uint(value,"trailer_count",config->max_trailers);
 	config->header_count=(size_t)map_uint(value,"header_count",config->header_count);
 	config->max_response=(size_t)map_uint(value,"max_response_bytes",config->max_response);
 	config->timeout_ms=map_uint(value,"request_timeout_ms",config->timeout_ms);
@@ -409,6 +415,8 @@ httpd_config*httpd_config_load(int bus){
 	config->write_timeout_ms=map_uint(value,"write_timeout_ms",config->write_timeout_ms);
 	if(!config->max_connections||config->max_connections>HTTPD_MAX_CONNECTIONS||
 		!config->max_request||!config->max_body||!config->max_header||
+		!config->max_metadata||!config->max_chunks||!config->max_trailers||
+		config->max_request>SIZE_MAX-config->max_header||
 		!config->max_response||!config->header_count||config->header_count>HTTPD_MAX_HEADERS||
 		!config->timeout_ms||!config->keepalive_ms||!config->write_timeout_ms){
 		errno=EINVAL;goto fail;
@@ -1274,6 +1282,14 @@ static bool body_append(httpd_connection*connection,const void*data,size_t size)
 	return true;
 }
 
+static bool metadata_add(httpd_connection*connection,size_t size){
+	if(size>connection->config->max_metadata-connection->metadata_used){
+		errno=EFBIG;return false;
+	}
+	connection->metadata_used+=size;
+	return true;
+}
+
 static int connection_parse_header(httpd_connection*connection){
 	unsigned char*end;
 	size_t available=connection->input_length-connection->input_offset;
@@ -1317,6 +1333,7 @@ static int connection_chunk_size(httpd_connection*connection){
 	size_t length=(size_t)(line-(connection->input+connection->input_offset)),digits=0;
 	unsigned long long size=0;
 	const unsigned char*text=connection->input+connection->input_offset;
+	if(length>128){errno=EMSGSIZE;return -1;}
 	for(size_t i=0;i<length&&text[i]!=';';i++){
 		int digit=hex_value(text[i]);
 		if(digit<0){errno=EINVAL;return -1;}
@@ -1324,11 +1341,34 @@ static int connection_chunk_size(httpd_connection*connection){
 		size=size*16U+(unsigned)digit;digits++;
 	}
 	if(!digits){errno=EINVAL;return -1;}
+	if(connection->chunk_count++>=connection->config->max_chunks){errno=E2BIG;return -1;}
 	if(size>connection->config->max_body-connection->body_used){errno=EFBIG;return -1;}
-	connection->input_offset+=(size_t)(line-(connection->input+connection->input_offset))+2;
+	size_t wire=(size_t)(line-(connection->input+connection->input_offset))+2U;
+	if(!metadata_add(connection,wire))return -1;
+	connection->input_offset+=wire;
 	connection->chunk_left=(size_t)size;connection->chunk_total+=connection->chunk_left;
 	connection->state=size?CONN_BODY_CHUNK_DATA:CONN_BODY_TRAILERS;
 	return 1;
+}
+
+static int trailers_validate(httpd_connection*connection,const unsigned char*data,size_t size){
+	size_t at=0,count=0;
+	if(size>connection->config->max_metadata-connection->metadata_used){errno=EFBIG;return -1;}
+	while(at<size){
+		const unsigned char*end=memmem(data+at,size-at,"\r\n",2);
+		size_t line;
+		if(!end){errno=EINVAL;return -1;}
+		line=(size_t)(end-(data+at));
+		if(!line){
+			if(at+2U!=size){errno=EINVAL;return -1;}
+			at=size;break;
+		}
+		if(++count>connection->config->max_trailers){errno=EMSGSIZE;return -1;}
+		at+=(size_t)(end-(data+at))+2U;
+	}
+	if(at!=size){errno=EINVAL;return -1;}
+	connection->metadata_used+=size;
+	return 0;
 }
 
 static int connection_advance(httpd_connection*connection,httpd_server*server){
@@ -1373,6 +1413,7 @@ static int connection_advance(httpd_connection*connection,httpd_server*server){
 			if(available<2)return 0;
 			if(connection->input[connection->input_offset]!='\r'||
 				connection->input[connection->input_offset+1]!='\n'){errno=EINVAL;return -1;}
+			if(!metadata_add(connection,2))return -1;
 			connection->input_offset+=2;connection->state=CONN_BODY_CHUNK_SIZE;
 			break;
 		case CONN_BODY_TRAILERS:
@@ -1382,9 +1423,14 @@ static int connection_advance(httpd_connection*connection,httpd_server*server){
 			}
 			unsigned char*tail=memmem(connection->input+connection->input_offset,available,"\r\n\r\n",4);
 			if(!tail){
-				if(available>connection->config->max_header){errno=EMSGSIZE;return -1;}
+				if(available>connection->config->max_metadata-connection->metadata_used){
+					errno=EFBIG;return -1;
+				}
 				return 0;
 			}
+			size_t size=(size_t)(tail-(connection->input+connection->input_offset))+4U;
+			if(trailers_validate(connection,connection->input+connection->input_offset,size)<0)
+				return -1;
 			connection->input_offset=(size_t)(tail-connection->input)+4;
 			connection->state=CONN_DISPATCH;
 			break;
@@ -1620,7 +1666,11 @@ static void server_disconnect(httpd_server*server){
 
 static bool server_reload(httpd_server*server){
 	httpd_config*config=httpd_config_load(server->bus);
-	if(!config){aux_log(AUX_LOG_WARN,"httpd","configuration reject: %s",strerror(errno));return false;}
+	if(!config){
+		server->dirty=false;
+		aux_log(AUX_LOG_WARN,"httpd","configuration reject: %s",strerror(errno));
+		return false;
+	}
 	httpd_config*old=server->config;
 	server->config=config;server->dirty=false;
 	if(old){server_listeners_close(server);httpd_config_unref(old);}
