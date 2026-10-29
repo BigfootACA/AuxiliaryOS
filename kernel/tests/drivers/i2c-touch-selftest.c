@@ -27,6 +27,15 @@ typedef struct touch_fixture{
 	int fifo_error,scan_error;
 }touch_fixture;
 
+typedef struct touch_supply_fixture{
+	device provider,touch;
+	i2c_touch ts;
+	regulator_desc desc;
+	regulator_config config;
+	regulator_dev*rdev;
+	fdt tree;
+}touch_supply_fixture;
+
 static int touch_fake_xfer(i2c_adapter*adapter,i2c_msg*msgs,int count,int*done){
 	touch_fixture*f=adapter->algo_data;
 	*done=0;
@@ -305,6 +314,53 @@ static int touch_test(void){
 			f->ftm5=false;
 		}
 		free(f->ts.chip);
+	}
+	{
+		touch_supply_fixture*s=zalloc(sizeof(*s));
+		int provider_node,touch_node,power_error;
+		check(s);
+		if(!s)goto out_supply;
+		s->tree=zalloc(1024);
+		check(s->tree);
+		if(!s->tree)goto out_supply;
+		s->desc=(regulator_desc){
+			.name="i2c-touch-test-vcc",.n_voltages=1,.fixed_uV=1800000,
+		};
+		check(!fdt_create_empty_tree(s->tree,1024));
+		provider_node=fdt_add_subnode(s->tree,0,"vcc_i2c");
+		check(provider_node>=0&&!fdt_setprop_u32(s->tree,provider_node,"phandle",0x221));
+		touch_node=fdt_add_subnode(s->tree,0,"touch");
+		check(touch_node>=0&&!fdt_setprop_u32(s->tree,touch_node,"vcc_i2c-supply",0x221));
+		provider_node=fdt_path_offset(s->tree,"/vcc_i2c");
+		touch_node=fdt_path_offset(s->tree,"/touch");
+		check(provider_node>=0&&touch_node>=0);
+		s->provider.of=(of_node){.fdt=&s->tree,.node=provider_node};
+		s->config=(regulator_config){.dev=&s->provider,.of_node=&s->provider.of};
+		s->rdev=regulator_register(&s->desc,&s->config);
+		check(s->rdev);
+		s->touch.of=(of_node){.fdt=&s->tree,.node=touch_node};
+		s->ts.dev=&s->touch;
+		{
+			of_phandle_args args;
+			check(!of_parse_phandle_with_fixed_args(
+				&s->touch.of,"vcc_i2c-supply",0,0,&args
+			)&&args.node.node==provider_node);
+		}
+		power_error=touch_power(&s->ts);
+		check(!power_error&&s->ts.enabled==1);
+		if(power_error||s->ts.enabled!=1)
+			log_error("touch power: %d, enabled %u, errno %d",
+				power_error,s->ts.enabled,errno);
+		if(s->ts.enabled){
+			check(!regulator_disable(s->ts.supplies[0]));
+			regulator_put(s->ts.supplies[0]);
+		}
+		if(s->rdev)check(!regulator_unregister(s->rdev));
+out_supply:
+		if(s){
+			free(s->tree);
+			free(s);
+		}
 	}
 	check(i2c_del_adapter(&f->adapter)==0);
 	log_info("I2C touch self test: %u passed, %u failed",passed,failed);

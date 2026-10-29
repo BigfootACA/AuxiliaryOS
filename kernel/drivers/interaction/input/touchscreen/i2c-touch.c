@@ -144,14 +144,17 @@ static int touch_cleanup(i2c_touch*ts){
 	return 0;
 }
 
-static int touch_power(i2c_touch*ts){
-	static const char*const names[]={"vdd","avdd","vddio","lab","ibb","disp","vio","vdda"};
+int touch_power(i2c_touch*ts){
+	static const char*const names[]={
+		"vdd","avdd","vddio","vcc_i2c","lab","ibb","disp","vio","vdda"
+	};
 	char property[32];
 	unsigned count=0;
 	int r;
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
 		snprintf(property,sizeof(property),"%s-supply",names[i]);
 		if(!fdt_getprop(device_get_fdt(ts->dev),ts->dev->of.node,property,NULL))continue;
+		if(count>=ARRAY_SIZE(ts->supplies))return E2BIG;
 		ts->supplies[count]=regulator_get(ts->dev,names[i]);
 		if(!ts->supplies[count])return errno?:EPROBE_DEFER;
 		count++;
