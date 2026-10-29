@@ -100,7 +100,7 @@ static int create(int fd,int argc,char**argv){
 		}
 		if(option=='p'){
 			uint64_t pages;
-			if(!number(optarg,&pages)||!pages||pages>4096){
+			if(!number(optarg,&pages)||!pages||pages>8192){
 				errno=EINVAL;
 				return -1;
 			}

@@ -34,6 +34,15 @@ typedef enum efi_domain_state{
 	EFI_DOMAIN_DEAD,
 }efi_domain_state;
 
+/* ExitBootServices is serialized across callers in one execution domain.
+ * A later failure before commit restores BOOT_SERVICES and its Runtime.
+ */
+typedef enum efi_domain_runtime_phase{
+	EFI_DOMAIN_BOOT_SERVICES,
+	EFI_DOMAIN_EXITING,
+	EFI_DOMAIN_RUNTIME,
+}efi_domain_runtime_phase;
+
 typedef struct efi_domain_info{
 	uint64_t id;
 	uint64_t generation;
@@ -44,6 +53,7 @@ typedef struct efi_domain_info{
 	size_t pages;
 	size_t free_pages;
 	uint64_t memory_generation;
+	efi_domain_runtime_phase runtime_phase;
 }efi_domain_info;
 
 /* Conventional capacity remains reserved until Runtime teardown; active
@@ -60,6 +70,10 @@ extern void efi_domain_unref(efi_domain*domain);
 extern int efi_domain_destroy(efi_domain*domain);
 extern int efi_domain_terminate(efi_domain*domain);
 extern int efi_domain_query(efi_domain*domain,efi_domain_info*info);
+extern bool efi_domain_runtime_phase_enter(
+	efi_domain*domain,efi_domain_runtime_phase expected,efi_domain_runtime_phase next
+);
+extern void efi_domain_runtime_phase_restore(efi_domain*domain,efi_domain_runtime_phase previous);
 extern size_t efi_domain_list_get(efi_domain**domains,size_t capacity,uint64_t cursor,uint64_t*next);
 extern struct mm_struct*efi_domain_mm_get(efi_domain*domain);
 extern efi_status efi_domain_allocate_pages(efi_domain*domain,efi_allocate_type allocation,efi_memory_type type,size_t pages,uintn_t*address);

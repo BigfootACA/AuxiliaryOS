@@ -8,7 +8,9 @@
 #include<kernel/mm/cache.h>
 #include<errno.h>
 
-#define PROBE_TABLE_ORDER 6U
+/* Identity and virtual maps each need an L3 table for every 2 MiB runtime
+ * span, plus their shared upper levels. */
+#define PROBE_TABLE_ORDER 10U
 #define PROBE_IDENTITY_END UINT64_C(0x100000000)
 
 typedef struct probe_translation{

@@ -93,6 +93,15 @@ static int retained_selftest(void){
 	check(runtime->state->clock.counter_mask==EFI_ARM64_COUNTER_MASK,"RTC snapshots use the architectural minimum counter wrap domain");
 	uint32_t counter=0;
 	check(efi_retained_invoke(runtime,EFI_RETAINED_HIGH_MONOTONIC,(uintn_t)&counter,0,0,0,0)==EFI_UNSUPPORTED,"prepared runtime does not replace live services");
+	runtime->state->phase=EFI_RETAINED_EXITING;
+	check(
+		efi_retained_invoke(runtime,EFI_RETAINED_HIGH_MONOTONIC,(uintn_t)&counter,0,0,0,0)==EFI_UNSUPPORTED,
+		"services remain unavailable throughout the EXITING phase"
+	);
+	check(
+		efi_retained_invoke(runtime,EFI_RETAINED_RESET_SYSTEM,RESET_COLD,0,0,0,0)==EFI_UNSUPPORTED,
+		"ResetSystem cannot escape from a pre-Runtime phase"
+	);
 	runtime->state->phase=EFI_RETAINED_PHYSICAL;
 	check(efi_variable_set(domain,runtime_name,&guid,attributes,0,NULL)==EFI_SUCCESS,"remove the original variable after taking its snapshot");
 	uintn_t size=0;
@@ -139,7 +148,39 @@ static int retained_selftest(void){
 	);
 	runtime->state->clock.counter_source=EFI_CLOCK_VIRTUAL_COUNTER;
 	check(efi_retained_invoke(runtime,EFI_RETAINED_SET_VIRTUAL_MAP,0,0,0,0,0)==EFI_INVALID_PARAMETER,"invalid virtual maps do not advance runtime state");
+	check(
+		efi_retained_invoke(runtime,EFI_RETAINED_UPDATE_CAPSULE,0,0,0,0,0)==EFI_UNSUPPORTED,
+		"an absent capsule backend is reported as unsupported"
+	);
+	check(
+		efi_retained_invoke(runtime,EFI_RETAINED_RESET_SYSTEM,RESET_SHUTDOWN,0,0,0,0)==EFI_UNSUPPORTED,
+		"an absent reset conduit cannot spin as if reset were implemented"
+	);
+	check(
+		efi_retained_invoke(runtime,EFI_RETAINED_RESET_SYSTEM,RESET_PLATFORM_SPECIFIC,0,0,0,0)==EFI_UNSUPPORTED,
+		"a valid but unimplemented platform reset type is unsupported"
+	);
+	check(
+		efi_retained_invoke(runtime,EFI_RETAINED_RESET_SYSTEM,4,0,0,0,0)==EFI_INVALID_PARAMETER,
+		"an out-of-range reset type is rejected as invalid"
+	);
 	if(!test_monotonic(runtime))runtime=NULL;
+	if(runtime){
+		runtime->state->phase=EFI_RETAINED_VIRTUAL;
+		check(
+			efi_retained_invoke(runtime,EFI_RETAINED_SET_VIRTUAL_MAP,0,0,0,0,0)==EFI_UNSUPPORTED,
+			"virtual Runtime state rejects another address-map transition"
+		);
+		void*pointer=(void*)(uintn_t)runtime->state->code;
+		check(
+			efi_retained_invoke(runtime,EFI_RETAINED_CONVERT_POINTER,0,(uintn_t)&pointer,0,0,0)==EFI_NOT_FOUND,
+			"post-transition pointer conversion is rejected"
+		);
+		check(
+			efi_retained_invoke(runtime,EFI_RETAINED_GET_TIME,(uintn_t)&time,0,0,0,0)==EFI_SUCCESS,
+			"post-transition reads keep using the retained clock snapshot"
+		);
+	}
 done:
 	efi_retained_destroy(runtime);
 	if(domain){

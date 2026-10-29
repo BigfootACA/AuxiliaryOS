@@ -119,6 +119,7 @@ efi_status efi_execution_retained_arm(efi_retained_binding*binding,kexec_executi
 	mutex_lock_uninterruptible(&domain->lock);
 	state->high_monotonic=domain->monotonic_count;
 	mutex_unlock(&domain->lock);
+	state->phase=EFI_RETAINED_EXITING;
 	binding->phase=EFI_RETAINED_BINDING_ARMED;
 done:
 	mutex_unlock(&domain->lifecycle_lock);
@@ -128,13 +129,17 @@ done:
 void efi_execution_retained_cancel(efi_retained_binding*binding){
 	if(!binding)return;
 	mutex_lock_uninterruptible(&binding->domain->lifecycle_lock);
-	if(binding->phase==EFI_RETAINED_BINDING_ARMED)binding->phase=EFI_RETAINED_BINDING_PREPARED;
+	if(binding->phase==EFI_RETAINED_BINDING_ARMED){
+		binding->phase=EFI_RETAINED_BINDING_PREPARED;
+		binding->runtime->state->phase=EFI_RETAINED_BOOT_SERVICES;
+	}
 	mutex_unlock(&binding->domain->lifecycle_lock);
 }
 
 bool efi_execution_retained_activate(efi_retained_binding*binding){
 	if(!binding||binding->phase!=EFI_RETAINED_BINDING_ARMED||!binding->held)return false;
 	efi_retained_state*state=binding->runtime->state;
+	if(state->phase!=EFI_RETAINED_EXITING)return false;
 	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
 		uint8_t*stub=binding->stubs_alias+i*EFI_STUB_SIZE;
 		((uint32_t*)stub)[0]=UINT32_C(0x58000050); /* ldr x16, .+8 */

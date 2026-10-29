@@ -101,7 +101,10 @@ static efi_status snapshot_variable(const efi_variable_item*item,void*context){
 }
 
 efi_status efi_retained_refresh(efi_retained_runtime*runtime,efi_domain*domain,efi_clock_counter source){
-	if(!runtime||!domain||runtime->state->phase!=EFI_RETAINED_PREPARED||!efi_clock_counter_valid(source))return EFI_INVALID_PARAMETER;
+	if(
+		!runtime||!domain||(runtime->state->phase!=EFI_RETAINED_BOOT_SERVICES&&runtime->state->phase!=EFI_RETAINED_EXITING)||
+		!efi_clock_counter_valid(source)
+	)return EFI_INVALID_PARAMETER;
 	efi_retained_state*state=runtime->state;
 	state->variable_bytes=0;
 	efi_status status=efi_variable_snapshot_runtime(domain,snapshot_variable,state,&state->variable_storage_used);

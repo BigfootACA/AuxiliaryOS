@@ -77,7 +77,7 @@ static int physical_quiesce(kexec_plan*plan,void*context){
 	uintn_t key;
 	if(!mm_inventory_read_begin(&before))return EBUSY;
 	if(efi_execution_retained_arm(backend->runtime,kexec_plan_target(plan)->level,&key)!=EFI_SUCCESS)return EIO;
-	if(key!=before||!mm_inventory_snapshot_valid(before))return EBUSY;
+	if(!mm_inventory_snapshot_valid(before)||!efi_domain_map_key_current(backend->runtime->domain,key))return EBUSY;
 	efi_retained_state*state=backend->runtime->runtime->state;
 	if(state->memory_count!=backend->probe->runtime_count)return EBUSY;
 	for(size_t i=0;i<state->memory_count;i++){

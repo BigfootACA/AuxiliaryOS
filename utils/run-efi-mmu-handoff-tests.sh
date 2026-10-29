@@ -101,7 +101,7 @@ for mmu in on off;do
 	diagnostics=(--execution "$EFI_EXECUTION" --target-level "$target_level" --diagnostics "$case_dir" --kernel-elf "$LOGDIR/kernel.elf")
 	if [ "$handoff_context" = hvc ];then diagnostics+=(--hvc-boot-exit);fi
 	if [ "$EFI_EXECUTION" = el0 ]&&[ "$virtualization" = on ];then diagnostics+=(--el2-context);fi
-	machine=(-machine "virt,virtualization=$virtualization,gic-version=$version" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp "$cpus" -m 128M
+	machine=(-machine "virt,virtualization=$virtualization,gic-version=$version" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp "$cpus" -m 256M
 		-display none -monitor none -no-reboot -nic none)
 	if [ "$DEVICE_TOPOLOGY" = virtio ];then machine+=(-device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240);fi
 	if [ "$virtualization" = on ];then

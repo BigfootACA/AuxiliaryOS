@@ -8,13 +8,17 @@ efi_status efi_retained_dispatch(
 	(void)unused;
 	if(!state||method>=EFI_RETAINED_METHOD_COUNT)return EFI_INVALID_PARAMETER;
 	if(method==EFI_RETAINED_SET_VIRTUAL_MAP)return efi_retained_set_virtual_map(state,a0,a1,a2,(const void*)a3);
-	if(method==EFI_RETAINED_RESET_SYSTEM){
-		efi_retained_reset(state,(efi_reset_type)a0);
-		return EFI_DEVICE_ERROR;
-	}
+	if(method==EFI_RETAINED_RESET_SYSTEM)return efi_retained_reset(state,(efi_reset_type)a0);
 	efi_retained_lock(state);
 	efi_status status=EFI_UNSUPPORTED;
-	if(state->phase==EFI_RETAINED_PREPARED)goto done;
+	if(state->phase<EFI_RETAINED_PHYSICAL)goto done;
+	/* Only ConvertPointer is legal while the virtual-address notification
+	 * callbacks run.  Other CPUs must not observe or execute a half-converted
+	 * service table. */
+	if(state->phase==EFI_RETAINED_CONVERTING&&method!=EFI_RETAINED_CONVERT_POINTER){
+		status=EFI_NOT_READY;
+		goto done;
+	}
 	switch(method){
 		case EFI_RETAINED_GET_TIME:status=efi_retained_get_time(state,(void*)a0,(void*)a1);break;
 		case EFI_RETAINED_SET_TIME:status=a0?EFI_WRITE_PROTECTED:EFI_INVALID_PARAMETER;break;
@@ -34,6 +38,7 @@ efi_status efi_retained_dispatch(
 			}
 			break;
 		case EFI_RETAINED_QUERY_VARIABLE:status=efi_retained_variable_query(state,a0,(void*)a1,(void*)a2,(void*)a3);break;
+		case EFI_RETAINED_UPDATE_CAPSULE:case EFI_RETAINED_QUERY_CAPSULE:break;
 		default:break;
 	}
 done:

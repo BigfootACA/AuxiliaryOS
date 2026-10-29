@@ -136,7 +136,7 @@ void efi_execution_retained_release(efi_retained_binding*binding){
 	bool release=binding->held&&binding->phase!=EFI_RETAINED_BINDING_ACTIVE;
 	if(release){
 		binding->phase=EFI_RETAINED_BINDING_PREPARED;
-		binding->runtime->state->phase=EFI_RETAINED_PREPARED;
+		binding->runtime->state->phase=EFI_RETAINED_BOOT_SERVICES;
 		binding->held=false;
 	}
 	mutex_unlock(&domain->lifecycle_lock);

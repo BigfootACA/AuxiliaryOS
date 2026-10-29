@@ -40,7 +40,8 @@ typedef enum efi_retained_method{
 #undef EFI_RETAINED_SLOT
 
 typedef enum efi_retained_phase{
-	EFI_RETAINED_PREPARED,
+	EFI_RETAINED_BOOT_SERVICES,
+	EFI_RETAINED_EXITING,
 	EFI_RETAINED_PHYSICAL,
 	EFI_RETAINED_CONVERTING,
 	EFI_RETAINED_VIRTUAL,
@@ -138,7 +139,7 @@ extern efi_status efi_retained_variable_next(efi_retained_state*state,uintn_t*si
 extern efi_status efi_retained_variable_query(efi_retained_state*state,uint32_t attributes,uint64_t*max,uint64_t*remaining,uint64_t*size);
 extern efi_status efi_retained_set_virtual_map(efi_retained_state*state,uintn_t bytes,uintn_t stride,uint32_t version,const void*map);
 extern efi_status efi_retained_convert(efi_retained_state*state,uintn_t disposition,void**address);
-extern void efi_retained_reset(efi_retained_state*state,efi_reset_type type);
+extern efi_status efi_retained_reset(efi_retained_state*state,efi_reset_type type);
 
 #endif
 #endif

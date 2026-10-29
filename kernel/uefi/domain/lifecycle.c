@@ -62,6 +62,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	if(prepared)EPRET(prepared);
 	if(!(domain=zalloc(sizeof(*domain))))return NULL;
 	domain->refs=1;
+	domain->runtime_phase=EFI_DOMAIN_BOOT_SERVICES;
 	domain->execution=selected;
 	domain->pages=(size_t)1<<reserve_order;
 	domain->free_pages=domain->pages;
@@ -276,6 +277,7 @@ int efi_domain_query(efi_domain*domain,efi_domain_info*info){
 		.pages=domain->pages,
 		.free_pages=domain->free_pages,
 		.memory_generation=domain->memory_generation,
+		.runtime_phase=__atomic_load_n(&domain->runtime_phase,__ATOMIC_ACQUIRE),
 	};
 	for(list*l=list_first(domain->arenas);l;l=list_next(l)){
 		container_val(arena,l,efi_memory_arena,node);
@@ -284,6 +286,20 @@ int efi_domain_query(efi_domain*domain,efi_domain_info*info){
 	}
 	mutex_unlock(&domain->lock);
 	return 0;
+}
+
+bool efi_domain_runtime_phase_enter(
+	efi_domain*domain,efi_domain_runtime_phase expected,efi_domain_runtime_phase next
+){
+	if(!domain||expected==next)return false;
+	uint32_t wanted=expected;
+	return __atomic_compare_exchange_n(
+		&domain->runtime_phase,&wanted,next,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE
+	);
+}
+
+void efi_domain_runtime_phase_restore(efi_domain*domain,efi_domain_runtime_phase previous){
+	if(domain)__atomic_store_n(&domain->runtime_phase,previous,__ATOMIC_RELEASE);
 }
 
 mm_struct*efi_domain_mm_get(efi_domain*domain){

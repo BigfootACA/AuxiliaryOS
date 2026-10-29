@@ -211,6 +211,14 @@ efi_status efi_retained_set_virtual_map(efi_retained_state*state,uintn_t bytes,u
 		notify((efi_event)event->handle,(void*)event->context);
 	}
 	efi_retained_lock(state);
+	/* A notification is guest code.  Revalidate its reachable physical
+	 * pointers before publishing any converted value, so a bad callback cannot
+	 * leave a partly converted table. */
+	if(!validate_pointers(state)){
+		state->phase=EFI_RETAINED_PHYSICAL;
+		efi_retained_unlock(state);
+		return EFI_NO_MAPPING;
+	}
 	for(size_t i=0;i<state->fixup_count;i++){
 		efi_retained_fixup*fixup=state->fixups+i;
 		uintn_t converted=0;

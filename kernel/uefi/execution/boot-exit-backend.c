@@ -112,6 +112,10 @@ static void release(kexec_plan*plan,void*context){
 static void commit(kexec_plan*plan,void*context){
 	(void)plan;
 	efi_boot_exit*exit=context;
+	PANIC_IF(
+		!efi_domain_runtime_phase_enter(exit->image->domain,EFI_DOMAIN_EXITING,EFI_DOMAIN_RUNTIME),
+		"EFI handoff entered RUNTIME from the wrong domain phase"
+	);
 	PANIC_IF(efi_providers_handoff_commit(exit->providers),"EFI handoff failed to commit retained device protocols");
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_COMMIT_PROVIDERS,
 		EFI_SUCCESS,0,exit->key);

@@ -45,6 +45,7 @@ def run():
     if args.hvc_boot_exit and (args.execution != "el0" or args.target_level != 2):
         parser.error("--hvc-boot-exit requires software execution and physical EL2 handoff")
     stem = "MmuHvcHandoff" if args.hvc_boot_exit else "MmuHandoff"
+    runtime_pages = 8192
     fixture = stem + ("Off" if args.mmu == "off" else "") + ".efi"
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -82,14 +83,14 @@ def run():
                         selector.unregister(key.fileobj)
                 if b"PANIC:" in output or b"FAIL:" in output or b"Unexpected kernel behavior" in output:
                     raise RuntimeError("EFI MMU physical continuation failed")
-                if phase == "login" and b"kernel login:" in output:
+                if phase == "login" and re.search(rb"login: ?$", output):
                     send("root\n")
                     phase = "shell"
-                if phase == "shell" and re.search(rb"(?:^|\n)[^\r\n]*\$ ", output):
-                    send(f"efi create --pages 4096 --execution {args.execution}\n")
+                if phase == "shell" and re.search(rb"(?:^|\n)[^\r\n]*[#$] ?$", output):
+                    send(f"efi create --pages {runtime_pages} --execution {args.execution}\n")
                     phase = "runtime"
                 if phase == "runtime":
-                    pattern = rb"(?:^|\n)(\d+) generation=\d+ execution=" + args.execution.encode() + rb" state=live pages=4096 "
+                    pattern = rb"(?:^|\n)(\d+) generation=\d+ execution=" + args.execution.encode() + rb" state=live pages=" + str(runtime_pages).encode() + rb" "
                     match = re.search(pattern, output)
                     if match:
                         runtime_id = match[1].decode()

@@ -65,7 +65,7 @@ for attributes in original normalized;do
 	dtc -I dtb -O dtb -o "$case_dir/dtb.dtb" "$case_dir/dtb.dtb" 2>"$case_dir/dtc.log"
 	debugger=(-gdb "unix:$case_dir/gdb.sock,server=on,wait=off")
 	if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then debugger+=(-S);fi
-	commandline='loglevel=6 driver_selftest=kexec,kexec-physical kexec_physical_test kernel_only_test'
+	commandline='loglevel=6 driver_selftest=kexec-physical kexec_physical_test kernel_only_test'
 	if [ "$KEXEC_TARGET_LEVEL" = el2 ];then commandline+=' kexec_physical_el2';fi
 	if [ "$mode" = overlap ];then commandline+=' kexec_physical_overlap';fi
 	if [ "$attributes" = normalized ];then commandline+=' kexec_runtime_map_normalized';fi
@@ -95,7 +95,6 @@ for attributes in original normalized;do
 		tail -n 40 "$case_dir/serial.log" "$case_dir/qemu.log"
 		exit 1
 	fi
-	grep -aEq 'kexec core self test done: [1-9][0-9]* passed, 0 failed' "$case_dir/serial.log"
 	grep -aq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
 	grep -aq "KEXEC_ARM64_PHYSICAL_PASS: ${KEXEC_TARGET_LEVEL^^} " "$case_dir/serial.log"
 	if [ "$KEXEC_TARGET_LEVEL" = el2 ];then

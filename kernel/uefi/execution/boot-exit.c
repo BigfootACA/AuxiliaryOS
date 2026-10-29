@@ -31,6 +31,7 @@ void efi_boot_exit_release(efi_execution*image){
 	spinlock_lock(&image->domain->event_lock);
 	if(image->domain->boot_exit_owner==(uintn_t)image)image->domain->boot_exit_owner=0;
 	spinlock_unlock(&image->domain->event_lock);
+	(void)efi_domain_runtime_phase_enter(image->domain,EFI_DOMAIN_EXITING,EFI_DOMAIN_BOOT_SERVICES);
 	if(exit->architecture_held)efi_arm64_cpu_unseal(image->domain);
 	if(exit->plan)(void)kexec_plan_destroy(exit->plan);
 	if(exit->runtime)efi_execution_retained_release(exit->runtime);
@@ -77,7 +78,9 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 		container_val(record,l,efi_image_record,node);
 		if(record->subsystem==SUBSYS_EFI_RT_DXE)runtime_driver=true;
 	}
+	bool available=__atomic_load_n(&image->domain->runtime_phase,__ATOMIC_ACQUIRE)==EFI_DOMAIN_BOOT_SERVICES;
 	mutex_unlock(&image->domain->lock);
+	if(!available)return EFI_NOT_READY;
 	/* Runtime PE relocation snapshots must be available before retiring the
 	 * loader which applied their physical relocations. */
 	if(runtime_driver)return EFI_UNSUPPORTED;
@@ -182,9 +185,10 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 		efi_boot_exit_release(image);
 		goto done;
 	}
-	if(continuation(cpu,&exit->target))goto done;
-	if(efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL))goto done;
-	if(kexec_plan_update_target(exit->plan,&exit->target))goto done;
+	if(!efi_domain_runtime_phase_enter(image->domain,EFI_DOMAIN_BOOT_SERVICES,EFI_DOMAIN_EXITING))goto done;
+	if(continuation(cpu,&exit->target))goto fail;
+	if(efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL))goto fail;
+	if(kexec_plan_update_target(exit->plan,&exit->target))goto fail;
 	exit->key=cpu->x1;
 	if(!exit->notifications_sent){
 		exit->notifications_sent=true;
@@ -196,6 +200,9 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 	}
 	image->continuation=(efi_event_continuation){.type=EFI_EVENT_CONTINUE_BOOT_EXIT};
 	status=EFI_SUCCESS;
+	goto done;
+fail:
+	efi_boot_exit_release(image);
 done:
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_REQUEST_MAP,status,0,cpu->x1);
 	cpu->x0=status;
@@ -247,12 +254,14 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 	}
 	if(!efi_domain_map_key_current(image->domain,exit->key)){
 		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_FINAL_MAP,EFI_INVALID_PARAMETER,ESTALE,exit->key);
+		efi_boot_exit_release(image);
 		*status=EFI_INVALID_PARAMETER;
 		return true;
 	}
 	int error=kexec_plan_quiesce(exit->plan);
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_QUIESCE,error?EFI_DEVICE_ERROR:EFI_SUCCESS,error,exit->key);
 	if(error){
+		efi_boot_exit_release(image);
 		*status=error==ESTALE?EFI_INVALID_PARAMETER:EFI_DEVICE_ERROR;
 		return true;
 	}

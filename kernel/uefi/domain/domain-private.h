@@ -187,6 +187,7 @@ struct efi_domain{
 	size_t free_pages;
 	uint64_t memory_generation;
 	uintn_t last_memory_map_key;
+	efi_domain_runtime_phase runtime_phase;
 	list*images;
 	list*loaded_images;
 	size_t image_count;
