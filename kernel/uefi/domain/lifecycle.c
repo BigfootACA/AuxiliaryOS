@@ -8,6 +8,7 @@
 #include<kernel/mm/page.h>
 
 #include<kernel/firmware/efi-protocol.h>
+#include<kernel/firmware/efi-variable.h>
 #include"../providers/provider-private.h"
 #include"../providers/discovery.h"
 #include"physical-map-private.h"
@@ -38,6 +39,7 @@ void efi_domain_unref(efi_domain*domain){
 	efi_inventory_remove(domain);
 	efi_protocol_remove_handle(domain,0);
 	efi_protocol_notifications_clear(domain);
+	efi_variables_detach_store(domain);
 	efi_variables_clear(domain);
 	efi_events_clear(domain);
 	mm_unref(domain->mm);
@@ -152,8 +154,11 @@ efi_domain*efi_domain_default_get(void){
 		return result;
 	}
 	old=default_domain;
-	default_domain=create_domain(10,EFI_EXECUTION_AUTO,true);
-	result=efi_domain_ref(default_domain);
+	efi_domain*created=create_domain(10,EFI_EXECUTION_AUTO,true);
+	if(created&&efi_variables_attach_default_store(created)!=EFI_SUCCESS)
+		log_warn("cannot attach the persistent EFI variable store");
+	default_domain=created;
+	result=efi_domain_ref(created);
 	mutex_unlock(&default_lock);
 	efi_domain_unref(old);
 	return result;
@@ -219,6 +224,7 @@ int efi_domain_destroy(efi_domain*domain){
 	}
 	spinlock_unlock(&registry_lock);
 	__atomic_store_n(&domain->state,EFI_DOMAIN_DEAD,__ATOMIC_RELEASE);
+	efi_variables_detach_store(domain);
 	efi_variables_clear(domain);
 done:
 	mutex_unlock(&domain->lock);

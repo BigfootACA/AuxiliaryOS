@@ -46,6 +46,22 @@ typedef struct efi_domain_variable{
 	efi_variable_item item;
 }efi_domain_variable;
 
+typedef struct efi_variable_store{
+	file*root;
+	file*directory;
+	struct{
+		file*file;
+		size_t size;
+		uint32_t checksum;
+		uint64_t generation;
+		bool valid;
+	}slots[2];
+	char*directory_path;
+	char*base;
+	unsigned active;
+	uint64_t generation;
+}efi_variable_store;
+
 typedef bool(*efi_event_readiness)(void*context);
 
 typedef struct efi_domain_event{
@@ -119,6 +135,7 @@ struct efi_domain{
 	bool discovery_running;
 	uint64_t discovery_retry_ms;
 	mutex variable_lock;
+	efi_variable_store*variable_store;
 	spinlock event_lock;
 	spinlock controller_lock;
 	list*controller_transactions;
@@ -142,6 +159,8 @@ struct efi_domain{
 	bool dispatcher_present;
 	bool dispatcher_stopping;
 	size_t variable_bytes;
+	uint64_t variable_generation;
+	bool variables_read_only;
 	size_t event_count;
 	size_t callback_active;
 	uintn_t callback_owner;

@@ -3,6 +3,7 @@
 #include"boot-exit-private.h"
 #include"retained-binding-private.h"
 #include<kernel/mm/inventory.h>
+#include<kernel/firmware/efi-variable.h>
 #include<kernel/time/timer.h>
 #include"arm64/cpu-state.h"
 #include"service-trace.h"
@@ -184,6 +185,7 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 	exit->key=cpu->x1;
 	if(!exit->notifications_sent){
 		exit->notifications_sent=true;
+		efi_variables_mark_read_only(image->domain);
 		spinlock_lock(&image->domain->event_lock);
 		image->domain->boot_exit_owner=(uintn_t)image;
 		spinlock_unlock(&image->domain->event_lock);

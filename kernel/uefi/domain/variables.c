@@ -1,7 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"domain-private.h"
+#include"variable-store.h"
+#include<kernel/fs/filesystem.h>
 #include<kernel/firmware/efi-variable.h>
+
+#define EFI_VARIABLE_STORE_DIRECTORY "/var/lib/efi"
+#define EFI_VARIABLE_STORE_BASENAME "variables"
 
 static size_t name_bytes_limit(const char16*name,size_t limit){
 	if(!name)return 0;
@@ -19,12 +24,11 @@ static bool name_equal(const char16*left,const char16*right){
 }
 
 static efi_status attribute_status(uint32_t attributes,bool deleting){
-	/* UEFI defines bits 0..7; NV/authenticated storage needs a separate backend. */
-	if(attributes&~0xFFU)return EFI_INVALID_PARAMETER;
+	if(attributes&~EFI_VARIABLE_ATTRIBUTES_MASK)return EFI_INVALID_PARAMETER;
 	if((attributes&EFI_VARIABLE_RUNTIME_ACCESS)&&!(attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return EFI_INVALID_PARAMETER;
 	if(!deleting&&!(attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return EFI_INVALID_PARAMETER;
-	uint32_t supported=EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS|EFI_VARIABLE_APPEND_WRITE;
-	if(attributes&~supported)return EFI_UNSUPPORTED;
+	if(attributes&(EFI_VARIABLE_AUTHENTICATED_WRITE_ACCESS|EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS))
+		return EFI_SECURITY_VIOLATION;
 	return EFI_SUCCESS;
 }
 
@@ -43,19 +47,41 @@ static void release_variable(efi_domain_variable*variable){
 	free(variable);
 }
 
-efi_status efi_variable_snapshot_runtime(efi_domain*domain,efi_variable_snapshot_fn visitor,void*context,size_t*storage_used){
+static efi_status snapshot(efi_domain*domain,bool runtime_only,efi_variable_snapshot_fn visitor,void*context,size_t*storage_used){
 	if(!domain||!visitor||!storage_used)return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->variable_lock);
 	efi_status status=EFI_SUCCESS;
 	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE)status=EFI_ABORTED;
 	else for(list*l=list_first(domain->variables);l;l=list_next(l)){
 		container_val(variable,l,efi_domain_variable,node);
-		if(!(variable->item.attrs&EFI_VARIABLE_RUNTIME_ACCESS))continue;
+		if(runtime_only&&!(variable->item.attrs&EFI_VARIABLE_RUNTIME_ACCESS))continue;
 		if((status=visitor(&variable->item,context))!=EFI_SUCCESS)break;
 	}
 	if(status==EFI_SUCCESS)*storage_used=domain->variable_bytes;
 	mutex_unlock(&domain->variable_lock);
 	return status;
+}
+
+efi_status efi_variable_snapshot_runtime(efi_domain*domain,efi_variable_snapshot_fn visitor,void*context,size_t*storage_used){
+	return snapshot(domain,true,visitor,context,storage_used);
+}
+
+efi_status efi_variable_snapshot_all(efi_domain*domain,efi_variable_snapshot_fn visitor,void*context,size_t*storage_used){
+	return snapshot(domain,false,visitor,context,storage_used);
+}
+
+efi_status efi_variable_get_state(efi_domain*domain,efi_variable_state*state){
+	if(!domain||!state)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->variable_lock);
+	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE){
+		mutex_unlock(&domain->variable_lock);
+		return EFI_ABORTED;
+	}
+	state->generation=domain->variable_generation;
+	state->storage_used=domain->variable_bytes;
+	state->read_only=domain->variables_read_only;
+	mutex_unlock(&domain->variable_lock);
+	return EFI_SUCCESS;
 }
 
 void efi_variables_clear(efi_domain*domain){
@@ -67,6 +93,67 @@ void efi_variables_clear(efi_domain*domain){
 	}
 	domain->variable_bytes=0;
 	mutex_unlock(&domain->variable_lock);
+}
+
+void efi_variables_mark_read_only(efi_domain*domain){
+	if(!domain)return;
+	mutex_lock_uninterruptible(&domain->variable_lock);
+	domain->variables_read_only=true;
+	mutex_unlock(&domain->variable_lock);
+}
+
+efi_status efi_variables_attach_store(efi_domain*domain,const char*directory,const char*base){
+	if(!domain||!directory||!base)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->variable_lock);
+	efi_status status=EFI_SUCCESS;
+	if(domain->variable_store)status=EFI_ALREADY_STARTED;
+	else{
+		int r=efi_variable_store_open(domain,directory,base);
+		if(r)status=r==EPROTO?EFI_COMPROMISED_DATA:EFI_DEVICE_ERROR;
+		else if((status=efi_variable_store_load(domain))!=EFI_SUCCESS)
+			efi_variable_store_close(domain);
+	}
+	mutex_unlock(&domain->variable_lock);
+	return status;
+}
+
+void efi_variables_detach_store(efi_domain*domain){
+	if(!domain)return;
+	mutex_lock_uninterruptible(&domain->variable_lock);
+	efi_variable_store_close(domain);
+	mutex_unlock(&domain->variable_lock);
+}
+
+static int directory_open(file*parent,const char*name,file**out){
+	int r=file_open(parent,out,name,FILE_READ|FILE_DIR);
+	if(r==ENOENT){
+		r=file_mkdir(parent,out,name,0755);
+		if(r==EEXIST)r=file_open(parent,out,name,FILE_READ|FILE_DIR);
+	}
+	return r;
+}
+
+efi_status efi_variables_attach_default_store(efi_domain*domain){
+	file*root=NULL,*dir=NULL;
+	if(!domain)return EFI_INVALID_PARAMETER;
+	int r=file_open(NULL,&root,"/var",FILE_READ|FILE_DIR);
+	if(!r)r=directory_open(root,"lib",&dir);
+	if(!r){
+		file_unref(root);
+		root=dir;
+		dir=NULL;
+		r=directory_open(root,"efi",&dir);
+	}
+	if(dir)file_unref(dir);
+	if(root)file_unref(root);
+	if(r)return EFI_DEVICE_ERROR;
+	return efi_variables_attach_store(domain,EFI_VARIABLE_STORE_DIRECTORY,EFI_VARIABLE_STORE_BASENAME);
+}
+
+efi_status efi_variables_commit(efi_domain*domain,uint64_t generation){
+	if(!domain)return EFI_INVALID_PARAMETER;
+	if(!domain->variable_store)return EFI_SUCCESS;
+	return efi_variable_store_commit(domain,generation);
 }
 
 efi_status efi_variable_get(efi_domain*domain,const char16*name,const efi_guid*guid,uint32_t*attributes,uintn_t*size,void*data){
@@ -88,7 +175,7 @@ efi_status efi_variable_get(efi_domain*domain,const char16*name,const efi_guid*g
 		mutex_unlock(&domain->variable_lock);
 		return EFI_BUFFER_TOO_SMALL;
 	}
-	if(!data){
+	if(variable->item.len&&!data){
 		mutex_unlock(&domain->variable_lock);
 		return EFI_INVALID_PARAMETER;
 	}
@@ -104,13 +191,25 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 	size_t name_size=name_bytes(name),new_size=size;
 	bool append=attributes&EFI_VARIABLE_APPEND_WRITE;
 	bool deleting=(!size&&!append)||!attributes;
+	bool created=false;
+	efi_status attach_status=EFI_SUCCESS;
 	efi_status status;
 	if(!domain||!guid||name_size<=sizeof(char16)||size>EFI_VARIABLE_DATA_MAX||(size&&!data))return EFI_INVALID_PARAMETER;
 	if((status=attribute_status(attributes,deleting))!=EFI_SUCCESS)return status;
+	if(!deleting&&(attributes&EFI_VARIABLE_NON_VOLATILE)&&!domain->variable_store&&domain->id==1)
+		attach_status=efi_variables_attach_default_store(domain);
 	mutex_lock_uninterruptible(&domain->variable_lock);
 	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE){
 		mutex_unlock(&domain->variable_lock);
 		return EFI_ABORTED;
+	}
+	if(domain->variables_read_only){
+		mutex_unlock(&domain->variable_lock);
+		return EFI_WRITE_PROTECTED;
+	}
+	if(!deleting&&(attributes&EFI_VARIABLE_NON_VOLATILE)&&!domain->variable_store){
+		mutex_unlock(&domain->variable_lock);
+		return attach_status==EFI_SUCCESS?EFI_UNSUPPORTED:attach_status;
 	}
 	variable=find_locked(domain,name,guid);
 	if(deleting){
@@ -118,11 +217,17 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 			mutex_unlock(&domain->variable_lock);
 			return EFI_NOT_FOUND;
 		}
+		bool persistent=variable->item.attrs&EFI_VARIABLE_NON_VOLATILE;
 		domain->variable_bytes-=sizeof(*variable)+name_size+variable->item.len;
 		list_obj_strip(&domain->variables,&variable->node);
-		release_variable(variable);
+		status=persistent?efi_variables_commit(domain,domain->variable_generation+1):EFI_SUCCESS;
+		if(status==EFI_SUCCESS){
+			if(persistent)domain->variable_generation++;
+			release_variable(variable);
+		}
+		else list_obj_add(&domain->variables,&variable->node),domain->variable_bytes+=sizeof(*variable)+name_size+variable->item.len;
 		mutex_unlock(&domain->variable_lock);
-		return EFI_SUCCESS;
+		return status;
 	}
 	uint32_t stored_attributes=attributes&~EFI_VARIABLE_APPEND_WRITE;
 	if(variable&&variable->item.attrs!=stored_attributes){
@@ -141,6 +246,8 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 		new_size+=variable->item.len;
 	}
 	size_t old_size=variable?sizeof(*variable)+name_size+variable->item.len:0;
+	uint32_t old_attributes=variable?variable->item.attrs:0;
+	size_t old_length=variable?variable->item.len:0;
 	if(domain->variable_bytes-old_size>EFI_VARIABLE_STORAGE_MAX-(sizeof(*variable)+name_size+new_size)){
 		mutex_unlock(&domain->variable_lock);
 		return EFI_OUT_OF_RESOURCES;
@@ -161,6 +268,7 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 		}
 		memcpy(variable->item.name,name,name_size);
 		variable->item.guid=*guid;
+		created=true;
 		if(list_obj_add(&domain->variables,&variable->node)){
 			release_variable(variable);
 			free(new_data);
@@ -168,11 +276,28 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 			return EFI_OUT_OF_RESOURCES;
 		}
 	}
-	free(variable->item.data);
+	void*old_data=variable->item.data;
 	variable->item.data=new_data;
 	variable->item.attrs=stored_attributes;
 	variable->item.len=new_size;
 	domain->variable_bytes=domain->variable_bytes-old_size+sizeof(*variable)+name_size+new_size;
+	bool persistent=stored_attributes&EFI_VARIABLE_NON_VOLATILE;
+	status=persistent?efi_variables_commit(domain,domain->variable_generation+1):EFI_SUCCESS;
+	if(status!=EFI_SUCCESS){
+		variable->item.data=old_data;
+		variable->item.attrs=old_attributes;
+		variable->item.len=old_length;
+		domain->variable_bytes=domain->variable_bytes-(sizeof(*variable)+name_size+new_size)+old_size;
+		if(created){
+			list_obj_strip(&domain->variables,&variable->node);
+			release_variable(variable);
+		}
+		free(new_data);
+		mutex_unlock(&domain->variable_lock);
+		return status;
+	}
+	if(persistent)domain->variable_generation++;
+	free(old_data);
 	mutex_unlock(&domain->variable_lock);
 	return EFI_SUCCESS;
 }
@@ -187,6 +312,10 @@ efi_status efi_variable_update(
 	void*copy=NULL;
 	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE){
 		status=EFI_ABORTED;
+		goto done;
+	}
+	if(domain->variables_read_only){
+		status=EFI_WRITE_PROTECTED;
 		goto done;
 	}
 	efi_domain_variable*variable=find_locked(domain,name,guid);
@@ -210,9 +339,19 @@ efi_status efi_variable_update(
 	memcpy(copy,variable->item.data,size);
 	status=update(copy,size,context);
 	if(status==EFI_SUCCESS){
-		free(variable->item.data);
-		variable->item.data=copy;
+		void*old=variable->item.data,*replacement=copy;
+		bool persistent=variable->item.attrs&EFI_VARIABLE_NON_VOLATILE;
+		variable->item.data=replacement;
 		copy=NULL;
+		status=persistent?efi_variables_commit(domain,domain->variable_generation+1):EFI_SUCCESS;
+		if(status==EFI_SUCCESS){
+			if(persistent)domain->variable_generation++;
+			free(old);
+		}
+		else{
+			variable->item.data=old;
+			free(replacement);
+		}
 	}
 done:
 	free(copy);
