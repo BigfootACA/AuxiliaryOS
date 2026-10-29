@@ -146,38 +146,46 @@ static int dwc3_stop_connector_monitor(dwc3_host*host){
 	return r;
 }
 
-int dwc3_get_initial_role(device*dev,usb_role*role,bool*dynamic,bool*legacy_extcon){
+int dwc3_get_initial_role(
+	device*dev,uint32_t hwparams0,bool have_hwparams,
+	usb_role*role,bool*dynamic,bool*legacy_extcon
+){
 	char*mode,*default_mode;
-	bool role_switch;
+	bool role_switch,extcon;
+	uint32_t hw_mode;
 	if(unlikely(!dev||!role||!dynamic||!legacy_extcon))RET(EINVAL);
+	*role=USB_ROLE_DEVICE;
 	*dynamic=false;
 	*legacy_extcon=false;
 	role_switch=dwc3_of_bool(dev,"usb-role-switch");
 	mode=of_read_string(&dev->of,"dr_mode",NULL);
 	if(mode&&!strcmp(mode,"host"))*role=USB_ROLE_HOST;
 	else if(mode&&!strcmp(mode,"peripheral"))*role=USB_ROLE_DEVICE;
-	else if(!mode||!strcmp(mode,"otg")){
-		*legacy_extcon=!role_switch&&dwc3_legacy_extcon_source(dev)!=NULL;
-		*dynamic=role_switch||*legacy_extcon;
-		if(*legacy_extcon)*role=USB_ROLE_DEVICE;
-		else if(role_switch){
-			*dynamic=true;
-			*role=USB_ROLE_DEVICE;
+	else{
+		/* Linux turns a missing or unrecognized dr_mode into OTG. */
+		extcon=!role_switch&&dwc3_legacy_extcon_source(dev)!=NULL;
+		*dynamic=role_switch||extcon;
+		*legacy_extcon=extcon;
+		if(role_switch){
 			default_mode=of_read_string(&dev->of,"role-switch-default-mode",NULL);
 			if(default_mode&&!strcmp(default_mode,"host"))
 				*role=USB_ROLE_HOST;
-			else if(default_mode&&strcmp(default_mode,"peripheral")){
-				free(default_mode);
-				free(mode);
-				RET(EINVAL);
-			}
 			free(default_mode);
-		}else *role=USB_ROLE_DEVICE;
-	}else{
-		free(mode);
-		RET(EINVAL);
+		}
 	}
 	free(mode);
+	if(have_hwparams){
+		hw_mode=hwparams0&DWC3_GHWPARAMS0_MODE_MASK;
+		if(hw_mode==DWC3_GHWPARAMS0_MODE_GADGET){
+			*role=USB_ROLE_DEVICE;
+			*dynamic=false;
+			*legacy_extcon=false;
+		}else if(hw_mode==DWC3_GHWPARAMS0_MODE_HOST){
+			*role=USB_ROLE_HOST;
+			*dynamic=false;
+			*legacy_extcon=false;
+		}
+	}
 	return 0;
 }
 
@@ -213,36 +221,22 @@ static int dwc3_host_probe(device*dev){
 	host->current_orientation=-1;
 	mutex_init(&host->role_lock,dev->id);
 	host->role_wait=(wait_queue)wait_queue_initiator("dwc3-typec-role");
-	if((r=dwc3_get_initial_role(dev,&initial_role,&dynamic,&legacy_extcon))!=0)return r;
-	host->legacy_extcon=legacy_extcon;
-	dev_verbose(dev,"host probe: initial role %s dynamic=%u legacy-extcon=%u",usb_role_string(initial_role),dynamic,legacy_extcon);
-	if(legacy_extcon)connector_dev=dwc3_legacy_extcon_source(dev);
-	if(connector_dev){
-		errno=0;
-		host->connector_switch=usb_role_switch_get(connector_dev);
-		if(!host->connector_switch)return errno?:EPROBE_DEFER;
-		errno=0;
-	}
-	requested_role=host->connector_switch?usb_role_switch_get_role(host->connector_switch):initial_role;
-	requested_orientation=host->connector_switch?usb_role_switch_get_orientation(host->connector_switch):-1;
-	dev_verbose(dev,"host probe: requested role %s",usb_role_string(requested_role));
+	/* GHWPARAMS0 is only readable once the clocks and reset are up, so the
+	 * first pass only selects the PHY mode needed to reach the register. */
+	if((r=dwc3_get_initial_role(dev,0,false,&initial_role,&dynamic,&legacy_extcon))!=0)return r;
+	dev_verbose(dev,"host probe: DT role %s dynamic=%u legacy-extcon=%u",
+		usb_role_string(initial_role),dynamic,legacy_extcon);
 	r=usb_hcd_resources_prepare_mode_ext(
 		dev,
 		&host->resources,
 		dwc3_phy_names,
 		ARRAY_SIZE(dwc3_phy_names),
-		dwc3_role_phy_mode(requested_role),
-		dwc3_phy_orientation_submode(requested_orientation),
+		dwc3_role_phy_mode(initial_role),
+		PHY_USB_ORIENTATION_UNKNOWN,
 		false
 	);
 	dev_verbose(dev,"host probe: platform resources returned %d",r);
-	if(r){
-		if(host->connector_switch){
-			usb_role_switch_put(host->connector_switch);
-			host->connector_switch=NULL;
-		}
-		return r;
-	}
+	if(r)return r;
 	host->resources_ready=true;
 	if(host->qcom){
 		dev_verbose(dev,"host probe: prepare Qualcomm core");
@@ -251,6 +245,34 @@ static int dwc3_host_probe(device*dev){
 		r=qcom_dwc3_interconnect_prepare(dev,&host->interconnect);
 		if(r)goto fail;
 	}
+	if(host->base&&host->length>=DWC3_GHWPARAMS0+sizeof(uint32_t)){
+		uint32_t hwparams0=mmio_read32(host->base+DWC3_GHWPARAMS0);
+		dev_verbose(dev,"host probe: GHWPARAMS0 %#x mode %u",hwparams0,
+			hwparams0&DWC3_GHWPARAMS0_MODE_MASK);
+		if((r=dwc3_get_initial_role(dev,hwparams0,true,&initial_role,&dynamic,&legacy_extcon))!=0)goto fail;
+		dev_verbose(dev,"host probe: initial role %s dynamic=%u legacy-extcon=%u",
+			usb_role_string(initial_role),dynamic,legacy_extcon);
+	}
+	host->legacy_extcon=legacy_extcon;
+	if(legacy_extcon)connector_dev=dwc3_legacy_extcon_source(dev);
+	if(connector_dev){
+		errno=0;
+		host->connector_switch=usb_role_switch_get(connector_dev);
+		if(!host->connector_switch){
+			r=errno?:EPROBE_DEFER;
+			goto fail;
+		}
+		errno=0;
+	}
+	requested_role=host->connector_switch?
+		usb_role_switch_get_role(host->connector_switch):initial_role;
+	requested_orientation=host->connector_switch?
+		usb_role_switch_get_orientation(host->connector_switch):-1;
+	dev_verbose(dev,"host probe: requested role %s",usb_role_string(requested_role));
+	if((r=usb_hcd_resources_set_mode_ext(
+		&host->resources,dwc3_role_phy_mode(requested_role),
+		dwc3_phy_orientation_submode(requested_orientation)
+	))!=0)goto fail;
 	dev_verbose(dev,"host probe: prepare DWC3 core");
 	r=dwc3_prepare_core(dev,host->base,host->length,requested_role);
 	if(r)goto fail;

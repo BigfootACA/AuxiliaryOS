@@ -38,6 +38,7 @@
 #define DWC3_GCTL                       0xc110
 #define DWC3_GUCTL1                     0xc11c
 #define DWC3_GSNPSID                    0xc120
+#define DWC3_GHWPARAMS0                 0xc140
 #define DWC3_GHWPARAMS3                 0xc14c
 #define DWC3_VER_NUMBER                 0xc1a0
 #define DWC3_GUSB2PHYCFG(n)             (0xc200U+(n)*4U)
@@ -61,6 +62,10 @@
 #define DWC3_GUSB3PIPECTL_SUSPHY        BIT(17)
 #define DWC3_DCTL_RUN_STOP              BIT(31)
 #define DWC3_DCTL_CSFTRST               BIT(30)
+#define DWC3_GHWPARAMS0_MODE_MASK       3U
+#define DWC3_GHWPARAMS0_MODE_GADGET     0U
+#define DWC3_GHWPARAMS0_MODE_HOST       1U
+#define DWC3_GHWPARAMS0_MODE_DRD        2U
 #define DWC3_GUCTL1_TX_IPGAP_DIS        BIT(28)
 #define DWC3_GUCTL1_PARKMODE_DISABLE_SS BIT(17)
 #define DWC31_REVISION_190A             0x3139302aU
@@ -106,7 +111,10 @@ extern int dwc3_qcom_port_l2_status(
 );
 extern void dwc3_qcom_update_ports(dwc3_host*host);
 extern int dwc3_prepare_core(device*dev,uint8_t*base,size_t length,usb_role initial_role);
-extern int dwc3_get_initial_role(device*dev,usb_role*role,bool*dynamic,bool*legacy_extcon);
+extern int dwc3_get_initial_role(
+	device*dev,uint32_t hwparams0,bool have_hwparams,
+	usb_role*role,bool*dynamic,bool*legacy_extcon
+);
 extern phy_mode dwc3_role_phy_mode(usb_role role);
 extern unsigned dwc3_phy_orientation_submode(int orientation);
 extern int dwc3_apply_role(dwc3_host*host,usb_role requested);

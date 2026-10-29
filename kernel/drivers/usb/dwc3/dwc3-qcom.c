@@ -121,25 +121,20 @@ int qcom_dwc3_legacy_set_vbus_override(device*child,bool enabled){
 	return qcom_dwc3_set_vbus_override(&wrapper->binding,enabled);
 }
 
-static int qcom_dwc3_child_device_mode(device*dev,bool*device_mode){
+int qcom_dwc3_legacy_child_device_mode(device*dev,bool*device_mode){
 	const char*mode;
 	fdt tree;
 	int child,length;
 	if(unlikely(!dev||!device_mode||(tree=of_node_get_fdt(&dev->of))==NULL))return EINVAL;
+	*device_mode=true;
 	fdt_for_each_subnode(child,tree,dev->of.node){
 		if(fdt_node_check_compatible(tree,child,"snps,dwc3")!=0&&fdt_node_check_compatible(tree,child,"synopsys,dwc3")!=0)continue;
 		mode=fdt_getprop(tree,child,"dr_mode",&length);
-		if(!mode){
-			/* The child role driver applies the live extcon state.  Do not
-			 * assert a device-session override merely because an extcon is
-			 * present: a host cable or a detached port must start cleanly. */
-			*device_mode=false;
-			return 0;
-		}
-		if(length<=0||strnlen(mode,(size_t)length)>=(size_t)length)return EINVAL;
-		if(!strcmp(mode,"host"))*device_mode=false;
-		else if(!strcmp(mode,"peripheral")||!strcmp(mode,"otg"))*device_mode=true;
-		else return EINVAL;
+		/* Linux usb_get_dr_mode() reports UNKNOWN for a missing or an
+		 * unrecognized value, and the legacy glue enables the VBUS
+		 * override unless the child explicitly asks for host mode. */
+		*device_mode=!(mode&&length>0&&strnlen(mode,(size_t)length)<(size_t)length&&
+			!strcmp(mode,"host"));
 		return 0;
 	}
 	return ENODEV;
@@ -193,11 +188,11 @@ static int qcom_dwc3_probe(device*dev){
 	if((r=qcom_dwc3_binding_parse(dev,&wrapper->binding))!=0)goto fail;
 	dev_verbose(dev,"DWC3 resource-ok");
 	dev_verbose(dev,"DWC3 mode-scan");
-	if((r=qcom_dwc3_child_device_mode(dev,&device_mode))!=0){
-		/* A flat legacy wrapper can be probed before its child is visible.
-		 * The downstream binding defaults to host mode in that case. */
+	if((r=qcom_dwc3_legacy_child_device_mode(dev,&device_mode))!=0){
+		/* Without a child no core can claim either role; keep the
+		 * Linux UNKNOWN-to-non-host default instead of asserting host. */
 		if(r!=ENODEV)goto fail;
-		device_mode=false;
+		device_mode=true;
 	}
 	dev_verbose(dev,"DWC3 mode: %s",device_mode?"device":"host");
 	/* Paths may defer; take them before powering the controller so a retry does not cycle its GDSC. */
