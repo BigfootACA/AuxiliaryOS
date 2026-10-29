@@ -454,6 +454,18 @@ static int device_opp_selftest(void)
 } while (0)
 	check(!fixture_tree(test) && !fixture_register(test),
 	      "register native clock and domain providers");
+	{
+		device bare = {
+			.of = {
+				.fdt = &test->tree,
+				.node = fdt_path_offset(test->tree, "/clocks"),
+			},
+		};
+		device_opp *absent = NULL;
+
+		check(device_opp_get(&bare, NULL, &absent) == ENOENT && !absent,
+		      "report an absent OPP table as not found");
+	}
 	check(reject_property(test, "/opps", "opp-shared", NULL, 0, ENOTSUP),
 	      "reject unsupported shared switching");
 	check(reject_property(test, "/opps/opp-100", "opp-hz", rates, sizeof(rates), EINVAL),

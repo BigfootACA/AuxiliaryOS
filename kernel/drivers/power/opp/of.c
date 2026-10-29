@@ -160,7 +160,10 @@ int device_opp_parse(device *dev, struct device_opp *opp)
 
 	if (!tree)
 		return ENODEV;
-	if (of_count_u32(&dev->of, "operating-points-v2") != 1)
+	r = of_count_u32(&dev->of, "operating-points-v2");
+	if (r == -FDT_ERR_NOTFOUND)
+		return ENOENT;
+	if (r != 1)
 		return EINVAL;
 	r = of_parse_phandle_with_fixed_args(&dev->of, "operating-points-v2",
 					   0, 0, &table);
