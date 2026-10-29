@@ -16,6 +16,7 @@ struct blk_range_claim{
 	blk_range_claim*next;
 	void*holder;
 	sector_t start,end;
+	bool shared;
 };
 
 static void blk_wait_for_completion(completion*done){
@@ -69,9 +70,6 @@ static int bio_validate(bio*b){
 	if(unlikely(b->op!=BIO_READ&&b->op!=BIO_WRITE&&b->op!=BIO_FLUSH&&b->op!=BIO_RESET))RET(EINVAL);
 	if(unlikely(b->extended_verify&&b->op!=BIO_RESET))RET(EINVAL);
 	if(unlikely(b->op==BIO_WRITE&&blk_disk_read_only(b->disk)))RET(EROFS);
-	if(unlikely(b->op==BIO_WRITE&&blk_write_protected_range(
-		b->disk,b->sector,(b->bytes+BLOCK_SECTOR_SIZE-1)/BLOCK_SECTOR_SIZE)))
-		return EBUSY;
 	if(b->op==BIO_READ||b->op==BIO_WRITE){
 		if(!blk_disk_media_present(b->disk))RET(ENOMEDIUM);
 	}
@@ -93,6 +91,8 @@ static int bio_validate(bio*b){
 	if(unlikely(total%block))RET(EINVAL);
 	sectors=total/BLOCK_SECTOR_SIZE;
 	if(unlikely(b->sector>b->disk->capacity||sectors>b->disk->capacity-b->sector))RET(EIO);
+	if(unlikely(b->op==BIO_WRITE&&blk_write_protected_range_owner(
+		b->disk,b->sector,sectors,b->holder)))return EBUSY;
 	if(b->crypt_ctx){
 		const blk_crypto_key*key=b->crypt_ctx->bc_key;
 		bool supported;
@@ -188,7 +188,7 @@ done:
 	return r;
 }
 
-static int blk_rw(gendisk*d,sector_t sector,void*data,size_t bytes,bio_op op){
+static int blk_rw(gendisk*d,sector_t sector,void*data,size_t bytes,bio_op op,void*holder){
 	bio_vec vec={
 		.data=data,
 		.len=bytes,
@@ -200,17 +200,22 @@ static int blk_rw(gendisk*d,sector_t sector,void*data,size_t bytes,bio_op op){
 		.vecs=&vec,
 		.vec_count=1,
 		.bytes=bytes,
+		.holder=holder,
 	};
 	if(unlikely(!data||!bytes))RET(EINVAL);
 	return submit_bio(&b);
 }
 
 int blk_read(gendisk*d,sector_t sector,void*data,size_t bytes){
-	return blk_rw(d,sector,data,bytes,BIO_READ);
+	return blk_rw(d,sector,data,bytes,BIO_READ,NULL);
 }
 
 int blk_write(gendisk*d,sector_t sector,const void*data,size_t bytes){
-	return blk_rw(d,sector,(void*)data,bytes,BIO_WRITE);
+	return blk_write_owner(d,sector,data,bytes,NULL);
+}
+
+int blk_write_owner(gendisk*d,sector_t sector,const void*data,size_t bytes,void*holder){
+	return blk_rw(d,sector,(void*)data,bytes,BIO_WRITE,holder);
 }
 
 int blk_flush(gendisk*d){
@@ -260,8 +265,12 @@ int blk_claim_shared(gendisk*d){
 	if(unlikely(!(d=whole_disk(d))))RET(EINVAL);
 	spinlock_lock(&d->claim_lock);
 	if(d->claim_holder)r=EBUSY;
-	else if(unlikely(d->shared_claim_count==UINT_MAX))r=EOVERFLOW;
-	else d->shared_claim_count++;
+	else for(blk_range_claim*claim=d->range_claims;claim;claim=claim->next)
+		if(!claim->shared){r=EBUSY;break;}
+	if(!r){
+		if(unlikely(d->shared_claim_count==UINT_MAX))r=EOVERFLOW;
+		else d->shared_claim_count++;
+	}
 	spinlock_unlock(&d->claim_lock);
 	return r;
 }
@@ -287,37 +296,54 @@ bool blk_write_protected_range(gendisk*d,sector_t start,sector_t count){
 	return blk_write_protected_range_owner(d,start,count,NULL);
 }
 
+static bool range_bounds(gendisk*d,sector_t*start,sector_t count){
+	if(!d||!count||*start>d->capacity||count>d->capacity-*start)return false;
+	if(d->start_sector>UINT64_MAX-*start)return false;
+	*start+=d->start_sector;
+	return *start<=UINT64_MAX-count;
+}
+
 bool blk_write_protected_range_owner(gendisk*d,sector_t start,sector_t count,void*owner){
 	gendisk*root=whole_disk(d);
 	sector_t end;
-	bool protected=false;
-	if(unlikely(!root||!count||start>UINT64_MAX-count))return true;
+	bool protected=false,owned=false;
+	if(unlikely(!root||!range_bounds(d,&start,count)))return true;
 	end=start+count;
 	if(blk_disk_read_only(d))return true;
 	spinlock_lock(&root->claim_lock);
-	for(blk_range_claim*claim=root->range_claims;claim;claim=claim->next)
-		if(start<claim->end&&end>claim->start&&claim->holder!=owner){
+	protected=root->shared_claim_count!=0;
+	for(blk_range_claim*claim=root->range_claims;claim;claim=claim->next){
+		if(start<claim->end&&end>claim->start&&(claim->shared||claim->holder!=owner)){
 			protected=true;
 			break;
 		}
+		if(claim->holder==owner&&!claim->shared&&start>=claim->start&&end<=claim->end)
+			owned=true;
+	}
+	if(root->claim_holder&&root->claim_holder!=owner&&
+	   (root->claim_holder!=root->raw_owner||!owned))protected=true;
 	spinlock_unlock(&root->claim_lock);
 	return protected;
 }
 
-int blk_claim_range(gendisk*d,void*holder,sector_t start,sector_t count){
+static int claim_range(gendisk*d,void*holder,sector_t start,sector_t count,bool shared){
 	gendisk*root=whole_disk(d);
 	sector_t end;
 	blk_range_claim*claim;
 	int r=0;
-	if(unlikely(!root||!holder||!count||start>UINT64_MAX-count))RET(EINVAL);
+	if(unlikely(!root||!holder||!range_bounds(d,&start,count)))RET(EINVAL);
 	end=start+count;
 	if(unlikely(!(claim=malloc(sizeof(*claim)))))RET(ENOMEM);
 	spinlock_lock(&root->claim_lock);
-	if(root->claim_holder||root->shared_claim_count)r=EBUSY;
+	if(root->claim_holder||(!shared&&root->shared_claim_count))r=EBUSY;
 	if(!r)for(blk_range_claim*cur=root->range_claims;cur;cur=cur->next)
-		if(start<cur->end&&end>cur->start&&cur->holder!=holder){r=EBUSY;break;}
+		if(start<cur->end&&end>cur->start&&cur->holder!=holder&&!(shared&&cur->shared)){
+			r=EBUSY;
+			break;
+		}
 	if(!r){
 		claim->holder=holder;
+		claim->shared=shared;
 		claim->start=start;
 		claim->end=end;
 		claim->next=root->range_claims;
@@ -328,11 +354,19 @@ int blk_claim_range(gendisk*d,void*holder,sector_t start,sector_t count){
 	return r;
 }
 
+int blk_claim_range(gendisk*d,void*holder,sector_t start,sector_t count){
+	return claim_range(d,holder,start,count,false);
+}
+
+int blk_claim_range_shared(gendisk*d,void*holder,sector_t start,sector_t count){
+	return claim_range(d,holder,start,count,true);
+}
+
 void blk_release_range(gendisk*d,void*holder,sector_t start,sector_t count){
 	gendisk*root=whole_disk(d);
 	sector_t end;
 	blk_range_claim*claim=NULL;
-	if(unlikely(!root||!holder||!count||start>UINT64_MAX-count))return;
+	if(unlikely(!root||!holder||!range_bounds(d,&start,count)))return;
 	end=start+count;
 	spinlock_lock(&root->claim_lock);
 	for(blk_range_claim**link=&root->range_claims;*link;link=&(*link)->next)

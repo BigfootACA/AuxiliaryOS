@@ -2,7 +2,7 @@
 
 static void fat_release_claim(fat_super*sb,filesystem*fs){
 	if(unlikely(!sb||!sb->claimed))return;
-	if(sb->claim_count)blk_release_range(sb->disk,fs,sb->claim_start,sb->claim_count);
+	if(sb->claim_count)blk_release_range(sb->disk,sb,sb->claim_start,sb->claim_count);
 	else if(sb->shared_claim)blk_release_shared(sb->disk);
 	else blk_release(sb->disk,fs);
 	sb->claimed=false;
@@ -34,7 +34,8 @@ int fat_mount_cb(filesystem*fs,file*root){
 	sb->shared_claim=sb->read_only;
 	sb->claim_start=0;
 	sb->claim_count=disk->capacity;
-	r=blk_claim_range(disk,fs,sb->claim_start,sb->claim_count);
+	r=sb->shared_claim?blk_claim_range_shared(disk,sb,sb->claim_start,sb->claim_count):
+		blk_claim_range(disk,sb,sb->claim_start,sb->claim_count);
 	if(unlikely(r!=0))goto fail;
 	sb->claimed=true;
 	mutex_init(&sb->lock,"fat");

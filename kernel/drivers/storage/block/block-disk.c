@@ -40,7 +40,7 @@ static int disk_get_size(file*fo,size_t*size){
 	return 0;
 }
 
-static int disk_io(file*fo,void*buff,size_t len,size_t*done,bool write){
+static int disk_io(file*fo,void*buff,size_t len,size_t*done,bool write,void*holder){
 	gendisk*d=fo?fo->private:NULL;
 	size_t disk_size,total=0,chunk,off;
 	unsigned block;
@@ -63,9 +63,9 @@ static int disk_io(file*fo,void*buff,size_t len,size_t*done,bool write){
 			if(unlikely((r=blk_read(d,sector,bounce,block))!=0))break;
 			if(write){
 				memcpy(bounce+off,(char*)buff+total,chunk);
-				r=blk_write(d,sector,bounce,block);
+				r=blk_write_owner(d,sector,bounce,block,holder);
 			}else memcpy((char*)buff+total,bounce+off,chunk);
-		}else if(write)r=blk_write(d,sector,(char*)buff+total,chunk);
+		}else if(write)r=blk_write_owner(d,sector,(char*)buff+total,chunk,holder);
 		else r=blk_read(d,sector,(char*)buff+total,chunk);
 		if(unlikely(r!=0))break;
 		total+=chunk;
@@ -77,7 +77,7 @@ static int disk_io(file*fo,void*buff,size_t len,size_t*done,bool write){
 }
 
 static int disk_read(file*fo,void*buff,size_t len,size_t*done){
-	return disk_io(fo,buff,len,done,false);
+	return disk_io(fo,buff,len,done,false,NULL);
 }
 
 static int disk_write(file*fo,const void*buff,size_t len,size_t*done){
@@ -85,7 +85,7 @@ static int disk_write(file*fo,const void*buff,size_t len,size_t*done){
 	unsigned char token;
 	int r;
 	if((r=blk_raw_write_begin(d,&token)))return r;
-	r=disk_io(fo,(void*)buff,len,done,true);
+	r=disk_io(fo,(void*)buff,len,done,true,&token);
 	blk_raw_write_end(d,&token);
 	return r;
 }

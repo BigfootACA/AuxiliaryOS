@@ -258,7 +258,7 @@ static void fat_suite(fat_kind kind){
 	file*fo=NULL;
 	file_metadata expected=metadata_request(true),actual,invalid;
 	char label[32],name[FILE_NAME_MAX];
-	uint8_t boot[BLOCK_SECTOR_SIZE],backup[BLOCK_SECTOR_SIZE];
+	uint8_t boot[BLOCK_SECTOR_SIZE];
 	unsigned offset=kind==FAT_KIND_32?71:43;
 	if(!check(fat_test_disk_init(&disk,kind)==0&&fat_boot_labels(&disk,kind)==0,"initialize FAT metadata image and BPB labels"))goto out;
 	if(!check(mount_open(&fat_driver,&disk.disk,&mount)==0,"mount isolated FAT metadata image"))goto out;
@@ -290,7 +290,7 @@ static void fat_suite(fat_kind kind){
 	);
 	check(blk_read(&disk.disk,0,boot,sizeof(boot))==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT primary BPB label matches root label entry");
 	if(kind==FAT_KIND_32)
-		check(blk_read(&disk.disk,6,backup,sizeof(backup))==0&&!memcmp(backup+offset,"META VOLUME",11),"FAT32 backup BPB label matches root label entry");
+		check(blk_read(&disk.disk,6,boot,sizeof(boot))==0&&!memcmp(boot+offset,"META VOLUME",11),"FAT32 backup BPB label matches root label entry");
 	file_unref(fo);
 	fo=NULL;
 	mount_close(&mount);

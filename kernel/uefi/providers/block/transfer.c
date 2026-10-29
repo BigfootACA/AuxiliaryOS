@@ -74,7 +74,7 @@ efi_status efi_block_transfer(efi_block_request*request){
 		if(write){
 			r=mm_copy_from_user(request->domain->mm,(uint8_t*)bounce+inside,request->buffer+completed,length);
 			if(!r&&request_cancelled(request))r=ECANCELED;
-			if(!r)r=blk_write(disk,sector,bounce,transfer);
+			if(!r)r=blk_write_owner(disk,sector,bounce,transfer,request);
 		}else r=mm_copy_to_user(request->domain->mm,request->buffer+completed,(uint8_t*)bounce+inside,length);
 		if(r)break;
 		if(blk_disk_media_generation(disk)!=request->generation){

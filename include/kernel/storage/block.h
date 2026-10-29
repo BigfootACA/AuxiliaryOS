@@ -160,6 +160,7 @@ struct bio{
 	completion done;
 	bio_end_io_t end_io;
 	void*private;
+	void*holder;
 	bio_crypt_ctx*crypt_ctx;
 	/* Set by the block core only while the request is dispatched. */
 	blk_crypto_keyslot*crypt_keyslot;
@@ -339,6 +340,7 @@ extern int blk_crypto_prepare_key(
 );
 extern int blk_read(gendisk*disk,sector_t sector,void*data,size_t bytes);
 extern int blk_write(gendisk*disk,sector_t sector,const void*data,size_t bytes);
+extern int blk_write_owner(gendisk*disk,sector_t sector,const void*data,size_t bytes,void*holder);
 extern int blk_flush(gendisk*disk);
 extern int blk_reset(gendisk*disk,bool extended_verify);
 extern int blk_claim(gendisk*disk,void*holder);
@@ -346,6 +348,7 @@ extern void blk_release(gendisk*disk,void*holder);
 extern int blk_claim_shared(gendisk*disk);
 extern void blk_release_shared(gendisk*disk);
 extern int blk_claim_range(gendisk*disk,void*holder,sector_t start,sector_t count);
+extern int blk_claim_range_shared(gendisk*disk,void*holder,sector_t start,sector_t count);
 extern void blk_release_range(gendisk*disk,void*holder,sector_t start,sector_t count);
 extern bool blk_claimed(gendisk*disk);
 extern gendisk*blk_disk_get_by_name(const char*name);

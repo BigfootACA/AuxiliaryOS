@@ -5,6 +5,7 @@
 #define TAG "fat-ro-firmware-test"
 #include<kernel/firmware/firmware.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/fs/block-volume.h>
 #include<kernel/tests/selftest.h>
 
 typedef struct readonly_image{
@@ -52,7 +53,7 @@ static int read_image(fat_kind kind,bool hardware){
 	fat_test_disk*td=image?&image->backing:NULL;
 	fat_test_mount mount={0};
 	const firmware*fw=NULL;
-	file*folder=NULL,*fo=NULL,*denied=NULL;
+	file*folder=NULL,*fo=NULL,*denied=NULL,*alias=NULL;
 	char data[sizeof(payload)];
 	size_t done=0;
 	bool disk_added=false,partition_added=false;
@@ -94,11 +95,18 @@ static int read_image(fat_kind kind,bool hardware){
 	if(!check(!r&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload)),
 		"load firmware through the read-only partition URL"))goto out;
 	check(!file_sync(fw->source),"sync the firmware source without flushing storage");
+	r=file_open(NULL,&alias,"msdos://[block:partlabel:fat-ro-firmware]/image/firmware.bin",FILE_READ);
+	check(!r&&alias&&alias->fs==fw->source->fs,"FAT URL aliases reuse one anonymous superblock");
+	if(alias)file_unref(alias),alias=NULL;
+	r=file_open_block_volume(&fat_driver,partition->registry_id,true,&alias);
+	check(!r&&alias&&alias->fs==fw->source->fs,"firmware and URL roots reuse one anonymous superblock");
+	if(alias)file_unref(alias),alias=NULL;
 	release_firmware(fw),fw=NULL;
 	r=request_firmware_in(&fw,"vfat://[block:partlabel:fat-ro-firmware]/image","path/firmware.bin",NULL);
 	check(!r&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload)),
 		"reload firmware after syncing and closing a read-only source");
 out:
+	if(alias)file_unref(alias);
 	if(fw)release_firmware(fw);
 	if(denied)file_unref(denied);
 	if(fo)file_unref(fo);

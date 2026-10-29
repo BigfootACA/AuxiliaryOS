@@ -168,11 +168,16 @@ static int fat_test_repeated_claim(fat_test_disk*td,fat_test_mount*mount){
 	r=fat_test_mount_open(td,&other);
 	fat_test_check(r==EBUSY,"a second FAT mount cannot claim the same disk");
 	if(!r)fat_test_mount_close(&other);
-	fat_test_check(blk_claimed(&td->disk)&&td->disk.claim_count==1,"a rejected duplicate claim leaves the original claim intact");
+	fat_test_check(blk_claimed(&td->disk)&&
+		blk_write_protected_range(&td->disk,0,td->disk.capacity)&&
+		!blk_write_protected_range_owner(&td->disk,0,td->disk.capacity,mount->fs->userdata),
+		"a rejected duplicate claim leaves the original claim intact");
 	if(unlikely(!(alias=file_new())))RET(ENOMEM);
 	alias->fs=filesystem_ref(mount->fs),alias->type=FILE_FOLDER;
 	r=fat_super_mount(mount->fs,alias);
-	fat_test_check(r==0&&td->disk.claim_count==1,"mounting another root handle reuses the existing superblock claim");
+	fat_test_check(r==0&&alias->userdata==mount->root->userdata&&
+		!blk_write_protected_range_owner(&td->disk,0,td->disk.capacity,mount->fs->userdata),
+		"mounting another root handle reuses the existing superblock claim");
 	file_unref(alias);
 	return r;
 }

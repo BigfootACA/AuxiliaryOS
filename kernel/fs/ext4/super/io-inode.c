@@ -24,7 +24,7 @@ int ext_flush_media(ext_super*sb){
 static int ext_raw_transfer(ext_super*sb,sector_t sector,void*data,size_t bytes,bool write){
 	int r;
 	if((r=ext_check_media(sb)))return r;
-	if(write)return blk_write(sb->disk,sector,data,bytes);
+	if(write)return blk_write_owner(sb->disk,sector,data,bytes,sb);
 	return blk_read(sb->disk,sector,data,bytes);
 }
 

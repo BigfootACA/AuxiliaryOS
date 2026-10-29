@@ -178,7 +178,7 @@ static int scsi_transfer(storage_command*cmd,void*buffer,size_t length,bool writ
 		if(write||cmd->done+length>sizeof(cmd->data))r=EINVAL;
 		else memcpy(buffer,cmd->data+cmd->done,length);
 	}else if(!length||length%lun->block_size)r=EINVAL;
-	else if(lun->disk)r=write?blk_write(lun->disk,offset/512U,buffer,length):
+	else if(lun->disk)r=write?blk_write_owner(lun->disk,offset/512U,buffer,length,lun):
 		blk_read(lun->disk,offset/512U,buffer,length);
 	else r=write?file_pwrite(lun->backing,offset,buffer,length):
 		file_pread(lun->backing,offset,buffer,length);

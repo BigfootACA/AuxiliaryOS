@@ -13,6 +13,7 @@
 #include"fs.h"
 #include<kernel/core/board-serial.h>
 #include<kernel/storage/block.h>
+#include<kernel/fs/block-volume.h>
 
 typedef struct file_url_entry file_url_entry;
 
@@ -36,10 +37,6 @@ static bool file_url_scheme_char(char value){
 	return
 		(value>='a'&&value<='z')||(value>='A'&&value<='Z')||
 		(value>='0'&&value<='9')||value=='-'||value=='_'||value=='+'||value=='.';
-}
-
-static void file_url_release_disk(void*source){
-	blk_disk_put(source);
 }
 
 static int file_url_hex(char value){
@@ -135,49 +132,23 @@ static int file_url_block_device(
 }
 
 static int file_url_mount_block(
-	filesystem**out,file**root_out,fs_driver*driver,gendisk*disk,
-	const char*device,size_t device_length
+	filesystem**out,file**root_out,fs_driver*driver,gendisk*disk
 ){
-	filesystem*fs=NULL;
 	file*root=NULL;
-	int written,r;
 	if(unlikely(!out||!root_out||!driver||!disk))RET(EINVAL);
 	*out=NULL,*root_out=NULL;
-	if(unlikely(!(fs=filesystem_new()))){
-		blk_disk_put(disk);
-		RET(ENOMEM);
-	}
-	fs->anonymous=true;
-	fs->drv=driver;
-	fs->source=disk;
-	fs->source_release=file_url_release_disk;
-	fs->mount_flags=MS_RDONLY;
-	strlcpy(fs->name,disk->name,sizeof(fs->name));
-	written=snprintf(fs->source_name,sizeof(fs->source_name),"[%.*s]",(int)device_length,device);
-	if(unlikely(written<0||(size_t)written>=sizeof(fs->source_name))){
-		filesystem_unref(fs);
-		RET(ENAMETOOLONG);
-	}
-	if(unlikely(!(root=file_new()))){
-		filesystem_unref(fs);
-		RET(ENOMEM);
-	}
-	root->fs=filesystem_ref(fs);
-	root->type=FILE_FOLDER;
-	root->flags=FILE_READ;
-	if(unlikely((r=driver->fs_mount(fs,root))!=0)){
-		file_unref(root);
-		filesystem_unref(fs);
-		return r;
-	}
-	*out=fs,*root_out=root;
+	int r=file_open_block_volume(driver,disk->registry_id,true,&root);
+	blk_disk_put(disk);
+	if(r)return r;
+	*out=filesystem_ref(root->fs),*root_out=root;
 	return 0;
 }
 
 /* The cached root for driver on disk, with a reference for the caller. file_url_lock is held. */
 static file*file_url_find_locked(fs_driver*driver,gendisk*disk,const char*key){
 	for(file_url_entry*entry=file_url_entries;entry;entry=entry->next)
-		if(entry->driver==driver&&(disk?entry->disk==disk:
+		if((entry->driver==driver||(disk&&entry->driver->fs_mount==driver->fs_mount&&
+			entry->driver->fs_umount==driver->fs_umount))&&(disk?entry->disk==disk:
 			entry->key&&key&&!strcmp(entry->key,key)))return file_ref(entry->root);
 	return NULL;
 }
@@ -187,7 +158,7 @@ static file*file_url_find_locked(fs_driver*driver,gendisk*disk,const char*key){
  * first accesses racing each other keep whichever mount was recorded first.
  */
 static int file_url_get_root(
-	file**out,fs_driver*driver,gendisk*disk,const char*device,size_t device_length
+	file**out,fs_driver*driver,gendisk*disk
 ){
 	file_url_entry*entry;
 	filesystem*fs=NULL;
@@ -205,7 +176,7 @@ static int file_url_get_root(
 		RET(ENOMEM);
 	}
 	/* The filesystem takes over the disk reference, also when mounting fails. */
-	if(unlikely((r=file_url_mount_block(&fs,&root,driver,disk,device,device_length))!=0)){
+	if(unlikely((r=file_url_mount_block(&fs,&root,driver,disk))!=0)){
 		free(entry);
 		return r;
 	}
@@ -355,7 +326,7 @@ static int file_url_open_slotted(
 		int r;
 		if(written<0||(size_t)written>=sizeof(label))RET(ENAMETOOLONG);
 		if((r=file_url_block_device(&disk,label,(size_t)written))!=0)continue;
-		if((r=file_url_get_root(&root,driver,disk,label,(size_t)written))==0){
+		if((r=file_url_get_root(&root,driver,disk))==0){
 			r=file_open_mode(root,out,path[0]?path:".",flag,mode);
 			file_unref(root);
 			if(!r)return 0;
@@ -413,7 +384,7 @@ int file_url_open_mode(
 		goto done;
 	}
 	if(unlikely(r!=0))goto done;
-	if(unlikely((r=file_url_get_root(&root,driver,disk,device,device_length))!=0))goto done;
+	if(unlikely((r=file_url_get_root(&root,driver,disk))!=0))goto done;
 	r=file_open_mode(root,out,path[0]?path:".",flag,mode);
 done:
 	if(root)file_unref(root);

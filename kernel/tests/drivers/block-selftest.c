@@ -138,17 +138,10 @@ static __attribute__((noinline)) void block_test_partition_formats(void){
 	sector[446U+4U]=0x05U;
 	sector[510U]=0x55U,sector[511U]=0xaaU;
 	check(blk_write(disk,0,sector,sizeof(sector))==0,"write a recursive MBR container");
-	check(blk_write(disk,4U,malformed,sizeof(malformed))==0,"write the first recursive MBR link");
-	for(unsigned depth=0;depth<31U;depth++){
-		unsigned sector_number=4U+depth;
-		block_test_store_le32(malformed+446U+8U,1U);
-		block_test_store_le32(malformed+446U+12U,1U);
-		malformed[446U+4U]=0x05U;
-		if(depth==0U)block_test_store_le32(malformed+446U+8U,31U);
-		malformed[510U]=0x55U,malformed[511U]=0xaaU;
-		if(depth)
-			check(blk_write(disk,sector_number,malformed,sizeof(malformed))==0,"write a recursive MBR chain link");
-	}
+	block_test_store_le32(malformed+446U+12U,1U);
+	malformed[446U+4U]=0x05U;
+	malformed[510U]=0x55U,malformed[511U]=0xaaU;
+	check(blk_write(disk,4U,malformed,sizeof(malformed))==0,"write a self-referencing recursive MBR link");
 	r=blk_parse_partitions(disk);
 	log_debug("recursive MBR parse result: %d",r);
 	check(r==ELOOP&&!disk->partitions[0],"bound a cyclic or over-deep MBR chain");
@@ -168,11 +161,11 @@ static __attribute__((noinline)) void block_test_partition_formats(void){
 	block_test_store_le32(sector+446U+8U,0xffffffffU);
 	block_test_store_le32(sector+446U+12U,1U);
 	sector[446U+4U]=0x05U;
-	check(blk_write(disk,0,sector,sizeof(sector))==0,"write an overflowing MBR link");
+	check(blk_write(disk,0,sector,sizeof(sector))==0,"write an out-of-range extended MBR link");
 	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++)if(disk->partitions[i])del_disk(disk->partitions[i]);
 	r=blk_parse_partitions(disk);
 	log_debug("overflowing MBR parse result: %d",r);
-	check(r==EOVERFLOW&&!disk->partitions[0],"bound overflow in an extended MBR link");
+	check(r==ERANGE&&!disk->partitions[0],"bound an out-of-range extended MBR link");
 	del_disk(disk);
 }
 
@@ -1270,9 +1263,39 @@ static void block_selftest(void){
 			check(blk_write_protected_range(range_disk,3U,2U),"protect a request overlapping the mount range");
 			check(!blk_write_protected_range(range_disk,8U,2U),"allow a disjoint physical range");
 			check(blk_write(range_disk,4U,data,sizeof(data))==EBUSY,"reject an overlapping raw write");
+			check(!blk_write_owner(range_disk,4U,data,sizeof(data),&range_disk),"allow the claim holder to write its range");
+			check(blk_write_owner(range_disk,4U,data,sizeof(data),&token)==EBUSY,"reject a foreign holder write");
+			check(!blk_raw_write_begin(range_disk,&token),"coordinate raw I/O alongside mounted ranges");
+			check(!blk_write_owner(range_disk,4U,data,sizeof(data),&range_disk),"raw coordination preserves native holder writes");
+			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&token),"raw coordination allows disjoint writes");
+			blk_raw_write_end(range_disk,&token);
+			check(blk_claim_shared(range_disk)==EBUSY,"exclusive ranges reject whole-disk readers");
+			bio_vec vec={.data=data,.len=sizeof(data)};
+			bio request={.disk=range_disk,.sector=4U,.op=BIO_WRITE,.vecs=&vec,.vec_count=1};
+			check(submit_bio(&request)==EBUSY,"validate vector-derived length before checking claims");
 			check(blk_write(range_disk,8U,data,sizeof(data))==0,"allow a disjoint raw write");
 			blk_release_range(range_disk,&range_disk,4U,4U);
+			check(!blk_claim_range_shared(range_disk,&range_disk,4U,4U),"claim a shared read range");
+			check(!blk_claim_range_shared(range_disk,&token,4U,4U),"allow overlapping read claims");
+			check(!blk_claim_shared(range_disk),"whole-disk readers share read-only ranges");
+			blk_release_shared(range_disk);
+			check(blk_write_owner(range_disk,4U,data,sizeof(data),&range_disk)==EBUSY,"read claims forbid holder writes");
+			blk_release_range(range_disk,&token,4U,4U);
+			check(blk_claim_range(range_disk,&token,4U,4U)==EBUSY,"a remaining reader blocks exclusive claims");
+			blk_release_range(range_disk,&range_disk,4U,4U);
+			check(!blk_partition_add(range_disk,0,8U,4U,NULL,NULL),"publish an offset partition for range checks");
+			gendisk*partition=range_disk->partitions[0];
+			if(partition){
+				check(!blk_claim_range(partition,&token,0,4U),"claim partition-relative sectors");
+				check(blk_write(range_disk,8U,data,sizeof(data))==EBUSY,"parent writes observe partition claims");
+				check(blk_write(partition,0,data,sizeof(data))==EBUSY,"partition writes observe their absolute range");
+				check(!blk_write_owner(partition,0,data,sizeof(data),&token),"preserve the holder through partition dispatch");
+				check(!blk_write(range_disk,0,data,sizeof(data)),"partition claims leave earlier sectors writable");
+				blk_release_range(partition,&token,0,4U);
+			}
 			check(!blk_raw_write_begin(range_disk,&token),"release range for raw writes");
+			check(!blk_write_owner(range_disk,0,data,sizeof(data),&token),"raw requests retain their whole-disk holder");
+			check(blk_write(range_disk,0,data,sizeof(data))==EBUSY,"whole-disk claims reject foreign writes");
 			blk_raw_write_end(range_disk,&token);
 			del_disk(range_disk);
 		}

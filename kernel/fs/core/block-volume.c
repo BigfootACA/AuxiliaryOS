@@ -87,7 +87,8 @@ static int open_volume(fs_driver*driver,gendisk*disk,const blk_disk_record*recor
 		spinlock_lock(&fs_lock);
 		for(list*l=list_first(volumes);l;l=list_next(l)){
 			container_val(volume,l,block_volume,node);
-			if(volume->disk_id!=record->id||volume->fs->drv!=driver)continue;
+			if(volume->disk_id!=record->id||volume->fs->drv->fs_mount!=driver->fs_mount||
+			   volume->fs->drv->fs_umount!=driver->fs_umount)continue;
 			if(volume->state==BLOCK_VOLUME_CLOSING){
 				waiting=true;
 				break;
