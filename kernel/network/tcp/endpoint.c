@@ -595,9 +595,17 @@ tcp_tx_segment*tcp_segment_new_sack(
 	);
 }
 
+static void tcp_timer_notify_locked(
+	tcp_endpoint*endpoint,uint64_t before,uint64_t now
+){
+	if(tcp_timer_deadline_locked(endpoint,now)<before)
+		wait_queue_wake(&tcp_timer_wait);
+}
+
 /* endpoint->lock is held by the caller; queue takes its own reference. */
 void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment){
 	uint64_t now=timer_read_milliseconds();
+	uint64_t before=tcp_timer_deadline_locked(endpoint,now);
 	tcp_persist_stop_locked(endpoint);
 	segment->transmit_started_ms=now;
 	segment->rto_ms=endpoint->rto_ms;
@@ -609,7 +617,7 @@ void tcp_tx_queue_locked(tcp_endpoint*endpoint,tcp_tx_segment*segment){
 	endpoint->send_bytes+=segment->payload_length;
 	if(!segment->transmitted)endpoint->notsent_bytes+=segment->payload_length;
 	tcp_chrono_refresh_locked(endpoint,now);
-	wait_queue_wake(&tcp_timer_wait);
+	tcp_timer_notify_locked(endpoint,before,now);
 }
 
 /* endpoint->lock is held; old_tail also has a caller-owned reference. */
@@ -618,6 +626,7 @@ bool tcp_tx_replace_tail_locked(
 	tcp_tx_segment*replacement,size_t appended
 ){
 	uint64_t now=timer_read_milliseconds();
+	uint64_t before;
 	if(unlikely(
 		!endpoint||!old_tail||!replacement||!appended||
 		endpoint->retransmit.tail!=&old_tail->node||!old_tail->queued||
@@ -633,6 +642,7 @@ bool tcp_tx_replace_tail_locked(
 		replacement->end_sequence!=old_tail->end_sequence+(uint32_t)appended||
 		replacement->queued||replacement->transmitted
 	))return false;
+	before=tcp_timer_deadline_locked(endpoint,now);
 	list_queue_remove(&endpoint->retransmit,&old_tail->node);
 	old_tail->queued=false;
 	replacement->transmit_started_ms=old_tail->transmit_started_ms;
@@ -646,7 +656,7 @@ bool tcp_tx_replace_tail_locked(
 	endpoint->notsent_bytes+=appended;
 	tcp_tx_put(old_tail);
 	tcp_chrono_refresh_locked(endpoint,now);
-	wait_queue_wake(&tcp_timer_wait);
+	tcp_timer_notify_locked(endpoint,before,now);
 	return true;
 }
 
@@ -661,9 +671,11 @@ static void tcp_tx_output_retry_clear_locked(
 void tcp_tx_mark_transmitted_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment
 ){
-	uint64_t now;
+	uint64_t now,before;
 	if(!endpoint||!segment||segment->transmitted)return;
 	now=timer_read_milliseconds();
+	before=segment->queued?tcp_timer_deadline_locked(endpoint,now):UINT64_MAX;
+	segment->transmitted=true;
 	/* Loopback can ACK and retire the segment before this completion runs.
 	 * Still count a successful first transmission even when !queued. */
 	if(segment->queued){
@@ -681,9 +693,8 @@ void tcp_tx_mark_transmitted_locked(
 			tcp_rate_check_app_limited_locked(endpoint);
 		tcp_tx_output_retry_clear_locked(endpoint,segment);
 		wait_queue_wake_all(&endpoint->write_wait);
-		wait_queue_wake(&tcp_timer_wait);
+		tcp_timer_notify_locked(endpoint,before,now);
 	}
-	segment->transmitted=true;
 	if(segment->payload_length)endpoint->last_data_sent_ms=now;
 	tcp_output_account_locked(endpoint,segment->payload_length);
 }
@@ -807,6 +818,7 @@ void tcp_tx_retire_locked(
 	uint32_t highest_sacked=0;
 	uint32_t reordering_sequence=0;
 	uint64_t now=timer_read_milliseconds();
+	uint64_t before=tcp_timer_deadline_locked(endpoint,now);
 	bool advanced=tcp_seq_after(acknowledgement,endpoint->snd_una);
 	bool had_sacked=advanced&&tcp_highest_sacked_locked(
 		endpoint,&highest_sacked
@@ -907,9 +919,9 @@ void tcp_tx_retire_locked(
 			oldest->rto_ms=endpoint->rto_ms;
 			oldest->rto_retry_pending=false;
 			oldest->deadline=now+oldest->rto_ms;
-			wait_queue_wake(&tcp_timer_wait);
 		}
 	}
 	tcp_chrono_refresh_locked(endpoint,now);
+	tcp_timer_notify_locked(endpoint,before,now);
 	wait_queue_wake_all(&endpoint->write_wait);
 }

@@ -22,7 +22,7 @@ static void output_ack_case(unsigned int mode)
 	tcp_endpoint *endpoint = tcp_endpoint_new(NULL, AF_INET);
 	tcp_tx_segment *head, *tail;
 	list_queue retired = { 0 };
-	uint64_t deadline, before, after;
+	uint64_t deadline, before, after, generation;
 	list *node;
 
 	inet_address_set_ipv4(&flow.local.address, htonl(0xc0000201));
@@ -38,9 +38,20 @@ static void output_ack_case(unsigned int mode)
 	endpoint->state = TCP_ESTABLISHED;
 	endpoint->snd_una = endpoint->snd_nxt = 100;
 	endpoint->snd_wnd = endpoint->congestion_window = 65535;
+	generation = __atomic_load_n(&tcp_timer_wait.generation, __ATOMIC_ACQUIRE);
 	tcp_tx_queue_locked(endpoint, head);
+	output_check(tcp_timer_deadline_locked(endpoint, 0) == UINT64_MAX &&
+		     __atomic_load_n(&tcp_timer_wait.generation, __ATOMIC_ACQUIRE) == generation,
+		     "unsent data does not arm a retransmission timer");
 	tcp_tx_mark_transmitted_locked(endpoint, head);
+	output_check(tcp_timer_deadline_locked(endpoint, 0) == head->deadline &&
+		     __atomic_load_n(&tcp_timer_wait.generation, __ATOMIC_ACQUIRE) != generation,
+		     "the first successful output notifies the armed retransmission deadline");
+	generation = __atomic_load_n(&tcp_timer_wait.generation, __ATOMIC_ACQUIRE);
 	tcp_tx_queue_locked(endpoint, tail);
+	output_check(tcp_timer_deadline_locked(endpoint, 0) == head->deadline &&
+		     __atomic_load_n(&tcp_timer_wait.generation, __ATOMIC_ACQUIRE) == generation,
+		     "appending behind transmitted data retains the existing timer notification");
 	if (mode == 0)
 		tcp_tx_initial_output_result_locked(endpoint, tail, EAGAIN);
 	else if (mode == 1)
