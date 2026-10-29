@@ -191,6 +191,41 @@ static bool config_publish(int bus,ipcbus_value*root){
 	return result==0;
 }
 
+static bool config_with_extra(int bus,bool extra){
+	return config_publish(bus,config_value(extra));
+}
+
+static bool config_auth(int bus,int mode){
+	ipcbus_value*root=config_value(false),*routes,*route,*auth;
+	if(!root)return false;
+	routes=ipcbus_value_get(root,"routes");
+	route=ipcbus_value_get(routes,"public");
+	if(mode==0){
+		auth=ipcbus_value_map();
+		if(!auth||!map_string(auth,"type","basic")||!map_string(auth,"user","guest")||
+			!map_string(auth,"password","guest")||!map_set(root,"auth",auth)||
+			!map_string(route,"auth","none"))goto fail;
+	}else{
+		if(!map_string(route,"path",mode==3?"/secretcfg":"/badcfg")||
+			!map_string(route,"auth","none"))goto fail;
+		if(mode==1){if(!map_bool(root,"auth",false))goto fail;}
+		else if(mode==2){
+			auth=ipcbus_value_map();
+			if(!auth||!map_string(auth,"type","basic")||!map_string(auth,"user","guest")||
+				!map_set(root,"auth",auth))goto fail;
+		}else{
+			auth=ipcbus_value_map();
+			if(!auth||!map_string(auth,"type","token")||
+				!map_string(auth,"secret","/run/secrets/http-token")||
+				!map_set(root,"auth",auth))goto fail;
+		}
+	}
+	return config_publish(bus,root);
+fail:
+	ipcbus_value_free(root);
+	return false;
+}
+
 static int reader_fill(test_reader*reader){
 	if(reader->offset<reader->length)return 1;
 	for(;;){
@@ -378,6 +413,16 @@ static int request_endpoint(const char*host,const char*port,
 	int result=exchange(fd,request,head,response);
 	close(fd);
 	return result;
+}
+
+static bool wait_status(const char*request,int status,unsigned timeout_ms){
+	uint64_t end=now_ms()+timeout_ms;
+	do{
+		if(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,request,false,&response_a)==0&&
+			response_a.status==status)return true;
+		usleep(50000);
+	}while(now_ms()<end);
+	return false;
 }
 
 static bool wait_listener(const char*host,const char*port,bool up,unsigned timeout_ms){
@@ -780,6 +825,41 @@ static void test_limits_and_permissions(void){
 	}
 }
 
+static void test_auth_inheritance(int bus){
+	static const char *static_auth=
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	static const char *static_creds=
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n"
+		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nConnection: close\r\n\r\n";
+	static const char *public_route=
+		"GET /public/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	static const char *badcfg=
+		"GET /badcfg/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	static const char *secretcfg=
+		"GET /secretcfg/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	check(config_auth(bus,0),"publish inherited authentication policy");
+	check(wait_status(static_auth,401,10000),"omitted route auth inherits global auth");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,public_route,false,&response_a)==0&&
+		response_a.status==200,"route auth none explicitly opts out");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,static_creds,false,&response_a)==0&&
+		response_a.status==200,"inherited auth accepts configured credentials");
+	check(config_auth(bus,1),"publish config with boolean auth opt-out");
+	usleep(500000);
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,badcfg,false,&response_a)==0&&
+		response_a.status==404&&wait_status(static_auth,401,1000),
+		"boolean auth disable is rejected without replacing policy");
+	check(config_auth(bus,2),"publish config with missing auth secret");
+	usleep(500000);
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,badcfg,false,&response_a)==0&&
+		response_a.status==404&&wait_status(static_auth,401,1000),
+		"enabled auth without credentials is rejected");
+	check(config_auth(bus,3),"publish token authentication with confd secret");
+	check(wait_status(secretcfg,200,10000),
+		"token authentication accepts a confd secret path");
+	check(config_with_extra(bus,false),"restore unauthenticated policy");
+	check(wait_status(static_auth,200,10000),"restored policy removes inherited auth");
+}
+
 static bool child_request(const char*request){
 	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
 	if(fd<0)return false;
@@ -927,6 +1007,7 @@ int main(void){
 			test_slowloris();
 			test_bad_requests();
 			test_limits_and_permissions();
+			test_auth_inheritance(bus);
 			test_concurrency();
 			test_log_and_reload(bus);
 			test_client_tools();

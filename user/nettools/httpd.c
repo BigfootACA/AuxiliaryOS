@@ -154,42 +154,54 @@ static int parse_headers(const ipcbus_value*map,httpd_header*headers,size_t*coun
 	return 0;
 }
 
+static int auth_validate(const httpd_auth*auth){
+	bool basic;
+	if(!auth->enabled)return 0;
+	basic=!strcmp(auth->type,"basic");
+	if(!basic&&strcmp(auth->type,"token")){errno=EINVAL;return -1;}
+	if(auth->secret[0]&&auth->secret[0]!='/'){errno=EINVAL;return -1;}
+	if(auth->secret[0]){
+		if(basic&&!auth->user[0]){errno=EINVAL;return -1;}
+		return 0;
+	}
+	if(basic){
+		if(!auth->user[0]||!auth->password[0]){errno=EINVAL;return -1;}
+	}else if(!auth->token[0]){errno=EINVAL;return -1;}
+	return 0;
+}
+
 static int parse_auth(const ipcbus_value*value,const httpd_auth*base,httpd_auth*out){
 	httpd_auth auth=base?*base:(httpd_auth){0};
-	if(!value||ipcbus_value_type(value)==IPCBUS_TYPE_NULL){
-		*out=(httpd_auth){0};
-		return 0;
-	}
-	if(ipcbus_value_type(value)==IPCBUS_TYPE_BOOL){
-		bool enabled;
-		if(!ipcbus_value_as_bool(value,&enabled)){errno=EINVAL;return -1;}
-		if(!enabled)auth=(httpd_auth){0};
-		else if(!auth.type[0]){errno=EINVAL;return -1;}
-		auth.enabled=enabled;
-		*out=auth;
-		return 0;
-	}
+	const char*string;
+	if(!value){*out=auth;return 0;}
 	if(ipcbus_value_type(value)==IPCBUS_TYPE_STRING){
-		const char*type=NULL;
-		if(!text_value(value,&type,NULL)||strlen(type)>=sizeof(auth.type)){errno=EINVAL;return -1;}
-		copy_string(auth.type,sizeof(auth.type),type);
+		if(!text_value(value,&string,NULL)||strlen(string)>=sizeof(auth.type)){
+			errno=EINVAL;return -1;
+		}
+		if(!strcmp(string,"none")){*out=(httpd_auth){0};return 0;}
+		if(!copy_string(auth.type,sizeof(auth.type),string))return -1;
 		auth.enabled=true;
-		*out=auth;
-		return 0;
+		if(auth_validate(&auth)<0)return -1;
+		*out=auth;return 0;
 	}
 	if(ipcbus_value_type(value)!=IPCBUS_TYPE_MAP){errno=EINVAL;return -1;}
-	const char*string;
 	if((string=map_string(value,"type"))){
 		if(strlen(string)>=sizeof(auth.type)){errno=EINVAL;return -1;}
-		copy_string(auth.type,sizeof(auth.type),string);
+		if(!strcmp(string,"none")){*out=(httpd_auth){0};return 0;}
+		if(!copy_string(auth.type,sizeof(auth.type),string))return -1;
 	}
-	if((string=map_string(value,"user")))copy_string(auth.user,sizeof(auth.user),string);
-	if((string=map_string(value,"password")))copy_string(auth.password,sizeof(auth.password),string);
-	if((string=map_string(value,"token")))copy_string(auth.token,sizeof(auth.token),string);
-	if((string=map_string(value,"secret")))copy_string(auth.secret,sizeof(auth.secret),string);
-	auth.enabled=map_bool(value,"enabled",true);
-	if(auth.enabled&&strcmp(auth.type,"basic")&&strcmp(auth.type,"token")){errno=EINVAL;return -1;}
-	if(auth.enabled&&auth.secret[0]&&auth.secret[0]!='/'){errno=EINVAL;return -1;}
+	const ipcbus_value*enabled=map_value(value,"enabled");
+	if(enabled){
+		bool value;
+		if(!ipcbus_value_as_bool(enabled,&value)||!value){errno=EINVAL;return -1;}
+	}
+	if((string=map_string(value,"user"))&&!copy_string(auth.user,sizeof(auth.user),string))return -1;
+	if((string=map_string(value,"password"))&&
+		!copy_string(auth.password,sizeof(auth.password),string))return -1;
+	if((string=map_string(value,"token"))&&!copy_string(auth.token,sizeof(auth.token),string))return -1;
+	if((string=map_string(value,"secret"))&&!copy_string(auth.secret,sizeof(auth.secret),string))return -1;
+	auth.enabled=true;
+	if(auth_validate(&auth)<0)return -1;
 	*out=auth;
 	return 0;
 }
