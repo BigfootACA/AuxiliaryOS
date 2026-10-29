@@ -72,6 +72,8 @@ typedef struct virtio_blk{
 	dma_addr_t bounce_dma;
 	size_t bounce_size;
 	bio*pending;
+	void*completed;
+	uint32_t completed_used;
 	bool removed;
 }virtio_blk;
 
@@ -127,6 +129,22 @@ static void vblk_copy_from_bounce(virtio_blk*blk,bio*b){
 		memcpy(b->vecs[i].data,blk->bounce+off,b->vecs[i].len);
 		off+=b->vecs[i].len;
 	}
+}
+
+static void*vblk_take_completion(virtio_blk*blk,uint32_t*used){
+	void*cookie;
+	uintn_t flags;
+	if(unlikely(!blk))return NULL;
+	flags=spinlock_lock_irqsave(&blk->queue.lock);
+	cookie=blk->completed;
+	if(!cookie)cookie=virtio_queue_get_buf(blk->vq,used);
+	if(cookie==blk->completed){
+		if(used)*used=blk->completed_used;
+		blk->completed=NULL;
+		blk->completed_used=0;
+	}
+	spinlock_unlock_irqrestore(&blk->queue.lock,flags);
+	return cookie;
 }
 
 static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
@@ -191,7 +209,7 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 	 * continues to sleep on the interrupt-driven completion below.
 	 */
 	if(unlikely(!sched_is_enabled())){
-		while(!(cookie=virtio_queue_get_buf(blk->vq,&used))){
+		while(!(cookie=vblk_take_completion(blk,&used))){
 			if(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE)){
 				r=ENODEV;
 				goto out;
@@ -205,7 +223,7 @@ static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
 			log_debug("request completion failed: %s",strerror(r));
 			goto out;
 		}
-		cookie=virtio_queue_get_buf(blk->vq,&used);
+		cookie=vblk_take_completion(blk,&used);
 	}
 	if(unlikely(cookie!=b)){
 		log_debug("request completed with an invalid virtqueue cookie");
@@ -261,8 +279,25 @@ static const block_device_operations vblk_ops={
 
 static bool vblk_irq(virtio_queue*vq){
 	virtio_blk*blk=vq&&vq->vdev?vq->vdev->driver_data:NULL;
-	if(unlikely(!blk||!__atomic_load_n(&blk->pending,__ATOMIC_ACQUIRE)))return false;
-	complete(&blk->complete);
+	bool req_done=false;
+	uintn_t flags;
+	uint32_t used;
+	void*cookie;
+	if(unlikely(!blk))return false;
+	flags=spinlock_lock_irqsave(&blk->queue.lock);
+	/* Disable under the queue lock so the drain window is atomic. */
+	virtio_queue_disable_cb(vq);
+	do{
+		while((cookie=virtio_queue_get_buf(vq,&used))!=NULL)
+			if(cookie==__atomic_load_n(&blk->pending,__ATOMIC_ACQUIRE)){
+				blk->completed=cookie;
+				blk->completed_used=used;
+				req_done=true;
+			}
+	}while(!virtio_queue_enable_cb(vq));
+	spinlock_unlock_irqrestore(&blk->queue.lock,flags);
+	if(req_done)
+		complete(&blk->complete);
 	return true;
 }
 
