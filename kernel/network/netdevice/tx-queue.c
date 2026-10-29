@@ -126,7 +126,7 @@ static void queue_activity_end_locked(net_device *dev)
 {
 	if (WARN_ON(!dev->tx_active))
 		return;
-	if (!--dev->tx_active)
+	if (!--dev->tx_active && (dev->tx_blocked || dev->rx_blocked))
 		wait_queue_wake_all(&dev->tx_wait);
 }
 

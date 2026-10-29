@@ -174,7 +174,8 @@ static int netdev_xmit_common(net_device *dev, uint16_t protocol,
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
 	WARN_ON(!dev->tx_active);
-	if(dev->tx_active&&!--dev->tx_active)wait_queue_wake_all(&dev->tx_wait);
+	if(dev->tx_active&&!--dev->tx_active&&(dev->tx_blocked||dev->rx_blocked))
+		wait_queue_wake_all(&dev->tx_wait);
 	spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
 	if(r)return SETERR(r);
 	return 0;
@@ -453,7 +454,8 @@ static int netdev_dispatch_packet(
 	}
 	tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
 	WARN_ON(!dev->rx_active);
-	if(dev->rx_active&&!--dev->rx_active)wait_queue_wake_all(&dev->tx_wait);
+	if(dev->rx_active&&!--dev->rx_active&&(dev->tx_blocked||dev->rx_blocked))
+		wait_queue_wake_all(&dev->tx_wait);
 	spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
 	if(r)return SETERR(r);
 	return 0;

@@ -137,7 +137,7 @@ struct net_device{
 	spinlock tx_lock;
 	/* Serializes sleepable lifecycle/configuration callbacks. */
 	mutex lifecycle_lock;
-	/* Lifecycle callbacks block new transmitters and wait for active ones
+	/* Lifecycle drainers block admission under tx_lock and wait for activity
 	 * without holding a spinlock across the driver's start_xmit callback. */
 	wait_queue tx_wait;
 	/* Driver-controlled backpressure for a full hardware TX ring. */
