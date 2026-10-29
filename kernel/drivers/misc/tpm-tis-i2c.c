@@ -3,9 +3,8 @@
  * TCG TIS over I2C.
  *
  * The transport follows the register and FIFO rules from the Linux
- * tpm_tis_i2c driver.  This kernel exposes the same raw command ABI as the
- * MMIO TIS transport, while keeping the I2C transaction and command locks
- * separate so unrelated buses are never serialized.
+ * tpm_tis_i2c driver. The common TPM core owns the command ABI and device
+ * numbering, while this file keeps the I2C transaction and guard-time state.
  */
 
 #define TAG "tpm-tis-i2c"
@@ -18,24 +17,17 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
-#include<sys/stat.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/core/sections.h>
-#include<kernel/core/spinlock.h>
 #include<kernel/core/kernel.h>
-#include<kernel/fs/filesystem.h>
-#include<kernel/fs/devtmpfs.h>
 #include<kernel/connections/i2c.h>
-#include<kernel/mm/vma.h>
-#include<kernel/task/poll.h>
 #include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
 #include<platform.h>
+#include"tpm-tis.h"
 
-#define TPM_TIS_I2C_CHAR_MAJOR       225U
-#define TPM_TIS_I2C_MAX_BUFFER       4096U
 #define TPM_TIS_I2C_TIMEOUT_MS       4000U
 #define TPM_TIS_I2C_RETRIES          3U
 #define TPM_TIS_I2C_CHUNK            32U
@@ -78,57 +70,15 @@
 #define TPM_I2C_INTF_CAPS_READ_ZERO  0x80000000U
 
 typedef struct tpm_tis_i2c_device tpm_tis_i2c_device;
-typedef struct tpm_tis_i2c_file tpm_tis_i2c_file;
-
-struct tpm_tis_i2c_file{
-	tpm_tis_i2c_device*tpm;
-	mutex lock;
-	uint8_t response[TPM_TIS_I2C_MAX_BUFFER];
-	size_t response_len;
-	size_t response_pos;
-};
 
 struct tpm_tis_i2c_device{
+	tpm_tis core;
 	i2c_client*client;
-	mutex command_lock;
-	unsigned index;
-	unsigned open_count;
-	bool online;
-	bool published;
-	bool indexed;
 	bool guard_read;
 	bool guard_write;
-	char name[32];
 	unsigned guard_us;
 	uint8_t io_buffer[TPM_TIS_I2C_CHUNK+1U];
 };
-
-static spinlock tpm_tis_i2c_index_lock=spinlock_initiator;
-static uint32_t tpm_tis_i2c_index_map;
-
-static int tpm_tis_i2c_alloc_index(unsigned*index){
-	uintn_t flags;
-	if(unlikely(!index))RET(EINVAL);
-	flags=spinlock_lock_irqsave(&tpm_tis_i2c_index_lock);
-	for(unsigned candidate=0;candidate<32U;candidate++){
-		uint32_t mask=(uint32_t)BIT(candidate);
-		if(tpm_tis_i2c_index_map&mask)continue;
-		tpm_tis_i2c_index_map|=mask;
-		*index=candidate;
-		spinlock_unlock_irqrestore(&tpm_tis_i2c_index_lock,flags);
-		return 0;
-	}
-	spinlock_unlock_irqrestore(&tpm_tis_i2c_index_lock,flags);
-	return ENOSPC;
-}
-
-static void tpm_tis_i2c_free_index(unsigned index){
-	uintn_t flags;
-	if(unlikely(index>=32U))return;
-	flags=spinlock_lock_irqsave(&tpm_tis_i2c_index_lock);
-	tpm_tis_i2c_index_map&=~(uint32_t)BIT(index);
-	spinlock_unlock_irqrestore(&tpm_tis_i2c_index_lock,flags);
-}
 
 static int tpm_tis_i2c_transfer(
 	tpm_tis_i2c_device*tpm,i2c_msg*messages,int count
@@ -354,20 +304,18 @@ static int tpm_tis_i2c_fifo_read(
 	return 0;
 }
 
-static int tpm_tis_i2c_submit(
-	tpm_tis_i2c_device*tpm,const uint8_t*command,size_t command_len,
-	uint8_t*response,size_t*response_len
-){
+static int tpm_tis_i2c_submit(void*data,const uint8_t*command,size_t command_len,
+	uint8_t*response,size_t*response_len){
+	tpm_tis_i2c_device*tpm=data;
 	uint8_t header[10];
 	uint8_t status;
 	uint32_t reported;
 	int r;
 	if(unlikely(!tpm||!command||!response||!response_len||command_len<10U||
-		command_len>TPM_TIS_I2C_MAX_BUFFER))RET(EINVAL);
-	mutex_lock(&tpm->command_lock);
+		command_len>TPM_TIS_MAX_BUFFER))RET(EINVAL);
 	*response_len=0;
 	r=tpm_tis_i2c_request_locality(tpm);
-	if(r)goto out;
+	if(r)return r;
 	r=tpm_tis_i2c_read8(tpm,TPM_STS(0),&status);
 	if(r)goto release;
 	if(!(status&TPM_STS_COMMAND_READY)){
@@ -381,7 +329,7 @@ static int tpm_tis_i2c_submit(
 	if(r)goto release;
 	reported=((uint32_t)header[2]<<24U)|((uint32_t)header[3]<<16U)|
 		((uint32_t)header[4]<<8U)|header[5];
-	if(reported<sizeof(header)||reported>TPM_TIS_I2C_MAX_BUFFER){r=EIO;goto release;}
+	if(reported<sizeof(header)||reported>TPM_TIS_MAX_BUFFER){r=EIO;goto release;}
 	memcpy(response,header,sizeof(header));
 	if(reported>sizeof(header))r=tpm_tis_i2c_fifo_read(
 		tpm,response+sizeof(header),reported-sizeof(header));
@@ -393,161 +341,8 @@ static int tpm_tis_i2c_submit(
 release:
 	(void)tpm_tis_i2c_write8(tpm,TPM_STS(0),TPM_STS_COMMAND_READY);
 	(void)tpm_tis_i2c_write8(tpm,TPM_ACCESS(0),TPM_ACCESS_ACTIVE_LOCALITY);
-out:
-	mutex_unlock(&tpm->command_lock);
 	return r;
 }
-
-static int tpm_tis_i2c_open(file*fo,void*argument){
-	tpm_tis_i2c_device*tpm=argument;
-	tpm_tis_i2c_file*opened;
-	if(unlikely(!fo||!tpm))RET(EINVAL);
-	if(unlikely(!(opened=zalloc(sizeof(*opened)))))RET(ENOMEM);
-	mutex_init(&opened->lock,"tpm-tis-i2c-file");
-	mutex_lock(&tpm->command_lock);
-	if(!tpm->online){mutex_unlock(&tpm->command_lock);free(opened);RET(ENODEV);}
-	tpm->open_count++,opened->tpm=tpm,fo->private=opened;
-	mutex_unlock(&tpm->command_lock);
-	return 0;
-}
-
-static int tpm_tis_i2c_close(file*fo){
-	tpm_tis_i2c_file*opened=fo?fo->private:NULL;
-	if(!opened)return 0;
-	fo->private=NULL;
-	mutex_lock(&opened->tpm->command_lock);
-	if(opened->tpm->open_count)opened->tpm->open_count--;
-	mutex_unlock(&opened->tpm->command_lock);
-	free(opened);
-	return 0;
-}
-
-static int tpm_tis_i2c_write_common(
-	tpm_tis_i2c_file*opened,const uint8_t*command,size_t length,size_t*writes
-){
-	size_t declared;
-	int r;
-	if(writes)*writes=0;
-	if(unlikely(!opened||(!command&&length)||length<10U||length>TPM_TIS_I2C_MAX_BUFFER))RET(EINVAL);
-	declared=((size_t)command[2]<<8U)|command[3];
-	declared=(declared<<16U)|((size_t)command[4]<<8U)|command[5];
-	if(declared!=length)RET(EINVAL);
-	mutex_lock(&opened->lock);
-	if(opened->response_pos<opened->response_len){
-		mutex_unlock(&opened->lock);
-		return EBUSY;
-	}
-	opened->response_len=0;
-	opened->response_pos=0;
-	r=tpm_tis_i2c_submit(opened->tpm,command,length,opened->response,&opened->response_len);
-	if(!r&&writes)*writes=length;
-	mutex_unlock(&opened->lock);
-	return r;
-}
-
-static int tpm_tis_i2c_write(file*fo,const void*buffer,size_t length,size_t*writes){
-	return tpm_tis_i2c_write_common(fo?fo->private:NULL,buffer,length,writes);
-}
-
-static int tpm_tis_i2c_write_user(
-	file*fo,mm_struct*mm,uintn_t buffer,size_t length,size_t*writes
-){
-	uint8_t*command;
-	int r;
-	if(unlikely(!mm||(!buffer&&length)))RET(EFAULT);
-	if(unlikely(length<10U||length>TPM_TIS_I2C_MAX_BUFFER))RET(EINVAL);
-	if(unlikely(!(command=malloc(length))))RET(ENOMEM);
-	r=mm_copy_from_user(mm,command,buffer,length)==0?0:EFAULT;
-	if(!r)r=tpm_tis_i2c_write_common(fo?fo->private:NULL,command,length,writes);
-	free(command);
-	return r;
-}
-
-static int tpm_tis_i2c_read(file*fo,void*buffer,size_t length,size_t*reads){
-	tpm_tis_i2c_file*opened=fo?fo->private:NULL;
-	size_t count;
-	if(reads)*reads=0;
-	if(unlikely(!opened||(!buffer&&length)))RET(EINVAL);
-	mutex_lock(&opened->lock);
-	count=opened->response_pos<opened->response_len?
-		MIN(length,opened->response_len-opened->response_pos):0;
-	if(count)memcpy(buffer,opened->response+opened->response_pos,count);
-	opened->response_pos+=count;
-	if(reads)*reads=count;
-	mutex_unlock(&opened->lock);
-	return 0;
-}
-
-static int tpm_tis_i2c_read_user(
-	file*fo,mm_struct*mm,uintn_t buffer,size_t length,size_t*reads
-){
-	tpm_tis_i2c_file*opened=fo?fo->private:NULL;
-	size_t count;
-	int r=0;
-	if(reads)*reads=0;
-	if(unlikely(!mm||!opened||(!buffer&&length)))RET(EFAULT);
-	mutex_lock(&opened->lock);
-	count=opened->response_pos<opened->response_len?
-		MIN(length,opened->response_len-opened->response_pos):0;
-	if(count&&mm_copy_to_user(mm,buffer,opened->response+opened->response_pos,count)!=0)r=EFAULT;
-	else opened->response_pos+=count;
-	if(reads&&!r)*reads=count;
-	mutex_unlock(&opened->lock);
-	return r;
-}
-
-static uint32_t tpm_tis_i2c_poll(file*fo,poll_table*table){
-	tpm_tis_i2c_file*opened=fo?fo->private:NULL;
-	uint32_t events;
-	(void)table;
-	if(!opened||!opened->tpm)return POLLNVAL;
-	mutex_lock(&opened->lock);
-	events=opened->response_pos<opened->response_len?POLLIN|POLLRDNORM:POLLOUT;
-	mutex_unlock(&opened->lock);
-	return events;
-}
-
-static int tpm_tis_i2c_set_pos(file*fo,off_t position){
-	tpm_tis_i2c_file*opened=fo?fo->private:NULL;
-	int r=0;
-	if(unlikely(!opened||position<0))RET(EINVAL);
-	mutex_lock(&opened->lock);
-	if((uint64_t)position>opened->response_len)r=EINVAL;
-	else opened->response_pos=(size_t)position;
-	mutex_unlock(&opened->lock);
-	return r;
-}
-
-static int tpm_tis_i2c_get_pos(file*fo,off_t*position){
-	tpm_tis_i2c_file*opened=fo?fo->private:NULL;
-	if(unlikely(!opened||!position))RET(EINVAL);
-	mutex_lock(&opened->lock);
-	*position=(off_t)opened->response_pos;
-	mutex_unlock(&opened->lock);
-	return 0;
-}
-
-static int tpm_tis_i2c_get_size(file*fo,size_t*size){
-	tpm_tis_i2c_file*opened=fo?fo->private:NULL;
-	if(unlikely(!opened||!size))RET(EINVAL);
-	mutex_lock(&opened->lock);
-	*size=opened->response_len;
-	mutex_unlock(&opened->lock);
-	return 0;
-}
-
-static const file_operations tpm_tis_i2c_fops={
-	.open=tpm_tis_i2c_open,
-	.close=tpm_tis_i2c_close,
-	.read=tpm_tis_i2c_read,
-	.write=tpm_tis_i2c_write,
-	.read_user=tpm_tis_i2c_read_user,
-	.write_user=tpm_tis_i2c_write_user,
-	.poll=tpm_tis_i2c_poll,
-	.set_pos=tpm_tis_i2c_set_pos,
-	.get_pos=tpm_tis_i2c_get_pos,
-	.get_size=tpm_tis_i2c_get_size,
-};
 
 static int tpm_tis_i2c_probe(i2c_client*client,const i2c_device_id*id){
 	tpm_tis_i2c_device*tpm;
@@ -577,24 +372,13 @@ static int tpm_tis_i2c_probe(i2c_client*client,const i2c_device_id*id){
 	/* Select locality zero before accessing the TIS FIFO. */
 	if((r=tpm_tis_i2c_write8(tpm,TPM_LOC_SEL,0))!=0)goto fail;
 	if((r=tpm_tis_i2c_write8(tpm,TPM_I2C_DATA_CSUM_ENABLE,1))!=0)goto fail;
-	mutex_init(&tpm->command_lock,"tpm-tis-i2c-command");
-	if((r=tpm_tis_i2c_alloc_index(&tpm->index))!=0)goto fail;
-	tpm->indexed=true;
-	r=snprintf(tpm->name,sizeof(tpm->name),"tpm-i2c%u",tpm->index);
-	if(r<0||(size_t)r>=sizeof(tpm->name)){
-		r=EOVERFLOW;
-		goto fail;
-	}
-	r=devfs_register(tpm->name,FILE_CHAR,makedev(TPM_TIS_I2C_CHAR_MAJOR,tpm->index),
-		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,&tpm_tis_i2c_fops,tpm);
-	if(r)goto fail;
-	tpm->online=true,tpm->published=true;
+	if((r=tpm_tis_register(&tpm->core,client->adapter->dev,"i2c",did_vid,
+		tpm_tis_i2c_submit,tpm))!=0)goto fail;
 	client->data=tpm;
-	dev_info(client->adapter->dev,"TCG TIS I2C TPM 0x%08x at 0x%02x as /dev/%s",
-		did_vid,client->addr,tpm->name);
+	dev_info(client->adapter->dev,"TCG TIS I2C TPM 0x%08x at 0x%02x",did_vid,
+		client->addr);
 	return 0;
 fail:
-	if(tpm->indexed)tpm_tis_i2c_free_index(tpm->index);
 	free(tpm);
 	return r;
 }
@@ -603,22 +387,7 @@ static int tpm_tis_i2c_remove(i2c_client*client){
 	tpm_tis_i2c_device*tpm=client?client->data:NULL;
 	int r;
 	if(!tpm)return 0;
-	mutex_lock(&tpm->command_lock);
-	if(tpm->open_count){
-		mutex_unlock(&tpm->command_lock);
-		return EBUSY;
-	}
-	tpm->online=false;
-	mutex_unlock(&tpm->command_lock);
-	if(tpm->published){
-		r=devfs_unregister(tpm->name,FILE_CHAR,makedev(TPM_TIS_I2C_CHAR_MAJOR,tpm->index));
-		if(r&&r!=ENODEV)return r;
-		tpm->published=false;
-	}
-	if(tpm->indexed){
-		tpm_tis_i2c_free_index(tpm->index);
-		tpm->indexed=false;
-	}
+	if((r=tpm_tis_unregister(&tpm->core))!=0)return r;
 	client->data=NULL;
 	free(tpm);
 	return 0;
