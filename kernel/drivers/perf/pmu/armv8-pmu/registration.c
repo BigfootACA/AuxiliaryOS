@@ -48,9 +48,11 @@ static int arm_pmu_init_all_cpus(void){
 	if(unlikely(!current))return ENODEV;
 	memzero((void*)arm_pmu_cpu_ready,sizeof(arm_pmu_cpu_ready));
 	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		uint64_t ticks;
 		c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING||c==current)continue;
-		if(unlikely(__atomic_load_n(&c->todo,__ATOMIC_ACQUIRE)))return EBUSY;
+		if(sched_is_enabled()&&(!sched_cpu_ticks(i,&ticks)||!ticks))return EPROBE_DEFER;
+		if(unlikely(__atomic_load_n(&c->todo,__ATOMIC_ACQUIRE)))return EPROBE_DEFER;
 	}
 	for(i=0;i<ARRAYLEN(cpus_virt_map);i++){
 		c=cpus_virt_map[i];
@@ -70,7 +72,7 @@ static int arm_pmu_init_all_cpus(void){
 					runnable_t*work=arm_pmu_init_cpu_work;
 					if(c)__atomic_compare_exchange_n(&c->todo,&work,NULL,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
 				}
-				return ETIMEDOUT;
+				return EPROBE_DEFER;
 			}
 			cpu_relax();
 		}
