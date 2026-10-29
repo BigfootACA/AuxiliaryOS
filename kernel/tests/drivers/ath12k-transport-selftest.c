@@ -137,6 +137,58 @@ static int transport_selftest(void){
 	check(ath12k_htc_receive(t,packet,16)==EPROTO);
 	packet[0]=htole32(1|(1U<<16));
 	check(ath12k_htc_receive(t,packet,9)==EBADMSG);
+	{
+		unsigned start=checks;
+		t->htc_received=40,t->dp->htt_version=false;
+		memset(t->t2h,0,sizeof(t->t2h));
+		for(unsigned type=0;type<256;type++){
+			packet[0]=htole32(1|(16U<<16)),packet[1]=0;
+			packet[2]=htole32(type?type:3U<<16),packet[3]=htole32(0x03020102);
+			packet[4]=htole32(0x00000504),packet[5]=0;
+			check(!ath12k_htc_receive(t,packet,24)&&t->t2h[type].received==1);
+			bool handled=type==0||type==3||type==4||type==0x1e||type==0x1f||type==0x2b;
+			if(!handled){
+				check(!ath12k_transport_receive(&ar,&pipe,&skb)&&pipe==ATH12K_HTC_HTT);
+				ath12k_transport_discard(&ar,pipe,skb->data,skb->len);
+				kfree_skb(skb);
+			}
+			check(t->t2h[type].handled==(unsigned)handled&&t->t2h[type].discarded==(unsigned)!handled&&!t->queued);
+			check(t->t2h[type].min_length==16&&t->t2h[type].max_length==16&&!t->t2h[type].errors);
+		}
+		log_info("ath12k all T2H paths synthetic: %u checks passed",checks-start);
+	}
+	{
+		uint64_t cookie=0x525800000000010fULL;
+		uint32_t reply[]={htole32(0x1c),htole32(cookie),htole32(cookie>>32),htole32(15|(3U<<8)|BIT(11))};
+		t->census_stats[0]=(struct ath12k_htt_stats){.cookie=cookie,.type=15,.pending=true};
+		check(ath12k_census_htt(t,reply,sizeof(reply))&&!t->census_stats[0].pending&&t->census_stats[0].status==3);
+		check(ath12k_census_htt(t,reply,sizeof(reply))&&t->census_late==1);
+		t->census_stats[1]=(struct ath12k_htt_stats){.cookie=cookie+1,.type=2,.pending=true};
+		t->census_deadline[1]=1,t->census_started=1,t->census_phase=3;
+		t->wmi_stats_pending=true,t->wmi_stats_deadline=1;
+		ath12k_census_tick(t,3001);
+		check(!t->census_stats[1].pending&&!t->wmi_stats_pending&&t->wmi_stats_stopped&&t->running&&!t->failed);
+		t->census_started=0,t->census_phase=0,t->wmi_stats_stopped=false;
+		memset(t->census_stats,0,sizeof(t->census_stats));
+	}
+	{
+		struct ath12k_wmi_mode mode=t->wmi.modes[0];
+		struct ath12k_wmi_mac_phy mac[2]={t->wmi.mac[0],t->wmi.mac[1]};
+		unsigned modes=t->wmi.num_modes,macs=t->wmi.num_mac;
+		bool extended=t->wmi.extended;
+		t->wmi.extended=true,t->wmi.num_modes=1,t->wmi.num_mac=2;
+		t->wmi.modes[0]=(struct ath12k_wmi_mode){.id=5,.phys=3};
+		t->wmi.mac[0]=(struct ath12k_wmi_mac_phy){.mode=5,.phy=0,.pdev=1,.bands=1};
+		t->wmi.mac[1]=(struct ath12k_wmi_mac_phy){.mode=5,.phy=1,.pdev=2,.bands=2};
+		ath12k_transport_census_start(&ar,0,2412);
+		check(t->census_started&&t->census_pdev==1);
+		t->census_started=0;
+		ath12k_transport_census_start(&ar,1,5180);
+		check(t->census_started&&t->census_pdev==2);
+		t->census_started=t->census_next=0;
+		t->wmi.extended=extended,t->wmi.num_modes=modes,t->wmi.num_mac=macs;
+		t->wmi.modes[0]=mode,t->wmi.mac[0]=mac[0],t->wmi.mac[1]=mac[1];
+	}
 	packet[0]=htole32(2|(4U<<16)),packet[1]=0,packet[2]=htole32(ATH12K_WMI_DIAGNOSTIC);
 	check(!ath12k_htc_receive(t,packet,12)&&!t->queued&&!t->dropped);
 	packet[2]=htole32(0xabcdef);

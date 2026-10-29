@@ -16,6 +16,7 @@
 #include"wmi.h"
 #include"wmi-control.h"
 #include"dp.h"
+#include"wmi-stats.h"
 
 #define ATH12K_CE_MAX 16U
 #define ATH12K_HTC_MAX_EP 32U
@@ -57,6 +58,17 @@ struct ath12k_transport{
 	int command_result;
 	bool command_pending,probe_wait,diagnostic,ring_dma;
 	unsigned raw_ce,raw_htc,dma_snapshots,command_traces;
+	struct ath12k_t2h_count{
+		uint64_t received,handled,discarded,errors,first,last;
+		unsigned min_length,max_length;
+		bool unhandled;
+	}t2h[256];
+	uint64_t endpoint_received[ATH12K_HTC_MAX_EP],htc_short,htc_invalid;
+	struct ath12k_htt_stats census_stats[2];
+	uint64_t census_deadline[2],census_started,census_next,wmi_stats_deadline;
+	unsigned census_phase,census_pdev,census_records[2],census_unknown[2];
+	unsigned wmi_stats_seen,wmi_stats_errors,census_late;
+	bool wmi_stats_pending,wmi_stats_stopped;
 	struct ath12k_htt_stats sring;
 	uint64_t sring_cookies[4],sring_deadline;
 	unsigned sring_requests,sring_logged;
@@ -101,4 +113,8 @@ extern int ath12k_control_event(struct ath12k_transport*t,const void*data,size_t
 extern int ath12k_qmi_wlan_ini(struct ath12k_qmi*qmi);
 extern int ath12k_qmi_wlan_config(struct ath12k_qmi*qmi,const struct ath12k_ce_config*config);
 extern int ath12k_qmi_wlan_mode(struct ath12k_qmi*qmi);
+extern void ath12k_census_tick(struct ath12k_transport*t,uint64_t now);
+extern void ath12k_census_dump(struct ath12k_transport*t,const char*phase);
+extern bool ath12k_census_htt(struct ath12k_transport*t,const void*data,size_t length);
+extern bool ath12k_census_wmi(struct ath12k_transport*t,const void*data,size_t length);
 #endif

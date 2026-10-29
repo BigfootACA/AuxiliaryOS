@@ -22,6 +22,7 @@ struct ath12k_ring{
 	struct ath12k_ring_layout layout;
 	struct ath12k_dma_buf desc,remote,local;
 	uint32_t count,total,position,reaped;
+	uint64_t polls,empty,advanced,reaps,incomplete,errors;
 	bool published,ready;
 };
 
@@ -37,4 +38,5 @@ extern int ath12k_ring_free(struct ath12k_ring*ring,bool dma_stopped);
 extern int ath12k_ring_get(struct ath12k_ring*ring,void**desc,unsigned*index);
 extern int ath12k_ring_advance(struct ath12k_ring*ring);
 extern int ath12k_ring_reap(struct ath12k_ring*ring,unsigned*index);
+extern int ath12k_ring_snapshot(struct ath12k_ring*ring,uint32_t*remote);
 #endif

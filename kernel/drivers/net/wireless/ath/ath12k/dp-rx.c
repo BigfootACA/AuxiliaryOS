@@ -230,6 +230,7 @@ int ath12k_dp_rx_poll(struct ath12k_dp*dp,uint64_t now){
 			if(r)return r;
 			r=consume(dp,type,desc);
 			if(r==EAGAIN){
+				ring->incomplete++;
 				if(!dp->rx_pending[type])dp->rx_pending[type]=now+1000;
 				else if(now>=dp->rx_pending[type])return ETIMEDOUT;
 				break;

@@ -56,12 +56,17 @@ int ath12k_htt_peer_event(const void*data,size_t length,struct ath12k_peer_map*p
 
 int ath12k_htt_sring_request(unsigned pdev,uint64_t cookie,
 	void*data,size_t capacity,size_t*length){
+	return ath12k_htt_stats_request(pdev,15,cookie,data,capacity,length);
+}
+
+int ath12k_htt_stats_request(unsigned pdev,unsigned type,uint64_t cookie,
+	void*data,size_t capacity,size_t*length){
 	uint32_t packet[8]={0};
 	if(!data||!length)return EINVAL;
 	*length=0;
-	if(pdev>=8||!cookie)return EINVAL;
+	if(pdev>=8||!cookie||(type!=2&&type!=15))return EINVAL;
 	if(capacity<sizeof(packet))return EMSGSIZE;
-	packet[0]=htole32(0x10|(BIT(pdev)<<8)|(15U<<16));
+	packet[0]=htole32(0x10|(BIT(pdev)<<8)|(type<<16));
 	packet[6]=htole32(cookie),packet[7]=htole32(cookie>>32);
 	memcpy(data,packet,sizeof(packet));
 	*length=sizeof(packet);
@@ -74,8 +79,8 @@ static uint32_t stats_word(const void*data,size_t offset){
 	return le32toh(value);
 }
 
-int ath12k_htt_sring_event(struct ath12k_htt_stats*s,const void*data,size_t length,
-	void(*receive)(void*context,const struct ath12k_htt_sring*ring),void*context){
+int ath12k_htt_stats_event(struct ath12k_htt_stats*s,const void*data,size_t length,
+	void(*receive)(void*context,unsigned tag,const void*data,size_t length),void*context){
 	const uint8_t*bytes=data;
 	unsigned info,status,records=0;
 	size_t payload;
@@ -86,7 +91,7 @@ int ath12k_htt_sring_event(struct ath12k_htt_stats*s,const void*data,size_t leng
 	if((stats_word(data,4)|((uint64_t)stats_word(data,8)<<32))!=s->cookie)return ENOENT;
 	if(length<16)return EBADMSG;
 	info=stats_word(data,12),status=(info>>8)&7,payload=info>>16;
-	if((info&255)!=15)return EPROTO;
+	if((info&255)!=(s->type?:15))return EPROTO;
 	if(status>3||payload!=length-16)return EBADMSG;
 	if(s->messages>=ATH12K_HTT_STATS_MAX_MESSAGES||length>ATH12K_HTT_STATS_MAX_BYTES||
 		s->bytes>ATH12K_HTT_STATS_MAX_BYTES-length)return EOVERFLOW;
@@ -96,8 +101,8 @@ int ath12k_htt_sring_event(struct ath12k_htt_stats*s,const void*data,size_t leng
 		uint32_t header=stats_word(bytes,offset);
 		unsigned tag=header&0xfff,n=(header>>12)&0xfff;
 		offset+=4;
-		if(n>length-offset||(tag==27&&n<36))return EBADMSG;
-		if(tag==27&&status<2)records++;
+		if(n>length-offset||(tag==27&&n<36)||(tag==28&&n<320))return EBADMSG;
+		if((tag==27||tag==28)&&status<2)records++;
 		offset+=n;
 	}
 	s->messages++,s->bytes+=length,s->records+=records;
@@ -107,19 +112,33 @@ int ath12k_htt_sring_event(struct ath12k_htt_stats*s,const void*data,size_t leng
 		uint32_t header=stats_word(bytes,offset);
 		unsigned tag=header&0xfff,n=(header>>12)&0xfff;
 		offset+=4;
-		if(tag==27){
-			struct ath12k_htt_sring ring={
-				.identity=stats_word(bytes,offset),
-				.base=stats_word(bytes,offset+4)|((uint64_t)stats_word(bytes,offset+8)<<32),
-				.size=stats_word(bytes,offset+12),.entry_size=stats_word(bytes,offset+16),
-				.available=stats_word(bytes,offset+20),.head_tail=stats_word(bytes,offset+24),
-				.empty_full=stats_word(bytes,offset+28),.prefetch_tail=stats_word(bytes,offset+32),
-			};
-			receive(context,&ring);
-		}
+		receive(context,tag,bytes+offset,n);
 		offset+=n;
 	}
 	return 0;
+}
+
+struct sring_visit{
+	void(*receive)(void*context,const struct ath12k_htt_sring*ring);
+	void*context;
+};
+
+static void sring_record(void*context,unsigned tag,const void*data,size_t length){
+	struct sring_visit*v=context;
+	(void)length;
+	if(tag!=27||!v->receive)return;
+	struct ath12k_htt_sring ring={.identity=stats_word(data,0),
+		.base=stats_word(data,4)|((uint64_t)stats_word(data,8)<<32),
+		.size=stats_word(data,12),.entry_size=stats_word(data,16),
+		.available=stats_word(data,20),.head_tail=stats_word(data,24),
+		.empty_full=stats_word(data,28),.prefetch_tail=stats_word(data,32)};
+	v->receive(v->context,&ring);
+}
+
+int ath12k_htt_sring_event(struct ath12k_htt_stats*s,const void*data,size_t length,
+	void(*receive)(void*context,const struct ath12k_htt_sring*ring),void*context){
+	struct sring_visit v={receive,context};
+	return ath12k_htt_stats_event(s,data,length,sring_record,&v);
 }
 
 int ath12k_htt_ring_command(const struct ath12k_dp*dp,unsigned type,

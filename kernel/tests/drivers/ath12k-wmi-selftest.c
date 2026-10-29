@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause-Clear */
 #define TAG "ath12k-wmi-test"
+#include"../../drivers/net/wireless/ath/ath12k/wmi-stats.h"
 #include<defines.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -468,6 +469,30 @@ static int wmi_selftest(void){
 	check(ath12k_wmi_peer_assoc(&control,3,peer_addr,42,0,2412,peer_ies,3,false)==EBADMSG);
 	check(!ath12k_wmi_command(&control,ATH12K_WMI_ECHO,ATH12K_WMI_TAG_ECHO,&echo_cookie,1)&&control.length==12);
 	check(word(control.data,0)==0x1d001&&word(control.data,4)==0x00950004&&word(control.data,8)==0x210400);
+	{
+		static struct ath12k_wmi_stats stats,saved;
+		uint32_t reply[100]={0};
+		check(!ath12k_wmi_stats_request(&control,1)&&control.length==28);
+		check(word(control.data,0)==0x16001&&word(control.data,4)==((143U<<16)|20));
+		check(word(control.data,8)==12&&word(control.data,24)==1);
+		check(ath12k_wmi_stats_request(&control,4)==EINVAL);
+		reply[0]=htole32(0x1d004),reply[1]=htole32((70U<<16)|44),reply[2]=htole32(12);
+		reply[3]=htole32(1),reply[4]=htole32(1),reply[9]=htole32(1);
+		reply[13]=htole32((17U<<16)|340),reply[21]=htole32(100),reply[32]=htole32(3),reply[33]=htole32(4);
+		reply[91]=htole32(99),reply[93]=htole32(7);
+		memset(&saved,0xa5,sizeof(saved));
+		for(unsigned n=0;n<396;n++){
+			stats=saved;
+			check(ath12k_wmi_stats_event(reply,n,&stats)!=0&&!memcmp(&stats,&saved,sizeof(stats)));
+		}
+		check(!ath12k_wmi_stats_event(reply,396,&stats)&&stats.pdev==1&&stats.num_vdev==1&&stats.num_pdev==1);
+		check(stats.vdev_words[0][7]==100&&stats.vdev_words[0][18]==3&&stats.vdev_words[0][19]==4);
+		check(stats.pdev_words[0][36]==99&&stats.pdev_words[0][38]==7);
+		stats=saved,reply[99]=htole32((70U<<16)|44);
+		check(ath12k_wmi_stats_event(reply,400,&stats)==EBADMSG&&!memcmp(&stats,&saved,sizeof(stats)));
+		reply[4]=htole32(5);
+		check(ath12k_wmi_stats_event(reply,396,&stats)==E2BIG&&!memcmp(&stats,&saved,sizeof(stats)));
+	}
 	log_info("ath12k WMI self-test: %u checks passed",checks);
 	r=0;
 out:

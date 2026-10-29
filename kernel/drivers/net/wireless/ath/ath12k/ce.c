@@ -161,7 +161,7 @@ int ath12k_ce_poll(struct ath12k_transport*t){
 					i,p->rx.position,p->rx.reaped,le32toh(__atomic_load_n((uint32_t*)p->rx.remote.cpu,__ATOMIC_ACQUIRE)),
 					p->status.position,le32toh(__atomic_load_n((uint32_t*)p->status.remote.cpu,__ATOMIC_ACQUIRE)),t->probe_cookie);
 			}
-			if(r==EAGAIN)break;
+			if(r==EAGAIN){p->status.incomplete++;break;}
 			if(r)return r;
 			if(!bytes||bytes>p->rxbuf[index].size)return EBADMSG;
 			r=ath12k_htc_receive(t,p->rxbuf[index].cpu,bytes);

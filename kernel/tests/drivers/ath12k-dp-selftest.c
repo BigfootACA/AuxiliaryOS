@@ -22,6 +22,11 @@ static void put32(void*buffer,size_t offset,uint32_t value){
 }
 
 struct sring_fixture{unsigned count;struct ath12k_htt_sring ring;};
+static void stats_received(void*context,unsigned tag,const void*data,size_t length){
+	unsigned*count=context;
+	(void)tag;(void)data;(void)length;
+	(*count)++;
+}
 static void sring_received(void*context,const struct ath12k_htt_sring*ring){
 	struct sring_fixture*f=context;
 	f->count++,f->ring=*ring;
@@ -125,6 +130,42 @@ static int dp_selftest(void){
 			check(!ath12k_htt_sring_event(&stats,reply,16,NULL,NULL));
 		check(ath12k_htt_sring_event(&stats,reply,16,NULL,NULL)==EOVERFLOW&&stats.pending&&!stats.done);
 		log_info("ath12k SRING ABI synthetic: %u checks passed",checks-start);
+	}
+	{
+		const uint64_t cookie=0x1234567800000002ULL;
+		uint32_t reply[86]={0};
+		struct ath12k_htt_stats stats={.cookie=cookie,.type=2,.pending=true},saved=stats;
+		unsigned received=0,start=checks;
+		check(!ath12k_htt_stats_request(1,2,cookie,packet,sizeof(packet),&length)&&word(packet,0)==0x20210);
+		check(ath12k_htt_stats_request(1,11,cookie,packet,sizeof(packet),&length)==EINVAL);
+		put32(reply,0,0x1c),put32(reply,4,(uint32_t)cookie),put32(reply,8,cookie>>32);
+		put32(reply,12,2|BIT(11)|(324U<<16)),put32(reply,16,28|(320U<<12));
+		for(unsigned n=0;n<340;n++){
+			stats=saved;
+			check(ath12k_htt_stats_event(&stats,reply,n,stats_received,&received)!=0);
+			check(!received&&!memcmp(&stats,&saved,sizeof(stats)));
+		}
+		check(!ath12k_htt_stats_event(&stats,reply,340,stats_received,&received)&&received==1&&stats.done&&stats.records==1);
+		stats=saved,received=0;
+		put32(reply,12,2|BIT(11)|(328U<<16)),put32(reply,340,27|(36U<<12));
+		check(ath12k_htt_stats_event(&stats,reply,344,stats_received,&received)==EBADMSG&&!received&&!memcmp(&stats,&saved,sizeof(stats)));
+		put32(reply,12,15|BIT(11)|(324U<<16));
+		check(ath12k_htt_stats_event(&stats,reply,340,stats_received,&received)==EPROTO&&!received);
+		log_info("ath12k firmware RX stats bounds: %u checks passed",checks-start);
+	}
+	{
+		uint32_t remote=8,local=0,descriptor[32]={0},snapshot;
+		struct ath12k_ring ring={.ar=&ar,.layout={.words=8,.destination=true},
+			.total=32,.count=4,.position=24,.ready=true,
+			.desc={.cpu=descriptor},.remote={.cpu=&remote},.local={.cpu=&local}};
+		struct ath12k_ring saved=ring;
+		check(!ath12k_ring_snapshot(&ring,&snapshot)&&snapshot==8&&!memcmp(&ring,&saved,sizeof(ring)));
+		remote=htole32(1);
+		check(ath12k_ring_snapshot(&ring,&snapshot)==EBADMSG&&!memcmp(&ring,&saved,sizeof(ring)));
+		ring.layout.destination=false,ring.position=8,ring.reaped=0,remote=htole32(16);
+		check(ath12k_ring_snapshot(&ring,&snapshot)==EBADMSG&&ring.position==8&&!ring.reaped);
+		ring.layout.idle=true;
+		check(ath12k_ring_snapshot(&ring,&snapshot)==ENOTSUP);
 	}
 	struct ath12k_peer_map peer_map;
 	uint32_t map[]={htole32(3|(7U<<8)|(42U<<16)),htole32(0x03020102),htole32(0x12340504),htole32(0x789a)};

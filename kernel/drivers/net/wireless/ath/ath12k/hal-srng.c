@@ -156,9 +156,11 @@ int ath12k_ring_get(struct ath12k_ring*ring,void**desc,unsigned*index){
 	int r;
 	if(!desc||!index)return EINVAL;
 	*desc=NULL;
-	if((r=remote_position(ring,&remote)))return r;
+	if(!ring)return EINVAL;
+	ring->polls++;
+	if((r=remote_position(ring,&remote))){ring->errors++;return r;}
 	next=(ring->position+ring->layout.words)%ring->total;
-	if(ring->layout.destination?ring->position==remote:next==ring->reaped)return EAGAIN;
+	if(ring->layout.destination?ring->position==remote:next==ring->reaped){ring->empty++;return EAGAIN;}
 	*desc=(uint8_t*)ring->desc.cpu+ring->position*4;
 	*index=ring->position/ring->layout.words;
 	return 0;
@@ -170,6 +172,7 @@ int ath12k_ring_advance(struct ath12k_ring*ring){
 	int r=ath12k_ring_get(ring,&desc,&index);
 	if(r)return r;
 	ring->position=(ring->position+ring->layout.words)%ring->total;
+	ring->advanced++;
 	mem_barrier();
 	if(ring->layout.firmware){
 		__atomic_store_n((uint32_t*)ring->local.cpu,htole32(ring->position),__ATOMIC_RELEASE);
@@ -183,9 +186,17 @@ int ath12k_ring_reap(struct ath12k_ring*ring,unsigned*index){
 	int r;
 	if(!ring||ring->layout.destination||!index)return EINVAL;
 	if(ring->layout.idle)return ENOTSUP;
-	if((r=remote_position(ring,&remote)))return r;
-	if(ring->reaped==remote)return EAGAIN;
+	ring->polls++;
+	if((r=remote_position(ring,&remote))){ring->errors++;return r;}
+	if(ring->reaped==remote){ring->empty++;return EAGAIN;}
 	*index=ring->reaped/ring->layout.words;
 	ring->reaped=(ring->reaped+ring->layout.words)%ring->total;
+	ring->reaps++;
 	return 0;
+}
+
+int ath12k_ring_snapshot(struct ath12k_ring*ring,uint32_t*remote){
+	if(!remote)return EINVAL;
+	if(ring&&ring->layout.idle)return ENOTSUP;
+	return remote_position(ring,remote);
 }

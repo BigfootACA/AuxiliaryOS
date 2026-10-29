@@ -105,6 +105,9 @@ void ath12k_transport_rx_report(struct ath12k_pci*ar){
 		if(dp->rx_observed[path][group][kind][checksum])
 			dev_info(ar->mhi.cntrl_dev,"ath12k RX protocol census: path %u multicast %u kind %u checksum IP/L4 %u/%u packets %llu",
 				path,group,kind,checksum>>1,checksum&1,(unsigned long long)dp->rx_observed[path][group][kind][checksum]);
+	mutex_lock_uninterruptible(&t->lock);
+	ath12k_census_dump(t,"disconnect");
+	mutex_unlock(&t->lock);
 }
 
 static int create(struct ath12k_pci*ar){
@@ -198,6 +201,7 @@ static int step(struct ath12k_transport*t,uint64_t now){
 				(unsigned long long)t->dp->rx_dropped);
 			return r;
 		}
+		if(t->state==ATH12K_TRANSPORT_READY)ath12k_census_tick(t,now);
 	}
 	if(t->state!=ATH12K_TRANSPORT_NEW&&t->state!=ATH12K_TRANSPORT_READY&&now>=t->deadline){
 		dma_snapshot(t,"timeout",false);

@@ -267,6 +267,8 @@ static int set_station_authorized(struct ieee80211_hw*hw,struct ieee80211_vif*vi
 	int error=ath12k_wmi_peer_authorize(&command,0,vif->bssid,authorized);
 	if(!error)error=ath12k_transport_command(r->ar,&command,NULL);
 	if(!error)r->authorized=authorized;
+	if(!error&&authorized)ath12k_transport_census_start(r->ar,
+		r->frequency<2500?r->radio.phy2g:r->radio.phy5g,r->frequency);
 	dev_info(r->ar->mhi.cntrl_dev,"ath12k peer authorization %u status %d",authorized,error);
 	return error;
 }
@@ -631,6 +633,7 @@ void ath12k_radio_events(work_struct*work){
 			continue;
 		}
 		error=service==0x100?event(r,skb):0;
+		if(service!=0x100)ath12k_transport_discard(r->ar,service,skb->data,skb->len);
 		kfree_skb(skb);
 		if(error&&r->event_losses++<4)
 			dev_info(r->ar->mhi.cntrl_dev,"ath12k asynchronous event discarded: %s",strerror(error));

@@ -29,7 +29,7 @@ struct ath12k_htt_sring{
 
 struct ath12k_htt_stats{
 	uint64_t cookie;
-	unsigned messages,bytes,records,status;
+	unsigned messages,bytes,records,status,type;
 	bool pending,done;
 };
 
@@ -111,6 +111,10 @@ extern int ath12k_dp_replay(struct ath12k_dp*dp,dma_addr_t address,bool enable,u
 extern int ath12k_dp_replay_status(struct ath12k_dp*dp,unsigned number);
 extern int ath12k_htt_sring_request(unsigned pdev,uint64_t cookie,
 	void*data,size_t capacity,size_t*length);
+extern int ath12k_htt_stats_request(unsigned pdev,unsigned type,uint64_t cookie,
+	void*data,size_t capacity,size_t*length);
+extern int ath12k_htt_stats_event(struct ath12k_htt_stats*stats,const void*data,size_t length,
+	void(*receive)(void*context,unsigned tag,const void*data,size_t length),void*context);
 extern int ath12k_htt_sring_event(struct ath12k_htt_stats*stats,const void*data,size_t length,
 	void(*receive)(void*context,const struct ath12k_htt_sring*ring),void*context);
 extern int ath12k_htt_ring_command(const struct ath12k_dp*dp,unsigned type,
