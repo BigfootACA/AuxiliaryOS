@@ -98,6 +98,10 @@ extern int thermal_parse_tree_locked(device*dev);
 extern void thermal_parse_test_set_hook(int(*hook)(thermal_zone*));
 extern int thermal_device_get_temp_locked(thermal_device*thermal,unsigned channel,int*millidegrees);
 extern int thermal_device_set_trip_locked(thermal_device*thermal,unsigned channel,int millidegrees);
+extern int thermal_resolve_limits(
+	uint32_t lower,uint32_t upper,unsigned maximum,
+	unsigned*out_lower,unsigned*out_upper
+);
 extern void thermal_rebind_locked(void);
 extern unsigned thermal_update_zone(thermal_zone*zone);
 extern int thermal_zone_sysfs_add(thermal_zone*zone);

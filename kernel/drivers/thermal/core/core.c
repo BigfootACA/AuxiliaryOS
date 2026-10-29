@@ -303,6 +303,23 @@ static void thermal_release_bindings_locked(void){
 	}
 }
 
+int thermal_resolve_limits(
+	uint32_t lower,uint32_t upper,unsigned maximum,
+	unsigned*out_lower,unsigned*out_upper
+){
+	if(!out_lower||!out_upper||maximum>THERMAL_MAX_LIMIT)return EINVAL;
+	if(lower==THERMAL_NO_LIMIT)lower=0;
+	else if(lower>=THERMAL_MAX_LIMIT-maximum)
+		lower=maximum-(THERMAL_MAX_LIMIT-lower);
+	if(upper==THERMAL_NO_LIMIT)upper=maximum;
+	else if(upper>=THERMAL_MAX_LIMIT-maximum)
+		upper=maximum-(THERMAL_MAX_LIMIT-upper);
+	*out_lower=lower;
+	*out_upper=upper;
+	if(lower>upper||upper>maximum)return EINVAL;
+	return 0;
+}
+
 void thermal_rebind_locked(void){
 	thermal_release_bindings_locked();
 	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next){
@@ -325,9 +342,9 @@ void thermal_rebind_locked(void){
 				if(!cooling->registered||cooling->unregistering||!thermal_same_provider(cooling->dev,zone->tree,map->cooling_node))continue;
 				if(thermal_cooling_get_max_state(cooling,&maximum)!=0)
 					break;
-				lower=map->lower==THERMAL_NO_LIMIT?0U:(map->lower==THERMAL_MAX_LIMIT?maximum:map->lower);
-				upper=map->upper>=THERMAL_MAX_LIMIT?maximum:map->upper;
-				if(lower>maximum||upper>maximum||lower>upper){
+				if(thermal_resolve_limits(
+					map->lower,map->upper,maximum,&lower,&upper
+				)!=0){
 					if(!map->limits_warned){
 						log_warn(
 							"zone %s has invalid cooling limits %u..%u for %s (max %u)",

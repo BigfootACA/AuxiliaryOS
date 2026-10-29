@@ -470,6 +470,21 @@ static void thermal_tests(void){
 	check(!thermal_device_unregister(&test.sensor),"thermal sensor removal stops and unbinds polling");
 }
 
+static void thermal_limit_tests(void){
+	unsigned lower,upper;
+	check(!thermal_resolve_limits(THERMAL_NO_LIMIT,THERMAL_NO_LIMIT,17,&lower,&upper)&&
+		lower==0&&upper==17,"thermal no-limit maps to the full cooling range");
+	check(!thermal_resolve_limits(0xfffffffdU,0xfffffffdU,17,&lower,&upper)&&
+		lower==16&&upper==16,"thermal relative limits select one state below maximum");
+	check(!thermal_resolve_limits(0,0xfffffffdU,23,&lower,&upper)&&
+		lower==0&&upper==22,
+		"thermal mixes an absolute lower limit with a relative upper limit");
+	check(thermal_resolve_limits(0xfffffffdU,3,17,&lower,&upper)==EINVAL&&
+		lower==16&&upper==3,"thermal rejects a relative lower limit above the upper limit");
+	check(thermal_resolve_limits(18,17,17,&lower,&upper)==EINVAL&&
+		lower==18&&upper==17,"thermal rejects limits beyond the cooling device maximum");
+}
+
 #define SLOW_ZONES 8U
 static struct{
 	uint64_t storage[2][2048];
@@ -669,7 +684,8 @@ static int dvfs_selftest(void){
 	size_t len;
 	passed=failed=0;
 	if(!check(!setup(false),"register fake CPU domain and devfreq device"))goto out;
-	cpu_tests();bus_tests();notification_failure_tests();commit_retry_test();device_tests();thermal_tests();atomic_tests();
+	cpu_tests();bus_tests();notification_failure_tests();commit_retry_test();device_tests();
+	thermal_limit_tests();thermal_tests();atomic_tests();
 	check(!test.bad_context,"sleeping driver callbacks always run in task context");
 	strlcpy(cpu_path,cpufreq_policy_path(test.domain),sizeof(cpu_path));
 	id=(unsigned)strtoul(cpu_path+strlen("/kernel/cpufreq/policy"),NULL,10);
