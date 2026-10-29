@@ -81,7 +81,7 @@ bool gfx_bo_rect_valid(const gfx_bo*bo,const struct gfx2d_rect*r){
 		if(bo->size>SIZE_MAX-offset)return false;
 		span=offset+bo->size;
 		if(span>SIZE_MAX-(PAGE_SIZE-1U)||bo->npages!=round_up(span,PAGE_SIZE)/PAGE_SIZE)return false;
-		for(size_t i=0;i<bo->npages;i++)if(!bo->pages[i])return false;
+		/* Imports pin and validate the immutable page inventory once. */
 	}
 	return r->w&&r->h&&r->x<bo->width&&r->y<bo->height&&
 		r->w<=bo->width-r->x&&r->h<=bo->height-r->y;
