@@ -386,6 +386,18 @@ static __attribute__((noinline)) void test_service(void){
 	unlink("/run/logd-test-resume");
 }
 
+static __attribute__((noinline)) void test_stopped_output(void){
+	static collected c;
+	check(!service("Start","test-log-output"),"capture a service that writes immediately before exit");
+	for(unsigned i=0;i<40;i++){
+		c=find("test-log-output");
+		if(c.count>=4)break;
+		pause_ms(100);
+	}
+	check(c.count>=4&&strstr(c.last.message,"last before exit"),
+		"stopped service output is drained after its cgroup empties");
+}
+
 static unsigned received;
 static int receive_many(int b,ipcbus_call*c,const ipcbus_message*m,void*opaque){
 	(void)b;(void)m;(void)opaque;
@@ -678,6 +690,7 @@ int main(int argc,char**argv){
 			write(1,"service stdout\n",15);
 			write(2,"service stderr\n",15);
 			write(1,"final fragment",14);
+			write(1,"last before exit\n",17);
 			pause_ms(300);
 			return 0;
 		}
@@ -704,6 +717,7 @@ int main(int argc,char**argv){
 		test_cursor();
 		test_flood();
 		test_service();
+		test_stopped_output();
 		test_many();
 		test_syslog();
 		test_cli();

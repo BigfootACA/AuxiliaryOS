@@ -98,7 +98,7 @@ extern const char*signal_name(int sig);
 extern void mgr_log(int level,const char*fmt,...) __attribute__((format(printf,2,3)));
 extern void log_init(void);
 extern int log_service_streams(const char*unit,int*fds);
-void log_service_stopped(const char *unit);
+extern void log_service_stopped(const char*unit);
 
 /* --------------------------------------------------------------- the loop */
 
