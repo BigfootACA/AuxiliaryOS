@@ -75,6 +75,20 @@ static void expect_script(
 	check(ok&&result.status==status&&!strcmp(result.output,output),name,&result);
 }
 
+static void expect_login_shell(void){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		char*argv[]={"-sh","-c","exit 7",NULL};
+		char*envp[]={"PATH=/bin",NULL};
+		execve("/bin/sh",argv,envp);
+		_exit(127);
+	}
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))
+		status=127<<8;
+	check(WEXITSTATUS(status)==7,"login starts sh with a leading dash",NULL);
+}
+
 static void expect_error(
 	const char*name,const char*script,int status,
 	const char*message,const char*forbidden
@@ -254,6 +268,7 @@ static void arithmetic_tests(void){
 int main(void){
 	break_continue_tests();
 	arithmetic_tests();
+	expect_login_shell();
 	printf("sh selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

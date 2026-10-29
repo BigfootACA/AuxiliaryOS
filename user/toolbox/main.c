@@ -238,6 +238,8 @@ static int dispatch(const char*name,int argc,char**argv){
 
 int main(int argc,char**argv){
 	const char*name=base_name(argv[0]);
+	/* login starts the shell as -sh; sh still wants that argv[0] */
+	if(name[0]=='-'&&find_applet(name+1))name++;
 	if(!strcmp(name,"toolbox")){
 		if(argc==2&&!strcmp(argv[1],"--list")){
 			if(list_applets()<0){perror_msg("standard output");return 1;}
