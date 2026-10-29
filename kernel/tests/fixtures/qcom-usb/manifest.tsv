@@ -53,8 +53,8 @@ maili	/soc@0/phy@fe8000	qcom,maili-qmp-usb3-dp-phy|qcom,hawi-qmp-usb3-dp-phy	0	0
 maili	/soc@0/usb@a600000	qcom,maili-dwc3|qcom,snps-dwc3	1	1	enabled	dwc3-host	reg	dwc_usb3|pwr_event|hs_phy_irq|dp_hs_phy_irq|dm_hs_phy_irq|ss_phy_irq	cfg_noc|core|iface|sleep|mock_utmi	unnamed	-	2/2/2	usb-role-switch	posted
 milos	/soc@0/phy@88e3000	qcom,milos-snps-eusb2-phy|qcom,sm8550-snps-eusb2-phy	0	0	disabled	qcom-snps-eusb2	reg	-	ref	unnamed	-	0/0/0	-	mainline
 milos	/soc@0/usb@a600000	qcom,milos-dwc3|qcom,snps-dwc3	1	0	disabled	dwc3-host	reg	dwc_usb3|pwr_event|dp_hs_phy_irq|dm_hs_phy_irq|ss_phy_irq	cfg_noc|core|iface|sleep|mock_utmi|xo	unnamed	-	1/1/0	usb-role-switch	mainline
-msm8916	/soc@0/usb@78d9000	qcom,ci-hdrc	0	0	disabled	-	reg	unnamed	iface|core	core	-	0/0/0	-	mainline
-msm8916	/soc@0/usb@78d9000/ulpi/phy	qcom,usb-hs-phy-msm8916|qcom,usb-hs-phy	0	0	disabled	-	-	-	ref|sleep	phy|por	-	0/0/0	-	mainline
+msm8916	/soc@0/usb@78d9000	qcom,ci-hdrc	0	0	disabled	qcom-ci-hdrc	reg	unnamed	iface|core	core	-	0/0/0	-	mainline
+msm8916	/soc@0/usb@78d9000/ulpi/phy	qcom,usb-hs-phy-msm8916|qcom,usb-hs-phy	0	0	disabled	qcom-usb-hs-phy	-	-	ref|sleep	phy|por	-	0/0/0	-	mainline
 msm8998	/soc@0/phy@c010000	qcom,msm8998-qmp-usb3-phy	0	0	enabled	qcom-qmp-usbc-phy	reg	-	aux|ref|cfg_ahb|pipe	phy|phy_phy	vdda-phy-supply|vdda-pll-supply	0/0/0	-	mainline
 msm8998	/soc@0/phy@c012000	qcom,msm8998-qusb2-phy	0	0	enabled	qcom-qusb2-phy	reg	-	cfg_ahb|ref	unnamed	vdd-supply|vdda-phy-dpdm-supply|vdda-pll-supply	0/0/0	-	mainline
 msm8998	/soc@0/usb@a8f8800	qcom,msm8998-dwc3|qcom,dwc3	0	0	enabled	qcom-dwc3	reg	pwr_event|qusb2_phy|ss_phy_irq	cfg_noc|core|iface|sleep|mock_utmi	unnamed	-	0/0/0	-	mainline
