@@ -40,6 +40,9 @@ struct iommu_attachment{
 
 extern int iommu_attachment_snapshot_get(device*consumer,iommu_attachment***out,size_t*out_count);
 extern void iommu_attachment_snapshot_put(iommu_attachment**items,size_t count);
+extern int iommu_parse_pci_map(
+	fdt tree,int node,uint32_t requester_id,int*provider_node,iommu_fwspec*spec
+);
 extern int iommu_find_iova_domain(
 	iommu_domain*domain,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
 );

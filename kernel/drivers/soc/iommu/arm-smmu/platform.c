@@ -751,6 +751,7 @@ static const of_match arm_smmu_of_match[]={
 	OF_MATCH("qcom,hawi-smmu-500",&arm_smmu_profile_qcom_500),
 	OF_MATCH("qcom,kaanapali-smmu-500",&arm_smmu_profile_qcom_500),
 	OF_MATCH("qcom,milos-smmu-500",&arm_smmu_profile_qcom_500),
+	OF_MATCH("qcom,maili-smmu-500",&arm_smmu_profile_qcom_500),
 	OF_MATCH("qcom,qcm2290-smmu-500",&arm_smmu_profile_qcom_500),
 	OF_MATCH("qcom,qcs615-smmu-500",&arm_smmu_profile_qcom_500),
 	OF_MATCH("qcom,qcs8300-smmu-500",&arm_smmu_profile_qcom_500),

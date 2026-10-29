@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include"../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
+#include"../../drivers/soc/iommu/iommu-core.h"
 #include<kernel/tests/selftest.h>
 
 #define DECLARE_FIXTURE(name) \
@@ -17,6 +18,10 @@ DECLARE_FIXTURE(sm8750_mainline);
 DECLARE_FIXTURE(sm8750_downstream);
 DECLARE_FIXTURE(sc8280xp_mainline);
 DECLARE_FIXTURE(glymur_mainline);
+DECLARE_FIXTURE(kaanapali_mainline);
+DECLARE_FIXTURE(maili_posted);
+DECLARE_FIXTURE(hawi_posted);
+DECLARE_FIXTURE(milos_mainline);
 
 typedef struct qcom_iommu_fixture{
 	const unsigned char*data;
@@ -109,6 +114,35 @@ static int fixture_stream(
 		return EINVAL;
 	}
 	return 0;
+}
+
+static int fixture_pci_map(
+	const qcom_iommu_fixture*fixture,const char*path,uint32_t requester_id,
+	const char*provider_path,const uint32_t*expected,unsigned count
+){
+	fdt tree;
+	iommu_fwspec spec;
+	int node,expected_node,provider_node,r;
+	if((r=fixture_tree(fixture,&tree))!=0)return r;
+	if((node=fdt_path_offset(tree,path))<0||
+		(expected_node=fdt_path_offset(tree,provider_path))<0)return ENOENT;
+	r=iommu_parse_pci_map(tree,node,requester_id,&provider_node,&spec);
+	if(r||provider_node!=expected_node||spec.args_count!=count)return EINVAL;
+	for(unsigned index=0;index<count;index++)
+		if(spec.args[index]!=expected[index])return EINVAL;
+	return 0;
+}
+
+static int fixture_bad_pci_map(
+	const qcom_iommu_fixture*fixture,const char*path,uint32_t requester_id
+){
+	fdt tree;
+	iommu_fwspec spec;
+	int node,provider_node,r;
+	if((r=fixture_tree(fixture,&tree))!=0)return r;
+	if((node=fdt_path_offset(tree,path))<0)return ENOENT;
+	r=iommu_parse_pci_map(tree,node,requester_id,&provider_node,&spec);
+	return r?0:EINVAL;
 }
 
 static int fixture_compatibles(
@@ -204,6 +238,10 @@ static int qcom_iommu_dt_selftest(void){
 	const qcom_iommu_fixture downstream=FIXTURE(sm8750_downstream);
 	const qcom_iommu_fixture sc8280xp=FIXTURE(sc8280xp_mainline);
 	const qcom_iommu_fixture glymur=FIXTURE(glymur_mainline);
+	const qcom_iommu_fixture kaanapali=FIXTURE(kaanapali_mainline);
+	const qcom_iommu_fixture maili=FIXTURE(maili_posted);
+	const qcom_iommu_fixture hawi=FIXTURE(hawi_posted);
+	const qcom_iommu_fixture milos=FIXTURE(milos_mainline);
 	unsigned passed=0,failed=0;
 
 #define CHECK(expression,message) do{ \
@@ -245,6 +283,14 @@ static int qcom_iommu_dt_selftest(void){
 	CHECK(!fixture_profile(&glymur,"/adreno-smmu",&arm_smmu_profile_qcom_500)&&
 		!fixture_profile(&glymur,"/apps-smmu",&arm_smmu_profile_qcom_500),
 		"Glymur SMMU nodes select their sourced profiles");
+	CHECK(!fixture_profile(&kaanapali,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&maili,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&maili,"/adreno-smmu",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&hawi,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&hawi,"/adreno-smmu",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&milos,"/apps-smmu",&arm_smmu_profile_qcom_500)&&
+		!fixture_profile(&milos,"/adreno-smmu",&arm_smmu_profile_qcom_500),
+		"Kaanapali, Maili, Hawi and Milos use sourced generic profiles");
 	CHECK(!fixture_compatibles(&sm8750,"/adreno-smmu",sm8750_compatibles,
 		ARRAY_SIZE(sm8750_compatibles))&&
 		!fixture_compatibles(&downstream,"/kgsl-smmu",downstream_gpu_compatibles,
@@ -266,6 +312,21 @@ static int qcom_iommu_dt_selftest(void){
 		"mainline and downstream streams normalize to SID and mask cells");
 	CHECK(!fixture_stream(&glymur,"/pcie-consumer",1,1,0),
 		"active Glymur v3 fixture accepts its one-cell stream");
+	{
+		const uint32_t kaanapali_map[]={0x1400,0};
+		const uint32_t maili_map[]={0x1000,0};
+		const uint32_t hawi_map[]={0x1081,0};
+		CHECK(!fixture_pci_map(
+			&kaanapali,"/pcie0",0,"/apps-smmu",kaanapali_map,2
+		)&&!fixture_pci_map(
+			&maili,"/pcie0",0,"/apps-smmu",maili_map,2
+		)&&!fixture_pci_map(
+			&hawi,"/pcie1",0x100,"/apps-smmu",hawi_map,2
+		)&&!fixture_bad_pci_map(&hawi,"/pcie0-bad-map",0),
+			"five-cell PCI maps decode both args and reject the posted form");
+	}
+	CHECK(!fixture_stream(&milos,"/geniqup@8c0000",2,0x23,0),
+		"Milos QUP stream retains both sourced IOMMU cells");
 	CHECK(!malformed_spec(),"truncated and over-wide IOMMU specs are rejected");
 	log_info("=== Qualcomm IOMMU DT self test: %u passed, %u failed ===",passed,failed);
 #undef CHECK

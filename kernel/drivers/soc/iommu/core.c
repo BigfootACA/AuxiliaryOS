@@ -37,15 +37,76 @@ static iommu_provider*find_provider_locked(device*dev){
 	return NULL;
 }
 
-/* PCI iommu-map returns one stream ID independently of #iommu-cells. */
-static int parse_iommu_map(device*consumer,parsed_iommu**out,unsigned*out_count){
+int iommu_parse_pci_map(
+	fdt tree,int node,uint32_t requester_id,int*provider_node,iommu_fwspec*spec
+){
 	const fdt32_t*map,*mask_prop;
+	uint32_t mask=UINT32_MAX,id;
+	iommu_fwspec matched_spec={0};
+	bool matched=false;
+	int matched_node=-1;
+	int length,mask_len,cell_count;
+	if(unlikely(!tree||node<0||!provider_node||!spec))return EINVAL;
+	*provider_node=-1;
+	memset(spec,0,sizeof(*spec));
+	map=fdt_getprop(tree,node,"iommu-map",&length);
+	if(!map)return ENOENT;
+	if(length<=0||length%(int)sizeof(*map))return EINVAL;
+	mask_prop=fdt_getprop(tree,node,"iommu-map-mask",&mask_len);
+	if(mask_prop){
+		if(mask_len!=(int)sizeof(*mask_prop))return EINVAL;
+		mask=fdt32_to_cpu(*mask_prop);
+	}
+	id=requester_id&mask;
+	cell_count=length/(int)sizeof(*map);
+	for(int offset=0;offset<cell_count;){
+		const fdt32_t*cells_prop;
+		uint32_t base,phandle,count,delta;
+		unsigned cells=1U;
+		int target,target_len;
+		if(cell_count-offset<2)return EINVAL;
+		base=fdt32_to_cpu(map[offset]);
+		phandle=fdt32_to_cpu(map[offset+1]);
+		if(base&~mask)return EINVAL;
+		if(of_find_node_offset_by_phandle(tree,phandle,&target)!=0)return ENODEV;
+		cells_prop=fdt_getprop(tree,target,"#iommu-cells",&target_len);
+		if(cells_prop){
+			if(target_len!=(int)sizeof(*cells_prop))return EINVAL;
+			cells=fdt32_to_cpu(*cells_prop);
+		}
+		if(cells>OF_MAX_PHANDLE_ARGS)return E2BIG;
+		if((unsigned)(cell_count-offset)<3U+cells)return EINVAL;
+		count=fdt32_to_cpu(map[offset+2+cells]);
+		if(!count)return EINVAL;
+		if(base>UINT32_MAX-(count-1U))return EOVERFLOW;
+		if(id>=base&&(delta=id-base)<count){
+			if(cells>1U&&count>1U)return ENOTSUP;
+			if(matched)return EINVAL;
+			for(unsigned index=0;index<cells;index++)
+				matched_spec.args[index]=fdt32_to_cpu(map[offset+2+index]);
+			if(cells){
+				if(matched_spec.args[0]>UINT32_MAX-delta)return EOVERFLOW;
+				matched_spec.args[0]+=delta;
+			}
+			matched_spec.args_count=cells;
+			matched_node=target;
+			matched=true;
+		}
+		offset+=3+(int)cells;
+	}
+	if(!matched)return ENODEV;
+	*provider_node=matched_node;
+	*spec=matched_spec;
+	return 0;
+}
+
+static int parse_iommu_map(device*consumer,parsed_iommu**out,unsigned*out_count){
+	iommu_fwspec spec;
 	iommu_provider*provider;
 	device*provider_dev;
 	fdt tree;
 	uintn_t flags;
-	uint32_t id,mask=UINT32_MAX;
-	int node,len,mask_len;
+	int node,provider_node,r;
 	if(unlikely(!consumer||!out||!out_count))return EINVAL;
 	*out=NULL;
 	*out_count=0;
@@ -53,41 +114,24 @@ static int parse_iommu_map(device*consumer,parsed_iommu**out,unsigned*out_count)
 	tree=of_node_get_fdt(&consumer->of);
 	node=consumer->of.node;
 	if(!tree||node<0)return 0;
-	map=fdt_getprop(tree,node,"iommu-map",&len);
-	if(!map)return 0;
-	if(len<=0||len%(4*(int)sizeof(*map)))return EINVAL;
-	mask_prop=fdt_getprop(tree,node,"iommu-map-mask",&mask_len);
-	if(mask_prop){
-		if(mask_len!=(int)sizeof(*mask_prop))return EINVAL;
-		mask=fdt32_to_cpu(*mask_prop);
-	}
-	id=consumer->dma_requester_id&mask;
-	for(int off=0;off<len/(int)sizeof(*map);off+=4){
-		uint32_t base=fdt32_to_cpu(map[off]);
-		uint32_t phandle=fdt32_to_cpu(map[off+1]);
-		uint32_t output=fdt32_to_cpu(map[off+2]);
-		uint32_t count=fdt32_to_cpu(map[off+3]);
-		int provider_node;
-		if(base&~mask)return EINVAL;
-		if(!count||id<base||id-base>=count)continue;
-		if(of_find_node_offset_by_phandle(tree,phandle,&provider_node)!=0)return ENODEV;
-		provider_dev=device_find_by_node(tree,provider_node);
-		if(!provider_dev||provider_dev->status!=DEVICE_STARTED)
-			return EPROBE_DEFER;
-		flags=spinlock_lock_irqsave(&iommu_lock);
-		provider=find_provider_locked(provider_dev);
-		spinlock_unlock_irqrestore(&iommu_lock,flags);
-		if(!provider)return EPROBE_DEFER;
-		if(unlikely(output>UINT32_MAX-(id-base)))return EOVERFLOW;
-		*out=zalloc(sizeof(**out));
-		if(unlikely(!*out))return ENOMEM;
-		(*out)->provider=provider;
-		(*out)->spec.args_count=1;
-		(*out)->spec.args[0]=output+(id-base);
-		*out_count=1;
-		return 0;
-	}
-	return ENODEV;
+	r=iommu_parse_pci_map(
+		tree,node,consumer->dma_requester_id,&provider_node,&spec
+	);
+	if(r==ENOENT)return 0;
+	if(r)return r;
+	provider_dev=device_find_by_node(tree,provider_node);
+	if(!provider_dev||provider_dev->status!=DEVICE_STARTED)return EPROBE_DEFER;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	provider=find_provider_locked(provider_dev);
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	if(!provider)return EPROBE_DEFER;
+	if(provider->iommu_cells!=spec.args_count)return EINVAL;
+	*out=zalloc(sizeof(**out));
+	if(unlikely(!*out))return ENOMEM;
+	(*out)->provider=provider;
+	(*out)->spec=spec;
+	*out_count=1;
+	return 0;
 }
 
 int iommu_provider_register(iommu_provider*provider){

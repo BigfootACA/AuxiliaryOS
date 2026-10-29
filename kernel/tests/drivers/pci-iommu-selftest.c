@@ -138,11 +138,13 @@ static int pci_iommu_attach(iommu_domain *domain, device *consumer,
 	struct pci_iommu_test *test = ram->test;
 
 	test->attaches++;
-	if (!pci_iommu_check(test, count == 1 && specs[0].args_count == 1 &&
+	if (!pci_iommu_check(test, count == 1 && specs[0].args_count == test->input->cells &&
 			    consumer == ram->consumer &&
 			    test->provider.iommu_cells == test->input->cells &&
-			    specs[0].args[0] == test->input->sid,
-			    "PCI map supplies one stream spec independently of provider cells"))
+			    specs[0].args[0] == test->input->sid &&
+			    (test->input->cells < 2 ||
+			     specs[0].args[1] == test->input->output_mask),
+			    "PCI map preserves the provider's complete specifier"))
 		return EINVAL;
 	test->sid = specs[0].args[0];
 	test->last_consumer = consumer;
@@ -407,9 +409,16 @@ static pci_driver pci_iommu_driver = {
 
 static int pci_iommu_tree(struct pci_iommu_test *test)
 {
-	fdt32_t map[] = {cpu_to_fdt32(test->input->rid), cpu_to_fdt32(0x7f000010),
-			 cpu_to_fdt32(test->input->sid), cpu_to_fdt32(test->input->count)};
+	fdt32_t map[OF_MAX_PHANDLE_ARGS + 3] = {0};
+	unsigned map_cells;
 	int node;
+	if(!test->input->cells||test->input->cells>OF_MAX_PHANDLE_ARGS)return EINVAL;
+	map[0]=cpu_to_fdt32(test->input->rid);
+	map[1]=cpu_to_fdt32(0x7f000010);
+	map[2]=cpu_to_fdt32(test->input->sid);
+	if(test->input->cells>1U)map[3]=cpu_to_fdt32(test->input->output_mask);
+	map_cells=3U+test->input->cells;
+	map[2+test->input->cells]=cpu_to_fdt32(test->input->count);
 
 	test->tree = test->storage;
 	if (fdt_create_empty_tree(test->tree, sizeof(test->storage)))
@@ -425,7 +434,8 @@ static int pci_iommu_tree(struct pci_iommu_test *test)
 		node = fdt_add_subnode(test->tree, 0, name);
 		if (node < 0 || fdt_setprop_u32(test->tree, node, "#address-cells", 3) ||
 		    fdt_setprop_u32(test->tree, node, "#size-cells", 2) ||
-		    fdt_setprop(test->tree, node, "iommu-map", map, sizeof(map)))
+		    fdt_setprop(test->tree, node, "iommu-map", map,
+				(int)(map_cells*sizeof(*map))))
 			return EIO;
 		if (test->input->has_mask &&
 		    fdt_setprop_u32(test->tree, node, "iommu-map-mask", test->input->mask))
