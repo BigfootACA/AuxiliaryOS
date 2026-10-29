@@ -118,7 +118,8 @@ static int submit(aux_gfx_target*t,const gui_gfx2d_list*list,unsigned tasks){
 	if(gui_gfx2d_submit(t->client,list,NULL,0,&seq)<0)goto fail;
 	if(t->profile)t->submit_us+=now_us()-start,start=now_us();
 	t->frame_submits++;
-	r=gui_gfx2d_wait_stats(t->client,seq,-1,&hw,&sw);
+	do r=gui_gfx2d_wait_stats(t->client,seq,-1,&hw,&sw);
+	while(r<0&&errno==EINTR);
 	if(t->profile)t->wait_us+=now_us()-start;
 	if(r<0&&errno!=EPROTO)goto fail;
 	if(!r){

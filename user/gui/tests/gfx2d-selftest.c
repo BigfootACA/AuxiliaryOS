@@ -18,6 +18,7 @@ typedef struct gfx_fake{
 	uint32_t bo;
 	uint64_t sequence;
 	unsigned imports,submits,waits,creates,masks,borders,operations,shared,converts;
+	unsigned interruptions;
 	struct{
 		int fd;
 		uint8_t*data;
@@ -170,6 +171,7 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 	}
 	if(!strcmp(method,"Wait")){
 		state->waits++;
+		if(state->interruptions){state->interruptions--;errno=EINTR;return -1;}
 		ipcbus_writer*writer=gui_window_answer_begin(answer);
 		ipcbus_write_key(writer,"hardware");ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"software");ipcbus_write_int(writer,state->operations);
@@ -180,7 +182,7 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 
 static void test_default_fill(void){
 	window_fake*fake;
-	gfx_fake gfx={0};
+	gfx_fake gfx={.interruptions=3};
 	struct aux_lv_window_create options={.width=256,.height=256,.ops=&window_fake_ops};
 	aux_lv_window*window;
 	lv_display_t*display;
@@ -214,6 +216,8 @@ static void test_default_fill(void){
 	finish(layer);
 	expected=0xff000000U|lv_color_to_u32(lv_color_hex(0x638ac4));
 	check(gfx.imports==1&&gfx.submits==1,"fill tasks use the versioned gfx2d path without a size threshold");
+	check(gfx.waits==4&&gfx.submits==1&&!gfx.interruptions,
+		"interrupted fence waits retry the accepted sequence without resubmitting drawing");
 	uint32_t first_pixel=0;
 	memcpy(&first_pixel,fake->pixels,4);
 	if(first_pixel!=expected)printf("gfx2d fill: first=%#x expected=%#x cf=%u stride=%u\n",
