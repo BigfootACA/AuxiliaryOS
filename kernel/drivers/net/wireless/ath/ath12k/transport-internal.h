@@ -73,6 +73,7 @@ struct ath12k_transport{
 	unsigned census_error_phase[4],reo_sample,reo_tid,reo_number;
 	uint64_t reo_deadline;
 	bool reo_stopped;
+	unsigned reo_issued;
 	struct ath12k_htt_stats sring;
 	uint64_t sring_cookies[4],sring_deadline;
 	unsigned sring_requests,sring_logged;

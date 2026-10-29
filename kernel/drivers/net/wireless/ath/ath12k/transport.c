@@ -8,6 +8,11 @@
 #endif
 
 static bool ath12k_progress,ath12k_ring_dma;
+static bool ath12k_reo_stats=true;
+REGISTER_CMDLINE(ath12k_reo_stats){
+	.key="ath12k_reo_stats=",.type=cmd_cb_bool,
+	.target.boolean=&ath12k_reo_stats,.val_len=sizeof(ath12k_reo_stats),
+};
 REGISTER_CMDLINE(ath12k_progress){
 	.key="ath12k_progress=",.type=cmd_cb_bool,
 	.target.boolean=&ath12k_progress,.val_len=sizeof(ath12k_progress),
@@ -119,6 +124,8 @@ static int create(struct ath12k_pci*ar){
 	if(!t)return ENOMEM;
 	t->ar=ar,t->config=ar->hw->ce,t->ring_dma=ath12k_ring_dma;
 	t->diagnostic=ath12k_progress||t->ring_dma;
+	t->reo_stopped=!ath12k_reo_stats;
+	dev_info(ar->mhi.cntrl_dev,"ath12k REO statistics queries: enabled %u",ath12k_reo_stats);
 	mutex_init(&t->lock,"ath12k-transport");
 	mutex_init(&t->command_lock,"ath12k-command");
 	completion_init(&t->command_done,"ath12k-command");

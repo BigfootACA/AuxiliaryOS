@@ -19,6 +19,7 @@ static void ring_report(struct ath12k_transport*t,struct ath12k_ring*r,const cha
 }
 
 void ath12k_census_dump(struct ath12k_transport*t,const char*phase){
+	dev_info(t->ar->mhi.cntrl_dev,"ath12k REO query census: issued %u stopped %u last command %u",t->reo_issued,t->reo_stopped,t->dp?t->dp->queue_result.number:0);
 	dev_info(t->ar->mhi.cntrl_dev,"ath12k delivery census: phase %s sample %u uptime %llu polls %llu HTC %llu short/invalid %llu/%llu queue/drop %u/%u WMI errors %u late %u",
 		phase,t->census_phase,(unsigned long long)timer_read_milliseconds(),(unsigned long long)t->polls,
 		(unsigned long long)t->htc_received,(unsigned long long)t->htc_short,
@@ -225,6 +226,7 @@ static void queue_tick(struct ath12k_transport*t,uint64_t now){
 	if(now>=t->reo_deadline){t->reo_stopped=true;return;}
 	if(dp->replay_result.pending||dp->replay_result.done)return;
 	r=ath12k_dp_queue_stats(dp,dp->reorder[t->reo_tid].dma,&t->reo_number);
+	if(!r)t->reo_issued++;
 	if(r&&r!=EAGAIN){
 		t->reo_stopped=true;
 		dev_info(t->ar->mhi.cntrl_dev,"ath12k REO query submit failed: sample %u tid %u error %d",t->reo_sample,t->reo_tid,r);

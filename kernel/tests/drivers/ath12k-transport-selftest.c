@@ -212,6 +212,18 @@ static int transport_selftest(void){
 		t->wmi.mac[1]=(struct ath12k_wmi_mac_phy){.mode=5,.phy=1,.pdev=2,.bands=2};
 		ath12k_transport_census_start(&ar,0,2412);
 		check(t->census_started&&t->census_pdev==1);
+		unsigned tids=t->dp->num_reorder,credits=t->endpoint[2].credits;
+		bool peer_active=t->peer_active;
+		t->dp->num_reorder=17,t->peer_active=true,t->reo_stopped=true;
+		ath12k_census_tick(t,t->census_started);
+		check(t->census_phase==1&&t->wmi_stats_pending&&t->census_stats[0].pending&&t->census_stats[1].pending);
+		check(!t->reo_sample&&!t->reo_number&&!t->reo_issued&&!t->dp->queue_result.pending);
+		for(unsigned i=0;i<t->config->num_host;i++)if(t->pipes[i].tx.ready)
+			*(uint32_t*)t->pipes[i].tx.remote.cpu=htole32(t->pipes[i].tx.position);
+		check(!ath12k_ce_poll(t));
+		t->dp->num_reorder=tids,t->peer_active=peer_active,t->reo_stopped=false,t->endpoint[2].credits=credits;
+		t->census_phase=0,t->wmi_stats_pending=false;
+		memset(t->census_stats,0,sizeof(t->census_stats));
 		t->census_started=0;
 		ath12k_transport_census_start(&ar,1,5180);
 		check(t->census_started&&t->census_pdev==2);
