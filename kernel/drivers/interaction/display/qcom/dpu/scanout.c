@@ -30,6 +30,8 @@ static int dpu_buffer_release(device *dev, struct qcom_dpu_buffer *buffer)
 	if (!buffer->cpu)
 		return 0;
 	buffer->retiring = true;
+	gfx_bo_put(buffer->bo);
+	buffer->bo = NULL;
 	r = dma_free_coherent_checked(dev, buffer->size, buffer->cpu, buffer->dma);
 	if (!r)
 		*buffer = (struct qcom_dpu_buffer) { 0 };
@@ -79,8 +81,7 @@ static int dpu_scanout_reserve(qcom_dpu_pipe *pipe, const size_t *sizes, size_t 
 		if (!size)
 			continue;
 		if (!buffer->cpu) {
-			buffer->cpu = dma_alloc_noncontiguous_attrs(dev, size, &buffer->dma,
-								 DMA_ATTR_SKIP_ZEROING);
+			buffer->cpu = dma_alloc_noncontiguous(dev, size, &buffer->dma);
 			if (!buffer->cpu) {
 				int error = errno ?: ENOMEM;
 
@@ -97,76 +98,143 @@ static int dpu_scanout_reserve(qcom_dpu_pipe *pipe, const size_t *sizes, size_t 
 	}
 	pipe->staged_slot = index + 1;
 	pipe->staged_size = total;
-	pipe->staged_valid = true;
 	return 0;
+}
+
+static int dpu_buffer_import(device *dev, struct qcom_dpu_buffer *buffer,
+			     const display_layer_info *info)
+{
+	gfx_bo *bo = buffer->bo;
+
+	if (bo && bo->width == info->width && bo->height == info->height &&
+	    bo->stride == info->stride && bo->format == info->format)
+		return 0;
+	gfx_bo_put(bo);
+	buffer->bo = NULL;
+	return gfx_bo_import_dma(dev, buffer->cpu, buffer->dma, buffer->size,
+				 info->width, info->height, info->stride, info->format,
+				 &buffer->bo);
+}
+
+static void dpu_copy_layer(struct qcom_dpu_buffer *buffer, const display_layer_view *layer,
+			   bool corners)
+{
+	const display_layer_info *info = &layer->info;
+	uint8_t *dest = buffer->cpu;
+	int alpha = -1;
+
+	dpu_copy_surface(dest, layer->buffer, info->stride * info->height);
+	if (!corners || !info->state.opaque || !info->state.corner_radius)
+		return;
+	if (info->format == FORMAT_ARGB8888 || info->format == FORMAT_ABGR8888)
+		alpha = 0;
+	if (info->format == FORMAT_BGRA8888 || info->format == FORMAT_RGBA8888)
+		alpha = 3;
+	if (alpha >= 0 && info->state.corner_radius < info->height)
+		for (size_t y = 0; y < info->height - info->state.corner_radius; y++)
+			for (size_t x = 0; x < info->width; x++)
+				dest[y * info->stride + x * 4 + alpha] = 255;
+}
+
+static int dpu_stage_copies(qcom_dpu_pipe *pipe, const display_layer_view *layers,
+			    size_t count, const size_t *sizes, bool corners)
+{
+	gfx2d_op *ops;
+	struct qcom_dpu_scanout *frame = &pipe->scanout[pipe->staged_slot - 1];
+	size_t used = 0;
+	int r = 0;
+
+	pipe->staged_valid = false;
+	if (!count) {
+		pipe->staged_valid = true;
+		return 0;
+	}
+	ops = calloc(count * 2, sizeof(*ops));
+	if (!ops)
+		return ENOMEM;
+	for (size_t i = 0; i < count; i++) {
+		const display_layer_info *info = &layers[i].info;
+		struct qcom_dpu_buffer *buffer = &frame->buffers[i];
+		gfx_bo *source = layers[i].bo;
+		size_t body = info->height;
+
+		if (!sizes[i])
+			continue;
+		if (!source) {
+			dpu_copy_layer(buffer, &layers[i], corners);
+			continue;
+		}
+		if (source->cpu != layers[i].buffer || source->width != info->width ||
+		    source->height != info->height || source->stride != info->stride ||
+		    source->format != info->format) {
+			r = EINVAL;
+			goto out;
+		}
+		r = dpu_buffer_import(dpu_dma_device(pipe->dpu), buffer, info);
+		if (r)
+			goto out;
+		bool opaque = corners && info->state.opaque && info->state.corner_radius &&
+			(info->format == FORMAT_ARGB8888 || info->format == FORMAT_ABGR8888 ||
+			 info->format == FORMAT_RGBA8888 || info->format == FORMAT_BGRA8888);
+		if (opaque)
+			body -= MIN(body, (size_t)info->state.corner_radius);
+		if (body)
+			ops[used++] = (gfx2d_op) { .src = source, .dst = buffer->bo,
+				.cmd = { .op = opaque ? GFX2D_BLEND : GFX2D_COPY,
+					.flags = opaque ? GFX2D_SRC_OPAQUE : 0, .alpha = 255,
+					.from = { 0, 0, info->width, body },
+					.to = { 0, 0, info->width, body } } };
+		if (body < info->height)
+			ops[used++] = (gfx2d_op) { .src = source, .dst = buffer->bo,
+				.cmd = { .op = GFX2D_COPY,
+					.from = { 0, body, info->width, info->height - body },
+					.to = { 0, body, info->width, info->height - body } } };
+	}
+	/* The batch returns only after its GPU fence and cache transition. */
+	if (used)
+		r = gfx2d_accelerate_batch(ops, used);
+	if (r == ENOTSUP || r == EBUSY) {
+		for (size_t i = 0; i < used; i++)
+			if (ops[i].src->uncached)
+				goto out;
+		for (size_t i = 0; i < count; i++)
+			if (sizes[i] && layers[i].bo)
+				dpu_copy_layer(&frame->buffers[i], &layers[i], corners);
+		r = 0;
+	}
+	if (r)
+		goto out;
+	for (size_t i = 0; i < count; i++) {
+		struct qcom_dpu_buffer *buffer = &frame->buffers[i];
+
+		if (!sizes[i])
+			continue;
+		dma_sync_single_for_device(dpu_dma_device(pipe->dpu), buffer->dma,
+					  sizes[i], DMA_TO_DEVICE);
+	}
+	pipe->staged_valid = true;
+out:
+	free(ops);
+	return r;
 }
 
 int dpu_scanout_stage(qcom_dpu_pipe *pipe, const display_layer_view *layer)
 {
 	size_t size = layer->info.stride * layer->info.height;
-	struct qcom_dpu_buffer *buffer;
 	int r = dpu_scanout_reserve(pipe, &size, 1);
 
-	if (r)
-		return r;
-	buffer = &pipe->scanout[pipe->staged_slot - 1].buffers[0];
-	dpu_copy_surface(buffer->cpu, layer->buffer, size);
-	dma_sync_single_for_device(dpu_dma_device(pipe->dpu), buffer->dma, size, DMA_TO_DEVICE);
-	return 0;
+	return r ? r : dpu_stage_copies(pipe, layer, 1, &size, false);
 }
 
 int dpu_scanout_stage_layers(qcom_dpu_pipe *pipe, const display_layer_view *layers,
 			    size_t count, const dpu_plane_plan *plan)
 {
-	struct qcom_dpu_scanout *frame;
 	int r;
 
 	if (count > DPU_MAX_SOURCES || count != plan->layers)
 		return EINVAL;
 	r = dpu_scanout_reserve(pipe, plan->sizes, plan->layers);
-	if (r)
-		return r;
-	frame = &pipe->scanout[pipe->staged_slot - 1];
-	for (size_t i = 0; i < count; i++) {
-		const display_layer_info *info = &layers[i].info;
-		struct qcom_dpu_buffer *buffer = &frame->buffers[i];
-
-		if (!plan->sizes[i])
-			continue;
-		uint8_t *dest = buffer->cpu;
-		dpu_copy_surface(dest, layers[i].buffer, info->stride * info->height);
-		if (info->state.opaque && info->state.corner_radius) {
-			int alpha = -1;
-
-			if (info->format == FORMAT_ARGB8888 || info->format == FORMAT_ABGR8888)
-				alpha = 0;
-			if (info->format == FORMAT_BGRA8888 || info->format == FORMAT_RGBA8888)
-				alpha = 3;
-			/* Only the bottom corner strip uses the surface's alpha. */
-			if (alpha >= 0)
-				for (size_t y = 0; y < info->height; y++)
-					for (size_t x = 0; x < info->width; x += 64) {
-						uint32_t pixels[64];
-						uint8_t *bytes = (uint8_t *)pixels;
-						size_t count = MIN(info->width - x, ARRAY_SIZE(pixels));
-						size_t offset = y * info->stride + x * 4;
-
-						memcpy(pixels, (const uint8_t *)layers[i].buffer + offset, count * 4);
-						for (size_t j = 0; j < count; j++) {
-							unsigned value = bytes[j * 4 + alpha];
-
-							if (info->state.corner_radius < info->height &&
-							    y < info->height - info->state.corner_radius)
-								value = 255;
-							bytes[j * 4 + alpha] = value;
-						}
-						memcpy(dest + offset, pixels, count * 4);
-					}
-		}
-		dma_sync_single_for_device(dpu_dma_device(pipe->dpu), buffer->dma,
-					  plan->sizes[i], DMA_TO_DEVICE);
-	}
-	return 0;
+	return r ? r : dpu_stage_copies(pipe, layers, count, plan->sizes, true);
 }
 
 int dpu_scanout_release(qcom_dpu_pipe *pipe)

@@ -11,6 +11,7 @@
 
 typedef struct display_layer_snapshot{
 	display_layer*layer;
+	gfx_bo*bo;
 	area dirty;
 	/*
 	 * Whether this compose acquired the layer's flushing flag, rather than
@@ -586,6 +587,7 @@ static void display_snapshot_release(
 		}
 		if(snapshots[i].owns_flushing)scr->flushing=false;
 		spinlock_unlock_irqrestore(&scr->lock,flags);
+		gfx_bo_put(snapshots[i].bo);
 	}
 	flags=spinlock_lock_irqsave(&display->layer_lock);
 	display->composing=false;
@@ -661,7 +663,10 @@ static int display_snapshot_prepare(
 					.frame=scr->frame,
 				},
 				.buffer=scr->buffer,
+				.bo=snapshot->layer->bo,
 			};
+			snapshot->bo=snapshot->layer->bo;
+			gfx_bo_get(snapshot->bo);
 			/*
 			 * Do not expand the flush rectangle to every layer's dirty
 			 * region. Overlay cursor moves would union a 12x18 sprite

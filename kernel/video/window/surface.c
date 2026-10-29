@@ -113,6 +113,26 @@ static void window_surface_fill_span(uint8_t*row,size_t start,size_t end,size_t 
 	for(size_t x=start;x<end;x++)memcpy(row+x*bytes,pixel,bytes);
 }
 
+static int window_surface_storage(window_surface_layout*layout,color_format format,gfx_bo**bo,void**buffer){
+	int r=ENOTSUP;
+	*bo=NULL;
+	if(layout->width<=UINT32_MAX&&layout->height<=UINT32_MAX)
+		r=gfx_bo_create_cached(layout->width,layout->height,layout->stride,format,bo);
+	if(!r){
+		*buffer=(*bo)->cpu;
+		layout->allocation_size=(*bo)->size;
+		return 0;
+	}
+	if(r!=ENOTSUP&&r!=EOVERFLOW)return r;
+	*buffer=memalign(PAGE_SIZE,layout->allocation_size);
+	return *buffer?0:ENOMEM;
+}
+
+static void window_surface_free(void*buffer,gfx_bo*bo){
+	if(bo)gfx_bo_put(bo);
+	else free(buffer);
+}
+
 static int window_surface_draw_border(
 	void*buffer,const window_surface_layout*layout,size_t border,
 	color_format format,color border_color
@@ -214,10 +234,11 @@ static int window_content_flush(screen*scr,const area*dirty){
 int window_surface_create(window*win,const window_config*config,const display_layer_state*state){
 	int r;
 	void*buffer;
+	gfx_bo*bo=NULL;
 	window_surface_layout layout;
 	if(unlikely(!win||!config||!state||!win->compositor))RET(EINVAL);
 	CHKRET(window_surface_calculate(config->width,config->height,config->border_width,config->format,&layout));
-	if(unlikely(!(buffer=memalign(PAGE_SIZE,layout.allocation_size))))RET(ENOMEM);
+	CHKRET(window_surface_storage(&layout,config->format,&bo,&buffer));
 	memzero(buffer,layout.allocation_size);
 	if((r=window_surface_draw_border(buffer,&layout,config->border_width,config->format,config->border_color))!=0)goto fail;
 	if((r=window_surface_round_bottom_corners(buffer,&layout,config->border_width,config->format))!=0)goto fail;
@@ -229,21 +250,19 @@ int window_surface_create(window*win,const window_config*config,const display_la
 	);
 	if(r)goto fail;
 	win->content.flush=window_content_flush;
-	r=display_layer_create_with_state(
-		win->compositor->display,&win->layer,DISPLAY_LAYER_ID_AUTO,
-		buffer,layout.allocation_size,layout.width,layout.height,
-		layout.stride,
-		config->format,state
-	);
+	if(bo)r=display_layer_create_bo(win->compositor->display,&win->layer,DISPLAY_LAYER_ID_AUTO,bo,state);
+	else r=display_layer_create_with_state(win->compositor->display,&win->layer,DISPLAY_LAYER_ID_AUTO,
+		buffer,layout.allocation_size,layout.width,layout.height,layout.stride,config->format,state);
 	if(r)goto fail;
 	win->buffer=buffer;
+	win->bo=bo;
 	win->buffer_size=layout.allocation_size;
 	win->border_width=config->border_width;
 	win->border_color=config->border_color;
 	RET(0);
 fail:
 	memzero(&win->content,sizeof(win->content));
-	free(buffer);
+	window_surface_free(buffer,bo);
 	return r;
 }
 
@@ -266,7 +285,8 @@ int window_surface_destroy(window*win){
 		spinlock_unlock_irqrestore(&win->content.lock,flags);
 		return r;
 	}
-	free(win->buffer);
+	window_surface_free(win->buffer,win->bo);
+	win->bo=NULL;
 	win->layer=NULL;
 	win->buffer=NULL;
 	win->buffer_size=0;
@@ -275,7 +295,7 @@ int window_surface_destroy(window*win){
 
 int window_surface_upload(
 	window*win,const void*buffer,size_t buffer_size,
-	size_t stride,const area*dirty
+	size_t stride,const area*dirty,gfx_bo*bo
 ){
 	area clipped,frame;
 	window_surface_layout layout;
@@ -310,12 +330,19 @@ int window_surface_upload(
 	else win->content.changing=true;
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	if(r)goto out_layer;
-	for(size_t y=clipped.s.y;y<clipped.d.y;y++){
+	if(bo&&win->bo){
+		gfx2d_op op={.src=bo,.dst=win->bo,.cmd={.op=GFX2D_COPY,
+			.from={clipped.s.x,clipped.s.y,clipped.d.x-clipped.s.x,clipped.d.y-clipped.s.y},
+			.to={frame.s.x,frame.s.y,frame.d.x-frame.s.x,frame.d.y-frame.s.y}}};
+		r=gfx2d_accelerate_batch(&op,1);
+		if((r==ENOTSUP||r==EBUSY)&&!bo->uncached)r=gfx2d_cpu_exec(&op);
+	}else if(bo&&bo->uncached)r=ENOTSUP;
+	else for(size_t y=clipped.s.y;y<clipped.d.y;y++){
 		source_offset=y*stride+clipped.s.x*bytes;
 		destination_offset=y*win->content.stride+clipped.s.x*bytes;
 		memcpy((uint8_t*)win->content.buffer+destination_offset,(const uint8_t*)buffer+source_offset,row_bytes);
 	}
-	if((r=window_surface_calculate(
+	if(!r&&(r=window_surface_calculate(
 		win->content.width,win->content.height,win->border_width,
 		win->content.format,&layout
 	))==0)r=window_surface_round_bottom_corners(
@@ -432,6 +459,7 @@ static int window_surface_replace_locked(
 ){
 	int r;
 	void*buffer=NULL,*old_buffer;
+	gfx_bo*bo=NULL,*old_bo;
 	area full={{0,0},{width,height}};
 	size_t copy_width,copy_height;
 	uintn_t flags;
@@ -447,10 +475,7 @@ static int window_surface_replace_locked(
 	else win->content.changing=true;
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 	if(r)return r;
-	if(unlikely(!(buffer=memalign(PAGE_SIZE,layout.allocation_size)))){
-		r=ENOMEM;
-		goto restore;
-	}
+	if((r=window_surface_storage(&layout,win->content.format,&bo,&buffer)))goto restore;
 	memzero(buffer,layout.allocation_size);
 	if((r=window_surface_draw_border(buffer,&layout,border,win->content.format,border_color))!=0)goto restore;
 	copy_width=MIN(width,win->content.width)*layout.bytes;
@@ -477,17 +502,17 @@ static int window_surface_replace_locked(
 		if((r=display_layer_set_state(win->layer,&layer_state))!=0)goto restore;
 		layer_state_changed=true;
 	}
-	r=display_layer_set_surface(
-		win->layer,buffer,layout.allocation_size,
-		layout.width,layout.height,
-		layout.stride,win->content.format,false
-	);
+	if(bo)r=display_layer_set_bo(win->layer,bo);
+	else r=display_layer_set_surface(win->layer,buffer,layout.allocation_size,
+		layout.width,layout.height,layout.stride,win->content.format,false);
 	if(r){
 		if(layer_state_changed)(void)display_layer_set_state(win->layer,&old_layer_state);
 		goto restore;
 	}
 	flags=spinlock_lock_irqsave(&win->content.lock);
+	old_bo=win->bo;
 	old_buffer=win->buffer;
+	win->bo=bo;
 	win->buffer=buffer;
 	win->buffer_size=layout.allocation_size;
 	win->border_width=border;
@@ -503,7 +528,8 @@ static int window_surface_replace_locked(
 	r=screen_mark_dirty_locked(&win->content,&full);
 	win->content.changing=false;
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
-	free(old_buffer);
+	window_surface_free(old_buffer,old_bo);
+	bo=NULL;
 	buffer=NULL;
 	goto out;
 restore:
@@ -511,7 +537,7 @@ restore:
 	win->content.changing=false;
 	spinlock_unlock_irqrestore(&win->content.lock,flags);
 out:
-	free(buffer);
+	window_surface_free(buffer,bo);
 	return r;
 }
 

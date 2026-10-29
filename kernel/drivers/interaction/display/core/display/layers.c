@@ -47,7 +47,7 @@ static int display_layer_create_owned_int(
 	void*buffer,size_t buffer_length,
 	size_t width,size_t height,size_t stride,color_format format,
 	const display_layer_state*state,const void*owner,bool primary,
-	display_layer_storage_changed_fn storage_changed
+	display_layer_storage_changed_fn storage_changed,gfx_bo*bo
 ){
 	int r=0;
 	area full={{0,0},{width,height}};
@@ -68,6 +68,8 @@ static int display_layer_create_owned_int(
 	atomic_set(&layer->references,1);
 	layer->display=display,layer->id=id,layer->owner=owner;
 	layer->state=*state;
+	layer->bo=bo;
+	gfx_bo_get(bo);
 	if(primary){
 		layer->primary=true,layer->fallback_buffer=buffer;
 		layer->fallback_length=buffer_length;
@@ -121,8 +123,15 @@ static int display_layer_create_owned_int(
 	if(notify&&notify->storage_changed)
 		notify->storage_changed(notify,notify->owner);
 fail:
-	if(r)free(layer);
+	if(r){gfx_bo_put(layer->bo);free(layer);}
 	return r;
+}
+
+int display_layer_create_bo(device*dev,display_layer**result,uint32_t id,
+	gfx_bo*bo,const display_layer_state*state){
+	if(!bo)return EINVAL;
+	return display_layer_create_owned_int(dev,result,id,bo->cpu,bo->size,
+		bo->width,bo->height,bo->stride,bo->format,state,NULL,false,NULL,bo);
 }
 
 int display_layer_create_owned_with_state(
@@ -133,7 +142,7 @@ int display_layer_create_owned_with_state(
 ){
 	return display_layer_create_owned_int(
 		dev,result,id,buffer,buffer_length,width,height,stride,format,
-		state,owner,false,NULL
+		state,owner,false,NULL,NULL
 	);
 }
 
@@ -146,7 +155,7 @@ int display_layer_create_owned_primary(
 ){
 	return display_layer_create_owned_int(
 		dev,result,id,fallback,fallback_length,width,height,stride,format,
-		state,owner,true,storage_changed
+		state,owner,true,storage_changed,NULL
 	);
 }
 
@@ -223,6 +232,7 @@ int display_layer_destroy_owned(display_layer*layer,const void*owner){
 		atomic_dec(&layer->references);
 		while(atomic_read(&layer->references))cpu_relax();
 		free(layer->overlay_under);
+		gfx_bo_put(layer->bo);
 		free(layer);
 		/* Removal invalidates old pixels; wait briefly for a concurrent compose. */
 		(void)display_layer_flush_output(display);
@@ -488,10 +498,10 @@ int display_layers_set_visibility(const display_layer_visibility*updates,size_t 
 	return display_layers_set_owned_visibility(updates,count,NULL);
 }
 
-int display_layer_set_owned_surface(
+static int display_layer_replace_surface(
 	display_layer*layer,void*buffer,size_t buffer_length,
 	size_t width,size_t height,size_t stride,color_format format,bool preserve,
-	const void*owner
+	const void*owner,gfx_bo*bo
 ){
 	int r=0;
 	area old_full,new_full={{0,0},{width,height}};
@@ -502,6 +512,7 @@ int display_layer_set_owned_surface(
 	uintptr_t old_start,old_end,new_start,new_end;
 	uintn_t flags,layer_flags,screen_flags;
 	display_device*display;
+	gfx_bo*old_bo;
 	if(unlikely(!buffer||!buffer_length||(uint64_t)width>SIZE_MAX||(uint64_t)height>SIZE_MAX||!display_layer_valid(layer)))RET(EINVAL);
 	if(unlikely(!display_layer_owner_matches(layer,owner)))RET(EPERM);
 	if(unlikely(layer->primary))RET(ENOTSUP);
@@ -548,6 +559,9 @@ int display_layer_set_owned_surface(
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	screen_flags=spinlock_lock_irqsave(&layer->screen.lock);
 	layer->screen.buffer=buffer,layer->screen.buffer_size=buffer_length;
+	old_bo=layer->bo;
+	gfx_bo_get(bo);
+	layer->bo=bo;
 	layer->screen.width=width,layer->screen.height=height;
 	layer->screen.stride=stride,layer->screen.format=format;
 	layer->screen.dirty_valid=false,layer->screen.generation++;
@@ -558,8 +572,24 @@ int display_layer_set_owned_surface(
 	spinlock_unlock_irqrestore(&display->layer_lock,layer_flags);
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	mutex_unlock(&display->overlay_lock);
+	gfx_bo_put(old_bo);
 	display_clients_schedule(display);
 	return r;
+}
+
+int display_layer_set_bo(display_layer*layer,gfx_bo*bo){
+	if(!bo)return EINVAL;
+	return display_layer_replace_surface(layer,bo->cpu,bo->size,
+		bo->width,bo->height,bo->stride,bo->format,false,NULL,bo);
+}
+
+int display_layer_set_owned_surface(
+	display_layer*layer,void*buffer,size_t buffer_length,
+	size_t width,size_t height,size_t stride,color_format format,bool preserve,
+	const void*owner
+){
+	return display_layer_replace_surface(layer,buffer,buffer_length,width,height,
+		stride,format,preserve,owner,NULL);
 }
 
 int display_layer_set_surface(

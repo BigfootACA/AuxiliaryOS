@@ -410,6 +410,89 @@ static void gfx2d_test_compositor(void){
 	check(r==EIO&&actual[0]==0xa5,"gfx2d compositor does not replay a failed GPU batch");
 }
 
+typedef struct upload_job{
+	window*win;
+	gfx_bo*source;
+	area dirty;
+}upload_job;
+
+static int upload_worker(void*argument){
+	upload_job*job=argument;
+	return window_upload_bo(job->win,job->source,&job->dirty);
+}
+
+static void gfx2d_test_window_upload(void){
+	uint8_t output[8*8*4];
+	display_test_state display={.modes={{.width=8,.height=8,.stride=32,.format=FORMAT_RGBA8888}}};
+	device dev={.driver=&display_test_driver.driver,.data=&display};
+	window_config config={.width=5,.height=3,.border_width=1,.format=FORMAT_RGBA8888,
+		.border_color={.value=UINT32_MAX},.opacity=255,.visible=true};
+	window_compositor*compositor=NULL;
+	window*win=NULL;
+	gfx_bo*source=NULL;
+	gfx2d_test_engine state={0};
+	gfx2d_engine engine={.name="upload-model",.ops=&gfx2d_test_batch_ops,
+		.caps=GFX2D_CAP_ALL,.formats=GFX2D_FORMATS,.private_data=&state};
+	task*worker=NULL;
+	bool registered=false;
+	int result=0,r=display_device_init(&display.display,&dev,output,sizeof(output),display.modes,1,0);
+	if(!r)r=window_compositor_create(&dev,&compositor);
+	if(!r)r=window_create(compositor,&config,&win);
+	if(!r)r=gfx_bo_create(5,3,24,FORMAT_RGBA8888,&source);
+	check(!r,"window upload creates a padded producer BO and framed cached surface");
+	if(r)goto out;
+	screen*content=window_get_screen(win);
+	memset(source->cpu,0x27,source->size);
+	upload_job job={.win=win,.source=source,.dirty={{1,1},{4,2}}};
+	r=upload_worker(&job);
+	check((source->uncached?r==ENOTSUP:r==0),
+		"unsupported NC upload returns before any CPU read fallback");
+	memset(content->buffer,0,content->buffer_size);
+	completion_init(&state.entered,"upload-entered");
+	completion_init(&state.release,"upload-release");
+	r=gfx2d_engine_register(&engine);
+	if(r)goto out;
+	registered=true;
+	state.batch_error=EIO;
+	check(upload_worker(&job)==EIO&&((uint8_t*)content->buffer)[content->stride+4]==0,
+		"failed upload does not CPU-replay the damage");
+	state.batch_error=0,state.gate=true;
+	worker=task_create_kernel_ex("window-upload",upload_worker,&job,TASK_PRIORITY_DEFAULT,false);
+	if(!worker)goto out;
+	if(task_start(worker)){task_free(worker);worker=NULL;goto out;}
+	r=wait_for_completion_timeout(&state.entered,2000);
+	check(!r&&content->changing&&window_destroy(win)==EBUSY,
+		"window destruction cannot release storage while its upload fence is delayed");
+	complete_all(&state.release);
+	r=task_join(worker,&result);
+	worker=NULL;
+	check(!r&&!result&&!content->changing&&content->dirty_valid&&
+		((uint8_t*)content->buffer)[content->stride+4]==0x27&&
+		((uint8_t*)content->buffer)[content->stride]==0&&
+		((uint8_t*)content->buffer)[content->stride+16]==0,
+		"fenced upload respects producer padding, frame offset and damaged rectangle");
+	check(window_resize(win,4,3)==0&&window_get_screen(win)->width==4,
+		"resize replaces retained BO storage after upload completion");
+	gfx2d_engine_unregister(&engine);
+	registered=false;
+	gfx_bo_put(source);
+	source=NULL;
+	r=gfx_bo_create_cached(4,3,20,FORMAT_RGBA8888,&source);
+	if(!r){
+		memset(source->cpu,0x71,source->size);
+		r=window_upload_bo(win,source,&(area){{0,0},{4,3}});
+	}
+	check(!r&&((uint8_t*)window_get_screen(win)->buffer)[0]==0x71,
+		"cached producer BOs retain software upload when hardware is absent");
+out:
+	if(worker){complete_all(&state.release);(void)task_join(worker,NULL);}
+	if(registered)gfx2d_engine_unregister(&engine);
+	gfx_bo_put(source);
+	if(win)check(window_destroy(win)==0,"uploaded window destroys after its fence");
+	if(compositor)(void)window_compositor_destroy(compositor);
+	display_test_release(&display.display);
+}
+
 static void gfx2d_test_persistent_maps(void){
 	gfx2d_test_engine state={0};
 	gfx2d_ops ops=gfx2d_test_batch_ops;
@@ -572,6 +655,7 @@ void test_gfx2d(void){
 	}
 	gfx2d_test_batch(src,dst);
 	gfx2d_test_compositor();
+	gfx2d_test_window_upload();
 	gfx2d_test_persistent_maps();
 	gfx2d_test_delayed_retirement();
 	gfx2d_test_mapping_access();

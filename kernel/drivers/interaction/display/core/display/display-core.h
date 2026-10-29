@@ -31,6 +31,7 @@
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/gfx2d.h>
 
 struct display_layer{
 	/* Keep screen first so its flush callback can recover the layer. */
@@ -39,6 +40,7 @@ struct display_layer{
 	display_layer*next;
 	atomic_t references;
 	display_layer_state state;
+	gfx_bo*bo;
 	const void*owner;
 	void*scanout_buffer;
 	void*fallback_buffer;

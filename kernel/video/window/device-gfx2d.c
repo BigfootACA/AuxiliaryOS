@@ -108,7 +108,7 @@ static int window_gfx2d_commands(window_request*request,bool check_only){
 	size_t length,count,packet;
 	uint32_t id=0,version=1;
 	uint64_t release;
-	uint64_t start=cmdline_lookup("gfx2d_profile")>=0?timer_read_tick():0,copied=0,resolved=0;
+	uint64_t start=cmdline_lookup("gfx2d_ipc_profile")>=0?timer_read_tick():0,copied=0,resolved=0;
 	int64_t seq=0;
 	int r;
 	r=window_arg_u32(request,"version",&version);

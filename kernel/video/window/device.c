@@ -243,11 +243,25 @@ int window_staging_alloc(
 	result->buffer_size=size,result->map_size=map_size;
 	result->width=width,result->height=height,result->stride=stride;
 	result->format=format;
+	ipcbus_kshm shm={.file=result->memfd,.size=map_size,.writable=true};
+	r=width<=UINT32_MAX&&height<=UINT32_MAX?
+		gfx_bo_import(&shm,width,height,stride,format,&result->bo):EOVERFLOW;
+	if((r==ENOTSUP||r==EOVERFLOW)&&!file_mapping_uncached(result->memfd))r=0;
+	if(r){
+		window_staging_free(result);
+		return r;
+	}
 	return 0;
+}
+
+int window_client_upload(window_client*client,const area*dirty){
+	return client->staging.bo?window_upload_bo(client->win,client->staging.bo,dirty):
+		window_upload(client->win,client->staging.buffer,client->staging.buffer_size,client->staging.stride,dirty);
 }
 
 void window_staging_free(window_staging*staging){
 	if(unlikely(!staging))return;
+	gfx_bo_put(staging->bo);
 	if(staging->mapping)shmem_kunmap(staging->mapping);
 	if(staging->memfd)file_unref(staging->memfd);
 	memzero(staging,sizeof(*staging));

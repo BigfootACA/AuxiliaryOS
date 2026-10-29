@@ -38,21 +38,30 @@ int window_damage(window*win,const area*dirty){
 	return screen_mark_dirty(scr,dirty);
 }
 
-int window_upload(
+static int window_upload_int(
 	window*win,const void*buffer,size_t buffer_size,
-	size_t stride,const area*dirty
+	size_t stride,const area*dirty,gfx_bo*bo
 ){
 	window_compositor*compositor;
 	unsigned retries=0;
 	int r,wait;
 	for(;;){
 		if((r=window_begin_update(win,&compositor))==0){
-			r=window_surface_upload(win,buffer,buffer_size,stride,dirty);
+			r=window_surface_upload(win,buffer,buffer_size,stride,dirty,bo);
 			window_end_update(compositor);
 		}
 		if(r!=EBUSY)return r;
 		if((wait=window_present_retry_wait(&retries))!=0)return wait;
 	}
+}
+
+int window_upload(window*win,const void*buffer,size_t size,size_t stride,const area*dirty){
+	return window_upload_int(win,buffer,size,stride,dirty,NULL);
+}
+
+int window_upload_bo(window*win,gfx_bo*bo,const area*dirty){
+	if(!bo)return EINVAL;
+	return window_upload_int(win,bo->cpu,bo->size,bo->stride,dirty,bo);
 }
 
 int window_begin_commit(

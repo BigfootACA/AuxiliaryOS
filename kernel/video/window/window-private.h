@@ -13,6 +13,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/window.h>
+#include<kernel/interaction/display/gfx2d.h>
 
 struct window_seat;
 
@@ -23,6 +24,7 @@ struct window{
 	window*next;
 	display_layer*layer;
 	void*buffer;
+	gfx_bo*bo;
 	size_t buffer_size;
 	size_t border_width;
 	color border_color;
@@ -98,7 +100,7 @@ extern size_t window_surface_corner_radius(
 );
 extern int window_surface_upload(
 	window*win,const void*buffer,size_t buffer_size,
-	size_t stride,const area*dirty
+	size_t stride,const area*dirty,gfx_bo*bo
 );
 extern int window_surface_snapshot(
 	window*win,void*buffer,size_t buffer_size,size_t width,size_t height,

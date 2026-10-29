@@ -64,9 +64,7 @@ int window_method_blit2d_fill(window_request*request){
 	if((r=window_blit2d_area(request,&info,&dirty))!=0)return r;
 	window_client_staging_screen(client,&staging);
 	if((r=blit2d_fill(&staging,&dirty,window_color_from_argb(argb)))!=0)return r;
-	return window_upload(
-		client->win,client->staging.buffer,client->staging.buffer_size,client->staging.stride,&dirty
-	);
+	return window_client_upload(client,&dirty);
 }
 
 int window_method_blit2d_status(window_request*request){

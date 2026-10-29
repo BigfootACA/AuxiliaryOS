@@ -20,6 +20,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/soc/clock.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/gfx2d.h>
 #include<kernel/soc/dma.h>
 #include <kernel/soc/dma-handoff.h>
 #include<kernel/core/irq.h>
@@ -206,6 +207,7 @@ struct qcom_mdss_bus;
 
 struct qcom_dpu_buffer {
 	void *cpu;
+	gfx_bo *bo;
 	dma_addr_t dma;
 	size_t size;
 	bool retiring;

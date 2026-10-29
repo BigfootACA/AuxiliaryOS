@@ -18,6 +18,7 @@
 #include<kernel/video/screen.h>
 
 typedef struct device device;
+struct gfx_bo;
 typedef struct window window;
 typedef struct window_compositor window_compositor;
 typedef struct window_desktop window_desktop;
@@ -130,6 +131,7 @@ extern int window_upload(
 	window*win,const void*buffer,size_t buffer_size,
 	size_t stride,const area*dirty
 );
+extern int window_upload_bo(window*win,struct gfx_bo*bo,const area*dirty);
 
 /* A successfully created desktop also returns one caller-owned reference. */
 extern int window_desktop_create(

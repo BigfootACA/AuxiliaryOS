@@ -17,6 +17,7 @@
 #include<kernel/video/color.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
+#include<kernel/interaction/display/gfx2d.h>
 
 #define WINDOW_EVENT_QUEUE_SIZE 128U
 /* Where an output's windows are served: WINDOW_BUS_PREFIX and its index. */
@@ -75,6 +76,7 @@ struct window_device{
  */
 struct window_staging{
 	file*memfd;
+	gfx_bo*bo;
 	shmem_kmapping*mapping;
 	void*buffer;
 	size_t buffer_size;
@@ -235,6 +237,7 @@ extern int window_staging_alloc(
 	size_t width,size_t height,color_format format,size_t minimum_map,bool uncached,window_staging*result
 );
 extern void window_staging_free(window_staging*staging);
+extern int window_client_upload(window_client*client,const area*dirty);
 /* The client draws into its current buffer: one a resize replaced can go. */
 extern void window_client_staging_settled(window_client*client);
 

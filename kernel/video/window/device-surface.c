@@ -466,7 +466,7 @@ int window_method_damage(window_request*request){
 	/* Damage comes from the current buffer: the one a resize replaced is done with. */
 	window_client_staging_settled(client);
 	uint64_t begin=cmdline_lookup("gfx2d_profile")>=0?timer_read_tick():0;
-	r=window_upload(client->win,client->staging.buffer,client->staging.buffer_size,client->staging.stride,&dirty);
+	r=window_client_upload(client,&dirty);
 	if(begin){
 		static uint64_t last;
 		uint64_t end=timer_read_tick(),freq=timer_read_freq(),second=end/freq;
@@ -491,7 +491,7 @@ int window_method_present(window_request*request){
 	if(full){
 		if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
 		dirty=(area){{0,0},{info.config.width,info.config.height}};
-		r=window_upload(client->win,client->staging.buffer,client->staging.buffer_size,client->staging.stride,&dirty);
+		r=window_client_upload(client,&dirty);
 		if(!r)r=window_present(client->win,&dirty);
 	}else{
 		/*

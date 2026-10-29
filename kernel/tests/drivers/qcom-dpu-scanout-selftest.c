@@ -208,6 +208,142 @@ static int stage_pattern(struct scanout_fixture *fixture, uint8_t pattern, color
 	return r;
 }
 
+struct copy_model {
+	qcom_dpu_pipe *pipe;
+	completion entered, release;
+	bool delay, fail, fenced;
+	unsigned int batches;
+};
+
+static int copy_map(gfx2d_engine *engine, gfx_bo *bo, bool write, void **mapping)
+{
+	(void)engine;
+	if (!bo->backing_valid || !bo->pages || (write && !bo->dma))
+		return EFAULT;
+	*mapping = bo->cpu;
+	return 0;
+}
+
+static void copy_unmap(gfx2d_engine *engine, gfx_bo *bo, bool write, void *mapping)
+{
+	(void)engine, (void)bo, (void)write, (void)mapping;
+}
+
+static int copy_batch(gfx2d_engine *engine, const gfx2d_binding *ops, size_t count)
+{
+	struct copy_model *model = engine->private_data;
+
+	model->batches++;
+	model->fenced = !model->pipe->staged_valid && !model->pipe->frame_pending;
+	if (model->delay) {
+		complete(&model->entered);
+		(void)wait_for_completion(&model->release);
+	}
+	if (model->fail) {
+		memset(ops[0].dst, 0x69, 4);
+		return EIO;
+	}
+	for (size_t i = 0; i < count; i++) {
+		int r = gfx2d_cpu_exec(ops[i].op);
+
+		if (r)
+			return r;
+	}
+	return 0;
+}
+
+static const gfx2d_ops copy_ops = {
+	.map = copy_map, .unmap = copy_unmap, .batch = copy_batch,
+};
+
+struct copy_job {
+	qcom_dpu_pipe *pipe;
+	display_layer_view layer;
+	dpu_plane_plan plan;
+};
+
+static int copy_worker(void *argument)
+{
+	struct copy_job *job = argument;
+
+	return dpu_scanout_stage_layers(job->pipe, &job->layer, 1, &job->plan);
+}
+
+static int gpu_copy_test(struct scanout_fixture *fixture)
+{
+	qcom_dpu_pipe *pipe = &fixture->dpu.pipes[0];
+	struct copy_model model = { .pipe = pipe, .delay = true };
+	gfx2d_engine engine = { .name = "scanout-copy-model", .ops = &copy_ops,
+		.caps = GFX2D_CAP(GFX2D_COPY) | GFX2D_CAP(GFX2D_BLEND),
+		.formats = GFX2D_FORMAT(FORMAT_RGBA8888), .private_data = &model };
+	struct copy_job job = { .pipe = pipe, .plan = { .layers = 1, .sizes = { 72 } },
+		.layer = { .info = { .width = 5, .height = 3, .stride = 24, .buffer_size = 72,
+			.format = FORMAT_RGBA8888,
+			.state = { .opaque = true, .corner_radius = 1 } } } };
+	gfx_bo *source = NULL;
+	task *worker = NULL;
+	bool registered = false;
+	int result = 0, r = gfx_bo_create(5, 3, 24, FORMAT_RGBA8888, &source);
+
+	if (r)
+		return r;
+	memset(source->cpu, 0x27, source->size);
+	job.layer.bo = source;
+	job.layer.buffer = source->cpu;
+	completion_init(&model.entered, "copy-entered");
+	completion_init(&model.release, "copy-release");
+	r = gfx2d_engine_register(&engine);
+	if (r)
+		goto out;
+	registered = true;
+	worker = task_create_kernel_ex("dpu-copy", copy_worker, &job, TASK_PRIORITY_DEFAULT, false);
+	if (!worker) { r = ENOMEM; goto out; }
+	r = task_start(worker);
+	if (r) { task_free(worker); worker = NULL; goto out; }
+	r = wait_for_completion_timeout(&model.entered, 2000);
+	check(!r && !pipe->staged_valid && model.fenced,
+	      "scanout is not publishable while its GPU copy fence is delayed");
+	complete_all(&model.release);
+	if (task_join(worker, &result) && !r)
+		r = EIO;
+	worker = NULL;
+	if (r || result) { r = r ? r : result; goto out; }
+	uint8_t *first = pipe->scanout[pipe->staged_slot - 1].buffers[0].cpu;
+	check(first[0] == 0x27 && first[3] == 255 && first[24 + 3] == 255 &&
+	      first[48 + 3] == 0x27 && first[20] == 0,
+	      "GPU staging preserves RGB, bottom alpha and initialized stride padding");
+	pipe->active_slot = pipe->staged_slot;
+	model.delay = false;
+	r = copy_worker(&job);
+	check(!r && pipe->staged_slot != pipe->active_slot && first[0] == 0x27,
+	      "GPU staging keeps the active slot immutable");
+	pipe->frame_pending = true;
+	unsigned int before = model.batches;
+	check(copy_worker(&job) == EBUSY && model.batches == before,
+	      "pending DPU completion blocks slot reuse before another GPU submission");
+	pipe->frame_pending = false;
+	uint8_t *inactive = pipe->scanout[pipe->staged_slot - 1].buffers[0].cpu;
+	memset(inactive, 0x51, 72);
+	model.fail = true;
+	check(copy_worker(&job) == EIO && !pipe->staged_valid && inactive[0] == 0x69 &&
+	      inactive[4] == 0x51 && first[0] == 0x27,
+	      "partial GPU failure never CPU-falls back or publishes a private slot");
+	model.fail = false;
+	check(!copy_worker(&job) && pipe->staged_valid,
+	      "a completed GPU retry can replace the failed inactive contents");
+out:
+	complete_all(&model.release);
+	if (worker)
+		(void)task_join(worker, NULL);
+	if (registered)
+		gfx2d_engine_unregister(&engine);
+	pipe->active_slot = 0;
+	gfx_bo_put(source);
+	int cleanup = dpu_scanout_release(pipe);
+
+	return r ? r : cleanup;
+}
+
 static int cdp_capability_tests(struct scanout_fixture *fixture)
 {
 	qcom_dpu *dpu = &fixture->dpu;
@@ -632,6 +768,9 @@ static int run_case(bool video)
 	dpu->pipes[0].video_mode = video;
 	dpu->pipes[0].intf_id = video ? 1 : 2;
 	if (video) {
+		r = gpu_copy_test(fixture);
+		if (r)
+			goto out;
 		r = allocation_test(fixture);
 		if (r)
 			goto out;

@@ -121,6 +121,7 @@ struct display_layer_info{
 struct display_layer_view{
 	display_layer_info info;
 	const void*buffer;
+	struct gfx_bo*bo;
 };
 struct display_layer_visibility{
 	display_layer*layer;
@@ -259,6 +260,9 @@ extern int display_layer_create_with_state(
 	size_t buffer_length,size_t width,size_t height,size_t stride,
 	color_format format,const display_layer_state*state
 );
+extern int display_layer_create_bo(device*dev,display_layer**layer,uint32_t id,
+	struct gfx_bo*bo,const display_layer_state*state);
+extern int display_layer_set_bo(display_layer*layer,struct gfx_bo*bo);
 extern int display_layer_create_owned_with_state(
 	device*dev,display_layer**layer,uint32_t id,void*buffer,
 	size_t buffer_length,size_t width,size_t height,size_t stride,
