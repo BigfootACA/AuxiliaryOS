@@ -2,7 +2,7 @@ kifs-programs := esysmgr busmgr confd logd pkgd bootd ktools nettools iperf3 des
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal settings confmgr bootmenu \
 	system-monitor regedit registry-editor boot-config toolbox ktests \
-	ldso scriptd xml-demo
+	ldso scriptd
 ifeq ($(ARCH),arm64)
 	kifs-programs += virt-vmm
 endif
