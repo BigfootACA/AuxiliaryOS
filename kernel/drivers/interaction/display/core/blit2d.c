@@ -189,11 +189,11 @@ int gfx2d_execute_counted(const gfx2d_op*op,bool*hardware){
 			r=0;
 			if(e->ops->map){
 				if(op->src){
-					r=e->ops->map(e,op->src,false,&src);
+					r=gfx2d_map_bo(e,op->src,false,&src);
 					src_mapped=!r;
 				}
 				if(!r){
-					r=e->ops->map(e,op->dst,true,&dst);
+					r=gfx2d_map_bo(e,op->dst,true,&dst);
 					dst_mapped=!r;
 				}
 			}
@@ -201,8 +201,8 @@ int gfx2d_execute_counted(const gfx2d_op*op,bool*hardware){
 				r=e->ops->exec(e,op,src,dst);
 				if(!r&&hardware)*hardware=true;
 			}
-			if(dst_mapped)e->ops->unmap(e,op->dst,true,dst);
-			if(src_mapped)e->ops->unmap(e,op->src,false,src);
+			if(dst_mapped)gfx2d_unmap_bo(e,op->dst,true,dst);
+			if(src_mapped)gfx2d_unmap_bo(e,op->src,false,src);
 		}
 		blit2d_engine_callback_put(e);
 	}

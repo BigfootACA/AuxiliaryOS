@@ -432,6 +432,9 @@ static void gfx2d_test_persistent_maps(void){
 	if(!r)r=gfx2d_execute_batch(commands,2,&hw,&sw);
 	check(!r&&hw==2&&!sw&&state.maps==2&&!state.unmaps&&state.batches==2&&
 		((uint8_t*)dst->cpu)[1]==0x12,"gfx2d reuses BO mappings across completed frames");
+	bool hardware=false;
+	check(!gfx2d_execute_counted(commands,&hardware)&&hardware&&state.maps==2&&!state.unmaps,
+		"gfx2d individual operations reuse the same lifetime mapping");
 	gfx_bo_put(dst);dst=NULL;
 	check(state.unmaps==1,"gfx2d final BO put releases its mapping before its pages");
 	gfx2d_engine_unregister(&engine);
