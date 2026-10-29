@@ -12,7 +12,7 @@ static void confd_signal(int number){
 	(void)number;stopping=1;
 }
 
-int main(int argc,char**argv){
+int confd_main(int argc,char**argv){
 	confd_store store={0};
 	int r;
 	(void)argv;
