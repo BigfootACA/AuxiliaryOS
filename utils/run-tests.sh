@@ -161,7 +161,13 @@ make_dtb(){
 run_case(){
 	local name="$1" cpus="$2" initrd="$3" args="$4" storage="${5:-}"
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90
-	local boot_args
+	local boot_args machine=("${MACHINE[@]}")
+	# KVM guests inherit the host CPU, which may predate FEAT_PAN and make
+	# the policy test skip. Run it on a PAN-capable TCG model instead.
+	if [ "$name" = arm64-pan ];then
+		machine=(-machine "$QEMU_MACHINE" -accel tcg -cpu cortex-a710
+			-display none -no-reboot -device virtio-rng-pci)
+	fi
 	case "$args" in
 		# a loaded shared build host slows the full ktest boot well past 360 s
 		*poweroff_after_test*)limit=${RUN_TESTS_FULL_LIMIT:-720};;
@@ -196,7 +202,7 @@ run_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	}
-	if ! timeout "$limit" "$QEMU" "${MACHINE[@]}" -smp "$cpus" \
+	if ! timeout "$limit" "$QEMU" "${machine[@]}" -smp "$cpus" \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
 		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1;then
 		echo "FAIL $name: qemu did not complete the boot"
@@ -582,6 +588,11 @@ FULL="mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_
 # Keep the four-vCPU kernel gate out of a batch which is already consuming
 # several emulated CPUs. It also fails before the multi-minute userspace boot.
 run_case "all-smp4"  4 yes "loglevel=6 driver_selftest=irq $KERNEL"
+
+run_case "arm64-pan" 4 yes "loglevel=6 driver_selftest=arm64-pan kernel_only_test"
+expect_in "arm64-pan" "$LOGDIR/arm64-pan.log" \
+	'ARM64 PAN self test done: [1-9][0-9]* passed, 0 failed' \
+	"PAN boot policy, scoped user access, raw fault and task switch pass on every CPU"
 
 run_case "gunyah-smp4" 4 yes "loglevel=6 driver_selftest=gunyah-rpc,gunyah-backend kernel_only_test"
 expect_in "gunyah-rpc-smp4" "$LOGDIR/gunyah-smp4.log" \

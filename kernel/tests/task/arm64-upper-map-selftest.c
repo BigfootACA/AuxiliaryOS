@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #define TAG "arm64-upper-test"
+#include<arch/arm64/uaccess.h>
 #include<arch/arm64/mmu-upper.h>
 #include<kernel/mm/pinned.h>
 #include<kernel/mm/vma.h>
@@ -18,7 +19,6 @@
 #define UPPER_TEST_ADDRESS UINT64_C(0xfffff00000000000)
 #define KERNEL_TEST_ADDRESS UINT64_C(0xffff010000000000)
 #define UPPER_TEST_SECOND_SLOT (UPPER_TEST_ADDRESS+(UINT64_C(1)<<39))
-#define UPPER_TEST_PAN (UINT64_C(1)<<22)
 
 static unsigned passed,failed;
 static spinlock probe_lock=spinlock_initiator;
@@ -27,22 +27,6 @@ static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 	return success;
-}
-
-static bool pan_supported(void){
-	uint64_t features;
-	__asm__ volatile("mrs %0,id_aa64mmfr1_el1":"=r"(features));
-	return ((features>>20)&15)!=0;
-}
-
-static uint64_t pan_read(void){
-	uint64_t value;
-	__asm__ volatile("mrs %0,S3_0_C4_C2_3":"=r"(value));
-	return value;
-}
-
-static void pan_write(uint64_t value){
-	__asm__ volatile("msr S3_0_C4_C2_3,%0"::"r"(value));
 }
 
 static uint64_t translate(uint64_t address,bool write){
@@ -77,15 +61,21 @@ static void publication_tests(mm_struct*mm,arm64_mmu_upper_space*space,mm_pinned
 		results[i][0]=missing&&installed&&hardware_address(address,physical,true);
 		volatile uint64_t*alias=(void*)(uintn_t)address;
 		if(results[i][0]){
+			uaccess_scope scope=uaccess_enter();
 			results[i][0]=*alias==data[0];
 			*alias=41;
+			uaccess_exit(scope);
 			results[i][0]&=data[0]==41;
 		}
 		if(!installed)continue;
 		results[i][1]=!arm64_mmu_upper_unmap_page(space,address)&&(translate(address,false)&1);
 		installed=!arm64_mmu_upper_map_page(space,address,physical+PAGE_SIZE,MEM_USER,rw);
 		results[i][2]=installed&&hardware_address(address,physical+PAGE_SIZE,true);
-		if(results[i][2])results[i][2]=*alias==83;
+		if(results[i][2]){
+			uaccess_scope scope=uaccess_enter();
+			results[i][2]=*alias==83;
+			uaccess_exit(scope);
+		}
 		if(installed)(void)arm64_mmu_upper_unmap_page(space,address);
 	}
 	arm_write_ttbr0_el1(lower);
@@ -114,8 +104,10 @@ static void hardware_tests(mm_struct*first,mm_struct*second,mm_pinned_region*bac
 	results[1]=hardware_address(UPPER_TEST_ADDRESS,physical,false)&&hardware_address(UPPER_TEST_ADDRESS,physical,true);
 	if(results[1]){
 		volatile uint64_t*alias=(void*)(uintn_t)UPPER_TEST_ADDRESS;
+		uaccess_scope scope=uaccess_enter();
 		results[2]=*alias==37;
 		*alias=41;
+		uaccess_exit(scope);
 		results[2]&=data[0]==41;
 	}
 	results[3]=hardware_address(UPPER_TEST_ADDRESS+PAGE_SIZE,physical+PAGE_SIZE,false)&&
@@ -124,7 +116,11 @@ static void hardware_tests(mm_struct*first,mm_struct*second,mm_pinned_region*bac
 	results[5]=!shared||(translate(KERNEL_TEST_ADDRESS,false)&1);
 	arch_mmu_activate(second->root);
 	results[6]=hardware_address(UPPER_TEST_ADDRESS,physical+PAGE_SIZE,false);
-	if(results[6])results[6]=*(volatile uint64_t*)(uintn_t)UPPER_TEST_ADDRESS==83;
+	if(results[6]){
+		uaccess_scope scope=uaccess_enter();
+		results[6]=*(volatile uint64_t*)(uintn_t)UPPER_TEST_ADDRESS==83;
+		uaccess_exit(scope);
+	}
 	arch_mmu_deactivate();
 	results[7]=arm_get_mmu_table_el1(1)==arm64_mmu_kernel_root()&&(translate(UPPER_TEST_ADDRESS,false)&1);
 	arm_write_ttbr0_el1(lower);
@@ -326,8 +322,6 @@ static int selftest(void){
 	mm_pinned_region*backing=mm_pinned_alloc(1);
 	arm64_mmu_upper_space*a=NULL,*b=NULL;
 	bool shared=false;
-	bool pan=pan_supported(),pan_changed=false;
-	uint64_t pan_state=0;
 	if(!check(first&&second&&backing,"allocate separate lower roots and retained physical backing"))goto done;
 	a=arm64_mmu_upper_create(first->root),b=arm64_mmu_upper_create(second->root);
 	if(!check(a&&b,"create independent composite upper roots"))goto done;
@@ -372,16 +366,6 @@ static int selftest(void){
 			);
 		}
 	}
-	/* Exception entry sets PAN when SCTLR.SPAN is clear. Direct user-page
-	 * aliases must not depend on the PSTATE inherited across a task switch. */
-	if(pan){
-		pan_state=pan_read();
-		pan_write(UPPER_TEST_PAN);
-		check(pan_read()==UPPER_TEST_PAN,"PAN can be enabled for direct EL1 alias access");
-		pan_write(0);
-		pan_changed=true;
-		check(pan_read()==0,"direct EL1 user-page aliases run with PAN disabled");
-	}
 	publication_tests(first,a,backing);
 	hardware_tests(first,second,backing,shared);
 	clear_tests(first,second,a,backing,shared);
@@ -404,7 +388,6 @@ static int selftest(void){
 		"targeted upper unmap preserves other hardware leaves"
 	);
 done:
-	if(pan_changed)pan_write(pan_state);
 	if(shared)(void)mmu_unmap_virt(arm64_mmu_kernel_root(),KERNEL_TEST_ADDRESS,PAGE_SIZE);
 	arm64_mmu_upper_destroy(a);
 	arm64_mmu_upper_destroy(b);
