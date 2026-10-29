@@ -145,6 +145,8 @@ extern int virtio_queue_add(virtio_queue*vq,const virtio_sg*sg,size_t count,void
 extern bool virtio_queue_kick(virtio_queue*vq);
 extern void*virtio_queue_get_buf(virtio_queue*vq,uint32_t*length);
 extern void virtio_queue_set_callback(virtio_queue*vq,bool(*callback)(virtio_queue*vq));
+extern void virtio_queue_disable_cb(virtio_queue*vq);
+extern bool virtio_queue_enable_cb(virtio_queue*vq);
 extern bool virtio_queue_interrupt(virtio_queue*vq);
 extern size_t virtio_queue_num_free(virtio_queue*vq);
 

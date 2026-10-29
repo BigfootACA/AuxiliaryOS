@@ -102,6 +102,7 @@ struct virtio_split_queue{
 	/* Ring memory comes from dma_alloc_coherent(); cache maintenance is
 	 * therefore needed only for transports which failed to retain that map. */
 	bool rings_coherent;
+	bool callback_disabled;
 	bool broken;
 };
 

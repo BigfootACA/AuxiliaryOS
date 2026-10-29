@@ -313,13 +313,13 @@ bool virtio_queue_kick(virtio_queue*vq){
 	}
 	mem_barrier();
 	sync_used_for_cpu(sq);
-	uint16_t flags=virtio_le16_to_cpu(sq->used->flags);
-	if(flags&VIRTIO_USED_F_NO_NOTIFY){
-		spinlock_unlock_irqrestore(&sq->lock,irq_flags);
-		return false;
-	}
-	vq->vdev->ops->notify_queue(vq->vdev,vq->index);
 	spinlock_unlock_irqrestore(&sq->lock,irq_flags);
+	/*
+	 * A transport may synchronously call the queue callback.  Drop the
+	 * queue lock and always notify so a NO_NOTIFY transition cannot lose the
+	 * final kick.
+	 */
+	vq->vdev->ops->notify_queue(vq->vdev,vq->index);
 	return true;
 }
 
@@ -389,6 +389,28 @@ void virtio_queue_set_callback(virtio_queue*vq,bool(*callback)(virtio_queue*vq))
 	spinlock_unlock_irqrestore(&sq->lock,flags);
 }
 
+void virtio_queue_disable_cb(virtio_queue*vq){
+	struct virtio_split_queue*sq=virtio_split(vq);
+	uintn_t flags;
+	if(!sq)return;
+	flags=spinlock_lock_irqsave(&sq->lock);
+	sq->callback_disabled=true;
+	spinlock_unlock_irqrestore(&sq->lock,flags);
+}
+
+bool virtio_queue_enable_cb(virtio_queue*vq){
+	struct virtio_split_queue*sq=virtio_split(vq);
+	bool pending;
+	uintn_t flags;
+	if(!sq)return true;
+	flags=spinlock_lock_irqsave(&sq->lock);
+	sync_used_for_cpu(sq);
+	sq->callback_disabled=false;
+	pending=sq->last_used_idx!=virtio_le16_to_cpu(sq->used->idx);
+	spinlock_unlock_irqrestore(&sq->lock,flags);
+	return !pending;
+}
+
 bool virtio_queue_interrupt(virtio_queue*vq){
 	struct virtio_split_queue*sq=virtio_split(vq);
 	bool(*callback)(virtio_queue*vq)=NULL;
@@ -398,10 +420,10 @@ bool virtio_queue_interrupt(virtio_queue*vq){
 	flags=spinlock_lock_irqsave(&sq->lock);
 	sync_used_for_cpu(sq);
 	pending=sq->last_used_idx!=virtio_le16_to_cpu(sq->used->idx);
-	if(pending)callback=vq->callback;
+	if(pending&&!sq->callback_disabled)callback=vq->callback;
 	spinlock_unlock_irqrestore(&sq->lock,flags);
 	if(callback)return callback(vq);
-	return pending;
+	return pending&&!sq->callback_disabled;
 }
 
 size_t virtio_queue_num_free(virtio_queue*vq){
