@@ -128,6 +128,9 @@ typedef enum qcom_adc_scale{
 	QCOM_ADC_SCALE_CHG_TEMP_PM7,
 	QCOM_ADC_SCALE_CURRENT,
 	QCOM_ADC_SCALE_MILLIVOLT,
+	QCOM_ADC_SCALE_DIE_TEMP_LITE,
+	QCOM_ADC_SCALE_SMB_TEMP_PM7,
+	QCOM_ADC_SCALE_CURRENT_RAW,
 }qcom_adc_scale;
 
 typedef struct qcom_adc_variant{
@@ -191,6 +194,8 @@ extern int qcom_adc_read(qcom_spmi_adc*adc,unsigned offset,void*data,size_t leng
 extern int qcom_adc_write(qcom_spmi_adc*adc,unsigned offset,const void*data,size_t length);
 extern int qcom_adc_update(qcom_spmi_adc*adc,unsigned offset,uint8_t mask,uint8_t value);
 extern int qcom_adc_map(const qcom_adc_map_point*points,unsigned count,int32_t input,int*output);
+extern int qcom_adc_scale_code(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,unsigned factor);
+extern int qcom_adc_gen3_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,int*value);
 extern int32_t qcom_adc_map_inverse(const qcom_adc_map_point*points,unsigned count,int input);
 extern qcom_adc_channel*qcom_adc_find_channel(qcom_spmi_adc*adc,unsigned virtual_channel);
 extern int qcom_adc_parse_channels(qcom_spmi_adc*adc);

@@ -74,6 +74,34 @@ static int qcom_adc_channels_selftest(void){
 	check(!r&&channel&&channel->sid==7&&channel->prescale==10U&&
 	      channel->scale==QCOM_ADC_SCALE_CURRENT,
 	      "parse the gen4 signed current channel");
+	free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	if(fdt_delprop(tree,child,"qcom,adc5-gen4"))goto out;
+	const unsigned channels[]={0x718,0x710,0x717,0x7a1,0x906,0x919,0x91b};
+	for(unsigned i=0;i<ARRAY_SIZE(channels);i++){
+		if(fdt_setprop_u32(tree,child,"reg",channels[i]))goto out;
+		r=qcom_adc_parse_channels(&adc);
+		check(!r&&qcom_adc_find_channel(&adc,channels[i]),
+			"accept gen3 lite, charger and SMB channels without a gen4 flag");
+		free(adc.channel),adc.channel=NULL,adc.channel_count=0;
+	}
+	qcom_adc_variant scaling=adc5_gen3_variant;
+	qcom_adc_channel sample={.scale=QCOM_ADC_SCALE_DIE_TEMP_LITE};
+	int value;
+	scaling.full_scale=18750;
+	adc.variant=&scaling;
+	check(!qcom_adc_scale_result(&adc,&sample,7271,&value)&&value==0,
+		"gen3 lite die calibration maps 727100uV to zero degrees");
+	check(!qcom_adc_scale_result(&adc,&sample,6909,&value)&&value==20000,
+		"gen3 lite die calibration maps 690900uV to twenty degrees");
+	sample.scale=QCOM_ADC_SCALE_SMB_TEMP_PM7;
+	check(!qcom_adc_scale_result(&adc,&sample,10000,&value)&&value==26286,
+		"PM7 SMB temperature uses its voltage calibration in millidegrees");
+	sample.scale=QCOM_ADC_SCALE_CURRENT_RAW;
+	sample.prescale=16;
+	check(!qcom_adc_scale_result(&adc,&sample,1000,&value)&&value==366220,
+		"raw gen3 current uses the shunt ratio without a voltage full scale");
+	check(!qcom_adc_scale_result(&adc,&sample,(uint16_t)-1000,&value)&&value==-366220,
+		"raw gen3 current preserves the negative signed code");
 	r=failed?EIO:0;
 out:
 	if(r&&!failed)failed++,log_error("FAIL: construct ADC channel fixture");

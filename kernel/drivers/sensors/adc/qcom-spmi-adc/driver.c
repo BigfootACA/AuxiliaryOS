@@ -118,7 +118,7 @@ done:
 	return r;
 }
 
-static int qcom_adc_scale_code(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,unsigned factor){
+int qcom_adc_scale_code(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,unsigned factor){
 	const qcom_adc_prescale*prescale=&qcom_adc_prescales[channel->prescale];
 	int64_t value;
 	if(code>ADC5_MAX_CODE)code=0;
@@ -132,6 +132,10 @@ static int qcom_adc_scale_code(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16
 int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,int*value){
 	int scaled;
 	switch(channel->scale){
+	case QCOM_ADC_SCALE_DIE_TEMP_LITE:
+	case QCOM_ADC_SCALE_SMB_TEMP_PM7:
+	case QCOM_ADC_SCALE_CURRENT_RAW:
+		return qcom_adc_gen3_scale_result(adc,channel,code,value);
 	case QCOM_ADC_SCALE_VOLTAGE:
 		*value=qcom_adc_scale_code(adc,channel,code,1);
 		return 0;
@@ -210,7 +214,8 @@ static int qcom_adc_get_type(adc_device*core,unsigned channel,adc_channel_type*t
 	switch(property->scale){
 	case QCOM_ADC_SCALE_VOLTAGE:
 	case QCOM_ADC_SCALE_MILLIVOLT:*type=ADC_CHANNEL_VOLTAGE;break;
-	case QCOM_ADC_SCALE_CURRENT:*type=ADC_CHANNEL_CURRENT;break;
+	case QCOM_ADC_SCALE_CURRENT:
+	case QCOM_ADC_SCALE_CURRENT_RAW:*type=ADC_CHANNEL_CURRENT;break;
 	default:*type=ADC_CHANNEL_TEMPERATURE;break;
 	}
 	return 0;
