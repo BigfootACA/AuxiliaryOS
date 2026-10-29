@@ -584,12 +584,17 @@ static int percent_decode(const char*input,char*out,size_t capacity){
 	if(!input||!out||!capacity){errno=EINVAL;return -1;}
 	while(*input){
 		unsigned char c=(unsigned char)*input++;
+		bool encoded=false;
 		if(c=='%'){
-			int high=hex_value((unsigned char)input[0]),low=hex_value((unsigned char)input[1]);
-			if(high<0||low<0||!input[0]||!input[1]){errno=EINVAL;return -1;}
+			int high,low;
+			if(!input[0]||!input[1]){errno=EINVAL;return -1;}
+			high=hex_value((unsigned char)input[0]);low=hex_value((unsigned char)input[1]);
+			if(high<0||low<0){errno=EINVAL;return -1;}
 			c=(unsigned char)((high<<4)|low);input+=2;
 			if(!c){errno=EINVAL;return -1;}
+			encoded=true;
 		}
+		if(encoded&&(c=='/'||c=='\\')){errno=EINVAL;return -1;}
 		if(c<0x20||c==0x7f||used+1>=capacity){errno=EINVAL;return -1;}
 		out[used++]=(char)c;
 	}
@@ -608,10 +613,11 @@ static int normalize_path(const char*decoded,char*out,size_t capacity){
 	while(*part){
 		const char*end=strchr(part,'/');
 		size_t length=end?(size_t)(end-part):strlen(part);
-		if(length==0||(length==1&&part[0]=='.')){
+		if(length==0){
 			/* empty segment */
-		}else if(length==2&&part[0]=='.'&&part[1]=='.'){
-			errno=EACCES;return -1;
+		}else if((length==1&&part[0]=='.')||
+			(length==2&&part[0]=='.'&&part[1]=='.')){
+			errno=EINVAL;return -1;
 		}else{
 			if(used>1&&out[used-1]!='/')out[used++]='/';
 			if(used+length>=capacity){errno=ENAMETOOLONG;return -1;}
@@ -965,7 +971,7 @@ static __attribute__((noinline)) void static_response(
 	(void)config;
 	if(!route_relative_path(route,request->path,relative,sizeof(relative))||
 		(route->index[0]&&!index_path_valid(route->index))||
-		(root_fd=open(route->root,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0){
+		(root_fd=open(route->root,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW))<0){
 		connection_error(connection,404,"not found\n");return;
 	}
 	if(!relative[0]&&route->index[0]){

@@ -93,9 +93,9 @@ static ipcbus_value*methods(const char*first,const char*second){
 	return array;
 }
 
-static ipcbus_value*static_route(void){
+static ipcbus_value*static_route_at(const char*path){
 	ipcbus_value*route=ipcbus_value_map(),*headers=ipcbus_value_map();
-	if(!route||!headers||!map_string(route,"path","/static")||
+	if(!route||!headers||!map_string(route,"path",path)||
 		!map_bool(route,"prefix",true)||!map_string(route,"handler","static")||
 		!map_string(route,"root",HTTPD_TEST_ROOT "/www")||
 		!map_string(route,"index","index.html")||
@@ -103,6 +103,10 @@ static ipcbus_value*static_route(void){
 		!map_string(headers,"X-Httpd-Test","route")||
 		!map_set(route,"headers",headers)||!map_string(route,"cors","*"))return NULL;
 	return route;
+}
+
+static ipcbus_value*static_route(void){
+	return static_route_at("/static");
 }
 
 static ipcbus_value*script_route(const char*path,const char*engine,const char*file){
@@ -495,6 +499,7 @@ static bool fixture_files(void){
 	bool ok=make_directory(HTTPD_TEST_ROOT)&&make_directory(HTTPD_TEST_ROOT "/www")&&
 		write_file(HTTPD_TEST_ROOT "/www/index.html","<h1>index</h1>\n")&&
 		write_file(HTTPD_TEST_ROOT "/www/sample.txt","Static file\n")&&
+		write_file(HTTPD_TEST_ROOT "/secret.txt","outside-secret\n")&&
 		write_file(HTTPD_TEST_ROOT "/js.js",js)&&
 		write_file(HTTPD_TEST_ROOT "/basic.lua",lua)&&
 		write_file(HTTPD_TEST_ROOT "/token.py",python)&&
@@ -504,6 +509,10 @@ static bool fixture_files(void){
 		write_file(HTTPD_TEST_ROOT "/allow.js",allow)&&
 		write_file(HTTPD_TEST_ROOT "/large.js",large)&&
 		write_file(HTTPD_TEST_ROOT "/handler.c",c);
+	unlink(HTTPD_TEST_ROOT "/www/escape");
+	unlink(HTTPD_TEST_ROOT "/www/outside");
+	ok=ok&&symlink(HTTPD_TEST_ROOT "/secret.txt",HTTPD_TEST_ROOT "/www/escape")==0&&
+		symlink(HTTPD_TEST_ROOT,HTTPD_TEST_ROOT "/www/outside")==0;
 	return ok;
 }
 
@@ -614,6 +623,27 @@ static void test_bad_requests(void){
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /static/../secret HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 		&response_a)==0&&response_a.status==400,"path traversal is rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/%2e%2e/secret.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==400,"encoded dot traversal is rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/.%2e/secret.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==400,"mixed encoded dot traversal is rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/./sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==400,"dot components are rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/a%2fsample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==400,"encoded slash is rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/a%5csample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==400,"encoded backslash is rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/escape HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==404,"file symlink escape is rejected");
+	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"GET /static/outside/secret.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+		&response_a)==0&&response_a.status==404,"directory symlink escape is rejected");
 	bool oversized=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,request,false,
 		&response_a)==0&&response_a.status==431;
 	if(!oversized)dump_response("oversized headers", &response_a);
