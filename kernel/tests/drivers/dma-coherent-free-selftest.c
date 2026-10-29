@@ -43,13 +43,15 @@ struct coherent_test {
 	iommu_provider provider;
 	struct coherent_domain *domain;
 	void *cpu;
-	dma_addr_t dma, alias, duplicate, nested;
+	void *streaming_cpu;
+	dma_addr_t dma, alias, duplicate, nested, streaming_dma;
 	size_t size, short_result;
 	uint64_t unmap_trace[64];
 	unsigned int checks, failed, unmaps, maps, fail_unmap_at, fail_map_at;
 	unsigned int allocs, frees, attaches, detaches;
 	int provider_node, consumer_node;
 	bool reenter, reentered, alias_live, duplicate_live, nested_live, deny_unmap, uncached;
+	bool partial_unmap, retained_failure, batch_unmap;
 	bool failed_cleanup_reentry;
 	bool scattered;
 	bool race;
@@ -214,8 +216,36 @@ static size_t coherent_unmap(iommu_domain *core, uint64_t iova, size_t size)
 		}
 		return limit;
 	}
+	if (test->partial_unmap) {
+		if (test->unmaps == test->fail_unmap_at) {
+			for (size_t offset = 0; offset < test->short_result; offset += PAGE_SIZE)
+				for (unsigned int i = 0; i < COHERENT_TEST_PAGES; i++)
+					if (domain->pages[i].mapped &&
+					    domain->pages[i].iova == iova + offset)
+						domain->pages[i].mapped = false;
+			return test->short_result;
+		}
+		if (!test->retained_failure) {
+			test->retained_failure = true;
+			return 0;
+		}
+	}
 	if (test->deny_unmap || test->unmaps == test->fail_unmap_at)
 		return test->short_result;
+	if (test->batch_unmap) {
+		for (size_t offset = 0; offset < size; offset += PAGE_SIZE) {
+			unsigned int i;
+
+			for (i = 0; i < COHERENT_TEST_PAGES; i++)
+				if (domain->pages[i].mapped &&
+				    domain->pages[i].iova == iova + offset)
+					break;
+			if (i == COHERENT_TEST_PAGES)
+				return offset;
+			domain->pages[i].mapped = false;
+		}
+		return size;
+	}
 	for (unsigned int i = 0; i < COHERENT_TEST_PAGES; i++)
 		if (domain->pages[i].mapped && domain->pages[i].iova == iova) {
 			domain->pages[i].mapped = false;
@@ -562,6 +592,63 @@ out:
 	return r;
 }
 
+static int streaming_batch_case(struct coherent_test *test, bool failure)
+{
+	device *dev = test->consumer_dev;
+	uint64_t base;
+	size_t span;
+	unsigned int before;
+	bool complete = false, retained = false;
+
+	test->size = 3 * PAGE_SIZE;
+	test->batch_unmap = true;
+	test->streaming_dma = UINT64_MAX;
+	test->streaming_cpu = malloc(test->size);
+	if (!test->streaming_cpu)
+		return ENOMEM;
+	test->streaming_dma = dma_map_single(dev, test->streaming_cpu, test->size,
+					    DMA_BIDIRECTIONAL);
+	if (!coherent_check(test, test->streaming_dma != UINT64_MAX,
+			    "streaming range maps as one IOMMU batch"))
+		goto out;
+	if (failure) {
+		test->fail_unmap_at = test->unmaps + 1;
+		test->short_result = PAGE_SIZE;
+		test->partial_unmap = true;
+	}
+	before = test->unmaps;
+	dma_unmap_single(dev, test->streaming_dma, test->size, DMA_BIDIRECTIONAL);
+	base = round_down(test->streaming_dma, PAGE_SIZE);
+	if (failure) {
+		retained = test->unmaps - before == 2 &&
+			   dma_device_has_mappings(dev) &&
+			   iommu_iova_to_phys_device(dev, base) == UINT64_MAX &&
+			   iommu_iova_to_phys_device(dev, base + PAGE_SIZE) != UINT64_MAX;
+		coherent_check(test, retained,
+			       "streaming batch retains unfinished pages after a TLB failure");
+		dma_unmap_single(dev, test->streaming_dma, test->size, DMA_BIDIRECTIONAL);
+	}
+	span = (size_t)(round_down(test->streaming_dma + test->size - 1, PAGE_SIZE) -
+			base) + PAGE_SIZE;
+	complete = test->unmaps - before == (failure ? 3 : 1) &&
+		   !dma_device_has_mappings(dev);
+	for (size_t offset = 0; complete && offset < span; offset += PAGE_SIZE)
+		complete = iommu_iova_to_phys_device(dev, base + offset) == UINT64_MAX;
+
+	coherent_check(test, complete,
+		       failure ?
+		       "streaming batch continues after a provider returns a partial prefix" :
+		       "streaming batch frees all pages and its batch object");
+out:
+	test->fail_unmap_at = 0;
+	test->partial_unmap = false;
+	test->retained_failure = false;
+	test->batch_unmap = false;
+	free(test->streaming_cpu);
+	test->streaming_cpu = NULL;
+	return complete ? 0 : EIO;
+}
+
 static int coherent_run(unsigned int mode)
 {
 	struct coherent_test *test = zalloc(sizeof(*test));
@@ -574,7 +661,7 @@ static int coherent_run(unsigned int mode)
 	test->next = coherent_tests;
 	coherent_tests = test;
 	test->uncached = mode == 6 || mode == 8;
-	test->scattered = mode >= 7;
+	test->scattered = mode >= 7 && mode < 10;
 	test->race = mode == 9;
 	if (mode == 5) {
 		test->peer = zalloc(sizeof(*test->peer));
@@ -592,6 +679,12 @@ static int coherent_run(unsigned int mode)
 	require(test, !dma_set_mask_and_coherent(dev, UINT64_MAX), "consumer DMA masks accepted");
 	if (test->scattered) {
 		r = noncontiguous_case(test);
+		goto out;
+	}
+	if (mode == 10) {
+		r = streaming_batch_case(test, false);
+		if (!r)
+			r = streaming_batch_case(test, true);
 		goto out;
 	}
 	if (mode == 6) {
@@ -724,6 +817,10 @@ out:
 		dma_unmap_single(test->consumer_dev, test->alias, PAGE_SIZE, DMA_BIDIRECTIONAL);
 		test->alias_live = false;
 	}
+	if (test->streaming_cpu) {
+		free(test->streaming_cpu);
+		test->streaming_cpu = NULL;
+	}
 	if (test->cpu) {
 		cleanup = dma_free_coherent_checked(test->consumer_dev, test->size,
 						    test->cpu, test->dma);
@@ -780,7 +877,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode < 10; mode++) {
+	for (unsigned int mode = 0; mode <= 10; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;
