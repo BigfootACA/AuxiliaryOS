@@ -3,8 +3,9 @@
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Incremental newc archive parser. The initramfs unpacker feeds it the
- * output of a segment, so archives are never mapped or buffered whole.
+ * Incremental cpio parser. The initramfs unpacker feeds it the output of a
+ * segment, so archives are never mapped or buffered whole. The header layout
+ * comes from the registered variant, so this file knows no archive magic.
  */
 
 #define TAG "cpio"
@@ -20,29 +21,7 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/cpio.h>
-
-#define CPIO_MAGIC_NEWC "070701"
-#define CPIO_MAGIC_CRC  "070702"
-#define CPIO_TRAILER    "TRAILER!!!"
-
-typedef struct cpio_newc_header{
-	char magic[6];
-	char ino[8];
-	char mode[8];
-	char uid[8];
-	char gid[8];
-	char nlink[8];
-	char mtime[8];
-	char filesize[8];
-	char devmajor[8];
-	char devminor[8];
-	char rdevmajor[8];
-	char rdevminor[8];
-	char namesize[8];
-	char check[8];
-}cdecl_attr_packed cpio_newc_header;
-
-static_assert(sizeof(cpio_newc_header)==110,"cpio newc header size mismatch");
+#include"cpio-private.h"
 
 enum cpio_state{
 	CPIO_STATE_HEADER,
@@ -56,7 +35,11 @@ enum cpio_state{
 struct cpio_parser{
 	file*root;
 	enum cpio_state state;
-	cpio_newc_header header;
+	const cpio_variant*variant;
+	uint8_t magic[CPIO_MAGIC_LEN];
+	size_t magic_len;
+	uint8_t header[CPIO_HEADER_MAX];
+	size_t header_size;
 	size_t header_len;
 	char name[FILE_PATH_MAX];
 	size_t name_len,name_need;
@@ -70,22 +53,8 @@ struct cpio_parser{
 	size_t entries,archives;
 };
 
-static size_t pad4(size_t v){
-	return round_up(v,4);
-}
-
-static bool parse_hex8(const char*p,uint32_t*out){
-	uint32_t v=0;
-	for(int i=0;i<8;i++){
-		char c=p[i];
-		v<<=4;
-		if(c>='0'&&c<='9')v|=(uint32_t)(c-'0');
-		else if(c>='a'&&c<='f')v|=(uint32_t)(c-'a'+10);
-		else if(c>='A'&&c<='F')v|=(uint32_t)(c-'A'+10);
-		else return false;
-	}
-	*out=v;
-	return true;
+static size_t pad_align(size_t v,size_t align){
+	return round_up(v,align);
 }
 
 static int make_parents(file*root,const char*path){
@@ -309,7 +278,10 @@ int cpio_parser_begin(cpio_parser*p,bool continuous){
 	if(!p)return EINVAL;
 	if(p->state!=CPIO_STATE_DONE&&p->state!=CPIO_STATE_HEADER)return EBUSY;
 	p->state=CPIO_STATE_HEADER;
+	p->variant=NULL;
+	p->magic_len=0;
 	p->header_len=0;
+	p->header_size=0;
 	p->name_len=p->name_need=0;
 	p->pad_left=p->data_left=0;
 	p->entries=p->archives=0;
@@ -344,43 +316,34 @@ static void entry_start_data(struct cpio_parser*p){
 }
 
 static void parser_trailer(struct cpio_parser*p){
-	size_t used=sizeof(cpio_newc_header)+p->name_need;
+	size_t used=p->header_size+p->name_need;
 	p->trailer=true;
 	p->archives++;
-	p->pad_left=pad4(used)-used;
+	p->pad_left=pad_align(used,p->variant->format->align)-used;
 	if(p->pad_left)p->state=CPIO_STATE_TRAILER;
 	else p->state=p->continuous?CPIO_STATE_HEADER:CPIO_STATE_DONE;
 }
 
 static int parser_header(struct cpio_parser*p){
-	uint32_t mode,uid,gid,filesize,rdevmajor,rdevminor,namesize;
-	if(memcmp(p->header.magic,CPIO_MAGIC_NEWC,6)!=0&&
-		memcmp(p->header.magic,CPIO_MAGIC_CRC,6)!=0){
-		log_error("cpio: bad magic %.6s",p->header.magic);
+	cpio_header fields;
+	if(!p->variant->format->decode(p->header,&fields)){
+		log_error("cpio: malformed %s header after %zu entries",
+			p->variant->name,p->entries);
 		return EBADMSG;
 	}
-	if(!parse_hex8(p->header.mode,&mode)||
-		!parse_hex8(p->header.uid,&uid)||
-		!parse_hex8(p->header.gid,&gid)||
-		!parse_hex8(p->header.filesize,&filesize)||
-		!parse_hex8(p->header.rdevmajor,&rdevmajor)||
-		!parse_hex8(p->header.rdevminor,&rdevminor)||
-		!parse_hex8(p->header.namesize,&namesize)){
-		log_error("cpio: malformed header after %zu entries",p->entries);
-		return EBADMSG;
-	}
-	if(!namesize||namesize>FILE_PATH_MAX){
-		log_error("cpio: invalid name length %u",namesize);
+	if(!fields.namesize||fields.namesize>FILE_PATH_MAX){
+		log_error("cpio: invalid name length %u",fields.namesize);
 		return ENAMETOOLONG;
 	}
 	p->header_len=0;
-	p->mode=mode;
-	p->uid=uid;
-	p->gid=gid;
-	p->filesize=filesize;
-	p->rdevmajor=rdevmajor;
-	p->rdevminor=rdevminor;
-	p->name_need=namesize;
+	p->magic_len=0;
+	p->mode=fields.mode;
+	p->uid=fields.uid;
+	p->gid=fields.gid;
+	p->filesize=fields.filesize;
+	p->rdevmajor=fields.rdevmajor;
+	p->rdevminor=fields.rdevminor;
+	p->name_need=fields.namesize;
 	p->name_len=0;
 	p->state=CPIO_STATE_NAME;
 	return 0;
@@ -396,14 +359,35 @@ int cpio_parser_feed(cpio_parser*p,const void*buff,size_t len,size_t*used){
 		size_t avail=len-done;
 		switch(p->state){
 			case CPIO_STATE_HEADER:{
-				while(avail&&bytes[done]==0){done++;avail--;}
-				if(!avail)break;
-				size_t copy=sizeof(p->header)-p->header_len;
+				size_t copy;
+				/* Padding between archives is zero; a header never is. */
+				if(p->header_len==0&&p->magic_len==0){
+					while(avail&&bytes[done]==0){done++;avail--;}
+					if(!avail)break;
+				}
+				if(p->header_len==0){
+					copy=CPIO_MAGIC_LEN-p->magic_len;
+					if(copy>avail)copy=avail;
+					memcpy(p->magic+p->magic_len,bytes+done,copy);
+					p->magic_len+=copy;
+					done+=copy;
+					if(p->magic_len<CPIO_MAGIC_LEN)break;
+					if(!(p->variant=cpio_variant_find(p->magic,CPIO_MAGIC_LEN))){
+						log_error("cpio: unknown magic %.6s",p->magic);
+						return EBADMSG;
+					}
+					p->header_size=p->variant->format->header_size;
+					memcpy(p->header,p->magic,CPIO_MAGIC_LEN);
+					p->header_len=CPIO_MAGIC_LEN;
+					avail=len-done;
+					if(!avail)break;
+				}
+				copy=p->header_size-p->header_len;
 				if(copy>avail)copy=avail;
-				memcpy((uint8_t*)&p->header+p->header_len,bytes+done,copy);
+				memcpy(p->header+p->header_len,bytes+done,copy);
 				p->header_len+=copy;
 				done+=copy;
-				if(p->header_len<sizeof(p->header))break;
+				if(p->header_len<p->header_size)break;
 				if((r=parser_header(p)))return r;
 				break;
 			}
@@ -418,13 +402,13 @@ int cpio_parser_feed(cpio_parser*p,const void*buff,size_t len,size_t*used){
 					log_error("cpio: unterminated entry name");
 					return EBADMSG;
 				}
-				if(!strcmp(p->name,CPIO_TRAILER)){
+				if(p->variant->format->trailer(p->name)){
 					parser_trailer(p);
 					break;
 				}
 				entry_begin(p);
-				size_t used_name=sizeof(p->header)+p->name_need;
-				p->pad_left=pad4(used_name)-used_name;
+				size_t used_name=p->header_size+p->name_need;
+				p->pad_left=pad_align(used_name,p->variant->format->align)-used_name;
 				p->name_pad=p->pad_left!=0;
 				if(p->name_pad)p->state=CPIO_STATE_PAD;
 				else entry_start_data(p);
@@ -437,7 +421,7 @@ int cpio_parser_feed(cpio_parser*p,const void*buff,size_t len,size_t*used){
 				p->data_left-=copy;
 				done+=copy;
 				if(p->data_left)break;
-				size_t pad=pad4(p->filesize)-p->filesize;
+				size_t pad=pad_align(p->filesize,p->variant->format->align)-p->filesize;
 				p->pad_left=pad;
 				if(pad)p->state=CPIO_STATE_PAD;
 				else{

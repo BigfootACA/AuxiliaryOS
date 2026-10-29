@@ -4,12 +4,10 @@
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * ASCII cpio (newc) archive entry points
+ * ASCII cpio archive entry points.
  *
- * The newc format is what Linux uses for its initramfs, produced by
- * `cpio --format=newc` or by gen_init_cpio. The incremental parser lives in
- * parser.c so compressed initramfs segments can be unpacked as they are
- * decompressed.
+ * The archive variants register themselves, so this file only walks the
+ * registry and drives the incremental parser; it knows no magic or header.
  *
  */
 
@@ -23,9 +21,44 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/cpio.h>
+#include"cpio-private.h"
 
-#define CPIO_MAGIC_NEWC "070701"
-#define CPIO_MAGIC_CRC  "070702"
+#define CPIO_VARIANT_LIMIT 8U
+
+static const cpio_variant*variants[CPIO_VARIANT_LIMIT];
+static size_t variant_count;
+static bool variants_loaded;
+
+static void variants_load(void){
+	if(variants_loaded)return;
+	variants_loaded=true;
+	FOREACH_INITDATA(INITDATA_CPIO_VARIANT,item){
+		const cpio_variant*variant=item.data->value;
+		if(variant&&cpio_variant_register(variant)==EEXIST)continue;
+	}
+}
+
+int cpio_variant_register(const cpio_variant*variant){
+	if(!variant||!variant->name||!variant->format)return EINVAL;
+	if(!variant->format->decode||!variant->format->trailer||
+		!variant->format->header_size||
+		variant->format->header_size>CPIO_HEADER_MAX||
+		!variant->format->align)return EINVAL;
+	for(size_t i=0;i<variant_count;i++)
+		if(!strcmp(variants[i]->name,variant->name))return EEXIST;
+	if(variant_count>=CPIO_VARIANT_LIMIT)return ENOMEM;
+	variants[variant_count++]=variant;
+	return 0;
+}
+
+const cpio_variant*cpio_variant_find(const void*image,size_t size){
+	if(!image||size<CPIO_MAGIC_LEN)return NULL;
+	variants_load();
+	for(size_t i=0;i<variant_count;i++)
+		if(!memcmp(image,variants[i]->magic,CPIO_MAGIC_LEN))
+			return variants[i];
+	return NULL;
+}
 
 int cpio_extract(file*root,const void*image,size_t size,size_t*count){
 	cpio_parser*parser;
@@ -45,9 +78,5 @@ int cpio_extract(file*root,const void*image,size_t size,size_t*count){
 }
 
 bool cpio_is_valid(const void*image,size_t size){
-	const char*magic=image;
-	if(unlikely(!image||size<6))return false;
-	return
-		memcmp(magic,CPIO_MAGIC_NEWC,6)==0||
-		memcmp(magic,CPIO_MAGIC_CRC,6)==0;
+	return cpio_variant_find(image,size)!=NULL;
 }

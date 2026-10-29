@@ -12,3 +12,10 @@ const efi_guid_name efi_firmware_guid_table[]={
 	{NULL,NULL},
 };
 #undef GUID_NAME
+
+static const efi_guid_namespace firmware_guid_namespace={
+	.name="firmware",
+	.entries=efi_firmware_guid_table,
+};
+
+REGISTER_UEFI_GUID_NAMESPACE(firmware_guid_namespace);

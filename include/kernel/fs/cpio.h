@@ -4,7 +4,7 @@
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * ASCII cpio (newc) archives and the initramfs
+ * ASCII cpio archives and the initramfs
  *
  */
 
@@ -19,13 +19,13 @@ typedef struct cpio_parser cpio_parser;
 
 #if defined(HAVE_size_t)&&defined(HAVE_bool)&&defined(HAVE_file)
 /*
- * kernel/fs/cpio/cpio.c: unpack a newc archive into the tree under root.
+ * kernel/fs/cpio/core.c: unpack a registered archive into the tree under root.
  * Missing parent directories are created, so an archive that lists a child
  * before its parent still works.
  */
 extern int cpio_extract(file*root,const void*image,size_t size,size_t*count);
 
-// kernel/fs/cpio/cpio.c: does this look like a newc archive?
+// kernel/fs/cpio/core.c: does this look like a registered archive?
 extern bool cpio_is_valid(const void*image,size_t size);
 
 /*

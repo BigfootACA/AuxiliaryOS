@@ -12,3 +12,10 @@ const efi_guid_name efi_platform_guid_table[]={
 	{NULL,NULL},
 };
 #undef GUID_NAME
+
+static const efi_guid_namespace platform_guid_namespace={
+	.name="platform",
+	.entries=efi_platform_guid_table,
+};
+
+REGISTER_UEFI_GUID_NAMESPACE(platform_guid_namespace);

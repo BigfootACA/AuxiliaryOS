@@ -12,3 +12,10 @@ const efi_guid_name efi_guid_table[]={
 	{NULL,NULL},
 };
 #undef GUID_NAME
+
+static const efi_guid_namespace protocol_guid_namespace={
+	.name="protocol",
+	.entries=efi_guid_table,
+};
+
+REGISTER_UEFI_GUID_NAMESPACE(protocol_guid_namespace);

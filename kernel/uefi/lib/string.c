@@ -331,19 +331,19 @@ const char*efi_guid_to_string(const efi_guid*guid,char*buff,size_t len){
 }
 
 const char*efi_guid_to_readable_string(const efi_guid*guid,char*buff,size_t len){
-	static const efi_guid_name*const tables[]={
-		efi_guid_table,
-		efi_firmware_guid_table,
-		efi_platform_guid_table,
-	};
 	if(unlikely(!guid||!buff||len<=0))return NULL;
 	memzero(buff,len);
-	for(size_t table=0;table<ARRAY_SIZE(tables);table++)
-		for(size_t i=0;tables[table][i].guid;i++){
-			if(!efi_guid_equals(guid,tables[table][i].guid))continue;
-			if(!tables[table][i].name||!tables[table][i].name[0])continue;
-			snprintf(buff,len-1,"%s",tables[table][i].name);
+#if defined(INITDATA)&&defined(HAVE_initdata_type)
+	FOREACH_INITDATA(INITDATA_UEFI_GUID_NAMESPACE,i){
+		const efi_guid_namespace*space=i.data->value;
+		if(!space||!space->entries)continue;
+		for(size_t entry=0;space->entries[entry].guid;entry++){
+			if(!efi_guid_equals(guid,space->entries[entry].guid))continue;
+			if(!space->entries[entry].name||!space->entries[entry].name[0])continue;
+			snprintf(buff,len-1,"%s",space->entries[entry].name);
 			return buff;
 		}
+	}
+#endif
 	return efi_guid_to_string(guid,buff,len);
 }

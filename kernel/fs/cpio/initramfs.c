@@ -5,7 +5,7 @@
  *
  * initramfs: unpack every segment of the initrd into the running root.
  *
- * The bootloader may hand us several ramdisks back to back: plain newc
+ * The bootloader may hand us several ramdisks back to back: plain cpio
  * archives and compressed ones, with zero padding in between. Walk the
  * image, decompress one segment at a time through the compression layer
  * and feed the result to the streaming cpio parser. Later entries replace
@@ -32,13 +32,9 @@
 #include<kernel/core/sections.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/cpio.h>
+#include"cpio-private.h"
 
 #define INITRAMFS_IO_SIZE 16384U
-
-static bool newc_magic(const uint8_t*data,size_t len){
-	if(len<6)return false;
-	return !memcmp(data,"070701",6)||!memcmp(data,"070702",6);
-}
 
 static void magic_string(char*out,size_t size,const uint8_t*data,size_t len){
 	static const char hex[]="0123456789abcdef";
@@ -128,6 +124,7 @@ int initramfs_extract(file*root,const void*image,size_t size,size_t*entries){
 	if(!(parser=cpio_parser_create(root)))return ENOMEM;
 	while(off<size){
 		size_t padding=0,count=0,consumed=0,remaining;
+		const cpio_variant*variant;
 		compressor*codec;
 		while(off+padding<size&&data[off+padding]==0)padding++;
 		if(padding){
@@ -137,13 +134,13 @@ int initramfs_extract(file*root,const void*image,size_t size,size_t*entries){
 			if(off==size)break;
 		}
 		remaining=size-off;
-		if(newc_magic(data+off,remaining)){
+		if((variant=cpio_variant_find(data+off,remaining))){
 			if((r=cpio_parser_begin(parser,false)))break;
 			if((r=cpio_parser_feed(parser,data+off,remaining,&consumed)))break;
 			if((r=cpio_parser_end(parser,&count)))break;
 			if(!consumed||consumed>remaining){r=EINVAL;break;}
-			log_info("segment at %zu: plain newc, %zu bytes, %zu entries",
-				off,consumed,count);
+			log_info("segment at %zu: %s, %zu bytes, %zu entries",
+				off,variant->name,consumed,count);
 			total+=count;
 			off+=consumed;
 			continue;

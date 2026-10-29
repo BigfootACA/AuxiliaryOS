@@ -67,5 +67,10 @@ static int bootmenu_uefi_scan(const bootmenu_volume*volumes,size_t count,bootmen
 
 const bootmenu_backend bootmenu_backend_uefi={
 	.name="UEFI",
+	.order=20,
 	.scan=bootmenu_uefi_scan,
 };
+
+static void __attribute__((constructor)) bootmenu_uefi_register(void){
+	bootmenu_backend_register(&bootmenu_backend_uefi);
+}

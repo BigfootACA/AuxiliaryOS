@@ -64,7 +64,7 @@ typedef struct image_plugin{
 	void(*shutdown)(void);
 }image_plugin;
 
-#if defined(IMAGE_KERNEL)&&defined(INITDATA)&&defined(INITDATA_IMAGE_BACKEND)
+#if defined(IMAGE_KERNEL)&&defined(INITDATA)&&defined(HAVE_initdata_type)
 #define REGISTER_IMAGE_BACKEND(_backend) \
 	INITDATA(image_backend_##_backend,INITDATA_IMAGE_BACKEND,&(_backend))
 #else

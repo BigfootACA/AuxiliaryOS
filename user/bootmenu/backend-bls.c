@@ -356,5 +356,10 @@ static int bootmenu_bls_scan_volumes(const bootmenu_volume*volumes,size_t count,
 
 const bootmenu_backend bootmenu_backend_bls={
 	.name="BLS",
+	.order=10,
 	.scan=bootmenu_bls_scan_volumes,
 };
+
+static void __attribute__((constructor)) bootmenu_bls_register(void){
+	bootmenu_backend_register(&bootmenu_backend_bls);
+}

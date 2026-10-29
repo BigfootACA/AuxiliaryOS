@@ -8,11 +8,23 @@
 #include<string.h>
 #include<sys/mount.h>
 
-/* Menu order: a backend's entries follow those of the backends before it. */
-static const bootmenu_backend*const bootmenu_backends[]={
-	&bootmenu_backend_bls,
-	&bootmenu_backend_uefi,
-};
+/* Menu order: a backend with a lower order runs and lists its entries first. */
+#define BOOTMENU_BACKEND_LIMIT 8U
+static const bootmenu_backend*backends[BOOTMENU_BACKEND_LIMIT];
+static size_t backend_count;
+
+int bootmenu_backend_register(const bootmenu_backend*backend){
+	if(!backend||!backend->name||!backend->scan)return -1;
+	if(backend_count==BOOTMENU_BACKEND_LIMIT){errno=ENOMEM;return -1;}
+	size_t at=backend_count;
+	while(at&&backends[at-1]->order>backend->order){
+		backends[at]=backends[at-1];
+		at--;
+	}
+	backends[at]=backend;
+	backend_count++;
+	return 0;
+}
 
 static bool bootmenu_volume_used(const bootmenu_volume*volume,const bootmenu_list*list){
 	size_t length=strlen(volume->root);
@@ -27,8 +39,8 @@ int bootmenu_scan(bootmenu_list*list){
 	size_t count;
 	if(!list){errno=EINVAL;return -1;}
 	if(bootmenu_scan_volumes(&volumes,&count)<0)return -1;
-	for(size_t index=0;index<sizeof(bootmenu_backends)/sizeof(bootmenu_backends[0]);index++){
-		const bootmenu_backend*backend=bootmenu_backends[index];
+	for(size_t index=0;index<backend_count;index++){
+		const bootmenu_backend*backend=backends[index];
 		size_t before=list->count;
 		if(backend->scan(volumes,count,list)<0){
 			fprintf(stderr,"bootmenu: %s scan failed: %s\n",backend->name,strerror(errno));

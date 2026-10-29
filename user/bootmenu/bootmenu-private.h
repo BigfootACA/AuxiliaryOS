@@ -87,6 +87,7 @@ typedef struct bootmenu_list{
 
 typedef struct bootmenu_backend{
 	const char*name;
+	unsigned order;
 	int(*scan)(const bootmenu_volume*volumes,size_t count,bootmenu_list*list);
 }bootmenu_backend;
 
@@ -115,6 +116,7 @@ typedef struct bootmenu_os_release{
 }bootmenu_os_release;
 
 extern const bootmenu_backend bootmenu_backend_bls;
+extern int bootmenu_backend_register(const bootmenu_backend*backend);
 extern const bootmenu_backend bootmenu_backend_uefi;
 
 extern bootmenu_entry*bootmenu_list_add(bootmenu_list*list);
