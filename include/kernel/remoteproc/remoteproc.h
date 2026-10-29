@@ -25,6 +25,7 @@ typedef struct firmware firmware;
 typedef struct remoteproc remoteproc;
 typedef struct remoteproc_ops remoteproc_ops;
 typedef struct remoteproc_subdev remoteproc_subdev;
+typedef struct remoteproc_sysfs remoteproc_sysfs;
 
 typedef enum remoteproc_state{
 	REMOTEPROC_OFFLINE,
@@ -89,6 +90,8 @@ struct remoteproc{
 	/* The next OS loads its own images, as platform firmware leaves none running. */
 	device_handoff_offline handoff;
 	bool handoff_resume;
+	/* /sys/class/remoteproc/<name>/, allocated and owned by the core. */
+	remoteproc_sysfs*sysfs;
 };
 
 extern int remoteproc_init(

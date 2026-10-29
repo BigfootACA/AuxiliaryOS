@@ -13,11 +13,14 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
 #include<kernel/firmware/firmware.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/sysfs.h>
 #include<kernel/remoteproc/remoteproc.h>
 #include<kernel/task/task.h>
 
@@ -70,6 +73,122 @@ static const char*remoteproc_crash_name(remoteproc_crash_type type){
 		case REMOTEPROC_FATAL_ERROR:return "fatal error";
 		default:return "unknown";
 	}
+}
+
+struct remoteproc_sysfs{
+	sysfs_attribute name;
+	sysfs_attribute state;
+};
+
+static const char*remoteproc_state_name(remoteproc_state state){
+	switch(state){
+		case REMOTEPROC_LOADING:return "loading";
+		case REMOTEPROC_FAILED:return "failed";
+		case REMOTEPROC_RUNNING:return "running";
+		case REMOTEPROC_CRASHED:return "crashed";
+		case REMOTEPROC_STOPPING:return "stopping";
+		default:return "offline";
+	}
+}
+
+static int remoteproc_sysfs_read_text(
+	const char*text,uint64_t offset,void*out,size_t size,size_t*done
+){
+	uint8_t*buffer=out;
+	size_t length=strlen(text)+1;
+	if(!done)return EINVAL;
+	*done=0;
+	if(offset>=length)return 0;
+	*done=MIN(size,length-(size_t)offset);
+	for(size_t i=0;i<*done;i++){
+		size_t at=(size_t)offset+i;
+		buffer[i]=at+1U==length?'\n':(uint8_t)text[at];
+	}
+	return 0;
+}
+
+static int remoteproc_sysfs_read_name(
+	void*context,uint64_t offset,void*out,size_t size,size_t*done
+){
+	remoteproc*rproc=context;
+	if(!rproc)return EINVAL;
+	return remoteproc_sysfs_read_text(rproc->name,offset,out,size,done);
+}
+
+static int remoteproc_sysfs_read_state(
+	void*context,uint64_t offset,void*out,size_t size,size_t*done
+){
+	remoteproc*rproc=context;
+	if(!rproc)return EINVAL;
+	return remoteproc_sysfs_read_text(
+		remoteproc_state_name(remoteproc_get_state(rproc)),
+		offset,out,size,done
+	);
+}
+
+static int remoteproc_sysfs_size_name(void*context,size_t*size){
+	remoteproc*rproc=context;
+	if(!rproc||!size)return EINVAL;
+	*size=strlen(rproc->name)+1;
+	return 0;
+}
+
+static int remoteproc_sysfs_size_state(void*context,size_t*size){
+	remoteproc*rproc=context;
+	if(!rproc||!size)return EINVAL;
+	*size=strlen(remoteproc_state_name(remoteproc_get_state(rproc)))+1;
+	return 0;
+}
+
+static int remoteproc_sysfs_register(remoteproc*rproc){
+	static const char prefix[]="/class/remoteproc/";
+	size_t name_length=strlen(rproc->name);
+	remoteproc_sysfs*sysfs;
+	size_t base,name_size,state_size;
+	char*name_path,*state_path;
+	int error;
+	if(name_length>=FILE_NAME_MAX)return ENAMETOOLONG;
+	if(strchr(rproc->name,'/'))return EINVAL;
+	base=sizeof(prefix)-1U+name_length;
+	name_size=base+sizeof("/name");
+	state_size=base+sizeof("/state");
+	if(name_size+state_size>FILE_PATH_MAX)return ENAMETOOLONG;
+	if(!(sysfs=zalloc(sizeof(*sysfs)+name_size+state_size)))return ENOMEM;
+	name_path=(char*)(sysfs+1);
+	state_path=name_path+name_size;
+	(void)snprintf(name_path,name_size,"%s%s/name",prefix,rproc->name);
+	(void)snprintf(state_path,state_size,"%s%s/state",prefix,rproc->name);
+	sysfs->name=(sysfs_attribute){
+		.path=name_path,.mode=0444,.context=rproc,
+		.read=remoteproc_sysfs_read_name,
+		.get_size=remoteproc_sysfs_size_name,
+	};
+	sysfs->state=(sysfs_attribute){
+		.path=state_path,.mode=0444,.context=rproc,
+		.read=remoteproc_sysfs_read_state,
+		.get_size=remoteproc_sysfs_size_state,
+	};
+	if((error=sysfs_register_attribute(&sysfs->name))!=0)goto fail;
+	if((error=sysfs_register_attribute(&sysfs->state))!=0){
+		(void)sysfs_unregister_attribute(&sysfs->name);
+		goto fail;
+	}
+	rproc->sysfs=sysfs;
+	return 0;
+fail:
+	free(sysfs);
+	return error;
+}
+
+static void remoteproc_sysfs_unregister(remoteproc*rproc){
+	remoteproc_sysfs*sysfs=rproc->sysfs;
+	if(!sysfs)return;
+	rproc->sysfs=NULL;
+	if(sysfs_unregister_attribute(&sysfs->state)!=0)
+		dev_warn(rproc->dev,"remoteproc %s sysfs state was not published",rproc->name);
+	if(sysfs_unregister_attribute(&sysfs->name)!=0)
+		dev_warn(rproc->dev,"remoteproc %s sysfs name was not published",rproc->name);
+	free(sysfs);
 }
 
 remoteproc_state remoteproc_get_state(remoteproc*rproc){
@@ -338,12 +457,16 @@ int remoteproc_register(remoteproc*rproc){
 	int r;
 	if(unlikely(!rproc||!rproc->dev||!rproc->ops))return EINVAL;
 	if(rproc->registered)return EEXIST;
+	if((r=remoteproc_sysfs_register(rproc))!=0)return r;
 	rproc->handoff=(device_handoff_offline){
 		.name=rproc->name,
 		.offline=remoteproc_handoff_offline,
 		.online=remoteproc_handoff_online,
 	};
-	if((r=device_handoff_offline_register(&rproc->handoff))!=0)return r;
+	if((r=device_handoff_offline_register(&rproc->handoff))!=0){
+		remoteproc_sysfs_unregister(rproc);
+		return r;
+	}
 	rproc->registered=true,rproc->removing=false;
 	if(!rproc->auto_boot){publish(rproc);return 0;}
 	completion_init(&rproc->autoboot_done,"remoteproc-autoboot");
@@ -364,6 +487,7 @@ fail:
 	if(worker)task_free(worker);
 	rproc->registered=false;
 	(void)device_handoff_offline_unregister(&rproc->handoff);
+	remoteproc_sysfs_unregister(rproc);
 	return r;
 }
 
@@ -388,6 +512,7 @@ int remoteproc_unregister(remoteproc*rproc){
 		if(!r)r=join_result;
 	}
 	if(!r&&(join_result=device_handoff_offline_unregister(&rproc->handoff))!=0&&join_result!=ENOENT)r=join_result;
+	if(!r)remoteproc_sysfs_unregister(rproc);
 	/* A failed subdevice stop leaves the remote processor published. */
 	if(r)rproc->registered=true;
 	rproc->removing=false;
