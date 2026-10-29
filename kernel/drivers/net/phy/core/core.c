@@ -104,6 +104,18 @@ int phy_driver_register(phy_driver*driver){
 	return 0;
 }
 
+static void phy_driver_init(void){
+	int r;
+	FOREACH_INITDATA(INITDATA_PHY_DRIVER,i){
+		const phy_driver_registration*reg=i.data->value;
+		if(!reg||!reg->driver)continue;
+		if(reg->prepare)reg->prepare(reg->driver);
+		if((r=phy_driver_register(reg->driver))!=0&&r!=EEXIST)
+			log_warn("register %s failed: %d",reg->driver->name,r);
+	}
+}
+KERNEL_CONSTRUCTOR(phy_driver_init);
+
 int phy_driver_unregister(phy_driver*driver){
 	phy_driver**at;
 	if(unlikely(!driver))RET(EINVAL);

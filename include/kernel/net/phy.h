@@ -12,6 +12,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/of.h>
+#include<kernel/core/initdata.h>
 #include<kernel/net/mdio.h>
 
 #define SPEED_UNKNOWN 0
@@ -149,6 +150,18 @@ struct phy_device{
 };
 
 extern int phy_driver_register(phy_driver*driver);
+
+typedef struct phy_driver_registration{
+	phy_driver*driver;
+	void(*prepare)(phy_driver*driver);
+}phy_driver_registration;
+
+#define REGISTER_PHY_DRIVER(_name,_prepare) \
+	static const phy_driver_registration _phy_reg_##_name={ \
+		.driver=&_name, \
+		.prepare=(_prepare), \
+	}; \
+	INITDATA(phy_driver_##_name,INITDATA_PHY_DRIVER,&_phy_reg_##_name)
 extern int phy_driver_unregister(phy_driver*driver);
 extern phy_device*phy_device_create(mii_bus*bus,int addr,uint32_t phy_id);
 extern phy_device*phy_device_get(phy_device*phydev);

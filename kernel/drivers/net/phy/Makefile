@@ -9,6 +9,9 @@ target-kernel-drivers-net-phy += $(O)/kernel/drivers/net/phy/qca808x.c.o
 target-kernel-drivers-net-phy += $(target-kernel-drivers-net-phy-realtek)
 obj-y :=
 obj-$(CONFIG_MOTORCOMM_PHY) += motorcomm.c.o
+ifeq ($(CONFIG_MOTORCOMM_PHY),y)
+target-kernel-drivers-net-phy += $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/kernel/drivers/net/phy/motorcomm-data/*.c)))
+endif
 obj-$(CONFIG_XPOWERS_PHY) += x-powers-ac300.c.o
 target-kernel-drivers-net-phy += $(addprefix $(O)/kernel/drivers/net/phy/,$(obj-y))
 target-kernel-drivers-net-phy += $(target-kernel-drivers-net-phy-sfp)

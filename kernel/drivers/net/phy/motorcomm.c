@@ -17,6 +17,7 @@
 #include<kernel/net/phy.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include"motorcomm-data/motorcomm-data.h"
 
 #define PHY_ID_YT8511   0x0000010aU
 #define PHY_ID_YT8521   0x0000011aU
@@ -83,24 +84,6 @@
 #define YT8821_SERDES_SET      BIT(15)
 #define YT8821_MODE_AUTO       0
 #define YT8821_MODE_2500BX     1
-
-typedef struct yt_tune{
-	uint16_t reg;
-	uint16_t clear;
-	uint16_t set;
-}yt_tune;
-
-static const yt_tune yt8821_utp_tuning[]={
-	{0x034e,0x80ff,0x8080},{0x04d2,0x00ff,0x0000},
-	{0x04d3,0x00ff,0x0000},{0x0372,0x7f7f,0x5a3c},
-	{0x0374,0x007f,0x006c},{0x0336,0x7f00,0x2a00},
-	{0x0340,0x007f,0x0022},{0x036a,0xffff,0x8000},
-	{0x04b3,0x7700,0x7700},{0x04b5,0x7700,0x2200},
-	{0x0097,0xff00,0x3800},{0x0660,BIT(3),BIT(3)},
-	{0x0450,0x00ff,0x00e9},{0x0466,0x7f7f,0x6464},
-	{0x0467,0x7f7f,0x6464},{0x0468,0x7f7f,0x6464},
-	{0x0469,0x7f7f,0x6464},
-};
 
 static bool yt_of_has(phy_device*phydev,const char*name){
 	fdt tree;
@@ -336,7 +319,7 @@ static int yt8821_config_init(phy_device*phydev){
 		phydev,YT8821_SERDES_CSR,YT8821_SERDES_MASK,YT8821_SERDES_SET
 	))<0)return r;
 	if((r=yt_set_space(phydev,YT8521_SPACE_UTP))<0)return r;
-	for(unsigned i=0;i<ARRAYLEN(yt8821_utp_tuning);i++)
+	for(unsigned i=0;i<YT8821_UTP_TUNING_COUNT;i++)
 		if((r=yt_ext_modify(
 			phydev,yt8821_utp_tuning[i].reg,
 			yt8821_utp_tuning[i].clear,yt8821_utp_tuning[i].set
@@ -444,20 +427,15 @@ YT_DRIVER(
 	yt8821_soft_reset,yt8821_config_init,yt8821_config_aneg,yt8521_read_status
 );
 
-static phy_driver*const motorcomm_drivers[]={
-	&yt8511,&yt8521,&yt8531,&yt8531s,&yt8821,
-};
-
-static void motorcomm_phy_register(void){
-	int r;
-	for(unsigned i=0;i<ARRAYLEN(motorcomm_drivers);i++){
-		if(motorcomm_drivers[i]->phy_id==PHY_ID_YT8821)
-			motorcomm_drivers[i]->probe=yt8821_probe;
-		motorcomm_drivers[i]->config_intr=motorcomm_phy_config_intr;
-		motorcomm_drivers[i]->handle_interrupt=
-			motorcomm_phy_handle_interrupt;
-		if((r=phy_driver_register(motorcomm_drivers[i]))!=0&&r!=EEXIST)
-			log_warn("register %s failed: %d",motorcomm_drivers[i]->name,r);
-	}
+static void motorcomm_phy_prepare(phy_driver*driver){
+	if(!driver)return;
+	if(driver->phy_id==PHY_ID_YT8821)driver->probe=yt8821_probe;
+	driver->config_intr=motorcomm_phy_config_intr;
+	driver->handle_interrupt=motorcomm_phy_handle_interrupt;
 }
-KERNEL_CONSTRUCTOR(motorcomm_phy_register);
+
+REGISTER_PHY_DRIVER(yt8511,motorcomm_phy_prepare);
+REGISTER_PHY_DRIVER(yt8521,motorcomm_phy_prepare);
+REGISTER_PHY_DRIVER(yt8531,motorcomm_phy_prepare);
+REGISTER_PHY_DRIVER(yt8531s,motorcomm_phy_prepare);
+REGISTER_PHY_DRIVER(yt8821,motorcomm_phy_prepare);

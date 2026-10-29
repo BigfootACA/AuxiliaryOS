@@ -28,16 +28,10 @@
 #include<kernel/core/regmap.h>
 #include<kernel/power/regulator.h>
 #include"rockchip.h"
+#include"rockchip-hdmi-data/rockchip-dw-hdmi-data.h"
 
 #define RK_HDMI_MAX_CLOCKS 8U
 #define RK_HDMI_SUPPLY_COUNT 2U
-#define RK3288_GRF_SOC_CON6 0x025cU
-#define RK3288_HDMI_LCDC_SEL BIT(4)
-#define RK3399_GRF_SOC_CON20 0x6250U
-#define RK3399_HDMI_LCDC_SEL BIT(6)
-#define RK3568_GRF_VO_CON1 0x0364U
-#define RK3568_HDMI_SDAIN BIT(15)
-#define RK3568_HDMI_SCLIN BIT(14)
 
 #define HDMI_PHY_CPCE_CTRL 0x06U
 #define HDMI_PHY_CKSYMTXCTRL 0x09U
@@ -51,28 +45,6 @@
 #define HDMI_PHY_CKCAL_OVERRIDE BIT(15)
 #define HDMI_PHY_MSM_FB_CLK (3U<<1)
 #define HDMI_PHY_I2C_ADDRESS 0x69U
-
-typedef struct rockchip_hdmi_variant{
-	const char*name;
-	uint32_t max_clock_khz;
-	int32_t lcdsel_reg;
-	uint32_t lcdsel_mask;
-	bool rk3568_io;
-	bool prefer_external_phy;
-}rockchip_hdmi_variant;
-
-typedef struct rockchip_mpll_entry{
-	uint32_t max_clock;
-	uint16_t cpce;
-	uint16_t gmp;
-}rockchip_mpll_entry;
-
-typedef struct rockchip_phy_entry{
-	uint32_t max_clock;
-	uint16_t sym;
-	uint16_t term;
-	uint16_t vlev;
-}rockchip_phy_entry;
 
 typedef struct rockchip_internal_hdmi_phy{
 	phy lane;
@@ -107,23 +79,6 @@ typedef struct rockchip_dw_hdmi{
 	bool supplies_on[RK_HDMI_SUPPLY_COUNT];
 	bool internal_phy_registered;
 }rockchip_dw_hdmi;
-
-static const rockchip_mpll_entry rockchip_mpll[]={
-	{30666000U,0x00b3,0x0000},{36800000U,0x00b3,0x0000},
-	{46000000U,0x00b3,0x0000},{61333000U,0x0072,0x0001},
-	{73600000U,0x0072,0x0001},{92000000U,0x0072,0x0001},
-	{122666000U,0x0051,0x0002},{147200000U,0x0051,0x0002},
-	{184000000U,0x0051,0x0002},{226666000U,0x0040,0x0003},
-	{272000000U,0x0040,0x0003},{340000000U,0x0040,0x0003},
-	{600000000U,0x1a40,0x0003},
-};
-
-static const rockchip_phy_entry rockchip_phy_table[]={
-	{74250000U,0x8009,0x0004,0x0272},
-	{165000000U,0x802b,0x0004,0x0209},
-	{297000000U,0x8039,0x0005,0x028d},
-	{594000000U,0x8039,0x0000,0x019d},
-};
 
 static int rk_hdmi_phy_set_mode(phy*lane,phy_mode mode,unsigned submode){
 	(void)submode;
@@ -166,12 +121,12 @@ static int rk_hdmi_phy_configure(phy*lane,const void*options){
 	bool invalid=!priv||!opts||!opts->pixel_clock||!opts->controller||!opts->controller_ops;
 	if(!invalid)invalid=!opts->controller_ops->i2c_set_addr||!opts->controller_ops->i2c_write;
 	if(unlikely(invalid))RET(EINVAL);
-	for(size_t i=0;i<ARRAY_SIZE(rockchip_mpll);i++)
+	for(size_t i=0;i<RK_HDMI_MPLL_COUNT;i++)
 		if(opts->pixel_clock<=rockchip_mpll[i].max_clock){
 			mpll=&rockchip_mpll[i];
 			break;
 		}
-	for(size_t i=0;i<ARRAY_SIZE(rockchip_phy_table);i++)
+	for(size_t i=0;i<RK_HDMI_PHY_COUNT;i++)
 		if(opts->pixel_clock<=rockchip_phy_table[i].max_clock){
 			cfg=&rockchip_phy_table[i];
 			break;
@@ -458,13 +413,6 @@ static int rockchip_dw_hdmi_remove(device*dev){
 	rk_hdmi_put_clocks(hdmi);
 	return 0;
 }
-
-static const rockchip_hdmi_variant rk3228_hdmi={.name="RK3228",.max_clock_khz=594000,.lcdsel_reg=-1,.prefer_external_phy=true};
-static const rockchip_hdmi_variant rk3288_hdmi={.name="RK3288",.max_clock_khz=340000,.lcdsel_reg=RK3288_GRF_SOC_CON6,.lcdsel_mask=RK3288_HDMI_LCDC_SEL};
-static const rockchip_hdmi_variant rk3328_hdmi={.name="RK3328",.max_clock_khz=594000,.lcdsel_reg=-1,.prefer_external_phy=true};
-static const rockchip_hdmi_variant rk3368_hdmi={.name="RK3368",.max_clock_khz=340000,.lcdsel_reg=-1};
-static const rockchip_hdmi_variant rk3399_hdmi={.name="RK3399",.max_clock_khz=594000,.lcdsel_reg=RK3399_GRF_SOC_CON20,.lcdsel_mask=RK3399_HDMI_LCDC_SEL};
-static const rockchip_hdmi_variant rk3568_hdmi={.name="RK3568",.max_clock_khz=594000,.lcdsel_reg=-1,.rk3568_io=true};
 
 static const of_match rockchip_dw_hdmi_of_match[]={
 	{"rockchip,rk3228-dw-hdmi",&rk3228_hdmi},
