@@ -131,7 +131,8 @@ static int perf_selftest(void){
 	CHECK(power_domain_set_performance_state(t->handles[2],0)==EREMOTEIO&&t->level==128&&
 		t->handles[2]->performance_state==128&&t->domains[2].performance_state==128);
 	t->fail=false;
-	CHECK(power_domain_set_performance_state(t->handles[4],64)==ENOTSUP);
+	CHECK(!power_domain_set_performance_state(t->handles[4],64)&&
+		t->handles[4]->performance_state==64&&t->domains[4].performance_state==64);
 	CHECK(power_domain_set_performance_state(t->handles[5],64)==ENOTSUP&&t->level==128);
 	CHECK(power_domain_set_performance_state(t->handles[6],64)==ELOOP&&
 		!t->domains[6].performance_state&&!t->domains[7].performance_state);

@@ -538,7 +538,8 @@ static int validate_performance(power_domain *domain, uint32_t state,
 	/* No local OPP table: inherit one parent's levels without translation. */
 	if (inherits_performance(domain))
 		return validate_performance(domain->parent, state, depth + 1);
-	return state ? ENOTSUP : 0;
+	/* With no parent to inherit from, genpd keeps the level without acting on it. */
+	return domain->parent ? (state ? ENOTSUP : 0) : 0;
 }
 
 static int update_performance(power_domain *domain, uint32_t target,
@@ -559,8 +560,8 @@ static int update_performance(power_domain *domain, uint32_t target,
 	}
 	if (domain->ops && domain->ops->set_performance_state)
 		r = domain->ops->set_performance_state(domain, target);
-	else if (target)
-		r = ENOTSUP;
+	else
+		r = domain->parent && target ? ENOTSUP : 0;
 	if (!r)
 		domain->performance_state = target;
 	return r;
