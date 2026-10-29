@@ -33,6 +33,7 @@ struct backend_output{
 
 static const image_backend*backends[IMAGE_BACKEND_LIMIT];
 static size_t backend_count;
+static bool backends_ready;
 image_limits image_limits_default(void){
 	return(image_limits){
 		.max_width=IMAGE_WIDTH_LIMIT,
@@ -71,7 +72,21 @@ static int backend_add(const image_backend*backend){
 	return 0;
 }
 
+static int backend_ensure(void){
+	if(backends_ready)return 0;
+	backends_ready=true;
+#if defined(IMAGE_KERNEL)
+	FOREACH_INITDATA(INITDATA_IMAGE_BACKEND,i){
+		int error=backend_add(i.data->value);
+		if(error&&error!=EEXIST)return error;
+	}
+#endif
+	return 0;
+}
+
 int image_backend_register(const image_backend*backend){
+	int error=backend_ensure();
+	if(error)return error;
 	return backend_add(backend);
 }
 
@@ -183,6 +198,7 @@ static const image_backend*backend_probe(
 	const image_input*input,const char*mime,const char*extension,
 	bool hints,image_encoding*encoding,unsigned*result_score
 ){
+	if(backend_ensure())return NULL;
 	const image_backend*best=NULL;
 	unsigned best_score=0;
 	for(size_t index=0;index<backend_count;index++){
@@ -206,6 +222,7 @@ static const image_backend*backend_probe(
 }
 
 static const image_backend*backend_find(image_encoding encoding){
+	if(backend_ensure())return NULL;
 	for(size_t index=0;index<backend_count;index++)
 		if(backend_encoding(backends[index]->name)==encoding)return backends[index];
 	return NULL;

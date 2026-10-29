@@ -96,6 +96,4 @@ const image_backend image_backend_qoi={
 	.decode=qoi_decode_image,
 };
 
-__attribute__((constructor)) static void image_qoi_register(void){
-	(void)image_backend_register(&image_backend_qoi);
-}
+REGISTER_IMAGE_BACKEND(image_backend_qoi);

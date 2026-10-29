@@ -7,7 +7,7 @@ kifs-programs := esysmgr esysctl busctl busmgr devctl usbstorage confd sshd logd
 ifeq ($(ARCH),arm64)
 kifs-programs += virt-vmm
 endif
-kifs-libraries := libc libconf libcompress liblvgl libgui libmxml libtsm libyaml libcjson \
+kifs-libraries := libc libconf libcompress libimage liblvgl libgui libmxml libtsm libyaml libcjson \
 	libhivex libbcdedit libscript libguiscript
 kifs-units := confd sshd logd syslog getty bootmgrd portald btmgrd desktop-session network-dhcp app-registry
 ifeq ($(CONFIG_FUSE_FS),y)

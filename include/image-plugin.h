@@ -5,6 +5,10 @@
 
 #include<image-decode.h>
 
+#if defined(IMAGE_KERNEL)
+#include<kernel/core/initdata.h>
+#endif
+
 #define IMAGE_PLUGIN_ABI_MAJOR 1U
 #define IMAGE_PLUGIN_ABI_MINOR 0U
 #define IMAGE_PLUGIN_ENTRY "aux_image_plugin_entry_v1"
@@ -59,6 +63,17 @@ typedef struct image_plugin{
 	int(*init)(const image_host*,uint32_t host_major,uint32_t host_minor);
 	void(*shutdown)(void);
 }image_plugin;
+
+#if defined(IMAGE_KERNEL)&&defined(INITDATA)&&defined(INITDATA_IMAGE_BACKEND)
+#define REGISTER_IMAGE_BACKEND(_backend) \
+	INITDATA(image_backend_##_backend,INITDATA_IMAGE_BACKEND,&(_backend))
+#else
+#define REGISTER_IMAGE_BACKEND(_backend) \
+	static void image_backend_register_##_backend(void) __attribute__((constructor));\
+	static void image_backend_register_##_backend(void){\
+		(void)image_backend_register(&(_backend));\
+	}
+#endif
 
 /* Built-ins and the future loader register through the same table. */
 extern int image_backend_register(const image_backend*backend);

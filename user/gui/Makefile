@@ -34,8 +34,7 @@ target-user-gui-lvgl += $(O)/user/gui/bus.c.o
 target-user-gui-lvgl += $(O)/user/gui/session.c.o
 target-user-gui-lvgl += $(O)/user/gui/geometry.c.o
 target-user-gui-lvgl += $(O)/user/gui/scroll-input.c.o
-target-user-gui-lvgl += $(image-framework) $(image-user-codecs)
-target-user-gui-lvgl += $(image-user-libs)
+target-user-gui-lvgl += $(O)/user/libimage.so
 target-flags-user-libgui.so += -Wl,--gc-sections
 # The model of an edited line, for front ends that keep their state in it.
 target-user-gui-lvgl += $(O)/user/gui/text-edit.c.o
@@ -132,7 +131,7 @@ target-flags-user-libgui.so += \
 	-Wl,-soname,libgui.so \
 	-Wl,--hash-style=sysv
 
-$(O)/user/libgui.so: $(target-user-gui-lvgl) $(O)/user/liblvgl.so $(O)/user/libmxml.so $(O)/user/libconf.so $(O)/user/libc.so
+$(O)/user/libgui.so: $(target-user-gui-lvgl) $(O)/user/libimage.so $(O)/user/liblvgl.so $(O)/user/libmxml.so $(O)/user/libconf.so $(O)/user/libc.so
 target-user += $(O)/user/libgui.stripped.so
 
 target-user-gui-script += $(O)/user/gui/lvgl-script-ui.c.o

@@ -8,7 +8,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<time.h>
-#include"../../../utils/efi-fixtures/image-codec-data.h"
+#include<efi-fixtures/image-codec-data.h>
 #include"fixtures.h"
 
 extern const image_backend image_backend_png;

@@ -12,9 +12,11 @@ jpeg-turbo-src := \
 ifeq ($(ARCH),arm64)
 jpeg-turbo-simd-src := \
 	$(addprefix $(TOPDIR)/libs/jpeg-turbo/upstream/simd/, \
-		jsimd.c arm/jdcolor-neon.c arm/jdmerge-neon.c \
-		arm/jdsample-neon.c arm/jidctfst-neon.c arm/jidctint-neon.c \
-		arm/jidctred-neon.c arm/aarch64/jsimdcpu.c)
+		jsimd.c \
+		$(addprefix arm/, $(notdir $(filter-out %ext-neon.c,$(wildcard \
+			$(TOPDIR)/libs/jpeg-turbo/upstream/simd/arm/*-neon.c)))) \
+		$(addprefix arm/aarch64/, $(notdir $(filter-out %ext-neon.c,$(wildcard \
+			$(TOPDIR)/libs/jpeg-turbo/upstream/simd/arm/aarch64/*.c)))))
 else
 jpeg-turbo-simd-src :=
 endif

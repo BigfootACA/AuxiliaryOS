@@ -302,6 +302,4 @@ const image_backend image_backend_gif={
 	.decode=gif_decode,
 };
 
-__attribute__((constructor)) static void image_gif_register(void){
-	(void)image_backend_register(&image_backend_gif);
-}
+REGISTER_IMAGE_BACKEND(image_backend_gif);

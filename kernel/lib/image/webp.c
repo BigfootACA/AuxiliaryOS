@@ -267,6 +267,4 @@ static const image_backend image_backend_webp={
 	.decode=webp_decode,
 };
 
-__attribute__((constructor)) static void image_webp_register(void){
-	(void)image_backend_register(&image_backend_webp);
-}
+REGISTER_IMAGE_BACKEND(image_backend_webp);
