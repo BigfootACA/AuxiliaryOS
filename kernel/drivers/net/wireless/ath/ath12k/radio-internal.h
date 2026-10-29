@@ -18,7 +18,7 @@ struct ath12k_radio{
 	struct ath12k_wmi_radio_caps radio;
 	unsigned pdev,phy,lmac,chains,frequency,num_channels,scan_id;
 	unsigned trace_commands,event_losses;
-	unsigned data_logged[3],network_rx_logged;
+	unsigned data_logged[4],network_rx_logged,ba_logged[3];
 	uint64_t deadline,scan_cookie,scan_deadline,management_rx,data_rx,data_drops;
 	uint64_t management_types[16],association_rx[16],association_started;
 	uint64_t management_invalid,association_invalid;

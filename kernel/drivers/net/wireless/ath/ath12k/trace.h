@@ -10,6 +10,44 @@ struct ath12k_frame_trace{
 };
 
 static inline unsigned ath12k_trace_be16(const uint8_t*data){return data[0]<<8|data[1];}
+static inline unsigned ath12k_trace_le16(const uint8_t*data){return data[0]|data[1]<<8;}
+
+struct ath12k_ba_trace{
+	unsigned type,action,tid,window,sequence,status,timeout;
+};
+
+static inline bool ath12k_trace_ba(const void*frame,size_t length,struct ath12k_ba_trace*out){
+	const uint8_t*data=frame;
+	struct ath12k_ba_trace trace={0};
+	if(!out)return false;
+	*out=trace;
+	if(!data||length<2||(data[0]&3)||(data[1]&0x43))return false;
+	trace.type=data[0]&0xfc;
+	if(trace.type==0x84||trace.type==0x94){
+		if(length<20)return false;
+		unsigned control=ath12k_trace_le16(data+16);
+		if(control&2)return false;
+		trace.tid=control>>12,trace.sequence=ath12k_trace_le16(data+18)>>4;
+	}else if(trace.type==0xd0){
+		if(length<26||data[24]!=3)return false;
+		trace.action=data[25];
+		if(trace.action<2){
+			if(length<33)return false;
+			unsigned offset=trace.action?29:27;
+			unsigned parameters=ath12k_trace_le16(data+offset);
+			trace.tid=(parameters>>2)&15,trace.window=parameters>>6;
+			trace.timeout=ath12k_trace_le16(data+offset+2);
+			if(trace.action)trace.status=ath12k_trace_le16(data+27);
+			else trace.sequence=ath12k_trace_le16(data+31)>>4;
+		}else if(trace.action==2){
+			if(length<30)return false;
+			trace.tid=ath12k_trace_le16(data+26)>>12;
+			trace.status=ath12k_trace_le16(data+28);
+		}else return false;
+	}else return false;
+	*out=trace;
+	return true;
+}
 
 /* Decode public ARP/echo headers only; never inspect control-port payloads. */
 static inline bool ath12k_trace_frame(const void*frame,size_t length,struct ath12k_frame_trace*out){

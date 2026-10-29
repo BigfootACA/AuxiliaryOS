@@ -170,6 +170,8 @@ static int consume(struct ath12k_dp*dp,unsigned type,const uint32_t*desc){
 	if(!r&&null_queue&&(!info.first||!info.last))r=ENOTSUP;
 	if(!r){
 		dp->rx_packets++;
+		dp->rx_format[info.format]++;
+		if(info.tid<ATH12K_DP_PEER_TIDS)dp->rx_tid[info.tid]++;
 		if(null_queue)dp->rx_null_recovered++;
 		if(dp->receive)dp->receive(dp->receive_context,&info);
 		else dp->rx_dropped++;
@@ -213,6 +215,7 @@ int ath12k_dp_rx_poll(struct ath12k_dp*dp,uint64_t now){
 			if(r)return r;
 			dp->rx_pending[type]=0;
 			if((r=ath12k_ring_advance(ring)))return r==EAGAIN?EIO:r;
+			dp->rx_ring[type]++;
 			budget--;
 		}
 		if(!budget){

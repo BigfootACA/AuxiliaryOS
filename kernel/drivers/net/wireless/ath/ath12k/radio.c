@@ -28,6 +28,15 @@ static uint32_t get32(const void*data){
 	return le32toh(value);
 }
 
+static void trace_ba(struct ath12k_radio*r,unsigned stage,const void*data,size_t length){
+	static const char*const names[]={"TX","WMI RX","data RX"};
+	struct ath12k_ba_trace trace;
+	if(r->ba_logged[stage]>=8||!ath12k_trace_ba(data,length,&trace))return;
+	r->ba_logged[stage]++;
+	dev_info(r->ar->mhi.cntrl_dev,"ath12k BA %s: type %#x action %u tid %u window %u sequence %u status %u timeout %u",
+		names[stage],trace.type,trace.action,trace.tid,trace.window,trace.sequence,trace.status,trace.timeout);
+}
+
 static void trace_scan(struct ath12k_radio*r,const struct ath12k_wmi_command*c,
 	const char*name,const uint8_t country[2]){
 	if(!scan_trace||r->trace_commands>=8)return;
@@ -173,11 +182,12 @@ static int bss_changed(struct ieee80211_hw*hw,struct ieee80211_vif*vif){
 				counts[i]=__atomic_load_n(&r->management_types[i],__ATOMIC_RELAXED)-r->association_rx[i];
 				total+=counts[i];
 			}
-			dev_info(r->ar->mhi.cntrl_dev,"ath12k association RX census: elapsed %llu total %llu assoc %llu reassoc %llu probe %llu beacon %llu auth %llu invalid %llu",
+			dev_info(r->ar->mhi.cntrl_dev,"ath12k association RX census: elapsed %llu total %llu assoc %llu reassoc %llu probe %llu beacon %llu auth %llu action %llu disassoc %llu deauth %llu invalid %llu",
 				(unsigned long long)(timer_read_milliseconds()-started),(unsigned long long)total,
 				(unsigned long long)counts[1],(unsigned long long)counts[3],
 				(unsigned long long)counts[5],(unsigned long long)counts[8],
-				(unsigned long long)counts[11],(unsigned long long)(
+				(unsigned long long)counts[11],(unsigned long long)counts[13],
+				(unsigned long long)counts[10],(unsigned long long)counts[12],(unsigned long long)(
 				__atomic_load_n(&r->management_invalid,__ATOMIC_RELAXED)-r->association_invalid));
 			ath12k_transport_rx_report(r->ar);
 		}
@@ -277,6 +287,7 @@ static int transmit(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_bu
 				offset-24,size,get32(bytes),get32(bytes+4),get32(bytes+8),get32(bytes+12));
 		}
 	}
+	trace_ba(r,0,skb->data,skb->len);
 	if(skb->len>=24&&!(get32(skb->data)&0x0c))
 		error=ath12k_transport_mgmt(r->ar,0,r->frequency,skb->data,skb->len);
 	else if(skb->len>=24&&(get32(skb->data)&0xfc)==8&&vif->assoc&&r->up&&r->peer.mapped){
@@ -360,7 +371,7 @@ static const struct ieee80211_ops operations={
 static void receive(void*context,const struct ath12k_rx_info*info){
 	struct ath12k_radio*r=context;
 	struct sk_buff*skb;
-	unsigned stream=info->decrypted?(info->multicast?1:2):0;
+	unsigned stream=info->decrypted?(info->multicast?1:(info->frame_control&0xfc)==0x88?3:2):0;
 	r->data_rx++;
 	if(r->data_logged[stream]<8){
 		r->data_logged[stream]++;
@@ -377,13 +388,14 @@ static void receive(void*context,const struct ath12k_rx_info*info){
 			info->pad,info->frequency,fc,info->frame_control,info->key,info->key_octet,
 			(unsigned long long)info->pn,snap);
 	}
+	if(info->format<=1)trace_ba(r,2,info->data,info->length);
 	if(__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE)||info->length<24||info->length>1800)return;
 	if(!(skb=alloc_skb(info->length,0)))return;
 	size_t length;
 	int error=ath12k_rx_mpdu(info,skb->data,info->length,&length);
 	if(error){
-		if(r->data_drops++<8)dev_info(r->ar->mhi.cntrl_dev,"ath12k RX frame drop: status %d format %u key %u",
-			error,info->format,info->key);
+		if(r->data_drops++<8)dev_info(r->ar->mhi.cntrl_dev,"ath12k RX frame drop: status %d format %u key %u tid %u fc %#x length %u first %u last %u",
+			error,info->format,info->key,info->tid,info->frame_control,info->length,info->first,info->last);
 		kfree_skb(skb);return;
 	}
 	skb_put(skb,length);
@@ -552,6 +564,7 @@ static int event(struct ath12k_radio*r,const struct sk_buff*skb){
 		unsigned type=get32(frame.data)&0xfc;
 		unsigned subtype=type>>4;
 		__atomic_add_fetch(&r->management_types[subtype],1,__ATOMIC_RELAXED);
+		trace_ba(r,1,frame.data,frame.length);
 		if((type==0xb0||type==0x10)&&frame.length>=30){
 			unsigned off=type==0xb0?28:26;
 			const uint8_t*data=frame.data;

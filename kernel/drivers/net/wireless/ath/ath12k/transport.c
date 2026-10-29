@@ -91,6 +91,15 @@ void ath12k_transport_rx_report(struct ath12k_pci*ar){
 	for(unsigned i=0;i<32;i++)if(dp->rx_reo_errors[i]||dp->rx_rxdma_errors[i])
 		dev_info(ar->mhi.cntrl_dev,"ath12k RX error census: code %u REO %llu RXDMA %llu",
 			i,(unsigned long long)dp->rx_reo_errors[i],(unsigned long long)dp->rx_rxdma_errors[i]);
+	for(unsigned i=0;i<ATH12K_DP_RING_COUNT;i++)if(dp->rx_ring[i])
+		dev_info(ar->mhi.cntrl_dev,"ath12k RX ring census: ring %u descriptors %llu",
+			i,(unsigned long long)dp->rx_ring[i]);
+	for(unsigned i=0;i<4;i++)if(dp->rx_format[i])
+		dev_info(ar->mhi.cntrl_dev,"ath12k RX format census: format %u packets %llu",
+			i,(unsigned long long)dp->rx_format[i]);
+	for(unsigned i=0;i<ATH12K_DP_PEER_TIDS;i++)if(dp->rx_tid[i])
+		dev_info(ar->mhi.cntrl_dev,"ath12k RX TID census: tid %u packets %llu",
+			i,(unsigned long long)dp->rx_tid[i]);
 }
 
 static int create(struct ath12k_pci*ar){

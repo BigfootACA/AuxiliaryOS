@@ -69,6 +69,36 @@ static int rx_selftest(void){
 	if(!ar.bar)return r;
 	spinlock_init(&ar.window_lock);
 	#define check(_expr) do{checks++;if(!(_expr)){log_error("line %u: %s",__LINE__,#_expr);r=EIO;goto out;}}while(0)
+	for(unsigned kind=0;kind<5;kind++){
+		uint8_t frame[40]={0};
+		unsigned length=kind<2?33:kind==2?30:20;
+		frame[0]=kind<3?0xd0:kind==3?0x84:0x94;
+		if(kind<3){
+			frame[24]=3,frame[25]=kind;
+			if(kind<2){
+				unsigned offset=kind?29:27;
+				frame[offset]=0x1b,frame[offset+1]=0x10;
+				frame[offset+2]=0x78,frame[offset+3]=0x56;
+				if(kind)frame[27]=37;
+				else frame[31]=0xc0,frame[32]=0xab;
+			}else frame[27]=0x68,frame[28]=39;
+		}else frame[16]=4,frame[17]=0x60,frame[18]=0xc0,frame[19]=0xab;
+		struct ath12k_ba_trace trace;
+		for(unsigned n=0;n<length;n++)check(!ath12k_trace_ba(frame,n,&trace)&&!trace.type);
+		check(ath12k_trace_ba(frame,length,&trace)&&trace.type==frame[0]&&trace.tid==6);
+		check(trace.action==(kind<3?kind:0)&&trace.window==(kind<2?64:0));
+		check(trace.sequence==(kind==0||kind>=3?0xabc:0));
+		check(trace.status==(kind==1?37:kind==2?39:0)&&trace.timeout==(kind<2?0x5678:0));
+		for(unsigned flags=1;flags<=0x40;flags<<=1)if(flags&0x43){
+			frame[1]=flags;check(!ath12k_trace_ba(frame,length,&trace));
+		}
+		frame[1]=0,frame[0]|=1;check(!ath12k_trace_ba(frame,length,&trace));frame[0]&=~1;
+		if(kind<3){
+			frame[24]=4;check(!ath12k_trace_ba(frame,length,&trace));frame[24]=3;
+			frame[25]=3;check(!ath12k_trace_ba(frame,length,&trace));
+		}else{frame[16]|=2;check(!ath12k_trace_ba(frame,length,&trace));}
+		check(!ath12k_trace_ba(frame,length,NULL)&&!ath12k_trace_ba(NULL,length,&trace));
+	}
 	for(unsigned qos=0;qos<2;qos++)for(unsigned kind=0;kind<4;kind++){
 		uint8_t frame[96]={0};
 		unsigned header=qos?26:24;
