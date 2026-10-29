@@ -282,8 +282,12 @@ int usb_enumerate_device(usb_hcd*hcd,usb_device*parent,unsigned port,usb_speed s
 	if(udev->configuration_value)usb_set_configuration(udev,0);
 	reset_port_device(hcd,udev);
 	fail:
-	if (!observed)
+	if (!observed) {
 		usb_trace_enumeration(udev, stage, r, 0, 0, 0, NULL);
+		dev_info(hcd->dev, "%s port %u stopped at %s: %s",
+			 parent ? parent->name : "root", port, stage,
+			 strerror(r));
+	}
 	usb_free_device(udev);
 	done:
 	mutex_unlock(&hcd->bus.enum_lock);
