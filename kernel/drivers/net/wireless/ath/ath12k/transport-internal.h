@@ -69,6 +69,10 @@ struct ath12k_transport{
 	unsigned census_phase,census_pdev,census_records[2],census_unknown[2];
 	unsigned wmi_stats_seen,wmi_stats_errors,census_late;
 	bool wmi_stats_pending,wmi_stats_stopped;
+	uint32_t census_errors[4][16];
+	unsigned census_error_phase[4],reo_sample,reo_tid,reo_number;
+	uint64_t reo_deadline;
+	bool reo_stopped;
 	struct ath12k_htt_stats sring;
 	uint64_t sring_cookies[4],sring_deadline;
 	unsigned sring_requests,sring_logged;

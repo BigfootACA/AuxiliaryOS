@@ -21,6 +21,16 @@ static void put32(void*buffer,size_t offset,uint32_t value){
 	memcpy(buffer+offset,&value,4);
 }
 
+static void reo_reply(struct ath12k_dp*dp,unsigned tag,unsigned number,unsigned length,unsigned status){
+	struct ath12k_ring*ring=&dp->ring[ATH12K_DP_STATUS];
+	uint32_t*desc=(uint32_t*)ring->desc.cpu+ring->position;
+	memset(desc,0,ring->layout.words*4);
+	desc[0]=htole32((tag<<1)|((length+(dp->config->status_header-dp->config->command_header)*4)<<10));
+	desc[dp->config->status_header]=htole32(number|(status<<26));
+	for(unsigned i=1;i<26;i++)desc[dp->config->status_header+i]=htole32(0x100+i);
+	*(uint32_t*)ring->remote.cpu=htole32((ring->position+ring->layout.words)%ring->total);
+}
+
 struct sring_fixture{unsigned count;struct ath12k_htt_sring ring;};
 static void stats_received(void*context,unsigned tag,const void*data,size_t length){
 	unsigned*count=context;
@@ -152,6 +162,23 @@ static int dp_selftest(void){
 		put32(reply,12,15|BIT(11)|(324U<<16));
 		check(ath12k_htt_stats_event(&stats,reply,340,stats_received,&received)==EPROTO&&!received);
 		log_info("ath12k firmware RX stats bounds: %u checks passed",checks-start);
+	}
+	{
+		uint32_t reply[23]={htole32(0x1c),htole32(7),0};
+		unsigned start=checks;
+		for(unsigned tag=0;tag<4;tag++)for(unsigned n=0;n<=68;n++){
+			unsigned type=tag==0?29:tag==1?30:tag==2?77:78,received=0;
+			struct ath12k_htt_stats stats={.cookie=7,.type=2,.pending=true},saved=stats;
+			put32(reply,12,2|BIT(11)|((n+4)<<16)),put32(reply,16,type|(n<<12));
+			int error=ath12k_htt_stats_event(&stats,reply,n+20,stats_received,&received);
+			if(n%4||n>64)check(error==EBADMSG&&!received&&!memcmp(&stats,&saved,sizeof(stats)));
+			else check(!error&&received==1&&stats.records==1&&stats.done);
+		}
+		struct ath12k_htt_stats stats={.cookie=7,.type=2,.pending=true},saved=stats;
+		unsigned received=0;
+		put32(reply,12,2|BIT(11)|(76U<<16)),put32(reply,16,29|(64U<<12)),put32(reply,84,78|(8U<<12));
+		check(ath12k_htt_stats_event(&stats,reply,92,stats_received,&received)==EBADMSG&&!received&&!memcmp(&stats,&saved,sizeof(stats)));
+		log_info("ath12k firmware error arrays: %u checks passed",checks-start);
 	}
 	{
 		uint32_t remote=8,local=0,descriptor[32]={0},snapshot;
@@ -310,6 +337,56 @@ static int dp_selftest(void){
 		struct ath12k_ring*command=&dp->ring[ATH12K_DP_COMMAND];
 		check(le32toh(((uint32_t*)command->desc.cpu)[c->command_header])==1);
 		check(le32toh(((uint32_t*)command->desc.cpu)[255*c->command_words+c->command_header])==256);
+		{
+			unsigned start=checks,number,update;
+			dma_addr_t addresses[17];
+			struct ath12k_reo_result result;
+			for(unsigned tid=0;tid<17;tid++){
+				check(!ath12k_dp_reorder(dp,tid,&addresses[tid]));
+				check(!(addresses[tid]&127)&&dp->reorder[tid].size==(tid==16?128U:512U));
+				check(!ath12k_dp_queue_stats(dp,addresses[tid],&number));
+				uint32_t*entry=(uint32_t*)command->desc.cpu+(number-1)*c->command_words;
+				check(le32toh(entry[0])==((281U<<1)|((c->command_words-c->command_header)*4<<10)));
+				check(le32toh(entry[c->command_header])==(number|BIT(16)));
+				check(le32toh(entry[c->command_header+1])==(uint32_t)addresses[tid]);
+				check(le32toh(entry[c->command_header+2])==(addresses[tid]>>32));
+				for(unsigned j=c->command_header+3;j<c->command_words;j++)check(!entry[j]);
+				check(ath12k_dp_queue_stats(dp,addresses[tid],&update)==EBUSY&&!update);
+				reo_reply(dp,285,number,104,0);
+				check(!ath12k_dp_queue_status(dp,number,&result)&&!result.pending&&result.done&&result.words[25]==0x119);
+			}
+			for(unsigned n=0;n<104;n++){
+				check(!ath12k_dp_queue_stats(dp,addresses[0],&number));
+				reo_reply(dp,285,number,n,0);
+				check(ath12k_dp_queue_status(dp,number,&result)==EPROTO&&!dp->queue_result.pending&&!dp->queue_result.done);
+			}
+			check(!ath12k_dp_queue_stats(dp,addresses[0],&number));
+			reo_reply(dp,285,number,104,2);
+			check(ath12k_dp_queue_status(dp,number,&result)==EIO&&!result.words[3]);
+			for(unsigned order=0;order<2;order++){
+				check(!ath12k_dp_queue_stats(dp,addresses[0],&number));
+				check(!ath12k_dp_replay(dp,addresses[0],true,&update));
+				if(!order){
+					reo_reply(dp,285,number,104,0);
+					check(ath12k_dp_replay_status(dp,update)==EAGAIN&&dp->replay_result.pending);
+					check(!ath12k_dp_queue_status(dp,number,&result));
+					reo_reply(dp,172,update,8,0);
+					check(!ath12k_dp_replay_status(dp,update));
+				}else{
+					reo_reply(dp,172,update,8,0);
+					check(ath12k_dp_queue_status(dp,number,&result)==EAGAIN&&dp->queue_result.pending);
+					check(!ath12k_dp_replay_status(dp,update));
+					reo_reply(dp,285,number,104,0);
+					check(!ath12k_dp_queue_status(dp,number,&result));
+				}
+			}
+			check(!ath12k_dp_queue_stats(dp,addresses[0],&number));
+			reo_reply(dp,285,number-1,104,0);
+			check(ath12k_dp_queue_status(dp,number,&result)==EAGAIN&&dp->reo_unmatched==1&&dp->queue_result.pending);
+			reo_reply(dp,285,number,104,0);
+			check(!ath12k_dp_queue_status(dp,number,&result));
+			log_info("ath12k REO query demultiplex: %u checks passed",checks-start);
+		}
 		check(ath12k_dp_free(&dp,false)==EBUSY&&dp&&dp->banks[0].cpu);
 		check(!ath12k_dp_program(dp,0x17a50040,7,0,1));
 		check(ath12k_dp_program(dp,0x17a50040,8,0,1)==EBUSY);

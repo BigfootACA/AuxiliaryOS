@@ -102,7 +102,9 @@ int ath12k_htt_stats_event(struct ath12k_htt_stats*s,const void*data,size_t leng
 		unsigned tag=header&0xfff,n=(header>>12)&0xfff;
 		offset+=4;
 		if(n>length-offset||(tag==27&&n<36)||(tag==28&&n<320))return EBADMSG;
-		if((tag==27||tag==28)&&status<2)records++;
+		bool errors=tag==29||tag==30||tag==77||tag==78;
+		if(errors&&(n%4||n>64))return EBADMSG;
+		if((tag==27||tag==28||errors)&&status<2)records++;
 		offset+=n;
 	}
 	s->messages++,s->bytes+=length,s->records+=records;

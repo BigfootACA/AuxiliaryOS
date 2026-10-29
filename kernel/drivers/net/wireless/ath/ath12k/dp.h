@@ -33,6 +33,13 @@ struct ath12k_htt_stats{
 	bool pending,done;
 };
 
+struct ath12k_reo_result{
+	unsigned number;
+	int error;
+	bool pending,done;
+	uint32_t words[26];
+};
+
 enum ath12k_dp_ring_type{
 	ATH12K_DP_IDLE,ATH12K_DP_RELEASE,
 	ATH12K_DP_TX,
@@ -70,6 +77,8 @@ struct ath12k_dp{
 	struct ath12k_dma_buf*banks;
 	struct ath12k_dma_buf reorder[16*ATH12K_DP_PEER_TIDS];
 	unsigned num_reorder;
+	struct ath12k_reo_result replay_result,queue_result;
+	uint64_t reo_unmatched;
 	struct ath12k_packets*rx,*tx;
 	struct ath12k_tx_owner{
 		unsigned ring,length,bank,cipher;
@@ -109,6 +118,8 @@ extern int ath12k_htt_peer_event(const void*data,size_t length,struct ath12k_pee
 extern int ath12k_dp_reorder(struct ath12k_dp*dp,unsigned tid,dma_addr_t*address);
 extern int ath12k_dp_replay(struct ath12k_dp*dp,dma_addr_t address,bool enable,unsigned*number);
 extern int ath12k_dp_replay_status(struct ath12k_dp*dp,unsigned number);
+extern int ath12k_dp_queue_stats(struct ath12k_dp*dp,dma_addr_t address,unsigned*number);
+extern int ath12k_dp_queue_status(struct ath12k_dp*dp,unsigned number,struct ath12k_reo_result*out);
 extern int ath12k_htt_sring_request(unsigned pdev,uint64_t cookie,
 	void*data,size_t capacity,size_t*length);
 extern int ath12k_htt_stats_request(unsigned pdev,unsigned type,uint64_t cookie,

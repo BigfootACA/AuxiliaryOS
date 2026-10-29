@@ -222,6 +222,9 @@ int ath12k_transport_replay(struct ath12k_pci*ar,const uint64_t*addresses,bool e
 			else{
 				r=number?0:ath12k_dp_replay(t->dp,addresses[tid],enable,&number);
 				if(!r)r=ath12k_dp_replay_status(t->dp,number);
+				if(r!=EAGAIN)dev_info(ar->mhi.cntrl_dev,
+					"ath12k PN update: tid %u address %llx command %u enable %u size %u PN-valid 0 SVLD 0 status %d",
+					tid,(unsigned long long)addresses[tid],number,enable,enable?48:0,r);
 			}
 			if(r==EAGAIN&&timer_read_milliseconds()>=deadline)r=ETIMEDOUT;
 			if(r&&r!=EAGAIN)t->failed=true,t->running=false;

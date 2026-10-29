@@ -205,6 +205,7 @@ static int rx_selftest(void){
 			*(uint32_t*)command->remote.cpu=htole32(command->position);
 		}
 		for(unsigned phase=0;phase<6;phase++){
+			check(!ath12k_dp_replay(dp,dp->reorder[0].dma,true,&number));
 			uint32_t*reply=entry(status,0,0,0);
 			reply[0]=htole32((172U<<1)|((chip?12U:8U)<<10));
 			reply[dp->config->status_header]=htole32(number|((phase<3?phase+1:0)<<26));
@@ -212,6 +213,7 @@ static int rx_selftest(void){
 			if(phase==4)reply[0]=htole32((171U<<1)|(12U<<10));
 			if(phase==5)reply[dp->config->status_header]=htole32(number+1);
 			check(ath12k_dp_replay_status(dp,number)==(phase<3?EIO:EPROTO));
+			*(uint32_t*)command->remote.cpu=htole32(command->position);
 		}
 		struct ath12k_ring*ring=&dp->ring[ATH12K_DP_REFILL];
 		struct ath12k_packet*first=&dp->rx->packet[0];

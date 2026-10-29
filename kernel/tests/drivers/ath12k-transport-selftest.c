@@ -170,6 +170,34 @@ static int transport_selftest(void){
 		check(!t->census_stats[1].pending&&!t->wmi_stats_pending&&t->wmi_stats_stopped&&t->running&&!t->failed);
 		uint32_t wmi[]={htole32(0x1d004),htole32((70U<<16)|44),htole32(12),0,0,0,0,0,0,htole32(1),0,0,0,htole32(17U<<16)};
 		check(ath12k_census_wmi(t,wmi,sizeof(wmi))&&t->census_late==2&&!t->wmi_stats_pending&&t->wmi_stats_stopped);
+		uint32_t rejected[]={htole32(0x1d004),htole32((70U<<16)|4),0};
+		check(ath12k_census_wmi(t,rejected,sizeof(rejected))&&!t->wmi_stats_pending&&t->wmi_stats_stopped);
+		for(unsigned phase=1;phase<=2;phase++)for(unsigned tag=0;tag<4;tag++){
+			uint32_t array[21]={htole32(0x1c),htole32(cookie+1),htole32(cookie>>32),htole32(2|BIT(11)|(68U<<16))};
+			array[4]=htole32((tag==0?29:tag==1?30:tag==2?77:78)|(64U<<12));
+			for(unsigned i=0;i<16;i++)array[5+i]=htole32(phase*100+tag*16+i);
+			t->census_phase=phase,t->census_stats[1]=(struct ath12k_htt_stats){.cookie=cookie+1,.type=2,.pending=true};
+			check(ath12k_census_htt(t,array,sizeof(array))&&t->census_error_phase[tag]==phase);
+			for(unsigned i=0;i<16;i++)check(t->census_errors[tag][i]==phase*100+tag*16+i);
+		}
+		bool ready=t->dp->ready;
+		struct ath12k_ring*status=&t->dp->ring[ATH12K_DP_STATUS],saved_status=*status;
+		uint32_t descriptors[56]={0},remote=0,local=0;
+		*status=(struct ath12k_ring){.ar=&ar,.layout={.words=28,.destination=true,.firmware=true},
+			.total=56,.count=2,.ready=true,.desc={.cpu=descriptors},.remote={.cpu=&remote},.local={.cpu=&local}};
+		t->dp->ready=true,t->dp->queue_result=(struct ath12k_reo_result){.number=33,.pending=true};
+		t->reo_number=33,t->reo_sample=1,t->reo_deadline=1,t->census_phase=3;
+		ath12k_census_tick(t,3001);
+		check(t->reo_stopped&&t->reo_number==33&&t->dp->queue_result.pending&&t->running&&!t->failed);
+		uint32_t*entry=(uint32_t*)status->desc.cpu+status->position;
+		memset(entry,0,status->layout.words*4);
+		entry[0]=htole32((285U<<1)|(104U<<10));
+		entry[t->dp->config->status_header]=htole32(33);
+		*(uint32_t*)status->remote.cpu=htole32((status->position+status->layout.words)%status->total);
+		ath12k_census_tick(t,3002);
+		check(t->reo_stopped&&!t->reo_number&&!t->dp->queue_result.pending&&t->running&&!t->failed);
+		*status=saved_status;
+		t->dp->ready=ready,t->reo_sample=0,t->reo_stopped=false;
 		t->census_started=0,t->census_phase=0,t->wmi_stats_stopped=false;
 		memset(t->census_stats,0,sizeof(t->census_stats));
 	}
