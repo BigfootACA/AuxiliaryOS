@@ -650,6 +650,17 @@ typedef struct ipcbus_msg{
 	uint64_t to;
 }ipcbus_msg;
 
+/*
+ * Who owns a staged answer: the stage itself until one of the two ends
+ * takes it. A commit installs the descriptor numbers and hands them to the
+ * caller; a discard gives them back. Neither runs twice.
+ */
+typedef enum ipcbus_reply_stage{
+	IPCBUS_REPLY_NONE,
+	IPCBUS_REPLY_STAGED,
+	IPCBUS_REPLY_COMMITTED,
+}ipcbus_reply_stage;
+
 // a kernel method's view of one call
 struct ipcbus_kcall{
 	// the request, checked and in kernel memory
@@ -684,14 +695,15 @@ struct ipcbus_kcall{
 	uint16_t reply_nfiles;
 	/* A staged synchronous answer: its bytes are in the caller (or in
 	 * kreply), its descriptors prepared and its numbers taken, so the
-	 * commit that installs them cannot fail. */
-	bool staged_ready;
+	 * commit that installs them cannot fail. One owner at a time: the
+	 * stage holds the slots and files until the commit hands them to the
+	 * caller or the discard puts them back. */
+	ipcbus_reply_stage stage;
 	uint8_t*staged;
 	size_t staged_len;
 	uint16_t staged_nfiles;
 	int32_t slots[IPCBUS_MAX_FDS];
 	size_t nslots;
-	bool committed;
 	uint32_t fds_cap;
 	// a one way call: an answer goes nowhere
 	bool noreply;

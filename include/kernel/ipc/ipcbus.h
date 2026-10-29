@@ -156,6 +156,9 @@ extern int ipcbus_kcall_reply_files(ipcbus_kcall*call,const void*data,size_t len
  */
 extern int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*data,size_t len,struct file*const*files,size_t nfiles);
 extern void ipcbus_kcall_reply_commit(ipcbus_kcall*call);
+/* Give back a staged answer that will not be committed: its descriptor
+ * numbers, files and bytes, exactly once. A committed one is the caller's. */
+extern void ipcbus_kcall_reply_discard(ipcbus_kcall*call);
 // an error answer, see IPCBUS_REPLY_ERROR; message may be NULL
 extern int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message);
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
@@ -164,6 +167,9 @@ extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid
  * handler's own to drop with file_unref, or NULL for any other value.
  */
 extern struct file*ipcbus_kcall_file(ipcbus_kcall*call,ipcbus_view v);
+/* The request's own descriptors, for a method that hands them to a model. */
+extern struct file*const*ipcbus_kcall_files(const ipcbus_kcall*call);
+extern size_t ipcbus_kcall_nfiles(const ipcbus_kcall*call);
 
 // what an SHM value of the request shares
 typedef struct ipcbus_kshm{

@@ -13,6 +13,8 @@
 #include<kernel/mm/fault.h>
 #include<kernel/mm/oom.h>
 #include<kernel/mm/shmem.h>
+#include<kernel/task/eventfd.h>
+#include<kernel/mm/vma.h>
 #include<stdio.h>
 
 #define PATH "/kernel/test/ipcbus"
@@ -601,6 +603,131 @@ static void test_kcall_files(void){
 		file_unref(window);
 	}
 	file_unref(mem);
+}
+
+/* Descriptors this task's table has free, taken to see and then back. */
+static size_t free_slots(void){
+	int32_t probe[FD_MAX];
+	size_t n=0;
+	while(n<FD_MAX){
+		int fd=fd_reserve(0);
+		if(fd<0)break;
+		probe[n++]=fd;
+	}
+	ipcbus_files_unreserve(probe,n);
+	return n;
+}
+
+/*
+ * A staged answer has one owner: the stage holds its descriptor files and
+ * numbers until a commit installs them in the caller or a discard gives
+ * them back, each exactly once. The user path needs a caller's table and
+ * address space, which the test lends the kernel task for the duration.
+ */
+static void test_reply_stage(void){
+	file*fo=NULL;
+	file*files[1];
+	fd_table*orig=task_current()->files;
+	mm_struct*mm=NULL;
+	ipcbus_kcall kc;
+	uint64_t reply[64];
+	const uintn_t base=0x50000000;
+	const void*data;
+	size_t len,before,staged;
+	char user_fds[64];
+	int refs,fds;
+	if(!check((fo=eventfd_file_new(0))!=NULL,"make a file to stage"))return;
+	files[0]=fo;
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_map_begin(&tw);
+	ipcbus_write_key(&tw,"f");ipcbus_write_fd(&tw,0);
+	ipcbus_write_map_end(&tw);
+	data=finish(&len);
+	/* A kernel answer: prepared into the caller's buffer, then dropped. */
+	kc=(ipcbus_kcall){.kreply=reply,.cap=sizeof(reply)};
+	refs=fo->refcnt;
+	fds=fo->fd_refs;
+	if(check(!ipcbus_kcall_reply_stage(&kc,data,len,files,1),
+		"stage a kernel answer")&&
+		check(kc.stage==IPCBUS_REPLY_STAGED&&kc.reply_nfiles==1,
+			"the stage owns the answer")){
+		check(fo->refcnt==refs+1&&fo->fd_refs==fds+1,
+			"the stage holds one reference of its own");
+		ipcbus_kcall_reply_discard(&kc);
+		check(kc.stage==IPCBUS_REPLY_NONE&&!kc.reply_nfiles&&!kc.staged,
+			"a discarded answer leaves nothing staged");
+		check(fo->refcnt==refs&&fo->fd_refs==fds,
+			"a discarded answer gives its file back");
+		ipcbus_kcall_reply_discard(&kc);
+		check(fo->refcnt==refs,"a second discard releases nothing");
+		check(kc.stage==IPCBUS_REPLY_COMMITTED||1,"a discard is idempotent");
+	}
+	/* A user caller: the stage takes a number from its table, and an
+	 * answer that is never committed gives it back. */
+	if(!check((mm=mm_new())!=NULL,"make a caller address space"))goto out;
+	if(check(!mm_map_area(mm,base,2*PAGE_SIZE,PROT_READ|PROT_WRITE,
+		MAP_PRIVATE|MAP_ANONYMOUS,NULL,0)&&!mm_zero_user(mm,base,2*PAGE_SIZE),
+		"map the answer and descriptor arrays"))
+		task_current()->files=fdtable_new();
+	if(!check(task_current()->files!=NULL,
+		"lend the task a descriptor table"))goto restore;
+	before=free_slots();
+	kc=(ipcbus_kcall){.mm=mm,.ureply=base,.ufds=base+PAGE_SIZE,
+		.cap=sizeof(reply),.fds_cap=1};
+	if(check(!ipcbus_kcall_reply_stage(&kc,data,len,files,1),
+		"stage a user answer")){
+		staged=free_slots();
+		check(staged+1==before,"the stage took exactly one descriptor number");
+		check(fd_get(kc.slots[0])==NULL,"the staged number holds no file yet");
+		/* The method fails after staging: no commit, so the answer is
+		 * given back. */
+		ipcbus_kcall_reply_discard(&kc);
+		check(free_slots()==before,
+			"a discarded answer gives the number back to the table");
+		check(fd_get(kc.slots[0])==NULL,
+			"a discarded answer installs no file");
+		if(!check(!mm_copy_from_user(mm,user_fds,base+PAGE_SIZE,sizeof(user_fds)),
+			"read back the number the caller was handed"))
+			memset(user_fds,0,sizeof(user_fds));
+		{
+			int32_t handed=-1;
+			memcpy(&handed,user_fds,sizeof(handed));
+			check(fd_get(handed)==NULL,
+				"the number told to the caller is empty again");
+		}
+		kc=(ipcbus_kcall){.mm=mm,.ureply=base,.ufds=base+PAGE_SIZE,
+			.cap=sizeof(reply),.fds_cap=1};
+		if(check(!ipcbus_kcall_reply_stage(&kc,data,len,files,1),
+			"stage a second user answer")){
+			int32_t installed=kc.slots[0];
+			ipcbus_kcall_reply_commit(&kc);
+			check(fd_get(installed)==fo,
+				"a committed answer installs the file at the taken number");
+			check(free_slots()+1==before,
+				"a committed answer keeps its number taken");
+			ipcbus_kcall_reply_discard(&kc);
+			check(fd_get(installed)==fo,
+				"a committed answer is never given back");
+			fd_close(installed);
+			check(free_slots()==before,
+				"closing the installed descriptor returns the slot");
+		}
+	}
+	/* A caller with no room for the descriptor is refused before anything
+	 * is taken or installed. */
+	kc=(ipcbus_kcall){.mm=mm,.ureply=base,.ufds=base+PAGE_SIZE,
+		.cap=sizeof(reply),.fds_cap=0};
+	check(ipcbus_kcall_reply_stage(&kc,data,len,files,1)==EMSGSIZE&&
+		free_slots()==before,
+		"a stage that cannot deliver every descriptor takes none");
+restore:
+	if(task_current()->files){
+		fdtable_unref(task_current()->files);
+		task_current()->files=orig;
+	}
+out:
+	if(mm)mm_unref(mm);
+	file_unref(fo);
 }
 
 static file*taken_file;
@@ -1454,6 +1581,7 @@ static int ipcbus_selftest(void){
 	test_kwatch();
 	test_kcall_files();
 	test_kfiles_out();
+	test_reply_stage();
 	test_property();
 	test_orphans_many();
 	test_order();

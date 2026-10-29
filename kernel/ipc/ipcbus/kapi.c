@@ -265,8 +265,8 @@ int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*co
 	ipcbus_value_check_info info={.nfds=(uint32_t)nfiles};
 	uint8_t*copy;
 	int r;
-	if(!call||call->replied||call->staged_ready||(len&&!buf)||(nfiles&&!files)||
-		nfiles>IPCBUS_MAX_FDS)return EINVAL;
+	if(!call||call->replied||call->stage!=IPCBUS_REPLY_NONE||(len&&!buf)||
+		(nfiles&&!files)||nfiles>IPCBUS_MAX_FDS)return EINVAL;
 	if(len>call->cap)return EMSGSIZE;
 	if((r=ipcbus_value_check(buf,len,&info)))return r;
 	if(call->kreply){
@@ -282,7 +282,7 @@ int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*co
 			free(copy);
 			call->reply_nfiles=(uint16_t)nfiles;
 		}else if(len)memcpy(call->kreply,buf,len);
-		call->staged_ready=true;
+		call->stage=IPCBUS_REPLY_STAGED;
 		call->staged_len=len;
 		call->staged_nfiles=(uint16_t)nfiles;
 		return 0;
@@ -319,10 +319,30 @@ int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*co
 		return r;
 	}
 	call->staged=copy;
-	call->staged_ready=true;
+	call->stage=IPCBUS_REPLY_STAGED;
 	call->staged_len=len;
 	call->staged_nfiles=(uint16_t)nfiles;
 	return 0;
+}
+
+/*
+ * Drop a staged answer that will never be committed: the descriptor
+ * numbers go back, the prepared files are put and the bytes are freed,
+ * exactly once. A committed answer belongs to the caller and is untouched.
+ */
+void ipcbus_kcall_reply_discard(ipcbus_kcall*call){
+	if(!call||call->stage!=IPCBUS_REPLY_STAGED)return;
+	if(call->nslots){
+		ipcbus_files_unreserve(call->slots,call->nslots);
+		call->nslots=0;
+	}
+	ipcbus_files_put(call->reply_files,call->staged_nfiles);
+	call->reply_nfiles=0;
+	call->staged_nfiles=0;
+	call->staged_len=0;
+	free(call->staged);
+	call->staged=NULL;
+	call->stage=IPCBUS_REPLY_NONE;
 }
 
 /*
@@ -331,7 +351,7 @@ int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*co
  * that never reaches it has its staged answer discarded on return.
  */
 void ipcbus_kcall_reply_commit(ipcbus_kcall*call){
-	if(!call||!call->staged_ready||call->replied)return;
+	if(!call||call->stage!=IPCBUS_REPLY_STAGED||call->replied)return;
 	if(!call->kreply){
 		ipcbus_files_place(call->reply_files,call->staged_nfiles,call->slots,
 			call->nslots,0);
@@ -341,8 +361,8 @@ void ipcbus_kcall_reply_commit(ipcbus_kcall*call){
 	call->reply_flags=0;
 	call->reply_error=0;
 	call->replied=true;
-	call->committed=true;
-	call->staged_ready=false;
+	/* The caller now owns the installed numbers and files. */
+	call->stage=IPCBUS_REPLY_COMMITTED;
 	free(call->staged);
 	call->staged=NULL;
 }
@@ -456,7 +476,7 @@ static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t fla
 	if(call->replied)return EALREADY;
 	/* An answer already staged is committed, never replaced: replacing it
 	 * would strand the descriptor numbers it took. */
-	if(call->staged_ready)return EALREADY;
+	if(call->stage!=IPCBUS_REPLY_NONE)return EALREADY;
 	if((len&&!buf)||(nfiles&&!files)||nfiles>IPCBUS_MAX_FDS)return EINVAL;
 	if((r=ipcbus_value_check(buf,len,&info)))return r;
 	if(call->about&&!call->secret){
@@ -482,6 +502,14 @@ static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t fla
 	call->reply_error=0;
 	call->replied=true;
 	return 0;
+}
+
+file*const*ipcbus_kcall_files(const ipcbus_kcall*call){
+	return call?call->files:NULL;
+}
+
+size_t ipcbus_kcall_nfiles(const ipcbus_kcall*call){
+	return call?call->nfiles:0;
 }
 
 void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid){
@@ -799,6 +827,8 @@ static int kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const vo
 		ipcbus_method_put(m);
 		*reply_len=kc.reply_len;
 		*status=result;
+		/* A staged answer nobody committed gives its files back. */
+		if(kc.stage==IPCBUS_REPLY_STAGED)ipcbus_kcall_reply_discard(&kc);
 		if(!r&&handles&&kc.reply_nfiles)
 			r=kcall_reply_handles(&kc,handles,handle_cap,handle_count);
 		if(kc.reply_nfiles){
