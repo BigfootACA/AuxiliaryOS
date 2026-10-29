@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<string.h>
 #include<stdlib.h>
+#include "../../drivers/soc/qcom/ice/qcom-ice.h"
 #include"../../drivers/storage/mmc/sdhci-msm/sdhci-msm.h"
 #include<kernel/tests/selftest.h>
 
@@ -11,6 +12,7 @@
 
 typedef struct sdhci_crypto_test{
 	qcom_sdhci sdhci;
+	qcom_sdhci_offsets offsets;
 	uint8_t host_regs[SDHCI_CRYPTO_TEST_REGS];
 	uint8_t cqe_regs[SDHCI_CRYPTO_TEST_REGS];
 	uint8_t desc_storage[512];
@@ -174,6 +176,54 @@ static void sdhci_crypto_test_desc(sdhci_crypto_test*t){
 	cqhci_release(&t->cqhci);
 }
 
+static void sdhci_crypto_test_release(sdhci_crypto_test *t)
+{
+	qcom_ice ice = {
+		.provider = true, .ready = true,
+		.hardware_supported = true, .users = 1,
+	};
+	int r;
+
+	spinlock_init(&ice.lock);
+	t->sdhci.offsets = &t->offsets;
+	t->sdhci.core_base = t->host_regs;
+	t->offsets.pwrctl_mask = 0x100U;
+	t->device.data = &t->sdhci;
+	t->sdhci.crypto_initialized = true;
+	t->sdhci.ice = &ice;
+	check(t, !blk_crypto_profile_init(&t->sdhci.crypto, 1),
+	      "allocate an SDCC crypto profile for the release test");
+	t->sdhci.crypto.active_users = 1;
+	r = qcom_sdhci_crypto_release(&t->sdhci);
+	check(t, r == EBUSY && !t->sdhci.ice && !ice.users &&
+	      t->sdhci.crypto_initialized,
+	      "a failed SDCC profile destroy still drops the ICE reference");
+	t->sdhci.crypto.active_users = 0;
+	check(t, !qcom_sdhci_crypto_release(&t->sdhci) &&
+	      !t->sdhci.crypto_initialized,
+	      "a retried SDCC crypto release completes the cleanup");
+
+	/*
+	 * Fault injection through the remove callback: release everything it
+	 * can, keep the busy crypto profile for the retry, and be idempotent.
+	 */
+	t->sdhci.crypto_initialized = true;
+	t->sdhci.ice = &ice;
+	ice.users = 1;
+	spinlock_init(&ice.lock);
+	check(t, !blk_crypto_profile_init(&t->sdhci.crypto, 1),
+	      "allocate an SDCC crypto profile for the remove test");
+	t->sdhci.crypto.active_users = 1;
+	r = qcom_sdhci_remove(&t->device);
+	check(t, r == EBUSY && !t->sdhci.ice && !ice.users,
+	      "SDCC remove aggregates a crypto failure after releasing ICE");
+	t->sdhci.crypto.active_users = 0;
+	check(t, !qcom_sdhci_remove(&t->device) &&
+	      !t->sdhci.crypto_initialized,
+	      "a retried SDCC remove finishes and stays idempotent");
+	qcom_sdhci_release(&t->sdhci);
+}
+
 static int sdhci_crypto_selftest(void){
 	sdhci_crypto_test*t=zalloc(sizeof(*t));
 	unsigned failed;
@@ -185,6 +235,7 @@ static int sdhci_crypto_selftest(void){
 	sdhci_crypto_test_config(t);
 	sdhci_crypto_test_request(t);
 	sdhci_crypto_test_desc(t);
+	sdhci_crypto_test_release(t);
 	log_info("=== SDCC crypto self test: %u passed, %u failed ===",
 		 t->passed,t->failed);
 	failed=t->failed;

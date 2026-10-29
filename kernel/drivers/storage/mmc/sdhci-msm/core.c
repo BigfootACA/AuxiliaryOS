@@ -175,49 +175,83 @@ void qcom_sdhci_detect_regulator_caps(qcom_sdhci *sdhci)
 
 void qcom_sdhci_release(qcom_sdhci *sdhci)
 {
-	if(!sdhci)return;
+	if (!sdhci)
+		return;
+	(void)qcom_sdhci_crypto_release(sdhci);
 	qcom_sdhci_cqe_free(sdhci);
 	qcom_sdhci_power_release(sdhci);
-	if(sdhci->hc_irq_registered){
+	if (sdhci->hc_irq_registered) {
 		irq_disable(sdhci->hc_irq);
-		(void)irq_unregister_handler(sdhci->hc_irq,qcom_sdhci_hc_irq,sdhci);
-		sdhci->hc_irq_registered=false;
+		(void)irq_unregister_handler(sdhci->hc_irq, qcom_sdhci_hc_irq,
+					     sdhci);
+		sdhci->hc_irq_registered = false;
 	}
-	if(sdhci->pwr_irq_registered){
+	if (sdhci->pwr_irq_registered) {
 		irq_disable(sdhci->pwr_irq);
-		(void)irq_unregister_handler(sdhci->pwr_irq,qcom_sdhci_pwr_irq,sdhci);
-		sdhci->pwr_irq_registered=false;
+		(void)irq_unregister_handler(sdhci->pwr_irq,
+					     qcom_sdhci_pwr_irq, sdhci);
+		sdhci->pwr_irq_registered = false;
 	}
-	if(sdhci->request_wq){
+	if (sdhci->request_wq) {
 		destroy_workqueue(sdhci->request_wq);
-		sdhci->request_wq=NULL;
+		sdhci->request_wq = NULL;
 	}
-	if(sdhci->mapped)
-		dma_unmap_single(sdhci->dev,sdhci->data_dma,sdhci->data_length,sdhci->writing?DMA_TO_DEVICE:DMA_FROM_DEVICE);
-	if(sdhci->adma)
-		dma_free_coherent(sdhci->dev,QCOM_SDCC_ADMA_DESCS*sizeof(*sdhci->adma),sdhci->adma,sdhci->adma_dma);
-	if(sdhci->powered){
-		if(sdhci->vqmmc)(void)regulator_disable(sdhci->vqmmc);
-		if(sdhci->vmmc)(void)regulator_disable(sdhci->vmmc);
+	if (sdhci->mapped)
+		dma_unmap_single(sdhci->dev, sdhci->data_dma,
+				 sdhci->data_length,
+				 sdhci->writing ? DMA_TO_DEVICE :
+				 DMA_FROM_DEVICE);
+	sdhci->mapped = false;
+	sdhci->data_length = 0;
+	if (sdhci->adma) {
+		dma_free_coherent(sdhci->dev,
+				  QCOM_SDCC_ADMA_DESCS * sizeof(*sdhci->adma),
+				  sdhci->adma, sdhci->adma_dma);
+		sdhci->adma = NULL;
 	}
-	if(sdhci->wp_gpio){
+	if (sdhci->powered) {
+		if (sdhci->vqmmc)
+			(void)regulator_disable(sdhci->vqmmc);
+		if (sdhci->vmmc)
+			(void)regulator_disable(sdhci->vmmc);
+		sdhci->powered = false;
+	}
+	if (sdhci->wp_gpio) {
 		gpiod_free(sdhci->wp_gpio);
 		gpiod_put(sdhci->wp_gpio);
+		sdhci->wp_gpio = NULL;
 	}
-	if(sdhci->cd_gpio){
+	if (sdhci->cd_gpio) {
 		gpiod_free(sdhci->cd_gpio);
 		gpiod_put(sdhci->cd_gpio);
+		sdhci->cd_gpio = NULL;
 	}
-	if(sdhci->vqmmc)regulator_put(sdhci->vqmmc);
-	if(sdhci->vmmc)regulator_put(sdhci->vmmc);
-	if(sdhci->reset){
+	if (sdhci->vqmmc) {
+		regulator_put(sdhci->vqmmc);
+		sdhci->vqmmc = NULL;
+	}
+	if (sdhci->vmmc) {
+		regulator_put(sdhci->vmmc);
+		sdhci->vmmc = NULL;
+	}
+	if (sdhci->reset) {
 		(void)reset_control_assert(sdhci->reset);
 		reset_control_put(sdhci->reset);
+		sdhci->reset = NULL;
 	}
-	if(sdhci->xo_clk)clk_put(sdhci->xo_clk);
-	for(unsigned i=QCOM_SDCC_CLOCKS;i>0;i--){
-		unsigned id=i-1U;
-		if(sdhci->clocks_enabled&BIT(id))clk_disable_unprepare(sdhci->clocks[id]);
-		if(sdhci->clocks[id])clk_put(sdhci->clocks[id]);
+	if (sdhci->xo_clk) {
+		clk_put(sdhci->xo_clk);
+		sdhci->xo_clk = NULL;
 	}
+	for (unsigned int i = QCOM_SDCC_CLOCKS; i > 0; i--) {
+		unsigned int id = i - 1U;
+
+		if (sdhci->clocks_enabled & BIT(id))
+			clk_disable_unprepare(sdhci->clocks[id]);
+		if (sdhci->clocks[id]) {
+			clk_put(sdhci->clocks[id]);
+			sdhci->clocks[id] = NULL;
+		}
+	}
+	sdhci->clocks_enabled = 0;
 }

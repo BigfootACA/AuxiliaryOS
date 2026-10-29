@@ -194,17 +194,28 @@ fail:
 	return r;
 }
 
-int qcom_sdhci_crypto_release(qcom_sdhci*sdhci){
-	int suspend_error=0;
+int qcom_sdhci_crypto_release(qcom_sdhci *sdhci)
+{
+	int first = 0;
 	int r;
-	if(!sdhci)return 0;
-	if(sdhci->crypto_initialized){
-		if((r=blk_crypto_profile_destroy(&sdhci->crypto)))return r;
-		sdhci->crypto_initialized=false;
-		sdhci->host.caps&=~MMC_CAP_MMC_CRYPTO;
+
+	if (!sdhci)
+		return 0;
+	if (sdhci->crypto_initialized) {
+		r = blk_crypto_profile_destroy(&sdhci->crypto);
+		if (!r) {
+			sdhci->crypto_initialized = false;
+			sdhci->host.caps &= ~MMC_CAP_MMC_CRYPTO;
+		} else {
+			first = r;
+		}
 	}
-	if(sdhci->ice&&(suspend_error=qcom_ice_suspend(sdhci->ice))==ENODEV)
-		suspend_error=0;
-	qcom_ice_put(sdhci->ice),sdhci->ice=NULL;
-	return suspend_error;
+	if (sdhci->ice) {
+		r = qcom_ice_suspend(sdhci->ice);
+		if (r && r != ENODEV && !first)
+			first = r;
+		qcom_ice_put(sdhci->ice);
+		sdhci->ice = NULL;
+	}
+	return first;
 }

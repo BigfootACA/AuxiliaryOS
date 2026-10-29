@@ -103,7 +103,7 @@ static int qcom_read_max_frequency(device *dev, uint32_t *frequency)
 	return 0;
 }
 
-static int qcom_remove(device *dev);
+int qcom_sdhci_remove(device *dev);
 
 int qcom_sdhci_map_resources(device *dev,qcom_sdhci *sdhci)
 {
@@ -261,12 +261,18 @@ static int qcom_probe(device *dev)
 		.non_removable=sdhci->non_removable,
 	};
 	qcom_sdhci_timing_init(sdhci);
-	r=qcom_sdhci_cqe_probe(dev,sdhci);
-	if(r&&r!=ENOTSUP)
-		dev_warn(dev,"CQE init failed: %s; using legacy mode",strerror(r));
-	r=qcom_sdhci_crypto_init(dev,sdhci);
-	if(r&&r!=ENOTSUP)
-		dev_warn(dev,"inline encryption init failed: %s",strerror(r));
+	r = qcom_sdhci_cqe_probe(dev, sdhci);
+	if (r && r != ENOTSUP) {
+		dev_warn(dev, "CQE init failed: %s; using legacy mode",
+			 strerror(r));
+		qcom_sdhci_cqe_free(sdhci);
+	}
+	r = qcom_sdhci_crypto_init(dev, sdhci);
+	if (r && r != ENOTSUP) {
+		dev_warn(dev, "inline encryption init failed: %s",
+			 strerror(r));
+		(void)qcom_sdhci_crypto_release(sdhci);
+	}
 	pending=qcom_sdhci_handle_power_irq(sdhci);
 	if(!pending){
 		sdhci->curr_pwr_state=qcom_read8(sdhci,SDHCI_POWER_CONTROL)&SDHCI_POWER_ON?REQ_BUS_ON:REQ_BUS_OFF;
@@ -285,7 +291,7 @@ static int qcom_probe(device *dev)
 	irq_enable(sdhci->pwr_irq);
 	irq_enable(sdhci->hc_irq);
 	if((r=device_dma_handoff_register(&sdhci->handoff,dev,qcom_sdhci_handoff_stop))){
-		int cleanup=qcom_remove(dev);
+		int cleanup = qcom_sdhci_remove(dev);
 		if(cleanup){
 			dev->remove_pending=true;
 			return cleanup;
@@ -311,22 +317,46 @@ static int qcom_probe(device *dev)
 	return r;
 }
 
-static int qcom_remove(device *dev)
+int qcom_sdhci_remove(device *dev)
 {
 	qcom_sdhci *sdhci;
+	int first = 0;
 	int r;
-	if(!dev||!(sdhci=dev->data))return EINVAL;
-	if((r=mmc_detach(&sdhci->host)))return r;
-	if((r=qcom_sdhci_crypto_release(sdhci)))return r;
-	if((r=qcom_sdhci_cqe_release(sdhci)))return r;
-	if(sdhci->handoff.dev&&(r=device_dma_handoff_unregister(&sdhci->handoff)))return r;
-	if((r=mmc_remove_host(&sdhci->host)))return r;
-	qcom_write32(sdhci,SDHCI_SIGNAL_ENABLE,0);
-	qcom_write32(sdhci,SDHCI_INT_ENABLE,0);
-	qcom_write32(sdhci,SDHCI_INT_STATUS,UINT32_MAX);
-	qcom_core_write(sdhci,sdhci->offsets->pwrctl_mask,0);
-	qcom_sdhci_release(sdhci);
-	return 0;
+
+	if (!dev)
+		return EINVAL;
+	sdhci = dev->data;
+	if (!sdhci)
+		return EINVAL;
+	r = mmc_detach(&sdhci->host);
+	if (r != 0 && !first)
+		first = r;
+	if (!sdhci->host.card) {
+		r = qcom_sdhci_crypto_release(sdhci);
+		if (r != 0 && !first)
+			first = r;
+		r = qcom_sdhci_cqe_release(sdhci);
+		if (r != 0 && !first)
+			first = r;
+		if (sdhci->handoff.dev) {
+			r = device_dma_handoff_unregister(&sdhci->handoff);
+			if (r != 0 && !first)
+				first = r;
+		}
+		if (sdhci->host.registered) {
+			r = mmc_remove_host(&sdhci->host);
+			if (r != 0 && !first)
+				first = r;
+		}
+		if (!sdhci->host.registered) {
+			qcom_write32(sdhci, SDHCI_SIGNAL_ENABLE, 0);
+			qcom_write32(sdhci, SDHCI_INT_ENABLE, 0);
+			qcom_write32(sdhci, SDHCI_INT_STATUS, UINT32_MAX);
+			qcom_core_write(sdhci, sdhci->offsets->pwrctl_mask, 0);
+			qcom_sdhci_release(sdhci);
+		}
+	}
+	return first;
 }
 
 #endif
@@ -398,7 +428,7 @@ static driver qcom_sdhci_driver={
 	.type=DRIVER_GENERIC,
 	.data_size=sizeof(qcom_sdhci),
 	.probe=qcom_probe,
-	.remove=qcom_remove,
+	.remove = qcom_sdhci_remove,
 	.of=qcom_sdhci_of_match,
 	.features={
 		.mmio=true,
