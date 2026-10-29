@@ -17,7 +17,7 @@
 static struct{
 	unsigned first,count,repeats;
 	const char*json;
-	bool fullscreen;
+	bool fullscreen,still;
 	int start_error,json_error;
 }app={.count=0,.repeats=1,.fullscreen=true};
 
@@ -32,6 +32,7 @@ static void usage(const char*name){
 		"  -w, --window         run in a window instead of full screen\n"
 		"  -f, --fullscreen     run full screen (default)\n"
 		"      --list-scenes    list scene names and exit\n"
+		"      --still          hold one seeded scene for pixel comparisons\n"
 		"  -h, --help           display this help and exit\n\n"
 		"Rendering selects a validated gfx2d engine automatically.\n"
 		"AUX_LV_GFX2D=0 forces software; 1 forces the gfx2d adapter.\n",
@@ -59,7 +60,9 @@ static void report_done(const lvgl_bench_report*report,void*opaque){
 
 static void build(lv_obj_t*screen,void*opaque){
 	(void)screen,(void)opaque;
+	if(app.still)lv_rand_set_seed(1U);
 	app.start_error=lvgl_bench_start(app.first,app.count,app.repeats,report_done,NULL);
+	if(!app.start_error&&app.still)lvgl_bench_freeze();
 	if(app.start_error<0){
 		fprintf(stderr,"lvgl-benchmark: start: %s\n",strerror(-app.start_error));
 		aux_lv_app_request_quit();
@@ -74,6 +77,7 @@ static enum aux_lv_app_back_result back(void*opaque){
 int main(int argc,char**argv){
 	enum{
 		OPT_LIST_SCENES=256,
+		OPT_STILL,
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -83,6 +87,7 @@ int main(int argc,char**argv){
 		{"window",no_argument,NULL,'w'},
 		{"fullscreen",no_argument,NULL,'f'},
 		{"list-scenes",no_argument,NULL,OPT_LIST_SCENES},
+		{"still",no_argument,NULL,OPT_STILL},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
@@ -111,6 +116,7 @@ int main(int argc,char**argv){
 	case 'j':app.json=optarg;break;
 	case 'w':app.fullscreen=false;break;
 	case 'f':app.fullscreen=true;break;
+	case OPT_STILL:app.still=true;break;
 	case OPT_LIST_SCENES:
 		for(unsigned i=0;i<all;i++)printf("%u\t%s\n",i,lvgl_bench_scene_name(i));
 		return 0;
@@ -128,6 +134,10 @@ int main(int argc,char**argv){
 		app.first=(unsigned)index,app.count=1;
 	}
 	if(!app.count){fprintf(stderr,"lvgl-benchmark: no benchmark scenes\n");return 1;}
+	if(app.still&&(app.count!=1||app.repeats!=1||app.json)){
+		fprintf(stderr,"lvgl-benchmark: --still needs one scene without repeat or JSON\n");
+		return 2;
+	}
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
 	host.dpi=prefs.dpi;

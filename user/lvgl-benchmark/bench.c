@@ -234,6 +234,11 @@ static void next_scene(lv_timer_t*t){
 	lv_timer_set_period(t,scenes[scene_act].scene_time);
 }
 
+void lvgl_bench_freeze(void){
+	lv_anim_delete_all();
+	lv_timer_enable(false);
+}
+
 int lvgl_bench_start(unsigned first,unsigned count,unsigned passes,
 	lvgl_bench_done_fn done,void*opaque
 ){

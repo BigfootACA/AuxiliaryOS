@@ -473,14 +473,17 @@ static int image_record(aux_gfx_unit*u,const lv_draw_image_dsc_t*d,const lv_imag
 	if(!(img->header.flags&LV_IMAGE_FLAGS_PREMULTIPLIED))c.flags|=GFX2D_SRC_STRAIGHT;
 	if(d->antialias)c.flags|=GFX2D_BILINEAR;
 	c.paint.recolor=lv_color_to_u32(d->recolor),c.paint.recolor_alpha=d->recolor_opa;
-	int32_t degrees=(d->rotation%3600+3600)%3600,frac=degrees%10;
-	int32_t sn=(lv_trigo_sin(degrees/10)*(10-frac)+lv_trigo_sin(degrees/10+1)*frac)/10;
-	int32_t cs=(lv_trigo_cos(degrees/10)*(10-frac)+lv_trigo_cos(degrees/10+1)*frac)/10;
-	int64_t a=(int64_t)cs*512/d->scale_x,b=(int64_t)sn*512/d->scale_x;
-	int64_t e=-(int64_t)sn*512/d->scale_y,f=(int64_t)cs*512/d->scale_y;
+	int32_t angle=-d->rotation,low=angle/10,frac=angle-low*10;
+	int32_t sn=(lv_trigo_sin(low)*(10-frac)+lv_trigo_sin(low+1)*frac)/10;
+	int32_t cs=(lv_trigo_sin(low+90)*(10-frac)+lv_trigo_sin(low+91)*frac)/10;
+	sn>>=LV_TRIGO_SHIFT-10,cs>>=LV_TRIGO_SHIFT-10;
+	int64_t a=(int64_t)cs*16384/d->scale_x,b=-(int64_t)sn*16384/d->scale_x;
+	int64_t e=(int64_t)sn*16384/d->scale_y,f=(int64_t)cs*16384/d->scale_y;
 	int64_t ox=origin->x1-u->layer->buf_area.x1+d->pivot.x;
 	int64_t oy=origin->y1-u->layer->buf_area.y1+d->pivot.y;
 	int64_t tx=(int64_t)d->pivot.x*FP-a*ox-b*oy,ty=(int64_t)d->pivot.y*FP-e*ox-f*oy;
+	/* LVGL transforms integer pixel positions; gfx2d transforms pixel centres. */
+	tx+=FP/2-(a+b)/2,ty+=FP/2-(e+f)/2;
 	if(a<INT32_MIN||a>INT32_MAX||b<INT32_MIN||b>INT32_MAX||e<INT32_MIN||e>INT32_MAX||
 		f<INT32_MIN||f>INT32_MAX||tx<INT32_MIN||tx>INT32_MAX||ty<INT32_MIN||ty>INT32_MAX){errno=ERANGE;return -1;}
 	c.paint.matrix[0]=a,c.paint.matrix[1]=b,c.paint.matrix[2]=tx;
@@ -899,7 +902,7 @@ static void target_release(aux_gfx_target*t){
 static void frame(lv_event_t*event){
 	aux_gfx_target*t=lv_event_get_user_data(event);
 	generation_end(t);
-	if(diagnostics())for(unsigned i=0;i<ARRAY_SIZE(t->stats.software_by_type);i++)
+	if(diagnostics()||(t->automatic&&t->available))for(unsigned i=0;i<ARRAY_SIZE(t->stats.software_by_type);i++)
 		if(t->stats.software_by_type[i]||t->stats.cpu_by_type[i])fprintf(stderr,
 			"gfx2d fallback counts: task=%u software=%llu cpu=%llu\n",i,
 			(unsigned long long)t->stats.software_by_type[i],

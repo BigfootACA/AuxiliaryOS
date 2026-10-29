@@ -60,9 +60,9 @@ def prepare(build, output):
     return fixture
 
 
-def run(guest, failure):
+def run(guest, failure, args=""):
     result = guest.command(
-        f"SCENE_TEST_FAIL={failure} sh -c '. /scene-test/mock.sh; "
+        f"SCENE_TEST_FAIL={failure} sh -c 'set -- {args}; . /scene-test/mock.sh; "
         ". /scene-test/driver.sh' >/scene-test/driver.log 2>&1; "
         "echo SCENE_STATUS:$?; true", timeout=120,
     )
@@ -113,6 +113,23 @@ def check(guest, output):
     assert not any(entry[0] == "lvgl-benchmark" for entry in events)
     (output / "present-events.txt").write_text(repr(events) + "\n")
     print("PASS guest sh: missing first present is bounded and prevents stale captures", flush=True)
+    for mode in ("gpu", "cpu"):
+        guest.command("rm /scene-test/events")
+        status, events = run(guest, "none", f"--{mode} --no-soak")
+        assert status == 0, guest.command("cat /scene-test/driver.log")
+        programs = [entry for entry in events if entry[0] == "lvgl-benchmark"]
+        assert len(programs) == 16, programs
+        assert all(entry[1] == ("" if mode == "gpu" else "0") for entry in programs)
+        assert all(entry[2].startswith("--scene ") for entry in programs)
+        assert not any(entry[0] == "sleep" and entry[2] == "60" for entry in events)
+        print(f"PASS guest sh: {mode} scenes run alone without the long soak", flush=True)
+    guest.command("rm /scene-test/events")
+    status, events = run(guest, "none", "--still")
+    assert status == 0, guest.command("cat /scene-test/driver.log")
+    programs = [entry for entry in events if entry[0] == "lvgl-benchmark"]
+    assert len(programs) == 32 and all(entry[2].endswith(" --still") for entry in programs)
+    assert not any(entry[0] == "sleep" and entry[2] == "60" for entry in events)
+    print("PASS guest sh: both still-image passes stop each owned scene after capture", flush=True)
 
 
 def main():

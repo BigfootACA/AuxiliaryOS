@@ -42,6 +42,7 @@ extern int lvgl_bench_scene_find(const char*name);
 extern const char*lvgl_bench_backend(void);
 extern const char*lvgl_bench_requested_backend(void);
 extern unsigned lvgl_bench_draw_units(void);
+extern void lvgl_bench_freeze(void);
 extern int lvgl_bench_start(unsigned first,unsigned count,unsigned repeats,
 	lvgl_bench_done_fn done,void*opaque);
 #endif

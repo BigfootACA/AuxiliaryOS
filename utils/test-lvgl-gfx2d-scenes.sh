@@ -5,6 +5,18 @@
 out=/tmp/lvgl-gpu-run
 session_pid=
 app_pid=
+modes='gpu cpu'
+soak=1
+still=0
+for option in $@;do
+	case "$option" in
+		--gpu)modes=gpu;;
+		--cpu)modes=cpu;;
+		--no-soak)soak=0;;
+		--still)still=1;soak=0;;
+		*)printf 'unknown option: %s\n' "$option" >&2;exit 2;;
+	esac
+done
 cleanup(){
 	if [ -n "$app_pid" ];then
 		kill -TERM "$app_pid" || true
@@ -76,12 +88,21 @@ scene(){
 }
 benchmark(){
 	for bench in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15;do
-		lvgl-benchmark --scene "$bench" --json "$out/$mode-benchmark-$bench.json" > "$out/$mode-benchmark-$bench.log" 2>&1 &
+		if [ "$still" = 1 ];then
+			lvgl-benchmark --scene "$bench" --still > "$out/$mode-benchmark-$bench.log" 2>&1 &
+		else
+			lvgl-benchmark --scene "$bench" --json "$out/$mode-benchmark-$bench.json" > "$out/$mode-benchmark-$bench.log" 2>&1 &
+		fi
 		app_pid=$!
 		present "$out/$mode-benchmark-$bench.log"
 		run busctl call /desktop/wm/0 List > "$out/$mode-benchmark-$bench-windows.json"
 		run screenshot "$out/$mode-benchmark-$bench.png"
-		wait "$app_pid" || fail
+		if [ "$still" = 1 ];then
+			kill -TERM "$app_pid" || fail
+			wait "$app_pid" || true
+		else
+			wait "$app_pid" || fail
+		fi
 		app_pid=
 	done
 }
@@ -104,7 +125,7 @@ for tries in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20;do
 done
 if pidof desktop-session >/dev/null;then fail;fi
 export AUX_LV_GFX2D_STATS=1 AUX_LV_GFX2D_INVENTORY=1
-for mode in gpu cpu;do
+for mode in $modes;do
 	if [ "$mode" = gpu ];then unset AUX_LV_GFX2D;else export AUX_LV_GFX2D=0;fi
 	desktop-session --bootmenu > "$out/$mode-session.log" 2>&1 &
 	session_pid=$!
@@ -115,7 +136,7 @@ for mode in gpu cpu;do
 	scene files file-manager /
 	scene touch touch-test
 	benchmark
-	if [ "$mode" = gpu ];then
+	if [ "$mode" = gpu ] && [ "$soak" = 1 ];then
 		run date > "$out/animation-start.txt"
 		run cat /proc/uptime > "$out/animation-start-uptime.txt"
 		lvgl-benchmark --repeat 9 --json "$out/gpu-animation.json" > "$out/gpu-animation.log" 2>&1 &
