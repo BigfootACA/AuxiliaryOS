@@ -70,7 +70,7 @@ struct ath12k_dp{
 	struct ath12k_dma_buf reorder[16*ATH12K_DP_PEER_TIDS];
 	unsigned num_reorder;
 	struct ath12k_packets*rx,*tx;
-	struct ath12k_tx_owner{unsigned ring,length;}*tx_owner;
+	struct ath12k_tx_owner{unsigned ring,length,bank,cipher;}*tx_owner;
 	unsigned num_banks,bank_entries,link_entries;
 	uint64_t msi;
 	unsigned msi_data,msi_base,msi_count;
@@ -79,6 +79,9 @@ struct ath12k_dp{
 	uint64_t rx_pending[ATH12K_DP_RING_COUNT],rx_packets,rx_dropped;
 	uint64_t rx_reo_errors[32],rx_rxdma_errors[32],rx_release_other,rx_null_recovered;
 	uint64_t tx_banks,tx_queued,tx_completed,tx_acked,tx_failed,tx_fw_completed;
+	uint64_t tx_reasons[2][ATH12K_TX_REASONS],tx_reported,tx_report_queued,tx_report_deadline;
+	uint32_t tx_bank_config[64];
+	unsigned tx_logged[12];
 	unsigned tx_posted,tx_cursor,tx_complete_cursor;
 	void(*receive)(void*context,const struct ath12k_rx_info*info);
 	void*receive_context;

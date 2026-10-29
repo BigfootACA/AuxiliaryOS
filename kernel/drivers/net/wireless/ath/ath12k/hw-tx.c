@@ -48,9 +48,23 @@ int ath12k_tx_completion(const void*data,size_t length,struct ath12k_tx_result*r
 	for(unsigned i=0;i<ARRAY_SIZE(words);i++)words[i]=le32toh(words[i]);
 	flags=words[2];
 	if(flags&(BIT(30)|BIT(31)))return EBADMSG;
-	if((flags&7)!=0&&(flags&7)!=3)return ENOTSUP;
+	if((flags&7)!=ATH12K_TX_TQM&&(flags&7)!=ATH12K_TX_FIRMWARE)return ENOTSUP;
 	result->dma=(uint64_t)(words[1]&255)<<32|words[0];
 	result->cookie=words[1]>>12,result->module=flags&7,result->reason=(flags>>13)&15;
 	if(!result->cookie)return EBADMSG;
 	return 0;
+}
+
+const char*ath12k_tx_status_name(unsigned module,unsigned reason){
+	static const char*const tqm[]={
+		"FRAME_ACKED","CMD_REMOVE_MPDU","CMD_REMOVE_TX","CMD_REMOVE_NOTX",
+		"CMD_REMOVE_AGED_FRAMES","CMD_REMOVE_REASON1","CMD_REMOVE_REASON2",
+		"CMD_REMOVE_REASON3","CMD_DISABLE_QUEUE","CMD_TILL_NONMATCHING",
+		"DROP_THRESHOLD","DROP_LINK_DESC_UNAVAIL","DROP_OR_INVALID_MSDU",
+		"MULTICAST_DROP","VDEV_MISMATCH_DROP",
+	};
+	static const char*const firmware[]={"OK","DROP","TTL","REINJ","INSPECT","MEC_NOTIFY","VDEVID_MISMATCH"};
+	if(module==ATH12K_TX_TQM&&reason<ARRAY_SIZE(tqm))return tqm[reason];
+	if(module==ATH12K_TX_FIRMWARE&&reason<ARRAY_SIZE(firmware))return firmware[reason];
+	return "UNKNOWN";
 }

@@ -2,6 +2,9 @@
 /* Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries. */
 #include<defines.h>
 #include<errno.h>
+#include<string.h>
+#include<endian.h>
+#include<kernel/time/timer.h>
 #include"pci.h"
 #include"dp.h"
 
@@ -23,6 +26,7 @@ int ath12k_dp_tx_bank(struct ath12k_dp*dp,unsigned bank){
 	if((r=ath12k_pci_write32(dp->ar,address,config)))return r;
 	if((r=ath12k_pci_read32(dp->ar,address,&value)))return r;
 	if(value!=config)return EIO;
+	dp->tx_bank_config[bank]=value;
 	dp->tx_banks|=1ULL<<bank;
 	return 0;
 }
@@ -52,12 +56,27 @@ int ath12k_dp_tx(struct ath12k_dp*dp,const struct ath12k_tx_request*request,
 		data,length,desc,ring->layout.words*4);
 	if(r)goto fail;
 	index=p-dp->tx->packet;
-	dp->tx_owner[index]=(struct ath12k_tx_owner){.ring=selected,.length=length};
+	dp->tx_owner[index]=(struct ath12k_tx_owner){.ring=selected,.length=length,
+		.bank=request->bank,.cipher=request->cipher};
 	if((r=ath12k_packet_publish(dp->tx,p->cookie)))goto fail;
-	if(dp->tx_queued<8)dev_info(dp->ar->mhi.cntrl_dev,
-		"ath12k data TX: length %zu encap %u cipher %u ring %u queued %llu completed %llu",
-		length,request->encap,request->cipher,selected,
-		(unsigned long long)dp->tx_queued,(unsigned long long)dp->tx_completed);
+	if(dp->tx_logged[request->cipher]<2){
+		dp->tx_logged[request->cipher]++;
+		uint32_t words[8];
+		uint16_t fc;
+		memcpy(&fc,data,sizeof(fc));
+		bool snap=length>=32&&!memcmp(data+24,"\xaa\xaa\3\0\0\0",6);
+		memcpy(words,desc,sizeof(words));
+		for(unsigned i=0;i<ARRAY_SIZE(words);i++)words[i]=le32toh(words[i]);
+		dev_info(dp->ar->mhi.cntrl_dev,
+			"ath12k data TX: cookie %#x length %zu encap %u cipher %u ring %u bank %u config %#x vdev %u pdev %u lmac %u tid %u AST %u hash %u override %u",
+			p->cookie,length,request->encap,request->cipher,selected,request->bank,
+			dp->tx_bank_config[request->bank],request->vdev,request->pdev,request->lmac,
+			request->tid,request->ast,request->hash,request->lookup_override);
+		dev_info(dp->ar->mhi.cntrl_dev,"ath12k TCL descriptor: %08x %08x %08x %08x %08x %08x %08x %08x",
+			words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7]);
+		dev_info(dp->ar->mhi.cntrl_dev,"ath12k TX native header: cookie %#x FC %#x plaintext SNAP %u",
+			p->cookie,le16toh(fc),snap);
+	}
 	dp->tx_posted++;
 	if(ath12k_ring_advance(ring))return EIO;
 	dp->tx_cursor=selected,dp->tx_queued++;
@@ -65,6 +84,25 @@ int ath12k_dp_tx(struct ath12k_dp*dp,const struct ath12k_tx_request*request,
 fail:
 	cancel=ath12k_packet_cancel(dp->tx,p->cookie);
 	return cancel?:r;
+}
+
+static void report(struct ath12k_dp*dp){
+	uint64_t now=timer_read_milliseconds();
+	if((dp->tx_reported==dp->tx_completed&&dp->tx_report_queued==dp->tx_queued)||
+		now<dp->tx_report_deadline)return;
+	dp->tx_reported=dp->tx_completed,dp->tx_report_queued=dp->tx_queued;
+	dp->tx_report_deadline=now+5000;
+	dev_info(dp->ar->mhi.cntrl_dev,"ath12k TX census: queued %llu completed %llu pending %u OK %llu failed %llu firmware %llu",
+		(unsigned long long)dp->tx_queued,(unsigned long long)dp->tx_completed,dp->tx_posted,
+		(unsigned long long)dp->tx_acked,(unsigned long long)dp->tx_failed,
+		(unsigned long long)dp->tx_fw_completed);
+	for(unsigned source=0;source<ARRAY_SIZE(dp->tx_reasons);source++)
+		for(unsigned reason=0;reason<ATH12K_TX_REASONS;reason++){
+			unsigned module=source?ATH12K_TX_FIRMWARE:ATH12K_TX_TQM;
+			uint64_t count=dp->tx_reasons[source][reason];
+			if(count)dev_info(dp->ar->mhi.cntrl_dev,"ath12k TX census: %s status %u %s count %llu",
+				source?"firmware":"TQM",reason,ath12k_tx_status_name(module,reason),(unsigned long long)count);
+		}
 }
 
 int ath12k_dp_tx_poll(struct ath12k_dp*dp){
@@ -89,22 +127,35 @@ int ath12k_dp_tx_poll(struct ath12k_dp*dp){
 			index=p-dp->tx->packet;
 			if(!dp->tx_posted||dp->tx_owner[index].ring!=queue)return EBADMSG;
 			if((r=ath12k_packet_complete(dp->tx,result.cookie,address)))return r;
-			if(dp->tx_completed<8)dev_info(dp->ar->mhi.cntrl_dev,
-				"ath12k data completion: module %u reason %u queued %llu completed %llu",
-				result.module,result.reason,(unsigned long long)dp->tx_queued,
-				(unsigned long long)dp->tx_completed);
+			unsigned source=result.module==ATH12K_TX_FIRMWARE;
+			uint64_t count=++dp->tx_reasons[source][result.reason];
 			dp->tx_posted--,dp->tx_completed++;
-			if(result.module)dp->tx_fw_completed++;
-			else if(!result.reason)dp->tx_acked++;
+			if(source)dp->tx_fw_completed++;
+			if(!result.reason)dp->tx_acked++;
 			else dp->tx_failed++;
+			if(count<=2){
+				uint32_t words[8];
+				memcpy(words,desc,sizeof(words));
+				for(unsigned i=0;i<ARRAY_SIZE(words);i++)words[i]=le32toh(words[i]);
+				dev_info(dp->ar->mhi.cntrl_dev,
+					"ath12k data completion: %s status %u %s count %llu cookie %#x length %u bank %u cipher %u queued %llu completed %llu pending %u",
+					source?"firmware":"TQM",result.reason,ath12k_tx_status_name(result.module,result.reason),
+					(unsigned long long)count,result.cookie,dp->tx_owner[index].length,
+					dp->tx_owner[index].bank,dp->tx_owner[index].cipher,
+					(unsigned long long)dp->tx_queued,(unsigned long long)dp->tx_completed,dp->tx_posted);
+				dev_info(dp->ar->mhi.cntrl_dev,"ath12k WBM descriptor: %08x %08x %08x %08x %08x %08x %08x %08x",
+					words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7]);
+			}
 			if((r=ath12k_ring_advance(ring)))return r==EAGAIN?EIO:r;
 			budget--;
 		}
 		if(!budget){
 			dp->tx_complete_cursor=(queue+1)%dp->config->num_tx;
+			report(dp);
 			return 0;
 		}
 	}
 	dp->tx_complete_cursor=(dp->tx_complete_cursor+1)%dp->config->num_tx;
+	report(dp);
 	return 0;
 }

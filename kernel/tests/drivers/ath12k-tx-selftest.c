@@ -35,7 +35,7 @@ static int prepare(struct ath12k_pci*ar,struct ath12k_dp**owner){
 }
 
 static int tx_selftest(void){
-	static uint8_t storage[2176],payload[64],eapol[153];
+	static uint8_t storage[2176],payload[64],eapol[153],dhcp[360];
 	uint32_t descriptor[8],raw[8]={0};
 	struct ath12k_packet wire={.cpu=storage,.dma=0x1234567800ULL,.cookie=0xabcde};
 	struct ath12k_tx_request q={.bank=6,.vdev=3,.pdev=2,.lmac=1,.ast=0x12345,
@@ -79,6 +79,24 @@ static int tx_selftest(void){
 	check(!ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,eapol,sizeof(eapol),descriptor,sizeof(descriptor)));
 	check(word(descriptor,0)==0x34567880&&word(descriptor,8)==24&&word(descriptor,16)==sizeof(eapol));
 	check(!word(storage,28)&&!memcmp(storage+128,eapol,sizeof(eapol)));
+	memset(dhcp,0,sizeof(dhcp));
+	dhcp[0]=8,dhcp[1]=0x41;
+	memcpy(dhcp+24,"\xaa\xaa\3\0\0\0\x08\0",8);
+	q=(struct ath12k_tx_request){.ast=47,.hash=15,.tid=16,.encap=ATH12K_TX_NATIVE,.cipher=6};
+	check(!ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,dhcp,sizeof(dhcp),descriptor,sizeof(descriptor)));
+	check(word(descriptor,0)==0x34567880&&word(descriptor,4)==(0x12|(5U<<8)|(0xabcdeU<<12)));
+	check(!word(descriptor,8)&&word(descriptor,12)==0x10000&&word(descriptor,16)==360);
+	check(word(descriptor,20)==1&&word(descriptor,24)==0xf0002f&&!word(descriptor,28));
+	check(!word(storage,28)&&!memcmp(storage+128,dhcp,sizeof(dhcp)));
+	uint32_t native[8];
+	memcpy(native,descriptor,sizeof(native));
+	q.cipher=7;
+	check(!ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,dhcp,sizeof(dhcp),descriptor,sizeof(descriptor)));
+	check(!memcmp(native,descriptor,sizeof(native)));
+	q.lookup_override=true;
+	check(!ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,dhcp,sizeof(dhcp),descriptor,sizeof(descriptor)));
+	check(word(descriptor,24)==0x1f0002f);
+	q.lookup_override=false;
 	q.encap=3;
 	check(ath12k_tx_descriptor(&wire,sizeof(storage),&q,5,eapol,sizeof(eapol),descriptor,sizeof(descriptor))==EINVAL);
 	q.encap=ATH12K_TX_NATIVE;
@@ -97,6 +115,16 @@ static int tx_selftest(void){
 	check(!ath12k_tx_completion(raw,sizeof(raw),&result)&&result.reason==14&&!result.module);
 	raw[2]=htole32(3);
 	check(!ath12k_tx_completion(raw,sizeof(raw),&result)&&result.module==3);
+	for(unsigned module=0;module<=3;module+=3)for(unsigned reason=0;reason<16;reason++){
+		raw[2]=htole32(module|(reason<<13));
+		check(!ath12k_tx_completion(raw,sizeof(raw),&result)&&result.module==module&&result.reason==reason);
+	}
+	check(!strcmp(ath12k_tx_status_name(0,1),"CMD_REMOVE_MPDU"));
+	check(!strcmp(ath12k_tx_status_name(3,1),"DROP"));
+	check(!strcmp(ath12k_tx_status_name(3,2),"TTL"));
+	check(!strcmp(ath12k_tx_status_name(3,6),"VDEVID_MISMATCH"));
+	check(!strcmp(ath12k_tx_status_name(3,15),"UNKNOWN"));
+	check(!strcmp(ath12k_tx_status_name(1,1),"UNKNOWN"));
 	raw[2]=htole32(BIT(30));
 	check(ath12k_tx_completion(raw,sizeof(raw),&result)==EBADMSG);
 	check(ath12k_tx_completion(raw,31,&result)==EBADMSG);
@@ -110,6 +138,7 @@ static int tx_selftest(void){
 		check(!ath12k_dp_tx_bank(dp,0)&&dp->tx_banks==1);
 		uint32_t value;
 		check(!ath12k_pci_read32(&ar,0xa4408c,&value)&&value==0x4a02);
+		check(dp->tx_bank_config[0]==0x4a02);
 		q.encap=ATH12K_TX_RAW;
 		check(ath12k_dp_tx(dp,&q,payload,sizeof(payload))==EOPNOTSUPP&&!dp->tx_posted);
 		q.encap=ATH12K_TX_NATIVE;
@@ -157,7 +186,8 @@ static int tx_selftest(void){
 				check(!ath12k_dp_tx(dp,&q,payload,sizeof(payload)));
 				p=&dp->tx->packet[1];
 				post_completion(dp,0,p->dma,p->cookie,3);
-				check(!ath12k_dp_tx_poll(dp)&&!dp->tx_posted&&dp->tx_fw_completed==1&&dp->tx_failed==1);
+				check(!ath12k_dp_tx_poll(dp)&&!dp->tx_posted&&dp->tx_fw_completed==1&&dp->tx_failed==1&&dp->tx_acked==1);
+				check(dp->tx_reasons[0][14]==1&&dp->tx_reasons[1][0]==1);
 			}else{
 				post_completion(dp,0,p->dma,id,0);
 				check(ath12k_dp_tx_poll(dp)==EBADMSG&&!dp->tx_posted&&dp->tx_completed==1);
@@ -165,6 +195,24 @@ static int tx_selftest(void){
 		}
 		check(!ath12k_dp_free(&dp,true)&&!dp);
 	}
+	check(!prepare(&ar,&dp)&&!ath12k_dp_tx_bank(dp,0));
+	q=(struct ath12k_tx_request){.ast=47,.hash=15,.tid=16,.encap=ATH12K_TX_NATIVE,.cipher=6};
+	for(unsigned i=0;i<96;i++){
+		unsigned source=i/48,reason=(i/3)%16;
+		struct ath12k_packet*p=&dp->tx->packet[i];
+		struct ath12k_ring*ring=&dp->ring[ATH12K_DP_TX];
+		check(!ath12k_dp_tx(dp,&q,dhcp,sizeof(dhcp)));
+		check(dp->tx_owner[i].cipher==6&&dp->tx_owner[i].length==sizeof(dhcp));
+		*(uint32_t*)ring->remote.cpu=htole32(ring->position);
+		post_completion(dp,0,p->dma,p->cookie,(source?3:0)|(reason<<13));
+		check(!ath12k_dp_tx_poll(dp)&&dp->tx_completed==i+1&&!dp->tx_posted);
+		check(dp->tx_reasons[source][reason]==i%3+1);
+	}
+	check(dp->tx_completed==96&&dp->tx_queued==96&&dp->tx_fw_completed==48);
+	check(dp->tx_acked==6&&dp->tx_failed==90&&dp->tx_logged[6]==2);
+	for(unsigned source=0;source<2;source++)for(unsigned reason=0;reason<16;reason++)
+		check(dp->tx_reasons[source][reason]==3);
+	check(!ath12k_dp_free(&dp,true)&&!dp);
 	log_info("ath12k TX ownership self-test: %u checks passed",checks);
 	r=0;
 out:
