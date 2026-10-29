@@ -33,19 +33,15 @@ static bool check(bool ok,const char*message){
 	return ok;
 }
 
-static int find(void*data,uint64_t affinity,unsigned*id){
-	fake_vm*vm=data;
-	for(unsigned i=0;i<TEST_CPUS;i++)
-		if(vm->cpus[i].present&&(vm->cpus[i].mpidr&UINT64_C(0xff00ffffff))==affinity){
-			*id=i;
-			return 0;
-		}
-	return -ENOENT;
+static unsigned count(void*data){
+	(void)data;
+	return TEST_CPUS;
 }
 
-static int power(void*data,unsigned id,virt_guest_power*state){
+static int describe(void*data,unsigned id,uint64_t*mpidr,virt_guest_power*state){
 	fake_vm*vm=data;
 	if(id>=TEST_CPUS||!vm->cpus[id].present)return -ENOENT;
+	*mpidr=vm->cpus[id].mpidr;
 	*state=vm->cpus[id].power;
 	return 0;
 }
@@ -83,7 +79,7 @@ static uint64_t call(fake_vm*vm,unsigned self,uint32_t function,bool legacy,
 	uint64_t a1,uint64_t a2,uint64_t a3){
 	virt_guest_psci_ops ops={
 		.ctx=vm,.self=self,
-		.find=find,.power=power,.power_on=power_on,
+		.count=count,.describe=describe,.power_on=power_on,
 		.power_off=power_off,.suspend=suspend,.system=system,
 	};
 	uint64_t args[4]={function,a1,a2,a3};
@@ -116,12 +112,29 @@ static void psci_test(void){
 		"CPU_ON of a misaligned entry is invalid");
 	check(call(&vm,0,PSCI_0_2_FN64_AFFINITY_INFO,false,0x1,0,0)==PSCI_0_2_AFFINITY_LEVEL_ON,
 		"affinity level 0 reports the vCPU");
-	check(call(&vm,0,PSCI_0_2_FN64_AFFINITY_INFO,false,0x1,1,0)==PSCI_0_2_AFFINITY_LEVEL_ON,
+	check(call(&vm,0,PSCI_0_2_FN64_AFFINITY_INFO,false,0x100,1,0)==PSCI_0_2_AFFINITY_LEVEL_ON,
 		"affinity level 1 reports the present cluster");
+	/* Cluster 0 holds vCPU 0 (on) and vCPU 1 (on after CPU_ON); a CPU that is
+	 * off inside an otherwise running cluster must not mask the cluster ON. */
+	check(call(&vm,0,PSCI_0_2_FN64_AFFINITY_INFO,false,0x0,1,0)==PSCI_0_2_AFFINITY_LEVEL_ON,
+		"a cluster is ON when any of its vCPUs is on");
+	vm.cpus[1].power=VIRT_GUEST_POWER_OFF;
+	check(call(&vm,0,PSCI_0_2_FN64_AFFINITY_INFO,false,0x1,1,0)==PSCI_0_2_AFFINITY_LEVEL_ON,
+		"one on vCPU keeps its cluster ON");
+	check(call(&vm,0,PSCI_0_2_FN64_AFFINITY_INFO,false,0x0,0,0)==PSCI_0_2_AFFINITY_LEVEL_ON,
+		"level 0 answers for the named vCPU alone");
+	vm.cpus[0].power=VIRT_GUEST_POWER_OFF;
+	check(call(&vm,0,PSCI_0_2_FN64_AFFINITY_INFO,false,0x1,1,0)==PSCI_0_2_AFFINITY_LEVEL_OFF,
+		"a cluster with every vCPU off is OFF");
+	vm.cpus[0].power=VIRT_GUEST_POWER_ON;
 	check(call(&vm,0,PSCI_0_2_FN_CPU_OFF,false,0,0,0)==PSCI_RET_SUCCESS&&
 		vm.cpus[0].power==VIRT_GUEST_POWER_OFF,"CPU_OFF stops the caller");
 	check(call(&vm,0,PSCI_0_2_FN64_AFFINITY_INFO,false,0x200,1,0)==PSCI_RET_INVALID_PARAMS,
 		"affinity level 1 of an absent cluster is invalid");
+	vm.cpus[3].present=false;
+	check(call(&vm,0,PSCI_0_2_FN64_AFFINITY_INFO,false,0x101,0,0)==PSCI_RET_INVALID_PARAMS,
+		"an absent vCPU slot does not answer affinity");
+	vm.cpus[3].present=true;
 	check(call(&vm,0,PSCI_0_2_FN64_AFFINITY_INFO,false,0x0,4,0)==PSCI_RET_INVALID_PARAMS,
 		"an affinity level beyond 3 is invalid");
 	check(call(&vm,0,PSCI_0_2_FN_MIGRATE_INFO_TYPE,false,0,0,0)==PSCI_0_2_TOS_MP,

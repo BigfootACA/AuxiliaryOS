@@ -41,19 +41,40 @@ bool virt_guest_psci_known(uint32_t function,bool legacy){
 	return false;
 }
 
+/* The first vCPU whose MPIDR matches under mask, or -ENOENT. */
+static int find(const virt_guest_psci_ops*ops,uint64_t affinity,uint64_t mask,
+	unsigned*id,virt_guest_power*state){
+	unsigned count=ops->count(ops->ctx);
+	for(unsigned cpu=0;cpu<count;cpu++){
+		uint64_t mpidr;
+		virt_guest_power power;
+		int r=ops->describe(ops->ctx,cpu,&mpidr,&power);
+		if(r==-ENOENT)continue;
+		if(r)return r;
+		if((mpidr&mask)!=affinity)continue;
+		*id=cpu;
+		if(state)*state=power;
+		return 0;
+	}
+	return -ENOENT;
+}
+
 static int64_t cpu_on(const virt_guest_psci_ops*ops,uint64_t affinity,
 	uint64_t entry,uint64_t context,bool legacy){
 	virt_guest_power power;
 	unsigned id;
-	int r;
 	if(affinity&~PSCI_MPIDR_MASK)return PSCI_RET_INVALID_PARAMS;
-	if((r=ops->find(ops->ctx,affinity,&id)))return PSCI_RET_INVALID_PARAMS;
-	if((r=ops->power(ops->ctx,id,&power)))return PSCI_RET_INVALID_PARAMS;
+	if(find(ops,affinity,PSCI_MPIDR_MASK,&id,&power))return PSCI_RET_INVALID_PARAMS;
 	if(power!=VIRT_GUEST_POWER_OFF)return legacy?PSCI_RET_INVALID_PARAMS:PSCI_RET_ALREADY_ON;
 	if(entry&3)return PSCI_RET_INVALID_ADDRESS;
 	return ops->power_on(ops->ctx,id,entry,context)?PSCI_RET_INTERNAL_FAILURE:PSCI_RET_SUCCESS;
 }
 
+/*
+ * As in Linux KVM's kvm_psci_vcpu_affinity_info: an affinity level names a
+ * set of vCPUs, and the answer is ON if any of them is on. A level that no
+ * vCPU matches at all is invalid.
+ */
 static int64_t affinity_info(const virt_guest_psci_ops*ops,uint64_t affinity,uint64_t level){
 	static const uint64_t masks[]={
 		PSCI_MPIDR_MASK,
@@ -61,20 +82,32 @@ static int64_t affinity_info(const virt_guest_psci_ops*ops,uint64_t affinity,uin
 		PSCI_MPIDR_MASK&~UINT64_C(0xffff),
 		PSCI_MPIDR_MASK&~UINT64_C(0xffffff),
 	};
-	virt_guest_power power;
-	unsigned id;
+	uint64_t target;
+	bool found=false;
+	unsigned count;
 	if(level>=ARRAY_SIZE(masks)||(affinity&~PSCI_MPIDR_MASK))return PSCI_RET_INVALID_PARAMS;
-	if(ops->find(ops->ctx,affinity&masks[level],&id))return PSCI_RET_INVALID_PARAMS;
-	if(ops->power(ops->ctx,id,&power))return PSCI_RET_INVALID_PARAMS;
-	return power==VIRT_GUEST_POWER_OFF?PSCI_0_2_AFFINITY_LEVEL_OFF:PSCI_0_2_AFFINITY_LEVEL_ON;
+	target=affinity&masks[level];
+	count=ops->count(ops->ctx);
+	for(unsigned cpu=0;cpu<count;cpu++){
+		virt_guest_power power;
+		uint64_t mpidr;
+		int r=ops->describe(ops->ctx,cpu,&mpidr,&power);
+		if(r==-ENOENT)continue;
+		if(r)return PSCI_RET_INVALID_PARAMS;
+		if((mpidr&masks[level])!=target)continue;
+		found=true;
+		if(power!=VIRT_GUEST_POWER_OFF)return PSCI_0_2_AFFINITY_LEVEL_ON;
+	}
+	return found?PSCI_0_2_AFFINITY_LEVEL_OFF:PSCI_RET_INVALID_PARAMS;
 }
 
 int virt_guest_psci_call(const virt_guest_psci_ops*ops,uint32_t function,bool legacy,uint64_t*args){
 	int64_t result=PSCI_RET_NOT_SUPPORTED;
-	if(!ops||!args||!ops->find||!ops->power)return EINVAL;
+	if(!ops||!args||!ops->count||!ops->describe)return EINVAL;
 	if(legacy){
 		if(function==PSCI_LEGACY_OFF){
-			result=ops->power_off(ops->ctx,ops->self)?PSCI_RET_INTERNAL_FAILURE:PSCI_RET_SUCCESS;
+			if(ops->power_off)
+				result=ops->power_off(ops->ctx,ops->self)?PSCI_RET_INTERNAL_FAILURE:PSCI_RET_SUCCESS;
 		}else if(function==PSCI_LEGACY_ON){
 			result=cpu_on(ops,args[1],args[2],args[3],true);
 		}
@@ -87,13 +120,14 @@ int virt_guest_psci_call(const virt_guest_psci_ops*ops,uint32_t function,bool le
 	case PSCI_FN_ON32:
 	case PSCI_FN_ON64:result=cpu_on(ops,args[1],args[2],args[3],false);break;
 	case PSCI_FN_OFF:
-		result=ops->power_off(ops->ctx,ops->self)?PSCI_RET_INTERNAL_FAILURE:PSCI_RET_SUCCESS;
+		if(ops->power_off)
+			result=ops->power_off(ops->ctx,ops->self)?PSCI_RET_INTERNAL_FAILURE:PSCI_RET_SUCCESS;
 		break;
 	case PSCI_FN_SUSPEND32:
 	case PSCI_FN_SUSPEND64:
 		/* As Linux does, power-down emulates a state-preserving standby. */
-		result=ops->suspend&&ops->suspend(ops->ctx,ops->self)?
-			PSCI_RET_INTERNAL_FAILURE:PSCI_RET_SUCCESS;
+		if(!ops->suspend)break;
+		result=ops->suspend(ops->ctx,ops->self)?PSCI_RET_INTERNAL_FAILURE:PSCI_RET_SUCCESS;
 		break;
 	case PSCI_FN_AFFINITY32:
 	case PSCI_FN_AFFINITY64:result=affinity_info(ops,args[1],args[2]);break;
@@ -101,7 +135,8 @@ int virt_guest_psci_call(const virt_guest_psci_ops*ops,uint32_t function,bool le
 	case PSCI_FN_SYSTEM_OFF:
 	case PSCI_FN_SYSTEM_RESET:
 		/* The provider reports the event; the guest never continues. */
-		if(ops->system)ops->system(ops->ctx,function==PSCI_FN_SYSTEM_RESET);
+		if(!ops->system)break;
+		ops->system(ops->ctx,function==PSCI_FN_SYSTEM_RESET);
 		result=PSCI_RET_INTERNAL_FAILURE;
 		break;
 	default:break;

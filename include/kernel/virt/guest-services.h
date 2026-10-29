@@ -24,10 +24,10 @@ typedef struct virt_guest_psci_ops{
 	void*ctx;
 	/* The calling vCPU, which PSCI_CPU_OFF and CPU_SUSPEND apply to. */
 	unsigned self;
-	/* The vCPU whose MPIDR affinity matches, or -ENOENT. */
-	int(*find)(void*ctx,uint64_t affinity,unsigned*id);
-	/* Power state of a vCPU, or -ENOENT when it does not exist. */
-	int(*power)(void*ctx,unsigned id,virt_guest_power*state);
+	/* The ID slot count; describe may report -ENOENT for an absent slot. */
+	unsigned(*count)(void*ctx);
+	/* MPIDR and power state of one vCPU, or -ENOENT past the last. */
+	int(*describe)(void*ctx,unsigned id,uint64_t*mpidr,virt_guest_power*state);
 	/* Start a powered-off vCPU at entry with context in x0. */
 	int(*power_on)(void*ctx,unsigned id,uint64_t entry,uint64_t context);
 	/* Stop the calling vCPU. */

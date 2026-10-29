@@ -14,21 +14,17 @@ typedef struct kvm_psci_ctx{
 	bool big_endian;
 }kvm_psci_ctx;
 
-static int psci_find(void*data,uint64_t affinity,unsigned*id){
+static unsigned psci_count(void*data){
 	kvm_psci_ctx*ctx=data;
-	for(unsigned cpu=0;cpu<ARRAY_SIZE(ctx->cpu->owner->cpus);cpu++){
-		kvm_cpu*target=ctx->cpu->owner->cpus[cpu];
-		if(!target||!target->initialized||(target->mpidr&ARM_VGIC_MPIDR_MASK)!=affinity)continue;
-		*id=cpu;
-		return 0;
-	}
-	return -ENOENT;
+	return ARRAY_SIZE(ctx->cpu->owner->cpus);
 }
 
-static int psci_power(void*data,unsigned id,virt_guest_power*state){
+static int psci_describe(void*data,unsigned id,uint64_t*mpidr,virt_guest_power*state){
 	kvm_psci_ctx*ctx=data;
+	if(id>=ARRAY_SIZE(ctx->cpu->owner->cpus))return -ENOENT;
 	kvm_cpu*target=ctx->cpu->owner->cpus[id];
-	if(!target)return -ENOENT;
+	if(!target||!target->initialized)return -ENOENT;
+	*mpidr=target->mpidr;
 	switch(target->power){
 	case KVM_POWER_STOPPED:*state=VIRT_GUEST_POWER_OFF;break;
 	case KVM_POWER_SUSPENDED:*state=VIRT_GUEST_POWER_SUSPENDED;break;
@@ -103,7 +99,7 @@ int kvm_hypercall(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit,bool*users
 		};
 		virt_guest_psci_ops ops={
 			.ctx=&context,.self=cpu->id,
-			.find=psci_find,.power=psci_power,.power_on=psci_on,
+			.count=psci_count,.describe=psci_describe,.power_on=psci_on,
 			.power_off=psci_off,.suspend=psci_suspend,.system=psci_system,
 		};
 		error=virt_guest_psci_call(&ops,(uint32_t)state.x[0],!modern,state.x);
