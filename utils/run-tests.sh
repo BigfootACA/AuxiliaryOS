@@ -956,8 +956,12 @@ expect_in "exec" "$LOGDIR/plain.log" \
 	'pass: env isolation, option boundaries and execution match host behavior' \
 	"the shell executes external ELF tools with the requested environment"
 
+# QEMU reports the GIC version it provides in the machine's own device tree.
+GIC_ID=gic-v2
+dtc -I dtb -O dts "$LOGDIR/dtb-all-smp1-1.dtb" 2>/dev/null |
+	grep -q 'compatible = "arm,gic-v3"' && GIC_ID=gic-v3
 expect_in "irq" "$LOGDIR/all-smp1.log" \
-	'interrupt controller: gic-v2' \
+	"interrupt controller: $GIC_ID" \
 	"the interrupt controller is found and probed"
 expect_in "irq" "$LOGDIR/all-smp1.log" \
 	'scheduling tick at [0-9]+ Hz' \
