@@ -140,6 +140,7 @@ fail:
 
 static int flush_target(aux_gfx_target*t){
 	if(!t->pending.count)return 0;
+	uint64_t cpu=t->stats.cpu_tasks;
 	int r=submit(t,&t->pending,t->pending_tasks);
 	for(aux_gfx_layer*entry=t->layers;entry;entry=entry->next)if(entry->layer&&entry->dirty){
 		if(!r)entry->stale=true;
@@ -148,6 +149,8 @@ static int flush_target(aux_gfx_target*t){
 	}
 	for(unsigned i=0;i<t->pending_tasks;i++){
 		lv_draw_task_t*task=t->pending_task[i];
+		if(t->stats.cpu_tasks>cpu&&task->type<ARRAY_SIZE(t->stats.cpu_by_type))
+			t->stats.cpu_by_type[task->type]++;
 		if(r<0){
 			task->preferred_draw_unit_id=1,task->preference_score=100;
 			task->state=LV_DRAW_TASK_STATE_QUEUED;
@@ -706,6 +709,7 @@ static int32_t software_dispatch(lv_draw_unit_t*base,lv_layer_t*layer){
 		int32_t r=unit->software[i].dispatch(base,layer);
 		if(t&&pending&&r>0){
 			t->stats.software_tasks++;
+			if(type<ARRAY_SIZE(t->stats.software_by_type))t->stats.software_by_type[type]++;
 			if(t->inventory&&type<ARRAY_SIZE(t->tasks))t->tasks[type]++;
 			aux_gfx_layer*entry=layer_find(t,layer);
 			if(entry)entry->upload=true;
@@ -895,6 +899,11 @@ static void target_release(aux_gfx_target*t){
 static void frame(lv_event_t*event){
 	aux_gfx_target*t=lv_event_get_user_data(event);
 	generation_end(t);
+	if(diagnostics())for(unsigned i=0;i<ARRAY_SIZE(t->stats.software_by_type);i++)
+		if(t->stats.software_by_type[i]||t->stats.cpu_by_type[i])fprintf(stderr,
+			"gfx2d fallback counts: task=%u software=%llu cpu=%llu\n",i,
+			(unsigned long long)t->stats.software_by_type[i],
+			(unsigned long long)t->stats.cpu_by_type[i]);
 	if(diagnostics())fprintf(stderr,
 		"gfx2d frame: gpu=%llu cpu=%llu software=%llu unknown=%llu gpu_ops=%llu cpu_ops=%llu submits=%llu\n",
 		(unsigned long long)t->stats.gpu_tasks,(unsigned long long)t->stats.cpu_tasks,

@@ -3,8 +3,12 @@
 #define _GUI_LVGL_GFX2D_H
 #include<lvgl.h>
 
+#define AUX_LV_GFX2D_TASK_TYPES 32U
+
 typedef struct aux_lv_gfx2d_stats{
 	uint64_t gpu_tasks,cpu_tasks,software_tasks,unknown_tasks,gpu_ops,cpu_ops;
+	uint64_t software_by_type[AUX_LV_GFX2D_TASK_TYPES];
+	uint64_t cpu_by_type[AUX_LV_GFX2D_TASK_TYPES];
 }aux_lv_gfx2d_stats;
 
 extern lv_draw_unit_t*aux_lv_gfx2d_init(void);

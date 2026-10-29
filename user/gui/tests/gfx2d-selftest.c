@@ -272,7 +272,8 @@ static void test_default_fill(void){
 	check(gfx.creates==1&&gfx.imports==1&&gfx.submits==3&&
 		!memcmp(fake->pixels,data,4),"retained source BO detects mutable image bytes and reuses both imports");
 	aux_lv_gfx2d_stats stats={0};
-	check(!aux_lv_gfx2d_get_stats(display,&stats)&&stats.cpu_tasks==3&&!stats.gpu_tasks&&!stats.software_tasks,
+	check(!aux_lv_gfx2d_get_stats(display,&stats)&&stats.cpu_tasks==3&&!stats.gpu_tasks&&!stats.software_tasks&&
+		stats.cpu_by_type[LV_DRAW_TASK_TYPE_FILL]==1&&stats.cpu_by_type[LV_DRAW_TASK_TYPE_IMAGE]==2,
 		"CPU queue execution is counted separately from GPU and LVGL software tasks");
 	lv_draw_image_dsc_t opaque;
 	lv_draw_image_dsc_init(&opaque);
@@ -348,8 +349,9 @@ static void test_default_fill(void){
 	finish(layer);
 	check(gfx.submits==submitted&&!memcmp(fake->pixels,data,4),
 		"transport loss falls back to software while preserving the image task");
-	check(!aux_lv_gfx2d_get_stats(display,&stats)&&stats.software_tasks>0&&!stats.gpu_tasks,
-		"transport fallback increments the actual software task counter");
+	check(!aux_lv_gfx2d_get_stats(display,&stats)&&stats.software_tasks>0&&!stats.gpu_tasks&&
+		stats.software_by_type[LV_DRAW_TASK_TYPE_IMAGE]==1&&!stats.software_by_type[LV_DRAW_TASK_TYPE_FILL],
+		"transport fallback counts the actual software task by draw-task type");
 	fake->fail_method=NULL;
 	gui_gfx2d_list large={0};
 	struct gfx2d_cmd command={.op=GFX2D_FILL,.dst=gfx.bo,.to={0,0,1,1}};
