@@ -168,6 +168,8 @@ static int transport_selftest(void){
 		t->wmi_stats_pending=true,t->wmi_stats_deadline=1;
 		ath12k_census_tick(t,3001);
 		check(!t->census_stats[1].pending&&!t->wmi_stats_pending&&t->wmi_stats_stopped&&t->running&&!t->failed);
+		uint32_t wmi[]={htole32(0x1d004),htole32((70U<<16)|44),htole32(12),0,0,0,0,0,0,htole32(1),0,0,0,htole32(17U<<16)};
+		check(ath12k_census_wmi(t,wmi,sizeof(wmi))&&t->census_late==2&&!t->wmi_stats_pending&&t->wmi_stats_stopped);
 		t->census_started=0,t->census_phase=0,t->wmi_stats_stopped=false;
 		memset(t->census_stats,0,sizeof(t->census_stats));
 	}

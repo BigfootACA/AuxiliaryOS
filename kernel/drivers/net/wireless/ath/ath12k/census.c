@@ -140,21 +140,27 @@ bool ath12k_census_wmi(struct ath12k_transport*t,const void*data,size_t length){
 	struct ath12k_wmi_stats stats;
 	int r=ath12k_wmi_stats_event(data,length,&stats);
 	dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI stats response: sample %u pending %u result %d bytes %zu",t->census_phase,t->wmi_stats_pending,r,length);
-	if(!t->wmi_stats_pending){t->census_late++;return true;}
-	if(r){t->wmi_stats_errors++;t->wmi_stats_pending=false;t->wmi_stats_stopped=true;return true;}
-	dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI stats identity: requested pdev %u returned pdev %u stats %#x pdev/vdev %u/%u",
-		t->census_pdev,stats.pdev,stats.id,stats.num_pdev,stats.num_vdev);
+	bool pending=t->wmi_stats_pending;
+	if(!pending)t->census_late++;
+	if(r){
+		if(pending)t->wmi_stats_errors++,t->wmi_stats_pending=false,t->wmi_stats_stopped=true;
+		return true;
+	}
+	dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI stats identity: pending %u requested pdev %u returned pdev %u stats %#x pdev/vdev %u/%u trailing %u",
+		pending,t->census_pdev,stats.pdev,stats.id,stats.num_pdev,stats.num_vdev,stats.trailing_bytes);
 	for(unsigned i=0;i<stats.num_vdev;i++){
 		uint32_t*w=stats.vdev_words[i];
-		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI vdev RX census: vdev %u received %u errors %u discarded %u",w[0],w[7],w[18],w[19]);
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI vdev RX census: pending %u vdev %u received %u errors %u discarded %u",pending,w[0],w[7],w[18],w[19]);
 	}
 	for(unsigned i=0;i<stats.num_pdev;i++){
 		uint32_t*w=stats.pdev_words[i];
-		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI pdev RX census: index %u RX-cycles %u route/status %u/%u fragments %u/%u/%u/%u HTT MSDU/MPDU %u/%u local MSDU/MPDU %u/%u AMSDU/PHY/drop/MPDU-errors %u/%u/%u/%u",
-			i,w[2],w[30],w[31],w[32],w[33],w[34],w[35],w[36],w[37],w[38],w[39],w[40],w[41],w[42],w[43]);
+		dev_info(t->ar->mhi.cntrl_dev,"ath12k WMI pdev RX census: pending %u index %u RX-cycles %u route/status %u/%u fragments %u/%u/%u/%u HTT MSDU/MPDU %u/%u local MSDU/MPDU %u/%u AMSDU/PHY/drop/MPDU-errors %u/%u/%u/%u",
+			pending,i,w[2],w[30],w[31],w[32],w[33],w[34],w[35],w[36],w[37],w[38],w[39],w[40],w[41],w[42],w[43]);
 	}
-	t->wmi_stats_seen|=stats.id;
-	if((t->wmi_stats_seen&12)==12)t->wmi_stats_pending=false;
+	if(pending){
+		t->wmi_stats_seen|=stats.id;
+		if((t->wmi_stats_seen&12)==12)t->wmi_stats_pending=false;
+	}
 	return true;
 }
 

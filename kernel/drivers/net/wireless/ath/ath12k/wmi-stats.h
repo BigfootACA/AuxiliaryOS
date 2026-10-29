@@ -4,7 +4,7 @@
 #include"wmi-control.h"
 
 struct ath12k_wmi_stats{
-	unsigned id,pdev,num_pdev,num_vdev;
+	unsigned id,pdev,num_pdev,num_vdev,trailing_bytes;
 	uint32_t pdev_words[3][44],vdev_words[4][41];
 };
 

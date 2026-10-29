@@ -44,12 +44,12 @@ int ath12k_wmi_stats_event(const void*data,size_t length,struct ath12k_wmi_stats
 	if((id&~12U)||word(p.fixed,3)||word(p.fixed,4)||word(p.fixed,5)||
 		word(p.fixed,6)||word(p.fixed,9)||word(p.fixed,10))return ENOTSUP;
 	size_t needed=nv*164+nb*12+np*176;
-	if(needed!=p.body_length)return EBADMSG;
+	if(needed>p.body_length)return EBADMSG;
 	for(unsigned i=0;i<nv;i++){
 		if(word(p.body+i*164,0)>=4)return EBADMSG;
 		for(unsigned j=0;j<i;j++)if(word(p.body+i*164,0)==word(p.body+j*164,0))return EBADMSG;
 	}
-	*out=(struct ath12k_wmi_stats){.id=id,.pdev=pdev,.num_pdev=np,.num_vdev=nv};
+	*out=(struct ath12k_wmi_stats){.id=id,.pdev=pdev,.num_pdev=np,.num_vdev=nv,.trailing_bytes=p.body_length-needed};
 	for(unsigned i=0;i<nv;i++)for(unsigned j=0;j<41;j++)out->vdev_words[i][j]=word(p.body+i*164,j);
 	for(unsigned i=0;i<np;i++)for(unsigned j=0;j<44;j++)out->pdev_words[i][j]=word(p.body+nv*164+nb*12+i*176,j);
 	return 0;

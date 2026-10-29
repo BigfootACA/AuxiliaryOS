@@ -488,6 +488,11 @@ static int wmi_selftest(void){
 		check(!ath12k_wmi_stats_event(reply,396,&stats)&&stats.pdev==1&&stats.num_vdev==1&&stats.num_pdev==1);
 		check(stats.vdev_words[0][7]==100&&stats.vdev_words[0][18]==3&&stats.vdev_words[0][19]==4);
 		check(stats.pdev_words[0][36]==99&&stats.pdev_words[0][38]==7);
+		reply[13]=htole32((17U<<16)|344),reply[99]=htole32(0x12345678);
+		check(!ath12k_wmi_stats_event(reply,400,&stats)&&stats.trailing_bytes==4&&stats.pdev_words[0][36]==99);
+		stats=saved;
+		check(ath12k_wmi_stats_event(reply,396,&stats)==EBADMSG&&!memcmp(&stats,&saved,sizeof(stats)));
+		reply[13]=htole32((17U<<16)|340);
 		stats=saved,reply[99]=htole32((70U<<16)|44);
 		check(ath12k_wmi_stats_event(reply,400,&stats)==EBADMSG&&!memcmp(&stats,&saved,sizeof(stats)));
 		reply[4]=htole32(5);
