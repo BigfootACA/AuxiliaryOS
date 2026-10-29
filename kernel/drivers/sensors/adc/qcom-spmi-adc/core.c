@@ -54,12 +54,12 @@ const qcom_adc_variant qpnp_vadc_hc_variant={
 	.downstream_enums=true,
 };
 
-static int qcom_adc_read_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,void*data,size_t length){
+int qcom_adc_read_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,void*data,size_t length){
 	if(unlikely(!adc||sdam>=adc->base_count||(uint32_t)adc->base[sdam]+offset+length>UINT16_MAX+1U))return ERANGE;
 	return spmi_read(&adc->spmi,(uint16_t)(adc->base[sdam]+offset),data,length);
 }
 
-static int qcom_adc_write_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,const void*data,size_t length){
+int qcom_adc_write_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,const void*data,size_t length){
 	if(unlikely(!adc||sdam>=adc->base_count||(uint32_t)adc->base[sdam]+offset+length>UINT16_MAX+1U))return ERANGE;
 	return spmi_write(&adc->spmi,(uint16_t)(adc->base[sdam]+offset),data,length);
 }
@@ -252,6 +252,7 @@ static int qcom_adc_parse_channel(qcom_spmi_adc*adc,fdt tree,int node,qcom_adc_c
 	channel->settle=0;
 	channel->calibration=qcom_adc_property_present(tree,node,"qcom,ratiometric")?1:2;
 	channel->calibration_value=0;
+	channel->tm=qcom_adc_property_present(tree,node,"qcom,adc-tm");
 	if(fdt_getprop_u32(tree,node,"qcom,decimation",0,&value)>=0){
 		if(adc->variant->downstream_enums){
 			if(value>=ARRAY_SIZE(adc->variant->decimation))return EINVAL;

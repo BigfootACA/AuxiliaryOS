@@ -238,12 +238,68 @@ uint16_t qcom_adc_tm5_gen2_temp_res_scale(int temperature){
 	return (uint16_t)(resistance*ADC7_RATIO_MAX/(resistance+ADC_PULLUP_OHMS));
 }
 
+static int qcom_adc_tm_read(void*ctx,unsigned sdam,unsigned offset,void*data,size_t length){
+	return qcom_adc_read_sdam(ctx,sdam,offset,data,length);
+}
+
+static int qcom_adc_tm_write(void*ctx,unsigned sdam,unsigned offset,const void*data,size_t length){
+	return qcom_adc_write_sdam(ctx,sdam,offset,data,length);
+}
+
+static int qcom_adc_tm_lock(void*ctx){
+	return mutex_lock(&((qcom_spmi_adc*)ctx)->lock);
+}
+
+static void qcom_adc_tm_unlock(void*ctx){
+	mutex_unlock(&((qcom_spmi_adc*)ctx)->lock);
+}
+
+static int qcom_adc_tm_scale(void*ctx,unsigned virtual_channel,int*value){
+	qcom_spmi_adc*adc=ctx;
+	return qcom_adc_read_processed(&adc->adc,virtual_channel,value);
+}
+
+static int qcom_adc_tm_init(qcom_spmi_adc*adc){
+	static const qcom_pmic_adc_tm_ops ops={
+		.read=qcom_adc_tm_read,.write=qcom_adc_tm_write,
+		.lock=qcom_adc_tm_lock,.unlock=qcom_adc_tm_unlock,
+		.read_processed=qcom_adc_tm_scale,
+	};
+	qcom_pmic_adc_tm_channel*channels;
+	qcom_pmic_adc_tm_ops local=ops;
+	unsigned count=0,index=0;
+	if(adc->variant->generation!=QCOM_ADC5_GEN3)return 0;
+	for(unsigned i=0;i<adc->channel_count;i++)if(adc->channel[i].tm)count++;
+	if(!count)return 0;
+	if(count>adc->base_count*8U-1U)return EINVAL;
+	if(!(channels=zalloc(sizeof(*channels)*count)))return ENOMEM;
+	for(unsigned i=0;i<adc->channel_count;i++){
+		qcom_adc_channel*channel=&adc->channel[i];
+		if(!channel->tm)continue;
+		channels[index++]=(qcom_pmic_adc_tm_channel){
+			.virtual_channel=channel->virtual_channel,
+			.sid=channel->sid,.channel=channel->channel,
+			.calibration=channel->calibration,
+			.decimation=channel->decimation,
+			.average=channel->average,.settle=channel->settle,
+		};
+	}
+	local.ctx=adc;
+	local.sdam_count=adc->base_count;
+	adc->tm=qcom_pmic_adc_tm_register(adc->dev,&local,channels,count);
+	free(channels);
+	return adc->tm?0:(errno?:ENOMEM);
+}
+
 static bool qcom_adc_irq(unsigned irq,void*arg){
 	qcom_spmi_adc*adc=arg;
 	uint8_t status,eoc;
-	(void)irq;
+	unsigned sdam=0;
 	if(!adc)return false;
 	if(adc->variant->generation==QCOM_ADC5_GEN3){
+		if(adc->irq_sdam[1]&&irq==adc->irq_sdam[1])sdam=1;
+		if(adc->tm)(void)qcom_pmic_adc_tm_irq(adc->tm,sdam);
+		if(sdam)return true;
 		__atomic_add_fetch(&adc->irq_count,1U,__ATOMIC_RELAXED);
 		if(qcom_adc_read(adc,ADC5_GEN3_STATUS1,&status,1)!=0||qcom_adc_read(adc,ADC5_GEN3_EOC_STS,&eoc,1)!=0)return true;
 		if(status&ADC5_GEN3_STATUS1_CONV_FAULT){
@@ -263,10 +319,20 @@ static bool qcom_adc_irq(unsigned irq,void*arg){
 static int qcom_adc_cleanup(qcom_spmi_adc*adc){
 	int r;
 	if(!adc)return 0;
+	if(adc->tm){
+		if((r=qcom_pmic_adc_tm_remove(adc->tm))!=0)return r;
+		adc->tm=NULL;
+	}
 	if(adc->adc.registered&&(r=adc_device_unregister(&adc->adc))!=0)return r;
-	if(adc->irq_registered){
+	if(adc->irq_registered&&adc->variant->generation!=QCOM_ADC5_GEN3){
 		irq_disable(adc->irq);
 		irq_unregister_handler(adc->irq,qcom_adc_irq,adc);
+	}
+	for(unsigned i=0;i<ADC5_GEN3_MAX_SDAMS;i++){
+		if(!adc->irq_sdam_registered[i])continue;
+		irq_disable(adc->irq_sdam[i]);
+		(void)irq_unregister_handler(adc->irq_sdam[i],qcom_adc_irq,adc);
+		adc->irq_sdam_registered[i]=false;
 	}
 	adc->irq_registered=false;
 	free(adc->channel);
@@ -317,7 +383,15 @@ int qcom_adc_probe(device*dev){
 			irq_type base_type;
 			if((r=of_irq_get(&dev->of,(int)i,&irq,&base_type))!=0)goto fail;
 			if(!i)adc->irq=irq,type=base_type;
+			adc->irq_sdam[i]=irq;
+			if(base_type!=IRQ_TYPE_NONE&&
+				(r=irq_set_type(irq,base_type))!=0&&r!=ENOTSUP)goto fail;
+			if((r=irq_register(irq,qcom_adc_irq,adc,"qcom-spmi-adc"))!=0)
+				goto fail;
+			adc->irq_sdam_registered[i]=true;
+			irq_enable(irq);
 		}
+		adc->irq_registered=true;
 		r=0;
 	}else{
 		r=of_irq_get(&dev->of,0,&adc->irq,&type);
@@ -341,6 +415,7 @@ int qcom_adc_probe(device*dev){
 		.reference_uv=1875000,
 	};
 	if((r=adc_device_register(&adc->adc))!=0)goto fail;
+	if((r=qcom_adc_tm_init(adc))!=0)goto fail;
 	dev_info(
 		dev,
 		"Qualcomm PMIC ADC%s (%u configured channel%s, %s EOC)",

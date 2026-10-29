@@ -154,6 +154,7 @@ typedef struct qcom_adc_channel{
 	uint16_t full_scale_cur;
 	uint16_t raw_max;
 	qcom_adc_scale scale;
+	bool tm;
 }qcom_adc_channel;
 
 typedef struct qcom_spmi_adc{
@@ -167,9 +168,12 @@ typedef struct qcom_spmi_adc{
 	mutex lock;
 	completion complete;
 	unsigned irq;
+	unsigned irq_sdam[ADC5_GEN3_MAX_SDAMS];
 	unsigned irq_count,eoc_count;
 	uint64_t timeout_warn_at;
 	bool irq_registered;
+	bool irq_sdam_registered[ADC5_GEN3_MAX_SDAMS];
+	void*tm;
 	adc_device adc;
 }qcom_spmi_adc;
 
@@ -180,6 +184,8 @@ extern const qcom_adc_variant adc5_rev2_variant;
 extern const qcom_adc_variant adc5_gen3_variant;
 extern const qcom_adc_variant qpnp_vadc_hc_variant;
 extern const adc_ops qcom_adc_ops;
+extern int qcom_adc_read_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,void*data,size_t length);
+extern int qcom_adc_write_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,const void*data,size_t length);
 extern int qcom_adc_read(qcom_spmi_adc*adc,unsigned offset,void*data,size_t length);
 extern int qcom_adc_write(qcom_spmi_adc*adc,unsigned offset,const void*data,size_t length);
 extern int qcom_adc_update(qcom_spmi_adc*adc,unsigned offset,uint8_t mask,uint8_t value);

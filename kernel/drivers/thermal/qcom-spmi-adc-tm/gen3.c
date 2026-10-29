@@ -1,0 +1,288 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Qualcomm PMIC ADC5 gen3 thermal monitor on the shared ADC SDAM state. */
+
+#define TAG "qcom-adc-tm-gen3"
+#include"qcom-spmi-adc-tm.h"
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<kernel/core/kernel.h>
+#include<kernel/soc/qcom/pmic-adc.h>
+
+#define ADC_TM_GEN3_CONFIG_REGS      12U
+#define ADC_TM_GEN3_STATUS1          0x46U
+#define ADC_TM_GEN3_CONV_ERR_CLR     0x4eU
+#define ADC_TM_GEN3_SID              0x4fU
+#define ADC_TM_GEN3_HS               0x45U
+#define ADC_TM_GEN3_HS_READY         BIT(0)
+#define ADC_TM_GEN3_HS_RETRIES       150U
+#define ADC_TM_GEN3_HS_DELAY_US      100U
+#define ADC_TM_GEN3_TIMER_SEL        0x51U
+#define ADC_TM_GEN3_MEAS_INT_DISABLE 0U
+#define ADC_TM_GEN3_MEAS_INT_1S      4U
+#define ADC_TM_GEN3_CHAN_CONV_REQ    BIT(7)
+#define ADC_TM_GEN3_CONV_REQ         0xe5U
+#define ADC_TM_GEN3_CONV_REQ_REQ     BIT(0)
+#define ADC_TM_GEN3_PERPH_CH         0x50U
+#define ADC_TM_GEN3_TM_HIGH_STS      0x48U
+#define ADC_TM_GEN3_TM_LOW_STS       0x49U
+#define ADC_TM_GEN3_TM_HIGH_STS_CLR  0x4cU
+#define ADC_TM_GEN3_TM_LOW_STS_CLR   0x4dU
+#define ADC_TM_GEN3_LOW_THR_INT_EN   BIT(0)
+#define ADC_TM_GEN3_HIGH_THR_INT_EN  BIT(1)
+#define ADC_TM_GEN3_CHANNELS         0x1000U
+#define ADC_TM_GEN3_STATUS1_CONV_FAULT BIT(7)
+#define ADC_TM_GEN3_CONV_ERR_CLR_REQ   BIT(0)
+
+typedef struct qcom_pmic_adc_tm_channel_state{
+	qcom_pmic_adc_tm_channel common;
+	unsigned sdam;
+	unsigned slot;
+	bool high_thr_en;
+	bool low_thr_en;
+}qcom_pmic_adc_tm_channel_state;
+
+typedef struct qcom_pmic_adc_tm{
+	device*dev;
+	const qcom_pmic_adc_tm_ops*ops;
+	qcom_pmic_adc_tm_channel_state*channel;
+	unsigned channel_count;
+	thermal_device thermal;
+}qcom_pmic_adc_tm;
+
+static qcom_pmic_adc_tm_channel_state*qcom_pmic_adc_tm_find(
+	qcom_pmic_adc_tm*tm,unsigned virtual_channel
+){
+	if(!tm||!tm->channel)return NULL;
+	for(unsigned i=0;i<tm->channel_count;i++)
+		if(tm->channel[i].common.virtual_channel==virtual_channel)
+			return &tm->channel[i];
+	return NULL;
+}
+
+static int qcom_pmic_adc_tm_read(
+	qcom_pmic_adc_tm*tm,unsigned sdam,unsigned offset,void*data,size_t length
+){
+	return tm->ops->read(tm->ops->ctx,sdam,offset,data,length);
+}
+
+static int qcom_pmic_adc_tm_write(
+	qcom_pmic_adc_tm*tm,unsigned sdam,unsigned offset,const void*data,size_t length
+){
+	return tm->ops->write(tm->ops->ctx,sdam,offset,data,length);
+}
+
+static int qcom_pmic_adc_tm_handshake(qcom_pmic_adc_tm*tm,unsigned sdam){
+	uint8_t status,request;
+	int r;
+	for(unsigned retry=0;retry<ADC_TM_GEN3_HS_RETRIES;retry++){
+		if((r=qcom_pmic_adc_tm_read(tm,sdam,ADC_TM_GEN3_HS,&status,1))!=0)
+			return r;
+		if(status==ADC_TM_GEN3_HS_READY){
+			if((r=qcom_pmic_adc_tm_read(tm,sdam,ADC_TM_GEN3_CONV_REQ,
+				&request,1))!=0)return r;
+			if(!request)return 0;
+		}
+		usleep(ADC_TM_GEN3_HS_DELAY_US);
+	}
+	return ETIMEDOUT;
+}
+
+static int qcom_pmic_adc_tm_request(qcom_pmic_adc_tm*tm,unsigned sdam,unsigned slot){
+	uint8_t channel=(uint8_t)(ADC_TM_GEN3_CHAN_CONV_REQ|(uint8_t)slot);
+	uint8_t request=ADC_TM_GEN3_CONV_REQ_REQ;
+	int r;
+	if((r=qcom_pmic_adc_tm_write(tm,sdam,ADC_TM_GEN3_PERPH_CH,&channel,1))!=0)
+		return r;
+	return qcom_pmic_adc_tm_write(tm,sdam,ADC_TM_GEN3_CONV_REQ,&request,1);
+}
+
+static int qcom_pmic_adc_tm_disable_channel(
+	qcom_pmic_adc_tm*tm,qcom_pmic_adc_tm_channel_state*channel
+){
+	uint8_t value;
+	int r;
+	channel->high_thr_en=false;
+	channel->low_thr_en=false;
+	if((r=qcom_pmic_adc_tm_handshake(tm,channel->sdam))!=0)return r;
+	value=(uint8_t)BIT(channel->slot);
+	if((r=qcom_pmic_adc_tm_write(tm,channel->sdam,ADC_TM_GEN3_TM_HIGH_STS_CLR,
+		&value,1))!=0)return r;
+	if((r=qcom_pmic_adc_tm_write(tm,channel->sdam,ADC_TM_GEN3_TM_LOW_STS_CLR,
+		&value,1))!=0)return r;
+	value=ADC_TM_GEN3_MEAS_INT_DISABLE;
+	if((r=qcom_pmic_adc_tm_write(tm,channel->sdam,ADC_TM_GEN3_TIMER_SEL,
+		&value,1))!=0)return r;
+	return qcom_pmic_adc_tm_request(tm,channel->sdam,channel->slot);
+}
+
+static int qcom_pmic_adc_tm_configure(
+	qcom_pmic_adc_tm*tm,qcom_pmic_adc_tm_channel_state*channel,int low,int high
+){
+	uint8_t buffer[ADC_TM_GEN3_CONFIG_REGS];
+	uint16_t code;
+	int r;
+	if((r=qcom_pmic_adc_tm_handshake(tm,channel->sdam))!=0)return r;
+	if((r=qcom_pmic_adc_tm_read(tm,channel->sdam,ADC_TM_GEN3_SID,
+		buffer,sizeof(buffer)))!=0)return r;
+	buffer[0]=channel->common.sid;
+	buffer[1]=(uint8_t)(ADC_TM_GEN3_CHAN_CONV_REQ|channel->slot);
+	buffer[2]=ADC_TM_GEN3_MEAS_INT_1S;
+	buffer[3]=(uint8_t)((buffer[3]&0xc3U)|
+		(channel->common.calibration<<4)|(channel->common.decimation<<2));
+	buffer[4]=(uint8_t)(BIT(7)|channel->common.average);
+	buffer[5]=channel->common.channel;
+	buffer[6]=channel->common.settle;
+	buffer[7]=0;
+	channel->low_thr_en=high!=INT_MAX;
+	channel->high_thr_en=low!=INT_MIN&&low!=INT_MAX;
+	if(channel->low_thr_en){
+		code=qcom_adc_tm5_gen2_temp_res_scale(high);
+		buffer[8]=(uint8_t)code;
+		buffer[9]=(uint8_t)(code>>8);
+		buffer[7]|=ADC_TM_GEN3_LOW_THR_INT_EN;
+	}
+	if(channel->high_thr_en){
+		code=qcom_adc_tm5_gen2_temp_res_scale(low);
+		buffer[10]=(uint8_t)code;
+		buffer[11]=(uint8_t)(code>>8);
+		buffer[7]|=ADC_TM_GEN3_HIGH_THR_INT_EN;
+	}
+	if((r=qcom_pmic_adc_tm_write(tm,channel->sdam,ADC_TM_GEN3_SID,
+		buffer,sizeof(buffer)))!=0)return r;
+	return qcom_pmic_adc_tm_request(tm,channel->sdam,channel->slot);
+}
+
+static int qcom_pmic_adc_tm_thermal_get_temp(thermal_device*thermal,unsigned index,int*value){
+	qcom_pmic_adc_tm*tm=thermal?thermal->private:NULL;
+	qcom_pmic_adc_tm_channel_state*channel;
+	if(unlikely(!tm||!value||!(channel=qcom_pmic_adc_tm_find(tm,index))))
+		return ENODEV;
+	return tm->ops->read_processed(tm->ops->ctx,channel->common.virtual_channel,value);
+}
+
+static int qcom_pmic_adc_tm_thermal_set_trips(thermal_device*thermal,unsigned index,int low,int high){
+	qcom_pmic_adc_tm*tm=thermal?thermal->private:NULL;
+	qcom_pmic_adc_tm_channel_state*channel;
+	int r;
+	if(unlikely(!tm||!(channel=qcom_pmic_adc_tm_find(tm,index))))return ENODEV;
+	if((r=tm->ops->lock(tm->ops->ctx))!=0)return r;
+	if((low==INT_MAX||low==INT_MIN)&&high==INT_MAX)
+		r=qcom_pmic_adc_tm_disable_channel(tm,channel);
+	else r=qcom_pmic_adc_tm_configure(tm,channel,low,high);
+	tm->ops->unlock(tm->ops->ctx);
+	return r;
+}
+
+static const thermal_ops qcom_pmic_adc_tm_thermal_ops={
+	.get_temp=qcom_pmic_adc_tm_thermal_get_temp,
+	.set_trips=qcom_pmic_adc_tm_thermal_set_trips,
+};
+
+int qcom_pmic_adc_tm_irq(void*data,unsigned sdam){
+	qcom_pmic_adc_tm*tm=data;
+	uint8_t high=0,low=0,status=0;
+	bool notify=false;
+	if(unlikely(!tm||!tm->ops||sdam>=tm->ops->sdam_count))return 0;
+	if(qcom_pmic_adc_tm_read(tm,sdam,ADC_TM_GEN3_STATUS1,&status,1)!=0)
+		return 0;
+	if(status&ADC_TM_GEN3_STATUS1_CONV_FAULT){
+		status=ADC_TM_GEN3_CONV_ERR_CLR_REQ;
+		(void)qcom_pmic_adc_tm_write(tm,sdam,ADC_TM_GEN3_CONV_ERR_CLR,
+			&status,1);
+		return 1;
+	}
+	if(qcom_pmic_adc_tm_read(tm,sdam,ADC_TM_GEN3_TM_HIGH_STS,&high,1)!=0)
+		return 0;
+	if(qcom_pmic_adc_tm_read(tm,sdam,ADC_TM_GEN3_TM_LOW_STS,&low,1)!=0)
+		return 0;
+	if(!high&&!low)return 0;
+	if(high&&qcom_pmic_adc_tm_write(tm,sdam,ADC_TM_GEN3_TM_HIGH_STS_CLR,
+		&high,1)!=0)return 0;
+	if(low&&qcom_pmic_adc_tm_write(tm,sdam,ADC_TM_GEN3_TM_LOW_STS_CLR,
+		&low,1)!=0)return 0;
+	for(unsigned i=0;i<tm->channel_count;i++){
+		qcom_pmic_adc_tm_channel_state*channel=&tm->channel[i];
+		if(channel->sdam!=sdam)continue;
+		if(!((high&(uint8_t)BIT(channel->slot)&&channel->low_thr_en)||
+			(low&(uint8_t)BIT(channel->slot)&&channel->high_thr_en)))continue;
+		thermal_device_update(&tm->thermal);
+		notify=true;
+	}
+	return notify?1:0;
+}
+
+int qcom_pmic_adc_tm_get_temp(void*data,unsigned channel_index,int*value){
+	return qcom_pmic_adc_tm_thermal_get_temp(
+		data?&((qcom_pmic_adc_tm*)data)->thermal:NULL,channel_index,value);
+}
+
+int qcom_pmic_adc_tm_set_trips(void*data,unsigned channel_index,int low,int high){
+	return qcom_pmic_adc_tm_thermal_set_trips(
+		data?&((qcom_pmic_adc_tm*)data)->thermal:NULL,channel_index,low,high);
+}
+
+void*qcom_pmic_adc_tm_register(
+	device*dev,const qcom_pmic_adc_tm_ops*ops,
+	const qcom_pmic_adc_tm_channel*channels,unsigned count
+){
+	qcom_pmic_adc_tm*tm;
+	int r;
+	if(unlikely(!dev||!ops||!ops->read||!ops->write||!ops->lock||!ops->unlock||
+		!ops->read_processed||!ops->sdam_count||!channels||!count)){
+		errno=EINVAL;
+		return NULL;
+	}
+	if(count>ops->sdam_count*8U-1U){
+		errno=EINVAL;
+		return NULL;
+	}
+	if(!(tm=zalloc(sizeof(*tm))))return NULL;
+	if(!(tm->channel=zalloc(sizeof(*tm->channel)*count))){
+		free(tm);
+		return NULL;
+	}
+	tm->dev=dev;
+	tm->ops=ops;
+	tm->channel_count=count;
+	for(unsigned i=0;i<count;i++){
+		unsigned slot=i+1U;
+		tm->channel[i].common=channels[i];
+		tm->channel[i].sdam=slot/8U;
+		tm->channel[i].slot=slot%8U;
+	}
+	tm->thermal=(thermal_device){
+		.name=dev->id,
+		.dev=dev,
+		.ops=&qcom_pmic_adc_tm_thermal_ops,
+		.private=tm,
+		.channel_base=0,
+		.channels=ADC_TM_GEN3_CHANNELS,
+	};
+	if((r=thermal_device_register(&tm->thermal))!=0){
+		free(tm->channel);
+		free(tm);
+		errno=r;
+		return NULL;
+	}
+	dev_info(dev,"Qualcomm ADC-TM5 gen3 (%u channel%s)",count,count==1?"":"s");
+	return tm;
+}
+
+int qcom_pmic_adc_tm_remove(void*data){
+	qcom_pmic_adc_tm*tm=data;
+	int r;
+	if(unlikely(!tm))return EINVAL;
+	if(tm->thermal.registered&&(r=thermal_device_unregister(&tm->thermal))!=0)
+		return r;
+	if((r=tm->ops->lock(tm->ops->ctx))==0){
+		for(unsigned i=0;i<tm->channel_count;i++)
+			if(tm->channel[i].high_thr_en||tm->channel[i].low_thr_en)
+				(void)qcom_pmic_adc_tm_disable_channel(tm,&tm->channel[i]);
+		tm->ops->unlock(tm->ops->ctx);
+	}
+	free(tm->channel);
+	free(tm);
+	return 0;
+}
